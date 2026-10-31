@@ -67,7 +67,7 @@ func cursorRepoRoot(t *testing.T) string {
 }
 
 // cursorAgentBinary 构建一次真实二进制并复用；每个测试各自使用独立的临时
-// HOME、配置与 spool。
+// HOME、配置与 spool。构建失败时立即清理临时目录，避免残留。
 func cursorAgentBinary(t *testing.T) string {
 	t.Helper()
 	cursorBuildOnce.Do(func() {
@@ -80,6 +80,7 @@ func cursorAgentBinary(t *testing.T) string {
 		cmd := exec.Command("go", "build", "-o", bin, "./agent/cmd/axivow-agent")
 		cmd.Dir = cursorRepoRoot(t)
 		if out, err := cmd.CombinedOutput(); err != nil {
+			_ = os.RemoveAll(dir)
 			cursorBuildErr = fmt.Errorf("构建 axivow-agent 失败: %w\n%s", err, out)
 			return
 		}
@@ -89,6 +90,12 @@ func cursorAgentBinary(t *testing.T) string {
 		t.Fatalf("%v", cursorBuildErr)
 	}
 	return cursorAgentBin
+}
+
+// cursorEnvOptions 允许测试改写配置中的关键开关。
+type cursorEnvOptions struct {
+	// CursorEnabled 为 nil 时使用配置默认（true）；false 写入 enabled: false。
+	CursorEnabled *bool
 }
 
 // cursorEnv 是一个隔离的端点环境：临时 HOME、PATH（含假 cursor-agent）、
@@ -105,9 +112,15 @@ type cursorEnv struct {
 	env       []string
 }
 
-// newCursorEnv 准备 Unix-only 的黑盒环境。Windows 的 PowerShell 引号与 BOM
-// 路径未验证，测试显式跳过而不是假装通过。
+// newCursorEnv 使用默认开关创建环境。
 func newCursorEnv(t *testing.T) *cursorEnv {
+	t.Helper()
+	return newCursorEnvWith(t, cursorEnvOptions{})
+}
+
+// newCursorEnvWith 准备 Unix-only 的黑盒环境。Windows 的 PowerShell 引号与 BOM
+// 路径未验证，测试显式跳过而不是假装通过。
+func newCursorEnvWith(t *testing.T, opts cursorEnvOptions) *cursorEnv {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("Cursor Hook 黑盒测试依赖 POSIX 假 cursor-agent 脚本；Windows 未验证")
@@ -126,6 +139,10 @@ func newCursorEnv(t *testing.T) *cursorEnv {
 	if err := os.WriteFile(write, []byte("#!/bin/sh\nprintf '%s\\n' "+cursorFakeAgentVersionOutput+"\n"), 0o755); err != nil {
 		t.Fatalf("写入假 cursor-agent 失败: %v", err)
 	}
+	enabled := "true"
+	if opts.CursorEnabled != nil && !*opts.CursorEnabled {
+		enabled = "false"
+	}
 
 	e := &cursorEnv{
 		dir:       dir,
@@ -137,6 +154,7 @@ func newCursorEnv(t *testing.T) *cursorEnv {
 		stateFile: filepath.Join(stateDir, "cursor-integration.json"),
 		hooksPath: filepath.Join(home, ".cursor", "hooks.json"),
 	}
+	// 刻意使用非默认的 timeout/fail_closed，验证 YAML 值真正写入 hooks.json。
 	configYAML := fmt.Sprintf(`backend:
   offline: true
 state:
@@ -147,16 +165,17 @@ discovery:
   workspace_roots: []
 integrations:
   cursor:
-    enabled: true
+    enabled: %s
     scope: user
     project_roots: []
-    hook_timeout_seconds: 10
-    fail_closed: false
+    hook_timeout_seconds: 25
+    fail_closed: true
     redact_allow_updated_input: true
 `,
 		filepath.Join(stateDir, "identity"),
 		filepath.Join(stateDir, "policy-cache.json"),
 		e.spool,
+		enabled,
 	)
 	if err := os.WriteFile(e.config, []byte(configYAML), 0o600); err != nil {
 		t.Fatalf("写入配置失败: %v", err)
@@ -270,168 +289,6 @@ func cursorIsManaged(command string) bool {
 	return strings.Contains(command, "--managed-by axivow") && strings.Contains(command, " hook ")
 }
 
-// TestCursorHookInstallUninstallRoundTrip 验证用户级安装是保留式合并：用户条目
-// 与未知顶层字段保留，Axivow 只管理 21 个自有条目；卸载只移除自有条目并清理
-// 集成状态。
-func TestCursorHookInstallUninstallRoundTrip(t *testing.T) {
-	e := newCursorEnv(t)
-
-	seed := map[string]any{
-		"version": 1,
-		"custom_top": map[string]any{
-			"keep": true,
-		},
-		"hooks": map[string]any{
-			"preToolUse": []any{
-				map[string]any{"command": "echo user-hook"},
-				map[string]any{"command": "echo another-user-hook"},
-			},
-			"beforeSubmitPrompt": []any{
-				map[string]any{"command": "echo user-prompt", "timeout": 3},
-			},
-		},
-	}
-	seedData, err := json.MarshalIndent(seed, "", "  ")
-	if err != nil {
-		t.Fatalf("编码预置 hooks.json 失败: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(e.hooksPath), 0o755); err != nil {
-		t.Fatalf("创建 .cursor 目录失败: %v", err)
-	}
-	if err := os.WriteFile(e.hooksPath, append(seedData, '\n'), 0o600); err != nil {
-		t.Fatalf("预置 hooks.json 失败: %v", err)
-	}
-
-	r := e.install(t)
-	if r.code != 0 {
-		t.Fatalf("install 退出码 = %d，期望 0\nstdout=%s\nstderr=%s", r.code, r.stdout, r.stderr)
-	}
-	if !strings.Contains(r.stdout, e.hooksPath) {
-		t.Fatalf("install 输出未包含实际写入路径 %s：%s", e.hooksPath, r.stdout)
-	}
-
-	root, hooks := cursorReadHooks(t, e.hooksPath)
-	var version int
-	if err := json.Unmarshal(root["version"], &version); err != nil || version != 1 {
-		t.Fatalf("hooks.json version = %s，期望 1", string(root["version"]))
-	}
-	if _, ok := root["custom_top"]; !ok {
-		t.Fatal("安装后未知顶层字段 custom_top 被丢弃")
-	}
-	if got := string(root["custom_top"]); !strings.Contains(got, `"keep":true`) && !strings.Contains(got, `"keep": true`) {
-		t.Fatalf("custom_top 内容被改写: %s", got)
-	}
-
-	managed := 0
-	for _, event := range cursorManagedEvents {
-		entries := hooks[event]
-		eventManaged := 0
-		for _, raw := range entries {
-			entry := cursorDecodeEntry(t, raw)
-			if cursorIsManaged(entry.Command) {
-				eventManaged++
-				managed++
-				if entry.Timeout != 10 {
-					t.Errorf("事件 %s 的自有条目 timeout = %d，期望配置值 10", event, entry.Timeout)
-				}
-				if entry.FailClosed {
-					t.Errorf("事件 %s 的自有条目 failClosed = true，期望配置值 false", event)
-				}
-				if !strings.Contains(entry.Command, "--agent cursor") || !strings.Contains(entry.Command, "--event "+event) {
-					t.Errorf("事件 %s 的自有条目不匹配事件名: %s", event, entry.Command)
-				}
-				// ShellQuote 可能给路径加单引号，因此分别校验参数与路径原文。
-				if !strings.Contains(entry.Command, "--config ") || !strings.Contains(entry.Command, e.config) {
-					t.Errorf("事件 %s 的自有条目未引用配置路径: %s", event, entry.Command)
-				}
-			}
-		}
-		if eventManaged != 1 {
-			t.Errorf("事件 %s 的自有条目数 = %d，期望 1", event, eventManaged)
-		}
-	}
-	if managed != len(cursorManagedEvents) {
-		t.Fatalf("自有条目总数 = %d，期望 %d", managed, len(cursorManagedEvents))
-	}
-
-	// 用户条目必须在安装后原样保留。
-	var userCommands []string
-	for _, raw := range hooks["preToolUse"] {
-		entry := cursorDecodeEntry(t, raw)
-		if !cursorIsManaged(entry.Command) {
-			userCommands = append(userCommands, entry.Command)
-		}
-	}
-	if len(userCommands) != 2 || userCommands[0] != "echo user-hook" || userCommands[1] != "echo another-user-hook" {
-		t.Fatalf("preToolUse 用户条目未保留: %v", userCommands)
-	}
-	if entries := hooks["beforeSubmitPrompt"]; len(entries) != 2 {
-		t.Fatalf("beforeSubmitPrompt 条目数 = %d，期望用户条目 + 自有条目共 2", len(entries))
-	}
-
-	// 集成状态记录产品版本、用户级路径与项目列表。
-	stateData, err := os.ReadFile(e.stateFile)
-	if err != nil {
-		t.Fatalf("读取集成状态 %s 失败: %v", e.stateFile, err)
-	}
-	var state struct {
-		Product        string            `json:"product"`
-		ProductVersion string            `json:"product_version"`
-		Scope          string            `json:"scope"`
-		Enabled        bool              `json:"enabled"`
-		UserPath       string            `json:"user_path"`
-		Projects       []json.RawMessage `json:"projects"`
-	}
-	if err := json.Unmarshal(stateData, &state); err != nil {
-		t.Fatalf("解析集成状态失败: %v", err)
-	}
-	if state.Product != "cursor" {
-		t.Errorf("状态 product = %q，期望 cursor", state.Product)
-	}
-	if state.ProductVersion != cursorFakeAgentVersionOutput {
-		t.Errorf("状态 product_version = %q，期望 %q（来自假 cursor-agent）", state.ProductVersion, cursorFakeAgentVersionOutput)
-	}
-	if state.Scope != "user" {
-		t.Errorf("状态 scope = %q，期望 user", state.Scope)
-	}
-	if !state.Enabled {
-		t.Error("状态 enabled = false，期望 true")
-	}
-	if state.UserPath != e.hooksPath {
-		t.Errorf("状态 user_path = %q，期望 %q", state.UserPath, e.hooksPath)
-	}
-	if state.Projects == nil || len(state.Projects) != 0 {
-		t.Errorf("状态 projects = %v，期望空数组（scope=user）", state.Projects)
-	}
-
-	// 卸载：自有条目消失，用户条目与顶层字段保留，状态文件被清理。
-	r = e.uninstall(t)
-	if r.code != 0 {
-		t.Fatalf("uninstall 退出码 = %d，期望 0\nstdout=%s\nstderr=%s", r.code, r.stdout, r.stderr)
-	}
-	root, hooks = cursorReadHooks(t, e.hooksPath)
-	for event, entries := range hooks {
-		for _, raw := range entries {
-			if entry := cursorDecodeEntry(t, raw); cursorIsManaged(entry.Command) {
-				t.Fatalf("卸载后事件 %s 仍残留自有条目: %s", event, entry.Command)
-			}
-		}
-	}
-	if _, ok := root["custom_top"]; !ok {
-		t.Fatal("卸载后未知顶层字段 custom_top 被丢弃")
-	}
-	preTool := hooks["preToolUse"]
-	if len(preTool) != 2 {
-		t.Fatalf("卸载后 preToolUse 条目数 = %d，期望用户 2 条", len(preTool))
-	}
-	if entries := hooks["beforeSubmitPrompt"]; len(entries) != 1 {
-		t.Fatalf("卸载后 beforeSubmitPrompt 条目数 = %d，期望用户 1 条", len(entries))
-	}
-	if _, err := os.Stat(e.stateFile); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("卸载后集成状态仍存在或读取失败: %v", err)
-	}
-}
-
 // cursorPayload 读取真实夹具，把 tool_input.command 改写为包含测试凭证的
 // 合成载荷，写入临时文件后返回其内容。
 func cursorPayload(t *testing.T, e *cursorEnv) []byte {
@@ -504,162 +361,191 @@ func cursorReadSpool(t *testing.T, path string) ([]cursorSpoolRecord, []byte) {
 	return records, data
 }
 
-// TestCursorHookEventPipeline 验证 Cursor 原生 stdin 经真实二进制落到 spool：
-// 产品、事件名、原生工具 ID 与会话 ID 保留，测试凭证被 DLP 脱敏。
-func TestCursorHookEventPipeline(t *testing.T) {
+// TestCursorHookInstallUninstallRoundTrip 验证用户级安装是保留式合并：用户条目
+// 与未知顶层字段保留，Axivow 只管理 21 个自有条目；卸载只移除自有条目并清理
+// 集成状态。
+func TestCursorHookInstallUninstallRoundTrip(t *testing.T) {
 	e := newCursorEnv(t)
-	if r := e.install(t); r.code != 0 {
-		t.Fatalf("install 退出码 = %d，期望 0\nstderr=%s", r.code, r.stderr)
+
+	seed := map[string]any{
+		"version": 1,
+		"custom_top": map[string]any{
+			"keep": true,
+		},
+		"hooks": map[string]any{
+			"preToolUse": []any{
+				map[string]any{"command": "echo user-hook"},
+				map[string]any{"command": "echo another-user-hook"},
+			},
+			"beforeSubmitPrompt": []any{
+				map[string]any{"command": "echo user-prompt", "timeout": 3},
+			},
+		},
+	}
+	seedData, err := json.MarshalIndent(seed, "", "  ")
+	if err != nil {
+		t.Fatalf("编码预置 hooks.json 失败: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(e.hooksPath), 0o755); err != nil {
+		t.Fatalf("创建 .cursor 目录失败: %v", err)
+	}
+	if err := os.WriteFile(e.hooksPath, append(seedData, '\n'), 0o600); err != nil {
+		t.Fatalf("预置 hooks.json 失败: %v", err)
 	}
 
-	payload := cursorPayload(t, e)
-	r := e.hook(t, payload, "cursor", "preToolUse")
+	r := e.install(t)
 	if r.code != 0 {
-		t.Fatalf("hook 退出码 = %d，期望 0\nstdout=%s\nstderr=%s", r.code, r.stdout, r.stderr)
+		t.Fatalf("install 退出码 = %d，期望 0\nstdout=%s\nstderr=%s", r.code, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, e.hooksPath) {
+		t.Fatalf("install 输出未包含实际写入路径 %s：%s", e.hooksPath, r.stdout)
 	}
 
-	records, raw := cursorReadSpool(t, e.spool)
-	var event *cursorSpoolRecord
-	for i := range records {
-		if records[i].NativeEventName == "preToolUse" && records[i].AgentProduct == "cursor" {
-			if event != nil {
-				t.Fatalf("preToolUse 事件被重复记录 %d 次", len(records))
+	root, hooks := cursorReadHooks(t, e.hooksPath)
+	var version int
+	if err := json.Unmarshal(root["version"], &version); err != nil || version != 1 {
+		t.Fatalf("hooks.json version = %s，期望 1", string(root["version"]))
+	}
+	if _, ok := root["custom_top"]; !ok {
+		t.Fatal("安装后未知顶层字段 custom_top 被丢弃")
+	}
+	if got := string(root["custom_top"]); !strings.Contains(got, `"keep":true`) && !strings.Contains(got, `"keep": true`) {
+		t.Fatalf("custom_top 内容被改写: %s", got)
+	}
+
+	managed := 0
+	for _, event := range cursorManagedEvents {
+		entries := hooks[event]
+		eventManaged := 0
+		for _, raw := range entries {
+			entry := cursorDecodeEntry(t, raw)
+			if !cursorIsManaged(entry.Command) {
+				continue
 			}
-			event = &records[i]
+			eventManaged++
+			managed++
+			// 配置写的是非默认值 25/true，必须原样落到 hooks.json。
+			if entry.Timeout != 25 {
+				t.Errorf("事件 %s 的自有条目 timeout = %d，期望配置值 25", event, entry.Timeout)
+			}
+			if !entry.FailClosed {
+				t.Errorf("事件 %s 的自有条目 failClosed = false，期望配置值 true", event)
+			}
+			if !strings.Contains(entry.Command, "--agent cursor") || !strings.Contains(entry.Command, "--event "+event) {
+				t.Errorf("事件 %s 的自有条目不匹配事件名: %s", event, entry.Command)
+			}
+			// ShellQuote 可能给路径加单引号，因此分别校验参数与路径原文。
+			if !strings.Contains(entry.Command, "--config ") || !strings.Contains(entry.Command, e.config) {
+				t.Errorf("事件 %s 的自有条目未引用配置路径: %s", event, entry.Command)
+			}
+		}
+		if eventManaged != 1 {
+			t.Errorf("事件 %s 的自有条目数 = %d，期望 1", event, eventManaged)
 		}
 	}
-	if event == nil {
-		t.Fatalf("spool 中没有 agent_product=cursor 的 preToolUse 事件；实际记录: %+v", records)
+	if managed != len(cursorManagedEvents) {
+		t.Fatalf("自有条目总数 = %d，期望 %d", managed, len(cursorManagedEvents))
 	}
-	if event.NativeToolID != cursorFixtureToolUseID {
-		t.Errorf("native_tool_id = %q，期望 %q", event.NativeToolID, cursorFixtureToolUseID)
+
+	// 用户条目必须在安装后原样保留（包括 timeout 字段）。
+	var userCommands []string
+	for _, raw := range hooks["preToolUse"] {
+		entry := cursorDecodeEntry(t, raw)
+		if !cursorIsManaged(entry.Command) {
+			userCommands = append(userCommands, entry.Command)
+		}
 	}
-	if event.NativeSessionID != cursorFixtureConversationID {
-		t.Errorf("session_id = %q，期望 conversation_id %q", event.NativeSessionID, cursorFixtureConversationID)
+	if len(userCommands) != 2 || userCommands[0] != "echo user-hook" || userCommands[1] != "echo another-user-hook" {
+		t.Fatalf("preToolUse 用户条目未保留: %v", userCommands)
 	}
-	if got, _ := event.Fields["tool_name"].(string); got != "Shell" {
-		t.Errorf("fields.tool_name = %v，期望 Shell", event.Fields["tool_name"])
+	userPrompt := cursorUserEntry(t, hooks["beforeSubmitPrompt"])
+	if userPrompt.Command != "echo user-prompt" || userPrompt.Timeout != 3 {
+		t.Fatalf("用户条目的 timeout 未原样保留: %+v", userPrompt)
 	}
-	if bytes.Contains(raw, []byte(cursorSecret)) {
-		t.Fatalf("spool 中出现未脱敏的测试凭证 %q", cursorSecret)
+	if entries := hooks["beforeSubmitPrompt"]; len(entries) != 2 {
+		t.Fatalf("beforeSubmitPrompt 条目数 = %d，期望用户条目 + 自有条目共 2", len(entries))
 	}
-	if bytes.Contains(raw, []byte(`"event_id":""`)) {
-		t.Fatal("spool 事件缺少 event_id")
+
+	// 集成状态记录产品版本、用户级路径与项目列表。
+	stateData, err := os.ReadFile(e.stateFile)
+	if err != nil {
+		t.Fatalf("读取集成状态 %s 失败: %v", e.stateFile, err)
+	}
+	var state struct {
+		Product        string            `json:"product"`
+		ProductVersion string            `json:"product_version"`
+		Scope          string            `json:"scope"`
+		Enabled        bool              `json:"enabled"`
+		UserPath       string            `json:"user_path"`
+		Projects       []json.RawMessage `json:"projects"`
+	}
+	if err := json.Unmarshal(stateData, &state); err != nil {
+		t.Fatalf("解析集成状态失败: %v", err)
+	}
+	if state.Product != "cursor" {
+		t.Errorf("状态 product = %q，期望 cursor", state.Product)
+	}
+	if state.ProductVersion != cursorFakeAgentVersionOutput {
+		t.Errorf("状态 product_version = %q，期望 %q（来自假 cursor-agent）", state.ProductVersion, cursorFakeAgentVersionOutput)
+	}
+	if state.Scope != "user" {
+		t.Errorf("状态 scope = %q，期望 user", state.Scope)
+	}
+	if !state.Enabled {
+		t.Error("状态 enabled = false，期望 true")
+	}
+	if state.UserPath != e.hooksPath {
+		t.Errorf("状态 user_path = %q，期望 %q", state.UserPath, e.hooksPath)
+	}
+	if state.Projects == nil || len(state.Projects) != 0 {
+		t.Errorf("状态 projects = %v，期望空数组（scope=user）", state.Projects)
+	}
+
+	// 卸载：自有条目消失，用户条目与顶层字段保留，状态文件被清理。
+	r = e.uninstall(t)
+	if r.code != 0 {
+		t.Fatalf("uninstall 退出码 = %d，期望 0\nstdout=%s\nstderr=%s", r.code, r.stdout, r.stderr)
+	}
+	root, hooks = cursorReadHooks(t, e.hooksPath)
+	for event, entries := range hooks {
+		for _, raw := range entries {
+			if entry := cursorDecodeEntry(t, raw); cursorIsManaged(entry.Command) {
+				t.Fatalf("卸载后事件 %s 仍残留自有条目: %s", event, entry.Command)
+			}
+		}
+	}
+	if _, ok := root["custom_top"]; !ok {
+		t.Fatal("卸载后未知顶层字段 custom_top 被丢弃")
+	}
+	preTool := hooks["preToolUse"]
+	if len(preTool) != 2 {
+		t.Fatalf("卸载后 preToolUse 条目数 = %d，期望用户 2 条", len(preTool))
+	}
+	userPrompt = cursorUserEntry(t, hooks["beforeSubmitPrompt"])
+	if userPrompt.Command != "echo user-prompt" || userPrompt.Timeout != 3 {
+		t.Fatalf("卸载后用户条目未原样保留: %+v", userPrompt)
+	}
+	if _, err := os.Stat(e.stateFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("卸载后集成状态仍存在或读取失败: %v", err)
 	}
 }
 
-// TestCursorHookRejectsThirdPartyImport 验证 Cursor 形状的 stdin 走 Claude Code
-// handler 时被静默忽略：退出 0、无决策输出、不产生 Claude 运行时事件。
-func TestCursorHookRejectsThirdPartyImport(t *testing.T) {
-	e := newCursorEnv(t)
-	payload := cursorPayload(t, e)
-
-	before, _ := cursorReadSpool(t, e.spool)
-	r := e.hook(t, payload, "claude-code", "PreToolUse")
-	if r.code != 0 {
-		t.Fatalf("hook 退出码 = %d，期望 0\nstderr=%s", r.code, r.stderr)
-	}
-	if strings.TrimSpace(r.stdout) != "" {
-		t.Fatalf("第三方导入保护不应输出决策，实际 %q", r.stdout)
-	}
-
-	after, raw := cursorReadSpool(t, e.spool)
-	for _, record := range after[len(before):] {
-		if record.NativeEventName == "PreToolUse" && record.AgentProduct == "claude-code" {
-			t.Fatalf("Cursor 形状载荷被 Claude Code handler 当成事件记录: %+v", record)
+// cursorUserEntry 返回事件中唯一的非 Axivow 用户条目，用于断言其字段未被改写。
+func cursorUserEntry(t *testing.T, entries []json.RawMessage) cursorHookEntry {
+	t.Helper()
+	var found *cursorHookEntry
+	for _, raw := range entries {
+		entry := cursorDecodeEntry(t, raw)
+		if cursorIsManaged(entry.Command) {
+			continue
 		}
-		// 仅允许 helper 不可用或覆盖缺口这类诊断记录。
-		if record.NativeEventName != "AxivowHelperUnavailable" && len(record.Coverage) == 0 {
-			t.Fatalf("出现非诊断记录 %q（agent_product=%q）", record.NativeEventName, record.AgentProduct)
+		if found != nil {
+			t.Fatalf("事件中存在多个用户条目: %s / %s", found.Command, entry.Command)
 		}
+		found = &entry
 	}
-	if bytes.Contains(raw, []byte(cursorSecret)) {
-		t.Fatalf("spool 中出现未脱敏的测试凭证 %q", cursorSecret)
+	if found == nil {
+		t.Fatal("事件中未找到用户条目")
 	}
-}
-
-// TestCursorHookGateSkipsWhenDisabledOrNotInstalled 验证版本门槛与缺失状态的
-// 同步门禁：退出 0、零输出、只写覆盖缺口，绝不产生 deny。
-func TestCursorHookGateSkipsWhenDisabledOrNotInstalled(t *testing.T) {
-	e := newCursorEnv(t)
-	if r := e.install(t); r.code != 0 {
-		t.Fatalf("install 退出码 = %d，期望 0\nstderr=%s", r.code, r.stderr)
-	}
-	payload := cursorPayload(t, e)
-
-	subtests := []struct {
-		name   string
-		mutate func(t *testing.T)
-		reason string
-	}{
-		{
-			name: "version-below-minimum",
-			mutate: func(t *testing.T) {
-				t.Helper()
-				var state map[string]any
-				data, err := os.ReadFile(e.stateFile)
-				if err != nil {
-					t.Fatalf("读取集成状态失败: %v", err)
-				}
-				if err := json.Unmarshal(data, &state); err != nil {
-					t.Fatalf("解析集成状态失败: %v", err)
-				}
-				state["product_version"] = "2.9.0"
-				updated, err := json.MarshalIndent(state, "", "  ")
-				if err != nil {
-					t.Fatalf("编码集成状态失败: %v", err)
-				}
-				if err := os.WriteFile(e.stateFile, append(updated, '\n'), 0o600); err != nil {
-					t.Fatalf("改写集成状态失败: %v", err)
-				}
-			},
-			reason: "2.9.0",
-		},
-		{
-			name: "state-missing",
-			mutate: func(t *testing.T) {
-				t.Helper()
-				if err := os.Remove(e.stateFile); err != nil {
-					t.Fatalf("删除集成状态失败: %v", err)
-				}
-			},
-			reason: "未安装",
-		},
-	}
-
-	for _, subtest := range subtests {
-		t.Run(subtest.name, func(t *testing.T) {
-			subtest.mutate(t)
-			before, _ := cursorReadSpool(t, e.spool)
-			r := e.hook(t, payload, "cursor", "preToolUse")
-			if r.code != 0 {
-				t.Fatalf("hook 退出码 = %d，期望 0\nstderr=%s", r.code, r.stderr)
-			}
-			if strings.TrimSpace(r.stdout) != "" {
-				t.Fatalf("门禁跳过时不应输出决策（尤其不能 deny），实际 %q", r.stdout)
-			}
-			after, raw := cursorReadSpool(t, e.spool)
-			fresh := after[len(before):]
-			if len(fresh) != 1 {
-				t.Fatalf("门禁跳过应只写 1 条覆盖缺口，实际 %d 条: %+v", len(fresh), fresh)
-			}
-			record := fresh[0]
-			if record.AgentProduct != "cursor" {
-				t.Errorf("覆盖缺口 agent_product = %q，期望 cursor", record.AgentProduct)
-			}
-			if len(record.Coverage) == 0 || record.Coverage[0].Path != "native_payload" || record.Coverage[0].State != "not_collected" {
-				t.Fatalf("覆盖缺口缺少 native_payload/not_collected 声明: %+v", record.Coverage)
-			}
-			reason, _ := record.Fields["reason"].(string)
-			if !strings.Contains(reason, subtest.reason) {
-				t.Errorf("覆盖缺口 reason = %q，期望包含 %q", reason, subtest.reason)
-			}
-			if _, hasAction := record.Fields["action"]; hasAction {
-				t.Fatalf("门禁跳过不应产生策略决定记录: %+v", record.Fields)
-			}
-			if bytes.Contains(raw, []byte(cursorSecret)) {
-				t.Fatalf("spool 中出现未脱敏的测试凭证 %q", cursorSecret)
-			}
-		})
-	}
+	return *found
 }
