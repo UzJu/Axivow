@@ -333,7 +333,7 @@ integrations:
   - `TestParseKiloEnvelopePreservesUnknownFieldNamesNotValues`：未知字段只出现在 `UnknownFields` 的名称/类型清单，不保留原始值。
   - `TestNormalizeToolBefore`：tool_name、tool_input、tool_use_id、cwd、session id、native event 正确。
   - `TestNormalizeToolAfterCapsOutput`：超过 32 KiB 的输出截断并标 `truncated`。
-  - `TestNormalizeChatMessageDropsAttachmentContent`：只保留附件类型/数量/大小/哈希，不保留 data URL 或正文。
+  - `TestNormalizeChatMessageDropsAttachmentContent`：只保留附件类型/数量/大小，不读取内容做哈希，不保留 data URL 或正文。
   - `TestNormalizePermissionAskedDropsMetadata`：保留 permission 类型/pattern，丢弃 `mcpInput`/`commands`。
   - `TestNormalizeSessionErrorDropsResponseBody`：只保留错误名/状态码/可重试标志。
   - `TestInvalidJSONAndOversizeFailClosedForParsingButOpenForExecution`：不产生决策、stdout 为空、记录覆盖缺口。
@@ -346,7 +346,7 @@ integrations:
   - `command.execute.before` → `command`（名称）、`arguments` 经 DLP；不保留展开后的 parts 全文。
   - `event.session.created/status/compacted` → `bus_event`；status 只保留 `type`。
   - `event.session.error` → `error`（name/statusCode/retryable）。
-  - `event.permission.asked` → `permission_type`、`permission_patterns`（截断/去重）、`tool_name`（若存在）。
+  - `event.permission.asked` → `permission_type`、`permission_patterns`（截断/去重）；不派生 `tool_name`（它只来自工具事件的 `tool` 字段）。
   - `event.permission.replied` → `permission_reply`。
   - `event.file.edited`/`file.watcher.updated` → `file_path`。
   - `event.command.executed` → `command`（名称）、`arguments` 经 DLP。
