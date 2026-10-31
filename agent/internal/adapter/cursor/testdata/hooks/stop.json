@@ -1,0 +1,21 @@
+{
+  "conversation_id": "3f6b1c8e-4a10-4c2d-9e35-7a8b9c0d1e2f",
+  "generation_id": "gen_01J9Y7B4C5D6E7F8G9H0J1K2L3",
+  "model": "gpt-5.2",
+  "model_id": "gpt-5.2-2026-01-15",
+  "model_params": [
+    {
+      "id": "temperature",
+      "value": 0.2
+    }
+  ],
+  "hook_event_name": "stop",
+  "cursor_version": "3.2.16",
+  "workspace_roots": [
+    "/home/dev/acme-api"
+  ],
+  "user_email": "dev@example.test",
+  "transcript_path": "/home/dev/.cursor/projects/acme-api/agent-transcripts/3f6b1c8e-4a10-4c2d-9e35-7a8b9c0d1e2f.jsonl",
+  "status": "completed",
+  "loop_count": 0
+}
