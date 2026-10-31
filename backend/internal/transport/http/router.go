@@ -13,26 +13,30 @@ import (
 // Options carries the dependencies and bounded session/auth parameters the
 // HTTP layer needs. The app package maps config.Config into it.
 type Options struct {
-	Logger             *slog.Logger
-	Identity           identity.Store
-	Inventory          inventory.Store
-	CA                 *identity.CA
-	SessionIdle        time.Duration
-	SessionAbsolute    time.Duration
-	EnrollmentTTL      time.Duration
-	LoginMaxFailures   int
-	LoginFailureWindow time.Duration
-	LoginLockDuration  time.Duration
+	Logger              *slog.Logger
+	Identity            identity.Store
+	Inventory           inventory.Store
+	Assets              inventory.AssetStore
+	CA                  *identity.CA
+	SessionIdle         time.Duration
+	SessionAbsolute     time.Duration
+	EnrollmentTTL       time.Duration
+	SkillUploadMaxBytes int64
+	LoginMaxFailures    int
+	LoginFailureWindow  time.Duration
+	LoginLockDuration   time.Duration
 }
 
 type server struct {
 	logger          *slog.Logger
 	identity        identity.Store
 	inventory       inventory.Store
+	assets          inventory.AssetStore
 	ca              *identity.CA
 	sessionIdle     time.Duration
 	sessionAbsolute time.Duration
 	enrollmentTTL   time.Duration
+	skillUploadMax  int64
 	limiter         *loginRateLimiter
 }
 
@@ -46,10 +50,12 @@ func NewRouter(opts Options) http.Handler {
 		logger:          logger,
 		identity:        opts.Identity,
 		inventory:       opts.Inventory,
+		assets:          opts.Assets,
 		ca:              opts.CA,
 		sessionIdle:     opts.SessionIdle,
 		sessionAbsolute: opts.SessionAbsolute,
 		enrollmentTTL:   opts.EnrollmentTTL,
+		skillUploadMax:  opts.SkillUploadMaxBytes,
 		limiter:         newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 	}
 
@@ -86,6 +92,13 @@ func NewRouter(opts Options) http.Handler {
 	// Agent-facing enrollment is authenticated by the one-time code header, not
 	// a web session.
 	mux.Handle("POST /api/v1/agent/enroll", s.requestID(http.HandlerFunc(s.handleEnrollAgent)))
+	mux.Handle("PUT /api/v1/agent/skill-contents/{sha256}", s.requestID(http.HandlerFunc(s.handleUploadSkillContent)))
+
+	// Assets.
+	mux.Handle("GET /api/v1/assets", s.wrap(s.handleListAssets, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/assets/{id}", s.wrap(s.handleGetAsset, identity.PermAssetsRead))
+	mux.Handle("PATCH /api/v1/assets/{id}/approval", s.wrap(s.handleApproveAsset, identity.PermAssetsApprove))
+	mux.Handle("GET /api/v1/assets/{id}/content", s.wrap(s.handleGetAssetContent, identity.PermAssetsContentRead))
 
 	return mux
 }
