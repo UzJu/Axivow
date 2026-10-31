@@ -17,3 +17,5 @@ auth:
   login_lock_duration: "15m"
 enrollment:
   token_ttl: "15m"
+assets:
+  skill_upload_max_bytes: 52428800  # 50 MiB

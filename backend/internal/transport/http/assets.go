@@ -1,0 +1,186 @@
+package httptransport
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/UzJu/Axivow/backend/internal/inventory"
+)
+
+func (s *server) handleListAssets(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	filter := inventory.AssetFilter{AssetType: inventory.AssetType(r.URL.Query().Get("asset_type"))}
+	if ap := r.URL.Query().Get("approved"); ap != "" {
+		v := ap == "true"
+		filter.Approved = &v
+	}
+	assets, next, err := s.assets.ListAssets(r.Context(), p.User.OrganizationID, r.URL.Query().Get("cursor"), parseLimit(r), filter)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询资产失败")
+		return
+	}
+	if assets == nil {
+		assets = []inventory.Asset{}
+	}
+	writeList(w, assets, next)
+}
+
+type assetDetail struct {
+	inventory.Asset
+	Versions      []inventory.AssetVersion             `json:"versions"`
+	Relationships []inventory.AssetRelationship        `json:"relationships"`
+	Observations  []inventory.EndpointAssetObservation `json:"observations"`
+}
+
+func (s *server) handleGetAsset(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	assetID := r.PathValue("id")
+	asset, err := s.assets.GetAsset(r.Context(), p.User.OrganizationID, assetID)
+	if err != nil {
+		if errors.Is(err, inventory.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "not_found", "资产不存在")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询资产失败")
+		return
+	}
+	versions, _ := s.assets.GetAssetVersions(r.Context(), p.User.OrganizationID, assetID)
+	relationships, _ := s.assets.GetAssetRelationships(r.Context(), p.User.OrganizationID, assetID)
+	observations, _ := s.assets.GetAssetObservations(r.Context(), p.User.OrganizationID, assetID)
+	if versions == nil {
+		versions = []inventory.AssetVersion{}
+	}
+	if relationships == nil {
+		relationships = []inventory.AssetRelationship{}
+	}
+	if observations == nil {
+		observations = []inventory.EndpointAssetObservation{}
+	}
+	writeJSON(w, http.StatusOK, assetDetail{
+		Asset:         asset,
+		Versions:      versions,
+		Relationships: relationships,
+		Observations:  observations,
+	})
+}
+
+type assetApprovalRequest struct {
+	Approved bool    `json:"approved"`
+	OwnerID  *string `json:"owner_id"`
+	Reason   string  `json:"reason"`
+}
+
+func (s *server) handleApproveAsset(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	var req assetApprovalRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
+		return
+	}
+	asset, err := s.assets.ApproveAsset(r.Context(), p.User.OrganizationID, r.PathValue("id"), req.Approved, req.OwnerID)
+	if err != nil {
+		if errors.Is(err, inventory.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "not_found", "资产不存在")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "更新审批状态失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, asset)
+}
+
+func (s *server) handleGetAssetContent(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	assetID := r.PathValue("id")
+	versions, err := s.assets.GetAssetVersions(r.Context(), p.User.OrganizationID, assetID)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询资产内容失败")
+		return
+	}
+	var contentHash string
+	for _, v := range versions {
+		if v.ContentHash != "" {
+			contentHash = v.ContentHash
+			break
+		}
+	}
+	if contentHash == "" {
+		writeError(w, r, http.StatusNotFound, "not_found", "资产没有已上传的 Skill 内容")
+		return
+	}
+	content, err := s.assets.GetSkillContent(r.Context(), p.User.OrganizationID, contentHash)
+	if err != nil {
+		writeError(w, r, http.StatusNotFound, "not_found", "Skill 内容不存在")
+		return
+	}
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Length", strconv.FormatInt(int64(len(content.Archive)), 10))
+	_, _ = w.Write(content.Archive)
+}
+
+// handleUploadSkillContent receives a complete, authorized Skill archive. It
+// is agent-facing; in deployment the reverse proxy terminates mTLS, and the
+// organization is resolved to the single deployment org.
+func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request) {
+	sha := strings.ToLower(r.PathValue("sha256"))
+	if len(sha) != 64 {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "sha256 无效")
+		return
+	}
+	if r.Header.Get("Idempotency-Key") == "" {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "缺少 Idempotency-Key")
+		return
+	}
+
+	org, err := s.identity.GetOrganization(r.Context())
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "上传失败")
+		return
+	}
+
+	body := http.MaxBytesReader(w, r.Body, s.skillUploadMax+1)
+	data, err := io.ReadAll(body)
+	if err != nil {
+		writeError(w, r, http.StatusRequestEntityTooLarge, "too_large", "内容超过上传上限")
+		return
+	}
+	if int64(len(data)) > s.skillUploadMax {
+		writeError(w, r, http.StatusRequestEntityTooLarge, "too_large", "内容超过上传上限")
+		return
+	}
+	if declared := r.ContentLength; declared >= 0 && int64(len(data)) != declared {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "声明长度与实际字节数不一致")
+		return
+	}
+
+	sum := sha256.Sum256(data)
+	actual := hex.EncodeToString(sum[:])
+	if actual != sha {
+		writeError(w, r, http.StatusUnprocessableEntity, "hash_mismatch", "内容哈希不匹配，未保存")
+		return
+	}
+
+	exists, err := s.assets.SkillContentExists(r.Context(), org.ID, sha)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "上传失败")
+		return
+	}
+	if exists {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err := s.assets.StoreSkillContent(r.Context(), org.ID, inventory.SkillContent{
+		SHA256:   sha,
+		Archive:  data,
+		ByteSize: int64(len(data)),
+	}); err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "上传失败")
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+}

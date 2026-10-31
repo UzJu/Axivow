@@ -58,16 +58,18 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	}
 
 	handler := httptransport.NewRouter(httptransport.Options{
-		Logger:             logger,
-		Identity:           store,
-		Inventory:          store,
-		CA:                 ca,
-		SessionIdle:        cfg.Session.IdleTimeout.D(),
-		SessionAbsolute:    cfg.Session.AbsoluteTimeout.D(),
-		EnrollmentTTL:      cfg.Enrollment.TokenTTL.D(),
-		LoginMaxFailures:   cfg.Auth.LoginMaxFailures,
-		LoginFailureWindow: cfg.Auth.LoginFailureWindow.D(),
-		LoginLockDuration:  cfg.Auth.LoginLockDuration.D(),
+		Logger:              logger,
+		Identity:            store,
+		Inventory:           store,
+		Assets:              store,
+		CA:                  ca,
+		SessionIdle:         cfg.Session.IdleTimeout.D(),
+		SessionAbsolute:     cfg.Session.AbsoluteTimeout.D(),
+		EnrollmentTTL:       cfg.Enrollment.TokenTTL.D(),
+		SkillUploadMaxBytes: cfg.Assets.SkillUploadMaxBytes,
+		LoginMaxFailures:    cfg.Auth.LoginMaxFailures,
+		LoginFailureWindow:  cfg.Auth.LoginFailureWindow.D(),
+		LoginLockDuration:   cfg.Auth.LoginLockDuration.D(),
 	})
 
 	server := &http.Server{

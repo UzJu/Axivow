@@ -44,6 +44,7 @@ type Config struct {
 	Session    Session    `yaml:"session"`
 	Auth       Auth       `yaml:"auth"`
 	Enrollment Enrollment `yaml:"enrollment"`
+	Assets     Assets     `yaml:"assets"`
 }
 
 // Database holds the PostgreSQL connection. Password is never stored in YAML;
@@ -76,6 +77,11 @@ type Auth struct {
 // Enrollment controls one-time enrollment token lifetime.
 type Enrollment struct {
 	TokenTTL Duration `yaml:"token_ttl"`
+}
+
+// Assets controls Skill content upload limits.
+type Assets struct {
+	SkillUploadMaxBytes int64 `yaml:"skill_upload_max_bytes"`
 }
 
 // Load reads and strictly validates the YAML config at path, then loads the
@@ -161,6 +167,9 @@ func (c Config) validate(path string) error {
 	}
 	if c.Enrollment.TokenTTL.D() <= 0 {
 		return fmt.Errorf("配置文件 %q 的 enrollment.token_ttl 必须为正数", path)
+	}
+	if c.Assets.SkillUploadMaxBytes <= 0 {
+		return fmt.Errorf("配置文件 %q 的 assets.skill_upload_max_bytes 必须为正数", path)
 	}
 	return nil
 }

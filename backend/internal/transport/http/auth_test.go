@@ -68,16 +68,18 @@ func newTestServer(t *testing.T) http.Handler {
 	}
 
 	return NewRouter(Options{
-		Logger:             slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Identity:           store,
-		Inventory:          store,
-		CA:                 ca,
-		SessionIdle:        30 * time.Minute,
-		SessionAbsolute:    12 * time.Hour,
-		EnrollmentTTL:      15 * time.Minute,
-		LoginMaxFailures:   5,
-		LoginFailureWindow: 10 * time.Minute,
-		LoginLockDuration:  15 * time.Minute,
+		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Identity:            store,
+		Inventory:           store,
+		Assets:              store,
+		CA:                  ca,
+		SessionIdle:         30 * time.Minute,
+		SessionAbsolute:     12 * time.Hour,
+		EnrollmentTTL:       15 * time.Minute,
+		SkillUploadMaxBytes: 50 << 20,
+		LoginMaxFailures:    5,
+		LoginFailureWindow:  10 * time.Minute,
+		LoginLockDuration:   15 * time.Minute,
 	})
 }
 
