@@ -1,0 +1,66 @@
+// Package policy 负责平台策略的版本、验证、发布与下发状态。
+package policy
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// ErrNotFound is returned when a policy or revision does not exist in scope.
+var ErrNotFound = errors.New("policy: not found")
+
+// Mode is the policy enforcement mode.
+type Mode string
+
+const (
+	ModeObserve Mode = "observe"
+	ModeBlock   Mode = "block"
+)
+
+// Status is the lifecycle state of a policy or revision.
+type Status string
+
+const (
+	StatusDraft            Status = "draft"
+	StatusValidated        Status = "validated"
+	StatusObservePublished Status = "observe_published"
+	StatusBlockPublished   Status = "block_published"
+	StatusSuperseded       Status = "superseded"
+	StatusRolledBack       Status = "rolled_back"
+)
+
+// Policy is a platform-owned versioned Observe/Block configuration.
+type Policy struct {
+	ID              string    `json:"id"`
+	OrganizationID  string    `json:"-"`
+	Name            string    `json:"name"`
+	Mode            Mode      `json:"mode"`
+	Status          Status    `json:"status"`
+	CurrentRevision int       `json:"current_revision"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// Revision is an immutable revision of a policy, stored as canonical YAML.
+type Revision struct {
+	ID             string    `json:"id"`
+	OrganizationID string    `json:"-"`
+	PolicyID       string    `json:"policy_id"`
+	Revision       int       `json:"revision"`
+	PolicyYAML     string    `json:"policy_yaml"`
+	Hash           string    `json:"hash"`
+	Status         Status    `json:"status"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// Store is the persistence port for policy lifecycle.
+type Store interface {
+	ListPolicies(ctx context.Context, orgID, cursor string, limit int) ([]Policy, string, error)
+	GetPolicy(ctx context.Context, orgID, policyID string) (Policy, error)
+	CreatePolicy(ctx context.Context, orgID, name string) (Policy, error)
+	UpsertRevision(ctx context.Context, orgID, policyID string, revision int, yamlText, hash string) (Revision, error)
+	GetRevision(ctx context.Context, orgID, policyID string, revision int) (Revision, error)
+	PublishRevision(ctx context.Context, orgID, policyID string, revision int, mode Mode) (Policy, error)
+	Rollback(ctx context.Context, orgID, policyID string, toRevision int) (Revision, error)
+}

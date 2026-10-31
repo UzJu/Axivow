@@ -8,6 +8,8 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/policy"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
 
 // Options carries the dependencies and bounded session/auth parameters the
@@ -17,6 +19,8 @@ type Options struct {
 	Identity            identity.Store
 	Inventory           inventory.Store
 	Assets              inventory.AssetStore
+	Policies            policy.Store
+	Runtime             runtime.Store
 	CA                  *identity.CA
 	SessionIdle         time.Duration
 	SessionAbsolute     time.Duration
@@ -32,6 +36,8 @@ type server struct {
 	identity        identity.Store
 	inventory       inventory.Store
 	assets          inventory.AssetStore
+	policies        policy.Store
+	runtime         runtime.Store
 	ca              *identity.CA
 	sessionIdle     time.Duration
 	sessionAbsolute time.Duration
@@ -51,6 +57,8 @@ func NewRouter(opts Options) http.Handler {
 		identity:        opts.Identity,
 		inventory:       opts.Inventory,
 		assets:          opts.Assets,
+		policies:        opts.Policies,
+		runtime:         opts.Runtime,
 		ca:              opts.CA,
 		sessionIdle:     opts.SessionIdle,
 		sessionAbsolute: opts.SessionAbsolute,
@@ -99,6 +107,21 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/assets/{id}", s.wrap(s.handleGetAsset, identity.PermAssetsRead))
 	mux.Handle("PATCH /api/v1/assets/{id}/approval", s.wrap(s.handleApproveAsset, identity.PermAssetsApprove))
 	mux.Handle("GET /api/v1/assets/{id}/content", s.wrap(s.handleGetAssetContent, identity.PermAssetsContentRead))
+
+	// Policies.
+	mux.Handle("GET /api/v1/policies", s.wrap(s.handleListPolicies, identity.PermPoliciesRead))
+	mux.Handle("POST /api/v1/policies", s.wrap(s.handleCreatePolicy, identity.PermPoliciesDraft))
+	mux.Handle("GET /api/v1/policies/{id}", s.wrap(s.handleGetPolicy, identity.PermPoliciesRead))
+	mux.Handle("PUT /api/v1/policies/{id}/revisions/{revision}", s.wrap(s.handlePutPolicyRevision, identity.PermPoliciesDraft))
+	mux.Handle("POST /api/v1/policies/{id}/publish", s.wrap(s.handlePublishPolicy, ""))
+	mux.Handle("POST /api/v1/policies/{id}/rollback", s.wrap(s.handleRollbackPolicy, identity.PermPoliciesRollback))
+
+	// Runtime sessions and control actions.
+	mux.Handle("GET /api/v1/sessions", s.wrap(s.handleListSessions, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sessions/{id}/trace", s.wrap(s.handleGetSessionTrace, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/actions", s.wrap(s.handleListActions, identity.PermActionsIssue))
+	mux.Handle("POST /api/v1/actions/kill-switch", s.wrap(s.handleIssueKillSwitch, identity.PermActionsIssue))
+	mux.Handle("POST /api/v1/actions/{id}/recover", s.wrap(s.handleRecoverAction, identity.PermActionsRecover))
 
 	return mux
 }

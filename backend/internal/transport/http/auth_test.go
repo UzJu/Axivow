@@ -72,6 +72,8 @@ func newTestServer(t *testing.T) http.Handler {
 		Identity:            store,
 		Inventory:           store,
 		Assets:              store,
+		Policies:            store,
+		Runtime:             store,
 		CA:                  ca,
 		SessionIdle:         30 * time.Minute,
 		SessionAbsolute:     12 * time.Hour,

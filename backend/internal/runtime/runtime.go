@@ -1,0 +1,88 @@
+// Package runtime 负责 Session/Trace 分析、事件摄入与控制响应动作。
+package runtime
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// ErrNotFound is returned when a session or action does not exist in scope.
+var ErrNotFound = errors.New("runtime: not found")
+
+// SessionStatus is the lifecycle state of an agent session.
+type SessionStatus string
+
+const (
+	SessionActive  SessionStatus = "active"
+	SessionResumed SessionStatus = "resumed"
+	SessionEnded   SessionStatus = "ended"
+	SessionStale   SessionStatus = "stale"
+)
+
+// Session is an agent session keyed by the installation-scoped composite
+// (endpoint_id, os_user_id, agent_instance_id, product, native_session_id).
+type Session struct {
+	ID              string        `json:"id"`
+	OrganizationID  string        `json:"-"`
+	EndpointID      string        `json:"endpoint_id"`
+	OSUserID        string        `json:"os_user_id"`
+	AgentInstanceID string        `json:"agent_instance_id"`
+	AgentProduct    string        `json:"agent_product"`
+	NativeSessionID string        `json:"native_session_id"`
+	SessionIDSource string        `json:"session_id_source"`
+	Status          SessionStatus `json:"status"`
+	Cwd             string        `json:"cwd"`
+	TranscriptPath  string        `json:"transcript_path"`
+	ParentSessionID *string       `json:"parent_session_id"`
+	StartedAt       time.Time     `json:"started_at"`
+	EndedAt         *time.Time    `json:"ended_at"`
+	LastEventAt     *time.Time    `json:"last_event_at"`
+}
+
+// ActionStatus is the lifecycle state of a control action.
+type ActionStatus string
+
+const (
+	ActionRequested    ActionStatus = "requested"
+	ActionAuthorized   ActionStatus = "authorized"
+	ActionSent         ActionStatus = "sent"
+	ActionAcknowledged ActionStatus = "acknowledged"
+	ActionExecuting    ActionStatus = "executing"
+	ActionSucceeded    ActionStatus = "succeeded"
+	ActionFailed       ActionStatus = "failed"
+	ActionUnsupported  ActionStatus = "unsupported"
+	ActionRecovered    ActionStatus = "recovered"
+)
+
+// Action is a control action (kill switch, recover, uninstall).
+type Action struct {
+	ID             string       `json:"id"`
+	OrganizationID string       `json:"-"`
+	Type           string       `json:"type"`
+	TargetType     string       `json:"target_type"`
+	TargetID       string       `json:"target_id"`
+	Status         ActionStatus `json:"status"`
+	Reason         string       `json:"reason"`
+	IdempotencyKey string       `json:"idempotency_key"`
+	CreatedAt      time.Time    `json:"created_at"`
+	CompletedAt    *time.Time   `json:"completed_at"`
+}
+
+// SessionFilter narrows the session listing.
+type SessionFilter struct {
+	EndpointID   string
+	AgentProduct string
+	Status       SessionStatus
+}
+
+// Store is the persistence port for runtime sessions and control actions.
+type Store interface {
+	ListSessions(ctx context.Context, orgID, cursor string, limit int, filter SessionFilter) ([]Session, string, error)
+	GetAgentSession(ctx context.Context, orgID, sessionID string) (Session, error)
+
+	CreateAction(ctx context.Context, orgID string, a Action) (Action, error)
+	GetAction(ctx context.Context, orgID, actionID string) (Action, error)
+	ListActions(ctx context.Context, orgID, cursor string, limit int) ([]Action, string, error)
+	UpdateActionStatus(ctx context.Context, orgID, actionID string, status ActionStatus, reason string) (Action, error)
+}
