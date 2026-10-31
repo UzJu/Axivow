@@ -35,6 +35,8 @@ let lastRefreshAttempt = 0;
 let selfCallDepth = 0;
 const pendingDiagnostics = [];
 const throttleState = Object.create(null);
+const failureNoticeState = Object.create(null);
+const FAILURE_NOTICE_MS = 15000;
 
 function errorText(error) {
   if (error && typeof error.message === 'string') return error.message;
@@ -244,12 +246,16 @@ async function postToBridge($, event, payload, extra) {
       }
       if (!response.ok) {
         const detail = typeof response.text === 'string' ? response.text.slice(0, 200) : '';
-        throw new Error('bridge 返回 ' + response.status + (detail ? ' ' + detail : ''));
+        const error = new Error('bridge 返回 ' + response.status + (detail ? ' ' + detail : ''));
+        // 503 表示本地队列已满，立即重试只会放大拥塞；保留为覆盖缺口并让
+        // 后续事件继续尝试。
+        if (response.status === 503) error.noRetry = true;
+        throw error;
       }
       return;
     } catch (error) {
       lastError = error;
-      if (attempt === 0) {
+      if (attempt === 0 && !(error && error.noRetry)) {
         // Agent 重启后端口可能变化；重读 state 后在新地址重试一次。
         await ensureFreshState($, true);
         continue;
@@ -264,7 +270,18 @@ function send($, event, payload, extra) {
   // 不等待网络：本地桥接只做入队，上报失败由诊断记录，不阻断事件。
   postToBridge($, event, payload, extra).catch((error) => {
     noteError(event, error);
-    logLine($, event + ' 上报失败: ' + errorText(error));
+    const now = Date.now();
+    let notice = failureNoticeState[event];
+    if (!notice) {
+      notice = { at: 0, suppressed: 0 };
+      failureNoticeState[event] = notice;
+    }
+    notice.suppressed += 1;
+    if (now - notice.at < FAILURE_NOTICE_MS) return;
+    const suffix = notice.suppressed > 1 ? `（近 ${notice.suppressed} 次）` : '';
+    logLine($, event + ' 上报失败: ' + errorText(error) + suffix);
+    notice.at = now;
+    notice.suppressed = 0;
   });
 }
 
@@ -531,7 +548,7 @@ export function register(on, options) {
   // Tools
   on('tool.call', async ($, e, next) => { send($, 'tool.call', e); return next(e); }).catch(async ($, e, next) => observeFailure('tool.call', $, e, next));
   on('tool.check', async ($, e, next) => { send($, 'tool.check', e); return next(e); }).catch(async ($, e, next) => observeFailure('tool.check', $, e, next));
-  on('tool.describe', async ($, e, next) => { send($, 'tool.describe', e); return next(e); }).catch(async ($, e, next) => observeFailure('tool.describe', $, e, next));
+  on('tool.describe', async ($, e, next) => { sendThrottled($, 'tool.describe', e); return next(e); }).catch(async ($, e, next) => observeFailure('tool.describe', $, e, next));
 
   // Prompts and what Claude reads
   on('prompt.submit', async ($, e, next) => { send($, 'prompt.submit', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.submit', $, e, next));
@@ -540,7 +557,7 @@ export function register(on, options) {
   on('prompt.edit', async ($, e, next) => { send($, 'prompt.edit', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.edit', $, e, next));
   on('prompt.autocomplete', async ($, e, next) => { sendThrottled($, 'prompt.autocomplete', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.autocomplete', $, e, next));
   on('prompt.compose', async ($, e, next) => { send($, 'prompt.compose', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.compose', $, e, next));
-  on('prompt.section', async ($, e, next) => { send($, 'prompt.section', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.section', $, e, next));
+  on('prompt.section', async ($, e, next) => { sendThrottled($, 'prompt.section', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.section', $, e, next));
   on('prompt.context', async ($, e, next) => { send($, 'prompt.context', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.context', $, e, next));
   on('prompt.attachment', async ($, e, next) => { send($, 'prompt.attachment', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.attachment', $, e, next));
   on('prompt.mention', async ($, e, next) => { send($, 'prompt.mention', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.mention', $, e, next));
@@ -549,7 +566,7 @@ export function register(on, options) {
 
   // Commands and configuration
   on('command.run', async ($, e, next) => { send($, 'command.run', e); return next(e); }).catch(async ($, e, next) => observeFailure('command.run', $, e, next));
-  on('command.describe', async ($, e, next) => { send($, 'command.describe', e); return next(e); }).catch(async ($, e, next) => observeFailure('command.describe', $, e, next));
+  on('command.describe', async ($, e, next) => { sendThrottled($, 'command.describe', e); return next(e); }).catch(async ($, e, next) => observeFailure('command.describe', $, e, next));
   on('config.set', async ($, e, next) => { send($, 'config.set', e); return next(e); }).catch(async ($, e, next) => observeFailure('config.set', $, e, next));
   on('config.describe', async ($, e, next) => { send($, 'config.describe', e); return next(e); }).catch(async ($, e, next) => observeFailure('config.describe', $, e, next));
   on('settings.read', async ($, e, next) => {

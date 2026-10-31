@@ -82,6 +82,9 @@ func (a *App) handleUpgradeOffer(offer *agentv1.UpgradeOffer) *agentv1.UpgradeRe
 	res.Stage = agentv1.UpgradeStage_UPGRADE_STAGE_APPLYING
 	res.Outcome = agentv1.UpgradeOutcome_UPGRADE_OUTCOME_UNSPECIFIED
 	res.Reason = "已替换可执行文件并写入待验证标记；重启后确认版本，确认前不报告成功"
+	// The per-user helper keeps the old DLP code in memory; restart it so Hook
+	// decisions immediately use the new rules.
+	a.restartUserHelpers()
 	// Let the service manager restart the daemon so the new binary can prove
 	// itself. The result frame above is sent before this fires.
 	if a.stop != nil {
