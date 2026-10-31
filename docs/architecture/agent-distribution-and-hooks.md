@@ -201,7 +201,7 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - **交互模型**：Kilo 没有 shell-command/HTTP/MCP-tool/prompt hook；扩展点是进程内 JS/TS 插件。Axivow 只安装全局薄插件 `~/.config/kilo/plugin/axivow.js`（Windows 实际路径未验证，可由 YAML `plugin_dir` 覆盖），不改 Kilo 配置、不写项目目录。
 - **能力边界**：唯一同步控制点是 `tool.execute.before`（只覆盖经过工具流水线的调用）；`tool.execute.after` 只能改写结果、不能阻止副作用；`chat.message`、`command.execute.before` 只观察；`event` 是 fire-and-forget、同 directory、不保证完整。`permission.ask` 在 7.3.0 起运行时无触发点，标 `unsupported`；fail-closed、用户 `!`、skill 模板 shell、PTY、prompt 附件读取和 Kilo 外部 MCP 客户端均为覆盖盲区。
 - **诚实能力**：插件加载失败、`KILO_PURE`、删除插件、项目插件覆盖全局插件都可能导致无保护或改写被撤销；能力状态依赖心跳与版本，Kilo 不返回生效回执，统一使用 `emitted_deny`/`emitted_redact`，不声称 `enforced`。
-- **验证状态**：用户要求全部实机验证在虚拟机 `10.211.55.9` 执行，SSH 与探针执行由控制器负责；实机验证门第 1–10 项均为 `unverified（待虚拟机验证）`。阻断/改写能力在虚拟机验证通过前保持 `unknown`，不以源码结论代替实机结果。
+- **验证状态**：VM 实测（mock provider，Kilo 7.8.18）已完成：第 1、2、3、5、6 项通过，第 4、8、9、10 项部分通过，第 7 项未测。`tool.execute.before` 的 throw/原地改写与 `tool.execute.after` 原地改写已验证；真实模型/provider、VS Code、Windows 与用户 `!`/skill 模板/PTY 绕过仍未验证。
 
 - [Go release history and support policy](https://go.dev/doc/devel/release)
 - [Go minimum requirements](https://go.dev/wiki/MinimumRequirements)
