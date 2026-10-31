@@ -22,6 +22,7 @@
 | Claude Code Mods | 已接线（运行时未验证） | 守护进程启动 loopback bridge；`install --mods-state` 安装插件；observe-only |
 | OS 探针 | 已接线（Windows 未实机验证） | 进程 5s、socket 15s、文件对账 30s，证据作为 `AxivowOSProbe` 事件上报 |
 | 资产与 Skill 上报 | 已贯通（覆盖有限） | Agent 安装资产、插件元数据与插件 Skill、Prompt、模型端点、MCP 参数脱敏、去重、50 MiB 上限、manifest、重试 |
+| Kilo Code adapter | 预览（preview；VS Code/Windows 未验证） | 全局 JS 插件；tool before/after + 白名单观察；不支持 permission deny、fail-closed、用户 `!`/PTY/附件阻断 |
 | Runtime Session/Trace/策略/DLP | 已贯通（覆盖有限） | 事件入库、Session、派生 Span、策略签名与在线推送、离线巡检、Hook 阻断与 PreToolUse 改写可用；Mods 运行时未实机验证 |
 | Skill 评估 | 部分实现 | Worker 消费队列并写静态 findings；AI 与沙箱未实现 |
 | 前端控制台 | 部分实现 | 主要页面已接真实 API；工作区无自动化 E2E |
@@ -116,6 +117,13 @@
 - `nginx.conf` 同时反代管理 API、安装脚本、Agent 注册与 Skill 上传；`client_max_body_size 64m`。
 - `backend.yaml` 增加 `grpc_tls`、`agent.*` 配置；策略签名密钥需预置。
 - 缺口：镜像未构建验证；PostgreSQL 使用浮动 `postgres:18` 标签；浏览器 TLS 未启用而 `cookies_secure: true` 不一致；无健康就绪探针、`compose.production.yaml`、备份/升级脚本；端到端验收未执行。
+
+### 13. Kilo Code adapter — 预览（preview；VS Code/Windows 未验证）
+
+- 接入：只安装全局 JS 插件 `~/.config/kilo/plugin/axivow.js`（Windows 路径未验证，可用 `integrations.kilocode.plugin_dir` 覆盖），只写 Axivow 自有插件与状态文件；不修改 `kilo.json(c)`/`opencode.json(c)` 等 Kilo 自身配置。
+- 已支持：`tool.execute.before` 观察/阻断/原地改写；`tool.execute.after` 观察/改写；`chat.message` 与白名单事件的观察。受控资产发现只记录安装/版本证据、配置路径/大小/SHA-256/符号链接、严格 `kilo.json` 的 MCP 名称，以及项目插件文件风险资产；JSONC 只哈希不解析。
+- 不支持：`permission.ask` 权限弹窗层 deny（Kilo 7.3.0+ 运行时未接线）、fail-closed（插件缺失/删除或 `KILO_PURE` 时 Kilo fail-open）、用户 `!`/skill 模板 shell/PTY/外部 MCP 阻断，以及附件读取前阻断。
+- 验证边界：hook 机制在 VM `10.211.55.9` 以 Kilo 7.8.18 + mock provider 验证；真实模型/provider、真实 VS Code 表面与 Windows 路径未验证。Task 10/11 的合成测试在 VM 执行，本机未运行 Go 测试；结果记录在[实施计划](../superpowers/plans/2026-10-31-kilocode-hook-adapter-implementation-plan.md)对应任务报告（`.superpowers/sdd/2026-10-31-kilocode-hook-adapter-implementation-plan/task-1011-report.md`）中，不写成已验收。
 
 ## 本次自动化验证
 

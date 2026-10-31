@@ -9,11 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/kilocode"
 	"github.com/UzJu/Axivow/agent/internal/config"
+	discoverykilocode "github.com/UzJu/Axivow/agent/internal/discovery/kilocode"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
@@ -36,23 +36,18 @@ func (*KiloCode) InstanceID(home string) string { return kilocode.InstanceID(hom
 // Capabilities probes Kilo without a config path, so it uses the platform
 // default plugin directory and <home>/.axivow as the state directory. An
 // installation that sets integrations.kilocode.plugin_dir or stores state
-// elsewhere is not reflected here until a config-aware probe is wired (Task
-// 10); this result must not be read as proof for a custom layout.
+// elsewhere is not reflected here until a config-aware probe is added; this
+// result must not be read as proof for a custom layout.
 func (*KiloCode) Capabilities(home string) []adapter.Capability {
 	version, _ := kilocode.DetectVersion("")
 	return kilocode.Capabilities(home, "", kiloCodeStateDir(home), version)
 }
 
-// Discover intentionally reports no assets until Kilo asset discovery exists.
-// Complete stays false so an empty result is never presented as a full
-// inventory.
-func (*KiloCode) Discover(context.Context, string, []string) inventory.Snapshot {
-	return inventory.Snapshot{
-		SourceScope:  "kilocode",
-		AgentProduct: "kilocode",
-		Complete:     false,
-		ObservedAt:   time.Now().UTC(),
-	}
+// Discover reports Kilo installation, config-file evidence and project plugin
+// risk assets through the controlled read-only scanner. It never parses JSONC
+// and never records provider keys, env values or file contents.
+func (*KiloCode) Discover(_ context.Context, home string, workspaces []string) inventory.Snapshot {
+	return discoverykilocode.Scan(home, workspaces)
 }
 
 func (*KiloCode) Paths(home, axivowStateDir string) InstallPaths {

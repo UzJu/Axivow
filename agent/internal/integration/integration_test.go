@@ -114,9 +114,11 @@ func TestKiloCodeDescriptorAndDiscovery(t *testing.T) {
 	if snap.SourceScope != "kilocode" || snap.AgentProduct != "kilocode" {
 		t.Fatalf("SourceScope/AgentProduct = %q/%q", snap.SourceScope, snap.AgentProduct)
 	}
-	if snap.Complete || len(snap.Assets) != 0 {
-		t.Fatalf("Task 10 前不得报告完整资产: complete=%v assets=%d", snap.Complete, len(snap.Assets))
+	if !strings.HasPrefix(snap.ScanID, "kilocode-") {
+		t.Fatalf("ScanID = %q，应以 kilocode- 开头", snap.ScanID)
 	}
+	// 空 home 的完整空发现与 VM 上已安装 Kilo 的发现都合法；这里只验证
+	// 快照结构，不假设测试机的 PATH 状态。
 }
 
 func TestKiloCodeCapabilitiesHonestWithoutInstall(t *testing.T) {

@@ -379,6 +379,12 @@ Surface 不伪装：CLI 与 VS Code 共用插件 API；未验证的 surface 报 
 
 在收到“所有验证必须在虚拟机 10.211.55.9 执行”的指示前，曾在 `/tmp/kilocode-verify` 启动本机 harness 做可行性探测；收到指示后立即停止并删除，未运行 `kilo run`/`kilo serve`，未加载探针插件，未产生任何 hook 验证结果。本机 harness 不作为证据；最终结论全部来自 VM 实测。
 
+### 11.3 实现与验收记录
+
+- 实现计划：[Kilo hook adapter 实施计划](../superpowers/plans/2026-10-31-kilocode-hook-adapter-implementation-plan.md)。
+- 受控资产发现（Task 10）与打包/文档（Task 11）的合成测试、本机未执行项和 VM 执行结果记录在计划目录的 `task-1011-report.md`（`.superpowers/sdd/2026-10-31-kilocode-hook-adapter-implementation-plan/`）；本机不运行 Go 测试，以 VM 结果为准。
+- 真实 VS Code 表面与 Windows 路径仍未验收；§11 的 VM mock provider 结论不得写成真实模型或真实客户端验收。
+
 ## 12. 夹具约定
 
 `agent/internal/adapter/kilocode/testdata/events/` 下每个 JSON 文件是一个插件信封完整样例。字段名保持本契约原文；值为可读的虚构数据，不含真实凭据、真实路径或真实会话。
