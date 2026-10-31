@@ -9,6 +9,8 @@ package kilocode
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"unicode/utf8"
@@ -16,17 +18,36 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 )
 
+const (
+	// surfaceSourceField 标记 surface 来自插件启发式回退（信封未提供）。
+	surfaceSourceField = "_axivow_surface_source"
+	// typeIssuesField 记录已知子结构中类型不符而被丢弃的子字段路径与 JSON 类型。
+	typeIssuesField = "_axivow_type_issues"
+)
+
 // normalize 把信封映射为共享 RuntimeEvent。session_id/event/call_id/tool 映射为
 // 原生 ID/事件名，不作为普通字段重复上报。
-func normalize(e HookEvent, _ string) adapter.RuntimeEvent {
+func normalize(e HookEvent, instanceID string) adapter.RuntimeEvent {
 	surface := surfaceOf(e.Surface)
+	sessionID, sessionSource := sessionIdentity(e.SessionID, instanceID)
 	fields := map[string]any{}
 	addStringField(fields, "cwd", e.Cwd)
+	// surface 对每个事件都写入，避免 DLP 覆盖把 surface 标成 not_observed。
+	addStringField(fields, "surface", surface)
+	if strings.TrimSpace(e.Surface) == "" {
+		fields[surfaceSourceField] = "plugin_heuristic"
+	}
+	if len(e.TypeIssues) > 0 {
+		issues := make(map[string]any, len(e.TypeIssues))
+		for path, kind := range e.TypeIssues {
+			issues[path] = kind
+		}
+		fields[typeIssuesField] = issues
+	}
 
 	switch e.Event {
 	case eventPluginLoaded:
 		addStringField(fields, "plugin_version", e.PluginVersion)
-		addStringField(fields, "surface", surface)
 	case eventToolBefore:
 		addStringField(fields, "tool_name", e.Tool)
 		addDecodedField(fields, "tool_input", e.Args)
@@ -40,7 +61,7 @@ func normalize(e HookEvent, _ string) adapter.RuntimeEvent {
 		addPrompt(fields, e.Parts)
 		addStringField(fields, "agent", e.Agent)
 		addStringField(fields, "model", e.Model)
-		addStringField(fields, "message_id", messageID(e))
+		addStringField(fields, "message_id", e.MessageID)
 		addAttachments(fields, e.Attachments, e.Parts)
 	case eventCommandBefore:
 		if args, ok := decodeObject(e.Args); ok {
@@ -49,6 +70,9 @@ func normalize(e HookEvent, _ string) adapter.RuntimeEvent {
 		}
 	case eventSessionCreated, eventSessionStatus, eventSessionCompacted:
 		addStringField(fields, "bus_event", busEventName(e.Event))
+		if e.Event == eventSessionStatus && e.Properties != nil {
+			addStringField(fields, "status", e.Properties.Status)
+		}
 	case eventSessionError:
 		addStringField(fields, "bus_event", busEventName(e.Event))
 		addErrorField(fields, e.Error)
@@ -74,7 +98,7 @@ func normalize(e HookEvent, _ string) adapter.RuntimeEvent {
 		addStringField(fields, "bus_event", busEventName(e.Event))
 		if e.Properties != nil {
 			addStringField(fields, "command", e.Properties.Name)
-			addStringField(fields, "arguments", e.Properties.Arguments)
+			addValueField(fields, "arguments", e.Properties.Arguments)
 		}
 	case eventCompacting:
 		// 只保留 session id 与原生事件名，无白名单字段。
@@ -87,10 +111,25 @@ func normalize(e HookEvent, _ string) adapter.RuntimeEvent {
 		Surface:             adapter.Surface(surface),
 		NativeEventName:     e.Event,
 		NativeSchemaVersion: e.Schema,
-		NativeSessionID:     e.SessionID,
+		NativeSessionID:     sessionID,
+		SessionSource:       sessionSource,
 		NativeToolID:        e.CallID,
 		Fields:              fields,
 	}
+}
+
+// sessionIdentity 优先使用原生 session_id；缺失时用 instanceID 派生稳定 synthetic
+// 标识，保证同一安装内的无 session 事件仍可归组，且不会跨实例合并。
+func sessionIdentity(sessionID, instanceID string) (string, string) {
+	if trimmed := strings.TrimSpace(sessionID); trimmed != "" {
+		return trimmed, "native"
+	}
+	base := strings.TrimSpace(instanceID)
+	if base == "" {
+		base = productID
+	}
+	sum := sha256.Sum256([]byte(base + "|kilocode-synthetic"))
+	return "synthetic-" + hex.EncodeToString(sum[:8]), "synthetic"
 }
 
 // surfaceOf 使用信封自报的 surface；缺失时按契约回退为 cli。
@@ -332,7 +371,7 @@ func normalizePatterns(patterns []string) []any {
 	return out
 }
 
-func addErrorField(fields map[string]any, e *errorEnvelope) {
+func addErrorField(fields map[string]any, e *errorInfo) {
 	if e == nil {
 		return
 	}
@@ -349,17 +388,6 @@ func addErrorField(fields map[string]any, e *errorEnvelope) {
 	if len(out) > 0 {
 		fields["error"] = out
 	}
-}
-
-func messageID(e HookEvent) string {
-	if e.MessageID != "" {
-		return e.MessageID
-	}
-	var message struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(e.Message, &message)
-	return message.ID
 }
 
 // prefixString 截取 s 的前 limit 字节，且不切断 UTF-8 字符。

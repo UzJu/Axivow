@@ -15,7 +15,7 @@
 | `command_before.json` | `command.execute.before` | `command`、`arguments`、`cwd` | `arguments` 中的 `sk-test-FAKE-CMD-000000000000` 必须脱敏 | 无（观察） |
 | `experimental_compacting.json` | `experimental.session.compacting` | 无白名单字段；只保留 session/native event | 无 | 无（观察） |
 | `event_session_created.json` | `event.session.created` | `bus_event`、`cwd` | 无 | 无（观察） |
-| `event_session_status.json` | `event.session.status` | `bus_event`；只保留 `status.type`（`idle`） | 无 | 无（观察） |
+| `event_session_status.json` | `event.session.status` | `bus_event`、`status`（只保留 `status.type`，`idle`） | 无 | 无（观察） |
 | `event_session_error.json` | `event.session.error` | `bus_event`、`error`（只含 `name`、`statusCode`、`retryable`） | `error.response.headers/body` 必须整体丢弃（含 `sk-test-FAKE-ERROR-...`） | 无（观察） |
 | `event_session_compacted.json` | `event.session.compacted` | `bus_event` | 无 | 无（观察） |
 | `event_permission_asked.json` | `event.permission.asked` | `bus_event`、`permission_type`、`permission_patterns` | `permission.metadata.mcpInput/commands` 必须整体丢弃（含 `sk-test-FAKE-MCP-...`）；patterns 去重/截断并 DLP | 无（观察） |

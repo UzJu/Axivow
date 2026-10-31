@@ -133,7 +133,7 @@ Kilo 没有 shell-command / HTTP / MCP-tool / prompt / agent hook；扩展点是
 | 原生事件 | 信封 `properties` 允许字段 | normalize 结果 |
 | --- | --- | --- |
 | `session.created` | `type`、`info.id`、`info.directory`、`info.title` | `bus_event` |
-| `session.status` | `type`、`status.type` | `bus_event`；只保留状态 `type` |
+| `session.status` | `type`、`status.type` | `bus_event`、`status`（只保留状态 `type`） |
 | `session.error` | `type` | `bus_event`；错误详情走 `error` 字段 |
 | `session.compacted` | `type` | `bus_event` |
 | `permission.asked` | `type` | `bus_event`；权限详情走 `permission` 字段 |
@@ -197,7 +197,7 @@ helper 或 CLI 回退对**决策型 hook**返回一个 JSON 决策。只有 `too
 | `command.execute.before` | Kilo hook | 否 | 只观察；模板 shell 已执行 |
 | `experimental.session.compacting` | Kilo hook | 否 | 只观察；experimental |
 | `event.session.created` | 总线 | 否 | `bus_event` |
-| `event.session.status` | 总线 | 否 | `bus_event`；替代 deprecated 的 `session.idle` |
+| `event.session.status` | 总线 | 否 | `bus_event`、`status`；替代 deprecated 的 `session.idle` |
 | `event.session.error` | 总线 | 否 | 只保留 name/statusCode/retryable |
 | `event.session.compacted` | 总线 | 否 | `bus_event` |
 | `event.permission.asked` | 总线 | 否 | 保留 type/patterns；丢弃 metadata |
@@ -227,17 +227,22 @@ VM 实测（mock provider）覆盖：`plugin.loaded`、`tool.execute.before`、`
 | `permission_patterns` | `permission.patterns` | 去重、截断、DLP |
 | `permission_reply` | `permission.reply` | 原样 |
 | `bus_event` | `event` 去前缀 / `properties.type` | 只保留已知总线类型 |
+| `status` | `properties.status.type` | 只保留状态 `type`；用于 `event.session.status` |
 | `file_path` | `properties.file` | 路径；不读取文件内容 |
 | `command` | `args.command` / `properties.name` | 命令名；不保留模板展开全文 |
-| `arguments` | `args.arguments` / `properties.arguments` | DLP |
+| `arguments` | `args.arguments` / `properties.arguments` | DLP；字符串/对象/数组均容错接受 |
 | `attachments` | `chat.message` 附件 part | 只保留 `type`、`count`、`size`；禁止正文/data URL/路径/哈希 |
 | `agent` | `chat.message` | 原样 |
 | `model` | `chat.message` | 原样；不含 provider 凭据 |
 | `message_id` | `chat.message` | 原样 |
 | `plugin_version` | `plugin.loaded` | 原样 |
-| `surface` | 信封 | `cli` / `vs-code` / `unknown` |
+| `surface` | 信封 | 每个事件都写入；`cli` / `vs-code` / `unknown`；空则 `cli` 并标 `_axivow_surface_source: plugin_heuristic` |
 
 `session_id`、`event`、`call_id`、`tool` 映射到原生 ID/事件名，不作为普通字段重复上报。
+
+Axivow 自有元数据以 `_axivow_` 前缀写入事件字段，不属于原生字段集：`_axivow_dlp`（DLP 命中摘要）、`_axivow_truncated` / `_axivow_prompt_truncated`（截断标记）、`_axivow_surface_source`（surface 启发式回退）、`_axivow_type_issues`（子结构类型不符而被丢弃的路径与 JSON 类型）。
+
+子结构（`parts`、`attachments`、`permission`、`error`、`properties`、`message`）采用容错解析：单个子字段类型不符只丢弃该子字段并记录 `_axivow_type_issues`，不丢弃整条事件；`schema`、`event`、`session_id` 等顶层必需字段仍严格校验。
 
 `event.permission.asked` 不把 `permission.type` 复制为 `tool_name`；`tool_name` 只来自工具事件的 `tool` 字段。权限信息只记录为 `permission_type` / `permission_patterns`。
 
