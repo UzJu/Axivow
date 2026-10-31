@@ -1,6 +1,6 @@
 // Package integration defines the product-agnostic seam between the Agent core
-// and a concrete AI Agent product. Claude Code and Codex are the built-in
-// implementations; the core never imports a product package directly.
+// and a concrete AI Agent product. Claude Code, Codex and WorkBuddy are the
+// built-in implementations; the core never imports a product package directly.
 package integration
 
 import (
@@ -39,7 +39,8 @@ type InstallOptions struct {
 	// ProductStatePath is an Axivow-owned state file for this product.
 	ProductStatePath string
 	// HookTimeoutSeconds bounds product hook handlers, where the product
-	// supports per-handler timeouts. Zero selects the adapter default.
+	// supports per-handler timeouts (Codex, WorkBuddy). Zero selects the
+	// adapter default. Adapters without per-handler timeouts ignore it.
 	HookTimeoutSeconds int
 	// HookTimeoutShortSeconds bounds short-lived handlers (for example Codex
 	// SessionEnd/Interrupt). Zero selects the adapter default.
@@ -154,6 +155,7 @@ func DefaultAdapters() *Registry {
 		// Built-in adapters cannot fail to register; ignore the impossible error.
 		_ = r.Register(NewClaudeCode())
 		_ = r.Register(NewCodex())
+		_ = r.Register(NewWorkBuddy())
 		defaultRegistry = r
 	})
 	return defaultRegistry

@@ -89,10 +89,14 @@ func runHookCommand(args []string) int {
 	}
 	data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))
 	if err != nil {
+		// WorkBuddy 把空 stdout 当作非法 JSON；错误路径也先写合法 {} 表示无意见，
+		// 该输出对 Claude Code/Codex 同样是无意见，不改变既有行为。
+		_, _ = os.Stdout.WriteString("{}\n")
 		fmt.Fprintln(os.Stderr, "Axivow Hook：读取输入失败", err)
 		return 1
 	}
 	if len(data) > 1<<20 {
+		_, _ = os.Stdout.WriteString("{}\n")
 		fmt.Fprintln(os.Stderr, "Axivow Hook：输入超过 1 MiB 上限")
 		return 1
 	}
@@ -169,14 +173,15 @@ func runHelperCommand(args []string) {
 				continue
 			}
 			paths := agentAdapter.Paths(home, stateDir)
+			normalTimeout, shortTimeout := hookTimeouts(&cfg, agentAdapter.Descriptor().ID)
 			if err := agentAdapter.Install(integration.InstallOptions{
 				Home:                    home,
 				ExePath:                 exe,
 				AxivowConfigPath:        configAbs,
 				SettingsPath:            paths.SettingsPath,
 				ProductStatePath:        paths.ProductStatePath,
-				HookTimeoutSeconds:      cfg.Integrations.Codex.HookTimeoutSeconds,
-				HookTimeoutShortSeconds: cfg.Integrations.Codex.HookTimeoutShortSeconds,
+				HookTimeoutSeconds:      normalTimeout,
+				HookTimeoutShortSeconds: shortTimeout,
 			}); err != nil {
 				fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
 			}
@@ -271,29 +276,36 @@ func selectedAdapters(registry *integration.Registry, agents agentList, all bool
 }
 
 // shouldInstall reports whether an install pass should touch this adapter.
-// integrations.codex.enabled=false skips Codex installation only; uninstall
+// integrations.<product>.enabled=false skips installation only; uninstall
 // always runs so disabling the integration never leaves Axivow entries behind.
 func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Adapter) bool {
-	if !install || agentAdapter.Descriptor().ID != adapter.ProductID("codex") {
+	if !install || cfg == nil {
 		return true
 	}
-	return cfg == nil || cfg.Integrations.Codex.IsEnabled()
+	switch agentAdapter.Descriptor().ID {
+	case adapter.ProductID("codex"):
+		return cfg.Integrations.Codex.IsEnabled()
+	case adapter.ProductID("workbuddy"):
+		return cfg.Integrations.WorkBuddy.IsEnabled()
+	default:
+		return true
+	}
 }
 
-// hookTimeoutSeconds returns the configured Codex normal handler timeout, or 0
-// so the adapter applies its own default.
-func hookTimeoutSeconds(cfg *config.Config) int {
+// hookTimeouts returns the per-product handler timeouts. Each product reads its
+// own configuration block; adapters without config use zero (adapter default).
+func hookTimeouts(cfg *config.Config, id adapter.ProductID) (normal, short int) {
 	if cfg == nil {
-		return 0
+		return 0, 0
 	}
-	return cfg.Integrations.Codex.HookTimeoutSeconds
-}
-
-func hookTimeoutShortSeconds(cfg *config.Config) int {
-	if cfg == nil {
-		return 0
+	switch id {
+	case adapter.ProductID("codex"):
+		return cfg.Integrations.Codex.HookTimeoutSeconds, cfg.Integrations.Codex.HookTimeoutShortSeconds
+	case adapter.ProductID("workbuddy"):
+		return cfg.Integrations.WorkBuddy.HookTimeoutSeconds, 0
+	default:
+		return 0, 0
 	}
-	return cfg.Integrations.Codex.HookTimeoutShortSeconds
 }
 
 // runManageCommand 安装/卸载各 AI 产品的 Axivow 接入组件（默认全部已知产品）。
@@ -344,7 +356,7 @@ func runManageCommand(cmd string, args []string) {
 	failures := 0
 	for _, agentAdapter := range selected {
 		if cmd == "install" && !shouldInstall(true, cfg, agentAdapter) {
-			fmt.Printf("已跳过 %s 集成：integrations.codex.enabled=false\n", agentAdapter.Descriptor().DisplayName)
+			fmt.Printf("已跳过 %s 集成：integrations.%s.enabled=false\n", agentAdapter.Descriptor().DisplayName, agentAdapter.Descriptor().ID)
 			continue
 		}
 		paths := agentAdapter.Paths(home, stateDir)
@@ -355,14 +367,15 @@ func runManageCommand(cmd string, args []string) {
 			paths.ProductStatePath = *modsState
 		}
 		if cmd == "install" {
+			normalTimeout, shortTimeout := hookTimeouts(cfg, agentAdapter.Descriptor().ID)
 			err = agentAdapter.Install(integration.InstallOptions{
 				Home:                    home,
 				ExePath:                 exePath,
 				AxivowConfigPath:        configAbs,
 				SettingsPath:            paths.SettingsPath,
 				ProductStatePath:        paths.ProductStatePath,
-				HookTimeoutSeconds:      hookTimeoutSeconds(cfg),
-				HookTimeoutShortSeconds: hookTimeoutShortSeconds(cfg),
+				HookTimeoutSeconds:      normalTimeout,
+				HookTimeoutShortSeconds: shortTimeout,
 			})
 		} else {
 			err = agentAdapter.Uninstall(integration.UninstallOptions{
