@@ -245,14 +245,14 @@ func kiloRedactAfterPolicy() agentruntime.Policy {
 }
 
 // kiloRedactChatPolicy targets a non-redactable event: chat.message is observed
-// only, so the helper must not return a rewrite payload. The fixture token ends
-// in a long digit run, so the builtin pii.phone detector wins before any custom
-// detector; the rule therefore matches pii.phone on the prompt field.
+// only, so the helper must not return a rewrite payload. The custom token
+// detector is included so the rule can match the synthetic prompt token.
 func kiloRedactChatPolicy() agentruntime.Policy {
 	return agentruntime.Policy{
-		Version:  "kilo-e2e-redact-chat",
-		Mode:     agentruntime.ModeBlock,
-		Products: []string{"kilocode"},
+		Version:   "kilo-e2e-redact-chat",
+		Mode:      agentruntime.ModeBlock,
+		Products:  []string{"kilocode"},
+		Detectors: kiloTokenDetector(),
 		Rules: []agentruntime.Rule{{
 			ID:          "kilo-e2e-chat",
 			Priority:    100,
