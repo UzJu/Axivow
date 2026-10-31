@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
+	hermesadapter "github.com/UzJu/Axivow/agent/internal/adapter/hermes"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -108,6 +108,33 @@ func TestDiscoverHermesAssets(t *testing.T) {
 	assertNoSecrets(t, snap)
 }
 
+func TestDiscoverMCPWrapperFormHasNoGhostAsset(t *testing.T) {
+	home := t.TempDir()
+	writeTestFile(t, filepath.Join(testHermesHome(home), "config.yaml"),
+		"mcp_servers:\n  mcpServers:\n    filesystem:\n      command: npx\n    time:\n      command: uvx\n")
+
+	snap := Discover(context.Background(), Options{Home: home})
+	if !snap.Complete {
+		t.Fatal("包装形态的 mcpServers 应完整扫描")
+	}
+	findAssetByName(t, snap, inventory.AssetMCPServer, "filesystem")
+	findAssetByName(t, snap, inventory.AssetMCPServer, "time")
+
+	count := 0
+	for _, a := range snap.Assets {
+		if a.AssetType != inventory.AssetMCPServer {
+			continue
+		}
+		count++
+		if name, _ := a.Metadata["name"].(string); name == "mcpServers" {
+			t.Fatal("包装键 mcpServers 不应被当作 MCP server 资产")
+		}
+	}
+	if count != 2 {
+		t.Fatalf("包装形态应产出 2 个 MCP 资产，实际 %d 个: %+v", count, snap.Assets)
+	}
+}
+
 func TestDiscoverMarksIncompleteOnMalformedConfig(t *testing.T) {
 	home := t.TempDir()
 	writeTestFile(t, filepath.Join(testHermesHome(home), "config.yaml"), "mcp_servers: [\n")
@@ -138,10 +165,7 @@ func TestDiscoverEmptyHomeComplete(t *testing.T) {
 }
 
 func testHermesHome(home string) string {
-	if runtime.GOOS == "windows" {
-		return filepath.Join(home, "AppData", "Local", "hermes")
-	}
-	return filepath.Join(home, ".hermes")
+	return hermesadapter.HermesHome(home)
 }
 
 func writeTestFile(t *testing.T, path, content string) {

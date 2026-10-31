@@ -11,13 +11,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 
+	hermesadapter "github.com/UzJu/Axivow/agent/internal/adapter/hermes"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -40,7 +40,7 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 		ctx = context.Background()
 	}
 	now := time.Now().UTC()
-	hermesHome := hermesHomeFor(opts.Home)
+	hermesHome := hermesadapter.HermesHome(opts.Home)
 
 	scans := []func() ([]inventory.Asset, bool){
 		func() ([]inventory.Asset, bool) { return discoverSkills(hermesHome, opts.Home) },
@@ -71,23 +71,6 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 		Assets:      assets,
 		ObservedAt:  now,
 	}
-}
-
-// hermesHomeFor 解析 $HERMES_HOME（仅当前用户 home）并回退到平台默认目录。
-func hermesHomeFor(home string) string {
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	current, err := os.UserHomeDir()
-	if err == nil && filepath.Clean(home) == filepath.Clean(current) {
-		if env := strings.TrimSpace(os.Getenv("HERMES_HOME")); env != "" {
-			return env
-		}
-	}
-	if runtime.GOOS == "windows" {
-		return filepath.Join(home, "AppData", "Local", "hermes")
-	}
-	return filepath.Join(home, ".hermes")
 }
 
 type skillRoot struct {
@@ -378,7 +361,8 @@ func scheduleKind(raw json.RawMessage) string {
 }
 
 // discoverMCP 只通过 yaml.Node 读取 config.yaml 中 mcp_servers 下的服务器键名，
-// 不读取任何 server 定义或凭证值。同时兼容 mcp_servers 下的 mcpServers 包装。
+// 不读取任何 server 定义或凭证值。存在 mcp_servers.mcpServers 包装时只使用包装
+// 内的键名，避免把包装键本身当成一个 server。
 func discoverMCP(hermesHome, home string) ([]inventory.Asset, bool) {
 	path := filepath.Join(hermesHome, "config.yaml")
 	scope := scopedScope("hermes-user-config", home)
@@ -399,9 +383,13 @@ func discoverMCP(hermesHome, home string) ([]inventory.Asset, bool) {
 	}
 	root := documentRoot(&doc)
 	mcpNode := mappingValue(root, "mcp_servers")
-	names := mappingKeys(mcpNode)
+	// mcpServers 包装形态与直接键形态互斥：包装存在时只取包装内的服务器名，
+	// 否则会把 "mcpServers" 本身误报成一个 MCP server。
+	var names []string
 	if nested := mappingValue(mcpNode, "mcpServers"); nested != nil {
-		names = append(names, mappingKeys(nested)...)
+		names = mappingKeys(nested)
+	} else {
+		names = mappingKeys(mcpNode)
 	}
 	sort.Strings(names)
 

@@ -85,7 +85,8 @@ func HermesInstanceID(home string) string {
 }
 
 // DetectVersion 在短超时内探测已安装的 Hermes CLI 版本。二进制缺失、执行失败或
-// 输出中没有版本号时返回 ("", reason)，不猜测版本。
+// 输出中没有版本号时返回 ("", reason)，不猜测版本；执行失败时原因包含实际使用
+// 的二进制路径与经过截断/压缩的错误输出，避免把“未安装”与“执行出错”混为一谈。
 func DetectVersion(home string) (string, string) {
 	path, reason := resolveHermesBinary(home)
 	if path == "" {
@@ -93,9 +94,9 @@ func DetectVersion(home string) (string, string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	out, err := exec.CommandContext(ctx, path, "--version").CombinedOutput()
 	if err != nil {
-		return "", "无法执行 hermes --version（未安装或不在 PATH）"
+		return "", versionFailureReason(ctx, path, err, out)
 	}
 	if m := versionPattern.FindString(string(out)); m != "" {
 		return m, ""
@@ -108,6 +109,26 @@ func DetectVersion(home string) (string, string) {
 		return "", "hermes --version 输出为空"
 	}
 	return "", "hermes --version 输出中没有版本号"
+}
+
+// versionFailureReason 生成可诊断但不泄漏敏感信息的失败原因：只保留路径、超时
+// 或退出状态，以及截断到 64 字符并压缩空白后的 stderr/stdout 摘要。
+func versionFailureReason(ctx context.Context, path string, err error, out []byte) string {
+	prefix := "执行 " + path + " --version 失败"
+	if ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return prefix + "：执行超过 " + versionTimeout.String()
+	}
+	detail := strings.Join(strings.Fields(string(out)), " ")
+	if detail == "" {
+		detail = err.Error()
+	}
+	if r := []rune(detail); len(r) > versionMaxLen {
+		detail = string(r[:versionMaxLen])
+	}
+	if detail == "" {
+		return prefix
+	}
+	return prefix + "：" + detail
 }
 
 // resolveHermesBinary 先查 PATH，再查常见安装位置。以机器服务身份运行（root）
