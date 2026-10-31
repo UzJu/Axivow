@@ -15,16 +15,21 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
+	"regexp"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter/hookcmd"
 	"github.com/UzJu/Axivow/agent/internal/adapter/installfile"
 )
 
 const (
-	// managedMarker 是唯一的所有权标记：Codex 的 handler schema 禁止自定义
-	// 字段，因此所有权只能编码在命令参数里。
+	// managedMarker 是安装时写入的所有权参数：Codex 的 handler schema 禁止
+	// 自定义字段，因此所有权只能编码在命令参数里。
 	managedMarker = "--managed-by axivow"
+
+	// managedMarkerPattern 精确识别所有权 token，避免把
+	// `--managed-by axivow-custom` 误判为 Axivow 条目。允许 `=` 分隔形式
+	// （`--managed-by=axivow`），前后必须是命令边界。
+	managedMarkerPattern = `(?:^|[\s"'])--managed-by(?:=|\s+)axivow(?:$|[\s"'])`
 
 	defaultHookTimeoutSeconds      = 10
 	defaultHookTimeoutShortSeconds = 3
@@ -32,6 +37,9 @@ const (
 	maxHookTimeoutSeconds          = 120
 	maxHookTimeoutShortSeconds     = 3
 )
+
+// managedMarkerRE 编译一次，供所有 handler 判定复用。
+var managedMarkerRE = regexp.MustCompile(managedMarkerPattern)
 
 // managedEvents 是契约事件目录中的 12 个官方事件。安装顺序即信任状态
 // event_key 的枚举顺序。
@@ -129,14 +137,15 @@ func desiredHandlers(exePath, configPath string, timeouts HookTimeouts) map[stri
 //
 // 幂等：已存在且内容一致的 handler 不触发写入；升级（exe/config/超时变化）
 // 时在原位置替换，旧的自有条目会被移除，用户条目与 description 保持不变。
-// JSON 损坏时返回错误，原文件不变。
+// JSON 损坏时返回错误，原文件不变。成功后清理本次写入产生的自有备份，
+// 不在 Codex 配置目录留下 `.axivow.*.bak`。
 func InstallHooks(path, exePath, configPath string, opts HookTimeouts) error {
 	timeouts, err := opts.normalized()
 	if err != nil {
 		return err
 	}
 	desired := desiredHandlers(exePath, configPath, timeouts)
-	return installfile.Update(path, func(original []byte) ([]byte, error) {
+	if err := installfile.Update(path, func(original []byte) ([]byte, error) {
 		doc, err := parseHooksDocument(original)
 		if err != nil {
 			return nil, err
@@ -158,13 +167,17 @@ func InstallHooks(path, exePath, configPath string, opts HookTimeouts) error {
 			return nil, nil
 		}
 		return doc.marshal()
-	})
+	}); err != nil {
+		return err
+	}
+	installfile.RemoveOwnedBackups(path)
+	return nil
 }
 
 // UninstallHooks 只移除命令含 Axivow 标记的 handler；组空删组、事件空删事件，
 // 保留 description、用户条目与其他顶层字段。文件不存在时不做任何事。
 func UninstallHooks(path string) error {
-	return installfile.Update(path, func(original []byte) ([]byte, error) {
+	if err := installfile.Update(path, func(original []byte) ([]byte, error) {
 		if len(bytes.TrimSpace(original)) == 0 {
 			return nil, nil
 		}
@@ -192,7 +205,12 @@ func UninstallHooks(path string) error {
 			return nil, nil
 		}
 		return doc.marshal()
-	})
+	}); err != nil {
+		return err
+	}
+	// 卸载必须清理本安装器创建的备份，避免在 ~/.codex 留下残留。
+	installfile.RemoveOwnedBackups(path)
+	return nil
 }
 
 // VerifyHooks 比较 hooks.json 中 Axivow 自有命令的指纹与 expectedHash。
@@ -205,6 +223,9 @@ func VerifyHooks(path, expectedHash string) (string, error) {
 	}
 	if err != nil {
 		return "", err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return "missing", nil
 	}
 	doc, err := parseHooksDocument(data)
 	if err != nil {
@@ -312,7 +333,7 @@ func remarshalGroup(group parsedGroup, handlers []json.RawMessage) (json.RawMess
 	return data, nil
 }
 
-// isManagedHandler 只按命令中的 `--managed-by axivow` 判定所有权。
+// isManagedHandler 只按命令中的精确 `--managed-by axivow` token 判定所有权。
 func isManagedHandler(raw json.RawMessage) bool {
 	var handler struct {
 		Command        string `json:"command"`
@@ -321,8 +342,8 @@ func isManagedHandler(raw json.RawMessage) bool {
 	if err := json.Unmarshal(raw, &handler); err != nil {
 		return false
 	}
-	return strings.Contains(handler.Command, managedMarker) ||
-		strings.Contains(handler.CommandWindows, managedMarker)
+	return managedMarkerRE.MatchString(handler.Command) ||
+		managedMarkerRE.MatchString(handler.CommandWindows)
 }
 
 // managedHandlers 返回事件中所有自有 handler（文件顺序）。

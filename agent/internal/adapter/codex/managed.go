@@ -29,12 +29,12 @@ func (e *HooksDisabledError) Error() string {
 // HooksAllowed 在安装 hooks.json 前检查用户配置与托管策略。返回 nil 表示可以
 // 安装；*HooksDisabledError 表示明确的禁用；其他 error 表示无法确认（失败关闭）。
 func HooksAllowed(home string) error {
-	return hooksAllowed(home, RequirementsPaths())
+	return hooksAllowedWithPaths(home, RequirementsPaths())
 }
 
-// hooksAllowed 是 HooksAllowed 的可注入版本；requirements 路径由调用方给出，
-// 测试不需要访问真实系统目录。
-func hooksAllowed(home string, requirements []string) error {
+// hooksAllowedWithPaths 是 HooksAllowed 的可注入版本；requirements 路径由调用方
+// 给出，测试使用临时目录，不读取真实 /etc/codex 或 %ProgramData%。
+func hooksAllowedWithPaths(home string, requirements []string) error {
 	disabled, err := configHooksDisabled(ConfigPath(home))
 	if err != nil {
 		return err
