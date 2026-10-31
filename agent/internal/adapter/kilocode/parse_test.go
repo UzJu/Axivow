@@ -20,11 +20,18 @@ const (
 
 // kiloTestDetectors 覆盖夹具中的合成 secret；内置规则继续作为基底保留。
 func kiloTestDetectors() []runtime.DetectorSpec {
-	return []runtime.DetectorSpec{{
-		Category: "test.kilosecret",
-		Name:     "Kilo 测试 secret",
-		Pattern:  `AXIVOW-TEST-SECRET-[A-Z]+`,
-	}}
+	return []runtime.DetectorSpec{
+		{
+			Category: "test.kilosecret",
+			Name:     "Kilo 测试 secret",
+			Pattern:  `AXIVOW-TEST-SECRET-[A-Z]+`,
+		},
+		{
+			Category: "test.kilotoken",
+			Name:     "Kilo 测试 token",
+			Pattern:  `sk-test-FAKE[A-Za-z0-9-]+`,
+		},
+	}
 }
 
 func kiloObservePolicy() runtime.Policy {

@@ -258,7 +258,7 @@ func kiloRedactChatPolicy() agentruntime.Policy {
 			Priority:    100,
 			Event:       "chat.message",
 			Field:       "prompt",
-			Detector:    "pii.phone",
+			Detector:    "test.kilotoken",
 			Action:      agentruntime.ActionRedact,
 			Replacement: "[REDACTED]",
 		}},
