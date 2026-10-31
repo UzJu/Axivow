@@ -1,0 +1,55 @@
+package identity
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/audit"
+)
+
+// Sentinel errors returned by Store implementations.
+var (
+	ErrNotFound      = errors.New("identity: not found")
+	ErrUsernameTaken = errors.New("identity: username already taken")
+	ErrAlreadySeeded = errors.New("identity: organization already seeded")
+)
+
+// Store is the persistence port consumed by the identity use cases and the
+// HTTP transport. Every method receives an explicit organization ID; a query
+// must never rely on client-supplied authorization to choose the scope.
+// Implementations live in storage/postgres (production) and storage/memstore
+// (tests and local development).
+type Store interface {
+	// Bootstrap seeds the single Organization, built-in roles and the initial
+	// admin on an empty database. It must be idempotent and never re-create
+	// the default credentials once seeded.
+	IsBootstrapped(ctx context.Context) (bool, error)
+	Bootstrap(ctx context.Context, org Organization, roles []Role, admin CreateUser) error
+
+	// Users
+	GetUserByUsername(ctx context.Context, orgID, username string) (User, error)
+	GetUser(ctx context.Context, orgID, userID string) (User, error)
+	ListUsers(ctx context.Context, orgID, cursor string, limit int) ([]User, string, error)
+	CreateUser(ctx context.Context, orgID string, input CreateUser) (User, error)
+	UpdateUser(ctx context.Context, orgID, userID string, patch UserPatch) (User, error)
+	SetPassword(ctx context.Context, orgID, userID, passwordHash string, mustChange bool) error
+	CountEnabledUsersWithRole(ctx context.Context, orgID, role string) (int, error)
+
+	// Sessions
+	CreateSession(ctx context.Context, s Session) error
+	GetSession(ctx context.Context, tokenHash string) (Session, error)
+	RevokeSession(ctx context.Context, tokenHash string) error
+	RevokeUserSessions(ctx context.Context, orgID, userID string) error
+	TouchSession(ctx context.Context, tokenHash string, lastSeen time.Time) error
+	SetSessionCSRF(ctx context.Context, tokenHash, csrfHash string) error
+
+	// Organization
+	GetOrganization(ctx context.Context) (Organization, error)
+
+	// Roles
+	ListRoles(ctx context.Context) ([]Role, error)
+
+	// Audit
+	AppendAudit(ctx context.Context, orgID string, rec audit.Record) error
+}

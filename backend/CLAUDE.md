@@ -28,6 +28,7 @@
 
 ## 代码与接口约定
 
+- 代码分析优先使用 codegraph：先通过 `codegraph_explore` 获取相关符号源码与调用关系，再决定是否需要直接读取文件。
 - REST 路由使用 Go 标准库 `net/http` handler；OpenAPI 3.1 是浏览器 API 契约来源。只有在真实路由规模需要时再引入路由依赖。
 - Agent 协议使用 `api/proto/axivow/agent/v1/` 中的 Protobuf 定义，并通过 Buf 校验/生成；`api/gen/` 生成物不得手工编辑。
 - 依赖边界建议为 `transport → app/use cases → domain → ports`; PostgreSQL、Skill 内容存取、模型 Provider 由外层适配。
@@ -47,9 +48,9 @@
 
 ## 当前脚手架状态
 
-- `cmd/axivow-backend` 启动 HTTP API；`/healthz` 与 `/api/v1/health` 目前只返回 `status: scaffold`，不得作为业务就绪、数据库可用或 Agent 服务就绪的探针。
-- API 入口通过 `--config` 读取 `configs/backend.yaml`；配置解析拒绝未知字段和额外 YAML 文档，监听地址为必填项。
+- `cmd/axivow-backend` 启动 HTTP API；启动时对 PostgreSQL 执行 goose 迁移（`backend/migrations/`）并在空库上幂等 bootstrap 单组织 + 内置角色 + 管理员 `admin/123456`（首次登录强制改密）。`/healthz` 与 `/api/v1/health` 仅返回进程存活，不得作为数据库可用或 Agent 服务就绪的探针。
+- 已实现：本地账号登录/登出/`me`/改密（bcrypt cost 12、HttpOnly Secure SameSite 会话、CSRF、登录限流）、用户/RBAC（五个内置角色、permission code 服务端校验、组织作用域）、端点与设备组清单接口。领域逻辑在 `internal/identity`、`internal/inventory`、`internal/audit`，持久化在 `internal/storage/postgres`（pgx + 手写参数化查询 + goose 迁移），HTTP 在 `internal/transport/http`。
 - `cmd/axivow-worker` 当前只验证独立进程启动和信号退出，尚未消费任务。
-- `internal/transport/http` 使用标准库 `net/http` 提供健康路由；`internal/transport/agentgrpc/`、各领域目录、PostgreSQL 和迁移目录目前只声明边界，gRPC、数据库及任务队列尚未装配。
-- `api/proto/axivow/agent/v1/` 与 `api/openapi/` 是契约起点；Protobuf 尚未生成可运行服务代码，OpenAPI 当前只描述健康检查。
-- 本地检查命令：在仓库根目录执行 `go build ./backend/cmd/axivow-backend ./backend/cmd/axivow-worker`。新增 HTTP 路由时继续放在 transport 层并通过 app 装配。
+- 尚未实现：Agent gRPC（`internal/transport/agentgrpc/` 仍为占位）、资产/Skill 内容上传、评估、运行时 Session/Trace、策略分发、Kill Switch、Gateway。
+- `api/openapi/` 已冻结完整管理 API 契约（Task 1）；Protobuf 尚未生成可运行服务代码。
+- 本地命令：`go run ./backend/cmd/axivow-backend --config configs/backend.yaml`（需本地 PostgreSQL 与 `configs/secrets/postgres-password`）；测试 `go test ./backend/internal/...` 需要测试库 `axivow_test`、`axivow_test_app`、`axivow_test_http`。新增 HTTP 路由时继续放在 transport 层并通过 app 装配。

@@ -1,0 +1,214 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/UzJu/Axivow/backend/internal/identity"
+)
+
+// userSelect joins a user with its single bound role. Every consumer of this
+// fragment must constrain by organization_id.
+const userSelect = `
+SELECT u.id, u.organization_id, u.username, u.display_name, u.password_hash,
+       u.must_change_password, (u.disabled_at IS NOT NULL),
+       u.last_login_at, u.created_at, r.name
+FROM users u
+JOIN user_roles ur ON ur.user_id = u.id
+JOIN roles r ON r.id = ur.role_id`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanUser(row rowScanner) (identity.User, error) {
+	var u identity.User
+	err := row.Scan(
+		&u.ID, &u.OrganizationID, &u.Username, &u.DisplayName, &u.PasswordHash,
+		&u.MustChangePassword, &u.Disabled, &u.LastLoginAt, &u.CreatedAt, &u.Role,
+	)
+	return u, err
+}
+
+func normalizeUsername(username string) string {
+	return strings.ToLower(strings.TrimSpace(username))
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+func (s *Store) GetUserByUsername(ctx context.Context, orgID, username string) (identity.User, error) {
+	u, err := scanUser(s.pool.QueryRow(ctx,
+		userSelect+` WHERE u.organization_id = $1 AND u.username_normalized = $2`,
+		orgID, normalizeUsername(username)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return identity.User{}, identity.ErrNotFound
+	}
+	return u, err
+}
+
+func (s *Store) GetUser(ctx context.Context, orgID, userID string) (identity.User, error) {
+	u, err := scanUser(s.pool.QueryRow(ctx,
+		userSelect+` WHERE u.organization_id = $1 AND u.id = $2`,
+		orgID, userID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return identity.User{}, identity.ErrNotFound
+	}
+	return u, err
+}
+
+func (s *Store) ListUsers(ctx context.Context, orgID, cursor string, limit int) ([]identity.User, string, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	q := userSelect + ` WHERE u.organization_id = $1`
+	args := []any{orgID}
+	if cursor != "" {
+		args = append(args, cursor)
+		q += fmt.Sprintf(` AND u.id > $%d`, len(args))
+	}
+	args = append(args, limit+1)
+	q += fmt.Sprintf(` ORDER BY u.id ASC LIMIT $%d`, len(args))
+
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+
+	var users []identity.User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, "", err
+		}
+		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+
+	next := ""
+	if len(users) > limit {
+		users = users[:limit]
+		next = users[limit-1].ID
+	}
+	return users, next, nil
+}
+
+func (s *Store) CreateUser(ctx context.Context, orgID string, input identity.CreateUser) (identity.User, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return identity.User{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var userID string
+	err = tx.QueryRow(ctx, `
+INSERT INTO users (organization_id, username, username_normalized, display_name, password_hash, must_change_password)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id`,
+		orgID, input.Username, normalizeUsername(input.Username), input.DisplayName,
+		input.PasswordHash, input.MustChangePassword,
+	).Scan(&userID)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return identity.User{}, identity.ErrUsernameTaken
+		}
+		return identity.User{}, err
+	}
+
+	var roleID string
+	if err := tx.QueryRow(ctx, `SELECT id FROM roles WHERE name = $1`, input.Role).Scan(&roleID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return identity.User{}, fmt.Errorf("角色不存在: %s", input.Role)
+		}
+		return identity.User{}, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)`, userID, roleID); err != nil {
+		return identity.User{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return identity.User{}, err
+	}
+	return s.GetUser(ctx, orgID, userID)
+}
+
+func (s *Store) UpdateUser(ctx context.Context, orgID, userID string, patch identity.UserPatch) (identity.User, error) {
+	if _, err := s.GetUser(ctx, orgID, userID); err != nil {
+		return identity.User{}, err
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return identity.User{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	if patch.DisplayName != nil {
+		if _, err := tx.Exec(ctx,
+			`UPDATE users SET display_name = $1 WHERE id = $2 AND organization_id = $3`,
+			*patch.DisplayName, userID, orgID); err != nil {
+			return identity.User{}, err
+		}
+	}
+	if patch.Disabled != nil {
+		if _, err := tx.Exec(ctx,
+			`UPDATE users SET disabled_at = CASE WHEN $1 THEN now() ELSE NULL END WHERE id = $2 AND organization_id = $3`,
+			*patch.Disabled, userID, orgID); err != nil {
+			return identity.User{}, err
+		}
+	}
+	if patch.Role != nil {
+		var roleID string
+		if err := tx.QueryRow(ctx, `SELECT id FROM roles WHERE name = $1`, *patch.Role).Scan(&roleID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return identity.User{}, fmt.Errorf("角色不存在: %s", *patch.Role)
+			}
+			return identity.User{}, err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM user_roles WHERE user_id = $1`, userID); err != nil {
+			return identity.User{}, err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)`, userID, roleID); err != nil {
+			return identity.User{}, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return identity.User{}, err
+	}
+	return s.GetUser(ctx, orgID, userID)
+}
+
+func (s *Store) SetPassword(ctx context.Context, orgID, userID, passwordHash string, mustChange bool) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE users SET password_hash = $1, must_change_password = $2 WHERE id = $3 AND organization_id = $4`,
+		passwordHash, mustChange, userID, orgID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return identity.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) CountEnabledUsersWithRole(ctx context.Context, orgID, role string) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `
+SELECT COUNT(*)
+FROM users u
+JOIN user_roles ur ON ur.user_id = u.id
+JOIN roles r ON r.id = ur.role_id
+WHERE u.organization_id = $1 AND r.name = $2 AND u.disabled_at IS NULL`, orgID, role).Scan(&n)
+	return n, err
+}
