@@ -33,3 +33,6 @@ assets:
 agent_releases:
   # 只读发布目录，由 scripts/package-agent.sh 生成制品与 release-index.yaml。
   dir: "agent-releases"
+policy_signing:
+  # 平台策略快照签名密钥（ed25519，首次启动生成，权限 0600）。
+  key_file: "secrets/policy-signing-key.pem"

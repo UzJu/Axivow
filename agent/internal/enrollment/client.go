@@ -19,10 +19,11 @@ type EnrollRequest struct {
 }
 
 type enrollResponse struct {
-	EndpointID     string `json:"endpoint_id"`
-	InstallationID string `json:"installation_id"`
-	ClientCert     string `json:"client_certificate"`
-	ServerCA       string `json:"server_ca"`
+	EndpointID      string `json:"endpoint_id"`
+	InstallationID  string `json:"installation_id"`
+	ClientCert      string `json:"client_certificate"`
+	ServerCA        string `json:"server_ca"`
+	PolicyPublicKey string `json:"policy_public_key"`
 }
 
 // Enroll 用一次性 code 换取设备身份。code 只放在 X-Enrollment-Code header，绝不进入
@@ -58,9 +59,10 @@ func Enroll(ctx context.Context, client *http.Client, baseURL, code string, req 
 		return Identity{}, err
 	}
 	return Identity{
-		EndpointID:     er.EndpointID,
-		InstallationID: er.InstallationID,
-		ClientCertPEM:  []byte(er.ClientCert),
-		ServerCAPEM:    []byte(er.ServerCA),
+		EndpointID:         er.EndpointID,
+		InstallationID:     er.InstallationID,
+		ClientCertPEM:      []byte(er.ClientCert),
+		ServerCAPEM:        []byte(er.ServerCA),
+		PolicyPublicKeyPEM: []byte(er.PolicyPublicKey),
 	}, nil
 }

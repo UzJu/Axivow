@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
@@ -31,13 +32,14 @@ type Server struct {
 	assets    inventory.AssetStore
 	policies  policy.Store
 	runtime   runtime.Store
+	signer    PolicySigner
 }
 
-func NewServer(logger *slog.Logger, inv inventory.Store, assets inventory.AssetStore, pol policy.Store, rt runtime.Store) *Server {
+func NewServer(logger *slog.Logger, inv inventory.Store, assets inventory.AssetStore, pol policy.Store, rt runtime.Store, signer PolicySigner) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{logger: logger, inventory: inv, assets: assets, policies: pol, runtime: rt}
+	return &Server{logger: logger, inventory: inv, assets: assets, policies: pol, runtime: rt, signer: signer}
 }
 
 func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error {
@@ -295,13 +297,27 @@ func (s *Server) deliverPolicy(ctx context.Context, stream agentv1.AgentControlS
 	if err != nil || !ok {
 		return err
 	}
+	expires := time.Now().Add(30 * 24 * time.Hour).UnixNano()
+	payload := policySignPayload(version, expires, []byte(yamlText))
+	var signature []byte
+	if s.signer != nil {
+		signature = s.signer.Sign(payload)
+	}
 	return stream.Send(&agentv1.BackendMessage{
 		Body: &agentv1.BackendMessage_Policy{Policy: &agentv1.PolicySnapshot{
-			PolicyVersion: version,
-			Revision:      version,
-			PolicyYaml:    []byte(yamlText),
+			PolicyVersion:     version,
+			Revision:          version,
+			PolicyYaml:        []byte(yamlText),
+			Signature:         signature,
+			ExpiresAtUnixNano: expires,
 		}},
 	})
+}
+
+// policySignPayload is the canonical byte sequence an agent verifies. It binds
+// the version, expiry and YAML together so none can be swapped independently.
+func policySignPayload(version string, expiresAtUnixNano int64, yaml []byte) []byte {
+	return []byte(fmt.Sprintf("axivow-policy\n%s\n%d\n", version, expiresAtUnixNano) + string(yaml))
 }
 
 // deliverPendingActions sends queued endpoint actions as idempotent commands.

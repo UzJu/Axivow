@@ -15,10 +15,11 @@ import (
 
 // Identity 是已注册设备的身份材料。
 type Identity struct {
-	EndpointID     string
-	InstallationID string
-	ClientCertPEM  []byte
-	ServerCAPEM    []byte
+	EndpointID         string
+	InstallationID     string
+	ClientCertPEM      []byte
+	ServerCAPEM        []byte
+	PolicyPublicKeyPEM []byte
 }
 
 // GenerateKeyAndCSR 生成 Ed25519 私钥与对应 CSR（PEM）。私钥只返回给调用方
@@ -60,6 +61,11 @@ func StoreIdentity(dir string, id Identity) (certPath, caPath string, err error)
 	// 安装 ID 是 AgentHello 的身份声明，持久化供 daemon 读取。
 	if err := os.WriteFile(filepath.Join(dir, "installation.id"), []byte(id.InstallationID), 0o600); err != nil {
 		return "", "", err
+	}
+	if len(id.PolicyPublicKeyPEM) > 0 {
+		if err := os.WriteFile(filepath.Join(dir, "policy_public_key.pem"), id.PolicyPublicKeyPEM, 0o600); err != nil {
+			return "", "", err
+		}
 	}
 	return certPath, caPath, nil
 }

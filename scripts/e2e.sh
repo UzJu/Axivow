@@ -47,6 +47,8 @@ enrollment:
   token_ttl: "15m"
 assets:
   skill_upload_max_bytes: 52428800
+policy_signing:
+  key_file: "secrets/policy-signing-key.pem"
 agent_releases:
   dir: "${ROOT}/configs/agent-releases"
 YAML

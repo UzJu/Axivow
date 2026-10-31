@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,6 +68,13 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	if created {
 		logger.Info("已生成并持久化 Agent CA", "cert", cfg.AgentCA.CertPath)
 	}
+	signer, signerCreated, err := identity.LoadOrCreatePolicySigner(cfg.PolicySigning.KeyPath)
+	if err != nil {
+		return fmt.Errorf("加载策略签名密钥: %w", err)
+	}
+	if signerCreated {
+		logger.Info("已生成并持久化策略签名密钥", "key", cfg.PolicySigning.KeyPath)
+	}
 
 	handler := httptransport.NewRouter(httptransport.Options{
 		Logger:              logger,
@@ -82,6 +90,9 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		EnrollmentTTL:       cfg.Enrollment.TokenTTL.D(),
 		SkillUploadMaxBytes: cfg.Assets.SkillUploadMaxBytes,
 		AgentReleasesDir:    cfg.AgentReleases.DirPath,
+		PolicySigner:        signer,
+		InstallerAgentPort:  portOf(cfg.AgentHTTPAddr),
+		InstallerGRPCPort:   portOf(cfg.GRPCAddr),
 		LoginMaxFailures:    cfg.Auth.LoginMaxFailures,
 		LoginFailureWindow:  cfg.Auth.LoginFailureWindow.D(),
 		LoginLockDuration:   cfg.Auth.LoginLockDuration.D(),
@@ -115,7 +126,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		return fmt.Errorf("构建 gRPC TLS 配置: %w", err)
 	}
 	grpcServer := grpc.NewServer(grpc.Creds(credentials.NewTLS(grpcTLS)))
-	agentv1.RegisterAgentControlServiceServer(grpcServer, agentgrpc.NewServer(logger, store, store, store, store))
+	agentv1.RegisterAgentControlServiceServer(grpcServer, agentgrpc.NewServer(logger, store, store, store, store, signer))
 
 	grpcListener, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {
@@ -157,6 +168,19 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		}
 		return err
 	}
+}
+
+// portOf returns the numeric port of a validated host:port address.
+func portOf(addr string) int {
+	_, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(portStr)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 const agentPathPrefix = "/api/v1/agent/"
