@@ -11,10 +11,15 @@ export default function ForceChangePasswordPage() {
       message.error('两次输入的新密码不一致');
       return;
     }
-    await changePassword({ current_password: values.current_password, new_password: values.new_password });
+    try {
+      await changePassword({ current_password: values.current_password, new_password: values.new_password });
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '修改失败');
+      return;
+    }
     message.success('密码已修改');
-    // 整页刷新：重新拉取 /auth/me（must_change_password 已为 false）后再进入控制台。
-    window.location.href = '/';
+    // 整页刷新并直达控制台首页，重新拉取 /auth/me（must_change_password 已为 false）。
+    window.location.replace('/users');
   };
 
   return (
