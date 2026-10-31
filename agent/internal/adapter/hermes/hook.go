@@ -49,8 +49,9 @@ func (e *FailClosedError) Error() string { return e.Reason }
 // HandleHook 读取一个 Hermes shell hook 事件、评估策略、向 stdout 写决策，并把
 // 脱敏后的观测事件与策略决定追加到 spoolPath（为空时不写）。
 //
-// 返回的错误一律是 *FailClosedError：parse/oversize 这类无法审查的输入，以及
-// stdout 写失败，都由 main 结合 fail_closed 决定退出码。
+// 返回的错误是 *FailClosedError：parse/oversize 这类无法审查的输入，以及
+// stdout 写失败，都由 main 结合 fail_closed 决定退出码。spool 写入失败被忽略
+// （不影响决策，也不返回错误），由 daemon 侧上报审计缺口。
 func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, instanceID string) error {
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
 	if err != nil {
@@ -115,7 +116,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	if spoolPath != "" {
 		// spool 写入失败不改变决策，也不把 Hook 升级为阻断：审计缺口由 daemon
 		// 的队列/覆盖缺口上报，不能因本地磁盘问题阻断用户操作。
-		_ = recordHookEvents(spoolPath, instanceID, e, normalized, emitted, coverage)
+		_ = recordHookEvents(spoolPath, instanceID, e, normalized, emitted, coverage, p.Version)
 	}
 	if err := writeDecision(stdout, e, emitted, scrubbedArgs); err != nil {
 		// 写不出决策时 Hermes 会把退出码 1 当作告警并继续；fail_closed 开启时

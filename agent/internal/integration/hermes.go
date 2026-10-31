@@ -36,6 +36,13 @@ func (*Hermes) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Poli
 	return hermes.HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }
 
+// RecordHookGap records input the core never handed to HandleHook (stdin read
+// failure or the 1 MiB input limit). It records only a fixed reason and the
+// event name, never payload bytes.
+func (*Hermes) RecordHookGap(spoolPath, instanceID, eventName, reason string) error {
+	return hermes.RecordHookGap(spoolPath, instanceID, eventName, reason)
+}
+
 func (*Hermes) Discover(ctx context.Context, home string, workspaces []string) inventory.Snapshot {
 	return hermesdiscovery.Discover(ctx, hermesdiscovery.Options{Home: home, Workspaces: workspaces})
 }

@@ -22,6 +22,9 @@ const (
 	coverageGapEventName    = "AxivowCoverageGap"
 	policyDecisionEventName = "AxivowPolicyDecision"
 
+	// eventNameUnknown 是核心未收到可解析事件名时的占位，不猜测事件类型。
+	eventNameUnknown = "unknown"
+
 	// dlpMetadataField 是唯一的 Axivow DLP 元数据通道；它只出现在记录中，
 	// 绝不出现在 stdout。
 	dlpMetadataField = "_axivow_dlp"
@@ -31,8 +34,9 @@ const (
 )
 
 // recordHookEvents 把一个已脱敏的观测事件和（命中规则时的）策略决定写入 spool。
-// ev.Raw 已由调用方用 ScrubJSONWith 脱敏；coverage 是最终的字段覆盖声明。
-func recordHookEvents(spoolPath, instanceID string, e HookEvent, ev adapter.RuntimeEvent, d runtime.Decision, coverage []runtime.FieldCoverage) error {
+// ev.Raw 已由调用方用 ScrubJSONWith 脱敏；coverage 是最终的字段覆盖声明；
+// policyVersion 来自本地策略快照。
+func recordHookEvents(spoolPath, instanceID string, e HookEvent, ev adapter.RuntimeEvent, d runtime.Decision, coverage []runtime.FieldCoverage, policyVersion string) error {
 	if spoolPath == "" {
 		return nil
 	}
@@ -86,6 +90,7 @@ func recordHookEvents(spoolPath, instanceID string, e HookEvent, ev adapter.Runt
 		Fields: map[string]any{
 			"action":           action,
 			"rule_id":          d.RuleID,
+			"policy_version":   policyVersion,
 			"control_point":    ev.NativeEventName,
 			"reason":           d.Reason,
 			"execution_status": execStatus,
@@ -124,6 +129,34 @@ func recordCoverageGap(spoolPath, instanceID, reason, detail string, coverage []
 		Fields:          fields,
 		Coverage:        coverage,
 		ObservedAt:      time.Now().UTC(),
+	})
+}
+
+// RecordHookGap 记录核心未能交给 adapter 的输入覆盖缺口（stdin 读取失败或超过
+// 1 MiB 上限）。eventName 为空时记为 "unknown"；reason 必须是固定文案。记录
+// 只含覆盖声明，绝不含载荷字节。
+func RecordHookGap(spoolPath, instanceID, eventName, reason string) error {
+	if spoolPath == "" {
+		return nil
+	}
+	if instanceID == "" {
+		instanceID = HermesInstanceID("")
+	}
+	if eventName == "" {
+		eventName = eventNameUnknown
+	}
+	return runtime.AppendEventRecord(spoolPath, runtime.EventRecord{
+		EventID:         newEventID(),
+		NativeEventName: eventName,
+		AgentProduct:    productID,
+		AdapterVersion:  adapterVersion,
+		Surface:         runtime.DetectSurfaceFor(productID),
+		OSUserID:        runtime.OSUserID(),
+		AgentInstanceID: instanceID,
+		Coverage: []runtime.FieldCoverage{{
+			Path: nativePayloadField, State: runtime.CoverageNotCollected, Reason: reason,
+		}},
+		ObservedAt: time.Now().UTC(),
 	})
 }
 

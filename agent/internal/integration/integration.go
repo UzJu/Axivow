@@ -81,6 +81,14 @@ type HookHandler interface {
 	HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error
 }
 
+// HookGapRecorder is the optional capability to record a coverage gap for input
+// the core never handed to the adapter (stdin read failure or the 1 MiB input
+// limit). The record must never contain payload bytes; only the event name and
+// a fixed reason are reported.
+type HookGapRecorder interface {
+	RecordHookGap(spoolPath, instanceID, eventName, reason string) error
+}
+
 // HookHandlerFor returns the adapter's hook handler when it implements one.
 func HookHandlerFor(a Adapter) (HookHandler, bool) {
 	h, ok := a.(HookHandler)
