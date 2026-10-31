@@ -59,12 +59,12 @@
 7. **会话身份不依赖 `generation_id` 配对。** `NativeSessionID = conversation_id`（缺失时退回 `session_id`）；`generation_id` 作为普通字段上报，不用于跨事件配对（IDE 与 CLI 语义不一致）。`NativeToolID = tool_use_id` 或 `tool_call_id`；`NativeAgentID = subagent_id`。
 8. **`transcript_path` 只记录路径、不读文件。** `user_email` 不进入字段表、不上报（最小数据原则），原始载荷保留但由 DLP 统一脱敏。
 9. **安装必须保留式合并。** `hooks.<event>` 是数组，条目可能混有用户与插件条目；按 `--managed-by axivow` 识别自有条目，未知字段原样回写，`version` 保持 `1`，写入加锁、备份、原子替换，卸载不删除整个文件。读取容忍 UTF-8 BOM。
-10. **三方导入冲突显式处理。** Cursor 默认会把 Axivow 写给 Claude Code 的 hooks 当作 Cursor hooks 执行，造成重复事件与错误决策。Claude Code hook handler 增加形状保护：stdin 含 `cursor_version`/`conversation_id` 且不含 `session_id` 时静默退出 0、不记录、不决策；Cursor adapter 能力表报告 `hook:conflict:third_party_import`。
+10. **三方导入冲突显式处理。** Cursor 默认会把 Axivow 写给 Claude Code 的 hooks 当作 Cursor hooks 执行，造成重复事件与错误决策。Claude Code hook handler 增加形状保护：stdin 存在 Cursor 独有的 `cursor_version`（含 sessionStart/sessionEnd 同时带 `session_id` 的情况），或存在 `conversation_id` 且不存在 `session_id` 时，静默退出 0、不记录、不决策；Cursor adapter 能力表报告 `hook:conflict:third_party_import`。
 11. **版本门槛 `3.0.0`。** 只有 3.0+ 保证 `version:1` 语义与当前事件集；低于门槛时 `hook:runtime`、`hook:install:project`、`hook:install:user` 标 `unsupported`，不写 `hooks.json`。逐事件用 `NativeSince` 标注字段/事件引入版本。
 12. **action 与 execution_status 分开。** Cursor 不返回“策略已生效”确认。`action` 使用 `denied`/`redacted`/`detected`/`would_block`/`would_redact`（`would_block`/`would_redact` 是 action，不是 execution_status）；`execution_status` 使用 `emitted_deny`/`emitted_redact`/`not_applied`，不使用 `enforced`。`failClosed:true` 下超时阻断由 Cursor 完成、Axivow 无法观测，记为 `not_applied` 并注明“由 Cursor failClosed 生效”。
 13. **表面先报 `unknown`。** Cursor hook 进程没有可靠的 Desktop/CLI 区分信号；`DetectSurfaceFor("cursor")` 返回 `unknown`，同时把共享事件 Schema 的 `surface` 枚举补上 `unknown`（当前枚举只有 `cli/desktop/vs-code/os-probe`，而运行时已会返回 `unknown`，这是既有的不一致）。
 14. **项目级安装的仓库影响必须可见可撤销。** 只增量管理带 `--managed-by axivow` 的条目；Axivow 新建的 `.cursor/` 目录与 `hooks.json` 在卸载后若为空则删除。不修改 `.gitignore`/`.git/info/exclude`；安装状态记录 `git_tracked`（`git ls-files` 可判定时）并暴露给能力与安装结果，提醒该文件可能随仓库提交。命令使用 `ExePath` 绝对路径；团队共享要求各端点的 Agent 安装路径一致，路径缺失时按 `fail_closed` 语义处理。
-15. **跨来源重复事件去重。** 用户级与项目级同时安装时，同一事件会被两个 hook 进程各上报一次。写 spool 前用 `(conversation_id, generation_id, hook_event_name, tool_use_id/tool_call_id)` 的 SHA-256 作为键，在 `cursor-dedupe.jsonl` 中查询并登记：TTL 10 秒、文件锁、有界条目数；命中则跳过 spool 写入，stdout 决策照常输出。去重只影响事件记录，不影响阻断。
+15. **跨来源重复事件去重。** 用户级与项目级同时安装时，同一事件会被两个 hook 进程各上报一次。写 spool 前用 `(conversation_id, generation_id, hook_event_name, tool_use_id/tool_call_id)` 的 SHA-256 作为键；当两个 tool id 都缺失时，键还必须并入载荷判别字段（`command`、`file_path`、`tool_name`、`tool_input` 的规范化哈希），避免同一 generation 内两次不同的 shell/读取/MCP 操作被合并。在 `cursor-dedupe.jsonl` 中查询并登记：TTL 10 秒、文件锁、有界条目数；命中则跳过 spool 写入，stdout 决策照常输出。去重只影响事件记录，不影响阻断。
 
 ## 范围与非目标
 
@@ -267,7 +267,7 @@ type promptSubmitOutput struct {
 **Interfaces:**
 - Produces:
   - `func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error`
-  - `func isCursorPayload(raw []byte) bool`（Claude handler 使用）：存在 `cursor_version` 或 `conversation_id`，且不存在 `session_id`
+  - `func isCursorPayload(raw []byte) bool`（Claude handler 使用）：存在 Cursor 独有的 `cursor_version`，或存在 `conversation_id` 且不存在 `session_id`
   - `func dedupeKey(e HookEvent) string`、`func claimEvent(spoolPath, key string) (fresh bool, err error)`：去重文件 `cursor-dedupe.jsonl` 与 spool 同目录，文件锁 + 10 秒 TTL + 有界条目
 - Consumes: `runtime.ScrubFieldsFor("cursor", ...)`、`runtime.Decide`、`runtime.DecisionLabelsFor("cursor", ...)`（需 `decision.go` 的 `emissionStatus` 增加 cursor 分支）、`runtime.AppendEventRecord`、`runtime.RecordSessionPID`。
 
