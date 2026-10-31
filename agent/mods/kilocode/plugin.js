@@ -53,6 +53,7 @@ let stateCache = null;
 let observeDropped = 0;
 let fallbackFailures = 0;
 let afterShapeSkipped = 0;
+let redactSkipped = 0;
 let droppedEvents = 0;
 let observePumping = false;
 const observeQueue = [];
@@ -78,6 +79,7 @@ function booleanValue(value) {
 function diagnostics() {
   const out = { observe_dropped: observeDropped, fallback_failures: fallbackFailures };
   if (afterShapeSkipped > 0) out.after_shape_skipped = afterShapeSkipped;
+  if (redactSkipped > 0) out.redact_skipped = redactSkipped;
   if (droppedEvents > 0) out.dropped_events = droppedEvents;
   return out;
 }
@@ -94,8 +96,20 @@ function newEnvelope(event, cwd) {
   };
 }
 
+// isLoopback 解析 URL 后只接受 hostname 为 127.0.0.1 或 [::1] 的 http 地址。
+// 不能只做字符串前缀判断：http://127.0.0.1:80@evil.com/ 的 hostname 是
+// evil.com，必须拒绝。
 function isLoopback(url) {
-  return typeof url === "string" && (url.startsWith("http://127.0.0.1:") || url.startsWith("http://[::1]:"));
+  if (typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:") return false;
+    const host = parsed.hostname;
+    // Node/Bun 的 WHATWG URL 对 IPv6 通常返回 "[::1]"；同时接受无括号形式。
+    return host === "127.0.0.1" || host === "[::1]" || host === "::1";
+  } catch {
+    return false;
+  }
 }
 
 // readState 读取 helper.json（{url, capability}），只接受 loopback URL 和非空
@@ -115,41 +129,68 @@ function readState(force) {
   return null;
 }
 
+// sendHookRequest 向 helper 发送一个信封；调用方负责超时与重试。
+function sendHookRequest(state, envelope, signal) {
+  return fetch(state.url + "/v1/hook", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-axivow-capability": state.capability,
+      "x-axivow-agent-product": PRODUCT,
+    },
+    body: JSON.stringify(envelope),
+    signal,
+  });
+}
+
 // postSync 发送一个信封并返回决策对象。非 2xx、超时或连接失败返回 null；
-// 2xx 但响应为空返回 {}（观察型事件没有决策）。
+// 2xx 但响应为空返回 {}（观察型事件没有决策）。收到 401 时在同一个同步预算
+// 内重读 state 并重试一次；连接失败保持 fail-open，不在本次调用内重试。
 async function postSync(envelope, timeoutMs) {
-  const state = readState(false);
-  if (!state) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(state.url + "/v1/hook", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-axivow-capability": state.capability,
-        "x-axivow-agent-product": PRODUCT,
-      },
-      body: JSON.stringify(envelope),
-      signal: controller.signal,
-    });
-    if (response.status === 401) {
+    let state = readState(false);
+    if (!state) return null;
+    let response;
+    try {
+      response = await sendHookRequest(state, envelope, controller.signal);
+    } catch {
+      // 连接失败或超时：下一次调用重新读取 state，本次 fail-open。
       stateCache = null;
       return null;
     }
-    if (!response.ok) return null;
-    const body = await response.text();
-    if (!body || body.trim() === "") return {};
-    try {
-      return JSON.parse(body);
-    } catch {
-      // 非法决策 JSON：忽略决策、fail-open。
-      return {};
+    if (response.status === 401) {
+      // capability 可能已轮换：重读 state 并在剩余预算内重试一次。
+      stateCache = null;
+      state = readState(true);
+      if (!state) return null;
+      try {
+        response = await sendHookRequest(state, envelope, controller.signal);
+      } catch {
+        stateCache = null;
+        return null;
+      }
+      if (response.status === 401) {
+        stateCache = null;
+        return null;
+      }
     }
-  } catch {
-    // 连接失败或超时：下一次调用重新读取 state。
-    stateCache = null;
-    return null;
+    if (!response.ok) return null;
+    try {
+      const body = await response.text();
+      if (!body || body.trim() === "") return {};
+      try {
+        return JSON.parse(body);
+      } catch {
+        // 非法决策 JSON：忽略决策、fail-open。
+        return {};
+      }
+    } catch {
+      // 读取响应体失败（例如超时中断）：本次 fail-open。
+      stateCache = null;
+      return null;
+    }
   } finally {
     clearTimeout(timer);
   }
@@ -198,7 +239,9 @@ function sendPluginLoaded(attempt) {
 }
 
 // fallbackCli 在 helper 不可用时调用 axivow-agent hook 子命令，stdin 写信封、
-// stdout 读决策；超时后 kill 子进程并累加 fallback_failures。
+// stdout 读决策；超时后 kill 子进程并累加 fallback_failures。子进程可能提前
+// 退出，stdin/stdout 必须监听 'error'，否则 EPIPE 会变成未捕获异常并带崩
+// kilo serve。
 function fallbackCli(envelope, timeoutMs) {
   return new Promise((resolve) => {
     let settled = false;
@@ -217,7 +260,13 @@ function fallbackCli(envelope, timeoutMs) {
       }
       resolve(decision);
     };
+    const fail = () => {
+      if (settled) return;
+      fallbackFailures += 1;
+      finish(null, false);
+    };
     timer = setTimeout(() => {
+      if (settled) return;
       fallbackFailures += 1;
       finish(null, true);
     }, timeoutMs);
@@ -226,23 +275,22 @@ function fallbackCli(envelope, timeoutMs) {
         stdio: ["pipe", "pipe", "ignore"],
       });
     } catch {
-      fallbackFailures += 1;
-      finish(null, false);
+      fail();
       return;
     }
     let stdout = "";
     child.stdout.on("data", (chunk) => {
       stdout += String(chunk);
     });
-    child.on("error", () => {
-      fallbackFailures += 1;
-      finish(null, false);
-    });
+    // 子进程提前退出/被 SIGKILL 时 write/read 会触发 EPIPE；这些监听器把
+    // 失败收敛为 finish(null, false)，绝不让异常逃逸。
+    child.stdin.on("error", fail);
+    child.stdout.on("error", fail);
+    child.on("error", fail);
     child.on("close", (code) => {
       if (settled) return;
       if (code !== 0) {
-        fallbackFailures += 1;
-        finish(null, false);
+        fail();
         return;
       }
       const body = stdout.trim();
@@ -260,7 +308,12 @@ function fallbackCli(envelope, timeoutMs) {
       child.stdin.write(JSON.stringify(envelope));
       child.stdin.end();
     } catch {
-      // close/error 路径会处理发送失败。
+      fail();
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // 子进程已退出时 kill 失败可忽略。
+      }
     }
   });
 }
@@ -273,15 +326,37 @@ function validDecision(result) {
   return result;
 }
 
+// canRewriteArgs 在改写前确认对象可扩展且自有属性可配置，避免冻结/sealed
+// 对象在严格模式下抛 TypeError。
+function canRewriteArgs(args) {
+  try {
+    if (!Object.isExtensible(args)) return false;
+    for (const key of Object.getOwnPropertyNames(args)) {
+      const descriptor = Object.getOwnPropertyDescriptor(args, key);
+      if (descriptor && descriptor.configurable === false) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // applyArgsRedaction 必须原地清空并重新赋值 output.args；Kilo 不会识别对象
-// 重新赋值，只有原地修改会生效。
+// 重新赋值，只有原地修改会生效。失败返回 false，由调用方计数并 fail-open，
+// 不得把 TypeError 变成 deny。
 function applyArgsRedaction(output, replacement) {
-  if (!output || typeof output !== "object") return;
+  if (!output || typeof output !== "object") return false;
   const args = output.args;
-  if (!args || typeof args !== "object" || Array.isArray(args)) return;
-  if (!replacement || typeof replacement !== "object" || Array.isArray(replacement)) return;
-  for (const key of Object.keys(args)) delete args[key];
-  Object.assign(args, replacement);
+  if (!args || typeof args !== "object" || Array.isArray(args)) return false;
+  if (!replacement || typeof replacement !== "object" || Array.isArray(replacement)) return false;
+  if (!canRewriteArgs(args)) return false;
+  try {
+    for (const key of Object.keys(args)) delete args[key];
+    Object.assign(args, replacement);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function toolBefore(input, output, cwd) {
@@ -300,7 +375,40 @@ async function toolBefore(input, output, cwd) {
     const reason = text(decision.reason);
     throw new Error(reason !== "" ? reason : "blocked by Axivow policy");
   }
-  if (decision.decision === "redact") applyArgsRedaction(output, decision.args);
+  if (decision.decision === "redact") {
+    if (!applyArgsRedaction(output, decision.args)) redactSkipped += 1;
+  }
+}
+
+// canAssignOutput 在改写前确认目标字段可写；冻结/sealed 对象返回 false。
+function canAssignOutput(target, keys) {
+  try {
+    for (const key of keys) {
+      const descriptor = Object.getOwnPropertyDescriptor(target, key);
+      if (descriptor) {
+        if (descriptor.writable === false) return false;
+      } else if (!Object.isExtensible(target)) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// applyOutputRedaction 只改写已存在的 title/output/metadata 字段；失败返回
+// false，由调用方计数并 fail-open。
+function applyOutputRedaction(target, replacement) {
+  const keys = ["title", "output", "metadata"].filter((key) => hasOwn(replacement, key));
+  if (keys.length === 0) return false;
+  if (!canAssignOutput(target, keys)) return false;
+  try {
+    for (const key of keys) target[key] = replacement[key];
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function toolAfter(input, output, cwd) {
@@ -313,10 +421,18 @@ async function toolAfter(input, output, cwd) {
   // type/count/size 摘要；插件不做策略或形状改写。
   envelope.output = output && typeof output === "object" ? output : {};
 
-  const decision = validDecision(await postSync(envelope, HOOK_TIMEOUT_MS));
+  // tool.execute.after 也是可 redact 的决策点：helper 不可用时与 before 一样
+  // 回退 CLI，拿到决策后仍执行形状守卫。
+  let result = await postSync(envelope, HOOK_TIMEOUT_MS);
+  if (result === null) result = await fallbackCli(envelope, FALLBACK_TIMEOUT_MS);
+  const decision = validDecision(result);
   if (!decision || decision.decision !== "redact") return;
+
   const replacement = decision.output;
-  if (!replacement || typeof replacement !== "object" || Array.isArray(replacement)) return;
+  if (!replacement || typeof replacement !== "object" || Array.isArray(replacement)) {
+    redactSkipped += 1;
+    return;
+  }
 
   const target = output && typeof output === "object" ? output : null;
   const shaped = target && (hasOwn(target, "title") || hasOwn(target, "output") || hasOwn(target, "metadata"));
@@ -325,9 +441,7 @@ async function toolAfter(input, output, cwd) {
     afterShapeSkipped += 1;
     return;
   }
-  for (const key of ["title", "output", "metadata"]) {
-    if (hasOwn(replacement, key)) target[key] = replacement[key];
-  }
+  if (!applyOutputRedaction(target, replacement)) redactSkipped += 1;
 }
 
 function pickMessage(message, fallbackID) {

@@ -24,17 +24,24 @@
   `{content,...}` 形状不盲写并计入 `after_shape_skipped`。
 - `chat.message`、`command.execute.before`、`experimental.session.compacting`
   与 `event.*` 只观察，不修改任何对象。
-- 同步 helper 调用失败时回退 `axivow-agent hook --agent kilocode ...`；仍失败
-  则 fail-open，并累加 `fallback_failures`。
+- `tool.execute.before` 与 `tool.execute.after` 在同步 helper 调用失败时回退
+  `axivow-agent hook --agent kilocode ...`；仍失败则 fail-open，并累加
+  `fallback_failures`。after 拿到决策后仍执行形状守卫。
 - Kilo 没有 hook 超时，插件为 helper 调用（`hook_timeout_ms`）与 CLI 回退
-  （`fallback_timeout_ms`）都设置超时。
+  （`fallback_timeout_ms`）都设置超时；CLI 子进程提前退出时 stdin/stdout 的
+  EPIPE 被收敛为 `fallback_failures`，不会抛未捕获异常。
+- 冻结/不可配置对象导致的改写失败按 fail-open 处理并计入 `redact_skipped`，
+  不会变成 deny。
 
 ## 安全约束
 
 - 不读取 provider、config、凭据或环境变量值；surface 只检查 `VSCODE_PID` /
   `VSCODE_IPC_HOOK_CLI` 是否存在。
-- 所有网络目标必须是 `http://127.0.0.1:` 或 `http://[::1]:`。
-- 不打印 prompt、args、output、env 或 header；诊断只有累计计数。
+- helper URL 必须能被 `new URL()` 解析为 `http:` 且 hostname 为 `127.0.0.1`
+  或 `[::1]`；不依赖字符串前缀，避免 `http://127.0.0.1:80@evil.com/` 绕过。
+- 不打印 prompt、args、output、env 或 header；诊断只有累计计数
+  （`observe_dropped`、`fallback_failures`、`after_shape_skipped`、
+  `redact_skipped`、`dropped_events`）。
 - 不 import 任何 npm 包；不写日志内容；不直连 Backend。
 
 ## 验证

@@ -47,6 +47,8 @@ var (
 	ErrUnsupportedVersion = errors.New("kilocode: 当前 Kilo 版本不支持插件安装（unsupported）")
 	// ErrForeignPluginFile 表示目标文件存在但不是 Axivow 自有文件。
 	ErrForeignPluginFile = errors.New("kilocode: 拒绝覆盖非 Axivow 自有插件文件")
+	// ErrInvalidInstallOptions 表示安装选项缺少必填路径、路径非绝对或包含保留 token。
+	ErrInvalidInstallOptions = errors.New("kilocode: 安装选项无效")
 )
 
 // InstallOptions 是 Kilo 安装器的纯字段输入。它刻意不引用 integration/config
@@ -77,7 +79,9 @@ type InstallOptions struct {
 
 // kiloInstallDocument is the Axivow-owned kilocode-install.json. readKiloInstallState
 // in state.go parses the pluginPath/pluginHash subset of the same document.
+// Product is always kilocode so uninstall never deletes a foreign state file.
 type kiloInstallDocument struct {
+	Product        string    `json:"product"`
 	State          string    `json:"state"`
 	ProductVersion string    `json:"productVersion"`
 	PluginPath     string    `json:"pluginPath"`
@@ -90,6 +94,9 @@ type kiloInstallDocument struct {
 // 7.8.0, unknown versions without evidence, and any target file that lacks the
 // Axivow marker.
 func Install(opts InstallOptions) error {
+	if err := validateInstallOptions(opts); err != nil {
+		return err
+	}
 	pluginPath := PluginPath(opts.Home, opts.PluginDir)
 	if err := checkInstallVersion(opts, pluginPath); err != nil {
 		return err
@@ -111,12 +118,18 @@ func Install(opts InstallOptions) error {
 	}); err != nil {
 		return fmt.Errorf("写入 Kilo 插件 %s: %w", pluginPath, err)
 	}
+	// installfile 在内容未变化时会跳过写入，因此不会修正既有文件的 mode；
+	// 这里显式收紧为 0600，保证重复安装后的权限一致。
+	if err := os.Chmod(pluginPath, 0o600); err != nil {
+		return fmt.Errorf("设置 Kilo 插件权限 %s: %w", pluginPath, err)
+	}
 
 	statePath := resolveInstallStatePath(opts)
 	if statePath == "" {
 		return nil
 	}
 	document := kiloInstallDocument{
+		Product:        productID,
 		State:          installStateValue,
 		ProductVersion: strings.TrimSpace(opts.ProductVersion),
 		PluginPath:     pluginPath,
@@ -144,10 +157,68 @@ func Uninstall(opts InstallOptions) error {
 	}
 	installfile.RemoveOwnedBackups(pluginPath)
 	if statePath := resolveInstallStatePath(opts); statePath != "" {
-		if err := os.Remove(statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("删除 Kilo 安装状态 %s: %w", statePath, err)
+		if err := removeOwnedInstallState(statePath); err != nil {
+			return err
 		}
 		installfile.RemoveOwnedBackups(statePath)
+	}
+	return nil
+}
+
+// removeOwnedInstallState deletes kilocode-install.json only when it carries
+// product=kilocode. A missing file is a no-op; a foreign or unparsable file is
+// preserved and reported so uninstall never deletes another product's state.
+func removeOwnedInstallState(path string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("读取 Kilo 安装状态 %s: %w", path, err)
+	}
+	var document kiloInstallDocument
+	if err := json.Unmarshal(data, &document); err != nil {
+		return fmt.Errorf("解析 Kilo 安装状态 %s: %w", path, err)
+	}
+	if document.Product != productID {
+		return fmt.Errorf("拒绝删除非 Axivow Kilo 安装状态 %s（product=%q）", path, document.Product)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("删除 Kilo 安装状态 %s: %w", path, err)
+	}
+	return nil
+}
+
+// validateInstallOptions requires the absolute paths the rendered plugin needs.
+// Empty or relative values would install a plugin that cannot reach the helper
+// or the CLI fallback, so they are rejected instead of rendered. Values that
+// contain the template token prefix are rejected to prevent rendering injection.
+func validateInstallOptions(opts InstallOptions) error {
+	required := []struct {
+		name  string
+		value string
+	}{
+		{"exe_path", opts.ExePath},
+		{"config_path", opts.ConfigPath},
+		{"helper_state_path", opts.HelperStatePath},
+	}
+	for _, field := range required {
+		value := strings.TrimSpace(field.value)
+		if value == "" {
+			return fmt.Errorf("%w: %s 不能为空", ErrInvalidInstallOptions, field.name)
+		}
+		if !filepath.IsAbs(value) {
+			return fmt.Errorf("%w: %s 必须是绝对路径，实际 %q", ErrInvalidInstallOptions, field.name, value)
+		}
+		if strings.Contains(value, "__AXIVOW_") {
+			return fmt.Errorf("%w: %s 不得包含保留 token %q", ErrInvalidInstallOptions, field.name, "__AXIVOW_")
+		}
+	}
+	if dir := strings.TrimSpace(opts.PluginDir); dir != "" && !filepath.IsAbs(dir) {
+		return fmt.Errorf("%w: plugin_dir 必须是绝对路径，实际 %q", ErrInvalidInstallOptions, dir)
+	}
+	if state := strings.TrimSpace(opts.ProductStatePath); state != "" && !filepath.IsAbs(state) {
+		return fmt.Errorf("%w: product_state_path 必须是绝对路径，实际 %q", ErrInvalidInstallOptions, state)
 	}
 	return nil
 }
@@ -196,38 +267,23 @@ func renderPlugin(opts InstallOptions) ([]byte, error) {
 	if fallbackTimeout <= 0 {
 		fallbackTimeout = defaultFallbackTimeoutMS
 	}
-	replacements := []struct {
-		token string
-		value string
-	}{
-		{tokenStatePath, jsonQuote(resolveHelperStatePath(opts))},
-		{tokenExePath, jsonQuote(opts.ExePath)},
-		{tokenConfigPath, jsonQuote(opts.ConfigPath)},
-		{tokenProductVersion, jsonQuote(strings.TrimSpace(opts.ProductVersion))},
-		{tokenHookTimeout, strconv.Itoa(hookTimeout)},
-		{tokenFallbackTimeout, strconv.Itoa(fallbackTimeout)},
-		{tokenObserveThrottle, strconv.Itoa(opts.ObserveThrottleMS)},
-	}
-	content := modsasset.PluginJS
-	for _, replacement := range replacements {
-		content = strings.ReplaceAll(content, replacement.token, replacement.value)
-	}
+	// strings.Replacer 只扫描一次模板，替换文本不会被再次扫描；避免顺序
+	// ReplaceAll 把路径值中的 token 再次替换造成注入。validateInstallOptions
+	// 也会拒绝包含 __AXIVOW_ 的路径值。
+	replacer := strings.NewReplacer(
+		tokenStatePath, jsonQuote(strings.TrimSpace(opts.HelperStatePath)),
+		tokenExePath, jsonQuote(strings.TrimSpace(opts.ExePath)),
+		tokenConfigPath, jsonQuote(strings.TrimSpace(opts.ConfigPath)),
+		tokenProductVersion, jsonQuote(strings.TrimSpace(opts.ProductVersion)),
+		tokenHookTimeout, strconv.Itoa(hookTimeout),
+		tokenFallbackTimeout, strconv.Itoa(fallbackTimeout),
+		tokenObserveThrottle, strconv.Itoa(opts.ObserveThrottleMS),
+	)
+	content := replacer.Replace(modsasset.PluginJS)
 	if strings.Contains(content, "__AXIVOW_") {
 		return nil, errors.New("kilocode: 插件模板存在未替换的占位符")
 	}
 	return []byte(content), nil
-}
-
-// resolveHelperStatePath returns the absolute helper.json path. If only the
-// product state path is set, helper.json is assumed to live beside it.
-func resolveHelperStatePath(opts InstallOptions) string {
-	if path := strings.TrimSpace(opts.HelperStatePath); path != "" {
-		return path
-	}
-	if path := strings.TrimSpace(opts.ProductStatePath); path != "" {
-		return filepath.Join(filepath.Dir(path), "helper.json")
-	}
-	return ""
 }
 
 // resolveInstallStatePath returns kilocode-install.json. If ProductStatePath is

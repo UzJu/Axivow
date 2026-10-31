@@ -130,6 +130,27 @@ func TestPluginForwardsOnlyCatalogBusEvents(t *testing.T) {
 	}
 }
 
+// TestPluginHardeningGuards 断言评审要求的失败收敛点仍然存在：loopback 用
+// URL 解析、CLI 子进程 stdin/stdout 监听 error、redact 失败计数、after 回退。
+func TestPluginHardeningGuards(t *testing.T) {
+	for _, want := range []string{
+		"new URL(",
+		`child.stdin.on("error"`,
+		`child.stdout.on("error"`,
+		"redact_skipped",
+		"canRewriteArgs",
+		"applyOutputRedaction",
+	} {
+		if !strings.Contains(PluginJS, want) {
+			t.Errorf("plugin.js 缺少加固逻辑 %q", want)
+		}
+	}
+	// before 与 after 都必须回退 CLI。
+	if count := strings.Count(PluginJS, "fallbackCli(envelope, FALLBACK_TIMEOUT_MS)"); count < 2 {
+		t.Errorf("plugin.js 的 before/after 都应回退 CLI，实际出现 %d 次", count)
+	}
+}
+
 // TestPluginImportsOnlyNodeBuiltins 防止插件引入 npm 依赖；纯 ESM 单文件是
 // 安装与信任模型的前提。
 func TestPluginImportsOnlyNodeBuiltins(t *testing.T) {
