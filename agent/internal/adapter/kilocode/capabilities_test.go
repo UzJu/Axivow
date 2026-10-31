@@ -82,16 +82,16 @@ func TestKiloCapabilitiesEventTable(t *testing.T) {
 		{name: "hook:tool.execute.before", state: adapter.CapabilitySupported, actions: []string{"observe", "block", "redact"}, reason: "仅覆盖经过工具流水线的调用"},
 		{name: "hook:tool.execute.after", state: adapter.CapabilitySupported, actions: []string{"observe", "redact"}, reason: "不能阻止已执行副作用"},
 		{name: "hook:chat.message", state: adapter.CapabilitySupported, actions: []string{"observe"}},
-		{name: "hook:command.execute.before", state: adapter.CapabilitySupported, actions: []string{"observe"}, reason: "模板 shell 已在 hook 前执行"},
+		{name: "hook:command.execute.before", state: adapter.CapabilityUnknown, actions: []string{"observe"}, reason: "VM 未单独实测"},
 		{name: "hook:experimental.session.compacting", state: adapter.CapabilityUnknown, actions: []string{"observe"}, reason: "experimental"},
-		{name: "hook:event", state: adapter.CapabilitySupported, actions: []string{"observe"}, reason: "fire-and-forget"},
+		{name: "hook:event", state: adapter.CapabilitySupported, actions: []string{"observe"}, reason: "partial coverage"},
 		{name: "hook:fail_closed", state: adapter.CapabilityUnsupported},
 		{name: "hook:integrity", state: adapter.CapabilityUnsupported},
 		{name: "hook:coverage:user_shell", state: adapter.CapabilityUnsupported},
 		{name: "hook:coverage:skill_shell", state: adapter.CapabilityUnsupported},
 		{name: "hook:coverage:pty", state: adapter.CapabilityUnsupported},
 		{name: "hook:coverage:external_mcp", state: adapter.CapabilityUnsupported},
-		{name: "hook:coverage:attachments", state: adapter.CapabilityUnknown, actions: []string{"observe"}},
+		{name: "hook:coverage:attachments", state: adapter.CapabilityUnknown, actions: []string{"observe"}, reason: "type/count/size"},
 	}
 	for _, tc := range cases {
 		capability := findCapability(t, caps, tc.name)

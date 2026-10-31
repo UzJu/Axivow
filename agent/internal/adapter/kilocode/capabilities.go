@@ -144,35 +144,42 @@ func hookCapabilities(version string) []adapter.Capability {
 			"只观察；Kilo 会持久化改写，首期不改写也不阻断",
 			"observe",
 		),
-		eventCapability(
+		unverifiedEventCapability(
 			"hook:command.execute.before", version,
-			"模板 shell 已在 hook 前执行；只观察命令名与参数",
+			"VM 未单独实测；模板 shell 已在 hook 前执行",
 			"observe",
 		),
 		compactingCapability(version),
 		eventCapability(
 			"hook:event", version,
-			"fire-and-forget、同 directory、不保证完整/有序/必达；只注册 session.created/status/error/compacted、"+
-				"permission.asked/replied、file.edited、file.watcher.updated、command.executed；auto-approve 不发 permission.asked",
+			"partial coverage：fire-and-forget、同 directory、仅 VM 观测到 session.status/idle 等，不保证完整；"+
+				"只注册 session.created/status/error/compacted、permission.asked/replied、file.edited、file.watcher.updated、command.executed；"+
+				"auto-approve 不发 permission.asked",
 			"observe",
 		),
 	}
+}
+
+// unverifiedEventCapability keeps an event that exists in the plugin API at
+// unknown until it is exercised on the VM; it never claims supported.
+func unverifiedEventCapability(name, version, reason string, actions ...string) adapter.Capability {
+	capability := eventCapability(name, version, reason, actions...)
+	if capability.State == adapter.CapabilitySupported {
+		capability.State = adapter.CapabilityUnknown
+		capability.Reason = reason
+	}
+	return capability
 }
 
 // compactingCapability is deliberately unknown: the experimental hook exists in
 // source but was not exercised on the VM, so only the observation interface is
 // declared.
 func compactingCapability(version string) adapter.Capability {
-	capability := eventCapability(
+	return unverifiedEventCapability(
 		"hook:experimental.session.compacting", version,
 		"VM 未单独实测 experimental hook；只声明观察接口存在",
 		"observe",
 	)
-	if capability.State == adapter.CapabilitySupported {
-		capability.State = adapter.CapabilityUnknown
-		capability.Reason = "VM 未单独实测 experimental hook；只声明观察接口存在"
-	}
-	return capability
 }
 
 // coverageCapabilities lists what Kilo cannot cover. These are product
@@ -218,7 +225,7 @@ func coverageCapabilities() []adapter.Capability {
 			Name:    "hook:coverage:attachments",
 			State:   adapter.CapabilityUnknown,
 			Actions: []string{"observe"},
-			Reason:  "附件在 chat.message 触发前已被读取；只能丢弃正文，不能回滚读取；VM 未单独实测",
+			Reason:  "附件在 chat.message 触发前已被读取；只收集 type/count/size，不读取正文、data URL 或哈希；VM 未单独实测",
 		},
 	}
 }
