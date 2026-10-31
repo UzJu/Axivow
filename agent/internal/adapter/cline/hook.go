@@ -1,8 +1,8 @@
-// Cline 文件式 Hook 的事件解析、normalize 与 stdout 决策输出。
+// Cline 文件式 Hook 的事件解析、normalize、HandleHook 与 stdout 决策输出。
 // 契约见 docs/architecture/cline-adapter-hooks.md。
 //
-// 本文件只处理“收到一个 stdin JSON 事件之后”的纯逻辑：解析、标准化、
-// 写决策。读取上限、HandleHook、spool 记录与 session/run 边界在 Task 5 补入。
+// 本文件只处理“收到一个 stdin JSON 事件之后”的纯逻辑：解析、标准化、决策与
+// 写出；spool 记录与 session 边界见 event.go。
 
 package cline
 
@@ -21,7 +21,8 @@ import (
 const (
 	productID      = "cline"
 	adapterVersion = "0.1.0"
-	// maxHookInput 限制 Hook 输入大小（契约 §6）；读取在 Task 5 的 HandleHook 中执行。
+	// maxHookInput 限制 Hook 输入大小（契约 §6）；HandleHook 读取时多读 1 字节
+	// 以识别超限。
 	maxHookInput = 1 << 20
 )
 
@@ -325,17 +326,55 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision) error {
 	if d.Action != runtime.ActionDeny {
 		return nil
 	}
-	switch e.HookName {
-	case eventPreToolUse, eventUserPromptSubmit, eventTaskStart:
-		cancel := true
-		return json.NewEncoder(w).Encode(hookOutput{
-			Cancel:       &cancel,
-			ErrorMessage: orFallback(d.Reason, reasonDenyFallback),
-		})
-	default:
+	if !emitsCancel(e.HookName) {
 		// PostToolUse 的 cancel 只能事后终止整轮；TaskComplete/TaskCancel 输出被
 		// 忽略；未知事件与 SDK 事件一律不输出。
 		return nil
+	}
+	cancel := true
+	return json.NewEncoder(w).Encode(hookOutput{
+		Cancel:       &cancel,
+		ErrorMessage: orFallback(d.Reason, reasonDenyFallback),
+	})
+}
+
+// HandleHook 从 stdin 读取一个 Cline 文件式 hook 事件、本地评估策略、向 stdout
+// 写决策，并把脱敏事件与策略决定追加到 spoolPath（为空时不写）。输入超过 1 MiB
+// 或不是合法 JSON 时只记录覆盖缺口并返回 error，stdout 必须保持为空（契约 §6）。
+func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error {
+	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxHookInput {
+		err := errors.New("Cline Hook 输入超过 1 MiB 上限")
+		recordCoverageGap(spoolPath, gapReasonOversize, err, agentInstanceID)
+		return err
+	}
+	e, err := parseHookEvent(data)
+	if err != nil {
+		// 未检查的载荷不能作为事件上报；只记录覆盖缺口。
+		recordCoverageGap(spoolPath, gapReasonUnparseable, err, agentInstanceID)
+		return err
+	}
+	normalized := normalize(e)
+	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
+	normalized.Fields = dlp.Fields
+	decision := runtime.Decide(p, normalized, dlp.Matches)
+	if spoolPath != "" {
+		recordHookEvents(spoolPath, e, data, p, dlp, decision, agentInstanceID)
+	}
+	return writeDecision(stdout, e, decision)
+}
+
+// emitsCancel 报告原始 hookName 是否为 Cline 已验证的同步控制点。writeDecision
+// 与事件记录共用该判定，避免“决策被判 deny 但实际未输出”被记录成已阻断。
+func emitsCancel(hookName string) bool {
+	switch hookName {
+	case eventPreToolUse, eventUserPromptSubmit, eventTaskStart:
+		return true
+	default:
+		return false
 	}
 }
 

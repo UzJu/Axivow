@@ -164,15 +164,16 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 	}
 }
 
-// currentRun tracks a per-session run id, starting a new run on SessionStart.
-// Resumed sessions keep the previous run id until the next SessionStart.
+// currentRun tracks a per-session run id, starting a new run on SessionStart,
+// PreCompact or Cline's TaskStart. Resumed sessions keep the previous run id
+// until the next run-start event.
 func (a *App) currentRun(sessionID, eventName string) string {
 	if sessionID == "" {
 		return ""
 	}
 	a.runMu.Lock()
 	defer a.runMu.Unlock()
-	if eventName == "SessionStart" || eventName == "PreCompact" {
+	if eventName == "SessionStart" || eventName == "PreCompact" || eventName == "TaskStart" {
 		a.runByID[sessionID] = "run-" + newRunID()
 	}
 	return a.runByID[sessionID]
