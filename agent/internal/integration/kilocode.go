@@ -14,7 +14,6 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/adapter/kilocode"
 	"github.com/UzJu/Axivow/agent/internal/config"
 	discoverykilocode "github.com/UzJu/Axivow/agent/internal/discovery/kilocode"
-	"github.com/UzJu/Axivow/agent/internal/helper"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
@@ -94,7 +93,7 @@ func (*KiloCode) Uninstall(opts UninstallOptions) error {
 	helperStatePath := helperStatePathFor(opts.ProductStatePath)
 	if cfg, err := loadAxivowConfig(opts.AxivowConfigPath); err == nil {
 		kiloConfig = cfg.Integrations.Kilocode
-		helperStatePath = helper.StatePath(cfg.EventSpoolPath())
+		helperStatePath = filepath.Join(filepath.Dir(cfg.EventSpoolPath()), "helper.json")
 	}
 	pluginDir := kiloConfig.PluginDir
 	if pluginDir == "" {
