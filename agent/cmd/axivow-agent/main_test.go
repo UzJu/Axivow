@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"io"
+	"os"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -51,5 +54,90 @@ func TestShouldInstallRespectsCodexEnabled(t *testing.T) {
 	cfg.Integrations.Codex.Enabled = &enabled
 	if !shouldInstall(true, cfg, codexAdapter) {
 		t.Fatal("enabled=true 时应安装")
+	}
+}
+
+func TestShouldInstallRespectsWorkBuddyEnabled(t *testing.T) {
+	workBuddyAdapter, ok := integration.DefaultAdapters().Get(adapter.ProductID("workbuddy"))
+	if !ok {
+		t.Fatal("缺少 workbuddy adapter")
+	}
+	codexAdapter, ok := integration.DefaultAdapters().Get(adapter.ProductID("codex"))
+	if !ok {
+		t.Fatal("缺少 codex adapter")
+	}
+	disabled := false
+	cfg := &config.Config{}
+	cfg.Integrations.WorkBuddy.Enabled = &disabled
+	if shouldInstall(true, cfg, workBuddyAdapter) {
+		t.Fatal("enabled=false 时应跳过 WorkBuddy 安装")
+	}
+	if !shouldInstall(false, cfg, workBuddyAdapter) {
+		t.Fatal("卸载不应受 WorkBuddy enabled=false 影响")
+	}
+	if !shouldInstall(true, cfg, codexAdapter) {
+		t.Fatal("其他产品不受 WorkBuddy 开关影响")
+	}
+	if !shouldInstall(true, nil, workBuddyAdapter) {
+		t.Fatal("缺少配置时应按默认启用处理")
+	}
+}
+
+// 每个产品读取自己的配置块；WorkBuddy 没有短超时，Claude Code 不消费超时。
+func TestHookTimeoutsUsePerProductConfig(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Integrations.Codex.HookTimeoutSeconds = 8
+	cfg.Integrations.Codex.HookTimeoutShortSeconds = 2
+	cfg.Integrations.WorkBuddy.HookTimeoutSeconds = 30
+
+	if normal, short := hookTimeouts(cfg, adapter.ProductID("codex")); normal != 8 || short != 2 {
+		t.Fatalf("codex 超时 = %d/%d，期望 8/2", normal, short)
+	}
+	if normal, short := hookTimeouts(cfg, adapter.ProductID("workbuddy")); normal != 30 || short != 0 {
+		t.Fatalf("workbuddy 超时 = %d/%d，期望 30/0", normal, short)
+	}
+	if normal, short := hookTimeouts(cfg, adapter.ProductID("claude-code")); normal != 0 || short != 0 {
+		t.Fatalf("claude-code 超时 = %d/%d，期望 0/0", normal, short)
+	}
+	if normal, short := hookTimeouts(nil, adapter.ProductID("workbuddy")); normal != 0 || short != 0 {
+		t.Fatalf("缺少配置时超时 = %d/%d，期望 0/0", normal, short)
+	}
+}
+
+// 输入超过 1 MiB 时必须先输出合法 {} 再返回非阻断退出码 1：WorkBuddy 把空
+// stdout 当非法 JSON，Claude Code/Codex 则把 {} 视为无意见。
+func TestRunHookCommandOversizeWritesNoOpinion(t *testing.T) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdin, oldStdout := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = inR, outW
+	defer func() {
+		os.Stdin, os.Stdout = oldStdin, oldStdout
+		_ = inR.Close()
+		_ = outR.Close()
+	}()
+
+	go func() {
+		_, _ = inW.Write(bytes.Repeat([]byte("a"), 1<<20+1))
+		_ = inW.Close()
+	}()
+
+	code := runHookCommand(nil)
+	_ = outW.Close()
+	out, readErr := io.ReadAll(outR)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if code != 1 {
+		t.Fatalf("超限输入退出码 = %d，期望 1", code)
+	}
+	if string(out) != "{}\n" {
+		t.Fatalf("超限输入 stdout = %q，期望 %q", out, "{}\n")
 	}
 }
