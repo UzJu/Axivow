@@ -194,6 +194,14 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - **边界**：Codex hooks 运行时采集与阻断契约、P0 范围见 [`codex-adapter-hooks.md`](codex-adapter-hooks.md)。P0 只注册官方 12 个事件：`PreToolUse`、`PermissionRequest`、`UserPromptSubmit` 为同步控制点，`PreToolUse` 支持 `allow`+`updatedInput` 改写输入，其余事件仅 Observe；未文档化的 `PreModelRequest`/`PostModelRequest` 不注册，只出现在能力表并标 `unknown`。plugins 仅解析启停，不扫描插件缓存 manifest；Desktop/IDE 安装表面证据不足时标 unknown。
 - **依赖**：Codex 配置为 TOML，新增 `github.com/BurntSushi/toml`（纯 Go、BSD-2-Clause）只读解析；不改变其他配置的 YAML 约定。
 
+## 7. 多产品接入（Kilo Code）
+
+在 Claude Code、Codex 之外接入 Kilo Code，产品 ID 为 `kilocode`，生命周期为 `preview`。完整契约见 [`kilocode-adapter-hooks.md`](kilocode-adapter-hooks.md)。
+
+- **交互模型**：Kilo 没有 shell-command/HTTP/MCP-tool/prompt hook；扩展点是进程内 JS/TS 插件。Axivow 只安装全局薄插件 `~/.config/kilo/plugin/axivow.js`（Windows 实际路径未验证，可由 YAML `plugin_dir` 覆盖），不改 Kilo 配置、不写项目目录。
+- **能力边界**：唯一同步控制点是 `tool.execute.before`（只覆盖经过工具流水线的调用）；`tool.execute.after` 只能改写结果、不能阻止副作用；`chat.message`、`command.execute.before` 只观察；`event` 是 fire-and-forget、同 directory、不保证完整。`permission.ask` 在 7.3.0 起运行时无触发点，标 `unsupported`；fail-closed、用户 `!`、skill 模板 shell、PTY、prompt 附件读取和 Kilo 外部 MCP 客户端均为覆盖盲区。
+- **诚实能力**：插件加载失败、`KILO_PURE`、删除插件、项目插件覆盖全局插件都可能导致无保护或改写被撤销；能力状态依赖心跳与版本，Kilo 不返回生效回执，统一使用 `emitted_deny`/`emitted_redact`，不声称 `enforced`。
+- **验证状态**：用户要求全部实机验证在虚拟机 `10.211.55.9` 执行，SSH 与探针执行由控制器负责；实机验证门第 1–10 项均为 `unverified（待虚拟机验证）`。阻断/改写能力在虚拟机验证通过前保持 `unknown`，不以源码结论代替实机结果。
 
 - [Go release history and support policy](https://go.dev/doc/devel/release)
 - [Go minimum requirements](https://go.dev/wiki/MinimumRequirements)
