@@ -347,6 +347,23 @@ func TestBuildSpansCursorSubagentPairing(t *testing.T) {
 	}
 }
 
+// TestBuildSpansCursorSubagentStopError proves subagentStop.status=error is
+// reflected on the subagent span instead of being reported as ok.
+func TestBuildSpansCursorSubagentStopError(t *testing.T) {
+	events := []StoredEvent{
+		spanTestEventIDs(t, "a1", "subagentStart", 1, nil, "", ""),
+		spanTestEventIDs(t, "z1", "subagentStop", 2, map[string]any{"status": "error"}, "", ""),
+	}
+	spans := BuildSpans("cursor", "sess-1", events, nil)
+	subagent := spanTestFind(t, spans, "subagent")
+	if subagent.Status != spanStatusError || subagent.Incomplete {
+		t.Fatalf("subagentStop.status=error 应标为 error: %+v", subagent)
+	}
+	if !subagent.EndAt.Equal(spanTestAt(2)) {
+		t.Fatalf("subagent end = %v，期望 2", subagent.EndAt)
+	}
+}
+
 // TestBuildSpansUnknownProductDegradesToPolicySpans proves an unregistered
 // product is not rejected and does not inherit another product's event names:
 // only decision point spans remain.

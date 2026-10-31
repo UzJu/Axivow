@@ -246,21 +246,23 @@ func ValidateRuleEvents(mode string, products []string, rules []Rule) error {
 		if r.Priority < 0 {
 			return fmt.Errorf("规则 %s 的 priority 不能为负数", r.ID)
 		}
+		// deny 在 observe 与 block 下都必须落在已验证的同步控制点：observe
+		// 下非同步 deny 无法在 Agent 真正生效，发布期即拒绝，与 Agent
+		// ParsePolicyYAML 的判定一致。
+		if r.Action == ActionDeny {
+			if !synchronousEventForScope(r.Event, products) {
+				return fmt.Errorf("规则 %s 的 deny 只能用于已验证的同步控制点；产品专有事件必须在 spec.scope.products 中显式声明", r.ID)
+			}
+			continue
+		}
 		if mode != ModeBlock {
 			continue
 		}
-		switch r.Action {
-		case ActionDeny:
-			if !synchronousEventForScope(r.Event, products) {
-				return fmt.Errorf("规则 %s 的 Block 事件不受所声明产品的同步控制点支持；产品专有事件必须在 spec.scope.products 中显式声明", r.ID)
-			}
-		case ActionRedact:
-			if !redactableEventForScope(r.Event, products) {
-				return fmt.Errorf("规则 %s 的改写仅支持已验证的可改写控制点", r.ID)
-			}
-			if r.Field != "" && !strings.HasPrefix(r.Field, "tool_input") {
-				return fmt.Errorf("规则 %s 的改写字段 %s 必须以 tool_input 开头", r.ID, r.Field)
-			}
+		if !redactableEventForScope(r.Event, products) {
+			return fmt.Errorf("规则 %s 的改写仅支持已验证的可改写控制点", r.ID)
+		}
+		if r.Field != "" && !strings.HasPrefix(r.Field, "tool_input") {
+			return fmt.Errorf("规则 %s 的改写字段 %s 必须以 tool_input 开头", r.ID, r.Field)
 		}
 	}
 	return nil
