@@ -99,8 +99,8 @@ var builtinDetectors = []Detector{
 	{
 		Category:    "pii.phone",
 		Name:        "电话号码",
-		Description: "检测 8-15 位数字组成的电话号码（支持国际区号与分隔符）",
-		Pattern:     `(?:\+?\d{1,3}[ -]?)?(?:\d[ -]?){7,14}\d`,
+		Description: "按电话号码分组形态检测 8-15 位号码（支持国际区号、括号与分隔符）",
+		Pattern:     `\+\d{8,15}|\+\d{1,3}[ -]\d{7,12}|\(\d{2,4}\)[ -]?\d{3}[ -]\d{4}|\d{2,4}[ -]\d{3,4}[ -]\d{4}|\d{3,4}[ -]\d{7,8}|\b1[3-9]\d{9}\b`,
 		Validator:   ValidatorPhoneDigits,
 		Enabled:     true,
 		Builtin:     true,

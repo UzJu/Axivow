@@ -24,6 +24,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/enrollment"
 	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/modsbridge"
+	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 	"github.com/UzJu/Axivow/agent/internal/spool"
 	"github.com/UzJu/Axivow/agent/internal/transport"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
@@ -49,6 +50,12 @@ type App struct {
 	runByID     map[string]string // session id -> current run id
 	modsSynthID string            // synthetic session id for Mods events without one
 	stop        context.CancelFunc
+
+	// Mods 事件是高频路径：策略文件只在启动/策略更新时读取一次，避免每条
+	// 事件都读盘并重新解析 detector。
+	modsPolicyMu       sync.RWMutex
+	modsDetectors      agentruntime.DetectorSet
+	modsDetectorsReady bool
 
 	snapshotMu    sync.Mutex
 	lastSnapshots []*agentv1.AssetSnapshot

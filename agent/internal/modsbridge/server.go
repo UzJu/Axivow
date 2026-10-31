@@ -23,8 +23,9 @@ const (
 	capabilityHeader    = "x-axivow-capability"
 	authorizationHeader = "Authorization"
 	// eventQueueSize 是 Sink 异步队列容量；队列满时桥接返回 503，
-	// 不阻塞 Mods runtime。
-	eventQueueSize = 64
+	// 不阻塞 Mods runtime。高频工具事件可能在一秒内成批到达，容量过小会
+	// 直接把观察事件丢弃。
+	eventQueueSize = 512
 )
 
 // Options 配置 loopback 桥接。

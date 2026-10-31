@@ -1,0 +1,55 @@
+package app
+
+import (
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"runtime"
+)
+
+// restartUserHelpers starts the per-user helper with the newly replaced binary.
+// The helper is a long-running process and keeps the detector code it was
+// started with; without this, an upgraded daemon would still answer Hook
+// decisions through stale DLP rules.
+func (a *App) restartUserHelpers() {
+	switch runtime.GOOS {
+	case "darwin":
+		a.restartDarwinHelpers()
+	case "linux":
+		a.restartLinuxHelpers()
+	}
+}
+
+func (a *App) restartDarwinHelpers() {
+	plists, _ := filepath.Glob("/Users/*/Library/LaunchAgents/com.axivow.agent.helper.plist")
+	for _, plist := range plists {
+		username := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(plist))))
+		account, err := user.Lookup(username)
+		if err != nil {
+			a.logger.Warn("升级后无法解析 Helper 用户", "user", username, "error", err)
+			continue
+		}
+		domain := "gui/" + account.Uid
+		cmd := exec.Command("launchctl", "asuser", account.Uid, "launchctl", "kickstart", "-k", domain+"/com.axivow.agent.helper")
+		if err := cmd.Run(); err != nil {
+			a.logger.Warn("升级后重启 Helper 失败", "user", username, "error", err)
+		}
+	}
+}
+
+func (a *App) restartLinuxHelpers() {
+	units, _ := filepath.Glob("/home/*/.config/systemd/user/axivow-agent-helper.service")
+	for _, unit := range units {
+		username := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(unit))))
+		account, err := user.Lookup(username)
+		if err != nil {
+			a.logger.Warn("升级后无法解析 Helper 用户", "user", username, "error", err)
+			continue
+		}
+		cmd := exec.Command("sudo", "-u", username, "env", "XDG_RUNTIME_DIR=/run/user/"+account.Uid,
+			"systemctl", "--user", "restart", "axivow-agent-helper.service")
+		if err := cmd.Run(); err != nil {
+			a.logger.Warn("升级后重启 Helper 失败", "user", username, "error", err)
+		}
+	}
+}
