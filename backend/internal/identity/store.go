@@ -34,6 +34,9 @@ type Store interface {
 	CreateUser(ctx context.Context, orgID string, input CreateUser) (User, error)
 	UpdateUser(ctx context.Context, orgID, userID string, patch UserPatch) (User, error)
 	SetPassword(ctx context.Context, orgID, userID, passwordHash string, mustChange bool) error
+	// ResetPasswordByUsername sets a new hash for an account by username
+	// (offline recovery) and returns the user id.
+	ResetPasswordByUsername(ctx context.Context, orgID, username, passwordHash string, mustChange bool) (string, error)
 	CountEnabledUsersWithRole(ctx context.Context, orgID, role string) (int, error)
 
 	// Sessions

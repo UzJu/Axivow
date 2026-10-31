@@ -161,13 +161,30 @@ export async function currentUser(options?: { [key: string]: any }) {
 }
 
 /** 登录 POST /api/v1/auth/login */
-export async function login(body: { username: string; password: string }, options?: { [key: string]: any }) {
-  const resp = await request<{ user: User; must_change_password: boolean; csrf_token: string }>(
-    '/api/v1/auth/login',
-    { method: 'POST', data: body, ...(options || {}) },
-  );
-  if (resp?.csrf_token) setCsrfToken(resp.csrf_token);
-  return resp;
+// login 用原生 fetch，确保 401/423 等状态码以可捕获的错误返回，
+// 登录页能展示明确失败原因（umi request 在部分错误配置下不会 reject）。
+export async function login(body: { username: string; password: string }, _options?: { [key: string]: any }) {
+  const resp = await fetch('/api/v1/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    credentials: 'include',
+  });
+  let data: { user?: User; must_change_password?: boolean; csrf_token?: string; code?: string; message?: string } = {};
+  try {
+    data = await resp.json();
+  } catch {
+    /* 非 JSON 错误体 */
+  }
+  if (!resp.ok) {
+    const err = new Error(data.message || `登录失败（${resp.status}）`) as Error & {
+      response?: { status: number; data: typeof data };
+    };
+    err.response = { status: resp.status, data };
+    throw err;
+  }
+  if (data.csrf_token) setCsrfToken(data.csrf_token);
+  return data as { user: User; must_change_password: boolean; csrf_token: string };
 }
 
 /** 退出登录 POST /api/v1/auth/logout */

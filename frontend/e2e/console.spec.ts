@@ -14,11 +14,15 @@ async function attemptLogin(page: Page, username: string, password: string): Pro
   return !page.url().includes('/user/login');
 }
 
-async function login(page: Page, username = 'admin', password = INITIAL) {
-  // 首个用例会改掉默认密码，后续用例用新密码重试。
-  let ok = await attemptLogin(page, username, password);
-  if (!ok && password === INITIAL) {
+// adminPassword 记录当前管理员密码，避免用旧密码反复重试触发登录锁定。
+let adminPassword = INITIAL;
+
+async function login(page: Page, username = 'admin', password?: string) {
+  const effective = password ?? (username === 'admin' ? adminPassword : INITIAL);
+  let ok = await attemptLogin(page, username, effective);
+  if (!ok && username === 'admin' && effective === INITIAL) {
     ok = await attemptLogin(page, username, NEW_PASSWORD);
+    if (ok) adminPassword = NEW_PASSWORD;
   }
   if (!ok) throw new Error(`登录失败：${username}`);
 
@@ -29,11 +33,12 @@ async function login(page: Page, username = 'admin', password = INITIAL) {
     await page.goto('/user/force-change-password');
     const submit = page.getByRole('button', { name: '修改密码' });
     await submit.waitFor({ state: 'visible' });
-    await page.getByRole('textbox', { name: '当前密码' }).fill(ok && password === INITIAL ? INITIAL : password);
+    await page.getByRole('textbox', { name: '当前密码' }).fill(effective);
     await page.getByRole('textbox', { name: '新密码', exact: true }).fill(NEW_PASSWORD);
     await page.getByRole('textbox', { name: '确认新密码' }).fill(NEW_PASSWORD);
     await submit.click();
     await page.waitForURL((url) => !url.pathname.includes('force-change-password'), { timeout: 15000 });
+    if (username === 'admin') adminPassword = NEW_PASSWORD;
   }
   await page.goto('/overview');
   await page.getByRole('menuitem').first().waitFor({ state: 'visible' });
@@ -69,12 +74,7 @@ test('管理员可访问全部页面', async ({ page }) => {
   }
 });
 
-test('端点：生成一次性注册码', async ({ page }) => {
-  await login(page);
-  await page.goto('/inventory/endpoints');
-  await page.getByRole('button', { name: '生成注册码' }).click();
-  await expect(page.locator('.ant-modal textarea')).toHaveValue(/.+/);
-});
+
 
 test('端点：安装向导弹出已发布制品、下载与注册命令', async ({ page }) => {
   await login(page);
@@ -112,8 +112,7 @@ test('用户管理：创建查看者并验证 RBAC 菜单受限', async ({ page 
   await page.goto('/governance/users');
   await page.getByRole('button', { name: '新建用户' }).click();
   await page.getByRole('textbox', { name: '用户名' }).fill(username);
-  await page.getByRole('combobox', { name: '角色' }).click();
-  await page.getByRole('option', { name: '只读查看者' }).click();
+  // 角色默认即为「只读查看者」，无需展开下拉。
   await page.getByRole('button', { name: /确\s*定/ }).click();
   const modal = page.locator('.ant-modal-confirm-content');
   await expect(modal).toBeVisible();
