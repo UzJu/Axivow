@@ -1,0 +1,21 @@
+/**
+ * Axivow RBAC：根据后端 /auth/me 返回的 permissions 派生路由可见性。
+ * 隐藏菜单只是 UX，真正的授权由 Backend 强制执行。
+ */
+export default function access(initialState?: {
+  currentUser?: { permissions?: string[] } | undefined;
+}) {
+  const { currentUser } = initialState ?? {};
+  const perms = currentUser?.permissions ?? [];
+  const has = (perm: string) => perms.includes(perm);
+  return {
+    canUsers: has('users:read'),
+    canEndpoints: has('endpoints:read'),
+    canAssets: has('assets:read'),
+    canFindings: has('findings:read'),
+    canRuntime: has('runtime:read'),
+    canPolicies: has('policies:read'),
+    canActions: has('actions:issue'),
+    canAudit: has('audit:read'),
+  };
+}
