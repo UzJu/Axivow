@@ -194,6 +194,18 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - **边界**：Codex hooks 运行时采集与阻断契约、P0 范围见 [`codex-adapter-hooks.md`](codex-adapter-hooks.md)。P0 只注册官方 12 个事件：`PreToolUse`、`PermissionRequest`、`UserPromptSubmit` 为同步控制点，`PreToolUse` 支持 `allow`+`updatedInput` 改写输入，其余事件仅 Observe；未文档化的 `PreModelRequest`/`PostModelRequest` 不注册，只出现在能力表并标 `unknown`。plugins 仅解析启停，不扫描插件缓存 manifest；Desktop/IDE 安装表面证据不足时标 unknown。
 - **依赖**：Codex 配置为 TOML，新增 `github.com/BurntSushi/toml`（纯 Go、BSD-2-Clause）只读解析；不改变其他配置的 YAML 约定。
 
+### Cline（文件式 hook）
+
+在 Codex 之后接入 Cline，产品 ID 为 `cline`。首批只接 **文件式 hook**（目录 + 文件名注册可执行脚本），不接 SDK 进程内插件 `AgentPlugin.hooks`；JetBrains 与 Desktop 只做发现，实测前能力标 `unknown`。
+
+- **装配与资产**：与 Codex 使用同一 `integration.Registry`，按“产品 × home”发现并发送带 `agent_product = "cline"` 的 `AssetSnapshot`；`source_scope` 使用 `cline-` 前缀、`source_key` 使用 `cline:` 前缀。发现范围：扩展 / CLI / JetBrains / Desktop 安装与版本证据、规则文件、hooks 清单、MCP 配置存在性；不读取 `secrets.json`、`providers.json`、remote-config 中的密钥。
+- **事件与同步点**：4.1.26 实际接线 6 个事件，注册 `TaskStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`TaskComplete`、`TaskCancel`；只有前三者作为同步控制点，`TaskStart` 同时作为 run 边界。`TaskResume`、`Notification`、`PreCompact` 声明但未接线，不注册，能力表标 `unknown`。
+- **fail-open**：Cline 只在 hook 显式输出 `{"cancel":true}` 时阻断；非零退出、非法 JSON、超时、`hooksEnabled=false` 都视为“未执行”，能力表必须是 `unknown`/`unsupported` + 原因，不能当作安全通过。`PostToolUse` 的 `cancel` 只能事后终止整轮，不用于 DLP 改写。
+- **不可改写**：文件式 hook 的 stdin 协议没有改写入参能力，也没有 `overrideInput`；Axivow 不登记 Cline 可改写点，未限定 `scope.products` 的 block+redact 策略继续可解析，Cline 运行时降级为 `would_redact` / `not_applied`。
+- **安装载体**：默认写全局 `<Documents>/Cline/Hooks/<HookName>`（Unix 无扩展名、`0755`、shebang；Windows `<HookName>.ps1`）；`install_scope: workspace` 时才写 `<workspace>/.clinerules/hooks/`。脚本是调用 `axivow-agent hook --agent cline` 的薄壳，第 2 行带 `# axivow-managed-hook: cline/v1` 所有权标记，不含密钥。默认不修改用户 `hooksEnabled`。
+- **供应链风险**：项目级 `.clinerules/hooks/` 是仓库内可提交目录，Cline 自动发现并执行脚本，继承用户完整权限、无沙箱；发现阶段只把它作为可执行资产标记（只读、不执行），供 AI BOM / 审计使用。
+- **边界**：完整契约（版本门槛、stdin 字段、输出 schema、限额、多目录并行合并、表面推断）见 [`cline-adapter-hooks.md`](cline-adapter-hooks.md)。
+
 
 - [Go release history and support policy](https://go.dev/doc/devel/release)
 - [Go minimum requirements](https://go.dev/wiki/MinimumRequirements)
