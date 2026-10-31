@@ -109,22 +109,22 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 		var count int
 		var err error
 		if cmd.TargetType == agentv1.ControlTargetType_CONTROL_TARGET_TYPE_SESSION {
-			count, err = a.killSessionProductProcess(cmd.TargetId)
+			count, err = a.killSessionClaudeProcess(cmd.TargetId)
 		} else {
-			count, err = a.killManagedProductProcesses()
+			count, err = a.killManagedClaudeProcesses()
 		}
 		switch {
 		case errors.Is(err, platform.ErrUnsupported):
-			result.Reason = "当前平台 OS 级进程控制不可用；运行时阻断请使用产品 Hooks/Mods 策略"
+			result.Reason = "当前平台 OS 级进程控制不可用；运行时阻断请使用 Claude Hooks/Mods 策略"
 		case err != nil:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
-			result.Reason = "终止产品进程失败：" + err.Error()
+			result.Reason = "终止 Claude 进程失败：" + err.Error()
 		case count == 0:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
-			result.Reason = "未发现可终止的产品进程"
+			result.Reason = "未发现可终止的 Claude 进程"
 		default:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED
-			result.Reason = fmt.Sprintf("已终止 %d 个产品进程", count)
+			result.Reason = fmt.Sprintf("已终止 %d 个 Claude 进程", count)
 		}
 	case agentv1.ControlAction_CONTROL_ACTION_RECOVER:
 		result.Status = agentv1.ActionStatus_ACTION_STATUS_RECOVERED
@@ -193,11 +193,10 @@ func (a *App) scheduleRemoteCleanup() {
 	})
 }
 
-// killManagedProductProcesses terminates processes belonging to any registered
-// AI product. It never targets PID 1 or the Agent itself and matches each
-// executable basename against the product IDs known to the adapter registry.
-func (a *App) killManagedProductProcesses() (int, error) {
-	products := a.registeredProductIDs()
+// killManagedClaudeProcesses terminates Claude Code processes visible to the
+// OS probe. It never targets PID 1 or the Agent itself and only matches
+// executable basenames containing "claude".
+func (a *App) killManagedClaudeProcesses() (int, error) {
 	procs, err := newProbe().EnumerateProcesses(context.Background())
 	if err != nil {
 		return 0, err
@@ -208,15 +207,7 @@ func (a *App) killManagedProductProcesses() (int, error) {
 		if p.PID <= 1 || p.PID == self {
 			continue
 		}
-		base := processBase(p)
-		matched := false
-		for _, product := range products {
-			if processMatchesProduct(product, base) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
+		if !isClaudeProcess(p) {
 			continue
 		}
 		proc, err := os.FindProcess(p.PID)
@@ -224,7 +215,7 @@ func (a *App) killManagedProductProcesses() (int, error) {
 			continue
 		}
 		if err := terminateProcess(proc); err != nil {
-			a.logger.Warn("终止产品进程失败", "pid", p.PID, "error", err)
+			a.logger.Warn("终止 Claude 进程失败", "pid", p.PID, "error", err)
 			continue
 		}
 		terminated++
@@ -232,12 +223,10 @@ func (a *App) killManagedProductProcesses() (int, error) {
 	return terminated, nil
 }
 
-// killSessionProductProcess terminates the process recorded for one native
-// session. The record must be fresh, and the PID must still belong to the
-// product recorded for that session; otherwise nothing is killed. Requiring
-// the recorded product keeps a recycled PID from being mistaken for another
-// product whose executable name happens to match.
-func (a *App) killSessionProductProcess(sessionID string) (int, error) {
+// killSessionClaudeProcess terminates the Claude process recorded for one
+// native session. The record must be fresh and the PID must still belong to a
+// Claude executable; otherwise nothing is killed.
+func (a *App) killSessionClaudeProcess(sessionID string) (int, error) {
 	if sessionID == "" {
 		return 0, errors.New("缺少会话 ID")
 	}
@@ -251,8 +240,7 @@ func (a *App) killSessionProductProcess(sessionID string) (int, error) {
 	}
 	terminated := 0
 	for _, home := range a.discoveryHomes() {
-		userDir := filepath.Join(home, ".axivow")
-		rec, err := agentruntime.LoadSessionPID(userDir, sessionID)
+		rec, err := agentruntime.LoadSessionPID(filepath.Join(home, ".axivow"), sessionID)
 		if err != nil {
 			continue
 		}
@@ -260,15 +248,7 @@ func (a *App) killSessionProductProcess(sessionID string) (int, error) {
 			continue
 		}
 		p, ok := byPID[rec.PID]
-		if !ok {
-			continue
-		}
-		product := sessionProduct(userDir, sessionID)
-		if product == "" {
-			a.logger.Warn("会话缺少产品归属，跳过 Kill Switch", "pid", rec.PID, "session", sessionID)
-			continue
-		}
-		if !processMatchesProduct(product, processBase(p)) {
+		if !ok || !isClaudeProcess(p) {
 			continue
 		}
 		proc, err := os.FindProcess(rec.PID)
@@ -276,7 +256,7 @@ func (a *App) killSessionProductProcess(sessionID string) (int, error) {
 			continue
 		}
 		if err := terminateProcess(proc); err != nil {
-			a.logger.Warn("终止会话进程失败", "pid", rec.PID, "session", sessionID, "product", product, "error", err)
+			a.logger.Warn("终止会话 Claude 进程失败", "pid", rec.PID, "session", sessionID, "error", err)
 			continue
 		}
 		terminated++
@@ -284,72 +264,10 @@ func (a *App) killSessionProductProcess(sessionID string) (int, error) {
 	return terminated, nil
 }
 
-// sessionProductScanBytes bounds how much of a user's event spool is read when
-// resolving a session's product. Hook events and the session→PID record share
-// the same per-user spool directory, so the newest matching event is close to
-// the end of the file.
-const sessionProductScanBytes = 4 << 20
-
-// sessionProduct returns the AI product that produced a native session by
-// reading the per-user event spool written by its hooks. An empty result means
-// the product is unknown; callers must then refuse to kill the PID.
-func sessionProduct(userDir, sessionID string) string {
-	if userDir == "" || sessionID == "" {
-		return ""
-	}
-	path := filepath.Join(userDir, "events.jsonl")
-	info, err := os.Stat(path)
-	if err != nil {
-		return ""
-	}
-	offset := int64(0)
-	if info.Size() > sessionProductScanBytes {
-		offset = info.Size() - sessionProductScanBytes
-	}
-	records, _, err := agentruntime.ReadEventRecords(path, offset)
-	if err != nil {
-		return ""
-	}
-	// The most recent event wins: a session id can be reused by another
-	// product over time, and the Kill Switch must target the current owner.
-	for i := len(records) - 1; i >= 0; i-- {
-		if records[i].NativeSessionID == sessionID && records[i].AgentProduct != "" {
-			return records[i].AgentProduct
-		}
-	}
-	return ""
-}
-
-// registeredProductIDs returns the product IDs known to the adapter registry.
-func (a *App) registeredProductIDs() []string {
-	adapters := a.adapterList()
-	products := make([]string, 0, len(adapters))
-	for _, agentAdapter := range adapters {
-		products = append(products, string(agentAdapter.Descriptor().ID))
-	}
-	return products
-}
-
-// processMatchesProduct reports whether an executable basename belongs to the
-// given product. Matching is case-insensitive on the basename only; an unknown
-// product never matches anything.
-func processMatchesProduct(product, base string) bool {
-	base = strings.ToLower(base)
-	switch product {
-	case "claude-code":
-		return strings.Contains(base, "claude")
-	case "codex":
-		return strings.Contains(base, "codex")
-	case "workbuddy":
-		return strings.Contains(base, "workbuddy")
-	default:
-		return false
-	}
-}
-
-// processBase returns the executable basename, falling back to the process
-// name when the executable path is unavailable.
-func processBase(p platform.Process) string {
+// isClaudeProcess matches the executable basename (or process name when the
+// executable path is unavailable) against "claude". It never matches PID 1 or
+// the Agent itself; callers enforce those separately.
+func isClaudeProcess(p platform.Process) bool {
 	base := ""
 	if p.Executable != "" {
 		base = filepath.Base(p.Executable)
@@ -357,11 +275,6 @@ func processBase(p platform.Process) string {
 	if base == "" || base == "." {
 		base = p.Name
 	}
-	return base
-}
-
-// isClaudeProcess reports whether the process belongs to Claude Code. It is
-// kept as the Claude Code-specific form of processMatchesProduct.
-func isClaudeProcess(p platform.Process) bool {
-	return processMatchesProduct("claude-code", processBase(p))
+	base = strings.ToLower(base)
+	return base != "" && strings.Contains(base, "claude")
 }
