@@ -12,6 +12,7 @@
 | `package.json` | 仅声明 `"type": "module"`，让 `node --check plugin.js` 按 ESM 解析；不安装任何依赖。 |
 | `embed.go` | 通过 `go:embed` 暴露 `PluginJS` 与 `Manifest`，安装器只使用嵌入制品。 |
 | `plugin_test.go` | 清单一致性、模板常量、总线白名单与导入来源检查。 |
+| `plugin.test.mjs` | Node 测试：验证 240 KiB envelope 裁剪与序列化；`node --test` 运行。 |
 
 ## 插件行为
 
@@ -32,6 +33,13 @@
   EPIPE 被收敛为 `fallback_failures`，不会抛未捕获异常。
 - 冻结/不可配置对象导致的改写失败按 fail-open 处理并计入 `redact_skipped`，
   不会变成 deny。
+- 发送前把 body 限制为 240 KiB（`MAX_BODY_CHARS = 240 * 1024`）。超限时发送
+  紧凑信封：保留 `schema/event/session_id/call_id/tool/cwd/surface/
+  plugin_version/observed_at/diagnostics`，移除 `args/output/parts/message/
+  permission/error`，加 `truncated: true` 与 `payloadChars`，并在 diagnostics
+  累加 `truncated_oversize`。同步、观察和 CLI 回退都经过该 cap，不抛错、不阻断
+  工具。已知限制：helper/CLI 仍在 1 MiB 传输层拒绝解析；240 KiB 上限留出余量，
+  但极端超长的 `session_id`/`cwd` 等标量字段仍可能触发传输层拒绝。
 
 ## 安全约束
 
@@ -41,7 +49,7 @@
   或 `[::1]`；不依赖字符串前缀，避免 `http://127.0.0.1:80@evil.com/` 绕过。
 - 不打印 prompt、args、output、env 或 header；诊断只有累计计数
   （`observe_dropped`、`fallback_failures`、`after_shape_skipped`、
-  `redact_skipped`、`dropped_events`）。
+  `redact_skipped`、`truncated_oversize`、`dropped_events`）。
 - 不 import 任何 npm 包；不写日志内容；不直连 Backend。
 
 ## 验证
@@ -51,9 +59,11 @@
 ```bash
 cd agent/mods/kilocode
 node --check plugin.js
+node --test plugin.test.mjs
 cd ../../..
 go test ./agent/mods/kilocode ./agent/internal/adapter/kilocode ./agent/internal/runtime
 go vet ./agent/mods/kilocode ./agent/internal/adapter/kilocode ./agent/internal/runtime
 ```
 
-`node --check` 只验证模板语法；渲染后的文件由安装器测试覆盖。
+`node --check` 只验证模板语法；`node --test` 先按安装器规则渲染模板，再验证
+240 KiB 裁剪与序列化；渲染后的安装文件仍由 Go 安装器测试覆盖。

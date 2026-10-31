@@ -151,6 +151,27 @@ func TestPluginHardeningGuards(t *testing.T) {
 	}
 }
 
+// TestPluginEnvelopeCapGuards 断言 240 KiB 上限、紧凑信封字段与唯一序列化
+// 入口存在；同步、观察与 CLI 回退都经过 serializeEnvelope。
+func TestPluginEnvelopeCapGuards(t *testing.T) {
+	for _, want := range []string{
+		"MAX_BODY_CHARS = 240 * 1024",
+		"truncated_oversize",
+		"payloadChars",
+		"serializeEnvelope",
+		"__axivowTestHooks",
+		"compact.truncated = true",
+	} {
+		if !strings.Contains(PluginJS, want) {
+			t.Errorf("plugin.js 缺少 envelope cap 逻辑 %q", want)
+		}
+	}
+	// 定义 + helper 发送 + CLI 回退至少三处使用。
+	if count := strings.Count(PluginJS, "serializeEnvelope("); count < 3 {
+		t.Errorf("serializeEnvelope 应覆盖同步与 CLI 回退，实际出现 %d 次", count)
+	}
+}
+
 // TestPluginImportsOnlyNodeBuiltins 防止插件引入 npm 依赖；纯 ESM 单文件是
 // 安装与信任模型的前提。
 func TestPluginImportsOnlyNodeBuiltins(t *testing.T) {
