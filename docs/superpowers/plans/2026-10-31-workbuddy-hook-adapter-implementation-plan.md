@@ -1421,8 +1421,21 @@ func TestCapabilitiesUnverifiedEventsAreUnknown(t *testing.T) {
 	if stateOf(caps, "hook:SubagentStop") != adapter.CapabilityUnknown {
 		t.Fatal("unverified event must be unknown")
 	}
-	if stateOf(caps, "hook:PreToolUse") != adapter.CapabilitySupported {
-		t.Fatal("PreToolUse is verified after install")
+	// 语义已验证但尚未安装 Axivow handler：仍为 unknown。
+	if stateOf(caps, "hook:PreToolUse") != adapter.CapabilityUnknown {
+		t.Fatal("verified but uninstalled event must be unknown")
+	}
+}
+
+func TestCapabilitiesInstalledPreToolUseIsSupported(t *testing.T) {
+	home := t.TempDir()
+	mkdir(t, filepath.Join(home, ".workbuddy"))
+	writeFile(t, filepath.Join(home, ".workbuddy", "settings.json"), `{}`)
+	if err := InstallSettings(filepath.Join(home, ".workbuddy", "settings.json"), "/opt/axivow-agent", "/etc/axivow/agent.yaml", 10); err != nil {
+		t.Fatal(err)
+	}
+	if stateOf(Capabilities(home), "hook:PreToolUse") != adapter.CapabilitySupported {
+		t.Fatal("installed PreToolUse must be supported")
 	}
 }
 ```
