@@ -38,7 +38,7 @@
 - `cmd/axivow-agent/` 只负责读取配置、装配模块、启动服务和优雅退出。
 - 当前 `cmd/axivow-agent/` 与 `internal/app/` 仅提供版本输出、启动/信号退出流程；尚未扫描端点、安装 Hook/Mods、采集运行时事件或连接 Backend。
 - `internal/adapter/` 定义通用描述、安装实例、能力状态、事件信封和 adapter 注册表；产品特定接入放在 `internal/adapter/<product>/`。内置 adapter 包括 `claudecode`、`codex` 与 `openclaw`；OpenClaw 通过 `internal/integration/openclaw.go` 装配，桥接插件源码与嵌入资源在 `agent/plugins/openclaw/`。
-- `internal/adapter/codex/` 负责 Codex 只读资产发现与用户级 hook 接入：以增量方式维护 `$CODEX_HOME/hooks.json` 中命令含 `--managed-by axivow` 的 command handler，保留用户条目、`description` 与其他顶层字段；安装前读取 `config.toml` 与托管 `requirements.toml` 判断 hooks 是否被禁用，安装后在 `codex-integration.json` 记录期望命令指纹、`trust_required` 与完整性状态。信任状态将在 Task 7 读取 `[hooks.state]`，绝不写 `trusted_hash`。
+- `internal/adapter/codex/` 负责 Codex 只读资产发现与用户级 hook 接入：以增量方式维护 `$CODEX_HOME/hooks.json` 中命令含 `--managed-by axivow` 的 command handler，保留用户条目、`description` 与其他顶层字段；安装前读取 `config.toml` 与托管 `requirements.toml` 判断 hooks 是否被禁用，安装后在 `codex-integration.json` 记录期望命令指纹、`trust_required` 与完整性状态。能力上报按版本/托管策略/完整性/信任与首事件证据逐事件给出；信任状态只读 `config.toml` 的 `[hooks.state]`（按 hooks.json 中自有 handler 的实际组/处理器索引匹配），绝不写 `trusted_hash`。首个 hook 事件时间等运行证据记录在 `$CODEX_HOME/.axivow-hook-state.json`（0600）。
 - `integrations.codex` 控制 Codex 接入安装：`enabled=false` 只跳过安装（卸载始终清理自有条目），`hook_timeout_seconds`（1–120，默认 10）与 `hook_timeout_short_seconds`（1–3，默认 3，用于 `SessionEnd`/`Interrupt`）写入每个 handler 的 `timeout`。
 - `integrations.openclaw` 控制 OpenClaw 桥接插件：`hook_timeout_seconds`（1–30，默认 5）与 `max_observe_inflight`（1–64，默认 16）；安装/卸载只维护 `axivow-security` 插件条目、允许列表与加载路径。
 - `mods/claude-code/` 当前仅有设计说明；后续 JS/TS 插件源代码、清单、构建与签名资源归此目录管理，并与 Go Agent 统一版本和卸载生命周期。

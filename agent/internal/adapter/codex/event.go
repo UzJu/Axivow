@@ -87,7 +87,11 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		Coverage:        coverage,
 		ObservedAt:      now,
 	}
-	_ = runtime.AppendEventRecord(spoolPath, obs)
+	// 只有观测事件真正写入 spool 后才刷新运行状态；写入失败不产生“已收到
+	// 事件”的证据。状态文件缺失/损坏时刷新自身 fail-open。
+	if err := runtime.AppendEventRecord(spoolPath, obs); err == nil {
+		refreshRuntimeHookEvent()
+	}
 	if d.RuleID == "" {
 		return
 	}
