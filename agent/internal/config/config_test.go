@@ -219,3 +219,75 @@ func TestIntegrationsCodexRejectsOutOfRange(t *testing.T) {
 		}
 	}
 }
+
+func TestIntegrationsKilocodeDefaults(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	kilo := cfg.Integrations.Kilocode
+	if !kilo.IsEnabled() {
+		t.Fatal("未配置 enabled 时应默认启用")
+	}
+	if kilo.PluginDir != "" || kilo.BinaryPath != "" {
+		t.Fatalf("plugin_dir/binary_path 默认应为空：%+v", kilo)
+	}
+	if kilo.HookTimeoutMS != 1500 {
+		t.Fatalf("hook_timeout_ms 默认值 = %d，期望 1500", kilo.HookTimeoutMS)
+	}
+	if kilo.FallbackTimeoutMS != 3000 {
+		t.Fatalf("fallback_timeout_ms 默认值 = %d，期望 3000", kilo.FallbackTimeoutMS)
+	}
+	if kilo.ObserveThrottleMS == nil || *kilo.ObserveThrottleMS != 1000 {
+		t.Fatalf("observe_throttle_ms 默认值 = %v，期望 1000", kilo.ObserveThrottleMS)
+	}
+}
+
+func TestIntegrationsKilocodeExplicitValues(t *testing.T) {
+	body := minimalYAML + `integrations:
+  kilocode:
+    enabled: false
+    plugin_dir: "/opt/kilo/plugin"
+    binary_path: "/opt/kilo/bin/kilo"
+    hook_timeout_ms: 250
+    fallback_timeout_ms: 800
+    observe_throttle_ms: 0
+`
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	kilo := cfg.Integrations.Kilocode
+	if kilo.IsEnabled() {
+		t.Fatal("enabled=false 应被读取")
+	}
+	if kilo.PluginDir != "/opt/kilo/plugin" || kilo.BinaryPath != "/opt/kilo/bin/kilo" {
+		t.Fatalf("路径字段 = %+v", kilo)
+	}
+	if kilo.HookTimeoutMS != 250 || kilo.FallbackTimeoutMS != 800 {
+		t.Fatalf("超时字段 = %+v", kilo)
+	}
+	if kilo.ObserveThrottleMS == nil || *kilo.ObserveThrottleMS != 0 {
+		t.Fatalf("显式 observe_throttle_ms: 0 应被保留，得到 %v", kilo.ObserveThrottleMS)
+	}
+}
+
+func TestIntegrationsKilocodeRejectsOutOfRange(t *testing.T) {
+	cases := map[string]string{
+		"同步超时过小":   "    hook_timeout_ms: 199\n",
+		"同步超时过大":   "    hook_timeout_ms: 5001\n",
+		"回退超时过小":   "    fallback_timeout_ms: 499\n",
+		"回退超时过大":   "    fallback_timeout_ms: 10001\n",
+		"节流过小":     "    observe_throttle_ms: -1\n",
+		"节流过大":     "    observe_throttle_ms: 60001\n",
+		"插件目录相对路径": "    plugin_dir: \"plugin\"\n",
+		"二进制相对路径":  "    binary_path: \"bin/kilo\"\n",
+		"未知字段":     "    unknown_field: true\n",
+	}
+	for name, line := range cases {
+		body := minimalYAML + "integrations:\n  kilocode:\n" + line
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+}

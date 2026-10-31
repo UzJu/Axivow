@@ -57,3 +57,18 @@ integrations:
     hook_timeout_seconds: 10
     # SessionEnd/Interrupt 使用短超时（秒，1–3；Codex 自身上限为 3）。
     hook_timeout_short_seconds: 3
+  # Kilo Code：只安装全局 JS 插件（macOS/Linux ~/.config/kilo/plugin/axivow.js），
+  # 不修改 Kilo 自身配置。Windows 路径未验证，可用 plugin_dir 覆盖。
+  kilocode:
+    # 为 false 时跳过 Kilo 插件安装（卸载始终清理 Axivow 自有插件与状态文件）。
+    enabled: true
+    # 插件目录覆盖（绝对路径）；空表示按平台默认解析。
+    plugin_dir: ""
+    # 可选：VS Code 内置 Kilo 二进制不在 PATH 时使用（绝对路径）。
+    binary_path: ""
+    # 同步 helper 超时（毫秒，200–5000）。
+    hook_timeout_ms: 1500
+    # CLI 回退超时（毫秒，500–10000）。
+    fallback_timeout_ms: 3000
+    # 观察事件节流（毫秒，0–60000；0 关闭节流，缺省 1000）。
+    observe_throttle_ms: 1000
