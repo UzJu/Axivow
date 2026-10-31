@@ -1,0 +1,322 @@
+// Codex hooks 能力上报：按版本、托管策略、信任与完整性逐事件报告可用状态。
+//
+// 能力状态只使用 supported/unsupported/unknown；pending_review、untrusted、
+// modified、missing、foreign 等细粒度结论写进 Reason，不新增 wire 枚举。
+// 信任状态由 trust_state.go 读取 $CODEX_HOME/config.toml 的 [hooks.state]
+// （按 hooks.json 中自有 handler 的真实组/处理器索引），绝不写 trusted_hash，
+// 也不自动执行 /hooks 信任。
+
+package codex
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/UzJu/Axivow/agent/internal/adapter"
+)
+
+const (
+	capabilitySurfaceCLI   = "cli"
+	capabilitySurfaceExec  = "exec"
+	capabilitySurfaceCloud = "cloud"
+
+	// minExecHooksVersion 是 `codex exec` hook trust/exec 修复的版本；低于它
+	// 不能宣称 hooks 在 exec 表面生效。
+	minExecHooksVersion = "0.141.0"
+
+	// reasonExperimental 说明 PreModelRequest/PostModelRequest 只存在于源码，
+	// 官方未文档化，Axivow 不注册也不上报。
+	reasonExperimental = "experimental：Codex 官方未文档化该事件，Axivow 不注册也不上报"
+)
+
+// syncEventNames 是 Axivow 已验证的同步控制点，可 observe + block。
+var syncEventNames = []string{eventPreToolUse, eventPermissionRequest, eventUserPromptSubmit}
+
+// observeEventNames 是其余 9 个官方事件，只观察不阻断。
+var observeEventNames = []string{
+	"SessionStart",
+	"SessionEnd",
+	"SubagentStart",
+	"SubagentStop",
+	"PostToolUse",
+	"PreCompact",
+	"PostCompact",
+	"Stop",
+	"Interrupt",
+}
+
+// experimentalEventNames 只出现在能力表，不进入事件目录或安装条目。
+var experimentalEventNames = []string{"PreModelRequest", "PostModelRequest"}
+
+// eventStateKeys 是 Codex config.toml [hooks.state] 使用的 snake_case event_key。
+// 12 个官方事件与安装目录一一对应。
+var eventStateKeys = map[string]string{
+	"SessionStart":      "session_start",
+	"SessionEnd":        "session_end",
+	"SubagentStart":     "subagent_start",
+	"SubagentStop":      "subagent_stop",
+	"PreToolUse":        "pre_tool_use",
+	"PermissionRequest": "permission_request",
+	"PostToolUse":       "post_tool_use",
+	"PreCompact":        "pre_compact",
+	"PostCompact":       "post_compact",
+	"UserPromptSubmit":  "user_prompt_submit",
+	"Stop":              "stop",
+	"Interrupt":         "interrupt",
+}
+
+func eventStateKey(event string) string { return eventStateKeys[event] }
+
+// hookPolicyState 是 Codex hooks 是否可用的托管策略结论。
+type hookPolicyState struct {
+	Known    bool
+	Disabled bool
+	Reason   string
+}
+
+// capabilityResult 是某一维度（完整性/信任）的结论。
+type capabilityResult struct {
+	State  adapter.CapabilityState
+	Reason string
+}
+
+// Capabilities 报告 Codex adapter 对某个用户 home 的真实能力。缺少 hooks.json、
+// 未安装或缺少运行状态文件时仍返回完整能力表，用 unknown/unsupported + reason
+// 表达，不 panic、不返回空表。
+func Capabilities(home string) []adapter.Capability {
+	version, versionReason := DetectVersion(home)
+	return capabilitiesFor(home, version, versionReason, probeHookPolicy(home))
+}
+
+// probeHookPolicy 读取用户 config.toml 与托管 requirements 判定 hooks 是否被
+// 禁用。无法确认时 Known=false，不能把未知当作允许。
+func probeHookPolicy(home string) hookPolicyState {
+	err := HooksAllowed(home)
+	if err == nil {
+		return hookPolicyState{Known: true}
+	}
+	var disabled *HooksDisabledError
+	if errors.As(err, &disabled) {
+		return hookPolicyState{Known: true, Disabled: true, Reason: "hooks 被禁用：" + disabled.Reason}
+	}
+	return hookPolicyState{Reason: "无法确认 Codex hooks 是否被托管策略禁用：" + err.Error()}
+}
+
+// capabilitiesFor 是能力表的可注入实现；version 与 policy 由调用方给出，
+// 测试不需要真实 Codex CLI 或宿主机 /etc/codex 策略文件。
+func capabilitiesFor(home, version, versionReason string, policy hookPolicyState) []adapter.Capability {
+	runtimeState, stateErr := ReadRuntimeState(home)
+	integrity := evaluateIntegrity(home, runtimeState, stateErr)
+	trust := evaluateTrust(home, integrity)
+
+	caps := make([]adapter.Capability, 0, 24)
+	versionState := adapter.CapabilityUnknown
+	if version != "" {
+		versionState = adapter.CapabilitySupported
+	}
+	caps = append(caps, adapter.Capability{
+		Name:           "codex.version",
+		State:          versionState,
+		Reason:         versionReason,
+		ProductVersion: version,
+		Surface:        capabilitySurfaceCLI,
+	})
+	caps = append(caps, adapter.Capability{
+		Name:    "discovery:assets",
+		State:   adapter.CapabilitySupported,
+		Surface: capabilitySurfaceCLI,
+		Reason:  "只读发现 install、config.toml（MCP/模型端点/plugins/hooks）、Skills、AGENTS.md 与 legacy prompts",
+		Actions: []string{"observe"},
+	})
+
+	caps = append(caps, hookRuntimeCapability(home, version, versionReason, policy, integrity, trust, runtimeState, stateErr))
+	caps = append(caps, hookInstallCapability(version, versionReason, policy))
+	caps = append(caps, adapter.Capability{
+		Name: "hook:trust", State: trust.State, Reason: trust.Reason,
+		ProductVersion: version, Surface: capabilitySurfaceCLI,
+	})
+	caps = append(caps, adapter.Capability{
+		Name: "hook:integrity", State: integrity.State, Reason: integrity.Reason,
+		ProductVersion: version, Surface: capabilitySurfaceCLI,
+	})
+
+	for _, event := range syncEventNames {
+		actions := []string{"observe", "block"}
+		if event == eventPreToolUse {
+			actions = append(actions, "redact")
+		}
+		caps = append(caps, gatedEventCapability("hook:sync:"+event, version, versionReason, policy, actions))
+	}
+	for _, event := range observeEventNames {
+		caps = append(caps, gatedEventCapability("hook:observe:"+event, version, versionReason, policy, []string{"observe"}))
+	}
+	for _, event := range experimentalEventNames {
+		caps = append(caps, adapter.Capability{
+			Name: "hook:experimental:" + event, State: adapter.CapabilityUnknown,
+			Reason: reasonExperimental, ProductVersion: version, Surface: capabilitySurfaceCLI,
+		})
+	}
+	caps = append(caps, hookSurfaceCLICapability(version, versionReason))
+	caps = append(caps, hookSurfaceExecCapability(version, versionReason))
+	caps = append(caps, adapter.Capability{
+		Name:    "hook:surface:cloud",
+		State:   adapter.CapabilityUnsupported,
+		Surface: capabilitySurfaceCloud,
+		Reason:  "Codex Cloud/Work 编排禁用 command hook，Axivow 不接入该表面",
+	})
+	return caps
+}
+
+// hookSurfaceCLICapability 只按版本判断 CLI 表面：hooks 在 0.124.0 稳定，
+// 无法探测版本时保持 unknown，不能把未知当作可用。
+func hookSurfaceCLICapability(version, versionReason string) adapter.Capability {
+	capability := adapter.Capability{
+		Name: "hook:surface:cli", ProductVersion: version, Surface: capabilitySurfaceCLI,
+	}
+	switch {
+	case version == "":
+		capability.State = adapter.CapabilityUnknown
+		capability.Reason = "无法探测 Codex 版本，无法确认 CLI hook 表面"
+		if versionReason != "" {
+			capability.Reason += "：" + versionReason
+		}
+	case !SupportsHooks(version):
+		capability.State = adapter.CapabilityUnsupported
+		capability.Reason = fmt.Sprintf("Codex 版本 %s 低于 hooks 稳定门槛 %s", version, minHooksVersion)
+	default:
+		capability.State = adapter.CapabilitySupported
+	}
+	return capability
+}
+
+// hookSurfaceExecCapability 在 0.124.0–0.140.x 保持 unknown：hooks 本身稳定，
+// 但 `codex exec` 的 hook trust/exec 路径到 0.141.0 才修复，不能宣称可阻断。
+func hookSurfaceExecCapability(version, versionReason string) adapter.Capability {
+	capability := adapter.Capability{
+		Name: "hook:surface:exec", ProductVersion: version, Surface: capabilitySurfaceExec,
+	}
+	switch {
+	case version == "":
+		capability.State = adapter.CapabilityUnknown
+		capability.Reason = "无法探测 Codex 版本，无法确认 `codex exec` hook 表面"
+		if versionReason != "" {
+			capability.Reason += "：" + versionReason
+		}
+	case !SupportsHooks(version):
+		capability.State = adapter.CapabilityUnsupported
+		capability.Reason = fmt.Sprintf("Codex 版本 %s 低于 hooks 稳定门槛 %s", version, minHooksVersion)
+	case compareSemver(version, minExecHooksVersion) < 0:
+		capability.State = adapter.CapabilityUnknown
+		capability.Reason = fmt.Sprintf("Codex %s：`codex exec` 的 hook trust/exec 修复在 %s，当前版本无法确认 hook 在 exec 表面生效", version, minExecHooksVersion)
+	default:
+		capability.State = adapter.CapabilitySupported
+	}
+	return capability
+}
+
+// gate 组合版本与托管策略门槛。无法探测版本或无法确认策略时为 unknown；
+// 版本不足或被禁用时为 unsupported。
+func gate(version, versionReason string, policy hookPolicyState) (adapter.CapabilityState, string) {
+	switch {
+	case version == "":
+		reason := "无法探测 Codex 版本，无法确认 hooks 能力"
+		if versionReason != "" {
+			reason += "：" + versionReason
+		}
+		return adapter.CapabilityUnknown, reason
+	case !SupportsHooks(version):
+		return adapter.CapabilityUnsupported, fmt.Sprintf("Codex 版本 %s 低于 hooks 稳定门槛 %s", version, minHooksVersion)
+	case !policy.Known:
+		return adapter.CapabilityUnknown, policy.Reason
+	case policy.Disabled:
+		return adapter.CapabilityUnsupported, policy.Reason
+	default:
+		return adapter.CapabilitySupported, ""
+	}
+}
+
+// gatedEventCapability 返回按版本/策略门控的事件能力；未 supported 时清空
+// actions，避免宣称尚未验证的能力。
+func gatedEventCapability(name, version, versionReason string, policy hookPolicyState, actions []string) adapter.Capability {
+	state, reason := gate(version, versionReason, policy)
+	capability := adapter.Capability{
+		Name: name, State: state, Reason: reason,
+		ProductVersion: version, Surface: capabilitySurfaceCLI,
+	}
+	if state == adapter.CapabilitySupported {
+		capability.Actions = actions
+	}
+	return capability
+}
+
+func hookInstallCapability(version, versionReason string, policy hookPolicyState) adapter.Capability {
+	state, reason := gate(version, versionReason, policy)
+	return adapter.Capability{
+		Name: "hook:install", State: state, Reason: reason,
+		ProductVersion: version, Surface: capabilitySurfaceCLI,
+	}
+}
+
+// hookRuntimeCapability 只在版本、策略、完整性、信任与首事件证据全部满足时
+// 报告 supported；其余情况保持 unknown/unsupported 并说明阻塞原因。
+func hookRuntimeCapability(home, version, versionReason string, policy hookPolicyState, integrity, trust capabilityResult, runtimeState RuntimeState, stateErr error) adapter.Capability {
+	state, reason := gate(version, versionReason, policy)
+	if state == adapter.CapabilitySupported {
+		switch {
+		case stateErr != nil && !errors.Is(stateErr, os.ErrNotExist):
+			state = adapter.CapabilityUnknown
+			reason = "runtime_state_unreadable：无法读取 Axivow 运行状态文件 " + RuntimeStatePath(home) + "，无法确认是否已收到 hook 事件：" + stateErr.Error()
+		case integrity.State != adapter.CapabilitySupported:
+			state, reason = adapter.CapabilityUnknown, runtimeBlockReason(integrity)
+		case trust.State != adapter.CapabilitySupported:
+			state, reason = adapter.CapabilityUnknown, trust.Reason
+		case runtimeState.LastHookEventAt == nil:
+			state = adapter.CapabilityUnknown
+			reason = "pending_review：尚未收到首个 Codex hook 事件（hooks 可能尚未被信任、被跳过或尚未运行）"
+		}
+	}
+	return adapter.Capability{
+		Name: "hook:runtime", State: state, Reason: reason,
+		ProductVersion: version, Surface: capabilitySurfaceCLI,
+	}
+}
+
+// runtimeBlockReason 把完整性结论映射为 runtime 的阻塞原因：未安装/被移除
+// 归入 pending_review，定义被改写归入 modified，无法校验时保留原说明。
+func runtimeBlockReason(integrity capabilityResult) string {
+	if integrity.State == adapter.CapabilityUnknown {
+		return integrity.Reason
+	}
+	if strings.HasPrefix(integrity.Reason, "missing") || strings.HasPrefix(integrity.Reason, "foreign") {
+		return "pending_review：hooks.json 尚未提供可用的 Axivow 安装（" + integrity.Reason + "）"
+	}
+	return integrity.Reason
+}
+
+// evaluateIntegrity 对比 hooks.json 中的自有命令与安装时记录的指纹。
+// 没有安装指纹时无法校验，返回 unknown 而不是错误地宣称为 modified。
+func evaluateIntegrity(home string, runtimeState RuntimeState, stateErr error) capabilityResult {
+	expected := ""
+	if stateErr == nil {
+		expected = runtimeState.HooksHash
+	}
+	result, err := VerifyHooks(HooksPath(home), expected)
+	if err != nil {
+		return capabilityResult{adapter.CapabilityUnknown, "hooks.json 无法解析，无法校验完整性：" + err.Error()}
+	}
+	switch result {
+	case "ok":
+		return capabilityResult{State: adapter.CapabilitySupported}
+	case "missing":
+		return capabilityResult{adapter.CapabilityUnsupported, "missing：hooks.json 不存在或为空，Axivow hooks 未安装"}
+	case "foreign":
+		return capabilityResult{adapter.CapabilityUnsupported, "foreign：hooks.json 中没有 Axivow 管理的 handler（被移除或被其他工具替换）"}
+	default:
+		if expected == "" {
+			return capabilityResult{adapter.CapabilityUnknown, "缺少 Axivow 安装指纹（运行状态缺失或未记录 hooks_hash），无法确认 hooks.json 是否被改写"}
+		}
+		return capabilityResult{adapter.CapabilityUnsupported, "modified：hooks.json 中的 Axivow handler 与安装时指纹不一致"}
+	}
+}

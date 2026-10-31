@@ -2753,7 +2753,7 @@ components:
 
     SensitiveEventList:
       type: object
-      required: [items, total, limit, offset]
+      required: [items, total, limit, offset, facets]
       properties:
         items:
           type: array
@@ -2761,6 +2761,27 @@ components:
         total: { type: integer }
         limit: { type: integer }
         offset: { type: integer }
+        facets:
+          type: object
+          description: Aggregates within the current filter, not an org-wide historical total.
+          required: [categories, actions]
+          properties:
+            categories:
+              type: array
+              items:
+                type: object
+                required: [value, count]
+                properties:
+                  value: { type: string }
+                  count: { type: integer }
+            actions:
+              type: array
+              items:
+                type: object
+                required: [value, count]
+                properties:
+                  value: { type: string, enum: [applied, detected] }
+                  count: { type: integer }
 
     # ------------------------------------------------------------------ actions
     ActionStatus:

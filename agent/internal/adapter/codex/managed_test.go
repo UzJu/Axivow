@@ -59,7 +59,7 @@ func TestHooksAllowedUserConfig(t *testing.T) {
 			if tc.body != "" {
 				writeCodexConfig(t, home, tc.body)
 			}
-			err := hooksAllowed(home, nil)
+			err := hooksAllowedWithPaths(home, nil)
 			if tc.blocked {
 				requireHooksDisabled(t, err)
 				return
@@ -87,7 +87,7 @@ func TestHooksAllowedRequirements(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			path := writePolicyFile(t, t.TempDir(), "requirements.toml", tc.body)
-			err := hooksAllowed(home, []string{path})
+			err := hooksAllowedWithPaths(home, []string{path})
 			if tc.blocked {
 				requireHooksDisabled(t, err)
 				return
@@ -104,7 +104,7 @@ func TestHooksAllowedSkipsMissingRequirementsInOrder(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "missing.toml")
 	blocked := writePolicyFile(t, dir, "managed_config.toml", "allow_managed_hooks_only = true\n")
-	requireHooksDisabled(t, hooksAllowed(home, []string{missing, blocked}))
+	requireHooksDisabled(t, hooksAllowedWithPaths(home, []string{missing, blocked}))
 }
 
 func TestRequirementsParseFailureFailsClosed(t *testing.T) {
@@ -118,7 +118,7 @@ func TestRequirementsParseFailureFailsClosed(t *testing.T) {
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
 			path := writePolicyFile(t, t.TempDir(), "requirements.toml", body)
-			err := hooksAllowed(home, []string{path})
+			err := hooksAllowedWithPaths(home, []string{path})
 			if err == nil {
 				t.Fatal("解析失败应返回错误")
 			}
@@ -141,7 +141,7 @@ func TestRequirementsUnreadableFailsClosed(t *testing.T) {
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := hooksAllowed(home, []string{path}); err == nil {
+	if err := hooksAllowedWithPaths(home, []string{path}); err == nil {
 		t.Fatal("不可读的托管策略应返回错误")
 	}
 }

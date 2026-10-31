@@ -16,7 +16,7 @@ func TestBuiltinDetectors(t *testing.T) {
 		"secret.private_key":  `(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`,
 		"credential.password": `(?i)(password|passwd|secret|token)\s*[:=]\s*["']?[^\s"']{8,}["']?`,
 		"pii.email":           `[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`,
-		"pii.phone":           `(?:\+?\d{1,3}[ -]?)?(?:\d[ -]?){7,14}\d`,
+		"pii.phone":           `\+\d{8,15}|\+\d{1,3}[ -]\d{7,12}|\(\d{2,4}\)[ -]?\d{3}[ -]\d{4}|\d{2,4}[ -]\d{3,4}[ -]\d{4}|\d{3,4}[ -]\d{7,8}|\b1[3-9]\d{9}\b`,
 		"pii.credit_card":     `(?:\d[ -]?){12,18}\d`,
 	}
 	for _, d := range detectors {
@@ -34,6 +34,48 @@ func TestBuiltinDetectors(t *testing.T) {
 	detectors[0].Pattern = "x"
 	if BuiltinDetectors()[0].Pattern == "x" {
 		t.Fatal("BuiltinDetectors 应返回副本")
+	}
+}
+
+func TestPhoneDetectorRejectsIDsAndDates(t *testing.T) {
+	phone := ""
+	for _, detector := range BuiltinDetectors() {
+		if detector.Category == "pii.phone" {
+			phone = detector.Pattern
+		}
+	}
+	if phone == "" {
+		t.Fatal("缺少 pii.phone 内置规则")
+	}
+	for _, value := range []string{
+		"2026-10-31",
+		"2026-10-31T14:07:22.571Z",
+		"910c2ddc-4806-4f0e-97e2-868917d25806",
+		"516f87be-b28b-462c-99f0-12345678fe5",
+		"collapsed-26cd14b3-83eb-4d59-a2ae-d1234567890",
+	} {
+		sampleMatches, _, err := TestPattern(phone, value, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sampleMatches {
+			t.Fatalf("电话号码规则不应匹配 %q", value)
+		}
+	}
+	for _, value := range []string{
+		"+86 138 0013 8000",
+		"+8613800138000",
+		"13800138000",
+		"010-12345678",
+		"(555) 123-4567",
+	} {
+		sampleMatches, _, err := TestPattern(phone, value, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sampleMatches {
+			t.Fatalf("电话号码规则应匹配 %q", value)
+		}
 	}
 }
 
@@ -248,8 +290,8 @@ func TestKnownEvents(t *testing.T) {
 	if got := len(KnownEvents()); got != 33 {
 		t.Fatalf("事件数量 = %d，期望 33", got)
 	}
-	if got := len(SynchronousEvents()); got != 2 {
-		t.Fatalf("同步事件数量 = %d，期望 2", got)
+	if got := len(SynchronousEvents()); got != 3 {
+		t.Fatalf("同步事件数量 = %d，期望 3", got)
 	}
 	events := KnownEvents()
 	events[0] = "mutated"

@@ -209,7 +209,7 @@ export default function SensitiveProtectionPage() {
       width: 220,
       render: (_, r) => (
         <Space orientation="vertical" size={2}>
-          <Tag color={detectorColor(r.category)} bordered={false}>
+          <Tag color={detectorColor(r.category)} variant="filled">
             {r.category}
           </Tag>
           <Typography.Text type="secondary" className="sensitive-mono">
@@ -327,7 +327,7 @@ export default function SensitiveProtectionPage() {
       dataIndex: 'detector',
       width: 180,
       render: (_, r) => (
-        <Tag color={detectorColor(r.detector)} bordered={false}>
+        <Tag color={detectorColor(r.detector)} variant="filled">
           {r.detector}
         </Tag>
       ),

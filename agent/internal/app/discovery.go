@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/discovery"
 	"github.com/UzJu/Axivow/agent/internal/enrollment"
 	"github.com/UzJu/Axivow/agent/internal/integration"
@@ -42,6 +43,19 @@ func (a *App) discoveryLoop(ctx context.Context, client *transport.Client) {
 // Guest, hidden and non-directory entries are skipped so a glob such as
 // /Users/* only yields real per-user homes.
 func (a *App) discoveryHomes() []string {
+	homes := DiscoveryHomes(&a.config)
+	if a.config.Discovery.UserHomesGlob != "" {
+		if _, err := filepath.Glob(a.config.Discovery.UserHomesGlob); err != nil {
+			a.logger.Warn("discovery.user_homes_glob 无效", "glob", a.config.Discovery.UserHomesGlob, "error", err)
+		}
+	}
+	return homes
+}
+
+// DiscoveryHomes returns the daemon's own home plus every user home matched by
+// discovery.user_homes_glob. It is shared by discovery and the per-user hook
+// installer so both cover the same users.
+func DiscoveryHomes(cfg *config.Config) []string {
 	seen := map[string]bool{}
 	var homes []string
 	add := func(dir string) {
@@ -54,13 +68,14 @@ func (a *App) discoveryHomes() []string {
 	if home, err := os.UserHomeDir(); err == nil {
 		add(home)
 	}
-	if glob := a.config.Discovery.UserHomesGlob; glob != "" {
-		matches, err := filepath.Glob(glob)
-		if err != nil {
-			a.logger.Warn("discovery.user_homes_glob 无效", "glob", glob, "error", err)
-		}
-		for _, m := range matches {
-			add(m)
+	if cfg != nil {
+		if glob := cfg.Discovery.UserHomesGlob; glob != "" {
+			matches, err := filepath.Glob(glob)
+			if err == nil {
+				for _, m := range matches {
+					add(m)
+				}
+			}
 		}
 	}
 	sort.Strings(homes)

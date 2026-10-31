@@ -70,6 +70,7 @@ LEFT JOIN agent_sessions s ON s.id = e.session_id`
 	if err := s.pool.QueryRow(ctx, "SELECT count(*)"+joins+whereSQL, args...).Scan(&total); err != nil {
 		return runtime.SensitiveEventPage{}, err
 	}
+	facets := s.sensitiveFacets(ctx, joins, whereSQL, args)
 
 	query := `SELECT e.event_id, e.endpoint_id, COALESCE(en.hostname,''), e.agent_product,
        COALESCE(s.native_session_id,''), e.native_event_name,
@@ -83,7 +84,13 @@ LEFT JOIN agent_sessions s ON s.id = e.session_id`
 	}
 	defer rows.Close()
 
-	page := runtime.SensitiveEventPage{Items: []runtime.SensitiveEvent{}, Total: total, Limit: limit, Offset: offset}
+	page := runtime.SensitiveEventPage{
+		Items:  []runtime.SensitiveEvent{},
+		Total:  total,
+		Limit:  limit,
+		Offset: offset,
+		Facets: facets,
+	}
 	for rows.Next() {
 		var e runtime.SensitiveEvent
 		var fields []byte
@@ -134,6 +141,41 @@ LEFT JOIN agent_sessions s ON s.id = e.session_id`
 		return runtime.SensitiveEventPage{}, err
 	}
 	return page, nil
+}
+
+// sensitiveFacets 聚合当前筛选结果中的分类和动作分布。聚合失败时返回空结果，
+// 不影响主列表可用性。
+func (s *Store) sensitiveFacets(ctx context.Context, joins, whereSQL string, args []any) runtime.SensitiveEventFacets {
+	facets := runtime.SensitiveEventFacets{
+		Categories: []runtime.SensitiveFacet{},
+		Actions:    []runtime.SensitiveFacet{},
+	}
+	categorySQL := `SELECT cat.category, count(*)` + joins +
+		` CROSS JOIN LATERAL jsonb_array_elements_text(e.normalized_fields->'_axivow_dlp'->'categories') AS cat(category)` +
+		whereSQL + ` GROUP BY cat.category ORDER BY count(*) DESC, cat.category`
+	rows, err := s.pool.Query(ctx, categorySQL, args...)
+	if err == nil {
+		for rows.Next() {
+			var item runtime.SensitiveFacet
+			if rows.Scan(&item.Value, &item.Count) == nil {
+				facets.Categories = append(facets.Categories, item)
+			}
+		}
+		rows.Close()
+	}
+	actionSQL := `SELECT CASE WHEN e.normalized_fields->'_axivow_dlp'->>'applied' = 'true' THEN 'applied' ELSE 'detected' END AS action, count(*)` +
+		joins + whereSQL + ` GROUP BY action ORDER BY count(*) DESC`
+	rows, err = s.pool.Query(ctx, actionSQL, args...)
+	if err == nil {
+		for rows.Next() {
+			var item runtime.SensitiveFacet
+			if rows.Scan(&item.Value, &item.Count) == nil {
+				facets.Actions = append(facets.Actions, item)
+			}
+		}
+		rows.Close()
+	}
+	return facets
 }
 
 // sensitiveExcerpts 提取脱敏后的内容片段。优先按 detections 的字段路径定位，

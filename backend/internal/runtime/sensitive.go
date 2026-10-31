@@ -49,10 +49,24 @@ type SensitiveEventFilter struct {
 	Offset     int
 }
 
+// SensitiveFacet 是筛选结果内的一个聚合项，用于控制台顶部指标与筛选项，
+// 不是全组织的历史累计值。
+type SensitiveFacet struct {
+	Value string `json:"value"`
+	Count int    `json:"count"`
+}
+
+// SensitiveEventFacets 聚合当前筛选结果中的分类与动作分布。
+type SensitiveEventFacets struct {
+	Categories []SensitiveFacet `json:"categories"`
+	Actions    []SensitiveFacet `json:"actions"`
+}
+
 // SensitiveEventPage 是分页结果；Total 是过滤后的总数，不受 Limit 影响。
 type SensitiveEventPage struct {
-	Items  []SensitiveEvent `json:"items"`
-	Total  int              `json:"total"`
-	Limit  int              `json:"limit"`
-	Offset int              `json:"offset"`
+	Items  []SensitiveEvent     `json:"items"`
+	Total  int                  `json:"total"`
+	Limit  int                  `json:"limit"`
+	Offset int                  `json:"offset"`
+	Facets SensitiveEventFacets `json:"facets"`
 }

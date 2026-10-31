@@ -3,6 +3,7 @@ package helper
 import (
 	"bytes"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,9 @@ import (
 
 // MaxBodyBytes bounds a single hook payload (matches the Hook 1 MiB limit).
 const MaxBodyBytes int64 = 1 << 20
+
+// MaxBatchEvents bounds one observe-event batch.
+const MaxBatchEvents = 100
 
 // Options configures the per-user helper.
 type Options struct {
@@ -77,6 +81,11 @@ func Start(opts Options) (*Server, error) {
 	}
 	mux.HandleFunc("/v1/hook", hook)
 	mux.HandleFunc("/v1/hook/", hook)
+	events := func(w http.ResponseWriter, r *http.Request) {
+		s.handleEvents(w, r, opts)
+	}
+	mux.HandleFunc("/v1/events", events)
+	mux.HandleFunc("/v1/events/", events)
 	s.http = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 2 * time.Second,
@@ -139,8 +148,11 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 func resolveAdapter(r *http.Request, opts Options) (adapter.ProductID, integration.Adapter) {
 	product := adapter.ProductID(strings.TrimSpace(r.Header.Get("x-axivow-agent-product")))
 	if product == "" {
-		if rest := strings.TrimPrefix(r.URL.Path, "/v1/hook/"); rest != r.URL.Path {
-			product = adapter.ProductID(strings.Trim(strings.TrimSpace(rest), "/"))
+		for _, prefix := range []string{"/v1/hook/", "/v1/events/"} {
+			if rest := strings.TrimPrefix(r.URL.Path, prefix); rest != r.URL.Path {
+				product = adapter.ProductID(strings.Trim(strings.TrimSpace(rest), "/"))
+				break
+			}
 		}
 	}
 	if product == "" {
@@ -153,6 +165,75 @@ func resolveAdapter(r *http.Request, opts Options) (adapter.ProductID, integrati
 		return product, opts.Adapter
 	}
 	return product, nil
+}
+
+// batchRequest is the observe-event batch envelope: the plugin forwards the
+// same bridge envelope it would send per event.
+type batchRequest struct {
+	Schema string            `json:"schema"`
+	Events []json.RawMessage `json:"events"`
+}
+
+type batchRejection struct {
+	Index int    `json:"index"`
+	Error string `json:"error"`
+}
+
+type batchResponse struct {
+	Accepted int              `json:"accepted"`
+	Rejected []batchRejection `json:"rejected,omitempty"`
+}
+
+// handleEvents accepts a bounded batch of observation envelopes and feeds each
+// through the product's HookHandler. One malformed event does not discard the
+// rest; rejected entries are reported by index.
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, opts Options) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.authorised(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBodyBytes))
+	if err != nil {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	product, ad := resolveAdapter(r, opts)
+	if ad == nil {
+		http.Error(w, "未知产品："+string(product), http.StatusNotFound)
+		return
+	}
+	handler, ok := integration.HookHandlerFor(ad)
+	if !ok {
+		http.Error(w, "产品 "+string(ad.Descriptor().ID)+" 未提供同步 Hook 处理", http.StatusNotImplemented)
+		return
+	}
+	var batch batchRequest
+	if err := json.Unmarshal(body, &batch); err != nil {
+		http.Error(w, "批量事件格式无效", http.StatusBadRequest)
+		return
+	}
+	if len(batch.Events) > MaxBatchEvents {
+		http.Error(w, "批量事件数量超限", http.StatusBadRequest)
+		return
+	}
+	policy := runtime.LoadPolicy(opts.PolicyPath)
+	instanceID := ad.InstanceID(opts.Home)
+	resp := batchResponse{}
+	for i, raw := range batch.Events {
+		var out bytes.Buffer
+		if err := handler.HandleHook(bytes.NewReader(raw), &out, policy, opts.SpoolPath, instanceID); err != nil {
+			resp.Rejected = append(resp.Rejected, batchRejection{Index: i, Error: err.Error()})
+			continue
+		}
+		resp.Accepted++
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (s *Server) authorised(r *http.Request) bool {

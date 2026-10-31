@@ -1,0 +1,1 @@
+{"session_id":"sess-qoder-1","transcript_path":"/tmp/qoder/transcript.jsonl","cwd":"/Users/test/project","hook_event_name":"PermissionRequest","model":"auto","tool_name":"Edit","tool_input":{"file_path":"/tmp/a.txt"},"permission_suggestions":[{"type":"allow_once"}]}

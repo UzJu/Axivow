@@ -515,11 +515,20 @@ export type SensitiveEvent = {
   observed_at: string;
 };
 
+export type SensitiveFacet = {
+  value: string;
+  count: number;
+};
+
 export type SensitiveEventPage = {
   items: SensitiveEvent[];
   total: number;
   limit: number;
   offset: number;
+  facets: {
+    categories: SensitiveFacet[];
+    actions: SensitiveFacet[];
+  };
 };
 
 /** GET /api/v1/sensitive-events：已命中并脱敏后上报的运行时事件 */

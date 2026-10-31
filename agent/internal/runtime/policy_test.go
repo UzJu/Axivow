@@ -71,6 +71,31 @@ func TestRuleFieldScoping(t *testing.T) {
 	}
 }
 
+// field-only 规则（不带 Detector）必须同时匹配「字段\x00分类」和该字段下的
+// 嵌套路径，例如 field: tool_input 命中 tool_input.command 中的 secret。
+func TestRuleFieldOnlyMatchesNestedPath(t *testing.T) {
+	p := Policy{Version: "1", Mode: ModeBlock, Rules: []Rule{
+		{ID: "tool-input-any", Priority: 10, Event: "PreToolUse", Field: "tool_input", Action: ActionDeny},
+	}}
+	hit := Decide(p, event("PreToolUse"), map[string]bool{"tool_input.command\x00secret.api_key": true})
+	if hit.Action != ActionDeny {
+		t.Fatalf("嵌套路径 tool_input.command 命中应阻断，得到 %q", hit.Action)
+	}
+	direct := Decide(p, event("PreToolUse"), map[string]bool{"tool_input\x00secret.api_key": true})
+	if direct.Action != ActionDeny {
+		t.Fatal("字段本身的分类命中应阻断")
+	}
+	for _, other := range []string{
+		"tool_inputs.command\x00secret.api_key", // 更长的同名前缀不是该字段
+		"tool_input_extra\x00secret.api_key",
+		"prompt\x00secret.api_key",
+	} {
+		if d := Decide(p, event("PreToolUse"), map[string]bool{other: true}); d.Action == ActionDeny {
+			t.Fatalf("键 %q 不属于 tool_input，不应阻断", other)
+		}
+	}
+}
+
 func TestDecideNoMatch(t *testing.T) {
 	p := denyPolicy(ModeBlock, "PreToolUse")
 	d := Decide(p, event("PreToolUse"), map[string]bool{}) // detector 未命中

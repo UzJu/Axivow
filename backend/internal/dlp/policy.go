@@ -36,7 +36,8 @@ var knownEvents = []string{
 }
 
 // synchronousEvents 是已实机验证可同步阻断/改写的控制点，与 Agent 一致。
-var synchronousEvents = []string{"UserPromptSubmit", "PreToolUse"}
+// PermissionRequest 由 Qoder/Codex adapter 支持（Claude Code 不注册该同步点）。
+var synchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"}
 
 // KnownEvents 返回已知 Claude Code 事件名副本。
 func KnownEvents() []string {

@@ -2,6 +2,7 @@ package helper
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -154,6 +155,56 @@ func TestServerRejectsOversizeBody(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413", resp.StatusCode)
+	}
+}
+
+// helper 已应答但明确拒绝（401/404/501/400）时返回类型化 StatusError：
+// 调用方据此区分「明确拒绝」与「helper 不可用」，不得降级成本地重跑。
+func TestEvaluateReturnsStatusErrorOnRejection(t *testing.T) {
+	_, statePath := startTestHelper(t, Options{})
+	state, err := LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Capability = "wrong-capability"
+	if err := SaveState(statePath, state); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Evaluate(statePath, "claude-code", []byte(`{}`), time.Second)
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) {
+		t.Fatalf("err = %v，期望 *StatusError", err)
+	}
+	if statusErr.Code != http.StatusUnauthorized {
+		t.Fatalf("code = %d，期望 401", statusErr.Code)
+	}
+}
+
+func TestEvaluateReturnsStatusErrorForUnsupportedProduct(t *testing.T) {
+	_, statePath := startTestHelper(t, Options{Adapter: stubNoHookAdapter{}})
+	_, err := Evaluate(statePath, "codex", []byte(`{}`), time.Second)
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) {
+		t.Fatalf("err = %v，期望 *StatusError", err)
+	}
+	if statusErr.Code != http.StatusNotImplemented {
+		t.Fatalf("code = %d，期望 501", statusErr.Code)
+	}
+}
+
+// helper 未就绪或传输失败不是 StatusError：只有这些情况才允许本地回退。
+func TestEvaluateNotReadyIsNotStatusError(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "helper.json")
+	if err := SaveState(statePath, State{Capability: "cap-1"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Evaluate(statePath, "claude-code", []byte(`{}`), time.Second)
+	if err == nil {
+		t.Fatal("helper 未就绪应返回错误")
+	}
+	var statusErr *StatusError
+	if errors.As(err, &statusErr) {
+		t.Fatalf("未就绪不应是 StatusError: %v", err)
 	}
 }
 
