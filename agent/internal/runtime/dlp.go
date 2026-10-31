@@ -77,8 +77,10 @@ var openclawKnownFieldNames = []string{
 	"tool_input", "tool_result", "tool_status", "tool_denied_reason",
 	"prompt", "system_prompt", "history", "messages", "content",
 	"from", "to", "channel_id", "account_id", "sender_id", "sender_is_owner",
-	"success", "error", "duration_ms", "reason", "message_count",
+	"success", "error", "duration_ms", "reason", "message_count", "message_id",
 	"model", "provider", "usage", "workspace_dir", "trigger", "sandboxed",
+	"output", "child_session_key", "target_session_key", "target_kind", "outcome",
+	"tokens_before", "tokens_after", "compacted_count", "transcript_archived",
 }
 
 // KnownFieldNamesFor 返回产品 adapter 实际会暴露的字段清单（副本）。

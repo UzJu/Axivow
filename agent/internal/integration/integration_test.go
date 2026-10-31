@@ -48,8 +48,8 @@ func TestDefaultAdaptersIncludesBuiltinProducts(t *testing.T) {
 	if !ok {
 		t.Fatal("默认注册表缺少 openclaw")
 	}
-	if _, ok := openclawAdapter.(HookHandler); ok {
-		t.Fatal("OpenClaw 桥接协议实现前不应声明 HookHandler")
+	if _, ok := openclawAdapter.(HookHandler); !ok {
+		t.Fatal("OpenClaw 应实现 HookHandler")
 	}
 	claudeAdapter, ok := reg.Get("claude-code")
 	if !ok {
