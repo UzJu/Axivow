@@ -1,5 +1,8 @@
 # 前端技术栈决策
 
+> 现状说明（2026-10-31）：本文保留早期技术选型方案。当前工作区实际为 `frontend/src` + Umi Max/React/TypeScript/antd/ProComponents + npm scripts，未按本文 Vite/React Router/pnpm 多包结构落地。本文后续涉及该方案的“当前基线”“已确认”表述不代表现有代码事实；未单独确认迁移前按实际源码实现。后续交互和前后端逻辑统一参照[全产品规范](../design/interaction-and-data-contracts.md)，本次不执行框架迁移。
+
+
 - 状态：已确认
 - 日期：2026-10-31
 - 范围：Axivow 企业安全控制台

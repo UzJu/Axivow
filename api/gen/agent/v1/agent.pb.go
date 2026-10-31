@@ -808,9 +808,8 @@ func (*AgentMessage_ActionResult) isAgentMessage_Body() {}
 func (*AgentMessage_UpgradeResult) isAgentMessage_Body() {}
 
 // AgentHello is the first frame of a Connect stream. It carries the identity
-// the server verifies against the mTLS certificate before accepting anything
-// else. installation_id is issued during enrollment and bound to the client
-// certificate serial.
+// the server verifies against the Bearer token before accepting anything else.
+// installation_id is issued during enrollment and bound to that token.
 type AgentHello struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	InstallationId  string                 `protobuf:"bytes,1,opt,name=installation_id,json=installationId,proto3" json:"installation_id,omitempty"`
@@ -1156,8 +1155,12 @@ type AssetSnapshot struct {
 	// source keys that a complete scan found absent; server marks them removed.
 	RemovedSourceKeys  []string `protobuf:"bytes,6,rep,name=removed_source_keys,json=removedSourceKeys,proto3" json:"removed_source_keys,omitempty"`
 	ObservedAtUnixNano int64    `protobuf:"varint,7,opt,name=observed_at_unix_nano,json=observedAtUnixNano,proto3" json:"observed_at_unix_nano,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Product that produced this snapshot. Complete snapshots tombstone only
+	// within this product's observations; empty keeps legacy endpoint-wide
+	// behavior for agents that predate the field.
+	AgentProduct  string `protobuf:"bytes,8,opt,name=agent_product,json=agentProduct,proto3" json:"agent_product,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AssetSnapshot) Reset() {
@@ -1237,6 +1240,13 @@ func (x *AssetSnapshot) GetObservedAtUnixNano() int64 {
 		return x.ObservedAtUnixNano
 	}
 	return 0
+}
+
+func (x *AssetSnapshot) GetAgentProduct() string {
+	if x != nil {
+		return x.AgentProduct
+	}
+	return ""
 }
 
 // AssetItem is the shared, product-neutral asset envelope. Secrets, tokens and
@@ -2510,8 +2520,9 @@ func (x *UpgradeOffer) GetDeadlineUnixNano() int64 {
 }
 
 // ControlCommand is an idempotent, signed, time-bounded command. The Agent
-// executes only the assigned action against the assigned target and reports an
-// ActionResult. An unsupported action reports UNSUPPORTED, never success.
+// verifies the Ed25519 signature with the platform key delivered at enrollment
+// before executing anything. An unsupported action reports UNSUPPORTED, never
+// success.
 type ControlCommand struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	CommandId         string                 `protobuf:"bytes,1,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
@@ -2521,7 +2532,10 @@ type ControlCommand struct {
 	Reason            string                 `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
 	ExpiresAtUnixNano int64                  `protobuf:"varint,6,opt,name=expires_at_unix_nano,json=expiresAtUnixNano,proto3" json:"expires_at_unix_nano,omitempty"`
 	// Action-specific, scrubbed parameters (never secrets).
-	Parameters    *structpb.Struct `protobuf:"bytes,7,opt,name=parameters,proto3" json:"parameters,omitempty"`
+	Parameters *structpb.Struct `protobuf:"bytes,7,opt,name=parameters,proto3" json:"parameters,omitempty"`
+	// Detached Ed25519 signature over:
+	// axivow-command\n<command_id>\n<action>\n<target_type>\n<target_id>\n<expires>\n<reason>
+	Signature     []byte `protobuf:"bytes,8,opt,name=signature,proto3" json:"signature,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2605,6 +2619,13 @@ func (x *ControlCommand) GetParameters() *structpb.Struct {
 	return nil
 }
 
+func (x *ControlCommand) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
 var File_axivow_agent_v1_agent_proto protoreflect.FileDescriptor
 
 const file_axivow_agent_v1_agent_proto_rawDesc = "" +
@@ -2647,7 +2668,7 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\x05state\x18\x06 \x01(\x0e2 .axivow.agent.v1.CapabilityStateR\x05state\x12\x18\n" +
 	"\aactions\x18\a \x03(\tR\aactions\x12\x16\n" +
 	"\x06reason\x18\b \x01(\tR\x06reason\x121\n" +
-	"\x15observed_at_unix_nano\x18\t \x01(\x03R\x12observedAtUnixNano\"\xaf\x02\n" +
+	"\x15observed_at_unix_nano\x18\t \x01(\x03R\x12observedAtUnixNano\"\xd4\x02\n" +
 	"\rAssetSnapshot\x12\x17\n" +
 	"\ascan_id\x18\x01 \x01(\tR\x06scanId\x12!\n" +
 	"\fsource_scope\x18\x02 \x01(\tR\vsourceScope\x12\x1a\n" +
@@ -2655,7 +2676,8 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\x04type\x18\x04 \x01(\x0e2\x1d.axivow.agent.v1.SnapshotTypeR\x04type\x120\n" +
 	"\x05items\x18\x05 \x03(\v2\x1a.axivow.agent.v1.AssetItemR\x05items\x12.\n" +
 	"\x13removed_source_keys\x18\x06 \x03(\tR\x11removedSourceKeys\x121\n" +
-	"\x15observed_at_unix_nano\x18\a \x01(\x03R\x12observedAtUnixNano\"\x9b\x06\n" +
+	"\x15observed_at_unix_nano\x18\a \x01(\x03R\x12observedAtUnixNano\x12#\n" +
+	"\ragent_product\x18\b \x01(\tR\fagentProduct\"\x9b\x06\n" +
 	"\tAssetItem\x12\x19\n" +
 	"\basset_id\x18\x01 \x01(\tR\aassetId\x129\n" +
 	"\n" +
@@ -2773,7 +2795,7 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\farchitecture\x18\x04 \x01(\tR\farchitecture\x12'\n" +
 	"\x0fartifact_sha256\x18\x05 \x01(\tR\x0eartifactSha256\x12\x1c\n" +
 	"\tsignature\x18\x06 \x01(\fR\tsignature\x12,\n" +
-	"\x12deadline_unix_nano\x18\a \x01(\x03R\x10deadlineUnixNano\"\xcb\x02\n" +
+	"\x12deadline_unix_nano\x18\a \x01(\x03R\x10deadlineUnixNano\"\xe9\x02\n" +
 	"\x0eControlCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x126\n" +
@@ -2785,7 +2807,8 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\x14expires_at_unix_nano\x18\x06 \x01(\x03R\x11expiresAtUnixNano\x127\n" +
 	"\n" +
 	"parameters\x18\a \x01(\v2\x17.google.protobuf.StructR\n" +
-	"parameters*\xff\x01\n" +
+	"parameters\x12\x1c\n" +
+	"\tsignature\x18\b \x01(\fR\tsignature*\xff\x01\n" +
 	"\x0fCapabilityState\x12 \n" +
 	"\x1cCAPABILITY_STATE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aCAPABILITY_STATE_SUPPORTED\x10\x01\x12 \n" +

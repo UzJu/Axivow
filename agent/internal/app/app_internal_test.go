@@ -1,0 +1,253 @@
+package app
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/config"
+	"github.com/UzJu/Axivow/agent/internal/integration"
+	"github.com/UzJu/Axivow/agent/internal/inventory"
+	"github.com/UzJu/Axivow/agent/internal/platform"
+)
+
+// productStubAdapter returns one deterministic asset and capability per product.
+type productStubAdapter struct {
+	id string
+}
+
+func (p productStubAdapter) Descriptor() adapter.Descriptor {
+	return adapter.Descriptor{ID: adapter.ProductID(p.id), DisplayName: p.id, Version: "v-" + p.id}
+}
+func (p productStubAdapter) InstanceID(home string) string { return p.id + ":" + home }
+func (p productStubAdapter) Capabilities(string) []adapter.Capability {
+	return []adapter.Capability{{Name: p.id + ".cap", State: adapter.CapabilitySupported}}
+}
+func (p productStubAdapter) Discover(context.Context, string, []string) inventory.Snapshot {
+	return inventory.Snapshot{
+		Complete: true,
+		Assets: []inventory.Asset{{
+			AssetID:     "shared-asset-id",
+			AssetType:   inventory.AssetSkill,
+			SourceScope: "shared-scope",
+			SourceKey:   "shared-key",
+		}},
+	}
+}
+func (p productStubAdapter) Paths(string, string) integration.InstallPaths {
+	return integration.InstallPaths{}
+}
+func (p productStubAdapter) Install(integration.InstallOptions) error     { return nil }
+func (p productStubAdapter) Uninstall(integration.UninstallOptions) error { return nil }
+
+func TestDiscoverySnapshotsPerProduct(t *testing.T) {
+	registry := integration.NewRegistry()
+	for _, id := range []string{"alpha", "beta"} {
+		if err := registry.Register(productStubAdapter{id: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{logger: slog.Default(), config: config.Config{}, adapters: registry}
+	snapshots := a.discoverySnapshots([]string{t.TempDir()})
+	if len(snapshots) != 2 {
+		t.Fatalf("应产生 2 个产品快照，得到 %d", len(snapshots))
+	}
+	seen := map[string]bool{}
+	for _, snap := range snapshots {
+		seen[snap.AgentProduct] = true
+		if snap.SourceScope != snap.AgentProduct {
+			t.Fatalf("SourceScope = %q, AgentProduct = %q", snap.SourceScope, snap.AgentProduct)
+		}
+		if len(snap.Assets) != 1 {
+			t.Fatalf("%s 快照资产数 = %d", snap.AgentProduct, len(snap.Assets))
+		}
+		if snap.Assets[0].AgentProduct != snap.AgentProduct {
+			t.Fatalf("资产 AgentProduct = %q，期望 %q", snap.Assets[0].AgentProduct, snap.AgentProduct)
+		}
+	}
+	if !seen["alpha"] || !seen["beta"] {
+		t.Fatalf("快照产品不完整: %v", seen)
+	}
+}
+
+func TestDedupeKeepsSameAssetIDAcrossProducts(t *testing.T) {
+	assets := []inventory.Asset{
+		{AgentProduct: "alpha", AssetID: "shared"},
+		{AgentProduct: "beta", AssetID: "shared"},
+		{AgentProduct: "alpha", AssetID: "shared"},
+	}
+	out := dedupeAssetIDs(assets)
+	if len(out) != 2 {
+		t.Fatalf("跨产品同 ID 不应合并，得到 %d 条", len(out))
+	}
+	if out[0].AgentProduct != "alpha" || out[1].AgentProduct != "beta" {
+		t.Fatalf("去重结果错误: %+v", out)
+	}
+}
+
+func TestAggregateCapabilitiesUsesPerAdapterVersion(t *testing.T) {
+	registry := integration.NewRegistry()
+	for _, id := range []string{"alpha", "beta"} {
+		if err := registry.Register(productStubAdapter{id: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{logger: slog.Default(), config: config.Config{}, adapters: registry}
+	caps := a.aggregateCapabilities(t.TempDir())
+	if len(caps) != 2 {
+		t.Fatalf("能力数 = %d，期望 2", len(caps))
+	}
+	byProduct := map[string]string{}
+	for _, capability := range caps {
+		byProduct[capability.AgentProduct] = capability.AdapterVersion
+	}
+	if byProduct["alpha"] != "v-alpha" || byProduct["beta"] != "v-beta" {
+		t.Fatalf("能力聚合版本错误: %v", byProduct)
+	}
+}
+
+func TestEventSpoolPathsIncludesGlob(t *testing.T) {
+	dir := t.TempDir()
+	own := filepath.Join(dir, "own.jsonl")
+	userDir := filepath.Join(dir, "users", "alice", ".axivow")
+	if err := os.MkdirAll(userDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	userEvents := filepath.Join(userDir, "events.jsonl")
+	for _, p := range []string{own, userEvents} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{logger: slog.Default(), config: config.Config{
+		State: config.StateConfig{
+			EventSpoolFile: own,
+			EventSpoolGlob: filepath.Join(dir, "users", "*", ".axivow", "events.jsonl"),
+		},
+	}}
+	paths := a.eventSpoolPaths()
+	if len(paths) != 2 {
+		t.Fatalf("eventSpoolPaths = %v，期望 2 个文件", paths)
+	}
+	found := map[string]bool{}
+	for _, p := range paths {
+		found[p] = true
+	}
+	if !found[own] || !found[userEvents] {
+		t.Fatalf("eventSpoolPaths 未包含全部文件: %v", paths)
+	}
+}
+
+func TestIsClaudeProcess(t *testing.T) {
+	cases := []struct {
+		name string
+		proc platform.Process
+		want bool
+	}{
+		{"executable", platform.Process{Executable: "/usr/local/bin/claude"}, true},
+		{"name fallback", platform.Process{Name: "claude.exe"}, true},
+		{"agent itself", platform.Process{Executable: "/opt/axivow/axivow-agent"}, false},
+		{"unrelated", platform.Process{Executable: "/usr/bin/python3"}, false},
+		{"empty", platform.Process{}, false},
+	}
+	for _, c := range cases {
+		if got := isClaudeProcess(c.proc); got != c.want {
+			t.Fatalf("%s: isClaudeProcess=%v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestDedupeAssetIDsKeepsFirst(t *testing.T) {
+	assets := []inventory.Asset{
+		{AssetID: "a", SourceKey: "first"},
+		{AssetID: "a", SourceKey: "second"},
+		{AssetID: "b", SourceKey: "third"},
+		{AssetID: "", SourceKey: "empty"},
+	}
+	out := dedupeAssetIDs(assets)
+	if len(out) != 3 {
+		t.Fatalf("dedupe 后 %d 条，期望 3", len(out))
+	}
+	if out[0].SourceKey != "first" || out[1].AssetID != "b" || out[2].SourceKey != "empty" {
+		t.Fatalf("去重结果不符合预期: %+v", out)
+	}
+}
+
+func TestDiscoveryHomesIncludesGlobMatches(t *testing.T) {
+	dir := t.TempDir()
+	alice := filepath.Join(dir, "alice")
+	bob := filepath.Join(dir, "bob")
+	for _, d := range []string{alice, bob} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{logger: slog.Default(), config: config.Config{
+		Discovery: config.DiscoveryConfig{UserHomesGlob: filepath.Join(dir, "*")},
+	}}
+	homes := a.discoveryHomes()
+	found := map[string]bool{}
+	for _, h := range homes {
+		found[h] = true
+	}
+	if !found[alice] || !found[bob] {
+		t.Fatalf("discoveryHomes 未包含 glob 匹配: %v", homes)
+	}
+}
+
+func TestScannableHomeName(t *testing.T) {
+	cases := map[string]bool{
+		"alice":   true,
+		"bob":     true,
+		"Shared":  false,
+		"shared":  false,
+		"Guest":   false,
+		"guest":   false,
+		".hidden": false,
+		".":       false,
+		"..":      false,
+		"":        false,
+	}
+	for name, want := range cases {
+		if got := scannableHomeName(name); got != want {
+			t.Errorf("scannableHomeName(%q) = %v，期望 %v", name, got, want)
+		}
+	}
+}
+
+func TestDiscoveryHomesSkipsSharedGuestHiddenAndFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"alice", "Shared", "Guest", ".hidden"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	regularFile := filepath.Join(dir, "bob")
+	if err := os.WriteFile(regularFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{logger: slog.Default(), config: config.Config{
+		Discovery: config.DiscoveryConfig{UserHomesGlob: filepath.Join(dir, "*")},
+	}}
+	homes := a.discoveryHomes()
+	found := map[string]bool{}
+	for _, h := range homes {
+		found[h] = true
+	}
+	if !found[filepath.Join(dir, "alice")] {
+		t.Fatalf("discoveryHomes 应包含普通用户 home: %v", homes)
+	}
+	for _, skipped := range []string{
+		filepath.Join(dir, "Shared"),
+		filepath.Join(dir, "Guest"),
+		filepath.Join(dir, ".hidden"),
+		regularFile,
+	} {
+		if found[skipped] {
+			t.Fatalf("discoveryHomes 不应包含 %s: %v", skipped, homes)
+		}
+	}
+}

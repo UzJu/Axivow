@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -12,7 +13,7 @@ import (
 
 func scanAsset(row rowScanner) (inventory.Asset, error) {
 	var a inventory.Asset
-	err := row.Scan(&a.ID, &a.OrganizationID, &a.AssetType, &a.Name, &a.Observed, &a.Approved, &a.OwnerID, &a.CreatedAt, &a.UpdatedAt)
+	err := row.Scan(&a.ID, &a.OrganizationID, &a.AssetType, &a.Name, &a.AgentProduct, &a.Observed, &a.Approved, &a.OwnerID, &a.CreatedAt, &a.UpdatedAt)
 	return a, err
 }
 
@@ -20,23 +21,38 @@ func (s *Store) ListAssets(ctx context.Context, orgID, cursor string, limit int,
 	if limit <= 0 {
 		limit = 50
 	}
-	q := `SELECT id, organization_id, asset_type, name, observed, approved, owner_id, created_at, updated_at
-FROM assets WHERE organization_id = $1`
+	q := `SELECT a.id, a.organization_id, a.asset_type, a.name, a.agent_product, a.observed, a.approved, a.owner_id, a.created_at, a.updated_at
+FROM assets a WHERE a.organization_id = $1`
 	args := []any{orgID}
 	if filter.AssetType != "" {
 		args = append(args, string(filter.AssetType))
-		q += fmt.Sprintf(` AND asset_type = $%d`, len(args))
+		q += fmt.Sprintf(` AND a.asset_type = $%d`, len(args))
 	}
 	if filter.Approved != nil {
 		args = append(args, *filter.Approved)
-		q += fmt.Sprintf(` AND approved = $%d`, len(args))
+		q += fmt.Sprintf(` AND a.approved = $%d`, len(args))
+	}
+	// Product and endpoint are properties of observations, not of the
+	// organization-level asset row; require at least one matching observation.
+	if filter.AgentProduct != "" || filter.EndpointID != "" {
+		q += ` AND EXISTS (SELECT 1 FROM endpoint_asset_observations o
+			WHERE o.organization_id = a.organization_id AND o.asset_id = a.id`
+		if filter.EndpointID != "" {
+			args = append(args, filter.EndpointID)
+			q += fmt.Sprintf(` AND o.endpoint_id = $%d`, len(args))
+		}
+		if filter.AgentProduct != "" {
+			args = append(args, filter.AgentProduct)
+			q += fmt.Sprintf(` AND o.agent_product = $%d`, len(args))
+		}
+		q += `)`
 	}
 	if cursor != "" {
 		args = append(args, cursor)
-		q += fmt.Sprintf(` AND id > $%d`, len(args))
+		q += fmt.Sprintf(` AND a.id > $%d`, len(args))
 	}
 	args = append(args, limit+1)
-	q += fmt.Sprintf(` ORDER BY id ASC LIMIT $%d`, len(args))
+	q += fmt.Sprintf(` ORDER BY a.id ASC LIMIT $%d`, len(args))
 
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -65,7 +81,7 @@ FROM assets WHERE organization_id = $1`
 
 func (s *Store) GetAsset(ctx context.Context, orgID, assetID string) (inventory.Asset, error) {
 	a, err := scanAsset(s.pool.QueryRow(ctx,
-		`SELECT id, organization_id, asset_type, name, observed, approved, owner_id, created_at, updated_at
+		`SELECT id, organization_id, asset_type, name, agent_product, observed, approved, owner_id, created_at, updated_at
 FROM assets WHERE organization_id = $1 AND id = $2`, orgID, assetID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return inventory.Asset{}, inventory.ErrNotFound
@@ -115,7 +131,7 @@ WHERE (src_asset_id = $1 OR dst_asset_id = $1)
 
 func (s *Store) GetAssetObservations(ctx context.Context, orgID, assetID string) ([]inventory.EndpointAssetObservation, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT id, organization_id, endpoint_id, asset_id, asset_version_id, source_scope, source_key, source_path, permission_state, state, first_seen_at, last_seen_at
+SELECT id, organization_id, endpoint_id, asset_id, asset_version_id, agent_product, source_scope, source_key, source_path, permission_state, state, metadata, first_seen_at, last_seen_at
 FROM endpoint_asset_observations WHERE organization_id = $1 AND asset_id = $2`, orgID, assetID)
 	if err != nil {
 		return nil, err
@@ -124,10 +140,142 @@ FROM endpoint_asset_observations WHERE organization_id = $1 AND asset_id = $2`, 
 	var out []inventory.EndpointAssetObservation
 	for rows.Next() {
 		var o inventory.EndpointAssetObservation
-		if err := rows.Scan(&o.ID, &o.OrganizationID, &o.EndpointID, &o.AssetID, &o.AssetVersionID, &o.SourceScope, &o.SourceKey, &o.SourcePath, &o.PermissionState, &o.State, &o.FirstSeenAt, &o.LastSeenAt); err != nil {
+		var metadata []byte
+		if err := rows.Scan(&o.ID, &o.OrganizationID, &o.EndpointID, &o.AssetID, &o.AssetVersionID, &o.AgentProduct, &o.SourceScope, &o.SourceKey, &o.SourcePath, &o.PermissionState, &o.State, &metadata, &o.FirstSeenAt, &o.LastSeenAt); err != nil {
 			return nil, err
 		}
+		if len(metadata) > 0 {
+			_ = json.Unmarshal(metadata, &o.Metadata)
+		}
 		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// endpointAssetSelect is shared by EndpointAssets and EndpointCoverage; the
+// caller appends the condition that separates positive identifications from
+// coverage gaps.
+const endpointAssetSelect = `
+SELECT a.id, a.asset_type, a.name, COALESCE(NULLIF(o.agent_product, ''), a.agent_product),
+       o.source_scope, o.source_key, o.source_path,
+       o.permission_state, o.state, o.metadata,
+       COALESCE(v.version, ''), COALESCE(v.content_hash, '')
+FROM endpoint_asset_observations o
+JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
+LEFT JOIN asset_versions v ON v.id = o.asset_version_id
+WHERE o.organization_id = $1 AND o.endpoint_id = $2 AND `
+
+const (
+	// A positive identification is still observed and was actually readable;
+	// only these rows belong in the endpoint's asset view.
+	endpointAssetsPositiveWhere = `o.state = 'observed' AND (o.permission_state = 'observed' OR o.permission_state = '')`
+	// A coverage gap is something currently present but not successfully
+	// identified (unreadable/unsupported/denied). Removed history is not part
+	// of the host's current view.
+	endpointAssetsCoverageWhere = `o.state = 'observed' AND o.permission_state <> 'observed' AND o.permission_state <> ''`
+)
+
+// EndpointAssets returns only the successfully identified assets for one
+// endpoint with their scrubbed metadata and current version. A non-empty
+// agentProduct narrows the result to one AI product.
+func (s *Store) EndpointAssets(ctx context.Context, orgID, endpointID, agentProduct string) ([]inventory.EndpointAsset, error) {
+	return s.queryEndpointAssets(ctx, orgID, endpointID, agentProduct, endpointAssetsPositiveWhere)
+}
+
+// EndpointCoverage returns the observations that are not successful
+// identifications for one endpoint, using the same shape as EndpointAssets.
+func (s *Store) EndpointCoverage(ctx context.Context, orgID, endpointID, agentProduct string) ([]inventory.EndpointAsset, error) {
+	return s.queryEndpointAssets(ctx, orgID, endpointID, agentProduct, endpointAssetsCoverageWhere)
+}
+
+func (s *Store) queryEndpointAssets(ctx context.Context, orgID, endpointID, agentProduct, where string) ([]inventory.EndpointAsset, error) {
+	args := []any{orgID, endpointID}
+	if agentProduct != "" {
+		args = append(args, agentProduct)
+		where += fmt.Sprintf(` AND o.agent_product = $%d`, len(args))
+	}
+	rows, err := s.pool.Query(ctx, endpointAssetSelect+where+`
+ORDER BY a.asset_type, a.name, o.source_scope, o.source_key`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []inventory.EndpointAsset
+	for rows.Next() {
+		var a inventory.EndpointAsset
+		var metadata []byte
+		if err := rows.Scan(&a.AssetID, &a.AssetType, &a.Name, &a.AgentProduct, &a.SourceScope, &a.SourceKey,
+			&a.SourcePath, &a.PermissionState, &a.State, &metadata, &a.Version, &a.ContentHash); err != nil {
+			return nil, err
+		}
+		if len(metadata) > 0 {
+			_ = json.Unmarshal(metadata, &a.Metadata)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// EndpointProducts aggregates each AI product's identified assets and coverage
+// gaps for one endpoint. Observations without an agent_product are excluded
+// because their ownership is unknown, not because they are safe.
+func (s *Store) EndpointProducts(ctx context.Context, orgID, endpointID string) ([]inventory.EndpointProduct, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT agent_product,
+       COALESCE(MAX(metadata->>'product_version'), ''),
+       COALESCE(MAX(metadata->>'adapter_version'), ''),
+       COUNT(DISTINCT asset_id) FILTER (
+           WHERE state = 'observed' AND (permission_state = 'observed' OR permission_state = '')
+       ),
+       COUNT(*) FILTER (
+           WHERE state = 'observed' AND permission_state <> 'observed' AND permission_state <> ''
+       )
+FROM endpoint_asset_observations
+WHERE organization_id = $1 AND endpoint_id = $2 AND agent_product <> ''
+GROUP BY agent_product
+ORDER BY agent_product`, orgID, endpointID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []inventory.EndpointProduct
+	for rows.Next() {
+		var p inventory.EndpointProduct
+		if err := rows.Scan(&p.AgentProduct, &p.ProductVersion, &p.AdapterVersion, &p.AssetCount, &p.CoverageCount); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// ObservedScopes returns distinct source scopes that still have an observed
+// observation for the endpoint. Removed-only scopes are excluded so a complete
+// snapshot does not tombstone them again. A non-empty agentProduct narrows the
+// result to that product so one product's complete snapshot cannot retire
+// another product's scopes; empty keeps the legacy endpoint-wide behavior.
+func (s *Store) ObservedScopes(ctx context.Context, orgID, endpointID, agentProduct string) ([]string, error) {
+	q := `
+SELECT DISTINCT source_scope FROM endpoint_asset_observations
+WHERE organization_id = $1 AND endpoint_id = $2 AND state = 'observed'`
+	args := []any{orgID, endpointID}
+	if agentProduct != "" {
+		args = append(args, agentProduct)
+		q += fmt.Sprintf(` AND agent_product = $%d`, len(args))
+	}
+	q += ` ORDER BY source_scope`
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var scope string
+		if err := rows.Scan(&scope); err != nil {
+			return nil, err
+		}
+		out = append(out, scope)
 	}
 	return out, rows.Err()
 }
@@ -147,7 +295,8 @@ WHERE organization_id = $3 AND id = $4`, approved, ownerID, orgID, assetID)
 
 // UpsertAssetObservation idempotently records an asset, its version and an
 // endpoint observation. The observation unique key is
-// (endpoint_id, source_scope, source_key).
+// (endpoint_id, agent_product, source_scope, source_key), so the same scope/key
+// can coexist for different AI products.
 func (s *Store) UpsertAssetObservation(ctx context.Context, orgID string, asset inventory.Asset, version inventory.AssetVersion, obs inventory.EndpointAssetObservation) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -158,20 +307,31 @@ func (s *Store) UpsertAssetObservation(ctx context.Context, orgID string, asset 
 	var assetID string
 	if asset.ID == "" {
 		if err := tx.QueryRow(ctx, `
-INSERT INTO assets (organization_id, asset_type, name, observed, approved, owner_id)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id`, orgID, string(asset.AssetType), asset.Name, asset.Observed, asset.Approved, asset.OwnerID).Scan(&assetID); err != nil {
+INSERT INTO assets (organization_id, asset_type, name, agent_product, observed, approved, owner_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id`, orgID, string(asset.AssetType), asset.Name, asset.AgentProduct, asset.Observed, asset.Approved, asset.OwnerID).Scan(&assetID); err != nil {
 			return err
 		}
 	} else {
 		// 资产 ID 由内容/来源派生，不同组织可能相同；冲突时只允许同组织更新，
 		// 否则视为跨租户冲突并拒绝（不得改写他组织的资产行）。
+		//
+		// 同一资产 ID 被不同产品观测时，保留已有产品的名称与归属，避免一个
+		// 产品的观测把另一个产品的资产行改名/改归属；各产品的观测仍分别记录。
 		if err := tx.QueryRow(ctx, `
-INSERT INTO assets (id, organization_id, asset_type, name, observed, approved, owner_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, observed = EXCLUDED.observed, updated_at = now()
+INSERT INTO assets (id, organization_id, asset_type, name, agent_product, observed, approved, owner_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (id) DO UPDATE SET
+  name = CASE
+    WHEN assets.agent_product <> '' AND assets.agent_product <> EXCLUDED.agent_product
+    THEN assets.name ELSE EXCLUDED.name END,
+  agent_product = CASE
+    WHEN assets.agent_product = '' THEN EXCLUDED.agent_product
+    ELSE assets.agent_product END,
+  observed = EXCLUDED.observed,
+  updated_at = now()
 WHERE assets.organization_id = EXCLUDED.organization_id
-RETURNING id`, asset.ID, orgID, string(asset.AssetType), asset.Name, asset.Observed, asset.Approved, asset.OwnerID).Scan(&assetID); err != nil {
+RETURNING id`, asset.ID, orgID, string(asset.AssetType), asset.Name, asset.AgentProduct, asset.Observed, asset.Approved, asset.OwnerID).Scan(&assetID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return inventory.ErrNotFound
 			}
@@ -196,30 +356,44 @@ WHERE organization_id = $2 AND sha256 = $3 AND asset_version_id IS NULL`,
 		return err
 	}
 
+	metadata, err := json.Marshal(obs.Metadata)
+	if err != nil {
+		return err
+	}
+	if len(metadata) == 0 {
+		metadata = []byte("{}")
+	}
 	_, err = tx.Exec(ctx, `
 INSERT INTO endpoint_asset_observations
-  (organization_id, endpoint_id, asset_id, asset_version_id, source_scope, source_key, source_path, permission_state, state, first_seen_at, last_seen_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'observed', now(), now())
-ON CONFLICT (endpoint_id, source_scope, source_key) DO UPDATE
+  (organization_id, endpoint_id, agent_product, asset_id, asset_version_id, source_scope, source_key, source_path, permission_state, state, metadata, first_seen_at, last_seen_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'observed', $10::jsonb, now(), now())
+ON CONFLICT (endpoint_id, agent_product, source_scope, source_key) DO UPDATE
   SET asset_id = EXCLUDED.asset_id, asset_version_id = EXCLUDED.asset_version_id,
       source_path = EXCLUDED.source_path, permission_state = EXCLUDED.permission_state,
-      state = 'observed', last_seen_at = now()`,
-		orgID, obs.EndpointID, assetID, versionID, obs.SourceScope, obs.SourceKey, obs.SourcePath, obs.PermissionState)
+      metadata = EXCLUDED.metadata, state = 'observed', last_seen_at = now()`,
+		orgID, obs.EndpointID, obs.AgentProduct, assetID, versionID, obs.SourceScope, obs.SourceKey, obs.SourcePath, obs.PermissionState, metadata)
 	if err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-// TombstoneAbsentObservations marks observations of (endpoint, source_scope)
-// not present in presentSourceKeys as removed.
-func (s *Store) TombstoneAbsentObservations(ctx context.Context, orgID, endpointID, sourceScope string, presentSourceKeys []string) error {
-	_, err := s.pool.Exec(ctx, `
+// TombstoneAbsentObservations marks observations of
+// (endpoint, agent_product, source_scope) not present in presentSourceKeys as
+// removed. An empty agentProduct keeps the legacy endpoint-wide scope behavior
+// used by agents that do not report a product.
+func (s *Store) TombstoneAbsentObservations(ctx context.Context, orgID, endpointID, agentProduct, sourceScope string, presentSourceKeys []string) error {
+	q := `
 UPDATE endpoint_asset_observations
 SET state = 'removed'
 WHERE organization_id = $1 AND endpoint_id = $2 AND source_scope = $3
-  AND NOT (source_key = ANY($4::text[]))`,
-		orgID, endpointID, sourceScope, presentSourceKeys)
+  AND NOT (source_key = ANY($4::text[]))`
+	args := []any{orgID, endpointID, sourceScope, presentSourceKeys}
+	if agentProduct != "" {
+		args = append(args, agentProduct)
+		q += fmt.Sprintf(` AND agent_product = $%d`, len(args))
+	}
+	_, err := s.pool.Exec(ctx, q, args...)
 	return err
 }
 

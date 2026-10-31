@@ -85,4 +85,4 @@ API 和 Agent 入口部署在同源 TLS 站点。Nginx 不传递可信用户角�
 | `audit_records` | actor、org、action、target type/id、时间、request id、脱敏后的 diff/结果；不记录密码、Cookie、原始 Skill 正文 |
 | `enrollment_tokens` | token hash、组织、OS/设备组约束、过期时间、最大使用数（1）、消费时间、创建者、撤销时间 |
 
-Session token、Enrollment token 和 Agent client certificate 序号只保存不可逆摘要/身份标识；原始秘密只在签发/显示时出现一次。
+Session token、Enrollment token 和 Agent 设备令牌只保存不可逆摘要/身份标识；原始秘密只在签发/显示时出现一次。

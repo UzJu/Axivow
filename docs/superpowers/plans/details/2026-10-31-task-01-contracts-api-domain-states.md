@@ -71,13 +71,13 @@ flowchart LR
 | `GET /api/v1/agent-releases` | 已登录 / `endpoints:read` | 返回 OS/arch/version/sha256/signing identity，不含私钥 |
 | `GET /api/v1/agent-releases/{version}/{os}/{arch}` | 已登录下载；Agent 更新走短期任务授权 | 返回固定 manifest 中签名文件，ETag=SHA256；不从用户输入拼本机路径 |
 | `POST /api/v1/enrollment-tokens` | `endpoints:enroll` | 输入 `{os?,device_group_id?,expires_in_seconds}`；返回一次性 code，只返回一次 |
-| `POST /api/v1/agent/enroll` | TLS + one-time code | CSR、OS/arch/version；返回 endpoint_id、installation_id、client cert、server CA、策略摘要 |
-| `PUT /api/v1/agent/skill-contents/{sha256}` | mTLS Agent | `application/gzip` + `Idempotency-Key` + declared length；流式接收、限额内验 hash，完成事务提交后才返回 201/204 |
+| `POST /api/v1/agent/enroll` | TLS + one-time code | 请求头 `X-Enrollment-Code`；体 `{os,architecture,agent_version,hostname}`；返回 endpoint_id、installation_id、仅返回一次的 agent_token、策略摘要 |
+| `PUT /api/v1/agent/skill-contents/{sha256}` | Bearer 令牌 Agent | `application/gzip` + `Idempotency-Key` + declared length；流式接收、限额内验 hash，完成事务提交后才返回 201/204 |
 | `GET /api/v1/endpoints` / `GET /api/v1/endpoints/{id}` | `endpoints:read` | OS、状态、能力、最后心跳、版本、policy version、扫描和 spool 状态 |
 | `GET/POST /api/v1/endpoint-groups` / `PATCH /api/v1/endpoint-groups/{id}` | `endpoints:read` / `endpoints:update` | 管理设备组；组不能跨组织，策略分配/升级 rollout/enrollment 均引用 group ID |
 | `POST /api/v1/endpoints/{id}/upgrade-jobs` | `endpoints:update` | `{release_version,rollout_id}`；返回 queued job ID，不返回 succeeded |
-| `POST /api/v1/endpoints/{id}/uninstall-jobs` | `endpoints:update` + step-up password confirmation | `{reason,idempotency_key}`；在线 Agent 收到签名 `UninstallCommand` 后清理 Axivow 文件和自有 Claude Code 集成、回报结果后撤销证书；离线保持 pending，不报告完成 |
-| `POST /api/v1/endpoints/{id}/revoke` | `endpoints:revoke` | 输入 `{reason,idempotency_key}`；撤销设备证书并关闭现存 stream；不声称远程卸载成功 |
+| `POST /api/v1/endpoints/{id}/uninstall-jobs` | `endpoints:update` + step-up password confirmation | `{reason,idempotency_key}`；在线 Agent 收到签名 `UninstallCommand` 后清理 Axivow 文件和自有 Claude Code 集成、回报结果后撤销设备令牌；离线保持 pending，不报告完成 |
+| `POST /api/v1/endpoints/{id}/revoke` | `endpoints:revoke` | 输入 `{reason,idempotency_key}`；清空设备令牌并关闭现存 stream；不声称远程卸载成功 |
 | `GET /api/v1/assets` / `GET /api/v1/assets/{id}` | `assets:read` | 类型、端点、Owner、Observed/Approved、版本、来源、关系、发现时间、覆盖状态 |
 | `PATCH /api/v1/assets/{id}/approval` | `assets:approve` | 输入审批状态、Owner 和理由；记录 actor/time，不覆盖 Agent observed evidence |
 | `GET /api/v1/assets/{id}/content` | `assets:content_read` | Skill archive 下载；逐次记录内容访问 AuditRecord |
@@ -93,7 +93,7 @@ flowchart LR
 | `POST /api/v1/actions/{id}/recover` | `actions:recover` | 记录恢复命令/结果，不直接更改未确认端点的实际状态 |
 | `GET /api/v1/audit` | `audit:read` | cursor pagination + 时间/actor/action/target 筛选；导出也写 audit |
 
-Agent gRPC `Connect` 首帧必须是 `AgentHello`；5 秒内校验 mTLS 身份与 installation ID。`AgentHello` 包含 `installation_id/agent_version/os/arch/protocol_version/last_acked_sequence`。之后只接收 Heartbeat（状态、能力摘要、策略版本、队列水位）、CapabilityReport（逐 Adapter/Hook/Mods/OS API 的可见/控制能力及原因）、AssetSnapshot（`scan_id/source_scope/complete/items[]`）、RuntimeEventBatch（事件 ID、连续序号、Session/Trace 关联键、观察时间、字段覆盖状态）、ActionResult 和 UpgradeResult。服务端下行 `AgentWelcome`（端点身份/服务时间/策略摘要）、PolicySnapshot（版本化签名 YAML）、UpgradeOffer（版本、平台、架构、摘要、签名、截止时间）、ControlCommand（幂等 action ID、目标、到期时间、动作/原因，包括独立的 UninstallCommand）。
+Agent gRPC `Connect` 首帧必须是 `AgentHello`；5 秒内校验 Bearer 令牌所绑定的 installation ID。`AgentHello` 包含 `installation_id/agent_version/os/arch/protocol_version/last_acked_sequence`。之后只接收 Heartbeat（状态、能力摘要、策略版本、队列水位）、CapabilityReport（逐 Adapter/Hook/Mods/OS API 的可见/控制能力及原因）、AssetSnapshot（`scan_id/source_scope/complete/items[]`）、RuntimeEventBatch（事件 ID、连续序号、Session/Trace 关联键、观察时间、字段覆盖状态）、ActionResult 和 UpgradeResult。服务端下行 `AgentWelcome`（端点身份/服务时间/策略摘要）、PolicySnapshot（版本化签名 YAML）、UpgradeOffer（版本、平台、架构、摘要、签名、截止时间）、ControlCommand（幂等 action ID、目标、到期时间、动作/原因，包括独立的 UninstallCommand）。
 
 单批最多 500 事件/1 MiB；ACK 返回已收事件 ID、最高连续 sequence 和拒绝项原因。重复事件返回 accepted ACK 但不会重复建表/重放 action。服务端先事务提交事件、游标和 outbox，再 ACK；策略和升级包先完整校验签名再应用。协议实现以 `api/proto/` 源文件冻结字段号与兼容规则，本文字段语义不可代替 Protobuf 契约。
 
@@ -101,7 +101,7 @@ Agent gRPC `Connect` 首帧必须是 `AgentHello`；5 秒内校验 mTLS 身份�
 
 | 数据域 | 表/约束 |
 | --- | --- |
-| Endpoint | `endpoints`（org, hostname fingerprint, OS, group, lifecycle state）；`agent_installations`（endpoint, installation id, version, cert serial, last_seen） |
+| Endpoint | `endpoints`（org, hostname fingerprint, OS, group, lifecycle state）；`agent_installations`（endpoint, installation id, version, token hash, last_seen） |
 | Asset | `assets`；`asset_versions` 唯一 `(org_id,asset_id,sha256)`；`endpoint_asset_observations` 唯一 `(endpoint_id,source_scope,source_key)`；`asset_relationships` 唯一 `(src,dst,relation,version)` |
 | Endpoint Groups | `endpoint_groups`（org、name、labels）；`endpoints.group_id` 受同组织 FK 约束 |
 | Skill 原文 | `skill_contents` 唯一 `(org_id,sha256)`、`BYTEA archive`、manifest、byte_size、retention_until；高频事件表不含 archive 列 |
@@ -118,7 +118,7 @@ Agent gRPC `Connect` 首帧必须是 `AgentHello`；5 秒内校验 mTLS 身份�
 | `asset_scan` | queued → running → complete / partial / failed；完整扫描后才确认 tombstone |
 | `skill_content` | pending_upload → uploaded → retained/deleted；上传 hash 不匹配转 rejected，不保存字节 |
 | `upgrade_job` | queued → offered → downloading → verifying → applying → succeeded / failed / rolled_back / expired；离线端点保持 queued |
-| `uninstall_job` | queued → sent → acknowledged → uninstalling → succeeded / partial / failed / expired；离线保持 pending；成功上报后才撤销证书 |
+| `uninstall_job` | queued → sent → acknowledged → uninstalling → succeeded / partial / failed / expired；离线保持 pending；成功上报后才撤销设备令牌 |
 | `assessment_run` | queued → static_running → ai_running → sandbox_pending → sandbox_running → completed / partial / inconclusive / failed / cancelled |
 | `finding` | open → triaged → remediation_requested / accepted_risk / false_positive → resolved；每次带 actor/time/comment |
 | `agent_session` | active ↔ resumed；SessionEnd → ended；无 SessionEnd 但 endpoint offline 超时则 stale，不伪装 ended |

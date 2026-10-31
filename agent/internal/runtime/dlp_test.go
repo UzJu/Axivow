@@ -103,6 +103,35 @@ func TestCoverageMarksAbsentFieldsNotObserved(t *testing.T) {
 	if states["tool_input"] != CoverageNotObserved {
 		t.Fatal("缺失的 tool_input 必须显式 not_observed，不能视为已检查")
 	}
+	// permission 不是 normalize 会产生的字段，不应进入覆盖清单，避免永远 not_observed。
+	if _, ok := states["permission"]; ok {
+		t.Fatal("permission 不应出现在已知字段/覆盖清单中")
+	}
+}
+
+func TestKnownDetectorCategories(t *testing.T) {
+	cats := KnownDetectorCategories()
+	want := map[string]bool{
+		"secret.api_key": true, "secret.private_key": true,
+		"credential.password": true, "pii.email": true,
+		"pii.phone": true, "pii.credit_card": true,
+	}
+	if len(cats) != len(want) {
+		t.Fatalf("分类数量不符: %v", cats)
+	}
+	for i, c := range cats {
+		if !want[c] {
+			t.Fatalf("出现未预期分类: %q", c)
+		}
+		if i > 0 && cats[i-1] > c {
+			t.Fatalf("分类清单应按字典序排序: %v", cats)
+		}
+	}
+	// 返回副本：修改结果不应影响后续调用。
+	cats[0] = "tampered"
+	if KnownDetectorCategories()[0] == "tampered" {
+		t.Fatal("KnownDetectorCategories 应返回副本")
+	}
 }
 
 func mustJSONString(t *testing.T, v any) string {

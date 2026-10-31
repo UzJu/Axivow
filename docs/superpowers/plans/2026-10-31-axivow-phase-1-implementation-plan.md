@@ -73,7 +73,7 @@ Task 7 Frontend 可在 Task 1 后先做壳和认证，随后接入 Task 2–6 �
 - Modify: `docs/architecture/development-workflow.md`
 
 **Interfaces:**
-- HTTP families: `/api/v1/auth/*`, `/api/v1/users`, `/api/v1/roles`, `/api/v1/endpoints`, `/api/v1/endpoint-groups`, `/api/v1/agent-releases`, `/api/v1/agent/*`（mTLS enrollment/content upload）, `/api/v1/assets`, `/api/v1/assessments`, `/api/v1/findings`, `/api/v1/sessions`, `/api/v1/traces`, `/api/v1/policies`, `/api/v1/actions`, `/api/v1/audit`。
+- HTTP families: `/api/v1/auth/*`, `/api/v1/users`, `/api/v1/roles`, `/api/v1/endpoints`, `/api/v1/endpoint-groups`, `/api/v1/agent-releases`, `/api/v1/agent/*`（Bearer 令牌 enrollment/content upload）, `/api/v1/assets`, `/api/v1/assessments`, `/api/v1/findings`, `/api/v1/sessions`, `/api/v1/traces`, `/api/v1/policies`, `/api/v1/actions`, `/api/v1/audit`。
 - Agent gRPC stream messages: enrollment/identity, heartbeat, capability report, asset snapshot + tombstone/delta, runtime event batch + ACK, policy snapshot, upgrade offer, kill-switch/action result。
 - Skill archive upload is a distinct authenticated HTTPS endpoint; archive content is not embedded in gRPC event messages.
 - Common objects: Organization, User, Role/Permission, Endpoint, AgentInstallation, Asset/AssetVersion/Relationship, SkillContentVersion, AssessmentRun/Finding, AgentInstance, Session/Trace/Span/RuntimeEvent, Policy/Decision, Action, AuditRecord。

@@ -1,6 +1,6 @@
 # Endpoint Agent 手动验收指南
 
-本指南用于**人工**验证 Agent 的原生生命周期。自动化测试只覆盖纯逻辑与协议；
+本指南用于**人工**验证 Agent 的原生生命周期。自动化测试覆盖纯逻辑、协议与 DB 持久化；
 以下步骤涉及在本机安装/卸载、修改 `~/.claude/settings.json`、申请系统权限和
 三平台探针行为，必须由人在目标机器上执行并记录结果。
 
@@ -11,6 +11,7 @@
 - 已部署 Control Plane（见 `deployments/docker/README.md`），并取得：
   - 管理 API 与 Agent HTTP 地址（同源，例如 `https://axivow.example.com`）
   - Agent gRPC 地址（例如 `api-host:9443`）
+  - 若 gRPC 非回环部署：服务端 `grpc_tls` 证书与 CA；Agent 侧 `backend.grpc_tls`
 - 管理员在控制台「端点」页生成一次性注册码（15 分钟有效、单次使用）。
 
 ## 1. 安装（推荐：一条命令）
@@ -27,120 +28,134 @@ Windows（管理员 PowerShell）：
 irm https://<control-plane>/api/v1/install/agent.ps1 | iex
 ```
 
-脚本自动完成：下载制品 → 校验 SHA-256 → 安装二进制/配置 → 安装系统服务 →
-提示粘贴注册码并注册 → 为当前用户安装 Claude Code Hook。注册成功后平台为该
-Agent 生成独立令牌，由 Agent 保存在身份目录（0600），仅保存在端点本机，
-脚本与日志不回显。
-**人工验收重点**：注册码只从终端读取；服务启动后控制台显示 online；Hook 生效。
+脚本自动完成：下载制品 → 校验 SHA-256 → 安装二进制与配置 → 安装系统服务 →
+提示粘贴注册码并注册 → 为真实登录用户安装 Claude Code Hook（若存在
+`mods-bridge.json` 同时安装 Mods 插件）。
+
+**安装拓扑（人工核对重点）**：
+
+- 机器服务配置 `/etc/axivow/agent.yaml`（macOS/Linux）写共享策略缓存
+  `<state>/policy-cache.json`（0644），并配置 `state.event_spool_glob`
+  与 `discovery.user_homes_glob`。
+- 用户配置 `~/.axivow/agent.yaml`（0600）读取同一策略缓存，事件写入
+  `~/.axivow/events.jsonl`。
+- 服务按 glob 汇总各用户事件；**不要**把机器服务配置当作用户 Hook 配置。
+
+**人工验收重点**：注册码只从终端读取；服务启动后控制台显示 online；Hook 生效；
+用户 spool 事件出现在 Session Trace。
 
 ### 手动安装（备选）
 
-macOS（示例，实际以发布流水线的签名 `.pkg` 为准）：
-
-```bash
-sudo installer -pkg axivow-agent-<version>.pkg -target /
-```
-
-Linux（示例，systemd）：
-
-```bash
-sudo tar -xzf axivow-agent-<version>-linux-amd64.tar.gz -C /opt/axivow
-sudo systemctl enable --now axivow-agent
-```
-
-Windows：运行签名的 MSI，按向导输入注册码（静默部署由 MDM 经 stdin/文件注入）。
-
-**预期**：安装后机器级服务运行；`axivow-agent version` 输出版本。
+macOS/Linux 需自行放置二进制、写配置并注册 launchd/systemd；Windows 使用签名 MSI。
+安装后机器级服务运行，`axivow-agent version` 输出版本。
 
 ## 2. 注册
 
 ```bash
-# 注册码从 stdin 输入，绝不放入命令行参数/URL/环境变量
+# 手工/批量注册从 stdin 输入；控制台一键命令可把 15 分钟单次码作为 shell 参数
 read -r -s CODE
 printf '%s' "$CODE" | sudo /opt/axivow/axivow-agent enroll \
   --config /etc/axivow/agent.yaml
 ```
 
-**预期**：输出 `注册成功：endpoint_id=... installation_id=...`；身份目录
-（macOS `/Library/Application Support/Axivow/identity`，Linux `/var/lib/axivow/identity`，
-Windows `C:\ProgramData\Axivow\identity`）出现 `agent_token` 与 `installation.id`，
-权限 0600；旧版遗留的 `client.pem`、`private.pem`、`ca.pem` 会被清理。令牌只保存在
-端点本机，不出现在终端输出、日志或控制台。控制台「端点」页出现该设备。
+**预期**：输出 `注册成功：endpoint_id=... installation_id=...`；身份目录出现
+`agent_token`、`installation.id`、`policy_public_key.pem`，权限 0600。
+令牌不出现在终端输出、日志或控制台。
 
 ## 3. 用户级 Claude Code 集成（每个登录用户）
 
 ```bash
 # 以该登录用户身份执行（不要 sudo）
-axivow-agent install --config ~/.axivow/agent.yaml
+axivow-agent install --config ~/.axivow/agent.yaml \
+  --mods-state /Library/Application\ Support/Axivow/mods-bridge.json
+# Linux: --mods-state /var/lib/axivow/mods-bridge.json
 ```
 
-**预期**：`~/.claude/settings.json` 中新增带 Axivow 标记的 Hook；
-其他设置与 Hook 保持不变；同目录出现 `.axivow.*.bak` 备份。
-`axivow-agent uninstall --config ...` 只移除 Axivow 的 Hook。
+**预期**：`~/.claude/settings.json` 新增带 `AXIVOW_MANAGED_HOOK=1` 的 Hook；
+`~/.claude/plugins/axivow-mods/` 出现带 marker 的插件；其他设置保持不变。
+若 `mods-bridge.json` 不存在，Hook 仍应安装成功并提示 Mods 未安装。
 
-## 4. 在线状态与心跳
-
-启动 Agent 服务后，在控制台「端点」页观察：
+## 4. 在线状态、心跳与离线
 
 | 字段 | 预期 |
 | --- | --- |
 | 状态 | `online` |
-| 最后心跳 | 每 30 秒更新 |
-| Agent 版本 | 当前安装版本 |
-| 资产 | 扫描到本机 Claude Code 的 Skill/MCP/Plugin/Prompt/Hook |
-| Skill 内容 | 上传后显示内容哈希与扫描状态 |
+| 最后心跳 | 每 30 秒更新（可在 `runtime.heartbeat_seconds` 调整） |
+| 心跳内容 | 版本、策略版本、spool 深度、ACK 序号 |
+| 离线 | 停止服务 90 秒后控制台显示 `offline`，不是 `uninstalled` |
+| 资产 | Skill/MCP/Plugin/Prompt/Hook/模型端点；多用户机器应出现各用户资产 |
 
 ## 5. 策略 Observe / Block
 
 1. 控制台创建策略 → 编辑 YAML → 发布 `observe`。
-2. Agent 重连后日志出现「已应用平台策略 version=...」。
+2. 在线 Agent 应在 5 秒轮询内应用新版本（日志出现「已应用平台策略 version=...」），
+   无需重连。
 3. 触发命中规则的事件（例如在 Prompt 中输入测试密钥形态字符串）。
-4. **Observe 预期**：Claude Code 行为不变；控制台 Session Trace 出现
+4. **Observe 预期**：Claude Code 行为不变；Session Trace 出现
    `would_block`/`would_redact` 决定。
 5. 发布 `block` 后重复：仅 `UserPromptSubmit` / `PreToolUse` 生效，
-   其他事件必须显示「不支持同步阻断」。
+   其他事件显示「不支持同步阻断」。
+6. 人工验证过期：把策略 `expiresAt` 设为过去时间，确认 `failureMode=open`
+   时放行并告警、`closed` 时在同步控制点拒绝。
 
 ## 6. 升级与回滚
 
-1. 控制台「端点」页对设备下发升级任务（需要已发布 release）。
-2. **预期**：任务先显示 `pending/sent`，Agent 确认并完成后才显示 `succeeded`；
-   失败显示具体阶段与原因；签名/摘要不符时拒绝并保留旧版本。
-3. 人工验证回滚：人为使新版本启动失败，确认回到旧版本并上报 `rolled_back`。
+1. 控制台对设备下发升级任务（需要已发布且带签名的 release）。
+2. **预期**：任务先显示 `pending/sent`；Agent 验签、验摘要、验版本后替换二进制并
+   主动重启；重启后 `ConsumePending` 确认版本一致才显示 `succeeded`。
+3. 人工验证签名：篡改 release index 的 `file_sha256` 或 Offer 签名，Agent 必须拒绝
+   并保留旧版本。
+4. 人工验证回滚：人为让新版本启动失败（例如替换损坏二进制），重启后应恢复
+   `.previous` 并回报 `rolled_back`。
+5. Windows 当前应回报 `unsupported`，不能显示成功。
 
-## 7. 撤销
+## 7. Kill Switch
+
+1. 在测试机启动一个可识别的 `claude` 进程（或测试替身），控制台下发 Kill Switch。
+2. **预期**：Agent 枚举到进程，SIGTERM 后必要时 SIGKILL，回报 `succeeded` 与终止数量。
+3. 无匹配进程时回报 `failed`；探针不可用时回报 `unsupported`。
+4. 确认平台区分「已下发」「已确认」「已执行」，不把下发当成功。
+5. Windows 需在实机确认 Toolhelp/iphlpapi 路径与权限。
+
+## 8. Mods
+
+1. 服务启动后确认共享目录出现 `mods-bridge.json`。
+2. 安装插件后启动 Claude Code，触发 `turn.start`/`tool.call` 等事件。
+3. **预期**：Session Trace 出现来源为 Mods 的事件；bridge 不可用时 Claude Code
+   行为不变且平台显示覆盖缺口。
+4. 真实 Mods runtime 未验证；需记录 ESM 加载、`$.http.fetch` 被禁用的表现。
+
+## 9. 撤销
 
 控制台撤销该设备的 Agent 令牌。
 
-**预期**：Agent 的 gRPC 连接在 ≤30 秒内被拒绝（日志显示「Agent 安装身份不匹配或已撤销」）
-并持续退避重连；HTTP 请求返回 401。撤销**不等于**远程卸载成功。
+**预期**：Agent 的 gRPC 连接在 ≤30 秒内被拒绝，并持续退避重连；HTTP 返回 401。
+撤销**不等于**远程卸载成功。
 
-## 8. 卸载（完整清理）
+## 10. 卸载（完整清理）
 
 ```bash
-# 先停止服务
-sudo systemctl stop axivow-agent        # Linux
-sudo launchctl bootout system/...       # macOS（按 pkg 注册的 label）
-# 以每个已登录用户身份移除用户级集成
-axivow-agent uninstall --config ~/.axivow/agent.yaml
-# 再移除机器级组件与身份
+# 远程卸载：控制台下发；等待 Agent 回报 succeeded 后再确认本机清理
+# 本地完整卸载：
 sudo /opt/axivow/axivow-agent purge --config /etc/axivow/agent.yaml
 ```
 
-**预期**：服务、程序、令牌文件、spool、日志、Axivow 管理的 Hook 全部移除；
-其他插件、MCP、用户 Skill 与项目代码不受影响；卸载完成后控制台显示
-`uninstalled`（未收到确认前不得显示完成）。
+**预期**：服务、程序、令牌文件、spool、日志、Axivow 管理的 Hook/Mods 全部移除；
+其他插件、MCP、用户 Skill 与项目代码不受影响。远程卸载在回报后清理身份/队列/
+服务/二进制；Windows 运行中 exe 可能需重启后删除。
 
-## 9. 清理测试环境
+## 11. 清理测试环境
 
 - 控制台撤销测试设备并删除测试用户。
 - 删除测试机上的测试目录（如 `/tmp/axivow-*`）。
-- 若测试过策略 Block，确认已回滚到 Observe 或删除策略，避免影响真实用户。
+- 若测试过策略 Block，确认已回滚到 Observe 或删除策略。
 
 ## 已知限制（必须如实记录）
 
-- Agent 认证使用每台 Agent 独立的随机 Bearer 令牌，无固定有效期；令牌只保存在端点本机
-  身份目录（0600），不进入 URL、日志、事件或命令行参数。撤销后令牌清除，需重新注册。
-- 撤销在连接建立时校验、并每 30 秒复核；令牌无固定有效期，也无需续期。
-- 运行时阻断依赖 Claude Code Hooks/Mods 的同步控制点；OS 级进程终止**未**实机验证，
-  Kill Switch 会如实回报 `unsupported`。
-- AI 与沙箱检测在本阶段未配置；相关评估显示 `inconclusive`，不得视为安全通过。
+- Agent 认证使用每台 Agent 独立的随机 Bearer 令牌，无固定有效期；撤销后需重新注册。
+- gRPC TLS 为可选项，默认关闭；非回环部署必须启用或在受控 TLS 边界之后。
+- 运行时阻断依赖 Claude Code Hooks/Mods 的同步控制点；OS 层 Kill Switch 是端点级
+  进程终止，不是会话级策略阻断。
+- OS 探针为用户态采样：macOS 轮询而非 FSEvents，Linux inotify 无触发 PID，
+  Windows 文件观察为轮询回退；均不承诺完整可见。
+- AI 与沙箱检测未配置；相关评估显示 `inconclusive`，不得视为安全通过。

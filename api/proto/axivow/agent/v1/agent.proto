@@ -7,8 +7,9 @@ option go_package = "github.com/UzJu/Axivow/api/gen/agent/v1;agentv1";
 import "google/protobuf/struct.proto";
 
 // AgentControlService is the bidirectional streaming control channel between an
-// enrolled Endpoint Agent and the Control Plane. The Agent dials over mTLS with
-// its device client certificate; the first upstream frame MUST be AgentHello.
+// enrolled Endpoint Agent and the Control Plane. Every RPC carries a per-Agent
+// device Bearer token; the first upstream frame MUST be AgentHello. Transport
+// TLS is optional and configured by the deployment.
 // All field numbers and message names are frozen once released; additive,
 // optional fields are the only compatible change. Never reuse a field number
 // or enum value.
@@ -33,9 +34,8 @@ message AgentMessage {
 }
 
 // AgentHello is the first frame of a Connect stream. It carries the identity
-// the server verifies against the mTLS certificate before accepting anything
-// else. installation_id is issued during enrollment and bound to the client
-// certificate serial.
+// the server verifies against the Bearer token before accepting anything else.
+// installation_id is issued during enrollment and bound to that token.
 message AgentHello {
   string installation_id = 1;
   string agent_version = 2;
@@ -111,6 +111,10 @@ message AssetSnapshot {
   // source keys that a complete scan found absent; server marks them removed.
   repeated string removed_source_keys = 6;
   int64 observed_at_unix_nano = 7;
+  // Product that produced this snapshot. Complete snapshots tombstone only
+  // within this product's observations; empty keeps legacy endpoint-wide
+  // behavior for agents that predate the field.
+  string agent_product = 8;
 }
 
 enum SnapshotType {
@@ -368,8 +372,9 @@ message UpgradeOffer {
 }
 
 // ControlCommand is an idempotent, signed, time-bounded command. The Agent
-// executes only the assigned action against the assigned target and reports an
-// ActionResult. An unsupported action reports UNSUPPORTED, never success.
+// verifies the Ed25519 signature with the platform key delivered at enrollment
+// before executing anything. An unsupported action reports UNSUPPORTED, never
+// success.
 message ControlCommand {
   string command_id = 1;
   ControlAction action = 2;
@@ -379,6 +384,9 @@ message ControlCommand {
   int64 expires_at_unix_nano = 6;
   // Action-specific, scrubbed parameters (never secrets).
   google.protobuf.Struct parameters = 7;
+  // Detached Ed25519 signature over:
+  // axivow-command\n<command_id>\n<action>\n<target_type>\n<target_id>\n<expires>\n<reason>
+  bytes signature = 8;
 }
 
 enum ControlAction {

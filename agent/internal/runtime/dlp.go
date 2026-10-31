@@ -45,9 +45,21 @@ type DLPResult struct {
 	Matches map[string]bool
 }
 
-// KnownFieldNames 是 Hook/Mods 适配器可能暴露的字段；未出现的字段会显式标记
-// not_observed，而不是静默视为已检查。
-var KnownFieldNames = []string{"prompt", "tool_name", "tool_input", "tool_response", "cwd", "permission"}
+// KnownFieldNames 是 Hook/Mods 适配器实际会暴露的字段；未出现的字段会显式标记
+// not_observed，而不是静默视为已检查。只列出 normalize 确实会产生的字段，
+// 避免出现永远 not_observed 的伪覆盖项。
+var KnownFieldNames = []string{"prompt", "tool_name", "tool_input", "tool_response", "cwd"}
+
+// KnownDetectorCategories 返回策略可引用的检测分类清单（排序后的副本）。
+// 调用方可据此校验策略中的 detector 字段，避免引用不存在的分类。
+func KnownDetectorCategories() []string {
+	out := make([]string, 0, len(detectors))
+	for _, d := range detectors {
+		out = append(out, d.category)
+	}
+	sort.Strings(out)
+	return out
+}
 
 // RedactionPlaceholder 生成不可逆脱敏占位符。
 func RedactionPlaceholder(category string) string { return "[已脱敏:" + category + "]" }

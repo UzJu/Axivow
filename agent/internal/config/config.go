@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -17,29 +18,82 @@ type Config struct {
 	Backend   BackendConfig   `yaml:"backend"`
 	State     StateConfig     `yaml:"state"`
 	Discovery DiscoveryConfig `yaml:"discovery"`
+	Runtime   RuntimeConfig   `yaml:"runtime"`
+	Probe     ProbeConfig     `yaml:"probe"`
 }
 
 // DiscoveryConfig lists extra workspace roots to scan for project-level
 // settings, MCP declarations, Skills and prompts.
 type DiscoveryConfig struct {
 	WorkspaceRoots []string `yaml:"workspace_roots"`
+	// UserHomesGlob scans other users' home directories for Claude Code
+	// assets when the machine service runs as root/SYSTEM. Empty means only
+	// the daemon's own home directory is scanned.
+	UserHomesGlob string `yaml:"user_homes_glob"`
+}
+
+// RuntimeConfig holds bounded timing and capacity knobs. Every value has a
+// validated range so a deployment can tune behaviour without code changes.
+type RuntimeConfig struct {
+	// HeartbeatSeconds is the interval between control-stream heartbeats.
+	HeartbeatSeconds int `yaml:"heartbeat_seconds"`
+	// DiscoveryIntervalSeconds is the periodic full asset scan interval.
+	DiscoveryIntervalSeconds int `yaml:"discovery_interval_seconds"`
+	// EventPollSeconds is how often the daemon drains user event spool files.
+	EventPollSeconds int `yaml:"event_poll_seconds"`
+	// UpgradeOfferTTLSeconds bounds how long an accepted offer may take.
+	UpgradeOfferTTLSeconds int `yaml:"upgrade_offer_ttl_seconds"`
+}
+
+// ProbeConfig holds OS probe sampling intervals. Zero selects the documented
+// default; values must stay within 1..3600 seconds.
+type ProbeConfig struct {
+	ProcessIntervalSeconds int `yaml:"process_interval_seconds"`
+	SocketIntervalSeconds  int `yaml:"socket_interval_seconds"`
+	FileReconcileSeconds   int `yaml:"file_reconcile_seconds"`
 }
 
 type BackendConfig struct {
+	// Offline runs the Agent without a Control Plane: no enrollment, no gRPC,
+	// no uploads. Discovery snapshots and events are written to local files.
+	// It exists for local/VM testing and never fabricates a backend success.
+	Offline bool `yaml:"offline"`
+	// AllowPlaintext permits a non-loopback http:// endpoint. The enrollment
+	// code and device token would travel in clear text; use only in a lab.
+	AllowPlaintext bool `yaml:"allow_plaintext"`
 	// Endpoint is the HTTPS base URL of the Control Plane (enrollment, upload).
 	Endpoint string `yaml:"endpoint"`
 	// GRPCAddr is the host:port of the Agent gRPC control stream. The Agent
 	// authenticates each RPC with its Bearer token; no client certificate is used.
 	GRPCAddr string `yaml:"grpc_addr"`
+	// GRPCTLS optionally protects the control stream with server TLS. It is
+	// disabled by default for loopback development and must be enabled when the
+	// gRPC listener is reachable over a network.
+	GRPCTLS GRPCTLSConfig `yaml:"grpc_tls"`
+}
+
+// GRPCTLSConfig configures the client side of the gRPC TLS channel.
+type GRPCTLSConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	CAFile     string `yaml:"ca_file"`
+	ServerName string `yaml:"server_name"`
 }
 
 // StateConfig holds local state paths. Relative paths are resolved against the
-// config file's directory; identity material and the policy cache are written
-// with 0600 permissions.
+// config file's directory; identity material is written with 0600 permissions
+// and the shared policy cache with 0644 so per-user hooks can read it.
 type StateConfig struct {
 	IdentityDir     string `yaml:"identity_dir"`
 	PolicyCacheFile string `yaml:"policy_cache_file"`
 	EventSpoolFile  string `yaml:"event_spool_file"`
+	// EventSpoolGlob matches per-user hook event files (for example
+	// /Users/*/.axivow/events.jsonl). When set, the daemon tails every match in
+	// addition to EventSpoolFile.
+	EventSpoolGlob string `yaml:"event_spool_glob"`
+	// SpoolMaxBytes bounds the encrypted upload queue.
+	SpoolMaxBytes int64 `yaml:"spool_max_bytes"`
+	// EventFileMaxBytes bounds each on-disk hook event file.
+	EventFileMaxBytes int64 `yaml:"event_file_max_bytes"`
 }
 
 // Resolved paths, populated by Load.
@@ -68,17 +122,63 @@ func Load(path string) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("读取配置文件 %q: %w", path, err)
 	}
-	if err := cfg.Validate(); err != nil {
-		return Config{}, fmt.Errorf("校验配置文件 %q: %w", path, err)
-	}
 	base := filepath.Dir(path)
 	cfg.State.IdentityDir = resolve(base, cfg.State.IdentityDir)
 	cfg.State.PolicyCacheFile = resolve(base, cfg.State.PolicyCacheFile)
 	cfg.State.EventSpoolFile = resolve(base, cfg.State.EventSpoolFile)
+	if cfg.Backend.GRPCTLS.CAFile != "" {
+		cfg.Backend.GRPCTLS.CAFile = resolve(base, cfg.Backend.GRPCTLS.CAFile)
+	}
 	for i, root := range cfg.Discovery.WorkspaceRoots {
 		cfg.Discovery.WorkspaceRoots[i] = resolve(base, root)
 	}
+	cfg.applyDefaults()
+	cfg.State.IdentityDir = resolve(base, cfg.State.IdentityDir)
+	cfg.State.PolicyCacheFile = resolve(base, cfg.State.PolicyCacheFile)
+	cfg.State.EventSpoolFile = resolve(base, cfg.State.EventSpoolFile)
+	if cfg.Backend.GRPCTLS.CAFile != "" {
+		cfg.Backend.GRPCTLS.CAFile = resolve(base, cfg.Backend.GRPCTLS.CAFile)
+	}
+	for i, root := range cfg.Discovery.WorkspaceRoots {
+		cfg.Discovery.WorkspaceRoots[i] = resolve(base, root)
+	}
+	cfg.applyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return Config{}, fmt.Errorf("校验配置文件 %q: %w", path, err)
+	}
 	return cfg, nil
+}
+
+// applyDefaults fills bounded operational defaults. Explicit YAML values are
+// validated afterwards; defaults never come from environment variables.
+func (c *Config) applyDefaults() {
+	if c.Runtime.HeartbeatSeconds == 0 {
+		c.Runtime.HeartbeatSeconds = 30
+	}
+	if c.Runtime.DiscoveryIntervalSeconds == 0 {
+		c.Runtime.DiscoveryIntervalSeconds = 900
+	}
+	if c.Runtime.EventPollSeconds == 0 {
+		c.Runtime.EventPollSeconds = 2
+	}
+	if c.Runtime.UpgradeOfferTTLSeconds == 0 {
+		c.Runtime.UpgradeOfferTTLSeconds = 24 * 60 * 60
+	}
+	if c.State.SpoolMaxBytes == 0 {
+		c.State.SpoolMaxBytes = 512 << 20
+	}
+	if c.State.EventFileMaxBytes == 0 {
+		c.State.EventFileMaxBytes = 8 << 20
+	}
+	if c.Probe.ProcessIntervalSeconds == 0 {
+		c.Probe.ProcessIntervalSeconds = 5
+	}
+	if c.Probe.SocketIntervalSeconds == 0 {
+		c.Probe.SocketIntervalSeconds = 15
+	}
+	if c.Probe.FileReconcileSeconds == 0 {
+		c.Probe.FileReconcileSeconds = 30
+	}
 }
 
 func resolve(base, p string) string {
@@ -89,17 +189,73 @@ func resolve(base, p string) string {
 }
 
 func (c Config) Validate() error {
-	endpoint, err := url.ParseRequestURI(c.Backend.Endpoint)
-	if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-		return fmt.Errorf("backend.endpoint 必须是包含主机名且不含凭证、查询参数的 http/https URL")
-	}
-	if err := validateHostPort(c.Backend.GRPCAddr); err != nil {
-		return err
+	if !c.Backend.Offline {
+		endpoint, err := url.ParseRequestURI(c.Backend.Endpoint)
+		if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+			return fmt.Errorf("backend.endpoint 必须是包含主机名且不含凭证、查询参数的 http/https URL")
+		}
+		if endpoint.Scheme != "https" && !isLoopbackHost(endpoint.Hostname()) && !c.Backend.AllowPlaintext {
+			return fmt.Errorf("backend.endpoint 对非回环地址必须使用 https；实验环境可显式设置 backend.allow_plaintext: true（令牌会明文传输）")
+		}
+		if err := validateHostPort(c.Backend.GRPCAddr); err != nil {
+			return err
+		}
 	}
 	if c.State.IdentityDir == "" || c.State.PolicyCacheFile == "" || c.State.EventSpoolFile == "" {
 		return fmt.Errorf("state 缺少 identity_dir/policy_cache_file/event_spool_file")
 	}
+	if err := validateRange("runtime.heartbeat_seconds", c.Runtime.HeartbeatSeconds, 5, 300); err != nil {
+		return err
+	}
+	if err := validateRange("runtime.discovery_interval_seconds", c.Runtime.DiscoveryIntervalSeconds, 60, 86400); err != nil {
+		return err
+	}
+	if err := validateRange("runtime.event_poll_seconds", c.Runtime.EventPollSeconds, 1, 60); err != nil {
+		return err
+	}
+	if err := validateRange("runtime.upgrade_offer_ttl_seconds", c.Runtime.UpgradeOfferTTLSeconds, 300, 604800); err != nil {
+		return err
+	}
+	if c.State.SpoolMaxBytes < 1<<20 || c.State.SpoolMaxBytes > 4<<30 {
+		return fmt.Errorf("state.spool_max_bytes 必须在 1 MiB 到 4 GiB 之间")
+	}
+	if c.State.EventFileMaxBytes < 64<<10 || c.State.EventFileMaxBytes > 256<<20 {
+		return fmt.Errorf("state.event_file_max_bytes 必须在 64 KiB 到 256 MiB 之间")
+	}
+	if c.Backend.GRPCTLS.Enabled && c.Backend.GRPCTLS.CAFile != "" {
+		if _, err := os.Stat(c.Backend.GRPCTLS.CAFile); err != nil {
+			return fmt.Errorf("backend.grpc_tls.ca_file 不可读: %w", err)
+		}
+	}
+	for name, value := range map[string]int{
+		"probe.process_interval_seconds": c.Probe.ProcessIntervalSeconds,
+		"probe.socket_interval_seconds":  c.Probe.SocketIntervalSeconds,
+		"probe.file_reconcile_seconds":   c.Probe.FileReconcileSeconds,
+	} {
+		if value != 0 && (value < 1 || value > 3600) {
+			return fmt.Errorf("%s 必须在 1 到 3600 之间（0 表示默认），实际 %d", name, value)
+		}
+	}
 	return nil
+}
+
+func validateRange(name string, value, min, max int) error {
+	if value < min || value > max {
+		return fmt.Errorf("%s 必须在 %d 到 %d 之间，实际 %d", name, min, max, value)
+	}
+	return nil
+}
+
+// isLoopbackHost reports whether host resolves syntactically to the local
+// machine. It does not perform DNS resolution.
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
 }
 
 func validateHostPort(addr string) error {

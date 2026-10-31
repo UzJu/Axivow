@@ -105,7 +105,8 @@ type WatchOptions struct {
 	Interval time.Duration // 轮询实现使用；不设置时取默认值
 }
 
-// Watcher 是已启动的文件观察句柄。
+// Watcher 是已启动的文件观察句柄。Close 必须幂等，并且在返回后不再调用
+// onChange；采集编排据此保证关闭后不再向 emit 投递事件。
 type Watcher interface {
 	Close() error
 }
@@ -212,27 +213,28 @@ func normalizeWatchPath(path string) string {
 	return filepath.Clean(path)
 }
 
-// CapabilitiesForOS 返回指定 GOOS 的三项探针能力状态。darwin/linux 为已落地的
-// 最小实现（真实系统行为仍待实机验证），windows 仅声明接口与状态。
+// CapabilitiesForOS 返回指定 GOOS 的三项探针能力状态。darwin/linux/windows
+// 均为已落地的最小实现；真实系统行为（尤其 Windows）仍需实机验证，Reason
+// 中明确写出实现方式与已知缺口，不得当作低延迟审计保证。
 func CapabilitiesForOS(goos string) []Capability {
 	switch goos {
 	case "darwin":
 		return []Capability{
-			{Name: CapabilityProcessEnumerate, State: StateSupported, Reason: "ps -axo 最小实现；未绑定 libproc，需实机验证"},
+			{Name: CapabilityProcessEnumerate, State: StateSupported, Reason: "ps -axww 最小实现；未绑定 libproc，需实机验证"},
 			{Name: CapabilityFileWatch, State: StateSupported, Reason: "轮询扫描最小实现；未接入 FSEvents，可能漏掉瞬时变更"},
 			{Name: CapabilityNetworkSockets, State: StateSupported, Reason: "lsof 采样；其他用户进程可能无 PID，需实机验证"},
 		}
 	case "linux":
 		return []Capability{
-			{Name: CapabilityProcessEnumerate, State: StateSupported, Reason: "读取 /proc/<pid>/stat 与 exe 链接"},
-			{Name: CapabilityFileWatch, State: StateSupported, Reason: "inotify（不可用时降级轮询）；无法提供触发 PID"},
-			{Name: CapabilityNetworkSockets, State: StateSupported, Reason: "解析 /proc/net；PID 需同用户 fd 可读"},
+			{Name: CapabilityProcessEnumerate, State: StateSupported, Reason: "读取 /proc/<pid>/stat 与 exe 链接；不要求 root，单进程不可读时跳过"},
+			{Name: CapabilityFileWatch, State: StateSupported, Reason: "inotify（不可用或队列溢出时降级/存在缺口）；不报告触发 PID"},
+			{Name: CapabilityNetworkSockets, State: StateSupported, Reason: "解析 /proc/net/{tcp,tcp6,udp,udp6}；PID 需同用户 fd 可读，缺权限时精度降级"},
 		}
 	case "windows":
 		return []Capability{
-			{Name: CapabilityProcessEnumerate, State: StatePlanned, Reason: "需实机实现 Toolhelp32Snapshot"},
-			{Name: CapabilityFileWatch, State: StatePlanned, Reason: "需实机实现 ReadDirectoryChangesW"},
-			{Name: CapabilityNetworkSockets, State: StatePlanned, Reason: "需实机实现 GetExtendedTcpTable/GetExtendedUdpTable"},
+			{Name: CapabilityProcessEnumerate, State: StateSupported, Reason: "Toolhelp32Snapshot + QueryFullProcessImageName 最小实现；无权限的进程不含可执行路径，需实机验证"},
+			{Name: CapabilityFileWatch, State: StateSupported, Reason: "ReadDirectoryChangesW 子树通知；目录不可打开时回退轮询；需实机验证"},
+			{Name: CapabilityNetworkSockets, State: StateSupported, Reason: "GetExtendedTcpTable/GetExtendedUdpTable 采样快照；非逐连接审计，需实机验证"},
 		}
 	default:
 		return []Capability{

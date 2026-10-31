@@ -31,7 +31,7 @@
 
 ### 9. Docker 自托管启动和配置
 
-首阶段 Compose services 固定为 `web/api/worker/migrator/postgres`。不含 `gateway` profile。`api` 对浏览器 REST 和 Agent mTLS gRPC 服务；`worker` 负责扫描任务、AI 调用协调及 runner 任务投递；`migrator` 一次性升级 schema；NGINX 静态页面/API proxy；PostgreSQL 存所有业务/Skill 内容。Sandbox Runner 独立 Linux 主机部署，只经 mTLS pull 任务，不与业务 Compose 共用 Docker Socket。
+首阶段 Compose services 固定为 `web/api/worker/migrator/postgres`。不含 `gateway` profile。`api` 对浏览器 REST 和 Agent gRPC 服务；`worker` 负责扫描任务、AI 调用协调及 runner 任务投递；`migrator` 一次性升级 schema；NGINX 静态页面/API proxy；PostgreSQL 存所有业务/Skill 内容。Sandbox Runner 独立 Linux 主机部署，只经 mTLS pull 任务，不与业务 Compose 共用 Docker Socket。
 
 Backend YAML 新增项按结构维护：
 
@@ -40,9 +40,8 @@ http:
   addr: "0.0.0.0:8080"
 agent_grpc:
   addr: "0.0.0.0:9443"
-  server_cert_file: "/run/secrets/agent_server_cert"
-  server_key_file: "/run/secrets/agent_server_key"
-  ca_file: "/run/secrets/agent_ca"
+  # 每 Agent 设备 Bearer 令牌认证；不使用 CA 或客户端证书。
+  # 对外暴露时由部署边界（反向代理/受控网络）提供传输层 TLS。
 auth:
   session_idle_minutes: 30
   session_absolute_hours: 12
@@ -59,7 +58,7 @@ assessment:
   provider_config: "/etc/axivow/providers.yaml"
 ```
 
-上述样例只展示字段结构；实现时应按实际配置 struct 统一字段名，不可照抄后再暗中增加环境覆盖。AI Provider key、Postgres password、TLS key 从 `/run/secrets/` 读取；应用 YAML 只指向 secret file path。Agent YAML 维护 Backend URL/CA/certificate path、scan roots/interval、spool limit、IPC socket、Hook/Mods 开关和本机日志级别。Compose 用 file-backed secrets，不设 `environment:`/`.env`/`${VAR}`。
+上述样例只展示字段结构；实现时应按实际配置 struct 统一字段名，不可照抄后再暗中增加环境覆盖。AI Provider key、Postgres password、TLS key 从 `/run/secrets/` 读取；应用 YAML 只指向 secret file path。Agent YAML 维护 Backend HTTP/gRPC 地址、scan roots/interval、spool limit、IPC socket、Hook/Mods 开关和本机日志级别。Compose 用 file-backed secrets，不设 `environment:`/`.env`/`${VAR}`。
 
 首次启动：校验 YAML → 等 Postgres healthy → migrator 应用有序 SQL 并执行幂等 bootstrap transaction（初始化 org/角色/admin）→ 启动 API → worker 启动 → web 正常代理；README 告知 admin/123456 首次登录改密。升级：备份数据库（包括 BYTEA Skill）→ 拉取签名镜像 digest → 运行 migrator → 更新 API/Worker/Web → 检查兼容性和健康 → 逐批 Agent 更新。回滚只允许在 schema 向后兼容时退镜像；否则还原备份。
 
@@ -72,5 +71,5 @@ assessment:
 - **资产权限不足/扫描中断**：保留上一次成功快照并注明 stale；不把不可见当作删除。
 - **Skill hash/内容不匹配**：拒绝存储并告警，保留 metadata `upload_failed`；绝不扫描被客户端宣称的另一个 hash。
 - **AI provider/Runner 不可用**：评估保持 inconclusive/queued，Skill 风险不可标“通过”。
-- **Agent action/Kill Switch 无响应**：pending/offline，不显示执行成功；管理员可以撤销证书但不能假称软件已卸载。
+- **Agent action/Kill Switch 无响应**：pending/offline，不显示执行成功；管理员可以撤销设备令牌但不能假称软件已卸载。
 - **审计**：记录 actor、organization、target、request/job/event id、before/after hash、结果、时间；不得记录密码、session cookie、Enrollment code、API secret、原始 DLP 命中值。

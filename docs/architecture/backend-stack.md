@@ -58,7 +58,7 @@ gRPC 比单纯周期轮询更适合连续事件、策略推送和紧急控制；
 - **迁移：goose + SQL migration。**Schema 变更按顺序提交，可审查、可回滚的迁移策略和备份恢复需配套实现。
 - **异步任务：River + PostgreSQL。**用于 AI Skill 检测、沙箱任务编排和报告生成，利用与业务数据同库的事务性入队、重试和定时能力，首期不增加 Redis/Kafka/NATS 运维依赖。沙箱任务只在隔离 Worker/运行器里执行不可信内容。
 - **内容存储：PostgreSQL。**本阶段不引入对象存储服务。Skill 内容完整保存在 PostgreSQL `BYTEA`/TOAST 字段的独立不可变内容版本表中；优先考虑统一授权、事务、删除和 Docker 部署体验。此选择意味着数据库备份、WAL、复制、恢复和容量评估均包含 Skill 内容；需隔离高频事件表并避免把内容列拉入常规查询。超过单字段 1 GB 或内容体量使数据库备份/恢复目标无法满足时，再以容量数据为依据评估外置对象存储，而不是当前部署依赖。
-- **身份：**首阶段采用本地账号密码登录及组织 RBAC，不依赖 OIDC/SSO；首次初始化管理员为 `admin` / `123456`，首次登录强制改密，密码以 bcrypt cost 12 或更高代价哈希保存。Backend 对请求执行认证、授权、租户隔离和审计；Agent 使用独立设备身份和短期可轮换凭证接入。不能信任前端传入的角色或策略结果。
+- **身份：**首阶段采用本地账号密码登录及组织 RBAC，不依赖 OIDC/SSO；首次初始化管理员为 `admin` / `123456`，首次登录强制改密，密码以 bcrypt cost 12 或更高代价哈希保存。Backend 对请求执行认证、授权、租户隔离和审计；Agent 使用独立设备身份和可撤销的每 Agent Bearer 令牌接入。不能信任前端传入的角色或策略结果。
 - **AI 能力：**Assessment/DLP 调用经配置的模型服务，通过 Provider Adapter 隔离供应商 API；服务端保护供应商密钥、超时、重试、限流和内容留存策略。此处不引入通用 Agent 框架作为主 Backend 架构依赖。
 - 当前实现状态以模块 README 和 `CLAUDE.md` 为准：Go 脚手架只含 YAML 配置解析依赖、基础进程入口和 HTTP 健康路由；表中的 PostgreSQL、River、gRPC、OpenTelemetry 等依赖尚未接入。
 
@@ -135,15 +135,15 @@ Axivow/
 | Agent/Backend 仓库结构 | 一个仓库、一个 Go module、顶层 `agent/` 与 `backend/` 分区 | 多 Go module/`go.work` 会增加共享协议与本地开发配置复杂度；现阶段用包边界和独立构建产物即可分开发布 |
 | Backend 服务拆分 | 模块化单体，API 与 Worker 分进程部署 | 首期微服务增加容器、网络与升级负担；不可信沙箱仍单独隔离 |
 | HTTP Router | 标准 `net/http` | 先以标准库减少依赖；若路由规模扩大，再评估 chi 等兼容 net/http 的 router |
-| Agent 通道 | gRPC 双向流 + Protobuf | 仅 REST 轮询更简单但实时推送、续传确认与控制消息需更多自定义协议；gRPC 需做好 HTTP/2 代理和证书轮换部署说明 |
+| Agent 通道 | gRPC 双向流 + Protobuf | 仅 REST 轮询更简单但实时推送、续传确认与控制消息需更多自定义协议；gRPC 需做好 HTTP/2 代理与部署边界 TLS 终止说明 |
 | 主数据库与队列 | PostgreSQL + River | 独立 Redis/Kafka/NATS 提高首期自托管运维成本；有吞吐实测或跨节点事件流需求后再引入 |
 | 数据访问 | pgx + sqlc + 显式 SQL | 通用 ORM 降低初期 CRUD 代码量，但复杂安全审计查询和事务边界要求更清楚可审查 |
 
 ## 仍需单独确定
 
 - Agent OS Probe 使用的系统 API、安装服务/签名要求是否会高于 Go 基线（macOS 12、Windows 10/Server 2016、Linux kernel 3.2）。
-- Agent 首次注册、设备证书签发/轮换、离线撤销和组织租户绑定协议。
-- gRPC 入口的反向代理/LB、HTTP/2、mTLS 终止位置、保活与重连参数。
+- Agent 首次注册、设备令牌签发/撤销、离线撤销和组织租户绑定协议。
+- gRPC 入口的反向代理/LB、HTTP/2、TLS 终止位置、保活与重连参数。
 - Protobuf 消息兼容策略、事件 ACK 粒度、限流与端点断网保留上限。
 - Skill 内容表的上传大小限制、分块/重试设计、内容加密/保留/删除，以及 PostgreSQL 备份恢复容量目标。
 - PostgreSQL 事件表分区、保留期限、数据归档与大规模写入容量基准。

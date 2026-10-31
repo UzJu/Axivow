@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
@@ -32,6 +33,11 @@ func (s *server) handleListAgentReleases(w http.ResponseWriter, r *http.Request)
 	if filtered == nil {
 		filtered = []inventory.AgentRelease{}
 	}
+	// The installer takes the first entry for its OS/arch; return the newest
+	// version first so an older release is never installed by mistake.
+	sort.SliceStable(filtered, func(i, j int) bool {
+		return compareSemver(filtered[i].Version, filtered[j].Version) > 0
+	})
 	writeList(w, filtered, "")
 }
 

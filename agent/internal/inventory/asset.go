@@ -55,11 +55,13 @@ type Relationship struct {
 	Version    string `json:"version,omitempty"`
 }
 
-// Snapshot 是一次发现扫描的结果。
+// Snapshot 是一次发现扫描的结果。AgentProduct 标识产出该快照的产品；
+// 每个产品单独构建并上报，complete 与去重都按产品隔离。
 type Snapshot struct {
-	ScanID      string    `json:"scan_id"`
-	SourceScope string    `json:"source_scope"`
-	Complete    bool      `json:"complete"`
-	Assets      []Asset   `json:"items"`
-	ObservedAt  time.Time `json:"observed_at"`
+	ScanID       string    `json:"scan_id"`
+	SourceScope  string    `json:"source_scope"`
+	AgentProduct string    `json:"agent_product,omitempty"`
+	Complete     bool      `json:"complete"`
+	Assets       []Asset   `json:"items"`
+	ObservedAt   time.Time `json:"observed_at"`
 }

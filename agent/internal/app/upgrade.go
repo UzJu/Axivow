@@ -1,0 +1,158 @@
+package app
+
+import (
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/UzJu/Axivow/agent/internal/enrollment"
+	"github.com/UzJu/Axivow/agent/internal/transport"
+	"github.com/UzJu/Axivow/agent/internal/update"
+	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+)
+
+// handleUpgradeOffer verifies the platform-signed offer, downloads the
+// artifact, applies it through a staging slot with a rollback copy, and does
+// NOT claim success. Success is confirmed after restart by ConsumePending,
+// because only the newly started binary proves the upgrade works.
+func (a *App) handleUpgradeOffer(offer *agentv1.UpgradeOffer) *agentv1.UpgradeResult {
+	res := &agentv1.UpgradeResult{
+		JobId:       offer.JobId,
+		FromVersion: a.version,
+		ToVersion:   offer.Version,
+		Stage:       agentv1.UpgradeStage_UPGRADE_STAGE_DOWNLOADING,
+		Outcome:     agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED,
+	}
+	pub, err := a.platformPublicKey()
+	if err != nil {
+		res.Reason = "读取平台公钥失败：" + err.Error()
+		return res
+	}
+	o := update.Offer{
+		JobID:            offer.JobId,
+		Version:          offer.Version,
+		OS:               offer.Os,
+		Arch:             offer.Architecture,
+		ArtifactSHA256:   offer.ArtifactSha256,
+		DeadlineUnixNano: offer.DeadlineUnixNano,
+		Signature:        offer.Signature,
+	}
+	res.Stage = agentv1.UpgradeStage_UPGRADE_STAGE_VERIFYING
+	if err := update.VerifyOffer(pub, o); err != nil {
+		res.Reason = "升级 offer 校验失败：" + err.Error()
+		return res
+	}
+	url := strings.TrimRight(a.config.Backend.Endpoint, "/") + "/api/v1/agent-releases/" +
+		url.PathEscape(offer.Version) + "/" + offer.Os + "/" + offer.Architecture
+	client := enrollment.NewHTTPClient()
+	resp, err := client.Get(url)
+	if err != nil {
+		res.Reason = "下载升级包失败：" + err.Error()
+		return res
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		res.Reason = fmt.Sprintf("下载升级包失败：HTTP %d", resp.StatusCode)
+		return res
+	}
+	archive, err := io.ReadAll(io.LimitReader(resp.Body, update.MaxArtifactBytes+1))
+	if err != nil {
+		res.Reason = "读取升级包失败：" + err.Error()
+		return res
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		res.Reason = "无法定位当前可执行文件：" + err.Error()
+		return res
+	}
+	applied, err := update.NewInstaller(exe).Apply(o, archive)
+	if err != nil {
+		res.Stage = stageForUpdate(applied.Stage)
+		res.Reason = err.Error()
+		return res
+	}
+	res.Stage = agentv1.UpgradeStage_UPGRADE_STAGE_APPLYING
+	res.Outcome = agentv1.UpgradeOutcome_UPGRADE_OUTCOME_UNSPECIFIED
+	res.Reason = "已替换可执行文件并写入待验证标记；重启后确认版本，确认前不报告成功"
+	// Let the service manager restart the daemon so the new binary can prove
+	// itself. The result frame above is sent before this fires.
+	if a.stop != nil {
+		time.AfterFunc(time.Second, a.stop)
+	}
+	return res
+}
+
+// platformPublicKey loads the Ed25519 key delivered at enrollment. The same
+// key signs policy snapshots and upgrade offers.
+func (a *App) platformPublicKey() (ed25519.PublicKey, error) {
+	pemBytes, err := os.ReadFile(filepath.Join(a.config.IdentityDirPath(), "policy_public_key.pem"))
+	if err != nil {
+		return nil, err
+	}
+	block, _ := pem.Decode(pemBytes)
+	if block == nil {
+		return nil, errors.New("平台公钥 PEM 无效")
+	}
+	pubAny, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	pub, ok := pubAny.(ed25519.PublicKey)
+	if !ok {
+		return nil, errors.New("平台公钥必须是 ed25519")
+	}
+	return pub, nil
+}
+
+// stageForUpdate maps an update stage onto the wire enum. There is no
+// rollback stage in the proto, so rollback failures report as applying.
+func stageForUpdate(s update.Stage) agentv1.UpgradeStage {
+	switch s {
+	case update.StageVerifyOffer, update.StageVerifyDigest, update.StageVerifyVersion:
+		return agentv1.UpgradeStage_UPGRADE_STAGE_VERIFYING
+	default:
+		return agentv1.UpgradeStage_UPGRADE_STAGE_APPLYING
+	}
+}
+
+// reportPendingUpgrade confirms or rolls back a previous upgrade after the
+// daemon restarts on the new binary.
+func (a *App) reportPendingUpgrade(client *transport.Client) {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	pr, ok, err := update.NewInstaller(exe).ConsumePending(a.version)
+	if err != nil {
+		a.logger.Warn("处理待验证升级失败", "error", err)
+		return
+	}
+	if !ok {
+		return
+	}
+	res := &agentv1.UpgradeResult{
+		JobId:       pr.JobID,
+		FromVersion: pr.PreviousVersion,
+		ToVersion:   pr.Version,
+		Stage:       agentv1.UpgradeStage_UPGRADE_STAGE_APPLYING,
+	}
+	switch pr.Status {
+	case update.PendingStatusSuccess:
+		res.Outcome = agentv1.UpgradeOutcome_UPGRADE_OUTCOME_SUCCEEDED
+		res.Reason = "重启后运行版本与升级目标一致"
+	case update.PendingStatusRolledBack:
+		res.Outcome = agentv1.UpgradeOutcome_UPGRADE_OUTCOME_ROLLED_BACK
+		res.Reason = "重启后运行版本与目标不一致，已回滚到 " + pr.RestoredVersion
+	default:
+		return
+	}
+	client.SendUpgradeResult(res)
+}

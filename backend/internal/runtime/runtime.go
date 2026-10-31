@@ -41,6 +41,18 @@ type Session struct {
 	LastEventAt     *time.Time    `json:"last_event_at"`
 }
 
+// SessionRun is one run boundary within a session (initial start, resume,
+// fork, compact, ...). It is derived from adapter-reported run ids.
+type SessionRun struct {
+	ID          string     `json:"id"`
+	RunID       string     `json:"run_id"`
+	Status      string     `json:"status"`
+	StartedAt   time.Time  `json:"started_at"`
+	EndedAt     *time.Time `json:"ended_at,omitempty"`
+	ParentRunID string     `json:"parent_run_id,omitempty"`
+	Reason      string     `json:"reason,omitempty"`
+}
+
 // ActionStatus is the lifecycle state of a control action.
 type ActionStatus string
 
@@ -101,6 +113,9 @@ type Event struct {
 	OSUserID        string
 	AgentInstanceID string
 	SessionIDSource string
+	// SessionRunID is the adapter-generated run id for this session; empty
+	// when the source did not provide one.
+	SessionRunID string
 }
 
 // StoredEvent is a persisted runtime event returned for trace views.
@@ -137,6 +152,10 @@ type Store interface {
 	IngestEvents(ctx context.Context, orgID string, events []Event) (int, error)
 	// SessionEvents 返回某 Session 的事件时间线，按观察时间升序。
 	SessionEvents(ctx context.Context, orgID, sessionID string) ([]StoredEvent, error)
+	// EndpointEvents 返回某端点最近的事件，可按原生事件名过滤（最新在前）。
+	EndpointEvents(ctx context.Context, orgID, endpointID, nativeEventName string, limit int) ([]StoredEvent, error)
+	// SessionRuns 返回某 Session 的 run 边界（启动/恢复/fork 等）。
+	SessionRuns(ctx context.Context, orgID, sessionID string) ([]SessionRun, error)
 	// SessionDecisions 返回某 Session 关联的策略决定。
 	SessionDecisions(ctx context.Context, orgID, sessionID string) ([]Decision, error)
 

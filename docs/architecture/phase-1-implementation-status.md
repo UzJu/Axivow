@@ -1,60 +1,136 @@
-# 首阶段实现状态（代码证据对照）
+# 首阶段实现状态（代码事实对照）
 
 - 日期：2026-10-31
-- 基准：`phase-1-detailed-plans` 分支
-- 判定口径：**已贯通** = 真实调用方可发起 → Backend 授权并持久化 → 执行方完成工作 → 结果/失败回到平台 → 前端与审计可见。仅有路由、页面可打开或单元测试通过不计为已贯通。
-- 本文件随实现推进更新；不以计划描述代替事实。
+- 基准：`phase-1-detailed-plans` 分支当前工作区
+- 判定口径：
+  - **已贯通** = 真实调用方可发起 → Backend 授权并持久化 → 执行方完成工作 → 结果/失败回到平台 → 前端与审计可见。
+  - **部分实现** = 主链路可用，但存在明确的未完成环节。
+  - **未实现** = 只有契约、路由或占位代码，没有可执行的完成路径。
+  - **偏离** = 实现与设计文档不一致，且不是单纯的“尚未做完”。
+- 本文按代码核对；自动化验证结果见文末，人工实机项不写成已通过。
 
 ## 总览
 
-| Task | 状态 | 核心缺口 |
+| 领域 | 状态 | 关键事实与缺口 |
 | --- | --- | --- |
-| 1 契约冻结 | 已贯通 | — |
-| 2 身份/RBAC/用户/端点清单 | 已贯通 | 前端强制改密跳转未通过 E2E |
-| 3 Agent 发布/注册/升级/卸载 | **部分实现** | 认证为每 Agent 随机令牌（`agent-auth-token.md`），enroll 与 Bearer 鉴权已贯通；一键安装与制品下载已贯通；升级 UpgradeOffer 与完整卸载（服务/身份清理）仍缺失 |
-| 4 资产与 Skill 上报 | **部分实现** | 发现（workspace 配置、嵌套 Skill）、归档上传、服务端清单、内容与资产版本关联、gRPC 快照入库与按 scope tombstone 已贯通；插件内 Skill、进程端点证据仍缺 |
-| 5 Runtime Session/Trace/策略 | **部分实现** | 令牌 gRPC、Session（含 synthetic/实例 ID）、Trace、策略签名与下发、命令实时推送与结果回写、DLP 脱敏与字段覆盖、持久 spool 与 events_dropped 已贯通；Mods 运行时未实机验证，redact 改写未实现（发布时拒绝） |
-| 6 Skill 评估 | **部分实现** | Worker 已消费评估任务并写 findings（静态）；AI 与 gVisor 沙箱未实现（明确 inconclusive） |
-| 7 前端控制台 | **部分实现** | 分组菜单/总览/检测发现/评估任务/安装向导/Session Trace/策略发布已实现；登录 E2E 与部分详情页仍需完善 |
-| 8 部署与端到端验收 | **部分实现** | 一键安装与制品下载已贯通；Compose 镜像未构建验证、浏览器 TLS 未启用、E2E 仅覆盖部分页面 |
+| Agent 认证（每 Agent Bearer 令牌） | 已贯通 | 注册码换令牌、仅存 SHA-256、HTTP/gRPC Bearer 鉴权、撤销清空令牌；gRPC 可选服务端 TLS |
+| 共享契约 | 部分实现（偏离） | OpenAPI 已改为 Bearer；Protobuf 源与生成代码注释仍写 mTLS/客户端证书 |
+| 一键安装脚本 | 已贯通（制品签名缺失） | 共享策略缓存 + 每用户 spool、真实用户解析、服务安装、Hook 与 Mods 安装；不验证制品签名 |
+| 远程升级 | 已贯通（Windows 需实机验证） | Offer 签名校验、截止时间、版本单调、暂存/自检/回滚槽位、重启后确认；Windows 由独立 updater 停服务/替换/重启 |
+| 远程卸载 | 已贯通（Unix） | 先回报结果，再清理身份/队列/缓存/服务/二进制；Windows 二进制删除尽力而为 |
+| Kill Switch | 已贯通（Windows 需实机验证） | Agent 枚举进程、匹配 `claude`、SIGTERM→SIGKILL 并回报数量；无目标或探针不可用回报失败/不支持 |
+| Claude Code Mods | 已接线（运行时未验证） | 守护进程启动 loopback bridge；`install --mods-state` 安装插件；observe-only |
+| OS 探针 | 已接线（Windows 未实机验证） | 进程 5s、socket 15s、文件对账 30s，证据作为 `AxivowOSProbe` 事件上报 |
+| 资产与 Skill 上报 | 已贯通（覆盖有限） | Agent 安装资产、插件元数据与插件 Skill、Prompt、模型端点、MCP 参数脱敏、去重、50 MiB 上限、manifest、重试 |
+| Runtime Session/Trace/策略/DLP | 已贯通（覆盖有限） | 事件入库、Session、派生 Span、策略签名与在线推送、离线巡检、Hook 阻断与 PreToolUse 改写可用；Mods 运行时未实机验证 |
+| Skill 评估 | 部分实现 | Worker 消费队列并写静态 findings；AI 与沙箱未实现 |
+| 前端控制台 | 部分实现 | 主要页面已接真实 API；工作区无自动化 E2E |
+| Docker 部署 | 部分实现（偏离） | Compose 仅 web/api/postgres；无 worker/migrator 服务；gRPC 支持可选 TLS，默认未启用 |
 
-## 逐项证据
+## 逐项事实
 
-### Task 1 契约冻结 — 已贯通
-- `api/openapi/axivow.yaml`、`api/proto/axivow/agent/v1/agent.proto`、`api/events/v1/*.schema.json` 已冻结；`buf lint/build`、redocly、ajv 通过；`api/gen/agent/v1` 已生成。
+### 1. Agent 认证：每 Agent Bearer 令牌 — 已贯通
 
-### Task 2 身份/RBAC/端点清单 — 已贯通
-- 证据：`backend/internal/identity/{password,rbac,session,user}.go`、`transport/http/{auth,users,endpoints}.go`、`storage/postgres/*`。
-- 测试：`TestPasswordHashNeverEqualsPlaintext`、`TestDefaultAdminMustChangePassword`、`TestRBACAndOrganizationScope`、`TestSessionLogoutRevokesCookie` 均对真实 PostgreSQL 通过。
-- 缺口：前端强制改密后的跳转在 Playwright 中不稳定（见 Task 7）。
+- 注册：`POST /api/v1/agent/enroll` 从 `X-Enrollment-Code` 读取一次性注册码，请求体 `{os, architecture, agent_version, hostname}`；响应 `{endpoint_id, installation_id, agent_token, policy_version, policy_public_key}`。
+- 服务端只持久化 `agent_token` 的 SHA-256；撤销清空 `token_hash`。gRPC `Connect` 以 Bearer 令牌鉴权，首帧 `AgentHello.installation_id` 必须匹配，连接内每 30 秒复查令牌。
+- Agent 把令牌、installation ID、平台公钥写入 0600 身份目录。
+- Agent 核心通过 `agent/internal/integration.Adapter` 接缝调用产品能力；Claude Code 是首个实现，核心不再直接导入产品包。
+- 传输：gRPC 支持 `backend.grpc_tls` / `grpc_tls` 服务端 TLS，默认关闭；非回环明文部署会在 Agent 日志中告警。
+- 限制：撤销对已建立连接最多延迟 30 秒生效；`api/proto` 与生成代码仍保留 mTLS 注释。
 
-### Task 3 Agent 发布/注册/升级/卸载 — 部分实现（偏离）
-- 已实现：enrollment token 单次/过期（`TestEnrollmentTokenSingleUseAndExpiry`）、enroll 返回一次性 `agent_token` 且仅持久化 SHA-256、gRPC 与 Skill 上传按 `Authorization: Bearer` 鉴权、Agent `enroll` 保存 0600 身份文件（`agent_token`、`installation.id`，`TestRunEnrollmentStoresIdentityAndNeverCode`）、update manifest 验签与槽位回滚（4 个测试）。
-- 缺口：
-  - 升级/卸载/KillSwitch 仅创建 `control_actions` 行，**未通过 gRPC 下发**，Agent 无对应处理与结果回报。
-  - Agent 无完整卸载子命令（仅 Hook 卸载）。
+### 2. 共享契约 — 部分实现（偏离）
 
-### Task 4 资产与 Skill 上报 — 部分实现
-- 已实现：发现器（凭证值绝不采集，`TestDiscoveryNeverUploadsCredentialValue`）、确定性归档（2 测试）、上传客户端、资产 API/存储（2 个 DB 测试）。
-- 缺口：manifest 未随上传、项目级 workspace 发现未接入、tombstone 需按 scope 验证。
+- `api/openapi/axivow.yaml` 已改为 Bearer：注册、Skill 上传、撤销语义不再涉及 CSR/客户端证书。
+- `api/proto/axivow/agent/v1/agent.proto` 与 `api/gen/agent/v1/*` 的注释仍描述 mTLS 客户端证书；字段本身（`PolicySnapshot.signature`、`UpgradeOffer.signature`）已被 Backend 填充、Agent 校验。
+- 本次未运行 `buf lint`/`buf breaking`/redocly：仓库无对应配置，按约束不安装新依赖。
 
-### Task 5 Runtime Session/Trace/策略 — 部分实现（偏离）
-- 已实现：本地策略引擎（Observe 不阻断、仅同步控制点 Block，`TestObserveDoesNotBlock` 等）、Hook 处理器、spool（2 测试）、transport 客户端（bufconn 往返测试）、事件幂等入库（`TestRuntimeEventDeduplication`）。
-- 缺口：
-  - `app.RunAPI` 未启动 gRPC；Agent `App.Run` 空实现，不连接、不上报。
-  - 事件入库 `session_id` 为空，不创建/更新 `agent_sessions` → Session 列表永远为空。
-  - `/sessions/{id}/trace` 固定返回空数组（`transport/http/runtime.go`）。
-  - 策略发布不产生 `PolicySnapshot` 下发；Agent Hook 恒用本地 observe 默认策略。
-  - KillSwitch/控制命令不送达 Agent，无 ActionResult 回报。
+### 3. 一键安装脚本 — 已贯通（制品签名缺失）
 
-### Task 6 Skill 评估 — 部分实现
-- 已实现：静态扫描器（3 测试）、评估任务幂等创建、Findings API。
-- 缺口：Worker 不消费 `assessment_runs`（永远 queued）；AI 与沙箱未实现，需明确 `inconclusive/not_configured`，不得显示安全通过。
+- `/api/v1/install/agent.sh` 与 `agent.ps1`：查询 release index → 下载 → 校验 SHA-256 → 写配置 → 交互读取注册码 → enroll → 安装服务（launchd/systemd/Windows Service）→ 为真实登录用户安装 Hook 与 Mods。
+- 安装拓扑：机器服务写共享策略缓存（0644）；每个用户 Hook 写自己的 `~/.axivow/events.jsonl`；服务按 `state.event_spool_glob` 汇总。macOS/Linux 通过 `SUDO_USER` + `dscl`/`getent` 解析真实用户，不再使用 sudo 下的 `$HOME`。
+- 用户 Helper：安装器为真实用户注册登录自启的 `axivow-agent helper`（LaunchAgent / systemd --user / Windows 登录任务）；Helper 读取共享策略、执行同步决策并写用户 spool，不持有设备令牌；Hook 优先走本机 Helper，失败时回退本地策略并写 `AxivowHelperUnavailable` 覆盖缺口。
+- 缺口：只校验 SHA-256，不验证制品签名；`scripts/package-agent.sh` 仍产出 `local-unsigned`；Windows 其他用户需各自执行 `install`。
 
-### Task 7 前端 — 部分实现
-- 已实现：Ant Design Pro 脚手架、登录/强制改密、用户/端点/资产/运行时/策略/响应/审计页面接真实 API、端点生命周期动作。
-- 缺口：Session Trace 详情页缺失；策略发布（Observe/Block）UI 缺失；资产/Skill 详情不完整；登录 E2E 跳转失败。
+### 4. 远程升级 — 已贯通（Unix；Windows 未实现）
 
-### Task 8 部署与端到端验收 — 部分实现
-- 已实现：Compose 骨架（`docker compose config` 通过）、Dockerfile、NGINX 同源反代。
-- 缺口：镜像未构建验证；无 TLS；Worker 未纳入运行；E2E 未覆盖真实业务闭环，且登录用例失败。
+- Backend 对 `{job_id, version, os, arch, sha256, deadline}` 做 Ed25519 签名并设置 TTL；Agent 用注册时获得的平台公钥验证签名、截止时间、OS/arch、SHA-256 与版本单调性。
+- Agent 写入 `.new` → 执行 `version` 自检 → 备份当前二进制到 `.previous` → 原子替换 → 写 pending 标记 → 主动停止自身，由服务管理器重启新版本。
+- 下次启动由 `ConsumePending` 校验运行版本：一致则回报 `SUCCEEDED`，不一致则回滚 `.previous` 并回报 `ROLLED_BACK`。确认之前不报告成功。
+- Windows 无法覆盖运行中的 exe 时，Agent 写 pending 并启动独立的 `.updater.exe`：停服务、等待文件释放、备份旧版本、替换、重启服务；重启后由 `ConsumePending` 确认或回滚。需 Windows 实机验证。
+
+### 5. 远程卸载与 Kill Switch — 已贯通 / 部分实现
+
+- 本地卸载：`axivow-agent purge` 移除 Hook、Mods、服务、身份、事件队列与策略缓存。
+- 远程卸载：Agent 先移除 Hook 与 Mods，回报 `SUCCEEDED`；3 秒后清理身份、队列、缓存，停止服务并尝试删除二进制。Windows 删除运行中 exe 可能失败（已忽略并保留服务停止）。
+- Kill Switch：Agent 通过 OS 探针枚举进程，支持 `endpoint` 与 `session` 两种目标。`session` 目标读取 Hook 记录的新鲜 PID（10 分钟内）并校验进程名含 `claude` 后才终止；`agent`/未指定目标返回 `UNSUPPORTED`，不会退化为端点级终止。匹配到进程后 SIGTERM 等待 2 秒再 SIGKILL，回报终止数量。
+- `recover` 只记录恢复请求；被终止的进程需用户重新启动。
+
+### 6. Claude Code Mods — 已接线（运行时未验证）
+
+- 守护进程启动只绑定 loopback 的 bridge，capability 持久化到共享目录的 `mods-bridge.json`。
+- `axivow-agent install --mods-state <file>` 安装 Axivow 自有插件目录；卸载只删除带 marker 的目录。
+- 插件 observe-only，不保存策略/设备令牌、不直连 Backend；`verification: unverified`，需真实 Claude Code Mods runtime 实机确认。
+
+### 7. OS 探针 — 已接线（Windows 未实机验证）
+
+- `platform.StartCollectors` 每 5 秒枚举进程、每 15 秒枚举 socket、每 30 秒对账文件（间隔由 `probe.*` YAML 配置）；证据以 `AxivowOSProbe` 事件进入同一 spool。
+- macOS：`ps`/`lsof` 解析，文件观察为轮询（非 FSEvents）。
+- Linux：`/proc` 与 `/proc/net`，inotify（溢出显式跳过），缺权限降级。
+- Windows：Toolhelp32Snapshot、`GetExtendedTcpTable/UdpTable`；文件观察使用 ReadDirectoryChangesW 子树通知，目录不可打开时回退轮询。
+- 并发：Hook 事件文件追加与截断使用文件锁（Unix flock / Windows LockFileEx），避免多 Session 并发写坏 JSONL。
+- 所有平台均为用户态、按权限降级，不承诺完整可见或强制阻断。
+
+### 8. 资产与 Skill 上报 — 已贯通（覆盖有限）
+
+- 发现：Claude Code 安装资产（路径/版本/表面）、用户与项目 settings、MCP、Skill（含插件内 `skills/**/SKILL.md`）、Plugin manifest/组件、Prompt、模型端点（settings 与已知 env）。
+- 凭证边界：MCP env/header 只记键名与存在性；args 中明显凭证参数脱敏；不读取认证库。
+- 多用户：用户级 SourceKey/AssetID 含 home，项目级含 workspace；多 home 合并后按 AssetID 去重。
+- Skill 归档：确定性 tar.gz、50 MiB 上限（`too_large`）、SHA-256、manifest 头、最多 3 次重试；同 hash 幂等。发布脚本把 Mods 源码树摘要写入 `mods_bundle_sha256`。
+- 缺口：单快照 `complete` 仍无法表达逐 scope 完整性；插件 manifest 自定义 `skills` 路径只计数量，实际扫描 `<pluginRoot>/skills`。
+
+### 9. Runtime Session/Trace/策略/DLP — 已贯通（覆盖有限）
+
+- 已实现：Hook/Mods/OS 探针事件进入有界加密 spool → gRPC → `runtime_events`；按 `(installation_id, event_id)` 去重并 ACK；按原生 Session 创建/更新 `agent_sessions`；策略决策写入 `policy_decisions`；队列淘汰上报 `AxivowCoverageGap`。
+- 策略：Backend 用 Ed25519 签名，Agent 校验版本、过期时间、签名后缓存；连接建立时下发，之后每 5 秒检查版本变化并重新下发；策略严格 YAML 解析，`failureMode=open/closed` 与过期语义已实现。
+- 控制命令：Backend 对 `{command_id, action, target_type, target_id, expires, reason}` 签名；Agent 验签、验过期、验目标后才执行，缺少签名直接失败。
+- 离线：Backend 每 30 秒巡检，超过 90 秒无心跳置 `offline`（可由 `agent.*` 配置调整）。
+- Trace：`BuildSpans` 按同 Session 的已知原生事件配对生成 session/turn/tool/subagent/policy span；未闭合的标 `incomplete`，不做跨 Session 或因果推断。
+- DLP：Hook 与 Mods 事件在离开端点前递归脱敏；`PreToolUse` 的 redact 通过 `updatedInput` 执行真实改写，其他控制点只记录 `would_redact`，不伪报。
+- 缺口：无 `session_runs` 表；Span 是由观察事件派生的，不是原始 OTel。
+
+### 10. Skill 评估 — 部分实现
+
+- `axivow-worker` 启动评估 Worker，消费 queued 任务并写静态 findings。
+- AI 检测与 gVisor 沙箱未实现；相关状态应为 `inconclusive`/未配置，不能显示“安全通过”。
+
+### 11. 前端控制台 — 部分实现
+
+- 已有总览、端点与安装向导、资产、评估、检测发现、用户、策略、运行时 Session 与详情、响应动作、审计页面，均调用 Backend API。
+- 工作区中的 `frontend/e2e/`、`playwright.config.ts`、`scripts/e2e.sh` 已被删除（未提交删除），当前没有可运行的自动化 E2E。
+- Session 详情页能展示事件与策略决定，但 spans 永远为空。
+
+### 12. Docker 部署 — 部分实现（偏离）
+
+- `compose.yaml` 当前只有 `postgres`、`api`、`web`：没有 `worker` 与一次性 `migrator` 服务；`axivow-backend` 启动时自行执行迁移。
+- `api` 发布 9443（Agent gRPC，Bearer；可配置 TLS）；8080 仅内网经 NGINX 反代。
+- `nginx.conf` 同时反代管理 API、安装脚本、Agent 注册与 Skill 上传；`client_max_body_size 64m`。
+- `backend.yaml` 增加 `grpc_tls`、`agent.*` 配置；策略签名密钥需预置。
+- 缺口：镜像未构建验证；PostgreSQL 使用浮动 `postgres:18` 标签；浏览器 TLS 未启用而 `cookies_secure: true` 不一致；无健康就绪探针、`compose.production.yaml`、备份/升级脚本；端到端验收未执行。
+
+## 本次自动化验证
+
+- `gofmt -l agent backend api`：无输出。
+- `buf lint` / `buf build`（`api/proto`）：通过。
+- `go build ./...`：通过。
+- `go vet ./...`：通过。
+- `go test -count=1 ./...`：Agent、Backend（含 PostgreSQL 测试）、api 生成包全部通过。
+- 交叉编译：`darwin/arm64`、`darwin/amd64`、`linux/amd64`、`linux/arm64`、`windows/amd64` 全部通过。
+- `docker compose config --quiet`：通过。
+
+## 明确未实现/未验证清单
+
+- 制品签名与 Windows 签名 MSI 分发（当前远程升级由 Agent 自更新器执行，仍需 Windows 实机验证）。
+- Windows 探针、升级与 Kill Switch 的实机验证。
+- `session_runs` 表；Span 为观察事件派生，不是原始 OTel。
+- AI 评估与 gVisor 沙箱评测。
+- 浏览器/部署 TLS、Worker/Migrator Compose 服务、自动化 E2E 与三平台实机验收。

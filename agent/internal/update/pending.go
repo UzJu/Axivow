@@ -1,0 +1,108 @@
+package update
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+)
+
+// Pending 是写入磁盘的待验证标记，daemon 启动时据此确认或回滚。
+type Pending struct {
+	JobID           string    `json:"job_id"`
+	Version         string    `json:"version"`
+	PreviousVersion string    `json:"previous_version"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+// 待验证标记的消费结果状态。
+const (
+	// PendingStatusSuccess 表示新版本已成功启动，标记被确认并删除。
+	PendingStatusSuccess = "success"
+	// PendingStatusRolledBack 表示新版本未生效，已回滚到旧版本。
+	PendingStatusRolledBack = "rolled_back"
+)
+
+// PendingResult 描述 ConsumePending 的处理结果。
+type PendingResult struct {
+	Status string
+	JobID  string
+	// Version 是待验证的新版本。
+	Version string
+	// PreviousVersion 是升级前的版本。
+	PreviousVersion string
+	// RunningVersion 是 daemon 上报的当前运行版本。
+	RunningVersion string
+	// RestoredVersion 是回滚后恢复的版本，仅 RolledBack 时有意义。
+	RestoredVersion string
+}
+
+// ConsumePending 由 daemon 启动时调用：
+//   - pending 不存在：返回 (zero, false, nil)；
+//   - runningVersion 与 pending.Version 一致：确认成功，删除 pending；
+//   - 版本不一致：执行回滚，返回 PendingStatusRolledBack。
+//
+// runningVersion 与 pending.Version 比较时忽略空白和可选的 "v" 前缀。
+func (i *Installer) ConsumePending(runningVersion string) (PendingResult, bool, error) {
+	if i.ExePath == "" {
+		return PendingResult{}, false, errors.New("未指定 ExePath")
+	}
+	p, err := readPending(i.pendingPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return PendingResult{}, false, nil
+	}
+	if err != nil {
+		return PendingResult{}, true, err
+	}
+	res := PendingResult{
+		JobID:           p.JobID,
+		Version:         p.Version,
+		PreviousVersion: p.PreviousVersion,
+		RunningVersion:  strings.TrimSpace(runningVersion),
+	}
+	if normalizeVersion(p.Version) == normalizeVersion(runningVersion) {
+		if err := os.Remove(i.pendingPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return res, true, fmt.Errorf("删除 pending 标记失败: %w", err)
+		}
+		res.Status = PendingStatusSuccess
+		return res, true, nil
+	}
+	restored, rbErr := i.Rollback()
+	if rbErr != nil {
+		return res, true, rbErr
+	}
+	res.Status = PendingStatusRolledBack
+	res.RestoredVersion = restored
+	return res, true, nil
+}
+
+// writePending 原子写入待验证标记（0600）。
+func writePending(path string, p Pending) error {
+	b, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// readPending 读取并校验待验证标记；文件不存在时返回的错误满足 errors.Is(os.ErrNotExist)。
+func readPending(path string) (*Pending, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var p Pending
+	if err := json.Unmarshal(b, &p); err != nil {
+		return nil, fmt.Errorf("pending 标记损坏: %w", err)
+	}
+	if p.Version == "" {
+		return nil, errors.New("pending 标记缺少版本号")
+	}
+	return &p, nil
+}

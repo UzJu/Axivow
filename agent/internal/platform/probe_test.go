@@ -24,9 +24,9 @@ func TestCapabilitiesForOSMatrix(t *testing.T) {
 			CapabilityNetworkSockets:   StateSupported,
 		},
 		"windows": {
-			CapabilityProcessEnumerate: StatePlanned,
-			CapabilityFileWatch:        StatePlanned,
-			CapabilityNetworkSockets:   StatePlanned,
+			CapabilityProcessEnumerate: StateSupported,
+			CapabilityFileWatch:        StateSupported,
+			CapabilityNetworkSockets:   StateSupported,
 		},
 	}
 	for goos, want := range cases {
@@ -47,6 +47,17 @@ func TestCapabilitiesForOSMatrix(t *testing.T) {
 			if capability.Reason == "" {
 				t.Errorf("%s/%s: 缺少 reason", goos, capability.Name)
 			}
+		}
+	}
+}
+
+func TestWindowsCapabilitiesStateRealMachineVerification(t *testing.T) {
+	for _, capability := range CapabilitiesForOS("windows") {
+		if capability.State != StateSupported {
+			t.Errorf("%s: Windows 已有最小实现，状态应为 supported，实际 %q", capability.Name, capability.State)
+		}
+		if !strings.Contains(capability.Reason, "实机验证") {
+			t.Errorf("%s: Windows 能力未实机验证时 Reason 必须注明，实际 %q", capability.Name, capability.Reason)
 		}
 	}
 }

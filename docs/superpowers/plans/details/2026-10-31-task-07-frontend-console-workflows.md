@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | `/login`、`/force-password-change` | username/password 表单；强制改密页不可通过导航绕开 | 会话过期跳回登录；失败统一错误但 rate-limit 显示稍后重试 |
 | `/users`、`/users/:id` | 用户分页、角色标签、启用状态、最近登录/审计 | 新用户显示一次性初始化密码，离开后不再可见；最后一个管理员禁止禁用 |
-| `/endpoints`、`/endpoints/:id` | 在线/离线、版本/OS、最后心跳、资产扫描、Hook/Mods/Probe 能力矩阵、spool backlog | 创建短期 enrollment code、下载包、升级组、撤销证书、查看失败原因 |
+| `/endpoints`、`/endpoints/:id` | 在线/离线、版本/OS、最后心跳、资产扫描、Hook/Mods/Probe 能力矩阵、spool backlog | 创建短期 enrollment code、下载包、升级组、撤销设备令牌、查看失败原因 |
 | `/assets`、`/assets/:id` | AI Agent、Skill、MCP、Plugin、Prompt、ModelEndpoint 分类；Observed/Approved、来源/版本/关系 | 快照部分失败显示覆盖度；不显示 credential value；查看 Skill 原文需要 `assets:content_read` |
 | `/skills/:id` | 文件清单、hash、上传状态、AssessmentRun 和多个 detector findings | `too_large/pending/failed/inconclusive` 显示原因及重试入口；报告证据精确到文件/行 |
 | `/runtime/sessions`、`/runtime/sessions/:id` | Session list + Trace timeline；按端点/用户/产品/风险/时间筛选 | 展示并发 Session 独立视图、字段脱敏、采集缺口；原文正文只对 `runtime:read_sensitive` 展示 |

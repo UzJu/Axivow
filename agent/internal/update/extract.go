@@ -6,14 +6,26 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 )
 
-// ExtractAgentBinary returns the agent executable from a release archive
-// (.tar.gz for unix, .zip for windows). Contents are bounded; only the first
-// matching binary is returned.
+const (
+	// MaxArtifactBytes 是升级包压缩文件的大小上限（256 MiB）。
+	MaxArtifactBytes int64 = 256 << 20
+
+	// MaxBinaryBytes 是解包后可执行文件的大小上限（256 MiB）。
+	MaxBinaryBytes int64 = 256 << 20
+)
+
+// ExtractAgentBinary 从发布归档（unix 用 .tar.gz，windows 用 .zip）中
+// 取出 Agent 可执行文件。归档和解包结果都受 256 MiB 上限约束，
+// 只返回第一个匹配的二进制。
 func ExtractAgentBinary(archive []byte, osName string) ([]byte, error) {
+	if int64(len(archive)) > MaxArtifactBytes {
+		return nil, fmt.Errorf("升级包大小 %d 超过上限 %d", len(archive), MaxArtifactBytes)
+	}
 	if osName == "windows" {
 		return extractZip(archive)
 	}
@@ -43,7 +55,7 @@ func extractTarGz(archive []byte) ([]byte, error) {
 			base = base[i+1:]
 		}
 		if strings.HasPrefix(base, "axivow-agent") {
-			return io.ReadAll(io.LimitReader(tr, 256<<20))
+			return readBounded(tr, MaxBinaryBytes)
 		}
 	}
 }
@@ -64,8 +76,20 @@ func extractZip(archive []byte) ([]byte, error) {
 				return nil, err
 			}
 			defer rc.Close()
-			return io.ReadAll(io.LimitReader(rc, 256<<20))
+			return readBounded(rc, MaxBinaryBytes)
 		}
 	}
 	return nil, errors.New("归档中未找到 Agent 可执行文件")
+}
+
+// readBounded 读取 r，超过 limit 字节时报错而不是静默截断。
+func readBounded(r io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("可执行文件超过 %d 字节上限", limit)
+	}
+	return b, nil
 }

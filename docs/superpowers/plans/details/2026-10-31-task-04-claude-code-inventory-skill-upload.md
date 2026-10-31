@@ -61,7 +61,7 @@ MCP server 含敏感值的 `env`、Header、API key 字段不复制进 Asset JSO
 
 Agent 对 Skill 目录中所有普通文件生成排序后的 tar.gz：path 使用相对 POSIX 路径、禁止 `..`/绝对路径、固定 mtime=0、清除 owner/group、文件 mode 统一为安全值；不跟随 symlink，symlink 作为 link entry 保存但不能指向目录外。包含 Skill 支持文件，不只上传 `SKILL.md`。压缩后计算 `SHA-256`，对每个文件另算 SHA-256，manifest 列路径、大小、mode、hash。
 
-Agent 先在 gRPC AssetSnapshot 声明 SkillVersion `content_state=pending`，后通过 mTLS `PUT /api/v1/agent/skill-contents/{sha256}` 发送 `application/gzip` 完整 archive，Header 包含 `Idempotency-Key` 与字节长度。默认 YAML 限额 50 MiB；超过限额不截断，状态置 `too_large` 并报告大小。连接中断则从头重传；同租户同 hash 已存在返回 204，重复请求不产生副本。Backend 流式写到权限 0600 的临时文件，同时计数/算 hash，全部校验通过后单事务把 `BYTEA`、manifest、asset version 写入 PostgreSQL；临时文件即刻删除。并发上传限额和 body 大小在 YAML 控制。
+Agent 先在 gRPC AssetSnapshot 声明 SkillVersion `content_state=pending`，后通过 HTTPS 并以设备 Bearer 令牌 `PUT /api/v1/agent/skill-contents/{sha256}` 发送 `application/gzip` 完整 archive，Header 包含 `Idempotency-Key` 与字节长度。默认 YAML 限额 50 MiB；超过限额不截断，状态置 `too_large` 并报告大小。连接中断则从头重传；同租户同 hash 已存在返回 204，重复请求不产生副本。Backend 流式写到权限 0600 的临时文件，同时计数/算 hash，全部校验通过后单事务把 `BYTEA`、manifest、asset version 写入 PostgreSQL；临时文件即刻删除。并发上传限额和 body 大小在 YAML 控制。
 
 API 只有拥有 `assets:content_read` 权限的用户可读出 Skill 原文；每次访问记录操作者、endpoint、hash、用途和时间。删除操作先置 tombstone，按保留期清理内容 row；AuditRecord 不保存原文。上传状态为 `pending_uploaded_scanning_scanned_failed_too_large` 之一，Frontend 展示原因为何没有完整内容。
 ## 官方接口参考

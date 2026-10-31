@@ -25,11 +25,15 @@ type Asset struct {
 	OrganizationID string    `json:"-"`
 	AssetType      AssetType `json:"asset_type"`
 	Name           string    `json:"name"`
-	Observed       bool      `json:"observed"`
-	Approved       bool      `json:"approved"`
-	OwnerID        *string   `json:"owner_id"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	// AgentProduct is the AI product this asset belongs to (for example
+	// claude-code or codex). Empty means the producer did not report a product;
+	// it must not be treated as a shared/global asset.
+	AgentProduct string    `json:"agent_product"`
+	Observed     bool      `json:"observed"`
+	Approved     bool      `json:"approved"`
+	OwnerID      *string   `json:"owner_id"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // AssetVersion is an immutable, content-addressed version of an asset.
@@ -56,24 +60,60 @@ type AssetRelationship struct {
 // EndpointAssetObservation is one endpoint's observation of an asset within a
 // source scope.
 type EndpointAssetObservation struct {
-	ID              string    `json:"-"`
-	OrganizationID  string    `json:"-"`
-	EndpointID      string    `json:"endpoint_id"`
-	AssetID         string    `json:"asset_id"`
-	AssetVersionID  *string   `json:"asset_version_id"`
-	SourceScope     string    `json:"source_scope"`
-	SourceKey       string    `json:"source_key"`
-	SourcePath      string    `json:"source_path"`
-	PermissionState string    `json:"permission_state"`
-	State           string    `json:"state"`
-	FirstSeenAt     time.Time `json:"first_seen_at"`
-	LastSeenAt      time.Time `json:"last_seen_at"`
+	ID              string  `json:"-"`
+	OrganizationID  string  `json:"-"`
+	EndpointID      string  `json:"endpoint_id"`
+	AssetID         string  `json:"asset_id"`
+	AssetVersionID  *string `json:"asset_version_id"`
+	AgentProduct    string  `json:"agent_product"`
+	SourceScope     string  `json:"source_scope"`
+	SourceKey       string  `json:"source_key"`
+	SourcePath      string  `json:"source_path"`
+	PermissionState string  `json:"permission_state"`
+	State           string  `json:"state"`
+	// Metadata carries scrubbed Agent evidence (install path, version,
+	// transport, component counts). Never contains credential values.
+	Metadata    map[string]any `json:"metadata,omitempty"`
+	FirstSeenAt time.Time      `json:"first_seen_at"`
+	LastSeenAt  time.Time      `json:"last_seen_at"`
 }
 
-// AssetFilter narrows the asset listing.
+// EndpointAsset is one asset observation scoped to an endpoint, used by the
+// endpoint detail view ("这台主机上有哪些东西").
+type EndpointAsset struct {
+	AssetID         string         `json:"asset_id"`
+	AssetType       AssetType      `json:"asset_type"`
+	Name            string         `json:"name"`
+	AgentProduct    string         `json:"agent_product"`
+	SourceScope     string         `json:"source_scope"`
+	SourceKey       string         `json:"source_key"`
+	SourcePath      string         `json:"source_path"`
+	PermissionState string         `json:"permission_state"`
+	State           string         `json:"state"`
+	Metadata        map[string]any `json:"metadata,omitempty"`
+	Version         string         `json:"version,omitempty"`
+	ContentHash     string         `json:"content_hash,omitempty"`
+}
+
+// EndpointProduct summarizes one AI product's assets on an endpoint. It is
+// aggregated from observed assets and coverage gaps; observations without an
+// agent_product are excluded because their ownership is unknown.
+type EndpointProduct struct {
+	AgentProduct   string `json:"agent_product"`
+	ProductVersion string `json:"product_version"`
+	AdapterVersion string `json:"adapter_version"`
+	AssetCount     int64  `json:"asset_count"`
+	CoverageCount  int64  `json:"coverage_count"`
+}
+
+// AssetFilter narrows the asset listing. AgentProduct and EndpointID match via
+// endpoint observations, so an asset is returned when any observation has the
+// requested product/endpoint.
 type AssetFilter struct {
-	AssetType AssetType
-	Approved  *bool
+	AssetType    AssetType
+	Approved     *bool
+	AgentProduct string
+	EndpointID   string
 }
 
 // SkillContent is the immutable, content-addressed archive of a Skill.
@@ -105,14 +145,31 @@ type AssetStore interface {
 	FindAssetVersionByHash(ctx context.Context, orgID, contentHash string) (string, bool, error)
 	GetAssetRelationships(ctx context.Context, orgID, assetID string) ([]AssetRelationship, error)
 	GetAssetObservations(ctx context.Context, orgID, assetID string) ([]EndpointAssetObservation, error)
+	// EndpointAssets returns the successfully identified assets for one
+	// endpoint: state=observed and permission_state observed or empty. A
+	// non-empty agentProduct narrows the result to one AI product.
+	EndpointAssets(ctx context.Context, orgID, endpointID, agentProduct string) ([]EndpointAsset, error)
+	// EndpointCoverage returns the same endpoint's observations that are not a
+	// successful identification (not_found/unsupported/permission_denied/
+	// removed), so the console can show coverage gaps separately. A non-empty
+	// agentProduct narrows the result to one AI product.
+	EndpointCoverage(ctx context.Context, orgID, endpointID, agentProduct string) ([]EndpointAsset, error)
+	// EndpointProducts aggregates per-product asset and coverage counts for one
+	// endpoint, excluding observations without an agent_product.
+	EndpointProducts(ctx context.Context, orgID, endpointID string) ([]EndpointProduct, error)
+	// ObservedScopes returns the distinct source scopes with at least one
+	// observed observation for one endpoint. A non-empty agentProduct narrows
+	// the result to that product; empty keeps the legacy endpoint-wide behavior.
+	ObservedScopes(ctx context.Context, orgID, endpointID, agentProduct string) ([]string, error)
 	ApproveAsset(ctx context.Context, orgID, assetID string, approved bool, ownerID *string) (Asset, error)
 
 	// UpsertAssetObservation idempotently records an observation and the asset
 	// and version it references.
 	UpsertAssetObservation(ctx context.Context, orgID string, asset Asset, version AssetVersion, obs EndpointAssetObservation) error
 	// TombstoneAbsentObservations marks observations not in presentSourceKeys
-	// as removed for a (endpoint, source_scope) pair.
-	TombstoneAbsentObservations(ctx context.Context, orgID, endpointID, sourceScope string, presentSourceKeys []string) error
+	// as removed for a (endpoint, agent_product, source_scope) pair. An empty
+	// agentProduct keeps the legacy endpoint-wide behavior for older agents.
+	TombstoneAbsentObservations(ctx context.Context, orgID, endpointID, agentProduct, sourceScope string, presentSourceKeys []string) error
 
 	SkillContentExists(ctx context.Context, orgID, sha256 string) (bool, error)
 	StoreSkillContent(ctx context.Context, orgID string, content SkillContent) error

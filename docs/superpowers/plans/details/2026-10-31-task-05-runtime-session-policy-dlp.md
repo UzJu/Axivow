@@ -3,7 +3,7 @@
 - 总体计划：[Axivow 首阶段产品闭环实施计划](../2026-10-31-axivow-phase-1-implementation-plan.md)
 - 共享设计索引：[首阶段功能实现细节](../../../architecture/phase-1-implementation-details.md)
 - 范围依据：[首阶段开发设计](../../../product/phase-1-development-design.md)
-- 前置关系：依赖 Task 1 的事件和策略契约以及 Task 3 的 mTLS/spool 通道；Hook 与 Mods 按版本能力协商。
+- 前置关系：依赖 Task 1 的事件和策略契约以及 Task 3 的设备令牌/spool 通道；Hook 与 Mods 按版本能力协商。
 - 本文是 Task 5 的功能实现细化；通用配置、组织、Agent 无关性、Docker/安全约束以全局文档为准。
 
 ## Task 5: Claude Code Hooks/Mods 运行时、多 Session 和策略执行
@@ -44,7 +44,7 @@
 Claude Settings Hook process ──stdin JSON──> axivow-agent hook 子命令 ─┐
                                                                       ├→ local Policy Engine → 同步 allow/deny/rewrite
 Claude Code Mods (ES module) ──短时 IPC──> axivow-agent daemon ───────┘
-                                                                      └→ normalized Event → encrypted spool → mTLS gRPC
+                                                                      └→ normalized Event → encrypted spool → gRPC（Bearer 令牌）
 ```
 
 - Agent installer 对 `~/.claude/settings.json` 做 JSON AST merge，写入仅属于 Axivow 的 Hook command；marker 用固定 `AXIVOW_MANAGED_HOOK` ID。升级只替换该 marker 对应的 command；卸载只删该 marker。若 Claude Code/管理员 managed settings 禁止 Hook，记录能力 `unsupported/managed_override`，不能覆盖企业配置。
@@ -66,7 +66,7 @@ Trace 以一次模型 turn/调用链为单位，Span 关联 Prompt→model-turn�
 
 Hook/Mods 决策同步处理在本机，网络不参与判定。流程为：读取已验签策略快照→校验当前 capability/control point→匹配规则→产生 Decision→把最小化的脱敏事件 append 到本地队列→返回 Claude 规定的 JSON/退出码。队列使用有界分段加密文件，平台密钥由 OS 权限存储；默认最多 512 MiB、保留 7 天，磁盘写满时先清除已 ACK 段，再按“最旧已脱敏观察事件”淘汰，记录 `events_dropped` 计数和时间范围，绝不删未 ACK Block Decision 后仍报告完整性。gRPC ACK 只删除连续 acked sequence 以前的段。
 
-Agent 双向流连接带 mTLS、心跳 ping、指数退避 1s→60s + jitter。恢复后先发 `last_acked_sequence` 和 capabilities，再批量续传；Backend 返回已接收 event IDs/最大连续序号。网络故障不影响已缓存策略下的本地 Observe/Block。策略签名/有效期失效时，Observe 继续运行；Block 的默认 `failure_mode=open` 并上报告警，安全管理员可对明确控制点配置 `closed`，但该配置要在策略 UI 明示业务中断风险。
+Agent 双向流连接带设备 Bearer 令牌、心跳 ping、指数退避 1s→60s + jitter。恢复后先发 `last_acked_sequence` 和 capabilities，再批量续传；Backend 返回已接收 event IDs/最大连续序号。网络故障不影响已缓存策略下的本地 Observe/Block。策略签名/有效期失效时，Observe 继续运行；Block 的默认 `failure_mode=open` 并上报告警，安全管理员可对明确控制点配置 `closed`，但该配置要在策略 UI 明示业务中断风险。
 
 #### 5.4 平台策略格式与行为
 

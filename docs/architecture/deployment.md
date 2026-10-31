@@ -21,7 +21,7 @@ Axivow 自有 Go 服务配置统一使用严格校验的 YAML。NGINX/PostgreSQL
 | Compose 服务/执行边界 | 镜像与职责 | 网络和数据边界 |
 | --- | --- | --- |
 | `web` | Vite 构建静态产物，复制到 NGINX Unprivileged 镜像；单一 Web 入口，提供 Console，并将 `/api/v1/` 转发给 API | 运行非 root；只发布 HTTPS Web 端口；不接数据库 |
-| `api` | `axivow/backend` 镜像中的 Go API Server；提供管理 REST 和 Agent gRPC | REST 只允许 `web` 内网访问；Agent gRPC 使用 TLS/mTLS 独立监听并发布；不挂 Docker Socket |
+| `api` | `axivow/backend` 镜像中的 Go API Server；提供管理 REST 和 Agent gRPC | REST 只允许 `web` 内网访问；Agent gRPC 独立监听并发布，每个 RPC 以每 Agent Bearer 令牌认证；不挂 Docker Socket |
 | `worker` | 与 API 共用同一 `axivow/backend` OCI 镜像，但以独立命令和容器启动 Go Worker | 无公开入站端口；连接 PostgreSQL 和受控评测服务；绝不直接执行不可信 Skill/Agent 内容 |
 | `gateway`（可选 Compose profile） | 同一 Backend 源码和发布版本中的独立 Gateway 进程/容器；仅企业选择 Gateway 接入时启动 | 独立模型流量入口和受控上游出口；凭证按 secret 单独授权；不与管理 REST 共用外部路由 |
 | `migrator`（一次性任务） | 使用 Backend 镜像中的迁移命令按版本执行 SQL migrations | 只在发布/升级时运行；连接 PostgreSQL；完成后退出，不作为常驻服务 |
@@ -43,7 +43,7 @@ API、Worker、Gateway、Migrator 来自同一 Backend 源码和 OCI 镜像，�
 
 1. Compose 划分 `edge`、`control`、`database` 内部网络；PostgreSQL 仅加入 `database` 私网，Worker/API 按需要连接，不为数据库映射宿主机端口。
 2. Web 的 HTTPS 由 NGINX Unprivileged 挂载的证书 Secret 或企业已有反向代理终止；浏览器 REST 请求只经 Web 入口转发到 API，不向浏览器公开 Backend 内部监听地址。
-3. Agent gRPC 是独立 TLS/mTLS 接入端口（默认部署端口 9443）；证书和 CA 通过只读 Secret 文件配置。HTTP/2 和代理透传必须纳入部署验收。
+3. Agent gRPC 是独立接入端口（默认部署端口 9443），每个 RPC 以每 Agent Bearer 令牌认证；不使用 CA 或客户端证书。如直接对端点暴露，须在部署边界终止 TLS，HTTP/2 和代理透传必须纳入部署验收。
 4. Gateway 仅在启用时发布独立模型流量入口；上游访问按组织配置的模型端点 allowlist 出站。Gateway 不改变 Agent 本机 Hook 的可见范围定义。
 5. Sandbox runner 默认无互联网出口。确需调用模型的评测任务通过平台控制的 broker 和低权限短期凭据访问允许的 Provider；不把生产凭证交给被测 Agent/Skill。
 6. 端点 Agent 不在 Docker 中运行；按 macOS、Windows、Linux 原生安装包部署，连接企业发布的 gRPC 入口。
@@ -58,7 +58,7 @@ API、Worker、Gateway、Migrator 来自同一 Backend 源码和 OCI 镜像，�
 2. 将非秘密服务配置放到 `/etc/axivow/`，将凭证和证书放入受控 secret 目录；挂载只读，不提交真实文件到仓库。
 3. 获取并校验发布镜像的签名、SBOM 和 digest；离线部署通过企业镜像仓库导入相同 digest。
 4. 运行 `docker compose -f compose.yaml -f compose.production.yaml config --quiet` 校验 Compose，执行一次性 migrator，再启动 `web`、`api`、`worker`；`gateway` 按需通过 Compose profile 启动。
-5. 验证 Web/API 健康状态、Agent gRPC TLS 握手、数据库持久化、策略和事件链路；首次配置阶段不得把健康探针成功误报为业务功能可用。
+5. 验证 Web/API 健康状态、Agent gRPC Bearer 认证与连接（若 9443 直接暴露，同时验证部署边界 TLS）、数据库持久化、策略和事件链路；首次配置阶段不得把健康探针成功误报为业务功能可用。
 
 升级顺序：先备份 PostgreSQL（含完整 Skill 内容），验证镜像签名/digest，再运行该版本 migrator，最后更新相同版本的 API/Worker/Web/Gateway 容器并执行健康和兼容检查。Compose 单机升级可能有短暂维护窗口，不承诺零停机。数据库迁移不可逆时禁止只回退旧镜像；使用兼容迁移或恢复升级前备份。`docker compose down` 默认保留 named volume；删除数据库卷是破坏性操作，必须通过单独的人工数据清理流程。
 

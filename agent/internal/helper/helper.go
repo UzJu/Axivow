@@ -1,0 +1,185 @@
+// Package helper implements the per-user Agent Helper. The machine service owns
+// the device token and network; the helper runs as the logged-in user, reads
+// the shared policy cache, evaluates synchronous hook decisions and appends
+// events to that user's spool. It never holds a Backend credential.
+package helper
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/UzJu/Axivow/agent/internal/adapter"
+	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
+)
+
+// State is the loopback endpoint and per-user capability written by a running
+// helper so the short-lived Hook process can find it.
+type State struct {
+	URL        string `json:"url"`
+	Capability string `json:"capability"`
+}
+
+// StatePath returns the helper state file for a user config whose event spool
+// is <dir>/events.jsonl.
+func StatePath(eventSpoolPath string) string {
+	return filepath.Join(filepath.Dir(eventSpoolPath), "helper.json")
+}
+
+// NewCapability returns a 32-byte random hex capability.
+func NewCapability() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// LoadState reads an existing helper state. Missing or malformed state is an
+// error: the caller then falls back to local evaluation.
+func LoadState(path string) (State, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return State{}, err
+	}
+	var s State
+	if err := json.Unmarshal(data, &s); err != nil {
+		return State{}, err
+	}
+	if err := ValidateState(s); err != nil {
+		return State{}, err
+	}
+	return s, nil
+}
+
+// LoadOrCreateState reuses the capability across helper restarts so a hook that
+// caches nothing still authenticates after the helper rebinds its port.
+func LoadOrCreateState(path string) (State, error) {
+	if s, err := LoadState(path); err == nil {
+		return s, nil
+	}
+	capability, err := NewCapability()
+	if err != nil {
+		return State{}, err
+	}
+	s := State{URL: "", Capability: capability}
+	if err := SaveState(path, s); err != nil {
+		return State{}, err
+	}
+	return s, nil
+}
+
+// SaveState writes the state atomically with 0600 permissions.
+func SaveState(path string, s State) error {
+	if err := ValidateState(s); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".helper-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
+// ValidateState rejects non-loopback URLs: the helper is a local IPC endpoint.
+func ValidateState(s State) error {
+	if strings.TrimSpace(s.Capability) == "" {
+		return errors.New("helper capability 为空")
+	}
+	if s.URL == "" {
+		return nil // 尚未启动，允许写入 capability
+	}
+	if !strings.HasPrefix(s.URL, "http://127.0.0.1:") && !strings.HasPrefix(s.URL, "http://[::1]:") {
+		return fmt.Errorf("helper URL 必须是 loopback: %q", s.URL)
+	}
+	return nil
+}
+
+// RecordUnavailable appends a coverage-gap event when the Hook had to fall back
+// to local evaluation because the helper was unreachable.
+func RecordUnavailable(spoolPath, product, adapterVersion, instanceID string, cause error) {
+	if spoolPath == "" || cause == nil {
+		return
+	}
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	rec := agentruntime.EventRecord{
+		EventID:         hex.EncodeToString(b),
+		NativeEventName: "AxivowHelperUnavailable",
+		AgentProduct:    product,
+		AdapterVersion:  adapterVersion,
+		Surface:         "cli",
+		AgentInstanceID: instanceID,
+		Fields: map[string]any{
+			"reason": "helper_unavailable",
+			"error":  cause.Error(),
+		},
+		ObservedAt: time.Now().UTC(),
+	}
+	_ = agentruntime.AppendEventRecord(spoolPath, rec)
+}
+
+// Evaluate sends one raw hook payload to the user's helper for the named
+// product and returns the native decision bytes. The timeout is deliberately
+// short: hook latency must never dominate the AI client's own budget.
+func Evaluate(statePath string, product adapter.ProductID, payload []byte, timeout time.Duration) ([]byte, error) {
+	state, err := LoadState(statePath)
+	if err != nil {
+		return nil, err
+	}
+	if state.URL == "" {
+		return nil, errors.New("helper 尚未就绪")
+	}
+	client := &http.Client{Timeout: timeout}
+	req, err := http.NewRequest(http.MethodPost, state.URL+"/v1/hook", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-axivow-capability", state.Capability)
+	if product != "" {
+		req.Header.Set("x-axivow-agent-product", string(product))
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("helper 返回 %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return body, nil
+}

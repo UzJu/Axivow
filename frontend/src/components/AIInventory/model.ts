@@ -1,0 +1,525 @@
+import type {
+  EndpointAsset,
+  EndpointInventory,
+  InventoryProduct,
+  ProbeEvent,
+} from '@/pages/endpoints/service';
+import type { Endpoint } from '@/services/ant-design-pro/api';
+
+/** Stable group id for components that carry no explicit agent_product. */
+export const UNATTRIBUTED_ID = 'unattributed';
+export const UNATTRIBUTED_LABEL = '未归属资产';
+
+export const productNames: Record<string, string> = {
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  cursor: 'Cursor',
+  'gemini-cli': 'Gemini CLI',
+  openclaw: 'OpenClaw',
+  hermes: 'Hermes',
+};
+export const kindNames: Record<string, string> = {
+  agent: 'AI Agent',
+  skill: 'Skill',
+  mcp_server: 'MCP',
+  plugin: '插件',
+  prompt: '指令',
+  hook: 'Hook',
+  workspace: '工作区',
+  model_endpoint: '模型端点',
+};
+export const productName = (id: string) => productNames[id] ?? id;
+
+/** Muted, instrument-panel colors for component composition. */
+export const typeColors: Record<string, string> = {
+  skill: '#C4633E',
+  mcp_server: '#2F6F6A',
+  plugin: '#6B5BD2',
+  model_endpoint: '#3155D9',
+  prompt: '#8A6D3B',
+  hook: '#A3446B',
+  workspace: '#5C6672',
+};
+
+const compositionOrder = [
+  'skill',
+  'mcp_server',
+  'plugin',
+  'model_endpoint',
+  'prompt',
+  'hook',
+  'workspace',
+];
+
+export type CompositionSegment = {
+  type: string;
+  label: string;
+  count: number;
+  color: string;
+};
+
+/**
+ * Component mix for one product or endpoint. Installations are not components,
+ * so `agent` is excluded; unknown types are appended in a neutral color.
+ */
+export function composition(assets: EndpointAsset[]): CompositionSegment[] {
+  const byType = new Map<string, number>();
+  for (const asset of uniqueAssets(assets)) {
+    if (asset.asset_type === 'agent') continue;
+    byType.set(asset.asset_type, (byType.get(asset.asset_type) ?? 0) + 1);
+  }
+  const ordered = [
+    ...compositionOrder.filter((type) => byType.has(type)),
+    ...[...byType.keys()].filter((type) => !compositionOrder.includes(type)),
+  ];
+  return ordered
+    .map((type) => ({
+      type,
+      label: kindNames[type] ?? type,
+      count: byType.get(type) ?? 0,
+      color: typeColors[type] ?? '#9AA3AD',
+    }))
+    .sort((a, b) => b.count - a.count);
+}
+
+const permissionNames: Record<string, string> = {
+  observed: '已观测',
+  permission_denied: '无权限',
+  not_found: '未发现',
+  unsupported: '不支持',
+  removed: '已移除',
+};
+
+export function permissionLabel(state?: string): string {
+  if (!state) return '已观测';
+  return permissionNames[state] ?? state;
+}
+
+const scopeNames: Record<string, string> = {
+  install: 'CLI 安装',
+  'user-settings': '用户设置',
+  'user-mcp': '用户 MCP',
+  'user-skills': '用户 Skills',
+  'user-plugins': '用户插件',
+  'user-prompts': '用户指令',
+  'user-hooks': '用户 Hook',
+  'user-models': '用户模型',
+  'codex-install': 'Codex 安装',
+  'codex-user-config': 'Codex 配置',
+  'codex-user-skills': 'Codex Skills',
+  'codex-shared-agents': '共享指令',
+  'codex-user-agents': 'Codex 指令',
+};
+
+/** Human label for a source scope such as `user-skills:/Users/kye`. */
+export function scopeLabel(scope?: string): string {
+  if (!scope) return '—';
+  const [prefix] = scope.split(':');
+  if (scopeNames[prefix]) return scopeNames[prefix];
+  if (prefix.startsWith('codex-project-')) return 'Codex 项目';
+  if (prefix.startsWith('codex-')) return 'Codex';
+  if (prefix.startsWith('project-')) return '项目';
+  return prefix;
+}
+
+const providerNames: Record<string, string> = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  deepseek: 'DeepSeek',
+  google: 'Google',
+  gemini: 'Google Gemini',
+  generativelanguage: 'Google Gemini',
+  moonshot: 'Moonshot',
+  aliyun: '阿里云',
+  aliyuncs: '阿里云',
+  dashscope: '阿里云百炼',
+  zhipu: '智谱',
+  bigmodel: '智谱',
+  baidu: '百度',
+  qianfan: '百度千帆',
+  xai: 'xAI',
+  mistral: 'Mistral',
+  groq: 'Groq',
+  openrouter: 'OpenRouter',
+  ollama: 'Ollama',
+  lmstudio: 'LM Studio',
+  azure: 'Azure OpenAI',
+  siliconflow: '硅基流动',
+  volcengine: '火山引擎',
+  ark: '火山方舟',
+  together: 'Together AI',
+  fireworks: 'Fireworks',
+  deepinfra: 'DeepInfra',
+  cohere: 'Cohere',
+  perplexity: 'Perplexity',
+  minimax: 'MiniMax',
+  hunyuan: '腾讯混元',
+  tencent: '腾讯',
+  localhost: '本地服务',
+};
+
+function metaString(meta: Record<string, unknown> | undefined, key: string) {
+  const value = meta?.[key];
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function hostOf(url: string): string {
+  if (!url) return '';
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/** `api.deepseek.com` → `deepseek`; `generativelanguage.googleapis.com` → `google`. */
+function providerKeyFromHost(host: string): string {
+  const parts = host
+    .replace(/^www\./, '')
+    .split('.')
+    .filter(
+      (part) => part && !['api', 'com', 'cn', 'org', 'net'].includes(part),
+    );
+  if (!parts.length) return '';
+  if (parts[0] === 'generativelanguage') return 'google';
+  if (parts[0] === 'dashscope') return 'dashscope';
+  return parts[0];
+}
+
+function prettyProvider(value: string): string {
+  const key = value.trim().toLowerCase();
+  if (!key) return '';
+  return providerNames[key] ?? value.trim();
+}
+
+/** Resolve the provider behind a model endpoint without inventing one. */
+export function endpointProvider(asset: EndpointAsset): string {
+  const meta = asset.metadata ?? {};
+  const name = metaString(meta, 'name');
+  if (name) return prettyProvider(name);
+  const provider = metaString(meta, 'provider');
+  if (provider && provider !== 'custom') return prettyProvider(provider);
+  const host = hostOf(
+    metaString(meta, 'endpoint') || metaString(meta, 'base_url'),
+  );
+  if (host) {
+    const key = providerKeyFromHost(host);
+    if (key) return prettyProvider(key);
+  }
+  const env = metaString(meta, 'env_var');
+  if (env) {
+    const hint = env
+      .replace(/_(BASE_URL|API_KEY|ENDPOINT|URL|KEY|TOKEN|HOST)$/i, '')
+      .toLowerCase();
+    if (hint) return prettyProvider(hint);
+  }
+  return '';
+}
+
+/**
+ * Model endpoints are stored under their technical key (env var, provider id
+ * or `codex:model`). Show the provider/model a person recognizes instead.
+ */
+export function assetDisplayName(asset: EndpointAsset): string {
+  if (asset.asset_type === 'model_endpoint') {
+    const provider = endpointProvider(asset);
+    const model = metaString(asset.metadata, 'model');
+    if (model && provider) return `${provider} · ${model}`;
+    if (model) return model;
+    if (provider) return provider;
+  }
+  if (asset.name && asset.name !== asset.source_key) return asset.name;
+  if (asset.asset_type === 'model_endpoint') {
+    return endpointProvider(asset) || asset.name;
+  }
+  return asset.name || asset.source_key;
+}
+
+/** Secondary line for a model endpoint: where it points. */
+export function assetSubtitle(asset: EndpointAsset): string {
+  if (asset.asset_type !== 'model_endpoint') return '';
+  return (
+    metaString(asset.metadata, 'endpoint') ||
+    metaString(asset.metadata, 'base_url') ||
+    metaString(asset.metadata, 'env_var')
+  );
+}
+
+const metadataLabels: Record<string, string> = {
+  adapter_version: '适配器版本',
+  agent_product: 'AI 产品',
+  base_url: '基础地址',
+  command: '启动命令',
+  endpoint: '端点地址',
+  env_key: '凭证变量',
+  env_var: '环境变量',
+  install_path: '安装路径',
+  kind: '记录类型',
+  model: '模型',
+  model_provider: '提供方',
+  name: '名称',
+  product_version: '产品版本',
+  provider: '提供方',
+  reason: '说明',
+  source: '采集方式',
+  surface: '运行表面',
+  version_error: '版本错误',
+  wire_api: '协议',
+};
+
+export function metadataLabel(key: string): string {
+  return metadataLabels[key] ?? key;
+}
+
+export const countingNote =
+  '按 asset_id 去重；同一组件在多台终端只计一次，因此产品行相加可能大于合计。';
+
+/**
+ * Resolve an asset's AI Agent product from explicit evidence only.
+ *
+ * Preferred source is the top-level agent_product field; until every backend
+ * version exposes it, fall back to the scrubbed metadata envelope. The legacy
+ * `claude:` source keys identify pre-envelope Claude Code installations.
+ * Assets without explicit evidence stay unattributed: never infer ownership
+ * from host-wide product detection.
+ */
+export function productOf(asset: EndpointAsset): string | undefined {
+  const product = asset.agent_product;
+  if (typeof product === 'string' && product.trim()) return product.trim();
+  const metadataProduct = asset.metadata?.agent_product;
+  if (typeof metadataProduct === 'string' && metadataProduct.trim())
+    return metadataProduct.trim();
+  if (asset.asset_type === 'agent' && asset.source_key.startsWith('claude:'))
+    return 'claude-code';
+  return undefined;
+}
+
+export function productLabel(product?: string): string {
+  return product ? productName(product) : UNATTRIBUTED_LABEL;
+}
+
+export function assetProductVersion(asset: EndpointAsset): string {
+  const version = asset.product_version ?? asset.metadata?.product_version;
+  return typeof version === 'string' ? version.trim() : '';
+}
+
+export function assetVersion(asset: EndpointAsset): string {
+  if (asset.version) return asset.version;
+  const productVersion = assetProductVersion(asset);
+  if (productVersion) return productVersion;
+  const version = asset.metadata?.version;
+  return typeof version === 'string' ? version : '';
+}
+
+/** Deduplicate assets by asset_id across products and endpoints. */
+export function uniqueAssets(assets: EndpointAsset[]): EndpointAsset[] {
+  const unique = new Map<string, EndpointAsset>();
+  for (const asset of assets) unique.set(asset.asset_id, asset);
+  return [...unique.values()];
+}
+
+export function counts(assets: EndpointAsset[]) {
+  const values = uniqueAssets(assets);
+  const ofType = (type: string) =>
+    values.filter((asset) => asset.asset_type === type).length;
+  return {
+    skill: ofType('skill'),
+    mcp: ofType('mcp_server'),
+    plugin: ofType('plugin'),
+    agent: ofType('agent'),
+    total: values.length,
+  };
+}
+
+/** Unique component count, excluding AI Agent installation surfaces. */
+export function componentCount(assets: EndpointAsset[]): number {
+  return uniqueAssets(assets.filter((asset) => asset.asset_type !== 'agent'))
+    .length;
+}
+
+export type AgentGroupKind = 'product' | 'unattributed';
+export type AgentGroup = {
+  id: string;
+  kind: AgentGroupKind;
+  assets: EndpointAsset[];
+  installations: EndpointAsset[];
+  versions: string[];
+  coverage: EndpointAsset[];
+  /** Backend product summary, preferred over derived values when present. */
+  summary?: InventoryProduct;
+};
+
+function groupRank(group: AgentGroup) {
+  return group.kind === 'product' ? 0 : 1;
+}
+
+/**
+ * Group one endpoint's observations by explicit agent_product.
+ *
+ * Only Agent assets with permission_state=observed count as installation
+ * surfaces. Assets without agent_product go to a single unattributed group
+ * that is not an AI Agent product. Coverage gaps are grouped the same way;
+ * explicit products in coverage (or the backend products summary) may create
+ * a product group so unreadable evidence is not silently dropped.
+ */
+export function groupAgents(
+  assets: EndpointAsset[],
+  coverage: EndpointAsset[] = [],
+  products: InventoryProduct[] = [],
+): AgentGroup[] {
+  const groups = new Map<string, AgentGroup>();
+  const ensure = (requested?: string): AgentGroup => {
+    // `local` was an older client-side fallback, never an AI Agent product.
+    const product = requested === 'local' ? undefined : requested;
+    const id = product ?? UNATTRIBUTED_ID;
+    let group = groups.get(id);
+    if (!group) {
+      group = {
+        id,
+        kind: product ? 'product' : 'unattributed',
+        assets: [],
+        installations: [],
+        versions: [],
+        coverage: [],
+      };
+      groups.set(id, group);
+    }
+    return group;
+  };
+  for (const asset of assets) {
+    const group = ensure(productOf(asset));
+    group.assets.push(asset);
+    if (asset.asset_type === 'agent' && asset.permission_state === 'observed')
+      group.installations.push(asset);
+  }
+  for (const item of coverage) ensure(productOf(item)).coverage.push(item);
+  // The backend summary is authoritative for the product list when present:
+  // it may include a product whose only evidence is a coverage gap.
+  for (const summary of products) {
+    const id = summary?.agent_product?.trim();
+    if (!id) continue;
+    const group = groups.get(id);
+    if (group) {
+      group.summary = summary;
+      continue;
+    }
+    if (!summary.asset_count && !summary.coverage_count) continue;
+    ensure(id).summary = summary;
+  }
+  for (const group of groups.values()) {
+    const summaryVersion = group.summary?.product_version?.trim();
+    const derived = [
+      ...new Set(
+        group.installations
+          .map((asset) => assetProductVersion(asset))
+          .filter(Boolean),
+      ),
+    ];
+    group.versions = summaryVersion ? [summaryVersion] : derived;
+  }
+  return [...groups.values()].sort(
+    (a, b) => groupRank(a) - groupRank(b) || a.id.localeCompare(b.id),
+  );
+}
+
+export function productGroups<T extends AgentGroup>(groups: T[]): T[] {
+  return groups.filter(
+    (group) => group.kind === 'product' && group.id !== 'local',
+  );
+}
+
+export function unattributedGroup<T extends AgentGroup>(
+  groups: T[],
+): T | undefined {
+  return groups.find((group) => group.kind === 'unattributed');
+}
+
+export function groupComponentCount(group: AgentGroup): number {
+  if (typeof group.summary?.asset_count === 'number') {
+    // The backend asset_count covers every identified asset for the product,
+    // including Agent installation surfaces; the card reports those separately.
+    const installationIds = new Set(
+      group.installations.map((asset) => asset.asset_id),
+    );
+    return Math.max(0, group.summary.asset_count - installationIds.size);
+  }
+  return componentCount(group.assets);
+}
+
+export function groupCoverageCount(group: AgentGroup): number {
+  return group.summary?.coverage_count ?? group.coverage.length;
+}
+
+export type CatalogEndpoint = {
+  endpoint: Endpoint;
+  assets: EndpointAsset[];
+  coverage: EndpointAsset[];
+  products?: InventoryProduct[];
+};
+export type CatalogAgent = AgentGroup & { endpoints: CatalogEndpoint[] };
+export function catalogAgents(hosts: CatalogEndpoint[]): CatalogAgent[] {
+  const products = new Map<string, CatalogAgent>();
+  for (const host of hosts)
+    for (const group of groupAgents(
+      host.assets,
+      host.coverage,
+      host.products,
+    )) {
+      let product = products.get(group.id);
+      if (!product) {
+        product = {
+          id: group.id,
+          kind: group.kind,
+          assets: [],
+          installations: [],
+          versions: [],
+          coverage: [],
+          endpoints: [],
+        };
+        products.set(group.id, product);
+      }
+      product.assets.push(...group.assets);
+      product.installations.push(...group.installations);
+      product.coverage.push(...group.coverage);
+      product.versions = [...new Set([...product.versions, ...group.versions])];
+      product.endpoints.push({
+        endpoint: host.endpoint,
+        assets: group.assets,
+        coverage: group.coverage,
+      });
+    }
+  return [...products.values()].sort(
+    (a, b) => groupRank(a) - groupRank(b) || a.id.localeCompare(b.id),
+  );
+}
+
+export function matchesAssets(
+  assets: EndpointAsset[],
+  query: string,
+  coverage: EndpointAsset[] = [],
+) {
+  const q = query.trim().toLowerCase();
+  return [...assets, ...coverage].some((asset) =>
+    [
+      asset.name,
+      assetDisplayName(asset),
+      assetSubtitle(asset),
+      asset.source_path,
+      asset.source_scope,
+      productLabel(productOf(asset)),
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(q),
+  );
+}
+
+/** Probe evidence prefers the event's top-level agent_product over normalized fields. */
+export function probeProduct(probe: ProbeEvent): string {
+  const top = probe.agent_product;
+  if (typeof top === 'string' && top.trim()) return top.trim();
+  const nested = probe.normalized_fields?.agent_product;
+  return typeof nested === 'string' ? nested.trim() : '';
+}
+
+export type InventoryDetail = EndpointInventory;

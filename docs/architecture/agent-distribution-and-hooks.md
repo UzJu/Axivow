@@ -50,7 +50,7 @@ Go 官方每个主版本在出现两个更新主版本前持续获得关键修�
 - **macOS/Linux：**复制一条 `curl` 安装命令。命令下载组织自托管 Control Plane 提供的引导程序；引导程序识别 OS/架构、下载对应已签名包、校验签名/摘要、检查权限与系统版本，然后安装并注册服务。生产脚本需先下载并审阅也应可行，不能要求用户关闭 Gatekeeper、系统代码签名或安全策略。
 - **Windows：**下载并运行已签名 MSI/EXE 安装包，使用管理员权限注册 Windows Service；也支持企业软件分发/Microsoft Intune 等方式批量安装。
 - 安装后创建可查看的状态和诊断命令；配置只写入 Axivow 自有目录，Claude Code 设置采用有所有权标记的增量合并。
-- 注册令牌短时、单次使用并限制组织/用途。不要把长期密钥写入命令行参数、安装日志或 URL 查询串；安装器可交互读取短期令牌，也可由企业软件分发系统安全注入。
+- 注册令牌短时、单次使用并限制组织/用途。不要把长期密钥写入命令行参数、安装日志或 URL 查询串；安装器可交互读取短期令牌，也可由企业软件分发系统安全注入。控制台的一键命令可选择把 15 分钟、单次、单设备的注册码作为 shell 参数以换取免粘贴体验；该码安装后立即失效，仍不得进入 URL、日志或 Agent 自身配置。
 
 `curl | sh` 会直接执行远程脚本，风险高于下载后校验再运行。为了满足“一条命令安装”，引导程序必须固定可信 HTTPS 来源，校验签名元数据和安装包后才提权；界面同时提供逐步下载/校验/执行步骤。Windows 继续使用签名安装包，不要求 PowerShell 执行未校验远程文本。
 
@@ -176,7 +176,17 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - Skill 上传的字节哈希与端点原始内容一致；运行时 DLP 只修改其定义范围内的事件字段；大包限制、上传续传和数据库备份恢复有明确结果。
 - 对经典 33 个 Hook 事件及官方 Mods 事件/API 建立逐版本、逐 CLI/Desktop/VS Code 表面的能力清单；对客户端支持子集逐项验收安装、事件触发、决策和失败语义，不支持项显示不可用并保持其余项运行。
 
-## 官方资料
+## 6. 多产品接入（Codex 首期）
+
+同一终端可以同时安装多个 AI Agent 产品，产品是资产、能力、策略和覆盖度的一等维度。首期在 Claude Code 之外接入 OpenAI Codex CLI，产品 ID 为 `codex`。
+
+- **装配**：Agent 通过 `integration.Registry` 加载所有已知 adapter，按“产品 × home”分别执行发现并各自发送 `AssetSnapshot`；快照携带 `agent_product`，Backend 只在同一产品内做 complete 快照墓碑，避免一个产品的完整扫描删除另一个产品的观测。
+- **资产身份**：Claude Code 现有 asset ID 保持不变；Codex 的 `source_scope` 使用 `codex-` 前缀、`source_key` 使用 `codex:` 前缀。跨工具共享的 `~/.agents/skills`、`AGENTS.md` 按各产品分别记录，不强行合并为同一资产；归属只认显式 `agent_product`，无产品标记的观测进入“未归属”，不按数量推断。
+- **能力与策略**：能力报告按 `(产品, 表面)` 合并，不再整体覆盖；策略 `spec.scope.products` 真正参与决策，事件目录与同步控制点按产品注册。
+- **Codex 采集面（P0，只读）**：CLI 安装与版本；`$CODEX_HOME/config.toml` 的 `mcp_servers`、`model_providers`（只记 base_url 与变量名）、plugins 启停与 hooks 存在性；`~/.agents/skills`、`$CODEX_HOME/skills`、项目 `.agents/skills` 的 `SKILL.md`；`AGENTS.md`/`AGENTS.override.md`；legacy `prompts/*.md`。凭证值、`auth.json`、sessions、history 不读取。
+- **边界**：Codex hooks 运行时采集与阻断尚未接入，能力报告标 unsupported/unknown；plugins 仅解析启停，不扫描插件缓存 manifest；Desktop/IDE 安装表面证据不足时标 unknown。
+- **依赖**：Codex 配置为 TOML，新增 `github.com/BurntSushi/toml`（纯 Go、BSD-2-Clause）只读解析；不改变其他配置的 YAML 约定。
+
 
 - [Go release history and support policy](https://go.dev/doc/devel/release)
 - [Go minimum requirements](https://go.dev/wiki/MinimumRequirements)

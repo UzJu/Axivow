@@ -2,7 +2,11 @@ package claudecode
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	goruntime "runtime"
 	"time"
@@ -21,6 +25,33 @@ var synchronousEvents = map[string]bool{
 // versionPattern extracts a semver-ish version from `claude --version`.
 var versionPattern = regexp.MustCompile(`\d+\.\d+\.\d+`)
 
+// SettingsPath returns the user-level Claude Code settings file for home.
+// An empty home falls back to the current user's home directory.
+func SettingsPath(home string) string {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	return filepath.Join(home, ".claude", "settings.json")
+}
+
+// ClaudeInstanceID is a stable identifier for the Claude Code installation in
+// the given user home. It is intentionally not the Axivow installation ID: one
+// machine can host several Claude installs, and session correlation must not
+// merge them. Passing the current user's home preserves the existing ID.
+func ClaudeInstanceID(home string) string {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	key := home + "|"
+	if path, err := exec.LookPath("claude"); err == nil {
+		key += path
+	} else {
+		key += "claude"
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "claude-" + hex.EncodeToString(sum[:8])
+}
+
 // DetectVersion probes the installed Claude Code version with a short timeout.
 // A missing binary or timeout returns ("", reason) rather than a guessed value.
 func DetectVersion() (string, string) {
@@ -36,13 +67,13 @@ func DetectVersion() (string, string) {
 	return "", "claude --version 输出中没有版本号"
 }
 
-// Capabilities reports, per registered event, what Axivow can do on this
-// endpoint. It never claims a capability that has not been implemented; Block
-// is only advertised for validated synchronous control points.
-func Capabilities(settingsPath string) []adapter.Capability {
+// Capabilities reports, per registered event, what Axivow can do for the user
+// home. It never claims a capability that has not been implemented; Block is
+// only advertised for validated synchronous control points.
+func Capabilities(home string) []adapter.Capability {
 	version, versionReason := DetectVersion()
 	surface := runtime.DetectSurface()
-	hooksDisabled := ensureHooksAllowed(settingsPath) != nil
+	hooksDisabled := ensureHooksAllowed(SettingsPath(home)) != nil
 
 	caps := make([]adapter.Capability, 0, len(managedEvents)+5)
 	caps = append(caps, adapter.Capability{
@@ -61,6 +92,17 @@ func Capabilities(settingsPath string) []adapter.Capability {
 			capability.State = adapter.CapabilityUnsupported
 			capability.Reason = "hooks disabled by settings or managed policy"
 			capability.Actions = nil
+		case version == "":
+			// Without a detected client version we cannot prove this event
+			// exists on the installed build; report unknown instead of
+			// advertising a capability we have not verified.
+			capability.State = adapter.CapabilityUnknown
+			capability.Reason = "未探测到 Claude Code 版本，无法确认该事件可用"
+			capability.Actions = nil
+		case event == "PreToolUse":
+			capability.State = adapter.CapabilitySupported
+			// PreToolUse 是唯一已验证的同步改写控制点（updatedInput）。
+			capability.Actions = []string{"observe", "block", "redact"}
 		case synchronousEvents[event]:
 			capability.State = adapter.CapabilitySupported
 			capability.Actions = []string{"observe", "block"}

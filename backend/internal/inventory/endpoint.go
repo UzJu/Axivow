@@ -66,6 +66,15 @@ type Endpoint struct {
 	CreatedAt       time.Time      `json:"created_at"`
 }
 
+// EndpointHeartbeat 是 Agent 心跳上报的观测字段。策略版本和 spool 深度
+// 由 Agent 自行上报，服务端只负责落库，不据此推断安全状态。
+type EndpointHeartbeat struct {
+	Status        EndpointStatus
+	AgentVersion  string
+	PolicyVersion string
+	SpoolDepth    int64
+}
+
 // EndpointFilter narrows the endpoint listing.
 type EndpointFilter struct {
 	Status  EndpointStatus
@@ -108,11 +117,14 @@ type EnrollmentToken struct {
 // AgentRelease is a signed, versioned per-OS agent artifact manifest. YAML
 // tags match release-index.yaml produced by the release pipeline.
 type AgentRelease struct {
-	Version          string `yaml:"version" json:"version"`
-	OS               string `yaml:"os" json:"os"`
-	Arch             string `yaml:"arch" json:"arch"`
-	Artifact         string `yaml:"artifact" json:"artifact"`
-	FileSHA256       string `yaml:"file_sha256" json:"file_sha256"`
+	Version    string `yaml:"version" json:"version"`
+	OS         string `yaml:"os" json:"os"`
+	Arch       string `yaml:"arch" json:"arch"`
+	Artifact   string `yaml:"artifact" json:"artifact"`
+	FileSHA256 string `yaml:"file_sha256" json:"file_sha256"`
+	// FileSignature is a detached base64 signature over the artifact bytes
+	// (RSA/ECDSA SHA-256), verified by the installer with a pinned public key.
+	FileSignature    string `yaml:"file_signature,omitempty" json:"file_signature,omitempty"`
 	SigningIdentity  string `yaml:"signing_identity" json:"signing_identity"`
 	MinAgentVersion  string `yaml:"min_agent_version" json:"min_agent_version"`
 	ModsBundleSHA256 string `yaml:"mods_bundle_sha256" json:"mods_bundle_sha256"`
@@ -153,6 +165,12 @@ type Store interface {
 	// endpoint. Revoked or uninstalled endpoints are not returned.
 	GetAgentInstallationByToken(ctx context.Context, tokenHash string) (AgentInstallation, error)
 	TouchEndpoint(ctx context.Context, orgID, endpointID string, status EndpointStatus, agentVersion string) error
+	// RecordHeartbeat 记录一次心跳：更新状态、last_heartbeat_at/last_seen_at，
+	// 并落库 Agent 上报的 policy_version 与 spool_depth。
+	RecordHeartbeat(ctx context.Context, orgID, endpointID string, hb EndpointHeartbeat) error
+	// MarkStaleEndpointsOffline 把指定组织内超过 threshold 未心跳的 online
+	// 端点置为 offline，保留 last_seen_at，并返回受影响的行数。
+	MarkStaleEndpointsOffline(ctx context.Context, orgID string, threshold time.Duration) (int64, error)
 	SetEndpointStatus(ctx context.Context, orgID, endpointID string, status EndpointStatus) error
 	SetEndpointCapabilities(ctx context.Context, orgID, endpointID string, caps []Capability) error
 

@@ -54,9 +54,18 @@ func (s *server) handleGetSessionTrace(w http.ResponseWriter, r *http.Request) {
 	if decisions == nil {
 		decisions = []runtime.Decision{}
 	}
+	runs, err := s.runtime.SessionRuns(r.Context(), p.User.OrganizationID, sess.ID)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话 run 失败")
+		return
+	}
+	if runs == nil {
+		runs = []runtime.SessionRun{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"session":          sess,
-		"spans":            []any{},
+		"runs":             runs,
+		"spans":            runtime.BuildSpans(sess.ID, events, decisions),
 		"events":           events,
 		"policy_decisions": decisions,
 	})

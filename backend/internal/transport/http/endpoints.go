@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
 
 func (s *server) handleListEndpoints(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +37,72 @@ func (s *server) handleGetEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, endpoint)
+}
+
+// handleGetEndpointInventory returns one endpoint plus everything observed on
+// that host: successfully identified assets, coverage gaps (not_found/
+// unsupported/permission_denied/removed observations), per-product counts and
+// recent OS probe evidence. The console uses it for the endpoint detail drawer
+// ("这台主机上有哪些东西"). Only assets belongs in the asset list; coverage is
+// displayed separately so unreadable or vanished scopes are not mistaken for
+// identified assets. An optional agent_product query parameter narrows assets
+// and coverage to one AI product.
+func (s *server) handleGetEndpointInventory(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	endpointID := r.PathValue("id")
+	agentProduct := r.URL.Query().Get("agent_product")
+	endpoint, err := s.inventory.GetEndpoint(r.Context(), p.User.OrganizationID, endpointID)
+	if err != nil {
+		if errors.Is(err, inventory.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "not_found", "端点不存在")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点失败")
+		return
+	}
+	assets := []inventory.EndpointAsset{}
+	coverage := []inventory.EndpointAsset{}
+	products := []inventory.EndpointProduct{}
+	if s.assets != nil {
+		if assets, err = s.assets.EndpointAssets(r.Context(), p.User.OrganizationID, endpointID, agentProduct); err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点资产失败")
+			return
+		}
+		if assets == nil {
+			assets = []inventory.EndpointAsset{}
+		}
+		if coverage, err = s.assets.EndpointCoverage(r.Context(), p.User.OrganizationID, endpointID, agentProduct); err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点覆盖缺口失败")
+			return
+		}
+		if coverage == nil {
+			coverage = []inventory.EndpointAsset{}
+		}
+		if products, err = s.assets.EndpointProducts(r.Context(), p.User.OrganizationID, endpointID); err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点产品摘要失败")
+			return
+		}
+		if products == nil {
+			products = []inventory.EndpointProduct{}
+		}
+	}
+	probes := []runtime.StoredEvent{}
+	if s.runtime != nil && r.URL.Query().Get("include_probes") != "false" {
+		if probes, err = s.runtime.EndpointEvents(r.Context(), p.User.OrganizationID, endpointID, "AxivowOSProbe", 200); err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点进程证据失败")
+			return
+		}
+		if probes == nil {
+			probes = []runtime.StoredEvent{}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"endpoint": endpoint,
+		"assets":   assets,
+		"coverage": coverage,
+		"products": products,
+		"probes":   probes,
+	})
 }
 
 func (s *server) handleListEndpointGroups(w http.ResponseWriter, r *http.Request) {

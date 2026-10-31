@@ -27,8 +27,9 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // AgentControlService is the bidirectional streaming control channel between an
-// enrolled Endpoint Agent and the Control Plane. The Agent dials over mTLS with
-// its device client certificate; the first upstream frame MUST be AgentHello.
+// enrolled Endpoint Agent and the Control Plane. Every RPC carries a per-Agent
+// device Bearer token; the first upstream frame MUST be AgentHello. Transport
+// TLS is optional and configured by the deployment.
 // All field numbers and message names are frozen once released; additive,
 // optional fields are the only compatible change. Never reuse a field number
 // or enum value.
@@ -62,8 +63,9 @@ type AgentControlService_ConnectClient = grpc.BidiStreamingClient[AgentMessage, 
 // for forward compatibility.
 //
 // AgentControlService is the bidirectional streaming control channel between an
-// enrolled Endpoint Agent and the Control Plane. The Agent dials over mTLS with
-// its device client certificate; the first upstream frame MUST be AgentHello.
+// enrolled Endpoint Agent and the Control Plane. Every RPC carries a per-Agent
+// device Bearer token; the first upstream frame MUST be AgentHello. Transport
+// TLS is optional and configured by the deployment.
 // All field numbers and message names are frozen once released; additive,
 // optional fields are the only compatible change. Never reuse a field number
 // or enum value.

@@ -136,12 +136,112 @@ ON CONFLICT (installation_id, event_id) DO NOTHING`,
 			continue
 		}
 		inserted++
+		if sessionID != nil && e.SessionRunID != "" {
+			if err := upsertSessionRun(ctx, tx, orgID, *sessionID, e); err != nil {
+				return 0, err
+			}
+		}
 		s.recordDecision(ctx, tx, orgID, sessionID, e)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
 	return inserted, nil
+}
+
+// upsertSessionRun records a run boundary and closes runs when the session
+// ends. A new SessionStart supersedes older still-open runs for the same
+// session; duplicate event ids never reach this point because the caller
+// checks RowsAffected.
+func upsertSessionRun(ctx context.Context, tx pgx.Tx, orgID, sessionID string, e runtime.Event) error {
+	var exists bool
+	if err := tx.QueryRow(ctx, `
+SELECT EXISTS (SELECT 1 FROM session_runs WHERE session_id = $1 AND run_id = $2)`,
+		sessionID, e.SessionRunID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		// A newly observed run id is a new boundary (start/resume/fork/compact):
+		// close any still-open runs before inserting it.
+		if _, err := tx.Exec(ctx, `
+UPDATE session_runs SET ended_at = $2, status = 'superseded'
+WHERE session_id = $1 AND ended_at IS NULL`,
+			sessionID, e.ObservedAt); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+INSERT INTO session_runs (organization_id, session_id, run_id, started_at, status)
+VALUES ($1, $2, $3, $4, 'active')
+ON CONFLICT (session_id, run_id)
+DO UPDATE SET started_at = LEAST(session_runs.started_at, EXCLUDED.started_at)`,
+		orgID, sessionID, e.SessionRunID, e.ObservedAt); err != nil {
+		return err
+	}
+	if e.NativeEventName == "SessionEnd" {
+		if _, err := tx.Exec(ctx, `
+UPDATE session_runs SET ended_at = $2, status = 'ended'
+WHERE session_id = $1 AND ended_at IS NULL`, sessionID, e.ObservedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SessionRuns returns the run boundaries for one session in start order.
+func (s *Store) SessionRuns(ctx context.Context, orgID, sessionID string) ([]runtime.SessionRun, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT id, run_id, status, started_at, ended_at, COALESCE(parent_run_id, ''), COALESCE(reason, '')
+FROM session_runs
+WHERE organization_id = $1 AND session_id = $2
+ORDER BY started_at, run_id`, orgID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []runtime.SessionRun
+	for rows.Next() {
+		var r runtime.SessionRun
+		if err := rows.Scan(&r.ID, &r.RunID, &r.Status, &r.StartedAt, &r.EndedAt, &r.ParentRunID, &r.Reason); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// EndpointEvents returns the most recent events for one endpoint, optionally
+// filtered by native event name. Used by the endpoint detail view for OS probe
+// evidence (process/socket/file) and other runtime observations.
+func (s *Store) EndpointEvents(ctx context.Context, orgID, endpointID, nativeEventName string, limit int) ([]runtime.StoredEvent, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT event_id, sequence, agent_product, surface, native_event_name,
+       normalized_fields, native_payload_json, observed_at
+FROM runtime_events
+WHERE organization_id = $1 AND endpoint_id = $2
+  AND ($3 = '' OR native_event_name = $3)
+ORDER BY observed_at DESC
+LIMIT $4`, orgID, endpointID, nativeEventName, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []runtime.StoredEvent
+	for rows.Next() {
+		var e runtime.StoredEvent
+		var normalized, payload []byte
+		if err := rows.Scan(&e.EventID, &e.Sequence, &e.AgentProduct, &e.Surface,
+			&e.NativeEventName, &normalized, &payload, &e.ObservedAt); err != nil {
+			return nil, err
+		}
+		e.Normalized = normalized
+		e.NativePayload = payload
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 func sessionSource(source string) string {

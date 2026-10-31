@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -105,5 +106,85 @@ func TestParseLsof(t *testing.T) {
 	}
 	if sockets[1].Protocol != "tcp" {
 		t.Errorf("协议应为 tcp，实际 %q", sockets[1].Protocol)
+	}
+}
+
+func TestParseLsofEmptyAndMalformed(t *testing.T) {
+	if sockets := parseLsof("", "tcp"); len(sockets) != 0 {
+		t.Errorf("空输出应返回空列表: %+v", sockets)
+	}
+	if sockets := parseLsof("\n\n", "udp"); len(sockets) != 0 {
+		t.Errorf("空行应被忽略: %+v", sockets)
+	}
+	// 只有 T 行、未知前缀、缺少 PID、空 n 行：都不应 panic，也不产生无效 socket。
+	out := "TST=ESTABLISHED\nf7\ncapp\nn\npnotapid\nn127.0.0.1:9000\n"
+	sockets := parseLsof(out, "tcp")
+	if len(sockets) != 1 {
+		t.Fatalf("期望 1 个有效 socket，实际 %+v", sockets)
+	}
+	if sockets[0].PID != 0 || sockets[0].LocalAddr != "127.0.0.1:9000" {
+		t.Errorf("缺少 PID 时应保留 0 语义: %+v", sockets[0])
+	}
+}
+
+func TestParseLsofIPv6AndListeners(t *testing.T) {
+	out := "p300\ncnode\nn[::1]:8080\nTST=LISTEN\n" +
+		"p400\ncapp\nn*:5353\n"
+	sockets := parseLsof(out, "udp")
+	if len(sockets) != 2 {
+		t.Fatalf("解析出 %d 个 socket，期望 2 个: %+v", len(sockets), sockets)
+	}
+	if sockets[0].LocalAddr != "[::1]:8080" || sockets[0].RemoteAddr != "" || sockets[0].State != "LISTEN" {
+		t.Errorf("IPv6 监听 socket 解析错误: %+v", sockets[0])
+	}
+	if sockets[1].LocalAddr != "*:5353" || sockets[1].RemoteAddr != "" {
+		t.Errorf("通配监听 socket 解析错误: %+v", sockets[1])
+	}
+}
+
+func TestSplitLsofName(t *testing.T) {
+	local, remote := splitLsofName("[::1]:5000->[::2]:443")
+	if local != "[::1]:5000" || remote != "[::2]:443" {
+		t.Errorf("IPv6 连接拆分错误: %q %q", local, remote)
+	}
+	local, remote = splitLsofName(" *:8080 ")
+	if local != "*:8080" || remote != "" {
+		t.Errorf("监听项拆分错误: %q %q", local, remote)
+	}
+}
+
+func TestParsePSOutput(t *testing.T) {
+	out := "    1     0 /sbin/launchd\n" +
+		"  100     1 /usr/libexec/logd\n" +
+		"  200   100 app with space in name\n" +
+		"garbage\n" +
+		"abc 1 /bin/x\n" +
+		"   0 1 /kernel\n"
+	processes := parsePSOutput(out)
+	if len(processes) != 3 {
+		t.Fatalf("解析出 %d 个进程，期望 3 个: %+v", len(processes), processes)
+	}
+	if processes[0].PID != 1 || processes[0].Executable != "/sbin/launchd" || processes[0].Name != "launchd" {
+		t.Errorf("launchd 解析错误: %+v", processes[0])
+	}
+	if processes[2].PID != 200 || processes[2].Name != "app with space in name" || processes[2].Executable != "" {
+		t.Errorf("含空格名称解析错误: %+v", processes[2])
+	}
+	if got := parsePSOutput(""); len(got) != 0 {
+		t.Errorf("空输出应返回空列表，实际 %+v", got)
+	}
+	if got := parsePSOutput("garbage\n1 2\n"); len(got) != 0 {
+		t.Errorf("无有效行应返回空列表，实际 %+v", got)
+	}
+}
+
+func TestPSErrorPermissionSemantics(t *testing.T) {
+	exitErr := &exec.ExitError{Stderr: []byte("ps: Operation not permitted")}
+	if err := psError(exitErr); !platform.IsPermissionDenied(err) {
+		t.Errorf("权限错误应映射为 permission_denied，实际 %v", err)
+	}
+	plain := errors.New("exec: ps not found")
+	if err := psError(plain); err == nil || platform.IsPermissionDenied(err) {
+		t.Errorf("普通错误不应映射为 permission_denied，实际 %v", err)
 	}
 }
