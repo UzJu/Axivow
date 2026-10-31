@@ -1,5 +1,5 @@
-// Package cursor 是 Cursor 的产品 adapter。当前阶段只做版本探测、能力报告与
-// Axivow 自有集成状态文件：不写 ~/.cursor/hooks.json，也不修改任何 Cursor 文件。
+// Package cursor 是 Cursor 的产品 adapter：版本探测、能力报告、Axivow 自有
+// 集成状态，以及用户级/项目级 hooks.json 的安装与卸载（见 hooksfile.go）。
 package cursor
 
 import (
@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -226,24 +227,68 @@ func Capabilities(home string) []adapter.Capability {
 	}
 }
 
-// IntegrationState is the Axivow-owned marker for a Cursor integration. It is
-// the only file this adapter writes; Cursor's own configuration is untouched.
-// Hook installation into hooks.json belongs to a later task.
-type IntegrationState struct {
-	Product        string    `json:"product"`
-	AdapterVersion string    `json:"adapter_version"`
-	ProductVersion string    `json:"product_version"`
-	InstalledAt    time.Time `json:"installed_at"`
+// ProjectState 记录一个项目根的安装结果与仓库可见性。
+type ProjectState struct {
+	Root       string `json:"root"`
+	Path       string `json:"path"`
+	GitTracked string `json:"git_tracked"`
 }
 
-// NewIntegrationState builds the marker written after a successful install.
+// SkippedRoot 记录因不可用而未安装的项目根（见 hooksfile.go）。
+type SkippedRoot struct {
+	Root   string `json:"root"`
+	Reason string `json:"reason"`
+}
+
+// IntegrationState is the Axivow-owned marker for a Cursor integration. It
+// records which hooks files Axivow installed so Uninstall can clean only its
+// own entries, plus the expected hooks hash for integrity checks.
+type IntegrationState struct {
+	Product        string         `json:"product"`
+	AdapterVersion string         `json:"adapter_version"`
+	ProductVersion string         `json:"product_version"`
+	Scope          string         `json:"scope"`
+	Enabled        bool           `json:"enabled"`
+	FailClosed     bool           `json:"fail_closed"`
+	UserPath       string         `json:"user_path"`
+	Projects       []ProjectState `json:"projects"`
+	Skipped        []SkippedRoot  `json:"skipped"`
+	HooksHash      string         `json:"hooks_hash"`
+	GitTracked     string         `json:"git_tracked"`
+	Reason         string         `json:"reason,omitempty"`
+	InstalledAt    time.Time      `json:"installed_at"`
+}
+
+// NewIntegrationState builds the marker written after an install attempt.
 func NewIntegrationState(productVersion string) IntegrationState {
 	return IntegrationState{
 		Product:        productID,
 		AdapterVersion: adapterVersion,
 		ProductVersion: productVersion,
+		Projects:       []ProjectState{},
+		Skipped:        []SkippedRoot{},
 		InstalledAt:    time.Now().UTC(),
 	}
+}
+
+// ReadIntegrationState reads a previously written marker. A missing file
+// returns (nil, nil); corrupt content returns an error.
+func ReadIntegrationState(path string) (*IntegrationState, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var state IntegrationState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return nil, fmt.Errorf("解析 Cursor 集成状态 %q: %w", path, err)
+	}
+	return &state, nil
 }
 
 // WriteIntegrationState writes (or refreshes) the Axivow-owned state file.

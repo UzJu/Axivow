@@ -169,3 +169,60 @@ state:
 		t.Fatalf("ca_file = %q，期望 %q", cfg.Backend.GRPCTLS.CAFile, ca)
 	}
 }
+
+func TestCursorIntegrationDefaults(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	cursor := cfg.Integrations.Cursor
+	if !cursor.IsEnabled() {
+		t.Fatal("integrations.cursor.enabled 默认应为 true")
+	}
+	if cursor.Scope != "both" {
+		t.Fatalf("scope 默认 = %q，期望 both", cursor.Scope)
+	}
+	if cursor.HookTimeoutSeconds != 10 {
+		t.Fatalf("hook_timeout_seconds 默认 = %d，期望 10", cursor.HookTimeoutSeconds)
+	}
+	if !cursor.AllowUpdatedInput() {
+		t.Fatal("redact_allow_updated_input 默认应为 true")
+	}
+}
+
+func TestCursorIntegrationResolvesProjectRoots(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.yaml")
+	body := minimalYAML + `integrations:
+  cursor:
+    scope: project
+    project_roots: ["../workspace"]
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := filepath.Join(dir, "..", "workspace")
+	if len(cfg.Integrations.Cursor.ProjectRoots) != 1 || cfg.Integrations.Cursor.ProjectRoots[0] != want {
+		t.Fatalf("project_roots = %v，期望 %q", cfg.Integrations.Cursor.ProjectRoots, want)
+	}
+	if got := cfg.CursorProjectRoots(); len(got) != 1 || got[0] != want {
+		t.Fatalf("CursorProjectRoots = %v", got)
+	}
+}
+
+func TestCursorIntegrationRejectsInvalidValues(t *testing.T) {
+	cases := map[string]string{
+		"scope":            "integrations:\n  cursor:\n    scope: global\n",
+		"timeout":          "integrations:\n  cursor:\n    hook_timeout_seconds: 121\n",
+		"timeout-negative": "integrations:\n  cursor:\n    hook_timeout_seconds: -1\n",
+	}
+	for name, extra := range cases {
+		if _, err := Load(writeConfig(t, minimalYAML+extra)); err == nil {
+			t.Fatalf("%s 非法配置应被拒绝", name)
+		}
+	}
+}

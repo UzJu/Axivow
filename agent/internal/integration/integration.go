@@ -38,6 +38,10 @@ type InstallOptions struct {
 	SettingsPath string
 	// ProductStatePath is an Axivow-owned state file for this product.
 	ProductStatePath string
+	// Workspaces are configured project roots injected by the core from
+	// discovery.workspace_roots (or a product-specific override). Products
+	// without project-level integration ignore it.
+	Workspaces []string
 }
 
 // UninstallOptions mirrors InstallOptions for removal.
@@ -47,6 +51,8 @@ type UninstallOptions struct {
 	AxivowConfigPath string
 	SettingsPath     string
 	ProductStatePath string
+	// Workspaces is a fallback for products whose install state is missing.
+	Workspaces []string
 }
 
 // Adapter is everything the Agent core needs from one AI Agent product.
@@ -85,6 +91,15 @@ type HookHandler interface {
 func HookHandlerFor(a Adapter) (HookHandler, bool) {
 	h, ok := a.(HookHandler)
 	return h, ok
+}
+
+// HookGate is the optional ability to reject a hook invocation before any
+// payload is inspected or any decision is written (for example when the
+// product integration is disabled or the client version is below the supported
+// minimum). A disallowed invocation must exit 0 without output so a stale hook
+// entry never blocks the product.
+type HookGate interface {
+	HookAllowed(home string) (allowed bool, reason string)
 }
 
 // Registry holds adapters by product ID. It is safe for concurrent use.

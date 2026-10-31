@@ -87,6 +87,7 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 					AxivowConfigPath: userConfig,
 					SettingsPath:     paths.SettingsPath,
 					ProductStatePath: paths.ProductStatePath,
+					Workspaces:       a.config.CursorProjectRoots(),
 				}); err != nil {
 					failures = append(failures, fmt.Sprintf("%s/%s: %v", home, productID, err))
 				}

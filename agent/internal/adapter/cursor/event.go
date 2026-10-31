@@ -51,13 +51,29 @@ type dedupeEntry struct {
 	ObservedAt time.Time `json:"observed_at"`
 }
 
+// RuntimeOptions 携带由 Agent YAML 控制、影响同步决策输出的运行时开关。
+// 零值等价于默认行为（允许 preToolUse 改写）；调用方必须显式传入配置值。
+type RuntimeOptions struct {
+	// RedactAllowUpdatedInput 对应
+	// integrations.cursor.redact_allow_updated_input。false 时 redact 不得输出
+	// allow+updated_input，必须降级为 deny。
+	RedactAllowUpdatedInput bool
+}
+
 // HandleHook 读取一个 Cursor Hook 事件、本地评估策略、向 stdout 写决策，并把
-// 脱敏事件与策略决定追加到 spoolPath（为空时不写）。
+// 脱敏事件与策略决定追加到 spoolPath（为空时不写）。保留旧签名，默认允许
+// preToolUse 自动改写。
 //
 // 顺序遵循契约：限读 1 MiB → 剥离 BOM → 解析（失败写覆盖缺口）→ normalize →
 // DLP → Decide → 去重 → 记录 → 输出决策。去重命中时跳过 spool 写入，但 stdout
 // 决策照常输出；解析失败或超限时 stdout 保持为空，不把未检查内容上报。
 func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error {
+	return HandleHookWithOptions(stdin, stdout, p, spoolPath, agentInstanceID, RuntimeOptions{RedactAllowUpdatedInput: true})
+}
+
+// HandleHookWithOptions 是 HandleHook 的可配置版本，把配置中的改写开关一路
+// 传到决策输出与事件记录。
+func HandleHookWithOptions(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string, opts RuntimeOptions) error {
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
 	if err != nil {
 		return err
@@ -87,10 +103,10 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		// 去重是抑制重复记录的最佳努力手段：锁或写入失败时宁可重复记录，也不
 		// 让一条真实事件静默消失。
 		if claimErr != nil || fresh {
-			recordHookEvents(spoolPath, event, data, p, dlp, decision, redacted, agentInstanceID)
+			recordHookEvents(spoolPath, event, data, p, dlp, decision, redacted, agentInstanceID, opts)
 		}
 	}
-	return writeDecision(stdout, event, decision, redacted)
+	return writeDecisionWithOptions(stdout, event, decision, redacted, opts.RedactAllowUpdatedInput)
 }
 
 // dedupeKey 用原生事件身份构造去重键：conversation_id、generation_id、
@@ -273,11 +289,11 @@ func writeDedupeEntries(path string, entries []dedupeEntry) error {
 
 // recordHookEvents 把一个观测事件和（命中规则时的）策略决定写入 spool。
 // 传入字段必须是 DLP 脱敏后的结果；原始载荷只以脱敏形式记录。
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, agentInstanceID string) {
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, agentInstanceID string, opts RuntimeOptions) {
 	if agentInstanceID == "" {
 		agentInstanceID = CursorInstanceID("")
 	}
-	emitted := emittedDecision(e, d, redacted)
+	emitted := emittedDecisionWithOptions(e, d, redacted, opts.RedactAllowUpdatedInput)
 	now := time.Now().UTC()
 	fields := make(map[string]any, len(dlp.Fields)+1)
 	for key, value := range dlp.Fields {
