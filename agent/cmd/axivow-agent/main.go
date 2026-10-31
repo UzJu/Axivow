@@ -229,6 +229,11 @@ func runHelperCommand(args []string) {
 		exe, _ := os.Executable()
 		configAbs, _ := filepath.Abs(*configPath)
 		stateDir := filepath.Dir(cfg.PolicyCachePath())
+		hooks := integration.HookSettings{
+			Enabled:        cfg.Integrations.Hermes.Enabled,
+			TimeoutSeconds: cfg.Integrations.Hermes.HookTimeoutSeconds,
+			FailClosed:     cfg.Integrations.Hermes.FailClosed,
+		}
 		for _, agentAdapter := range selected {
 			paths := agentAdapter.Paths(home, stateDir)
 			if err := agentAdapter.Install(integration.InstallOptions{
@@ -237,6 +242,7 @@ func runHelperCommand(args []string) {
 				AxivowConfigPath: configAbs,
 				SettingsPath:     paths.SettingsPath,
 				ProductStatePath: paths.ProductStatePath,
+				Hooks:            hooks,
 			}); err != nil {
 				fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
 			}
@@ -364,8 +370,17 @@ func runManageCommand(cmd string, args []string) {
 		os.Exit(1)
 	}
 	stateDir := filepath.Join(home, ".axivow")
+	var hooks integration.HookSettings
 	if cfg, err := config.Load(configPath); err == nil {
 		stateDir = filepath.Dir(cfg.PolicyCachePath())
+		hooks = integration.HookSettings{
+			Enabled:        cfg.Integrations.Hermes.Enabled,
+			TimeoutSeconds: cfg.Integrations.Hermes.HookTimeoutSeconds,
+			FailClosed:     cfg.Integrations.Hermes.FailClosed,
+		}
+	} else if cmd == "install" {
+		// 配置不可读时无法确认 opt-in；安装按未启用处理，绝不猜测并改写产品配置。
+		fmt.Fprintf(os.Stderr, "Axivow：无法读取配置文件 %q，产品 Hook 安装按 integrations 未启用处理：%v\n", configPath, err)
 	}
 	registry := integration.DefaultAdapters()
 	selected, err := selectedAdapters(registry, agents, *all)
@@ -389,6 +404,7 @@ func runManageCommand(cmd string, args []string) {
 				AxivowConfigPath: configAbs,
 				SettingsPath:     paths.SettingsPath,
 				ProductStatePath: paths.ProductStatePath,
+				Hooks:            hooks,
 			})
 		} else {
 			err = agentAdapter.Uninstall(integration.UninstallOptions{

@@ -25,6 +25,21 @@ type InstallPaths struct {
 	ProductStatePath string
 }
 
+// HookSettings carries the product-neutral shell-hook install inputs from the
+// Agent YAML config. Products without shell hooks ignore them; each adapter
+// stays the owner of what it registers.
+type HookSettings struct {
+	// Enabled is false by default: a product's own configuration is only
+	// rewritten when the deployment explicitly opts in.
+	Enabled bool
+	// TimeoutSeconds is the per-entry hook timeout; adapters apply their own
+	// validated default when it is zero.
+	TimeoutSeconds int
+	// FailClosed is honoured only by products with a verified synchronous
+	// control point; the hook process reads it from AxivowConfigPath.
+	FailClosed bool
+}
+
 // InstallOptions carries per-user install inputs. Adapters must only touch
 // Axivow-owned entries: they never rewrite unrelated user configuration.
 type InstallOptions struct {
@@ -38,6 +53,9 @@ type InstallOptions struct {
 	SettingsPath string
 	// ProductStatePath is an Axivow-owned state file for this product.
 	ProductStatePath string
+	// Hooks carries shell-hook install settings; ignored by products without
+	// shell hooks.
+	Hooks HookSettings
 }
 
 // UninstallOptions mirrors InstallOptions for removal.

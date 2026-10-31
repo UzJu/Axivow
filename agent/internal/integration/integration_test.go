@@ -2,7 +2,9 @@ package integration
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -153,5 +155,85 @@ func TestInstanceIDsDifferPerProductAndHome(t *testing.T) {
 	if NewHermes().InstanceID(homeA) == NewCodex().InstanceID(homeA) ||
 		NewHermes().InstanceID(homeA) == NewClaudeCode().InstanceID(homeA) {
 		t.Fatal("Hermes InstanceID 不应与其他产品相同")
+	}
+}
+
+// hermesInstallOptions 在临时 home 中构造一次 Hermes 安装输入。
+func hermesInstallOptions(home string, enabled bool) (Adapter, InstallOptions) {
+	a := NewHermes()
+	paths := a.Paths(home, filepath.Join(home, ".axivow"))
+	return a, InstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/axivow-agent",
+		AxivowConfigPath: "/etc/axivow/agent.yaml",
+		SettingsPath:     paths.SettingsPath,
+		ProductStatePath: paths.ProductStatePath,
+		Hooks: HookSettings{
+			Enabled:        enabled,
+			TimeoutSeconds: 10,
+			FailClosed:     true,
+		},
+	}
+}
+
+func TestHermesInstallWritesManagedHooks(t *testing.T) {
+	home := t.TempDir()
+	a, opts := hermesInstallOptions(home, true)
+	if err := a.Install(opts); err != nil {
+		t.Fatalf("Hermes Install: %v", err)
+	}
+	data, err := os.ReadFile(opts.SettingsPath)
+	if err != nil {
+		t.Fatalf("读取 Hermes 配置: %v", err)
+	}
+	if got := strings.Count(string(data), "--managed-by axivow"); got != len(hermesadapter.ManagedEvents()) {
+		t.Fatalf("自有条目数量 = %d，期望 %d", got, len(hermesadapter.ManagedEvents()))
+	}
+	if got := strings.Count(string(data), "fail_closed: true"); got != 1 {
+		t.Fatalf("fail_closed 条目数量 = %d，期望 1（仅 pre_tool_call）", got)
+	}
+	if _, err := os.Stat(opts.ProductStatePath); err != nil {
+		t.Fatalf("集成状态文件未写入: %v", err)
+	}
+}
+
+func TestHermesUninstallRemovesManagedHooks(t *testing.T) {
+	home := t.TempDir()
+	a, opts := hermesInstallOptions(home, true)
+	if err := a.Install(opts); err != nil {
+		t.Fatalf("Hermes Install: %v", err)
+	}
+	if err := a.Uninstall(UninstallOptions{
+		Home:             home,
+		ExePath:          opts.ExePath,
+		AxivowConfigPath: opts.AxivowConfigPath,
+		SettingsPath:     opts.SettingsPath,
+		ProductStatePath: opts.ProductStatePath,
+	}); err != nil {
+		t.Fatalf("Hermes Uninstall: %v", err)
+	}
+	data, err := os.ReadFile(opts.SettingsPath)
+	if err != nil {
+		t.Fatalf("读取 Hermes 配置: %v", err)
+	}
+	if strings.Contains(string(data), "--managed-by axivow") {
+		t.Fatal("卸载后仍存在自有条目")
+	}
+	if _, err := os.Stat(opts.ProductStatePath); !os.IsNotExist(err) {
+		t.Fatal("卸载后集成状态文件应被删除")
+	}
+}
+
+func TestHermesInstallDisabledDoesNotTouchConfig(t *testing.T) {
+	home := t.TempDir()
+	a, opts := hermesInstallOptions(home, false)
+	if err := a.Install(opts); err != nil {
+		t.Fatalf("Hermes Install: %v", err)
+	}
+	if _, err := os.Stat(opts.SettingsPath); !os.IsNotExist(err) {
+		t.Fatal("enabled=false 时不得创建或修改 Hermes 配置")
+	}
+	if _, err := os.Stat(opts.ProductStatePath); err != nil {
+		t.Fatalf("集成状态文件未写入: %v", err)
 	}
 }

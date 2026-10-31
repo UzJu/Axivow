@@ -48,3 +48,13 @@ probe:
   process_interval_seconds: 5
   socket_interval_seconds: 15
   file_reconcile_seconds: 30
+integrations:
+  hermes:
+    # 显式 opt-in：默认 false，只有开启后安装才会向 ~/.hermes/config.yaml
+    # 注册 Axivow 自有 shell hooks（命令含 --managed-by axivow）。
+    enabled: true
+    # 写入每个 hook 条目的 timeout（秒），范围 1–120；默认 10。
+    hook_timeout_seconds: 10
+    # true 时只给 pre_tool_call 条目写 fail_closed: true；hook 进程从
+    # --config 读取，不使用命令行开关或环境变量。
+    fail_closed: false
