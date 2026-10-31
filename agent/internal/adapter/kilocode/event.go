@@ -43,10 +43,11 @@ const (
 )
 
 // recordHookEvent 写入一条已脱敏观测事件；命中策略规则时再写一条
-// AxivowPolicyDecision。传入字段必须是 DLP 脱敏后的结果。
-func recordHookEvent(spoolPath string, e HookEvent, policy runtime.Policy, dlp runtime.DLPResult, decision runtime.Decision, instanceID string) {
+// AxivowPolicyDecision。传入字段必须是 DLP 脱敏后的结果。返回观测事件 ID，
+// 供覆盖缺口与后续记录关联。
+func recordHookEvent(spoolPath string, e HookEvent, sessionID, sessionSource string, policy runtime.Policy, dlp runtime.DLPResult, decision runtime.Decision, instanceID string) string {
 	if strings.TrimSpace(spoolPath) == "" {
-		return
+		return ""
 	}
 	if instanceID == "" {
 		instanceID = InstanceID("")
@@ -69,8 +70,8 @@ func recordHookEvent(spoolPath string, e HookEvent, policy runtime.Policy, dlp r
 		ProductVersion:      e.PluginVersion,
 		AdapterVersion:      adapterVersion,
 		Surface:             surfaceOf(e.Surface),
-		NativeSessionID:     e.SessionID,
-		SessionSource:       sessionSource(e.SessionID),
+		NativeSessionID:     sessionID,
+		SessionSource:       sessionSource,
 		NativeToolID:        e.CallID,
 		NativeSchemaVersion: e.Schema,
 		OSUserID:            runtime.OSUserID(),
@@ -84,7 +85,7 @@ func recordHookEvent(spoolPath string, e HookEvent, policy runtime.Policy, dlp r
 	_ = runtime.AppendEventRecord(spoolPath, observed)
 
 	if decision.RuleID == "" {
-		return
+		return observed.EventID
 	}
 	action, execStatus := runtime.DecisionLabelsFor(productID, decision)
 	_ = runtime.AppendEventRecord(spoolPath, runtime.EventRecord{
@@ -94,8 +95,8 @@ func recordHookEvent(spoolPath string, e HookEvent, policy runtime.Policy, dlp r
 		ProductVersion:      e.PluginVersion,
 		AdapterVersion:      adapterVersion,
 		Surface:             surfaceOf(e.Surface),
-		NativeSessionID:     e.SessionID,
-		SessionSource:       sessionSource(e.SessionID),
+		NativeSessionID:     sessionID,
+		SessionSource:       sessionSource,
 		NativeToolID:        e.CallID,
 		NativeSchemaVersion: e.Schema,
 		OSUserID:            runtime.OSUserID(),
@@ -112,16 +113,42 @@ func recordHookEvent(spoolPath string, e HookEvent, policy runtime.Policy, dlp r
 		},
 		ObservedAt: now,
 	})
+	return observed.EventID
 }
 
-// recordCoverageGap 记录一条无法审查输入的覆盖缺口。只写固定概述，绝不携带
-// 原始载荷；写入失败不影响 Hook 的 fail-open 语义。
-func recordCoverageGap(spoolPath, reason, detail, instanceID string) {
+// coverageGapContext 携带可用于关联观测/决策记录的上下文；解析失败时这些字段
+// 可能为空，只有确实可用的值才写入。
+type coverageGapContext struct {
+	SessionID         string
+	ToolName          string
+	TargetEventID     string
+	AfterShapeSkipped int
+}
+
+// recordCoverageGap 记录一条无法审查输入的覆盖缺口。只写固定概述与可用的关联
+// ID，绝不携带原始载荷；写入失败不影响 Hook 的 fail-open 语义。
+func recordCoverageGap(spoolPath, reason, detail, instanceID string, context coverageGapContext) {
 	if strings.TrimSpace(spoolPath) == "" {
 		return
 	}
 	if instanceID == "" {
 		instanceID = InstanceID("")
+	}
+	fields := map[string]any{
+		"reason": reason,
+		"detail": detail,
+	}
+	if context.SessionID != "" {
+		fields["native_session_id"] = context.SessionID
+	}
+	if context.ToolName != "" {
+		fields["tool_name"] = context.ToolName
+	}
+	if context.TargetEventID != "" {
+		fields["target_event_id"] = context.TargetEventID
+	}
+	if reason == gapReasonAfterShapeSkipped {
+		fields["after_shape_skipped"] = context.AfterShapeSkipped
 	}
 	_ = runtime.AppendEventRecord(spoolPath, runtime.EventRecord{
 		EventID:         newEventID(),
@@ -129,12 +156,10 @@ func recordCoverageGap(spoolPath, reason, detail, instanceID string) {
 		AgentProduct:    productID,
 		AdapterVersion:  adapterVersion,
 		Surface:         defaultSurface,
+		NativeSessionID: context.SessionID,
 		OSUserID:        runtime.OSUserID(),
 		AgentInstanceID: instanceID,
-		Fields: map[string]any{
-			"reason": reason,
-			"detail": detail,
-		},
+		Fields:          fields,
 		Coverage: []runtime.FieldCoverage{{
 			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: reason,
 		}},
@@ -172,13 +197,6 @@ func gapDetailFor(reason string) string {
 	default:
 		return "覆盖缺口"
 	}
-}
-
-func sessionSource(sessionID string) string {
-	if strings.TrimSpace(sessionID) == "" {
-		return ""
-	}
-	return "native"
 }
 
 func categoriesOf(dlp runtime.DLPResult) []string {

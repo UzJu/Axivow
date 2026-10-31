@@ -3,6 +3,10 @@
 //
 // 字段映射在 normalize.go；决策输出在 decision.go；spool 记录、覆盖缺口与策略
 // 决定记录在 event.go；心跳在 state.go。
+//
+// 解析策略：Schema/Event/SessionID 等顶层必需字段保持严格；parts、attachments、
+// permission、error、properties 使用容错解析——单个子字段类型不符只丢弃该子字段
+// 并记录“路径 → JSON 类型”，不丢弃整条事件。
 
 package kilocode
 
@@ -89,80 +93,82 @@ type Diagnostics struct {
 // messagePart 只保留 parts 中允许读取的字段：文本与大小。url/正文/路径等
 // 一律不解析，避免 data URL 或附件内容进入内存与事件记录。
 type messagePart struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
-	Size int64  `json:"size"`
+	Type string
+	Text string
+	Size int64
 }
 
 // attachmentSummary 是附件摘要的允许形状：只保留类型、数量、大小。
 type attachmentSummary struct {
-	Type  string `json:"type"`
-	Count int    `json:"count"`
-	Size  int64  `json:"size"`
+	Type  string
+	Count int
+	Size  int64
 }
 
-// permissionEnvelope 只解析 permission 白名单字段；metadata.mcpInput /
-// metadata.commands 完全不进入结构体，解析后即丢弃。
-type permissionEnvelope struct {
-	ID       string   `json:"id"`
-	Type     string   `json:"type"`
-	Patterns []string `json:"patterns"`
-	Reply    string   `json:"reply"`
+// permissionInfo 只保留 permission 白名单字段；metadata.mcpInput/commands 不解析。
+type permissionInfo struct {
+	ID       string
+	Type     string
+	Patterns []string
+	Reply    string
 }
 
-// errorEnvelope 只允许 name / statusCode / retryable；response headers/body
-// 不解析，避免错误响应体中的凭据进入事件记录。
-type errorEnvelope struct {
-	Name       string `json:"name"`
-	StatusCode *int   `json:"statusCode"`
-	Retryable  *bool  `json:"retryable"`
+// errorInfo 只允许 name / statusCode / retryable；response headers/body 不解析。
+type errorInfo struct {
+	Name       string
+	StatusCode *int
+	Retryable  *bool
 }
 
-// propertiesEnvelope 是总线事件属性的白名单子集；sessionID/messageID 等
-// 白名单外键被忽略，session 身份只取信封顶层 session_id。
-type propertiesEnvelope struct {
-	Type      string `json:"type"`
-	File      string `json:"file"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
-	Event     string `json:"event"`
-	Info      struct {
-		ID        string `json:"id"`
-		Directory string `json:"directory"`
-		Title     string `json:"title"`
-	} `json:"info"`
-	Status struct {
-		Type string `json:"type"`
-	} `json:"status"`
+// propertiesInfo 是总线事件属性的白名单子集；sessionID/messageID 等被忽略。
+type propertiesInfo struct {
+	Type      string
+	File      string
+	Name      string
+	Arguments any
+	Event     string
+	Status    string
 }
 
 // HookEvent 是 Kilo 插件信封 axivow.kilocode.plugin/v1。结构不固定的载荷用
 // json.RawMessage 承接；未知顶层字段只记录“字段名 → JSON 类型”，永不保留值。
 type HookEvent struct {
-	Schema        string              `json:"schema"`
-	Event         string              `json:"event"`
-	SessionID     string              `json:"session_id"`
-	CallID        string              `json:"call_id"`
-	Tool          string              `json:"tool"`
-	Args          json.RawMessage     `json:"args"`
-	Output        json.RawMessage     `json:"output"`
-	Cwd           string              `json:"cwd"`
-	Surface       string              `json:"surface"`
-	PluginVersion string              `json:"plugin_version"`
-	ObservedAt    string              `json:"observed_at"`
-	Diagnostics   Diagnostics         `json:"diagnostics"`
-	Message       json.RawMessage     `json:"message"`
-	Parts         []messagePart       `json:"parts"`
-	Attachments   []attachmentSummary `json:"attachments"`
-	Agent         string              `json:"agent"`
-	Model         string              `json:"model"`
-	MessageID     string              `json:"message_id"`
-	Permission    *permissionEnvelope `json:"permission"`
-	Error         *errorEnvelope      `json:"error"`
-	Properties    *propertiesEnvelope `json:"properties"`
+	Schema        string          `json:"schema"`
+	Event         string          `json:"event"`
+	SessionID     string          `json:"session_id"`
+	CallID        string          `json:"call_id"`
+	Tool          string          `json:"tool"`
+	Args          json.RawMessage `json:"args"`
+	Output        json.RawMessage `json:"output"`
+	Cwd           string          `json:"cwd"`
+	Surface       string          `json:"surface"`
+	PluginVersion string          `json:"plugin_version"`
+	ObservedAt    string          `json:"observed_at"`
+	Diagnostics   Diagnostics     `json:"diagnostics"`
+	Agent         string          `json:"agent"`
+	Model         string          `json:"model"`
+	MessageID     string          `json:"message_id"`
 
-	// UnknownFields 只保存未知字段名到 JSON 类型的映射，不保存原始值。
+	// 原始子结构只用于容错解析；ParseHookEvent 完成后清空，避免长期持有整段
+	// message/parts/attachments 等对象。
+	MessageRaw     json.RawMessage `json:"message"`
+	PartsRaw       json.RawMessage `json:"parts"`
+	AttachmentsRaw json.RawMessage `json:"attachments"`
+	PermissionRaw  json.RawMessage `json:"permission"`
+	ErrorRaw       json.RawMessage `json:"error"`
+	PropertiesRaw  json.RawMessage `json:"properties"`
+
+	// 容错解析后的白名单子集。
+	Parts       []messagePart       `json:"-"`
+	Attachments []attachmentSummary `json:"-"`
+	Permission  *permissionInfo     `json:"-"`
+	Error       *errorInfo          `json:"-"`
+	Properties  *propertiesInfo     `json:"-"`
+
+	// UnknownFields 只保存未知字段名到 JSON 类型的映射；TypeIssues 保存已知子结构
+	// 中类型不符而被丢弃的子字段路径与 JSON 类型。两者都不保存原始值。
 	UnknownFields map[string]string `json:"-"`
+	TypeIssues    map[string]string `json:"-"`
 }
 
 // hookEventFieldNames 从 struct tag 派生已声明字段，避免字段表与 UnmarshalJSON
@@ -226,7 +232,7 @@ func jsonTypeName(raw json.RawMessage) string {
 }
 
 // ParseHookEvent 解析一个插件信封。超过 1 MiB、非法 JSON、schema 不匹配或缺少
-// event 都返回错误；调用方必须保持 stdout 为空并只写覆盖缺口。
+// event 都返回错误；子结构类型不符不会导致整条事件失败，而是记录到 TypeIssues。
 func ParseHookEvent(data []byte) (HookEvent, error) {
 	if len(data) > maxHookInput {
 		return HookEvent{}, errOversizeHookInput
@@ -241,7 +247,249 @@ func ParseHookEvent(data []byte) (HookEvent, error) {
 	if strings.TrimSpace(e.Event) == "" {
 		return HookEvent{}, fmt.Errorf("%w: 缺少 event", errUnparseableHookEvent)
 	}
+	e.parseSubstructures()
 	return e, nil
+}
+
+// parseSubstructures 容错解析子结构并清空原始 RawMessage。类型不符的子字段只记录
+// 路径与 JSON 类型，事件本身继续处理。
+func (e *HookEvent) parseSubstructures() {
+	issues := map[string]string{}
+	e.Parts = parseMessageParts(e.PartsRaw, issues)
+	e.Attachments = parseAttachments(e.AttachmentsRaw, issues)
+	e.Permission = parsePermission(e.PermissionRaw, issues)
+	e.Error = parseError(e.ErrorRaw, issues)
+	e.Properties = parseProperties(e.PropertiesRaw, issues)
+	if strings.TrimSpace(e.MessageID) == "" {
+		e.MessageID = parseMessageID(e.MessageRaw, issues)
+	}
+	if len(issues) > 0 {
+		e.TypeIssues = issues
+	}
+	// 只保留解析后的白名单子集，不再持有整段原始对象。
+	e.MessageRaw = nil
+	e.PartsRaw = nil
+	e.AttachmentsRaw = nil
+	e.PermissionRaw = nil
+	e.ErrorRaw = nil
+	e.PropertiesRaw = nil
+}
+
+func decodeRawObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return nil, false
+	}
+	return object, true
+}
+
+func rawStringField(object map[string]json.RawMessage, key, path string, issues map[string]string) string {
+	raw, ok := object[key]
+	if !ok {
+		return ""
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		issues[path] = jsonTypeName(raw)
+		return ""
+	}
+	return value
+}
+
+func rawInt64Field(object map[string]json.RawMessage, key, path string, issues map[string]string) int64 {
+	raw, ok := object[key]
+	if !ok {
+		return 0
+	}
+	if jsonTypeName(raw) != "number" {
+		issues[path] = jsonTypeName(raw)
+		return 0
+	}
+	var value json.Number
+	if err := json.Unmarshal(raw, &value); err != nil {
+		issues[path] = jsonTypeName(raw)
+		return 0
+	}
+	number, err := value.Int64()
+	if err != nil {
+		issues[path] = "number"
+		return 0
+	}
+	return number
+}
+
+func rawBoolField(object map[string]json.RawMessage, key, path string, issues map[string]string) *bool {
+	raw, ok := object[key]
+	if !ok {
+		return nil
+	}
+	var value bool
+	if err := json.Unmarshal(raw, &value); err != nil {
+		issues[path] = jsonTypeName(raw)
+		return nil
+	}
+	return &value
+}
+
+func parseMessageParts(raw json.RawMessage, issues map[string]string) []messagePart {
+	if len(raw) == 0 || jsonTypeName(raw) == "null" {
+		return nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		issues["parts"] = jsonTypeName(raw)
+		return nil
+	}
+	parts := make([]messagePart, 0, len(items))
+	for index, item := range items {
+		prefix := fmt.Sprintf("parts[%d]", index)
+		object, ok := decodeRawObject(item)
+		if !ok {
+			issues[prefix] = jsonTypeName(item)
+			continue
+		}
+		parts = append(parts, messagePart{
+			Type: rawStringField(object, "type", prefix+".type", issues),
+			Text: rawStringField(object, "text", prefix+".text", issues),
+			Size: rawInt64Field(object, "size", prefix+".size", issues),
+		})
+	}
+	return parts
+}
+
+func parseAttachments(raw json.RawMessage, issues map[string]string) []attachmentSummary {
+	if len(raw) == 0 || jsonTypeName(raw) == "null" {
+		return nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		issues["attachments"] = jsonTypeName(raw)
+		return nil
+	}
+	attachments := make([]attachmentSummary, 0, len(items))
+	for index, item := range items {
+		prefix := fmt.Sprintf("attachments[%d]", index)
+		object, ok := decodeRawObject(item)
+		if !ok {
+			issues[prefix] = jsonTypeName(item)
+			continue
+		}
+		attachments = append(attachments, attachmentSummary{
+			Type:  rawStringField(object, "type", prefix+".type", issues),
+			Count: int(rawInt64Field(object, "count", prefix+".count", issues)),
+			Size:  rawInt64Field(object, "size", prefix+".size", issues),
+		})
+	}
+	return attachments
+}
+
+func parsePermission(raw json.RawMessage, issues map[string]string) *permissionInfo {
+	if len(raw) == 0 || jsonTypeName(raw) == "null" {
+		return nil
+	}
+	object, ok := decodeRawObject(raw)
+	if !ok {
+		issues["permission"] = jsonTypeName(raw)
+		return nil
+	}
+	permission := &permissionInfo{
+		ID:    rawStringField(object, "id", "permission.id", issues),
+		Type:  rawStringField(object, "type", "permission.type", issues),
+		Reply: rawStringField(object, "reply", "permission.reply", issues),
+	}
+	if patternsRaw, exists := object["patterns"]; exists {
+		var items []json.RawMessage
+		if err := json.Unmarshal(patternsRaw, &items); err != nil {
+			issues["permission.patterns"] = jsonTypeName(patternsRaw)
+		} else {
+			for index, item := range items {
+				path := fmt.Sprintf("permission.patterns[%d]", index)
+				var pattern string
+				if err := json.Unmarshal(item, &pattern); err != nil {
+					issues[path] = jsonTypeName(item)
+					continue
+				}
+				permission.Patterns = append(permission.Patterns, pattern)
+			}
+		}
+	}
+	return permission
+}
+
+func parseError(raw json.RawMessage, issues map[string]string) *errorInfo {
+	if len(raw) == 0 || jsonTypeName(raw) == "null" {
+		return nil
+	}
+	object, ok := decodeRawObject(raw)
+	if !ok {
+		issues["error"] = jsonTypeName(raw)
+		return nil
+	}
+	info := &errorInfo{Name: rawStringField(object, "name", "error.name", issues)}
+	if statusRaw, exists := object["statusCode"]; exists {
+		if jsonTypeName(statusRaw) != "number" {
+			issues["error.statusCode"] = jsonTypeName(statusRaw)
+		} else {
+			var number json.Number
+			if err := json.Unmarshal(statusRaw, &number); err != nil {
+				issues["error.statusCode"] = jsonTypeName(statusRaw)
+			} else if value, err := number.Int64(); err == nil {
+				code := int(value)
+				info.StatusCode = &code
+			} else {
+				issues["error.statusCode"] = "number"
+			}
+		}
+	}
+	info.Retryable = rawBoolField(object, "retryable", "error.retryable", issues)
+	return info
+}
+
+func parseProperties(raw json.RawMessage, issues map[string]string) *propertiesInfo {
+	if len(raw) == 0 || jsonTypeName(raw) == "null" {
+		return nil
+	}
+	object, ok := decodeRawObject(raw)
+	if !ok {
+		issues["properties"] = jsonTypeName(raw)
+		return nil
+	}
+	properties := &propertiesInfo{
+		Type:  rawStringField(object, "type", "properties.type", issues),
+		File:  rawStringField(object, "file", "properties.file", issues),
+		Name:  rawStringField(object, "name", "properties.name", issues),
+		Event: rawStringField(object, "event", "properties.event", issues),
+	}
+	if argumentsRaw, exists := object["arguments"]; exists {
+		if value, ok := decodeJSONValue(argumentsRaw); ok {
+			properties.Arguments = value
+		} else {
+			issues["properties.arguments"] = jsonTypeName(argumentsRaw)
+		}
+	}
+	if statusRaw, exists := object["status"]; exists {
+		if statusObject, ok := decodeRawObject(statusRaw); ok {
+			properties.Status = rawStringField(statusObject, "type", "properties.status.type", issues)
+		} else {
+			issues["properties.status"] = jsonTypeName(statusRaw)
+		}
+	}
+	return properties
+}
+
+func parseMessageID(raw json.RawMessage, issues map[string]string) string {
+	if len(raw) == 0 || jsonTypeName(raw) == "null" {
+		return ""
+	}
+	object, ok := decodeRawObject(raw)
+	if !ok {
+		issues["message"] = jsonTypeName(raw)
+		return ""
+	}
+	return rawStringField(object, "id", "message.id", issues)
 }
 
 // HandleHook 读取一个 Kilo 插件信封、执行 DLP 与本地策略、记录 spool、刷新心跳
@@ -253,12 +501,12 @@ func (a *Adapter) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.P
 		return err
 	}
 	if len(data) > maxHookInput {
-		recordCoverageGap(spoolPath, gapReasonOversize, gapDetailOversize, instanceID)
+		recordCoverageGap(spoolPath, gapReasonOversize, gapDetailOversize, instanceID, coverageGapContext{})
 		return nil
 	}
 	e, err := ParseHookEvent(data)
 	if err != nil {
-		recordCoverageGap(spoolPath, gapReasonUnparseable, gapDetailUnparseable, instanceID)
+		recordCoverageGap(spoolPath, gapReasonUnparseable, gapDetailUnparseable, instanceID, coverageGapContext{})
 		return nil
 	}
 	if !registeredEvents[e.Event] {
@@ -273,10 +521,19 @@ func (a *Adapter) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.P
 	decision := runtime.Decide(policy, normalized, dlp.Matches)
 	emitted, output, gap := prepareDecision(e, decision, dlp)
 
+	observedID := ""
 	if spoolPath != "" {
-		recordHookEvent(spoolPath, e, policy, dlp, emitted, instanceID)
+		observedID = recordHookEvent(spoolPath, e, normalized.NativeSessionID, normalized.SessionSource, policy, dlp, emitted, instanceID)
 		if gap != "" {
-			recordCoverageGap(spoolPath, gap, gapDetailFor(gap), instanceID)
+			context := coverageGapContext{
+				SessionID:     normalized.NativeSessionID,
+				ToolName:      e.Tool,
+				TargetEventID: observedID,
+			}
+			if gap == gapReasonAfterShapeSkipped {
+				context.AfterShapeSkipped = e.Diagnostics.AfterShapeSkipped + 1
+			}
+			recordCoverageGap(spoolPath, gap, gapDetailFor(gap), instanceID, context)
 		}
 	}
 	updateRuntimeHeartbeat(spoolPath, e, 0)

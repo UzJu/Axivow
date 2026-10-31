@@ -90,7 +90,7 @@ func TestDecisionWriterShapes(t *testing.T) {
 // TestCoverageGapIsSelfContained 断言覆盖缺口只含固定原因与说明，不含 payload。
 func TestCoverageGapIsSelfContained(t *testing.T) {
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
-	recordCoverageGap(spool, gapReasonUnparseable, gapDetailUnparseable, "kilocode-inst-test")
+	recordCoverageGap(spool, gapReasonUnparseable, gapDetailUnparseable, "kilocode-inst-test", coverageGapContext{})
 	records := readSpoolRecords(t, spool)
 	if len(records) != 1 {
 		t.Fatalf("应写一条缺口，实际 %d", len(records))

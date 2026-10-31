@@ -74,7 +74,7 @@ var codexKnownFieldNames = []string{
 var kilocodeKnownFieldNames = []string{
 	"prompt", "tool_name", "tool_input", "tool_response", "tool_use_id",
 	"cwd", "error", "permission_type", "permission_patterns", "permission_reply",
-	"bus_event", "file_path", "command", "arguments", "attachments",
+	"bus_event", "status", "file_path", "command", "arguments", "attachments",
 	"agent", "model", "message_id", "plugin_version", "surface",
 }
 
