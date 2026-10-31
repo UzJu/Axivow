@@ -363,6 +363,14 @@ func runManageCommand(cmd string, args []string) {
 		action := map[string]string{"install": "安装到", "uninstall": "从移除"}[cmd]
 		if err != nil {
 			failures++
+			// 部分安装仍写入了可用文件：先输出实际结果，再报告失败（退出码仍为 1）。
+			if cmd == "install" {
+				if reporter, ok := agentAdapter.(integration.InstallOutcomeReporter); ok {
+					if outcome := reporter.LastInstallOutcome(); outcome.Status == integration.InstallStatusPartial {
+						printInstallOutcome(agentAdapter.Descriptor().DisplayName, outcome)
+					}
+				}
+			}
 			fmt.Fprintf(os.Stderr, "Axivow：%s %s 失败：%v\n", agentAdapter.Descriptor().ID, action, err)
 			continue
 		}

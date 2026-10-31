@@ -292,24 +292,31 @@ func ReadIntegrationState(path string) (*IntegrationState, error) {
 }
 
 // WriteIntegrationState writes (or refreshes) the Axivow-owned state file.
+//
+// 该文件不含密钥，并且安装者与 Cursor hook 进程可能是不同用户：文件用 0644、
+// 目录用 0755，与策略缓存权限一致。两种权限都显式 Chmod，不受 umask 影响。
 func WriteIntegrationState(path string, state IntegrationState) error {
 	if path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".cursor-integration-*")
+	tmp, err := os.CreateTemp(dir, ".cursor-integration-*")
 	if err != nil {
 		return err
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := tmp.Chmod(0o644); err != nil {
 		tmp.Close()
 		return err
 	}
