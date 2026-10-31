@@ -273,7 +273,7 @@ type promptSubmitOutput struct {
 
 - [ ] **Step 1: 写失败测试。** `TestHandleHookRedactsAndRecords` 断言 spool 不含测试密钥、含 `_axivow_dlp`、coverage 完整、`agent_product="cursor"`；`TestHandleHookDenyOutput` 断言 deny JSON；`TestHandleHookParseFailureRecordsGap` 断言畸形 JSON 写 `AxivowCoverageGap` 且 stdout 为空；`TestHandleHookOversizeTruncates`；`TestSessionIdentityFallback` 覆盖 conversation_id → session_id → synthetic；`TestClaudeHandlerIgnoresCursorPayload` 断言 Claude handler 对 Cursor 形状 stdin 返回 nil 且不写 spool；`TestDuplicateAcrossScopesRecordsOnce` 断言两次相同事件只写一条记录、两次都输出决策；`TestDedupeExpires` 断言超过 TTL 的同一键再次记录。
 - [ ] **Step 2: 运行确认失败。**
-- [ ] **Step 3: 实现 HandleHook。** 限读 1 MiB → 剥离 BOM → 解析（失败写 coverage gap）→ normalize → `ScrubFieldsFor("cursor")` → `Decide` → `claimEvent` 去重 → 写 spool（观测事件 + `AxivowPolicyDecision`）→ 写决策。流程顺序参考 `claudecode/hook.go:82-108`；去重命中时仍计算并输出决策。
+- [ ] **Step 3: 实现 HandleHook。** 限读 1 MiB → 剥离 BOM → 解析（失败写 coverage gap）→ normalize → `ScrubFieldsFor("cursor")` → `Decide` → `claimEvent` 去重 → 写 spool（观测事件 + `AxivowPolicyDecision`，`SessionSource` 取 `sessionIdentity` 的来源）→ 写决策。Raw 必须由**原始 stdin 字节**经 `ScrubJSONWith` 生成，不得重新 marshal `HookEvent`（会丢失 `Extra`）；`decision.go` 的 `emissionStatus` 增加 `cursor` 分支。流程顺序参考 `claudecode/hook.go:82-108`；去重命中时仍计算并输出决策。
 - [ ] **Step 4: 实现三方导入保护。** `claudecode.HandleHook` 在解析前调用 `isCursorPayload`，命中时直接返回 nil（不读策略、不写 spool、不输出）。记录一条本地诊断日志，不产生运行时事件。
 - [ ] **Step 5: 运行。** `go test ./agent/internal/adapter/cursor/ ./agent/internal/adapter/claudecode/ -v`。
 - [ ] **Step 6: 提交。** `git commit -m "feat(agent): record cursor hook events with third-party import guard"`。
