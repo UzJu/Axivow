@@ -140,6 +140,10 @@ func synchronousEventForProduct(product, name string) bool {
 // RegisterProductRedactable registers or replaces the events whose payload
 // Axivow can actually rewrite for a product. Registering an event for one
 // product never enables it for another product.
+//
+// 调用方必须先通过 RegisterProductEvents 声明该事件；redactable 与
+// catalog.events 的一致性由注册顺序保证，这里不做交叉校验，避免初始化期
+// 产生隐式的注册顺序依赖。
 func RegisterProductRedactable(product string, events ...string) {
 	product = strings.TrimSpace(product)
 	if product == "" {
@@ -224,6 +228,10 @@ func redactableEventForScope(event string, products []string) bool {
 func redactableEventForAllProducts(name string) bool {
 	catalogMu.RLock()
 	defer catalogMu.RUnlock()
+	if len(redactable) == 0 {
+		// 没有任何产品声明可改写事件时，未限定 products 的改写策略无法成立。
+		return false
+	}
 	declaring := 0
 	for product, catalog := range catalogs {
 		if !catalog.events[name] {
