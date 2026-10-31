@@ -86,10 +86,13 @@ func TestRuntimeEventDeduplication(t *testing.T) {
 	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{ev}); err != nil || n != 0 {
 		t.Fatalf("重复摄入应写入 0 条，得到 n=%d err=%v", n, err)
 	}
-	// 不同事件正常写入。
+	// 不同事件正常写入，并显式清空原生 ID：覆盖“空值写 NULL + COALESCE
+	// 回读为空串”的路径；不能沿用 ev 的 agent-1/tool-1。
 	ev2 := ev
 	ev2.EventID = "evt-2"
 	ev2.Sequence = 2
+	ev2.NativeAgentID = ""
+	ev2.NativeToolID = ""
 	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{ev2}); err != nil || n != 1 {
 		t.Fatalf("新事件应写入 1 条，得到 n=%d err=%v", n, err)
 	}
