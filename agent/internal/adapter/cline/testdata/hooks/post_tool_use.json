@@ -1,0 +1,24 @@
+{
+  "clineVersion": "4.1.26",
+  "hookName": "PostToolUse",
+  "timestamp": "1761900002600",
+  "taskId": "1761900000000_k3f9qx",
+  "workspaceRoots": [
+    "/home/dev/acme-api"
+  ],
+  "userId": "user_01J9Y6X8Z3Q4R5S6T7V8W9X0Y",
+  "model": {
+    "provider": "anthropic",
+    "slug": "claude-sonnet-4-5"
+  },
+  "postToolUse": {
+    "toolName": "execute_command",
+    "parameters": {
+      "command": "grep -rn \"sk-\" src/",
+      "requires_approval": "false"
+    },
+    "result": "src/config.ts:12:const key = \"[redacted]\"",
+    "success": true,
+    "executionTimeMs": 142
+  }
+}

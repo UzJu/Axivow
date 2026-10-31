@@ -1,0 +1,21 @@
+{
+  "clineVersion": "3.0.74",
+  "hookName": "tool_call",
+  "timestamp": "2025-10-31T09:12:44.000Z",
+  "taskId": "run_01J9Y6X8Z3Q4R5S6T7V8W9X0Y",
+  "workspaceRoots": [
+    "/home/dev/acme-api"
+  ],
+  "userId": "user_01J9Y6X8Z3Q4R5S6T7V8W9X0Y",
+  "model": {
+    "provider": "anthropic",
+    "slug": "claude-sonnet-4-5"
+  },
+  "tool_call": {
+    "id": "call_01J9Y7B4C5D6E7F8G9H0J1K2L3",
+    "name": "read_file",
+    "input": {
+      "path": "src/config.ts"
+    }
+  }
+}

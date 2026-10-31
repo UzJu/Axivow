@@ -1,0 +1,21 @@
+{
+  "clineVersion": "4.1.26",
+  "hookName": "PreToolUse",
+  "timestamp": "1761900002400",
+  "taskId": "1761900000000_k3f9qx",
+  "workspaceRoots": [
+    "/home/dev/acme-api"
+  ],
+  "userId": "user_01J9Y6X8Z3Q4R5S6T7V8W9X0Y",
+  "model": {
+    "provider": "anthropic",
+    "slug": "claude-sonnet-4-5"
+  },
+  "preToolUse": {
+    "toolName": "execute_command",
+    "parameters": {
+      "command": "grep -rn \"sk-\" src/",
+      "requires_approval": "false"
+    }
+  }
+}
