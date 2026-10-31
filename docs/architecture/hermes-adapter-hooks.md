@@ -1,0 +1,332 @@
+# Hermes Agent Shell Hook Adapter 契约
+
+- 状态：契约基线，Task 1 冻结
+- 日期：2026-10-31
+- 范围：Axivow Endpoint Agent 的 `hermes` adapter 接入 Hermes Agent shell hooks 的事件目录、stdin 字段、输出契约、失败语义、consent 模型、版本门槛与运行表面。
+- 上游事实来源：Hermes Agent v0.20.5（`2026.8.19`，commit `fcbd1076`）源码 `agent/shell_hooks.py`、`hermes_cli/plugins.py`、`hermes_cli/config.py`、`agent/turn_context.py`、`agent/turn_finalizer.py`、`tools/delegate_tool.py`，以及随包 `website/docs/user-guide/features/hooks.md`。
+- 测试夹具：`agent/internal/adapter/hermes/testdata/hooks/`（字段表与逐夹具 golden 输出见同目录 `README.md`）。
+
+本文档是后续 Hermes hook 实现（解析、normalize、决策输出、安装、consent、能力上报、端到端验收）的共同契约。实现与本文档不一致时，先修改本文档并说明理由，不在代码中静默偏离。
+
+## 1. 版本门槛与运行表面
+
+| 项 | 结论 | 依据 |
+| --- | --- | --- |
+| 已验证版本 | `Hermes Agent v0.20.5 (2026.8.19)`，commit `fcbd1076` | 前置核对：本机安装与源码 |
+| 版本解析 | `hermes --version` 输出形如 `Hermes Agent v0.20.5 (2026.8.19) · ...`，取第一个语义版本；不把日期当版本 | `hermes --version` 实测 |
+| 最低支持版本 | `0.20.5` | 本计划已验证的基线 |
+| `< 0.20.5` | `hook:install` / `hook:runtime` 标 `unsupported`，reason「低于最低支持版本 0.20.5」 | 契约 |
+| 版本读取失败 | `unsupported`，reason「无法读取 hermes --version」；不引入版本维度的 `unknown` | 契约 |
+| `> 0.20.5` | 按增量兼容处理为 `supported`；不因未逐版本验证而标 `unknown` | 上游行为式增量兼容策略 |
+| 运行表面 | v0.20.5 仅在 CLI 与 gateway 启动时注册 shell hooks | `hermes_cli/main.py`、`gateway/run.py` |
+| Desktop / TUI / ACP | v0.20.5 未注册 shell hooks，标 `unsupported`；不得以 CLI 能力代表这些表面 | `cli.py`、`hermes_cli/main.py`、`gateway/run.py` |
+| 表面判定 | `extra.platform` 为 `gateway`/`telegram`/`discord`/`slack`/`signal` 等 messaging 平台时判为 `gateway`；终端环境判为 `cli`；`TERM_PROGRAM=vscode` 或无证据时返回 `unknown` | 契约：不猜测 Desktop/ACP |
+
+增量兼容策略：
+
+- 上游没有 hook schema 版本号，采用行为式增量兼容：字段只增、事件只加、弃用至少保留两个 minor 版本。
+- 本契约冻结的 11 个事件在更高版本中持续有效；新增事件不订阅、不改变已有事件语义，也不得把已有事件降级为 `unknown`。
+- 若上游新增事件与安全目标直接相关，先修改本文档与事件目录，再在后续版本接入；不得在代码中隐式接受目录外事件。
+- 能力上报不设版本上限。版本维度上只有「低于 0.20.5」或「无法读取版本」是 `unsupported`，且 reason 必须写明具体原因；表面维度另按上表的 Desktop/TUI/ACP 结论标注。
+
+## 2. 事件目录
+
+首期只注册以下 11 个事件，事件名使用 Hermes 原文 snake_case，作为 `config.yaml` 的 `hooks` 事件键和 `hook_event_name` 的取值。
+
+| 事件 | 触发时机 | matcher | Axivow 控制点 | 可阻断 | 可改写输入 |
+| --- | --- | --- | --- | --- | --- |
+| `pre_tool_call` | 每次工具调用执行前 | 是（`tool_name`） | 同步 | 是 | 是（`modify`） |
+| `post_tool_call` | 工具调用返回后 | 是（`tool_name`） | Observe | 否 | 否 |
+| `pre_llm_call` | 每次模型请求发出前 | 否 | Observe | 否 | 否 |
+| `post_llm_call` | 模型响应返回后 | 否 | Observe | 否 | 否 |
+| `on_session_start` | 会话开始时 | 否 | Observe | 否 | 否 |
+| `on_session_end` | Hermes 会话结束时（payload 带 task/turn 与结束状态） | 否 | Observe | 否 | 否 |
+| `on_session_finalize` | 会话最终化时 | 否 | Observe | 否 | 否 |
+| `on_session_reset` | 会话重置时 | 否 | Observe | 否 | 否 |
+| `subagent_start` | 子 agent 启动时 | 否 | Observe | 否 | 否 |
+| `subagent_stop` | 子 agent 结束时 | 否 | Observe | 否 | 否 |
+| `pre_verify` | 验证阶段开始前 | 否 | Observe | 否 | 否 |
+
+只有 `pre_tool_call` 是同步控制点。能力表只在该事件声明 `block`/`redact`；其余事件只声明 `observe`，不得宣称可阻断。
+
+### 2.1 明确不支持项
+
+以下能力不属于首期事件目录，不注册、不提供夹具、不在能力表中声明为 supported：
+
+- Python plugin hooks（进程内、v0.20.5 回调异常 fail-open、无超时）。
+- `pre_api_request`、`post_api_request`、`api_request_error`。
+- `transform_*`、`on_stream_*`、`pre_gateway_dispatch`。
+- gateway hooks、approvals、kanban、outbound webhooks。
+- 模型请求/响应 DLP：由 Backend Gateway 对实际经过它的流量执行；Hermes shell hooks 不承担。
+- `pre_llm_call` 的 context 注入（见 5.3）；`pre_verify` 的继续/重试控制。
+- 上游新增但未写入本目录的事件。
+
+策略引用目录外事件必须得到明确的「未支持事件」解析错误，不得被静默忽略或降级为 observe。
+
+## 3. matcher、超时与调用语义
+
+- **matcher**：只有 `pre_tool_call` 与 `post_tool_call` 支持 `matcher`；对 `tool_name` 做 `fullmatch` 正则匹配。省略 matcher、空串或 `"*"` 表示匹配全部工具；其他事件写入 matcher 不生效。
+- **超时**：上游默认 60 秒，上限 300 秒；超时会杀掉整个进程组/进程树。Axivow 在 `config.yaml` 中为每个条目显式写 `timeout`（配置项 `integrations.hermes.hook_timeout_seconds`，1–120，默认 10），不依赖上游默认值。
+- **注册顺序**：同一事件中 Python plugin hooks 先注册、shell hooks 后注册；按注册序执行，首个有效 block 生效。Axivow 只承诺自身输出的决策生效，不能控制用户其他 hook 的结果。
+- **关联 ID**：上游没有全局事件序号。可用于关联的 ID 为 `session_id`、`task_id`、`turn_id`、`tool_call_id`、`api_request_id`；不得伪造事件序号或把时间戳当作序号。
+- **重启语义**：hooks 只在 Hermes 启动时注册；安装后需重启 Hermes 会话或 gateway 才生效。安装成功不等于已生效，能力状态保持 `pending_restart`，收到首个事件后才转为 `supported`。
+
+## 4. stdin 字段
+
+Hermes 向每个 shell hook 的 stdin 写一个 JSON 对象。顶层字段对所有事件一致；事件专属字段全部位于 `extra`。
+
+### 4.1 顶层字段
+
+| 字段 | 类型 | 必填 | 进入 `Fields` | 进入 `KnownFieldNamesFor("hermes")` | 处理 |
+| --- | --- | --- | --- | --- | --- |
+| `hook_event_name` | string | 必填 | 否 | 否 | 映射 `NativeEventName`，取值同事件目录 |
+| `session_id` | string | 必填 | 否 | 否 | 映射 `NativeSessionID`；缺失时回退 `extra.parent_session_id` 并标 source；仍缺失时生成 `hermes-<instanceID>-<unixnano>` 并标 `synthetic` |
+| `cwd` | string | 必填 | 是 | 是 | 当前工作目录 |
+| `tool_name` | string \| null | 必填（非工具事件为 `null`） | 是 | 是 | 工具名；非工具事件为 `null` |
+| `tool_input` | object \| null | 必填（非工具事件为 `null`） | 是 | 是 | 工具参数对象；`terminal` 为 `{"command":"..."}`。非对象时保留原始值、覆盖状态标 `unsupported`，不得强行改写 |
+| `extra` | object | 必填 | 否 | 否 | 事件专属字段容器 |
+
+`tool_name` 与 `tool_input` 对非工具事件为 `null`，解析端必须容忍缺失或 `null`。未知顶层字段不得静默丢弃：原始 JSON 保留在 `RuntimeEvent.Raw`（脱敏后）。
+
+### 4.2 工具事件的关联字段
+
+以下字段仅出现在工具事件（`pre_tool_call`、`post_tool_call`）的 `extra` 中。
+
+| 字段 | 类型 | 必填 | 进入 `Fields` | 进入 `KnownFieldNamesFor` | 处理 |
+| --- | --- | --- | --- | --- | --- |
+| `extra.task_id` | string | 必填 | 是 | 是 | 任务 ID |
+| `extra.turn_id` | string | 必填 | 是 | 是 | 形如 `session:task:uuid8` |
+| `extra.tool_call_id` | string | 必填 | 是 | 是 | 映射 `NativeToolID`，用于 pre/post 配对 |
+| `extra.api_request_id` | string | 必填 | 是 | 是 | 模型请求关联 ID |
+| `extra.middleware_trace` | array | 必填（可为空数组） | 否 | 否 | 只保留元素数量用于诊断，不转发内容；原始值保留在 `Raw` |
+
+### 4.3 事件专属 `extra` 字段
+
+本节所有字段均来自顶层 `extra` 对象；顶层字段见 4.1。工具事件的公共关联字段见 4.2，不在下表重复。
+
+| 事件 | 字段 | 类型 | 必填 | 进入 `Fields` | 进入 `KnownFieldNamesFor` | 截断 | 说明 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `post_tool_call` | `result` | 任意 JSON | 必填 | 是（键为 `tool_result`） | 是 | 是 | 工具结果；仅供 DLP 与 spool 受控字段，不写日志 |
+| `post_tool_call` | `duration_ms` | number | 必填 | 是 | 是 | 否 | 工具耗时 |
+| `post_tool_call` | `status` | string | 必填 | 是 | 是 | 否 | 工具执行状态 |
+| `post_tool_call` | `error_type` | string | 可选 | 是 | 是 | 否 | 失败类型；成功时可为 `null` |
+| `post_tool_call` | `error_message` | string | 可选 | 是 | 是 | 否 | 失败信息；成功时可为 `null` |
+| `pre_tool_call` / `post_tool_call` | （派生）`command` | string | 可选 | 是（键为 `command`） | 是 | 否 | 当 `tool_name == "terminal"` 且 `tool_input.command` 为 string 时写入 |
+| `pre_llm_call` | `user_message` | string | 必填 | 是（键为 `prompt`） | 是 | 否 | 用户输入 |
+| `pre_llm_call` | `conversation_history` | 任意 JSON | 必填 | 是（键为 `conversation_history`） | 否 | 是 | 仅供 DLP 与 spool 受控字段，不写日志；不进入覆盖字段集 |
+| `pre_llm_call` | `is_first_turn` | bool | 必填 | 是（键为 `is_first_turn`） | 否 | 否 | 不进入覆盖字段集 |
+| `pre_llm_call` | `model` | string | 必填 | 是 | 是 | 否 | 当前模型 |
+| `pre_llm_call` | `platform` | string | 必填 | 是 | 是 | 否 | 运行表面证据 |
+| `pre_llm_call` | `parent_session_id` | string | 可选 | 是 | 是 | 否 | 父会话 |
+| `pre_llm_call` | `sender_id` | string | 可选 | 是 | 是 | 否 | 消息发送者 |
+| `post_llm_call` | `user_message` | string | 必填 | 是（键为 `prompt`） | 是 | 否 | 用户输入 |
+| `post_llm_call` | `conversation_history` | 任意 JSON | 必填 | 是（键为 `conversation_history`） | 否 | 是 | 同 `pre_llm_call` |
+| `post_llm_call` | `assistant_response` | string | 必填 | 是（键为 `response`） | 是 | 否 | 模型输出 |
+| `post_llm_call` | `model` | string | 必填 | 是 | 是 | 否 | 当前模型 |
+| `post_llm_call` | `platform` | string | 必填 | 是 | 是 | 否 | 运行表面证据 |
+| `post_llm_call` | `parent_session_id` | string | 可选 | 是 | 是 | 否 | 父会话 |
+| `on_session_start` | `model` | string | 必填 | 是 | 是 | 否 | 当前模型 |
+| `on_session_start` | `platform` | string | 必填 | 是 | 是 | 否 | 运行表面证据 |
+| `on_session_end` | `task_id` | string | 必填 | 是 | 是 | 否 | 任务 ID |
+| `on_session_end` | `turn_id` | string | 必填 | 是 | 是 | 否 | 轮次 ID |
+| `on_session_end` | `completed` | bool | 必填 | 是 | 是 | 否 | 正常完成 |
+| `on_session_end` | `failed` | bool | 必填 | 是 | 是 | 否 | 失败结束 |
+| `on_session_end` | `interrupted` | bool | 必填 | 是 | 是 | 否 | 被中断 |
+| `on_session_end` | `turn_exit_reason` | string | 必填 | 是 | 是 | 否 | 退出原因 |
+| `on_session_end` | `model` | string | 必填 | 是 | 是 | 否 | 当前模型 |
+| `on_session_end` | `platform` | string | 必填 | 是 | 是 | 否 | 运行表面证据 |
+| `on_session_finalize` / `on_session_reset` | `session_id` | string | 可选 | 否 | 否 | 否 | 与顶层一致；保留原始值 |
+| `on_session_finalize` / `on_session_reset` | `reason` | string | 可选 | 否 | 否 | 否 | 键名待 Task 10 实机复核 |
+| `on_session_finalize` / `on_session_reset` | `old_session_id` | string | 可选 | 否 | 否 | 否 | 键名待 Task 10 实机复核 |
+| `on_session_finalize` / `on_session_reset` | `new_session_id` | string | 可选 | 否 | 否 | 否 | 键名待 Task 10 实机复核 |
+| `subagent_start` | `parent_session_id` | string | 必填 | 是 | 是 | 否 | 父会话 |
+| `subagent_start` | `parent_turn_id` | string | 必填 | 否 | 否 | 否 | 保留在 `Raw`；不进入覆盖字段集 |
+| `subagent_start` | `parent_subagent_id` | string | 可选 | 否 | 否 | 否 | 保留在 `Raw`；嵌套子 agent 时再确认 |
+| `subagent_start` | `child_session_id` | string | 必填 | 是 | 是 | 否 | 映射 `NativeAgentID` |
+| `subagent_start` | `child_subagent_id` | string | 可选 | 否 | 否 | 否 | 保留在 `Raw` |
+| `subagent_start` | `child_role` | string | 必填 | 是 | 是 | 否 | 子 agent 角色 |
+| `subagent_start` | `child_goal` | string | 必填 | 是 | 是 | 否 | 子 agent 目标 |
+| `subagent_stop` | `parent_session_id` | string | 必填 | 是 | 是 | 否 | 父会话 |
+| `subagent_stop` | `parent_turn_id` | string | 必填 | 否 | 否 | 否 | 保留在 `Raw` |
+| `subagent_stop` | `child_session_id` | string | 必填 | 是 | 是 | 否 | 映射 `NativeAgentID` |
+| `subagent_stop` | `child_role` | string | 必填 | 是 | 是 | 否 | 子 agent 角色 |
+| `subagent_stop` | `child_summary` | string | 必填 | 是 | 是 | 否 | 子 agent 摘要 |
+| `subagent_stop` | `child_status` | string | 必填 | 是 | 是 | 否 | 子 agent 状态 |
+| `subagent_stop` | `tool_call_history` | array | 必填 | 否 | 否 | 否 | 只保留数量用于诊断，不转发内容 |
+| `subagent_stop` | `duration_ms` | number | 必填 | 是 | 是 | 否 | 子 agent 耗时 |
+| `pre_verify` | `session_id` | string | 可选 | 否 | 否 | 否 | 与顶层一致 |
+| `pre_verify` | `platform` | string | 必填 | 是 | 是 | 否 | 运行表面证据 |
+| `pre_verify` | `model` | string | 必填 | 是 | 是 | 否 | 当前模型 |
+| `pre_verify` | `coding` | bool | 必填 | 是 | 是 | 否 | 是否编码任务 |
+| `pre_verify` | `attempt` | number | 必填 | 是 | 是 | 否 | 验证尝试序号 |
+| `pre_verify` | `final_response` | string | 必填 | 是 | 是 | 是 | 仅供 DLP 与 spool 受控字段，不写日志 |
+| `pre_verify` | `changed_paths` | array | 必填 | 是 | 是 | 否 | 变更路径列表 |
+
+标记说明：
+
+- 「进入 `Fields`」是 `adapter.RuntimeEvent.Fields` 的键名；标「否」的字段仍保留在 `RuntimeEvent.Raw`（脱敏、截断后），不静默丢弃。
+- 「截断」表示该字段受整个 stdin 的 1 MiB 输入上限约束；超限时截断并标记 `truncated`，不得把未检查内容当作完整内容上报。
+- `conversation_history`、`tool_result`（来自 `extra.result`）、`final_response` 只进入 DLP 与 spool 的受控字段，不写入日志、指标标签或诊断输出。
+
+### 4.4 `KnownFieldNamesFor("hermes")`
+
+实现必须返回且仅返回策略与覆盖报告使用的字段集：
+
+```text
+prompt, response, tool_name, tool_input, tool_result, command, task_id, turn_id,
+tool_call_id, api_request_id, model, platform, sender_id, parent_session_id,
+child_session_id, child_role, child_goal, child_summary, child_status,
+duration_ms, status, error_type, error_message, completed, failed, interrupted,
+turn_exit_reason, coding, attempt, final_response, changed_paths, cwd
+```
+
+`conversation_history`、`is_first_turn`、`middleware_trace`、`tool_call_history` 以及 `on_session_finalize`/`on_session_reset` 的 reason/old/new 字段不进入覆盖字段集：它们要么是 DLP/spool 受控的大内容，要么只保留数量/原始值，不用于声明字段覆盖。`hook_event_name`、`session_id` 映射为原生事件名/会话 ID，不作为普通字段上报。
+
+### 4.5 大字段与日志边界
+
+- 整个 stdin 读取上限为 1 MiB；超限时继续 drain stdin（避免 Hermes 写入端 BrokenPipe），写 coverage gap，不原样上报。
+- `conversation_history`、`tool_result`、`final_response` 是受控字段：只允许进入本地 DLP 检查与 spool 的已脱敏载荷。
+- 任何原始 hook payload（含 `tool_input`、工具结果、会话内容）不得写入普通日志、指标标签或错误信息；错误信息只允许包含事件名、字段名、路径与结构错误。
+- 无法解析的载荷写 coverage gap，不伪造「已检查」或「安全」结论。
+
+## 5. 输出契约
+
+Hook 进程向 stdout 写一个 JSON 对象；stdout 为空表示「无意见/放行」。只有显式 block 或退出码 2 才阻断，且仅对 `pre_tool_call` 生效。
+
+### 5.1 block
+
+Hermes 规范形态：
+
+```json
+{
+  "action": "block",
+  "message": "<policy reason>"
+}
+```
+
+- `message` 必须非空；策略原因为空时使用固定文案，不得输出空 message。
+- Hermes 同时接受 Claude/Cursor 兼容形态 `{"decision":"block","reason":"..."}`，但 Axivow 只输出上面的 Hermes 规范形态，避免双写歧义。
+- 只对 `pre_tool_call` 输出 block；其余事件即使策略为 deny 也不输出阻断 JSON（仅记录 `would_block`/`detected`）。
+
+### 5.2 modify
+
+```json
+{
+  "action": "modify",
+  "args": {
+    "command": "fixture-tool --dry-run [已脱敏:api_key]"
+  }
+}
+```
+
+- 只有 `pre_tool_call` 支持 `modify`。
+- Hermes 将 `args` 浅合并进工具参数。因此 Axivow 必须返回**完整脱敏对象**，不得只返回增量字段；未改写的键也要原样带回。
+- 只有 `tool_input` 是 JSON 对象且脱敏后仍是对象时才输出 `modify`。`tool_input` 非对象、脱敏失败或序列化失败时输出 block，message 为「Axivow: 无法安全改写工具参数」，不得输出部分改写，也不得把改写失败记录为已脱敏。
+- 改写基于**脱敏后的**字段生成，不得把原始值写入 stdout。
+
+### 5.3 context（有意不使用）
+
+Hermes 的 `pre_llm_call` 支持返回 `{"context":"..."}` 向模型注入上下文，默认上限约 1 万字符，且不能阻断请求。Axivow 不输出 context：
+
+- 注入会改变用户 Prompt 与模型行为，不属于观察职责。
+- `pre_llm_call` 的能力只声明 `observe`；需要阻断 Prompt 时由支持的同步控制点或 Gateway 负责，不在 Hermes 端伪造阻断。
+- 任何实现都不得把 context 注入当作已完成的 DLP。
+
+### 5.4 退出码 2
+
+- 退出码 2 会在没有 JSON 的情况下阻断 `pre_tool_call`。
+- 阻断文案优先级：stdout block JSON → stderr 前 400 字符 → Hermes 默认文案。
+- 退出码 2 对 `pre_tool_call` 以外的事件只是警告，不阻断。
+- Axivow 正常路径使用退出码 0 + JSON；仅在 `fail_closed` 开启且发生内部错误时，对 `pre_tool_call` 返回退出码 2。未开启 `fail_closed` 时内部错误返回退出码 1，不阻断。
+
+### 5.5 执行状态
+
+Hermes 不返回「策略已生效」确认。spool 中的 `execution_status` 只能使用 `emitted_deny`、`emitted_redact`、`not_applied`；不得使用 `enforced`。平台层不得把这些记录显示为「已确认阻断」或「已确认脱敏」。
+
+## 6. 失败语义、超时与 `fail_closed`
+
+- **默认 fail-open**：spawn 失败、超时、stdout 非 JSON、非 0 退出（退出码 2 的阻断语义除外）都只告警并继续原操作。
+- **`fail_closed` 仅对 `pre_tool_call` 生效**。配置字段为 `fail_closed: true`（兼容 `failClosed: true`），写在 `pre_tool_call` 条目上；其他事件写该字段无效果。
+- Axivow 配置 `integrations.hermes.fail_closed` 默认 `false`。开启时安装器同时写入 `fail_closed: true` 并给 hook 命令加 `--fail-closed`，hook 进程在内部错误时返回退出码 2；关闭时不写该字段、不加参数，内部错误返回退出码 1。
+- 超时：上游默认 60 秒、上限 300 秒。Axivow 配置 `integrations.hermes.hook_timeout_seconds`（1–120，默认 10）写入每个条目的 `timeout`；hook 进程自身目标 < 2 秒，留出策略与 spool 写入余量。
+- 同事件多 hook：Axivow 的 block 与用户其他 hook 的结果不可预期，只承诺自身输出生效。
+- 被跳过（未 consent、版本不足、配置冲突、Hermes 未重启）时记录 `not_applied` 与 coverage gap，不产生「已阻断」结论。
+
+## 7. consent 模型
+
+- Hermes 对每个 `(event, command)` 组合要求首次在 TTY 中确认，确认结果持久化到 `~/.hermes/shell-hooks-allowlist.json`：`{"approvals":[{"event":"...","command":"..."}]}`。
+- 非 TTY 运行需要 `--accept-hooks`、`HERMES_ACCEPT_HOOKS=1` 或 `hooks_auto_accept: true`；否则 hook 被静默跳过。
+- **Axivow 只读上述状态，绝不写入**：不创建/修改 `shell-hooks-allowlist.json`，不写 `hooks_auto_accept`，不自动执行 `--accept-hooks`。代替用户完成 consent 等于绕过用户审阅。
+- 能力上报 `hook:consent` 取值为 `trusted`、`auto_accept`、`partial`、`untrusted`、`unknown`；未完成 consent 时 `hook:runtime` 保持 `pending_review`。
+- 安装或升级后，Axivow 用自身命令指纹做完整性检测（`ok`/`missing`/`modified`/`foreign`），但该检测不改变 Hermes 的 consent 记录。
+
+## 8. 安装载体与配置保留
+
+`~/.hermes/config.yaml`（Windows 默认 `%LOCALAPPDATA%\hermes\config.yaml`；`HERMES_HOME` 可重定向）：
+
+```yaml
+hooks:
+  pre_tool_call:
+    - matcher: "terminal|write_file"   # 可选；Axivow 默认不写 matcher
+      command: "\"/usr/local/bin/axivow-agent\" hook --config \"/etc/axivow/agent.yaml\" --agent hermes --event pre_tool_call --managed-by axivow"
+      timeout: 10
+      fail_closed: true                # 仅 fail_closed 开启时写入
+  post_tool_call:
+    - command: "\"/usr/local/bin/axivow-agent\" hook --config \"/etc/axivow/agent.yaml\" --agent hermes --event post_tool_call --managed-by axivow"
+      timeout: 10
+hooks_auto_accept: false
+```
+
+上例只描述上游配置形态。`hooks_auto_accept` 由用户或管理员决定，Axivow 只读取、绝不写入；`matcher` 默认不写，表示匹配全部工具。
+
+- `hooks.outbound` 是 `hooks` 内的兄弟键，必须原样保留。
+- Axivow 以命令中的 `--managed-by axivow` 识别自有条目，只增量管理这些条目；保留用户 hook、`hooks.outbound`、未知键、注释与顺序。
+- 写入必须加锁、备份（0600）、临时文件 + rename 原子替换；失败不替换原文件。
+- `config.yaml` 可能含明文凭证（provider/api key）。安装器不得记录、上报、复制或回显其值；错误信息只含路径、键名与结构错误。
+- 卸载只删除自有条目；不得删除整个 `hooks` 块，也不得改写 `hooks` 之外的任何键。
+- 安装后需重启 Hermes 会话或 gateway；能力状态先为 `pending_restart`。
+
+## 9. 已核实事实与仍需实机确认
+
+已核实（2026-10-31，基于 v0.20.5 源码与随包 `website/docs/user-guide/features/hooks.md` 的前置核对结果；本 Task 未重新运行上游）：
+
+1. 首期 11 个事件名称与上游一致；只有 `pre_tool_call` 是同步控制点。
+2. 顶层字段为 `hook_event_name`、`tool_name`、`tool_input`、`session_id`、`cwd`、`extra`；非工具事件的 `tool_name`/`tool_input` 为 `null`。
+3. 工具事件 `extra` 含 `task_id`、`tool_call_id`、`turn_id`、`api_request_id`、`middleware_trace`；`post_tool_call` 另有 `result`、`duration_ms`、`status`、`error_type`、`error_message`。
+4. `pre_llm_call`/`post_llm_call`、`on_session_*`、`subagent_*`、`pre_verify` 的 `extra` 字段与第 4.3 节一致（finalize/reset 的 reason/old/new 键名除外）。
+5. block 输出为 `{"action":"block","message":...}`；Hermes 同时接受 `{"decision":"block","reason":...}`。
+6. modify 输出为 `{"action":"modify","args":{...}}`，浅合并，必须返回完整对象。
+7. 退出码 2 可阻断 `pre_tool_call`；文案优先级为 stdout JSON → stderr 前 400 字符 → 默认文案。
+8. 默认 fail-open；`fail_closed`/`failClosed` 只在 `pre_tool_call` 生效。
+9. 超时默认 60 秒、上限 300 秒；matcher 仅 `pre_tool_call`/`post_tool_call`，对 `tool_name` 做 `fullmatch`。
+10. consent 存于 `~/.hermes/shell-hooks-allowlist.json`；非 TTY 需要接受参数或 `hooks_auto_accept`。
+11. 版本字符串形如 `Hermes Agent v0.20.5 (2026.8.19)`；v0.20.5 仅在 CLI 与 gateway 启动时注册 shell hooks。
+12. 没有全局事件序号；可用关联 ID 为 `session_id`、`task_id`、`turn_id`、`tool_call_id`、`api_request_id`。
+
+仍需实机确认：
+
+1. `on_session_finalize` / `on_session_reset` 的 `extra` 键名是否为 `reason`、`old_session_id`、`new_session_id`，以及是否总能同时出现；Task 10 用真实 payload 复核。
+2. `post_tool_call` 成功时 `error_type`/`error_message` 是缺失还是 `null`；解析端按可选处理。
+3. `subagent_start` 的 `parent_subagent_id`、`child_subagent_id` 在非嵌套/嵌套 delegation 中的出现规律。
+4. `pre_verify.changed_paths` 的元素格式（绝对路径/相对路径/对象）。
+5. gateway 表面下 `extra.platform` 的实际取值集合，以及 gateway 是否逐事件传递与 CLI 相同的字段。
+6. `conversation_history` 的实际 JSON 结构（消息数组或其他）与 1 MiB 截断对时延的影响。
+7. 更高 Hermes 版本是否改变上述表面注册；当前结论只对 v0.20.5 的 Desktop/TUI/ACP 标 `unsupported`。
+
+## 10. 夹具约定
+
+`agent/internal/adapter/hermes/testdata/hooks/` 下每个首期事件一个 JSON 文件，文件名使用事件名 snake_case。夹具是合成数据：不出现真实命令、真实用户名或家目录、真实凭证、真实会话 ID。
+
+- 夹具覆盖字段表全集，解析端必须容忍字段缺失与 `null`。
+- 需要验证 redact 变体（对象参数 → modify、非对象参数 → block）时，在测试内复制并改写 `tool_name`/`tool_input`，不新增夹具文件。
+- 需要验证未知字段保留时，在测试内向 JSON 追加未知键；夹具本身只含文档字段。
+- `pre_tool_call` 与 `post_tool_call` 的 `tool_call_id` 一致，供 Span 配对测试使用。
+- 目录外事件不提供夹具，也不注册。
+
+## 11. 参考
+
+- Hermes 源码：`agent/shell_hooks.py`、`hermes_cli/plugins.py`、`hermes_cli/config.py`、`agent/turn_context.py`、`agent/turn_finalizer.py`、`tools/delegate_tool.py`
+- 随包文档：`website/docs/user-guide/features/hooks.md`
+- [Hermes Agent 官方文档](https://hermes-agent.nousresearch.com/docs)
+- [Agent 分发与 hooks 设计](agent-distribution-and-hooks.md) §6
+- [Codex hook adapter 契约](codex-adapter-hooks.md)（同类文档结构参考）

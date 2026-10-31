@@ -147,7 +147,7 @@ Claude Code Hook / OS Probe ──运行时事件 DLP──> 本机事件缓冲 
 
 ## 通用 Agent 接入与 Claude Code 首批双适配器设计
 
-Axivow Agent 面向多种 AI Agent，通过 `agent/internal/adapter/` 中的产品无关契约隔离发现、能力协商、Session/事件标准化和策略调用。Claude Code 是首批 adapter；Hermes、OpenClaw 等后续适配不能改变通用核心。Claude Code 内部的 Go Settings/command Hook adapter 与 JS/TS Mods adapter 是同一个产品集成的两条入口，不是二选一。经典 33 类 Settings Hook 默认由 Go 可执行文件响应；Mods adapter 作为 Claude Code 插件内的 ES module 运行，默认注册 107 个官方 Mods 事件与 Mods API 方法事件（工具、Prompt、命令/配置、turn、session、subagent、UI、其他 mod、telemetry，以及 59 个 API 方法事件，包括 `fs.*`、`store.*`、`env.*`、`state.*`、`clock.*`、`command.*`、`config.list`、`tool.*`、`agent.*`、`model.*`、`session.*`、`turn.abort`、`prompt.read`、`ui.*`、`mcp.call`/`mcp.connect`、`audio.*`）。`classic.<Event>` 共 33 个，仅在 `userConfig.classicFallback=true` 时注册，默认 `false`，避免同一个客户端事件在两条入口重复订阅。3 个名称保留 planned、不注册空 handler：`ui.ask` 未在官方类型中声明为可订阅事件，`plugin.name`、`plugin.root` 是属性而非方法/事件。两条入口映射到统一事件信封和策略决策接口，信封保留 `sessionId + sourceAdapter + sourceEvent + nativeEventId/sequence`，不能把来源或原始 schema 静默丢弃。
+Axivow Agent 面向多种 AI Agent，通过 `agent/internal/adapter/` 中的产品无关契约隔离发现、能力协商、Session/事件标准化和策略调用。Claude Code 是首批 adapter；Codex CLI 与 Hermes Agent 同样按多产品接入，OpenClaw 等后续适配不能改变通用核心。Claude Code 内部的 Go Settings/command Hook adapter 与 JS/TS Mods adapter 是同一个产品集成的两条入口，不是二选一。经典 33 类 Settings Hook 默认由 Go 可执行文件响应；Mods adapter 作为 Claude Code 插件内的 ES module 运行，默认注册 107 个官方 Mods 事件与 Mods API 方法事件（工具、Prompt、命令/配置、turn、session、subagent、UI、其他 mod、telemetry，以及 59 个 API 方法事件，包括 `fs.*`、`store.*`、`env.*`、`state.*`、`clock.*`、`command.*`、`config.list`、`tool.*`、`agent.*`、`model.*`、`session.*`、`turn.abort`、`prompt.read`、`ui.*`、`mcp.call`/`mcp.connect`、`audio.*`）。`classic.<Event>` 共 33 个，仅在 `userConfig.classicFallback=true` 时注册，默认 `false`，避免同一个客户端事件在两条入口重复订阅。3 个名称保留 planned、不注册空 handler：`ui.ask` 未在官方类型中声明为可订阅事件，`plugin.name`、`plugin.root` 是属性而非方法/事件。两条入口映射到统一事件信封和策略决策接口，信封保留 `sessionId + sourceAdapter + sourceEvent + nativeEventId/sequence`，不能把来源或原始 schema 静默丢弃。
 
 **Agent 内部职责：**
 
@@ -183,9 +183,9 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - Skill 上传的字节哈希与端点原始内容一致；运行时 DLP 只修改其定义范围内的事件字段；大包限制、上传续传和数据库备份恢复有明确结果。
 - 对经典 33 个 Hook 事件及官方 Mods 事件/API 建立逐版本、逐 CLI/Desktop/VS Code 表面的能力清单；对客户端支持子集逐项验收安装、事件触发、决策和失败语义，不支持项显示不可用并保持其余项运行。
 
-## 6. 多产品接入（Codex 首期）
+## 6. 多产品接入（Codex 与 Hermes 首期）
 
-同一终端可以同时安装多个 AI Agent 产品，产品是资产、能力、策略和覆盖度的一等维度。首期在 Claude Code 之外接入 OpenAI Codex CLI，产品 ID 为 `codex`。
+同一终端可以同时安装多个 AI Agent 产品，产品是资产、能力、策略和覆盖度的一等维度。首期在 Claude Code 之外接入 OpenAI Codex CLI（产品 ID `codex`）和 Hermes Agent（产品 ID `hermes`）。
 
 - **装配**：Agent 通过 `integration.Registry` 加载所有已知 adapter，按“产品 × home”分别执行发现并各自发送 `AssetSnapshot`；快照携带 `agent_product`，Backend 只在同一产品内做 complete 快照墓碑，避免一个产品的完整扫描删除另一个产品的观测。
 - **资产身份**：Claude Code 现有 asset ID 保持不变；Codex 的 `source_scope` 使用 `codex-` 前缀、`source_key` 使用 `codex:` 前缀。跨工具共享的 `~/.agents/skills`、`AGENTS.md` 按各产品分别记录，不强行合并为同一资产；归属只认显式 `agent_product`，无产品标记的观测进入“未归属”，不按数量推断。
@@ -193,6 +193,10 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - **Codex 采集面（P0，只读）**：CLI 安装与版本；`$CODEX_HOME/config.toml` 的 `mcp_servers`、`model_providers`（只记 base_url 与变量名）、plugins 启停与 hooks 存在性；`~/.agents/skills`、`$CODEX_HOME/skills`、项目 `.agents/skills` 的 `SKILL.md`；`AGENTS.md`/`AGENTS.override.md`；legacy `prompts/*.md`。凭证值、`auth.json`、sessions、history 不读取。
 - **边界**：Codex hooks 运行时采集与阻断契约、P0 范围见 [`codex-adapter-hooks.md`](codex-adapter-hooks.md)。P0 只注册官方 12 个事件：`PreToolUse`、`PermissionRequest`、`UserPromptSubmit` 为同步控制点，`PreToolUse` 支持 `allow`+`updatedInput` 改写输入，其余事件仅 Observe；未文档化的 `PreModelRequest`/`PostModelRequest` 不注册，只出现在能力表并标 `unknown`。plugins 仅解析启停，不扫描插件缓存 manifest；Desktop/IDE 安装表面证据不足时标 unknown。
 - **依赖**：Codex 配置为 TOML，新增 `github.com/BurntSushi/toml`（纯 Go、BSD-2-Clause）只读解析；不改变其他配置的 YAML 约定。
+- **Hermes 采集面（首期，shell hooks）**：读取 `~/.hermes`（Windows `%LOCALAPPDATA%\hermes`，`HERMES_HOME` 可重定向）的版本与只读资产（skills、optional-skills、plugins、hooks 清单、`cron/`、MCP 服务器键名）；不读取 `auth.json`、`.env`、`SOUL.md`、会话 transcript 或任何凭证值。运行时通过 `config.yaml` 的 `hooks:` 接入 shell hooks，只注册 11 个事件：`pre_tool_call`、`post_tool_call`、`pre_llm_call`、`post_llm_call`、`on_session_start`、`on_session_end`、`on_session_finalize`、`on_session_reset`、`subagent_start`、`subagent_stop`、`pre_verify`。
+- **Hermes 控制点**：只有 `pre_tool_call` 同步可阻断/改写（`{"action":"block"}` 或 `{"action":"modify","args":...}`），其余 10 个事件仅 Observe；`pre_llm_call` 不注入 context。能力按版本（最低 0.20.5，向上按增量兼容）、consent 与重启状态上报；v0.20.5 的 Desktop/TUI/ACP 未注册 shell hooks，标 `unsupported`，不以 CLI 能力代替。
+- **Hermes 边界与安装**：事件目录、stdin/`extra` 字段、输出契约、exit 2、超时与 `fail_closed`、consent、版本与表面见 [`hermes-adapter-hooks.md`](hermes-adapter-hooks.md)。Axivow 只读 `~/.hermes/shell-hooks-allowlist.json` 与 `hooks_auto_accept`，绝不写入；安装器只增量管理带 `--managed-by axivow` 的条目，保留用户 hook、`hooks.outbound`、注释、顺序与未知键。
+- **Hermes 依赖**：配置为 YAML，复用现有 `go.yaml.in/yaml/v3` 的 Node 级读写，不新增依赖。
 
 
 - [Go release history and support policy](https://go.dev/doc/devel/release)
@@ -212,3 +216,4 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - [Apple: Notarizing macOS software](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
 - [Microsoft: Windows app distribution paths](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/choose-distribution-path)
 - [Microsoft: SignTool reference](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
+- [Hermes Agent hooks 官方文档](https://hermes-agent.nousresearch.com/docs/user-guide/features/hooks)
