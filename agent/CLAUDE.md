@@ -37,7 +37,7 @@
 - 禁止在单个 Go 文件中堆叠超长内容。新文件保持单一职责、规模可控（通常不超过约 500 行）；当文件因承担多个职责而明显超长时必须拆分到独立文件（类型/配置、核心逻辑、传输与适配、测试各自成文件），不得机械按行切割。已超长的现有文件不得继续在其中追加新职责或大段逻辑，新增内容放入新的聚焦文件。
 - `cmd/axivow-agent/` 只负责读取配置、装配模块、启动服务和优雅退出。
 - 当前 `cmd/axivow-agent/` 与 `internal/app/` 仅提供版本输出、启动/信号退出流程；尚未扫描端点、安装 Hook/Mods、采集运行时事件或连接 Backend。
-- `internal/adapter/` 定义通用描述、安装实例、能力状态、事件信封和 adapter 注册表；产品特定接入放在 `internal/adapter/<product>/`。`internal/adapter/claudecode/` 目前只注册 Claude Code 元数据，生命周期标注 `scaffold`。
+- `internal/adapter/` 定义通用描述、安装实例、能力状态、事件信封和 adapter 注册表；产品特定接入放在 `internal/adapter/<product>/`。`internal/adapter/claudecode/` 目前只注册 Claude Code 元数据，生命周期标注 `scaffold`。`internal/adapter/codex/` 与 `internal/adapter/hermes/` 提供只读发现与能力报告，生命周期均为 `preview`；Hermes 当前尚未安装或运行 shell hooks，不得把只读发现当作 Hook 能力已生效。
 - `mods/claude-code/` 当前仅有设计说明；后续 JS/TS 插件源代码、清单、构建与签名资源归此目录管理，并与 Go Agent 统一版本和卸载生命周期。
 - `internal/{discovery,runtime,transport,spool}/` 目前为职责占位包；不应仅因目录存在就推断相关能力已经工作。
 - Agent 配置样例位于仓库根目录 `configs/agent.yaml`；入口已通过 `--config` 加载 YAML，缺文件、未知字段或非法 endpoint 都会使启动失败。

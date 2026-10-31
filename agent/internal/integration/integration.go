@@ -148,6 +148,7 @@ func DefaultAdapters() *Registry {
 		// Built-in adapters cannot fail to register; ignore the impossible error.
 		_ = r.Register(NewClaudeCode())
 		_ = r.Register(NewCodex())
+		_ = r.Register(NewHermes())
 		defaultRegistry = r
 	})
 	return defaultRegistry
