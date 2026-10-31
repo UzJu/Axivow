@@ -99,8 +99,45 @@ func TestHookTimeoutsUsePerProductConfig(t *testing.T) {
 	if normal, short := hookTimeouts(cfg, adapter.ProductID("claude-code")); normal != 0 || short != 0 {
 		t.Fatalf("claude-code 超时 = %d/%d，期望 0/0", normal, short)
 	}
-	if normal, short := hookTimeouts(nil, adapter.ProductID("workbuddy")); normal != 0 || short != 0 {
-		t.Fatalf("缺少配置时超时 = %d/%d，期望 0/0", normal, short)
+}
+
+// 配置加载失败时 WorkBuddy 必须被跳过安装：adapter 不做默认归一化，写入
+// "timeout": 0 会绕过 1–120 约定。其他产品保持既有行为（Codex 用 adapter
+// 默认值），enabled=false 仍按原规则跳过。
+func TestWorkBuddyInstallSkippedWithoutLoadedConfig(t *testing.T) {
+	workBuddyAdapter, ok := integration.DefaultAdapters().Get(adapter.ProductID("workbuddy"))
+	if !ok {
+		t.Fatal("缺少 workbuddy adapter")
+	}
+	codexAdapter, ok := integration.DefaultAdapters().Get(adapter.ProductID("codex"))
+	if !ok {
+		t.Fatal("缺少 codex adapter")
+	}
+	claudeAdapter, ok := integration.DefaultAdapters().Get(adapter.ProductID("claude-code"))
+	if !ok {
+		t.Fatal("缺少 claude-code adapter")
+	}
+
+	if reason := skipInstallReason(nil, workBuddyAdapter); reason == "" {
+		t.Fatal("cfg=nil 时必须跳过 WorkBuddy 安装，避免写入 timeout 0")
+	}
+	if reason := skipInstallReason(nil, codexAdapter); reason != "" {
+		t.Fatalf("cfg=nil 不应跳过 Codex 安装：%s", reason)
+	}
+	if reason := skipInstallReason(nil, claudeAdapter); reason != "" {
+		t.Fatalf("cfg=nil 不应跳过 Claude Code 安装：%s", reason)
+	}
+
+	cfg := &config.Config{}
+	cfg.Integrations.WorkBuddy.HookTimeoutSeconds = 10
+	if reason := skipInstallReason(cfg, workBuddyAdapter); reason != "" {
+		t.Fatalf("已加载配置但合法超时时不应跳过：%s", reason)
+	}
+
+	disabled := false
+	cfg.Integrations.WorkBuddy.Enabled = &disabled
+	if reason := skipInstallReason(cfg, workBuddyAdapter); reason == "" {
+		t.Fatal("enabled=false 时应跳过 WorkBuddy 安装")
 	}
 }
 

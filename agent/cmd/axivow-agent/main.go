@@ -169,7 +169,7 @@ func runHelperCommand(args []string) {
 		configAbs, _ := filepath.Abs(*configPath)
 		stateDir := filepath.Dir(cfg.PolicyCachePath())
 		for _, agentAdapter := range selected {
-			if !shouldInstall(true, &cfg, agentAdapter) {
+			if skipInstallReason(&cfg, agentAdapter) != "" {
 				continue
 			}
 			paths := agentAdapter.Paths(home, stateDir)
@@ -292,8 +292,24 @@ func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Ad
 	}
 }
 
+// skipInstallReason reports why an install pass must skip this adapter, or ""
+// when it may proceed. WorkBuddy requires the validated 1–120 hook timeout from
+// configuration, so a failed config load skips its installation instead of
+// writing timeout 0; other products keep their existing behavior (adapter
+// default) when cfg is nil.
+func skipInstallReason(cfg *config.Config, agentAdapter integration.Adapter) string {
+	if !shouldInstall(true, cfg, agentAdapter) {
+		return fmt.Sprintf("integrations.%s.enabled=false", agentAdapter.Descriptor().ID)
+	}
+	if cfg == nil && agentAdapter.Descriptor().ID == adapter.ProductID("workbuddy") {
+		return "未加载配置，无法校验 WorkBuddy hook_timeout_seconds（1–120）"
+	}
+	return ""
+}
+
 // hookTimeouts returns the per-product handler timeouts. Each product reads its
-// own configuration block; adapters without config use zero (adapter default).
+// own configuration block. WorkBuddy needs a validated 1–120 value, so callers
+// must skip its install when cfg is nil (see skipInstallReason).
 func hookTimeouts(cfg *config.Config, id adapter.ProductID) (normal, short int) {
 	if cfg == nil {
 		return 0, 0
@@ -355,9 +371,11 @@ func runManageCommand(cmd string, args []string) {
 	}
 	failures := 0
 	for _, agentAdapter := range selected {
-		if cmd == "install" && !shouldInstall(true, cfg, agentAdapter) {
-			fmt.Printf("已跳过 %s 集成：integrations.%s.enabled=false\n", agentAdapter.Descriptor().DisplayName, agentAdapter.Descriptor().ID)
-			continue
+		if cmd == "install" {
+			if reason := skipInstallReason(cfg, agentAdapter); reason != "" {
+				fmt.Printf("已跳过 %s 集成：%s\n", agentAdapter.Descriptor().DisplayName, reason)
+				continue
+			}
 		}
 		paths := agentAdapter.Paths(home, stateDir)
 		if *settings != "" {

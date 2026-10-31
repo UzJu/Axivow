@@ -40,7 +40,9 @@ type InstallOptions struct {
 	ProductStatePath string
 	// HookTimeoutSeconds bounds product hook handlers, where the product
 	// supports per-handler timeouts (Codex, WorkBuddy). Zero selects the
-	// adapter default. Adapters without per-handler timeouts ignore it.
+	// adapter default only for products that define one (Codex); WorkBuddy
+	// requires the validated 1–120 value from configuration. Adapters without
+	// per-handler timeouts ignore it.
 	HookTimeoutSeconds int
 	// HookTimeoutShortSeconds bounds short-lived handlers (for example Codex
 	// SessionEnd/Interrupt). Zero selects the adapter default.
