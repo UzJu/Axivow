@@ -36,6 +36,9 @@ type Options struct {
 	installGlobs []string
 	goos         string
 	localAppData string
+	// getenv 覆盖第三方产品环境变量的读取；nil 时使用 os.Getenv。这些变量是
+	// WorkBuddy 自己的线索，不是 Axivow 配置。
+	getenv func(string) string
 }
 
 // Discover 扫描 WorkBuddy 资产并返回快照。Complete 按来源汇总：产品/文件

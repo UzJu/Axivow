@@ -119,6 +119,6 @@ agent_id, agent_type, stop_hook_active, last_assistant_message
 - 需要验证 `permission_mode` 降级、`updatedInput` 规则或 `PostToolUse` 字段缺失时，在测试内复制并改写/删除字段，不新增夹具文件。
 - 需要验证未知字段保留时，在测试内向 JSON 追加未知键；夹具本身只含契约字段。
 - `pre_tool_use.json` 与 `post_tool_use.json` 的 `tool_use_id` 一致（`toolu_fixture_0001`），供 Span 配对测试使用。
-- 端到端测试从本目录读取 `pre_tool_use.json`，断言 deny JSON 与 spool 记录。
+- 端到端测试（`agent/internal/adapter/workbuddy/e2e_test.go`）使用内联的 `UserPromptSubmit` 夹具，断言 spool 事件归因、脱敏与策略决定；本目录夹具供解析、normalize 与决策测试使用。
 - `SubagentStart`、`PermissionRequest` 及标 **未验证** 的字段按候选字段覆盖；实机验证后如字段不同，先改契约文档再改夹具。
 - 官方名单中未注册的 15 个事件不提供夹具。

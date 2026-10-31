@@ -98,8 +98,9 @@ type modelEntry struct {
 }
 
 // modelSecretKeyPattern 匹配可能承载凭证的键。命中的键不递归、不取值，
-// 避免把 api_keys/token/headers 等字符串数组误当作模型名。
-var modelSecretKeyPattern = regexp.MustCompile(`(?i)api[_-]?keys?|token|secret|password|headers|env|authorization|cookie`)
+// 避免把 api_keys/token/headers 等字符串数组误当作模型名。`env` 使用词边界，
+// 避免把 environment/envoy 等普通模型键误判为凭证容器。
+var modelSecretKeyPattern = regexp.MustCompile(`(?i)api[_-]?keys?|token|secret|password|headers|\benv\b|authorization|cookie`)
 
 // modelContainerKeys 是允许继续展开的 schema 键。其余任意键只作为
 // provider/model 标识处理，且其字符串数组不会成为模型名。

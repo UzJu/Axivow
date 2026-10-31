@@ -62,7 +62,7 @@
 ## Global Constraints
 
 - Agent 配置只从显式 YAML 读取；禁止用环境变量读取或覆盖 Axivow 配置。产品数据根相关的 `WORKBUDDY_CONFIG_DIR`/`CODEBUDDY_CONFIG_DIR` 仅作为第三方产品观察证据（与 `CLAUDE_CONFIG_DIR` 先例一致）。
-- 安装器只增量管理 Axivow 自有条目：保留用户 hook、未知字段、顺序和其他顶层键；写入加锁、备份、原子替换；卸载不得删除整个文件。
+- 安装器只增量管理 Axivow 自有条目：保留用户条目、未知顶层键与语义内容（JSON 键顺序、缩进、换行可能被规范化）；写入加锁、备份、原子替换；卸载不得删除整个文件。
 - 观察不得标成阻断；策略下发、adapter 决策、端点执行结果三者分开记录。
 - 事件离开端点前完成凭证脱敏；无法解析的原载荷丢弃而不是原样上报；`transcript_path` 只记录路径，不读取文件内容。
 - 代码分析使用 codegraph；Go 代码 `gofmt`；每个 Task 合入前运行 `go test ./agent/...`、`go vet ./agent/...` 和目标构建。
@@ -1723,6 +1723,8 @@ git commit -m "feat(agent): discover WorkBuddy install, settings, skills, plugin
 ---
 
 ## Task 12: Kill Switch 按产品匹配进程
+
+> **状态：用户取消，已 revert，不在本次范围。** 本节仅保留为历史计划记录，不对应本次交付的代码；Kill Switch 进程匹配改动已撤回，后续如需实施应重新评审。
 
 **Files:**
 - Modify: `agent/internal/app/commands.go`（现有 `isClaudeProcess` 与 Kill Switch 进程匹配处）

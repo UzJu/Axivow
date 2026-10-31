@@ -32,7 +32,7 @@
 - `workbuddy.version` 由 `product.json` 的 `genieVersion` 决定；探测失败标 `unknown`，不因此整体否定其他能力项。
 - 无已核实的最低版本门槛，不因版本号拒绝安装。5.7.6 只是 `updatedInput` 的已知观测点，不是版本下限。
 - `hook:install`：数据根存在且 `disableAllHooks` 未启用即为 `supported`，表示“可安装条件满足”，不要求已写入 Axivow 条目；未发现数据根为 `unknown`；被禁用为 `unsupported`。
-- `hook:runtime`：收到首个真实 hook 事件前为 `unknown`/`pending_review`；`hook:install` 为 `supported` 不代表 hook 已安装或已运行。
+- `hook:runtime`：当前版本恒为 `unknown`；纯能力探测不读取 spool，不根据已落盘事件推断运行状态。`hook:install` 为 `supported` 不代表 hook 已安装或已运行。
 - `hook:<Event>`：该事件语义已验证且已存在 Axivow handler 时为 `supported`；语义未验证或尚无 Axivow handler 时为 `unknown`；被 `disableAllHooks` 禁用时为 `unsupported`。社区从未观察到触发的事件（`SessionEnd`、`SubagentStart`、`SubagentStop`、`PostCompact`）即使已写入 handler 也保持 `unknown`。
 - 只有 `supported` 的 `PreToolUse` 才声明 `block`/`redact` 动作，只有 `supported` 的 `UserPromptSubmit` 才声明 `block`；`supported` 的其他事件声明 `observe`。`unknown`/`unsupported` 的事件一律不声明任何 action。
 - WorkBuddy 桌面端与 CodeBuddy CLI/IDE 表面不能互相代表；跨表面能力一律 `unknown`。
@@ -272,12 +272,12 @@ WorkBuddy 不返回“策略已生效”确认。spool 中的 `execution_status`
 ## 7. 信任与权限闸门
 
 1. **安装载体**：只写用户级 `~/.workbuddy/settings.json` 与 `~/.workbuddy-ai/settings.json`，且只在对应根目录已存在时安装；不创建产品目录，不写项目级 `.codebuddy/` 配置。
-2. **配置格式**：`hooks.<Event>[].hooks[]`，事件键大小写敏感；handler 使用 `type:"command"`、`command`、`timeout`（秒）。安装器必须保留用户 hook、未知顶层键、键顺序与换行风格；写入加锁、备份、原子替换；卸载只删除 Axivow 自有条目，不删除整个文件。
+2. **配置格式**：`hooks.<Event>[].hooks[]`，事件键大小写敏感；handler 使用 `type:"command"`、`command`、`timeout`（秒）。安装器保留用户条目、未知顶层键与语义内容；JSON 键顺序、缩进与换行可能被规范化，无 Axivow handler 的空 group 可能被移除。写入加锁、备份、原子替换；卸载只删除 Axivow 自有条目，不删除整个文件。
 3. **所有权标记**：命令同时包含 `AXIVOW_MANAGED_HOOK=1` 与 `--agent workbuddy`。两个条件都满足才视为 Axivow 条目，避免误删从 Claude Code 复制来的命令。
 4. **Kill Switch**：settings 顶层 `disableAllHooks` 为禁用 hooks 的开关 [官方 settings 文档]。为 `true` 时拒绝安装并报告原因；已安装时能力标 `unknown`/`not_applied`，不宣称策略生效。
 5. **企业策略**：策略由企业控制台下发，未发现本地可读的 managed-settings 文件 [官方安全中心；社区实测]。因此端点无法证明企业策略是否强制、是否覆盖用户 hook；该状态一律 `unknown`，不能当作“策略仍生效”的证据。
 6. **权限模式闸门**：只有 `permission_mode` 为 `acceptEdits` 或 `bypassPermissions` 时允许 `PreToolUse` 的 redact 走 `allow`。`default`、`plan`、缺失以及未验证的 `auto`/`dontAsk` 一律降级为 `deny`（reason“需要审批，无法自动改写”）。
-7. **信任状态**：未发现 WorkBuddy/CodeBuddy 的 per-hook trust hash 机制 [未验证]。完整性由 Axivow 自维护的 `workbuddy-integration.json`（记录期望命令指纹）校验；安装或升级改变命令后回到 `pending_review`。
+7. **信任状态**：未发现 WorkBuddy/CodeBuddy 的 per-hook trust hash 机制 [未验证]。`workbuddy-integration.json` 只记录安装元数据（产品、版本、home、settings 路径、安装时间），不提供完整性校验或信任状态，也不驱动 `pending_review`。
 8. **Frontmatter/插件 hooks**：用户自定义 Agent/Skill 的 frontmatter hooks 与插件 hooks 是独立机制，不受 Axivow 管理；`allowUntrustedFrontmatterHooks` 只影响非内置来源的 frontmatter hooks [官方]。Axivow 不把它们计入自身策略覆盖。
 9. **不使用的绕过手段**：不修改 `disableAllHooks`、不写企业策略、不调用控制台 API、不启用 WorkBuddy 插件、不自动重启 WorkBuddy。
 
@@ -432,6 +432,11 @@ WorkBuddy 不返回“策略已生效”确认。spool 中的 `execution_status`
 - `SessionEnd`、`SubagentStart`、`SubagentStop`、`PostCompact`：未触发。
 - 双数据根合并：VM 只有 `~/.workbuddy`。
 - 桌面 UI 的实际事件集：未操作桌面客户端。
+
+**已知限制：配置目录环境变量**
+
+- `WORKBUDDY_CONFIG_DIR`、`CODEBUDDY_CONFIG_DIR`、`WORKBUDDY_DIR` 只作为**发现证据**读取：记录变量名、路径与路径是否存在，写入发现资产的 `config_dir_env` / `config_dir_exists`。
+- 它们**不是安装目标**。`CODEBUDDY_CONFIG_DIR` 可能指向 CodeBuddy CLI 的 `~/.codebuddy` 配置目录，向其写入会把 Axivow hooks 装进其他产品；安装仍只写已存在的 `~/.workbuddy` 与 `~/.workbuddy-ai`。
 
 **已知一致性改进项**
 

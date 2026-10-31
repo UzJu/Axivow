@@ -3,6 +3,8 @@ package workbuddy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -75,4 +77,25 @@ func mustJSONLine(t *testing.T, value any) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// TestProjectRootsCapMarksIncomplete 验证达到会话文件上限时快照标记不完整，
+// 与 prompts 的文件上限语义一致。
+func TestProjectRootsCapMarksIncomplete(t *testing.T) {
+	root := t.TempDir()
+	projectDir := filepath.Join(root, "projects", "proj")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte(`{"cwd":"` + filepath.ToSlash(root) + `"}`)
+	for i := 0; i <= maxProjectTranscripts; i++ {
+		path := filepath.Join(projectDir, fmt.Sprintf("t%03d.jsonl", i))
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, complete := discoverProjectRoots([]string{root})
+	if complete {
+		t.Fatal("达到会话文件上限时应标记不完整")
+	}
 }

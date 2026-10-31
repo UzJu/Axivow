@@ -48,7 +48,8 @@ func (*WorkBuddy) Paths(home, axivowStateDir string) InstallPaths {
 
 // Install writes Axivow hooks into every existing WorkBuddy data root and then
 // records the state file. The configured timeout is passed through unchanged;
-// zero lets the adapter apply its own default.
+// the adapter rejects values outside 1–120 seconds and never substitutes a
+// default of its own.
 func (*WorkBuddy) Install(opts InstallOptions) error {
 	return workbuddy.Install(opts.Home, opts.ExePath, opts.AxivowConfigPath, opts.ProductStatePath, opts.HookTimeoutSeconds)
 }

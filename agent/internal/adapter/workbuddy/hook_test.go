@@ -53,7 +53,10 @@ func TestNormalizeToleratesMissingToolResponse(t *testing.T) {
 func TestKnownFieldNamesMatchNormalize(t *testing.T) {
 	// 用全字段夹具断言 Normalize 产出的键集合 == KnownFieldNames 的子集，
 	// 且差异只能是“该事件不提供的字段”。
-	e, _ := ParseHookEvent(readFixture(t, "all_fields.json"))
+	e, err := ParseHookEvent(readFixture(t, "all_fields.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	fields := Normalize(e).Fields
 	for name := range fields {
 		if !slices.Contains(KnownFieldNames, name) {
