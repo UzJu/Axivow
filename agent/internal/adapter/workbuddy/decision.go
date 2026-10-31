@@ -154,6 +154,13 @@ func UpdatedInputRejection(e HookEvent, redacted json.RawMessage) string {
 	if err := dec.Decode(&value); err != nil {
 		return reasonRedactSerialize
 	}
+	// 严格校验：首个 JSON 值之后只允许 EOF。trailing garbage 会让
+	// json.RawMessage 在 Encode 时无法紧凑化并返回 error 且不写字节，
+	// stdout 变空会破坏“所有输出都是合法 JSON”的不变式，这里必须显式 deny。
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return reasonRedactSerialize
+	}
 	object, ok := value.(map[string]any)
 	if !ok {
 		return reasonRedactNonObject

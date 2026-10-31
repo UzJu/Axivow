@@ -163,6 +163,12 @@ func TestUpdatedInputRejection(t *testing.T) {
 			want:     reasonRedactSerialize,
 		},
 		{
+			name:     "trailing garbage after object",
+			event:    HookEvent{ToolName: "Bash", PermissionMode: "bypassPermissions"},
+			redacted: json.RawMessage(`{"command":"x"}garbage`),
+			want:     reasonRedactSerialize,
+		},
+		{
 			name:     "non object input",
 			event:    HookEvent{ToolName: "Bash", PermissionMode: "bypassPermissions"},
 			redacted: json.RawMessage(`["ls"]`),
@@ -184,6 +190,12 @@ func TestUpdatedInputRejection(t *testing.T) {
 			name:     "bash allows rewrite",
 			event:    HookEvent{ToolName: "Bash", PermissionMode: "acceptEdits"},
 			redacted: valid,
+			want:     "",
+		},
+		{
+			name:     "single value with trailing whitespace allows rewrite",
+			event:    HookEvent{ToolName: "Bash", PermissionMode: "bypassPermissions"},
+			redacted: json.RawMessage("{\"command\":\"x\"}\n"),
 			want:     "",
 		},
 		{
