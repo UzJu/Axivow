@@ -41,6 +41,7 @@
 - `internal/adapter/codex/` 负责 Codex 只读资产发现与用户级 hook 接入：以增量方式维护 `$CODEX_HOME/hooks.json` 中命令含 `--managed-by axivow` 的 command handler，保留用户条目、`description` 与其他顶层字段；安装前读取 `config.toml` 与托管 `requirements.toml` 判断 hooks 是否被禁用，安装后在 `codex-integration.json` 记录期望命令指纹、`trust_required` 与完整性状态。信任状态只读取 `[hooks.state]`，绝不写 `trusted_hash`。
 - `integrations.codex` 控制 Codex 接入安装：`enabled=false` 只跳过安装（卸载始终清理自有条目），`hook_timeout_seconds`（1–120，默认 10）与 `hook_timeout_short_seconds`（1–3，默认 3，用于 `SessionEnd`/`Interrupt`）写入每个 handler 的 `timeout`。
 - `integrations.cline` 控制 Cline 文件式 Hook 脚本安装：`enabled`（缺省 true）、`install_scope`（`global`|`workspace`，缺省 `global`）、`workspace_roots`（`workspace` 时必填且必须绝对路径）、`manage_hooks_enabled`（缺省 false，只读）。安装器只写入第 2 行为 `# axivow-managed-hook: cline/v1` 的脚本，状态文件 `cline-integration.json` 记录 sha256 与权限；卸载只删除标记与哈希都匹配的文件，冲突时保留并报告，`hooksEnabled` 只在 Axivow 改过且已无自有 Hook 时恢复。
+- `internal/adapter/cline/` 负责 Cline VS Code 系扩展的文件式 Hook，生命周期 `preview`：按扩展版本（最低 `3.36.0`，逐事件源码核对基线 `4.1.26`）、`hooksEnabled` 与 Axivow 自有 `cline-runtime.json` 事件证据逐项上报能力。只注册 4.1.26 已接线的 6 个事件；`TaskResume`/`Notification`/`PreCompact` 只在能力表标 `unknown`，不注册。`hook:redact` 与 `kill:session` 为 `unsupported`；JetBrains/Desktop 是否执行文件式 Hook 未实机确认，标 `unknown`，不得以 VS Code 扩展能力代表其他表面。
 - `mods/claude-code/` 当前仅有设计说明；后续 JS/TS 插件源代码、清单、构建与签名资源归此目录管理，并与 Go Agent 统一版本和卸载生命周期。
 - `internal/{discovery,runtime,transport,spool}/` 目前为职责占位包；不应仅因目录存在就推断相关能力已经工作。
 - Agent 配置样例位于仓库根目录 `configs/agent.yaml`；入口已通过 `--config` 加载 YAML，缺文件、未知字段或非法 endpoint 都会使启动失败。

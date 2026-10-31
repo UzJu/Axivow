@@ -357,6 +357,11 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		recordCoverageGap(spoolPath, gapReasonUnparseable, err, agentInstanceID)
 		return err
 	}
+	// 只有扩展契约事件才构成 vs-code 表面已运行的证据；SDK/CLI 事件不能冒充。
+	// 证据写失败只让 hook:runtime 保持 unknown，不影响本次 Hook 的 fail-open 语义。
+	if surfaceFor(e.HookName) == adapter.Surface(surfaceVSCode) {
+		recordHookRuntimeEvidence(spoolPath)
+	}
 	normalized := normalize(e)
 	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
 	normalized.Fields = dlp.Fields
