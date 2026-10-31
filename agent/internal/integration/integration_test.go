@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/adapter/cline"
 	"github.com/UzJu/Axivow/agent/internal/adapter/codex"
 )
 
@@ -33,7 +34,7 @@ func TestRegistryRegisterGetList(t *testing.T) {
 
 func TestDefaultAdaptersIncludesClaudeAndCodex(t *testing.T) {
 	reg := DefaultAdapters()
-	for _, id := range []adapter.ProductID{"claude-code", "codex"} {
+	for _, id := range []adapter.ProductID{"claude-code", "codex", "cline"} {
 		agentAdapter, ok := reg.Get(id)
 		if !ok || agentAdapter == nil {
 			t.Fatalf("默认注册表缺少产品 %q", id)
@@ -212,5 +213,113 @@ func TestCodexInstallRejectedWhenHooksDisabled(t *testing.T) {
 	}
 	if _, err := os.Stat(paths.ProductStatePath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("被拒绝时不应写状态文件: %v", err)
+	}
+}
+
+func TestClineDescriptorAndDiscovery(t *testing.T) {
+	a := NewCline()
+	d := a.Descriptor()
+	if d.ID != "cline" || d.Version != "0.1.0" || d.Lifecycle != adapter.LifecyclePreview {
+		t.Fatalf("descriptor = %+v", d)
+	}
+	home := t.TempDir()
+	if a.InstanceID(home) == "" {
+		t.Fatal("InstanceID 不能为空")
+	}
+	snap := a.Discover(context.Background(), home, nil)
+	if snap.ObservedAt.IsZero() || snap.SourceScope != "cline" {
+		t.Fatalf("Discover 快照错误: %+v", snap)
+	}
+	if len(a.Capabilities(home)) == 0 {
+		t.Fatal("Capabilities 不能为空")
+	}
+}
+
+func TestClinePathsUseHooksDirAndOwnStateFile(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, ".axivow")
+	paths := NewCline().Paths(home, stateDir)
+	if paths.SettingsPath != filepath.Join(home, "Documents", "Cline", "Hooks") {
+		t.Fatalf("SettingsPath = %q", paths.SettingsPath)
+	}
+	if paths.ProductStatePath != filepath.Join(stateDir, "cline-integration.json") {
+		t.Fatalf("ProductStatePath = %q", paths.ProductStatePath)
+	}
+}
+
+func TestClineInstallAndUninstallRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, ".axivow")
+	a := NewCline()
+	paths := a.Paths(home, stateDir)
+	opts := InstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/axivow-agent",
+		AxivowConfigPath: "/etc/axivow/agent.yaml",
+		SettingsPath:     paths.SettingsPath,
+		ProductStatePath: paths.ProductStatePath,
+		InstallScope:     "global",
+	}
+	if err := a.Install(opts); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	entries, err := os.ReadDir(paths.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(cline.ManagedHookEvents()) {
+		t.Fatalf("安装脚本数 = %d", len(entries))
+	}
+	if _, err := os.Stat(paths.ProductStatePath); err != nil {
+		t.Fatalf("状态文件应存在: %v", err)
+	}
+
+	if err := a.Uninstall(UninstallOptions{
+		Home:             home,
+		ExePath:          opts.ExePath,
+		AxivowConfigPath: opts.AxivowConfigPath,
+		SettingsPath:     paths.SettingsPath,
+		ProductStatePath: paths.ProductStatePath,
+	}); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	if _, err := os.Stat(paths.ProductStatePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("状态文件应删除: %v", err)
+	}
+}
+
+func TestClineInstallHonorsManageHooksEnabled(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, ".axivow")
+	statePath := cline.GlobalStatePath(home)
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, []byte(`{"hooksEnabled": false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := NewCline()
+	paths := a.Paths(home, stateDir)
+	if err := a.Install(InstallOptions{
+		Home:               home,
+		ExePath:            "/opt/axivow/axivow-agent",
+		AxivowConfigPath:   "/etc/axivow/agent.yaml",
+		SettingsPath:       paths.SettingsPath,
+		ProductStatePath:   paths.ProductStatePath,
+		InstallScope:       "global",
+		ManageHooksEnabled: true,
+	}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if enabled, known := cline.ReadHooksEnabled(home); !known || !enabled {
+		t.Fatalf("hooksEnabled 应为 true/known，得到 %v/%v", enabled, known)
+	}
+	if err := a.Uninstall(UninstallOptions{
+		Home: home, ProductStatePath: paths.ProductStatePath,
+	}); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	if enabled, known := cline.ReadHooksEnabled(home); !known || enabled {
+		t.Fatalf("卸载应恢复 false/known，得到 %v/%v", enabled, known)
 	}
 }

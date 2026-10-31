@@ -19,6 +19,24 @@ func TestShellQuote(t *testing.T) {
 	}
 }
 
+func TestPowerShellQuote(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{`C:\Program Files\Axivow\axivow-agent.exe`, `'C:\Program Files\Axivow\axivow-agent.exe'`},
+		{`C:\Users\O'Brien\agent.exe`, `'C:\Users\O''Brien\agent.exe'`},
+		{`D:\用户\Axivow\agent.exe`, `'D:\用户\Axivow\agent.exe'`},
+		{`C:\odd"name\agent.exe`, `'C:\odd"name\agent.exe'`},
+		{"", "''"},
+	}
+	for _, tc := range tests {
+		if got := PowerShellQuote(tc.in); got != tc.want {
+			t.Errorf("PowerShellQuote(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestWindowsQuote(t *testing.T) {
 	tests := []struct {
 		in   string

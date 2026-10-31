@@ -27,6 +27,30 @@ type Config struct {
 // product owns its own block so a change to one never implies another.
 type IntegrationsConfig struct {
 	Codex CodexIntegrationConfig `yaml:"codex"`
+	Cline ClineIntegrationConfig `yaml:"cline"`
+}
+
+// ClineIntegrationConfig controls Cline hook script installation. Enabled is a
+// pointer so a missing key means enabled instead of Go's zero value (false).
+type ClineIntegrationConfig struct {
+	Enabled *bool `yaml:"enabled"`
+	// InstallScope selects the hook directory: "global" (<Documents>/Cline/Hooks)
+	// or "workspace" (one <workspace>/.clinerules/hooks per workspace root).
+	InstallScope string `yaml:"install_scope"`
+	// WorkspaceRoots are required and must be absolute when InstallScope is
+	// "workspace". They are never resolved relative to the config file: an
+	// ambiguous project path would install hooks where Cline does not scan.
+	WorkspaceRoots []string `yaml:"workspace_roots"`
+	// ManageHooksEnabled allows Axivow to atomically set Cline's hooksEnabled
+	// switch when hooks are disabled. The original value is recorded and
+	// restored on uninstall. Defaults to false (read-only).
+	ManageHooksEnabled bool `yaml:"manage_hooks_enabled"`
+}
+
+// IsEnabled reports whether Cline integration installation is enabled; the
+// absent key defaults to enabled.
+func (c ClineIntegrationConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
 }
 
 // CodexIntegrationConfig controls Codex hooks.json installation. Enabled is a
@@ -225,6 +249,9 @@ func (c *Config) applyDefaults() {
 	if c.Integrations.Codex.HookTimeoutShortSeconds == 0 {
 		c.Integrations.Codex.HookTimeoutShortSeconds = 3
 	}
+	if c.Integrations.Cline.InstallScope == "" {
+		c.Integrations.Cline.InstallScope = "global"
+	}
 }
 
 func resolve(base, p string) string {
@@ -293,6 +320,29 @@ func (c Config) Validate() error {
 	}
 	if err := validateRange("integrations.codex.hook_timeout_short_seconds", c.Integrations.Codex.HookTimeoutShortSeconds, 1, 3); err != nil {
 		return err
+	}
+	if err := validateClineIntegration(c.Integrations.Cline); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateClineIntegration enforces the install-scope enum and the conditional
+// workspace_roots requirement. Roots must always be absolute so a path typo
+// cannot silently install hooks into an unresolvable directory.
+func validateClineIntegration(c ClineIntegrationConfig) error {
+	switch c.InstallScope {
+	case "global", "workspace":
+	default:
+		return fmt.Errorf("integrations.cline.install_scope 必须是 global 或 workspace，实际 %q", c.InstallScope)
+	}
+	if c.InstallScope == "workspace" && len(c.WorkspaceRoots) == 0 {
+		return fmt.Errorf("integrations.cline.workspace_roots 在 install_scope=workspace 时必填")
+	}
+	for i, root := range c.WorkspaceRoots {
+		if root == "" || !filepath.IsAbs(root) {
+			return fmt.Errorf("integrations.cline.workspace_roots[%d] 必须是绝对路径，实际 %q", i, root)
+		}
 	}
 	return nil
 }

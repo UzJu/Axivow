@@ -12,7 +12,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -190,8 +189,7 @@ func sessionIdentity(e HookEvent) (string, string) {
 // clineInstanceID 是 agentInstanceID 缺失时的稳定兜底标识，不与其他产品合并。
 func clineInstanceID() string {
 	home, _ := os.UserHomeDir()
-	sum := sha256.Sum256([]byte(filepath.Clean(home) + "|cline"))
-	return "cline-" + hex.EncodeToString(sum[:8])
+	return InstanceID(home)
 }
 
 // categoriesOf 汇总命中分类，供策略决定事件追溯。

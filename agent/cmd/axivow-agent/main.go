@@ -177,6 +177,9 @@ func runHelperCommand(args []string) {
 				ProductStatePath:        paths.ProductStatePath,
 				HookTimeoutSeconds:      cfg.Integrations.Codex.HookTimeoutSeconds,
 				HookTimeoutShortSeconds: cfg.Integrations.Codex.HookTimeoutShortSeconds,
+				InstallScope:            cfg.Integrations.Cline.InstallScope,
+				WorkspaceRoots:          cfg.Integrations.Cline.WorkspaceRoots,
+				ManageHooksEnabled:      cfg.Integrations.Cline.ManageHooksEnabled,
 			}); err != nil {
 				fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
 			}
@@ -271,13 +274,21 @@ func selectedAdapters(registry *integration.Registry, agents agentList, all bool
 }
 
 // shouldInstall reports whether an install pass should touch this adapter.
-// integrations.codex.enabled=false skips Codex installation only; uninstall
-// always runs so disabling the integration never leaves Axivow entries behind.
+// integrations.<product>.enabled=false skips that product's installation only;
+// uninstall always runs so disabling an integration never leaves Axivow entries
+// behind.
 func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Adapter) bool {
-	if !install || agentAdapter.Descriptor().ID != adapter.ProductID("codex") {
+	if !install || cfg == nil {
 		return true
 	}
-	return cfg == nil || cfg.Integrations.Codex.IsEnabled()
+	switch agentAdapter.Descriptor().ID {
+	case adapter.ProductID("codex"):
+		return cfg.Integrations.Codex.IsEnabled()
+	case adapter.ProductID("cline"):
+		return cfg.Integrations.Cline.IsEnabled()
+	default:
+		return true
+	}
 }
 
 // hookTimeoutSeconds returns the configured Codex normal handler timeout, or 0
@@ -294,6 +305,29 @@ func hookTimeoutShortSeconds(cfg *config.Config) int {
 		return 0
 	}
 	return cfg.Integrations.Codex.HookTimeoutShortSeconds
+}
+
+// clineInstallScope returns the configured Cline install scope ("" lets the
+// adapter default apply).
+func clineInstallScope(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.Integrations.Cline.InstallScope
+}
+
+func clineWorkspaceRoots(cfg *config.Config) []string {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.Integrations.Cline.WorkspaceRoots
+}
+
+func clineManageHooksEnabled(cfg *config.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	return cfg.Integrations.Cline.ManageHooksEnabled
 }
 
 // runManageCommand 安装/卸载各 AI 产品的 Axivow 接入组件（默认全部已知产品）。
@@ -344,7 +378,7 @@ func runManageCommand(cmd string, args []string) {
 	failures := 0
 	for _, agentAdapter := range selected {
 		if cmd == "install" && !shouldInstall(true, cfg, agentAdapter) {
-			fmt.Printf("已跳过 %s 集成：integrations.codex.enabled=false\n", agentAdapter.Descriptor().DisplayName)
+			fmt.Printf("已跳过 %s 集成：integrations.%s.enabled=false\n", agentAdapter.Descriptor().DisplayName, agentAdapter.Descriptor().ID)
 			continue
 		}
 		paths := agentAdapter.Paths(home, stateDir)
@@ -363,6 +397,9 @@ func runManageCommand(cmd string, args []string) {
 				ProductStatePath:        paths.ProductStatePath,
 				HookTimeoutSeconds:      hookTimeoutSeconds(cfg),
 				HookTimeoutShortSeconds: hookTimeoutShortSeconds(cfg),
+				InstallScope:            clineInstallScope(cfg),
+				WorkspaceRoots:          clineWorkspaceRoots(cfg),
+				ManageHooksEnabled:      clineManageHooksEnabled(cfg),
 			})
 		} else {
 			err = agentAdapter.Uninstall(integration.UninstallOptions{

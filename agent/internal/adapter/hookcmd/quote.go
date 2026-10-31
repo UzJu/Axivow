@@ -18,3 +18,10 @@ func ShellQuote(s string) string {
 func WindowsQuote(s string) string {
 	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 }
+
+// PowerShellQuote 用单引号包裹 s，供 PowerShell 解析。
+// 单引号内不做变量展开或转义解释；内部的单引号写作两个连续单引号。
+// 空格与任何非 ASCII 字符都原样保留。
+func PowerShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}

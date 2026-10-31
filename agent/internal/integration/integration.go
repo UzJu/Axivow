@@ -44,6 +44,15 @@ type InstallOptions struct {
 	// HookTimeoutShortSeconds bounds short-lived handlers (for example Codex
 	// SessionEnd/Interrupt). Zero selects the adapter default.
 	HookTimeoutShortSeconds int
+	// InstallScope selects a product install location where the product supports
+	// more than one (Cline: global or workspace). Empty selects the adapter
+	// default.
+	InstallScope string
+	// WorkspaceRoots are absolute project roots for workspace-scoped installs.
+	WorkspaceRoots []string
+	// ManageHooksEnabled lets an adapter enable the product's own hook switch
+	// when the user disabled it. Adapters record and restore the original value.
+	ManageHooksEnabled bool
 }
 
 // UninstallOptions mirrors InstallOptions for removal.
@@ -154,6 +163,7 @@ func DefaultAdapters() *Registry {
 		// Built-in adapters cannot fail to register; ignore the impossible error.
 		_ = r.Register(NewClaudeCode())
 		_ = r.Register(NewCodex())
+		_ = r.Register(NewCline())
 		defaultRegistry = r
 	})
 	return defaultRegistry
