@@ -14,6 +14,7 @@ const Settings: ProLayoutProps & {
   fixSiderbar: true,
   colorWeak: false,
   title: 'Axivow',
+  logo: '/logo-mark.webp',
   iconfontUrl: '',
   token: {},
 };

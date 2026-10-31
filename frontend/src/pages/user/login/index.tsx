@@ -39,7 +39,7 @@ export default function LoginPage() {
   return (
     <div className="login-container">
       <LoginForm
-        logo="https://mdn.alipayobjects.com/yuyan_qk0oxh/afts/img/V-_oS6r-i7wAAAAAAAAAAAAAFl94AQBr"
+        logo="/logo-mark.webp"
         title="Axivow"
         subTitle="AI Agent 安全控制台"
         initialValues={{ username: 'admin' }}
