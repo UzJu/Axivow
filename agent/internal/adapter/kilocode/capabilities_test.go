@@ -165,7 +165,9 @@ func TestKiloCapabilitiesLowVersion(t *testing.T) {
 }
 
 func TestKiloCapabilitiesUnknownVersion(t *testing.T) {
-	caps := Capabilities(t.TempDir(), "", t.TempDir(), "")
+	pluginDir := t.TempDir()
+	writeOwnedPlugin(t, pluginDir)
+	caps := Capabilities(t.TempDir(), pluginDir, t.TempDir(), "")
 
 	if got := findCapability(t, caps, "kilocode.version"); got.State != adapter.CapabilityUnknown {
 		t.Fatalf("空版本 kilocode.version = %q，期望 unknown", got.State)
@@ -175,6 +177,11 @@ func TestKiloCapabilitiesUnknownVersion(t *testing.T) {
 	}
 	if got := findCapability(t, caps, "hook:tool.execute.before"); got.State != adapter.CapabilityUnknown {
 		t.Fatalf("空版本 hook:tool.execute.before = %q，期望 unknown", got.State)
+	}
+	// 版本未知但插件已存在：安装状态按自有 marker 报 supported（Task 7 同口径），
+	// runtime 仍保持 unknown。
+	if got := findCapability(t, caps, "hook:install"); got.State != adapter.CapabilitySupported {
+		t.Fatalf("未知版本但插件已安装时 hook:install = %q，期望 supported（reason=%q）", got.State, got.Reason)
 	}
 }
 

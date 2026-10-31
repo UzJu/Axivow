@@ -56,7 +56,10 @@ func versionCapability(version string) adapter.Capability {
 }
 
 // installCapability only reports supported when the installed file carries the
-// Axivow marker and the version meets the floor. Kilo's own config is untouched.
+// Axivow marker. A detected version below the floor is intentionally reported
+// unsupported even if a stale plugin file exists: that is the conservative
+// behavior ruled by the controller, and Task 7 never installs below 7.8.0.
+// Kilo's own config is untouched.
 func installCapability(version string, installed bool) adapter.Capability {
 	capability := adapter.Capability{Name: "hook:install", ProductVersion: version}
 	switch {
@@ -221,6 +224,10 @@ func coverageCapabilities() []adapter.Capability {
 			State:  adapter.CapabilityUnsupported,
 			Reason: "Kilo 外部 MCP 客户端不经过 Kilo 工具流水线（源码确认，VM 未实测）",
 		},
+		// The capability state is unknown (the contract's "partial" has no
+		// adapter state) but observe Actions stay: the attachment summary path
+		// exists, only the read-before-hook behavior is unverified. This is
+		// intentional and independent of the detected version.
 		{
 			Name:    "hook:coverage:attachments",
 			State:   adapter.CapabilityUnknown,

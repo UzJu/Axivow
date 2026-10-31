@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -269,6 +270,37 @@ func TestIntegrationsKilocodeExplicitValues(t *testing.T) {
 	}
 	if kilo.ObserveThrottleMS == nil || *kilo.ObserveThrottleMS != 0 {
 		t.Fatalf("显式 observe_throttle_ms: 0 应被保留，得到 %v", kilo.ObserveThrottleMS)
+	}
+}
+
+func TestIntegrationsKilocodeAcceptsBoundaries(t *testing.T) {
+	cases := []struct {
+		name     string
+		hook     int
+		fallback int
+		throttle int
+	}{
+		{name: "下限", hook: 200, fallback: 500, throttle: 0},
+		{name: "上限", hook: 5000, fallback: 10000, throttle: 60000},
+	}
+	for _, tc := range cases {
+		body := minimalYAML + fmt.Sprintf(`integrations:
+  kilocode:
+    hook_timeout_ms: %d
+    fallback_timeout_ms: %d
+    observe_throttle_ms: %d
+`, tc.hook, tc.fallback, tc.throttle)
+		cfg, err := Load(writeConfig(t, body))
+		if err != nil {
+			t.Fatalf("%s 应被接受: %v", tc.name, err)
+		}
+		kilo := cfg.Integrations.Kilocode
+		if kilo.HookTimeoutMS != tc.hook || kilo.FallbackTimeoutMS != tc.fallback {
+			t.Fatalf("%s 超时值 = %+v", tc.name, kilo)
+		}
+		if kilo.ObserveThrottleMS == nil || *kilo.ObserveThrottleMS != tc.throttle {
+			t.Fatalf("%s observe_throttle_ms = %v，期望 %d", tc.name, kilo.ObserveThrottleMS, tc.throttle)
+		}
 	}
 }
 
