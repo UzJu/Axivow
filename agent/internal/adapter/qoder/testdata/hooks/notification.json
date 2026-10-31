@@ -1,0 +1,1 @@
+{"session_id":"sess-qoder-1","transcript_path":"/tmp/qoder/transcript.jsonl","cwd":"/Users/test/project","hook_event_name":"Notification","model":"auto","notification_type":"permission_prompt","message":"需要确认工具调用","title":"Qoder 提示","details":{"tool":"Bash"}}

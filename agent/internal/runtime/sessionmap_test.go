@@ -11,7 +11,7 @@ import (
 func TestRecordAndLoadSessionPID(t *testing.T) {
 	dir := t.TempDir()
 	spool := filepath.Join(dir, "events.jsonl")
-	if err := RecordSessionPID(spool, "sess-1", 4242); err != nil {
+	if err := RecordSessionPID(spool, "sess-1", "qoder", 4242); err != nil {
 		t.Fatalf("RecordSessionPID: %v", err)
 	}
 	rec, err := LoadSessionPID(dir, "sess-1")

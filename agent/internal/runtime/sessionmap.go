@@ -9,12 +9,16 @@ import (
 	"time"
 )
 
-// SessionPID maps a native session id to the Claude Code process that produced
-// its hooks. The Kill Switch uses it to target one session without killing
-// every Claude process on the endpoint. It is a local, user-owned observation,
-// never a platform-authoritative identity.
+// SessionPID maps a native session id to the AI Agent process that produced its
+// hooks. The Kill Switch uses it to target one session without killing every
+// process of that product on the endpoint. It is a local, user-owned
+// observation, never a platform-authoritative identity.
 type SessionPID struct {
-	SessionID  string    `json:"session_id"`
+	SessionID string `json:"session_id"`
+	// Product is the adapter product ID that wrote the record. Records written
+	// before product-aware sessions carry no value and are treated as
+	// claude-code by readers.
+	Product    string    `json:"product,omitempty"`
 	PID        int       `json:"pid"`
 	ObservedAt time.Time `json:"observed_at"`
 }
@@ -25,7 +29,7 @@ func sessionFileName(sessionID string) string {
 }
 
 // RecordSessionPID writes <spool dir>/sessions/<hash>.json atomically (0600).
-func RecordSessionPID(spoolPath, sessionID string, pid int) error {
+func RecordSessionPID(spoolPath, sessionID, product string, pid int) error {
 	if spoolPath == "" || sessionID == "" || pid <= 0 {
 		return nil
 	}
@@ -33,7 +37,7 @@ func RecordSessionPID(spoolPath, sessionID string, pid int) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	data, err := json.Marshal(SessionPID{SessionID: sessionID, PID: pid, ObservedAt: time.Now().UTC()})
+	data, err := json.Marshal(SessionPID{SessionID: sessionID, Product: product, PID: pid, ObservedAt: time.Now().UTC()})
 	if err != nil {
 		return err
 	}

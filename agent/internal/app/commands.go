@@ -109,22 +109,22 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 		var count int
 		var err error
 		if cmd.TargetType == agentv1.ControlTargetType_CONTROL_TARGET_TYPE_SESSION {
-			count, err = a.killSessionClaudeProcess(cmd.TargetId)
+			count, err = a.killSessionAgentProcess(cmd.TargetId)
 		} else {
-			count, err = a.killManagedClaudeProcesses()
+			count, err = a.killManagedAgentProcesses()
 		}
 		switch {
 		case errors.Is(err, platform.ErrUnsupported):
-			result.Reason = "当前平台 OS 级进程控制不可用；运行时阻断请使用 Claude Hooks/Mods 策略"
+			result.Reason = "当前平台 OS 级进程控制不可用；运行时阻断请使用产品 Hooks 策略"
 		case err != nil:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
-			result.Reason = "终止 Claude 进程失败：" + err.Error()
+			result.Reason = "终止 AI Agent 进程失败：" + err.Error()
 		case count == 0:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
-			result.Reason = "未发现可终止的 Claude 进程"
+			result.Reason = "未发现可终止的 AI Agent 进程"
 		default:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED
-			result.Reason = fmt.Sprintf("已终止 %d 个 Claude 进程", count)
+			result.Reason = fmt.Sprintf("已终止 %d 个 AI Agent 进程", count)
 		}
 	case agentv1.ControlAction_CONTROL_ACTION_RECOVER:
 		result.Status = agentv1.ActionStatus_ACTION_STATUS_RECOVERED
@@ -193,10 +193,10 @@ func (a *App) scheduleRemoteCleanup() {
 	})
 }
 
-// killManagedClaudeProcesses terminates Claude Code processes visible to the
-// OS probe. It never targets PID 1 or the Agent itself and only matches
-// executable basenames containing "claude".
-func (a *App) killManagedClaudeProcesses() (int, error) {
+// killManagedAgentProcesses terminates AI Agent processes visible to the OS
+// probe. It never targets PID 1 or the Agent itself and only matches the
+// executable basenames of known products.
+func (a *App) killManagedAgentProcesses() (int, error) {
 	procs, err := newProbe().EnumerateProcesses(context.Background())
 	if err != nil {
 		return 0, err
@@ -207,7 +207,7 @@ func (a *App) killManagedClaudeProcesses() (int, error) {
 		if p.PID <= 1 || p.PID == self {
 			continue
 		}
-		if !isClaudeProcess(p) {
+		if !isManagedAgentProcess(p) {
 			continue
 		}
 		proc, err := os.FindProcess(p.PID)
@@ -215,7 +215,7 @@ func (a *App) killManagedClaudeProcesses() (int, error) {
 			continue
 		}
 		if err := terminateProcess(proc); err != nil {
-			a.logger.Warn("终止 Claude 进程失败", "pid", p.PID, "error", err)
+			a.logger.Warn("终止 AI Agent 进程失败", "pid", p.PID, "name", p.Name, "error", err)
 			continue
 		}
 		terminated++
@@ -223,10 +223,11 @@ func (a *App) killManagedClaudeProcesses() (int, error) {
 	return terminated, nil
 }
 
-// killSessionClaudeProcess terminates the Claude process recorded for one
-// native session. The record must be fresh and the PID must still belong to a
-// Claude executable; otherwise nothing is killed.
-func (a *App) killSessionClaudeProcess(sessionID string) (int, error) {
+// killSessionAgentProcess terminates the process recorded for one native
+// session. The record must be fresh, and the PID must still belong to the
+// recorded product's executable; otherwise nothing is killed. Records written
+// before product-aware sessions are treated as claude-code.
+func (a *App) killSessionAgentProcess(sessionID string) (int, error) {
 	if sessionID == "" {
 		return 0, errors.New("缺少会话 ID")
 	}
@@ -247,8 +248,16 @@ func (a *App) killSessionClaudeProcess(sessionID string) (int, error) {
 		if time.Since(rec.ObservedAt) > 10*time.Minute {
 			continue
 		}
+		product := rec.Product
+		if product == "" {
+			product = "claude-code"
+		}
+		matches := ProcessMatcherFor(product)
+		if matches == nil {
+			continue
+		}
 		p, ok := byPID[rec.PID]
-		if !ok || !isClaudeProcess(p) {
+		if !ok || !matches(p) {
 			continue
 		}
 		proc, err := os.FindProcess(rec.PID)
@@ -256,7 +265,7 @@ func (a *App) killSessionClaudeProcess(sessionID string) (int, error) {
 			continue
 		}
 		if err := terminateProcess(proc); err != nil {
-			a.logger.Warn("终止会话 Claude 进程失败", "pid", rec.PID, "session", sessionID, "error", err)
+			a.logger.Warn("终止会话进程失败", "pid", rec.PID, "session", sessionID, "product", product, "error", err)
 			continue
 		}
 		terminated++
@@ -264,10 +273,47 @@ func (a *App) killSessionClaudeProcess(sessionID string) (int, error) {
 	return terminated, nil
 }
 
-// isClaudeProcess matches the executable basename (or process name when the
-// executable path is unavailable) against "claude". It never matches PID 1 or
-// the Agent itself; callers enforce those separately.
+// managedProducts lists the built-in adapter product IDs whose processes the
+// endpoint-level Kill Switch may terminate.
+var managedProducts = []string{"claude-code", "codex", "qoder", "qoder-cn"}
+
+// ProcessMatcherFor returns the executable-name matcher for one product, or nil
+// for an unknown product. Process names are matched case-insensitively.
+func ProcessMatcherFor(product string) func(platform.Process) bool {
+	needle := ""
+	switch product {
+	case "claude-code":
+		needle = "claude"
+	case "codex":
+		needle = "codex"
+	case "qoder", "qoder-cn":
+		// 覆盖 qoder/qodercli/qodercn/qoderclicn 四个二进制名。
+		needle = "qoder"
+	default:
+		return nil
+	}
+	return func(p platform.Process) bool {
+		return strings.Contains(processBaseName(p), needle)
+	}
+}
+
+func isManagedAgentProcess(p platform.Process) bool {
+	for _, product := range managedProducts {
+		if matcher := ProcessMatcherFor(product); matcher != nil && matcher(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// isClaudeProcess matches the Claude Code executable; kept as the named
+// claude-code matcher for tests and callers.
 func isClaudeProcess(p platform.Process) bool {
+	matcher := ProcessMatcherFor("claude-code")
+	return matcher != nil && matcher(p)
+}
+
+func processBaseName(p platform.Process) string {
 	base := ""
 	if p.Executable != "" {
 		base = filepath.Base(p.Executable)
@@ -275,6 +321,5 @@ func isClaudeProcess(p platform.Process) bool {
 	if base == "" || base == "." {
 		base = p.Name
 	}
-	base = strings.ToLower(base)
-	return base != "" && strings.Contains(base, "claude")
+	return strings.ToLower(base)
 }

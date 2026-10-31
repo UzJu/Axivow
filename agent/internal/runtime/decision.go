@@ -41,6 +41,12 @@ func emissionStatus(product string, a Action) string {
 			return "emitted_deny"
 		}
 		return "emitted_redact"
+	case "qoder", "qoder-cn":
+		// Qoder 同样不回执 hook 决策是否生效，只能表达“已写出”。
+		if a == ActionDeny {
+			return "emitted_deny"
+		}
+		return "emitted_redact"
 	default:
 		return "not_applied"
 	}

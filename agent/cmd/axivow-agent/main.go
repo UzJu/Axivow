@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	qoderadapter "github.com/UzJu/Axivow/agent/internal/adapter/qoder"
 	"github.com/UzJu/Axivow/agent/internal/app"
 	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/enrollment"
@@ -274,26 +275,69 @@ func selectedAdapters(registry *integration.Registry, agents agentList, all bool
 // integrations.codex.enabled=false skips Codex installation only; uninstall
 // always runs so disabling the integration never leaves Axivow entries behind.
 func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Adapter) bool {
-	if !install || agentAdapter.Descriptor().ID != adapter.ProductID("codex") {
+	if !install {
 		return true
 	}
-	return cfg == nil || cfg.Integrations.Codex.IsEnabled()
+	if cfg == nil {
+		return true
+	}
+	switch agentAdapter.Descriptor().ID {
+	case adapter.ProductID("codex"):
+		return cfg.Integrations.Codex.IsEnabled()
+	case adapter.ProductID("qoder"):
+		return cfg.Integrations.Qoder.IsEnabled()
+	case adapter.ProductID("qoder-cn"):
+		return cfg.Integrations.QoderCN.IsEnabled()
+	default:
+		return true
+	}
 }
 
-// hookTimeoutSeconds returns the configured Codex normal handler timeout, or 0
-// so the adapter applies its own default.
-func hookTimeoutSeconds(cfg *config.Config) int {
+// hookTimeouts returns the configured handler timeouts for one product, or 0
+// so the adapter applies its own defaults.
+func hookTimeouts(cfg *config.Config, product adapter.ProductID) (normal, short int) {
 	if cfg == nil {
-		return 0
+		return 0, 0
 	}
-	return cfg.Integrations.Codex.HookTimeoutSeconds
+	switch product {
+	case adapter.ProductID("codex"):
+		return cfg.Integrations.Codex.HookTimeoutSeconds, cfg.Integrations.Codex.HookTimeoutShortSeconds
+	case adapter.ProductID("qoder"):
+		return cfg.Integrations.Qoder.HookTimeoutSeconds, 0
+	case adapter.ProductID("qoder-cn"):
+		return cfg.Integrations.QoderCN.HookTimeoutSeconds, 0
+	default:
+		return 0, 0
+	}
 }
 
-func hookTimeoutShortSeconds(cfg *config.Config) int {
+// isQoderProduct reports whether the adapter is one of the Qoder variants,
+// which are installed separately for every real user home.
+func isQoderProduct(a integration.Adapter) bool {
+	id := a.Descriptor().ID
+	return id == adapter.ProductID("qoder") || id == adapter.ProductID("qoder-cn")
+}
+
+// adapterPaths resolves the product paths for one home, applying the YAML
+// config_dir override for Qoder variants.
+func adapterPaths(a integration.Adapter, cfg *config.Config, home, stateDir string) integration.InstallPaths {
+	paths := a.Paths(home, stateDir)
 	if cfg == nil {
-		return 0
+		return paths
 	}
-	return cfg.Integrations.Codex.HookTimeoutShortSeconds
+	override := ""
+	if q, ok := a.(*integration.Qoder); ok {
+		if q.Variant.ProductID == "qoder" {
+			override = cfg.Integrations.Qoder.ConfigDir
+		} else {
+			override = cfg.Integrations.QoderCN.ConfigDir
+		}
+	}
+	if override != "" {
+		paths.SettingsPath = qoderadapter.SettingsPath(override)
+		paths.ProductStatePath = qoderadapter.StatePath(override)
+	}
+	return paths
 }
 
 // runManageCommand 安装/卸载各 AI 产品的 Axivow 接入组件（默认全部已知产品）。
@@ -344,45 +388,55 @@ func runManageCommand(cmd string, args []string) {
 	failures := 0
 	for _, agentAdapter := range selected {
 		if cmd == "install" && !shouldInstall(true, cfg, agentAdapter) {
-			fmt.Printf("已跳过 %s 集成：integrations.codex.enabled=false\n", agentAdapter.Descriptor().DisplayName)
+			fmt.Printf("已跳过 %s 集成：integrations 中已禁用\n", agentAdapter.Descriptor().DisplayName)
 			continue
 		}
-		paths := agentAdapter.Paths(home, stateDir)
-		if *settings != "" {
-			paths.SettingsPath = *settings
+		homes := []string{home}
+		if isQoderProduct(agentAdapter) && cfg != nil {
+			homes = app.DiscoveryHomes(cfg)
+			if len(homes) == 0 {
+				homes = []string{home}
+			}
 		}
-		if *modsState != "" {
-			paths.ProductStatePath = *modsState
-		}
-		if cmd == "install" {
-			err = agentAdapter.Install(integration.InstallOptions{
-				Home:                    home,
-				ExePath:                 exePath,
-				AxivowConfigPath:        configAbs,
-				SettingsPath:            paths.SettingsPath,
-				ProductStatePath:        paths.ProductStatePath,
-				HookTimeoutSeconds:      hookTimeoutSeconds(cfg),
-				HookTimeoutShortSeconds: hookTimeoutShortSeconds(cfg),
-			})
-		} else {
-			err = agentAdapter.Uninstall(integration.UninstallOptions{
-				Home:             home,
-				ExePath:          exePath,
-				AxivowConfigPath: configAbs,
-				SettingsPath:     paths.SettingsPath,
-				ProductStatePath: paths.ProductStatePath,
-			})
-		}
-		action := map[string]string{"install": "安装到", "uninstall": "从移除"}[cmd]
-		if err != nil {
-			failures++
-			fmt.Fprintf(os.Stderr, "Axivow：%s %s 失败：%v\n", agentAdapter.Descriptor().ID, action, err)
-			continue
-		}
-		if paths.SettingsPath != "" {
-			fmt.Printf("已%s %s 集成：%s\n", action, agentAdapter.Descriptor().DisplayName, paths.SettingsPath)
-		} else {
-			fmt.Printf("已%s %s 集成\n", action, agentAdapter.Descriptor().DisplayName)
+		normalTimeout, shortTimeout := hookTimeouts(cfg, agentAdapter.Descriptor().ID)
+		for _, installHome := range homes {
+			paths := adapterPaths(agentAdapter, cfg, installHome, stateDir)
+			if *settings != "" {
+				paths.SettingsPath = *settings
+			}
+			if *modsState != "" {
+				paths.ProductStatePath = *modsState
+			}
+			if cmd == "install" {
+				err = agentAdapter.Install(integration.InstallOptions{
+					Home:                    installHome,
+					ExePath:                 exePath,
+					AxivowConfigPath:        configAbs,
+					SettingsPath:            paths.SettingsPath,
+					ProductStatePath:        paths.ProductStatePath,
+					HookTimeoutSeconds:      normalTimeout,
+					HookTimeoutShortSeconds: shortTimeout,
+				})
+			} else {
+				err = agentAdapter.Uninstall(integration.UninstallOptions{
+					Home:             installHome,
+					ExePath:          exePath,
+					AxivowConfigPath: configAbs,
+					SettingsPath:     paths.SettingsPath,
+					ProductStatePath: paths.ProductStatePath,
+				})
+			}
+			action := map[string]string{"install": "安装到", "uninstall": "从移除"}[cmd]
+			if err != nil {
+				failures++
+				fmt.Fprintf(os.Stderr, "Axivow：%s %s 失败（%s）：%v\n", agentAdapter.Descriptor().ID, action, installHome, err)
+				continue
+			}
+			if paths.SettingsPath != "" {
+				fmt.Printf("已%s %s 集成（%s）：%s\n", action, agentAdapter.Descriptor().DisplayName, installHome, paths.SettingsPath)
+			} else {
+				fmt.Printf("已%s %s 集成（%s）\n", action, agentAdapter.Descriptor().DisplayName, installHome)
+			}
 		}
 	}
 	if failures > 0 {
