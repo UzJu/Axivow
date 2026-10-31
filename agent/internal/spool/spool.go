@@ -1,0 +1,92 @@
+// Package spool 实现本地有界事件缓冲：单调序号、按 ACK 清理、容量受限时淘汰最旧。
+// 该实现为内存版，语义与文件版一致（有界、序号、ACK 续传）；文件持久化后续按平台密钥接入。
+package spool
+
+import (
+	"sync"
+)
+
+// Event 是缓冲中的一条事件及其序号。
+type Event struct {
+	Sequence uint64
+	Data     []byte
+}
+
+// Spool 是有界、按序号追加、按 ACK 清理的事件缓冲。
+type Spool struct {
+	mu      sync.Mutex
+	next    uint64 // 序号从 1 开始，0 表示"尚未 ACK 任何事件"
+	events  []Event
+	max     int
+	dropped int
+}
+
+// NewSpool 创建容量为 max 的缓冲。max<=0 视为无界（不推荐）。
+func NewSpool(max int) *Spool {
+	return &Spool{max: max, events: []Event{}, next: 1}
+}
+
+// Append 追加一条事件并分配单调序号。容量满时淘汰最旧未 ACK 事件并记录 dropped。
+func (s *Spool) Append(data []byte) Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ev := Event{Sequence: s.next, Data: data}
+	s.next++
+	s.events = append(s.events, ev)
+	if s.max > 0 && len(s.events) > s.max {
+		s.events = s.events[len(s.events)-s.max:]
+		s.dropped++
+	}
+	return ev
+}
+
+// Pending 返回序号大于 after 的事件，最多 limit 条（limit<=0 返回全部）。
+func (s *Spool) Pending(after uint64, limit int) []Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Event
+	for _, ev := range s.events {
+		if ev.Sequence <= after {
+			continue
+		}
+		out = append(out, ev)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+// Ack 清理序号 <= throughSeq 的事件（表示已收到 Backend ACK）。
+func (s *Spool) Ack(throughSeq uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cut := 0
+	for cut < len(s.events) && s.events[cut].Sequence <= throughSeq {
+		cut++
+	}
+	if cut > 0 {
+		s.events = s.events[cut:]
+	}
+}
+
+// Depth 返回当前待 ACK 的事件数。
+func (s *Spool) Depth() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.events)
+}
+
+// Dropped 返回因容量满而淘汰的事件数。
+func (s *Spool) Dropped() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dropped
+}
+
+// NextSequence 返回下一个将分配的序号。
+func (s *Spool) NextSequence() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.next
+}
