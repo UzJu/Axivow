@@ -249,6 +249,17 @@ func TestCursorInstallWritesUserAndProjectHooks(t *testing.T) {
 	default:
 		t.Fatalf("git_tracked = %q", state.GitTracked)
 	}
+	// 状态文件不含密钥，安装者与 hook 用户可能不同：文件 0644、目录 0755。
+	if info, err := os.Stat(paths.ProductStatePath); err != nil {
+		t.Fatalf("Stat 状态文件: %v", err)
+	} else if got := info.Mode().Perm(); got != 0o644 {
+		t.Fatalf("状态文件权限 = %o，期望 644", got)
+	}
+	if info, err := os.Stat(stateDir); err != nil {
+		t.Fatalf("Stat 状态目录: %v", err)
+	} else if got := info.Mode().Perm(); got != 0o755 {
+		t.Fatalf("状态目录权限 = %o，期望 755", got)
+	}
 }
 
 func TestCursorInstallDisabledWritesNoHooks(t *testing.T) {
@@ -581,6 +592,96 @@ func TestCursorHookGateUsesRecordedState(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("HookGate 不得执行 cursor-agent，stat err = %v", err)
+	}
+}
+
+// TestCursorInstallProbeFailureKeepsRecordedVersion verifies a transient
+// cursor-agent failure during install does not erase the last known good
+// version or hash, so the synchronous gate keeps working.
+func TestCursorInstallProbeFailureKeepsRecordedVersion(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("假 cursor-agent 脚本仅用于 Unix 测试环境")
+	}
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	fakeDir := t.TempDir()
+	script := "#!/bin/sh\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(fakeDir, "cursor-agent"), []byte(script), 0o755); err != nil {
+		t.Fatalf("写入失败版 cursor-agent: %v", err)
+	}
+	t.Setenv("PATH", fakeDir)
+	if version, _ := cursor.DetectVersion(home); version != "" {
+		t.Skip("宿主机存在 Cursor.app，无法模拟版本探测失败")
+	}
+
+	a := NewCursor()
+	paths := a.Paths(home, stateDir)
+	settings := testCursorSettings()
+	settings.StatePath = paths.ProductStatePath
+	a.Configure(settings)
+	previous := cursor.NewIntegrationState("3.22.12")
+	previous.Enabled = true
+	previous.HooksHash = "previous-hash"
+	previous.UserPath = filepath.Join(home, ".cursor", "hooks.json")
+	if err := cursor.WriteIntegrationState(paths.ProductStatePath, previous); err != nil {
+		t.Fatalf("写入上一轮状态: %v", err)
+	}
+
+	root := t.TempDir()
+	if err := a.Install(InstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/bin/axivow-agent",
+		AxivowConfigPath: "/etc/axivow/agent.yaml",
+		ProductStatePath: paths.ProductStatePath,
+		Workspaces:       []string{root},
+	}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	state := readCursorState(t, paths.ProductStatePath)
+	if state.ProductVersion != "3.22.12" {
+		t.Fatalf("探测失败后 product_version = %q，期望保留 3.22.12", state.ProductVersion)
+	}
+	if state.HooksHash != "previous-hash" {
+		t.Fatalf("探测失败后 hooks_hash = %q，期望保留", state.HooksHash)
+	}
+	if state.Reason == "" {
+		t.Fatal("探测失败应记录 reason")
+	}
+	if outcome := a.LastInstallOutcome(); outcome.Status != InstallStatusSkipped {
+		t.Fatalf("探测失败 outcome = %+v", outcome)
+	}
+
+	allowed, reason := a.HookAllowed(HookGateInput{
+		Home: home, EventName: "preToolUse", SpoolPath: filepath.Join(t.TempDir(), "events.jsonl"), InstanceID: "cursor-inst",
+	})
+	if !allowed {
+		t.Fatalf("保留的版本达标时 HookGate 应允许，reason=%q", reason)
+	}
+}
+
+func TestCursorInstallProjectScopeWithoutRootsSkips(t *testing.T) {
+	fakeCursorAgent(t, "3.2.16")
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	a := NewCursor()
+	settings := testCursorSettings()
+	settings.Scope = "project"
+	a.Configure(settings)
+	paths := a.Paths(home, stateDir)
+	if err := a.Install(InstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/bin/axivow-agent",
+		AxivowConfigPath: "/etc/axivow/agent.yaml",
+		ProductStatePath: paths.ProductStatePath,
+	}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	outcome := a.LastInstallOutcome()
+	if outcome.Status != InstallStatusSkipped || !strings.Contains(outcome.Reason, "项目根") {
+		t.Fatalf("零路径安装 outcome = %+v", outcome)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".cursor", "hooks.json")); !os.IsNotExist(err) {
+		t.Fatalf("scope=project 不得写用户级文件，stat err = %v", err)
 	}
 }
 

@@ -213,6 +213,9 @@ func (c *Cursor) Install(opts InstallOptions) error {
 	}
 	if len(errs) > 0 {
 		c.setOutcome(InstallOutcome{Status: InstallStatusPartial, Reason: errors.Join(errs...).Error(), Paths: written})
+	} else if len(written) == 0 {
+		// scope=project 且没有可解析的项目根：没有写入任何文件，不能报告已安装。
+		c.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: "无可安装的项目根"})
 	} else {
 		c.setOutcome(InstallOutcome{Status: InstallStatusInstalled, Paths: written})
 	}
@@ -234,25 +237,27 @@ func (c *Cursor) previousState(path string) (*cursor.IntegrationState, error) {
 }
 
 // skippedState keeps the paths recorded by a previous successful install so a
-// later Uninstall still removes the hooks that are already on disk. The current
-// detected version is recorded because HookGate relies on it.
+// later Uninstall still removes the hooks that are already on disk. A failed
+// version probe must not erase the last known good product_version/hooks_hash:
+// only reason and installed_at are refreshed in that case.
 func skippedState(previous *cursor.IntegrationState, settings CursorSettings, version, reason string) cursor.IntegrationState {
 	state := cursor.NewIntegrationState(version)
 	state.Scope = settings.Scope
-	state.Enabled = false
+	state.Enabled = settings.Enabled
 	state.FailClosed = settings.FailClosed
 	state.Reason = reason
 	if previous == nil {
-		state.Enabled = settings.Enabled
 		return state
 	}
-	state.Enabled = settings.Enabled
 	state.UserPath = previous.UserPath
 	state.Projects = previous.Projects
 	state.Skipped = previous.Skipped
-	state.HooksHash = previous.HooksHash
 	state.GitTracked = previous.GitTracked
-	state.InstalledAt = previous.InstalledAt
+	state.HooksHash = previous.HooksHash
+	if version == "" {
+		// 探测失败：保留上一轮版本，避免 HookGate 永久拒绝。
+		state.ProductVersion = previous.ProductVersion
+	}
 	return state
 }
 
