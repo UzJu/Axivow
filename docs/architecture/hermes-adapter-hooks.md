@@ -83,10 +83,13 @@ Hermes 向每个 shell hook 的 stdin 写一个 JSON 对象。顶层字段对所
 | `session_id` | string | 必填 | 否 | 否 | 映射 `NativeSessionID`；缺失时回退 `extra.parent_session_id` 并标 source；仍缺失时生成 `hermes-<instanceID>-<unixnano>` 并标 `synthetic` |
 | `cwd` | string | 必填 | 是 | 是 | 当前工作目录 |
 | `tool_name` | string \| null | 必填（非工具事件为 `null`） | 是 | 是 | 工具名；非工具事件为 `null` |
-| `tool_input` | object \| null | 必填（非工具事件为 `null`） | 是 | 是 | 工具参数对象；`terminal` 为 `{"command":"..."}`。非对象时保留原始值、覆盖状态标 `unsupported`，不得强行改写 |
+| `tool_input` | object \| null | 必填（非工具事件为 `null`） | 是 | 是 | 工具参数对象；`terminal` 为 `{"command":"..."}`。非对象时按原始值保留、不强行改写，`redact` 一律降级为 block；字段级覆盖由实现显式标记为未检查（`runtime.FieldCoverage` 无独立 `unsupported` 状态） |
+| `profile` | string | 可选（0.22.5+） | 是（键为 `profile`） | 否 | Hermes 0.22.5 新增的 profile 来源证据；进入 Fields/DLP，不进入覆盖字段集 |
 | `extra` | object | 必填 | 否 | 否 | 事件专属字段容器 |
 
 `tool_name` 与 `tool_input` 对非工具事件为 `null`，解析端必须容忍缺失或 `null`。未知顶层字段不得静默丢弃：原始 JSON 保留在 `RuntimeEvent.Raw`（脱敏后）。
+
+0.22.5 已新增顶层 `profile`；更高 Hermes 版本可能继续新增顶层字段（字段只增、事件只加，见 §1 增量兼容）。解析端不得因结构体未声明字段而丢弃数据：原始载荷脱敏后进入 `RuntimeEvent.Raw`，未映射的顶层键不进入 `Fields`。`profile` 同样不进入 `KnownFieldNamesFor("hermes")`。
 
 ### 4.2 工具事件的关联字段
 
@@ -180,7 +183,7 @@ duration_ms, status, error_type, error_message, completed, failed, interrupted,
 turn_exit_reason, coding, attempt, final_response, changed_paths, cwd
 ```
 
-`conversation_history`、`is_first_turn`、`middleware_trace`、`tool_call_history` 以及 `on_session_finalize`/`on_session_reset` 的 reason/old/new 字段不进入覆盖字段集：它们要么是 DLP/spool 受控的大内容，要么只保留数量/原始值，不用于声明字段覆盖。`hook_event_name`、`session_id` 映射为原生事件名/会话 ID，不作为普通字段上报。
+`conversation_history`、`is_first_turn`、`middleware_trace`、`tool_call_history`、`profile` 以及 `on_session_finalize`/`on_session_reset` 的 reason/old/new 字段不进入覆盖字段集：它们要么是 DLP/spool 受控的大内容，要么只保留数量/原始值，不用于声明字段覆盖。`hook_event_name`、`session_id` 映射为原生事件名/会话 ID，不作为普通字段上报。
 
 ### 4.5 大字段与日志边界
 
@@ -301,6 +304,7 @@ hooks:
 10. consent 存于 `~/.hermes/shell-hooks-allowlist.json`；非 TTY 需要接受参数或 `hooks_auto_accept`。
 11. 版本字符串形如 `Hermes Agent v0.20.5 (2026.8.19)`；v0.20.5 仅在 CLI 与 gateway 启动时注册 shell hooks。
 12. 没有全局事件序号；可用关联 ID 为 `session_id`、`task_id`、`turn_id`、`tool_call_id`、`api_request_id`。
+13. 测试 VM 上的 Hermes v0.22.5（`2026.9.24`）在 shell-hook 顶层新增 `profile`；首期 11 个事件与 `pre_tool_call` 的 block/modify 语义不变。按增量兼容处理：`profile` 进入 Fields/DLP，未知顶层字段保留在脱敏后的 `RuntimeEvent.Raw`，不因结构体未声明而丢弃。
 
 仍需实机确认：
 
