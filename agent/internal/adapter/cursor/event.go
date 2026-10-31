@@ -94,8 +94,10 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 }
 
 // dedupeKey 用原生事件身份构造去重键：conversation_id、generation_id、
-// hook_event_name、tool_use_id/tool_call_id。workspaceOpen 等没有会话/生成 ID 的
-// 事件用合成会话键与稳定字段拼装，避免把不同工作区的事件合并。
+// hook_event_name、tool_use_id/tool_call_id。缺少工具 ID 的事件（21 个事件里
+// 大多数如此）必须并入载荷判别字段，否则同一 generation 内的不同操作会被合并；
+// workspaceOpen 等没有会话/生成 ID 的事件再用合成会话键与稳定字段拼装，避免把
+// 不同工作区的事件合并。
 func dedupeKey(e HookEvent) string {
 	parts := []string{
 		e.ConversationID,
@@ -111,8 +113,37 @@ func dedupeKey(e HookEvent) string {
 			strings.Join(e.WorkspaceRoots, ","), e.ToolName, e.Command,
 		)
 	}
+	if e.ToolUseID == "" && e.ToolCallID == "" {
+		parts = append(parts,
+			e.Command, e.FilePath, e.ToolName, toolInputHash(e.ToolInput),
+		)
+	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:dedupeKeyHashSize])
+}
+
+// toolInputHash 对 tool_input 做规范化哈希：解析为通用值后重新编码（对象键
+// 有序），避免 JSON 空白或键顺序差异把同一操作拆成两条。空值返回空串；无法
+// 解析的载荷退回原文哈希，保守地保留区分能力。
+func toolInputHash(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return ""
+	}
+	var value any
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&value); err != nil {
+		sum := sha256.Sum256(trimmed)
+		return hex.EncodeToString(sum[:])
+	}
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		sum := sha256.Sum256(trimmed)
+		return hex.EncodeToString(sum[:])
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:])
 }
 
 // claimEvent 在 dedupeTTL 内对同一去重键只放行一次。去重文件与 spool 同目录，
@@ -174,12 +205,13 @@ func acquireDedupeLock(path string) (func(), error) {
 		if !os.IsExist(err) {
 			return nil, err
 		}
+		// 先检查 deadline，避免陈旧锁清理分支 continue 后绕过超时判断形成忙循环。
+		if time.Now().After(deadline) {
+			return nil, errors.New("Cursor 去重锁等待超时")
+		}
 		if info, statErr := os.Stat(path); statErr == nil && time.Since(info.ModTime()) > dedupeLockStale {
 			_ = os.Remove(path)
 			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, errors.New("Cursor 去重锁等待超时")
 		}
 		time.Sleep(dedupeLockRetry)
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -313,6 +314,143 @@ func TestDedupeExpires(t *testing.T) {
 	}
 	if got := countRecords(records, "AxivowPolicyDecision"); got != 2 {
 		t.Fatalf("TTL 过期后应再次记录决策，实际 %d 条", got)
+	}
+}
+
+// mutateFixture 读取夹具后覆盖指定顶层字段，用于构造同一 generation 内不同操作。
+func mutateFixture(t *testing.T, fixture string, changes map[string]any) string {
+	t.Helper()
+	var payload map[string]any
+	if err := json.Unmarshal(readFixture(t, fixture), &payload); err != nil {
+		t.Fatalf("解析夹具 %s 失败: %v", fixture, err)
+	}
+	for key, value := range changes {
+		payload[key] = value
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("编码夹具 %s 失败: %v", fixture, err)
+	}
+	return string(data)
+}
+
+// TestDedupeKeyKeepsDistinctOperations：14/21 事件没有 tool_use_id/tool_call_id，
+// 同一 generation 内的不同 command/file_path 不能被去重吞掉；完全相同的重复仍只
+// 记录一次。
+func TestDedupeKeyKeepsDistinctOperations(t *testing.T) {
+	cases := []struct {
+		name     string
+		fixture  string
+		changes  []map[string]any
+		wantRows int
+	}{
+		{
+			name:    "shell-different-command",
+			fixture: "before_shell_execution",
+			changes: []map[string]any{
+				{"command": "npm test -- --runInBand"},
+				{"command": "npm run build"},
+			},
+			wantRows: 2,
+		},
+		{
+			name:    "read-different-file",
+			fixture: "before_read_file",
+			changes: []map[string]any{
+				{"file_path": "/work/acme/src/a.go"},
+				{"file_path": "/work/acme/src/b.go"},
+			},
+			wantRows: 2,
+		},
+		{
+			name:    "edit-different-file",
+			fixture: "after_file_edit",
+			changes: []map[string]any{
+				{"file_path": "/work/acme/src/a.go"},
+				{"file_path": "/work/acme/src/b.go"},
+			},
+			wantRows: 2,
+		},
+		{
+			name:     "identical-duplicate",
+			fixture:  "before_shell_execution",
+			changes:  []map[string]any{{}, {}},
+			wantRows: 1,
+		},
+	}
+	policy := runtime.Policy{Version: "1", Mode: runtime.ModeObserve}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spoolPath := filepath.Join(t.TempDir(), "events.jsonl")
+			for _, change := range tc.changes {
+				if _, err := runCursorHook(t, policy, mutateFixture(t, tc.fixture, change), spoolPath); err != nil {
+					t.Fatalf("HandleHook: %v", err)
+				}
+			}
+			records := readSpool(t, spoolPath)
+			if got := countRecords(records, fixtureEvents[tc.fixture]); got != tc.wantRows {
+				t.Fatalf("观测事件 = %d 条，期望 %d 条", got, tc.wantRows)
+			}
+		})
+	}
+}
+
+func TestClaimEventRejectsConcurrentDuplicates(t *testing.T) {
+	spoolPath := filepath.Join(t.TempDir(), "events.jsonl")
+	const workers = 6
+	start := make(chan struct{})
+	results := make(chan bool, workers)
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			fresh, err := claimEvent(spoolPath, "same-key")
+			results <- fresh
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("并发 claimEvent 出错: %v", err)
+		}
+	}
+	freshCount := 0
+	for fresh := range results {
+		if fresh {
+			freshCount++
+		}
+	}
+	if freshCount != 1 {
+		t.Fatalf("并发去重放行 %d 次，期望恰好 1 次", freshCount)
+	}
+}
+
+func TestClaimEventRecoversStaleLock(t *testing.T) {
+	spoolPath := filepath.Join(t.TempDir(), "events.jsonl")
+	lockPath := filepath.Join(filepath.Dir(spoolPath), "cursor-dedupe.jsonl.lock")
+	if err := os.WriteFile(lockPath, []byte("stale"), 0o600); err != nil {
+		t.Fatalf("准备陈旧锁失败: %v", err)
+	}
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(lockPath, old, old); err != nil {
+		t.Fatalf("设置陈旧锁时间失败: %v", err)
+	}
+	fresh, err := claimEvent(spoolPath, "key-after-stale-lock")
+	if err != nil {
+		t.Fatalf("陈旧锁应被清理: %v", err)
+	}
+	if !fresh {
+		t.Fatal("陈旧锁清理后首次 claim 应为 fresh")
+	}
+	if _, statErr := os.Stat(lockPath); !os.IsNotExist(statErr) {
+		t.Fatalf("claim 结束后锁文件应被释放，stat 错误=%v", statErr)
 	}
 }
 
