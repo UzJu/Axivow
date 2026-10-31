@@ -10,7 +10,7 @@
 | --- | --- | --- | --- | --- |
 | `plugin_loaded.json` | `plugin.loaded` | `plugin_version`、`surface`、`cwd` | 无 | 无（观察） |
 | `tool_before.json` | `tool.execute.before` | `tool_name`、`tool_input`、`tool_use_id`、`cwd`；原生 session | `tool_input.command` 中的 `AXIVOW-TEST-SECRET-ALPHA` 必须脱敏 | allow；另有 deny/redact 变体（§2） |
-| `tool_after.json` | `tool.execute.after` | `tool_name`、`tool_input`、`tool_response`、`tool_use_id`、`cwd` | `tool_response.output` 中的 `sk-test-FAKE9999999999999999`、`hunter2-example` 必须脱敏 | allow；另有 redact 变体（§2） |
+| `tool_after.json` | `tool.execute.after` | `tool_name`、`tool_input`、`tool_response`、`tool_use_id`、`cwd` | `tool_response.output` 中的 `AXIVOW-TEST-SECRET-ALPHA`、`hunter2-example` 必须脱敏 | allow；另有 redact 变体（§2） |
 | `chat_message.json` | `chat.message` | `prompt`（text parts 拼接）、`agent`、`model`、`message_id`、`attachments`、`cwd` | `prompt` 中的 `sk-test-FAKE-CHAT-000000000000` 必须脱敏；`parts[1].url` data URL 与附件正文必须丢弃；`attachments` 只保留 `type/count/size` | 无（观察） |
 | `command_before.json` | `command.execute.before` | `command`、`arguments`、`cwd` | `arguments` 中的 `sk-test-FAKE-CMD-000000000000` 必须脱敏 | 无（观察） |
 | `experimental_compacting.json` | `experimental.session.compacting` | 无白名单字段；只保留 session/native event | 无 | 无（观察） |

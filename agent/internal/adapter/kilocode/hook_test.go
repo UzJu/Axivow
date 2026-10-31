@@ -68,16 +68,25 @@ func kiloRedactPolicy(event string, field string) runtime.Policy {
 	}
 }
 
-// kiloRedactPasswordPolicy 使用内置 credential.password 命中 sk-test-FAKE-* 夹具
-// （自定义 detector 只匹配 AXIVOW-TEST-SECRET-*，不参与内置夹具）。
-func kiloRedactPasswordPolicy(event, field string) runtime.Policy {
+// kiloRedactOutputPolicy 同时启用自定义 test.kilosecret 与内置
+// credential.password，确保 tool.execute.after 的 output 中 AXIVOW-TEST-SECRET-ALPHA
+// 与 DB_PASSWORD=hunter2-example 都会被替换。
+func kiloRedactOutputPolicy(event, field string) runtime.Policy {
 	return runtime.Policy{
 		Version: "test", Mode: runtime.ModeBlock, Products: []string{productID},
-		Rules: []runtime.Rule{{
-			ID: "redact-kilo-password", Priority: 100, Event: event,
-			Field: field, Detector: "credential.password",
-			Action: runtime.ActionRedact, Replacement: "[REDACTED]",
-		}},
+		Detectors: kiloTestDetectors(),
+		Rules: []runtime.Rule{
+			{
+				ID: "redact-kilo-secret", Priority: 100, Event: event,
+				Field: field, Detector: "test.kilosecret",
+				Action: runtime.ActionRedact, Replacement: "[REDACTED]",
+			},
+			{
+				ID: "redact-kilo-password", Priority: 100, Event: event,
+				Field: field, Detector: "credential.password",
+				Action: runtime.ActionRedact, Replacement: "[REDACTED]",
+			},
+		},
 	}
 }
 
@@ -614,9 +623,9 @@ func TestHandleHookDenyWritesDecisionAndDoesNotClaimEnforced(t *testing.T) {
 
 func TestHandleHookRedactAfterReturnsFullScrubbedOutput(t *testing.T) {
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
-	// 使用内置 credential.password 命中夹具中的 DB_PASSWORD=hunter2-example；
-	// 自定义 detector 只匹配 AXIVOW-TEST-SECRET-*，不参与 sk-test-FAKE-* 夹具。
-	out, err := runKiloHook(t, kiloRedactPasswordPolicy(eventToolAfter, "tool_response"), readFixture(t, "tool_after.json"), spool)
+	// 策略同时包含自定义 test.kilosecret 与内置 credential.password：夹具中的
+	// OPENAI_API_KEY 与 DB_PASSWORD 都必须被替换。
+	out, err := runKiloHook(t, kiloRedactOutputPolicy(eventToolAfter, "tool_response"), readFixture(t, "tool_after.json"), spool)
 	if err != nil {
 		t.Fatalf("HandleHook: %v", err)
 	}
@@ -632,7 +641,7 @@ func TestHandleHookRedactAfterReturnsFullScrubbedOutput(t *testing.T) {
 	if !strings.Contains(text, "[REDACTED]") {
 		t.Fatalf("output 未应用替换: %v", output)
 	}
-	for _, leaked := range []string{"sk-test-FAKE9999999999999999", "hunter2-example"} {
+	for _, leaked := range []string{"AXIVOW-TEST-SECRET-ALPHA", "hunter2-example"} {
 		if strings.Contains(out, leaked) {
 			t.Fatalf("stdout 泄漏 %s", leaked)
 		}
