@@ -148,6 +148,20 @@ func RecordUnavailable(spoolPath, product, adapterVersion, instanceID string, ca
 	_ = agentruntime.AppendEventRecord(spoolPath, rec)
 }
 
+// StatusError reports a non-200 helper response. The helper answered, so this
+// is an explicit rejection (unknown product, product without a synchronous
+// hook, invalid payload, missing capability) — not an unavailable helper.
+// Callers must distinguish it from transport errors with errors.As: only a
+// transport failure or an unready helper may fall back to local evaluation.
+type StatusError struct {
+	Code int
+	Body string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("helper 返回 %d: %s", e.Code, e.Body)
+}
+
 // Evaluate sends one raw hook payload to the user's helper for the named
 // product and returns the native decision bytes. The timeout is deliberately
 // short: hook latency must never dominate the AI client's own budget.
@@ -179,7 +193,7 @@ func Evaluate(statePath string, product adapter.ProductID, payload []byte, timeo
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("helper 返回 %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, &StatusError{Code: resp.StatusCode, Body: strings.TrimSpace(string(body))}
 	}
 	return body, nil
 }

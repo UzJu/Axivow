@@ -2,11 +2,17 @@ package runtime
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"time"
 )
+
+// CoverageGapEventName 是覆盖缺口事件的合成原生事件名。它与各 adapter 在
+// 解析失败时写入的事件同名，便于消费端统一处理。
+const CoverageGapEventName = "AxivowCoverageGap"
 
 // EventRecord is the on-disk JSONL format shared by the short-lived hook
 // process (writer) and the daemon (reader). It carries only scrubbed fields.
@@ -55,6 +61,38 @@ func AppendEventRecord(path string, rec EventRecord) error {
 	data = append(data, '\n')
 	_, err = f.Write(data)
 	return err
+}
+
+// RecordCoverageGap appends one explicit AxivowCoverageGap event (0600, append).
+// The hook entry point and adapters use it when a payload is never assessed at
+// all — for example an oversize stdin rejected before parsing — so the gap is
+// reported instead of the event being silently dropped. detail carries only a
+// short machine-readable summary; it must never contain the original payload.
+// An empty spool path or reason is a no-op.
+func RecordCoverageGap(spoolPath, product, adapterVersion, instanceID, reason, detail string) error {
+	if spoolPath == "" || reason == "" {
+		return nil
+	}
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	rec := EventRecord{
+		EventID:         hex.EncodeToString(b),
+		NativeEventName: CoverageGapEventName,
+		AgentProduct:    product,
+		AdapterVersion:  adapterVersion,
+		Surface:         DetectSurfaceFor(product),
+		OSUserID:        OSUserID(),
+		AgentInstanceID: instanceID,
+		Fields: map[string]any{
+			"reason": reason,
+			"detail": detail,
+		},
+		Coverage: []FieldCoverage{{
+			Path: "native_payload", State: CoverageNotCollected, Reason: reason,
+		}},
+		ObservedAt: time.Now().UTC(),
+	}
+	return AppendEventRecord(spoolPath, rec)
 }
 
 // ReadEventRecords reads records appended after offset. On a parse error the

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -90,16 +91,8 @@ func runHookCommand(args []string) int {
 		fmt.Fprintf(os.Stderr, "Axivow Hook：未知 --managed-by %q（仅支持 axivow）\n", *managedBy)
 		return 1
 	}
-	data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow Hook：读取输入失败", err)
-		return 1
-	}
-	if len(data) > 1<<20 {
-		fmt.Fprintln(os.Stderr, "Axivow Hook：输入超过 1 MiB 上限")
-		return 1
-	}
-
+	// 先解析产品与配置，再读取 stdin：超限输入本身无法解析，但覆盖缺口
+	// （AxivowCoverageGap）必须写入 spool，不能因为提前 return 而静默丢失。
 	registry := integration.DefaultAdapters()
 	agentAdapter, ok := registry.Get(adapter.ProductID(*agentID))
 	if !ok {
@@ -115,6 +108,22 @@ func runHookCommand(args []string) int {
 		spoolPath = cfg.EventSpoolPath()
 	}
 
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Axivow Hook：读取输入失败", err)
+		return 1
+	}
+	if len(data) > 1<<20 {
+		fmt.Fprintln(os.Stderr, "Axivow Hook：输入超过 1 MiB 上限")
+		// detail 只描述缺口本身，绝不写入输入原文。
+		if err := runtime.RecordCoverageGap(spoolPath, string(agentAdapter.Descriptor().ID),
+			agentAdapter.Descriptor().Version, instanceID, "oversize_hook_input",
+			"hook stdin 超过 1 MiB 上限，未解析事件"); err != nil {
+			fmt.Fprintln(os.Stderr, "Axivow Hook：写入覆盖缺口失败", err)
+		}
+		return 1
+	}
+
 	// 记录真实 hook 进程。生产路径的 HandleHook 在 per-user helper 进程内执行，
 	// 那里拿到的 os.Getpid() 是 helper 而不是 hook，沿 PPID 解析不出 AI 客户端。
 	// 这里写入的 client 记录会被 helper 内的 RecordSessionPID 判定为新鲜记录而跳过。
@@ -124,10 +133,20 @@ func runHookCommand(args []string) int {
 	// keeps the AI client's own budget intact; on failure we fall back to the
 	// shared policy cache and record an explicit coverage gap.
 	if spoolPath != "" && !*noHelper {
-		if resp, err := helper.Evaluate(helper.StatePath(spoolPath), agentAdapter.Descriptor().ID, data, 200*time.Millisecond); err == nil {
+		resp, err := helper.Evaluate(helper.StatePath(spoolPath), agentAdapter.Descriptor().ID, data, 200*time.Millisecond)
+		switch {
+		case err == nil:
 			_, _ = os.Stdout.Write(resp)
 			return 0
-		} else {
+		default:
+			var statusErr *helper.StatusError
+			if errors.As(err, &statusErr) {
+				// helper 已应答并明确拒绝（未知产品、该产品没有同步 Hook、载荷无效）。
+				// 这是确定的拒绝，不是 helper 不可用：不本地重跑、不写
+				// AxivowHelperUnavailable，只把原因写 stderr 并以非阻断退出码返回。
+				fmt.Fprintf(os.Stderr, "Axivow Hook：helper 明确拒绝（HTTP %d）：%s\n", statusErr.Code, statusErr.Body)
+				return 1
+			}
 			helper.RecordUnavailable(spoolPath, string(agentAdapter.Descriptor().ID), agentAdapter.Descriptor().Version, instanceID, err)
 		}
 	}
@@ -600,6 +619,11 @@ func runPurgeCommand(args []string) {
 				ProductStatePath: paths.ProductStatePath,
 			}))
 		}
+	}
+	// 每个用户的 Axivow 自有运行文件（事件 spool、会话记录、身份材料）。
+	// ~/.axivow 下的其他用户文件不在此列，保持不动。
+	for _, targetHome := range app.DiscoveryHomes(&cfg) {
+		step("用户运行文件（"+targetHome+"）", app.RemoveUserRuntimeFiles(targetHome))
 	}
 	step("登录 Helper 计划任务", platform.RemoveHelperTask())
 	step("系统服务", platform.RemoveService())
