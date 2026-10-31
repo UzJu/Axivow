@@ -44,7 +44,7 @@
 | `session_id` | string | 必填 | 否 | 否 | 映射 `NativeSessionID`；缺失时回退 `extra.parent_session_id`，再缺失生成 synthetic ID |
 | `cwd` | string | 必填 | 是 | 是 | 当前工作目录 |
 | `tool_name` | string \| null | 必填（非工具事件为 `null`） | 是 | 是 | 工具名 |
-| `tool_input` | object \| null | 必填（非工具事件为 `null`） | 是 | 是 | 工具参数；非对象时保留原值并标 `unsupported` |
+| `tool_input` | object \| null | 必填（非工具事件为 `null`） | 是 | 是 | 工具参数；非对象时按原始值保留、不得强行改写；Task 5 的 HandleHook 追加 `CoverageUnknown` 覆盖记录（无 `unsupported` 状态） |
 | `extra` | object | 必填 | 否 | 否 | 事件专属字段容器 |
 
 ## 3. 工具事件关联字段（`extra`）
