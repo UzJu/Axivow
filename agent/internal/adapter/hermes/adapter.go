@@ -1,13 +1,16 @@
-// Package hermes 是 Hermes Agent 的产品 adapter。当前阶段只实现版本探测、只读
-// 发现、能力报告与 Axivow 自有状态标记：不注册 shell hooks、不修改 Hermes
-// config.yaml，也不读取 auth.json、.env、SOUL.md 或 session transcripts。
+// Package hermes 是 Hermes Agent 的产品 adapter：版本探测、只读发现、能力与
+// 版本门槛、Axivow 自有 shell hook 的安装/卸载、consent 只读探测、同步 hook
+// 处理与集成状态闭环。
+//
+// 修改范围只限 ~/.hermes/config.yaml 中命令含 `--managed-by axivow` 的条目；
+// Axivow 绝不写入 Hermes 的 consent 记录，也不读取 auth.json、.env、SOUL.md
+// 或 session transcripts。
 package hermes
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -152,102 +155,4 @@ func resolveHermesBinary(home string) (string, string) {
 		}
 	}
 	return "", "未在 PATH 或用户目录中发现 Hermes CLI"
-}
-
-// Capabilities 如实报告当前 adapter 的能力：只读发现已实现，shell hooks 运行
-// 时与安装尚未接入。
-func Capabilities(home string) []adapter.Capability {
-	version, versionReason := DetectVersion(home)
-	state := adapter.CapabilitySupported
-	if version == "" {
-		state = adapter.CapabilityUnknown
-	}
-	return []adapter.Capability{
-		{
-			Name:           "hermes.version",
-			State:          state,
-			Reason:         versionReason,
-			ProductVersion: version,
-			Surface:        "cli",
-		},
-		{
-			Name:    "discovery:assets",
-			State:   adapter.CapabilitySupported,
-			Surface: "cli",
-			Reason:  "只读发现 Skills、optional-skills、Plugins、Hooks、Cron 与 config.yaml 中的 MCP server 名称",
-			Actions: []string{"observe"},
-		},
-		{
-			Name:    "hook:runtime",
-			State:   adapter.CapabilityUnsupported,
-			Surface: "cli",
-			Reason:  "当前阶段未注册 Hermes shell hooks；不接收也不阻断 Hermes 事件",
-		},
-		{
-			Name:    "hook:install",
-			State:   adapter.CapabilityUnsupported,
-			Surface: "cli",
-			Reason:  "不会修改 Hermes config.yaml，也未安装 hooks",
-		},
-	}
-}
-
-// integrationState 是 Axivow 自有的 Hermes 集成标记。它是本阶段唯一写入的文件：
-// Hermes 自身配置不会被修改。
-type integrationState struct {
-	Product        string    `json:"product"`
-	AdapterVersion string    `json:"adapter_version"`
-	Home           string    `json:"home,omitempty"`
-	Mode           string    `json:"mode"`
-	InstalledAt    time.Time `json:"installed_at"`
-}
-
-// WriteIntegrationState 写入（或刷新）Axivow 自有状态文件。Task 2 只写标记；
-// 后续 hook 安装会替换该行为。
-func WriteIntegrationState(path, home string) error {
-	if path == "" {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(integrationState{
-		Product:        productID,
-		AdapterVersion: adapterVersion,
-		Home:           filepath.Clean(home),
-		Mode:           "discovery_only",
-		InstalledAt:    time.Now().UTC(),
-	}, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".hermes-integration-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
-}
-
-// RemoveIntegrationState 只删除 Axivow 自有状态文件，不触碰 Hermes 配置。
-func RemoveIntegrationState(path string) error {
-	if path == "" {
-		return nil
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
 }

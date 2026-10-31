@@ -151,6 +151,12 @@ func writeStubHermes(t *testing.T, home, script string) string {
 
 func TestCapabilitiesReportsDiscoveryAndUnsupportedHooks(t *testing.T) {
 	home := t.TempDir()
+	// 清空 PATH 并提供一个输出中没有版本号的桩二进制：版本读取失败时安装与
+	// 运行时都必须明确 unsupported，而不是猜测版本。
+	t.Setenv("PATH", "")
+	if runtime.GOOS != "windows" {
+		writeStubHermes(t, home, "#!/bin/sh\necho 'Hermes Agent build unknown'\n")
+	}
 	byName := map[string]adapter.Capability{}
 	for _, capability := range Capabilities(home) {
 		byName[capability.Name] = capability
@@ -163,8 +169,8 @@ func TestCapabilitiesReportsDiscoveryAndUnsupportedHooks(t *testing.T) {
 		if got.State != adapter.CapabilityUnsupported {
 			t.Fatalf("%s 应报告 unsupported，得到 %+v", name, got)
 		}
-		if got.Reason == "" {
-			t.Fatalf("%s 应说明原因", name)
+		if !strings.Contains(got.Reason, "无法读取 hermes --version") {
+			t.Fatalf("%s 应说明版本读取失败，得到 %q", name, got.Reason)
 		}
 	}
 	if _, ok := byName["hermes.version"]; !ok {
