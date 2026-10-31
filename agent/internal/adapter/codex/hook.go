@@ -46,6 +46,10 @@ const (
 	reasonRedactBashCommand   = "无法安全改写工具输入：Bash/apply_patch 的 command 缺失或不是字符串"
 	reasonRedactNonObject     = "无法安全改写工具输入：其他工具的 tool_input 必须是 JSON 对象"
 	reasonRedactSerialize     = "无法安全改写工具输入：脱敏后的 tool_input 无法序列化"
+	// 策略没有附加原因时的兜底文案：golden 要求 deny/block 必须带 reason 字段，
+	// 不能因 omitempty 丢失。
+	reasonDenyFallback   = "策略拒绝，无附加原因"
+	reasonPromptFallback = "策略阻止，无附加原因"
 )
 
 // HookEvent 是 Codex command hook 的 stdin 信封。字段按契约 §4 声明；
@@ -259,7 +263,7 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.R
 func writePreToolUseDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.RawMessage) error {
 	switch d.Action {
 	case runtime.ActionDeny:
-		return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, d.Reason))
+		return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, orFallback(d.Reason, reasonDenyFallback)))
 	case runtime.ActionRedact:
 		if reason := updatedInputRejection(e, redacted); reason != "" {
 			return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, withPolicyReason(reason, d.Reason)))
@@ -321,6 +325,15 @@ func preToolUseDeny(eventName, reason string) preToolUseOutput {
 	return out
 }
 
+// orFallback 在策略没有给出原因时返回兜底文案，避免 omitempty 丢掉 golden
+// 要求存在的 reason 字段。
+func orFallback(reason, fallback string) string {
+	if reason != "" {
+		return reason
+	}
+	return fallback
+}
+
 // withPolicyReason 把策略给出的原因附加到诊断原因后，保留命中规则的可追溯性。
 func withPolicyReason(reason, policyReason string) string {
 	if policyReason == "" {
@@ -347,5 +360,8 @@ func writePromptSubmitDecision(w io.Writer, _ HookEvent, d runtime.Decision) err
 	if d.Action != runtime.ActionDeny {
 		return nil
 	}
-	return json.NewEncoder(w).Encode(promptSubmitOutput{Decision: "block", Reason: d.Reason})
+	return json.NewEncoder(w).Encode(promptSubmitOutput{
+		Decision: "block",
+		Reason:   orFallback(d.Reason, reasonPromptFallback),
+	})
 }
