@@ -430,6 +430,11 @@ func installOptionsFor(agentAdapter integration.Adapter, cfg *config.Config, hom
 			opts.MaxObserveInflight = cfg.Integrations.OpenClaw.MaxObserveInflight
 			opts.HelperStatePath = helper.StatePath(cfg.EventSpoolPath())
 		}
+	case adapter.ProductID("kilocode"):
+		if cfg != nil {
+			// helper.json 与事件 spool 同目录；它不等同于策略缓存目录。
+			opts.HelperStatePath = helper.StatePath(cfg.EventSpoolPath())
+		}
 	case adapter.ProductID("qoder"):
 		if cfg != nil {
 			opts.HookTimeoutSeconds = cfg.Integrations.Qoder.HookTimeoutSeconds

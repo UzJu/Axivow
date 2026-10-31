@@ -12,6 +12,7 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/codex"
+	"github.com/UzJu/Axivow/agent/internal/helper"
 )
 
 // fakeCodexVersion puts a stub `codex --version` first in PATH so version
@@ -122,6 +123,80 @@ func TestKiloInstallPaths(t *testing.T) {
 	}
 	if paths.ProductStatePath != filepath.Join(stateDir, "kilocode-install.json") {
 		t.Fatalf("ProductStatePath = %q", paths.ProductStatePath)
+	}
+}
+
+func TestKiloInstallUsesEventSpoolHelperState(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, ".axivow")
+	pluginDir := filepath.Join(home, "kilo-plugin")
+	configPath := writeKiloConfig(t, home, pluginDir)
+	spoolHelper := filepath.Join(home, "spool", "helper.json")
+	a := NewKiloCode()
+	paths := a.Paths(home, stateDir)
+	// 调用方（cmd 装配层）已把 helper.json 解析到事件 spool 目录；安装器必须
+	// 使用该路径，而不是把它改回策略缓存/安装状态目录。
+	if err := a.Install(InstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/axivow-agent",
+		AxivowConfigPath: configPath,
+		SettingsPath:     paths.SettingsPath,
+		ProductStatePath: paths.ProductStatePath,
+		HelperStatePath:  spoolHelper,
+	}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(pluginDir, "axivow.js"))
+	if err != nil {
+		t.Fatalf("读取插件: %v", err)
+	}
+	wantState, err := json.Marshal(spoolHelper)
+	if err != nil {
+		t.Fatalf("编码 helper 路径: %v", err)
+	}
+	if !strings.Contains(string(content), string(wantState)) {
+		t.Fatalf("插件未使用事件 spool 目录的 helper.json %q", spoolHelper)
+	}
+	cacheHelper, err := json.Marshal(filepath.Join(stateDir, "helper.json"))
+	if err != nil {
+		t.Fatalf("编码缓存 helper 路径: %v", err)
+	}
+	if strings.Contains(string(content), string(cacheHelper)) {
+		t.Fatal("插件仍把 helper.json 放在安装状态目录")
+	}
+}
+
+func TestKiloUninstallResolvesHelperFromEventSpool(t *testing.T) {
+	home := t.TempDir()
+	pluginDir := filepath.Join(home, "kilo-plugin")
+	spoolPath := filepath.Join(home, "spool", "events.jsonl")
+	configPath := writeKiloConfigWithSpool(t, home, pluginDir, spoolPath)
+	a := NewKiloCode()
+	// ProductStatePath 留空，由 helper.json 目录推导安装状态，验证 Uninstall
+	// 也从配置的事件 spool 解析 helper 路径，而不是策略缓存目录。
+	if err := a.Install(InstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/axivow-agent",
+		AxivowConfigPath: configPath,
+		HelperStatePath:  helper.StatePath(spoolPath),
+	}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	installStatePath := filepath.Join(home, "spool", "kilocode-install.json")
+	if _, err := os.Stat(installStatePath); err != nil {
+		t.Fatalf("安装状态未写入事件 spool 目录: %v", err)
+	}
+	if err := a.Uninstall(UninstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/axivow-agent",
+		AxivowConfigPath: configPath,
+	}); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	for _, path := range []string{filepath.Join(pluginDir, "axivow.js"), installStatePath} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("卸载后仍存在 %s: %v", path, err)
+		}
 	}
 }
 
@@ -263,6 +338,27 @@ func writeKiloConfig(t *testing.T, home, pluginDir string) string {
 		"  identity_dir: \"identity\"\n" +
 		"  policy_cache_file: \"policy.json\"\n" +
 		"  event_spool_file: \"events.jsonl\"\n" +
+		"integrations:\n" +
+		"  kilocode:\n" +
+		"    plugin_dir: \"" + pluginDir + "\"\n"
+	path := filepath.Join(home, "agent.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("写入 Kilo 配置: %v", err)
+	}
+	return path
+}
+
+// writeKiloConfigWithSpool writes a Kilo config whose event spool lives outside
+// the policy cache directory, so helper.json resolution is observable.
+func writeKiloConfigWithSpool(t *testing.T, home, pluginDir, spoolPath string) string {
+	t.Helper()
+	body := "backend:\n" +
+		"  endpoint: \"http://127.0.0.1:8080\"\n" +
+		"  grpc_addr: \"127.0.0.1:9443\"\n" +
+		"state:\n" +
+		"  identity_dir: \"" + filepath.Join(home, "identity") + "\"\n" +
+		"  policy_cache_file: \"" + filepath.Join(home, "policy", "policy.json") + "\"\n" +
+		"  event_spool_file: \"" + spoolPath + "\"\n" +
 		"integrations:\n" +
 		"  kilocode:\n" +
 		"    plugin_dir: \"" + pluginDir + "\"\n"

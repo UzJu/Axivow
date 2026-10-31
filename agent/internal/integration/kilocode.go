@@ -14,6 +14,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/adapter/kilocode"
 	"github.com/UzJu/Axivow/agent/internal/config"
 	discoverykilocode "github.com/UzJu/Axivow/agent/internal/discovery/kilocode"
+	"github.com/UzJu/Axivow/agent/internal/helper"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
@@ -62,17 +63,18 @@ func (*KiloCode) Paths(home, axivowStateDir string) InstallPaths {
 // adapter package deliberately does not import config or integration types, so
 // the YAML mapping stays in this layer.
 func (*KiloCode) Install(opts InstallOptions) error {
-	kiloConfig, err := loadKilocodeConfig(opts.AxivowConfigPath)
+	cfg, err := loadAxivowConfig(opts.AxivowConfigPath)
 	if err != nil {
 		return err
 	}
+	kiloConfig := cfg.Integrations.Kilocode
 	version, _ := kilocode.DetectVersion(kiloConfig.BinaryPath)
 	return kilocode.Install(kilocode.InstallOptions{
 		Home:              opts.Home,
 		PluginDir:         kiloConfig.PluginDir,
 		ExePath:           opts.ExePath,
 		ConfigPath:        opts.AxivowConfigPath,
-		HelperStatePath:   helperStatePathFor(opts.ProductStatePath),
+		HelperStatePath:   kiloHelperStatePath(opts.HelperStatePath, opts.ProductStatePath),
 		ProductStatePath:  opts.ProductStatePath,
 		ProductVersion:    version,
 		HookTimeoutMS:     kiloConfig.HookTimeoutMS,
@@ -86,7 +88,14 @@ func (*KiloCode) Install(opts InstallOptions) error {
 // a missing or unreadable config must not leave a plugin behind, so the plugin
 // directory is recovered from the install state when the YAML cannot be read.
 func (*KiloCode) Uninstall(opts UninstallOptions) error {
-	kiloConfig, _ := loadKilocodeConfig(opts.AxivowConfigPath)
+	var kiloConfig config.KilocodeIntegrationConfig
+	// helper.json 与事件 spool 同目录，而不是策略缓存目录；配置不可读时回退
+	// 到安装状态目录，保持与旧调用方兼容。
+	helperStatePath := helperStatePathFor(opts.ProductStatePath)
+	if cfg, err := loadAxivowConfig(opts.AxivowConfigPath); err == nil {
+		kiloConfig = cfg.Integrations.Kilocode
+		helperStatePath = helper.StatePath(cfg.EventSpoolPath())
+	}
 	pluginDir := kiloConfig.PluginDir
 	if pluginDir == "" {
 		pluginDir = pluginDirFromInstallState(opts.ProductStatePath)
@@ -97,7 +106,7 @@ func (*KiloCode) Uninstall(opts UninstallOptions) error {
 		PluginDir:        pluginDir,
 		ExePath:          opts.ExePath,
 		ConfigPath:       opts.AxivowConfigPath,
-		HelperStatePath:  helperStatePathFor(opts.ProductStatePath),
+		HelperStatePath:  helperStatePath,
 		ProductStatePath: opts.ProductStatePath,
 	}); err != nil {
 		errs = append(errs, err)
@@ -115,18 +124,28 @@ func (*KiloCode) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Po
 	return kilocode.New().HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }
 
-// loadKilocodeConfig reads integrations.kilocode. Install requires the config
-// path because the plugin directory and timeouts come from YAML; callers that
-// only uninstall may ignore the error and fall back to defaults.
-func loadKilocodeConfig(path string) (config.KilocodeIntegrationConfig, error) {
+// loadAxivowConfig reads the YAML config for integrations.kilocode. Install
+// requires the path because the plugin directory and timeouts come from YAML;
+// callers that only uninstall may ignore the error and fall back to defaults.
+func loadAxivowConfig(path string) (config.Config, error) {
 	if strings.TrimSpace(path) == "" {
-		return config.KilocodeIntegrationConfig{}, errors.New("缺少 Axivow 配置路径，无法确定 Kilo 集成参数")
+		return config.Config{}, errors.New("缺少 Axivow 配置路径，无法确定 Kilo 集成参数")
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
-		return config.KilocodeIntegrationConfig{}, fmt.Errorf("读取 Kilo 集成配置: %w", err)
+		return config.Config{}, fmt.Errorf("读取 Kilo 集成配置: %w", err)
 	}
-	return cfg.Integrations.Kilocode, nil
+	return cfg, nil
+}
+
+// kiloHelperStatePath prefers the helper.json path resolved by the assembly
+// layer (beside the event spool) and keeps the historical install-state
+// fallback for callers and tests that do not provide it.
+func kiloHelperStatePath(explicit, productStatePath string) string {
+	if strings.TrimSpace(explicit) != "" {
+		return explicit
+	}
+	return helperStatePathFor(productStatePath)
 }
 
 // helperStatePathFor keeps helper.json beside the Kilo install state, matching

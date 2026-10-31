@@ -252,6 +252,37 @@ func TestRunHookCommandFallsBackWhenHelperUnreachable(t *testing.T) {
 	}
 }
 
+// Kilo 的 helper.json 必须与事件 spool 同目录；策略缓存目录不同时尤其不能
+// 复用 policy_cache_file 所在的目录。
+func TestInstallOptionsForKiloUsesEventSpoolHelperState(t *testing.T) {
+	dir := t.TempDir()
+	spoolPath := filepath.Join(dir, "spool", "events.jsonl")
+	policyPath := filepath.Join(dir, "cache", "policy.json")
+	cfg := &config.Config{}
+	cfg.State.EventSpoolFile = spoolPath
+	cfg.State.PolicyCacheFile = policyPath
+
+	kiloAdapter, ok := integration.DefaultAdapters().Get(adapter.ProductID("kilocode"))
+	if !ok {
+		t.Fatal("缺少 kilocode adapter")
+	}
+	opts := installOptionsFor(kiloAdapter, cfg, dir, "/opt/axivow/axivow-agent", filepath.Join(dir, "agent.yaml"), integration.InstallPaths{
+		ProductStatePath: policyPath,
+	})
+	want := filepath.Join(dir, "spool", "helper.json")
+	if opts.HelperStatePath != want {
+		t.Fatalf("HelperStatePath = %q，期望事件 spool 目录下的 %q", opts.HelperStatePath, want)
+	}
+	if opts.HelperStatePath == filepath.Join(dir, "cache", "helper.json") {
+		t.Fatalf("HelperStatePath 不得回落到策略缓存目录: %q", opts.HelperStatePath)
+	}
+
+	withoutConfig := installOptionsFor(kiloAdapter, nil, dir, "/opt/axivow/axivow-agent", filepath.Join(dir, "agent.yaml"), integration.InstallPaths{})
+	if withoutConfig.HelperStatePath != "" {
+		t.Fatalf("配置不可用时 HelperStatePath 应为空，得到 %q", withoutConfig.HelperStatePath)
+	}
+}
+
 func TestShouldInstallRespectsKilocodeEnabled(t *testing.T) {
 	registry := integration.DefaultAdapters()
 	kiloAdapter, ok := registry.Get(adapter.ProductID("kilocode"))

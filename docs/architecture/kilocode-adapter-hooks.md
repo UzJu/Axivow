@@ -38,7 +38,7 @@ R1 裁定：用户要求全部实机验证在虚拟机 `10.211.55.9` 上执行�
 版本门槛规则：
 
 - 版本 `< 7.8.0`：`hook:install`、`hook:runtime` 为 `unsupported`，不写插件文件。
-- 无法探测版本：`hook:install` 为 `unknown`；默认不写插件文件，仅当显式配置 `plugin_dir` 或 `~/.config/kilo` 已存在时安装，`hook:runtime` 保持 `unknown`，不猜测可用。
+- 无法探测版本：`hook:install` 按插件文件 marker 判定（已安装且 marker 存在 → `supported`，否则 `unsupported`）；默认不写插件文件，仅当显式配置 `plugin_dir` 或 `~/.config/kilo` 已存在时安装；`hook:runtime` 保持 `unknown`，不猜测可用。
 - 版本 `≥ 7.8.0` 且插件已安装：允许观察；`hook:runtime` 在收到新鲜心跳前保持 `unknown`。
 - 版本字段缺失、输出无法解析、探测超时：返回空版本和原因，不猜测，不降级为“已可用”。
 
@@ -317,7 +317,7 @@ VM 实测（mock provider）只验证 hook 机制；真实模型对 `tool-error`
 
 | 能力 | Actions | 状态 | 说明 |
 | --- | --- | --- | --- |
-| `hook:install` | — | `契约目标/未实现` | 契约目标：Task 7 实现后按插件文件与 marker 判定；Task 1 未实现 |
+| `hook:install` | — | `supported`（已安装且 marker 校验通过） | 安装器按插件文件 marker 与版本判定；版本未知但 marker 存在时为 `supported`，未安装时为 `unsupported` |
 | `hook:runtime` | observe | `supported`（仅 VM 实测 Kilo 7.8.18） | 仅 VM 实测 7.8.18；插件自动加载；其他版本与真实模型/provider 未验证 |
 | `hook:tool.execute.before` | observe, block, redact | `supported`（VM 实测 7.8.18，mock provider） | throw、原地改写、重赋值无效均已实测；仅覆盖工具流水线；真实模型行为未验证 |
 | `hook:tool.execute.after` | observe, redact | `supported`（VM 实测 7.8.18，mock provider） | 原地改 `output.output` 已实测；不能阻止副作用；MCP 形状未实测 |
@@ -334,7 +334,7 @@ VM 实测（mock provider）只验证 hook 机制；真实模型对 `tool-error`
 | `hook:coverage:external_mcp` | — | `unsupported` | 源码确认；VM 未实测 |
 | `hook:coverage:attachments` | observe | `partial` | 附件已读取；只丢弃正文，不能回滚读取；VM 未单独实测 |
 
-`hook:install` 为契约目标，Task 1 未实现；其余 `supported`/`partial` 指 VM 实测的 hook 机制，不表示 Agent 已实现安装/策略。
+`hook:install` 按插件文件与 marker 判定；`hook:runtime` 的 `supported` 仅限 VM 实测的 Kilo 7.8.18 心跳机制。其余 `supported`/`partial` 指 VM 实测的 hook 机制，不表示所有版本、真实模型/provider 或尚未覆盖的路径均已验证。
 
 VM 实测使用 mock OpenAI-compatible provider；真实模型/provider 行为、VS Code 表面与 Windows 路径仍未验证。能力状态中的“VM 实测（mock provider）”只表示 hook 机制，不表示真实模型行为。
 

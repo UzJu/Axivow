@@ -157,19 +157,20 @@ func updateRuntimeHeartbeat(spoolPath string, e HookEvent, dropped int) {
 	_ = persistRuntimeHeartbeat(stateDir, heartbeat)
 }
 
-// pluginHashFor 返回心跳应携带的插件 SHA-256。Task 7 的安装器把真实插件路径
-// 与安装时哈希写入 kilocode-install.json（pluginPath/pluginHash），这里优先使用
-// 安装状态，避免 HandleHook 只能猜平台默认路径。读不到安装状态时回退默认路径。
+// pluginHashFor 返回心跳应携带的插件 SHA-256。安装器把真实插件路径与安装时
+// 哈希写入 kilocode-install.json（pluginPath/pluginHash）。这里始终优先对安装
+// 记录的当前文件重新计算，避免插件被替换或篡改后仍上报安装时的旧哈希；只有
+// 当前文件不可读时才回退安装时哈希，再回退默认插件路径。
 func pluginHashFor(spoolPath string) string {
 	if stateDir := stateDirForSpool(spoolPath); stateDir != "" {
 		if state, err := readKiloInstallState(stateDir); err == nil {
-			if state.PluginHash != "" {
-				return state.PluginHash
-			}
 			if state.PluginPath != "" {
 				if hash := fileSHA256(state.PluginPath); hash != "" {
 					return hash
 				}
+			}
+			if state.PluginHash != "" {
+				return state.PluginHash
 			}
 		}
 	}
