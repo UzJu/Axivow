@@ -3,10 +3,15 @@
 package claudecode
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"regexp"
+	"strconv"
+	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
@@ -45,8 +50,9 @@ type hookSpecificOutput struct {
 	PermissionDecisionReason string `json:"permissionDecisionReason"`
 }
 
-// HandleHook 从 stdin 读取事件、评估策略、向 stdout 写决策。诊断错误返回 error（由调用方写 stderr）。
-func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy) error {
+// HandleHook 从 stdin 读取事件、评估策略、向 stdout 写决策，并把脱敏事件与策略决定追加到
+// 本地事件缓冲文件（spoolPath 为空时不写）。诊断错误返回 error（由调用方写 stderr）。
+func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath string) error {
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
 	if err != nil {
 		return err
@@ -61,7 +67,78 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy) error {
 	normalized := normalize(e, data)
 	matched := detect(normalized)
 	decision := runtime.Decide(p, normalized, matched)
+	if spoolPath != "" {
+		recordHookEvents(spoolPath, e, data, normalized, decision)
+	}
 	return writeDecision(stdout, e, decision)
+}
+
+// recordHookEvents appends the observed event and, when a rule applied, the
+// policy decision to the local spool file for the daemon to upload.
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, normalized adapter.RuntimeEvent, d runtime.Decision) {
+	osUser := strconv.Itoa(os.Getuid())
+	now := time.Now().UTC()
+	obs := runtime.EventRecord{
+		EventID:         newEventID(),
+		NativeEventName: e.HookEventName,
+		AgentProduct:    productID,
+		AdapterVersion:  adapterVersion,
+		Surface:         "cli",
+		NativeSessionID: e.SessionID,
+		SessionSource:   "native",
+		OSUserID:        osUser,
+		Fields:          normalized.Fields,
+		Raw:             raw,
+		ObservedAt:      now,
+	}
+	_ = runtime.AppendEventRecord(spoolPath, obs)
+	if d.RuleID == "" {
+		return
+	}
+	action, execStatus := decisionLabels(d)
+	dec := runtime.EventRecord{
+		EventID:         newEventID(),
+		NativeEventName: "AxivowPolicyDecision",
+		AgentProduct:    productID,
+		AdapterVersion:  adapterVersion,
+		Surface:         "cli",
+		NativeSessionID: e.SessionID,
+		SessionSource:   "native",
+		OSUserID:        osUser,
+		Fields: map[string]any{
+			"action":           action,
+			"rule_id":          d.RuleID,
+			"policy_version":   "",
+			"control_point":    e.HookEventName,
+			"reason":           d.Reason,
+			"execution_status": execStatus,
+			"target_event_id":  obs.EventID,
+		},
+		ObservedAt: now,
+	}
+	_ = runtime.AppendEventRecord(spoolPath, dec)
+}
+
+func decisionLabels(d runtime.Decision) (action, execStatus string) {
+	switch d.Action {
+	case runtime.ActionDeny:
+		return "denied", "enforced"
+	case runtime.ActionRedact:
+		return "redacted", "enforced"
+	}
+	switch d.WouldAction {
+	case runtime.ActionDeny:
+		return "would_block", "not_applied"
+	case runtime.ActionRedact:
+		return "would_redact", "not_applied"
+	}
+	return "detected", "not_applied"
+}
+
+func newEventID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // normalize 将 Claude Code Hook 事件映射为共享 RuntimeEvent，保留原始扩展字段。

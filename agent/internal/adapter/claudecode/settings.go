@@ -24,27 +24,31 @@ var managedEvents = []string{
 	"Elicitation", "ElicitationResult",
 }
 
-// hookCommand 是注册到 Settings 的 Hook 命令，带所有权标记。
-func hookCommand(exePath, event string) string {
-	return shellQuote(exePath) + " hook --agent claude-code --event " + event
+// hookCommand 是注册到 Settings 的 Hook 命令，带所有权标记（可执行文件路径 +
+// hook 子命令 + 固定配置文件路径）。
+func hookCommand(exePath, configPath, event string) string {
+	return shellQuote(exePath) + " hook --config " + shellQuote(configPath) + " --agent claude-code --event " + event
 }
 
 // isAxivowHookCommand 判断命令是否由本 Agent 注册（按 exe 路径 + hook 子命令识别）。
 func isAxivowHookCommand(command, exePath string) bool {
-	return strings.Contains(command, exePath) && strings.Contains(command, "hook --agent claude-code")
+	// 命令形如: '"/abs/axivow-agent"' hook --config '...' --agent claude-code --event X
+	return strings.Contains(command, exePath) &&
+		strings.Contains(command, " hook ") &&
+		strings.Contains(command, "--agent claude-code")
 }
 
 // Install 把 Hook 合并到指定 settings 文件。文件缺失时创建空对象。
-func Install(settingsPath, exePath string) error {
-	return manageHooks(settingsPath, exePath, true)
+func Install(settingsPath, exePath, configPath string) error {
+	return manageHooks(settingsPath, exePath, configPath, true)
 }
 
 // Uninstall 只移除本 Agent 注册的 Hook；保留其他设置与 Hook。
-func Uninstall(settingsPath, exePath string) error {
-	return manageHooks(settingsPath, exePath, false)
+func Uninstall(settingsPath, exePath, configPath string) error {
+	return manageHooks(settingsPath, exePath, configPath, false)
 }
 
-func manageHooks(path, exePath string, install bool) error {
+func manageHooks(path, exePath, configPath string, install bool) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		if !install {
@@ -74,7 +78,7 @@ func manageHooks(path, exePath string, install bool) error {
 		if err != nil {
 			return err
 		}
-		cmd := hookCommand(exePath, event)
+		cmd := hookCommand(exePath, configPath, event)
 		if install {
 			// 若该事件尚无本 Agent 的 hook，则新增一个 command 组。
 			groups, keepGroup, err = ensureInstalled(groups, cmd, event)

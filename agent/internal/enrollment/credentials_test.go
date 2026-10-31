@@ -59,7 +59,11 @@ func TestInstallerDoesNotPersistBootstrapSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = Enroll(context.Background(), srv.URL, code, EnrollRequest{
+	client, clientErr := BuildClient(nil, nil, nil)
+	if clientErr != nil {
+		t.Fatal(clientErr)
+	}
+	_, err = Enroll(context.Background(), client, srv.URL, code, EnrollRequest{
 		OS: "darwin", Architecture: "arm64", AgentVersion: "0.1.0", Hostname: "host", CSR: string(csrPEM),
 	})
 	if err != nil {

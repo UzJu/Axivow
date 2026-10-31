@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -15,7 +16,15 @@ import (
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
 
-// Client 是 Agent 控制流客户端：把 spool 中的事件经 Connect 流上报，并按 ACK 清理。
+// Callbacks let the daemon react to platform messages.
+type Callbacks struct {
+	// OnPolicy receives a verified platform policy (YAML) and its version.
+	OnPolicy func(version string, policyYAML []byte) error
+	// OnCommand returns the result the agent reports for a control command.
+	OnCommand func(cmd *agentv1.ControlCommand) *agentv1.ActionResult
+}
+
+// Client is the Agent 控制流客户端：把 spool 中的事件经 Connect 流上报，并按 ACK 清理。
 type Client struct {
 	logger         *slog.Logger
 	conn           grpc.ClientConnInterface
@@ -24,8 +33,13 @@ type Client struct {
 	os             string
 	arch           string
 	spool          *spool.Spool
+	callbacks      Callbacks
 
-	wake chan struct{}
+	wake   chan struct{}
+	outbox chan *agentv1.AgentMessage
+
+	mu     sync.Mutex
+	stream agentv1.AgentControlService_ConnectClient
 }
 
 func NewClient(logger *slog.Logger, conn grpc.ClientConnInterface, sp *spool.Spool, installationID, agentVersion, osName, arch string) *Client {
@@ -41,8 +55,12 @@ func NewClient(logger *slog.Logger, conn grpc.ClientConnInterface, sp *spool.Spo
 		os:             osName,
 		arch:           arch,
 		wake:           make(chan struct{}, 1),
+		outbox:         make(chan *agentv1.AgentMessage, 32),
 	}
 }
+
+// SetCallbacks installs policy/command handlers before Run.
+func (c *Client) SetCallbacks(cb Callbacks) { c.callbacks = cb }
 
 // Enqueue 把事件放入本地 spool 并唤醒发送。
 func (c *Client) Enqueue(event *agentv1.RuntimeEvent) {
@@ -53,6 +71,15 @@ func (c *Client) Enqueue(event *agentv1.RuntimeEvent) {
 	}
 	c.spool.Append(data)
 	c.signal()
+}
+
+// SendAssetSnapshot queues an asset snapshot for the current stream.
+func (c *Client) SendAssetSnapshot(snap *agentv1.AssetSnapshot) {
+	select {
+	case c.outbox <- &agentv1.AgentMessage{Body: &agentv1.AgentMessage_AssetSnapshot{AssetSnapshot: snap}}:
+	default:
+		c.logger.Warn("发送队列已满，丢弃资产快照")
+	}
 }
 
 func (c *Client) signal() {
@@ -69,18 +96,23 @@ func (c *Client) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	c.mu.Lock()
+	c.stream = stream
+	c.mu.Unlock()
+
 	hello := &agentv1.AgentHello{
-		InstallationId:  c.installationID,
-		AgentVersion:    c.agentVersion,
-		Os:              c.os,
-		Architecture:    c.arch,
-		ProtocolVersion: "v1",
+		InstallationId:    c.installationID,
+		AgentVersion:      c.agentVersion,
+		Os:                c.os,
+		Architecture:      c.arch,
+		ProtocolVersion:   "v1",
+		LastAckedSequence: c.spool.LastAcked(),
 	}
 	if err := stream.Send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Hello{Hello: hello}}); err != nil {
 		return err
 	}
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() { errCh <- c.recvLoop(stream) }()
 	go func() { errCh <- c.sendLoop(ctx, stream) }()
 
@@ -95,20 +127,46 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 }
 
-// recvLoop 接收 Welcome/ACK，ACK 后清理 spool。
+// recvLoop 接收 Welcome/ACK/Policy/Command。
 func (c *Client) recvLoop(stream agentv1.AgentControlService_ConnectClient) error {
 	for {
 		msg, err := stream.Recv()
 		if err != nil {
 			return err
 		}
-		if ack := msg.GetAck(); ack != nil {
-			c.spool.Ack(ack.AcknowledgedThroughSequence)
+		switch body := msg.GetBody().(type) {
+		case *agentv1.BackendMessage_Ack:
+			c.spool.Ack(body.Ack.AcknowledgedThroughSequence)
+		case *agentv1.BackendMessage_Policy:
+			if c.callbacks.OnPolicy != nil {
+				if err := c.callbacks.OnPolicy(body.Policy.PolicyVersion, body.Policy.PolicyYaml); err != nil {
+					c.logger.Warn("应用平台策略失败，保留原策略", "error", err)
+				} else {
+					c.logger.Info("已应用平台策略", "version", body.Policy.PolicyVersion)
+				}
+			}
+		case *agentv1.BackendMessage_Command:
+			cmd := body.Command
+			result := &agentv1.ActionResult{
+				ActionId:            cmd.CommandId,
+				CommandId:           cmd.CommandId,
+				Status:              agentv1.ActionStatus_ACTION_STATUS_UNSUPPORTED,
+				Reason:              "未配置处理程序",
+				CompletedAtUnixNano: time.Now().UnixNano(),
+			}
+			if c.callbacks.OnCommand != nil {
+				if r := c.callbacks.OnCommand(cmd); r != nil {
+					result = r
+				}
+			}
+			if err := stream.Send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_ActionResult{ActionResult: result}}); err != nil {
+				return err
+			}
 		}
 	}
 }
 
-// sendLoop 周期性发送心跳与 spool 中待上报事件。
+// sendLoop 周期性发送心跳、待上报事件与外部排队的快照。
 func (c *Client) sendLoop(ctx context.Context, stream agentv1.AgentControlService_ConnectClient) error {
 	heartbeat := time.NewTicker(30 * time.Second)
 	defer heartbeat.Stop()
@@ -118,8 +176,16 @@ func (c *Client) sendLoop(ctx context.Context, stream agentv1.AgentControlServic
 			return nil
 		case <-heartbeat.C:
 			if err := stream.Send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Heartbeat{
-				Heartbeat: &agentv1.AgentHeartbeat{ObservedAtUnixNano: time.Now().UnixNano(), SpoolDepth: uint64(c.spool.Depth())},
+				Heartbeat: &agentv1.AgentHeartbeat{
+					ObservedAtUnixNano: time.Now().UnixNano(),
+					SpoolDepth:         uint64(c.spool.Depth()),
+					LastAckedSequence:  c.spool.LastAcked(),
+				},
 			}}); err != nil {
+				return err
+			}
+		case msg := <-c.outbox:
+			if err := stream.Send(msg); err != nil {
 				return err
 			}
 		case <-c.wake:

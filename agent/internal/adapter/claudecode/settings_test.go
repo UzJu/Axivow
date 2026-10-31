@@ -45,7 +45,7 @@ func TestInstallUninstallPreservesOtherSettings(t *testing.T) {
 	}
 
 	// 安装。
-	if err := Install(settings, exePath); err != nil {
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
 	hooks := readHooks(t, settings)
@@ -67,12 +67,12 @@ func TestInstallUninstallPreservesOtherSettings(t *testing.T) {
 	}
 
 	// 再次安装应幂等。
-	if err := Install(settings, exePath); err != nil {
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
 		t.Fatalf("重复 Install: %v", err)
 	}
 
 	// 卸载。
-	if err := Uninstall(settings, exePath); err != nil {
+	if err := Uninstall(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
 		t.Fatalf("Uninstall: %v", err)
 	}
 	hooks = readHooks(t, settings)
@@ -92,7 +92,7 @@ func TestUninstallWithoutOwnHooksIsNoop(t *testing.T) {
 	if err := os.WriteFile(settings, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Uninstall(settings, exePath); err != nil {
+	if err := Uninstall(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
 		t.Fatalf("Uninstall(noop): %v", err)
 	}
 	data, _ := os.ReadFile(settings)

@@ -12,7 +12,8 @@ import (
 )
 
 // UploadSkill 上传归档。已存在返回 204（exists=true），新存返回 201。
-func UploadSkill(ctx context.Context, baseURL string, archive SkillArchive) (exists bool, err error) {
+// client 必须是携带设备证书、信任部署 CA 的 mTLS 客户端。
+func UploadSkill(ctx context.Context, client *http.Client, baseURL string, archive SkillArchive) (exists bool, err error) {
 	url := strings.TrimRight(baseURL, "/") + "/api/v1/agent/skill-contents/" + archive.SHA256
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(archive.Archive))
 	if err != nil {
@@ -22,7 +23,7 @@ func UploadSkill(ctx context.Context, baseURL string, archive SkillArchive) (exi
 	req.Header.Set("Idempotency-Key", archive.SHA256)
 	req.ContentLength = int64(len(archive.Archive))
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return false, err
 	}
