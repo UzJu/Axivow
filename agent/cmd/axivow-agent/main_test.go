@@ -1,12 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/config"
+	"github.com/UzJu/Axivow/agent/internal/helper"
 	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
@@ -103,5 +110,144 @@ func TestRecordHookSessionPIDSkipsPayloadWithoutSession(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(dir, "sessions"))
 	if err == nil && len(entries) != 0 {
 		t.Fatalf("缺少 session_id 或 spool 时不应写入记录，实际 %d 条", len(entries))
+	}
+}
+
+// writeHookTestConfig 写入 Hook 入口可加载的最小配置，返回配置路径和事件
+// spool 路径。backend.offline 跳过网络端点校验。
+func writeHookTestConfig(t *testing.T) (configPath, spoolPath string) {
+	t.Helper()
+	dir := t.TempDir()
+	spoolPath = filepath.Join(dir, "events.jsonl")
+	configPath = filepath.Join(dir, "agent.yaml")
+	body := fmt.Sprintf(`backend:
+  offline: true
+state:
+  identity_dir: %q
+  policy_cache_file: %q
+  event_spool_file: %q
+`, filepath.Join(dir, "identity"), filepath.Join(dir, "policy.json"), spoolPath)
+	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+		t.Fatalf("写入测试配置: %v", err)
+	}
+	return configPath, spoolPath
+}
+
+// replaceStdin 把 os.Stdin 指向给定内容，测试结束时恢复。
+func replaceStdin(t *testing.T, data []byte) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "stdin")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("写入测试 stdin: %v", err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("打开测试 stdin: %v", err)
+	}
+	old := os.Stdin
+	os.Stdin = f
+	t.Cleanup(func() {
+		os.Stdin = old
+		_ = f.Close()
+	})
+}
+
+// discardStdout 把 os.Stdout 指向临时文件，避免本地回退写出的决策污染测试输出。
+func discardStdout(t *testing.T) {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stdout-*")
+	if err != nil {
+		t.Fatalf("创建测试 stdout: %v", err)
+	}
+	old := os.Stdout
+	os.Stdout = f
+	t.Cleanup(func() {
+		os.Stdout = old
+		_ = f.Close()
+	})
+}
+
+// 超过 1 MiB 的 Hook 输入在 adapter 解析前就被拒绝；此时必须写覆盖缺口，
+// 而不是静默丢弃事件。detail 不得包含输入原文。
+func TestRunHookCommandOversizeRecordsCoverageGap(t *testing.T) {
+	configPath, spoolPath := writeHookTestConfig(t)
+	discardStdout(t)
+	replaceStdin(t, bytes.Repeat([]byte("s"), 1<<20+1))
+
+	if code := runHookCommand([]string{"--agent", "codex", "--config", configPath}); code != 1 {
+		t.Fatalf("超限输入退出码 = %d，期望 1", code)
+	}
+	records, _, err := runtime.ReadEventRecords(spoolPath, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("记录数 = %d，期望 1 条覆盖缺口", len(records))
+	}
+	rec := records[0]
+	if rec.NativeEventName != runtime.CoverageGapEventName {
+		t.Fatalf("native_event_name = %q，期望 %q", rec.NativeEventName, runtime.CoverageGapEventName)
+	}
+	if rec.Fields["reason"] != "oversize_hook_input" {
+		t.Fatalf("reason = %v", rec.Fields["reason"])
+	}
+	if rec.AgentProduct != "codex" {
+		t.Fatalf("agent_product = %q，期望 codex", rec.AgentProduct)
+	}
+	detail, _ := rec.Fields["detail"].(string)
+	if strings.Contains(detail, "ssssssss") {
+		t.Fatalf("detail 不得包含输入原文: %q", detail)
+	}
+}
+
+// helper 已应答且明确拒绝（非 200）时，Hook 不得本地重跑，也不得把拒绝写成
+// AxivowHelperUnavailable：原因写 stderr，退出码是非阻断的 1。
+func TestRunHookCommandHelperRejectionDoesNotFallBack(t *testing.T) {
+	configPath, spoolPath := writeHookTestConfig(t)
+	discardStdout(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "产品 codex 未提供同步 Hook 处理", http.StatusNotImplemented)
+	}))
+	t.Cleanup(srv.Close)
+	if err := helper.SaveState(helper.StatePath(spoolPath), helper.State{URL: srv.URL, Capability: "cap-test"}); err != nil {
+		t.Fatal(err)
+	}
+	replaceStdin(t, []byte(`{"hook_event_name":"PreToolUse"}`))
+
+	if code := runHookCommand([]string{"--agent", "codex", "--config", configPath}); code != 1 {
+		t.Fatalf("helper 明确拒绝时退出码 = %d，期望 1", code)
+	}
+	if _, err := os.Stat(spoolPath); !os.IsNotExist(err) {
+		data, _ := os.ReadFile(spoolPath)
+		t.Fatalf("helper 明确拒绝时不得写事件（含 AxivowHelperUnavailable）：%s", data)
+	}
+}
+
+// helper 不可达（传输错误）仍走本地回退，并显式记录 AxivowHelperUnavailable。
+func TestRunHookCommandFallsBackWhenHelperUnreachable(t *testing.T) {
+	configPath, spoolPath := writeHookTestConfig(t)
+	discardStdout(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "http://" + ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := helper.SaveState(helper.StatePath(spoolPath), helper.State{URL: url, Capability: "cap-test"}); err != nil {
+		t.Fatal(err)
+	}
+	replaceStdin(t, []byte(`{"hook_event_name":"PreToolUse"}`))
+
+	if code := runHookCommand([]string{"--agent", "codex", "--config", configPath}); code != 0 {
+		t.Fatalf("helper 不可达时应本地回退，退出码 = %d，期望 0", code)
+	}
+	data, err := os.ReadFile(spoolPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "AxivowHelperUnavailable") {
+		t.Fatalf("spool 缺少 AxivowHelperUnavailable：%s", data)
 	}
 }

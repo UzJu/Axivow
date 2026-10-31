@@ -3,6 +3,7 @@ package runtime
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -43,6 +44,67 @@ func TestEventRecordNativeIDsRoundTrip(t *testing.T) {
 	}
 	if got.NativeSessionID != want.NativeSessionID || got.SessionSource != want.SessionSource {
 		t.Fatalf("session = %q/%q", got.NativeSessionID, got.SessionSource)
+	}
+}
+
+// 无法解析的 Hook 输入（如超限）必须写入 AxivowCoverageGap，而不是静默丢弃；
+// detail 只描述缺口，不包含输入原文。spool 以 0600 追加。
+func TestRecordCoverageGapWritesGapEvent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	err := RecordCoverageGap(path, "codex", "1.2.3", "inst-1", "oversize_hook_input", "hook stdin 超过 1 MiB 上限，未解析事件")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("spool 权限 = %o，期望 600", perm)
+	}
+	records, _, err := ReadEventRecords(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("记录数 = %d，期望 1", len(records))
+	}
+	rec := records[0]
+	if rec.EventID == "" {
+		t.Fatal("覆盖缺口事件缺少 event_id")
+	}
+	if rec.NativeEventName != CoverageGapEventName {
+		t.Fatalf("native_event_name = %q，期望 %q", rec.NativeEventName, CoverageGapEventName)
+	}
+	if rec.AgentProduct != "codex" || rec.AdapterVersion != "1.2.3" || rec.AgentInstanceID != "inst-1" {
+		t.Fatalf("产品/版本/实例 = %q/%q/%q", rec.AgentProduct, rec.AdapterVersion, rec.AgentInstanceID)
+	}
+	if rec.Fields["reason"] != "oversize_hook_input" {
+		t.Fatalf("reason = %v", rec.Fields["reason"])
+	}
+	detail, _ := rec.Fields["detail"].(string)
+	if !strings.Contains(detail, "1 MiB") {
+		t.Fatalf("detail = %q，期望包含上限说明", detail)
+	}
+	if len(rec.Coverage) != 1 || rec.Coverage[0].State != CoverageNotCollected {
+		t.Fatalf("coverage = %+v，期望单条 not_collected", rec.Coverage)
+	}
+	if rec.ObservedAt.IsZero() {
+		t.Fatal("缺少 observed_at")
+	}
+}
+
+// 没有 spool 路径或 reason 时是显式 no-op：不创建文件、不返回错误。
+func TestRecordCoverageGapSkipsWithoutSpoolOrReason(t *testing.T) {
+	if err := RecordCoverageGap("", "codex", "v1", "inst-1", "oversize_hook_input", "d"); err != nil {
+		t.Fatalf("空 spool 应 no-op，得到 %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := RecordCoverageGap(path, "codex", "v1", "inst-1", "", "d"); err != nil {
+		t.Fatalf("空 reason 应 no-op，得到 %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("no-op 不应创建文件，stat err = %v", err)
 	}
 }
 

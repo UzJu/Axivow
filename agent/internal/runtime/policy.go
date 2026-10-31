@@ -214,10 +214,14 @@ func ruleMatches(r Rule, matches map[string]bool) bool {
 	case r.Detector != "":
 		return matches[r.Detector]
 	case r.Field != "":
-		prefix := r.Field + "\x00"
-		for k := range matches {
-			if len(k) > len(prefix) && k[:len(prefix)] == prefix {
-				return true
+		// Field 可以指向对象（如 tool_input）：除精确的「字段\x00分类」外，
+		// 还要匹配嵌套路径「字段.子路径\x00分类」，否则 field-only 规则会漏掉
+		// tool_input.command 这类实体字段下的分类。
+		for _, prefix := range []string{r.Field + "\x00", r.Field + "."} {
+			for k := range matches {
+				if len(k) > len(prefix) && strings.HasPrefix(k, prefix) {
+					return true
+				}
 			}
 		}
 		return false

@@ -94,6 +94,9 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 			// 只清理 Axivow 自有用户文件与登录 Helper 单元；不动用户其他配置。
 			_ = os.Remove(userConfig)
 			_ = os.Remove(filepath.Join(home, ".axivow", "helper.json"))
+			if err := RemoveUserRuntimeFiles(home); err != nil {
+				failures = append(failures, fmt.Sprintf("%s/用户运行文件: %v", home, err))
+			}
 			_ = os.Remove(filepath.Join(home, "Library", "LaunchAgents", "com.axivow.agent.helper.plist"))
 			_ = os.Remove(filepath.Join(home, ".config", "systemd", "user", "axivow-agent-helper.service"))
 		}
