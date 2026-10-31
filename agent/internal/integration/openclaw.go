@@ -36,12 +36,26 @@ func (*OpenClaw) Paths(home, axivowStateDir string) InstallPaths {
 	}
 }
 
-// Install currently records the Axivow-owned integration marker only. Plugin
-// installation and configuration patching are added by the bridge task.
+// Install writes the Axivow bridge plugin and patches only Axivow-owned
+// OpenClaw configuration entries.
 func (*OpenClaw) Install(opts InstallOptions) error {
-	return openclaw.WriteIntegrationState(opts.ProductStatePath, opts.Home)
+	return openclaw.Install(context.Background(), openclaw.InstallConfig{
+		Home:               opts.Home,
+		ExePath:            opts.ExePath,
+		AxivowConfigPath:   opts.AxivowConfigPath,
+		SettingsPath:       opts.SettingsPath,
+		ProductStatePath:   opts.ProductStatePath,
+		HookTimeoutSeconds: opts.HookTimeoutSeconds,
+		MaxObserveInflight: opts.MaxObserveInflight,
+	})
 }
 
 func (*OpenClaw) Uninstall(opts UninstallOptions) error {
-	return openclaw.RemoveIntegrationState(opts.ProductStatePath)
+	return openclaw.Uninstall(context.Background(), openclaw.InstallConfig{
+		Home:             opts.Home,
+		ExePath:          opts.ExePath,
+		AxivowConfigPath: opts.AxivowConfigPath,
+		SettingsPath:     opts.SettingsPath,
+		ProductStatePath: opts.ProductStatePath,
+	})
 }

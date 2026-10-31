@@ -90,6 +90,12 @@ func InstanceID(home string) string {
 	return "openclaw-" + hex.EncodeToString(sum[:8])
 }
 
+// ResolveBinary returns the OpenClaw CLI path for a user home and a reason when
+// it cannot be found.
+func ResolveBinary(home string) (string, string) {
+	return resolveOpenClawBinary(home)
+}
+
 // DetectVersion probes the installed OpenClaw version with a short timeout.
 // A missing binary, timeout or unparsable output returns ("", reason) rather
 // than a guessed value.

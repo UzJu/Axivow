@@ -15,11 +15,26 @@ import (
 )
 
 type Config struct {
-	Backend   BackendConfig   `yaml:"backend"`
-	State     StateConfig     `yaml:"state"`
-	Discovery DiscoveryConfig `yaml:"discovery"`
-	Runtime   RuntimeConfig   `yaml:"runtime"`
-	Probe     ProbeConfig     `yaml:"probe"`
+	Backend      BackendConfig      `yaml:"backend"`
+	State        StateConfig        `yaml:"state"`
+	Discovery    DiscoveryConfig    `yaml:"discovery"`
+	Runtime      RuntimeConfig      `yaml:"runtime"`
+	Probe        ProbeConfig        `yaml:"probe"`
+	Integrations IntegrationsConfig `yaml:"integrations"`
+}
+
+// IntegrationsConfig holds per-product integration tuning. Products without a
+// bridge plugin ignore their section.
+type IntegrationsConfig struct {
+	OpenClaw OpenClawIntegrationConfig `yaml:"openclaw"`
+}
+
+// OpenClawIntegrationConfig tunes the in-process OpenClaw bridge plugin.
+type OpenClawIntegrationConfig struct {
+	// HookTimeoutSeconds bounds each synchronous bridge decision.
+	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
+	// MaxObserveInflight bounds concurrent observe-event subprocesses.
+	MaxObserveInflight int `yaml:"max_observe_inflight"`
 }
 
 // DiscoveryConfig lists extra workspace roots to scan for project-level
@@ -194,6 +209,12 @@ func (c *Config) applyDefaults() {
 	if c.Probe.FileReconcileSeconds == 0 {
 		c.Probe.FileReconcileSeconds = 30
 	}
+	if c.Integrations.OpenClaw.HookTimeoutSeconds == 0 {
+		c.Integrations.OpenClaw.HookTimeoutSeconds = 5
+	}
+	if c.Integrations.OpenClaw.MaxObserveInflight == 0 {
+		c.Integrations.OpenClaw.MaxObserveInflight = 16
+	}
 }
 
 func resolve(base, p string) string {
@@ -256,6 +277,12 @@ func (c Config) Validate() error {
 		if value != 0 && (value < 1 || value > 3600) {
 			return fmt.Errorf("%s 必须在 1 到 3600 之间（0 表示默认），实际 %d", name, value)
 		}
+	}
+	if err := validateRange("integrations.openclaw.hook_timeout_seconds", c.Integrations.OpenClaw.HookTimeoutSeconds, 1, 30); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.openclaw.max_observe_inflight", c.Integrations.OpenClaw.MaxObserveInflight, 1, 64); err != nil {
+		return err
 	}
 	return nil
 }

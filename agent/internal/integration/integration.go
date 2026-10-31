@@ -38,6 +38,10 @@ type InstallOptions struct {
 	SettingsPath string
 	// ProductStatePath is an Axivow-owned state file for this product.
 	ProductStatePath string
+	// HookTimeoutSeconds and MaxObserveInflight configure products whose bridge
+	// runs inside the AI product process (OpenClaw). Other adapters ignore them.
+	HookTimeoutSeconds int
+	MaxObserveInflight int
 }
 
 // UninstallOptions mirrors InstallOptions for removal.

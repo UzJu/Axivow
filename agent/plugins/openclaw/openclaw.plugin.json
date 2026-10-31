@@ -1,0 +1,15 @@
+{
+  "id": "axivow-security",
+  "name": "Axivow Security",
+  "description": "Axivow OpenClaw bridge plugin: forwards typed hook events and applies Axivow decisions.",
+  "version": "0.1.0",
+  "configSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {}
+}
