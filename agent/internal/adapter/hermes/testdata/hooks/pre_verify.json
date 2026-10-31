@@ -1,0 +1,18 @@
+{
+  "hook_event_name": "pre_verify",
+  "tool_name": null,
+  "tool_input": null,
+  "session_id": "sess_fixture_001",
+  "cwd": "/home/fixture/project",
+  "extra": {
+    "session_id": "sess_fixture_001",
+    "platform": "cli",
+    "model": "fixture-model-1",
+    "coding": true,
+    "attempt": 1,
+    "final_response": "Fixture verification summary.",
+    "changed_paths": [
+      "/home/fixture/project/src/sample.txt"
+    ]
+  }
+}
