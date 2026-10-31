@@ -123,6 +123,14 @@ Axivow/
 - 前端 API 类型以 `api/openapi/` 为来源；服务端必须重新验证身份、RBAC、策略和资源访问，不能信任前端传来的角色或判定。
 - 面向用户的 CLI 和文档默认中文；协议字段、代码标识符及产品/框架专有名词保留原文。
 
+## AI Agent 测试环境约束
+
+- 所有涉及在端点安装或运行 AI Agent 的测试必须通过专用虚拟机执行：包括 Axivow Agent 安装、LaunchDaemon/systemd 注册、Claude Code Hook 与 Mods 接入、端点探针采集、事件上报和策略执行等端到端验证。
+- 禁止在开发机本地安装、以系统服务运行或修改系统级 Agent 来测试；不要在本机使用真实用户环境验证 Agent 行为。
+- 测试失败或无法验证时如实报告，不得改用本地安装作为替代验证方式。
+- 纯单元测试（如 `go test ./...`、`go vet ./...`）和前端构建不在此限制内，可直接在开发机执行。
+- 虚拟机连接方式、安装路径和排查命令维护在 `CLAUDE.local.md`（不入库）；凭据不得写入可提交文件。
+
 ## 全局配置与多人协作约束
 
 - Axivow 自身的 Agent、Backend/Worker、Frontend 运行时及安全策略配置统一使用 YAML 文件；禁止从任何环境变量读取或覆盖 Axivow 配置，不使用 dotenv、环境变量插值或容器 `environment:` 注入。Docker Compose 编排本身也是 YAML；NGINX、PostgreSQL 等第三方组件可使用其原生配置格式，但不得用环境变量覆盖 Axivow 服务配置。

@@ -6,17 +6,54 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
-// SessionPID maps a native session id to the Claude Code process that produced
-// its hooks. The Kill Switch uses it to target one session without killing
-// every Claude process on the endpoint. It is a local, user-owned observation,
-// never a platform-authoritative identity.
+// 产品标识与 session PID 记录一起保存。Task 8 之前写入的记录没有 Product
+// 字段，按 claude-code 兼容读取。
+const (
+	ProductClaudeCode = "claude-code"
+	ProductCodex      = "codex"
+)
+
+// PIDKind 描述记录指向的进程类型。
+const (
+	// PIDKindHook 是观察到该会话事件的短命 hook 进程。
+	PIDKindHook = "hook"
+	// PIDKindClient 是已解析出的长驻客户端进程。
+	PIDKindClient = "client"
+)
+
+// SessionPID maps a native session id to a process that produced its hooks. The
+// Kill Switch uses it to target one AI client without killing every product
+// process on the endpoint: it walks PPID from the recorded hook process to the
+// owning client. It is a local, user-owned observation, never a
+// platform-authoritative identity.
 type SessionPID struct {
 	SessionID  string    `json:"session_id"`
+	Product    string    `json:"product,omitempty"`
 	PID        int       `json:"pid"`
+	PIDKind    string    `json:"pid_kind,omitempty"`
 	ObservedAt time.Time `json:"observed_at"`
+}
+
+// EffectiveProduct returns the product recorded with the observation, falling
+// back to Claude Code for records written before products were tracked.
+func (r SessionPID) EffectiveProduct() string {
+	if product := strings.TrimSpace(r.Product); product != "" {
+		return product
+	}
+	return ProductClaudeCode
+}
+
+// EffectivePIDKind returns the recorded PID kind, defaulting to hook for
+// records written before PID kinds were tracked.
+func (r SessionPID) EffectivePIDKind() string {
+	if kind := strings.TrimSpace(r.PIDKind); kind != "" {
+		return kind
+	}
+	return PIDKindHook
 }
 
 func sessionFileName(sessionID string) string {
@@ -25,15 +62,26 @@ func sessionFileName(sessionID string) string {
 }
 
 // RecordSessionPID writes <spool dir>/sessions/<hash>.json atomically (0600).
-func RecordSessionPID(spoolPath, sessionID string, pid int) error {
+// product names the AI product that produced the hook and kind says whether pid
+// is the hook process itself or an already resolved client process.
+func RecordSessionPID(spoolPath, sessionID, product string, pid int, kind string) error {
 	if spoolPath == "" || sessionID == "" || pid <= 0 {
 		return nil
 	}
+	rec := SessionPID{
+		SessionID:  sessionID,
+		Product:    product,
+		PID:        pid,
+		PIDKind:    kind,
+		ObservedAt: time.Now().UTC(),
+	}
+	rec.Product = rec.EffectiveProduct()
+	rec.PIDKind = rec.EffectivePIDKind()
 	dir := filepath.Join(filepath.Dir(spoolPath), "sessions")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	data, err := json.Marshal(SessionPID{SessionID: sessionID, PID: pid, ObservedAt: time.Now().UTC()})
+	data, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}

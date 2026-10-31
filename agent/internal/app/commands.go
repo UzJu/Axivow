@@ -109,22 +109,26 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 		var count int
 		var err error
 		if cmd.TargetType == agentv1.ControlTargetType_CONTROL_TARGET_TYPE_SESSION {
-			count, err = a.killSessionClaudeProcess(cmd.TargetId)
+			// 会话级终止以记录里的产品为准；命令本身不带产品维度。
+			count, err = a.killSessionProcess("", cmd.TargetId)
 		} else {
-			count, err = a.killManagedClaudeProcesses()
+			count, err = a.killManagedProcesses([]string{
+				agentruntime.ProductClaudeCode,
+				agentruntime.ProductCodex,
+			})
 		}
 		switch {
 		case errors.Is(err, platform.ErrUnsupported):
-			result.Reason = "当前平台 OS 级进程控制不可用；运行时阻断请使用 Claude Hooks/Mods 策略"
+			result.Reason = "当前平台 OS 级进程控制不可用；运行时阻断请使用产品 Hooks/Mods 策略"
 		case err != nil:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
-			result.Reason = "终止 Claude 进程失败：" + err.Error()
+			result.Reason = "终止 AI 客户端进程失败：" + err.Error()
 		case count == 0:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
-			result.Reason = "未发现可终止的 Claude 进程"
+			result.Reason = "未发现可终止的 AI 客户端进程"
 		default:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED
-			result.Reason = fmt.Sprintf("已终止 %d 个 Claude 进程", count)
+			result.Reason = fmt.Sprintf("已终止 %d 个 AI 客户端进程", count)
 		}
 	case agentv1.ControlAction_CONTROL_ACTION_RECOVER:
 		result.Status = agentv1.ActionStatus_ACTION_STATUS_RECOVERED
@@ -193,29 +197,109 @@ func (a *App) scheduleRemoteCleanup() {
 	})
 }
 
-// killManagedClaudeProcesses terminates Claude Code processes visible to the
-// OS probe. It never targets PID 1 or the Agent itself and only matches
-// executable basenames containing "claude".
-func (a *App) killManagedClaudeProcesses() (int, error) {
-	procs, err := newProbe().EnumerateProcesses(context.Background())
+const (
+	// sessionPIDMaxAge bounds how long a hook observation may be used to target
+	// a session-level Kill Switch termination.
+	sessionPIDMaxAge = 10 * time.Minute
+	// sessionPIDMaxDepth bounds the PPID walk from the recorded hook process.
+	sessionPIDMaxDepth = 8
+	// agentProcessToken identifies this Agent's own processes; they are never
+	// killed by the Kill Switch.
+	agentProcessToken = "axivow-agent"
+)
+
+// killProcessTableSeams are replaced in tests with synthetic process tables so
+// unit tests never enumerate or signal real processes.
+var (
+	enumerateProcesses = func(ctx context.Context) ([]platform.Process, error) {
+		return newProbe().EnumerateProcesses(ctx)
+	}
+	terminatePID = func(pid int) error {
+		proc, err := os.FindProcess(pid)
+		if err != nil {
+			return err
+		}
+		return terminateProcess(proc)
+	}
+	sessionSearchHomes = func(a *App) []string { return a.discoveryHomes() }
+)
+
+// ProcessMatcherFor returns a matcher for one product's client processes. An
+// unknown product never matches: the Kill Switch must not guess.
+func ProcessMatcherFor(product string) func(platform.Process) bool {
+	token := ""
+	switch strings.ToLower(strings.TrimSpace(product)) {
+	case agentruntime.ProductClaudeCode:
+		token = "claude"
+	case agentruntime.ProductCodex:
+		token = "codex"
+	default:
+		return func(platform.Process) bool { return false }
+	}
+	return func(p platform.Process) bool {
+		base := processBasename(p)
+		return base != "" && strings.Contains(base, token)
+	}
+}
+
+// resolveProductProcess walks the process table from startPID towards its
+// ancestors (at most maxDepth levels) and returns the first process whose
+// basename matches product. The starting process itself is a candidate, so a
+// record that already stores a resolved client PID resolves to itself.
+func resolveProductProcess(procs []platform.Process, startPID int, product string, maxDepth int) (platform.Process, bool) {
+	var zero platform.Process
+	if startPID <= 0 || maxDepth < 0 {
+		return zero, false
+	}
+	match := ProcessMatcherFor(product)
+	byPID := make(map[int]platform.Process, len(procs))
+	for _, p := range procs {
+		if _, ok := byPID[p.PID]; !ok {
+			byPID[p.PID] = p
+		}
+	}
+	seen := make(map[int]bool, maxDepth+1)
+	current := startPID
+	for depth := 0; depth <= maxDepth; depth++ {
+		if seen[current] {
+			break
+		}
+		seen[current] = true
+		p, ok := byPID[current]
+		if !ok {
+			break
+		}
+		if match(p) {
+			return p, true
+		}
+		if p.PPID <= 0 || p.PPID == p.PID {
+			break
+		}
+		current = p.PPID
+	}
+	return zero, false
+}
+
+// killManagedProcesses terminates every client process of the given products
+// visible to the OS probe. It never targets PID 1, the Agent itself or another
+// axivow-agent process. Unknown product names match nothing.
+func (a *App) killManagedProcesses(products []string) (int, error) {
+	procs, err := enumerateProcesses(context.Background())
 	if err != nil {
 		return 0, err
+	}
+	matchers := make([]func(platform.Process) bool, 0, len(products))
+	for _, product := range products {
+		matchers = append(matchers, ProcessMatcherFor(product))
 	}
 	self := os.Getpid()
 	terminated := 0
 	for _, p := range procs {
-		if p.PID <= 1 || p.PID == self {
+		if !isKillableProcess(p, self) || !matchesProduct(p, matchers) {
 			continue
 		}
-		if !isClaudeProcess(p) {
-			continue
-		}
-		proc, err := os.FindProcess(p.PID)
-		if err != nil {
-			continue
-		}
-		if err := terminateProcess(proc); err != nil {
-			a.logger.Warn("终止 Claude 进程失败", "pid", p.PID, "error", err)
+		if err := terminatePID(p.PID); err != nil {
+			a.logger.Warn("终止 AI 客户端进程失败", "pid", p.PID, "name", p.Name, "error", err)
 			continue
 		}
 		terminated++
@@ -223,58 +307,103 @@ func (a *App) killManagedClaudeProcesses() (int, error) {
 	return terminated, nil
 }
 
-// killSessionClaudeProcess terminates the Claude process recorded for one
-// native session. The record must be fresh and the PID must still belong to a
-// Claude executable; otherwise nothing is killed.
-func (a *App) killSessionClaudeProcess(sessionID string) (int, error) {
+// killSessionProcess terminates the AI client process that owns one native
+// session. The record must be fresh; its PID is resolved to the first product
+// client found within sessionPIDMaxDepth PPID levels. When no client can be
+// resolved nothing is killed: the hook or intermediate shell is never used as
+// a fallback target. product may be empty, in which case the product recorded
+// with the session is used.
+func (a *App) killSessionProcess(product, sessionID string) (int, error) {
 	if sessionID == "" {
 		return 0, errors.New("缺少会话 ID")
 	}
-	procs, err := newProbe().EnumerateProcesses(context.Background())
+	procs, err := enumerateProcesses(context.Background())
 	if err != nil {
 		return 0, err
 	}
-	byPID := make(map[int]platform.Process, len(procs))
-	for _, p := range procs {
-		byPID[p.PID] = p
-	}
+	wanted := strings.ToLower(strings.TrimSpace(product))
+	self := os.Getpid()
 	terminated := 0
-	for _, home := range a.discoveryHomes() {
-		rec, err := agentruntime.LoadSessionPID(filepath.Join(home, ".axivow"), sessionID)
-		if err != nil {
+	killed := make(map[int]bool, 1)
+	var reasons []string
+	for _, home := range sessionSearchHomes(a) {
+		rec, loadErr := agentruntime.LoadSessionPID(filepath.Join(home, ".axivow"), sessionID)
+		if loadErr != nil {
 			continue
 		}
-		if time.Since(rec.ObservedAt) > 10*time.Minute {
+		recProduct := rec.EffectiveProduct()
+		if wanted != "" && wanted != strings.ToLower(recProduct) {
 			continue
 		}
-		p, ok := byPID[rec.PID]
-		if !ok || !isClaudeProcess(p) {
+		if time.Since(rec.ObservedAt) > sessionPIDMaxAge {
+			reasons = append(reasons, fmt.Sprintf("%s：会话记录已超过 %s 有效期", home, sessionPIDMaxAge))
 			continue
 		}
-		proc, err := os.FindProcess(rec.PID)
-		if err != nil {
+		target, ok := resolveProductProcess(procs, rec.PID, recProduct, sessionPIDMaxDepth)
+		if !ok {
+			reasons = append(reasons, fmt.Sprintf("%s：从记录 PID %d 向上 %d 层未发现 %s 客户端进程，未终止 hook/shell",
+				home, rec.PID, sessionPIDMaxDepth, recProduct))
 			continue
 		}
-		if err := terminateProcess(proc); err != nil {
-			a.logger.Warn("终止会话 Claude 进程失败", "pid", rec.PID, "session", sessionID, "error", err)
+		if !isKillableProcess(target, self) {
+			reasons = append(reasons, fmt.Sprintf("%s：解析到的进程 PID %d 不可终止（保留进程或 Agent 自身）", home, target.PID))
 			continue
 		}
+		if killed[target.PID] {
+			continue
+		}
+		if err := terminatePID(target.PID); err != nil {
+			a.logger.Warn("终止会话客户端进程失败",
+				"pid", target.PID, "product", recProduct, "session", sessionID, "error", err)
+			reasons = append(reasons, fmt.Sprintf("%s：终止 PID %d 失败：%v", home, target.PID, err))
+			continue
+		}
+		killed[target.PID] = true
 		terminated++
 	}
-	return terminated, nil
+	if terminated > 0 {
+		return terminated, nil
+	}
+	if len(reasons) == 0 {
+		return 0, fmt.Errorf("未找到会话 %q 在 %s 内的进程记录", sessionID, sessionPIDMaxAge)
+	}
+	return 0, errors.New(strings.Join(reasons, "；"))
 }
 
-// isClaudeProcess matches the executable basename (or process name when the
-// executable path is unavailable) against "claude". It never matches PID 1 or
-// the Agent itself; callers enforce those separately.
-func isClaudeProcess(p platform.Process) bool {
+// matchesProduct reports whether p matches any of the product matchers.
+func matchesProduct(p platform.Process, matchers []func(platform.Process) bool) bool {
+	for _, match := range matchers {
+		if match(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// isKillableProcess excludes PID 1, the Agent itself and any other axivow-agent
+// process from termination.
+func isKillableProcess(p platform.Process, self int) bool {
+	if p.PID <= 1 || p.PID == self {
+		return false
+	}
+	return !isAgentProcess(p)
+}
+
+// isAgentProcess matches this Agent's own executables by basename.
+func isAgentProcess(p platform.Process) bool {
+	base := processBasename(p)
+	return base != "" && strings.Contains(base, agentProcessToken)
+}
+
+// processBasename returns the lowercased executable basename, falling back to
+// the process name when the executable path is unavailable.
+func processBasename(p platform.Process) string {
 	base := ""
 	if p.Executable != "" {
 		base = filepath.Base(p.Executable)
 	}
-	if base == "" || base == "." {
+	if base == "" || base == "." || base == string(filepath.Separator) {
 		base = p.Name
 	}
-	base = strings.ToLower(base)
-	return base != "" && strings.Contains(base, "claude")
+	return strings.ToLower(base)
 }
