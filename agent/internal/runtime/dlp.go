@@ -84,6 +84,19 @@ var openclawKnownFieldNames = []string{
 	"tokens_before", "tokens_after", "compacted_count", "transcript_archived",
 }
 
+// qoderKnownFieldNames 是 Qoder adapter normalize 实际会产生的字段，契约见
+// docs/architecture/qoder-adapter-hooks.md §4.3。两个产品 ID 共用字段集。
+var qoderKnownFieldNames = []string{
+	"prompt", "tool_name", "tool_input", "tool_response", "tool_use_id",
+	"mcp_context", "mcp_server_name", "original_request_name", "permission_suggestions",
+	"error", "error_type", "error_details", "is_interrupt", "reason",
+	"stop_hook_active", "last_assistant_message",
+	"source", "file_path", "trigger", "custom_instructions", "compact_summary",
+	"notification_type", "message", "title", "details",
+	"action", "content", "mode", "url", "elicitation_id", "requested_schema",
+	"agent_id", "agent_type", "cwd", "model", "permission_mode",
+}
+
 // KnownFieldNamesFor 返回产品 adapter 实际会暴露的字段清单（副本）。
 // 未知产品返回 nil：无法确认该产品的字段集合时，不生成 observed/not_observed
 // 覆盖声明，避免把未检查的字段伪装成已检查。
@@ -95,6 +108,8 @@ func KnownFieldNamesFor(product string) []string {
 		return append([]string(nil), codexKnownFieldNames...)
 	case "openclaw":
 		return append([]string(nil), openclawKnownFieldNames...)
+	case "qoder", "qoder-cn":
+		return append([]string(nil), qoderKnownFieldNames...)
 	default:
 		return nil
 	}

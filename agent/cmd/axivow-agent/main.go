@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	qoderadapter "github.com/UzJu/Axivow/agent/internal/adapter/qoder"
 	"github.com/UzJu/Axivow/agent/internal/app"
 	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/enrollment"
@@ -169,7 +170,7 @@ func runHelperCommand(args []string) {
 			if !shouldInstall(true, &cfg, agentAdapter) {
 				continue
 			}
-			paths := agentAdapter.Paths(home, stateDir)
+			paths := adapterPathsFor(agentAdapter, &cfg, home, stateDir)
 			if err := agentAdapter.Install(installOptionsFor(agentAdapter, &cfg, home, exe, configAbs, paths)); err != nil {
 				fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
 			}
@@ -269,10 +270,72 @@ func selectedAdapters(registry *integration.Registry, agents agentList, all bool
 // When the configuration could not be loaded (cfg == nil) the enabled flag
 // cannot be confirmed, so Codex installation is skipped rather than assumed on.
 func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Adapter) bool {
-	if !install || agentAdapter.Descriptor().ID != adapter.ProductID("codex") {
+	if !install {
 		return true
 	}
-	return cfg != nil && cfg.Integrations.Codex.IsEnabled()
+	if cfg == nil {
+		return agentAdapter.Descriptor().ID != adapter.ProductID("codex") &&
+			agentAdapter.Descriptor().ID != adapter.ProductID("qoder") &&
+			agentAdapter.Descriptor().ID != adapter.ProductID("qoder-cn")
+	}
+	switch agentAdapter.Descriptor().ID {
+	case adapter.ProductID("codex"):
+		return cfg.Integrations.Codex.IsEnabled()
+	case adapter.ProductID("qoder"):
+		return cfg.Integrations.Qoder.IsEnabled()
+	case adapter.ProductID("qoder-cn"):
+		return cfg.Integrations.QoderCN.IsEnabled()
+	default:
+		return true
+	}
+}
+
+// qoderConfigDir returns the YAML config_dir override for a Qoder variant.
+func qoderConfigDir(cfg *config.Config, id adapter.ProductID) string {
+	if cfg == nil {
+		return ""
+	}
+	switch id {
+	case adapter.ProductID("qoder"):
+		return cfg.Integrations.Qoder.ConfigDir
+	case adapter.ProductID("qoder-cn"):
+		return cfg.Integrations.QoderCN.ConfigDir
+	default:
+		return ""
+	}
+}
+
+// isQoderAdapter reports whether the adapter is one of the Qoder variants,
+// which are installed separately for every real user home.
+func isQoderAdapter(a integration.Adapter) bool {
+	id := a.Descriptor().ID
+	return id == adapter.ProductID("qoder") || id == adapter.ProductID("qoder-cn")
+}
+
+// adapterPathsFor resolves product paths, applying the Qoder config_dir
+// override when configured.
+func adapterPathsFor(a integration.Adapter, cfg *config.Config, home, stateDir string) integration.InstallPaths {
+	paths := a.Paths(home, stateDir)
+	if override := qoderConfigDir(cfg, a.Descriptor().ID); override != "" {
+		paths.SettingsPath = qoderadapter.SettingsPath(override)
+		paths.ProductStatePath = qoderadapter.StatePath(override)
+	}
+	return paths
+}
+
+// manageHomesFor returns the homes an install/uninstall pass should touch.
+// Qoder variants are per-user integrations: a machine service installs them
+// for every real user home enumerated by discovery.user_homes_glob. An
+// explicit settings override targets only the current home.
+func manageHomesFor(a integration.Adapter, cfg *config.Config, home string, explicitSettings bool) []string {
+	if !isQoderAdapter(a) || explicitSettings || cfg == nil {
+		return []string{home}
+	}
+	homes := app.DiscoveryHomes(cfg)
+	if len(homes) == 0 {
+		return []string{home}
+	}
+	return homes
 }
 
 // hookTimeoutSeconds returns the configured Codex normal handler timeout, or 0
@@ -310,6 +373,14 @@ func installOptionsFor(agentAdapter integration.Adapter, cfg *config.Config, hom
 			opts.HookTimeoutSeconds = cfg.Integrations.OpenClaw.HookTimeoutSeconds
 			opts.MaxObserveInflight = cfg.Integrations.OpenClaw.MaxObserveInflight
 			opts.HelperStatePath = helper.StatePath(cfg.EventSpoolPath())
+		}
+	case adapter.ProductID("qoder"):
+		if cfg != nil {
+			opts.HookTimeoutSeconds = cfg.Integrations.Qoder.HookTimeoutSeconds
+		}
+	case adapter.ProductID("qoder-cn"):
+		if cfg != nil {
+			opts.HookTimeoutSeconds = cfg.Integrations.QoderCN.HookTimeoutSeconds
 		}
 	}
 	return opts
@@ -363,37 +434,40 @@ func runManageCommand(cmd string, args []string) {
 	failures := 0
 	for _, agentAdapter := range selected {
 		if cmd == "install" && !shouldInstall(true, cfg, agentAdapter) {
-			fmt.Printf("已跳过 %s 集成：integrations.codex.enabled=false\n", agentAdapter.Descriptor().DisplayName)
+			fmt.Printf("已跳过 %s 集成：integrations 中已禁用\n", agentAdapter.Descriptor().DisplayName)
 			continue
 		}
-		paths := agentAdapter.Paths(home, stateDir)
-		if *settings != "" {
-			paths.SettingsPath = *settings
-		}
-		if *modsState != "" {
-			paths.ProductStatePath = *modsState
-		}
-		if cmd == "install" {
-			err = agentAdapter.Install(installOptionsFor(agentAdapter, cfg, home, exePath, configAbs, paths))
-		} else {
-			err = agentAdapter.Uninstall(integration.UninstallOptions{
-				Home:             home,
-				ExePath:          exePath,
-				AxivowConfigPath: configAbs,
-				SettingsPath:     paths.SettingsPath,
-				ProductStatePath: paths.ProductStatePath,
-			})
-		}
-		action := map[string]string{"install": "安装到", "uninstall": "从移除"}[cmd]
-		if err != nil {
-			failures++
-			fmt.Fprintf(os.Stderr, "Axivow：%s %s 失败：%v\n", agentAdapter.Descriptor().ID, action, err)
-			continue
-		}
-		if paths.SettingsPath != "" {
-			fmt.Printf("已%s %s 集成：%s\n", action, agentAdapter.Descriptor().DisplayName, paths.SettingsPath)
-		} else {
-			fmt.Printf("已%s %s 集成\n", action, agentAdapter.Descriptor().DisplayName)
+		homes := manageHomesFor(agentAdapter, cfg, home, *settings != "")
+		for _, targetHome := range homes {
+			paths := adapterPathsFor(agentAdapter, cfg, targetHome, stateDir)
+			if *settings != "" {
+				paths.SettingsPath = *settings
+			}
+			if *modsState != "" {
+				paths.ProductStatePath = *modsState
+			}
+			if cmd == "install" {
+				err = agentAdapter.Install(installOptionsFor(agentAdapter, cfg, targetHome, exePath, configAbs, paths))
+			} else {
+				err = agentAdapter.Uninstall(integration.UninstallOptions{
+					Home:             targetHome,
+					ExePath:          exePath,
+					AxivowConfigPath: configAbs,
+					SettingsPath:     paths.SettingsPath,
+					ProductStatePath: paths.ProductStatePath,
+				})
+			}
+			action := map[string]string{"install": "安装到", "uninstall": "从移除"}[cmd]
+			if err != nil {
+				failures++
+				fmt.Fprintf(os.Stderr, "Axivow：%s %s 失败（%s）：%v\n", agentAdapter.Descriptor().ID, action, targetHome, err)
+				continue
+			}
+			if paths.SettingsPath != "" {
+				fmt.Printf("已%s %s 集成（%s）：%s\n", action, agentAdapter.Descriptor().DisplayName, targetHome, paths.SettingsPath)
+			} else {
+				fmt.Printf("已%s %s 集成（%s）\n", action, agentAdapter.Descriptor().DisplayName, targetHome)
+			}
 		}
 	}
 	if failures > 0 {
@@ -479,17 +553,19 @@ func runPurgeCommand(args []string) {
 	}
 	fmt.Println("Axivow Agent 卸载：")
 	for _, agentAdapter := range selected {
-		paths := agentAdapter.Paths(home, stateDir)
-		if *settings != "" {
-			paths.SettingsPath = *settings
+		for _, targetHome := range manageHomesFor(agentAdapter, &cfg, home, *settings != "") {
+			paths := adapterPathsFor(agentAdapter, &cfg, targetHome, stateDir)
+			if *settings != "" {
+				paths.SettingsPath = *settings
+			}
+			step(agentAdapter.Descriptor().DisplayName+" 集成", agentAdapter.Uninstall(integration.UninstallOptions{
+				Home:             targetHome,
+				ExePath:          exe,
+				AxivowConfigPath: configAbs,
+				SettingsPath:     paths.SettingsPath,
+				ProductStatePath: paths.ProductStatePath,
+			}))
 		}
-		step(agentAdapter.Descriptor().DisplayName+" 集成", agentAdapter.Uninstall(integration.UninstallOptions{
-			Home:             home,
-			ExePath:          exe,
-			AxivowConfigPath: configAbs,
-			SettingsPath:     paths.SettingsPath,
-			ProductStatePath: paths.ProductStatePath,
-		}))
 	}
 	step("登录 Helper 计划任务", platform.RemoveHelperTask())
 	step("系统服务", platform.RemoveService())

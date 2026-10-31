@@ -62,3 +62,16 @@ integrations:
     hook_timeout_seconds: 5
     # 观察类事件的最大并发子进程数；范围 1–64。
     max_observe_inflight: 16
+  # Qoder CLI 国际版（qoder 产品 ID）：逐用户维护 ~/.qoder/settings.json。
+  qoder:
+    enabled: true
+    # 可选绝对路径；为空时按 QODER_CONFIG_DIR 或 <home>/.qoder 解析。
+    config_dir: ""
+    # settings.json 中 handler 的超时（秒，1–120）。
+    hook_timeout_seconds: 10
+  # Qoder CLI 国内版（qoder-cn 产品 ID）：逐用户维护 ~/.qoder-cn/settings.json。
+  qoder_cn:
+    enabled: true
+    # 可选绝对路径；为空时按 QODERCN_CONFIG_DIR 或 <home>/.qoder-cn 解析。
+    config_dir: ""
+    hook_timeout_seconds: 10

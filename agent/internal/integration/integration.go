@@ -161,6 +161,8 @@ func DefaultAdapters() *Registry {
 		_ = r.Register(NewClaudeCode())
 		_ = r.Register(NewCodex())
 		_ = r.Register(NewOpenClaw())
+		_ = r.Register(NewQoder())
+		_ = r.Register(NewQoderCN())
 		defaultRegistry = r
 	})
 	return defaultRegistry

@@ -13,12 +13,13 @@ export const UNATTRIBUTED_LABEL = '未归属资产';
 export const productNames: Record<string, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
+  qoder: 'Qoder CLI',
+  'qoder-cn': 'Qoder CLI（国内版）',
   cursor: 'Cursor',
   'gemini-cli': 'Gemini CLI',
   openclaw: 'OpenClaw',
   hermes: 'Hermes',
   qwen: 'Qwen Code',
-  qoder: 'Qoder',
   cline: 'Cline',
   kilocode: 'Kilo Code',
   kimi: 'Kimi',
@@ -130,6 +131,16 @@ const scopeNames: Record<string, string> = {
   'codex-user-skills': 'Codex Skills',
   'codex-shared-agents': '共享指令',
   'codex-user-agents': 'Codex 指令',
+  'qoder-install': 'Qoder CLI 安装',
+  'qoder-settings': 'Qoder CLI 配置',
+  'qoder-mcp': 'Qoder CLI MCP',
+  'qoder-plugin': 'Qoder CLI 插件',
+  'qoder-skill': 'Qoder CLI Skills',
+  'qoder-cn-install': 'Qoder CLI（国内版）安装',
+  'qoder-cn-settings': 'Qoder CLI（国内版）配置',
+  'qoder-cn-mcp': 'Qoder CLI（国内版）MCP',
+  'qoder-cn-plugin': 'Qoder CLI（国内版）插件',
+  'qoder-cn-skill': 'Qoder CLI（国内版）Skills',
 };
 
 /** Human label for a source scope such as `user-skills:/Users/kye`. */
@@ -139,6 +150,8 @@ export function scopeLabel(scope?: string): string {
   if (scopeNames[prefix]) return scopeNames[prefix];
   if (prefix.startsWith('codex-project-')) return 'Codex 项目';
   if (prefix.startsWith('codex-')) return 'Codex';
+  if (prefix.startsWith('qoder-cn-')) return 'Qoder CLI（国内版）';
+  if (prefix.startsWith('qoder-')) return 'Qoder CLI';
   if (prefix.startsWith('project-')) return '项目';
   return prefix;
 }

@@ -290,8 +290,8 @@ func TestKnownEvents(t *testing.T) {
 	if got := len(KnownEvents()); got != 33 {
 		t.Fatalf("事件数量 = %d，期望 33", got)
 	}
-	if got := len(SynchronousEvents()); got != 2 {
-		t.Fatalf("同步事件数量 = %d，期望 2", got)
+	if got := len(SynchronousEvents()); got != 3 {
+		t.Fatalf("同步事件数量 = %d，期望 3", got)
 	}
 	events := KnownEvents()
 	events[0] = "mutated"

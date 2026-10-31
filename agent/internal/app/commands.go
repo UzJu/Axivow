@@ -115,6 +115,8 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 			count, err = a.killManagedProcesses([]string{
 				agentruntime.ProductClaudeCode,
 				agentruntime.ProductCodex,
+				agentruntime.ProductQoder,
+				agentruntime.ProductQoderCN,
 			})
 		}
 		switch {
@@ -233,6 +235,9 @@ func ProcessMatcherFor(product string) func(platform.Process) bool {
 		token = "claude"
 	case agentruntime.ProductCodex:
 		token = "codex"
+	case agentruntime.ProductQoder, agentruntime.ProductQoderCN:
+		// 覆盖 qoder/qodercli/qodercn/qoderclicn 四个二进制名。
+		token = "qoder"
 	default:
 		return func(platform.Process) bool { return false }
 	}
