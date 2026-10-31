@@ -123,8 +123,6 @@ func decisionLabels(d runtime.Decision) (action, execStatus string) {
 	switch d.Action {
 	case runtime.ActionDeny:
 		return "denied", "enforced"
-	case runtime.ActionRedact:
-		return "redacted", "enforced"
 	}
 	switch d.WouldAction {
 	case runtime.ActionDeny:
