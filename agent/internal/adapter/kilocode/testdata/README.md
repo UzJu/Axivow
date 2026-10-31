@@ -18,7 +18,7 @@
 | `event_session_status.json` | `event.session.status` | `bus_event`；只保留 `status.type`（`idle`） | 无 | 无（观察） |
 | `event_session_error.json` | `event.session.error` | `bus_event`、`error`（只含 `name`、`statusCode`、`retryable`） | `error.response.headers/body` 必须整体丢弃（含 `sk-test-FAKE-ERROR-...`） | 无（观察） |
 | `event_session_compacted.json` | `event.session.compacted` | `bus_event` | 无 | 无（观察） |
-| `event_permission_asked.json` | `event.permission.asked` | `bus_event`、`permission_type`、`permission_patterns`、`tool_name`（由 `permission.type=bash` 派生） | `permission.metadata.mcpInput/commands` 必须整体丢弃（含 `sk-test-FAKE-MCP-...`）；patterns 去重/截断并 DLP | 无（观察） |
+| `event_permission_asked.json` | `event.permission.asked` | `bus_event`、`permission_type`、`permission_patterns` | `permission.metadata.mcpInput/commands` 必须整体丢弃（含 `sk-test-FAKE-MCP-...`）；patterns 去重/截断并 DLP | 无（观察） |
 | `event_permission_replied.json` | `event.permission.replied` | `bus_event`、`permission_reply`（`reject`） | 无 | 无（观察） |
 | `event_file_edited.json` | `event.file.edited` | `bus_event`、`file_path` | 无 | 无（观察） |
 | `event_file_watcher.json` | `event.file.watcher.updated` | `bus_event`、`file_path` | 无 | 无（观察） |
@@ -133,6 +133,7 @@ redact 示例：
 - `tool_after.json` 的 `args` 是该次工具调用的输入参数；`output` 是工具输出。normalize 分别映射为 `tool_input` 与 `tool_response`。
 - `chat_message.json` 故意在 `parts[1]` 保留 data URL，用于验证 adapter 的防御性丢弃；合规插件不应发送该字段，但 adapter 不能依赖插件已过滤。
 - `event_permission_asked.json` 故意在 `permission.metadata` 保留完整 MCP input/commands，用于验证 adapter 丢弃；合规插件不应发送。
+- `event_command_executed.json`、`event_session_status.json`、`event_session_compacted.json` 的 `properties.sessionID` / `properties.messageID` 属于原生总线载荷中的白名单外键，normalize 必须丢弃；session 身份以信封顶层 `session_id` 为准。
 - `event_session_error.json` 故意在 `error.response` 保留 headers/body，用于验证 adapter 只保留 `name/statusCode/retryable`。
 - `unknown_fields.json` 同时包含已知字段中的 secret 和未知字段中的 secret，用于区分两种处理：已知字段 DLP 脱敏、未知字段值直接丢弃。
 

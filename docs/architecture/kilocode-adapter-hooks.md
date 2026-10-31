@@ -29,7 +29,7 @@ R1 裁定：用户要求全部实机验证在虚拟机 `10.211.55.9` 上执行�
 | `@kilocode/plugin` | latest `7.8.18`；rc `7.8.25` | 【源码/文档确认】npm registry |
 | Kilo 仓库 main | `7.8.25` | 【源码/文档确认】Kilo 仓库 |
 | 最低支持版本 | `7.8.0`；低于此版本报 `unknown`/`unsupported`，不猜测兼容 | 【推断】基于 V1 插件 API 在该版本线稳定 |
-| 插件 API 首次发布 | `1.0.1`（2026-01-29）；随后版本号与产品线对齐为 7.8.x | 【源码/文档确认】npm registry |
+| 插件 API 首次发布 | `1.0.1`（2026-01-29）；随后版本号与产品线对齐为 7.8.x | 【源码/文档确认】`1.0.1` 首次发布；【推断】随后对齐为 7.8.x（npm 版本序列） |
 | 上游关系 | Kilo V1 插件 API 与 OpenCode 1.19.x 类型几乎一致；上游 `sst/opencode` 已重定向到 `anomalyco/opencode`，上游 dev 已迁移 V2，Kilo 仍用 V1 | 【源码/文档确认】源码 diff |
 | 许可 | MIT；归属 Kilo-Org / Kilo Code 项目 | 【源码/文档确认】仓库 LICENSE、npm license 字段 |
 | 运行表面 | CLI 与 VS Code 共用同一插件 API；VS Code 扩展 spawn `kilo serve`，插件在该 server 进程内执行 | 【源码/文档确认】`packages/kilo-vscode/src/services/cli-backend/server-manager.ts`（仓库路径）；【VM 实测（mock provider）】CLI/macOS 全局路径加载；【未验证】VS Code 表面与 Windows 路径 |
@@ -55,7 +55,10 @@ Kilo 没有 shell-command / HTTP / MCP-tool / prompt / agent hook；扩展点是
 | `event` | 任意总线事件 | `{ event: { id, type, properties } }` | 无 | 否 | 否 | fire-and-forget：不 await、不 catch；只投递同 directory 事件；不保证完整/有序/必达 | 【源码/文档确认】；【VM 实测（mock provider）】观察到 `session.status`/`session.idle`；【未验证】同 directory 多目录过滤 |
 | `chat.params` / `chat.headers` | 模型请求前 | 含 provider 对象/请求头 | 参数/headers | 抛错使请求失败 | 是 | provider 可能含明文 `key` | 【源码/文档确认】；**Axivow 首期不注册** |
 | `config` | 启动时一次 | 完整配置 | 原地修改 | 否 | 是 | 可能含凭据 | 【源码/文档确认】；**Axivow 首期不注册** |
-| `shell.env` / `tool` / `tool.definition` / `auth` / `provider` / `experimental.*` | 其他扩展点 | 各自定义 | 各自定义 | 依实现 | 依实现 | 不在首期注册范围 | 【源码/文档确认】；不纳入本契约 |
+| `experimental.session.compacting` | session compaction 前（experimental） | `sessionID`（compaction 上下文；官方文档未完整定义） | `output.context` / `output.prompt`（官方文档描述；Axivow 不改写） | 否（Axivow 不阻断） | 否（Axivow 不注册改写） | experimental，接口可能变化；Axivow 只观察，无阻断语义 | 【源码/文档确认】存在；【未验证】VM 未单独实测 |
+| `shell.env` / `tool` / `tool.definition` / `auth` / `provider` / 其他未列出的 `experimental.*` | 其他扩展点 | 各自定义 | 各自定义 | 依实现 | 依实现 | 不在首期注册范围 | 【源码/文档确认】；不纳入本契约 |
+
+`experimental.session.compacting` 是首期注册的观察型 Axivow 事件（同名），不属于“其他未列出的 `experimental.*`”排除项；§5 事件目录与 §12 夹具均包含它。
 
 ### 2.1 `permission.ask` 明确不支持
 
@@ -236,6 +239,8 @@ VM 实测（mock provider）覆盖：`plugin.loaded`、`tool.execute.before`、`
 
 `session_id`、`event`、`call_id`、`tool` 映射到原生 ID/事件名，不作为普通字段重复上报。
 
+`event.permission.asked` 不把 `permission.type` 复制为 `tool_name`；`tool_name` 只来自工具事件的 `tool` 字段。权限信息只记录为 `permission_type` / `permission_patterns`。
+
 ### 6.2 禁止采集/上报
 
 - provider key、API key、认证 token、cookie、auth store 内容。
@@ -264,7 +269,7 @@ VM 实测（mock provider）覆盖：`plugin.loaded`、`tool.execute.before`、`
 | 决策 schema/形状非法 | 忽略决策，fail-open | 诊断计数 |
 | `tool.execute.after` MCP 形状不符 | 不改写，只观察 | `after_shape_skipped` |
 | 改写序列化失败 | 放行并记录，不输出部分改写 | 覆盖缺口；不得伪报已脱敏 |
-| 多 server / 多 directory | 事件按 directory 过滤，可能丢事件或串线 | 上报 surface + server 归属 + sessionID；VM 仅观察到 `session.status`/`session.idle`，多目录对照未测 |
+| 多 server / 多 directory | 事件按 directory 过滤，可能丢事件或串线 | 首期不采集 server 身份；归属依赖 sessionID + surface，无法判断时标 `unknown`；VM 仅观察到 `session.status`/`session.idle`，多目录对照未测 |
 
 配置默认值（Task 3 落 YAML，不得在 adapter 内硬编码）：同步 helper 超时 `1500 ms`（200–5000）、CLI 回退超时 `3000 ms`（500–10000）、观察节流 `1000 ms`（0–60000）、观察队列上限 64。以上为【推断】设计值；VM 实测使用 mock provider，未验证真实模型/provider 热路径。
 
@@ -273,7 +278,7 @@ VM 实测（mock provider）只验证 hook 机制；真实模型对 `tool-error`
 ## 8. 信任模型
 
 1. **插件是进程内任意代码，不是安全边界。** 插件与 `kilo serve` / CLI 同进程，无沙箱、无 hook 超时、无资源配额；可读 `process.env`、provider key、认证存储、任意文件与网络。Axivow 只能保证**自有插件**的行为，不能约束其他插件或恶意仓库。
-2. **安装位置。** 只安装全局插件 `~/.config/kilo/plugin/axivow.js`（macOS/Linux）；macOS 路径已由 VM 实测（mock provider）确认。Windows 先用 `os.UserConfigDir()/kilo/plugin/axivow.js`，实际路径【未验证】，可用 YAML `plugin_dir` 覆盖。不安装到项目 `.kilo/plugin/`，避免把 Axivow 代码带进仓库。
+2. **安装位置。** 只安装全局插件 `~/.config/kilo/plugin/axivow.js`（macOS/Linux）；macOS 路径已由 VM 实测（mock provider）确认。Windows 先用 `os.UserConfigDir()/kilo/plugin/axivow.js`，实际路径【未验证】，可用 YAML `plugin_dir` 覆盖。不安装到项目 `.kilo/plugin/`，避免把 Axivow 代码带进仓库。Kilo 自动扫描 `~/.config/kilo/plugin/`、`.kilo/plugin/`、legacy `.kilocode/plugin/`；实际 glob 为 `{plugin,plugins}/*.{ts,js}`，仅顶层，跟随符号链接。
 3. **文件所有权。** 插件文件带稳定 marker；拒绝覆盖非 Axivow 文件；写入加锁、备份、原子替换；卸载只删除带 marker 的 `axivow.js` 与 Axivow 状态文件，不删除整个目录、不触碰用户插件。
 4. **加载顺序与覆盖。** 全局插件先加载，项目插件后加载；项目插件可以覆盖全局插件的改写。因此在不可信 workspace 上，Axivow 的 redact/deny 不是不可绕过的强制控制。能力上报不得声称 `enforced`。
 5. **失败开放。** 插件加载失败、`KILO_PURE`、插件被删除、helper/CLI 不可用时，Kilo 继续运行且没有 Axivow 事件。VM 实测（mock provider）确认 `KILO_PURE=1` 下探针未加载且 Kilo 正常运行；插件加载失败/删除未单独实测。必须通过心跳（`kilocode-runtime.json`）与能力状态暴露“未保护”，不得默认显示“已保护”。
@@ -304,15 +309,15 @@ VM 实测（mock provider）只验证 hook 机制；真实模型对 `tool-error`
 
 | 能力 | Actions | 状态 | 说明 |
 | --- | --- | --- | --- |
-| `hook:install` | — | `supported`（插件文件存在且 marker 正确时） | 只写全局自有文件；macOS 路径 VM 已验证 |
-| `hook:runtime` | observe | `supported`（VM，mock provider） | 版本 ≥ 7.8.0；插件自动加载；真实模型/provider 未验证 |
-| `hook:tool.execute.before` | observe, block, redact | `supported`（VM，mock provider） | throw、原地改写、重赋值无效均已实测；仅覆盖工具流水线；真实模型行为未验证 |
-| `hook:tool.execute.after` | observe, redact | `supported`（VM，mock provider） | 原地改 `output.output` 已实测；不能阻止副作用；MCP 形状未实测 |
-| `hook:chat.message` | observe | `supported`（VM，mock provider） | parts 改写持久化/throw 整轮失败已实测；Axivow 首期只观察 |
+| `hook:install` | — | `契约目标/未实现` | 契约目标：Task 7 实现后按插件文件与 marker 判定；Task 1 未实现 |
+| `hook:runtime` | observe | `supported`（仅 VM 实测 Kilo 7.8.18） | 仅 VM 实测 7.8.18；插件自动加载；其他版本与真实模型/provider 未验证 |
+| `hook:tool.execute.before` | observe, block, redact | `supported`（VM 实测 7.8.18，mock provider） | throw、原地改写、重赋值无效均已实测；仅覆盖工具流水线；真实模型行为未验证 |
+| `hook:tool.execute.after` | observe, redact | `supported`（VM 实测 7.8.18，mock provider） | 原地改 `output.output` 已实测；不能阻止副作用；MCP 形状未实测 |
+| `hook:chat.message` | observe | `supported`（VM 实测 7.8.18，mock provider） | parts 改写持久化/throw 整轮失败已实测；Axivow 首期只观察 |
 | `hook:command.execute.before` | observe | `unknown`（未验证） | 未 VM 单独实测；模板 shell 已在 hook 前执行 |
-| `hook:experimental.session.compacting` | observe | `unknown`（未验证） | 未 VM 实测；experimental |
-| `hook:event` | observe | `partial`（VM，mock provider） | 观察到 `session.status`/`session.idle`；同 directory 多目录过滤未测 |
-| `hook:permission.ask` | — | `unsupported` | VM 实测未触发；7.3.0+ 运行时无触发点 |
+| `hook:experimental.session.compacting` | observe | `unknown`（未验证） | 未 VM 单独实测；experimental；首期注册为观察型事件 |
+| `hook:event` | observe | `partial`（VM 实测 7.8.18，mock provider） | 观察到 `session.status`/`session.idle`；同 directory 多目录过滤未测 |
+| `hook:permission.ask` | — | `unsupported` | VM 7.8.18 未触发；7.3.0+ 运行时无触发点 |
 | `hook:fail_closed` | — | `unsupported` | 插件加载失败/pure/删除均 fail-open |
 | `hook:integrity` | — | `unsupported` | 无签名校验；仅哈希漂移证据 |
 | `hook:coverage:user_shell` | — | `unsupported` | 源码确认；VM 未实测 |
@@ -321,13 +326,15 @@ VM 实测（mock provider）只验证 hook 机制；真实模型对 `tool-error`
 | `hook:coverage:external_mcp` | — | `unsupported` | 源码确认；VM 未实测 |
 | `hook:coverage:attachments` | observe | `partial` | 附件已读取；只丢弃正文，不能回滚读取；VM 未单独实测 |
 
+`hook:install` 为契约目标，Task 1 未实现；其余 `supported`/`partial` 指 VM 实测的 hook 机制，不表示 Agent 已实现安装/策略。
+
 VM 实测使用 mock OpenAI-compatible provider；真实模型/provider 行为、VS Code 表面与 Windows 路径仍未验证。能力状态中的“VM 实测（mock provider）”只表示 hook 机制，不表示真实模型行为。
 
 Surface 不伪装：CLI 与 VS Code 共用插件 API；未验证的 surface 报 `unknown`，不以 CLI 能力代表 VS Code/Windows。
 
 ## 11. 实机验证记录（VM 实测：mock provider + 未测项）
 
-- 环境：Kilo 7.8.18、Node 22.23.2、mock OpenAI-compatible provider、VM `10.211.55.9`。
+- 环境：Kilo 7.8.18、Node 22.23.2、mock OpenAI-compatible provider、VM `10.211.55.9`；surface=`cli`；OS=macOS 27.2；`kilo run` 进程内运行，server PID/serverUrl = not applicable。
 - 执行方式：控制器在 VM 内运行 Kilo 与探针插件；探针只记录 hook 名、input/output 键名、sessionID/callID，不记录内容。未使用真实模型/provider。
 - 结论：5 项验证通过（mock provider），4 项部分验证，1 项未测。真实模型/provider 行为、VS Code 表面、Windows 路径与用户 `!`/skill 模板/PTY 绕过仍未验证；不得用 mock provider 结果替代真实模型行为结论。
 
@@ -355,6 +362,7 @@ Surface 不伪装：CLI 与 VS Code 共用插件 API；未验证的 surface 报 
 ### 11.1 VM 实测方法
 
 - 在 VM `10.211.55.9` 运行 Kilo 7.8.18 与 Node 22.23.2。
+- surface=`cli`；OS=macOS 27.2；`kilo run` 进程内运行，server PID/serverUrl = not applicable（不编造）。
 - 使用本地 mock OpenAI-compatible provider 驱动工具调用；不使用真实凭据、不访问 Backend。
 - 探针插件只记录 hook 名、input/output 键名、sessionID/callID，不记录 prompt/args/output 内容。
 - 通过 `AXIVOW_PROBE_BLOCK`、`AXIVOW_REWRITTEN`、`AXIVOW_AFTER_REWRITE`、`AXIVOW_PROMPT_REWRITE`、`AXIVOW_PROMPT_BLOCK` 等合成标记判断 hook 是否生效；这些标记不是真实敏感数据。
