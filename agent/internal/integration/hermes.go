@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"path/filepath"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/hermes"
@@ -31,6 +30,13 @@ func (*Hermes) InstanceID(home string) string { return hermes.HermesInstanceID(h
 
 func (*Hermes) Capabilities(home string) []adapter.Capability { return hermes.Capabilities(home) }
 
+// CapabilitiesWithSettings reports capabilities with the deployment's
+// integrations.hermes settings. enabled=false means the Agent has not opted in:
+// runtime and enforcement capabilities must not be claimed (R20).
+func (*Hermes) CapabilitiesWithSettings(home string, settings HookSettings) []adapter.Capability {
+	return hermes.CapabilitiesWithOptions(home, hermes.CapabilityOptions{HooksEnabled: settings.Enabled})
+}
+
 // HandleHook reads one Hermes shell hook event from stdin and writes the
 // decision to stdout, recording scrubbed events to the local spool.
 func (*Hermes) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
@@ -49,10 +55,13 @@ func (*Hermes) Discover(ctx context.Context, home string, workspaces []string) i
 }
 
 func (*Hermes) Paths(home, axivowStateDir string) InstallPaths {
+	_ = axivowStateDir
 	return InstallPaths{
 		// Shell hooks are registered into the product's own config.yaml.
-		SettingsPath:     hermes.ConfigPath(home),
-		ProductStatePath: filepath.Join(axivowStateDir, "hermes-integration.json"),
+		SettingsPath: hermes.ConfigPath(home),
+		// R19: the integration state is per user, not per daemon state dir.
+		// Install, the helper and Capabilities(home) must agree on one path.
+		ProductStatePath: hermes.DefaultStatePath(home),
 	}
 }
 

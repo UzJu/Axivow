@@ -13,6 +13,7 @@ package hermes
 import (
 	"encoding/json"
 	"io"
+	"os"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/runtime"
@@ -119,9 +120,12 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		// 的队列/覆盖缺口上报，不能因本地磁盘问题阻断用户操作。
 		if err := recordHookEvents(spoolPath, instanceID, e, normalized, emitted, coverage, p.Version); err == nil {
 			// 成功落盘后才记录“已收到首个事件”：安装成功不等于已生效，
-			// pending_restart → supported 依赖这个事实。状态刷新失败同样不得
-			// 影响 Hook 决策。
-			_ = RefreshLastHookEvent(StatePathForSpool(spoolPath), time.Now().UTC())
+			// pending_restart → supported 依赖这个事实。R19：集成状态是每用户
+			// 文件，与安装、helper 和能力探测共用同一路径；hook 进程按当前用户
+			// home 解析。状态刷新失败同样不得影响 Hook 决策。
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				_ = RefreshLastHookEvent(DefaultStatePath(home), time.Now().UTC())
+			}
 		}
 	}
 	if err := writeDecision(stdout, e, emitted, scrubbedArgs); err != nil {

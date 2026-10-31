@@ -48,24 +48,14 @@ type IntegrationState struct {
 	Consent         string     `json:"consent,omitempty"`
 }
 
-// DefaultStatePath 返回 home 下默认状态目录中的集成状态路径。能力探测只能
-// 拿到 home，因此按仓库默认约定使用 ~/.axivow；安装路径由 integration.Paths
-// 显式传入 ProductStatePath，两者在同一部署中指向同一文件。
+// DefaultStatePath 返回 home 下默认状态目录中的集成状态路径。安装、helper、
+// hook 刷新与能力探测统一使用该路径（R19：状态是每用户文件，不跟随 daemon
+// 的 state 目录）。
 func DefaultStatePath(home string) string {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
 	return filepath.Join(home, ".axivow", IntegrationStateFile)
-}
-
-// StatePathForSpool 返回与 spool 文件同目录的集成状态路径。hook 进程只拿到
-// spool 路径（不加载完整 daemon 配置之外的信息），按“状态目录 = spool 目录”
-// 约定推断；与 helper.StatePath 使用同一规则。
-func StatePathForSpool(spoolPath string) string {
-	if spoolPath == "" {
-		return ""
-	}
-	return filepath.Join(filepath.Dir(spoolPath), IntegrationStateFile)
 }
 
 // ReadIntegrationState 读取状态文件。文件缺失或 JSON 损坏都返回错误，由调用方

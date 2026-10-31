@@ -109,6 +109,40 @@ func TestAggregateCapabilitiesUsesPerAdapterVersion(t *testing.T) {
 	}
 }
 
+// settingsAwareStub 记录 aggregateCapabilities 传入的集成设置（R20 seam）。
+type settingsAwareStub struct {
+	productStubAdapter
+	settings integration.HookSettings
+}
+
+func (s *settingsAwareStub) CapabilitiesWithSettings(_ string, settings integration.HookSettings) []adapter.Capability {
+	s.settings = settings
+	return []adapter.Capability{{Name: "hermes.cap", State: adapter.CapabilitySupported, Reason: "ok"}}
+}
+
+func TestAggregateCapabilitiesPassesIntegrationSettings(t *testing.T) {
+	registry := integration.NewRegistry()
+	stub := &settingsAwareStub{productStubAdapter: productStubAdapter{id: "hermes"}}
+	if err := registry.Register(stub); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{
+		logger: slog.Default(),
+		config: config.Config{Integrations: config.IntegrationsConfig{Hermes: config.HermesIntegrationConfig{
+			Enabled: false, HookTimeoutSeconds: 12, FailClosed: true,
+		}}},
+		adapters: registry,
+	}
+	caps := a.aggregateCapabilities(t.TempDir())
+	if len(caps) != 1 || caps[0].Capability != "hermes.cap" {
+		t.Fatalf("能力聚合结果错误: %+v", caps)
+	}
+	want := integration.HookSettings{Enabled: false, TimeoutSeconds: 12, FailClosed: true}
+	if stub.settings != want {
+		t.Fatalf("集成设置未传入 adapter: got %+v，want %+v", stub.settings, want)
+	}
+}
+
 func TestEventSpoolPathsIncludesGlob(t *testing.T) {
 	dir := t.TempDir()
 	own := filepath.Join(dir, "own.jsonl")

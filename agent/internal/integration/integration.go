@@ -113,6 +113,14 @@ func HookHandlerFor(a Adapter) (HookHandler, bool) {
 	return h, ok
 }
 
+// CapabilitiesWithSettings is the optional deployment-aware capability report.
+// Products whose capability facts depend on the Agent's integration settings
+// (for example Hermes shell hooks being disabled) implement it; callers must
+// fall back to Adapter.Capabilities when it is absent.
+type CapabilitiesWithSettings interface {
+	CapabilitiesWithSettings(home string, settings HookSettings) []adapter.Capability
+}
+
 // Registry holds adapters by product ID. It is safe for concurrent use.
 type Registry struct {
 	mu       sync.RWMutex
