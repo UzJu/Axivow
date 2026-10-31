@@ -16,19 +16,19 @@
 
 | 事实 | 结论 | 依据 |
 | --- | --- | --- |
-| Hooks 状态 | **beta**，Cursor 1.7（2025-09-29）引入；3.0 起 `hooks.json` 必须含 `version: 1`，缺失则整个文件静默不加载 | 官方 changelog 1-7；官方文档 |
+| Hooks 状态 | **beta**，Cursor 1.7（2025-09-29）引入；`hooks.json` 顶层 `version` 必填（使用 `1`）；“3.0 起缺失 `version` 则整个文件静默不加载”为社区/待实机确认 | 官方 changelog 1-7；官方文档；社区/本机（待实机复核） |
 | 事件目录 | 官方 21 个 camelCase 事件：`sessionStart`、`sessionEnd`、`preToolUse`、`postToolUse`、`postToolUseFailure`、`subagentStart`、`subagentStop`、`beforeShellExecution`、`afterShellExecution`、`beforeMCPExecution`、`afterMCPExecution`、`beforeReadFile`、`afterFileEdit`、`beforeSubmitPrompt`、`preCompact`、`stop`、`afterAgentResponse`、`afterAgentThought`、`beforeTabFileRead`、`afterTabFileEdit`、`workspaceOpen` | 官方文档 |
 | 配置来源 | 项目 `.cursor/hooks.json`、用户 `~/.cursor/hooks.json`、企业（macOS `/Library/Application Support/Cursor/hooks.json`，Linux/WSL `/etc/cursor/hooks.json`，Windows `C:\ProgramData\Cursor\hooks.json`）、Team dashboard、Plugin；优先级 Enterprise → Team → Project → User → Plugin | 官方文档 |
-| 合并语义 | 同事件所有匹配 hook 并行执行后合并：`deny > ask > allow`；`user_message`/`agent_message` 拼接；`followup_message` 等取最后响应（低优先级可覆盖高优先级） | 官方文档 |
+| 合并语义 | 同事件所有匹配 hook 执行并合并响应（执行顺序与并发性官方未说明，标 `unknown`）：`deny > ask > allow`；`user_message`/`agent_message` 拼接；`followup_message` 等取最后响应（低优先级可覆盖高优先级） | 官方文档 |
 | 条目 schema | `command` 必填；`type` 为 `command`/`prompt`；`timeout` 单位秒，默认仅写「platform default」；`loop_limit` 默认 5；`failClosed` 默认 false；`matcher` 为正则，空串或 `*` 匹配全部 | 官方文档 |
 | stdin 公共字段 | `conversation_id`、`generation_id`、`model`、`model_id`、`model_params`、`hook_event_name`、`cursor_version`、`workspace_roots`、`user_email`、`transcript_path` | 官方文档 |
-| 会话标识 | `conversation_id` 跨轮稳定；`generation_id` 每条用户消息变化；`sessionStart`/`sessionEnd` 的 `session_id` 等于 `conversation_id`；`workspaceOpen` 省略这些字段 | 官方文档 |
+| 会话标识 | `conversation_id` 跨轮稳定；`generation_id` 每条用户消息变化；`sessionStart`/`sessionEnd` 的 `session_id` 自 3.2.16+ 出现、可缺失，存在时等于 `conversation_id`；`workspaceOpen` 省略这些字段 | 官方文档；本机/release notes（3.2.16+，待实机复核） |
 | 输出协议 | 权限类：`permission: allow\|deny`、`user_message`、`agent_message`；`preToolUse` 另有 `updated_input`；`beforeSubmitPrompt` 用 `continue: false`；`stop`/`subagentStop` 用 `followup_message` | 官方文档 |
 | 退出码与失败语义 | `0` 读取 JSON；`2` 阻断；其他非零 fail-open；**权限类 hook 在 JSON 非法或 schema 不匹配时即使 `failClosed:false` 也阻断**；`failClosed:true` 时崩溃、超时、无输出也阻断 | 官方文档 |
 | 阻断实际语义 | 官方称 `ask` 被接受但不强制；论坛（含 Cursor 员工回复）与 3.22.12 资源包显示 `ask`/`allow` 无实际效果，**只有 `deny` 生效** | 官方文档；社区/本机（待实机复核） |
 | 项目 hooks 信任 | 项目 hooks 仅在受信任工作区加载；官方称 Workspace Trust 默认关闭（即默认打开仓库即视为受信） | 官方文档；本机（待实机复核） |
-| 三方导入 | Settings → Agents → Third-Party Imports 默认开启，Cursor 读取 `.claude/settings.local.json`、`.claude/settings.json`、`~/.claude/settings.json` 并映射为 Cursor 事件，优先级低于 Cursor 用户 hooks；`Notification`、`PermissionRequest` 不支持 | 官方 third-party-hooks 文档 |
-| 运行表面 | macOS、Linux/WSL、Windows；Windows 桌面端通过 **PowerShell** 管道执行；云代理仅支持 command hooks 与 project/team/enterprise 来源，无用户级 hooks、无 MCP/Tab/workspaceOpen/session 事件 | 官方文档 |
+| 三方导入 | Settings → Agents → Third-Party Imports 默认开启，Cursor 读取 `.claude/settings.local.json`、`.claude/settings.json`、`~/.claude/settings.json` 并映射为 Cursor 事件；优先级从高到低为 Enterprise → Team → Project → User，三个 `.claude` 来源低于所有 Cursor 来源（Claude project local/project 低于 Cursor user，Claude user 最低）；`Notification`、`PermissionRequest` 不支持 | 官方 third-party-hooks 文档 |
+| 运行表面 | 官方只给出配置路径证据；逐表面（Desktop/CLI/Windows/云代理）支持度未给出完整矩阵，统一标 `unknown`；社区记录 Windows 桌面端通过 PowerShell 管道执行、云代理可能仅支持 command hooks 与 project/team/enterprise 来源 | 官方文档（配置路径）；社区/本机（待实机复核） |
 | CLI | `cursor-agent` 2026-01 起支持部分 hooks 事件（session、stop、pre-compaction、subagent）；`-p` 模式社区报告缺 `stop`/`beforeSubmitPrompt` | 官方 CLI changelog；社区 |
 | 交付保证 | 无重试、去重或补偿；社区报告队列消息跳过 `beforeSubmitPrompt`/`afterAgentResponse`/`stop`、后台子 Agent 的 `subagentStop` 不触发、启动竞态不重放 | 社区 |
 | 输入内容 | `after*` 看到原始文件内容与完整终端输出；`beforeReadFile` 的 `content` 可能写入本地 Hooks 调试日志（即使 deny） | 官方文档；社区 |
@@ -61,7 +61,7 @@
 9. **安装必须保留式合并。** `hooks.<event>` 是数组，条目可能混有用户与插件条目；按 `--managed-by axivow` 识别自有条目，未知字段原样回写，`version` 保持 `1`，写入加锁、备份、原子替换，卸载不删除整个文件。读取容忍 UTF-8 BOM。
 10. **三方导入冲突显式处理。** Cursor 默认会把 Axivow 写给 Claude Code 的 hooks 当作 Cursor hooks 执行，造成重复事件与错误决策。Claude Code hook handler 增加形状保护：stdin 含 `cursor_version`/`conversation_id` 且不含 `session_id` 时静默退出 0、不记录、不决策；Cursor adapter 能力表报告 `hook:conflict:third_party_import`。
 11. **版本门槛 `3.0.0`。** 只有 3.0+ 保证 `version:1` 语义与当前事件集；低于门槛时 `hook:runtime`、`hook:install:project`、`hook:install:user` 标 `unsupported`，不写 `hooks.json`。逐事件用 `NativeSince` 标注字段/事件引入版本。
-12. **执行状态只表达“已写出”。** Cursor 不返回“策略已生效”确认；spool 的 `execution_status` 使用 `emitted_deny`/`emitted_redact`/`would_block`/`not_applied`，不使用 `enforced`。`failClosed:true` 下超时阻断由 Cursor 完成、Axivow 无法观测，记为 `not_applied` 并注明“由 Cursor failClosed 生效”。
+12. **action 与 execution_status 分开。** Cursor 不返回“策略已生效”确认。`action` 使用 `denied`/`redacted`/`detected`/`would_block`/`would_redact`（`would_block`/`would_redact` 是 action，不是 execution_status）；`execution_status` 使用 `emitted_deny`/`emitted_redact`/`not_applied`，不使用 `enforced`。`failClosed:true` 下超时阻断由 Cursor 完成、Axivow 无法观测，记为 `not_applied` 并注明“由 Cursor failClosed 生效”。
 13. **表面先报 `unknown`。** Cursor hook 进程没有可靠的 Desktop/CLI 区分信号；`DetectSurfaceFor("cursor")` 返回 `unknown`，同时把共享事件 Schema 的 `surface` 枚举补上 `unknown`（当前枚举只有 `cli/desktop/vs-code/os-probe`，而运行时已会返回 `unknown`，这是既有的不一致）。
 14. **项目级安装的仓库影响必须可见可撤销。** 只增量管理带 `--managed-by axivow` 的条目；Axivow 新建的 `.cursor/` 目录与 `hooks.json` 在卸载后若为空则删除。不修改 `.gitignore`/`.git/info/exclude`；安装状态记录 `git_tracked`（`git ls-files` 可判定时）并暴露给能力与安装结果，提醒该文件可能随仓库提交。命令使用 `ExePath` 绝对路径；团队共享要求各端点的 Agent 安装路径一致，路径缺失时按 `fail_closed` 语义处理。
 15. **跨来源重复事件去重。** 用户级与项目级同时安装时，同一事件会被两个 hook 进程各上报一次。写 spool 前用 `(conversation_id, generation_id, hook_event_name, tool_use_id/tool_call_id)` 的 SHA-256 作为键，在 `cursor-dedupe.jsonl` 中查询并登记：TTL 10 秒、文件锁、有界条目数；命中则跳过 spool 写入，stdout 决策照常输出。去重只影响事件记录，不影响阻断。
@@ -210,7 +210,6 @@
 type permissionOutput struct {
     Permission   string          `json:"permission,omitempty"`
     UserMessage  string          `json:"user_message,omitempty"`
-    AgentMessage string          `json:"agent_message,omitempty"`
     UpdatedInput json.RawMessage `json:"updated_input,omitempty"`
 }
 
@@ -225,15 +224,17 @@ type promptSubmitOutput struct {
 | 事件 | 策略结果 | stdout |
 | --- | --- | --- |
 | `preToolUse` | allow / 无规则 | 空输出 |
-| `preToolUse` | deny | `{"permission":"deny","user_message":reason,"agent_message":reason}` |
+| `preToolUse` | deny | `{"permission":"deny","user_message":reason}` |
 | `preToolUse` | redact（Block 模式且 `updated_input` 合法） | `{"permission":"allow","updated_input":{...}}` |
 | `preToolUse` | redact，但 `tool_input` 非对象或序列化失败 | `permission:"deny"`，reason 说明无法安全改写 |
 | `subagentStart` | deny | `permission:"deny"` + `user_message` |
-| `beforeShellExecution` / `beforeMCPExecution` | deny | `permission:"deny"` + `user_message` + `agent_message` |
+| `beforeShellExecution` / `beforeMCPExecution` | deny | `permission:"deny"` + `user_message` |
 | `beforeReadFile` | deny | `permission:"deny"` + `user_message` |
 | `beforeTabFileRead` | deny | `permission:"deny"` |
 | `beforeSubmitPrompt` | deny | `{"continue":false,"user_message":reason}` |
 | 其他 14 个事件 | 任意 | 空输出（Observe） |
+
+所有输出都不设置 `agent_message`（契约 §5.3）；`permissionOutput` 不声明该字段。
 
 - 字段映射到 `RuntimeEvent`：
   - `NativeSessionID = conversation_id`，缺失时 `session_id`；`SessionSource` 分别记 `conversation_id`/`session_id`
