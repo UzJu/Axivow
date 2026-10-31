@@ -68,6 +68,19 @@ var codexKnownFieldNames = []string{
 	"last_assistant_message",
 }
 
+// openclawKnownFieldNames 是 OpenClaw adapter normalize 实际会产生的字段，
+// 契约见 docs/architecture/openclaw-adapter-hooks.md §4。sessionId、runId、
+// toolCallId 等映射为原生 ID 或进入字段表；sessionFile/transcript 路径只作
+// 证据，不读取，也不进入字段表。
+var openclawKnownFieldNames = []string{
+	"session_key", "agent_id", "run_id", "tool_name", "tool_call_id",
+	"tool_input", "tool_result", "tool_status", "tool_denied_reason",
+	"prompt", "system_prompt", "history", "messages", "content",
+	"from", "to", "channel_id", "account_id", "sender_id", "sender_is_owner",
+	"success", "error", "duration_ms", "reason", "message_count",
+	"model", "provider", "usage", "workspace_dir", "trigger", "sandboxed",
+}
+
 // KnownFieldNamesFor 返回产品 adapter 实际会暴露的字段清单（副本）。
 // 未知产品返回 nil：无法确认该产品的字段集合时，不生成 observed/not_observed
 // 覆盖声明，避免把未检查的字段伪装成已检查。
@@ -77,6 +90,8 @@ func KnownFieldNamesFor(product string) []string {
 		return append([]string(nil), KnownFieldNames...)
 	case "codex":
 		return append([]string(nil), codexKnownFieldNames...)
+	case "openclaw":
+		return append([]string(nil), openclawKnownFieldNames...)
 	default:
 		return nil
 	}

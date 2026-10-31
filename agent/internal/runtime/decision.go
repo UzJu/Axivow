@@ -41,6 +41,11 @@ func emissionStatus(product string, a Action) string {
 			return "emitted_deny"
 		}
 		return "emitted_redact"
+	case "openclaw":
+		if a == ActionDeny {
+			return "emitted_block"
+		}
+		return "emitted_rewrite"
 	default:
 		return "not_applied"
 	}
