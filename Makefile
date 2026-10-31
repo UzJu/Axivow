@@ -1,0 +1,34 @@
+BIN_DIR ?= bin
+
+.PHONY: build build-agent build-backend build-worker frontend-install frontend-build test vet fmt check
+
+build: build-agent build-backend build-worker frontend-build
+
+build-agent:
+	mkdir -p $(BIN_DIR)
+	go build -o $(BIN_DIR)/axivow-agent ./agent/cmd/axivow-agent
+
+build-backend:
+	mkdir -p $(BIN_DIR)
+	go build -o $(BIN_DIR)/axivow-backend ./backend/cmd/axivow-backend
+
+build-worker:
+	mkdir -p $(BIN_DIR)
+	go build -o $(BIN_DIR)/axivow-worker ./backend/cmd/axivow-worker
+
+frontend-install:
+	cd frontend && pnpm install
+
+frontend-build:
+	cd frontend && pnpm build
+
+test:
+	go test ./...
+
+vet:
+	go vet ./...
+
+fmt:
+	gofmt -w $$(find agent backend api -name '*.go' -type f)
+
+check: fmt test vet build

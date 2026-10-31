@@ -1,0 +1,10 @@
+# 架构文档
+
+架构决策记录放在本目录。建议每份记录说明背景、决定、备选方案和影响。当前目录与依赖约定见根目录 [CLAUDE.md](../../CLAUDE.md)。
+
+- [前端技术栈决策](frontend-stack.md)：React、TypeScript、Vite、Ant Design 及控制台部署边界。
+- [Backend 与 Agent 技术栈](backend-stack.md)：Go Endpoint Agent、Go Control Plane、通信协议、存储与目录边界。
+- [Agent 分发与 Claude Code 首批 adapter 设计](agent-distribution-and-hooks.md)：通用 Agent adapter 边界、OS/Go 最大兼容基线、安装升级卸载、Skill 内容数据边界和首批 Claude Code Settings Hooks/Mods 设计。
+- [开发与协作约定](development-workflow.md)：模块文件所有权、多人/多 Agent 协作、接口先行与 YAML 配置强制规则。
+- [自托管容器部署架构](deployment.md)：Docker Compose 服务拓扑、镜像、网络/Secret 边界、升级、备份和 Skill 沙箱部署。
+- 当前各进程和前端处于基础脚手架阶段；实际实现状态以模块 README 与对应 `CLAUDE.md` 为准，不将规划中的能力当作已交付能力。

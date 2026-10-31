@@ -1,0 +1,29 @@
+openapi: 3.1.0
+info:
+  title: Axivow Control Plane API
+  version: 0.1.0
+  description: Agent-neutral management API scaffold. Product-specific event fields remain adapter extensions.
+servers:
+  - url: /api/v1
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Check Control Plane health
+      responses:
+        '200':
+          description: Service is responding
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+components:
+  schemas:
+    Health:
+      type: object
+      required: [service, status]
+      properties:
+        service:
+          type: string
+        status:
+          type: string

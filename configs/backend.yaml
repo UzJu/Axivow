@@ -1,0 +1,2 @@
+# Axivow Backend 本地开发配置
+http_addr: "127.0.0.1:8080"

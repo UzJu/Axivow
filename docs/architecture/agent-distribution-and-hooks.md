@@ -1,0 +1,194 @@
+# Agent 分发与 Claude Code 首批 adapter 设计
+
+- 状态：技术基线建议，需在实现前按支持版本复核
+- 调研日期：2026-10-31
+- 范围：Endpoint Agent 的系统兼容、安装/升级/卸载、Skill 内容上传和 Claude Code 扩展事件
+
+## 结论摘要
+
+1. 为覆盖尽可能广的 macOS/Windows/Linux 端点，Go 工具链基线选 **Go 1.26.10**。Go 1.27 将 macOS 最低要求提高到 macOS 13；Go 1.26 仍支持 macOS 12。Windows 和 Linux 的 Go 基线分别是 Windows 10/Windows Server 2016、Linux kernel 3.2，但这些是 Go 运行时下限，不是 Axivow Probe 的全功能支持承诺。
+2. Agent 对 AI Agent **运行时事件**执行可见字段 DLP；发现 Skill 后由 Agent 将 Skill **完整原文**按平台授权独立上传给检测平台。两条数据路径分开，运行时脱敏不修改 Skill 资产。
+3. 本阶段 Skill 内容直接存 PostgreSQL，不部署对象存储。使用独立内容版本表及 `BYTEA`/TOAST，元数据、内容、哈希与扫描状态关联；PostgreSQL 的单字段硬上限为 1 GB，应用需设置并验证更低的可配置上传上限。
+4. AIOrion 已注册官方 Settings/command Hook 文档列出的全部 33 种事件，没有漏项。不过当前 Claude Code 官方还有 Mods 函数式扩展 API。`turn.step` 能在每次模型请求发出前介入，因此“全 Hook 覆盖”不能只按这 33 种 Settings Hook 定义。
+5. Axivow Agent 同时支持 Go Settings/command Hook adapter 和 JS/TS Mods adapter。按 Claude Code 版本与运行表面逐项检测并启用能力；客户端不支持的事件标记为不可用，其他支持的事件照常工作，不要求先升级客户端。
+
+## 1. Go 与 OS 最大兼容基线
+
+### Go 版本
+
+| Go 线 | macOS 工具链下限 | Windows 工具链下限 | Linux 工具链下限 | 结论 |
+| --- | --- | --- | --- | --- |
+| Go 1.26.10 | macOS 12 Monterey | Windows 10 / Server 2016 | kernel 3.2（官方明确的通用基线主要为 amd64） | 选定；在受支持且有安全补丁的 Go 线中覆盖更旧的 macOS |
+| Go 1.27.3 | macOS 13 Ventura | Windows 10 / Server 2016 | kernel 3.2 | 更新，但放弃 macOS 12 端点覆盖 |
+
+Go 官方每个主版本在出现两个更新主版本前持续获得关键修复。因此 Go 1.26 工具链应在 Go 1.28 发布时进入升级评估；不能为了 OS 覆盖而无限停留在停止安全维护的工具链。Go 1.26.10 是调研日最新补丁，不是永久固定版本；升级到 1.26 后续安全补丁不改变本方案的主版本选择。
+
+### 推荐 OS/架构矩阵
+
+| OS | Go 工具链下限 | 目标架构建议 | 限制 |
+| --- | --- | --- | --- |
+| macOS | 12 Monterey | `amd64`、`arm64` | Go 1.27 起要求 macOS 13。系统权限/Network Extension/Endpoint Security 等能力可能高于此下限；基础 Agent 不应依赖需额外系统扩展或内核扩展的功能。安装包需 Developer ID 签名并公证。 |
+| Windows | Windows 10、Windows Server 2016 | `amd64`、`arm64` | 由传统服务管理器管理 Windows Service；发行安装包需签名。OS Probe API 与管理策略可能进一步抬高具体功能版本要求。 |
+| Linux | kernel 3.2（amd64） | 首批正式目标 `amd64`；`arm64` 单列验证后支持 | Linux arm64 的官方最低内核版本在 Go 矩阵中未明确，不能从 amd64 的 3.2 直接推断。`CGO_ENABLED=0` 减少 libc 依赖；WSL 1 不支持。旧内核发行版即使可运行，也不等于仍受厂商安全维护。 |
+
+使用最低指令集目标（amd64 v1、arm64 v8.0），避免因编译优化让旧 CPU 无法启动。优先使用纯 Go 构建；如果后续系统 API 必须使用 cgo，应重新核查各 OS/架构依赖和安装环境。
+
+### 产品支持的表述规则
+
+- `Go toolchain floor` 只表达 Go 二进制运行要求。
+- `Axivow supported OS` 必须经过该 OS/架构的安装、服务管理、Agent 注册、Settings Hooks/Mods、Probe 采集、策略执行、升级/回滚和卸载全路径验收。
+- 对无法使用某项系统 API 的端点，报告为能力不可用或只观察，不伪装成完整保护。
+- 不把已停止安全维护的 OS 版本列为企业正式受支持平台，即使纯 Go 二进制在其上可启动。
+- 为最大化 OS 覆盖，基础 Agent 保持用户态实现；如将来要以系统扩展/驱动提供强制网络或文件控制，单独列出 OS 最低版本和管理员授权要求。
+
+## 2. Agent 安装、远程升级和完全卸载
+
+### 安装体验
+
+目标体验是控制台生成一次性或短时有效的组织注册信息，管理员可以：
+
+- **macOS/Linux：**复制一条 `curl` 安装命令。命令下载组织自托管 Control Plane 提供的引导程序；引导程序识别 OS/架构、下载对应已签名包、校验签名/摘要、检查权限与系统版本，然后安装并注册服务。生产脚本需先下载并审阅也应可行，不能要求用户关闭 Gatekeeper、系统代码签名或安全策略。
+- **Windows：**下载并运行已签名 MSI/EXE 安装包，使用管理员权限注册 Windows Service；也支持企业软件分发/Microsoft Intune 等方式批量安装。
+- 安装后创建可查看的状态和诊断命令；配置只写入 Axivow 自有目录，Claude Code 设置采用有所有权标记的增量合并。
+- 注册令牌短时、单次使用并限制组织/用途。不要把长期密钥写入命令行参数、安装日志或 URL 查询串；安装器可交互读取短期令牌，也可由企业软件分发系统安全注入。
+
+`curl | sh` 会直接执行远程脚本，风险高于下载后校验再运行。为了满足“一条命令安装”，引导程序必须固定可信 HTTPS 来源，校验签名元数据和安装包后才提权；界面同时提供逐步下载/校验/执行步骤。Windows 继续使用签名安装包，不要求 PowerShell 执行未校验远程文本。
+
+| OS | 建议首选分发物 | 服务管理 |
+| --- | --- | --- |
+| macOS | 已签名/公证的 `.pkg`，由官方 bootstrap 命令下载 | `launchd` system daemon |
+| Windows | 已签名 MSI；面向部署系统提供静默安装参数 | Windows Service Control Manager |
+| Linux | 自托管安装器下载签名包；提供 `.deb`/`.rpm` 及可审阅通用包 | `systemd` service；非 systemd 发行版是否支持需单独列明 |
+
+### 远程升级
+
+远程升级由 Control Plane 策略控制、Agent 本机执行，不能把“收到升级命令”误报为“升级成功”：
+
+1. 管理员选择目标版本、发布通道/设备组、升级时段和回滚策略；提供灰度、暂停、固定版本和升级审计。
+2. Agent 拉取签名的版本清单与适配当前 OS/架构的安装包；先校验发布者签名、哈希、版本、目标平台和最低允许版本，再下载到暂存区。
+3. 由独立、最小权限的 updater 完成服务停启和原子替换，保留一个已验证回退版本；重启后执行健康检查。
+4. 健康检查成功才提交升级并报告版本；失败自动恢复上一个已知可用版本，报告失败阶段与结果。
+5. 自托管/离线企业环境通过其 Control Plane 托管已签名更新包；不要求端点访问 Axivow 公网更新服务。
+
+签名密钥应与构建和自托管运行环境分离，支持密钥轮换、过期/撤销处理和防降级版本检查。更新内容必须经过企业批准的发布流程；自托管环境可以控制发布时机，但不能因本地可配置就跳过包签名校验。
+
+### 完全卸载
+
+卸载要清理 Axivow 自己安装或生成的所有**本机**项目，并向平台报告卸载/撤销状态：
+
+- 停止并删除 `launchd`/Windows Service/`systemd` 注册和安装的 updater。
+- 删除 Agent 二进制、版本回退目录、配置、设备凭证/密钥、本地事件队列、缓存、诊断日志、临时文件和安装器创建的快捷方式/注册表项。
+- 从 Agent 实际修改过的 Claude Code 设置范围中只移除带 Axivow 所有权标识的 Hook/Mod 配置；保留用户其他 Hook、Skills、MCP、Settings 和项目文件，不删除整个 `.claude` 目录。
+- 删除只属于 Axivow 的设置备份和状态文件；不得用过期备份覆盖用户在安装后所做的更改。
+- 卸载前或卸载时吊销本机 Agent 凭证，清理成功后向平台回报清理结果；平台按组织审计/保留策略保存历史设备和安全事件记录。
+- 对 OS 不能由普通卸载程序撤销的授权（例如 MDM 下发配置或需要用户确认的系统授权）必须在安装前明确告知，并提供可验证的撤销/移除步骤；因此基础 Probe 应避免引入这些永久权限依赖。
+
+“完全卸载”定义为：卸载器创建/管理的本机文件、服务、凭证和 Hook 集成全部移除；不删除用户原有数据，不删除 Control Plane 上依法/按企业策略保留的审计记录，也不承诺抹除系统自身安全审计、备份软件或终端管理软件复制的数据。
+
+## 3. Skill 全量上传与运行时 DLP 的数据边界
+
+```text
+端点 Skill 发现 ──授权的资产采集/上传──> Skill 内容版本表（PostgreSQL）──> 静态/AI/沙箱检测
+
+Claude Code Hook / OS Probe ──运行时事件 DLP──> 本机事件缓冲 ──> Runtime Event/Trace 表
+```
+
+- Skill 上传发送文件完整内容和原始哈希，供完整性追踪与平台扫描。上传前可做类型/体积/访问许可检查，但不能用运行时 DLP 规则替换、截断或静默脱敏内容。
+- DLP 指 AI Agent 运行期间可见的用户提示、工具参数/结果、返回文本等 Hook/Probe 事件字段；按字段和接入路径尽力检测/脱敏，无法观察处标为未检查。经过 Gateway 的流量由 Gateway 进行完整模型请求/响应 DLP。
+- Skill 原文是受控资产：单独进行上传授权、访问审计、加密、保留期和删除控制。检测结果引用内容哈希和版本，安全分析人员按角色访问原文。
+
+### 数据库存储方式比较
+
+| 方式 | 适用性 | 取舍 |
+| --- | --- | --- |
+| 独立表 `BYTEA`/TOAST（建议） | Skill 包预期小于 1 GB，内容与版本/租户/扫描记录绑定 | TOAST 自动处理页外存储，事务和普通行授权自然；数据库备份会包含内容。整字段读写会处理整份内容，不能把接近 1 GB 当成常规上传规模。 |
+| PostgreSQL Large Objects | 单个内容超过 `BYTEA` 上限，或必须随机读取/写入大对象局部区间时再评估 | 支持流式访问、最高 4 TB，但使用单独 OID 和 Large Object API；需明确权限、事务、孤儿对象清理和备份恢复。对常见 Skill 文件集合增加复杂度。 |
+| 外置对象存储 | 内容量或 PostgreSQL 备份/恢复指标证明数据库内存储不合适时再评估 | 需要独立服务/凭证/备份和跨存储一致性；本阶段不要求部署额外存储服务。 |
+
+因此本阶段推荐 `BYTEA`/TOAST，限定单包体积，并让上传可重试/可恢复；若实际内容逼近应用上限或数据库备份窗口不满足要求，再用容量数据决定是否转 Large Objects 或外置存储。
+
+## 4. Claude Code Hook 覆盖核查
+
+### Settings/command Hooks：33 类，AIOrion 无遗漏
+
+将 AIOrion `managedEvents`、测试 `TestAllDocumentedHookEventsAreRegistered` 与调研日 Claude Code 官方 Hook Reference 对照，名称一一匹配：
+
+| 生命周期分组 | 官方事件 |
+| --- | --- |
+| 会话/初始化 | `SessionStart`、`Setup`、`SessionEnd` |
+| Prompt/指令/展示 | `InstructionsLoaded`、`UserPromptSubmit`、`UserPromptExpansion`、`MessageDisplay` |
+| 工具与权限 | `PreToolUse`、`PermissionRequest`、`PostToolUse`、`PostToolUseFailure`、`PostToolBatch`、`PermissionDenied` |
+| 子 Agent/任务/回合 | `SubagentStart`、`SubagentStop`、`TaskCreated`、`TaskCompleted`、`Stop`、`StopFailure`、`TeammateIdle` |
+| 配置/工作区/文件 | `ConfigChange`、`CwdChanged`、`DirectoryAdded`、`FileChanged`、`WorktreeCreate`、`WorktreeRemove` |
+| 上下文/模型/MCP | `Notification`、`PreCompact`、`PostCompact`、`PreModelSwitch`、`PostModelSwitch`、`Elicitation`、`ElicitationResult` |
+
+这里的“无遗漏”是事件名称注册层面的对齐。每类事件的数据字段、matcher、事件版本、同步/异步、输出 schema 和真实控制能力不同。需保留原始 JSON/未知字段并逐事件做版本能力表；无阻断决策的事件只观察，不能宣称可拦截。`PostToolUse`、`MessageDisplay` 等发生在动作之后，不能当作工具执行前门禁。
+
+### Claude Code Mods：Agent 必须支持的函数式 Hook 系统
+
+官方 Mods 是 Claude Code Plugin 的 JavaScript/TypeScript 函数式扩展，与 `settings.json` 里的 command Hooks 并行存在。官方 Mods 参考涵盖：
+
+- 工具：`tool.call`、`tool.check`、`tool.describe`。
+- Prompt：`prompt.submit`、`prompt.fill`、`prompt.suggest`、`prompt.edit`、`prompt.autocomplete`、`prompt.compose`、`prompt.section`、`prompt.context`、`prompt.attachment`、`prompt.mention`、`skill.prompt`、`attribution.text`。
+- 命令/设置：`command.run`、`command.describe`、`config.set`、`config.describe`、`settings.read`。
+- 模型/回合：`turn.start`、`turn.step`、`turn.complete`。`turn.step` 是经典 Settings Hook 没有的逐模型请求生命周期点。官方事件输入直接提供 turn/step/model/effort/messageCount 等元数据，不是原始 HTTP/API 请求体；Mods API 另有 `$.session.messages()`、prompt 相关事件和逐块模型响应流。逐请求检查、响应观察和部分内容控制因此成为可能，但官方类型定义没有据此承诺完整 wire payload、所有系统提示/附件或每种模型提供方内容均可见。不得把 `turn.step` 直接等同于 Gateway 的完整流量 DLP，须实测内容覆盖和重写控制边界。
+- Session：`session.start`、`session.end`、`session.compact`、`session.receive`、`session.send`、`session.append`、`session.attach`、`session.detach`、`session.measure`。
+- Agent：`agent.offer`、`agent.spawn`。
+- UI：`ui.render`、`ui.resolve`、`ui.press`、`ui.input`、`ui.select`、`ui.focus`、`ui.scroll`、`ui.close`、`ui.message`、`ui.fault` 等。
+- Mods 管理及遥测：`plugin.register`、`engine.create`、`telemetry.log`、`telemetry.mark`。Mods API 本身的方法调用也能成为事件。
+- 通过 `classic.<Event>` 可从 Mod 订阅上述经典 33 类事件。
+
+## 通用 Agent 接入与 Claude Code 首批双适配器设计
+
+Axivow Agent 面向多种 AI Agent，通过 `agent/internal/adapter/` 中的产品无关契约隔离发现、能力协商、Session/事件标准化和策略调用。Claude Code 是首批 adapter；Hermes、OpenClaw 等后续适配不能改变通用核心。Claude Code 内部的 Go Settings/command Hook adapter 与 JS/TS Mods adapter 是同一个产品集成的两条入口，不是二选一。经典 33 类 Settings Hook 默认由 Go 可执行文件响应；Mods adapter 作为 Claude Code 插件内的 ES module 运行，接入官方全部 Mods 事件和 API 方法事件。`classic.<Event>` 只作为 Go Settings Hook 无法注册时的逐事件回退，同一个客户端事件不可在两条入口重复订阅。两条入口映射到统一事件信封和策略决策接口，信封保留 `sessionId + sourceAdapter + sourceEvent + nativeEventId/sequence`，不能把来源或原始 schema 静默丢弃。
+
+**Agent 内部职责：**
+
+| 组件 | 职责 |
+| --- | --- |
+| `agent/internal/adapter/claudecode/` | 发现 Claude Code 安装和运行表面；解析版本/配置；维护事件能力表和 adapter 选择表；协调 Settings 与 Mods 安装状态；关联 Session 和 Agent 实例。 |
+| Go Settings Hook handler | 接收命令 Hook stdin JSON；执行版本兼容解码、快速本地策略检查和结果编码；转入统一运行时事件管线。 |
+| `agent/mods/claude-code/`（设计目录，脚手架阶段再创建） | 最小 JS/TS 插件源码与 manifest。订阅官方 Mods 事件及 API 方法事件，只负责事件字段映射、会话上下文、同步调用本地决策接口、提交结果；不保存策略、不持久化企业事件、不直接访问 Backend。 |
+| Go Mods bridge | Agent 启动时暴露本机最小权限 IPC、认证 Mods adapter、返回同步 allow/deny/rewrite 决策，并将观察事件写入同一有界 spool。IPC 只绑定 loopback/本地套接字；每个 Claude Code 进程/Session 使用短期 capability，限制可调用方法和消息大小。 |
+| Capability registry | 以 Claude Code 版本、产品表面、实际 Mods 类型/事件表和逐事件探测结果形成设备能力快照；记录 supported/unsupported/unknown、字段、控制语义和 adapter 版本。 |
+
+**本地协议至少定义四类消息：**`AdapterHello`（客户端版本、运行表面、adapter 版本、已注册事件清单）；`RuntimeEvent`（事件 ID/序号、Session/Agent/工具关联 ID、来源 adapter/事件名、schema 版本、可见字段）；`PolicyDecision`（allow/deny/rewrite/observe、策略版本、原因码、变换字段）；`AdapterHealth`（Hook 注册、自检、超时、错误和覆盖缺口）。大内容先按 Agent 事件数据边界截断/过滤，回报明确的截断和未检查标志；事件不得带平台长期凭证。Settings 与 Mods 重复表达同一经典事件时以 adapter 选择表保证只启用一个主入口。
+
+Mods 的 `turn.step` 是 async generator，adapter 需要按 Claude 定义的 iterator 契约在模型请求前执行策略，并保持响应块顺序及取消语义；不得把它降格成普通一次性回调。对 SDK/接口不能安全同步返回决策的事件只作观察，并将阻断能力报告为不支持。模型请求/响应实际字段以对应客户端类型定义和端到端实测为准。
+
+Mods runtime 不等于在端点安装 Node.js。随 Agent 发布经审查的 JS/TS 插件制品及来源/哈希，安装时按 Claude Code 支持的插件配置方式登记；运行在 Claude Code 自带的受限环境。更新时 adapter 与 Go Agent 同批签名发布，可在能力兼容矩阵允许时独立灰度；卸载时只移除 Axivow 自己注册的插件/Hook。Agent 仍是设备身份、策略缓存、决策、事件 DLP、缓冲、传输、升级和审计的唯一权威。
+
+Mods 提供 `$.http.fetch` 和 `$.process.run` 等受限 API，但官方没有定义 Axivow Agent IPC 协议。桥接设计按表面选路：CLI/Desktop/VS Code 默认走 `$.http.fetch` 到 Agent 仅绑定 loopback 的本机端口，使用短时、限定事件和 Session 的本机 capability；Unix socket 可作为 macOS/Linux 的备选。`$.process.run` 是 CLI-only，可作为 CLI 本地调用 Agent 子命令的回退，不得把它当成 Desktop/VS Code 通用通道。管理员策略可以禁用 Mods 的 HTTP API，因此不能假设 loopback 必然可用；需验证权限提示、API policy、端口绑定、凭据引导、消息体/时延、并行 Session 隔离、Agent 重启恢复和失败行为后锁定 IPC。没有可用安全 IPC 时，该版本上 Mods 报告“已发现但桥接不可用”，不伪称已接入；Go Settings Hooks 和其他可用能力继续工作。事件与决策不经公网转发。
+
+**逐项能力协商：**Agent 扫描 CLI/Desktop/VS Code 安装，读取客户端版本、该客户端生成/携带的 Mods 类型定义及插件校验结果。Agent 需建立与官方版本化事件/API 清单同步的兼容目录，覆盖 Mods reference 中列出的全部 Mods 事件、`classic.<Event>` 和 Mods API 方法事件；不能只实现 `turn.step` 等少数运行时回调。按实际注册/自检状态报告事件、字段、可观察能力、可修改能力和可阻断语义；官方参考版本仅作能力快照，不作为所有 Mods 能力的共同最低门槛。旧客户端能用哪些事件就接入哪些；新版本新增事件在兼容目录更新后开启；单个事件失败不能关闭其余事件。会话启动和定期检查刷新能力快照。
+
+调研时本机 Claude Code 为 2.1.287；官方当前 Mods Reference 的清单注明 CLI/Desktop 文档版本 2.1.290、VS Code 扩展 2.1.299。该差异用于提示能力矩阵可能不同，不作为要求用户升级的准入条件。能力目录应逐事件记录首次已知版本/表面、schema、同步/生成器语义、返回控制类型和 Mods API 依赖；设备上实际探测到的子集全部可用，缺项明确标记 unsupported/unknown。
+
+Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调用不能访问 Backend 或执行长任务。同步决策需在 Claude Code 给出的剩余预算内完成，事件观察采取有界写入/异步上传。超时、异常、Agent 离线、被其他 Mod 覆盖/短路、版本字段缺失、插件禁用等都进入覆盖状态和诊断事件；是否 fail-open/fail-closed 由事件控制语义与平台策略明确配置，禁止统一伪报为成功阻断。DLP 仅承诺所取到且可改写的事件字段；Mods `turn.step` 虽在模型请求前触发，也不能据此声称取得线上原始 HTTP 请求体或完整 Gateway 等价检查。
+
+
+## 5. 待实现验证的验收点
+
+- 三平台 Go 工具链、主架构和系统下限的 CI 交叉构建与真机验收；OS Probe 的采集和阻断能力按平台逐项验证。
+- 一条命令引导安装：从自托管平台取包、组织绑定、签名校验、权限升级、服务注册和注册成功均可观察。
+- 远程升级支持灰度、暂停、签名校验、设备断网重试、崩溃恢复、失败回滚和平台侧结果状态。
+- 完全卸载移除安装器拥有的服务、程序、配置、凭证、spool/log/cache、Claude Settings Hooks/Mods 插件；测试中确认不存在自有文件残留，也不会移除无关配置。
+- Skill 上传的字节哈希与端点原始内容一致；运行时 DLP 只修改其定义范围内的事件字段；大包限制、上传续传和数据库备份恢复有明确结果。
+- 对经典 33 个 Hook 事件及官方 Mods 事件/API 建立逐版本、逐 CLI/Desktop/VS Code 表面的能力清单；对客户端支持子集逐项验收安装、事件触发、决策和失败语义，不支持项显示不可用并保持其余项运行。
+
+## 官方资料
+
+- [Go release history and support policy](https://go.dev/doc/devel/release)
+- [Go minimum requirements](https://go.dev/wiki/MinimumRequirements)
+- [Go on Linux architecture requirements](https://go.dev/wiki/Linux)
+- [Go 1.26.10 downloads](https://go.dev/dl/)
+- [Claude Code Hooks reference](https://code.claude.com/docs/en/hooks)
+- [Claude Code Mods: React to events](https://code.claude.com/docs/en/plugins/mods/events)
+- [Claude Code Mods reference](https://code.claude.com/docs/en/plugins/mods/reference)
+- [Claude Code Mods TypeScript declarations](https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts)
+- [PostgreSQL 18 limits](https://www.postgresql.org/docs/18/limits.html)
+- [PostgreSQL TOAST storage](https://www.postgresql.org/docs/18/storage-toast.html)
+- [PostgreSQL large objects and streaming access](https://www.postgresql.org/docs/18/largeobjects.html)
+- [Apple: Notarizing macOS software](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+- [Microsoft: Windows app distribution paths](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/choose-distribution-path)
+- [Microsoft: SignTool reference](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
