@@ -8,7 +8,7 @@
 // 实机触发（真实 WorkBuddy 宿主）不在自动化测试范围内，见
 // docs/architecture/workbuddy-adapter-hooks.md 的“实机验证记录”。
 
-package agentbackend
+package workbuddy_test
 
 import (
 	"bytes"
