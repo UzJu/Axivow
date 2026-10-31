@@ -1,6 +1,7 @@
 package kilocode
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -217,7 +218,7 @@ func TestHandleHookRedactAfterSkipsMCPShape(t *testing.T) {
 	if gap.SessionSource != "native" {
 		t.Fatalf("gap session source = %q", gap.SessionSource)
 	}
-	if gap.Fields["after_shape_skipped"] != 3 {
+	if got := fmt.Sprint(gap.Fields["after_shape_skipped"]); got != "3" {
 		t.Fatalf("after_shape_skipped = %v，期望 插件计数 2 + 本次 1 = 3", gap.Fields["after_shape_skipped"])
 	}
 	blob := string(mustMarshal(t, observed.Fields))
