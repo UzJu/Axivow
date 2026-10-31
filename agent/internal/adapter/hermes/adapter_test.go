@@ -99,6 +99,56 @@ func TestVersionPatternExtractsFirstSemanticVersion(t *testing.T) {
 	}
 }
 
+func TestDetectVersionParsesStubBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("桩可执行脚本仅用于类 Unix 平台")
+	}
+	home := t.TempDir()
+	// 清空 PATH 以强制走按 home 解析的候选路径，避免依赖真实安装。
+	t.Setenv("PATH", "")
+	writeStubHermes(t, home, "#!/bin/sh\necho 'Hermes Agent v0.20.5 (2026.8.19) · build 1'\n")
+
+	version, reason := DetectVersion(home)
+	if version != "0.20.5" {
+		t.Fatalf("version = %q，reason = %q", version, reason)
+	}
+	if reason != "" {
+		t.Fatalf("成功探测不应带原因：%q", reason)
+	}
+}
+
+func TestDetectVersionFailureIncludesPathAndStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("桩可执行脚本仅用于类 Unix 平台")
+	}
+	home := t.TempDir()
+	t.Setenv("PATH", "")
+	stub := writeStubHermes(t, home, "#!/bin/sh\necho 'boom: config unreadable' >&2\nexit 3\n")
+
+	version, reason := DetectVersion(home)
+	if version != "" {
+		t.Fatalf("失败时不应猜测版本：%q", version)
+	}
+	if !strings.Contains(reason, stub) {
+		t.Fatalf("原因应包含实际使用的二进制路径 %q：%q", stub, reason)
+	}
+	if !strings.Contains(reason, "boom: config unreadable") {
+		t.Fatalf("原因应包含 stderr 摘要：%q", reason)
+	}
+}
+
+func writeStubHermes(t *testing.T, home, script string) string {
+	t.Helper()
+	path := filepath.Join(home, ".local", "bin", "hermes")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestCapabilitiesReportsDiscoveryAndUnsupportedHooks(t *testing.T) {
 	home := t.TempDir()
 	byName := map[string]adapter.Capability{}
