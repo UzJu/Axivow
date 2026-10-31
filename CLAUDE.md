@@ -1,0 +1,155 @@
+# Axivow 项目指引
+
+## 产品目标
+
+Axivow is a unified AI security platform designed to protect agents, skills, MCP integrations, and prompts. It combines security assessment, access control, threat detection, and an AI security gateway to help teams identify unsafe components, prevent prompt injection and data leakage, and govern AI interactions from development through deployment.
+
+平台围绕四类安全能力和统一治理展开：
+
+- **安全评估（Assessment）**：识别 Agent、Skill、MCP 集成和 Prompt 中的安全风险。
+- **访问控制（Access Control）**：管理 Agent 对工具、数据和集成的访问权限。
+- **威胁检测（Threat Detection）**：发现 Prompt Injection、数据泄露和不安全交互。
+- **AI 安全网关（AI Security Gateway）**：治理可接入网关的模型请求与响应。
+- **审计与治理（Audit & Governance）**：记录事件、策略决策和交互过程，支持从开发到部署的治理。
+
+Axivow 面向通用 AI Agent 安全，不是 Claude Code 专用产品。首批交付适配 Claude Code；后续可扩展 Hermes、OpenClaw 等 Agent。资产、会话、事件、策略、DLP、审计和 Backend API 必须保持 Agent 无关；产品专属发现逻辑、Hook/插件接入、事件字段和能力差异封装在各自 adapter 中。任何 Claude Code 专属事件或 Mods 细节不得成为通用领域对象的必填条件。
+
+## 仓库架构
+
+Axivow 是一个 Monorepo，包含 Agent 端点探针、Backend Control Plane 和 Web Console。Agent 与 Backend 是独立运行、构建和发布的程序，但当前共用根目录单一 Go module；它们只能通过 `api/` 中有版本的跨进程协议协作，不能互相导入对方的内部业务包。
+
+```text
+Axivow/
+├── CLAUDE.md                         # 全仓目标、边界和通用约定
+├── go.mod                            # 单一 Go module
+├── agent/
+│   ├── CLAUDE.md                     # Agent 专属约定
+│   ├── README.md
+│   ├── cmd/axivow-agent/             # 端点 Agent 入口
+│   ├── internal/
+│   │   ├── app/                      # 生命周期与依赖装配
+│   │   ├── adapter/                  # 通用 Agent adapter 契约、注册和能力模型
+│   │   ├── adapter/claudecode/       # Claude Code 首批专属接入实现
+│   │   ├── discovery/                # Agent/Skill/MCP/Plugin/端点发现
+│   │   ├── runtime/                  # Session、事件、策略执行、本地 DLP
+│   │   ├── transport/                # Backend 连接、ACK、重试、策略接收
+│   │   ├── spool/                    # 本地有界事件缓冲
+│   │   └── platform/                 # darwin、windows、linux 系统探针
+│   └── mods/claude-code/             # Claude Code Mods JS/TS adapter 源码与打包资源
+├── backend/
+│   ├── CLAUDE.md                     # Backend 专属约定
+│   ├── README.md
+│   ├── cmd/axivow-backend/           # REST API 和 Agent gRPC 服务
+│   ├── cmd/axivow-worker/            # 异步评估/扫描 Worker
+│   ├── cmd/axivow-gateway/           # 可选 AI Gateway 独立入口（规划）
+│   └── internal/
+│       ├── app/                      # 依赖装配和用例编排
+│       ├── transport/http/           # 管理 API handlers
+│       ├── transport/agentgrpc/      # Agent 控制/事件服务
+│       ├── identity/                 # OIDC、Agent 身份、RBAC
+│       ├── inventory/                # 端点、AI BOM、组件治理
+│       ├── assessment/               # Skill 检测与沙箱任务编排
+│       ├── runtime/                  # Detection、Session/Trace 分析
+│       ├── policy/                   # 策略生命周期和决策
+│       ├── gateway/                  # AI 模型请求/响应安全代理
+│       ├── audit/                    # 审计和安全响应状态
+│       ├── storage/                  # PostgreSQL 元数据、事件和 Skill 内容实现
+│       ├── jobs/                     # River 异步任务
+│       └── config/                   # Backend 配置
+├── api/
+│   ├── proto/axivow/agent/v1/        # Agent gRPC/Protobuf 协议源
+│   ├── openapi/                      # Backend 管理 API 契约（当前只有健康检查）
+│   ├── events/                       # 共享事件 Schema
+│   └── gen/                          # 生成代码，不手工修改（当前尚未生成）
+├── frontend/                         # React/TypeScript/Vite/Ant Design Console workspace
+│   ├── CLAUDE.md                     # Frontend 专属开发约定
+│   ├── apps/console/                 # Web 控制台入口和路由
+│   └── packages/                     # API Client 与共享 UI
+├── configs/                          # agent/backend/policies 配置样例
+├── deployments/docker/               # 自托管 Docker 部署骨架
+├── docs/
+│   ├── architecture/                 # 技术栈和架构决策
+│   ├── design/                       # 产品与安全设计
+│   ├── product/                      # 产品规划和用户流程
+│   ├── frontend/                     # 前端方案
+│   ├── ux/                           # 交互和视觉规范
+│   └── prototypes/                   # 可评审原型
+├── scripts/                          # 构建、生成、打包和开发脚本
+└── test/integration/                 # Agent-Backend/Gateway/Assessment 集成验证
+```
+
+上述目录是代码边界。当前仓库包含基础可运行入口和占位包，不代表资产发现、Hook/Mods、gRPC、后台任务、数据存储或安全策略已实现。Backend 是 Go 模块化单体，API Server 和 Worker 可独立进程/容器部署；执行不可信 Skill 的沙箱必须进一步隔离。
+
+技术决策：
+
+- Agent 与 Backend：[`docs/architecture/backend-stack.md`](docs/architecture/backend-stack.md)
+- Agent 分发、系统兼容与 Claude Code Hooks：[`docs/architecture/agent-distribution-and-hooks.md`](docs/architecture/agent-distribution-and-hooks.md)
+- 前端：[`docs/architecture/frontend-stack.md`](docs/architecture/frontend-stack.md)
+- 产品规划：[`docs/product/product-roadmap.md`](docs/product/product-roadmap.md)
+- 自托管容器部署：[`docs/architecture/deployment.md`](docs/architecture/deployment.md)
+
+## Agent 与 Backend 职责
+
+- `agent/cmd/axivow-agent` 负责启动探针；通用 Agent 核心经 `agent/internal/adapter/` 管理产品发现、能力协商和标准化事件，具体 AI Agent 的接入由独立 adapter 实现。首批 `adapter/claudecode/` 同时接入 Settings Hooks 和 Mods；Claude Code 的 `classic.<Event>` 只逐项作为 Go Hook 不可用时的回退。Mods JS/TS 运行时资源随 Agent 分发，不要求端点另装 Node.js。后续 Hermes、OpenClaw 等接入不得复制或改写通用策略、资产和事件核心。
+- `agent/internal/platform/{darwin,windows,linux}` 负责操作系统专属采集/控制。分别声明权限要求、可观察字段和可阻断动作；不能以一个平台的能力代表其他平台。
+- `backend/cmd/axivow-backend` 提供浏览器 REST API 和 Agent gRPC 服务；`backend/cmd/axivow-worker` 执行异步分析和扫描任务。
+- `backend/internal/` 管理人类与 Agent 身份、资产/AI BOM、Skill 检测、运行时风险、Session/Trace、平台策略、Gateway DLP、审计、Kill Switch 和 PostgreSQL 数据。
+- 不可信 Skill/Agent 测试必须交给独立沙箱运行边界；不在 API Server 或普通 Worker 进程中执行组件代码。
+- `api/proto/axivow/agent/v1/` 管 Agent 与 Backend 之间的 Protobuf/gRPC 协议；`api/openapi/` 管浏览器和 Backend 的 REST 契约；`api/events/` 放协议间共享的稳定事件 Schema。
+- `frontend/apps/console` 负责展示和发起操作，不做身份、授权、DLP 或策略决定。前端只能通过后端 API 访问数据；后端始终重新认证和授权。
+- `frontend/packages/api-client` 根据 `api/openapi/` 维护类型化 API 通信；`frontend/packages/ui` 放不耦合领域策略的共享组件。
+
+## 依赖方向与边界
+
+1. Agent 只从 `agent/cmd` 进入 `agent/internal`；Backend 只从 `backend/cmd` 进入 `backend/internal`。
+2. Agent 和 Backend 内部包不得互相 import；跨进程协议源放 `api/`，共享生成 wire types 可放 `api/gen/`；业务模型、handler 和逻辑分别放在所属模块的 `internal/`，不得把 `api/` 变成通用业务逻辑包。
+3. Agent adapter 将各产品事件映射到版本化共享协议，同时保留来源 Agent、版本、原始事件类型和 schema；未知字段不得静默丢弃。
+4. Agent 通过版本化 gRPC/Protobuf 通道上报事件并接收策略/控制；浏览器通过 OpenAPI 定义的 REST/JSON API 访问 Backend。
+5. Backend 领域代码不依赖具体 Agent、数据库传输层或模型供应商实现；通过接口和外层装配注入。
+6. OS 专属系统调用只放在 Agent 平台适配包，不能泄漏到通用领域逻辑。
+7. 不因目录存在就拆微服务；API 与 Worker 分开部署是进程隔离，不等于把每个领域拆成服务。
+
+## 通用开发约定
+
+- Go 基线为 Go 1.26.10，根目录 `go.mod` 用 `go 1.26.0` 声明语言版本并以 `toolchain go1.26.10` 锁定工具链。Go 工具链下限为 macOS 12+、Windows 10/Server 2016+、Linux amd64 kernel 3.2+；这不是全功能 Probe 的产品支持承诺，平台采集/控制 API 需按 OS 单独验证。
+- 优先使用 Go 标准库；新增依赖前检查维护状态、许可证、Go 版本和 macOS/Windows/Linux 支持矩阵，并记录用途。当前仅保留 YAML 配置解析这一项必需第三方依赖；增加其他依赖需说明具体用途和跨平台兼容性。
+- 包保持小而聚焦；错误包含必要上下文；避免全局可变状态、静默失败和隐式副作用。
+- Agent/Backend 单元测试与代码包同目录，OS 专属用例注明平台；跨进程流程放入 `test/integration/` 并使用合成数据。
+- Go 代码使用 `gofmt`；常规验证包括 `go test ./...`、`go vet ./...` 和目标构建。
+- 前端采用 React、TypeScript、Vite、Ant Design、React Router、TanStack Query、pnpm workspace；Node.js 基线为 26 LTS。详细约定见 `docs/architecture/frontend-stack.md`。
+- 前端 API 类型以 `api/openapi/` 为来源；服务端必须重新验证身份、RBAC、策略和资源访问，不能信任前端传来的角色或判定。
+- 面向用户的 CLI 和文档默认中文；协议字段、代码标识符及产品/框架专有名词保留原文。
+
+## 全局配置与多人协作约束
+
+- Axivow 自身的 Agent、Backend/Worker、Frontend 运行时及安全策略配置统一使用 YAML 文件；禁止从任何环境变量读取或覆盖 Axivow 配置，不使用 dotenv、环境变量插值或容器 `environment:` 注入。Docker Compose 编排本身也是 YAML；NGINX、PostgreSQL 等第三方组件可使用其原生配置格式，但不得用环境变量覆盖 Axivow 服务配置。
+- 命令行只允许选择配置文件路径或执行一次性操作；业务配置字段不得通过零散 CLI flags 提供。配置文件需严格校验未知字段、必填项和字段范围。
+- YAML 不存放密钥原文；使用权限受控的 Secret 文件或凭证存储，并在 YAML 中配置引用。Agent 观察第三方软件环境变量名作为资产证据不属于 Axivow 配置读取，且禁止采集凭证值。
+- 多人/多 Agent 开发必须遵守 [`docs/architecture/development-workflow.md`](docs/architecture/development-workflow.md)：先声明任务和文件所有权，不并发写同一文件，跨模块先定版本化契约，不修改未分配文件；根级文件、`go.mod`、共享 API/配置由指定负责人单写。
+- 每个任务阅读根和模块 `CLAUDE.md`，只在分配的范围内修改；完成时逐项报告变更文件、接口/配置影响、验证结果及未完成项。
+
+## 当前脚手架状态与常用命令
+
+- Agent 入口为 `agent/cmd/axivow-agent`；当前只验证进程生命周期和通用 adapter 注册骨架，Claude Code adapter 状态为 `scaffold`。
+- Backend API 当前只暴露 `/healthz` 与 `/api/v1/health` 脚手架健康检查；Worker 当前只启动并等待关闭信号。Gateway、Migrator、Protobuf gRPC 服务、数据库与队列均未实现。
+- Frontend 已有可启动的 React Console 壳、占位路由、API Client 和共享 UI 包；页面未连接实际 Backend 业务 API。
+- 本地命令：`make build-agent`、`make build-backend`、`make build-worker`；前端安装依赖后运行 `cd frontend && pnpm dev` 或 `pnpm build`。`make build` 会构建上述 Go 程序及前端。
+- 安装前端依赖需 Node.js 26 LTS、pnpm 12；网络可用后先在 `frontend/` 生成并提交 `pnpm-lock.yaml`，再使用 `pnpm install --frozen-lockfile`；不提交构建产物或 `node_modules`。
+- 新增模块前先确认接口和依赖方向；已有占位包应随真实实现替换或扩展，不要把脚手架状态误报成产品能力。
+- 部署设计以 `docs/architecture/deployment.md` 为准：Docker Engine + Compose v2，Web/API/Worker/可选 Gateway/PostgreSQL 分容器；端点 Agent 为原生安装包；不可信评测使用独立 gVisor runner。该设计尚无可运行 Compose 实现。
+
+## 安全约定
+
+- 凭证、API Key、令牌和敏感原文默认不进入普通日志、指标标签或未授权事件流。
+- Agent 对 AI Agent 运行时 Hook/Probe 实际可见的运行时事件字段尽力检测和脱敏；无法观察的字段标记为未知/未检查。Skill 资产完整内容上传是独立的授权采集流程，不应用运行时事件 DLP 改写；凭证过滤规则须避免破坏 Skill 原文的检测证据。完整模型请求/响应 DLP 由 Backend Gateway 对实际经过它的流量执行。
+- 区分检测结论、策略决定、策略下发确认和端点实际执行结果；观察不能标成阻断。
+- Skill、Prompt、Agent 名称、工具参数、事件正文均视为不可信内容。执行不可信代码须使用有明确隔离、资源限制和清理机制的沙箱。
+- 日志和运行时事件只采集完成安全目标需要的最少数据，并遵循组织配置的访问控制和保留期限；完整 Skill 内容属于独立受控资产，按 Skill 内容保留与删除策略管理。
+- 对无法检查、未确认或不支持的状态明确表达，不静默当作安全通过。
+
+## 文档与目录维护
+
+- Agent、Backend、Frontend 特有约定分别维护在对应目录的 `CLAUDE.md`，与本文件边界保持一致。
+- 技术和模块边界变化时更新 `docs/architecture/`；产品与安全要求维护在 `docs/product/`、`docs/design/`；前端方案、UX 和原型分别维护在对应目录。
+- Endpoint Agent 源码放在 `agent/`；Control Plane 与 Worker 放在 `backend/`；共享协议放在 `api/`；控制台源码放在 `frontend/`；Docker 部署定义放在 `deployments/docker/`。
+- 多人/多 Agent 的文件所有权、接口先行与集成流程以 [`docs/architecture/development-workflow.md`](docs/architecture/development-workflow.md) 为准。

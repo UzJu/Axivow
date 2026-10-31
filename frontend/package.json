@@ -1,0 +1,13 @@
+{
+  "name": "@axivow/frontend-workspace",
+  "private": true,
+  "packageManager": "pnpm@12.16.0",
+  "engines": {
+    "node": ">=26.0.0 <27"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @axivow/console dev",
+    "build": "pnpm --filter @axivow/console build",
+    "typecheck": "pnpm --filter @axivow/console typecheck"
+  }
+}

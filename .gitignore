@@ -21,12 +21,22 @@ profile.cov
 # Dependency directories (remove the comment below to include it)
 # vendor/
 
+# Build output
+/bin/
+/frontend/node_modules/
+/frontend/**/node_modules/
+/frontend/apps/console/dist/
+/frontend/**/.tmp/
+*.tsbuildinfo
+
 # Go workspace file
 go.work
 go.work.sum
 
 # env file
 .env
+.env.*
+!.env.example
 
 # Editor/IDE
 # .idea/

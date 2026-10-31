@@ -1,0 +1,53 @@
+# Endpoint Agent 开发约定
+
+本目录只实现安装在用户端点的 Agent/Probe。产品边界和通用规范继承根目录 `CLAUDE.md`；整体协议和依赖选型见 `docs/architecture/backend-stack.md`。
+
+## 配置与协作约束
+
+- Agent 运行配置只从显式指定的 YAML 文件加载；禁止 `os.Getenv`、`os.LookupEnv`、环境变量覆盖、dotenv 和 `${VAR}` 插值。CLI flag 仅用于指定配置文件路径或执行一次性操作。
+- Endpoint Agent 是 macOS/Windows/Linux 原生程序，不放入 Control Plane Docker Compose。容器部署仅用于平台服务和隔离评测 runner；Agent 发布/安装边界见 [`docs/architecture/deployment.md`](../docs/architecture/deployment.md)。
+- 新增 Agent 配置必须同时更新 YAML schema/Go 类型、`configs/agent.yaml`、严格字段及范围校验、安装/升级/卸载行为和本文档；不要在 Agent 内硬编码可部署配置。
+- Secret 只允许通过 YAML 引用权限受限文件或受控凭证存储，不得写入 YAML 示例或普通日志。
+- Agent 开发者只拥有 `agent/` 内分配给自己的文件；涉及根级文件、`go.mod`、`api/`、共享配置时先与集成/契约负责人确认文件所有权及协议，再动手修改。
+- 多 Agent 并行时每个 Agent 只写被明确分配且不重叠的文件集合，不改其他负责人的工作区文件；协作细则见 [`docs/architecture/development-workflow.md`](../docs/architecture/development-workflow.md)。
+
+## Agent 通用性原则
+
+- Axivow Agent 面向多种 AI Agent 产品。Claude Code 是首批 adapter；Hermes、OpenClaw 等后续产品应通过新增 adapter 接入，不得把 Agent 核心实现成 Claude Code 专用客户端。
+- `internal/adapter/` 定义通用发现、能力协商、Session、标准事件、策略执行接口；每个具体产品 adapter 单独维护其版本探测、配置发现、Hooks/插件/可视接入和原始 schema。未来 adapter 不能直接互相依赖。
+- 通用事件信封至少保留产品类型/版本、adapter 版本、运行表面、原生事件名/版本、原生 Session/Agent/工具 ID、标准化字段和原始扩展字段。未知数据保持可回放，不能假设不同 Agent 的事件语义完全相同。
+- 能力按 Agent 产品、客户端版本、运行表面、事件和动作粒度声明；Observe、改写、阻断分别报告。某产品缺少某能力不能关闭其他产品或其他事件的能力。
+
+## 责任边界
+
+- Agent 扫描本机 AI Agent、Skill、MCP、Plugin、Prompt 配置和模型端点证据；敏感凭证值默认不采集。Skill 完整内容上传是独立的资产采集流程，按平台授权原样上传供检测，不属于运行时事件 DLP 处理对象。
+- Claude Code adapter 必须同时实现 Settings/command Hooks 的 Go handler 与 Mods API 的 JS/TS plugin adapter。Go handler 主接经典事件；Mods adapter 接入公开的 Mods 事件与 API 方法。`classic.<Event>` 仅作 Go Hook 无法注册时的逐事件回退，同一原生事件不得重复启用。其他 AI Agent 的扩展点按各自 adapter 契约接入，不能复用 Claude 专属事件假设。
+- Claude Code Mods adapter 是 Agent 的受控端点组件：随 Agent 安装、签名、版本化、健康检查、远程升级和卸载；以可审阅的 ES module 形式安装为 Claude Code 插件。Agent 的安装/修复/卸载只增量管理 Axivow 自己的插件和 Hook 注册，绝不覆盖其他插件或用户配置。它使用 Claude Code 自带的受限 Mods runtime，不要求端点单独安装 Node.js。
+- Claude Code 能力探测按客户端版本和运行表面（CLI、Desktop、VS Code）逐事件进行；其他 Agent adapter 使用对应产品版本/运行表面能力目录。客户端不支持某事件时，只将该项标记不可用，其他事件和 Agent 产品继续工作；不能把“已装 adapter”计为所有事件已生效。
+- Agent Hooks/Mods 事件与 OS Probe 证据分层。每个 Agent adapter 负责其产品暴露的生命周期事件；平台适配器负责操作系统可见的进程、文件、网络和权限信息。
+- Claude Code Mods hook 只做轻量解析、事件封装和必要的同步门禁。同步策略决策经本地、认证的 Agent IPC 完成，不等待 Backend 网络；观察数据走有界异步缓冲。IPC 传输需在原型阶段验证 Mods sandbox 的 loopback/`$.http.fetch` 或 CLI-only `$.process.run` 能力及超时语义，再锁定实现；绝不通过公网中转端点事件。
+- 对 Mods 超时、异常、Agent 不在线和客户端跳过 Hook 的行为按事件类型明确记录；只有已验证的同步控制点才可阻断。Observe 模式继续采集可见事件；Block 模式不可将 adapter/Agent 故障伪报成已阻断。
+- 本地只执行已验证、已确认并适用于当前版本/OS 的策略；向平台报告策略版本、接收确认和实际执行结果。
+- 发往 Backend 前，对任一 AI Agent adapter/Probe 实际可见的运行时事件数据尽力执行 DLP 和凭证过滤；不能把不可见字段标成已检查。该脱敏不得静默改写独立上传的 Skill 原文。
+- 事件先写入有界本地缓冲，按 Backend ACK 续传；队列空间、保留时间、重试间隔和磁盘用量必须受限。
+
+## 代码结构约定
+
+- `cmd/axivow-agent/` 只负责读取配置、装配模块、启动服务和优雅退出。
+- 当前 `cmd/axivow-agent/` 与 `internal/app/` 仅提供版本输出、启动/信号退出流程；尚未扫描端点、安装 Hook/Mods、采集运行时事件或连接 Backend。
+- `internal/adapter/` 定义通用描述、安装实例、能力状态、事件信封和 adapter 注册表；产品特定接入放在 `internal/adapter/<product>/`。`internal/adapter/claudecode/` 目前只注册 Claude Code 元数据，生命周期标注 `scaffold`。
+- `mods/claude-code/` 当前仅有设计说明；后续 JS/TS 插件源代码、清单、构建与签名资源归此目录管理，并与 Go Agent 统一版本和卸载生命周期。
+- `internal/{discovery,runtime,transport,spool}/` 目前为职责占位包；不应仅因目录存在就推断相关能力已经工作。
+- Agent 配置样例位于仓库根目录 `configs/agent.yaml`；入口已通过 `--config` 加载 YAML，缺文件、未知字段或非法 endpoint 都会使启动失败。
+- OS 专属代码位于 `internal/platform/{darwin,windows,linux}/`，通过平台构建约束隔离；通用逻辑不得依赖系统专属包。
+- Agent 只依赖 `api/` 共享协议和 Agent 内部包；绝不导入 `backend/internal/`。
+- 不在 Agent 中实现平台身份/审批的最终权威逻辑；平台策略由 Backend 管理，Agent 执行已确认版本。
+- 安装、升级、卸载和服务管理必须可观察、幂等；Agent 支持单命令引导安装、平台远程下发升级、失败回滚和完整本机卸载。卸载移除 Agent 自有服务、程序、凭证、缓存/队列/日志和各 adapter 安装的接入组件，只保留用户及平台明确要求保留的数据，且不得删除无关用户配置。Claude Code 的分发和 Mods 细节见 [`docs/architecture/agent-distribution-and-hooks.md`](../docs/architecture/agent-distribution-and-hooks.md)。
+
+## 验证要求
+
+- 每个 OS Adapter 声明编译目标、最小 OS 版本、所需权限、采集字段、阻断能力和已知缺口。
+- 每个平台至少验证安装、注册、心跳、事件 ACK/断线续传、策略同步、Observe/Block 配置、远程升级回滚和无 Axivow 本地残留的卸载清理路径。
+- Go 工具链基线对应最低 macOS 12、Windows 10/Server 2016、Linux kernel 3.2；Probe 使用的原生系统 API 可能要求更高版本，需在兼容矩阵中注明并实机验证。
+- 不在未验证 Settings Hook/Mods/Probe 控制点时声称已成功阻断；区分策略下发、adapter 决策、端点确认和效果验证。
+- 本地构建：在仓库根目录运行 `go build ./agent/cmd/axivow-agent`；跨平台构建需显式设置 `GOOS`、`GOARCH`，并为每个平台单独验证。
