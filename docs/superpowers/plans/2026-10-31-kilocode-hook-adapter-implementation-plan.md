@@ -189,7 +189,7 @@
   8. `event` 只收到同 directory 事件；`session.status` 与 `session.idle` 都出现。
   9. `KILO_PURE=1`/删除插件后 agent 正常运行且无 Axivow 事件。
   10. `~/.config/kilo/plugin` 在 macOS/Windows 的实际路径；VS Code 场景插件运行在 `kilo serve` 进程。
-- [ ] **Step 5: 固化门禁结论**：把 1–10 的结果写进文档“实机验证记录”，记录 Kilo 版本、surface、server PID/serverUrl、操作系统。若第 2/3 项不成立，停止本计划并回到设计评审；若仅路径/Windows 项不成立，降级为 CLI 已支持、VS Code/Windows 标 `unknown`。
+- [ ] **Step 5: 固化门禁结论**：把 1–10 的结果写进文档“实机验证记录”，记录 Kilo 版本、surface、操作系统；`kilo run` 为进程内运行，server PID/serverUrl 不适用时如实标注。若第 2/3 项不成立，停止本计划并回到设计评审；若仅路径/Windows 项不成立，降级为 CLI 已支持、VS Code/Windows 标 `unknown`。
 
 **验证：** `python3 -m json.tool` 逐个校验夹具；文档内所有链接可达；实机记录非空。
 
@@ -308,7 +308,7 @@ integrations:
   - `hook:tool.execute.after`：supported，Actions `observe`、`redact`，Reason 写“不能阻止已执行副作用；MCP 输出不盲写”。
   - `hook:chat.message`：supported，Actions `observe`。
   - `hook:command.execute.before`：supported，Actions `observe`，Reason 写“模板 shell 已在 hook 前执行”。
-  - `hook:experimental.session.compacting`：supported，Actions `observe`，标 experimental。
+  - `hook:experimental.session.compacting`：unknown，Actions `observe`，Reason 写“VM 未单独实测 experimental hook；只声明观察接口存在”。
   - `hook:event`：supported，Actions `observe`，Reason 写“fire-and-forget、同 directory、不保证完整”；具体事件在能力 Reason 或事件目录中逐项列出，不使用通配符能力名。
   - `hook:permission.ask`：unsupported，Reason 写“Kilo 7.3.0+ 运行时未接线”。
   - `hook:fail_closed`、`hook:integrity`、`hook:coverage:user_shell`、`hook:coverage:skill_shell`、`hook:coverage:pty`：unsupported，逐项写原因。
@@ -353,7 +353,7 @@ integrations:
   - `plugin.loaded` → `plugin_version`、`surface`。
   - `experimental.session.compacting` → 只记录 session id。
   - 未在白名单的事件直接丢弃并计 `dropped_events`，不写 spool。
-- [ ] **Step 5: 实现 DLP 与策略**：调用 `runtime.ScrubFieldsWithFor(policy.DetectorSet, "kilocode", fields)`；`runtime.Decide` 只在 `synchronousEventForProduct("kilocode", event)` 为真时可能 deny；`redactableEventForProduct` 为真时才生成改写载荷。
+- [ ] **Step 5: 实现 DLP 与策略**：调用 `runtime.ScrubFieldsWithFor(policy.DetectorSet(), "kilocode", fields)`；`runtime.Decide` 只在 `synchronousEventForProduct("kilocode", event)` 为真时可能 deny；`redactableEventForProduct` 为真时才生成改写载荷。
 - [ ] **Step 6: 实现决策输出**：只在同步事件写 stdout；`allow` 输出空对象或 `{"decision":"allow"}`；`deny` 输出 `reason` 和 `rule_id`；`redact` 输出完整 `args`/`output`。错误原因不得包含命中的 secret 原文。
 - [ ] **Step 7: 运行测试**：`go test ./agent/internal/adapter/kilocode -v`。
 
@@ -546,7 +546,7 @@ export default {
   - 普通工具调用产生 before/after 事件；拒绝策略使工具失败且 session 继续。
   - 参数改写实际生效（仅原地）。
   - `permission.ask` 不出现；`permission.asked/replied` 被观察。
-- [ ] **Step 4: 实机验收（VS Code）**：在 VS Code 中打开工作区，确认插件由 `kilo serve` 加载；事件 surface 至少有一次被识别为 `vs-code`；多窗口下 session 不串线；记录 server PID/serverUrl 归属。
+- [ ] **Step 4: 实机验收（VS Code）**：在 VS Code 中打开工作区，确认插件由 `kilo serve` 加载；事件 surface 至少有一次被识别为 `vs-code`；多窗口下 session 不串线；记录 surface 与 sessionID。首期不采集 server 身份，无法判断归属时标 `unknown`。
 - [ ] **Step 5: 失败模式验证**：删除插件、`KILO_PURE=1`、helper 停止、CLI 回退超时；确认能力状态变为 `unknown`/`unsupported`，事件中有 `AxivowHelperUnavailable` 或 `fallback_failures`，不出现“已保护”假象。
 - [ ] **Step 6: 平台记录**：macOS 必测；Windows/Linux 若未执行，在文档和发布说明中明确标 `unknown`，不得写“全平台支持”。
 - [ ] **Step 7: 完整验证**：`gofmt -l agent`、`go test ./agent/...`、`go vet ./agent/...`、`go build ./agent/cmd/axivow-agent`、`node --check agent/mods/kilocode/plugin.js`。
@@ -610,7 +610,7 @@ export default {
 | 插件是进程内任意代码 | 恶意/冲突插件可读 provider key、env、auth store，覆盖 Axivow 改写 | 只装全局自有插件；插件最小化、无依赖、无内容日志；不读取 provider/config；关键 enforcement 放 Gateway/OS |
 | 项目级 `.kilo/plugin` 自动执行 | 恶意仓库可 RCE，且项目插件在全局插件之后加载，可撤销 Axivow 改写 | Axivow 不写项目目录；发现项目插件文件并标风险资产；文档提示 workspace trust |
 | 事件不完整/无序/不保证送达 | 审计不能声称完整 | `event` 仅作补充观察；能力表写 fire-and-forget、同 directory；关键事件用 hook 而非总线 |
-| 多窗口/多实例归属 | session 串线或重复计数 | 上报 surface + serverUrl/PID + sessionID；`kilocode-runtime.json` 记录实例；多窗口实机验证 |
+| 多窗口/多实例归属 | session 串线或重复计数 | 上报 surface + sessionID；首期不采集 server 身份，无法判断时标 `unknown`；多窗口实机验证 |
 | MCP after 形状不一致 | 盲写会破坏 MCP 结果 | 只有含 `title/output/metadata` 时改写；否则只观察并计数 |
 | 版本/上游漂移 | hook 名称或语义变化导致失效 | 最低 7.8.0；能力表带 product version；升级回归清单；不 import `@kilocode/plugin` |
 | Windows/macOS 路径差异 | 插件装错目录导致不加载 | Task 1 实机确认；YAML `plugin_dir` 覆盖；未验证平台标 unknown |
