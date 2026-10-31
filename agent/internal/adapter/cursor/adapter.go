@@ -201,32 +201,6 @@ func versionFromInfoPlist(path string) string {
 	}
 }
 
-// Capabilities reports only what this adapter can actually do today: version
-// probing and read-only asset discovery. Hook capabilities arrive in Task 7.
-func Capabilities(home string) []adapter.Capability {
-	version, versionReason := DetectVersion(home)
-	state := adapter.CapabilitySupported
-	if version == "" {
-		state = adapter.CapabilityUnknown
-	}
-	return []adapter.Capability{
-		{
-			Name:           "cursor.version",
-			State:          state,
-			Reason:         versionReason,
-			ProductVersion: version,
-			Surface:        "unknown",
-		},
-		{
-			Name:    "discovery:assets",
-			State:   adapter.CapabilitySupported,
-			Reason:  "只读发现 hooks.json、mcp.json、extensions 清单、项目 rules 与 AGENTS.md",
-			Actions: []string{"observe"},
-			Surface: "unknown",
-		},
-	}
-}
-
 // ProjectState 记录一个项目根的安装结果与仓库可见性。
 type ProjectState struct {
 	Root       string `json:"root"`
@@ -255,8 +229,13 @@ type IntegrationState struct {
 	Skipped        []SkippedRoot  `json:"skipped"`
 	HooksHash      string         `json:"hooks_hash"`
 	GitTracked     string         `json:"git_tracked"`
-	Reason         string         `json:"reason,omitempty"`
-	InstalledAt    time.Time      `json:"installed_at"`
+	// Integrity 是写入状态时的完整性快照；能力上报会重新校验当前文件。
+	Integrity string `json:"integrity,omitempty"`
+	// LastHookEventAt 在 HandleHook 首次（随后每分钟至多一次）成功处理事件后
+	// 更新，用于把 hook:runtime 从 pending_review 转为 supported。
+	LastHookEventAt *time.Time `json:"last_hook_event_at,omitempty"`
+	Reason          string     `json:"reason,omitempty"`
+	InstalledAt     time.Time  `json:"installed_at"`
 }
 
 // NewIntegrationState builds the marker written after an install attempt.
@@ -291,14 +270,65 @@ func ReadIntegrationState(path string) (*IntegrationState, error) {
 	return &state, nil
 }
 
+// integrationStateLockSuffix 是状态文件锁后缀；安装器与 Hook 进程用它串行化
+// 读-改-写，避免 last_hook_event_at 覆盖安装结果或反向覆盖。
+const integrationStateLockSuffix = ".lock"
+
 // WriteIntegrationState writes (or refreshes) the Axivow-owned state file.
 //
 // 该文件不含密钥，并且安装者与 Cursor hook 进程可能是不同用户：文件用 0644、
 // 目录用 0755，与策略缓存权限一致。两种权限都显式 Chmod，不受 umask 影响。
+// 写入在排他文件锁内完成，和 Hook 进程的 last_hook_event_at 更新互不覆盖。
 func WriteIntegrationState(path string, state IntegrationState) error {
 	if path == "" {
 		return nil
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	release, err := acquireFileLock(path + integrationStateLockSuffix)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if state.Integrity == "" {
+		state.Integrity = computeIntegrity(&state)
+	}
+	return writeIntegrationState(path, state)
+}
+
+// UpdateIntegrationState 在排他锁内读取并修改现有状态文件。mutate 返回 false
+// 表示无需写回。状态文件缺失或损坏时返回错误，由调用方决定是否忽略；Hook
+// 证据更新不得因此创建状态文件或覆盖安装记录。
+func UpdateIntegrationState(path string, mutate func(*IntegrationState) bool) error {
+	if path == "" {
+		return nil
+	}
+	// 不创建目录：Hook 证据更新不得无中生有地留下状态目录或文件。
+	if _, err := os.Stat(filepath.Dir(path)); err != nil {
+		return err
+	}
+	release, err := acquireFileLock(path + integrationStateLockSuffix)
+	if err != nil {
+		return err
+	}
+	defer release()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var state IntegrationState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return fmt.Errorf("解析 Cursor 集成状态 %q: %w", path, err)
+	}
+	if !mutate(&state) {
+		return nil
+	}
+	return writeIntegrationState(path, state)
+}
+
+// writeIntegrationState 执行实际写入；调用方必须已持有状态锁。
+func writeIntegrationState(path string, state IntegrationState) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -335,8 +365,30 @@ func RemoveIntegrationState(path string) error {
 	if path == "" {
 		return nil
 	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	release, err := acquireFileLock(path + integrationStateLockSuffix)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
+}
+
+// HooksFiles 返回状态记录的用户级与项目级 hooks.json 路径，用于完整性校验。
+func (s *IntegrationState) HooksFiles() []string {
+	paths := make([]string, 0, 1+len(s.Projects))
+	if s.UserPath != "" {
+		paths = append(paths, s.UserPath)
+	}
+	for _, project := range s.Projects {
+		if project.Path != "" {
+			paths = append(paths, project.Path)
+		}
+	}
+	return paths
 }

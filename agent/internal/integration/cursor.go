@@ -106,7 +106,11 @@ func (*Cursor) Descriptor() adapter.Descriptor { return cursor.New().Descriptor(
 
 func (*Cursor) InstanceID(home string) string { return cursor.CursorInstanceID(home) }
 
-func (*Cursor) Capabilities(home string) []adapter.Capability { return cursor.Capabilities(home) }
+// Capabilities reads the recorded install state (scope/enabled/version/integrity)
+// from the Axivow-owned marker instead of probing cursor-agent on every report.
+func (c *Cursor) Capabilities(home string) []adapter.Capability {
+	return cursor.CapabilitiesFor(home, c.Settings().StatePath)
+}
 
 func (*Cursor) Discover(ctx context.Context, home string, workspaces []string) inventory.Snapshot {
 	return cursordiscovery.Discover(ctx, cursordiscovery.Options{Home: home, Workspaces: workspaces})
@@ -318,6 +322,7 @@ func (c *Cursor) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Po
 	}
 	return cursor.HandleHookWithOptions(stdin, stdout, policy, spoolPath, instanceID, cursor.RuntimeOptions{
 		RedactAllowUpdatedInput: settings.RedactAllowUpdatedInput,
+		StatePath:               settings.StatePath,
 	})
 }
 
