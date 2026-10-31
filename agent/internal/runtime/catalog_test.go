@@ -233,6 +233,35 @@ func TestKiloCatalogRegistersEvents(t *testing.T) {
 	}
 }
 
+func TestRegisteredEventsForKilo(t *testing.T) {
+	// RegisteredEventsFor 是只读查询：返回排序副本，修改结果不得影响事件目录。
+	got := RegisteredEventsFor("kilocode")
+	want := registeredEvents(t, "kilocode")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("RegisteredEventsFor(kilocode) = %v，期望 %v", got, want)
+	}
+	if !sort.StringsAreSorted(got) {
+		t.Fatalf("RegisteredEventsFor 结果必须排序: %v", got)
+	}
+	if len(got) == 0 {
+		t.Fatal("kilocode 事件目录不应为空")
+	}
+
+	original := append([]string(nil), got...)
+	got[0] = "axivow.test.mutated"
+	again := RegisteredEventsFor("kilocode")
+	if !reflect.DeepEqual(again, original) {
+		t.Fatalf("修改返回值影响了事件目录: %v，期望 %v", again, original)
+	}
+
+	if events := RegisteredEventsFor("axivow-test-unknown-product"); events != nil {
+		t.Fatalf("未注册产品应返回 nil，得到 %v", events)
+	}
+	if events := RegisteredEventsFor(""); events != nil {
+		t.Fatalf("空产品名应返回 nil，得到 %v", events)
+	}
+}
+
 func TestKiloSynchronousControlPointIsToolBeforeOnly(t *testing.T) {
 	// R13：tool.execute.before 是 Kilo 唯一已验证的同步阻断点。
 	got := synchronousEvents(t, "kilocode")

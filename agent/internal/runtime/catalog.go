@@ -112,6 +112,27 @@ func RegisterProductEvents(product string, events, synchronous []string) {
 	catalogs[product] = catalog
 }
 
+// RegisteredEventsFor 返回某产品已注册事件名的排序副本。未注册的产品返回
+// nil。调用方修改返回值不会影响事件目录；该函数只读，不改变注册状态。
+func RegisteredEventsFor(product string) []string {
+	product = strings.TrimSpace(product)
+	if product == "" {
+		return nil
+	}
+	catalogMu.RLock()
+	defer catalogMu.RUnlock()
+	catalog, ok := catalogs[product]
+	if !ok {
+		return nil
+	}
+	names := make([]string, 0, len(catalog.events))
+	for name := range catalog.events {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // knownEventForAnyProduct 判断事件是否在任一已注册产品的事件目录中。
 func knownEventForAnyProduct(name string) bool {
 	catalogMu.RLock()
