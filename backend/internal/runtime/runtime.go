@@ -76,10 +76,27 @@ type SessionFilter struct {
 	Status       SessionStatus
 }
 
+// Event 是待摄入的运行时事件（幂等键 installation_id + event_id）。
+type Event struct {
+	InstallationID  string
+	EndpointID      string
+	EventID         string
+	Sequence        int64
+	AgentProduct    string
+	Surface         string
+	NativeEventName string
+	NormalizedJSON  []byte
+	NativePayload   []byte
+	ObservedAt      time.Time
+}
+
 // Store is the persistence port for runtime sessions and control actions.
 type Store interface {
 	ListSessions(ctx context.Context, orgID, cursor string, limit int, filter SessionFilter) ([]Session, string, error)
 	GetAgentSession(ctx context.Context, orgID, sessionID string) (Session, error)
+
+	// IngestEvents 幂等写入运行时事件，返回实际新写入的数量（重复事件被忽略）。
+	IngestEvents(ctx context.Context, orgID string, events []Event) (int, error)
 
 	CreateAction(ctx context.Context, orgID string, a Action) (Action, error)
 	GetAction(ctx context.Context, orgID, actionID string) (Action, error)
