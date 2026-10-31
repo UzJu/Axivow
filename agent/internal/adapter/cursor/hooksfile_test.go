@@ -271,10 +271,14 @@ func TestHooksFileUninstallRemovesOnlyOwnedEntries(t *testing.T) {
 func TestHooksFileUninstallDeletesAxivowCreatedFileAndDirectory(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), ".cursor")
 	path := filepath.Join(dir, "hooks.json")
-	if err := InstallHooks(path, testExe, testConfig, hooksTestOptions()); err != nil {
-		t.Fatalf("InstallHooks: %v", err)
+	created, err := InstallHooksRecording(path, testExe, testConfig, hooksTestOptions())
+	if err != nil {
+		t.Fatalf("InstallHooksRecording: %v", err)
 	}
-	if err := UninstallHooks(path); err != nil {
+	if len(created) != 2 {
+		t.Fatalf("新建安装应记录 hooks.json 与 .cursor 目录，实际 %v", created)
+	}
+	if err := UninstallHooks(path, created...); err != nil {
 		t.Fatalf("UninstallHooks: %v", err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -282,6 +286,34 @@ func TestHooksFileUninstallDeletesAxivowCreatedFileAndDirectory(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("空 .cursor 目录应被删除，stat err = %v", err)
+	}
+}
+
+// TestHooksFileUninstallKeepsPreexistingVersionOnlyFile：用户预存的仅 version
+// 文件在卸载后必须保留，即使它不再包含任何自有条目。
+func TestHooksFileUninstallKeepsPreexistingVersionOnlyFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".cursor")
+	path := filepath.Join(dir, "hooks.json")
+	writeHooksJSON(t, path, `{"version":1}`)
+	created, err := InstallHooksRecording(path, testExe, testConfig, hooksTestOptions())
+	if err != nil {
+		t.Fatalf("InstallHooksRecording: %v", err)
+	}
+	if len(created) != 0 {
+		t.Fatalf("文件与目录已存在时不得记录为创建，实际 %v", created)
+	}
+	if err := UninstallHooks(path, created...); err != nil {
+		t.Fatalf("UninstallHooks: %v", err)
+	}
+	root, hooks := decodeHooksDocument(t, path)
+	if got := string(root["version"]); got != "1" {
+		t.Fatalf("用户预存的仅 version 文件被删除或改写: version=%s", got)
+	}
+	if len(hooks) != 0 {
+		t.Fatalf("卸载后不应残留 hooks 条目: %v", hooks)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("用户目录不应被删除: %v", err)
 	}
 }
 
@@ -397,6 +429,31 @@ func TestHooksFileVerifyStatuses(t *testing.T) {
 	writeHooksJSON(t, path, `{"version":1,"hooks":{"preToolUse":[{"command":"user-script"}]}}`)
 	if got, err := VerifyHooks(path, hash); err != nil || got != VerifyForeign {
 		t.Fatalf("无自有条目状态 = %q, err = %v", got, err)
+	}
+
+	// 同一事件出现多个自有条目：安装器保证恰好一条，重复说明文件被改写。
+	dupPath := filepath.Join(t.TempDir(), ".cursor", "hooks.json")
+	managed, err := json.Marshal(hookEntry{
+		Command: hookCommand(testExe, testConfig, "preToolUse"), Timeout: 10, FailClosed: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeHooksJSON(t, dupPath, `{"version":1,"hooks":{"preToolUse":[`+string(managed)+`,`+string(managed)+`]}}`)
+	if got, err := VerifyHooks(dupPath, hash); err != nil || got != VerifyModified {
+		t.Fatalf("重复自有条目状态 = %q, err = %v，期望 modified", got, err)
+	}
+
+	// 文件无法解析或 version 不是 1：无法证明是本安装器写的，归为 foreign。
+	corruptPath := filepath.Join(t.TempDir(), ".cursor", "hooks.json")
+	writeHooksJSON(t, corruptPath, `{ not json`)
+	if got, err := VerifyHooks(corruptPath, hash); err != nil || got != VerifyForeign {
+		t.Fatalf("损坏文件状态 = %q, err = %v，期望 foreign", got, err)
+	}
+	versionPath := filepath.Join(t.TempDir(), ".cursor", "hooks.json")
+	writeHooksJSON(t, versionPath, `{"version":2,"hooks":{"preToolUse":[`+string(managed)+`]}}`)
+	if got, err := VerifyHooks(versionPath, hash); err != nil || got != VerifyForeign {
+		t.Fatalf("version=2 文件状态 = %q, err = %v，期望 foreign", got, err)
 	}
 }
 

@@ -35,7 +35,11 @@ const (
 )
 
 // VerifyHooks 区分 ok/missing/modified/foreign。expectedHash 由
-// ExpectedHooksHash 生成；文件存在但没有任何 Axivow 条目时为 foreign。
+// ExpectedHooksHash 生成。判定精度：
+//   - 文件无法解析或 version 不是 1：foreign（无法证明是本安装器写的）；
+//   - 没有任何 Axivow 条目：foreign；
+//   - 同一事件出现多个自有条目：modified（安装器保证每事件恰好一条）；
+//   - 期望哈希不一致：modified。
 func VerifyHooks(path, expectedHash string) (string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -46,21 +50,29 @@ func VerifyHooks(path, expectedHash string) (string, error) {
 	}
 	_, hooks, err := parseHooksDocument(data)
 	if err != nil {
-		return "", err
+		return VerifyForeign, nil
 	}
 	actual := map[string]hookEntry{}
+	counts := map[string]int{}
 	for event, entries := range hooks {
 		for _, raw := range entries {
 			entry, ok := parseHookEntry(raw)
 			if !ok || !isAxivowHookEntry(entry) {
 				continue
 			}
-			actual[event] = entry
-			break
+			counts[event]++
+			if counts[event] == 1 {
+				actual[event] = entry
+			}
 		}
 	}
 	if len(actual) == 0 {
 		return VerifyForeign, nil
+	}
+	for _, count := range counts {
+		if count > 1 {
+			return VerifyModified, nil
+		}
 	}
 	if expectedHash == "" || hashHookEntries(actual) != expectedHash {
 		return VerifyModified, nil

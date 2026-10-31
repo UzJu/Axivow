@@ -195,10 +195,11 @@ type cursorIntegrationStateJSON struct {
 		Root   string `json:"root"`
 		Reason string `json:"reason"`
 	} `json:"skipped"`
-	HooksHash   string `json:"hooks_hash"`
-	GitTracked  string `json:"git_tracked"`
-	Reason      string `json:"reason"`
-	InstalledAt string `json:"installed_at"`
+	HooksHash    string   `json:"hooks_hash"`
+	GitTracked   string   `json:"git_tracked"`
+	CreatedPaths []string `json:"created_paths"`
+	Reason       string   `json:"reason"`
+	InstalledAt  string   `json:"installed_at"`
 }
 
 func TestCursorInstallWritesUserAndProjectHooks(t *testing.T) {
@@ -425,6 +426,51 @@ func TestCursorUninstallRemovesInstalledHooks(t *testing.T) {
 	}
 }
 
+// TestCursorReinstallKeepsCreatedPathsForUninstall：重复安装时 hooks.json 已存在，
+// 创建路径必须沿用上一轮记录，否则卸载会留下本安装器建的仅 version 文件。
+func TestCursorReinstallKeepsCreatedPathsForUninstall(t *testing.T) {
+	fakeCursorAgent(t, "3.2.16")
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	root := t.TempDir()
+	a := NewCursor()
+	a.Configure(testCursorSettings())
+	paths := a.Paths(home, stateDir)
+	install := func() error {
+		return a.Install(InstallOptions{
+			Home:             home,
+			ExePath:          "/opt/axivow/bin/axivow-agent",
+			AxivowConfigPath: "/etc/axivow/agent.yaml",
+			ProductStatePath: paths.ProductStatePath,
+			Workspaces:       []string{root},
+		})
+	}
+	for round := 1; round <= 2; round++ {
+		if err := install(); err != nil {
+			t.Fatalf("第 %d 次 Install: %v", round, err)
+		}
+	}
+	state := readCursorState(t, paths.ProductStatePath)
+	if len(state.CreatedPaths) == 0 {
+		t.Fatal("重复安装后状态必须保留创建路径")
+	}
+	if err := a.Uninstall(UninstallOptions{
+		Home:             home,
+		ProductStatePath: paths.ProductStatePath,
+		Workspaces:       []string{root},
+	}); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	for _, path := range []string{
+		filepath.Join(home, ".cursor", "hooks.json"),
+		filepath.Join(root, ".cursor", "hooks.json"),
+	} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("重复安装后卸载应删除本安装器建的文件 %q，stat err = %v", path, err)
+		}
+	}
+}
+
 func TestCursorInstallDisabledPreservesPreviousPathsForUninstall(t *testing.T) {
 	fakeCursorAgent(t, "3.2.16")
 	home := t.TempDir()
@@ -484,6 +530,50 @@ func TestCursorInstallDisabledPreservesPreviousPathsForUninstall(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("Uninstall 必须按历史状态清理 %q，stat err = %v", path, err)
 		}
+	}
+}
+
+// TestCursorInstallReportsScopeCleanupFailure：scope 收紧时旧层清理失败必须进入
+// 安装结果，不能吞错后仍报告干净的安装。
+func TestCursorInstallReportsScopeCleanupFailure(t *testing.T) {
+	fakeCursorAgent(t, "3.2.16")
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	root := t.TempDir()
+	a := NewCursor()
+	settings := testCursorSettings()
+	settings.Scope = "project"
+	a.Configure(settings)
+	paths := a.Paths(home, stateDir)
+
+	userPath := filepath.Join(home, ".cursor", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(userPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userPath, []byte("{ not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := cursor.NewIntegrationState("3.2.16")
+	previous.Enabled = true
+	previous.Scope = "both"
+	previous.UserPath = userPath
+	if err := cursor.WriteIntegrationState(paths.ProductStatePath, previous); err != nil {
+		t.Fatal(err)
+	}
+
+	err := a.Install(InstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/bin/axivow-agent",
+		AxivowConfigPath: "/etc/axivow/agent.yaml",
+		ProductStatePath: paths.ProductStatePath,
+		Workspaces:       []string{root},
+	})
+	if err == nil {
+		t.Fatal("旧用户级层清理失败时 Install 必须返回错误")
+	}
+	outcome := a.LastInstallOutcome()
+	if outcome.Status != InstallStatusPartial || !strings.Contains(outcome.Reason, userPath) {
+		t.Fatalf("清理失败结果 = %+v，期望 partial 且包含路径 %s", outcome, userPath)
 	}
 }
 
@@ -597,22 +687,16 @@ func TestCursorHookGateUsesRecordedState(t *testing.T) {
 
 // TestCursorInstallProbeFailureKeepsRecordedVersion verifies a transient
 // cursor-agent failure during install does not erase the last known good
-// version or hash, so the synchronous gate keeps working.
+// version or hash, so the synchronous gate keeps working. The probe is injected
+// so this test runs unconditionally, including on machines with Cursor.app.
 func TestCursorInstallProbeFailureKeepsRecordedVersion(t *testing.T) {
-	if goruntime.GOOS == "windows" {
-		t.Skip("假 cursor-agent 脚本仅用于 Unix 测试环境")
-	}
 	home := t.TempDir()
 	stateDir := t.TempDir()
-	fakeDir := t.TempDir()
-	script := "#!/bin/sh\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(fakeDir, "cursor-agent"), []byte(script), 0o755); err != nil {
-		t.Fatalf("写入失败版 cursor-agent: %v", err)
+	original := cursorDetectVersion
+	cursorDetectVersion = func(string) (string, string) {
+		return "", "注入的版本探测失败"
 	}
-	t.Setenv("PATH", fakeDir)
-	if version, _ := cursor.DetectVersion(home); version != "" {
-		t.Skip("宿主机存在 Cursor.app，无法模拟版本探测失败")
-	}
+	t.Cleanup(func() { cursorDetectVersion = original })
 
 	a := NewCursor()
 	paths := a.Paths(home, stateDir)

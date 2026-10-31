@@ -379,3 +379,18 @@ func mustMatchers(t *testing.T, products []string) []func(platform.Process) bool
 	}
 	return matchers
 }
+
+// TestIntegrationStateDirFollowsPolicyCache：远端卸载必须与 CLI 使用同一状态
+// 目录；配置了 policy_cache_file 时取它所在目录，否则退回 home/.axivow。
+func TestIntegrationStateDirFollowsPolicyCache(t *testing.T) {
+	a := &App{}
+	if got := a.integrationStateDir("/home/alice"); got != filepath.Join("/home/alice", ".axivow") {
+		t.Fatalf("无配置时状态目录 = %q", got)
+	}
+	a.config = config.Config{State: config.StateConfig{
+		PolicyCacheFile: "/var/lib/axivow/agent-policy-cache.json",
+	}}
+	if got := a.integrationStateDir("/home/alice"); got != "/var/lib/axivow" {
+		t.Fatalf("配置 policy_cache_file 时状态目录 = %q，期望 /var/lib/axivow", got)
+	}
+}

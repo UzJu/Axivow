@@ -89,7 +89,7 @@ Cursor 向每个 command hook 的 stdin 写一个 JSON 对象。公共字段如�
 | `hook_event_name` | string | 必填 | 否 | 否 | 映射 `NativeEventName` |
 | `cursor_version` | string | 必填 | 否 | 否 | 映射 `RuntimeEvent.ProductVersion` |
 | `workspace_roots` | string[] | 必填 | 是 | 是 | 工作区根列表；用于工作区身份 |
-| `user_email` | string \| null | 官方列出 | 否 | 否 | **不采集、不记录、不打日志**；Raw 由 DLP 统一处理 |
+| `user_email` | string \| null | 官方列出 | 否 | 否 | **不采集、不记录、不打日志**；写入 Raw 前从原始载荷显式剔除该字段，其余内容由 DLP 统一处理 |
 | `transcript_path` | string \| null | 官方列出 | 否 | 否 | **不读取文件内容**；只保留 Raw 中的路径证据，不承诺检查 |
 | `session_id` | string | 3.2.16+ 出现；可缺失 | 否 | 否 | 缺失时 `NativeSessionID` 退回 `conversation_id`，字段覆盖标 `unknown`；两者都存在时以 `conversation_id` 为准 |
 
@@ -230,7 +230,7 @@ trigger, url, workspace_roots
 
 ## 5. 输出契约
 
-Hook 进程向 stdout 写一个 JSON 对象；stdout 为空表示“无意见/放行”。Axivow adapter 统一使用**退出码 0 + 至多一个完整 JSON 对象**，永不使用退出码 2。
+Hook 进程向 stdout 写一个 JSON 对象；stdout 为空表示“无意见/放行”。Axivow adapter 在正常决策路径统一使用**退出码 0 + 至多一个完整 JSON 对象**，永不使用退出码 2；adapter 内部错误使用退出码 1（见 §6，Cursor 默认按 fail-open 处理）。
 
 ### 5.1 逐事件 golden
 
@@ -349,8 +349,9 @@ Hook 进程向 stdout 写一个 JSON 对象；stdout 为空表示“无意见/�
 Axivow 处理规则：
 
 - 总在内存中构造完整 JSON 后一次写出；序列化失败时不写任何字节，绝不让 Cursor 读到半截 JSON。
-- adapter 内部错误：stdout 为空、退出码 0；Block 模式下若 `failClosed:true`，由 Cursor 阻断并记 `not_applied`。不得因此伪造 deny 文本。
-- stdin 超过 1 MiB 或 JSON 无法解析：丢弃原载荷、记录 coverage gap、stdout 为空、退出码 0，不把未检查内容上报。
+- adapter 内部错误：stdout 为空、退出码 1。Cursor 对 0/2 之外的退出码默认 fail-open；Block 模式下若 `failClosed:true`，由 Cursor 阻断并记 `not_applied`。不得因此伪造 deny 文本。
+- stdin 超过 1 MiB：丢弃原载荷、stdout 为空、退出码 1，不把未检查内容上报（CLI 在读取阶段拒绝，覆盖缺口只在可写 spool 时记录）。
+- stdin JSON 无法解析：丢弃原载荷、记录 coverage gap、stdout 为空、退出码 1，不把未检查内容上报。
 - 超时：Axivow 显式写入每条 hook 的 `timeout`（秒），不依赖 “platform default”；`hook_timeout_seconds`（1–120，默认 10）是写入该字段的取值来源。每条 hook 的 `failClosed` 描述 Cursor 在崩溃、超时、非零退出或无输出时的阻断行为。Axivow 侧的 `fail_closed` 属于 Agent YAML 配置，由后续安装 Task 定义；本文只描述 `hooks.json` 条目字段。
 - 多来源（用户级 + 项目级 + 企业/Team/Plugin）会各执行一次；Axivow 按原生事件身份去重后再写 spool，但每个进程仍各自输出决策。
 - Cursor 不保证事件交付、重试或去重；“没有收到事件”不得解释为“没有发生”。队列消息、后台子 Agent、启动竞态导致的缺失记 coverage gap。
@@ -365,6 +366,7 @@ Axivow 处理规则：
 5. **三方导入冲突**：Cursor 的 “Include Third-Party Plugins, Skills, and Other Configs”（Settings → Agents → Third-Party Imports）默认开启，会读取 `.claude/settings.local.json`、`.claude/settings.json`、`~/.claude/settings.json`，把 Claude Code 事件映射为 Cursor 事件（`PreToolUse`→`preToolUse`、`PostToolUse`→`postToolUse`、`UserPromptSubmit`→`beforeSubmitPrompt`、`Stop`→`stop`、`SubagentStop`→`subagentStop`、`SessionStart`→`sessionStart`、`SessionEnd`→`sessionEnd`、`PreCompact`→`preCompact`；`Notification`、`PermissionRequest` 不支持）。优先级从高到低为 Enterprise → Team → Project → User；三个 `.claude` 来源低于所有 Cursor 来源（Claude project local 与 Claude project 低于 Cursor user，Claude user 最低）。Axivow 不修改该开关；Claude Code hook handler 增加形状保护：stdin 存在 Cursor 独有的 `cursor_version`（包括 `sessionStart`/`sessionEnd` 同时带 `session_id` 的情况），或存在 `conversation_id` 且不存在 `session_id` 时，静默退出 0、不记录、不决策。能力表上报 `hook:conflict:third_party_import`。
 6. **命令执行目录**：项目级 hooks 命令从项目根执行，用户级从 `~/.cursor/` 执行。Axivow 写入绝对 `ExePath`，不依赖相对路径；团队共享要求各端点安装路径一致，路径缺失时在安装结果中显式报错，不静默写入无效命令。
 7. **仓库影响可见可撤销**：项目级安装可能让 `hooks.json` 随仓库提交。安装状态记录 `git_tracked`（`git ls-files` 可判定时）并暴露给能力与安装结果；不修改 `.gitignore`/`.git/info/exclude`。
+8. **端点级 Kill Switch 语义**：控制命令未携带 `product` 参数时，端点级 Kill Switch 覆盖 `claude-code`、`codex`、`cursor` 三个内置产品（当前 Backend 不下发 `product`，因此实际会终止三者的可见进程）；会话级 Kill Switch 始终使用会话记录中的产品。`product` 参数只能在内置产品之间收窄或转移终止目标，不是独立授权依据。
 
 ## 8. 官方明确与社区/本机结论
 
@@ -399,7 +401,23 @@ Axivow 处理规则：
 14. `request.duration` 在用户级/项目级重复执行时的去重效果：本机观察，需实测。
 15. 同事件多个匹配 hook 的执行顺序与并发性：官方只说明都会执行并合并响应，未说明顺序或并发；实现不得依赖顺序。
 
-## 9. 夹具约定
+## 9. 验收状态
+
+截至 2026-11-01，以下部分已有自动化测试覆盖：21 个夹具的解析与 normalize、决策输出、用户级/项目级安装与卸载、跨来源去重、DLP 脱敏、Backend 策略校验（含 `scope.products` 下的 `preToolUse` redact）与 Span 映射。
+
+已在实机（macOS 测试 VM，Cursor 3.27.22）验证：安装生成用户级与项目级 `hooks.json`（保留用户条目、`version:1`、`integrity=ok`、记录版本 3.27.22）；用安装后的命令处理 `preToolUse` 夹具（exit 0，spool 含 `agent_product=cursor`、原生 ID 与 DLP 脱敏）。
+
+以下项目**尚未在实机验证**，不得作为已验证结论：
+
+| 未验证项 | 现状 | 原因 |
+| --- | --- | --- |
+| Cursor IDE 内真实事件到 Backend Trace 的完整链路 | 只验证了安装产物与 stdin 夹具链路、spool 落盘 | 测试 VM 的 Cursor 未登录，无法在 IDE 中启动 Agent 会话；测试端点 daemon 恢复曾被平台权限策略阻塞 |
+| Windows PowerShell 命令与 BOM/编码输入 | 仅单元测试覆盖 `PowerShellQuote` 与 UTF-8 BOM 容忍 | 无 Windows 测试端点；官方未给出 Windows 执行细节 |
+| `cursor-agent` CLI 事件矩阵 | 逐事件标 `unknown` | 官方未给出完整矩阵，测试 VM 无 `cursor-agent` |
+| Workspace Trust 默认值与未受信工作区行为 | 能力表标 `unknown` | 需要受信/未受信工作区实机对照 |
+| `ask`/`allow` 的实际执行效果 | Axivow 只输出 deny，影响面小 | 官方称接受但不强制，社区结论未独立验证 |
+
+## 10. 夹具约定
 
 `agent/internal/adapter/cursor/testdata/hooks/` 下每个事件一个 JSON 文件，文件名使用 snake_case（如 `pre_tool_use.json`）。夹具是合成数据，用于后续解析、决策与端到端测试：
 
@@ -410,7 +428,7 @@ Axivow 处理规则：
 - 每个夹具对应的默认 golden 输出与无规则输出见同目录 `README.md`。
 - 需要验证可选字段缺失、`null`、未知字段保留或 `failClosed` 行为时，在测试内复制并改写夹具，不新增夹具文件。
 
-## 10. 参考
+## 11. 参考
 
 - [Cursor Agent Hooks 官方文档](https://cursor.com/docs/agent/hooks)
 - [Cursor Third-Party Hooks 官方文档](https://cursor.com/docs/reference/third-party-hooks)

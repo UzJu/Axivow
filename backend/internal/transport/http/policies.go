@@ -241,11 +241,9 @@ func parsePolicy(text string) (policyDocument, error) {
 	}
 	for _, r := range doc.Spec.Rules {
 		switch r.Then.Action {
-		case "deny":
-			// 同步控制点按 spec.scope.products 交给 dlp 校验。
-		case "redact":
-			// 首阶段没有已验证的可改写控制点：拒绝而非静默降级。
-			return doc, errors.New("规则 " + r.ID + " 使用 redact，但当前控制点不支持改写；请改用 deny")
+		case "deny", "redact":
+			// 事件名、动作与同步/可改写控制点统一交给 dlp.ValidateRuleEvents：
+			// redact 只在显式 scope.products 下、事件为已验证的可改写点时接受。
 		default:
 			return doc, errors.New("规则 " + r.ID + " 的 action 无效")
 		}
@@ -293,12 +291,12 @@ func validateStoredRevision(pol policy.Policy, yamlText string) error {
 	if pol.Category != policy.CategorySensitiveData {
 		return validatePolicyYAML(yamlText)
 	}
-	mode, detectors, rules, err := dlp.ParsePolicyConfig(yamlText)
+	mode, products, detectors, rules, err := dlp.ParsePolicyConfig(yamlText)
 	if err != nil {
 		return err
 	}
 	if err := dlp.ValidateDetectors(detectors); err != nil {
 		return err
 	}
-	return dlp.ValidateConfig(mode, nil, detectors, rules)
+	return dlp.ValidateConfig(mode, products, detectors, rules)
 }

@@ -25,6 +25,7 @@ func applyCursorSettings(registry *integration.Registry, cfg config.Config) {
 		FailClosed:              cursorCfg.FailClosed,
 		RedactAllowUpdatedInput: cursorCfg.AllowUpdatedInput(),
 		StatePath:               statePath,
+		EvidencePath:            integration.EvidencePathForSpool(cfg.EventSpoolPath()),
 	})
 }
 

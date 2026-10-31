@@ -6,7 +6,7 @@
 
 **Architecture:** 复用现有 `integration.Adapter`/`HookHandler`、`runtime.Decide`、DLP、spool、`installfile`、`hookcmd` 与按产品注册的事件目录；新增 `agent/internal/adapter/cursor`，负责 Cursor 原生事件解析、camelCase 输出协议和 `hooks.json` 增量安装：**用户级 `~/.cursor/hooks.json` 与项目级 `<workspace>/.cursor/hooks.json` 默认同时安装**，同一事件按身份去重。Cursor 与 Claude Code 的 hook 协议不同（事件名、字段、阻断语义、Windows 执行方式），只共享通用核心，不共享产品实现。Backend 事件白名单与 Span Profile 属于跨模块契约变更，单独作为可延后任务。
 
-**Tech Stack:** Go 1.26.10、标准库 `encoding/json`、现有 YAML 配置、PostgreSQL（无需新迁移）、React 现有 Trace 页面（无新增前端组件）。
+**Tech Stack:** Go 1.26.10、标准库 `encoding/json`、现有 YAML 配置、PostgreSQL（`00017` 迁移新增运行时事件原生 ID 列）、React 现有 Trace 页面（无新增前端组件）。
 
 **Spec:** [Cursor Hooks 官方文档](https://cursor.com/docs/agent/hooks)、[Third-Party Hooks](https://cursor.com/docs/reference/third-party-hooks)、[Cursor 1.7 Changelog](https://cursor.com/changelog/1-7)、[Agent 分发与 Hooks 设计](../../architecture/agent-distribution-and-hooks.md)、[Codex Hook Adapter 计划](2026-10-31-codex-hook-adapter-implementation-plan.md)（结构与通用基础设施先例）。
 
@@ -186,7 +186,7 @@
 
 - [ ] **Step 1: 写失败测试。** 临时 home 下构造 `.cursor/hooks.json`、`mcp.json`、项目 `.cursor/rules` 与 `AGENTS.md`，断言 Discover 返回带 `cursor` 前缀的资产；`DetectVersion` 用假 `cursor-agent` 脚本覆盖成功/失败；`CursorInstanceID` 不与 claude/codex 冲突；`Paths` 解析正确。
 - [ ] **Step 2: 运行确认失败。** `go test ./agent/internal/adapter/cursor/ ./agent/internal/discovery/cursor/ -v`。
-- [ ] **Step 3: 实现。** 按 Codex adapter 的结构实现，资产 `ID`/`source_scope` 带 `cursor` 前缀；发现是只读且不上传文件内容（规则与 MCP 配置作为资产证据上传，与现有 Codex discovery 行为一致）。
+- [ ] **Step 3: 实现。** 按 Codex adapter 的结构实现，资产 `ID`/`source_scope` 带 `cursor` 前缀；发现是只读的，规则与 MCP 配置仅上传哈希与元数据证据，不上传文件内容。
 - [ ] **Step 4: 注册。** `DefaultAdapters()` 增加 `NewCursor()`；补齐 `adapter_test.go` 与 `integration_test.go` 的产品数量断言。
 - [ ] **Step 5: 运行。** `go test ./agent/... -v && go build ./agent/cmd/axivow-agent`。
 - [ ] **Step 6: 提交。** `git commit -m "feat(agent): add cursor adapter discovery"`。

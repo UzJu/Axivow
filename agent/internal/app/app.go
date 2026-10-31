@@ -93,6 +93,7 @@ func cursorSettings(cfg config.Config) integration.CursorSettings {
 		FailClosed:              cursorCfg.FailClosed,
 		RedactAllowUpdatedInput: cursorCfg.AllowUpdatedInput(),
 		StatePath:               statePath,
+		EvidencePath:            integration.EvidencePathForSpool(cfg.EventSpoolPath()),
 	}
 }
 
