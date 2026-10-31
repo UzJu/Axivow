@@ -124,11 +124,11 @@ RETURNING id`,
 
 		tag, err := tx.Exec(ctx, `
 INSERT INTO runtime_events
-  (organization_id, installation_id, endpoint_id, session_id, event_id, sequence, agent_product, surface, native_event_name, normalized_fields, native_payload_json, observed_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+  (organization_id, installation_id, endpoint_id, session_id, event_id, sequence, agent_product, surface, native_event_name, native_agent_id, native_tool_id, normalized_fields, native_payload_json, observed_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 ON CONFLICT (installation_id, event_id) DO NOTHING`,
 			orgID, e.InstallationID, e.EndpointID, sessionID, e.EventID, e.Sequence, e.AgentProduct, e.Surface,
-			e.NativeEventName, e.NormalizedJSON, e.NativePayload, e.ObservedAt)
+			e.NativeEventName, nullableText(e.NativeAgentID), nullableText(e.NativeToolID), e.NormalizedJSON, e.NativePayload, e.ObservedAt)
 		if err != nil {
 			return 0, err
 		}
@@ -219,6 +219,7 @@ func (s *Store) EndpointEvents(ctx context.Context, orgID, endpointID, nativeEve
 	}
 	rows, err := s.pool.Query(ctx, `
 SELECT event_id, sequence, agent_product, surface, native_event_name,
+       COALESCE(native_agent_id, ''), COALESCE(native_tool_id, ''),
        normalized_fields, native_payload_json, observed_at
 FROM runtime_events
 WHERE organization_id = $1 AND endpoint_id = $2
@@ -234,7 +235,7 @@ LIMIT $4`, orgID, endpointID, nativeEventName, limit)
 		var e runtime.StoredEvent
 		var normalized, payload []byte
 		if err := rows.Scan(&e.EventID, &e.Sequence, &e.AgentProduct, &e.Surface,
-			&e.NativeEventName, &normalized, &payload, &e.ObservedAt); err != nil {
+			&e.NativeEventName, &e.NativeAgentID, &e.NativeToolID, &normalized, &payload, &e.ObservedAt); err != nil {
 			return nil, err
 		}
 		e.Normalized = normalized
@@ -249,6 +250,15 @@ func sessionSource(source string) string {
 		return "synthetic"
 	}
 	return "native"
+}
+
+// nullableText stores empty product-native identifiers as SQL NULL, matching
+// "not provided" rather than an empty string.
+func nullableText(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 // decisionEventName is the agent-reported policy decision event name. Decisions
@@ -287,7 +297,9 @@ VALUES ($1, $2, $3, NULLIF($4, '')::uuid, $5, $6, $7, $8, $9, $10, $11)`,
 
 func (s *Store) SessionEvents(ctx context.Context, orgID, sessionID string) ([]runtime.StoredEvent, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT event_id, sequence, agent_product, surface, native_event_name, normalized_fields, native_payload_json, observed_at
+SELECT event_id, sequence, agent_product, surface, native_event_name,
+       COALESCE(native_agent_id, ''), COALESCE(native_tool_id, ''),
+       normalized_fields, native_payload_json, observed_at
 FROM runtime_events
 WHERE organization_id = $1 AND session_id = $2
 ORDER BY observed_at ASC, sequence ASC`, orgID, sessionID)
@@ -299,7 +311,7 @@ ORDER BY observed_at ASC, sequence ASC`, orgID, sessionID)
 	for rows.Next() {
 		var e runtime.StoredEvent
 		var normalized, payload []byte
-		if err := rows.Scan(&e.EventID, &e.Sequence, &e.AgentProduct, &e.Surface, &e.NativeEventName, &normalized, &payload, &e.ObservedAt); err != nil {
+		if err := rows.Scan(&e.EventID, &e.Sequence, &e.AgentProduct, &e.Surface, &e.NativeEventName, &e.NativeAgentID, &e.NativeToolID, &normalized, &payload, &e.ObservedAt); err != nil {
 			return nil, err
 		}
 		e.Normalized = normalized

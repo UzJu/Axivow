@@ -40,6 +40,8 @@ func (s *Server) handleEvents(ctx context.Context, out *sendQueue, inst inventor
 			AgentInstanceID: e.AgentInstanceId,
 			SessionIDSource: source,
 			SessionRunID:    e.SessionRunId,
+			NativeAgentID:   e.NativeAgentId,
+			NativeToolID:    e.NativeToolId,
 		})
 		if e.Sequence > maxSeq {
 			maxSeq = e.Sequence

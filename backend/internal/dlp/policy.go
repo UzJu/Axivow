@@ -19,84 +19,224 @@ const (
 	ModeBlock   = "block"
 )
 
-// knownEvents 与 agent/internal/runtime/catalog.go 的 Claude Code 事件目录逐项一致。
-// 两端都会校验：任一端的未知事件都会被拒绝，因此两侧清单必须同步维护。
-var knownEvents = []string{
-	"SessionStart", "Setup", "InstructionsLoaded",
-	"UserPromptSubmit", "UserPromptExpansion", "MessageDisplay",
-	"PreToolUse", "PermissionRequest", "PostToolUse",
-	"PostToolUseFailure", "PostToolBatch", "PermissionDenied",
-	"Notification", "SubagentStart", "SubagentStop",
-	"TaskCreated", "TaskCompleted", "Stop",
-	"StopFailure", "TeammateIdle", "ConfigChange",
-	"CwdChanged", "DirectoryAdded", "FileChanged",
-	"WorktreeCreate", "WorktreeRemove", "PreCompact",
-	"PostCompact", "PreModelSwitch", "PostModelSwitch",
-	"SessionEnd", "Elicitation", "ElicitationResult",
+// 产品事件目录与 agent/internal/runtime/catalog.go 的 RegisterProductEvents 逐项
+// 一致。两端都会校验：任一端的未知事件都会被拒绝，因此两侧清单必须同步维护。
+// 不同产品的事件名不互译，例如 Cursor 只接受官方 camelCase 名称。
+var (
+	claudeCodeEvents = []string{
+		"SessionStart", "Setup", "InstructionsLoaded",
+		"UserPromptSubmit", "UserPromptExpansion", "MessageDisplay",
+		"PreToolUse", "PermissionRequest", "PostToolUse",
+		"PostToolUseFailure", "PostToolBatch", "PermissionDenied",
+		"Notification", "SubagentStart", "SubagentStop",
+		"TaskCreated", "TaskCompleted", "Stop",
+		"StopFailure", "TeammateIdle", "ConfigChange",
+		"CwdChanged", "DirectoryAdded", "FileChanged",
+		"WorktreeCreate", "WorktreeRemove", "PreCompact",
+		"PostCompact", "PreModelSwitch", "PostModelSwitch",
+		"SessionEnd", "Elicitation", "ElicitationResult",
+	}
+	claudeCodeSynchronousEvents = []string{"UserPromptSubmit", "PreToolUse"}
+
+	// codexEvents 与 Agent 的 Codex 目录一致；保持官方 PascalCase。
+	codexEvents = []string{
+		"SessionStart", "SessionEnd", "SubagentStart", "SubagentStop",
+		"PreToolUse", "PostToolUse", "PermissionRequest",
+		"PreCompact", "PostCompact", "UserPromptSubmit", "Stop", "Interrupt",
+	}
+	codexSynchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"}
+
+	// cursorEvents 与 Agent 的 Cursor 目录一致；保持官方 camelCase。
+	cursorEvents = []string{
+		"sessionStart", "sessionEnd", "preToolUse", "postToolUse",
+		"postToolUseFailure", "subagentStart", "subagentStop",
+		"beforeShellExecution", "afterShellExecution",
+		"beforeMCPExecution", "afterMCPExecution",
+		"beforeReadFile", "afterFileEdit", "beforeSubmitPrompt",
+		"preCompact", "stop", "afterAgentResponse", "afterAgentThought",
+		"beforeTabFileRead", "afterTabFileEdit", "workspaceOpen",
+	}
+	cursorSynchronousEvents = []string{
+		"preToolUse", "subagentStart", "beforeShellExecution",
+		"beforeMCPExecution", "beforeReadFile", "beforeTabFileRead",
+		"beforeSubmitPrompt",
+	}
+
+	productEvents = map[string][]string{
+		"claude-code": claudeCodeEvents,
+		"codex":       codexEvents,
+		"cursor":      cursorEvents,
+	}
+	productSynchronousEvents = map[string][]string{
+		"claude-code": claudeCodeSynchronousEvents,
+		"codex":       codexSynchronousEvents,
+		"cursor":      cursorSynchronousEvents,
+	}
+	// productRedactableEvents 记录 Axivow 在各产品上真正能改写 payload 的事件。
+	// 未登记的产品和事件不会被当作可改写控制点。
+	productRedactableEvents = map[string][]string{
+		"claude-code": {"PreToolUse"},
+		"codex":       {"PreToolUse"},
+		"cursor":      {"preToolUse"},
+	}
+)
+
+// KnownEventsFor 返回指定产品的事件名副本。未知产品返回 nil，由校验入口
+// 明确拒绝，而不是退回其他产品的目录。
+func KnownEventsFor(product string) []string {
+	return copyEvents(productEvents[strings.TrimSpace(product)])
 }
 
-// synchronousEvents 是已实机验证可同步阻断/改写的控制点，与 Agent 一致。
-var synchronousEvents = []string{"UserPromptSubmit", "PreToolUse"}
+// SynchronousEventsFor 返回指定产品的同步控制点副本；未知产品返回 nil。
+func SynchronousEventsFor(product string) []string {
+	return copyEvents(productSynchronousEvents[strings.TrimSpace(product)])
+}
 
-// KnownEvents 返回已知 Claude Code 事件名副本。
+// KnownEvents 返回已知 Claude Code 事件名副本（兼容既有调用）。
 func KnownEvents() []string {
-	out := make([]string, len(knownEvents))
-	copy(out, knownEvents)
-	return out
+	return KnownEventsFor("claude-code")
 }
 
-// SynchronousEvents 返回同步控制点副本。
+// SynchronousEvents 返回 Claude Code 同步控制点副本（兼容既有调用）。
 func SynchronousEvents() []string {
-	out := make([]string, len(synchronousEvents))
-	copy(out, synchronousEvents)
+	return SynchronousEventsFor("claude-code")
+}
+
+func copyEvents(events []string) []string {
+	if events == nil {
+		return nil
+	}
+	out := make([]string, len(events))
+	copy(out, events)
 	return out
 }
 
-func knownEventSet() map[string]bool {
-	set := make(map[string]bool, len(knownEvents))
-	for _, e := range knownEvents {
-		set[e] = true
+// normalizeProducts 去空白、去重并保持声明顺序。
+func normalizeProducts(products []string) []string {
+	seen := make(map[string]bool, len(products))
+	out := make([]string, 0, len(products))
+	for _, product := range products {
+		product = strings.TrimSpace(product)
+		if product == "" || seen[product] {
+			continue
+		}
+		seen[product] = true
+		out = append(out, product)
 	}
-	return set
+	return out
 }
 
-func synchronousEventSet() map[string]bool {
-	set := make(map[string]bool, len(synchronousEvents))
-	for _, e := range synchronousEvents {
-		set[e] = true
+// unknownProduct 返回首个未注册的产品名。
+func unknownProduct(products []string) (string, bool) {
+	for _, product := range products {
+		if _, ok := productEvents[product]; !ok {
+			return product, true
+		}
 	}
-	return set
+	return "", false
 }
 
-// ValidateConfig 校验敏感数据防护策略的模式与规则引用。
-func ValidateConfig(mode string, detectors []Detector, rules []Rule) error {
+func knownEventForAnyProduct(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, events := range productEvents {
+		for _, event := range events {
+			if event == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func eventIn(events []string, name string) bool {
+	for _, event := range events {
+		if event == name {
+			return true
+		}
+	}
+	return false
+}
+
+func synchronousEventForScope(event string, products []string) bool {
+	if event == "" {
+		return false
+	}
+	if len(products) == 0 {
+		return synchronousEventForAllProducts(event)
+	}
+	for _, product := range products {
+		if eventIn(productSynchronousEvents[product], event) {
+			return true
+		}
+	}
+	return false
+}
+
+// synchronousEventForAllProducts requires the event to be a validated
+// synchronous control point for every registered product that declares it, and
+// at least two products must declare it. A policy without scope.products
+// applies to all products, so a product-private control point (for example
+// Cursor's camelCase events) must name its products explicitly.
+func synchronousEventForAllProducts(event string) bool {
+	declared := 0
+	for product, events := range productEvents {
+		if !eventIn(events, event) {
+			continue
+		}
+		declared++
+		if !eventIn(productSynchronousEvents[product], event) {
+			return false
+		}
+	}
+	return declared > 1
+}
+
+func redactableEventForScope(event string, products []string) bool {
+	if event == "" {
+		return false
+	}
+	if len(products) == 0 {
+		return redactableEventForAllProducts(event)
+	}
+	for _, product := range products {
+		if eventIn(productRedactableEvents[product], event) {
+			return true
+		}
+	}
+	return false
+}
+
+// redactableEventForAllProducts 与同步判定对称：未限定 products 时，事件必须
+// 在至少两个声明它的产品上都可改写，避免产品专有控制点被全局策略误用。
+func redactableEventForAllProducts(event string) bool {
+	declared := 0
+	for product, events := range productEvents {
+		if !eventIn(events, event) {
+			continue
+		}
+		declared++
+		if !eventIn(productRedactableEvents[product], event) {
+			return false
+		}
+	}
+	return declared > 1
+}
+
+// ValidateRuleEvents 校验规则事件名、动作与产品作用域下的同步控制点。
+// products 为空表示策略适用于所有产品；未知产品被明确拒绝。
+func ValidateRuleEvents(mode string, products []string, rules []Rule) error {
 	if mode != ModeObserve && mode != ModeBlock {
 		return errors.New("mode 必须是 observe 或 block")
 	}
-	enabled := make(map[string]bool, len(detectors))
-	for _, d := range detectors {
-		enabled[d.Category] = d.Enabled
+	products = normalizeProducts(products)
+	if product, bad := unknownProduct(products); bad {
+		return fmt.Errorf("未知产品: %s", product)
 	}
-	known := knownEventSet()
-	synchronous := synchronousEventSet()
-	seenIDs := make(map[string]bool, len(rules))
 	for _, r := range rules {
-		if r.ID == "" {
-			return errors.New("规则 id 不能为空")
-		}
-		if seenIDs[r.ID] {
-			return fmt.Errorf("规则 id 重复: %s", r.ID)
-		}
-		seenIDs[r.ID] = true
-		if !known[r.Event] {
+		if !knownEventForAnyProduct(r.Event) {
 			return fmt.Errorf("规则 %s 引用了未知事件 %s", r.ID, r.Event)
-		}
-		on, ok := enabled[r.Detector]
-		if !ok {
-			return fmt.Errorf("规则 %s 引用了不存在的检测分类 %s", r.ID, r.Detector)
-		}
-		if !on {
-			return fmt.Errorf("规则 %s 引用的检测分类 %s 未启用", r.ID, r.Detector)
 		}
 		switch r.Action {
 		case ActionDeny, ActionRedact:
@@ -111,12 +251,12 @@ func ValidateConfig(mode string, detectors []Detector, rules []Rule) error {
 		}
 		switch r.Action {
 		case ActionDeny:
-			if !synchronous[r.Event] {
-				return fmt.Errorf("规则 %s 的 Block 事件不受同步控制点支持；仅允许 UserPromptSubmit / PreToolUse", r.ID)
+			if !synchronousEventForScope(r.Event, products) {
+				return fmt.Errorf("规则 %s 的 Block 事件不受所声明产品的同步控制点支持；产品专有事件必须在 spec.scope.products 中显式声明", r.ID)
 			}
 		case ActionRedact:
-			if r.Event != "PreToolUse" {
-				return fmt.Errorf("规则 %s 的改写仅支持 PreToolUse", r.ID)
+			if !redactableEventForScope(r.Event, products) {
+				return fmt.Errorf("规则 %s 的改写仅支持已验证的可改写控制点", r.ID)
 			}
 			if r.Field != "" && !strings.HasPrefix(r.Field, "tool_input") {
 				return fmt.Errorf("规则 %s 的改写字段 %s 必须以 tool_input 开头", r.ID, r.Field)
@@ -124,6 +264,36 @@ func ValidateConfig(mode string, detectors []Detector, rules []Rule) error {
 		}
 	}
 	return nil
+}
+
+// ValidateConfig 校验敏感数据防护策略的模式、检测器引用与规则事件。
+// products 对应 spec.scope.products；为空时沿用适用于所有产品的判定。
+func ValidateConfig(mode string, products []string, detectors []Detector, rules []Rule) error {
+	if mode != ModeObserve && mode != ModeBlock {
+		return errors.New("mode 必须是 observe 或 block")
+	}
+	enabled := make(map[string]bool, len(detectors))
+	for _, d := range detectors {
+		enabled[d.Category] = d.Enabled
+	}
+	seenIDs := make(map[string]bool, len(rules))
+	for _, r := range rules {
+		if r.ID == "" {
+			return errors.New("规则 id 不能为空")
+		}
+		if seenIDs[r.ID] {
+			return fmt.Errorf("规则 id 重复: %s", r.ID)
+		}
+		seenIDs[r.ID] = true
+		on, ok := enabled[r.Detector]
+		if !ok {
+			return fmt.Errorf("规则 %s 引用了不存在的检测分类 %s", r.ID, r.Detector)
+		}
+		if !on {
+			return fmt.Errorf("规则 %s 引用的检测分类 %s 未启用", r.ID, r.Detector)
+		}
+	}
+	return ValidateRuleEvents(mode, products, rules)
 }
 
 type renderedRule struct {
@@ -162,7 +332,7 @@ func RenderPolicyYAML(name, mode string, detectors []Detector, rules []Rule) (st
 	if err := ValidateDetectors(detectors); err != nil {
 		return "", err
 	}
-	if err := ValidateConfig(mode, detectors, rules); err != nil {
+	if err := ValidateConfig(mode, nil, detectors, rules); err != nil {
 		return "", err
 	}
 
