@@ -341,8 +341,8 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		})
 	}
 	sessionID, sessionSource := sessionIdentity(e)
-	// 记录产生事件的进程，供按会话的 Kill Switch 使用（产品维度由 Task 8 扩展）。
-	_ = runtime.RecordSessionPID(spoolPath, sessionID, os.Getpid())
+	// 记录产生事件的进程与产品，供按会话的 Kill Switch 按产品+PID 校验。
+	_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, os.Getpid())
 
 	toolID := e.ToolUseID
 	if toolID == "" {

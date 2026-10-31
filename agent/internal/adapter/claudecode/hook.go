@@ -161,9 +161,9 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		})
 	}
 	sessionID, sessionSource := sessionIdentity(e)
-	// Record the producing process so a session-targeted Kill Switch can verify
-	// a fresh PID instead of terminating every Claude process.
-	_ = runtime.RecordSessionPID(spoolPath, sessionID, os.Getpid())
+	// Record the producing process and product so a session-targeted Kill
+	// Switch can verify a fresh PID instead of terminating every Claude process.
+	_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, os.Getpid())
 	obs := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: e.HookEventName,
