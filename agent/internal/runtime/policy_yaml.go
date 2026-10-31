@@ -131,19 +131,20 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 		}
 		if action == ActionDeny && !synchronousEventForScope(r.When.Event, p.Products) {
 			// 未限定 scope.products 的策略适用于所有已注册产品，因此只有在所有
-			// 产品上都是已验证同步控制点的事件才能 deny；产品专属同步点必须显式
-			// 写 scope.products。
-			return Policy{}, fmt.Errorf("规则 %q 的 deny 只能用于已验证的同步控制点；未限定 scope.products 时该事件必须在所有已注册产品上可同步阻断，当前事件: %q", r.ID, r.When.Event)
+			// 暴露该事件的产品上都是已验证同步控制点的事件才能 deny；不暴露该事件
+			// 的产品不会收到它，不参与判定；产品专属同步点必须显式写
+			// scope.products。
+			return Policy{}, fmt.Errorf("规则 %q 的 deny 只能用于已验证的同步控制点；未限定 scope.products 时该事件必须在所有暴露该事件的已注册产品上可同步阻断，当前事件: %q", r.ID, r.When.Event)
 		}
 		if action == ActionRedact {
 			if strings.TrimSpace(r.Then.Replacement) == "" {
 				return Policy{}, fmt.Errorf("规则 %q 的 redact 必须提供 replacement", r.ID)
 			}
-			// Observe 模式允许对任意可见字段记录 would_redact；Block 模式只能
-			// 在已验证的 PreToolUse.updatedInput 控制点执行真实改写。
+			// Observe 模式允许对任意可见字段记录 would_redact；Block 模式只能在
+			// 已注册产品声明为可改写的事件上执行真实改写。
 			if mode == ModeBlock {
 				if !redactableEventForScope(r.When.Event, p.Products) {
-					return Policy{}, fmt.Errorf("规则 %q 的 redact 在 block 模式下只在 PreToolUse 支持改写，当前事件: %q", r.ID, r.When.Event)
+					return Policy{}, fmt.Errorf("规则 %q 的 redact 在 block 模式下仅在已注册产品声明为可改写的事件上支持改写，当前事件: %q", r.ID, r.When.Event)
 				}
 				if r.When.Field != "" && r.When.Field != "tool_input" && !strings.HasPrefix(r.When.Field, "tool_input.") {
 					return Policy{}, fmt.Errorf("规则 %q 的 redact 只能作用于 tool_input 字段，当前字段: %q", r.ID, r.When.Field)

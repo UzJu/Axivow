@@ -306,3 +306,12 @@ func TestHermesDoesNotWeakenSharedSyncScope(t *testing.T) {
 		t.Fatal("Hermes 只观察事件 post_tool_call 不得作为 deny 点")
 	}
 }
+
+func TestSynchronousEventForAllProductsRejectsExposedNonSync(t *testing.T) {
+	// Claude Code 的目录暴露了 PermissionRequest（claudeCodeEvents），但没有把它
+	// 列为已验证的同步控制点。未限定 scope.products 的 deny 必须因此被拒绝。
+	// 这条断言不依赖其他产品的目录，防止未来目录调整静默削弱该不变量。
+	if synchronousEventForAllProducts("PermissionRequest") {
+		t.Fatal("暴露但未验证为同步点的事件不得通过全产品同步判定")
+	}
+}
