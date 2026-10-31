@@ -170,6 +170,25 @@ func decodeJSON(data []byte, v any) error {
 	return dec.Decode(v)
 }
 
+// emittedDecision 返回 writeDecision 实际会输出的决策。preToolUse 的 redact 在
+// 无法生成完整合法 updated_input 时会显式降级为 deny，此时事件记录必须与真实
+// 输出一致，不能声称已脱敏。
+func emittedDecision(e HookEvent, d runtime.Decision, redacted json.RawMessage) runtime.Decision {
+	if d.Action != runtime.ActionRedact {
+		return d
+	}
+	if reason := updatedInputRejection(e, redacted); reason != "" {
+		return runtime.Decision{
+			Action: runtime.ActionDeny,
+			RuleID: d.RuleID,
+			// 策略原因可能声称已执行脱敏，与实际 deny 输出矛盾；规则归属仍由
+			// rule_id 保留，原因只记录真实拒绝原因。
+			Reason: withPolicyReason(reason, d.Reason),
+		}
+	}
+	return d
+}
+
 // encodeDecision 写出单个 JSON 对象；空输出由调用方直接返回 nil，不写 "{}"。
 func encodeDecision(w io.Writer, v any) error {
 	if err := json.NewEncoder(w).Encode(v); err != nil {

@@ -1,0 +1,379 @@
+// Cursor Hook 的同步处理：读取 stdin、DLP、策略决策、跨作用域去重与 spool 记录。
+// 契约见 docs/architecture/cursor-adapter-hooks.md §5.4/§6。
+//
+// 解析与 normalize 在 hook.go，stdout 决策输出在 output.go；本文件负责把一次
+// Hook 调用串起来，并保证未检查的内容不会上报。
+
+package cursor
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/UzJu/Axivow/agent/internal/runtime"
+)
+
+const (
+	// maxHookInput 限制 Hook 输入大小（契约 §6：超过 1 MiB 丢弃并记录覆盖缺口）。
+	maxHookInput = 1 << 20
+
+	gapReasonOversize    = "载荷超过 1 MiB，已丢弃"
+	gapReasonUnparseable = "载荷无法解析，已丢弃"
+
+	coverageGapEventName    = "AxivowCoverageGap"
+	policyDecisionEventName = "AxivowPolicyDecision"
+	dlpMetadataField        = "_axivow_dlp"
+
+	// 去重文件与 spool 同目录；同一原生事件被用户级/项目级/企业级 Hook 重复
+	// 触发时只记录一次，TTL 后再出现则视为新事件。
+	dedupeFileName    = "cursor-dedupe.jsonl"
+	dedupeLockWait    = 250 * time.Millisecond
+	dedupeLockStale   = 5 * time.Second
+	dedupeLockRetry   = 5 * time.Millisecond
+	maxDedupeEntries  = 256
+	dedupeKeyHashSize = 32
+)
+
+// dedupeTTL 是去重窗口。定义为变量，测试可在不等待 10 秒的情况下验证过期行为。
+var dedupeTTL = 10 * time.Second
+
+// dedupeEntry 是 cursor-dedupe.jsonl 的一行。
+type dedupeEntry struct {
+	Key        string    `json:"key"`
+	ObservedAt time.Time `json:"observed_at"`
+}
+
+// HandleHook 读取一个 Cursor Hook 事件、本地评估策略、向 stdout 写决策，并把
+// 脱敏事件与策略决定追加到 spoolPath（为空时不写）。
+//
+// 顺序遵循契约：限读 1 MiB → 剥离 BOM → 解析（失败写覆盖缺口）→ normalize →
+// DLP → Decide → 去重 → 记录 → 输出决策。去重命中时跳过 spool 写入，但 stdout
+// 决策照常输出；解析失败或超限时 stdout 保持为空，不把未检查内容上报。
+func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error {
+	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxHookInput {
+		err := errors.New("Cursor Hook 输入超过 1 MiB 上限")
+		recordCoverageGap(spoolPath, gapReasonOversize, err, agentInstanceID)
+		return err
+	}
+	event, err := parseHookEvent(data)
+	if err != nil {
+		// 未检查的载荷不能作为事件上报；只记录覆盖缺口。
+		recordCoverageGap(spoolPath, gapReasonUnparseable, err, agentInstanceID)
+		return err
+	}
+
+	normalized := normalize(event)
+	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
+	normalized.Fields = dlp.Fields
+	decision := runtime.Decide(p, normalized, dlp.Matches)
+	var redacted json.RawMessage
+	if decision.Action == runtime.ActionRedact && event.HookEventName == eventPreToolUse {
+		redacted = redactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
+	}
+	if spoolPath != "" {
+		fresh, claimErr := claimEvent(spoolPath, dedupeKey(event))
+		// 去重是抑制重复记录的最佳努力手段：锁或写入失败时宁可重复记录，也不
+		// 让一条真实事件静默消失。
+		if claimErr != nil || fresh {
+			recordHookEvents(spoolPath, event, data, p, dlp, decision, redacted, agentInstanceID)
+		}
+	}
+	return writeDecision(stdout, event, decision, redacted)
+}
+
+// dedupeKey 用原生事件身份构造去重键：conversation_id、generation_id、
+// hook_event_name、tool_use_id/tool_call_id。workspaceOpen 等没有会话/生成 ID 的
+// 事件用合成会话键与稳定字段拼装，避免把不同工作区的事件合并。
+func dedupeKey(e HookEvent) string {
+	parts := []string{
+		e.ConversationID,
+		e.GenerationID,
+		e.HookEventName,
+		e.ToolUseID,
+		e.ToolCallID,
+	}
+	if e.ConversationID == "" && e.GenerationID == "" {
+		sessionID, _ := sessionIdentity(e)
+		parts = append(parts,
+			sessionID, e.Cwd, e.FilePath,
+			strings.Join(e.WorkspaceRoots, ","), e.ToolName, e.Command,
+		)
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:dedupeKeyHashSize])
+}
+
+// claimEvent 在 dedupeTTL 内对同一去重键只放行一次。去重文件与 spool 同目录，
+// 独占 lock 文件串行化并发 Hook 进程；条目数有界，过期条目在每次写入时清理。
+func claimEvent(spoolPath, key string) (bool, error) {
+	if spoolPath == "" || key == "" {
+		return true, nil
+	}
+	dir := filepath.Dir(spoolPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, err
+	}
+	path := filepath.Join(dir, dedupeFileName)
+	release, err := acquireDedupeLock(path + ".lock")
+	if err != nil {
+		return false, err
+	}
+	defer release()
+
+	entries, err := readDedupeEntries(path)
+	if err != nil {
+		return false, err
+	}
+	now := time.Now().UTC()
+	kept := make([]dedupeEntry, 0, len(entries)+1)
+	seen := false
+	for _, entry := range entries {
+		if now.Sub(entry.ObservedAt) > dedupeTTL {
+			continue
+		}
+		if entry.Key == key {
+			seen = true
+		}
+		kept = append(kept, entry)
+	}
+	if !seen {
+		kept = append(kept, dedupeEntry{Key: key, ObservedAt: now})
+		if len(kept) > maxDedupeEntries {
+			kept = kept[len(kept)-maxDedupeEntries:]
+		}
+	}
+	// 命中时也回写，顺带清理过期条目，避免文件无限增长。
+	if err := writeDedupeEntries(path, kept); err != nil {
+		return false, err
+	}
+	return !seen, nil
+}
+
+// acquireDedupeLock 用 O_EXCL 独占创建 lock 文件，跨平台可用。超时返回错误，
+// 由调用方决定记录还是不记录；陈旧锁（进程崩溃遗留）超过 5 秒会被清理。
+func acquireDedupeLock(path string) (func(), error) {
+	deadline := time.Now().Add(dedupeLockWait)
+	for {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(path) }, nil
+		}
+		if !os.IsExist(err) {
+			return nil, err
+		}
+		if info, statErr := os.Stat(path); statErr == nil && time.Since(info.ModTime()) > dedupeLockStale {
+			_ = os.Remove(path)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("Cursor 去重锁等待超时")
+		}
+		time.Sleep(dedupeLockRetry)
+	}
+}
+
+func readDedupeEntries(path string) ([]dedupeEntry, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	lines := strings.Split(string(data), "\n")
+	entries := make([]dedupeEntry, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var entry dedupeEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil || entry.Key == "" {
+			// 去重是辅助机制：损坏的行跳过，不影响 Hook 的正常决策。
+			continue
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func writeDedupeEntries(path string, entries []dedupeEntry) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".cursor-dedupe-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	for _, entry := range entries {
+		line, err := json.Marshal(entry)
+		if err != nil {
+			tmp.Close()
+			return err
+		}
+		if _, err := tmp.Write(append(line, '\n')); err != nil {
+			tmp.Close()
+			return err
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
+// recordHookEvents 把一个观测事件和（命中规则时的）策略决定写入 spool。
+// 传入字段必须是 DLP 脱敏后的结果；原始载荷只以脱敏形式记录。
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, agentInstanceID string) {
+	if agentInstanceID == "" {
+		agentInstanceID = CursorInstanceID("")
+	}
+	emitted := emittedDecision(e, d, redacted)
+	now := time.Now().UTC()
+	fields := make(map[string]any, len(dlp.Fields)+1)
+	for key, value := range dlp.Fields {
+		fields[key] = value
+	}
+	if metadata := dlp.Metadata(emitted.Action == runtime.ActionRedact); metadata != nil {
+		fields[dlpMetadataField] = metadata
+	}
+	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
+
+	// Raw 必须来自原始 stdin 字节：重新 marshal HookEvent 会丢失 Extra 等未声明
+	// 字段。ScrubJSONWith 与 claudecode/codex 使用同一 DLP 入口；BOM 在解析前
+	// 已剥离，这里同样剥离后再脱敏。
+	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), bytes.TrimPrefix(raw, utf8BOM))
+	if !ok {
+		coverage = append(coverage, runtime.FieldCoverage{
+			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以杜绝凭证泄漏",
+		})
+	}
+	sessionID, sessionSource := sessionIdentity(e)
+	// 记录产生事件的进程，供按会话的 Kill Switch 使用（产品维度由 Task 8 扩展）。
+	_ = runtime.RecordSessionPID(spoolPath, sessionID, os.Getpid())
+
+	toolID := e.ToolUseID
+	if toolID == "" {
+		toolID = e.ToolCallID
+	}
+	obs := runtime.EventRecord{
+		EventID:         newEventID(),
+		NativeEventName: e.HookEventName,
+		NativeAgentID:   e.SubagentID,
+		NativeToolID:    toolID,
+		AgentProduct:    productID,
+		ProductVersion:  e.CursorVersion,
+		AdapterVersion:  adapterVersion,
+		Surface:         runtime.DetectSurfaceFor(productID),
+		NativeSessionID: sessionID,
+		SessionSource:   sessionSource,
+		OSUserID:        runtime.OSUserID(),
+		AgentInstanceID: agentInstanceID,
+		Fields:          fields,
+		Raw:             scrubbedRaw,
+		Coverage:        coverage,
+		ObservedAt:      now,
+	}
+	_ = runtime.AppendEventRecord(spoolPath, obs)
+	if emitted.RuleID == "" {
+		return
+	}
+	action, execStatus := runtime.DecisionLabelsFor(productID, emitted)
+	dec := runtime.EventRecord{
+		EventID:         newEventID(),
+		NativeEventName: policyDecisionEventName,
+		AgentProduct:    productID,
+		ProductVersion:  e.CursorVersion,
+		AdapterVersion:  adapterVersion,
+		Surface:         runtime.DetectSurfaceFor(productID),
+		NativeSessionID: sessionID,
+		SessionSource:   sessionSource,
+		OSUserID:        runtime.OSUserID(),
+		AgentInstanceID: agentInstanceID,
+		Fields: map[string]any{
+			"action":           action,
+			"rule_id":          emitted.RuleID,
+			"policy_version":   p.Version,
+			"control_point":    e.HookEventName,
+			"reason":           emitted.Reason,
+			"execution_status": execStatus,
+			"target_event_id":  obs.EventID,
+			"detected":         categoriesOf(dlp),
+		},
+		ObservedAt: now,
+	}
+	_ = runtime.AppendEventRecord(spoolPath, dec)
+}
+
+// recordCoverageGap 记录一条无法审查输入的覆盖缺口。只写错误概述，不写原始
+// 载荷；spoolPath 为空时不记录。
+func recordCoverageGap(spoolPath, reason string, cause error, agentInstanceID string) {
+	if spoolPath == "" {
+		return
+	}
+	if agentInstanceID == "" {
+		agentInstanceID = CursorInstanceID("")
+	}
+	_ = runtime.AppendEventRecord(spoolPath, runtime.EventRecord{
+		EventID:         newEventID(),
+		NativeEventName: coverageGapEventName,
+		AgentProduct:    productID,
+		AdapterVersion:  adapterVersion,
+		Surface:         runtime.DetectSurfaceFor(productID),
+		OSUserID:        runtime.OSUserID(),
+		AgentInstanceID: agentInstanceID,
+		Fields: map[string]any{
+			"reason": reason,
+			"detail": errSummary(cause),
+		},
+		Coverage: []runtime.FieldCoverage{{
+			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: reason,
+		}},
+		ObservedAt: time.Now().UTC(),
+	})
+}
+
+// errSummary 把错误压缩成单行概述，避免 detail 携带原始载荷或换行。
+func errSummary(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if i := strings.IndexByte(msg, '\n'); i >= 0 {
+		msg = msg[:i]
+	}
+	const maxRunes = 200
+	if runes := []rune(msg); len(runes) > maxRunes {
+		msg = string(runes[:maxRunes])
+	}
+	return msg
+}
+
+func categoriesOf(dlp runtime.DLPResult) []string {
+	out := make([]string, 0, len(dlp.Detections))
+	for _, detection := range dlp.Detections {
+		out = append(out, detection.Category)
+	}
+	return out
+}
+
+func newEventID() string {
+	return randomHex() + randomHex()
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -224,5 +225,45 @@ func TestKnownFieldNamesCoverNormalizedFields(t *testing.T) {
 		if !known[name] {
 			t.Errorf("KnownFieldNames 缺少 %s", name)
 		}
+	}
+}
+
+// TestClaudeHandlerIgnoresCursorPayload 保证 Cursor 形状的 stdin 不会被 Claude
+// Code handler 误当作 Claude 事件处理（第三方导入保护）：直接返回 nil，不写
+// spool、不输出决策。
+func TestClaudeHandlerIgnoresCursorPayload(t *testing.T) {
+	cases := map[string]string{
+		"cursor-version":  `{"cursor_version":"3.2.16","hook_event_name":"preToolUse","tool_name":"Shell","tool_input":{"command":"echo sk-ant-0123456789abcdef"}}`,
+		"conversation-id": `{"conversation_id":"conv-1","hook_event_name":"userPromptSubmit","prompt":"sk-ant-0123456789abcdef"}`,
+		"both":            `{"cursor_version":"3.2.16","conversation_id":"conv-1","generation_id":"gen-1","hook_event_name":"preToolUse"}`,
+	}
+	for name, input := range cases {
+		t.Run(name, func(t *testing.T) {
+			spoolPath := filepath.Join(t.TempDir(), "events.jsonl")
+			var out bytes.Buffer
+			err := HandleHook(strings.NewReader(input), &out, denyPromptPolicy(runtime.ModeBlock), spoolPath, "inst-test")
+			if err != nil {
+				t.Fatalf("Cursor 载荷应被静默忽略，得到错误: %v", err)
+			}
+			if out.Len() != 0 {
+				t.Fatalf("Cursor 载荷不应产生输出，实际 %q", out.String())
+			}
+			if _, statErr := os.Stat(spoolPath); !os.IsNotExist(statErr) {
+				t.Fatalf("Cursor 载荷不应写 spool，stat 错误=%v", statErr)
+			}
+		})
+	}
+}
+
+// Claude Code 的载荷始终带 session_id；即使出现 cursor_version 也不得被跳过。
+func TestClaudeHandlerProcessesPayloadWithSessionID(t *testing.T) {
+	spoolPath := filepath.Join(t.TempDir(), "events.jsonl")
+	input := `{"hook_event_name":"UserPromptSubmit","session_id":"s1","cursor_version":"3.2.16","prompt":"clean prompt"}`
+	var out bytes.Buffer
+	if err := HandleHook(strings.NewReader(input), &out, runtime.DefaultObservePolicy(), spoolPath, "inst-test"); err != nil {
+		t.Fatalf("带 session_id 的载荷应正常处理: %v", err)
+	}
+	if _, statErr := os.Stat(spoolPath); statErr != nil {
+		t.Fatalf("带 session_id 的载荷应写入 spool: %v", statErr)
 	}
 }

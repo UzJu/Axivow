@@ -190,7 +190,7 @@ func TestParseHookEventPreservesUnknownTopLevelFields(t *testing.T) {
 	}
 }
 
-func TestSessionIdentity(t *testing.T) {
+func TestSessionIdentityFallback(t *testing.T) {
 	cases := []struct {
 		name     string
 		fixture  string
@@ -200,17 +200,43 @@ func TestSessionIdentity(t *testing.T) {
 	}{
 		{"conversation-id-wins", "session_end", func(*HookEvent) {}, "3f6b1c8e-4a10-4c2d-9e35-7a8b9c0d1e2f", "conversation_id"},
 		{"session-id-fallback", "session_end", func(e *HookEvent) { e.ConversationID = "" }, "3f6b1c8e-4a10-4c2d-9e35-7a8b9c0d1e2f", "session_id"},
-		{"workspace-open-has-no-session", "workspace_open", func(*HookEvent) {}, "", ""},
+		{"workspace-open-synthetic", "workspace_open", func(*HookEvent) {}, "", "synthetic"},
+		{"no-evidence-synthetic", "workspace_open", func(e *HookEvent) { e.WorkspaceRoots = nil }, "", "synthetic"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := loadFixture(t, tc.fixture)
 			tc.mutate(&e)
 			id, kind := sessionIdentity(e)
-			if id != tc.wantID || kind != tc.wantKind {
-				t.Fatalf("sessionIdentity = (%q, %q)，期望 (%q, %q)", id, kind, tc.wantID, tc.wantKind)
+			if kind != tc.wantKind {
+				t.Fatalf("sessionIdentity source = %q，期望 %q", kind, tc.wantKind)
+			}
+			if tc.wantKind == "synthetic" {
+				if !strings.HasPrefix(id, "cursor-synthetic-") {
+					t.Fatalf("合成会话键 = %q，应带 cursor-synthetic- 前缀", id)
+				}
+				return
+			}
+			if id != tc.wantID {
+				t.Fatalf("sessionIdentity id = %q，期望 %q", id, tc.wantID)
 			}
 		})
+	}
+
+	// 同一工作区的 workspaceOpen 必须得到稳定合成键，便于关联同一工作区的事件。
+	a := loadFixture(t, "workspace_open")
+	b := a
+	firstID, _ := sessionIdentity(a)
+	secondID, _ := sessionIdentity(b)
+	if firstID != secondID {
+		t.Fatalf("同一工作区的合成会话键不稳定: %q != %q", firstID, secondID)
+	}
+}
+
+// nativeSessionID 只返回产品原生提供的会话标识；合成键不得冒充原生 ID。
+func TestNativeSessionIDStaysEmptyWithoutProductSignal(t *testing.T) {
+	if got := nativeSessionID(loadFixture(t, "workspace_open")); got != "" {
+		t.Fatalf("workspaceOpen 的 NativeSessionID = %q，必须为空", got)
 	}
 }
 
