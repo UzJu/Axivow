@@ -3,6 +3,7 @@ package cursor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,7 +78,7 @@ func TestDiscoverUserAndProjectAssets(t *testing.T) {
 	writeFile(t, filepath.Join(ws, ".cursor", "mcp.json"), `{"mcpServers":{"local":{"command":"uvx","args":["example-server"]}}}`)
 	writeFile(t, filepath.Join(ws, "AGENTS.md"), "# Project agents\n")
 
-	snap := Discover(context.Background(), Options{Home: home, Workspaces: []string{ws}, lookPath: noInstall(t)})
+	snap := Discover(context.Background(), Options{Home: home, Workspaces: []string{ws}, lookPath: noInstall(t), systemPaths: []string{}})
 	if snap.SourceScope != "cursor" {
 		t.Fatalf("SourceScope = %q", snap.SourceScope)
 	}
@@ -116,6 +117,13 @@ func TestDiscoverUserAndProjectAssets(t *testing.T) {
 	if endpoint, _ := remote.Metadata["endpoint"].(string); endpoint != "https://mcp.example.test/sse" {
 		t.Fatalf("remote endpoint = %q", endpoint)
 	}
+	// type 缺失时 URL 不能证明是 SSE 还是 streamable HTTP，只能记为 unknown。
+	if transport, _ := remote.Metadata["transport"].(string); transport != "unknown" {
+		t.Fatalf("remote transport = %q，want unknown", transport)
+	}
+	if transport, _ := github.Metadata["transport"].(string); transport != "stdio" {
+		t.Fatalf("github transport = %q，want stdio", transport)
+	}
 
 	ext := findAsset(t, snap, inventory.AssetPlugin, "cursor:extension:acme.tools-1.2.3")
 	if ext.Metadata["version"] != "1.2.3" || ext.Metadata["publisher"] != "acme" {
@@ -150,7 +158,7 @@ func TestDiscoverBrokenConfigsAreIncomplete(t *testing.T) {
 	writeFile(t, filepath.Join(home, ".cursor", "hooks.json"), `{"version":1,`)
 	writeFile(t, filepath.Join(home, ".cursor", "mcp.json"), `[not an object]`)
 
-	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t)})
+	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t), systemPaths: []string{}})
 	if snap.Complete {
 		t.Fatal("配置存在但无法解析时扫描不应 Complete")
 	}
@@ -170,7 +178,7 @@ func TestDiscoverExtensionWithoutManifestIsIncomplete(t *testing.T) {
 		t.Fatalf("创建扩展目录: %v", err)
 	}
 
-	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t)})
+	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t), systemPaths: []string{}})
 	if snap.Complete {
 		t.Fatal("扩展缺少清单时扫描不应 Complete")
 	}
@@ -182,11 +190,65 @@ func TestDiscoverExtensionWithoutManifestIsIncomplete(t *testing.T) {
 
 func TestDiscoverEmptyHomeIsComplete(t *testing.T) {
 	home := t.TempDir()
-	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t)})
+	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t), systemPaths: []string{}})
 	if !snap.Complete {
 		t.Fatal("空 home 属于成功的空发现")
 	}
 	if len(snap.Assets) != 0 {
 		t.Fatalf("空 home 不应产生资产：%+v", snap.Assets)
 	}
+}
+
+// TestDiscoverInstallVersionOutcomes 覆盖 runVersion 注入缝的三条路径；
+// 全程不执行真实 cursor-agent。
+func TestDiscoverInstallVersionOutcomes(t *testing.T) {
+	home := t.TempDir()
+	fakeBinary := filepath.Join(t.TempDir(), "cursor-agent")
+	base := func(run func(context.Context, string) ([]byte, error)) Options {
+		return Options{
+			Home:        home,
+			lookPath:    func(string) (string, error) { return fakeBinary, nil },
+			runVersion:  run,
+			systemPaths: []string{},
+		}
+	}
+
+	t.Run("parsed version", func(t *testing.T) {
+		snap := Discover(context.Background(), base(func(context.Context, string) ([]byte, error) {
+			return []byte("cursor-agent 1.7.3\n"), nil
+		}))
+		if !snap.Complete {
+			t.Fatal("成功解析版本时扫描应 Complete")
+		}
+		a := findAsset(t, snap, inventory.AssetAgent, "cursor:install:cli")
+		if a.ProductVersion != "1.7.3" {
+			t.Fatalf("ProductVersion = %q", a.ProductVersion)
+		}
+	})
+
+	t.Run("version error", func(t *testing.T) {
+		snap := Discover(context.Background(), base(func(context.Context, string) ([]byte, error) {
+			return nil, errors.New("boom")
+		}))
+		if snap.Complete {
+			t.Fatal("执行版本命令失败时扫描不应 Complete")
+		}
+		a := findAsset(t, snap, inventory.AssetAgent, "cursor:install:cli")
+		if _, ok := a.Metadata["version_error"]; !ok {
+			t.Fatalf("缺少 version_error：%v", a.Metadata)
+		}
+	})
+
+	t.Run("unparsed version", func(t *testing.T) {
+		snap := Discover(context.Background(), base(func(context.Context, string) ([]byte, error) {
+			return []byte("\n"), nil
+		}))
+		if snap.Complete {
+			t.Fatal("版本输出为空时扫描不应 Complete")
+		}
+		a := findAsset(t, snap, inventory.AssetAgent, "cursor:install:cli")
+		if a.Metadata["version_unparsed"] != true {
+			t.Fatalf("缺少 version_unparsed：%v", a.Metadata)
+		}
+	})
 }

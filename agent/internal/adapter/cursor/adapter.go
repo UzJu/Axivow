@@ -37,6 +37,15 @@ var plistVersionPattern = regexp.MustCompile(`^\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]
 // tests can point at a synthetic bundle instead of the host application.
 var infoPlistPath = "/Applications/Cursor.app/Contents/Info.plist"
 
+// defaultCursorSystemPaths are absolute fallback install locations. Tests call
+// detectVersion with an explicit empty slice so they never read a real host
+// installation.
+var defaultCursorSystemPaths = []string{
+	"/opt/homebrew/bin/cursor-agent",
+	"/usr/local/bin/cursor-agent",
+	"/usr/bin/cursor-agent",
+}
+
 type Adapter struct{}
 
 func New() *Adapter { return &Adapter{} }
@@ -79,11 +88,11 @@ func CursorInstanceID(home string) string {
 // the macOS Cursor.app bundle version. A missing binary, timeout, unparsable
 // output or missing bundle returns ("", reason) rather than a guessed value.
 func DetectVersion(home string) (string, string) {
-	return detectVersion(home, exec.LookPath, runtime.GOOS, infoPlistPath)
+	return detectVersion(home, exec.LookPath, defaultCursorSystemPaths, runtime.GOOS, infoPlistPath)
 }
 
-func detectVersion(home string, lookPath func(string) (string, error), goos, plistPath string) (string, string) {
-	version, reason := versionFromCLI(home, lookPath)
+func detectVersion(home string, lookPath func(string) (string, error), systemPaths []string, goos, plistPath string) (string, string) {
+	version, reason := versionFromCLI(home, lookPath, systemPaths)
 	if version != "" {
 		return version, ""
 	}
@@ -96,8 +105,8 @@ func detectVersion(home string, lookPath func(string) (string, error), goos, pli
 	return "", reason
 }
 
-func versionFromCLI(home string, lookPath func(string) (string, error)) (string, string) {
-	path, reason := resolveCursorBinary(home, lookPath)
+func versionFromCLI(home string, lookPath func(string) (string, error), systemPaths []string) (string, string) {
+	path, reason := resolveCursorBinary(home, lookPath, systemPaths)
 	if path == "" {
 		return "", reason
 	}
@@ -120,9 +129,10 @@ func versionFromCLI(home string, lookPath func(string) (string, error)) (string,
 	return "", "cursor-agent --version 输出中没有版本号"
 }
 
-// resolveCursorBinary first uses PATH, then user-local install locations. The
-// machine service runs as root, whose PATH lacks user-specific bin dirs.
-func resolveCursorBinary(home string, lookPath func(string) (string, error)) (string, string) {
+// resolveCursorBinary first uses PATH, then user-local install locations and
+// the injected system fallbacks. The machine service runs as root, whose PATH
+// lacks user-specific bin dirs; tests pass a nil/empty systemPaths slice.
+func resolveCursorBinary(home string, lookPath func(string) (string, error), systemPaths []string) (string, string) {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
@@ -134,10 +144,8 @@ func resolveCursorBinary(home string, lookPath func(string) (string, error)) (st
 	candidates := []string{
 		filepath.Join(home, ".local", "bin", "cursor-agent"),
 		filepath.Join(home, ".cursor", "bin", "cursor-agent"),
-		"/opt/homebrew/bin/cursor-agent",
-		"/usr/local/bin/cursor-agent",
-		"/usr/bin/cursor-agent",
 	}
+	candidates = append(candidates, systemPaths...)
 	for _, candidate := range candidates {
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
 			return candidate, ""
@@ -206,12 +214,14 @@ func Capabilities(home string) []adapter.Capability {
 			State:          state,
 			Reason:         versionReason,
 			ProductVersion: version,
+			Surface:        "unknown",
 		},
 		{
 			Name:    "discovery:assets",
 			State:   adapter.CapabilitySupported,
 			Reason:  "只读发现 hooks.json、mcp.json、extensions 清单、项目 rules 与 AGENTS.md",
 			Actions: []string{"observe"},
+			Surface: "unknown",
 		},
 	}
 }
