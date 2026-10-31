@@ -55,11 +55,35 @@ var codexEvents = []string{
 // codexSynchronousEvents 是 Codex 上已验证可同步阻断的控制点。
 var codexSynchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"}
 
+// cursorEvents 是 Cursor Agent Hooks 官方文档列出的 21 个事件，事件名保持官方
+// camelCase；契约见 docs/architecture/cursor-adapter-hooks.md §2。不同产品的
+// 事件名不互译：Cursor 目录不接受其他产品的 PascalCase 名称，策略引用未知事件
+// 会得到明确的解析错误。
+var cursorEvents = []string{
+	"sessionStart", "sessionEnd", "preToolUse", "postToolUse",
+	"postToolUseFailure", "subagentStart", "subagentStop",
+	"beforeShellExecution", "afterShellExecution",
+	"beforeMCPExecution", "afterMCPExecution",
+	"beforeReadFile", "afterFileEdit", "beforeSubmitPrompt",
+	"preCompact", "stop", "afterAgentResponse", "afterAgentThought",
+	"beforeTabFileRead", "afterTabFileEdit", "workspaceOpen",
+}
+
+// cursorSynchronousEvents 是 Cursor 契约确认的 7 个同步控制点；其余 14 个事件
+// 只 Observe。其中只有 preToolUse 支持 updated_input 改写。
+var cursorSynchronousEvents = []string{
+	"preToolUse", "subagentStart", "beforeShellExecution",
+	"beforeMCPExecution", "beforeReadFile", "beforeTabFileRead",
+	"beforeSubmitPrompt",
+}
+
 func init() {
 	RegisterProductEvents("claude-code", claudeCodeEvents, claudeCodeSynchronousEvents)
 	RegisterProductEvents("codex", codexEvents, codexSynchronousEvents)
+	RegisterProductEvents("cursor", cursorEvents, cursorSynchronousEvents)
 	RegisterProductRedactable("claude-code", "PreToolUse")
 	RegisterProductRedactable("codex", "PreToolUse")
+	RegisterProductRedactable("cursor", "preToolUse")
 }
 
 // RegisterProductEvents registers or replaces a product's event catalog. Adding
@@ -157,21 +181,29 @@ func synchronousEventForScope(event string, products []string) bool {
 }
 
 // synchronousEventForAllProducts requires the event to be a validated
-// synchronous control point for every registered product. A policy without
-// scope.products applies to all products, so a product-specific control point
-// must name its products explicitly instead of relying on this fallback.
+// synchronous control point for every registered product that declares it, and
+// the event must be shared by at least two products. A policy without
+// scope.products applies to all products, so a product-private control point
+// (例如只有 Cursor 提供的 camelCase 事件) must name its products explicitly
+// instead of relying on this fallback. 产品根本不提供该事件时它不会产生事件，
+// 因此不参与否决；这与既有 Claude Code/Codex 共享事件的行为保持一致。
 func synchronousEventForAllProducts(name string) bool {
 	catalogMu.RLock()
 	defer catalogMu.RUnlock()
 	if len(catalogs) == 0 {
 		return false
 	}
+	declared := 0
 	for _, catalog := range catalogs {
+		if !catalog.events[name] {
+			continue
+		}
+		declared++
 		if !catalog.synchronous[name] {
 			return false
 		}
 	}
-	return true
+	return declared > 1
 }
 
 func redactableEventForScope(event string, products []string) bool {
@@ -190,20 +222,26 @@ func redactableEventForScope(event string, products []string) bool {
 }
 
 // redactableEventForAllProducts requires the event to be rewriteable for every
-// registered product。与同步判定对称：未限定 products 的策略适用于所有产品，
-// 产品专属的可改写控制点必须显式写 products。
+// registered product that declares it, and the event must be shared by at least
+// two products。与同步判定对称：未限定 products 的策略适用于所有产品，产品私有
+// 的可改写控制点（例如只有 Cursor 提供的 preToolUse）必须显式写 products。
 func redactableEventForAllProducts(name string) bool {
 	catalogMu.RLock()
 	defer catalogMu.RUnlock()
 	if len(catalogs) == 0 || len(redactable) == 0 {
 		return false
 	}
-	for product := range catalogs {
+	declared := 0
+	for product, catalog := range catalogs {
+		if !catalog.events[name] {
+			continue
+		}
+		declared++
 		if !redactable[product][name] {
 			return false
 		}
 	}
-	return true
+	return declared > 1
 }
 
 // policyAppliesToProduct 执行 spec.scope.products：空表示适用于所有产品；
