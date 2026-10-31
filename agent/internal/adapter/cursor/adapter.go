@@ -1,0 +1,280 @@
+// Package cursor 是 Cursor 的产品 adapter。当前阶段只做版本探测、能力报告与
+// Axivow 自有集成状态文件：不写 ~/.cursor/hooks.json，也不修改任何 Cursor 文件。
+package cursor
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/UzJu/Axivow/agent/internal/adapter"
+)
+
+const (
+	productID      = "cursor"
+	adapterVersion = "0.1.0"
+	versionTimeout = 3 * time.Second
+	versionMaxLen  = 64
+)
+
+// versionPattern extracts a semver-ish version from `cursor-agent --version`.
+var versionPattern = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
+
+// plistVersionPattern accepts dotted bundle versions such as 3.2 or 3.2.16.
+var plistVersionPattern = regexp.MustCompile(`^\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?$`)
+
+// infoPlistPath is the macOS Cursor.app version fallback. It is a variable so
+// tests can point at a synthetic bundle instead of the host application.
+var infoPlistPath = "/Applications/Cursor.app/Contents/Info.plist"
+
+type Adapter struct{}
+
+func New() *Adapter { return &Adapter{} }
+
+func (*Adapter) Descriptor() adapter.Descriptor {
+	return adapter.Descriptor{
+		ID:          productID,
+		DisplayName: "Cursor",
+		Lifecycle:   adapter.LifecyclePreview,
+		Version:     adapterVersion,
+	}
+}
+
+// CursorHome returns the Cursor configuration directory for a user home.
+// Cursor documents no custom configuration-directory environment variable, so
+// none is read here.
+func CursorHome(home string) string {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	return filepath.Join(home, ".cursor")
+}
+
+// HooksPath returns the user-level hooks.json path for a user home.
+func HooksPath(home string) string {
+	return filepath.Join(CursorHome(home), "hooks.json")
+}
+
+// CursorInstanceID is a stable identifier for the Cursor installation in the
+// given user home. It never merges with Claude Code or Codex installation IDs.
+func CursorInstanceID(home string) string {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(home) + "|cursor"))
+	return "cursor-" + hex.EncodeToString(sum[:8])
+}
+
+// DetectVersion probes the installed cursor-agent CLI first and falls back to
+// the macOS Cursor.app bundle version. A missing binary, timeout, unparsable
+// output or missing bundle returns ("", reason) rather than a guessed value.
+func DetectVersion(home string) (string, string) {
+	return detectVersion(home, exec.LookPath, runtime.GOOS, infoPlistPath)
+}
+
+func detectVersion(home string, lookPath func(string) (string, error), goos, plistPath string) (string, string) {
+	version, reason := versionFromCLI(home, lookPath)
+	if version != "" {
+		return version, ""
+	}
+	if goos == "darwin" {
+		if v := versionFromInfoPlist(plistPath); v != "" {
+			return v, ""
+		}
+		return "", "cursor-agent 不可用（" + reason + "）；未读取到 Cursor.app 的 CFBundleShortVersionString"
+	}
+	return "", reason
+}
+
+func versionFromCLI(home string, lookPath func(string) (string, error)) (string, string) {
+	path, reason := resolveCursorBinary(home, lookPath)
+	if path == "" {
+		return "", reason
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return "", "无法执行 cursor-agent --version（未安装、超时或不可执行）"
+	}
+	if m := versionPattern.FindString(string(out)); m != "" {
+		return m, ""
+	}
+	line := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
+	if r := []rune(line); len(r) > versionMaxLen {
+		line = string(r[:versionMaxLen])
+	}
+	if line == "" {
+		return "", "cursor-agent --version 输出为空"
+	}
+	return "", "cursor-agent --version 输出中没有版本号"
+}
+
+// resolveCursorBinary first uses PATH, then user-local install locations. The
+// machine service runs as root, whose PATH lacks user-specific bin dirs.
+func resolveCursorBinary(home string, lookPath func(string) (string, error)) (string, string) {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if lookPath != nil {
+		if path, err := lookPath("cursor-agent"); err == nil && path != "" {
+			return path, ""
+		}
+	}
+	candidates := []string{
+		filepath.Join(home, ".local", "bin", "cursor-agent"),
+		filepath.Join(home, ".cursor", "bin", "cursor-agent"),
+		"/opt/homebrew/bin/cursor-agent",
+		"/usr/local/bin/cursor-agent",
+		"/usr/bin/cursor-agent",
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return candidate, ""
+		}
+	}
+	return "", "未在 PATH 或用户目录中发现 cursor-agent"
+}
+
+// versionFromInfoPlist reads CFBundleShortVersionString from an XML plist.
+// A binary plist or missing key returns "" instead of a partial guess.
+func versionFromInfoPlist(path string) string {
+	if path == "" {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	dec := xml.NewDecoder(f)
+	pending := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch start.Name.Local {
+		case "key":
+			var key string
+			if err := dec.DecodeElement(&key, &start); err != nil {
+				return ""
+			}
+			pending = strings.TrimSpace(key) == "CFBundleShortVersionString"
+		case "string":
+			if !pending {
+				continue
+			}
+			var value string
+			if err := dec.DecodeElement(&value, &start); err != nil {
+				return ""
+			}
+			value = strings.TrimSpace(value)
+			if plistVersionPattern.MatchString(value) {
+				return value
+			}
+			return ""
+		}
+	}
+}
+
+// Capabilities reports only what this adapter can actually do today: version
+// probing and read-only asset discovery. Hook capabilities arrive in Task 7.
+func Capabilities(home string) []adapter.Capability {
+	version, versionReason := DetectVersion(home)
+	state := adapter.CapabilitySupported
+	if version == "" {
+		state = adapter.CapabilityUnknown
+	}
+	return []adapter.Capability{
+		{
+			Name:           "cursor.version",
+			State:          state,
+			Reason:         versionReason,
+			ProductVersion: version,
+		},
+		{
+			Name:    "discovery:assets",
+			State:   adapter.CapabilitySupported,
+			Reason:  "只读发现 hooks.json、mcp.json、extensions 清单、项目 rules 与 AGENTS.md",
+			Actions: []string{"observe"},
+		},
+	}
+}
+
+// IntegrationState is the Axivow-owned marker for a Cursor integration. It is
+// the only file this adapter writes; Cursor's own configuration is untouched.
+// Hook installation into hooks.json belongs to a later task.
+type IntegrationState struct {
+	Product        string    `json:"product"`
+	AdapterVersion string    `json:"adapter_version"`
+	ProductVersion string    `json:"product_version"`
+	InstalledAt    time.Time `json:"installed_at"`
+}
+
+// NewIntegrationState builds the marker written after a successful install.
+func NewIntegrationState(productVersion string) IntegrationState {
+	return IntegrationState{
+		Product:        productID,
+		AdapterVersion: adapterVersion,
+		ProductVersion: productVersion,
+		InstalledAt:    time.Now().UTC(),
+	}
+}
+
+// WriteIntegrationState writes (or refreshes) the Axivow-owned state file.
+func WriteIntegrationState(path string, state IntegrationState) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".cursor-integration-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
+// RemoveIntegrationState removes only the Axivow-owned state file.
+func RemoveIntegrationState(path string) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}

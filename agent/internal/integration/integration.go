@@ -1,6 +1,6 @@
 // Package integration defines the product-agnostic seam between the Agent core
-// and a concrete AI Agent product. Claude Code and Codex are the built-in
-// implementations; the core never imports a product package directly.
+// and a concrete AI Agent product. Claude Code, Codex and Cursor are the
+// built-in implementations; the core never imports a product package directly.
 package integration
 
 import (
@@ -148,6 +148,7 @@ func DefaultAdapters() *Registry {
 		// Built-in adapters cannot fail to register; ignore the impossible error.
 		_ = r.Register(NewClaudeCode())
 		_ = r.Register(NewCodex())
+		_ = r.Register(NewCursor())
 		defaultRegistry = r
 	})
 	return defaultRegistry

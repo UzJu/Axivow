@@ -1,0 +1,192 @@
+package cursor
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/UzJu/Axivow/agent/internal/inventory"
+)
+
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("创建目录: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("写入文件 %s: %v", path, err)
+	}
+}
+
+func noInstall(t *testing.T) func(string) (string, error) {
+	t.Helper()
+	return func(string) (string, error) { return "", exec.ErrNotFound }
+}
+
+func findAsset(t *testing.T, snap inventory.Snapshot, assetType inventory.AssetType, key string) inventory.Asset {
+	t.Helper()
+	for _, a := range snap.Assets {
+		if a.AssetType == assetType && a.SourceKey == key {
+			return a
+		}
+	}
+	var keys []string
+	for _, a := range snap.Assets {
+		keys = append(keys, string(a.AssetType)+":"+a.SourceKey)
+	}
+	t.Fatalf("缺少资产 %s:%s；现有：%v", assetType, key, keys)
+	return inventory.Asset{}
+}
+
+func TestDiscoverUserAndProjectAssets(t *testing.T) {
+	home := t.TempDir()
+	ws := t.TempDir()
+
+	writeFile(t, filepath.Join(home, ".cursor", "hooks.json"), `{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [{"command": "/usr/local/bin/axivow-agent hook cursor --managed-by axivow", "type": "command"}],
+    "sessionStart": [{"command": "echo hi", "type": "command"}]
+  }
+}`)
+	writeFile(t, filepath.Join(home, ".cursor", "mcp.json"), `{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github", "--token", "ghp_supersecret"],
+      "env": {"GITHUB_TOKEN": "ghp_supersecret"}
+    },
+    "remote": {
+      "url": "https://mcp.example.test/sse?token=supersecret#frag",
+      "headers": {"Authorization": "Bearer supersecret"}
+    }
+  }
+}`)
+	writeFile(t, filepath.Join(home, ".cursor", "extensions", "acme.tools-1.2.3", "package.json"), `{
+  "name": "tools",
+  "displayName": "Acme Tools",
+  "publisher": "acme",
+  "version": "1.2.3"
+}`)
+	writeFile(t, filepath.Join(ws, ".cursor", "rules", "style.mdc"), "---\ndescription: style\n---\n# Style\n")
+	writeFile(t, filepath.Join(ws, ".cursor", "rules", "nested", "api.md"), "# API rules\n")
+	writeFile(t, filepath.Join(ws, ".cursor", "mcp.json"), `{"mcpServers":{"local":{"command":"uvx","args":["example-server"]}}}`)
+	writeFile(t, filepath.Join(ws, "AGENTS.md"), "# Project agents\n")
+
+	snap := Discover(context.Background(), Options{Home: home, Workspaces: []string{ws}, lookPath: noInstall(t)})
+	if snap.SourceScope != "cursor" {
+		t.Fatalf("SourceScope = %q", snap.SourceScope)
+	}
+	if !snap.Complete {
+		t.Fatalf("正常扫描应 Complete，assets 含错误：%+v", snap.Assets)
+	}
+	if snap.ObservedAt.IsZero() {
+		t.Fatal("ObservedAt 不能为零值")
+	}
+	for _, a := range snap.Assets {
+		if !strings.HasPrefix(a.SourceScope, "cursor") {
+			t.Fatalf("source_scope 缺少 cursor 前缀：%q", a.SourceScope)
+		}
+		if !strings.HasPrefix(a.SourceKey, "cursor:") {
+			t.Fatalf("source_key 缺少 cursor: 前缀：%q", a.SourceKey)
+		}
+		if a.AssetID == "" || len(a.AssetID) != 32 {
+			t.Fatalf("asset_id 应为 32 位十六进制：%q", a.AssetID)
+		}
+	}
+
+	hooks := findAsset(t, snap, inventory.AssetHook, "cursor:hooks:hooks.json")
+	if hooks.Metadata["event_count"] != 2 {
+		t.Fatalf("hooks event_count = %v", hooks.Metadata["event_count"])
+	}
+	events, _ := hooks.Metadata["events"].([]string)
+	if len(events) != 2 || events[0] != "preToolUse" || events[1] != "sessionStart" {
+		t.Fatalf("hooks events = %v", events)
+	}
+
+	github := findAsset(t, snap, inventory.AssetMCPServer, "cursor:mcp:github")
+	if keys, ok := github.Metadata["env_keys"].(map[string]bool); !ok || !keys["GITHUB_TOKEN"] {
+		t.Fatalf("github env_keys = %v", github.Metadata["env_keys"])
+	}
+	remote := findAsset(t, snap, inventory.AssetMCPServer, "cursor:mcp:remote")
+	if endpoint, _ := remote.Metadata["endpoint"].(string); endpoint != "https://mcp.example.test/sse" {
+		t.Fatalf("remote endpoint = %q", endpoint)
+	}
+
+	ext := findAsset(t, snap, inventory.AssetPlugin, "cursor:extension:acme.tools-1.2.3")
+	if ext.Metadata["version"] != "1.2.3" || ext.Metadata["publisher"] != "acme" {
+		t.Fatalf("extension metadata = %v", ext.Metadata)
+	}
+
+	fp := shortFingerprint(ws)
+	rule := findAsset(t, snap, inventory.AssetPrompt, "cursor:rule:"+fp+"/style.mdc")
+	if rule.Metadata["kind"] != "cursor_rule" {
+		t.Fatalf("rule metadata = %v", rule.Metadata)
+	}
+	findAsset(t, snap, inventory.AssetPrompt, "cursor:rule:"+fp+"/nested/api.md")
+	findAsset(t, snap, inventory.AssetPrompt, "cursor:agents:"+fp+"/AGENTS.md")
+	findAsset(t, snap, inventory.AssetMCPServer, "cursor:mcp:"+fp+"/local")
+
+	encoded, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("序列化快照: %v", err)
+	}
+	for _, secret := range []string{"ghp_supersecret", "Bearer supersecret", "supersecret#frag", "token=supersecret"} {
+		if strings.Contains(string(encoded), secret) {
+			t.Fatalf("快照泄露凭证或 URL 敏感部分：%q", secret)
+		}
+	}
+	if strings.Contains(string(encoded), "content_uploaded\":true") {
+		t.Fatal("Cursor 发现不得上传规则或指令正文")
+	}
+}
+
+func TestDiscoverBrokenConfigsAreIncomplete(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".cursor", "hooks.json"), `{"version":1,`)
+	writeFile(t, filepath.Join(home, ".cursor", "mcp.json"), `[not an object]`)
+
+	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t)})
+	if snap.Complete {
+		t.Fatal("配置存在但无法解析时扫描不应 Complete")
+	}
+	hooks := findAsset(t, snap, inventory.AssetHook, "cursor:hooks:hooks.json")
+	if hooks.PermissionState != inventory.PermissionUnsupported || hooks.Confidence != 0.5 {
+		t.Fatalf("hooks asset = %+v", hooks)
+	}
+	mcp := findAsset(t, snap, inventory.AssetMCPServer, "cursor:mcp-config")
+	if mcp.PermissionState != inventory.PermissionUnsupported || mcp.Confidence != 0.5 {
+		t.Fatalf("mcp config asset = %+v", mcp)
+	}
+}
+
+func TestDiscoverExtensionWithoutManifestIsIncomplete(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".cursor", "extensions", "broken.ext-0.0.1"), 0o755); err != nil {
+		t.Fatalf("创建扩展目录: %v", err)
+	}
+
+	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t)})
+	if snap.Complete {
+		t.Fatal("扩展缺少清单时扫描不应 Complete")
+	}
+	ext := findAsset(t, snap, inventory.AssetPlugin, "cursor:extension:broken.ext-0.0.1")
+	if ext.PermissionState != inventory.PermissionUnsupported {
+		t.Fatalf("extension asset = %+v", ext)
+	}
+}
+
+func TestDiscoverEmptyHomeIsComplete(t *testing.T) {
+	home := t.TempDir()
+	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t)})
+	if !snap.Complete {
+		t.Fatal("空 home 属于成功的空发现")
+	}
+	if len(snap.Assets) != 0 {
+		t.Fatalf("空 home 不应产生资产：%+v", snap.Assets)
+	}
+}
