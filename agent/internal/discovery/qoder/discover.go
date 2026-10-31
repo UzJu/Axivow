@@ -77,7 +77,7 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 }
 
 func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool) {
-	path, _ := qoderadapter.BinaryPath(opts.Home, opts.Variant)
+	path, _ := qoderadapter.BinaryPathForHome(opts.Home, opts.Variant)
 	if path == "" {
 		if opts.lookPath != nil {
 			for _, name := range opts.Variant.Commands {
@@ -98,7 +98,7 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 		"commands":     opts.Variant.Commands,
 		"install_path": path,
 	}
-	version, verr := qoderadapter.DetectVersion(opts.Home, opts.Variant)
+	version, verr := qoderadapter.DetectVersionForHome(opts.Home, opts.Variant)
 	if verr != "" {
 		a.Metadata["version_error"] = verr
 		return []inventory.Asset{a}, false

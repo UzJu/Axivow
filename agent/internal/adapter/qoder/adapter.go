@@ -85,6 +85,17 @@ func InstanceID(home string, v Variant) string {
 // guessed value.
 func DetectVersion(home string, v Variant) (string, string) {
 	path, reason := resolveBinary(home, v)
+	return versionFromPath(path, reason, v)
+}
+
+// DetectVersionForHome is DetectVersion for an explicit user home. Other
+// users' homes are not probed through the daemon's PATH.
+func DetectVersionForHome(home string, v Variant) (string, string) {
+	path, reason := BinaryPathForHome(home, v)
+	return versionFromPath(path, reason, v)
+}
+
+func versionFromPath(path, reason string, v Variant) (string, string) {
 	if path == "" {
 		return "", reason
 	}
@@ -107,9 +118,21 @@ func DetectVersion(home string, v Variant) (string, string) {
 	return "", v.id() + " --version 输出中没有版本号"
 }
 
-// BinaryPath resolves one variant's CLI path for a user home. It is exported
-// for discovery, which must report the same per-user install a machine service
-// would execute.
+// BinaryPathForHome resolves one variant's CLI path for a user home. It is
+// exported for discovery, which must report the same per-user install a machine
+// service would execute.
+func BinaryPathForHome(home string, v Variant) (string, string) {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if current, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == filepath.Clean(current) {
+		return resolveBinary(home, v)
+	}
+	// 其他用户的 home：不使用服务账户的 PATH，只查该用户目录与系统目录。
+	return resolveInHome(home, v)
+}
+
+// BinaryPath is BinaryPathForHome for the current user's home.
 func BinaryPath(home string, v Variant) (string, string) {
 	return resolveBinary(home, v)
 }
@@ -126,7 +149,14 @@ func resolveBinary(home string, v Variant) (string, string) {
 			return path, ""
 		}
 	}
+	return resolveInHome(home, v)
+}
+
+// resolveInHome searches per-user and machine-wide install locations without
+// consulting the current process PATH.
+func resolveInHome(home string, v Variant) (string, string) {
 	dirs := []string{
+		filepath.Join(home, v.ConfigDirName, "entry"),
 		filepath.Join(home, ".local", "bin"),
 		filepath.Join(home, ".npm-global", "bin"),
 		filepath.Join(home, ".bun", "bin"),
