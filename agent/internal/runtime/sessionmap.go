@@ -6,17 +6,34 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
-// SessionPID maps a native session id to the Claude Code process that produced
-// its hooks. The Kill Switch uses it to target one session without killing
-// every Claude process on the endpoint. It is a local, user-owned observation,
-// never a platform-authoritative identity.
+// DefaultSessionProduct is the product assumed for session records written
+// before SessionPID carried a product. Claude Code was the only adapter then,
+// so those legacy records stay killable without being rewritten.
+const DefaultSessionProduct = "claude-code"
+
+// SessionPID maps a native session id to the Agent process that produced its
+// hooks. The Kill Switch uses the product and PID together to target one
+// session without killing unrelated processes on the endpoint. It is a local,
+// user-owned observation, never a platform-authoritative identity.
 type SessionPID struct {
 	SessionID  string    `json:"session_id"`
+	Product    string    `json:"product,omitempty"`
 	PID        int       `json:"pid"`
 	ObservedAt time.Time `json:"observed_at"`
+}
+
+// normalizeSessionProduct keeps empty or whitespace-only products on the
+// Claude Code compatibility path instead of producing a record no matcher can
+// resolve.
+func normalizeSessionProduct(product string) string {
+	if strings.TrimSpace(product) == "" {
+		return DefaultSessionProduct
+	}
+	return product
 }
 
 func sessionFileName(sessionID string) string {
@@ -25,7 +42,9 @@ func sessionFileName(sessionID string) string {
 }
 
 // RecordSessionPID writes <spool dir>/sessions/<hash>.json atomically (0600).
-func RecordSessionPID(spoolPath, sessionID string, pid int) error {
+// product identifies which Agent product produced the session; an empty
+// product is stored as DefaultSessionProduct for compatibility.
+func RecordSessionPID(spoolPath, sessionID, product string, pid int) error {
 	if spoolPath == "" || sessionID == "" || pid <= 0 {
 		return nil
 	}
@@ -33,7 +52,12 @@ func RecordSessionPID(spoolPath, sessionID string, pid int) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	data, err := json.Marshal(SessionPID{SessionID: sessionID, PID: pid, ObservedAt: time.Now().UTC()})
+	data, err := json.Marshal(SessionPID{
+		SessionID:  sessionID,
+		Product:    normalizeSessionProduct(product),
+		PID:        pid,
+		ObservedAt: time.Now().UTC(),
+	})
 	if err != nil {
 		return err
 	}
@@ -71,5 +95,7 @@ func LoadSessionPID(userDir, sessionID string) (SessionPID, error) {
 	if rec.SessionID != sessionID {
 		return rec, os.ErrNotExist
 	}
+	// 兼容历史记录：没有 product 的记录由 Claude Code adapter 写入。
+	rec.Product = normalizeSessionProduct(rec.Product)
 	return rec, nil
 }

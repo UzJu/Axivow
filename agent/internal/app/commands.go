@@ -107,25 +107,30 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 		result.Reason = "已移除所有已知用户的 Axivow Hook/Mods 与产品集成状态；机器身份、队列、服务与二进制将在回报后清理"
 		a.scheduleRemoteCleanup()
 	case agentv1.ControlAction_CONTROL_ACTION_KILL_SWITCH:
+		product := commandProduct(cmd)
 		var count int
 		var err error
 		if cmd.TargetType == agentv1.ControlTargetType_CONTROL_TARGET_TYPE_SESSION {
-			count, err = a.killSessionClaudeProcess(cmd.TargetId)
+			count, err = a.killSessionProcess(product, cmd.TargetId)
 		} else {
-			count, err = a.killManagedClaudeProcesses()
+			var products []string
+			if product != "" {
+				products = []string{product}
+			}
+			count, err = a.killManagedProcesses(products)
 		}
 		switch {
 		case errors.Is(err, platform.ErrUnsupported):
-			result.Reason = "当前平台 OS 级进程控制不可用；运行时阻断请使用 Claude Hooks/Mods 策略"
+			result.Reason = "当前平台 OS 级进程控制不可用；运行时阻断请使用对应产品的 Hooks/Mods 策略"
 		case err != nil:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
-			result.Reason = "终止 Claude 进程失败：" + err.Error()
+			result.Reason = "终止 AI Agent 进程失败：" + err.Error()
 		case count == 0:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
-			result.Reason = "未发现可终止的 Claude 进程"
+			result.Reason = "未发现可终止的 AI Agent 进程"
 		default:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED
-			result.Reason = fmt.Sprintf("已终止 %d 个 Claude 进程", count)
+			result.Reason = fmt.Sprintf("已终止 %d 个 AI Agent 进程", count)
 		}
 	case agentv1.ControlAction_CONTROL_ACTION_RECOVER:
 		result.Status = agentv1.ActionStatus_ACTION_STATUS_RECOVERED
@@ -182,11 +187,94 @@ func (a *App) scheduleRemoteCleanup() {
 	})
 }
 
-// killManagedClaudeProcesses terminates Claude Code processes visible to the
-// OS probe. It never targets PID 1 or the Agent itself and only matches
-// executable basenames containing "claude".
-func (a *App) killManagedClaudeProcesses() (int, error) {
+// killSwitchProductIDs 是端点级 Kill Switch 在载荷未指定产品时覆盖的内置产品。
+var killSwitchProductIDs = []string{"claude-code", "codex", "cursor"}
+
+// errUnknownKillProduct 表示控制命令或会话记录引用了未支持的 Agent 产品。
+var errUnknownKillProduct = errors.New("未知的 Agent 产品")
+
+// commandProduct 读取签名控制命令的可选 product 参数。缺省时返回空串，由调用方
+// 决定回退到内置产品列表或会话记录中的产品。
+func commandProduct(cmd *agentv1.ControlCommand) string {
+	params := cmd.GetParameters()
+	if params == nil {
+		return ""
+	}
+	return strings.TrimSpace(params.GetFields()["product"].GetStringValue())
+}
+
+// ProcessMatcherFor 返回给定产品的进程匹配器。未知产品返回 nil：Kill Switch 绝不
+// 对未支持的产品退化为“匹配所有进程”。
+func ProcessMatcherFor(product string) func(platform.Process) bool {
+	switch product {
+	case "claude-code":
+		return func(p platform.Process) bool {
+			return strings.Contains(strings.ToLower(processBaseName(p)), "claude")
+		}
+	case "codex":
+		return func(p platform.Process) bool {
+			return strings.Contains(strings.ToLower(processBaseName(p)), "codex")
+		}
+	case "cursor":
+		return func(p platform.Process) bool {
+			base := processBaseName(p)
+			return strings.Contains(base, "Cursor") || strings.Contains(strings.ToLower(base), "cursor-agent")
+		}
+	default:
+		return nil
+	}
+}
+
+// processBaseName 优先使用可执行文件 basename；不可用时退回进程名。
+func processBaseName(p platform.Process) string {
+	base := ""
+	if p.Executable != "" {
+		base = filepath.Base(p.Executable)
+	}
+	if base == "" || base == "." {
+		base = p.Name
+	}
+	return base
+}
+
+func unknownKillProductError(product string) error {
+	return fmt.Errorf("%w %q；支持：%s", errUnknownKillProduct, product, strings.Join(killSwitchProductIDs, ", "))
+}
+
+// matchersForProducts 解析产品列表；空列表使用内置产品。任一未知产品都会在
+// 终止任何进程之前返回明确错误。
+func matchersForProducts(products []string) ([]func(platform.Process) bool, error) {
+	if len(products) == 0 {
+		products = killSwitchProductIDs
+	}
+	matchers := make([]func(platform.Process) bool, 0, len(products))
+	for _, product := range products {
+		match := ProcessMatcherFor(product)
+		if match == nil {
+			return nil, unknownKillProductError(product)
+		}
+		matchers = append(matchers, match)
+	}
+	return matchers, nil
+}
+
+// killManagedProcesses 终止端点级 Kill Switch 可见的 Agent 进程。products 为空时
+// 覆盖全部内置产品；显式列表只覆盖指定产品。
+func (a *App) killManagedProcesses(products []string) (int, error) {
+	if _, err := matchersForProducts(products); err != nil {
+		return 0, err
+	}
 	procs, err := newProbe().EnumerateProcesses(context.Background())
+	if err != nil {
+		return 0, err
+	}
+	return a.killProcessesForProducts(procs, products, terminatePID)
+}
+
+// killProcessesForProducts 是端点级终止的可测试核心：只终止 PID > 1、非 Agent
+// 自身且匹配任一产品匹配器的进程。
+func (a *App) killProcessesForProducts(procs []platform.Process, products []string, terminate func(int) error) (int, error) {
+	matchers, err := matchersForProducts(products)
 	if err != nil {
 		return 0, err
 	}
@@ -196,15 +284,18 @@ func (a *App) killManagedClaudeProcesses() (int, error) {
 		if p.PID <= 1 || p.PID == self {
 			continue
 		}
-		if !isClaudeProcess(p) {
+		matched := false
+		for _, match := range matchers {
+			if match(p) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			continue
 		}
-		proc, err := os.FindProcess(p.PID)
-		if err != nil {
-			continue
-		}
-		if err := terminateProcess(proc); err != nil {
-			a.logger.Warn("终止 Claude 进程失败", "pid", p.PID, "error", err)
+		if err := terminate(p.PID); err != nil {
+			a.logger.Warn("终止 Agent 进程失败", "pid", p.PID, "error", err)
 			continue
 		}
 		terminated++
@@ -212,22 +303,41 @@ func (a *App) killManagedClaudeProcesses() (int, error) {
 	return terminated, nil
 }
 
-// killSessionClaudeProcess terminates the Claude process recorded for one
-// native session. The record must be fresh and the PID must still belong to a
-// Claude executable; otherwise nothing is killed.
-func (a *App) killSessionClaudeProcess(sessionID string) (int, error) {
+// killSessionProcess 终止某个原生会话记录的产品进程。product 为空时使用会话
+// 记录中的产品；记录必须新鲜，且 PID 仍属于该产品的可执行文件。
+func (a *App) killSessionProcess(product, sessionID string) (int, error) {
 	if sessionID == "" {
 		return 0, errors.New("缺少会话 ID")
+	}
+	if product != "" && ProcessMatcherFor(product) == nil {
+		return 0, unknownKillProductError(product)
 	}
 	procs, err := newProbe().EnumerateProcesses(context.Background())
 	if err != nil {
 		return 0, err
+	}
+	return a.killSessionFromProcs(product, sessionID, procs, terminatePID)
+}
+
+// killSessionFromProcs 是会话级终止的可测试核心。每个会话记录都按产品与 PID
+// 双重校验，PID 已被其他进程复用时不会终止。
+func (a *App) killSessionFromProcs(requestedProduct, sessionID string, procs []platform.Process, terminate func(int) error) (int, error) {
+	if sessionID == "" {
+		return 0, errors.New("缺少会话 ID")
+	}
+	var requestedMatch func(platform.Process) bool
+	if requestedProduct != "" {
+		requestedMatch = ProcessMatcherFor(requestedProduct)
+		if requestedMatch == nil {
+			return 0, unknownKillProductError(requestedProduct)
+		}
 	}
 	byPID := make(map[int]platform.Process, len(procs))
 	for _, p := range procs {
 		byPID[p.PID] = p
 	}
 	terminated := 0
+	killed := make(map[int]bool)
 	for _, home := range a.discoveryHomes() {
 		rec, err := agentruntime.LoadSessionPID(filepath.Join(home, ".axivow"), sessionID)
 		if err != nil {
@@ -237,33 +347,31 @@ func (a *App) killSessionClaudeProcess(sessionID string) (int, error) {
 			continue
 		}
 		p, ok := byPID[rec.PID]
-		if !ok || !isClaudeProcess(p) {
+		if !ok || killed[rec.PID] {
 			continue
 		}
-		proc, err := os.FindProcess(rec.PID)
-		if err != nil {
+		match := requestedMatch
+		if match == nil {
+			match = ProcessMatcherFor(rec.Product)
+		}
+		if match == nil || !match(p) {
 			continue
 		}
-		if err := terminateProcess(proc); err != nil {
-			a.logger.Warn("终止会话 Claude 进程失败", "pid", rec.PID, "session", sessionID, "error", err)
+		if err := terminate(rec.PID); err != nil {
+			a.logger.Warn("终止会话 Agent 进程失败", "pid", rec.PID, "session", sessionID, "product", rec.Product, "error", err)
 			continue
 		}
+		killed[rec.PID] = true
 		terminated++
 	}
 	return terminated, nil
 }
 
-// isClaudeProcess matches the executable basename (or process name when the
-// executable path is unavailable) against "claude". It never matches PID 1 or
-// the Agent itself; callers enforce those separately.
-func isClaudeProcess(p platform.Process) bool {
-	base := ""
-	if p.Executable != "" {
-		base = filepath.Base(p.Executable)
+// terminatePID 按 PID 打开进程并交给平台终止实现。
+func terminatePID(pid int) error {
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return err
 	}
-	if base == "" || base == "." {
-		base = p.Name
-	}
-	base = strings.ToLower(base)
-	return base != "" && strings.Contains(base, "claude")
+	return terminateProcess(proc)
 }
