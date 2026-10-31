@@ -66,7 +66,7 @@ func TestRecordHookEventsWritesObservationAndDecision(t *testing.T) {
 
 	err := recordHookEvents(spool, "inst-test", e, ev, runtime.Decision{
 		Action: runtime.ActionDeny, RuleID: "rule-1", Reason: "命中策略规则：rule-1",
-	}, coverage)
+	}, coverage, "policy-v7")
 	if err != nil {
 		t.Fatalf("recordHookEvents: %v", err)
 	}
@@ -105,6 +105,9 @@ func TestRecordHookEventsWritesObservationAndDecision(t *testing.T) {
 	if dec.Fields["rule_id"] != "rule-1" || dec.Fields["control_point"] != eventPreToolCall {
 		t.Fatalf("决策字段错误: %v", dec.Fields)
 	}
+	if dec.Fields["policy_version"] != "policy-v7" {
+		t.Fatalf("policy_version = %v", dec.Fields["policy_version"])
+	}
 	if dec.Fields["target_event_id"] != obs.EventID {
 		t.Fatalf("target_event_id = %v，期望 %q", dec.Fields["target_event_id"], obs.EventID)
 	}
@@ -117,7 +120,7 @@ func TestRecordHookEventsWritesObservationAndDecision(t *testing.T) {
 func TestRecordHookEventsNoRuleWritesObservationOnly(t *testing.T) {
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
 	e := HookEvent{HookEventName: eventPreToolCall}
-	if err := recordHookEvents(spool, "inst-test", e, testRuntimeEvent(), runtime.Decision{}, nil); err != nil {
+	if err := recordHookEvents(spool, "inst-test", e, testRuntimeEvent(), runtime.Decision{}, nil, "policy-v7"); err != nil {
 		t.Fatalf("recordHookEvents: %v", err)
 	}
 	records := readSpoolRecords(t, spool)
@@ -128,8 +131,41 @@ func TestRecordHookEventsNoRuleWritesObservationOnly(t *testing.T) {
 
 // TestRecordHookEventsEmptySpoolPathNoops 断言 spoolPath 为空时不创建文件。
 func TestRecordHookEventsEmptySpoolPathNoops(t *testing.T) {
-	if err := recordHookEvents("", "inst-test", HookEvent{}, testRuntimeEvent(), runtime.Decision{Action: runtime.ActionDeny, RuleID: "r"}, nil); err != nil {
+	if err := recordHookEvents("", "inst-test", HookEvent{}, testRuntimeEvent(), runtime.Decision{Action: runtime.ActionDeny, RuleID: "r"}, nil, "policy-v7"); err != nil {
 		t.Fatalf("recordHookEvents: %v", err)
+	}
+}
+
+// TestRecordHookGapWritesFixedReason 断言核心侧覆盖缺口只写固定 reason 与覆盖
+// 声明，事件名缺失时记为 unknown，且不含任何载荷字段。
+func TestRecordHookGapWritesFixedReason(t *testing.T) {
+	spool := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := RecordHookGap(spool, "inst-test", "", "输入超过 1 MiB 上限"); err != nil {
+		t.Fatalf("RecordHookGap: %v", err)
+	}
+	records := readSpoolRecords(t, spool)
+	if len(records) != 1 {
+		t.Fatalf("应写入一条覆盖缺口: %+v", records)
+	}
+	rec := records[0]
+	if rec.NativeEventName != eventNameUnknown || rec.AgentProduct != productID {
+		t.Fatalf("缺口标识错误: %+v", rec)
+	}
+	if len(rec.Fields) != 0 {
+		t.Fatalf("缺口不得携带字段: %v", rec.Fields)
+	}
+	if len(rec.Coverage) != 1 || rec.Coverage[0].Path != nativePayloadField ||
+		rec.Coverage[0].State != runtime.CoverageNotCollected || rec.Coverage[0].Reason != "输入超过 1 MiB 上限" {
+		t.Fatalf("缺口覆盖声明错误: %+v", rec.Coverage)
+	}
+
+	// 提供事件名时原样记录。
+	spool2 := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := RecordHookGap(spool2, "inst-test", eventPreToolCall, "读取输入失败"); err != nil {
+		t.Fatalf("RecordHookGap: %v", err)
+	}
+	if got := readSpoolRecords(t, spool2)[0].NativeEventName; got != eventPreToolCall {
+		t.Fatalf("native_event_name = %q", got)
 	}
 }
 

@@ -35,6 +35,11 @@ const (
 
 	productHermes   = "hermes"
 	managedByAxivow = "axivow"
+
+	// 覆盖缺口原因：核心未把输入交给 adapter 时写入 spool 的固定文案，
+	// 绝不携带载荷内容。
+	hookGapReasonReadFailed = "读取输入失败"
+	hookGapReasonOversize   = "输入超过 1 MiB 上限"
 )
 
 func main() {
@@ -90,14 +95,14 @@ func runHookCommand(args []string) int {
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	agentID := fs.String("agent", "claude-code", "产品 ID")
-	_ = fs.String("event", "", "原生事件名")
+	eventName := fs.String("event", "", "原生事件名")
 	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
 	managedBy := fs.String("managed-by", "", "集成归属标记（只接受 axivow）")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
 	if *managedBy != "" && *managedBy != managedByAxivow {
-		fmt.Fprintf(os.Stderr, "Axivow Hook：--managed-by 只接受 %q，实际 %q\n", managedByAxivow, *managedBy)
+		fmt.Fprintf(os.Stderr, "Axivow Hook：--managed-by 只接受 %q\n", managedByAxivow)
 		return 1
 	}
 
@@ -108,16 +113,10 @@ func runHookCommand(args []string) int {
 		policy = runtime.LoadPolicy(cfg.PolicyCachePath())
 		spoolPath = cfg.EventSpoolPath()
 		failClosed = cfg.Integrations.Hermes.FailClosed
-	}
-
-	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxHookInput+1))
-	if err != nil {
-		return hookFailure(os.Stderr, &integration.FailClosedError{Reason: "读取 Hook 输入失败"}, *agentID, failClosed)
-	}
-	if len(data) > maxHookInput {
-		// Hermes 会把整个载荷写入 stdin；继续读完剩余字节，避免写入端 BrokenPipe。
-		_, _ = io.Copy(io.Discard, os.Stdin)
-		return hookFailure(os.Stderr, &integration.FailClosedError{Reason: "Hook 输入超过 1 MiB 上限"}, *agentID, failClosed)
+	} else {
+		// 配置不可读时无法确认 fail_closed 设置，保持默认 fail-open。只提示路径
+		// 与后果，绝不打印配置内容。
+		fmt.Fprintf(os.Stderr, "Axivow Hook：无法读取配置文件 %q，fail-closed 按 fail-open 处理：%v\n", *configPath, err)
 	}
 
 	registry := integration.DefaultAdapters()
@@ -128,6 +127,18 @@ func runHookCommand(args []string) int {
 	}
 	home, _ := os.UserHomeDir()
 	instanceID := agentAdapter.InstanceID(home)
+
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxHookInput+1))
+	if err != nil {
+		recordHookGap(agentAdapter, spoolPath, instanceID, *eventName, hookGapReasonReadFailed)
+		return hookFailure(os.Stderr, *agentID, failClosed, &integration.FailClosedError{Reason: "读取 Hook 输入失败"})
+	}
+	if len(data) > maxHookInput {
+		// Hermes 会把整个载荷写入 stdin；继续读完剩余字节，避免写入端 BrokenPipe。
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		recordHookGap(agentAdapter, spoolPath, instanceID, *eventName, hookGapReasonOversize)
+		return hookFailure(os.Stderr, *agentID, failClosed, &integration.FailClosedError{Reason: "Hook 输入超过 1 MiB 上限"})
+	}
 
 	// Prefer the per-user helper for the synchronous decision. A short timeout
 	// keeps the AI client's own budget intact; on failure we fall back to the
@@ -146,21 +157,46 @@ func runHookCommand(args []string) int {
 		return 1
 	}
 	if err := handler.HandleHook(bytes.NewReader(data), os.Stdout, policy, spoolPath, instanceID); err != nil {
-		return hookFailure(os.Stderr, err, *agentID, failClosed)
+		return hookFailure(os.Stderr, *agentID, failClosed, err)
 	}
 	return 0
 }
 
-// hookFailure 把 Hook 内部错误转换为退出码。只有 Hermes 且 fail_closed 开启时，
-// FailClosedError 才升级为 exit 2（阻断 pre_tool_call）；其他情况保持 exit 1，
-// 不把普通故障伪装成阻断。stderr 只写简短原因，绝不写载荷或配置内容。
-func hookFailure(w io.Writer, err error, agentID string, failClosed bool) int {
+// recordHookGap 在核心未能把输入交给 adapter（stdin 读取失败或超过上限）时
+// 记录覆盖缺口；产品未实现 HookGapRecorder 时保持原有行为。记录写入失败不
+// 影响退出码。
+func recordHookGap(a integration.Adapter, spoolPath, instanceID, eventName, reason string) {
+	if spoolPath == "" {
+		return
+	}
+	recorder, ok := a.(integration.HookGapRecorder)
+	if !ok {
+		return
+	}
+	_ = recorder.RecordHookGap(spoolPath, instanceID, eventName, reason)
+}
+
+// hookFailure 打印简短错误并返回退出码。stderr 只写简短原因，绝不写载荷或
+// 配置内容。
+func hookFailure(w io.Writer, agentID string, failClosed bool, err error) int {
+	code := hookExitCode(agentID, failClosed, err)
 	var failClosedErr *integration.FailClosedError
-	if agentID == productHermes && failClosed && errors.As(err, &failClosedErr) {
+	if code == 2 && errors.As(err, &failClosedErr) {
 		fmt.Fprintln(w, "Axivow Hook：", failClosedErr.Reason)
-		return 2
+		return code
 	}
 	fmt.Fprintln(w, "Axivow Hook：", err)
+	return code
+}
+
+// hookExitCode 是纯退出码决策：只有 Hermes 且 fail_closed 开启时，
+// FailClosedError 才升级为 exit 2（阻断 pre_tool_call）；其他内部错误保持
+// exit 1，不把普通故障伪装成阻断。
+func hookExitCode(agentID string, failClosed bool, err error) int {
+	var failClosedErr *integration.FailClosedError
+	if agentID == productHermes && failClosed && errors.As(err, &failClosedErr) {
+		return 2
+	}
 	return 1
 }
 

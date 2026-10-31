@@ -67,6 +67,9 @@ func TestDefaultAdaptersIncludesHermes(t *testing.T) {
 	if _, ok := agentAdapter.(HookHandler); !ok {
 		t.Fatal("Hermes 应实现 HookHandler")
 	}
+	if _, ok := agentAdapter.(HookGapRecorder); !ok {
+		t.Fatal("Hermes 应实现 HookGapRecorder")
+	}
 }
 
 func TestHermesDescriptorAndDiscovery(t *testing.T) {
