@@ -196,8 +196,9 @@
 ## Task 4: Cursor HookEvent 解析、normalize 与决策输出
 
 **Files:**
-- Create: `agent/internal/adapter/cursor/hook.go`
-- Test: `agent/internal/adapter/cursor/hook_test.go`
+- Create: `agent/internal/adapter/cursor/hook.go`（类型、解析、normalize）
+- Create: `agent/internal/adapter/cursor/output.go`（决策输出结构与 `writeDecision`）
+- Test: `agent/internal/adapter/cursor/hook_test.go`、`output_test.go`（按职责拆分，单文件不超过约 500 行）
 
 **Interfaces:**
 - Produces:
@@ -256,6 +257,7 @@ type promptSubmitOutput struct {
 
 **Files:**
 - Modify: `agent/internal/adapter/cursor/hook.go`
+- Modify: `agent/internal/adapter/cursor/output.go`
 - Create: `agent/internal/adapter/cursor/event.go`
 - Modify: `agent/internal/runtime/decision.go`（`emissionStatus` 增加 `cursor` 分支 → `emitted_deny`/`emitted_redact`；否则默认 `not_applied`）
 - Modify: `agent/internal/adapter/claudecode/hook.go:82-107`
