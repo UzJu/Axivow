@@ -1,0 +1,65 @@
+// Package inventory 定义 Agent 侧资产快照模型，字段对齐 api/events/v1/asset-snapshot.schema.json。
+package inventory
+
+import "time"
+
+// AssetType 区分 AI BOM 资产种类。
+type AssetType string
+
+const (
+	AssetAgent         AssetType = "agent"
+	AssetSkill         AssetType = "skill"
+	AssetMCPServer     AssetType = "mcp_server"
+	AssetPlugin        AssetType = "plugin"
+	AssetPrompt        AssetType = "prompt"
+	AssetModelEndpoint AssetType = "model_endpoint"
+	AssetHook          AssetType = "hook"
+)
+
+// PermissionState 描述采集时对该来源的访问权限状态。
+type PermissionState string
+
+const (
+	PermissionObserved    PermissionState = "observed"
+	PermissionDenied      PermissionState = "permission_denied"
+	PermissionNotFound    PermissionState = "not_found"
+	PermissionUnsupported PermissionState = "unsupported"
+)
+
+// Asset 是产品无关的资产条目。敏感凭证值（token、API key、header/env 值）绝不进入此处。
+type Asset struct {
+	AssetID         string          `json:"asset_id"`
+	AssetType       AssetType       `json:"asset_type"`
+	Version         string          `json:"version,omitempty"`
+	ContentHash     string          `json:"content_hash,omitempty"`
+	ContentState    string          `json:"content_state,omitempty"`
+	SourceScope     string          `json:"source_scope"`
+	SourcePath      string          `json:"source_path,omitempty"`
+	SourceKey       string          `json:"source_key"`
+	SourceHash      string          `json:"source_hash,omitempty"`
+	PermissionState PermissionState `json:"permission_state"`
+	Confidence      float64         `json:"confidence,omitempty"`
+	AgentProduct    string          `json:"agent_product"`
+	ProductVersion  string          `json:"product_version,omitempty"`
+	AdapterVersion  string          `json:"adapter_version,omitempty"`
+	Relationships   []Relationship  `json:"relationships,omitempty"`
+	Metadata        map[string]any  `json:"metadata,omitempty"`
+	ObservedAt      time.Time       `json:"observed_at"`
+}
+
+// Relationship 表示资产间的有向关系。
+type Relationship struct {
+	SrcAssetID string `json:"src_asset_id"`
+	DstAssetID string `json:"dst_asset_id"`
+	Relation   string `json:"relation"`
+	Version    string `json:"version,omitempty"`
+}
+
+// Snapshot 是一次发现扫描的结果。
+type Snapshot struct {
+	ScanID      string    `json:"scan_id"`
+	SourceScope string    `json:"source_scope"`
+	Complete    bool      `json:"complete"`
+	Assets      []Asset   `json:"items"`
+	ObservedAt  time.Time `json:"observed_at"`
+}
