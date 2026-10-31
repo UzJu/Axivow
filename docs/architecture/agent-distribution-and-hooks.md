@@ -194,6 +194,16 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - **边界**：Codex hooks 运行时采集与阻断契约、P0 范围见 [`codex-adapter-hooks.md`](codex-adapter-hooks.md)。P0 只注册官方 12 个事件：`PreToolUse`、`PermissionRequest`、`UserPromptSubmit` 为同步控制点，`PreToolUse` 支持 `allow`+`updatedInput` 改写输入，其余事件仅 Observe；未文档化的 `PreModelRequest`/`PostModelRequest` 不注册，只出现在能力表并标 `unknown`。plugins 仅解析启停，不扫描插件缓存 manifest；Desktop/IDE 安装表面证据不足时标 unknown。
 - **依赖**：Codex 配置为 TOML，新增 `github.com/BurntSushi/toml`（纯 Go、BSD-2-Clause）只读解析；不改变其他配置的 YAML 约定。
 
+### OpenClaw（实施中）
+
+产品 ID 为 `openclaw`，adapter 通过 `agent/internal/integration` 注册。OpenClaw 没有 Claude Code 式的外部进程 hook；阻断能力只能由 Gateway 进程内的 TypeScript 桥接插件实现。因此采用双组件：Go adapter 负责发现、标准化、DLP、策略、spool 与上报，TS 插件只做事件转发与决策回传。
+
+- **事件目录与桥接信封**：见 [`openclaw-adapter-hooks.md`](openclaw-adapter-hooks.md)。P0 同步控制点为 `before_tool_call`（block/params）与 `before_agent_run`（block）；其余 P0 事件只观察。
+- **安装**：插件文件由 Axivow 托管，通过 `plugins.load.paths` 加载；配置通过 `openclaw config patch` 增量写入 `plugins.allow`、`plugins.load.paths`、`plugins.entries.axivow-security.*`。不使用 `plugins install` 作为默认路径（会重写配置并引入本地路径 owner 元数据限制）。
+- **配置边界**：`~/.openclaw/openclaw.json` 是 OpenClaw 自身配置，不改用 Axivow YAML；Axivow 只写自有插件条目，应用前备份并记录补丁前片段。
+- **权限门控**：`plugins.enabled`、`plugins.allow/deny`、`entries.<id>.hooks.allowConversationAccess`、`allowPromptInjection`、版本兼容性都必须进入能力上报；任一缺失时显示 blocked/unknown，不显示为安全。
+- **未覆盖**：Kill Switch 不在本 adapter 范围；OpenClaw 单 Gateway 多会话，按进程终止会误杀其他会话。
+
 
 - [Go release history and support policy](https://go.dev/doc/devel/release)
 - [Go minimum requirements](https://go.dev/wiki/MinimumRequirements)

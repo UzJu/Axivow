@@ -1,0 +1,16 @@
+{
+  "schema": "axivow.openclaw.bridge/v1",
+  "event_name": "session_start",
+  "gateway_version": "2026.10.9",
+  "plugin_version": "0.1.0",
+  "received_at_ms": 1761912345000,
+  "event": {
+    "sessionId": "11111111-1111-4111-8111-111111111111",
+    "sessionKey": "agent:main:fixture"
+  },
+  "ctx": {
+    "sessionId": "11111111-1111-4111-8111-111111111111",
+    "sessionKey": "agent:main:fixture",
+    "agentId": "main"
+  }
+}
