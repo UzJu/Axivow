@@ -115,7 +115,9 @@ Kilo 没有 shell-command / HTTP / MCP-tool / prompt / agent hook；扩展点是
 | `surface` | string | 是 | 全部 | `cli` / `vs-code` / `unknown`；插件只能做启发式判断 |
 | `plugin_version` | string | 是 | 全部 | 插件 API 版本（7.8.x），不是 Axivow 版本 |
 | `observed_at` | string | 是 | 全部 | RFC3339 UTC；插件本地时钟 |
-| `diagnostics` | object | 是 | 全部 | `observe_dropped`、`fallback_failures` 为必填整数；可含 `dropped_events`、`after_shape_skipped`、`redact_skipped`、`throttled`、`queue_full`；不得含内容 |
+| `diagnostics` | object | 是 | 全部 | `observe_dropped`、`fallback_failures` 为必填整数；可含 `dropped_events`、`after_shape_skipped`、`redact_skipped`、`truncated_oversize`、`throttled`、`queue_full`；不得含内容 |
+| `truncated` | boolean | 否 | 超限时 | envelope 超过插件 240 KiB 上限时置 `true`；只保留标识字段，payload 字段被移除 |
+| `payloadChars` | number | 否 | 超限时 | 被裁剪前的 JSON 字符数；仅用于诊断，不含内容 |
 | `message` | object | 否 | `chat.message` | 至少含 `id`、`role`；不得含附件正文 |
 | `parts` | array | 否 | `chat.message` | 消息 parts；文本用于 `prompt`，文件/图片只保留类型/数量/大小 |
 | `attachments` | array | 否 | `chat.message` | 摘要数组：`{type, count, size}`；禁止 data URL、正文、路径、内容哈希 |

@@ -32,6 +32,22 @@ const SURFACE = process.env.VSCODE_PID || process.env.VSCODE_IPC_HOOK_CLI ? "vs-
 const OBSERVE_QUEUE_LIMIT = 64;
 const MAX_PATTERNS = 16;
 const MAX_PATTERN_CHARS = 256;
+// 单次发送 body 的字符上限；与 Claude Mods 一致，为 helper/CLI 的 1 MiB
+// 传输层上限留出余量。
+const MAX_BODY_CHARS = 240 * 1024;
+// 超限时只保留信封标识字段，payload 字段全部移除。
+const COMPACT_ENVELOPE_KEYS = [
+  "schema",
+  "event",
+  "session_id",
+  "call_id",
+  "tool",
+  "cwd",
+  "surface",
+  "plugin_version",
+  "observed_at",
+  "diagnostics",
+];
 // helper 尚未就绪时按 1s / 5s / 15s 重试 plugin.loaded。
 const LOADED_RETRY_MS = [1000, 5000, 15000];
 
@@ -54,6 +70,7 @@ let observeDropped = 0;
 let fallbackFailures = 0;
 let afterShapeSkipped = 0;
 let redactSkipped = 0;
+let truncatedOversize = 0;
 let droppedEvents = 0;
 let observePumping = false;
 const observeQueue = [];
@@ -80,6 +97,7 @@ function diagnostics() {
   const out = { observe_dropped: observeDropped, fallback_failures: fallbackFailures };
   if (afterShapeSkipped > 0) out.after_shape_skipped = afterShapeSkipped;
   if (redactSkipped > 0) out.redact_skipped = redactSkipped;
+  if (truncatedOversize > 0) out.truncated_oversize = truncatedOversize;
   if (droppedEvents > 0) out.dropped_events = droppedEvents;
   return out;
 }
@@ -129,6 +147,31 @@ function readState(force) {
   return null;
 }
 
+// compactEnvelope 只保留信封标识字段；args/output/parts/message/permission/
+// error 等 payload 字段全部移除，并标记 truncated/payloadChars。
+function compactEnvelope(envelope, payloadChars) {
+  const compact = {};
+  for (const key of COMPACT_ENVELOPE_KEYS) {
+    if (hasOwn(envelope, key)) compact[key] = envelope[key];
+  }
+  const counts = { ...(envelope.diagnostics || {}) };
+  counts.truncated_oversize = truncatedOversize;
+  compact.diagnostics = counts;
+  compact.truncated = true;
+  compact.payloadChars = payloadChars;
+  return compact;
+}
+
+// serializeEnvelope 是同步、观察与 CLI 回退的唯一序列化入口。超过
+// MAX_BODY_CHARS 时改发紧凑信封，避免大 payload 到 helper/CLI 才被 1 MiB
+// 传输层拒绝；该函数绝不抛错，也不阻断工具。
+function serializeEnvelope(envelope) {
+  const body = JSON.stringify(envelope);
+  if (body.length <= MAX_BODY_CHARS) return body;
+  truncatedOversize += 1;
+  return JSON.stringify(compactEnvelope(envelope, body.length));
+}
+
 // sendHookRequest 向 helper 发送一个信封；调用方负责超时与重试。
 function sendHookRequest(state, envelope, signal) {
   return fetch(state.url + "/v1/hook", {
@@ -138,7 +181,7 @@ function sendHookRequest(state, envelope, signal) {
       "x-axivow-capability": state.capability,
       "x-axivow-agent-product": PRODUCT,
     },
-    body: JSON.stringify(envelope),
+    body: serializeEnvelope(envelope),
     signal,
   });
 }
@@ -305,7 +348,7 @@ function fallbackCli(envelope, timeoutMs) {
       }
     });
     try {
-      child.stdin.write(JSON.stringify(envelope));
+      child.stdin.write(serializeEnvelope(envelope));
       child.stdin.end();
     } catch {
       fail();
@@ -642,6 +685,10 @@ function busEvent(event, cwd) {
   }
   postObserve(envelope);
 }
+
+// __axivowTestHooks 只用于 Node 测试；Kilo 只消费 default export，命名导出
+// 不改变插件契约。
+export const __axivowTestHooks = { serializeEnvelope, MAX_BODY_CHARS };
 
 export default {
   id: PLUGIN_ID,
