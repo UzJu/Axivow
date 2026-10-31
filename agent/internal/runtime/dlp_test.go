@@ -58,6 +58,47 @@ func TestScrubCreditCardUsesLuhn(t *testing.T) {
 	}
 }
 
+func TestScrubPhoneIgnoresDatesAndTimestamps(t *testing.T) {
+	fields := map[string]any{
+		"observedAt": "2026-10-31T14:07:22.571Z",
+		"date":       "2026-10-31",
+		"phone":      "+86 138 0013 8000",
+		"mobile":     "13800138000",
+	}
+	result := ScrubFields(fields)
+	if got := result.Fields["date"].(string); got != "2026-10-31" {
+		t.Fatalf("日期不应被当作电话脱敏: %q", got)
+	}
+	if got := result.Fields["observedAt"].(string); got != "2026-10-31T14:07:22.571Z" {
+		t.Fatalf("时间戳不应被当作电话脱敏: %q", got)
+	}
+	if strings.Contains(result.Fields["phone"].(string), "138") {
+		t.Fatal("国际格式电话号码应被脱敏")
+	}
+	if strings.Contains(result.Fields["mobile"].(string), "13800138000") {
+		t.Fatal("11 位手机号应被脱敏")
+	}
+}
+
+func TestDLPMetadataIncludesDetections(t *testing.T) {
+	result := ScrubFields(map[string]any{"prompt": "电话 +86 138 0013 8000"})
+	meta := result.Metadata(false)
+	if meta == nil {
+		t.Fatal("命中时 Metadata 不应为 nil")
+	}
+	detections, ok := meta["detections"].([]any)
+	if !ok || len(detections) == 0 {
+		t.Fatalf("Metadata 应包含 detections: %#v", meta)
+	}
+	first, _ := detections[0].(map[string]any)
+	if first["category"] != "pii.phone" || first["field"] != "prompt" {
+		t.Fatalf("detections 字段不正确: %#v", first)
+	}
+	if count, _ := first["count"].(int); count != 1 {
+		t.Fatalf("命中次数应为 1，得到 %#v", first["count"])
+	}
+}
+
 func TestScrubJSONPreservesStructureAndScrubs(t *testing.T) {
 	raw := []byte(`{"hook_event_name":"PreToolUse","unknown_future_field":{"nested":1},"prompt":"key sk-ant-0123456789abcdef"}`)
 	out, detections, ok := ScrubJSON(raw)

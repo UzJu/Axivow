@@ -95,9 +95,45 @@ if ($LASTEXITCODE -ne 0) { throw '注册失败' }
 Write-Host '注册完成：令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。'
 
 Write-Host '==> 注册系统服务'
-$binPath = '"' + (Join-Path $InstallDir 'axivow-agent.exe') + '" run --config "' + $ConfigPath + '"'
-New-Service -Name 'AxivowAgent' -BinaryPathName $binPath -StartupType Automatic -DisplayName 'Axivow Endpoint Agent'
-Start-Service -Name 'AxivowAgent'
+$exePath = Join-Path $InstallDir 'axivow-agent.exe'
+$binPath = '"' + $exePath + '" run --config "' + $ConfigPath + '"'
+$service = Get-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue
+if ($service) {
+  Write-Host '  服务已存在，更新二进制路径与启动类型'
+  # sc.exe 的 binPath 值含空格与内部引号：整体加引号，内部引号用 \" 转义；
+  # 通过 Start-Process 原样传入命令行，避免 PowerShell 5.1 重新加引号破坏参数。
+  $scArgs = 'config AxivowAgent binPath= "\"{0}\" run --config \"{1}\"" start= auto' -f $exePath, $ConfigPath
+  $scProc = Start-Process -FilePath 'sc.exe' -ArgumentList $scArgs -Wait -PassThru -NoNewWindow
+  if ($scProc.ExitCode -ne 0) { throw "更新 AxivowAgent 服务配置失败（sc.exe config 退出码 $($scProc.ExitCode)）" }
+} else {
+  New-Service -Name 'AxivowAgent' -BinaryPathName $binPath -StartupType Automatic -DisplayName 'Axivow Endpoint Agent'
+}
+$serviceStarted = $false
+try {
+  Start-Service -Name 'AxivowAgent' -ErrorAction Stop
+  $status = (Get-Service -Name 'AxivowAgent').Status
+  if ($status -ne 'Running') { throw "服务状态为 $status" }
+  $serviceStarted = $true
+  Write-Host '  服务已启动（SCM 服务模式）'
+} catch {
+  Write-Warning ("服务未能启动（旧版二进制不支持 SCM 服务模式或启动失败）：{0}" -f $_.Exception.Message)
+}
+if ($serviceStarted) {
+  # 服务可用时清理旧版二进制遗留的开机启动回退任务；任务不存在属正常情况。
+  try {
+    Unregister-ScheduledTask -TaskName 'AxivowAgentBoot' -Confirm:$false -ErrorAction Stop
+    Write-Host '  已删除旧的启动回退任务 AxivowAgentBoot'
+  } catch {}
+} else {
+  Write-Warning '将注册开机启动回退任务 AxivowAgentBoot（以 SYSTEM 身份运行 agent run），安装继续'
+  try {
+    $bootAction = New-ScheduledTaskAction -Execute $exePath -Argument ('run --config "{0}"' -f $ConfigPath)
+    Register-ScheduledTask -TaskName 'AxivowAgentBoot' -Trigger (New-ScheduledTaskTrigger -AtStartup) -User 'SYSTEM' -RunLevel Highest -Action $bootAction -Description 'Axivow Agent startup fallback' -Force | Out-Null
+    Write-Host '  已注册开机启动回退任务 AxivowAgentBoot；服务恢复可用后重新运行安装脚本会自动删除该任务。'
+  } catch {
+    Write-Warning ("启动回退任务注册失败：{0}；Agent 可能无法在开机后自动运行" -f $_.Exception.Message)
+  }
+}
 
 # 用户级配置：Hook 只读共享策略缓存，事件写入该用户自己的 spool。
 function New-AxivowUserConfig([string]$UserHome) {
@@ -154,6 +190,7 @@ Write-Host '安装完成。'
 Write-Host "  - 策略缓存由机器级服务写入：$PolicyCache；用户 Hook 只读取这份共享缓存。"
 Write-Host '  - 事件由各用户 Hook 写入 C:\Users\<用户>\.axivow\events.jsonl（用户私有），服务按 C:\Users\*\.axivow\events.jsonl 汇总。'
 Write-Host '  - 其他用户需各自执行: axivow-agent.exe install --config "$env:USERPROFILE\.axivow\agent.yaml"'
+Write-Host ("  - 卸载: irm {0}/api/v1/install/uninstall-agent.ps1 | iex（会同时删除 AxivowAgentBoot 回退任务）" -f $Base)
 Write-Host '  - 当前制品仅做 SHA-256 校验，生产环境需补充发布签名验证。'
 Write-Host '  - 系统权限与 Hook 效果需人工验证。'
 `

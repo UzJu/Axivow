@@ -77,7 +77,14 @@ func runHookCommand(args []string) int {
 	agentID := fs.String("agent", "claude-code", "产品 ID")
 	_ = fs.String("event", "", "原生事件名")
 	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
+	managedBy := fs.String("managed-by", "", "Hook 安装所有权标记（仅接受 axivow）")
 	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	// Codex 的安装命令会带 --managed-by axivow。该参数只用于标识安装器，
+	// Hook 决策不依赖它；非 axivow 取值按用法错误处理，保持非阻断退出码。
+	if *managedBy != "" && *managedBy != "axivow" {
+		fmt.Fprintf(os.Stderr, "Axivow Hook：未知 --managed-by %q（仅支持 axivow）\n", *managedBy)
 		return 1
 	}
 	data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))
@@ -158,13 +165,18 @@ func runHelperCommand(args []string) {
 		configAbs, _ := filepath.Abs(*configPath)
 		stateDir := filepath.Dir(cfg.PolicyCachePath())
 		for _, agentAdapter := range selected {
+			if !shouldInstall(true, &cfg, agentAdapter) {
+				continue
+			}
 			paths := agentAdapter.Paths(home, stateDir)
 			if err := agentAdapter.Install(integration.InstallOptions{
-				Home:             home,
-				ExePath:          exe,
-				AxivowConfigPath: configAbs,
-				SettingsPath:     paths.SettingsPath,
-				ProductStatePath: paths.ProductStatePath,
+				Home:                    home,
+				ExePath:                 exe,
+				AxivowConfigPath:        configAbs,
+				SettingsPath:            paths.SettingsPath,
+				ProductStatePath:        paths.ProductStatePath,
+				HookTimeoutSeconds:      cfg.Integrations.Codex.HookTimeoutSeconds,
+				HookTimeoutShortSeconds: cfg.Integrations.Codex.HookTimeoutShortSeconds,
 			}); err != nil {
 				fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
 			}
@@ -258,6 +270,32 @@ func selectedAdapters(registry *integration.Registry, agents agentList, all bool
 	return out, nil
 }
 
+// shouldInstall reports whether an install pass should touch this adapter.
+// integrations.codex.enabled=false skips Codex installation only; uninstall
+// always runs so disabling the integration never leaves Axivow entries behind.
+func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Adapter) bool {
+	if !install || agentAdapter.Descriptor().ID != adapter.ProductID("codex") {
+		return true
+	}
+	return cfg == nil || cfg.Integrations.Codex.IsEnabled()
+}
+
+// hookTimeoutSeconds returns the configured Codex normal handler timeout, or 0
+// so the adapter applies its own default.
+func hookTimeoutSeconds(cfg *config.Config) int {
+	if cfg == nil {
+		return 0
+	}
+	return cfg.Integrations.Codex.HookTimeoutSeconds
+}
+
+func hookTimeoutShortSeconds(cfg *config.Config) int {
+	if cfg == nil {
+		return 0
+	}
+	return cfg.Integrations.Codex.HookTimeoutShortSeconds
+}
+
 // runManageCommand 安装/卸载各 AI 产品的 Axivow 接入组件（默认全部已知产品）。
 func runManageCommand(cmd string, args []string) {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
@@ -292,8 +330,10 @@ func runManageCommand(cmd string, args []string) {
 		os.Exit(1)
 	}
 	stateDir := filepath.Join(home, ".axivow")
-	if cfg, err := config.Load(configPath); err == nil {
-		stateDir = filepath.Dir(cfg.PolicyCachePath())
+	var cfg *config.Config
+	if loaded, err := config.Load(configPath); err == nil {
+		cfg = &loaded
+		stateDir = filepath.Dir(loaded.PolicyCachePath())
 	}
 	registry := integration.DefaultAdapters()
 	selected, err := selectedAdapters(registry, agents, *all)
@@ -303,6 +343,10 @@ func runManageCommand(cmd string, args []string) {
 	}
 	failures := 0
 	for _, agentAdapter := range selected {
+		if cmd == "install" && !shouldInstall(true, cfg, agentAdapter) {
+			fmt.Printf("已跳过 %s 集成：integrations.codex.enabled=false\n", agentAdapter.Descriptor().DisplayName)
+			continue
+		}
 		paths := agentAdapter.Paths(home, stateDir)
 		if *settings != "" {
 			paths.SettingsPath = *settings
@@ -312,11 +356,13 @@ func runManageCommand(cmd string, args []string) {
 		}
 		if cmd == "install" {
 			err = agentAdapter.Install(integration.InstallOptions{
-				Home:             home,
-				ExePath:          exePath,
-				AxivowConfigPath: configAbs,
-				SettingsPath:     paths.SettingsPath,
-				ProductStatePath: paths.ProductStatePath,
+				Home:                    home,
+				ExePath:                 exePath,
+				AxivowConfigPath:        configAbs,
+				SettingsPath:            paths.SettingsPath,
+				ProductStatePath:        paths.ProductStatePath,
+				HookTimeoutSeconds:      hookTimeoutSeconds(cfg),
+				HookTimeoutShortSeconds: hookTimeoutShortSeconds(cfg),
 			})
 		} else {
 			err = agentAdapter.Uninstall(integration.UninstallOptions{
@@ -434,6 +480,7 @@ func runPurgeCommand(args []string) {
 			ProductStatePath: paths.ProductStatePath,
 		}))
 	}
+	step("登录 Helper 计划任务", platform.RemoveHelperTask())
 	step("系统服务", platform.RemoveService())
 	step("身份材料", os.RemoveAll(cfg.IdentityDirPath()))
 	step("事件队列", os.RemoveAll(filepath.Join(filepath.Dir(cfg.PolicyCachePath()), "queue")))
@@ -441,8 +488,24 @@ func runPurgeCommand(args []string) {
 	step("事件缓冲文件", os.Remove(cfg.EventSpoolPath()))
 	step("策略缓存", os.Remove(cfg.PolicyCachePath()))
 	step("配置文件", os.Remove(configAbs))
-	// Unix 可以先 unlink 正在运行的自有二进制；Windows 由 MSI/卸载器处理。
-	if goruntime.GOOS != "windows" {
+	// Unix 可以先 unlink 正在运行的自有二进制；Windows 的 exe 无法自删，
+	// 由 platform 登记重启后删除并逐项报告结果。
+	if goruntime.GOOS == "windows" {
+		step("机器级状态目录", platform.RemoveMachineStateDir())
+		removed, scheduled, removeFailures := platform.PurgeInstallDir()
+		for _, path := range removed {
+			step(path, nil)
+		}
+		for path, err := range removeFailures {
+			step(path, err)
+		}
+		for _, path := range scheduled {
+			fmt.Printf("  %s 将在重启后完成删除\n", path)
+		}
+		if len(scheduled) > 0 {
+			fmt.Println("  Agent 安装目录中的运行中文件已登记重启后删除，将在重启后完成删除。")
+		}
+	} else {
 		step("Agent 二进制", os.Remove(exe))
 		if filepath.Dir(exe) == "/opt/axivow" {
 			step("安装目录", os.RemoveAll("/opt/axivow"))
@@ -469,10 +532,30 @@ func runDaemon(args []string) {
 		logger.Error("加载 YAML 配置失败", "error", err)
 		os.Exit(2)
 	}
+	// SCM 会丢弃服务进程的 stdout；服务模式下同时写入策略缓存目录旁的
+	// agent.log。文件打开失败只退回 stdout，不阻止服务启动。
+	if isWindowsServiceMode() {
+		if serviceLogger, closeLog, logErr := newServiceLogger(cfg); logErr == nil {
+			logger = serviceLogger
+			defer closeLog()
+		} else {
+			logger.Warn("服务日志文件不可写，退回标准输出", "error", logErr)
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := app.New(logger, version, cfg, *configPath).Run(ctx); err != nil {
+	run := func(ctx context.Context) error {
+		return app.New(logger, version, cfg, *configPath).Run(ctx)
+	}
+	if served, err := runWindowsService(serviceName, logger, run); served {
+		if err != nil {
+			logger.Error("Windows 服务退出", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if err := run(ctx); err != nil {
 		logger.Error("Agent 退出", "error", err)
 		os.Exit(1)
 	}

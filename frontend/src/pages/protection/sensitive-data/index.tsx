@@ -11,6 +11,7 @@ import {
   Space,
   Spin,
   Switch,
+  Tabs,
   Tag,
   Typography,
 } from 'antd';
@@ -26,6 +27,7 @@ import {
 } from '@/services/ant-design-pro/api';
 import DetectorModal from './detector-modal';
 import RuleModal from './rule-modal';
+import './style.less';
 
 const statusColor: Record<string, string> = {
   draft: 'default',
@@ -44,6 +46,13 @@ const statusLabel: Record<string, string> = {
   superseded: '已被取代',
   rolled_back: '已回滚',
 };
+
+function detectorColor(category: string) {
+  if (category.startsWith('secret.')) return 'red';
+  if (category.startsWith('credential.')) return 'volcano';
+  if (category.startsWith('pii.')) return 'geekblue';
+  return 'purple';
+}
 
 /**
  * 敏感信息防护：识别规则、运行规则与执行模式由控制台配置，后端保存为不可变
@@ -70,10 +79,11 @@ export default function SensitiveProtectionPage() {
   const [detectorModal, setDetectorModal] = useState<{
     open: boolean;
     initial?: SensitiveDetector | null;
-  }>({
-    open: false,
-  });
-  const [ruleModalOpen, setRuleModalOpen] = useState(false);
+  }>({ open: false });
+  const [ruleModal, setRuleModal] = useState<{
+    open: boolean;
+    initial?: SensitiveRule | null;
+  }>({ open: false });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -176,10 +186,15 @@ export default function SensitiveProtectionPage() {
     setDirty(true);
   };
 
-  const addRule = (rule: SensitiveRule) => {
-    setRules((prev) => [...prev, rule]);
+  const saveRule = (rule: SensitiveRule) => {
+    setRules((prev) => {
+      const exists = prev.some((r) => r.id === rule.id);
+      return exists
+        ? prev.map((r) => (r.id === rule.id ? rule : r))
+        : [...prev, rule];
+    });
     setDirty(true);
-    setRuleModalOpen(false);
+    setRuleModal({ open: false });
   };
 
   const removeRule = (id: string) => {
@@ -191,15 +206,24 @@ export default function SensitiveProtectionPage() {
     {
       title: '分类',
       dataIndex: 'category',
-      width: 210,
-      render: (_, r) => <Typography.Text code>{r.category}</Typography.Text>,
+      width: 220,
+      render: (_, r) => (
+        <Space orientation="vertical" size={2}>
+          <Tag color={detectorColor(r.category)} bordered={false}>
+            {r.category}
+          </Tag>
+          <Typography.Text type="secondary" className="sensitive-mono">
+            {r.validator ? `validator: ${r.validator}` : '无附加校验'}
+          </Typography.Text>
+        </Space>
+      ),
     },
     {
       title: '名称与说明',
       dataIndex: 'name',
       render: (_, r) => (
-        <Space orientation="vertical" size={0}>
-          <Typography.Text>{r.name || r.category}</Typography.Text>
+        <Space orientation="vertical" size={2}>
+          <Typography.Text strong>{r.name || r.category}</Typography.Text>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {r.description || '—'}
           </Typography.Text>
@@ -220,13 +244,13 @@ export default function SensitiveProtectionPage() {
     {
       title: '正则',
       dataIndex: 'pattern',
-      width: 260,
+      width: 280,
       render: (_, r) => (
         <Typography.Text
           code
           copyable={{ text: r.pattern }}
-          ellipsis
-          style={{ maxWidth: 240 }}
+          ellipsis={{ tooltip: r.pattern }}
+          style={{ maxWidth: 260 }}
         >
           {r.pattern}
         </Typography.Text>
@@ -235,7 +259,7 @@ export default function SensitiveProtectionPage() {
     {
       title: '启用',
       dataIndex: 'enabled',
-      width: 80,
+      width: 72,
       render: (_, r) => (
         <Switch
           size="small"
@@ -248,7 +272,7 @@ export default function SensitiveProtectionPage() {
     {
       title: '操作',
       valueType: 'option',
-      width: 120,
+      width: 110,
       render: (_, r) => [
         <Button
           key="edit"
@@ -278,26 +302,40 @@ export default function SensitiveProtectionPage() {
     {
       title: '规则 ID',
       dataIndex: 'id',
+      width: 190,
       render: (_, r) => <Typography.Text code>{r.id}</Typography.Text>,
     },
     {
       title: '事件',
       dataIndex: 'event',
-      render: (_, r) => <Tag>{r.event}</Tag>,
+      width: 190,
+      render: (_, r) => <Tag color="blue">{r.event}</Tag>,
     },
     {
       title: '字段',
       dataIndex: 'field',
-      render: (_, r) => r.field || '任意可见字段',
+      width: 170,
+      render: (_, r) =>
+        r.field ? (
+          <Typography.Text code>{r.field}</Typography.Text>
+        ) : (
+          '任意可见字段'
+        ),
     },
     {
       title: '检测分类',
       dataIndex: 'detector',
-      render: (_, r) => <Tag color="geekblue">{r.detector}</Tag>,
+      width: 180,
+      render: (_, r) => (
+        <Tag color={detectorColor(r.detector)} bordered={false}>
+          {r.detector}
+        </Tag>
+      ),
     },
     {
       title: '动作',
       dataIndex: 'action',
+      width: 150,
       render: (_, r) =>
         r.action === 'deny' ? (
           <Tag color="red">deny · 阻断</Tag>
@@ -305,18 +343,35 @@ export default function SensitiveProtectionPage() {
           <Tag color="orange">redact · 改写</Tag>
         ),
     },
-    { title: '优先级', dataIndex: 'priority', width: 90 },
+    {
+      title: '优先级',
+      dataIndex: 'priority',
+      width: 90,
+    },
     {
       title: '操作',
       valueType: 'option',
-      width: 80,
-      render: (_, r) => (
-        <Popconfirm title="删除该规则？" onConfirm={() => removeRule(r.id)}>
+      width: 110,
+      render: (_, r) => [
+        <Button
+          key="edit"
+          type="link"
+          size="small"
+          disabled={!canDraft}
+          onClick={() => setRuleModal({ open: true, initial: r })}
+        >
+          编辑
+        </Button>,
+        <Popconfirm
+          key="del"
+          title="删除该规则？"
+          onConfirm={() => removeRule(r.id)}
+        >
           <Button type="link" size="small" danger disabled={!canDraft}>
             删除
           </Button>
-        </Popconfirm>
-      ),
+        </Popconfirm>,
+      ],
     },
   ];
 
@@ -324,49 +379,43 @@ export default function SensitiveProtectionPage() {
     return <Alert type="error" showIcon title={error} />;
   }
 
+  const pagination = {
+    defaultPageSize: 8,
+    hideOnSinglePage: true,
+    showSizeChanger: false,
+  } as const;
+
   return (
     <Spin spinning={loading}>
-      <ProCard variant="outlined">
-        <Space orientation="vertical" size={12} style={{ width: '100%' }}>
-          <Space wrap align="center" size={16}>
-            <Typography.Text strong style={{ fontSize: 16 }}>
-              敏感信息防护
-            </Typography.Text>
-            <Tag color={statusColor[policyStatus] ?? 'default'}>
-              {statusLabel[policyStatus] ?? policyStatus}
-            </Tag>
-            <Typography.Text type="secondary">
-              当前版本 {revision}
-            </Typography.Text>
-            <Typography.Text type="secondary">
-              分类 {detectors.length}（内置 {stats.builtin} / 自定义{' '}
-              {stats.custom}），启用 {stats.enabled}
-            </Typography.Text>
-            {dirty ? (
-              <Badge status="processing" text="有未保存修改" />
-            ) : (
-              <Badge status="default" text="与已保存版本一致" />
-            )}
-          </Space>
-          <Typography.Text type="secondary">
-            识别规则与运行规则保存为不可变版本；发布后随签名策略快照下发，Agent
-            内置分类只作为未收到策略时的默认兜底。
-          </Typography.Text>
+      <ProCard variant="outlined" className="sensitive-header">
+        <div className="sensitive-header__top">
+          <div className="sensitive-header__title">
+            <Space size={10} wrap>
+              <Typography.Title level={4} style={{ margin: 0 }}>
+                敏感信息防护
+              </Typography.Title>
+              <Tag color={statusColor[policyStatus] ?? 'default'}>
+                {statusLabel[policyStatus] ?? policyStatus}
+              </Tag>
+              <Typography.Text type="secondary">
+                版本 {revision}
+              </Typography.Text>
+              {dirty ? (
+                <Badge status="processing" text="有未保存修改" />
+              ) : (
+                <Badge status="default" text="与已保存版本一致" />
+              )}
+            </Space>
+            <Typography.Paragraph
+              type="secondary"
+              style={{ margin: '8px 0 0' }}
+            >
+              识别规则决定“什么算敏感”，运行规则决定“在哪个事件、哪个字段、采取什么动作”。
+              保存生成不可变版本；发布后随签名策略快照下发，Agent
+              内置分类只作兜底。
+            </Typography.Paragraph>
+          </div>
           <Space wrap>
-            <Radio.Group
-              value={mode}
-              onChange={(e) => {
-                setMode(e.target.value);
-                setDirty(true);
-              }}
-              disabled={!canDraft}
-              optionType="button"
-              buttonStyle="solid"
-              options={[
-                { value: 'observe', label: 'Observe · 只记录' },
-                { value: 'block', label: 'Block · 同步阻断' },
-              ]}
-            />
             <Button onClick={saveDraft} loading={busy} disabled={!canDraft}>
               保存草稿
             </Button>
@@ -388,57 +437,131 @@ export default function SensitiveProtectionPage() {
               </Button>
             </Popconfirm>
           </Space>
-          {!canDraft && (
-            <Typography.Text type="secondary">
-              当前账号没有 policies:draft 权限：配置只读。
-            </Typography.Text>
-          )}
-        </Space>
+        </div>
+
+        <div className="sensitive-metrics">
+          <div>
+            <span>识别分类</span>
+            <strong>{detectors.length}</strong>
+            <em>
+              内置 {stats.builtin} · 自定义 {stats.custom}
+            </em>
+          </div>
+          <div>
+            <span>已启用</span>
+            <strong>{stats.enabled}</strong>
+            <em>关闭的分类不会参与运行时匹配</em>
+          </div>
+          <div>
+            <span>运行规则</span>
+            <strong>{rules.length}</strong>
+            <em>按优先级在同步控制点执行</em>
+          </div>
+          <div>
+            <span>执行模式</span>
+            <strong>{mode === 'block' ? 'Block' : 'Observe'}</strong>
+            <em>
+              {mode === 'block'
+                ? '满足控制点条件时阻断'
+                : '只记录命中，不改变行为'}
+            </em>
+          </div>
+        </div>
+
+        <div className="sensitive-mode">
+          <Radio.Group
+            value={mode}
+            onChange={(e) => {
+              setMode(e.target.value);
+              setDirty(true);
+            }}
+            disabled={!canDraft}
+            optionType="button"
+            buttonStyle="solid"
+            options={[
+              { value: 'observe', label: 'Observe · 只记录' },
+              { value: 'block', label: 'Block · 同步阻断' },
+            ]}
+          />
+          <Typography.Text type="secondary">
+            {mode === 'block'
+              ? '仅在已验证的同步控制点执行阻断或改写；其他事件保持观察。'
+              : '所有命中只记录并脱敏上报，不影响 AI Agent 的运行。'}
+          </Typography.Text>
+        </div>
+        {!canDraft && (
+          <Typography.Text type="secondary">
+            当前账号没有 policies:draft 权限：配置只读。
+          </Typography.Text>
+        )}
       </ProCard>
 
-      <ProTable<SensitiveDetector>
+      <ProCard
+        variant="outlined"
         style={{ marginTop: 16 }}
-        rowKey="category"
-        headerTitle="识别规则（敏感数据类别）"
-        toolBarRender={() => [
-          <Button
-            key="add"
-            type="primary"
-            disabled={!canDraft}
-            onClick={() => setDetectorModal({ open: true, initial: null })}
-          >
-            新增自定义类别
-          </Button>,
-        ]}
-        search={false}
-        pagination={false}
-        options={false}
-        columns={detectorColumns}
-        dataSource={detectors}
-        scroll={{ x: 980 }}
-      />
-
-      <ProTable<SensitiveRule>
-        style={{ marginTop: 16 }}
-        rowKey="id"
-        headerTitle="运行规则（事件、字段与动作）"
-        toolBarRender={() => [
-          <Button
-            key="add"
-            type="primary"
-            disabled={!canDraft}
-            onClick={() => setRuleModalOpen(true)}
-          >
-            新增运行规则
-          </Button>,
-        ]}
-        search={false}
-        pagination={false}
-        options={false}
-        columns={ruleColumns}
-        dataSource={rules}
-        scroll={{ x: 860 }}
-      />
+        styles={{ body: { paddingTop: 8 } }}
+      >
+        <Tabs
+          items={[
+            {
+              key: 'detectors',
+              label: `识别规则 · ${detectors.length}`,
+              children: (
+                <ProTable<SensitiveDetector>
+                  rowKey="category"
+                  headerTitle="敏感数据类别"
+                  toolBarRender={() => [
+                    <Button
+                      key="add"
+                      type="primary"
+                      disabled={!canDraft}
+                      onClick={() =>
+                        setDetectorModal({ open: true, initial: null })
+                      }
+                    >
+                      新增自定义类别
+                    </Button>,
+                  ]}
+                  search={false}
+                  pagination={pagination}
+                  options={false}
+                  columns={detectorColumns}
+                  dataSource={detectors}
+                  scroll={{ x: 1050 }}
+                />
+              ),
+            },
+            {
+              key: 'rules',
+              label: `运行规则 · ${rules.length}`,
+              children: (
+                <ProTable<SensitiveRule>
+                  rowKey="id"
+                  headerTitle="事件、字段与动作"
+                  toolBarRender={() => [
+                    <Button
+                      key="add"
+                      type="primary"
+                      disabled={!canDraft}
+                      onClick={() =>
+                        setRuleModal({ open: true, initial: null })
+                      }
+                    >
+                      新增运行规则
+                    </Button>,
+                  ]}
+                  search={false}
+                  pagination={pagination}
+                  options={false}
+                  columns={ruleColumns}
+                  dataSource={rules}
+                  scroll={{ x: 1000 }}
+                />
+              ),
+            },
+          ]}
+        />
+      </ProCard>
 
       <Alert
         style={{ marginTop: 16 }}
@@ -456,11 +579,12 @@ export default function SensitiveProtectionPage() {
         onSubmit={updateDetector}
       />
       <RuleModal
-        open={ruleModalOpen}
+        open={ruleModal.open}
+        initial={ruleModal.initial}
         detectors={detectors}
         existing={rules}
-        onCancel={() => setRuleModalOpen(false)}
-        onSubmit={addRule}
+        onCancel={() => setRuleModal({ open: false })}
+        onSubmit={saveRule}
       />
     </Spin>
   );

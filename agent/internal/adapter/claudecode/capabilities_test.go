@@ -137,3 +137,95 @@ func TestCapabilitiesUnsupportedWhenHooksBlocked(t *testing.T) {
 		})
 	}
 }
+
+func writeClaudeCandidate(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("stub"), mode); err != nil {
+		t.Fatalf("写入候选文件 %s: %v", path, err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("设置候选文件权限 %s: %v", path, err)
+	}
+}
+
+func TestClaudeBinaryCandidatesKeepExistingOrder(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("Windows 候选顺序由 claude_command_windows_test.go 覆盖")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	want := []string{
+		filepath.Join(home, ".local", "bin", "claude"),
+		filepath.Join(home, ".claude", "local", "claude"),
+		filepath.Join(home, ".npm-global", "bin", "claude"),
+		filepath.Join(home, ".bun", "bin", "claude"),
+		"/opt/homebrew/bin/claude",
+		"/usr/local/bin/claude",
+		// discovery 包原先覆盖的系统路径，统一到同一份候选列表后保留。
+		"/usr/bin/claude",
+	}
+	got := claudeBinaryCandidates(home)
+	if len(got) != len(want) {
+		t.Fatalf("候选数量 = %d，期望 %d：%v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("候选[%d] = %q，期望 %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestClaudeBinaryCandidatesSkipEmptyHome(t *testing.T) {
+	for _, candidate := range claudeBinaryCandidates("") {
+		if !filepath.IsAbs(candidate) {
+			t.Errorf("home 为空时不应生成相对候选路径：%q", candidate)
+		}
+	}
+}
+
+func TestFirstClaudeBinarySkipsMissingDirectoriesAndNonExecutable(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing", "claude")
+	directory := filepath.Join(dir, "claude-dir")
+	if err := os.Mkdir(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(dir, "claude-plain")
+	writeClaudeCandidate(t, plain, 0o600)
+	launcher := filepath.Join(dir, "claude.cmd")
+	writeClaudeCandidate(t, launcher, 0o755)
+
+	if goruntime.GOOS == "windows" {
+		// Windows 没有 Unix 执行位，候选存在且不是目录即视为可执行。
+		if got := firstClaudeBinary([]string{missing, directory, plain}); got != plain {
+			t.Errorf("解析 = %q，期望 %q", got, plain)
+		}
+		return
+	}
+	// 非 Windows：缺少执行位的普通文件被跳过，带执行位的 .cmd 候选可被解析。
+	if got := firstClaudeBinary([]string{missing, directory, plain, launcher}); got != launcher {
+		t.Errorf("解析 = %q，期望首个可执行候选 %q", got, launcher)
+	}
+	if got := firstClaudeBinary([]string{missing, directory, plain}); got != "" {
+		t.Errorf("无可执行候选时应返回空，实际 %q", got)
+	}
+}
+
+func TestClaudeCommandRunsLauncherDirectlyOffWindows(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("Windows 的 .cmd 包装由 claude_command_windows_test.go 覆盖")
+	}
+	path := filepath.Join(t.TempDir(), "claude")
+	cmd := claudeCommand(path, "--version")
+	if cmd.Path != path {
+		t.Errorf("cmd.Path = %q，期望 %q", cmd.Path, path)
+	}
+	wantArgs := []string{path, "--version"}
+	if len(cmd.Args) != len(wantArgs) {
+		t.Fatalf("cmd.Args = %v，期望 %v", cmd.Args, wantArgs)
+	}
+	for i := range wantArgs {
+		if cmd.Args[i] != wantArgs[i] {
+			t.Errorf("cmd.Args[%d] = %q，期望 %q", i, cmd.Args[i], wantArgs[i])
+		}
+	}
+}

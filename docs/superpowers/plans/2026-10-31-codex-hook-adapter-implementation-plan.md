@@ -65,7 +65,7 @@
 4. **默认 Observe，阻断需显式策略。** hook 始终上报；只有策略 `action: deny` 且事件在产品同步控制点目录中时才输出 deny。
 5. **执行状态只表达“已提交”。** Codex 不返回“已生效”确认，spool 只能记录 `emitted_deny` / `emitted_redact` / `not_applied`；平台层不得把它显示为“已确认阻断”。
 6. **redact 不绕过审批。** PreToolUse 的 `allow` 会跳过 Codex 正常审批。只有 `permission_mode` 为 `bypassPermissions` 或 `acceptEdits` 时才输出 allow+updatedInput；其他模式显式 deny，理由为“需要审批，无法自动改写”。
-7. **超时与限额进 YAML。** `integrations.codex.hook_timeout_seconds`（1–120，默认 10）、`hook_timeout_short_seconds`（1–3，默认 3）、`redact_allow_only_in_bypass`（默认 true）。hook 进程自身目标 <2s；helper IPC 的 200ms 是现有共享行为，不在本计划改动。
+7. **超时与限额进 YAML。** `integrations.codex.hook_timeout_seconds`（1–120，默认 10）、`hook_timeout_short_seconds`（1–3，默认 3）。redact 只在 `bypassPermissions`/`acceptEdits` 下 allow，不提供放宽开关。hook 进程自身目标 <2s；helper IPC 的 200ms 是现有共享行为，不在本计划改动。
 8. **事件目录只注册官方 12 个。** 移除现有 `codexEvents` 中并不存在的 TurnStart/ToolCall/ToolResult 等名字；experimental 事件只进入能力表。旧策略若引用被移除的名字会得到明确解析错误，需在发布说明中标注。
 9. **同步点必须显式限定产品。** `synchronousEventForScope` 在 `scope.products` 为空时改为“对所有已注册产品都同步才放行”，避免 Codex 专属同步点被 Claude 策略误用。
 10. **Kill Switch 按产品匹配进程。** 端点级 Kill Switch 覆盖 Claude 与 Codex；会话级终止使用记录中的产品，避免误杀同名进程。
@@ -272,9 +272,9 @@ type permissionRequestOutput struct {
 - 扩展 `runtime.EventRecord`：`NativeAgentID`、`NativeToolID`、`NativeSchemaVersion`；`toProtoEvent` 同步映射。
 - Consumes: `runtime.ScrubFieldsFor("codex", ...)`、`runtime.Decide`、`runtime.AppendEventRecord`、`runtime.RecordSessionPID`。
 
-- [ ] **Step 1: 写失败测试**：`TestHandleHookRedactsAndRecords` 断言 spool 内容不含测试密钥、含 `_axivow_dlp`、coverage 完整；`TestHandleHookDenyOutput` 断言 deny JSON；`TestHandleHookParseFailureRecordsGap` 断言畸形 JSON 写入 `AxivowCoverageGap` 且 stdout 为空；`TestHandleHookOversizeTruncates` 断言超大 `tool_response` 截断并标 `truncated`；`TestSessionIdentityFallback` 覆盖 session_id → transcript → synthetic；`TestEventRecordNativeIDs` 断言 native id 不丢失。
+- [ ] **Step 1: 写失败测试**：`TestHandleHookRedactsAndRecords` 断言 spool 内容不含测试密钥、含 `_axivow_dlp`、coverage 完整；`TestHandleHookDenyOutput` 断言 deny JSON；`TestHandleHookParseFailureRecordsGap` 断言畸形 JSON 写入 `AxivowCoverageGap` 且 stdout 为空；`TestHandleHookOversizeTruncates` 断言超大 `tool_response` 截断并标 `truncated`；`TestSessionIdentityFallback` 覆盖 session_id → transcript → synthetic；`TestMissingTurnIDMarked` 断言 `turn_id` 缺失时写入显式标记供 Span 退回事件序配对；`TestEventRecordNativeIDs` 断言 native id 不丢失。
 - [ ] **Step 2: 运行确认失败**。
-- [ ] **Step 3: 实现 HandleHook**：限读 1 MiB → 解析（失败写 coverage gap 后返回 error）→ normalize → `ScrubFieldsFor` → `Decide` → 生成 redacted（仅 PreToolUse）→ 写 spool → 写决策。流程顺序参考 `claudecode/hook.go:83-107`。
+- [ ] **Step 3: 实现 HandleHook**：限读 1 MiB → 解析（失败写 coverage gap 后返回 error）→ normalize → `ScrubFieldsFor` → `Decide` → 生成 redacted（仅 PreToolUse，必须基于 DLP 脱敏后的 `normalized.Fields["tool_input"]`，不得使用原始 `e.ToolInput`）→ 写 spool → 写决策。流程顺序参考 `claudecode/hook.go:83-107`。
 - [ ] **Step 4: 实现 event.go**：写入观测事件与 `AxivowPolicyDecision`，`AgentProduct="codex"`；`action` 使用 `denied` / `redacted` / `would_block` / `detected`；`execution_status` 使用 `emitted_deny` / `emitted_redact` / `not_applied`，不使用 `enforced`；超限字段截断并记录 coverage。
 - [ ] **Step 5: 扩展 EventRecord 与 proto 映射**，运行 `go test ./agent/internal/runtime/ ./agent/internal/app/ -v`。
 - [ ] **Step 6: 运行**：`go test ./agent/internal/adapter/codex/ -v`。
@@ -293,11 +293,14 @@ type permissionRequestOutput struct {
 - Modify: `agent/internal/adapter/codex/adapter.go`（导出 `HooksPath`、`RequirementsPaths`）
 - Modify: `agent/internal/adapter/codex/install.go`
 - Modify: `agent/internal/integration/codex.go`
+- Modify: `agent/internal/integration/integration.go`（`InstallOptions` 增加 `HookTimeoutSeconds`、`HookTimeoutShortSeconds`）
 - Modify: `agent/cmd/axivow-agent/main.go:74-80`（接受 `--managed-by`）
+- Modify: `agent/cmd/axivow-agent/main.go:158-172,308-320`（安装时把 `cfg.Integrations.Codex` 的超时传入；`enabled=false` 时跳过 Codex 安装）
 - Modify: `agent/internal/adapter/codex/adapter_test.go:12-33`、`agent/internal/integration/integration_test.go:43-45`
 
 **Interfaces:**
 - Produces:
+  - `InstallOptions` 新字段：`HookTimeoutSeconds`、`HookTimeoutShortSeconds`
   - `func HooksPath(home string) string` → `CodexHome(home)/hooks.json`
   - `func InstallHooks(path, exePath, configPath string, opts HookTimeouts) error`
   - `func UninstallHooks(path string) error`
@@ -312,7 +315,6 @@ integrations:
     enabled: true
     hook_timeout_seconds: 10       # 1–120
     hook_timeout_short_seconds: 3  # 1–3，用于 SessionEnd/Interrupt
-    redact_allow_only_in_bypass: true
 ```
 
 - 安装条目（每个受管事件一个 matcher 组，matcher 省略即匹配全部）：
@@ -382,27 +384,29 @@ integrations:
 
 ---
 
-## Task 8: Kill Switch 按产品匹配进程
+## Task 8: Kill Switch 按产品匹配并解析客户端进程
 
 **Files:**
 - Modify: `agent/internal/app/commands.go:184-268`
-- Modify: `agent/internal/runtime/sessionmap.go`（`SessionPID` 增加 `Product`，`RecordSessionPID` 增加产品参数）
-- Modify: `agent/internal/adapter/claudecode/hook.go:120`（调用点补 `"claude-code"`）
-- Modify: `agent/internal/adapter/codex/event.go`（调用点补 `"codex"`）
+- Modify: `agent/internal/runtime/sessionmap.go`（`SessionPID` 增加 `Product`、`PIDKind`）
+- Modify: `agent/internal/adapter/claudecode/hook.go`（记录产品与 `hook` 类型）
+- Modify: `agent/internal/adapter/codex/event.go`（记录 `codex` 与 `hook` 类型）
 - Test: `agent/internal/app/commands_test.go`、`agent/internal/runtime/sessionmap_test.go`
 
 **Interfaces:**
 - Produces:
-  - `type SessionPID struct { SessionID string; Product string; PID int; ObservedAt time.Time }`
-  - `func RecordSessionPID(spoolPath, sessionID, product string, pid int) error`；历史记录无 `Product` 时按 `claude-code` 兼容。
+  - `type SessionPID struct { SessionID string; Product string; PID int; PIDKind string; ObservedAt time.Time }`；`PIDKind` 为 `hook`（hook 进程自己）或 `client`（已解析的客户端）。
+  - `func RecordSessionPID(spoolPath, sessionID, product string, pid int, kind string) error`；历史记录无 `Product` 时按 `claude-code`、无 `PIDKind` 时按 `hook` 兼容。
   - `func ProcessMatcherFor(product string) func(platform.Process) bool`：`claude-code` 匹配 basename 含 `claude`，`codex` 匹配 basename 含 `codex`。
-  - `killSessionProcess(product, sessionID string)` 与端点级 `killManagedProcesses(products []string)`。
+  - `killSessionProcess(product, sessionID string)`：从记录的 PID 沿 `PPID` 向上最多 8 层，找到第一个 basename 匹配产品的祖先进程再终止；找不到时返回明确错误，不回退杀 hook/shell。
+  - 端点级 `killManagedProcesses(products []string)`。
 
-- [ ] **Step 1: 写失败测试**：Codex 会话记录 PID 后，会话级 kill 能终止 `codex` 进程；非 Codex 进程不误杀；未知产品返回明确错误；端点级 kill 同时覆盖 Claude 与 Codex。
+- [ ] **Step 1: 写失败测试**：构造 `hook → shell → codex` 假进程表，断言会话级 kill 终止的是 codex、不是 hook/shell；Claude 同样工作；记录过期、PID 不存在、未知产品、找不到客户端祖先时返回明确错误且不误杀；端点级 kill 同时覆盖两产品。
 - [ ] **Step 2: 运行确认失败**。
-- [ ] **Step 3: 实现**产品匹配与调度；动作载荷缺少产品时，会话级 kill 使用记录中的产品，端点级 kill 使用两个内置产品。
-- [ ] **Step 4: 运行**：`go test ./agent/internal/app/ -v`。
-- [ ] **Step 5: 提交**：`git commit -m "feat(agent): make kill switch product-aware"`。
+- [ ] **Step 3: 实现** `SessionPID` 字段与 `RecordSessionPID` 签名；Claude/Codex 调用点传产品与 `hook`；`killSessionProcess` 用 `newProbe().EnumerateProcesses` 建立 PID→Process 映射并沿 PPID 解析。
+- [ ] **Step 4: 兼容旧记录**：无 `Product` 视为 `claude-code`，无 `PIDKind` 视为 `hook`，并加测试。
+- [ ] **Step 5: 运行**：`go test ./agent/internal/app/ ./agent/internal/runtime/ ./agent/internal/adapter/... -v`。
+- [ ] **Step 6: 提交**：`git commit -m "feat(agent): make kill switch product-aware"`。
 
 ---
 

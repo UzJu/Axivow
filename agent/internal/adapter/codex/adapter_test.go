@@ -32,29 +32,31 @@ func TestCapabilitiesReportsDiscoveryAndUnsupportedHooks(t *testing.T) {
 	}
 }
 
-func TestInstallWritesOnlyAxivowStateFile(t *testing.T) {
+func TestWriteIntegrationStateWritesOnlyAxivowStateFile(t *testing.T) {
 	home := t.TempDir()
 	statePath := filepath.Join(home, ".axivow", "codex-integration.json")
-	if err := WriteIntegrationState(statePath, home); err != nil {
+	state := NewIntegrationState(home, "abc123")
+	state.InstalledAt = state.InstalledAt.UTC()
+	if err := WriteIntegrationState(statePath, state); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(statePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var state struct {
-		Product string `json:"product"`
-		Mode    string `json:"mode"`
-	}
-	if err := json.Unmarshal(data, &state); err != nil {
+	var got IntegrationState
+	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if state.Product != "codex" || state.Mode != "discovery_only" {
-		t.Fatalf("状态文件内容错误: %+v", state)
+	if got.Product != "codex" || got.Mode != "hooks" {
+		t.Fatalf("状态文件内容错误: %+v", got)
 	}
-	// 不应触碰 Codex 配置目录。
+	if !got.TrustRequired || got.HooksHash != "abc123" || got.Integrity != "ok" {
+		t.Fatalf("信任/完整性字段错误: %+v", got)
+	}
+	// 状态写入不应触碰 Codex 配置目录。
 	if _, err := os.Stat(filepath.Join(home, ".codex")); !os.IsNotExist(err) {
-		t.Fatal("Install 不应创建或修改 ~/.codex")
+		t.Fatal("写状态不应创建或修改 ~/.codex")
 	}
 	if err := RemoveIntegrationState(statePath); err != nil {
 		t.Fatal(err)

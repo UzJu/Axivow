@@ -38,6 +38,12 @@ type InstallOptions struct {
 	SettingsPath string
 	// ProductStatePath is an Axivow-owned state file for this product.
 	ProductStatePath string
+	// HookTimeoutSeconds bounds product hook handlers, where the product
+	// supports per-handler timeouts. Zero selects the adapter default.
+	HookTimeoutSeconds int
+	// HookTimeoutShortSeconds bounds short-lived handlers (for example Codex
+	// SessionEnd/Interrupt). Zero selects the adapter default.
+	HookTimeoutShortSeconds int
 }
 
 // UninstallOptions mirrors InstallOptions for removal.
@@ -75,8 +81,8 @@ type ProjectRootsProvider interface {
 }
 
 // HookHandler is the optional synchronous-hook capability. Products without a
-// validated hook runtime (for example Codex in this phase) do not implement
-// it; callers must report that explicitly instead of assuming hooks work.
+// validated hook runtime do not implement it; callers must report that
+// explicitly instead of assuming hooks work.
 type HookHandler interface {
 	HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error
 }

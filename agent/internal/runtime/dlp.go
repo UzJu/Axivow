@@ -98,14 +98,24 @@ func (r DLPResult) Metadata(applied bool) map[string]any {
 	}
 	cats := make([]string, 0, len(r.Detections))
 	seen := make(map[string]bool, len(r.Detections))
+	detections := make([]any, 0, len(r.Detections))
 	for _, d := range r.Detections {
-		if seen[d.Category] {
-			continue
+		if !seen[d.Category] {
+			seen[d.Category] = true
+			cats = append(cats, d.Category)
 		}
-		seen[d.Category] = true
-		cats = append(cats, d.Category)
+		detections = append(detections, map[string]any{
+			"category": d.Category,
+			"field":    d.Field,
+			"count":    d.Count,
+		})
 	}
-	return map[string]any{"categories": cats, "scrubbed": true, "applied": applied}
+	return map[string]any{
+		"categories": cats,
+		"detections": detections,
+		"scrubbed":   true,
+		"applied":    applied,
+	}
 }
 
 // RedactionPlaceholder 生成不可逆脱敏占位符。
@@ -117,11 +127,27 @@ type detector struct {
 	validate func(string) bool
 }
 
+// dateLike rejects ISO/date-shaped candidates such as 2026-10-31. Without this
+// guard the broad phone pattern classifies every timestamp date as pii.phone.
+var dateLike = regexp.MustCompile(`^(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}$`)
+
 // looksLikePhone accepts candidates with at least 8 digits, rejecting long
-// digit runs that are more likely identifiers (handled by Luhn/credit-card).
+// digit runs that are more likely identifiers (handled by Luhn/credit-card),
+// dates, times, and bare 8-digit tokens.
 func looksLikePhone(s string) bool {
-	digits := countDigits(s)
-	return digits >= 8 && digits <= 15
+	trimmed := strings.TrimSpace(s)
+	if dateLike.MatchString(trimmed) {
+		return false
+	}
+	digits := countDigits(trimmed)
+	if digits < 8 || digits > 15 {
+		return false
+	}
+	// 纯 8 位数字更可能是日期/编号；带区号或分隔符的电话仍会保留。
+	if digits == 8 && !strings.ContainsAny(trimmed, "+() -") {
+		return false
+	}
+	return true
 }
 
 func countDigits(s string) int {

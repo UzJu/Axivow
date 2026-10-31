@@ -18,6 +18,7 @@ type Props = {
   open: boolean;
   detectors: SensitiveDetector[];
   existing: SensitiveRule[];
+  initial?: SensitiveRule | null;
   onCancel: () => void;
   onSubmit: (rule: SensitiveRule) => void;
 };
@@ -63,14 +64,20 @@ export default function RuleModal({
   open,
   detectors,
   existing,
+  initial,
   onCancel,
   onSubmit,
 }: Props) {
   const [form] = Form.useForm<FormValues>();
   const action = Form.useWatch('action', form);
+  const editing = Boolean(initial);
 
   useEffect(() => {
     if (!open) return;
+    if (initial) {
+      form.setFieldsValue(initial);
+      return;
+    }
     form.setFieldsValue({
       id: `rule-${existing.length + 1}`,
       event: 'UserPromptSubmit',
@@ -80,7 +87,7 @@ export default function RuleModal({
       priority: 100,
       replacement: '',
     });
-  }, [open, existing.length, detectors, form]);
+  }, [open, initial, existing.length, detectors, form]);
 
   const submit = async () => {
     const values = await form.validateFields();
@@ -99,7 +106,7 @@ export default function RuleModal({
   return (
     <Modal
       open={open}
-      title="新增运行规则"
+      title={editing ? `编辑运行规则 · ${initial?.id}` : '新增运行规则'}
       width={640}
       destroyOnHidden
       onCancel={onCancel}
@@ -127,14 +134,17 @@ export default function RuleModal({
             { required: true, message: '请输入规则 ID' },
             {
               validator: async (_, value: string) => {
-                if (value && existing.some((r) => r.id === value)) {
+                if (
+                  value &&
+                  existing.some((r) => r.id === value && r.id !== initial?.id)
+                ) {
                   throw new Error('规则 ID 已存在');
                 }
               },
             },
           ]}
         >
-          <Input placeholder="block-prompt-secrets" />
+          <Input placeholder="block-prompt-secrets" disabled={editing} />
         </Form.Item>
         <Space size="large" style={{ display: 'flex' }} align="start">
           <Form.Item

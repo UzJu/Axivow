@@ -8,32 +8,46 @@ import (
 	"time"
 )
 
-// integrationState is the Axivow-owned marker for a Codex integration. It is
-// the only file this adapter writes: Codex's own configuration is never
-// modified.
-type integrationState struct {
+// IntegrationState is the Axivow-owned record of a Codex integration. It never
+// stores Codex's own trust material: trusted_hash is written only by Codex when
+// the user reviews hooks, so trust_required stays true until that happens.
+type IntegrationState struct {
 	Product        string    `json:"product"`
 	AdapterVersion string    `json:"adapter_version"`
 	Home           string    `json:"home,omitempty"`
 	Mode           string    `json:"mode"`
+	TrustRequired  bool      `json:"trust_required"`
+	HooksHash      string    `json:"hooks_hash,omitempty"`
+	Integrity      string    `json:"integrity,omitempty"`
 	InstalledAt    time.Time `json:"installed_at"`
 }
 
-// WriteIntegrationState writes (or refreshes) the Axivow-owned state file.
-func WriteIntegrationState(path, home string) error {
+// NewIntegrationState builds the state written after a successful hooks.json
+// install. hooksHash is the expected managed-command fingerprint produced by
+// ExpectedHooksHash.
+func NewIntegrationState(home, hooksHash string) IntegrationState {
+	return IntegrationState{
+		Product:        productID,
+		AdapterVersion: adapterVersion,
+		Home:           filepath.Clean(home),
+		Mode:           "hooks",
+		TrustRequired:  true,
+		HooksHash:      hooksHash,
+		Integrity:      "ok",
+		InstalledAt:    time.Now().UTC(),
+	}
+}
+
+// WriteIntegrationState writes (or refreshes) the Axivow-owned state file with
+// 0600 permissions via a same-directory temp file and rename.
+func WriteIntegrationState(path string, state IntegrationState) error {
 	if path == "" {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(integrationState{
-		Product:        productID,
-		AdapterVersion: adapterVersion,
-		Home:           filepath.Clean(home),
-		Mode:           "discovery_only",
-		InstalledAt:    time.Now().UTC(),
-	}, "", "  ")
+	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}

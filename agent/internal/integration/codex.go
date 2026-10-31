@@ -2,16 +2,20 @@ package integration
 
 import (
 	"context"
+	"errors"
+	"io"
 	"path/filepath"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/codex"
 	codexdiscovery "github.com/UzJu/Axivow/agent/internal/discovery/codex"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
+	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
-// Codex adapts Codex read-only discovery to the generic seam. It deliberately
-// has no HookHandler: this phase does not integrate Codex hooks at runtime.
+// Codex adapts Codex discovery and the user-level hooks.json integration. Hook
+// installation is incremental: only handlers carrying `--managed-by axivow` are
+// added or removed, user entries and description are preserved.
 type Codex struct{}
 
 func NewCodex() *Codex { return &Codex{} }
@@ -28,24 +32,54 @@ func (*Codex) Discover(ctx context.Context, home string, workspaces []string) in
 
 func (*Codex) Paths(home, axivowStateDir string) InstallPaths {
 	return InstallPaths{
-		// Codex 自身的 config.toml 不会被修改，因此不报告配置路径。
-		SettingsPath:     "",
+		SettingsPath:     codex.HooksPath(home),
 		ProductStatePath: filepath.Join(axivowStateDir, "codex-integration.json"),
 	}
 }
 
-// Install only maintains Axivow's own state file; Codex configuration is never
-// modified and no hooks are registered.
+// Install checks Codex's own configuration and managed policy first, then
+// installs hooks.json entries, and only records the Axivow state after both
+// succeeded. Denied or unparseable managed policy never leaves a state file
+// claiming hooks are installed.
 func (*Codex) Install(opts InstallOptions) error {
+	hooksPath := opts.SettingsPath
+	if hooksPath == "" {
+		hooksPath = codex.HooksPath(opts.Home)
+	}
+	if err := codex.HooksAllowed(opts.Home); err != nil {
+		return err
+	}
+	timeouts := codex.HookTimeouts{
+		Normal: opts.HookTimeoutSeconds,
+		Short:  opts.HookTimeoutShortSeconds,
+	}
+	if err := codex.InstallHooks(hooksPath, opts.ExePath, opts.AxivowConfigPath, timeouts); err != nil {
+		return err
+	}
 	if opts.ProductStatePath == "" {
 		return nil
 	}
-	return codex.WriteIntegrationState(opts.ProductStatePath, opts.Home)
+	hash := codex.ExpectedHooksHash(opts.ExePath, opts.AxivowConfigPath, timeouts)
+	return codex.WriteIntegrationState(opts.ProductStatePath, codex.NewIntegrationState(opts.Home, hash))
 }
 
+// Uninstall removes Axivow-owned hooks first, then the state file. It never
+// deletes hooks.json or unrelated user entries.
 func (*Codex) Uninstall(opts UninstallOptions) error {
-	if opts.ProductStatePath == "" {
-		return nil
+	hooksPath := opts.SettingsPath
+	if hooksPath == "" {
+		hooksPath = codex.HooksPath(opts.Home)
 	}
-	return codex.RemoveIntegrationState(opts.ProductStatePath)
+	var errs []error
+	if err := codex.UninstallHooks(hooksPath); err != nil {
+		errs = append(errs, err)
+	}
+	if err := codex.RemoveIntegrationState(opts.ProductStatePath); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func (*Codex) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+	return codex.HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }
