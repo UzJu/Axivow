@@ -160,7 +160,7 @@ func TestBrokenModelsJSONMarksIncomplete(t *testing.T) {
 // TestSensitiveModelKeysUseEnvWordBoundary 验证 `env` 只匹配独立词，不误伤
 // environment/envoy 这类普通键。
 func TestSensitiveModelKeysUseEnvWordBoundary(t *testing.T) {
-	for _, key := range []string{"env", "env_vars", "AWS_ENV", "api_key", "apiKeys", "headers"} {
+	for _, key := range []string{"env", "env_vars", "AWS_ENV", "env-var", "api_key", "apiKeys", "headers"} {
 		if !isSensitiveModelKey(key) {
 			t.Errorf("%q 应视为敏感键", key)
 		}
