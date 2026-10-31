@@ -116,6 +116,11 @@ type Event struct {
 	// SessionRunID is the adapter-generated run id for this session; empty
 	// when the source did not provide one.
 	SessionRunID string
+	// NativeAgentID/NativeToolID preserve product-native identifiers used to
+	// pair spans (for example Cursor subagent_id and tool_use_id). They are
+	// optional: an empty value means the source did not expose one.
+	NativeAgentID string
+	NativeToolID  string
 }
 
 // StoredEvent is a persisted runtime event returned for trace views.
@@ -125,6 +130,8 @@ type StoredEvent struct {
 	AgentProduct    string          `json:"agent_product"`
 	Surface         string          `json:"surface"`
 	NativeEventName string          `json:"native_event_name"`
+	NativeAgentID   string          `json:"native_agent_id,omitempty"`
+	NativeToolID    string          `json:"native_tool_id,omitempty"`
 	Normalized      json.RawMessage `json:"normalized_fields,omitempty"`
 	NativePayload   json.RawMessage `json:"native_payload,omitempty"`
 	ObservedAt      time.Time       `json:"observed_at"`

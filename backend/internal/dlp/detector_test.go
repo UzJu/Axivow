@@ -123,14 +123,14 @@ func validDetectors() []Detector {
 func TestValidateConfig(t *testing.T) {
 	detectors := validDetectors()
 	valid := []Rule{{ID: "mask-emails", Priority: 100, Event: "UserPromptSubmit", Field: "prompt", Detector: "pii.email", Action: "deny"}}
-	if err := ValidateConfig(ModeObserve, detectors, valid); err != nil {
+	if err := ValidateConfig(ModeObserve, nil, detectors, valid); err != nil {
 		t.Fatalf("合法规则被拒绝: %v", err)
 	}
-	if err := ValidateConfig(ModeBlock, detectors, valid); err != nil {
+	if err := ValidateConfig(ModeBlock, nil, detectors, valid); err != nil {
 		t.Fatalf("合法 Block 规则被拒绝: %v", err)
 	}
 	blockRedact := Rule{ID: "redact-tool", Priority: 10, Event: "PreToolUse", Field: "tool_input", Detector: "secret.api_key", Action: "redact"}
-	if err := ValidateConfig(ModeBlock, detectors, []Rule{blockRedact}); err != nil {
+	if err := ValidateConfig(ModeBlock, nil, detectors, []Rule{blockRedact}); err != nil {
 		t.Fatalf("合法改写规则被拒绝: %v", err)
 	}
 
@@ -164,7 +164,7 @@ func TestValidateConfig(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := ValidateConfig(tc.mode, tc.detectors, tc.rules); err == nil {
+			if err := ValidateConfig(tc.mode, nil, tc.detectors, tc.rules); err == nil {
 				t.Fatal("应被拒绝")
 			}
 		})

@@ -181,7 +181,10 @@ type policyDocument struct {
 	Spec       struct {
 		Mode      string         `yaml:"mode"`
 		Detectors []dlp.Detector `yaml:"detectors"`
-		Rules     []struct {
+		Scope     struct {
+			Products []string `yaml:"products"`
+		} `yaml:"scope"`
+		Rules []struct {
 			ID       string `yaml:"id"`
 			Priority int    `yaml:"priority"`
 			When     struct {
@@ -212,19 +215,32 @@ func parsePolicy(text string) (policyDocument, error) {
 	if doc.Spec.Mode != string(policy.ModeObserve) && doc.Spec.Mode != string(policy.ModeBlock) {
 		return doc, errors.New("spec.mode 必须是 observe 或 block")
 	}
-	synchronous := map[string]bool{"UserPromptSubmit": true, "PreToolUse": true}
 	for _, r := range doc.Spec.Rules {
 		switch r.Then.Action {
 		case "deny":
-			if doc.Spec.Mode == string(policy.ModeBlock) && !synchronous[r.When.Event] {
-				return doc, errors.New("规则 " + r.ID + " 的 Block 事件不受同步控制点支持；仅允许 UserPromptSubmit / PreToolUse")
-			}
+			// 同步控制点按 spec.scope.products 交给 dlp 校验。
 		case "redact":
 			// 首阶段没有已验证的可改写控制点：拒绝而非静默降级。
 			return doc, errors.New("规则 " + r.ID + " 使用 redact，但当前控制点不支持改写；请改用 deny")
 		default:
 			return doc, errors.New("规则 " + r.ID + " 的 action 无效")
 		}
+	}
+	rules := make([]dlp.Rule, 0, len(doc.Spec.Rules))
+	for _, r := range doc.Spec.Rules {
+		rules = append(rules, dlp.Rule{
+			ID:          r.ID,
+			Priority:    r.Priority,
+			Event:       r.When.Event,
+			Field:       r.When.Field,
+			Detector:    r.When.Detector,
+			Action:      r.Then.Action,
+			Replacement: r.Then.Replacement,
+		})
+	}
+	// 事件名、动作与同步控制点按产品目录校验；未知产品与未知事件明确拒绝。
+	if err := dlp.ValidateRuleEvents(doc.Spec.Mode, doc.Spec.Scope.Products, rules); err != nil {
+		return doc, err
 	}
 	// 含检测器的策略走 DLP 校验：非法正则、未知/禁用检测器和未知事件
 	// 都会在通用策略端点被拒绝，避免绕过敏感数据防护的配置校验。
@@ -233,19 +249,7 @@ func parsePolicy(text string) (policyDocument, error) {
 		if err != nil {
 			return doc, err
 		}
-		rules := make([]dlp.Rule, 0, len(doc.Spec.Rules))
-		for _, r := range doc.Spec.Rules {
-			rules = append(rules, dlp.Rule{
-				ID:          r.ID,
-				Priority:    r.Priority,
-				Event:       r.When.Event,
-				Field:       r.When.Field,
-				Detector:    r.When.Detector,
-				Action:      r.Then.Action,
-				Replacement: r.Then.Replacement,
-			})
-		}
-		if err := dlp.ValidateConfig(doc.Spec.Mode, merged, rules); err != nil {
+		if err := dlp.ValidateConfig(doc.Spec.Mode, doc.Spec.Scope.Products, merged, rules); err != nil {
 			return doc, err
 		}
 	}

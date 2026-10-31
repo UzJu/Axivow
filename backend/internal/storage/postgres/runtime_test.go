@@ -74,6 +74,8 @@ func TestRuntimeEventDeduplication(t *testing.T) {
 		AgentProduct:    "claude-code",
 		Surface:         "cli",
 		NativeEventName: "PreToolUse",
+		NativeAgentID:   "agent-1",
+		NativeToolID:    "tool-1",
 		ObservedAt:      time.Now().UTC(),
 	}
 
@@ -103,5 +105,14 @@ func TestRuntimeEventDeduplication(t *testing.T) {
 	}
 	if len(probes) != 1 || probes[0].NativeEventName != "AxivowOSProbe" {
 		t.Fatalf("EndpointEvents = %+v", probes)
+	}
+
+	// 原生 ID 必须写入并在回读时保留；缺失值回读为空串而不是报错。
+	tools, err := store.EndpointEvents(ctx, orgID, endpoint.ID, "PreToolUse", 10)
+	if err != nil {
+		t.Fatalf("EndpointEvents(PreToolUse): %v", err)
+	}
+	if len(tools) != 1 || tools[0].NativeAgentID != "agent-1" || tools[0].NativeToolID != "tool-1" {
+		t.Fatalf("native ids 回读 = %+v", tools)
 	}
 }

@@ -65,7 +65,7 @@ func (s *server) handleGetSessionTrace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"session":          sess,
 		"runs":             runs,
-		"spans":            runtime.BuildSpans(sess.ID, events, decisions),
+		"spans":            runtime.BuildSpans(sess.AgentProduct, sess.ID, events, decisions),
 		"events":           events,
 		"policy_decisions": decisions,
 	})

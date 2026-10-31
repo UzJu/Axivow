@@ -99,7 +99,7 @@ func (s *server) handleSaveSensitiveProtection(w http.ResponseWriter, r *http.Re
 		writeError(w, r, http.StatusBadRequest, "invalid_detectors", err.Error())
 		return
 	}
-	if err := dlp.ValidateConfig(req.Mode, merged, req.Rules); err != nil {
+	if err := dlp.ValidateConfig(req.Mode, nil, merged, req.Rules); err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
 		return
 	}
