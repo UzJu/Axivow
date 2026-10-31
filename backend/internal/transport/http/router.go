@@ -29,6 +29,9 @@ type Options struct {
 	EnrollmentTTL       time.Duration
 	SkillUploadMaxBytes int64
 	AgentReleasesDir    string
+	PolicySigner        *identity.PolicySigner
+	InstallerAgentPort  int
+	InstallerGRPCPort   int
 	LoginMaxFailures    int
 	LoginFailureWindow  time.Duration
 	LoginLockDuration   time.Duration
@@ -37,21 +40,24 @@ type Options struct {
 }
 
 type server struct {
-	logger           *slog.Logger
-	identity         identity.Store
-	inventory        inventory.Store
-	assets           inventory.AssetStore
-	policies         policy.Store
-	runtime          runtime.Store
-	assessments      assessment.Store
-	ca               *identity.CA
-	sessionIdle      time.Duration
-	sessionAbsolute  time.Duration
-	enrollmentTTL    time.Duration
-	skillUploadMax   int64
-	agentReleasesDir string
-	secureCookies    bool
-	limiter          *loginRateLimiter
+	logger             *slog.Logger
+	identity           identity.Store
+	inventory          inventory.Store
+	assets             inventory.AssetStore
+	policies           policy.Store
+	runtime            runtime.Store
+	assessments        assessment.Store
+	ca                 *identity.CA
+	sessionIdle        time.Duration
+	sessionAbsolute    time.Duration
+	enrollmentTTL      time.Duration
+	skillUploadMax     int64
+	agentReleasesDir   string
+	policySigner       *identity.PolicySigner
+	installerAgentPort int
+	installerGRPCPort  int
+	secureCookies      bool
+	limiter            *loginRateLimiter
 }
 
 // NewRouter assembles the HTTP routes and middleware.
@@ -61,21 +67,24 @@ func NewRouter(opts Options) http.Handler {
 		logger = slog.Default()
 	}
 	s := &server{
-		logger:           logger,
-		identity:         opts.Identity,
-		inventory:        opts.Inventory,
-		assets:           opts.Assets,
-		policies:         opts.Policies,
-		runtime:          opts.Runtime,
-		assessments:      opts.Assessments,
-		ca:               opts.CA,
-		sessionIdle:      opts.SessionIdle,
-		sessionAbsolute:  opts.SessionAbsolute,
-		enrollmentTTL:    opts.EnrollmentTTL,
-		skillUploadMax:   opts.SkillUploadMaxBytes,
-		agentReleasesDir: opts.AgentReleasesDir,
-		secureCookies:    opts.TLSEnabled,
-		limiter:          newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
+		logger:             logger,
+		identity:           opts.Identity,
+		inventory:          opts.Inventory,
+		assets:             opts.Assets,
+		policies:           opts.Policies,
+		runtime:            opts.Runtime,
+		assessments:        opts.Assessments,
+		ca:                 opts.CA,
+		sessionIdle:        opts.SessionIdle,
+		sessionAbsolute:    opts.SessionAbsolute,
+		enrollmentTTL:      opts.EnrollmentTTL,
+		skillUploadMax:     opts.SkillUploadMaxBytes,
+		agentReleasesDir:   opts.AgentReleasesDir,
+		policySigner:       opts.PolicySigner,
+		installerAgentPort: opts.InstallerAgentPort,
+		installerGRPCPort:  opts.InstallerGRPCPort,
+		secureCookies:      opts.TLSEnabled,
+		limiter:            newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 	}
 
 	mux := http.NewServeMux()

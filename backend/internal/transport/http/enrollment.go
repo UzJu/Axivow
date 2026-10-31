@@ -78,11 +78,12 @@ type enrollRequest struct {
 }
 
 type enrollResponse struct {
-	EndpointID     string `json:"endpoint_id"`
-	InstallationID string `json:"installation_id"`
-	ClientCert     string `json:"client_certificate"`
-	ServerCA       string `json:"server_ca"`
-	PolicyVersion  string `json:"policy_version"`
+	EndpointID      string `json:"endpoint_id"`
+	InstallationID  string `json:"installation_id"`
+	ClientCert      string `json:"client_certificate"`
+	ServerCA        string `json:"server_ca"`
+	PolicyVersion   string `json:"policy_version"`
+	PolicyPublicKey string `json:"policy_public_key"`
 }
 
 // handleEnrollAgent exchanges a one-time enrollment code for a device
@@ -153,12 +154,17 @@ func (s *server) handleEnrollAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	policyKey := ""
+	if s.policySigner != nil {
+		policyKey = string(s.policySigner.PublicKeyPEM())
+	}
 	writeJSON(w, http.StatusCreated, enrollResponse{
-		EndpointID:     endpoint.ID,
-		InstallationID: installationID,
-		ClientCert:     string(certPEM),
-		ServerCA:       string(s.ca.CertificatePEM()),
-		PolicyVersion:  "",
+		EndpointID:      endpoint.ID,
+		InstallationID:  installationID,
+		ClientCert:      string(certPEM),
+		ServerCA:        string(s.ca.CertificatePEM()),
+		PolicyVersion:   "",
+		PolicyPublicKey: policyKey,
 	})
 }
 

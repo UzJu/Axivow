@@ -18,8 +18,9 @@ import (
 
 // Callbacks let the daemon react to platform messages.
 type Callbacks struct {
-	// OnPolicy receives a verified platform policy (YAML) and its version.
-	OnPolicy func(version string, policyYAML []byte) error
+	// OnPolicy receives a platform policy snapshot for verification and
+	// application. The handler must verify the signature before use.
+	OnPolicy func(version string, expiresAtUnixNano int64, policyYAML, signature []byte) error
 	// OnCommand returns the result the agent reports for a control command.
 	OnCommand func(cmd *agentv1.ControlCommand) *agentv1.ActionResult
 }
@@ -143,7 +144,7 @@ func (c *Client) recvLoop(stream agentv1.AgentControlService_ConnectClient) erro
 			c.spool.Ack(body.Ack.AcknowledgedThroughSequence)
 		case *agentv1.BackendMessage_Policy:
 			if c.callbacks.OnPolicy != nil {
-				if err := c.callbacks.OnPolicy(body.Policy.PolicyVersion, body.Policy.PolicyYaml); err != nil {
+				if err := c.callbacks.OnPolicy(body.Policy.PolicyVersion, body.Policy.ExpiresAtUnixNano, body.Policy.PolicyYaml, body.Policy.Signature); err != nil {
 					c.logger.Warn("应用平台策略失败，保留原策略", "error", err)
 				} else {
 					c.logger.Info("已应用平台策略", "version", body.Policy.PolicyVersion)

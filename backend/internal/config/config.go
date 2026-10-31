@@ -57,6 +57,13 @@ type Config struct {
 	Enrollment    Enrollment    `yaml:"enrollment"`
 	Assets        Assets        `yaml:"assets"`
 	AgentReleases AgentReleases `yaml:"agent_releases"`
+	PolicySigning PolicySigning `yaml:"policy_signing"`
+}
+
+// PolicySigning points at the ed25519 key used to sign policy snapshots.
+type PolicySigning struct {
+	KeyFile string `yaml:"key_file"`
+	KeyPath string `yaml:"-"`
 }
 
 // AgentReleases points at the read-only directory holding release-index.yaml
@@ -173,6 +180,14 @@ func Load(path string) (Config, error) {
 	cfg.AgentCA.CertPath = filepath.Clean(caPath)
 	cfg.AgentCA.KeyPath = filepath.Clean(keyPath)
 
+	if cfg.PolicySigning.KeyFile == "" {
+		return Config{}, fmt.Errorf("配置文件 %q 缺少 policy_signing.key_file", path)
+	}
+	policyKey := cfg.PolicySigning.KeyFile
+	if !filepath.IsAbs(policyKey) {
+		policyKey = filepath.Join(filepath.Dir(path), policyKey)
+	}
+	cfg.PolicySigning.KeyPath = filepath.Clean(policyKey)
 	if cfg.AgentReleases.Dir != "" {
 		relDir := cfg.AgentReleases.Dir
 		if !filepath.IsAbs(relDir) {

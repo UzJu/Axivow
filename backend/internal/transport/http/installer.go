@@ -35,12 +35,30 @@ func publicBase(r *http.Request) string {
 // installs the Claude Code hook for the invoking user.
 func (s *server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
-	_, _ = fmt.Fprintf(w, installScript, publicBase(r), s.latestReleaseVersion(r))
+	base, agentBase, grpcAddr := s.installerEndpoints(r)
+	_, _ = fmt.Fprintf(w, installScript, base, s.latestReleaseVersion(r), agentBase, grpcAddr)
 }
 
 func (s *server) handleInstallScriptPS1(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = fmt.Fprintf(w, installScriptPS1, publicBase(r), s.latestReleaseVersion(r))
+	base, agentBase, grpcAddr := s.installerEndpoints(r)
+	_, _ = fmt.Fprintf(w, installScriptPS1, base, s.latestReleaseVersion(r), agentBase, grpcAddr)
+}
+
+// installerEndpoints derives the public base, the agent HTTPS base and the
+// gRPC address from the request host and configured ports.
+func (s *server) installerEndpoints(r *http.Request) (base, agentBase, grpcAddr string) {
+	base = publicBase(r)
+	scheme, host := "https", r.Host
+	if i := strings.Index(base, "://"); i >= 0 {
+		scheme, host = base[:i], base[i+3:]
+	}
+	if i := strings.Index(host, ":"); i >= 0 {
+		host = host[:i]
+	}
+	agentBase = fmt.Sprintf("%s://%s:%d", scheme, host, s.installerAgentPort)
+	grpcAddr = fmt.Sprintf("%s:%d", host, s.installerGRPCPort)
+	return base, agentBase, grpcAddr
 }
 
 // latestReleaseVersion returns the highest published version, or a fallback.
@@ -88,6 +106,8 @@ set -eu
 
 BASE_URL='%[1]s'
 VERSION='%[2]s'
+AGENT_BASE='%[3]s'
+GRPC_ADDR='%[4]s'
 INSTALL_DIR="${AXIVOW_INSTALL_DIR:-/opt/axivow}"
 
 say() { printf '%%s\n' "$*"; }
@@ -166,8 +186,8 @@ fi
 say "==> 写入配置 /etc/axivow/agent.yaml"
 cat > /etc/axivow/agent.yaml <<YAML
 backend:
-  endpoint: "$BASE_URL"
-  grpc_addr: "$(printf '%%s' "$BASE_URL" | sed -e 's#^https\?://##' -e 's#/.*##' -e 's#:[0-9]*$##'):9443"
+  endpoint: "$AGENT_BASE"
+  grpc_addr: "$GRPC_ADDR"
 state:
   identity_dir: "$identity"
   policy_cache_file: "$cache"
@@ -245,8 +265,8 @@ if [ "$user_home" != "/root" ] && [ -d "$user_home" ]; then
   mkdir -p "$user_home/.axivow"
   cat > "$user_home/.axivow/agent.yaml" <<YAML
 backend:
-  endpoint: "$BASE_URL"
-  grpc_addr: "$BASE_URL" # 仅用于 Hook 读取策略缓存，不建立连接
+  endpoint: "$AGENT_BASE"
+  grpc_addr: "$GRPC_ADDR" # Hook 只读取策略缓存，不建立连接
 state:
   identity_dir: "$user_home/.axivow/identity"
   policy_cache_file: "$user_home/.axivow/policy-cache.json"
@@ -271,6 +291,8 @@ const installScriptPS1 = `# Axivow Agent 一键安装（Windows，管理员 Powe
 $ErrorActionPreference = 'Stop'
 $Base = '%[1]s'
 $Version = '%[2]s'
+$AgentBase = '%[3]s'
+$GrpcAddr = '%[4]s'
 $InstallDir = 'C:\Program Files\Axivow'
 $ConfigPath = 'C:\ProgramData\Axivow\agent.yaml'
 
@@ -296,11 +318,10 @@ New-Item -ItemType Directory -Force -Path $InstallDir, (Split-Path $ConfigPath) 
 $exe = Get-ChildItem $tmp -Filter 'axivow-agent*.exe' | Select-Object -First 1
 Copy-Item $exe.FullName (Join-Path $InstallDir 'axivow-agent.exe') -Force
 
-$hostOnly = ([uri]$Base).Host
 @"
 backend:
-  endpoint: "$Base"
-  grpc_addr: "${hostOnly}:9443"
+  endpoint: "$AgentBase"
+  grpc_addr: "$GrpcAddr"
 state:
   identity_dir: "C:\ProgramData\Axivow\identity"
   policy_cache_file: "C:\ProgramData\Axivow\policy-cache.json"
