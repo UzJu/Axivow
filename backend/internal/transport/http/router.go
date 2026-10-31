@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/policy"
@@ -21,6 +22,7 @@ type Options struct {
 	Assets              inventory.AssetStore
 	Policies            policy.Store
 	Runtime             runtime.Store
+	Assessments         assessment.Store
 	CA                  *identity.CA
 	SessionIdle         time.Duration
 	SessionAbsolute     time.Duration
@@ -38,6 +40,7 @@ type server struct {
 	assets          inventory.AssetStore
 	policies        policy.Store
 	runtime         runtime.Store
+	assessments     assessment.Store
 	ca              *identity.CA
 	sessionIdle     time.Duration
 	sessionAbsolute time.Duration
@@ -59,6 +62,7 @@ func NewRouter(opts Options) http.Handler {
 		assets:          opts.Assets,
 		policies:        opts.Policies,
 		runtime:         opts.Runtime,
+		assessments:     opts.Assessments,
 		ca:              opts.CA,
 		sessionIdle:     opts.SessionIdle,
 		sessionAbsolute: opts.SessionAbsolute,
@@ -125,6 +129,12 @@ func NewRouter(opts Options) http.Handler {
 
 	// Audit.
 	mux.Handle("GET /api/v1/audit", s.wrap(s.handleListAudit, identity.PermAuditRead))
+
+	// Assessments and findings.
+	mux.Handle("POST /api/v1/assessments", s.wrap(s.handleCreateAssessment, identity.PermAssessmentsRun))
+	mux.Handle("GET /api/v1/assessments/{id}", s.wrap(s.handleGetAssessment, identity.PermFindingsRead))
+	mux.Handle("GET /api/v1/findings", s.wrap(s.handleListFindings, identity.PermFindingsRead))
+	mux.Handle("PATCH /api/v1/findings/{id}", s.wrap(s.handleTriageFinding, identity.PermFindingsTriage))
 
 	return mux
 }
