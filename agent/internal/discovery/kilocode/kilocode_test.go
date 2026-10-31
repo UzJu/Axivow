@@ -1,9 +1,11 @@
 package kilocode
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,10 @@ const testSecretJSONC = "sk-jsonc-secret-must-not-appear"
 const testSecretJSON = "sk-kilo-secret-must-not-appear"
 const testSecretPlugin = "sk-plugin-secret-must-not-appear"
 
+func testGlobalConfigDir(home string) string {
+	return filepath.Join(home, ".config", "kilo")
+}
+
 func noBinaryProber(t *testing.T) prober {
 	t.Helper()
 	return prober{
@@ -26,6 +32,8 @@ func noBinaryProber(t *testing.T) prober {
 			t.Fatal("未找到二进制时不得执行版本探测")
 			return "", ""
 		},
+		globalConfigDir:   testGlobalConfigDir,
+		installCandidates: func(string) []string { return nil },
 	}
 }
 
@@ -37,7 +45,9 @@ func installedProber(version string) prober {
 			}
 			return "", exec.ErrNotFound
 		},
-		detectVersion: func(string) (string, string) { return version, "" },
+		detectVersion:     func(string) (string, string) { return version, "" },
+		globalConfigDir:   testGlobalConfigDir,
+		installCandidates: func(string) []string { return nil },
 	}
 }
 
@@ -319,7 +329,9 @@ func TestScanVersionProbeFailureIsIncomplete(t *testing.T) {
 			}
 			return "", exec.ErrNotFound
 		},
-		detectVersion: func(string) (string, string) { return "", "执行 kilo --version 超时" },
+		detectVersion:     func(string) (string, string) { return "", "执行 kilo --version 超时" },
+		globalConfigDir:   testGlobalConfigDir,
+		installCandidates: func(string) []string { return nil },
 	}
 	snapshot := scan(home, nil, probe)
 	if snapshot.Complete {
@@ -328,5 +340,120 @@ func TestScanVersionProbeFailureIsIncomplete(t *testing.T) {
 	install := findAssetByKey(t, snapshot, "kilocode:install:cli")
 	if install.Metadata["version_error"] != "执行 kilo --version 超时" {
 		t.Fatalf("version_error = %v", install.Metadata["version_error"])
+	}
+}
+
+func TestScanFindsInstallFromUserLocalBin(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".local", "bin", binaryFileNames()[0])
+	writeTestFile(t, path, "#!/bin/sh\nexit 0\n")
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatalf("设置可执行权限: %v", err)
+	}
+	probe := prober{
+		lookPath:          func(string) (string, error) { return "", exec.ErrNotFound },
+		detectVersion:     func(string) (string, string) { return "7.8.18", "" },
+		globalConfigDir:   testGlobalConfigDir,
+		installCandidates: func(string) []string { return []string{path} },
+	}
+	snapshot := scan(home, nil, probe)
+	if !snapshot.Complete {
+		t.Fatalf("找到用户本地安装应 complete：%v", assetKeys(snapshot))
+	}
+	install := findAssetByKey(t, snapshot, "kilocode:install:cli")
+	if install.SourcePath != path {
+		t.Fatalf("安装路径 = %q，期望 %q", install.SourcePath, path)
+	}
+	if install.ProductVersion != "7.8.18" {
+		t.Fatalf("版本 = %q，期望 7.8.18", install.ProductVersion)
+	}
+}
+
+func TestScanInstallLookupErrorIsIncomplete(t *testing.T) {
+	probe := prober{
+		lookPath: func(string) (string, error) {
+			return "", errors.New("permission denied")
+		},
+		detectVersion: func(string) (string, string) {
+			t.Fatal("查找失败时不得执行版本探测")
+			return "", ""
+		},
+		globalConfigDir:   testGlobalConfigDir,
+		installCandidates: func(string) []string { return nil },
+	}
+	snapshot := scan(t.TempDir(), nil, probe)
+	if snapshot.Complete {
+		t.Fatal("安装查找错误不得报告完整")
+	}
+}
+
+func TestScanDanglingPluginSymlinkIsBroken(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 创建符号链接需要额外权限")
+	}
+	workspace := t.TempDir()
+	dir := filepath.Join(workspace, ".kilo", "plugin")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("创建插件目录: %v", err)
+	}
+	if err := os.Symlink("missing.js", filepath.Join(dir, "broken.js")); err != nil {
+		t.Skipf("无法创建符号链接: %v", err)
+	}
+
+	snapshot := scan(t.TempDir(), []string{workspace}, noBinaryProber(t))
+	if snapshot.Complete {
+		t.Fatal("悬空插件符号链接应标记扫描不完整")
+	}
+	asset := findAssetByKey(t, snapshot, "kilocode:project_plugin:.kilo/plugin/broken.js")
+	if asset.PermissionState != inventory.PermissionUnsupported {
+		t.Fatalf("permission_state = %q，期望 unsupported", asset.PermissionState)
+	}
+	if asset.Metadata["kind"] != "project_plugin" || asset.Metadata["symlink"] != true {
+		t.Fatalf("悬空链接证据不正确：%v", asset.Metadata)
+	}
+}
+
+func TestScanUnreadablePluginDirProducesEvidence(t *testing.T) {
+	workspace := t.TempDir()
+	// 把插件目录位置写成普通文件：ReadDir 失败，但必须留下证据而不是静默跳过。
+	writeTestFile(t, filepath.Join(workspace, ".kilo", "plugin"), "not a directory")
+
+	snapshot := scan(t.TempDir(), []string{workspace}, noBinaryProber(t))
+	if snapshot.Complete {
+		t.Fatal("不可读插件目录应标记扫描不完整")
+	}
+	asset := findAssetByKey(t, snapshot, "kilocode:project_plugin_dir:.kilo/plugin")
+	if asset.PermissionState != inventory.PermissionDenied {
+		t.Fatalf("permission_state = %q，期望 permission_denied", asset.PermissionState)
+	}
+	if asset.Metadata["kind"] != "project_plugin_dir" || asset.Metadata["risk_asset"] != true {
+		t.Fatalf("不可读目录证据不正确：%v", asset.Metadata)
+	}
+}
+
+func TestScanOversizedConfigIsTruncated(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".config", "kilo", "kilo.json")
+	oversized := bytes.Repeat([]byte(" "), int(maxEvidenceBytes)+1)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("创建配置目录: %v", err)
+	}
+	if err := os.WriteFile(path, oversized, 0o600); err != nil {
+		t.Fatalf("写入超大配置: %v", err)
+	}
+
+	snapshot := scan(home, nil, noBinaryProber(t))
+	if snapshot.Complete {
+		t.Fatal("超大配置文件不得报告完整")
+	}
+	asset := findAssetByKey(t, snapshot, "kilocode:config:kilo.json")
+	if asset.Metadata["truncated"] != true || asset.Metadata["parse_failed"] != true {
+		t.Fatalf("超大配置证据不正确：%v", asset.Metadata)
+	}
+	if asset.Metadata["size_bytes"] != int64(len(oversized)) {
+		t.Fatalf("size_bytes = %v，期望 %d", asset.Metadata["size_bytes"], len(oversized))
+	}
+	if asset.SourceHash == "" {
+		t.Fatal("截断时仍应记录前缀哈希")
 	}
 }

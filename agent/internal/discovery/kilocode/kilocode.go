@@ -7,12 +7,11 @@ package kilocode
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"time"
@@ -24,39 +23,28 @@ import (
 const (
 	productID      = "kilocode"
 	adapterVersion = "0.1.0"
-	// maxParseBytes 限制把配置文件读入内存解析的上限；超过时只保留流式哈希与大小。
-	maxParseBytes int64 = 8 << 20
 )
 
-var errNotRegular = errors.New("kilocode: 路径不是普通文件")
-var errDanglingSymlink = errors.New("kilocode: 符号链接目标不存在")
-
-// globalConfigNames 是已确认的全局 Kilo 配置文件名。JSONC 只记录哈希，不解析。
-var globalConfigNames = []string{"kilo.json", "kilo.jsonc", "opencode.json", "opencode.jsonc"}
-
-// projectConfigNames 是已确认的项目级配置文件名；旧版使用 .kilocode 目录。
-var projectConfigNames = []string{"kilo.json", "opencode.json"}
-
-// projectPluginDirs 是 Kilo 实际扫描的顶层插件目录（含旧版目录）。
-var projectPluginDirs = []string{
-	filepath.Join(".kilo", "plugin"),
-	filepath.Join(".kilo", "plugins"),
-	filepath.Join(".kilocode", "plugin"),
-	filepath.Join(".kilocode", "plugins"),
-}
-
-// prober 抽象安装探测，测试可注入而不执行本机二进制。
+// prober 抽象安装探测与全局配置目录，测试可注入而不执行本机二进制或依赖
+// 平台默认目录。
 type prober struct {
-	lookPath      func(string) (string, error)
-	detectVersion func(string) (string, string)
+	lookPath          func(string) (string, error)
+	detectVersion     func(string) (string, string)
+	globalConfigDir   func(string) string
+	installCandidates func(string) []string
 }
+
+// binaryBaseNames 是 PATH 与候选目录中查找的 CLI 名称。
+var binaryBaseNames = []string{"kilo", "kilocode"}
 
 // Scan 只读扫描 Kilo 资产并返回快照。文件不存在或未安装 Kilo 属于成功空发现；
-// 存在但不可读、严格 JSON 解析失败或版本探测失败才使快照不完整。
+// 存在但不可读、严格 JSON 解析失败、证据截断或版本探测失败才使快照不完整。
 func Scan(home string, workspaces []string) inventory.Snapshot {
 	return scan(home, workspaces, prober{
-		lookPath:      exec.LookPath,
-		detectVersion: adapterkilocode.DetectVersion,
+		lookPath:          exec.LookPath,
+		detectVersion:     adapterkilocode.DetectVersion,
+		globalConfigDir:   adapterkilocode.GlobalConfigDir,
+		installCandidates: installCandidates,
 	})
 }
 
@@ -71,6 +59,12 @@ func scan(home string, workspaces []string, p prober) inventory.Snapshot {
 	if p.detectVersion == nil {
 		p.detectVersion = adapterkilocode.DetectVersion
 	}
+	if p.globalConfigDir == nil {
+		p.globalConfigDir = adapterkilocode.GlobalConfigDir
+	}
+	if p.installCandidates == nil {
+		p.installCandidates = installCandidates
+	}
 	now := time.Now().UTC()
 
 	complete := true
@@ -81,8 +75,15 @@ func scan(home string, workspaces []string, p prober) inventory.Snapshot {
 		complete = false
 	}
 
+	// 与 adapter 共用同一全局配置根目录：Windows 使用 UserConfigDir()/kilo，
+	// macOS/Linux 使用 ~/.config/kilo，避免发现与安装路径分叉。
 	globalScope := scopedScope("kilocode-user-config", home)
-	globalAssets, globalOK := discoverConfigs(globalScope, filepath.Join(home, ".config", "kilo"), "", globalConfigNames)
+	globalAssets, globalOK := discoverConfigs(
+		globalScope,
+		p.globalConfigDir(home),
+		"",
+		globalConfigNames,
+	)
 	assets = append(assets, globalAssets...)
 	if !globalOK {
 		complete = false
@@ -123,9 +124,10 @@ func scan(home string, workspaces []string, p prober) inventory.Snapshot {
 }
 
 // discoverInstall records CLI install/version evidence. A missing binary is a
-// successful empty discovery; a failed version probe is incomplete.
+// successful empty discovery; lookup errors and failed version probes are
+// incomplete so an absent report is never mistaken for a full inventory.
 func discoverInstall(home string, p prober) ([]inventory.Asset, bool) {
-	path, command, err := resolveBinary(p.lookPath)
+	path, command, err := resolveBinary(home, p.lookPath, p.installCandidates)
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, true
@@ -153,17 +155,31 @@ func discoverInstall(home string, p prober) ([]inventory.Asset, bool) {
 	return []inventory.Asset{a}, true
 }
 
-// resolveBinary returns the first available kilo/kilocode executable. Errors
-// other than ErrNotFound are reported so callers can mark the scan incomplete.
-func resolveBinary(lookPath func(string) (string, error)) (string, string, error) {
+// resolveBinary first probes PATH, then user-local install locations. Machine
+// services (root LaunchDaemon/systemd) often run with a PATH that lacks
+// user-specific bin directories, so a PATH-only probe would miss real installs.
+func resolveBinary(home string, lookPath func(string) (string, error), candidates func(string) []string) (string, string, error) {
 	var checkErr error
-	for _, name := range []string{"kilo", "kilocode"} {
-		path, err := lookPath(name)
-		if err == nil && path != "" {
-			return path, name, nil
+	if lookPath != nil {
+		for _, name := range binaryBaseNames {
+			path, err := lookPath(name)
+			if err == nil && path != "" {
+				return path, commandName(path), nil
+			}
+			if err != nil && !errors.Is(err, exec.ErrNotFound) && checkErr == nil {
+				checkErr = err
+			}
 		}
-		if err != nil && !errors.Is(err, exec.ErrNotFound) && checkErr == nil {
-			checkErr = err
+	}
+	if candidates != nil {
+		for _, candidate := range candidates(home) {
+			info, err := os.Stat(candidate)
+			switch {
+			case err == nil && isExecutable(info):
+				return candidate, commandName(candidate), nil
+			case err != nil && !os.IsNotExist(err) && checkErr == nil:
+				checkErr = err
+			}
 		}
 	}
 	if checkErr != nil {
@@ -172,255 +188,51 @@ func resolveBinary(lookPath func(string) (string, error)) (string, string, error
 	return "", "", exec.ErrNotFound
 }
 
-// discoverConfigs records every confirmed config file under rootDir. Only strict
-// kilo.json is parsed (MCP server names); JSONC is hashed but never parsed.
-// keyPrefix keeps project .kilo and legacy .kilocode sources apart.
-func discoverConfigs(scope, rootDir, keyPrefix string, names []string) ([]inventory.Asset, bool) {
-	complete := true
-	var assets []inventory.Asset
+// installCandidates mirrors the Codex discovery fallback list. Only paths that
+// exist and are executable are accepted; a missing candidate is not a failure.
+func installCandidates(home string) []string {
+	dirs := []string{
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".npm-global", "bin"),
+		filepath.Join(home, ".bun", "bin"),
+		"/opt/homebrew/bin",
+		"/usr/local/bin",
+		"/usr/bin",
+	}
+	names := binaryFileNames()
+	candidates := make([]string, 0, len(dirs)*len(names))
 	for _, name := range names {
-		path := filepath.Join(rootDir, name)
-		keyName := keyPrefix + name
-		format := "json"
-		if strings.HasSuffix(name, ".jsonc") {
-			format = "jsonc"
-		}
-		needParse := format == "json" && name == "kilo.json"
-		evidence, err := readEvidence(path, needParse)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			assets = append(assets, brokenConfigAsset(scope, keyName, path, format, err))
-			complete = false
-			continue
-		}
-		assets = append(assets, configAsset(scope, keyName, path, format, evidence))
-		if !needParse {
-			continue
-		}
-		if evidence.tooLarge {
-			// 超大文件只保留哈希/大小；解析失败如实标记。
-			asset := assets[len(assets)-1]
-			asset.Metadata["parse_failed"] = true
-			asset.Metadata["too_large_for_parse"] = true
-			assets[len(assets)-1] = asset
-			complete = false
-			continue
-		}
-		names, parsed := parseMCPNames(evidence.data)
-		if !parsed {
-			asset := assets[len(assets)-1]
-			asset.Metadata["parse_failed"] = true
-			assets[len(assets)-1] = asset
-			complete = false
-			continue
-		}
-		assets = append(assets, mcpAssets(scope, keyName, path, evidence.hash, names)...)
-	}
-	return assets, complete
-}
-
-func configAsset(scope, name, path, format string, evidence fileEvidence) inventory.Asset {
-	a := newAsset(inventory.AssetMCPServer, scope, "kilocode:config:"+name)
-	a.SourcePath = path
-	a.SourceHash = evidence.hash
-	a.Metadata = map[string]any{
-		"kind":       "config_file",
-		"format":     format,
-		"size_bytes": evidence.size,
-		"sha256":     evidence.hash,
-		"symlink":    evidence.symlink,
-	}
-	return a
-}
-
-func brokenConfigAsset(scope, name, path, format string, err error) inventory.Asset {
-	a := newAsset(inventory.AssetMCPServer, scope, "kilocode:config:"+name)
-	a.SourcePath = path
-	a.PermissionState = inventory.PermissionDenied
-	a.Confidence = 0.5
-	a.Metadata = map[string]any{
-		"kind":       "config_file",
-		"format":     format,
-		"symlink":    filepathIsSymlink(path),
-		"read_error": err.Error(),
-	}
-	return a
-}
-
-func filepathIsSymlink(path string) bool {
-	info, err := os.Lstat(path)
-	return err == nil && info.Mode()&os.ModeSymlink != 0
-}
-
-// parseMCPNames extracts only MCP server names from a strict JSON Kilo config.
-// Provider blocks, options and env values are intentionally ignored.
-func parseMCPNames(data []byte) ([]string, bool) {
-	var root struct {
-		MCP map[string]json.RawMessage `json:"mcp"`
-	}
-	if err := json.Unmarshal(data, &root); err != nil {
-		return nil, false
-	}
-	names := make([]string, 0, len(root.MCP))
-	for name := range root.MCP {
-		if name = strings.TrimSpace(name); name != "" {
-			names = append(names, name)
+		for _, dir := range dirs {
+			candidates = append(candidates, filepath.Join(dir, name))
 		}
 	}
-	sort.Strings(names)
-	return names, true
+	return candidates
 }
 
-func mcpAssets(scope, configName, path, sourceHash string, names []string) []inventory.Asset {
-	assets := make([]inventory.Asset, 0, len(names))
-	for _, name := range names {
-		a := newAsset(inventory.AssetMCPServer, scope, "kilocode:mcp:"+name)
-		a.SourcePath = path
-		a.SourceHash = sourceHash
-		a.Metadata = map[string]any{
-			"name":   name,
-			"kind":   "mcp_server",
-			"source": configName,
-		}
-		assets = append(assets, a)
-	}
-	return assets
-}
-
-// discoverProjectPlugins marks top-level project plugin files as risk assets.
-// Only path, size, hash and symlink metadata are recorded; content is never read
-// beyond hashing.
-func discoverProjectPlugins(scope, workspace string) ([]inventory.Asset, bool) {
-	complete := true
-	var assets []inventory.Asset
-	for _, pluginDir := range projectPluginDirs {
-		dir := filepath.Join(workspace, pluginDir)
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			complete = false
-			continue
-		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-		for _, entry := range entries {
-			if !isPluginFileName(entry.Name()) || !regularOrSymlinkFile(filepath.Join(dir, entry.Name())) {
-				continue
-			}
-			rel := filepath.ToSlash(filepath.Join(pluginDir, entry.Name()))
-			path := filepath.Join(dir, entry.Name())
-			evidence, err := readEvidence(path, false)
-			if err != nil {
-				a := newAsset(inventory.AssetPlugin, scope, "kilocode:project_plugin:"+rel)
-				a.SourcePath = path
-				a.PermissionState = inventory.PermissionDenied
-				a.Confidence = 0.5
-				a.Metadata = map[string]any{
-					"kind":       "project_plugin",
-					"risk_asset": true,
-					"read_error": err.Error(),
-				}
-				assets = append(assets, a)
-				complete = false
-				continue
-			}
-			a := newAsset(inventory.AssetPlugin, scope, "kilocode:project_plugin:"+rel)
-			a.SourcePath = path
-			a.SourceHash = evidence.hash
-			a.Metadata = map[string]any{
-				"kind":       "project_plugin",
-				"risk_asset": true,
-				"size_bytes": evidence.size,
-				"sha256":     evidence.hash,
-				"symlink":    evidence.symlink,
-			}
-			assets = append(assets, a)
+// binaryFileNames appends .exe on Windows for direct path checks; LookPath
+// already handles PATHEXT for PATH probes.
+func binaryFileNames() []string {
+	names := append([]string(nil), binaryBaseNames...)
+	if goruntime.GOOS == "windows" {
+		for i := range names {
+			names[i] += ".exe"
 		}
 	}
-	return assets, complete
+	return names
 }
 
-func isPluginFileName(name string) bool {
-	return strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".ts")
-}
-
-// regularOrSymlinkFile skips directories; symlinks to regular files are kept
-// because Kilo follows them and they are still executable plugin sources.
-func regularOrSymlinkFile(path string) bool {
-	info, err := os.Lstat(path)
-	if err != nil {
+func isExecutable(info os.FileInfo) bool {
+	if info == nil || info.IsDir() {
 		return false
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		target, err := os.Stat(path)
-		return err == nil && target.Mode().IsRegular()
+	if goruntime.GOOS == "windows" {
+		return true
 	}
-	return info.Mode().IsRegular()
+	return info.Mode()&0o111 != 0
 }
 
-type fileEvidence struct {
-	size     int64
-	hash     string
-	symlink  bool
-	data     []byte
-	tooLarge bool
-}
-
-// readEvidence hashes the file streamingly and only loads content when parsing
-// is requested and the file fits maxParseBytes.
-func readEvidence(path string, wantData bool) (fileEvidence, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return fileEvidence{}, err
-	}
-	symlink := info.Mode()&os.ModeSymlink != 0
-	if symlink {
-		target, statErr := os.Stat(path)
-		if statErr != nil {
-			if errors.Is(statErr, os.ErrNotExist) {
-				return fileEvidence{symlink: true}, errDanglingSymlink
-			}
-			return fileEvidence{symlink: true}, statErr
-		}
-		info = target
-	}
-	if !info.Mode().IsRegular() {
-		return fileEvidence{symlink: symlink}, errNotRegular
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return fileEvidence{symlink: symlink}, err
-	}
-	hasher := sha256.New()
-	size, copyErr := io.Copy(hasher, file)
-	closeErr := file.Close()
-	if copyErr != nil {
-		return fileEvidence{symlink: symlink}, copyErr
-	}
-	if closeErr != nil {
-		return fileEvidence{symlink: symlink}, closeErr
-	}
-	evidence := fileEvidence{
-		size:    size,
-		hash:    hex.EncodeToString(hasher.Sum(nil)),
-		symlink: symlink,
-	}
-	if !wantData {
-		return evidence, nil
-	}
-	if size > maxParseBytes {
-		evidence.tooLarge = true
-		return evidence, nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return evidence, err
-	}
-	evidence.data = data
-	return evidence, nil
+func commandName(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), ".exe")
 }
 
 func dedupeWorkspaces(workspaces []string) []string {
