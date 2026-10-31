@@ -23,12 +23,12 @@
 | `after_mcp_execution.json` | `afterMCPExecution` | Observe | 空输出 | 空输出 |
 | `before_read_file.json` | `beforeReadFile` | 同步 deny | deny，见 1.2 | 空输出 |
 | `after_file_edit.json` | `afterFileEdit` | Observe | 空输出 | 空输出 |
-| `before_submit_prompt.json` | `beforeSubmitPrompt` | 同步 continue | `continue:false`，见 1.3 | 空输出 |
+| `before_submit_prompt.json` | `beforeSubmitPrompt` | 同步 continue | `continue:false`，见 1.4 | 空输出 |
 | `pre_compact.json` | `preCompact` | Observe | 空输出 | 空输出 |
 | `stop.json` | `stop` | Observe | 空输出 | 空输出 |
 | `after_agent_response.json` | `afterAgentResponse` | Observe | 空输出 | 空输出 |
 | `after_agent_thought.json` | `afterAgentThought` | Observe | 空输出 | 空输出 |
-| `before_tab_file_read.json` | `beforeTabFileRead` | 同步 deny | deny，见 1.2 | 空输出 |
+| `before_tab_file_read.json` | `beforeTabFileRead` | 同步 deny | deny，见 1.3 | 空输出 |
 | `after_tab_file_edit.json` | `afterTabFileEdit` | Observe | 空输出 | 空输出 |
 | `workspace_open.json` | `workspaceOpen` | Observe | 空输出 | 空输出 |
 
@@ -42,15 +42,15 @@
 | --- | --- | --- |
 | 无规则 / 策略 allow / Observe | 空输出 | （0 字节） |
 | 策略 deny | deny | `{"permission":"deny","user_message":"<policy reason>"}` |
-| 策略 redact，`tool_name` 为 `Shell` 且 `tool_input.command` 为 string | allow+updated_input | `{"permission":"allow","updated_input":{"command":"grep -rn '[已脱敏:api_key]' src/"}}` |
+| 策略 redact，`tool_name` 为 `Shell` 且 `tool_input.command` 为 string | allow+updated_input | `{"permission":"allow","updated_input":{"command":"grep -rn '[已脱敏:api_key]' src/","description":"Search tracked sources for API keys","timeout_ms":120000}}` |
 | 策略 redact，但缺 string `command`，或其他工具 `tool_input` 非对象 | deny | reason 说明无法安全改写 |
 | 策略 redact，但 `updated_input` 序列化失败 | deny | 显式 deny，不得输出空或半截 JSON |
 
-`updated_input` 必须是完整参数对象，保留未被改写的字段；只有 `preToolUse` 输出 `updated_input`。Axivow 不输出 `ask`。
+`updated_input` 必须是完整参数对象，保留未被改写的字段（上例保留了夹具中的 `description` 与 `timeout_ms`）；只有 `preToolUse` 输出 `updated_input`。Axivow 不输出 `ask`。
 
 ### 1.2 权限类 deny golden
 
-适用于 `subagent_start.json`、`before_shell_execution.json`、`before_mcp_execution.json`、`before_read_file.json`、`before_tab_file_read.json`：
+适用于 `subagent_start.json`、`before_shell_execution.json`、`before_mcp_execution.json`、`before_read_file.json`：
 
 ```json
 {"permission":"deny","user_message":"<policy reason>"}
@@ -58,7 +58,17 @@
 
 不输出 `agent_message`；除 `preToolUse` 的 redact 外不输出 `allow`。
 
-### 1.3 `before_submit_prompt.json` 的 golden
+### 1.3 `before_tab_file_read.json` 的 golden
+
+官方输出只有 `permission`，没有 `user_message`：
+
+```json
+{"permission":"deny"}
+```
+
+策略原因只写入 spool，不写入 stdout；不得添加官方未提供的字段。
+
+### 1.4 `before_submit_prompt.json` 的 golden
 
 | 条件 | 期望类别 | 输出 |
 | --- | --- | --- |
@@ -67,7 +77,7 @@
 
 `beforeSubmitPrompt` 只能整条阻止，不能改写 `prompt`。
 
-### 1.4 不使用的事件输出
+### 1.5 不使用的事件输出
 
 以下事件官方提供输出字段，但 Axivow 一律输出空：
 
