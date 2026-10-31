@@ -2,7 +2,7 @@
 
 - 状态：契约草案，待 Task 1 实机冻结
 - 日期：2026-10-31
-- 范围：Axivow Endpoint Agent 的 `qoder` adapter 接入 Qoder CLI hooks 的版本门槛、事件目录、stdin 字段、输出契约、失败语义、旁路检测与夹具约定。
+- 范围：Axivow Endpoint Agent 接入 Qoder CLI hooks 的版本门槛、事件目录、stdin 字段、输出契约、失败语义、旁路检测与夹具约定；同时覆盖国际版 `qoder` 与国内版 `qoder-cn` 两个产品 ID。
 - 上游事实来源：[Qoder CLI Hooks 文档](https://docs.qoder.com/cli/hooks)、[Hooks Reference](https://docs.qoder.com/cli/hooks-reference)、[Settings 文档](https://docs.qoder.com/cli/settings)、[Settings Reference](https://docs.qoder.com/cli/settings-reference)、[Permissions](https://docs.qoder.com/cli/permissions)、[排查文档](https://docs.qoder.com/cli/troubleshoot-extensions)、[Release Notes](https://docs.qoder.com/release-notes/qoder-cli)、npm 包 `@qoder-ai/qodercli@1.1.81` 静态分析。
 - 测试夹具：`agent/internal/adapter/qoder/testdata/hooks/`（字段表与 golden 输出见同目录 `README.md`）。
 
@@ -14,21 +14,24 @@
 
 | 项 | 结论 | 依据 |
 | --- | --- | --- |
-| 产品与当前版本 | Qoder CLI 1.1.81（2026-10-29），主命令 `qoder`/`qodercli`，npm `@qoder-ai/qodercli`，Node ≥ 20 | [官方] npm、安装文档 |
+| 产品 ID | `qoder`（国际版）与 `qoder-cn`（国内版）；两者 hook schema 相同，但命令、包名、配置目录不同，事件目录/能力/策略作用域按产品 ID 独立上报 | 本文档 |
+| 国际版 | Qoder CLI 1.1.81（2026-10-29），主命令 `qoder`/`qodercli`，npm `@qoder-ai/qodercli`，Node ≥ 20，配置目录 `~/.qoder` | [官方] npm、安装文档 |
+| 国内版 | `@qodercn-ai/qoderclicn` 1.1.81，命令 `qodercn`/`qoderclicn`，配置目录 `~/.qoder-cn`，环境变量前缀 `QODERCN_` | [官方]；`QODERCN_CONFIG_DIR` 名称待实机确认（[静态] 前缀逻辑） |
 | hooks 管理命令 GA | `1.0.8` 起 `/hooks` 与 `qoder hooks` 可用 | [官方] Release Notes |
 | hook 严格化 | `1.0.29`：`hookSpecificOutput.hookEventName` 必填、SessionEnd 超时对齐、PreToolUse fail-closed | [官方] Release Notes + [静态] |
 | headless/SDK 下 PreToolUse | `1.0.47` 起生效（此前 headless 与 SDK 模式不触发） | [官方] Release Notes |
 | 最低支持版本 | `minHooksVersion = "1.0.29"`；headless 表面额外要求 `1.0.47` | 本文档 |
 | 运行表面 | CLI 交互式与 headless（`-p`/`--print`、`--sdk`）已文档化；Qoder GUI 文档称与 CLI hooks 兼容，但 Axivow P0 不覆盖 GUI | [官方] |
-| CN 版 | `@qodercn-ai/qoderclicn`，命令 `qodercn`/`qoderclicn`，用户配置 `~/.qoder-cn/settings.json` | [官方] 非 P0 范围 |
+| 版本探测 | 国际版依次尝试 `qoder --version`、`qodercli --version`；国内版依次尝试 `qodercn --version`、`qoderclicn --version`；输出无法解析按无法探测处理 | 本文档 |
 
-能力上报规则：
+能力上报规则（两个产品 ID 独立计算，互不继承）：
 
 - 版本 `< 1.0.29` 或无法探测：`hook:runtime`、`hook:install` 均为 `unsupported`/`unknown`，不写 hook 配置。
 - `1.0.29 ≤ 版本 < 1.0.47`：交互式 CLI 按逐事件能力表上报；headless 表面标 `unknown`，不宣称可阻断。
 - 版本 `≥ 1.0.47`：交互式与 headless 均按逐事件能力表上报；收到首个真实事件前 `hook:runtime` 保持 `pending_review`。
+- 未安装国际版不影响国内版能力，反之亦然；同一台机器可同时存在两个产品实例。
 - GUI/IDE 表面标 `unknown`，不以 CLI 能力代表其他表面。
-- 通过 `qoder --version` 探测；输出无法解析时按无法探测处理。
+- 每用户安装场景下，能力按 `(产品 ID, 用户 home)` 实例分别上报，不合并成一条“已覆盖”。
 
 ## 2. 事件目录
 
@@ -223,8 +226,9 @@ Qoder 不返回“策略已生效”确认。spool 中的 `execution_status` 只
 
 ## 7. 信任与旁路模型
 
-1. **安装载体**：`<configDir>/settings.json`，`configDir` 默认 `~/.qoder`，可被环境变量 `QODER_CONFIG_DIR` 改写 [官方]。Axivow 只写用户级，不写项目级（项目级 hooks 在未信任目录被阻断 [官方][静态]）。
-2. **配置格式**：`settings.json` 支持 `//` 注释与环境变量引用 [官方]。安装器必须保留注释、未知字段、键顺序与换行风格；解析失败时不得覆盖原文件。写入加锁、备份、原子替换，卸载只删除带 `--managed-by axivow` 的所有权条目。
+1. **安装载体**：`<configDir>/settings.json`；国际版 `configDir` 默认 `~/.qoder`、可被 `QODER_CONFIG_DIR` 改写；国内版默认 `~/.qoder-cn`、可被 `QODERCN_CONFIG_DIR` 改写（变量名待实机确认）[官方][静态]。Axivow 只写用户级，不写项目级（项目级 hooks 在未信任目录被阻断 [官方][静态]）。
+2. **每用户安装**：Agent 常以 root/SYSTEM 机器服务运行，`os.UserHomeDir()` 只返回服务账户 home。用户级安装必须按 `discovery.user_homes_glob` 枚举的真实用户 home 逐个执行：对每个 home 解析该用户的国际版/国内版配置目录并安装；安装前确认该用户的 `settings.json` 可读、可安全写入（属主与权限），失败只影响该用户实例并记录原因。同一份二进制以绝对路径写入 hook 命令；hook 进程由该用户运行时执行，不得依赖服务账户的 `PATH` 或环境变量。
+3. **配置格式**：`settings.json` 支持 `//` 注释与环境变量引用 [官方]。安装器必须保留注释、未知字段、键顺序与换行风格；解析失败时不得覆盖原文件。写入加锁、备份、原子替换，卸载只删除带 `--managed-by axivow` 的所有权条目。
 3. **所有权标记**：命令参数 `--managed-by axivow --agent qoder --event <Event>`；兼容 `qoder migrate` 生成的用户条目，绝不改写。
 4. **命令形式**：优先 `command` + `args` exec form（不经过 shell，避免引号/平台差异）[官方]；无法使用 exec form 时回退 shell form，并显式设置 `shell`。Windows 默认 Git Bash [官方 Release Notes 0.1.32]，可显式 `"shell":"powershell"`；两种形式都必须实机验收。
 5. **旁路开关（只读检测，不修改）**：
@@ -254,6 +258,7 @@ Qoder 不返回“策略已生效”确认。spool 中的 `execution_status` 只
 10. `1.0.47` 修复 headless/SDK 下 PreToolUse 不生效。
 11. `disableAllHooks`、`hooksConfig.enabled`、`headlessFastMode` 可关闭用户 hook。
 12. Qoder CLI 1.x 为 Gemini CLI 重度改造分支 + Claude Code 兼容层（[静态]+[社区]；官方 2025-12 “自研 Go” 说法对应 0.1.x 旧实现）。
+13. 国内版包名 `@qodercn-ai/qoderclicn`、命令 `qodercn`/`qoderclicn`、配置目录 `~/.qoder-cn` 已由官方文档确认。
 
 仍需实机确认（Task 1 与 Task 11 固化）：
 
@@ -267,6 +272,9 @@ Qoder 不返回“策略已生效”确认。spool 中的 `execution_status` 只
 8. Qoder GUI/IDE 与 CLI hooks 的事件一致性。
 9. `--setting-sources`、`QODER_HEADLESS_FAST_HOOKS` 能否从 hook 运行环境观察到。
 10. 项目级/用户级配置在多用户或 root 服务场景下的读取权限。
+11. 国内版配置目录环境变量是否确为 `QODERCN_CONFIG_DIR`，以及 `qodercn --version` 的输出格式。
+12. 国内版与国际版共用同一 hook schema 的官方承诺（当前依据是同日同版本发布与官方 CN 文档，需实机交叉验证）。
+13. 多用户场景下，root 服务写入普通用户 `settings.json` 后的属主/权限（是否需 `chown` 回用户）。
 
 ## 9. 夹具约定
 
