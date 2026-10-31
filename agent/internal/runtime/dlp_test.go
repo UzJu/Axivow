@@ -194,6 +194,44 @@ func TestKnownFieldNamesPerProduct(t *testing.T) {
 	}
 }
 
+func TestKnownFieldNamesForCline(t *testing.T) {
+	// 契约 docs/architecture/cline-adapter-hooks.md §4.3：必须且仅必须覆盖
+	// normalize 实际会产生的字段；hookName/taskId/userId/attachments 映射到原生
+	// ID 或恒为空，不进入字段表。
+	want := []string{
+		"prompt", "tool_name", "tool_input", "tool_response", "success",
+		"execution_time_ms", "workspace_roots", "cline_version",
+		"model_provider", "model_slug", "task_ulid", "initial_task",
+		"completion_status", "task_result", "event_timestamp",
+	}
+	got := KnownFieldNamesFor("cline")
+	if len(got) != len(want) {
+		t.Fatalf("Cline 已知字段应为 %d 个，得到 %d: %v", len(want), len(got), got)
+	}
+	gotSet := make(map[string]bool, len(got))
+	for _, name := range got {
+		gotSet[name] = true
+	}
+	for _, name := range want {
+		if !gotSet[name] {
+			t.Errorf("KnownFieldNamesFor(cline) 缺少 %s", name)
+		}
+	}
+	for _, name := range []string{
+		"hookName", "hook_name", "taskId", "task_id", "userId", "user_id",
+		"attachments", "native_payload", "clineVersion", "workspaceRoots",
+	} {
+		if gotSet[name] {
+			t.Errorf("KnownFieldNamesFor(cline) 不应包含 %s", name)
+		}
+	}
+	// 返回副本：调用方修改不应污染注册表。
+	got[0] = "tampered"
+	if KnownFieldNamesFor("cline")[0] == "tampered" {
+		t.Fatal("KnownFieldNamesFor 应返回副本")
+	}
+}
+
 func TestScrubFieldsForCodexCoverage(t *testing.T) {
 	fields := map[string]any{
 		"model":     "gpt-5-codex",
