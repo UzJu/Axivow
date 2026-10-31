@@ -102,6 +102,9 @@ func TestInstallWritesOwnedPlugin(t *testing.T) {
 	}
 
 	document := readInstallDocument(t, opts.ProductStatePath)
+	if document.Product != productID {
+		t.Fatalf("安装状态 product = %q，期望 %q", document.Product, productID)
+	}
 	if document.State != installStateValue {
 		t.Fatalf("安装状态 state = %q，期望 %q", document.State, installStateValue)
 	}
@@ -315,6 +318,112 @@ func TestPluginHashMatchesContent(t *testing.T) {
 func TestPluginHashMissingFile(t *testing.T) {
 	if _, err := PluginHash(filepath.Join(t.TempDir(), "missing.js")); err == nil {
 		t.Fatal("缺失文件应返回错误")
+	}
+}
+
+func TestInstallRejectsInvalidPaths(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*InstallOptions)
+	}{
+		{"empty exe", func(o *InstallOptions) { o.ExePath = "" }},
+		{"relative exe", func(o *InstallOptions) { o.ExePath = "bin/axivow-agent" }},
+		{"empty config", func(o *InstallOptions) { o.ConfigPath = "" }},
+		{"relative config", func(o *InstallOptions) { o.ConfigPath = "agent.yaml" }},
+		{"empty helper state", func(o *InstallOptions) { o.HelperStatePath = "" }},
+		{"relative helper state", func(o *InstallOptions) { o.HelperStatePath = ".axivow/helper.json" }},
+		{"relative plugin dir", func(o *InstallOptions) { o.PluginDir = "plugins" }},
+		{"relative product state", func(o *InstallOptions) { o.ProductStatePath = "kilocode-install.json" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testInstallOptions(t)
+			tc.mutate(&opts)
+			err := Install(opts)
+			if !errors.Is(err, ErrInvalidInstallOptions) {
+				t.Fatalf("Install 错误 = %v，期望 ErrInvalidInstallOptions", err)
+			}
+			pluginPath := PluginPath(opts.Home, opts.PluginDir)
+			if filepath.IsAbs(pluginPath) {
+				if _, statErr := os.Stat(pluginPath); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("无效选项不得写插件，stat 错误 = %v", statErr)
+				}
+			}
+		})
+	}
+}
+
+func TestInstallRejectsTokenInjection(t *testing.T) {
+	opts := testInstallOptions(t)
+	opts.ExePath = filepath.Join(filepath.Dir(opts.ExePath), "__AXIVOW_STATE_PATH__")
+	if err := Install(opts); !errors.Is(err, ErrInvalidInstallOptions) {
+		t.Fatalf("Install 错误 = %v，期望 ErrInvalidInstallOptions", err)
+	}
+	if _, err := os.Stat(PluginPath(opts.Home, opts.PluginDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("token 注入不得写插件，stat 错误 = %v", err)
+	}
+}
+
+func TestInstallTightensExistingMode(t *testing.T) {
+	opts := testInstallOptions(t)
+	if err := Install(opts); err != nil {
+		t.Fatalf("首次 Install: %v", err)
+	}
+	pluginPath := PluginPath(opts.Home, opts.PluginDir)
+	if err := os.Chmod(pluginPath, 0o644); err != nil {
+		t.Fatalf("放宽权限: %v", err)
+	}
+	if err := Install(opts); err != nil {
+		t.Fatalf("重复 Install: %v", err)
+	}
+	info, err := os.Stat(pluginPath)
+	if err != nil {
+		t.Fatalf("stat 插件: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("重复安装后权限 = %o，期望 0600", perm)
+	}
+}
+
+func TestUninstallPreservesForeignState(t *testing.T) {
+	opts := testInstallOptions(t)
+	foreign := []byte(`{"product":"other","state":"installed"}`)
+	if err := os.MkdirAll(filepath.Dir(opts.ProductStatePath), 0o700); err != nil {
+		t.Fatalf("创建状态目录: %v", err)
+	}
+	if err := os.WriteFile(opts.ProductStatePath, foreign, 0o600); err != nil {
+		t.Fatalf("写外部状态: %v", err)
+	}
+	if err := Uninstall(opts); err == nil {
+		t.Fatal("外部状态应导致 Uninstall 返回错误")
+	}
+	got, err := os.ReadFile(opts.ProductStatePath)
+	if err != nil {
+		t.Fatalf("外部状态不应被删除: %v", err)
+	}
+	if !bytes.Equal(got, foreign) {
+		t.Fatal("Uninstall 不得修改外部状态文件")
+	}
+}
+
+func TestUninstallPreservesCorruptState(t *testing.T) {
+	opts := testInstallOptions(t)
+	corrupt := []byte("not json")
+	if err := os.MkdirAll(filepath.Dir(opts.ProductStatePath), 0o700); err != nil {
+		t.Fatalf("创建状态目录: %v", err)
+	}
+	if err := os.WriteFile(opts.ProductStatePath, corrupt, 0o600); err != nil {
+		t.Fatalf("写损坏状态: %v", err)
+	}
+	if err := Uninstall(opts); err == nil {
+		t.Fatal("无法证明归属的状态应导致 Uninstall 返回错误")
+	}
+	got, err := os.ReadFile(opts.ProductStatePath)
+	if err != nil {
+		t.Fatalf("无法证明归属的状态不应被删除: %v", err)
+	}
+	if !bytes.Equal(got, corrupt) {
+		t.Fatal("Uninstall 不得修改无法证明归属的状态文件")
 	}
 }
 

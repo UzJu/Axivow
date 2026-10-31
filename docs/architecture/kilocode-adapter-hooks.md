@@ -37,7 +37,8 @@ R1 裁定：用户要求全部实机验证在虚拟机 `10.211.55.9` 上执行�
 
 版本门槛规则：
 
-- 版本 `< 7.8.0` 或无法探测：`hook:runtime`、`hook:install` 为 `unsupported` / `unknown`，不写插件文件。
+- 版本 `< 7.8.0`：`hook:install`、`hook:runtime` 为 `unsupported`，不写插件文件。
+- 无法探测版本：`hook:install` 为 `unknown`；默认不写插件文件，仅当显式配置 `plugin_dir` 或 `~/.config/kilo` 已存在时安装，`hook:runtime` 保持 `unknown`，不猜测可用。
 - 版本 `≥ 7.8.0` 且插件已安装：允许观察；`hook:runtime` 在收到新鲜心跳前保持 `unknown`。
 - 版本字段缺失、输出无法解析、探测超时：返回空版本和原因，不猜测，不降级为“已可用”。
 
@@ -114,7 +115,7 @@ Kilo 没有 shell-command / HTTP / MCP-tool / prompt / agent hook；扩展点是
 | `surface` | string | 是 | 全部 | `cli` / `vs-code` / `unknown`；插件只能做启发式判断 |
 | `plugin_version` | string | 是 | 全部 | 插件 API 版本（7.8.x），不是 Axivow 版本 |
 | `observed_at` | string | 是 | 全部 | RFC3339 UTC；插件本地时钟 |
-| `diagnostics` | object | 是 | 全部 | `observe_dropped`、`fallback_failures` 为必填整数；可含 `dropped_events`、`after_shape_skipped`、`throttled`、`queue_full`；不得含内容 |
+| `diagnostics` | object | 是 | 全部 | `observe_dropped`、`fallback_failures` 为必填整数；可含 `dropped_events`、`after_shape_skipped`、`redact_skipped`、`throttled`、`queue_full`；不得含内容 |
 | `message` | object | 否 | `chat.message` | 至少含 `id`、`role`；不得含附件正文 |
 | `parts` | array | 否 | `chat.message` | 消息 parts；文本用于 `prompt`，文件/图片只保留类型/数量/大小 |
 | `attachments` | array | 否 | `chat.message` | 摘要数组：`{type, count, size}`；禁止 data URL、正文、路径、内容哈希 |
