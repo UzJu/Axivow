@@ -140,7 +140,7 @@ func updateRuntimeHeartbeat(spoolPath string, e HookEvent, dropped int) {
 		LastEventAt:      time.Now().UTC(),
 		PluginVersion:    e.PluginVersion,
 		Surface:          surfaceOf(e.Surface),
-		PluginHash:       pluginFileHash(),
+		PluginHash:       pluginHashFor(spoolPath),
 		DroppedEvents:    previous.DroppedEvents + dropped,
 		FallbackFailures: previous.FallbackFailures,
 	}
@@ -157,16 +157,60 @@ func updateRuntimeHeartbeat(spoolPath string, e HookEvent, dropped int) {
 	_ = persistRuntimeHeartbeat(stateDir, heartbeat)
 }
 
-// pluginFileHash returns the SHA-256 of the installed Axivow Kilo plugin file.
-// HandleHook does not receive plugin_dir, so this is best-effort against the
-// platform default path; a missing file yields an empty hash rather than a
-// guessed value.
-func pluginFileHash() string {
+// pluginHashFor 返回心跳应携带的插件 SHA-256。Task 7 的安装器把真实插件路径
+// 与安装时哈希写入 kilocode-install.json（pluginPath/pluginHash），这里优先使用
+// 安装状态，避免 HandleHook 只能猜平台默认路径。读不到安装状态时回退默认路径。
+func pluginHashFor(spoolPath string) string {
+	if stateDir := stateDirForSpool(spoolPath); stateDir != "" {
+		if state, err := readKiloInstallState(stateDir); err == nil {
+			if state.PluginHash != "" {
+				return state.PluginHash
+			}
+			if state.PluginPath != "" {
+				if hash := fileSHA256(state.PluginPath); hash != "" {
+					return hash
+				}
+			}
+		}
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
 		return ""
 	}
-	data, err := os.ReadFile(PluginPath(home, ""))
+	return fileSHA256(PluginPath(home, ""))
+}
+
+// kiloInstallState 是 kilocode-install.json 中 Hook 心跳需要的字段子集。
+type kiloInstallState struct {
+	PluginPath string `json:"pluginPath"`
+	PluginHash string `json:"pluginHash"`
+}
+
+func readKiloInstallState(stateDir string) (kiloInstallState, error) {
+	path := ProductStatePath(stateDir)
+	if path == "" {
+		return kiloInstallState{}, os.ErrNotExist
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return kiloInstallState{}, err
+	}
+	var state kiloInstallState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return kiloInstallState{}, err
+	}
+	return state, nil
+}
+
+func stateDirForSpool(spoolPath string) string {
+	if strings.TrimSpace(spoolPath) == "" {
+		return ""
+	}
+	return filepath.Dir(spoolPath)
+}
+
+func fileSHA256(path string) string {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}

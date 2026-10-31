@@ -26,7 +26,7 @@ const (
 // kiloTestDetectors 覆盖夹具中的合成 secret；内置规则继续作为基底保留。
 func kiloTestDetectors() []runtime.DetectorSpec {
 	return []runtime.DetectorSpec{{
-		Category: "test.kilo_secret",
+		Category: "test.kilosecret",
 		Name:     "Kilo 测试 secret",
 		Pattern:  `sk-test-FAKE[A-Za-z0-9-]+`,
 	}}
@@ -49,7 +49,7 @@ func kiloDenyPolicy(event string) runtime.Policy {
 		Detectors: kiloTestDetectors(),
 		Rules: []runtime.Rule{{
 			ID: "deny-kilo-secret", Priority: 100, Event: event,
-			Field: "tool_input", Detector: "test.kilo_secret", Action: runtime.ActionDeny,
+			Field: "tool_input", Detector: "test.kilosecret", Action: runtime.ActionDeny,
 		}},
 	}
 }
@@ -62,7 +62,7 @@ func kiloRedactPolicy(event string, field string) runtime.Policy {
 		Detectors: kiloTestDetectors(),
 		Rules: []runtime.Rule{{
 			ID: "redact-kilo-secret", Priority: 100, Event: event,
-			Field: field, Detector: "test.kilo_secret",
+			Field: field, Detector: "test.kilosecret",
 			Action: runtime.ActionRedact, Replacement: "[REDACTED]",
 		}},
 	}
@@ -75,6 +75,18 @@ func readFixture(t *testing.T, name string) []byte {
 		t.Fatalf("读取夹具 %s: %v", name, err)
 	}
 	return data
+}
+
+// writeInstallState 模拟 Task 7 安装器写入的 kilocode-install.json。
+func writeInstallState(t *testing.T, stateDir string, fields map[string]any) {
+	t.Helper()
+	data, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ProductStatePath(stateDir), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func runKiloHook(t *testing.T, policy runtime.Policy, input []byte, spoolPath string) (string, error) {
@@ -178,7 +190,7 @@ func TestParseKiloEnvelopePreservesUnknownFieldNamesNotValues(t *testing.T) {
 	if strings.Contains(blob, "sk-test-FAKE-KNOWN-") {
 		t.Fatalf("已知字段中的 secret 未被脱敏: %s", blob)
 	}
-	if !strings.Contains(blob, "[已脱敏:test.kilo_secret]") {
+	if !strings.Contains(blob, "[已脱敏:test.kilosecret]") {
 		t.Fatalf("已知字段应留下 DLP 占位符: %s", blob)
 	}
 }
@@ -327,7 +339,7 @@ func TestNormalizeChatMessageDropsAttachmentContent(t *testing.T) {
 	if strings.Contains(scrubbed, "sk-test-FAKE-CHAT") {
 		t.Fatalf("prompt secret 未脱敏: %s", scrubbed)
 	}
-	if !strings.Contains(scrubbed, "[已脱敏:test.kilo_secret]") {
+	if !strings.Contains(scrubbed, "[已脱敏:test.kilosecret]") {
 		t.Fatalf("prompt 缺少 DLP 占位符: %s", scrubbed)
 	}
 }
@@ -759,6 +771,59 @@ func TestHandleHookUpdatesHeartbeat(t *testing.T) {
 		if info.Mode().Perm() != 0o600 {
 			t.Fatalf("心跳文件权限 = %o，期望 600", info.Mode().Perm())
 		}
+	}
+}
+
+// TestKiloTestDetectorsAreValid 防止分类名回归导致 DetectorSet 编译失败并静默
+// 回退内置规则（曾把 test.kilo_secret 写成非法分类）。
+func TestKiloTestDetectorsAreValid(t *testing.T) {
+	if _, err := runtime.CompileDetectorSet(kiloTestDetectors()); err != nil {
+		t.Fatalf("测试 detector 分类必须是合法小写点分命名: %v", err)
+	}
+}
+
+func TestPluginHashPrefersInstallState(t *testing.T) {
+	stateDir := t.TempDir()
+	spool := filepath.Join(stateDir, "events.jsonl")
+
+	writeInstallState(t, stateDir, map[string]any{
+		"pluginPath": "/nonexistent/axivow.js",
+		"pluginHash": "install-hash",
+	})
+	if got := pluginHashFor(spool); got != "install-hash" {
+		t.Fatalf("pluginHashFor = %q，期望安装状态中的 pluginHash", got)
+	}
+
+	pluginFile := filepath.Join(t.TempDir(), "axivow.js")
+	body := []byte("// managed-by: axivow\nexport default {};\n")
+	if err := os.WriteFile(pluginFile, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	writeInstallState(t, stateDir, map[string]any{"pluginPath": pluginFile})
+	if got, want := pluginHashFor(spool), hex.EncodeToString(sum[:]); got != want {
+		t.Fatalf("pluginHashFor = %q，期望对 install pluginPath 计算 %q", got, want)
+	}
+
+	writeInstallState(t, stateDir, map[string]any{"pluginHash": "fallback-hash"})
+	if got := pluginHashFor(spool); got != "fallback-hash" {
+		t.Fatalf("无 pluginPath 时应使用 pluginHash，得到 %q", got)
+	}
+}
+
+func TestHandleHookHeartbeatUsesInstallState(t *testing.T) {
+	stateDir := t.TempDir()
+	spool := filepath.Join(stateDir, "events.jsonl")
+	writeInstallState(t, stateDir, map[string]any{"pluginHash": "install-hash"})
+	if _, err := runKiloHook(t, kiloObservePolicy(), readFixture(t, "plugin_loaded.json"), spool); err != nil {
+		t.Fatalf("HandleHook: %v", err)
+	}
+	heartbeat, err := readRuntimeHeartbeat(RuntimeStatePath(stateDir))
+	if err != nil {
+		t.Fatalf("读取心跳: %v", err)
+	}
+	if heartbeat.PluginHash != "install-hash" {
+		t.Fatalf("plugin_hash = %q，期望安装状态值", heartbeat.PluginHash)
 	}
 }
 
