@@ -5,6 +5,12 @@ modules:
 lint:
   use:
     - STANDARD
+  except:
+    # The bidirectional stream frames are directionally named envelopes
+    # (AgentMessage / BackendMessage) rather than per-RPC request/response
+    # types; this is a deliberate contract choice, not a naming defect.
+    - RPC_REQUEST_STANDARD_NAME
+    - RPC_RESPONSE_STANDARD_NAME
 breaking:
   use:
     - FILE

@@ -11,6 +11,27 @@ Agent 接入协议面向多个产品 adapter，不与 Claude Code 事件 schema 
 
 契约变更需检查 Agent 与 Backend 不同版本之间的兼容性，并同步更新 Go 生成物和前端 API Client。
 
-当前 `proto/axivow/agent/v1/agent.proto` 与 `openapi/axivow.yaml` 是初始契约骨架。尚未生成 Protobuf Go 代码或实现 gRPC 服务；OpenAPI 当前只定义健康检查。新增跨进程字段或接口前先更新契约，再由各模块在 `internal/` 或 Frontend 包内实现。
+## 已冻结的首阶段契约面（Task 1）
+
+首阶段共享契约已冻结，后续任务按文件所有权实现，不得自行改变字段、ID 来源、幂等键、状态语义或权限边界。
+
+| 契约 | 文件 | 内容 |
+| --- | --- | --- |
+| Agent gRPC 长连接 | `proto/axivow/agent/v1/agent.proto` | `AgentControlService.Connect` 双向流：`AgentHello`/`Heartbeat`/`CapabilityReport`/`AssetSnapshot`/`RuntimeEventBatch`/`ActionResult`/`UpgradeResult` 上行，`AgentWelcome`/`AgentAck`/`PolicySnapshot`(YAML)/`UpgradeOffer`/`ControlCommand` 下行；字段号冻结 |
+| 管理 REST/JSON API | `openapi/axivow.yaml` | `/api/v1` 下 auth/users/roles/endpoints/endpoint-groups/enrollment-tokens/agent/assets/assessments/findings/sessions/policies/actions/audit 全路由；统一 `{code,message,request_id,details?}` 错误与 cursor 分页；`x-permission` 记录权限码 |
+| Runtime 事件 Schema | `events/v1/runtime-event.schema.json` | 共享事件信封，统一 `agent_product`/`adapter_version`/`surface`/原生事件名与 `observed/not_observed/not_collected/unknown` 覆盖语义 |
+| 资产快照 Schema | `events/v1/asset-snapshot.schema.json` | 资产清单信封，统一 `asset_type`/`permission_state`/`content_state` 与 tombstone 语义 |
+
+生成物与实现状态：Protobuf Go 代码、OpenAPI 前端客户端生成物尚未生成；gRPC 服务与 Backend 领域实现由后续任务落地。跨进程字段或接口变更必须先更新以上契约源，再按所有权更新生成物与各模块实现。
+
+验证命令（首个版本建立对比基准）：
+
+```bash
+buf lint api/proto
+buf build api/proto -o axivow-agent-v1.binpb   # 首个版本以该 image 作为后续 buf breaking 基准
+buf breaking api/proto --against axivow-agent-v1.binpb
+npx --yes @redocly/cli@latest lint api/openapi/axivow.yaml
+npx --yes ajv-cli@latest compile --spec=draft2020 -s api/events/v1/runtime-event.schema.json -s api/events/v1/asset-snapshot.schema.json
+```
 
 目录命名并非行业强制标准：Go 官方项目布局指南不规定协议目录名，并建议服务端实现通常放在 `internal/`；Buf 则以包含 `.proto` 的目录树作为模块/工作区边界，并建议文件路径与 Protobuf package 层级对应。Axivow 保留 `api/` 是仓库级约定，目的是把协议定义与各进程实现隔开，而非宣称所有 Go 项目都必须采用此目录。参考 [Go 项目布局指南](https://go.dev/doc/modules/layout)、[Buf modules/workspaces](https://buf.build/docs/cli/modules-workspaces/) 和 [Buf Protobuf 文件布局建议](https://buf.build/docs/reference/protobuf-files-and-packages/)。

@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axivow.dev/schemas/events/v1/asset-snapshot.schema.json",
+  "title": "Axivow Asset Snapshot",
+  "description": "Product-neutral asset inventory snapshot. Secrets, tokens and API keys are never present; only scrubbed metadata, hashes and evidence paths travel. A complete scan may tombstone absent source keys; partial or failed scans never imply removal.",
+  "type": "object",
+  "required": ["scan_id", "complete", "type", "observed_at_unix_nano"],
+  "properties": {
+    "scan_id": {
+      "type": "string",
+      "description": "Identifies one scan over a single source root."
+    },
+    "source_scope": {
+      "type": "string",
+      "description": "Scope the scan covers, e.g. \"user-settings\", \"workspace\", \"project\"."
+    },
+    "complete": {
+      "type": "boolean",
+      "description": "True only when the whole scope was read successfully; a complete scan may imply removal of absent observations."
+    },
+    "type": {
+      "type": "string",
+      "enum": ["full", "delta"],
+      "description": "full for a reconciliation scan; delta for an incremental watcher-driven update."
+    },
+    "items": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/assetItem" }
+    },
+    "removed_source_keys": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Observation source keys a complete scan found absent; the server marks them removed."
+    },
+    "observed_at_unix_nano": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Scan timestamp, Unix nanoseconds."
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "assetItem": {
+      "type": "object",
+      "required": ["asset_id", "asset_type", "source_scope", "source_key", "permission_state", "agent_product", "observed_at_unix_nano"],
+      "properties": {
+        "asset_id": { "type": "string", "description": "Stable identifier derived from content or source." },
+        "asset_type": {
+          "type": "string",
+          "enum": ["agent", "skill", "mcp_server", "plugin", "prompt", "model_endpoint", "hook", "workspace"]
+        },
+        "version": { "type": "string" },
+        "content_hash": { "type": "string", "description": "SHA-256 of canonicalized asset content." },
+        "content_state": {
+          "type": "string",
+          "enum": ["pending_upload", "uploaded", "scanning", "scanned", "failed", "too_large"],
+          "description": "For Skill assets: state of the separate authorized content upload."
+        },
+        "source_scope": { "type": "string" },
+        "source_path": { "type": "string" },
+        "source_key": { "type": "string", "description": "Unique per (endpoint_id, source_scope) observation key." },
+        "source_hash": { "type": "string" },
+        "permission_state": {
+          "type": "string",
+          "enum": ["observed", "permission_denied", "not_found", "unsupported"]
+        },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "agent_product": { "type": "string" },
+        "product_version": { "type": "string" },
+        "adapter_version": { "type": "string" },
+        "surface": { "type": "string", "enum": ["cli", "desktop", "vs-code", "os-probe"] },
+        "relationships": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/assetRelationship" }
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Product-specific scrubbed metadata; never credential values."
+        },
+        "observed_at_unix_nano": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "assetRelationship": {
+      "type": "object",
+      "required": ["src_asset_id", "dst_asset_id", "relation"],
+      "properties": {
+        "src_asset_id": { "type": "string" },
+        "dst_asset_id": { "type": "string" },
+        "relation": {
+          "type": "string",
+          "description": "Relation kind, e.g. \"has_skill\", \"uses_mcp\", \"declares_model_endpoint\"."
+        },
+        "version": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}
