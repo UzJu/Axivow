@@ -52,4 +52,5 @@ type Store interface {
 
 	// Audit
 	AppendAudit(ctx context.Context, orgID string, rec audit.Record) error
+	ListAuditRecords(ctx context.Context, orgID, cursor string, limit int) ([]audit.Record, string, error)
 }

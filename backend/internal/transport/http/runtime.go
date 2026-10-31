@@ -91,6 +91,7 @@ func (s *server) handleIssueKillSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, action)
+	s.recordAudit(r, "action.kill_switch", req.TargetType, req.TargetID, "requested", nil)
 }
 
 type recoverRequest struct {
