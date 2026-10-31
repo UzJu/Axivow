@@ -99,6 +99,22 @@ func configGetStrings(ctx context.Context, exe, home, configPath, path string) (
 	return values, nil
 }
 
+// configGetObject reads an object config path. A missing path yields nil.
+func configGetObject(ctx context.Context, exe, home, configPath, path string) (map[string]any, error) {
+	out, err := runOpenClawCLI(ctx, exe, home, configPath, "config", "get", path, "--json")
+	if err != nil {
+		return nil, err
+	}
+	if configErrorEnvelope(out) {
+		return nil, nil
+	}
+	var value map[string]any
+	if err := json.Unmarshal(out, &value); err != nil {
+		return nil, fmt.Errorf("解析 OpenClaw 配置 %s: %w", path, err)
+	}
+	return value, nil
+}
+
 func applyConfigPatch(ctx context.Context, exe, home, configPath, stateDir string, patch map[string]any, dryRun bool) error {
 	data, err := json.MarshalIndent(patch, "", "  ")
 	if err != nil {
