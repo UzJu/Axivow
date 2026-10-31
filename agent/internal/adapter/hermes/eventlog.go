@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"time"
 	"unicode/utf8"
 
@@ -69,6 +70,10 @@ func recordHookEvents(spoolPath, instanceID string, e HookEvent, ev adapter.Runt
 	if err := runtime.AppendEventRecord(spoolPath, obs); err != nil {
 		return err
 	}
+	// 成功记录观测事件后，把 hook 的父进程记为会话 PID：Hermes 会为每个 hook
+	// 启动独立的 hook 进程，父进程才是需要按会话终止的 Hermes 进程。产品维度
+	// 让 Kill Switch 只终止产品校验通过的 PID。
+	_ = runtime.RecordSessionPID(spoolPath, ev.NativeSessionID, productID, os.Getppid())
 	// 没有规则命中也可能有决定：过期策略在 failureMode=closed 时于同步控制点
 	// 直接拒绝（RuleID 为空）。只跳过真正的“无意见”决定。
 	if d.RuleID == "" && d.Action == runtime.ActionAllow && d.WouldAction == "" {
