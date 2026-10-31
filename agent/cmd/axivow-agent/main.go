@@ -271,13 +271,22 @@ func selectedAdapters(registry *integration.Registry, agents agentList, all bool
 }
 
 // shouldInstall reports whether an install pass should touch this adapter.
-// integrations.codex.enabled=false skips Codex installation only; uninstall
-// always runs so disabling the integration never leaves Axivow entries behind.
+// integrations.<product>.enabled=false skips that product's installation only;
+// uninstall always runs so disabling an integration never leaves Axivow entries
+// behind. A nil config means the caller could not load YAML; installation
+// proceeds with defaults, matching the Codex behaviour.
 func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Adapter) bool {
-	if !install || agentAdapter.Descriptor().ID != adapter.ProductID("codex") {
+	if !install {
 		return true
 	}
-	return cfg == nil || cfg.Integrations.Codex.IsEnabled()
+	switch agentAdapter.Descriptor().ID {
+	case adapter.ProductID("codex"):
+		return cfg == nil || cfg.Integrations.Codex.IsEnabled()
+	case adapter.ProductID("kilocode"):
+		return cfg == nil || cfg.Integrations.Kilocode.IsEnabled()
+	default:
+		return true
+	}
 }
 
 // hookTimeoutSeconds returns the configured Codex normal handler timeout, or 0
@@ -344,7 +353,7 @@ func runManageCommand(cmd string, args []string) {
 	failures := 0
 	for _, agentAdapter := range selected {
 		if cmd == "install" && !shouldInstall(true, cfg, agentAdapter) {
-			fmt.Printf("已跳过 %s 集成：integrations.codex.enabled=false\n", agentAdapter.Descriptor().DisplayName)
+			fmt.Printf("已跳过 %s 集成：integrations.%s.enabled=false\n", agentAdapter.Descriptor().DisplayName, agentAdapter.Descriptor().ID)
 			continue
 		}
 		paths := agentAdapter.Paths(home, stateDir)

@@ -33,7 +33,7 @@ func TestRegistryRegisterGetList(t *testing.T) {
 
 func TestDefaultAdaptersIncludesClaudeAndCodex(t *testing.T) {
 	reg := DefaultAdapters()
-	for _, id := range []adapter.ProductID{"claude-code", "codex"} {
+	for _, id := range []adapter.ProductID{"claude-code", "codex", "kilocode"} {
 		agentAdapter, ok := reg.Get(id)
 		if !ok || agentAdapter == nil {
 			t.Fatalf("默认注册表缺少产品 %q", id)
@@ -56,6 +56,192 @@ func TestDefaultAdaptersIncludesClaudeAndCodex(t *testing.T) {
 	if _, ok := claudeAdapter.(HookHandler); !ok {
 		t.Fatal("Claude Code 应实现 HookHandler")
 	}
+	kiloAdapter, ok := reg.Get("kilocode")
+	if !ok {
+		t.Fatal("默认注册表缺少 kilocode")
+	}
+	if _, ok := kiloAdapter.(HookHandler); !ok {
+		t.Fatal("Kilo Code 应实现 HookHandler")
+	}
+}
+
+func TestDefaultAdaptersIncludesKiloCode(t *testing.T) {
+	reg := DefaultAdapters()
+	found := false
+	for _, id := range reg.List() {
+		if id == "kilocode" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("List() 缺少 kilocode: %v", reg.List())
+	}
+}
+
+func TestKiloCodeImplementsHookHandler(t *testing.T) {
+	handler, ok := HookHandlerFor(NewKiloCode())
+	if !ok || handler == nil {
+		t.Fatal("Kilo Code 应实现 HookHandler")
+	}
+}
+
+func TestKiloInstallPaths(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, ".axivow")
+	paths := NewKiloCode().Paths(home, stateDir)
+	if paths.SettingsPath != "" {
+		t.Fatalf("SettingsPath 必须为空（不修改 Kilo 自身配置），得到 %q", paths.SettingsPath)
+	}
+	if paths.ProductStatePath != filepath.Join(stateDir, "kilocode-install.json") {
+		t.Fatalf("ProductStatePath = %q", paths.ProductStatePath)
+	}
+}
+
+func TestKiloCodeDescriptorAndDiscovery(t *testing.T) {
+	a := NewKiloCode()
+	d := a.Descriptor()
+	if d.ID != "kilocode" || d.Version == "" {
+		t.Fatalf("descriptor = %+v", d)
+	}
+	if a.InstanceID(t.TempDir()) == "" {
+		t.Fatal("InstanceID 不能为空")
+	}
+	snap := a.Discover(context.Background(), t.TempDir(), nil)
+	if snap.ObservedAt.IsZero() {
+		t.Fatal("Discover 应设置观察时间")
+	}
+	if snap.SourceScope != "kilocode" || snap.AgentProduct != "kilocode" {
+		t.Fatalf("SourceScope/AgentProduct = %q/%q", snap.SourceScope, snap.AgentProduct)
+	}
+	if snap.Complete || len(snap.Assets) != 0 {
+		t.Fatalf("Task 10 前不得报告完整资产: complete=%v assets=%d", snap.Complete, len(snap.Assets))
+	}
+}
+
+func TestKiloCodeCapabilitiesHonestWithoutInstall(t *testing.T) {
+	caps := NewKiloCode().Capabilities(t.TempDir())
+	states := map[string]adapter.CapabilityState{}
+	for _, capability := range caps {
+		states[capability.Name] = capability.State
+	}
+	for _, name := range []string{"hook:install", "hook:runtime"} {
+		state, ok := states[name]
+		if !ok {
+			t.Fatalf("Capabilities 缺少 %q", name)
+		}
+		if state == adapter.CapabilitySupported {
+			t.Fatalf("%s 在未安装插件时不得报告 supported", name)
+		}
+	}
+}
+
+func TestKiloInstallAndUninstallManageOwnedFiles(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, ".axivow")
+	pluginDir := filepath.Join(home, "kilo-plugin")
+	configPath := writeKiloConfig(t, home, pluginDir)
+	a := NewKiloCode()
+	paths := a.Paths(home, stateDir)
+	if err := a.Install(InstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/axivow-agent",
+		AxivowConfigPath: configPath,
+		SettingsPath:     paths.SettingsPath,
+		ProductStatePath: paths.ProductStatePath,
+	}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+
+	pluginPath := filepath.Join(pluginDir, "axivow.js")
+	content, err := os.ReadFile(pluginPath)
+	if err != nil {
+		t.Fatalf("插件未写入: %v", err)
+	}
+	if !strings.Contains(string(content), "managed-by: axivow") {
+		t.Fatal("插件缺少 Axivow 所有权标记")
+	}
+	if _, err := os.Stat(paths.ProductStatePath); err != nil {
+		t.Fatalf("安装状态未写入: %v", err)
+	}
+
+	runtimeStatePath := filepath.Join(stateDir, "kilocode-runtime.json")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(runtimeStatePath, []byte(`{"product":"kilocode"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.Uninstall(UninstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/axivow-agent",
+		AxivowConfigPath: configPath,
+		SettingsPath:     paths.SettingsPath,
+		ProductStatePath: paths.ProductStatePath,
+	}); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	for _, path := range []string{pluginPath, paths.ProductStatePath, runtimeStatePath} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("卸载后仍存在 %s: %v", path, err)
+		}
+	}
+}
+
+func TestKiloUninstallFallsBackToInstallStateWithoutConfig(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, ".axivow")
+	pluginDir := filepath.Join(home, "kilo-plugin")
+	configPath := writeKiloConfig(t, home, pluginDir)
+	a := NewKiloCode()
+	paths := a.Paths(home, stateDir)
+	if err := a.Install(InstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/axivow-agent",
+		AxivowConfigPath: configPath,
+		ProductStatePath: paths.ProductStatePath,
+	}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+
+	// 远程卸载路径不一定还能读到 YAML；安装状态记录的 pluginPath 必须让卸载
+	// 仍然删除 Axivow 自有插件。
+	missingConfig := filepath.Join(home, "missing-agent.yaml")
+	if err := a.Uninstall(UninstallOptions{
+		Home:             home,
+		AxivowConfigPath: missingConfig,
+		ProductStatePath: paths.ProductStatePath,
+	}); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(pluginDir, "axivow.js")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("无配置时未删除插件: %v", err)
+	}
+	if _, err := os.Stat(paths.ProductStatePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("无配置时未删除安装状态: %v", err)
+	}
+}
+
+// writeKiloConfig writes a minimal valid Agent config that only overrides the
+// Kilo plugin directory, so Install uses a temp path instead of ~/.config/kilo.
+func writeKiloConfig(t *testing.T, home, pluginDir string) string {
+	t.Helper()
+	body := "backend:\n" +
+		"  endpoint: \"http://127.0.0.1:8080\"\n" +
+		"  grpc_addr: \"127.0.0.1:9443\"\n" +
+		"state:\n" +
+		"  identity_dir: \"identity\"\n" +
+		"  policy_cache_file: \"policy.json\"\n" +
+		"  event_spool_file: \"events.jsonl\"\n" +
+		"integrations:\n" +
+		"  kilocode:\n" +
+		"    plugin_dir: \"" + pluginDir + "\"\n"
+	path := filepath.Join(home, "agent.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("写入 Kilo 配置: %v", err)
+	}
+	return path
 }
 
 func TestClaudeCodeDescriptorAndDiscovery(t *testing.T) {
