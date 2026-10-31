@@ -340,7 +340,7 @@ integrations:
 - [ ] **Step 3: 实现配置与项目根解析。** `integrations.cursor` 默认值、范围校验（timeout 1–120）；`project_roots` 为空时使用 `discovery.workspace_roots`（沿用现有展开规则）；根不存在时跳过并写入状态 `skipped[]`；`enabled=false` 时 `Install` 不写任何文件，hook 子命令检测到禁用后直接退出 0（保留发现与能力上报，能力表标明 disabled）。
 - [ ] **Step 4: 实现保留式解析与原子写。** 顶层 `map[string]json.RawMessage`，`hooks` 用 `map[string][]json.RawMessage`；只解析含自有标记的条目，其余原样写回；通过 `installfile.Update` 写入；命令构造用 `hookcmd.ShellQuote`/`PowerShellQuote`；路径参数化，项目级与用户级共用同一实现。
 - [ ] **Step 5: 实现完整性与仓库可见性。** 安装时把期望命令的 SHA-256 写入 `cursor-integration.json`（0600，记录 `scope`、`projects[]`、`git_tracked`）；`VerifyHooks` 区分 `ok`/`missing`/`modified`/`foreign`；`git` 可用时用 `git -C <root> ls-files --error-unmatch .cursor/hooks.json` 判定跟踪状态，不可用记 `unknown`；不修改 `.gitignore`。
-- [ ] **Step 6: 装配。** `integration.Cursor.Install` 检查版本门槛与 `enabled` 后按 scope 安装（`both` 时用户级与项目级都写）；`InstallOptions.Workspaces` 由 app 从配置注入；`Uninstall` 按状态记录清理已安装路径（项目目录已不存在时记录诊断并跳过）；`HandleHook` 委托 adapter。
+- [ ] **Step 6: 装配。** `integration.Cursor.Install` 检查版本门槛与 `enabled` 后按 scope 安装（`both` 时用户级与项目级都写）；`InstallOptions.Workspaces` 由 app 从配置注入；**被禁用或版本不足而跳过安装时，必须保留上一轮状态的 `user_path`/`projects[]`，确保后续 `Uninstall` 仍能清理已写入的条目**；`Uninstall` 按状态记录清理已安装路径（项目目录已不存在时记录诊断并跳过）；`HookGate` **不得每个 hook 重新探测版本**，应读取安装状态中的 `product_version`，门禁拒绝时写入 coverage gap；`HandleHook` 委托 adapter。
 - [ ] **Step 7: 运行。** `go test ./agent/... && go vet ./agent/... && go build ./agent/cmd/axivow-agent`。
 - [ ] **Step 8: 提交。** `git commit -m "feat(agent): install cursor hooks at project scope"`。
 
