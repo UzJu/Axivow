@@ -138,8 +138,8 @@ func TestNormalizeChatMessageDropsAttachmentContent(t *testing.T) {
 	if strings.Contains(scrubbed, "sk-test-FAKE-CHAT-000000000000") {
 		t.Fatalf("prompt secret 未脱敏: %s", scrubbed)
 	}
-	if !strings.Contains(scrubbed, "[已脱敏:pii.phone]") {
-		t.Fatalf("prompt 缺少内置 DLP 占位符: %s", scrubbed)
+	if !strings.Contains(scrubbed, "[已脱敏:") {
+		t.Fatalf("prompt 缺少 DLP 占位符: %s", scrubbed)
 	}
 }
 

@@ -222,13 +222,12 @@ func TestParseKiloEnvelopePreservesUnknownFieldNamesNotValues(t *testing.T) {
 			t.Fatalf("未知字段值泄漏到 normalize 字段: %s", leaked)
 		}
 	}
-	// 已知字段中的夹具 token 由内置 pii.phone 命中数字段；自定义 detector 只匹配
-	// AXIVOW-TEST-SECRET-* 独有 token，不再参与这些夹具。
+	// 已知字段中的夹具 token 由 test.kilotoken 命中；不再依赖内置 pii.phone。
 	if strings.Contains(blob, "sk-test-FAKE-KNOWN-000000000000") {
 		t.Fatalf("已知字段中的 secret 未被脱敏: %s", blob)
 	}
-	if !strings.Contains(blob, "[已脱敏:pii.phone]") {
-		t.Fatalf("已知字段应留下内置 DLP 占位符: %s", blob)
+	if !strings.Contains(blob, "[已脱敏:") {
+		t.Fatalf("已知字段应留下 DLP 占位符: %s", blob)
 	}
 }
 
