@@ -374,7 +374,7 @@ func TestKiloHookEndToEndRedactOnlyForRedactableEvents(t *testing.T) {
 	}
 }
 
-func TestKiloHookEndToEndMalformedAndOversize(t *testing.T) {
+func TestKiloHookEndToEndMalformedWritesCoverageGap(t *testing.T) {
 	env := newKiloEnv(t)
 	env.writePolicy(t, kiloObservePolicy())
 
@@ -386,12 +386,19 @@ func TestKiloHookEndToEndMalformedAndOversize(t *testing.T) {
 		t.Fatalf("非法 JSON 不得产生决策: %q", body)
 	}
 	findCoverageGap(t, env.records(t), "unparseable_hook_input")
+}
 
-	// helper 在读取阶段就对超过 1 MiB 的请求体返回 413，不会进入 adapter；
-	// 因此这里先断言 helper 不写 spool，再用 CLI 回退路径验证 adapter 的
-	// oversize 覆盖缺口。
+// TestKiloHookOversizeRejectedBeforeAdapter pins the real transport boundary:
+// helper and CLI both reject inputs larger than 1 MiB before the adapter runs,
+// so the production path produces 413 / non-zero exit and no spool record. The
+// adapter-direct oversize coverage gap is covered by the adapter unit tests;
+// the plugin also rejects payloads above 240 KiB (Task 6+7).
+func TestKiloHookOversizeRejectedBeforeAdapter(t *testing.T) {
+	env := newKiloEnv(t)
+	env.writePolicy(t, kiloObservePolicy())
+
 	before := len(env.records(t))
-	status, body = env.post(t, "oversize.json")
+	status, body := env.post(t, "oversize.json")
 	if status != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversize status = %d，期望 413", status)
 	}
@@ -401,21 +408,6 @@ func TestKiloHookEndToEndMalformedAndOversize(t *testing.T) {
 	if after := len(env.records(t)); after != before {
 		t.Fatalf("helper 应在读取阶段拒绝超限请求，spool 记录数 before=%d after=%d", before, after)
 	}
-
-	var out bytes.Buffer
-	if err := agentintegration.NewKiloCode().HandleHook(
-		bytes.NewReader(mustReadKiloFixture(t, "oversize.json")),
-		&out,
-		kiloObservePolicy(),
-		env.spoolPath,
-		"kilo-e2e",
-	); err != nil {
-		t.Fatalf("CLI 回退 HandleHook: %v", err)
-	}
-	if out.String() != "" {
-		t.Fatalf("超限输入不得产生决策: %q", out.String())
-	}
-	findCoverageGap(t, env.records(t), "oversize_hook_input")
 }
 
 func TestKiloSpoolHasNoSensitiveBodies(t *testing.T) {

@@ -1,6 +1,10 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -83,5 +87,46 @@ func TestShouldInstallRespectsKilocodeEnabled(t *testing.T) {
 	cfg.Integrations.Kilocode.Enabled = &enabled
 	if !shouldInstall(true, cfg, kiloAdapter) {
 		t.Fatal("enabled=true 时应安装 Kilo")
+	}
+}
+
+// TestRunHookCommandRejectsOversizeWithoutCoverageGap pins the CLI transport
+// limit: runHookCommand rejects stdin over 1 MiB before loading the config or
+// running the adapter, so it must exit non-zero and must not write a coverage
+// gap. The adapter-direct oversize gap is covered by the adapter unit tests;
+// the plugin itself rejects payloads above 240 KiB (Task 6+7).
+func TestRunHookCommandRejectsOversizeWithoutCoverageGap(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "agent.yaml")
+	body := "backend:\n" +
+		"  endpoint: \"http://127.0.0.1:8080\"\n" +
+		"  grpc_addr: \"127.0.0.1:9443\"\n" +
+		"state:\n" +
+		"  identity_dir: \"identity\"\n" +
+		"  policy_cache_file: \"policy.json\"\n" +
+		"  event_spool_file: \"events.jsonl\"\n"
+	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+		t.Fatalf("写入配置: %v", err)
+	}
+
+	stdinPath := filepath.Join(dir, "stdin.json")
+	if err := os.WriteFile(stdinPath, []byte(strings.Repeat("a", (1<<20)+1)), 0o600); err != nil {
+		t.Fatalf("写入 stdin 文件: %v", err)
+	}
+	stdin, err := os.Open(stdinPath)
+	if err != nil {
+		t.Fatalf("打开 stdin 文件: %v", err)
+	}
+	defer stdin.Close()
+	originalStdin := os.Stdin
+	os.Stdin = stdin
+	defer func() { os.Stdin = originalStdin }()
+
+	if code := runHookCommand([]string{"--agent", "kilocode", "--config", configPath}); code == 0 {
+		t.Fatal("超过 1 MiB 的 stdin 应返回非零退出码")
+	}
+	spoolPath := filepath.Join(dir, "events.jsonl")
+	if _, err := os.Stat(spoolPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CLI 在读取阶段拒绝超限输入，不得写覆盖缺口: %v", err)
 	}
 }
