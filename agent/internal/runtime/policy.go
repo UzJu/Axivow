@@ -72,7 +72,9 @@ func Decide(p Policy, e adapter.RuntimeEvent, detectorMatched bool) Decision {
 			return Decision{Action: ActionDeny, RuleID: rule.ID, Reason: "命中策略规则：" + rule.ID}
 		}
 		if rule.Action == ActionRedact {
-			return Decision{Action: ActionRedact, RuleID: rule.ID, Reason: "命中策略规则：" + rule.ID}
+			// 首阶段没有任何已验证的可改写控制点：不得声称已脱敏。
+			// 记录意图，但不改写、不阻断，由平台在发布阶段拒绝此类规则。
+			return Decision{Action: ActionAllow, WouldAction: ActionRedact, RuleID: rule.ID, Reason: "该控制点不支持改写，未执行脱敏"}
 		}
 	case ModeObserve:
 		return Decision{Action: ActionAllow, WouldAction: rule.Action, RuleID: rule.ID, Reason: "Observe 模式，仅记录"}

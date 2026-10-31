@@ -62,14 +62,18 @@ func NewClient(logger *slog.Logger, conn grpc.ClientConnInterface, sp *spool.Spo
 // SetCallbacks installs policy/command handlers before Run.
 func (c *Client) SetCallbacks(cb Callbacks) { c.callbacks = cb }
 
-// Enqueue 把事件放入本地 spool 并唤醒发送。
+// Enqueue 把事件放入本地 spool 并唤醒发送。序号由 spool 分配并写入事件，
+// 保证后端 ACK 的连续序号能推进 spool。
 func (c *Client) Enqueue(event *agentv1.RuntimeEvent) {
-	data, err := proto.Marshal(event)
-	if err != nil {
-		c.logger.Warn("序列化事件失败", "error", err)
-		return
-	}
-	c.spool.Append(data)
+	c.spool.AppendFunc(func(seq uint64) []byte {
+		event.Sequence = seq
+		data, err := proto.Marshal(event)
+		if err != nil {
+			c.logger.Warn("序列化事件失败", "error", err)
+			return nil
+		}
+		return data
+	})
 	c.signal()
 }
 
@@ -197,7 +201,7 @@ func (c *Client) sendLoop(ctx context.Context, stream agentv1.AgentControlServic
 }
 
 func (c *Client) flush(stream agentv1.AgentControlService_ConnectClient) error {
-	pending := c.spool.Pending(0, 500)
+	pending := c.spool.Pending(c.spool.LastAcked(), 500)
 	if len(pending) == 0 {
 		return nil
 	}

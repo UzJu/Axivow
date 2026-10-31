@@ -29,9 +29,16 @@ func NewSpool(max int) *Spool {
 
 // Append 追加一条事件并分配单调序号。容量满时淘汰最旧未 ACK 事件并记录 dropped。
 func (s *Spool) Append(data []byte) Event {
+	return s.AppendFunc(func(uint64) []byte { return data })
+}
+
+// AppendFunc 在持有锁的情况下把分配到的序号交给 build 生成数据，避免序号与
+// 序列化竞态（proto 序列号必须与 spool 序号一致，否则 ACK 无法推进）。
+func (s *Spool) AppendFunc(build func(seq uint64) []byte) Event {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ev := Event{Sequence: s.next, Data: data}
+	seq := s.next
+	ev := Event{Sequence: seq, Data: build(seq)}
 	s.next++
 	s.events = append(s.events, ev)
 	if s.max > 0 && len(s.events) > s.max {

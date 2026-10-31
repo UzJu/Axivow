@@ -32,17 +32,80 @@ type Options struct {
 // permission_state 表达，不把缺席当成功。
 func Discover(_ context.Context, opts Options) inventory.Snapshot {
 	now := time.Now().UTC()
-	snapshot := inventory.Snapshot{
+	complete := true
+	var assets []inventory.Asset
+
+	for _, items := range [][]inventory.Asset{
+		discoverSettings(opts),
+		discoverMCP(opts),
+		discoverSkills(opts),
+		discoverPrompts(opts),
+	} {
+		assets = append(assets, items...)
+	}
+	for _, ok := range []bool{
+		settingsComplete(opts),
+		mcpComplete(opts),
+		skillsComplete(opts),
+	} {
+		if !ok {
+			complete = false
+		}
+	}
+	return inventory.Snapshot{
 		ScanID:      "claudecode-" + now.Format("20060102T150405"),
 		SourceScope: "claude-code",
-		Complete:    true,
+		Complete:    complete,
+		Assets:      assets,
 		ObservedAt:  now,
 	}
-	snapshot.Assets = append(snapshot.Assets, discoverSettings(opts)...)
-	snapshot.Assets = append(snapshot.Assets, discoverMCP(opts)...)
-	snapshot.Assets = append(snapshot.Assets, discoverSkills(opts)...)
-	snapshot.Assets = append(snapshot.Assets, discoverPrompts(opts)...)
-	return snapshot
+}
+
+// settingsComplete / mcpComplete / skillsComplete 判断各来源是否可完整读取：
+// 文件/目录不存在不算不完整；存在但不可读（权限、IO 错误）才置为不完整，
+// 因为不完整扫描不得推断资产移除。
+func settingsComplete(opts Options) bool {
+	for _, p := range []string{filepath.Join(opts.Home, ".claude", "settings.json")} {
+		if !readableOrAbsent(p) {
+			return false
+		}
+	}
+	for _, ws := range opts.Workspaces {
+		if !readableOrAbsent(filepath.Join(ws, ".claude", "settings.json")) {
+			return false
+		}
+	}
+	return true
+}
+
+func mcpComplete(opts Options) bool {
+	if !readableOrAbsent(filepath.Join(opts.Home, ".claude.json")) {
+		return false
+	}
+	for _, ws := range opts.Workspaces {
+		if !readableOrAbsent(filepath.Join(ws, ".mcp.json")) {
+			return false
+		}
+	}
+	return true
+}
+
+func skillsComplete(opts Options) bool {
+	roots := []string{filepath.Join(opts.Home, ".claude", "skills")}
+	for _, ws := range opts.Workspaces {
+		roots = append(roots, filepath.Join(ws, ".claude", "skills"))
+	}
+	for _, root := range roots {
+		if _, err := os.ReadDir(root); err != nil && !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
+}
+
+func readableOrAbsent(path string) bool {
+	_, err := os.ReadFile(path)
+	return err == nil || os.IsNotExist(err)
 }
 
 func newAsset(assetType inventory.AssetType, sourceScope, sourceKey string) inventory.Asset {

@@ -82,7 +82,6 @@ func TestClientReportsEventsAndAcks(t *testing.T) {
 	for _, name := range []string{"PreToolUse", "PostToolUse"} {
 		client.Enqueue(&agentv1.RuntimeEvent{
 			EventId:            "e-" + name,
-			Sequence:           uint64(sp.Depth()) + 1,
 			AgentProduct:       "claude-code",
 			Surface:            "cli",
 			NativeEventName:    name,
