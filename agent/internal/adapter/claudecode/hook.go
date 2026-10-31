@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/procinspect"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -26,6 +27,10 @@ const (
 	productID      = "claude-code"
 	adapterVersion = "0.1.0"
 )
+
+// productPIDEnumerator 提供进程枚举器；测试可注入合成进程链，生产路径始终
+// 使用当前平台枚举器。
+var productPIDEnumerator = procinspect.DefaultEnumerator
 
 // HookEvent 是 Claude Code Settings Hook 的输入信封。官方文档中的公共字段与
 // 常用事件字段显式声明以进入 normalize；结构不确定的字段使用 json.RawMessage
@@ -161,9 +166,12 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		})
 	}
 	sessionID, sessionSource := sessionIdentity(e)
-	// Record the producing process and product so a session-targeted Kill
-	// Switch can verify a fresh PID instead of terminating every Claude process.
-	_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, os.Getpid())
+	// Record the resolved product process (not the hook process itself) so a
+	// session-targeted Kill Switch can verify a fresh PID. 解析失败时不写记录，
+	// 会话级 kill 会明确报告无可终止进程。
+	if pid, ok := procinspect.ResolveProductPID(productID, os.Getpid(), productPIDEnumerator()); ok {
+		_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, pid)
+	}
 	obs := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: e.HookEventName,

@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -91,7 +93,8 @@ func TestProcessMatcherFor(t *testing.T) {
 		{"cursor app", "cursor", platform.Process{Executable: "/Applications/Cursor.app/Contents/MacOS/Cursor"}, true},
 		{"cursor helper", "cursor", platform.Process{Name: "Cursor Helper (Renderer)"}, true},
 		{"cursor agent", "cursor", platform.Process{Executable: "/usr/local/bin/cursor-agent"}, true},
-		{"cursor unrelated lowercase", "cursor", platform.Process{Executable: "/usr/bin/cursor"}, false},
+		{"cursor lowercase exact", "cursor", platform.Process{Executable: "/usr/bin/cursor"}, true},
+		{"xcursorgen", "cursor", platform.Process{Executable: "/usr/bin/xcursorgen"}, false},
 		{"cursor not claude", "cursor", platform.Process{Executable: "/usr/local/bin/claude"}, false},
 		{"claude not codex", "claude-code", platform.Process{Executable: "/usr/local/bin/codex"}, false},
 		{"agent itself", "claude-code", platform.Process{Executable: "/opt/axivow/axivow-agent"}, false},
@@ -160,25 +163,69 @@ func TestKillSessionProcessDoesNotKillReusedPIDForOtherProcess(t *testing.T) {
 	}
 }
 
-func TestKillSessionProcessUsesRecordedProduct(t *testing.T) {
+func TestKillSessionProcessRejectsProductMismatch(t *testing.T) {
 	a, home := newKillTestApp(t)
 	const sessionID = "cursor-session-3"
 	recordTestSessionPID(t, home, sessionID, "cursor", 7777)
 
-	// 载荷显式指定了其他产品时，必须以载荷为准，不能按记录产品终止。
+	// 记录是 cursor，但 PID 已被 claude 进程复用；命令却声明 claude-code。
+	// 产品不一致必须跳过并明确报告，绝不能因为载荷指向 claude 就终止。
 	procs := []platform.Process{
-		{PID: 7777, Executable: "/Applications/Cursor.app/Contents/MacOS/Cursor"},
+		{PID: 7777, Executable: "/usr/local/bin/claude"},
 	}
 	var killed []int
 	count, err := a.killSessionFromProcs("claude-code", sessionID, procs, func(pid int) error {
 		killed = append(killed, pid)
 		return nil
 	})
+	if !errors.Is(err, errSessionProductMismatch) {
+		t.Fatalf("期望产品不一致错误，得到 %v", err)
+	}
+	if count != 0 || len(killed) != 0 {
+		t.Fatalf("killed = %v；产品不一致时不得终止", killed)
+	}
+	if !strings.Contains(err.Error(), "cursor") || !strings.Contains(err.Error(), "claude-code") {
+		t.Fatalf("错误应明确报告双方产品: %v", err)
+	}
+}
+
+func TestKillSessionProcessAcceptsMatchingProduct(t *testing.T) {
+	a, home := newKillTestApp(t)
+	const sessionID = "cursor-session-5"
+	recordTestSessionPID(t, home, sessionID, "cursor", 7777)
+
+	procs := []platform.Process{
+		{PID: 7777, Executable: "/Applications/Cursor.app/Contents/MacOS/Cursor"},
+	}
+	var killed []int
+	count, err := a.killSessionFromProcs("cursor", sessionID, procs, func(pid int) error {
+		killed = append(killed, pid)
+		return nil
+	})
 	if err != nil {
 		t.Fatalf("killSessionFromProcs: %v", err)
 	}
-	if count != 0 || len(killed) != 0 {
-		t.Fatalf("killed = %v；载荷产品与进程不匹配时不得终止", killed)
+	if count != 1 || len(killed) != 1 || killed[0] != 7777 {
+		t.Fatalf("killed = %v, count = %d；产品一致时应终止记录 PID", killed, count)
+	}
+}
+
+func TestKillSessionProcessUnknownRecordedProduct(t *testing.T) {
+	a, home := newKillTestApp(t)
+	const sessionID = "unknown-product-session"
+	recordTestSessionPID(t, home, sessionID, "hermes", 7777)
+
+	procs := []platform.Process{{PID: 7777, Executable: "/usr/local/bin/hermes"}}
+	called := false
+	_, err := a.killSessionFromProcs("", sessionID, procs, func(int) error {
+		called = true
+		return nil
+	})
+	if !errors.Is(err, errUnknownKillProduct) {
+		t.Fatalf("未知记录产品应明确报错，得到 %v", err)
+	}
+	if called {
+		t.Fatal("未知记录产品不得终止进程")
 	}
 }
 
@@ -240,7 +287,7 @@ func TestKillManagedProcessesCoversBuiltinProducts(t *testing.T) {
 		{PID: 16, Executable: "/usr/bin/python3"},
 		{PID: os.Getpid(), Executable: "/usr/local/bin/claude"},
 	}
-	count, err := a.killProcessesForProducts(procs, nil, func(pid int) error {
+	count, err := a.killProcessesForProducts(procs, mustMatchers(t, nil), func(pid int) error {
 		killed = append(killed, pid)
 		return nil
 	})
@@ -258,19 +305,50 @@ func TestKillManagedProcessesCoversBuiltinProducts(t *testing.T) {
 	}
 }
 
-func TestKillManagedProcessesUnknownProduct(t *testing.T) {
+func TestKillManagedProcessesWithUnknownProductSkipsEnumeration(t *testing.T) {
 	a, _ := newKillTestApp(t)
-	called := false
-	procs := []platform.Process{{PID: 11, Executable: "/usr/local/bin/claude"}}
-	_, err := a.killProcessesForProducts(procs, []string{"claude-code", "hermes"}, func(int) error {
-		called = true
-		return nil
-	})
-	if err == nil {
-		t.Fatal("未知产品应返回明确错误")
+	enumerated := false
+	terminated := false
+	_, err := a.killManagedProcessesWith([]string{"claude-code", "hermes"},
+		func(context.Context) ([]platform.Process, error) {
+			enumerated = true
+			return []platform.Process{{PID: 11, Executable: "/usr/local/bin/claude"}}, nil
+		},
+		func(int) error {
+			terminated = true
+			return nil
+		})
+	if !errors.Is(err, errUnknownKillProduct) {
+		t.Fatalf("未知产品应返回明确错误，得到 %v", err)
 	}
-	if called {
+	if enumerated {
+		t.Fatal("未知产品必须在校验阶段失败，不得枚举进程")
+	}
+	if terminated {
 		t.Fatal("校验失败时不得终止任何进程")
+	}
+}
+
+func TestKillManagedProcessesWithCoversBuiltinProducts(t *testing.T) {
+	a, _ := newKillTestApp(t)
+	procs := []platform.Process{
+		{PID: 11, Executable: "/usr/local/bin/claude"},
+		{PID: 12, Executable: "/usr/local/bin/codex"},
+		{PID: 13, Executable: "/Applications/Cursor.app/Contents/MacOS/Cursor"},
+		{PID: 16, Executable: "/usr/bin/python3"},
+	}
+	var killed []int
+	count, err := a.killManagedProcessesWith(nil,
+		func(context.Context) ([]platform.Process, error) { return procs, nil },
+		func(pid int) error {
+			killed = append(killed, pid)
+			return nil
+		})
+	if err != nil {
+		t.Fatalf("killManagedProcessesWith: %v", err)
+	}
+	if count != 3 || len(killed) != 3 {
+		t.Fatalf("killed = %v, count = %d；端点级应覆盖三个内置产品", killed, count)
 	}
 }
 
@@ -281,7 +359,7 @@ func TestKillManagedProcessesSingleProduct(t *testing.T) {
 		{PID: 11, Executable: "/usr/local/bin/claude"},
 		{PID: 13, Executable: "/Applications/Cursor.app/Contents/MacOS/Cursor"},
 	}
-	count, err := a.killProcessesForProducts(procs, []string{"cursor"}, func(pid int) error {
+	count, err := a.killProcessesForProducts(procs, mustMatchers(t, []string{"cursor"}), func(pid int) error {
 		killed = append(killed, pid)
 		return nil
 	})
@@ -291,4 +369,13 @@ func TestKillManagedProcessesSingleProduct(t *testing.T) {
 	if count != 1 || len(killed) != 1 || killed[0] != 13 {
 		t.Fatalf("killed = %v, count = %d；显式产品只应终止该产品", killed, count)
 	}
+}
+
+func mustMatchers(t *testing.T, products []string) []func(platform.Process) bool {
+	t.Helper()
+	matchers, err := matchersForProducts(products)
+	if err != nil {
+		t.Fatalf("matchersForProducts: %v", err)
+	}
+	return matchers
 }
