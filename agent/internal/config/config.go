@@ -15,11 +15,29 @@ import (
 )
 
 type Config struct {
-	Backend   BackendConfig   `yaml:"backend"`
-	State     StateConfig     `yaml:"state"`
-	Discovery DiscoveryConfig `yaml:"discovery"`
-	Runtime   RuntimeConfig   `yaml:"runtime"`
-	Probe     ProbeConfig     `yaml:"probe"`
+	Backend      BackendConfig      `yaml:"backend"`
+	State        StateConfig        `yaml:"state"`
+	Discovery    DiscoveryConfig    `yaml:"discovery"`
+	Runtime      RuntimeConfig      `yaml:"runtime"`
+	Probe        ProbeConfig        `yaml:"probe"`
+	Integrations IntegrationsConfig `yaml:"integrations"`
+}
+
+// IntegrationsConfig holds optional per-product integration settings. Task 5
+// only introduces the fields HandleHook and main need to parse
+// integrations.hermes.fail_closed; defaults, range validation, the sample
+// config and installation are added by the install task.
+type IntegrationsConfig struct {
+	Hermes HermesIntegrationConfig `yaml:"hermes"`
+}
+
+// HermesIntegrationConfig configures Hermes shell-hook integration. FailClosed
+// is the only fail-closed source: the hook process reads it from --config and
+// never from a CLI flag or environment variable.
+type HermesIntegrationConfig struct {
+	Enabled            bool `yaml:"enabled"`
+	HookTimeoutSeconds int  `yaml:"hook_timeout_seconds"`
+	FailClosed         bool `yaml:"fail_closed"`
 }
 
 // DiscoveryConfig lists extra workspace roots to scan for project-level

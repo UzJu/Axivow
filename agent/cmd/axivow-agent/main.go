@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -26,6 +27,15 @@ import (
 )
 
 var version = "dev"
+
+const (
+	// maxHookInput 与 adapter 的 1 MiB 上限一致。main 先自行限读，便于在超限时
+	// drain stdin（避免 Hermes 写入端 BrokenPipe）并按 fail_closed 选择退出码。
+	maxHookInput = 1 << 20
+
+	productHermes   = "hermes"
+	managedByAxivow = "axivow"
+)
 
 func main() {
 	if len(os.Args) > 1 {
@@ -66,28 +76,48 @@ func main() {
 	runDaemon(nil)
 }
 
-// runHookCommand 是 Claude Code Settings Hook 的同步入口：读 stdin 事件、本地决策、写 stdout。
+// runHookCommand 是 AI 产品同步 Hook 的入口：读 stdin 事件、本地决策、写 stdout。
 // 使用 daemon 写入的本地策略缓存；缓存缺失时回退 Observe（不改变行为）。
-// 返回进程退出码：真正的阻断/拒绝只通过 JSON 决策输出，参数或运行时错误一律
-// 返回非阻断的 1（Claude Code 中 exit 1 是 non-blocking error；exit 2 会阻断
-// PreToolUse/UserPromptSubmit，不能用于 CLI 用法错误）。
+//
+// 退出码：
+//   - 0：正常完成；阻断/拒绝只通过 stdout 的 JSON 决策表达。
+//   - 1：参数或运行时错误。Hermes 中 exit 1 只是告警，不阻断。
+//   - 2：仅在 integrations.hermes.fail_closed 为 true 且产品为 hermes 时，用于
+//     Hook 内部错误（解析失败、输入超限等），由 Hermes 阻断 pre_tool_call。
+//
+// fail_closed 只能来自 --config 指向的 YAML；不提供任何业务 CLI 参数。
 func runHookCommand(args []string) int {
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	agentID := fs.String("agent", "claude-code", "产品 ID")
 	_ = fs.String("event", "", "原生事件名")
 	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
+	managedBy := fs.String("managed-by", "", "集成归属标记（只接受 axivow）")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
-	data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow Hook：读取输入失败", err)
+	if *managedBy != "" && *managedBy != managedByAxivow {
+		fmt.Fprintf(os.Stderr, "Axivow Hook：--managed-by 只接受 %q，实际 %q\n", managedByAxivow, *managedBy)
 		return 1
 	}
-	if len(data) > 1<<20 {
-		fmt.Fprintln(os.Stderr, "Axivow Hook：输入超过 1 MiB 上限")
-		return 1
+
+	policy := runtime.DefaultObservePolicy()
+	spoolPath := ""
+	failClosed := false
+	if cfg, err := config.Load(*configPath); err == nil {
+		policy = runtime.LoadPolicy(cfg.PolicyCachePath())
+		spoolPath = cfg.EventSpoolPath()
+		failClosed = cfg.Integrations.Hermes.FailClosed
+	}
+
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxHookInput+1))
+	if err != nil {
+		return hookFailure(os.Stderr, &integration.FailClosedError{Reason: "读取 Hook 输入失败"}, *agentID, failClosed)
+	}
+	if len(data) > maxHookInput {
+		// Hermes 会把整个载荷写入 stdin；继续读完剩余字节，避免写入端 BrokenPipe。
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return hookFailure(os.Stderr, &integration.FailClosedError{Reason: "Hook 输入超过 1 MiB 上限"}, *agentID, failClosed)
 	}
 
 	registry := integration.DefaultAdapters()
@@ -98,12 +128,6 @@ func runHookCommand(args []string) int {
 	}
 	home, _ := os.UserHomeDir()
 	instanceID := agentAdapter.InstanceID(home)
-	policy := runtime.DefaultObservePolicy()
-	spoolPath := ""
-	if cfg, err := config.Load(*configPath); err == nil {
-		policy = runtime.LoadPolicy(cfg.PolicyCachePath())
-		spoolPath = cfg.EventSpoolPath()
-	}
 
 	// Prefer the per-user helper for the synchronous decision. A short timeout
 	// keeps the AI client's own budget intact; on failure we fall back to the
@@ -122,10 +146,22 @@ func runHookCommand(args []string) int {
 		return 1
 	}
 	if err := handler.HandleHook(bytes.NewReader(data), os.Stdout, policy, spoolPath, instanceID); err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow Hook：", err)
-		return 1
+		return hookFailure(os.Stderr, err, *agentID, failClosed)
 	}
 	return 0
+}
+
+// hookFailure 把 Hook 内部错误转换为退出码。只有 Hermes 且 fail_closed 开启时，
+// FailClosedError 才升级为 exit 2（阻断 pre_tool_call）；其他情况保持 exit 1，
+// 不把普通故障伪装成阻断。stderr 只写简短原因，绝不写载荷或配置内容。
+func hookFailure(w io.Writer, err error, agentID string, failClosed bool) int {
+	var failClosedErr *integration.FailClosedError
+	if agentID == productHermes && failClosed && errors.As(err, &failClosedErr) {
+		fmt.Fprintln(w, "Axivow Hook：", failClosedErr.Reason)
+		return 2
+	}
+	fmt.Fprintln(w, "Axivow Hook：", err)
+	return 1
 }
 
 // runHelperCommand runs the per-user helper: it optionally refreshes product
