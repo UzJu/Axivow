@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 
@@ -57,5 +58,42 @@ func TestHookPreservesUnknownFields(t *testing.T) {
 	out := runHook(t, p, `{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"含 sk-ant-abc1234567890 的输入","unknown_future_field":42}`)
 	if !strings.Contains(out, `"decision":"block"`) {
 		t.Fatalf("未知字段不应影响阻断决策，输出=%q", out)
+	}
+}
+
+func TestHookBlocksSecretInToolInput(t *testing.T) {
+	p := runtime.Policy{
+		Version: "1",
+		Mode:    runtime.ModeBlock,
+		Rules: []runtime.Rule{
+			{ID: "deny-secret-tool", Priority: 100, Event: "PreToolUse", Detector: "secret.api_key", Action: runtime.ActionDeny},
+		},
+	}
+	out := runHook(t, p, `{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"export KEY=sk-ant-0123456789abcdef"}}`)
+	if !strings.Contains(out, `"permissionDecision":"deny"`) {
+		t.Fatalf("tool_input 中的密钥应触发阻断，输出=%q", out)
+	}
+}
+
+func TestHookSpoolContainsNoSecrets(t *testing.T) {
+	dir := t.TempDir()
+	spool := dir + "/events.jsonl"
+	p := runtime.DefaultObservePolicy()
+	var out bytes.Buffer
+	if err := HandleHook(strings.NewReader(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"export KEY=sk-ant-0123456789abcdef"}}`), &out, p, spool); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(spool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "sk-ant-0123456789abcdef") {
+		t.Fatalf("spool 中泄漏了密钥: %s", data)
+	}
+	if !strings.Contains(string(data), "[已脱敏:secret.api_key]") {
+		t.Fatalf("spool 未见脱敏占位符: %s", data)
+	}
+	if !strings.Contains(string(data), "field_coverage") {
+		t.Fatal("spool 应记录字段覆盖状态")
 	}
 }
