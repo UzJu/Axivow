@@ -31,6 +31,7 @@ func TestDetectVersionParsesKiloOutput(t *testing.T) {
 		{name: "kilo 输出", output: "kilo 7.8.18\n", want: "7.8.18"},
 		{name: "kilocode v 前缀", output: "kilocode v7.8.18\n", want: "7.8.18"},
 		{name: "预发布版本", output: "kilo 7.8.25-rc.1\n", want: "7.8.25-rc.1"},
+		{name: "取首个匹配", output: "kilo 7.8.18 (plugin 7.9.0)\n", want: "7.8.18"},
 		{name: "空输出", output: "", wantReason: "空"},
 		{name: "非法输出", output: "kilo build unknown\n", wantReason: "没有版本号"},
 	}

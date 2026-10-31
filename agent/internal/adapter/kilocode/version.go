@@ -19,7 +19,11 @@ const (
 	versionMaxLen       = 64
 )
 
-// versionPattern extracts a semver-ish version from `kilo --version`.
+// versionPattern extracts the first semver-ish version from `kilo --version`.
+// Only the first match is used: if the output contains several versions (for
+// example a bundled plugin version before the CLI version), the reported version
+// may be higher than the real CLI version. A passed floor check is therefore not
+// a proof of compatibility for unusual output formats.
 var versionPattern = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
 
 // versionCore matches the numeric major.minor.patch prefix used for the floor
