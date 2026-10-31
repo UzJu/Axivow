@@ -363,6 +363,7 @@ integrations:
   - `hook:install:project` / `hook:install:user`：版本 ≥ 3.0、`enabled` 且 scope 包含该层时 `supported`，否则 `unsupported` + reason（项目层无可用根时 reason 说明）
   - `hook:workspace_trust`：项目 hooks 是否在当前工作区加载，实机确认前标 `unknown`
   - `hook:runtime`：未收到首个事件时 `pending_review`；收到后 `supported`；版本不足 `unsupported`
+  - 线上映射：`pending_review` 不在 proto 能力枚举中，`toProtoCapabilities` 必须映射为 `CAPABILITY_STATE_UNKNOWN` 并在 reason 中写明“等待首个 Cursor hook 事件”；不新增 proto 枚举值（避免共享契约变更）。
   - `hook:enforce:<event>`（7 个）：actions `observe`、`block`；`preToolUse` 另加 `redact`；`ask` 标 `unsupported`
   - `hook:observe:<event>`（其余 14 个）：`observe`
   - `hook:surface:desktop`：`supported`；`hook:surface:cli`：`unknown`（逐事件实机确认前）；`hook:surface:cloud`：`unsupported`
