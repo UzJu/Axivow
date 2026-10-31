@@ -88,3 +88,27 @@ func TestInstalledPluginsBrokenMarksIncomplete(t *testing.T) {
 		t.Fatalf("安装记录不可读时应标记 installed_unknown: %+v", alpha.Metadata)
 	}
 }
+
+// TestInstalledPluginsDirectFormIgnoresMetadataKeys 验证无 plugins 包装时，
+// version/format 等元数据键不会被当成插件。
+func TestInstalledPluginsDirectFormIgnoresMetadataKeys(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".workbuddy")
+	writeFixture(t, filepath.Join(root, "plugins", "installed_plugins.json"),
+		`{"version":1,"format":"v2","alpha@market":{"version":"1.0.0"}}`)
+
+	snap := Discover(context.Background(), testOptions(home))
+	if !snap.Complete {
+		t.Fatal("合法 installed_plugins.json 不应使快照不完整")
+	}
+	plugins := findAssets(snap, inventory.AssetPlugin)
+	if len(plugins) != 1 {
+		t.Fatalf("插件资产数 = %d, want 1: %+v", len(plugins), plugins)
+	}
+	if plugins[0].Metadata["plugin"] != "alpha" {
+		t.Fatalf("plugin = %+v, want alpha", plugins[0].Metadata["plugin"])
+	}
+	if plugins[0].Version != "1.0.0" {
+		t.Fatalf("version = %q", plugins[0].Version)
+	}
+}

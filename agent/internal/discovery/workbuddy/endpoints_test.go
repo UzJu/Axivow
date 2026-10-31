@@ -156,3 +156,30 @@ func TestBrokenModelsJSONMarksIncomplete(t *testing.T) {
 		t.Fatalf("broken models permission_state = %s", broken.PermissionState)
 	}
 }
+
+// TestSensitiveModelKeysUseEnvWordBoundary 验证 `env` 只匹配独立词，不误伤
+// environment/envoy 这类普通键。
+func TestSensitiveModelKeysUseEnvWordBoundary(t *testing.T) {
+	for _, key := range []string{"env", "env_vars", "AWS_ENV", "api_key", "apiKeys", "headers"} {
+		if !isSensitiveModelKey(key) {
+			t.Errorf("%q 应视为敏感键", key)
+		}
+	}
+	for _, key := range []string{"environment", "envoy"} {
+		if isSensitiveModelKey(key) {
+			t.Errorf("%q 不应视为敏感键", key)
+		}
+	}
+}
+
+// TestModelsFromJSONKeepsEnvironmentContainer 验证 environment 容器下的模型
+// 仍会被发现，不会被敏感键规则整段跳过。
+func TestModelsFromJSONKeepsEnvironmentContainer(t *testing.T) {
+	entries, err := modelsFromJSON([]byte(`{"providers":{"environment":{"models":["demo-model"]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].name != "demo-model" {
+		t.Fatalf("entries = %+v, want demo-model", entries)
+	}
+}

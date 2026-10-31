@@ -304,6 +304,8 @@ func loadPluginEnablement(root string) pluginEnablement {
 
 // parseInstalledPluginsData 兼容两种 installed_plugins.json 形态：
 // {"plugins": {spec: entry}} 与直接 {spec: entry}。条目可以是对象或数组。
+// 无 plugins 包装时只接受值形如插件条目的键，避免把 version/format 等
+// 元数据键当成插件。
 func parseInstalledPluginsData(data []byte) (map[string]installedPlugin, bool) {
 	var envelope struct {
 		Plugins map[string]json.RawMessage `json:"plugins"`
@@ -315,7 +317,37 @@ func parseInstalledPluginsData(data []byte) (map[string]installedPlugin, bool) {
 	if err := json.Unmarshal(data, &direct); err != nil {
 		return nil, false
 	}
-	return decodeInstalledPlugins(direct), true
+	return decodeInstalledPlugins(filterPluginEntries(direct)), true
+}
+
+// filterPluginEntries 只保留值形如插件条目（JSON 对象或数组）的键。
+func filterPluginEntries(entries map[string]json.RawMessage) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(entries))
+	for spec, raw := range entries {
+		if strings.TrimSpace(spec) == "" || !looksLikePluginEntry(raw) {
+			continue
+		}
+		out[spec] = raw
+	}
+	return out
+}
+
+// looksLikePluginEntry 判断原始值是否是插件条目形态：对象或数组。
+func looksLikePluginEntry(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return false
+	}
+	switch trimmed[0] {
+	case '{':
+		var object map[string]json.RawMessage
+		return json.Unmarshal([]byte(trimmed), &object) == nil
+	case '[':
+		var list []json.RawMessage
+		return json.Unmarshal([]byte(trimmed), &list) == nil
+	default:
+		return false
+	}
 }
 
 func decodeInstalledPlugins(entries map[string]json.RawMessage) map[string]installedPlugin {

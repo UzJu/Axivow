@@ -87,3 +87,59 @@ func TestDataRootEvidence(t *testing.T) {
 		t.Fatalf("kind = %+v", asset.Metadata["kind"])
 	}
 }
+
+// TestInstallRecordsConfigDirEnvEvidence 验证配置目录环境变量只作为发现证据：
+// 记录名称、路径与存在性，但不改变安装目标、不创建数据根。
+func TestInstallRecordsConfigDirEnvEvidence(t *testing.T) {
+	home := t.TempDir()
+	configDir := t.TempDir()
+	missing := filepath.Join(t.TempDir(), "absent")
+
+	opts := testOptions(home)
+	opts.getenv = func(name string) string {
+		switch name {
+		case "CODEBUDDY_CONFIG_DIR":
+			return configDir
+		case "WORKBUDDY_DIR":
+			return missing
+		default:
+			return ""
+		}
+	}
+	snap := Discover(context.Background(), opts)
+	if !snap.Complete {
+		t.Fatal("环境变量证据读取成功时应为完整快照")
+	}
+
+	asset := findAsset(t, snap, inventory.AssetAgent, "workbuddy:install:config_dir_env")
+	if asset.Metadata["install_target"] != false {
+		t.Fatalf("install_target = %+v", asset.Metadata["install_target"])
+	}
+	paths, ok := asset.Metadata["config_dir_env"].(map[string]any)
+	if !ok {
+		t.Fatalf("config_dir_env = %#v", asset.Metadata["config_dir_env"])
+	}
+	if paths["CODEBUDDY_CONFIG_DIR"] != configDir || paths["WORKBUDDY_DIR"] != missing {
+		t.Fatalf("config_dir_env = %#v", paths)
+	}
+	if _, ok := paths["WORKBUDDY_CONFIG_DIR"]; ok {
+		t.Fatal("未设置的变量不应出现在 config_dir_env")
+	}
+	exists, ok := asset.Metadata["config_dir_exists"].(map[string]any)
+	if !ok {
+		t.Fatalf("config_dir_exists = %#v", asset.Metadata["config_dir_exists"])
+	}
+	if exists["CODEBUDDY_CONFIG_DIR"] != true {
+		t.Fatalf("已存在目录的 config_dir_exists = %#v", exists["CODEBUDDY_CONFIG_DIR"])
+	}
+	if exists["WORKBUDDY_DIR"] != false {
+		t.Fatalf("不存在目录的 config_dir_exists = %#v", exists["WORKBUDDY_DIR"])
+	}
+
+	// 环境变量不是安装目标：不得因此创建数据根或写入任何目录。
+	for _, root := range []string{".workbuddy", ".workbuddy-ai"} {
+		if _, err := os.Stat(filepath.Join(home, root)); !os.IsNotExist(err) {
+			t.Fatalf("发现过程不得创建数据根 %s: %v", root, err)
+		}
+	}
+}

@@ -34,6 +34,7 @@ func discoverProjectRoots(roots []string) ([]string, bool) {
 		}
 		for _, dir := range dirs {
 			if visited >= maxProjectTranscripts {
+				complete = false
 				break
 			}
 			if !dir.IsDir() {
@@ -46,6 +47,7 @@ func discoverProjectRoots(roots []string) ([]string, bool) {
 			}
 			for _, file := range files {
 				if visited >= maxProjectTranscripts {
+					complete = false
 					break
 				}
 				if file.IsDir() || !strings.HasSuffix(strings.ToLower(file.Name()), ".jsonl") {

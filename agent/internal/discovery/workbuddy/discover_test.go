@@ -19,6 +19,8 @@ func testOptions(home string, workspaces ...string) Options {
 		Workspaces: workspaces,
 		// 空切片表示测试不扫描宿主真实安装。
 		installGlobs: []string{},
+		// 隔离宿主的 WorkBuddy 环境变量，避免影响发现结果。
+		getenv: func(string) string { return "" },
 	}
 }
 

@@ -299,6 +299,22 @@ func TestWorkBuddyUninstallLeavesNoResidue(t *testing.T) {
 	}
 }
 
+// TestWorkBuddyInstallRejectsInvalidTimeout 验证超出 1–120 秒的超时不会写入
+// settings.json，也不会被静默替换为默认值。
+func TestWorkBuddyInstallRejectsInvalidTimeout(t *testing.T) {
+	for _, timeout := range []int{-1, 0, 121} {
+		home := t.TempDir()
+		statePath := filepath.Join(home, ".axivow", "workbuddy-integration.json")
+		err := workbuddy.Install(home, testExePath, testConfigPath, statePath, timeout)
+		if !errors.Is(err, workbuddy.ErrInvalidHookTimeout) {
+			t.Fatalf("timeout=%d 错误 = %v, want ErrInvalidHookTimeout", timeout, err)
+		}
+		if _, statErr := os.Stat(statePath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("timeout=%d 时不得写入状态文件: %v", timeout, statErr)
+		}
+	}
+}
+
 // TestWorkBuddyInstallWithoutProductCreatesNothing 验证没有 WorkBuddy 数据根时
 // 安装返回产品未安装，并且不创建目录或状态文件。
 func TestWorkBuddyInstallWithoutProductCreatesNothing(t *testing.T) {

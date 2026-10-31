@@ -3,11 +3,18 @@ package workbuddy
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter/installfile"
+)
+
+// Hook timeout 范围与 integrations.workbuddy.hook_timeout_seconds 的校验一致。
+const (
+	minHookTimeoutSeconds = 1
+	maxHookTimeoutSeconds = 120
 )
 
 // IntegrationState is the Axivow-owned record of a WorkBuddy hooks install.
@@ -37,9 +44,15 @@ func NewIntegrationState(home string, paths []string) IntegrationState {
 // ErrProductNotInstalled 表示两个数据根都不存在；不得创建目录，也不得报告已安装。
 var ErrProductNotInstalled = errors.New("未发现 WorkBuddy 数据目录，产品未安装")
 
+// ErrInvalidHookTimeout 表示配置的 Hook 超时超出可写入 settings.json 的范围。
+var ErrInvalidHookTimeout = errors.New("WorkBuddy Hook 超时必须在 1–120 秒之间")
+
 // Install 遍历已存在的数据根，确保 Hook 未被禁用后增量安装 Axivow Hook，
 // 最后写入 Axivow 自有状态文件。两个数据根都存在时都会安装。
 func Install(home, exePath, configPath, statePath string, timeoutSeconds int) error {
+	if timeoutSeconds < minHookTimeoutSeconds || timeoutSeconds > maxHookTimeoutSeconds {
+		return fmt.Errorf("%w：收到 %d", ErrInvalidHookTimeout, timeoutSeconds)
+	}
 	paths := ExistingSettingsPaths(home)
 	if len(paths) == 0 {
 		return ErrProductNotInstalled

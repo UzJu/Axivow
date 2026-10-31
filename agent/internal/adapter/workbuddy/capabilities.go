@@ -32,7 +32,7 @@ var unregisteredEvents = []string{
 //   - hook:install：数据根存在且 disableAllHooks 未启用即为 supported，表示
 //     “可安装条件满足”，不要求已写入 Axivow 条目；未发现数据根为 unknown；
 //     被禁用为 unsupported。
-//   - hook:runtime：首个真实 hook 事件到达前始终为 unknown。
+//   - hook:runtime：当前版本恒为 unknown；纯能力探测不读取 spool。
 //   - hook:<Event>：事件语义已验证且已存在 Axivow handler 才为 supported；
 //     否则为 unknown；被禁用为 unsupported。
 func Capabilities(home string) []adapter.Capability {
@@ -70,8 +70,8 @@ func Capabilities(home string) []adapter.Capability {
 	}
 	caps = append(caps,
 		adapter.Capability{Name: "hook:install", State: installState, Reason: blocked, ProductVersion: version, Surface: "desktop"},
-		// 首个事件到达前没有本地证据可证明运行面工作。
-		adapter.Capability{Name: "hook:runtime", State: adapter.CapabilityUnknown, Reason: "等待首个 hook 事件", ProductVersion: version, Surface: "desktop"},
+		// 当前版本恒为 unknown：能力探测不读取 spool，无法证明运行面工作。
+		adapter.Capability{Name: "hook:runtime", State: adapter.CapabilityUnknown, Reason: "当前版本恒为 unknown：能力探测不读取 spool", ProductVersion: version, Surface: "desktop"},
 	)
 
 	for _, event := range ManagedEvents {
