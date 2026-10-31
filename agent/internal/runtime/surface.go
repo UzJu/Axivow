@@ -21,6 +21,8 @@ func DetectSurfaceFor(product string) string {
 		return detectClaudeCodeSurface()
 	case "codex":
 		return detectCodexSurface()
+	case "qoder", "qoder-cn":
+		return detectQoderSurface()
 	default:
 		return "unknown"
 	}
@@ -50,6 +52,16 @@ func detectClaudeCodeSurface() string {
 // TERM_PROGRAM=vscode 表示 hook 可能由嵌入 IDE 的终端触发，该表面未验证，
 // 因此返回 unknown 而不是 cli。
 func detectCodexSurface() string {
+	if os.Getenv("TERM_PROGRAM") == "vscode" {
+		return "unknown"
+	}
+	return "cli"
+}
+
+// detectQoderSurface 只承认已验证的 CLI 表面。Qoder GUI/IDE 声称与 CLI hooks
+// 兼容但本 adapter 未覆盖；嵌入式终端信号出现时返回 unknown，不以 CLI 能力
+// 代表 GUI 表面。
+func detectQoderSurface() string {
 	if os.Getenv("TERM_PROGRAM") == "vscode" {
 		return "unknown"
 	}

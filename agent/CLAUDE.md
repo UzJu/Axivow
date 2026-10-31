@@ -40,6 +40,9 @@
 - `internal/adapter/` 定义通用描述、安装实例、能力状态、事件信封和 adapter 注册表；产品特定接入放在 `internal/adapter/<product>/`。`internal/adapter/claudecode/` 目前只注册 Claude Code 元数据，生命周期标注 `scaffold`。
 - `internal/adapter/codex/` 负责 Codex 只读资产发现与用户级 hook 接入：以增量方式维护 `$CODEX_HOME/hooks.json` 中命令含 `--managed-by axivow` 的 command handler，保留用户条目、`description` 与其他顶层字段；安装前读取 `config.toml` 与托管 `requirements.toml` 判断 hooks 是否被禁用，安装后在 `codex-integration.json` 记录期望命令指纹、`trust_required` 与完整性状态。信任状态只读取 `[hooks.state]`，绝不写 `trusted_hash`。
 - `integrations.codex` 控制 Codex 接入安装：`enabled=false` 只跳过安装（卸载始终清理自有条目），`hook_timeout_seconds`（1–120，默认 10）与 `hook_timeout_short_seconds`（1–3，默认 3，用于 `SessionEnd`/`Interrupt`）写入每个 handler 的 `timeout`。
+- `internal/adapter/qoder/` 负责 Qoder CLI 国际版（`qoder`）与国内版（`qoder-cn`）：以 `Variant` 参数化命令、配置目录（`~/.qoder` / `~/.qoder-cn`）与环境变量前缀；逐用户增量维护 `<configDir>/settings.json` 中命令含 `--managed-by axivow` 且 `--agent <product>` 的 exec-form command handler，保留注释、用户条目与键顺序；损坏 JSON 绝不覆盖。契约见 [`docs/architecture/qoder-adapter-hooks.md`](../docs/architecture/qoder-adapter-hooks.md)。
+- `integrations.qoder` 与 `integrations.qoder_cn` 分别控制两个 Qoder 变体：`enabled=false` 只跳过安装（卸载始终清理），`config_dir` 是可选绝对路径覆盖，`hook_timeout_seconds`（1–120，默认 10）写入每个 handler 的 `timeout`。安装按 `discovery.user_homes_glob` 枚举的每个真实用户 home 分别执行，失败只影响该用户实例。
+- Qoder 的 `PreToolUse` 只在 `acceptEdits`/`bypassPermissions` 下允许 redact 改写；其余事件只观察。`disableAllHooks`、`hooksConfig.enabled=false`、`hooksConfig.headlessFastMode` 等旁路只检测并上报，不修改用户配置。
 - `mods/claude-code/` 当前仅有设计说明；后续 JS/TS 插件源代码、清单、构建与签名资源归此目录管理，并与 Go Agent 统一版本和卸载生命周期。
 - `internal/{discovery,runtime,transport,spool}/` 目前为职责占位包；不应仅因目录存在就推断相关能力已经工作。
 - Agent 配置样例位于仓库根目录 `configs/agent.yaml`；入口已通过 `--config` 加载 YAML，缺文件、未知字段或非法 endpoint 都会使启动失败。

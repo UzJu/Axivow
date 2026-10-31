@@ -26,7 +26,9 @@ type Config struct {
 // IntegrationsConfig holds per-product install switches and hook budgets. Each
 // product owns its own block so a change to one never implies another.
 type IntegrationsConfig struct {
-	Codex CodexIntegrationConfig `yaml:"codex"`
+	Codex   CodexIntegrationConfig `yaml:"codex"`
+	Qoder   QoderIntegrationConfig `yaml:"qoder"`
+	QoderCN QoderIntegrationConfig `yaml:"qoder_cn"`
 }
 
 // CodexIntegrationConfig controls Codex hooks.json installation. Enabled is a
@@ -44,6 +46,22 @@ type CodexIntegrationConfig struct {
 // IsEnabled reports whether Codex integration installation is enabled; the
 // absent key defaults to enabled.
 func (c CodexIntegrationConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// QoderIntegrationConfig controls one Qoder CLI variant (international qoder or
+// CN qoder-cn). Enabled is a pointer so a missing key means enabled.
+type QoderIntegrationConfig struct {
+	Enabled *bool `yaml:"enabled"`
+	// ConfigDir overrides the product configuration directory (must be
+	// absolute). Empty resolves QODER_CONFIG_DIR / ~/.qoder(-cn) per user.
+	ConfigDir string `yaml:"config_dir"`
+	// HookTimeoutSeconds bounds every installed hook handler (1..120 seconds).
+	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
+}
+
+// IsEnabled reports whether installation for this Qoder variant is enabled.
+func (c QoderIntegrationConfig) IsEnabled() bool {
 	return c.Enabled == nil || *c.Enabled
 }
 
@@ -225,6 +243,12 @@ func (c *Config) applyDefaults() {
 	if c.Integrations.Codex.HookTimeoutShortSeconds == 0 {
 		c.Integrations.Codex.HookTimeoutShortSeconds = 3
 	}
+	if c.Integrations.Qoder.HookTimeoutSeconds == 0 {
+		c.Integrations.Qoder.HookTimeoutSeconds = 10
+	}
+	if c.Integrations.QoderCN.HookTimeoutSeconds == 0 {
+		c.Integrations.QoderCN.HookTimeoutSeconds = 10
+	}
 }
 
 func resolve(base, p string) string {
@@ -293,6 +317,20 @@ func (c Config) Validate() error {
 	}
 	if err := validateRange("integrations.codex.hook_timeout_short_seconds", c.Integrations.Codex.HookTimeoutShortSeconds, 1, 3); err != nil {
 		return err
+	}
+	if err := validateRange("integrations.qoder.hook_timeout_seconds", c.Integrations.Qoder.HookTimeoutSeconds, 1, 120); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.qoder_cn.hook_timeout_seconds", c.Integrations.QoderCN.HookTimeoutSeconds, 1, 120); err != nil {
+		return err
+	}
+	for name, dir := range map[string]string{
+		"integrations.qoder.config_dir":    c.Integrations.Qoder.ConfigDir,
+		"integrations.qoder_cn.config_dir": c.Integrations.QoderCN.ConfigDir,
+	} {
+		if dir != "" && !filepath.IsAbs(dir) {
+			return fmt.Errorf("%s 必须是绝对路径，实际 %q", name, dir)
+		}
 	}
 	return nil
 }

@@ -1,0 +1,152 @@
+package qoder
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	goruntime "runtime"
+	"strings"
+	"time"
+
+	"github.com/UzJu/Axivow/agent/internal/adapter"
+)
+
+const (
+	adapterVersion = "0.1.0"
+	versionTimeout = 3 * time.Second
+	versionMaxLen  = 64
+)
+
+// versionPattern extracts a semver-ish version from `<command> --version`.
+var versionPattern = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
+
+// Adapter 是一个 Qoder CLI 变体的产品描述入口。
+type Adapter struct {
+	Variant Variant
+}
+
+// New 返回指定变体的 adapter。
+func New(v Variant) *Adapter { return &Adapter{Variant: v} }
+
+func (a *Adapter) Descriptor() adapter.Descriptor {
+	return adapter.Descriptor{
+		ID:          a.Variant.ProductID,
+		DisplayName: a.Variant.DisplayName,
+		Lifecycle:   adapter.LifecyclePreview,
+		Version:     adapterVersion,
+	}
+}
+
+// ConfigDir resolves the Qoder configuration directory for one user home.
+// explicit (YAML) wins; the product's own environment variable is honored only
+// for the current user's home because Qoder itself uses it; otherwise the
+// per-variant default directory under home applies.
+func ConfigDir(home, explicit string, v Variant) string {
+	if explicit = strings.TrimSpace(explicit); explicit != "" {
+		return filepath.Clean(explicit)
+	}
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if current, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == filepath.Clean(current) {
+		if env := strings.TrimSpace(os.Getenv(v.ConfigEnv)); env != "" {
+			return filepath.Clean(env)
+		}
+	}
+	return filepath.Join(home, v.ConfigDirName)
+}
+
+// SettingsPath returns the Qoder settings.json path inside a config directory.
+func SettingsPath(configDir string) string {
+	return filepath.Join(configDir, "settings.json")
+}
+
+// StatePath returns the Axivow-owned integration state file for this variant.
+func StatePath(configDir string) string {
+	return filepath.Join(configDir, "qoder-integration.json")
+}
+
+// InstanceID is a stable identifier for one variant installation in a user
+// home. It never merges with the other Qoder variant or another product.
+func InstanceID(home string, v Variant) string {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(home) + "|" + v.id()))
+	return v.id() + "-" + hex.EncodeToString(sum[:8])
+}
+
+// DetectVersion probes one variant's CLI version with a short timeout. A
+// missing binary or unparseable output returns ("", reason) rather than a
+// guessed value.
+func DetectVersion(home string, v Variant) (string, string) {
+	path, reason := resolveBinary(home, v)
+	if path == "" {
+		return "", reason
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return "", "无法执行 " + v.id() + " --version（未安装或不在 PATH）"
+	}
+	if m := versionPattern.FindString(string(out)); m != "" {
+		return m, ""
+	}
+	line := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
+	if r := []rune(line); len(r) > versionMaxLen {
+		line = string(r[:versionMaxLen])
+	}
+	if line == "" {
+		return "", v.id() + " --version 输出为空"
+	}
+	return "", v.id() + " --version 输出中没有版本号"
+}
+
+// BinaryPath resolves one variant's CLI path for a user home. It is exported
+// for discovery, which must report the same per-user install a machine service
+// would execute.
+func BinaryPath(home string, v Variant) (string, string) {
+	return resolveBinary(home, v)
+}
+
+// resolveBinary finds one variant's CLI. A machine service running as root
+// must also find a user-local install, so PATH resolution is followed by the
+// usual per-user and system locations for each command name.
+func resolveBinary(home string, v Variant) (string, string) {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	for _, name := range v.Commands {
+		if path, err := exec.LookPath(name); err == nil && path != "" {
+			return path, ""
+		}
+	}
+	dirs := []string{
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".npm-global", "bin"),
+		filepath.Join(home, ".bun", "bin"),
+	}
+	if goruntime.GOOS == "windows" {
+		dirs = append(dirs,
+			filepath.Join(home, "AppData", "Local", "Programs", "qoder"),
+			`C:\Program Files\Qoder`,
+		)
+	} else {
+		dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
+	}
+	for _, dir := range dirs {
+		for _, name := range v.Commands {
+			for _, candidate := range []string{filepath.Join(dir, name), filepath.Join(dir, name+".exe")} {
+				if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+					return candidate, ""
+				}
+			}
+		}
+	}
+	return "", "未在 PATH 或用户目录中发现 " + v.id() + " CLI"
+}

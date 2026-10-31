@@ -228,6 +228,10 @@ func productDisplayName(agentProduct string) string {
 		return "Claude Code"
 	case "codex":
 		return "Codex"
+	case "qoder":
+		return "Qoder CLI"
+	case "qoder-cn":
+		return "Qoder CLI（国内版）"
 	default:
 		return ""
 	}
