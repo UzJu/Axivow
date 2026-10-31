@@ -1,0 +1,13 @@
+{
+  "session_id": "fixture-session-0001",
+  "transcript_path": "~/.workbuddy/projects/-Users-fixture-demo/fixture-session-0001.jsonl",
+  "cwd": "/Users/fixture/demo",
+  "permission_mode": "default",
+  "generation_id": "gen-fixture-0001",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_use_id": "toolu_fixture_0001",
+  "tool_input": {
+    "command": "cat ~/.aws/credentials"
+  }
+}
