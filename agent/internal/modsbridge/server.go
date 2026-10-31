@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,6 +45,18 @@ type event struct {
 	payload []byte
 }
 
+// Stats 是桥接请求与丢弃计数快照，用于观察高频事件、队列满和拒绝原因。
+type Stats struct {
+	Accepted             uint64
+	RejectedMethod       uint64
+	RejectedUnauthorised uint64
+	RejectedUnknownEvent uint64
+	RejectedBodyTooLarge uint64
+	RejectedBadBody      uint64
+	RejectedQueueFull    uint64
+	RejectedClosed       uint64
+}
+
 // Server 是运行中的 loopback 桥接。
 type Server struct {
 	ln         net.Listener
@@ -57,11 +70,34 @@ type Server struct {
 	done  chan struct{}
 	wg    sync.WaitGroup
 
+	accepted             atomic.Uint64
+	rejectedMethod       atomic.Uint64
+	rejectedUnauthorised atomic.Uint64
+	rejectedUnknownEvent atomic.Uint64
+	rejectedBodyTooLarge atomic.Uint64
+	rejectedBadBody      atomic.Uint64
+	rejectedQueueFull    atomic.Uint64
+	rejectedClosed       atomic.Uint64
+
 	closeOnce sync.Once
 	closeErr  error
 
 	serveMu  sync.Mutex
 	serveErr error
+}
+
+// Stats 返回当前请求与丢弃计数；计数只增不减，供健康检查或日志采样。
+func (s *Server) Stats() Stats {
+	return Stats{
+		Accepted:             s.accepted.Load(),
+		RejectedMethod:       s.rejectedMethod.Load(),
+		RejectedUnauthorised: s.rejectedUnauthorised.Load(),
+		RejectedUnknownEvent: s.rejectedUnknownEvent.Load(),
+		RejectedBodyTooLarge: s.rejectedBodyTooLarge.Load(),
+		RejectedBadBody:      s.rejectedBadBody.Load(),
+		RejectedQueueFull:    s.rejectedQueueFull.Load(),
+		RejectedClosed:       s.rejectedClosed.Load(),
+	}
 }
 
 // Start 启动只绑定 loopback 的 HTTP 桥接。端口为 0 时由系统分配，
@@ -181,21 +217,25 @@ func (s *Server) invokeSink(ev event) {
 
 func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
+		s.rejectedMethod.Add(1)
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "Mods bridge 只接受 POST", http.StatusMethodNotAllowed)
 		return
 	}
 	if !s.authorised(r) {
+		s.rejectedUnauthorised.Add(1)
 		w.Header().Set("WWW-Authenticate", `Bearer realm="axivow-mods-bridge"`)
 		http.Error(w, "缺少或无效的 Mods capability", http.StatusUnauthorized)
 		return
 	}
 	name := strings.TrimPrefix(r.URL.Path, ModsPath+"/")
 	if name == "" || strings.Contains(name, "/") {
+		s.rejectedUnknownEvent.Add(1)
 		http.Error(w, "未知 Mods 事件路由", http.StatusNotFound)
 		return
 	}
 	if !IsKnownEvent(name) {
+		s.rejectedUnknownEvent.Add(1)
 		http.Error(w, "未知 Mods 事件: "+name, http.StatusNotFound)
 		return
 	}
@@ -205,25 +245,31 @@ func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
+			s.rejectedBodyTooLarge.Add(1)
 			http.Error(w, fmt.Sprintf("Mods 事件 body 超过 %d 字节", s.maxBody), http.StatusRequestEntityTooLarge)
 			return
 		}
+		s.rejectedBadBody.Add(1)
 		http.Error(w, "读取 Mods 事件 body 失败", http.StatusInternalServerError)
 		return
 	}
 	if len(payload) == 0 {
 		payload = []byte("{}")
 	} else if !json.Valid(payload) {
+		s.rejectedBadBody.Add(1)
 		http.Error(w, "Mods 事件 body 必须是合法 JSON", http.StatusBadRequest)
 		return
 	}
 
 	select {
 	case s.queue <- event{name: name, payload: payload}:
+		s.accepted.Add(1)
 		w.WriteHeader(http.StatusAccepted)
 	case <-s.done:
+		s.rejectedClosed.Add(1)
 		http.Error(w, "Mods bridge 已关闭", http.StatusServiceUnavailable)
 	default:
+		s.rejectedQueueFull.Add(1)
 		http.Error(w, "Mods bridge 事件队列已满", http.StatusServiceUnavailable)
 	}
 }

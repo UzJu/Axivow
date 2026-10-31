@@ -1,0 +1,126 @@
+// Package installfile 提供 Hook 安装器共享的受锁原子文件更新。
+//
+// Update 组合了原有的锁、写前备份、临时文件 + rename 原子替换和备份清理
+// 语义，使 Claude Code 与 Codex 安装器对同一文件采用一致的并发与失败行为。
+package installfile
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+const (
+	// lockSuffix 追加在目标路径后形成锁文件路径；保持与既有 Claude 安装器一致。
+	lockSuffix = ".axivow.lock"
+	// 锁等待上限：40 次 × 50ms = 2s。
+	lockAttempts = 40
+	lockInterval = 50 * time.Millisecond
+	// tempPattern 是原子写入临时文件的前缀模式。
+	tempPattern = ".axivow-settings-*"
+	// backupTimeFormat 生成 path+".axivow.<UTC时间戳>.bak" 中的时间戳。
+	backupTimeFormat = "20060102T150405.000000000"
+)
+
+// Update 在目标文件的排他锁内执行读-改-写。
+//
+// 语义：
+//   - 锁文件为 path+".axivow.lock"，最多等待 2s；
+//   - 文件不存在时向 mutate 传入 nil；mutate 返回 nil 表示不创建文件；
+//   - mutate 返回错误时不触碰原文件；
+//   - 内容未变化时不做任何写入（与原安装器的 changed 判定一致）；
+//   - 写入前把原内容备份为 path+".axivow.<UTC时间戳>.bak"，沿用原文件权限；
+//   - 先写同目录临时文件再 rename，失败不会留下半写目标文件。
+func Update(path string, mutate func(original []byte) ([]byte, error)) error {
+	unlock, err := acquireLock(path + lockSuffix)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	original, err := os.ReadFile(path)
+	exists := err == nil
+	if errors.Is(err, os.ErrNotExist) {
+		original = nil
+	} else if err != nil {
+		return err
+	}
+
+	updated, err := mutate(original)
+	if err != nil {
+		return err
+	}
+	if updated == nil {
+		return nil
+	}
+	if exists && bytes.Equal(updated, original) {
+		return nil
+	}
+	return writeAtomic(path, original, exists, updated)
+}
+
+// RemoveOwnedBackups 只删除本安装器创建的 path+".axivow.*.bak" 备份。
+func RemoveOwnedBackups(path string) {
+	matches, _ := filepath.Glob(path + ".axivow.*.bak")
+	for _, match := range matches {
+		_ = os.Remove(match)
+	}
+}
+
+// acquireLock 以 O_EXCL 创建锁文件来串行化对同一安装目标的并发写入。
+func acquireLock(path string) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	for i := 0; i < lockAttempts; i++ {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(path) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		time.Sleep(lockInterval)
+	}
+	return nil, errors.New("等待设置文件锁超时")
+}
+
+// writeAtomic 写前备份，通过同目录临时文件 + rename 原子替换目标文件。
+func writeAtomic(path string, original []byte, exists bool, updated []byte) error {
+	mode := os.FileMode(0o600)
+	if exists {
+		if info, err := os.Stat(path); err == nil {
+			mode = info.Mode().Perm()
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if exists {
+		backup := path + ".axivow." + time.Now().UTC().Format(backupTimeFormat) + ".bak"
+		if err := os.WriteFile(backup, original, mode); err != nil {
+			return err
+		}
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), tempPattern)
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(updated); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}

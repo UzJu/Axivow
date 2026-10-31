@@ -1,12 +1,13 @@
-import { LogoutOutlined, UserOutlined } from '@ant-design/icons';
 import type { Settings as LayoutSettings } from '@ant-design/pro-components';
 import type { RequestConfig, RunTimeLayoutConfig } from '@umijs/max';
 import { history, Link } from '@umijs/max';
-import { App as AntApp, Dropdown } from 'antd';
+import { App as AntApp } from 'antd';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
-import { currentUser as queryCurrentUser, getCsrfToken, outLogin } from '@/services/ant-design-pro/api';
+import UserMenu from '@/components/UserMenu';
+import { getCsrfToken, outLogin } from '@/services/ant-design-pro/api';
 import type { CurrentUser } from '@/services/ant-design-pro/api';
+import { fetchCurrentUser } from '@/services/axivow/identity';
 import { errorConfig } from './requestErrorConfig';
 
 dayjs.extend(relativeTime);
@@ -24,7 +25,7 @@ export async function getInitialState(): Promise<{
 }> {
   const fetchUserInfo = async () => {
     try {
-      return await queryCurrentUser({ skipErrorHandler: true });
+      return await fetchCurrentUser({ skipErrorHandler: true });
     } catch {
       const { pathname, search, hash } = history.location;
       history.replace(`${loginPath}?redirect=${encodeURIComponent(pathname + search + hash)}`);
@@ -41,6 +42,27 @@ export async function getInitialState(): Promise<{
 
 export const layout: RunTimeLayoutConfig = ({ initialState, setInitialState }) => {
   const currentUser = initialState?.currentUser;
+
+  const handleLogout = async () => {
+    try {
+      await outLogin();
+    } catch {
+      // 会话可能已失效；仍然回到登录页。
+    }
+    setInitialState((s) => ({ ...s, currentUser: undefined }));
+    history.replace(loginPath);
+  };
+
+  // 改密会轮换会话与 CSRF token，刷新当前用户以恢复后续写操作。
+  const refreshCurrentUser = async () => {
+    try {
+      const current = await fetchCurrentUser({ skipErrorHandler: true });
+      setInitialState((s) => ({ ...s, currentUser: current }));
+    } catch {
+      // 保留旧状态；下一次导航会重新拉取。
+    }
+  };
+
   return {
     title: 'Axivow',
     logo: '/logo-mark.webp',
@@ -49,27 +71,13 @@ export const layout: RunTimeLayoutConfig = ({ initialState, setInitialState }) =
     menuItemRender: (item, dom) => (item.path ? <Link to={item.path}>{dom}</Link> : dom),
     actionsRender: () => [],
     avatarProps: {
-      icon: <UserOutlined />,
-      title: currentUser?.username,
-      render: (_props, dom) => (
-        <Dropdown
-          menu={{
-            items: [
-              {
-                key: 'logout',
-                icon: <LogoutOutlined />,
-                label: '退出登录',
-                onClick: async () => {
-                  await outLogin();
-                  setInitialState((s) => ({ ...s, currentUser: undefined }));
-                  history.replace(loginPath);
-                },
-              },
-            ],
-          }}
-        >
-          {dom}
-        </Dropdown>
+      title: currentUser?.display_name || currentUser?.username,
+      render: () => (
+        <UserMenu
+          user={currentUser}
+          onLogout={handleLogout}
+          onPasswordChanged={refreshCurrentUser}
+        />
       ),
     },
     onPageChange: () => {

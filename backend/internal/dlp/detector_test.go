@@ -1,0 +1,259 @@
+package dlp
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestBuiltinDetectors(t *testing.T) {
+	detectors := BuiltinDetectors()
+	if len(detectors) != 6 {
+		t.Fatalf("内置检测器数量 = %d，期望 6", len(detectors))
+	}
+	want := map[string]string{
+		"secret.api_key":      `(sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,})`,
+		"secret.private_key":  `(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`,
+		"credential.password": `(?i)(password|passwd|secret|token)\s*[:=]\s*["']?[^\s"']{8,}["']?`,
+		"pii.email":           `[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`,
+		"pii.phone":           `(?:\+?\d{1,3}[ -]?)?(?:\d[ -]?){7,14}\d`,
+		"pii.credit_card":     `(?:\d[ -]?){12,18}\d`,
+	}
+	for _, d := range detectors {
+		if want[d.Category] != d.Pattern {
+			t.Errorf("分类 %s 的正则 = %q，期望 %q", d.Category, d.Pattern, want[d.Category])
+		}
+		if !d.Enabled || !d.Builtin {
+			t.Errorf("分类 %s 必须是 Enabled/Builtin", d.Category)
+		}
+	}
+	if err := ValidateDetectors(detectors); err != nil {
+		t.Fatalf("内置检测器应通过校验: %v", err)
+	}
+	// 返回值是副本，修改不影响包内状态。
+	detectors[0].Pattern = "x"
+	if BuiltinDetectors()[0].Pattern == "x" {
+		t.Fatal("BuiltinDetectors 应返回副本")
+	}
+}
+
+func TestMergeBuiltins(t *testing.T) {
+	merged, err := MergeBuiltins([]Detector{
+		{Category: "pii.email", Name: "自定义邮箱", Pattern: `\b\S+@\S+\b`, Validator: "none", Enabled: false},
+		{Category: "pii.ipv4", Name: "IPv4 地址", Description: "检测 IPv4", Pattern: `\b\d{1,3}(\.\d{1,3}){3}\b`, Validator: "none", Enabled: true},
+	})
+	if err != nil {
+		t.Fatalf("MergeBuiltins: %v", err)
+	}
+	if len(merged) != 7 {
+		t.Fatalf("合并后数量 = %d，期望 7", len(merged))
+	}
+	for i := 1; i < len(merged); i++ {
+		if merged[i-1].Category >= merged[i].Category {
+			t.Fatalf("结果未按 category 排序: %q >= %q", merged[i-1].Category, merged[i].Category)
+		}
+	}
+	byCategory := map[string]Detector{}
+	for _, d := range merged {
+		byCategory[d.Category] = d
+	}
+	email := byCategory["pii.email"]
+	if email.Pattern != `\b\S+@\S+\b` || email.Name != "自定义邮箱" || email.Enabled || !email.Builtin {
+		t.Fatalf("内置分类覆盖结果不符合预期: %+v", email)
+	}
+	ipv4 := byCategory["pii.ipv4"]
+	if ipv4.Builtin || !ipv4.Enabled {
+		t.Fatalf("新增分类 Builtin 必须为 false: %+v", ipv4)
+	}
+}
+
+func TestMergeBuiltinsRejectsInvalid(t *testing.T) {
+	cases := []struct {
+		name   string
+		custom []Detector
+	}{
+		{"非法正则", []Detector{{Category: "pii.email", Pattern: `(unclosed`, Validator: "none", Enabled: true}}},
+		{"非法分类", []Detector{{Category: "PII.Email", Pattern: `x`, Validator: "none", Enabled: true}}},
+		{"非法 validator", []Detector{{Category: "pii.email", Pattern: `x`, Validator: "iban", Enabled: true}}},
+		{"重复分类", []Detector{
+			{Category: "pii.ipv4", Pattern: `x`, Validator: "none", Enabled: true},
+			{Category: "pii.ipv4", Pattern: `y`, Validator: "none", Enabled: true},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := MergeBuiltins(tc.custom); err == nil {
+				t.Fatal("应被拒绝")
+			}
+		})
+	}
+}
+
+func TestValidateDetectorLimits(t *testing.T) {
+	tooMany := make([]Detector, 101)
+	for i := range tooMany {
+		tooMany[i] = Detector{Category: "x.y", Pattern: "a", Validator: "none"}
+	}
+	if err := ValidateDetectors(tooMany); err == nil {
+		t.Fatal("超过 100 个检测器应被拒绝")
+	}
+	longPattern := strings.Repeat("a", 513)
+	if err := ValidateDetectors([]Detector{{Category: "x.y", Pattern: longPattern}}); err == nil {
+		t.Fatal("超长正则应被拒绝")
+	}
+}
+
+func TestTestPattern(t *testing.T) {
+	sample, counter, err := TestPattern(`\b\d{3}-\d{4}\b`, "电话 555-1234", "没有号码")
+	if err != nil {
+		t.Fatalf("TestPattern: %v", err)
+	}
+	if !sample || counter {
+		t.Fatalf("sampleMatches=%v counterMatches=%v，期望 true/false", sample, counter)
+	}
+	if _, _, err := TestPattern(`(unclosed`, "", ""); err == nil {
+		t.Fatal("非法正则应返回错误")
+	}
+}
+
+func validDetectors() []Detector {
+	return BuiltinDetectors()
+}
+
+func TestValidateConfig(t *testing.T) {
+	detectors := validDetectors()
+	valid := []Rule{{ID: "mask-emails", Priority: 100, Event: "UserPromptSubmit", Field: "prompt", Detector: "pii.email", Action: "deny"}}
+	if err := ValidateConfig(ModeObserve, detectors, valid); err != nil {
+		t.Fatalf("合法规则被拒绝: %v", err)
+	}
+	if err := ValidateConfig(ModeBlock, detectors, valid); err != nil {
+		t.Fatalf("合法 Block 规则被拒绝: %v", err)
+	}
+	blockRedact := Rule{ID: "redact-tool", Priority: 10, Event: "PreToolUse", Field: "tool_input", Detector: "secret.api_key", Action: "redact"}
+	if err := ValidateConfig(ModeBlock, detectors, []Rule{blockRedact}); err != nil {
+		t.Fatalf("合法改写规则被拒绝: %v", err)
+	}
+
+	disabled := validDetectors()
+	for i := range disabled {
+		if disabled[i].Category == "pii.email" {
+			disabled[i].Enabled = false
+		}
+	}
+
+	cases := []struct {
+		name      string
+		mode      string
+		detectors []Detector
+		rules     []Rule
+	}{
+		{"非法 mode", "audit", detectors, nil},
+		{"空规则 id", ModeObserve, detectors, []Rule{{ID: "", Event: "UserPromptSubmit", Detector: "pii.email", Action: "deny"}}},
+		{"重复规则 id", ModeObserve, detectors, []Rule{
+			{ID: "a", Event: "UserPromptSubmit", Detector: "pii.email", Action: "deny"},
+			{ID: "a", Event: "PreToolUse", Detector: "pii.email", Action: "deny"},
+		}},
+		{"未知事件", ModeObserve, detectors, []Rule{{ID: "a", Event: "NotAnEvent", Detector: "pii.email", Action: "deny"}}},
+		{"未知检测器", ModeObserve, detectors, []Rule{{ID: "a", Event: "UserPromptSubmit", Detector: "pii.iban", Action: "deny"}}},
+		{"禁用检测器", ModeObserve, disabled, []Rule{{ID: "a", Event: "UserPromptSubmit", Detector: "pii.email", Action: "deny"}}},
+		{"非法 action", ModeObserve, detectors, []Rule{{ID: "a", Event: "UserPromptSubmit", Detector: "pii.email", Action: "allow"}}},
+		{"负 priority", ModeObserve, detectors, []Rule{{ID: "a", Priority: -1, Event: "UserPromptSubmit", Detector: "pii.email", Action: "deny"}}},
+		{"Block 非同步事件 deny", ModeBlock, detectors, []Rule{{ID: "a", Event: "PostToolUse", Detector: "pii.email", Action: "deny"}}},
+		{"Block 改写非 PreToolUse", ModeBlock, detectors, []Rule{{ID: "a", Event: "UserPromptSubmit", Detector: "pii.email", Action: "redact"}}},
+		{"Block 改写非 tool_input", ModeBlock, detectors, []Rule{{ID: "a", Event: "PreToolUse", Field: "cwd", Detector: "pii.email", Action: "redact"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateConfig(tc.mode, tc.detectors, tc.rules); err == nil {
+				t.Fatal("应被拒绝")
+			}
+		})
+	}
+}
+
+func TestRenderParseRoundTrip(t *testing.T) {
+	merged, err := MergeBuiltins(nil)
+	if err != nil {
+		t.Fatalf("MergeBuiltins: %v", err)
+	}
+	rules := []Rule{
+		{ID: "deny-api-keys", Priority: 200, Event: "PreToolUse", Field: "tool_input", Detector: "secret.api_key", Action: "deny"},
+		{ID: "mask-emails", Priority: 100, Event: "UserPromptSubmit", Field: "prompt", Detector: "pii.email", Action: "deny"},
+	}
+	text, err := RenderPolicyYAML("sensitive-protection", ModeObserve, merged, rules)
+	if err != nil {
+		t.Fatalf("RenderPolicyYAML: %v", err)
+	}
+	for _, want := range []string{
+		"apiVersion: axivow/v1",
+		"kind: RuntimePolicy",
+		"name: sensitive-protection",
+		"failureMode: open",
+		"detectors:",
+		"category: pii.email",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("渲染 YAML 缺少 %q:\n%s", want, text)
+		}
+	}
+	// 规则保持输入顺序，检测器按分类排序。
+	if strings.Index(text, "id: deny-api-keys") > strings.Index(text, "id: mask-emails") {
+		t.Fatalf("规则顺序被改变:\n%s", text)
+	}
+	if strings.Index(text, "category: pii.credit_card") > strings.Index(text, "category: pii.email") {
+		t.Fatalf("检测器未按分类排序:\n%s", text)
+	}
+
+	mode, detectors, parsedRules, err := ParsePolicyConfig(text)
+	if err != nil {
+		t.Fatalf("ParsePolicyConfig: %v", err)
+	}
+	if mode != ModeObserve {
+		t.Fatalf("mode = %q，期望 observe", mode)
+	}
+	if !reflect.DeepEqual(detectors, merged) {
+		t.Fatalf("检测器往返不一致:\n got %+v\nwant %+v", detectors, merged)
+	}
+	if !reflect.DeepEqual(parsedRules, rules) {
+		t.Fatalf("规则往返不一致:\n got %+v\nwant %+v", parsedRules, rules)
+	}
+}
+
+func TestRenderRequiresValidConfig(t *testing.T) {
+	merged, err := MergeBuiltins(nil)
+	if err != nil {
+		t.Fatalf("MergeBuiltins: %v", err)
+	}
+	badRules := []Rule{{ID: "a", Event: "NotAnEvent", Detector: "pii.email", Action: "deny"}}
+	if _, err := RenderPolicyYAML("x", ModeObserve, merged, badRules); err == nil {
+		t.Fatal("渲染非法规则应失败")
+	}
+	if _, err := RenderPolicyYAML("x", "audit", merged, nil); err == nil {
+		t.Fatal("渲染非法 mode 应失败")
+	}
+}
+
+func TestParsePolicyConfigRejectsWrongDocument(t *testing.T) {
+	for _, text := range []string{
+		"apiVersion: other/v1\nkind: RuntimePolicy\nspec:\n  mode: observe\n",
+		"apiVersion: axivow/v1\nkind: Other\nspec:\n  mode: observe\n",
+	} {
+		if _, _, _, err := ParsePolicyConfig(text); err == nil {
+			t.Fatalf("应拒绝文档: %s", text)
+		}
+	}
+}
+
+func TestKnownEvents(t *testing.T) {
+	if got := len(KnownEvents()); got != 33 {
+		t.Fatalf("事件数量 = %d，期望 33", got)
+	}
+	if got := len(SynchronousEvents()); got != 2 {
+		t.Fatalf("同步事件数量 = %d，期望 2", got)
+	}
+	events := KnownEvents()
+	events[0] = "mutated"
+	if KnownEvents()[0] == "mutated" {
+		t.Fatal("KnownEvents 应返回副本")
+	}
+}

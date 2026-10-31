@@ -10,6 +10,7 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import {
+  Alert,
   Avatar,
   Input,
   Select,
@@ -25,12 +26,13 @@ import type {
   EndpointInventory,
   ProbeEvent,
 } from '@/pages/endpoints/service';
+import { DiscoveryScopeTable } from './discovery-scopes';
 import { agentIcons } from './icons';
 import type { AgentGroup } from './model';
 import {
   assetDisplayName,
   assetSubtitle,
-  assetVersion,
+  assetVersionLabel,
   composition,
   counts,
   endpointProvider,
@@ -40,7 +42,6 @@ import {
   kindNames,
   metadataLabel,
   permissionLabel,
-  probeProduct,
   productGroups,
   productLabel,
   productName,
@@ -51,6 +52,10 @@ import {
   unattributedGroup,
 } from './model';
 import { SkillPreviewDrawer } from './skill-preview';
+
+export { AssetVersionPanel } from './asset-version';
+export { DiscoveryScopeTable } from './discovery-scopes';
+
 import './style.less';
 
 function productClass(product?: string) {
@@ -692,12 +697,18 @@ export function ComponentTable({
             },
             {
               title: '版本',
-              width: 100,
-              render: (_, a) => (
-                <span className="inventory-mono inventory-version">
-                  {assetVersion(a) || '—'}
-                </span>
-              ),
+              width: 110,
+              render: (_, a) => {
+                const version = assetVersionLabel(a);
+                return (
+                  <span
+                    className="inventory-mono inventory-version"
+                    title={version.title}
+                  >
+                    {version.text}
+                  </span>
+                );
+              },
             },
             {
               title: '证据',
@@ -837,18 +848,6 @@ function ProbeTable({
                 },
               ]),
           {
-            title: 'AI 产品',
-            width: 120,
-            render: (_, p) => {
-              const product = probeProduct(p);
-              return product ? (
-                <ProductTag product={product} />
-              ) : (
-                <span className="inventory-muted">未标注</span>
-              );
-            },
-          },
-          {
             title: '观测时间',
             dataIndex: 'observed_at',
             width: 170,
@@ -900,6 +899,10 @@ export function EndpointInventoryView({
   const [product, setProduct] = useState<string>();
   const selected =
     groups.find((g) => g.id === product) ?? products[0] ?? unattributed;
+  const discoveryScopes = inventory.discovery_scopes ?? [];
+  const hasFullDiskAccessGap = coverage.some((asset) =>
+    coverageReason(asset).includes('完全磁盘访问'),
+  );
   const host = inventory.endpoint;
   const totalComponents = counts(inventory.assets).total;
   const processCount = inventory.probes.filter(
@@ -932,9 +935,21 @@ export function EndpointInventoryView({
           <span>
             <b>{totalComponents}</b> 个资产
           </span>
+          <span>
+            <b>{discoveryScopes.length}</b> 个发现范围
+          </span>
           <CoveragePill count={coverage.length} />
         </div>
       </div>
+      {hasFullDiskAccessGap && (
+        <Alert
+          type="warning"
+          showIcon
+          className="inventory-fda-alert"
+          title="macOS 未授予 Axivow Agent 完全磁盘访问权限"
+          description="Desktop、Documents、Downloads 下的项目文件无法读取。请在系统设置 → 隐私与安全性 → 完全磁盘访问权限中为 /opt/axivow/axivow-agent 授权，然后重启 Agent 服务。"
+        />
+      )}
       <Tabs
         items={[
           {
@@ -1019,8 +1034,13 @@ export function EndpointInventoryView({
             ),
           },
           {
+            key: 'scopes',
+            label: `发现范围 · ${discoveryScopes.length}`,
+            children: <DiscoveryScopeTable scopes={discoveryScopes} />,
+          },
+          {
             key: 'coverage',
-            label: `发现覆盖 · ${coverage.length}`,
+            label: `当前缺口 · ${coverage.length}`,
             children: <CoverageTable assets={coverage} />,
           },
           {

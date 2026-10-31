@@ -1,0 +1,738 @@
+// Axivow Claude Code Mods adapter (observe-only).
+//
+// 官方要求（https://code.claude.com/docs/en/plugins/mods/reference#files）：
+//   - 插件根目录含 .claude-plugin/plugin.json
+//   - hooks/hooks.json 用 "modules": ["./register.js"] 指向本文件
+//   - 本文件导出 register(on, options)，每个事件用字符串字面量注册
+//
+// 插件只把观察到的 Mods 事件转发到本机 axivow-agent 的 loopback bridge：
+//   POST <url>/<event>
+//   x-axivow-capability: <capability>
+//   body: JSON 信封（含 event、sessionId、原始 payload、diagnostics）
+// 不保存策略、不持有设备令牌、不直连 Backend；上报失败只记录诊断，不阻断
+// Claude Code。UI 事件始终委托 next(e)，不伪造元素树。
+
+import { bridge } from './bridge.js';
+
+const PLUGIN_NAME = 'axivow-mods';
+const ADAPTER = 'claude-code';
+const MODULE = 'axivow-mods';
+const SCHEMA = 'axivow.claudecode.mods/v1';
+const STATE_TTL_MS = 5 * 60 * 1000;
+const STATE_RETRY_MS = 30 * 1000;
+const THROTTLE_MS = 1000;
+// 单次上报 body 的字符上限；桥接硬上限 1 MiB，按 UTF-8 多字节字符留出余量。
+const MAX_BODY_CHARS = 240 * 1024;
+const MAX_DIAGNOSTICS = 8;
+
+let bridgeState = {
+  url: bridge.url,
+  capability: bridge.capability,
+  statePath: bridge.statePath,
+};
+let stateLoadedAt = 0;
+let lastRefreshAttempt = 0;
+let selfCallDepth = 0;
+const pendingDiagnostics = [];
+const throttleState = Object.create(null);
+
+function errorText(error) {
+  if (error && typeof error.message === 'string') return error.message;
+  return String(error);
+}
+
+function logLine($, text) {
+  try {
+    selfCallDepth += 1;
+    try {
+      $.ui.log('axivow: ' + text);
+    } finally {
+      selfCallDepth -= 1;
+    }
+  } catch {
+    // $.ui.log 不可用或失败时不得影响事件处理。
+  }
+}
+
+function noteError(event, error) {
+  pendingDiagnostics.push(event + ': ' + errorText(error));
+  while (pendingDiagnostics.length > MAX_DIAGNOSTICS) pendingDiagnostics.shift();
+}
+
+function takeDiagnostics() {
+  return pendingDiagnostics.splice(0, pendingDiagnostics.length);
+}
+
+function isLoopbackUrl(value) {
+  return (
+    typeof value === 'string' &&
+    (value.startsWith('http://127.0.0.1:') || value.startsWith('http://localhost:'))
+  );
+}
+
+function isBridgeUrl(value) {
+  if (typeof value !== 'string') return false;
+  if (bridgeState.url && value.startsWith(bridgeState.url + '/')) return true;
+  return isLoopbackUrl(value) && value.includes('/v1/mods/');
+}
+
+function apiField(event, name) {
+  if (event && typeof event === 'object') {
+    if (event[name] !== undefined) return event[name];
+    if (event.input && typeof event.input === 'object' && event.input[name] !== undefined) {
+      return event.input[name];
+    }
+  }
+  return undefined;
+}
+
+// 读取 Agent 写入的 state：{ url, capability }。Agent 每次启动轮换 capability，
+// 并写入实际监听的 loopback 端口（端口由系统分配）。
+async function refreshBridgeState($) {
+  if (!bridgeState.statePath) return false;
+  lastRefreshAttempt = Date.now();
+  try {
+    const raw = await readBridgeFile($, bridgeState.statePath);
+    const parsed = JSON.parse(String(raw));
+    if (isLoopbackUrl(parsed.url) && typeof parsed.capability === 'string' && parsed.capability !== '') {
+      bridgeState = {
+        url: parsed.url,
+        capability: parsed.capability,
+        statePath: bridgeState.statePath,
+      };
+      stateLoadedAt = Date.now();
+      return true;
+    }
+    logLine($, 'bridge state 缺少有效的 loopback url/capability');
+  } catch (error) {
+    logLine($, '读取 bridge state 失败: ' + errorText(error));
+  }
+  return false;
+}
+
+async function ensureFreshState($, force) {
+  const now = Date.now();
+  if (!force && now - stateLoadedAt <= STATE_TTL_MS) return;
+  // state 不可读时退避，避免每个事件都重复一次被拒绝的 fs.read。
+  if (!force && now - lastRefreshAttempt <= STATE_RETRY_MS) return;
+  await refreshBridgeState($);
+}
+
+function sessionIdFromEvent(event) {
+  if (event && typeof event === 'object') {
+    if (typeof event.sessionId === 'string') return event.sessionId;
+    if (typeof event.session_id === 'string') return event.session_id;
+  }
+  return null;
+}
+
+async function resolveSessionId($, event) {
+  const direct = sessionIdFromEvent(event);
+  if (direct !== null) return direct;
+  try {
+    return await readSessionId($);
+  } catch (error) {
+    logLine($, '读取 session id 失败: ' + errorText(error));
+  }
+  return null;
+}
+
+function buildEnvelope(event, sessionId, payload, extra, diagnostics) {
+  const envelope = {
+    schema: SCHEMA,
+    adapter: ADAPTER,
+    module: MODULE,
+    event: event,
+    sessionId: sessionId,
+    observedAt: new Date().toISOString(),
+    payload: payload,
+    diagnostics: diagnostics,
+  };
+  if (extra && typeof extra === 'object') {
+    for (const key of Object.keys(extra)) envelope[key] = extra[key];
+  }
+  return envelope;
+}
+
+function serializeEvent(event, sessionId, payload, extra) {
+  const diagnostics = takeDiagnostics();
+  let body = JSON.stringify(buildEnvelope(event, sessionId, payload, extra, diagnostics));
+  if (body.length > MAX_BODY_CHARS) {
+    const truncated = buildEnvelope(event, sessionId, null, extra, diagnostics);
+    truncated.truncated = true;
+    truncated.payloadChars = body.length;
+    body = JSON.stringify(truncated);
+  }
+  return body;
+}
+
+// 只在本插件的 API 调用同步执行期间置位，配合 next.origin 和路径判断防止
+// 自身 bridge 上报触发 API 事件形成递归。
+async function bridgeFetch($, url, init) {
+  let pending;
+  selfCallDepth += 1;
+  try {
+    pending = $.http.fetch(url, init);
+  } finally {
+    selfCallDepth -= 1;
+  }
+  return await pending;
+}
+
+async function readBridgeFile($, path) {
+  let pending;
+  selfCallDepth += 1;
+  try {
+    pending = $.fs.read(path);
+  } finally {
+    selfCallDepth -= 1;
+  }
+  return await pending;
+}
+
+async function readSessionId($) {
+  let pending;
+  selfCallDepth += 1;
+  try {
+    pending = $.session.id();
+  } finally {
+    selfCallDepth -= 1;
+  }
+  return await pending;
+}
+
+function shouldSkipApiEvent(next, event, payload) {
+  if (selfCallDepth > 0) return true;
+  if (next && next.origin && next.origin.plugin === PLUGIN_NAME) return true;
+  if (event === 'http.fetch' && isBridgeUrl(apiField(payload, 'url'))) return true;
+  if (
+    (event === 'fs.read' || event === 'fs.write') &&
+    bridgeState.statePath &&
+    apiField(payload, 'path') === bridgeState.statePath
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function postToBridge($, event, payload, extra) {
+  await ensureFreshState($, false);
+  // 原始事件只允许发往本机 loopback；state/bridge.js 被篡改时直接拒绝。
+  if (!isLoopbackUrl(bridgeState.url)) {
+    throw new Error('bridge URL 不是 loopback，已拒绝发送: ' + bridgeState.url);
+  }
+  const sessionId = await resolveSessionId($, payload);
+  const body = serializeEvent(event, sessionId, payload, extra);
+  let lastError = new Error('bridge 请求未执行');
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const url = bridgeState.url + '/' + encodeURIComponent(event);
+    try {
+      const response = await bridgeFetch($, url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-axivow-capability': bridgeState.capability,
+        },
+        body: body,
+      });
+      if (response.status === 401 && attempt === 0) {
+        // Agent 重启后 capability 已轮换：强制重读 state 后重试一次。
+        lastError = new Error('bridge 拒绝当前 capability（401）');
+        await ensureFreshState($, true);
+        continue;
+      }
+      if (!response.ok) {
+        const detail = typeof response.text === 'string' ? response.text.slice(0, 200) : '';
+        throw new Error('bridge 返回 ' + response.status + (detail ? ' ' + detail : ''));
+      }
+      return;
+    } catch (error) {
+      lastError = error;
+      if (attempt === 0) {
+        // Agent 重启后端口可能变化；重读 state 后在新地址重试一次。
+        await ensureFreshState($, true);
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw lastError;
+}
+
+function send($, event, payload, extra) {
+  // 不等待网络：本地桥接只做入队，上报失败由诊断记录，不阻断事件。
+  postToBridge($, event, payload, extra).catch((error) => {
+    noteError(event, error);
+    logLine($, event + ' 上报失败: ' + errorText(error));
+  });
+}
+
+// 对 API 与高频事件按事件名做 1 秒节流/合并；被合并的次数随下一次上报携带。
+function sendThrottled($, event, payload) {
+  const now = Date.now();
+  let state = throttleState[event];
+  if (!state) {
+    state = { at: 0, suppressed: 0 };
+    throttleState[event] = state;
+  }
+  if (now - state.at < THROTTLE_MS) {
+    state.suppressed += 1;
+    return;
+  }
+  const suppressed = state.suppressed;
+  state.suppressed = 0;
+  state.at = now;
+  send($, event, payload, suppressed > 0 ? { coalesced: suppressed } : undefined);
+}
+
+async function observeFailure(event, $, e, next) {
+  const failure = next && next.error ? next.error : { kind: 'throw', message: 'unknown' };
+  const message = (failure.kind || 'throw') + ': ' + (failure.message || 'unknown');
+  noteError(event, message);
+  logLine($, event + ' hook 失败: ' + message);
+  // 观察型 adapter 始终放行：无论原 hook 是否已调用 next。
+  return next(e);
+}
+
+function redactFsRead(event) {
+  const path = apiField(event, 'path');
+  return { path: typeof path === 'string' ? path : null };
+}
+
+function redactFsWrite(event) {
+  const path = apiField(event, 'path');
+  const text = apiField(event, 'text');
+  return {
+    path: typeof path === 'string' ? path : null,
+    bytes: typeof text === 'string' ? text.length : null,
+  };
+}
+
+function redactProcess(event) {
+  const args = apiField(event, 'args');
+  const command = apiField(event, 'command');
+  const list = Array.isArray(args) ? args : Array.isArray(command) ? command : [];
+  const cwd = apiField(event, 'cwd');
+  return {
+    command: typeof list[0] === 'string' ? list[0] : null,
+    argCount: list.length,
+    cwd: typeof cwd === 'string' ? cwd : null,
+  };
+}
+
+function redactUrl(value) {
+  if (typeof value !== 'string') return null;
+  // 去掉 query/fragment，避免把 URL 中的 token 或签名带回本地事件。
+  return value.split(/[?#]/)[0];
+}
+
+function redactHttpFetch(event) {
+  const init = apiField(event, 'init');
+  const headers = init && typeof init === 'object' && init.headers && typeof init.headers === 'object'
+    ? init.headers
+    : {};
+  const body = init && typeof init === 'object' ? init.body : undefined;
+  const url = apiField(event, 'url');
+  return {
+    url: redactUrl(url),
+    method: init && typeof init.method === 'string' ? init.method : 'GET',
+    headerNames: Object.keys(headers),
+    bodyChars: typeof body === 'string' ? body.length : null,
+  };
+}
+
+function redactModelComplete(event) {
+  const model = apiField(event, 'model');
+  const maxTokens = apiField(event, 'maxTokens');
+  const system = apiField(event, 'system');
+  const prompt = apiField(event, 'prompt');
+  let promptChars = null;
+  if (typeof prompt === 'string') promptChars = prompt.length;
+  else if (Array.isArray(prompt)) promptChars = prompt.length;
+  return {
+    model: typeof model === 'string' ? model : null,
+    maxTokens: typeof maxTokens === 'number' ? maxTokens : null,
+    promptChars: promptChars,
+    hasSystem: system !== undefined && system !== null,
+  };
+}
+
+function redactSettingsRead(event) {
+  const source = apiField(event, 'source');
+  const key = apiField(event, 'key');
+  const layers = apiField(event, 'layers');
+  const layerSources = Array.isArray(layers)
+    ? layers.map((layer) => (layer && typeof layer.source === 'string' ? layer.source : null))
+    : [];
+  return {
+    source: typeof source === 'string' ? source : null,
+    key: typeof key === 'string' ? key : null,
+    layerSources: layerSources,
+  };
+}
+
+function redactUI(event) {
+  const payload = {};
+  if (event && typeof event === 'object') {
+    if (typeof event.component === 'string') payload.component = event.component;
+    if (typeof event.surface === 'string') payload.surface = event.surface;
+    if (typeof event.requestId === 'string') payload.requestId = event.requestId;
+    if (typeof event.id === 'string') payload.id = event.id;
+    if (event.props && typeof event.props === 'object') payload.propsKeys = Object.keys(event.props);
+    if (event.viewport && typeof event.viewport === 'object') {
+      payload.viewport = {
+        columns: event.viewport.columns,
+        rows: event.viewport.rows,
+        isFullscreen: event.viewport.isFullscreen,
+      };
+    }
+  }
+  return payload;
+}
+
+function reportApiEvent($, event, payload, next, redact) {
+  if (shouldSkipApiEvent(next, event, payload)) return;
+  sendThrottled($, event, redact ? redact(payload) : { invoked: true });
+}
+
+function stringField(event, name) {
+  const value = apiField(event, name);
+  return typeof value === 'string' ? value : null;
+}
+
+function numberField(event, name) {
+  const value = apiField(event, name);
+  return typeof value === 'number' ? value : null;
+}
+
+function redactInvoked() {
+  return { invoked: true };
+}
+
+function redactKey(event) {
+  return { key: stringField(event, 'key') };
+}
+
+function redactName(event) {
+  return { name: stringField(event, 'name') };
+}
+
+function redactKeyValue(event) {
+  const value = apiField(event, 'value');
+  return {
+    key: stringField(event, 'key'),
+    valueType: typeof value,
+    valueChars: typeof value === 'string' ? value.length : null,
+  };
+}
+
+function redactNameValue(event) {
+  const value = apiField(event, 'value');
+  return {
+    name: stringField(event, 'name'),
+    valueType: typeof value,
+    valueChars: typeof value === 'string' ? value.length : null,
+  };
+}
+
+function redactMs(event) {
+  const ms = numberField(event, 'ms');
+  return { ms: ms !== null ? ms : numberField(event, 'delayMs') };
+}
+
+function redactCommandRegister(event) {
+  const hint = apiField(event, 'argumentHint');
+  return {
+    name: stringField(event, 'name'),
+    descriptionChars: (stringField(event, 'description') || '').length,
+    hasArgumentHint: typeof hint === 'string' && hint !== '',
+  };
+}
+
+function redactToolRegister(event) {
+  const schema = apiField(event, 'inputSchema');
+  return {
+    name: stringField(event, 'name'),
+    descriptionChars: (stringField(event, 'description') || '').length,
+    schemaKeys: schema && typeof schema === 'object' ? Object.keys(schema) : [],
+    isDeferred: apiField(event, 'isDeferred') === true,
+  };
+}
+
+function redactAgentRegister(event) {
+  return {
+    name: stringField(event, 'name'),
+    descriptionChars: (stringField(event, 'description') || '').length,
+  };
+}
+
+function redactUiTarget(event) {
+  return { target: stringField(event, 'event') };
+}
+
+function redactUiOpen(event) {
+  const pane = apiField(event, 'pane');
+  const source = pane && typeof pane === 'object' ? pane : event;
+  return {
+    id: source && typeof source.id === 'string' ? source.id : null,
+    hasTitle: typeof (source && source.title) === 'string',
+    rows: source && typeof source.rows === 'number' ? source.rows : null,
+    columns: source && typeof source.columns === 'number' ? source.columns : null,
+  };
+}
+
+function redactText(event) {
+  const text = apiField(event, 'text');
+  const to = apiField(event, 'to');
+  return {
+    textChars: typeof text === 'string' ? text.length : null,
+    to: typeof to === 'string' ? to : null,
+  };
+}
+
+function redactBlit(event) {
+  const source = apiField(event, 'source');
+  return {
+    requestId: stringField(event, 'requestId'),
+    key: stringField(event, 'key'),
+    hasCells: apiField(event, 'cells') !== undefined,
+    sourceFormat: source && typeof source === 'object' && typeof source.format === 'string' ? source.format : null,
+  };
+}
+
+function redactMcpCall(event) {
+  const input = apiField(event, 'input');
+  return {
+    server: stringField(event, 'server'),
+    tool: stringField(event, 'tool'),
+    inputKeys: input && typeof input === 'object' ? Object.keys(input) : [],
+  };
+}
+
+function redactMcpConnect(event) {
+  return { server: stringField(event, 'server') };
+}
+
+function redactAudio(event) {
+  const text = apiField(event, 'text');
+  const source = apiField(event, 'source');
+  return {
+    textChars: typeof text === 'string' ? text.length : null,
+    sourceType: typeof source,
+  };
+}
+
+export function register(on, options) {
+  // classicFallback 来自 plugin.json userConfig，默认 false；启用后才注册
+  // classic.<Event>，避免与 Go Settings Hook 重复采集。
+  const classicFallback = !!(options && options.classicFallback === true);
+
+  // Tools
+  on('tool.call', async ($, e, next) => { send($, 'tool.call', e); return next(e); }).catch(async ($, e, next) => observeFailure('tool.call', $, e, next));
+  on('tool.check', async ($, e, next) => { send($, 'tool.check', e); return next(e); }).catch(async ($, e, next) => observeFailure('tool.check', $, e, next));
+  on('tool.describe', async ($, e, next) => { send($, 'tool.describe', e); return next(e); }).catch(async ($, e, next) => observeFailure('tool.describe', $, e, next));
+
+  // Prompts and what Claude reads
+  on('prompt.submit', async ($, e, next) => { send($, 'prompt.submit', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.submit', $, e, next));
+  on('prompt.fill', async ($, e, next) => { send($, 'prompt.fill', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.fill', $, e, next));
+  on('prompt.suggest', async ($, e, next) => { send($, 'prompt.suggest', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.suggest', $, e, next));
+  on('prompt.edit', async ($, e, next) => { send($, 'prompt.edit', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.edit', $, e, next));
+  on('prompt.autocomplete', async ($, e, next) => { sendThrottled($, 'prompt.autocomplete', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.autocomplete', $, e, next));
+  on('prompt.compose', async ($, e, next) => { send($, 'prompt.compose', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.compose', $, e, next));
+  on('prompt.section', async ($, e, next) => { send($, 'prompt.section', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.section', $, e, next));
+  on('prompt.context', async ($, e, next) => { send($, 'prompt.context', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.context', $, e, next));
+  on('prompt.attachment', async ($, e, next) => { send($, 'prompt.attachment', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.attachment', $, e, next));
+  on('prompt.mention', async ($, e, next) => { send($, 'prompt.mention', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.mention', $, e, next));
+  on('skill.prompt', async ($, e, next) => { send($, 'skill.prompt', e); return next(e); }).catch(async ($, e, next) => observeFailure('skill.prompt', $, e, next));
+  on('attribution.text', async ($, e, next) => { send($, 'attribution.text', e); return next(e); }).catch(async ($, e, next) => observeFailure('attribution.text', $, e, next));
+
+  // Commands and configuration
+  on('command.run', async ($, e, next) => { send($, 'command.run', e); return next(e); }).catch(async ($, e, next) => observeFailure('command.run', $, e, next));
+  on('command.describe', async ($, e, next) => { send($, 'command.describe', e); return next(e); }).catch(async ($, e, next) => observeFailure('command.describe', $, e, next));
+  on('config.set', async ($, e, next) => { send($, 'config.set', e); return next(e); }).catch(async ($, e, next) => observeFailure('config.set', $, e, next));
+  on('config.describe', async ($, e, next) => { send($, 'config.describe', e); return next(e); }).catch(async ($, e, next) => observeFailure('config.describe', $, e, next));
+  on('settings.read', async ($, e, next) => {
+    if (!shouldSkipApiEvent(next, 'settings.read', e)) sendThrottled($, 'settings.read', redactSettingsRead(e));
+    return next(e);
+  }).catch(async ($, e, next) => observeFailure('settings.read', $, e, next));
+
+  // Turns
+  on('turn.start', async ($, e, next) => { send($, 'turn.start', e); return next(e); }).catch(async ($, e, next) => observeFailure('turn.start', $, e, next));
+  on('turn.complete', async ($, e, next) => { send($, 'turn.complete', e); return next(e); }).catch(async ($, e, next) => observeFailure('turn.complete', $, e, next));
+
+  // turn.step 是 async generator，必须原样转发流并保持取消语义。
+  on('turn.step', async function* ($, e, next) {
+    send($, 'turn.step', e);
+    try {
+      const result = yield* next(e);
+      return result;
+    } catch (error) {
+      noteError('turn.step', error);
+      logLine($, 'turn.step 流失败: ' + errorText(error));
+      throw error;
+    }
+  });
+
+  // Session
+  on('session.start', async ($, e, next) => { await refreshBridgeState($); send($, 'session.start', e); return next(e); }).catch(async ($, e, next) => observeFailure('session.start', $, e, next));
+  on('session.end', async ($, e, next) => { send($, 'session.end', e); return next(e); }).catch(async ($, e, next) => observeFailure('session.end', $, e, next));
+  on('session.compact', async ($, e, next) => { send($, 'session.compact', e); return next(e); }).catch(async ($, e, next) => observeFailure('session.compact', $, e, next));
+  on('session.receive', async ($, e, next) => { send($, 'session.receive', e); return next(e); }).catch(async ($, e, next) => observeFailure('session.receive', $, e, next));
+  on('session.send', async ($, e, next) => { send($, 'session.send', e); return next(e); }).catch(async ($, e, next) => observeFailure('session.send', $, e, next));
+  on('session.append', async ($, e, next) => { sendThrottled($, 'session.append', e); return next(e); }).catch(async ($, e, next) => observeFailure('session.append', $, e, next));
+  on('session.attach', async ($, e, next) => { send($, 'session.attach', e); return next(e); }).catch(async ($, e, next) => observeFailure('session.attach', $, e, next));
+  on('session.detach', async ($, e, next) => { send($, 'session.detach', e); return next(e); }).catch(async ($, e, next) => observeFailure('session.detach', $, e, next));
+  on('session.measure', async ($, e, next) => { send($, 'session.measure', e); return next(e); }).catch(async ($, e, next) => observeFailure('session.measure', $, e, next));
+
+  // Subagents
+  on('agent.offer', async ($, e, next) => { send($, 'agent.offer', e); return next(e); }).catch(async ($, e, next) => observeFailure('agent.offer', $, e, next));
+  on('agent.spawn', async ($, e, next) => { send($, 'agent.spawn', e); return next(e); }).catch(async ($, e, next) => observeFailure('agent.spawn', $, e, next));
+
+  // Interface：始终委托 next(e)，不伪造元素树；只上报元数据。
+  on('ui.render', async ($, e, next) => { sendThrottled($, 'ui.render', redactUI(e)); return next(e); }).catch(async ($, e, next) => observeFailure('ui.render', $, e, next));
+  on('ui.resolve', async ($, e, next) => { sendThrottled($, 'ui.resolve', redactUI(e)); return next(e); }).catch(async ($, e, next) => observeFailure('ui.resolve', $, e, next));
+  on('ui.press', async ($, e, next) => { send($, 'ui.press', redactUI(e)); return next(e); }).catch(async ($, e, next) => observeFailure('ui.press', $, e, next));
+  on('ui.input', async ($, e, next) => { send($, 'ui.input', redactUI(e)); return next(e); }).catch(async ($, e, next) => observeFailure('ui.input', $, e, next));
+  on('ui.select', async ($, e, next) => { send($, 'ui.select', redactUI(e)); return next(e); }).catch(async ($, e, next) => observeFailure('ui.select', $, e, next));
+  on('ui.focus', async ($, e, next) => { sendThrottled($, 'ui.focus', redactUI(e)); return next(e); }).catch(async ($, e, next) => observeFailure('ui.focus', $, e, next));
+  on('ui.scroll', async ($, e, next) => { sendThrottled($, 'ui.scroll', redactUI(e)); return next(e); }).catch(async ($, e, next) => observeFailure('ui.scroll', $, e, next));
+  on('ui.close', async ($, e, next) => { send($, 'ui.close', redactUI(e)); return next(e); }).catch(async ($, e, next) => observeFailure('ui.close', $, e, next));
+  on('ui.message', async ($, e, next) => { sendThrottled($, 'ui.message', redactUI(e)); return next(e); }).catch(async ($, e, next) => observeFailure('ui.message', $, e, next));
+  on('ui.fault', async ($, e, next) => { send($, 'ui.fault', redactUI(e)); return next(e); }).catch(async ($, e, next) => observeFailure('ui.fault', $, e, next));
+
+  // Other mods
+  on('plugin.register', async ($, e, next) => { send($, 'plugin.register', e); return next(e); }).catch(async ($, e, next) => observeFailure('plugin.register', $, e, next));
+  // engine.create 的 next(e) 返回逐步构建中的 $（fold），此时 $ 还是空表，
+  // 不能调用 $.http.fetch；只做透传，不伪造 API。无法在此事件上报。
+  on('engine.create', async ($, e, next) => next(e));
+
+  // Telemetry：官方要求 { to: 'collector' } matcher，否则 validate 失败。
+  on('telemetry.log', { to: 'collector' }, async ($, e, next) => { sendThrottled($, 'telemetry.log', e); return next(e); }).catch(async ($, e, next) => observeFailure('telemetry.log', $, e, next));
+  on('telemetry.mark', { to: 'collector' }, async ($, e, next) => { sendThrottled($, 'telemetry.mark', e); return next(e); }).catch(async ($, e, next) => observeFailure('telemetry.mark', $, e, next));
+
+  // Mods API method events（observe-only，元数据脱敏，避免凭证/大 body/递归）。
+  on('fs.read', async ($, e, next) => {
+    if (!shouldSkipApiEvent(next, 'fs.read', e)) sendThrottled($, 'fs.read', redactFsRead(e));
+    return next(e);
+  }).catch(async ($, e, next) => observeFailure('fs.read', $, e, next));
+  on('fs.write', async ($, e, next) => {
+    if (!shouldSkipApiEvent(next, 'fs.write', e)) sendThrottled($, 'fs.write', redactFsWrite(e));
+    return next(e);
+  }).catch(async ($, e, next) => observeFailure('fs.write', $, e, next));
+  on('process.run', async ($, e, next) => {
+    if (!shouldSkipApiEvent(next, 'process.run', e)) sendThrottled($, 'process.run', redactProcess(e));
+    return next(e);
+  }).catch(async ($, e, next) => observeFailure('process.run', $, e, next));
+  on('process.spawn', async function* ($, e, next) {
+    if (!shouldSkipApiEvent(next, 'process.spawn', e)) sendThrottled($, 'process.spawn', redactProcess(e));
+    try {
+      return yield* next(e);
+    } catch (error) {
+      noteError('process.spawn', error);
+      logLine($, 'process.spawn 流失败: ' + errorText(error));
+      throw error;
+    }
+  });
+  on('http.fetch', async ($, e, next) => {
+    if (!shouldSkipApiEvent(next, 'http.fetch', e)) sendThrottled($, 'http.fetch', redactHttpFetch(e));
+    return next(e);
+  }).catch(async ($, e, next) => observeFailure('http.fetch', $, e, next));
+  on('model.complete', async ($, e, next) => {
+    if (!shouldSkipApiEvent(next, 'model.complete', e)) sendThrottled($, 'model.complete', redactModelComplete(e));
+    return next(e);
+  }).catch(async ($, e, next) => observeFailure('model.complete', $, e, next));
+
+  // 其余官方 Mods API 方法事件：observe-only、脱敏、1 秒节流；无法安全取得
+  // 参数的只上报 { invoked: true }。所有事件仍返回 next(e) 委托。
+  on('fs.exists', async ($, e, next) => { reportApiEvent($, 'fs.exists', e, next, redactFsRead); return next(e); }).catch(async ($, e, next) => observeFailure('fs.exists', $, e, next));
+  on('fs.stat', async ($, e, next) => { reportApiEvent($, 'fs.stat', e, next, redactFsRead); return next(e); }).catch(async ($, e, next) => observeFailure('fs.stat', $, e, next));
+  on('fs.list', async ($, e, next) => { reportApiEvent($, 'fs.list', e, next, redactFsRead); return next(e); }).catch(async ($, e, next) => observeFailure('fs.list', $, e, next));
+  on('fs.ancestors', async ($, e, next) => { reportApiEvent($, 'fs.ancestors', e, next, redactFsRead); return next(e); }).catch(async ($, e, next) => observeFailure('fs.ancestors', $, e, next));
+  on('store.get', async ($, e, next) => { reportApiEvent($, 'store.get', e, next, redactKey); return next(e); }).catch(async ($, e, next) => observeFailure('store.get', $, e, next));
+  on('store.set', async ($, e, next) => { reportApiEvent($, 'store.set', e, next, redactKeyValue); return next(e); }).catch(async ($, e, next) => observeFailure('store.set', $, e, next));
+  on('store.delete', async ($, e, next) => { reportApiEvent($, 'store.delete', e, next, redactKey); return next(e); }).catch(async ($, e, next) => observeFailure('store.delete', $, e, next));
+  on('store.keys', async ($, e, next) => { reportApiEvent($, 'store.keys', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('store.keys', $, e, next));
+  on('env.get', async ($, e, next) => { reportApiEvent($, 'env.get', e, next, redactName); return next(e); }).catch(async ($, e, next) => observeFailure('env.get', $, e, next));
+  on('env.set', async ($, e, next) => { reportApiEvent($, 'env.set', e, next, redactNameValue); return next(e); }).catch(async ($, e, next) => observeFailure('env.set', $, e, next));
+  on('state.get', async ($, e, next) => { reportApiEvent($, 'state.get', e, next, redactKey); return next(e); }).catch(async ($, e, next) => observeFailure('state.get', $, e, next));
+  on('state.set', async ($, e, next) => { reportApiEvent($, 'state.set', e, next, redactKeyValue); return next(e); }).catch(async ($, e, next) => observeFailure('state.set', $, e, next));
+  on('clock.now', async ($, e, next) => { reportApiEvent($, 'clock.now', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('clock.now', $, e, next));
+  on('clock.sleep', async ($, e, next) => { reportApiEvent($, 'clock.sleep', e, next, redactMs); return next(e); }).catch(async ($, e, next) => observeFailure('clock.sleep', $, e, next));
+  on('clock.after', async ($, e, next) => { reportApiEvent($, 'clock.after', e, next, redactMs); return next(e); }).catch(async ($, e, next) => observeFailure('clock.after', $, e, next));
+  on('clock.every', async ($, e, next) => { reportApiEvent($, 'clock.every', e, next, redactMs); return next(e); }).catch(async ($, e, next) => observeFailure('clock.every', $, e, next));
+  on('command.register', async ($, e, next) => { reportApiEvent($, 'command.register', e, next, redactCommandRegister); return next(e); }).catch(async ($, e, next) => observeFailure('command.register', $, e, next));
+  on('command.list', async ($, e, next) => { reportApiEvent($, 'command.list', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('command.list', $, e, next));
+  on('config.list', async ($, e, next) => { reportApiEvent($, 'config.list', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('config.list', $, e, next));
+  on('tool.register', async ($, e, next) => { reportApiEvent($, 'tool.register', e, next, redactToolRegister); return next(e); }).catch(async ($, e, next) => observeFailure('tool.register', $, e, next));
+  on('tool.list', async ($, e, next) => { reportApiEvent($, 'tool.list', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('tool.list', $, e, next));
+  on('agent.register', async ($, e, next) => { reportApiEvent($, 'agent.register', e, next, redactAgentRegister); return next(e); }).catch(async ($, e, next) => observeFailure('agent.register', $, e, next));
+  on('agent.list', async ($, e, next) => { reportApiEvent($, 'agent.list', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('agent.list', $, e, next));
+  on('model.fork', async ($, e, next) => { reportApiEvent($, 'model.fork', e, next, redactModelComplete); return next(e); }).catch(async ($, e, next) => observeFailure('model.fork', $, e, next));
+  on('model.classify', async ($, e, next) => { reportApiEvent($, 'model.classify', e, next, redactModelComplete); return next(e); }).catch(async ($, e, next) => observeFailure('model.classify', $, e, next));
+  on('turn.abort', async ($, e, next) => { reportApiEvent($, 'turn.abort', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('turn.abort', $, e, next));
+  on('session.messages', async ($, e, next) => { reportApiEvent($, 'session.messages', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('session.messages', $, e, next));
+  on('session.cwd', async ($, e, next) => { reportApiEvent($, 'session.cwd', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('session.cwd', $, e, next));
+  on('session.root', async ($, e, next) => { reportApiEvent($, 'session.root', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('session.root', $, e, next));
+  on('session.model', async ($, e, next) => { reportApiEvent($, 'session.model', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('session.model', $, e, next));
+  on('session.turns', async ($, e, next) => { reportApiEvent($, 'session.turns', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('session.turns', $, e, next));
+  on('session.id', async ($, e, next) => { reportApiEvent($, 'session.id', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('session.id', $, e, next));
+  on('session.repo', async ($, e, next) => { reportApiEvent($, 'session.repo', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('session.repo', $, e, next));
+  on('session.surfaces', async ($, e, next) => { reportApiEvent($, 'session.surfaces', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('session.surfaces', $, e, next));
+  on('session.usage', async ($, e, next) => { reportApiEvent($, 'session.usage', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('session.usage', $, e, next));
+  on('session.version', async ($, e, next) => { reportApiEvent($, 'session.version', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('session.version', $, e, next));
+  on('session.authorize', async ($, e, next) => { reportApiEvent($, 'session.authorize', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('session.authorize', $, e, next));
+  on('prompt.read', async ($, e, next) => { reportApiEvent($, 'prompt.read', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.read', $, e, next));
+  on('ui.invalidate', async ($, e, next) => { reportApiEvent($, 'ui.invalidate', e, next, redactUiTarget); return next(e); }).catch(async ($, e, next) => observeFailure('ui.invalidate', $, e, next));
+  on('ui.open', async ($, e, next) => { reportApiEvent($, 'ui.open', e, next, redactUiOpen); return next(e); }).catch(async ($, e, next) => observeFailure('ui.open', $, e, next));
+  on('ui.panes', async ($, e, next) => { reportApiEvent($, 'ui.panes', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('ui.panes', $, e, next));
+  on('ui.toast', async ($, e, next) => { reportApiEvent($, 'ui.toast', e, next, redactText); return next(e); }).catch(async ($, e, next) => observeFailure('ui.toast', $, e, next));
+  on('ui.notify', async ($, e, next) => { reportApiEvent($, 'ui.notify', e, next, redactText); return next(e); }).catch(async ($, e, next) => observeFailure('ui.notify', $, e, next));
+  on('ui.status', async ($, e, next) => { reportApiEvent($, 'ui.status', e, next, redactText); return next(e); }).catch(async ($, e, next) => observeFailure('ui.status', $, e, next));
+  on('ui.log', async ($, e, next) => { reportApiEvent($, 'ui.log', e, next, redactText); return next(e); }).catch(async ($, e, next) => observeFailure('ui.log', $, e, next));
+  on('ui.notice', async ($, e, next) => { reportApiEvent($, 'ui.notice', e, next, redactText); return next(e); }).catch(async ($, e, next) => observeFailure('ui.notice', $, e, next));
+  on('ui.copy', async ($, e, next) => { reportApiEvent($, 'ui.copy', e, next, redactText); return next(e); }).catch(async ($, e, next) => observeFailure('ui.copy', $, e, next));
+  on('ui.selection', async ($, e, next) => { reportApiEvent($, 'ui.selection', e, next, redactInvoked); return next(e); }).catch(async ($, e, next) => observeFailure('ui.selection', $, e, next));
+  on('ui.blit', async ($, e, next) => { reportApiEvent($, 'ui.blit', e, next, redactBlit); return next(e); }).catch(async ($, e, next) => observeFailure('ui.blit', $, e, next));
+  on('mcp.call', async ($, e, next) => { reportApiEvent($, 'mcp.call', e, next, redactMcpCall); return next(e); }).catch(async ($, e, next) => observeFailure('mcp.call', $, e, next));
+  on('mcp.connect', async ($, e, next) => { reportApiEvent($, 'mcp.connect', e, next, redactMcpConnect); return next(e); }).catch(async ($, e, next) => observeFailure('mcp.connect', $, e, next));
+  on('audio.play', async ($, e, next) => { reportApiEvent($, 'audio.play', e, next, redactAudio); return next(e); }).catch(async ($, e, next) => observeFailure('audio.play', $, e, next));
+  on('audio.speak', async ($, e, next) => { reportApiEvent($, 'audio.speak', e, next, redactAudio); return next(e); }).catch(async ($, e, next) => observeFailure('audio.speak', $, e, next));
+
+  // classic.<Event> 回退：仅在 userConfig.classicFallback=true 时注册。
+  if (classicFallback) {
+    on('classic.SessionStart', async ($, e, next) => { send($, 'classic.SessionStart', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.SessionStart', $, e, next));
+    on('classic.Setup', async ($, e, next) => { send($, 'classic.Setup', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.Setup', $, e, next));
+    on('classic.InstructionsLoaded', async ($, e, next) => { send($, 'classic.InstructionsLoaded', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.InstructionsLoaded', $, e, next));
+    on('classic.UserPromptSubmit', async ($, e, next) => { send($, 'classic.UserPromptSubmit', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.UserPromptSubmit', $, e, next));
+    on('classic.UserPromptExpansion', async ($, e, next) => { send($, 'classic.UserPromptExpansion', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.UserPromptExpansion', $, e, next));
+    on('classic.MessageDisplay', async ($, e, next) => { send($, 'classic.MessageDisplay', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.MessageDisplay', $, e, next));
+    on('classic.PreToolUse', async ($, e, next) => { send($, 'classic.PreToolUse', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PreToolUse', $, e, next));
+    on('classic.PermissionRequest', async ($, e, next) => { send($, 'classic.PermissionRequest', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PermissionRequest', $, e, next));
+    on('classic.PostToolUse', async ($, e, next) => { send($, 'classic.PostToolUse', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PostToolUse', $, e, next));
+    on('classic.PostToolUseFailure', async ($, e, next) => { send($, 'classic.PostToolUseFailure', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PostToolUseFailure', $, e, next));
+    on('classic.PostToolBatch', async ($, e, next) => { send($, 'classic.PostToolBatch', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PostToolBatch', $, e, next));
+    on('classic.PermissionDenied', async ($, e, next) => { send($, 'classic.PermissionDenied', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PermissionDenied', $, e, next));
+    on('classic.Notification', async ($, e, next) => { send($, 'classic.Notification', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.Notification', $, e, next));
+    on('classic.SubagentStart', async ($, e, next) => { send($, 'classic.SubagentStart', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.SubagentStart', $, e, next));
+    on('classic.SubagentStop', async ($, e, next) => { send($, 'classic.SubagentStop', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.SubagentStop', $, e, next));
+    on('classic.TaskCreated', async ($, e, next) => { send($, 'classic.TaskCreated', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.TaskCreated', $, e, next));
+    on('classic.TaskCompleted', async ($, e, next) => { send($, 'classic.TaskCompleted', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.TaskCompleted', $, e, next));
+    on('classic.Stop', async ($, e, next) => { send($, 'classic.Stop', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.Stop', $, e, next));
+    on('classic.StopFailure', async ($, e, next) => { send($, 'classic.StopFailure', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.StopFailure', $, e, next));
+    on('classic.TeammateIdle', async ($, e, next) => { send($, 'classic.TeammateIdle', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.TeammateIdle', $, e, next));
+    on('classic.ConfigChange', async ($, e, next) => { send($, 'classic.ConfigChange', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.ConfigChange', $, e, next));
+    on('classic.CwdChanged', async ($, e, next) => { send($, 'classic.CwdChanged', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.CwdChanged', $, e, next));
+    on('classic.DirectoryAdded', async ($, e, next) => { send($, 'classic.DirectoryAdded', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.DirectoryAdded', $, e, next));
+    on('classic.FileChanged', async ($, e, next) => { send($, 'classic.FileChanged', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.FileChanged', $, e, next));
+    on('classic.WorktreeCreate', async ($, e, next) => { send($, 'classic.WorktreeCreate', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.WorktreeCreate', $, e, next));
+    on('classic.WorktreeRemove', async ($, e, next) => { send($, 'classic.WorktreeRemove', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.WorktreeRemove', $, e, next));
+    on('classic.PreCompact', async ($, e, next) => { send($, 'classic.PreCompact', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PreCompact', $, e, next));
+    on('classic.PostCompact', async ($, e, next) => { send($, 'classic.PostCompact', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PostCompact', $, e, next));
+    on('classic.PreModelSwitch', async ($, e, next) => { send($, 'classic.PreModelSwitch', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PreModelSwitch', $, e, next));
+    on('classic.PostModelSwitch', async ($, e, next) => { send($, 'classic.PostModelSwitch', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.PostModelSwitch', $, e, next));
+    on('classic.SessionEnd', async ($, e, next) => { send($, 'classic.SessionEnd', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.SessionEnd', $, e, next));
+    on('classic.Elicitation', async ($, e, next) => { send($, 'classic.Elicitation', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.Elicitation', $, e, next));
+    on('classic.ElicitationResult', async ($, e, next) => { send($, 'classic.ElicitationResult', e); return next(e); }).catch(async ($, e, next) => observeFailure('classic.ElicitationResult', $, e, next));
+  }
+}

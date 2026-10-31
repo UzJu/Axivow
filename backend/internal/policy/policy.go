@@ -30,11 +30,19 @@ const (
 	StatusRolledBack       Status = "rolled_back"
 )
 
+// 策略分类。默认运行策略保持 category=runtime，敏感数据防护策略使用
+// category=sensitive_data，二者都由策略版本与发布流程管理。
+const (
+	CategoryRuntime       = "runtime"
+	CategorySensitiveData = "sensitive_data"
+)
+
 // Policy is a platform-owned versioned Observe/Block configuration.
 type Policy struct {
 	ID              string    `json:"id"`
 	OrganizationID  string    `json:"-"`
 	Name            string    `json:"name"`
+	Category        string    `json:"category"`
 	Mode            Mode      `json:"mode"`
 	Status          Status    `json:"status"`
 	CurrentRevision int       `json:"current_revision"`
@@ -58,7 +66,10 @@ type Revision struct {
 type Store interface {
 	ListPolicies(ctx context.Context, orgID, cursor string, limit int) ([]Policy, string, error)
 	GetPolicy(ctx context.Context, orgID, policyID string) (Policy, error)
-	CreatePolicy(ctx context.Context, orgID, name string) (Policy, error)
+	// GetPolicyByCategory returns the first policy with the given category in
+	// the organization, or ErrNotFound when none exists.
+	GetPolicyByCategory(ctx context.Context, orgID, category string) (Policy, error)
+	CreatePolicy(ctx context.Context, orgID, name, category string) (Policy, error)
 	UpsertRevision(ctx context.Context, orgID, policyID string, revision int, yamlText, hash string) (Revision, error)
 	GetRevision(ctx context.Context, orgID, policyID string, revision int) (Revision, error)
 	PublishRevision(ctx context.Context, orgID, policyID string, revision int, mode Mode) (Policy, error)

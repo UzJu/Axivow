@@ -297,15 +297,67 @@ spec:
   rules:
     - id: observe-tool
       priority: 1
-      when: {event: ToolCall, detector: secret.api_key}
+      when: {event: PreToolUse, detector: secret.api_key}
       then: {action: redact, replacement: "[已脱敏]"}
 `
 	p, err := parsePolicy(t, text, "rev-codex")
 	if err != nil {
-		t.Fatalf("Codex 事件不应被严格解析拒绝: %v", err)
+		t.Fatalf("Codex 官方事件不应被严格解析拒绝: %v", err)
 	}
-	if len(p.Products) != 1 || p.Products[0] != "codex" || p.Rules[0].Event != "ToolCall" {
+	if len(p.Products) != 1 || p.Products[0] != "codex" || p.Rules[0].Event != "PreToolUse" {
 		t.Fatalf("解析结果错误: %+v", p)
+	}
+}
+
+func TestLegacyCodexPolicyEventRejected(t *testing.T) {
+	// TurnStart/TurnEnd/ToolCall/ToolResult 不是 Codex 官方事件，已从事件目录移除；
+	// 引用它们的已发布策略必须得到明确的解析错误，而不是被静默忽略。
+	for _, event := range []string{"TurnStart", "TurnEnd", "ToolCall", "ToolResult"} {
+		text := `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  scope:
+    products: [codex]
+  rules:
+    - id: legacy-event
+      priority: 1
+      when: {event: ` + event + `, detector: secret.api_key}
+      then: {action: redact, replacement: "[已脱敏]"}
+`
+		_, err := parsePolicy(t, text, "rev-codex")
+		if err == nil {
+			t.Fatalf("旧事件名 %s 应被明确拒绝", event)
+		}
+		if !strings.Contains(err.Error(), event) {
+			t.Fatalf("错误信息应包含被拒绝的事件名 %s，得到: %v", event, err)
+		}
+	}
+}
+
+func TestExperimentalCodexPolicyEventRejected(t *testing.T) {
+	// PreModelRequest/PostModelRequest 是 experimental 且未文档化的事件，只进
+	// 能力表，不注册到事件目录：策略引用它们必须得到明确的未知事件错误。
+	for _, event := range []string{"PreModelRequest", "PostModelRequest"} {
+		text := `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  scope:
+    products: [codex]
+  rules:
+    - id: experimental-event
+      priority: 1
+      when: {event: ` + event + `, detector: secret.api_key}
+      then: {action: redact, replacement: "[已脱敏]"}
+`
+		_, err := parsePolicy(t, text, "rev-codex")
+		if err == nil {
+			t.Fatalf("experimental 事件 %s 应被明确拒绝", event)
+		}
+		if !strings.Contains(err.Error(), event) || !strings.Contains(err.Error(), "未知事件") {
+			t.Fatalf("错误信息应指明确未知事件 %s，得到: %v", event, err)
+		}
 	}
 }
 
@@ -319,11 +371,38 @@ spec:
   rules:
     - id: block-codex
       priority: 1
-      when: {event: PreToolUse, detector: secret.api_key}
+      when: {event: Stop, detector: secret.api_key}
       then: {action: deny}
 `
 	if _, err := parsePolicy(t, text, "rev-codex"); err == nil {
 		t.Fatal("Codex 未验证的同步阻断点不应接受 deny 规则")
+	}
+}
+
+func TestSyncEventRequiresExplicitProducts(t *testing.T) {
+	// PermissionRequest 只在 Codex 上可同步阻断；未限定 products 的策略适用于
+	// 所有已注册产品，因此必须拒绝，产品专属同步点要显式写 scope.products。
+	unscoped := `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: block
+  rules:
+    - id: block-permission-request
+      priority: 1
+      when: {event: PermissionRequest, detector: secret.api_key}
+      then: {action: deny}
+`
+	if _, err := parsePolicy(t, unscoped, "rev-1"); err == nil {
+		t.Fatal("未限定 products 的 Codex 专属同步点应被拒绝")
+	}
+	scoped := strings.Replace(unscoped, "  rules:", "  scope:\n    products: [codex]\n  rules:", 1)
+	if _, err := parsePolicy(t, scoped, "rev-1"); err != nil {
+		t.Fatalf("显式限定 products: [codex] 后应可解析: %v", err)
+	}
+	// 所有产品都验证过的同步点不受影响。
+	shared := strings.Replace(unscoped, "PermissionRequest", "PreToolUse", 1)
+	if _, err := parsePolicy(t, shared, "rev-1"); err != nil {
+		t.Fatalf("所有产品共有的同步控制点应可解析: %v", err)
 	}
 }
 

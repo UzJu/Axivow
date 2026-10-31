@@ -1,0 +1,4 @@
+{
+  "description": "Axivow Claude Code Mods adapter hooks module (observe-only)",
+  "modules": ["./register.js"]
+}

@@ -1,0 +1,547 @@
+import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  App,
+  Button,
+  Descriptions,
+  Drawer,
+  Input,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+} from 'antd';
+import { useEffect, useRef, useState } from 'react';
+import {
+  AssetVersionPanel,
+  EndpointInventoryView,
+  ProductTag,
+} from '@/components/AIInventory';
+import {
+  permissionLabel,
+  productName,
+  scopeLabel,
+} from '@/components/AIInventory/model';
+import type { EndpointInventory } from '@/pages/endpoints/service';
+import { getEndpointInventory } from '@/pages/endpoints/service';
+import type { AssetDetail } from '@/services/ant-design-pro/api';
+import { getAsset } from '@/services/ant-design-pro/api';
+import type { McpServerRow, McpSummary, McpUsageRow } from './service';
+import { loadMcpServers, loadMcpUsage } from './service';
+import './style.less';
+
+const PAGE_SIZE = 20;
+const USAGE_PAGE_SIZE = 20;
+const EMPTY_SUMMARY: McpSummary = {
+  servers: 0,
+  endpoints: 0,
+  products: 0,
+  coverage: 0,
+  product_breakdown: [],
+};
+
+function serverName(row: McpServerRow) {
+  return row.name.replace(/^(codex:)?mcp:/, '') || row.name;
+}
+
+function productOptions(summary: McpSummary) {
+  return summary.product_breakdown.map((facet) => ({
+    value: facet.agent_product,
+    label: `${productName(facet.agent_product)} · ${facet.count}`,
+  }));
+}
+
+export default function MCPPage() {
+  const { message } = App.useApp();
+  const [items, setItems] = useState<McpServerRow[]>([]);
+  const [summary, setSummary] = useState<McpSummary>(EMPTY_SUMMARY);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
+  const [product, setProduct] = useState<string>();
+  const [endpointHost, setEndpointHost] = useState('');
+  const [page, setPage] = useState(1);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  const [detail, setDetail] = useState<McpServerRow | null>(null);
+  const [versions, setVersions] = useState<AssetDetail | null>(null);
+  const [versionsError, setVersionsError] = useState('');
+  const [usage, setUsage] = useState<McpUsageRow[]>([]);
+  const [usageTotal, setUsageTotal] = useState(0);
+  const [usagePage, setUsagePage] = useState(1);
+  const [usageQuery, setUsageQuery] = useState('');
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [hostOpen, setHostOpen] = useState(false);
+  const [hostInventory, setHostInventory] = useState<EndpointInventory | null>(
+    null,
+  );
+  const [hostLoading, setHostLoading] = useState(false);
+
+  const listRequest = useRef(0);
+  const usageRequest = useRef(0);
+  const hostRequest = useRef(0);
+
+  useEffect(() => {
+    const request = ++listRequest.current;
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      setError('');
+      try {
+        const data = await loadMcpServers({
+          q: query || undefined,
+          agent_product: product,
+          endpoint_hostname: endpointHost || undefined,
+          limit: PAGE_SIZE,
+          offset: (page - 1) * PAGE_SIZE,
+        });
+        if (request !== listRequest.current) return;
+        setItems(data.items ?? []);
+        setSummary(data.summary ?? EMPTY_SUMMARY);
+        setTotal(data.total ?? 0);
+      } catch (e) {
+        if (request === listRequest.current)
+          setError(e instanceof Error ? e.message : '加载失败');
+      } finally {
+        if (request === listRequest.current) setLoading(false);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [query, product, endpointHost, page, reloadKey]);
+
+  useEffect(() => {
+    if (!detail) return;
+    let active = true;
+    setVersions(null);
+    setVersionsError('');
+    getAsset(detail.asset_id)
+      .then((data) => {
+        if (active) setVersions(data);
+      })
+      .catch((error) => {
+        if (active)
+          setVersionsError(
+            error instanceof Error ? error.message : '版本加载失败',
+          );
+      });
+    return () => {
+      active = false;
+    };
+  }, [detail]);
+
+  useEffect(() => {
+    if (!detail) return;
+    const request = ++usageRequest.current;
+    const timer = setTimeout(async () => {
+      setUsageLoading(true);
+      try {
+        const data = await loadMcpUsage(detail.asset_id, {
+          q: usageQuery || undefined,
+          limit: USAGE_PAGE_SIZE,
+          offset: (usagePage - 1) * USAGE_PAGE_SIZE,
+        });
+        if (request !== usageRequest.current) return;
+        setUsage(data.items ?? []);
+        setUsageTotal(data.total ?? 0);
+      } catch {
+        if (request === usageRequest.current) setUsage([]);
+      } finally {
+        if (request === usageRequest.current) setUsageLoading(false);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [detail, usageQuery, usagePage]);
+
+  const openDetail = (row: McpServerRow) => {
+    setDetail(row);
+    setUsage([]);
+    setUsageTotal(0);
+    setUsagePage(1);
+    setUsageQuery('');
+  };
+
+  const openHost = async (endpointId: string, hostname: string) => {
+    const request = ++hostRequest.current;
+    setHostInventory(null);
+    setHostOpen(true);
+    setHostLoading(true);
+    try {
+      const inventory = await getEndpointInventory(endpointId);
+      if (request === hostRequest.current) setHostInventory(inventory);
+    } catch {
+      message.error(`加载终端 ${hostname} 详情失败`);
+    } finally {
+      if (request === hostRequest.current) setHostLoading(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="inventory-heading">
+        <Typography.Title level={3}>MCP Server</Typography.Title>
+        <Typography.Text type="secondary">
+          一行一个 MCP Server；使用规模在服务端聚合，详情里再按终端分页查看。
+        </Typography.Text>
+      </div>
+      <div className="inventory-summary">
+        <div className="inventory-summary-metrics">
+          <div className="inventory-metric">
+            <span className="inventory-eyebrow">MCP Server</span>
+            <strong>{summary.servers}</strong>
+          </div>
+          <div className="inventory-metric">
+            <span className="inventory-eyebrow">使用终端</span>
+            <strong>{summary.endpoints}</strong>
+          </div>
+          <div className="inventory-metric">
+            <span className="inventory-eyebrow">AI 产品</span>
+            <strong>{summary.products}</strong>
+          </div>
+          <div className="inventory-metric">
+            <span className="inventory-eyebrow">覆盖缺口</span>
+            <strong>{summary.coverage}</strong>
+          </div>
+        </div>
+        <span className="inventory-caption inventory-muted">
+          MCP 以 Server 为单位计数；工具清单未采集时不做推断。
+        </span>
+      </div>
+      <Space wrap className="inventory-filters">
+        <Input
+          aria-label="搜索 MCP Server"
+          prefix={<SearchOutlined />}
+          placeholder="搜索 Server、命令或 URL"
+          allowClear
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setPage(1);
+          }}
+          style={{ width: 300 }}
+        />
+        <Select
+          aria-label="AI 产品"
+          placeholder="全部 AI 产品"
+          allowClear
+          value={product}
+          onChange={(value) => {
+            setProduct(value);
+            setPage(1);
+          }}
+          style={{ width: 190 }}
+          options={productOptions(summary)}
+        />
+        <Input
+          aria-label="终端主机名"
+          prefix={<SearchOutlined />}
+          placeholder="终端主机名"
+          allowClear
+          value={endpointHost}
+          onChange={(event) => {
+            setEndpointHost(event.target.value);
+            setPage(1);
+          }}
+          style={{ width: 200 }}
+        />
+        <Button
+          icon={<ReloadOutlined />}
+          onClick={() => setReloadKey((key) => key + 1)}
+          loading={loading}
+        >
+          刷新
+        </Button>
+      </Space>
+      {error && (
+        <Typography.Paragraph type="danger">
+          MCP 加载失败：{error}
+        </Typography.Paragraph>
+      )}
+      <Table<McpServerRow>
+        loading={loading}
+        rowKey="asset_id"
+        dataSource={items}
+        scroll={{ x: 980 }}
+        pagination={{
+          current: page,
+          pageSize: PAGE_SIZE,
+          total,
+          showSizeChanger: false,
+          showTotal: (count) => `共 ${count} 个 MCP Server`,
+          onChange: setPage,
+        }}
+        locale={{
+          emptyText:
+            '没有匹配的 MCP Server；在 Claude Code 或 Codex 中配置 MCP 后，使用关系会显示在这里',
+        }}
+        columns={[
+          {
+            title: 'MCP Server',
+            width: 300,
+            render: (_, row) => (
+              <div className="mcp-cell">
+                <button
+                  type="button"
+                  className="mcp-server-link"
+                  onClick={() => openDetail(row)}
+                >
+                  {serverName(row)}
+                </button>
+                <span className="mcp-cell-meta">
+                  {row.transport && (
+                    <Tag className="mcp-transport">{row.transport}</Tag>
+                  )}
+                  {row.target && (
+                    <span
+                      className="inventory-mono mcp-cell-target"
+                      title={row.target}
+                    >
+                      {row.target}
+                    </span>
+                  )}
+                </span>
+              </div>
+            ),
+          },
+          {
+            title: '使用规模',
+            render: (_, row) => (
+              <div className="mcp-usage">
+                <span className="mcp-usage-counts">
+                  <b>{row.endpoint_count}</b> 台终端
+                  <span className="mcp-usage-sep">·</span>
+                  <b>{row.product_count}</b> 个 AI 产品
+                </span>
+                <span className="mcp-usage-products">
+                  {row.products.slice(0, 3).map((id) => (
+                    <ProductTag key={id} product={id} />
+                  ))}
+                  {row.products.length > 3 && (
+                    <span className="inventory-muted">
+                      +{row.products.length - 3}
+                    </span>
+                  )}
+                </span>
+              </div>
+            ),
+          },
+          {
+            title: '覆盖',
+            width: 140,
+            render: (_, row) =>
+              row.coverage_count > 0 ? (
+                <span className="inventory-signal is-gap">
+                  <i />
+                  {row.coverage_count} 个缺口
+                </span>
+              ) : (
+                <span className="inventory-signal is-ok">
+                  <i />
+                  覆盖完整
+                </span>
+              ),
+          },
+          {
+            title: '状态',
+            width: 170,
+            render: (_, row) => (
+              <Space size={6} wrap>
+                <span
+                  className={`inventory-signal ${
+                    row.observed ? 'is-ok' : 'is-gap'
+                  }`}
+                >
+                  <i />
+                  {row.observed ? '观察中' : '已移除'}
+                </span>
+                <Tag color={row.approved ? 'green' : 'default'}>
+                  {row.approved ? '已批准' : '未批准'}
+                </Tag>
+              </Space>
+            ),
+          },
+          {
+            title: '操作',
+            width: 90,
+            render: (_, row) => (
+              <Button size="small" onClick={() => openDetail(row)}>
+                使用明细
+              </Button>
+            ),
+          },
+        ]}
+      />
+      <Drawer
+        open={detail !== null}
+        onClose={() => setDetail(null)}
+        title={detail ? serverName(detail) : 'MCP Server'}
+        size="large"
+        styles={{ wrapper: { width: 'min(960px, 100vw)' } }}
+      >
+        {detail && (
+          <Space orientation="vertical" size="large" style={{ width: '100%' }}>
+            <Descriptions
+              column={2}
+              items={[
+                {
+                  key: 'usage',
+                  label: '使用规模',
+                  children: `${detail.endpoint_count} 台终端 · ${detail.product_count} 个 AI 产品`,
+                },
+                {
+                  key: 'transport',
+                  label: '传输方式',
+                  children: detail.transport || '—',
+                },
+                {
+                  key: 'target',
+                  label: '启动命令 / 地址',
+                  span: 2,
+                  children: (
+                    <span className="inventory-mono">
+                      {detail.target || '—'}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'products',
+                  label: 'AI 产品',
+                  span: 2,
+                  children: detail.products.length ? (
+                    <Space size={4} wrap>
+                      {detail.products.map((id) => (
+                        <ProductTag key={id} product={id} />
+                      ))}
+                    </Space>
+                  ) : (
+                    <span className="inventory-muted">未归属</span>
+                  ),
+                },
+                {
+                  key: 'approved',
+                  label: '审批',
+                  children: detail.approved ? '已批准' : '未批准',
+                },
+                {
+                  key: 'updated',
+                  label: '最近更新',
+                  children: detail.updated_at,
+                },
+              ]}
+            />
+            <div>
+              <div className="mcp-detail-head">
+                <Typography.Title level={5}>使用明细</Typography.Title>
+                <Input
+                  aria-label="搜索使用明细"
+                  prefix={<SearchOutlined />}
+                  placeholder="搜索终端、AI 产品或来源"
+                  allowClear
+                  value={usageQuery}
+                  onChange={(event) => {
+                    setUsageQuery(event.target.value);
+                    setUsagePage(1);
+                  }}
+                  style={{ width: 260 }}
+                />
+              </div>
+              <Table<McpUsageRow>
+                size="small"
+                rowKey={(row) =>
+                  `${row.endpoint_id}:${row.source_scope}:${row.agent_product}`
+                }
+                loading={usageLoading}
+                dataSource={usage}
+                scroll={{ x: 760 }}
+                pagination={{
+                  current: usagePage,
+                  pageSize: USAGE_PAGE_SIZE,
+                  total: usageTotal,
+                  showSizeChanger: false,
+                  showTotal: (count) => `共 ${count} 条`,
+                  onChange: setUsagePage,
+                }}
+                columns={[
+                  {
+                    title: '终端',
+                    render: (_, row) => (
+                      <button
+                        type="button"
+                        className="mcp-host-link"
+                        onClick={() =>
+                          void openHost(row.endpoint_id, row.hostname)
+                        }
+                      >
+                        {row.hostname}
+                      </button>
+                    ),
+                  },
+                  {
+                    title: '状态',
+                    width: 80,
+                    render: (_, row) =>
+                      row.endpoint_status === 'online' ? '在线' : '离线',
+                  },
+                  {
+                    title: 'AI 产品',
+                    width: 130,
+                    render: (_, row) =>
+                      row.agent_product ? (
+                        <ProductTag product={row.agent_product} />
+                      ) : (
+                        <span className="inventory-muted">未归属</span>
+                      ),
+                  },
+                  {
+                    title: '来源',
+                    width: 110,
+                    render: (_, row) => scopeLabel(row.source_scope),
+                  },
+                  {
+                    title: '路径',
+                    ellipsis: true,
+                    render: (_, row) => (
+                      <span className="inventory-mono">
+                        {row.source_path || '—'}
+                      </span>
+                    ),
+                  },
+                  {
+                    title: '证据',
+                    width: 90,
+                    render: (_, row) => permissionLabel(row.permission_state),
+                  },
+                ]}
+              />
+            </div>
+            <div>
+              <Typography.Title level={5}>配置版本</Typography.Title>
+              <AssetVersionPanel
+                assetType="mcp_server"
+                versions={versions?.versions ?? []}
+                error={versionsError}
+              />
+            </div>
+          </Space>
+        )}
+      </Drawer>
+      <Drawer
+        open={hostOpen}
+        onClose={() => {
+          ++hostRequest.current;
+          setHostOpen(false);
+        }}
+        loading={hostLoading}
+        title={hostInventory?.endpoint.hostname ?? '终端详情'}
+        size="large"
+        styles={{ wrapper: { width: 'min(1120px, 100vw)' } }}
+      >
+        {hostInventory && (
+          <EndpointInventoryView
+            key={hostInventory.endpoint.id}
+            inventory={hostInventory}
+          />
+        )}
+      </Drawer>
+    </>
+  );
+}

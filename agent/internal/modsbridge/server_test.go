@@ -240,6 +240,26 @@ func TestQueueBackpressureReturns503(t *testing.T) {
 	if !got503 {
 		t.Fatal("Sink 阻塞且队列满时应返回 503")
 	}
+	if stats := srv.Stats(); stats.RejectedQueueFull == 0 {
+		t.Fatalf("队列满丢弃计数应可观察: %+v", stats)
+	}
+}
+
+func TestStatsCountsAcceptedAndRejected(t *testing.T) {
+	srv := startTestBridge(t, nil)
+	resp := postEvent(t, srv, "session.start", []byte(`{}`), withCapability(srv))
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("期望 202，得到 %d", resp.StatusCode)
+	}
+	postEvent(t, srv, "session.start", []byte(`{}`), nil)
+	postEvent(t, srv, "not.an.event", []byte(`{}`), withCapability(srv))
+	stats := srv.Stats()
+	if stats.Accepted == 0 {
+		t.Fatalf("Accepted 计数应为正: %+v", stats)
+	}
+	if stats.RejectedUnauthorised == 0 || stats.RejectedUnknownEvent == 0 {
+		t.Fatalf("拒绝计数应可观察: %+v", stats)
+	}
 }
 
 func TestSaveStateRoundTripsServerURL(t *testing.T) {

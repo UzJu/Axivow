@@ -184,28 +184,61 @@ func TestPolicyProductsFilterEvents(t *testing.T) {
 	}
 }
 
-func TestCodexSynchronousControlIsNotClaimed(t *testing.T) {
-	// Codex 未接入 hooks 运行时，也没有已验证的同步控制点：不得返回 deny。
+func TestCodexSynchronousControlIsProductScoped(t *testing.T) {
+	// Codex PreToolUse 是 Codex adapter 已注册的同步控制点：可以返回 deny。
 	p := denyPolicy(ModeBlock, "PreToolUse")
 	p.Products = []string{"codex"}
-	p.Mode = ModeBlock
-	d := Decide(p, productEvent("PreToolUse", "codex"), map[string]bool{"secret.api_key": true})
+	if d := Decide(p, productEvent("PreToolUse", "codex"), map[string]bool{"secret.api_key": true}); d.Action != ActionDeny {
+		t.Fatalf("Codex PreToolUse 应可阻断，得到 %+v", d)
+	}
+
+	// Codex 的 Observe 事件（PostToolUse）仍不得阻断，只能报告。
+	observe := denyPolicy(ModeBlock, "PostToolUse")
+	observe.Products = []string{"codex"}
+	d := Decide(observe, productEvent("PostToolUse", "codex"), map[string]bool{"secret.api_key": true})
 	if d.Action == ActionDeny {
-		t.Fatal("未验证的 Codex 同步控制点不应阻断")
+		t.Fatal("Codex PostToolUse 不支持同步阻断，不应返回 deny")
 	}
 	if d.WouldAction != ActionDeny {
 		t.Fatalf("应报告 would_action=deny，得到 %+v", d)
 	}
 }
 
-func TestCodexRedactIsNotExecuted(t *testing.T) {
+func TestCodexSynchronousControlPoints(t *testing.T) {
+	// Codex 的 PermissionRequest 与 UserPromptSubmit 也是已验证的同步点。
+	for _, name := range []string{"UserPromptSubmit", "PermissionRequest"} {
+		p := denyPolicy(ModeBlock, name)
+		p.Products = []string{"codex"}
+		if d := Decide(p, productEvent(name, "codex"), map[string]bool{"secret.api_key": true}); d.Action != ActionDeny {
+			t.Errorf("Codex %s 应可阻断，得到 %+v", name, d)
+		}
+		// 没有规则命中时不得产生决策，更不能阻断。
+		d := Decide(p, productEvent(name, "codex"), map[string]bool{})
+		if d.Action != ActionAllow || d.WouldAction != "" || d.RuleID != "" {
+			t.Errorf("无规则命中时 Codex %s 不应产生决策，得到 %+v", name, d)
+		}
+	}
+}
+
+func TestCodexRedactOnlyAtPreToolUse(t *testing.T) {
 	p := Policy{Version: "1", Mode: ModeBlock, Products: []string{"codex"}, Rules: []Rule{{
 		ID: "r1", Priority: 100, Event: "PreToolUse", Field: "tool_input",
 		Detector: "secret.api_key", Action: ActionRedact, Replacement: "x",
 	}}}
 	d := Decide(p, productEvent("PreToolUse", "codex"), map[string]bool{"tool_input\x00secret.api_key": true})
+	if d.Action != ActionRedact {
+		t.Fatalf("Codex PreToolUse 的 updatedInput 应可改写，得到 %+v", d)
+	}
+
+	// PostToolUse 只会替换工具结果、不撤销副作用，Axivow 不在此改写。
+	post := p
+	post.Rules = []Rule{{
+		ID: "r2", Priority: 100, Event: "PostToolUse", Field: "tool_input",
+		Detector: "secret.api_key", Action: ActionRedact, Replacement: "x",
+	}}
+	d = Decide(post, productEvent("PostToolUse", "codex"), map[string]bool{"tool_input\x00secret.api_key": true})
 	if d.Action != ActionAllow || d.WouldAction != ActionRedact {
-		t.Fatalf("Codex 未验证改写控制点，应为 allow+would_redact，得到 %+v", d)
+		t.Fatalf("Codex PostToolUse 不可改写，应为 allow+would_redact，得到 %+v", d)
 	}
 }
 

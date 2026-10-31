@@ -91,8 +91,8 @@ FROM assets WHERE organization_id = $1 AND id = $2`, orgID, assetID))
 
 func (s *Store) GetAssetVersions(ctx context.Context, orgID, assetID string) ([]inventory.AssetVersion, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT id, asset_id, organization_id, version, content_hash, content_state, byte_size, retention_until, created_at
-FROM asset_versions WHERE organization_id = $1 AND asset_id = $2 ORDER BY created_at DESC`, orgID, assetID)
+SELECT id, asset_id, organization_id, version, content_hash, source_hash, content_state, byte_size, retention_until, created_at
+FROM asset_versions WHERE organization_id = $1 AND asset_id = $2 ORDER BY created_at DESC, id DESC`, orgID, assetID)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +100,7 @@ FROM asset_versions WHERE organization_id = $1 AND asset_id = $2 ORDER BY create
 	var out []inventory.AssetVersion
 	for rows.Next() {
 		var v inventory.AssetVersion
-		if err := rows.Scan(&v.ID, &v.AssetID, &v.OrganizationID, &v.Version, &v.ContentHash, &v.ContentState, &v.ByteSize, &v.RetentionUntil, &v.CreatedAt); err != nil {
+		if err := rows.Scan(&v.ID, &v.AssetID, &v.OrganizationID, &v.Version, &v.ContentHash, &v.SourceHash, &v.ContentState, &v.ByteSize, &v.RetentionUntil, &v.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -339,23 +339,45 @@ RETURNING id`, asset.ID, orgID, string(asset.AssetType), asset.Name, asset.Agent
 		}
 	}
 
+	// Assets without any version identity (plain installs) must not create an
+	// empty version row: that produced blank "version" tables in the console.
 	var versionID string
-	if err := tx.QueryRow(ctx, `
-INSERT INTO asset_versions (organization_id, asset_id, version, content_hash, content_state, byte_size)
-VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (organization_id, asset_id, content_hash) DO UPDATE SET content_state = EXCLUDED.content_state, byte_size = EXCLUDED.byte_size
-RETURNING id`, orgID, assetID, version.Version, version.ContentHash, version.ContentState, version.ByteSize).Scan(&versionID); err != nil {
-		return err
+	if version.Version != "" || version.ContentHash != "" || version.SourceHash != "" {
+		if err := tx.QueryRow(ctx, `
+INSERT INTO asset_versions (organization_id, asset_id, version, content_hash, source_hash, content_state, byte_size)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (organization_id, asset_id, content_hash, source_hash) DO UPDATE
+  SET version = EXCLUDED.version,
+      content_state = EXCLUDED.content_state,
+      byte_size = EXCLUDED.byte_size
+RETURNING id`, orgID, assetID, version.Version, version.ContentHash, version.SourceHash, version.ContentState, version.ByteSize).Scan(&versionID); err != nil {
+			return err
+		}
 	}
 
 	// 内容可能先于快照上传：快照入库后把同哈希的 Skill 内容回填到资产版本。
-	if _, err := tx.Exec(ctx, `
+	if versionID != "" {
+		if _, err := tx.Exec(ctx, `
 UPDATE skill_contents SET asset_version_id = $1
 WHERE organization_id = $2 AND sha256 = $3 AND asset_version_id IS NULL`,
-		versionID, orgID, version.ContentHash); err != nil {
-		return err
+			versionID, orgID, version.ContentHash); err != nil {
+			return err
+		}
+		// The archive size lives with the uploaded content; keep the version row
+		// in step instead of reporting 0 bytes.
+		if _, err := tx.Exec(ctx, `
+UPDATE asset_versions v SET byte_size = sc.byte_size
+FROM skill_contents sc
+WHERE v.id = $1 AND sc.organization_id = $2 AND sc.sha256 = $3`,
+			versionID, orgID, version.ContentHash); err != nil {
+			return err
+		}
 	}
 
+	var versionArg *string
+	if versionID != "" {
+		versionArg = &versionID
+	}
 	metadata, err := json.Marshal(obs.Metadata)
 	if err != nil {
 		return err
@@ -371,7 +393,7 @@ ON CONFLICT (endpoint_id, agent_product, source_scope, source_key) DO UPDATE
   SET asset_id = EXCLUDED.asset_id, asset_version_id = EXCLUDED.asset_version_id,
       source_path = EXCLUDED.source_path, permission_state = EXCLUDED.permission_state,
       metadata = EXCLUDED.metadata, state = 'observed', last_seen_at = now()`,
-		orgID, obs.EndpointID, obs.AgentProduct, assetID, versionID, obs.SourceScope, obs.SourceKey, obs.SourcePath, obs.PermissionState, metadata)
+		orgID, obs.EndpointID, obs.AgentProduct, assetID, versionArg, obs.SourceScope, obs.SourceKey, obs.SourcePath, obs.PermissionState, metadata)
 	if err != nil {
 		return err
 	}

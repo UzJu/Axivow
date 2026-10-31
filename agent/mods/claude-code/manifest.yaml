@@ -1,90 +1,253 @@
 # Axivow Claude Code Mods adapter 打包清单。
 #
 # 该文件是 Axivow 自己的打包/审计元数据，不由 Claude Code 读取。
-# Claude Code 安装后的插件元数据（.claude-plugin/plugin.json、hooks/hooks.json）
-# 由 axivow-agent 的 Mods 安装器在目标目录生成，见 agent/internal/adapter/claudecode/mods.go。
+# Claude Code 读取的插件文件（.claude-plugin/plugin.json、hooks/hooks.json、
+# hooks/register.js、hooks/bridge.js）由 axivow-agent 的 Mods 安装器按官方
+# 布局生成到 ~/.claude/skills/axivow-mods/，见
+# agent/internal/adapter/claudecode/mods.go。
 #
-# verification: unverified —— 插件尚未在真实 Claude Code Mods runtime 上实机验证。
+# verification: 基础事件（turn/session/tool/prompt）已在虚拟机实机触发并到达
+# 后端；其余新增事件与 API 事件尚未实机验证，不得报告为已验证。
 apiVersion: axivow/v1
 kind: ClaudeCodeModsAdapter
 metadata:
-  name: axivow-claude-code-mods
+  name: axivow-mods
   version: 0.1.0
   product: claude-code
 spec:
-  # Claude Code 直接加载 ES module，无需 Node.js 或构建步骤。
   runtime: claude-code-mods
-  entry: src/index.ts
+  entry: hooks/register.js
+  typescriptSource: src/index.ts
   mode: observe
-  verification: unverified
-  # 仅订阅观察型事件；classic.<Event> 由 Go Settings Hook 主入口处理，避免重复采集。
+  verification: partially-verified
+  layout:
+    pluginManifest: .claude-plugin/plugin.json
+    hooksConfig: hooks/hooks.json
+    hooksModules:
+      - ./register.js
+    hooksModuleExports: register(on, options)
+  loading:
+    installDir: ~/.claude/skills/axivow-mods
+    origin: skills-dir
+    requiresFlag: false
+    requiresMarketplace: false
+  userConfig:
+    classicFallback:
+      type: boolean
+      default: false
+      purpose: >-
+        仅在 Go Settings Hook 不可用时注册 classic.<Event>，避免同一原生事件
+        在 Mods 与 Settings Hook 两条入口重复采集。
+  eventCoverage:
+    subscribed: 107
+    classicFallback: 33
+    planned: 3
+  # 默认注册的官方 Mods 事件与 Mods API 方法事件（observe-only）。
   subscribedEvents:
-    - turn.start
-    - turn.step
-    - turn.complete
     - tool.call
     - tool.check
     - tool.describe
-    - session.start
-    - session.end
-    - session.compact
-    - session.append
-    - session.attach
-    - session.detach
-    - session.measure
     - prompt.submit
     - prompt.fill
     - prompt.suggest
     - prompt.edit
-    - prompt.context
+    - prompt.autocomplete
+    - prompt.compose
     - prompt.section
+    - prompt.context
     - prompt.attachment
-  # 尚未订阅、需后续版本与实机确认的事件。
-  plannedEvents:
-    - agent.offer
-    - agent.spawn
-    - command.run
-    - config.set
-    - settings.read
-    - session.receive
-    - session.send
+    - prompt.mention
     - skill.prompt
     - attribution.text
+    - command.run
+    - command.describe
+    - config.set
+    - config.describe
+    - config.list
+    - settings.read
+    - turn.start
+    - turn.step
+    - turn.complete
+    - session.start
+    - session.end
+    - session.compact
+    - session.receive
+    - session.send
+    - session.append
+    - session.attach
+    - session.detach
+    - session.measure
+    - agent.offer
+    - agent.spawn
+    - ui.render
+    - ui.resolve
+    - ui.press
+    - ui.input
+    - ui.select
+    - ui.focus
+    - ui.scroll
+    - ui.close
+    - ui.message
+    - ui.fault
+    - plugin.register
+    - engine.create
+    - telemetry.log
+    - telemetry.mark
+    - fs.read
+    - fs.write
+    - process.run
+    - process.spawn
+    - http.fetch
+    - model.complete
+    - fs.exists
+    - fs.stat
+    - fs.list
+    - fs.ancestors
+    - store.get
+    - store.set
+    - store.delete
+    - store.keys
+    - env.get
+    - env.set
+    - state.get
+    - state.set
+    - clock.now
+    - clock.sleep
+    - clock.after
+    - clock.every
+    - command.register
+    - command.list
+    - tool.register
+    - tool.list
+    - agent.register
+    - agent.list
+    - model.fork
+    - model.classify
+    - turn.abort
+    - session.messages
+    - session.cwd
+    - session.root
+    - session.model
+    - session.turns
+    - session.id
+    - session.repo
+    - session.surfaces
+    - session.usage
+    - session.version
+    - session.authorize
+    - prompt.read
+    - ui.invalidate
+    - ui.open
+    - ui.panes
+    - ui.toast
+    - ui.status
+    - ui.log
+    - ui.notice
+    - ui.notify
+    - ui.copy
+    - ui.selection
+    - ui.blit
+    - mcp.call
+    - mcp.connect
+    - audio.play
+    - audio.speak
+  # 仅在 userConfig.classicFallback=true 时注册；与 Settings Hook 事件一一对应。
+  classicFallbackEvents:
+    - classic.SessionStart
+    - classic.Setup
+    - classic.InstructionsLoaded
+    - classic.UserPromptSubmit
+    - classic.UserPromptExpansion
+    - classic.MessageDisplay
+    - classic.PreToolUse
+    - classic.PermissionRequest
+    - classic.PostToolUse
+    - classic.PostToolUseFailure
+    - classic.PostToolBatch
+    - classic.PermissionDenied
+    - classic.Notification
+    - classic.SubagentStart
+    - classic.SubagentStop
+    - classic.TaskCreated
+    - classic.TaskCompleted
+    - classic.Stop
+    - classic.StopFailure
+    - classic.TeammateIdle
+    - classic.ConfigChange
+    - classic.CwdChanged
+    - classic.DirectoryAdded
+    - classic.FileChanged
+    - classic.WorktreeCreate
+    - classic.WorktreeRemove
+    - classic.PreCompact
+    - classic.PostCompact
+    - classic.PreModelSwitch
+    - classic.PostModelSwitch
+    - classic.SessionEnd
+    - classic.Elicitation
+    - classic.ElicitationResult
+  # 官方事件/API 方法事件中尚未注册的部分，不得报告为 supported。
+  # 官方 API 方法/属性中不能按普通事件安全订阅的名称；桥接保留为已知事件名，
+  # 但插件不注册，能力报告标 planned/unsupported：
+  #   - ui.ask：官方类型未声明为可订阅事件；
+  #   - plugin.name、plugin.root：属性，不是方法/事件。
+  plannedEvents:
+    - ui.ask
+    - plugin.name
+    - plugin.root
   modsApi:
+    observedCount: 59
     required:
       - http.fetch
-      - clock.after
+      - fs.read
       - ui.log
       - session.id
-    optional:
+    observed:
+      - fs.read
+      - fs.write
       - process.run
+      - process.spawn
+      - http.fetch
+      - model.complete
+      - settings.read
     notes:
       - $.http.fetch 的 init 字段、超时与管理员禁用行为需实机确认。
-      - $.process.run 在 CLI/Desktop/VS Code 各表面的可用性需实机确认。
+      - $.fs.read 用于读取 Agent 写入的 bridge state（0600），管理员可禁用。
+      - API 方法事件只上报脱敏元数据（路径、去掉 query/fragment 的 URL、方法、大小、header 名称），不采集 body、header 值、env 或 prompt 原文。
+  apiEventGuard:
+    selfReentry: module-level selfCallDepth + next.origin.plugin
+    skipBridgeUrl: true
+    skipBridgeStatePath: true
+    throttleMs: 1000
+    coalescedField: coalesced
   limits:
     maxBodyBytes: 1048576
+    maxPayloadChars: 245760
     ipcTimeoutMs: 500
-    capabilityTtlMs: 300000
-    maxPendingRequests: 32
+    capabilityRotation: per-agent-start
+    maxPendingDiagnostics: 8
   ipc:
     transport: loopback-http
-    defaultBaseUrl: http://127.0.0.1:47827/v1/mods
+    bind: 127.0.0.1:0
     route: POST /v1/mods/{event}
-    auth: per-session-random-capability
+    discovery: bridge-state-file
+    statePath: <axivow-state-dir>/mods-bridge.json
+    auth: per-agent-start-random-capability
     authHeaders:
       - x-axivow-capability
       - Authorization: Bearer <capability>
     maxBodyBytes: 1048576
     acceptedResponse: 202
-    # Go 侧 loopback bridge 已实现（agent/internal/modsbridge）；app 启动接线
-    # 与真实 Mods runtime 验证仍未完成，verification 保持 unverified。
     status: implemented
     notes:
-      - 桥接只绑定 127.0.0.1，事件名限定为 subscribedEvents/plannedEvents。
-      - state 文件权限 0644，仅保存 loopback URL 与短期 capability，不含设备令牌。
-      - capability 轮换/TTL 与 app 集成尚未实现。
+      - 桥接只绑定 127.0.0.1 的系统分配端口，事件名限定为 subscribed/classicFallback/planned。
+      - 提交 body 为信封：schema、adapter、module、event、sessionId、observedAt、payload、diagnostics、coalesced。
+      - state 文件权限 0600，仅保存 loopback URL 与短期 capability，不含设备令牌。
+      - Agent 每次启动轮换 capability；插件在 session.start 与 401 时重读 state。
+      - Server 暴露 Stats()（accepted/rejected*/queue-full/closed），供健康检查与日志采样。
   forbidden:
     - 保存策略
     - 保存设备密钥
     - 直连 Backend
     - 采集凭证原文
+    - 伪造 UI 元素树

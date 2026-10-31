@@ -1,0 +1,73 @@
+// 侧边栏底部的账号菜单。安静的身份卡：头像承载角色色，名字与角色是
+// 唯一两行信息；收起的侧栏只保留头像。
+.user-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: #1f2329;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.user-chip:hover {
+  background: #f4f6f7;
+}
+.user-chip:focus-visible {
+  outline: 2px solid #0e7c7b;
+  outline-offset: 2px;
+}
+.user-chip__avatar {
+  flex: none;
+  border-radius: 8px;
+}
+.user-chip__meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+.user-chip__name {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+.user-chip__role {
+  font-size: 11px;
+  color: #6b7480;
+}
+.user-chip__caret {
+  flex: none;
+  margin-left: auto;
+  font-size: 10px;
+  color: #8a929c;
+}
+
+/* 收起状态：ProLayout 把标题收掉，这里也只留头像。 */
+.ant-pro-sider-collapsed .user-chip {
+  justify-content: center;
+  gap: 0;
+  padding: 5px 0;
+}
+.ant-pro-sider-collapsed .user-chip__meta,
+.ant-pro-sider-collapsed .user-chip__caret {
+  display: none;
+}
+
+.user-menu-hint {
+  margin: 0 0 16px;
+  color: #616b76;
+  font-size: 13px;
+  line-height: 1.5;
+}

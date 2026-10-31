@@ -2,7 +2,10 @@ package httptransport
 
 import (
 	"errors"
+	"io"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
@@ -67,6 +70,46 @@ func (s *server) handleCreateUpgradeJob(w http.ResponseWriter, r *http.Request) 
 		Status:         runtime.ActionRequested,
 		Reason:         req.ReleaseVersion,
 		IdempotencyKey: "upgrade-" + endpointID + "-" + req.ReleaseVersion,
+	})
+	if err != nil {
+		writeError(w, r, http.StatusConflict, "duplicate_action", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, action)
+}
+
+type scanJobRequest struct {
+	Reason         string `json:"reason"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+// handleCreateScanJob asks the endpoint Agent to run asset discovery now. The
+// action is acknowledged by the Agent; results arrive as the next snapshot.
+func (s *server) handleCreateScanJob(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	var req scanJobRequest
+	if err := decodeJSON(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
+		return
+	}
+	endpointID := r.PathValue("id")
+	if _, err := s.inventory.GetEndpoint(r.Context(), p.User.OrganizationID, endpointID); err != nil {
+		writeError(w, r, http.StatusNotFound, "not_found", "端点不存在")
+		return
+	}
+	// A scan is intentionally repeatable, so generate a unique key when the
+	// caller does not supply one.
+	key := req.IdempotencyKey
+	if key == "" {
+		key = "scan-" + endpointID + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	action, err := s.runtime.CreateAction(r.Context(), p.User.OrganizationID, runtime.Action{
+		Type:           "scan",
+		TargetType:     "endpoint",
+		TargetID:       endpointID,
+		Status:         runtime.ActionRequested,
+		Reason:         req.Reason,
+		IdempotencyKey: key,
 	})
 	if err != nil {
 		writeError(w, r, http.StatusConflict, "duplicate_action", err.Error())

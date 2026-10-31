@@ -18,14 +18,21 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 	if err := dec.Decode(&fields); err != nil {
 		fields = map[string]any{}
 	}
-	dlp := agentruntime.ScrubFields(fields)
-	scrubbedRaw, _, parsed := agentruntime.ScrubJSON(payload)
+	// 识别规则跟随当前平台策略；策略缓存不存在时回退内置默认规则。
+	policy := agentruntime.LoadPolicy(a.config.PolicyCachePath())
+	detectorSet := policy.DetectorSet()
+	dlp := agentruntime.ScrubFieldsWith(detectorSet, fields)
+	scrubbedRaw, _, parsed := agentruntime.ScrubJSONWith(detectorSet, payload)
 	coverage := append([]agentruntime.FieldCoverage{}, dlp.Coverage...)
 	if !parsed {
 		scrubbedRaw = nil
 		coverage = append(coverage, agentruntime.FieldCoverage{
 			Path: "native_payload", State: agentruntime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以杜绝凭证泄漏",
 		})
+	}
+	// Mods 路径只观察，不做同步改写，因此 applied 恒为 false。
+	if metadata := dlp.Metadata(false); metadata != nil {
+		dlp.Fields["_axivow_dlp"] = metadata
 	}
 	sessionID, source := a.modsSession(fields)
 	productID, productAdapterVersion, instanceID := "claude-code", adapterVersion, ""

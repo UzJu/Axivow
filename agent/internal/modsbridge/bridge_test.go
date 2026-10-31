@@ -10,8 +10,9 @@ import (
 	"testing"
 )
 
-func TestLoadOrCreateStateCreatesReadableState(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state", "mods-state.json")
+func TestLoadOrCreateStateRotatesCapabilityAndUses0600(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	path := filepath.Join(dir, "mods-state.json")
 	state, err := LoadOrCreateState(path)
 	if err != nil {
 		t.Fatalf("创建 state 失败: %v", err)
@@ -26,16 +27,33 @@ func TestLoadOrCreateStateCreatesReadableState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state 文件不存在: %v", err)
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
-		t.Fatalf("state 文件权限期望 0644，得到 %o", info.Mode().Perm())
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("state 文件权限期望 0600，得到 %o", info.Mode().Perm())
+	}
+	if runtime.GOOS != "windows" {
+		if dirInfo, err := os.Stat(dir); err != nil {
+			t.Fatal(err)
+		} else if dirInfo.Mode().Perm() != 0o700 {
+			t.Fatalf("state 目录权限期望 0700，得到 %o", dirInfo.Mode().Perm())
+		}
 	}
 
 	again, err := LoadOrCreateState(path)
 	if err != nil {
 		t.Fatalf("二次读取失败: %v", err)
 	}
-	if again != state {
-		t.Fatalf("二次读取应返回同一 state: %+v != %+v", again, state)
+	if again.URL != state.URL {
+		t.Fatalf("轮换应保留 URL: %+v != %+v", again, state)
+	}
+	if again.Capability == state.Capability {
+		t.Fatal("每次 Agent 启动应轮换 capability")
+	}
+	current, err := LoadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current != again {
+		t.Fatalf("state 文件应记录最新 capability: %+v != %+v", current, again)
 	}
 }
 
@@ -100,17 +118,34 @@ func TestKnownEventCoverage(t *testing.T) {
 			t.Fatalf("订阅事件 %q 应被识别", name)
 		}
 	}
-	for _, name := range PlannedEvents {
+	for _, name := range ClassicFallbackEvents {
 		if IsSubscribedEvent(name) {
-			t.Fatalf("planned 事件 %q 不应出现在订阅清单", name)
+			t.Fatalf("classic 回退事件 %q 不应出现在默认订阅清单", name)
+		}
+		if !IsClassicFallbackEvent(name) || !IsKnownEvent(name) {
+			t.Fatalf("classic 回退事件 %q 应被识别", name)
+		}
+	}
+	for _, name := range PlannedEvents {
+		if IsSubscribedEvent(name) || IsClassicFallbackEvent(name) {
+			t.Fatalf("planned 事件 %q 不应出现在订阅或 classic 清单", name)
 		}
 		if !IsKnownEvent(name) {
 			t.Fatalf("planned 事件 %q 应被识别为已知事件", name)
 		}
 	}
-	for _, name := range []string{"", "agent.hacked", "session/start", "SessionStart"} {
+	for _, name := range []string{"", "agent.hacked", "session/start", "SessionStart", "classic.Nope"} {
 		if IsKnownEvent(name) {
 			t.Fatalf("%q 不应被识别为已知事件", name)
 		}
+	}
+	if len(SubscribedEvents) != 107 {
+		t.Fatalf("默认订阅事件应为 107 个，得到 %d", len(SubscribedEvents))
+	}
+	if len(ClassicFallbackEvents) != 33 {
+		t.Fatalf("classic 回退事件应为 33 个，得到 %d", len(ClassicFallbackEvents))
+	}
+	if len(PlannedEvents) != 3 {
+		t.Fatalf("planned 事件应为 3 个，得到 %d", len(PlannedEvents))
 	}
 }

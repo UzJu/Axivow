@@ -31,7 +31,9 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "hook":
-			runHookCommand(os.Args[2:])
+			if code := runHookCommand(os.Args[2:]); code != 0 {
+				os.Exit(code)
+			}
 			return
 		case "install", "uninstall":
 			runManageCommand(os.Args[1], os.Args[2:])
@@ -66,30 +68,33 @@ func main() {
 
 // runHookCommand 是 Claude Code Settings Hook 的同步入口：读 stdin 事件、本地决策、写 stdout。
 // 使用 daemon 写入的本地策略缓存；缓存缺失时回退 Observe（不改变行为）。
-func runHookCommand(args []string) {
+// 返回进程退出码：真正的阻断/拒绝只通过 JSON 决策输出，参数或运行时错误一律
+// 返回非阻断的 1（Claude Code 中 exit 1 是 non-blocking error；exit 2 会阻断
+// PreToolUse/UserPromptSubmit，不能用于 CLI 用法错误）。
+func runHookCommand(args []string) int {
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	agentID := fs.String("agent", "claude-code", "产品 ID")
 	_ = fs.String("event", "", "原生事件名")
 	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
 	if err := fs.Parse(args); err != nil {
-		os.Exit(2)
+		return 1
 	}
 	data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow Hook：读取输入失败", err)
-		os.Exit(1)
+		return 1
 	}
 	if len(data) > 1<<20 {
 		fmt.Fprintln(os.Stderr, "Axivow Hook：输入超过 1 MiB 上限")
-		os.Exit(1)
+		return 1
 	}
 
 	registry := integration.DefaultAdapters()
 	agentAdapter, ok := registry.Get(adapter.ProductID(*agentID))
 	if !ok {
 		fmt.Fprintf(os.Stderr, "Axivow Hook：未知产品 %q（已知：%v）\n", *agentID, registry.List())
-		os.Exit(1)
+		return 1
 	}
 	home, _ := os.UserHomeDir()
 	instanceID := agentAdapter.InstanceID(home)
@@ -106,7 +111,7 @@ func runHookCommand(args []string) {
 	if spoolPath != "" {
 		if resp, err := helper.Evaluate(helper.StatePath(spoolPath), agentAdapter.Descriptor().ID, data, 200*time.Millisecond); err == nil {
 			_, _ = os.Stdout.Write(resp)
-			return
+			return 0
 		} else {
 			helper.RecordUnavailable(spoolPath, string(agentAdapter.Descriptor().ID), agentAdapter.Descriptor().Version, instanceID, err)
 		}
@@ -114,12 +119,13 @@ func runHookCommand(args []string) {
 	handler, ok := integration.HookHandlerFor(agentAdapter)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "Axivow Hook：产品 %q 未提供同步 Hook 处理\n", agentAdapter.Descriptor().ID)
-		os.Exit(1)
+		return 1
 	}
 	if err := handler.HandleHook(bytes.NewReader(data), os.Stdout, policy, spoolPath, instanceID); err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow Hook：", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 // runHelperCommand runs the per-user helper: it optionally refreshes product

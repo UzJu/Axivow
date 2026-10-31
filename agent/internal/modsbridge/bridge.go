@@ -23,37 +23,98 @@ import (
 // ModsPath 是 Mods adapter 提交事件的路由前缀，完整路由为 POST /v1/mods/{event}。
 const ModsPath = "/v1/mods"
 
-// DefaultLoopbackAddr 与 agent/mods/claude-code/manifest.yaml 中的
-// ipc.defaultBaseUrl 保持一致。
-const DefaultLoopbackAddr = "127.0.0.1:47827"
+// DefaultLoopbackAddr 使用系统分配端口（127.0.0.1:0），避免固定端口在同一
+// 主机多用户/多 Agent 场景下冲突或暴露稳定攻击面。实际地址由 Server.URL()
+// 写入 state 文件，Mods 插件在 session.start 与 401 时重新读取。
+const DefaultLoopbackAddr = "127.0.0.1:0"
 
-// DefaultStateURL 是在桥接尚未启动时写入 state 文件的默认基地址。
-// 事件提交使用 <url>/<event>。
+// DefaultStateURL 是桥接启动前写入 state 文件的占位基地址；Agent 启动后会
+// 用实际监听地址覆盖。事件提交使用 <url>/<event>。
 const DefaultStateURL = "http://" + DefaultLoopbackAddr + ModsPath
 
-// SubscribedEvents 是当前插件订阅并转发的 Mods 事件。
-// 必须与 agent/mods/claude-code/manifest.yaml 的 spec.subscribedEvents
-// 完全一致（由 claudecode 包的测试校验）。调用方不得修改该切片。
+// SubscribedEvents 是插件默认注册并转发的官方 Mods 事件（含 API 方法事件）。
+// 每个事件都必须在插件中实际注册；未实现的事件放入 PlannedEvents。
+// 必须与 agent/mods/claude-code/manifest.yaml 的 spec.subscribedEvents 完全一致
+// （由 claudecode 包的测试校验）。调用方不得修改该切片。
 var SubscribedEvents = []string{
-	"turn.start", "turn.step", "turn.complete",
+	// Tools
 	"tool.call", "tool.check", "tool.describe",
-	"session.start", "session.end", "session.compact",
-	"session.append", "session.attach", "session.detach", "session.measure",
+	// Prompts and what Claude reads
 	"prompt.submit", "prompt.fill", "prompt.suggest", "prompt.edit",
-	"prompt.context", "prompt.section", "prompt.attachment",
+	"prompt.autocomplete", "prompt.compose", "prompt.section", "prompt.context",
+	"prompt.attachment", "prompt.mention", "skill.prompt", "attribution.text",
+	// Commands and configuration
+	"command.run", "command.describe", "config.set", "config.describe", "config.list", "settings.read",
+	// Turns
+	"turn.start", "turn.step", "turn.complete",
+	// Session
+	"session.start", "session.end", "session.compact", "session.receive", "session.send",
+	"session.append", "session.attach", "session.detach", "session.measure",
+	// Subagents
+	"agent.offer", "agent.spawn",
+	// Interface
+	"ui.render", "ui.resolve", "ui.press", "ui.input", "ui.select",
+	"ui.focus", "ui.scroll", "ui.close", "ui.message", "ui.fault",
+	// Other mods
+	"plugin.register", "engine.create",
+	// Telemetry (registered with the official { to: 'collector' } matcher)
+	"telemetry.log", "telemetry.mark",
+	// Mods API method events (observe-only, redacted)
+	"fs.read", "fs.write", "process.run", "process.spawn", "http.fetch", "model.complete",
+	"fs.exists", "fs.stat", "fs.list", "fs.ancestors",
+	"store.get", "store.set", "store.delete", "store.keys",
+	"env.get", "env.set",
+	"state.get", "state.set",
+	"clock.now", "clock.sleep", "clock.after", "clock.every",
+	"command.register", "command.list",
+	"tool.register", "tool.list",
+	"agent.register", "agent.list",
+	"model.fork", "model.classify",
+	"turn.abort",
+	"session.messages", "session.cwd", "session.root", "session.model",
+	"session.turns", "session.id", "session.repo", "session.surfaces",
+	"session.usage", "session.version", "session.authorize",
+	"prompt.read",
+	"ui.invalidate", "ui.open", "ui.panes", "ui.toast", "ui.status",
+	"ui.log", "ui.notice", "ui.notify", "ui.copy", "ui.selection", "ui.blit",
+	"mcp.call", "mcp.connect",
+	"audio.play", "audio.speak",
 }
 
-// PlannedEvents 是 manifest 中标记为 planned、尚未订阅的事件。
-// 桥接接受这些已知事件名以容忍插件版本先于 Go Agent 的升级顺序，但在真实
-// Mods runtime 验证前它们仍保持 unverified/planned。调用方不得修改该切片。
+// ClassicFallbackEvents 是 Settings Hook 事件对应的 classic.<Event> Mods 事件。
+// 插件仅在 userConfig.classicFallback=true 时注册，避免与 Go Settings Hook
+// 重复采集。调用方不得修改该切片。
+var ClassicFallbackEvents = []string{
+	"classic.SessionStart", "classic.Setup", "classic.InstructionsLoaded",
+	"classic.UserPromptSubmit", "classic.UserPromptExpansion", "classic.MessageDisplay",
+	"classic.PreToolUse", "classic.PermissionRequest", "classic.PostToolUse",
+	"classic.PostToolUseFailure", "classic.PostToolBatch", "classic.PermissionDenied",
+	"classic.Notification", "classic.SubagentStart", "classic.SubagentStop",
+	"classic.TaskCreated", "classic.TaskCompleted", "classic.Stop",
+	"classic.StopFailure", "classic.TeammateIdle", "classic.ConfigChange",
+	"classic.CwdChanged", "classic.DirectoryAdded", "classic.FileChanged",
+	"classic.WorktreeCreate", "classic.WorktreeRemove", "classic.PreCompact",
+	"classic.PostCompact", "classic.PreModelSwitch", "classic.PostModelSwitch",
+	"classic.SessionEnd", "classic.Elicitation", "classic.ElicitationResult",
+}
+
+// PlannedEvents 是官方 Mods API 中不能按普通事件安全订阅的名称：
+//   - ui.ask 是 API 方法，但官方类型未把它声明为可订阅事件；
+//   - plugin.name、plugin.root 是属性，不是方法/事件。
+//
+// 桥接仍接受这些已知名称以容忍插件版本先于 Go Agent 的升级顺序，但不得把
+// planned 报告为 supported，也不得注册空 handler。调用方不得修改该切片。
 var PlannedEvents = []string{
-	"agent.offer", "agent.spawn", "command.run", "config.set", "settings.read",
-	"session.receive", "session.send", "skill.prompt", "attribution.text",
+	"ui.ask",
+	"plugin.name", "plugin.root",
 }
 
 var knownEvents = func() map[string]struct{} {
-	m := make(map[string]struct{}, len(SubscribedEvents)+len(PlannedEvents))
+	m := make(map[string]struct{}, len(SubscribedEvents)+len(ClassicFallbackEvents)+len(PlannedEvents))
 	for _, name := range SubscribedEvents {
+		m[name] = struct{}{}
+	}
+	for _, name := range ClassicFallbackEvents {
 		m[name] = struct{}{}
 	}
 	for _, name := range PlannedEvents {
@@ -62,9 +123,19 @@ var knownEvents = func() map[string]struct{} {
 	return m
 }()
 
-// IsSubscribedEvent 报告事件是否属于当前插件订阅清单。
+// IsSubscribedEvent 报告事件是否属于插件默认注册清单。
 func IsSubscribedEvent(name string) bool {
 	for _, e := range SubscribedEvents {
+		if e == name {
+			return true
+		}
+	}
+	return false
+}
+
+// IsClassicFallbackEvent 报告事件是否属于可选的 classic Settings Hook 回退。
+func IsClassicFallbackEvent(name string) bool {
+	for _, e := range ClassicFallbackEvents {
 		if e == name {
 			return true
 		}
@@ -101,45 +172,51 @@ func LoadState(path string) (State, error) {
 	return state, nil
 }
 
-// LoadOrCreateState 读取 state 文件；不存在时生成新的 loopback capability 并按
-// 0644 权限写入。
+// LoadOrCreateState 读取 state 文件并轮换 capability；文件不存在时生成新的
+// loopback capability 并按 0600 权限写入。保留已有 URL，由 Agent 随后用实际
+// 监听地址覆盖。
 //
 // 信任边界：state 中的 capability 只允许向本机 loopback 桥接提交观察事件，
-// 不是设备令牌，不能访问 Backend、读取策略或获取远程能力。文件使用 0644
-// 以便同机用户级 install 命令读取；任何能读到该文件的本地用户都能向
-// loopback 端点提交事件，因此桥接必须始终只绑定 loopback，且 capability
-// 不授予额外权限。Agent 启动时可用该 capability 调用 Start，再用
-// Server.SaveState 写回实际监听地址。
+// 不是设备令牌，不能访问 Backend、读取策略或获取远程能力。文件使用 0600，
+// 只有运行 Agent/Claude Code 的同一用户可读。每次 Agent 启动轮换 capability
+// 缩短泄露窗口；插件在 session.start 与收到 401 时重新读取 state。任何能读
+// 到该文件的本地用户都能向 loopback 端点提交事件，因此桥接必须始终只绑定
+// loopback，且 capability 不授予额外权限。
 func LoadOrCreateState(path string) (State, error) {
-	state, err := LoadState(path)
-	if err == nil {
-		return state, nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return State{}, err
-	}
 	capability, err := newCapability()
 	if err != nil {
 		return State{}, fmt.Errorf("生成 Mods bridge capability: %w", err)
 	}
-	state = State{URL: DefaultStateURL, Capability: capability}
-	if err := SaveState(path, state); err != nil {
-		// 并发创建时另一方可能已成功写入，优先返回已有 state。
-		if existing, loadErr := LoadState(path); loadErr == nil {
-			return existing, nil
+	existing, loadErr := LoadState(path)
+	switch {
+	case loadErr == nil:
+		state := State{URL: existing.URL, Capability: capability}
+		if err := SaveState(path, state); err != nil {
+			return State{}, err
 		}
-		return State{}, err
+		return state, nil
+	case errors.Is(loadErr, fs.ErrNotExist):
+		state := State{URL: DefaultStateURL, Capability: capability}
+		if err := SaveState(path, state); err != nil {
+			// 并发创建时另一方可能已成功写入；此时返回其 state。
+			if current, retryErr := LoadState(path); retryErr == nil {
+				return current, nil
+			}
+			return State{}, err
+		}
+		return state, nil
+	default:
+		return State{}, loadErr
 	}
-	return state, nil
 }
 
-// SaveState 原子写入 state 文件，并显式设置 0644 权限（不受 umask 影响）。
+// SaveState 原子写入 state 文件，目录 0700、文件 0600（不受 umask 影响）。
 func SaveState(path string, state State) error {
 	if err := validateState(state); err != nil {
 		return err
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("创建 Mods bridge state 目录 %s: %w", dir, err)
 	}
 	data, err := json.MarshalIndent(state, "", "  ")
@@ -154,7 +231,7 @@ func SaveState(path string, state State) error {
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o644); err != nil {
+	if err := tmp.Chmod(0o600); err != nil {
 		tmp.Close()
 		return fmt.Errorf("设置 Mods bridge state 权限: %w", err)
 	}
@@ -172,7 +249,7 @@ func SaveState(path string, state State) error {
 	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("替换 Mods bridge state %s: %w", path, err)
 	}
-	if err := os.Chmod(path, 0o644); err != nil {
+	if err := os.Chmod(path, 0o600); err != nil {
 		return fmt.Errorf("设置 Mods bridge state 权限: %w", err)
 	}
 	return nil

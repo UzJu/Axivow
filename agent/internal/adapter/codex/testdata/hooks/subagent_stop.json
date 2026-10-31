@@ -1,0 +1,14 @@
+{
+  "session_id": "0193f0c2-7c1a-7c3e-9d2a-3f6b1c8e4a10",
+  "transcript_path": "/home/dev/.codex/sessions/2026/10/31/rollout-2026-10-31T09-12-44-0193f0c2-7c1a-7c3e-9d2a-3f6b1c8e4a10.jsonl",
+  "cwd": "/home/dev/acme-api",
+  "hook_event_name": "SubagentStop",
+  "model": "gpt-5.2-codex",
+  "turn_id": "turn_01J9Y6X8Z3Q4R5S6T7V8W9X0Y1",
+  "permission_mode": "default",
+  "agent_id": "agent_01J9Y7A2B3C4D5E6F7G8H9J0K1",
+  "agent_type": "explorer",
+  "agent_transcript_path": "/home/dev/.codex/sessions/2026/10/31/rollout-2026-10-31T09-12-44-0193f0c2-7c1a-7c3e-9d2a-3f6b1c8e4a10-agent_01J9Y7A2B3C4D5E6F7G8H9J0K1.jsonl",
+  "stop_hook_active": false,
+  "last_assistant_message": "已完成 src/ 目录扫描：2 个文件包含疑似硬编码密钥，详见扫描汇总。"
+}

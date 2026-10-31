@@ -30,6 +30,14 @@ type DiscoveryConfig struct {
 	// assets when the machine service runs as root/SYSTEM. Empty means only
 	// the daemon's own home directory is scanned.
 	UserHomesGlob string `yaml:"user_homes_glob"`
+	// ProjectScanDepth bounds the walk under each home that looks for project
+	// agent directories (.claude/.agents) and .mcp.json files. nil uses the
+	// default (5); 0 disables the filesystem scan while configured
+	// workspace_roots still apply.
+	ProjectScanDepth *int `yaml:"project_scan_depth"`
+	// ProjectScanMaxDirs caps directories visited per scan root so a large
+	// home directory cannot stall asset discovery.
+	ProjectScanMaxDirs int `yaml:"project_scan_max_dirs"`
 }
 
 // RuntimeConfig holds bounded timing and capacity knobs. Every value has a
@@ -170,6 +178,13 @@ func (c *Config) applyDefaults() {
 	if c.State.EventFileMaxBytes == 0 {
 		c.State.EventFileMaxBytes = 8 << 20
 	}
+	if c.Discovery.ProjectScanDepth == nil {
+		depth := 5
+		c.Discovery.ProjectScanDepth = &depth
+	}
+	if c.Discovery.ProjectScanMaxDirs == 0 {
+		c.Discovery.ProjectScanMaxDirs = 12000
+	}
 	if c.Probe.ProcessIntervalSeconds == 0 {
 		c.Probe.ProcessIntervalSeconds = 5
 	}
@@ -221,6 +236,12 @@ func (c Config) Validate() error {
 	}
 	if c.State.EventFileMaxBytes < 64<<10 || c.State.EventFileMaxBytes > 256<<20 {
 		return fmt.Errorf("state.event_file_max_bytes 必须在 64 KiB 到 256 MiB 之间")
+	}
+	if c.Discovery.ProjectScanDepth != nil && (*c.Discovery.ProjectScanDepth < 0 || *c.Discovery.ProjectScanDepth > 8) {
+		return fmt.Errorf("discovery.project_scan_depth 必须在 0 到 8 之间（0 关闭扫描），实际 %d", *c.Discovery.ProjectScanDepth)
+	}
+	if c.Discovery.ProjectScanMaxDirs < 100 || c.Discovery.ProjectScanMaxDirs > 200000 {
+		return fmt.Errorf("discovery.project_scan_max_dirs 必须在 100 到 200000 之间，实际 %d", c.Discovery.ProjectScanMaxDirs)
 	}
 	if c.Backend.GRPCTLS.Enabled && c.Backend.GRPCTLS.CAFile != "" {
 		if _, err := os.Stat(c.Backend.GRPCTLS.CAFile); err != nil {

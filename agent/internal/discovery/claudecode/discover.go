@@ -46,6 +46,10 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 		ctx = context.Background()
 	}
 	now := time.Now().UTC()
+	// Project-level MCP, skills and instructions live in project directories.
+	// Merge the paths Claude Code recorded in ~/.claude.json with configured
+	// workspaces so a closed editor does not hide an existing project.
+	opts.Workspaces = mergeWorkspaces(opts.Home, opts.Workspaces, claudeProjectWorkspaces(opts.Home))
 
 	scans := []func() ([]inventory.Asset, bool){
 		func() ([]inventory.Asset, bool) { return discoverInstall(ctx, opts) },

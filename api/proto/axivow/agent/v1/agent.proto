@@ -115,6 +115,22 @@ message AssetSnapshot {
   // within this product's observations; empty keeps legacy endpoint-wide
   // behavior for agents that predate the field.
   string agent_product = 8;
+  // One entry per discovery scope (user home or project root) covered by this
+  // scan. Scopes are reported even when they produced no assets, so the
+  // console can distinguish "checked and empty" from "not checked".
+  repeated ScanScope scopes = 9;
+}
+
+// ScanScope reports the outcome of scanning one root for one product.
+message ScanScope {
+  // Stable key, for example "home:/Users/alice" or "project:/repo/app".
+  string scope_key = 1;
+  // "home" or "project".
+  string kind = 2;
+  string path = 3;
+  bool complete = 4;
+  int64 asset_count = 5;
+  string reason = 6;
 }
 
 enum SnapshotType {
@@ -394,6 +410,10 @@ enum ControlAction {
   CONTROL_ACTION_KILL_SWITCH = 1;
   CONTROL_ACTION_UNINSTALL = 2;
   CONTROL_ACTION_RECOVER = 3;
+  // Request an immediate asset discovery pass. The Agent acknowledges the
+  // command and runs discovery asynchronously; it must not claim the scan has
+  // finished when it only queued it.
+  CONTROL_ACTION_SCAN = 4;
 }
 
 enum ControlTargetType {

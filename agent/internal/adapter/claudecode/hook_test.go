@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -134,5 +135,94 @@ func TestHookSpoolContainsNoSecrets(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "field_coverage") {
 		t.Fatal("spool 应记录字段覆盖状态")
+	}
+}
+
+func TestNormalizeIncludesExtendedOfficialFields(t *testing.T) {
+	const input = `{
+		"hook_event_name":"PostToolUse",
+		"session_id":"s1",
+		"prompt_id":"550e8400-e29b-41d4-a716-446655440000",
+		"scratchpad_dir":"/tmp/scratch",
+		"permission_mode":"acceptEdits",
+		"effort":{"level":"high"},
+		"agent_id":"agent-1",
+		"agent_type":"Explore",
+		"tool_name":"Bash",
+		"tool_use_id":"toolu_01ABC",
+		"tool_input":{"command":"ls"},
+		"tool_response":{"ok":true},
+		"duration_ms":1234,
+		"mcp_server":"memory",
+		"error":"boom",
+		"is_interrupt":false,
+		"last_assistant_message":"done",
+		"reason":"policy",
+		"from_model":"a",
+		"to_model":"b",
+		"task_id":"task-1",
+		"task_subject":"subject",
+		"task_description":"description",
+		"permission_suggestions":[{"type":"addRules"}],
+		"action":"allow",
+		"content":"text",
+		"unknown_future_field":{"kept":true}
+	}`
+	var event HookEvent
+	if err := json.Unmarshal([]byte(input), &event); err != nil {
+		t.Fatal(err)
+	}
+	fields := normalize(event).Fields
+
+	for key, want := range map[string]any{
+		"prompt_id":              "550e8400-e29b-41d4-a716-446655440000",
+		"scratchpad_dir":         "/tmp/scratch",
+		"permission_mode":        "acceptEdits",
+		"effort_level":           "high",
+		"agent_id":               "agent-1",
+		"agent_type":             "Explore",
+		"tool_use_id":            "toolu_01ABC",
+		"duration_ms":            json.Number("1234"),
+		"mcp_server":             "memory",
+		"error":                  "boom",
+		"is_interrupt":           false,
+		"last_assistant_message": "done",
+		"reason":                 "policy",
+		"from_model":             "a",
+		"to_model":               "b",
+		"task_id":                "task-1",
+		"task_subject":           "subject",
+		"task_description":       "description",
+		"action":                 "allow",
+		"content":                "text",
+	} {
+		if got := fields[key]; got != want {
+			t.Errorf("字段 %s = %#v，期望 %#v", key, got, want)
+		}
+	}
+	effort, ok := fields["effort"].(map[string]any)
+	if !ok || effort["level"] != "high" {
+		t.Errorf("effort 未保留结构化值: %#v", fields["effort"])
+	}
+	if _, ok := fields["permission_suggestions"].([]any); !ok {
+		t.Errorf("permission_suggestions 未保留结构化值: %#v", fields["permission_suggestions"])
+	}
+}
+
+func TestKnownFieldNamesCoverNormalizedFields(t *testing.T) {
+	known := map[string]bool{}
+	for _, name := range runtime.KnownFieldNames {
+		known[name] = true
+	}
+	for _, name := range []string{
+		"prompt_id", "scratchpad_dir", "permission_mode", "effort", "effort_level",
+		"agent_id", "agent_type", "tool_use_id", "duration_ms", "mcp_server",
+		"error", "is_interrupt", "last_assistant_message", "reason", "from_model",
+		"to_model", "task_id", "task_subject", "task_description",
+		"permission_suggestions", "action", "content",
+	} {
+		if !known[name] {
+			t.Errorf("KnownFieldNames 缺少 %s", name)
+		}
 	}
 }

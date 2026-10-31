@@ -28,11 +28,16 @@ state:
 discovery:
   # 需要扫描的项目级工作区根目录（Claude Code 的 .claude/settings.json、
   # .mcp.json、.claude/skills、CLAUDE.md，以及 Codex 的 .agents/skills、
-  # AGENTS.md 等）。留空则只扫描用户级配置。
+  # AGENTS.md 等）。留空时仍会从用户主目录有界扫描自动发现项目目录。
   workspace_roots: []
   # 机器服务以 root/SYSTEM 运行时，额外扫描其他用户的主目录。
   # 同时读取各 home 下的 ~/.claude、~/.codex 与 ~/.agents。
   # user_homes_glob: "/Users/*"
+  # 从每个用户主目录递归查找项目级 .claude/.agents 目录与 .mcp.json，
+  # 自动加入工作区。深度 0 关闭文件系统扫描（仍使用 workspace_roots）。
+  project_scan_depth: 5
+  # 单次扫描最多访问的目录数，避免超大主目录拖慢发现。
+  project_scan_max_dirs: 12000
 runtime:
   heartbeat_seconds: 30
   discovery_interval_seconds: 900

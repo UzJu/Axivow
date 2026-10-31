@@ -29,8 +29,9 @@ type policySpec struct {
 		Groups   []string `yaml:"groups"`
 		Products []string `yaml:"products"`
 	} `yaml:"scope"`
-	FailureMode string       `yaml:"failureMode"`
-	Rules       []policyRule `yaml:"rules"`
+	FailureMode string         `yaml:"failureMode"`
+	Detectors   []DetectorSpec `yaml:"detectors"`
+	Rules       []policyRule   `yaml:"rules"`
 }
 
 type policyRule struct {
@@ -92,8 +93,14 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 		expires = expiresAtUnixNano[0]
 	}
 
+	// 平台策略可覆盖内置识别规则并新增分类；规则引用必须在合并后的启用
+	// 分类中，避免下发一份引用不存在 detector 的策略。
+	detectorSet, err := CompileDetectorSet(doc.Spec.Detectors)
+	if err != nil {
+		return Policy{}, fmt.Errorf("spec.detectors 无效: %w", err)
+	}
 	knownDetectors := make(map[string]bool)
-	for _, c := range KnownDetectorCategories() {
+	for _, c := range detectorSet.Categories() {
 		knownDetectors[c] = true
 	}
 
@@ -101,6 +108,7 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 		Version:           version,
 		Mode:              mode,
 		Products:          normalizeProducts(doc.Spec.Scope.Products),
+		Detectors:         normalizeDetectorSpecs(doc.Spec.Detectors),
 		ExpiresAtUnixNano: expires,
 		FailureMode:       failureMode,
 		Status:            PolicyStatusActive,
@@ -122,7 +130,10 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 			return Policy{}, fmt.Errorf("规则 %q 引用了未知 detector: %q", r.ID, r.When.Detector)
 		}
 		if action == ActionDeny && !synchronousEventForScope(r.When.Event, p.Products) {
-			return Policy{}, fmt.Errorf("规则 %q 的 deny 只能用于已验证的同步控制点（UserPromptSubmit/PreToolUse），当前事件: %q", r.ID, r.When.Event)
+			// 未限定 scope.products 的策略适用于所有已注册产品，因此只有在所有
+			// 产品上都是已验证同步控制点的事件才能 deny；产品专属同步点必须显式
+			// 写 scope.products。
+			return Policy{}, fmt.Errorf("规则 %q 的 deny 只能用于已验证的同步控制点；未限定 scope.products 时该事件必须在所有已注册产品上可同步阻断，当前事件: %q", r.ID, r.When.Event)
 		}
 		if action == ActionRedact {
 			if strings.TrimSpace(r.Then.Replacement) == "" {

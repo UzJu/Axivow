@@ -66,6 +66,14 @@ type Adapter interface {
 	Uninstall(opts UninstallOptions) error
 }
 
+// ProjectRootsProvider is an optional capability: adapters that can enumerate
+// project directories (for example paths recorded in ~/.claude.json) return
+// them so the core can scan and report them even when the filesystem scan does
+// not see a .claude/.agents directory.
+type ProjectRootsProvider interface {
+	ProjectRoots(home string) []string
+}
+
 // HookHandler is the optional synchronous-hook capability. Products without a
 // validated hook runtime (for example Codex in this phase) do not implement
 // it; callers must report that explicitly instead of assuming hooks work.

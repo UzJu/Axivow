@@ -24,14 +24,15 @@ import {
 } from '@/components/AIInventory';
 import type { CatalogEndpoint } from '@/components/AIInventory/model';
 import {
-  assetVersion,
+  assetDisplayName,
+  assetSubtitle,
+  assetVersionLabel,
   componentCount,
   countingNote,
   groupAgents,
   kindNames,
   matchesAssets,
   permissionLabel,
-  probeProduct,
   productGroups,
   productName,
   productOf,
@@ -42,6 +43,7 @@ import {
 import { loadCatalog } from '@/components/AIInventory/service';
 import type { Endpoint } from '@/services/ant-design-pro/api';
 import {
+  createScanJob,
   createUninstallJob,
   createUpgradeJob,
   revokeEndpoint,
@@ -134,7 +136,7 @@ function groupsForHost(host?: CatalogEndpoint) {
 }
 
 function versionText(asset: EndpointAsset) {
-  return assetVersion(asset);
+  return assetVersionLabel(asset);
 }
 
 function AssetTable({ assets }: { assets: EndpointAsset[] }) {
@@ -181,18 +183,39 @@ function AssetTable({ assets }: { assets: EndpointAsset[] }) {
           },
           {
             title: '名称',
-            width: 200,
-            render: (_, asset) =>
-              asset.asset_type === 'skill' ? (
-                <Link to={`/skills/${asset.asset_id}`}>{asset.name}</Link>
-              ) : (
-                <Typography.Text strong>{asset.name}</Typography.Text>
-              ),
+            width: 240,
+            render: (_, asset) => {
+              const title = assetDisplayName(asset);
+              const subtitle = assetSubtitle(asset);
+              if (asset.asset_type === 'skill') {
+                return <Link to={`/skills/${asset.asset_id}`}>{title}</Link>;
+              }
+              return (
+                <span className="inventory-asset-name">
+                  <strong>{title}</strong>
+                  {subtitle && (
+                    <span
+                      className="inventory-mono inventory-asset-sub"
+                      title={subtitle}
+                    >
+                      {subtitle}
+                    </span>
+                  )}
+                </span>
+              );
+            },
           },
           {
             title: '版本',
             width: 120,
-            render: (_, asset) => versionText(asset) || '—',
+            render: (_, asset) => {
+              const version = versionText(asset);
+              return (
+                <span className="inventory-mono" title={version.title}>
+                  {version.text}
+                </span>
+              );
+            },
           },
           {
             title: '来源',
@@ -344,13 +367,6 @@ function ProbeTable({
                   render: (_: unknown, p: ProbeEvent) => field(p, 'state'),
                 },
               ]),
-          {
-            title: 'AI Agent',
-            render: (_, p) => {
-              const product = probeProduct(p);
-              return product ? productName(product) : '未标注';
-            },
-          },
           { title: '观测时间', dataIndex: 'observed_at' },
         ]}
       />
@@ -640,6 +656,20 @@ export default function EndpointsPage() {
       title: '操作',
       valueType: 'option',
       render: (_, r) => [
+        <a
+          key="scan"
+          onClick={async (e) => {
+            e.stopPropagation();
+            await createScanJob(r.id);
+            message.success('扫描命令已下发，资产刷新后可见');
+            catalog.current = null;
+            // Discovery runs asynchronously on the endpoint; refresh once it
+            // has had time to finish and upload a new snapshot.
+            setTimeout(() => actionRef.current?.reload(), 5000);
+          }}
+        >
+          立即扫描
+        </a>,
         <ModalForm
           key="upgrade"
           title="升级端点"

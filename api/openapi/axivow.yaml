@@ -43,6 +43,8 @@ tags:
     description: Agent sessions, traces and runtime events.
   - name: policies
     description: Platform-owned Observe/Block policy lifecycle.
+  - name: sensitive-protection
+    description: Manageable sensitive data detectors, rules and DLP events.
   - name: actions
     description: Kill switch and recovery control actions.
   - name: audit
@@ -325,7 +327,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [endpoint, assets, coverage, products, probes]
+                required: [endpoint, assets, coverage, products, probes, discovery_scopes]
                 properties:
                   endpoint: { $ref: '#/components/schemas/Endpoint' }
                   assets:
@@ -377,6 +379,21 @@ paths:
                   probes:
                     type: array
                     items: { type: object, additionalProperties: true }
+                  discovery_scopes:
+                    type: array
+                    description: Roots the Agent actually scanned, including project roots with no assets.
+                    items:
+                      type: object
+                      required: [agent_product, scope_key, kind, path, complete, asset_count, observed_at]
+                      properties:
+                        agent_product: { type: string }
+                        scope_key: { type: string }
+                        kind: { type: string, enum: [home, project] }
+                        path: { type: string }
+                        complete: { type: boolean }
+                        asset_count: { type: integer }
+                        reason: { type: string }
+                        observed_at: { type: string, format: date-time }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -407,6 +424,38 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  /endpoints/{endpointID}/scan-jobs:
+    parameters:
+      - $ref: '#/components/parameters/EndpointID'
+    post:
+      operationId: createScanJob
+      summary: Ask the Agent to run asset discovery now
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+                idempotency_key: { type: string }
+      responses:
+        '202':
+          description: Scan command queued for delivery; the Agent acknowledges it and scans asynchronously
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /endpoints/{endpointID}/uninstall-jobs:
     parameters:
@@ -820,7 +869,183 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  # ------------------------------------------------------------ model endpoints
+  /model-endpoints:
+    get:
+      operationId: listModelEndpointUsage
+      summary: List model endpoint usage aggregated by model identity
+      description: >-
+        Aggregates every terminal observation that shares a model identity
+        (declared model, endpoint address or environment variable). Provider
+        configurations are folded into the declared model they serve and are
+        never reported as models themselves.
+      tags: [assets]
+      x-permission: assets:read
+      parameters:
+        - name: query
+          in: query
+          schema: { type: string }
+          description: Match the model identity or asset name.
+        - name: agent_product
+          in: query
+          schema: { type: string }
+        - name: endpoint_id
+          in: query
+          schema: { type: string }
+        - name: approved
+          in: query
+          schema: { type: boolean }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: One page of model endpoint usage and the filtered summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelEndpointUsageList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /model-endpoints/{modelKey}/endpoints:
+    parameters:
+      - name: modelKey
+        in: path
+        required: true
+        schema: { type: string }
+        description: Opaque model identity token from the usage list.
+    get:
+      operationId: listModelEndpointObservations
+      summary: Page the terminals behind one model identity
+      tags: [assets]
+      x-permission: assets:read
+      parameters:
+        - name: agent_product
+          in: query
+          schema: { type: string }
+        - name: query
+          in: query
+          schema: { type: string }
+          description: Match the endpoint hostname.
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: One page of terminal observations and the filtered total
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelEndpointObservationPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   # -------------------------------------------------------------- assessments
+  /mcp-servers:
+    get:
+      operationId: listMcpServers
+      summary: MCP Servers aggregated with endpoint and AI product usage
+      tags: [assets]
+      x-permission: assets:read
+      parameters:
+        - { name: q, in: query, description: Matches server name, command or URL, schema: { type: string } }
+        - { name: agent_product, in: query, schema: { type: string } }
+        - { name: endpoint_id, in: query, schema: { type: string } }
+        - { name: endpoint_hostname, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        '200':
+          description: One row per MCP Server; counts are computed server-side
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset, summary]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [asset_id, name, endpoint_count, product_count, products, coverage_count, observed, approved]
+                      properties:
+                        asset_id: { type: string }
+                        name: { type: string }
+                        transport: { type: string }
+                        target: { type: string }
+                        endpoint_count: { type: integer }
+                        product_count: { type: integer }
+                        products: { type: array, items: { type: string } }
+                        coverage_count: { type: integer }
+                        observed: { type: boolean }
+                        approved: { type: boolean }
+                        updated_at: { type: string, format: date-time }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+                  summary:
+                    type: object
+                    properties:
+                      servers: { type: integer }
+                      endpoints: { type: integer }
+                      products: { type: integer }
+                      coverage: { type: integer }
+                      product_breakdown:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            agent_product: { type: string }
+                            count: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /mcp-servers/{assetID}/usage:
+    parameters:
+      - $ref: '#/components/parameters/AssetID'
+    get:
+      operationId: listMcpUsage
+      summary: Paged endpoint and AI product usage for one MCP Server
+      tags: [assets]
+      x-permission: assets:read
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        '200':
+          description: One row per endpoint observation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        endpoint_id: { type: string }
+                        hostname: { type: string }
+                        endpoint_status: { type: string }
+                        agent_product: { type: string }
+                        source_scope: { type: string }
+                        source_path: { type: string }
+                        permission_state: { type: string }
+                        state: { type: string }
+                        last_seen_at: { type: string, format: date-time }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /assessments:
     post:
       operationId: createAssessment
@@ -1127,6 +1352,141 @@ paths:
               schema:
                 $ref: '#/components/schemas/PolicyRevision'
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  # ----------------------------------------------------- sensitive protection
+  /sensitive-protection:
+    get:
+      operationId: getSensitiveProtection
+      summary: Get the sensitive data protection configuration
+      tags: [sensitive-protection]
+      x-permission: policies:read
+      description: |
+        Returns the current detectors and rules. Before a policy exists the
+        response carries built-in detectors and no rules.
+      responses:
+        '200':
+          description: Sensitive data protection configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SensitiveProtectionConfig'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: saveSensitiveProtection
+      summary: Save detectors and rules as a new policy revision
+      tags: [sensitive-protection]
+      x-permission: policies:draft
+      description: |
+        Merges custom detectors over the built-in defaults, validates patterns
+        with Go RE2, and stores the rendered YAML as revision
+        `current_revision + 1`. The policy is not distributed until published.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SensitiveProtectionSaveRequest'
+      responses:
+        '200':
+          description: Revision saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SensitiveProtectionSaveResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /sensitive-protection/publish:
+    post:
+      operationId: publishSensitiveProtection
+      summary: Publish the current sensitive data protection revision
+      tags: [sensitive-protection]
+      x-permission: policies:publish_observe
+      description: |
+        Requires `policies:publish_observe` for mode=observe, or
+        `policies:publish_block` for mode=block. The requested mode must match
+        `spec.mode` in the stored revision YAML.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SensitiveProtectionPublishRequest'
+      responses:
+        '202':
+          description: Published policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /sensitive-protection/validate:
+    post:
+      operationId: validateSensitivePattern
+      summary: Test a detector pattern against a sample and counter-example
+      tags: [sensitive-protection]
+      x-permission: policies:read
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SensitivePatternTestRequest'
+      responses:
+        '200':
+          description: Pattern compiled and matching result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SensitivePatternTestResponse'
+        '400':
+          description: |
+            Invalid request or pattern; the error code is `invalid_pattern`
+            and the message is the Go RE2 compile error.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /sensitive-events:
+    get:
+      operationId: listSensitiveEvents
+      summary: List runtime events carrying DLP metadata
+      tags: [sensitive-protection]
+      x-permission: runtime:read
+      parameters:
+        - name: endpoint_id
+          in: query
+          schema: { type: string }
+        - name: category
+          in: query
+          description: Match a detector category in `_axivow_dlp.categories`.
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        '200':
+          description: Sensitive events, newest first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SensitiveEventList'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -1732,15 +2092,18 @@ components:
 
     AssetVersion:
       type: object
-      required: [id, asset_id, version, content_hash, content_state, byte_size]
+      required: [id, asset_id, version, content_hash, source_hash, content_state, byte_size]
       properties:
         id: { type: string }
         asset_id: { type: string }
         version: { type: string }
         content_hash: { type: string }
+        source_hash:
+          type: string
+          description: Hash of the config/manifest that produced a config-derived asset.
         content_state:
           type: string
-          enum: [pending_upload, uploaded, scanning, scanned, failed, too_large]
+          enum: [pending_upload, uploaded, scanning, scanned, failed, too_large, not_applicable]
         byte_size: { type: integer }
         retention_until: { type: string, format: date-time }
         created_at: { type: string, format: date-time }
@@ -1823,6 +2186,116 @@ components:
         approved: { type: boolean }
         owner_id: { type: [string, 'null'] }
         reason: { type: string }
+
+    # ------------------------------------------------------- model endpoints
+    ModelUsageProduct:
+      type: object
+      required: [agent_product, endpoint_count, asset_count]
+      properties:
+        agent_product:
+          type: string
+          description: Empty when the observation did not report an AI product.
+        endpoint_count:
+          type: integer
+          description: Distinct terminals using this product for the model.
+        asset_count:
+          type: integer
+          description: Distinct configuration assets observed for this product.
+
+    ModelEndpointUsage:
+      type: object
+      required: [key, name, kind, asset_count, endpoint_count, approved_count, coverage_count, products]
+      properties:
+        key:
+          type: string
+          description: Opaque token identifying the model identity.
+        name:
+          type: string
+          description: Raw asset name from the sampled observation.
+        kind:
+          type: string
+          enum: [model, endpoint, provider]
+          description: >-
+            model = declared model; endpoint = address or environment evidence
+            without a declared model; provider = provider configuration that no
+            model declaration references.
+        metadata:
+          type: object
+          additionalProperties: true
+          description: Scrubbed metadata from a representative observation.
+        asset_count:
+          type: integer
+        endpoint_count:
+          type: integer
+          description: Distinct terminals with a usable observation.
+        approved_count:
+          type: integer
+        coverage_count:
+          type: integer
+          description: Observations that exist but could not be read.
+        first_seen_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+        products:
+          type: array
+          items: { $ref: '#/components/schemas/ModelUsageProduct' }
+
+    ModelUsageSummary:
+      type: object
+      required: [model_count, endpoint_count, product_count, pending_assets, coverage_count]
+      properties:
+        model_count:
+          type: integer
+          description: Model identities matching the filters, across all pages.
+        endpoint_count:
+          type: integer
+        product_count:
+          type: integer
+        pending_assets:
+          type: integer
+        coverage_count:
+          type: integer
+
+    ModelEndpointUsageList:
+      type: object
+      required: [items, page, limit, summary]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ModelEndpointUsage' }
+        page: { type: integer }
+        limit: { type: integer }
+        summary: { $ref: '#/components/schemas/ModelUsageSummary' }
+
+    ModelEndpointObservationItem:
+      type: object
+      required: [endpoint_id, endpoint_hostname, endpoint_status, agent_product, state, first_seen_at, last_seen_at]
+      properties:
+        endpoint_id: { type: string }
+        endpoint_hostname: { type: string }
+        endpoint_os: { type: string }
+        endpoint_status: { type: string }
+        agent_product: { type: string }
+        source_scope: { type: string }
+        source_key: { type: string }
+        source_path: { type: string }
+        permission_state: { type: string }
+        state: { type: string }
+        metadata:
+          type: object
+          additionalProperties: true
+        first_seen_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+
+    ModelEndpointObservationPage:
+      type: object
+      required: [items, total, page, limit]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ModelEndpointObservationItem' }
+        total: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
 
     # -------------------------------------------------------------- assessments
     Severity:
@@ -2048,6 +2521,9 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
+        category:
+          type: string
+          description: "Policy category, e.g. runtime or sensitive_data."
         mode: { $ref: '#/components/schemas/PolicyMode' }
         status:
           type: string
@@ -2113,6 +2589,135 @@ components:
       required: [revision]
       properties:
         revision: { type: integer, minimum: 1 }
+
+    # ----------------------------------------------------- sensitive protection
+    DlpDetector:
+      type: object
+      required: [category, name, description, pattern, validator, enabled, builtin]
+      properties:
+        category:
+          type: string
+          description: "Dotted category such as pii.email."
+          maxLength: 96
+        name: { type: string }
+        description: { type: string }
+        pattern:
+          type: string
+          description: Go RE2 regular expression, at most 512 bytes.
+          maxLength: 512
+        validator:
+          type: string
+          enum: ['', none, luhn, phone_digits]
+        enabled: { type: boolean }
+        builtin: { type: boolean }
+        sample: { type: string }
+        counter_example: { type: string }
+
+    DlpRule:
+      type: object
+      required: [id, priority, event, field, detector, action]
+      properties:
+        id: { type: string }
+        priority: { type: integer, minimum: 0 }
+        event:
+          type: string
+          description: "Known agent event name, e.g. UserPromptSubmit or PreToolUse."
+        field:
+          type: string
+          description: "Normalized field path. redact in block mode must target tool_input."
+        detector: { type: string }
+        action:
+          type: string
+          enum: [deny, redact]
+        replacement: { type: string }
+
+    SensitiveProtectionConfig:
+      type: object
+      required: [policy_id, policy_name, mode, status, current_revision, detectors, rules]
+      properties:
+        policy_id: { type: string }
+        policy_name: { type: string }
+        mode: { $ref: '#/components/schemas/PolicyMode' }
+        status:
+          type: string
+          enum: [draft, validated, observe_published, block_published, superseded, rolled_back]
+        current_revision: { type: integer }
+        detectors:
+          type: array
+          items: { $ref: '#/components/schemas/DlpDetector' }
+        rules:
+          type: array
+          items: { $ref: '#/components/schemas/DlpRule' }
+
+    SensitiveProtectionSaveRequest:
+      type: object
+      required: [mode, detectors, rules]
+      properties:
+        mode: { $ref: '#/components/schemas/PolicyMode' }
+        detectors:
+          type: array
+          items: { $ref: '#/components/schemas/DlpDetector' }
+        rules:
+          type: array
+          items: { $ref: '#/components/schemas/DlpRule' }
+
+    SensitiveProtectionSaveResponse:
+      type: object
+      required: [policy_id, revision, hash, yaml]
+      properties:
+        policy_id: { type: string }
+        revision: { type: integer }
+        hash: { type: string, description: SHA-256 hex of the rendered YAML. }
+        yaml:
+          type: string
+          description: "Canonical policy YAML (apiVersion: axivow/v1)."
+
+    SensitiveProtectionPublishRequest:
+      type: object
+      required: [mode]
+      properties:
+        mode: { $ref: '#/components/schemas/PolicyMode' }
+
+    SensitivePatternTestRequest:
+      type: object
+      required: [pattern]
+      properties:
+        pattern: { type: string }
+        sample: { type: string }
+        counter_example: { type: string }
+
+    SensitivePatternTestResponse:
+      type: object
+      required: [valid, sample_matches, counter_matches]
+      properties:
+        valid: { type: boolean }
+        sample_matches: { type: boolean }
+        counter_matches: { type: boolean }
+
+    SensitiveEvent:
+      type: object
+      required: [event_id, endpoint_id, hostname, agent_product, session_id, native_event_name, categories, scrubbed, applied, observed_at]
+      properties:
+        event_id: { type: string }
+        endpoint_id: { type: string }
+        hostname: { type: string }
+        agent_product: { type: string }
+        session_id: { type: string }
+        native_event_name: { type: string }
+        categories:
+          type: array
+          items: { type: string }
+        scrubbed: { type: boolean }
+        applied: { type: boolean }
+        observed_at: { type: string, format: date-time }
+
+    SensitiveEventList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SensitiveEvent' }
 
     # ------------------------------------------------------------------ actions
     ActionStatus:

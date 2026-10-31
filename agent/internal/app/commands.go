@@ -53,6 +53,21 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 		return result
 	}
 	switch cmd.Action {
+	case agentv1.ControlAction_CONTROL_ACTION_SCAN:
+		if a.scanNow == nil {
+			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
+			result.Reason = "扫描通道未初始化"
+			return result
+		}
+		// Acknowledge only: discovery runs asynchronously and its result is
+		// visible through the next asset snapshot, not this action result.
+		result.Status = agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED
+		select {
+		case a.scanNow <- struct{}{}:
+			result.Reason = "已受理，立即扫描在后台执行"
+		default:
+			result.Reason = "扫描已在进行中，已合并本次请求"
+		}
 	case agentv1.ControlAction_CONTROL_ACTION_UNINSTALL:
 		exe, err := os.Executable()
 		if err != nil {

@@ -189,6 +189,8 @@ if [ "$os" = "darwin" ]; then
 </dict></plist>
 PLIST
   chown root:wheel "$plist"; chmod 0644 "$plist"
+  agent_log=/var/log/axivow-agent.log
+  log_before=$(wc -l < "$agent_log" 2>/dev/null || echo 0)
   launchctl bootout system/com.axivow.agent 2>/dev/null || true
   launchctl bootstrap system "$plist" || launchctl load -w "$plist"
 else
@@ -233,14 +235,14 @@ resolve_user_home() {
 }
 
 install_hook_for_user() {
-  # Mods bridge 状态文件位于共享状态目录；CLI 支持 --mods-state 时一并传入，
-  # 尚未支持时保持普通 install，不伪造 Mods 关联结果。
-  if [ -f "$mods_state" ] && "$INSTALL_DIR/axivow-agent" install --help 2>&1 | grep -q -e '--mods-state'; then
-    sudo -u "$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg" --mods-state "$mods_state"
+  # 插件以普通用户运行，必须读取该用户自己的 bridge 状态副本（0600），
+  # 不能读取机器级共享目录中的 root-only state。
+  user_home=$(resolve_user_home "$target_user")
+  user_mods_state="$user_home/.axivow/mods-bridge.json"
+  if "$INSTALL_DIR/axivow-agent" install --help 2>&1 | grep -q -e '--mods-state'; then
+    sudo -u "$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg" --mods-state "$user_mods_state"
   else
-    if [ -f "$mods_state" ]; then
-      say "检测到 ${mods_state}，但当前 CLI 尚未支持 --mods-state；先按普通 Hook 安装。"
-    fi
+    say "当前 CLI 尚未支持 --mods-state；先按普通 Hook 安装，Mods 插件不会启用。"
     sudo -u "$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg"
   fi
 }
@@ -338,6 +340,29 @@ YAML
   else
     say "警告：未找到 sudo，无法以 $target_user 身份安装 Hook。"
     say "请该用户手动执行：$INSTALL_DIR/axivow-agent install --config ~/.axivow/agent.yaml"
+  fi
+fi
+
+if [ "$os" = darwin ]; then
+  fda_state=unknown
+  i=0
+  while [ $i -lt 12 ]; do
+    new_log=$(tail -n +$((log_before + 1)) "$agent_log" 2>/dev/null || true)
+    if printf '%%s' "$new_log" | grep -q 'full_disk_access_denied'; then fda_state=denied; break; fi
+    if printf '%%s' "$new_log" | grep -q 'full_disk_access_granted'; then fda_state=granted; break; fi
+    sleep 1
+    i=$((i + 1))
+  done
+  if [ "$fda_state" = denied ]; then
+    say ""
+    say "⚠️ macOS 未授予 Axivow Agent 完全磁盘访问权限。"
+    say "   受影响：Desktop、Documents、Downloads 下的项目 CLAUDE.md / Skill / MCP 无法读取，会显示为部分扫描与当前缺口。"
+    say "   修复：系统设置 → 隐私与安全性 → 完全磁盘访问权限 → + → 选择 $INSTALL_DIR/axivow-agent，然后重启服务。"
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+      sudo -u "$SUDO_USER" open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" 2>/dev/null || true
+    else
+      open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" 2>/dev/null || true
+    fi
   fi
 fi
 

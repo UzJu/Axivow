@@ -40,6 +40,18 @@ export type InventoryProduct = {
   coverage_count?: number;
 };
 
+/** One scanned root (user home or project) reported by the Agent. */
+export type DiscoveryScope = {
+  agent_product: string;
+  scope_key: string;
+  kind: string;
+  path: string;
+  complete: boolean;
+  asset_count: number;
+  reason: string;
+  observed_at: string;
+};
+
 export type EndpointInventory = {
   endpoint: Endpoint;
   // Successfully identified assets on the host. Coverage gaps (not_found,
@@ -51,6 +63,8 @@ export type EndpointInventory = {
   // Optional until every backend version returns the product summary; the UI
   // derives products from assets + coverage when it is missing.
   products?: InventoryProduct[];
+  // Roots the Agent actually scanned, including ones that produced no assets.
+  discovery_scopes?: DiscoveryScope[];
 };
 
 export async function getEndpointInventory(id: string) {

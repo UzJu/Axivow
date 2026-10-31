@@ -199,6 +199,12 @@ export function endpointProvider(asset: EndpointAsset): string {
   if (name) return prettyProvider(name);
   const provider = metaString(meta, 'provider');
   if (provider && provider !== 'custom') return prettyProvider(provider);
+  // Codex declarations name their provider via `model_provider`; resolve it
+  // before guessing from an address so the console shows the same provider
+  // for a model declaration and its provider entry.
+  const modelProvider = metaString(meta, 'model_provider');
+  if (modelProvider && modelProvider !== 'custom')
+    return prettyProvider(modelProvider);
   const host = hostOf(
     metaString(meta, 'endpoint') || metaString(meta, 'base_url'),
   );
@@ -309,6 +315,35 @@ export function assetVersion(asset: EndpointAsset): string {
   if (productVersion) return productVersion;
   const version = asset.metadata?.version;
   return typeof version === 'string' ? version : '';
+}
+
+/**
+ * Type-aware version label. Install assets expose a product version; skills a
+ * content version; config-derived assets a configuration version. Returning
+ * one blended value made the tables look empty or misleading.
+ */
+export function assetVersionLabel(asset: EndpointAsset): {
+  text: string;
+  title: string;
+} {
+  if (asset.asset_type === 'agent') {
+    const productVersion = assetProductVersion(asset);
+    return {
+      text: productVersion || '—',
+      title: productVersion ? '产品版本' : '产品版本未上报',
+    };
+  }
+  const version = assetVersion(asset);
+  if (asset.asset_type === 'skill') {
+    return {
+      text: version || '—',
+      title: version ? '内容版本' : '内容版本未上报',
+    };
+  }
+  return {
+    text: version || '—',
+    title: version ? '配置版本（来源哈希）' : '该类型不产生内容版本',
+  };
 }
 
 /** Deduplicate assets by asset_id across products and endpoints. */

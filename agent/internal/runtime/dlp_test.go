@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -106,6 +107,140 @@ func TestCoverageMarksAbsentFieldsNotObserved(t *testing.T) {
 	// permission 不是 normalize 会产生的字段，不应进入覆盖清单，避免永远 not_observed。
 	if _, ok := states["permission"]; ok {
 		t.Fatal("permission 不应出现在已知字段/覆盖清单中")
+	}
+}
+
+func TestKnownFieldNamesPerProduct(t *testing.T) {
+	codex := KnownFieldNamesFor("codex")
+	// 契约 docs/architecture/codex-adapter-hooks.md §4.3：必须且仅必须覆盖
+	// normalize 实际会产生的字段。
+	if len(codex) != 16 {
+		t.Fatalf("Codex 已知字段应为 16 个，得到 %d: %v", len(codex), codex)
+	}
+	codexSet := map[string]bool{}
+	for _, name := range codex {
+		codexSet[name] = true
+	}
+	for _, name := range []string{
+		"prompt", "tool_name", "tool_use_id", "tool_input", "tool_response",
+		"cwd", "model", "permission_mode", "turn_id", "source", "reason",
+		"trigger", "agent_id", "agent_type", "stop_hook_active",
+		"last_assistant_message",
+	} {
+		if !codexSet[name] {
+			t.Errorf("KnownFieldNamesFor(codex) 缺少 %s", name)
+		}
+	}
+	for _, name := range []string{"session_id", "hook_event_name", "transcript_path", "agent_transcript_path", "prompt_id", "scratchpad_dir"} {
+		if codexSet[name] {
+			t.Errorf("KnownFieldNamesFor(codex) 不应包含 %s", name)
+		}
+	}
+
+	// Claude Code 保持原有集合，KnownFieldNames 作为默认值不被破坏。
+	claude := KnownFieldNamesFor("claude-code")
+	if !reflect.DeepEqual(claude, KnownFieldNames) {
+		t.Fatalf("KnownFieldNamesFor(claude-code) 应与 KnownFieldNames 一致，得到 %v", claude)
+	}
+
+	if got := KnownFieldNamesFor("unknown-product"); got != nil {
+		t.Fatalf("未知产品应返回 nil（不声明覆盖），得到 %v", got)
+	}
+	// 返回副本：调用方修改不应污染注册表。
+	codex[0] = "tampered"
+	if KnownFieldNamesFor("codex")[0] == "tampered" {
+		t.Fatal("KnownFieldNamesFor 应返回副本")
+	}
+}
+
+func TestScrubFieldsForCodexCoverage(t *testing.T) {
+	fields := map[string]any{
+		"model":     "gpt-5-codex",
+		"turn_id":   "turn-1",
+		"prompt":    "token sk-ant-0123456789abcdef",
+		"tool_name": "Bash",
+	}
+	result := ScrubFieldsFor("codex", fields)
+
+	states := map[string]CoverageState{}
+	for _, c := range result.Coverage {
+		states[c.Path] = c.State
+	}
+	if len(result.Coverage) != len(KnownFieldNamesFor("codex")) {
+		t.Fatalf("覆盖率应只覆盖 Codex 已知字段，得到 %d 项", len(result.Coverage))
+	}
+	for _, name := range []string{"model", "turn_id", "prompt", "tool_name"} {
+		if states[name] != CoverageObserved {
+			t.Errorf("%s 应为 observed", name)
+		}
+	}
+	if states["trigger"] != CoverageNotObserved {
+		t.Error("缺失的 trigger 必须显式 not_observed")
+	}
+	if _, ok := states["scratchpad_dir"]; ok {
+		t.Error("Claude Code 专属字段不应出现在 Codex 覆盖清单中")
+	}
+	if !strings.Contains(result.Fields["prompt"].(string), "[已脱敏:secret.api_key]") {
+		t.Fatalf("Codex 字段同样需要脱敏: %v", result.Fields["prompt"])
+	}
+	if !result.Matches["secret.api_key"] {
+		t.Fatal("应记录分类匹配")
+	}
+}
+
+func TestScrubFieldsMatchesClaudeProductWrapper(t *testing.T) {
+	fields := map[string]any{"prompt": "hi", "permission_mode": "default"}
+	got := ScrubFieldsFor("claude-code", fields)
+	want := ScrubFields(fields)
+	if !reflect.DeepEqual(got.Coverage, want.Coverage) {
+		t.Fatalf("ScrubFields 应等价于 ScrubFieldsFor(claude-code): %v vs %v", got.Coverage, want.Coverage)
+	}
+	if !reflect.DeepEqual(got.Fields, want.Fields) {
+		t.Fatalf("字段结果应一致: %v vs %v", got.Fields, want.Fields)
+	}
+}
+
+func TestScrubFieldsWithForAppliesPolicyDetectorsPerProduct(t *testing.T) {
+	// 平台策略新增的 detector 对 Codex 同样生效；字段覆盖仍只按该产品自己的
+	// 字段集生成，不借用 Claude Code 的覆盖声明。
+	set, err := CompileDetectorSet([]DetectorSpec{{
+		Category: "custom.employee_id",
+		Pattern:  `EMP-\d{6}`,
+	}})
+	if err != nil {
+		t.Fatalf("自定义 detector 应可编译: %v", err)
+	}
+
+	codex := ScrubFieldsWithFor(set, "codex", map[string]any{
+		"prompt": "员工 EMP-000123 请求访问",
+		"model":  "gpt-5-codex",
+	})
+	if !strings.Contains(codex.Fields["prompt"].(string), "[已脱敏:custom.employee_id]") {
+		t.Fatalf("Codex 字段应命中策略 detector: %v", codex.Fields["prompt"])
+	}
+	if !codex.Matches["custom.employee_id"] {
+		t.Fatal("应记录策略分类匹配")
+	}
+	if len(codex.Coverage) != len(KnownFieldNamesFor("codex")) {
+		t.Fatalf("Codex 覆盖项应只来自 Codex 字段集，得到 %d 项", len(codex.Coverage))
+	}
+	for _, c := range codex.Coverage {
+		if c.Path == "scratchpad_dir" || c.Path == "effort_level" {
+			t.Fatalf("Claude Code 专属字段不应出现在 Codex 覆盖清单: %s", c.Path)
+		}
+	}
+
+	claude := ScrubFieldsWithFor(set, "claude-code", map[string]any{"prompt": "员工 EMP-000123"})
+	if !strings.Contains(claude.Fields["prompt"].(string), "[已脱敏:custom.employee_id]") {
+		t.Fatalf("Claude Code 字段应命中同一策略 detector: %v", claude.Fields["prompt"])
+	}
+	if len(claude.Coverage) != len(KnownFieldNamesFor("claude-code")) {
+		t.Fatalf("Claude Code 覆盖项数量不应被 Codex 字段集改变，得到 %d 项", len(claude.Coverage))
+	}
+	// ScrubFieldsWith 保持 Claude 默认包装语义。
+	wrapped := ScrubFieldsWith(set, map[string]any{"prompt": "员工 EMP-000123"})
+	if !reflect.DeepEqual(wrapped.Coverage, claude.Coverage) {
+		t.Fatal("ScrubFieldsWith 应等价于 ScrubFieldsWithFor(claude-code)")
 	}
 }
 
