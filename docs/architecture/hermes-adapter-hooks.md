@@ -356,7 +356,7 @@ hooks:
 
 | 项 | 值 |
 | --- | --- |
-| 测试机 | macOS 测试虚拟机 `10.211.55.9`（Parallels，本地名 `macos-aixvow`） |
+| 测试机 | 测试虚拟机（macOS arm64） |
 | Go | 1.26.10（根 `go.mod` 的 `toolchain go1.26.10`） |
 | Hermes | v0.22.5（`2026.9.24`），`~/.local/bin/hermes` |
 | 隔离 | 每个用例写入 `t.TempDir()` 的 HOME / HERMES_HOME；未读写真实 `~/.hermes/config.yaml`、`~/.hermes/shell-hooks-allowlist.json`、`~/.axivow`、`/etc/axivow/agent.yaml`，未安装或启动 LaunchDaemon |
@@ -377,9 +377,9 @@ hooks:
 | 用例 | 覆盖内容 | 结果 |
 | --- | --- | --- |
 | `TestE2EFixtureHookChain` | 夹具 → `HandleHook`：deny→`block`、redact→`modify`（完整对象）、`post_tool_call`→空输出 + `would_block`/`not_applied`、无法解析→覆盖缺口 + `FailClosedError`；spool 记录 `agent_product=hermes`、`native_event_name`、`native_tool_id=call_fixture_001`、`session_id`；伪密钥不出现在 stdout / spool / 记录；成功落盘后 `last_hook_event_at` 被记录 | PASS |
-| `TestE2EInstallUninstallRoundTrip` | 用户 hook、`hooks.outbound`、未知顶层/hooks 键、注释与伪密钥在安装与卸载后语义不变；11 个事件各 1 个自有条目；`fail_closed` 只写 `pre_tool_call`；文件 0600、状态目录 0700、备份 0600；重复安装幂等；外部改写后 `VerifyHooks=modified`；卸载清理自有条目/备份/状态文件且保留凭据值 | PASS |
+| `TestE2EInstallUninstallRoundTrip` | 用户 hook、`hooks.outbound`、未知顶层/hooks 键、注释与伪密钥在安装与卸载后语义不变；hooks 事件键集合恰为首期 11 个加用户键（写死列表比较）；11 个事件各 1 个自有条目；`fail_closed` 只写 `pre_tool_call`；沿用 config.yaml 原权限（0644 用例保持 0644）、状态目录 0700、备份 0600；安装后不创建 allowlist；重复安装幂等；外部改写后 `VerifyHooks=modified`；卸载清理自有条目/备份/状态文件且保留凭据值 | PASS |
 | `TestE2EInstallConflictDoesNotLeakSecret` | `hooks` 非 mapping、事件键非 sequence：返回 `ErrHooksConflict`、原文件不变、错误只含键名不含伪密钥 | PASS |
-| `TestE2ECapabilityStates` | `enabled=false`→runtime unsupported；未安装→unsupported；安装未 consent→unknown(`pending_review`)；临时 home allowlist→unknown(`pending_restart`)；真实事件后→supported + sync `observe/block/redact`；状态缺失→`pending_restart`；状态损坏→unknown（状态文件不可读）；配置被改写→integrity `modified` 且 sync 仅 observe；0.20.4→unsupported；版本不可读→unsupported；0.21.0→install supported 且仍只订阅 11 个事件；Desktop/ACP unsupported；reason 全部非空且不含伪密钥 | PASS |
+| `TestE2ECapabilityStates` | `enabled=false`→runtime unsupported；未安装→unsupported；安装未 consent→unknown(`pending_review`)；临时 home allowlist→unknown(`pending_restart`)；真实事件后→supported + sync `observe/block/redact`；状态缺失→`pending_restart`；状态损坏→unknown（状态文件不可读）；配置被改写→integrity `modified` 且 sync 仅 observe；0.20.4→unsupported；版本不可读→unsupported；0.21.0→install supported 且 observe 能力集合恰为写死的 11 个事件（不新增订阅）；Desktop/ACP unsupported；reason 全部非空且不含伪密钥 | PASS |
 | `TestE2EHermesCLIHooksTest` | 真实 `hermes hooks test pre_tool_call --for-tool terminal --payload-file <夹具>` 执行安装后的 Axivow 命令，`parsed (Hermes wire shape)` 为 block；`post_tool_call` 输出 `parsed: <none`；spool 含产品/事件/session/canary，伪密钥不落盘；11 个自有条目仍在 | PASS（约 20s；首次在新 HERMES_HOME 会触发 Hermes 自身依赖准备） |
 
 ### 11.4 执行命令与结果
@@ -389,9 +389,9 @@ hooks:
 ```bash
 gofmt -l ./agent/internal/adapter/hermes/          # 无输出
 go test ./agent/internal/adapter/hermes/ -run TestE2E -count=1 -v
-# PASS：5 个顶层用例全部通过（含 6 个子用例），21.2s
+# PASS：5 个顶层用例全部通过（含 6 个子用例），21.6s
 go test ./agent/internal/adapter/hermes/ -count=3
-# ok  21.174s → 72.333s（连续 3 轮稳定，含每轮真实 CLI 验证）
+# ok  80.037s（连续 3 轮稳定，含每轮真实 CLI 验证）
 go test ./agent/... -count=1                       # 全部 ok
 go vet ./agent/... && go build ./agent/cmd/axivow-agent   # 通过
 ```
