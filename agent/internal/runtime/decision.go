@@ -41,6 +41,12 @@ func emissionStatus(product string, a Action) string {
 			return "emitted_deny"
 		}
 		return "emitted_redact"
+	case "cursor":
+		// Cursor 不返回决策是否生效的回执，只能表达“已写出”。
+		if a == ActionDeny {
+			return "emitted_deny"
+		}
+		return "emitted_redact"
 	default:
 		return "not_applied"
 	}

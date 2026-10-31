@@ -8,9 +8,13 @@ package cursor
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -167,8 +171,28 @@ func parseHookEvent(data []byte) (HookEvent, error) {
 	return e, nil
 }
 
-// sessionIdentity 返回原生 session id 及其来源。conversation_id 跨轮稳定，
-// 优先使用；只有 3.2.16+ 才出现、可缺失的 session_id 作为回退。
+// processSyntheticSession 是没有任何会话证据时的进程内兜底键。Cursor 每条 Hook
+// 事件都由独立进程执行，因此它只保证 SessionSource 明确标为 synthetic，不用于
+// 跨事件合并。
+var processSyntheticSession = "cursor-synthetic-" + randomHex()
+
+func randomHex() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// nativeSessionID 只返回产品原生提供的会话标识；两者都缺失时留空，
+// workspaceOpen 等事件不得用合成键冒充原生 ID。
+func nativeSessionID(e HookEvent) string {
+	if e.ConversationID != "" {
+		return e.ConversationID
+	}
+	return e.SessionID
+}
+
+// sessionIdentity 返回事件关联键及其来源：conversation_id 跨轮稳定，优先使用；
+// session_id 仅 3.2.16+ 出现；两者都缺失时派生可复现的合成键。
 func sessionIdentity(e HookEvent) (string, string) {
 	if e.ConversationID != "" {
 		return e.ConversationID, "conversation_id"
@@ -176,7 +200,26 @@ func sessionIdentity(e HookEvent) (string, string) {
 	if e.SessionID != "" {
 		return e.SessionID, "session_id"
 	}
-	return "", ""
+	return syntheticSessionID(e), "synthetic"
+}
+
+// syntheticSessionID 用稳定证据派生合成会话键：workspace_roots 优先（排序后
+// 哈希，同一工作区的多次 workspaceOpen 得到相同键），其次 cwd；都没有时才退回
+// 进程内随机键。
+func syntheticSessionID(e HookEvent) string {
+	var key string
+	if len(e.WorkspaceRoots) > 0 {
+		roots := append([]string(nil), e.WorkspaceRoots...)
+		sort.Strings(roots)
+		key = "workspace\x00" + strings.Join(roots, "\x00")
+	} else if e.Cwd != "" {
+		key = "cwd\x00" + e.Cwd
+	}
+	if key == "" {
+		return processSyntheticSession
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "cursor-synthetic-" + hex.EncodeToString(sum[:8])
 }
 
 // normalize 把 Cursor Hook 事件映射为共享 RuntimeEvent。Fields 与契约 §4.2
@@ -316,7 +359,7 @@ func normalize(e HookEvent) adapter.RuntimeEvent {
 		// 只有公共字段 workspace_roots；没有 conversation_id/session_id。
 	}
 
-	sessionID, _ := sessionIdentity(e)
+	sessionID := nativeSessionID(e)
 	toolID := e.ToolUseID
 	if toolID == "" {
 		toolID = e.ToolCallID
