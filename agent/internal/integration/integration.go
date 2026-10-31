@@ -42,6 +42,9 @@ type InstallOptions struct {
 	// runs inside the AI product process (OpenClaw). Other adapters ignore them.
 	HookTimeoutSeconds int
 	MaxObserveInflight int
+	// HelperStatePath is the per-user helper state file the bridge plugin uses
+	// for local IPC (OpenClaw). Other adapters ignore it.
+	HelperStatePath string
 }
 
 // UninstallOptions mirrors InstallOptions for removal.
