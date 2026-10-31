@@ -230,6 +230,10 @@ func productDisplayName(agentProduct string) string {
 		return "Codex"
 	case "openclaw":
 		return "OpenClaw"
+	case "qoder":
+		return "Qoder CLI"
+	case "qoder-cn":
+		return "Qoder CLI（国内版）"
 	default:
 		return ""
 	}

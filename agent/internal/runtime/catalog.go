@@ -71,13 +71,35 @@ var openclawEvents = []string{
 // openclawSynchronousEvents 是 OpenClaw 上已实机验证可同步阻断的控制点。
 var openclawSynchronousEvents = []string{"before_agent_run", "before_tool_call"}
 
+// qoderEvents 是 Qoder CLI 契约事件目录中的 18 个事件，国际版与国内版共用。
+// 契约见 docs/architecture/qoder-adapter-hooks.md §2；WorktreeCreate 等仅观察
+// 不兼容的事件与官方未文档化事件不注册，策略引用它们会得到明确的未知事件错误。
+var qoderEvents = []string{
+	"SessionStart", "SessionEnd",
+	"UserPromptSubmit",
+	"PreToolUse", "PostToolUse", "PostToolUseFailure",
+	"PermissionRequest", "PermissionDenied",
+	"Stop", "StopFailure",
+	"SubagentStart", "SubagentStop",
+	"PreCompact", "PostCompact",
+	"Notification", "ConfigChange",
+	"Elicitation", "ElicitationResult",
+}
+
+// qoderSynchronousEvents 是 Qoder 上已验证可同步阻断的控制点。
+var qoderSynchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"}
+
 func init() {
 	RegisterProductEvents("claude-code", claudeCodeEvents, claudeCodeSynchronousEvents)
 	RegisterProductEvents("codex", codexEvents, codexSynchronousEvents)
 	RegisterProductEvents("openclaw", openclawEvents, openclawSynchronousEvents)
+	RegisterProductEvents("qoder", qoderEvents, qoderSynchronousEvents)
+	RegisterProductEvents("qoder-cn", qoderEvents, qoderSynchronousEvents)
 	RegisterProductRedactable("claude-code", "PreToolUse")
 	RegisterProductRedactable("codex", "PreToolUse")
 	RegisterProductRedactable("openclaw", "before_tool_call")
+	RegisterProductRedactable("qoder", "PreToolUse")
+	RegisterProductRedactable("qoder-cn", "PreToolUse")
 }
 
 // RegisterProductEvents registers or replaces a product's event catalog. Adding

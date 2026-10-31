@@ -1,0 +1,115 @@
+package qoder
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/UzJu/Axivow/agent/internal/adapter"
+)
+
+func findCap(t *testing.T, caps []adapter.Capability, name string) adapter.Capability {
+	t.Helper()
+	for _, c := range caps {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("缺少能力 %s", name)
+	return adapter.Capability{}
+}
+
+func TestCapabilitiesVersionGates(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		name        string
+		version     string
+		bypass      BypassState
+		state       IntegrationState
+		wantRuntime adapter.CapabilityState
+		wantInstall adapter.CapabilityState
+	}{
+		{"unknown-version", "", BypassState{State: BypassEnabled}, IntegrationState{}, adapter.CapabilityUnknown, adapter.CapabilityUnknown},
+		{"too-old", "1.0.20", BypassState{State: BypassEnabled}, IntegrationState{}, adapter.CapabilityUnsupported, adapter.CapabilityUnsupported},
+		{"pending-review", "1.1.81", BypassState{State: BypassEnabled}, IntegrationState{}, adapter.CapabilityUnknown, adapter.CapabilitySupported},
+		{"active", "1.1.81", BypassState{State: BypassEnabled}, IntegrationState{LastHookEventAt: &now}, adapter.CapabilitySupported, adapter.CapabilitySupported},
+		{"kill-switch", "1.1.81", BypassState{State: BypassDisabledByKillSwitch, Reason: "disabled"}, IntegrationState{LastHookEventAt: &now}, adapter.CapabilityUnsupported, adapter.CapabilityUnsupported},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			caps := capabilitiesFor(tc.version, "", tc.bypass, "missing", tc.state, International)
+			runtimeCap := findCap(t, caps, "hook:runtime")
+			if runtimeCap.State != tc.wantRuntime {
+				t.Fatalf("hook:runtime = %s (%s)，期望 %s", runtimeCap.State, runtimeCap.Reason, tc.wantRuntime)
+			}
+			installCap := findCap(t, caps, "hook:install")
+			if installCap.State != tc.wantInstall {
+				t.Fatalf("hook:install = %s，期望 %s", installCap.State, tc.wantInstall)
+			}
+		})
+	}
+}
+
+func TestCapabilitiesHeadlessGate(t *testing.T) {
+	caps := capabilitiesFor("1.0.40", "", BypassState{State: BypassEnabled}, "ok", IntegrationState{}, International)
+	headless := findCap(t, caps, "hook:surface:headless")
+	if headless.State != adapter.CapabilityUnknown {
+		t.Fatalf("1.0.40 headless = %s，期望 unknown", headless.State)
+	}
+	sync := findCap(t, caps, "hook:sync:PreToolUse")
+	if !contains(sync.Actions, "redact") || !contains(sync.Actions, "block") || !contains(sync.Actions, "observe") {
+		t.Fatalf("PreToolUse 动作 = %v", sync.Actions)
+	}
+	observe := 0
+	for _, c := range caps {
+		if strings.HasPrefix(c.Name, "hook:observe:") {
+			observe++
+		}
+	}
+	if observe != 15 {
+		t.Fatalf("观察事件数 = %d，期望 15", observe)
+	}
+}
+
+func TestCapabilitiesHeadlessSupportedFrom1047(t *testing.T) {
+	caps := capabilitiesFor("1.1.81", "", BypassState{State: BypassEnabled}, "ok", IntegrationState{}, International)
+	headless := findCap(t, caps, "hook:surface:headless")
+	if headless.State != adapter.CapabilitySupported {
+		t.Fatalf("1.1.81 headless = %s，期望 supported", headless.State)
+	}
+	// 国内版产品名与能力独立
+	cnCaps := capabilitiesFor("1.1.81", "", BypassState{State: BypassEnabled}, "ok", IntegrationState{}, CN)
+	if got := findCap(t, cnCaps, "qoder-cn.version"); got.ProductVersion != "1.1.81" {
+		t.Fatalf("国内版版本能力 = %+v", got)
+	}
+}
+
+func TestVersionCompare(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"1.1.81", "1.0.29", true},
+		{"1.0.29", "1.0.29", true},
+		{"1.0.28", "1.0.29", false},
+		{"1.0.47", "1.0.47", true},
+		{"1.0.46", "1.0.47", false},
+		{"2.0.0-beta.1", "1.9.9", true},
+		{"", "1.0.0", false},
+		{"nonsense", "1.0.0", false},
+	}
+	for _, tc := range cases {
+		if got := versionAtLeast(tc.a, tc.b); got != tc.want {
+			t.Fatalf("versionAtLeast(%q,%q) = %v，期望 %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func contains(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}

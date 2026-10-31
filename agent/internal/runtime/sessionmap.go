@@ -15,6 +15,8 @@ import (
 const (
 	ProductClaudeCode = "claude-code"
 	ProductCodex      = "codex"
+	ProductQoder      = "qoder"
+	ProductQoderCN    = "qoder-cn"
 )
 
 // PIDKind 描述记录指向的进程类型。
@@ -31,7 +33,10 @@ const (
 // owning client. It is a local, user-owned observation, never a
 // platform-authoritative identity.
 type SessionPID struct {
-	SessionID  string    `json:"session_id"`
+	SessionID string `json:"session_id"`
+	// Product is the adapter product ID that wrote the record. Records written
+	// before product-aware sessions carry no value and are treated as
+	// claude-code by readers.
 	Product    string    `json:"product,omitempty"`
 	PID        int       `json:"pid"`
 	PIDKind    string    `json:"pid_kind,omitempty"`

@@ -276,6 +276,19 @@ Qoder 不返回“策略已生效”确认。spool 中的 `execution_status` 只
 12. 国内版与国际版共用同一 hook schema 的官方承诺（当前依据是同日同版本发布与官方 CN 文档，需实机交叉验证）。
 13. 多用户场景下，root 服务写入普通用户 `settings.json` 后的属主/权限（是否需 `chown` 回用户）。
 
+### 实机验收记录（2026-11-01，macOS 27.2 arm64 虚拟机，Qoder CLI 1.1.81）
+
+已在虚拟机内完成（源码与二进制均只在虚拟机运行，本机未安装 Qoder）：
+
+- 安装：用户级 `settings.json` 写入 18 个自有 command handler，保留 `//` 注释与用户 hook；
+- `PreToolUse` 命中 deny 策略：输出 `hookSpecificOutput.permissionDecision:"deny"`，spool 记录 `AxivowPolicyDecision` 且不含原始密钥；
+- `PreToolUse` 在 `bypassPermissions` 下的 redact：输出 `allow` + `updatedInput`，密钥被替换；
+- `UserPromptSubmit` 命中策略：输出顶层 `decision:"deny"`（未使用不生效的 `block`）；
+- 卸载：只删除自有条目，注释与用户 hook 原样保留，结果仍是合法 JSONC；
+- `QODER_CONFIG_DIR` 指向测试目录后，`qodercli -p` 正常加载配置并停在登录提示（未报告 hooks 配置错误）。
+
+仍需用户登录后在虚拟机验证：真实模型会话触发 hook、未信任目录行为、`--setting-sources`/headless fast hook 旁路、Windows 两种 shell 与 exec form 的实际执行。
+
 ## 9. 夹具约定
 
 `agent/internal/adapter/qoder/testdata/hooks/` 下每个注册事件一个 JSON 文件，文件名使用 snake_case。夹具是合成数据，字段名保持官方原文，值为可读的虚构内容，不含真实凭据。字段必填/可选表与逐夹具 golden 输出见同目录 `README.md`。夹具必须为每个文件同时覆盖“合法输出”与“畸形输出”两类测试输入。
