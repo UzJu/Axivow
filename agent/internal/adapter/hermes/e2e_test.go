@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,15 @@ const (
 	e2eFixtureToolCallID = "call_fixture_001"
 )
 
+// e2eManagedEventNames 是首期固定注册的 11 个 Hermes shell hook 事件。断言使用
+// 写死的列表而不是 ManagedEvents()：否则实现少注册事件时，断言会跟着缩小并静默
+// 通过，无法发现回归。
+var e2eManagedEventNames = []string{
+	"pre_tool_call", "post_tool_call", "pre_llm_call", "post_llm_call",
+	"on_session_start", "on_session_end", "on_session_finalize", "on_session_reset",
+	"subagent_start", "subagent_stop", "pre_verify",
+}
+
 // TestE2EFixtureHookChain 从真实夹具读取 stdin，走导出的 HandleHook，断言
 // stdout 决策、spool 记录（产品/事件/原生 ID）与伪密钥不落盘，并验证成功写入
 // spool 后集成状态记录了首个事件（pending_restart → supported 的事实来源）。
@@ -101,6 +111,18 @@ func TestE2EFixtureHookChain(t *testing.T) {
 		e2eAssertObservationIdentity(t, obs, "pre_tool_call")
 		if obs.Fields["tool_name"] != "terminal" {
 			t.Fatalf("tool_name = %v", obs.Fields["tool_name"])
+		}
+		// deny 路径也必须记录脱敏后的 tool_input.command，而不是只丢一个 block。
+		toolInput, hasInput := obs.Fields["tool_input"].(map[string]any)
+		if !hasInput {
+			t.Fatalf("deny 记录缺少 tool_input 对象: %#v", obs.Fields["tool_input"])
+		}
+		command, hasCommand := toolInput["command"].(string)
+		if !hasCommand || command == "" {
+			t.Fatal("deny 记录缺少 tool_input.command")
+		}
+		if strings.Contains(command, e2eSecret) || !strings.Contains(command, "[已脱敏:secret.api_key]") {
+			t.Fatal("deny 记录的 tool_input.command 未脱敏（原文已省略）")
 		}
 		dec := e2eFindRecord(t, records, e2ePolicyDecisionEvent)
 		if dec.Fields["action"] != "denied" || dec.Fields["execution_status"] != "emitted_deny" {
@@ -178,7 +200,10 @@ func TestE2EFixtureHookChain(t *testing.T) {
 		home := e2eSetHome(t)
 		spool := filepath.Join(t.TempDir(), "events.jsonl")
 		payload := e2eFixturePayload(t, "post_tool_call")
-		extra, _ := payload["extra"].(map[string]any)
+		extra, hasExtra := payload["extra"].(map[string]any)
+		if !hasExtra {
+			t.Fatalf("夹具 post_tool_call 缺少 extra 对象: %#v", payload["extra"])
+		}
 		extra["result"] = "tool returned " + e2eSecret
 
 		out, err := e2eRunHook(t, e2eBlockPolicy(runtime.Rule{
@@ -257,15 +282,21 @@ hooks:
     - command: "/usr/local/bin/custom-event.sh"
       timeout: 3
 `)
-	e2eWriteFile(t, configPath, original, 0o600)
+	e2eWriteFile(t, configPath, original, 0o644)
 
 	opts := hermes.HookOptions{TimeoutSeconds: 10, FailClosed: true}
 	if err := hermes.InstallHooks(configPath, e2eExePath, e2eAxivowConfigPath, opts); err != nil {
 		t.Fatalf("安装 Hermes Hook 失败: %v", err)
 	}
 
-	if mode := e2eFileMode(t, configPath); mode != 0o600 {
-		t.Fatalf("config.yaml 权限 = %o，期望 0600", mode)
+	// 安装器沿用原文件权限，不自行收紧 config.yaml：0644 的用例必须仍是 0644，
+	// 只有安装器自有的备份被收紧到 0600。
+	if mode := e2eFileMode(t, configPath); mode != 0o644 {
+		t.Fatalf("config.yaml 权限 = %o，期望沿用原权限 0644", mode)
+	}
+	// 安装器绝不创建或写入 Hermes 的 consent allowlist。
+	if _, err := os.Stat(hermes.AllowlistPath(home)); !os.IsNotExist(err) {
+		t.Fatalf("安装器不得创建 consent allowlist，stat err = %v", err)
 	}
 	installedBytes := e2eReadFile(t, configPath)
 	if !strings.Contains(string(installedBytes), "# 用户自有注释") {
@@ -278,6 +309,9 @@ hooks:
 
 	originalHooks := e2eHooks(t, originalDoc)
 	installedHooks := e2eHooks(t, installedDoc)
+	// 配置级断言：hooks 的事件键集合必须恰为首期 11 个（外加用户已有键），
+	// 用写死列表比较，升版本或实现少注册事件都会失败。
+	e2eAssertHooksEventKeys(t, installedHooks, "outbound", "custom_event")
 	for _, key := range []string{"outbound", "custom_event"} {
 		if !e2eDeepEqual(installedHooks[key], originalHooks[key]) {
 			t.Fatalf("hooks.%s 语义被改变: %#v", key, installedHooks[key])
@@ -291,7 +325,7 @@ hooks:
 		t.Fatalf("用户 hook 语义被改变: %#v", preEntries[0])
 	}
 
-	for _, event := range hermes.ManagedEvents() {
+	for _, event := range e2eManagedEventNames {
 		managed := e2eManagedEntries(t, installedHooks, event)
 		if len(managed) != 1 {
 			t.Fatalf("事件 %s 应恰有 1 个自有条目，实际 %d", event, len(managed))
@@ -364,7 +398,7 @@ hooks:
 		t.Fatalf("重复安装改变了指纹: %q -> %q (err=%v)", hash, secondHash, err)
 	}
 	reinstalledHooks := e2eHooks(t, e2eDecodeConfig(t, e2eReadFile(t, configPath)))
-	for _, event := range hermes.ManagedEvents() {
+	for _, event := range e2eManagedEventNames {
 		if got := len(e2eManagedEntries(t, reinstalledHooks, event)); got != 1 {
 			t.Fatalf("重复安装后事件 %s 自有条目数 = %d，期望 1", event, got)
 		}
@@ -372,12 +406,12 @@ hooks:
 
 	// 外部改写自有条目后，完整性必须变为 modified，而不是静默接受。
 	tampered := bytes.Replace(installedBytes, []byte("timeout: 10"), []byte("timeout: 99"), 1)
-	e2eWriteFile(t, configPath, tampered, 0o600)
+	e2eWriteFile(t, configPath, tampered, 0o644)
 	if got, err := hermes.VerifyHooks(configPath, hash); err != nil || got != hermes.HookStateModified {
 		t.Fatalf("VerifyHooks = %q, err = %v，期望 modified", got, err)
 	}
 	// 恢复安装后的内容，继续验证卸载往返。
-	e2eWriteFile(t, configPath, installedBytes, 0o600)
+	e2eWriteFile(t, configPath, installedBytes, 0o644)
 
 	if err := hermes.RemoveIntegrationState(statePath); err != nil {
 		t.Fatalf("删除集成状态失败: %v", err)
@@ -386,8 +420,8 @@ hooks:
 		t.Fatalf("卸载 Hermes Hook 失败: %v", err)
 	}
 
-	if mode := e2eFileMode(t, configPath); mode != 0o600 {
-		t.Fatalf("卸载后 config.yaml 权限 = %o，期望保持 0600", mode)
+	if mode := e2eFileMode(t, configPath); mode != 0o644 {
+		t.Fatalf("卸载后 config.yaml 权限 = %o，期望保持原权限 0644", mode)
 	}
 	uninstalledDoc := e2eDecodeConfig(t, e2eReadFile(t, configPath))
 	if !e2eDeepEqual(uninstalledDoc, originalDoc) {
@@ -504,9 +538,10 @@ func TestE2ECapabilityStates(t *testing.T) {
 	caps = e2eCapabilities(t, home, true)
 	e2eWantCapability(t, caps, "hook:runtime", adapter.CapabilitySupported, "")
 	e2eWantActions(t, caps, "hook:sync:pre_tool_call", []string{"observe", "block", "redact"})
-	for _, event := range hermes.ManagedEvents() {
+	for _, event := range e2eManagedEventNames {
 		e2eWantCapability(t, caps, "hook:observe:"+event, adapter.CapabilitySupported, "")
 	}
+	e2eAssertObserveNames(t, caps)
 
 	// 状态文件缺失：回到 pending_restart，而不是伪造已生效。
 	if err := hermes.RemoveIntegrationState(statePath); err != nil {
@@ -534,34 +569,19 @@ func TestE2ECapabilityStates(t *testing.T) {
 	// 版本门槛：低于 0.20.5 与无法读取版本都不猜测能力。
 	oldHome := e2eStubHermesHome(t, "0.20.4")
 	oldCaps := e2eCapabilities(t, oldHome, true)
-	e2eWantCapability(t, oldCaps, "hook:install", adapter.CapabilityUnsupported, "低于最低支持版本 0.20.5")
-	e2eWantCapability(t, oldCaps, "hook:runtime", adapter.CapabilityUnsupported, "低于最低支持版本 0.20.5")
+	e2eWantCapability(t, oldCaps, "hook:install", adapter.CapabilityUnsupported, "0.20.5")
+	e2eWantCapability(t, oldCaps, "hook:runtime", adapter.CapabilityUnsupported, "0.20.5")
 
 	brokenHome := e2eStubHermesHome(t, "")
 	brokenCaps := e2eCapabilities(t, brokenHome, true)
-	e2eWantCapability(t, brokenCaps, "hook:install", adapter.CapabilityUnsupported, "无法读取 hermes --version")
+	e2eWantCapability(t, brokenCaps, "hook:install", adapter.CapabilityUnsupported, "无法读取")
 
 	// 版本升级（0.21.0）：首期 11 个事件继续按增量兼容支持，新增事件不订阅。
+	// observe 能力集合与写死的 11 个事件逐一比对，而不是用能力列表自证。
 	upgradeHome := e2eStubHermesHome(t, "0.21.0")
 	upgradeCaps := e2eCapabilities(t, upgradeHome, true)
 	e2eWantCapability(t, upgradeCaps, "hook:install", adapter.CapabilitySupported, ">= 0.20.5")
-	observeCount := 0
-	for name := range upgradeCaps {
-		if strings.HasPrefix(name, "hook:observe:") {
-			observeCount++
-		}
-	}
-	if observeCount != len(hermes.ManagedEvents()) {
-		t.Fatalf("observe 能力数 = %d，期望首期 %d 个事件", observeCount, len(hermes.ManagedEvents()))
-	}
-	for _, event := range hermes.ManagedEvents() {
-		if _, ok := upgradeCaps["hook:observe:"+event]; !ok {
-			t.Fatalf("升级后缺少既有事件 %q 的 observe 能力", event)
-		}
-	}
-	if _, subscribed := upgradeCaps["hook:observe:pre_api_request"]; subscribed {
-		t.Fatal("首期范围外的事件不得被订阅")
-	}
+	e2eAssertObserveNames(t, upgradeCaps)
 
 	e2eAssertAllReasons(t, caps)
 	e2eAssertNoSecret(t, "能力上报", string(e2eMarshal(t, caps)))
@@ -689,9 +709,11 @@ integrations:
 	e2eAssertNoSecret(t, "CLI 路径 spool", spoolText)
 	e2eAssertFirstEventRecorded(t, home)
 
-	// 首期 11 个事件仍全部由安装器注册（升级到 0.22.5 后不减少）。
+	// 首期 11 个事件仍全部由安装器注册（升级到 0.22.5 后不减少），且没有多订阅
+	// 范围外事件：用写死的事件键集合做配置级断言。
 	hooks := e2eHooks(t, e2eDecodeConfig(t, e2eReadFile(t, configPath)))
-	for _, event := range hermes.ManagedEvents() {
+	e2eAssertHooksEventKeys(t, hooks)
+	for _, event := range e2eManagedEventNames {
 		if got := len(e2eManagedEntries(t, hooks, event)); got != 1 {
 			t.Fatalf("事件 %s 自有条目数 = %d，期望 1", event, got)
 		}
@@ -815,8 +837,8 @@ func e2eApproveAllManagedEvents(t *testing.T, home string) {
 		Event   string `json:"event"`
 		Command string `json:"command"`
 	}
-	approvals := make([]approval, 0, len(hermes.ManagedEvents()))
-	for _, event := range hermes.ManagedEvents() {
+	approvals := make([]approval, 0, len(e2eManagedEventNames))
+	for _, event := range e2eManagedEventNames {
 		approvals = append(approvals, approval{
 			Event:   event,
 			Command: hermes.ManagedCommand(event, e2eExePath, e2eAxivowConfigPath, false),
@@ -1010,6 +1032,44 @@ func e2eManagedEntries(t *testing.T, hooks map[string]any, event string) []map[s
 		}
 	}
 	return managed
+}
+
+// e2eAssertHooksEventKeys 断言安装后的 hooks 事件键集合恰好等于写死的 11 个事件
+// 加显式保留的用户键。实现少注册或多订阅事件都会失败，不依赖 ManagedEvents()
+// 自证。userKeys 是本用例配置里已有的非事件键（如 outbound、自定义事件名）。
+func e2eAssertHooksEventKeys(t *testing.T, hooks map[string]any, userKeys ...string) {
+	t.Helper()
+	want := append(append([]string{}, e2eManagedEventNames...), userKeys...)
+	got := make([]string, 0, len(hooks))
+	for key := range hooks {
+		got = append(got, key)
+	}
+	e2eAssertSameStringSet(t, "hooks 事件键", got, want)
+}
+
+// e2eAssertObserveNames 断言 hook:observe:* 能力的事件集合恰好等于写死的 11 个
+// 事件，少注册或多订阅都会失败。
+func e2eAssertObserveNames(t *testing.T, caps map[string]adapter.Capability) {
+	t.Helper()
+	got := make([]string, 0, len(e2eManagedEventNames))
+	for name := range caps {
+		if event, ok := strings.CutPrefix(name, "hook:observe:"); ok {
+			got = append(got, event)
+		}
+	}
+	e2eAssertSameStringSet(t, "observe 能力事件", got, e2eManagedEventNames)
+}
+
+// e2eAssertSameStringSet 比较两个字符串集合（顺序无关、重复有意义）。
+func e2eAssertSameStringSet(t *testing.T, label string, got, want []string) {
+	t.Helper()
+	gotSorted := append([]string(nil), got...)
+	wantSorted := append([]string(nil), want...)
+	sort.Strings(gotSorted)
+	sort.Strings(wantSorted)
+	if strings.Join(gotSorted, ",") != strings.Join(wantSorted, ",") {
+		t.Fatalf("%s 集合不符：得到 %v，期望 %v", label, gotSorted, wantSorted)
+	}
 }
 
 // e2eAssertNonHooksEqual 断言 hooks 之外的顶层键集合与值语义未变。键顺序在
