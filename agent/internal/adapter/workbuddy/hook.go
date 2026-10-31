@@ -6,12 +6,24 @@ package workbuddy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"strings"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
+)
+
+// maxHookInput 限制 Hook 输入大小（契约 §6：本仓库上限，WorkBuddy 未文档化）。
+const maxHookInput = 1 << 20
+
+// 超大输入与解析失败时写入 coverage gap 的原因。detail 只保留错误概述，
+// 绝不携带原始载荷。
+const (
+	gapReasonOversize    = "oversize_hook_input"
+	gapReasonUnparseable = "unparseable_hook_input"
 )
 
 // HookEvent 是 WorkBuddy command hook 的 stdin 信封。官方公共字段与
@@ -92,6 +104,54 @@ func ParseHookEvent(data []byte) (HookEvent, error) {
 		return HookEvent{}, fmt.Errorf("WorkBuddy Hook 输入不是有效 JSON: %w", err)
 	}
 	return e, nil
+}
+
+// HandleHook 读取一个 WorkBuddy Hook 事件、本地评估策略、向 stdout 写决策，并把
+// 脱敏事件与策略决定追加到 spoolPath（为空时不写）。
+//
+// 所有诊断错误路径都先向 stdout 写出合法的 {}：社区实测 WorkBuddy 会把空 stdout
+// 当作非法 JSON，错误路径也不能留下空输出。DLP 使用平台策略的规则集，事件字段
+// 经 ScrubFieldsWithFor 脱敏，原始 stdin 经 ScrubJSONWith 脱敏后写入 Raw，保留
+// 未知字段以便回放；PreToolUse 的 updatedInput 只基于脱敏后的 tool_input 构造。
+func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error {
+	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
+	if err != nil {
+		_, _ = stdout.Write(noOpinion)
+		return err
+	}
+	if len(data) > maxHookInput {
+		err := errors.New("WorkBuddy Hook 输入超过 1 MiB 上限")
+		_, _ = stdout.Write(noOpinion)
+		recordCoverageGap(spoolPath, gapReasonOversize, err, agentInstanceID)
+		return err
+	}
+	e, err := ParseHookEvent(data)
+	if err != nil {
+		// 未检查的载荷不能上报；仍输出合法 JSON，避免宿主按 invalid JSON 处理。
+		_, _ = stdout.Write(noOpinion)
+		recordCoverageGap(spoolPath, gapReasonUnparseable, err, agentInstanceID)
+		return err
+	}
+	if e.HookEventName == "" {
+		// 缺少事件名时无法判断控制点语义，按不可解析处理，不猜测也不执行阻断。
+		err := errors.New("WorkBuddy Hook 输入缺少 hook_event_name")
+		_, _ = stdout.Write(noOpinion)
+		recordCoverageGap(spoolPath, gapReasonUnparseable, err, agentInstanceID)
+		return err
+	}
+	normalized := Normalize(e)
+	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), string(ProductID), normalized.Fields)
+	normalized.Fields = dlp.Fields
+	decision := runtime.Decide(p, normalized, dlp.Matches)
+	var redacted json.RawMessage
+	// 只有 PreToolUse 的 redact 能改写输入；其他事件的 redact 不得生成 updatedInput。
+	if decision.Action == runtime.ActionRedact && e.HookEventName == "PreToolUse" {
+		redacted = RedactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
+	}
+	if spoolPath != "" {
+		recordHookEvents(spoolPath, e, data, p, dlp, decision, redacted, agentInstanceID)
+	}
+	return WriteDecision(stdout, e, decision, redacted)
 }
 
 // KnownFieldNames 是 normalize 允许产出的字段全集，顺序即契约字段表顺序。
