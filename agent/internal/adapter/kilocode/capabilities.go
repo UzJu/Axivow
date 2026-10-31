@@ -17,8 +17,8 @@ func Capabilities(home, pluginDir, stateDir, version string) []adapter.Capabilit
 		versionCapability(version),
 		{
 			Name:    "discovery:assets",
-			State:   adapter.CapabilityUnsupported,
-			Reason:  "尚未实现 Kilo 资产发现；不读取 session、provider 配置或凭据",
+			State:   adapter.CapabilitySupported,
+			Reason:  "配置内容仅哈希，不读取密钥",
 			Surface: "",
 		},
 		installCapability(version, installed),

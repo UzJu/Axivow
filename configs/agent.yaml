@@ -59,6 +59,7 @@ integrations:
     hook_timeout_short_seconds: 3
   # Kilo Code：只安装全局 JS 插件（macOS/Linux ~/.config/kilo/plugin/axivow.js），
   # 不修改 Kilo 自身配置。Windows 路径未验证，可用 plugin_dir 覆盖。
+  # 本块只通过本 YAML 配置，不得用环境变量覆盖；资产发现只哈希配置内容，不读取密钥。
   kilocode:
     # 为 false 时跳过 Kilo 插件安装（卸载始终清理 Axivow 自有插件与状态文件）。
     enabled: true

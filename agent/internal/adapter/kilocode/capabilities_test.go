@@ -52,8 +52,12 @@ func TestKiloCapabilitiesBeforeInstall(t *testing.T) {
 	if got := findCapability(t, caps, "kilocode.version"); got.State != adapter.CapabilitySupported {
 		t.Fatalf("kilocode.version = %q，期望 supported", got.State)
 	}
-	if got := findCapability(t, caps, "discovery:assets"); got.State != adapter.CapabilityUnsupported {
-		t.Fatalf("discovery:assets = %q，期望 unsupported（Task 10 前）", got.State)
+	discovery := findCapability(t, caps, "discovery:assets")
+	if discovery.State != adapter.CapabilitySupported {
+		t.Fatalf("discovery:assets = %q，期望 supported（Task 10 已实现只读发现）", discovery.State)
+	}
+	if !strings.Contains(discovery.Reason, "仅哈希") {
+		t.Fatalf("discovery:assets reason = %q，应说明配置内容仅哈希", discovery.Reason)
 	}
 	if got := findCapability(t, caps, "hook:install"); got.State != adapter.CapabilityUnsupported {
 		t.Fatalf("未安装时 hook:install = %q，期望 unsupported", got.State)
