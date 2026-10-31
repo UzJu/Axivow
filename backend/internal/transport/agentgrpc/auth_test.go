@@ -17,7 +17,7 @@ func (unauthenticatedStream) Context() context.Context { return context.Backgrou
 func TestConnectRejectsMissingMTLSBeforeReadingFrames(t *testing.T) {
 	// Embedded methods are intentionally nil: an unauthenticated stream must
 	// be rejected before reading any client-controlled frame or querying storage.
-	err := NewServer(nil, nil, nil, nil, nil).Connect(unauthenticatedStream{})
+	err := NewServer(nil, nil, nil, nil, nil, nil).Connect(unauthenticatedStream{})
 	if status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("expected Unauthenticated, got %v", err)
 	}
