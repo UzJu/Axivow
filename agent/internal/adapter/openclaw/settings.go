@@ -33,6 +33,7 @@ type InstallConfig struct {
 	ProductStatePath   string
 	HookTimeoutSeconds int
 	MaxObserveInflight int
+	HelperStatePath    string
 }
 
 type cliRunner func(ctx context.Context, exe, home, configPath string, args ...string) ([]byte, error)

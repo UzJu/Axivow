@@ -47,6 +47,7 @@ func (*OpenClaw) Install(opts InstallOptions) error {
 		ProductStatePath:   opts.ProductStatePath,
 		HookTimeoutSeconds: opts.HookTimeoutSeconds,
 		MaxObserveInflight: opts.MaxObserveInflight,
+		HelperStatePath:    opts.HelperStatePath,
 	})
 }
 

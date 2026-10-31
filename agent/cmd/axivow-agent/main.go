@@ -167,6 +167,7 @@ func runHelperCommand(args []string) {
 				ProductStatePath:   paths.ProductStatePath,
 				HookTimeoutSeconds: cfg.Integrations.OpenClaw.HookTimeoutSeconds,
 				MaxObserveInflight: cfg.Integrations.OpenClaw.MaxObserveInflight,
+				HelperStatePath:    helper.StatePath(cfg.EventSpoolPath()),
 			}); err != nil {
 				fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
 			}
@@ -322,6 +323,7 @@ func runManageCommand(cmd string, args []string) {
 				ProductStatePath:   paths.ProductStatePath,
 				HookTimeoutSeconds: cfg.Integrations.OpenClaw.HookTimeoutSeconds,
 				MaxObserveInflight: cfg.Integrations.OpenClaw.MaxObserveInflight,
+				HelperStatePath:    helper.StatePath(cfg.EventSpoolPath()),
 			})
 		} else {
 			err = agentAdapter.Uninstall(integration.UninstallOptions{

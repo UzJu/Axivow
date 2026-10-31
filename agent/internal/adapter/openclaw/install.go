@@ -43,6 +43,7 @@ type bridgeFile struct {
 	PluginVersion      string `json:"pluginVersion"`
 	TimeoutMS          int    `json:"timeoutMs"`
 	MaxObserveInflight int    `json:"maxObserveInflight"`
+	HelperStatePath    string `json:"helperStatePath,omitempty"`
 	InstalledAt        string `json:"installedAt"`
 }
 
@@ -202,6 +203,7 @@ func writeBridgeFile(pluginDir string, cfg InstallConfig, gatewayVersion string,
 		PluginVersion:      pluginasset.Version,
 		TimeoutMS:          timeoutMS,
 		MaxObserveInflight: inflight,
+		HelperStatePath:    cfg.HelperStatePath,
 		InstalledAt:        time.Now().UTC().Format(time.RFC3339),
 	}, "", "  ")
 	if err != nil {
