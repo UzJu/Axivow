@@ -3,10 +3,10 @@ package integration
 import (
 	"context"
 	"path/filepath"
-	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/openclaw"
+	discoveryopenclaw "github.com/UzJu/Axivow/agent/internal/discovery/openclaw"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -23,18 +23,10 @@ func (*OpenClaw) InstanceID(home string) string { return openclaw.InstanceID(hom
 
 func (*OpenClaw) Capabilities(home string) []adapter.Capability { return openclaw.Capabilities(home) }
 
-// Discover returns an empty, complete snapshot until the OpenClaw discovery
-// package lands. An empty complete snapshot is safe: it never tombstones
-// another product's assets and does not claim OpenClaw assets were scanned.
+// Discover scans OpenClaw configuration and install evidence. Credentials are
+// never collected; configuration is read through OpenClaw's own CLI.
 func (*OpenClaw) Discover(ctx context.Context, home string, workspaces []string) inventory.Snapshot {
-	now := time.Now().UTC()
-	return inventory.Snapshot{
-		ScanID:       "openclaw-" + now.Format("20060102T150405"),
-		SourceScope:  "openclaw",
-		AgentProduct: "openclaw",
-		Complete:     false,
-		ObservedAt:   now,
-	}
+	return discoveryopenclaw.Discover(ctx, discoveryopenclaw.Options{Home: home, Workspaces: workspaces})
 }
 
 func (*OpenClaw) Paths(home, axivowStateDir string) InstallPaths {

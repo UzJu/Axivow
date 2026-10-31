@@ -114,8 +114,11 @@ func TestOpenClawDescriptorAndDiscovery(t *testing.T) {
 	if snap.SourceScope != "openclaw" || snap.AgentProduct != "openclaw" {
 		t.Fatalf("snapshot scope/product = %q/%q", snap.SourceScope, snap.AgentProduct)
 	}
-	if snap.Complete {
-		t.Fatal("发现实现落地前不得报告 complete")
+	if snap.Complete != true {
+		t.Fatal("没有 OpenClaw 安装与配置时应报告完整的空发现")
+	}
+	if len(snap.Assets) != 0 {
+		t.Fatalf("临时 home 不应发现资产，得到 %d", len(snap.Assets))
 	}
 }
 
