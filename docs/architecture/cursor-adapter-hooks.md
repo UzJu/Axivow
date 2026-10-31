@@ -14,12 +14,12 @@ Cursor Hooks 当前为 **beta**。本文只把官方文档明确写出的行为�
 
 | 项 | 结论 | 依据 |
 | --- | --- | --- |
-| Hooks 引入 | Cursor 1.7（2025-09-29），状态为 beta | 官方 changelog 1-7 |
+| Hooks 引入 | Cursor 1.7（2025-09-29），状态为 beta | 官方 [changelog 1-7](https://cursor.com/changelog/1-7) |
 | `hooks.json` schema 版本 | 顶层 `version` 必填，正整数字段，取值使用 `1` | 官方文档 |
 | Axivow 最低版本 | `3.0.0`；低于门槛或无法探测时不写 `hooks.json` | Axivow 产品决策（见下方说明） |
 | 配置文件 | 文件名 `hooks.json`，顶层 `version` + `hooks` 对象 | 官方文档 |
 | 条目选项 | `command` 必填；`type` 取 `command`/`prompt`；`timeout` 单位为秒；`loop_limit` 默认 `5`；`failClosed` 默认 `false`；`matcher` 为正则，空串或 `*` 匹配全部 | 官方文档 |
-| 支持平台 | macOS、Linux/WSL、Windows | 官方文档 |
+| 平台证据 | 官方只给出配置路径（macOS `/Library/Application Support/Cursor/hooks.json`、Linux/WSL `/etc/cursor/hooks.json`、Windows `C:\ProgramData\Cursor\hooks.json`）；逐表面支持度未给出完整矩阵，统一标 `unknown` | 官方文档（路径） |
 | 云代理 | 加载项目 hooks，不加载用户级 `~/.cursor/hooks.json` | 官方文档 |
 
 `3.0.0` 是 Axivow 自身的可用性门槛，不是官方声明的最低版本；官方只要求 `hooks.json` 带合法的 `version`。门槛含义：
@@ -71,7 +71,7 @@ Cursor Hooks 当前为 **beta**。本文只把官方文档明确写出的行为�
   - `beforeSubmitPrompt`：`UserPromptSubmit`；`stop`：`Stop`；`afterAgentResponse`：`AgentResponse`；`afterAgentThought`：`AgentThought`。
 - 官方未列出匹配字段的事件：`sessionStart`、`sessionEnd`、`beforeMCPExecution`、`afterMCPExecution`、`preCompact`、`workspaceOpen`。Axivow 按“matcher 不参与匹配、事件照常触发”处理；能力表对此标 `unknown`，实机确认后回填。
 - matcher 匹配值不等于事件体内字段：`preToolUse` 的 matcher 看工具类型，Axivow 的 Bash/文件判定必须看事件体 `tool_name` 与 `tool_input`，不能从 matcher 反推。
-- 同事件的所有匹配 hook 会并行执行后合并；Axivow 只承诺自身输出的决策生效，不假设执行顺序。
+- 官方说明同事件的所有匹配 hook 都会执行并合并响应；执行顺序与并发性官方未说明（`unknown`），Axivow 只承诺自身输出的决策生效，不假设执行顺序。
 
 ## 4. stdin 字段
 
@@ -91,7 +91,7 @@ Cursor 向每个 command hook 的 stdin 写一个 JSON 对象。公共字段如�
 | `workspace_roots` | string[] | 必填 | 是 | 是 | 工作区根列表；用于工作区身份 |
 | `user_email` | string \| null | 官方列出 | 否 | 否 | **不采集、不记录、不打日志**；Raw 由 DLP 统一处理 |
 | `transcript_path` | string \| null | 官方列出 | 否 | 否 | **不读取文件内容**；只保留 Raw 中的路径证据，不承诺检查 |
-| `session_id` | string | `sessionStart`/`sessionEnd` | 否 | 否 | `conversation_id` 缺失时作为 `NativeSessionID` 兜底；两者都存在时以 `conversation_id` 为准 |
+| `session_id` | string | 3.2.16+ 出现；可缺失 | 否 | 否 | 缺失时 `NativeSessionID` 退回 `conversation_id`，字段覆盖标 `unknown`；两者都存在时以 `conversation_id` 为准 |
 
 `model`、`model_id`、`model_params` 在部分事件的官方字段表里被重复列出，统一按公共字段处理，不重复计入事件附加字段。
 
@@ -103,10 +103,10 @@ Cursor 向每个 command hook 的 stdin 写一个 JSON 对象。公共字段如�
 
 | 事件 | 字段 | 类型 | 必填 | 进入 `Fields` | 进入 `KnownFieldNamesFor` | 处理 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `sessionStart` | `session_id` | string | 必填 | 否 | 否 | `NativeSessionID` 兜底 |
+| `sessionStart` | `session_id` | string | 3.2.16+ 出现，可缺失 | 否 | 否 | 缺失时 `NativeSessionID` 退回 `conversation_id`，字段覆盖标 `unknown` |
 | `sessionStart` | `is_background_agent` | bool | 必填 | 是 | 是 | 后台 Agent 标记 |
 | `sessionStart` | `composer_mode` | string | 可选 | 是 | 是 | 输入模式 |
-| `sessionEnd` | `session_id` | string | 必填 | 否 | 否 | `NativeSessionID` 兜底 |
+| `sessionEnd` | `session_id` | string | 3.2.16+ 出现，可缺失 | 否 | 否 | 缺失时 `NativeSessionID` 退回 `conversation_id`，字段覆盖标 `unknown` |
 | `sessionEnd` | `reason` | string | 必填 | 是 | 是 | `completed`/`aborted`/`error`/`window_close`/`user_close` |
 | `sessionEnd` | `duration_ms` | number | 必填 | 是 | 是 | 会话时长 |
 | `sessionEnd` | `is_background_agent` | bool | 必填 | 是 | 是 | 后台 Agent 标记 |
@@ -201,7 +201,7 @@ Cursor 向每个 command hook 的 stdin 写一个 JSON 对象。公共字段如�
 
 | 原生 ID | 取值优先级 | 缺失时 |
 | --- | --- | --- |
-| `NativeSessionID` | `conversation_id` → `session_id` | 留空并标 `unknown`（`workspaceOpen` 恒为空） |
+| `NativeSessionID` | `conversation_id` → `session_id`；`session_id` 仅 3.2.16+ 出现 | 缺失时使用 `conversation_id` 并标 `unknown`（`workspaceOpen` 恒为空） |
 | `NativeAgentID` | `subagent_id` | 留空；`subagentStop` 官方不提供 `subagent_id`，只能标 `unknown` |
 | `NativeToolID` | `tool_use_id` → `tool_call_id` | 留空并标 `unknown` |
 
@@ -248,7 +248,7 @@ Hook 进程向 stdout 写一个 JSON 对象；stdout 为空表示“无意见/�
 | `beforeMCPExecution` | 其他 | 空输出 |
 | `beforeReadFile` | deny | `permission:"deny"` + `user_message` |
 | `beforeReadFile` | 其他 | 空输出 |
-| `beforeTabFileRead` | deny | `permission:"deny"` + `user_message` |
+| `beforeTabFileRead` | deny | `permission:"deny"`（仅此字段；官方无 `user_message`） |
 | `beforeTabFileRead` | 其他 | 空输出 |
 | `beforeSubmitPrompt` | deny | `continue:false` + `user_message` |
 | `beforeSubmitPrompt` | 其他 | 空输出 |
@@ -256,7 +256,7 @@ Hook 进程向 stdout 写一个 JSON 对象；stdout 为空表示“无意见/�
 
 ### 5.2 精确结构
 
-拒绝（`preToolUse`、`subagentStart`、`beforeShellExecution`、`beforeMCPExecution`、`beforeReadFile`、`beforeTabFileRead`）：
+拒绝（`preToolUse`、`subagentStart`、`beforeShellExecution`、`beforeMCPExecution`、`beforeReadFile`）：
 
 ```json
 {
@@ -265,13 +265,25 @@ Hook 进程向 stdout 写一个 JSON 对象；stdout 为空表示“无意见/�
 }
 ```
 
-`preToolUse` 改写（仅 Block 模式且 redact 能生成完整合法输入）：
+`beforeTabFileRead` 拒绝（官方输出只有 `permission`，不接受 `user_message`）：
+
+```json
+{
+  "permission": "deny"
+}
+```
+
+`beforeTabFileRead` 的策略原因只写入 spool，不写入 stdout；不得为统一格式而添加官方未提供的字段。
+
+`preToolUse` 改写（仅 Block 模式且 redact 能生成完整合法输入；示例基于 `pre_tool_use.json` 夹具的完整 `tool_input`）：
 
 ```json
 {
   "permission": "allow",
   "updated_input": {
-    "command": "grep -rn '[已脱敏:api_key]' src/"
+    "command": "grep -rn '[已脱敏:api_key]' src/",
+    "description": "Search tracked sources for API keys",
+    "timeout_ms": 120000
   }
 }
 ```
@@ -291,8 +303,8 @@ Hook 进程向 stdout 写一个 JSON 对象；stdout 为空表示“无意见/�
 - `tool_name` 为 `Shell` 时，`tool_input.command` 必须是 string；缺失或非 string 一律 deny，不输出部分改写。
 - `MCP:<tool_name>` 与其他工具（`Read`、`Write`、`Grep`、`Delete`、`Task`）的 `updated_input` 是替换后的完整参数对象；`tool_input` 非对象时 deny。
 - redact 只有能生成**完整**且合法的 `updated_input` 时才输出 allow；序列化失败必须显式 deny，绝不静默放行。
-- `updated_input` 必须保留原 `tool_input` 中未被改写的字段；不得只回写被脱敏的子键。
-- 策略文本放在 `user_message`；Axivow 不输出 `agent_message`，避免与 Cursor 自身的 Agent 消息拼接产生歧义。
+- `updated_input` 必须保留原 `tool_input` 中未被改写的字段；不得只回写被脱敏的子键。上例保留了夹具中的 `description` 与 `timeout_ms`。
+- 策略文本放在 `user_message`（`beforeTabFileRead` 除外，该事件不输出 `user_message`，原因只写 spool）；Axivow 不输出 `agent_message`，避免与 Cursor 自身的 Agent 消息拼接产生歧义。
 
 ### 5.3 不使用的输出能力
 
@@ -310,7 +322,10 @@ Hook 进程向 stdout 写一个 JSON 对象；stdout 为空表示“无意见/�
 ### 5.4 合并与执行状态
 
 - 官方合并规则：权限结果 `deny > ask > allow`（任一来源 deny 胜出）；`user_message`/`agent_message` 拼接；其他字段一般取最后一个响应，`followup_message` 等可被低优先级来源覆盖。Axivow 只输出 deny（或 `preToolUse` redact 的 allow），因此不会把其他来源的 deny 降级为 allow。
-- Cursor 不返回“策略已生效”确认。spool 的 `execution_status` 只能使用 `emitted_deny`、`emitted_redact`、`would_block`、`not_applied`，不得使用 `enforced`。
+- Cursor 不返回“策略已生效”确认。`action` 与 `execution_status` 必须分开记录：
+  - `action` 允许 `denied`、`redacted`、`detected`、`would_block`、`would_redact`；`would_block`/`would_redact` 是 action 标签，不是 `execution_status`。
+  - `execution_status` 允许 `enforced`、`emitted_deny`、`emitted_redact`、`not_applied`。Cursor 只使用 `emitted_deny`、`emitted_redact`、`not_applied`，不得使用 `enforced`。
+- Task 5 必须在 `agent/internal/runtime/decision.go` 的 `emissionStatus` 增加 `cursor` 分支，返回 `emitted_deny`/`emitted_redact`；当前未知产品会落到 `not_applied`，会把已写出的决策误报为未生效。
 - `failClosed:true` 下由 Cursor 完成超时/崩溃阻断，Axivow 无法观测，记为 `not_applied` 并注明“由 Cursor failClosed 生效”。
 
 ## 6. 失败语义
@@ -336,7 +351,7 @@ Axivow 处理规则：
 - 总在内存中构造完整 JSON 后一次写出；序列化失败时不写任何字节，绝不让 Cursor 读到半截 JSON。
 - adapter 内部错误：stdout 为空、退出码 0；Block 模式下若 `failClosed:true`，由 Cursor 阻断并记 `not_applied`。不得因此伪造 deny 文本。
 - stdin 超过 1 MiB 或 JSON 无法解析：丢弃原载荷、记录 coverage gap、stdout 为空、退出码 0，不把未检查内容上报。
-- 超时：Axivow 显式写入 `timeout`，不依赖 “platform default”；`hook_timeout_seconds`（1–120，默认 10）与 `hook_timeout_short_seconds`（1–3，默认 3）。
+- 超时：Axivow 显式写入每条 hook 的 `timeout`（秒），不依赖 “platform default”；`hook_timeout_seconds`（1–120，默认 10）是写入该字段的取值来源。每条 hook 的 `failClosed` 描述 Cursor 在崩溃、超时、非零退出或无输出时的阻断行为。Axivow 侧的 `fail_closed` 属于 Agent YAML 配置，由后续安装 Task 定义；本文只描述 `hooks.json` 条目字段。
 - 多来源（用户级 + 项目级 + 企业/Team/Plugin）会各执行一次；Axivow 按原生事件身份去重后再写 spool，但每个进程仍各自输出决策。
 - Cursor 不保证事件交付、重试或去重；“没有收到事件”不得解释为“没有发生”。队列消息、后台子 Agent、启动竞态导致的缺失记 coverage gap。
 - 未安装、版本不足、工作区未受信、被托管策略禁用：记录 `not_applied`/coverage gap，不产生“已阻断”结论。
@@ -347,8 +362,8 @@ Axivow 处理规则：
 2. **保留式合并**：`hooks.<event>` 是数组，可能混有用户与插件条目；只增量管理命令参数带 `--managed-by axivow` 的条目。保留用户条目、未知字段与顺序；`version` 恒保持 `1`；写入加锁、备份、原子替换；卸载不删除整个文件。Axivow 新建的空 `hooks.json`/空 `.cursor` 目录在卸载后清理。
 3. **严格 schema 边界**：Axivow 写入的条目只包含 `command`、`type:"command"`、`timeout`、`failClosed`、可选 `matcher`；不写自定义元数据，不写 prompt 型 hook。所有权只通过 `--managed-by axivow` 识别。
 4. **项目工作区信任**：官方说明项目 hooks 只在受信任工作区加载。Axivow 不修改 Workspace Trust 设置，能力表上报 `hook:workspace_trust`；未受信工作区不得宣称项目级 hooks 生效。信任状态的默认值与持久化位置见第 8 节待确认项。
-5. **三方导入冲突**：Cursor 的 “Include Third-Party Plugins, Skills, and Other Configs”（Settings → Agents → Third-Party Imports）默认开启，会读取 `.claude/settings.local.json`、`.claude/settings.json`、`~/.claude/settings.json`，把 Claude Code 事件映射为 Cursor 事件（`PreToolUse`→`preToolUse`、`PostToolUse`→`postToolUse`、`UserPromptSubmit`→`beforeSubmitPrompt`、`Stop`→`stop`、`SubagentStop`→`subagentStop`、`SessionStart`→`sessionStart`、`SessionEnd`→`sessionEnd`、`PreCompact`→`preCompact`；`Notification`、`PermissionRequest` 不支持）。其优先级低于 Cursor 用户 hooks。Axivow 不修改该开关；Claude Code hook handler 增加形状保护：stdin 含 `cursor_version`/`conversation_id` 且不含 `session_id` 时静默退出 0、不记录、不决策。能力表上报 `hook:conflict:third_party_import`。
-6. **命令执行目录**：项目级 hooks 命令从项目根执行，用户级从 `~/.cursor/` 执行。Axivow 写入绝对 `ExePath`，不依赖相对路径；团队共享要求各端点安装路径一致，路径缺失时按 `fail_closed` 语义处理。
+5. **三方导入冲突**：Cursor 的 “Include Third-Party Plugins, Skills, and Other Configs”（Settings → Agents → Third-Party Imports）默认开启，会读取 `.claude/settings.local.json`、`.claude/settings.json`、`~/.claude/settings.json`，把 Claude Code 事件映射为 Cursor 事件（`PreToolUse`→`preToolUse`、`PostToolUse`→`postToolUse`、`UserPromptSubmit`→`beforeSubmitPrompt`、`Stop`→`stop`、`SubagentStop`→`subagentStop`、`SessionStart`→`sessionStart`、`SessionEnd`→`sessionEnd`、`PreCompact`→`preCompact`；`Notification`、`PermissionRequest` 不支持）。优先级从高到低为 Enterprise → Team → Project → User；三个 `.claude` 来源低于所有 Cursor 来源（Claude project local 与 Claude project 低于 Cursor user，Claude user 最低）。Axivow 不修改该开关；Claude Code hook handler 增加形状保护：stdin 含 `cursor_version`/`conversation_id` 且不含 `session_id` 时静默退出 0、不记录、不决策。能力表上报 `hook:conflict:third_party_import`。
+6. **命令执行目录**：项目级 hooks 命令从项目根执行，用户级从 `~/.cursor/` 执行。Axivow 写入绝对 `ExePath`，不依赖相对路径；团队共享要求各端点安装路径一致，路径缺失时在安装结果中显式报错，不静默写入无效命令。
 7. **仓库影响可见可撤销**：项目级安装可能让 `hooks.json` 随仓库提交。安装状态记录 `git_tracked`（`git ls-files` 可判定时）并暴露给能力与安装结果；不修改 `.gitignore`/`.git/info/exclude`。
 
 ## 8. 官方明确与社区/本机结论
@@ -362,7 +377,7 @@ Axivow 处理规则：
 5. 退出码 0/2/其他、权限类 hook 非法 JSON 阻断、`failClosed` 默认 `false`、崩溃与超时默认 fail-open。
 6. 安装路径、合并优先级（Enterprise → Team → Project → User → Plugin）与云代理不加载用户级 hooks。
 7. `hooks.json` 顶层 `version` 必填（使用 `1`）；条目支持 `command`、`type`、`timeout`、`loop_limit`（默认 5）、`failClosed`、`matcher`。
-8. 三方导入读取的三个 `.claude` 文件、事件映射表、`Notification`/`PermissionRequest` 不支持、优先级低于 Cursor 用户 hooks。
+8. 三方导入读取的三个 `.claude` 文件、事件映射表、`Notification`/`PermissionRequest` 不支持；三个 `.claude` 来源优先级低于所有 Cursor 来源。
 
 ### 8.2 社区/本机结论与待实机确认
 
@@ -382,6 +397,7 @@ Axivow 处理规则：
 12. 事件交付保证：社区报告队列消息跳过 `beforeSubmitPrompt`/`afterAgentResponse`/`stop`、后台子 Agent 的 `subagentStop` 不触发、启动竞态不重放。平台不得把缺失事件当作安全结论。
 13. Lumia 报告的 BugBot 评审 fork PR 时执行攻击者 `hooks.json` 的 RCE：社区安全报告，需独立验证；不得据此宣称官方已确认。
 14. `request.duration` 在用户级/项目级重复执行时的去重效果：本机观察，需实测。
+15. 同事件多个匹配 hook 的执行顺序与并发性：官方只说明都会执行并合并响应，未说明顺序或并发；实现不得依赖顺序。
 
 ## 9. 夹具约定
 
@@ -398,6 +414,7 @@ Axivow 处理规则：
 
 - [Cursor Agent Hooks 官方文档](https://cursor.com/docs/agent/hooks)
 - [Cursor Third-Party Hooks 官方文档](https://cursor.com/docs/reference/third-party-hooks)
+- [Cursor 1.7 changelog（Hooks beta 引入）](https://cursor.com/changelog/1-7)
 - [Agent 分发与 hooks 设计](agent-distribution-and-hooks.md) §6
 - [Cursor hook adapter 实施计划](../superpowers/plans/2026-10-31-cursor-hook-adapter-implementation-plan.md)
 - [测试夹具 README](../../agent/internal/adapter/cursor/testdata/hooks/README.md)
