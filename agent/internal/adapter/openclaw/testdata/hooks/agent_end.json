@@ -1,0 +1,25 @@
+{
+  "schema": "axivow.openclaw.bridge/v1",
+  "event_name": "agent_end",
+  "gateway_version": "2026.10.9",
+  "plugin_version": "0.1.0",
+  "received_at_ms": 1761912345600,
+  "event": {
+    "messages": [{ "role": "assistant", "content": "mock-done" }],
+    "success": true,
+    "durationMs": 1040,
+    "runId": "22222222-2222-4222-8222-222222222222"
+  },
+  "ctx": {
+    "runId": "22222222-2222-4222-8222-222222222222",
+    "trace": { "traceId": "fixture-trace" },
+    "agentId": "main",
+    "sessionKey": "agent:main:fixture",
+    "sessionId": "11111111-1111-4111-8111-111111111111",
+    "sandboxed": false,
+    "workspaceDir": "/home/spike/.openclaw/workspace",
+    "modelProviderId": "mock",
+    "modelId": "mock-tool",
+    "trigger": "user"
+  }
+}

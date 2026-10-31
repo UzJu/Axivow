@@ -1,0 +1,21 @@
+{
+  "schema": "axivow.openclaw.bridge/v1",
+  "event_name": "session_end",
+  "gateway_version": "2026.10.9",
+  "plugin_version": "0.1.0",
+  "received_at_ms": 1761912350000,
+  "event": {
+    "sessionId": "11111111-1111-4111-8111-111111111111",
+    "sessionKey": "agent:main:fixture",
+    "messageCount": 0,
+    "reason": "deleted",
+    "sessionFile": "/home/spike/.openclaw/agents/main/sessions/11111111-1111-4111-8111-111111111111.jsonl.deleted.2026-10-31T14-47-50.799Z.zst",
+    "transcriptArchived": true
+  },
+  "ctx": {
+    "sessionId": "11111111-1111-4111-8111-111111111111",
+    "sessionKey": "agent:main:fixture",
+    "agentId": "main",
+    "endedTranscript": { "available": true }
+  }
+}
