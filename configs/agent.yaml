@@ -57,3 +57,9 @@ integrations:
     hook_timeout_seconds: 10
     # SessionEnd/Interrupt 使用短超时（秒，1–3；Codex 自身上限为 3）。
     hook_timeout_short_seconds: 3
+  workbuddy:
+    # 默认安装；false 只跳过安装，卸载仍会清理 Axivow 自有条目。
+    enabled: true
+    # 写入 WorkBuddy settings.json 中 Axivow handler 的 timeout（秒，1–120）。
+    # 社区实测部分事件宿主上限约 10s，Axivow hook 目标 <2s。
+    hook_timeout_seconds: 10
