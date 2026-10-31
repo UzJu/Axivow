@@ -6,15 +6,15 @@ import "time"
 // Record is a scrubbed audit entry. It never contains passwords, cookies,
 // tokens or raw Skill content; diffs are sanitized by the caller.
 type Record struct {
-	ID         string
-	OrgID      string
-	ActorID    string
-	ActorType  string // "user" | "agent"
-	Action     string
-	TargetType string
-	TargetID   string
-	RequestID  string
-	Result     string
-	Diff       map[string]any
-	CreatedAt  time.Time
+	ID         string         `json:"id"`
+	OrgID      string         `json:"-"`
+	ActorID    string         `json:"actor_id"`
+	ActorType  string         `json:"actor_type"`
+	Action     string         `json:"action"`
+	TargetType string         `json:"target_type"`
+	TargetID   string         `json:"target_id"`
+	RequestID  string         `json:"request_id"`
+	Result     string         `json:"result"`
+	Diff       map[string]any `json:"diff"`
+	CreatedAt  time.Time      `json:"created_at"`
 }

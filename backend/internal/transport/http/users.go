@@ -117,6 +117,7 @@ func (s *server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, userCreateResponse{User: toUserJSON(user), InitialPassword: initial})
+	s.recordAudit(r, "user.create", "user", user.ID, "success", map[string]any{"username": user.Username, "role": user.Role})
 }
 
 type userPatchRequest struct {
@@ -172,6 +173,7 @@ func (s *server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toUserJSON(updated))
+	s.recordAudit(r, "user.update", "user", userID, "success", nil)
 }
 
 func (s *server) handleListRoles(w http.ResponseWriter, r *http.Request) {
