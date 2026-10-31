@@ -38,6 +38,40 @@ func TestToProtoEventMapsNativeIDs(t *testing.T) {
 	}
 }
 
+// TestTaskStartCreatesRun 断言 Cline 的 TaskStart 开启新 run：同一会话后续事件
+// 复用该 run，新的 TaskStart 再开新 run；TaskComplete 不自行新建 run。
+func TestTaskStartCreatesRun(t *testing.T) {
+	a := &App{installationID: "inst-1", runByID: map[string]string{}}
+	start := a.toProtoEvent(agentruntime.EventRecord{
+		EventID: "evt-start", NativeEventName: "TaskStart",
+		AgentProduct: "cline", NativeSessionID: "task-1", SessionSource: "native",
+	})
+	if start.SessionRunId == "" {
+		t.Fatal("TaskStart 必须创建 run")
+	}
+	next := a.toProtoEvent(agentruntime.EventRecord{
+		EventID: "evt-next", NativeEventName: "PreToolUse",
+		AgentProduct: "cline", NativeSessionID: "task-1", SessionSource: "native",
+	})
+	if next.SessionRunId != start.SessionRunId {
+		t.Fatalf("同一会话应复用 run：%q != %q", next.SessionRunId, start.SessionRunId)
+	}
+	restart := a.toProtoEvent(agentruntime.EventRecord{
+		EventID: "evt-restart", NativeEventName: "TaskStart",
+		AgentProduct: "cline", NativeSessionID: "task-1", SessionSource: "native",
+	})
+	if restart.SessionRunId == start.SessionRunId {
+		t.Fatal("新的 TaskStart 必须开启新 run")
+	}
+	complete := a.toProtoEvent(agentruntime.EventRecord{
+		EventID: "evt-complete", NativeEventName: "TaskComplete",
+		AgentProduct: "cline", NativeSessionID: "task-2", SessionSource: "native",
+	})
+	if complete.SessionRunId != "" {
+		t.Fatalf("TaskComplete 不应自行新建 run: %q", complete.SessionRunId)
+	}
+}
+
 // TestToProtoEventLeavesUnknownNativeIDsEmpty 断言产品未提供的原生 ID 保持为空，
 // 不伪造值。
 func TestToProtoEventLeavesUnknownNativeIDsEmpty(t *testing.T) {
