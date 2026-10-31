@@ -1,6 +1,6 @@
 # Qoder CLI Hook Adapter 契约
 
-- 状态：契约草案，待 Task 1 实机冻结
+- 状态：契约草案（Agent 实现已落地，待虚拟机实机验收后冻结）
 - 日期：2026-10-31
 - 范围：Axivow Endpoint Agent 接入 Qoder CLI hooks 的版本门槛、事件目录、stdin 字段、输出契约、失败语义、旁路检测与夹具约定；同时覆盖国际版 `qoder` 与国内版 `qoder-cn` 两个产品 ID。
 - 上游事实来源：[Qoder CLI Hooks 文档](https://docs.qoder.com/cli/hooks)、[Hooks Reference](https://docs.qoder.com/cli/hooks-reference)、[Settings 文档](https://docs.qoder.com/cli/settings)、[Settings Reference](https://docs.qoder.com/cli/settings-reference)、[Permissions](https://docs.qoder.com/cli/permissions)、[排查文档](https://docs.qoder.com/cli/troubleshoot-extensions)、[Release Notes](https://docs.qoder.com/release-notes/qoder-cli)、npm 包 `@qoder-ai/qodercli@1.1.81` 静态分析。

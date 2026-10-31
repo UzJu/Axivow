@@ -338,13 +338,13 @@ integrations:
 }
 ```
 
-- [ ] **Step 1: 写失败测试**：保留用户 hook 与未知字段；重复安装幂等；升级时原地替换命令；卸载只删 `--managed-by axivow` 条目并保留其他事件；损坏 JSON 返回 error 且不覆盖原文件；`[features].hooks=false` 返回 `HooksDisabledError`；requirements.toml 的 `allow_managed_hooks_only=true` 返回 `HooksDisabledError`；SessionEnd/Interrupt 的 timeout 取 short 值；配置超范围被拒绝。
+- [ ] **Step 1: 写失败测试**：保留用户 hook 与未知字段；重复安装幂等；升级时原地替换命令；卸载只删精确 `--managed-by axivow` 条目、清理自有备份并保留其他事件；损坏 JSON 返回 error 且不覆盖原文件；版本低于 0.124.0 拒绝安装；`[features].hooks=false` 返回 `HooksDisabledError`；requirements.toml 的 `allow_managed_hooks_only=true` 返回 `HooksDisabledError`；SessionEnd/Interrupt 的 timeout 取 short 值；配置超范围被拒绝。
 - [ ] **Step 2: 运行确认失败**。
 - [ ] **Step 3: 实现配置**：`IntegrationsConfig` + 默认值 + 范围校验 + `configs/agent.yaml` 样例 + `agent/CLAUDE.md` 更新。
 - [ ] **Step 4: 实现保留式解析**：顶层用 `map[string]json.RawMessage`，`hooks` 用 `map[string][]json.RawMessage`；只解析含自有标记的 handler，其余原样写回；写入通过 `installfile.Update`；命令构造使用 `hookcmd.ShellQuote`/`hookcmd.WindowsQuote`，标记方式由 Codex adapter 自建。
 - [ ] **Step 5: 实现托管策略检测**：读取 `$CODEX_HOME/config.toml` 的 `[features].hooks`；按平台读取 `requirements.toml`（Unix `/etc/codex/requirements.toml`、Windows `%ProgramData%\OpenAI\Codex\requirements.toml`、legacy `/etc/codex/managed_config.toml`），命中顶层 `allow_managed_hooks_only=true` 或 `[features].hooks=false` 即拒绝安装。
 - [ ] **Step 6: 实现完整性与信任状态**：安装时把期望命令的 SHA-256 写入 `codex-integration.json`（0600）；`VerifyHooks` 返回 `ok`/`missing`/`modified`/`foreign`。信任状态从 `config.toml` 的 `[hooks.state]` 读取，key 为 `<HooksPath>:<event_key>:0:0`（例如 `/Users/kye/.codex/hooks.json:pre_tool_use:0:0`）；只读，不写 `trusted_hash`。
-- [ ] **Step 7: 装配**：`integration.Codex.Paths` 返回 `SettingsPath=HooksPath(home)`；`Install` 先 `HooksAllowed` 再 `InstallHooks`，成功后再写 state（含 `trust_required=true`）；`Uninstall` 先移除 hooks 再删 state；`Codex` 实现 `HandleHook`。
+- [ ] **Step 7: 装配**：`integration.Codex.Paths` 返回 `SettingsPath=HooksPath(home)`；`Install` 先检查版本（`DetectVersion`，低于 0.124.0 或无法探测时拒绝写入并返回明确错误）、再 `HooksAllowed`、再 `InstallHooks`，成功后再写 state（含 `trust_required=true`）；`Uninstall` 先移除 hooks 与自有备份（`installfile.RemoveOwnedBackups`）再删 state；`Codex` 实现 `HandleHook`。
 - [ ] **Step 8: main.go** 接受并忽略 `--managed-by`（仅允许 `axivow`，其他值报错退出 1，非阻断）。
 - [ ] **Step 9: 更新既有测试**：`adapter_test.go` 的能力断言、`integration_test.go` 的“Codex 不应实现 HookHandler”断言改为新语义。
 - [ ] **Step 10: 运行**：`go test ./agent/... && go vet ./agent/... && go build ./agent/cmd/axivow-agent`。
@@ -356,31 +356,37 @@ integrations:
 
 **Files:**
 - Create: `agent/internal/adapter/codex/capabilities.go`
+- Create: `agent/internal/adapter/codex/runtime_state.go`
 - Modify: `agent/internal/adapter/codex/adapter.go`（移除内联 Capabilities）
-- Modify: `agent/internal/adapter/codex/install.go`（状态增加 `last_hook_event_at`）
-- Test: `agent/internal/adapter/codex/capabilities_test.go`
+- Modify: `agent/internal/adapter/codex/install.go`（安装写入运行状态）
+- Modify: `agent/internal/adapter/codex/event.go`（事件成功后刷新 `last_hook_event_at`）
+- Test: `agent/internal/adapter/codex/capabilities_test.go`、`runtime_state_test.go`
 
 **Interfaces:**
 - Produces:
   - `func Capabilities(home string) []adapter.Capability`（签名不变，实现迁移）
-  - 常量 `minHooksVersion = "0.124.0"`、`minExecHookVersion = "0.141.0"`
-  - 状态文件字段：`trust_required`、`installed_at`、`last_hook_event_at`、`hooks_hash`、`integrity`
-- 能力条目：
-  - `hook:runtime`：`pending_review`（未收到首个事件）/ `supported`（已收到事件）/ `unsupported`（版本不足或托管策略禁用）
-  - `hook:install`：版本达标且未禁用时 supported
-  - `hook:trust`：`untrusted`（无 state 条目或 `trusted_hash` 为空）/ `trusted`（存在且命令指纹未变）/ `modified`（安装后命令或定义变化）/ `unknown`（config.toml 不可读）
-  - `hook:integrity`：`ok` / `missing` / `modified` / `foreign`
-  - `hook:sync:PreToolUse` / `:PermissionRequest` / `:UserPromptSubmit`：actions `observe`、`block`；PreToolUse 另加 `redact`
-  - `hook:observe:SessionStart` 等其余事件：`observe`
-  - `hook:surface:cloud`：unsupported
-  - experimental 事件（PreModelRequest/PostModelRequest）：`unknown`，reason “未文档化”
+  - `func RuntimeStatePath(home string) string` → `CodexHome(home)/.axivow-hook-state.json`（0600，原子写）
+  - 运行状态字段：`last_hook_event_at`、`hooks_hash`、`trust_required`、`updated_at`
+  - 信任读取：只读 `$CODEX_HOME/config.toml` 的 `[hooks.state."<HooksPath>:<event_key>:<group>:<handler>"]`；组/处理器索引必须从 hooks.json 中 Axivow 条目的实际位置计算，不能固定 0:0
+- 能力状态只能使用 `supported` / `unsupported` / `unknown`；`pending_review`、`untrusted`、`modified` 等用 `Reason` 表达：
+  - `hook:runtime`：`supported` 仅当版本 ≥0.124.0、未被托管禁用、integrity=ok、信任为 trusted 且已收到首个事件；否则 `unknown`，reason 写明 pending_review/untrusted/modified；版本不足或托管禁用为 `unsupported`。
+  - `hook:install`：版本 ≥0.124.0 且未被禁用时 `supported`；版本不足 `unsupported`；无法探测 `unknown`。
+  - `hook:trust`：全部 12 个 state key 有非空 `trusted_hash` 且 `hooks_hash` 未变为 `supported`；缺失为 `unsupported` + reason `untrusted`；命令/定义变化为 `unsupported` + reason `modified`；config.toml 不可读为 `unknown`。
+  - `hook:integrity`：`ok` → `supported`；`missing`/`modified`/`foreign` → `unsupported` + reason。
+  - `hook:sync:PreToolUse` / `:PermissionRequest` / `:UserPromptSubmit`：actions `observe`、`block`；PreToolUse 另加 `redact`。
+  - `hook:observe:SessionStart` 等其余 9 个官方事件：`observe`。
+  - `hook:surface:cli`：版本 ≥0.124.0 时 `supported`。
+  - `hook:surface:exec`：`<0.124.0` 或 ≥0.141.0 之外为 `unknown`（0.124–0.140 的 trust/exec 未修复）；≥0.141.0 为 `supported`；`<0.124.0` 为 `unsupported`。
+  - `hook:surface:cloud`：`unsupported`。
+  - experimental 事件（PreModelRequest/PostModelRequest）：`unknown`，reason “experimental、未文档化”。
 
-- [ ] **Step 1: 写失败测试**：用 fake `codex --version` 输出覆盖 0.123.0 / 0.124.0 / 0.140.0 / 0.141.0 / 无法探测；断言能力状态与 reason；未收到事件时 `hook:runtime=pending_review`；状态写入 `last_hook_event_at` 后变 `supported`；integrity 四态映射；trust 四态映射（无 state 条目、有 `trusted_hash`、命令指纹变化、config.toml 不可读）。
+- [ ] **Step 1: 写失败测试**：用 fake `codex --version` 覆盖 0.123.0 / 0.124.0 / 0.140.0 / 0.141.0 / 无法探测；断言能力状态与 reason；未收到事件时 `hook:runtime` 为 unknown + reason pending_review；运行状态写入 `last_hook_event_at` 后变 supported；integrity 四态；trust 四态（无 state、trusted、命令指纹变化、config 不可读）。
 - [ ] **Step 2: 运行确认失败**。
-- [ ] **Step 3: 实现**版本解析（复用 `versionPattern`）与能力表；`Capabilities` 不再把 `hook:runtime` 写死为 unsupported。
-- [ ] **Step 4: 实现状态更新**：`HandleHook` 成功记录事件后刷新 `last_hook_event_at`；`Install` 写入 `trust_required=true`。
-- [ ] **Step 5: 运行**：`go test ./agent/internal/adapter/codex/ -v`。
-- [ ] **Step 6: 提交**：`git commit -m "feat(agent): report Codex hook capabilities and trust state"`。
+- [ ] **Step 3: 实现**版本判断复用 `version.go`，能力表按上述映射；只读信任状态，不写 `trusted_hash`。
+- [ ] **Step 4: 实现运行状态**：安装写入 `hooks_hash`/`trust_required`；`HandleHook` 成功后原子刷新 `last_hook_event_at`；状态文件 0600。
+- [ ] **Step 5: 更新既有测试**：`adapter_test.go` 的能力断言改为新语义。
+- [ ] **Step 6: 运行**：`go test ./agent/internal/adapter/codex/ ./agent/internal/integration/ -v -count=1`、`go vet`、`gofmt -l`。
+- [ ] **Step 7: 提交**：`git commit -m "feat(agent): report Codex hook capabilities and trust state"`。
 
 ---
 

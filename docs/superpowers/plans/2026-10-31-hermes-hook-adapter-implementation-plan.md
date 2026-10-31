@@ -56,7 +56,7 @@
 1. **接入载体选 shell hooks，不选 Python 插件。** shell hook 是独立子进程，崩溃不拖垮 agent，跨语言、CLI+Gateway 都注册，且官方明确支持 `pre_tool_call` 阻断/改参与 exit 2。Python 插件是进程内、v0.20.5 回调异常 fail-open、无超时，不适合作为安全门禁。
 2. **首期事件目录只注册 11 个。** `pre_tool_call`、`post_tool_call`、`pre_llm_call`、`post_llm_call`、`on_session_start`、`on_session_end`、`on_session_finalize`、`on_session_reset`、`subagent_start`、`subagent_stop`、`pre_verify`。排除 `pre/post_api_request`、`api_request_error`、`transform_*`、`on_stream_*`、`pre_gateway_dispatch`、审批、kanban 等：它们要么穿透模型原文，要么只在插件内可改写，要么高频且超出端点职责。
 3. **唯一同步控制点是 `pre_tool_call`。** 能力表只在该事件声明 `block`/`redact`；其余事件只声明 `observe`。`pre_llm_call` 不注入 context，避免改变用户 Prompt。
-4. **默认 fail-open，`fail_closed` 显式开启。** Hermes 自身默认 fail-open；Axivow 配置 `integrations.hermes.fail_closed` 默认 `false`。开启时安装器同时写入 `fail_closed: true` 与命令参数 `--fail-closed`，hook 进程在内部错误时返回 exit 2，确保 Hermes 真正阻断；未开启时返回 exit 1，不阻断。
+4. **默认 fail-open，`fail_closed` 显式开启。** Hermes 自身默认 fail-open；Axivow 配置 `integrations.hermes.fail_closed` 默认 `false`。开启时安装器在 `pre_tool_call` 条目写入 `fail_closed: true`；hook 进程从 `--config` 读取该字段，在内部错误时返回 exit 2，确保 Hermes 真正阻断；未开启时返回 exit 1，不阻断。不新增 CLI 业务参数。
 5. **安装只增量管理自有条目。** 以命令字符串中的 `--managed-by axivow` 识别归属；保留用户 hook、`hooks.outbound`、未知键、注释与顺序；写入走 `installfile.Update`（锁、备份、原子替换）；卸载只删除自有条目，不删除整个 `hooks` 块。
 6. **绝不代替用户完成 consent。** 不写 `~/.hermes/shell-hooks-allowlist.json`，不写 `hooks_auto_accept`。安装器只读这两个状态并上报 `trusted`/`auto_accept`/`partial`/`untrusted`/`unknown`；未 consent 时能力保持 `pending_review`。
 7. **版本策略：向下设下限，向上按增量兼容。** `minSupportedVersion = "0.20.5"`（已验证）。`>= 0.20.5` 的 11 个事件均为 `supported`；上游新增事件不在首期目录内，不订阅，也不影响已有事件。`< 0.20.5` 标 `unsupported`，reason「低于最低支持版本 0.20.5」。读取版本失败同样标 `unsupported`（reason「无法读取 hermes --version」），不引入版本维度的 `unknown`。`hermes --version` 输出形如 `Hermes Agent v0.20.5 (2026.8.19) · ...`，取第一个语义版本号。
@@ -97,6 +97,7 @@
 - 不读取 Hermes 的 `auth.json`、`.env`、`SOUL.md`、会话 transcript 文件；不采集任何凭证值。
 - 代码分析使用 codegraph；Go 代码 `gofmt`；每个 Task 合入前运行 `go test ./agent/...`、`go vet ./agent/...` 和目标构建。
 - 涉及 `api/`、`backend/`、数据库迁移的改动遵循 `docs/architecture/development-workflow.md` 的契约先行与单写者规则。
+- 所有验证（`go test`、`go vet`、构建、E2E）在测试虚拟机 10.211.55.9 上执行；开发 host 只做代码编辑与派发，不在 host 上运行测试。
 
 ## File Structure
 
@@ -244,6 +245,7 @@
 **Files:**
 - Create: `agent/internal/adapter/hermes/event.go`
 - Create: `agent/internal/adapter/hermes/decision.go`
+- Modify: `docs/architecture/hermes-adapter-hooks.md`（注明更高版本可能新增顶层字段；0.22.5 的 `profile` 与未知顶层字段保留规则）
 - Test: `agent/internal/adapter/hermes/event_test.go`、`decision_test.go`
 
 **Interfaces:**
@@ -296,7 +298,7 @@ type modifyOutput struct {
 | `pre_verify` | 任意 | 空输出（Axivow 不要求继续） |
 | 其余事件 | 任意 | 空输出 |
 
-- [ ] **Step 1: 写失败测试**：用 Task 1 夹具逐事件覆盖 normalize；`TestParsePreservesUnknownExtra`（未知 `extra` 键保留在 `Raw`）；`TestSessionIdentityFallback`；`TestNativeIDs`；`TestDecisionDeny`；`TestDecisionModifyUsesScrubbedArgs`（构造含测试密钥的 args，断言输出不含密钥且含 `_axivow_dlp`）；`TestDecisionRedactNonObjectDenies`；`TestObserveEmitsNothing`。
+- [ ] **Step 1: 写失败测试**：用 Task 1 夹具逐事件覆盖 normalize；`TestParsePreservesUnknownExtra`（未知 `extra` 键保留在 `Raw`）；`TestParsePreservesUnknownTopLevel`（0.22.5 的 `profile` 与未知顶层键不丢失）；`TestSessionIdentityFallback`；`TestNativeIDs`；`TestDecisionDeny`；`TestDecisionModifyUsesScrubbedArgs`（构造含测试密钥的 args，断言输出不含密钥且含 `_axivow_dlp`）；`TestDecisionRedactNonObjectDenies`；`TestObserveEmitsNothing`。
 - [ ] **Step 2: 运行确认失败**：`go test ./agent/internal/adapter/hermes/ -run 'TestParse|TestSession|TestNative|TestDecision|TestObserve' -v`。
 - [ ] **Step 3: 实现 event.go**：`tool_input` 只接受 JSON 对象；非对象按原始 `json.RawMessage` 保留到 `Raw`，normalize 时 `Fields["tool_input"]` 置为原始值并标 coverage `unsupported`。
 - [ ] **Step 4: 实现 decision.go**：`modify` 必须返回完整对象；不得只返回增量；`block` 的 message 不能为空（空 reason 使用固定文案）。
@@ -312,7 +314,8 @@ type modifyOutput struct {
 - Create: `agent/internal/adapter/hermes/hook.go`
 - Create: `agent/internal/adapter/hermes/eventlog.go`
 - Modify: `agent/internal/integration/hermes.go`（实现 `HandleHook`）
-- Modify: `agent/cmd/axivow-agent/main.go:69-128`（新增 `--fail-closed`；复用 Codex 已实现的 `--managed-by` 校验）
+- Modify: `agent/internal/config/config.go`（引入最小 `IntegrationsConfig.Hermes{Enabled, HookTimeoutSeconds, FailClosed}`；默认值与范围校验归 Task 6）
+- Modify: `agent/cmd/axivow-agent/main.go:69-128`（新增 `--managed-by` 校验；fail-closed 只从 YAML 读取，不新增 CLI 业务参数）
 - Modify: `agent/internal/app/events.go`（确认 native 字段映射）
 - Test: `agent/internal/adapter/hermes/hook_test.go`、`eventlog_test.go`
 
@@ -327,9 +330,9 @@ type modifyOutput struct {
 - [ ] **Step 2: 运行确认失败**。
 - [ ] **Step 3: 实现 HandleHook**：限读 1 MiB → 解析（失败写 coverage gap 并返回错误）→ normalize → `runtime.ScrubFieldsWith` → `runtime.Decide` → redact 时基于**脱敏后的** `Fields["tool_input"]` 生成 args → 写 spool → 写 stdout。顺序参考 `agent/internal/adapter/claudecode/hook.go:82-120`。
 - [ ] **Step 4: 实现 main.go 退出码**：
-  - 复用已存在的 `--managed-by`（仅接受 `axivow`），新增 `--fail-closed` 布尔参数。
+  - 新增 `--managed-by`（只接受 `axivow`）；不新增 `--fail-closed` 等业务参数。
+  - 加载 `--config` 后读取 `integrations.hermes.fail_closed`；只有该字段为 true 且 agent 为 `hermes` 时，`FailClosedError` 返回 exit 2 并把简短 reason 写到 stderr；其他错误保持 exit 1（Hermes 中 exit 1 不阻断）。
   - 输入超限时继续 drain stdin（`io.Copy(io.Discard, os.Stdin)`）再退出，避免 Hermes 写入端 BrokenPipe。
-  - `failClosed && agent=="hermes"` 时，`FailClosedError` 返回 exit 2，并把 reason 写到 stderr；其他错误保持 exit 1（Hermes 中 exit 1 不阻断）。
 - [ ] **Step 5: 运行**：`go test ./agent/internal/adapter/hermes/ ./agent/internal/app/ -v`。
 
 **提交：** `git commit -m "feat(agent): handle Hermes hooks with spool and fail-closed"`
@@ -342,7 +345,7 @@ type modifyOutput struct {
 - Create: `agent/internal/adapter/hermes/hooksfile.go`
 - Create: `agent/internal/adapter/hermes/consent.go`
 - Create: `agent/internal/adapter/hookcmd/commandline.go`（双引号命令行转义）
-- Modify: `agent/internal/config/config.go`（`IntegrationsConfig.Hermes`）
+- Modify: `agent/internal/config/config.go`（扩展 Task 5 引入的 `IntegrationsConfig.Hermes`：默认值与范围校验）
 - Modify: `configs/agent.yaml`
 - Modify: `agent/CLAUDE.md`
 - Modify: `agent/internal/integration/hermes.go`（`Install`/`Uninstall`/`Paths`）
@@ -365,7 +368,7 @@ integrations:
   hermes:
     enabled: true
     hook_timeout_seconds: 10   # 1–120；写入 config.yaml 的 timeout
-    fail_closed: false         # true 时给 pre_tool_call 条目加 fail_closed: true 与 --fail-closed
+    fail_closed: false         # true 时给 pre_tool_call 条目写 fail_closed: true；hook 从 --config 读取
 ```
 
 - 安装条目示例（每个事件一条；`pre_tool_call` 额外带 `fail_closed`）：
@@ -399,7 +402,7 @@ hooks:
 - [ ] **Step 3: 实现 hookcmd.CommandLineQuote**：POSIX 分支按 `shlex` 双引号规则转义 `\`、`"`、`$`、反引号；Windows 分支只包裹双引号并转义内部 `"`，保留反斜杠路径；不改变现有 `ShellQuote`/`WindowsQuote` 行为。
 - [ ] **Step 4: 实现 hooksfile.go**（Node 级编辑、冲突检测、完整性、卸载）。
 - [ ] **Step 5: 实现 consent.go**：只读 `~/.hermes/shell-hooks-allowlist.json` 的 `approvals` 数组（精确匹配 `event` + `command`）与 `config.yaml` 顶层 `hooks_auto_accept`；任何写入路径都不得存在。
-- [ ] **Step 6: 实现配置与装配**：`IntegrationsConfig.Hermes{Enabled, HookTimeoutSeconds, FailClosed}`，范围校验（超时 1–120；`enabled=false` 跳过安装）；`configs/agent.yaml` 样例；`agent/CLAUDE.md` 记录约束。
+- [ ] **Step 6: 实现配置与装配**：扩展 Task 5 引入的 `IntegrationsConfig.Hermes`，补默认值与范围校验（超时 1–120；`enabled=false` 跳过安装）；`configs/agent.yaml` 样例；`agent/CLAUDE.md` 记录约束。
 - [ ] **Step 7: 运行**：`go test ./agent/internal/adapter/... ./agent/internal/config/... -v`。
 
 **提交：** `git commit -m "feat(agent): install Hermes shell hooks with consent detection"`
