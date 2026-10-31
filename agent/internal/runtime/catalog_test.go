@@ -172,6 +172,58 @@ func TestRedactableEventForAllProducts(t *testing.T) {
 	}
 }
 
+func TestClineCatalogRegistersWiredEvents(t *testing.T) {
+	// 契约 docs/architecture/cline-adapter-hooks.md §3.1：4.1.26 实际接线 6 个事件。
+	wired := []string{
+		"PostToolUse", "PreToolUse", "TaskCancel",
+		"TaskComplete", "TaskStart", "UserPromptSubmit",
+	}
+	registered := registeredEvents(t, "cline")
+	if len(registered) != len(wired) {
+		t.Fatalf("Cline 事件目录应有 %d 个已接线事件，得到 %d: %v", len(wired), len(registered), registered)
+	}
+	for i := range wired {
+		if registered[i] != wired[i] {
+			t.Fatalf("Cline 事件目录应为 %v，得到 %v", wired, registered)
+		}
+	}
+	seen := make(map[string]bool, len(registered))
+	for _, name := range registered {
+		seen[name] = true
+	}
+	// 声明但未接线的事件不得进入 Cline 目录。Notification/PreCompact 同时出现
+	// 在其他产品目录中，因此只断言 Cline 自己的目录。
+	for _, name := range []string{"TaskResume", "Notification", "PreCompact"} {
+		if seen[name] {
+			t.Errorf("Cline 事件目录不应包含未接线的 %s", name)
+		}
+	}
+	for _, name := range wired {
+		if !knownEventForAnyProduct(name) {
+			t.Errorf("Cline 已接线事件 %s 应可被策略引用", name)
+		}
+	}
+}
+
+func TestClineSynchronousEvents(t *testing.T) {
+	got := synchronousEvents(t, "cline")
+	want := []string{"PreToolUse", "TaskStart", "UserPromptSubmit"}
+	if len(got) != len(want) {
+		t.Fatalf("Cline 同步控制点应为 %v，得到 %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("Cline 同步控制点应为 %v，得到 %v", want, got)
+		}
+	}
+	// PostToolUse 只能事后止损，TaskComplete/TaskCancel 输出被忽略。
+	for _, name := range []string{"PostToolUse", "TaskComplete", "TaskCancel"} {
+		if synchronousEventForProduct("cline", name) {
+			t.Errorf("Cline 事件 %s 不是已验证的同步控制点", name)
+		}
+	}
+}
+
 func TestSynchronousScopeTieBreak(t *testing.T) {
 	// 空 products 要求事件在所有已注册产品上都是同步点。
 	if !synchronousEventForScope("PreToolUse", nil) {

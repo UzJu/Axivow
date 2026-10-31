@@ -426,3 +426,49 @@ spec:
 		t.Fatalf("replacement 未保留: %q", p.Rules[0].Replacement)
 	}
 }
+
+// clineUnqualifiedRedactYAML 是未限定 scope.products 的 block redact 策略。
+const clineUnqualifiedRedactYAML = `apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: mask-tool-input
+spec:
+  mode: block
+  rules:
+    - id: mask-tool-input
+      priority: 100
+      when:
+        event: PreToolUse
+        field: tool_input
+        detector: secret.api_key
+      then:
+        action: redact
+        replacement: "[REDACTED]"
+`
+
+func TestUnqualifiedRedactStillParsesWithNoRedactionProduct(t *testing.T) {
+	// Cline 无法改写 payload，但未限定 products 的 redact 策略适用于所有产品，
+	// 只要声明了 no-redaction 的产品被跳过，其余产品仍可改写，就必须保持可解析。
+	if !redactableEventForAllProducts("PreToolUse") {
+		t.Fatal("注册 no-redaction 产品后，PreToolUse 仍应在可改写产品上被接受")
+	}
+	if _, err := parsePolicy(t, clineUnqualifiedRedactYAML, "rev-cline-1"); err != nil {
+		t.Fatalf("未限定 products 的 PreToolUse redact 不应解析失败: %v", err)
+	}
+}
+
+func TestRedactScopeToClineRejected(t *testing.T) {
+	// 显式限定到 Cline 的 redact 必须严格拒绝：Cline 不能改写入参。
+	scoped := strings.Replace(
+		clineUnqualifiedRedactYAML,
+		"  mode: block\n",
+		"  mode: block\n  scope:\n    products: [cline]\n",
+		1,
+	)
+	if _, err := parsePolicy(t, scoped, "rev-cline-2"); err == nil {
+		t.Fatal("scope.products: [cline] 的 redact 策略应被拒绝")
+	}
+	if redactableEventForScope("PreToolUse", []string{"cline"}) {
+		t.Fatal("Cline 的 PreToolUse 不得被判定为可改写")
+	}
+}
