@@ -162,7 +162,7 @@ WorkBuddy 向 command hook 的 stdin 写一个 JSON 对象。公共字段与 Cod
 | `Notification` | `notification_type` | string | 必填 | 是 | 是 | [官方] | `permission_prompt`/`idle_prompt`/`auth_success` 等 |
 | `Notification` | `message` | string | 必填 | 是 | 是 | [官方] | 通知正文，按不可信内容处理 |
 | `Stop` | `stop_hook_active` | bool | 必填 | 是 | 是 | [官方] | 防止 Stop hook 递归 |
-| `Stop` | `last_assistant_message` | string | 可选 | 是 | 是 | 实机观察（Stop） | 最后一条助手消息；登录提示等终止文案也按不可信内容处理 |
+| `Stop` | `last_assistant_message` | string | 出现已实测；缺失未验证 | 是 | 是 | 实机观察（Stop） | 最后一条助手消息；登录提示等终止文案也按不可信内容处理 |
 | `PreCompact` | `trigger` | string | 必填 | 是 | 是 | [官方] | `manual`/`auto` |
 | `PreCompact` | `custom_instructions` | string | 可选 | 是 | 是 | [官方] | 压缩指令 |
 | `PostCompact` | `trigger` | string | 必填 | 是 | 是 | [官方] | `manual`/`auto` |
@@ -297,7 +297,6 @@ WorkBuddy 不返回“策略已生效”确认。spool 中的 `execution_status`
 10. 桌面端实际配置根为 `~/.workbuddy` 与 `~/.workbuddy-ai`，官方文档只写 `~/.codebuddy` [社区实测]。
 11. 桌面端实测触发 8 个事件；`PostToolUse` 可能缺 `tool_input`/`tool_response` [社区实测]。
 12. 空 stdout 可能被当作非法 JSON [社区实测]；WorkBuddy 5.7.6 实测可读 `updatedInput` [社区实测]。
-13. 桌面应用内置 CodeBuddy CLI 的 payload `version` 是**引擎版本**（2026-11-01 实测 `2.165.0`），不是桌面应用版本（5.9.3）；`client` 实测为 `CLI` [实机观察]。
 
 仍需实机确认（Task 13 固化，结论写回本文档）：
 
@@ -318,6 +317,12 @@ WorkBuddy 不返回“策略已生效”确认。spool 中的 `execution_status`
 15. 插件 hooks、frontmatter hooks 与用户级 hooks 的合并与冲突规则。
 16. `PostCompact` 的 `trigger` matcher 与 `PermissionRequest` 的 `tool_name` matcher 是否实际生效。
 
+实机观察（2026-11-01，CLI）：
+
+- 桌面应用内置 CodeBuddy CLI 的 payload `version` 是**引擎版本**（实测 `2.165.0`），不是桌面应用版本（5.9.3）；`client` 实测为 `CLI`。
+- `SessionStart` 实测省略 `cwd`；`UserPromptSubmit` 与 `Stop` 提供 `cwd`。
+- `Stop` 实测提供 `last_assistant_message`；`UserPromptSubmit` 实测提供未声明的 `is_internal_continuation`，`Stop` 实测提供未声明的 `is_truncation_recovery`、`background_tasks`、`session_crons`。
+
 ## 9. 夹具约定
 
 `agent/internal/adapter/workbuddy/testdata/hooks/` 下每个注册事件一个 JSON 文件，文件名使用 snake_case。夹具是合成数据，用于后续解析、normalize、决策与端到端测试；字段名保持官方原文，值为可读的虚构内容，不含真实凭据、真实路径或真实会话。字段必填/可选表与逐夹具 golden 输出见同目录 `README.md`。
@@ -333,7 +338,7 @@ WorkBuddy 不返回“策略已生效”确认。spool 中的 `execution_status`
 
 ## 11. 实机验证记录
 
-> 状态：**部分执行：CLI 已执行；桌面 UI 与需登录的工具调用待执行**。下列记录于 2026-11-01 在 WorkBuddy 桌面 5.9.3（内置 CodeBuddy CLI 2.165.0）的 macOS 虚拟机上完成。实际只触发 `SessionStart`、`UserPromptSubmit`、`Stop` 三个事件，**8 事件指标未达成，已接受部分验收并延后到桌面/登录环境**（见 11.3、11.4）。未验证条目不得据此修改第 2–8 节的契约、字段表或能力表。
+> 状态：**部分执行：CLI 已执行；桌面 UI 与需登录的工具调用待执行**。下列记录于 2026-11-01 在 WorkBuddy 桌面 5.9.3（内置 CodeBuddy CLI 2.165.0）的 macOS 虚拟机上完成。实际只触发 `SessionStart`、`UserPromptSubmit`、`Stop` 三个事件（本次执行配置只注册了 5 个事件，其余未注册/未执行），**8 事件指标未达成，已接受部分验收并延后到桌面/登录环境**（见 11.3、11.4）。未验证条目不得据此修改第 2–8 节的契约、字段表或能力表。
 >
 > 自动化部分（stdin 解析 → DLP → 本地决策 → spool 输出、安装/卸载残留）由 `agent/internal/adapter/workbuddy/e2e_test.go` 覆盖，不需要真实 WorkBuddy 宿主；本节只记录自动化无法验证的宿主行为。
 
@@ -358,7 +363,7 @@ WorkBuddy 不返回“策略已生效”确认。spool 中的 `execution_status`
 
 - [ ] **2. 重启后的实际触发事件集合**
   安装 Axivow Hook 后完全退出并重启 WorkBuddy，逐个触发第 2.1 节注册的 12 个事件，记录实际进入 spool 的原生事件名；至少确认 8 个社区实测事件。未触发的事件列明原因（宿主版本、客户端形态、需要特定操作）。
-  结论/证据：**未达成（接受部分验收）**。实际只触发 3/12：`SessionStart`、`UserPromptSubmit`、`Stop`。8 个社区实测事件的指标未达成；原因：CLI 未登录，无法产生模型/工具调用，且未操作桌面 UI。该指标作为遗留项延后到桌面/登录环境。
+  结论/证据：**未达成（接受部分验收）**。实际只触发 3 个事件：`SessionStart`、`UserPromptSubmit`、`Stop`；本次执行配置只注册了 5 个事件（另含 `PreToolUse`/`PostToolUse`，未触发），其余事件未注册、未执行。8 个社区实测事件的指标未达成；原因：CLI 未登录，无法产生模型/工具调用，且未操作桌面 UI。该指标作为遗留项延后到桌面/登录环境。
 
 - [ ] **3. 空 stdout 与 `{}` 的宿主行为**
   分别让 hook 输出空 stdout、纯空白、`{}` 和非法 JSON，记录宿主是否报 invalid JSON、是否污染日志、是否影响后续事件。确认 Axivow 固定输出 `{}` 不会被判为非法。
@@ -392,14 +397,14 @@ WorkBuddy 不返回“策略已生效”确认。spool 中的 `execution_status`
   同时创建 `~/.workbuddy` 与 `~/.workbuddy-ai`，验证两者是否都读取、是否合并去重、安装是否双写；确认 WorkBuddy 5.7+ 是否迁移或优先使用 `.workbuddy-ai`。记录只有单一数据根时的行为作为对照。
   结论/证据：**未验证**。VM 上只有 `~/.workbuddy`，`~/.workbuddy-ai` 不存在；双根合并与迁移行为未测。安装/卸载的双根路径仅由 `agent/internal/adapter/workbuddy/e2e_test.go` 以合成 HOME 覆盖。
 
-- [x] **11. 卸载后的残留与用户配置完整性**
+- [ ] **11. 卸载后的残留与用户配置完整性**
   卸载后检查 `settings.json`：无 `AXIVOW_MANAGED_HOOK`、无 Axivow 备份与锁文件、无 `workbuddy-integration.json`；用户 hook、`theme` 等顶层键及其他插件的 handler 逐项完整。对两个数据根分别执行。
-  结论/证据：**已验证（临时 HOME）**。安装写入 12 个事件，handler 含 `AXIVOW_MANAGED_HOOK=1`、`--agent workbuddy`、`timeout: 10`、`matcher: "*"`；用户 `PreToolUse` handler 与 `theme` 顶层键保留。卸载后无 Axivow handler、无备份/锁文件、无 `workbuddy-integration.json`，用户内容完整。实机仅覆盖单一数据根；双根由自动化用例覆盖。
+  结论/证据：**部分验证**。临时 HOME 安装写入 12 个事件，handler 含 `AXIVOW_MANAGED_HOOK=1`、`--agent workbuddy`、`timeout: 10`、`matcher: "*"`；用户 `PreToolUse` handler 与 `theme` 顶层键保留。卸载后无 Axivow handler、无备份/锁文件、无 `workbuddy-integration.json`，用户内容完整。实机仅覆盖单一数据根；双根由 `agent/internal/adapter/workbuddy/e2e_test.go` 以合成 HOME 覆盖。
 
 ### 11.3 结论与后续动作
 
 - 总体结论（通过 / 有偏差 / 阻塞）：**部分通过（接受部分验收）**——CLI 路径的 hooks 读取、3 个事件触发、Axivow 事件落盘与卸载残留已验证；桌面 UI、`PreToolUse`/`updatedInput`、超时、工具名、双数据根未验证（CLI 未登录，无法产生模型/工具调用）。
-- **8 事件指标未达成**：实际 3/12（`SessionStart`/`UserPromptSubmit`/`Stop`）。已接受部分验收，该指标与桌面 UI、登录后的工具调用一并延后到可登录的桌面环境，列为遗留项。
+- **8 事件指标未达成**：实际触发 3 个事件（`SessionStart`/`UserPromptSubmit`/`Stop`）；本次执行配置只注册 5 个事件（另含未触发的 `PreToolUse`/`PostToolUse`），其余未注册/未执行。已接受部分验收，该指标与桌面 UI、登录后的工具调用一并延后到可登录的桌面环境，列为遗留项。
 - 与第 2–8 节契约不一致的条目及处置：见 11.4；未发现需要改代码的硬冲突。
 - 需要修改的代码或文档（附变更引用）：本次仅补充文档——`cwd` 改为按事件可选（实测 `SessionStart` 省略），`Stop` 的 `last_assistant_message` 标记为实机观察，并说明 `version` 是引擎版本；无代码变更。
 - 遗留风险与未覆盖场景：桌面客户端的字段差异、`updatedInput`/`modifiedInput`、真实工具名、双根合并、空 stdout 行为、8 事件指标。
@@ -442,4 +447,5 @@ WorkBuddy 不返回“策略已生效”确认。spool 中的 `execution_status`
 - **session id**：`01a192b6-dc3b-7786-b144-e8ff8b297d4d`（`session_id_source=native`）；`generation_id` 为 `01a192b6dc697c7ab9ca23bfb2757c2c`。
 - **样本 1（`SessionStart`）**：字段键 `source=startup`、`client=CLI`、`model=auto`、`version=2.165.0`、`permission_mode=bypassPermissions`，并带 `_axivow_generation_missing`；无 `cwd`。
 - **样本 2（`Stop`）**：字段键 `agent_type=cli`、`client=CLI`、`model=auto`、`version=2.165.0`、`permission_mode=bypassPermissions`、`stop_hook_active=false`、`last_assistant_message="Authentication required. Please use /login command to sign in to your account"`（登录提示文案，不含凭证）；`raw` 另含 `background_tasks`、`is_truncation_recovery`、`session_crons`。
+- **样本 3（`UserPromptSubmit`）**：字段键 `client=CLI`、`model=auto`、`version=2.165.0`、`permission_mode=bypassPermissions`、`cwd=<VM 工作目录>`、`prompt="hello"`、`generation_id=01a192b6dc697c7ab9ca23bfb2757c2c`；`raw` 另含 `is_internal_continuation` 与 `transcript_path`。上面的 `generation_id` 即取自本条与 `Stop` 记录（两条一致）。
 - **覆盖缺口**：3 条 `AxivowHelperUnavailable`，`reason=helper_unavailable`、`error="open /tmp/wb-e2e/helper.json: no such file or directory"`（helper 未启动），`surface=cli`；Hook 仍按 fail-open 使用本地策略正常产生事件。
