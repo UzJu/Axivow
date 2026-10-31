@@ -228,6 +228,8 @@ func productDisplayName(agentProduct string) string {
 		return "Claude Code"
 	case "codex":
 		return "Codex"
+	case "openclaw":
+		return "OpenClaw"
 	default:
 		return ""
 	}

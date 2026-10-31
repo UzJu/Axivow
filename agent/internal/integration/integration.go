@@ -44,6 +44,12 @@ type InstallOptions struct {
 	// HookTimeoutShortSeconds bounds short-lived handlers (for example Codex
 	// SessionEnd/Interrupt). Zero selects the adapter default.
 	HookTimeoutShortSeconds int
+	// MaxObserveInflight bounds concurrent observe-event subprocesses for
+	// in-process bridges (OpenClaw). Other adapters ignore it.
+	MaxObserveInflight int
+	// HelperStatePath is the per-user helper state file the bridge plugin uses
+	// for local IPC (OpenClaw). Other adapters ignore it.
+	HelperStatePath string
 }
 
 // UninstallOptions mirrors InstallOptions for removal.
@@ -154,6 +160,7 @@ func DefaultAdapters() *Registry {
 		// Built-in adapters cannot fail to register; ignore the impossible error.
 		_ = r.Register(NewClaudeCode())
 		_ = r.Register(NewCodex())
+		_ = r.Register(NewOpenClaw())
 		defaultRegistry = r
 	})
 	return defaultRegistry

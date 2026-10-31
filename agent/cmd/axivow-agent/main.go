@@ -78,6 +78,7 @@ func runHookCommand(args []string) int {
 	_ = fs.String("event", "", "原生事件名")
 	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
 	managedBy := fs.String("managed-by", "", "Hook 安装所有权标记（仅接受 axivow）")
+	noHelper := fs.Bool("no-helper", false, "调用方已尝试 helper，跳过重复调用")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
@@ -115,7 +116,7 @@ func runHookCommand(args []string) int {
 	// Prefer the per-user helper for the synchronous decision. A short timeout
 	// keeps the AI client's own budget intact; on failure we fall back to the
 	// shared policy cache and record an explicit coverage gap.
-	if spoolPath != "" {
+	if spoolPath != "" && !*noHelper {
 		if resp, err := helper.Evaluate(helper.StatePath(spoolPath), agentAdapter.Descriptor().ID, data, 200*time.Millisecond); err == nil {
 			_, _ = os.Stdout.Write(resp)
 			return 0
@@ -169,15 +170,7 @@ func runHelperCommand(args []string) {
 				continue
 			}
 			paths := agentAdapter.Paths(home, stateDir)
-			if err := agentAdapter.Install(integration.InstallOptions{
-				Home:                    home,
-				ExePath:                 exe,
-				AxivowConfigPath:        configAbs,
-				SettingsPath:            paths.SettingsPath,
-				ProductStatePath:        paths.ProductStatePath,
-				HookTimeoutSeconds:      cfg.Integrations.Codex.HookTimeoutSeconds,
-				HookTimeoutShortSeconds: cfg.Integrations.Codex.HookTimeoutShortSeconds,
-			}); err != nil {
+			if err := agentAdapter.Install(installOptionsFor(agentAdapter, &cfg, home, exe, configAbs, paths)); err != nil {
 				fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
 			}
 		}
@@ -298,6 +291,30 @@ func hookTimeoutShortSeconds(cfg *config.Config) int {
 	return cfg.Integrations.Codex.HookTimeoutShortSeconds
 }
 
+// installOptionsFor assembles per-adapter install inputs. Product-specific
+// budgets stay in the adapter's own config block; other adapters ignore them.
+func installOptionsFor(agentAdapter integration.Adapter, cfg *config.Config, home, exe, configPath string, paths integration.InstallPaths) integration.InstallOptions {
+	opts := integration.InstallOptions{
+		Home:             home,
+		ExePath:          exe,
+		AxivowConfigPath: configPath,
+		SettingsPath:     paths.SettingsPath,
+		ProductStatePath: paths.ProductStatePath,
+	}
+	switch agentAdapter.Descriptor().ID {
+	case adapter.ProductID("codex"):
+		opts.HookTimeoutSeconds = hookTimeoutSeconds(cfg)
+		opts.HookTimeoutShortSeconds = hookTimeoutShortSeconds(cfg)
+	case adapter.ProductID("openclaw"):
+		if cfg != nil {
+			opts.HookTimeoutSeconds = cfg.Integrations.OpenClaw.HookTimeoutSeconds
+			opts.MaxObserveInflight = cfg.Integrations.OpenClaw.MaxObserveInflight
+			opts.HelperStatePath = helper.StatePath(cfg.EventSpoolPath())
+		}
+	}
+	return opts
+}
+
 // runManageCommand 安装/卸载各 AI 产品的 Axivow 接入组件（默认全部已知产品）。
 func runManageCommand(cmd string, args []string) {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
@@ -357,15 +374,7 @@ func runManageCommand(cmd string, args []string) {
 			paths.ProductStatePath = *modsState
 		}
 		if cmd == "install" {
-			err = agentAdapter.Install(integration.InstallOptions{
-				Home:                    home,
-				ExePath:                 exePath,
-				AxivowConfigPath:        configAbs,
-				SettingsPath:            paths.SettingsPath,
-				ProductStatePath:        paths.ProductStatePath,
-				HookTimeoutSeconds:      hookTimeoutSeconds(cfg),
-				HookTimeoutShortSeconds: hookTimeoutShortSeconds(cfg),
-			})
+			err = agentAdapter.Install(installOptionsFor(agentAdapter, cfg, home, exePath, configAbs, paths))
 		} else {
 			err = agentAdapter.Uninstall(integration.UninstallOptions{
 				Home:             home,

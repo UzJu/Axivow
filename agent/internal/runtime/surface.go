@@ -21,6 +21,10 @@ func DetectSurfaceFor(product string) string {
 		return detectClaudeCodeSurface()
 	case "codex":
 		return detectCodexSurface()
+	case "openclaw":
+		// OpenClaw 的 Gateway、CLI、Desktop 与 node 在 hook 层没有已实机验证的
+		// 区分信号；不以 Gateway 的能力代表全部客户端表面，统一返回 unknown。
+		return "unknown"
 	default:
 		return "unknown"
 	}

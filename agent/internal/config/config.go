@@ -26,7 +26,8 @@ type Config struct {
 // IntegrationsConfig holds per-product install switches and hook budgets. Each
 // product owns its own block so a change to one never implies another.
 type IntegrationsConfig struct {
-	Codex CodexIntegrationConfig `yaml:"codex"`
+	Codex    CodexIntegrationConfig    `yaml:"codex"`
+	OpenClaw OpenClawIntegrationConfig `yaml:"openclaw"`
 }
 
 // CodexIntegrationConfig controls Codex hooks.json installation. Enabled is a
@@ -45,6 +46,14 @@ type CodexIntegrationConfig struct {
 // absent key defaults to enabled.
 func (c CodexIntegrationConfig) IsEnabled() bool {
 	return c.Enabled == nil || *c.Enabled
+}
+
+// OpenClawIntegrationConfig tunes the in-process OpenClaw bridge plugin.
+type OpenClawIntegrationConfig struct {
+	// HookTimeoutSeconds bounds each synchronous bridge decision.
+	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
+	// MaxObserveInflight bounds concurrent observe-event subprocesses.
+	MaxObserveInflight int `yaml:"max_observe_inflight"`
 }
 
 // DiscoveryConfig lists extra workspace roots to scan for project-level
@@ -225,6 +234,12 @@ func (c *Config) applyDefaults() {
 	if c.Integrations.Codex.HookTimeoutShortSeconds == 0 {
 		c.Integrations.Codex.HookTimeoutShortSeconds = 3
 	}
+	if c.Integrations.OpenClaw.HookTimeoutSeconds == 0 {
+		c.Integrations.OpenClaw.HookTimeoutSeconds = 5
+	}
+	if c.Integrations.OpenClaw.MaxObserveInflight == 0 {
+		c.Integrations.OpenClaw.MaxObserveInflight = 16
+	}
 }
 
 func resolve(base, p string) string {
@@ -292,6 +307,12 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := validateRange("integrations.codex.hook_timeout_short_seconds", c.Integrations.Codex.HookTimeoutShortSeconds, 1, 3); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.openclaw.hook_timeout_seconds", c.Integrations.OpenClaw.HookTimeoutSeconds, 1, 30); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.openclaw.max_observe_inflight", c.Integrations.OpenClaw.MaxObserveInflight, 1, 64); err != nil {
 		return err
 	}
 	return nil
