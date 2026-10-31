@@ -16,6 +16,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/app"
 	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/enrollment"
+	"github.com/UzJu/Axivow/agent/internal/platform"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -32,6 +33,9 @@ func main() {
 			return
 		case "enroll":
 			runEnrollCommand(os.Args[2:])
+			return
+		case "purge":
+			runPurgeCommand(os.Args[2:])
 			return
 		case "version", "--version", "-v":
 			fmt.Printf("Axivow Agent %s\n", version)
@@ -54,11 +58,15 @@ func runHookCommand(args []string) {
 	}
 	policy := runtime.DefaultObservePolicy()
 	spoolPath := ""
+	agentInstanceID := ""
 	if cfg, err := config.Load(*configPath); err == nil {
 		policy = runtime.LoadPolicy(cfg.PolicyCachePath())
 		spoolPath = cfg.EventSpoolPath()
+		if id, err := os.ReadFile(filepath.Join(cfg.IdentityDirPath(), "installation.id")); err == nil {
+			agentInstanceID = strings.TrimSpace(string(id))
+		}
 	}
-	if err := claudecode.HandleHook(os.Stdin, os.Stdout, policy, spoolPath); err != nil {
+	if err := claudecode.HandleHook(os.Stdin, os.Stdout, policy, spoolPath, agentInstanceID); err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow Hook：", err)
 		os.Exit(1)
 	}
@@ -144,6 +152,55 @@ func runEnrollCommand(args []string) {
 		os.Exit(1)
 	}
 	fmt.Printf("注册成功：endpoint_id=%s installation_id=%s\n", identity.EndpointID, identity.InstallationID)
+}
+
+// runPurgeCommand performs a complete, Axivow-owned uninstall: Claude Code
+// hooks and Mods, the system service, identity material, spool and cache. It
+// never touches unrelated user configuration or data.
+func runPurgeCommand(args []string) {
+	fs := flag.NewFlagSet("purge", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
+	settings := fs.String("settings", "", "Claude Code settings.json 路径")
+	if err := fs.Parse(args); err != nil {
+		os.Exit(2)
+	}
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Axivow：", err)
+		os.Exit(2)
+	}
+	exe, _ := os.Executable()
+	settingsPath := *settings
+	if settingsPath == "" {
+		home, _ := os.UserHomeDir()
+		settingsPath = filepath.Join(home, ".claude", "settings.json")
+	}
+	configAbs, _ := filepath.Abs(*configPath)
+
+	failures := 0
+	step := func(name string, err error) {
+		if err != nil {
+			failures++
+			fmt.Printf("  部分失败 %s：%v\n", name, err)
+			return
+		}
+		fmt.Printf("  已清理 %s\n", name)
+	}
+	fmt.Println("Axivow Agent 卸载：")
+	step("Claude Code Hook", claudecode.Uninstall(settingsPath, exe, configAbs))
+	home, _ := os.UserHomeDir()
+	step("Claude Code Mods", claudecode.UninstallMods(filepath.Join(home, ".claude")))
+	step("系统服务", platform.RemoveService())
+	step("身份材料", os.RemoveAll(cfg.IdentityDirPath()))
+	step("事件队列", os.RemoveAll(filepath.Join(filepath.Dir(cfg.PolicyCachePath()), "queue")))
+	step("事件缓冲文件", os.Remove(cfg.EventSpoolPath()))
+	step("策略缓存", os.Remove(cfg.PolicyCachePath()))
+	if failures > 0 {
+		fmt.Printf("卸载完成，但有 %d 项失败；请按上面提示手工处理。\n", failures)
+		os.Exit(1)
+	}
+	fmt.Println("卸载完成。用户 Skill、MCP、其他插件与项目代码未受影响。")
 }
 
 func runDaemon() {

@@ -101,7 +101,8 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 
 	// Agent gRPC control stream: no TLS credentials; every RPC carries
 	// `authorization: Bearer <agent_token>` and is validated by interceptors.
-	control := agentgrpc.NewServer(logger, store, store, store, store, signer)
+	control := agentgrpc.NewServer(logger, store, store, store, store, signer,
+		agentgrpc.WithAgentReleasesDir(cfg.AgentReleases.DirPath))
 	grpcServer := grpc.NewServer(
 		grpc.UnaryInterceptor(control.UnaryInterceptor),
 		grpc.StreamInterceptor(control.StreamInterceptor),

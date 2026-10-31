@@ -27,6 +27,12 @@ const (
 	EndpointRevoked        EndpointStatus = "revoked"
 	EndpointUninstalling   EndpointStatus = "uninstalling"
 	EndpointUninstalled    EndpointStatus = "uninstalled"
+	// EndpointUninstallFailed marks an uninstall the Agent reported as failed.
+	// The endpoint remains enrolled (token intact) so cleanup can be retried.
+	EndpointUninstallFailed EndpointStatus = "uninstall_failed"
+	// EndpointUninstallPartial marks an uninstall that removed only part of the
+	// Axivow-owned components. It is never treated as uninstalled.
+	EndpointUninstallPartial EndpointStatus = "uninstall_partial"
 )
 
 // Capability is an endpoint-reported observable/controllable capability.

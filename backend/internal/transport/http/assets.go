@@ -176,10 +176,22 @@ func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	manifest, err := inventory.BuildArchiveManifest(data)
+	if err != nil {
+		writeError(w, r, http.StatusUnprocessableEntity, "invalid_archive", "Skill 归档无法解析")
+		return
+	}
+	// 关联到已声明的资产版本（按内容哈希），便于评估定位不可变内容。
+	var versionID *string
+	if id, ok, err := s.assets.FindAssetVersionByHash(r.Context(), inst.OrganizationID, sha); err == nil && ok {
+		versionID = &id
+	}
 	if err := s.assets.StoreSkillContent(r.Context(), inst.OrganizationID, inventory.SkillContent{
-		SHA256:   sha,
-		Archive:  data,
-		ByteSize: int64(len(data)),
+		SHA256:         sha,
+		AssetVersionID: versionID,
+		Archive:        data,
+		Manifest:       manifest,
+		ByteSize:       int64(len(data)),
 	}); err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "上传失败")
 		return

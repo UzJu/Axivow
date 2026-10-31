@@ -3,6 +3,7 @@ package agentgrpc
 import (
 	"context"
 	"io"
+	"sync"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -37,6 +38,7 @@ type fakeStream struct {
 	ctx       context.Context
 	incoming  []*agentv1.AgentMessage
 	recvCalls int
+	mu        sync.Mutex
 	sent      []*agentv1.BackendMessage
 }
 
@@ -53,8 +55,18 @@ func (s *fakeStream) Recv() (*agentv1.AgentMessage, error) {
 }
 
 func (s *fakeStream) Send(msg *agentv1.BackendMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.sent = append(s.sent, msg)
 	return nil
+}
+
+// sentFrames returns a snapshot of the frames sent so far, safe to call while
+// a background pusher is still writing.
+func (s *fakeStream) sentFrames() []*agentv1.BackendMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*agentv1.BackendMessage(nil), s.sent...)
 }
 
 func authenticatedContext(t *testing.T, srv *Server, token string) context.Context {

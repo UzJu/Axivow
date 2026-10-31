@@ -20,6 +20,7 @@ type EventRecord struct {
 	NativeSessionID string          `json:"session_id,omitempty"`
 	SessionSource   string          `json:"session_id_source,omitempty"`
 	OSUserID        string          `json:"os_user_id,omitempty"`
+	AgentInstanceID string          `json:"agent_instance_id,omitempty"`
 	Fields          map[string]any  `json:"fields,omitempty"`
 	Raw             json.RawMessage `json:"raw,omitempty"`
 	Coverage        []FieldCoverage `json:"field_coverage,omitempty"`

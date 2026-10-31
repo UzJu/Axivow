@@ -54,6 +54,12 @@ const (
 	ActionFailed       ActionStatus = "failed"
 	ActionUnsupported  ActionStatus = "unsupported"
 	ActionRecovered    ActionStatus = "recovered"
+	// ActionRolledBack is an agent-reported upgrade that restored the previous
+	// version. It is a terminal outcome, distinct from failure.
+	ActionRolledBack ActionStatus = "rolled_back"
+	// ActionExpired is an agent-reported upgrade offer the agent did not apply
+	// before its deadline.
+	ActionExpired ActionStatus = "expired"
 )
 
 // Action is a control action (kill switch, recover, uninstall).

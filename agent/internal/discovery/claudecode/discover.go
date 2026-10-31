@@ -301,46 +301,60 @@ func keyPresence(m map[string]string) map[string]bool {
 	return out
 }
 
-// discoverSkills 扫描用户级与项目级 .claude/skills/**/SKILL.md。
+// discoverSkills 递归扫描用户级与项目级 .claude/skills/**/SKILL.md（含嵌套与
+// 插件内 skills 目录）。符号链接目录不跟随，node_modules/.git 等跳过。
 func discoverSkills(opts Options) []inventory.Asset {
 	var assets []inventory.Asset
-	roots := []string{filepath.Join(opts.Home, ".claude", "skills")}
+	assets = append(assets, scanSkillRoot(filepath.Join(opts.Home, ".claude", "skills"), "user-skills")...)
 	for _, ws := range opts.Workspaces {
-		roots = append(roots, filepath.Join(ws, ".claude", "skills"))
-	}
-	for _, root := range roots {
-		assets = append(assets, scanSkillRoot(root)...)
+		assets = append(assets, scanSkillRoot(filepath.Join(ws, ".claude", "skills"), "project-skills")...)
 	}
 	return assets
 }
 
-func scanSkillRoot(root string) []inventory.Asset {
+func scanSkillRoot(root, scope string) []inventory.Asset {
 	var assets []inventory.Asset
-	entries, err := os.ReadDir(root)
-	if err != nil {
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
 		return assets
 	}
-	scope := "user-skills"
-	if strings.Contains(root, string(filepath.Separator)+".claude"+string(filepath.Separator)+"skills") {
-		scope = "skill"
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+	seen := map[string]bool{}
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
 		}
-		skillMD := filepath.Join(root, entry.Name(), "SKILL.md")
-		hash, err := fileHash(skillMD)
-		if err != nil {
-			continue
+		if d.IsDir() {
+			name := d.Name()
+			if name == "node_modules" || name == ".git" || name == "cache" {
+				return filepath.SkipDir
+			}
+			return nil
 		}
-		a := newAsset(inventory.AssetSkill, scope, "skill:"+entry.Name())
-		a.AssetID = assetID(inventory.AssetSkill, "skill:"+entry.Name())
-		a.SourcePath = skillMD
+		if d.Name() != "SKILL.md" {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, filepath.Dir(path))
+		if relErr != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.Contains(rel, string(filepath.Separator)+"..") {
+			return nil
+		}
+		key := filepath.ToSlash(rel)
+		if seen[key] {
+			return nil
+		}
+		seen[key] = true
+		hash, hashErr := fileHash(path)
+		if hashErr != nil {
+			return nil
+		}
+		a := newAsset(inventory.AssetSkill, scope, "skill:"+key)
+		a.AssetID = assetID(inventory.AssetSkill, scope+":"+key)
+		a.SourcePath = path
 		a.ContentHash = hash
 		a.ContentState = "pending_upload"
-		a.Metadata = map[string]any{"name": entry.Name()}
+		a.Metadata = map[string]any{"name": filepath.Base(filepath.Dir(path)), "relative_path": key}
 		assets = append(assets, a)
-	}
+		return nil
+	})
 	return assets
 }
 

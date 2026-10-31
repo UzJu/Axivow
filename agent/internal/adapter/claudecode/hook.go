@@ -51,7 +51,7 @@ type hookSpecificOutput struct {
 
 // HandleHook 从 stdin 读取事件、评估策略、向 stdout 写决策，并把脱敏事件与策略决定追加到
 // 本地事件缓冲文件（spoolPath 为空时不写）。诊断错误返回 error（由调用方写 stderr）。
-func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath string) error {
+func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error {
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
 	if err != nil {
 		return err
@@ -69,7 +69,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath s
 	normalized.Fields = dlp.Fields
 	decision := runtime.Decide(p, normalized, dlp.Matches)
 	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, p, dlp, decision)
+		recordHookEvents(spoolPath, e, data, p, dlp, decision, agentInstanceID)
 	}
 	return writeDecision(stdout, e, decision)
 }
@@ -78,7 +78,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath s
 // policy decision to the local spool file for the daemon to upload. Raw
 // payloads are scrubbed too; unparseable payloads are dropped rather than
 // leaking secrets.
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision) {
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, agentInstanceID string) {
 	osUser := runtime.OSUserID()
 	now := time.Now().UTC()
 	fields := map[string]any{}
@@ -109,6 +109,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		NativeSessionID: sessionID,
 		SessionSource:   sessionSource,
 		OSUserID:        osUser,
+		AgentInstanceID: agentInstanceID,
 		Fields:          fields,
 		Raw:             scrubbedRaw,
 		Coverage:        coverage,
@@ -128,6 +129,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		NativeSessionID: sessionID,
 		SessionSource:   sessionSource,
 		OSUserID:        osUser,
+		AgentInstanceID: agentInstanceID,
 		Fields: map[string]any{
 			"action":           action,
 			"rule_id":          d.RuleID,
@@ -146,6 +148,10 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 // sessionIdentity returns the native session id, or a synthetic key derived
 // from the transcript path when the client provides none. The synthetic key is
 // stable within one transcript and never merges across sessions.
+// syntheticSessionID is generated once per hook process when the source provides
+// no session id. It scopes correlation to this Claude process only.
+var syntheticSessionID = newEventID()
+
 func sessionIdentity(e HookEvent) (string, string) {
 	if e.SessionID != "" {
 		return e.SessionID, "native"
@@ -154,7 +160,7 @@ func sessionIdentity(e HookEvent) (string, string) {
 		sum := sha256.Sum256([]byte(e.TranscriptPath))
 		return "transcript-" + hex.EncodeToString(sum[:8]), "synthetic"
 	}
-	return "", "synthetic"
+	return "synthetic-" + syntheticSessionID, "synthetic"
 }
 
 func categoriesOf(dlp runtime.DLPResult) []string {

@@ -101,6 +101,8 @@ type AssetStore interface {
 	ListAssets(ctx context.Context, orgID, cursor string, limit int, filter AssetFilter) ([]Asset, string, error)
 	GetAsset(ctx context.Context, orgID, assetID string) (Asset, error)
 	GetAssetVersions(ctx context.Context, orgID, assetID string) ([]AssetVersion, error)
+	// FindAssetVersionByHash returns the newest version id for a content hash.
+	FindAssetVersionByHash(ctx context.Context, orgID, contentHash string) (string, bool, error)
 	GetAssetRelationships(ctx context.Context, orgID, assetID string) ([]AssetRelationship, error)
 	GetAssetObservations(ctx context.Context, orgID, assetID string) ([]EndpointAssetObservation, error)
 	ApproveAsset(ctx context.Context, orgID, assetID string, approved bool, ownerID *string) (Asset, error)
