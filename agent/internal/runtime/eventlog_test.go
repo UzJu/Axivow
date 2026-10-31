@@ -4,7 +4,47 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+// TestEventRecordNativeIDsRoundTrip 断言原生产品 ID 与 schema 版本经 spool
+// 序列化后不丢失，未提供的字段保持为空。
+func TestEventRecordNativeIDsRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	want := EventRecord{
+		EventID:             "evt-1",
+		NativeEventName:     "PreToolUse",
+		AgentProduct:        "codex",
+		Surface:             "cli",
+		NativeSessionID:     "sess-1",
+		SessionSource:       "native",
+		NativeAgentID:       "agent-1",
+		NativeToolID:        "call-1",
+		NativeSchemaVersion: "schema-1",
+		Fields:              map[string]any{"tool_name": "Bash"},
+		ObservedAt:          time.Unix(0, 1700000000000000000).UTC(),
+	}
+	if err := AppendEventRecord(path, want); err != nil {
+		t.Fatal(err)
+	}
+	records, _, err := ReadEventRecords(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("记录数 = %d", len(records))
+	}
+	got := records[0]
+	if got.NativeAgentID != want.NativeAgentID || got.NativeToolID != want.NativeToolID {
+		t.Fatalf("native agent/tool id = %q/%q", got.NativeAgentID, got.NativeToolID)
+	}
+	if got.NativeSchemaVersion != want.NativeSchemaVersion {
+		t.Fatalf("native schema version = %q", got.NativeSchemaVersion)
+	}
+	if got.NativeSessionID != want.NativeSessionID || got.SessionSource != want.SessionSource {
+		t.Fatalf("session = %q/%q", got.NativeSessionID, got.SessionSource)
+	}
+}
 
 func TestTruncateEventFileFullyReadSkipsWhenNewDataAppended(t *testing.T) {
 	dir := t.TempDir()

@@ -11,20 +11,25 @@ import (
 // EventRecord is the on-disk JSONL format shared by the short-lived hook
 // process (writer) and the daemon (reader). It carries only scrubbed fields.
 type EventRecord struct {
-	EventID         string          `json:"event_id"`
-	NativeEventName string          `json:"native_event_name"`
-	AgentProduct    string          `json:"agent_product"`
-	ProductVersion  string          `json:"product_version,omitempty"`
-	AdapterVersion  string          `json:"adapter_version,omitempty"`
-	Surface         string          `json:"surface"`
-	NativeSessionID string          `json:"session_id,omitempty"`
-	SessionSource   string          `json:"session_id_source,omitempty"`
-	OSUserID        string          `json:"os_user_id,omitempty"`
-	AgentInstanceID string          `json:"agent_instance_id,omitempty"`
-	Fields          map[string]any  `json:"fields,omitempty"`
-	Raw             json.RawMessage `json:"raw,omitempty"`
-	Coverage        []FieldCoverage `json:"field_coverage,omitempty"`
-	ObservedAt      time.Time       `json:"observed_at"`
+	EventID         string `json:"event_id"`
+	NativeEventName string `json:"native_event_name"`
+	AgentProduct    string `json:"agent_product"`
+	ProductVersion  string `json:"product_version,omitempty"`
+	AdapterVersion  string `json:"adapter_version,omitempty"`
+	Surface         string `json:"surface"`
+	NativeSessionID string `json:"session_id,omitempty"`
+	SessionSource   string `json:"session_id_source,omitempty"`
+	// NativeAgentID/NativeToolID/NativeSchemaVersion 保留产品原生标识，跨进程
+	// 上报后仍可回溯到该产品的原生会话/工具调用；产品未提供时留空。
+	NativeAgentID       string          `json:"native_agent_id,omitempty"`
+	NativeToolID        string          `json:"native_tool_id,omitempty"`
+	NativeSchemaVersion string          `json:"native_schema_version,omitempty"`
+	OSUserID            string          `json:"os_user_id,omitempty"`
+	AgentInstanceID     string          `json:"agent_instance_id,omitempty"`
+	Fields              map[string]any  `json:"fields,omitempty"`
+	Raw                 json.RawMessage `json:"raw,omitempty"`
+	Coverage            []FieldCoverage `json:"field_coverage,omitempty"`
+	ObservedAt          time.Time       `json:"observed_at"`
 }
 
 // AppendEventRecord appends one record to the event spool file (0600).

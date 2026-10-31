@@ -1,14 +1,15 @@
-// Codex Hook 的事件解析、normalize 与 stdout 决策输出。
+// Codex Hook 的事件处理入口、解析、normalize 与 stdout 决策输出。
 // 契约见 docs/architecture/codex-adapter-hooks.md。
 //
-// 本文件只包含 stdin 事件解析、normalize 与 writeDecision 及其辅助函数；
-// HandleHook、spool 记录与能力上报由后续任务接入，避免在此提前声明运行行为。
+// 本文件包含 HandleHook、stdin 事件解析、normalize 与 writeDecision 及其辅助
+// 函数；spool 记录与会话身份推导在同包的 event.go。
 
 package codex
 
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"reflect"
@@ -23,6 +24,16 @@ const (
 	eventPreToolUse        = "PreToolUse"
 	eventPermissionRequest = "PermissionRequest"
 	eventUserPromptSubmit  = "UserPromptSubmit"
+)
+
+// maxHookInput 限制 Hook 输入大小（契约 §6 与 Claude Code 路径一致）。
+const maxHookInput = 1 << 20
+
+// 超大输入与解析失败时写入 coverage gap 的原因。detail 只保留错误概述，
+// 绝不携带原始载荷。
+const (
+	gapReasonOversize    = "oversize_hook_input"
+	gapReasonUnparseable = "unparseable_hook_input"
 )
 
 // 工具名按事件里的 tool_name 判定，不看 hooks.json 的 matcher 别名
@@ -157,6 +168,43 @@ func parseHookEvent(data []byte) (HookEvent, error) {
 		return HookEvent{}, fmt.Errorf("Codex Hook 输入不是有效 JSON: %w", err)
 	}
 	return e, nil
+}
+
+// HandleHook 读取一个 Codex Hook 事件、本地评估策略、向 stdout 写决策，并把
+// 脱敏事件与策略决定追加到 spoolPath（为空时不写）。诊断错误返回 error（由
+// 调用方写 stderr），此时 stdout 保持为空。
+//
+// DLP 使用平台策略的规则集：事件字段经 ScrubFieldsWithFor 脱敏，原始载荷经
+// ScrubJSONWith 脱敏后再写入 spool。PreToolUse 的 updatedInput 只基于脱敏后的
+// tool_input 构造，绝不回退到原始 e.ToolInput。
+func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error {
+	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxHookInput {
+		err := errors.New("Codex Hook 输入超过 1 MiB 上限")
+		recordCoverageGap(spoolPath, gapReasonOversize, err, agentInstanceID)
+		return err
+	}
+	e, err := parseHookEvent(data)
+	if err != nil {
+		// 未检查的载荷不能作为事件上报；只记录覆盖缺口。
+		recordCoverageGap(spoolPath, gapReasonUnparseable, err, agentInstanceID)
+		return err
+	}
+	normalized := normalize(e)
+	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
+	normalized.Fields = dlp.Fields
+	decision := runtime.Decide(p, normalized, dlp.Matches)
+	var redacted json.RawMessage
+	if decision.Action == runtime.ActionRedact && e.HookEventName == eventPreToolUse {
+		redacted = redactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
+	}
+	if spoolPath != "" {
+		recordHookEvents(spoolPath, e, data, p, dlp, decision, redacted, agentInstanceID)
+	}
+	return writeDecision(stdout, e, decision, redacted)
 }
 
 // normalize 把 Codex Hook 事件映射为共享 RuntimeEvent。字段集与契约 §4.3
