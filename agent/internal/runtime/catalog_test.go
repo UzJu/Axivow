@@ -253,7 +253,8 @@ func TestHermesOnlyPreToolCallRedactable(t *testing.T) {
 	}
 	for _, name := range []string{
 		"post_tool_call", "pre_llm_call", "post_llm_call",
-		"on_session_start", "on_session_end", "subagent_start",
+		"on_session_start", "on_session_end", "on_session_finalize",
+		"on_session_reset", "subagent_start", "subagent_stop", "pre_verify",
 	} {
 		if redactableEventForProduct("hermes", name) {
 			t.Errorf("Hermes 事件 %s 不可改写", name)

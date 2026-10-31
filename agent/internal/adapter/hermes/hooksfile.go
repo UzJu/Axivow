@@ -82,12 +82,11 @@ type HookOptions struct {
 // ManagedCommand 构造一个事件的 Axivow 自有命令。
 //
 // 命令形状固定为 `"<exe>" hook --config "<axivow-config>" --agent hermes
-// --event <event> --managed-by axivow`。failClosed 不进入命令行：按仓库约定
+// --event <event> --managed-by axivow`。fail_closed 不进入命令行：按仓库约定
 // 业务配置只走 YAML，hook 进程从 --config 读取；安装器只把它写到条目的
-// fail_closed 字段。
-func ManagedCommand(event, exePath, axivowConfigPath string, failClosed bool) string {
+// fail_closed 字段（见 HookOptions.FailClosed）。
+func ManagedCommand(event, exePath, axivowConfigPath string) string {
 	windows := runtime.GOOS == "windows"
-	_ = failClosed
 	return hookcmd.CommandLineQuote(exePath, windows) +
 		" hook --config " + hookcmd.CommandLineQuote(axivowConfigPath, windows) +
 		" --agent hermes --event " + event + " " + ManagedHookMarker
@@ -217,7 +216,7 @@ func applyInstall(original []byte, exePath, axivowConfigPath string, opts HookOp
 		if err != nil {
 			return nil, err
 		}
-		command := ManagedCommand(event, exePath, axivowConfigPath, opts.FailClosed)
+		command := ManagedCommand(event, exePath, axivowConfigPath)
 		entry := managedEntry(command, opts.TimeoutSeconds, opts.FailClosed && event == eventPreToolCall)
 		upsertManagedEntry(seq, entry)
 	}

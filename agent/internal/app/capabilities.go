@@ -34,9 +34,13 @@ func (a *App) aggregateCapabilities(home string) []*agentv1.AgentCapability {
 	var out []*agentv1.AgentCapability
 	for _, agentAdapter := range a.adapterList() {
 		descriptor := agentAdapter.Descriptor()
-		caps := agentAdapter.Capabilities(home)
+		// 需要部署设置的产品只探测一次：优先使用 CapabilitiesWithSettings，
+		// 缺少该 seam 时才回退到 Adapter.Capabilities。
+		var caps []adapter.Capability
 		if withSettings, ok := agentAdapter.(integration.CapabilitiesWithSettings); ok {
 			caps = withSettings.CapabilitiesWithSettings(home, settings)
+		} else {
+			caps = agentAdapter.Capabilities(home)
 		}
 		out = append(out, toProtoCapabilities(string(descriptor.ID), descriptor.Version, caps)...)
 	}

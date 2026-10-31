@@ -27,7 +27,7 @@ func TestProcessMatcherFor(t *testing.T) {
 		{"claude path", "claude-code", platform.Process{Executable: "/usr/local/bin/claude"}, true},
 		{"claude name fallback", "claude-code", platform.Process{Name: "Claude"}, true},
 		{"codex path", "codex", platform.Process{Executable: "/usr/local/bin/codex"}, true},
-		{"hermes path", "hermes", platform.Process{Executable: "/Users/kye/.local/bin/hermes"}, true},
+		{"hermes path", "hermes", platform.Process{Executable: "/opt/axivow-test/bin/hermes"}, true},
 		{"hermes name fallback", "hermes", platform.Process{Name: "hermes-agent"}, true},
 		{"hermes product case", "HERMES", platform.Process{Executable: "/usr/local/bin/hermes"}, true},
 		{"hermes vs sleep", "hermes", platform.Process{Executable: "/bin/sleep"}, false},

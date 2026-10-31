@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -272,5 +273,104 @@ func TestHermesInstallDisabledDoesNotTouchConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(opts.ProductStatePath); err != nil {
 		t.Fatalf("集成状态文件未写入: %v", err)
+	}
+}
+
+// TestHermesInstallDisabledRemovesManagedHooks 验证 enabled=false 不会留下仍在
+// 采集的 Axivow 条目：启用安装后再禁用安装，必须移除自有条目、保留用户 hook 与
+// hooks.outbound，并让集成状态与能力上报体现禁用事实。
+func TestHermesInstallDisabledRemovesManagedHooks(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("桩 hermes 脚本只在类 Unix 平台可用")
+	}
+	home := t.TempDir()
+	// 版本探测只看到桩二进制，避免测试依赖主机是否安装 Hermes。
+	t.Setenv("PATH", "")
+	stub := filepath.Join(home, ".local", "bin", "hermes")
+	if err := os.MkdirAll(filepath.Dir(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\necho 'Hermes Agent v0.22.5 (2026.9.24)'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a, opts := hermesInstallOptions(home, true)
+	userConfig := `# Hermes 用户配置
+custom_providers:
+  local:
+    base_url: "http://127.0.0.1:1234"
+hooks:
+  outbound:
+    enabled: false
+  pre_tool_call:
+    - command: "/usr/local/bin/user-hook pre"
+      timeout: 5
+`
+	if err := os.MkdirAll(filepath.Dir(opts.SettingsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(opts.SettingsPath, []byte(userConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.Install(opts); err != nil {
+		t.Fatalf("启用安装失败: %v", err)
+	}
+	if data, err := os.ReadFile(opts.SettingsPath); err != nil {
+		t.Fatal(err)
+	} else if !strings.Contains(string(data), hermesadapter.ManagedHookMarker) {
+		t.Fatal("启用安装应写入自有条目")
+	}
+
+	disabled := opts
+	disabled.Hooks.Enabled = false
+	if err := a.Install(disabled); err != nil {
+		t.Fatalf("禁用安装失败: %v", err)
+	}
+	data, err := os.ReadFile(opts.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(data)
+	if strings.Contains(content, hermesadapter.ManagedHookMarker) {
+		t.Fatal("enabled=false 后仍存在 Axivow 自有条目，Hook 会继续采集")
+	}
+	if !strings.Contains(content, "/usr/local/bin/user-hook pre") {
+		t.Fatal("禁用安装删除了用户 pre_tool_call 条目")
+	}
+	if !strings.Contains(content, "outbound:") {
+		t.Fatal("禁用安装删除了 hooks.outbound")
+	}
+	if !strings.Contains(content, "http://127.0.0.1:1234") {
+		t.Fatal("禁用安装修改了用户 provider 配置")
+	}
+
+	state, err := hermesadapter.ReadIntegrationState(opts.ProductStatePath)
+	if err != nil {
+		t.Fatalf("读取集成状态失败: %v", err)
+	}
+	if state.Mode != "discovery_only" || state.CommandsHash != "" || state.Integrity != hermesadapter.HookStateMissing {
+		t.Fatalf("禁用后集成状态未反映事实: %+v", state)
+	}
+
+	withSettings, ok := a.(CapabilitiesWithSettings)
+	if !ok {
+		t.Fatal("Hermes adapter 应实现 CapabilitiesWithSettings")
+	}
+	byName := map[string]adapter.Capability{}
+	for _, capability := range withSettings.CapabilitiesWithSettings(home, HookSettings{Enabled: false}) {
+		byName[capability.Name] = capability
+	}
+	if got := byName["hook:runtime"]; got.State != adapter.CapabilityUnsupported || !strings.Contains(got.Reason, "enabled=false") {
+		t.Fatalf("禁用后 hook:runtime = %+v，期望 unsupported 且说明 enabled=false", got)
+	}
+
+	// 卸载与禁用安装都可重复执行，不得报错或再次改写用户内容。
+	if err := a.Install(disabled); err != nil {
+		t.Fatalf("再次禁用安装失败: %v", err)
+	}
+	if again, err := os.ReadFile(opts.SettingsPath); err != nil {
+		t.Fatal(err)
+	} else if string(again) != content {
+		t.Fatal("重复的禁用安装改写了配置文件")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -155,7 +156,7 @@ func TestInstallPreservesUserHooksAndOutbound(t *testing.T) {
 		if command == nil || !strings.Contains(command.Value, ManagedHookMarker) {
 			t.Fatalf("hooks.%s 缺少归属 marker", event)
 		}
-		if want := ManagedCommand(event, testExePath, testConfigPath, false); command.Value != want {
+		if want := ManagedCommand(event, testExePath, testConfigPath); command.Value != want {
 			t.Fatalf("hooks.%s 命令经过 YAML 编码后未逐字符保留", event)
 		}
 		if timeout := mappingValue(entry, timeoutKey); timeout == nil || timeout.Value != "10" {
@@ -375,6 +376,9 @@ func TestCorruptYAMLNotOverwritten(t *testing.T) {
 }
 
 func TestBackupMode0600(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("Windows 没有 POSIX 文件权限位，权限用例只在类 Unix 平台执行")
+	}
 	// 备份与原文件内容相同（可能含明文 key），必须收紧到 0600；
 	// 原文件自身权限沿用 installfile 的既有行为保持不变。
 	path := writeHermesConfig(t, userConfigFixture, 0o644)

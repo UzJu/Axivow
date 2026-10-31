@@ -278,6 +278,46 @@ func TestHandleHookObservesPostToolCall(t *testing.T) {
 	}
 }
 
+// TestHandleHookRejectsUnmanagedEvent 断言不在受管 11 事件目录内的
+// hook_event_name（含空名）不会被映射成正常事件：不输出决策、exit 0，只记录
+// 固定原因的覆盖缺口，且事件名与载荷都不落盘。
+func TestHandleHookRejectsUnmanagedEvent(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+	}{
+		{"未知事件", `{"hook_event_name":"pre_api_request","tool_input":{"command":"` + testSecret + `"}}`},
+		{"空事件名", `{"hook_event_name":"","tool_input":{"command":"` + testSecret + `"}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spool := filepath.Join(t.TempDir(), "events.jsonl")
+			out, err := runHermesHook(t, denyPolicy(runtime.Rule{
+				ID: "deny-anything", Event: eventPreToolCall, Action: runtime.ActionDeny,
+			}), []byte(tc.payload), spool)
+			if err != nil {
+				t.Fatalf("不受管事件必须按 exit 0 返回，实际 %v", err)
+			}
+			if out != "" {
+				t.Fatalf("不受管事件不得输出决策，实际 %q", out)
+			}
+			records := readSpoolRecords(t, spool)
+			if len(records) != 1 || records[0].NativeEventName != coverageGapEventName {
+				t.Fatalf("应只写一条覆盖缺口: %+v", records)
+			}
+			if got := records[0].Fields["reason"]; got != gapReasonUnmanaged {
+				t.Fatalf("gap reason = %v，期望 %q", got, gapReasonUnmanaged)
+			}
+			if data := string(spoolBytes(t, spool)); strings.Contains(data, testSecret) {
+				t.Fatalf("覆盖缺口泄漏原始载荷: %s", data)
+			}
+			if strings.Contains(string(spoolBytes(t, spool)), "pre_api_request") {
+				t.Fatal("不受管的事件名不应写入记录")
+			}
+		})
+	}
+}
+
 // TestHandleHookParseFailureRecordsGap 断言无法解析的输入写覆盖缺口并返回
 // FailClosedError，stdout 为空，原始载荷不落盘。
 func TestHandleHookParseFailureRecordsGap(t *testing.T) {

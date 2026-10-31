@@ -66,8 +66,12 @@ func (*Hermes) Paths(home, axivowStateDir string) InstallPaths {
 }
 
 // Install registers Axivow-owned shell hooks into Hermes config.yaml only when
-// integrations.hermes.enabled is true (explicit opt-in). Disabled deployments
-// keep the discovery-only marker and never rewrite the product's config.
+// integrations.hermes.enabled is true (explicit opt-in). A disabled deployment
+// must not keep collecting: it removes only the Axivow-managed entries so that
+// what the Agent reports as disabled matches what Hermes actually runs. The
+// state file is rewritten afterwards, so integrity/runtime facts reflect the
+// disabled state. User hooks, hooks.outbound and all other user content are
+// preserved; uninstall is idempotent and never creates the config file.
 func (*Hermes) Install(opts InstallOptions) error {
 	if opts.Hooks.Enabled {
 		configPath := opts.SettingsPath
@@ -78,6 +82,10 @@ func (*Hermes) Install(opts InstallOptions) error {
 			TimeoutSeconds: opts.Hooks.TimeoutSeconds,
 			FailClosed:     opts.Hooks.FailClosed,
 		}); err != nil {
+			return err
+		}
+	} else if opts.SettingsPath != "" {
+		if err := hermes.UninstallHooks(opts.SettingsPath); err != nil {
 			return err
 		}
 	}
