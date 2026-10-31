@@ -52,12 +52,19 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		return fmt.Errorf("初始化组织与管理员失败: %w", err)
 	}
 
+	ca, err := identity.NewCA()
+	if err != nil {
+		return fmt.Errorf("生成 Agent CA: %w", err)
+	}
+
 	handler := httptransport.NewRouter(httptransport.Options{
 		Logger:             logger,
 		Identity:           store,
 		Inventory:          store,
+		CA:                 ca,
 		SessionIdle:        cfg.Session.IdleTimeout.D(),
 		SessionAbsolute:    cfg.Session.AbsoluteTimeout.D(),
+		EnrollmentTTL:      cfg.Enrollment.TokenTTL.D(),
 		LoginMaxFailures:   cfg.Auth.LoginMaxFailures,
 		LoginFailureWindow: cfg.Auth.LoginFailureWindow.D(),
 		LoginLockDuration:  cfg.Auth.LoginLockDuration.D(),

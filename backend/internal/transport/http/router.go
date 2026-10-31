@@ -16,8 +16,10 @@ type Options struct {
 	Logger             *slog.Logger
 	Identity           identity.Store
 	Inventory          inventory.Store
+	CA                 *identity.CA
 	SessionIdle        time.Duration
 	SessionAbsolute    time.Duration
+	EnrollmentTTL      time.Duration
 	LoginMaxFailures   int
 	LoginFailureWindow time.Duration
 	LoginLockDuration  time.Duration
@@ -27,8 +29,10 @@ type server struct {
 	logger          *slog.Logger
 	identity        identity.Store
 	inventory       inventory.Store
+	ca              *identity.CA
 	sessionIdle     time.Duration
 	sessionAbsolute time.Duration
+	enrollmentTTL   time.Duration
 	limiter         *loginRateLimiter
 }
 
@@ -42,8 +46,10 @@ func NewRouter(opts Options) http.Handler {
 		logger:          logger,
 		identity:        opts.Identity,
 		inventory:       opts.Inventory,
+		ca:              opts.CA,
 		sessionIdle:     opts.SessionIdle,
 		sessionAbsolute: opts.SessionAbsolute,
+		enrollmentTTL:   opts.EnrollmentTTL,
 		limiter:         newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 	}
 
@@ -72,6 +78,14 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/endpoint-groups", s.wrap(s.handleListEndpointGroups, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/endpoint-groups", s.wrap(s.handleCreateEndpointGroup, identity.PermEndpointsUpdate))
 	mux.Handle("PATCH /api/v1/endpoint-groups/{id}", s.wrap(s.handleUpdateEndpointGroup, identity.PermEndpointsUpdate))
+
+	// Enrollment and agent releases.
+	mux.Handle("POST /api/v1/enrollment-tokens", s.wrap(s.handleCreateEnrollmentToken, identity.PermEndpointsEnroll))
+	mux.Handle("GET /api/v1/agent-releases", s.wrap(s.handleListAgentReleases, identity.PermEndpointsRead))
+	mux.Handle("GET /api/v1/agent-releases/{version}/{os}/{arch}", s.wrap(s.handleGetAgentRelease, identity.PermEndpointsRead))
+	// Agent-facing enrollment is authenticated by the one-time code header, not
+	// a web session.
+	mux.Handle("POST /api/v1/agent/enroll", s.requestID(http.HandlerFunc(s.handleEnrollAgent)))
 
 	return mux
 }

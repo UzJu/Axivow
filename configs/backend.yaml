@@ -15,3 +15,5 @@ auth:
   login_max_failures: 5
   login_failure_window: "10m"
   login_lock_duration: "15m"
+enrollment:
+  token_ttl: "15m"
