@@ -295,10 +295,13 @@ FROM control_actions WHERE organization_id = $1`
 }
 
 func (s *Store) UpdateActionStatus(ctx context.Context, orgID, actionID string, status runtime.ActionStatus, reason string) (runtime.Action, error) {
+	terminal := status == runtime.ActionSucceeded || status == runtime.ActionFailed ||
+		status == runtime.ActionUnsupported || status == runtime.ActionRecovered ||
+		status == runtime.ActionRolledBack || status == runtime.ActionExpired
 	tag, err := s.pool.Exec(ctx, `
 UPDATE control_actions SET status = $1, reason = $2, completed_at = CASE WHEN $3 THEN now() ELSE completed_at END
 WHERE organization_id = $4 AND id = $5`,
-		string(status), reason, status == runtime.ActionSucceeded || status == runtime.ActionFailed || status == runtime.ActionUnsupported || status == runtime.ActionRecovered, orgID, actionID)
+		string(status), reason, terminal, orgID, actionID)
 	if err != nil {
 		return runtime.Action{}, err
 	}

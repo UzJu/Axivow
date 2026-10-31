@@ -14,8 +14,15 @@ import (
 )
 
 type Config struct {
-	Backend BackendConfig `yaml:"backend"`
-	State   StateConfig   `yaml:"state"`
+	Backend   BackendConfig   `yaml:"backend"`
+	State     StateConfig     `yaml:"state"`
+	Discovery DiscoveryConfig `yaml:"discovery"`
+}
+
+// DiscoveryConfig lists extra workspace roots to scan for project-level
+// settings, MCP declarations, Skills and prompts.
+type DiscoveryConfig struct {
+	WorkspaceRoots []string `yaml:"workspace_roots"`
 }
 
 type BackendConfig struct {
@@ -68,6 +75,9 @@ func Load(path string) (Config, error) {
 	cfg.State.IdentityDir = resolve(base, cfg.State.IdentityDir)
 	cfg.State.PolicyCacheFile = resolve(base, cfg.State.PolicyCacheFile)
 	cfg.State.EventSpoolFile = resolve(base, cfg.State.EventSpoolFile)
+	for i, root := range cfg.Discovery.WorkspaceRoots {
+		cfg.Discovery.WorkspaceRoots[i] = resolve(base, root)
+	}
 	return cfg, nil
 }
 

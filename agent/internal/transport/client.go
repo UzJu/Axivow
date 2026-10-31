@@ -25,6 +25,8 @@ type Callbacks struct {
 	OnPolicy func(version string, expiresAtUnixNano int64, policyYAML, signature []byte) error
 	// OnCommand returns the result the agent reports for a control command.
 	OnCommand func(cmd *agentv1.ControlCommand) *agentv1.ActionResult
+	// OnUpgradeOffer applies an offered release and returns the reported result.
+	OnUpgradeOffer func(offer *agentv1.UpgradeOffer) *agentv1.UpgradeResult
 }
 
 // Client is the Agent 控制流客户端：把 spool 中的事件经 Connect 流上报，并按 ACK 清理。
@@ -98,6 +100,10 @@ func (c *Client) SendAssetSnapshot(snap *agentv1.AssetSnapshot) {
 	}
 }
 
+// Dropped returns the number of events evicted because the local queue was
+// full; the daemon reports this as a coverage gap.
+func (c *Client) Dropped() int { return c.spool.Dropped() }
+
 func (c *Client) signal() {
 	select {
 	case c.wake <- struct{}{}:
@@ -160,6 +166,24 @@ func (c *Client) recvLoop(stream agentv1.AgentControlService_ConnectClient) erro
 				} else {
 					c.logger.Info("已应用平台策略", "version", body.Policy.PolicyVersion)
 				}
+			}
+		case *agentv1.BackendMessage_UpgradeOffer:
+			offer := body.UpgradeOffer
+			result := &agentv1.UpgradeResult{
+				JobId:       offer.JobId,
+				FromVersion: c.agentVersion,
+				ToVersion:   offer.Version,
+				Stage:       agentv1.UpgradeStage_UPGRADE_STAGE_OFFERED,
+				Outcome:     agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED,
+				Reason:      "未配置升级处理程序",
+			}
+			if c.callbacks.OnUpgradeOffer != nil {
+				if r := c.callbacks.OnUpgradeOffer(offer); r != nil {
+					result = r
+				}
+			}
+			if err := stream.Send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_UpgradeResult{UpgradeResult: result}}); err != nil {
+				return err
 			}
 		case *agentv1.BackendMessage_Command:
 			cmd := body.Command

@@ -3,13 +3,18 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +33,7 @@ import (
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 	"github.com/UzJu/Axivow/agent/internal/spool"
 	"github.com/UzJu/Axivow/agent/internal/transport"
+	"github.com/UzJu/Axivow/agent/internal/update"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
 
@@ -82,8 +88,9 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	client := transport.NewClient(a.logger, conn, sp, identity.InstallationID, a.version, runtime.GOOS, runtime.GOARCH)
 	client.SetCallbacks(transport.Callbacks{
-		OnPolicy:  a.applyPolicy,
-		OnCommand: a.handleCommand,
+		OnPolicy:       a.applyPolicy,
+		OnCommand:      a.handleCommand,
+		OnUpgradeOffer: a.handleUpgradeOffer,
 	})
 
 	go a.discoveryLoop(ctx, client)
@@ -183,6 +190,81 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 	return result
 }
 
+// handleUpgradeOffer downloads and verifies an offered release, then replaces
+// the installed binary on Unix. Windows cannot overwrite a running executable,
+// so it reports failure until an MSI updater exists.
+func (a *App) handleUpgradeOffer(offer *agentv1.UpgradeOffer) *agentv1.UpgradeResult {
+	res := &agentv1.UpgradeResult{
+		JobId:       offer.JobId,
+		FromVersion: a.version,
+		ToVersion:   offer.Version,
+		Stage:       agentv1.UpgradeStage_UPGRADE_STAGE_DOWNLOADING,
+		Outcome:     agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED,
+	}
+	if offer.Os != runtime.GOOS || offer.Architecture != runtime.GOARCH {
+		res.Reason = "升级包平台/架构与本机不匹配"
+		return res
+	}
+	if runtime.GOOS == "windows" {
+		res.Reason = "Windows 不能覆盖运行中的可执行文件；需签名 MSI 更新器（首阶段未实现）"
+		return res
+	}
+	url := strings.TrimRight(a.config.Backend.Endpoint, "/") + "/api/v1/agent-releases/" +
+		url.PathEscape(offer.Version) + "/" + offer.Os + "/" + offer.Architecture
+	client := enrollment.NewHTTPClient()
+	resp, err := client.Get(url)
+	if err != nil {
+		res.Reason = "下载升级包失败：" + err.Error()
+		return res
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		res.Reason = fmt.Sprintf("下载升级包失败：HTTP %d", resp.StatusCode)
+		return res
+	}
+	archive, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
+	if err != nil {
+		res.Reason = "读取升级包失败：" + err.Error()
+		return res
+	}
+	sum := sha256.Sum256(archive)
+	if hex.EncodeToString(sum[:]) != strings.ToLower(offer.ArtifactSha256) {
+		res.Reason = "升级包 SHA-256 与平台声明不一致"
+		return res
+	}
+	res.Stage = agentv1.UpgradeStage_UPGRADE_STAGE_VERIFYING
+	binary, err := update.ExtractAgentBinary(archive, runtime.GOOS)
+	if err != nil {
+		res.Reason = "升级包中未找到可执行文件：" + err.Error()
+		return res
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		res.Reason = "无法定位当前可执行文件：" + err.Error()
+		return res
+	}
+	tmp := exe + ".new"
+	if err := os.WriteFile(tmp, binary, 0o755); err != nil {
+		res.Reason = "写入新版本失败：" + err.Error()
+		return res
+	}
+	// 先验证新二进制可运行，再原子替换；失败保留旧版本。
+	if out, err := exec.Command(tmp, "version").CombinedOutput(); err != nil {
+		_ = os.Remove(tmp)
+		res.Reason = "新版本自检失败：" + strings.TrimSpace(string(out))
+		return res
+	}
+	if err := os.Rename(tmp, exe); err != nil {
+		_ = os.Remove(tmp)
+		res.Reason = "替换可执行文件失败：" + err.Error()
+		return res
+	}
+	res.Stage = agentv1.UpgradeStage_UPGRADE_STAGE_APPLYING
+	res.Outcome = agentv1.UpgradeOutcome_UPGRADE_OUTCOME_SUCCEEDED
+	res.Reason = "已替换可执行文件；服务重启后运行新版本"
+	return res
+}
+
 func defaultSettingsPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -212,7 +294,7 @@ func (a *App) runDiscovery(client *transport.Client) {
 		a.logger.Warn("无法获取用户主目录，跳过发现", "error", err)
 		return
 	}
-	snapshot := ccdiscovery.Discover(context.Background(), ccdiscovery.Options{Home: home})
+	snapshot := ccdiscovery.Discover(context.Background(), ccdiscovery.Options{Home: home, Workspaces: a.config.Discovery.WorkspaceRoots})
 	uploaded := a.uploadSkillArchives(snapshot.Assets)
 	client.SendAssetSnapshot(toProtoSnapshot(snapshot))
 	a.logger.Info("已完成资产发现并上报", "assets", len(snapshot.Assets), "skills_uploaded", uploaded)
@@ -256,6 +338,7 @@ func (a *App) uploadSkillArchives(assets []inventory.Asset) int {
 // eventLoop tails the hook event file and forwards records to the control stream.
 func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 	var offset int64
+	var reportedDropped int
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -280,8 +363,32 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 					offset = 0
 				}
 			}
+			// 队列淘汰必须上报为覆盖缺口，不能静默丢弃。
+			if dropped := client.Dropped(); dropped > reportedDropped {
+				reportedDropped = dropped
+				client.Enqueue(&agentv1.RuntimeEvent{
+					EventId:         newCoverageEventID(),
+					AgentProduct:    "claude-code",
+					AdapterVersion:  adapterVersionForEvents,
+					Surface:         "cli",
+					NativeEventName: "AxivowCoverageGap",
+					NormalizedFields: func() *structpb.Struct {
+						st, _ := structpb.NewStruct(map[string]any{"events_dropped": dropped, "reason": "spool_capacity"})
+						return st
+					}(),
+					ObservedAtUnixNano: time.Now().UTC().UnixNano(),
+				})
+			}
 		}
 	}
+}
+
+const adapterVersionForEvents = "0.1.0"
+
+func newCoverageEventID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return "gap-" + hex.EncodeToString(b)
 }
 
 func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {

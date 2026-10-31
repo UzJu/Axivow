@@ -9,3 +9,7 @@ state:
   identity_dir: "secrets/agent-identity"
   policy_cache_file: "secrets/agent-policy-cache.json"
   event_spool_file: "secrets/agent-events.jsonl"
+discovery:
+  # 需要扫描的项目级工作区根目录（项目 .claude/settings.json、.mcp.json、
+  # .claude/skills、CLAUDE.md 等）。留空则只扫描用户级配置。
+  workspace_roots: []

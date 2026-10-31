@@ -22,7 +22,7 @@ func denyPromptPolicy(mode runtime.Mode) runtime.Policy {
 func runHook(t *testing.T, p runtime.Policy, input string) string {
 	t.Helper()
 	var out bytes.Buffer
-	if err := HandleHook(strings.NewReader(input), &out, p, ""); err != nil {
+	if err := HandleHook(strings.NewReader(input), &out, p, "", "inst-test"); err != nil {
 		t.Fatalf("HandleHook: %v", err)
 	}
 	return out.String()
@@ -80,7 +80,7 @@ func TestHookSpoolContainsNoSecrets(t *testing.T) {
 	spool := dir + "/events.jsonl"
 	p := runtime.DefaultObservePolicy()
 	var out bytes.Buffer
-	if err := HandleHook(strings.NewReader(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"export KEY=sk-ant-0123456789abcdef"}}`), &out, p, spool); err != nil {
+	if err := HandleHook(strings.NewReader(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"export KEY=sk-ant-0123456789abcdef"}}`), &out, p, spool, "inst-test"); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(spool)

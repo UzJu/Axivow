@@ -12,9 +12,9 @@
 | 1 契约冻结 | 已贯通 | — |
 | 2 身份/RBAC/用户/端点清单 | 已贯通 | 前端强制改密跳转未通过 E2E |
 | 3 Agent 发布/注册/升级/卸载 | **部分实现** | 认证为每 Agent 随机令牌（`agent-auth-token.md`），enroll 与 Bearer 鉴权已贯通；一键安装与制品下载已贯通；升级 UpgradeOffer 与完整卸载（服务/身份清理）仍缺失 |
-| 4 资产与 Skill 上报 | **部分实现** | daemon 发现、归档上传、gRPC 快照入库已贯通；manifest 未随上传、项目级 workspace 发现未接入、tombstone 需按 scope 验证 |
-| 5 Runtime Session/Trace/策略 | **部分实现** | gRPC 已接入、事件建 Session、Trace 查询真实数据、策略下发与签名、命令下发/结果回写已贯通；命令实时推送、redact 改写、Mods 仍缺失 |
-| 6 Skill 评估 | **部分实现** | Worker 已消费评估任务并写 findings；AI 与 gVisor 沙箱未实现（明确 inconclusive） |
+| 4 资产与 Skill 上报 | **部分实现** | 发现（workspace 配置、嵌套 Skill）、归档上传、服务端清单、内容与资产版本关联、gRPC 快照入库与按 scope tombstone 已贯通；插件内 Skill、进程端点证据仍缺 |
+| 5 Runtime Session/Trace/策略 | **部分实现** | 令牌 gRPC、Session（含 synthetic/实例 ID）、Trace、策略签名与下发、命令实时推送与结果回写、DLP 脱敏与字段覆盖、持久 spool 与 events_dropped 已贯通；Mods 运行时未实机验证，redact 改写未实现（发布时拒绝） |
+| 6 Skill 评估 | **部分实现** | Worker 已消费评估任务并写 findings（静态）；AI 与 gVisor 沙箱未实现（明确 inconclusive） |
 | 7 前端控制台 | **部分实现** | 分组菜单/总览/检测发现/评估任务/安装向导/Session Trace/策略发布已实现；登录 E2E 与部分详情页仍需完善 |
 | 8 部署与端到端验收 | **部分实现** | 一键安装与制品下载已贯通；Compose 镜像未构建验证、浏览器 TLS 未启用、E2E 仅覆盖部分页面 |
 

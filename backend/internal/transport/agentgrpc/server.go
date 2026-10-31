@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -26,6 +27,14 @@ import (
 // revocationCheckInterval bounds how long a revoked agent can keep an
 // established stream before the next revalidation closes it.
 const revocationCheckInterval = 30 * time.Second
+
+// defaultPushInterval is how often an established stream re-checks pending
+// endpoint actions (including upgrades) and pushes newly queued commands.
+const defaultPushInterval = 5 * time.Second
+
+// upgradeOfferTTL bounds how long an Agent may take to download and apply an
+// offered upgrade before the offer is considered expired.
+const upgradeOfferTTL = 24 * time.Hour
 
 // authContext is the installation bound to the Bearer token by the
 // interceptors and made available to the Connect handler.
@@ -49,19 +58,47 @@ func authContextFrom(ctx context.Context) (authContext, bool) {
 // to an installation. No client certificate or mTLS is used.
 type Server struct {
 	agentv1.UnimplementedAgentControlServiceServer
-	logger    *slog.Logger
-	inventory inventory.Store
-	assets    inventory.AssetStore
-	policies  policy.Store
-	runtime   runtime.Store
-	signer    PolicySigner
+	logger        *slog.Logger
+	inventory     inventory.Store
+	assets        inventory.AssetStore
+	policies      policy.Store
+	runtime       runtime.Store
+	signer        PolicySigner
+	releaseLoader func() ([]inventory.AgentRelease, error)
+	pushInterval  time.Duration
 }
 
-func NewServer(logger *slog.Logger, inv inventory.Store, assets inventory.AssetStore, pol policy.Store, rt runtime.Store, signer PolicySigner) *Server {
+// Option customizes the control server.
+type Option func(*Server)
+
+// WithAgentReleasesDir points the server at the read-only release directory
+// (release-index.yaml plus artifacts) used to resolve UpgradeOffer details.
+// Without it, upgrade actions stay pending and no offer is sent.
+func WithAgentReleasesDir(dir string) Option {
+	return func(s *Server) {
+		s.releaseLoader = func() ([]inventory.AgentRelease, error) {
+			return inventory.LoadReleaseIndex(dir)
+		}
+	}
+}
+
+func NewServer(logger *slog.Logger, inv inventory.Store, assets inventory.AssetStore, pol policy.Store, rt runtime.Store, signer PolicySigner, opts ...Option) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{logger: logger, inventory: inv, assets: assets, policies: pol, runtime: rt, signer: signer}
+	s := &Server{
+		logger:       logger,
+		inventory:    inv,
+		assets:       assets,
+		policies:     pol,
+		runtime:      rt,
+		signer:       signer,
+		pushInterval: defaultPushInterval,
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // UnaryInterceptor authenticates unary RPCs with the Agent Bearer token.
@@ -128,6 +165,35 @@ type authenticatedStream struct {
 
 func (s *authenticatedStream) Context() context.Context { return s.ctx }
 
+// sendQueue serializes writes to the gRPC stream. gRPC allows only one
+// concurrent Send; both the receive loop (acks) and the periodic action pusher
+// write to the same stream, so every write goes through this queue.
+type sendQueue struct {
+	stream  agentv1.AgentControlService_ConnectServer
+	mu      sync.Mutex
+	sendErr error
+}
+
+func (q *sendQueue) Send(msg *agentv1.BackendMessage) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.sendErr != nil {
+		return q.sendErr
+	}
+	if err := q.stream.Send(msg); err != nil {
+		q.sendErr = err
+		return err
+	}
+	return nil
+}
+
+// Err returns the first send failure, if any.
+func (q *sendQueue) Err() error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.sendErr
+}
+
 func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error {
 	auth, ok := authContextFrom(stream.Context())
 	if !ok {
@@ -146,19 +212,35 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 		return status.Error(codes.Unauthenticated, "Agent 安装身份不匹配")
 	}
 	inst := auth.Installation
-	if err := stream.Send(&agentv1.BackendMessage{
+	out := &sendQueue{stream: stream}
+	if err := out.Send(&agentv1.BackendMessage{
 		Body: &agentv1.BackendMessage_Welcome{
 			Welcome: &agentv1.AgentWelcome{EndpointId: inst.EndpointID, ServerTimeUnixNano: time.Now().UnixNano()},
 		},
 	}); err != nil {
 		return err
 	}
-	if err := s.deliverPolicy(stream.Context(), stream, inst); err != nil {
+	if err := s.deliverPolicy(stream.Context(), out, inst); err != nil {
 		return err
 	}
-	if err := s.deliverPendingActions(stream.Context(), stream, inst); err != nil {
+	if err := s.deliverPending(stream.Context(), out, inst, hello.Os, hello.Architecture); err != nil {
 		return err
 	}
+
+	// New actions (including upgrades) can be queued while the stream is
+	// established. A lightweight goroutine polls and pushes them; the stream
+	// context and this defer stop it when the stream ends.
+	pushCtx, stopPush := context.WithCancel(stream.Context())
+	var pushWG sync.WaitGroup
+	pushWG.Add(1)
+	go func() {
+		defer pushWG.Done()
+		s.pushPending(pushCtx, out, inst, hello.Os, hello.Architecture)
+	}()
+	defer func() {
+		stopPush()
+		pushWG.Wait()
+	}()
 
 	// Identity was verified at connect time. Revalidate periodically instead
 	// of on every frame: revocation takes effect within revocationCheckInterval
@@ -172,6 +254,9 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 		if err != nil {
 			return err
 		}
+		if sendErr := out.Err(); sendErr != nil {
+			return sendErr
+		}
 		if time.Since(lastRevocationCheck) >= revocationCheckInterval {
 			if _, err := s.inventory.GetAgentInstallationByToken(stream.Context(), auth.TokenHash); err != nil {
 				return status.Error(codes.Unauthenticated, "Agent 令牌已撤销")
@@ -184,7 +269,7 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 				return err
 			}
 		case *agentv1.AgentMessage_Events:
-			if err := s.handleEvents(stream, inst, hello, body.Events); err != nil {
+			if err := s.handleEvents(stream.Context(), out, inst, hello, body.Events); err != nil {
 				return err
 			}
 		case *agentv1.AgentMessage_Capabilities:
@@ -196,7 +281,11 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 				return err
 			}
 		case *agentv1.AgentMessage_ActionResult:
-			if err := s.handleActionResult(stream.Context(), stream, inst, body.ActionResult); err != nil {
+			if err := s.handleActionResult(stream.Context(), inst, body.ActionResult); err != nil {
+				return err
+			}
+		case *agentv1.AgentMessage_UpgradeResult:
+			if err := s.handleUpgradeResult(stream.Context(), inst, body.UpgradeResult); err != nil {
 				return err
 			}
 		}
@@ -207,7 +296,7 @@ func (s *Server) handleHeartbeat(ctx context.Context, inst inventory.AgentInstal
 	return s.inventory.TouchEndpoint(ctx, inst.OrganizationID, inst.EndpointID, inventory.EndpointOnline, hello.AgentVersion)
 }
 
-func (s *Server) handleEvents(stream agentv1.AgentControlService_ConnectServer, inst inventory.AgentInstallation, hello *agentv1.AgentHello, batch *agentv1.RuntimeEventBatch) error {
+func (s *Server) handleEvents(ctx context.Context, out *sendQueue, inst inventory.AgentInstallation, hello *agentv1.AgentHello, batch *agentv1.RuntimeEventBatch) error {
 	events := make([]runtime.Event, 0, len(batch.Events))
 	var maxSeq uint64
 	for _, e := range batch.Events {
@@ -241,14 +330,14 @@ func (s *Server) handleEvents(stream agentv1.AgentControlService_ConnectServer, 
 			maxSeq = e.Sequence
 		}
 	}
-	if _, err := s.runtime.IngestEvents(stream.Context(), inst.OrganizationID, events); err != nil {
+	if _, err := s.runtime.IngestEvents(ctx, inst.OrganizationID, events); err != nil {
 		return err
 	}
 	ack := &agentv1.AgentAck{AcknowledgedThroughSequence: maxSeq}
 	for _, e := range batch.Events {
 		ack.AcceptedEventIds = append(ack.AcceptedEventIds, e.EventId)
 	}
-	return stream.Send(&agentv1.BackendMessage{Body: &agentv1.BackendMessage_Ack{Ack: ack}})
+	return out.Send(&agentv1.BackendMessage{Body: &agentv1.BackendMessage_Ack{Ack: ack}})
 }
 
 // handleAssetSnapshot upserts each observed asset and, for a complete scan,
@@ -375,7 +464,7 @@ func mapPermissionState(s agentv1.PermissionState) string {
 // deliverPolicy sends the latest published policy (if any) as a signed-shape
 // snapshot. First stage does not yet sign snapshots; agents treat the
 // platform TLS channel as the trust boundary and parse only known fields.
-func (s *Server) deliverPolicy(ctx context.Context, stream agentv1.AgentControlService_ConnectServer, inst inventory.AgentInstallation) error {
+func (s *Server) deliverPolicy(ctx context.Context, out *sendQueue, inst inventory.AgentInstallation) error {
 	if s.policies == nil {
 		return nil
 	}
@@ -389,7 +478,7 @@ func (s *Server) deliverPolicy(ctx context.Context, stream agentv1.AgentControlS
 	if s.signer != nil {
 		signature = s.signer.Sign(payload)
 	}
-	return stream.Send(&agentv1.BackendMessage{
+	return out.Send(&agentv1.BackendMessage{
 		Body: &agentv1.BackendMessage_Policy{Policy: &agentv1.PolicySnapshot{
 			PolicyVersion:     version,
 			Revision:          version,
@@ -406,8 +495,36 @@ func policySignPayload(version string, expiresAtUnixNano int64, yaml []byte) []b
 	return []byte(fmt.Sprintf("axivow-policy\n%s\n%d\n", version, expiresAtUnixNano) + string(yaml))
 }
 
-// deliverPendingActions sends queued endpoint actions as idempotent commands.
-func (s *Server) deliverPendingActions(ctx context.Context, stream agentv1.AgentControlService_ConnectServer, inst inventory.AgentInstallation) error {
+// pushPending polls pending endpoint actions at a fixed interval and pushes
+// them over the established stream. It stops when ctx is cancelled (stream
+// closed) or after a stream send fails.
+func (s *Server) pushPending(ctx context.Context, out *sendQueue, inst inventory.AgentInstallation, osName, arch string) {
+	interval := s.pushInterval
+	if interval <= 0 {
+		interval = defaultPushInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := s.deliverPending(ctx, out, inst, osName, arch); err != nil {
+				if out.Err() != nil {
+					return
+				}
+				s.logger.Warn("推送待执行端点动作失败", "endpoint_id", inst.EndpointID, "error", err)
+			}
+		}
+	}
+}
+
+// deliverPending sends queued endpoint actions as idempotent commands and
+// pending upgrade actions as UpgradeOffer frames. An upgrade action without a
+// matching release artifact for the Agent's OS/arch is left pending so it
+// remains visible for querying and retry.
+func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst inventory.AgentInstallation, osName, arch string) error {
 	if s.runtime == nil {
 		return nil
 	}
@@ -415,7 +532,40 @@ func (s *Server) deliverPendingActions(ctx context.Context, stream agentv1.Agent
 	if err != nil {
 		return err
 	}
+	var releases []inventory.AgentRelease
+	releasesLoaded := false
 	for _, a := range actions {
+		if a.Type == "upgrade" {
+			if s.releaseLoader == nil {
+				continue
+			}
+			if !releasesLoaded {
+				releases, err = s.releaseLoader()
+				if err != nil {
+					return err
+				}
+				releasesLoaded = true
+			}
+			release, ok := inventory.FindRelease(releases, a.Reason, osName, arch)
+			if !ok {
+				continue
+			}
+			offer := &agentv1.UpgradeOffer{
+				JobId:            a.ID,
+				Version:          release.Version,
+				Os:               release.OS,
+				Architecture:     release.Arch,
+				ArtifactSha256:   release.FileSHA256,
+				DeadlineUnixNano: time.Now().Add(upgradeOfferTTL).UnixNano(),
+			}
+			if err := out.Send(&agentv1.BackendMessage{Body: &agentv1.BackendMessage_UpgradeOffer{UpgradeOffer: offer}}); err != nil {
+				return err
+			}
+			if err := s.runtime.MarkActionDelivered(ctx, inst.OrganizationID, a.ID); err != nil {
+				return err
+			}
+			continue
+		}
 		action := agentv1.ControlAction_CONTROL_ACTION_UNSPECIFIED
 		switch a.Type {
 		case "kill_switch":
@@ -425,7 +575,7 @@ func (s *Server) deliverPendingActions(ctx context.Context, stream agentv1.Agent
 		case "recover":
 			action = agentv1.ControlAction_CONTROL_ACTION_RECOVER
 		default:
-			continue // upgrade 由 UpgradeOffer 通道处理，此项跳过
+			continue
 		}
 		cmd := &agentv1.ControlCommand{
 			CommandId:  a.ID,
@@ -434,7 +584,7 @@ func (s *Server) deliverPendingActions(ctx context.Context, stream agentv1.Agent
 			TargetId:   a.TargetID,
 			Reason:     a.Reason,
 		}
-		if err := stream.Send(&agentv1.BackendMessage{Body: &agentv1.BackendMessage_Command{Command: cmd}}); err != nil {
+		if err := out.Send(&agentv1.BackendMessage{Body: &agentv1.BackendMessage_Command{Command: cmd}}); err != nil {
 			return err
 		}
 		if err := s.runtime.MarkActionDelivered(ctx, inst.OrganizationID, a.ID); err != nil {
@@ -444,30 +594,123 @@ func (s *Server) deliverPendingActions(ctx context.Context, stream agentv1.Agent
 	return nil
 }
 
+// mapActionResultStatus maps the Agent-reported ActionResult status. An
+// unspecified status is not evidence of an outcome and is ignored.
+func mapActionResultStatus(s agentv1.ActionStatus) (runtime.ActionStatus, bool) {
+	switch s {
+	case agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED:
+		return runtime.ActionAcknowledged, true
+	case agentv1.ActionStatus_ACTION_STATUS_EXECUTING:
+		return runtime.ActionExecuting, true
+	case agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED:
+		return runtime.ActionSucceeded, true
+	case agentv1.ActionStatus_ACTION_STATUS_FAILED:
+		return runtime.ActionFailed, true
+	case agentv1.ActionStatus_ACTION_STATUS_UNSUPPORTED:
+		return runtime.ActionUnsupported, true
+	case agentv1.ActionStatus_ACTION_STATUS_RECOVERED:
+		return runtime.ActionRecovered, true
+	default:
+		return "", false
+	}
+}
+
+// mapUpgradeOutcome maps an Agent-reported upgrade outcome to the terminal
+// control-action status. Intermediate stages carry no outcome and are ignored.
+func mapUpgradeOutcome(outcome agentv1.UpgradeOutcome) (runtime.ActionStatus, bool) {
+	switch outcome {
+	case agentv1.UpgradeOutcome_UPGRADE_OUTCOME_SUCCEEDED:
+		return runtime.ActionSucceeded, true
+	case agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED:
+		return runtime.ActionFailed, true
+	case agentv1.UpgradeOutcome_UPGRADE_OUTCOME_ROLLED_BACK:
+		return runtime.ActionRolledBack, true
+	case agentv1.UpgradeOutcome_UPGRADE_OUTCOME_EXPIRED:
+		return runtime.ActionExpired, true
+	default:
+		return "", false
+	}
+}
+
 // handleActionResult records the agent-reported outcome. A command is never
-// marked succeeded unless the agent reports SUCCEEDED.
-func (s *Server) handleActionResult(ctx context.Context, stream agentv1.AgentControlService_ConnectServer, inst inventory.AgentInstallation, result *agentv1.ActionResult) error {
-	if result == nil || result.CommandId == "" {
+// marked succeeded unless the agent reports SUCCEEDED, and an uninstall only
+// moves the endpoint to uninstalled after that explicit confirmation.
+func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentInstallation, result *agentv1.ActionResult) error {
+	if result == nil || result.CommandId == "" || s.runtime == nil {
 		return nil
 	}
-	var status runtime.ActionStatus
-	switch result.Status {
-	case agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED:
-		status = runtime.ActionAcknowledged
-	case agentv1.ActionStatus_ACTION_STATUS_EXECUTING:
-		status = runtime.ActionExecuting
-	case agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED:
-		status = runtime.ActionSucceeded
-	case agentv1.ActionStatus_ACTION_STATUS_FAILED:
-		status = runtime.ActionFailed
-	case agentv1.ActionStatus_ACTION_STATUS_UNSUPPORTED:
-		status = runtime.ActionUnsupported
-	case agentv1.ActionStatus_ACTION_STATUS_RECOVERED:
-		status = runtime.ActionRecovered
-	default:
-		status = runtime.ActionAcknowledged
+	status, ok := mapActionResultStatus(result.Status)
+	if !ok {
+		return nil
 	}
-	_, err := s.runtime.UpdateActionStatus(ctx, inst.OrganizationID, result.CommandId, status, result.Reason)
+	action, err := s.runtime.GetAction(ctx, inst.OrganizationID, result.CommandId)
+	if errors.Is(err, runtime.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// An Agent may only report on actions assigned to its own endpoint.
+	if action.TargetType != "endpoint" || action.TargetID != inst.EndpointID {
+		return nil
+	}
+	// Upgrades report through UpgradeResult; an ActionResult is not a valid
+	// success channel for them.
+	if action.Type == "upgrade" {
+		return nil
+	}
+	if _, err := s.runtime.UpdateActionStatus(ctx, inst.OrganizationID, action.ID, status, result.Reason); err != nil {
+		return err
+	}
+	if action.Type != "uninstall" || s.inventory == nil {
+		return nil
+	}
+	switch result.Status {
+	case agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED:
+		// SetEndpointStatus also clears the installation token for uninstalled
+		// endpoints, so a removed Agent cannot authenticate again.
+		return s.inventory.SetEndpointStatus(ctx, inst.OrganizationID, inst.EndpointID, inventory.EndpointUninstalled)
+	case agentv1.ActionStatus_ACTION_STATUS_FAILED:
+		// Partial cleanup is recoverable and must never be shown as uninstalled.
+		target := inventory.EndpointUninstallFailed
+		if uninstallPartiallyFailed(result.Reason) {
+			target = inventory.EndpointUninstallPartial
+		}
+		return s.inventory.SetEndpointStatus(ctx, inst.OrganizationID, inst.EndpointID, target)
+	default:
+		// acknowledged/executing/unsupported keep the current endpoint state.
+		return nil
+	}
+}
+
+// uninstallPartiallyFailed reports whether a failed uninstall removed only
+// part of the Axivow-owned components and can be retried from the endpoint.
+func uninstallPartiallyFailed(reason string) bool {
+	return strings.Contains(strings.ToLower(reason), "partial")
+}
+
+// handleUpgradeResult records the Agent-reported upgrade outcome. Only an
+// explicit SUCCEEDED result marks the upgrade action succeeded; rolled back
+// and expired outcomes are terminal but distinct from success.
+func (s *Server) handleUpgradeResult(ctx context.Context, inst inventory.AgentInstallation, result *agentv1.UpgradeResult) error {
+	if result == nil || result.JobId == "" || s.runtime == nil {
+		return nil
+	}
+	status, ok := mapUpgradeOutcome(result.Outcome)
+	if !ok {
+		return nil
+	}
+	action, err := s.runtime.GetAction(ctx, inst.OrganizationID, result.JobId)
+	if errors.Is(err, runtime.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if action.Type != "upgrade" || action.TargetType != "endpoint" || action.TargetID != inst.EndpointID {
+		return nil
+	}
+	_, err = s.runtime.UpdateActionStatus(ctx, inst.OrganizationID, action.ID, status, result.Reason)
 	return err
 }
 

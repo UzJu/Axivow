@@ -188,6 +188,14 @@ RETURNING id`, orgID, assetID, version.Version, version.ContentHash, version.Con
 		return err
 	}
 
+	// 内容可能先于快照上传：快照入库后把同哈希的 Skill 内容回填到资产版本。
+	if _, err := tx.Exec(ctx, `
+UPDATE skill_contents SET asset_version_id = $1
+WHERE organization_id = $2 AND sha256 = $3 AND asset_version_id IS NULL`,
+		versionID, orgID, version.ContentHash); err != nil {
+		return err
+	}
+
 	_, err = tx.Exec(ctx, `
 INSERT INTO endpoint_asset_observations
   (organization_id, endpoint_id, asset_id, asset_version_id, source_scope, source_key, source_path, permission_state, state, first_seen_at, last_seen_at)
