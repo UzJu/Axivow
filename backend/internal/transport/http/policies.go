@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 
@@ -212,16 +213,20 @@ func parsePolicy(text string) (policyDocument, error) {
 	if doc.Spec.Mode != string(policy.ModeObserve) && doc.Spec.Mode != string(policy.ModeBlock) {
 		return doc, errors.New("spec.mode 必须是 observe 或 block")
 	}
-	synchronous := map[string]bool{"UserPromptSubmit": true, "PreToolUse": true}
+	synchronous := map[string]bool{"UserPromptSubmit": true, "PreToolUse": true, "PermissionRequest": true}
 	for _, r := range doc.Spec.Rules {
 		switch r.Then.Action {
 		case "deny":
 			if doc.Spec.Mode == string(policy.ModeBlock) && !synchronous[r.When.Event] {
-				return doc, errors.New("规则 " + r.ID + " 的 Block 事件不受同步控制点支持；仅允许 UserPromptSubmit / PreToolUse")
+				return doc, errors.New("规则 " + r.ID + " 的 Block 事件不受同步控制点支持；仅允许 UserPromptSubmit / PreToolUse / PermissionRequest")
 			}
 		case "redact":
-			// 首阶段没有已验证的可改写控制点：拒绝而非静默降级。
-			return doc, errors.New("规则 " + r.ID + " 使用 redact，但当前控制点不支持改写；请改用 deny")
+			if r.When.Event != "PreToolUse" {
+				return doc, errors.New("规则 " + r.ID + " 的改写仅支持 PreToolUse")
+			}
+			if r.When.Field != "" && !strings.HasPrefix(r.When.Field, "tool_input") {
+				return doc, errors.New("规则 " + r.ID + " 的改写字段 " + r.When.Field + " 必须以 tool_input 开头")
+			}
 		default:
 			return doc, errors.New("规则 " + r.ID + " 的 action 无效")
 		}

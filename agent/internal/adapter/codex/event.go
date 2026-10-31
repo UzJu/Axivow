@@ -61,8 +61,8 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
 	coverage = truncateToolResponse(fields, coverage)
 	sessionID, sessionSource := sessionIdentity(e)
-	// 记录产生事件的进程，供按会话的 Kill Switch 校验 PID；产品维度由 Task 8 扩展。
-	_ = runtime.RecordSessionPID(spoolPath, sessionID, os.Getpid())
+	// 记录产生事件的进程，供按会话的 Kill Switch 沿 PPID 解析真正的 Codex 客户端。
+	_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, os.Getpid(), runtime.PIDKindHook)
 
 	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), raw)
 	if !ok {
@@ -87,7 +87,11 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		Coverage:        coverage,
 		ObservedAt:      now,
 	}
-	_ = runtime.AppendEventRecord(spoolPath, obs)
+	// 只有观测事件真正写入 spool 后才刷新运行状态；写入失败不产生“已收到
+	// 事件”的证据。状态文件缺失/损坏时刷新自身 fail-open。
+	if err := runtime.AppendEventRecord(spoolPath, obs); err == nil {
+		refreshRuntimeHookEvent()
+	}
 	if d.RuleID == "" {
 		return
 	}

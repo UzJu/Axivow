@@ -1,414 +1,332 @@
-import type { ProColumns } from '@ant-design/pro-components';
-import { ProTable } from '@ant-design/pro-components';
 import {
-  Alert,
-  Badge,
+  InfoCircleOutlined,
+  SafetyCertificateOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
+import {
   Button,
-  Descriptions,
-  Drawer,
-  Empty,
-  Space,
+  DatePicker,
+  Input,
+  Pagination,
+  Popover,
+  Select,
+  Skeleton,
   Tag,
-  Typography,
 } from 'antd';
-import dayjs from 'dayjs';
-import { useMemo, useState } from 'react';
+import dayjs, { type Dayjs } from 'dayjs';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
-  SensitiveDetection,
   SensitiveEvent,
+  SensitiveEventPage,
 } from '@/services/ant-design-pro/api';
 import { listSensitiveEvents } from '@/services/ant-design-pro/api';
+import SensitiveEventDrawer from './detail-drawer';
+import { categoryColor, categoryTone, InlineExcerpt } from './shared';
 import './style.less';
 
-type TableParams = {
-  current?: number;
-  pageSize?: number;
+const { RangePicker } = DatePicker;
+
+type AppliedFilters = {
   q?: string;
   category?: string;
   event?: string;
   action?: 'applied' | 'detected';
-  endpoint_id?: string;
-  time_range?: [string, string];
+  from?: string;
+  to?: string;
 };
 
-const categoryColor = (category: string) => {
-  if (category.startsWith('secret.')) return 'red';
-  if (category.startsWith('credential.')) return 'volcano';
-  if (category.startsWith('pii.')) return 'geekblue';
-  return 'purple';
+const emptyPage: SensitiveEventPage = {
+  items: [],
+  total: 0,
+  limit: 20,
+  offset: 0,
+  facets: { categories: [], actions: [] },
 };
-
-/**
- * 将脱敏占位符渲染成醒目标记，其余文本保持普通上下文。原文已被端点不可逆
- * 替换，这里展示的是安全事件中唯一允许保留的上下文。
- */
-function RedactedText({ text }: { text: string }) {
-  let offset = 0;
-  const parts = text.split(/(\[已脱敏:[^\]]+\])/g).map((part) => {
-    const key = `${offset}:${part.length}`;
-    offset += part.length;
-    return { part, key };
-  });
-  return (
-    <Typography.Paragraph className="sensitive-excerpt">
-      {parts.map(({ part, key }) => {
-        const match = part.match(/^\[已脱敏:([^\]]+)\]$/);
-        if (match) {
-          return (
-            <Tag key={key} color="red" bordered={false}>
-              已脱敏 · {match[1]}
-            </Tag>
-          );
-        }
-        return <span key={key}>{part}</span>;
-      })}
-    </Typography.Paragraph>
-  );
-}
-
-function HitFields({ detections }: { detections: SensitiveDetection[] }) {
-  if (!detections.length) {
-    return (
-      <Typography.Text type="secondary">
-        该事件只上报了分类，没有字段级详情
-      </Typography.Text>
-    );
-  }
-  return (
-    <Space wrap size={[6, 6]}>
-      {detections.map((item) => (
-        <Tag
-          key={`${item.field}-${item.category}`}
-          color={categoryColor(item.category)}
-        >
-          {item.field || '未知字段'} · {item.category}
-          {item.count > 1 ? ` ×${item.count}` : ''}
-        </Tag>
-      ))}
-    </Space>
-  );
-}
 
 export default function SensitiveEventsPage() {
+  const [data, setData] = useState<SensitiveEventPage>(emptyPage);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [filters, setFilters] = useState<AppliedFilters>({});
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [qDraft, setQDraft] = useState('');
+  const [eventDraft, setEventDraft] = useState('');
+  const [categoryDraft, setCategoryDraft] = useState<string>();
+  const [actionDraft, setActionDraft] = useState<'applied' | 'detected'>();
+  const [rangeDraft, setRangeDraft] = useState<[Dayjs, Dayjs] | null>(null);
   const [selected, setSelected] = useState<SensitiveEvent | null>(null);
+  const requestId = useRef(0);
 
-  const columns: ProColumns<SensitiveEvent>[] = [
-    {
-      title: '时间范围',
-      dataIndex: 'time_range',
-      valueType: 'dateTimeRange',
-      hideInTable: true,
-    },
-    {
-      title: '关键词',
-      dataIndex: 'q',
-      hideInTable: true,
-      fieldProps: { placeholder: '主机名、会话 ID 或事件名' },
-    },
-    {
-      title: '终端 ID',
-      dataIndex: 'endpoint_id',
-      hideInTable: true,
-      fieldProps: { placeholder: '精确匹配 endpoint_id' },
-    },
-    {
-      title: '数据分类',
-      dataIndex: 'category',
-      hideInTable: true,
-      fieldProps: { placeholder: '如 pii.phone' },
-    },
-    {
-      title: '事件名',
-      dataIndex: 'event',
-      hideInTable: true,
-      fieldProps: { placeholder: '如 UserPromptSubmit' },
-    },
-    {
-      title: '策略动作',
-      dataIndex: 'action',
-      hideInTable: true,
-      valueType: 'select',
-      valueEnum: {
-        applied: { text: '改写已执行' },
-        detected: { text: '仅检测' },
-      },
-    },
-    {
-      title: '发生时间',
-      dataIndex: 'observed_at',
-      valueType: 'dateTime',
-      width: 170,
-      search: false,
-      render: (_, r) => (
-        <Typography.Text className="sensitive-time">
-          {dayjs(r.observed_at).format('MM-DD HH:mm:ss')}
-        </Typography.Text>
-      ),
-    },
-    {
-      title: '终端',
-      dataIndex: 'hostname',
-      width: 180,
-      search: false,
-      render: (_, r) => (
-        <Space orientation="vertical" size={0}>
-          <Typography.Text
-            ellipsis={{ tooltip: r.hostname }}
-            style={{ maxWidth: 170 }}
-          >
-            {r.hostname || '未知终端'}
-          </Typography.Text>
-          <Typography.Text type="secondary" className="sensitive-mono">
-            {r.endpoint_id?.slice(0, 8)}
-          </Typography.Text>
-        </Space>
-      ),
-    },
-    {
-      title: 'Agent',
-      dataIndex: 'agent_product',
-      width: 110,
-      search: false,
-      render: (_, r) => <Tag>{r.agent_product || '—'}</Tag>,
-    },
-    {
-      title: '事件',
-      dataIndex: 'native_event_name',
-      width: 190,
-      search: false,
-      render: (_, r) => (
-        <Typography.Text code>{r.native_event_name}</Typography.Text>
-      ),
-    },
-    {
-      title: '命中分类',
-      dataIndex: 'categories',
-      search: false,
-      render: (_, r) =>
-        r.categories.length ? (
-          <Space wrap size={[4, 4]}>
-            {r.categories.map((category) => (
-              <Tag
-                key={category}
-                color={categoryColor(category)}
-                bordered={false}
-              >
-                {category}
-              </Tag>
-            ))}
-          </Space>
-        ) : (
-          <Typography.Text type="secondary">未知</Typography.Text>
-        ),
-    },
-    {
-      title: '命中字段',
-      dataIndex: 'detections',
-      width: 140,
-      search: false,
-      render: (_, r) => {
-        const fields = Array.from(
-          new Set(r.detections.map((item) => item.field).filter(Boolean)),
-        );
-        if (!fields.length) {
-          return <Typography.Text type="secondary">—</Typography.Text>;
-        }
-        return (
-          <Space orientation="vertical" size={0}>
-            <Typography.Text
-              ellipsis={{ tooltip: fields.join(', ') }}
-              style={{ maxWidth: 130 }}
-            >
-              {fields.join(', ')}
-            </Typography.Text>
-            <Typography.Text type="secondary" className="sensitive-mono">
-              {r.detections.reduce((sum, item) => sum + item.count, 0)} 处
-            </Typography.Text>
-          </Space>
-        );
-      },
-    },
-    {
-      title: '结果',
-      dataIndex: 'applied',
-      width: 150,
-      search: false,
-      render: (_, r) => (
-        <Space orientation="vertical" size={2}>
-          <Tag color={r.applied ? 'red' : 'blue'}>
-            {r.applied ? '改写已执行' : '仅检测'}
-          </Tag>
-          <Badge
-            status={r.scrubbed ? 'success' : 'default'}
-            text={r.scrubbed ? '已脱敏上报' : '未脱敏'}
-          />
-        </Space>
-      ),
-    },
-    {
-      title: '',
-      valueType: 'option',
-      width: 90,
-      render: (_, r) => [
-        <Button
-          key="detail"
-          type="link"
-          size="small"
-          onClick={() => setSelected(r)}
-        >
-          详情
-        </Button>,
-      ],
-    },
-  ];
+  const load = useCallback(async () => {
+    const id = ++requestId.current;
+    setLoading(true);
+    try {
+      const result = await listSensitiveEvents({
+        ...filters,
+        page,
+        page_size: pageSize,
+      });
+      if (id !== requestId.current) return;
+      setData(result);
+      setError(null);
+    } catch (err) {
+      if (id !== requestId.current) return;
+      setError(err instanceof Error ? err.message : '加载敏感数据事件失败');
+    } finally {
+      if (id === requestId.current) setLoading(false);
+    }
+  }, [filters, page, pageSize]);
 
-  const detections = useMemo(() => selected?.detections ?? [], [selected]);
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const applyFilters = () => {
+    const next: AppliedFilters = {};
+    if (qDraft.trim()) next.q = qDraft.trim();
+    if (eventDraft.trim()) next.event = eventDraft.trim();
+    if (categoryDraft) next.category = categoryDraft;
+    if (actionDraft) next.action = actionDraft;
+    if (rangeDraft) {
+      next.from = rangeDraft[0].toISOString();
+      next.to = rangeDraft[1].toISOString();
+    }
+    setPage(1);
+    setFilters(next);
+  };
+
+  const reset = () => {
+    setQDraft('');
+    setEventDraft('');
+    setCategoryDraft(undefined);
+    setActionDraft(undefined);
+    setRangeDraft(null);
+    setPage(1);
+    setFilters({});
+  };
+
+  const hasFilters =
+    Boolean(filters.q) ||
+    Boolean(filters.event) ||
+    Boolean(filters.category) ||
+    Boolean(filters.action) ||
+    Boolean(filters.from);
+
+  const rewriteCount =
+    data.facets.actions.find((item) => item.value === 'applied')?.count ?? 0;
+  const categoryCount = data.facets.categories.length;
+  const categoryOptions = data.facets.categories.map((item) => ({
+    value: item.value,
+    label: `${item.value} · ${item.count}`,
+  }));
+
+  const rows = data.items;
 
   return (
-    <>
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        title="命中事实不等于告警，也不等于阻断"
-        description="这里列出识别命中并在离开端点前脱敏的运行时事件。原始值已被不可逆替换，详情中看到的是脱敏后的字段与上下文；未出现的字段不代表未被检查，覆盖缺口见会话详情。"
-      />
-      <ProTable<SensitiveEvent>
-        headerTitle="敏感数据事件"
-        rowKey="event_id"
-        columns={columns}
-        search={{ labelWidth: 'auto', defaultCollapsed: false }}
-        options={false}
-        scroll={{ x: 1380 }}
-        pagination={{
-          defaultPageSize: 20,
-          showSizeChanger: true,
-          showTotal: (total) => `共 ${total} 条命中`,
-        }}
-        request={async (params) => {
-          const values = params as TableParams;
-          const data = await listSensitiveEvents({
-            q: values.q,
-            category: values.category,
-            event: values.event,
-            action: values.action,
-            endpoint_id: values.endpoint_id,
-            from: values.time_range?.[0]
-              ? dayjs(values.time_range[0]).toISOString()
-              : undefined,
-            to: values.time_range?.[1]
-              ? dayjs(values.time_range[1]).toISOString()
-              : undefined,
-            page: values.current,
-            page_size: values.pageSize,
-          });
-          return {
-            data: data.items ?? [],
-            total: data.total ?? 0,
-            success: true,
-          };
-        }}
-        toolBarRender={false}
-      />
-
-      <Drawer
-        open={Boolean(selected)}
-        width={720}
-        onClose={() => setSelected(null)}
-        title={
-          <Space>
-            <span>敏感数据命中</span>
-            {selected?.categories.slice(0, 2).map((category) => (
-              <Tag key={category} color={categoryColor(category)}>
-                {category}
-              </Tag>
-            ))}
-          </Space>
-        }
-      >
-        {selected ? (
-          <Space orientation="vertical" size={20} style={{ width: '100%' }}>
-            <Descriptions column={2} size="small" bordered>
-              <Descriptions.Item label="发生时间">
-                {dayjs(selected.observed_at).format('YYYY-MM-DD HH:mm:ss')}
-              </Descriptions.Item>
-              <Descriptions.Item label="终端">
-                {selected.hostname || selected.endpoint_id}
-              </Descriptions.Item>
-              <Descriptions.Item label="Agent">
-                {selected.agent_product || '—'}
-              </Descriptions.Item>
-              <Descriptions.Item label="原生事件">
-                <Typography.Text code>
-                  {selected.native_event_name}
-                </Typography.Text>
-              </Descriptions.Item>
-              <Descriptions.Item label="会话" span={2}>
-                {selected.session_id ? (
-                  <Typography.Text code copyable>
-                    {selected.session_id}
-                  </Typography.Text>
-                ) : (
-                  '未关联'
-                )}
-              </Descriptions.Item>
-              <Descriptions.Item label="策略结果" span={2}>
-                <Space wrap>
-                  <Tag color={selected.applied ? 'red' : 'blue'}>
-                    {selected.applied ? '改写已执行' : '仅检测'}
-                  </Tag>
-                  <Tag color={selected.scrubbed ? 'green' : 'default'}>
-                    {selected.scrubbed ? '上报前已脱敏' : '未确认脱敏'}
-                  </Tag>
-                </Space>
-              </Descriptions.Item>
-            </Descriptions>
-
-            <div>
-              <Typography.Title level={5}>命中字段</Typography.Title>
-              <HitFields detections={detections} />
-            </div>
-
-            <div>
-              <Typography.Title level={5}>脱敏内容片段</Typography.Title>
-              {selected.excerpts.length ? (
-                <Space
-                  orientation="vertical"
-                  size={12}
-                  style={{ width: '100%' }}
-                >
-                  {selected.excerpts.map((excerpt) => (
-                    <div
-                      key={`${excerpt.field}-${excerpt.text.slice(0, 24)}`}
-                      className="sensitive-excerpt-card"
-                    >
-                      <Typography.Text
-                        type="secondary"
-                        className="sensitive-mono"
-                      >
-                        {excerpt.field || '事件内容'}
-                      </Typography.Text>
-                      <RedactedText text={excerpt.text} />
-                    </div>
-                  ))}
-                </Space>
-              ) : (
-                <Empty
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description="该事件没有可展示的脱敏片段（旧版 Agent 只上报了分类）"
-                />
-              )}
-            </div>
-
-            <Alert
-              type="warning"
-              showIcon
-              title="原文不可恢复"
-              description="敏感值在端点离开前已被替换为分类占位符，控制台只能看到脱敏后的上下文。需要原文时请通过受控的 Skill/AI BOM 内容流程获取，而不是事件流。"
+    <div className="dlp-page">
+      <header className="dlp-head">
+        <div className="dlp-head__title">
+          <h1>敏感数据事件</h1>
+          <Popover
+            content="命中事实不等于告警或阻断。原始值已在端点脱敏；未出现的字段不等于未检查。"
+            trigger="click"
+            placement="bottomLeft"
+          >
+            <Button
+              type="text"
+              size="small"
+              icon={<InfoCircleOutlined />}
+              aria-label="判定口径"
             />
-          </Space>
-        ) : null}
-      </Drawer>
-    </>
+          </Popover>
+        </div>
+        <div className="dlp-head__stats">
+          <span>
+            <b>{data.total}</b> 命中
+          </span>
+          <span>
+            <b>{rewriteCount}</b> 改写
+          </span>
+          <span>
+            <b>{categoryCount}</b> 分类
+          </span>
+        </div>
+      </header>
+
+      <section className="dlp-toolbar" aria-label="筛选敏感数据事件">
+        <div className="dlp-toolbar__row">
+          <Input
+            allowClear
+            prefix={<SearchOutlined />}
+            placeholder="搜索主机、会话或事件"
+            value={qDraft}
+            onChange={(event) => setQDraft(event.target.value)}
+            onPressEnter={applyFilters}
+            className="dlp-toolbar__search"
+          />
+          <RangePicker
+            showTime
+            value={rangeDraft}
+            onChange={(value) =>
+              setRangeDraft(
+                value?.[0] && value[1] ? [value[0], value[1]] : null,
+              )
+            }
+            className="dlp-toolbar__range"
+          />
+          <Button type="primary" onClick={applyFilters}>
+            查询
+          </Button>
+        </div>
+        <div className="dlp-toolbar__row dlp-toolbar__row--secondary">
+          <Select
+            allowClear
+            value={categoryDraft}
+            placeholder="数据分类"
+            options={categoryOptions}
+            onChange={setCategoryDraft}
+            className="dlp-toolbar__select"
+            notFoundContent="暂无分类"
+          />
+          <Select
+            allowClear
+            value={actionDraft}
+            placeholder="策略动作"
+            options={[
+              { value: 'detected', label: '仅检测' },
+              { value: 'applied', label: '改写已执行' },
+            ]}
+            onChange={setActionDraft}
+            className="dlp-toolbar__select dlp-toolbar__select--short"
+          />
+          <Input
+            allowClear
+            value={eventDraft}
+            placeholder="事件名，如 prompt.attachment"
+            onChange={(event) => setEventDraft(event.target.value)}
+            onPressEnter={applyFilters}
+            className="dlp-toolbar__event"
+          />
+          {hasFilters ? (
+            <Button type="text" onClick={reset}>
+              清除筛选
+            </Button>
+          ) : null}
+        </div>
+      </section>
+
+      {error ? (
+        <div className="dlp-error">
+          <strong>无法加载敏感数据事件</strong>
+          <span>{error}</span>
+          <Button size="small" onClick={load}>
+            重试
+          </Button>
+        </div>
+      ) : (
+        <section className="dlp-ledger" aria-busy={loading}>
+          <div className="dlp-ledger__head" aria-hidden="true">
+            <span>时间</span>
+            <span>事件</span>
+            <span>结果</span>
+          </div>
+          {loading && rows.length === 0 ? (
+            <div className="dlp-skeleton">
+              {[0, 1, 2, 3].map((key) => (
+                <Skeleton key={key} active paragraph={{ rows: 1 }} />
+              ))}
+            </div>
+          ) : rows.length === 0 ? (
+            <div className="dlp-empty">
+              <SafetyCertificateOutlined />
+              <h3>没有命中</h3>
+              <p>调整筛选条件，或到会话详情查看覆盖范围。</p>
+              {hasFilters ? <Button onClick={reset}>清除筛选</Button> : null}
+            </div>
+          ) : (
+            <div className={loading ? 'dlp-rows is-loading' : 'dlp-rows'}>
+              {rows.map((item) => (
+                <button
+                  key={item.event_id}
+                  type="button"
+                  className={`dlp-row dlp-row--${categoryTone(item.categories[0])}`}
+                  onClick={() => setSelected(item)}
+                >
+                  <span className="dlp-row__time">
+                    <strong>
+                      {dayjs(item.observed_at).format('HH:mm:ss')}
+                    </strong>
+                    <span>{dayjs(item.observed_at).format('MM-DD')}</span>
+                  </span>
+                  <span className="dlp-row__body">
+                    <span className="dlp-row__meta">
+                      <span className="dlp-event">
+                        {item.native_event_name}
+                      </span>
+                      <span className="dlp-host">
+                        {item.hostname || item.endpoint_id}
+                      </span>
+                      {item.session_id ? (
+                        <span className="dlp-session">
+                          {item.session_id.slice(0, 8)}
+                        </span>
+                      ) : null}
+                    </span>
+                    <InlineExcerpt excerpt={item.excerpts[0]} />
+                  </span>
+                  <span className="dlp-row__result">
+                    <span className="dlp-cats">
+                      {item.categories.slice(0, 3).map((category) => (
+                        <Tag
+                          key={category}
+                          color={categoryColor(category)}
+                          variant="filled"
+                        >
+                          {category}
+                        </Tag>
+                      ))}
+                    </span>
+                    <span
+                      className={`dlp-state ${
+                        item.applied ? 'is-rewrite' : 'is-detect'
+                      }`}
+                    >
+                      <i />
+                      {item.applied ? '改写已执行' : '仅检测'}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <footer className="dlp-pager">
+            <span>{data.total} 条</span>
+            <Pagination
+              size="small"
+              current={page}
+              pageSize={pageSize}
+              total={data.total}
+              showSizeChanger
+              pageSizeOptions={[10, 20, 50]}
+              onChange={(nextPage, nextSize) => {
+                if (nextSize !== pageSize) {
+                  setPageSize(nextSize);
+                  setPage(1);
+                  return;
+                }
+                setPage(nextPage);
+              }}
+            />
+          </footer>
+        </section>
+      )}
+
+      <SensitiveEventDrawer
+        event={selected}
+        onClose={() => setSelected(null)}
+      />
+    </div>
   );
 }

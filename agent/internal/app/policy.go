@@ -26,6 +26,7 @@ func (a *App) applyPolicy(version string, expiresAtUnixNano int64, policyYAML, s
 	if err := agentruntime.SavePolicy(a.config.PolicyCachePath(), policy); err != nil {
 		return err
 	}
+	a.cacheDetectors(policy)
 	if a.client != nil {
 		a.client.SetPolicyVersion(version)
 	}

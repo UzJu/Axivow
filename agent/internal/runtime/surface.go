@@ -21,6 +21,12 @@ func DetectSurfaceFor(product string) string {
 		return detectClaudeCodeSurface()
 	case "codex":
 		return detectCodexSurface()
+	case "openclaw":
+		// OpenClaw 的 Gateway、CLI、Desktop 与 node 在 hook 层没有已实机验证的
+		// 区分信号；不以 Gateway 的能力代表全部客户端表面，统一返回 unknown。
+		return "unknown"
+	case "qoder", "qoder-cn":
+		return detectQoderSurface()
 	default:
 		return "unknown"
 	}
@@ -50,6 +56,16 @@ func detectClaudeCodeSurface() string {
 // TERM_PROGRAM=vscode 表示 hook 可能由嵌入 IDE 的终端触发，该表面未验证，
 // 因此返回 unknown 而不是 cli。
 func detectCodexSurface() string {
+	if os.Getenv("TERM_PROGRAM") == "vscode" {
+		return "unknown"
+	}
+	return "cli"
+}
+
+// detectQoderSurface 只承认已验证的 CLI 表面。Qoder GUI/IDE 声称与 CLI hooks
+// 兼容但本 adapter 未覆盖；嵌入式终端信号出现时返回 unknown，不以 CLI 能力
+// 代表 GUI 表面。
+func detectQoderSurface() string {
 	if os.Getenv("TERM_PROGRAM") == "vscode" {
 		return "unknown"
 	}

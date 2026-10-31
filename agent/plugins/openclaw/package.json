@@ -1,0 +1,22 @@
+{
+  "name": "openclaw-plugin-axivow-security",
+  "version": "0.1.0",
+  "description": "Axivow OpenClaw bridge plugin",
+  "type": "module",
+  "private": true,
+  "files": [
+    "openclaw.plugin.json",
+    "index.js"
+  ],
+  "openclaw": {
+    "extensions": [
+      "./index.js"
+    ],
+    "compat": {
+      "pluginApi": ">=2026.10.9"
+    },
+    "build": {
+      "openclawVersion": "2026.10.9"
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "schema": "axivow.openclaw.bridge/v1",
+  "event_name": "subagent_ended",
+  "gateway_version": "2026.10.9",
+  "plugin_version": "0.1.0",
+  "received_at_ms": 1761912346200,
+  "event": {
+    "targetSessionKey": "agent:main:subagent:fixture",
+    "targetKind": "subagent",
+    "reason": "completed",
+    "outcome": "ok",
+    "runId": "33333333-3333-4333-8333-333333333333",
+    "endedAt": "2026-10-31T14:45:46.000Z",
+    "accountId": "default",
+    "sendFarewell": false
+  },
+  "ctx": {
+    "agentId": "main",
+    "sessionKey": "agent:main:fixture",
+    "sessionId": "11111111-1111-4111-8111-111111111111"
+  }
+}

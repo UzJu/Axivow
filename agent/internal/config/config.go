@@ -28,6 +28,9 @@ type Config struct {
 type IntegrationsConfig struct {
 	Codex    CodexIntegrationConfig    `yaml:"codex"`
 	Kilocode KilocodeIntegrationConfig `yaml:"kilocode"`
+	OpenClaw OpenClawIntegrationConfig `yaml:"openclaw"`
+	Qoder    QoderIntegrationConfig    `yaml:"qoder"`
+	QoderCN  QoderIntegrationConfig    `yaml:"qoder_cn"`
 }
 
 // CodexIntegrationConfig controls Codex hooks.json installation. Enabled is a
@@ -72,6 +75,30 @@ type KilocodeIntegrationConfig struct {
 // IsEnabled reports whether Kilo integration installation is enabled; the
 // absent key defaults to enabled.
 func (c KilocodeIntegrationConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// OpenClawIntegrationConfig tunes the in-process OpenClaw bridge plugin.
+type OpenClawIntegrationConfig struct {
+	// HookTimeoutSeconds bounds each synchronous bridge decision.
+	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
+	// MaxObserveInflight bounds concurrent observe-event subprocesses.
+	MaxObserveInflight int `yaml:"max_observe_inflight"`
+}
+
+// QoderIntegrationConfig controls one Qoder CLI variant (international qoder or
+// CN qoder-cn). Enabled is a pointer so a missing key means enabled.
+type QoderIntegrationConfig struct {
+	Enabled *bool `yaml:"enabled"`
+	// ConfigDir overrides the product configuration directory (must be
+	// absolute). Empty resolves QODER_CONFIG_DIR / ~/.qoder(-cn) per user.
+	ConfigDir string `yaml:"config_dir"`
+	// HookTimeoutSeconds bounds every installed hook handler (1..120 seconds).
+	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
+}
+
+// IsEnabled reports whether installation for this Qoder variant is enabled.
+func (c QoderIntegrationConfig) IsEnabled() bool {
 	return c.Enabled == nil || *c.Enabled
 }
 
@@ -263,6 +290,18 @@ func (c *Config) applyDefaults() {
 		throttle := 1000
 		c.Integrations.Kilocode.ObserveThrottleMS = &throttle
 	}
+	if c.Integrations.OpenClaw.HookTimeoutSeconds == 0 {
+		c.Integrations.OpenClaw.HookTimeoutSeconds = 5
+	}
+	if c.Integrations.OpenClaw.MaxObserveInflight == 0 {
+		c.Integrations.OpenClaw.MaxObserveInflight = 16
+	}
+	if c.Integrations.Qoder.HookTimeoutSeconds == 0 {
+		c.Integrations.Qoder.HookTimeoutSeconds = 10
+	}
+	if c.Integrations.QoderCN.HookTimeoutSeconds == 0 {
+		c.Integrations.QoderCN.HookTimeoutSeconds = 10
+	}
 }
 
 func resolve(base, p string) string {
@@ -349,6 +388,26 @@ func (c Config) Validate() error {
 	} {
 		if path != "" && !filepath.IsAbs(path) {
 			return fmt.Errorf("%s 必须是绝对路径，实际 %q", name, path)
+		}
+	}
+	if err := validateRange("integrations.openclaw.hook_timeout_seconds", c.Integrations.OpenClaw.HookTimeoutSeconds, 1, 30); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.openclaw.max_observe_inflight", c.Integrations.OpenClaw.MaxObserveInflight, 1, 64); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.qoder.hook_timeout_seconds", c.Integrations.Qoder.HookTimeoutSeconds, 1, 120); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.qoder_cn.hook_timeout_seconds", c.Integrations.QoderCN.HookTimeoutSeconds, 1, 120); err != nil {
+		return err
+	}
+	for name, dir := range map[string]string{
+		"integrations.qoder.config_dir":    c.Integrations.Qoder.ConfigDir,
+		"integrations.qoder_cn.config_dir": c.Integrations.QoderCN.ConfigDir,
+	} {
+		if dir != "" && !filepath.IsAbs(dir) {
+			return fmt.Errorf("%s 必须是绝对路径，实际 %q", name, dir)
 		}
 	}
 	return nil

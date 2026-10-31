@@ -12,6 +12,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"github.com/UzJu/Axivow/agent/internal/platform"
+	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 // productStubAdapter returns one deterministic asset and capability per product.
@@ -141,7 +142,8 @@ func TestEventSpoolPathsIncludesGlob(t *testing.T) {
 	}
 }
 
-func TestIsClaudeProcess(t *testing.T) {
+func TestClaudeProcessMatcher(t *testing.T) {
+	match := ProcessMatcherFor(agentruntime.ProductClaudeCode)
 	cases := []struct {
 		name string
 		proc platform.Process
@@ -154,8 +156,8 @@ func TestIsClaudeProcess(t *testing.T) {
 		{"empty", platform.Process{}, false},
 	}
 	for _, c := range cases {
-		if got := isClaudeProcess(c.proc); got != c.want {
-			t.Fatalf("%s: isClaudeProcess=%v, want %v", c.name, got, c.want)
+		if got := match(c.proc); got != c.want {
+			t.Fatalf("%s: matcher=%v, want %v", c.name, got, c.want)
 		}
 	}
 }

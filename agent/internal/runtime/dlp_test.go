@@ -62,21 +62,39 @@ func TestScrubPhoneIgnoresDatesAndTimestamps(t *testing.T) {
 	fields := map[string]any{
 		"observedAt": "2026-10-31T14:07:22.571Z",
 		"date":       "2026-10-31",
+		"sessionId":  "910c2ddc-4806-4f0e-97e2-868917d25806",
+		"turnId":     "4806-4f0e-97e2-868917d25806",
+		"requestId":  "collapsed-26cd14b3-83eb-4d59-a2ae-d1234567890",
+		"hexId":      "516f87be-b28b-462c-99f0-12345678fe5",
+		"version":    "0.0.13800138000-gd44904",
+		"urlId":      "https://release-assets.example/155-12345678/abc",
 		"phone":      "+86 138 0013 8000",
+		"intl":       "+8613800138000",
 		"mobile":     "13800138000",
+		"landline":   "010-12345678",
+		"us":         "(555) 123-4567",
 	}
 	result := ScrubFields(fields)
-	if got := result.Fields["date"].(string); got != "2026-10-31" {
-		t.Fatalf("日期不应被当作电话脱敏: %q", got)
+	for _, key := range []string{
+		"date",
+		"observedAt",
+		"sessionId",
+		"turnId",
+		"requestId",
+		"hexId",
+		"version",
+		"urlId",
+	} {
+		if got := result.Fields[key].(string); got != fields[key] {
+			t.Fatalf("%s 不应被当作电话脱敏: %q", key, got)
+		}
 	}
-	if got := result.Fields["observedAt"].(string); got != "2026-10-31T14:07:22.571Z" {
-		t.Fatalf("时间戳不应被当作电话脱敏: %q", got)
-	}
-	if strings.Contains(result.Fields["phone"].(string), "138") {
-		t.Fatal("国际格式电话号码应被脱敏")
-	}
-	if strings.Contains(result.Fields["mobile"].(string), "13800138000") {
-		t.Fatal("11 位手机号应被脱敏")
+	for _, key := range []string{"phone", "intl", "mobile", "landline", "us"} {
+		if strings.Contains(result.Fields[key].(string), "138") ||
+			strings.Contains(result.Fields[key].(string), "12345678") ||
+			strings.Contains(result.Fields[key].(string), "123-4567") {
+			t.Fatalf("%s 应被脱敏: %q", key, result.Fields[key])
+		}
 	}
 }
 
@@ -96,6 +114,19 @@ func TestDLPMetadataIncludesDetections(t *testing.T) {
 	}
 	if count, _ := first["count"].(int); count != 1 {
 		t.Fatalf("命中次数应为 1，得到 %#v", first["count"])
+	}
+}
+
+func TestScrubCreditCardIgnoresIdentifierSlices(t *testing.T) {
+	// 4111111111111111 通过 Luhn，但嵌在 UUID/哈希片段里不应被当作卡号。
+	result := ScrubFields(map[string]any{
+		"uuid": "a4111111111111111b6c-9345-6b69a59d7af7",
+	})
+	if got := result.Fields["uuid"].(string); got != "a4111111111111111b6c-9345-6b69a59d7af7" {
+		t.Fatalf("标识符内的数字不应被当作卡号脱敏: %q", got)
+	}
+	if result.Matches["pii.credit_card"] {
+		t.Fatal("不应记录 pii.credit_card 匹配")
 	}
 }
 
