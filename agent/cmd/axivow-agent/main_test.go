@@ -1,11 +1,14 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/integration"
+	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 // CLI 用法错误必须是 Claude Code 的非阻断退出码（1），不能是会阻断
@@ -54,5 +57,51 @@ func TestShouldInstallRespectsCodexEnabled(t *testing.T) {
 	cfg.Integrations.Codex.Enabled = &enabled
 	if !shouldInstall(true, cfg, codexAdapter) {
 		t.Fatal("enabled=true 时应安装")
+	}
+}
+
+// 生产默认路径在 per-user helper 内执行 HandleHook，那里拿到的 PID 是 helper。
+// Hook 进程必须在调用 helper 之前就记录自己，否则 Kill Switch 无法沿 PPID
+// 解析出真正的 AI 客户端。
+func TestRecordHookSessionPIDRecordsCurrentHookProcess(t *testing.T) {
+	dir := t.TempDir()
+	spool := filepath.Join(dir, "events.jsonl")
+	payload := []byte(`{"session_id":"sess-main-1","hook_event_name":"PreToolUse"}`)
+	recordHookSessionPID(spool, "codex", payload)
+
+	rec, err := runtime.LoadSessionPID(dir, "sess-main-1")
+	if err != nil {
+		t.Fatalf("应写入会话记录: %v", err)
+	}
+	if rec.Product != "codex" {
+		t.Fatalf("product = %q，期望 codex", rec.Product)
+	}
+	switch rec.EffectivePIDKind() {
+	case runtime.PIDKindHook:
+		// 测试进程的祖先链里没有产品客户端时保留 hook 记录。
+		if rec.PID != os.Getpid() {
+			t.Fatalf("hook 记录 PID = %d，期望当前进程 %d", rec.PID, os.Getpid())
+		}
+	case runtime.PIDKindClient:
+		// 测试进程恰好运行在产品客户端之下时允许解析成客户端。
+		if rec.PID <= 0 {
+			t.Fatalf("client 记录 PID 无效: %d", rec.PID)
+		}
+	default:
+		t.Fatalf("未知 pid_kind: %q", rec.PIDKind)
+	}
+}
+
+func TestRecordHookSessionPIDSkipsPayloadWithoutSession(t *testing.T) {
+	dir := t.TempDir()
+	spool := filepath.Join(dir, "events.jsonl")
+	recordHookSessionPID(spool, "codex", []byte(`{"hook_event_name":"PreToolUse"}`))
+	recordHookSessionPID(spool, "codex", []byte("not json"))
+	recordHookSessionPID(spool, "", []byte(`{"session_id":"sess-main-2"}`))
+	recordHookSessionPID("", "codex", []byte(`{"session_id":"sess-main-3"}`))
+
+	entries, err := os.ReadDir(filepath.Join(dir, "sessions"))
+	if err == nil && len(entries) != 0 {
+		t.Fatalf("缺少 session_id 或 spool 时不应写入记录，实际 %d 条", len(entries))
 	}
 }

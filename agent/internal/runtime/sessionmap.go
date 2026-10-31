@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/UzJu/Axivow/agent/internal/platform"
+	"github.com/UzJu/Axivow/agent/internal/platform/probefactory"
 )
 
 // 产品标识与 session PID 记录一起保存。Task 8 之前写入的记录没有 Product
@@ -41,6 +45,10 @@ type SessionPID struct {
 	PID        int       `json:"pid"`
 	PIDKind    string    `json:"pid_kind,omitempty"`
 	ObservedAt time.Time `json:"observed_at"`
+	// LastResolveFailedAt is set when the hook-time PPID walk found no product
+	// client. It suppresses repeated process-table scans for the same session
+	// and product until it falls outside SessionPIDMaxAge.
+	LastResolveFailedAt *time.Time `json:"last_resolve_failed_at,omitempty"`
 }
 
 // EffectiveProduct returns the product recorded with the observation, falling
@@ -61,6 +69,24 @@ func (r SessionPID) EffectivePIDKind() string {
 	return PIDKindHook
 }
 
+// SessionPIDMaxAge bounds how long a session PID observation stays usable for
+// a Kill Switch termination.
+const SessionPIDMaxAge = 10 * time.Minute
+
+// SessionPIDMaxDepth bounds the PPID walk from a recorded hook process.
+const SessionPIDMaxDepth = 8
+
+// enumerateSessionProcesses is replaced in tests with a synthetic process table
+// so unit tests never enumerate real processes. It returns an error when this
+// build target has no OS probe.
+var enumerateSessionProcesses = func() ([]platform.Process, error) {
+	probe := probefactory.New()
+	if probe == nil {
+		return nil, platform.ErrUnsupported
+	}
+	return probe.EnumerateProcesses(context.Background())
+}
+
 func sessionFileName(sessionID string) string {
 	sum := sha256.Sum256([]byte(sessionID))
 	return hex.EncodeToString(sum[:8]) + ".json"
@@ -69,6 +95,13 @@ func sessionFileName(sessionID string) string {
 // RecordSessionPID writes <spool dir>/sessions/<hash>.json atomically (0600).
 // product names the AI product that produced the hook and kind says whether pid
 // is the hook process itself or an already resolved client process.
+//
+// Hooks are short-lived, so a hook record written with kind hook is resolved at
+// write time: the process table is walked from pid towards its ancestors and,
+// when a product client is found, the client PID is stored with kind client.
+// That keeps the Kill Switch usable after the hook process has exited. When a
+// fresh client record already exists for the same product, no enumeration
+// happens at all.
 func RecordSessionPID(spoolPath, sessionID, product string, pid int, kind string) error {
 	if spoolPath == "" || sessionID == "" || pid <= 0 {
 		return nil
@@ -82,7 +115,32 @@ func RecordSessionPID(spoolPath, sessionID, product string, pid int, kind string
 	}
 	rec.Product = rec.EffectiveProduct()
 	rec.PIDKind = rec.EffectivePIDKind()
-	dir := filepath.Join(filepath.Dir(spoolPath), "sessions")
+	baseDir := filepath.Dir(spoolPath)
+	if rec.PIDKind == PIDKindHook {
+		existing, existingErr := LoadSessionPID(baseDir, sessionID)
+		if existingErr == nil && existing.EffectiveProduct() == rec.Product {
+			if existing.EffectivePIDKind() == PIDKindClient && time.Since(existing.ObservedAt) <= SessionPIDMaxAge {
+				// 已有新鲜的客户端记录：同一会话的后续事件不再扫描进程表。
+				return nil
+			}
+			// 负缓存：近期解析失败过就不再重复扫描；Hook 预算只有 1–3 秒，
+			// 每次事件跑一遍进程表会挤占客户端的同步决策时间。
+			if existing.LastResolveFailedAt != nil && time.Since(*existing.LastResolveFailedAt) <= SessionPIDMaxAge {
+				return nil
+			}
+		}
+		if procs, err := enumerateSessionProcesses(); err == nil {
+			if client, ok := ResolveProductProcess(procs, pid, rec.Product, SessionPIDMaxDepth); ok && client.PID > 0 {
+				rec.PID = client.PID
+				rec.PIDKind = PIDKindClient
+			}
+		}
+		if rec.PIDKind == PIDKindHook {
+			failedAt := time.Now().UTC()
+			rec.LastResolveFailedAt = &failedAt
+		}
+	}
+	dir := filepath.Join(baseDir, "sessions")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -114,6 +115,11 @@ func runHookCommand(args []string) int {
 		spoolPath = cfg.EventSpoolPath()
 	}
 
+	// 记录真实 hook 进程。生产路径的 HandleHook 在 per-user helper 进程内执行，
+	// 那里拿到的 os.Getpid() 是 helper 而不是 hook，沿 PPID 解析不出 AI 客户端。
+	// 这里写入的 client 记录会被 helper 内的 RecordSessionPID 判定为新鲜记录而跳过。
+	recordHookSessionPID(spoolPath, string(agentAdapter.Descriptor().ID), data)
+
 	// Prefer the per-user helper for the synchronous decision. A short timeout
 	// keeps the AI client's own budget intact; on failure we fall back to the
 	// shared policy cache and record an explicit coverage gap.
@@ -135,6 +141,34 @@ func runHookCommand(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// recordHookSessionPID records the current hook process for its native session
+// so the Kill Switch can resolve the owning AI client from the process tree.
+// It runs in the hook process itself, before the decision is delegated to the
+// per-user helper. Failures are ignored: session bookkeeping must never change
+// a hook's decision or exit code.
+func recordHookSessionPID(spoolPath, product string, payload []byte) {
+	if spoolPath == "" || product == "" {
+		return
+	}
+	sessionID := hookSessionID(payload)
+	if sessionID == "" {
+		return
+	}
+	_ = runtime.RecordSessionPID(spoolPath, sessionID, product, os.Getpid(), runtime.PIDKindHook)
+}
+
+// hookSessionID extracts the native session id from a hook payload. All
+// supported products use "session_id"; payloads without it are ignored.
+func hookSessionID(payload []byte) string {
+	var probe struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(payload, &probe); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(probe.SessionID)
 }
 
 // runHelperCommand runs the per-user helper: it optionally refreshes product
