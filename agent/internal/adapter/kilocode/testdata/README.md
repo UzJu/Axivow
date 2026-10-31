@@ -143,4 +143,4 @@ redact 示例：
 - 需要验证未知字段保留时，使用 `unknown_fields.json`；不要在测试中向其他夹具追加未知键。
 - Task 9 端到端测试从本目录读取 `tool_before.json`、`tool_after.json`、`malformed.json`、`oversize.json`，断言决策、spool 记录、覆盖缺口，以及 spool 中不出现附件正文、provider key、error response body、`mcpInput`、`commands` 原文。
 - 不提供 `permission.ask`、`chat.params`、`chat.headers`、`config`、`message.part.delta`、`session.diff` 的夹具；这些事件不注册。
-- 虚拟机验证通过前，`tool.execute.before` 的阻断/改写语义仍标 `unverified（待虚拟机验证）`；夹具只证明 adapter 的解析与决策形状，不证明 Kilo 运行时行为。
+- VM 实测（mock provider）已确认 `tool.execute.before` 的 throw/原地改写/重赋值无效、`tool.execute.after` 原地改写、`chat.message` 改写持久化/throw、`permission.ask` 不触发；夹具只证明 adapter 的解析与决策形状，且 mock provider 结果不代表真实模型行为。
