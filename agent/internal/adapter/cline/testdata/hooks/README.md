@@ -18,6 +18,8 @@
 | `task_cancel.json` | `TaskCancel` | 扩展，已接线 | 空输出 | （0 字节） | stdout 被 Cline 忽略（fire-and-forget） |
 | `sdk_tool_call.json` | `tool_call` | SDK/CLI 契约，不安装 | 空输出 | （0 字节） | 仅解析兼容；事件名映射到 `PreToolUse` 只用于展示 |
 
+> **互斥终态：** `task_complete.json`（`afterRun` completed）与 `task_cancel.json`（`afterRun` aborted）是同一条 run 的两个互斥结局。测试必须二选一，**不得把两者同时载入回放**，否则会得到“已中止的 run 又成功收尾”这种不可能的事件序列。两者各自都可与 `task_start.json` 等同一 run 的夹具配对；夹具时间戳为合成值，不代表同一 run 内的真实先后。
+
 ### 1.1 同步事件的 deny golden
 
 `TaskStart`、`UserPromptSubmit`、`PreToolUse` 在策略 deny 时输出：
@@ -93,6 +95,7 @@ initial_task, completion_status, task_result, event_timestamp
 - Task 4 用这些夹具覆盖解析、normalize、`writeDecision`；策略由测试构造，不写进夹具。
 - 需要验证未知字段保留时，在测试内向 JSON 追加未知键；夹具本身只含文档字段。
 - 需要验证 `parameters` 非字符串值的防御性处理时，在测试内改写该字段，不新增夹具文件。
-- 6 个扩展夹具共享同一 `taskId` 与 `ulid`，供 Session / run 边界与事件配对测试使用。
+- `task_start`、`user_prompt_submit`、`pre_tool_use`、`post_tool_use` 属于同一条 run，共享同一 `taskId` 与 `ulid`，供 Session / run 边界与事件配对测试使用。
+- `task_complete` 与 `task_cancel` 是这条 run 的互斥终态。做 run 边界测试时，先载入 `task_start` 等前序夹具，再从两个终态中**只选一个**载入；不得把两个终态放进同一事件序列。
 - `sdk_tool_call.json` 不安装、不参与决策；只验证 SDK 事件名映射与 `tool_call{id,name,input}` 解析。
 - 夹具不包含 `TaskResume`、`Notification`、`PreCompact`：这 3 个事件在 4.1.26 未接线，不注册。

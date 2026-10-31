@@ -15,18 +15,21 @@
 | hooks 首次引入 | `3.36.0`（2025-11）；低于此版本没有 hooks | CHANGELOG / v3.36 公告 |
 | SDK 运行时桥接 | `4.0.0` 起 hooks 桥接进 SDK 生命周期，4.1.x 多次修复 | CHANGELOG |
 | 验收基线 | `4.1.26`：6 个事件实际接线，本契约逐字段对照该版本源码 | 源码 `a6507a62` |
-| 最低支持版本 | `minHooksVersion = "3.36.0"`；`< 3.36.0` 报 `unsupported`，不安装 | 本文档 |
+| 最低支持版本（仅 VS Code 系扩展） | `minHooksVersion = "3.36.0"`；扩展版本 `< 3.36.0` 报 `unsupported`，不安装 | 本文档 |
 | 扩展 | VS Code 系扩展，Marketplace `saoudrizwan.claude-dev`；Cursor / Windsurf / VSCodium / Insiders 同 ID | Marketplace |
 | JetBrains | 插件 `2.0.9`，插件 ID `28247`，xmlId `bot.cline` | JetBrains Marketplace |
 | CLI | npm `cline` `3.0.74`（`npm i -g cline`） | npm |
 | Desktop | 约 `0.0.49`（macOS `bot.cline.app`） | 发行元数据 |
 | 运行表面 | 首批只接 VS Code 系扩展（PascalCase 扩展契约）；CLI/SDK 文件 hook 只做解析兼容；JetBrains / Desktop 待实机确认 | 源码 + 本文档 |
 
+**版本门槛的作用域**：`minHooksVersion = "3.36.0"` 只约束 **VS Code 系扩展**的版本线（4.x）。CLI / SDK 使用独立编号（CLI 当前 `3.0.74`），不参与该门槛，也不受“低于 3.36.0 不安装”约束：Axivow 对 CLI/SDK 只做解析兼容、不安装。实现必须先判定表面，再分别应用规则；不得用 payload 的 `clineVersion` 直接套用扩展门槛，把 SDK/CLI 事件（如 `sdk_tool_call.json` 的 `3.0.74`）判为 `unsupported` 并跳过解析。
+
 能力上报规则：
 
-- 版本 `< 3.36.0` 或无法探测：`hook:runtime`、`hook:install` 均为 `unsupported` / `unknown`，不写脚本。
+- 版本 `< 3.36.0` 或无法探测（仅限 VS Code 系扩展表面）：`hook:runtime`、`hook:install` 均为 `unsupported` / `unknown`，不写脚本。
 - `3.36.0 ≤ 版本 < 4.1.26`：允许安装，但只有 `4.1.26` 的逐事件接线经过源码核对；其他版本的事件集合与触发点标 `unknown`，不宣称可阻断（待实机确认）。
 - 版本 `≥ 4.1.26`：按第 3 节逐事件能力表上报；收到首个 hook 事件前 `hook:runtime` 保持 `unknown` / `pending_review`。
+- SDK/CLI 事件（表面 `cli`）：只解析兼容，不安装，不参与扩展版本门槛；即使 `clineVersion < 3.36.0` 也照常解析并标 `cli` 表面。
 - 表面无法区分扩展 / CLI / JetBrains / Desktop 时按 payload 推断（见第 8 节）；仍不能确定时返回 `unknown`，不以 CLI 能力代表其他表面。
 
 ## 2. 两套契约的区分
@@ -302,6 +305,7 @@ Windows 下 `<Documents>` 若 `~/OneDrive/Documents` 存在且 `~/Documents` 不
 `agent/internal/adapter/cline/testdata/hooks/` 下：
 
 - 6 个已接线扩展事件各一个 JSON 文件，文件名使用 snake_case：`task_start.json`、`user_prompt_submit.json`、`pre_tool_use.json`、`post_tool_use.json`、`task_complete.json`、`task_cancel.json`。
+- `task_start`、`user_prompt_submit`、`pre_tool_use`、`post_tool_use` 属于同一条 run，共享 `taskId` / `ulid`；`task_complete` 与 `task_cancel` 是这条 run 的**互斥终态**（`afterRun` completed vs aborted），测试必须二选一载入，**不得把两者同时回放**，否则会构造出不可能的事件序列。
 - `sdk_tool_call.json` 是 SDK 契约兼容样例（`hookName: "tool_call"` + `tool_call{id,name,input}`），不安装、不参与决策。
 - 夹具是合成数据，字段名保持官方原文，值为可读的虚构内容，不含真实凭据、真实路径或真实会话。
 - 字段必填 / 可选表与逐夹具 golden 输出见同目录 `README.md`。
