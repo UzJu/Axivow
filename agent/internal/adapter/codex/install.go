@@ -1,7 +1,6 @@
 package codex
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -39,36 +38,37 @@ func NewIntegrationState(home, hooksHash string) IntegrationState {
 }
 
 // WriteIntegrationState writes (or refreshes) the Axivow-owned state file with
-// 0600 permissions via a same-directory temp file and rename.
+// 0600 permissions via a same-directory temp file and rename. It also mirrors
+// the install evidence into the Codex home runtime state
+// (.axivow-hook-state.json) because Capabilities(home) cannot read the Agent
+// state directory.
 func WriteIntegrationState(path string, state IntegrationState) error {
-	if path == "" {
+	if err := writeJSONState(path, state); err != nil {
+		return err
+	}
+	return mirrorRuntimeState(state)
+}
+
+// mirrorRuntimeState records hooks_hash and trust_required where capability
+// reporting can see them. A changed hooks fingerprint means the trusted
+// definition changed, so the previous last_hook_event_at is cleared to return
+// the runtime capability to pending_review.
+func mirrorRuntimeState(state IntegrationState) error {
+	if state.Home == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+	home := state.Home
+	runtimeState, err := ReadRuntimeState(home)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// 损坏的状态文件只影响运行证据，不让已成功的 hooks 安装失败。
+		runtimeState = RuntimeState{}
 	}
-	data, err := json.MarshalIndent(state, "", "  ")
-	if err != nil {
-		return err
+	if runtimeState.HooksHash != state.HooksHash {
+		runtimeState.LastHookEventAt = nil
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".codex-integration-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
+	runtimeState.HooksHash = state.HooksHash
+	runtimeState.TrustRequired = state.TrustRequired
+	return WriteRuntimeState(home, runtimeState)
 }
 
 // RemoveIntegrationState removes only the Axivow-owned state file.

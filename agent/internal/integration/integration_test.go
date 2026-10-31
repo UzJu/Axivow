@@ -234,6 +234,15 @@ func TestCodexInstallAndUninstallManageHooksAndState(t *testing.T) {
 	if got, err := codex.VerifyHooks(paths.SettingsPath, state.HooksHash); err != nil || got != "ok" {
 		t.Fatalf("安装后完整性 = %q/%v，期望 ok", got, err)
 	}
+	runtimeStatePath := codex.RuntimeStatePath(home)
+	if _, err := os.Stat(runtimeStatePath); err != nil {
+		t.Fatalf("安装应写入运行状态 %q: %v", runtimeStatePath, err)
+	}
+	// 卸载只能清理 Axivow 自有文件，不能碰用户其它 Codex 配置。
+	keepPath := filepath.Join(home, ".codex", "user-keep.txt")
+	if err := os.WriteFile(keepPath, []byte("user config"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := a.Uninstall(UninstallOptions{
 		Home:             home,
@@ -253,6 +262,12 @@ func TestCodexInstallAndUninstallManageHooksAndState(t *testing.T) {
 	}
 	if _, err := os.Stat(paths.ProductStatePath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("卸载后状态文件应删除: %v", err)
+	}
+	if _, err := os.Stat(runtimeStatePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("卸载后运行状态应删除: %v", err)
+	}
+	if _, err := os.Stat(keepPath); err != nil {
+		t.Fatalf("卸载不得删除用户 Codex 配置: %v", err)
 	}
 }
 

@@ -79,8 +79,8 @@ func (c *Codex) Install(opts InstallOptions) error {
 	return codex.WriteIntegrationState(opts.ProductStatePath, codex.NewIntegrationState(opts.Home, hash))
 }
 
-// Uninstall removes Axivow-owned hooks first, then the state file. It never
-// deletes hooks.json or unrelated user entries.
+// Uninstall removes Axivow-owned hooks and both state files. It never deletes
+// hooks.json, config.toml or unrelated user entries.
 func (*Codex) Uninstall(opts UninstallOptions) error {
 	hooksPath := opts.SettingsPath
 	if hooksPath == "" {
@@ -91,6 +91,9 @@ func (*Codex) Uninstall(opts UninstallOptions) error {
 		errs = append(errs, err)
 	}
 	if err := codex.RemoveIntegrationState(opts.ProductStatePath); err != nil {
+		errs = append(errs, err)
+	}
+	if err := codex.RemoveRuntimeState(opts.Home); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
