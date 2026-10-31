@@ -93,6 +93,9 @@ func NewRouter(opts Options) http.Handler {
 	// Endpoints and groups.
 	mux.Handle("GET /api/v1/endpoints", s.wrap(s.handleListEndpoints, identity.PermEndpointsRead))
 	mux.Handle("GET /api/v1/endpoints/{id}", s.wrap(s.handleGetEndpoint, identity.PermEndpointsRead))
+	mux.Handle("POST /api/v1/endpoints/{id}/upgrade-jobs", s.wrap(s.handleCreateUpgradeJob, identity.PermEndpointsUpdate))
+	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs", s.wrap(s.handleCreateUninstallJob, identity.PermEndpointsUpdate))
+	mux.Handle("POST /api/v1/endpoints/{id}/revoke", s.wrap(s.handleRevokeEndpoint, identity.PermEndpointsRevoke))
 	mux.Handle("GET /api/v1/endpoint-groups", s.wrap(s.handleListEndpointGroups, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/endpoint-groups", s.wrap(s.handleCreateEndpointGroup, identity.PermEndpointsUpdate))
 	mux.Handle("PATCH /api/v1/endpoint-groups/{id}", s.wrap(s.handleUpdateEndpointGroup, identity.PermEndpointsUpdate))
