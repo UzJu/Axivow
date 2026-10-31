@@ -77,16 +77,13 @@ func runHookCommand(args []string) int {
 	agentID := fs.String("agent", "claude-code", "产品 ID")
 	_ = fs.String("event", "", "原生事件名")
 	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
+	// --managed-by 只用于识别 Axivow 自有 Hook 条目；本进程接受并忽略它。
+	managedBy := fs.String("managed-by", "", "所有权标记（仅接受 axivow）")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
-	data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow Hook：读取输入失败", err)
-		return 1
-	}
-	if len(data) > 1<<20 {
-		fmt.Fprintln(os.Stderr, "Axivow Hook：输入超过 1 MiB 上限")
+	if *managedBy != "" && *managedBy != "axivow" {
+		fmt.Fprintf(os.Stderr, "Axivow Hook：不支持的 --managed-by 值 %q\n", *managedBy)
 		return 1
 	}
 
@@ -101,8 +98,28 @@ func runHookCommand(args []string) int {
 	policy := runtime.DefaultObservePolicy()
 	spoolPath := ""
 	if cfg, err := config.Load(*configPath); err == nil {
+		applyCursorSettings(registry, cfg)
 		policy = runtime.LoadPolicy(cfg.PolicyCachePath())
 		spoolPath = cfg.EventSpoolPath()
+	}
+
+	// 禁用或版本低于门槛的产品在读取 stdin 前直接退出 0：不写决策、记录或
+	// 覆盖缺口，避免过期 Hook 条目阻断 IDE。
+	if gate, ok := agentAdapter.(integration.HookGate); ok {
+		if allowed, reason := gate.HookAllowed(home); !allowed {
+			fmt.Fprintln(os.Stderr, "Axivow Hook：跳过（"+reason+"）")
+			return 0
+		}
+	}
+
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Axivow Hook：读取输入失败", err)
+		return 1
+	}
+	if len(data) > 1<<20 {
+		fmt.Fprintln(os.Stderr, "Axivow Hook：输入超过 1 MiB 上限")
+		return 1
 	}
 
 	// Prefer the per-user helper for the synchronous decision. A short timeout
@@ -147,6 +164,7 @@ func runHelperCommand(args []string) {
 		os.Exit(2)
 	}
 	registry := integration.DefaultAdapters()
+	applyCursorSettings(registry, cfg)
 	home, _ := os.UserHomeDir()
 	if *ensure {
 		selected, err := selectedAdapters(registry, agents, *all)
@@ -165,6 +183,7 @@ func runHelperCommand(args []string) {
 				AxivowConfigPath: configAbs,
 				SettingsPath:     paths.SettingsPath,
 				ProductStatePath: paths.ProductStatePath,
+				Workspaces:       cfg.CursorProjectRoots(),
 			}); err != nil {
 				fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
 			}
@@ -258,6 +277,20 @@ func selectedAdapters(registry *integration.Registry, agents agentList, all bool
 	return out, nil
 }
 
+// applyCursorSettings copies integrations.cursor into the registered adapter so
+// Install, HandleHook and HookAllowed use the YAML values, not adapter defaults.
+func applyCursorSettings(registry *integration.Registry, cfg config.Config) {
+	cursorCfg := cfg.Integrations.Cursor
+	integration.ConfigureCursor(registry, integration.CursorSettings{
+		Enabled:                 cursorCfg.IsEnabled(),
+		Scope:                   cursorCfg.Scope,
+		ProjectRoots:            cfg.CursorProjectRoots(),
+		TimeoutSeconds:          cursorCfg.HookTimeoutSeconds,
+		FailClosed:              cursorCfg.FailClosed,
+		RedactAllowUpdatedInput: cursorCfg.AllowUpdatedInput(),
+	})
+}
+
 // runManageCommand 安装/卸载各 AI 产品的 Axivow 接入组件（默认全部已知产品）。
 func runManageCommand(cmd string, args []string) {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
@@ -292,10 +325,16 @@ func runManageCommand(cmd string, args []string) {
 		os.Exit(1)
 	}
 	stateDir := filepath.Join(home, ".axivow")
-	if cfg, err := config.Load(configPath); err == nil {
-		stateDir = filepath.Dir(cfg.PolicyCachePath())
+	var workspaces []string
+	loadedCfg, loadErr := config.Load(configPath)
+	if loadErr == nil {
+		stateDir = filepath.Dir(loadedCfg.PolicyCachePath())
+		workspaces = loadedCfg.CursorProjectRoots()
 	}
 	registry := integration.DefaultAdapters()
+	if loadErr == nil {
+		applyCursorSettings(registry, loadedCfg)
+	}
 	selected, err := selectedAdapters(registry, agents, *all)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow：", err)
@@ -317,6 +356,7 @@ func runManageCommand(cmd string, args []string) {
 				AxivowConfigPath: configAbs,
 				SettingsPath:     paths.SettingsPath,
 				ProductStatePath: paths.ProductStatePath,
+				Workspaces:       workspaces,
 			})
 		} else {
 			err = agentAdapter.Uninstall(integration.UninstallOptions{
@@ -325,6 +365,7 @@ func runManageCommand(cmd string, args []string) {
 				AxivowConfigPath: configAbs,
 				SettingsPath:     paths.SettingsPath,
 				ProductStatePath: paths.ProductStatePath,
+				Workspaces:       workspaces,
 			})
 		}
 		action := map[string]string{"install": "安装到", "uninstall": "从移除"}[cmd]
@@ -404,6 +445,7 @@ func runPurgeCommand(args []string) {
 	home, _ := os.UserHomeDir()
 	configAbs, _ := filepath.Abs(*configPath)
 	registry := integration.DefaultAdapters()
+	applyCursorSettings(registry, cfg)
 	selected, err := selectedAdapters(registry, agents, *all)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow：", err)
@@ -432,6 +474,7 @@ func runPurgeCommand(args []string) {
 			AxivowConfigPath: configAbs,
 			SettingsPath:     paths.SettingsPath,
 			ProductStatePath: paths.ProductStatePath,
+			Workspaces:       cfg.CursorProjectRoots(),
 		}))
 	}
 	step("系统服务", platform.RemoveService())

@@ -26,6 +26,8 @@ const (
 	reasonRedactNonObject    = "无法安全改写工具输入：tool_input 必须是 JSON 对象"
 	reasonRedactIncomplete   = "无法安全改写工具输入：updated_input 缺少原 tool_input 的字段"
 	reasonRedactSerialize    = "无法安全改写工具输入：脱敏后的 tool_input 无法序列化"
+	// reasonRedactDisabled 说明配置禁用了 allow+updated_input 的改写通道。
+	reasonRedactDisabled = "已禁用 preToolUse 自动改写（integrations.cursor.redact_allow_updated_input=false），降级为拒绝"
 	// 策略没有附加原因时的兜底文案：golden 要求 deny/block 必须带 user_message。
 	reasonDenyFallback   = "策略拒绝，无附加原因"
 	reasonPromptFallback = "策略阻止，无附加原因"
@@ -66,11 +68,18 @@ func redactedToolInput(v any, replacement string) json.RawMessage {
 // writeDecision 把本地策略决定写回 stdout。放行、无规则或 Observe 事件一律输出
 // 空（Cursor 视为无意见）。redacted 是调用方用 redactedToolInput 生成的、
 // 基于 DLP 脱敏后 tool_input 的完整对象；只有能安全改写的 preToolUse redact
-// 才输出 allow，否则显式 deny。
+// 才输出 allow，否则显式 deny。保留旧签名，默认允许改写。
 func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.RawMessage) error {
+	return writeDecisionWithOptions(w, e, d, redacted, true)
+}
+
+// writeDecisionWithOptions 是 writeDecision 的可配置版本。allowUpdatedInput
+// 来自 integrations.cursor.redact_allow_updated_input；为 false 时 redact 不得
+// 输出 allow+updated_input，必须显式降级 deny。
+func writeDecisionWithOptions(w io.Writer, e HookEvent, d runtime.Decision, redacted json.RawMessage, allowUpdatedInput bool) error {
 	switch e.HookEventName {
 	case eventPreToolUse:
-		return writePreToolUseDecision(w, e, d, redacted)
+		return writePreToolUseDecision(w, e, d, redacted, allowUpdatedInput)
 	case eventSubagentStart, eventBeforeShellExecution, eventBeforeMCPExecution, eventBeforeReadFile:
 		if d.Action != runtime.ActionDeny {
 			return nil
@@ -101,7 +110,7 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.R
 
 // writePreToolUseDecision 实现 preToolUse 的决策表：deny 直接拒绝；redact 只在
 // 能生成完整合法 updated_input 时 allow，否则显式 deny。
-func writePreToolUseDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.RawMessage) error {
+func writePreToolUseDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.RawMessage, allowUpdatedInput bool) error {
 	switch d.Action {
 	case runtime.ActionDeny:
 		return encodeDecision(w, permissionOutput{
@@ -109,6 +118,12 @@ func writePreToolUseDecision(w io.Writer, e HookEvent, d runtime.Decision, redac
 			UserMessage: orFallback(d.Reason, reasonDenyFallback),
 		})
 	case runtime.ActionRedact:
+		if !allowUpdatedInput {
+			return encodeDecision(w, permissionOutput{
+				Permission:  "deny",
+				UserMessage: withPolicyReason(reasonRedactDisabled, d.Reason),
+			})
+		}
 		if reason := updatedInputRejection(e, redacted); reason != "" {
 			return encodeDecision(w, permissionOutput{
 				Permission:  "deny",
@@ -174,10 +189,22 @@ func decodeJSON(data []byte, v any) error {
 // 无法生成完整合法 updated_input 时会显式降级为 deny，此时事件记录必须与真实
 // 输出一致，不能声称已脱敏。
 func emittedDecision(e HookEvent, d runtime.Decision, redacted json.RawMessage) runtime.Decision {
+	return emittedDecisionWithOptions(e, d, redacted, true)
+}
+
+// emittedDecisionWithOptions 把改写开关纳入降级判断：允许改写关闭时 redact
+// 实际输出 deny，事件记录必须同步降级。
+func emittedDecisionWithOptions(e HookEvent, d runtime.Decision, redacted json.RawMessage, allowUpdatedInput bool) runtime.Decision {
 	if d.Action != runtime.ActionRedact {
 		return d
 	}
-	if reason := updatedInputRejection(e, redacted); reason != "" {
+	reason := ""
+	if !allowUpdatedInput {
+		reason = reasonRedactDisabled
+	} else {
+		reason = updatedInputRejection(e, redacted)
+	}
+	if reason != "" {
 		return runtime.Decision{
 			Action: runtime.ActionDeny,
 			RuleID: d.RuleID,
