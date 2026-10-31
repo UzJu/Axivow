@@ -68,6 +68,16 @@ var codexKnownFieldNames = []string{
 	"last_assistant_message",
 }
 
+// kilocodeKnownFieldNames 是 Kilo Code adapter normalize 实际会产生的字段，
+// 契约见 docs/architecture/kilocode-adapter-hooks.md §6.1。session_id、event、
+// call_id、tool 映射为原生 ID/事件名，不作为普通字段重复上报。
+var kilocodeKnownFieldNames = []string{
+	"prompt", "tool_name", "tool_input", "tool_response", "tool_use_id",
+	"cwd", "error", "permission_type", "permission_patterns", "permission_reply",
+	"bus_event", "file_path", "command", "arguments", "attachments",
+	"agent", "model", "message_id", "plugin_version", "surface",
+}
+
 // KnownFieldNamesFor 返回产品 adapter 实际会暴露的字段清单（副本）。
 // 未知产品返回 nil：无法确认该产品的字段集合时，不生成 observed/not_observed
 // 覆盖声明，避免把未检查的字段伪装成已检查。
@@ -77,6 +87,8 @@ func KnownFieldNamesFor(product string) []string {
 		return append([]string(nil), KnownFieldNames...)
 	case "codex":
 		return append([]string(nil), codexKnownFieldNames...)
+	case "kilocode":
+		return append([]string(nil), kilocodeKnownFieldNames...)
 	default:
 		return nil
 	}

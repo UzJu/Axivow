@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"reflect"
 	"sort"
 	"testing"
 )
@@ -188,5 +189,130 @@ func TestSynchronousScopeTieBreak(t *testing.T) {
 	}
 	if synchronousEventForScope("", nil) || synchronousEventForScope("", []string{"codex"}) {
 		t.Fatal("空事件名不得被视为同步控制点")
+	}
+}
+
+func TestKiloCatalogRegistersEvents(t *testing.T) {
+	// 契约 docs/architecture/kilocode-adapter-hooks.md §5：注册名逐字一致。
+	want := []string{
+		"chat.message",
+		"command.execute.before",
+		"event.command.executed",
+		"event.file.edited",
+		"event.file.watcher.updated",
+		"event.permission.asked",
+		"event.permission.replied",
+		"event.session.compacted",
+		"event.session.created",
+		"event.session.error",
+		"event.session.status",
+		"experimental.session.compacting",
+		"plugin.loaded",
+		"tool.execute.after",
+		"tool.execute.before",
+	}
+	got := registeredEvents(t, "kilocode")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Kilo 事件目录应为 %v，得到 %v", want, got)
+	}
+	for _, name := range want {
+		if !knownEventForAnyProduct(name) {
+			t.Errorf("Kilo 事件 %s 应可被策略引用", name)
+		}
+	}
+	// permission.ask 在 7.3.0+ 无触发点，不得注册；其余未支持的 hook 同样不进入目录。
+	for _, excluded := range []string{
+		"permission.ask", "chat.params", "chat.headers", "config",
+		"message.part.delta", "message.part.updated", "session.diff",
+	} {
+		if knownEventForAnyProduct(excluded) {
+			t.Errorf("Kilo 事件目录不应包含 %s", excluded)
+		}
+	}
+}
+
+func TestKiloSynchronousControlPointIsToolBeforeOnly(t *testing.T) {
+	// R13：tool.execute.before 是 Kilo 唯一已验证的同步阻断点。
+	got := synchronousEvents(t, "kilocode")
+	want := []string{"tool.execute.before"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Kilo 同步控制点应为 %v，得到 %v", want, got)
+	}
+	for _, name := range kilocodeEvents {
+		if name == "tool.execute.before" {
+			continue
+		}
+		if synchronousEventForProduct("kilocode", name) {
+			t.Errorf("Kilo 事件 %s 不是已验证的同步控制点", name)
+		}
+	}
+	if synchronousEventForProduct("kilocode", "permission.ask") {
+		t.Error("permission.ask 不得被视为同步控制点")
+	}
+}
+
+func TestKiloRedactableEvents(t *testing.T) {
+	// R13：只有 tool.execute.before/after 的 payload 可原地改写。
+	for _, name := range []string{"tool.execute.before", "tool.execute.after"} {
+		if !redactableEventForProduct("kilocode", name) {
+			t.Errorf("Kilo 事件 %s 应可改写", name)
+		}
+	}
+	for _, name := range []string{
+		"permission.ask", "chat.message", "command.execute.before",
+		"experimental.session.compacting", "plugin.loaded",
+		"event.session.created", "event.session.status", "event.session.error",
+		"event.session.compacted", "event.permission.asked", "event.permission.replied",
+		"event.file.edited", "event.file.watcher.updated", "event.command.executed",
+	} {
+		if redactableEventForProduct("kilocode", name) {
+			t.Errorf("Kilo 事件 %s 不可改写", name)
+		}
+	}
+}
+
+func TestKiloCatalogDoesNotLeakToOtherProducts(t *testing.T) {
+	// 注册 Kilo 后，Claude Code/Codex 的事件、同步点和可改写集合保持不变；
+	// 产品专属事件也不得被其他产品当成自己的控制点。
+	claudeEvents := registeredEvents(t, "claude-code")
+	codexEvents := registeredEvents(t, "codex")
+	claudeSync := synchronousEvents(t, "claude-code")
+	codexSync := synchronousEvents(t, "codex")
+
+	RegisterProductEvents("kilocode", kilocodeEvents, kilocodeSynchronousEvents)
+	RegisterProductRedactable("kilocode", "tool.execute.before", "tool.execute.after")
+
+	if got := registeredEvents(t, "claude-code"); !reflect.DeepEqual(got, claudeEvents) {
+		t.Fatalf("注册 Kilo 后 Claude Code 事件目录被改变: %v", got)
+	}
+	if got := registeredEvents(t, "codex"); !reflect.DeepEqual(got, codexEvents) {
+		t.Fatalf("注册 Kilo 后 Codex 事件目录被改变: %v", got)
+	}
+	if got := synchronousEvents(t, "claude-code"); !reflect.DeepEqual(got, claudeSync) {
+		t.Fatalf("注册 Kilo 后 Claude Code 同步控制点被改变: %v", got)
+	}
+	if got := synchronousEvents(t, "codex"); !reflect.DeepEqual(got, codexSync) {
+		t.Fatalf("注册 Kilo 后 Codex 同步控制点被改变: %v", got)
+	}
+
+	for _, name := range kilocodeEvents {
+		for _, product := range []string{"claude-code", "codex"} {
+			if synchronousEventForProduct(product, name) {
+				t.Errorf("%s 不得因 Kilo 注册而把 %s 当作同步控制点", product, name)
+			}
+			if redactableEventForProduct(product, name) {
+				t.Errorf("%s 不得因 Kilo 注册而把 %s 当作可改写事件", product, name)
+			}
+		}
+	}
+	for _, name := range []string{"PreToolUse", "PostToolUse", "UserPromptSubmit", "PermissionRequest"} {
+		for _, registered := range registeredEvents(t, "kilocode") {
+			if registered == name {
+				t.Errorf("Kilo 目录不得包含 %s", name)
+			}
+		}
+	}
+	if !redactableEventForProduct("claude-code", "PreToolUse") || !redactableEventForProduct("codex", "PreToolUse") {
+		t.Fatal("Kilo 注册不得影响既有产品的 PreToolUse 可改写声明")
 	}
 }
