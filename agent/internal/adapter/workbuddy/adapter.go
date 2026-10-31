@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"strings"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 )
@@ -104,11 +104,9 @@ func readGenieVersion(path string) string {
 }
 
 func InstanceID(home string) string {
-	roots := ExistingSettingsPaths(home)
-	if len(roots) == 0 {
-		roots = SettingsPaths(home)
+	if strings.TrimSpace(home) == "" {
+		home, _ = os.UserHomeDir()
 	}
-	sort.Strings(roots)
-	sum := sha256.Sum256([]byte(home + "\x00" + roots[0]))
+	sum := sha256.Sum256([]byte(filepath.Clean(home) + "\x00workbuddy"))
 	return "workbuddy-" + hex.EncodeToString(sum[:8])
 }
