@@ -21,6 +21,11 @@ func DetectSurfaceFor(product string) string {
 		return detectClaudeCodeSurface()
 	case "codex":
 		return detectCodexSurface()
+	case "cursor":
+		// Cursor 官方只给出 hooks.json 配置路径，未给出可区分 Desktop/CLI 的
+		// 运行表面信号（契约 §1）；无法区分时统一 unknown，不以某一表面代表
+		// 其他表面，也不采信 Claude Code 的专属入口变量。
+		return "unknown"
 	default:
 		return "unknown"
 	}

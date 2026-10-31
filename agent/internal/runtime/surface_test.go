@@ -71,6 +71,32 @@ func TestDetectSurfaceForCodex(t *testing.T) {
 	}
 }
 
+func TestDetectSurfaceForCursor(t *testing.T) {
+	// 契约 docs/architecture/cursor-adapter-hooks.md §1：Cursor 官方只给出配置
+	// 路径，未给出逐表面支持矩阵；无法区分 Desktop/CLI 时统一 unknown，不以某一
+	// 表面代表其他表面，也不采信 Claude Code 的专属入口变量。
+	cases := []struct {
+		name  string
+		term  string
+		entry string
+	}{
+		{"无信号", "", ""},
+		{"普通终端", "Apple_Terminal", ""},
+		{"VS Code 终端", "vscode", ""},
+		{"Claude 入口变量不影响 Cursor", "", "claude-desktop"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearSurfaceEnv(t)
+			t.Setenv("TERM_PROGRAM", tc.term)
+			t.Setenv("CLAUDE_CODE_ENTRYPOINT", tc.entry)
+			if got := DetectSurfaceFor("cursor"); got != "unknown" {
+				t.Fatalf("DetectSurfaceFor(cursor) = %q，期望 unknown", got)
+			}
+		})
+	}
+}
+
 func TestDetectSurfaceForUnknownProduct(t *testing.T) {
 	clearSurfaceEnv(t)
 	t.Setenv("TERM_PROGRAM", "vscode")
