@@ -76,7 +76,8 @@ func TestDetectVersionFailureDoesNotGuess(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	useInfoPlist(t, filepath.Join(t.TempDir(), "Info.plist"))
 
-	version, reason := DetectVersion(t.TempDir())
+	// systemPaths 置空，避免测试读取宿主机真实 Cursor 安装。
+	version, reason := detectVersion(t.TempDir(), exec.LookPath, nil, runtime.GOOS, infoPlistPath)
 	if version != "" {
 		t.Fatalf("探测失败时必须返回空版本，得到 %q", version)
 	}
@@ -107,7 +108,8 @@ func TestDetectVersionFallsBackToInfoPlistOnDarwin(t *testing.T) {
 	}
 	useInfoPlist(t, plist)
 
-	version, reason := DetectVersion(t.TempDir())
+	// systemPaths 置空，避免测试读取宿主机真实 Cursor 安装。
+	version, reason := detectVersion(t.TempDir(), exec.LookPath, nil, "darwin", plist)
 	if version != "3.2.16" {
 		t.Fatalf("version = %q, reason = %q", version, reason)
 	}
@@ -120,7 +122,7 @@ func TestDetectVersionIgnoresInfoPlistOffDarwin(t *testing.T) {
 		t.Fatalf("写入 Info.plist: %v", err)
 	}
 
-	version, reason := detectVersion(t.TempDir(), exec.LookPath, "linux", plist)
+	version, reason := detectVersion(t.TempDir(), exec.LookPath, nil, "linux", plist)
 	if version != "" {
 		t.Fatalf("非 macOS 不应读取 Info.plist，得到 %q", version)
 	}
@@ -138,7 +140,7 @@ func TestCapabilitiesReportsVersionAndDiscoveryOnly(t *testing.T) {
 	caps := Capabilities(t.TempDir())
 	byName := map[string]adapterCapability{}
 	for _, c := range caps {
-		byName[c.Name] = adapterCapability{state: string(c.State), version: c.ProductVersion}
+		byName[c.Name] = adapterCapability{state: string(c.State), version: c.ProductVersion, surface: c.Surface}
 		if strings.HasPrefix(c.Name, "hook:") {
 			t.Fatalf("Task 7 之前不得上报 hook 能力：%q", c.Name)
 		}
@@ -153,6 +155,9 @@ func TestCapabilitiesReportsVersionAndDiscoveryOnly(t *testing.T) {
 	discovery, ok := byName["discovery:assets"]
 	if !ok || discovery.state != "supported" {
 		t.Fatalf("discovery:assets = %+v", discovery)
+	}
+	if version.surface != "unknown" || discovery.surface != "unknown" {
+		t.Fatalf("Cursor 能力表面无法区分 IDE/CLI 时应为 unknown：%+v", byName)
 	}
 }
 
@@ -196,4 +201,5 @@ func TestIntegrationStateRoundTrip(t *testing.T) {
 type adapterCapability struct {
 	state   string
 	version string
+	surface string
 }
