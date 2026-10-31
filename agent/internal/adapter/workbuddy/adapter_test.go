@@ -62,6 +62,57 @@ func TestInstanceIDIsStableAndDistinctPerHome(t *testing.T) {
 	}
 }
 
+func TestInstanceIDStableAcrossInstallState(t *testing.T) {
+	home := t.TempDir()
+	baseline := InstanceID(home)
+	mkdir(t, filepath.Join(home, ".workbuddy"))
+	if got := InstanceID(home); got != baseline {
+		t.Fatalf("仅安装 .workbuddy 后 InstanceID 变化: %q != %q", got, baseline)
+	}
+	mkdir(t, filepath.Join(home, ".workbuddy-ai"))
+	if got := InstanceID(home); got != baseline {
+		t.Fatalf("两个根都存在后 InstanceID 变化: %q != %q", got, baseline)
+	}
+}
+
+func TestInstanceIDEmptyHomeUsesUserHome(t *testing.T) {
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := InstanceID(""), InstanceID(userHome); got != want {
+		t.Fatalf("InstanceID(\"\") = %q, 期望 %q", got, want)
+	}
+}
+
+func TestExistingSettingsPathsReturnsBothRoots(t *testing.T) {
+	home := t.TempDir()
+	mkdir(t, filepath.Join(home, ".workbuddy"))
+	mkdir(t, filepath.Join(home, ".workbuddy-ai"))
+	got := ExistingSettingsPaths(home)
+	want := []string{
+		filepath.Join(home, ".workbuddy", "settings.json"),
+		filepath.Join(home, ".workbuddy-ai", "settings.json"),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ExistingSettingsPaths = %v, want %v", got, want)
+	}
+}
+
+func TestReadGenieVersionMissingOrInvalid(t *testing.T) {
+	dir := t.TempDir()
+	if got := readGenieVersion(filepath.Join(dir, "missing.json")); got != "" {
+		t.Fatalf("文件缺失应返回空串，得到 %q", got)
+	}
+	invalid := filepath.Join(dir, "invalid.json")
+	if err := os.WriteFile(invalid, []byte(`{not json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGenieVersion(invalid); got != "" {
+		t.Fatalf("非法 JSON 应返回空串，得到 %q", got)
+	}
+}
+
 func mkdir(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(path, 0o700); err != nil {
