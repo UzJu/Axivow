@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -25,9 +26,9 @@ func TestRegistryRegisterGetList(t *testing.T) {
 	}
 }
 
-func TestDefaultAdaptersIncludesClaudeAndCodex(t *testing.T) {
+func TestDefaultAdaptersIncludesBuiltinProducts(t *testing.T) {
 	reg := DefaultAdapters()
-	for _, id := range []adapter.ProductID{"claude-code", "codex"} {
+	for _, id := range []adapter.ProductID{"claude-code", "codex", "openclaw"} {
 		agentAdapter, ok := reg.Get(id)
 		if !ok || agentAdapter == nil {
 			t.Fatalf("默认注册表缺少产品 %q", id)
@@ -42,6 +43,13 @@ func TestDefaultAdaptersIncludesClaudeAndCodex(t *testing.T) {
 	}
 	if _, ok := codexAdapter.(HookHandler); ok {
 		t.Fatal("Codex 首期不应实现 HookHandler")
+	}
+	openclawAdapter, ok := reg.Get("openclaw")
+	if !ok {
+		t.Fatal("默认注册表缺少 openclaw")
+	}
+	if _, ok := openclawAdapter.(HookHandler); ok {
+		t.Fatal("OpenClaw 桥接协议实现前不应声明 HookHandler")
 	}
 	claudeAdapter, ok := reg.Get("claude-code")
 	if !ok {
@@ -89,6 +97,39 @@ func TestCodexDescriptorAndDiscovery(t *testing.T) {
 	}
 }
 
+func TestOpenClawDescriptorAndDiscovery(t *testing.T) {
+	a := NewOpenClaw()
+	d := a.Descriptor()
+	if d.ID != "openclaw" || d.DisplayName != "OpenClaw" || d.Version == "" {
+		t.Fatalf("descriptor = %+v", d)
+	}
+	home := t.TempDir()
+	if a.InstanceID(home) == "" {
+		t.Fatal("InstanceID 不能为空")
+	}
+	snap := a.Discover(context.Background(), home, nil)
+	if snap.ObservedAt.IsZero() {
+		t.Fatal("Discover 应设置观察时间")
+	}
+	if snap.SourceScope != "openclaw" || snap.AgentProduct != "openclaw" {
+		t.Fatalf("snapshot scope/product = %q/%q", snap.SourceScope, snap.AgentProduct)
+	}
+	if snap.Complete {
+		t.Fatal("发现实现落地前不得报告 complete")
+	}
+}
+
+func TestOpenClawPaths(t *testing.T) {
+	home := t.TempDir()
+	paths := NewOpenClaw().Paths(home, t.TempDir())
+	if paths.SettingsPath == "" || paths.ProductStatePath == "" {
+		t.Fatalf("paths = %+v", paths)
+	}
+	if filepath.Base(paths.SettingsPath) != "openclaw.json" {
+		t.Fatalf("SettingsPath = %q", paths.SettingsPath)
+	}
+}
+
 func TestInstanceIDsDifferPerProductAndHome(t *testing.T) {
 	homeA := t.TempDir()
 	homeB := t.TempDir()
@@ -98,7 +139,13 @@ func TestInstanceIDsDifferPerProductAndHome(t *testing.T) {
 	if NewCodex().InstanceID(homeA) == NewCodex().InstanceID(homeB) {
 		t.Fatal("不同 home 的 Codex InstanceID 不应相同")
 	}
+	if NewOpenClaw().InstanceID(homeA) == NewOpenClaw().InstanceID(homeB) {
+		t.Fatal("不同 home 的 OpenClaw InstanceID 不应相同")
+	}
 	if NewClaudeCode().InstanceID(homeA) == NewCodex().InstanceID(homeA) {
 		t.Fatal("同一 home 下不同产品 InstanceID 不应相同")
+	}
+	if NewOpenClaw().InstanceID(homeA) == NewCodex().InstanceID(homeA) {
+		t.Fatal("同一 home 下 OpenClaw 与 Codex InstanceID 不应相同")
 	}
 }
