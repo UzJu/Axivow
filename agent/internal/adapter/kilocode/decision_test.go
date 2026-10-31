@@ -75,7 +75,7 @@ func TestDecisionEventsAlwaysReturnDecisionObject(t *testing.T) {
 // 阻断点，但属于可改写决策事件：命中 redact 时必须返回完整 output 替换对象。
 func TestToolExecuteAfterRedactReturnsPayload(t *testing.T) {
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
-	stdout, err := runKiloHook(t, kiloRedactPolicy(eventToolAfter, "tool_response"), readFixture(t, "tool_after.json"), spool)
+	stdout, err := runKiloHook(t, kiloRedactPasswordPolicy(eventToolAfter, "tool_response"), readFixture(t, "tool_after.json"), spool)
 	if err != nil {
 		t.Fatalf("HandleHook: %v", err)
 	}

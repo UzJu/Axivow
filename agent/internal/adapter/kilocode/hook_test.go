@@ -28,7 +28,7 @@ func kiloTestDetectors() []runtime.DetectorSpec {
 	return []runtime.DetectorSpec{{
 		Category: "test.kilosecret",
 		Name:     "Kilo 测试 secret",
-		Pattern:  `sk-test-FAKE[A-Za-z0-9-]+`,
+		Pattern:  `AXIVOW-TEST-SECRET-[A-Z]+`,
 	}}
 }
 
@@ -63,6 +63,19 @@ func kiloRedactPolicy(event string, field string) runtime.Policy {
 		Rules: []runtime.Rule{{
 			ID: "redact-kilo-secret", Priority: 100, Event: event,
 			Field: field, Detector: "test.kilosecret",
+			Action: runtime.ActionRedact, Replacement: "[REDACTED]",
+		}},
+	}
+}
+
+// kiloRedactPasswordPolicy 使用内置 credential.password 命中 sk-test-FAKE-* 夹具
+// （自定义 detector 只匹配 AXIVOW-TEST-SECRET-*，不参与内置夹具）。
+func kiloRedactPasswordPolicy(event, field string) runtime.Policy {
+	return runtime.Policy{
+		Version: "test", Mode: runtime.ModeBlock, Products: []string{productID},
+		Rules: []runtime.Rule{{
+			ID: "redact-kilo-password", Priority: 100, Event: event,
+			Field: field, Detector: "credential.password",
 			Action: runtime.ActionRedact, Replacement: "[REDACTED]",
 		}},
 	}
@@ -187,11 +200,13 @@ func TestParseKiloEnvelopePreservesUnknownFieldNamesNotValues(t *testing.T) {
 			t.Fatalf("未知字段值泄漏到 normalize 字段: %s", leaked)
 		}
 	}
-	if strings.Contains(blob, "sk-test-FAKE-KNOWN-") {
+	// 已知字段中的夹具 token 由内置 pii.phone 命中数字段；自定义 detector 只匹配
+	// AXIVOW-TEST-SECRET-* 独有 token，不再参与这些夹具。
+	if strings.Contains(blob, "sk-test-FAKE-KNOWN-000000000000") {
 		t.Fatalf("已知字段中的 secret 未被脱敏: %s", blob)
 	}
-	if !strings.Contains(blob, "[已脱敏:test.kilosecret]") {
-		t.Fatalf("已知字段应留下 DLP 占位符: %s", blob)
+	if !strings.Contains(blob, "[已脱敏:pii.phone]") {
+		t.Fatalf("已知字段应留下内置 DLP 占位符: %s", blob)
 	}
 }
 
@@ -336,11 +351,11 @@ func TestNormalizeChatMessageDropsAttachmentContent(t *testing.T) {
 
 	dlp := runtime.ScrubFieldsWithFor(kiloObservePolicy().DetectorSet(), productID, normalized.Fields)
 	scrubbed, _ := dlp.Fields["prompt"].(string)
-	if strings.Contains(scrubbed, "sk-test-FAKE-CHAT") {
+	if strings.Contains(scrubbed, "sk-test-FAKE-CHAT-000000000000") {
 		t.Fatalf("prompt secret 未脱敏: %s", scrubbed)
 	}
-	if !strings.Contains(scrubbed, "[已脱敏:test.kilosecret]") {
-		t.Fatalf("prompt 缺少 DLP 占位符: %s", scrubbed)
+	if !strings.Contains(scrubbed, "[已脱敏:pii.phone]") {
+		t.Fatalf("prompt 缺少内置 DLP 占位符: %s", scrubbed)
 	}
 }
 
@@ -461,7 +476,7 @@ func TestNormalizeBusEvents(t *testing.T) {
 			}
 			dlp := runtime.ScrubFieldsWithFor(kiloObservePolicy().DetectorSet(), productID, normalized.Fields)
 			blob := string(mustMarshal(t, dlp.Fields))
-			if strings.Contains(blob, "sk-test-FAKE-CMD") {
+			if strings.Contains(blob, "sk-test-FAKE-CMD-000000000000") {
 				t.Fatalf("arguments 未脱敏: %s", blob)
 			}
 		})
@@ -529,7 +544,7 @@ func TestHandleHookRecordsScrubbedEventAndDecision(t *testing.T) {
 	if !strings.Contains(command, "[REDACTED]") {
 		t.Fatalf("args 未应用替换: %v", args)
 	}
-	if strings.Contains(out, "sk-test-FAKE1234567890abcdef") {
+	if strings.Contains(out, "AXIVOW-TEST-SECRET-ALPHA") {
 		t.Fatalf("stdout 泄漏 secret: %s", out)
 	}
 
@@ -554,7 +569,7 @@ func TestHandleHookRecordsScrubbedEventAndDecision(t *testing.T) {
 		t.Fatal("观测事件缺少 _axivow_dlp")
 	}
 	blob := string(mustMarshal(t, observed.Fields))
-	if strings.Contains(blob, "sk-test-FAKE1234567890abcdef") {
+	if strings.Contains(blob, "AXIVOW-TEST-SECRET-ALPHA") {
 		t.Fatalf("spool 观测事件泄漏 secret: %s", blob)
 	}
 	policyDecision := mustFindEvent(t, records, policyDecisionEventName)
@@ -580,7 +595,7 @@ func TestHandleHookDenyWritesDecisionAndDoesNotClaimEnforced(t *testing.T) {
 	if !strings.Contains(reason, "deny-kilo-secret") {
 		t.Fatalf("reason 应含规则 ID: %q", reason)
 	}
-	if strings.Contains(reason, "sk-test-FAKE") {
+	if strings.Contains(reason, "AXIVOW-TEST-SECRET-ALPHA") {
 		t.Fatalf("reason 不得包含命中 secret: %q", reason)
 	}
 	records := readSpoolRecords(t, spool)
@@ -599,7 +614,9 @@ func TestHandleHookDenyWritesDecisionAndDoesNotClaimEnforced(t *testing.T) {
 
 func TestHandleHookRedactAfterReturnsFullScrubbedOutput(t *testing.T) {
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
-	out, err := runKiloHook(t, kiloRedactPolicy(eventToolAfter, "tool_response"), readFixture(t, "tool_after.json"), spool)
+	// 使用内置 credential.password 命中夹具中的 DB_PASSWORD=hunter2-example；
+	// 自定义 detector 只匹配 AXIVOW-TEST-SECRET-*，不参与 sk-test-FAKE-* 夹具。
+	out, err := runKiloHook(t, kiloRedactPasswordPolicy(eventToolAfter, "tool_response"), readFixture(t, "tool_after.json"), spool)
 	if err != nil {
 		t.Fatalf("HandleHook: %v", err)
 	}
@@ -633,7 +650,7 @@ func TestHandleHookRedactAfterSkipsMCPShape(t *testing.T) {
 		"session_id":     "ses_mcp",
 		"call_id":        "call_mcp",
 		"tool":           "mcp__acme__lookup",
-		"args":           map[string]any{"command": "lookup --token sk-test-FAKE-MCP-000000000000"},
+		"args":           map[string]any{"command": "lookup --token AXIVOW-TEST-SECRET-ALPHA"},
 		"output":         map[string]any{"content": []any{map[string]any{"type": "text", "text": "raw mcp body"}}},
 		"cwd":            "/workspace",
 		"surface":        "cli",
@@ -662,7 +679,7 @@ func TestHandleHookRedactAfterSkipsMCPShape(t *testing.T) {
 	}
 	observed := mustFindEvent(t, records, eventToolAfter)
 	blob := string(mustMarshal(t, observed.Fields))
-	if strings.Contains(blob, "raw mcp body") || strings.Contains(blob, "sk-test-FAKE-MCP") {
+	if strings.Contains(blob, "raw mcp body") || strings.Contains(blob, "AXIVOW-TEST-SECRET-ALPHA") {
 		t.Fatalf("MCP 原始正文或 secret 泄漏: %s", blob)
 	}
 }
@@ -690,7 +707,7 @@ func TestHandleHookObserveEventWritesNoDecision(t *testing.T) {
 	if strings.Contains(string(data), "data:image/png") || strings.Contains(string(data), "QUJDREVGR0hJSktMTU5PUA==") {
 		t.Fatalf("spool 泄漏附件 data URL: %s", data)
 	}
-	if strings.Contains(string(data), "sk-test-FAKE-CHAT") {
+	if strings.Contains(string(data), "sk-test-FAKE-CHAT-000000000000") {
 		t.Fatalf("spool 泄漏 prompt secret: %s", data)
 	}
 }
