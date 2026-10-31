@@ -1,6 +1,7 @@
 package dlp
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -72,14 +73,88 @@ func TestLegacyKnownEventsRemainClaudeCode(t *testing.T) {
 	}
 }
 
-func TestValidateConfigAcceptsCursorCatalog(t *testing.T) {
+// TestProductCatalogsMatchAgent pins the exact catalog contents registered by
+// agent/internal/runtime/catalog.go so a change on either side fails loudly.
+// 两端目录必须逐项一致，数量相同但名称漂移同样视为回归。
+func TestProductCatalogsMatchAgent(t *testing.T) {
+	cases := []struct {
+		product     string
+		events      []string
+		synchronous []string
+	}{
+		{
+			product: "cursor",
+			events: []string{
+				"sessionStart", "sessionEnd", "preToolUse", "postToolUse",
+				"postToolUseFailure", "subagentStart", "subagentStop",
+				"beforeShellExecution", "afterShellExecution",
+				"beforeMCPExecution", "afterMCPExecution",
+				"beforeReadFile", "afterFileEdit", "beforeSubmitPrompt",
+				"preCompact", "stop", "afterAgentResponse", "afterAgentThought",
+				"beforeTabFileRead", "afterTabFileEdit", "workspaceOpen",
+			},
+			synchronous: []string{
+				"preToolUse", "subagentStart", "beforeShellExecution",
+				"beforeMCPExecution", "beforeReadFile", "beforeTabFileRead",
+				"beforeSubmitPrompt",
+			},
+		},
+		{
+			product: "claude-code",
+			events: []string{
+				"SessionStart", "Setup", "InstructionsLoaded",
+				"UserPromptSubmit", "UserPromptExpansion", "MessageDisplay",
+				"PreToolUse", "PermissionRequest", "PostToolUse",
+				"PostToolUseFailure", "PostToolBatch", "PermissionDenied",
+				"Notification", "SubagentStart", "SubagentStop",
+				"TaskCreated", "TaskCompleted", "Stop",
+				"StopFailure", "TeammateIdle", "ConfigChange",
+				"CwdChanged", "DirectoryAdded", "FileChanged",
+				"WorktreeCreate", "WorktreeRemove", "PreCompact",
+				"PostCompact", "PreModelSwitch", "PostModelSwitch",
+				"SessionEnd", "Elicitation", "ElicitationResult",
+			},
+			synchronous: []string{"UserPromptSubmit", "PreToolUse"},
+		},
+		{
+			product: "codex",
+			events: []string{
+				"SessionStart", "SessionEnd", "SubagentStart", "SubagentStop",
+				"PreToolUse", "PostToolUse", "PermissionRequest",
+				"PreCompact", "PostCompact", "UserPromptSubmit", "Stop", "Interrupt",
+			},
+			synchronous: []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"},
+		},
+	}
+	for _, tc := range cases {
+		if got := KnownEventsFor(tc.product); !slices.Equal(got, tc.events) {
+			t.Fatalf("%s 事件目录漂移:\n got %v\nwant %v", tc.product, got, tc.events)
+		}
+		if got := SynchronousEventsFor(tc.product); !slices.Equal(got, tc.synchronous) {
+			t.Fatalf("%s 同步目录漂移:\n got %v\nwant %v", tc.product, got, tc.synchronous)
+		}
+	}
+}
+
+func TestValidateConfigCursorEventsFollowControlPoints(t *testing.T) {
 	detectors := testDetectors(t)
+	synchronous := make(map[string]bool)
+	for _, event := range SynchronousEventsFor("cursor") {
+		synchronous[event] = true
+	}
 	for _, event := range KnownEventsFor("cursor") {
 		rules := []Rule{{
 			ID: "cursor-" + event, Event: event, Detector: "pii.email", Action: ActionDeny,
 		}}
-		if err := ValidateConfig(ModeObserve, []string{"cursor"}, detectors, rules); err != nil {
-			t.Fatalf("cursor 事件 %q 应被接受: %v", event, err)
+		err := ValidateConfig(ModeObserve, []string{"cursor"}, detectors, rules)
+		if synchronous[event] {
+			if err != nil {
+				t.Fatalf("cursor 同步点 %q 的 deny 应被接受: %v", event, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Fatalf("cursor 只 Observe 的事件 %q 不应允许 deny", event)
 		}
 	}
 
@@ -89,6 +164,39 @@ func TestValidateConfigAcceptsCursorCatalog(t *testing.T) {
 	}
 	if err := ValidateConfig(ModeObserve, []string{"not-a-product"}, detectors, nil); err == nil {
 		t.Fatal("未知产品应被拒绝")
+	}
+}
+
+// TestValidateConfigObserveDenyMatchesBlock 证明 observe 与 block 对 deny 使用
+// 同一套同步点判定，避免 Backend 接受后 Agent 整份拒绝。
+func TestValidateConfigObserveDenyMatchesBlock(t *testing.T) {
+	detectors := testDetectors(t)
+	rule := func(event string) []Rule {
+		return []Rule{{ID: "r", Event: event, Detector: "pii.email", Action: ActionDeny}}
+	}
+
+	if err := ValidateConfig(ModeObserve, []string{"cursor"}, detectors, rule("preToolUse")); err != nil {
+		t.Fatalf("observe 下显式 scoped 的 cursor 同步点 deny 应被接受: %v", err)
+	}
+	if err := ValidateConfig(ModeObserve, []string{"cursor"}, detectors, rule("postToolUse")); err == nil {
+		t.Fatal("observe 下 cursor 非同步点 deny 应被拒绝")
+	}
+	if err := ValidateConfig(ModeObserve, nil, detectors, rule("preToolUse")); err == nil {
+		t.Fatal("observe 下未限定 products 的 cursor deny 应被拒绝")
+	}
+	if err := ValidateConfig(ModeObserve, nil, detectors, rule("UserPromptSubmit")); err != nil {
+		t.Fatalf("observe 下 Claude 共享同步点 deny 应保持可用: %v", err)
+	}
+	if err := ValidateConfig(ModeObserve, nil, detectors, rule("PostToolUse")); err == nil {
+		t.Fatal("observe 下 Claude 非同步点 deny 应被拒绝")
+	}
+
+	// block 行为保持不变。
+	if err := ValidateConfig(ModeBlock, []string{"cursor"}, detectors, rule("preToolUse")); err != nil {
+		t.Fatalf("block 下显式 scoped 的 cursor 同步点 deny 应被接受: %v", err)
+	}
+	if err := ValidateConfig(ModeBlock, []string{"cursor"}, detectors, rule("postToolUse")); err == nil {
+		t.Fatal("block 下 cursor 非同步点 deny 应被拒绝")
 	}
 }
 

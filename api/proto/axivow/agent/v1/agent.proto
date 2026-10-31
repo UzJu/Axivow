@@ -74,7 +74,7 @@ message AgentCapability {
   string agent_product = 1;
   string product_version = 2;
   string adapter_version = 3;
-  // surface: cli | desktop | vs-code | os-probe
+  // surface: cli | desktop | vs-code | os-probe | unknown
   string surface = 4;
   // capability key, e.g. "hook:PreToolUse", "mods:http.fetch",
   // "os:process:enumerate".
@@ -226,7 +226,7 @@ message RuntimeEvent {
   string agent_product = 3;
   string product_version = 4;
   string adapter_version = 5;
-  // surface: cli | desktop | vs-code | os-probe
+  // surface: cli | desktop | vs-code | os-probe | unknown
   string surface = 6;
   // Native event name as reported by the source (e.g. "PreToolUse").
   string native_event_name = 7;

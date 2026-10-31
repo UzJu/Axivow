@@ -112,7 +112,22 @@ func TestRuntimeEventDeduplication(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EndpointEvents(PreToolUse): %v", err)
 	}
-	if len(tools) != 1 || tools[0].NativeAgentID != "agent-1" || tools[0].NativeToolID != "tool-1" {
-		t.Fatalf("native ids 回读 = %+v", tools)
+	if len(tools) != 2 {
+		t.Fatalf("PreToolUse 事件数 = %d，期望 2: %+v", len(tools), tools)
+	}
+	var withIDs, withoutIDs *runtime.StoredEvent
+	for i := range tools {
+		switch tools[i].EventID {
+		case "evt-1":
+			withIDs = &tools[i]
+		case "evt-2":
+			withoutIDs = &tools[i]
+		}
+	}
+	if withIDs == nil || withIDs.NativeAgentID != "agent-1" || withIDs.NativeToolID != "tool-1" {
+		t.Fatalf("原生 ID 回读 = %+v", withIDs)
+	}
+	if withoutIDs == nil || withoutIDs.NativeAgentID != "" || withoutIDs.NativeToolID != "" {
+		t.Fatalf("缺失原生 ID 应回读为空串: %+v", withoutIDs)
 	}
 }

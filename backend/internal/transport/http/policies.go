@@ -163,6 +163,30 @@ func (s *server) handleRollbackPolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
 		return
 	}
+	pol, err := s.policies.GetPolicy(r.Context(), p.User.OrganizationID, r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, policy.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "not_found", "策略不存在")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询策略失败")
+		return
+	}
+	// 回滚同样复用该分类的校验：历史修订可能由旧校验写入，不能绕过当前
+	// 事件白名单与同步点判定重新进入可发布状态。
+	target, err := s.policies.GetRevision(r.Context(), p.User.OrganizationID, pol.ID, req.Revision)
+	if err != nil {
+		if errors.Is(err, policy.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "not_found", "版本不存在")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询版本失败")
+		return
+	}
+	if err := validateStoredRevision(pol, target.PolicyYAML); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
+		return
+	}
 	rev, err := s.policies.Rollback(r.Context(), p.User.OrganizationID, r.PathValue("id"), req.Revision)
 	if err != nil {
 		if errors.Is(err, policy.ErrNotFound) {
@@ -259,4 +283,22 @@ func parsePolicy(text string) (policyDocument, error) {
 func validatePolicyYAML(text string) error {
 	_, err := parsePolicy(text)
 	return err
+}
+
+// validateStoredRevision applies the same validation used when the policy was
+// saved: sensitive data policies carry DLP detectors/rules and are validated by
+// the DLP config validator, while generic runtime policies use the RuntimePolicy
+// document validator. This keeps rollback from bypassing either check.
+func validateStoredRevision(pol policy.Policy, yamlText string) error {
+	if pol.Category != policy.CategorySensitiveData {
+		return validatePolicyYAML(yamlText)
+	}
+	mode, detectors, rules, err := dlp.ParsePolicyConfig(yamlText)
+	if err != nil {
+		return err
+	}
+	if err := dlp.ValidateDetectors(detectors); err != nil {
+		return err
+	}
+	return dlp.ValidateConfig(mode, nil, detectors, rules)
 }

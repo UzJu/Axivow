@@ -3,8 +3,6 @@ package runtime
 import (
 	"encoding/json"
 	"sort"
-	"strings"
-	"sync"
 	"time"
 )
 
@@ -49,143 +47,6 @@ const (
 	spanAttrNativeAgentID = "native_agent_id"
 	spanAttrNativeToolID  = "native_tool_id"
 )
-
-// SpanProfile 描述一个产品的原生事件名与 Span 配对方式。不同产品的事件名
-// 不互译：Cursor 使用官方 camelCase，Claude/Codex 使用 PascalCase。
-// Pair*ByNativeID 为 true 时优先用原生 ID 配对，缺失或不匹配时退回事件序
-// 并在 Span 属性中标记 unknown；为 false 时保持按事件顺序配对（Claude 现状）。
-type SpanProfile struct {
-	SessionStart  []string
-	SessionEnd    []string
-	TurnStart     []string
-	TurnEnd       []string
-	TurnError     []string
-	ToolStart     []string
-	ToolEnd       []string
-	ToolError     []string
-	SubagentStart []string
-	SubagentEnd   []string
-	SubagentError []string
-
-	PairToolsByNativeID     bool
-	PairSubagentsByNativeID bool
-}
-
-type spanEventRole int
-
-const (
-	spanRoleNone spanEventRole = iota
-	spanRoleSessionStart
-	spanRoleSessionEnd
-	spanRoleTurnStart
-	spanRoleTurnEnd
-	spanRoleTurnError
-	spanRoleToolStart
-	spanRoleToolEnd
-	spanRoleToolError
-	spanRoleSubagentStart
-	spanRoleSubagentEnd
-	spanRoleSubagentError
-)
-
-type compiledSpanProfile struct {
-	roles                   map[string]spanEventRole
-	pairToolsByNativeID     bool
-	pairSubagentsByNativeID bool
-}
-
-var (
-	spanProfilesMu sync.RWMutex
-	spanProfiles   = map[string]compiledSpanProfile{}
-)
-
-// RegisterSpanProfile registers or replaces a product's span pairing profile.
-// An empty product name is ignored. Registering one product never changes how
-// another product's events are paired.
-func RegisterSpanProfile(product string, p SpanProfile) {
-	product = strings.TrimSpace(product)
-	if product == "" {
-		return
-	}
-	compiled := compiledSpanProfile{
-		roles:                   make(map[string]spanEventRole),
-		pairToolsByNativeID:     p.PairToolsByNativeID,
-		pairSubagentsByNativeID: p.PairSubagentsByNativeID,
-	}
-	add := func(role spanEventRole, events []string) {
-		for _, event := range events {
-			if event = strings.TrimSpace(event); event != "" {
-				compiled.roles[event] = role
-			}
-		}
-	}
-	add(spanRoleSessionStart, p.SessionStart)
-	add(spanRoleSessionEnd, p.SessionEnd)
-	add(spanRoleTurnStart, p.TurnStart)
-	add(spanRoleTurnEnd, p.TurnEnd)
-	add(spanRoleTurnError, p.TurnError)
-	add(spanRoleToolStart, p.ToolStart)
-	add(spanRoleToolEnd, p.ToolEnd)
-	add(spanRoleToolError, p.ToolError)
-	add(spanRoleSubagentStart, p.SubagentStart)
-	add(spanRoleSubagentEnd, p.SubagentEnd)
-	add(spanRoleSubagentError, p.SubagentError)
-
-	spanProfilesMu.Lock()
-	defer spanProfilesMu.Unlock()
-	spanProfiles[product] = compiled
-}
-
-// spanProfileFor returns the registered profile. Unknown products get an empty
-// profile: events are still accepted and persisted, but no event interval is
-// inferred. Policy decision spans remain available because they do not depend
-// on product event names. This is an explicit degradation, not a fallback to
-// another product's pairing rules.
-func spanProfileFor(product string) compiledSpanProfile {
-	spanProfilesMu.RLock()
-	defer spanProfilesMu.RUnlock()
-	if p, ok := spanProfiles[strings.TrimSpace(product)]; ok {
-		return p
-	}
-	return compiledSpanProfile{}
-}
-
-func init() {
-	// Claude Code 保持既有配对：事件名 PascalCase，工具按名称 + 事件序，
-	// 子代理按事件序。
-	claudeProfile := SpanProfile{
-		SessionStart:  []string{"SessionStart"},
-		SessionEnd:    []string{"SessionEnd"},
-		TurnStart:     []string{"UserPromptSubmit"},
-		TurnEnd:       []string{"Stop"},
-		TurnError:     []string{"StopFailure"},
-		ToolStart:     []string{"PreToolUse"},
-		ToolEnd:       []string{"PostToolUse"},
-		ToolError:     []string{"PostToolUseFailure"},
-		SubagentStart: []string{"SubagentStart"},
-		SubagentEnd:   []string{"SubagentStop"},
-	}
-	RegisterSpanProfile("claude-code", claudeProfile)
-	// Codex 只共享同名生命周期事件；保持与旧行为一致的事件序配对，原生 ID
-	// 配对由 Codex 专属任务补充。
-	RegisterSpanProfile("codex", claudeProfile)
-	// Cursor 官方 camelCase 事件：turn 由 beforeSubmitPrompt 开始、stop 结束；
-	// 工具按 tool_use_id 配对，子代理按 subagent_id 配对。
-	RegisterSpanProfile("cursor", SpanProfile{
-		SessionStart:  []string{"sessionStart"},
-		SessionEnd:    []string{"sessionEnd"},
-		TurnStart:     []string{"beforeSubmitPrompt"},
-		TurnEnd:       []string{"stop"},
-		ToolStart:     []string{"preToolUse"},
-		ToolEnd:       []string{"postToolUse"},
-		ToolError:     []string{"postToolUseFailure"},
-		SubagentStart: []string{"subagentStart"},
-		SubagentEnd:   []string{"subagentStop"},
-
-		PairToolsByNativeID:     true,
-		PairSubagentsByNativeID: true,
-	})
-}
 
 // BuildSpans 从某 Session 已持久化的事件与策略决定构建 Span 列表。
 // 事件按 observed_at（同时间按 sequence）排序后按产品 profile 配对；策略
@@ -366,7 +227,9 @@ func (b *spanBuilder) observe(e StoredEvent) {
 		}
 	case spanRoleSubagentEnd, spanRoleSubagentError:
 		status := spanStatusOK
-		if b.profile.roles[e.NativeEventName] == spanRoleSubagentError {
+		// Cursor subagentStop 携带 status=completed/error/aborted；明确 error
+		// 时把子代理区间标为 error。
+		if b.profile.roles[e.NativeEventName] == spanRoleSubagentError || eventReportsError(e) {
 			status = spanStatusError
 		}
 		b.closeSubagent(e, status)
@@ -570,46 +433,6 @@ func setAttr(attrs map[string]any, key, value string) {
 	if value != "" {
 		attrs[key] = value
 	}
-}
-
-func pairingFor(id string) string {
-	if id == "" {
-		return spanPairingUnknown
-	}
-	return spanPairingNativeID
-}
-
-// nativeToolID 优先使用已持久化的原生 ID，其次回退到标准化字段；
-// tool_use_id 优先于 tool_call_id，与 Agent adapter 的映射一致。
-func nativeToolID(e StoredEvent) string {
-	if id := strings.TrimSpace(e.NativeToolID); id != "" {
-		return id
-	}
-	var fields struct {
-		ToolUseID  string `json:"tool_use_id"`
-		ToolCallID string `json:"tool_call_id"`
-	}
-	if len(e.Normalized) > 0 && json.Unmarshal(e.Normalized, &fields) == nil {
-		if id := strings.TrimSpace(fields.ToolUseID); id != "" {
-			return id
-		}
-		return strings.TrimSpace(fields.ToolCallID)
-	}
-	return ""
-}
-
-// nativeAgentID 优先使用已持久化的原生 ID，其次回退到标准化字段。
-func nativeAgentID(e StoredEvent) string {
-	if id := strings.TrimSpace(e.NativeAgentID); id != "" {
-		return id
-	}
-	var fields struct {
-		SubagentID string `json:"subagent_id"`
-	}
-	if len(e.Normalized) > 0 && json.Unmarshal(e.Normalized, &fields) == nil {
-		return strings.TrimSpace(fields.SubagentID)
-	}
-	return ""
 }
 
 // normalizedToolName 从标准化字段中读取 tool_name；解析失败或缺失时返回空。
