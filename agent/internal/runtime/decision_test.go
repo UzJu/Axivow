@@ -60,6 +60,16 @@ func TestDecisionLabelsForCodex(t *testing.T) {
 	}
 }
 
+func TestWorkBuddyEmissionStatusNeverEnforced(t *testing.T) {
+	_, status := DecisionLabelsFor("workbuddy", Decision{Action: ActionDeny})
+	if status == "enforced" {
+		t.Fatal("workbuddy must not claim enforced")
+	}
+	if status != "emitted_deny" {
+		t.Fatalf("status = %q", status)
+	}
+}
+
 func TestDecisionLabelsForUnknownProductDoesNotClaimEnforcement(t *testing.T) {
 	for _, d := range []Decision{{Action: ActionDeny}, {Action: ActionRedact}} {
 		action, status := DecisionLabelsFor("unknown-product", d)
