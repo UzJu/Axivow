@@ -132,6 +132,17 @@ func (s *server) handlePublishPolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "revision_mismatch", "版本哈希不匹配")
 		return
 	}
+	// 发布模式必须与 YAML 一致，否则拥有 publish_observe 的用户可以借 YAML
+	// 里的 mode: block 绕过 publish_block 权限校验。
+	doc, err := parsePolicy(target.PolicyYAML)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
+		return
+	}
+	if doc.Spec.Mode != string(mode) {
+		writeError(w, r, http.StatusBadRequest, "mode_mismatch", "发布模式与策略 YAML 的 spec.mode 不一致")
+		return
+	}
 	updated, err := s.policies.PublishRevision(r.Context(), p.User.OrganizationID, pol.ID, target.Revision, mode)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "发布失败")
@@ -163,19 +174,49 @@ func (s *server) handleRollbackPolicy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, rev)
 }
 
-func validatePolicyYAML(text string) error {
-	var doc struct {
-		APIVersion string `yaml:"apiVersion"`
-		Kind       string `yaml:"kind"`
-	}
+type policyDocument struct {
+	APIVersion string `yaml:"apiVersion"`
+	Kind       string `yaml:"kind"`
+	Spec       struct {
+		Mode  string `yaml:"mode"`
+		Rules []struct {
+			ID   string `yaml:"id"`
+			Then struct {
+				Action string `yaml:"action"`
+			} `yaml:"then"`
+		} `yaml:"rules"`
+	} `yaml:"spec"`
+}
+
+// parsePolicy validates the document shape and returns it for further checks.
+func parsePolicy(text string) (policyDocument, error) {
+	var doc policyDocument
 	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
-		return err
+		return doc, err
 	}
 	if doc.APIVersion != "axivow/v1" {
-		return errors.New("apiVersion 必须是 axivow/v1")
+		return doc, errors.New("apiVersion 必须是 axivow/v1")
 	}
-	if doc.Kind == "" {
-		return errors.New("缺少 kind")
+	if doc.Kind != "RuntimePolicy" {
+		return doc, errors.New("kind 必须是 RuntimePolicy")
 	}
-	return nil
+	if doc.Spec.Mode != string(policy.ModeObserve) && doc.Spec.Mode != string(policy.ModeBlock) {
+		return doc, errors.New("spec.mode 必须是 observe 或 block")
+	}
+	for _, r := range doc.Spec.Rules {
+		switch r.Then.Action {
+		case "deny":
+		case "redact":
+			// 首阶段没有已验证的可改写控制点：拒绝而非静默降级。
+			return doc, errors.New("规则 " + r.ID + " 使用 redact，但当前控制点不支持改写；请改用 deny")
+		default:
+			return doc, errors.New("规则 " + r.ID + " 的 action 无效")
+		}
+	}
+	return doc, nil
+}
+
+func validatePolicyYAML(text string) error {
+	_, err := parsePolicy(text)
+	return err
 }

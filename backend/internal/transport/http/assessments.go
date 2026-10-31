@@ -57,6 +57,19 @@ func (s *server) handleCreateAssessment(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusCreated, run)
 }
 
+func (s *server) handleListAssessments(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	runs, next, err := s.assessments.ListRuns(r.Context(), p.User.OrganizationID, r.URL.Query().Get("cursor"), parseLimit(r))
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询评估任务失败")
+		return
+	}
+	if runs == nil {
+		runs = []assessment.Run{}
+	}
+	writeList(w, runs, next)
+}
+
 func (s *server) handleGetAssessment(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	run, err := s.assessments.GetRun(r.Context(), p.User.OrganizationID, r.PathValue("id"))

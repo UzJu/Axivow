@@ -81,6 +81,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		SessionAbsolute:     cfg.Session.AbsoluteTimeout.D(),
 		EnrollmentTTL:       cfg.Enrollment.TokenTTL.D(),
 		SkillUploadMaxBytes: cfg.Assets.SkillUploadMaxBytes,
+		AgentReleasesDir:    cfg.AgentReleases.DirPath,
 		LoginMaxFailures:    cfg.Auth.LoginMaxFailures,
 		LoginFailureWindow:  cfg.Auth.LoginFailureWindow.D(),
 		LoginLockDuration:   cfg.Auth.LoginLockDuration.D(),

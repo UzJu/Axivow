@@ -230,3 +230,42 @@ SET state = $1,
 WHERE id = $2`, string(state), runID)
 	return err
 }
+
+// ListRuns returns assessment runs newest-first with cursor pagination.
+func (s *Store) ListRuns(ctx context.Context, orgID, cursor string, limit int) ([]assessment.Run, string, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	args := []any{orgID}
+	q := `SELECT id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at
+FROM assessment_runs WHERE organization_id = $1`
+	if cursor != "" {
+		args = append(args, cursor)
+		q += fmt.Sprintf(` AND id < $%d`, len(args))
+	}
+	args = append(args, limit+1)
+	q += fmt.Sprintf(` ORDER BY created_at DESC, id DESC LIMIT $%d`, len(args))
+
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	var out []assessment.Run
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			return nil, "", err
+		}
+		out = append(out, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(out) > limit {
+		out = out[:limit]
+		next = out[limit-1].ID
+	}
+	return out, next, nil
+}

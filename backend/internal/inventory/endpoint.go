@@ -99,17 +99,18 @@ type EnrollmentToken struct {
 	CreatedAt      time.Time
 }
 
-// AgentRelease is a signed, versioned per-OS agent artifact manifest.
+// AgentRelease is a signed, versioned per-OS agent artifact manifest. YAML
+// tags match release-index.yaml produced by the release pipeline.
 type AgentRelease struct {
-	Version          string
-	OS               string
-	Arch             string
-	Artifact         string
-	FileSHA256       string
-	SigningIdentity  string
-	MinAgentVersion  string
-	ModsBundleSHA256 string
-	ReleaseNotes     string
+	Version          string `yaml:"version" json:"version"`
+	OS               string `yaml:"os" json:"os"`
+	Arch             string `yaml:"arch" json:"arch"`
+	Artifact         string `yaml:"artifact" json:"artifact"`
+	FileSHA256       string `yaml:"file_sha256" json:"file_sha256"`
+	SigningIdentity  string `yaml:"signing_identity" json:"signing_identity"`
+	MinAgentVersion  string `yaml:"min_agent_version" json:"min_agent_version"`
+	ModsBundleSHA256 string `yaml:"mods_bundle_sha256" json:"mods_bundle_sha256"`
+	ReleaseNotes     string `yaml:"release_notes" json:"release_notes"`
 }
 
 // AgentInstallation 是安装实例的归属信息。

@@ -19,7 +19,7 @@ export default function ForceChangePasswordPage() {
     }
     message.success('密码已修改');
     // 整页刷新并直达控制台首页，重新拉取 /auth/me（must_change_password 已为 false）。
-    window.location.replace('/users');
+    window.location.replace('/overview');
   };
 
   return (

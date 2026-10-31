@@ -162,17 +162,6 @@ func (s *server) handleEnrollAgent(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleListAgentReleases returns the signed, versioned agent release index.
-// No releases are packaged until the release pipeline runs, so the list is
-// honestly empty.
-func (s *server) handleListAgentReleases(w http.ResponseWriter, r *http.Request) {
-	writeList(w, []inventory.AgentRelease{}, "")
-}
-
-func (s *server) handleGetAgentRelease(w http.ResponseWriter, r *http.Request) {
-	writeError(w, r, http.StatusNotFound, "not_found", "该版本/平台的 Agent 制品尚未发布")
-}
-
 func validOS(os string) bool {
 	switch os {
 	case "darwin", "windows", "linux":

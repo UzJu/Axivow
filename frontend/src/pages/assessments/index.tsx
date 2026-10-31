@@ -1,0 +1,47 @@
+import { ProTable } from '@ant-design/pro-components';
+import type { ProColumns } from '@ant-design/pro-components';
+import { Tag } from 'antd';
+import { listAssessments } from '@/services/ant-design-pro/api';
+import type { AssessmentRun } from '@/services/ant-design-pro/api';
+
+const stateColor: Record<string, string> = {
+  queued: 'default',
+  static_running: 'processing',
+  ai_running: 'processing',
+  sandbox_pending: 'processing',
+  sandbox_running: 'processing',
+  completed: 'green',
+  partial: 'orange',
+  inconclusive: 'gold',
+  failed: 'red',
+  cancelled: 'default',
+};
+
+export default function AssessmentsPage() {
+  const columns: ProColumns<AssessmentRun>[] = [
+    {
+      title: '状态',
+      dataIndex: 'state',
+      render: (_, r) => <Tag color={stateColor[r.state] ?? 'default'}>{r.state}</Tag>,
+    },
+    { title: '检测器', dataIndex: 'detectors', render: (_, r) => (r.detectors ?? []).map((d) => <Tag key={d}>{d}</Tag>) },
+    { title: '资产版本', dataIndex: 'asset_version_id', copyable: true, ellipsis: true, search: false },
+    { title: 'Provider', dataIndex: 'provider', search: false },
+    { title: '创建时间', dataIndex: 'created_at', valueType: 'dateTime', search: false },
+    { title: '完成时间', dataIndex: 'completed_at', valueType: 'dateTime', search: false },
+  ];
+
+  return (
+    <ProTable<AssessmentRun>
+      headerTitle="评估任务"
+      rowKey="id"
+      search={false}
+      pagination={false}
+      columns={columns}
+      request={async () => {
+        const data = await listAssessments();
+        return { data: data.items, success: true, total: data.items.length };
+      }}
+    />
+  );
+}

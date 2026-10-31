@@ -28,6 +28,7 @@ type Options struct {
 	SessionAbsolute     time.Duration
 	EnrollmentTTL       time.Duration
 	SkillUploadMaxBytes int64
+	AgentReleasesDir    string
 	LoginMaxFailures    int
 	LoginFailureWindow  time.Duration
 	LoginLockDuration   time.Duration
@@ -36,20 +37,21 @@ type Options struct {
 }
 
 type server struct {
-	logger          *slog.Logger
-	identity        identity.Store
-	inventory       inventory.Store
-	assets          inventory.AssetStore
-	policies        policy.Store
-	runtime         runtime.Store
-	assessments     assessment.Store
-	ca              *identity.CA
-	sessionIdle     time.Duration
-	sessionAbsolute time.Duration
-	enrollmentTTL   time.Duration
-	skillUploadMax  int64
-	secureCookies   bool
-	limiter         *loginRateLimiter
+	logger           *slog.Logger
+	identity         identity.Store
+	inventory        inventory.Store
+	assets           inventory.AssetStore
+	policies         policy.Store
+	runtime          runtime.Store
+	assessments      assessment.Store
+	ca               *identity.CA
+	sessionIdle      time.Duration
+	sessionAbsolute  time.Duration
+	enrollmentTTL    time.Duration
+	skillUploadMax   int64
+	agentReleasesDir string
+	secureCookies    bool
+	limiter          *loginRateLimiter
 }
 
 // NewRouter assembles the HTTP routes and middleware.
@@ -59,20 +61,21 @@ func NewRouter(opts Options) http.Handler {
 		logger = slog.Default()
 	}
 	s := &server{
-		logger:          logger,
-		identity:        opts.Identity,
-		inventory:       opts.Inventory,
-		assets:          opts.Assets,
-		policies:        opts.Policies,
-		runtime:         opts.Runtime,
-		assessments:     opts.Assessments,
-		ca:              opts.CA,
-		sessionIdle:     opts.SessionIdle,
-		sessionAbsolute: opts.SessionAbsolute,
-		enrollmentTTL:   opts.EnrollmentTTL,
-		skillUploadMax:  opts.SkillUploadMaxBytes,
-		secureCookies:   opts.TLSEnabled,
-		limiter:         newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
+		logger:           logger,
+		identity:         opts.Identity,
+		inventory:        opts.Inventory,
+		assets:           opts.Assets,
+		policies:         opts.Policies,
+		runtime:          opts.Runtime,
+		assessments:      opts.Assessments,
+		ca:               opts.CA,
+		sessionIdle:      opts.SessionIdle,
+		sessionAbsolute:  opts.SessionAbsolute,
+		enrollmentTTL:    opts.EnrollmentTTL,
+		skillUploadMax:   opts.SkillUploadMaxBytes,
+		agentReleasesDir: opts.AgentReleasesDir,
+		secureCookies:    opts.TLSEnabled,
+		limiter:          newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 	}
 
 	mux := http.NewServeMux()
@@ -106,8 +109,13 @@ func NewRouter(opts Options) http.Handler {
 
 	// Enrollment and agent releases.
 	mux.Handle("POST /api/v1/enrollment-tokens", s.wrap(s.handleCreateEnrollmentToken, identity.PermEndpointsEnroll))
-	mux.Handle("GET /api/v1/agent-releases", s.wrap(s.handleListAgentReleases, identity.PermEndpointsRead))
-	mux.Handle("GET /api/v1/agent-releases/{version}/{os}/{arch}", s.wrap(s.handleGetAgentRelease, identity.PermEndpointsRead))
+	// 安装器、制品与 CA 为公开只读资源（签名产物 + 公开证书），
+	// 使一条命令安装不需要先登录；注册码仍是唯一秘密且只交互输入。
+	mux.Handle("GET /api/v1/install/agent.sh", s.requestID(http.HandlerFunc(s.handleInstallScript)))
+	mux.Handle("GET /api/v1/install/agent.ps1", s.requestID(http.HandlerFunc(s.handleInstallScriptPS1)))
+	mux.Handle("GET /api/v1/agent-releases", s.requestID(http.HandlerFunc(s.handleListAgentReleases)))
+	mux.Handle("GET /api/v1/agent-releases/ca", s.requestID(http.HandlerFunc(s.handleGetAgentCA)))
+	mux.Handle("GET /api/v1/agent-releases/{version}/{os}/{arch}", s.requestID(http.HandlerFunc(s.handleGetAgentRelease)))
 	// Agent-facing enrollment is authenticated by the one-time code header, not
 	// a web session.
 	mux.Handle("POST /api/v1/agent/enroll", s.requestID(http.HandlerFunc(s.handleEnrollAgent)))
@@ -139,6 +147,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/audit", s.wrap(s.handleListAudit, identity.PermAuditRead))
 
 	// Assessments and findings.
+	mux.Handle("GET /api/v1/assessments", s.wrap(s.handleListAssessments, identity.PermFindingsRead))
 	mux.Handle("POST /api/v1/assessments", s.wrap(s.handleCreateAssessment, identity.PermAssessmentsRun))
 	mux.Handle("GET /api/v1/assessments/{id}", s.wrap(s.handleGetAssessment, identity.PermFindingsRead))
 	mux.Handle("GET /api/v1/findings", s.wrap(s.handleListFindings, identity.PermFindingsRead))

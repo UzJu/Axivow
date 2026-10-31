@@ -53,3 +53,7 @@ configs/secrets/*
 !configs/secrets/*.example
 deployments/docker/secrets/*
 !deployments/docker/secrets/*.example
+
+# 本地 Agent 发布制品（由 scripts/package-agent.sh 生成，不提交）
+configs/agent-releases/
+deployments/docker/agent-releases/

@@ -30,3 +30,6 @@ enrollment:
   token_ttl: "15m"
 assets:
   skill_upload_max_bytes: 52428800  # 50 MiB
+agent_releases:
+  # 只读发布目录，由 scripts/package-agent.sh 生成制品与 release-index.yaml。
+  dir: "agent-releases"

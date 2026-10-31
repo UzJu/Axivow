@@ -174,7 +174,9 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 	if snap.ObservedAtUnixNano == 0 {
 		observedAt = time.Now().UTC()
 	}
-	var presentKeys []string
+	// 按 source_scope 分组收集本次出现的 key；tombstone 必须按 scope 进行，
+	// 且只在本快照 complete 时执行。
+	presentByScope := map[string][]string{}
 	for _, item := range snap.Items {
 		if item.SourceKey == "" {
 			continue
@@ -203,14 +205,17 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 			PermissionState: mapPermissionState(item.PermissionState),
 			State:           "observed",
 		}
+		scope := obs.SourceScope
 		if err := s.assets.UpsertAssetObservation(ctx, inst.OrganizationID, asset, version, obs); err != nil {
 			return err
 		}
-		presentKeys = append(presentKeys, item.SourceKey)
+		presentByScope[scope] = append(presentByScope[scope], item.SourceKey)
 	}
 	if snap.Complete {
-		if err := s.assets.TombstoneAbsentObservations(ctx, inst.OrganizationID, inst.EndpointID, snap.SourceScope, presentKeys); err != nil {
-			return err
+		for scope, keys := range presentByScope {
+			if err := s.assets.TombstoneAbsentObservations(ctx, inst.OrganizationID, inst.EndpointID, scope, keys); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
