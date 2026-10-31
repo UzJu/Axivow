@@ -35,11 +35,14 @@ irm https://<control-plane>/api/v1/install/agent.ps1 | iex
 发布制品由发布流水线生成并放入 `deployments/docker/agent-releases/`：
 
 ```bash
+AXIVOW_RELEASE_DIR=deployments/docker/agent-releases \
 AXIVOW_TARGETS="darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64" \
   bash scripts/package-agent.sh <version>
 ```
 
-> 当前 `scripts/package-agent.sh` 产出 `local-unsigned` 身份。生产发布必须使用签名制品；
+> 当前 `scripts/package-agent.sh` 默认产出 `local-unsigned` 身份；生产发布应设置
+> `AXIVOW_RELEASE_SIGNING_KEY` 与 `AXIVOW_SIGNING_IDENTITY` 生成 `file_signature`，
+> 并在 `backend.yaml` 配置 `agent_releases.public_key_file`，安装脚本才会强制验签。
 > Agent 安装、系统权限、升级/卸载与三平台探针行为需按 `docs/operations/agent-manual-test.md` 人工验收。
 
 ## 配置与 secret
@@ -47,6 +50,8 @@ AXIVOW_TARGETS="darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64"
 - Axivow 进程只读取只读挂载的 YAML（`backend.yaml`）与 secret 文件（`secrets/`），不使用环境变量或 Compose `environment:` 注入配置。
 - `postgres` 是第三方组件，使用其原生 `POSTGRES_PASSWORD_FILE` 引导（读同一 secret 文件）。
 - 真实 secret 文件不入库；仓库只提交 `*.example`。
+- `secrets/` 以只读方式挂载：`secrets/policy-signing-key.pem`（ed25519 私钥 PEM）必须在首次启动前预置，进程无法在只读目录中自动生成；缺失会导致 API 启动失败。
+- 端口边界：`web` 发布 8081；`api` 的 8080 只在内网由 NGINX 反代（管理 API、Agent 注册与 Skill 上传同源）；`api` 发布 9443 作为 Agent gRPC 入口，使用每 Agent Bearer 令牌认证。如 9443 直接对端点暴露，须由部署边界终止 TLS。
 
 ## 校验
 

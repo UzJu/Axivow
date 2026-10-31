@@ -1,0 +1,146 @@
+// Package integration defines the product-agnostic seam between the Agent core
+// and a concrete AI Agent product. Claude Code and Codex are the built-in
+// implementations; the core never imports a product package directly.
+package integration
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"sort"
+	"sync"
+
+	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/inventory"
+	"github.com/UzJu/Axivow/agent/internal/runtime"
+)
+
+// InstallPaths are the product-specific files an install/uninstall touches.
+// SettingsPath is the product's own configuration file (for Claude Code
+// settings.json); ProductStatePath is an Axivow-owned state file the adapter
+// may create (Mods bridge state for Claude Code, integration marker for Codex).
+// Both are resolved by Adapter.Paths so callers never hard-code a product path.
+type InstallPaths struct {
+	SettingsPath     string
+	ProductStatePath string
+}
+
+// InstallOptions carries per-user install inputs. Adapters must only touch
+// Axivow-owned entries: they never rewrite unrelated user configuration.
+type InstallOptions struct {
+	// Home is the user home whose product installation is being integrated.
+	Home string
+	// ExePath is the current axivow-agent executable.
+	ExePath string
+	// AxivowConfigPath is the YAML config path used by hook commands.
+	AxivowConfigPath string
+	// SettingsPath is the product configuration file to modify, if any.
+	SettingsPath string
+	// ProductStatePath is an Axivow-owned state file for this product.
+	ProductStatePath string
+}
+
+// UninstallOptions mirrors InstallOptions for removal.
+type UninstallOptions struct {
+	Home             string
+	ExePath          string
+	AxivowConfigPath string
+	SettingsPath     string
+	ProductStatePath string
+}
+
+// Adapter is everything the Agent core needs from one AI Agent product.
+type Adapter interface {
+	// Descriptor identifies the product and adapter version.
+	Descriptor() adapter.Descriptor
+	// InstanceID identifies the product installation for one user home.
+	InstanceID(home string) string
+	// Capabilities reports per-event/action support for this user home.
+	Capabilities(home string) []adapter.Capability
+	// Discover scans one user home plus configured workspaces.
+	Discover(ctx context.Context, home string, workspaces []string) inventory.Snapshot
+	// Paths resolves the product config and Axivow-owned state paths.
+	Paths(home, axivowStateDir string) InstallPaths
+	// Install/Uninstall only touch Axivow-owned integration entries.
+	Install(opts InstallOptions) error
+	Uninstall(opts UninstallOptions) error
+}
+
+// HookHandler is the optional synchronous-hook capability. Products without a
+// validated hook runtime (for example Codex in this phase) do not implement
+// it; callers must report that explicitly instead of assuming hooks work.
+type HookHandler interface {
+	HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error
+}
+
+// HookHandlerFor returns the adapter's hook handler when it implements one.
+func HookHandlerFor(a Adapter) (HookHandler, bool) {
+	h, ok := a.(HookHandler)
+	return h, ok
+}
+
+// Registry holds adapters by product ID. It is safe for concurrent use.
+type Registry struct {
+	mu       sync.RWMutex
+	adapters map[adapter.ProductID]Adapter
+}
+
+func NewRegistry() *Registry {
+	return &Registry{adapters: make(map[adapter.ProductID]Adapter)}
+}
+
+func (r *Registry) Register(a Adapter) error {
+	if a == nil {
+		return fmt.Errorf("adapter 不能为空")
+	}
+	id := a.Descriptor().ID
+	if id == "" {
+		return fmt.Errorf("adapter 产品 ID 不能为空")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.adapters[id]; exists {
+		return fmt.Errorf("adapter %q 已注册", id)
+	}
+	r.adapters[id] = a
+	return nil
+}
+
+func (r *Registry) Get(id adapter.ProductID) (Adapter, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	a, ok := r.adapters[id]
+	return a, ok
+}
+
+// List returns registered product IDs in stable order.
+func (r *Registry) List() []adapter.ProductID {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ids := make([]adapter.ProductID, 0, len(r.adapters))
+	for id := range r.adapters {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
+var (
+	defaultOnce     sync.Once
+	defaultRegistry *Registry
+)
+
+// DefaultAdapters returns the process-wide registry preloaded with every
+// built-in product adapter. It is the single place that names concrete
+// products; the Agent core resolves adapters only through this registry.
+// Callers must not register additional adapters into the returned instance.
+func DefaultAdapters() *Registry {
+	defaultOnce.Do(func() {
+		r := NewRegistry()
+		// Built-in adapters cannot fail to register; ignore the impossible error.
+		_ = r.Register(NewClaudeCode())
+		_ = r.Register(NewCodex())
+		defaultRegistry = r
+	})
+	return defaultRegistry
+}

@@ -196,6 +196,12 @@ func (w *inotifyWatcher) handle(buf []byte) {
 		name := strings.TrimRight(string(buf[offset:offset+nameLen]), "\x00")
 		offset += nameLen
 
+		if mask&syscall.IN_Q_OVERFLOW != 0 {
+			// 队列溢出意味着可能丢了事件；inotify 无补发能力，只能丢弃该通知。
+			// 上层需要周期对账（CollectorOptions.FileReconcile）缩小缺口。
+			continue
+		}
+
 		w.mu.Lock()
 		dir, watched := w.watches[wd]
 		w.mu.Unlock()

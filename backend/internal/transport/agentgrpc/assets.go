@@ -1,0 +1,256 @@
+package agentgrpc
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+	"github.com/UzJu/Axivow/backend/internal/inventory"
+)
+
+// handleAssetSnapshot upserts each observed asset and, for a complete scan,
+// tombstones source keys that are no longer present. A partial scan never
+// implies removal.
+//
+// Observations and tombstones are scoped by agent product: a complete Codex
+// snapshot must not retire Claude Code's observations, even when both products
+// share a source scope. Items may override the snapshot-level product; an
+// empty snapshot product keeps the legacy endpoint-wide behavior for older
+// agents that predate the field.
+func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentInstallation, snap *agentv1.AssetSnapshot) error {
+	if snap == nil || s.assets == nil {
+		return nil
+	}
+	observedAt := time.Unix(0, snap.ObservedAtUnixNano)
+	if snap.ObservedAtUnixNano == 0 {
+		observedAt = time.Now().UTC()
+	}
+	snapshotProduct := strings.TrimSpace(snap.AgentProduct)
+	// 按 (agent_product, source_scope) 分组收集本次出现的 key；tombstone 必须
+	// 同时按产品和 scope 进行，且只在本快照 complete 时执行。
+	type productScope struct{ product, scope string }
+	presentByProductScope := map[productScope][]string{}
+	// 即使快照没有任何 item，也要记录快照声明的产品，以便 complete 快照
+	// 仍能回收该产品已消失的 scope。空产品表示旧 Agent 的整端点行为。
+	products := map[string]struct{}{snapshotProduct: {}}
+	var upsertErr error
+	for _, item := range snap.Items {
+		if item.SourceKey == "" {
+			continue
+		}
+		product := strings.TrimSpace(item.AgentProduct)
+		if product == "" {
+			product = snapshotProduct
+		} else if snapshotProduct != "" && product != snapshotProduct {
+			// item 与快照声明的产品不一致不静默：以 item 为准并留下日志证据。
+			s.logger.Warn("资产项的 agent_product 与快照不一致，按 item 处理",
+				"endpoint_id", inst.EndpointID, "snapshot_agent_product", snapshotProduct,
+				"item_agent_product", product, "source_key", item.SourceKey)
+		}
+		products[product] = struct{}{}
+		metadata := map[string]any{}
+		if item.Metadata != nil {
+			metadata = item.Metadata.AsMap()
+		}
+		// Preserve the adapter envelope so the console can associate components
+		// with their AI product without guessing from names or filesystem paths.
+		if product != "" {
+			metadata["agent_product"] = product
+		}
+		if item.ProductVersion != "" {
+			metadata["product_version"] = item.ProductVersion
+		}
+		if item.AdapterVersion != "" {
+			metadata["adapter_version"] = item.AdapterVersion
+		}
+		asset := inventory.Asset{
+			ID:           item.AssetId,
+			AssetType:    mapAssetType(item.AssetType),
+			Name:         assetDisplayName(item, metadata, product),
+			AgentProduct: product,
+			Observed:     true,
+			CreatedAt:    observedAt,
+			UpdatedAt:    observedAt,
+		}
+		version := inventory.AssetVersion{
+			AssetID:      item.AssetId,
+			Version:      item.Version,
+			ContentHash:  item.ContentHash,
+			ContentState: mapContentState(item.ContentState),
+			ByteSize:     0,
+		}
+		obs := inventory.EndpointAssetObservation{
+			EndpointID:      inst.EndpointID,
+			AssetID:         item.AssetId,
+			AgentProduct:    product,
+			SourceScope:     sourceScope(item, snap.SourceScope),
+			SourceKey:       item.SourceKey,
+			SourcePath:      item.SourcePath,
+			PermissionState: mapPermissionState(item.PermissionState),
+			State:           "observed",
+			Metadata:        metadata,
+		}
+		scope := obs.SourceScope
+		if err := s.assets.UpsertAssetObservation(ctx, inst.OrganizationID, asset, version, obs); err != nil {
+			// Keep processing the remaining items so one malformed asset does
+			// not hide the whole inventory; the error is still returned after
+			// the loop so the Agent retries the snapshot.
+			s.logger.Error("资产观测写入失败",
+				"endpoint_id", inst.EndpointID,
+				"agent_product", product,
+				"source_scope", scope,
+				"source_key", item.SourceKey,
+				"error", err)
+			if upsertErr == nil {
+				upsertErr = err
+			}
+			continue
+		}
+		presentByProductScope[productScope{product, scope}] = append(presentByProductScope[productScope{product, scope}], item.SourceKey)
+	}
+	if upsertErr != nil {
+		// A single malformed item must not erase the rest of the inventory.
+		// Skip tombstones because this snapshot is incomplete on the server
+		// side, and let the caller reconnect and resend.
+		return upsertErr
+	}
+	if snap.Complete {
+		for group, keys := range presentByProductScope {
+			if err := s.assets.TombstoneAbsentObservations(ctx, inst.OrganizationID, inst.EndpointID, group.product, group.scope, keys); err != nil {
+				return err
+			}
+		}
+		// A complete snapshot must also retire scopes that disappeared
+		// entirely. Upserts and the per-scope tombstones above only know the
+		// scopes reported in this snapshot, so a scope that is no longer
+		// reported at all (for example /Users/Shared becoming unreadable or
+		// being removed) would keep its old observations forever.
+		//
+		// Scopes are read per product so the snapshot only retires its own
+		// product's observations. The empty product keeps the legacy
+		// endpoint-wide behavior for agents that predate agent_product.
+		for product := range products {
+			observedScopes, err := s.assets.ObservedScopes(ctx, inst.OrganizationID, inst.EndpointID, product)
+			if err != nil {
+				return err
+			}
+			for _, scope := range observedScopes {
+				if _, present := presentByProductScope[productScope{product, scope}]; present {
+					continue
+				}
+				// Pass an empty (non-nil) key slice so the SQL predicate
+				// ANY('{}') matches no key and every observation in the vanished
+				// scope is marked removed. A nil slice would also match nothing in
+				// practice, but the explicit empty slice states the intent.
+				if err := s.assets.TombstoneAbsentObservations(ctx, inst.OrganizationID, inst.EndpointID, product, scope, []string{}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// assetDisplayName prefers the scrubbed human-readable evidence (name, plugin
+// name) over the internal source key. Agent assets fall back to the product's
+// display name instead of hardcoding one vendor.
+func assetDisplayName(item *agentv1.AssetItem, meta map[string]any, agentProduct string) string {
+	if v, ok := meta["name"].(string); ok && v != "" {
+		return v
+	}
+	if v, ok := meta["plugin"].(string); ok && v != "" {
+		return v
+	}
+	switch item.AssetType {
+	case agentv1.AssetType_ASSET_TYPE_AGENT:
+		if v := productDisplayName(agentProduct); v != "" {
+			return v
+		}
+	case agentv1.AssetType_ASSET_TYPE_HOOK:
+		if v, ok := meta["event"].(string); ok && v != "" {
+			return "Hook: " + v
+		}
+	case agentv1.AssetType_ASSET_TYPE_MODEL_ENDPOINT:
+		if v, ok := meta["env_var"].(string); ok && v != "" {
+			return v
+		}
+	}
+	return item.SourceKey
+}
+
+// productDisplayName maps known AI product IDs to console display names.
+// Unknown or empty products return "", so callers fall back to the source key.
+func productDisplayName(agentProduct string) string {
+	switch strings.ToLower(strings.TrimSpace(agentProduct)) {
+	case "claude-code":
+		return "Claude Code"
+	case "codex":
+		return "Codex"
+	default:
+		return ""
+	}
+}
+
+func sourceScope(item *agentv1.AssetItem, snapshotScope string) string {
+	if item.SourceScope != "" {
+		return item.SourceScope
+	}
+	if snapshotScope != "" {
+		return snapshotScope
+	}
+	return "unknown"
+}
+
+func mapAssetType(t agentv1.AssetType) inventory.AssetType {
+	switch t {
+	case agentv1.AssetType_ASSET_TYPE_SKILL:
+		return inventory.AssetTypeSkill
+	case agentv1.AssetType_ASSET_TYPE_MCP_SERVER:
+		return inventory.AssetTypeMCPServer
+	case agentv1.AssetType_ASSET_TYPE_PLUGIN:
+		return inventory.AssetTypePlugin
+	case agentv1.AssetType_ASSET_TYPE_PROMPT:
+		return inventory.AssetTypePrompt
+	case agentv1.AssetType_ASSET_TYPE_MODEL_ENDPOINT:
+		return inventory.AssetTypeModelEndpoint
+	case agentv1.AssetType_ASSET_TYPE_HOOK:
+		return inventory.AssetTypeHook
+	case agentv1.AssetType_ASSET_TYPE_WORKSPACE:
+		return inventory.AssetTypeWorkspace
+	default:
+		return inventory.AssetTypeAgent
+	}
+}
+
+func mapContentState(s agentv1.AssetContentState) string {
+	switch s {
+	case agentv1.AssetContentState_ASSET_CONTENT_STATE_PENDING_UPLOAD:
+		return "pending_upload"
+	case agentv1.AssetContentState_ASSET_CONTENT_STATE_UPLOADED:
+		return "uploaded"
+	case agentv1.AssetContentState_ASSET_CONTENT_STATE_SCANNING:
+		return "scanning"
+	case agentv1.AssetContentState_ASSET_CONTENT_STATE_SCANNED:
+		return "scanned"
+	case agentv1.AssetContentState_ASSET_CONTENT_STATE_FAILED:
+		return "failed"
+	case agentv1.AssetContentState_ASSET_CONTENT_STATE_TOO_LARGE:
+		return "too_large"
+	default:
+		return ""
+	}
+}
+
+func mapPermissionState(s agentv1.PermissionState) string {
+	switch s {
+	case agentv1.PermissionState_PERMISSION_STATE_PERMISSION_DENIED:
+		return "permission_denied"
+	case agentv1.PermissionState_PERMISSION_STATE_NOT_FOUND:
+		return "not_found"
+	case agentv1.PermissionState_PERMISSION_STATE_UNSUPPORTED:
+		return "unsupported"
+	default:
+		return "observed"
+	}
+}

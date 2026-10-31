@@ -1,15 +1,45 @@
 # Axivow Agent 本地开发配置（不含密钥原文）
 backend:
+  # 离线模式：不注册、不连接 Backend、不上传；资产写入 assets-snapshot.json，
+  # 事件写入本地 spool。用于本机/VM 功能验证。
+  offline: false
+  # 仅限实验环境：允许对非回环地址使用明文 HTTP（注册码与令牌会明文传输）。
+  allow_plaintext: false
   # 控制平面 HTTP 入口（enrollment / Skill 上传），与管理 API 同源；Bearer 令牌认证。
   endpoint: "http://127.0.0.1:8080"
   # Agent gRPC 控制流（Bearer 令牌认证；本地开发默认明文）。
   grpc_addr: "127.0.0.1:9443"
+  # 非回环地址必须启用 TLS；本地开发可保持关闭。
+  grpc_tls:
+    enabled: false
+    # ca_file: "secrets/grpc-ca.pem"
+    # server_name: ""
 state:
   # 相对本配置文件目录解析；agent_token 等身份材料权限 0600。
   identity_dir: "secrets/agent-identity"
+  # 策略缓存由机器服务写入（0644），用户级 Hook 只读。
   policy_cache_file: "secrets/agent-policy-cache.json"
+  # 守护进程兜底事件文件；用户 Hook 事件另见 event_spool_glob。
   event_spool_file: "secrets/agent-events.jsonl"
+  # 机器服务汇总各登录用户 Hook 写入的事件文件。
+  # event_spool_glob: "/Users/*/.axivow/events.jsonl"
+  spool_max_bytes: 536870912   # 512 MiB 加密上传队列上限
+  event_file_max_bytes: 8388608 # 每个事件文件 8 MiB
 discovery:
-  # 需要扫描的项目级工作区根目录（项目 .claude/settings.json、.mcp.json、
-  # .claude/skills、CLAUDE.md 等）。留空则只扫描用户级配置。
+  # 需要扫描的项目级工作区根目录（Claude Code 的 .claude/settings.json、
+  # .mcp.json、.claude/skills、CLAUDE.md，以及 Codex 的 .agents/skills、
+  # AGENTS.md 等）。留空则只扫描用户级配置。
   workspace_roots: []
+  # 机器服务以 root/SYSTEM 运行时，额外扫描其他用户的主目录。
+  # 同时读取各 home 下的 ~/.claude、~/.codex 与 ~/.agents。
+  # user_homes_glob: "/Users/*"
+runtime:
+  heartbeat_seconds: 30
+  discovery_interval_seconds: 900
+  event_poll_seconds: 2
+  upgrade_offer_ttl_seconds: 86400
+probe:
+  # OS 探针采样间隔（秒）；0 使用默认 5/15/30。
+  process_interval_seconds: 5
+  socket_interval_seconds: 15
+  file_reconcile_seconds: 30

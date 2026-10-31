@@ -1,0 +1,354 @@
+package httptransport
+
+const installScript = `#!/bin/sh
+# Axivow Agent 一键安装（macOS / Linux）
+# 用法：curl -fsSL %[1]s/api/v1/install/agent.sh | sudo sh
+# 采用“机器级 Service + 用户级集成”两层结构：
+#   - 机器级服务持有设备令牌，写入共享策略缓存，并按 glob 汇总各用户事件 spool；
+#   - 发起 sudo 的真实用户安装 Claude Code Hook，Hook 只读取共享策略缓存，
+#     并把事件写入该用户自己的 spool；不为 root 安装 Hook。
+# 说明：一次性注册码可由控制台一键命令作为 shell 参数传入（15 分钟、单次、
+#       单设备），无参数时回退为隐藏回显的交互输入；注册码不写入 URL、YAML
+#       或 Agent 自身日志，安装成功后立即失效。
+#       当前制品只做 SHA-256 校验，生产环境还需要发布签名验证。
+set -eu
+
+BASE_URL='%[1]s'
+VERSION='%[2]s'
+AGENT_BASE='%[3]s'
+GRPC_ADDR='%[4]s'
+RELEASE_PUBLIC_KEY='%[5]s'
+INSTALL_DIR="${AXIVOW_INSTALL_DIR:-/opt/axivow}"
+
+say() { printf '%%s\n' "$*"; }
+die() { printf '错误：%%s\n' "$*" >&2; exit 1; }
+
+need_root() {
+  if [ "$(id -u)" -ne 0 ]; then
+    die "请以 root 运行（curl -fsSL $BASE_URL/api/v1/install/agent.sh | sudo sh）"
+  fi
+}
+
+download() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$1" -o "$2"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$2" "$1"
+  else
+    die "需要 curl 或 wget"
+  fi
+}
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}';
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}';
+  else die "缺少 sha256sum/shasum"; fi
+}
+
+need_root
+
+os="$(uname -s | tr 'A-Z' 'a-z')"
+case "$os" in
+  darwin|linux) ;;
+  *) die "暂不支持该操作系统：${os}（Windows 请使用 install.ps1）" ;;
+esac
+arch="$(uname -m)"
+case "$arch" in
+  x86_64|amd64) arch=amd64 ;;
+  arm64|aarch64) arch=arm64 ;;
+  *) die "暂不支持该架构：$arch" ;;
+esac
+
+# 共享状态目录与用户级路径约定（与 Agent app/config 保持一致）：
+#   共享策略缓存由机器级服务写入，权限 0644，用户 Hook 只读；
+#   用户事件 spool 由该用户 Hook 写入，权限 0600，服务按 glob 汇总。
+if [ "$os" = "darwin" ]; then
+  state_dir='/Library/Application Support/Axivow'
+  state_owner='root:wheel'
+  spool_glob='/Users/*/.axivow/events.jsonl'
+  homes_glob='/Users/*'
+else
+  state_dir='/var/lib/axivow'
+  state_owner='root:root'
+  spool_glob='/home/*/.axivow/events.jsonl'
+  homes_glob='/home/*'
+fi
+identity_dir="$state_dir/identity"
+policy_cache="$state_dir/policy-cache.json"
+fallback_spool="$state_dir/agent-events.jsonl"
+mods_state="$state_dir/mods-bridge.json"
+
+say "==> 选择 Axivow Agent ${VERSION}（${os}/${arch}）"
+meta="$(mktemp)"
+download "$BASE_URL/api/v1/agent-releases?os=$os&arch=$arch&version=$VERSION" "$meta"
+expected="$(grep -o '"file_sha256":"[0-9a-f]*"' "$meta" | head -n1 | cut -d'"' -f4)"
+artifact="$(grep -o '"artifact":"[^"]*"' "$meta" | head -n1 | cut -d'"' -f4)"
+version="$(grep -o '"version":"[^"]*"' "$meta" | head -n1 | cut -d'"' -f4)"
+sig="$(grep -o '"file_signature":"[^"]*"' "$meta" | head -n1 | cut -d'"' -f4)"
+[ -n "$expected" ] && [ -n "$artifact" ] || die "该部署尚未发布 ${os}/${arch} 的 Agent 制品，请先在控制台或发布流水线发布"
+rm -f "$meta"
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+say "==> 下载制品 $artifact"
+download "$BASE_URL/api/v1/agent-releases/$version/$os/$arch" "$tmp/artifact"
+actual="$(sha256_of "$tmp/artifact")"
+[ "$actual" = "$expected" ] || die "SHA-256 校验失败：期望 ${expected}，实际 ${actual}"
+
+if [ -n "$RELEASE_PUBLIC_KEY" ]; then
+  [ -n "$sig" ] || die "发布索引缺少 file_signature；该部署要求签名校验，拒绝安装"
+  command -v openssl >/dev/null 2>&1 || die "需要 openssl 校验发布签名"
+  printf '%%s' "$RELEASE_PUBLIC_KEY" > "$tmp/release.pem"
+  if printf '' | base64 --decode >/dev/null 2>&1; then
+    printf '%%s' "$sig" | base64 --decode > "$tmp/artifact.sig"
+  else
+    printf '%%s' "$sig" | base64 -D > "$tmp/artifact.sig"
+  fi
+  openssl dgst -sha256 -verify "$tmp/release.pem" -signature "$tmp/artifact.sig" "$tmp/artifact" >/dev/null \
+    || die "发布制品签名校验失败"
+  say "==> 发布签名校验通过"
+else
+  say "警告：部署未配置发布公钥，仅校验 SHA-256；生产环境应配置 agent_releases.public_key_file"
+fi
+
+say "==> 校验通过，安装到 $INSTALL_DIR"
+mkdir -p "$INSTALL_DIR" /etc/axivow
+case "$artifact" in
+  *.tar.gz) tar -xzf "$tmp/artifact" -C "$tmp"; bin="$tmp/axivow-agent-$version-$os-$arch" ;;
+  *.zip) unzip -q -o "$tmp/artifact" -d "$tmp"; bin="$tmp/axivow-agent-$version-$os-$arch.exe" ;;
+  *) die "未知制品格式：$artifact" ;;
+esac
+[ -f "$bin" ] || die "制品中未找到二进制"
+install -m 0755 "$bin" "$INSTALL_DIR/axivow-agent"
+
+say "==> 准备共享状态目录 $state_dir"
+mkdir -p "$state_dir"
+chown "$state_owner" "$state_dir"
+chmod 0755 "$state_dir"
+
+allow_plaintext=''
+case "$AGENT_BASE" in
+  http://127.0.0.1*|http://localhost*|http://\[::1\]*) ;;
+  http://*)
+    allow_plaintext='  allow_plaintext: true'
+    say "警告：控制平面为明文 HTTP（${AGENT_BASE}）；安装配置将允许明文传输注册码与设备令牌，仅限实验环境。"
+    ;;
+esac
+
+say "==> 写入守护进程配置 /etc/axivow/agent.yaml"
+cat > /etc/axivow/agent.yaml <<YAML
+backend:
+  endpoint: "$AGENT_BASE"
+  grpc_addr: "$GRPC_ADDR"
+$allow_plaintext
+state:
+  identity_dir: "$identity_dir"
+  policy_cache_file: "$policy_cache"
+  event_spool_file: "$fallback_spool" # 服务自身兜底 spool
+  event_spool_glob: "$spool_glob"     # 汇总各用户的 Hook spool
+discovery:
+  user_homes_glob: "$homes_glob"
+YAML
+chmod 0755 /etc/axivow
+chmod 0600 /etc/axivow/agent.yaml
+
+CODE="${1:-}"
+if [ -z "$CODE" ]; then
+  printf '\n请粘贴一次性注册码（控制台「端点 → 注册并安装 Agent」生成），输入不回显：\n'
+  if [ -r /dev/tty ]; then
+    old=$(stty -g 2>/dev/null || true); stty -echo 2>/dev/null || true
+    read -r CODE < /dev/tty
+    [ -n "${old:-}" ] && stty "$old" 2>/dev/null || true
+    printf '\n'
+  else
+    read -r CODE
+  fi
+fi
+[ -n "${CODE:-}" ] || die "未提供注册码"
+
+say "==> 注册设备"
+printf '%%s' "$CODE" | "$INSTALL_DIR/axivow-agent" enroll --config /etc/axivow/agent.yaml
+say "令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。"
+
+say "==> 安装系统服务"
+if [ "$os" = "darwin" ]; then
+  plist=/Library/LaunchDaemons/com.axivow.agent.plist
+  cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.axivow.agent</string>
+  <key>ProgramArguments</key><array>
+    <string>$INSTALL_DIR/axivow-agent</string><string>run</string>
+    <string>--config</string><string>/etc/axivow/agent.yaml</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/var/log/axivow-agent.log</string>
+  <key>StandardErrorPath</key><string>/var/log/axivow-agent.log</string>
+</dict></plist>
+PLIST
+  chown root:wheel "$plist"; chmod 0644 "$plist"
+  launchctl bootout system/com.axivow.agent 2>/dev/null || true
+  launchctl bootstrap system "$plist" || launchctl load -w "$plist"
+else
+  unit=/etc/systemd/system/axivow-agent.service
+  cat > "$unit" <<UNIT
+[Unit]
+Description=Axivow Endpoint Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=$INSTALL_DIR/axivow-agent run --config /etc/axivow/agent.yaml
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/axivow $INSTALL_DIR /etc/axivow
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 0644 "$unit"
+  systemctl daemon-reload
+  systemctl enable --now axivow-agent.service
+fi
+
+# 解析发起 sudo 的真实用户。sudo 下 $HOME 是 root 的，不能用于定位用户 home。
+resolve_user_home() {
+  case "$os" in
+    darwin)
+      dscl . -read "/Users/$1" NFSHomeDirectory 2>/dev/null | awk 'NR == 1 { print $2 }'
+      ;;
+    linux)
+      if command -v getent >/dev/null 2>&1; then
+        getent passwd "$1" | cut -d: -f6
+      else
+        awk -F: -v u="$1" '$1 == u { print $6 }' /etc/passwd
+      fi
+      ;;
+  esac
+}
+
+install_hook_for_user() {
+  # Mods bridge 状态文件位于共享状态目录；CLI 支持 --mods-state 时一并传入，
+  # 尚未支持时保持普通 install，不伪造 Mods 关联结果。
+  if [ -f "$mods_state" ] && "$INSTALL_DIR/axivow-agent" install --help 2>&1 | grep -q -e '--mods-state'; then
+    sudo -u "$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg" --mods-state "$mods_state"
+  else
+    if [ -f "$mods_state" ]; then
+      say "检测到 ${mods_state}，但当前 CLI 尚未支持 --mods-state；先按普通 Hook 安装。"
+    fi
+    sudo -u "$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg"
+  fi
+}
+
+install_helper_for_user() {
+  uid="$(id -u "$target_user" 2>/dev/null || true)"
+  case "$os" in
+    darwin)
+      agents="$user_home/Library/LaunchAgents"
+      plist="$agents/com.axivow.agent.helper.plist"
+      mkdir -p "$agents"
+      cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.axivow.agent.helper</string>
+  <key>ProgramArguments</key><array>
+    <string>$INSTALL_DIR/axivow-agent</string><string>helper</string>
+    <string>--config</string><string>$user_cfg</string>
+    <string>--ensure-integration</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>$user_dir/helper.log</string>
+  <key>StandardErrorPath</key><string>$user_dir/helper.log</string>
+</dict></plist>
+PLIST
+      chown "$target_user" "$plist"
+      chmod 0644 "$plist"
+      sudo -u "$target_user" launchctl bootout "gui/$uid/com.axivow.agent.helper" 2>/dev/null || true
+      sudo -u "$target_user" launchctl bootstrap "gui/$uid" "$plist" 2>/dev/null || \
+        say "警告：LaunchAgent 注册失败；该用户登录后可在图形会话执行 launchctl bootstrap gui/$uid $plist"
+      ;;
+    linux)
+      unit_dir="$user_home/.config/systemd/user"
+      unit="$unit_dir/axivow-agent-helper.service"
+      mkdir -p "$unit_dir"
+      cat > "$unit" <<UNIT
+[Unit]
+Description=Axivow per-user helper
+After=default.target
+
+[Service]
+ExecStart="$INSTALL_DIR/axivow-agent" helper --config "$user_cfg" --ensure-integration
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+UNIT
+      chown -R "$target_user" "$unit_dir"
+      sudo -u "$target_user" env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user daemon-reload 2>/dev/null || true
+      sudo -u "$target_user" env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user enable --now axivow-agent-helper.service 2>/dev/null || \
+        say "警告：用户级 systemd 注册失败；该用户登录后可执行 systemctl --user enable --now axivow-agent-helper.service"
+      ;;
+  esac
+}
+
+say "==> 为用户级 Claude Code 集成做准备"
+target_user="${SUDO_USER:-}"
+if [ -z "$target_user" ]; then
+  say "未检测到 SUDO_USER，无法确定发起安装的真实用户。"
+  say "请以 sudo 运行本脚本，或手动为目标用户执行："
+  say "  $INSTALL_DIR/axivow-agent install --config ~/.axivow/agent.yaml"
+  say "（不会为 root 安装 Hook；根配置仅供机器级服务使用。）"
+elif [ "$target_user" = "root" ]; then
+  say "SUDO_USER 为 root，跳过用户级 Hook（不把 Hook 安装到 root 名下）。"
+  say "请以 sudo 由目标用户运行本脚本，或手动为目标用户执行 install。"
+else
+  user_home="$(resolve_user_home "$target_user")"
+  if [ -z "$user_home" ] || [ ! -d "$user_home" ]; then
+    die "无法解析用户 $target_user 的 home 目录（不使用 sudo 下的 HOME 环境变量）"
+  fi
+  user_dir="$user_home/.axivow"
+  user_cfg="$user_dir/agent.yaml"
+  user_spool="$user_dir/events.jsonl"
+  mkdir -p "$user_dir"
+  cat > "$user_cfg" <<YAML
+backend:
+  endpoint: "$AGENT_BASE"
+  grpc_addr: "$GRPC_ADDR" # Hook 不建立 gRPC 连接，只读共享策略缓存
+$allow_plaintext
+state:
+  identity_dir: "$user_dir/identity"
+  policy_cache_file: "$policy_cache"
+  event_spool_file: "$user_spool"
+YAML
+  if [ ! -e "$user_spool" ]; then : > "$user_spool"; fi
+  chmod 0700 "$user_dir"
+  chmod 0600 "$user_cfg" "$user_spool"
+  chown -R "$target_user" "$user_dir"
+  if command -v sudo >/dev/null 2>&1; then
+    install_hook_for_user || say "警告：为用户 $target_user 安装 Claude Code Hook 失败，请手动执行 install"
+    install_helper_for_user || say "警告：为用户 $target_user 注册登录 Helper 失败，请手动启动 helper"
+  else
+    say "警告：未找到 sudo，无法以 $target_user 身份安装 Hook。"
+    say "请该用户手动执行：$INSTALL_DIR/axivow-agent install --config ~/.axivow/agent.yaml"
+  fi
+fi
+
+say ""
+say "安装完成。"
+say "  - 服务状态：$( [ "$os" = darwin ] && echo 'launchctl print system/com.axivow.agent' || echo 'systemctl status axivow-agent' )"
+say "  - 策略缓存由机器级服务写入：${policy_cache}（0644）；用户 Hook 只读取这份共享缓存。"
+say "  - 事件由各用户 Hook 写入 \$HOME/.axivow/events.jsonl（0600），服务按 $spool_glob 汇总。"
+say "  - 设备信息：控制台「资产与端点 → 端点」应出现本机，状态为 online"
+say "  - 其他用户登录后需各自执行：$INSTALL_DIR/axivow-agent install --config ~/.axivow/agent.yaml"
+say "  - 卸载：sudo $INSTALL_DIR/axivow-agent purge --config /etc/axivow/agent.yaml；各用户另需执行 uninstall --config ~/.axivow/agent.yaml"
+say "注意：当前制品仅做 SHA-256 校验，生产环境需补充发布签名验证。"
+say "注意：系统权限、Hook 生效与阻断效果需按 docs/operations/agent-manual-test.md 人工验证。"
+`

@@ -10,8 +10,10 @@ info:
       body `{code, message, request_id, details?}`.
     - Browser traffic authenticates with an HttpOnly session cookie and sends
       `X-CSRF-Token` on every mutating request.
-    - Agent traffic (`/api/v1/agent/*`) authenticates with mTLS device
-      certificates or a one-time enrollment code, never a web cookie.
+    - Agent traffic (`/api/v1/agent/*`) authenticates with a per-Agent device
+      Bearer token, or with a one-time enrollment code for enrollment itself;
+      never a web cookie. The token is returned exactly once and the server
+      stores only its SHA-256.
     - Permissions are server-enforced and scoped to the deployment
       Organization; `x-permission` records the code a route requires.
 
@@ -32,7 +34,7 @@ tags:
   - name: endpoints
     description: Endpoint inventory, groups, enrollment and lifecycle.
   - name: agent
-    description: mTLS agent enrollment, content upload and release artifacts.
+    description: Bearer-token agent enrollment, content upload and release artifacts.
   - name: assets
     description: AI BOM assets, versions, relationships and Skill content.
   - name: assessments
@@ -299,6 +301,86 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /endpoints/{endpointID}/inventory:
+    parameters:
+      - $ref: '#/components/parameters/EndpointID'
+    get:
+      operationId: getEndpointInventory
+      summary: Current AI assets and recent system evidence on a computer
+      tags: [endpoints]
+      x-permission: endpoints:read
+      parameters:
+        - name: include_probes
+          in: query
+          schema: { type: boolean, default: true }
+          description: Set false for inventory lists to omit runtime evidence queries.
+        - name: agent_product
+          in: query
+          schema: { type: string }
+          description: Only return assets and coverage for this AI product (for example claude-code or codex). The products summary always covers every product.
+      responses:
+        '200':
+          description: Current observations; probes are the latest 200 AxivowOSProbe events, not a complete process snapshot.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [endpoint, assets, coverage, products, probes]
+                properties:
+                  endpoint: { $ref: '#/components/schemas/Endpoint' }
+                  assets:
+                    type: array
+                    items:
+                      type: object
+                      required: [asset_id, asset_type, name, source_scope, source_key, source_path, permission_state, state]
+                      properties:
+                        asset_id: { type: string }
+                        asset_type: { type: string }
+                        name: { type: string }
+                        agent_product:
+                          type: string
+                          description: AI product that observed the asset; empty when the producer did not report one.
+                        source_scope: { type: string }
+                        source_key: { type: string }
+                        source_path: { type: string }
+                        permission_state: { type: string }
+                        state: { type: string }
+                        version: { type: string }
+                        content_hash: { type: string }
+                        metadata:
+                          type: object
+                          additionalProperties: true
+                          description: Scrubbed adapter evidence, including agent_product, product_version and adapter_version when reported. Missing product must not imply ownership.
+                  coverage:
+                    type: array
+                    description: Current observations that are not successful identifications (not_found/unsupported/permission_denied). Removed history is excluded.
+                    items:
+                      type: object
+                      required: [asset_id, asset_type, name, source_scope, source_key, source_path, permission_state, state]
+                      properties:
+                        asset_id: { type: string }
+                        asset_type: { type: string }
+                        name: { type: string }
+                        agent_product: { type: string }
+                        source_scope: { type: string }
+                        source_key: { type: string }
+                        source_path: { type: string }
+                        permission_state: { type: string }
+                        state: { type: string }
+                        metadata:
+                          type: object
+                          additionalProperties: true
+                  products:
+                    type: array
+                    description: Per-product asset and coverage counts. Observations without an agent_product are excluded.
+                    items: { $ref: '#/components/schemas/EndpointProduct' }
+                  probes:
+                    type: array
+                    items: { type: object, additionalProperties: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /endpoints/{endpointID}/upgrade-jobs:
     parameters:
       - $ref: '#/components/parameters/EndpointID'
@@ -358,7 +440,7 @@ paths:
       - $ref: '#/components/parameters/EndpointID'
     post:
       operationId: revokeEndpoint
-      summary: Revoke the device certificate (emergency)
+      summary: Revoke the device token and close active streams (emergency)
       tags: [endpoints]
       x-permission: endpoints:revoke
       parameters:
@@ -371,7 +453,7 @@ paths:
               $ref: '#/components/schemas/RevokeRequest'
       responses:
         '204':
-          description: Certificate revoked and streams closed
+          description: Device token cleared and active streams closed
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -472,11 +554,11 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
-  # --------------------------------------------------------------- agent (mTLS)
+  # ------------------------------------------------------- agent (Bearer token)
   /agent/enroll:
     post:
       operationId: enrollAgent
-      summary: Exchange a one-time code for a device identity (TLS)
+      summary: Exchange a one-time code for a per-Agent device token
       tags: [agent]
       security:
         - enrollmentCode: []
@@ -494,7 +576,7 @@ paths:
               $ref: '#/components/schemas/EnrollmentRequest'
       responses:
         '201':
-          description: Device enrolled; client certificate issued
+          description: Device enrolled; agent_token returned exactly once
           content:
             application/json:
               schema:
@@ -519,7 +601,7 @@ paths:
       summary: Upload a complete, authorized Skill archive
       tags: [agent]
       security:
-        - agentMutualTls: []
+        - agentBearer: []
       parameters:
         - name: Idempotency-Key
           in: header
@@ -627,6 +709,14 @@ paths:
         - name: approved
           in: query
           schema: { type: boolean }
+        - name: agent_product
+          in: query
+          schema: { type: string }
+          description: Return assets with at least one observation from this AI product.
+        - name: endpoint_id
+          in: query
+          schema: { type: string }
+          description: Return assets observed on this endpoint.
       responses:
         '200':
           description: Page of assets
@@ -687,6 +777,13 @@ paths:
   /assets/{assetID}/content:
     parameters:
       - $ref: '#/components/parameters/AssetID'
+      - name: format
+        in: query
+        required: false
+        description: Set to "preview" to return a bounded JSON file listing instead of the archive.
+        schema:
+          type: string
+          enum: [preview]
     get:
       operationId: getAssetContent
       summary: Download Skill archive content (audited per access)
@@ -694,12 +791,31 @@ paths:
       x-permission: assets:content_read
       responses:
         '200':
-          description: Skill archive bytes; access recorded in the audit log
+          description: Skill archive bytes, or a bounded JSON preview
           content:
             application/gzip:
               schema:
                 type: string
                 format: binary
+            application/json:
+              schema:
+                type: object
+                required: [asset_id, sha256, files, truncated]
+                properties:
+                  asset_id: { type: string }
+                  sha256: { type: string }
+                  truncated: { type: boolean }
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      required: [path, size]
+                      properties:
+                        path: { type: string }
+                        size: { type: integer }
+                        content: { type: string }
+                        truncated: { type: boolean }
+                        binary: { type: boolean }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1132,9 +1248,14 @@ components:
       type: apiKey
       in: header
       name: X-Enrollment-Code
-    agentMutualTls:
-      type: mutualTLS
-      description: mTLS device client certificate issued during enrollment.
+    agentBearer:
+      type: http
+      scheme: bearer
+      description: >-
+        Per-Agent device token returned exactly once by `POST /agent/enroll`;
+        the server stores only its SHA-256. Sent as
+        `Authorization: Bearer <agent_token>` on every Agent request and in gRPC
+        stream metadata.
 
   parameters:
     CursorParam:
@@ -1539,29 +1660,31 @@ components:
 
     EnrollmentRequest:
       type: object
-      required: [os, architecture, agent_version, csr]
+      description: >-
+        Enrollment body. No CSR or client key material is sent; the per-Agent
+        token is issued by the server.
+      required: [os, architecture, agent_version]
       properties:
         os: { $ref: '#/components/schemas/OS' }
         architecture: { $ref: '#/components/schemas/Arch' }
         agent_version: { type: string }
         hostname: { type: string }
-        csr:
-          type: string
-          description: PEM-encoded certificate signing request; the private key never leaves the device.
 
     EnrollmentResponse:
       type: object
-      required: [endpoint_id, installation_id, client_certificate, server_ca]
+      required: [endpoint_id, installation_id, agent_token, policy_version, policy_public_key]
       properties:
         endpoint_id: { type: string }
         installation_id: { type: string }
-        client_certificate:
+        agent_token:
           type: string
-          description: PEM-encoded signed device certificate.
-        server_ca:
-          type: string
-          description: PEM-encoded server CA bundle.
+          description: >-
+            One-time per-Agent Bearer token (hex). Returned exactly once; the
+            server persists only its SHA-256 hash.
         policy_version: { type: string }
+        policy_public_key:
+          type: string
+          description: PEM-encoded public key used to verify signed policy snapshots.
 
     AgentRelease:
       type: object
@@ -1598,6 +1721,9 @@ components:
         id: { type: string }
         asset_type: { $ref: '#/components/schemas/AssetType' }
         name: { type: string }
+        agent_product:
+          type: string
+          description: AI product that first owned the asset; empty when unknown. Filter with the agent_product query parameter to search by observation.
         observed: { type: boolean }
         approved: { type: boolean }
         owner_id: { type: [string, 'null'] }
@@ -1633,6 +1759,9 @@ components:
       required: [endpoint_id, source_scope, source_key, state, first_seen_at, last_seen_at]
       properties:
         endpoint_id: { type: string }
+        agent_product:
+          type: string
+          description: AI product that produced this observation; empty for legacy agents that did not report one.
         source_scope: { type: string }
         source_key: { type: string }
         state:
@@ -1642,8 +1771,26 @@ components:
         permission_state:
           type: string
           enum: [observed, permission_denied, not_found, unsupported]
+        metadata:
+          type: object
+          additionalProperties: true
+          description: Scrubbed adapter evidence including agent_product, product_version and adapter_version when reported.
         first_seen_at: { type: string, format: date-time }
         last_seen_at: { type: string, format: date-time }
+
+    EndpointProduct:
+      type: object
+      required: [agent_product, asset_count, coverage_count]
+      properties:
+        agent_product: { type: string }
+        product_version: { type: string }
+        adapter_version: { type: string }
+        asset_count:
+          type: integer
+          description: Distinct successfully identified assets observed for this product.
+        coverage_count:
+          type: integer
+          description: Current observations for this product that are not successful identifications.
 
     AssetDetail:
       allOf:

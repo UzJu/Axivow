@@ -1,0 +1,332 @@
+package agentgrpc
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"google.golang.org/protobuf/types/known/structpb"
+)
+
+// fakeAssetStore records asset observations so the snapshot mapping can be
+// asserted without a database.
+type fakeAssetStore struct {
+	inventory.AssetStore
+	upserts                 []assetUpsert
+	tombstones              []tombstoneCall
+	observedScopes          []string
+	observedScopesByProduct map[string][]string
+	observedProducts        []string
+}
+
+type assetUpsert struct {
+	asset   inventory.Asset
+	version inventory.AssetVersion
+	obs     inventory.EndpointAssetObservation
+}
+
+type tombstoneCall struct {
+	product string
+	scope   string
+	keys    []string
+}
+
+func (f *fakeAssetStore) UpsertAssetObservation(_ context.Context, _ string, a inventory.Asset, v inventory.AssetVersion, o inventory.EndpointAssetObservation) error {
+	f.upserts = append(f.upserts, assetUpsert{asset: a, version: v, obs: o})
+	return nil
+}
+
+func (f *fakeAssetStore) TombstoneAbsentObservations(_ context.Context, _, _, product, scope string, keys []string) error {
+	f.tombstones = append(f.tombstones, tombstoneCall{product: product, scope: scope, keys: keys})
+	return nil
+}
+
+func (f *fakeAssetStore) ObservedScopes(_ context.Context, _, _, product string) ([]string, error) {
+	f.observedProducts = append(f.observedProducts, product)
+	if f.observedScopesByProduct != nil {
+		return append([]string(nil), f.observedScopesByProduct[product]...), nil
+	}
+	return append([]string(nil), f.observedScopes...), nil
+}
+
+// tombstonesByScope indexes the recorded tombstone calls by scope. It assumes
+// a single product, which is true for the legacy-compatibility tests.
+func (f *fakeAssetStore) tombstonesByScope() map[string]tombstoneCall {
+	out := make(map[string]tombstoneCall, len(f.tombstones))
+	for _, call := range f.tombstones {
+		out[call.scope] = call
+	}
+	return out
+}
+
+func TestAssetSnapshotStoresMetadataAndFriendlyNames(t *testing.T) {
+	store := &fakeAssetStore{}
+	srv := NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	metaAgent, _ := structpb.NewStruct(map[string]any{
+		"surface": "cli", "install_path": "/Users/alice/.local/bin/claude",
+	})
+	metaPlugin, _ := structpb.NewStruct(map[string]any{
+		"plugin": "foo", "version": "1.2.3", "components": 4,
+	})
+	snap := &agentv1.AssetSnapshot{
+		ScanId:             "scan-1",
+		SourceScope:        "claude-code",
+		Complete:           true,
+		ObservedAtUnixNano: time.Now().UnixNano(),
+		Items: []*agentv1.AssetItem{
+			{
+				AssetId: "a1", AssetType: agentv1.AssetType_ASSET_TYPE_AGENT,
+				Version: "2.1.0", SourceScope: "install:/Users/alice",
+				SourceKey: "claude:cli", Metadata: metaAgent,
+				AgentProduct: "claude-code", ProductVersion: "2.1.0", AdapterVersion: "1.0.0",
+			},
+			{
+				AssetId: "a2", AssetType: agentv1.AssetType_ASSET_TYPE_PLUGIN,
+				SourceScope: "user-plugins:/Users/alice",
+				SourceKey:   "plugin:foo", Metadata: metaPlugin,
+			},
+		},
+	}
+	if err := srv.handleAssetSnapshot(context.Background(), endpointInst(), snap); err != nil {
+		t.Fatalf("handleAssetSnapshot: %v", err)
+	}
+	if len(store.upserts) != 2 {
+		t.Fatalf("upserts = %d，期望 2", len(store.upserts))
+	}
+	if got := store.upserts[0].asset.Name; got != "Claude Code" {
+		t.Fatalf("agent 显示名 = %q", got)
+	}
+	if got := store.upserts[0].asset.AgentProduct; got != "claude-code" {
+		t.Fatalf("agent 资产产品 = %q", got)
+	}
+	if got := store.upserts[0].obs.AgentProduct; got != "claude-code" {
+		t.Fatalf("agent 观测产品 = %q", got)
+	}
+	if got := store.upserts[0].version.Version; got != "2.1.0" {
+		t.Fatalf("agent 版本 = %q", got)
+	}
+	for key, want := range map[string]string{"agent_product": "claude-code", "product_version": "2.1.0", "adapter_version": "1.0.0"} {
+		if got := store.upserts[0].obs.Metadata[key]; got != want {
+			t.Fatalf("%s = %v, want %s", key, got, want)
+		}
+	}
+	if got := store.upserts[0].obs.Metadata["install_path"]; got != "/Users/alice/.local/bin/claude" {
+		t.Fatalf("install_path = %v", got)
+	}
+	if got := store.upserts[1].asset.Name; got != "foo" {
+		t.Fatalf("plugin 显示名 = %q", got)
+	}
+	if got := store.upserts[1].obs.Metadata["version"]; got != "1.2.3" {
+		t.Fatalf("plugin metadata version = %v", got)
+	}
+	if len(store.tombstones) != 2 {
+		t.Fatalf("完整扫描应按 scope tombstone，得到 %v", store.tombstones)
+	}
+}
+
+func TestCompleteAssetSnapshotTombstonesVanishedScopes(t *testing.T) {
+	store := &fakeAssetStore{observedScopes: []string{
+		"install:/Users/alice",
+		"user-plugins:/Users/alice",
+		"workspace:/Users/Shared",
+	}}
+	srv := NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	snap := &agentv1.AssetSnapshot{
+		Complete: true,
+		Items: []*agentv1.AssetItem{{
+			AssetId: "a1", AssetType: agentv1.AssetType_ASSET_TYPE_AGENT,
+			SourceScope: "install:/Users/alice", SourceKey: "claude:cli",
+		}},
+	}
+	if err := srv.handleAssetSnapshot(context.Background(), endpointInst(), snap); err != nil {
+		t.Fatalf("handleAssetSnapshot: %v", err)
+	}
+
+	calls := store.tombstonesByScope()
+	present, ok := calls["install:/Users/alice"]
+	if !ok {
+		t.Fatalf("本次出现的 scope 应墓碑，得到 %v", store.tombstones)
+	}
+	if len(present.keys) != 1 || present.keys[0] != "claude:cli" {
+		t.Fatalf("出现的 scope 墓碑键 = %v，期望 [claude:cli]", present.keys)
+	}
+
+	// Scopes that were observed before but are absent from this complete
+	// snapshot must be tombstoned with an empty (non-nil) key slice.
+	for _, scope := range []string{"user-plugins:/Users/alice", "workspace:/Users/Shared"} {
+		call, ok := calls[scope]
+		if !ok {
+			t.Fatalf("消失的 scope %q 未被墓碑，得到 %v", scope, store.tombstones)
+		}
+		if call.keys == nil {
+			t.Fatalf("消失的 scope %q 应传空切片而不是 nil", scope)
+		}
+		if len(call.keys) != 0 {
+			t.Fatalf("消失的 scope %q 墓碑键 = %v，期望空", scope, call.keys)
+		}
+	}
+	if len(store.tombstones) != 3 {
+		t.Fatalf("tombstone 调用数 = %d，期望 3", len(store.tombstones))
+	}
+}
+
+func TestPartialAssetSnapshotDoesNotTombstoneVanishedScopes(t *testing.T) {
+	store := &fakeAssetStore{observedScopes: []string{"workspace:/Users/Shared"}}
+	srv := NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	snap := &agentv1.AssetSnapshot{
+		Complete: false,
+		Items: []*agentv1.AssetItem{{
+			AssetId: "a1", AssetType: agentv1.AssetType_ASSET_TYPE_AGENT,
+			SourceScope: "install:/Users/alice", SourceKey: "claude:cli",
+		}},
+	}
+	if err := srv.handleAssetSnapshot(context.Background(), endpointInst(), snap); err != nil {
+		t.Fatalf("handleAssetSnapshot: %v", err)
+	}
+	if len(store.tombstones) != 0 {
+		t.Fatalf("部分快照不得 tombstone，得到 %v", store.tombstones)
+	}
+}
+
+// A complete snapshot for one product must never retire another product's
+// observations, even when they share a source scope.
+func TestCompleteAssetSnapshotTombstonesOnlyItsProduct(t *testing.T) {
+	store := &fakeAssetStore{observedScopesByProduct: map[string][]string{
+		"claude-code": {"user-settings", "legacy-scope"},
+		"codex":       {"workspace"},
+	}}
+	srv := NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	snap := &agentv1.AssetSnapshot{
+		AgentProduct: "claude-code",
+		Complete:     true,
+		Items: []*agentv1.AssetItem{{
+			AssetId: "a1", AssetType: agentv1.AssetType_ASSET_TYPE_SKILL,
+			SourceScope: "user-settings", SourceKey: "skill-1",
+		}},
+	}
+	if err := srv.handleAssetSnapshot(context.Background(), endpointInst(), snap); err != nil {
+		t.Fatalf("handleAssetSnapshot: %v", err)
+	}
+
+	for _, call := range store.tombstones {
+		if call.product != "claude-code" {
+			t.Fatalf("墓碑越过产品边界: %+v", call)
+		}
+	}
+	if len(store.tombstones) != 2 {
+		t.Fatalf("tombstone 调用数 = %d，期望 2（出现与消失的 scope）: %+v", len(store.tombstones), store.tombstones)
+	}
+	calls := map[string]tombstoneCall{}
+	for _, call := range store.tombstones {
+		calls[call.scope] = call
+	}
+	if got := calls["legacy-scope"].keys; got == nil || len(got) != 0 {
+		t.Fatalf("消失 scope 的墓碑键 = %v，期望空切片", got)
+	}
+	for _, product := range store.observedProducts {
+		if product != "claude-code" {
+			t.Fatalf("ObservedScopes 越过产品边界，查询了 %q", product)
+		}
+	}
+}
+
+// The same (source_scope, source_key) reported by two products must be stored
+// as two observations instead of overwriting each other, and an item-level
+// product overrides the snapshot product.
+func TestAssetSnapshotProductsDoNotOverwriteEachOther(t *testing.T) {
+	store := &fakeAssetStore{}
+	srv := NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	for _, product := range []string{"claude-code", "codex"} {
+		snap := &agentv1.AssetSnapshot{
+			AgentProduct: product,
+			SourceScope:  "user-settings",
+			Items: []*agentv1.AssetItem{{
+				AssetId: "a1", AssetType: agentv1.AssetType_ASSET_TYPE_SKILL,
+				SourceKey: "skill-1",
+			}},
+		}
+		if err := srv.handleAssetSnapshot(context.Background(), endpointInst(), snap); err != nil {
+			t.Fatalf("handleAssetSnapshot(%s): %v", product, err)
+		}
+	}
+	if len(store.upserts) != 2 {
+		t.Fatalf("upserts = %d，期望 2", len(store.upserts))
+	}
+	if store.upserts[0].obs.AgentProduct != "claude-code" || store.upserts[0].asset.AgentProduct != "claude-code" {
+		t.Fatalf("第一条观测产品 = %q/%q", store.upserts[0].asset.AgentProduct, store.upserts[0].obs.AgentProduct)
+	}
+	if store.upserts[1].obs.AgentProduct != "codex" || store.upserts[1].asset.AgentProduct != "codex" {
+		t.Fatalf("第二条观测产品 = %q/%q", store.upserts[1].asset.AgentProduct, store.upserts[1].obs.AgentProduct)
+	}
+
+	// An item-level product wins over the snapshot-level product.
+	store = &fakeAssetStore{}
+	srv = NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	snap := &agentv1.AssetSnapshot{
+		AgentProduct: "claude-code",
+		Items: []*agentv1.AssetItem{{
+			AssetId: "a2", AssetType: agentv1.AssetType_ASSET_TYPE_AGENT,
+			SourceKey: "agent:codex", AgentProduct: "codex",
+		}},
+	}
+	if err := srv.handleAssetSnapshot(context.Background(), endpointInst(), snap); err != nil {
+		t.Fatalf("handleAssetSnapshot(override): %v", err)
+	}
+	if got := store.upserts[0].asset.AgentProduct; got != "codex" {
+		t.Fatalf("item 覆盖后的产品 = %q，期望 codex", got)
+	}
+	if got := store.upserts[0].obs.Metadata["agent_product"]; got != "codex" {
+		t.Fatalf("元数据 agent_product = %v，期望 codex", got)
+	}
+}
+
+func TestAssetDisplayNameUsesProductMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		item    *agentv1.AssetItem
+		meta    map[string]any
+		product string
+		want    string
+	}{
+		{
+			name:    "metadata name wins",
+			item:    &agentv1.AssetItem{AssetType: agentv1.AssetType_ASSET_TYPE_AGENT},
+			meta:    map[string]any{"name": "Claude Code CLI"},
+			product: "claude-code",
+			want:    "Claude Code CLI",
+		},
+		{
+			name:    "claude-code display name",
+			item:    &agentv1.AssetItem{AssetType: agentv1.AssetType_ASSET_TYPE_AGENT},
+			product: "claude-code",
+			want:    "Claude Code",
+		},
+		{
+			name:    "codex display name",
+			item:    &agentv1.AssetItem{AssetType: agentv1.AssetType_ASSET_TYPE_AGENT},
+			product: "codex",
+			want:    "Codex",
+		},
+		{
+			name:    "unknown product falls back to source key",
+			item:    &agentv1.AssetItem{AssetType: agentv1.AssetType_ASSET_TYPE_AGENT, SourceKey: "agent:hermes"},
+			product: "hermes",
+			want:    "agent:hermes",
+		},
+		{
+			name:    "hook keeps event suffix",
+			item:    &agentv1.AssetItem{AssetType: agentv1.AssetType_ASSET_TYPE_HOOK, SourceKey: "hook:1"},
+			meta:    map[string]any{"event": "PreToolUse"},
+			product: "claude-code",
+			want:    "Hook: PreToolUse",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := assetDisplayName(tc.item, tc.meta, tc.product); got != tc.want {
+				t.Fatalf("assetDisplayName = %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}

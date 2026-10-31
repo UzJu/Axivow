@@ -27,6 +27,11 @@ type Callbacks struct {
 	OnCommand func(cmd *agentv1.ControlCommand) *agentv1.ActionResult
 	// OnUpgradeOffer applies an offered release and returns the reported result.
 	OnUpgradeOffer func(offer *agentv1.UpgradeOffer) *agentv1.UpgradeResult
+	// OnConnect runs after a new stream is established. Asset snapshots are
+	// queued in memory, so a snapshot enqueued on a stream that dies before it
+	// is sent would otherwise be lost until the next discovery interval. The
+	// daemon resends its cached snapshots here; it must not block.
+	OnConnect func()
 }
 
 // Client is the Agent 控制流客户端：把 spool 中的事件经 Connect 流上报，并按 ACK 清理。
@@ -45,6 +50,14 @@ type Client struct {
 
 	mu     sync.Mutex
 	stream agentv1.AgentControlService_ConnectClient
+
+	// stateMu guards fields mirrored into every heartbeat and resent on each
+	// reconnect: capabilities, cached policy version and self-check status.
+	stateMu       sync.RWMutex
+	capabilities  []*agentv1.AgentCapability
+	policyVersion string
+	status        string
+	heartbeat     time.Duration
 }
 
 func NewClient(logger *slog.Logger, conn grpc.ClientConnInterface, sp spool.Queue, installationID, agentVersion, osName, arch string) *Client {
@@ -61,11 +74,50 @@ func NewClient(logger *slog.Logger, conn grpc.ClientConnInterface, sp spool.Queu
 		arch:           arch,
 		wake:           make(chan struct{}, 1),
 		outbox:         make(chan *agentv1.AgentMessage, 32),
+		heartbeat:      30 * time.Second,
 	}
 }
 
 // SetCallbacks installs policy/command handlers before Run.
 func (c *Client) SetCallbacks(cb Callbacks) { c.callbacks = cb }
+
+// SetHeartbeatInterval overrides the default 30s heartbeat cadence.
+func (c *Client) SetHeartbeatInterval(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	c.stateMu.Lock()
+	c.heartbeat = d
+	c.stateMu.Unlock()
+}
+
+// SetCapabilities stores the capability report that is resent on every
+// (re)connect so the Control Plane never works from a stale snapshot.
+func (c *Client) SetCapabilities(caps []*agentv1.AgentCapability) {
+	c.stateMu.Lock()
+	c.capabilities = caps
+	c.stateMu.Unlock()
+}
+
+// SetPolicyVersion records the cached and applied policy version for heartbeats.
+func (c *Client) SetPolicyVersion(version string) {
+	c.stateMu.Lock()
+	c.policyVersion = version
+	c.stateMu.Unlock()
+}
+
+// SetStatus records the Agent self-check status for heartbeats.
+func (c *Client) SetStatus(status string) {
+	c.stateMu.Lock()
+	c.status = status
+	c.stateMu.Unlock()
+}
+
+func (c *Client) snapshotState() (caps []*agentv1.AgentCapability, policyVersion, status string, heartbeat time.Duration) {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.capabilities, c.policyVersion, c.status, c.heartbeat
+}
 
 // Enqueue 把事件放入本地 spool 并唤醒发送。序号由 spool 分配并写入事件，
 // 保证后端 ACK 的连续序号能推进 spool。
@@ -97,6 +149,19 @@ func (c *Client) SendAssetSnapshot(snap *agentv1.AssetSnapshot) {
 	case c.outbox <- &agentv1.AgentMessage{Body: &agentv1.AgentMessage_AssetSnapshot{AssetSnapshot: snap}}:
 	default:
 		c.logger.Warn("发送队列已满，丢弃资产快照")
+	}
+}
+
+// SendUpgradeResult queues an upgrade result frame. It is used for the
+// post-restart confirmation produced by Installer.ConsumePending.
+func (c *Client) SendUpgradeResult(res *agentv1.UpgradeResult) {
+	if res == nil {
+		return
+	}
+	select {
+	case c.outbox <- &agentv1.AgentMessage{Body: &agentv1.AgentMessage_UpgradeResult{UpgradeResult: res}}:
+	default:
+		c.logger.Warn("发送队列已满，丢弃升级结果")
 	}
 }
 
@@ -133,15 +198,42 @@ func (c *Client) Run(ctx context.Context) error {
 	if err := stream.Send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Hello{Hello: hello}}); err != nil {
 		return err
 	}
+	// Resend the capability report and any events buffered before this
+	// connection; otherwise a reconnect would wait for the next wake signal.
+	if caps, _, _, _ := c.snapshotState(); len(caps) > 0 {
+		if err := stream.Send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Capabilities{
+			Capabilities: &agentv1.CapabilityReport{Capabilities: caps},
+		}}); err != nil {
+			return err
+		}
+	}
+	// Cached asset snapshots are resent on every new stream: the send queue is
+	// in-memory, so a snapshot consumed by a stream that failed mid-send would
+	// otherwise be lost until the next discovery interval.
+	if c.callbacks.OnConnect != nil {
+		c.callbacks.OnConnect()
+	}
+	// sentThrough tracks what this connection already transmitted so a wake
+	// signal does not resend events the backend has not ACKed yet. A new
+	// connection starts from lastAcked, replaying anything unconfirmed.
+	sentThrough, err := c.flush(stream, c.spool.LastAcked())
+	if err != nil {
+		return err
+	}
 
 	errCh := make(chan error, 2)
 	go func() { errCh <- c.recvLoop(stream) }()
-	go func() { errCh <- c.sendLoop(ctx, stream) }()
+	go func() { errCh <- c.sendLoop(ctx, stream, sentThrough) }()
 
 	select {
 	case <-ctx.Done():
 		return nil
 	case err := <-errCh:
+		// A cancelled context surfaces as a stream error; that is a clean
+		// shutdown, not a transport failure.
+		if ctx.Err() != nil {
+			return nil
+		}
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -207,17 +299,21 @@ func (c *Client) recvLoop(stream agentv1.AgentControlService_ConnectClient) erro
 }
 
 // sendLoop 周期性发送心跳、待上报事件与外部排队的快照。
-func (c *Client) sendLoop(ctx context.Context, stream agentv1.AgentControlService_ConnectClient) error {
-	heartbeat := time.NewTicker(30 * time.Second)
+func (c *Client) sendLoop(ctx context.Context, stream agentv1.AgentControlService_ConnectClient, sentThrough uint64) error {
+	_, _, _, interval := c.snapshotState()
+	heartbeat := time.NewTicker(interval)
 	defer heartbeat.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-heartbeat.C:
+			_, policyVersion, status, _ := c.snapshotState()
 			if err := stream.Send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Heartbeat{
 				Heartbeat: &agentv1.AgentHeartbeat{
 					ObservedAtUnixNano: time.Now().UnixNano(),
+					Status:             status,
+					PolicyVersion:      policyVersion,
 					SpoolDepth:         uint64(c.spool.Depth()),
 					LastAckedSequence:  c.spool.LastAcked(),
 				},
@@ -229,27 +325,44 @@ func (c *Client) sendLoop(ctx context.Context, stream agentv1.AgentControlServic
 				return err
 			}
 		case <-c.wake:
-			if err := c.flush(stream); err != nil {
+			next, err := c.flush(stream, sentThrough)
+			if err != nil {
 				return err
 			}
+			sentThrough = next
 		}
 	}
 }
 
-func (c *Client) flush(stream agentv1.AgentControlService_ConnectClient) error {
-	pending := c.spool.Pending(c.spool.LastAcked(), 500)
+// flush sends pending events newer than after and returns the highest sequence
+// actually transmitted (or after when nothing was sent).
+func (c *Client) flush(stream agentv1.AgentControlService_ConnectClient, after uint64) (uint64, error) {
+	if lastAcked := c.spool.LastAcked(); lastAcked > after {
+		after = lastAcked
+	}
+	pending := c.spool.Pending(after, 500)
 	if len(pending) == 0 {
-		return nil
+		return after, nil
 	}
 	batch := &agentv1.RuntimeEventBatch{}
+	sent := after
 	for _, ev := range pending {
 		var re agentv1.RuntimeEvent
 		if err := proto.Unmarshal(ev.Data, &re); err != nil {
 			continue
 		}
 		batch.Events = append(batch.Events, &re)
+		if ev.Sequence > sent {
+			sent = ev.Sequence
+		}
 	}
-	return stream.Send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Events{Events: batch}})
+	if len(batch.Events) == 0 {
+		return sent, nil
+	}
+	if err := stream.Send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Events{Events: batch}}); err != nil {
+		return sent, err
+	}
+	return sent, nil
 }
 
 // bearerCredentials 把每 Agent 的随机令牌以 `authorization: Bearer <token>` 附加到

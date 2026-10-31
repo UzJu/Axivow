@@ -1,0 +1,60 @@
+import { request } from '@umijs/max';
+import type { Endpoint } from '@/services/ant-design-pro/api';
+
+export type EndpointAsset = {
+  asset_id: string;
+  asset_type: string;
+  name: string;
+  source_scope: string;
+  source_key: string;
+  source_path: string;
+  permission_state: string;
+  state: string;
+  metadata?: Record<string, unknown>;
+  version?: string;
+  content_hash?: string;
+  // Newer backends expose the adapter envelope at the top level. Older
+  // payloads only carry metadata.agent_product, so both stay optional and the
+  // UI must fall back to metadata when these are absent.
+  agent_product?: string;
+  product_version?: string;
+  adapter_version?: string;
+};
+
+export type ProbeEvent = {
+  event_id: string;
+  sequence: number;
+  agent_product: string;
+  surface: string;
+  native_event_name: string;
+  normalized_fields?: Record<string, unknown>;
+  observed_at: string;
+};
+
+/** Per-product inventory summary returned by the endpoint inventory API. */
+export type InventoryProduct = {
+  agent_product: string;
+  product_version?: string;
+  adapter_version?: string;
+  asset_count?: number;
+  coverage_count?: number;
+};
+
+export type EndpointInventory = {
+  endpoint: Endpoint;
+  // Successfully identified assets on the host. Coverage gaps (not_found,
+  // unsupported, permission_denied, removed) are reported separately and never
+  // count as assets.
+  assets: EndpointAsset[];
+  coverage: EndpointAsset[];
+  probes: ProbeEvent[];
+  // Optional until every backend version returns the product summary; the UI
+  // derives products from assets + coverage when it is missing.
+  products?: InventoryProduct[];
+};
+
+export async function getEndpointInventory(id: string) {
+  return request<EndpointInventory>(`/api/v1/endpoints/${id}/inventory`, {
+    method: 'GET',
+  });
+}

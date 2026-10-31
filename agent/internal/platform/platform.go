@@ -17,25 +17,28 @@ var Descriptors = []Descriptor{
 	{
 		OS:           "darwin",
 		MinOSVersion: "macOS 12",
-		Permissions:  []string{"文件系统访问（用户授权目录）", "进程枚举（libproc）"},
+		Permissions:  []string{"文件系统访问（用户授权目录）", "进程枚举（ps 只读命令）", "网络采样（lsof 只读命令）"},
 		Observable:   []string{"process", "file", "network_socket"},
 		Blocking:     []string{"claude_hooks", "claude_mods", "stop_axivow_process"},
 		Gaps: []string{
 			"不请求 Endpoint Security entitlement 或 Network Extension",
 			"受系统 TCC/FDA 限制时明确 permission_denied",
+			"文件观察当前为轮询扫描，未接入 FSEvents，可能合并或漏掉瞬时变更",
 			"FSEvents 按目录树报告且可能合并/丢事件，需周期对账",
 		},
 	},
 	{
 		OS:           "windows",
 		MinOSVersion: "Windows 10 / Server 2016",
-		Permissions:  []string{"进程快照（Toolhelp）", "文件变更通知（ReadDirectoryChangesW）"},
-		Observable:   []string{"process", "file", "network_tcp"},
+		Permissions:  []string{"进程快照（Toolhelp）", "网络表读取（iphlpapi）", "文件系统访问（用户授权目录）"},
+		Observable:   []string{"process", "file", "network_socket"},
 		Blocking:     []string{"claude_hooks", "claude_mods", "terminate_managed_process"},
 		Gaps: []string{
 			"不安装 WFP callout / 内核驱动",
-			"无权限读取的 PID 显示覆盖缺口",
-			"GetExtendedTcpTable 是采样快照，不等价逐连接审计",
+			"无权限读取的 PID 不提供可执行路径，显示覆盖缺口",
+			"GetExtendedTcpTable/GetExtendedUdpTable 是采样快照，不等价逐连接审计",
+			"文件观察使用 ReadDirectoryChangesW 子树通知，目录不可打开时回退轮询；需实机验证",
+			"Windows 实现需实机验证，未验证项不得当作已确认能力",
 		},
 	},
 	{

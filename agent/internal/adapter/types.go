@@ -1,7 +1,7 @@
-// Package adapter 定义与具体 AI Agent 产品无关的接入契约。
+// Package adapter 定义与具体 AI Agent 产品无关的数据契约（产品描述、能力状态、
+// 标准化事件）。生命周期与 Hook 处理的流程契约由 internal/integration 定义，
+// 本包不再重复声明第二套 adapter 接口。
 package adapter
-
-import "context"
 
 type ProductID string
 
@@ -21,14 +21,6 @@ type Descriptor struct {
 }
 
 type Surface string
-
-type Installation struct {
-	ID             string    `json:"id"`
-	Product        ProductID `json:"product"`
-	ProductVersion string    `json:"product_version,omitempty"`
-	Surface        Surface   `json:"surface,omitempty"`
-	InstallPath    string    `json:"install_path,omitempty"`
-}
 
 type CapabilityState string
 
@@ -61,22 +53,4 @@ type RuntimeEvent struct {
 	NativeToolID        string         `json:"native_tool_id,omitempty"`
 	Fields              map[string]any `json:"fields,omitempty"`
 	Raw                 []byte         `json:"raw,omitempty"`
-}
-
-// Adapter 是产品 adapter 的基础描述。发现、能力探测、事件标准化和运行时控制
-// 按产品实际支持的能力实现为可选接口，避免假定所有 Agent 都有相同 Hook。
-type Adapter interface {
-	Descriptor() Descriptor
-}
-
-type Discoverer interface {
-	Discover(context.Context) ([]Installation, error)
-}
-
-type CapabilityProvider interface {
-	Capabilities(context.Context, Installation) ([]Capability, error)
-}
-
-type EventNormalizer interface {
-	Normalize(context.Context, Installation, []byte) (RuntimeEvent, error)
 }

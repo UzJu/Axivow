@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -47,6 +49,8 @@ type hookSpecificOutput struct {
 	HookEventName            string `json:"hookEventName"`
 	PermissionDecision       string `json:"permissionDecision"`
 	PermissionDecisionReason string `json:"permissionDecisionReason"`
+	// UpdatedInput carries the redacted tool input for an allow decision.
+	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
 }
 
 // HandleHook 从 stdin 读取事件、评估策略、向 stdout 写决策，并把脱敏事件与策略决定追加到
@@ -68,10 +72,14 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	dlp := runtime.ScrubFields(normalized.Fields)
 	normalized.Fields = dlp.Fields
 	decision := runtime.Decide(p, normalized, dlp.Matches)
+	var redacted json.RawMessage
+	if decision.Action == runtime.ActionRedact && e.HookEventName == "PreToolUse" {
+		redacted = redactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
+	}
 	if spoolPath != "" {
 		recordHookEvents(spoolPath, e, data, p, dlp, decision, agentInstanceID)
 	}
-	return writeDecision(stdout, e, decision)
+	return writeDecision(stdout, e, decision, redacted)
 }
 
 // recordHookEvents appends the scrubbed event and, when a rule applied, the
@@ -79,6 +87,9 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 // payloads are scrubbed too; unparseable payloads are dropped rather than
 // leaking secrets.
 func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, agentInstanceID string) {
+	if agentInstanceID == "" {
+		agentInstanceID = ClaudeInstanceID("")
+	}
 	osUser := runtime.OSUserID()
 	now := time.Now().UTC()
 	fields := map[string]any{}
@@ -90,7 +101,11 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		for _, det := range dlp.Detections {
 			cats = append(cats, det.Category)
 		}
-		fields["_axivow_dlp"] = map[string]any{"categories": cats, "redacted": true}
+		fields["_axivow_dlp"] = map[string]any{
+			"categories": cats,
+			"scrubbed":   true,
+			"applied":    d.Action == runtime.ActionRedact,
+		}
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
 	scrubbedRaw, _, ok := runtime.ScrubJSON(raw)
@@ -100,6 +115,9 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		})
 	}
 	sessionID, sessionSource := sessionIdentity(e)
+	// Record the producing process so a session-targeted Kill Switch can verify
+	// a fresh PID instead of terminating every Claude process.
+	_ = runtime.RecordSessionPID(spoolPath, sessionID, os.Getpid())
 	obs := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: e.HookEventName,
@@ -175,6 +193,8 @@ func decisionLabels(d runtime.Decision) (action, execStatus string) {
 	switch d.Action {
 	case runtime.ActionDeny:
 		return "denied", "enforced"
+	case runtime.ActionRedact:
+		return "redacted", "enforced"
 	}
 	switch d.WouldAction {
 	case runtime.ActionDeny:
@@ -235,19 +255,36 @@ func decodeJSONValue(raw []byte) any {
 }
 
 // writeDecision 将决策写回 stdout。放行时输出为空（Claude Code 视为 allow）。
-func writeDecision(w io.Writer, e HookEvent, d runtime.Decision) error {
+// PreToolUse 的 redact 只有在能生成 updatedInput 时才以 allow 放行改写后的输入；
+// 生成失败时显式 deny，绝不静默降级。
+func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.RawMessage) error {
 	if d.Action == runtime.ActionAllow {
 		return nil
 	}
 	out := hookOutput{}
 	switch e.HookEventName {
 	case "PreToolUse":
-		decision := "deny"
-		if d.Action == runtime.ActionDeny {
+		switch d.Action {
+		case runtime.ActionDeny:
 			out.HookSpecificOutput = &hookSpecificOutput{
 				HookEventName:            e.HookEventName,
-				PermissionDecision:       decision,
+				PermissionDecision:       "deny",
 				PermissionDecisionReason: d.Reason,
+			}
+		case runtime.ActionRedact:
+			if len(redacted) == 0 {
+				out.HookSpecificOutput = &hookSpecificOutput{
+					HookEventName:            e.HookEventName,
+					PermissionDecision:       "deny",
+					PermissionDecisionReason: "脱敏失败，拒绝执行",
+				}
+			} else {
+				out.HookSpecificOutput = &hookSpecificOutput{
+					HookEventName:            e.HookEventName,
+					PermissionDecision:       "allow",
+					PermissionDecisionReason: d.Reason,
+					UpdatedInput:             redacted,
+				}
 			}
 		}
 	case "UserPromptSubmit":
@@ -258,4 +295,44 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision) error {
 		return nil
 	}
 	return json.NewEncoder(w).Encode(out)
+}
+
+// redactedToolInput marshals the scrubbed tool input and applies the policy's
+// replacement text to DLP placeholders. It returns nil if the value cannot be
+// encoded, which the writer turns into an explicit deny.
+func redactedToolInput(v any, replacement string) json.RawMessage {
+	if v == nil {
+		return nil
+	}
+	if replacement != "" {
+		v = replaceRedactionPlaceholders(v, replacement)
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+var redactionPlaceholderRE = regexp.MustCompile(`\[已脱敏:[^\]]+\]`)
+
+func replaceRedactionPlaceholders(v any, replacement string) any {
+	switch t := v.(type) {
+	case string:
+		return redactionPlaceholderRE.ReplaceAllString(t, replacement)
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[k] = replaceRedactionPlaceholders(val, replacement)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = replaceRedactionPlaceholders(val, replacement)
+		}
+		return out
+	default:
+		return v
+	}
 }

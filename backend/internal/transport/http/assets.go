@@ -15,11 +15,7 @@ import (
 
 func (s *server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	filter := inventory.AssetFilter{AssetType: inventory.AssetType(r.URL.Query().Get("asset_type"))}
-	if ap := r.URL.Query().Get("approved"); ap != "" {
-		v := ap == "true"
-		filter.Approved = &v
-	}
+	filter := assetFilterFromQuery(r)
 	assets, next, err := s.assets.ListAssets(r.Context(), p.User.OrganizationID, r.URL.Query().Get("cursor"), parseLimit(r), filter)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询资产失败")
@@ -29,6 +25,22 @@ func (s *server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 		assets = []inventory.Asset{}
 	}
 	writeList(w, assets, next)
+}
+
+// assetFilterFromQuery parses the list filters. Product and endpoint filters
+// match through endpoint observations, not the organization-level asset row.
+func assetFilterFromQuery(r *http.Request) inventory.AssetFilter {
+	q := r.URL.Query()
+	filter := inventory.AssetFilter{
+		AssetType:    inventory.AssetType(q.Get("asset_type")),
+		AgentProduct: q.Get("agent_product"),
+		EndpointID:   q.Get("endpoint_id"),
+	}
+	if ap := q.Get("approved"); ap != "" {
+		v := ap == "true"
+		filter.Approved = &v
+	}
+	return filter
 }
 
 type assetDetail struct {
@@ -95,6 +107,13 @@ func (s *server) handleApproveAsset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, asset)
 }
 
+type skillPreviewResponse struct {
+	AssetID   string                       `json:"asset_id"`
+	SHA256    string                       `json:"sha256"`
+	Files     []inventory.SkillPreviewFile `json:"files"`
+	Truncated bool                         `json:"truncated"`
+}
+
 func (s *server) handleGetAssetContent(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	assetID := r.PathValue("id")
@@ -117,6 +136,22 @@ func (s *server) handleGetAssetContent(w http.ResponseWriter, r *http.Request) {
 	content, err := s.assets.GetSkillContent(r.Context(), p.User.OrganizationID, contentHash)
 	if err != nil {
 		writeError(w, r, http.StatusNotFound, "not_found", "Skill 内容不存在")
+		return
+	}
+	// The console reads a bounded JSON preview; the default response stays the
+	// original archive for download and external tooling.
+	if r.URL.Query().Get("format") == "preview" {
+		preview, err := inventory.BuildSkillPreview(content.Archive)
+		if err != nil {
+			writeError(w, r, http.StatusUnprocessableEntity, "invalid_archive", "Skill 归档无法解析")
+			return
+		}
+		writeJSON(w, http.StatusOK, skillPreviewResponse{
+			AssetID:   assetID,
+			SHA256:    contentHash,
+			Files:     preview.Files,
+			Truncated: preview.Truncated,
+		})
 		return
 	}
 	w.Header().Set("Content-Type", "application/gzip")

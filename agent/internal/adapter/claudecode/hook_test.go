@@ -28,6 +28,45 @@ func runHook(t *testing.T, p runtime.Policy, input string) string {
 	return out.String()
 }
 
+func TestHookRedactsPreToolUseInput(t *testing.T) {
+	p := runtime.Policy{
+		Version: "1",
+		Mode:    runtime.ModeBlock,
+		Rules: []runtime.Rule{{
+			ID: "redact-secrets", Priority: 100, Event: "PreToolUse",
+			Field: "tool_input", Detector: "secret.api_key",
+			Action: runtime.ActionRedact, Replacement: "[REDACTED]",
+		}},
+	}
+	out := runHook(t, p, `{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo sk-ant-api0123456789abcdef"}}`)
+	if !strings.Contains(out, `"permissionDecision":"allow"`) {
+		t.Fatalf("redact 应以 allow 放行改写后的输入，输出=%q", out)
+	}
+	if !strings.Contains(out, `"updatedInput"`) || !strings.Contains(out, "[REDACTED]") {
+		t.Fatalf("应返回 updatedInput 且应用 replacement，输出=%q", out)
+	}
+	if strings.Contains(out, "sk-ant-api0123456789abcdef") {
+		t.Fatalf("输出泄漏原始密钥: %q", out)
+	}
+}
+
+func TestHookDoesNotRewriteUserPromptSubmit(t *testing.T) {
+	// 规则只针对 PreToolUse，UserPromptSubmit 不应被改写或阻断。
+	p := runtime.Policy{
+		Version: "1",
+		Mode:    runtime.ModeBlock,
+		Rules: []runtime.Rule{{
+			ID: "redact-secrets", Priority: 100, Event: "PreToolUse",
+			Field: "tool_input", Detector: "secret.api_key",
+			Action: runtime.ActionRedact, Replacement: "[REDACTED]",
+		}},
+	}
+	out := runHook(t, p, `{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"sk-ant-api0123456789abcdef"}`)
+	if strings.TrimSpace(out) != "" {
+		t.Fatalf("UserPromptSubmit 不应被改写或阻断，输出=%q", out)
+	}
+}
+
 func TestHookBlocksSecretOnUserPromptSubmit(t *testing.T) {
 	p := denyPromptPolicy(runtime.ModeBlock)
 	out := runHook(t, p, `{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"请用 sk-ant-api0123456789abcdef 调用"}`)

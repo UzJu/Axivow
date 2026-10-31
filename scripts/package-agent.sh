@@ -4,6 +4,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# 发布制品必须使用 go.mod 声明的工具链，避免本机更新的 Go 抬高 macOS 最低版本。
+export GOTOOLCHAIN=go1.26.10
 VERSION="${1:-$(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo 0.1.0)}"
 OUT_DIR="${AXIVOW_RELEASE_DIR:-$ROOT/configs/agent-releases}"
 SIGNING_IDENTITY="${AXIVOW_SIGNING_IDENTITY:-local-unsigned}"
@@ -33,17 +35,28 @@ for target in $TARGETS; do
   # manifest 必须绑定归档本身的摘要（下载端以 ETag=归档 SHA-256 校验）。
   shasum -a 256 -b "$OUT_DIR/${artifact}" | awk '{print $1}' > "$OUT_DIR/${name}.sha256"
   sum="$(cat "$OUT_DIR/${name}.sha256")"
+  # 可选：用部署固定的发布私钥做 detached 签名；安装脚本用内嵌公钥验证。
+  sig=""
+  if [ -n "${AXIVOW_RELEASE_SIGNING_KEY:-}" ]; then
+    command -v openssl >/dev/null 2>&1 || { echo "需要 openssl 进行发布签名" >&2; exit 1; }
+    openssl dgst -sha256 -sign "$AXIVOW_RELEASE_SIGNING_KEY" \
+      -out "$OUT_DIR/${artifact}.sig" "$OUT_DIR/${artifact}"
+    sig="$(base64 < "$OUT_DIR/${artifact}.sig" | tr -d '\n')"
+    SIGNING_IDENTITY="${AXIVOW_SIGNING_IDENTITY:-release-key}"
+  fi
+  # Mods 源码包的稳定摘要，用于发布索引追溯（实际插件由二进制内嵌生成）。
+  mods_sha="$(cd "$ROOT" && find agent/mods/claude-code -type f -print0 | sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}')"
 
-  python3 - "$OUT_DIR" "$VERSION" "$os" "$arch" "$artifact" "$sum" "$SIGNING_IDENTITY" <<'PY'
+  python3 - "$OUT_DIR" "$VERSION" "$os" "$arch" "$artifact" "$sum" "$SIGNING_IDENTITY" "$mods_sha" "$sig" <<'PY'
 import sys, os, yaml
-out_dir, version, os_name, arch, artifact, sha, identity = sys.argv[1:8]
+out_dir, version, os_name, arch, artifact, sha, identity, mods_sha, sig = sys.argv[1:10]
 path = os.path.join(out_dir, 'release-index.yaml')
 data = {'releases': []}
 if os.path.exists(path):
     with open(path) as f:
         data = yaml.safe_load(f) or {'releases': []}
 entries = [r for r in data.get('releases', []) if not (r.get('version') == version and r.get('os') == os_name and r.get('arch') == arch)]
-entries.append({
+entry = {
     'version': version,
     'os': os_name,
     'arch': arch,
@@ -51,9 +64,12 @@ entries.append({
     'file_sha256': sha,
     'signing_identity': identity,
     'min_agent_version': version,
-    'mods_bundle_sha256': '',
+    'mods_bundle_sha256': mods_sha,
     'release_notes': 'local build; probe behavior requires per-OS manual verification',
-})
+}
+if sig:
+    entry['file_signature'] = sig
+entries.append(entry)
 data['releases'] = sorted(entries, key=lambda r: (r['version'], r['os'], r['arch']))
 with open(path, 'w') as f:
     yaml.safe_dump(data, f, sort_keys=False, allow_unicode=True)

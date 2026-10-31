@@ -40,11 +40,13 @@ type procNetSocket struct {
 
 // ListSockets 解析 /proc/net/{tcp,tcp6,udp,udp6}，再按 socket inode 关联 PID。
 // PID 关联需要读取 /proc/<pid>/fd，权限不足时只降低精度，不使枚举失败；
-// /proc/net 整体不可读时返回 permission_denied。
+// /proc/net 全部不可读时返回 permission_denied 或 unsupported 语义，绝不把
+// “没有权限/没有表”静默当作“没有连接”。
 func (*Probe) ListSockets(ctx context.Context) ([]platform.Socket, error) {
 	pidByInode, _ := scanSocketInodes(ctx)
 
 	sockets := make([]platform.Socket, 0, 64)
+	readable := 0
 	var permErr error
 	for _, source := range []struct{ path, protocol string }{
 		{"/proc/net/tcp", "tcp"},
@@ -55,14 +57,15 @@ func (*Probe) ListSockets(ctx context.Context) ([]platform.Socket, error) {
 		found, err := readProcNet(source.path, source.protocol)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				continue // IPv6 可能未启用
+				continue // IPv6 或对应表可能未启用
 			}
 			if platform.IsPermissionDenied(err) {
 				permErr = err
 				continue
 			}
-			return nil, err
+			return nil, fmt.Errorf("读取 %s 失败: %w", source.path, err)
 		}
+		readable++
 		for _, entry := range found {
 			if pid, ok := pidByInode[entry.inode]; ok {
 				entry.socket.PID = pid
@@ -70,8 +73,11 @@ func (*Probe) ListSockets(ctx context.Context) ([]platform.Socket, error) {
 			sockets = append(sockets, entry.socket)
 		}
 	}
-	if len(sockets) == 0 && permErr != nil {
-		return nil, fmt.Errorf("%w: /proc/net 不可读", platform.ErrPermissionDenied)
+	if readable == 0 {
+		if permErr != nil {
+			return nil, fmt.Errorf("%w: /proc/net 不可读", platform.ErrPermissionDenied)
+		}
+		return nil, fmt.Errorf("%w: /proc/net/{tcp,tcp6,udp,udp6} 均不可读", platform.ErrUnsupported)
 	}
 	return sockets, nil
 }

@@ -46,13 +46,18 @@ type Config struct {
 	HTTPAddr string `yaml:"http_addr"`
 	// GRPCAddr is the agent control-stream listener. gRPC does not use TLS
 	// credentials; every stream is authenticated by the Agent Bearer token.
-	GRPCAddr      string        `yaml:"grpc_addr"`
-	TLS           TLS           `yaml:"tls"`
+	GRPCAddr string `yaml:"grpc_addr"`
+	TLS      TLS    `yaml:"tls"`
+	// GRPCTLS optionally serves the Agent control stream over server TLS. It
+	// is separate from the HTTP listener so a deployment can terminate browser
+	// TLS at NGINX while still encrypting Agent gRPC traffic.
+	GRPCTLS       TLS           `yaml:"grpc_tls"`
 	Database      Database      `yaml:"database"`
 	Session       Session       `yaml:"session"`
 	Auth          Auth          `yaml:"auth"`
 	Enrollment    Enrollment    `yaml:"enrollment"`
 	Assets        Assets        `yaml:"assets"`
+	Agent         Agent         `yaml:"agent"`
 	AgentReleases AgentReleases `yaml:"agent_releases"`
 	PolicySigning PolicySigning `yaml:"policy_signing"`
 }
@@ -66,8 +71,12 @@ type PolicySigning struct {
 // AgentReleases points at the read-only directory holding release-index.yaml
 // and signed agent artifacts, mounted by the deployment.
 type AgentReleases struct {
-	Dir     string `yaml:"dir"`
-	DirPath string `yaml:"-"`
+	Dir string `yaml:"dir"`
+	// PublicKeyFile is the PEM public key used by the one-command installer to
+	// verify detached artifact signatures. Empty means SHA-256 only.
+	PublicKeyFile string `yaml:"public_key_file"`
+	DirPath       string `yaml:"-"`
+	PublicKeyPath string `yaml:"-"`
 }
 
 // TLS optionally serves the HTTP listener over TLS with a server certificate.
@@ -122,6 +131,58 @@ type Assets struct {
 	SkillUploadMaxBytes int64 `yaml:"skill_upload_max_bytes"`
 }
 
+// Agent controls Agent 控制流的时限与离线判定。省略时使用内置默认值，
+// 显式提供时按范围校验。
+type Agent struct {
+	// OfflineAfterSeconds 是连续无心跳后把端点从 online 置为 offline 的秒数。
+	OfflineAfterSeconds int `yaml:"offline_after_seconds"`
+	// SweepSeconds 是离线巡检的执行周期（秒）。
+	SweepSeconds int `yaml:"sweep_seconds"`
+	// CommandTTL 是下发给 Agent 的控制命令（Kill Switch/卸载/恢复）有效期。
+	CommandTTL Duration `yaml:"command_ttl"`
+	// UpgradeOfferTTL 是升级 offer 的有效期，Agent 必须在期限内完成下载与应用。
+	UpgradeOfferTTL Duration `yaml:"upgrade_offer_ttl"`
+}
+
+// Agent 配置默认值：心跳周期 30s、连续 90s 无心跳判离线、命令 1h、
+// 升级 offer 24h。
+const (
+	defaultAgentOfflineAfterSeconds = 90
+	defaultAgentSweepSeconds        = 30
+	defaultAgentCommandTTL          = time.Hour
+	defaultAgentUpgradeOfferTTL     = 24 * time.Hour
+	minAgentOfflineAfterSeconds     = 30
+	maxAgentOfflineAfterSeconds     = 3600
+	maxAgentSweepSeconds            = 3600
+)
+
+// OfflineAfter 返回离线判定阈值。
+func (a Agent) OfflineAfter() time.Duration {
+	return time.Duration(a.OfflineAfterSeconds) * time.Second
+}
+
+// SweepInterval 返回离线巡检周期。
+func (a Agent) SweepInterval() time.Duration {
+	return time.Duration(a.SweepSeconds) * time.Second
+}
+
+// applyDefaults 填充未显式提供的 Agent 时限配置（零值视为未提供）。
+// 显式给出的负值或越界值仍会在 validate 中被拒绝。
+func (c *Config) applyDefaults() {
+	if c.Agent.OfflineAfterSeconds == 0 {
+		c.Agent.OfflineAfterSeconds = defaultAgentOfflineAfterSeconds
+	}
+	if c.Agent.SweepSeconds == 0 {
+		c.Agent.SweepSeconds = defaultAgentSweepSeconds
+	}
+	if c.Agent.CommandTTL.D() == 0 {
+		c.Agent.CommandTTL = Duration(defaultAgentCommandTTL)
+	}
+	if c.Agent.UpgradeOfferTTL.D() == 0 {
+		c.Agent.UpgradeOfferTTL = Duration(defaultAgentUpgradeOfferTTL)
+	}
+}
+
 // Load reads and strictly validates the YAML config at path, then loads the
 // database password from the referenced secret file (resolved relative to the
 // config file's directory).
@@ -147,6 +208,7 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("读取配置文件 %q: %w", path, err)
 	}
 
+	cfg.applyDefaults()
 	if err := cfg.validate(path); err != nil {
 		return Config{}, err
 	}
@@ -161,18 +223,8 @@ func Load(path string) (Config, error) {
 	}
 	cfg.Database.Password = password
 
-	if cfg.TLS.Enabled {
-		certPath := cfg.TLS.CertFile
-		if !filepath.IsAbs(certPath) {
-			certPath = filepath.Join(filepath.Dir(path), certPath)
-		}
-		keyPath := cfg.TLS.KeyFile
-		if !filepath.IsAbs(keyPath) {
-			keyPath = filepath.Join(filepath.Dir(path), keyPath)
-		}
-		cfg.TLS.CertPath = filepath.Clean(certPath)
-		cfg.TLS.KeyPath = filepath.Clean(keyPath)
-	}
+	resolveTLSPaths(path, &cfg.TLS)
+	resolveTLSPaths(path, &cfg.GRPCTLS)
 
 	if cfg.PolicySigning.KeyFile == "" {
 		return Config{}, fmt.Errorf("配置文件 %q 缺少 policy_signing.key_file", path)
@@ -189,8 +241,33 @@ func Load(path string) (Config, error) {
 		}
 		cfg.AgentReleases.DirPath = filepath.Clean(relDir)
 	}
+	if cfg.AgentReleases.PublicKeyFile != "" {
+		keyPath := resolvePath(filepath.Dir(path), cfg.AgentReleases.PublicKeyFile)
+		if _, err := os.Stat(keyPath); err != nil {
+			return Config{}, fmt.Errorf("读取 agent_releases.public_key_file: %w", err)
+		}
+		cfg.AgentReleases.PublicKeyPath = keyPath
+	}
 
 	return cfg, nil
+}
+
+// resolveTLSPaths makes certificate paths relative to the config file and
+// stores the cleaned absolute paths used at startup.
+func resolveTLSPaths(configPath string, t *TLS) {
+	if !t.Enabled {
+		return
+	}
+	base := filepath.Dir(configPath)
+	t.CertPath = resolvePath(base, t.CertFile)
+	t.KeyPath = resolvePath(base, t.KeyFile)
+}
+
+func resolvePath(base, p string) string {
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Clean(filepath.Join(base, p))
 }
 
 func (c Config) validate(path string) error {
@@ -238,6 +315,19 @@ func (c Config) validate(path string) error {
 	if c.Assets.SkillUploadMaxBytes <= 0 {
 		return fmt.Errorf("配置文件 %q 的 assets.skill_upload_max_bytes 必须为正数", path)
 	}
+	if c.Agent.OfflineAfterSeconds < minAgentOfflineAfterSeconds || c.Agent.OfflineAfterSeconds > maxAgentOfflineAfterSeconds {
+		return fmt.Errorf("配置文件 %q 的 agent.offline_after_seconds 必须在 %d 到 %d 之间",
+			path, minAgentOfflineAfterSeconds, maxAgentOfflineAfterSeconds)
+	}
+	if c.Agent.SweepSeconds <= 0 || c.Agent.SweepSeconds > maxAgentSweepSeconds {
+		return fmt.Errorf("配置文件 %q 的 agent.sweep_seconds 必须在 1 到 %d 之间", path, maxAgentSweepSeconds)
+	}
+	if c.Agent.CommandTTL.D() <= 0 {
+		return fmt.Errorf("配置文件 %q 的 agent.command_ttl 必须为正数", path)
+	}
+	if c.Agent.UpgradeOfferTTL.D() <= 0 {
+		return fmt.Errorf("配置文件 %q 的 agent.upgrade_offer_ttl 必须为正数", path)
+	}
 	if err := validateHostPort(c.GRPCAddr, "grpc_addr", path); err != nil {
 		return err
 	}
@@ -246,6 +336,9 @@ func (c Config) validate(path string) error {
 	}
 	if c.TLS.Enabled && (c.TLS.CertFile == "" || c.TLS.KeyFile == "") {
 		return fmt.Errorf("配置文件 %q 启用 tls 时必须提供 cert_file/key_file", path)
+	}
+	if c.GRPCTLS.Enabled && (c.GRPCTLS.CertFile == "" || c.GRPCTLS.KeyFile == "") {
+		return fmt.Errorf("配置文件 %q 启用 grpc_tls 时必须提供 cert_file/key_file", path)
 	}
 	return nil
 }

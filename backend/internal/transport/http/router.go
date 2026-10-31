@@ -16,46 +16,48 @@ import (
 // Options carries the dependencies and bounded session/auth parameters the
 // HTTP layer needs. The app package maps config.Config into it.
 type Options struct {
-	Logger              *slog.Logger
-	Identity            identity.Store
-	Inventory           inventory.Store
-	Assets              inventory.AssetStore
-	Policies            policy.Store
-	Runtime             runtime.Store
-	Assessments         assessment.Store
-	SessionIdle         time.Duration
-	SessionAbsolute     time.Duration
-	EnrollmentTTL       time.Duration
-	SkillUploadMaxBytes int64
-	AgentReleasesDir    string
-	PolicySigner        *identity.PolicySigner
-	InstallerAgentPort  int
-	InstallerGRPCPort   int
-	LoginMaxFailures    int
-	LoginFailureWindow  time.Duration
-	LoginLockDuration   time.Duration
+	Logger                     *slog.Logger
+	Identity                   identity.Store
+	Inventory                  inventory.Store
+	Assets                     inventory.AssetStore
+	Policies                   policy.Store
+	Runtime                    runtime.Store
+	Assessments                assessment.Store
+	SessionIdle                time.Duration
+	SessionAbsolute            time.Duration
+	EnrollmentTTL              time.Duration
+	SkillUploadMaxBytes        int64
+	AgentReleasesDir           string
+	AgentReleasesPublicKeyPath string
+	PolicySigner               *identity.PolicySigner
+	InstallerAgentPort         int
+	InstallerGRPCPort          int
+	LoginMaxFailures           int
+	LoginFailureWindow         time.Duration
+	LoginLockDuration          time.Duration
 	// TLSEnabled marks session cookies Secure; false only for local plain-HTTP dev.
 	TLSEnabled bool
 }
 
 type server struct {
-	logger             *slog.Logger
-	identity           identity.Store
-	inventory          inventory.Store
-	assets             inventory.AssetStore
-	policies           policy.Store
-	runtime            runtime.Store
-	assessments        assessment.Store
-	sessionIdle        time.Duration
-	sessionAbsolute    time.Duration
-	enrollmentTTL      time.Duration
-	skillUploadMax     int64
-	agentReleasesDir   string
-	policySigner       *identity.PolicySigner
-	installerAgentPort int
-	installerGRPCPort  int
-	secureCookies      bool
-	limiter            *loginRateLimiter
+	logger                     *slog.Logger
+	identity                   identity.Store
+	inventory                  inventory.Store
+	assets                     inventory.AssetStore
+	policies                   policy.Store
+	runtime                    runtime.Store
+	assessments                assessment.Store
+	sessionIdle                time.Duration
+	sessionAbsolute            time.Duration
+	enrollmentTTL              time.Duration
+	skillUploadMax             int64
+	agentReleasesDir           string
+	agentReleasesPublicKeyPath string
+	policySigner               *identity.PolicySigner
+	installerAgentPort         int
+	installerGRPCPort          int
+	secureCookies              bool
+	limiter                    *loginRateLimiter
 }
 
 // NewRouter assembles the HTTP routes and middleware.
@@ -65,23 +67,24 @@ func NewRouter(opts Options) http.Handler {
 		logger = slog.Default()
 	}
 	s := &server{
-		logger:             logger,
-		identity:           opts.Identity,
-		inventory:          opts.Inventory,
-		assets:             opts.Assets,
-		policies:           opts.Policies,
-		runtime:            opts.Runtime,
-		assessments:        opts.Assessments,
-		sessionIdle:        opts.SessionIdle,
-		sessionAbsolute:    opts.SessionAbsolute,
-		enrollmentTTL:      opts.EnrollmentTTL,
-		skillUploadMax:     opts.SkillUploadMaxBytes,
-		agentReleasesDir:   opts.AgentReleasesDir,
-		policySigner:       opts.PolicySigner,
-		installerAgentPort: opts.InstallerAgentPort,
-		installerGRPCPort:  opts.InstallerGRPCPort,
-		secureCookies:      opts.TLSEnabled,
-		limiter:            newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
+		logger:                     logger,
+		identity:                   opts.Identity,
+		inventory:                  opts.Inventory,
+		assets:                     opts.Assets,
+		policies:                   opts.Policies,
+		runtime:                    opts.Runtime,
+		assessments:                opts.Assessments,
+		sessionIdle:                opts.SessionIdle,
+		sessionAbsolute:            opts.SessionAbsolute,
+		enrollmentTTL:              opts.EnrollmentTTL,
+		skillUploadMax:             opts.SkillUploadMaxBytes,
+		agentReleasesDir:           opts.AgentReleasesDir,
+		agentReleasesPublicKeyPath: opts.AgentReleasesPublicKeyPath,
+		policySigner:               opts.PolicySigner,
+		installerAgentPort:         opts.InstallerAgentPort,
+		installerGRPCPort:          opts.InstallerGRPCPort,
+		secureCookies:              opts.TLSEnabled,
+		limiter:                    newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 	}
 
 	mux := http.NewServeMux()
@@ -106,6 +109,7 @@ func NewRouter(opts Options) http.Handler {
 	// Endpoints and groups.
 	mux.Handle("GET /api/v1/endpoints", s.wrap(s.handleListEndpoints, identity.PermEndpointsRead))
 	mux.Handle("GET /api/v1/endpoints/{id}", s.wrap(s.handleGetEndpoint, identity.PermEndpointsRead))
+	mux.Handle("GET /api/v1/endpoints/{id}/inventory", s.wrap(s.handleGetEndpointInventory, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/endpoints/{id}/upgrade-jobs", s.wrap(s.handleCreateUpgradeJob, identity.PermEndpointsUpdate))
 	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs", s.wrap(s.handleCreateUninstallJob, identity.PermEndpointsUpdate))
 	mux.Handle("POST /api/v1/endpoints/{id}/revoke", s.wrap(s.handleRevokeEndpoint, identity.PermEndpointsRevoke))

@@ -1,0 +1,159 @@
+package httptransport
+
+const installScriptPS1 = `# Axivow Agent 一键安装（Windows，管理员 PowerShell）
+# 用法：irm %[1]s/api/v1/install/agent.ps1 | iex
+# 采用“机器级 Service + 用户级集成”两层结构：机器级服务使用共享策略缓存，
+# 并按 glob 汇总各用户事件 spool；当前管理员安装自己的用户级 Hook。
+# 说明：当前制品只做 SHA-256 校验，生产环境还需要发布签名验证。
+$ErrorActionPreference = 'Stop'
+$Base = '%[1]s'
+$Version = '%[2]s'
+$AgentBase = '%[3]s'
+$GrpcAddr = '%[4]s'
+$ReleasePublicKey = '%[5]s'
+$AllowPlaintext = ''
+if ($AgentBase -like 'http://*' -and $AgentBase -notlike 'http://127.0.0.1*' -and $AgentBase -notlike 'http://localhost*') {
+  $AllowPlaintext = '  allow_plaintext: true'
+  Write-Warning '控制平面为明文 HTTP；Agent 配置将允许明文传输注册码与令牌，仅限实验环境。'
+}
+$InstallDir = 'C:\Program Files\Axivow'
+$StateDir = 'C:\ProgramData\Axivow'
+$ConfigPath = Join-Path $StateDir 'agent.yaml'
+$PolicyCache = Join-Path $StateDir 'policy-cache.json'
+$FallbackSpool = Join-Path $StateDir 'agent-events.jsonl'
+$UserSpoolGlob = 'C:\Users\*\.axivow\events.jsonl'
+$UserHomesGlob = 'C:\Users\*'
+
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  throw '请以管理员身份运行 PowerShell'
+}
+
+Write-Host "==> 查询发布信息 ($Version, windows/amd64)"
+$index = Invoke-RestMethod -Uri "$Base/api/v1/agent-releases?os=windows&arch=amd64"
+$release = $index.items | Select-Object -First 1
+if (-not $release) { throw '该部署尚未发布 windows/amd64 的 Agent 制品' }
+
+$tmp = Join-Path $env:TEMP ("axivow-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $tmp | Out-Null
+$zip = Join-Path $tmp 'agent.zip'
+Write-Host "==> 下载 $($release.artifact)"
+Invoke-WebRequest -Uri "$Base/api/v1/agent-releases/$($release.version)/windows/amd64" -OutFile $zip
+$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+if ($hash -ne $release.file_sha256) { throw "SHA-256 校验失败：$hash" }
+if ($ReleasePublicKey) {
+  if (-not $release.file_signature) { throw '发布索引缺少 file_signature；该部署要求签名校验，拒绝安装' }
+  $pemPath = Join-Path $tmp 'release.pem'
+  Set-Content -Path $pemPath -Value $ReleasePublicKey -Encoding ascii
+  $sigPath = Join-Path $tmp 'artifact.sig'
+  [IO.File]::WriteAllBytes($sigPath, [Convert]::FromBase64String($release.file_signature))
+  if (Get-Command openssl -ErrorAction SilentlyContinue) {
+    & openssl dgst -sha256 -verify $pemPath -signature $sigPath $zip | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '发布制品签名校验失败' }
+    Write-Host '==> 发布签名校验通过'
+  } else {
+    Write-Warning '未找到 openssl，无法校验发布签名；仅校验 SHA-256'
+  }
+} else {
+  Write-Warning '部署未配置发布公钥，仅校验 SHA-256'
+}
+Expand-Archive -Path $zip -DestinationPath $tmp -Force
+
+New-Item -ItemType Directory -Force -Path $InstallDir, $StateDir, (Join-Path $StateDir 'identity') | Out-Null
+$exe = Get-ChildItem $tmp -Filter 'axivow-agent*.exe' | Select-Object -First 1
+Copy-Item $exe.FullName (Join-Path $InstallDir 'axivow-agent.exe') -Force
+
+# 机器级配置：共享策略缓存 + 用户 spool/homes 通配，不包含任何用户 Hook 配置。
+@"
+backend:
+  endpoint: "$AgentBase"
+  grpc_addr: "$GrpcAddr"
+$AllowPlaintext
+state:
+  identity_dir: '$StateDir\identity'
+  policy_cache_file: '$PolicyCache'
+  event_spool_file: '$FallbackSpool'
+  event_spool_glob: '$UserSpoolGlob'
+discovery:
+  user_homes_glob: '$UserHomesGlob'
+"@ | Set-Content -Path $ConfigPath -Encoding utf8
+try {
+  icacls $ConfigPath /inheritance:r /grant:r '*S-1-5-18:(R,W)' '*S-1-5-32-544:(R,W)' | Out-Null
+} catch {
+  Write-Warning "无法收紧机器级配置 ACL：$($_.Exception.Message)"
+}
+
+Write-Host '==> 注册（令牌仅保存在端点本机）'
+$plain = $env:AXIVOW_ENROLLMENT_CODE
+if (-not $plain) {
+  $secure = Read-Host '请粘贴一次性注册码（控制台生成）' -AsSecureString
+  $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+}
+Remove-Item Env:\AXIVOW_ENROLLMENT_CODE -ErrorAction SilentlyContinue
+if (-not $plain) { throw '未提供注册码' }
+$plain | & (Join-Path $InstallDir 'axivow-agent.exe') enroll --config $ConfigPath
+if ($LASTEXITCODE -ne 0) { throw '注册失败' }
+Write-Host '注册完成：令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。'
+
+Write-Host '==> 注册系统服务'
+$binPath = '"' + (Join-Path $InstallDir 'axivow-agent.exe') + '" run --config "' + $ConfigPath + '"'
+New-Service -Name 'AxivowAgent' -BinaryPathName $binPath -StartupType Automatic -DisplayName 'Axivow Endpoint Agent'
+Start-Service -Name 'AxivowAgent'
+
+# 用户级配置：Hook 只读共享策略缓存，事件写入该用户自己的 spool。
+function New-AxivowUserConfig([string]$UserHome) {
+  $dir = Join-Path $UserHome '.axivow'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $path = Join-Path $dir 'agent.yaml'
+  @"
+backend:
+  endpoint: "$AgentBase"
+  grpc_addr: "$GrpcAddr" # Hook 不建立 gRPC 连接，只读共享策略缓存
+$AllowPlaintext
+state:
+  identity_dir: '$dir\identity'
+  policy_cache_file: '$PolicyCache'
+  event_spool_file: '$dir\events.jsonl'
+"@ | Set-Content -Path $path -Encoding utf8
+  return $path
+}
+
+Write-Host '==> 为当前管理员安装用户级 Claude Code Hook'
+$currentConfig = New-AxivowUserConfig $env:USERPROFILE
+& (Join-Path $InstallDir 'axivow-agent.exe') install --config $currentConfig
+if ($LASTEXITCODE -ne 0) { throw '当前用户的 Claude Code Hook 安装失败' }
+
+Write-Host '==> 注册当前用户的登录 Helper'
+try {
+  $helperAction = New-ScheduledTaskAction -Execute (Join-Path $InstallDir 'axivow-agent.exe') -Argument ('helper --config "{0}" --ensure-integration' -f $currentConfig)
+  $helperTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+  Register-ScheduledTask -TaskName 'AxivowAgentHelper' -Action $helperAction -Trigger $helperTrigger -Description 'Axivow per-user agent helper' -Force | Out-Null
+  Write-Host '  已注册登录任务 AxivowAgentHelper'
+} catch {
+  Write-Warning ('登录 Helper 注册失败：{0}；该用户可手动运行 axivow-agent.exe helper --config "{1}" --ensure-integration' -f $_.Exception.Message, $currentConfig)
+}
+
+Write-Host '==> 为其他已存在的用户 Profile 写入用户级配置（不跨用户执行命令）'
+try { $profiles = Get-ChildItem -Path 'C:\Users' -Directory -ErrorAction Stop } catch { $profiles = @() }
+foreach ($prof in $profiles) {
+  if ($prof.Name -in @('Public', 'Default', 'Default User', 'All Users')) { continue }
+  if ($prof.FullName -eq $env:USERPROFILE) { continue }
+  try {
+    $owner = (Get-Acl -LiteralPath $prof.FullName).Owner
+    if (-not $owner) { continue }
+    $otherConfig = New-AxivowUserConfig $prof.FullName
+    icacls (Split-Path $otherConfig) /grant:r "${owner}:(OI)(CI)(R,W)" | Out-Null
+    icacls $otherConfig /grant:r "${owner}:(R,W)" | Out-Null
+    Write-Host "  已写入 $otherConfig；该用户仍需在自己的会话中执行 install。"
+  } catch {
+    Write-Warning "跳过 $($prof.Name)：$($_.Exception.Message)"
+  }
+}
+
+Write-Host ''
+Write-Host '安装完成。'
+Write-Host "  - 策略缓存由机器级服务写入：$PolicyCache；用户 Hook 只读取这份共享缓存。"
+Write-Host '  - 事件由各用户 Hook 写入 C:\Users\<用户>\.axivow\events.jsonl（用户私有），服务按 C:\Users\*\.axivow\events.jsonl 汇总。'
+Write-Host '  - 其他用户需各自执行: axivow-agent.exe install --config "$env:USERPROFILE\.axivow\agent.yaml"'
+Write-Host '  - 当前制品仅做 SHA-256 校验，生产环境需补充发布签名验证。'
+Write-Host '  - 系统权限与 Hook 效果需人工验证。'
+`

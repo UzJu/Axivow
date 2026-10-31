@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/config"
@@ -59,6 +61,12 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		return fmt.Errorf("初始化组织与管理员失败: %w", err)
 	}
 
+	// 离线巡检：把超过阈值未心跳的 online 端点置为 offline，保留最后在线时间。
+	// 与 API/gRPC 生命周期绑定，ctx 取消或 RunAPI 返回时退出。
+	sweepCtx, stopSweep := context.WithCancel(ctx)
+	defer stopSweep()
+	go runOfflineSweeper(sweepCtx, logger, store, cfg.Agent.OfflineAfter(), cfg.Agent.SweepInterval())
+
 	signer, signerCreated, err := identity.LoadOrCreatePolicySigner(cfg.PolicySigning.KeyPath)
 	if err != nil {
 		return fmt.Errorf("加载策略签名密钥: %w", err)
@@ -68,19 +76,20 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	}
 
 	handler := httptransport.NewRouter(httptransport.Options{
-		Logger:              logger,
-		Identity:            store,
-		Inventory:           store,
-		Assets:              store,
-		Policies:            store,
-		Runtime:             store,
-		Assessments:         store,
-		SessionIdle:         cfg.Session.IdleTimeout.D(),
-		SessionAbsolute:     cfg.Session.AbsoluteTimeout.D(),
-		EnrollmentTTL:       cfg.Enrollment.TokenTTL.D(),
-		SkillUploadMaxBytes: cfg.Assets.SkillUploadMaxBytes,
-		AgentReleasesDir:    cfg.AgentReleases.DirPath,
-		PolicySigner:        signer,
+		Logger:                     logger,
+		Identity:                   store,
+		Inventory:                  store,
+		Assets:                     store,
+		Policies:                   store,
+		Runtime:                    store,
+		Assessments:                store,
+		SessionIdle:                cfg.Session.IdleTimeout.D(),
+		SessionAbsolute:            cfg.Session.AbsoluteTimeout.D(),
+		EnrollmentTTL:              cfg.Enrollment.TokenTTL.D(),
+		SkillUploadMaxBytes:        cfg.Assets.SkillUploadMaxBytes,
+		AgentReleasesDir:           cfg.AgentReleases.DirPath,
+		AgentReleasesPublicKeyPath: cfg.AgentReleases.PublicKeyPath,
+		PolicySigner:               signer,
 		// 管理与 Agent API 共用同一监听，安装器不再需要独立的 Agent 端口。
 		InstallerAgentPort: 0,
 		InstallerGRPCPort:  portOf(cfg.GRPCAddr),
@@ -102,11 +111,24 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	// Agent gRPC control stream: no TLS credentials; every RPC carries
 	// `authorization: Bearer <agent_token>` and is validated by interceptors.
 	control := agentgrpc.NewServer(logger, store, store, store, store, signer,
-		agentgrpc.WithAgentReleasesDir(cfg.AgentReleases.DirPath))
-	grpcServer := grpc.NewServer(
+		agentgrpc.WithAgentReleasesDir(cfg.AgentReleases.DirPath),
+		agentgrpc.WithCommandTTL(cfg.Agent.CommandTTL.D()),
+		agentgrpc.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()))
+	grpcOpts := []grpc.ServerOption{
 		grpc.UnaryInterceptor(control.UnaryInterceptor),
 		grpc.StreamInterceptor(control.StreamInterceptor),
-	)
+	}
+	if cfg.GRPCTLS.Enabled {
+		cert, err := tls.LoadX509KeyPair(cfg.GRPCTLS.CertPath, cfg.GRPCTLS.KeyPath)
+		if err != nil {
+			return fmt.Errorf("加载 Agent gRPC TLS 证书: %w", err)
+		}
+		grpcOpts = append(grpcOpts, grpc.Creds(credentials.NewTLS(&tls.Config{
+			Certificates: []tls.Certificate{cert},
+			MinVersion:   tls.VersionTLS12,
+		})))
+	}
+	grpcServer := grpc.NewServer(grpcOpts...)
 	agentv1.RegisterAgentControlServiceServer(grpcServer, control)
 
 	grpcListener, err := net.Listen("tcp", cfg.GRPCAddr)
@@ -116,7 +138,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 
 	serverErr := make(chan error, 2)
 	go func() {
-		logger.Info("Agent gRPC 已启动（Bearer 令牌认证）", "address", cfg.GRPCAddr)
+		logger.Info("Agent gRPC 已启动（Bearer 令牌认证）", "address", cfg.GRPCAddr, "tls", cfg.GRPCTLS.Enabled)
 		serverErr <- grpcServer.Serve(grpcListener)
 	}()
 	go func() {
@@ -131,7 +153,17 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 
 	select {
 	case <-ctx.Done():
-		grpcServer.GracefulStop()
+		// An Agent stream can stay open; GracefulStop would wait forever.
+		done := make(chan struct{})
+		go func() {
+			grpcServer.GracefulStop()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			grpcServer.Stop()
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
@@ -144,6 +176,54 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 			return nil
 		}
 		return err
+	}
+}
+
+// offlineSweeper 是离线巡检所需的最小存储能力，便于用 fake 测试。
+type offlineSweeper interface {
+	GetOrganization(ctx context.Context) (identity.Organization, error)
+	MarkStaleEndpointsOffline(ctx context.Context, orgID string, threshold time.Duration) (int64, error)
+}
+
+// runOfflineSweeper 周期性把超过阈值的 online 端点标记为 offline。更新按
+// 组织 ID 限定，只改 status，保留 last_seen_at；ctx 取消时退出。
+func runOfflineSweeper(ctx context.Context, logger *slog.Logger, store offlineSweeper, threshold, interval time.Duration) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	sweep := func() {
+		org, err := store.GetOrganization(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("离线巡检读取组织失败", "error", err)
+			}
+			return
+		}
+		n, err := store.MarkStaleEndpointsOffline(ctx, org.ID, threshold)
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("离线巡检更新端点状态失败", "organization_id", org.ID, "error", err)
+			}
+			return
+		}
+		if n > 0 {
+			logger.Info("离线巡检已将超时端点标记为离线",
+				"organization_id", org.ID, "count", n, "threshold", threshold.String())
+		}
+	}
+	sweep()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			sweep()
+		}
 	}
 }
 

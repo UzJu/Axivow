@@ -6,7 +6,9 @@ export default {
   dev: {
     '/api/': {
       target: 'http://127.0.0.1:8080',
-      changeOrigin: true,
+      // 保留浏览器看到的 Host，Backend 生成安装脚本时才能得到 VM/外部
+      // 访问者可达的 BASE_URL，而不是 127.0.0.1。
+      changeOrigin: false,
     },
   },
 };

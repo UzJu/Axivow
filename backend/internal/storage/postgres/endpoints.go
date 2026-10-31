@@ -12,9 +12,17 @@ import (
 )
 
 const endpointSelect = `
-SELECT id, organization_id, hostname, os, architecture, group_id, status,
-       policy_version, spool_depth, last_heartbeat_at, last_seen_at, created_at, capabilities
-FROM endpoints`
+SELECT e.id, e.organization_id, e.hostname, e.os, e.architecture, e.group_id, e.status,
+       e.policy_version, e.spool_depth, e.last_heartbeat_at, e.last_seen_at, e.created_at, e.capabilities,
+       COALESCE(i.installation_id, ''), COALESCE(i.agent_version, '')
+FROM endpoints e
+LEFT JOIN LATERAL (
+    SELECT installation_id, agent_version
+    FROM agent_installations
+    WHERE endpoint_id = e.id
+    ORDER BY created_at DESC
+    LIMIT 1
+) i ON true`
 
 func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 	var e inventory.Endpoint
@@ -22,6 +30,7 @@ func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 	err := row.Scan(
 		&e.ID, &e.OrganizationID, &e.Hostname, &e.OS, &e.Architecture, &e.GroupID,
 		&e.Status, &e.PolicyVersion, &e.SpoolDepth, &e.LastHeartbeatAt, &e.LastSeenAt, &e.CreatedAt, &caps,
+		&e.InstallationID, &e.AgentVersion,
 	)
 	if err == nil && len(caps) > 0 {
 		_ = json.Unmarshal(caps, &e.Capabilities)
@@ -36,22 +45,22 @@ func (s *Store) ListEndpoints(ctx context.Context, orgID, cursor string, limit i
 	if limit <= 0 {
 		limit = 50
 	}
-	q := endpointSelect + ` WHERE organization_id = $1`
+	q := endpointSelect + ` WHERE e.organization_id = $1`
 	args := []any{orgID}
 	if filter.Status != "" {
 		args = append(args, string(filter.Status))
-		q += fmt.Sprintf(` AND status = $%d`, len(args))
+		q += fmt.Sprintf(` AND e.status = $%d`, len(args))
 	}
 	if filter.GroupID != "" {
 		args = append(args, filter.GroupID)
-		q += fmt.Sprintf(` AND group_id = $%d`, len(args))
+		q += fmt.Sprintf(` AND e.group_id = $%d`, len(args))
 	}
 	if cursor != "" {
 		args = append(args, cursor)
-		q += fmt.Sprintf(` AND id > $%d`, len(args))
+		q += fmt.Sprintf(` AND e.id > $%d`, len(args))
 	}
 	args = append(args, limit+1)
-	q += fmt.Sprintf(` ORDER BY id ASC LIMIT $%d`, len(args))
+	q += fmt.Sprintf(` ORDER BY e.id ASC LIMIT $%d`, len(args))
 
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -81,7 +90,7 @@ func (s *Store) ListEndpoints(ctx context.Context, orgID, cursor string, limit i
 
 func (s *Store) GetEndpoint(ctx context.Context, orgID, endpointID string) (inventory.Endpoint, error) {
 	e, err := scanEndpoint(s.pool.QueryRow(ctx,
-		endpointSelect+` WHERE organization_id = $1 AND id = $2`, orgID, endpointID))
+		endpointSelect+` WHERE e.organization_id = $1 AND e.id = $2`, orgID, endpointID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return inventory.Endpoint{}, inventory.ErrNotFound
 	}
@@ -190,20 +199,72 @@ UPDATE endpoint_groups SET name = $1, labels = $2 WHERE organization_id = $3 AND
 	return s.GetEndpointGroup(ctx, orgID, groupID)
 }
 
-// SetEndpointCapabilities stores the latest capability report from the agent.
+// SetEndpointCapabilities merges the reported capability matrix into the
+// endpoint's stored matrix. Entries sharing (agent_product, surface) with the
+// report are replaced; other products and surfaces are preserved, so a Codex
+// report cannot erase Claude Code capabilities on the same host. A report
+// without any agent_product comes from a legacy agent and replaces the whole
+// matrix, preserving the previous behavior.
 func (s *Store) SetEndpointCapabilities(ctx context.Context, orgID, endpointID string, caps []inventory.Capability) error {
-	data, err := json.Marshal(caps)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	tag, err := s.pool.Exec(ctx,
+	defer tx.Rollback(ctx)
+
+	var raw []byte
+	if err := tx.QueryRow(ctx,
+		`SELECT capabilities FROM endpoints WHERE organization_id = $1 AND id = $2 FOR UPDATE`,
+		orgID, endpointID).Scan(&raw); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return inventory.ErrNotFound
+		}
+		return err
+	}
+	var existing []inventory.Capability
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &existing); err != nil {
+			return fmt.Errorf("解析端点现有能力列表: %w", err)
+		}
+	}
+	data, err := json.Marshal(mergeCapabilities(existing, caps))
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx,
 		`UPDATE endpoints SET capabilities = $1 WHERE organization_id = $2 AND id = $3`,
-		data, orgID, endpointID)
-	if err != nil {
+		data, orgID, endpointID); err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return inventory.ErrNotFound
+	return tx.Commit(ctx)
+}
+
+// mergeCapabilities replaces entries that share (agent_product, surface) with
+// the incoming report while retaining every other entry. When the incoming
+// report has no agent_product at all it is treated as legacy and returned
+// as-is (a whole-matrix replace).
+func mergeCapabilities(existing, incoming []inventory.Capability) []inventory.Capability {
+	scoped := false
+	for _, c := range incoming {
+		if c.AgentProduct != "" {
+			scoped = true
+			break
+		}
 	}
-	return nil
+	if !scoped {
+		return incoming
+	}
+	type surfaceKey struct{ product, surface string }
+	replaced := make(map[surfaceKey]struct{}, len(incoming))
+	for _, c := range incoming {
+		replaced[surfaceKey{c.AgentProduct, c.Surface}] = struct{}{}
+	}
+	out := make([]inventory.Capability, 0, len(existing)+len(incoming))
+	for _, c := range existing {
+		if _, ok := replaced[surfaceKey{c.AgentProduct, c.Surface}]; ok {
+			continue
+		}
+		out = append(out, c)
+	}
+	return append(out, incoming...)
 }

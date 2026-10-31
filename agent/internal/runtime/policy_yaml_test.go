@@ -1,0 +1,349 @@
+package runtime
+
+import (
+	"strings"
+	"testing"
+)
+
+const documentedPolicyYAML = `apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: redact-outbound-secrets
+spec:
+  mode: observe
+  scope:
+    groups: [engineering]
+    products: [claude-code]
+  failureMode: closed
+  rules:
+    - id: mask-api-keys-before-prompt
+      priority: 100
+      when:
+        event: UserPromptSubmit
+        field: prompt
+        detector: secret.api_key
+      then:
+        action: redact
+        replacement: "[已脱敏:API_KEY]"
+`
+
+func parsePolicy(t *testing.T, text string, version string, expires ...int64) (Policy, error) {
+	t.Helper()
+	return ParsePolicyYAML([]byte(text), version, expires...)
+}
+
+func TestRedactInBlockModeOnlyAllowedAtPreToolUse(t *testing.T) {
+	blockRedactPrompt := `apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: redact-prompt
+spec:
+  mode: block
+  rules:
+    - id: mask
+      priority: 100
+      when:
+        event: UserPromptSubmit
+        field: prompt
+        detector: secret.api_key
+      then:
+        action: redact
+        replacement: "[REDACTED]"
+`
+	if _, err := parsePolicy(t, blockRedactPrompt, "rev-1"); err == nil {
+		t.Fatal("block 模式下 UserPromptSubmit 的 redact 应被拒绝")
+	}
+	// Observe 模式允许记录 would_redact，文档示例必须保持可解析。
+	observe := strings.Replace(blockRedactPrompt, "mode: block", "mode: observe", 1)
+	if _, err := parsePolicy(t, observe, "rev-1"); err != nil {
+		t.Fatalf("observe 模式下 redact 应可解析: %v", err)
+	}
+}
+
+func mustParsePolicy(t *testing.T, text string) Policy {
+	t.Helper()
+	p, err := parsePolicy(t, text, "rev-1")
+	if err != nil {
+		t.Fatalf("合法策略不应解析失败: %v", err)
+	}
+	return p
+}
+
+func TestParsePolicyYAMLAcceptsDocumentedShape(t *testing.T) {
+	p := mustParsePolicy(t, documentedPolicyYAML)
+	if p.Version != "rev-1" || p.Mode != ModeObserve {
+		t.Fatalf("解析结果错误: %+v", p)
+	}
+	if p.FailureMode != FailureModeClosed {
+		t.Fatalf("应解析 failureMode=closed，得到 %q", p.FailureMode)
+	}
+	if p.ExpiresAtUnixNano != 0 {
+		t.Fatalf("未传入过期时间时应为 0，得到 %d", p.ExpiresAtUnixNano)
+	}
+	if len(p.Rules) != 1 {
+		t.Fatalf("应解析 1 条规则，得到 %d", len(p.Rules))
+	}
+	r := p.Rules[0]
+	if r.ID != "mask-api-keys-before-prompt" || r.Priority != 100 {
+		t.Fatalf("规则字段错误: %+v", r)
+	}
+	if r.Event != "UserPromptSubmit" || r.Field != "prompt" || r.Detector != "secret.api_key" {
+		t.Fatalf("规则 when 字段错误: %+v", r)
+	}
+	if r.Action != ActionRedact || r.Replacement != "[已脱敏:API_KEY]" {
+		t.Fatalf("规则 then 字段错误: %+v", r)
+	}
+}
+
+func TestParsePolicyYAMLAcceptsSnapshotExpiry(t *testing.T) {
+	p, err := parsePolicy(t, documentedPolicyYAML, "rev-9", 123456789)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ExpiresAtUnixNano != 123456789 {
+		t.Fatalf("应保存快照过期时间，得到 %d", p.ExpiresAtUnixNano)
+	}
+}
+
+func TestParsePolicyYAMLDefaultsFailureModeToOpen(t *testing.T) {
+	text := `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+`
+	p := mustParsePolicy(t, text)
+	if p.FailureMode != FailureModeOpen {
+		t.Fatalf("failureMode 缺省应为 open，得到 %q", p.FailureMode)
+	}
+}
+
+func TestParsePolicyYAMLRejectsUnknownFields(t *testing.T) {
+	cases := map[string]string{
+		"顶层未知字段": `apiVersion: axivow/v1
+kind: RuntimePolicy
+unknownTop: true
+spec:
+  mode: observe
+`,
+		"spec 未知字段": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  bogus: true
+`,
+		"规则未知字段": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  rules:
+    - id: r1
+      priority: 1
+      when:
+        event: PostToolUse
+      then:
+        action: redact
+        replacement: x
+      extra: true
+`,
+	}
+	for name, text := range cases {
+		if _, err := parsePolicy(t, text, "rev-1"); err == nil {
+			t.Errorf("%s：应拒绝未知字段", name)
+		}
+	}
+}
+
+func TestParsePolicyYAMLValidatesHeaderAndMode(t *testing.T) {
+	cases := map[string]string{
+		"apiVersion 错误": `apiVersion: axivow/v2
+kind: RuntimePolicy
+spec:
+  mode: observe
+`,
+		"kind 错误": `apiVersion: axivow/v1
+kind: Other
+spec:
+  mode: observe
+`,
+		"kind 缺失": `apiVersion: axivow/v1
+spec:
+  mode: observe
+`,
+		"mode 非法": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: enforce
+`,
+		"mode 缺失": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  rules: []
+`,
+		"failureMode 非法": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  failureMode: maybe
+`,
+	}
+	for name, text := range cases {
+		if _, err := parsePolicy(t, text, "rev-1"); err == nil {
+			t.Errorf("%s：应拒绝", name)
+		}
+	}
+}
+
+func TestParsePolicyYAMLValidatesRules(t *testing.T) {
+	cases := map[string]string{
+		"未知 action": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  rules:
+    - id: r1
+      priority: 1
+      when: {event: PostToolUse}
+      then: {action: block}
+`,
+		"deny 用于非同步控制点": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: block
+  rules:
+    - id: r1
+      priority: 1
+      when: {event: PostToolUse, detector: secret.api_key}
+      then: {action: deny}
+`,
+		"deny 未限定事件": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: block
+  rules:
+    - id: r1
+      priority: 1
+      when: {detector: secret.api_key}
+      then: {action: deny}
+`,
+		"redact 缺少 replacement": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  rules:
+    - id: r1
+      priority: 1
+      when: {event: UserPromptSubmit, detector: secret.api_key}
+      then: {action: redact}
+`,
+		"未知 detector": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  rules:
+    - id: r1
+      priority: 1
+      when: {event: UserPromptSubmit, detector: secret.unknown}
+      then: {action: redact, replacement: x}
+`,
+		"未知事件": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  rules:
+    - id: r1
+      priority: 1
+      when: {event: NotARealEvent, detector: secret.api_key}
+      then: {action: redact, replacement: x}
+`,
+		"priority 为负": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  rules:
+    - id: r1
+      priority: -1
+      when: {event: UserPromptSubmit, detector: secret.api_key}
+      then: {action: redact, replacement: x}
+`,
+	}
+	for name, text := range cases {
+		if _, err := parsePolicy(t, text, "rev-1"); err == nil {
+			t.Errorf("%s：应拒绝", name)
+		}
+	}
+}
+
+func TestParsePolicyYAMLRejectsMultipleDocuments(t *testing.T) {
+	text := documentedPolicyYAML + "---\napiVersion: axivow/v1\nkind: RuntimePolicy\nspec:\n  mode: observe\n"
+	if _, err := parsePolicy(t, text, "rev-1"); err == nil {
+		t.Fatal("多文档策略应被拒绝")
+	}
+}
+
+func TestParsePolicyYAMLKeepsScopeProducts(t *testing.T) {
+	p := mustParsePolicy(t, documentedPolicyYAML)
+	if len(p.Products) != 1 || p.Products[0] != "claude-code" {
+		t.Fatalf("scope.products 应保留，得到 %v", p.Products)
+	}
+}
+
+func TestParsePolicyYAMLAcceptsCodexEvents(t *testing.T) {
+	text := `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  scope:
+    products: [codex]
+  rules:
+    - id: observe-tool
+      priority: 1
+      when: {event: ToolCall, detector: secret.api_key}
+      then: {action: redact, replacement: "[已脱敏]"}
+`
+	p, err := parsePolicy(t, text, "rev-codex")
+	if err != nil {
+		t.Fatalf("Codex 事件不应被严格解析拒绝: %v", err)
+	}
+	if len(p.Products) != 1 || p.Products[0] != "codex" || p.Rules[0].Event != "ToolCall" {
+		t.Fatalf("解析结果错误: %+v", p)
+	}
+}
+
+func TestParsePolicyYAMLRejectsUnverifiedCodexDeny(t *testing.T) {
+	text := `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: block
+  scope:
+    products: [codex]
+  rules:
+    - id: block-codex
+      priority: 1
+      when: {event: PreToolUse, detector: secret.api_key}
+      then: {action: deny}
+`
+	if _, err := parsePolicy(t, text, "rev-codex"); err == nil {
+		t.Fatal("Codex 未验证的同步阻断点不应接受 deny 规则")
+	}
+}
+
+func TestParsePolicyYAMLAcceptsRuleWithoutEvent(t *testing.T) {
+	// event 为空表示适用于任何事件；redact 不要求同步控制点。
+	text := `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  rules:
+    - id: r1
+      priority: 1
+      when: {detector: secret.api_key}
+      then: {action: redact, replacement: "[已脱敏:secret.api_key]"}
+`
+	p := mustParsePolicy(t, text)
+	if len(p.Rules) != 1 || p.Rules[0].Event != "" {
+		t.Fatalf("event 为空应允许，解析结果: %+v", p.Rules)
+	}
+	if !strings.HasPrefix(p.Rules[0].Replacement, "[已脱敏:") {
+		t.Fatalf("replacement 未保留: %q", p.Rules[0].Replacement)
+	}
+}

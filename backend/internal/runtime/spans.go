@@ -1,0 +1,347 @@
+package runtime
+
+import (
+	"encoding/json"
+	"sort"
+	"time"
+)
+
+// Span 是 Session Trace 中一段可解释的执行区间。区间只能由同一 Session
+// 内已知的原生事件配对得到：开始/结束事件名、事件时间顺序和事件自带的
+// 原生 ID。没有可靠配对的事件不推断因果关系，只标记为未完成。
+type Span struct {
+	ID         string         `json:"span_id"`
+	TraceID    string         `json:"trace_id"`
+	SessionID  string         `json:"session_id"`
+	ParentID   string         `json:"parent_span_id,omitempty"`
+	Name       string         `json:"name"`
+	Kind       string         `json:"kind"`
+	Status     string         `json:"status"`
+	StartAt    time.Time      `json:"started_at"`
+	EndAt      time.Time      `json:"ended_at,omitzero"`
+	Attributes map[string]any `json:"attributes,omitempty"`
+	// Incomplete 表示该区间没有等到原生结束事件，EndAt 来自心跳式回退
+	// （turn 结束、SessionEnd 或时间线末尾），不代表动作正常完成。
+	Incomplete bool `json:"incomplete"`
+}
+
+// Span kinds and statuses. Status 只描述配对完整度，不推断安全结论。
+const (
+	spanKindSession  = "session"
+	spanKindTurn     = "turn"
+	spanKindTool     = "tool"
+	spanKindSubagent = "subagent"
+	spanKindPolicy   = "policy"
+
+	spanStatusOK         = "ok"
+	spanStatusError      = "error"
+	spanStatusIncomplete = "incomplete"
+
+	// spanAttrSource 标记关联方式：只按同 Session 的事件时间和原生 ID 配对。
+	spanAttrSource = "observed-pair"
+)
+
+// 与 adapter 上报的原生事件名对应的配对事件。未知事件不生成 Span。
+const (
+	nativeSessionStart    = "SessionStart"
+	nativeSessionEnd      = "SessionEnd"
+	nativeUserPrompt      = "UserPromptSubmit"
+	nativeStop            = "Stop"
+	nativeStopFailure     = "StopFailure"
+	nativePreToolUse      = "PreToolUse"
+	nativePostToolUse     = "PostToolUse"
+	nativePostToolFailure = "PostToolUseFailure"
+	nativeSubagentStart   = "SubagentStart"
+	nativeSubagentStop    = "SubagentStop"
+)
+
+// BuildSpans 从某 Session 已持久化的事件与策略决定构建 Span 列表。
+// 事件按 observed_at（同时间按 sequence）排序后顺序配对；策略决定按
+// observed_at 合并进同一时间线，生成零长度点 Span。没有可靠 parent 的
+// Span 不设置 ParentID，绝不跨 Session 关联。
+func BuildSpans(sessionID string, events []StoredEvent, decisions []Decision) []Span {
+	b := &spanBuilder{
+		sessionID: sessionID,
+		spans:     make([]Span, 0, len(events)+len(decisions)),
+		session:   -1,
+		turn:      -1,
+		byEventID: make(map[string]int),
+	}
+
+	evs := append([]StoredEvent(nil), events...)
+	sort.SliceStable(evs, func(i, j int) bool {
+		if !evs[i].ObservedAt.Equal(evs[j].ObservedAt) {
+			return evs[i].ObservedAt.Before(evs[j].ObservedAt)
+		}
+		return evs[i].Sequence < evs[j].Sequence
+	})
+	decs := append([]Decision(nil), decisions...)
+	sort.SliceStable(decs, func(i, j int) bool {
+		return decs[i].ObservedAt.Before(decs[j].ObservedAt)
+	})
+
+	// 同一时间戳的事件先于决定处理：决定由事件评估产生，事件是已知锚点。
+	ei, di := 0, 0
+	for ei < len(evs) || di < len(decs) {
+		takeEvent := ei < len(evs) && (di >= len(decs) || !decs[di].ObservedAt.Before(evs[ei].ObservedAt))
+		if takeEvent {
+			b.observe(evs[ei])
+			ei++
+			continue
+		}
+		b.policy(decs[di])
+		di++
+	}
+
+	b.finalize()
+	return b.spans
+}
+
+type spanBuilder struct {
+	sessionID string
+	spans     []Span
+	session   int // 当前开放 session Span 下标，-1 表示无
+	turn      int // 当前开放 turn Span 下标，-1 表示无
+	tools     []int
+	subagents []int
+	lastAt    time.Time
+	byEventID map[string]int // 起始 event_id -> span 下标，仅事件 Span
+}
+
+// open 追加一个尚未闭合的 Span，初始状态为 incomplete；只有匹配到原生
+// 结束事件时才改为 ok/error。
+func (b *spanBuilder) open(eventID, kind, name string, at time.Time, parent int, attrs map[string]any) int {
+	s := Span{
+		ID:         b.sessionID + ":" + kind + ":" + eventID,
+		TraceID:    b.sessionID,
+		SessionID:  b.sessionID,
+		Name:       name,
+		Kind:       kind,
+		Status:     spanStatusIncomplete,
+		StartAt:    at,
+		Attributes: attrs,
+		Incomplete: true,
+	}
+	if parent >= 0 && parent < len(b.spans) {
+		s.ParentID = b.spans[parent].ID
+	}
+	b.spans = append(b.spans, s)
+	idx := len(b.spans) - 1
+	if eventID != "" {
+		b.byEventID[eventID] = idx
+	}
+	return idx
+}
+
+// closeAt 闭合 Span。首个闭合结果生效，重复闭合不会覆盖。fallback 为 true
+// 表示没有原生结束事件，保持 incomplete 并记录回退时间。
+func (b *spanBuilder) closeAt(idx int, at time.Time, status string, fallback bool) {
+	if idx < 0 || idx >= len(b.spans) {
+		return
+	}
+	s := &b.spans[idx]
+	if !s.EndAt.IsZero() {
+		return
+	}
+	s.EndAt = at
+	if fallback {
+		s.Status = spanStatusIncomplete
+		s.Incomplete = true
+		return
+	}
+	s.Status = status
+	s.Incomplete = false
+}
+
+func (b *spanBuilder) observe(e StoredEvent) {
+	b.lastAt = e.ObservedAt
+	switch e.NativeEventName {
+	case nativeSessionStart:
+		// 同一 Session 上再次出现 SessionStart 视为旧区间缺失结束事件。
+		if b.session >= 0 {
+			b.closeOpenTools(e.ObservedAt)
+			b.closeOpenSubagents(e.ObservedAt)
+			b.closeAt(b.session, e.ObservedAt, "", true)
+		}
+		b.session = b.open(e.EventID, spanKindSession, spanKindSession, e.ObservedAt, -1, baseAttrs(e))
+	case nativeSessionEnd:
+		b.closeTurn(e.ObservedAt, "", true)
+		if b.session >= 0 {
+			b.closeAt(b.session, e.ObservedAt, spanStatusOK, false)
+			b.session = -1
+		}
+	case nativeUserPrompt:
+		// 新 turn 开始意味着上一个 turn 没有等到 Stop。
+		b.closeTurn(e.ObservedAt, "", true)
+		b.turn = b.open(e.EventID, spanKindTurn, spanKindTurn, e.ObservedAt, b.session, baseAttrs(e))
+	case nativeStop, nativeStopFailure:
+		status := spanStatusOK
+		if e.NativeEventName == nativeStopFailure {
+			status = spanStatusError
+		}
+		b.closeTurn(e.ObservedAt, status, false)
+	case nativePreToolUse:
+		attrs := baseAttrs(e)
+		name := spanKindTool
+		if tool := normalizedToolName(e); tool != "" {
+			name = spanKindTool + ":" + tool
+			attrs["tool_name"] = tool
+		}
+		parent := b.turn
+		if parent < 0 {
+			parent = b.session
+		}
+		b.tools = append(b.tools, b.open(e.EventID, spanKindTool, name, e.ObservedAt, parent, attrs))
+	case nativePostToolUse, nativePostToolFailure:
+		status := spanStatusOK
+		if e.NativeEventName == nativePostToolFailure {
+			status = spanStatusError
+		}
+		b.closeTool(toolSpanName(e), e.ObservedAt, status)
+	case nativeSubagentStart:
+		parent := b.turn
+		if parent < 0 {
+			parent = b.session
+		}
+		b.subagents = append(b.subagents, b.open(e.EventID, spanKindSubagent, spanKindSubagent, e.ObservedAt, parent, baseAttrs(e)))
+	case nativeSubagentStop:
+		if n := len(b.subagents); n > 0 {
+			idx := b.subagents[n-1]
+			b.subagents = b.subagents[:n-1]
+			b.closeAt(idx, e.ObservedAt, spanStatusOK, false)
+		}
+	}
+}
+
+// policy 为每条策略决定生成零长度点 Span。parent 优先指向决定关联的
+// 原生事件 Span（已知 event_id），否则指向该时刻开放的 turn/session。
+func (b *spanBuilder) policy(d Decision) {
+	attrs := map[string]any{
+		"event_id": d.EventID,
+		"action":   d.Action,
+		"source":   spanAttrSource,
+	}
+	setAttr(attrs, "rule_id", d.RuleID)
+	setAttr(attrs, "control_point", d.ControlPoint)
+	setAttr(attrs, "execution_status", d.ExecutionStatus)
+
+	parent := -1
+	if idx, ok := b.byEventID[d.EventID]; ok {
+		parent = idx
+	} else if b.turn >= 0 {
+		parent = b.turn
+	} else {
+		parent = b.session
+	}
+	span := Span{
+		ID:         b.sessionID + ":" + spanKindPolicy + ":" + d.EventID,
+		TraceID:    b.sessionID,
+		SessionID:  b.sessionID,
+		Name:       spanKindPolicy + ":" + d.Action,
+		Kind:       spanKindPolicy,
+		Status:     spanStatusOK,
+		StartAt:    d.ObservedAt,
+		EndAt:      d.ObservedAt,
+		Attributes: attrs,
+	}
+	if parent >= 0 && parent < len(b.spans) {
+		span.ParentID = b.spans[parent].ID
+	}
+	b.spans = append(b.spans, span)
+}
+
+// closeTurn 结束当前 turn，并回退闭合仍未结束的工具与子代理区间。
+func (b *spanBuilder) closeTurn(at time.Time, status string, fallback bool) {
+	b.closeOpenTools(at)
+	b.closeOpenSubagents(at)
+	if b.turn >= 0 {
+		b.closeAt(b.turn, at, status, fallback)
+		b.turn = -1
+	}
+}
+
+// closeTool 关闭最近一个同名开放工具区间；没有同名开放区间时不推断配对。
+func (b *spanBuilder) closeTool(name string, at time.Time, status string) {
+	for i := len(b.tools) - 1; i >= 0; i-- {
+		idx := b.tools[i]
+		if b.spans[idx].Name != name {
+			continue
+		}
+		b.closeAt(idx, at, status, false)
+		b.tools = append(b.tools[:i], b.tools[i+1:]...)
+		return
+	}
+}
+
+func (b *spanBuilder) closeOpenTools(at time.Time) {
+	for _, idx := range b.tools {
+		b.closeAt(idx, at, "", true)
+	}
+	b.tools = b.tools[:0]
+}
+
+func (b *spanBuilder) closeOpenSubagents(at time.Time) {
+	for _, idx := range b.subagents {
+		b.closeAt(idx, at, "", true)
+	}
+	b.subagents = b.subagents[:0]
+}
+
+// finalize 将时间线末尾仍未闭合的 Span 截至最后一个事件时间，保持
+// incomplete，避免把缺失结束事件误报为正常完成。
+func (b *spanBuilder) finalize() {
+	for i := range b.spans {
+		if !b.spans[i].EndAt.IsZero() {
+			continue
+		}
+		at := b.lastAt
+		if at.IsZero() {
+			at = b.spans[i].StartAt
+		}
+		b.spans[i].EndAt = at
+		b.spans[i].Status = spanStatusIncomplete
+		b.spans[i].Incomplete = true
+	}
+	sort.SliceStable(b.spans, func(i, j int) bool {
+		if !b.spans[i].StartAt.Equal(b.spans[j].StartAt) {
+			return b.spans[i].StartAt.Before(b.spans[j].StartAt)
+		}
+		return b.spans[i].ID < b.spans[j].ID
+	})
+}
+
+// baseAttrs 只保留非敏感的结构化关联字段，不放 prompt/tool_input 原文。
+func baseAttrs(e StoredEvent) map[string]any {
+	return map[string]any{
+		"event_id":          e.EventID,
+		"native_event_name": e.NativeEventName,
+		"source":            spanAttrSource,
+	}
+}
+
+func setAttr(attrs map[string]any, key, value string) {
+	if value != "" {
+		attrs[key] = value
+	}
+}
+
+// normalizedToolName 从标准化字段中读取 tool_name；解析失败或缺失时返回空。
+func normalizedToolName(e StoredEvent) string {
+	if len(e.Normalized) == 0 {
+		return ""
+	}
+	var fields struct {
+		ToolName string `json:"tool_name"`
+	}
+	if err := json.Unmarshal(e.Normalized, &fields); err != nil {
+		return ""
+	}
+	return fields.ToolName
+}
+
+func toolSpanName(e StoredEvent) string {
+	if tool := normalizedToolName(e); tool != "" {
+		return spanKindTool + ":" + tool
+	}
+	return spanKindTool
+}

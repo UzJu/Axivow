@@ -3,6 +3,8 @@
 package enrollment
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -22,6 +24,30 @@ type Identity struct {
 	InstallationID     string
 	AgentToken         string
 	PolicyPublicKeyPEM []byte
+}
+
+// EnsureInstallationID returns a stable local installation id, creating one for
+// offline mode when no backend enrollment exists. It never creates a token and
+// therefore cannot be used to authenticate to a Control Plane.
+func EnsureInstallationID(dir string) (string, error) {
+	path := filepath.Join(dir, InstallationIDFile)
+	if data, err := os.ReadFile(path); err == nil {
+		if id := strings.TrimSpace(string(data)); id != "" {
+			return id, nil
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	id := "local-" + hex.EncodeToString(b)
+	if err := writeFileAtomic(path, []byte(id), 0o600); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 // StoreIdentity 将身份材料写入目录（0600 权限，目录 0700）。写入令牌后会清理

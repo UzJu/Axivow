@@ -3,9 +3,8 @@
 #
 # 端口边界：
 #   - web 8081：浏览器控制台（NGINX，生产在此终止 TLS）
-#   - api 8080：管理 API（明文，仅经 NGINX 反代，不对外发布）
-#   - api 8082：Agent HTTPS（端到端 TLS，Agent 直连）
-#   - api 9443：Agent gRPC（mTLS，Agent 直连）
+#   - api 8080：管理 API 与 Agent 注册/Skill 上传共用 HTTP 监听（明文，仅经 NGINX 反代，不对外发布）
+#   - api 9443：Agent gRPC（Bearer 令牌认证；如直接暴露，由部署边界终止 TLS）
 services:
   postgres:
     image: postgres:18
@@ -38,12 +37,9 @@ services:
       - ./backend.yaml:/etc/axivow/backend.yaml:ro
       - ./secrets:/etc/axivow/secrets:ro
       - ./agent-releases:/etc/axivow/agent-releases:ro
-      # Agent CA 需要可写（首次启动生成）；多实例共享同一卷，或用
-      # `api --init-ca` 离线预生成后以只读方式挂载。
-      - agent-ca:/etc/axivow/ca
     ports:
-      # Agent 直连端口（端到端 TLS/mTLS）。
-      - "8082:8082"
+      # Agent gRPC 控制流：Bearer 令牌认证；不使用 CA 或客户端证书。
+      # 如直接对端点暴露，须在部署边界终止 TLS。
       - "9443:9443"
 
   web:
@@ -62,4 +58,3 @@ secrets:
 
 volumes:
   pgdata:
-  agent-ca:

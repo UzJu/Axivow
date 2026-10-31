@@ -37,6 +37,12 @@ func AppendEventRecord(path string, rec EventRecord) error {
 		return err
 	}
 	defer f.Close()
+	// Hook processes for multiple sessions can append concurrently; an
+	// exclusive lock keeps JSONL lines intact on every platform.
+	if err := lockFile(f); err != nil {
+		return err
+	}
+	defer unlockFile(f)
 	data, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -96,4 +102,34 @@ func TruncateEventFile(path string, maxBytes int64) error {
 		return nil
 	}
 	return os.Truncate(path, 0)
+}
+
+// TruncateEventFileFullyRead clears the file only when every byte up to
+// readOffset has been consumed and the file is still exactly that size. If a
+// producer appended after the read, this round is skipped so unread events are
+// never discarded.
+func TruncateEventFileFullyRead(path string, maxBytes, readOffset int64) (bool, error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer f.Close()
+	if err := lockFile(f); err != nil {
+		return false, err
+	}
+	defer unlockFile(f)
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	if info.Size() <= maxBytes || info.Size() != readOffset {
+		return false, nil
+	}
+	if err := f.Truncate(0); err != nil {
+		return false, err
+	}
+	return true, nil
 }

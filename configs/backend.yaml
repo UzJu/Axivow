@@ -1,8 +1,15 @@
 # Axivow Backend 本地开发配置（示例；不含密钥原文）
 # 管理 API 与 Agent 注册/Skill 上传共用同一 HTTP 监听；Agent 请求由每 Agent
 # 的 Bearer 令牌保护，不再使用 CA 或客户端证书。
-http_addr: "127.0.0.1:8080"
-grpc_addr: "127.0.0.1:9443"
+http_addr: "0.0.0.0:8080"
+grpc_addr: "0.0.0.0:9443"
+grpc_tls:
+  # 可选：为 Agent 控制流启用服务端 TLS。非回环部署应启用；Agent 侧配置
+  # backend.grpc_tls.enabled=true 并信任同一证书。
+  enabled: false
+  # enabled 为 true 时必填；路径相对本配置文件目录解析。
+  # cert_file: "secrets/grpc-tls-cert.pem"
+  # key_file: "secrets/grpc-tls-key.pem"
 tls:
   # 可选：为 HTTP 监听启用 TLS。本地开发默认明文（由 NGINX 终止浏览器 TLS）。
   enabled: false
@@ -30,9 +37,21 @@ enrollment:
   token_ttl: "15m"
 assets:
   skill_upload_max_bytes: 52428800  # 50 MiB
+agent:
+  # 连续无心跳超过该秒数后，端点由 online 置为 offline（保留最后在线时间）。
+  # 范围 30-3600；省略时默认 90。
+  offline_after_seconds: 90
+  # 离线巡检周期（秒）；省略时默认 30。
+  sweep_seconds: 30
+  # 下发的控制命令（Kill Switch/卸载/恢复）有效期；省略时默认 1h。
+  command_ttl: "1h"
+  # 升级 offer 有效期；Agent 必须在此期限内完成下载与应用，省略时默认 24h。
+  upgrade_offer_ttl: "24h"
 agent_releases:
   # 只读发布目录，由 scripts/package-agent.sh 生成制品与 release-index.yaml。
   dir: "agent-releases"
+  # 可选：发布制品签名公钥（PEM）。配置后安装脚本必须验证 file_signature。
+  # public_key_file: "secrets/release-public.pem"
 policy_signing:
   # 平台策略快照签名密钥（ed25519，首次启动生成，权限 0600）。
   key_file: "secrets/policy-signing-key.pem"
