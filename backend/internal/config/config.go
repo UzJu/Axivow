@@ -39,10 +39,11 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 // Config is the Backend runtime configuration, loaded exclusively from a
 // strictly validated YAML file. No environment variable overrides it.
 type Config struct {
-	HTTPAddr string   `yaml:"http_addr"`
-	Database Database `yaml:"database"`
-	Session  Session  `yaml:"session"`
-	Auth     Auth     `yaml:"auth"`
+	HTTPAddr   string     `yaml:"http_addr"`
+	Database   Database   `yaml:"database"`
+	Session    Session    `yaml:"session"`
+	Auth       Auth       `yaml:"auth"`
+	Enrollment Enrollment `yaml:"enrollment"`
 }
 
 // Database holds the PostgreSQL connection. Password is never stored in YAML;
@@ -70,6 +71,11 @@ type Auth struct {
 	LoginMaxFailures   int      `yaml:"login_max_failures"`
 	LoginFailureWindow Duration `yaml:"login_failure_window"`
 	LoginLockDuration  Duration `yaml:"login_lock_duration"`
+}
+
+// Enrollment controls one-time enrollment token lifetime.
+type Enrollment struct {
+	TokenTTL Duration `yaml:"token_ttl"`
 }
 
 // Load reads and strictly validates the YAML config at path, then loads the
@@ -152,6 +158,9 @@ func (c Config) validate(path string) error {
 	}
 	if c.Auth.LoginFailureWindow.D() <= 0 || c.Auth.LoginLockDuration.D() <= 0 {
 		return fmt.Errorf("配置文件 %q 的 auth 时长必须为正数", path)
+	}
+	if c.Enrollment.TokenTTL.D() <= 0 {
+		return fmt.Errorf("配置文件 %q 的 enrollment.token_ttl 必须为正数", path)
 	}
 	return nil
 }

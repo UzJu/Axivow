@@ -7,7 +7,11 @@ import (
 )
 
 // ErrNotFound is returned when an endpoint or group does not exist in scope.
-var ErrNotFound = errors.New("inventory: not found")
+var (
+	ErrNotFound                = errors.New("inventory: not found")
+	ErrEnrollmentTokenConsumed = errors.New("inventory: enrollment token already consumed")
+	ErrEnrollmentTokenExpired  = errors.New("inventory: enrollment token expired")
+)
 
 // EndpointStatus is the lifecycle state of an enrolled endpoint.
 type EndpointStatus string
@@ -78,14 +82,50 @@ type EndpointGroupCreate struct {
 	Labels map[string]string
 }
 
+// EnrollmentToken is a one-time enrollment credential. Only the SHA-256 hash
+// is persisted; the raw code is shown once at creation.
+type EnrollmentToken struct {
+	ID             string
+	OrganizationID string
+	TokenHash      string
+	OS             string
+	DeviceGroupID  *string
+	ExpiresAt      time.Time
+	MaxUses        int
+	UseCount       int
+	ConsumedAt     *time.Time
+	CreatedBy      string
+	RevokedAt      *time.Time
+	CreatedAt      time.Time
+}
+
+// AgentRelease is a signed, versioned per-OS agent artifact manifest.
+type AgentRelease struct {
+	Version          string
+	OS               string
+	Arch             string
+	Artifact         string
+	FileSHA256       string
+	SigningIdentity  string
+	MinAgentVersion  string
+	ModsBundleSHA256 string
+	ReleaseNotes     string
+}
+
 // Store is the persistence port for endpoint inventory. Like the identity
 // store, every method is explicitly organization-scoped.
 type Store interface {
 	ListEndpoints(ctx context.Context, orgID, cursor string, limit int, filter EndpointFilter) ([]Endpoint, string, error)
 	GetEndpoint(ctx context.Context, orgID, endpointID string) (Endpoint, error)
+	CreateEndpoint(ctx context.Context, orgID string, e Endpoint) (Endpoint, error)
+	CreateAgentInstallation(ctx context.Context, orgID, endpointID, installationID, agentVersion, certSerial string) error
 
 	ListEndpointGroups(ctx context.Context, orgID, cursor string, limit int) ([]EndpointGroup, string, error)
 	GetEndpointGroup(ctx context.Context, orgID, groupID string) (EndpointGroup, error)
 	CreateEndpointGroup(ctx context.Context, orgID string, input EndpointGroupCreate) (EndpointGroup, error)
 	UpdateEndpointGroup(ctx context.Context, orgID, groupID string, input EndpointGroupCreate) (EndpointGroup, error)
+
+	// Enrollment tokens: only the SHA-256 hash is stored.
+	CreateEnrollmentToken(ctx context.Context, orgID, tokenHash, os string, groupID *string, expiresAt time.Time, createdBy string) (string, error)
+	ConsumeEnrollmentToken(ctx context.Context, orgID, tokenHash string) (EnrollmentToken, error)
 }
