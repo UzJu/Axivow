@@ -120,7 +120,7 @@
 | `agent/cmd/axivow-agent/main.go` | `purge` 清理 Kilo 插件/状态；hook 命令无需改默认行为 |
 | `agent/internal/discovery/kilocode/` | 安装、配置路径、项目插件文件、MCP 配置存在性只读发现 |
 | `scripts/package-agent.sh` | 把 `agent/mods/kilocode` 纳入分发包摘要 |
-| `test/integration/kilocode_hook_test.go` | 合成信封 → helper → adapter → spool 端到端验证 |
+| `agent/test/integration/kilocode_hook_test.go` | 合成信封 → helper → adapter → spool 端到端验证（Go internal 规则要求放在 `agent/` 下） |
 | `agent/CLAUDE.md`、`docs/architecture/phase-1-implementation-status.md` | 更新 adapter 状态与能力边界 |
 
 ---
@@ -525,7 +525,7 @@ export default {
 ## Task 9: 端到端验证与实机验收
 
 **Files:**
-- Create: `test/integration/kilocode_hook_test.go`
+- Create: `agent/test/integration/kilocode_hook_test.go`
 - Modify: `docs/architecture/kilocode-adapter-hooks.md`（追加验收记录）
 - Test: 复用 Task 1 夹具与 Task 5 spool 测试
 
@@ -540,7 +540,7 @@ export default {
   - POST `tool_after.json` 与命中 DLP 的 args，断言改写载荷只在 `redactableEventForProduct` 为真时出现。
   - POST `malformed.json`/`oversize.json`，断言无决策、stdout 为空、spool 有覆盖缺口。
   - 断言 spool 中不出现附件正文、provider key、error response body、`mcpInput`、`commands` 原文。
-- [ ] **Step 2: 运行合成测试**：`go test ./test/integration -run Kilo -v`。
+- [ ] **Step 2: 运行合成测试**：`go test ./agent/test/integration -run Kilo -v`。
 - [ ] **Step 3: 实机验收（CLI）**：在测试端点安装 `axivow-agent` 与 Kilo 7.8.x；运行 `axivow-agent install`（或 helper `--ensure-integration`）；确认：
   - 插件文件在全局目录，Kilo 启动后发出 `plugin.loaded`。
   - 普通工具调用产生 before/after 事件；拒绝策略使工具失败且 session 继续。
