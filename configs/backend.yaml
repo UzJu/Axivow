@@ -1,14 +1,14 @@
 # Axivow Backend 本地开发配置（示例；不含密钥原文）
+# 管理 API 与 Agent 注册/Skill 上传共用同一 HTTP 监听；Agent 请求由每 Agent
+# 的 Bearer 令牌保护，不再使用 CA 或客户端证书。
 http_addr: "127.0.0.1:8080"
-agent_http_addr: "127.0.0.1:8082"
 grpc_addr: "127.0.0.1:9443"
 tls:
-  # Agent 专用 HTTPS/gRPC 由 Agent CA 签发证书；Agent 需信任该 CA。
-  cert_hosts: ["127.0.0.1", "localhost"]
-agent_ca:
-  # 相对本配置文件目录解析；由 Backend 首次启动生成并持久化，私钥权限 0600。
-  cert_file: "secrets/agent-ca-cert.pem"
-  key_file: "secrets/agent-ca-key.pem"
+  # 可选：为 HTTP 监听启用 TLS。本地开发默认明文（由 NGINX 终止浏览器 TLS）。
+  enabled: false
+  # enabled 为 true 时必填；路径相对本配置文件目录解析。
+  # cert_file: "secrets/tls-cert.pem"
+  # key_file: "secrets/tls-key.pem"
 database:
   host: "127.0.0.1"
   port: 5432

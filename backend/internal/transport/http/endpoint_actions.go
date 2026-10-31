@@ -13,7 +13,7 @@ type revokeRequest struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
-// handleRevokeEndpoint 撤销设备证书并关闭现存流。不声称远程卸载成功。
+// handleRevokeEndpoint 撤销端点、清空其安装令牌并关闭现存流。不声称远程卸载成功。
 func (s *server) handleRevokeEndpoint(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	var req revokeRequest

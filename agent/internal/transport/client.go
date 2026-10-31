@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/UzJu/Axivow/agent/internal/spool"
@@ -33,7 +35,7 @@ type Client struct {
 	agentVersion   string
 	os             string
 	arch           string
-	spool          *spool.Spool
+	spool          spool.Queue
 	callbacks      Callbacks
 
 	wake   chan struct{}
@@ -43,7 +45,7 @@ type Client struct {
 	stream agentv1.AgentControlService_ConnectClient
 }
 
-func NewClient(logger *slog.Logger, conn grpc.ClientConnInterface, sp *spool.Spool, installationID, agentVersion, osName, arch string) *Client {
+func NewClient(logger *slog.Logger, conn grpc.ClientConnInterface, sp spool.Queue, installationID, agentVersion, osName, arch string) *Client {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -76,6 +78,15 @@ func (c *Client) Enqueue(event *agentv1.RuntimeEvent) {
 		return data
 	})
 	c.signal()
+}
+
+// SendCapabilities queues a capability report for the current stream.
+func (c *Client) SendCapabilities(caps []*agentv1.AgentCapability) {
+	select {
+	case c.outbox <- &agentv1.AgentMessage{Body: &agentv1.AgentMessage_Capabilities{Capabilities: &agentv1.CapabilityReport{Capabilities: caps}}}:
+	default:
+		c.logger.Warn("发送队列已满，丢弃能力报告")
+	}
 }
 
 // SendAssetSnapshot queues an asset snapshot for the current stream.
@@ -215,4 +226,27 @@ func (c *Client) flush(stream agentv1.AgentControlService_ConnectClient) error {
 		batch.Events = append(batch.Events, &re)
 	}
 	return stream.Send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Events{Events: batch}})
+}
+
+// bearerCredentials 把每 Agent 的随机令牌以 `authorization: Bearer <token>` 附加到
+// 每个 RPC 的 metadata 上。令牌是唯一凭证，不进入日志、事件或 URL。
+type bearerCredentials struct {
+	token string
+}
+
+func (b bearerCredentials) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	return map[string]string{"authorization": "Bearer " + b.token}, nil
+}
+
+// RequireTransportSecurity 返回 false：本地开发默认明文 gRPC，令牌本身即凭证。
+func (b bearerCredentials) RequireTransportSecurity() bool { return false }
+
+// NewBearerCredentials 构造发送 Bearer 令牌的 PerRPCCredentials。令牌为空时报错，
+// 避免 Agent 在无凭证状态下连接 Backend。
+func NewBearerCredentials(token string) (credentials.PerRPCCredentials, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, errors.New("缺少 agent_token，请先运行 `axivow-agent enroll`")
+	}
+	return bearerCredentials{token: token}, nil
 }

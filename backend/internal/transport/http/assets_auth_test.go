@@ -1,33 +1,54 @@
 package httptransport
 
 import (
-	"crypto/tls"
-	"crypto/x509"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
 
-// Neither a forged proxy header nor an unverified peer certificate can supply
+// agentTokenStore overrides only the token lookup; the embedded nil interface
+// is never called by these tests.
+type agentTokenStore struct {
+	inventory.Store
+	inst inventory.AgentInstallation
+	err  error
+}
+
+func (s *agentTokenStore) GetAgentInstallationByToken(_ context.Context, _ string) (inventory.AgentInstallation, error) {
+	if s.err != nil {
+		return inventory.AgentInstallation{}, s.err
+	}
+	return s.inst, nil
+}
+
+// Neither a forged proxy header nor a missing/invalid Bearer token can supply
 // the device identity. These checks deliberately run without any database.
-func TestSkillUploadRequiresVerifiedClientCertificate(t *testing.T) {
+func TestSkillUploadRequiresBearerToken(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		state *tls.ConnectionState
+		name   string
+		header string
 	}{
-		{name: "plain HTTP"},
-		{name: "unverified peer", state: &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{}}}},
+		{name: "missing authorization header"},
+		{name: "wrong scheme", header: "Basic abc"},
+		{name: "empty bearer", header: "Bearer   "},
+		{name: "invalid token", header: "Bearer not-a-real-token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPut, "/api/v1/agent/skill-contents/"+strings.Repeat("a", 64), strings.NewReader("untrusted"))
 			req.Header.Set("Idempotency-Key", "test")
 			req.Header.Set("X-Forwarded-Client-Cert", "forged")
-			req.TLS = tc.state
+			if tc.header != "" {
+				req.Header.Set("Authorization", tc.header)
+			}
+			store := &agentTokenStore{err: inventory.ErrNotFound}
 			rec := httptest.NewRecorder()
-			NewRouter(Options{}).ServeHTTP(rec, req)
+			NewRouter(Options{Inventory: store}).ServeHTTP(rec, req)
 			if rec.Code != http.StatusUnauthorized {
-				t.Fatalf("未验证客户端证书应返回 401，实际为 %d: %s", rec.Code, rec.Body.String())
+				t.Fatalf("无效 Agent 令牌应返回 401，实际为 %d: %s", rec.Code, rec.Body.String())
 			}
 		})
 	}

@@ -39,11 +39,13 @@ const (
 )
 
 type Capability struct {
-	Name        string          `json:"name"`
-	State       CapabilityState `json:"state"`
-	Actions     []string        `json:"actions,omitempty"`
-	Reason      string          `json:"reason,omitempty"`
-	NativeSince string          `json:"native_since,omitempty"`
+	Name           string          `json:"name"`
+	State          CapabilityState `json:"state"`
+	Actions        []string        `json:"actions,omitempty"`
+	Reason         string          `json:"reason,omitempty"`
+	NativeSince    string          `json:"native_since,omitempty"`
+	ProductVersion string          `json:"product_version,omitempty"`
+	Surface        string          `json:"surface,omitempty"`
 }
 
 type RuntimeEvent struct {

@@ -6,15 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/peer"
-	"google.golang.org/grpc/status"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/policy"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
@@ -24,7 +27,26 @@ import (
 // established stream before the next revalidation closes it.
 const revocationCheckInterval = 30 * time.Second
 
-// Server binds the claimed installation to an end-to-end verified TLS certificate.
+// authContext is the installation bound to the Bearer token by the
+// interceptors and made available to the Connect handler.
+type authContext struct {
+	Installation inventory.AgentInstallation
+	TokenHash    string
+}
+
+type authContextKey struct{}
+
+func withAuthContext(ctx context.Context, a authContext) context.Context {
+	return context.WithValue(ctx, authContextKey{}, a)
+}
+
+func authContextFrom(ctx context.Context) (authContext, bool) {
+	a, ok := ctx.Value(authContextKey{}).(authContext)
+	return a, ok
+}
+
+// Server authenticates every RPC with the per-Agent Bearer token and binds it
+// to an installation. No client certificate or mTLS is used.
 type Server struct {
 	agentv1.UnimplementedAgentControlServiceServer
 	logger    *slog.Logger
@@ -42,16 +64,75 @@ func NewServer(logger *slog.Logger, inv inventory.Store, assets inventory.AssetS
 	return &Server{logger: logger, inventory: inv, assets: assets, policies: pol, runtime: rt, signer: signer}
 }
 
-func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error {
-	remote, ok := peer.FromContext(stream.Context())
+// UnaryInterceptor authenticates unary RPCs with the Agent Bearer token.
+func (s *Server) UnaryInterceptor(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	ctx, err := s.authenticate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return handler(ctx, req)
+}
+
+// StreamInterceptor authenticates streams with the Agent Bearer token and
+// exposes the bound installation through the stream context.
+func (s *Server) StreamInterceptor(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+	ctx, err := s.authenticate(stream.Context())
+	if err != nil {
+		return err
+	}
+	return handler(srv, &authenticatedStream{ServerStream: stream, ctx: ctx})
+}
+
+// authenticate validates `authorization: Bearer <token>` from the incoming
+// metadata, hashes the token and resolves the bound installation. Invalid or
+// revoked tokens yield Unauthenticated.
+func (s *Server) authenticate(ctx context.Context) (context.Context, error) {
+	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
-		return status.Error(codes.Unauthenticated, "需要 Agent 客户端证书")
+		return nil, status.Error(codes.Unauthenticated, "缺少 Agent Bearer 令牌")
 	}
-	info, ok := remote.AuthInfo.(credentials.TLSInfo)
-	if !ok || len(info.State.VerifiedChains) == 0 || len(info.State.VerifiedChains[0]) == 0 {
-		return status.Error(codes.Unauthenticated, "需要经过验证的 Agent 客户端证书")
+	token, ok := bearerToken(md)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "缺少 Agent Bearer 令牌")
 	}
-	serial := info.State.VerifiedChains[0][0].SerialNumber.Text(16)
+	tokenHash := identity.HashToken(token)
+	inst, err := s.inventory.GetAgentInstallationByToken(ctx, tokenHash)
+	if err != nil {
+		return nil, status.Error(codes.Unauthenticated, "Agent 令牌无效或已撤销")
+	}
+	return withAuthContext(ctx, authContext{Installation: inst, TokenHash: tokenHash}), nil
+}
+
+// bearerToken extracts the credential from an `Authorization: Bearer <token>`
+// metadata value. The scheme comparison is case-insensitive.
+func bearerToken(md metadata.MD) (string, bool) {
+	const prefix = "bearer "
+	for _, value := range md.Get("authorization") {
+		if len(value) <= len(prefix) || !strings.EqualFold(value[:len(prefix)], prefix) {
+			continue
+		}
+		token := strings.TrimSpace(value[len(prefix):])
+		if token != "" {
+			return token, true
+		}
+	}
+	return "", false
+}
+
+// authenticatedStream overrides the context with the one carrying the
+// authenticated installation.
+type authenticatedStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s *authenticatedStream) Context() context.Context { return s.ctx }
+
+func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error {
+	auth, ok := authContextFrom(stream.Context())
+	if !ok {
+		return status.Error(codes.Unauthenticated, "缺少 Agent Bearer 令牌")
+	}
 	first, err := stream.Recv()
 	if err != nil {
 		return err
@@ -60,10 +141,11 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 	if hello == nil {
 		return errors.New("Connect 首帧必须是 AgentHello")
 	}
-	inst, err := s.inventory.GetAgentInstallationByCertificate(stream.Context(), serial)
-	if err != nil || inst.InstallationID != hello.InstallationId {
-		return status.Error(codes.Unauthenticated, "Agent 安装身份不匹配或已撤销")
+	// The first frame must claim the installation bound to the token.
+	if hello.InstallationId != auth.Installation.InstallationID {
+		return status.Error(codes.Unauthenticated, "Agent 安装身份不匹配")
 	}
+	inst := auth.Installation
 	if err := stream.Send(&agentv1.BackendMessage{
 		Body: &agentv1.BackendMessage_Welcome{
 			Welcome: &agentv1.AgentWelcome{EndpointId: inst.EndpointID, ServerTimeUnixNano: time.Now().UnixNano()},
@@ -91,8 +173,8 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 			return err
 		}
 		if time.Since(lastRevocationCheck) >= revocationCheckInterval {
-			if _, err := s.inventory.GetAgentInstallationByCertificate(stream.Context(), serial); err != nil {
-				return status.Error(codes.Unauthenticated, "Agent 身份已撤销")
+			if _, err := s.inventory.GetAgentInstallationByToken(stream.Context(), auth.TokenHash); err != nil {
+				return status.Error(codes.Unauthenticated, "Agent 令牌已撤销")
 			}
 			lastRevocationCheck = time.Now()
 		}
@@ -103,6 +185,10 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 			}
 		case *agentv1.AgentMessage_Events:
 			if err := s.handleEvents(stream, inst, hello, body.Events); err != nil {
+				return err
+			}
+		case *agentv1.AgentMessage_Capabilities:
+			if err := s.handleCapabilities(stream.Context(), inst, body.Capabilities); err != nil {
 				return err
 			}
 		case *agentv1.AgentMessage_AssetSnapshot:
@@ -322,6 +408,9 @@ func policySignPayload(version string, expiresAtUnixNano int64, yaml []byte) []b
 
 // deliverPendingActions sends queued endpoint actions as idempotent commands.
 func (s *Server) deliverPendingActions(ctx context.Context, stream agentv1.AgentControlService_ConnectServer, inst inventory.AgentInstallation) error {
+	if s.runtime == nil {
+		return nil
+	}
 	actions, err := s.runtime.PendingActionsForEndpoint(ctx, inst.OrganizationID, inst.EndpointID)
 	if err != nil {
 		return err
@@ -380,4 +469,40 @@ func (s *Server) handleActionResult(ctx context.Context, stream agentv1.AgentCon
 	}
 	_, err := s.runtime.UpdateActionStatus(ctx, inst.OrganizationID, result.CommandId, status, result.Reason)
 	return err
+}
+
+// handleCapabilities persists the endpoint's reported capability matrix.
+func (s *Server) handleCapabilities(ctx context.Context, inst inventory.AgentInstallation, report *agentv1.CapabilityReport) error {
+	if report == nil {
+		return nil
+	}
+	caps := make([]inventory.Capability, 0, len(report.Capabilities))
+	for _, c := range report.Capabilities {
+		state := "unknown"
+		switch c.State {
+		case agentv1.CapabilityState_CAPABILITY_STATE_SUPPORTED:
+			state = "supported"
+		case agentv1.CapabilityState_CAPABILITY_STATE_UNSUPPORTED:
+			state = "unsupported"
+		case agentv1.CapabilityState_CAPABILITY_STATE_MANAGED_OVERRIDE:
+			state = "managed_override"
+		case agentv1.CapabilityState_CAPABILITY_STATE_PERMISSION_DENIED:
+			state = "permission_denied"
+		case agentv1.CapabilityState_CAPABILITY_STATE_PLANNED:
+			state = "planned"
+		case agentv1.CapabilityState_CAPABILITY_STATE_FAILED:
+			state = "failed"
+		}
+		caps = append(caps, inventory.Capability{
+			AgentProduct:   c.AgentProduct,
+			ProductVersion: c.ProductVersion,
+			AdapterVersion: c.AdapterVersion,
+			Surface:        c.Surface,
+			Capability:     c.Capability,
+			State:          state,
+			Actions:        c.Actions,
+			Reason:         c.Reason,
+		})
+	}
+	return s.inventory.SetEndpointCapabilities(ctx, inst.OrganizationID, inst.EndpointID, caps)
 }

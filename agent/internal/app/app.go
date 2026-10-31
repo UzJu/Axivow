@@ -2,21 +2,24 @@ package app
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/config"
 	ccdiscovery "github.com/UzJu/Axivow/agent/internal/discovery/claudecode"
@@ -29,44 +32,55 @@ import (
 )
 
 const (
-	discoveryInterval = 15 * time.Minute
-	spoolFileLimit    = 8 << 20
-	renewBefore       = 30 * 24 * time.Hour
+	claudecodeProductID = "claude-code"
+	adapterVersion      = "0.1.0"
+	discoveryInterval   = 15 * time.Minute
+	spoolFileLimit      = 8 << 20
 )
 
 // App 装配 Agent 的生命周期：身份、发现、事件上报、策略接收与控制命令处理。
 type App struct {
-	logger     *slog.Logger
-	version    string
-	config     config.Config
-	configPath string
+	logger         *slog.Logger
+	version        string
+	config         config.Config
+	configPath     string
+	installationID string
+	agentToken     string
+
+	runMu   sync.Mutex
+	runByID map[string]string // session id -> current run id
 }
 
 func New(logger *slog.Logger, version string, cfg config.Config, configPath string) *App {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &App{logger: logger, version: version, config: cfg, configPath: configPath}
+	return &App{logger: logger, version: version, config: cfg, configPath: configPath, runByID: map[string]string{}}
 }
 
 // Run 启动 Agent daemon，直到 ctx 取消。
 func (a *App) Run(ctx context.Context) error {
-	identity, err := a.loadIdentity()
+	identity, err := enrollment.LoadIdentity(a.config.IdentityDirPath())
 	if err != nil {
 		a.logger.Error("Agent 身份不可用，请先运行 `axivow-agent enroll`", "error", err)
 		return err
 	}
-	a.renewIfNeeded(ctx)
+	a.installationID = identity.InstallationID
+	a.agentToken = identity.AgentToken
 
-	conn, err := a.dial()
+	conn, err := a.dial(identity.AgentToken)
 	if err != nil {
-		a.logger.Error("建立 gRPC 连接失败："+enrollment.DescribeTLS(err), "error", err)
+		a.logger.Error("建立 gRPC 连接失败", "error", err)
 		return err
 	}
 	defer conn.Close()
 
-	sp := spool.NewSpool(5000)
-	client := transport.NewClient(a.logger, conn, sp, identity.installationID, a.version, runtime.GOOS, runtime.GOARCH)
+	sp, err := spool.OpenFileSpool(filepath.Join(filepath.Dir(a.config.PolicyCachePath()), "queue"), 512<<20)
+	if err != nil {
+		a.logger.Error("打开本地事件队列失败", "error", err)
+		return err
+	}
+	client := transport.NewClient(a.logger, conn, sp, identity.InstallationID, a.version, runtime.GOOS, runtime.GOARCH)
 	client.SetCallbacks(transport.Callbacks{
 		OnPolicy:  a.applyPolicy,
 		OnCommand: a.handleCommand,
@@ -75,7 +89,10 @@ func (a *App) Run(ctx context.Context) error {
 	go a.discoveryLoop(ctx, client)
 	go a.eventLoop(ctx, client)
 
-	a.logger.Info("Agent 已启动", "installation_id", identity.installationID, "backend", a.config.Backend.Endpoint)
+	settingsPath, _ := defaultSettingsPath()
+	client.SendCapabilities(toProtoCapabilities(claudecode.Capabilities(settingsPath)))
+
+	a.logger.Info("Agent 已启动", "installation_id", identity.InstallationID, "backend", a.config.Backend.Endpoint)
 
 	backoff := time.Second
 	for {
@@ -83,7 +100,11 @@ func (a *App) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		a.logger.Warn("控制流断开，准备重连："+enrollment.DescribeTLS(err), "error", err, "backoff", backoff)
+		if status.Code(err) == codes.Unauthenticated {
+			a.logger.Error("Agent 令牌无效或已被撤销（gRPC Unauthenticated），请重新运行 `axivow-agent enroll`", "error", err, "backoff", backoff)
+		} else {
+			a.logger.Warn("控制流断开，准备重连", "error", err, "backoff", backoff)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
@@ -96,73 +117,17 @@ func (a *App) Run(ctx context.Context) error {
 	}
 }
 
-type identityMaterial struct {
-	installationID string
-}
-
-func (a *App) loadIdentity() (identityMaterial, error) {
-	dir := a.config.IdentityDirPath()
-	for _, name := range []string{"client.pem", "private.pem", "ca.pem"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			return identityMaterial{}, fmt.Errorf("缺少 %s: %w", name, err)
-		}
-	}
-	// installation ID 由注册时写入的 installation.id 文件保存。
-	data, err := os.ReadFile(filepath.Join(dir, "installation.id"))
-	if err != nil {
-		return identityMaterial{}, fmt.Errorf("缺少 installation.id: %w", err)
-	}
-	return identityMaterial{installationID: string(data)}, nil
-}
-
-func (a *App) dial() (*grpc.ClientConn, error) {
-	dir := a.config.IdentityDirPath()
-	certPEM, err := os.ReadFile(filepath.Join(dir, "client.pem"))
+// dial 建立 gRPC 连接。Agent 不使用客户端证书或 mTLS；每个 RPC 通过
+// PerRPCCredentials 携带 `authorization: Bearer <agent_token>`。
+func (a *App) dial(agentToken string) (*grpc.ClientConn, error) {
+	auth, err := transport.NewBearerCredentials(agentToken)
 	if err != nil {
 		return nil, err
 	}
-	keyPEM, err := os.ReadFile(filepath.Join(dir, "private.pem"))
-	if err != nil {
-		return nil, err
-	}
-	caPEM, err := os.ReadFile(filepath.Join(dir, "ca.pem"))
-	if err != nil {
-		return nil, err
-	}
-	cert, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		return nil, err
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("CA 证书 PEM 无效")
-	}
-	creds := credentials.NewTLS(&tls.Config{
-		Certificates: []tls.Certificate{cert},
-		RootCAs:      pool,
-		MinVersion:   tls.VersionTLS12,
-	})
-	return grpc.NewClient(a.config.Backend.GRPCAddr, grpc.WithTransportCredentials(creds))
-}
-
-func (a *App) renewIfNeeded(ctx context.Context) {
-	expiry, err := enrollment.CertExpiry(a.config.IdentityDirPath())
-	if err != nil {
-		a.logger.Warn("读取证书有效期失败", "error", err)
-		return
-	}
-	if time.Until(expiry) > renewBefore {
-		return
-	}
-	identity, err := a.loadIdentity()
-	if err != nil {
-		return
-	}
-	if err := enrollment.Renew(ctx, a.config.Backend.Endpoint, a.config.IdentityDirPath(), identity.installationID); err != nil {
-		a.logger.Warn("证书续期失败："+enrollment.DescribeTLS(err), "error", err)
-		return
-	}
-	a.logger.Info("已续期设备证书")
+	return grpc.NewClient(a.config.Backend.GRPCAddr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithPerRPCCredentials(auth),
+	)
 }
 
 // applyPolicy verifies the platform signature and expiry before parsing or
@@ -257,11 +222,7 @@ func (a *App) runDiscovery(client *transport.Client) {
 // asset's content hash with the archive hash so backend assessment can locate
 // the stored content. Failures keep content_state=pending_upload for retry.
 func (a *App) uploadSkillArchives(assets []inventory.Asset) int {
-	httpClient, err := a.agentHTTPClient()
-	if err != nil {
-		a.logger.Warn("构建上传客户端失败", "error", err)
-		return 0
-	}
+	httpClient := enrollment.NewHTTPClient()
 	uploaded := 0
 	for i := range assets {
 		if assets[i].AssetType != inventory.AssetSkill || assets[i].SourcePath == "" {
@@ -273,9 +234,13 @@ func (a *App) uploadSkillArchives(assets []inventory.Asset) int {
 			a.logger.Warn("归档 Skill 失败", "skill", assets[i].Metadata["name"], "error", err)
 			continue
 		}
-		exists, err := inventory.UploadSkill(context.Background(), httpClient, a.config.Backend.Endpoint, archive)
+		exists, err := inventory.UploadSkill(context.Background(), httpClient, a.config.Backend.Endpoint, a.agentToken, archive)
 		if err != nil {
-			a.logger.Warn("上传 Skill 失败："+enrollment.DescribeTLS(err), "skill", assets[i].Metadata["name"], "error", err)
+			if errors.Is(err, inventory.ErrUnauthorized) {
+				a.logger.Error("Agent 令牌无效或已被撤销（HTTP 401），Skill 上传被拒绝；请重新运行 `axivow-agent enroll`", "skill", assets[i].Metadata["name"], "error", err)
+			} else {
+				a.logger.Warn("上传 Skill 失败", "skill", assets[i].Metadata["name"], "error", err)
+			}
 			continue
 		}
 		assets[i].ContentHash = archive.SHA256
@@ -286,23 +251,6 @@ func (a *App) uploadSkillArchives(assets []inventory.Asset) int {
 		}
 	}
 	return uploaded
-}
-
-func (a *App) agentHTTPClient() (*http.Client, error) {
-	dir := a.config.IdentityDirPath()
-	certPEM, err := os.ReadFile(filepath.Join(dir, "client.pem"))
-	if err != nil {
-		return nil, err
-	}
-	keyPEM, err := os.ReadFile(filepath.Join(dir, "private.pem"))
-	if err != nil {
-		return nil, err
-	}
-	caPEM, err := os.ReadFile(filepath.Join(dir, "ca.pem"))
-	if err != nil {
-		return nil, err
-	}
-	return enrollment.BuildClient(caPEM, certPEM, keyPEM)
 }
 
 // eventLoop tails the hook event file and forwards records to the control stream.
@@ -341,6 +289,10 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 	if err != nil {
 		fields = nil
 	}
+	osUser := rec.OSUserID
+	if osUser == "" {
+		osUser = agentruntime.OSUserID()
+	}
 	return &agentv1.RuntimeEvent{
 		EventId:            rec.EventID,
 		AgentProduct:       rec.AgentProduct,
@@ -350,12 +302,34 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 		NativeEventName:    rec.NativeEventName,
 		NativeSessionId:    rec.NativeSessionID,
 		SessionIdSource:    rec.SessionSource,
-		OsUserId:           rec.OSUserID,
+		SessionRunId:       a.currentRun(rec.NativeSessionID, rec.NativeEventName),
+		OsUserId:           osUser,
+		AgentInstanceId:    a.installationID,
 		NormalizedFields:   fields,
 		NativePayloadJson:  rec.Raw,
 		FieldCoverage:      toProtoCoverage(rec.Coverage),
 		ObservedAtUnixNano: rec.ObservedAt.UnixNano(),
 	}
+}
+
+// currentRun tracks a per-session run id, starting a new run on SessionStart.
+// Resumed sessions keep the previous run id until the next SessionStart.
+func (a *App) currentRun(sessionID, eventName string) string {
+	if sessionID == "" {
+		return ""
+	}
+	a.runMu.Lock()
+	defer a.runMu.Unlock()
+	if eventName == "SessionStart" {
+		a.runByID[sessionID] = "run-" + newRunID()
+	}
+	return a.runByID[sessionID]
+}
+
+func newRunID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // toProtoCoverage maps field coverage states onto the wire enum.
@@ -372,6 +346,34 @@ func toProtoCoverage(coverage []agentruntime.FieldCoverage) []*agentv1.FieldCove
 			state = agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_NOT_COLLECTED
 		}
 		out = append(out, &agentv1.FieldCoverage{FieldPath: c.Path, State: state, Reason: c.Reason})
+	}
+	return out
+}
+
+// toProtoCapabilities maps adapter capabilities to the wire report.
+func toProtoCapabilities(caps []adapter.Capability) []*agentv1.AgentCapability {
+	out := make([]*agentv1.AgentCapability, 0, len(caps))
+	for _, c := range caps {
+		state := agentv1.CapabilityState_CAPABILITY_STATE_UNSPECIFIED
+		switch c.State {
+		case adapter.CapabilitySupported:
+			state = agentv1.CapabilityState_CAPABILITY_STATE_SUPPORTED
+		case adapter.CapabilityUnsupported:
+			state = agentv1.CapabilityState_CAPABILITY_STATE_UNSUPPORTED
+		case adapter.CapabilityUnknown:
+			state = agentv1.CapabilityState_CAPABILITY_STATE_UNSPECIFIED
+		}
+		out = append(out, &agentv1.AgentCapability{
+			AgentProduct:       claudecodeProductID,
+			ProductVersion:     c.ProductVersion,
+			AdapterVersion:     adapterVersion,
+			Surface:            c.Surface,
+			Capability:         c.Name,
+			State:              state,
+			Actions:            c.Actions,
+			Reason:             c.Reason,
+			ObservedAtUnixNano: time.Now().UnixNano(),
+		})
 	}
 	return out
 }

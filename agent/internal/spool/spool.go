@@ -6,6 +6,18 @@ import (
 	"sync"
 )
 
+// Queue 是事件缓冲的最小接口：内存实现（Spool）与持久加密实现（FileSpool）
+// 共用同一语义——单调序号、按 ACK 清理、有界淘汰并计数。
+type Queue interface {
+	AppendFunc(build func(seq uint64) []byte) Event
+	Pending(after uint64, limit int) []Event
+	Ack(through uint64)
+	Depth() int
+	LastAcked() uint64
+	NextSequence() uint64
+	Dropped() int
+}
+
 // Event 是缓冲中的一条事件及其序号。
 type Event struct {
 	Sequence uint64

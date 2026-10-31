@@ -113,13 +113,12 @@ func runManageCommand(cmd string, args []string) {
 	fmt.Printf("已%s Claude Code Hook：%s\n", map[string]string{"install": "安装到", "uninstall": "从移除"}[cmd], settingsPath)
 }
 
-// runEnrollCommand 执行一次性注册：从 stdin 读注册码，生成密钥/CSR，换取设备证书并保存。
+// runEnrollCommand 执行一次性注册：从 stdin 读注册码，换取 Agent Bearer 令牌并保存。
 func runEnrollCommand(args []string) {
 	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
 	identityDir := fs.String("identity-dir", enrollment.DefaultIdentityDir(), "身份材料目录")
-	caFile := fs.String("ca-file", "", "部署的 Agent CA 证书 PEM（安装器提供）")
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
@@ -138,18 +137,10 @@ func runEnrollCommand(args []string) {
 		fmt.Fprintln(os.Stderr, "Axivow：请通过 stdin 提供一次性注册码")
 		os.Exit(2)
 	}
-	var caPEM []byte
-	if *caFile != "" {
-		caPEM, err = os.ReadFile(*caFile)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "Axivow：读取 CA 文件失败", err)
-			os.Exit(1)
-		}
-	}
 	hostname, _ := os.Hostname()
-	identity, err := enrollment.Run(context.Background(), cfg.Backend.Endpoint, codeStr, version, hostname, *identityDir, caPEM)
+	identity, err := enrollment.Run(context.Background(), cfg.Backend.Endpoint, codeStr, version, hostname, *identityDir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow：注册失败：", enrollment.DescribeTLS(err))
+		fmt.Fprintln(os.Stderr, "Axivow：注册失败：", err)
 		os.Exit(1)
 	}
 	fmt.Printf("注册成功：endpoint_id=%s installation_id=%s\n", identity.EndpointID, identity.InstallationID)

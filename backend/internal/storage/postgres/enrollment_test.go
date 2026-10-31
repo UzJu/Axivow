@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
 
@@ -37,5 +39,63 @@ func TestEnrollmentTokenSingleUseAndExpiry(t *testing.T) {
 	// Unknown token is not found.
 	if _, err := store.ConsumeEnrollmentToken(ctx, orgID, "hash-missing"); !errors.Is(err, inventory.ErrNotFound) {
 		t.Fatalf("未知 token 应报 not found，得到 %v", err)
+	}
+}
+
+// TestEnrollAgentStoresOnlyTokenHashAndRevocationClearsIt covers the atomic
+// enrollment path: the code is consumed once, the endpoint/installation are
+// created together, only the token hash is stored, and revoking the endpoint
+// clears it so the token no longer authenticates.
+func TestEnrollAgentStoresOnlyTokenHashAndRevocationClearsIt(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+
+	if _, err := store.CreateEnrollmentToken(ctx, orgID, "code-hash", "darwin", nil, time.Now().Add(time.Minute), "00000000-0000-4000-8000-000000000002"); err != nil {
+		t.Fatalf("CreateEnrollmentToken: %v", err)
+	}
+	endpoint, err := store.EnrollAgent(ctx, orgID, "code-hash", inventory.AgentEnrollment{
+		Hostname:       "host-a",
+		OS:             "darwin",
+		Architecture:   "arm64",
+		AgentVersion:   "0.1.0",
+		InstallationID: "inst-a",
+		TokenHash:      "token-hash-a",
+	})
+	if err != nil {
+		t.Fatalf("EnrollAgent: %v", err)
+	}
+
+	inst, err := store.GetAgentInstallationByToken(ctx, "token-hash-a")
+	if err != nil {
+		t.Fatalf("GetAgentInstallationByToken: %v", err)
+	}
+	if inst.InstallationID != "inst-a" || inst.EndpointID != endpoint.ID || inst.OrganizationID != orgID {
+		t.Fatalf("令牌绑定的安装 = %+v", inst)
+	}
+
+	// The enrollment code is single-use; a second attempt is rejected.
+	if _, err := store.EnrollAgent(ctx, orgID, "code-hash", inventory.AgentEnrollment{
+		Hostname: "host-b", OS: "darwin", Architecture: "arm64",
+		AgentVersion: "0.1.0", InstallationID: "inst-b", TokenHash: "token-hash-b",
+	}); !errors.Is(err, inventory.ErrEnrollmentTokenConsumed) {
+		t.Fatalf("重复使用注册码应报 consumed，得到 %v", err)
+	}
+
+	// Revocation clears the token hash and the token stops resolving.
+	if err := store.SetEndpointStatus(ctx, orgID, endpoint.ID, inventory.EndpointRevoked); err != nil {
+		t.Fatalf("SetEndpointStatus(revoked): %v", err)
+	}
+	var stored pgtype.Text
+	if err := store.pool.QueryRow(ctx,
+		`SELECT token_hash FROM agent_installations WHERE installation_id = 'inst-a'`).Scan(&stored); err != nil {
+		t.Fatalf("查询 token_hash: %v", err)
+	}
+	if stored.Valid {
+		t.Fatalf("撤销后 token_hash 应被清空，实际 %q", stored.String)
+	}
+	if _, err := store.GetAgentInstallationByToken(ctx, "token-hash-a"); !errors.Is(err, inventory.ErrNotFound) {
+		t.Fatalf("撤销后令牌应无效，得到 %v", err)
 	}
 }

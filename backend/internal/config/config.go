@@ -39,18 +39,15 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 // Config is the Backend runtime configuration, loaded exclusively from a
 // strictly validated YAML file. No environment variable overrides it.
 type Config struct {
-	// HTTPAddr is the browser/management API listener. It is plain HTTP in the
+	// HTTPAddr is the single HTTP listener for the management API and the
+	// agent-facing enrollment/Skill-upload endpoints. It is plain HTTP in the
 	// default deployment because NGINX terminates browser TLS; it must never be
 	// exposed directly to the public internet.
 	HTTPAddr string `yaml:"http_addr"`
-	// AgentHTTPAddr is the agent-facing HTTPS listener (enrollment + Skill
-	// upload). It is CA-issued TLS with end-to-end client certificate
-	// verification, so agent traffic never traverses a TLS-terminating proxy.
-	AgentHTTPAddr string `yaml:"agent_http_addr"`
-	// GRPCAddr is the agent control-stream listener (mTLS, client cert required).
+	// GRPCAddr is the agent control-stream listener. gRPC does not use TLS
+	// credentials; every stream is authenticated by the Agent Bearer token.
 	GRPCAddr      string        `yaml:"grpc_addr"`
 	TLS           TLS           `yaml:"tls"`
-	AgentCA       AgentCA       `yaml:"agent_ca"`
 	Database      Database      `yaml:"database"`
 	Session       Session       `yaml:"session"`
 	Auth          Auth          `yaml:"auth"`
@@ -73,16 +70,11 @@ type AgentReleases struct {
 	DirPath string `yaml:"-"`
 }
 
-// TLS configures the agent-facing certificates. Certificates are issued by the
-// Agent CA; the CA private key is the only long-lived secret.
+// TLS optionally serves the HTTP listener over TLS with a server certificate.
+// Local development defaults to plain HTTP; tokens are the only agent
+// credential either way.
 type TLS struct {
-	CertHosts []string `yaml:"cert_hosts"`
-}
-
-// AgentCA points at the persisted Agent CA certificate and private key. Paths
-// are resolved relative to the config file; the key file must be
-// permission-restricted and is never committed.
-type AgentCA struct {
+	Enabled  bool   `yaml:"enabled"`
 	CertFile string `yaml:"cert_file"`
 	KeyFile  string `yaml:"key_file"`
 	// Resolved absolute paths, populated by Load.
@@ -169,16 +161,18 @@ func Load(path string) (Config, error) {
 	}
 	cfg.Database.Password = password
 
-	caPath := cfg.AgentCA.CertFile
-	if !filepath.IsAbs(caPath) {
-		caPath = filepath.Join(filepath.Dir(path), caPath)
+	if cfg.TLS.Enabled {
+		certPath := cfg.TLS.CertFile
+		if !filepath.IsAbs(certPath) {
+			certPath = filepath.Join(filepath.Dir(path), certPath)
+		}
+		keyPath := cfg.TLS.KeyFile
+		if !filepath.IsAbs(keyPath) {
+			keyPath = filepath.Join(filepath.Dir(path), keyPath)
+		}
+		cfg.TLS.CertPath = filepath.Clean(certPath)
+		cfg.TLS.KeyPath = filepath.Clean(keyPath)
 	}
-	keyPath := cfg.AgentCA.KeyFile
-	if !filepath.IsAbs(keyPath) {
-		keyPath = filepath.Join(filepath.Dir(path), keyPath)
-	}
-	cfg.AgentCA.CertPath = filepath.Clean(caPath)
-	cfg.AgentCA.KeyPath = filepath.Clean(keyPath)
 
 	if cfg.PolicySigning.KeyFile == "" {
 		return Config{}, fmt.Errorf("配置文件 %q 缺少 policy_signing.key_file", path)
@@ -247,17 +241,11 @@ func (c Config) validate(path string) error {
 	if err := validateHostPort(c.GRPCAddr, "grpc_addr", path); err != nil {
 		return err
 	}
-	if err := validateHostPort(c.AgentHTTPAddr, "agent_http_addr", path); err != nil {
-		return err
+	if c.HTTPAddr == c.GRPCAddr {
+		return fmt.Errorf("配置文件 %q 的 http_addr/grpc_addr 不能重复", path)
 	}
-	if c.AgentCA.CertFile == "" || c.AgentCA.KeyFile == "" {
-		return fmt.Errorf("配置文件 %q 的 agent_ca 缺少 cert_file/key_file", path)
-	}
-	if len(c.TLS.CertHosts) == 0 {
-		return fmt.Errorf("配置文件 %q 的 tls.cert_hosts 不能为空", path)
-	}
-	if c.AgentHTTPAddr == c.HTTPAddr || c.AgentHTTPAddr == c.GRPCAddr || c.HTTPAddr == c.GRPCAddr {
-		return fmt.Errorf("配置文件 %q 的 http_addr/agent_http_addr/grpc_addr 不能重复", path)
+	if c.TLS.Enabled && (c.TLS.CertFile == "" || c.TLS.KeyFile == "") {
+		return fmt.Errorf("配置文件 %q 启用 tls 时必须提供 cert_file/key_file", path)
 	}
 	return nil
 }
@@ -289,34 +277,4 @@ func readSecret(path string) (string, error) {
 		return "", fmt.Errorf("Secret 文件 %q 内容为空", path)
 	}
 	return value, nil
-}
-
-// LoadAgentCAPaths reads only the agent_ca paths from the YAML config, so
-// offline CA initialization does not require the database secret to exist yet.
-func LoadAgentCAPaths(path string) (certPath, keyPath string, err error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", "", fmt.Errorf("打开配置文件 %q: %w", path, err)
-	}
-	defer file.Close()
-	decoder := yaml.NewDecoder(file)
-	decoder.KnownFields(true)
-	var partial struct {
-		AgentCA AgentCA `yaml:"agent_ca"`
-	}
-	if err := decoder.Decode(&partial); err != nil {
-		return "", "", fmt.Errorf("解析 YAML 配置文件 %q: %w", path, err)
-	}
-	if partial.AgentCA.CertFile == "" || partial.AgentCA.KeyFile == "" {
-		return "", "", fmt.Errorf("配置文件 %q 的 agent_ca 缺少 cert_file/key_file", path)
-	}
-	base := filepath.Dir(path)
-	return resolve(base, partial.AgentCA.CertFile), resolve(base, partial.AgentCA.KeyFile), nil
-}
-
-func resolve(base, p string) string {
-	if filepath.IsAbs(p) {
-		return p
-	}
-	return filepath.Clean(filepath.Join(base, p))
 }

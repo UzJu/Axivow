@@ -85,10 +85,17 @@ test('端点：安装向导弹出已发布制品、下载与注册命令', async
   await expect(page.getByText(/已发布 Agent 0\.1\.0/)).toBeVisible();
   const download = page.getByRole('link', { name: '下载 Agent' });
   await expect(download).toHaveAttribute('href', /\/api\/v1\/agent-releases\/0\.1\.0\/darwin\/arm64/);
-  await page.getByRole('link', { name: '下载部署 CA 证书' }).waitFor();
+  // 认证改为每 Agent 随机令牌，不再提供 CA 证书下载。
+  await expect(page.getByRole('link', { name: '下载部署 CA 证书' })).toHaveCount(0);
   await page.getByRole('button', { name: '生成一次性注册码' }).click();
-  await expect(page.getByText(/一次性注册码（仅显示一次/)).toBeVisible();
-  await expect(page.locator('.install-commands').first()).toContainText('axivow-agent enroll');
+  await expect(page.locator('.ant-alert').filter({ hasText: '一次性注册码' }).first()).toBeVisible({ timeout: 10000 });
+  await expect(page.getByText(/仅保存在端点本机（0600），控制台不回显/).first()).toBeVisible();
+  await expect(page.getByText(/\/api\/v1\/install\/agent\.sh/).first()).toBeVisible();
+  // 手动步骤折叠后仍可展开查看分步命令；命令不再传 --ca-file。
+  await page.getByText('手动安装（下载制品与分步命令）').click();
+  const manual = page.locator('.install-commands').first();
+  await expect(manual).toContainText('axivow-agent enroll');
+  await expect(manual).not.toContainText('--ca-file');
 });
 
 test('资产与端点生命周期数据可加载（空态或真实数据）', async ({ page }) => {

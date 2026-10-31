@@ -9,11 +9,9 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/config"
@@ -61,13 +59,6 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		return fmt.Errorf("初始化组织与管理员失败: %w", err)
 	}
 
-	ca, created, err := identity.LoadOrCreateCA(cfg.AgentCA.CertPath, cfg.AgentCA.KeyPath)
-	if err != nil {
-		return fmt.Errorf("加载 Agent CA: %w", err)
-	}
-	if created {
-		logger.Info("已生成并持久化 Agent CA", "cert", cfg.AgentCA.CertPath)
-	}
 	signer, signerCreated, err := identity.LoadOrCreatePolicySigner(cfg.PolicySigning.KeyPath)
 	if err != nil {
 		return fmt.Errorf("加载策略签名密钥: %w", err)
@@ -84,70 +75,56 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		Policies:            store,
 		Runtime:             store,
 		Assessments:         store,
-		CA:                  ca,
 		SessionIdle:         cfg.Session.IdleTimeout.D(),
 		SessionAbsolute:     cfg.Session.AbsoluteTimeout.D(),
 		EnrollmentTTL:       cfg.Enrollment.TokenTTL.D(),
 		SkillUploadMaxBytes: cfg.Assets.SkillUploadMaxBytes,
 		AgentReleasesDir:    cfg.AgentReleases.DirPath,
 		PolicySigner:        signer,
-		InstallerAgentPort:  portOf(cfg.AgentHTTPAddr),
-		InstallerGRPCPort:   portOf(cfg.GRPCAddr),
-		LoginMaxFailures:    cfg.Auth.LoginMaxFailures,
-		LoginFailureWindow:  cfg.Auth.LoginFailureWindow.D(),
-		LoginLockDuration:   cfg.Auth.LoginLockDuration.D(),
-		TLSEnabled:          cfg.Session.CookiesSecure,
+		// 管理与 Agent API 共用同一监听，安装器不再需要独立的 Agent 端口。
+		InstallerAgentPort: 0,
+		InstallerGRPCPort:  portOf(cfg.GRPCAddr),
+		LoginMaxFailures:   cfg.Auth.LoginMaxFailures,
+		LoginFailureWindow: cfg.Auth.LoginFailureWindow.D(),
+		LoginLockDuration:  cfg.Auth.LoginLockDuration.D(),
+		TLSEnabled:         cfg.Session.CookiesSecure,
 	})
 
-	// Browser/management listener: plain HTTP, fronted by NGINX which
-	// terminates browser TLS. Agent paths are not served here.
+	// Single HTTP listener: management API, agent enrollment and Skill upload
+	// all share http_addr. Agent endpoints are authorized by the per-Agent
+	// Bearer token, never by a client certificate.
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           withoutAgentPaths(handler),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
-	}
-	// Agent-facing HTTPS listener: end-to-end TLS; client certificates are
-	// verified when presented (Skill upload requires one, enrollment does not).
-	agentTLS, err := ca.ServerTLSConfig(cfg.TLS.CertHosts, false)
-	if err != nil {
-		return fmt.Errorf("构建 Agent TLS 配置: %w", err)
-	}
-	agentServer := &http.Server{
-		Addr:              cfg.AgentHTTPAddr,
-		Handler:           onlyAgentPaths(handler),
-		ReadHeaderTimeout: 5 * time.Second,
-		TLSConfig:         agentTLS,
 	}
 
-	// Agent gRPC control stream always requires a CA-verified client
-	// certificate; identity is bound to the certificate serial.
-	grpcTLS, err := ca.ServerTLSConfig(cfg.TLS.CertHosts, true)
-	if err != nil {
-		return fmt.Errorf("构建 gRPC TLS 配置: %w", err)
-	}
-	grpcServer := grpc.NewServer(grpc.Creds(credentials.NewTLS(grpcTLS)))
-	agentv1.RegisterAgentControlServiceServer(grpcServer, agentgrpc.NewServer(logger, store, store, store, store, signer))
+	// Agent gRPC control stream: no TLS credentials; every RPC carries
+	// `authorization: Bearer <agent_token>` and is validated by interceptors.
+	control := agentgrpc.NewServer(logger, store, store, store, store, signer)
+	grpcServer := grpc.NewServer(
+		grpc.UnaryInterceptor(control.UnaryInterceptor),
+		grpc.StreamInterceptor(control.StreamInterceptor),
+	)
+	agentv1.RegisterAgentControlServiceServer(grpcServer, control)
 
 	grpcListener, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {
 		return fmt.Errorf("监听 gRPC %s: %w", cfg.GRPCAddr, err)
 	}
-	agentListener, err := net.Listen("tcp", cfg.AgentHTTPAddr)
-	if err != nil {
-		return fmt.Errorf("监听 Agent HTTPS %s: %w", cfg.AgentHTTPAddr, err)
-	}
 
-	serverErr := make(chan error, 3)
+	serverErr := make(chan error, 2)
 	go func() {
-		logger.Info("Agent gRPC 已启动（mTLS）", "address", cfg.GRPCAddr)
+		logger.Info("Agent gRPC 已启动（Bearer 令牌认证）", "address", cfg.GRPCAddr)
 		serverErr <- grpcServer.Serve(grpcListener)
 	}()
 	go func() {
-		logger.Info("Agent HTTPS 已启动", "address", cfg.AgentHTTPAddr)
-		serverErr <- agentServer.ServeTLS(agentListener, "", "")
-	}()
-	go func() {
-		logger.Info("管理 API 已启动（HTTP，经 NGINX 终止浏览器 TLS）", "address", cfg.HTTPAddr)
+		if cfg.TLS.Enabled {
+			logger.Info("HTTP API 已启动（TLS）", "address", cfg.HTTPAddr)
+			serverErr <- server.ListenAndServeTLS(cfg.TLS.CertPath, cfg.TLS.KeyPath)
+			return
+		}
+		logger.Info("HTTP API 已启动（HTTP，经 NGINX 终止浏览器 TLS）", "address", cfg.HTTPAddr)
 		serverErr <- server.ListenAndServe()
 	}()
 
@@ -156,7 +133,6 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		grpcServer.GracefulStop()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = agentServer.Shutdown(shutdownCtx)
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			return err
 		}
@@ -181,30 +157,6 @@ func portOf(addr string) int {
 		return 0
 	}
 	return n
-}
-
-const agentPathPrefix = "/api/v1/agent/"
-
-// onlyAgentPaths restricts a handler to agent-facing routes (and health).
-func onlyAgentPaths(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, agentPathPrefix) || r.URL.Path == "/healthz" || r.URL.Path == "/api/v1/health" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		http.NotFound(w, r)
-	})
-}
-
-// withoutAgentPaths hides agent-facing routes from the management listener.
-func withoutAgentPaths(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, agentPathPrefix) {
-			http.NotFound(w, r)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) error {

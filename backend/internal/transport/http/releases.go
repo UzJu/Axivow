@@ -76,11 +76,3 @@ func (s *server) handleGetAgentRelease(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="`+rel.Artifact+`"`)
 	http.ServeContent(w, r, rel.Artifact, info.ModTime(), f)
 }
-
-// handleGetAgentCA returns the deployment Agent CA certificate so installers
-// can verify the agent endpoint TLS certificate.
-func (s *server) handleGetAgentCA(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/x-pem-file")
-	w.Header().Set("Content-Disposition", `attachment; filename="agent-ca-cert.pem"`)
-	_, _ = w.Write(s.ca.CertificatePEM())
-}

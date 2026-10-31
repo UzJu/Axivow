@@ -11,12 +11,12 @@
 | --- | --- | --- |
 | 1 契约冻结 | 已贯通 | — |
 | 2 身份/RBAC/用户/端点清单 | 已贯通 | 前端强制改密跳转未通过 E2E |
-| 3 Agent 发布/注册/升级/卸载 | **部分实现（偏离）** | CA 仅内存、重启丢失；TLS/mTLS 未装配到监听；控制命令（升级/卸载/KillSwitch）未下发；Agent 无完整卸载命令 |
-| 4 资产与 Skill 上报 | **部分实现** | 发现逻辑未接入 daemon；gRPC AssetSnapshot 服务端未处理；Skill 上传依赖的 mTLS 未装配 |
-| 5 Runtime Session/Trace/策略 | **部分实现（偏离）** | gRPC 服务未接入入口；事件入库不建 Session；Trace 返回固定空数组；策略未下发，Hook 恒用本地 observe；KillSwitch 未送达 |
-| 6 Skill 评估 | **部分实现** | Worker 不消费评估任务；AI/沙箱未实现（应明确显示 inconclusive/not_configured） |
-| 7 前端控制台 | **部分实现** | Session Trace 详情缺失；策略发布 UI 缺失；资产/Skill 详情不完整；登录 E2E 未通过 |
-| 8 部署与端到端验收 | **部分实现** | Compose 未构建镜像、无 TLS、Worker 未运行；E2E 未覆盖真实业务闭环 |
+| 3 Agent 发布/注册/升级/卸载 | **部分实现** | 认证为每 Agent 随机令牌（`agent-auth-token.md`），enroll 与 Bearer 鉴权已贯通；一键安装与制品下载已贯通；升级 UpgradeOffer 与完整卸载（服务/身份清理）仍缺失 |
+| 4 资产与 Skill 上报 | **部分实现** | daemon 发现、归档上传、gRPC 快照入库已贯通；manifest 未随上传、项目级 workspace 发现未接入、tombstone 需按 scope 验证 |
+| 5 Runtime Session/Trace/策略 | **部分实现** | gRPC 已接入、事件建 Session、Trace 查询真实数据、策略下发与签名、命令下发/结果回写已贯通；命令实时推送、redact 改写、Mods 仍缺失 |
+| 6 Skill 评估 | **部分实现** | Worker 已消费评估任务并写 findings；AI 与 gVisor 沙箱未实现（明确 inconclusive） |
+| 7 前端控制台 | **部分实现** | 分组菜单/总览/检测发现/评估任务/安装向导/Session Trace/策略发布已实现；登录 E2E 与部分详情页仍需完善 |
+| 8 部署与端到端验收 | **部分实现** | 一键安装与制品下载已贯通；Compose 镜像未构建验证、浏览器 TLS 未启用、E2E 仅覆盖部分页面 |
 
 ## 逐项证据
 
@@ -29,16 +29,14 @@
 - 缺口：前端强制改密后的跳转在 Playwright 中不稳定（见 Task 7）。
 
 ### Task 3 Agent 发布/注册/升级/卸载 — 部分实现（偏离）
-- 已实现：enrollment token 单次/过期（`TestEnrollmentTokenSingleUseAndExpiry`）、enroll 签发客户端证书（冒烟通过）、Agent `enroll` 子命令与 0600 身份落盘（`TestRunEnrollmentStoresIdentityAndNeverCode`）、update manifest 验签与槽位回滚（4 个测试）。
+- 已实现：enrollment token 单次/过期（`TestEnrollmentTokenSingleUseAndExpiry`）、enroll 返回一次性 `agent_token` 且仅持久化 SHA-256、gRPC 与 Skill 上传按 `Authorization: Bearer` 鉴权、Agent `enroll` 保存 0600 身份文件（`agent_token`、`installation.id`，`TestRunEnrollmentStoresIdentityAndNeverCode`）、update manifest 验签与槽位回滚（4 个测试）。
 - 缺口：
-  - `identity.NewCA()` 在 `app.RunAPI` 里每次启动重新生成，**重启后旧证书全部失效**（无持久化）。
-  - HTTP 监听是明文 `ListenAndServe`，**TLS/mTLS 未装配**；gRPC 服务未启动。
   - 升级/卸载/KillSwitch 仅创建 `control_actions` 行，**未通过 gRPC 下发**，Agent 无对应处理与结果回报。
   - Agent 无完整卸载子命令（仅 Hook 卸载）。
 
 ### Task 4 资产与 Skill 上报 — 部分实现
 - 已实现：发现器（凭证值绝不采集，`TestDiscoveryNeverUploadsCredentialValue`）、确定性归档（2 测试）、上传客户端、资产 API/存储（2 个 DB 测试）。
-- 缺口：发现器未接入 daemon；`agentgrpc` 服务端未处理 `AssetSnapshot`；Skill 上传要求已验证 mTLS，但服务未以 TLS 监听。
+- 缺口：manifest 未随上传、项目级 workspace 发现未接入、tombstone 需按 scope 验证。
 
 ### Task 5 Runtime Session/Trace/策略 — 部分实现（偏离）
 - 已实现：本地策略引擎（Observe 不阻断、仅同步控制点 Block，`TestObserveDoesNotBlock` 等）、Hook 处理器、spool（2 测试）、transport 客户端（bufconn 往返测试）、事件幂等入库（`TestRuntimeEventDeduplication`）。

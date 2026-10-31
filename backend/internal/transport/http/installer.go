@@ -27,12 +27,14 @@ func publicBase(r *http.Request) string {
 
 // handleInstallScript serves a one-command installer for macOS/Linux:
 //
-//	curl -fsSL https://<host>/api/v1/agent/install.sh | sudo sh
+//	curl -fsSL https://<host>/api/v1/install/agent.sh | sudo sh
 //
 // The script downloads the signed artifact, verifies its SHA-256, installs the
-// binary and config, obtains the CA, prompts once for the enrollment code on
-// the terminal (never via URL/env), enrolls, installs the OS service, and
-// installs the Claude Code hook for the invoking user.
+// binary and config, prompts once for the enrollment code on the terminal
+// (never via URL/env), enrolls, installs the OS service, and installs the
+// Claude Code hook for the invoking user. The per-Agent Bearer token issued
+// during enrollment is stored by the Agent itself in its identity directory
+// (0600) and never echoed back to the console or the script output.
 func (s *server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	base, agentBase, grpcAddr := s.installerEndpoints(r)
@@ -45,18 +47,17 @@ func (s *server) handleInstallScriptPS1(w http.ResponseWriter, r *http.Request) 
 	_, _ = fmt.Fprintf(w, installScriptPS1, base, s.latestReleaseVersion(r), agentBase, grpcAddr)
 }
 
-// installerEndpoints derives the public base, the agent HTTPS base and the
-// gRPC address from the request host and configured ports.
+// installerEndpoints derives the public base, the Agent HTTP base and the
+// gRPC address from the request host and configured gRPC port. The Agent HTTP
+// API is served same-origin with the management API, so the Agent base is the
+// public base itself (Options.InstallerAgentPort is no longer needed).
 func (s *server) installerEndpoints(r *http.Request) (base, agentBase, grpcAddr string) {
 	base = publicBase(r)
-	scheme, host := "https", r.Host
-	if i := strings.Index(base, "://"); i >= 0 {
-		scheme, host = base[:i], base[i+3:]
-	}
+	host := r.Host
 	if i := strings.Index(host, ":"); i >= 0 {
 		host = host[:i]
 	}
-	agentBase = fmt.Sprintf("%s://%s:%d", scheme, host, s.installerAgentPort)
+	agentBase = base
 	grpcAddr = fmt.Sprintf("%s:%d", host, s.installerGRPCPort)
 	return base, agentBase, grpcAddr
 }
@@ -100,8 +101,9 @@ func compareSemver(a, b string) int {
 const installScript = `#!/bin/sh
 # Axivow Agent 一键安装（macOS / Linux）
 # 用法：curl -fsSL %[1]s/api/v1/install/agent.sh | sudo sh
-# 说明：制品与 CA 为公开只读资源；一次性注册码只从终端交互读取，
-#       不进入 URL、环境变量或命令行参数。
+# 说明：制品为公开只读资源；一次性注册码只从终端交互读取，
+#       不进入 URL、环境变量或命令行参数。注册成功后平台为该 Agent 生成
+#       独立令牌，由 Agent 自行保存到身份目录（0600），仅保存在端点本机。
 set -eu
 
 BASE_URL='%[1]s'
@@ -195,10 +197,6 @@ state:
 YAML
 chmod 0600 /etc/axivow/agent.yaml
 
-say "==> 下载部署 CA"
-download "$BASE_URL/api/v1/agent-releases/ca" /etc/axivow/agent-ca-cert.pem
-chmod 0644 /etc/axivow/agent-ca-cert.pem
-
 printf '\n请粘贴一次性注册码（控制台「端点 → 注册并安装 Agent」生成），输入不回显：\n'
 if [ -r /dev/tty ]; then
   old=$(stty -g 2>/dev/null || true); stty -echo 2>/dev/null || true
@@ -211,7 +209,8 @@ fi
 [ -n "${CODE:-}" ] || die "未输入注册码"
 
 say "==> 注册设备"
-printf '%%s' "$CODE" | "$INSTALL_DIR/axivow-agent" enroll --config /etc/axivow/agent.yaml --ca-file /etc/axivow/agent-ca-cert.pem
+printf '%%s' "$CODE" | "$INSTALL_DIR/axivow-agent" enroll --config /etc/axivow/agent.yaml
+say "令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。"
 
 say "==> 安装系统服务"
 if [ "$os" = "darwin" ]; then
@@ -328,13 +327,12 @@ state:
   event_spool_file: "C:\ProgramData\Axivow\events.jsonl"
 "@ | Set-Content -Path $ConfigPath -Encoding utf8
 
-Write-Host '==> 下载部署 CA'
-Invoke-WebRequest -Uri "$Base/api/v1/agent-releases/ca" -OutFile 'C:\ProgramData\Axivow\agent-ca-cert.pem'
-
+Write-Host '==> 注册（注册码只从终端读取，令牌仅保存在端点本机）'
 $code = Read-Host '请粘贴一次性注册码（控制台生成）' -AsSecureString
 $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($code))
-$plain | & (Join-Path $InstallDir 'axivow-agent.exe') enroll --config $ConfigPath --ca-file 'C:\ProgramData\Axivow\agent-ca-cert.pem'
+$plain | & (Join-Path $InstallDir 'axivow-agent.exe') enroll --config $ConfigPath
 if ($LASTEXITCODE -ne 0) { throw '注册失败' }
+Write-Host '注册完成：令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。'
 
 Write-Host '==> 注册系统服务'
 $binPath = '"' + (Join-Path $InstallDir 'axivow-agent.exe') + '" run --config "' + $ConfigPath + '"'

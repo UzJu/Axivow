@@ -1,4 +1,4 @@
-import { Alert, Button, Drawer, Segmented, Select, Space, Tabs, Tag, Typography, message } from 'antd';
+import { Alert, Button, Collapse, Drawer, Segmented, Select, Space, Tabs, Tag, Typography, message } from 'antd';
 import { useMemo, useState } from 'react';
 import { createEnrollmentToken, listAgentReleases } from '@/services/ant-design-pro/api';
 import type { AgentRelease } from '@/services/ant-design-pro/api';
@@ -47,6 +47,9 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
   const downloadUrl = release
     ? `/api/v1/agent-releases/${release.version}/${release.os}/${release.arch}`
     : '';
+  const origin = typeof window === 'undefined' ? '' : window.location.origin;
+  const unixOneLiner = `curl -fsSL ${origin}/api/v1/install/agent.sh | sudo sh`;
+  const windowsOneLiner = `irm ${origin}/api/v1/install/agent.ps1 | iex`;
 
   const generateCode = async () => {
     setGenerating(true);
@@ -62,26 +65,27 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
   };
 
   const unixCommands = `# 1) 下载并校验（在目标机上执行）
-curl -fL -o axivow-agent.tar.gz '${downloadUrl || '<下载地址>'}'
+curl -fL -o axivow-agent.tar.gz '${downloadUrl ? `${origin}${downloadUrl}` : '<下载地址>'}'
 shasum -a 256 axivow-agent.tar.gz   # 期望 ${release?.file_sha256 ?? '<sha256>'}
 
 # 2) 安装并注册（注册码从 stdin 输入，切勿写入命令行/URL/环境变量）
 sudo mkdir -p /opt/axivow /etc/axivow
 sudo tar -xzf axivow-agent.tar.gz -C /opt/axivow
-curl -fL -o agent-ca-cert.pem /api/v1/agent-releases/ca
 printf '%s' '<一次性注册码>' | sudo /opt/axivow/axivow-agent enroll \\
-  --config /etc/axivow/agent.yaml --ca-file ./agent-ca-cert.pem
+  --config /etc/axivow/agent.yaml
+# 注册后平台为该 Agent 生成独立令牌，由 Agent 保存在身份目录（0600），控制台不回显
 
 # 3) 为当前登录用户安装 Claude Code Hook（不要 sudo）
 /opt/axivow/axivow-agent install --config ~/.axivow/agent.yaml`;
 
   const windowsCommands = `# 以管理员 PowerShell 执行
-Invoke-WebRequest -Uri '${downloadUrl || '<下载地址>'}' -OutFile axivow-agent.zip
+Invoke-WebRequest -Uri '${downloadUrl ? `${origin}${downloadUrl}` : '<下载地址>'}' -OutFile axivow-agent.zip
 Get-FileHash axivow-agent.zip -Algorithm SHA256   # 期望 ${release?.file_sha256 ?? '<sha256>'}
 
 # 解压到 C:\\Program Files\\Axivow，然后注册（注册码从标准输入输入）
 Read-Host -AsSecureString | & 'C:\\Program Files\\Axivow\\axivow-agent.exe' enroll \\
-  --config C:\\ProgramData\\Axivow\\agent.yaml --ca-file C:\\ProgramData\\Axivow\\agent-ca-cert.pem`;
+  --config C:\\ProgramData\\Axivow\\agent.yaml
+# 注册后平台为该 Agent 生成独立令牌，由 Agent 保存在身份目录（0600），控制台不回显`;
 
   return (
     <Drawer
@@ -106,6 +110,53 @@ Read-Host -AsSecureString | & 'C:\\Program Files\\Axivow\\axivow-agent.exe' enro
         </Space>
 
         {loadError ? <Alert type="error" showIcon title={loadError} /> : null}
+
+        <Alert
+          type="success"
+          showIcon
+          title="一条命令自动下载、校验、安装并注册（推荐）"
+          description="命令会在目标机检测系统与架构，下载已发布制品并校验 SHA-256，安装二进制与系统服务，然后提示粘贴一次性注册码完成注册。"
+        />
+        <Tabs
+          defaultActiveKey={osName === 'windows' ? 'win' : 'unix'}
+          items={[
+            {
+              key: 'unix',
+              label: 'macOS / Linux',
+              children: (
+                <>
+                  <Paragraph code copyable={{ text: unixOneLiner }} style={{ marginBottom: 8 }}>
+                    {unixOneLiner}
+                  </Paragraph>
+                  <Text type="secondary">需要 curl；脚本以 root 运行，注册码只从终端读取。</Text>
+                </>
+              ),
+            },
+            {
+              key: 'win',
+              label: 'Windows',
+              children: (
+                <>
+                  <Paragraph code copyable={{ text: windowsOneLiner }} style={{ marginBottom: 8 }}>
+                    {windowsOneLiner}
+                  </Paragraph>
+                  <Text type="secondary">在管理员 PowerShell 中执行；脚本使用已发布的 Windows 制品。</Text>
+                </>
+              ),
+            },
+          ]}
+        />
+        <Space direction="vertical" size={4}>
+          <Space wrap>
+            <Button onClick={generateCode} loading={generating} type="primary">
+              生成一次性注册码
+            </Button>
+            <Text type="secondary">先点此生成注册码，再在目标机执行上面的命令并粘贴。</Text>
+          </Space>
+          <Text type="secondary">
+            注册后平台为该 Agent 生成独立令牌，仅保存在端点本机（0600），控制台不回显。
+          </Text>
+        </Space>
 
         {release ? (
           <Alert
@@ -137,12 +188,6 @@ Read-Host -AsSecureString | & 'C:\\Program Files\\Axivow\\axivow-agent.exe' enro
           <Button type="primary" disabled={!release} href={downloadUrl || undefined} target="_blank">
             下载 Agent
           </Button>
-          <Button href="/api/v1/agent-releases/ca" target="_blank">
-            下载部署 CA 证书
-          </Button>
-          <Button onClick={generateCode} loading={generating}>
-            生成一次性注册码
-          </Button>
         </Space>
 
         {code ? (
@@ -154,6 +199,13 @@ Read-Host -AsSecureString | & 'C:\\Program Files\\Axivow\\axivow-agent.exe' enro
           />
         ) : null}
 
+        <Collapse
+          ghost
+          items={[
+            {
+              key: 'manual',
+              label: '手动安装（下载制品与分步命令）',
+              children: (
         <Tabs
           defaultActiveKey={osName === 'windows' ? 'windows' : 'unix'}
           items={[
@@ -173,6 +225,10 @@ Read-Host -AsSecureString | & 'C:\\Program Files\\Axivow\\axivow-agent.exe' enro
                 <Paragraph>
                   <pre className="install-commands">{windowsCommands}</pre>
                 </Paragraph>
+              ),
+            },
+          ]}
+        />
               ),
             },
           ]}

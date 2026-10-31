@@ -7,27 +7,32 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 )
 
-// EnrollRequest 是发给 Backend 的注册请求体。csr 只含公钥，绝不含私钥。
+// EnrollRequest 是发给 Backend 的注册请求体。注册不需要 CSR。
 type EnrollRequest struct {
 	OS           string `json:"os"`
 	Architecture string `json:"architecture"`
 	AgentVersion string `json:"agent_version"`
 	Hostname     string `json:"hostname"`
-	CSR          string `json:"csr"`
 }
 
 type enrollResponse struct {
 	EndpointID      string `json:"endpoint_id"`
 	InstallationID  string `json:"installation_id"`
-	ClientCert      string `json:"client_certificate"`
-	ServerCA        string `json:"server_ca"`
+	AgentToken      string `json:"agent_token"`
 	PolicyPublicKey string `json:"policy_public_key"`
 }
 
+// NewHTTPClient 返回注册与 Skill 上传使用的 HTTP 客户端。Agent 认证由 Bearer
+// 令牌承担；HTTPS 端点使用系统根证书，不再需要部署 CA 或客户端证书。
+func NewHTTPClient() *http.Client {
+	return &http.Client{Timeout: 30 * time.Second}
+}
+
 // Enroll 用一次性 code 换取设备身份。code 只放在 X-Enrollment-Code header，绝不进入
-// URL query、日志或落盘文件。client 必须信任部署的 Agent CA。
+// URL query、日志或落盘文件。
 func Enroll(ctx context.Context, client *http.Client, baseURL, code string, req EnrollRequest) (Identity, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -61,8 +66,7 @@ func Enroll(ctx context.Context, client *http.Client, baseURL, code string, req 
 	return Identity{
 		EndpointID:         er.EndpointID,
 		InstallationID:     er.InstallationID,
-		ClientCertPEM:      []byte(er.ClientCert),
-		ServerCAPEM:        []byte(er.ServerCA),
+		AgentToken:         er.AgentToken,
 		PolicyPublicKeyPEM: []byte(er.PolicyPublicKey),
 	}, nil
 }
