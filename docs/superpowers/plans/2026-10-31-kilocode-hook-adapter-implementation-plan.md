@@ -250,8 +250,8 @@ func init() {
 var kilocodeKnownFieldNames = []string{
     "prompt", "tool_name", "tool_input", "tool_response", "tool_use_id",
     "cwd", "error", "permission_type", "permission_patterns", "permission_reply",
-    "bus_event", "file_path", "command", "agent", "model", "message_id",
-    "plugin_version", "surface",
+    "bus_event", "file_path", "command", "arguments", "attachments",
+    "agent", "model", "message_id", "plugin_version", "surface",
 }
 ```
 
@@ -274,7 +274,7 @@ var kilocodeKnownFieldNames = []string{
 
 **Interfaces:**
 - Consumes: `adapter.Descriptor`、`adapter.Capability`、`runtime.KnownFieldNamesFor`。
-- Produces: `kilocode.New()`、`Descriptor{ID:"kilocode", DisplayName:"Kilo Code", Lifecycle: preview, Version:"0.1.0"}`、`DetectVersion() (string, string)`、`PluginPath(home, cfg)`、`Capabilities(home, cfg)`、`RuntimeStatePath(stateDir)`。
+- Produces: `kilocode.New()`、`Descriptor{ID:"kilocode", DisplayName:"Kilo Code", Lifecycle: preview, Version:"0.1.0"}`、`DetectVersion() (string, string)`、`PluginPath(home, pluginDir string) string`、`Capabilities(home, pluginDir, stateDir, version string) []adapter.Capability`、`RuntimeStatePath(stateDir string) string`。
 
 - [ ] **Step 1: 增加 YAML 配置**：
 
@@ -309,7 +309,7 @@ integrations:
   - `hook:chat.message`：supported，Actions `observe`。
   - `hook:command.execute.before`：supported，Actions `observe`，Reason 写“模板 shell 已在 hook 前执行”。
   - `hook:experimental.session.compacting`：supported，Actions `observe`，标 experimental。
-  - `hook:event.*`：supported，Actions `observe`，Reason 写“fire-and-forget、同 directory、不保证完整”。
+  - `hook:event`：supported，Actions `observe`，Reason 写“fire-and-forget、同 directory、不保证完整”；具体事件在能力 Reason 或事件目录中逐项列出，不使用通配符能力名。
   - `hook:permission.ask`：unsupported，Reason 写“Kilo 7.3.0+ 运行时未接线”。
   - `hook:fail_closed`、`hook:integrity`、`hook:coverage:user_shell`、`hook:coverage:skill_shell`、`hook:coverage:pty`：unsupported，逐项写原因。
   - `Surface` 留空或在 Reason 说明 CLI/VS Code 共用插件 API；不要伪造单表面支持。
@@ -342,7 +342,7 @@ integrations:
 - [ ] **Step 4: 实现 normalize 映射表**：
   - `tool.execute.before` → `tool_name`、`tool_input`、`tool_use_id`；session 用 `session_id`。
   - `tool.execute.after` → `tool_name`、`tool_input`、`tool_response`；输出截断 32 KiB；MCP 形状只保留 `content` 类型/数量/大小。
-  - `chat.message` → `prompt`（仅 text parts 拼接，最多 32 KiB）、`agent`、`model`、`message_id`；附件只保留类型/数量/大小/SHA-256。
+  - `chat.message` → `prompt`（仅 text parts 拼接，最多 32 KiB）、`agent`、`model`、`message_id`；`attachments` 只保留类型/数量/大小，不读取内容做哈希。
   - `command.execute.before` → `command`（名称）、`arguments` 经 DLP；不保留展开后的 parts 全文。
   - `event.session.created/status/compacted` → `bus_event`；status 只保留 `type`。
   - `event.session.error` → `error`（name/statusCode/retryable）。
@@ -353,7 +353,7 @@ integrations:
   - `plugin.loaded` → `plugin_version`、`surface`。
   - `experimental.session.compacting` → 只记录 session id。
   - 未在白名单的事件直接丢弃并计 `dropped_events`，不写 spool。
-- [ ] **Step 5: 实现 DLP 与策略**：调用 `runtime.ScrubFieldsFor("kilocode", fields, detectors)`；`runtime.Decide` 只在 `synchronousEventForProduct("kilocode", event)` 为真时可能 deny；`redactableEventForProduct` 为真时才生成改写载荷。
+- [ ] **Step 5: 实现 DLP 与策略**：调用 `runtime.ScrubFieldsWithFor(policy.DetectorSet, "kilocode", fields)`；`runtime.Decide` 只在 `synchronousEventForProduct("kilocode", event)` 为真时可能 deny；`redactableEventForProduct` 为真时才生成改写载荷。
 - [ ] **Step 6: 实现决策输出**：只在同步事件写 stdout；`allow` 输出空对象或 `{"decision":"allow"}`；`deny` 输出 `reason` 和 `rule_id`；`redact` 输出完整 `args`/`output`。错误原因不得包含命中的 secret 原文。
 - [ ] **Step 7: 运行测试**：`go test ./agent/internal/adapter/kilocode -v`。
 
@@ -389,6 +389,7 @@ integrations:
 
 **Files:**
 - Create: `agent/mods/kilocode/plugin.js`
+- Create: `agent/mods/kilocode/package.json`（`{"type":"module","private":true}`，使 `.js` 按 ESM 解析并让 `node --check` 生效）
 - Create: `agent/mods/kilocode/manifest.yaml`
 - Create: `agent/mods/kilocode/embed.go`
 - Create: `agent/mods/kilocode/README.md`
@@ -451,6 +452,7 @@ export default {
   - `readState()` 读取 `STATE_PATH`，校验 `url` 是 loopback、`capability` 非空；缓存；收到 401/连接失败时重读。
   - `postSync(envelope, timeoutMs)` 使用 `AbortController`；响应非 2xx 或超时返回 null。
   - `postObserve(envelope)` fire-and-forget；有界队列 64；满时丢弃并累加 `observe_dropped`；每 `observe_throttle_ms` 最多发送一条同类事件。
+  - `plugin.loaded` 在加载时发送；helper 尚未就绪时按 1s/5s/15s 重试三次，仍失败则等待下一次事件触发心跳。
   - `fallbackCli(envelope, timeoutMs)` 用 `node:child_process.spawn(EXE_PATH, ["hook", "--agent", "kilocode", "--event", envelope.event, "--config", CONFIG_PATH])`，stdin 写 JSON，stdout 读决策，超时 kill；失败累加 `fallback_failures`。
 - [ ] **Step 4: 实现同步 hook**：
   - `tool.execute.before`：构造信封；`postSync`；deny → `throw new Error(decision.reason || "blocked by Axivow policy")`；redact → 原地清空并 `Object.assign(output.args, decision.args)`；allow/失败 → 返回。
@@ -463,7 +465,7 @@ export default {
   - 不 import 任何 npm 包。
   - 所有网络目标必须是 `http://127.0.0.1:` 或 `http://[::1]:`。
   - 单文件、纯 ESM、无构建步骤。
-- [ ] **Step 7: 运行检查**：`node --check agent/mods/kilocode/plugin.js`；`go test ./agent/mods/kilocode -v`。
+- [ ] **Step 7: 运行检查**：在 `agent/mods/kilocode` 下运行 `node --check plugin.js`；`go test ./agent/mods/kilocode -v`；确认 installed 文件仍使用 `.js`（Kilo 扫描 `*.js`/`*.ts`，不使用 `.mjs`）。
 
 ---
 
@@ -476,7 +478,7 @@ export default {
 
 **Interfaces:**
 - Consumes: `installfile.Update`、`installfile.RemoveOwnedBackups`、`modsasset.PluginJS`、Task 3 的 `PluginPath`/版本门控。
-- Produces: `Install(opts integration.InstallOptions, cfg config.KilocodeIntegration) error`、`Uninstall(opts) error`、`Installed(path) bool`、`PluginHash(path) (string, error)`。
+- Produces: `kilocode.InstallOptions`（纯字段，不引用 `integration`/`config` 类型，避免跨包循环）、`Install(opts kilocode.InstallOptions) error`、`Uninstall(opts kilocode.InstallOptions) error`、`Installed(path) bool`、`PluginHash(path) (string, error)`。
 
 - [ ] **Step 1: 写失败测试**：
   - `TestInstallWritesOwnedPlugin`：临时 home；插件文件存在、0600、首行含 marker、包含绝对 `STATE_PATH`/`EXE_PATH`/`CONFIG_PATH`。
@@ -488,7 +490,7 @@ export default {
   - `TestPluginHashMatchesContent`。
 - [ ] **Step 2: 运行测试确认失败**：`go test ./agent/internal/adapter/kilocode -run 'Install|Uninstall|PluginHash' -v`。
 - [ ] **Step 3: 实现渲染**：用 `%q`/`json.Marshal` 写入绝对路径，禁止字符串拼接注入；插件模板只替换三个常量；首行 marker 固定 `// Code generated by axivow-agent; managed-by: axivow; do not edit.`。
-- [ ] **Step 4: 实现安装**：解析并创建 `plugin_dir`（0700）；读取目标文件：存在且无 marker → 拒绝；不存在或自有 → `installfile.Update` 原子写入；写入后记录 `kilocode-install.json`（state、productVersion、pluginPath、pluginHash、updatedAt），0600。
+- [ ] **Step 4: 实现安装**：解析并创建 `plugin_dir`（0700）；读取目标文件：存在且无 marker → 拒绝；不存在或自有 → `installfile.Update` 原子写入；写入后记录 `kilocode-install.json`（state、productVersion、pluginPath、pluginHash、updatedAt），0600。版本未知时，只有 `plugin_dir` 显式配置或父目录 `~/.config/kilo` 已存在才安装，并只报 `hook:install supported` / `hook:runtime unknown`；否则拒绝并报告 unsupported。
 - [ ] **Step 5: 实现卸载**：只删除带 marker 的 `axivow.js`；调用 `installfile.RemoveOwnedBackups`；删除安装状态文件；不删除目录、不触碰其他文件。
 - [ ] **Step 6: 运行测试与 vet**：`go test ./agent/internal/adapter/kilocode -v`、`go vet ./agent/internal/adapter/kilocode`。
 
@@ -512,10 +514,11 @@ export default {
   - `TestKiloHelperRoute`：helper 收到 `x-axivow-agent-product: kilocode` 或 `/v1/hook/kilocode` 时调用 Kilo adapter；未知产品返回 404；无 HookHandler 返回 501（沿用现有测试模式）。
   - `TestKiloInstallPaths`：`SettingsPath` 为空，`ProductStatePath` 在状态目录。
 - [ ] **Step 2: 运行测试确认失败**：`go test ./agent/internal/integration ./agent/internal/helper -run Kilo -v`。
-- [ ] **Step 3: 实现 `integration.KiloCode`**：包装 `kilocode.Adapter`，实现 `Descriptor`、`InstanceID`、`Capabilities`、`Discover`（Task 10 前返回空快照 + 诚实能力）、`Paths`、`Install`、`Uninstall`、`HandleHook`。`Install` 读取 `config.Kilocode` 并调用 `kilocode.Install`；`HandleHook` 委托。
-- [ ] **Step 4: 注册**：`DefaultAdapters()` 增加 `_ = r.Register(NewKiloCode())`。不要修改默认 adapter（保持 Claude Code 作为无产品头请求的默认）。
-- [ ] **Step 5: purge 清理**：在 `runPurgeCommand`/远程卸载路径中调用 Kilo `Uninstall`，并清理 `kilocode-install.json`、`kilocode-runtime.json`；只删 Axivow 自有文件。
-- [ ] **Step 6: 运行测试**：`go test ./agent/internal/integration ./agent/internal/helper ./agent/cmd/... -v`。
+- [ ] **Step 3: 实现 `integration.KiloCode`**：包装 `kilocode.Adapter`，实现 `Descriptor`、`InstanceID`、`Capabilities`、`Discover`（Task 10 前返回空快照 + 诚实能力）、`Paths`、`Install`、`Uninstall`、`HandleHook`。`Install` 用 `opts.AxivowConfigPath` 调用 `config.Load` 读取 `integrations.kilocode`，映射为 `kilocode.InstallOptions` 后调用安装器；`adapter/kilocode` 不导入 `integration` 或 `config` 类型，避免循环依赖。`HandleHook` 委托给 `kilocode.Adapter`。
+- [ ] **Step 4: 注册**：`DefaultAdapters()` 增加 `_ = r.Register(NewKiloCode())`。不要修改默认 adapter（保持 Claude Code 作为无产品头请求的默认）。更新现有 `TestDefaultAdaptersIncludesClaudeAndCodex` 的期望集合，改为包含 `kilocode`，避免旧断言失败。
+- [ ] **Step 5: 配置开关**：修改 `shouldInstall`，让 `integrations.kilocode.enabled=false` 跳过 Kilo 安装（卸载始终执行）；补 `agent/cmd/axivow-agent/main_test.go` 用例，覆盖 enabled、disabled、nil 配置三种情况。
+- [ ] **Step 6: purge 清理**：在 `runPurgeCommand`/远程卸载路径中调用 Kilo `Uninstall`，并清理 `kilocode-install.json`、`kilocode-runtime.json`；只删 Axivow 自有文件。
+- [ ] **Step 7: 运行测试**：`go test ./agent/internal/integration ./agent/internal/helper ./agent/cmd/... -v`。
 
 ---
 
