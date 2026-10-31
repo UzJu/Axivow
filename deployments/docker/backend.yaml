@@ -31,3 +31,6 @@ enrollment:
   token_ttl: "15m"
 assets:
   skill_upload_max_bytes: 52428800  # 50 MiB
+agent_releases:
+  # 只读挂载：发布流水线产出的制品与 release-index.yaml。
+  dir: "agent-releases"

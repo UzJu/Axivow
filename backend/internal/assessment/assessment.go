@@ -109,6 +109,7 @@ var ErrNotFound = errors.New("assessment: not found")
 type Store interface {
 	CreateRun(ctx context.Context, orgID, assetVersionID, requestHash string, detectors []string) (Run, error)
 	GetRun(ctx context.Context, orgID, runID string) (Run, error)
+	ListRuns(ctx context.Context, orgID, cursor string, limit int) ([]Run, string, error)
 	ListFindings(ctx context.Context, orgID, cursor string, limit int, filter FindingFilter) ([]Finding, string, error)
 	GetFinding(ctx context.Context, orgID, findingID string) (Finding, error)
 	UpdateFinding(ctx context.Context, orgID, findingID string, patch FindingPatch) (Finding, error)

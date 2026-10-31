@@ -1,4 +1,5 @@
 import { ProFormText, ProTable, ModalForm } from '@ant-design/pro-components';
+import { Link } from '@umijs/max';
 import type { ProColumns } from '@ant-design/pro-components';
 import { useRef } from 'react';
 import type { ActionType } from '@ant-design/pro-components';
@@ -10,7 +11,11 @@ export default function PoliciesPage() {
   const actionRef = useRef<ActionType>(undefined);
 
   const columns: ProColumns<Policy>[] = [
-    { title: '名称', dataIndex: 'name' },
+    {
+      title: '名称',
+      dataIndex: 'name',
+      render: (_, r) => <Link to={`/governance/policies/${r.id}`}>{r.name}</Link>,
+    },
     { title: '模式', dataIndex: 'mode', render: (_, r) => <Tag color={r.mode === 'block' ? 'red' : 'blue'}>{r.mode === 'block' ? 'Block' : 'Observe'}</Tag> },
     { title: '状态', dataIndex: 'status', render: (_, r) => <Tag>{r.status}</Tag> },
     { title: '当前版本', dataIndex: 'current_revision', search: false },

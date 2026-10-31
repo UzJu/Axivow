@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# 构建 Agent 制品并写入 release-index.yaml，供控制台下载。
+# 交叉编译只用于产出制品；三平台探针行为必须各自实机验证。
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VERSION="${1:-$(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo 0.1.0)}"
+OUT_DIR="${AXIVOW_RELEASE_DIR:-$ROOT/configs/agent-releases}"
+SIGNING_IDENTITY="${AXIVOW_SIGNING_IDENTITY:-local-unsigned}"
+
+mkdir -p "$OUT_DIR"
+TARGETS="${AXIVOW_TARGETS:-darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64}"
+
+for target in $TARGETS; do
+  os="${target%%/*}"
+  arch="${target##*/}"
+  ext=""
+  [ "$os" = "windows" ] && ext=".exe"
+  name="axivow-agent-${VERSION}-${os}-${arch}"
+  echo "==> 构建 ${os}/${arch}"
+  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
+    -ldflags "-s -w -X main.version=${VERSION}" \
+    -o "$OUT_DIR/${name}${ext}" "$ROOT/agent/cmd/axivow-agent"
+
+  if [ "$os" = "windows" ]; then
+    artifact="${name}.zip"
+    (cd "$OUT_DIR" && zip -q -j "$artifact" "${name}${ext}")
+  else
+    artifact="${name}.tar.gz"
+    (cd "$OUT_DIR" && tar -czf "$artifact" "${name}${ext}")
+  fi
+
+  # manifest 必须绑定归档本身的摘要（下载端以 ETag=归档 SHA-256 校验）。
+  shasum -a 256 -b "$OUT_DIR/${artifact}" | awk '{print $1}' > "$OUT_DIR/${name}.sha256"
+  sum="$(cat "$OUT_DIR/${name}.sha256")"
+
+  python3 - "$OUT_DIR" "$VERSION" "$os" "$arch" "$artifact" "$sum" "$SIGNING_IDENTITY" <<'PY'
+import sys, os, yaml
+out_dir, version, os_name, arch, artifact, sha, identity = sys.argv[1:8]
+path = os.path.join(out_dir, 'release-index.yaml')
+data = {'releases': []}
+if os.path.exists(path):
+    with open(path) as f:
+        data = yaml.safe_load(f) or {'releases': []}
+entries = [r for r in data.get('releases', []) if not (r.get('version') == version and r.get('os') == os_name and r.get('arch') == arch)]
+entries.append({
+    'version': version,
+    'os': os_name,
+    'arch': arch,
+    'artifact': artifact,
+    'file_sha256': sha,
+    'signing_identity': identity,
+    'min_agent_version': version,
+    'mods_bundle_sha256': '',
+    'release_notes': 'local build; probe behavior requires per-OS manual verification',
+})
+data['releases'] = sorted(entries, key=lambda r: (r['version'], r['os'], r['arch']))
+with open(path, 'w') as f:
+    yaml.safe_dump(data, f, sort_keys=False, allow_unicode=True)
+print(f"  indexed {artifact} ({sha[:12]})")
+PY
+done
+
+echo "==> 完成：$OUT_DIR/release-index.yaml"
+echo "提示：$SIGNING_IDENTITY 不是生产签名身份，生产发布须签名后再分发。"

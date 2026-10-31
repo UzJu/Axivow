@@ -164,11 +164,17 @@ RETURNING id`, orgID, string(asset.AssetType), asset.Name, asset.Observed, asset
 			return err
 		}
 	} else {
+		// 资产 ID 由内容/来源派生，不同组织可能相同；冲突时只允许同组织更新，
+		// 否则视为跨租户冲突并拒绝（不得改写他组织的资产行）。
 		if err := tx.QueryRow(ctx, `
 INSERT INTO assets (id, organization_id, asset_type, name, observed, approved, owner_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, observed = EXCLUDED.observed, updated_at = now()
+WHERE assets.organization_id = EXCLUDED.organization_id
 RETURNING id`, asset.ID, orgID, string(asset.AssetType), asset.Name, asset.Observed, asset.Approved, asset.OwnerID).Scan(&assetID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return inventory.ErrNotFound
+			}
 			return err
 		}
 	}

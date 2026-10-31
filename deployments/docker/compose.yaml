@@ -37,6 +37,7 @@ services:
     volumes:
       - ./backend.yaml:/etc/axivow/backend.yaml:ro
       - ./secrets:/etc/axivow/secrets:ro
+      - ./agent-releases:/etc/axivow/agent-releases:ro
       # Agent CA 需要可写（首次启动生成）；多实例共享同一卷，或用
       # `api --init-ca` 离线预生成后以只读方式挂载。
       - agent-ca:/etc/axivow/ca

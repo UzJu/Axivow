@@ -1,15 +1,15 @@
 import { ProTable, ModalForm, ProFormText } from '@ant-design/pro-components';
 import type { ProColumns, ActionType } from '@ant-design/pro-components';
 import { useRef, useState } from 'react';
-import { App, Button, Input, Modal, Tag } from 'antd';
+import { App, Button, Tag } from 'antd';
 import {
-  createEnrollmentToken,
   createUninstallJob,
   createUpgradeJob,
   listEndpoints,
   revokeEndpoint,
 } from '@/services/ant-design-pro/api';
 import type { Endpoint } from '@/services/ant-design-pro/api';
+import InstallAgentDrawer from './install-drawer';
 
 const osNames: Record<string, string> = { darwin: 'macOS', windows: 'Windows', linux: 'Linux' };
 
@@ -24,8 +24,7 @@ const statusColor: Record<string, string> = {
 export default function EndpointsPage() {
   const actionRef = useRef<ActionType>(undefined);
   const { message } = App.useApp();
-  const [token, setToken] = useState('');
-  const [tokenOpen, setTokenOpen] = useState(false);
+  const [installOpen, setInstallOpen] = useState(false);
 
   const columns: ProColumns<Endpoint>[] = [
     { title: '主机名', dataIndex: 'hostname' },
@@ -95,27 +94,12 @@ export default function EndpointsPage() {
           return { data: data.items, success: true, total: data.items.length };
         }}
         toolBarRender={() => [
-          <Button
-            key="token"
-            type="primary"
-            onClick={async () => {
-              const resp = await createEnrollmentToken({});
-              setToken(resp.code);
-              setTokenOpen(true);
-            }}
-          >
-            生成注册码
+          <Button key="install" type="primary" onClick={() => setInstallOpen(true)}>
+            注册并安装 Agent
           </Button>,
         ]}
       />
-      <Modal title="注册新 Agent" open={tokenOpen} onOk={() => setTokenOpen(false)} onCancel={() => setTokenOpen(false)} width={560}>
-        <p>一次性注册码（仅显示一次，15 分钟内有效）：</p>
-        <Input.TextArea value={token} readOnly autoSize />
-        <p style={{ marginTop: 12, color: 'rgba(0,0,0,0.45)' }}>
-          在端点执行安装程序后输入该注册码即可完成注册。安装包与安装命令由发布流水线提供
-          （见「Agent 发布」），Agent 注册后在此显示在线状态、版本与心跳。
-        </p>
-      </Modal>
+      <InstallAgentDrawer open={installOpen} onClose={() => setInstallOpen(false)} />
     </>
   );
 }

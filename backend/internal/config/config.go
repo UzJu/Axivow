@@ -48,14 +48,22 @@ type Config struct {
 	// verification, so agent traffic never traverses a TLS-terminating proxy.
 	AgentHTTPAddr string `yaml:"agent_http_addr"`
 	// GRPCAddr is the agent control-stream listener (mTLS, client cert required).
-	GRPCAddr   string     `yaml:"grpc_addr"`
-	TLS        TLS        `yaml:"tls"`
-	AgentCA    AgentCA    `yaml:"agent_ca"`
-	Database   Database   `yaml:"database"`
-	Session    Session    `yaml:"session"`
-	Auth       Auth       `yaml:"auth"`
-	Enrollment Enrollment `yaml:"enrollment"`
-	Assets     Assets     `yaml:"assets"`
+	GRPCAddr      string        `yaml:"grpc_addr"`
+	TLS           TLS           `yaml:"tls"`
+	AgentCA       AgentCA       `yaml:"agent_ca"`
+	Database      Database      `yaml:"database"`
+	Session       Session       `yaml:"session"`
+	Auth          Auth          `yaml:"auth"`
+	Enrollment    Enrollment    `yaml:"enrollment"`
+	Assets        Assets        `yaml:"assets"`
+	AgentReleases AgentReleases `yaml:"agent_releases"`
+}
+
+// AgentReleases points at the read-only directory holding release-index.yaml
+// and signed agent artifacts, mounted by the deployment.
+type AgentReleases struct {
+	Dir     string `yaml:"dir"`
+	DirPath string `yaml:"-"`
 }
 
 // TLS configures the agent-facing certificates. Certificates are issued by the
@@ -164,6 +172,14 @@ func Load(path string) (Config, error) {
 	}
 	cfg.AgentCA.CertPath = filepath.Clean(caPath)
 	cfg.AgentCA.KeyPath = filepath.Clean(keyPath)
+
+	if cfg.AgentReleases.Dir != "" {
+		relDir := cfg.AgentReleases.Dir
+		if !filepath.IsAbs(relDir) {
+			relDir = filepath.Join(filepath.Dir(path), relDir)
+		}
+		cfg.AgentReleases.DirPath = filepath.Clean(relDir)
+	}
 
 	return cfg, nil
 }
