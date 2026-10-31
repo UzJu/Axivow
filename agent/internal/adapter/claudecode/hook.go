@@ -79,22 +79,24 @@ type hookSpecificOutput struct {
 	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
 }
 
-// isCursorPayload 识别 Cursor 形状的 stdin：存在 cursor_version 或
-// conversation_id，且不存在 session_id。Claude Code 的载荷始终带 session_id，
-// 因此该判断不会误伤正常事件；无法解析的输入也不在这里吞掉，交由正常解析路径
-// 返回诊断错误。
+// isCursorPayload 识别 Cursor 形状的 stdin：存在 Cursor 独有的 cursor_version，
+// 或存在 conversation_id 且不存在 session_id。Cursor 的 sessionStart/sessionEnd
+// 会同时带 session_id 与 cursor_version，因此 session_id 不能单独否定前一个条件。
+// 无法解析的输入不在这里吞掉，交由正常解析路径返回诊断错误。
 func isCursorPayload(raw []byte) bool {
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &probe); err != nil {
 		return false
 	}
+	if _, ok := probe["cursor_version"]; ok {
+		return true
+	}
 	if _, ok := probe["session_id"]; ok {
 		return false
 	}
-	_, hasVersion := probe["cursor_version"]
 	_, hasConversation := probe["conversation_id"]
-	return hasVersion || hasConversation
+	return hasConversation
 }
 
 // HandleHook 从 stdin 读取事件、评估策略、向 stdout 写决策，并把脱敏事件与策略决定追加到
