@@ -2,12 +2,14 @@ package integration
 
 import (
 	"context"
+	"io"
 	"path/filepath"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/cline"
 	clinediscovery "github.com/UzJu/Axivow/agent/internal/discovery/cline"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
+	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 // Cline adapts Cline discovery and file-based hook script installation. Hook
@@ -63,6 +65,13 @@ func (*Cline) Install(opts InstallOptions) error {
 // manifest and restores hooksEnabled only when Axivow changed it.
 func (*Cline) Uninstall(opts UninstallOptions) error {
 	return cline.UninstallHooks(opts.Home, clineStateDir(opts.Home, opts.ProductStatePath))
+}
+
+// HandleHook forwards one Cline file-based hook invocation to the adapter. This
+// forwarding is what makes integration.Cline satisfy HookHandler; without it the
+// hook command and local helper report "未提供同步 Hook 处理".
+func (*Cline) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+	return cline.HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }
 
 // clineStateDir derives the manifest directory from ProductStatePath, falling

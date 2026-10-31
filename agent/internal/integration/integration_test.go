@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/cline"
 	"github.com/UzJu/Axivow/agent/internal/adapter/codex"
+	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 func TestRegistryRegisterGetList(t *testing.T) {
@@ -213,6 +215,51 @@ func TestCodexInstallRejectedWhenHooksDisabled(t *testing.T) {
 	}
 	if _, err := os.Stat(paths.ProductStatePath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("被拒绝时不应写状态文件: %v", err)
+	}
+}
+
+// adapterWithoutHook 只嵌入 Adapter 接口，不提供 HandleHook，用来证明
+// HookHandlerFor 的类型断言只对显式转发同步 Hook 的产品成立。
+type adapterWithoutHook struct{ Adapter }
+
+// TestHookHandlerForRequiresForwarding 断言默认注册表中的 Cline（与 Codex、
+// Claude Code）都实现了 HookHandler，且没有转发的 adapter 不会被误判。
+func TestHookHandlerForRequiresForwarding(t *testing.T) {
+	reg := DefaultAdapters()
+	for _, id := range []adapter.ProductID{"claude-code", "codex", "cline"} {
+		agentAdapter, ok := reg.Get(id)
+		if !ok {
+			t.Fatalf("默认注册表缺少 %q", id)
+		}
+		if _, ok := HookHandlerFor(agentAdapter); !ok {
+			t.Fatalf("%q 应实现 HookHandler（HandleHook 转发缺失）", id)
+		}
+	}
+	if _, ok := HookHandlerFor(adapterWithoutHook{}); ok {
+		t.Fatal("未实现 HandleHook 的 adapter 不应被识别为 HookHandler")
+	}
+}
+
+// TestHookHandlerForClineForwards 断言 Cline 的 HandleHook 真正转发到
+// cline.HandleHook：能解析事件且 observe 模式不输出决策。
+func TestHookHandlerForClineForwards(t *testing.T) {
+	agentAdapter, ok := DefaultAdapters().Get("cline")
+	if !ok {
+		t.Fatal("默认注册表缺少 cline")
+	}
+	handler, ok := HookHandlerFor(agentAdapter)
+	if !ok {
+		t.Fatal("Cline 未实现 HookHandler：integration.Cline 缺少 HandleHook 转发")
+	}
+	payload := `{"clineVersion":"4.1.26","hookName":"TaskStart","timestamp":"1761900002400",` +
+		`"taskId":"task-integration-1","workspaceRoots":["/home/dev/acme-api"],` +
+		`"userId":"user_test","model":{"provider":"anthropic","slug":"claude-sonnet-4-5"}}`
+	var out bytes.Buffer
+	if err := handler.HandleHook(strings.NewReader(payload), &out, runtime.DefaultObservePolicy(), "", "cline-int-test"); err != nil {
+		t.Fatalf("Cline HandleHook: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("observe 模式不应输出决策: %q", out.String())
 	}
 }
 
