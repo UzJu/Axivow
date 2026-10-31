@@ -64,6 +64,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		Assets:              store,
 		Policies:            store,
 		Runtime:             store,
+		Assessments:         store,
 		CA:                  ca,
 		SessionIdle:         cfg.Session.IdleTimeout.D(),
 		SessionAbsolute:     cfg.Session.AbsoluteTimeout.D(),
