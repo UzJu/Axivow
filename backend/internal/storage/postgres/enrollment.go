@@ -37,6 +37,19 @@ VALUES ($1, $2, $3, $4, $5)`,
 	return err
 }
 
+func (s *Store) SetEndpointStatus(ctx context.Context, orgID, endpointID string, status inventory.EndpointStatus) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE endpoints SET status = $1 WHERE organization_id = $2 AND id = $3`,
+		string(status), orgID, endpointID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return inventory.ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) GetAgentInstallation(ctx context.Context, installationID string) (inventory.AgentInstallation, error) {
 	var a inventory.AgentInstallation
 	err := s.pool.QueryRow(ctx, `
