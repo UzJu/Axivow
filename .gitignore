@@ -47,3 +47,9 @@ configs/secrets/*
 !configs/secrets/*.example
 # codegraph local index
 .codegraph/
+
+# 自托管部署 secret 文件
+configs/secrets/*
+!configs/secrets/*.example
+deployments/docker/secrets/*
+!deployments/docker/secrets/*.example

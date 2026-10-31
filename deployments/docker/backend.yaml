@@ -1,0 +1,21 @@
+# Axivow Backend 生产配置（容器内挂载到 /etc/axivow/backend.yaml）
+http_addr: "0.0.0.0:8080"
+database:
+  host: "postgres"
+  port: 5432
+  name: "axivow"
+  user: "axivow"
+  # 相对本配置文件目录解析到 /etc/axivow/secrets/，真实密码来自只读挂载的 secret 文件。
+  password_file: "secrets/postgres-password"
+  ssl_mode: "disable"
+session:
+  idle_timeout: "30m"
+  absolute_timeout: "12h"
+auth:
+  login_max_failures: 5
+  login_failure_window: "10m"
+  login_lock_duration: "15m"
+enrollment:
+  token_ttl: "15m"
+assets:
+  skill_upload_max_bytes: 52428800  # 50 MiB
