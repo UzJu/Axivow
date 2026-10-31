@@ -77,6 +77,7 @@ func runHookCommand(args []string) int {
 	agentID := fs.String("agent", "claude-code", "产品 ID")
 	_ = fs.String("event", "", "原生事件名")
 	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
+	noHelper := fs.Bool("no-helper", false, "调用方已尝试 helper，跳过重复调用")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
@@ -108,7 +109,7 @@ func runHookCommand(args []string) int {
 	// Prefer the per-user helper for the synchronous decision. A short timeout
 	// keeps the AI client's own budget intact; on failure we fall back to the
 	// shared policy cache and record an explicit coverage gap.
-	if spoolPath != "" {
+	if spoolPath != "" && !*noHelper {
 		if resp, err := helper.Evaluate(helper.StatePath(spoolPath), agentAdapter.Descriptor().ID, data, 200*time.Millisecond); err == nil {
 			_, _ = os.Stdout.Write(resp)
 			return 0
