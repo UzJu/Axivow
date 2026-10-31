@@ -30,6 +30,7 @@
 - 本地只执行已验证、已确认并适用于当前版本/OS 的策略；向平台报告策略版本、接收确认和实际执行结果。
 - 发往 Backend 前，对任一 AI Agent adapter/Probe 实际可见的运行时事件数据尽力执行 DLP 和凭证过滤；不能把不可见字段标成已检查。该脱敏不得静默改写独立上传的 Skill 原文。
 - 事件先写入有界本地缓冲，按 Backend ACK 续传；队列空间、保留时间、重试间隔和磁盘用量必须受限。
+- Hermes shell hook 安装只增量维护 `~/.hermes/config.yaml` 中命令含 `--managed-by axivow` 的条目：保留用户 hooks、`hooks.outbound`、未知键、注释与键顺序；`hooks` 或事件键结构不符时拒绝写入（`ErrHooksConflict`）。`integrations.hermes.enabled` 默认 false（显式 opt-in）；`hook_timeout_seconds` 默认 10、范围 1–120；`fail_closed` 只写到 `pre_tool_call` 条目，hook 进程从 `--config` 读取，不使用命令行开关或环境变量。安装器只读 `~/.hermes/shell-hooks-allowlist.json` 与顶层 `hooks_auto_accept` 判断 consent，绝不写入；错误信息只含路径与键名，`config.yaml` 可能含明文 provider key，禁止把配置内容写进错误或日志。
 
 ## 代码结构约定
 
@@ -37,7 +38,7 @@
 - 禁止在单个 Go 文件中堆叠超长内容。新文件保持单一职责、规模可控（通常不超过约 500 行）；当文件因承担多个职责而明显超长时必须拆分到独立文件（类型/配置、核心逻辑、传输与适配、测试各自成文件），不得机械按行切割。已超长的现有文件不得继续在其中追加新职责或大段逻辑，新增内容放入新的聚焦文件。
 - `cmd/axivow-agent/` 只负责读取配置、装配模块、启动服务和优雅退出。
 - 当前 `cmd/axivow-agent/` 与 `internal/app/` 仅提供版本输出、启动/信号退出流程；尚未扫描端点、安装 Hook/Mods、采集运行时事件或连接 Backend。
-- `internal/adapter/` 定义通用描述、安装实例、能力状态、事件信封和 adapter 注册表；产品特定接入放在 `internal/adapter/<product>/`。`internal/adapter/claudecode/` 目前只注册 Claude Code 元数据，生命周期标注 `scaffold`。`internal/adapter/codex/` 与 `internal/adapter/hermes/` 提供只读发现与能力报告，生命周期均为 `preview`；Hermes 当前尚未安装或运行 shell hooks，不得把只读发现当作 Hook 能力已生效。
+- `internal/adapter/` 定义通用描述、安装实例、能力状态、事件信封和 adapter 注册表；产品特定接入放在 `internal/adapter/<product>/`。`internal/adapter/claudecode/` 目前只注册 Claude Code 元数据，生命周期标注 `scaffold`。`internal/adapter/codex/` 与 `internal/adapter/hermes/` 提供只读发现与能力报告，生命周期均为 `preview`；Hermes 在 `integrations.hermes.enabled=true` 时向 `~/.hermes/config.yaml` 注册 shell hooks。安装条目、consent、重启和首个事件是不同状态，不得仅因条目已写入就宣称 Hook 已生效。
 - `mods/claude-code/` 当前仅有设计说明；后续 JS/TS 插件源代码、清单、构建与签名资源归此目录管理，并与 Go Agent 统一版本和卸载生命周期。
 - `internal/{discovery,runtime,transport,spool}/` 目前为职责占位包；不应仅因目录存在就推断相关能力已经工作。
 - Agent 配置样例位于仓库根目录 `configs/agent.yaml`；入口已通过 `--config` 加载 YAML，缺文件、未知字段或非法 endpoint 都会使启动失败。

@@ -42,6 +42,43 @@ func TestLoadAppliesBoundedDefaults(t *testing.T) {
 	if !filepath.IsAbs(cfg.State.IdentityDir) {
 		t.Fatalf("相对路径未解析为绝对路径: %q", cfg.State.IdentityDir)
 	}
+	if cfg.Integrations.Hermes.Enabled {
+		t.Fatal("integrations.hermes.enabled 默认必须为 false（显式 opt-in）")
+	}
+	if cfg.Integrations.Hermes.HookTimeoutSeconds != 10 {
+		t.Fatalf("hook_timeout_seconds 默认值 = %d，期望 10", cfg.Integrations.Hermes.HookTimeoutSeconds)
+	}
+	if cfg.Integrations.Hermes.FailClosed {
+		t.Fatal("integrations.hermes.fail_closed 默认必须为 false")
+	}
+}
+
+func TestLoadAcceptsHermesIntegrationSettings(t *testing.T) {
+	body := minimalYAML + `integrations:
+  hermes:
+    enabled: true
+    hook_timeout_seconds: 120
+    fail_closed: true
+`
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Integrations.Hermes.Enabled || !cfg.Integrations.Hermes.FailClosed {
+		t.Fatalf("integrations.hermes = %+v", cfg.Integrations.Hermes)
+	}
+	if cfg.Integrations.Hermes.HookTimeoutSeconds != 120 {
+		t.Fatalf("hook_timeout_seconds = %d", cfg.Integrations.Hermes.HookTimeoutSeconds)
+	}
+}
+
+func TestLoadRejectsHermesTimeoutOutOfRange(t *testing.T) {
+	for _, timeout := range []string{"-1", "121"} {
+		body := minimalYAML + "integrations:\n  hermes:\n    hook_timeout_seconds: " + timeout + "\n"
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("hook_timeout_seconds=%s 应被拒绝", timeout)
+		}
+	}
 }
 
 func TestLoadRejectsUnknownField(t *testing.T) {

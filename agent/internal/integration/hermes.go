@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"io"
 	"path/filepath"
 
@@ -49,24 +50,47 @@ func (*Hermes) Discover(ctx context.Context, home string, workspaces []string) i
 
 func (*Hermes) Paths(home, axivowStateDir string) InstallPaths {
 	return InstallPaths{
-		// Task 6 will install hooks into this file; Task 2 only reports it.
+		// Shell hooks are registered into the product's own config.yaml.
 		SettingsPath:     hermes.ConfigPath(home),
 		ProductStatePath: filepath.Join(axivowStateDir, "hermes-integration.json"),
 	}
 }
 
-// Install only maintains Axivow's own state file; Hermes config.yaml is not
-// modified and no hooks are registered in this phase.
+// Install registers Axivow-owned shell hooks into Hermes config.yaml only when
+// integrations.hermes.enabled is true (explicit opt-in). Disabled deployments
+// keep the discovery-only marker and never rewrite the product's config.
 func (*Hermes) Install(opts InstallOptions) error {
+	if opts.Hooks.Enabled {
+		configPath := opts.SettingsPath
+		if configPath == "" {
+			configPath = hermes.ConfigPath(opts.Home)
+		}
+		if err := hermes.InstallHooks(configPath, opts.ExePath, opts.AxivowConfigPath, hermes.HookOptions{
+			TimeoutSeconds: opts.Hooks.TimeoutSeconds,
+			FailClosed:     opts.Hooks.FailClosed,
+		}); err != nil {
+			return err
+		}
+	}
 	if opts.ProductStatePath == "" {
 		return nil
 	}
 	return hermes.WriteIntegrationState(opts.ProductStatePath, opts.Home)
 }
 
+// Uninstall always removes Axivow-owned entries, even when the integration is
+// currently disabled, so a disabled deployment still cleans up after itself.
 func (*Hermes) Uninstall(opts UninstallOptions) error {
-	if opts.ProductStatePath == "" {
-		return nil
+	configPath := opts.SettingsPath
+	if configPath == "" {
+		configPath = hermes.ConfigPath(opts.Home)
 	}
-	return hermes.RemoveIntegrationState(opts.ProductStatePath)
+	var errs []error
+	if err := hermes.UninstallHooks(configPath); err != nil {
+		errs = append(errs, err)
+	}
+	if err := hermes.RemoveIntegrationState(opts.ProductStatePath); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }

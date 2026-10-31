@@ -23,10 +23,10 @@ type Config struct {
 	Integrations IntegrationsConfig `yaml:"integrations"`
 }
 
-// IntegrationsConfig holds optional per-product integration settings. Task 5
-// only introduces the fields HandleHook and main need to parse
-// integrations.hermes.fail_closed; defaults, range validation, the sample
-// config and installation are added by the install task.
+// IntegrationsConfig holds optional per-product integration settings. Hermes
+// shell hooks are an explicit opt-in: Enabled defaults to false so the Agent
+// never rewrites a product's configuration without the user asking for it.
+// HookTimeoutSeconds defaults to 10 and must stay within 1..120.
 type IntegrationsConfig struct {
 	Hermes HermesIntegrationConfig `yaml:"hermes"`
 }
@@ -212,6 +212,9 @@ func (c *Config) applyDefaults() {
 	if c.Probe.FileReconcileSeconds == 0 {
 		c.Probe.FileReconcileSeconds = 30
 	}
+	if c.Integrations.Hermes.HookTimeoutSeconds == 0 {
+		c.Integrations.Hermes.HookTimeoutSeconds = 10
+	}
 }
 
 func resolve(base, p string) string {
@@ -274,6 +277,9 @@ func (c Config) Validate() error {
 		if value != 0 && (value < 1 || value > 3600) {
 			return fmt.Errorf("%s 必须在 1 到 3600 之间（0 表示默认），实际 %d", name, value)
 		}
+	}
+	if err := validateRange("integrations.hermes.hook_timeout_seconds", c.Integrations.Hermes.HookTimeoutSeconds, 1, 120); err != nil {
+		return err
 	}
 	return nil
 }
