@@ -22,6 +22,7 @@ type EventRecord struct {
 	OSUserID        string          `json:"os_user_id,omitempty"`
 	Fields          map[string]any  `json:"fields,omitempty"`
 	Raw             json.RawMessage `json:"raw,omitempty"`
+	Coverage        []FieldCoverage `json:"field_coverage,omitempty"`
 	ObservedAt      time.Time       `json:"observed_at"`
 }
 

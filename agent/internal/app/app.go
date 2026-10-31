@@ -344,8 +344,27 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 		OsUserId:           rec.OSUserID,
 		NormalizedFields:   fields,
 		NativePayloadJson:  rec.Raw,
+		FieldCoverage:      toProtoCoverage(rec.Coverage),
 		ObservedAtUnixNano: rec.ObservedAt.UnixNano(),
 	}
+}
+
+// toProtoCoverage maps field coverage states onto the wire enum.
+func toProtoCoverage(coverage []agentruntime.FieldCoverage) []*agentv1.FieldCoverage {
+	out := make([]*agentv1.FieldCoverage, 0, len(coverage))
+	for _, c := range coverage {
+		state := agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_UNKNOWN
+		switch c.State {
+		case agentruntime.CoverageObserved:
+			state = agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_OBSERVED
+		case agentruntime.CoverageNotObserved:
+			state = agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_NOT_OBSERVED
+		case agentruntime.CoverageNotCollected:
+			state = agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_NOT_COLLECTED
+		}
+		out = append(out, &agentv1.FieldCoverage{FieldPath: c.Path, State: state, Reason: c.Reason})
+	}
+	return out
 }
 
 func toProtoSnapshot(snap inventory.Snapshot) *agentv1.AssetSnapshot {

@@ -54,9 +54,10 @@ var synchronousBlockEvents = map[string]bool{
 }
 
 // Decide 在本地评估策略。Observe 永不阻断；Block 仅在同步控制点执行。
-// detectorMatched 由调用方（DLP/规则匹配）传入，表示该事件的检测器是否命中。
-func Decide(p Policy, e adapter.RuntimeEvent, detectorMatched bool) Decision {
-	rule, hit := matchRule(p, e, detectorMatched)
+// matches 由 DLP 产生：键为数据分类，以及 "字段路径\x00分类"（Rule.Field 与
+// Rule.Detector 可单独或组合匹配）。
+func Decide(p Policy, e adapter.RuntimeEvent, matches map[string]bool) Decision {
+	rule, hit := matchRule(p, e, matches)
 	if !hit {
 		return Decision{}
 	}
@@ -83,7 +84,7 @@ func Decide(p Policy, e adapter.RuntimeEvent, detectorMatched bool) Decision {
 }
 
 // matchRule 返回命中的最高优先级规则。优先级数字越小越先评估。
-func matchRule(p Policy, e adapter.RuntimeEvent, detectorMatched bool) (Rule, bool) {
+func matchRule(p Policy, e adapter.RuntimeEvent, matches map[string]bool) (Rule, bool) {
 	best := -1
 	var chosen Rule
 	found := false
@@ -91,7 +92,7 @@ func matchRule(p Policy, e adapter.RuntimeEvent, detectorMatched bool) (Rule, bo
 		if r.Event != "" && r.Event != e.NativeEventName {
 			continue
 		}
-		if r.Detector != "" && !detectorMatched {
+		if !ruleMatches(r, matches) {
 			continue
 		}
 		if !found || r.Priority < best {
@@ -101,4 +102,27 @@ func matchRule(p Policy, e adapter.RuntimeEvent, detectorMatched bool) (Rule, bo
 		}
 	}
 	return chosen, found
+}
+
+// ruleMatches applies Field/Detector scoping. A rule with neither matches any
+// event of its type. A detector alone matches any field with that category; a
+// field alone matches any category under that field; both require the exact
+// field+category pair.
+func ruleMatches(r Rule, matches map[string]bool) bool {
+	switch {
+	case r.Detector != "" && r.Field != "":
+		return matches[r.Field+"\x00"+r.Detector]
+	case r.Detector != "":
+		return matches[r.Detector]
+	case r.Field != "":
+		prefix := r.Field + "\x00"
+		for k := range matches {
+			if len(k) > len(prefix) && k[:len(prefix)] == prefix {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
 }

@@ -8,9 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
-	"regexp"
-	"strconv"
+	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -64,31 +62,54 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath s
 	if err := json.Unmarshal(data, &e); err != nil {
 		return errors.New("Hook 输入不是有效 JSON")
 	}
-	normalized := normalize(e, data)
-	matched := detect(normalized)
-	decision := runtime.Decide(p, normalized, matched)
+	normalized := normalize(e)
+	// 只检查 Hook 实际暴露的字段；在事件离开端点前不可逆脱敏。
+	dlp := runtime.ScrubFields(normalized.Fields)
+	normalized.Fields = dlp.Fields
+	decision := runtime.Decide(p, normalized, dlp.Matches)
 	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, normalized, decision)
+		recordHookEvents(spoolPath, e, data, p, dlp, decision)
 	}
 	return writeDecision(stdout, e, decision)
 }
 
-// recordHookEvents appends the observed event and, when a rule applied, the
-// policy decision to the local spool file for the daemon to upload.
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, normalized adapter.RuntimeEvent, d runtime.Decision) {
-	osUser := strconv.Itoa(os.Getuid())
+// recordHookEvents appends the scrubbed event and, when a rule applied, the
+// policy decision to the local spool file for the daemon to upload. Raw
+// payloads are scrubbed too; unparseable payloads are dropped rather than
+// leaking secrets.
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision) {
+	osUser := runtime.OSUserID()
 	now := time.Now().UTC()
+	fields := map[string]any{}
+	for k, v := range dlp.Fields {
+		fields[k] = v
+	}
+	if len(dlp.Detections) > 0 {
+		cats := make([]string, 0, len(dlp.Detections))
+		for _, det := range dlp.Detections {
+			cats = append(cats, det.Category)
+		}
+		fields["_axivow_dlp"] = map[string]any{"categories": cats, "redacted": true}
+	}
+	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
+	scrubbedRaw, _, ok := runtime.ScrubJSON(raw)
+	if !ok {
+		coverage = append(coverage, runtime.FieldCoverage{
+			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以整绝凭证泄漏",
+		})
+	}
 	obs := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: e.HookEventName,
 		AgentProduct:    productID,
 		AdapterVersion:  adapterVersion,
-		Surface:         "cli",
+		Surface:         runtime.DetectSurface(),
 		NativeSessionID: e.SessionID,
 		SessionSource:   "native",
 		OSUserID:        osUser,
-		Fields:          normalized.Fields,
-		Raw:             raw,
+		Fields:          fields,
+		Raw:             scrubbedRaw,
+		Coverage:        coverage,
 		ObservedAt:      now,
 	}
 	_ = runtime.AppendEventRecord(spoolPath, obs)
@@ -101,22 +122,31 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, normalized adap
 		NativeEventName: "AxivowPolicyDecision",
 		AgentProduct:    productID,
 		AdapterVersion:  adapterVersion,
-		Surface:         "cli",
+		Surface:         runtime.DetectSurface(),
 		NativeSessionID: e.SessionID,
 		SessionSource:   "native",
 		OSUserID:        osUser,
 		Fields: map[string]any{
 			"action":           action,
 			"rule_id":          d.RuleID,
-			"policy_version":   "",
+			"policy_version":   p.Version,
 			"control_point":    e.HookEventName,
 			"reason":           d.Reason,
 			"execution_status": execStatus,
 			"target_event_id":  obs.EventID,
+			"detected":         categoriesOf(dlp),
 		},
 		ObservedAt: now,
 	}
 	_ = runtime.AppendEventRecord(spoolPath, dec)
+}
+
+func categoriesOf(dlp runtime.DLPResult) []string {
+	out := make([]string, 0, len(dlp.Detections))
+	for _, d := range dlp.Detections {
+		out = append(out, d.Category)
+	}
+	return out
 }
 
 func decisionLabels(d runtime.Decision) (action, execStatus string) {
@@ -140,7 +170,9 @@ func newEventID() string {
 }
 
 // normalize 将 Claude Code Hook 事件映射为共享 RuntimeEvent，保留原始扩展字段。
-func normalize(e HookEvent, raw []byte) adapter.RuntimeEvent {
+// 结构化字段（tool_input/tool_response）解析为通用值，供 DLP 递归检查；解析失败
+// 时保留原字符串，仍会接受 DLP 检查。
+func normalize(e HookEvent) adapter.RuntimeEvent {
 	fields := map[string]any{}
 	if e.Prompt != "" {
 		fields["prompt"] = e.Prompt
@@ -149,34 +181,35 @@ func normalize(e HookEvent, raw []byte) adapter.RuntimeEvent {
 		fields["tool_name"] = e.ToolName
 	}
 	if len(e.ToolInput) > 0 {
-		fields["tool_input"] = json.RawMessage(e.ToolInput)
+		fields["tool_input"] = decodeJSONValue(e.ToolInput)
+	}
+	if len(e.ToolResponse) > 0 {
+		fields["tool_response"] = decodeJSONValue(e.ToolResponse)
+	}
+	if e.Cwd != "" {
+		fields["cwd"] = e.Cwd
 	}
 	return adapter.RuntimeEvent{
 		Product:         adapter.ProductID(productID),
 		AdapterVersion:  adapterVersion,
-		Surface:         adapter.Surface("cli"),
+		Surface:         adapter.Surface(runtime.DetectSurface()),
 		NativeEventName: e.HookEventName,
 		NativeSessionID: e.SessionID,
 		NativeAgentID:   e.TranscriptPath,
 		Fields:          fields,
-		Raw:             raw,
 	}
 }
 
-// apiKeyPattern 匹配常见 API 密钥形态，用于 secret.api_key 检测器。
-var apiKeyPattern = regexp.MustCompile(`(sk-ant-[A-Za-z0-9_-]+|sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|ghp_[A-Za-z0-9]{30,})`)
-
-// detect 对事件实际可见字段做凭证检测。只检测 Hook 暴露的字段，不读取凭证存储。
-func detect(e adapter.RuntimeEvent) bool {
-	for _, v := range e.Fields {
-		switch s := v.(type) {
-		case string:
-			if apiKeyPattern.MatchString(s) {
-				return true
-			}
-		}
+// decodeJSONValue parses a JSON payload into generic values, keeping numbers
+// as json.Number to avoid precision loss.
+func decodeJSONValue(raw []byte) any {
+	var v any
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
+		return string(raw)
 	}
-	return false
+	return v
 }
 
 // writeDecision 将决策写回 stdout。放行时输出为空（Claude Code 视为 allow）。

@@ -22,7 +22,7 @@ func denyPolicy(mode Mode, eventName string) Policy {
 
 func TestObserveDoesNotBlock(t *testing.T) {
 	p := denyPolicy(ModeObserve, "PreToolUse")
-	d := Decide(p, event("PreToolUse"), true)
+	d := Decide(p, event("PreToolUse"), map[string]bool{"secret.api_key": true})
 	if d.Action != ActionAllow {
 		t.Fatalf("Observe 模式不应阻断，得到 action=%q", d.Action)
 	}
@@ -35,7 +35,7 @@ func TestBlockOnlyAtSupportedSynchronousHook(t *testing.T) {
 	// PreToolUse 与 UserPromptSubmit 是同步控制点，可阻断。
 	for _, name := range []string{"PreToolUse", "UserPromptSubmit"} {
 		p := denyPolicy(ModeBlock, name)
-		d := Decide(p, event(name), true)
+		d := Decide(p, event(name), map[string]bool{"secret.api_key": true})
 		if d.Action != ActionDeny {
 			t.Errorf("Block 模式应在 %s 阻断，得到 %q", name, d.Action)
 		}
@@ -44,7 +44,7 @@ func TestBlockOnlyAtSupportedSynchronousHook(t *testing.T) {
 	// 其它事件不支持同步阻断：即使规则 deny，也只报告，不阻断。
 	for _, name := range []string{"PostToolUse", "SessionEnd", "Notification"} {
 		p := denyPolicy(ModeBlock, name)
-		d := Decide(p, event(name), true)
+		d := Decide(p, event(name), map[string]bool{"secret.api_key": true})
 		if d.Action == ActionDeny {
 			t.Errorf("事件 %s 不支持同步阻断，不应返回 deny", name)
 		}
@@ -54,9 +54,24 @@ func TestBlockOnlyAtSupportedSynchronousHook(t *testing.T) {
 	}
 }
 
+func TestRuleFieldScoping(t *testing.T) {
+	p := Policy{Version: "1", Mode: ModeBlock, Rules: []Rule{
+		{ID: "only-prompt", Priority: 10, Event: "UserPromptSubmit", Field: "prompt", Detector: "secret.api_key", Action: ActionDeny},
+	}}
+	// 同一分类但字段不同：不应命中 prompt 规则。
+	other := Decide(p, event("UserPromptSubmit"), map[string]bool{"tool_input\x00secret.api_key": true})
+	if other.Action == ActionDeny {
+		t.Fatal("字段不匹配的规则不应阻断")
+	}
+	hit := Decide(p, event("UserPromptSubmit"), map[string]bool{"prompt\x00secret.api_key": true})
+	if hit.Action != ActionDeny {
+		t.Fatal("字段匹配的规则应阻断")
+	}
+}
+
 func TestDecideNoMatch(t *testing.T) {
 	p := denyPolicy(ModeBlock, "PreToolUse")
-	d := Decide(p, event("PreToolUse"), false) // detector 未命中
+	d := Decide(p, event("PreToolUse"), map[string]bool{}) // detector 未命中
 	if d.Action != ActionAllow {
 		t.Fatalf("检测器未命中不应阻断，得到 %q", d.Action)
 	}
