@@ -31,6 +31,8 @@ type Options struct {
 	LoginMaxFailures    int
 	LoginFailureWindow  time.Duration
 	LoginLockDuration   time.Duration
+	// TLSEnabled marks session cookies Secure; false only for local plain-HTTP dev.
+	TLSEnabled bool
 }
 
 type server struct {
@@ -46,6 +48,7 @@ type server struct {
 	sessionAbsolute time.Duration
 	enrollmentTTL   time.Duration
 	skillUploadMax  int64
+	secureCookies   bool
 	limiter         *loginRateLimiter
 }
 
@@ -68,6 +71,7 @@ func NewRouter(opts Options) http.Handler {
 		sessionAbsolute: opts.SessionAbsolute,
 		enrollmentTTL:   opts.EnrollmentTTL,
 		skillUploadMax:  opts.SkillUploadMaxBytes,
+		secureCookies:   opts.TLSEnabled,
 		limiter:         newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 	}
 
@@ -108,6 +112,7 @@ func NewRouter(opts Options) http.Handler {
 	// a web session.
 	mux.Handle("POST /api/v1/agent/enroll", s.requestID(http.HandlerFunc(s.handleEnrollAgent)))
 	mux.Handle("PUT /api/v1/agent/skill-contents/{sha256}", s.requestID(http.HandlerFunc(s.handleUploadSkillContent)))
+	mux.Handle("POST /api/v1/agent/renew", s.requestID(http.HandlerFunc(s.handleRenewAgent)))
 
 	// Assets.
 	mux.Handle("GET /api/v1/assets", s.wrap(s.handleListAssets, identity.PermAssetsRead))

@@ -154,3 +154,23 @@ func (s *Store) Rollback(ctx context.Context, orgID, policyID string, toRevision
 		policyID, orgID)
 	return rev, nil
 }
+
+// PublishedPolicy returns the most recently published revision (either mode)
+// for organization-wide agent distribution.
+func (s *Store) PublishedPolicy(ctx context.Context, orgID string) (string, string, bool, error) {
+	var yamlText, hash string
+	var revision int
+	err := s.pool.QueryRow(ctx, `
+SELECT r.policy_yaml, r.hash, r.revision
+FROM policy_revisions r
+WHERE r.organization_id = $1 AND r.status IN ('observe_published', 'block_published')
+ORDER BY r.created_at DESC
+LIMIT 1`, orgID).Scan(&yamlText, &hash, &revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	return yamlText, fmt.Sprintf("rev-%d-%s", revision, hash[:12]), true, nil
+}

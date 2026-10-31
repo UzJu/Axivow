@@ -63,4 +63,7 @@ type Store interface {
 	GetRevision(ctx context.Context, orgID, policyID string, revision int) (Revision, error)
 	PublishRevision(ctx context.Context, orgID, policyID string, revision int, mode Mode) (Policy, error)
 	Rollback(ctx context.Context, orgID, policyID string, toRevision int) (Revision, error)
+	// PublishedPolicy returns the most recently published policy revision for
+	// the organization, used for agent distribution.
+	PublishedPolicy(ctx context.Context, orgID string) (yamlText, version string, ok bool, err error)
 }

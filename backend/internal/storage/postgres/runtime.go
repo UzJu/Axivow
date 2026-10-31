@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -97,24 +98,136 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 
 	inserted := 0
 	for _, e := range events {
+		var sessionID *string
+		if e.NativeSessionID != "" {
+			status := "active"
+			if e.NativeEventName == "SessionEnd" {
+				status = "ended"
+			}
+			var sid string
+			if err := tx.QueryRow(ctx, `
+INSERT INTO agent_sessions
+  (organization_id, endpoint_id, os_user_id, agent_instance_id, agent_product, native_session_id, session_id_source, status, started_at, last_event_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+ON CONFLICT (endpoint_id, os_user_id, agent_instance_id, agent_product, native_session_id)
+DO UPDATE SET
+  last_event_at = GREATEST(COALESCE(agent_sessions.last_event_at, EXCLUDED.last_event_at), EXCLUDED.last_event_at),
+  status = CASE WHEN EXCLUDED.status = 'ended' THEN 'ended' ELSE agent_sessions.status END,
+  ended_at = CASE WHEN EXCLUDED.status = 'ended' THEN now() ELSE agent_sessions.ended_at END
+RETURNING id`,
+				orgID, e.EndpointID, e.OSUserID, e.AgentInstanceID, e.AgentProduct,
+				e.NativeSessionID, sessionSource(e.SessionIDSource), status, e.ObservedAt).Scan(&sid); err != nil {
+				return 0, err
+			}
+			sessionID = &sid
+		}
+
 		tag, err := tx.Exec(ctx, `
 INSERT INTO runtime_events
-  (organization_id, installation_id, endpoint_id, event_id, sequence, agent_product, surface, native_event_name, normalized_fields, native_payload_json, observed_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+  (organization_id, installation_id, endpoint_id, session_id, event_id, sequence, agent_product, surface, native_event_name, normalized_fields, native_payload_json, observed_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 ON CONFLICT (installation_id, event_id) DO NOTHING`,
-			orgID, e.InstallationID, e.EndpointID, e.EventID, e.Sequence, e.AgentProduct, e.Surface,
+			orgID, e.InstallationID, e.EndpointID, sessionID, e.EventID, e.Sequence, e.AgentProduct, e.Surface,
 			e.NativeEventName, e.NormalizedJSON, e.NativePayload, e.ObservedAt)
 		if err != nil {
 			return 0, err
 		}
-		if tag.RowsAffected() > 0 {
-			inserted++
+		if tag.RowsAffected() == 0 {
+			continue
 		}
+		inserted++
+		s.recordDecision(ctx, tx, orgID, sessionID, e)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
 	return inserted, nil
+}
+
+func sessionSource(source string) string {
+	if source == "synthetic" {
+		return "synthetic"
+	}
+	return "native"
+}
+
+// decisionEventName is the agent-reported policy decision event name. Decisions
+// travel inside the shared RuntimeEvent envelope (extension area) so the
+// frozen protobuf contract does not need a new message.
+const decisionEventName = "AxivowPolicyDecision"
+
+// recordDecision persists a policy decision carried by a decision event.
+func (s *Store) recordDecision(ctx context.Context, tx pgx.Tx, orgID string, sessionID *string, e runtime.Event) {
+	if e.NativeEventName != decisionEventName || len(e.NormalizedJSON) == 0 {
+		return
+	}
+	var d struct {
+		Action          string `json:"action"`
+		RuleID          string `json:"rule_id"`
+		PolicyID        string `json:"policy_id"`
+		PolicyVersion   string `json:"policy_version"`
+		ControlPoint    string `json:"control_point"`
+		Reason          string `json:"reason"`
+		ExecutionStatus string `json:"execution_status"`
+		TargetEventID   string `json:"target_event_id"`
+	}
+	if err := json.Unmarshal(e.NormalizedJSON, &d); err != nil || d.Action == "" {
+		return
+	}
+	target := d.TargetEventID
+	if target == "" {
+		target = e.EventID
+	}
+	_, _ = tx.Exec(ctx, `
+INSERT INTO policy_decisions
+  (organization_id, session_id, event_id, policy_id, policy_version, rule_id, action, control_point, reason, execution_status, observed_at)
+VALUES ($1, $2, $3, NULLIF($4, '')::uuid, $5, $6, $7, $8, $9, $10, $11)`,
+		orgID, sessionID, target, d.PolicyID, d.PolicyVersion, d.RuleID, d.Action, d.ControlPoint, d.Reason, d.ExecutionStatus, e.ObservedAt)
+}
+
+func (s *Store) SessionEvents(ctx context.Context, orgID, sessionID string) ([]runtime.StoredEvent, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT event_id, sequence, agent_product, surface, native_event_name, normalized_fields, native_payload_json, observed_at
+FROM runtime_events
+WHERE organization_id = $1 AND session_id = $2
+ORDER BY observed_at ASC, sequence ASC`, orgID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []runtime.StoredEvent
+	for rows.Next() {
+		var e runtime.StoredEvent
+		var normalized, payload []byte
+		if err := rows.Scan(&e.EventID, &e.Sequence, &e.AgentProduct, &e.Surface, &e.NativeEventName, &normalized, &payload, &e.ObservedAt); err != nil {
+			return nil, err
+		}
+		e.Normalized = normalized
+		e.NativePayload = payload
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SessionDecisions(ctx context.Context, orgID, sessionID string) ([]runtime.Decision, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT event_id, COALESCE(policy_id::text, ''), policy_version, rule_id, action, control_point, reason, execution_status, observed_at
+FROM policy_decisions
+WHERE organization_id = $1 AND session_id = $2
+ORDER BY observed_at ASC`, orgID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []runtime.Decision
+	for rows.Next() {
+		var d runtime.Decision
+		if err := rows.Scan(&d.EventID, &d.PolicyID, &d.PolicyVersion, &d.RuleID, &d.Action, &d.ControlPoint, &d.Reason, &d.ExecutionStatus, &d.ObservedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) CreateAction(ctx context.Context, orgID string, a runtime.Action) (runtime.Action, error) {
@@ -193,4 +306,33 @@ WHERE organization_id = $4 AND id = $5`,
 		return runtime.Action{}, runtime.ErrNotFound
 	}
 	return s.GetAction(ctx, orgID, actionID)
+}
+
+func (s *Store) PendingActionsForEndpoint(ctx context.Context, orgID, endpointID string) ([]runtime.Action, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT id, organization_id, type, target_type, target_id, status, reason, idempotency_key, created_at, completed_at
+FROM control_actions
+WHERE organization_id = $1 AND target_type = 'endpoint' AND target_id = $2
+  AND status IN ('requested', 'authorized')
+ORDER BY created_at ASC`, orgID, endpointID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []runtime.Action
+	for rows.Next() {
+		a, err := scanAction(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) MarkActionDelivered(ctx context.Context, orgID, actionID string) error {
+	_, err := s.pool.Exec(ctx, `
+UPDATE control_actions SET status = 'sent'
+WHERE organization_id = $1 AND id = $2 AND status IN ('requested', 'authorized')`, orgID, actionID)
+	return err
 }

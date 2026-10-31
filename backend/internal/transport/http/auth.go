@@ -83,7 +83,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "登录失败")
 		return
 	}
-	setSessionCookie(w, token, s.sessionAbsolute)
+	s.setSessionCookie(w, token, s.sessionAbsolute)
 	writeJSON(w, http.StatusOK, loginResponse{
 		User:               toUserJSON(user),
 		MustChangePassword: user.MustChangePassword,
@@ -96,7 +96,7 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if ok {
 		_ = s.identity.RevokeSession(r.Context(), p.TokenHash)
 	}
-	clearSessionCookie(w)
+	s.clearSessionCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -186,6 +186,6 @@ func (s *server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "修改密码失败")
 		return
 	}
-	setSessionCookie(w, token, s.sessionAbsolute)
+	s.setSessionCookie(w, token, s.sessionAbsolute)
 	w.WriteHeader(http.StatusNoContent)
 }

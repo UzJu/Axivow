@@ -113,3 +113,21 @@ type Store interface {
 	GetFinding(ctx context.Context, orgID, findingID string) (Finding, error)
 	UpdateFinding(ctx context.Context, orgID, findingID string, patch FindingPatch) (Finding, error)
 }
+
+// WorkerStore is the port the asynchronous assessment worker consumes.
+// Every method is organization-scoped; ClaimNextRun returns the run's
+// organization so subsequent calls can scope correctly.
+type WorkerStore interface {
+	// ClaimNextRun atomically claims the oldest queued run (SKIP LOCKED) and
+	// moves it to static_running. Returns ErrNotFound when none is queued.
+	ClaimNextRun(ctx context.Context) (Run, error)
+	// AssetVersionRef returns the asset id, content hash and byte size for a
+	// version, used to load the immutable Skill archive.
+	AssetVersionRef(ctx context.Context, orgID, assetVersionID string) (assetID, contentHash string, byteSize int64, err error)
+	// SkillArchiveByHash returns the stored archive bytes for a content hash.
+	SkillArchiveByHash(ctx context.Context, orgID, contentHash string) ([]byte, error)
+	// InsertFindings persists findings for a run in one transaction.
+	InsertFindings(ctx context.Context, runID string, findings []Finding) error
+	// UpdateRunState stores the terminal run state (and completion time).
+	UpdateRunState(ctx context.Context, runID string, state RunState) error
+}
