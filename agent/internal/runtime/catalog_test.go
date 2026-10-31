@@ -153,7 +153,8 @@ func TestRegisterProductRedactableReplaces(t *testing.T) {
 }
 
 func TestRedactableEventForAllProducts(t *testing.T) {
-	// 与同步判定对称：未限定 products 时要求所有已注册产品都可改写。
+	// 与同步判定对称：未限定 products 时要求所有声明该事件的产品都可改写，
+	// 且至少两个产品共同声明。
 	if !redactableEventForAllProducts("PreToolUse") {
 		t.Fatal("两个产品都只有 PreToolUse 可改写，共享策略应允许")
 	}
@@ -174,7 +175,8 @@ func TestRedactableEventForAllProducts(t *testing.T) {
 }
 
 func TestSynchronousScopeTieBreak(t *testing.T) {
-	// 空 products 要求事件在所有已注册产品上都是同步点。
+	// 空 products 要求事件在所有声明该事件的产品上都是同步点，且至少两个产品
+	// 共同声明。
 	if !synchronousEventForScope("PreToolUse", nil) {
 		t.Fatal("PreToolUse 在两个产品上都是同步点，未限定 products 时应允许")
 	}
@@ -258,6 +260,8 @@ func TestKiloRedactableEvents(t *testing.T) {
 			t.Errorf("Kilo 事件 %s 应可改写", name)
 		}
 	}
+	// permission.ask 未注册（7.3.0+ 运行时无触发点），自然也不可改写；其余
+	// 事件只观察或只存在于总线，不得声称可改写。
 	for _, name := range []string{
 		"permission.ask", "chat.message", "command.execute.before",
 		"experimental.session.compacting", "plugin.loaded",
@@ -268,6 +272,91 @@ func TestKiloRedactableEvents(t *testing.T) {
 		if redactableEventForProduct("kilocode", name) {
 			t.Errorf("Kilo 事件 %s 不可改写", name)
 		}
+	}
+}
+
+func TestKiloScopeRequiresExplicitProducts(t *testing.T) {
+	// Kilo 专属事件必须显式写 scope.products: [kilocode]；无 scope 策略不得把
+	// 只被单一产品声明的事件当成所有产品共享控制点。
+	if synchronousEventForScope("tool.execute.before", nil) {
+		t.Fatal("tool.execute.before 只由 Kilo 声明，无 scope 不得作为同步控制点")
+	}
+	if !synchronousEventForScope("tool.execute.before", []string{"kilocode"}) {
+		t.Fatal("显式 products: [kilocode] 时 tool.execute.before 应可阻断")
+	}
+	if redactableEventForScope("tool.execute.after", nil) {
+		t.Fatal("tool.execute.after 只由 Kilo 声明，无 scope 不得被改写")
+	}
+	if !redactableEventForScope("tool.execute.after", []string{"kilocode"}) {
+		t.Fatal("显式 products: [kilocode] 时 tool.execute.after 应可改写")
+	}
+}
+
+func TestAllProductsScopeThreshold(t *testing.T) {
+	// 用唯一事件名和临时注册产品钉住“至少两个产品共同声明”的阈值，避免污染
+	// 其他用例。
+	const (
+		soloSync     = "axivow.test.scope.solo.sync"
+		soloRedact   = "axivow.test.scope.solo.redact"
+		sharedSync   = "axivow.test.scope.shared.sync"
+		sharedRedact = "axivow.test.scope.shared.redact"
+		mixed        = "axivow.test.scope.mixed"
+		productA     = "test-scope-product-a"
+		productB     = "test-scope-product-b"
+	)
+	t.Cleanup(func() {
+		catalogMu.Lock()
+		delete(catalogs, productA)
+		delete(catalogs, productB)
+		delete(redactable, productA)
+		delete(redactable, productB)
+		catalogMu.Unlock()
+	})
+
+	// 仅一个产品声明：无 scope 必须拒绝，显式 scope 允许。
+	RegisterProductEvents(productA, []string{soloSync, soloRedact}, []string{soloSync})
+	RegisterProductRedactable(productA, soloRedact)
+	if synchronousEventForScope(soloSync, nil) {
+		t.Fatal("单一产品声明的同步事件不得被无 scope 策略使用")
+	}
+	if redactableEventForScope(soloRedact, nil) {
+		t.Fatal("单一产品声明的可改写事件不得被无 scope 策略使用")
+	}
+	if !synchronousEventForScope(soloSync, []string{productA}) {
+		t.Fatal("显式 scope 应允许单一产品同步事件")
+	}
+	if !redactableEventForScope(soloRedact, []string{productA}) {
+		t.Fatal("显式 scope 应允许单一产品可改写事件")
+	}
+
+	// 两个产品共同声明且都同步/可改写：无 scope 允许。
+	RegisterProductEvents(productA, []string{soloSync, soloRedact, sharedSync, sharedRedact}, []string{soloSync, sharedSync})
+	RegisterProductRedactable(productA, soloRedact, sharedRedact)
+	RegisterProductEvents(productB, []string{sharedSync, sharedRedact}, []string{sharedSync})
+	RegisterProductRedactable(productB, sharedRedact)
+	if !synchronousEventForScope(sharedSync, nil) {
+		t.Fatal("两个产品共同声明且都同步时，无 scope 应允许")
+	}
+	if !redactableEventForScope(sharedRedact, nil) {
+		t.Fatal("两个产品共同声明且都可改写时，无 scope 应允许")
+	}
+
+	// 两个产品共同声明，但只有 productA 同步/可改写：无 scope 必须拒绝。
+	RegisterProductEvents(productA, []string{soloSync, soloRedact, sharedSync, sharedRedact, mixed}, []string{soloSync, sharedSync, mixed})
+	RegisterProductRedactable(productA, soloRedact, sharedRedact, mixed)
+	RegisterProductEvents(productB, []string{sharedSync, sharedRedact, mixed}, []string{sharedSync})
+	RegisterProductRedactable(productB, sharedRedact)
+	if synchronousEventForScope(mixed, nil) {
+		t.Fatal("两个产品声明但仅一个同步时，无 scope 必须拒绝")
+	}
+	if redactableEventForScope(mixed, nil) {
+		t.Fatal("两个产品声明但仅一个可改写时，无 scope 必须拒绝")
+	}
+	if !synchronousEventForScope(mixed, []string{productA}) {
+		t.Fatal("显式 scope 应允许 productA 的同步事件")
+	}
+	if !redactableEventForScope(mixed, []string{productA}) {
+		t.Fatal("显式 scope 应允许 productA 的可改写事件")
 	}
 }
 
@@ -314,5 +403,13 @@ func TestKiloCatalogDoesNotLeakToOtherProducts(t *testing.T) {
 	}
 	if !redactableEventForProduct("claude-code", "PreToolUse") || !redactableEventForProduct("codex", "PreToolUse") {
 		t.Fatal("Kilo 注册不得影响既有产品的 PreToolUse 可改写声明")
+	}
+	// 这才是“不泄漏”真正要防的风险：Kilo 的事件集合与 Claude/Codex 不相交，
+	// 不得让既有的无 scope 共享策略在注册 Kilo 后失效。
+	if !synchronousEventForScope("PreToolUse", nil) {
+		t.Fatal("注册 Kilo 后，Claude Code/Codex 共享的 PreToolUse 无 scope 策略必须仍然有效")
+	}
+	if !redactableEventForScope("PreToolUse", nil) {
+		t.Fatal("注册 Kilo 后，Claude Code/Codex 共享的 PreToolUse 无 scope 改写必须仍然有效")
 	}
 }

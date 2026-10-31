@@ -380,8 +380,8 @@ spec:
 }
 
 func TestSyncEventRequiresExplicitProducts(t *testing.T) {
-	// PermissionRequest 只在 Codex 上可同步阻断；未限定 products 的策略适用于
-	// 所有已注册产品，因此必须拒绝，产品专属同步点要显式写 scope.products。
+	// PermissionRequest 只在 Codex 上可同步阻断且只被 Codex 声明；未限定 products
+	// 的策略只适用于声明该事件的产品，单一产品事件必须显式写 scope.products。
 	unscoped := `apiVersion: axivow/v1
 kind: RuntimePolicy
 spec:
@@ -399,10 +399,10 @@ spec:
 	if _, err := parsePolicy(t, scoped, "rev-1"); err != nil {
 		t.Fatalf("显式限定 products: [codex] 后应可解析: %v", err)
 	}
-	// 所有产品都验证过的同步点不受影响。
+	// Claude Code 与 Codex 共同声明且都验证过的同步点不受影响。
 	shared := strings.Replace(unscoped, "PermissionRequest", "PreToolUse", 1)
 	if _, err := parsePolicy(t, shared, "rev-1"); err != nil {
-		t.Fatalf("所有产品共有的同步控制点应可解析: %v", err)
+		t.Fatalf("Claude Code 与 Codex 共有的同步控制点应可解析: %v", err)
 	}
 }
 
