@@ -12,7 +12,6 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/codex"
-	"github.com/UzJu/Axivow/agent/internal/helper"
 )
 
 // fakeCodexVersion puts a stub `codex --version` first in PATH so version
@@ -178,7 +177,7 @@ func TestKiloUninstallResolvesHelperFromEventSpool(t *testing.T) {
 		Home:             home,
 		ExePath:          "/opt/axivow/axivow-agent",
 		AxivowConfigPath: configPath,
-		HelperStatePath:  helper.StatePath(spoolPath),
+		HelperStatePath:  filepath.Join(filepath.Dir(spoolPath), "helper.json"),
 	}); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
