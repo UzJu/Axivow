@@ -1,6 +1,6 @@
 # Kilo Code Hook 测试夹具
 
-本目录每个文件是一个 Kilo 插件发给 Axivow helper 的完整信封样例，对应 [`docs/architecture/kilocode-adapter-hooks.md`](../../../../../docs/architecture/kilocode-adapter-hooks.md) 第 3 节 `axivow.kilocode.plugin/v1`。字段名保持契约原文；值为可读的虚构数据，**不含真实凭据、真实路径或真实会话**。文中 `sk-test-FAKE...`、`AKIAFAKEEXAMPLE...`、`hunter2-example` 均为合成 secret，只用于验证 DLP。
+本目录每个文件是一个 Kilo 插件发给 Axivow helper 的完整信封样例，对应 [`docs/architecture/kilocode-adapter-hooks.md`](../../../../../docs/architecture/kilocode-adapter-hooks.md) 第 3 节 `axivow.kilocode.plugin/v1`。字段名保持契约原文；值为可读的虚构数据，**不含真实凭据、真实路径或真实会话**。文中 `AXIVOW-TEST-SECRET-ALPHA`、`sk-test-FAKE...`、`AKIAFAKEEXAMPLE...`、`hunter2-example` 均为合成 secret，只用于验证 DLP；`AXIVOW-TEST-SECRET-ALPHA` 不含数字，避免先被内置 `pii.phone` 命中而绕过自定义测试 detector。
 
 ## 1. 夹具清单与期望
 
@@ -9,7 +9,7 @@
 | 夹具 | 事件 | 期望 normalize 字段 | DLP 期望 | 期望决策 |
 | --- | --- | --- | --- | --- |
 | `plugin_loaded.json` | `plugin.loaded` | `plugin_version`、`surface`、`cwd` | 无 | 无（观察） |
-| `tool_before.json` | `tool.execute.before` | `tool_name`、`tool_input`、`tool_use_id`、`cwd`；原生 session | `tool_input.command` 中的 `sk-test-FAKE1234567890abcdef` 必须脱敏 | allow；另有 deny/redact 变体（§2） |
+| `tool_before.json` | `tool.execute.before` | `tool_name`、`tool_input`、`tool_use_id`、`cwd`；原生 session | `tool_input.command` 中的 `AXIVOW-TEST-SECRET-ALPHA` 必须脱敏 | allow；另有 deny/redact 变体（§2） |
 | `tool_after.json` | `tool.execute.after` | `tool_name`、`tool_input`、`tool_response`、`tool_use_id`、`cwd` | `tool_response.output` 中的 `sk-test-FAKE9999999999999999`、`hunter2-example` 必须脱敏 | allow；另有 redact 变体（§2） |
 | `chat_message.json` | `chat.message` | `prompt`（text parts 拼接）、`agent`、`model`、`message_id`、`attachments`、`cwd` | `prompt` 中的 `sk-test-FAKE-CHAT-000000000000` 必须脱敏；`parts[1].url` data URL 与附件正文必须丢弃；`attachments` 只保留 `type/count/size` | 无（观察） |
 | `command_before.json` | `command.execute.before` | `command`、`arguments`、`cwd` | `arguments` 中的 `sk-test-FAKE-CMD-000000000000` 必须脱敏 | 无（观察） |
