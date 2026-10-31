@@ -367,3 +367,25 @@ OpenClaw 只有两套 hook 系统：
 - 每个夹具是一份完整的桥接信封（schema v1），`event`/`ctx` 为脱敏后的真实字段或官方字段。
 - `README.md` 标注每个夹具的来源（实机/官方）与期望输出。
 - 夹具中的密钥、真实用户路径、会话正文必须替换为合成值；`sessionFile` 只保留路径形状。
+
+## 14. 验收记录（2026-10-31，测试虚拟机）
+
+环境：macOS 27.2 arm64，Node 26.13.0，OpenClaw 2026.10.9；Axivow Agent 以独立二进制运行，OpenClaw 通过本地 mock OpenAI provider 触发真实 agent turn。
+
+| 验证项 | 结果 |
+| --- | --- |
+| 安装 | `axivow-agent install --agent openclaw` 成功；插件文件写入 `openclaw-plugin/axivow-security`；配置补丁保留既有插件与 load path |
+| 卸载 | 只移除 `axivow-security` 的 allow/path/entry、插件目录与状态文件；其他插件与未知字段保留 |
+| 重装 | 幂等；配置与状态恢复 |
+| 阻断 | `before_tool_call` deny：工具调用失败（`failures=1`），spool 含 `AxivowPolicyDecision`（`execution_status=emitted_block`）与 `after_tool_call.details.status="blocked"` |
+| 放行 | Observe 策略下同一工具调用成功（`failures=0`），无策略决定记录 |
+| 事件链路 | `session_start`、`before_agent_run`、`llm_input`、`before_tool_call`、`after_tool_call`、`llm_output`、`agent_end` 均写入 spool；无 `AxivowHelperUnavailable` 缺口 |
+| 插件加载 | Gateway 重启后 `openclaw plugins list` 显示 `axivow-security` enabled |
+
+已覆盖的本轮修复：
+
+- 插件在调用子进程时传 `--no-helper`，避免重复尝试 helper 产生伪覆盖缺口。
+- `after_tool_call`、`llm_output`、`agent_end`、`session_end` 立即 flush 观察队列，保证回合结束前送达。
+
+仍未覆盖：`message_received`、`message_sent`、`before_compaction`、`after_compaction`、`subagent_spawned` 的实机触发；incognito 会话；Windows/Linux 实机。
+

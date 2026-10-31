@@ -30,6 +30,7 @@ const HOOKS = [
 ];
 
 const GATE_HOOKS = new Set(["before_tool_call", "before_agent_run"]);
+const FLUSH_NOW_HOOKS = new Set(["after_tool_call", "llm_output", "agent_end", "session_end"]);
 
 function loadBridge() {
   try {
@@ -129,6 +130,7 @@ function runHook(eventName, event, ctx) {
       "openclaw",
       "--event",
       eventName,
+      "--no-helper",
     ];
     const child = spawn(bridge.agentBinary, args, {
       stdio: ["pipe", "pipe", "ignore"],
@@ -220,6 +222,9 @@ export default definePluginEntry({
             return await decide(eventName, event, ctx);
           }
           observe(eventName, event, ctx);
+          if (FLUSH_NOW_HOOKS.has(eventName)) {
+            await flushObserve();
+          }
           return undefined;
         },
         { priority: 50, timeoutMs: bridge?.timeoutMs ?? DEFAULT_TIMEOUT_MS },
