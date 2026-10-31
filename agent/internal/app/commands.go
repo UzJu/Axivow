@@ -12,6 +12,7 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/platform"
+	"github.com/UzJu/Axivow/agent/internal/procinspect"
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
@@ -193,8 +194,15 @@ var killSwitchProductIDs = []string{"claude-code", "codex", "cursor"}
 // errUnknownKillProduct 表示控制命令或会话记录引用了未支持的 Agent 产品。
 var errUnknownKillProduct = errors.New("未知的 Agent 产品")
 
-// commandProduct 读取签名控制命令的可选 product 参数。缺省时返回空串，由调用方
-// 决定回退到内置产品列表或会话记录中的产品。
+// errSessionProductMismatch 表示控制命令指定的产品与会话记录的产品不一致。
+var errSessionProductMismatch = errors.New("会话记录产品与命令产品不一致")
+
+// commandProduct 读取控制命令的可选 product 参数。缺省时返回空串，由调用方决定
+// 回退到内置产品列表或会话记录中的产品。
+//
+// 信任边界：parameters 不在分离签名覆盖的字段内，但 agent↔backend 通道本身已
+// 认证；product 只能在内置三个匹配器之间收窄或转移终止目标，无法扩展到任意
+// 进程，因此这里不把 product 视为独立授权依据。
 func commandProduct(cmd *agentv1.ControlCommand) string {
 	params := cmd.GetParameters()
 	if params == nil {
@@ -203,38 +211,10 @@ func commandProduct(cmd *agentv1.ControlCommand) string {
 	return strings.TrimSpace(params.GetFields()["product"].GetStringValue())
 }
 
-// ProcessMatcherFor 返回给定产品的进程匹配器。未知产品返回 nil：Kill Switch 绝不
-// 对未支持的产品退化为“匹配所有进程”。
+// ProcessMatcherFor 返回给定产品的进程匹配器；产品匹配实现位于 procinspect。
+// 未知产品返回 nil：Kill Switch 绝不对未支持的产品退化为“匹配所有进程”。
 func ProcessMatcherFor(product string) func(platform.Process) bool {
-	switch product {
-	case "claude-code":
-		return func(p platform.Process) bool {
-			return strings.Contains(strings.ToLower(processBaseName(p)), "claude")
-		}
-	case "codex":
-		return func(p platform.Process) bool {
-			return strings.Contains(strings.ToLower(processBaseName(p)), "codex")
-		}
-	case "cursor":
-		return func(p platform.Process) bool {
-			base := processBaseName(p)
-			return strings.Contains(base, "Cursor") || strings.Contains(strings.ToLower(base), "cursor-agent")
-		}
-	default:
-		return nil
-	}
-}
-
-// processBaseName 优先使用可执行文件 basename；不可用时退回进程名。
-func processBaseName(p platform.Process) string {
-	base := ""
-	if p.Executable != "" {
-		base = filepath.Base(p.Executable)
-	}
-	if base == "" || base == "." {
-		base = p.Name
-	}
-	return base
+	return procinspect.MatcherFor(product)
 }
 
 func unknownKillProductError(product string) error {
@@ -261,23 +241,26 @@ func matchersForProducts(products []string) ([]func(platform.Process) bool, erro
 // killManagedProcesses 终止端点级 Kill Switch 可见的 Agent 进程。products 为空时
 // 覆盖全部内置产品；显式列表只覆盖指定产品。
 func (a *App) killManagedProcesses(products []string) (int, error) {
-	if _, err := matchersForProducts(products); err != nil {
-		return 0, err
-	}
-	procs, err := newProbe().EnumerateProcesses(context.Background())
-	if err != nil {
-		return 0, err
-	}
-	return a.killProcessesForProducts(procs, products, terminatePID)
+	return a.killManagedProcessesWith(products, newProbe().EnumerateProcesses, terminatePID)
 }
 
-// killProcessesForProducts 是端点级终止的可测试核心：只终止 PID > 1、非 Agent
-// 自身且匹配任一产品匹配器的进程。
-func (a *App) killProcessesForProducts(procs []platform.Process, products []string, terminate func(int) error) (int, error) {
+// killManagedProcessesWith 是可测试的端点级包装：产品校验先于进程枚举，未知
+// 产品不会触发任何枚举或终止。
+func (a *App) killManagedProcessesWith(products []string, enumerate func(context.Context) ([]platform.Process, error), terminate func(int) error) (int, error) {
 	matchers, err := matchersForProducts(products)
 	if err != nil {
 		return 0, err
 	}
+	procs, err := enumerate(context.Background())
+	if err != nil {
+		return 0, err
+	}
+	return a.killProcessesForProducts(procs, matchers, terminate)
+}
+
+// killProcessesForProducts 是端点级终止的可测试核心：只终止 PID > 1、非 Agent
+// 自身且匹配任一产品匹配器的进程。
+func (a *App) killProcessesForProducts(procs []platform.Process, matchers []func(platform.Process) bool, terminate func(int) error) (int, error) {
 	self := os.Getpid()
 	terminated := 0
 	for _, p := range procs {
@@ -304,7 +287,8 @@ func (a *App) killProcessesForProducts(procs []platform.Process, products []stri
 }
 
 // killSessionProcess 终止某个原生会话记录的产品进程。product 为空时使用会话
-// 记录中的产品；记录必须新鲜，且 PID 仍属于该产品的可执行文件。
+// 记录中的产品；带产品时必须与记录一致，否则跳过并报告不一致。记录必须新鲜，
+// 且 PID 仍属于记录产品的可执行文件。
 func (a *App) killSessionProcess(product, sessionID string) (int, error) {
 	if sessionID == "" {
 		return 0, errors.New("缺少会话 ID")
@@ -319,18 +303,15 @@ func (a *App) killSessionProcess(product, sessionID string) (int, error) {
 	return a.killSessionFromProcs(product, sessionID, procs, terminatePID)
 }
 
-// killSessionFromProcs 是会话级终止的可测试核心。每个会话记录都按产品与 PID
-// 双重校验，PID 已被其他进程复用时不会终止。
+// killSessionFromProcs 是会话级终止的可测试核心。会话记录自身的产品是唯一
+// 匹配依据：命令携带的产品只用于一致性校验，不一致时不终止并返回明确错误；
+// PID 已被其他进程复用时同样不会终止。
 func (a *App) killSessionFromProcs(requestedProduct, sessionID string, procs []platform.Process, terminate func(int) error) (int, error) {
 	if sessionID == "" {
 		return 0, errors.New("缺少会话 ID")
 	}
-	var requestedMatch func(platform.Process) bool
-	if requestedProduct != "" {
-		requestedMatch = ProcessMatcherFor(requestedProduct)
-		if requestedMatch == nil {
-			return 0, unknownKillProductError(requestedProduct)
-		}
+	if requestedProduct != "" && ProcessMatcherFor(requestedProduct) == nil {
+		return 0, unknownKillProductError(requestedProduct)
 	}
 	byPID := make(map[int]platform.Process, len(procs))
 	for _, p := range procs {
@@ -346,15 +327,18 @@ func (a *App) killSessionFromProcs(requestedProduct, sessionID string, procs []p
 		if time.Since(rec.ObservedAt) > 10*time.Minute {
 			continue
 		}
+		match := ProcessMatcherFor(rec.Product)
+		if match == nil {
+			return 0, fmt.Errorf("会话记录：%w", unknownKillProductError(rec.Product))
+		}
+		if requestedProduct != "" && requestedProduct != rec.Product {
+			return 0, fmt.Errorf("%w：记录 %q，命令 %q", errSessionProductMismatch, rec.Product, requestedProduct)
+		}
 		p, ok := byPID[rec.PID]
 		if !ok || killed[rec.PID] {
 			continue
 		}
-		match := requestedMatch
-		if match == nil {
-			match = ProcessMatcherFor(rec.Product)
-		}
-		if match == nil || !match(p) {
+		if !match(p) {
 			continue
 		}
 		if err := terminate(rec.PID); err != nil {
