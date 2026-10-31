@@ -55,11 +55,23 @@ var codexEvents = []string{
 // codexSynchronousEvents 是 Codex 上已验证可同步阻断的控制点。
 var codexSynchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"}
 
+// workbuddyEvents 是首版注册的官方事件（契约 §2）。
+var workbuddyEvents = []string{
+	"SessionStart", "SessionEnd", "SubagentStart", "SubagentStop",
+	"UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest",
+	"Notification", "Stop", "PreCompact", "PostCompact",
+}
+
+// workbuddySynchronousEvents 只有官方文档与社区实测都确认可同步阻断的控制点。
+var workbuddySynchronousEvents = []string{"PreToolUse", "UserPromptSubmit"}
+
 func init() {
 	RegisterProductEvents("claude-code", claudeCodeEvents, claudeCodeSynchronousEvents)
 	RegisterProductEvents("codex", codexEvents, codexSynchronousEvents)
+	RegisterProductEvents("workbuddy", workbuddyEvents, workbuddySynchronousEvents)
 	RegisterProductRedactable("claude-code", "PreToolUse")
 	RegisterProductRedactable("codex", "PreToolUse")
+	RegisterProductRedactable("workbuddy", "PreToolUse")
 }
 
 // RegisterProductEvents registers or replaces a product's event catalog. Adding

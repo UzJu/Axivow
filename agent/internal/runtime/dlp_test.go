@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -282,6 +283,28 @@ func TestScrubFieldsWithForAppliesPolicyDetectorsPerProduct(t *testing.T) {
 	wrapped := ScrubFieldsWith(set, map[string]any{"prompt": "员工 EMP-000123"})
 	if !reflect.DeepEqual(wrapped.Coverage, claude.Coverage) {
 		t.Fatal("ScrubFieldsWith 应等价于 ScrubFieldsWithFor(claude-code)")
+	}
+}
+
+func TestKnownFieldNamesForWorkBuddy(t *testing.T) {
+	names := KnownFieldNamesFor("workbuddy")
+	if !slices.Contains(names, "tool_input") || !slices.Contains(names, "generation_id") {
+		t.Fatalf("unexpected field names: %v", names)
+	}
+}
+
+// TestWorkBuddyKnownFieldNamesMatchAdapterContract 固定字段表与
+// agent/internal/adapter/workbuddy/hook.go 的 KnownFieldNames 逐项、逐序一致。
+func TestWorkBuddyKnownFieldNamesMatchAdapterContract(t *testing.T) {
+	want := []string{
+		"prompt", "tool_name", "tool_use_id", "call_id", "tool_input", "tool_response",
+		"cwd", "permission_mode", "generation_id", "model", "client", "version",
+		"source", "reason", "trigger", "custom_instructions", "compact_summary",
+		"notification_type", "message", "agent_id", "agent_type",
+		"stop_hook_active", "last_assistant_message",
+	}
+	if got := KnownFieldNamesFor("workbuddy"); !slices.Equal(got, want) {
+		t.Fatalf("WorkBuddy 字段表应与 adapter 逐项、逐序一致:\n得到 %v\n期望 %v", got, want)
 	}
 }
 

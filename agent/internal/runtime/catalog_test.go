@@ -154,7 +154,7 @@ func TestRegisterProductRedactableReplaces(t *testing.T) {
 func TestRedactableEventForAllProducts(t *testing.T) {
 	// 与同步判定对称：未限定 products 时要求所有已注册产品都可改写。
 	if !redactableEventForAllProducts("PreToolUse") {
-		t.Fatal("两个产品都只有 PreToolUse 可改写，共享策略应允许")
+		t.Fatal("各产品都只有 PreToolUse 可改写，共享策略应允许")
 	}
 	for _, name := range []string{"PostToolUse", "PermissionRequest", "UserPromptSubmit", ""} {
 		if redactableEventForAllProducts(name) {
@@ -172,10 +172,31 @@ func TestRedactableEventForAllProducts(t *testing.T) {
 	}
 }
 
+func TestWorkBuddyCatalogRegistersSynchronousPoints(t *testing.T) {
+	if !synchronousEventForProduct("workbuddy", "PreToolUse") {
+		t.Fatal("PreToolUse must be synchronous for workbuddy")
+	}
+	if !synchronousEventForProduct("workbuddy", "UserPromptSubmit") {
+		t.Fatal("UserPromptSubmit must be synchronous for workbuddy")
+	}
+	if synchronousEventForProduct("workbuddy", "Stop") {
+		t.Fatal("Stop must not be synchronous for workbuddy")
+	}
+}
+
+func TestWorkBuddyRedactableOnlyPreToolUse(t *testing.T) {
+	if !redactableEventForProduct("workbuddy", "PreToolUse") {
+		t.Fatal("PreToolUse must be redactable")
+	}
+	if redactableEventForProduct("workbuddy", "PostToolUse") {
+		t.Fatal("PostToolUse must not be redactable")
+	}
+}
+
 func TestSynchronousScopeTieBreak(t *testing.T) {
 	// 空 products 要求事件在所有已注册产品上都是同步点。
 	if !synchronousEventForScope("PreToolUse", nil) {
-		t.Fatal("PreToolUse 在两个产品上都是同步点，未限定 products 时应允许")
+		t.Fatal("PreToolUse 在所有已注册产品上都是同步点，未限定 products 时应允许")
 	}
 	if synchronousEventForScope("PermissionRequest", nil) {
 		t.Fatal("PermissionRequest 只在 Codex 上是同步点，未限定 products 时应拒绝")
