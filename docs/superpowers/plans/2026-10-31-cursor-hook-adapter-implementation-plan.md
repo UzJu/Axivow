@@ -368,7 +368,7 @@ integrations:
   - 线上映射：`pending_review` 不在 proto 能力枚举中，`toProtoCapabilities` 必须映射为 `CAPABILITY_STATE_UNKNOWN` 并在 reason 中写明“等待首个 Cursor hook 事件”；不新增 proto 枚举值（避免共享契约变更）。
   - `hook:enforce:<event>`（7 个）：actions `observe`、`block`；`preToolUse` 另加 `redact`；`ask` 标 `unsupported`
   - `hook:observe:<event>`（其余 14 个）：`observe`
-  - `hook:surface:desktop`：`supported`；`hook:surface:cli`：`unknown`（逐事件实机确认前）；`hook:surface:cloud`：`unsupported`
+  - `hook:surface:desktop` / `hook:surface:cli`：`unknown`（逐表面实机确认前，不把 CLI 能力外推）；`hook:surface:cloud`：`unsupported`（官方说明云代理无用户级 hooks 与 session 事件）
   - `hook:conflict:third_party_import`：`supported`（已防护）/`unknown`（无法判断）
   - `hook:fail_closed`：`on`/`off` 的 reason 文本
 
