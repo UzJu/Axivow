@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/UzJu/Axivow/backend/internal/policy"
@@ -22,12 +23,25 @@ func TestPolicyPublishAndRollback(t *testing.T) {
 	orgID := "00000000-0000-4000-8000-000000000001"
 	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
 
-	pol, err := store.CreatePolicy(ctx, orgID, "redact-outbound-secrets")
+	pol, err := store.CreatePolicy(ctx, orgID, "redact-outbound-secrets", policy.CategoryRuntime)
 	if err != nil {
 		t.Fatalf("CreatePolicy: %v", err)
 	}
 	if pol.Status != policy.StatusDraft {
 		t.Fatalf("初始状态 = %q，期望 draft", pol.Status)
+	}
+	if pol.Category != policy.CategoryRuntime {
+		t.Fatalf("默认分类 = %q，期望 runtime", pol.Category)
+	}
+	byCategory, err := store.GetPolicyByCategory(ctx, orgID, policy.CategoryRuntime)
+	if err != nil {
+		t.Fatalf("GetPolicyByCategory: %v", err)
+	}
+	if byCategory.ID != pol.ID {
+		t.Fatalf("按分类查询返回 %s，期望 %s", byCategory.ID, pol.ID)
+	}
+	if _, err := store.GetPolicyByCategory(ctx, orgID, policy.CategorySensitiveData); !errors.Is(err, policy.ErrNotFound) {
+		t.Fatalf("不存在的分类应返回 ErrNotFound，实际 %v", err)
 	}
 
 	rev, err := store.UpsertRevision(ctx, orgID, pol.ID, 1, samplePolicyYAML, "hash-1")

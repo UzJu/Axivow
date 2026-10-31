@@ -1,0 +1,258 @@
+# Codex CLI Hook Adapter 契约
+
+- 状态：契约基线，Task 1 冻结
+- 日期：2026-10-31
+- 范围：Axivow Endpoint Agent 的 `codex` adapter 接入 OpenAI Codex CLI hooks 的事件目录、stdin 字段、输出契约、失败语义、信任模型与版本门槛。
+- 上游事实来源：[Codex hooks 官方文档](https://learn.chatgpt.com/docs/hooks)、`codex-rs/hooks` 源码、`codex-rs/config/src/hook_config.rs`。
+- 测试夹具：`agent/internal/adapter/codex/testdata/hooks/`（字段表与 golden 输出见同目录 `README.md`）。
+
+本文档是后续 Codex hook 实现（解析、normalize、决策输出、安装、能力上报、端到端验收）的共同契约。实现与本文档不一致时，先修改本文档并说明理由，不在代码中静默偏离。
+
+## 1. 版本门槛与运行表面
+
+| 项 | 结论 | 依据 |
+| --- | --- | --- |
+| hooks 内部实现首次出现 | `0.99.0`，仅内部实现，不作为可用门槛 | release `rust-v0.99.0`（release notes #9691） |
+| experimental hooks engine | `0.114.0`，仅支持 `SessionStart`/`Stop` | release `rust-v0.114.0` |
+| hooks 正式 stable | `0.124.0`，支持 `config.toml` 内联、`requirements.toml`、MCP、`apply_patch`、长时 Bash | release `rust-v0.124.0`（“Hooks are now stable”） |
+| `codex exec` 的 hook trust/exec 修复 | `0.141.0` | release `rust-v0.141.0`（release notes #26434） |
+| hooks 可用性 | Stable，默认开启；`[features].hooks=false` 可关闭，`codex_hooks` 为废弃别名 | 官方文档、`codex-rs/features/src/lib.rs` |
+| 运行表面 | CLI 已核实；IDE/Desktop/VS Code 官方 hooks 文档未列出，标 `unknown`；Cloud/Work 编排禁用 command hook | 官方文档 |
+| Unix 执行 | 通过 `SHELL`（默认 `/bin/sh`）执行 | `codex-rs/hooks/src/engine/command_runner.rs` |
+| Windows 执行 | 通过 `COMSPEC`（默认 `cmd.exe`）以 `/C` 执行 | 同上 |
+
+能力上报规则：
+
+- 版本 `< 0.124.0` 或无法探测：`hook:runtime`、`hook:install` 均为 `unsupported` / `unknown`，不写 `hooks.json`。
+- `0.124.0 ≤ 版本 < 0.141.0`：CLI 交互表面按逐事件能力表上报；`codex exec` 表面因 trust/exec 路径未修复，标 `unknown`，不宣称可阻断。
+- 版本 `≥ 0.141.0`：CLI 交互与 `codex exec` 均可用，按逐事件能力表上报；收到首个 hook 事件前 `hook:runtime` 保持 `pending_review`。
+- 表面无法区分 CLI/Desktop/IDE 时返回 `unknown`；不得以 CLI 能力代表其他表面。
+
+## 2. 事件目录
+
+只注册官方文档列出的 12 个事件。事件名使用官方 PascalCase，作为 `hooks.json` 的事件键和 `hook_event_name` 的取值。
+
+| 事件 | matcher | Axivow 控制点 | 可阻断 | 可改写输入 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| `SessionStart` | `source` | Observe | 否 | 否 | 会话启动/恢复/清理/压缩/分叉 |
+| `SessionEnd` | `reason` | Observe | 否 | 否 | 短超时（默认 1s，上限 3s） |
+| `SubagentStart` | `agent_type` | Observe | 否 | 否 | 子 Agent 启动 |
+| `SubagentStop` | `agent_type` | Observe | 否 | 否 | Codex 支持 `decision:"block"` 请求继续，Agent 不使用 |
+| `PreToolUse` | `tool_name` | 同步 | 是 | 是 | `permissionDecision:"deny"` 或 `allow`+`updatedInput` |
+| `PermissionRequest` | `tool_name` | 同步 | 是 | 否 | `decision.behavior:"deny"`；`allow` 会跳过 Codex 审批 |
+| `PostToolUse` | `tool_name` | Observe | 否 | 否 | `decision:"block"` 只替换工具结果，不撤销副作用 |
+| `PreCompact` | `trigger` | Observe | 否 | 否 | 压缩前 |
+| `PostCompact` | `trigger` | Observe | 否 | 否 | 压缩后 |
+| `UserPromptSubmit` | 无（忽略） | 同步 | 是 | 否 | `decision:"block"` |
+| `Stop` | 无（忽略） | Observe | 否 | 否 | Codex 支持 `decision:"block"` 继续，Agent 不使用 |
+| `Interrupt` | 无（忽略） | Observe | 否 | 否 | 短超时（默认 1s，上限 3s） |
+
+源码另含但官方未文档化的两个事件：
+
+| 事件 | 处理 |
+| --- | --- |
+| `PreModelRequest` | experimental、未文档化：不注册；只在能力表出现，能力状态使用现有枚举 `unknown`，reason 注明 experimental（未文档化） |
+| `PostModelRequest` | experimental、未文档化：不注册；只在能力表出现，能力状态使用现有枚举 `unknown`，reason 注明 experimental（未文档化） |
+
+这两个事件统一标注 `experimental`；“12 + 2”只描述能力表的可见性：事件目录、策略事件名校验、安装条目都只接受上表 12 个官方事件。策略引用 `PreModelRequest`/`PostModelRequest` 必须得到明确的“未支持事件”解析错误，不得被静默忽略。
+
+## 3. matcher 语义
+
+- 只有 9 个事件支持 matcher：`SessionStart`、`SessionEnd`、`SubagentStart`、`SubagentStop`、`PreToolUse`、`PermissionRequest`、`PostToolUse`、`PreCompact`、`PostCompact`。
+- `UserPromptSubmit`、`Stop`、`Interrupt` 忽略 matcher；写入 matcher 不生效，也不报错。
+- 省略 `matcher`、写 `"*"` 或写 `""` 都匹配该事件的全部发生。
+- matcher 是正则表达式，按事件语义匹配对应字段：
+  - 工具事件匹配 `tool_name`；`apply_patch` 可额外用 `Edit`/`Write` 别名匹配，但事件里的 `tool_name` 恒为 `apply_patch`。Axivow 的 Bash/`apply_patch` 判定必须看事件里的 `tool_name`，不能看 matcher 别名。
+  - `SessionStart` 匹配 `source`；`SessionEnd` 匹配 `reason`（当前只有 `other`）；`SubagentStart`/`SubagentStop` 匹配 `agent_type`；`PreCompact`/`PostCompact` 匹配 `trigger`（`manual`/`auto`）。
+- 同事件多个 hook 组并发启动，彼此无法阻止或排序；Axivow 只承诺自身输出的决策生效。
+
+`hooks.json` 采用 `#[serde(deny_unknown_fields)]`，只允许顶层 `description` 与 `hooks`，组对象只允许 `matcher` 与 `hooks`，handler 只允许 `type`、`command`、`commandWindows`、`timeout`。Axivow 不得写入任何自定义元数据；所有权标记使用命令参数 `--managed-by axivow`。
+
+## 4. stdin 字段
+
+### 4.1 公共字段
+
+Codex 向每个 command hook 的 stdin 写一个 JSON 对象。公共字段如下；`turn_id` 与 `permission_mode` 按官方文档只出现在部分事件中，解析端必须容忍缺失。
+
+| 字段 | 类型 | 必填 | 进入 `RuntimeEvent.Fields` | 进入 `KnownFieldNamesFor("codex")` | 处理 |
+| --- | --- | --- | --- | --- | --- |
+| `session_id` | string | 必填 | 否 | 否 | 映射 `NativeSessionID` |
+| `transcript_path` | string | 必填 | 否 | 否 | **不读取文件内容**；不作为字段上传 |
+| `cwd` | string | 必填 | 是 | 是 | 当前工作目录 |
+| `hook_event_name` | string | 必填 | 否 | 否 | 映射 `NativeEventName`，取值同事件目录 |
+| `model` | string | 必填 | 是 | 是 | 当前模型标识 |
+| `turn_id` | string | 可选 | 是 | 是 | 缺省时按事件序配对并标 `unknown` |
+| `permission_mode` | string | 可选 | 是 | 是 | 官方只为 9 个事件列出；缺失时按“需要审批”处理，不默认 bypass |
+
+`permission_mode` 的已知取值至少包括 `default`、`acceptEdits`、`bypassPermissions`。Axivow 只在 `acceptEdits`/`bypassPermissions` 下允许 `PreToolUse` 的 `redact` 走 `allow`；其他值或缺失一律降级为 `deny`。
+
+### 4.2 事件附加字段
+
+| 事件 | 字段 | 类型 | 必填 | 进入 `Fields` | 进入 `KnownFieldNamesFor` | 处理 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `SessionStart` | `source` | string | 必填 | 是 | 是 | `startup`/`resume`/`clear`/`compact`/`fork` |
+| `SessionEnd` | `reason` | string | 必填 | 是 | 是 | 当前只有 `other` |
+| `SubagentStart` | `agent_id` | string | 必填 | 是 | 是 | 映射 `NativeAgentID` |
+| `SubagentStart` | `agent_type` | string | 必填 | 是 | 是 | 子 Agent 类型 |
+| `SubagentStop` | `agent_id` | string | 必填 | 是 | 是 | 映射 `NativeAgentID` |
+| `SubagentStop` | `agent_type` | string | 必填 | 是 | 是 | 子 Agent 类型 |
+| `SubagentStop` | `agent_transcript_path` | string | 必填 | 否 | 否 | **不读取文件内容**；不作为字段上传 |
+| `SubagentStop` | `stop_hook_active` | bool | 必填 | 是 | 是 | 防止 Stop hook 递归 |
+| `SubagentStop` | `last_assistant_message` | string | 必填 | 是 | 是 | 子 Agent 最后一条助手消息 |
+| `PreToolUse` | `tool_name` | string | 必填 | 是 | 是 | Bash/`apply_patch`/MCP 工具名 |
+| `PreToolUse` | `tool_use_id` | string | 必填 | 是 | 是 | 映射 `NativeToolID` |
+| `PreToolUse` | `tool_input` | object | 必填 | 是 | 是 | 原始 JSON；Bash/`apply_patch` 的 `command` 必须为 string 才可改写 |
+| `PermissionRequest` | `tool_name` | string | 必填 | 是 | 是 | 无 `tool_use_id` |
+| `PermissionRequest` | `tool_input` | object | 必填 | 是 | 是 | 可含 `tool_input.description`，按可选处理 |
+| `PostToolUse` | `tool_name` | string | 必填 | 是 | 是 | 工具名 |
+| `PostToolUse` | `tool_use_id` | string | 必填 | 是 | 是 | 与 `PreToolUse` 配对 |
+| `PostToolUse` | `tool_input` | object | 必填 | 是 | 是 | 原始输入 |
+| `PostToolUse` | `tool_response` | object | 必填 | 是 | 是 | 工具结果；仅观察，不改写 |
+| `PreCompact` | `trigger` | string | 必填 | 是 | 是 | `manual`/`auto` |
+| `PostCompact` | `trigger` | string | 必填 | 是 | 是 | `manual`/`auto` |
+| `UserPromptSubmit` | `prompt` | string | 必填 | 是 | 是 | 用户输入 |
+| `Stop` | `stop_hook_active` | bool | 必填 | 是 | 是 | 防止 Stop hook 递归 |
+| `Stop` | `last_assistant_message` | string | 必填 | 是 | 是 | 最后一条助手消息 |
+| `Interrupt` | 无 | — | — | — | — | 只有公共字段 |
+
+### 4.3 `KnownFieldNamesFor("codex")`
+
+实现必须返回且仅返回 normalize 实际会产生的字段，避免出现永远 `not_observed` 的伪覆盖项：
+
+```text
+prompt, tool_name, tool_use_id, tool_input, tool_response, cwd, model,
+permission_mode, turn_id, source, reason, trigger, agent_id, agent_type,
+stop_hook_active, last_assistant_message
+```
+
+`session_id`、`hook_event_name` 映射到原生 ID/事件名；`transcript_path`、`agent_transcript_path` 不进入字段表、不读取内容、不承诺检查，覆盖状态不得标为 `observed`。未知字段不静默丢弃：原始 JSON 仍进入 `RuntimeEvent.Raw`（脱敏后），解析端对未知顶层字段保留原值。
+
+## 5. 输出契约
+
+Hook 进程向 stdout 写一个 JSON 对象；stdout 为空表示“无意见/放行”。只有显式 deny/block 或退出码 2 才阻断。Axivow adapter 统一使用退出码 0 + JSON，不使用退出码 2。
+
+### 5.1 逐事件 golden
+
+| 事件 | 策略结果 | stdout |
+| --- | --- | --- |
+| `PreToolUse` | allow / 无规则 | 空输出 |
+| `PreToolUse` | deny | `hookSpecificOutput.permissionDecision:"deny"` + `permissionDecisionReason` |
+| `PreToolUse` | redact，`permission_mode` 为 `acceptEdits`/`bypassPermissions`，且 `updatedInput` 合法 | `permissionDecision:"allow"` + `updatedInput` |
+| `PreToolUse` | redact，但 `permission_mode` 需要审批 | `permissionDecision:"deny"`，reason“需要审批，无法自动改写” |
+| `PreToolUse` | redact，但 Bash/`apply_patch` 缺 string `command`，或其他工具 `tool_input` 非对象 | `permissionDecision:"deny"`，reason 说明无法安全改写 |
+| `PermissionRequest` | deny | `hookSpecificOutput.decision.behavior:"deny"` + 可选 `message` |
+| `PermissionRequest` | 其他 | 空输出（走 Codex 正常审批） |
+| `UserPromptSubmit` | deny | `decision:"block"` + `reason` |
+| 其他事件 | 任意 | 空输出（Observe） |
+
+精确结构：
+
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "<policy reason>"
+  }
+}
+```
+
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "allow",
+    "updatedInput": {
+      "command": "grep -rn 'sk-[已脱敏:api_key]' src/"
+    }
+  }
+}
+```
+
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PermissionRequest",
+    "decision": {
+      "behavior": "deny",
+      "message": "<policy reason>"
+    }
+  }
+}
+```
+
+```json
+{
+  "decision": "block",
+  "reason": "<policy reason>"
+}
+```
+
+`updatedInput` 规则：
+
+- `tool_name` 为 `Bash` 或 `apply_patch` 时，`updatedInput.command` 必须是 string；缺失或非 string 一律 deny，不输出部分改写。
+- MCP 与其他本地函数工具，`updatedInput` 是替换后的参数对象；`tool_input` 非对象时 deny。
+- `redact` 只有在能生成合法 `updatedInput` 时才输出 allow；序列化失败显式 deny，不静默放行。
+- `PreToolUse` 的 `allow` 会跳过 Codex 正常审批；`redact` 仅在上表允许的模式下使用。
+- 官方 allow 示例只包含 `permissionDecision` 与 `updatedInput`；`permissionDecisionReason` 对 allow 不是官方示例字段，也不是契约要求，实现可省略。
+
+### 5.2 不使用的输出能力
+
+以下“不支持”结论来自[官方 hooks 文档](https://learn.chatgpt.com/docs/hooks)（2026-10-31 查阅）：
+
+- `PermissionRequest` 的 `decision.behavior:"allow"` 会绕过审批，Agent P0 不输出。
+- `PostToolUse`、`Stop`、`SubagentStop` 的 `decision:"block"` 不用于 DLP 改写或阻断；Agent 对这三个事件输出空。
+- `PreToolUse` 的 legacy `decision:"block"` 不输出，统一使用 `hookSpecificOutput.permissionDecision`。
+- `PreToolUse` 的 `permissionDecision:"ask"`、`decision:"approve"`、`continue:false`、`stopReason`、`suppressOutput` 官方标为不支持且失败，Agent 不输出。
+- `PermissionRequest` 的 `updatedInput`、`updatedPermissions`、`interrupt` 官方标为 fail closed，Agent 不输出。
+
+### 5.3 执行状态
+
+Codex 不返回“策略已生效”确认。spool 中的 `execution_status` 只能使用 `emitted_deny`、`emitted_redact`、`would_block`、`not_applied`，不得使用 `enforced`，平台层不得把它显示为“已确认阻断”。
+
+## 6. 失败语义
+
+- 超时、进程崩溃、stdout 非法 JSON、非 0 退出（除约定阻断的退出码 2）：Codex **fail-open**，继续原操作。
+- 输入超过 1 MiB、JSON 无法解析：adapter 丢弃原载荷、写 coverage gap、stdout 为空并返回诊断错误；不得把未检查内容上报。
+- 默认超时 600s；`SessionEnd`、`Interrupt` 默认 1s、上限 3s。Axivow 配置为 `hook_timeout_seconds`（1–120，默认 10）与 `hook_timeout_short_seconds`（1–3，默认 3）。
+- 同事件多 hook 并发：Axivow 的 deny 与用户 hook 结果不可预期；只承诺自身输出生效。
+- 未信任、被托管策略禁用、版本不足、hook 被跳过：记录 `not_applied`/coverage gap，不产生“已阻断”结论。
+
+## 7. 信任模型
+
+1. **安装载体**：`$CODEX_HOME/hooks.json`；与 `config.toml` 内联 `[hooks]`、仓库 `.codex/`、插件、`requirements.toml` managed hooks 多层合并，不是覆盖。
+2. **严格 schema**：`hooks.json` 使用 `deny_unknown_fields`，只允许 `description` 与 `hooks`；Axivow 只增量管理带 `--managed-by axivow` 的 handler，保留用户条目、`description` 与顺序，不写入任何未知字段，写入加锁、备份、原子替换，卸载不删除整个文件。
+3. **用户级信任**：信任状态在 `$CODEX_HOME/config.toml` 的 `[hooks.state."<hooks.json 路径>:<event_key>:<group>:<handler>"]`，含 `trusted_hash` 与 `enabled`。`event_key` 为 snake_case（如 `pre_tool_use`）。Axivow 只读该状态，绝不写 `trusted_hash`，也不自动执行 `/hooks` 信任。
+4. **信任四态**：无 state 条目或 `trusted_hash` 为空 → `untrusted`；存在且命令指纹未变 → `trusted`；安装后命令或定义变化 → `modified`；`config.toml` 不可读 → `unknown`。安装或升级改变定义 hash 后必须回到 `pending_review`。
+5. **托管策略**：读取 `requirements.toml`（Unix `/etc/codex/requirements.toml`；Windows `%ProgramData%\OpenAI\Codex\requirements.toml`；legacy `/etc/codex/managed_config.toml`；macOS 另支持 MDM managed preferences）。`allow_managed_hooks_only=true` 或 `[features].hooks=false` 时拒绝安装并报告原因。
+6. **不使用的绕过**：`--dangerously-bypass-hook-trust` 不作为默认，不写入配置。
+
+## 8. 已核实事实与仍需实机确认
+
+已核实（2026-10-31）：
+
+1. 官方事件 12 个，事件名与第 2 节一致；`PreModelRequest`/`PostModelRequest` 只存在于源码。
+2. 公共 stdin 字段为 `session_id`、`transcript_path`、`cwd`、`hook_event_name`、`model`；`turn_id`、`permission_mode` 按事件出现。
+3. 9 个事件支持 matcher；`UserPromptSubmit`、`Stop`、`Interrupt` 忽略 matcher。
+4. `hooks.json` 为 `deny_unknown_fields`，只接受 `description` 与 `hooks`。
+5. 用户级信任状态位于 `config.toml [hooks.state]`，key 为 `<hooks.json 路径>:<event_key>:<group>:<handler>`。
+6. Unix 通过 `SHELL`（默认 `/bin/sh`）、Windows 通过 `COMSPEC`（默认 `cmd.exe`）以 `/C` 执行。
+7. `Bash` 与 `apply_patch` 读取 `tool_input.command`。
+8. `0.99.0` 只是内部 hooks 实现（#9691）；`0.114.0` 为仅支持 `SessionStart`/`Stop` 的 experimental engine；`0.124.0` 起 hooks 正式 stable；`codex exec` 的 trust/exec 修复在 `0.141.0`（#26434）。
+
+仍需实机确认：
+
+1. Codex Desktop/IDE/VS Code 实际触发的事件集合是否与 CLI 一致；不一致时逐事件标 `unknown`。
+2. `PermissionRequest.tool_input.description` 是否在所有工具上存在；按可选字段处理。
+3. 实机 stdin 是否始终携带 `turn_id`/`permission_mode`；夹具按契约全集写入，解析端必须容忍缺失。
+
+## 9. 夹具约定
+
+`agent/internal/adapter/codex/testdata/hooks/` 下每个官方事件一个 JSON 文件，文件名使用 snake_case。夹具是合成数据，用于 Task 4/5/10 的解析、决策与端到端测试；字段名保持官方原文，值为可读的虚构内容，不含真实凭据。字段必填/可选表与逐夹具 golden 输出见同目录 `README.md`。
+
+## 10. 参考
+
+- [Codex hooks 官方文档](https://learn.chatgpt.com/docs/hooks)
+- Codex 源码：`codex-rs/hooks/src/lib.rs`、`codex-rs/hooks/src/engine/command_runner.rs`、`codex-rs/config/src/hook_config.rs`
+- [Agent 分发与 hooks 设计](agent-distribution-and-hooks.md) §6
+- [Codex hook adapter 实施计划](../superpowers/plans/2026-10-31-codex-hook-adapter-implementation-plan.md)

@@ -20,6 +20,7 @@ type Options struct {
 	Identity                   identity.Store
 	Inventory                  inventory.Store
 	Assets                     inventory.AssetStore
+	ModelUsage                 inventory.ModelUsageStore
 	Policies                   policy.Store
 	Runtime                    runtime.Store
 	Assessments                assessment.Store
@@ -44,6 +45,7 @@ type server struct {
 	identity                   identity.Store
 	inventory                  inventory.Store
 	assets                     inventory.AssetStore
+	modelUsage                 inventory.ModelUsageStore
 	policies                   policy.Store
 	runtime                    runtime.Store
 	assessments                assessment.Store
@@ -71,6 +73,7 @@ func NewRouter(opts Options) http.Handler {
 		identity:                   opts.Identity,
 		inventory:                  opts.Inventory,
 		assets:                     opts.Assets,
+		modelUsage:                 opts.ModelUsage,
 		policies:                   opts.Policies,
 		runtime:                    opts.Runtime,
 		assessments:                opts.Assessments,
@@ -111,6 +114,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/endpoints/{id}", s.wrap(s.handleGetEndpoint, identity.PermEndpointsRead))
 	mux.Handle("GET /api/v1/endpoints/{id}/inventory", s.wrap(s.handleGetEndpointInventory, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/endpoints/{id}/upgrade-jobs", s.wrap(s.handleCreateUpgradeJob, identity.PermEndpointsUpdate))
+	mux.Handle("POST /api/v1/endpoints/{id}/scan-jobs", s.wrap(s.handleCreateScanJob, identity.PermEndpointsUpdate))
 	mux.Handle("POST /api/v1/endpoints/{id}/uninstall-jobs", s.wrap(s.handleCreateUninstallJob, identity.PermEndpointsUpdate))
 	mux.Handle("POST /api/v1/endpoints/{id}/revoke", s.wrap(s.handleRevokeEndpoint, identity.PermEndpointsRevoke))
 	mux.Handle("GET /api/v1/endpoint-groups", s.wrap(s.handleListEndpointGroups, identity.PermEndpointsRead))
@@ -136,6 +140,10 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/assets/{id}", s.wrap(s.handleGetAsset, identity.PermAssetsRead))
 	mux.Handle("PATCH /api/v1/assets/{id}/approval", s.wrap(s.handleApproveAsset, identity.PermAssetsApprove))
 	mux.Handle("GET /api/v1/assets/{id}/content", s.wrap(s.handleGetAssetContent, identity.PermAssetsContentRead))
+	mux.Handle("GET /api/v1/mcp-servers", s.wrap(s.handleListMCPServers, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/mcp-servers/{id}/usage", s.wrap(s.handleListMCPUsage, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/model-endpoints", s.wrap(s.handleListModelUsage, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/model-endpoints/{key}/endpoints", s.wrap(s.handleListModelUsageObservations, identity.PermAssetsRead))
 
 	// Policies.
 	mux.Handle("GET /api/v1/policies", s.wrap(s.handleListPolicies, identity.PermPoliciesRead))
@@ -144,6 +152,13 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("PUT /api/v1/policies/{id}/revisions/{revision}", s.wrap(s.handlePutPolicyRevision, identity.PermPoliciesDraft))
 	mux.Handle("POST /api/v1/policies/{id}/publish", s.wrap(s.handlePublishPolicy, ""))
 	mux.Handle("POST /api/v1/policies/{id}/rollback", s.wrap(s.handleRollbackPolicy, identity.PermPoliciesRollback))
+
+	// Sensitive data protection (DLP detectors and rules).
+	mux.Handle("GET /api/v1/sensitive-protection", s.wrap(s.handleGetSensitiveProtection, identity.PermPoliciesRead))
+	mux.Handle("PUT /api/v1/sensitive-protection", s.wrap(s.handleSaveSensitiveProtection, identity.PermPoliciesDraft))
+	mux.Handle("POST /api/v1/sensitive-protection/publish", s.wrap(s.handlePublishSensitiveProtection, ""))
+	mux.Handle("POST /api/v1/sensitive-protection/validate", s.wrap(s.handleValidateSensitivePattern, identity.PermPoliciesRead))
+	mux.Handle("GET /api/v1/sensitive-events", s.wrap(s.handleListSensitiveEvents, identity.PermRuntimeRead))
 
 	// Runtime sessions and control actions.
 	mux.Handle("GET /api/v1/sessions", s.wrap(s.handleListSessions, identity.PermRuntimeRead))

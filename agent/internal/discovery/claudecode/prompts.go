@@ -67,7 +67,7 @@ func readPromptAsset(path, scope, key, name string, legacy bool) (asset inventor
 		a.SourcePath = path
 		a.PermissionState = inventory.PermissionDenied
 		a.Confidence = 0.5
-		a.Metadata = map[string]any{"name": name, "legacy": legacy, "reason": "读取 Prompt 文件失败：" + err.Error()}
+		a.Metadata = map[string]any{"name": name, "legacy": legacy, "reason": readFailureReason("读取 Prompt 文件", err)}
 		return a, true, false
 	}
 	a := newAsset(inventory.AssetPrompt, scope, key)
@@ -94,7 +94,7 @@ func scanLegacyCommands(root, scope string) ([]inventory.Asset, bool) {
 		a.SourcePath = root
 		a.PermissionState = inventory.PermissionDenied
 		a.Confidence = 0.5
-		a.Metadata = map[string]any{"legacy": true, "reason": "读取 legacy commands 目录失败：" + err.Error()}
+		a.Metadata = map[string]any{"legacy": true, "reason": readFailureReason("读取 legacy commands 目录", err)}
 		return []inventory.Asset{a}, false
 	}
 	if !info.IsDir() {

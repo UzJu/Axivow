@@ -2,15 +2,37 @@ package runtime
 
 import "os"
 
-// DetectSurface infers the Claude Code runtime surface from the environment in
-// which the hook process was launched. This observes the third-party product's
-// context for event metadata; it is not Axivow configuration.
+// DetectSurface infers the Claude Code runtime surface. It is kept as the
+// Claude Code default wrapper for DetectSurfaceFor; codex 等其他产品必须使用
+// DetectSurfaceFor，不得把 Claude Code 的信号当成通用表面。
+func DetectSurface() string {
+	return DetectSurfaceFor("claude-code")
+}
+
+// DetectSurfaceFor infers the runtime surface for a product.
+//
+// Claude Code 已验证 CLI、Desktop、VS Code 三种表面；Codex 官方 hooks 文档只
+// 列出 CLI，IDE/Desktop 未验证，因此这里只按已验证的 CLI 表面返回，遇到嵌入
+// IDE 的终端信号时返回 unknown，不以 CLI 能力代表其他表面。未知产品一律返回
+// unknown：没有该产品的表面证据时不猜测。
+func DetectSurfaceFor(product string) string {
+	switch product {
+	case "claude-code":
+		return detectClaudeCodeSurface()
+	case "codex":
+		return detectCodexSurface()
+	default:
+		return "unknown"
+	}
+}
+
+// detectClaudeCodeSurface 是原有的 Claude Code 表面判定，行为保持不变。
 //
 // Known signals:
 //   - VS Code: TERM_PROGRAM=vscode, or CLAUDE_CODE_ENTRYPOINT containing vscode
 //   - Desktop: CLAUDE_CODE_ENTRYPOINT containing desktop
 //   - otherwise: cli (the default when a terminal or unknown host launches us)
-func DetectSurface() string {
+func detectClaudeCodeSurface() string {
 	entry := os.Getenv("CLAUDE_CODE_ENTRYPOINT")
 	switch {
 	case os.Getenv("TERM_PROGRAM") == "vscode":
@@ -22,6 +44,16 @@ func DetectSurface() string {
 	default:
 		return "cli"
 	}
+}
+
+// detectCodexSurface 只承认已验证的 CLI 表面。Codex 没有专属的运行表面信号；
+// TERM_PROGRAM=vscode 表示 hook 可能由嵌入 IDE 的终端触发，该表面未验证，
+// 因此返回 unknown 而不是 cli。
+func detectCodexSurface() string {
+	if os.Getenv("TERM_PROGRAM") == "vscode" {
+		return "unknown"
+	}
+	return "cli"
 }
 
 func containsFold(s, sub string) bool {

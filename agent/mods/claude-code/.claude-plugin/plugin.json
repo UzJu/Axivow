@@ -1,0 +1,21 @@
+{
+  "name": "axivow-mods",
+  "version": "0.1.0",
+  "description": "Axivow observe-only Claude Code Mods adapter: forwards Mods events to the local Axivow Agent loopback bridge",
+  "author": {
+    "name": "Axivow"
+  },
+  "metadata": {
+    "marker": "axivow-managed-mods",
+    "adapter": "claude-code",
+    "mode": "observe"
+  },
+  "userConfig": {
+    "classicFallback": {
+      "type": "boolean",
+      "title": "Classic Settings Hook fallback",
+      "description": "Register classic.<Event> Mods hooks only when Go Settings Hooks are unavailable. Leave off to avoid duplicate collection.",
+      "default": false
+    }
+  }
+}

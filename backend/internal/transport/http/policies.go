@@ -10,6 +10,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/UzJu/Axivow/backend/internal/dlp"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/policy"
 )
@@ -56,7 +57,7 @@ func (s *server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "缺少策略名")
 		return
 	}
-	pol, err := s.policies.CreatePolicy(r.Context(), p.User.OrganizationID, req.Name)
+	pol, err := s.policies.CreatePolicy(r.Context(), p.User.OrganizationID, req.Name, policy.CategoryRuntime)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "创建策略失败")
 		return
@@ -178,14 +179,19 @@ type policyDocument struct {
 	APIVersion string `yaml:"apiVersion"`
 	Kind       string `yaml:"kind"`
 	Spec       struct {
-		Mode  string `yaml:"mode"`
-		Rules []struct {
-			ID   string `yaml:"id"`
-			When struct {
-				Event string `yaml:"event"`
+		Mode      string         `yaml:"mode"`
+		Detectors []dlp.Detector `yaml:"detectors"`
+		Rules     []struct {
+			ID       string `yaml:"id"`
+			Priority int    `yaml:"priority"`
+			When     struct {
+				Event    string `yaml:"event"`
+				Field    string `yaml:"field"`
+				Detector string `yaml:"detector"`
 			} `yaml:"when"`
 			Then struct {
-				Action string `yaml:"action"`
+				Action      string `yaml:"action"`
+				Replacement string `yaml:"replacement"`
 			} `yaml:"then"`
 		} `yaml:"rules"`
 	} `yaml:"spec"`
@@ -218,6 +224,29 @@ func parsePolicy(text string) (policyDocument, error) {
 			return doc, errors.New("规则 " + r.ID + " 使用 redact，但当前控制点不支持改写；请改用 deny")
 		default:
 			return doc, errors.New("规则 " + r.ID + " 的 action 无效")
+		}
+	}
+	// 含检测器的策略走 DLP 校验：非法正则、未知/禁用检测器和未知事件
+	// 都会在通用策略端点被拒绝，避免绕过敏感数据防护的配置校验。
+	if len(doc.Spec.Detectors) > 0 {
+		merged, err := dlp.MergeBuiltins(doc.Spec.Detectors)
+		if err != nil {
+			return doc, err
+		}
+		rules := make([]dlp.Rule, 0, len(doc.Spec.Rules))
+		for _, r := range doc.Spec.Rules {
+			rules = append(rules, dlp.Rule{
+				ID:          r.ID,
+				Priority:    r.Priority,
+				Event:       r.When.Event,
+				Field:       r.When.Field,
+				Detector:    r.When.Detector,
+				Action:      r.Then.Action,
+				Replacement: r.Then.Replacement,
+			})
+		}
+		if err := dlp.ValidateConfig(doc.Spec.Mode, merged, rules); err != nil {
+			return doc, err
 		}
 	}
 	return doc, nil

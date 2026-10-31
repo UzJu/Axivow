@@ -64,10 +64,13 @@ type Policy struct {
 	Version string `json:"version" yaml:"version"`
 	Mode    Mode   `json:"mode" yaml:"mode"`
 	// Products 对应 spec.scope.products：非空时只评估这些产品的运行时事件。
-	Products          []string    `json:"products,omitempty" yaml:"products,omitempty"`
-	Rules             []Rule      `json:"rules" yaml:"rules"`
-	ExpiresAtUnixNano int64       `json:"expires_at_unix_nano,omitempty" yaml:"expires_at_unix_nano,omitempty"`
-	FailureMode       FailureMode `json:"failure_mode,omitempty" yaml:"failure_mode,omitempty"`
+	Products []string `json:"products,omitempty" yaml:"products,omitempty"`
+	// Detectors 对应 spec.detectors：平台下发的敏感数据识别规则。为空时
+	// 使用 Agent 内置默认规则；非空时对内置分类逐项覆盖并在其上新增分类。
+	Detectors         []DetectorSpec `json:"detectors,omitempty" yaml:"detectors,omitempty"`
+	Rules             []Rule         `json:"rules" yaml:"rules"`
+	ExpiresAtUnixNano int64          `json:"expires_at_unix_nano,omitempty" yaml:"expires_at_unix_nano,omitempty"`
+	FailureMode       FailureMode    `json:"failure_mode,omitempty" yaml:"failure_mode,omitempty"`
 	// Status/StatusReason 是加载时派生的运行状态说明，不持久化。
 	Status       PolicyStatus `json:"-" yaml:"-"`
 	StatusReason string       `json:"-" yaml:"-"`

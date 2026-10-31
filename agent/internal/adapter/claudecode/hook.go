@@ -10,7 +10,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -26,16 +25,41 @@ const (
 	adapterVersion = "0.1.0"
 )
 
-// HookEvent 是 Claude Code Settings Hook 的输入信封。保留原始 JSON 以支持未知字段。
+// HookEvent 是 Claude Code Settings Hook 的输入信封。官方文档中的公共字段与
+// 常用事件字段显式声明以进入 normalize；结构不确定的字段使用 json.RawMessage
+// 保留原始值。未声明的字段不会丢弃，原始 JSON 仍由 recordHookEvents 保留。
 type HookEvent struct {
 	HookEventName  string          `json:"hook_event_name"`
 	SessionID      string          `json:"session_id"`
+	PromptID       string          `json:"prompt_id"`
 	TranscriptPath string          `json:"transcript_path"`
 	Cwd            string          `json:"cwd"`
+	ScratchpadDir  string          `json:"scratchpad_dir"`
+	PermissionMode string          `json:"permission_mode"`
+	Effort         json.RawMessage `json:"effort"`
+	AgentID        string          `json:"agent_id"`
+	AgentType      string          `json:"agent_type"`
 	Prompt         string          `json:"prompt"`
 	ToolName       string          `json:"tool_name"`
+	ToolUseID      string          `json:"tool_use_id"`
 	ToolInput      json.RawMessage `json:"tool_input"`
 	ToolResponse   json.RawMessage `json:"tool_response"`
+	DurationMS     json.RawMessage `json:"duration_ms"`
+	MCPServer      string          `json:"mcp_server"`
+	Error          json.RawMessage `json:"error"`
+	IsInterrupt    *bool           `json:"is_interrupt"`
+	// LastAssistantMessage is the Stop/SubagentStop final assistant text; the
+	// transcript file may lag behind it.
+	LastAssistantMessage  string          `json:"last_assistant_message"`
+	Reason                string          `json:"reason"`
+	FromModel             string          `json:"from_model"`
+	ToModel               string          `json:"to_model"`
+	TaskID                string          `json:"task_id"`
+	TaskSubject           string          `json:"task_subject"`
+	TaskDescription       string          `json:"task_description"`
+	PermissionSuggestions json.RawMessage `json:"permission_suggestions"`
+	Action                json.RawMessage `json:"action"`
+	Content               json.RawMessage `json:"content"`
 }
 
 // hookOutput 是写回 stdout 的 Hook 决策。
@@ -68,8 +92,9 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		return errors.New("Hook 输入不是有效 JSON")
 	}
 	normalized := normalize(e)
-	// 只检查 Hook 实际暴露的字段；在事件离开端点前不可逆脱敏。
-	dlp := runtime.ScrubFields(normalized.Fields)
+	// 只检查 Hook 实际暴露的字段；识别规则以平台策略下发为准，内置规则只是
+	// 策略未声明分类时的兜底。脱敏发生在事件离开端点之前。
+	dlp := runtime.ScrubFieldsWith(p.DetectorSet(), normalized.Fields)
 	normalized.Fields = dlp.Fields
 	decision := runtime.Decide(p, normalized, dlp.Matches)
 	var redacted json.RawMessage
@@ -96,19 +121,11 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	for k, v := range dlp.Fields {
 		fields[k] = v
 	}
-	if len(dlp.Detections) > 0 {
-		cats := make([]string, 0, len(dlp.Detections))
-		for _, det := range dlp.Detections {
-			cats = append(cats, det.Category)
-		}
-		fields["_axivow_dlp"] = map[string]any{
-			"categories": cats,
-			"scrubbed":   true,
-			"applied":    d.Action == runtime.ActionRedact,
-		}
+	if metadata := dlp.Metadata(d.Action == runtime.ActionRedact); metadata != nil {
+		fields["_axivow_dlp"] = metadata
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
-	scrubbedRaw, _, ok := runtime.ScrubJSON(raw)
+	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), raw)
 	if !ok {
 		coverage = append(coverage, runtime.FieldCoverage{
 			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以整绝凭证泄漏",
@@ -137,7 +154,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	if d.RuleID == "" {
 		return
 	}
-	action, execStatus := decisionLabels(d)
+	action, execStatus := runtime.DecisionLabelsFor(productID, d)
 	dec := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: "AxivowPolicyDecision",
@@ -189,22 +206,6 @@ func categoriesOf(dlp runtime.DLPResult) []string {
 	return out
 }
 
-func decisionLabels(d runtime.Decision) (action, execStatus string) {
-	switch d.Action {
-	case runtime.ActionDeny:
-		return "denied", "enforced"
-	case runtime.ActionRedact:
-		return "redacted", "enforced"
-	}
-	switch d.WouldAction {
-	case runtime.ActionDeny:
-		return "would_block", "not_applied"
-	case runtime.ActionRedact:
-		return "would_redact", "not_applied"
-	}
-	return "detected", "not_applied"
-}
-
 func newEventID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
@@ -216,21 +217,44 @@ func newEventID() string {
 // 时保留原字符串，仍会接受 DLP 检查。
 func normalize(e HookEvent) adapter.RuntimeEvent {
 	fields := map[string]any{}
-	if e.Prompt != "" {
-		fields["prompt"] = e.Prompt
+	addStringField(fields, "prompt", e.Prompt)
+	addStringField(fields, "prompt_id", e.PromptID)
+	addStringField(fields, "tool_name", e.ToolName)
+	addStringField(fields, "tool_use_id", e.ToolUseID)
+	addRawField(fields, "tool_input", e.ToolInput)
+	addRawField(fields, "tool_response", e.ToolResponse)
+	addStringField(fields, "cwd", e.Cwd)
+	addStringField(fields, "scratchpad_dir", e.ScratchpadDir)
+	addStringField(fields, "permission_mode", e.PermissionMode)
+	if len(e.Effort) > 0 {
+		effort := decodeJSONValue(e.Effort)
+		if effort != nil {
+			fields["effort"] = effort
+			if object, ok := effort.(map[string]any); ok {
+				if level, ok := object["level"].(string); ok && level != "" {
+					fields["effort_level"] = level
+				}
+			}
+		}
 	}
-	if e.ToolName != "" {
-		fields["tool_name"] = e.ToolName
+	addStringField(fields, "agent_id", e.AgentID)
+	addStringField(fields, "agent_type", e.AgentType)
+	addRawField(fields, "duration_ms", e.DurationMS)
+	addStringField(fields, "mcp_server", e.MCPServer)
+	addRawField(fields, "error", e.Error)
+	if e.IsInterrupt != nil {
+		fields["is_interrupt"] = *e.IsInterrupt
 	}
-	if len(e.ToolInput) > 0 {
-		fields["tool_input"] = decodeJSONValue(e.ToolInput)
-	}
-	if len(e.ToolResponse) > 0 {
-		fields["tool_response"] = decodeJSONValue(e.ToolResponse)
-	}
-	if e.Cwd != "" {
-		fields["cwd"] = e.Cwd
-	}
+	addStringField(fields, "last_assistant_message", e.LastAssistantMessage)
+	addStringField(fields, "reason", e.Reason)
+	addStringField(fields, "from_model", e.FromModel)
+	addStringField(fields, "to_model", e.ToModel)
+	addStringField(fields, "task_id", e.TaskID)
+	addStringField(fields, "task_subject", e.TaskSubject)
+	addStringField(fields, "task_description", e.TaskDescription)
+	addRawField(fields, "permission_suggestions", e.PermissionSuggestions)
+	addRawField(fields, "action", e.Action)
+	addRawField(fields, "content", e.Content)
 	return adapter.RuntimeEvent{
 		Product:         adapter.ProductID(productID),
 		AdapterVersion:  adapterVersion,
@@ -240,6 +264,24 @@ func normalize(e HookEvent) adapter.RuntimeEvent {
 		NativeAgentID:   e.TranscriptPath,
 		Fields:          fields,
 	}
+}
+
+// addStringField records a present, non-empty scalar field.
+func addStringField(fields map[string]any, key, value string) {
+	if value != "" {
+		fields[key] = value
+	}
+}
+
+// addRawField records a raw JSON value only when the client actually sent a
+// non-null value. The value is decoded generically so DLP can inspect nested
+// strings; the original field shape stays in the raw event record.
+func addRawField(fields map[string]any, key string, raw json.RawMessage) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return
+	}
+	fields[key] = decodeJSONValue(raw)
 }
 
 // decodeJSONValue parses a JSON payload into generic values, keeping numbers
@@ -305,34 +347,11 @@ func redactedToolInput(v any, replacement string) json.RawMessage {
 		return nil
 	}
 	if replacement != "" {
-		v = replaceRedactionPlaceholders(v, replacement)
+		v = runtime.ReplaceRedactionPlaceholders(v, replacement)
 	}
 	data, err := json.Marshal(v)
 	if err != nil {
 		return nil
 	}
 	return data
-}
-
-var redactionPlaceholderRE = regexp.MustCompile(`\[已脱敏:[^\]]+\]`)
-
-func replaceRedactionPlaceholders(v any, replacement string) any {
-	switch t := v.(type) {
-	case string:
-		return redactionPlaceholderRE.ReplaceAllString(t, replacement)
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, val := range t {
-			out[k] = replaceRedactionPlaceholders(val, replacement)
-		}
-		return out
-	case []any:
-		out := make([]any, len(t))
-		for i, val := range t {
-			out[i] = replaceRedactionPlaceholders(val, replacement)
-		}
-		return out
-	default:
-		return v
-	}
 }

@@ -1,6 +1,8 @@
 // AI inventory surface: a quiet instrument panel. Product accent appears only
 // on the plate rail and identity; everything else is ink, slate and hairlines.
-.inventory-view {
+// Drawer 走 Portal 渲染，不在 .inventory-view 子树内，需要单独挂同一组 token。
+.inventory-view,
+.skill-preview-drawer {
   --inv-ink: #1f2329;
   --inv-slate: #616b76;
   --inv-rule: #e7e9ec;
@@ -461,11 +463,84 @@ button.inventory-plate:hover .inventory-plate-action > span {
   justify-content: center;
   padding: 60px 0;
 }
+.skill-preview-title {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+}
+.skill-preview-layout {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.skill-preview-meta {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--inv-rule);
+}
+.skill-preview-link {
+  margin-left: auto;
+}
+.skill-preview-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.skill-preview-side {
+  flex: none;
+  width: 336px;
+  padding: 10px 8px 20px;
+  overflow: auto;
+  background: var(--inv-canvas);
+  border-right: 1px solid var(--inv-rule);
+}
+.skill-preview-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.skill-preview-filebar {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--inv-rule);
+}
+.skill-preview-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--inv-slate);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.skill-preview-filesize {
+  flex: none;
+  font-size: 11px;
+  color: var(--inv-slate);
+  font-variant-numeric: tabular-nums;
+}
+.skill-preview-scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 20px;
+  overflow: auto;
+}
+.skill-preview-binary {
+  margin: auto;
+}
 .skill-preview-code {
-  max-height: 62vh;
   margin: 0;
   padding: 16px 18px;
-  overflow: auto;
   font-family: var(--inv-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12.5px;
   line-height: 1.65;
@@ -475,6 +550,68 @@ button.inventory-plate:hover .inventory-plate-action > span {
   background: #fafbfc;
   border: 1px solid #e7e9ec;
   border-radius: 8px;
+}
+.skill-preview-side .ant-tree {
+  font-size: 13px;
+  background: transparent;
+}
+.skill-preview-side .ant-tree-treenode {
+  width: 100%;
+  padding: 1px 0;
+}
+.skill-preview-side .ant-tree-node-content-wrapper {
+  overflow: hidden;
+}
+.skill-tree-file {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+.skill-tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.skill-tree-size {
+  flex: none;
+  font-family: var(--inv-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  color: var(--inv-slate);
+  font-variant-numeric: tabular-nums;
+}
+.skill-tree-entry {
+  flex: none;
+  padding: 0 5px;
+  font-size: 10.5px;
+  line-height: 16px;
+  letter-spacing: 0.02em;
+  color: var(--inv-codex);
+  background: rgba(49, 85, 217, 0.1);
+  border-radius: 4px;
+}
+.skill-preview-side .ant-tree-node-selected .skill-tree-size {
+  color: rgba(255, 255, 255, 0.85);
+}
+.skill-preview-side .ant-tree-node-selected .skill-tree-entry {
+  color: #fff;
+  background: rgba(0, 0, 0, 0.2);
+}
+@media (max-width: 720px) {
+  .skill-preview-body {
+    flex-direction: column;
+  }
+  .skill-preview-side {
+    width: 100%;
+    max-height: 38%;
+    border-right: 0;
+    border-bottom: 1px solid var(--inv-rule);
+  }
+  .skill-preview-link {
+    margin-left: 0;
+  }
 }
 .inventory-empty {
   display: flex;
@@ -546,6 +683,34 @@ button.inventory-plate:hover .inventory-plate-action > span {
   overflow: hidden;
   color: #8a929c;
   font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inventory-scope-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.inventory-scope-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 12px;
+  color: #616b76;
+}
+.inventory-scope-summary b {
+  color: #1f2329;
+  font-variant-numeric: tabular-nums;
+}
+.inventory-scope-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.inventory-scope-cell .inventory-mono {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -648,4 +813,8 @@ button.inventory-plate:hover .inventory-plate-action > span {
   .inventory-plate-action > span {
     transition: none;
   }
+}
+
+.inventory-fda-alert {
+  margin-bottom: 12px;
 }

@@ -55,13 +55,25 @@ type Relationship struct {
 	Version    string `json:"version,omitempty"`
 }
 
+// ScopeResult 是一次扫描中某个根目录（用户主目录或项目目录）的结果。
+// 即使该范围没有资产也会上报，用于区分“检查过且为空”和“没有检查”。
+type ScopeResult struct {
+	ScopeKey   string `json:"scope_key"`
+	Kind       string `json:"kind"`
+	Path       string `json:"path"`
+	Complete   bool   `json:"complete"`
+	AssetCount int    `json:"asset_count"`
+	Reason     string `json:"reason,omitempty"`
+}
+
 // Snapshot 是一次发现扫描的结果。AgentProduct 标识产出该快照的产品；
 // 每个产品单独构建并上报，complete 与去重都按产品隔离。
 type Snapshot struct {
-	ScanID       string    `json:"scan_id"`
-	SourceScope  string    `json:"source_scope"`
-	AgentProduct string    `json:"agent_product,omitempty"`
-	Complete     bool      `json:"complete"`
-	Assets       []Asset   `json:"items"`
-	ObservedAt   time.Time `json:"observed_at"`
+	ScanID       string        `json:"scan_id"`
+	SourceScope  string        `json:"source_scope"`
+	AgentProduct string        `json:"agent_product,omitempty"`
+	Complete     bool          `json:"complete"`
+	Assets       []Asset       `json:"items"`
+	Scopes       []ScopeResult `json:"scopes,omitempty"`
+	ObservedAt   time.Time     `json:"observed_at"`
 }

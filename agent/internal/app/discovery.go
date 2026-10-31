@@ -10,15 +10,15 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/types/known/structpb"
-
+	"github.com/UzJu/Axivow/agent/internal/discovery"
 	"github.com/UzJu/Axivow/agent/internal/enrollment"
+	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"github.com/UzJu/Axivow/agent/internal/transport"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
 
-// discoveryLoop scans Claude Code assets and uploads snapshots.
+// discoveryLoop scans every registered product and uploads snapshots.
 func (a *App) discoveryLoop(ctx context.Context, client *transport.Client) {
 	a.runDiscovery(client)
 	ticker := time.NewTicker(time.Duration(a.config.Runtime.DiscoveryIntervalSeconds) * time.Second)
@@ -28,6 +28,9 @@ func (a *App) discoveryLoop(ctx context.Context, client *transport.Client) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			a.runDiscovery(client)
+		case <-a.scanNow:
+			a.logger.Info("收到立即扫描命令，开始资产发现")
 			a.runDiscovery(client)
 		}
 	}
@@ -94,9 +97,25 @@ func isScannableHomeDir(dir string) bool {
 // carry the product so shared directories never merge across products.
 func (a *App) discoverySnapshots(homes []string) []inventory.Snapshot {
 	now := time.Now().UTC()
+	baseWorkspaces := a.discoveryWorkspaces(homes)
 	snapshots := make([]inventory.Snapshot, 0, len(a.adapterList()))
 	for _, agentAdapter := range a.adapterList() {
 		product := agentAdapter.Descriptor().ID
+		workspaces := baseWorkspaces
+		if provider, ok := agentAdapter.(integration.ProjectRootsProvider); ok {
+			extra := make([]string, 0)
+			for _, home := range homes {
+				for _, root := range provider.ProjectRoots(home) {
+					// A product may record the home itself as a project; it is
+					// already covered by the home scope.
+					if isHomeDir(filepath.Clean(root), homes) {
+						continue
+					}
+					extra = append(extra, root)
+				}
+			}
+			workspaces = mergeWorkspaceRoots(baseWorkspaces, extra)
+		}
 		snap := inventory.Snapshot{
 			ScanID:       string(product) + "-" + now.Format("20060102T150405"),
 			SourceScope:  string(product),
@@ -104,12 +123,17 @@ func (a *App) discoverySnapshots(homes []string) []inventory.Snapshot {
 			Complete:     true,
 			ObservedAt:   now,
 		}
+		scopeMetaByKey := map[string]*scopeMeta{}
 		for _, home := range homes {
-			found := agentAdapter.Discover(context.Background(), home, a.config.Discovery.WorkspaceRoots)
+			found := agentAdapter.Discover(context.Background(), home, workspaces)
 			if !found.Complete {
 				snap.Complete = false
 			}
 			snap.Assets = append(snap.Assets, found.Assets...)
+			addScope(scopeMetaByKey, "home:"+filepath.Clean(home), "home", home, found.Complete)
+			for _, workspace := range workspaces {
+				addScope(scopeMetaByKey, "project:"+filepath.Clean(workspace), "project", workspace, found.Complete)
+			}
 		}
 		for i := range snap.Assets {
 			if snap.Assets[i].AgentProduct == "" {
@@ -117,9 +141,134 @@ func (a *App) discoverySnapshots(homes []string) []inventory.Snapshot {
 			}
 		}
 		snap.Assets = dedupeAssetIDs(snap.Assets)
+		snap.Scopes = buildScopeResults(scopeMetaByKey, snap.Assets)
 		snapshots = append(snapshots, snap)
 	}
 	return snapshots
+}
+
+type scopeMeta struct {
+	key      string
+	kind     string
+	path     string
+	complete bool
+}
+
+func addScope(scopes map[string]*scopeMeta, key, kind, path string, complete bool) {
+	if existing, ok := scopes[key]; ok {
+		existing.complete = existing.complete && complete
+		return
+	}
+	scopes[key] = &scopeMeta{key: key, kind: kind, path: filepath.Clean(path), complete: complete}
+}
+
+func buildScopeResults(scopes map[string]*scopeMeta, assets []inventory.Asset) []inventory.ScopeResult {
+	out := make([]inventory.ScopeResult, 0, len(scopes))
+	for _, meta := range scopes {
+		result := inventory.ScopeResult{
+			ScopeKey:   meta.key,
+			Kind:       meta.kind,
+			Path:       meta.path,
+			Complete:   meta.complete,
+			AssetCount: countScopeAssets(assets, meta.path, meta.kind == "project"),
+		}
+		if !meta.complete {
+			result.Reason = "部分来源读取失败、权限不足或格式不支持"
+		}
+		out = append(out, result)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind < out[j].Kind
+		}
+		return out[i].Path < out[j].Path
+	})
+	return out
+}
+
+// countScopeAssets attributes assets to a home or project root. Home counts
+// only user-level scopes (`...:<home>`); project counts workspace scopes and
+// source files under the workspace.
+func countScopeAssets(assets []inventory.Asset, root string, project bool) int {
+	root = filepath.Clean(root)
+	prefix := root + string(filepath.Separator)
+	count := 0
+	for _, asset := range assets {
+		scope := filepath.Clean(asset.SourceScope)
+		if strings.HasSuffix(scope, ":"+root) {
+			count++
+			continue
+		}
+		if project && asset.SourcePath != "" {
+			path := filepath.Clean(asset.SourcePath)
+			if path == root || strings.HasPrefix(path, prefix) {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+// discoveryWorkspaces merges configured workspace roots with project folders
+// found by a bounded scan for .claude/.agents/.mcp.json. Homes are excluded:
+// user-level configuration is already scanned as the home itself, and adding it
+// as a project would duplicate assets under a project scope.
+func (a *App) discoveryWorkspaces(homes []string) []string {
+	roots := append([]string{}, a.config.Discovery.WorkspaceRoots...)
+	roots = append(roots, homes...)
+	depth := 0
+	if a.config.Discovery.ProjectScanDepth != nil {
+		depth = *a.config.Discovery.ProjectScanDepth
+	}
+	scanned := discovery.ScanProjectWorkspaces(roots, discovery.ProjectScanOptions{
+		Depth:   depth,
+		MaxDirs: a.config.Discovery.ProjectScanMaxDirs,
+		Timeout: 10 * time.Second,
+	})
+	seen := map[string]bool{}
+	var out []string
+	add := func(path string) {
+		path = filepath.Clean(path)
+		if path == "" || seen[path] || isHomeDir(path, homes) {
+			return
+		}
+		seen[path] = true
+		out = append(out, path)
+	}
+	for _, root := range a.config.Discovery.WorkspaceRoots {
+		add(root)
+	}
+	for _, root := range scanned {
+		add(root)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func isHomeDir(path string, homes []string) bool {
+	for _, home := range homes {
+		if filepath.Clean(home) == path {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeWorkspaceRoots unions configured/scanned roots with product-recorded
+// project directories, dropping duplicates before scanning.
+func mergeWorkspaceRoots(base, extra []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, root := range append(append([]string{}, base...), extra...) {
+		root = filepath.Clean(root)
+		if root == "" || root == "." || seen[root] {
+			continue
+		}
+		seen[root] = true
+		out = append(out, root)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (a *App) runDiscovery(client *transport.Client) {
@@ -174,7 +323,22 @@ func (a *App) uploadSkillArchives(assets []inventory.Asset) int {
 			}
 			continue
 		}
-		exists, err := inventory.UploadSkill(context.Background(), httpClient, a.config.Backend.Endpoint, a.agentToken, archive)
+		// Uploads share the backend HTTP port with the console. A control-plane
+		// restart briefly refuses connections, so retry transient failures a few
+		// times before leaving the Skill pending for the next scan.
+		var exists bool
+		for attempt := 0; attempt < 3; attempt++ {
+			exists, err = inventory.UploadSkill(context.Background(), httpClient, a.config.Backend.Endpoint, a.agentToken, archive)
+			if err == nil {
+				break
+			}
+			if errors.Is(err, inventory.ErrUnauthorized) || errors.Is(err, inventory.ErrTooLarge) {
+				break
+			}
+			if attempt < 2 {
+				time.Sleep(time.Duration(attempt+1) * 2 * time.Second)
+			}
+		}
 		if err != nil {
 			if errors.Is(err, inventory.ErrTooLarge) {
 				assets[i].ContentState = "too_large"
@@ -227,11 +391,11 @@ func toProtoSnapshot(snap inventory.Snapshot) *agentv1.AssetSnapshot {
 		ObservedAtUnixNano: snap.ObservedAt.UnixNano(),
 	}
 	for _, item := range snap.Assets {
-		meta, _ := structpb.NewStruct(item.Metadata)
+		meta := metadataStruct(item.Metadata)
+		// Version is the asset's own content/source-derived version. The AI
+		// product version travels separately in ProductVersion; conflating them
+		// made install assets look like versioned content.
 		version := item.Version
-		if version == "" {
-			version = item.ProductVersion
-		}
 		out.Items = append(out.Items, &agentv1.AssetItem{
 			AssetId:            item.AssetID,
 			AssetType:          assetTypeProto(item.AssetType),
@@ -249,6 +413,16 @@ func toProtoSnapshot(snap inventory.Snapshot) *agentv1.AssetSnapshot {
 			AdapterVersion:     item.AdapterVersion,
 			Metadata:           meta,
 			ObservedAtUnixNano: item.ObservedAt.UnixNano(),
+		})
+	}
+	for _, scope := range snap.Scopes {
+		out.Scopes = append(out.Scopes, &agentv1.ScanScope{
+			ScopeKey:   scope.ScopeKey,
+			Kind:       scope.Kind,
+			Path:       scope.Path,
+			Complete:   scope.Complete,
+			AssetCount: int64(scope.AssetCount),
+			Reason:     scope.Reason,
 		})
 	}
 	return out

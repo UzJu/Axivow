@@ -52,6 +52,10 @@ type App struct {
 
 	snapshotMu    sync.Mutex
 	lastSnapshots []*agentv1.AssetSnapshot
+
+	// scanNow asks discoveryLoop to run a pass immediately. Buffered so a
+	// command never blocks the control stream.
+	scanNow chan struct{}
 }
 
 func New(logger *slog.Logger, version string, cfg config.Config, configPath string) *App {
@@ -66,6 +70,7 @@ func New(logger *slog.Logger, version string, cfg config.Config, configPath stri
 		runByID:     map[string]string{},
 		modsSynthID: "synthetic-mods-" + newRunID(),
 		adapters:    integration.DefaultAdapters(),
+		scanNow:     make(chan struct{}, 1),
 	}
 }
 
@@ -115,6 +120,7 @@ func (a *App) Run(ctx context.Context) error {
 	defer cancel()
 	a.stop = cancel
 	ctx = runCtx
+	a.logFullDiskAccess()
 
 	conn, err := a.dial(identity.AgentToken)
 	if err != nil {
@@ -145,8 +151,8 @@ func (a *App) Run(ctx context.Context) error {
 	a.startCollectors(ctx, client)
 
 	// Mods bridge: a loopback-only HTTP endpoint that the installed Claude Code
-	// Mods plugin posts observations to. The capability is persisted so the
-	// plugin keeps working across daemon restarts.
+	// Mods plugin posts observations to. The capability is rotated on each
+	// daemon start and persisted with the new URL; the plugin reloads the state.
 	if closeMods, err := a.startModsBridge(ctx); err != nil {
 		a.logger.Warn("Mods bridge 不可用，Mods 观察将不可用", "error", err)
 		client.SetStatus("degraded")
@@ -154,8 +160,7 @@ func (a *App) Run(ctx context.Context) error {
 		defer closeMods()
 	}
 
-	home, _ := os.UserHomeDir()
-	client.SetCapabilities(a.aggregateCapabilities(home))
+	client.SetCapabilities(a.aggregateCapabilities(a.capabilityHome()))
 
 	a.logger.Info("Agent 已启动", "installation_id", identity.InstallationID, "backend", a.config.Backend.Endpoint)
 	if a.config.Backend.AllowPlaintext {
@@ -222,7 +227,7 @@ func (a *App) dial(agentToken string) (*grpc.ClientConn, error) {
 }
 
 // startModsBridge starts the loopback Mods bridge and returns a closer. The
-// capability and URL are persisted so the plugin survives daemon restarts.
+// capability is rotated on start and stored with the actual listen URL.
 func (a *App) startModsBridge(ctx context.Context) (func(), error) {
 	statePath := filepath.Join(filepath.Dir(a.config.PolicyCachePath()), "mods-bridge.json")
 	state, err := modsbridge.LoadOrCreateState(statePath)
@@ -239,6 +244,8 @@ func (a *App) startModsBridge(ctx context.Context) (func(), error) {
 	}
 	if err := srv.SaveState(statePath); err != nil {
 		a.logger.Warn("写入 Mods bridge 状态失败", "error", err)
+	} else {
+		a.writeUserModBridgeStates(statePath)
 	}
 	a.logger.Info("Mods bridge 已启动", "url", srv.URL())
 	go func() {

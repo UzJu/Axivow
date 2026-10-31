@@ -45,20 +45,67 @@ type DLPResult struct {
 	Matches map[string]bool
 }
 
-// KnownFieldNames 是 Hook/Mods 适配器实际会暴露的字段；未出现的字段会显式标记
-// not_observed，而不是静默视为已检查。只列出 normalize 确实会产生的字段，
-// 避免出现永远 not_observed 的伪覆盖项。
-var KnownFieldNames = []string{"prompt", "tool_name", "tool_input", "tool_response", "cwd"}
+// KnownFieldNames 是 Claude Code Hook/Mods 适配器实际会暴露的字段；未出现的字段
+// 会显式标记 not_observed，而不是静默视为已检查。只列出 normalize 确实会产生的
+// 字段，避免出现永远 not_observed 的伪覆盖项。其他产品使用 KnownFieldNamesFor。
+var KnownFieldNames = []string{
+	"prompt", "prompt_id", "tool_name", "tool_input", "tool_response",
+	"tool_use_id", "cwd", "scratchpad_dir", "permission_mode", "effort",
+	"effort_level", "agent_id", "agent_type", "duration_ms", "mcp_server",
+	"error", "is_interrupt", "last_assistant_message", "reason",
+	"from_model", "to_model", "task_id", "task_subject", "task_description",
+	"permission_suggestions", "action", "content",
+}
 
-// KnownDetectorCategories 返回策略可引用的检测分类清单（排序后的副本）。
-// 调用方可据此校验策略中的 detector 字段，避免引用不存在的分类。
-func KnownDetectorCategories() []string {
-	out := make([]string, 0, len(detectors))
-	for _, d := range detectors {
-		out = append(out, d.category)
+// codexKnownFieldNames 是 Codex adapter normalize 实际会产生的字段，
+// 契约见 docs/architecture/codex-adapter-hooks.md §4.3。session_id、
+// hook_event_name、transcript_path、agent_transcript_path 映射为原生 ID/事件名
+// 或只作路径证据，不进入字段表。
+var codexKnownFieldNames = []string{
+	"prompt", "tool_name", "tool_use_id", "tool_input", "tool_response",
+	"cwd", "model", "permission_mode", "turn_id", "source", "reason",
+	"trigger", "agent_id", "agent_type", "stop_hook_active",
+	"last_assistant_message",
+}
+
+// KnownFieldNamesFor 返回产品 adapter 实际会暴露的字段清单（副本）。
+// 未知产品返回 nil：无法确认该产品的字段集合时，不生成 observed/not_observed
+// 覆盖声明，避免把未检查的字段伪装成已检查。
+func KnownFieldNamesFor(product string) []string {
+	switch product {
+	case "claude-code":
+		return append([]string(nil), KnownFieldNames...)
+	case "codex":
+		return append([]string(nil), codexKnownFieldNames...)
+	default:
+		return nil
 	}
-	sort.Strings(out)
-	return out
+}
+
+// KnownDetectorCategories 返回内置检测分类清单（排序后的副本）。
+// 平台策略可通过 spec.detectors 覆盖或新增分类，规则校验以编译后的
+// DetectorSet.Categories() 为准。
+func KnownDetectorCategories() []string {
+	return DefaultDetectorSet().Categories()
+}
+
+// Metadata 汇总命中分类，作为受控元数据（normalized_fields._axivow_dlp）随
+// 事件上报，供控制台“敏感数据事件”查询。applied 表示策略改写是否实际执行，
+// 仅观察或仅脱敏上报时为 false。无命中返回 nil。
+func (r DLPResult) Metadata(applied bool) map[string]any {
+	if len(r.Detections) == 0 {
+		return nil
+	}
+	cats := make([]string, 0, len(r.Detections))
+	seen := make(map[string]bool, len(r.Detections))
+	for _, d := range r.Detections {
+		if seen[d.Category] {
+			continue
+		}
+		seen[d.Category] = true
+		cats = append(cats, d.Category)
+	}
+	return map[string]any{"categories": cats, "scrubbed": true, "applied": applied}
 }
 
 // RedactionPlaceholder 生成不可逆脱敏占位符。
@@ -68,35 +115,6 @@ type detector struct {
 	category string
 	re       *regexp.Regexp
 	validate func(string) bool
-}
-
-var detectors = []detector{
-	{
-		category: "secret.api_key",
-		re:       regexp.MustCompile(`(sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,})`),
-	},
-	{
-		category: "secret.private_key",
-		re:       regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`),
-	},
-	{
-		category: "credential.password",
-		re:       regexp.MustCompile(`(?i)(password|passwd|secret|token)\s*[:=]\s*["']?[^\s"']{8,}["']?`),
-	},
-	{
-		category: "pii.email",
-		re:       regexp.MustCompile(`[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`),
-	},
-	{
-		category: "pii.phone",
-		re:       regexp.MustCompile(`(?:\+?\d{1,3}[ -]?)?(?:\d[ -]?){7,14}\d`),
-		validate: looksLikePhone,
-	},
-	{
-		category: "pii.credit_card",
-		re:       regexp.MustCompile(`(?:\d[ -]?){12,18}\d`),
-		validate: luhn,
-	},
 }
 
 // looksLikePhone accepts candidates with at least 8 digits, rejecting long
@@ -144,8 +162,32 @@ func luhn(s string) bool {
 }
 
 // ScrubFields deep-copies fields, redacting every detected value in place and
-// producing coverage for the known field set. The input map is not mutated.
+// producing coverage for the Claude Code known field set. The input map is not
+// mutated. 使用内置默认规则；运行时请使用 ScrubFieldsWith 传入平台策略的规则集。
 func ScrubFields(fields map[string]any) DLPResult {
+	return ScrubFieldsFor("claude-code", fields)
+}
+
+// ScrubFieldsFor 按产品已知字段集脱敏，使用内置默认规则集。
+func ScrubFieldsFor(product string, fields map[string]any) DLPResult {
+	return ScrubFieldsWithFor(DefaultDetectorSet(), product, fields)
+}
+
+// ScrubFieldsWith 按给定规则集脱敏 Claude Code 字段。规则集来自当前平台策略
+// （Policy.DetectorSet），内置规则只是策略未声明分类时的兜底。
+func ScrubFieldsWith(set DetectorSet, fields map[string]any) DLPResult {
+	return ScrubFieldsWithFor(set, "claude-code", fields)
+}
+
+// ScrubFieldsWithFor 按给定规则集与产品已知字段集脱敏。规则集与字段集相互独立：
+// 平台策略的新增 detector 对所有产品生效，覆盖声明仍只按该产品自己的字段集生成。
+func ScrubFieldsWithFor(set DetectorSet, product string, fields map[string]any) DLPResult {
+	return scrubFields(set, product, fields)
+}
+
+// scrubFields 是产品化脱敏实现：规则集与已知字段集相互独立，任一产品都不会
+// 借用其他产品的字段覆盖声明。
+func scrubFields(set DetectorSet, product string, fields map[string]any) DLPResult {
 	detections := map[string]*Detection{}
 	out := make(map[string]any, len(fields))
 	keys := make([]string, 0, len(fields))
@@ -154,11 +196,11 @@ func ScrubFields(fields map[string]any) DLPResult {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		out[k] = scrubValue(fields[k], k, detections)
+		out[k] = scrubValue(set, fields[k], k, detections)
 	}
 
 	result := DLPResult{Fields: out, Matches: map[string]bool{}}
-	for _, name := range KnownFieldNames {
+	for _, name := range KnownFieldNamesFor(product) {
 		if _, ok := fields[name]; ok {
 			result.Coverage = append(result.Coverage, FieldCoverage{Path: name, State: CoverageObserved})
 		} else {
@@ -183,20 +225,20 @@ func ScrubFields(fields map[string]any) DLPResult {
 	return result
 }
 
-func scrubValue(v any, path string, detections map[string]*Detection) any {
+func scrubValue(set DetectorSet, v any, path string, detections map[string]*Detection) any {
 	switch t := v.(type) {
 	case string:
-		return scrubString(t, path, detections)
+		return scrubString(set, t, path, detections)
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, val := range t {
-			out[k] = scrubValue(val, path+"."+k, detections)
+			out[k] = scrubValue(set, val, path+"."+k, detections)
 		}
 		return out
 	case []any:
 		out := make([]any, len(t))
 		for i, val := range t {
-			out[i] = scrubValue(val, path, detections)
+			out[i] = scrubValue(set, val, path, detections)
 		}
 		return out
 	case json.Number, float64, bool, nil:
@@ -206,9 +248,9 @@ func scrubValue(v any, path string, detections map[string]*Detection) any {
 	}
 }
 
-func scrubString(s, path string, detections map[string]*Detection) string {
+func scrubString(set DetectorSet, s, path string, detections map[string]*Detection) string {
 	out := s
-	for _, d := range detectors {
+	for _, d := range set.detectors {
 		out = d.re.ReplaceAllStringFunc(out, func(match string) string {
 			if d.validate != nil && !d.validate(match) {
 				return match
@@ -228,6 +270,11 @@ func scrubString(s, path string, detections map[string]*Detection) string {
 // re-encoded JSON. Unknown fields are preserved. On parse failure the input is
 // dropped (nil) so unparsed payloads cannot leak secrets.
 func ScrubJSON(raw []byte) ([]byte, map[string]*Detection, bool) {
+	return ScrubJSONWith(DefaultDetectorSet(), raw)
+}
+
+// ScrubJSONWith 与 ScrubJSON 相同，但使用给定规则集。
+func ScrubJSONWith(set DetectorSet, raw []byte) ([]byte, map[string]*Detection, bool) {
 	if len(raw) == 0 {
 		return nil, nil, true
 	}
@@ -238,7 +285,7 @@ func ScrubJSON(raw []byte) ([]byte, map[string]*Detection, bool) {
 		return nil, nil, false
 	}
 	detections := map[string]*Detection{}
-	scrubbed := scrubValue(v, "native_payload", detections)
+	scrubbed := scrubValue(set, v, "native_payload", detections)
 	out, err := json.Marshal(scrubbed)
 	if err != nil {
 		return nil, nil, false

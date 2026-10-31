@@ -1,11 +1,23 @@
 package app
 
 import (
+	"os"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
+
+// capabilityHome picks a real user home for capability probing. The daemon
+// runs as root; os.UserHomeDir() would probe /var/root and report installed
+// Hooks/Mods as unknown even when the user integration exists.
+func (a *App) capabilityHome() string {
+	if homes := a.discoveryHomes(); len(homes) > 0 {
+		return homes[0]
+	}
+	home, _ := os.UserHomeDir()
+	return home
+}
 
 // aggregateCapabilities collects every registered adapter's capability report.
 // Each entry keeps its product ID and that adapter's Descriptor().Version, so

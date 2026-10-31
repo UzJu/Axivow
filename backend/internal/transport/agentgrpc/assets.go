@@ -73,11 +73,24 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 			CreatedAt:    observedAt,
 			UpdatedAt:    observedAt,
 		}
+		contentHash := strings.TrimSpace(item.ContentHash)
+		sourceHash := strings.TrimSpace(item.SourceHash)
+		versionText := strings.TrimSpace(item.Version)
+		// Config-derived assets have no content hash; a source artifact hash is
+		// their version identity (a config change creates a new version row).
+		if versionText == "" && sourceHash != "" {
+			versionText = sourceHash[:12]
+		}
+		state := mapContentState(item.ContentState)
+		if contentHash == "" && state == "" {
+			state = "not_applicable"
+		}
 		version := inventory.AssetVersion{
 			AssetID:      item.AssetId,
-			Version:      item.Version,
-			ContentHash:  item.ContentHash,
-			ContentState: mapContentState(item.ContentState),
+			Version:      versionText,
+			ContentHash:  contentHash,
+			SourceHash:   sourceHash,
+			ContentState: state,
 			ByteSize:     0,
 		}
 		obs := inventory.EndpointAssetObservation{
@@ -149,6 +162,29 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 			}
 		}
 	}
+	if store, ok := s.assets.(inventory.DiscoveryScopeStore); ok && snapshotProduct != "" {
+		scopes := make([]inventory.DiscoveryScope, 0, len(snap.Scopes))
+		for _, scope := range snap.Scopes {
+			if scope.GetScopeKey() == "" {
+				continue
+			}
+			scopes = append(scopes, inventory.DiscoveryScope{
+				AgentProduct: snapshotProduct,
+				ScopeKey:     scope.GetScopeKey(),
+				Kind:         scope.GetKind(),
+				Path:         scope.GetPath(),
+				Complete:     scope.GetComplete(),
+				AssetCount:   scope.GetAssetCount(),
+				Reason:       scope.GetReason(),
+			})
+		}
+		// A complete scan retires scopes that were not reported at all.
+		if len(scopes) > 0 || snap.Complete {
+			if err := store.ReplaceDiscoveryScopes(ctx, inst.OrganizationID, inst.EndpointID, snapshotProduct, scopes, snap.Complete); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -173,6 +209,11 @@ func assetDisplayName(item *agentv1.AssetItem, meta map[string]any, agentProduct
 		}
 	case agentv1.AssetType_ASSET_TYPE_MODEL_ENDPOINT:
 		if v, ok := meta["env_var"].(string); ok && v != "" {
+			return v
+		}
+		// A model declaration carries the model id but no name; use it instead
+		// of the internal source key (for example "codex:model").
+		if v, ok := meta["model"].(string); ok && v != "" {
 			return v
 		}
 	}

@@ -1,0 +1,239 @@
+package httptransport
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/UzJu/Axivow/backend/internal/dlp"
+	"github.com/UzJu/Axivow/backend/internal/identity"
+	"github.com/UzJu/Axivow/backend/internal/policy"
+)
+
+// sensitivePolicyName 是敏感数据防护策略的固定名称。
+const sensitivePolicyName = "敏感信息防护"
+
+type sensitiveProtectionResponse struct {
+	PolicyID        string         `json:"policy_id"`
+	PolicyName      string         `json:"policy_name"`
+	Mode            string         `json:"mode"`
+	Status          string         `json:"status"`
+	CurrentRevision int            `json:"current_revision"`
+	Detectors       []dlp.Detector `json:"detectors"`
+	Rules           []dlp.Rule     `json:"rules"`
+}
+
+// handleGetSensitiveProtection 返回当前敏感数据防护配置；未创建策略时返回
+// 内置检测器作为默认值。
+func (s *server) handleGetSensitiveProtection(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	resp := sensitiveProtectionResponse{
+		Mode:      dlp.ModeObserve,
+		Status:    string(policy.StatusDraft),
+		Detectors: dlp.BuiltinDetectors(),
+		Rules:     []dlp.Rule{},
+	}
+	pol, err := s.policies.GetPolicyByCategory(r.Context(), p.User.OrganizationID, policy.CategorySensitiveData)
+	if errors.Is(err, policy.ErrNotFound) {
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询敏感信息防护策略失败")
+		return
+	}
+	resp.PolicyID = pol.ID
+	resp.PolicyName = pol.Name
+	resp.Mode = string(pol.Mode)
+	resp.Status = string(pol.Status)
+	resp.CurrentRevision = pol.CurrentRevision
+	if pol.CurrentRevision < 1 {
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	rev, err := s.policies.GetRevision(r.Context(), p.User.OrganizationID, pol.ID, pol.CurrentRevision)
+	if err != nil {
+		if errors.Is(err, policy.ErrNotFound) {
+			writeError(w, r, http.StatusInternalServerError, "revision_missing", "当前策略版本缺失")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询策略版本失败")
+		return
+	}
+	mode, detectors, rules, err := dlp.ParsePolicyConfig(rev.PolicyYAML)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "invalid_policy", "解析敏感信息防护策略失败")
+		return
+	}
+	resp.Mode = mode
+	resp.Detectors = detectors
+	resp.Rules = rules
+	writeJSON(w, http.StatusOK, resp)
+}
+
+type sensitiveProtectionSaveRequest struct {
+	Mode      string         `json:"mode"`
+	Detectors []dlp.Detector `json:"detectors"`
+	Rules     []dlp.Rule     `json:"rules"`
+}
+
+type sensitiveProtectionSaveResponse struct {
+	PolicyID string `json:"policy_id"`
+	Revision int    `json:"revision"`
+	Hash     string `json:"hash"`
+	YAML     string `json:"yaml"`
+}
+
+// handleSaveSensitiveProtection 合并内置检测器、校验配置并保存为新版本。
+func (s *server) handleSaveSensitiveProtection(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	var req sensitiveProtectionSaveRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
+		return
+	}
+	merged, err := dlp.MergeBuiltins(req.Detectors)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_detectors", err.Error())
+		return
+	}
+	if err := dlp.ValidateConfig(req.Mode, merged, req.Rules); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
+		return
+	}
+	yamlText, err := dlp.RenderPolicyYAML(sensitivePolicyName, req.Mode, merged, req.Rules)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
+		return
+	}
+
+	pol, err := s.policies.GetPolicyByCategory(r.Context(), p.User.OrganizationID, policy.CategorySensitiveData)
+	if errors.Is(err, policy.ErrNotFound) {
+		pol, err = s.policies.CreatePolicy(r.Context(), p.User.OrganizationID, sensitivePolicyName, policy.CategorySensitiveData)
+	}
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "创建敏感信息防护策略失败")
+		return
+	}
+
+	revision := pol.CurrentRevision + 1
+	sum := sha256.Sum256([]byte(yamlText))
+	hash := hex.EncodeToString(sum[:])
+	rev, err := s.policies.UpsertRevision(r.Context(), p.User.OrganizationID, pol.ID, revision, yamlText, hash)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "保存敏感信息防护策略失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, sensitiveProtectionSaveResponse{
+		PolicyID: pol.ID,
+		Revision: rev.Revision,
+		Hash:     rev.Hash,
+		YAML:     yamlText,
+	})
+}
+
+type sensitiveProtectionPublishRequest struct {
+	Mode string `json:"mode"`
+}
+
+// handlePublishSensitiveProtection 发布当前版本，发布模式必须与 YAML 一致。
+func (s *server) handlePublishSensitiveProtection(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	var req sensitiveProtectionPublishRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
+		return
+	}
+	mode := policy.Mode(req.Mode)
+	if mode != policy.ModeObserve && mode != policy.ModeBlock {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "mode 必须是 observe 或 block")
+		return
+	}
+	required := identity.PermPoliciesPublishObserve
+	if mode == policy.ModeBlock {
+		required = identity.PermPoliciesPublishBlock
+	}
+	if !identity.HasPermission(p.User.Role, required) {
+		writeError(w, r, http.StatusForbidden, "forbidden", "没有发布该模式的权限")
+		return
+	}
+
+	pol, err := s.policies.GetPolicyByCategory(r.Context(), p.User.OrganizationID, policy.CategorySensitiveData)
+	if errors.Is(err, policy.ErrNotFound) {
+		writeError(w, r, http.StatusNotFound, "not_found", "尚未创建敏感信息防护策略")
+		return
+	}
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询敏感信息防护策略失败")
+		return
+	}
+	if pol.CurrentRevision < 1 {
+		writeError(w, r, http.StatusBadRequest, "no_revision", "没有可发布的策略版本")
+		return
+	}
+	target, err := s.policies.GetRevision(r.Context(), p.User.OrganizationID, pol.ID, pol.CurrentRevision)
+	if err != nil {
+		if errors.Is(err, policy.ErrNotFound) {
+			writeError(w, r, http.StatusBadRequest, "no_revision", "当前策略版本不存在")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询策略版本失败")
+		return
+	}
+	yamlMode, _, _, err := dlp.ParsePolicyConfig(target.PolicyYAML)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
+		return
+	}
+	if yamlMode != string(mode) {
+		writeError(w, r, http.StatusBadRequest, "mode_mismatch", "发布模式与策略 YAML 的 spec.mode 不一致")
+		return
+	}
+	updated, err := s.policies.PublishRevision(r.Context(), p.User.OrganizationID, pol.ID, target.Revision, mode)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "发布敏感信息防护策略失败")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, updated)
+}
+
+type sensitivePatternTestRequest struct {
+	Pattern        string `json:"pattern"`
+	Sample         string `json:"sample"`
+	CounterExample string `json:"counter_example"`
+}
+
+type sensitivePatternTestResponse struct {
+	Valid          bool `json:"valid"`
+	SampleMatches  bool `json:"sample_matches"`
+	CounterMatches bool `json:"counter_matches"`
+}
+
+// handleValidateSensitivePattern 用 Go RE2 实际匹配样例与反例，供控制台预览。
+func (s *server) handleValidateSensitivePattern(w http.ResponseWriter, r *http.Request) {
+	var req sensitivePatternTestRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
+		return
+	}
+	if req.Pattern == "" {
+		writeError(w, r, http.StatusBadRequest, "invalid_pattern", "正则不能为空")
+		return
+	}
+	if len(req.Pattern) > 512 {
+		writeError(w, r, http.StatusBadRequest, "invalid_pattern", "正则不能超过 512 字节")
+		return
+	}
+	sampleMatches, counterMatches, err := dlp.TestPattern(req.Pattern, req.Sample, req.CounterExample)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_pattern", fmt.Sprintf("正则无效: %v", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, sensitivePatternTestResponse{
+		Valid:          true,
+		SampleMatches:  sampleMatches,
+		CounterMatches: counterMatches,
+	})
+}

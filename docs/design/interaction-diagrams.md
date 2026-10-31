@@ -1,22 +1,20 @@
 # Axivow 全产品交互图解
 
-> 配套规范：[交互与前后端逻辑规范](interaction-and-data-contracts.md)，v1.8，2026-10-31。
-> 本文每个菜单页面均有独立 Mermaid 图；先读总图，再按页面查看。图表示目标交互，不代表所有节点已有代码。Gateway、例外审批、部分聚合和可观测性能力仍按主规范逐步实现。
+> 配套规范：[交互与前后端逻辑规范](interaction-and-data-contracts.md)，v1.9，2026-10-31。
+> 本文每个菜单页面均有独立 Mermaid 图；先读总图，再按页面查看。图表示目标交互，不代表所有节点已有代码。AI Gateway 是正式一级菜单，不加进度标签；各能力实现/配置状态在页内说明，例外审批、部分聚合和可观测性能力仍按主规范逐步实现。
 > 实线表示导航或有明确业务依据的流程；虚线表示跨模块关联或有条件的证据关系。箭头不自动证明已发生调用、已完成执行或具备授权；全部读取与写入仍由后端校验。
 
 ## 1. 全产品总图：菜单与核心对象
 
 ```mermaid
 flowchart TB
-  Root["Axivow"] --> Overview["总览"]
+  Root["Axivow"] --> Overview["安全概览"]
   Root --> BOM["AI BOM"]
   Root --> Runtime["运行时安全"]
-  Root --> Assessment["安全评估"]
-  Root --> Policy["策略中心"]
-  Root --> Response["应急响应"]
-  Root --> Gateway["AI Gateway · 后续启用"]
+  Root --> Detection["安全检测"]
+  Root --> Protection["安全防护"]
   Root --> Admin["系统管理"]
-
+  Root --> Gateway["AI Gateway"]
   BOM --> Endpoint["终端"]
   BOM --> Agent["AI Agent"]
   BOM --> Skill["Skill"]
@@ -24,32 +22,33 @@ flowchart TB
   BOM --> Model["AI 模型"]
   Runtime --> Alert["告警中心"]
   Runtime --> Session["Agent 会话"]
+  Runtime --> DataEvents["敏感数据事件"]
   Runtime --> Coverage["可观测性"]
-  Assessment --> Runs["评估任务"]
-  Assessment --> Finding["风险发现"]
-  Policy --> Rules["防护策略"]
-  Policy --> Deployment["策略部署"]
-  Policy --> Approval["例外与审批"]
-  Response --> Actions["响应任务 · 含处置与恢复"]
+  Runtime --> Response["响应记录"]
+  Detection --> SkillScan["Skill 检测"]
+  Detection --> MCPScan["MCP 检测"]
+  Protection --> DLP["敏感信息防护"]
+  Protection --> Threat["威胁操作防护"]
+  Protection --> Injection["提示词攻击防护"]
+  Protection --> Access["模型访问控制"]
+  Admin --> Users["用户与角色"]
+  Admin --> Engines["接入与检测引擎"]
+  Admin --> Retention["数据与留存"]
+  Admin --> Audit["审计日志"]
   Gateway --> Apps["应用与接入"]
   Gateway --> Routes["模型与路由"]
   Gateway --> Requests["请求记录"]
   Gateway --> Usage["用量与健康"]
-  Admin --> Users["用户与角色"]
-  Admin --> Integrations["接入与集成"]
-  Admin --> Retention["数据与留存"]
-  Admin --> Audit["审计日志"]
-
   Endpoint -. "部署与来源" .-> Agent
   Agent -. "组件关系" .-> Skill
   Agent -. "组件关系" .-> MCP
   Agent -. "配置或请求证据" .-> Model
-  Agent -. "具体实例" .-> Session
-  Skill -. "固定版本评估" .-> Runs
-  Finding -. "影响范围" .-> Endpoint
-  Alert -. "执行上下文" .-> Session
-  Deployment -. "实际应用与回报" .-> Endpoint
-  Actions -. "执行与恢复" .-> Endpoint
+  Agent -. "实例与会话" .-> Session
+  Skill -. "固定版本" .-> SkillScan
+  MCP -. "固定配置与工具证据" .-> MCPScan
+  DLP -. "检测与实际动作" .-> DataEvents
+  DataEvents -. "满足规则才升级" .-> Alert
+  Alert -. "按对象发起" .-> Response
 ```
 
 终端与 AI Agent 是两个核心调查维度；Skill、MCP、AI 模型是专项台账。进程/网络保留在终端、会话和告警详情，不另设菜单。
@@ -86,7 +85,7 @@ flowchart LR
   Audit -.-> Actual
 ```
 
-## 3. 总览
+## 3. 安全概览
 
 对应 FLOW-01、QUERY、COUNT。摘要由服务端聚合，不能从第一页推全量。
 
@@ -261,106 +260,25 @@ flowchart TB
   Diagnose --> Recheck["等待新检查与回报再更新状态"]
 ```
 
-## 6. 安全评估
+### 5.4 敏感数据事件
 
-### 6.1 评估任务
-
-对应 FLOW-04、STATE-02。执行完成与安全结论分开。
+对应 FLOW-05d、FLOW-09。命中、实际动作与聚合告警分开，正文受限。
 
 ```mermaid
 flowchart TB
-  Version["选择确切 Skill 版本/hash"] --> Ready{"完整内容是否可用？"}
-  Ready -->|否| Origin{"主动创建还是自动触发？"}
-  Origin -->|主动| Missing["提示原因与修复；等待请求需独立契约"]
-  Origin -->|自动| Intent["记录待评估意图 · 幂等等待前置条件"]
-  Intent -->|条件满足| Ready
-  Intent -->|等待到期| Unexecuted["记录未执行原因 / 不可判定"]
-  Ready -->|是| Config["选择检测器与固定执行配置"]
-  Config --> Run["创建 run · 幂等请求"]
-  Run --> Static["静态检测"]
-  Run --> AI["AI 语义分析 · 配置与外发授权满足时"]
-  Run --> Sandbox["隔离沙箱 · runner/Harness 就绪时"]
-  Static --> Results["逐检测器状态、证据与 findings"]
-  AI --> Results
-  Sandbox --> Results
-  Results --> Final["completed / partial / inconclusive / failed 等"]
-  Final --> Report["报告说明已检查与未检查范围"]
-  Report --> Next["处置风险 / 补条件后新建复评"]
+  Policy["不可变识别规则与策略版本"] --> Input["适用控制点可见字段"]
+  Input --> Detect["敏感信息检测"]
+  Detect --> Event["保存脱敏命中事实与证据位置"]
+  Event --> Action["detected / would_redact / redacted / denied 等真实结果"]
+  Event --> List["按终端/会话/类别/规则/动作检索"]
+  List --> Detail["受控证据、覆盖缺口与关联请求"]
+  Event --> AlertRule{"满足告警条件？"}
+  AlertRule -->|是| Alert["聚合告警并关联原始命中"]
+  AlertRule -->|否| Record["保留命中，不产生告警"]
+  Detail --> Permission["服务端正文权限与读取审计"]
 ```
 
-### 6.2 风险发现
-
-对应 FLOW-05/05a。风险绑定产生结论的版本，不默认套到最新内容。
-
-```mermaid
-flowchart LR
-  Finding["风险发现列表"] --> Evidence["历史版本证据 / 检测器 / 条件 / 置信度"]
-  Evidence --> Deploy["匹配 hash 的有效部署关系"]
-  Deploy --> Impact["受影响终端 / Agent / 工作区"]
-  Evidence --> Triage["分派与复核"]
-  Triage --> Remediate["要求修复 → 新版本复评"]
-  Triage --> Accept["接受风险 · 原因/责任人/有效期"]
-  Triage --> False["标记误报 · 限定适用范围"]
-  Remediate --> Check["核对复评及旧版本残留部署"]
-  Check --> Resolve["有依据地解决对应范围"]
-  Triage -.-> Case["关联运行时告警与统一处置记录"]
-```
-
-## 7. 策略中心
-
-### 7.1 防护策略
-
-对应 FLOW-08。未保存的编辑内容不能借旧 hash 发布。
-
-```mermaid
-flowchart LR
-  Draft["编辑草稿"] --> Validate["服务端校验与能力检查"]
-  Validate --> Revision["保存不可变修订/hash"]
-  Revision --> Review["目标范围 / 差异 / 控制点 / 不支持项"]
-  Review --> Simulate["历史模拟 · 实现后可用"]
-  Review --> Publish["授权发布 Observe 或 Block"]
-  Simulate --> Publish
-  Publish --> Deploy["策略部署记录"]
-  Revision --> Edit["继续编辑为未保存变更"]
-  Edit --> Draft
-  Publish --> Rollback["回滚到可追溯内容并重新分发"]
-```
-
-### 7.2 策略部署
-
-对应 FLOW-08、STATE-03。四个阶段不互相冒充。
-
-```mermaid
-flowchart TB
-  Decision["治理决定 · 目标组件/hash/范围"] --> Publish["策略版本已发布"]
-  Publish --> Targets["服务端解析目标与适用能力"]
-  Targets --> Pending["待送达 / 离线等待 / 有效期"]
-  Targets --> Unsupported["不支持 · 原因与覆盖缺口"]
-  Pending --> Received["目标已收到"]
-  Received --> Applied["目标确认应用版本"]
-  Applied --> Point["具体控制点发生适用行为"]
-  Point --> Result["实际允许 / 阻断 / 改写 / 失败证据"]
-  Pending --> Expired["过期或未确认，不显示成功"]
-  Applied --> NoEvent["尚无适用执行证据，不伪造阻断次数"]
-```
-
-### 7.3 例外与审批（规划）
-
-对应 FLOW-08、AUTH、路线图待细化项。角色分离、超时行为与默认结果在契约冻结后实施。
-
-```mermaid
-flowchart LR
-  Trigger["策略命中或治理例外申请"] --> Request["固定目标、版本、原因、范围与时限"]
-  Request --> Review["服务端验证审批资格与角色边界"]
-  Review --> Approve["批准 · 限时限范围"]
-  Review --> Reject["拒绝 / 超时 · 按明确策略处理"]
-  Approve --> Delivery["例外下发与目标确认"]
-  Delivery --> Use["适用执行证据与审计"]
-  Use --> Expire["到期 / 撤销后重新应用正常策略"]
-  Reject --> Record["保留决定与原因"]
-```
-
-## 8. 应急响应：响应任务
+### 5.5 响应记录
 
 对应 FLOW-10。恢复限制不等于恢复所有已发生副作用。
 
@@ -377,7 +295,136 @@ flowchart TB
   Recover --> Recovery["恢复实际回报与不可恢复部分说明"]
 ```
 
-## 9. AI Gateway（后续启用）
+## 6. 安全检测
+
+### 6.1 Skill 检测
+
+对应 FLOW-04/04b/04c、FLOW-05c。任务与报告/风险发现位于检测页内，复用统一评估模型。
+
+```mermaid
+flowchart TB
+  Entry["Skill 检测页 / 台账带版本进入"] --> Version["固定 asset_version/hash"]
+  Version --> Ready{"完整内容与检测能力可用？"}
+  Ready -->|否| Origin{"主动还是自动？"}
+  Origin -->|主动| Explain["前置原因与修复，等待请求需独立契约"]
+  Origin -->|自动| Intent["去重等待意图 / 超时原因"]
+  Intent -->|条件满足| Ready
+  Ready -->|是| Run["创建评估任务"]
+  Run --> Detectors["静态 / AI / 隔离沙箱，逐检测器记录"]
+  Detectors --> Report["报告与版本级风险发现"]
+  Report --> Impact["受影响终端 / Agent / 部署版本"]
+  Impact --> Triage["处置、风险接受、恶意复核或新运行复评"]
+```
+
+### 6.2 MCP 检测
+
+对应 FLOW-05c。MCP 检测不能复用 Skill 包格式假装检查完成。
+
+```mermaid
+flowchart TB
+  Entry["MCP 检测页 / Server 台账进入"] --> Version["固定配置版本与可得工具证据"]
+  Version --> Scope["命令/URL/传输/权限/工具描述/依赖"]
+  Scope --> Ready["检查检测器、字段完整性与授权"]
+  Ready --> Static["配置与语义检查"]
+  Ready --> Dynamic["如需动态连接：独立隔离与网络/凭证边界"]
+  Static --> Report["逐来源任务、报告与风险发现"]
+  Dynamic --> Report
+  Ready --> Missing["缺失工具清单或能力则标未检查"]
+  Report --> Impact["关联终端/实例与对应版本影响"]
+  Impact --> Triage["分派、修复、复评与治理决定"]
+```
+
+## 7. 安全防护
+
+### 7.1 敏感信息防护
+
+对应 FLOW-08a、FLOW-09。识别规则与运行时命中分开，变更必须版本化。
+
+```mermaid
+flowchart TB
+  Categories["内置 / 自定义敏感数据类别"] --> Rule["正则、样例、反例与排除条件"]
+  Rule --> Validate["服务端语法、复杂度与匹配资源校验"]
+  Validate --> Preview["服务端引擎样例验证"]
+  Preview --> Scope["目标、字段、方向与实际可见控制点"]
+  Scope --> Action["告警 / 脱敏 / 阻断 · 能力允许时"]
+  Action --> Publish["保存不可变版本并授权发布"]
+  Publish --> Deploy["详情内查看部署、应用与实际执行证据"]
+  Deploy -.-> Events["运行时敏感数据事件与关联告警"]
+```
+
+### 7.2 威胁操作防护
+
+对应 FLOW-08a、FLOW-10。系统观察不等于同步阻断。
+
+```mermaid
+flowchart LR
+  Object["命令 / 敏感路径 / 工具或 MCP 操作"] --> Condition["条件、例外、目标实例与范围"]
+  Condition --> Capability["OS/版本/adapter/同步控制能力检查"]
+  Capability --> Mode["Observe 或 Block"]
+  Mode --> Publish["校验、修订与授权发布"]
+  Publish --> Result["目标应用与真实执行回报"]
+  Result --> Evidence["命中、告警与审计"]
+  Capability --> Gap["不支持则说明，不把事后发现当已阻断"]
+```
+
+### 7.3 提示词攻击防护
+
+对应 FLOW-08a。检测范围与概率判断必须可解释。
+
+```mermaid
+flowchart TB
+  Range["用户输入 / 工具结果等实际可见内容"] --> Detector["规则/语义检测器、版本与阈值"]
+  Detector --> Conditions["目标范围、例外与处理动作"]
+  Conditions --> Publish["保存、发布与部署结果"]
+  Publish --> Runtime["实际检测与控制点执行"]
+  Runtime --> Evidence["置信度、触发依据、动作与覆盖缺口"]
+  Evidence --> Alert["满足条件时生成告警与调查上下文"]
+  Evidence --> Bound["不宣称完整上下文或全部输出已事前拦截"]
+```
+
+### 7.4 模型访问控制
+
+对应 FLOW-07a、FLOW-08a、FLOW-11。批准目录与实际执行分开。
+
+```mermaid
+flowchart TB
+  Catalog["AI BOM 模型与端点目录"] --> Conditions["允许/禁止、未知/中转处理与目标范围"]
+  Conditions --> Path["选择适用路径与检查能力"]
+  Path --> Config["配置声明检查"]
+  Path --> Hook["受支持的 Agent 控制点"]
+  Path --> Network["受支持的网络强制能力"]
+  Path --> Gateway["Gateway 实际代理请求"]
+  Config --> Publish["校验与发布共享策略修订"]
+  Hook --> Publish
+  Network --> Publish
+  Gateway --> Publish
+  Publish --> Evidence["各目标应用与执行结果，不保证所有外联被阻止"]
+```
+
+### 7.5 共用机制：版本、部署与例外
+
+对应 FLOW-08、STATE-03。这里是各防护详情的能力，不是新增独立菜单。
+
+```mermaid
+flowchart LR
+  Draft["草稿与服务端校验"] --> Revision["不可变修订/hash"]
+  Revision --> Review["范围、差异、能力与授权检查"]
+  Review --> Publish["发布"]
+  Publish --> Received["目标收到"]
+  Received --> Applied["目标确认应用"]
+  Applied --> Result["适用控制点的实际结果"]
+  Applied --> Quiet["未发生适用行为，不伪造成功次数"]
+  Review --> Unsupported["不支持 / 未确认 / 过期原因"]
+  Revision --> Exception["详情内例外申请、授权审批与有效期"]
+  Exception --> ApplyException["限范围下发、到期/撤销与审计"]
+  Result --> Rollback["需要时回滚并重新分发"]
+```
+
+## 8. 能力与页面边界
+
+检测页复用 AssessmentRun/Finding，防护页复用 Policy/Revision/部署/例外，响应记录复用 Action。资产批准、检测触发、识别规则与运行时防护不可互相替代。正式菜单的存在不证明后台能力已实现，缺少配置或执行能力在页内明确说明。
+
+## 9. AI Gateway
 
 ### 9.1 应用与接入
 
@@ -463,13 +510,15 @@ flowchart LR
   Denied["无写权限"] --> Disabled["界面说明，后端仍拒绝越权写入"]
 ```
 
-### 10.2 接入与集成
+### 10.2 接入与检测引擎
 
 对应 FLOW-12/13。Probe 部署仍在终端入口，此处统一管理外部连接及订阅。
 
 ```mermaid
 flowchart TB
-  Kind["选择已支持的集成类型"] --> Config["连接配置与 Secret 引用"]
+  Kind["选择接入、检测引擎或集成类型"] --> Config["连接配置与 Secret 引用"]
+  Config --> Engine["检测器/模型版本、可用性与内容外发策略"]
+  Engine --> Jobs["Skill/MCP及防护页面按实际能力引用"]
   Config --> Fields["订阅事件、授权范围与外发字段"]
   Fields --> Verify["连接验证与启用"]
   Verify --> Delivery["脱敏后投递"]

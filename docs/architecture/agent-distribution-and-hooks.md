@@ -95,6 +95,7 @@ Claude Code Hook / OS Probe ──运行时事件 DLP──> 本机事件缓冲 
 
 - Skill 上传发送文件完整内容和原始哈希，供完整性追踪与平台扫描。上传前可做类型/体积/访问许可检查，但不能用运行时 DLP 规则替换、截断或静默脱敏内容。
 - DLP 指 AI Agent 运行期间可见的用户提示、工具参数/结果、返回文本等 Hook/Probe 事件字段；按字段和接入路径尽力检测/脱敏，无法观察处标为未检查。经过 Gateway 的流量由 Gateway 进行完整模型请求/响应 DLP。
+- 敏感数据识别规则由平台策略的 `spec.detectors` 下发（控制台「安全防护 → 敏感信息防护」配置，Backend 版本化保存并签名分发）：同一 `category` 覆盖 Agent 内置规则，`enabled: false` 关闭内置分类。Agent 二进制内的同名规则只是未收到策略时的兜底，不再拥有最终话语权；两端对分类名与正则的一致性由契约测试守护。
 - Skill 原文是受控资产：单独进行上传授权、访问审计、加密、保留期和删除控制。检测结果引用内容哈希和版本，安全分析人员按角色访问原文。
 
 ### 数据库存储方式比较
@@ -126,7 +127,13 @@ Claude Code Hook / OS Probe ──运行时事件 DLP──> 本机事件缓冲 
 
 ### Claude Code Mods：Agent 必须支持的函数式 Hook 系统
 
-官方 Mods 是 Claude Code Plugin 的 JavaScript/TypeScript 函数式扩展，与 `settings.json` 里的 command Hooks 并行存在。官方 Mods 参考涵盖：
+官方 Mods 是 Claude Code Plugin 的 JavaScript/TypeScript 函数式扩展，与 `settings.json` 里的 command Hooks 并行存在。插件必须按官方布局提供 `.claude-plugin/plugin.json`、`hooks/hooks.json`（`"modules": ["./register.js"]`）和导出 `register(on, options)` 的 hooks module；根目录 `plugin.json`、`main` 字段或自定义 `marker` 顶层字段不会被 Claude Code 识别。
+
+**自动加载位置：** Axivow 安装到 `~/.claude/skills/axivow-mods/`。含 `.claude-plugin/plugin.json` 的 `~/.claude/skills/<name>/` 或项目 `.claude/skills/<name>/` 目录会被 Claude Code 作为 skills-dir 插件加载（origin 为 `@skills-dir`），不需要 `--plugin-dir`、`CLAUDE_CODE_PLUGIN_DIRS` 或 marketplace；`~/.claude/plugins/` 不会被扫描。依据：[Plugin loading reference](https://code.claude.com/docs/en/plugins/loading#find-where-a-plugin-came-from)、[Create a mod](https://code.claude.com/docs/en/plugins/mods/create)。管理员可用 `strictPluginOnlyCustomization`、`strictKnownMarketplaces` 或 `blockedMarketplaces` 跳过 skills-dir 插件，此时安装状态必须报告不可用，不能宣称已接入。
+
+**最低版本：** Mods 需要终端/CLI `2.1.287+`、Desktop `2.1.286+`；VS Code 扩展保守取 `2.1.299+`。安装器按 `runtime.DetectSurface()` 选择门槛；版本未探测到、无法解析或低于门槛时返回 `unsupported`，不安装、不静默降级为“已可用”，并把结果写入 `<axivow-state-dir>/mods-install.json`（0600）。Hook 安装不因 Mods 失败而中断。
+
+官方 Mods 参考涵盖：
 
 - 工具：`tool.call`、`tool.check`、`tool.describe`。
 - Prompt：`prompt.submit`、`prompt.fill`、`prompt.suggest`、`prompt.edit`、`prompt.autocomplete`、`prompt.compose`、`prompt.section`、`prompt.context`、`prompt.attachment`、`prompt.mention`、`skill.prompt`、`attribution.text`。
@@ -140,7 +147,7 @@ Claude Code Hook / OS Probe ──运行时事件 DLP──> 本机事件缓冲 
 
 ## 通用 Agent 接入与 Claude Code 首批双适配器设计
 
-Axivow Agent 面向多种 AI Agent，通过 `agent/internal/adapter/` 中的产品无关契约隔离发现、能力协商、Session/事件标准化和策略调用。Claude Code 是首批 adapter；Hermes、OpenClaw 等后续适配不能改变通用核心。Claude Code 内部的 Go Settings/command Hook adapter 与 JS/TS Mods adapter 是同一个产品集成的两条入口，不是二选一。经典 33 类 Settings Hook 默认由 Go 可执行文件响应；Mods adapter 作为 Claude Code 插件内的 ES module 运行，接入官方全部 Mods 事件和 API 方法事件。`classic.<Event>` 只作为 Go Settings Hook 无法注册时的逐事件回退，同一个客户端事件不可在两条入口重复订阅。两条入口映射到统一事件信封和策略决策接口，信封保留 `sessionId + sourceAdapter + sourceEvent + nativeEventId/sequence`，不能把来源或原始 schema 静默丢弃。
+Axivow Agent 面向多种 AI Agent，通过 `agent/internal/adapter/` 中的产品无关契约隔离发现、能力协商、Session/事件标准化和策略调用。Claude Code 是首批 adapter；Hermes、OpenClaw 等后续适配不能改变通用核心。Claude Code 内部的 Go Settings/command Hook adapter 与 JS/TS Mods adapter 是同一个产品集成的两条入口，不是二选一。经典 33 类 Settings Hook 默认由 Go 可执行文件响应；Mods adapter 作为 Claude Code 插件内的 ES module 运行，默认注册 107 个官方 Mods 事件与 Mods API 方法事件（工具、Prompt、命令/配置、turn、session、subagent、UI、其他 mod、telemetry，以及 59 个 API 方法事件，包括 `fs.*`、`store.*`、`env.*`、`state.*`、`clock.*`、`command.*`、`config.list`、`tool.*`、`agent.*`、`model.*`、`session.*`、`turn.abort`、`prompt.read`、`ui.*`、`mcp.call`/`mcp.connect`、`audio.*`）。`classic.<Event>` 共 33 个，仅在 `userConfig.classicFallback=true` 时注册，默认 `false`，避免同一个客户端事件在两条入口重复订阅。3 个名称保留 planned、不注册空 handler：`ui.ask` 未在官方类型中声明为可订阅事件，`plugin.name`、`plugin.root` 是属性而非方法/事件。两条入口映射到统一事件信封和策略决策接口，信封保留 `sessionId + sourceAdapter + sourceEvent + nativeEventId/sequence`，不能把来源或原始 schema 静默丢弃。
 
 **Agent 内部职责：**
 
@@ -148,8 +155,8 @@ Axivow Agent 面向多种 AI Agent，通过 `agent/internal/adapter/` 中的产�
 | --- | --- |
 | `agent/internal/adapter/claudecode/` | 发现 Claude Code 安装和运行表面；解析版本/配置；维护事件能力表和 adapter 选择表；协调 Settings 与 Mods 安装状态；关联 Session 和 Agent 实例。 |
 | Go Settings Hook handler | 接收命令 Hook stdin JSON；执行版本兼容解码、快速本地策略检查和结果编码；转入统一运行时事件管线。 |
-| `agent/mods/claude-code/`（设计目录，脚手架阶段再创建） | 最小 JS/TS 插件源码与 manifest。订阅官方 Mods 事件及 API 方法事件，只负责事件字段映射、会话上下文、同步调用本地决策接口、提交结果；不保存策略、不持久化企业事件、不直接访问 Backend。 |
-| Go Mods bridge | Agent 启动时暴露本机最小权限 IPC、认证 Mods adapter、返回同步 allow/deny/rewrite 决策，并将观察事件写入同一有界 spool。IPC 只绑定 loopback/本地套接字；每个 Claude Code 进程/Session 使用短期 capability，限制可调用方法和消息大小。 |
+| `agent/mods/claude-code/` | 官方布局的 JS/TS 插件源码与 manifest：`.claude-plugin/plugin.json`、`hooks/hooks.json`、`hooks/register.js`、TypeScript 源与 Axivow 打包元数据。只负责事件字段映射、会话上下文和提交结果；不保存策略、不持久化企业事件、不直接访问 Backend。 |
+| Go Mods bridge | Agent 启动时暴露本机最小权限 IPC、认证 Mods adapter，并将观察事件写入同一有界 spool。IPC 只绑定 loopback 的系统分配端口（`127.0.0.1:0`），实际地址与每次启动轮换的 capability 写入 0600 state 文件；插件在 `session.start` 与 401 时重读。`Server.Stats()` 暴露 accepted、各类 rejected 与 queue-full 计数，供健康检查和日志采样；body 上限保持 1 MiB。 |
 | Capability registry | 以 Claude Code 版本、产品表面、实际 Mods 类型/事件表和逐事件探测结果形成设备能力快照；记录 supported/unsupported/unknown、字段、控制语义和 adapter 版本。 |
 
 **本地协议至少定义四类消息：**`AdapterHello`（客户端版本、运行表面、adapter 版本、已注册事件清单）；`RuntimeEvent`（事件 ID/序号、Session/Agent/工具关联 ID、来源 adapter/事件名、schema 版本、可见字段）；`PolicyDecision`（allow/deny/rewrite/observe、策略版本、原因码、变换字段）；`AdapterHealth`（Hook 注册、自检、超时、错误和覆盖缺口）。大内容先按 Agent 事件数据边界截断/过滤，回报明确的截断和未检查标志；事件不得带平台长期凭证。Settings 与 Mods 重复表达同一经典事件时以 adapter 选择表保证只启用一个主入口。
@@ -158,11 +165,11 @@ Mods 的 `turn.step` 是 async generator，adapter 需要按 Claude 定义的 it
 
 Mods runtime 不等于在端点安装 Node.js。随 Agent 发布经审查的 JS/TS 插件制品及来源/哈希，安装时按 Claude Code 支持的插件配置方式登记；运行在 Claude Code 自带的受限环境。更新时 adapter 与 Go Agent 同批签名发布，可在能力兼容矩阵允许时独立灰度；卸载时只移除 Axivow 自己注册的插件/Hook。Agent 仍是设备身份、策略缓存、决策、事件 DLP、缓冲、传输、升级和审计的唯一权威。
 
-Mods 提供 `$.http.fetch` 和 `$.process.run` 等受限 API，但官方没有定义 Axivow Agent IPC 协议。桥接设计按表面选路：CLI/Desktop/VS Code 默认走 `$.http.fetch` 到 Agent 仅绑定 loopback 的本机端口，使用短时、限定事件和 Session 的本机 capability；Unix socket 可作为 macOS/Linux 的备选。`$.process.run` 是 CLI-only，可作为 CLI 本地调用 Agent 子命令的回退，不得把它当成 Desktop/VS Code 通用通道。管理员策略可以禁用 Mods 的 HTTP API，因此不能假设 loopback 必然可用；需验证权限提示、API policy、端口绑定、凭据引导、消息体/时延、并行 Session 隔离、Agent 重启恢复和失败行为后锁定 IPC。没有可用安全 IPC 时，该版本上 Mods 报告“已发现但桥接不可用”，不伪称已接入；Go Settings Hooks 和其他可用能力继续工作。事件与决策不经公网转发。
+Mods 提供 `$.http.fetch` 和 `$.process.run` 等受限 API，但官方没有定义 Axivow Agent IPC 协议。桥接按表面统一走 `$.http.fetch` 到 Agent 仅绑定 loopback 的系统分配端口；`$.process.run` 是 CLI-only，可作为 CLI 本地调用 Agent 子命令的回退，不得把它当成 Desktop/VS Code 通用通道。Agent 每次启动生成新 capability 并把实际 URL/capability 写入 0600 state 文件，插件在 `session.start` 与收到 401 时用 `$.fs.read` 重读；不使用固定端口或长期 capability。管理员策略可以禁用 Mods 的 HTTP/文件系统 API，因此不能假设 loopback 与 state 读取必然可用；需验证权限提示、API policy、端口绑定、凭据引导、消息体/时延、并行 Session 隔离、Agent 重启恢复和失败行为后锁定 IPC。没有可用安全 IPC 时，该版本上 Mods 报告“已发现但桥接不可用”，不伪称已接入；Go Settings Hooks 和其他可用能力继续工作。事件与决策不经公网转发。
 
-**逐项能力协商：**Agent 扫描 CLI/Desktop/VS Code 安装，读取客户端版本、该客户端生成/携带的 Mods 类型定义及插件校验结果。Agent 需建立与官方版本化事件/API 清单同步的兼容目录，覆盖 Mods reference 中列出的全部 Mods 事件、`classic.<Event>` 和 Mods API 方法事件；不能只实现 `turn.step` 等少数运行时回调。按实际注册/自检状态报告事件、字段、可观察能力、可修改能力和可阻断语义；官方参考版本仅作能力快照，不作为所有 Mods 能力的共同最低门槛。旧客户端能用哪些事件就接入哪些；新版本新增事件在兼容目录更新后开启；单个事件失败不能关闭其余事件。会话启动和定期检查刷新能力快照。
+**逐项能力协商：**Agent 扫描 CLI/Desktop/VS Code 安装，读取客户端版本、该客户端生成/携带的 Mods 类型定义及插件校验结果。Agent 的能力目录必须覆盖 Mods reference 中列出的全部 Mods 事件、`classic.<Event>` 和 Mods API 方法事件；当前插件默认注册 107 个观察事件，`classic.<Event>` 33 个仅在 `classicFallback` 启用时注册，其余 3 个名称（`ui.ask` 等非可订阅方法和 `plugin.name`/`plugin.root` 属性）列在 planned，不得注册空 handler，也不得把 planned 事件报告为 supported。API 方法事件只上报脱敏元数据（路径、去掉 query/fragment 的 URL、方法、大小、header 名称），不采集 body、header 值、env 或 prompt 原文；用模块级 re-entry 守卫、`next.origin` 和 bridge URL/state 路径跳过自身调用，并按事件 1 秒节流/合并（下一次上报带 `coalesced`）。UI 事件始终 `return next(e)` 委托，不伪造元素树。按实际注册/自检状态报告事件、字段、可观察能力、可修改能力和可阻断语义；官方参考版本仅作能力快照。旧客户端能用哪些事件就接入哪些；新版本新增事件在兼容目录更新后开启；单个事件失败不能关闭其余事件。会话启动和定期检查刷新能力快照。
 
-调研时本机 Claude Code 为 2.1.287；官方当前 Mods Reference 的清单注明 CLI/Desktop 文档版本 2.1.290、VS Code 扩展 2.1.299。该差异用于提示能力矩阵可能不同，不作为要求用户升级的准入条件。能力目录应逐事件记录首次已知版本/表面、schema、同步/生成器语义、返回控制类型和 Mods API 依赖；设备上实际探测到的子集全部可用，缺项明确标记 unsupported/unknown。
+调研时本机 Claude Code 为 2.1.287；官方当前 Mods Reference 的清单注明 CLI/Desktop 文档版本 2.1.290、VS Code 扩展 2.1.299。安装门槛按官方 Mods 要求执行：终端/CLI `2.1.287+`、Desktop `2.1.286+`，VS Code 扩展保守取 `2.1.299+`；版本未知或低于门槛时安装器报告 `unsupported` 且不写入插件。基础事件（turn/session/tool/prompt）已在虚拟机实机触发并到达后端；其余新增事件与 API 方法事件尚未实机验证，能力报告仍须逐项标记 unknown/planned。能力目录应逐事件记录首次已知版本/表面、schema、同步/生成器语义、返回控制类型和 Mods API 依赖；设备上实际探测到的子集可用，缺项明确标记 unsupported/unknown。
 
 Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调用不能访问 Backend 或执行长任务。同步决策需在 Claude Code 给出的剩余预算内完成，事件观察采取有界写入/异步上传。超时、异常、Agent 离线、被其他 Mod 覆盖/短路、版本字段缺失、插件禁用等都进入覆盖状态和诊断事件；是否 fail-open/fail-closed 由事件控制语义与平台策略明确配置，禁止统一伪报为成功阻断。DLP 仅承诺所取到且可改写的事件字段；Mods `turn.step` 虽在模型请求前触发，也不能据此声称取得线上原始 HTTP 请求体或完整 Gateway 等价检查。
 
@@ -184,7 +191,7 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - **资产身份**：Claude Code 现有 asset ID 保持不变；Codex 的 `source_scope` 使用 `codex-` 前缀、`source_key` 使用 `codex:` 前缀。跨工具共享的 `~/.agents/skills`、`AGENTS.md` 按各产品分别记录，不强行合并为同一资产；归属只认显式 `agent_product`，无产品标记的观测进入“未归属”，不按数量推断。
 - **能力与策略**：能力报告按 `(产品, 表面)` 合并，不再整体覆盖；策略 `spec.scope.products` 真正参与决策，事件目录与同步控制点按产品注册。
 - **Codex 采集面（P0，只读）**：CLI 安装与版本；`$CODEX_HOME/config.toml` 的 `mcp_servers`、`model_providers`（只记 base_url 与变量名）、plugins 启停与 hooks 存在性；`~/.agents/skills`、`$CODEX_HOME/skills`、项目 `.agents/skills` 的 `SKILL.md`；`AGENTS.md`/`AGENTS.override.md`；legacy `prompts/*.md`。凭证值、`auth.json`、sessions、history 不读取。
-- **边界**：Codex hooks 运行时采集与阻断尚未接入，能力报告标 unsupported/unknown；plugins 仅解析启停，不扫描插件缓存 manifest；Desktop/IDE 安装表面证据不足时标 unknown。
+- **边界**：Codex hooks 运行时采集与阻断契约、P0 范围见 [`codex-adapter-hooks.md`](codex-adapter-hooks.md)。P0 只注册官方 12 个事件：`PreToolUse`、`PermissionRequest`、`UserPromptSubmit` 为同步控制点，`PreToolUse` 支持 `allow`+`updatedInput` 改写输入，其余事件仅 Observe；未文档化的 `PreModelRequest`/`PostModelRequest` 不注册，只出现在能力表并标 `unknown`。plugins 仅解析启停，不扫描插件缓存 manifest；Desktop/IDE 安装表面证据不足时标 unknown。
 - **依赖**：Codex 配置为 TOML，新增 `github.com/BurntSushi/toml`（纯 Go、BSD-2-Clause）只读解析；不改变其他配置的 YAML 约定。
 
 
@@ -193,6 +200,9 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - [Go on Linux architecture requirements](https://go.dev/wiki/Linux)
 - [Go 1.26.10 downloads](https://go.dev/dl/)
 - [Claude Code Hooks reference](https://code.claude.com/docs/en/hooks)
+- [Claude Code plugin loading reference](https://code.claude.com/docs/en/plugins/loading)
+- [Claude Code plugin manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference)
+- [Claude Code Mods: Create a mod](https://code.claude.com/docs/en/plugins/mods/create)
 - [Claude Code Mods: React to events](https://code.claude.com/docs/en/plugins/mods/events)
 - [Claude Code Mods reference](https://code.claude.com/docs/en/plugins/mods/reference)
 - [Claude Code Mods TypeScript declarations](https://raw.githubusercontent.com/anthropics/claude-code/main/mods/types/claude-code.d.ts)

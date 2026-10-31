@@ -18,6 +18,7 @@ import {
   AgentIdentity,
   AssetCounts,
   AssetTypeBadge,
+  AssetVersionPanel,
   ComponentTable,
   CompositionBar,
   CoveragePill,
@@ -149,6 +150,10 @@ export default function AssetsPage() {
         metadata: primaryObservation?.metadata,
       })
     : '';
+  const detailProductVersion =
+    typeof primaryObservation?.metadata?.product_version === 'string'
+      ? primaryObservation.metadata.product_version
+      : undefined;
   return (
     <>
       <div className="inventory-heading">
@@ -477,20 +482,10 @@ export default function AssetsPage() {
               {detail.approved ? '撤销审批' : '批准资产'}
             </Button>
             <Typography.Title level={5}>版本</Typography.Title>
-            <Table
-              rowKey="id"
-              dataSource={detail.versions}
-              scroll={{ x: 600 }}
-              columns={[
-                { title: '版本', dataIndex: 'version' },
-                {
-                  title: '内容哈希',
-                  dataIndex: 'content_hash',
-                  ellipsis: true,
-                },
-                { title: '状态', dataIndex: 'content_state' },
-                { title: '字节', dataIndex: 'byte_size' },
-              ]}
+            <AssetVersionPanel
+              assetType={detail.asset_type}
+              versions={detail.versions}
+              productVersion={detailProductVersion}
             />
             <Typography.Title level={5}>终端观测（含历史）</Typography.Title>
             <Table

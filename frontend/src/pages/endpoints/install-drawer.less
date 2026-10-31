@@ -1,0 +1,173 @@
+.install-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.install-title > span {
+  font-size: 16px;
+  font-weight: 600;
+}
+.install-title small {
+  font-size: 12px;
+  font-weight: 400;
+  color: #616b76;
+}
+
+.install-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.install-block {
+  padding: 20px;
+  background: #fff;
+  border: 1px solid #e7e9ec;
+  border-radius: 14px;
+}
+.install-block.is-secondary {
+  background: #fafbfc;
+}
+.install-block-head {
+  margin-bottom: 16px;
+}
+.install-eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: #8a929c;
+}
+.install-block-head h2 {
+  margin: 2px 0 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #1f2329;
+}
+.install-block-head p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #616b76;
+}
+
+.install-toolbar {
+  display: flex;
+  align-items: flex-end;
+  gap: 20px;
+  flex-wrap: wrap;
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #eceef1;
+}
+.install-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.install-field > span {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: #8a929c;
+}
+.install-release {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  font-size: 13px;
+}
+.install-release b {
+  font-family: var(--inv-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-weight: 600;
+  color: #1f2329;
+  font-variant-numeric: tabular-nums;
+}
+
+.install-command {
+  overflow: hidden;
+  background: #0f1b2d;
+  border-radius: 10px;
+}
+.install-command-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px 8px 14px;
+  font-size: 12px;
+  color: #9fb0c3;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.install-command pre {
+  margin: 0;
+  padding: 14px 16px;
+  overflow-x: auto;
+  font-family: var(--inv-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #e6edf3;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.install-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 12.5px;
+}
+.install-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #c3c9d0;
+}
+.install-status-dot.is-ok {
+  background: #1f7a4d;
+  box-shadow: 0 0 0 3px rgba(31, 122, 77, 0.14);
+}
+
+.install-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #49525c;
+}
+.install-checklist li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.install-checklist li .anticon {
+  margin-top: 4px;
+  color: #1f7a4d;
+}
+.install-checklist li:last-child .anticon {
+  color: #b26a00;
+}
+
+.install-verify {
+  margin-top: 4px;
+}
+.install-verify .ant-collapse-header {
+  padding-left: 0;
+  font-size: 13px;
+}
+.install-verify .install-commands {
+  margin: 8px 0 0;
+}
+
+@media (max-width: 760px) {
+  .install-toolbar {
+    align-items: flex-start;
+  }
+  .install-release {
+    width: 100%;
+    margin-left: 0;
+  }
+}

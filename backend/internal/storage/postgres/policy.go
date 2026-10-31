@@ -12,15 +12,17 @@ import (
 
 func scanPolicy(row rowScanner) (policy.Policy, error) {
 	var p policy.Policy
-	err := row.Scan(&p.ID, &p.OrganizationID, &p.Name, &p.Mode, &p.Status, &p.CurrentRevision, &p.CreatedAt, &p.UpdatedAt)
+	err := row.Scan(&p.ID, &p.OrganizationID, &p.Name, &p.Category, &p.Mode, &p.Status, &p.CurrentRevision, &p.CreatedAt, &p.UpdatedAt)
 	return p, err
 }
+
+const policyColumns = `id, organization_id, name, category, mode, status, current_revision, created_at, updated_at`
 
 func (s *Store) ListPolicies(ctx context.Context, orgID, cursor string, limit int) ([]policy.Policy, string, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	q := `SELECT id, organization_id, name, mode, status, current_revision, created_at, updated_at
+	q := `SELECT ` + policyColumns + `
 FROM policies WHERE organization_id = $1`
 	args := []any{orgID}
 	if cursor != "" {
@@ -56,7 +58,7 @@ FROM policies WHERE organization_id = $1`
 
 func (s *Store) GetPolicy(ctx context.Context, orgID, policyID string) (policy.Policy, error) {
 	p, err := scanPolicy(s.pool.QueryRow(ctx,
-		`SELECT id, organization_id, name, mode, status, current_revision, created_at, updated_at
+		`SELECT `+policyColumns+`
 FROM policies WHERE organization_id = $1 AND id = $2`, orgID, policyID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return policy.Policy{}, policy.ErrNotFound
@@ -64,10 +66,25 @@ FROM policies WHERE organization_id = $1 AND id = $2`, orgID, policyID))
 	return p, err
 }
 
-func (s *Store) CreatePolicy(ctx context.Context, orgID, name string) (policy.Policy, error) {
+func (s *Store) GetPolicyByCategory(ctx context.Context, orgID, category string) (policy.Policy, error) {
+	p, err := scanPolicy(s.pool.QueryRow(ctx,
+		`SELECT `+policyColumns+`
+FROM policies WHERE organization_id = $1 AND category = $2
+ORDER BY created_at ASC LIMIT 1`, orgID, category))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return policy.Policy{}, policy.ErrNotFound
+	}
+	return p, err
+}
+
+func (s *Store) CreatePolicy(ctx context.Context, orgID, name, category string) (policy.Policy, error) {
+	if category == "" {
+		category = policy.CategoryRuntime
+	}
 	var id string
 	if err := s.pool.QueryRow(ctx,
-		`INSERT INTO policies (organization_id, name) VALUES ($1, $2) RETURNING id`, orgID, name).Scan(&id); err != nil {
+		`INSERT INTO policies (organization_id, name, category) VALUES ($1, $2, $3) RETURNING id`,
+		orgID, name, category).Scan(&id); err != nil {
 		return policy.Policy{}, err
 	}
 	return s.GetPolicy(ctx, orgID, id)

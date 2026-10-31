@@ -121,6 +121,8 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 			action = agentv1.ControlAction_CONTROL_ACTION_UNINSTALL
 		case "recover":
 			action = agentv1.ControlAction_CONTROL_ACTION_RECOVER
+		case "scan":
+			action = agentv1.ControlAction_CONTROL_ACTION_SCAN
 		default:
 			continue
 		}

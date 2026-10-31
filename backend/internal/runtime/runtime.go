@@ -158,6 +158,8 @@ type Store interface {
 	SessionRuns(ctx context.Context, orgID, sessionID string) ([]SessionRun, error)
 	// SessionDecisions 返回某 Session 关联的策略决定。
 	SessionDecisions(ctx context.Context, orgID, sessionID string) ([]Decision, error)
+	// ListSensitiveEvents 返回带 `_axivow_dlp` 元数据的运行时事件（最新在前）。
+	ListSensitiveEvents(ctx context.Context, orgID string, filter SensitiveEventFilter) ([]SensitiveEvent, error)
 
 	CreateAction(ctx context.Context, orgID string, a Action) (Action, error)
 	GetAction(ctx context.Context, orgID, actionID string) (Action, error)

@@ -38,11 +38,15 @@ type Asset struct {
 
 // AssetVersion is an immutable, content-addressed version of an asset.
 type AssetVersion struct {
-	ID             string     `json:"id"`
-	AssetID        string     `json:"asset_id"`
-	OrganizationID string     `json:"-"`
-	Version        string     `json:"version"`
-	ContentHash    string     `json:"content_hash"`
+	ID             string `json:"id"`
+	AssetID        string `json:"asset_id"`
+	OrganizationID string `json:"-"`
+	Version        string `json:"version"`
+	ContentHash    string `json:"content_hash"`
+	// SourceHash fingerprints the config/manifest that produced an asset with
+	// no uploaded content (MCP, model endpoint, hook). Empty for content assets
+	// whose identity comes from ContentHash.
+	SourceHash     string     `json:"source_hash"`
 	ContentState   string     `json:"content_state"`
 	ByteSize       int64      `json:"byte_size"`
 	RetentionUntil *time.Time `json:"retention_until"`
@@ -149,10 +153,10 @@ type AssetStore interface {
 	// endpoint: state=observed and permission_state observed or empty. A
 	// non-empty agentProduct narrows the result to one AI product.
 	EndpointAssets(ctx context.Context, orgID, endpointID, agentProduct string) ([]EndpointAsset, error)
-	// EndpointCoverage returns the same endpoint's observations that are not a
-	// successful identification (not_found/unsupported/permission_denied/
-	// removed), so the console can show coverage gaps separately. A non-empty
-	// agentProduct narrows the result to one AI product.
+	// EndpointCoverage returns the current observations that are not a
+	// successful identification (not_found/unsupported/permission_denied);
+	// tombstoned history is deliberately excluded from the current view. A
+	// non-empty agentProduct narrows the result to one AI product.
 	EndpointCoverage(ctx context.Context, orgID, endpointID, agentProduct string) ([]EndpointAsset, error)
 	// EndpointProducts aggregates per-product asset and coverage counts for one
 	// endpoint, excluding observations without an agent_product.

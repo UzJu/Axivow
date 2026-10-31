@@ -80,6 +80,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		Identity:                   store,
 		Inventory:                  store,
 		Assets:                     store,
+		ModelUsage:                 store,
 		Policies:                   store,
 		Runtime:                    store,
 		Assessments:                store,

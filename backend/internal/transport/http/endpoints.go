@@ -96,12 +96,23 @@ func (s *server) handleGetEndpointInventory(w http.ResponseWriter, r *http.Reque
 			probes = []runtime.StoredEvent{}
 		}
 	}
+	discoveryScopes := []inventory.DiscoveryScope{}
+	if store, ok := s.assets.(inventory.DiscoveryScopeStore); ok {
+		if discoveryScopes, err = store.ListDiscoveryScopes(r.Context(), p.User.OrganizationID, endpointID); err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询发现范围失败")
+			return
+		}
+		if discoveryScopes == nil {
+			discoveryScopes = []inventory.DiscoveryScope{}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"endpoint": endpoint,
-		"assets":   assets,
-		"coverage": coverage,
-		"products": products,
-		"probes":   probes,
+		"endpoint":         endpoint,
+		"assets":           assets,
+		"coverage":         coverage,
+		"products":         products,
+		"probes":           probes,
+		"discovery_scopes": discoveryScopes,
 	})
 }
 

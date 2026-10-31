@@ -322,6 +322,20 @@ func TestAssetDisplayNameUsesProductMapping(t *testing.T) {
 			product: "claude-code",
 			want:    "Hook: PreToolUse",
 		},
+		{
+			name:    "model declaration uses model id",
+			item:    &agentv1.AssetItem{AssetType: agentv1.AssetType_ASSET_TYPE_MODEL_ENDPOINT, SourceKey: "codex:model"},
+			meta:    map[string]any{"model": "deepseek-flash", "model_provider": "custom"},
+			product: "codex",
+			want:    "deepseek-flash",
+		},
+		{
+			name:    "model endpoint keeps env var evidence",
+			item:    &agentv1.AssetItem{AssetType: agentv1.AssetType_ASSET_TYPE_MODEL_ENDPOINT, SourceKey: "endpoint:ANTHROPIC_BASE_URL"},
+			meta:    map[string]any{"env_var": "ANTHROPIC_BASE_URL", "endpoint": "https://api.deepseek.com/anthropic"},
+			product: "claude-code",
+			want:    "ANTHROPIC_BASE_URL",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := assetDisplayName(tc.item, tc.meta, tc.product); got != tc.want {

@@ -3,15 +3,24 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Axivow Claude Code Mods adapter: observe-only event bridge to the local Axivow Agent IPC",
+  "description": "Axivow Claude Code Mods adapter: observe-only event bridge to the local Axivow Agent loopback IPC",
   "license": "UNLICENSED",
   "exports": {
     ".": "./src/index.ts"
   },
   "files": [
     "manifest.yaml",
-    "src/index.ts"
+    ".claude-plugin/plugin.json",
+    "hooks/hooks.json",
+    "hooks/register.js",
+    "hooks/bridge.js",
+    "src/index.ts",
+    "src/bridge.d.ts",
+    "tsconfig.json"
   ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
   "dependencies": {},
   "devDependencies": {}
 }

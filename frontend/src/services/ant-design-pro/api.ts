@@ -242,6 +242,14 @@ export async function createUninstallJob(id: string, reason: string) {
     headers: csrfHeaders(),
   });
 }
+export async function createScanJob(id: string) {
+  await ensureCsrf();
+  return request<ControlAction>(`/api/v1/endpoints/${id}/scan-jobs`, {
+    method: 'POST',
+    data: { idempotency_key: `scan-${id}-${Date.now()}` },
+    headers: csrfHeaders(),
+  });
+}
 export async function listAssets() {
   return request<List<Asset>>('/api/v1/assets', { method: 'GET' });
 }
@@ -395,4 +403,115 @@ export type AssetDetail = Asset & {
 
 export async function getAsset(id: string) {
   return request<AssetDetail>(`/api/v1/assets/${id}`, { method: 'GET' });
+}
+
+// ---- 敏感信息防护 ----
+// 识别规则由控制台配置、后端版本化保存，并随签名策略快照下发到 Agent；
+// Agent 内置分类只是未收到策略时的默认兜底。
+export type SensitiveDetector = {
+  category: string;
+  name: string;
+  description: string;
+  pattern: string;
+  validator: '' | 'none' | 'luhn' | 'phone_digits';
+  enabled: boolean;
+  builtin: boolean;
+  sample?: string;
+  counter_example?: string;
+};
+
+export type SensitiveRule = {
+  id: string;
+  priority: number;
+  event: string;
+  field: string;
+  detector: string;
+  action: 'deny' | 'redact';
+  replacement?: string;
+};
+
+export type SensitiveProtection = {
+  policy_id: string;
+  policy_name: string;
+  mode: 'observe' | 'block';
+  status: string;
+  current_revision: number;
+  detectors: SensitiveDetector[];
+  rules: SensitiveRule[];
+};
+
+export type SensitiveProtectionSaveResult = {
+  policy_id: string;
+  revision: number;
+  hash: string;
+  yaml: string;
+};
+
+/** GET /api/v1/sensitive-protection */
+export async function getSensitiveProtection() {
+  return request<SensitiveProtection>('/api/v1/sensitive-protection', { method: 'GET' });
+}
+
+/** PUT /api/v1/sensitive-protection：保存新的策略版本（草稿） */
+export async function saveSensitiveProtection(body: {
+  mode: 'observe' | 'block';
+  detectors: SensitiveDetector[];
+  rules: SensitiveRule[];
+}) {
+  await ensureCsrf();
+  return request<SensitiveProtectionSaveResult>('/api/v1/sensitive-protection', {
+    method: 'PUT',
+    data: body,
+    headers: csrfHeaders(),
+  });
+}
+
+/** POST /api/v1/sensitive-protection/publish */
+export async function publishSensitiveProtection(mode: 'observe' | 'block') {
+  await ensureCsrf();
+  return request<Policy>('/api/v1/sensitive-protection/publish', {
+    method: 'POST',
+    data: { mode },
+    headers: csrfHeaders(),
+  });
+}
+
+/** POST /api/v1/sensitive-protection/validate：服务端正则语法与样例验证 */
+export async function validateSensitivePattern(body: {
+  pattern: string;
+  sample?: string;
+  counter_example?: string;
+}) {
+  await ensureCsrf();
+  return request<{ valid: boolean; sample_matches: boolean; counter_matches: boolean }>(
+    '/api/v1/sensitive-protection/validate',
+    { method: 'POST', data: body, headers: csrfHeaders() },
+  );
+}
+
+export type SensitiveEvent = {
+  event_id: string;
+  endpoint_id: string;
+  hostname: string;
+  agent_product: string;
+  session_id: string;
+  native_event_name: string;
+  categories: string[];
+  scrubbed: boolean;
+  applied: boolean;
+  observed_at: string;
+};
+
+/** GET /api/v1/sensitive-events：已命中并脱敏后上报的运行时事件 */
+export async function listSensitiveEvents(params?: {
+  endpoint_id?: string;
+  category?: string;
+  limit?: number;
+}) {
+  const query = new URLSearchParams();
+  if (params?.endpoint_id) query.set('endpoint_id', params.endpoint_id);
+  if (params?.category) query.set('category', params.category);
+  if (params?.limit) query.set('limit', String(params.limit));
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return request<{ items: SensitiveEvent[] }>(`/api/v1/sensitive-events${suffix}`, { method: 'GET' });
 }

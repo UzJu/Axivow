@@ -1,0 +1,315 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+
+	"github.com/UzJu/Axivow/backend/internal/inventory"
+)
+
+// Model endpoint evidence comes in three shapes, and only some of them name a
+// model:
+//
+//   - a declared model (metadata.model + optional model_provider);
+//   - a provider configuration that serves a declared model (Codex
+//     `model_providers`, metadata.provider/name + base_url);
+//   - a bare endpoint (environment variable or base URL).
+//
+// A provider configuration is not a model. It is folded into the declaration
+// that references it from the same endpoint, AI product and source file, and
+// contributes its address as evidence. Without a declaration it stays a
+// provider configuration row, and the console labels it as such.
+const modelUsageRawCTE = `raw AS (
+  SELECT o.id, o.asset_id, o.endpoint_id, o.agent_product,
+         o.source_scope, o.source_key, o.source_path, o.permission_state, o.state,
+         o.first_seen_at, o.last_seen_at, o.metadata,
+         a.name AS asset_name, a.approved,
+         COALESCE(NULLIF(o.metadata->>'model',''), '') AS model_id,
+         COALESCE(NULLIF(o.metadata->>'model_provider',''), '') AS decl_provider,
+         COALESCE(NULLIF(o.metadata->>'provider',''), NULLIF(o.metadata->>'name',''), '') AS cfg_provider,
+         COALESCE(NULLIF(o.metadata->>'endpoint',''), NULLIF(o.metadata->>'base_url','')) AS address,
+         COALESCE(NULLIF(o.metadata->>'env_var',''), NULLIF(o.metadata->>'env_key','')) AS env_key,
+         ` + modelUsageUsable + ` AS usable,
+         ` + modelUsageGap + ` AS gap
+  FROM endpoint_asset_observations o
+  JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
+  WHERE %s
+),
+provider_cfg AS (
+  SELECT endpoint_id, agent_product, source_scope, cfg_provider AS provider_id,
+         MIN(NULLIF(address,'')) AS address,
+         MIN(COALESCE(NULLIF(metadata->>'name',''), NULLIF(metadata->>'provider',''))) AS provider_name
+  FROM raw
+  WHERE model_id = '' AND cfg_provider <> ''
+  GROUP BY endpoint_id, agent_product, source_scope, cfg_provider
+),
+decl AS (
+  SELECT DISTINCT endpoint_id, agent_product, source_scope, decl_provider AS provider_id,
+         'model:' || lower(decl_provider) || ':' || lower(model_id) AS group_key
+  FROM raw
+  WHERE model_id <> ''
+),
+obs AS (
+  SELECT r.*,
+         CASE
+           WHEN r.model_id <> '' THEN 'model:' || lower(r.decl_provider) || ':' || lower(r.model_id)
+           WHEN d.group_key IS NOT NULL THEN d.group_key
+           WHEN r.cfg_provider <> '' THEN 'provider:' || lower(r.cfg_provider) || ':' || lower(COALESCE(pc.address,''))
+           WHEN r.address <> '' THEN 'url:' || lower(rtrim(r.address,'/'))
+           WHEN r.env_key <> '' THEN 'env:' || lower(r.env_key)
+           ELSE 'name:' || lower(r.asset_name)
+         END AS group_key,
+         CASE
+           WHEN r.model_id <> '' THEN 'model'
+           WHEN d.group_key IS NOT NULL THEN 'model'
+           WHEN r.cfg_provider <> '' THEN 'provider'
+           ELSE 'endpoint'
+         END AS kind,
+         (r.model_id <> '') AS declared,
+         CASE
+           WHEN r.model_id <> ''
+           THEN r.metadata
+                || CASE WHEN COALESCE(pc.address,'') <> ''
+                        THEN jsonb_build_object('base_url', pc.address)
+                        ELSE '{}'::jsonb END
+                || CASE WHEN COALESCE(pc.provider_name,'') <> ''
+                        THEN jsonb_build_object('name', pc.provider_name)
+                        ELSE '{}'::jsonb END
+           ELSE r.metadata
+         END AS display_metadata
+  FROM raw r
+  LEFT JOIN decl d
+    ON r.model_id = '' AND r.cfg_provider <> ''
+   AND d.endpoint_id = r.endpoint_id AND d.agent_product = r.agent_product
+   AND d.source_scope = r.source_scope AND d.provider_id = r.cfg_provider
+  LEFT JOIN provider_cfg pc
+    ON pc.endpoint_id = r.endpoint_id AND pc.agent_product = r.agent_product
+   AND pc.source_scope = r.source_scope
+   AND pc.provider_id = CASE WHEN r.model_id <> '' THEN r.decl_provider ELSE r.cfg_provider END
+)`
+
+const modelUsageUsable = `(o.state = 'observed' AND (o.permission_state = 'observed' OR o.permission_state = ''))`
+const modelUsageGap = `(o.state = 'observed' AND o.permission_state <> 'observed' AND o.permission_state <> '')`
+
+// modelUsageObs builds the resolution CTE with the caller's filters applied
+// once, so list, summary and drill-down share one definition of a model
+// observation.
+func modelUsageObs(orgID string, filter inventory.ModelUsageFilter) (string, []any) {
+	args := []any{orgID}
+	where := `o.organization_id = $1 AND a.asset_type = 'model_endpoint'`
+	add := func(value any, clause string) {
+		args = append(args, value)
+		where += fmt.Sprintf(clause, len(args))
+	}
+	if filter.AgentProduct != "" {
+		add(filter.AgentProduct, ` AND o.agent_product = $%d`)
+	}
+	if filter.EndpointID != "" {
+		add(filter.EndpointID, ` AND o.endpoint_id = $%d`)
+	}
+	if filter.Approved != nil {
+		add(*filter.Approved, ` AND a.approved = $%d`)
+	}
+	return `WITH ` + fmt.Sprintf(modelUsageRawCTE, where), args
+}
+
+// ListModelUsage returns one page of model identities, most used first. Each
+// row carries aggregate counts only; terminal-level evidence is paged
+// separately. ModelUsageSummary supplies the total across pages.
+func (s *Store) ListModelUsage(ctx context.Context, orgID string, filter inventory.ModelUsageFilter, offset, limit int) ([]inventory.ModelEndpointUsage, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	cte, args := modelUsageObs(orgID, filter)
+	q := cte + `
+, agg AS (
+  SELECT group_key,
+         COUNT(DISTINCT endpoint_id) FILTER (WHERE usable) AS endpoint_count,
+         COUNT(DISTINCT asset_id) FILTER (WHERE usable) AS asset_count,
+         COUNT(DISTINCT asset_id) FILTER (WHERE usable AND approved) AS approved_count,
+         COUNT(*) FILTER (WHERE gap) AS coverage_count,
+         MIN(first_seen_at) FILTER (WHERE usable) AS first_seen_at,
+         MAX(last_seen_at) FILTER (WHERE usable) AS last_seen_at
+  FROM obs GROUP BY group_key
+), sample AS (
+  SELECT DISTINCT ON (group_key) group_key, asset_name, display_metadata, kind
+  FROM obs
+  ORDER BY group_key, usable DESC, declared DESC, last_seen_at DESC
+)
+SELECT agg.group_key, COALESCE(sample.asset_name, ''), COALESCE(sample.display_metadata, '{}'::jsonb),
+       COALESCE(sample.kind, 'endpoint'),
+       agg.endpoint_count, agg.asset_count, agg.approved_count, agg.coverage_count,
+       agg.first_seen_at, agg.last_seen_at
+FROM agg LEFT JOIN sample ON sample.group_key = agg.group_key
+WHERE (agg.endpoint_count > 0 OR agg.coverage_count > 0)`
+	if filter.Query != "" {
+		args = append(args, "%"+filter.Query+"%")
+		q += fmt.Sprintf(` AND (agg.group_key ILIKE $%d OR sample.asset_name ILIKE $%d)`, len(args), len(args))
+	}
+	args = append(args, limit, offset)
+	q += fmt.Sprintf(` ORDER BY agg.endpoint_count DESC, agg.group_key ASC LIMIT $%d OFFSET $%d`, len(args)-1, len(args))
+
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []inventory.ModelEndpointUsage
+	for rows.Next() {
+		var item inventory.ModelEndpointUsage
+		var metadata []byte
+		if err := rows.Scan(&item.Key, &item.Name, &metadata, &item.Kind, &item.EndpointCount, &item.AssetCount,
+			&item.ApprovedCount, &item.CoverageCount, &item.FirstSeenAt, &item.LastSeenAt); err != nil {
+			return nil, err
+		}
+		if len(metadata) > 0 {
+			_ = json.Unmarshal(metadata, &item.Metadata)
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.attachModelUsageProducts(ctx, orgID, filter, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) attachModelUsageProducts(ctx context.Context, orgID string, filter inventory.ModelUsageFilter, items []inventory.ModelEndpointUsage) error {
+	if len(items) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(items))
+	for _, item := range items {
+		keys = append(keys, item.Key)
+	}
+	cte, args := modelUsageObs(orgID, filter)
+	args = append(args, keys)
+	q := cte + fmt.Sprintf(`
+SELECT group_key, agent_product,
+       COUNT(DISTINCT endpoint_id) FILTER (WHERE usable),
+       COUNT(DISTINCT asset_id) FILTER (WHERE usable)
+FROM obs
+WHERE group_key = ANY($%d) AND usable
+GROUP BY group_key, agent_product
+ORDER BY group_key, agent_product`, len(args))
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	byKey := make(map[string][]inventory.ModelUsageProduct, len(items))
+	for rows.Next() {
+		var key string
+		var product inventory.ModelUsageProduct
+		if err := rows.Scan(&key, &product.AgentProduct, &product.EndpointCount, &product.AssetCount); err != nil {
+			return err
+		}
+		byKey[key] = append(byKey[key], product)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range items {
+		items[i].Products = byKey[items[i].Key]
+		if items[i].Products == nil {
+			items[i].Products = []inventory.ModelUsageProduct{}
+		}
+	}
+	return nil
+}
+
+// ModelUsageSummary aggregates the same filtered observations without
+// pagination, so the overview stays correct on any page.
+func (s *Store) ModelUsageSummary(ctx context.Context, orgID string, filter inventory.ModelUsageFilter) (inventory.ModelUsageSummary, error) {
+	cte, args := modelUsageObs(orgID, filter)
+	q := cte + `
+SELECT COUNT(DISTINCT group_key) FILTER (WHERE usable OR gap),
+       COUNT(DISTINCT endpoint_id) FILTER (WHERE usable),
+       COUNT(DISTINCT agent_product) FILTER (WHERE usable AND agent_product <> ''),
+       COUNT(DISTINCT asset_id) FILTER (WHERE usable AND NOT approved),
+       COUNT(*) FILTER (WHERE gap)
+FROM obs`
+	var summary inventory.ModelUsageSummary
+	err := s.pool.QueryRow(ctx, q, args...).Scan(&summary.ModelCount, &summary.EndpointCount,
+		&summary.ProductCount, &summary.PendingAssets, &summary.CoverageCount)
+	return summary, err
+}
+
+// ListModelUsageObservations returns one page of terminals behind a model
+// identity and the filtered total, newest observation first. Coverage gaps are
+// excluded: only identified usage belongs here; the summary reports unreadable
+// configurations separately.
+func (s *Store) ListModelUsageObservations(ctx context.Context, orgID, groupKey, agentProduct, query string, offset, limit int) ([]inventory.ModelEndpointObservation, int64, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	args := []any{orgID}
+	where := `o.organization_id = $1 AND a.asset_type = 'model_endpoint'`
+	if agentProduct != "" {
+		args = append(args, agentProduct)
+		where += fmt.Sprintf(` AND o.agent_product = $%d`, len(args))
+	}
+	args = append(args, groupKey)
+	keyArg := len(args)
+	cte := `WITH ` + fmt.Sprintf(modelUsageRawCTE, where) + `,
+endpoint_obs AS (
+  SELECT o.id, o.endpoint_id, o.agent_product, o.source_scope, o.source_key, o.source_path,
+         o.permission_state, o.state, o.display_metadata AS metadata, o.first_seen_at, o.last_seen_at,
+         e.hostname, e.os, e.status
+  FROM obs o
+  JOIN endpoints e ON e.id = o.endpoint_id AND e.organization_id = $1
+  WHERE o.usable AND o.group_key = $` + strconv.Itoa(keyArg) + `
+    AND (o.kind <> 'model' OR o.declared)`
+	if query != "" {
+		args = append(args, "%"+query+"%")
+		cte += fmt.Sprintf(` AND e.hostname ILIKE $%d`, len(args))
+	}
+	cte += `
+)`
+	var total int64
+	if err := s.pool.QueryRow(ctx, cte+"\nSELECT COUNT(*) FROM endpoint_obs", args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	args = append(args, limit, offset)
+	q := cte + fmt.Sprintf(`
+SELECT id, endpoint_id, hostname, os, status, agent_product, source_scope, source_key,
+       source_path, permission_state, state, metadata, first_seen_at, last_seen_at
+FROM endpoint_obs
+ORDER BY last_seen_at DESC, id DESC
+LIMIT $%d OFFSET $%d`, len(args)-1, len(args))
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []inventory.ModelEndpointObservation
+	for rows.Next() {
+		var item inventory.ModelEndpointObservation
+		var metadata []byte
+		var id string
+		if err := rows.Scan(&id, &item.EndpointID, &item.EndpointHostname, &item.EndpointOS,
+			&item.EndpointStatus, &item.AgentProduct, &item.SourceScope, &item.SourceKey,
+			&item.SourcePath, &item.PermissionState, &item.State, &metadata,
+			&item.FirstSeenAt, &item.LastSeenAt); err != nil {
+			return nil, 0, err
+		}
+		if len(metadata) > 0 {
+			_ = json.Unmarshal(metadata, &item.Metadata)
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}

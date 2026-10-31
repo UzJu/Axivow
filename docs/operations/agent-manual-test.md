@@ -72,7 +72,7 @@ axivow-agent install --config ~/.axivow/agent.yaml \
 ```
 
 **预期**：`~/.claude/settings.json` 新增带 `AXIVOW_MANAGED_HOOK=1` 的 Hook；
-`~/.claude/plugins/axivow-mods/` 出现带 marker 的插件；其他设置保持不变。
+`~/.claude/skills/axivow-mods/` 出现官方插件布局（`.claude-plugin/plugin.json`、`hooks/hooks.json`、`hooks/register.js`）且由 Claude Code 自动加载；其他设置保持不变。
 若 `mods-bridge.json` 不存在，Hook 仍应安装成功并提示 Mods 未安装。
 
 ## 4. 在线状态、心跳与离线

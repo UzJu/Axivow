@@ -62,7 +62,11 @@ func (s *server) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询资产失败")
 		return
 	}
-	versions, _ := s.assets.GetAssetVersions(r.Context(), p.User.OrganizationID, assetID)
+	versions, err := s.assets.GetAssetVersions(r.Context(), p.User.OrganizationID, assetID)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询资产版本失败")
+		return
+	}
 	relationships, _ := s.assets.GetAssetRelationships(r.Context(), p.User.OrganizationID, assetID)
 	observations, _ := s.assets.GetAssetObservations(r.Context(), p.User.OrganizationID, assetID)
 	if versions == nil {

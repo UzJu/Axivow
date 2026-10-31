@@ -19,6 +19,7 @@ coverage.*
 profile.cov
 
 # Dependency directories (remove the comment below to include it)
+/node_modules/
 # vendor/
 
 # Build output
@@ -43,6 +44,7 @@ go.work.sum
 # .vscode/
 
 # Local secret files (real secrets are never committed)
+claude.local.md
 configs/secrets/*
 !configs/secrets/*.example
 # codegraph local index

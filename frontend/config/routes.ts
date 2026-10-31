@@ -1,7 +1,10 @@
 /**
- * Axivow 控制台信息架构。按产品设计分组：总览 → 资产与端点 → 风险与评估 →
- * 运行时活动 → 策略与治理 → 应急响应。详情页隐藏于菜单。
- * access 仅控制菜单可见性；授权始终由 Backend 校验。
+ * Axivow 控制台信息架构，对应 docs/design/interaction-and-data-contracts.md
+ * NAV-01a 的全局菜单。access 仅控制菜单可见性；授权始终由 Backend 校验。
+ *
+ * 结构：安全概览 / AI BOM / 运行时安全 / 安全检测 / 安全防护 / 系统管理 / AI Gateway。
+ * 安全评估与策略中心不再作为一级菜单：检测任务与报告归入“安全检测”，
+ * 规则配置与发布归入“安全防护”，响应任务归入运行时安全 → 响应记录。
  */
 export default [
   {
@@ -9,62 +12,244 @@ export default [
     layout: false,
     routes: [
       { name: '登录', path: '/user/login', component: './user/login' },
-      { name: '强制改密', path: '/user/force-change-password', component: './user/force-change-password' },
+      {
+        name: '强制改密',
+        path: '/user/force-change-password',
+        component: './user/force-change-password',
+      },
     ],
   },
-  { path: '/overview', name: '总览', icon: 'dashboard', access: 'canOverview', component: './overview' },
+  {
+    path: '/overview',
+    name: '安全概览',
+    icon: 'dashboard',
+    access: 'canOverview',
+    component: './overview',
+  },
   {
     path: '/inventory',
-    name: '资产与端点',
+    name: 'AI BOM',
     icon: 'cluster',
     routes: [
       { path: '/inventory', redirect: '/inventory/endpoints' },
-      { path: '/inventory/endpoints', name: '端点', access: 'canEndpoints', component: './endpoints' },
-      { path: '/inventory/assets', name: 'AI 资产', access: 'canAssets', component: './assets' },
-    ],
-  },
-  {
-    path: '/risk',
-    name: '风险与评估',
-    icon: 'safety',
-    routes: [
-      { path: '/risk', redirect: '/risk/findings' },
-      { path: '/risk/findings', name: '检测发现', access: 'canFindings', component: './findings' },
-      { path: '/risk/assessments', name: '评估任务', access: 'canFindings', component: './assessments' },
+      {
+        path: '/inventory/endpoints',
+        name: '终端',
+        access: 'canEndpoints',
+        component: './endpoints',
+      },
+      {
+        path: '/inventory/assets',
+        name: 'AI Agent',
+        access: 'canAssets',
+        component: './assets',
+      },
+      {
+        path: '/inventory/skills',
+        name: 'Skill',
+        access: 'canAssets',
+        component: './skills',
+      },
+      {
+        path: '/inventory/mcp',
+        name: 'MCP',
+        access: 'canAssets',
+        component: './mcp',
+      },
+      {
+        path: '/inventory/models',
+        name: 'AI 模型',
+        access: 'canAssets',
+        component: './ai-models',
+      },
     ],
   },
   {
     path: '/runtime',
-    name: '运行时活动',
+    name: '运行时安全',
     icon: 'fund',
     access: 'canRuntime',
     routes: [
       { path: '/runtime', redirect: '/runtime/sessions' },
-      { path: '/runtime/sessions', name: '会话', component: './runtime/sessions' },
-      { path: '/runtime/sessions/:id', name: '会话详情', component: './runtime/session-detail', hideInMenu: true },
+      { path: '/runtime/alerts', name: '告警中心', component: './planned' },
+      {
+        path: '/runtime/sessions',
+        name: 'Agent 会话',
+        component: './runtime/sessions',
+      },
+      {
+        path: '/runtime/sessions/:id',
+        name: '会话详情',
+        component: './runtime/session-detail',
+        hideInMenu: true,
+      },
+      {
+        path: '/runtime/data-events',
+        name: '敏感数据事件',
+        component: './runtime/data-events',
+      },
+      {
+        path: '/runtime/observability',
+        name: '可观测性',
+        component: './planned',
+      },
+      {
+        path: '/runtime/actions',
+        name: '响应记录',
+        access: 'canActions',
+        component: './actions',
+      },
     ],
   },
   {
-    path: '/governance',
-    name: '策略与治理',
+    path: '/detection',
+    name: '安全检测',
+    icon: 'safety',
+    routes: [
+      { path: '/detection', redirect: '/detection/skills' },
+      {
+        path: '/detection/skills',
+        name: 'Skill 检测',
+        access: 'canFindings',
+        component: './detection',
+      },
+      {
+        path: '/detection/mcp',
+        name: 'MCP 检测',
+        access: 'canFindings',
+        component: './detection',
+      },
+    ],
+  },
+  {
+    path: '/protection',
+    name: '安全防护',
     icon: 'control',
     routes: [
-      { path: '/governance/policies', name: '策略中心', access: 'canPolicies', component: './policies' },
-      { path: '/governance/policies/:id', name: '策略详情', access: 'canPolicies', component: './policies/detail', hideInMenu: true },
-      { path: '/governance/users', name: '用户与角色', access: 'canUsers', component: './users' },
-      { path: '/governance/audit', name: '审计', access: 'canAudit', component: './audit' },
+      { path: '/protection', redirect: '/protection/sensitive-data' },
+      {
+        path: '/protection/sensitive-data',
+        name: '敏感信息防护',
+        access: 'canPolicies',
+        component: './protection/sensitive-data',
+      },
+      {
+        path: '/protection/threat-operations',
+        name: '威胁操作防护',
+        access: 'canPolicies',
+        component: './planned',
+      },
+      {
+        path: '/protection/prompt-injection',
+        name: '提示词攻击防护',
+        access: 'canPolicies',
+        component: './planned',
+      },
+      {
+        path: '/protection/model-access',
+        name: '模型访问控制',
+        access: 'canPolicies',
+        component: './planned',
+      },
     ],
   },
   {
-    path: '/response',
-    name: '应急响应',
-    icon: 'alert',
+    path: '/system',
+    name: '系统管理',
+    icon: 'setting',
     routes: [
-      { path: '/response', redirect: '/response/actions' },
-      { path: '/response/actions', name: '控制动作', access: 'canActions', component: './actions' },
+      { path: '/system', redirect: '/system/users' },
+      {
+        path: '/system/users',
+        name: '用户与角色',
+        access: 'canUsers',
+        component: './users',
+      },
+      {
+        path: '/system/roles',
+        name: '角色管理',
+        access: 'canUsers',
+        component: './roles',
+        hideInMenu: true,
+      },
+      {
+        path: '/system/integrations',
+        name: '接入与检测引擎',
+        access: 'canUsers',
+        component: './planned',
+      },
+      {
+        path: '/system/retention',
+        name: '数据与留存',
+        access: 'canUsers',
+        component: './planned',
+      },
+      {
+        path: '/system/audit',
+        name: '审计日志',
+        access: 'canAudit',
+        component: './audit',
+      },
     ],
   },
-  { path: '/skills/:id', name: 'Skill 检测', access: 'canFindings', component: './skills/detail', hideInMenu: true },
+  {
+    path: '/gateway',
+    name: 'AI Gateway',
+    icon: 'cloud',
+    routes: [
+      { path: '/gateway', redirect: '/gateway/apps' },
+      { path: '/gateway/apps', name: '应用与接入', component: './planned' },
+      { path: '/gateway/routes', name: '模型与路由', component: './planned' },
+      { path: '/gateway/requests', name: '请求记录', component: './planned' },
+      { path: '/gateway/usage', name: '用量与健康', component: './planned' },
+    ],
+  },
+  // 旧路径保留重定向，避免已有链接失效。
+  { path: '/risk', redirect: '/detection/skills', hideInMenu: true },
+  {
+    path: '/risk/assessments',
+    redirect: '/detection/skills',
+    hideInMenu: true,
+  },
+  { path: '/risk/findings', redirect: '/detection/skills', hideInMenu: true },
+  {
+    path: '/governance',
+    redirect: '/protection/sensitive-data',
+    hideInMenu: true,
+  },
+  {
+    path: '/governance/policies',
+    redirect: '/protection/sensitive-data',
+    hideInMenu: true,
+  },
+  {
+    path: '/governance/deployments',
+    redirect: '/protection/sensitive-data',
+    hideInMenu: true,
+  },
+  {
+    path: '/governance/exceptions',
+    redirect: '/protection/sensitive-data',
+    hideInMenu: true,
+  },
+  {
+    path: '/governance/policies/:id',
+    name: '策略详情',
+    access: 'canPolicies',
+    component: './policies/detail',
+    hideInMenu: true,
+  },
+  { path: '/response', redirect: '/runtime/actions', hideInMenu: true },
+  { path: '/response/actions', redirect: '/runtime/actions', hideInMenu: true },
+  { path: '/governance/users', redirect: '/system/users', hideInMenu: true },
+  { path: '/governance/audit', redirect: '/system/audit', hideInMenu: true },
+  {
+    path: '/skills/:id',
+    name: 'Skill 检测',
+    access: 'canFindings',
+    component: './skills/detail',
+    hideInMenu: true,
+  },
   { path: '/', redirect: '/overview' },
   { component: './exception/404', layout: false, path: '/*' },
 ];

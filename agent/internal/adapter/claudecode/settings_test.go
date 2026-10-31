@@ -172,3 +172,83 @@ func TestInstallDeduplicatesLegacyHooks(t *testing.T) {
 		t.Fatalf("遗留重复 Hook 未被去重，剩余 %d", n)
 	}
 }
+
+func TestInstallRejectsAllowManagedHooksOnly(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(settings, []byte(`{"allowManagedHooksOnly":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := Install(settings, exePath, "/etc/axivow/agent.yaml")
+	var disabled *HooksDisabledError
+	if !errors.As(err, &disabled) {
+		t.Fatalf("allowManagedHooksOnly 时应返回 HooksDisabledError，实际 %v", err)
+	}
+}
+
+func TestInstallRegistersFileChangedLiteralMatcher(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	groups := readHooks(t, settings)["FileChanged"]
+	if len(groups) != 1 {
+		t.Fatalf("FileChanged 应恰好注册 1 个组，实际 %d", len(groups))
+	}
+	if matcher, _ := groups[0]["matcher"].(string); matcher != fileChangedMatcher {
+		t.Fatalf("FileChanged matcher = %q，期望 %q", matcher, fileChangedMatcher)
+	}
+	if n := countManaged(t, readHooks(t, settings), "FileChanged"); n != 1 {
+		t.Fatalf("FileChanged Axivow Hook 数 = %d", n)
+	}
+}
+
+func TestInstallRepairsFileChangedWithoutMatcher(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	legacy := `{"hooks":{"FileChanged":[{"hooks":[
+		{"type":"command","command":"AXIVOW_MANAGED_HOOK=1 '/old/axivow-agent' hook --agent claude-code --event FileChanged"}
+	]}]}}`
+	if err := os.WriteFile(settings, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	groups := readHooks(t, settings)["FileChanged"]
+	if len(groups) != 1 {
+		t.Fatalf("修复后应只有 1 个 FileChanged 组，实际 %d", len(groups))
+	}
+	if matcher, _ := groups[0]["matcher"].(string); matcher != fileChangedMatcher {
+		t.Fatalf("修复后 matcher = %q，期望 %q", matcher, fileChangedMatcher)
+	}
+}
+
+func TestSettingsPathHonorsClaudeConfigDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	want := filepath.Join(dir, "settings.json")
+	if got := SettingsPath(""); got != want {
+		t.Fatalf("SettingsPath(\"\") = %q，期望 %q", got, want)
+	}
+	// Claude Code 用 CLAUDE_CONFIG_DIR 替换 ~/.claude，显式 home 不再参与。
+	if got := SettingsPath(filepath.Join(dir, "home")); got != want {
+		t.Fatalf("SettingsPath(home) = %q，期望 %q", got, want)
+	}
+}
+
+func TestInstallTargetsClaudeConfigDir(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	settings := SettingsPath("")
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "settings.json")); err != nil {
+		t.Fatalf("安装未写入 CLAUDE_CONFIG_DIR: %v", err)
+	}
+	if n := countManaged(t, readHooks(t, settings), "PreToolUse"); n != 1 {
+		t.Fatalf("CLAUDE_CONFIG_DIR 中 Axivow Hook 数 = %d", n)
+	}
+}
