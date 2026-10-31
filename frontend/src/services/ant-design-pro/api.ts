@@ -11,6 +11,11 @@ export function getCsrfToken() {
   return csrfToken;
 }
 
+function csrfHeaders() {
+  const csrf = getCsrfToken();
+  return csrf ? { 'X-CSRF-Token': csrf } : undefined;
+}
+
 export type CurrentUser = {
   id: string;
   username: string;
@@ -42,10 +47,27 @@ export type Endpoint = {
   hostname: string;
   os: string;
   architecture: string;
+  group_id: string | null;
   status: string;
+  installation_id: string;
   agent_version: string;
   policy_version: string;
+  last_heartbeat_at: string | null;
+  last_seen_at: string | null;
+  spool_depth: number;
+  capabilities: unknown[];
   created_at: string;
+};
+
+export type AgentRelease = {
+  version: string;
+  os: string;
+  arch: string;
+  artifact: string;
+  file_sha256: string;
+  signing_identity: string;
+  min_agent_version: string;
+  release_notes: string;
 };
 
 export type Asset = {
@@ -132,14 +154,14 @@ export async function outLogin(options?: { [key: string]: any }) {
 
 /** 修改密码 POST /api/v1/auth/change-password */
 export async function changePassword(body: { current_password: string; new_password: string }) {
-  return request<void>('/api/v1/auth/change-password', { method: 'POST', data: body });
+  return request<void>('/api/v1/auth/change-password', { method: 'POST', data: body, headers: csrfHeaders() });
 }
 
 export async function listUsers() {
   return request<List<User>>('/api/v1/users', { method: 'GET' });
 }
 export async function createUser(body: { username: string; display_name?: string; role: string }) {
-  return request<{ user: User; initial_password: string }>('/api/v1/users', { method: 'POST', data: body });
+  return request<{ user: User; initial_password: string }>('/api/v1/users', { method: 'POST', data: body, headers: csrfHeaders() });
 }
 export async function listRoles() {
   return request<List<Role>>('/api/v1/roles', { method: 'GET' });
@@ -148,13 +170,37 @@ export async function listEndpoints() {
   return request<List<Endpoint>>('/api/v1/endpoints', { method: 'GET' });
 }
 export async function createEnrollmentToken(body?: { os?: string }) {
-  return request<{ code: string; expires_at: string }>('/api/v1/enrollment-tokens', { method: 'POST', data: body ?? {} });
+  return request<{ code: string; expires_at: string }>('/api/v1/enrollment-tokens', { method: 'POST', data: body ?? {}, headers: csrfHeaders() });
+}
+export async function listAgentReleases() {
+  return request<List<AgentRelease>>('/api/v1/agent-releases', { method: 'GET' });
+}
+export async function revokeEndpoint(id: string, reason: string) {
+  return request<void>(`/api/v1/endpoints/${id}/revoke`, {
+    method: 'POST',
+    data: { reason, idempotency_key: `revoke-${id}-${Date.now()}` },
+    headers: csrfHeaders(),
+  });
+}
+export async function createUpgradeJob(id: string, releaseVersion: string) {
+  return request<ControlAction>(`/api/v1/endpoints/${id}/upgrade-jobs`, {
+    method: 'POST',
+    data: { release_version: releaseVersion },
+    headers: csrfHeaders(),
+  });
+}
+export async function createUninstallJob(id: string, reason: string) {
+  return request<ControlAction>(`/api/v1/endpoints/${id}/uninstall-jobs`, {
+    method: 'POST',
+    data: { reason, idempotency_key: `uninstall-${id}-${Date.now()}` },
+    headers: csrfHeaders(),
+  });
 }
 export async function listAssets() {
   return request<List<Asset>>('/api/v1/assets', { method: 'GET' });
 }
 export async function approveAsset(id: string, approved: boolean) {
-  return request<Asset>(`/api/v1/assets/${id}/approval`, { method: 'PATCH', data: { approved } });
+  return request<Asset>(`/api/v1/assets/${id}/approval`, { method: 'PATCH', data: { approved }, headers: csrfHeaders() });
 }
 export async function listFindings(assetId?: string) {
   return request<List<Finding>>(`/api/v1/findings${assetId ? `?asset_id=${encodeURIComponent(assetId)}` : ''}`, {
@@ -168,13 +214,13 @@ export async function listPolicies() {
   return request<List<Policy>>('/api/v1/policies', { method: 'GET' });
 }
 export async function createPolicy(name: string) {
-  return request<Policy>('/api/v1/policies', { method: 'POST', data: { name } });
+  return request<Policy>('/api/v1/policies', { method: 'POST', data: { name }, headers: csrfHeaders() });
 }
 export async function listActions() {
   return request<List<ControlAction>>('/api/v1/actions', { method: 'GET' });
 }
 export async function issueKillSwitch(body: { target_type: string; target_id: string; reason: string; idempotency_key: string }) {
-  return request<ControlAction>('/api/v1/actions/kill-switch', { method: 'POST', data: body });
+  return request<ControlAction>('/api/v1/actions/kill-switch', { method: 'POST', data: body, headers: csrfHeaders() });
 }
 export async function listAudit() {
   return request<List<AuditRecord>>('/api/v1/audit', { method: 'GET' });
