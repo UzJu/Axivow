@@ -1,0 +1,156 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/UzJu/Axivow/backend/internal/policy"
+)
+
+func scanPolicy(row rowScanner) (policy.Policy, error) {
+	var p policy.Policy
+	err := row.Scan(&p.ID, &p.OrganizationID, &p.Name, &p.Mode, &p.Status, &p.CurrentRevision, &p.CreatedAt, &p.UpdatedAt)
+	return p, err
+}
+
+func (s *Store) ListPolicies(ctx context.Context, orgID, cursor string, limit int) ([]policy.Policy, string, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	q := `SELECT id, organization_id, name, mode, status, current_revision, created_at, updated_at
+FROM policies WHERE organization_id = $1`
+	args := []any{orgID}
+	if cursor != "" {
+		args = append(args, cursor)
+		q += fmt.Sprintf(` AND id > $%d`, len(args))
+	}
+	args = append(args, limit+1)
+	q += fmt.Sprintf(` ORDER BY id ASC LIMIT $%d`, len(args))
+
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	var out []policy.Policy
+	for rows.Next() {
+		p, err := scanPolicy(rows)
+		if err != nil {
+			return nil, "", err
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(out) > limit {
+		out = out[:limit]
+		next = out[limit-1].ID
+	}
+	return out, next, nil
+}
+
+func (s *Store) GetPolicy(ctx context.Context, orgID, policyID string) (policy.Policy, error) {
+	p, err := scanPolicy(s.pool.QueryRow(ctx,
+		`SELECT id, organization_id, name, mode, status, current_revision, created_at, updated_at
+FROM policies WHERE organization_id = $1 AND id = $2`, orgID, policyID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return policy.Policy{}, policy.ErrNotFound
+	}
+	return p, err
+}
+
+func (s *Store) CreatePolicy(ctx context.Context, orgID, name string) (policy.Policy, error) {
+	var id string
+	if err := s.pool.QueryRow(ctx,
+		`INSERT INTO policies (organization_id, name) VALUES ($1, $2) RETURNING id`, orgID, name).Scan(&id); err != nil {
+		return policy.Policy{}, err
+	}
+	return s.GetPolicy(ctx, orgID, id)
+}
+
+func (s *Store) UpsertRevision(ctx context.Context, orgID, policyID string, revision int, yamlText, hash string) (policy.Revision, error) {
+	_, err := s.pool.Exec(ctx, `
+INSERT INTO policy_revisions (organization_id, policy_id, revision, policy_yaml, hash)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (policy_id, revision) DO UPDATE SET policy_yaml = EXCLUDED.policy_yaml, hash = EXCLUDED.hash`,
+		orgID, policyID, revision, yamlText, hash)
+	if err != nil {
+		return policy.Revision{}, err
+	}
+	_, err = s.pool.Exec(ctx,
+		`UPDATE policies SET current_revision = GREATEST(current_revision, $1), updated_at = now() WHERE id = $2 AND organization_id = $3`,
+		revision, policyID, orgID)
+	if err != nil {
+		return policy.Revision{}, err
+	}
+	return s.GetRevision(ctx, orgID, policyID, revision)
+}
+
+func (s *Store) GetRevision(ctx context.Context, orgID, policyID string, revision int) (policy.Revision, error) {
+	var r policy.Revision
+	err := s.pool.QueryRow(ctx, `
+SELECT id, organization_id, policy_id, revision, policy_yaml, hash, status, created_at
+FROM policy_revisions WHERE organization_id = $1 AND policy_id = $2 AND revision = $3`,
+		orgID, policyID, revision).Scan(&r.ID, &r.OrganizationID, &r.PolicyID, &r.Revision, &r.PolicyYAML, &r.Hash, &r.Status, &r.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return policy.Revision{}, policy.ErrNotFound
+	}
+	return r, err
+}
+
+func (s *Store) PublishRevision(ctx context.Context, orgID, policyID string, revision int, mode policy.Mode) (policy.Policy, error) {
+	status := policy.StatusObservePublished
+	if mode == policy.ModeBlock {
+		status = policy.StatusBlockPublished
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return policy.Policy{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx,
+		`UPDATE policy_revisions SET status = $1 WHERE organization_id = $2 AND policy_id = $3 AND revision = $4`,
+		string(status), orgID, policyID, revision); err != nil {
+		return policy.Policy{}, err
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE policy_revisions SET status = 'superseded' WHERE organization_id = $1 AND policy_id = $2 AND revision <> $3 AND status IN ('observe_published','block_published')`,
+		orgID, policyID, revision); err != nil {
+		return policy.Policy{}, err
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE policies SET mode = $1, status = $2, current_revision = $3, updated_at = now() WHERE id = $4 AND organization_id = $5`,
+		string(mode), string(status), revision, policyID, orgID); err != nil {
+		return policy.Policy{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return policy.Policy{}, err
+	}
+	return s.GetPolicy(ctx, orgID, policyID)
+}
+
+func (s *Store) Rollback(ctx context.Context, orgID, policyID string, toRevision int) (policy.Revision, error) {
+	target, err := s.GetRevision(ctx, orgID, policyID, toRevision)
+	if err != nil {
+		return policy.Revision{}, err
+	}
+	p, err := s.GetPolicy(ctx, orgID, policyID)
+	if err != nil {
+		return policy.Revision{}, err
+	}
+	nextRevision := p.CurrentRevision + 1
+	rev, err := s.UpsertRevision(ctx, orgID, policyID, nextRevision, target.PolicyYAML, target.Hash)
+	if err != nil {
+		return policy.Revision{}, err
+	}
+	_, _ = s.pool.Exec(ctx,
+		`UPDATE policies SET status = 'rolled_back', updated_at = now() WHERE id = $1 AND organization_id = $2`,
+		policyID, orgID)
+	return rev, nil
+}
