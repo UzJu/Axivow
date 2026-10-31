@@ -4,7 +4,7 @@
 - 日期：2026-10-31
 - 适用范围：Axivow Control Plane、Console、Gateway、数据库及隔离评测执行器
 
-本文是部署架构的唯一规范来源。产品路线图、模块 README 和各 `CLAUDE.md` 引用本设计，不另行定义容器清单或运行拓扑。以下描述是目标部署设计；在 `deployments/docker/compose.yaml`、镜像 Dockerfile 和迁移器真实落地前，不得称其为可直接部署的发行包。
+本文是完整产品部署拓扑的规范来源。产品路线图、模块 README 和各 `CLAUDE.md` 引用本设计，不另行定义通用容器清单或运行拓扑。表中的 Gateway 是后续阶段可选能力；首阶段明确不构建、不部署 Gateway，其实际发布清单以[首阶段功能实现细节](phase-1-implementation-details.md)为准。以下描述是目标部署设计；在 `deployments/docker/compose.yaml`、镜像 Dockerfile 和迁移器真实落地前，不得称其为可直接部署的发行包。
 
 Axivow 自有 Go 服务配置统一使用严格校验的 YAML。NGINX/PostgreSQL 等第三方组件的固定运行配置可按其原生格式只读维护；这不构成 Axivow 服务配置来源。数据库凭据只从 secret 文件读取，不使用官方 PostgreSQL entrypoint 的 `POSTGRES_*` 环境变量路径。
 

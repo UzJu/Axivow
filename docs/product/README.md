@@ -3,4 +3,7 @@
 存放 Axivow 的产品规划、定位、角色、需求和用户流程。
 
 - [Axivow 整体产品规划](product-roadmap.md)
+- [首阶段开发范围设计](phase-1-development-design.md)
+- [首阶段产品闭环实施计划](../superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md)
+- [首阶段功能实现细节索引](../architecture/phase-1-implementation-details.md)：包含每个开发 Task 的独立详细设计链接。
 - [AI Agent 安全产品调研与 Axivow 差距分析](market-research-agent-security.md)
