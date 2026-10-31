@@ -80,3 +80,37 @@ func TestDetectSurfaceForUnknownProduct(t *testing.T) {
 		}
 	}
 }
+
+func TestHermesSurfaceUnknownWithoutEvidence(t *testing.T) {
+	// Hermes 只承认 CLI 表面：普通终端返回 cli，VS Code 嵌入终端未验证返回
+	// unknown，且不猜测 Desktop/ACP。
+	cases := []struct {
+		name  string
+		term  string
+		entry string
+		want  string
+	}{
+		{"无信号", "", "", "cli"},
+		{"普通终端", "Apple_Terminal", "", "cli"},
+		{"VS Code 终端", "vscode", "", "unknown"},
+		// Claude Code 专属入口变量不得用于 Hermes 表面判定。
+		{"Claude 桌面入口不影响 Hermes", "", "claude-desktop", "cli"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearSurfaceEnv(t)
+			t.Setenv("TERM_PROGRAM", tc.term)
+			t.Setenv("CLAUDE_CODE_ENTRYPOINT", tc.entry)
+			if got := DetectSurfaceFor("hermes"); got != tc.want {
+				t.Fatalf("DetectSurfaceFor(hermes) = %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+	// HTTP 代理环境变量不得参与表面判断。
+	clearSurfaceEnv(t)
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:9")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+	if got := DetectSurfaceFor("hermes"); got != "cli" {
+		t.Fatalf("代理环境变量不应影响 Hermes 表面判定，得到 %q", got)
+	}
+}

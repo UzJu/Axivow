@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -188,5 +189,120 @@ func TestSynchronousScopeTieBreak(t *testing.T) {
 	}
 	if synchronousEventForScope("", nil) || synchronousEventForScope("", []string{"codex"}) {
 		t.Fatal("空事件名不得被视为同步控制点")
+	}
+}
+
+func TestHermesCatalogRegistersShellHookEvents(t *testing.T) {
+	// Hermes 只注册 shell hook 可见的 11 个事件。
+	want := []string{
+		"on_session_end", "on_session_finalize", "on_session_reset",
+		"on_session_start", "post_llm_call", "post_tool_call",
+		"pre_llm_call", "pre_tool_call", "pre_verify",
+		"subagent_start", "subagent_stop",
+	}
+	registered := registeredEvents(t, "hermes")
+	if len(registered) != len(want) {
+		t.Fatalf("Hermes 事件目录应有 %d 个事件，得到 %d: %v", len(want), len(registered), registered)
+	}
+	for i := range want {
+		if registered[i] != want[i] {
+			t.Fatalf("Hermes 事件目录应为 %v，得到 %v", want, registered)
+		}
+	}
+	for _, name := range want {
+		if !knownEventForAnyProduct(name) {
+			t.Errorf("Hermes 事件 %s 应可被策略引用", name)
+		}
+	}
+	// API/transform/stream/gateway/approval/kanban 事件不可见。
+	for _, excluded := range []string{
+		"pre_api_request", "post_api_request", "api_request_error",
+		"transform_tool_result", "transform_llm_output",
+		"on_stream_start", "on_stream_delta", "on_stream_end",
+		"gateway_request", "approval_request", "kanban_update",
+	} {
+		if knownEventForAnyProduct(excluded) {
+			t.Errorf("Hermes 事件目录不应包含 %s", excluded)
+		}
+	}
+}
+
+func TestHermesOnlyPreToolCallSynchronous(t *testing.T) {
+	got := synchronousEvents(t, "hermes")
+	want := []string{"pre_tool_call"}
+	if len(got) != len(want) || got[0] != want[0] {
+		t.Fatalf("Hermes 同步控制点应为 %v，得到 %v", want, got)
+	}
+	for _, name := range []string{
+		"post_tool_call", "pre_llm_call", "post_llm_call",
+		"on_session_start", "on_session_end", "on_session_finalize",
+		"on_session_reset", "subagent_start", "subagent_stop", "pre_verify",
+	} {
+		if synchronousEventForProduct("hermes", name) {
+			t.Errorf("Hermes 事件 %s 不是验证过的同步控制点", name)
+		}
+	}
+	if synchronousEventForProduct("unknown-product", "pre_tool_call") {
+		t.Fatal("未注册产品不得声称可同步阻断")
+	}
+}
+
+func TestHermesOnlyPreToolCallRedactable(t *testing.T) {
+	if !redactableEventForProduct("hermes", "pre_tool_call") {
+		t.Fatal("Hermes 的 pre_tool_call 应可改写")
+	}
+	for _, name := range []string{
+		"post_tool_call", "pre_llm_call", "post_llm_call",
+		"on_session_start", "on_session_end", "subagent_start",
+	} {
+		if redactableEventForProduct("hermes", name) {
+			t.Errorf("Hermes 事件 %s 不可改写", name)
+		}
+	}
+}
+
+func TestHermesPolicyRejectsUnknownEvent(t *testing.T) {
+	// 未注册的 Hermes 事件（如 pre_api_request）必须得到明确的未知事件错误。
+	for _, event := range []string{"pre_api_request", "transform_tool_result", "on_stream_delta"} {
+		text := `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  scope:
+    products: [hermes]
+  rules:
+    - id: hermes-unknown-event
+      priority: 1
+      when: {event: ` + event + `, detector: secret.api_key}
+      then: {action: redact, replacement: "[已脱敏]"}
+`
+		_, err := parsePolicy(t, text, "rev-hermes")
+		if err == nil {
+			t.Fatalf("未注册的 Hermes 事件 %s 应被拒绝", event)
+		}
+		if !strings.Contains(err.Error(), event) || !strings.Contains(err.Error(), "未知事件") {
+			t.Fatalf("错误信息应指明未知事件 %s，得到: %v", event, err)
+		}
+	}
+}
+
+func TestHermesDoesNotWeakenSharedSyncScope(t *testing.T) {
+	// Hermes 使用自己的小写事件名，不暴露 PreToolUse/UserPromptSubmit。未限定
+	// products 的策略按“实际暴露该事件的产品”判定，因此既有共享策略仍可解析，
+	// 而 Hermes 没有验证过的事件也不会被误当作同步点。
+	if !synchronousEventForScope("PreToolUse", nil) {
+		t.Fatal("Hermes 不暴露 PreToolUse，不应让共享的同步点失效")
+	}
+	if !synchronousEventForScope("UserPromptSubmit", nil) {
+		t.Fatal("Hermes 不暴露 UserPromptSubmit，不应让共享的同步点失效")
+	}
+	if !redactableEventForScope("PreToolUse", nil) {
+		t.Fatal("Hermes 不暴露 PreToolUse，不应让共享的可改写点失效")
+	}
+	if !synchronousEventForScope("pre_tool_call", nil) {
+		t.Fatal("Hermes 专属同步点 pre_tool_call 应可用")
+	}
+	if synchronousEventForScope("post_tool_call", nil) {
+		t.Fatal("Hermes 只观察事件 post_tool_call 不得作为 deny 点")
 	}
 }
