@@ -18,9 +18,9 @@
 | `< 0.20.5` | `hook:install` / `hook:runtime` 标 `unsupported`，reason「低于最低支持版本 0.20.5」 | 契约 |
 | 版本读取失败 | `unsupported`，reason「无法读取 hermes --version」；不引入版本维度的 `unknown` | 契约 |
 | `> 0.20.5` | 按增量兼容处理为 `supported`；不因未逐版本验证而标 `unknown` | 上游行为式增量兼容策略 |
-| 运行表面 | v0.20.5 仅在 CLI 与 gateway 启动时注册 shell hooks | `hermes_cli/main.py`、`gateway/run.py` |
-| Desktop / TUI / ACP | v0.20.5 未注册 shell hooks，标 `unsupported`；不得以 CLI 能力代表这些表面 | `cli.py`、`hermes_cli/main.py`、`gateway/run.py` |
-| 表面判定 | `extra.platform` 为 `gateway`/`telegram`/`discord`/`slack`/`signal` 等 messaging 平台时判为 `gateway`；终端环境判为 `cli`；`TERM_PROGRAM=vscode` 或无证据时返回 `unknown` | 契约：不猜测 Desktop/ACP |
+| 运行表面 | v0.20.5 仅在 CLI 与 gateway 启动时注册 shell hooks | `hermes_cli/main.py:11890`、`gateway/run.py:12701` |
+| Desktop / TUI / ACP | v0.20.5 未注册 shell hooks，标 `unsupported`；不得以 CLI 能力代表这些表面 | `cli.py:1052`、`hermes_cli/main.py:11890`、`gateway/run.py:12701` |
+| 表面判定 | `extra.platform` 为 messaging 平台（例如 `gateway`、`telegram`、`discord`、`slack`、`signal`）时判为 `gateway`；终端环境判为 `cli`；`TERM_PROGRAM=vscode` 或无证据时返回 `unknown`。实际取值集合待实机确认（§9） | 契约：不猜测 Desktop/ACP |
 
 增量兼容策略：
 
@@ -65,8 +65,8 @@
 
 ## 3. matcher、超时与调用语义
 
-- **matcher**：只有 `pre_tool_call` 与 `post_tool_call` 支持 `matcher`；对 `tool_name` 做 `fullmatch` 正则匹配。省略 matcher、空串或 `"*"` 表示匹配全部工具；其他事件写入 matcher 不生效。
-- **超时**：上游默认 60 秒，上限 300 秒；超时会杀掉整个进程组/进程树。Axivow 在 `config.yaml` 中为每个条目显式写 `timeout`（配置项 `integrations.hermes.hook_timeout_seconds`，1–120，默认 10），不依赖上游默认值。
+- **matcher**：只有 `pre_tool_call` 与 `post_tool_call` 支持 `matcher`；对 `tool_name` 做 `fullmatch` 正则匹配；其他事件写入 matcher 不生效（`agent/shell_hooks.py:230-241`）。matcher 是可选项，Axivow 不写入 matcher。
+- **超时**：上游默认 60 秒，上限 300 秒（`agent/shell_hooks.py:533-621`）。Axivow 在 `config.yaml` 中为每个条目显式写 `timeout`（配置项 `integrations.hermes.hook_timeout_seconds`，1–120，默认 10），不依赖上游默认值。
 - **注册顺序**：同一事件中 Python plugin hooks 先注册、shell hooks 后注册；按注册序执行，首个有效 block 生效。Axivow 只承诺自身输出的决策生效，不能控制用户其他 hook 的结果。
 - **关联 ID**：上游没有全局事件序号。可用于关联的 ID 为 `session_id`、`task_id`、`turn_id`、`tool_call_id`、`api_request_id`；不得伪造事件序号或把时间戳当作序号。
 - **重启语义**：hooks 只在 Hermes 启动时注册；安装后需重启 Hermes 会话或 gateway 才生效。安装成功不等于已生效，能力状态保持 `pending_restart`，收到首个事件后才转为 `supported`。
@@ -247,7 +247,7 @@ Hermes 不返回「策略已生效」确认。spool 中的 `execution_status` �
 
 - **默认 fail-open**：spawn 失败、超时、stdout 非 JSON、非 0 退出（退出码 2 的阻断语义除外）都只告警并继续原操作。
 - **`fail_closed` 仅对 `pre_tool_call` 生效**。配置字段为 `fail_closed: true`（兼容 `failClosed: true`），写在 `pre_tool_call` 条目上；其他事件写该字段无效果。
-- Axivow 配置 `integrations.hermes.fail_closed` 默认 `false`。开启时安装器同时写入 `fail_closed: true` 并给 hook 命令加 `--fail-closed`，hook 进程在内部错误时返回退出码 2；关闭时不写该字段、不加参数，内部错误返回退出码 1。
+- Axivow 配置 `integrations.hermes.fail_closed` 默认 `false`，是唯一的 fail-closed 配置来源。安装器只把该值写入 `pre_tool_call` 条目的 `fail_closed: true`；hook 进程通过 `--config` 读取 Axivow YAML，不通过任何 CLI 参数接收业务配置。开启时内部错误返回退出码 2，关闭时返回退出码 1。
 - 超时：上游默认 60 秒、上限 300 秒。Axivow 配置 `integrations.hermes.hook_timeout_seconds`（1–120，默认 10）写入每个条目的 `timeout`；hook 进程自身目标 < 2 秒，留出策略与 spool 写入余量。
 - 同事件多 hook：Axivow 的 block 与用户其他 hook 的结果不可预期，只承诺自身输出生效。
 - 被跳过（未 consent、版本不足、配置冲突、Hermes 未重启）时记录 `not_applied` 与 coverage gap，不产生「已阻断」结论。
@@ -262,23 +262,22 @@ Hermes 不返回「策略已生效」确认。spool 中的 `execution_status` �
 
 ## 8. 安装载体与配置保留
 
-`~/.hermes/config.yaml`（Windows 默认 `%LOCALAPPDATA%\hermes\config.yaml`；`HERMES_HOME` 可重定向）：
+`~/.hermes/config.yaml`（路径解析依据 v0.20.5 `hermes_constants.py:53-119`：Windows 默认 `%LOCALAPPDATA%\hermes\config.yaml`，`HERMES_HOME` 可重定向）：
 
 ```yaml
 hooks:
   pre_tool_call:
-    - matcher: "terminal|write_file"   # 可选；Axivow 默认不写 matcher
-      command: "\"/usr/local/bin/axivow-agent\" hook --config \"/etc/axivow/agent.yaml\" --agent hermes --event pre_tool_call --managed-by axivow"
+    - command: "\"/usr/local/bin/axivow-agent\" hook --config \"/etc/axivow/agent.yaml\" --agent hermes --event pre_tool_call --managed-by axivow"
       timeout: 10
       fail_closed: true                # 仅 fail_closed 开启时写入
   post_tool_call:
     - command: "\"/usr/local/bin/axivow-agent\" hook --config \"/etc/axivow/agent.yaml\" --agent hermes --event post_tool_call --managed-by axivow"
       timeout: 10
-hooks_auto_accept: false
 ```
 
-上例只描述上游配置形态。`hooks_auto_accept` 由用户或管理员决定，Axivow 只读取、绝不写入；`matcher` 默认不写，表示匹配全部工具。
+上例只描述上游配置形态；`matcher` 为可选项，Axivow 不写入。`hooks_auto_accept` 属于用户或管理员配置，Axivow 只读取、绝不写入，因此不在示例中提供可复制值。
 
+- 安装命令只携带 `--config`、`--agent`、`--event`、`--managed-by` 等路由/身份参数；超时与 fail-closed 等业务配置只从 `--config` 指向的 Axivow YAML 读取，CLI 参数不承载业务配置。
 - `hooks.outbound` 是 `hooks` 内的兄弟键，必须原样保留。
 - Axivow 以命令中的 `--managed-by axivow` 识别自有条目，只增量管理这些条目；保留用户 hook、`hooks.outbound`、未知键、注释与顺序。
 - 写入必须加锁、备份（0600）、临时文件 + rename 原子替换；失败不替换原文件。
@@ -288,7 +287,7 @@ hooks_auto_accept: false
 
 ## 9. 已核实事实与仍需实机确认
 
-已核实（2026-10-31，基于 v0.20.5 源码与随包 `website/docs/user-guide/features/hooks.md` 的前置核对结果；本 Task 未重新运行上游）：
+已核实（2026-10-31，基于 v0.20.5 源码与随包 `website/docs/user-guide/features/hooks.md` 的前置核对结果；本 Task 未重新运行上游）。shell hooks 契约以随包文档为准；公开文档站主要描述 plugin hooks，不作为本契约来源。
 
 1. 首期 11 个事件名称与上游一致；只有 `pre_tool_call` 是同步控制点。
 2. 顶层字段为 `hook_event_name`、`tool_name`、`tool_input`、`session_id`、`cwd`、`extra`；非工具事件的 `tool_name`/`tool_input` 为 `null`。
@@ -309,9 +308,10 @@ hooks_auto_accept: false
 2. `post_tool_call` 成功时 `error_type`/`error_message` 是缺失还是 `null`；解析端按可选处理。
 3. `subagent_start` 的 `parent_subagent_id`、`child_subagent_id` 在非嵌套/嵌套 delegation 中的出现规律。
 4. `pre_verify.changed_paths` 的元素格式（绝对路径/相对路径/对象）。
-5. gateway 表面下 `extra.platform` 的实际取值集合，以及 gateway 是否逐事件传递与 CLI 相同的字段。
+5. gateway 表面下 `extra.platform` 的实际取值集合（§1 的 messaging 平台列表仅为示例），以及 gateway 是否逐事件传递与 CLI 相同的字段。
 6. `conversation_history` 的实际 JSON 结构（消息数组或其他）与 1 MiB 截断对时延的影响。
 7. 更高 Hermes 版本是否改变上述表面注册；当前结论只对 v0.20.5 的 Desktop/TUI/ACP 标 `unsupported`。
+8. 省略 matcher 时 Hermes 的默认匹配范围，以及空串/`"*"` 的语义；本契约不依赖这些细节，Axivow 不写入 matcher。
 
 ## 10. 夹具约定
 
@@ -326,7 +326,6 @@ hooks_auto_accept: false
 ## 11. 参考
 
 - Hermes 源码：`agent/shell_hooks.py`、`hermes_cli/plugins.py`、`hermes_cli/config.py`、`agent/turn_context.py`、`agent/turn_finalizer.py`、`tools/delegate_tool.py`
-- 随包文档：`website/docs/user-guide/features/hooks.md`
-- [Hermes Agent 官方文档](https://hermes-agent.nousresearch.com/docs)
+- 随包文档：`website/docs/user-guide/features/hooks.md`（shell hooks 契约依据；公开文档站主要描述 plugin hooks，不作为本契约来源）
 - [Agent 分发与 hooks 设计](agent-distribution-and-hooks.md) §6
 - [Codex hook adapter 契约](codex-adapter-hooks.md)（同类文档结构参考）
