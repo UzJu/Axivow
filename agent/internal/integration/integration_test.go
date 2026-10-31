@@ -2,9 +2,11 @@ package integration
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	hermesadapter "github.com/UzJu/Axivow/agent/internal/adapter/hermes"
 )
 
 func TestRegistryRegisterGetList(t *testing.T) {
@@ -49,6 +51,47 @@ func TestDefaultAdaptersIncludesClaudeAndCodex(t *testing.T) {
 	}
 	if _, ok := claudeAdapter.(HookHandler); !ok {
 		t.Fatal("Claude Code 应实现 HookHandler")
+	}
+}
+
+func TestDefaultAdaptersIncludesHermes(t *testing.T) {
+	reg := DefaultAdapters()
+	agentAdapter, ok := reg.Get("hermes")
+	if !ok || agentAdapter == nil {
+		t.Fatal("默认注册表缺少产品 \"hermes\"")
+	}
+	if agentAdapter.Descriptor().ID != "hermes" {
+		t.Fatalf("产品 ID = %q", agentAdapter.Descriptor().ID)
+	}
+	// Task 2 只有只读发现，尚未接入 HookHandler。
+	if _, ok := agentAdapter.(HookHandler); ok {
+		t.Fatal("Hermes 首期骨架不应实现 HookHandler")
+	}
+}
+
+func TestHermesDescriptorAndDiscovery(t *testing.T) {
+	a := NewHermes()
+	d := a.Descriptor()
+	if d.ID != "hermes" || d.Version == "" {
+		t.Fatalf("descriptor = %+v", d)
+	}
+	home := t.TempDir()
+	if a.InstanceID(home) == "" {
+		t.Fatal("InstanceID 不能为空")
+	}
+	snap := a.Discover(context.Background(), home, nil)
+	if snap.ObservedAt.IsZero() {
+		t.Fatal("Discover 应设置观察时间")
+	}
+	if snap.SourceScope != "hermes" {
+		t.Fatalf("SourceScope = %q", snap.SourceScope)
+	}
+	paths := a.Paths(home, filepath.Join(home, ".axivow"))
+	if paths.SettingsPath != hermesadapter.ConfigPath(home) {
+		t.Fatalf("SettingsPath = %q", paths.SettingsPath)
+	}
+	if paths.ProductStatePath != filepath.Join(home, ".axivow", "hermes-integration.json") {
+		t.Fatalf("ProductStatePath = %q", paths.ProductStatePath)
 	}
 }
 
@@ -98,7 +141,14 @@ func TestInstanceIDsDifferPerProductAndHome(t *testing.T) {
 	if NewCodex().InstanceID(homeA) == NewCodex().InstanceID(homeB) {
 		t.Fatal("不同 home 的 Codex InstanceID 不应相同")
 	}
+	if NewHermes().InstanceID(homeA) == NewHermes().InstanceID(homeB) {
+		t.Fatal("不同 home 的 Hermes InstanceID 不应相同")
+	}
 	if NewClaudeCode().InstanceID(homeA) == NewCodex().InstanceID(homeA) {
 		t.Fatal("同一 home 下不同产品 InstanceID 不应相同")
+	}
+	if NewHermes().InstanceID(homeA) == NewCodex().InstanceID(homeA) ||
+		NewHermes().InstanceID(homeA) == NewClaudeCode().InstanceID(homeA) {
+		t.Fatal("Hermes InstanceID 不应与其他产品相同")
 	}
 }
