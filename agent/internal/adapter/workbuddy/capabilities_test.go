@@ -112,7 +112,7 @@ func TestCapabilitiesDisabledHooksMarkEventsUnsupported(t *testing.T) {
 	}
 }
 
-// 只有 supported 的 PreToolUse 声明 block/redact，UserPromptSubmit 声明 block。
+// 只有 supported 才声明 block/redact，UserPromptSubmit 声明 block。
 func TestCapabilitiesActionsRespectSyncControlPoints(t *testing.T) {
 	home := t.TempDir()
 	mkdir(t, filepath.Join(home, ".workbuddy"))
@@ -137,6 +137,63 @@ func TestCapabilitiesActionsRespectSyncControlPoints(t *testing.T) {
 		}
 		if !slices.Equal(capability.Actions, tc.want) {
 			t.Fatalf("hook:%s actions = %v，期望 %v", tc.event, capability.Actions, tc.want)
+		}
+	}
+}
+
+// hooks 被全局禁用时任何观察都不可能发生，不得声明 observe。
+func TestCapabilitiesDisabledEventsHaveNoActions(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".workbuddy")
+	mkdir(t, root)
+	writeFile(t, filepath.Join(root, "settings.json"), `{"disableAllHooks":true}`)
+	caps := Capabilities(home)
+	for _, event := range ManagedEvents {
+		capability := capabilityByName(t, caps, "hook:"+event)
+		if capability.State != adapter.CapabilityUnsupported {
+			t.Fatalf("hook:%s = %q，期望 unsupported", event, capability.State)
+		}
+		if capability.Actions != nil {
+			t.Fatalf("hook:%s actions = %v，期望 nil", event, capability.Actions)
+		}
+	}
+}
+
+// 已验证但尚未安装 handler 的事件同样不得声明 observe。
+func TestCapabilitiesVerifiedUninstalledEventsHaveNoActions(t *testing.T) {
+	home := t.TempDir()
+	mkdir(t, filepath.Join(home, ".workbuddy"))
+	writeFile(t, filepath.Join(home, ".workbuddy", "settings.json"), `{}`)
+	capability := capabilityByName(t, Capabilities(home), "hook:PreToolUse")
+	if capability.State != adapter.CapabilityUnknown {
+		t.Fatalf("hook:PreToolUse = %q，期望 unknown", capability.State)
+	}
+	if capability.Actions != nil {
+		t.Fatalf("hook:PreToolUse actions = %v，期望 nil", capability.Actions)
+	}
+}
+
+// 15 个“仅能力表”事件必须全部出现，且始终为 unknown、无动作。
+func TestCapabilitiesUnregisteredEventsAreUnknown(t *testing.T) {
+	home := t.TempDir()
+	mkdir(t, filepath.Join(home, ".workbuddy"))
+	writeFile(t, filepath.Join(home, ".workbuddy", "settings.json"), `{"disableAllHooks":true}`)
+	caps := Capabilities(home)
+	versionCap := capabilityByName(t, caps, "workbuddy.version")
+	if len(unregisteredEvents) != 15 {
+		t.Fatalf("unregisteredEvents 数量 = %d，期望 15", len(unregisteredEvents))
+	}
+	for _, event := range unregisteredEvents {
+		capability := capabilityByName(t, caps, "hook:"+event)
+		if capability.State != adapter.CapabilityUnknown {
+			t.Fatalf("hook:%s = %q，期望 unknown", event, capability.State)
+		}
+		if capability.Actions != nil {
+			t.Fatalf("hook:%s actions = %v，期望 nil", event, capability.Actions)
+		}
+		if capability.ProductVersion != versionCap.ProductVersion || capability.Surface != versionCap.Surface {
+			t.Fatalf("hook:%s 的 ProductVersion/Surface 与版本能力不一致：%q/%q vs %q/%q",
+				event, capability.ProductVersion, capability.Surface, versionCap.ProductVersion, versionCap.Surface)
 		}
 	}
 }
