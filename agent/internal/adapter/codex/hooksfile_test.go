@@ -11,6 +11,7 @@ import (
 
 const userHooksJSON = `{
   "description": "用户自己的 hooks",
+  "unknownField": {"owner": "user"},
   "hooks": {
     "PreToolUse": [
       {
@@ -101,6 +102,10 @@ func TestInstallHooksPreservesUserEntriesAndDescription(t *testing.T) {
 	if got := strings.TrimSpace(string(doc.top["description"])); got != `"用户自己的 hooks"` {
 		t.Fatalf("description 被改写: %s", got)
 	}
+	var unknown map[string]string
+	if err := json.Unmarshal(doc.top["unknownField"], &unknown); err != nil || unknown["owner"] != "user" {
+		t.Fatalf("未知顶层字段未保留: %s (%v)", doc.top["unknownField"], err)
+	}
 	preCommands := groupCommands(t, doc, "PreToolUse")
 	if len(preCommands) != 2 {
 		t.Fatalf("PreToolUse handler 数 = %d，期望用户条目 + 自有条目: %v", len(preCommands), preCommands)
@@ -138,6 +143,9 @@ func TestInstallHooksIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstBackups, _ := filepath.Glob(path + ".axivow.*.bak")
+	if len(firstBackups) != 0 {
+		t.Fatalf("安装后不应残留自有备份: %v", firstBackups)
+	}
 	if err := InstallHooks(path, "/opt/axivow/axivow-agent", "/etc/axivow/agent.yaml", timeouts); err != nil {
 		t.Fatal(err)
 	}
@@ -149,8 +157,8 @@ func TestInstallHooksIsIdempotent(t *testing.T) {
 		t.Fatal("重复安装改写了文件")
 	}
 	backups, _ := filepath.Glob(path + ".axivow.*.bak")
-	if len(backups) != len(firstBackups) {
-		t.Fatalf("重复安装产生了新的备份: %v → %v", firstBackups, backups)
+	if len(backups) != 0 {
+		t.Fatalf("重复安装不应残留备份: %v", backups)
 	}
 	if _, err := os.Stat(path + ".axivow.lock"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("锁文件未释放: %v", err)
@@ -210,6 +218,10 @@ func TestInstallHooksUpgradesInPlace(t *testing.T) {
 	if upgradedIndex != index {
 		t.Fatalf("升级未在原位置替换：旧位置 %d，新位置 %d", index, upgradedIndex)
 	}
+	backups, _ := filepath.Glob(path + ".axivow.*.bak")
+	if len(backups) != 0 {
+		t.Fatalf("升级后不应残留自有备份: %v", backups)
+	}
 }
 
 func TestUninstallHooksRemovesOnlyOwnedEntries(t *testing.T) {
@@ -218,9 +230,16 @@ func TestUninstallHooksRemovesOnlyOwnedEntries(t *testing.T) {
 	if err := InstallHooks(path, "/opt/axivow/axivow-agent", "/etc/axivow/agent.yaml", HookTimeouts{}); err != nil {
 		t.Fatal(err)
 	}
+	// 模拟历史安装遗留的备份；卸载必须清理。
+	staleBackup := path + ".axivow.20260101T000000.000000000.bak"
+	writeHooksFile(t, staleBackup, `{"hooks":{}}`)
 
 	if err := UninstallHooks(path); err != nil {
 		t.Fatalf("UninstallHooks: %v", err)
+	}
+	backups, _ := filepath.Glob(path + ".axivow.*.bak")
+	if len(backups) != 0 {
+		t.Fatalf("卸载后不应残留自有备份: %v", backups)
 	}
 	doc := readDoc(t, path)
 	if got := strings.TrimSpace(string(doc.top["description"])); got != `"用户自己的 hooks"` {
@@ -397,5 +416,83 @@ func TestHooksPathUsesCodexHome(t *testing.T) {
 	want := filepath.Join(home, ".codex", "hooks.json")
 	if got := HooksPath(home); got != want {
 		t.Fatalf("HooksPath = %q，期望 %q", got, want)
+	}
+}
+
+// 12 个官方事件用独立期望列表断言，避免用 managedEvents 自证。
+func TestInstallHooksCoversOfficialEventCatalog(t *testing.T) {
+	want := []string{
+		"SessionStart", "SessionEnd", "SubagentStart", "SubagentStop",
+		"PreToolUse", "PermissionRequest", "PostToolUse", "PreCompact",
+		"PostCompact", "UserPromptSubmit", "Stop", "Interrupt",
+	}
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	if err := InstallHooks(path, "/opt/axivow/axivow-agent", "/etc/axivow/agent.yaml", HookTimeouts{}); err != nil {
+		t.Fatal(err)
+	}
+	doc := readDoc(t, path)
+	if len(doc.hooks) != len(want) {
+		t.Fatalf("安装事件数 = %d，期望 %d: %v", len(doc.hooks), len(want), doc.hooks)
+	}
+	for _, event := range want {
+		handlers := managedFor(t, doc, event)
+		if len(handlers) != 1 {
+			t.Fatalf("%s 自有 handler 数 = %d，期望 1", event, len(handlers))
+		}
+		if handlers[0].Command != "'/opt/axivow/axivow-agent' hook --config '/etc/axivow/agent.yaml' --agent codex --event "+event+" "+managedMarker {
+			t.Fatalf("%s 命令 = %q", event, handlers[0].Command)
+		}
+	}
+}
+
+func TestOwnershipMarkerRequiresExactToken(t *testing.T) {
+	cases := []struct {
+		command string
+		want    bool
+	}{
+		{"'/opt/axivow-agent' hook --agent codex --event PreToolUse --managed-by axivow", true},
+		{"'/opt/axivow-agent' hook --managed-by=axivow", true},
+		{"'/opt/axivow-agent' hook --managed-by axivow-custom", false},
+		{"'/opt/axivow-agent' hook --managed-by axivow2", false},
+		{"x--managed-by axivow", false},
+		{"'/opt/axivow-agent' hook", false},
+	}
+	for _, tc := range cases {
+		raw, err := json.Marshal(map[string]string{"type": "command", "command": tc.command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := isManagedHandler(raw); got != tc.want {
+			t.Fatalf("isManagedHandler(%q) = %v，期望 %v", tc.command, got, tc.want)
+		}
+	}
+}
+
+func TestUninstallHooksKeepsForeignMarkerLikeCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	writeHooksFile(t, path, `{
+  "hooks": {
+    "PreToolUse": [
+      {"hooks": [{"type": "command", "command": "/usr/local/bin/other --managed-by axivow-custom"}]}
+    ]
+  }
+}
+`)
+	if err := InstallHooks(path, "/opt/axivow/axivow-agent", "/etc/axivow/agent.yaml", HookTimeouts{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := UninstallHooks(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := groupCommands(t, readDoc(t, path), "PreToolUse"); len(got) != 1 || got[0] != "/usr/local/bin/other --managed-by axivow-custom" {
+		t.Fatalf("非精确 token 的用户条目被误删: %v", got)
+	}
+}
+
+func TestVerifyHooksEmptyFileIsMissing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	writeHooksFile(t, path, "  \n")
+	if got, err := VerifyHooks(path, "hash"); err != nil || got != "missing" {
+		t.Fatalf("空文件 = %q/%v，期望 missing", got, err)
 	}
 }

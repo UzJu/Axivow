@@ -44,8 +44,11 @@ func TestShouldInstallRespectsCodexEnabled(t *testing.T) {
 	if !shouldInstall(true, cfg, claudeAdapter) {
 		t.Fatal("其他产品不受 Codex 开关影响")
 	}
-	if !shouldInstall(true, nil, codexAdapter) {
-		t.Fatal("缺少配置时应按默认启用处理")
+	if shouldInstall(true, nil, codexAdapter) {
+		t.Fatal("配置不可用时应跳过 Codex 安装（无法确认 enabled）")
+	}
+	if !shouldInstall(false, nil, codexAdapter) {
+		t.Fatal("配置不可用不应影响卸载")
 	}
 	enabled := true
 	cfg.Integrations.Codex.Enabled = &enabled

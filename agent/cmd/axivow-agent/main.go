@@ -273,11 +273,13 @@ func selectedAdapters(registry *integration.Registry, agents agentList, all bool
 // shouldInstall reports whether an install pass should touch this adapter.
 // integrations.codex.enabled=false skips Codex installation only; uninstall
 // always runs so disabling the integration never leaves Axivow entries behind.
+// When the configuration could not be loaded (cfg == nil) the enabled flag
+// cannot be confirmed, so Codex installation is skipped rather than assumed on.
 func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Adapter) bool {
 	if !install || agentAdapter.Descriptor().ID != adapter.ProductID("codex") {
 		return true
 	}
-	return cfg == nil || cfg.Integrations.Codex.IsEnabled()
+	return cfg != nil && cfg.Integrations.Codex.IsEnabled()
 }
 
 // hookTimeoutSeconds returns the configured Codex normal handler timeout, or 0

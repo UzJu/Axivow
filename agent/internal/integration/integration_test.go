@@ -6,12 +6,32 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/codex"
 )
+
+// fakeCodexVersion puts a stub `codex --version` first in PATH so version
+// gating runs without a real Codex installation.
+func fakeCodexVersion(t *testing.T, version string) {
+	t.Helper()
+	if goruntime.GOOS == "windows" {
+		t.Skip("fake codex 依赖 POSIX shell")
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho \"codex-cli " + version + "\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// allowAllHooks bypasses managed-policy file reads so install tests never touch
+// the host's /etc/codex (or %ProgramData%) policy files.
+func allowAllHooks(string) error { return nil }
 
 func TestRegistryRegisterGetList(t *testing.T) {
 	reg := NewRegistry()
@@ -123,8 +143,9 @@ func TestCodexPathsUseHooksFileAndOwnStateFile(t *testing.T) {
 
 func TestCodexInstallAndUninstallManageHooksAndState(t *testing.T) {
 	home := t.TempDir()
+	fakeCodexVersion(t, "0.124.0")
 	stateDir := filepath.Join(home, ".axivow")
-	a := NewCodex()
+	a := &Codex{hooksAllowed: allowAllHooks}
 	paths := a.Paths(home, stateDir)
 	opts := InstallOptions{
 		Home:                    home,
@@ -188,13 +209,9 @@ func TestCodexInstallAndUninstallManageHooksAndState(t *testing.T) {
 
 func TestCodexInstallRejectedWhenHooksDisabled(t *testing.T) {
 	home := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte("[features]\nhooks = false\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	a := NewCodex()
+	fakeCodexVersion(t, "0.124.0")
+	disabledErr := &codex.HooksDisabledError{Reason: "托管策略 allow_managed_hooks_only=true"}
+	a := &Codex{hooksAllowed: func(string) error { return disabledErr }}
 	paths := a.Paths(home, filepath.Join(home, ".axivow"))
 	err := a.Install(InstallOptions{
 		Home:             home,
@@ -212,5 +229,33 @@ func TestCodexInstallRejectedWhenHooksDisabled(t *testing.T) {
 	}
 	if _, err := os.Stat(paths.ProductStatePath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("被拒绝时不应写状态文件: %v", err)
+	}
+}
+
+func TestCodexInstallRejectedBelowMinimumVersion(t *testing.T) {
+	home := t.TempDir()
+	fakeCodexVersion(t, "0.123.0")
+	a := &Codex{hooksAllowed: allowAllHooks}
+	paths := a.Paths(home, filepath.Join(home, ".axivow"))
+	err := a.Install(InstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/axivow-agent",
+		AxivowConfigPath: "/etc/axivow/agent.yaml",
+		SettingsPath:     paths.SettingsPath,
+		ProductStatePath: paths.ProductStatePath,
+	})
+	if err == nil {
+		t.Fatal("0.123.0 应拒绝安装 hooks")
+	}
+	for _, want := range []string{"0.123.0", "0.124.0"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("错误 = %v，缺少 %q", err, want)
+		}
+	}
+	if _, statErr := os.Stat(paths.SettingsPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("版本不足时不应写 hooks.json: %v", statErr)
+	}
+	if _, statErr := os.Stat(paths.ProductStatePath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("版本不足时不应写状态文件: %v", statErr)
 	}
 }
