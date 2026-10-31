@@ -1,0 +1,52 @@
+# Axivow Control Plane 自托管部署。首阶段无 Gateway 服务；沙箱 runner 是独立 Linux 主机。
+# Axivow 进程配置只经只读挂载的 YAML 与 secret 文件提供，不用环境变量注入。
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: axivow
+      POSTGRES_DB: axivow
+      # 第三方组件原生引导变量；Axivow 自身不读取环境变量。
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+    secrets:
+      - postgres-password
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U axivow -d axivow"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ..
+      dockerfile: deployments/docker/Dockerfile.backend
+    restart: unless-stopped
+    command: ["--config", "/etc/axivow/backend.yaml"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./backend.yaml:/etc/axivow/backend.yaml:ro
+      - ./secrets:/etc/axivow/secrets:ro
+    expose:
+      - "8080"
+
+  web:
+    build:
+      context: ..
+      dockerfile: deployments/docker/Dockerfile.frontend
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "8081:8080"
+
+secrets:
+  postgres-password:
+    file: ./secrets/postgres-password
+
+volumes:
+  pgdata:
