@@ -34,7 +34,7 @@
 - `hook:install`：数据根存在且 `disableAllHooks` 未启用即为 `supported`，表示“可安装条件满足”，不要求已写入 Axivow 条目；未发现数据根为 `unknown`；被禁用为 `unsupported`。
 - `hook:runtime`：收到首个真实 hook 事件前为 `unknown`/`pending_review`；`hook:install` 为 `supported` 不代表 hook 已安装或已运行。
 - `hook:<Event>`：该事件语义已验证且已存在 Axivow handler 时为 `supported`；语义未验证或尚无 Axivow handler 时为 `unknown`；被 `disableAllHooks` 禁用时为 `unsupported`。社区从未观察到触发的事件（`SessionEnd`、`SubagentStart`、`SubagentStop`、`PostCompact`）即使已写入 handler 也保持 `unknown`。
-- 只有 `supported` 的 `PreToolUse` 才声明 `block`/`redact` 动作，只有 `supported` 的 `UserPromptSubmit` 才声明 `block`；其他事件只声明 `observe`。
+- 只有 `supported` 的 `PreToolUse` 才声明 `block`/`redact` 动作，只有 `supported` 的 `UserPromptSubmit` 才声明 `block`；`supported` 的其他事件声明 `observe`。`unknown`/`unsupported` 的事件一律不声明任何 action。
 - WorkBuddy 桌面端与 CodeBuddy CLI/IDE 表面不能互相代表；跨表面能力一律 `unknown`。
 
 ## 2. 事件目录
