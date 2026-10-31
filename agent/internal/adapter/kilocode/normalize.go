@@ -29,7 +29,7 @@ const (
 // 原生 ID/事件名，不作为普通字段重复上报。
 func normalize(e HookEvent, instanceID string) adapter.RuntimeEvent {
 	surface := surfaceOf(e.Surface)
-	sessionID, sessionSource := sessionIdentity(e.SessionID, instanceID)
+	sessionID := sessionIdentity(e.SessionID, instanceID)
 	fields := map[string]any{}
 	addStringField(fields, "cwd", e.Cwd)
 	// surface 对每个事件都写入，避免 DLP 覆盖把 surface 标成 not_observed。
@@ -112,7 +112,6 @@ func normalize(e HookEvent, instanceID string) adapter.RuntimeEvent {
 		NativeEventName:     e.Event,
 		NativeSchemaVersion: e.Schema,
 		NativeSessionID:     sessionID,
-		SessionSource:       sessionSource,
 		NativeToolID:        e.CallID,
 		Fields:              fields,
 	}
@@ -120,16 +119,16 @@ func normalize(e HookEvent, instanceID string) adapter.RuntimeEvent {
 
 // sessionIdentity 优先使用原生 session_id；缺失时用 instanceID 派生稳定 synthetic
 // 标识，保证同一安装内的无 session 事件仍可归组，且不会跨实例合并。
-func sessionIdentity(sessionID, instanceID string) (string, string) {
+func sessionIdentity(sessionID, instanceID string) string {
 	if trimmed := strings.TrimSpace(sessionID); trimmed != "" {
-		return trimmed, "native"
+		return trimmed
 	}
 	base := strings.TrimSpace(instanceID)
 	if base == "" {
 		base = productID
 	}
 	sum := sha256.Sum256([]byte(base + "|kilocode-synthetic"))
-	return "synthetic-" + hex.EncodeToString(sum[:8]), "synthetic"
+	return "synthetic-" + hex.EncodeToString(sum[:8])
 }
 
 // surfaceOf 使用信封自报的 surface；缺失时按契约回退为 cli。

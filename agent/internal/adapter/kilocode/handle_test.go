@@ -214,6 +214,9 @@ func TestHandleHookRedactAfterSkipsMCPShape(t *testing.T) {
 	if gap.Fields["native_session_id"] != "ses_mcp" || gap.NativeSessionID != "ses_mcp" {
 		t.Fatalf("gap session = %v/%q", gap.Fields["native_session_id"], gap.NativeSessionID)
 	}
+	if gap.SessionSource != "native" {
+		t.Fatalf("gap session source = %q", gap.SessionSource)
+	}
 	if gap.Fields["after_shape_skipped"] != 3 {
 		t.Fatalf("after_shape_skipped = %v，期望 插件计数 2 + 本次 1 = 3", gap.Fields["after_shape_skipped"])
 	}

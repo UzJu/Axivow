@@ -40,9 +40,6 @@ func TestNormalizeToolBefore(t *testing.T) {
 	if _, exists := normalized.Fields["session_id"]; exists {
 		t.Fatal("session_id 必须映射为原生 ID，不作为普通字段重复上报")
 	}
-	if normalized.SessionSource != "native" {
-		t.Fatalf("SessionSource = %q", normalized.SessionSource)
-	}
 }
 
 func TestNormalizeToolAfterCapsOutput(t *testing.T) {
@@ -330,8 +327,8 @@ func TestNormalizeSyntheticSession(t *testing.T) {
 	first := normalize(event, "instance-a")
 	second := normalize(event, "instance-a")
 	other := normalize(event, "instance-b")
-	if !strings.HasPrefix(first.NativeSessionID, "synthetic-") || first.SessionSource != "synthetic" {
-		t.Fatalf("synthetic session = %q/%q", first.NativeSessionID, first.SessionSource)
+	if !strings.HasPrefix(first.NativeSessionID, "synthetic-") {
+		t.Fatalf("synthetic session = %q", first.NativeSessionID)
 	}
 	if first.NativeSessionID != second.NativeSessionID {
 		t.Fatal("同一 instanceID 的 synthetic session 应稳定")
@@ -345,8 +342,8 @@ func TestNormalizeSyntheticSession(t *testing.T) {
 		t.Fatalf("ParseHookEvent: %v", err)
 	}
 	normalized := normalize(native, "instance-a")
-	if normalized.NativeSessionID != fixtureSessionID || normalized.SessionSource != "native" {
-		t.Fatalf("原生 session 不应被替换: %q/%q", normalized.NativeSessionID, normalized.SessionSource)
+	if normalized.NativeSessionID != fixtureSessionID {
+		t.Fatalf("原生 session 不应被替换: %q", normalized.NativeSessionID)
 	}
 }
 
