@@ -329,3 +329,75 @@ WorkBuddy 不返回“策略已生效”确认。spool 中的 `execution_status`
 - [WorkBuddy 插件规范](https://www.workbuddy.ai/docs/zh/cli/plugins)
 - [Agent 分发与 hooks 设计](agent-distribution-and-hooks.md) §6
 - [WorkBuddy hook adapter 实施计划](../superpowers/plans/2026-10-31-workbuddy-hook-adapter-implementation-plan.md)
+
+## 11. 实机验证记录
+
+> 状态：**未执行**。本节是待填写的验收模板，由控制器在装有 WorkBuddy 5.9.x 的 macOS 虚拟机上逐项执行后填写。在对应条目完成并附上证据之前，不得勾选，也不得据此修改第 2–8 节的契约、字段表或能力表。
+>
+> 自动化部分（stdin 解析 → DLP → 本地决策 → spool 输出、安装/卸载残留）由 `test/integration/agent-backend/workbuddy_hook_test.go` 覆盖，不需要真实 WorkBuddy 宿主；本节只记录自动化无法验证的宿主行为。
+
+### 11.1 环境信息
+
+| 项 | 值 |
+| --- | --- |
+| 执行日期 | |
+| 执行人 | |
+| WorkBuddy 版本（含构建号） | |
+| macOS 版本与硬件架构 | |
+| 客户端形态（CLI / 桌面 / IDE 插件） | |
+| 端点主机名 | |
+| Axivow Agent 版本与 adapter 版本 | |
+| 测试用 `settings.json` 路径 | |
+
+### 11.2 检查清单
+
+- [ ] **1. 用户级 hooks 的实际读取路径**
+  验证 `~/.workbuddy/settings.json`、`~/.workbuddy-ai/settings.json`、`~/.codebuddy/settings.json` 三者的生效关系：是否都读取、合并顺序、同名事件是否并存执行、优先级和覆盖规则。
+  结论/证据：
+
+- [ ] **2. 重启后的实际触发事件集合**
+  安装 Axivow Hook 后完全退出并重启 WorkBuddy，逐个触发第 2.1 节注册的 12 个事件，记录实际进入 spool 的原生事件名；至少确认 8 个社区实测事件。未触发的事件列明原因（宿主版本、客户端形态、需要特定操作）。
+  结论/证据：
+
+- [ ] **3. 空 stdout 与 `{}` 的宿主行为**
+  分别让 hook 输出空 stdout、纯空白、`{}` 和非法 JSON，记录宿主是否报 invalid JSON、是否污染日志、是否影响后续事件。确认 Axivow 固定输出 `{}` 不会被判为非法。
+  结论/证据：
+
+- [ ] **4. `updatedInput` 与 `modifiedInput` 的实际生效字段**
+  分别编写只修改 `tool_input` 单个字段的 hook（一个用 `updatedInput`、一个用 `modifiedInput`），在 `permission_mode=acceptEdits` 与 `bypassPermissions` 下各执行一次，记录宿主实际接受并应用的是哪一个。若 `updatedInput` 不生效，按计划 Step 4 单字段切换到 `modifiedInput`，同步更新契约 golden、`decision_test.go` 与能力 reason，不得双写。
+  结论/证据：
+
+- [ ] **5. `permission_mode` 实际取值集合**
+  记录实际观察到的取值，核对 `default` / `acceptEdits` / `auto` / `dontAsk` / `plan` / `bypassPermissions` 是否都出现，以及是否存在大小写或下划线变体。`auto`、`dontAsk` 视为未验证，不能默认允许 redact 自动改写。
+  结论/证据：
+
+- [ ] **6. `UserPromptSubmit` / `PostToolUse` 的实际超时**
+  用可控延迟的测试 hook 测量宿主生效的超时（10s 还是 60s，是否与 settings 中的 `timeout` 一致），记录超时后是阻断整轮还是 fail-open。
+  结论/证据：
+
+- [ ] **7. 工具名实际取值**
+  记录各工具调用中 `tool_name` 的真实值，确认是 CLI 风格（`Bash`、`Read`、`Write`）、IDE 风格（`execute_command`、`write_to_file`、`replace_in_file`）还是混合，以及 `execute_command`、`PowerShell` 是否存在。若存在，确认 `PreToolUse` 改写校验的命令字段（`command`）对这些工具名可用。
+  结论/证据：
+
+- [ ] **8. `Stop` hook 输出是否被消费**
+  验证 `Stop` hook 的 stdout 是否被宿主读取和应用，`stop_hook_active` 的实际取值是否为 `false`，以及 `continue:false` 是否真的阻止继续。无论结果如何，首版仍只把 `Stop` 作为观察点，不注册为同步控制点。
+  结论/证据：
+
+- [ ] **9. `SessionEnd`、`SubagentStart`、`SubagentStop`、`PostCompact` 是否触发**
+  逐个验证这四个事件，并记录触发时 stdin 字段是否与第 4 节字段表一致；未触发的列明条件。
+  结论/证据：
+
+- [ ] **10. 双数据根同时存在时的行为**
+  同时创建 `~/.workbuddy` 与 `~/.workbuddy-ai`，验证两者是否都读取、是否合并去重、安装是否双写；确认 WorkBuddy 5.7+ 是否迁移或优先使用 `.workbuddy-ai`。记录只有单一数据根时的行为作为对照。
+  结论/证据：
+
+- [ ] **11. 卸载后的残留与用户配置完整性**
+  卸载后检查 `settings.json`：无 `AXIVOW_MANAGED_HOOK`、无 Axivow 备份与锁文件、无 `workbuddy-integration.json`；用户 hook、`theme` 等顶层键及其他插件的 handler 逐项完整。对两个数据根分别执行。
+  结论/证据：
+
+### 11.3 结论与后续动作
+
+- 总体结论（通过 / 有偏差 / 阻塞）：
+- 与第 2–8 节契约不一致的条目及处置：
+- 需要修改的代码或文档（附变更引用）：
+- 遗留风险与未覆盖场景：
