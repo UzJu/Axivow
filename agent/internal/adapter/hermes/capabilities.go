@@ -182,8 +182,8 @@ func buildCapabilities(f capabilityFacts) []adapter.Capability {
 		runtimeState = adapter.CapabilityUnsupported
 		runtimeReason = hooksDisabledReason
 	case f.configReason != "":
-		// 配置不可读不等于“未安装”：如实报告无法确认运行时状态。
-		runtimeState = adapter.CapabilityUnsupported
+		// 配置不可读不等于“未安装”或“未启用”：只能如实报告无法确认运行时状态。
+		runtimeState = adapter.CapabilityUnknown
 		runtimeReason = f.configReason
 	case !f.installed:
 		runtimeState = adapter.CapabilityUnsupported

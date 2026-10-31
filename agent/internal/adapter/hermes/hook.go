@@ -1,10 +1,11 @@
 // Hermes shell hook 的同步处理入口：从 stdin 读一个 hook 信封，本地评估策略，
 // 把决策写回 stdout，并把已脱敏的观测事件与策略决定追加到本地 spool。
 //
-// 处理顺序固定为：限读 1 MiB → 解析 → normalize → DLP 脱敏 → 原始载荷脱敏 →
-// 策略评估 → 生成脱敏后的 modify 参数 → 写 spool → 写 stdout。任何失败都只
-// 返回 FailClosedError（由 main 决定 exit 1 还是 exit 2），绝不把未检查内容
-// 当作已检查上报，也不在 stdout 输出猜测性决策。
+// 处理顺序固定为：限读 1 MiB → 解析 → 校验 hook_event_name 在受管目录内 →
+// normalize → DLP 脱敏 → 原始载荷脱敏 → 策略评估 → 生成脱敏后的 modify 参数 →
+// 写 spool → 写 stdout。任何失败都只返回 FailClosedError（由 main 决定 exit 1
+// 还是 exit 2），绝不把未检查内容当作已检查上报，也不在 stdout 输出猜测性决策。
+// 不受管的事件名只记录覆盖缺口，不映射成正常事件。
 //
 // 契约见 docs/architecture/hermes-adapter-hooks.md §4–§6。
 
@@ -27,6 +28,7 @@ const (
 	gapReasonReadFailed    = "read_hook_input_failed"
 	gapReasonOversize      = "oversize_hook_input"
 	gapReasonUnparseable   = "unparseable_hook_input"
+	gapReasonUnmanaged     = "事件不在 Hermes 受管目录"
 	nativePayloadField     = "native_payload"
 	toolInputField         = "tool_input"
 	toolInputUnknownReason = "tool_input 非对象，无法生成字段级覆盖"
@@ -75,6 +77,15 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 			Path: nativePayloadField, State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以杜绝凭证泄漏",
 		}})
 		return &FailClosedError{Reason: "Hermes Hook 输入不是有效 JSON"}
+	}
+	// 不在受管 11 事件目录内的 hook_event_name（含空名）不映射成任何已知事件：
+	// 只写固定原因的覆盖缺口，不写观测事件、不输出决策，按 exit 0 返回。
+	// 事件名本身是不可信内容，也不写入记录。
+	if !isManagedEventName(e.HookEventName) {
+		recordCoverageGap(spoolPath, instanceID, gapReasonUnmanaged, gapReasonUnmanaged, []runtime.FieldCoverage{{
+			Path: nativePayloadField, State: runtime.CoverageNotCollected, Reason: gapReasonUnmanaged,
+		}})
+		return nil
 	}
 
 	normalized := normalize(e, instanceID)

@@ -64,7 +64,7 @@ func approveManagedEvents(t *testing.T, home string, events []string) {
 	for _, event := range events {
 		approvals = append(approvals, consentApproval{
 			Event:   event,
-			Command: ManagedCommand(event, testExePath, testConfigPath, true),
+			Command: ManagedCommand(event, testExePath, testConfigPath),
 		})
 	}
 	data, err := json.Marshal(consentAllowlist{Approvals: approvals})
@@ -287,6 +287,7 @@ func TestCapabilitiesIntegrityStates(t *testing.T) {
 		setup             func(t *testing.T, home string)
 		wantState         adapter.CapabilityState
 		wantReason        string
+		wantRuntimeState  adapter.CapabilityState
 		wantRuntimeReason string
 	}{
 		{
@@ -344,6 +345,7 @@ func TestCapabilitiesIntegrityStates(t *testing.T) {
 			},
 			wantState:         adapter.CapabilityUnknown,
 			wantReason:        integrityUnreadable,
+			wantRuntimeState:  adapter.CapabilityUnknown,
 			wantRuntimeReason: integrityUnreadable,
 		},
 	}
@@ -361,8 +363,12 @@ func TestCapabilitiesIntegrityStates(t *testing.T) {
 			}
 			if tc.wantRuntimeReason != "" {
 				runtimeCap := byName["hook:runtime"]
-				if runtimeCap.State != adapter.CapabilityUnsupported || runtimeCap.Reason != tc.wantRuntimeReason {
-					t.Fatalf("hook:runtime = %+v，期望 unsupported / %q", runtimeCap, tc.wantRuntimeReason)
+				wantRuntimeState := tc.wantRuntimeState
+				if wantRuntimeState == "" {
+					wantRuntimeState = adapter.CapabilityUnsupported
+				}
+				if runtimeCap.State != wantRuntimeState || runtimeCap.Reason != tc.wantRuntimeReason {
+					t.Fatalf("hook:runtime = %+v，期望 %s / %q", runtimeCap, wantRuntimeState, tc.wantRuntimeReason)
 				}
 			}
 		})

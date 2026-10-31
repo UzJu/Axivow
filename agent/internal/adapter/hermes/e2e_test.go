@@ -331,7 +331,7 @@ hooks:
 			t.Fatalf("事件 %s 应恰有 1 个自有条目，实际 %d", event, len(managed))
 		}
 		entry := managed[0]
-		wantCommand := hermes.ManagedCommand(event, e2eExePath, e2eAxivowConfigPath, true)
+		wantCommand := hermes.ManagedCommand(event, e2eExePath, e2eAxivowConfigPath)
 		if entry["command"] != wantCommand {
 			t.Fatalf("%s command = %v，期望 %q", event, entry["command"], wantCommand)
 		}
@@ -591,10 +591,7 @@ func TestE2ECapabilityStates(t *testing.T) {
 // HOME/HERMES_HOME 下运行 `hermes hooks test`，断言 pre_tool_call 的 parsed 行
 // 是 block 形状、post_tool_call 无决策输出，且伪密钥不出现在输出与 spool。
 func TestE2EHermesCLIHooksTest(t *testing.T) {
-	hermesPath, err := exec.LookPath("hermes")
-	if err != nil {
-		t.Skip("PATH 中没有 hermes CLI，跳过真实 Hermes hooks test 验证")
-	}
+	hermesPath := e2eHermesCLIPath(t)
 	if testing.Short() {
 		t.Skip("-short 模式：跳过会触发 Hermes 依赖准备的真实 CLI 验证")
 	}
@@ -720,6 +717,177 @@ integrations:
 	}
 }
 
+// TestE2EHermesCLIHooksListConsentStatus 用真实 `hermes hooks list` 验证：安装后
+// 在没有 allowlist 的临时 HOME/HERMES_HOME 下，11 个自有条目全部报告为
+// 未确认（✗ not allowlisted），安装本身不写任何 allowlist。
+func TestE2EHermesCLIHooksListConsentStatus(t *testing.T) {
+	hermesPath := e2eHermesCLIPath(t)
+	if testing.Short() {
+		t.Skip("-short 模式：跳过会触发 Hermes 依赖准备的真实 CLI 验证")
+	}
+	if goruntime.GOOS == "windows" {
+		t.Skip("Hermes CLI 验证当前只在类 Unix 平台执行")
+	}
+
+	repoRoot := e2eRepoRoot(t)
+	agentBin := filepath.Join(t.TempDir(), "axivow-agent")
+	e2eBuildAgent(t, repoRoot, agentBin)
+
+	home := filepath.Join(t.TempDir(), "home")
+	hermesHome := filepath.Join(home, "hermeshome")
+	e2eSetHome(t, home)
+	t.Setenv("HERMES_HOME", hermesHome)
+	if err := os.MkdirAll(hermesHome, 0o700); err != nil {
+		t.Fatalf("创建临时 HERMES_HOME 失败: %v", err)
+	}
+
+	axivowConfig := filepath.Join(t.TempDir(), "agent.yaml")
+	e2eWriteFile(t, axivowConfig, []byte("integrations:\n  hermes:\n    enabled: true\n"), 0o600)
+	configPath := filepath.Join(hermesHome, "config.yaml")
+	if err := hermes.InstallHooks(configPath, agentBin, axivowConfig, hermes.HookOptions{TimeoutSeconds: 10}); err != nil {
+		t.Fatalf("安装 Hook 失败: %v", err)
+	}
+
+	env := e2eChildEnv(home, hermesHome)
+	out := e2eRunHermesCommand(t, hermesPath, env, "hooks", "list")
+
+	if got := strings.Count(out, "✗ not allowlisted"); got != len(e2eManagedEventNames) {
+		t.Fatalf("hermes hooks list 报告 %d 个未确认条目，期望 %d:\n%s",
+			got, len(e2eManagedEventNames), e2eRedact(out))
+	}
+	if strings.Contains(out, "✓ allowed") {
+		t.Fatalf("未写 allowlist 时不应出现已确认条目:\n%s", e2eRedact(out))
+	}
+	for _, event := range e2eManagedEventNames {
+		if !strings.Contains(out, "["+event+"]") {
+			t.Fatalf("hermes hooks list 缺少事件 %s:\n%s", event, e2eRedact(out))
+		}
+	}
+	if _, err := os.Stat(hermes.AllowlistPath(home)); !os.IsNotExist(err) {
+		t.Fatalf("安装不得创建 Hermes allowlist: %v", err)
+	}
+	// 与 CLI 输出一致：能力上报的 consent 为未确认。
+	caps := e2eCapabilities(t, home, true)
+	e2eWantCapability(t, caps, "hook:consent", adapter.CapabilityUnsupported, "untrusted")
+}
+
+// TestE2EHermesCLIFailClosedBlock 做故障注入验证 fail_closed 接线：安装时写入
+// fail_closed: true，再用超过 Axivow 1 MiB 输入上限的载荷让 Axivow 命令确定性
+// 失败（exit 2），断言 Hermes 在 `hooks test pre_tool_call` 中报告 blocked 且
+// message 来自 Axivow；去掉 fail_closed 后同样的失败改为 fail-open。
+func TestE2EHermesCLIFailClosedBlock(t *testing.T) {
+	hermesPath := e2eHermesCLIPath(t)
+	if testing.Short() {
+		t.Skip("-short 模式：跳过会触发 Hermes 依赖准备的真实 CLI 验证")
+	}
+	if goruntime.GOOS == "windows" {
+		t.Skip("Hermes CLI 验证当前只在类 Unix 平台执行")
+	}
+
+	repoRoot := e2eRepoRoot(t)
+	agentBin := filepath.Join(t.TempDir(), "axivow-agent")
+	e2eBuildAgent(t, repoRoot, agentBin)
+
+	home := filepath.Join(t.TempDir(), "home")
+	hermesHome := filepath.Join(home, "hermeshome")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	e2eSetHome(t, home)
+	t.Setenv("HERMES_HOME", hermesHome)
+	for _, dir := range []string{hermesHome, stateDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("创建临时目录 %s 失败: %v", dir, err)
+		}
+	}
+
+	axivowConfig := filepath.Join(t.TempDir(), "agent.yaml")
+	e2eWriteFile(t, axivowConfig, []byte(`backend:
+  offline: true
+state:
+  identity_dir: "`+filepath.Join(stateDir, "identity")+`"
+  policy_cache_file: "`+filepath.Join(stateDir, "policy-cache.json")+`"
+  event_spool_file: "`+filepath.Join(stateDir, "events.jsonl")+`"
+integrations:
+  hermes:
+    enabled: true
+    hook_timeout_seconds: 10
+    fail_closed: true
+`), 0o600)
+
+	configPath := filepath.Join(hermesHome, "config.yaml")
+	if err := hermes.InstallHooks(configPath, agentBin, axivowConfig, hermes.HookOptions{
+		TimeoutSeconds: 10,
+		FailClosed:     true,
+	}); err != nil {
+		t.Fatalf("安装 Hook 失败: %v", err)
+	}
+
+	// 1 MiB 以上的 extra 字段让 Axivow 走“输入超限”内部错误路径；fail_closed
+	// 开启时该错误映射为 exit 2。
+	const oversizeBytes = 1<<20 + 1024
+	bigPayload := filepath.Join(t.TempDir(), "oversize.json")
+	e2eWriteFile(t, bigPayload, []byte(`{"big_blob":"`+strings.Repeat("x", oversizeBytes)+`"}`), 0o600)
+
+	env := e2eChildEnv(home, hermesHome)
+	out := e2eRunHermesCLI(t, hermesPath, env, "pre_tool_call", bigPayload)
+	if !strings.Contains(out, "exit=2") {
+		t.Fatalf("fail_closed 下 Axivow 内部错误应以 exit 2 结束:\n%s", e2eRedact(out))
+	}
+	if !strings.Contains(out, `"action": "block"`) {
+		t.Fatalf("Hermes 未按 fail-closed 阻断 pre_tool_call:\n%s", e2eRedact(out))
+	}
+	if !strings.Contains(out, "1 MiB") {
+		t.Fatalf("block message 应来自 Axivow 的失败原因:\n%s", e2eRedact(out))
+	}
+
+	// 核心在把输入交给 adapter 之前就记录了覆盖缺口：只写事件名与固定覆盖声明，
+	// 不落盘超限载荷。
+	spool := filepath.Join(stateDir, "events.jsonl")
+	records := e2eRecords(t, spool)
+	if len(records) != 1 {
+		t.Fatalf("应只写一条覆盖缺口，实际 %d: %+v", len(records), records)
+	}
+	gap := records[0]
+	if gap.NativeEventName != "pre_tool_call" {
+		t.Fatalf("覆盖缺口事件名 = %q，期望 pre_tool_call", gap.NativeEventName)
+	}
+	if len(gap.Coverage) != 1 || gap.Coverage[0].Path != "native_payload" ||
+		gap.Coverage[0].State != runtime.CoverageNotCollected || !strings.Contains(gap.Coverage[0].Reason, "1 MiB") {
+		t.Fatalf("覆盖缺口未声明 native_payload 未收集: %+v", gap.Coverage)
+	}
+	if len(gap.Fields) != 0 || len(gap.Raw) != 0 {
+		t.Fatalf("覆盖缺口不得记录任何载荷: fields=%v raw=%s", gap.Fields, gap.Raw)
+	}
+	e2eAssertNoSecret(t, "fail-closed spool", string(e2eSpoolBytes(t, spool)))
+
+	// 对照组：Axivow 配置与条目都不开启 fail_closed 时，同样的失败必须 fail-open。
+	openConfig := filepath.Join(t.TempDir(), "agent-open.yaml")
+	e2eWriteFile(t, openConfig, []byte(`backend:
+  offline: true
+state:
+  identity_dir: "`+filepath.Join(stateDir, "identity")+`"
+  policy_cache_file: "`+filepath.Join(stateDir, "policy-cache.json")+`"
+  event_spool_file: "`+filepath.Join(stateDir, "events.jsonl")+`"
+integrations:
+  hermes:
+    enabled: true
+    hook_timeout_seconds: 10
+    fail_closed: false
+`), 0o600)
+	if err := hermes.InstallHooks(configPath, agentBin, openConfig, hermes.HookOptions{TimeoutSeconds: 10}); err != nil {
+		t.Fatalf("重新安装（fail_closed=false）失败: %v", err)
+	}
+	openOut := e2eRunHermesCLI(t, hermesPath, env, "pre_tool_call", bigPayload)
+	if strings.Contains(openOut, `"action": "block"`) {
+		t.Fatalf("fail_closed=false 时不应阻断:\n%s", e2eRedact(openOut))
+	}
+	if !strings.Contains(openOut, "exit=1") {
+		t.Fatalf("fail_closed=false 时 Axivow 内部错误应 exit 1:\n%s", e2eRedact(openOut))
+	}
+	if !strings.Contains(openOut, "parsed: <none") {
+		t.Fatalf("fail_closed=false 时应无决策输出:\n%s", e2eRedact(openOut))
+	}
+}
+
 // 测试辅助函数
 
 // e2eSetHome 把进程 HOME 隔离到临时目录：HandleHook 会按当前用户 home 刷新集成
@@ -841,7 +1009,7 @@ func e2eApproveAllManagedEvents(t *testing.T, home string) {
 	for _, event := range e2eManagedEventNames {
 		approvals = append(approvals, approval{
 			Event:   event,
-			Command: hermes.ManagedCommand(event, e2eExePath, e2eAxivowConfigPath, false),
+			Command: hermes.ManagedCommand(event, e2eExePath, e2eAxivowConfigPath),
 		})
 	}
 	data, err := json.Marshal(map[string]any{"approvals": approvals})
@@ -1175,19 +1343,44 @@ func e2eBuildAgent(t *testing.T, repoRoot, out string) {
 	}
 }
 
-// e2eRunHermesCLI 运行 `hermes hooks test <event> --for-tool terminal --payload-file`。
-func e2eRunHermesCLI(t *testing.T, hermesPath string, env []string, event, payload string) string {
+// e2eHermesCLIPath 定位真实 hermes CLI；找不到时跳过。
+// 必须在 e2eSetHome 隔离 HOME 之前调用：vm.sh 的远端 PATH 不含 ~/.local/bin，
+// 因此用当前用户主目录下的常规安装位置作为回退。
+func e2eHermesCLIPath(t *testing.T) string {
+	t.Helper()
+	if path, err := exec.LookPath("hermes"); err == nil {
+		return path
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidate := filepath.Join(home, ".local", "bin", "hermes")
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	t.Skip("PATH 中没有 hermes CLI，跳过真实 Hermes 验证")
+	return ""
+}
+
+// e2eRunHermesCommand 运行任意 hermes 子命令，返回合并输出。
+func e2eRunHermesCommand(t *testing.T, hermesPath string, env []string, args ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), e2eHermesCLITimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, hermesPath, "hooks", "test", event, "--for-tool", "terminal", "--payload-file", payload)
+	cmd := exec.CommandContext(ctx, hermesPath, args...)
 	cmd.Env = env
 	cmd.Dir = t.TempDir()
 	data, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("hermes hooks test %s 失败: %v\n%s", event, err, e2eRedact(string(data)))
+		t.Fatalf("hermes %s 失败: %v\n%s", strings.Join(args, " "), err, e2eRedact(string(data)))
 	}
 	return string(data)
+}
+
+// e2eRunHermesCLI 运行 `hermes hooks test <event> --for-tool terminal --payload-file`。
+func e2eRunHermesCLI(t *testing.T, hermesPath string, env []string, event, payload string) string {
+	t.Helper()
+	return e2eRunHermesCommand(t, hermesPath, env,
+		"hooks", "test", event, "--for-tool", "terminal", "--payload-file", payload)
 }
 
 // e2eChildEnv 在继承环境的基础上覆盖 HOME/HERMES_HOME，保证子进程不读写真实

@@ -253,6 +253,7 @@ Hermes 不返回「策略已生效」确认。spool 中的 `execution_status` �
 - Axivow 配置 `integrations.hermes.fail_closed` 默认 `false`，是唯一的 fail-closed 配置来源。安装器只把该值写入 `pre_tool_call` 条目的 `fail_closed: true`；hook 进程通过 `--config` 读取 Axivow YAML，不通过任何 CLI 参数接收业务配置。开启时内部错误返回退出码 2，关闭时返回退出码 1。
 - 超时：上游默认 60 秒、上限 300 秒。Axivow 配置 `integrations.hermes.hook_timeout_seconds`（1–120，默认 10）写入每个条目的 `timeout`；hook 进程自身目标 < 2 秒，留出策略与 spool 写入余量。
 - 同事件多 hook：Axivow 的 block 与用户其他 hook 的结果不可预期，只承诺自身输出生效。
+- **事件目录外的事件**：`hook_event_name` 不在受管 11 个事件内（含空名）时不映射为任何正常事件，只记录固定原因的 coverage gap（不写事件名与载荷），不输出决策并以退出码 0 返回。
 - 被跳过（未 consent、版本不足、配置冲突、Hermes 未重启）时记录 `not_applied` 与 coverage gap，不产生「已阻断」结论。
 
 ## 7. consent 模型
@@ -381,18 +382,18 @@ hooks:
 | `TestE2EInstallConflictDoesNotLeakSecret` | `hooks` 非 mapping、事件键非 sequence：返回 `ErrHooksConflict`、原文件不变、错误只含键名不含伪密钥 | PASS |
 | `TestE2ECapabilityStates` | `enabled=false`→runtime unsupported；未安装→unsupported；安装未 consent→unknown(`pending_review`)；临时 home allowlist→unknown(`pending_restart`)；真实事件后→supported + sync `observe/block/redact`；状态缺失→`pending_restart`；状态损坏→unknown（状态文件不可读）；配置被改写→integrity `modified` 且 sync 仅 observe；0.20.4→unsupported；版本不可读→unsupported；0.21.0→install supported 且 observe 能力集合恰为写死的 11 个事件（不新增订阅）；Desktop/ACP unsupported；reason 全部非空且不含伪密钥 | PASS |
 | `TestE2EHermesCLIHooksTest` | 真实 `hermes hooks test pre_tool_call --for-tool terminal --payload-file <夹具>` 执行安装后的 Axivow 命令，`parsed (Hermes wire shape)` 为 block；`post_tool_call` 输出 `parsed: <none`；spool 含产品/事件/session/canary，伪密钥不落盘；11 个自有条目仍在 | PASS（约 20s；首次在新 HERMES_HOME 会触发 Hermes 自身依赖准备） |
+| `TestE2EHermesCLIHooksListConsentStatus` | 真实 `hermes hooks list`（临时 HOME/HERMES_HOME）：安装后未写 allowlist，11 个自有条目全部报告 `✗ not allowlisted`，没有 `✓ allowed`，每个事件键都出现；安装器不创建 `shell-hooks-allowlist.json`；能力 `hook:consent=untrusted` | PASS（25.24s） |
+| `TestE2EHermesCLIFailClosedBlock` | 故障注入：`fail_closed: true` 安装后用超过 1 MiB 的载荷触发 Axivow 内部错误，`hermes hooks test pre_tool_call` 报告 `exit=2` 与 `{"action":"block"}`，message 来自 Axivow stderr（“Hook 输入超过 1 MiB 上限”）；覆盖缺口只写事件名与 `native_payload` 未收集声明，不含任何载荷；对照组（Axivow 配置与条目均 `fail_closed=false`）同样失败为 `exit=1` + `parsed: <none`（fail-open） | PASS（20.67s） |
 
 ### 11.4 执行命令与结果
 
 在测试机仓库根执行（`vm.sh` 只读取凭据，不落盘）：
 
 ```bash
-gofmt -l ./agent/internal/adapter/hermes/          # 无输出
+gofmt -l ./agent/                                  # 无输出
 go test ./agent/internal/adapter/hermes/ -run TestE2E -count=1 -v
-# PASS：5 个顶层用例全部通过（含 6 个子用例），21.6s
-go test ./agent/internal/adapter/hermes/ -count=3
-# ok  80.037s（连续 3 轮稳定，含每轮真实 CLI 验证）
-go test ./agent/... -count=1                       # 全部 ok
+# PASS：7 个顶层用例全部通过（含 6 个子用例），66.619s
+go test ./agent/... -count=1                       # 全部 ok（hermes 包 75.198s）
 go vet ./agent/... && go build ./agent/cmd/axivow-agent   # 通过
 ```
 
@@ -410,7 +411,9 @@ go vet ./agent/... && go build ./agent/cmd/axivow-agent   # 通过
 3. `hooks test` 对 `pre_tool_call` 输出 `parsed (Hermes wire shape)`，对
    `post_tool_call` 输出 `parsed: <none — hook contributed nothing to the dispatcher>`，
    与本契约 §5 的同步控制点假设一致。
-4. `fail_closed` 在 `hooks test` 下的呈现未验证（需要故障注入）。
+4. `fail_closed` 已通过故障注入验证：Axivow 内部错误在 `integrations.hermes.fail_closed=true` 时以 exit 2 结束，Hermes 对 blocking 事件返回 `{"action":"block"}` 并使用 Axivow stderr 作为 message；关闭后同样失败变为 exit 1 + 无决策（fail-open）。注意：仅把 `--config` 指向不存在的文件**不会**产生阻断——hook 进程无法读取配置时按 fail-open 处理并以 exit 0 返回（无决策），故障注入必须让错误发生在配置可读之后（本次使用超过 1 MiB 的输入）。
+5. `hermes hooks list` 在临时 HERMES_HOME 下逐条显示 `✗ not allowlisted`；安装器本身不写 allowlist，consent 只能由用户在 Hermes 中完成。
+6. `hermes hooks list` / `hooks test` 首次在全新 HERMES_HOME 下会触发 Hermes 自身依赖准备（约 10–20s），e2e 超时设为 10 分钟；该操作不属于 Axivow 配置写入。
 
 ### 11.6 未覆盖与已知缺口
 
@@ -420,8 +423,8 @@ Task 9（Backend：DLP 事件目录、按产品的会话结束、显示名、pro
 1. Hermes 事件在 Backend Trace 中按产品、事件名、session、turn、tool call 正确呈现。
 2. 控制台创建 deny/redact 策略、经 Backend 下发并在端点生效。
 3. Backend 侧会话结束与 Trace 关联行为。
-4. 真实 TTY 交互式 consent（`hermes hooks list` 显示 Axivow 条目）与安装后重启语义。
-5. 实机会话中 deny/redact 对真实工具执行的阻断/改写效果（含模型收到 message）。
+4. 真实 TTY 交互式 consent（用户在 Hermes 终端逐项确认）与安装后重启语义；无 allowlist 时 `hermes hooks list` 报告未确认已由 e2e 覆盖，但不能替代 TTY 确认流程。
+5. 实机会话中 deny/redact 对**模型驱动的真实工具执行**的阻断/改写效果（含模型收到 message）；这需要 live provider，且 Backend Task 9 未实现，仍**未验证**。
 6. 端点级 Kill Switch 终止真实 Hermes 会话（当前只有进程匹配与 PID 记录的单测）。
 7. Desktop/ACP 表面（按设计 `unsupported`）。
 8. §9「仍需实机确认」其余条目：`on_session_finalize`/`on_session_reset` 的 extra 键名、
