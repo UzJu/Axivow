@@ -6,6 +6,8 @@ import (
 )
 
 func TestRecordSessionPIDStoresProduct(t *testing.T) {
+	// 注入空进程表：本用例只校验产品落盘，不应触发真实进程枚举。
+	fakeProcessEnumeration(t, nil)
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
 	if err := RecordSessionPID(spool, "sess-qoder", ProductQoder, 4242, PIDKindHook); err != nil {
 		t.Fatalf("RecordSessionPID: %v", err)

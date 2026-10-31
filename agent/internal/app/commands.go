@@ -200,11 +200,6 @@ func (a *App) scheduleRemoteCleanup() {
 }
 
 const (
-	// sessionPIDMaxAge bounds how long a hook observation may be used to target
-	// a session-level Kill Switch termination.
-	sessionPIDMaxAge = 10 * time.Minute
-	// sessionPIDMaxDepth bounds the PPID walk from the recorded hook process.
-	sessionPIDMaxDepth = 8
 	// agentProcessToken identifies this Agent's own processes; they are never
 	// killed by the Kill Switch.
 	agentProcessToken = "axivow-agent"
@@ -226,63 +221,11 @@ var (
 	sessionSearchHomes = func(a *App) []string { return a.discoveryHomes() }
 )
 
-// ProcessMatcherFor returns a matcher for one product's client processes. An
-// unknown product never matches: the Kill Switch must not guess.
+// ProcessMatcherFor returns a matcher for one product's client processes. It
+// delegates to the shared runtime matcher so adapters, session records and the
+// Kill Switch all agree on what counts as one product's client.
 func ProcessMatcherFor(product string) func(platform.Process) bool {
-	token := ""
-	switch strings.ToLower(strings.TrimSpace(product)) {
-	case agentruntime.ProductClaudeCode:
-		token = "claude"
-	case agentruntime.ProductCodex:
-		token = "codex"
-	case agentruntime.ProductQoder, agentruntime.ProductQoderCN:
-		// 覆盖 qoder/qodercli/qodercn/qoderclicn 四个二进制名。
-		token = "qoder"
-	default:
-		return func(platform.Process) bool { return false }
-	}
-	return func(p platform.Process) bool {
-		base := processBasename(p)
-		return base != "" && strings.Contains(base, token)
-	}
-}
-
-// resolveProductProcess walks the process table from startPID towards its
-// ancestors (at most maxDepth levels) and returns the first process whose
-// basename matches product. The starting process itself is a candidate, so a
-// record that already stores a resolved client PID resolves to itself.
-func resolveProductProcess(procs []platform.Process, startPID int, product string, maxDepth int) (platform.Process, bool) {
-	var zero platform.Process
-	if startPID <= 0 || maxDepth < 0 {
-		return zero, false
-	}
-	match := ProcessMatcherFor(product)
-	byPID := make(map[int]platform.Process, len(procs))
-	for _, p := range procs {
-		if _, ok := byPID[p.PID]; !ok {
-			byPID[p.PID] = p
-		}
-	}
-	seen := make(map[int]bool, maxDepth+1)
-	current := startPID
-	for depth := 0; depth <= maxDepth; depth++ {
-		if seen[current] {
-			break
-		}
-		seen[current] = true
-		p, ok := byPID[current]
-		if !ok {
-			break
-		}
-		if match(p) {
-			return p, true
-		}
-		if p.PPID <= 0 || p.PPID == p.PID {
-			break
-		}
-		current = p.PPID
-	}
-	return zero, false
+	return agentruntime.ProcessMatcherFor(product)
 }
 
 // killManagedProcesses terminates every client process of the given products
@@ -313,11 +256,12 @@ func (a *App) killManagedProcesses(products []string) (int, error) {
 }
 
 // killSessionProcess terminates the AI client process that owns one native
-// session. The record must be fresh; its PID is resolved to the first product
-// client found within sessionPIDMaxDepth PPID levels. When no client can be
-// resolved nothing is killed: the hook or intermediate shell is never used as
-// a fallback target. product may be empty, in which case the product recorded
-// with the session is used.
+// session. A client record is terminating its PID after a product basename
+// check; hook and legacy records are resolved through the process table because
+// the old hook process may already have exited. When nothing resolves, nothing
+// is killed: a hook or intermediate shell is never used as a fallback target.
+// product may be empty, in which case the product recorded with the session is
+// used.
 func (a *App) killSessionProcess(product, sessionID string) (int, error) {
 	if sessionID == "" {
 		return 0, errors.New("缺少会话 ID")
@@ -325,6 +269,12 @@ func (a *App) killSessionProcess(product, sessionID string) (int, error) {
 	procs, err := enumerateProcesses(context.Background())
 	if err != nil {
 		return 0, err
+	}
+	byPID := make(map[int]platform.Process, len(procs))
+	for _, p := range procs {
+		if _, ok := byPID[p.PID]; !ok {
+			byPID[p.PID] = p
+		}
 	}
 	wanted := strings.ToLower(strings.TrimSpace(product))
 	self := os.Getpid()
@@ -340,14 +290,23 @@ func (a *App) killSessionProcess(product, sessionID string) (int, error) {
 		if wanted != "" && wanted != strings.ToLower(recProduct) {
 			continue
 		}
-		if time.Since(rec.ObservedAt) > sessionPIDMaxAge {
-			reasons = append(reasons, fmt.Sprintf("%s：会话记录已超过 %s 有效期", home, sessionPIDMaxAge))
+		if time.Since(rec.ObservedAt) > agentruntime.SessionPIDMaxAge {
+			reasons = append(reasons, fmt.Sprintf("%s：会话记录已超过 %s 有效期", home, agentruntime.SessionPIDMaxAge))
 			continue
 		}
-		target, ok := resolveProductProcess(procs, rec.PID, recProduct, sessionPIDMaxDepth)
-		if !ok {
-			reasons = append(reasons, fmt.Sprintf("%s：从记录 PID %d 向上 %d 层未发现 %s 客户端进程，未终止 hook/shell",
-				home, rec.PID, sessionPIDMaxDepth, recProduct))
+		var target platform.Process
+		var found bool
+		if rec.EffectivePIDKind() == agentruntime.PIDKindClient {
+			// 记录里已是 hook 观测时解析出的客户端 PID：只校验产品，不再走链。
+			if p, ok := byPID[rec.PID]; ok && ProcessMatcherFor(recProduct)(p) {
+				target, found = p, true
+			}
+		} else {
+			target, found = agentruntime.ResolveProductProcess(procs, rec.PID, recProduct, agentruntime.SessionPIDMaxDepth)
+		}
+		if !found {
+			reasons = append(reasons, fmt.Sprintf("%s：记录 PID %d（%s）未解析出 %s 客户端进程，未终止 hook/shell",
+				home, rec.PID, rec.EffectivePIDKind(), recProduct))
 			continue
 		}
 		if !isKillableProcess(target, self) {
@@ -359,7 +318,7 @@ func (a *App) killSessionProcess(product, sessionID string) (int, error) {
 		}
 		if err := terminatePID(target.PID); err != nil {
 			a.logger.Warn("终止会话客户端进程失败",
-				"pid", target.PID, "product", recProduct, "session", sessionID, "error", err)
+				"pid", target.PID, "product", recProduct, "session_prefix", sessionIDPrefix(sessionID), "error", err)
 			reasons = append(reasons, fmt.Sprintf("%s：终止 PID %d 失败：%v", home, target.PID, err))
 			continue
 		}
@@ -370,9 +329,20 @@ func (a *App) killSessionProcess(product, sessionID string) (int, error) {
 		return terminated, nil
 	}
 	if len(reasons) == 0 {
-		return 0, fmt.Errorf("未找到会话 %q 在 %s 内的进程记录", sessionID, sessionPIDMaxAge)
+		return 0, fmt.Errorf("未找到会话前缀 %s… 在 %s 内的进程记录", sessionIDPrefix(sessionID), agentruntime.SessionPIDMaxAge)
 	}
 	return 0, errors.New(strings.Join(reasons, "；"))
+}
+
+// sessionIDPrefix returns a short, log-safe prefix of a native session id: full
+// session ids never go into logs.
+func sessionIDPrefix(sessionID string) string {
+	const maxRunes = 8
+	runes := []rune(sessionID)
+	if len(runes) <= maxRunes {
+		return sessionID
+	}
+	return string(runes[:maxRunes])
 }
 
 // matchesProduct reports whether p matches any of the product matchers.
@@ -396,19 +366,6 @@ func isKillableProcess(p platform.Process, self int) bool {
 
 // isAgentProcess matches this Agent's own executables by basename.
 func isAgentProcess(p platform.Process) bool {
-	base := processBasename(p)
+	base := agentruntime.ProcessBasename(p)
 	return base != "" && strings.Contains(base, agentProcessToken)
-}
-
-// processBasename returns the lowercased executable basename, falling back to
-// the process name when the executable path is unavailable.
-func processBasename(p platform.Process) string {
-	base := ""
-	if p.Executable != "" {
-		base = filepath.Base(p.Executable)
-	}
-	if base == "" || base == "." || base == string(filepath.Separator) {
-		base = p.Name
-	}
-	return strings.ToLower(base)
 }
