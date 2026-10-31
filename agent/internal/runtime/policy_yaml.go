@@ -147,8 +147,8 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 				if !redactableEventForScope(r.When.Event, p.Products) {
 					return Policy{}, fmt.Errorf("规则 %q 的 redact 在 block 模式下只支持已验证的可改写控制点，当前事件: %q", r.ID, r.When.Event)
 				}
-				if r.When.Field != "" && r.When.Field != "tool_input" && !strings.HasPrefix(r.When.Field, "tool_input.") {
-					return Policy{}, fmt.Errorf("规则 %q 的 redact 只能作用于 tool_input 字段，当前字段: %q", r.ID, r.When.Field)
+				if r.When.Field != "" && !redactableField(r.When.Field) {
+					return Policy{}, fmt.Errorf("规则 %q 的 redact 只能作用于 tool_input/tool_response 字段，当前字段: %q", r.ID, r.When.Field)
 				}
 			}
 		}
@@ -163,6 +163,18 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 		})
 	}
 	return p, nil
+}
+
+// redactableField 允许改写工具调用输入与工具响应字段。tool_response 由
+// Kilo 的 tool.execute.after 使用；该事件能否真正改写仍由
+// redactableEventForScope 单独把关。
+func redactableField(field string) bool {
+	for _, prefix := range []string{"tool_input", "tool_response"} {
+		if field == prefix || strings.HasPrefix(field, prefix+".") {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultObservePolicy is used when no verified platform policy has been

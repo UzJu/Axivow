@@ -59,32 +59,50 @@ func TestHandleHookUpdatesHeartbeat(t *testing.T) {
 	}
 }
 
-func TestPluginHashPrefersInstallState(t *testing.T) {
+func TestPluginHashTracksCurrentPluginFile(t *testing.T) {
 	stateDir := t.TempDir()
 	spool := filepath.Join(stateDir, "events.jsonl")
 
-	writeInstallState(t, stateDir, map[string]any{
-		"pluginPath": "/nonexistent/axivow.js",
-		"pluginHash": "install-hash",
-	})
-	if got := pluginHashFor(spool); got != "install-hash" {
-		t.Fatalf("pluginHashFor = %q，期望安装状态中的 pluginHash", got)
-	}
-
+	// pluginPath 可读时必须对当前文件重新计算，不能沿用安装时记录的旧哈希。
 	pluginFile := filepath.Join(t.TempDir(), "axivow.js")
 	body := []byte("// managed-by: axivow\nexport default {};\n")
 	if err := os.WriteFile(pluginFile, body, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(body)
-	writeInstallState(t, stateDir, map[string]any{"pluginPath": pluginFile})
+	writeInstallState(t, stateDir, map[string]any{
+		"pluginPath": pluginFile,
+		"pluginHash": "install-hash",
+	})
 	if got, want := pluginHashFor(spool), hex.EncodeToString(sum[:]); got != want {
 		t.Fatalf("pluginHashFor = %q，期望对 install pluginPath 计算 %q", got, want)
+	}
+
+	// 插件内容漂移后必须上报新哈希，使心跳暴露篡改。
+	tampered := []byte("// managed-by: axivow\nexport default { tampered: true };\n")
+	if err := os.WriteFile(pluginFile, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tamperedSum := sha256.Sum256(tampered)
+	if got, want := pluginHashFor(spool), hex.EncodeToString(tamperedSum[:]); got != want {
+		t.Fatalf("插件内容变化后 pluginHashFor = %q，期望 %q", got, want)
 	}
 
 	writeInstallState(t, stateDir, map[string]any{"pluginHash": "fallback-hash"})
 	if got := pluginHashFor(spool); got != "fallback-hash" {
 		t.Fatalf("无 pluginPath 时应使用 pluginHash，得到 %q", got)
+	}
+}
+
+func TestPluginHashFallsBackWhenPluginFileMissing(t *testing.T) {
+	stateDir := t.TempDir()
+	spool := filepath.Join(stateDir, "events.jsonl")
+	writeInstallState(t, stateDir, map[string]any{
+		"pluginPath": filepath.Join(t.TempDir(), "missing-axivow.js"),
+		"pluginHash": "install-hash",
+	})
+	if got := pluginHashFor(spool); got != "install-hash" {
+		t.Fatalf("插件文件不可读时应回退安装记录的 pluginHash，得到 %q", got)
 	}
 }
 
