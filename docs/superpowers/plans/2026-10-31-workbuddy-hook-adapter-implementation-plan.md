@@ -957,10 +957,7 @@ func RedactedToolInput(v any, replacement string) json.RawMessage {
 
 `orFallback` 与 `withPolicyReason` 从 `agent/internal/adapter/codex/hook.go:376-391` 复制，行为一致。
 
-`UpdatedInputRejection` 与 Codex 版本一致，另有两点差异：
-
-- 命令类工具集合包含 `Bash`、`execute_command`、`PowerShell`、`powershell`；这些工具的 `tool_input.command` 必须是 string。
-- `terminal` 类工具若只有 `args` 数组，不允许改写（返回 reason），避免部分覆盖造成未知行为。
+`UpdatedInputRejection` 与 Codex 版本一致，差异是命令类工具集合包含 `Bash`、`execute_command`、`PowerShell`、`powershell`；这些工具的 `tool_input.command` 必须是 string。其他 terminal 工具名尚未实机验证，在 Task 13 确认前不增加额外分支。
 
 ```go
 func UpdatedInputRejection(e HookEvent, redacted json.RawMessage) string {
