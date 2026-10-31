@@ -7,4 +7,5 @@
 - [Agent 分发与 Claude Code 首批 adapter 设计](agent-distribution-and-hooks.md)：通用 Agent adapter 边界、OS/Go 最大兼容基线、安装升级卸载、Skill 内容数据边界和首批 Claude Code Settings Hooks/Mods 设计。
 - [开发与协作约定](development-workflow.md)：模块文件所有权、多人/多 Agent 协作、接口先行与 YAML 配置强制规则。
 - [自托管容器部署架构](deployment.md)：Docker Compose 服务拓扑、镜像、网络/Secret 边界、升级、备份和 Skill 沙箱部署。
+- [首阶段功能实现细节索引](phase-1-implementation-details.md)：跨任务数据路径、共用约束及 Task 1–8 详细设计导航；每项计划各有独立实现文档。
 - 当前各进程和前端处于基础脚手架阶段；实际实现状态以模块 README 与对应 `CLAUDE.md` 为准，不将规划中的能力当作已交付能力。

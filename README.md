@@ -18,3 +18,5 @@ Axivow is a unified AI security platform designed to protect agents, skills, MCP
 - 各模块的实现边界和验证要求见根目录及 `agent/`、`backend/`、`frontend/` 下的 `CLAUDE.md`。
 
 Control Plane 的目标容器拓扑、镜像基线、网络边界、Secret、升级与备份流程见[自托管容器部署架构](docs/architecture/deployment.md)。当前部署目录只有设计文档，尚未提供可启动的 Compose 文件或发行镜像。
+
+首阶段目标、实施顺序和具体功能实现见[范围设计](docs/product/phase-1-development-design.md)、[首阶段开发计划](docs/superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md)和[首阶段功能实现细节](docs/architecture/phase-1-implementation-details.md)。首阶段包含 Endpoint Agent 闭环；AI Security Gateway 与其他 Agent 产品 adapter 按后续阶段推进。

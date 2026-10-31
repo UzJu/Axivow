@@ -58,7 +58,7 @@ gRPC 比单纯周期轮询更适合连续事件、策略推送和紧急控制；
 - **迁移：goose + SQL migration。**Schema 变更按顺序提交，可审查、可回滚的迁移策略和备份恢复需配套实现。
 - **异步任务：River + PostgreSQL。**用于 AI Skill 检测、沙箱任务编排和报告生成，利用与业务数据同库的事务性入队、重试和定时能力，首期不增加 Redis/Kafka/NATS 运维依赖。沙箱任务只在隔离 Worker/运行器里执行不可信内容。
 - **内容存储：PostgreSQL。**本阶段不引入对象存储服务。Skill 内容完整保存在 PostgreSQL `BYTEA`/TOAST 字段的独立不可变内容版本表中；优先考虑统一授权、事务、删除和 Docker 部署体验。此选择意味着数据库备份、WAL、复制、恢复和容量评估均包含 Skill 内容；需隔离高频事件表并避免把内容列拉入常规查询。超过单字段 1 GB 或内容体量使数据库备份/恢复目标无法满足时，再以容量数据为依据评估外置对象存储，而不是当前部署依赖。
-- **身份：**Backend 执行 OIDC 登录、组织 RBAC、授权校验和审计；Agent 以设备身份和短期可轮换凭证接入。不能信任前端传入的角色或策略结果。
+- **身份：**首阶段采用本地账号密码登录及组织 RBAC，不依赖 OIDC/SSO；首次初始化管理员为 `admin` / `123456`，首次登录强制改密，密码以 bcrypt cost 12 或更高代价哈希保存。Backend 对请求执行认证、授权、租户隔离和审计；Agent 使用独立设备身份和短期可轮换凭证接入。不能信任前端传入的角色或策略结果。
 - **AI 能力：**Assessment/DLP 调用经配置的模型服务，通过 Provider Adapter 隔离供应商 API；服务端保护供应商密钥、超时、重试、限流和内容留存策略。此处不引入通用 Agent 框架作为主 Backend 架构依赖。
 - 当前实现状态以模块 README 和 `CLAUDE.md` 为准：Go 脚手架只含 YAML 配置解析依赖、基础进程入口和 HTTP 健康路由；表中的 PostgreSQL、River、gRPC、OpenTelemetry 等依赖尚未接入。
 
@@ -101,7 +101,7 @@ Axivow/
 │       ├── app/                   # 依赖装配和应用用例
 │       ├── transport/http/        # net/http、OpenAPI HTTP handlers
 │       ├── transport/agentgrpc/   # gRPC 服务端、注册、流和事件 ACK
-│       ├── identity/              # OIDC、Agent 身份、RBAC
+│       ├── identity/              # 本地账号认证、Agent 身份、RBAC
 │       ├── inventory/             # 端点、Agent BOM、组件和批准状态
 │       ├── assessment/            # Skill 静态/AI/沙箱评估编排
 │       ├── runtime/               # Detection、Session/Trace 和事件分析
@@ -149,7 +149,7 @@ Axivow/
 - PostgreSQL 事件表分区、保留期限、数据归档与大规模写入容量基准。
 - River 是否足以覆盖评估队列隔离、长任务和任务取消；gVisor runner 的 Linux 发行版兼容性、隔离验证及容量数据。
 - AI Provider SDK/模型路由、企业密钥管理，以及模型调用数据保留策略。
-- 多租户边界、OIDC/RBAC 细粒度角色、审计保留及平台升级策略。
+- RBAC 是否需增加自定义角色、审计保留期限及平台升级策略；首阶段使用本地账号、内置角色，不包含 OIDC/SSO。
 
 ## 官方资料
 

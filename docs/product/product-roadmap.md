@@ -266,27 +266,21 @@ Skill 市场/仓库信誉评分、签名验证和跨组织恶意样本情报可�
 
 ## 10. 产品演进路线建议
 
-### 阶段 A：自托管平台与三平台 Probe 资产发现
+### 首阶段：Claude Code Endpoint 安全闭环
 
-交付 Docker 部署的 Control Plane，以及 macOS、Windows、Linux 三种 Endpoint Probe；支持端点注册、设备状态、Hook 外的进程/文件/网络可视识别、本机 Agent/Skill/MCP/Plugin/Prompt/模型端点发现、Agent BOM 和组织批准注册表。首批 Agent 锁定 Claude Code；按 OS 展示能力覆盖和权限差异。
+首阶段合并原阶段 A、B、C，并补齐平台所需的身份治理和前端流程：交付 Docker Compose 自托管 Control Plane、本地账号密码登录/RBAC/用户管理、macOS/Windows/Linux Endpoint Probe 的安装注册升级卸载、Claude Code 与 Skill/MCP/Plugin/Prompt/模型端点发现、Agent BOM、Skill 完整内容上传及规则/AI/沙箱检测、Claude Code Settings Hook + Mods、多 Session Trace、端点运行时可见字段 DLP、平台配置的 Observe/Block、Hook 外 OS 可视识别、Kill Switch、审计和完整控制台流程。初始管理员为 `admin` / `123456`，首次登录强制修改密码；首阶段不依赖 OIDC/SSO。Gateway 不属于首阶段范围。
 
-### 阶段 B：组件内容采集、AI 检测与沙箱评测
+首阶段完成标准是管理员能从平台获取适配端点的 Agent 安装入口，探针可完成生命周期管理和资产上报，安全团队可在控制台调查 Skill 检测与运行时风险并按已验证能力下发策略，在 macOS、Windows、Linux 上按声明的能力边界验收。不能将健康检查、页面占位或单一平台编译成功视为首阶段闭环完成。
 
-端点 Agent 将 Skill 完整内容上传至自托管平台，建立版本/哈希、规则与静态分析、AI 语义检测、隔离沙箱 Agent 实测、风险发现与处置闭环。重点打通“发现 Skill—上传完整内容—分析/实测—定位使用端点—推动修复”。
+### 后续阶段：AI Security Gateway
 
-### 阶段 C：Agent 运行时观察、数据安全与门禁
+实现可选 Gateway 接入方式，为明确选择通过 Gateway 的应用提供模型请求/响应 DLP、路由访问控制和审计。Gateway 与 Endpoint Agent 共用身份、策略、资产和审计模型；未经过 Gateway 的流量不纳入 Gateway 覆盖率。
 
-将 AIOrion 的 Claude Code Settings Hook 能力纳入 Axivow Endpoint Agent，并随 Agent 集成 JS/TS Mods adapter 以接入 Claude Code 函数式扩展事件；叠加 macOS/Windows/Linux Probe 的 Hook 外进程、文件和网络可视识别；统一 Observe/Block、Session → Trace → Span、模型端点识别和平台策略。DLP 处理 AI Agent 运行期间可见的运行时事件字段；Agent 发现 Skill 后按平台授权单独上传完整原文供检测，运行时 DLP 不改写 Skill 资产；完整模型请求/响应 DLP 由 Gateway 对经过它的流量实现。
+### 后续迭代：更多生态接入与能力扩展
 
-### 阶段 D：企业策略治理与 Gateway DLP MVP
+在首阶段的通用协议、能力模型、资产模型、Session/Trace、策略及前端基础上，扩展 Hermes、OpenClaw 等 Agent adapter、模型/协议支持、MCP 管理源与云端 Agent，并持续迭代控制台。新增支持应主要通过新增版本化 API/事件契约、adapter 和对应前端能力实现。
 
-策略由企业安全管理员在平台配置并发布；增加策略回放、审批/例外、Agent BOM 批准治理、端点分组、角色权限、告警工作流、Kill Switch、恢复审计、部署管理和状态报表。同步交付面向指定应用的 Gateway MVP，对完整模型请求执行敏感数据识别、脱敏/阻断、端点路由治理和审计。
-
-### 阶段 E：扩展 Gateway 与更多生态接入
-
-扩展 Gateway 的供应商、协议和部署能力，完善完整请求/响应策略；后续扩展其他 Agent、IDE、MCP 管理源与云端 Agent。Endpoint 与 Gateway 共用身份、策略、资产和审计模型。
-
-各阶段可以并行探索，但每阶段以可验证的业务闭环为完成标准，而不是只以页面或接入数量作为完成标准。
+首阶段内部可并行开发，但先冻结共享契约，并以可验证的端到端业务闭环作为阶段完成标准，而不是只以页面或接入数量作为完成标准。
 
 ## 11. 产品成功指标建议
 
@@ -412,7 +406,7 @@ Skill 市场/仓库信誉评分、签名验证和跨组织恶意样本情报可�
   → 控制台显示结果、覆盖状态和审计记录
 ```
 
-这个闭环验证 Axivow 的两条差异化价值：**组件本身是否安全**，以及**Agent 使用组件时是否按企业策略运行**。Gateway 与 Agent 是平台可选接入方式，不要求每个团队同时启用；两者可按业务需要组合。
+这个首阶段闭环验证 Axivow 的两条差异化价值：**组件本身是否安全**，以及**Agent 使用组件时是否按企业策略运行**。Gateway 仍是平台的后续可选接入方式；首阶段聚焦 Agent 端点接入，不实现 Gateway，也不依赖 Gateway 达成 DLP 或首期验收。
 
 ### 首个闭环的验收标准建议
 
@@ -424,7 +418,7 @@ Skill 市场/仓库信誉评分、签名验证和跨组织恶意样本情报可�
 - 沙箱不挂载真实用户数据、宿主机凭证或 Docker Socket；默认无出站网络，任务结束后销毁执行环境。
 - 同一设备并发多个 Claude Code Session 时，Settings Hook、Mods 和 Probe 事件、工具调用、DLP/策略决策均关联正确 Session，并进入 `Session → Trace → Span/Event`；乱序/恢复场景不发生串线。
 - 模型端点记录区分配置声明与实际连接观测，过滤密钥；能够标记官方、企业批准、已知中转、未知和无法判定并保留证据。
-- Agent/Probe 对实际可见字段尽量脱敏并记录未检查范围；Gateway 对经过它的完整模型请求/响应执行 DLP。未经过 Gateway 或 Agent/Probe 无法读取的数据明确显示为未覆盖。
+- Agent/Probe 对实际可见字段尽量脱敏并记录未检查范围；Gateway 的完整模型请求/响应 DLP 属于后续阶段。首阶段明确标出 Agent/Probe 无法读取的数据为未覆盖。
 - Agent BOM 能展示模型、Skill、MCP、Plugin、Prompt 关系及 Observed/Approved 状态。
 - Kill Switch 能按所选 OS/动作执行或明确报告不支持，记录发起、审批、执行和恢复状态。
 - Claude Code Observe 模式不改变 Agent 决策；Block 只在已验证的同步控制点拒绝明确命中的事件。
@@ -522,4 +516,4 @@ Axivow
 5. **Agent BOM 与批准注册表**，关联资产组成、来源、版本和组织批准状态。
 6. **Kill Switch**，支持平台发起紧急停止/阻断，并按 OS 报告执行和恢复状态。
 
-其中 Gateway 完整请求 DLP 应从远期单独模块调整为平台早期可选能力：Claude Code Hook 接入负责可见事件和端点上下文，Gateway 接入为指定应用提供完整代理流量的检查与脱敏；两种路径分别报告覆盖范围。
+其中 Gateway 完整请求/响应 DLP 保持为首阶段之后的可选能力：首阶段先交付 Claude Code Hook/Mods 可见事件、端点上下文及其明确标注边界的尽力脱敏；后续为选择接入 Gateway 的应用提供完整代理流量检查与脱敏。

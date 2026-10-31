@@ -46,7 +46,7 @@ Axivow/
 │       ├── app/                      # 依赖装配和用例编排
 │       ├── transport/http/           # 管理 API handlers
 │       ├── transport/agentgrpc/      # Agent 控制/事件服务
-│       ├── identity/                 # OIDC、Agent 身份、RBAC
+│       ├── identity/                 # 本地账号认证、Agent 身份、RBAC
 │       ├── inventory/                # 端点、AI BOM、组件治理
 │       ├── assessment/               # Skill 检测与沙箱任务编排
 │       ├── runtime/                  # Detection、Session/Trace 分析
@@ -86,6 +86,8 @@ Axivow/
 - Agent 分发、系统兼容与 Claude Code Hooks：[`docs/architecture/agent-distribution-and-hooks.md`](docs/architecture/agent-distribution-and-hooks.md)
 - 前端：[`docs/architecture/frontend-stack.md`](docs/architecture/frontend-stack.md)
 - 产品规划：[`docs/product/product-roadmap.md`](docs/product/product-roadmap.md)
+- 首阶段范围与开发计划：[`docs/product/phase-1-development-design.md`](docs/product/phase-1-development-design.md)、[`docs/superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md`](docs/superpowers/plans/2026-10-31-axivow-phase-1-implementation-plan.md)
+- 首阶段功能行为与实现基线：[`docs/architecture/phase-1-implementation-details.md`](docs/architecture/phase-1-implementation-details.md)
 - 自托管容器部署：[`docs/architecture/deployment.md`](docs/architecture/deployment.md)
 
 ## Agent 与 Backend 职责
