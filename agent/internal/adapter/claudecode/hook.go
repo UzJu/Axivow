@@ -4,6 +4,7 @@ package claudecode
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -98,14 +99,15 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以整绝凭证泄漏",
 		})
 	}
+	sessionID, sessionSource := sessionIdentity(e)
 	obs := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: e.HookEventName,
 		AgentProduct:    productID,
 		AdapterVersion:  adapterVersion,
 		Surface:         runtime.DetectSurface(),
-		NativeSessionID: e.SessionID,
-		SessionSource:   "native",
+		NativeSessionID: sessionID,
+		SessionSource:   sessionSource,
 		OSUserID:        osUser,
 		Fields:          fields,
 		Raw:             scrubbedRaw,
@@ -123,8 +125,8 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		AgentProduct:    productID,
 		AdapterVersion:  adapterVersion,
 		Surface:         runtime.DetectSurface(),
-		NativeSessionID: e.SessionID,
-		SessionSource:   "native",
+		NativeSessionID: sessionID,
+		SessionSource:   sessionSource,
 		OSUserID:        osUser,
 		Fields: map[string]any{
 			"action":           action,
@@ -139,6 +141,20 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		ObservedAt: now,
 	}
 	_ = runtime.AppendEventRecord(spoolPath, dec)
+}
+
+// sessionIdentity returns the native session id, or a synthetic key derived
+// from the transcript path when the client provides none. The synthetic key is
+// stable within one transcript and never merges across sessions.
+func sessionIdentity(e HookEvent) (string, string) {
+	if e.SessionID != "" {
+		return e.SessionID, "native"
+	}
+	if e.TranscriptPath != "" {
+		sum := sha256.Sum256([]byte(e.TranscriptPath))
+		return "transcript-" + hex.EncodeToString(sum[:8]), "synthetic"
+	}
+	return "", "synthetic"
 }
 
 func categoriesOf(dlp runtime.DLPResult) []string {

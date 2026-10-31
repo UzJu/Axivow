@@ -10,6 +10,12 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
 
+// rowQuerier is satisfied by both the pool and a transaction, so enrollment
+// consumption can run inside the caller's transaction.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 func (s *Store) CreateEndpoint(ctx context.Context, orgID string, e inventory.Endpoint) (inventory.Endpoint, error) {
 	var out inventory.Endpoint
 	err := s.pool.QueryRow(ctx, `
@@ -29,16 +35,62 @@ RETURNING id, organization_id, hostname, os, architecture, group_id, status,
 	return out, nil
 }
 
-func (s *Store) CreateAgentInstallation(ctx context.Context, orgID, endpointID, installationID, agentVersion, certSerial string) error {
-	_, err := s.pool.Exec(ctx, `
-INSERT INTO agent_installations (organization_id, endpoint_id, installation_id, agent_version, cert_serial)
+// EnrollAgent atomically consumes a single-use enrollment code and creates the
+// endpoint plus its installation. Only the SHA-256 of the Agent token is
+// written; the raw token never reaches the database.
+func (s *Store) EnrollAgent(ctx context.Context, orgID, codeHash string, in inventory.AgentEnrollment) (inventory.Endpoint, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return inventory.Endpoint{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tok, err := consumeEnrollmentToken(ctx, tx, orgID, codeHash)
+	if err != nil {
+		return inventory.Endpoint{}, err
+	}
+
+	var out inventory.Endpoint
+	err = tx.QueryRow(ctx, `
+INSERT INTO endpoints (organization_id, hostname, os, architecture, group_id, status)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, organization_id, hostname, os, architecture, group_id, status,
+          policy_version, spool_depth, last_heartbeat_at, last_seen_at, created_at`,
+		orgID, in.Hostname, in.OS, in.Architecture, tok.DeviceGroupID, string(inventory.EndpointRegistered),
+	).Scan(
+		&out.ID, &out.OrganizationID, &out.Hostname, &out.OS, &out.Architecture, &out.GroupID,
+		&out.Status, &out.PolicyVersion, &out.SpoolDepth, &out.LastHeartbeatAt, &out.LastSeenAt, &out.CreatedAt,
+	)
+	if err != nil {
+		return inventory.Endpoint{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+INSERT INTO agent_installations (organization_id, endpoint_id, installation_id, agent_version, token_hash)
 VALUES ($1, $2, $3, $4, $5)`,
-		orgID, endpointID, installationID, agentVersion, certSerial)
-	return err
+		orgID, out.ID, in.InstallationID, in.AgentVersion, in.TokenHash,
+	); err != nil {
+		return inventory.Endpoint{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return inventory.Endpoint{}, err
+	}
+	out.Capabilities = []inventory.Capability{}
+	return out, nil
 }
 
+// SetEndpointStatus updates the endpoint lifecycle state. Revoking or
+// uninstalling an endpoint also clears its installation token hashes so the
+// Bearer token stops authenticating immediately.
 func (s *Store) SetEndpointStatus(ctx context.Context, orgID, endpointID string, status inventory.EndpointStatus) error {
-	tag, err := s.pool.Exec(ctx,
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx,
 		`UPDATE endpoints SET status = $1 WHERE organization_id = $2 AND id = $3`,
 		string(status), orgID, endpointID)
 	if err != nil {
@@ -47,7 +99,15 @@ func (s *Store) SetEndpointStatus(ctx context.Context, orgID, endpointID string,
 	if tag.RowsAffected() == 0 {
 		return inventory.ErrNotFound
 	}
-	return nil
+	if status == inventory.EndpointRevoked || status == inventory.EndpointUninstalled {
+		if _, err := tx.Exec(ctx, `
+UPDATE agent_installations SET token_hash = NULL
+WHERE organization_id = $1 AND endpoint_id = $2`,
+			orgID, endpointID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) GetAgentInstallation(ctx context.Context, installationID string) (inventory.AgentInstallation, error) {
@@ -58,6 +118,7 @@ FROM agent_installations WHERE installation_id = $1`, installationID).Scan(&a.Or
 	if errors.Is(err, pgx.ErrNoRows) {
 		return inventory.AgentInstallation{}, inventory.ErrNotFound
 	}
+	a.InstallationID = installationID
 	return a, err
 }
 
@@ -90,8 +151,12 @@ RETURNING id`,
 // ConsumeEnrollmentToken atomically consumes a single-use token. The
 // single-row UPDATE is atomic, so concurrent consumers cannot both succeed.
 func (s *Store) ConsumeEnrollmentToken(ctx context.Context, orgID, tokenHash string) (inventory.EnrollmentToken, error) {
+	return consumeEnrollmentToken(ctx, s.pool, orgID, tokenHash)
+}
+
+func consumeEnrollmentToken(ctx context.Context, q rowQuerier, orgID, tokenHash string) (inventory.EnrollmentToken, error) {
 	var tok inventory.EnrollmentToken
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 UPDATE enrollment_tokens
 SET use_count = use_count + 1, consumed_at = now()
 WHERE token_hash = $1 AND organization_id = $2
@@ -114,7 +179,7 @@ RETURNING id, organization_id, token_hash, os, device_group_id, expires_at,
 	var expiresAt time.Time
 	var useCount, maxUses int
 	var revokedAt *time.Time
-	err = s.pool.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 SELECT expires_at, use_count, max_uses, revoked_at
 FROM enrollment_tokens WHERE token_hash = $1 AND organization_id = $2`,
 		tokenHash, orgID).Scan(&expiresAt, &useCount, &maxUses, &revokedAt)
@@ -133,29 +198,19 @@ FROM enrollment_tokens WHERE token_hash = $1 AND organization_id = $2`,
 	return inventory.EnrollmentToken{}, inventory.ErrEnrollmentTokenConsumed
 }
 
-// GetAgentInstallationByCertificate binds a verified TLS certificate to a live endpoint.
-func (s *Store) GetAgentInstallationByCertificate(ctx context.Context, serial string) (inventory.AgentInstallation, error) {
+// GetAgentInstallationByToken binds a presented Bearer token's SHA-256 hash to
+// a live endpoint. Revoked or uninstalled endpoints are rejected, so clearing
+// token_hash on revoke invalidates the token immediately.
+func (s *Store) GetAgentInstallationByToken(ctx context.Context, tokenHash string) (inventory.AgentInstallation, error) {
 	var a inventory.AgentInstallation
-	err := s.pool.QueryRow(ctx, `SELECT a.organization_id, a.endpoint_id, a.installation_id, a.agent_version, a.cert_serial
- FROM agent_installations a JOIN endpoints e ON e.id = a.endpoint_id AND e.organization_id = a.organization_id
- WHERE a.cert_serial = $1 AND e.status NOT IN ('revoked', 'uninstalled')`, serial).Scan(&a.OrganizationID, &a.EndpointID, &a.InstallationID, &a.AgentVersion, &a.CertSerial)
+	err := s.pool.QueryRow(ctx, `
+SELECT a.organization_id, a.endpoint_id, a.installation_id, a.agent_version
+FROM agent_installations a
+JOIN endpoints e ON e.id = a.endpoint_id AND e.organization_id = a.organization_id
+WHERE a.token_hash = $1 AND e.status NOT IN ('revoked', 'uninstalled')`, tokenHash,
+	).Scan(&a.OrganizationID, &a.EndpointID, &a.InstallationID, &a.AgentVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return inventory.AgentInstallation{}, inventory.ErrNotFound
 	}
 	return a, err
-}
-
-// UpdateInstallationCertificate records a renewed client certificate serial so
-// only the newest certificate authenticates the installation.
-func (s *Store) UpdateInstallationCertificate(ctx context.Context, installationID, newSerial string) error {
-	tag, err := s.pool.Exec(ctx,
-		`UPDATE agent_installations SET cert_serial = $1 WHERE installation_id = $2`,
-		newSerial, installationID)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return inventory.ErrNotFound
-	}
-	return nil
 }

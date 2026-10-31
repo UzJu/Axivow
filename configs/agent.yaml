@@ -1,11 +1,11 @@
 # Axivow Agent 本地开发配置（不含密钥原文）
 backend:
-  # Agent 专用 HTTPS 入口（enrollment / 续期 / Skill 上传），端到端 TLS。
-  endpoint: "https://127.0.0.1:8082"
-  # Agent gRPC 控制流（mTLS）。
+  # 控制平面 HTTP 入口（enrollment / Skill 上传），与管理 API 同源；Bearer 令牌认证。
+  endpoint: "http://127.0.0.1:8080"
+  # Agent gRPC 控制流（Bearer 令牌认证；本地开发默认明文）。
   grpc_addr: "127.0.0.1:9443"
 state:
-  # 相对本配置文件目录解析；身份材料与私钥权限 0600。
+  # 相对本配置文件目录解析；agent_token 等身份材料权限 0600。
   identity_dir: "secrets/agent-identity"
   policy_cache_file: "secrets/agent-policy-cache.json"
   event_spool_file: "secrets/agent-events.jsonl"

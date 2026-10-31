@@ -1,95 +1,107 @@
-// Package enrollment 实现 Agent 的一次性注册：本机生成 Ed25519 密钥与 CSR，
-// 用一次性 code 经 TLS 换取设备客户端证书。私钥与 code 绝不上传、绝不落盘明文。
+// Package enrollment 实现 Agent 的一次性注册：用一次性注册码换取随机 Bearer
+// 令牌。Agent 只持有令牌与安装 ID，不再生成或保存私钥、客户端证书和 CA。
 package enrollment
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+)
+
+// 身份材料文件名。令牌只写入受控文件（0600），不进入 YAML、日志、事件或命令行参数。
+const (
+	AgentTokenFile     = "agent_token"
+	InstallationIDFile = "installation.id"
 )
 
 // Identity 是已注册设备的身份材料。
 type Identity struct {
 	EndpointID         string
 	InstallationID     string
-	ClientCertPEM      []byte
-	ServerCAPEM        []byte
+	AgentToken         string
 	PolicyPublicKeyPEM []byte
 }
 
-// GenerateKeyAndCSR 生成 Ed25519 私钥与对应 CSR（PEM）。私钥只返回给调用方
-// 以受控权限落盘，绝不包含在 CSR 中。
-func GenerateKeyAndCSR() (privateKeyPEM, csrPEM []byte, err error) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, nil, err
-	}
-	privDER, err := x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		return nil, nil, err
-	}
-	privateKeyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})
-
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
-		Subject: pkix.Name{CommonName: "axivow-agent"},
-	}, priv)
-	if err != nil {
-		return nil, nil, err
-	}
-	csrPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
-	return privateKeyPEM, csrPEM, nil
-}
-
-// StoreIdentity 将身份材料写入目录（0600 权限，目录 0700）。返回存储路径。
-func StoreIdentity(dir string, id Identity) (certPath, caPath string, err error) {
+// StoreIdentity 将身份材料写入目录（0600 权限，目录 0700）。写入令牌后会清理
+// 旧版 CA/mTLS 时代残留的客户端证书、私钥和 CA 文件。
+func StoreIdentity(dir string, id Identity) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", "", err
+		return err
 	}
-	certPath = filepath.Join(dir, "client.pem")
-	caPath = filepath.Join(dir, "ca.pem")
-	if err := os.WriteFile(certPath, id.ClientCertPEM, 0o600); err != nil {
-		return "", "", err
+	if err := writeFileAtomic(filepath.Join(dir, AgentTokenFile), []byte(id.AgentToken), 0o600); err != nil {
+		return err
 	}
-	if err := os.WriteFile(caPath, id.ServerCAPEM, 0o600); err != nil {
-		return "", "", err
-	}
-	// 安装 ID 是 AgentHello 的身份声明，持久化供 daemon 读取。
-	if err := os.WriteFile(filepath.Join(dir, "installation.id"), []byte(id.InstallationID), 0o600); err != nil {
-		return "", "", err
+	if err := writeFileAtomic(filepath.Join(dir, InstallationIDFile), []byte(id.InstallationID), 0o600); err != nil {
+		return err
 	}
 	if len(id.PolicyPublicKeyPEM) > 0 {
-		if err := os.WriteFile(filepath.Join(dir, "policy_public_key.pem"), id.PolicyPublicKeyPEM, 0o600); err != nil {
-			return "", "", err
+		if err := writeFileAtomic(filepath.Join(dir, "policy_public_key.pem"), id.PolicyPublicKeyPEM, 0o600); err != nil {
+			return err
 		}
 	}
-	return certPath, caPath, nil
-}
-
-// StorePrivateKey 将私钥以 0600 权限落盘。私钥不写入 YAML、日志或事件。
-func StorePrivateKey(dir string, privateKeyPEM []byte) (string, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+	for _, legacy := range []string{"client.pem", "private.pem", "ca.pem"} {
+		_ = os.Remove(filepath.Join(dir, legacy))
 	}
-	path := filepath.Join(dir, "private.pem")
-	return path, os.WriteFile(path, privateKeyPEM, 0o600)
+	return nil
 }
 
-// ValidateIdentity 校验入参不为空，避免把空凭证写入受控目录。
+// LoadIdentity 读取注册时保存的 Agent 令牌与安装 ID。令牌缺失或为空时返回错误，
+// daemon 不应在无凭证状态下启动。
+func LoadIdentity(dir string) (Identity, error) {
+	tokenData, err := os.ReadFile(filepath.Join(dir, AgentTokenFile))
+	if err != nil {
+		return Identity{}, fmt.Errorf("缺少 %s: %w", AgentTokenFile, err)
+	}
+	installationData, err := os.ReadFile(filepath.Join(dir, InstallationIDFile))
+	if err != nil {
+		return Identity{}, fmt.Errorf("缺少 %s: %w", InstallationIDFile, err)
+	}
+	id := Identity{
+		InstallationID: strings.TrimSpace(string(installationData)),
+		AgentToken:     strings.TrimSpace(string(tokenData)),
+	}
+	if id.InstallationID == "" {
+		return Identity{}, errors.New("installation.id 为空")
+	}
+	if id.AgentToken == "" {
+		return Identity{}, errors.New("agent_token 为空")
+	}
+	return id, nil
+}
+
+// ValidateIdentity 校验注册结果不为空，避免把空凭证写入受控目录。
 func ValidateIdentity(id Identity) error {
 	switch {
 	case id.EndpointID == "":
 		return errors.New("缺少 endpoint_id")
 	case id.InstallationID == "":
 		return errors.New("缺少 installation_id")
-	case len(id.ClientCertPEM) == 0:
-		return errors.New("缺少客户端证书")
-	case len(id.ServerCAPEM) == 0:
-		return errors.New("缺少服务器 CA")
+	case id.AgentToken == "":
+		return errors.New("缺少 agent_token")
 	}
 	return nil
+}
+
+// writeFileAtomic 先写临时文件再重命名，避免中断时留下半个令牌文件。
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".identity-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }

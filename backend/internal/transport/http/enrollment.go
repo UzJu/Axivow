@@ -74,21 +74,23 @@ type enrollRequest struct {
 	Architecture string `json:"architecture"`
 	AgentVersion string `json:"agent_version"`
 	Hostname     string `json:"hostname"`
-	CSR          string `json:"csr"`
 }
 
 type enrollResponse struct {
-	EndpointID      string `json:"endpoint_id"`
-	InstallationID  string `json:"installation_id"`
-	ClientCert      string `json:"client_certificate"`
-	ServerCA        string `json:"server_ca"`
-	PolicyVersion   string `json:"policy_version"`
+	EndpointID     string `json:"endpoint_id"`
+	InstallationID string `json:"installation_id"`
+	// AgentToken is returned exactly once; only its SHA-256 hash is persisted.
+	AgentToken    string `json:"agent_token"`
+	PolicyVersion string `json:"policy_version"`
+	// PolicyPublicKey lets the Agent verify signed policy snapshots.
 	PolicyPublicKey string `json:"policy_public_key"`
 }
 
-// handleEnrollAgent exchanges a one-time enrollment code for a device
-// identity. It is authenticated by the X-Enrollment-Code header over TLS, not
-// by a web session.
+// handleEnrollAgent exchanges a one-time enrollment code for a per-Agent
+// random Bearer token. The code is authenticated by the X-Enrollment-Code
+// header, not by a web session; no CSR or client certificate is involved.
+// Token consumption, endpoint creation and installation creation happen in a
+// single transaction, and the raw token is never persisted or logged.
 func (s *server) handleEnrollAgent(w http.ResponseWriter, r *http.Request) {
 	code := r.Header.Get("X-Enrollment-Code")
 	if code == "" {
@@ -100,7 +102,7 @@ func (s *server) handleEnrollAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
 		return
 	}
-	if req.OS == "" || req.Architecture == "" || req.AgentVersion == "" || req.CSR == "" {
+	if req.OS == "" || req.Architecture == "" || req.AgentVersion == "" {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "缺少必填字段")
 		return
 	}
@@ -110,22 +112,10 @@ func (s *server) handleEnrollAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "注册失败")
 		return
 	}
-	tok, err := s.inventory.ConsumeEnrollmentToken(r.Context(), org.ID, identity.HashToken(code))
-	if err != nil {
-		switch {
-		case errors.Is(err, inventory.ErrEnrollmentTokenConsumed):
-			writeError(w, r, http.StatusGone, "enrollment_token_consumed", "注册码已被使用")
-		case errors.Is(err, inventory.ErrEnrollmentTokenExpired):
-			writeError(w, r, http.StatusGone, "enrollment_token_expired", "注册码已过期")
-		default:
-			writeError(w, r, http.StatusGone, "enrollment_token_invalid", "注册码无效")
-		}
-		return
-	}
 
-	certPEM, serial, err := s.ca.SignCSR([]byte(req.CSR), 90*24*time.Hour)
+	agentToken, tokenHash, err := identity.NewSessionToken()
 	if err != nil {
-		writeError(w, r, http.StatusBadRequest, "invalid_csr", "证书请求无效")
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "生成 Agent 令牌失败")
 		return
 	}
 
@@ -133,24 +123,26 @@ func (s *server) handleEnrollAgent(w http.ResponseWriter, r *http.Request) {
 	if hostname == "" {
 		hostname = "unknown"
 	}
-	var groupID *string
-	if tok.DeviceGroupID != nil {
-		groupID = tok.DeviceGroupID
-	}
-	endpoint, err := s.inventory.CreateEndpoint(r.Context(), org.ID, inventory.Endpoint{
-		Hostname:     hostname,
-		OS:           req.OS,
-		Architecture: req.Architecture,
-		GroupID:      groupID,
-		Status:       inventory.EndpointRegistered,
+	installationID := newInstallationID()
+	endpoint, err := s.inventory.EnrollAgent(r.Context(), org.ID, identity.HashToken(code), inventory.AgentEnrollment{
+		Hostname:       hostname,
+		OS:             req.OS,
+		Architecture:   req.Architecture,
+		AgentVersion:   req.AgentVersion,
+		InstallationID: installationID,
+		TokenHash:      tokenHash,
 	})
 	if err != nil {
-		writeError(w, r, http.StatusInternalServerError, "internal_error", "注册失败")
-		return
-	}
-	installationID := newInstallationID()
-	if err := s.inventory.CreateAgentInstallation(r.Context(), org.ID, endpoint.ID, installationID, req.AgentVersion, serial); err != nil {
-		writeError(w, r, http.StatusInternalServerError, "internal_error", "注册失败")
+		switch {
+		case errors.Is(err, inventory.ErrEnrollmentTokenConsumed):
+			writeError(w, r, http.StatusGone, "enrollment_token_consumed", "注册码已被使用")
+		case errors.Is(err, inventory.ErrEnrollmentTokenExpired):
+			writeError(w, r, http.StatusGone, "enrollment_token_expired", "注册码已过期")
+		case errors.Is(err, inventory.ErrNotFound):
+			writeError(w, r, http.StatusGone, "enrollment_token_invalid", "注册码无效")
+		default:
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "注册失败")
+		}
 		return
 	}
 
@@ -161,9 +153,8 @@ func (s *server) handleEnrollAgent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, enrollResponse{
 		EndpointID:      endpoint.ID,
 		InstallationID:  installationID,
-		ClientCert:      string(certPEM),
-		ServerCA:        string(s.ca.CertificatePEM()),
-		PolicyVersion:   "",
+		AgentToken:      agentToken,
+		PolicyVersion:   endpoint.PolicyVersion,
 		PolicyPublicKey: policyKey,
 	})
 }
@@ -175,52 +166,4 @@ func validOS(os string) bool {
 	default:
 		return false
 	}
-}
-
-type renewAgentRequest struct {
-	InstallationID string `json:"installation_id"`
-	CSR            string `json:"csr"`
-}
-
-type renewAgentResponse struct {
-	ClientCert string `json:"client_certificate"`
-	ServerCA   string `json:"server_ca"`
-}
-
-// handleRenewAgent rotates a device certificate over the existing mTLS
-// channel. The presented certificate must still be valid; the new serial
-// replaces the old one so only the newest certificate authenticates.
-func (s *server) handleRenewAgent(w http.ResponseWriter, r *http.Request) {
-	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
-		writeError(w, r, http.StatusUnauthorized, "agent_identity_required", "需要经过验证的 Agent 客户端证书")
-		return
-	}
-	serial := r.TLS.VerifiedChains[0][0].SerialNumber.Text(16)
-	inst, err := s.inventory.GetAgentInstallationByCertificate(r.Context(), serial)
-	if err != nil {
-		writeError(w, r, http.StatusUnauthorized, "agent_identity_invalid", "Agent 身份不存在或已撤销")
-		return
-	}
-	var req renewAgentRequest
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
-		return
-	}
-	if req.InstallationID != inst.InstallationID || req.CSR == "" {
-		writeError(w, r, http.StatusForbidden, "identity_mismatch", "安装身份不匹配")
-		return
-	}
-	certPEM, newSerial, err := s.ca.SignCSR([]byte(req.CSR), 90*24*time.Hour)
-	if err != nil {
-		writeError(w, r, http.StatusBadRequest, "invalid_csr", "证书请求无效")
-		return
-	}
-	if err := s.inventory.UpdateInstallationCertificate(r.Context(), inst.InstallationID, newSerial); err != nil {
-		writeError(w, r, http.StatusInternalServerError, "internal_error", "更新证书失败")
-		return
-	}
-	writeJSON(w, http.StatusOK, renewAgentResponse{
-		ClientCert: string(certPEM),
-		ServerCA:   string(s.ca.CertificatePEM()),
-	})
 }

@@ -23,7 +23,6 @@ type Options struct {
 	Policies            policy.Store
 	Runtime             runtime.Store
 	Assessments         assessment.Store
-	CA                  *identity.CA
 	SessionIdle         time.Duration
 	SessionAbsolute     time.Duration
 	EnrollmentTTL       time.Duration
@@ -47,7 +46,6 @@ type server struct {
 	policies           policy.Store
 	runtime            runtime.Store
 	assessments        assessment.Store
-	ca                 *identity.CA
 	sessionIdle        time.Duration
 	sessionAbsolute    time.Duration
 	enrollmentTTL      time.Duration
@@ -74,7 +72,6 @@ func NewRouter(opts Options) http.Handler {
 		policies:           opts.Policies,
 		runtime:            opts.Runtime,
 		assessments:        opts.Assessments,
-		ca:                 opts.CA,
 		sessionIdle:        opts.SessionIdle,
 		sessionAbsolute:    opts.SessionAbsolute,
 		enrollmentTTL:      opts.EnrollmentTTL,
@@ -118,18 +115,17 @@ func NewRouter(opts Options) http.Handler {
 
 	// Enrollment and agent releases.
 	mux.Handle("POST /api/v1/enrollment-tokens", s.wrap(s.handleCreateEnrollmentToken, identity.PermEndpointsEnroll))
-	// 安装器、制品与 CA 为公开只读资源（签名产物 + 公开证书），
-	// 使一条命令安装不需要先登录；注册码仍是唯一秘密且只交互输入。
+	// 安装器与制品为公开只读资源（签名产物），使一条命令安装不需要先登录；
+	// 注册码仍是唯一秘密且只交互输入。
 	mux.Handle("GET /api/v1/install/agent.sh", s.requestID(http.HandlerFunc(s.handleInstallScript)))
 	mux.Handle("GET /api/v1/install/agent.ps1", s.requestID(http.HandlerFunc(s.handleInstallScriptPS1)))
 	mux.Handle("GET /api/v1/agent-releases", s.requestID(http.HandlerFunc(s.handleListAgentReleases)))
-	mux.Handle("GET /api/v1/agent-releases/ca", s.requestID(http.HandlerFunc(s.handleGetAgentCA)))
 	mux.Handle("GET /api/v1/agent-releases/{version}/{os}/{arch}", s.requestID(http.HandlerFunc(s.handleGetAgentRelease)))
-	// Agent-facing enrollment is authenticated by the one-time code header, not
-	// a web session.
+	// Agent-facing endpoints: enrollment is authenticated by the one-time code
+	// header; Skill upload is authenticated by the per-Agent Bearer token. No
+	// web session or client certificate is involved.
 	mux.Handle("POST /api/v1/agent/enroll", s.requestID(http.HandlerFunc(s.handleEnrollAgent)))
 	mux.Handle("PUT /api/v1/agent/skill-contents/{sha256}", s.requestID(http.HandlerFunc(s.handleUploadSkillContent)))
-	mux.Handle("POST /api/v1/agent/renew", s.requestID(http.HandlerFunc(s.handleRenewAgent)))
 
 	// Assets.
 	mux.Handle("GET /api/v1/assets", s.wrap(s.handleListAssets, identity.PermAssetsRead))

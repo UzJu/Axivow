@@ -1,0 +1,80 @@
+# Axivow Claude Code Mods adapter 打包清单。
+#
+# 该文件是 Axivow 自己的打包/审计元数据，不由 Claude Code 读取。
+# Claude Code 安装后的插件元数据（.claude-plugin/plugin.json、hooks/hooks.json）
+# 由 axivow-agent 的 Mods 安装器在目标目录生成，见 agent/internal/adapter/claudecode/mods.go。
+#
+# verification: unverified —— 插件尚未在真实 Claude Code Mods runtime 上实机验证。
+apiVersion: axivow/v1
+kind: ClaudeCodeModsAdapter
+metadata:
+  name: axivow-claude-code-mods
+  version: 0.1.0
+  product: claude-code
+spec:
+  # Claude Code 直接加载 ES module，无需 Node.js 或构建步骤。
+  runtime: claude-code-mods
+  entry: src/index.ts
+  mode: observe
+  verification: unverified
+  # 仅订阅观察型事件；classic.<Event> 由 Go Settings Hook 主入口处理，避免重复采集。
+  subscribedEvents:
+    - turn.start
+    - turn.step
+    - turn.complete
+    - tool.call
+    - tool.check
+    - tool.describe
+    - session.start
+    - session.end
+    - session.compact
+    - session.append
+    - session.attach
+    - session.detach
+    - session.measure
+    - prompt.submit
+    - prompt.fill
+    - prompt.suggest
+    - prompt.edit
+    - prompt.context
+    - prompt.section
+    - prompt.attachment
+  # 尚未订阅、需后续版本与实机确认的事件。
+  plannedEvents:
+    - agent.offer
+    - agent.spawn
+    - command.run
+    - config.set
+    - settings.read
+    - session.receive
+    - session.send
+    - skill.prompt
+    - attribution.text
+  modsApi:
+    required:
+      - http.fetch
+      - clock.after
+      - ui.log
+      - session.id
+    optional:
+      - process.run
+    notes:
+      - $.http.fetch 的 init 字段、超时与管理员禁用行为需实机确认。
+      - $.process.run 在 CLI/Desktop/VS Code 各表面的可用性需实机确认。
+  limits:
+    maxBodyBytes: 1048576
+    ipcTimeoutMs: 500
+    capabilityTtlMs: 300000
+    maxPendingRequests: 32
+  ipc:
+    transport: loopback-http
+    defaultBaseUrl: http://127.0.0.1:47827/v1/mods
+    auth: per-session-random-capability
+    status: planned
+    notes:
+      - Go Agent 侧 IPC 端点与 capability 校验尚未实现，当前仅定义消息形状。
+  forbidden:
+    - 保存策略
+    - 保存设备密钥
+    - 直连 Backend
+    - 采集凭证原文

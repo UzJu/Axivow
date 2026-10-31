@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Axivow 首阶段 E2E：使用独立数据库与独立 CA 启动 Backend，再跑 Playwright。
+# Axivow 首阶段 E2E：使用独立数据库启动 Backend，再跑 Playwright。
 # 不重置共享开发库；只清空 axivow_e2e。
 set -euo pipefail
 
@@ -18,16 +18,11 @@ docker exec "$PG_CONTAINER" psql -U axivow -d "${E2E_DB}" \
 echo "==> 生成 E2E 配置（${E2E_DIR}）"
 mkdir -p "$E2E_DIR/secrets"
 cp "$ROOT/configs/secrets/postgres-password" "$E2E_DIR/secrets/postgres-password"
-rm -f "$E2E_DIR/secrets/agent-ca-cert.pem" "$E2E_DIR/secrets/agent-ca-key.pem"
 cat > "$E2E_DIR/backend.yaml" <<YAML
 http_addr: "127.0.0.1:8080"
-agent_http_addr: "127.0.0.1:8082"
 grpc_addr: "127.0.0.1:9443"
 tls:
-  cert_hosts: ["127.0.0.1", "localhost"]
-agent_ca:
-  cert_file: "secrets/agent-ca-cert.pem"
-  key_file: "secrets/agent-ca-key.pem"
+  enabled: false
 database:
   host: "127.0.0.1"
   port: 5432
@@ -53,9 +48,9 @@ agent_releases:
   dir: "${ROOT}/configs/agent-releases"
 YAML
 
-echo "==> 启动 E2E Backend（占用 8080/8082/9443）"
+echo "==> 启动 E2E Backend（占用 8080/9443）"
 pkill -f 'axivow-backend' 2>/dev/null || true
-for port in 8080 8082 9443; do
+for port in 8080 9443; do
   lsof -ti ":${port}" 2>/dev/null | xargs kill -9 2>/dev/null || true
 done
 sleep 1

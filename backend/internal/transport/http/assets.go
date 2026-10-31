@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
 
@@ -124,8 +125,9 @@ func (s *server) handleGetAssetContent(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleUploadSkillContent receives a complete, authorized Skill archive. It
-// requires verified end-to-end mTLS and resolves scope from the certificate.
-// Forwarded headers and browser sessions cannot authorize this endpoint.
+// requires the per-Agent Bearer token and resolves organization/endpoint scope
+// from the authenticated installation. Browser sessions and forwarded headers
+// cannot authorize this endpoint.
 func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request) {
 	sha := strings.ToLower(r.PathValue("sha256"))
 	if _, err := hex.DecodeString(sha); len(sha) != 64 || err != nil {
@@ -137,13 +139,9 @@ func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
-		writeError(w, r, http.StatusUnauthorized, "agent_identity_required", "需要经过验证的 Agent 客户端证书")
-		return
-	}
-	inst, err := s.inventory.GetAgentInstallationByCertificate(r.Context(), r.TLS.VerifiedChains[0][0].SerialNumber.Text(16))
-	if err != nil {
-		writeError(w, r, http.StatusUnauthorized, "agent_identity_invalid", "Agent 身份不存在或已撤销")
+	inst, ok := s.agentInstallation(r)
+	if !ok {
+		writeError(w, r, http.StatusUnauthorized, "agent_token_invalid", "Agent 令牌无效或已撤销")
 		return
 	}
 
@@ -187,4 +185,33 @@ func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
+}
+
+// agentInstallation resolves `Authorization: Bearer <agent_token>` to a live
+// installation. The presented token is hashed and matched against the stored
+// SHA-256; the raw token is never logged or persisted.
+func (s *server) agentInstallation(r *http.Request) (inventory.AgentInstallation, bool) {
+	token, ok := bearerToken(r.Header.Get("Authorization"))
+	if !ok {
+		return inventory.AgentInstallation{}, false
+	}
+	inst, err := s.inventory.GetAgentInstallationByToken(r.Context(), identity.HashToken(token))
+	if err != nil {
+		return inventory.AgentInstallation{}, false
+	}
+	return inst, true
+}
+
+// bearerToken extracts the credential from an `Authorization: Bearer <token>`
+// header value. The scheme comparison is case-insensitive.
+func bearerToken(header string) (string, bool) {
+	const prefix = "bearer "
+	if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
+		return "", false
+	}
+	token := strings.TrimSpace(header[len(prefix):])
+	if token == "" {
+		return "", false
+	}
+	return token, true
 }

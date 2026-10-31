@@ -21,7 +21,8 @@ type Config struct {
 type BackendConfig struct {
 	// Endpoint is the HTTPS base URL of the Control Plane (enrollment, upload).
 	Endpoint string `yaml:"endpoint"`
-	// GRPCAddr is the host:port of the Agent gRPC control stream (mTLS).
+	// GRPCAddr is the host:port of the Agent gRPC control stream. The Agent
+	// authenticates each RPC with its Bearer token; no client certificate is used.
 	GRPCAddr string `yaml:"grpc_addr"`
 }
 

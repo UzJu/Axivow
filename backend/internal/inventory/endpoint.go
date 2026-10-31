@@ -113,13 +113,24 @@ type AgentRelease struct {
 	ReleaseNotes     string `yaml:"release_notes" json:"release_notes"`
 }
 
-// AgentInstallation 是安装实例的归属信息。
+// AgentInstallation 是安装实例的归属信息。认证由绑定到安装的随机 Bearer
+// 令牌完成；只存储令牌的 SHA-256。
 type AgentInstallation struct {
 	InstallationID string
-	CertSerial     string
 	OrganizationID string
 	EndpointID     string
 	AgentVersion   string
+}
+
+// AgentEnrollment carries the fields needed to atomically consume an
+// enrollment code and create an endpoint plus its installation.
+type AgentEnrollment struct {
+	Hostname       string
+	OS             string
+	Architecture   string
+	AgentVersion   string
+	InstallationID string
+	TokenHash      string
 }
 
 // Store is the persistence port for endpoint inventory. Like the identity
@@ -128,12 +139,16 @@ type Store interface {
 	ListEndpoints(ctx context.Context, orgID, cursor string, limit int, filter EndpointFilter) ([]Endpoint, string, error)
 	GetEndpoint(ctx context.Context, orgID, endpointID string) (Endpoint, error)
 	CreateEndpoint(ctx context.Context, orgID string, e Endpoint) (Endpoint, error)
-	CreateAgentInstallation(ctx context.Context, orgID, endpointID, installationID, agentVersion, certSerial string) error
+	// EnrollAgent consumes the enrollment code and creates the endpoint and
+	// installation in one transaction. Only the token hash is persisted.
+	EnrollAgent(ctx context.Context, orgID, codeHash string, in AgentEnrollment) (Endpoint, error)
 	GetAgentInstallation(ctx context.Context, installationID string) (AgentInstallation, error)
-	GetAgentInstallationByCertificate(ctx context.Context, serial string) (AgentInstallation, error)
-	UpdateInstallationCertificate(ctx context.Context, installationID, newSerial string) error
+	// GetAgentInstallationByToken binds a presented Bearer token hash to a live
+	// endpoint. Revoked or uninstalled endpoints are not returned.
+	GetAgentInstallationByToken(ctx context.Context, tokenHash string) (AgentInstallation, error)
 	TouchEndpoint(ctx context.Context, orgID, endpointID string, status EndpointStatus, agentVersion string) error
 	SetEndpointStatus(ctx context.Context, orgID, endpointID string, status EndpointStatus) error
+	SetEndpointCapabilities(ctx context.Context, orgID, endpointID string, caps []Capability) error
 
 	ListEndpointGroups(ctx context.Context, orgID, cursor string, limit int) ([]EndpointGroup, string, error)
 	GetEndpointGroup(ctx context.Context, orgID, groupID string) (EndpointGroup, error)

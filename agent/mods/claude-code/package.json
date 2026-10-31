@@ -1,0 +1,17 @@
+{
+  "name": "@axivow/claude-code-mods",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Axivow Claude Code Mods adapter: observe-only event bridge to the local Axivow Agent IPC",
+  "license": "UNLICENSED",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "manifest.yaml",
+    "src/index.ts"
+  ],
+  "dependencies": {},
+  "devDependencies": {}
+}

@@ -13,15 +13,22 @@ import (
 
 const endpointSelect = `
 SELECT id, organization_id, hostname, os, architecture, group_id, status,
-       policy_version, spool_depth, last_heartbeat_at, last_seen_at, created_at
+       policy_version, spool_depth, last_heartbeat_at, last_seen_at, created_at, capabilities
 FROM endpoints`
 
 func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 	var e inventory.Endpoint
+	var caps []byte
 	err := row.Scan(
 		&e.ID, &e.OrganizationID, &e.Hostname, &e.OS, &e.Architecture, &e.GroupID,
-		&e.Status, &e.PolicyVersion, &e.SpoolDepth, &e.LastHeartbeatAt, &e.LastSeenAt, &e.CreatedAt,
+		&e.Status, &e.PolicyVersion, &e.SpoolDepth, &e.LastHeartbeatAt, &e.LastSeenAt, &e.CreatedAt, &caps,
 	)
+	if err == nil && len(caps) > 0 {
+		_ = json.Unmarshal(caps, &e.Capabilities)
+	}
+	if e.Capabilities == nil {
+		e.Capabilities = []inventory.Capability{}
+	}
 	return e, err
 }
 
@@ -181,4 +188,22 @@ UPDATE endpoint_groups SET name = $1, labels = $2 WHERE organization_id = $3 AND
 		return inventory.EndpointGroup{}, inventory.ErrNotFound
 	}
 	return s.GetEndpointGroup(ctx, orgID, groupID)
+}
+
+// SetEndpointCapabilities stores the latest capability report from the agent.
+func (s *Store) SetEndpointCapabilities(ctx context.Context, orgID, endpointID string, caps []inventory.Capability) error {
+	data, err := json.Marshal(caps)
+	if err != nil {
+		return err
+	}
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE endpoints SET capabilities = $1 WHERE organization_id = $2 AND id = $3`,
+		data, orgID, endpointID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return inventory.ErrNotFound
+	}
+	return nil
 }
