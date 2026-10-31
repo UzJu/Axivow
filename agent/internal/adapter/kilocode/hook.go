@@ -523,10 +523,11 @@ func (a *Adapter) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.P
 
 	observedID := ""
 	if spoolPath != "" {
-		observedID = recordHookEvent(spoolPath, e, normalized.NativeSessionID, normalized.SessionSource, policy, dlp, emitted, instanceID)
+		observedID = recordHookEvent(spoolPath, e, normalized.NativeSessionID, policy, dlp, emitted, instanceID)
 		if gap != "" {
 			context := coverageGapContext{
 				SessionID:     normalized.NativeSessionID,
+				SessionSource: sessionSourceFor(e),
 				ToolName:      e.Tool,
 				TargetEventID: observedID,
 			}

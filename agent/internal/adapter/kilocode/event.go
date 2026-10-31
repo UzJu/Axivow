@@ -45,13 +45,14 @@ const (
 // recordHookEvent 写入一条已脱敏观测事件；命中策略规则时再写一条
 // AxivowPolicyDecision。传入字段必须是 DLP 脱敏后的结果。返回观测事件 ID，
 // 供覆盖缺口与后续记录关联。
-func recordHookEvent(spoolPath string, e HookEvent, sessionID, sessionSource string, policy runtime.Policy, dlp runtime.DLPResult, decision runtime.Decision, instanceID string) string {
+func recordHookEvent(spoolPath string, e HookEvent, sessionID string, policy runtime.Policy, dlp runtime.DLPResult, decision runtime.Decision, instanceID string) string {
 	if strings.TrimSpace(spoolPath) == "" {
 		return ""
 	}
 	if instanceID == "" {
 		instanceID = InstanceID("")
 	}
+	sessionSource := sessionSourceFor(e)
 	now := observedAt(e)
 	fields := make(map[string]any, len(dlp.Fields)+1)
 	for key, value := range dlp.Fields {
@@ -120,9 +121,19 @@ func recordHookEvent(spoolPath string, e HookEvent, sessionID, sessionSource str
 // 可能为空，只有确实可用的值才写入。
 type coverageGapContext struct {
 	SessionID         string
+	SessionSource     string
 	ToolName          string
 	TargetEventID     string
 	AfterShapeSkipped int
+}
+
+// sessionSourceFor 根据信封是否提供原生 session_id 标记 EventRecord 的 session
+// 来源；synthetic 由 normalize 使用 instanceID 派生。
+func sessionSourceFor(e HookEvent) string {
+	if strings.TrimSpace(e.SessionID) != "" {
+		return "native"
+	}
+	return "synthetic"
 }
 
 // recordCoverageGap 记录一条无法审查输入的覆盖缺口。只写固定概述与可用的关联
@@ -157,6 +168,7 @@ func recordCoverageGap(spoolPath, reason, detail, instanceID string, context cov
 		AdapterVersion:  adapterVersion,
 		Surface:         defaultSurface,
 		NativeSessionID: context.SessionID,
+		SessionSource:   context.SessionSource,
 		OSUserID:        runtime.OSUserID(),
 		AgentInstanceID: instanceID,
 		Fields:          fields,
