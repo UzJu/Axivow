@@ -169,3 +169,85 @@ func TestRecordUnavailableWritesGap(t *testing.T) {
 		t.Fatalf("spool = %s", data)
 	}
 }
+
+// kiloFixture reads a Kilo plugin envelope from the adapter's testdata. The
+// helper package cannot import the adapter's test helpers, so the path is
+// resolved relative to this package directory.
+func kiloFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "adapter", "kilocode", "testdata", "events", name))
+	if err != nil {
+		t.Fatalf("读取 Kilo 夹具 %s: %v", name, err)
+	}
+	return data
+}
+
+func postHookPath(t *testing.T, srv *Server, path string, body []byte) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, srv.URL()+path, strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("x-axivow-capability", srv.Capability())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(data)
+}
+
+func TestKiloHelperRoutesProductHeaderAndPath(t *testing.T) {
+	srv, statePath := startTestHelper(t, Options{
+		Adapters: map[adapter.ProductID]integration.Adapter{
+			"kilocode": integration.NewKiloCode(),
+		},
+	})
+	fixture := kiloFixture(t, "tool_before.json")
+
+	status, body := postHookPath(t, srv, "/v1/hook/kilocode", fixture)
+	if status != http.StatusOK {
+		t.Fatalf("路径路由 status = %d，响应 %s", status, body)
+	}
+	if !strings.Contains(body, `"decision":"allow"`) {
+		t.Fatalf("路径路由未调用 Kilo adapter: %s", body)
+	}
+
+	// Evaluate 通过 x-axivow-agent-product 头路由。
+	out, err := Evaluate(statePath, "kilocode", fixture, time.Second)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if !strings.Contains(string(out), `"decision":"allow"`) {
+		t.Fatalf("产品头路由未调用 Kilo adapter: %s", out)
+	}
+}
+
+func TestKiloHelperRouteUnknownProductNotFound(t *testing.T) {
+	srv, _ := startTestHelper(t, Options{
+		Adapters: map[adapter.ProductID]integration.Adapter{
+			"kilocode": integration.NewKiloCode(),
+		},
+	})
+	status, _ := postHookPath(t, srv, "/v1/hook/unknown-product", []byte(`{}`))
+	if status != http.StatusNotFound {
+		t.Fatalf("未知产品 status = %d，期望 404", status)
+	}
+}
+
+func TestKiloHelperRouteWithoutHookHandlerNotImplemented(t *testing.T) {
+	srv, _ := startTestHelper(t, Options{
+		Adapters: map[adapter.ProductID]integration.Adapter{
+			"codex": stubNoHookAdapter{},
+		},
+	})
+	status, _ := postHookPath(t, srv, "/v1/hook/codex", []byte(`{}`))
+	if status != http.StatusNotImplemented {
+		t.Fatalf("无 HookHandler 产品 status = %d，期望 501", status)
+	}
+}

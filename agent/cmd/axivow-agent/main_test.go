@@ -53,3 +53,35 @@ func TestShouldInstallRespectsCodexEnabled(t *testing.T) {
 		t.Fatal("enabled=true 时应安装")
 	}
 }
+
+func TestShouldInstallRespectsKilocodeEnabled(t *testing.T) {
+	registry := integration.DefaultAdapters()
+	kiloAdapter, ok := registry.Get(adapter.ProductID("kilocode"))
+	if !ok {
+		t.Fatal("缺少 kilocode adapter")
+	}
+	codexAdapter, ok := registry.Get(adapter.ProductID("codex"))
+	if !ok {
+		t.Fatal("缺少 codex adapter")
+	}
+	disabled := false
+	cfg := &config.Config{}
+	cfg.Integrations.Kilocode.Enabled = &disabled
+	if shouldInstall(true, cfg, kiloAdapter) {
+		t.Fatal("integrations.kilocode.enabled=false 时应跳过 Kilo 安装")
+	}
+	if !shouldInstall(false, cfg, kiloAdapter) {
+		t.Fatal("卸载不应受 Kilo enabled=false 影响")
+	}
+	if !shouldInstall(true, cfg, codexAdapter) {
+		t.Fatal("Codex 不受 Kilo 开关影响")
+	}
+	if !shouldInstall(true, nil, kiloAdapter) {
+		t.Fatal("缺少配置时应按默认启用处理")
+	}
+	enabled := true
+	cfg.Integrations.Kilocode.Enabled = &enabled
+	if !shouldInstall(true, cfg, kiloAdapter) {
+		t.Fatal("enabled=true 时应安装 Kilo")
+	}
+}
