@@ -13,6 +13,7 @@ package hermes
 import (
 	"encoding/json"
 	"io"
+	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
@@ -116,7 +117,12 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	if spoolPath != "" {
 		// spool 写入失败不改变决策，也不把 Hook 升级为阻断：审计缺口由 daemon
 		// 的队列/覆盖缺口上报，不能因本地磁盘问题阻断用户操作。
-		_ = recordHookEvents(spoolPath, instanceID, e, normalized, emitted, coverage, p.Version)
+		if err := recordHookEvents(spoolPath, instanceID, e, normalized, emitted, coverage, p.Version); err == nil {
+			// 成功落盘后才记录“已收到首个事件”：安装成功不等于已生效，
+			// pending_restart → supported 依赖这个事实。状态刷新失败同样不得
+			// 影响 Hook 决策。
+			_ = RefreshLastHookEvent(StatePathForSpool(spoolPath), time.Now().UTC())
+		}
 	}
 	if err := writeDecision(stdout, e, emitted, scrubbedArgs); err != nil {
 		// 写不出决策时 Hermes 会把退出码 1 当作告警并继续；fail_closed 开启时
