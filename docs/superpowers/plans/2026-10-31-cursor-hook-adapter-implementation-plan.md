@@ -147,13 +147,13 @@
   - `var cursorEvents = []string{...21 个 camelCase...}`
   - `var cursorSynchronousEvents = []string{"preToolUse", "subagentStart", "beforeShellExecution", "beforeMCPExecution", "beforeReadFile", "beforeTabFileRead", "beforeSubmitPrompt"}`
   - `RegisterProductEvents("cursor", cursorEvents, cursorSynchronousEvents)`、`RegisterProductRedactable("cursor", "preToolUse")`
-  - `var cursorKnownFieldNames []string`（见 Task 4 字段映射，二者必须完全一致）
+  - `var cursorKnownFieldNames []string`（清单以契约 §4.4 为唯一来源，Task 4 不得另行枚举）
   - `func KnownFieldNamesFor("cursor") []string`
   - `func DetectSurfaceFor("cursor") string` → `"unknown"`
   - `adapter.CapabilityPendingReview CapabilityState = "pending_review"`
 - Consumes: 现有 `RegisterProductEvents`、`synchronousEventForAllProducts`、`redactableEventForAllProducts`。
 
-- [ ] **Step 1: 写失败测试。** `TestCursorCatalogRegistersOfficialEvents` 断言 21 个事件可见、`PreToolUse`（PascalCase）不在目录；`TestCursorSynchronousEvents` 断言恰好 7 个；`TestCursorRedactableOnlyPreToolUse` 断言 `beforeShellExecution` 不可改写；`TestCursorKnownFieldNames` 断言字段集与 Task 4 一致；`TestCursorPolicyRequiresExplicitProducts` 断言未写 `scope.products` 的 `cursor` 事件 deny 规则被拒绝；`TestCapabilityPendingReview` 断言新常量存在且序列化为 `pending_review`。
+- [ ] **Step 1: 写失败测试。** `TestCursorCatalogRegistersOfficialEvents` 断言 21 个事件可见、`PreToolUse`（PascalCase）不在目录；`TestCursorSynchronousEvents` 断言恰好 7 个；`TestCursorRedactableOnlyPreToolUse` 断言 `beforeShellExecution` 不可改写；`TestCursorKnownFieldNames` 断言字段集与契约 §4.4 一致；`TestCursorPolicyRequiresExplicitProducts` 断言未写 `scope.products` 的 `cursor` 事件 deny 规则被拒绝；`TestCapabilityPendingReview` 断言新常量存在且序列化为 `pending_review`。
 - [ ] **Step 2: 运行确认失败。** `go test ./agent/internal/runtime/ -run 'TestCursor|TestCapabilityPendingReview' -v`。
 - [ ] **Step 3: 实现注册。** 在 `catalog.go` 增加 `cursorEvents`/`cursorSynchronousEvents` 并在 `init()` 注册；`dlp.go` 增加 `cursorKnownFieldNames` 与 case；`surface.go` 增加 cursor 分支返回 `unknown`；`types.go` 增加状态常量。
 - [ ] **Step 4: 运行回归。** `go test ./agent/internal/runtime/ ./agent/internal/adapter/... -v`。
@@ -238,9 +238,9 @@ type promptSubmitOutput struct {
 
 - 字段映射到 `RuntimeEvent`：
   - `NativeSessionID = conversation_id`，缺失时 `session_id`；`SessionSource` 分别记 `conversation_id`/`session_id`
-  - `NativeToolID = tool_use_id`（缺失时 `tool_call_id`）；`NativeAgentID = subagent_id`；`NativeSchemaVersion = cursor_version`
-  - `Fields`：`prompt`、`tool_name`、`tool_input`、`tool_output`、`tool_use_id`、`tool_call_id`、`command`、`cwd`、`file_path`、`content`、`edits`、`output`、`duration_ms`、`status`、`trigger`、`subagent_id`、`subagent_type`、`task`、`parent_conversation_id`、`agent_message`、`mcp_server_name`、`url`、`sandbox`、`error_message`、`failure_type`、`text`、`workspace_roots`、`model`、`model_id`、`generation_id`（`session_id` 只映射 `NativeSessionID`，不重复进 Fields）
-  - 不进入 Fields：`transcript_path`、`user_email`、`model_params`（仅用于观察的原始载荷）
+  - `NativeToolID = tool_use_id`（缺失时 `tool_call_id`）；`NativeAgentID = subagent_id`；`cursor_version` 映射 `RuntimeEvent.ProductVersion`，`NativeSchemaVersion` 不设置
+  - `Fields` 与 `KnownFieldNamesFor("cursor")`：按契约 §4.2 逐事件映射，契约 §4.4 是唯一字段清单，Task 4 不再手写枚举
+  - 不进入 Fields：原生 ID（`conversation_id`/`session_id`/`tool_use_id`/`tool_call_id`/`subagent_id`）、`hook_event_name`、`cursor_version`、`transcript_path`、`agent_transcript_path`、`user_email`；`model_params` 按契约 §4.1 进入 `Fields` 与 `KnownFieldNamesFor`
 
 - [ ] **Step 1: 写失败测试。** 用 Task 1 夹具逐事件覆盖决策表；额外覆盖：未知字段保留、`tool_input` 非对象、BOM 前缀、`workspaceOpen` 缺 `conversation_id`、`user_email` 不出现在 Fields、`transcript_path` 不读取、`beforeSubmitPrompt` 输出 `continue:false`、其他事件零输出。
 - [ ] **Step 2: 运行确认失败。** `go test ./agent/internal/adapter/cursor/ -run TestHook -v`。
