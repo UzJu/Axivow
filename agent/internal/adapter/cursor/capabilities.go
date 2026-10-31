@@ -67,13 +67,15 @@ func IntegrationStatePath(home string) string {
 
 // Capabilities 报告用户 home 下 Cursor 的逐项能力，状态文件取默认位置。
 func Capabilities(home string) []adapter.Capability {
-	return CapabilitiesFor(home, IntegrationStatePath(home))
+	return CapabilitiesFor(home, IntegrationStatePath(home), "")
 }
 
 // CapabilitiesFor 是 Capabilities 的显式状态路径版本。版本优先取安装状态中的
 // product_version；没有可用记录时才探测 cursor-agent，避免能力上报与门禁判断
-// 使用不同版本。
-func CapabilitiesFor(home, statePath string) []adapter.Capability {
+// 使用不同版本。evidencePath 指向 spool 同目录的 hook 运行证据：状态文件没有
+// last_hook_event_at 时回退到它，避免 root 安装、普通用户 Hook 无法改写状态时
+// hook:runtime 永久停在 pending_review。
+func CapabilitiesFor(home, statePath, evidencePath string) []adapter.Capability {
 	if statePath == "" {
 		statePath = IntegrationStatePath(home)
 	}
@@ -82,8 +84,14 @@ func CapabilitiesFor(home, statePath string) []adapter.Capability {
 		// 损坏的状态不能证明任何安装结果；按无状态上报，完整性记 missing。
 		state = nil
 	}
+	var lastHookEvent *time.Time
+	if state != nil && state.LastHookEventAt != nil {
+		lastHookEvent = state.LastHookEventAt
+	} else if at, err := ReadHookEvidence(evidencePath); err == nil {
+		lastHookEvent = at
+	}
 	version, versionReason := resolvedVersion(home, state)
-	return capabilitiesFor(version, versionReason, state)
+	return capabilitiesFor(version, versionReason, state, lastHookEvent)
 }
 
 func resolvedVersion(home string, state *IntegrationState) (string, string) {
@@ -95,13 +103,13 @@ func resolvedVersion(home string, state *IntegrationState) (string, string) {
 	return DetectVersion(home)
 }
 
-func capabilitiesFor(version, versionReason string, state *IntegrationState) []adapter.Capability {
+func capabilitiesFor(version, versionReason string, state *IntegrationState, lastHookEvent *time.Time) []adapter.Capability {
 	caps := make([]adapter.Capability, 0, 40)
 	caps = append(caps, versionCapability(version, versionReason))
 	caps = append(caps, discoveryCapability())
 	caps = append(caps, installCapability(version, versionReason, state, HookScopeUser))
 	caps = append(caps, installCapability(version, versionReason, state, HookScopeProject))
-	caps = append(caps, runtimeCapability(version, versionReason, state))
+	caps = append(caps, runtimeCapability(version, versionReason, state, lastHookEvent))
 	caps = append(caps, workspaceTrustCapability())
 	caps = append(caps, eventCapabilities(version, versionReason)...)
 	caps = append(caps, askCapability())
@@ -197,7 +205,7 @@ func skippedSummary(skipped []SkippedRoot) string {
 	return fmt.Sprintf("；%d 个配置根被跳过", len(skipped))
 }
 
-func runtimeCapability(version, versionReason string, state *IntegrationState) adapter.Capability {
+func runtimeCapability(version, versionReason string, state *IntegrationState, lastHookEvent *time.Time) adapter.Capability {
 	capability := adapter.Capability{
 		Name:           "hook:runtime",
 		ProductVersion: version,
@@ -213,10 +221,10 @@ func runtimeCapability(version, versionReason string, state *IntegrationState) a
 	case state != nil && !state.Enabled:
 		capability.State = adapter.CapabilityUnsupported
 		capability.Reason = "integrations.cursor.enabled=false，Hook 不会执行"
-	case state != nil && state.LastHookEventAt != nil:
+	case lastHookEvent != nil:
 		capability.State = adapter.CapabilitySupported
 		capability.Actions = []string{"observe"}
-		capability.Reason = "已收到 Cursor hook 事件（" + state.LastHookEventAt.UTC().Format(time.RFC3339) + "）"
+		capability.Reason = "已收到 Cursor hook 事件（" + lastHookEvent.UTC().Format(time.RFC3339) + "）"
 	default:
 		// 尚未收到首个真实事件：原生能力已声明，但不把安装成功当作已生效。
 		capability.State = adapter.CapabilityPendingReview

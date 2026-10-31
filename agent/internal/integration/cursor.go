@@ -30,6 +30,10 @@ type CursorSettings struct {
 	// installed product_version from it instead of probing cursor-agent on the
 	// synchronous path.
 	StatePath string
+	// EvidencePath is the hook runtime evidence file in the event spool
+	// directory. It is the capability fallback when the state file cannot be
+	// updated by the user-level hook process.
+	EvidencePath string
 }
 
 // DefaultCursorSettings matches config defaults when an adapter is used
@@ -43,6 +47,10 @@ func DefaultCursorSettings() CursorSettings {
 	}
 }
 
+// cursorDetectVersion 是版本探测的注入点：回归测试可以模拟探测失败，而无需
+// 依赖宿主机是否存在 Cursor.app。生产路径始终使用 cursor.DetectVersion。
+var cursorDetectVersion = cursor.DetectVersion
+
 // Cursor adapts Cursor discovery, hook installation and the synchronous hook
 // handler to the generic seam.
 type Cursor struct {
@@ -52,6 +60,12 @@ type Cursor struct {
 }
 
 func NewCursor() *Cursor { return &Cursor{settings: DefaultCursorSettings()} }
+
+// EvidencePathForSpool resolves the hook runtime evidence file that lives next
+// to the event spool. Empty spool path yields an empty evidence path.
+func EvidencePathForSpool(spoolPath string) string {
+	return cursor.EvidencePathFor(spoolPath)
+}
 
 // Configure replaces the adapter settings. Callers must do this before
 // Install/HandleHook; HookHandler and HookGate read the value concurrently.
@@ -108,8 +122,11 @@ func (*Cursor) InstanceID(home string) string { return cursor.CursorInstanceID(h
 
 // Capabilities reads the recorded install state (scope/enabled/version/integrity)
 // from the Axivow-owned marker instead of probing cursor-agent on every report.
+// hook:runtime falls back to the spool-directory evidence file when the state
+// file has no event timestamp.
 func (c *Cursor) Capabilities(home string) []adapter.Capability {
-	return cursor.CapabilitiesFor(home, c.Settings().StatePath)
+	settings := c.Settings()
+	return cursor.CapabilitiesFor(home, settings.StatePath, settings.EvidencePath)
 }
 
 func (*Cursor) Discover(ctx context.Context, home string, workspaces []string) inventory.Snapshot {
@@ -134,7 +151,7 @@ func (c *Cursor) Install(opts InstallOptions) error {
 	settings := c.Settings()
 	// previousState 内部已按显式诊断处理读取错误。
 	previous, _ := c.previousState(opts.ProductStatePath)
-	version, versionReason := cursor.DetectVersion(opts.Home)
+	version, versionReason := cursorDetectVersion(opts.Home)
 
 	if !settings.Enabled {
 		reason := "integrations.cursor.enabled=false，未安装任何 hooks"
@@ -171,14 +188,22 @@ func (c *Cursor) Install(opts InstallOptions) error {
 	}
 
 	// 上一次安装记录的文件在本轮不再属于 scope 时必须清理，避免 scope 从
-	// both 切到 project 后用户级 Hook 仍然执行。
+	// both 切到 project 后用户级 Hook 仍然执行。清理失败必须进入安装结果，
+	// 不能静默吞掉后仍报告干净的安装。
+	var errs []error
 	if previous != nil {
 		if previous.UserPath != "" && !scopeIncludesUser(settings.Scope) {
-			_ = cursor.UninstallHooks(previous.UserPath)
+			if err := cursor.UninstallHooks(previous.UserPath, previous.CreatedPaths...); err != nil {
+				fmt.Fprintf(os.Stderr, "Axivow：清理旧 Cursor 用户级 hooks %s 失败：%v\n", previous.UserPath, err)
+				errs = append(errs, fmt.Errorf("清理 %s: %w", previous.UserPath, err))
+			}
 		}
 		for _, project := range previous.Projects {
 			if !containsString(resolved, project.Root) {
-				_ = cursor.UninstallHooks(project.Path)
+				if err := cursor.UninstallHooks(project.Path, previous.CreatedPaths...); err != nil {
+					fmt.Fprintf(os.Stderr, "Axivow：清理旧 Cursor 项目级 hooks %s 失败：%v\n", project.Path, err)
+					errs = append(errs, fmt.Errorf("清理 %s: %w", project.Path, err))
+				}
 			}
 		}
 	}
@@ -188,14 +213,20 @@ func (c *Cursor) Install(opts InstallOptions) error {
 	state.Enabled = true
 	state.FailClosed = settings.FailClosed
 	state.Skipped = cursor.SkippedRoots(roots)
+	if previous != nil {
+		// 重复安装时文件已存在，InstallHooksRecording 不会再报告“新建”；沿用上一轮
+		// 记录的创建路径，保证之后卸载仍能安全删除本安装器建的空文件/目录。
+		state.CreatedPaths = append(state.CreatedPaths, previous.CreatedPaths...)
+	}
 
-	var errs []error
 	var written []string
 	if scopeIncludesUser(settings.Scope) {
-		if err := cursor.InstallHooks(userPath, opts.ExePath, opts.AxivowConfigPath, hookOpts(cursor.HookScopeUser)); err != nil {
+		created, err := cursor.InstallHooksRecording(userPath, opts.ExePath, opts.AxivowConfigPath, hookOpts(cursor.HookScopeUser))
+		if err != nil {
 			errs = append(errs, err)
 		} else {
 			state.UserPath = userPath
+			state.CreatedPaths = append(state.CreatedPaths, created...)
 			written = append(written, userPath)
 		}
 	}
@@ -203,15 +234,18 @@ func (c *Cursor) Install(opts InstallOptions) error {
 		for _, root := range resolved {
 			path := cursor.ProjectHooksPath(root)
 			tracked := cursor.GitTracked(root)
-			if err := cursor.InstallHooks(path, opts.ExePath, opts.AxivowConfigPath, hookOpts(cursor.HookScopeProject)); err != nil {
+			created, err := cursor.InstallHooksRecording(path, opts.ExePath, opts.AxivowConfigPath, hookOpts(cursor.HookScopeProject))
+			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", path, err))
 				continue
 			}
+			state.CreatedPaths = append(state.CreatedPaths, created...)
 			state.Projects = append(state.Projects, cursor.ProjectState{Root: root, Path: path, GitTracked: tracked})
 			state.GitTracked = mergeGitTracked(state.GitTracked, tracked)
 			written = append(written, path)
 		}
 	}
+	state.CreatedPaths = dedupeStrings(state.CreatedPaths)
 	if scopeIncludesUser(settings.Scope) || scopeIncludesProject(settings.Scope) {
 		state.HooksHash = cursor.ExpectedHooksHash(opts.ExePath, opts.AxivowConfigPath, hookOpts(cursor.HookScopeProject))
 	}
@@ -258,6 +292,7 @@ func skippedState(previous *cursor.IntegrationState, settings CursorSettings, ve
 	state.Skipped = previous.Skipped
 	state.GitTracked = previous.GitTracked
 	state.HooksHash = previous.HooksHash
+	state.CreatedPaths = previous.CreatedPaths
 	if version == "" {
 		// 探测失败：保留上一轮版本，避免 HookGate 永久拒绝。
 		state.ProductVersion = previous.ProductVersion
@@ -267,13 +302,16 @@ func skippedState(previous *cursor.IntegrationState, settings CursorSettings, ve
 
 // Uninstall removes only Axivow-owned hooks entries recorded by Install. When
 // the state file is missing it falls back to the user-level path and the
-// configured workspace roots. Project directories that no longer exist are
+// configured workspace roots, but never deletes files or directories it cannot
+// prove this installer created. Project directories that no longer exist are
 // skipped with a diagnostic.
 func (c *Cursor) Uninstall(opts UninstallOptions) error {
 	settings := c.Settings()
 	state, stateErr := cursor.ReadIntegrationState(opts.ProductStatePath)
 	var paths []string
+	var createdPaths []string
 	if state != nil {
+		createdPaths = state.CreatedPaths
 		if state.UserPath != "" {
 			paths = append(paths, state.UserPath)
 		} else if scopeIncludesUser(state.Scope) {
@@ -300,7 +338,7 @@ func (c *Cursor) Uninstall(opts UninstallOptions) error {
 			fmt.Fprintf(os.Stderr, "Axivow：跳过已不存在的 Cursor hooks 路径 %s\n", path)
 			continue
 		}
-		if err := cursor.UninstallHooks(path); err != nil {
+		if err := cursor.UninstallHooks(path, createdPaths...); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", path, err))
 		}
 	}
@@ -323,6 +361,7 @@ func (c *Cursor) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Po
 	return cursor.HandleHookWithOptions(stdin, stdout, policy, spoolPath, instanceID, cursor.RuntimeOptions{
 		RedactAllowUpdatedInput: settings.RedactAllowUpdatedInput,
 		StatePath:               settings.StatePath,
+		EvidencePath:            settings.EvidencePath,
 	})
 }
 

@@ -81,7 +81,7 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 			userConfig := filepath.Join(home, ".axivow", "agent.yaml")
 			for _, agentAdapter := range a.adapterList() {
 				productID := agentAdapter.Descriptor().ID
-				paths := agentAdapter.Paths(home, filepath.Join(home, ".axivow"))
+				paths := agentAdapter.Paths(home, a.integrationStateDir(home))
 				if err := agentAdapter.Uninstall(integration.UninstallOptions{
 					Home:             home,
 					ExePath:          exe,
@@ -196,6 +196,16 @@ var errUnknownKillProduct = errors.New("未知的 Agent 产品")
 
 // errSessionProductMismatch 表示控制命令指定的产品与会话记录的产品不一致。
 var errSessionProductMismatch = errors.New("会话记录产品与命令产品不一致")
+
+// integrationStateDir 决定产品集成状态的目录。配置了 policy_cache_file 时与
+// CLI 安装/卸载一致使用其所在目录（守护进程与 root 安装写的是同一处）；否则
+// 退回用户 home 下的 .axivow。
+func (a *App) integrationStateDir(home string) string {
+	if cachePath := a.config.PolicyCachePath(); cachePath != "" {
+		return filepath.Dir(cachePath)
+	}
+	return filepath.Join(home, ".axivow")
+}
 
 // commandProduct 读取控制命令的可选 product 参数。缺省时返回空串，由调用方决定
 // 回退到内置产品列表或会话记录中的产品。

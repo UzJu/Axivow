@@ -106,22 +106,31 @@ func isAxivowHookCommand(command string) bool {
 // 用户条目、未知字段和 version。损坏 JSON 或不受支持的 version 返回错误且
 // 不触碰原文件。
 func InstallHooks(path, exePath, configPath string, opts HookOptions) error {
+	_, err := InstallHooksRecording(path, exePath, configPath, opts)
+	return err
+}
+
+// InstallHooksRecording 与 InstallHooks 相同，并返回本次调用新建的路径
+// （hooks.json 文件及其 .cursor 目录），供集成状态记录与卸载时安全清理。
+func InstallHooksRecording(path, exePath, configPath string, opts HookOptions) ([]string, error) {
 	if strings.TrimSpace(path) == "" {
-		return errors.New("Cursor hooks.json 路径不能为空")
+		return nil, errors.New("Cursor hooks.json 路径不能为空")
 	}
 	if strings.TrimSpace(exePath) == "" || strings.TrimSpace(configPath) == "" {
-		return errors.New("Cursor Hook 命令缺少可执行文件或配置路径，拒绝写入无效命令")
+		return nil, errors.New("Cursor Hook 命令缺少可执行文件或配置路径，拒绝写入无效命令")
 	}
 	switch opts.Scope {
 	case "", HookScopeProject, HookScopeUser:
 	default:
-		return fmt.Errorf("未知 Cursor Hook 安装层级 %q", opts.Scope)
+		return nil, fmt.Errorf("未知 Cursor Hook 安装层级 %q", opts.Scope)
 	}
 	timeout := opts.TimeoutSeconds
 	if timeout <= 0 {
 		timeout = defaultHookTimeout
 	}
-	return installfile.Update(path, func(original []byte) ([]byte, error) {
+	fileExisted := pathExists(path)
+	dirExisted := pathExists(filepath.Dir(path))
+	err := installfile.Update(path, func(original []byte) ([]byte, error) {
 		root, hooks, err := parseHooksDocument(original)
 		if err != nil {
 			return nil, err
@@ -147,11 +156,28 @@ func InstallHooks(path, exePath, configPath string, opts HookOptions) error {
 		}
 		return marshalHooksDocument(root, hooks)
 	})
+	if err != nil {
+		return nil, err
+	}
+	created := make([]string, 0, 2)
+	if !fileExisted {
+		created = append(created, path)
+	}
+	if !dirExisted {
+		created = append(created, filepath.Dir(path))
+	}
+	return created, nil
 }
 
-// UninstallHooks 删除所有带所有权标记的条目，保留用户条目与其他事件。若文件
-// 最终只剩 version，则删除该文件；因此变空的 .cursor 目录也会被清理。
-func UninstallHooks(path string) error {
+func pathExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// UninstallHooks 删除所有带所有权标记的条目，保留用户条目与其他事件。createdPaths
+// 是安装时记录的本安装器新建路径：只有这些路径上“仅剩 version”的文件与变空的
+// 目录才会被删除，用户预存的 hooks.json 与 .cursor 目录一律保留。
+func UninstallHooks(path string, createdPaths ...string) error {
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}
@@ -193,8 +219,19 @@ func UninstallHooks(path string) error {
 	if !removed {
 		return nil
 	}
-	removeFileIfOnlyVersion(path)
+	removeFileIfOnlyVersion(path, ownedPathSet(createdPaths))
 	return nil
+}
+
+func ownedPathSet(paths []string) map[string]bool {
+	owned := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		if strings.TrimSpace(path) == "" {
+			continue
+		}
+		owned[filepath.Clean(path)] = true
+	}
+	return owned
 }
 
 // parseHooksDocument 解析顶层对象与 hooks 映射。BOM 被剥离；version 必须为 1。
@@ -327,8 +364,13 @@ func isOwnedRawEntry(raw json.RawMessage) bool {
 }
 
 // removeFileIfOnlyVersion 删除卸载后只剩 version 的 hooks.json，并在 .cursor
-// 目录因此变空时删除该目录。目录非空时 os.Remove 失败并被忽略。
-func removeFileIfOnlyVersion(path string) {
+// 目录因此变空时删除该目录。只有安装时记录为“本安装器新建”的路径才会被删除：
+// 用户预存的仅 version 文件即使不再包含自有条目也保留。目录非空时 os.Remove
+// 失败是预期情况。
+func removeFileIfOnlyVersion(path string, owned map[string]bool) {
+	if !owned[filepath.Clean(path)] {
+		return
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return
@@ -344,5 +386,8 @@ func removeFileIfOnlyVersion(path string) {
 	if err := os.Remove(path); err != nil {
 		return
 	}
-	_ = os.Remove(filepath.Dir(path))
+	dir := filepath.Dir(path)
+	if owned[filepath.Clean(dir)] {
+		_ = os.Remove(dir)
+	}
 }

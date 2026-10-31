@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
@@ -218,6 +219,35 @@ func TestCapabilitiesRuntimeFlipsAfterHookEvent(t *testing.T) {
 	}
 	runtimeCap = requireCapability(t, Capabilities(home), "hook:runtime")
 	requireState(t, runtimeCap, adapter.CapabilitySupported)
+}
+
+// TestCapabilitiesRuntimeUsesEvidenceFallback：状态文件由 root 安装者写入而
+// 无法被 Hook 进程改写时，spool 同目录的证据文件必须让 hook:runtime 脱离
+// pending_review。
+func TestCapabilitiesRuntimeUsesEvidenceFallback(t *testing.T) {
+	fakeCursorAgent(t, "3.0.0")
+	home := t.TempDir()
+	state := NewIntegrationState("3.0.0")
+	state.Enabled = true
+	state.Scope = "user"
+	state.UserPath = HooksPath(home)
+	statePath := writeTestState(t, home, state)
+
+	evidencePath := EvidencePathFor(filepath.Join(t.TempDir(), "events.jsonl"))
+	if err := RecordHookEvidence(evidencePath, time.Now().UTC()); err != nil {
+		t.Fatalf("RecordHookEvidence: %v", err)
+	}
+
+	caps := CapabilitiesFor(home, statePath, evidencePath)
+	runtimeCap := requireCapability(t, caps, "hook:runtime")
+	requireState(t, runtimeCap, adapter.CapabilitySupported)
+	if !strings.Contains(runtimeCap.Reason, "已收到 Cursor hook 事件") {
+		t.Fatalf("hook:runtime reason = %q", runtimeCap.Reason)
+	}
+
+	// 没有证据路径时仍按 pending_review 上报，不得凭空猜测。
+	runtimeCap = requireCapability(t, CapabilitiesFor(home, statePath, ""), "hook:runtime")
+	requireState(t, runtimeCap, adapter.CapabilityPendingReview)
 }
 
 func TestCapabilitiesIntegrityFourStates(t *testing.T) {

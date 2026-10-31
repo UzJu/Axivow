@@ -8,13 +8,11 @@ package cursor
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -36,25 +34,7 @@ const (
 	coverageGapEventName    = "AxivowCoverageGap"
 	policyDecisionEventName = "AxivowPolicyDecision"
 	dlpMetadataField        = "_axivow_dlp"
-
-	// 去重文件与 spool 同目录；同一原生事件被用户级/项目级/企业级 Hook 重复
-	// 触发时只记录一次，TTL 后再出现则视为新事件。
-	dedupeFileName    = "cursor-dedupe.jsonl"
-	dedupeLockWait    = 250 * time.Millisecond
-	dedupeLockStale   = 5 * time.Second
-	dedupeLockRetry   = 5 * time.Millisecond
-	maxDedupeEntries  = 256
-	dedupeKeyHashSize = 32
 )
-
-// dedupeTTL 是去重窗口。定义为变量，测试可在不等待 10 秒的情况下验证过期行为。
-var dedupeTTL = 10 * time.Second
-
-// dedupeEntry 是 cursor-dedupe.jsonl 的一行。
-type dedupeEntry struct {
-	Key        string    `json:"key"`
-	ObservedAt time.Time `json:"observed_at"`
-}
 
 // RuntimeOptions 携带由 Agent YAML 控制、影响同步决策输出的运行时开关。
 // 零值等价于默认行为（允许 preToolUse 改写）；调用方必须显式传入配置值。
@@ -66,6 +46,9 @@ type RuntimeOptions struct {
 	// StatePath 是 Axivow 自有的 cursor-integration.json。处理事件成功后在该
 	// 文件记录 last_hook_event_at；为空时不写。
 	StatePath string
+	// EvidencePath 是 spool 同目录的 cursor-hook-evidence.json。状态文件可能由
+	// root 安装者写入、普通用户 Hook 进程不可写，证据文件是能力上报的回退来源。
+	EvidencePath string
 }
 
 // hookEventEvidenceInterval 限制 last_hook_event_at 的落盘频率，避免每个 Hook
@@ -119,204 +102,62 @@ func HandleHookWithOptions(stdin io.Reader, stdout io.Writer, p runtime.Policy, 
 		}
 	}
 	// 事件已被成功解析并处理：记录运行证据，供 hook:runtime 从 pending_review
-	// 转为 supported。证据写失败只影响能力状态，不影响本次决策或 Hook 退出码。
-	recordHookEventAt(opts.StatePath)
+	// 转为 supported。证据写失败只影响能力状态，不影响本次决策或 Hook 退出码，
+	// 但必须留下诊断而不是静默。
+	recordHookEventEvidence(spoolPath, opts, agentInstanceID)
 	return writeDecisionWithOptions(stdout, event, decision, redacted, opts.RedactAllowUpdatedInput)
 }
 
-// recordHookEventAt 在状态锁内更新 last_hook_event_at。状态文件缺失或损坏时
-// 保持原样（不创建、不覆盖安装记录）；同一分钟内不重复落盘。
-func recordHookEventAt(statePath string) {
-	if statePath == "" {
-		return
-	}
+// recordHookEventEvidence 把“已成功处理事件”的证据写入安装状态文件（若可写）与
+// spool 同目录的证据文件。状态写入失败只打印诊断，由证据文件兜底；两条通道都
+// 失败时记录覆盖缺口，避免 hook:runtime 永久停在 pending_review 且无迹可查。
+func recordHookEventEvidence(spoolPath string, opts RuntimeOptions, agentInstanceID string) {
 	now := time.Now().UTC()
-	_ = UpdateIntegrationState(statePath, func(state *IntegrationState) bool {
-		if state.LastHookEventAt != nil && now.Sub(*state.LastHookEventAt) < hookEventEvidenceInterval {
-			return false
-		}
-		state.LastHookEventAt = &now
-		return true
-	})
-}
-
-// dedupeKey 用原生事件身份构造去重键：conversation_id、generation_id、
-// hook_event_name、tool_use_id/tool_call_id。缺少工具 ID 的事件（21 个事件里
-// 大多数如此）必须并入载荷判别字段，否则同一 generation 内的不同操作会被合并；
-// workspaceOpen 等没有会话/生成 ID 的事件再用合成会话键与稳定字段拼装，避免把
-// 不同工作区的事件合并。
-func dedupeKey(e HookEvent) string {
-	parts := []string{
-		e.ConversationID,
-		e.GenerationID,
-		e.HookEventName,
-		e.ToolUseID,
-		e.ToolCallID,
-	}
-	if e.ConversationID == "" && e.GenerationID == "" {
-		sessionID, _ := sessionIdentity(e)
-		parts = append(parts,
-			sessionID, e.Cwd, e.FilePath,
-			strings.Join(e.WorkspaceRoots, ","), e.ToolName, e.Command,
-		)
-	}
-	if e.ToolUseID == "" && e.ToolCallID == "" {
-		parts = append(parts,
-			e.Command, e.FilePath, e.ToolName, toolInputHash(e.ToolInput),
-		)
-	}
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
-	return hex.EncodeToString(sum[:dedupeKeyHashSize])
-}
-
-// toolInputHash 对 tool_input 做规范化哈希：解析为通用值后重新编码（对象键
-// 有序），避免 JSON 空白或键顺序差异把同一操作拆成两条。空值返回空串；无法
-// 解析的载荷退回原文哈希，保守地保留区分能力。
-func toolInputHash(raw json.RawMessage) string {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || string(trimmed) == "null" {
-		return ""
-	}
-	var value any
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	if err := dec.Decode(&value); err != nil {
-		sum := sha256.Sum256(trimmed)
-		return hex.EncodeToString(sum[:])
-	}
-	canonical, err := json.Marshal(value)
-	if err != nil {
-		sum := sha256.Sum256(trimmed)
-		return hex.EncodeToString(sum[:])
-	}
-	sum := sha256.Sum256(canonical)
-	return hex.EncodeToString(sum[:])
-}
-
-// claimEvent 在 dedupeTTL 内对同一去重键只放行一次。去重文件与 spool 同目录，
-// 独占 lock 文件串行化并发 Hook 进程；条目数有界，过期条目在每次写入时清理。
-func claimEvent(spoolPath, key string) (bool, error) {
-	if spoolPath == "" || key == "" {
-		return true, nil
-	}
-	dir := filepath.Dir(spoolPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return false, err
-	}
-	path := filepath.Join(dir, dedupeFileName)
-	release, err := acquireFileLock(path + ".lock")
-	if err != nil {
-		return false, err
-	}
-	defer release()
-
-	entries, err := readDedupeEntries(path)
-	if err != nil {
-		return false, err
-	}
-	now := time.Now().UTC()
-	kept := make([]dedupeEntry, 0, len(entries)+1)
-	seen := false
-	for _, entry := range entries {
-		if now.Sub(entry.ObservedAt) > dedupeTTL {
-			continue
-		}
-		if entry.Key == key {
-			seen = true
-		}
-		kept = append(kept, entry)
-	}
-	if !seen {
-		kept = append(kept, dedupeEntry{Key: key, ObservedAt: now})
-		if len(kept) > maxDedupeEntries {
-			kept = kept[len(kept)-maxDedupeEntries:]
-		}
-	}
-	// 命中时也回写，顺带清理过期条目，避免文件无限增长。
-	if err := writeDedupeEntries(path, kept); err != nil {
-		return false, err
-	}
-	return !seen, nil
-}
-
-// acquireFileLock 用 O_EXCL 独占创建 lock 文件，跨平台可用；去重文件与集成
-// 状态文件的读-改-写共用。超时返回错误，由调用方决定记录还是不记录；陈旧锁
-// （进程崩溃遗留）超过 5 秒会被清理。
-func acquireFileLock(path string) (func(), error) {
-	deadline := time.Now().Add(dedupeLockWait)
-	for {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_ = f.Close()
-			return func() { _ = os.Remove(path) }, nil
-		}
-		if !os.IsExist(err) {
-			return nil, err
-		}
-		// 先检查 deadline，避免陈旧锁清理分支 continue 后绕过超时判断形成忙循环。
-		if time.Now().After(deadline) {
-			return nil, errors.New("Cursor 去重锁等待超时")
-		}
-		if info, statErr := os.Stat(path); statErr == nil && time.Since(info.ModTime()) > dedupeLockStale {
-			_ = os.Remove(path)
-			continue
-		}
-		time.Sleep(dedupeLockRetry)
-	}
-}
-
-func readDedupeEntries(path string) ([]dedupeEntry, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	lines := strings.Split(string(data), "\n")
-	entries := make([]dedupeEntry, 0, len(lines))
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		var entry dedupeEntry
-		if err := json.Unmarshal([]byte(line), &entry); err != nil || entry.Key == "" {
-			// 去重是辅助机制：损坏的行跳过，不影响 Hook 的正常决策。
-			continue
-		}
-		entries = append(entries, entry)
-	}
-	return entries, nil
-}
-
-func writeDedupeEntries(path string, entries []dedupeEntry) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".cursor-dedupe-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	for _, entry := range entries {
-		line, err := json.Marshal(entry)
+	stateOK := false
+	if opts.StatePath != "" {
+		err := UpdateIntegrationState(opts.StatePath, func(state *IntegrationState) bool {
+			if state.LastHookEventAt != nil && now.Sub(*state.LastHookEventAt) < hookEventEvidenceInterval {
+				return false
+			}
+			state.LastHookEventAt = &now
+			return true
+		})
 		if err != nil {
-			tmp.Close()
-			return err
-		}
-		if _, err := tmp.Write(append(line, '\n')); err != nil {
-			tmp.Close()
-			return err
+			fmt.Fprintf(os.Stderr, "Axivow Cursor：写入 last_hook_event_at 失败：%v\n", err)
+		} else {
+			stateOK = true
 		}
 	}
-	if err := tmp.Close(); err != nil {
-		return err
+	evidenceOK := false
+	if opts.EvidencePath != "" {
+		if err := RecordHookEvidence(opts.EvidencePath, now); err != nil {
+			fmt.Fprintf(os.Stderr, "Axivow Cursor：写入 hook 运行证据失败：%v\n", err)
+		} else {
+			evidenceOK = true
+		}
 	}
-	return os.Rename(tmpName, path)
+	if (opts.StatePath != "" || opts.EvidencePath != "") && !stateOK && !evidenceOK {
+		recordCoverageGap(spoolPath, "hook 运行证据写入失败", errors.New("状态文件与证据文件均不可写"), agentInstanceID)
+	}
+}
+
+// stripUserEmail 从原始载荷中移除 user_email。契约要求不采集、不记录该字段；
+// 解析失败时原样返回，调用方的 DLP 解析会自行处理。已知字段之外的内容（包括
+// 未知顶层字段）保持不变。
+func stripUserEmail(raw []byte) []byte {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return raw
+	}
+	if _, ok := fields["user_email"]; !ok {
+		return raw
+	}
+	delete(fields, "user_email")
+	stripped, err := json.Marshal(fields)
+	if err != nil {
+		return raw
+	}
+	return stripped
 }
 
 // recordHookEvents 把一个观测事件和（命中规则时的）策略决定写入 spool。
@@ -338,8 +179,9 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 
 	// Raw 必须来自原始 stdin 字节：重新 marshal HookEvent 会丢失 Extra 等未声明
 	// 字段。ScrubJSONWith 与 claudecode/codex 使用同一 DLP 入口；BOM 在解析前
-	// 已剥离，这里同样剥离后再脱敏。
-	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), bytes.TrimPrefix(raw, utf8BOM))
+	// 已剥离，这里同样剥离后再脱敏。契约明确不采集 user_email，因此在进入 DLP
+	// 之前先从 Raw 中显式剔除该字段。
+	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), stripUserEmail(bytes.TrimPrefix(raw, utf8BOM)))
 	if !ok {
 		coverage = append(coverage, runtime.FieldCoverage{
 			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以杜绝凭证泄漏",

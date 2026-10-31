@@ -229,6 +229,9 @@ type IntegrationState struct {
 	Skipped        []SkippedRoot  `json:"skipped"`
 	HooksHash      string         `json:"hooks_hash"`
 	GitTracked     string         `json:"git_tracked"`
+	// CreatedPaths 记录安装器新建的 hooks.json 与其 .cursor 目录。卸载只删除这些
+	// 路径上变空的文件/目录，用户预存的配置不会被当成 Axivow 产物清理。
+	CreatedPaths []string `json:"created_paths,omitempty"`
 	// Integrity 是写入状态时的完整性快照；能力上报会重新校验当前文件。
 	Integrity string `json:"integrity,omitempty"`
 	// LastHookEventAt 在 HandleHook 首次（随后每分钟至多一次）成功处理事件后

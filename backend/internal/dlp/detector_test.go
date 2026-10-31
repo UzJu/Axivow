@@ -180,7 +180,7 @@ func TestRenderParseRoundTrip(t *testing.T) {
 		{ID: "deny-api-keys", Priority: 200, Event: "PreToolUse", Field: "tool_input", Detector: "secret.api_key", Action: "deny"},
 		{ID: "mask-emails", Priority: 100, Event: "UserPromptSubmit", Field: "prompt", Detector: "pii.email", Action: "deny"},
 	}
-	text, err := RenderPolicyYAML("sensitive-protection", ModeObserve, merged, rules)
+	text, err := RenderPolicyYAML("sensitive-protection", ModeObserve, nil, merged, rules)
 	if err != nil {
 		t.Fatalf("RenderPolicyYAML: %v", err)
 	}
@@ -204,15 +204,54 @@ func TestRenderParseRoundTrip(t *testing.T) {
 		t.Fatalf("检测器未按分类排序:\n%s", text)
 	}
 
-	mode, detectors, parsedRules, err := ParsePolicyConfig(text)
+	mode, products, detectors, parsedRules, err := ParsePolicyConfig(text)
 	if err != nil {
 		t.Fatalf("ParsePolicyConfig: %v", err)
 	}
 	if mode != ModeObserve {
 		t.Fatalf("mode = %q，期望 observe", mode)
 	}
+	if products != nil {
+		t.Fatalf("未声明 scope 时 products = %v，期望 nil", products)
+	}
 	if !reflect.DeepEqual(detectors, merged) {
 		t.Fatalf("检测器往返不一致:\n got %+v\nwant %+v", detectors, merged)
+	}
+	if !reflect.DeepEqual(parsedRules, rules) {
+		t.Fatalf("规则往返不一致:\n got %+v\nwant %+v", parsedRules, rules)
+	}
+}
+
+// TestRenderScopedRedactRoundTrip：产品专有的可改写控制点只有在
+// spec.scope.products 显式声明时才能渲染为 redact，且 scope 能读回。
+func TestRenderScopedRedactRoundTrip(t *testing.T) {
+	merged, err := MergeBuiltins(nil)
+	if err != nil {
+		t.Fatalf("MergeBuiltins: %v", err)
+	}
+	rules := []Rule{{
+		ID: "cursor-redact", Priority: 100, Event: "preToolUse",
+		Field: "tool_input.command", Detector: "secret.api_key",
+		Action: ActionRedact, Replacement: "[redacted]",
+	}}
+	text, err := RenderPolicyYAML("cursor-protection", ModeBlock, []string{"cursor"}, merged, rules)
+	if err != nil {
+		t.Fatalf("RenderPolicyYAML(cursor redact): %v", err)
+	}
+	for _, want := range []string{"scope:", "products:", "- cursor", "action: redact"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("渲染 YAML 缺少 %q:\n%s", want, text)
+		}
+	}
+	if _, err := RenderPolicyYAML("cursor-protection", ModeBlock, nil, merged, rules); err == nil {
+		t.Fatal("未声明 scope.products 的 cursor redact 必须被拒绝")
+	}
+	mode, products, _, parsedRules, err := ParsePolicyConfig(text)
+	if err != nil {
+		t.Fatalf("ParsePolicyConfig: %v", err)
+	}
+	if mode != ModeBlock || !reflect.DeepEqual(products, []string{"cursor"}) {
+		t.Fatalf("读回 mode/products = (%q, %v)，期望 (block, [cursor])", mode, products)
 	}
 	if !reflect.DeepEqual(parsedRules, rules) {
 		t.Fatalf("规则往返不一致:\n got %+v\nwant %+v", parsedRules, rules)
@@ -225,10 +264,10 @@ func TestRenderRequiresValidConfig(t *testing.T) {
 		t.Fatalf("MergeBuiltins: %v", err)
 	}
 	badRules := []Rule{{ID: "a", Event: "NotAnEvent", Detector: "pii.email", Action: "deny"}}
-	if _, err := RenderPolicyYAML("x", ModeObserve, merged, badRules); err == nil {
+	if _, err := RenderPolicyYAML("x", ModeObserve, nil, merged, badRules); err == nil {
 		t.Fatal("渲染非法规则应失败")
 	}
-	if _, err := RenderPolicyYAML("x", "audit", merged, nil); err == nil {
+	if _, err := RenderPolicyYAML("x", "audit", nil, merged, nil); err == nil {
 		t.Fatal("渲染非法 mode 应失败")
 	}
 }
@@ -238,7 +277,7 @@ func TestParsePolicyConfigRejectsWrongDocument(t *testing.T) {
 		"apiVersion: other/v1\nkind: RuntimePolicy\nspec:\n  mode: observe\n",
 		"apiVersion: axivow/v1\nkind: Other\nspec:\n  mode: observe\n",
 	} {
-		if _, _, _, err := ParsePolicyConfig(text); err == nil {
+		if _, _, _, _, err := ParsePolicyConfig(text); err == nil {
 			t.Fatalf("应拒绝文档: %s", text)
 		}
 	}

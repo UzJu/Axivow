@@ -146,7 +146,58 @@ func TestRollbackPolicyMissingRevision(t *testing.T) {
 	}
 }
 
+// TestRollbackPolicyReadsScopedProducts proves rollback validation reads
+// spec.scope.products back from the stored YAML: a product-specific rewrite
+// control point stays valid only when its products were declared.
+func TestRollbackPolicyReadsScopedProducts(t *testing.T) {
+	sensitiveYAML := func(scope string) string {
+		return `apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: sensitive
+spec:
+  mode: block
+` + scope + `  detectors:
+    - category: custom.token
+      pattern: 'tok_[a-z0-9]+'
+      validator: none
+      enabled: true
+  rules:
+    - id: cursor-redact
+      priority: 100
+      when:
+        event: preToolUse
+        field: tool_input.command
+        detector: custom.token
+      then:
+        action: redact
+        replacement: '[redacted]'
+`
+	}
+	scoped := sensitiveYAML("  scope:\n    products: [cursor]\n")
+	unscoped := sensitiveYAML("")
+	store := &fakePolicyStore{
+		pol: policy.Policy{ID: "p1", Category: policy.CategorySensitiveData},
+		revisions: map[int]policy.Revision{
+			1: {Revision: 1, PolicyYAML: scoped},
+			2: {Revision: 2, PolicyYAML: unscoped},
+		},
+	}
+	s := &server{policies: store}
+	rec := httptest.NewRecorder()
+	s.handleRollbackPolicy(rec, rollbackTestRequest(1))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("scoped redact 回滚 status = %d，期望 202: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	s.handleRollbackPolicy(rec, rollbackTestRequest(2))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("无 products 的 cursor redact 回滚 status = %d，期望 400: %s", rec.Code, rec.Body.String())
+	}
+}
+
 // TestRollbackPolicyUsesSensitiveValidator proves rollback picks the validator
+
 // matching the policy category: sensitive DLP policies may contain redact rules
 // that the generic RuntimePolicy validator intentionally rejects.
 func TestRollbackPolicyUsesSensitiveValidator(t *testing.T) {

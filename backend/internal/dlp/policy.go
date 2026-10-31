@@ -259,7 +259,7 @@ func ValidateRuleEvents(mode string, products []string, rules []Rule) error {
 			continue
 		}
 		if !redactableEventForScope(r.Event, products) {
-			return fmt.Errorf("规则 %s 的改写仅支持已验证的可改写控制点", r.ID)
+			return fmt.Errorf("规则 %s 的改写只支持已验证的可改写控制点；产品专有事件必须在 spec.scope.products 中显式声明", r.ID)
 		}
 		if r.Field != "" && !strings.HasPrefix(r.Field, "tool_input") {
 			return fmt.Errorf("规则 %s 的改写字段 %s 必须以 tool_input 开头", r.ID, r.Field)
@@ -312,6 +312,10 @@ type renderedRule struct {
 	} `yaml:"then"`
 }
 
+type renderedScope struct {
+	Products []string `yaml:"products"`
+}
+
 type renderedPolicy struct {
 	APIVersion string `yaml:"apiVersion"`
 	Kind       string `yaml:"kind"`
@@ -320,6 +324,7 @@ type renderedPolicy struct {
 	} `yaml:"metadata"`
 	Spec struct {
 		Mode        string         `yaml:"mode"`
+		Scope       *renderedScope `yaml:"scope,omitempty"`
 		FailureMode string         `yaml:"failureMode"`
 		Detectors   []Detector     `yaml:"detectors"`
 		Rules       []renderedRule `yaml:"rules"`
@@ -327,14 +332,16 @@ type renderedPolicy struct {
 }
 
 // RenderPolicyYAML 生成规范化策略 YAML：2 空格缩进、检测器按分类排序、规则保持顺序。
-func RenderPolicyYAML(name, mode string, detectors []Detector, rules []Rule) (string, error) {
+// products 对应 spec.scope.products；为空时不渲染 scope（适用于所有产品）。
+func RenderPolicyYAML(name, mode string, products []string, detectors []Detector, rules []Rule) (string, error) {
 	if mode != ModeObserve && mode != ModeBlock {
 		return "", errors.New("mode 必须是 observe 或 block")
 	}
 	if err := ValidateDetectors(detectors); err != nil {
 		return "", err
 	}
-	if err := ValidateConfig(mode, nil, detectors, rules); err != nil {
+	products = normalizeProducts(products)
+	if err := ValidateConfig(mode, products, detectors, rules); err != nil {
 		return "", err
 	}
 
@@ -347,6 +354,9 @@ func RenderPolicyYAML(name, mode string, detectors []Detector, rules []Rule) (st
 	doc.Kind = PolicyKind
 	doc.Metadata.Name = name
 	doc.Spec.Mode = mode
+	if len(products) > 0 {
+		doc.Spec.Scope = &renderedScope{Products: products}
+	}
 	doc.Spec.FailureMode = "open"
 	doc.Spec.Detectors = sorted
 	doc.Spec.Rules = make([]renderedRule, 0, len(rules))
@@ -378,7 +388,10 @@ type parsedPolicy struct {
 	APIVersion string `yaml:"apiVersion"`
 	Kind       string `yaml:"kind"`
 	Spec       struct {
-		Mode      string     `yaml:"mode"`
+		Mode  string `yaml:"mode"`
+		Scope struct {
+			Products []string `yaml:"products"`
+		} `yaml:"scope"`
 		Detectors []Detector `yaml:"detectors"`
 		Rules     []struct {
 			ID       string `yaml:"id"`
@@ -396,17 +409,18 @@ type parsedPolicy struct {
 	} `yaml:"spec"`
 }
 
-// ParsePolicyConfig 还原已存储的敏感数据防护策略，供 GET 使用。
-func ParsePolicyConfig(yamlText string) (mode string, detectors []Detector, rules []Rule, err error) {
+// ParsePolicyConfig 还原已存储的敏感数据防护策略，供 GET 与回滚校验使用。
+// products 来自 spec.scope.products；未声明时返回 nil。
+func ParsePolicyConfig(yamlText string) (mode string, products []string, detectors []Detector, rules []Rule, err error) {
 	var doc parsedPolicy
 	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
-		return "", nil, nil, fmt.Errorf("解析策略 YAML: %w", err)
+		return "", nil, nil, nil, fmt.Errorf("解析策略 YAML: %w", err)
 	}
 	if doc.APIVersion != PolicyAPIVersion {
-		return "", nil, nil, fmt.Errorf("apiVersion 必须是 %s", PolicyAPIVersion)
+		return "", nil, nil, nil, fmt.Errorf("apiVersion 必须是 %s", PolicyAPIVersion)
 	}
 	if doc.Kind != PolicyKind {
-		return "", nil, nil, fmt.Errorf("kind 必须是 %s", PolicyKind)
+		return "", nil, nil, nil, fmt.Errorf("kind 必须是 %s", PolicyKind)
 	}
 	rules = make([]Rule, 0, len(doc.Spec.Rules))
 	for _, r := range doc.Spec.Rules {
@@ -425,5 +439,5 @@ func ParsePolicyConfig(yamlText string) (mode string, detectors []Detector, rule
 	} else {
 		detectors = doc.Spec.Detectors
 	}
-	return doc.Spec.Mode, detectors, rules, nil
+	return doc.Spec.Mode, doc.Spec.Scope.Products, detectors, rules, nil
 }
