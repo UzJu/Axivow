@@ -14,11 +14,12 @@ type Event struct {
 
 // Spool 是有界、按序号追加、按 ACK 清理的事件缓冲。
 type Spool struct {
-	mu      sync.Mutex
-	next    uint64 // 序号从 1 开始，0 表示"尚未 ACK 任何事件"
-	events  []Event
-	max     int
-	dropped int
+	mu        sync.Mutex
+	next      uint64 // 序号从 1 开始，0 表示"尚未 ACK 任何事件"
+	lastAcked uint64
+	events    []Event
+	max       int
+	dropped   int
 }
 
 // NewSpool 创建容量为 max 的缓冲。max<=0 视为无界（不推荐）。
@@ -61,6 +62,9 @@ func (s *Spool) Pending(after uint64, limit int) []Event {
 func (s *Spool) Ack(throughSeq uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if throughSeq > s.lastAcked {
+		s.lastAcked = throughSeq
+	}
 	cut := 0
 	for cut < len(s.events) && s.events[cut].Sequence <= throughSeq {
 		cut++
@@ -82,6 +86,13 @@ func (s *Spool) Dropped() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.dropped
+}
+
+// LastAcked 返回已确认的最高连续序号，用于重连续传。
+func (s *Spool) LastAcked() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastAcked
 }
 
 // NextSequence 返回下一个将分配的序号。

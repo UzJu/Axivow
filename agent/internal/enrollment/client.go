@@ -26,8 +26,8 @@ type enrollResponse struct {
 }
 
 // Enroll 用一次性 code 换取设备身份。code 只放在 X-Enrollment-Code header，绝不进入
-// URL query、日志或落盘文件。
-func Enroll(ctx context.Context, baseURL, code string, req EnrollRequest) (Identity, error) {
+// URL query、日志或落盘文件。client 必须信任部署的 Agent CA。
+func Enroll(ctx context.Context, client *http.Client, baseURL, code string, req EnrollRequest) (Identity, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return Identity{}, err
@@ -40,7 +40,7 @@ func Enroll(ctx context.Context, baseURL, code string, req EnrollRequest) (Ident
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Enrollment-Code", code)
 
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		return Identity{}, err
 	}

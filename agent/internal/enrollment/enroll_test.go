@@ -23,7 +23,7 @@ func TestRunEnrollmentStoresIdentityAndNeverCode(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	identity, err := Run(context.Background(), srv.URL, code, "0.1.0", "host", dir)
+	identity, err := Run(context.Background(), srv.URL, code, "0.1.0", "host", dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestRunEnrollmentStoresIdentityAndNeverCode(t *testing.T) {
 		t.Fatalf("身份不完整：%+v", identity)
 	}
 	// 身份材料与私钥均已落盘，且不包含注册码。
-	for _, name := range []string{"client.pem", "ca.pem", "private.pem"} {
+	for _, name := range []string{"client.pem", "ca.pem", "private.pem", "installation.id"} {
 		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatalf("缺少 %s：%v", name, err)

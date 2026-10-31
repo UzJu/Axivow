@@ -57,6 +57,10 @@ func StoreIdentity(dir string, id Identity) (certPath, caPath string, err error)
 	if err := os.WriteFile(caPath, id.ServerCAPEM, 0o600); err != nil {
 		return "", "", err
 	}
+	// 安装 ID 是 AgentHello 的身份声明，持久化供 daemon 读取。
+	if err := os.WriteFile(filepath.Join(dir, "installation.id"), []byte(id.InstallationID), 0o600); err != nil {
+		return "", "", err
+	}
 	return certPath, caPath, nil
 }
 

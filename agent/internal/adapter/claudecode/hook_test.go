@@ -21,7 +21,7 @@ func denyPromptPolicy(mode runtime.Mode) runtime.Policy {
 func runHook(t *testing.T, p runtime.Policy, input string) string {
 	t.Helper()
 	var out bytes.Buffer
-	if err := HandleHook(strings.NewReader(input), &out, p); err != nil {
+	if err := HandleHook(strings.NewReader(input), &out, p, ""); err != nil {
 		t.Fatalf("HandleHook: %v", err)
 	}
 	return out.String()

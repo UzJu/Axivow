@@ -33,6 +33,7 @@
 
 ## 代码结构约定
 
+- 代码分析优先使用 codegraph：先通过 `codegraph_explore` 获取相关符号源码与调用关系，再决定是否需要直接读取文件。
 - `cmd/axivow-agent/` 只负责读取配置、装配模块、启动服务和优雅退出。
 - 当前 `cmd/axivow-agent/` 与 `internal/app/` 仅提供版本输出、启动/信号退出流程；尚未扫描端点、安装 Hook/Mods、采集运行时事件或连接 Backend。
 - `internal/adapter/` 定义通用描述、安装实例、能力状态、事件信封和 adapter 注册表；产品特定接入放在 `internal/adapter/<product>/`。`internal/adapter/claudecode/` 目前只注册 Claude Code 元数据，生命周期标注 `scaffold`。

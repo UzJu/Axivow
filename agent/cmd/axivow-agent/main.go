@@ -42,17 +42,23 @@ func main() {
 }
 
 // runHookCommand 是 Claude Code Settings Hook 的同步入口：读 stdin 事件、本地决策、写 stdout。
+// 使用 daemon 写入的本地策略缓存；缓存缺失时回退 Observe（不改变行为）。
 func runHookCommand(args []string) {
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	_ = fs.String("agent", "claude-code", "产品 ID")
 	_ = fs.String("event", "", "原生事件名")
+	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
-	// 默认 Observe（不阻断）。平台策略经本地缓存/下发后替换此处。
-	policy := runtime.Policy{Version: "local-default", Mode: runtime.ModeObserve}
-	if err := claudecode.HandleHook(os.Stdin, os.Stdout, policy); err != nil {
+	policy := runtime.DefaultObservePolicy()
+	spoolPath := ""
+	if cfg, err := config.Load(*configPath); err == nil {
+		policy = runtime.LoadPolicy(cfg.PolicyCachePath())
+		spoolPath = cfg.EventSpoolPath()
+	}
+	if err := claudecode.HandleHook(os.Stdin, os.Stdout, policy, spoolPath); err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow Hook：", err)
 		os.Exit(1)
 	}
@@ -63,6 +69,7 @@ func runManageCommand(cmd string, args []string) {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	settings := fs.String("settings", "", "Claude Code settings.json 路径")
+	configFlag := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
@@ -85,10 +92,19 @@ func runManageCommand(cmd string, args []string) {
 		}
 		settingsPath = filepath.Join(home, ".claude", "settings.json")
 	}
+	configPath := *configFlag
+	if configPath == "" {
+		configPath = "configs/agent.yaml"
+	}
+	configAbs, absErr := filepath.Abs(configPath)
+	if absErr != nil {
+		fmt.Fprintln(os.Stderr, "Axivow：", absErr)
+		os.Exit(1)
+	}
 	if cmd == "install" {
-		err = claudecode.Install(settingsPath, exePath)
+		err = claudecode.Install(settingsPath, exePath, configAbs)
 	} else {
-		err = claudecode.Uninstall(settingsPath, exePath)
+		err = claudecode.Uninstall(settingsPath, exePath, configAbs)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow：", err)
@@ -103,6 +119,7 @@ func runEnrollCommand(args []string) {
 	fs.SetOutput(os.Stderr)
 	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
 	identityDir := fs.String("identity-dir", enrollment.DefaultIdentityDir(), "身份材料目录")
+	caFile := fs.String("ca-file", "", "部署的 Agent CA 证书 PEM（安装器提供）")
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
@@ -121,10 +138,18 @@ func runEnrollCommand(args []string) {
 		fmt.Fprintln(os.Stderr, "Axivow：请通过 stdin 提供一次性注册码")
 		os.Exit(2)
 	}
+	var caPEM []byte
+	if *caFile != "" {
+		caPEM, err = os.ReadFile(*caFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Axivow：读取 CA 文件失败", err)
+			os.Exit(1)
+		}
+	}
 	hostname, _ := os.Hostname()
-	identity, err := enrollment.Run(context.Background(), cfg.Backend.Endpoint, codeStr, version, hostname, *identityDir)
+	identity, err := enrollment.Run(context.Background(), cfg.Backend.Endpoint, codeStr, version, hostname, *identityDir, caPEM)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow：注册失败", err)
+		fmt.Fprintln(os.Stderr, "Axivow：注册失败：", enrollment.DescribeTLS(err))
 		os.Exit(1)
 	}
 	fmt.Printf("注册成功：endpoint_id=%s installation_id=%s\n", identity.EndpointID, identity.InstallationID)
@@ -143,7 +168,7 @@ func runDaemon() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := app.New(logger, version, cfg).Run(ctx); err != nil {
+	if err := app.New(logger, version, cfg, *configPath).Run(ctx); err != nil {
 		logger.Error("Agent 退出", "error", err)
 		os.Exit(1)
 	}
