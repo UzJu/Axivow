@@ -81,6 +81,7 @@
 - 事件离开端点前完成凭证脱敏；无法解析的原载荷丢弃而不是原样上报；`transcript_path` 只记录路径。
 - Cursor hook 的 stdin 全部视为不可信内容：限读 1 MiB，解析失败写 coverage gap，不把未检查内容上报。
 - 代码分析使用 codegraph（若根索引缺失，用定向 Read/Grep 并在评审中说明）；Go 代码 `gofmt`；每个 Task 合入前运行 `go test ./agent/...`、`go vet ./agent/...` 和目标构建。
+- 所有构建、单元测试、夹具校验与实机验证只在测试虚拟机（10.211.55.9）执行；禁止在宿主 Mac 安装 Agent/Cursor 或运行 Agent 测试。验证入口：`/Users/kye/.axivow-vm/vm-verify.sh`（同步当前 worktree 到 VM 后执行）。
 - 涉及 `api/`、`backend/` 的改动遵循 `docs/architecture/development-workflow.md` 的契约先行与单写者规则。
 - Cursor Hooks 仍为 beta：所有依赖的行为在实现时（而非本计划撰写时）重新对照官方文档核实；官方未确认的结论必须标 `unknown`。
 
