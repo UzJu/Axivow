@@ -3,6 +3,7 @@ package workbuddy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -109,6 +110,37 @@ providers:
 	}
 	if strings.Contains(string(data), "yaml-secret-value") {
 		t.Fatal("config.yaml 的值不应进入资产")
+	}
+}
+
+func TestModelsJSONDoesNotTreatSecretArraysAsModels(t *testing.T) {
+	secretKeys := []string{
+		"api_keys", "apiKey", "token", "secret", "password",
+		"headers", "env", "authorization", "cookie",
+	}
+	for _, key := range secretKeys {
+		t.Run(key, func(t *testing.T) {
+			home := t.TempDir()
+			body := fmt.Sprintf(`{"models":{%q:["sk-live-xxx"]}}`, key)
+			writeFixture(t, filepath.Join(home, ".workbuddy", "models.json"), body)
+
+			snap := Discover(context.Background(), testOptions(home))
+			if !snap.Complete {
+				t.Fatal("合法的 models.json 对象不应使快照不完整")
+			}
+			data, err := json.Marshal(snap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), "sk-live-xxx") {
+				t.Fatalf("敏感键 %q 的字符串数组被当作模型名写入资产", key)
+			}
+			for _, a := range snap.Assets {
+				if a.AssetType == inventory.AssetModelEndpoint {
+					t.Fatalf("敏感键 %q 不应产生模型端点资产: %+v", key, a.Metadata)
+				}
+			}
+		})
 	}
 }
 

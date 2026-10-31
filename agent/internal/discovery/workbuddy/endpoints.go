@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/UzJu/Axivow/agent/internal/inventory"
@@ -96,12 +97,29 @@ type modelEntry struct {
 	baseURL string
 }
 
+// modelSecretKeyPattern 匹配可能承载凭证的键。命中的键不递归、不取值，
+// 避免把 api_keys/token/headers 等字符串数组误当作模型名。
+var modelSecretKeyPattern = regexp.MustCompile(`(?i)api[_-]?keys?|token|secret|password|headers|env|authorization|cookie`)
+
+// modelContainerKeys 是允许继续展开的 schema 键。其余任意键只作为
+// provider/model 标识处理，且其字符串数组不会成为模型名。
+var modelContainerKeys = map[string]bool{
+	"models":           true,
+	"available_models": true,
+	"endpoints":        true,
+	"providers":        true,
+}
+
+func isSensitiveModelKey(key string) bool {
+	return modelSecretKeyPattern.MatchString(key)
+}
+
 // modelsFromJSON 容错解析 models.json：顶层数组、包含 models/providers/endpoints
 // 数组的对象，以及单个 provider 对象。未知字段（包括 api_key）不解析。
 func modelsFromJSON(data []byte) ([]modelEntry, error) {
 	var list []json.RawMessage
 	if json.Unmarshal(data, &list) == nil {
-		return modelEntriesFromList(list), nil
+		return modelEntriesFromList(list, false), nil
 	}
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(data, &top); err != nil {
@@ -113,7 +131,7 @@ func modelsFromJSON(data []byte) ([]modelEntry, error) {
 		if !ok {
 			continue
 		}
-		entries = append(entries, modelEntriesFromRaw(raw, 0)...)
+		entries = append(entries, modelEntriesFromRaw(raw, 0, true, true)...)
 	}
 	if len(entries) == 0 {
 		if entry, ok := modelEntryFromObject(top); ok {
@@ -123,31 +141,45 @@ func modelsFromJSON(data []byte) ([]modelEntry, error) {
 	return entries, nil
 }
 
-func modelEntriesFromList(items []json.RawMessage) []modelEntry {
+func modelEntriesFromList(items []json.RawMessage, namesAllowed bool) []modelEntry {
 	var out []modelEntry
 	for _, item := range items {
-		out = append(out, modelEntriesFromRaw(item, 0)...)
+		if namesAllowed {
+			var name string
+			if json.Unmarshal(item, &name) == nil {
+				if name = strings.TrimSpace(name); name != "" {
+					out = append(out, modelEntry{name: name})
+				}
+				continue
+			}
+		}
+		out = append(out, modelEntriesFromRaw(item, 0, false, false)...)
 	}
 	return out
 }
 
-func modelEntriesFromRaw(raw json.RawMessage, depth int) []modelEntry {
+// modelEntriesFromRaw 只展开白名单 schema 键。namesAllowed 表示当前节点位于
+// 白名单模型键下，字符串数组才可作为模型名；container 表示当前对象是
+// provider/model ID 到条目的映射。
+func modelEntriesFromRaw(raw json.RawMessage, depth int, namesAllowed, container bool) []modelEntry {
 	if depth > 3 {
 		return nil
 	}
-	var names []string
-	if json.Unmarshal(raw, &names) == nil {
-		out := make([]modelEntry, 0, len(names))
-		for _, name := range names {
-			if name = strings.TrimSpace(name); name != "" {
-				out = append(out, modelEntry{name: name})
+	if namesAllowed {
+		var names []string
+		if json.Unmarshal(raw, &names) == nil {
+			out := make([]modelEntry, 0, len(names))
+			for _, name := range names {
+				if name = strings.TrimSpace(name); name != "" {
+					out = append(out, modelEntry{name: name})
+				}
 			}
+			return out
 		}
-		return out
 	}
 	var list []json.RawMessage
 	if json.Unmarshal(raw, &list) == nil {
-		return modelEntriesFromList(list)
+		return modelEntriesFromList(list, namesAllowed)
 	}
 	var object map[string]json.RawMessage
 	if json.Unmarshal(raw, &object) != nil {
@@ -168,7 +200,15 @@ func modelEntriesFromRaw(raw json.RawMessage, depth int) []modelEntry {
 	}
 	var out []modelEntry
 	for _, key := range sortedMapKeys(object) {
-		for _, entry := range modelEntriesFromRaw(object[key], depth+1) {
+		if isSensitiveModelKey(key) {
+			continue
+		}
+		// 容器层允许任意 ID 键，但只在白名单键下才允许字符串数组作为模型名；
+		// 条目层只展开白名单 schema 键，不深入任意嵌套对象。
+		if !container && !modelContainerKeys[key] {
+			continue
+		}
+		for _, entry := range modelEntriesFromRaw(object[key], depth+1, modelContainerKeys[key], !container) {
 			if entry.name == "" {
 				entry.name = key
 			}

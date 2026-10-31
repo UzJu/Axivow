@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"sort"
 	"strings"
 	"testing"
 
@@ -194,11 +193,29 @@ func TestDiscoveryDeterministicOrder(t *testing.T) {
 		for _, a := range snapshot.Assets {
 			out = append(out, identity{a.AssetType, a.SourceScope, a.SourceKey, a.AssetID})
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 		return out
 	}
-	if !reflect.DeepEqual(collect(), collect()) {
+	first := collect()
+	second := collect()
+	if !reflect.DeepEqual(first, second) {
 		t.Fatal("两次发现的资产 ID 或顺序不一致")
+	}
+	less := func(a, b identity) bool {
+		if a.Type != b.Type {
+			return a.Type < b.Type
+		}
+		if a.Scope != b.Scope {
+			return a.Scope < b.Scope
+		}
+		if a.Key != b.Key {
+			return a.Key < b.Key
+		}
+		return a.ID < b.ID
+	}
+	for i := 1; i < len(first); i++ {
+		if less(first[i], first[i-1]) {
+			t.Fatalf("资产顺序未按 AssetType/SourceScope/SourceKey/AssetID 排序：%+v 在 %+v 之前", first[i], first[i-1])
+		}
 	}
 }
 
@@ -219,6 +236,55 @@ func TestDiscoverMultiHomeNoIDCollision(t *testing.T) {
 			}
 			ids[a.AssetID] = true
 		}
+	}
+}
+
+func TestDiscoverMergesBothDataRoots(t *testing.T) {
+	home := t.TempDir()
+	workbuddyRoot := filepath.Join(home, ".workbuddy")
+	aiRoot := filepath.Join(home, ".workbuddy-ai")
+	writeFixture(t, filepath.Join(workbuddyRoot, "settings.json"), `{"permissions":{"defaultMode":"plan"}}`)
+	writeFixture(t, filepath.Join(aiRoot, "mcp.json"), `{"mcpServers":{"ai":{"type":"stdio","command":"node"}}}`)
+
+	snap := Discover(context.Background(), testOptions(home))
+	if !snap.Complete {
+		t.Fatal("双数据根正常配置应使快照完整")
+	}
+
+	settingsScope := scopedScope("workbuddy-user-settings", workbuddyRoot)
+	mcpScope := scopedScope("workbuddy-user-mcp", aiRoot)
+	var settingsFound, mcpFound bool
+	ids := map[string]string{}
+	for _, a := range snap.Assets {
+		if previous, ok := ids[a.AssetID]; ok {
+			t.Fatalf("资产 ID %s 重复：%q 与 %q", a.AssetID, previous, a.SourceKey)
+		}
+		ids[a.AssetID] = a.SourceKey
+		if a.AssetType == inventory.AssetAgent && a.SourceScope == settingsScope && a.SourceKey == "workbuddy:settings" {
+			settingsFound = true
+		}
+		if a.AssetType == inventory.AssetMCPServer && a.SourceScope == mcpScope && a.SourceKey == "workbuddy:mcp:ai" {
+			mcpFound = true
+		}
+	}
+	if !settingsFound {
+		t.Fatalf("未发现 .workbuddy 的 Settings 资产: %+v", snap.Assets)
+	}
+	if !mcpFound {
+		t.Fatalf("未发现 .workbuddy-ai 的 MCP 资产: %+v", snap.Assets)
+	}
+}
+
+func TestDiscoverOnlyInternationalRootIsComplete(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, ".workbuddy-ai", "settings.json"), `{}`)
+
+	snap := Discover(context.Background(), testOptions(home))
+	if !snap.Complete {
+		t.Fatal("仅存在 .workbuddy-ai 时应为完整扫描")
+	}
+	if len(snap.Assets) == 0 {
+		t.Fatal("国际版数据根应产生资产")
 	}
 }
 
