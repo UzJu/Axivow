@@ -169,3 +169,53 @@ state:
 		t.Fatalf("ca_file = %q，期望 %q", cfg.Backend.GRPCTLS.CAFile, ca)
 	}
 }
+
+func TestIntegrationsCodexDefaults(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Integrations.Codex.IsEnabled() {
+		t.Fatal("未配置 enabled 时应默认启用")
+	}
+	if cfg.Integrations.Codex.HookTimeoutSeconds != 10 {
+		t.Fatalf("hook_timeout_seconds 默认值 = %d，期望 10", cfg.Integrations.Codex.HookTimeoutSeconds)
+	}
+	if cfg.Integrations.Codex.HookTimeoutShortSeconds != 3 {
+		t.Fatalf("hook_timeout_short_seconds 默认值 = %d，期望 3", cfg.Integrations.Codex.HookTimeoutShortSeconds)
+	}
+}
+
+func TestIntegrationsCodexExplicitValues(t *testing.T) {
+	body := minimalYAML + `integrations:
+  codex:
+    enabled: false
+    hook_timeout_seconds: 30
+    hook_timeout_short_seconds: 2
+`
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Integrations.Codex.IsEnabled() {
+		t.Fatal("enabled=false 应被读取")
+	}
+	if cfg.Integrations.Codex.HookTimeoutSeconds != 30 || cfg.Integrations.Codex.HookTimeoutShortSeconds != 2 {
+		t.Fatalf("超时值 = %+v", cfg.Integrations.Codex)
+	}
+}
+
+func TestIntegrationsCodexRejectsOutOfRange(t *testing.T) {
+	cases := map[string]string{
+		"普通超时过大": "    hook_timeout_seconds: 121\n",
+		"普通超时为负": "    hook_timeout_seconds: -1\n",
+		"短超时过大":  "    hook_timeout_short_seconds: 4\n",
+		"短超时为负":  "    hook_timeout_short_seconds: -1\n",
+	}
+	for name, line := range cases {
+		body := minimalYAML + "integrations:\n  codex:\n" + line
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+}

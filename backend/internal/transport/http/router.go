@@ -127,6 +127,7 @@ func NewRouter(opts Options) http.Handler {
 	// 注册码仍是唯一秘密且只交互输入。
 	mux.Handle("GET /api/v1/install/agent.sh", s.requestID(http.HandlerFunc(s.handleInstallScript)))
 	mux.Handle("GET /api/v1/install/agent.ps1", s.requestID(http.HandlerFunc(s.handleInstallScriptPS1)))
+	mux.Handle("GET /api/v1/install/uninstall-agent.ps1", s.requestID(http.HandlerFunc(s.handleUninstallScriptPS1)))
 	mux.Handle("GET /api/v1/agent-releases", s.requestID(http.HandlerFunc(s.handleListAgentReleases)))
 	mux.Handle("GET /api/v1/agent-releases/{version}/{os}/{arch}", s.requestID(http.HandlerFunc(s.handleGetAgentRelease)))
 	// Agent-facing endpoints: enrollment is authenticated by the one-time code

@@ -1,8 +1,6 @@
 package httptransport
 
 import (
-	"net/http/httptest"
-	"strings"
 	"testing"
 )
 
@@ -60,21 +58,23 @@ func TestParsePolicyKeepsLegacyRedactRejection(t *testing.T) {
 	}
 }
 
-func TestParseSensitiveEventLimit(t *testing.T) {
+func TestParseSensitiveEventPage(t *testing.T) {
 	cases := []struct {
-		query string
-		want  int
+		page, pageSize, limit, offset string
+		wantLimit, wantOffset         int
 	}{
-		{"", 100},
-		{"limit=10", 10},
-		{"limit=9999", 500},
-		{"limit=0", 100},
-		{"limit=abc", 100},
+		{"", "", "", "", 20, 0},
+		{"2", "10", "", "", 10, 10},
+		{"", "", "50", "", 50, 0},
+		{"", "", "9999", "", 100, 0},
+		{"", "", "", "100", 20, 100},
+		{"0", "0", "", "", 20, 0},
 	}
 	for _, tc := range cases {
-		r := httptest.NewRequest("GET", "/api/v1/sensitive-events?"+tc.query, strings.NewReader(""))
-		if got := parseSensitiveEventLimit(r); got != tc.want {
-			t.Fatalf("query %q: limit = %d，期望 %d", tc.query, got, tc.want)
+		limit, offset := parseSensitiveEventPage(tc.page, tc.pageSize, tc.limit, tc.offset)
+		if limit != tc.wantLimit || offset != tc.wantOffset {
+			t.Fatalf("page=%q pageSize=%q limit=%q offset=%q: got (%d,%d), want (%d,%d)",
+				tc.page, tc.pageSize, tc.limit, tc.offset, limit, offset, tc.wantLimit, tc.wantOffset)
 		}
 	}
 }

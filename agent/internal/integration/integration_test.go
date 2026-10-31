@@ -2,9 +2,15 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/adapter/codex"
 )
 
 func TestRegistryRegisterGetList(t *testing.T) {
@@ -40,8 +46,8 @@ func TestDefaultAdaptersIncludesClaudeAndCodex(t *testing.T) {
 	if !ok {
 		t.Fatal("默认注册表缺少 codex")
 	}
-	if _, ok := codexAdapter.(HookHandler); ok {
-		t.Fatal("Codex 首期不应实现 HookHandler")
+	if _, ok := codexAdapter.(HookHandler); !ok {
+		t.Fatal("Codex 应实现 HookHandler")
 	}
 	claudeAdapter, ok := reg.Get("claude-code")
 	if !ok {
@@ -100,5 +106,111 @@ func TestInstanceIDsDifferPerProductAndHome(t *testing.T) {
 	}
 	if NewClaudeCode().InstanceID(homeA) == NewCodex().InstanceID(homeA) {
 		t.Fatal("同一 home 下不同产品 InstanceID 不应相同")
+	}
+}
+
+func TestCodexPathsUseHooksFileAndOwnStateFile(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, ".axivow")
+	paths := NewCodex().Paths(home, stateDir)
+	if paths.SettingsPath != filepath.Join(home, ".codex", "hooks.json") {
+		t.Fatalf("SettingsPath = %q", paths.SettingsPath)
+	}
+	if paths.ProductStatePath != filepath.Join(stateDir, "codex-integration.json") {
+		t.Fatalf("ProductStatePath = %q", paths.ProductStatePath)
+	}
+}
+
+func TestCodexInstallAndUninstallManageHooksAndState(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, ".axivow")
+	a := NewCodex()
+	paths := a.Paths(home, stateDir)
+	opts := InstallOptions{
+		Home:                    home,
+		ExePath:                 "/opt/axivow/axivow-agent",
+		AxivowConfigPath:        "/etc/axivow/agent.yaml",
+		SettingsPath:            paths.SettingsPath,
+		ProductStatePath:        paths.ProductStatePath,
+		HookTimeoutSeconds:      8,
+		HookTimeoutShortSeconds: 2,
+	}
+	if err := a.Install(opts); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+
+	hooksData, err := os.ReadFile(paths.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(hooksData), "--managed-by axivow") {
+		t.Fatal("hooks.json 缺少 Axivow 所有权标记")
+	}
+	if !strings.Contains(string(hooksData), `"timeout": 8`) {
+		t.Fatalf("hooks.json 未使用配置的普通超时: %s", hooksData)
+	}
+
+	stateData, err := os.ReadFile(paths.ProductStatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state codex.IntegrationState
+	if err := json.Unmarshal(stateData, &state); err != nil {
+		t.Fatal(err)
+	}
+	if !state.TrustRequired || state.HooksHash == "" || state.Integrity != "ok" || state.Mode != "hooks" {
+		t.Fatalf("状态文件字段错误: %+v", state)
+	}
+	if got, err := codex.VerifyHooks(paths.SettingsPath, state.HooksHash); err != nil || got != "ok" {
+		t.Fatalf("安装后完整性 = %q/%v，期望 ok", got, err)
+	}
+
+	if err := a.Uninstall(UninstallOptions{
+		Home:             home,
+		ExePath:          opts.ExePath,
+		AxivowConfigPath: opts.AxivowConfigPath,
+		SettingsPath:     paths.SettingsPath,
+		ProductStatePath: paths.ProductStatePath,
+	}); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	hooksData, err = os.ReadFile(paths.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(hooksData), "--managed-by axivow") {
+		t.Fatalf("卸载后 hooks.json 仍含自有条目: %s", hooksData)
+	}
+	if _, err := os.Stat(paths.ProductStatePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("卸载后状态文件应删除: %v", err)
+	}
+}
+
+func TestCodexInstallRejectedWhenHooksDisabled(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte("[features]\nhooks = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := NewCodex()
+	paths := a.Paths(home, filepath.Join(home, ".axivow"))
+	err := a.Install(InstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/axivow-agent",
+		AxivowConfigPath: "/etc/axivow/agent.yaml",
+		SettingsPath:     paths.SettingsPath,
+		ProductStatePath: paths.ProductStatePath,
+	})
+	var disabled *codex.HooksDisabledError
+	if !errors.As(err, &disabled) {
+		t.Fatalf("Install 错误 = %v，期望 HooksDisabledError", err)
+	}
+	if _, err := os.Stat(paths.SettingsPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("被拒绝时不应写 hooks.json: %v", err)
+	}
+	if _, err := os.Stat(paths.ProductStatePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("被拒绝时不应写状态文件: %v", err)
 	}
 }

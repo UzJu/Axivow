@@ -48,3 +48,12 @@ probe:
   process_interval_seconds: 5
   socket_interval_seconds: 15
   file_reconcile_seconds: 30
+integrations:
+  # 各 AI 产品接入安装开关。uninstall 不受 enabled 影响，始终清理自有条目。
+  codex:
+    # 为 false 时跳过 Codex hooks.json 安装（已有安装不会被自动移除）。
+    enabled: true
+    # hooks.json 中普通事件的 handler 超时（秒，1–120）。
+    hook_timeout_seconds: 10
+    # SessionEnd/Interrupt 使用短超时（秒，1–3；Codex 自身上限为 3）。
+    hook_timeout_short_seconds: 3

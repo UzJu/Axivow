@@ -37,8 +37,8 @@ var Descriptors = []Descriptor{
 			"不安装 WFP callout / 内核驱动",
 			"无权限读取的 PID 不提供可执行路径，显示覆盖缺口",
 			"GetExtendedTcpTable/GetExtendedUdpTable 是采样快照，不等价逐连接审计",
-			"文件观察使用 ReadDirectoryChangesW 子树通知，目录不可打开时回退轮询；需实机验证",
-			"Windows 实现需实机验证，未验证项不得当作已确认能力",
+			"文件观察使用 ReadDirectoryChangesW 子树通知，目录不可打开时回退轮询",
+			"Windows 实现已编译并具备最小功能，但尚未在 Windows 实机完成安装、注册、心跳、事件 ACK/断线续传、策略同步、Observe/Block 配置、远程升级回滚和卸载清理验收；验收前不得对外宣称已验证支持",
 		},
 	},
 	{

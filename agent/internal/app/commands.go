@@ -169,10 +169,22 @@ func (a *App) scheduleRemoteCleanup() {
 		if a.configPath != "" {
 			_ = os.Remove(a.configPath)
 		}
-		// Unix allows unlinking a running binary; Windows refuses and leaves
-		// it for the service/MSI to remove after stop.
+		// Unix allows unlinking a running binary; Windows refuses and the
+		// platform helper registers it for deletion on the next reboot.
 		if exe, err := os.Executable(); err == nil {
 			_ = os.Remove(exe)
+		}
+		// Windows 额外清理计划任务与安装目录；其他平台为 no-op。
+		_ = platform.RemoveHelperTask()
+		removed, scheduled, failures := platform.PurgeInstallDir()
+		for _, path := range removed {
+			a.logger.Info("远程卸载：已删除", "path", path)
+		}
+		for _, path := range scheduled {
+			a.logger.Warn("远程卸载：文件被占用，已登记重启后删除", "path", path)
+		}
+		for path, err := range failures {
+			a.logger.Warn("远程卸载：删除失败", "path", path, "error", err)
 		}
 		_ = platform.RemoveService()
 		if a.stop != nil {

@@ -1477,9 +1477,30 @@ paths:
           in: query
           description: Match a detector category in `_axivow_dlp.categories`.
           schema: { type: string }
-        - name: limit
+        - name: event
           in: query
-          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+          description: Exact native event name, for example `UserPromptSubmit`.
+          schema: { type: string }
+        - name: action
+          in: query
+          description: applied = redaction executed; detected = detection only.
+          schema: { type: string, enum: [applied, detected] }
+        - name: q
+          in: query
+          description: Search hostname, session ID or native event name.
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: page_size
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
       responses:
         '200':
           description: Sensitive events, newest first
@@ -2696,7 +2717,7 @@ components:
 
     SensitiveEvent:
       type: object
-      required: [event_id, endpoint_id, hostname, agent_product, session_id, native_event_name, categories, scrubbed, applied, observed_at]
+      required: [event_id, endpoint_id, hostname, agent_product, session_id, native_event_name, categories, detections, excerpts, scrubbed, applied, observed_at]
       properties:
         event_id: { type: string }
         endpoint_id: { type: string }
@@ -2707,17 +2728,39 @@ components:
         categories:
           type: array
           items: { type: string }
+        detections:
+          type: array
+          description: Field-level hits. Values are never included; only the scrubbed field path and count.
+          items:
+            type: object
+            required: [category, field, count]
+            properties:
+              category: { type: string }
+              field: { type: string }
+              count: { type: integer }
+        excerpts:
+          type: array
+          description: Scrubbed context around the first redaction placeholders.
+          items:
+            type: object
+            required: [field, text]
+            properties:
+              field: { type: string }
+              text: { type: string }
         scrubbed: { type: boolean }
         applied: { type: boolean }
         observed_at: { type: string, format: date-time }
 
     SensitiveEventList:
       type: object
-      required: [items]
+      required: [items, total, limit, offset]
       properties:
         items:
           type: array
           items: { $ref: '#/components/schemas/SensitiveEvent' }
+        total: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
 
     # ------------------------------------------------------------------ actions
     ActionStatus:

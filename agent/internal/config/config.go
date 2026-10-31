@@ -15,11 +15,36 @@ import (
 )
 
 type Config struct {
-	Backend   BackendConfig   `yaml:"backend"`
-	State     StateConfig     `yaml:"state"`
-	Discovery DiscoveryConfig `yaml:"discovery"`
-	Runtime   RuntimeConfig   `yaml:"runtime"`
-	Probe     ProbeConfig     `yaml:"probe"`
+	Backend      BackendConfig      `yaml:"backend"`
+	State        StateConfig        `yaml:"state"`
+	Discovery    DiscoveryConfig    `yaml:"discovery"`
+	Runtime      RuntimeConfig      `yaml:"runtime"`
+	Probe        ProbeConfig        `yaml:"probe"`
+	Integrations IntegrationsConfig `yaml:"integrations"`
+}
+
+// IntegrationsConfig holds per-product install switches and hook budgets. Each
+// product owns its own block so a change to one never implies another.
+type IntegrationsConfig struct {
+	Codex CodexIntegrationConfig `yaml:"codex"`
+}
+
+// CodexIntegrationConfig controls Codex hooks.json installation. Enabled is a
+// pointer so a missing key means enabled instead of Go's zero value (false).
+type CodexIntegrationConfig struct {
+	Enabled *bool `yaml:"enabled"`
+	// HookTimeoutSeconds bounds every registered event handler except the
+	// short-timeout ones. Range 1..120 seconds.
+	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
+	// HookTimeoutShortSeconds bounds SessionEnd/Interrupt, which Codex itself
+	// caps at 3 seconds. Range 1..3 seconds.
+	HookTimeoutShortSeconds int `yaml:"hook_timeout_short_seconds"`
+}
+
+// IsEnabled reports whether Codex integration installation is enabled; the
+// absent key defaults to enabled.
+func (c CodexIntegrationConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
 }
 
 // DiscoveryConfig lists extra workspace roots to scan for project-level
@@ -194,6 +219,12 @@ func (c *Config) applyDefaults() {
 	if c.Probe.FileReconcileSeconds == 0 {
 		c.Probe.FileReconcileSeconds = 30
 	}
+	if c.Integrations.Codex.HookTimeoutSeconds == 0 {
+		c.Integrations.Codex.HookTimeoutSeconds = 10
+	}
+	if c.Integrations.Codex.HookTimeoutShortSeconds == 0 {
+		c.Integrations.Codex.HookTimeoutShortSeconds = 3
+	}
 }
 
 func resolve(base, p string) string {
@@ -256,6 +287,12 @@ func (c Config) Validate() error {
 		if value != 0 && (value < 1 || value > 3600) {
 			return fmt.Errorf("%s 必须在 1 到 3600 之间（0 表示默认），实际 %d", name, value)
 		}
+	}
+	if err := validateRange("integrations.codex.hook_timeout_seconds", c.Integrations.Codex.HookTimeoutSeconds, 1, 120); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.codex.hook_timeout_short_seconds", c.Integrations.Codex.HookTimeoutShortSeconds, 1, 3); err != nil {
+		return err
 	}
 	return nil
 }

@@ -68,7 +68,9 @@ func DetectVersion() (string, string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, binary, "--version").Output()
+	// claudeCommandContext 在 Windows 上通过 cmd.exe 执行 .cmd/.bat 启动器；
+	// 直接 CreateProcess 批处理文件会失败（见 claude_command_windows.go）。
+	out, err := claudeCommandContext(ctx, binary, "--version").Output()
 	if err != nil {
 		return "", "无法执行 claude --version（未安装或不可执行）"
 	}
@@ -78,28 +80,23 @@ func DetectVersion() (string, string) {
 	return "", "claude --version 输出中没有版本号"
 }
 
-// resolveClaudeBinary mirrors Claude Code's common install locations. The
-// machine service and sudo-installed user hooks often run with a PATH that
-// does not include ~/.local/bin, so PATH alone is not enough.
+// claudeCommand builds the command used to run a resolved Claude Code binary.
+// On Windows, .cmd/.bat launchers must run through cmd.exe; see
+// claude_command_windows.go for the quoting rules and their Go stdlib basis.
+func claudeCommand(path string, args ...string) *exec.Cmd {
+	return claudeCommandContext(context.Background(), path, args...)
+}
+
+// resolveClaudeBinary returns the launcher for the current user. The search
+// order and the Windows .cmd/.bat handling live in binary.go so discovery uses
+// exactly the same rules.
 func resolveClaudeBinary() string {
-	if path, err := exec.LookPath("claude"); err == nil && path != "" {
-		return path
-	}
 	home, _ := os.UserHomeDir()
-	candidates := []string{
-		filepath.Join(home, ".local", "bin", "claude"),
-		filepath.Join(home, ".claude", "local", "claude"),
-		filepath.Join(home, ".npm-global", "bin", "claude"),
-		filepath.Join(home, ".bun", "bin", "claude"),
-		"/opt/homebrew/bin/claude",
-		"/usr/local/bin/claude",
+	path, err := ResolveBinary(home, exec.LookPath)
+	if err != nil {
+		return ""
 	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return candidate
-		}
-	}
-	return ""
+	return path
 }
 
 // Capabilities reports, per registered event, what Axivow can do for the user
