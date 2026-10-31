@@ -43,7 +43,7 @@ export const layout: RunTimeLayoutConfig = ({ initialState, setInitialState }) =
   const currentUser = initialState?.currentUser;
   return {
     title: 'Axivow',
-    logo: 'https://mdn.alipayobjects.com/yuyan_qk0oxh/afts/img/V-_oS6r-i7wAAAAAAAAAAAAAFl94AQBr',
+    logo: '/logo-mark.webp',
     layout: 'side',
     menu: { locale: false },
     menuItemRender: (item, dom) => (item.path ? <Link to={item.path}>{dom}</Link> : dom),
