@@ -83,7 +83,7 @@ Hermes 向每个 shell hook 的 stdin 写一个 JSON 对象。顶层字段对所
 | `session_id` | string | 必填 | 否 | 否 | 映射 `NativeSessionID`；缺失时回退 `extra.parent_session_id` 并标 source；仍缺失时生成 `hermes-<instanceID>-<unixnano>` 并标 `synthetic` |
 | `cwd` | string | 必填 | 是 | 是 | 当前工作目录 |
 | `tool_name` | string \| null | 必填（非工具事件为 `null`） | 是 | 是 | 工具名；非工具事件为 `null` |
-| `tool_input` | object \| null | 必填（非工具事件为 `null`） | 是 | 是 | 工具参数对象；`terminal` 为 `{"command":"..."}`。非对象时按原始值保留、不强行改写，`redact` 一律降级为 block；字段级覆盖由实现显式标记为未检查（`runtime.FieldCoverage` 无独立 `unsupported` 状态） |
+| `tool_input` | object \| null | 必填（非工具事件为 `null`） | 是 | 是 | 工具参数对象；`terminal` 为 `{"command":"..."}`。非对象时按原始值保留、不强行改写，`redact` 一律降级为 block；Task 5 的 HandleHook 为该字段追加 `CoverageUnknown` 覆盖记录（`runtime.FieldCoverage` 无独立 `unsupported` 状态） |
 | `profile` | string | 可选（0.22.5+） | 是（键为 `profile`） | 否 | Hermes 0.22.5 新增的 profile 来源证据；进入 Fields/DLP，不进入覆盖字段集 |
 | `extra` | object | 必填 | 否 | 否 | 事件专属字段容器 |
 

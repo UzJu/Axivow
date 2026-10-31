@@ -8,7 +8,6 @@
 package hermes
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 
@@ -79,30 +78,24 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, scrubbedArgs ma
 	}
 }
 
-// safeModifyArgs 校验能否安全输出 modify：调用方必须提供完整脱敏对象，且
-// 原始 tool_input 必须是 JSON 对象。任一条件不满足都返回 false，由调用方
-// 降级为 block，绝不输出部分改写。
+// safeModifyArgs 校验能否安全输出 modify：调用方必须提供完整脱敏对象，原始
+// tool_input 必须是 JSON 对象，且原对象的所有顶层键都必须出现在 args 中。
+// Hermes 对 args 做浅合并，缺少顶层键会被解释为“删除/未提供该参数”；把增量
+// 误当完整对象是最危险的退化，因此直接降级为 block。嵌套键差异不在本检查范围。
 func safeModifyArgs(e HookEvent, args map[string]any) (map[string]any, bool) {
 	if args == nil {
 		return nil, false
 	}
-	if !isJSONObject(e.ToolInput) {
+	original, err := decodeJSONObject(e.ToolInput)
+	if err != nil || original == nil {
 		return nil, false
 	}
+	for key := range original {
+		if _, ok := args[key]; !ok {
+			return nil, false
+		}
+	}
 	return args, true
-}
-
-// isJSONObject 判断原始 tool_input 是否为 JSON 对象（null、数组、标量都不是）。
-func isJSONObject(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return false
-	}
-	var object map[string]any
-	if err := json.Unmarshal(trimmed, &object); err != nil {
-		return false
-	}
-	return object != nil
 }
 
 // encodeOutput 写一条 JSON 决策并追加换行，与其他 adapter 的 stdout 形态一致。

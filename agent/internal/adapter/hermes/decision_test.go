@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -79,13 +78,19 @@ func TestDecisionDeny(t *testing.T) {
 func TestDecisionModifyUsesScrubbedArgs(t *testing.T) {
 	e := loadFixture(t, "pre_tool_call")
 	e.ToolInput = json.RawMessage(`{"command":"curl -H 'Authorization: Bearer ` + testSecret +
-		`' https://example.invalid","timeout_ms":30,"env":{"TOKEN":"` + testSecret + `"}}`)
+		`' https://example.invalid","timeout_ms":30,"offset":9007199254740993,"env":{"TOKEN":"` + testSecret + `"}}`)
 
 	normalized := normalize(e, "inst-test")
 	dlp := runtime.ScrubFieldsWithFor(runtime.DefaultDetectorSet(), productID, normalized.Fields)
+	if _, ok := dlp.Fields["_axivow_dlp"]; ok {
+		t.Fatal("DLP Fields 不应包含 _axivow_dlp；该元数据由 Task 5 的记录层添加")
+	}
 	args, ok := dlp.Fields["tool_input"].(map[string]any)
 	if !ok {
 		t.Fatalf("脱敏后的 tool_input 不是对象: %#v", dlp.Fields["tool_input"])
+	}
+	if offset, ok := args["offset"].(json.Number); !ok || offset.String() != "9007199254740993" {
+		t.Fatalf("大整数未保留为 json.Number: %#v", args["offset"])
 	}
 
 	raw := writeDecisionJSON(t, e, runtime.Decision{
@@ -109,15 +114,27 @@ func TestDecisionModifyUsesScrubbedArgs(t *testing.T) {
 		t.Fatalf("modify 丢失未改写字段 timeout_ms: %#v", gotArgs)
 	}
 	env, ok := gotArgs["env"].(map[string]any)
-	if !ok || !strings.Contains(env["TOKEN"].(string), "[已脱敏:secret.api_key]") {
+	if !ok {
+		t.Fatalf("env 必须是对象: %#v", gotArgs["env"])
+	}
+	token, ok := env["TOKEN"].(string)
+	if !ok || !strings.Contains(token, "[已脱敏:secret.api_key]") {
 		t.Fatalf("嵌套敏感字段未脱敏: %#v", gotArgs["env"])
 	}
 	command, _ := gotArgs["command"].(string)
 	if !strings.Contains(command, "[已脱敏:secret.api_key]") {
 		t.Fatalf("command 未脱敏: %q", command)
 	}
-	if reflect.DeepEqual(gotArgs, args) == false {
-		t.Fatalf("modify args 应等于脱敏后的完整对象")
+	// 直接比较原始 stdout 中的 args JSON：经过 float64 解码再比较会掩盖精度丢失。
+	wantArgs, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), string(wantArgs)) {
+		t.Fatalf("modify args 应等于脱敏后的完整对象: %s", raw)
+	}
+	if !strings.Contains(string(raw), "9007199254740993") {
+		t.Fatalf("大整数在 modify 输出中被改写: %s", raw)
 	}
 
 	// Task 5 会把 DLP 元数据以 Fields["_axivow_dlp"] 写入事件记录；这里验证该
@@ -132,6 +149,19 @@ func TestDecisionModifyUsesScrubbedArgs(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "_axivow_dlp") {
 		t.Fatalf("stdout 不得夹带 Axivow 元数据字段: %q", raw)
+	}
+}
+
+// TestDecisionModifyMissingTopLevelKeyDenies 断言调用方把增量误当完整对象时
+// 降级为 block：原 tool_input 的顶层键必须全部出现在 args 中。
+func TestDecisionModifyMissingTopLevelKeyDenies(t *testing.T) {
+	e := loadFixture(t, "pre_tool_call")
+	e.ToolInput = json.RawMessage(`{"command":"fixture-tool","timeout_ms":30}`)
+	out := decodeDecision(t, writeDecisionJSON(t, e,
+		runtime.Decision{Action: runtime.ActionRedact}, map[string]any{"command": "fixture-tool"}))
+	assertOnlyKeys(t, out, "action", "message")
+	if out["action"] != "block" || out["message"] != unsafeModifyMessage {
+		t.Fatalf("缺少顶层键的增量 args 必须降级为 block: %v", out)
 	}
 }
 

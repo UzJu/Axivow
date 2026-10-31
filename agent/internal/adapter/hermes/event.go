@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -68,12 +69,24 @@ type HookEvent struct {
 }
 
 // UnmarshalJSON 保留原始载荷，使未知顶层字段不因结构体缺少对应字段而丢失。
-// 已知字段仍按 struct 声明解析；未知字段既不报错也不丢弃。
+// 已知字段仍按 struct 声明解析；未知字段既不报错也不丢弃。extra 使用
+// json.Decoder.UseNumber 解码，避免大整数被 float64 静默改写。
 func (e *HookEvent) UnmarshalJSON(data []byte) error {
 	type hookEventAlias HookEvent
 	var alias hookEventAlias
 	if err := json.Unmarshal(data, &alias); err != nil {
 		return err
+	}
+	var rawFields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &rawFields); err != nil {
+		return err
+	}
+	if extraRaw, ok := rawFields["extra"]; ok {
+		extra, err := decodeJSONObject(extraRaw)
+		if err != nil {
+			return fmt.Errorf("Hermes Hook 的 extra 必须是 JSON 对象: %w", err)
+		}
+		alias.Extra = extra
 	}
 	alias.raw = append([]byte(nil), data...)
 	*e = HookEvent(alias)
@@ -186,9 +199,23 @@ func sessionIdentity(e HookEvent) (string, string) {
 	return "", sessionSourceSynthetic
 }
 
-// syntheticSessionID 生成进程内唯一的 synthetic 会话 ID，不跨会话合并。
+// syntheticSessionIDs 缓存每个实例在本进程内的 synthetic 会话 ID。同一 hook
+// 进程内的多次 normalize 必须使用同一个会话 ID，不能按调用时间拆成多个会话。
+var (
+	syntheticSessionMu  sync.Mutex
+	syntheticSessionIDs = map[string]string{}
+)
+
+// syntheticSessionID 生成并缓存进程内稳定的 synthetic 会话 ID，不跨会话合并。
 func syntheticSessionID(instanceID string) string {
-	return fmt.Sprintf("hermes-%s-%d", instanceID, time.Now().UnixNano())
+	syntheticSessionMu.Lock()
+	defer syntheticSessionMu.Unlock()
+	if id, ok := syntheticSessionIDs[instanceID]; ok {
+		return id
+	}
+	id := fmt.Sprintf("hermes-%s-%d", instanceID, time.Now().UnixNano())
+	syntheticSessionIDs[instanceID] = id
+	return id
 }
 
 // nativeAgentID 只在子 agent 事件上映射 child_session_id；其他事件不猜测
@@ -221,17 +248,47 @@ func addStringField(fields map[string]any, key, value string) {
 
 // addToolInputField 记录客户端实际发送的非 null tool_input。JSON 对象以外的
 // 值按原始值保留（不强行改写成对象），供观察与 DLP；redact 路径会拒绝改写。
+// 数字以 json.Number 保留，modify 回写 Hermes 时不会丢失大整数精度。
 func addToolInputField(fields map[string]any, raw json.RawMessage) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return
-	}
-	var value any
-	if err := json.Unmarshal(trimmed, &value); err != nil {
+	value, err := decodeJSONValue(raw)
+	if err != nil {
 		// 未解析的原始值仍由 Raw 保留；不凭猜测生成字段。
 		return
 	}
-	fields["tool_input"] = value
+	if value != nil {
+		fields["tool_input"] = value
+	}
+}
+
+// decodeJSONValue 把 JSON 载荷解析为通用值，数字保留为 json.Number 以免精度
+// 丢失（大整数 offset、时间戳、外部 ID 在 modify 回写时不得被改写成 float64）。
+// JSON null 返回 (nil, nil)。
+func decodeJSONValue(raw []byte) (any, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, err
+	}
+	return value, nil
+}
+
+// decodeJSONObject 把 JSON 对象解析为 map[string]any，数字保留为 json.Number。
+// JSON null 返回 (nil, nil)；非对象值返回错误。
+func decodeJSONObject(raw []byte) (map[string]any, error) {
+	value, err := decodeJSONValue(raw)
+	if err != nil || value == nil {
+		return nil, err
+	}
+	object, ok := value.(map[string]any)
+	if !ok {
+		return nil, errors.New("值不是 JSON 对象")
+	}
+	return object, nil
 }
 
 // addDerivedCommand 在 tool_name == "terminal" 且 tool_input.command 为字符串

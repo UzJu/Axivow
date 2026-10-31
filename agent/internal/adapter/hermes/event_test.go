@@ -99,7 +99,7 @@ func TestNormalizeFixtures(t *testing.T) {
 				"tool_call_id":   fixtureToolCallID,
 				"api_request_id": "sess_fixture_001:task_fixture_001:tur_00000001:api:1",
 				"tool_result":    "fixture-tool: dry run completed, 0 files changed",
-				"duration_ms":    float64(42),
+				"duration_ms":    json.Number("42"),
 				"status":         "ok",
 			},
 			wantToolID: fixtureToolCallID,
@@ -187,7 +187,7 @@ func TestNormalizeFixtures(t *testing.T) {
 				"child_role":        "researcher",
 				"child_summary":     "Collected three synthetic fixture records.",
 				"child_status":      "completed",
-				"duration_ms":       float64(1200),
+				"duration_ms":       json.Number("1200"),
 			},
 			wantAgent: fixtureChildSessionID,
 		},
@@ -198,7 +198,7 @@ func TestNormalizeFixtures(t *testing.T) {
 				"platform":       "cli",
 				"model":          "fixture-model-1",
 				"coding":         true,
-				"attempt":        float64(1),
+				"attempt":        json.Number("1"),
 				"final_response": "Fixture verification summary.",
 				"changed_paths":  []any{"/home/fixture/project/src/sample.txt"},
 			},
@@ -313,17 +313,18 @@ func TestSessionIdentityFallback(t *testing.T) {
 		t.Fatalf("无会话证据应标记 synthetic: %q/%q", id, source)
 	}
 
-	// 完全缺失会话证据时，normalize 生成带实例 ID 的 synthetic 会话。
+	// 完全缺失会话证据时，normalize 生成带实例 ID 的 synthetic 会话，并在同一
+	// 进程内保持稳定，避免同一 hook 进程把事件拆成多个会话。
 	event := HookEvent{HookEventName: "on_session_start", Extra: map[string]any{}}
 	first := normalize(event, "inst-abc").NativeSessionID
 	if !strings.HasPrefix(first, "hermes-inst-abc-") {
 		t.Fatalf("synthetic 会话格式错误: %q", first)
 	}
-	if second := normalize(event, "inst-abc").NativeSessionID; !strings.HasPrefix(second, "hermes-inst-abc-") {
-		t.Fatalf("synthetic 会话格式错误: %q", second)
+	if second := normalize(event, "inst-abc").NativeSessionID; second != first {
+		t.Fatalf("同一实例的 synthetic 会话应稳定: %q != %q", second, first)
 	}
-	if other := normalize(event, "inst-def").NativeSessionID; !strings.HasPrefix(other, "hermes-inst-def-") {
-		t.Fatalf("synthetic 会话应使用实例 ID: %q", other)
+	if other := normalize(event, "inst-def").NativeSessionID; !strings.HasPrefix(other, "hermes-inst-def-") || other == first {
+		t.Fatalf("不同实例应使用各自的 synthetic 会话: %q", other)
 	}
 }
 
@@ -361,7 +362,7 @@ func TestNormalizeNonObjectToolInput(t *testing.T) {
 	}{
 		{`["a","b"]`, []any{"a", "b"}},
 		{`"text"`, "text"},
-		{`42`, float64(42)},
+		{`42`, json.Number("42")},
 		{`true`, true},
 	}
 	for _, tc := range cases {
