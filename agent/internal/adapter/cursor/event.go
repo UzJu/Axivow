@@ -373,6 +373,19 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 // recordCoverageGap 记录一条无法审查输入的覆盖缺口。只写错误概述，不写原始
 // 载荷；spoolPath 为空时不记录。
 func recordCoverageGap(spoolPath, reason string, cause error, agentInstanceID string) {
+	recordCoverageGapFor(spoolPath, coverageGapEventName, reason, errSummary(cause), agentInstanceID)
+}
+
+// RecordGateCoverageGap 记录同步门禁在读取载荷前拒绝执行的原因。native_event_name
+// 来自 CLI 的 --event 参数，事件本身没有被解析或检查，因此只写覆盖缺口。
+func RecordGateCoverageGap(spoolPath, eventName, reason, agentInstanceID string) {
+	if strings.TrimSpace(eventName) == "" {
+		eventName = coverageGapEventName
+	}
+	recordCoverageGapFor(spoolPath, eventName, reason, reason, agentInstanceID)
+}
+
+func recordCoverageGapFor(spoolPath, eventName, reason, detail, agentInstanceID string) {
 	if spoolPath == "" {
 		return
 	}
@@ -381,7 +394,7 @@ func recordCoverageGap(spoolPath, reason string, cause error, agentInstanceID st
 	}
 	_ = runtime.AppendEventRecord(spoolPath, runtime.EventRecord{
 		EventID:         newEventID(),
-		NativeEventName: coverageGapEventName,
+		NativeEventName: eventName,
 		AgentProduct:    productID,
 		AdapterVersion:  adapterVersion,
 		Surface:         runtime.DetectSurfaceFor(productID),
@@ -389,7 +402,7 @@ func recordCoverageGap(spoolPath, reason string, cause error, agentInstanceID st
 		AgentInstanceID: agentInstanceID,
 		Fields: map[string]any{
 			"reason": reason,
-			"detail": errSummary(cause),
+			"detail": detail,
 		},
 		Coverage: []runtime.FieldCoverage{{
 			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: reason,

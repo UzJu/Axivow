@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -436,5 +438,67 @@ func TestHooksFileWindowsCommandUsesPowerShellQuoting(t *testing.T) {
 	}
 	if !strings.HasSuffix(cmd, "--managed-by axivow") {
 		t.Fatalf("Windows 命令缺少所有权标记: %q", cmd)
+	}
+}
+
+func TestHooksFileUninstallMissingFileIsNoop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".cursor", "hooks.json")
+	if err := UninstallHooks(path); err != nil {
+		t.Fatalf("UninstallHooks 对不存在文件应返回 nil: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("卸载不得创建文件，stat err = %v", err)
+	}
+}
+
+func TestVersionAtLeastBoundaries(t *testing.T) {
+	cases := []struct {
+		version string
+		want    bool
+	}{
+		{"", false},
+		{"abc", false},
+		{"2.9.9", false},
+		{"3.0.0-beta", false},
+		{"3.0.0", true},
+		{"3.0.1", true},
+		{"3.2", true},
+		{"3", true},
+		{"3.22.12", true},
+		{"4.0.0", true},
+	}
+	for _, tc := range cases {
+		if got := VersionAtLeast(tc.version, MinHooksVersion); got != tc.want {
+			t.Errorf("VersionAtLeast(%q) = %v，期望 %v", tc.version, got, tc.want)
+		}
+	}
+}
+
+func TestGitTrackedExitCodeMapping(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("假 git 脚本仅用于 Unix 测试环境")
+	}
+	cases := []struct {
+		code int
+		want string
+	}{
+		{0, GitTrackedYes},
+		{1, GitTrackedNo},
+		{128, GitTrackedUnknown},
+		{2, GitTrackedUnknown},
+	}
+	for _, tc := range cases {
+		dir := t.TempDir()
+		script := "#!/bin/sh\nexit " + strconv.Itoa(tc.code) + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+			t.Fatalf("写入假 git: %v", err)
+		}
+		t.Setenv("PATH", dir)
+		if got := runGitTracked(t.TempDir()); got != tc.want {
+			t.Errorf("exit %d: GitTracked = %q，期望 %q", tc.code, got, tc.want)
+		}
+	}
+	if got := runGitTracked(""); got != GitTrackedUnknown {
+		t.Errorf("空根路径 = %q，期望 unknown", got)
 	}
 }

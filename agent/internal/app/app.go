@@ -62,6 +62,10 @@ func New(logger *slog.Logger, version string, cfg config.Config, configPath stri
 	if logger == nil {
 		logger = slog.Default()
 	}
+	registry := integration.DefaultAdapters()
+	// 守护进程也可能触发安装/清理，必须使用 YAML 中的产品集成参数，而不是
+	// adapter 默认值。
+	integration.ConfigureCursor(registry, cursorSettings(cfg))
 	return &App{
 		logger:      logger,
 		version:     version,
@@ -69,8 +73,26 @@ func New(logger *slog.Logger, version string, cfg config.Config, configPath stri
 		configPath:  configPath,
 		runByID:     map[string]string{},
 		modsSynthID: "synthetic-mods-" + newRunID(),
-		adapters:    integration.DefaultAdapters(),
+		adapters:    registry,
 		scanNow:     make(chan struct{}, 1),
+	}
+}
+
+// cursorSettings maps the YAML integrations.cursor block to adapter settings.
+func cursorSettings(cfg config.Config) integration.CursorSettings {
+	cursorCfg := cfg.Integrations.Cursor
+	statePath := ""
+	if cfg.PolicyCachePath() != "" {
+		statePath = filepath.Join(filepath.Dir(cfg.PolicyCachePath()), "cursor-integration.json")
+	}
+	return integration.CursorSettings{
+		Enabled:                 cursorCfg.IsEnabled(),
+		Scope:                   cursorCfg.Scope,
+		ProjectRoots:            cfg.CursorProjectRoots(),
+		TimeoutSeconds:          cursorCfg.TimeoutSeconds(),
+		FailClosed:              cursorCfg.FailClosed,
+		RedactAllowUpdatedInput: cursorCfg.AllowUpdatedInput(),
+		StatePath:               statePath,
 	}
 }
 

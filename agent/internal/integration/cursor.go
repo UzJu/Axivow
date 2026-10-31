@@ -26,6 +26,10 @@ type CursorSettings struct {
 	TimeoutSeconds          int
 	FailClosed              bool
 	RedactAllowUpdatedInput bool
+	// StatePath is the Axivow-owned integration marker. HookGate reads the
+	// installed product_version from it instead of probing cursor-agent on the
+	// synchronous path.
+	StatePath string
 }
 
 // DefaultCursorSettings matches config defaults when an adapter is used
@@ -44,6 +48,7 @@ func DefaultCursorSettings() CursorSettings {
 type Cursor struct {
 	mu       sync.RWMutex
 	settings CursorSettings
+	outcome  InstallOutcome
 }
 
 func NewCursor() *Cursor { return &Cursor{settings: DefaultCursorSettings()} }
@@ -67,6 +72,19 @@ func (c *Cursor) Settings() CursorSettings {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.settings
+}
+
+// LastInstallOutcome reports what the most recent Install actually wrote.
+func (c *Cursor) LastInstallOutcome() InstallOutcome {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.outcome
+}
+
+func (c *Cursor) setOutcome(outcome InstallOutcome) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.outcome = outcome
 }
 
 // ConfigureCursor applies settings to the registered Cursor adapter when
@@ -104,26 +122,30 @@ func (*Cursor) Paths(home, axivowStateDir string) InstallPaths {
 
 // Install checks the enabled flag and the 3.0.0 version gate, then writes the
 // user-level file and one file per resolvable project root according to scope.
-// When disabled or below the gate no hooks file is written; the Axivow state
-// marker still records the decision for capability reporting.
+// When disabled or below the gate no hooks file is written, but the state
+// marker keeps the previous user_path/projects so a later Uninstall can still
+// remove entries that are already on disk. The outcome distinguishes
+// installed/skipped/partial for honest CLI output.
 func (c *Cursor) Install(opts InstallOptions) error {
 	settings := c.Settings()
+	// previousState 内部已按显式诊断处理读取错误。
+	previous, _ := c.previousState(opts.ProductStatePath)
 	version, versionReason := cursor.DetectVersion(opts.Home)
-	state := cursor.NewIntegrationState(version)
-	state.Scope = settings.Scope
-	state.Enabled = settings.Enabled
-	state.FailClosed = settings.FailClosed
 
 	if !settings.Enabled {
-		state.Reason = "integrations.cursor.enabled=false，未安装任何 hooks"
-		return cursor.WriteIntegrationState(opts.ProductStatePath, state)
+		reason := "integrations.cursor.enabled=false，未安装任何 hooks"
+		c.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: reason})
+		return cursor.WriteIntegrationState(opts.ProductStatePath, skippedState(previous, settings, version, reason))
 	}
 	if !cursor.VersionAtLeast(version, cursor.MinHooksVersion) {
-		state.Reason = fmt.Sprintf("Cursor 版本低于 %s 或无法探测：%s", cursor.MinHooksVersion, versionReason)
-		return cursor.WriteIntegrationState(opts.ProductStatePath, state)
+		reason := fmt.Sprintf("Cursor 版本低于 %s 或无法探测：%s", cursor.MinHooksVersion, versionReason)
+		c.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: reason})
+		return cursor.WriteIntegrationState(opts.ProductStatePath, skippedState(previous, settings, version, reason))
 	}
 	if strings.TrimSpace(opts.ExePath) == "" || strings.TrimSpace(opts.AxivowConfigPath) == "" {
-		return errors.New("Cursor 安装缺少 axivow-agent 绝对路径或配置文件路径，拒绝写入无效命令")
+		reason := "缺少 axivow-agent 绝对路径或配置文件路径，拒绝写入无效命令"
+		c.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: reason})
+		return errors.New("Cursor 安装" + reason)
 	}
 
 	roots := settings.ProjectRoots
@@ -131,7 +153,6 @@ func (c *Cursor) Install(opts InstallOptions) error {
 		roots = opts.Workspaces
 	}
 	resolved := cursor.ResolveProjectRoots(roots)
-	state.Skipped = cursor.SkippedRoots(roots)
 
 	hookOpts := func(scope cursor.HookScope) cursor.HookOptions {
 		return cursor.HookOptions{
@@ -147,7 +168,6 @@ func (c *Cursor) Install(opts InstallOptions) error {
 
 	// 上一次安装记录的文件在本轮不再属于 scope 时必须清理，避免 scope 从
 	// both 切到 project 后用户级 Hook 仍然执行。
-	previous, _ := cursor.ReadIntegrationState(opts.ProductStatePath)
 	if previous != nil {
 		if previous.UserPath != "" && !scopeIncludesUser(settings.Scope) {
 			_ = cursor.UninstallHooks(previous.UserPath)
@@ -159,12 +179,20 @@ func (c *Cursor) Install(opts InstallOptions) error {
 		}
 	}
 
+	state := cursor.NewIntegrationState(version)
+	state.Scope = settings.Scope
+	state.Enabled = true
+	state.FailClosed = settings.FailClosed
+	state.Skipped = cursor.SkippedRoots(roots)
+
 	var errs []error
+	var written []string
 	if scopeIncludesUser(settings.Scope) {
 		if err := cursor.InstallHooks(userPath, opts.ExePath, opts.AxivowConfigPath, hookOpts(cursor.HookScopeUser)); err != nil {
 			errs = append(errs, err)
 		} else {
 			state.UserPath = userPath
+			written = append(written, userPath)
 		}
 	}
 	if scopeIncludesProject(settings.Scope) {
@@ -177,15 +205,55 @@ func (c *Cursor) Install(opts InstallOptions) error {
 			}
 			state.Projects = append(state.Projects, cursor.ProjectState{Root: root, Path: path, GitTracked: tracked})
 			state.GitTracked = mergeGitTracked(state.GitTracked, tracked)
+			written = append(written, path)
 		}
 	}
 	if scopeIncludesUser(settings.Scope) || scopeIncludesProject(settings.Scope) {
 		state.HooksHash = cursor.ExpectedHooksHash(opts.ExePath, opts.AxivowConfigPath, hookOpts(cursor.HookScopeProject))
 	}
+	if len(errs) > 0 {
+		c.setOutcome(InstallOutcome{Status: InstallStatusPartial, Reason: errors.Join(errs...).Error(), Paths: written})
+	} else {
+		c.setOutcome(InstallOutcome{Status: InstallStatusInstalled, Paths: written})
+	}
 	if err := cursor.WriteIntegrationState(opts.ProductStatePath, state); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// previousState reads the previous marker. A read error is reported explicitly
+// and treated as "no history" so one corrupt file cannot block installation.
+func (c *Cursor) previousState(path string) (*cursor.IntegrationState, error) {
+	previous, err := cursor.ReadIntegrationState(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Axivow：读取上一轮 Cursor 集成状态失败，按无历史处理：%v\n", err)
+		return nil, err
+	}
+	return previous, nil
+}
+
+// skippedState keeps the paths recorded by a previous successful install so a
+// later Uninstall still removes the hooks that are already on disk. The current
+// detected version is recorded because HookGate relies on it.
+func skippedState(previous *cursor.IntegrationState, settings CursorSettings, version, reason string) cursor.IntegrationState {
+	state := cursor.NewIntegrationState(version)
+	state.Scope = settings.Scope
+	state.Enabled = false
+	state.FailClosed = settings.FailClosed
+	state.Reason = reason
+	if previous == nil {
+		state.Enabled = settings.Enabled
+		return state
+	}
+	state.Enabled = settings.Enabled
+	state.UserPath = previous.UserPath
+	state.Projects = previous.Projects
+	state.Skipped = previous.Skipped
+	state.HooksHash = previous.HooksHash
+	state.GitTracked = previous.GitTracked
+	state.InstalledAt = previous.InstalledAt
+	return state
 }
 
 // Uninstall removes only Axivow-owned hooks entries recorded by Install. When
@@ -248,21 +316,34 @@ func (c *Cursor) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Po
 	})
 }
 
-// HookAllowed implements HookGate: disabled integrations and unsupported
-// client versions exit 0 without reading the payload or writing a decision.
-func (c *Cursor) HookAllowed(home string) (bool, string) {
+// HookAllowed implements HookGate. It never probes cursor-agent: the version
+// comes from the recorded install state, and a missing state means "not
+// installed". Denials record a coverage gap with the CLI event name instead of
+// failing silently.
+func (c *Cursor) HookAllowed(in HookGateInput) (bool, string) {
 	settings := c.Settings()
-	if !settings.Enabled {
-		return false, "integrations.cursor.enabled=false"
-	}
-	version, reason := cursor.DetectVersion(home)
-	if !cursor.VersionAtLeast(version, cursor.MinHooksVersion) {
-		if reason == "" {
-			reason = "未探测到 Cursor 版本"
+	reason := ""
+	switch {
+	case !settings.Enabled:
+		reason = "integrations.cursor.enabled=false"
+	default:
+		state, err := cursor.ReadIntegrationState(settings.StatePath)
+		switch {
+		case err != nil:
+			reason = "无法读取 Cursor 安装状态：" + err.Error()
+		case state == nil:
+			reason = "Cursor 集成未安装或状态缺失"
+		case !state.Enabled:
+			reason = "Cursor 集成为禁用状态"
+		case !cursor.VersionAtLeast(state.ProductVersion, cursor.MinHooksVersion):
+			reason = fmt.Sprintf("Cursor 安装状态版本 %q 低于 %s", state.ProductVersion, cursor.MinHooksVersion)
 		}
-		return false, fmt.Sprintf("Cursor 版本低于 %s：%s", cursor.MinHooksVersion, reason)
 	}
-	return true, ""
+	if reason == "" {
+		return true, ""
+	}
+	cursor.RecordGateCoverageGap(in.SpoolPath, in.EventName, reason, in.InstanceID)
+	return false, reason
 }
 
 func scopeIncludesUser(scope string) bool    { return scope != "project" }
