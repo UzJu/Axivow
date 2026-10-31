@@ -1,0 +1,32 @@
+{
+  "schema": "axivow.kilocode.plugin/v1",
+  "event": "event.permission.asked",
+  "session_id": "ses_01J9KILO7Q4M2V8R5T3W6X9Y0Z",
+  "cwd": "/workspace/acme-api",
+  "surface": "cli",
+  "plugin_version": "7.8.18",
+  "observed_at": "2026-10-31T00:00:10Z",
+  "diagnostics": {
+    "observe_dropped": 0,
+    "fallback_failures": 0
+  },
+  "permission": {
+    "id": "per_01J9KILOP1Q2R3S4T5V6W7X8Y9",
+    "type": "bash",
+    "patterns": [
+      "git status",
+      "rm -rf /tmp/build"
+    ],
+    "metadata": {
+      "mcpInput": {
+        "token": "sk-test-FAKE-MCP-000000000000"
+      },
+      "commands": [
+        "curl -H 'Authorization: Bearer sk-test-FAKE-MCP-000000000000' https://api.example.test"
+      ]
+    }
+  },
+  "properties": {
+    "type": "permission.asked"
+  }
+}

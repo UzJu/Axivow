@@ -1,0 +1,21 @@
+{
+  "schema": "axivow.kilocode.plugin/v1",
+  "event": "event.session.created",
+  "session_id": "ses_01J9KILO7Q4M2V8R5T3W6X9Y0Z",
+  "cwd": "/workspace/acme-api",
+  "surface": "cli",
+  "plugin_version": "7.8.18",
+  "observed_at": "2026-10-31T00:00:06Z",
+  "diagnostics": {
+    "observe_dropped": 0,
+    "fallback_failures": 0
+  },
+  "properties": {
+    "type": "session.created",
+    "info": {
+      "id": "ses_01J9KILO7Q4M2V8R5T3W6X9Y0Z",
+      "directory": "/workspace/acme-api",
+      "title": "Fix auth bug"
+    }
+  }
+}

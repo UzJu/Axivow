@@ -1,0 +1,1 @@
+{"schema":"axivow.kilocode.plugin/v1","event":"tool.execute.before","session_id":"ses_01J9KILO7Q4M2V8R5T3W6X9Y0Z","call_id":"call_01J9KILO8R5N3W9S6U4X7Y1Z2C","tool":"bash","args":{"command":"echo malformed
