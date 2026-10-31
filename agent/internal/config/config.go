@@ -26,7 +26,8 @@ type Config struct {
 // IntegrationsConfig holds per-product install switches and hook budgets. Each
 // product owns its own block so a change to one never implies another.
 type IntegrationsConfig struct {
-	Codex CodexIntegrationConfig `yaml:"codex"`
+	Codex    CodexIntegrationConfig    `yaml:"codex"`
+	Kilocode KilocodeIntegrationConfig `yaml:"kilocode"`
 }
 
 // CodexIntegrationConfig controls Codex hooks.json installation. Enabled is a
@@ -44,6 +45,33 @@ type CodexIntegrationConfig struct {
 // IsEnabled reports whether Codex integration installation is enabled; the
 // absent key defaults to enabled.
 func (c CodexIntegrationConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// KilocodeIntegrationConfig controls the global Kilo Code JS plugin. Axivow
+// never edits Kilo's own configuration; only its own plugin file and state are
+// written. Enabled is a pointer so a missing key means enabled.
+type KilocodeIntegrationConfig struct {
+	Enabled *bool `yaml:"enabled"`
+	// PluginDir overrides the platform plugin directory. Empty resolves to
+	// ~/.config/kilo/plugin (macOS/Linux) or os.UserConfigDir()/kilo/plugin
+	// (Windows). Absolute paths only.
+	PluginDir string `yaml:"plugin_dir"`
+	// BinaryPath points at a Kilo binary that is not on PATH (for example a VS
+	// Code bundled CLI). Absolute paths only.
+	BinaryPath string `yaml:"binary_path"`
+	// HookTimeoutMS bounds the synchronous helper call. Range 200..5000 ms.
+	HookTimeoutMS int `yaml:"hook_timeout_ms"`
+	// FallbackTimeoutMS bounds the CLI fallback. Range 500..10000 ms.
+	FallbackTimeoutMS int `yaml:"fallback_timeout_ms"`
+	// ObserveThrottleMS throttles observe events. nil selects the 1000 ms
+	// default; an explicit 0 disables throttling. Range 0..60000 ms.
+	ObserveThrottleMS *int `yaml:"observe_throttle_ms"`
+}
+
+// IsEnabled reports whether Kilo integration installation is enabled; the
+// absent key defaults to enabled.
+func (c KilocodeIntegrationConfig) IsEnabled() bool {
 	return c.Enabled == nil || *c.Enabled
 }
 
@@ -225,6 +253,16 @@ func (c *Config) applyDefaults() {
 	if c.Integrations.Codex.HookTimeoutShortSeconds == 0 {
 		c.Integrations.Codex.HookTimeoutShortSeconds = 3
 	}
+	if c.Integrations.Kilocode.HookTimeoutMS == 0 {
+		c.Integrations.Kilocode.HookTimeoutMS = 1500
+	}
+	if c.Integrations.Kilocode.FallbackTimeoutMS == 0 {
+		c.Integrations.Kilocode.FallbackTimeoutMS = 3000
+	}
+	if c.Integrations.Kilocode.ObserveThrottleMS == nil {
+		throttle := 1000
+		c.Integrations.Kilocode.ObserveThrottleMS = &throttle
+	}
 }
 
 func resolve(base, p string) string {
@@ -293,6 +331,25 @@ func (c Config) Validate() error {
 	}
 	if err := validateRange("integrations.codex.hook_timeout_short_seconds", c.Integrations.Codex.HookTimeoutShortSeconds, 1, 3); err != nil {
 		return err
+	}
+	if err := validateRange("integrations.kilocode.hook_timeout_ms", c.Integrations.Kilocode.HookTimeoutMS, 200, 5000); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.kilocode.fallback_timeout_ms", c.Integrations.Kilocode.FallbackTimeoutMS, 500, 10000); err != nil {
+		return err
+	}
+	if c.Integrations.Kilocode.ObserveThrottleMS != nil {
+		if err := validateRange("integrations.kilocode.observe_throttle_ms", *c.Integrations.Kilocode.ObserveThrottleMS, 0, 60000); err != nil {
+			return err
+		}
+	}
+	for name, path := range map[string]string{
+		"integrations.kilocode.plugin_dir":  c.Integrations.Kilocode.PluginDir,
+		"integrations.kilocode.binary_path": c.Integrations.Kilocode.BinaryPath,
+	} {
+		if path != "" && !filepath.IsAbs(path) {
+			return fmt.Errorf("%s 必须是绝对路径，实际 %q", name, path)
+		}
 	}
 	return nil
 }
