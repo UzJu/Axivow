@@ -48,3 +48,9 @@ probe:
   process_interval_seconds: 5
   socket_interval_seconds: 15
   file_reconcile_seconds: 30
+integrations:
+  openclaw:
+    # 桥接插件同步决策超时（秒）；范围 1–30。
+    hook_timeout_seconds: 5
+    # 观察类事件的最大并发子进程数；范围 1–64。
+    max_observe_inflight: 16

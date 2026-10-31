@@ -160,11 +160,13 @@ func runHelperCommand(args []string) {
 		for _, agentAdapter := range selected {
 			paths := agentAdapter.Paths(home, stateDir)
 			if err := agentAdapter.Install(integration.InstallOptions{
-				Home:             home,
-				ExePath:          exe,
-				AxivowConfigPath: configAbs,
-				SettingsPath:     paths.SettingsPath,
-				ProductStatePath: paths.ProductStatePath,
+				Home:               home,
+				ExePath:            exe,
+				AxivowConfigPath:   configAbs,
+				SettingsPath:       paths.SettingsPath,
+				ProductStatePath:   paths.ProductStatePath,
+				HookTimeoutSeconds: cfg.Integrations.OpenClaw.HookTimeoutSeconds,
+				MaxObserveInflight: cfg.Integrations.OpenClaw.MaxObserveInflight,
 			}); err != nil {
 				fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
 			}
@@ -292,7 +294,8 @@ func runManageCommand(cmd string, args []string) {
 		os.Exit(1)
 	}
 	stateDir := filepath.Join(home, ".axivow")
-	if cfg, err := config.Load(configPath); err == nil {
+	cfg, cfgErr := config.Load(configPath)
+	if cfgErr == nil {
 		stateDir = filepath.Dir(cfg.PolicyCachePath())
 	}
 	registry := integration.DefaultAdapters()
@@ -312,11 +315,13 @@ func runManageCommand(cmd string, args []string) {
 		}
 		if cmd == "install" {
 			err = agentAdapter.Install(integration.InstallOptions{
-				Home:             home,
-				ExePath:          exePath,
-				AxivowConfigPath: configAbs,
-				SettingsPath:     paths.SettingsPath,
-				ProductStatePath: paths.ProductStatePath,
+				Home:               home,
+				ExePath:            exePath,
+				AxivowConfigPath:   configAbs,
+				SettingsPath:       paths.SettingsPath,
+				ProductStatePath:   paths.ProductStatePath,
+				HookTimeoutSeconds: cfg.Integrations.OpenClaw.HookTimeoutSeconds,
+				MaxObserveInflight: cfg.Integrations.OpenClaw.MaxObserveInflight,
 			})
 		} else {
 			err = agentAdapter.Uninstall(integration.UninstallOptions{
