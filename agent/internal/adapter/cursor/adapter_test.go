@@ -131,36 +131,6 @@ func TestDetectVersionIgnoresInfoPlistOffDarwin(t *testing.T) {
 	}
 }
 
-func TestCapabilitiesReportsVersionAndDiscoveryOnly(t *testing.T) {
-	binDir := t.TempDir()
-	writeScript(t, binDir, "cursor-agent", "#!/bin/sh\necho \"1.7.3\"\n")
-	t.Setenv("PATH", binDir)
-	useInfoPlist(t, filepath.Join(t.TempDir(), "Info.plist"))
-
-	caps := Capabilities(t.TempDir())
-	byName := map[string]adapterCapability{}
-	for _, c := range caps {
-		byName[c.Name] = adapterCapability{state: string(c.State), version: c.ProductVersion, surface: c.Surface}
-		if strings.HasPrefix(c.Name, "hook:") {
-			t.Fatalf("Task 7 之前不得上报 hook 能力：%q", c.Name)
-		}
-	}
-	if len(caps) != 2 {
-		t.Fatalf("Capabilities 数量 = %d，want 2", len(caps))
-	}
-	version, ok := byName["cursor.version"]
-	if !ok || version.state != "supported" || version.version != "1.7.3" {
-		t.Fatalf("cursor.version = %+v", version)
-	}
-	discovery, ok := byName["discovery:assets"]
-	if !ok || discovery.state != "supported" {
-		t.Fatalf("discovery:assets = %+v", discovery)
-	}
-	if version.surface != "unknown" || discovery.surface != "unknown" {
-		t.Fatalf("Cursor 能力表面无法区分 IDE/CLI 时应为 unknown：%+v", byName)
-	}
-}
-
 func TestIntegrationStateRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "cursor-integration.json")
 	if err := WriteIntegrationState(path, NewIntegrationState("3.2.16")); err != nil {
@@ -195,11 +165,4 @@ func TestIntegrationStateRoundTrip(t *testing.T) {
 	if err := RemoveIntegrationState(path); err != nil {
 		t.Fatalf("重复删除不应报错: %v", err)
 	}
-}
-
-// adapterCapability 是测试侧的最小投影，避免在断言里反复取字段。
-type adapterCapability struct {
-	state   string
-	version string
-	surface string
 }

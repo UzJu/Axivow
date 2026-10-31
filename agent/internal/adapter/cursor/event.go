@@ -58,7 +58,14 @@ type RuntimeOptions struct {
 	// integrations.cursor.redact_allow_updated_input。false 时 redact 不得输出
 	// allow+updated_input，必须降级为 deny。
 	RedactAllowUpdatedInput bool
+	// StatePath 是 Axivow 自有的 cursor-integration.json。处理事件成功后在该
+	// 文件记录 last_hook_event_at；为空时不写。
+	StatePath string
 }
+
+// hookEventEvidenceInterval 限制 last_hook_event_at 的落盘频率，避免每个 Hook
+// 事件都抢状态锁；首次事件总是写入，因此 pending_review 能及时转为 supported。
+const hookEventEvidenceInterval = time.Minute
 
 // HandleHook 读取一个 Cursor Hook 事件、本地评估策略、向 stdout 写决策，并把
 // 脱敏事件与策略决定追加到 spoolPath（为空时不写）。保留旧签名，默认允许
@@ -106,7 +113,26 @@ func HandleHookWithOptions(stdin io.Reader, stdout io.Writer, p runtime.Policy, 
 			recordHookEvents(spoolPath, event, data, p, dlp, decision, redacted, agentInstanceID, opts)
 		}
 	}
+	// 事件已被成功解析并处理：记录运行证据，供 hook:runtime 从 pending_review
+	// 转为 supported。证据写失败只影响能力状态，不影响本次决策或 Hook 退出码。
+	recordHookEventAt(opts.StatePath)
 	return writeDecisionWithOptions(stdout, event, decision, redacted, opts.RedactAllowUpdatedInput)
+}
+
+// recordHookEventAt 在状态锁内更新 last_hook_event_at。状态文件缺失或损坏时
+// 保持原样（不创建、不覆盖安装记录）；同一分钟内不重复落盘。
+func recordHookEventAt(statePath string) {
+	if statePath == "" {
+		return
+	}
+	now := time.Now().UTC()
+	_ = UpdateIntegrationState(statePath, func(state *IntegrationState) bool {
+		if state.LastHookEventAt != nil && now.Sub(*state.LastHookEventAt) < hookEventEvidenceInterval {
+			return false
+		}
+		state.LastHookEventAt = &now
+		return true
+	})
 }
 
 // dedupeKey 用原生事件身份构造去重键：conversation_id、generation_id、
@@ -173,7 +199,7 @@ func claimEvent(spoolPath, key string) (bool, error) {
 		return false, err
 	}
 	path := filepath.Join(dir, dedupeFileName)
-	release, err := acquireDedupeLock(path + ".lock")
+	release, err := acquireFileLock(path + ".lock")
 	if err != nil {
 		return false, err
 	}
@@ -208,9 +234,10 @@ func claimEvent(spoolPath, key string) (bool, error) {
 	return !seen, nil
 }
 
-// acquireDedupeLock 用 O_EXCL 独占创建 lock 文件，跨平台可用。超时返回错误，
-// 由调用方决定记录还是不记录；陈旧锁（进程崩溃遗留）超过 5 秒会被清理。
-func acquireDedupeLock(path string) (func(), error) {
+// acquireFileLock 用 O_EXCL 独占创建 lock 文件，跨平台可用；去重文件与集成
+// 状态文件的读-改-写共用。超时返回错误，由调用方决定记录还是不记录；陈旧锁
+// （进程崩溃遗留）超过 5 秒会被清理。
+func acquireFileLock(path string) (func(), error) {
 	deadline := time.Now().Add(dedupeLockWait)
 	for {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
