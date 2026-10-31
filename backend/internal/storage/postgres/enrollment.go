@@ -37,6 +37,33 @@ VALUES ($1, $2, $3, $4, $5)`,
 	return err
 }
 
+func (s *Store) GetAgentInstallation(ctx context.Context, installationID string) (inventory.AgentInstallation, error) {
+	var a inventory.AgentInstallation
+	err := s.pool.QueryRow(ctx, `
+SELECT organization_id, endpoint_id, agent_version
+FROM agent_installations WHERE installation_id = $1`, installationID).Scan(&a.OrganizationID, &a.EndpointID, &a.AgentVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return inventory.AgentInstallation{}, inventory.ErrNotFound
+	}
+	return a, err
+}
+
+func (s *Store) TouchEndpoint(ctx context.Context, orgID, endpointID string, status inventory.EndpointStatus, agentVersion string) error {
+	if _, err := s.pool.Exec(ctx, `
+UPDATE endpoints SET status = $1, last_heartbeat_at = now(), last_seen_at = now()
+WHERE organization_id = $2 AND id = $3`,
+		string(status), orgID, endpointID); err != nil {
+		return err
+	}
+	if agentVersion != "" {
+		_, err := s.pool.Exec(ctx, `
+UPDATE agent_installations SET agent_version = $1, last_seen_at = now() WHERE endpoint_id = $2`,
+			agentVersion, endpointID)
+		return err
+	}
+	return nil
+}
+
 func (s *Store) CreateEnrollmentToken(ctx context.Context, orgID, tokenHash, os string, groupID *string, expiresAt time.Time, createdBy string) (string, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `

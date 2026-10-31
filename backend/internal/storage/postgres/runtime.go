@@ -88,6 +88,35 @@ func scanAction(row rowScanner) (runtime.Action, error) {
 	return a, err
 }
 
+func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime.Event) (int, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+
+	inserted := 0
+	for _, e := range events {
+		tag, err := tx.Exec(ctx, `
+INSERT INTO runtime_events
+  (organization_id, installation_id, endpoint_id, event_id, sequence, agent_product, surface, native_event_name, normalized_fields, native_payload_json, observed_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (installation_id, event_id) DO NOTHING`,
+			orgID, e.InstallationID, e.EndpointID, e.EventID, e.Sequence, e.AgentProduct, e.Surface,
+			e.NativeEventName, e.NormalizedJSON, e.NativePayload, e.ObservedAt)
+		if err != nil {
+			return 0, err
+		}
+		if tag.RowsAffected() > 0 {
+			inserted++
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return inserted, nil
+}
+
 func (s *Store) CreateAction(ctx context.Context, orgID string, a runtime.Action) (runtime.Action, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `

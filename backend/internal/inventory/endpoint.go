@@ -112,6 +112,13 @@ type AgentRelease struct {
 	ReleaseNotes     string
 }
 
+// AgentInstallation 是安装实例的归属信息。
+type AgentInstallation struct {
+	OrganizationID string
+	EndpointID     string
+	AgentVersion   string
+}
+
 // Store is the persistence port for endpoint inventory. Like the identity
 // store, every method is explicitly organization-scoped.
 type Store interface {
@@ -119,6 +126,8 @@ type Store interface {
 	GetEndpoint(ctx context.Context, orgID, endpointID string) (Endpoint, error)
 	CreateEndpoint(ctx context.Context, orgID string, e Endpoint) (Endpoint, error)
 	CreateAgentInstallation(ctx context.Context, orgID, endpointID, installationID, agentVersion, certSerial string) error
+	GetAgentInstallation(ctx context.Context, installationID string) (AgentInstallation, error)
+	TouchEndpoint(ctx context.Context, orgID, endpointID string, status EndpointStatus, agentVersion string) error
 
 	ListEndpointGroups(ctx context.Context, orgID, cursor string, limit int) ([]EndpointGroup, string, error)
 	GetEndpointGroup(ctx context.Context, orgID, groupID string) (EndpointGroup, error)
