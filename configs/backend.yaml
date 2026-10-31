@@ -1,2 +1,17 @@
-# Axivow Backend 本地开发配置
+# Axivow Backend 本地开发配置（示例；不含密钥原文）
 http_addr: "127.0.0.1:8080"
+database:
+  host: "127.0.0.1"
+  port: 5432
+  name: "axivow"
+  user: "axivow"
+  # 相对本配置文件目录解析；真实密码放在权限受控的 Secret 文件，不提交到仓库。
+  password_file: "secrets/postgres-password"
+  ssl_mode: "disable"
+session:
+  idle_timeout: "30m"
+  absolute_timeout: "12h"
+auth:
+  login_max_failures: 5
+  login_failure_window: "10m"
+  login_lock_duration: "15m"

@@ -1256,6 +1256,9 @@ components:
       properties:
         user: { $ref: '#/components/schemas/User' }
         must_change_password: { type: boolean }
+        csrf_token:
+          type: string
+          description: CSRF token to send back in the X-CSRF-Token header on mutations.
 
     ChangePasswordRequest:
       type: object
@@ -1280,6 +1283,9 @@ components:
           type: array
           items: { type: string }
         must_change_password: { type: boolean }
+        csrf_token:
+          type: string
+          description: Fresh CSRF token to send back in the X-CSRF-Token header on mutations.
 
     Organization:
       type: object
