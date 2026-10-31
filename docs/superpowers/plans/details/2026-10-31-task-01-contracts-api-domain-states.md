@@ -17,7 +17,7 @@
 - Modify: `docs/architecture/development-workflow.md`
 
 **Interfaces:**
-- HTTP families: `/api/v1/auth/*`, `/api/v1/users`, `/api/v1/roles`, `/api/v1/endpoints`, `/api/v1/endpoint-groups`, `/api/v1/agent-releases`, `/api/v1/agent/*`（mTLS enrollment/content upload）, `/api/v1/assets`, `/api/v1/assessments`, `/api/v1/findings`, `/api/v1/sessions`, `/api/v1/traces`, `/api/v1/policies`, `/api/v1/actions`, `/api/v1/audit`。
+- HTTP families: `/api/v1/auth/*`, `/api/v1/users`, `/api/v1/roles`, `/api/v1/endpoints`, `/api/v1/endpoint-groups`, `/api/v1/agent-releases`, `/api/v1/agent/*`（Bearer 令牌 enrollment/content upload）, `/api/v1/assets`, `/api/v1/assessments`, `/api/v1/findings`, `/api/v1/sessions`, `/api/v1/traces`, `/api/v1/policies`, `/api/v1/actions`, `/api/v1/audit`。
 - Agent gRPC stream messages: enrollment/identity, heartbeat, capability report, asset snapshot + tombstone/delta, runtime event batch + ACK, policy snapshot, upgrade offer, kill-switch/action result。
 - Skill archive upload is a distinct authenticated HTTPS endpoint; archive content is not embedded in gRPC event messages.
 - Common objects: Organization, User, Role/Permission, Endpoint, AgentInstallation, Asset/AssetVersion/Relationship, SkillContentVersion, AssessmentRun/Finding, AgentInstance, Session/Trace/Span/RuntimeEvent, Policy/Decision, Action, AuditRecord。
@@ -48,8 +48,8 @@ flowchart LR
     U -->|受限本机 IPC| P
     P --> S
   end
-  P -->|mTLS gRPC：资产、心跳、事件、策略、响应| API
-  P -->|独立 HTTPS/mTLS：Skill 完整归档| API
+  P -->|gRPC（每 Agent Bearer 令牌）：资产、心跳、事件、策略、响应| API
+  P -->|独立 HTTPS（每 Agent Bearer 令牌）：Skill 完整归档| API
   API -->|事务入队| DB
   W -->|规则/AI 评估| DB
   W -->|短期任务凭证 + 只读归档| R[独立 gVisor Sandbox Runner]
@@ -64,7 +64,7 @@ flowchart LR
 首阶段每个自托管 Axivow 部署仅初始化一个企业 Organization；所有数据库行仍带 `organization_id`，服务端查询必须显式使用部署绑定的 Organization。首阶段不提供跨组织 SaaS 管理界面或跨组织切换 API；repository 仍强制以 Organization ID 作为查询参数，防止未来扩展时跨组织读写。
 #### 2.5 首阶段 API 路由清单
 
-所有管理 API 使用 `/api/v1`、JSON envelope、统一错误 `{code,message,request_id,details?}`；列表使用 cursor pagination `{items,next_cursor}`，筛选字段白名单化。Agent 专用 API 必须通过 mTLS，不接受 Web Cookie。
+所有管理 API 使用 `/api/v1`、JSON envelope、统一错误 `{code,message,request_id,details?}`；列表使用 cursor pagination `{items,next_cursor}`，筛选字段白名单化。Agent 专用 API 必须携带每 Agent 的设备 Bearer 令牌（HTTP `Authorization: Bearer` 与 gRPC metadata），不接受 Web Cookie。
 
 | Method + path | 调用方/权限 | 行为和关键字段 |
 | --- | --- | --- |

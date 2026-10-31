@@ -160,6 +160,34 @@ func portOf(addr string) int {
 	return n
 }
 
+// ResetAdminPassword is the controlled offline recovery path: it sets a new
+// one-time password for an account and forces a change on next login. It never
+// recreates accounts or resets other data.
+func ResetAdminPassword(ctx context.Context, logger *slog.Logger, cfg config.Config, username, password string) (string, error) {
+	pgCfg := postgres.Config{
+		Host: cfg.Database.Host, Port: cfg.Database.Port, Database: cfg.Database.Name,
+		User: cfg.Database.User, Password: cfg.Database.Password, SSLMode: cfg.Database.SSLMode,
+	}
+	store, err := postgres.New(ctx, pgCfg)
+	if err != nil {
+		return "", err
+	}
+	defer store.Close()
+	org, err := store.GetOrganization(ctx)
+	if err != nil {
+		return "", err
+	}
+	hash, err := identity.HashPassword(password)
+	if err != nil {
+		return "", err
+	}
+	if _, err := store.ResetPasswordByUsername(ctx, org.ID, username, hash, true); err != nil {
+		return "", err
+	}
+	logger.Warn("已重置账号密码（离线恢复），下次登录必须改密", "username", username)
+	return org.ID, nil
+}
+
 func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	if logger == nil {
 		logger = slog.Default()

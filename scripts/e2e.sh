@@ -62,6 +62,18 @@ for _ in $(seq 1 30); do
 done
 curl -sf http://127.0.0.1:8080/api/v1/health >/dev/null || { echo "Backend 启动失败，见 $E2E_DIR/backend.log"; exit 1; }
 
+cleanup() {
+  echo "==> 停止 E2E Backend 并恢复开发 Backend（configs/backend.yaml，开发库不被修改）"
+  pkill -f 'axivow-backend' 2>/dev/null || true
+  for port in 8080 9443; do
+    lsof -ti ":${port}" 2>/dev/null | xargs kill -9 2>/dev/null || true
+  done
+  sleep 1
+  (cd "$ROOT" && go run ./backend/cmd/axivow-backend --config configs/backend.yaml \
+    >/tmp/axivow-dev-backend.log 2>&1 &)
+}
+trap cleanup EXIT
+
 echo "==> 运行 Playwright"
 cd "$ROOT/frontend"
 npx playwright test "$@"

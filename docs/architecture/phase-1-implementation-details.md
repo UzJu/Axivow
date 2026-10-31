@@ -28,8 +28,8 @@ flowchart LR
     U -->|受限本机 IPC| P
     P --> S
   end
-  P -->|mTLS gRPC：资产、心跳、事件、策略、响应| API
-  P -->|独立 HTTPS/mTLS：Skill 完整归档| API
+  P -->|gRPC（每 Agent Bearer 令牌）：资产、心跳、事件、策略、响应| API
+  P -->|独立 HTTPS（每 Agent Bearer 令牌）：Skill 完整归档| API
   API -->|事务入队| DB
   W -->|规则/AI 评估| DB
   W -->|短期任务凭证 + 只读归档| R[独立 gVisor Sandbox Runner]
@@ -50,7 +50,7 @@ flowchart LR
 | --- | --- | --- |
 | 1 | [共享契约、API 与领域状态](../superpowers/plans/details/2026-10-31-task-01-contracts-api-domain-states.md) | 服务/数据路径、REST/gRPC、数据库实体、事件 ACK、状态机与兼容性 |
 | 2 | [Backend 身份、RBAC 与管理控制面](../superpowers/plans/details/2026-10-31-task-02-backend-auth-rbac-control-plane.md) | 初始化登录、密码与会话、角色权限、审计和组织隔离 |
-| 3 | [Endpoint Agent 生命周期](../superpowers/plans/details/2026-10-31-task-03-agent-install-enroll-upgrade-uninstall.md) | 安装包、enrollment/mTLS、心跳、升级回滚、远程/本地卸载 |
+| 3 | [Endpoint Agent 生命周期](../superpowers/plans/details/2026-10-31-task-03-agent-install-enroll-upgrade-uninstall.md) | 安装包、enrollment/设备令牌、心跳、升级回滚、远程/本地卸载 |
 | 4 | [Claude Code 资产发现与 Skill 上传](../superpowers/plans/details/2026-10-31-task-04-claude-code-inventory-skill-upload.md) | 资产发现来源、增量扫描、AI BOM、完整 Skill 归档上传 |
 | 5 | [Runtime、Session、策略与 DLP](../superpowers/plans/details/2026-10-31-task-05-runtime-session-policy-dlp.md) | Hooks/Mods、IPC、并发 Session、Trace、策略执行、DLP 与 OS Probe |
 | 6 | [Skill 检测与 Agent 沙箱](../superpowers/plans/details/2026-10-31-task-06-skill-ai-assessment-sandbox.md) | 静态规则、AI 语义分析、真实 Claude Code CLI、gVisor 运行和证据 |

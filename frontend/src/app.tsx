@@ -2,7 +2,7 @@ import { LogoutOutlined, UserOutlined } from '@ant-design/icons';
 import type { Settings as LayoutSettings } from '@ant-design/pro-components';
 import type { RequestConfig, RunTimeLayoutConfig } from '@umijs/max';
 import { history, Link } from '@umijs/max';
-import { Dropdown } from 'antd';
+import { App as AntApp, Dropdown } from 'antd';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { currentUser as queryCurrentUser, getCsrfToken, outLogin } from '@/services/ant-design-pro/api';
@@ -103,3 +103,9 @@ export const request: RequestConfig = {
   ],
   ...errorConfig,
 };
+
+// rootContainer 提供 antd App 上下文，使 message/modal/notification 的
+// 动态主题与静态调用在登录页等所有页面生效。
+export function rootContainer(container: React.ReactNode) {
+  return <AntApp>{container}</AntApp>;
+}

@@ -1,6 +1,6 @@
 import { LockOutlined, UserOutlined } from '@ant-design/icons';
 import { history, useModel } from '@umijs/max';
-import { App, Button, Form, Input } from 'antd';
+import { Alert, Button, Form, Input } from 'antd';
 import { useState } from 'react';
 import { login } from '@/services/ant-design-pro/api';
 
@@ -44,20 +44,32 @@ function SessionTrace() {
 }
 
 export default function LoginPage() {
-  const { message } = App.useApp();
   const { initialState, setInitialState } = useModel('@@initialState');
   const [submitting, setSubmitting] = useState(false);
+  const [loginError, setLoginError] = useState('');
 
   const handleSubmit = async (values: { username: string; password: string }) => {
     setSubmitting(true);
+    setLoginError('');
     try {
-      await login(values);
+      await login(values, { skipErrorHandler: true });
       const userInfo = await initialState?.fetchUserInfo?.();
       if (!userInfo) return;
       setInitialState((s) => ({ ...s, currentUser: userInfo }));
-      message.success('登录成功');
       const urlParams = new URL(window.location.href).searchParams;
       history.replace(getSafeRedirectUrl(urlParams.get('redirect')) || '/');
+    } catch (err) {
+      // 明确反馈失败原因：401 凭据错误、423 账号锁定、其余显示服务端消息。
+      const response = (err as { response?: { status?: number; data?: { code?: string; message?: string } } })?.response;
+      const status = response?.status;
+      const code = response?.data?.code;
+      if (status === 423 || code === 'account_locked') {
+        setLoginError('尝试次数过多，账号已临时锁定，请稍后重试');
+      } else if (status === 401 || code === 'invalid_credentials') {
+        setLoginError('用户名或密码错误');
+      } else {
+        setLoginError(response?.data?.message || (err instanceof Error ? err.message : '登录失败，请稍后重试'));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -93,6 +105,9 @@ export default function LoginPage() {
           <p className="login-form__hint">
             使用本地账号登录。首次部署使用初始管理员账号，登录后需修改密码。
           </p>
+          {loginError ? (
+            <Alert type="error" showIcon title={loginError} style={{ marginBottom: 16 }} closable onClose={() => setLoginError('')} />
+          ) : null}
           <Form layout="vertical" requiredMark={false} onFinish={handleSubmit} initialValues={{ username: 'admin' }}>
             <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]}>
               <Input size="large" prefix={<UserOutlined />} autoComplete="username" autoFocus />

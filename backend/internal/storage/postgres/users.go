@@ -202,6 +202,20 @@ func (s *Store) SetPassword(ctx context.Context, orgID, userID, passwordHash str
 	return nil
 }
 
+// ResetPasswordByUsername sets a new password hash for an account identified by
+// username, used by the offline administrator recovery command.
+func (s *Store) ResetPasswordByUsername(ctx context.Context, orgID, username, passwordHash string, mustChange bool) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `
+UPDATE users SET password_hash = $1, must_change_password = $2, disabled_at = NULL
+WHERE organization_id = $3 AND username_normalized = $4
+RETURNING id`, passwordHash, mustChange, orgID, normalizeUsername(username)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", identity.ErrNotFound
+	}
+	return id, err
+}
+
 func (s *Store) CountEnabledUsersWithRole(ctx context.Context, orgID, role string) (int, error) {
 	var n int
 	err := s.pool.QueryRow(ctx, `
