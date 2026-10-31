@@ -350,7 +350,84 @@ hooks:
 - `pre_tool_call` 与 `post_tool_call` 的 `tool_call_id` 一致，供 Span 配对测试使用。
 - 目录外事件不提供夹具，也不注册。
 
-## 11. 参考
+## 11. Task 10 验收记录（2026-11-01）
+
+### 11.1 环境与隔离
+
+| 项 | 值 |
+| --- | --- |
+| 测试机 | macOS 测试虚拟机 `10.211.55.9`（Parallels，本地名 `macos-aixvow`） |
+| Go | 1.26.10（根 `go.mod` 的 `toolchain go1.26.10`） |
+| Hermes | v0.22.5（`2026.9.24`），`~/.local/bin/hermes` |
+| 隔离 | 每个用例写入 `t.TempDir()` 的 HOME / HERMES_HOME；未读写真实 `~/.hermes/config.yaml`、`~/.hermes/shell-hooks-allowlist.json`、`~/.axivow`、`/etc/axivow/agent.yaml`，未安装或启动 LaunchDaemon |
+
+所有 `go test` / `go vet` / `go build` 只在测试机执行，开发机未运行，也未安装任何依赖。
+
+### 11.2 测试位置（R24）
+
+计划原定 `test/integration/hermes_hook_test.go`。该目录的 import path 是
+`github.com/UzJu/Axivow/test/integration`，不在 `.../agent` 树下，按 Go 的 internal
+规则无法 import `agent/internal/adapter/hermes`；改为黑盒构建二进制驱动 CLI，又无法
+断言 `CapabilitiesWithOptions` 的 supported/unknown/pending_review 枚举。因此按仓库
+先例（commit c6633ba 把 WorkBuddy e2e 测试移入 internal 树）落在
+`agent/internal/adapter/hermes/e2e_test.go`，使用 `package hermes_test` 只调用导出 API。
+
+### 11.3 覆盖与结果
+
+| 用例 | 覆盖内容 | 结果 |
+| --- | --- | --- |
+| `TestE2EFixtureHookChain` | 夹具 → `HandleHook`：deny→`block`、redact→`modify`（完整对象）、`post_tool_call`→空输出 + `would_block`/`not_applied`、无法解析→覆盖缺口 + `FailClosedError`；spool 记录 `agent_product=hermes`、`native_event_name`、`native_tool_id=call_fixture_001`、`session_id`；伪密钥不出现在 stdout / spool / 记录；成功落盘后 `last_hook_event_at` 被记录 | PASS |
+| `TestE2EInstallUninstallRoundTrip` | 用户 hook、`hooks.outbound`、未知顶层/hooks 键、注释与伪密钥在安装与卸载后语义不变；11 个事件各 1 个自有条目；`fail_closed` 只写 `pre_tool_call`；文件 0600、状态目录 0700、备份 0600；重复安装幂等；外部改写后 `VerifyHooks=modified`；卸载清理自有条目/备份/状态文件且保留凭据值 | PASS |
+| `TestE2EInstallConflictDoesNotLeakSecret` | `hooks` 非 mapping、事件键非 sequence：返回 `ErrHooksConflict`、原文件不变、错误只含键名不含伪密钥 | PASS |
+| `TestE2ECapabilityStates` | `enabled=false`→runtime unsupported；未安装→unsupported；安装未 consent→unknown(`pending_review`)；临时 home allowlist→unknown(`pending_restart`)；真实事件后→supported + sync `observe/block/redact`；状态缺失→`pending_restart`；状态损坏→unknown（状态文件不可读）；配置被改写→integrity `modified` 且 sync 仅 observe；0.20.4→unsupported；版本不可读→unsupported；0.21.0→install supported 且仍只订阅 11 个事件；Desktop/ACP unsupported；reason 全部非空且不含伪密钥 | PASS |
+| `TestE2EHermesCLIHooksTest` | 真实 `hermes hooks test pre_tool_call --for-tool terminal --payload-file <夹具>` 执行安装后的 Axivow 命令，`parsed (Hermes wire shape)` 为 block；`post_tool_call` 输出 `parsed: <none`；spool 含产品/事件/session/canary，伪密钥不落盘；11 个自有条目仍在 | PASS（约 20s；首次在新 HERMES_HOME 会触发 Hermes 自身依赖准备） |
+
+### 11.4 执行命令与结果
+
+在测试机仓库根执行（`vm.sh` 只读取凭据，不落盘）：
+
+```bash
+gofmt -l ./agent/internal/adapter/hermes/          # 无输出
+go test ./agent/internal/adapter/hermes/ -run TestE2E -count=1 -v
+# PASS：5 个顶层用例全部通过（含 6 个子用例），21.2s
+go test ./agent/internal/adapter/hermes/ -count=3
+# ok  21.174s → 72.333s（连续 3 轮稳定，含每轮真实 CLI 验证）
+go test ./agent/... -count=1                       # 全部 ok
+go vet ./agent/... && go build ./agent/cmd/axivow-agent   # 通过
+```
+
+`vm.sh verify`（同步 + `go test ./agent/... && go vet ./agent/... && go build
+./agent/cmd/axivow-agent`）退出码 0，在提交前内容上执行。
+
+### 11.5 实测发现（v0.22.5）
+
+1. `hermes hooks test --payload-file` 把载荷文件合并进**合成载荷的 `extra`**：顶层
+   `tool_input`、`tool_call_id` 仍是 Hermes 合成值（本次为 `echo hello` / `test-call`），
+   `session_id` 取载荷文件值。因此 CLI 用例用 `session_id` + 非空 `tool_call_id` 断言
+   关联，并用独立 canary 证明载荷确实进入 Hook 输入，不绑定 Hermes 合成常量。
+2. `hermes hooks test` 在没有 allowlist 条目的临时 HERMES_HOME 下仍执行 hook，即该子
+   命令**绕过首次 consent**；它不能用于验证真实 TTY consent 流程。
+3. `hooks test` 对 `pre_tool_call` 输出 `parsed (Hermes wire shape)`，对
+   `post_tool_call` 输出 `parsed: <none — hook contributed nothing to the dispatcher>`，
+   与本契约 §5 的同步控制点假设一致。
+4. `fail_closed` 在 `hooks test` 下的呈现未验证（需要故障注入）。
+
+### 11.6 未覆盖与已知缺口
+
+Task 9（Backend：DLP 事件目录、按产品的会话结束、显示名、proto 注释）未实现，因此以
+下验收项**未执行，也不得声称已完成**：
+
+1. Hermes 事件在 Backend Trace 中按产品、事件名、session、turn、tool call 正确呈现。
+2. 控制台创建 deny/redact 策略、经 Backend 下发并在端点生效。
+3. Backend 侧会话结束与 Trace 关联行为。
+4. 真实 TTY 交互式 consent（`hermes hooks list` 显示 Axivow 条目）与安装后重启语义。
+5. 实机会话中 deny/redact 对真实工具执行的阻断/改写效果（含模型收到 message）。
+6. 端点级 Kill Switch 终止真实 Hermes 会话（当前只有进程匹配与 PID 记录的单测）。
+7. Desktop/ACP 表面（按设计 `unsupported`）。
+8. §9「仍需实机确认」其余条目：`on_session_finalize`/`on_session_reset` 的 extra 键名、
+   多 hook 同时 modify 的合并语义、gateway 平台映射、Windows 引号解析等。
+
+## 12. 参考
 
 - Hermes 源码：`agent/shell_hooks.py`、`hermes_cli/plugins.py`、`hermes_cli/config.py`、`agent/turn_context.py`、`agent/turn_finalizer.py`、`tools/delegate_tool.py`
 - 随包文档：`website/docs/user-guide/features/hooks.md`（shell hooks 契约依据；公开文档站主要描述 plugin hooks，不作为本契约来源）
