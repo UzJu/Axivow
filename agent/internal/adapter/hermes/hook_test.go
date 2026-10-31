@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,13 @@ import (
 // runHermesHook 用给定策略与输入调用 HandleHook，返回 stdout 与错误。
 func runHermesHook(t *testing.T, p runtime.Policy, input []byte, spool string) (string, error) {
 	t.Helper()
+	// Hook 按当前用户 home 刷新集成状态（R19）；隔离到临时目录，绝不写真实
+	// ~/.axivow。
+	isolatedHome := t.TempDir()
+	t.Setenv("HOME", isolatedHome)
+	if goruntime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", isolatedHome)
+	}
 	var out bytes.Buffer
 	err := HandleHook(bytes.NewReader(input), &out, p, spool, "inst-test")
 	return out.String(), err

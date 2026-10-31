@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/integration"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
 
@@ -21,12 +22,23 @@ func (a *App) capabilityHome() string {
 
 // aggregateCapabilities collects every registered adapter's capability report.
 // Each entry keeps its product ID and that adapter's Descriptor().Version, so
-// one product's capability never masks another's.
+// one product's capability never masks another's. Adapters that need deployment
+// settings (for example Hermes integrations.hermes.enabled) receive them through
+// the optional CapabilitiesWithSettings seam.
 func (a *App) aggregateCapabilities(home string) []*agentv1.AgentCapability {
+	settings := integration.HookSettings{
+		Enabled:        a.config.Integrations.Hermes.Enabled,
+		TimeoutSeconds: a.config.Integrations.Hermes.HookTimeoutSeconds,
+		FailClosed:     a.config.Integrations.Hermes.FailClosed,
+	}
 	var out []*agentv1.AgentCapability
 	for _, agentAdapter := range a.adapterList() {
 		descriptor := agentAdapter.Descriptor()
-		out = append(out, toProtoCapabilities(string(descriptor.ID), descriptor.Version, agentAdapter.Capabilities(home))...)
+		caps := agentAdapter.Capabilities(home)
+		if withSettings, ok := agentAdapter.(integration.CapabilitiesWithSettings); ok {
+			caps = withSettings.CapabilitiesWithSettings(home, settings)
+		}
+		out = append(out, toProtoCapabilities(string(descriptor.ID), descriptor.Version, caps)...)
 	}
 	return out
 }

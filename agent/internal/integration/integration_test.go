@@ -176,6 +176,43 @@ func hermesInstallOptions(home string, enabled bool) (Adapter, InstallOptions) {
 	}
 }
 
+// TestHermesPathsUsePerUserState 是 R19 的 seam 回归：无论 daemon 的 state 目录
+// 是什么，安装、helper 与能力探测都必须使用同一个每用户状态文件。
+func TestHermesPathsUsePerUserState(t *testing.T) {
+	home := t.TempDir()
+	a, opts := hermesInstallOptions(home, true)
+	paths := a.Paths(home, "/custom/root-state")
+	wantState := hermesadapter.DefaultStatePath(home)
+	if paths.ProductStatePath != wantState {
+		t.Fatalf("ProductStatePath = %q，期望每用户路径 %q", paths.ProductStatePath, wantState)
+	}
+	opts.SettingsPath = paths.SettingsPath
+	opts.ProductStatePath = paths.ProductStatePath
+	if err := a.Install(opts); err != nil {
+		t.Fatalf("Hermes Install: %v", err)
+	}
+
+	state, err := hermesadapter.ReadIntegrationState(wantState)
+	if err != nil {
+		t.Fatalf("安装应写入每用户状态文件: %v", err)
+	}
+	if state.CommandsHash == "" {
+		t.Fatal("安装状态应记录 commands_hash")
+	}
+
+	byName := map[string]adapter.Capability{}
+	for _, capability := range a.Capabilities(home) {
+		byName[capability.Name] = capability
+	}
+	integrity := byName["hook:integrity"]
+	if integrity.State != adapter.CapabilitySupported {
+		t.Fatalf("Capabilities 应读取同一状态文件，integrity = %+v", integrity)
+	}
+	if integrity.Reason != "配置完整" {
+		t.Fatalf("integrity reason = %q，期望 配置完整", integrity.Reason)
+	}
+}
+
 func TestHermesInstallWritesManagedHooks(t *testing.T) {
 	home := t.TempDir()
 	a, opts := hermesInstallOptions(home, true)

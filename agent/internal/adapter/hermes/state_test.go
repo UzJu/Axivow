@@ -17,13 +17,6 @@ func TestStatePaths(t *testing.T) {
 	if got := DefaultStatePath(home); got != want {
 		t.Fatalf("DefaultStatePath = %q，期望 %q", got, want)
 	}
-	spool := filepath.Join(home, ".axivow", "events.jsonl")
-	if got := StatePathForSpool(spool); got != want {
-		t.Fatalf("StatePathForSpool = %q，期望 %q", got, want)
-	}
-	if got := StatePathForSpool(""); got != "" {
-		t.Fatalf("空 spool 路径应返回空状态路径，得到 %q", got)
-	}
 }
 
 func TestStateWriteRecordsInstallFacts(t *testing.T) {
@@ -140,6 +133,7 @@ func TestStateRefreshPreservesFacts(t *testing.T) {
 
 func TestStateCorruptDoesNotBlockHook(t *testing.T) {
 	home := capabilityHome(t, "Hermes Agent v0.20.5 (2026.8.19) · build 1")
+	useHomeAsUserHome(t, home)
 	path := DefaultStatePath(home)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)

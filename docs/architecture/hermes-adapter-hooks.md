@@ -263,6 +263,29 @@ Hermes 不返回「策略已生效」确认。spool 中的 `execution_status` �
 - 能力上报 `hook:consent` 取值为 `trusted`、`auto_accept`、`partial`、`untrusted`、`unknown`；未完成 consent 时 `hook:runtime` 保持 `pending_review`。
 - 安装或升级后，Axivow 用自身命令指纹做完整性检测（`ok`/`missing`/`modified`/`foreign`），但该检测不改变 Hermes 的 consent 记录。
 
+### 7.1 能力映射与集成状态文件
+
+Agent gRPC 的 `CapabilityState` 只有 supported/unsupported/unknown，能力上报因此使用**无损粗粒度映射**：细粒度事实与 pending 状态写入 `reason`，不因协议枚举缺失而丢失证据（`reason` 始终非空）。
+
+| 能力 | 细粒度事实 | 上报 state | reason |
+| --- | --- | --- | --- |
+| `hook:consent` | `trusted` / `auto_accept` | supported | 含对应取值 |
+| `hook:consent` | `partial` / `untrusted` | unsupported | 含对应取值 |
+| `hook:consent` | `unknown` | unknown | 无法读取 consent 状态 |
+| `hook:integrity` | `ok` | supported | 「配置完整」 |
+| `hook:integrity` | `missing` / `modified` / `foreign` | unsupported | 各自的具体原因 |
+| `hook:integrity` | `unknown`（config.yaml 不可读） | unknown | 无法读取 config.yaml |
+| `hook:runtime` | `pending_review` / `pending_restart` | unknown | 含 `pending_review` / `pending_restart` |
+| `hook:runtime` | 版本不足、`integrations.hermes.enabled=false`、未安装 | unsupported | 具体原因 |
+| `hook:runtime` | 已安装、已确认且已收到首个事件 | supported | 已生效说明 |
+
+`hook:observe:<event>` 跟随 `hook:runtime`：未安装、未启用或未确认时报告 unknown/unsupported，只在运行时 supported 时声明 observe。`hook:sync:pre_tool_call` 仅在运行时 supported 且完整性为 `ok` 时声明 `block`/`redact`。
+
+集成状态文件是每用户 `~/.axivow/hermes-integration.json`（目录 0700、文件 0600、临时文件 + rename 原子写）：安装、helper、hook 刷新与能力探测统一使用该路径，不跟随 daemon 的 `state` 目录。字段为 `installed_at`、`last_hook_event_at`、`hermes_version`、`commands_hash`、`integrity`、`consent`。
+
+- `consent` 是**安装时快照**；能力探测始终读取 Hermes 的实时 consent（config.yaml 与 allowlist），不把快照当作当前事实。
+- 状态文件缺失表示尚未收到首个事件；文件损坏/不可读只让 `hook:runtime` 报告 unknown，Hook 执行继续并在成功后重建状态。
+
 ## 8. 安装载体与配置保留
 
 `~/.hermes/config.yaml`（路径解析依据 v0.20.5 `hermes_constants.py:53-119`：Windows 默认 `%LOCALAPPDATA%\hermes\config.yaml`，`HERMES_HOME` 可重定向）：

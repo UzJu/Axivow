@@ -31,6 +31,16 @@ func capabilityHome(t *testing.T, versionOutput string) string {
 	return home
 }
 
+// useHomeAsUserHome 把 home 设为当前用户 home：hook 进程按它解析集成状态路径
+// （R19），测试因此不会写入真实 ~/.axivow。
+func useHomeAsUserHome(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	if goruntime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	}
+}
+
 func capabilitiesByName(home string) map[string]adapter.Capability {
 	byName := map[string]adapter.Capability{}
 	for _, capability := range Capabilities(home) {
@@ -69,6 +79,29 @@ func approveManagedEvents(t *testing.T, home string, events []string) {
 	}
 }
 
+// activateRuntime 构造“已安装、已确认、已收到首个事件”的完整状态。
+func activateRuntime(t *testing.T, home string) {
+	t.Helper()
+	installManagedHooks(t, home)
+	approveManagedEvents(t, home, ManagedEvents())
+	if err := WriteIntegrationState(DefaultStatePath(home), home); err != nil {
+		t.Fatal(err)
+	}
+	if err := RefreshLastHookEvent(DefaultStatePath(home), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertAllReasons 断言每条能力都带非空原因，避免粗粒度映射丢证据。
+func assertAllReasons(t *testing.T, caps []adapter.Capability) {
+	t.Helper()
+	for _, capability := range caps {
+		if strings.TrimSpace(capability.Reason) == "" {
+			t.Fatalf("能力 %s(%s) 缺少原因", capability.Name, capability.State)
+		}
+	}
+}
+
 func TestVersionComparison(t *testing.T) {
 	cases := []struct {
 		version string
@@ -101,10 +134,10 @@ func TestCapabilitiesVersionGate(t *testing.T) {
 		wantReason string
 	}{
 		{"低于最低版本", "Hermes Agent v0.20.4 (2026.8.1) · build 1", adapter.CapabilityUnsupported, underMinVersionReason},
-		{"最低版本", "Hermes Agent v0.20.5 (2026.8.19) · build 2", adapter.CapabilitySupported, ""},
-		{"次版本号更高", "Hermes Agent v0.21.0 (2026.9.1) · build 3", adapter.CapabilitySupported, ""},
-		{"主版本号更高", "Hermes Agent v1.0.0 (2027.1.1) · build 4", adapter.CapabilitySupported, ""},
-		{"远高于最低版本", "Hermes Agent v0.30.0 (2027.6.1) · build 5", adapter.CapabilitySupported, ""},
+		{"最低版本", "Hermes Agent v0.20.5 (2026.8.19) · build 2", adapter.CapabilitySupported, installSupportedReason},
+		{"次版本号更高", "Hermes Agent v0.21.0 (2026.9.1) · build 3", adapter.CapabilitySupported, installSupportedReason},
+		{"主版本号更高", "Hermes Agent v1.0.0 (2027.1.1) · build 4", adapter.CapabilitySupported, installSupportedReason},
+		{"远高于最低版本", "Hermes Agent v0.30.0 (2027.6.1) · build 5", adapter.CapabilitySupported, installSupportedReason},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -143,8 +176,9 @@ func TestCapabilitiesVersionGate(t *testing.T) {
 func TestCapabilitiesVersionUnreadable(t *testing.T) {
 	// 无法探测版本时 Capabilities 传入 version=""；用纯映射验证固定原因，
 	// 避免依赖主机上是否恰好安装了 Hermes。
+	caps := buildCapabilities(capabilityFacts{versionReason: "未在 PATH 或用户目录中发现 Hermes CLI"})
 	byName := map[string]adapter.Capability{}
-	for _, capability := range buildCapabilities(capabilityFacts{versionReason: "未在 PATH 或用户目录中发现 Hermes CLI"}) {
+	for _, capability := range caps {
 		byName[capability.Name] = capability
 	}
 	for _, name := range []string{"hook:install", "hook:runtime"} {
@@ -159,14 +193,17 @@ func TestCapabilitiesVersionUnreadable(t *testing.T) {
 	if got := byName["hermes.version"].State; got == adapter.CapabilityUnknown {
 		t.Fatalf("版本读取失败不应标 unknown：%s", got)
 	}
+	assertAllReasons(t, caps)
 }
 
 func TestCapabilitiesConsentStates(t *testing.T) {
 	allEvents := ManagedEvents()
 	cases := []struct {
-		name   string
-		setup  func(t *testing.T, home string)
-		expect ConsentStatus
+		name       string
+		setup      func(t *testing.T, home string)
+		expectFact ConsentStatus
+		wantState  adapter.CapabilityState
+		wantReason string
 	}{
 		{
 			name: "全量确认",
@@ -174,7 +211,9 @@ func TestCapabilitiesConsentStates(t *testing.T) {
 				installManagedHooks(t, home)
 				approveManagedEvents(t, home, allEvents)
 			},
-			expect: ConsentTrusted,
+			expectFact: ConsentTrusted,
+			wantState:  adapter.CapabilitySupported,
+			wantReason: "trusted",
 		},
 		{
 			name: "自动接受",
@@ -186,7 +225,9 @@ func TestCapabilitiesConsentStates(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			expect: ConsentAutoAccept,
+			expectFact: ConsentAutoAccept,
+			wantState:  adapter.CapabilitySupported,
+			wantReason: "auto_accept",
 		},
 		{
 			name: "部分确认",
@@ -194,14 +235,18 @@ func TestCapabilitiesConsentStates(t *testing.T) {
 				installManagedHooks(t, home)
 				approveManagedEvents(t, home, allEvents[:1])
 			},
-			expect: ConsentPartial,
+			expectFact: ConsentPartial,
+			wantState:  adapter.CapabilityUnsupported,
+			wantReason: "partial",
 		},
 		{
 			name: "未确认",
 			setup: func(t *testing.T, home string) {
 				installManagedHooks(t, home)
 			},
-			expect: ConsentUntrusted,
+			expectFact: ConsentUntrusted,
+			wantState:  adapter.CapabilityUnsupported,
+			wantReason: "untrusted",
 		},
 		{
 			name: "无法读取",
@@ -213,19 +258,24 @@ func TestCapabilitiesConsentStates(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			expect: ConsentUnknown,
+			expectFact: ConsentUnknown,
+			wantState:  adapter.CapabilityUnknown,
+			wantReason: "无法读取",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			home := capabilityHome(t, "Hermes Agent v0.20.5 (2026.8.19) · build 1")
 			tc.setup(t, home)
-			if got := ReadConsent(home); got != tc.expect {
-				t.Fatalf("ReadConsent = %q，期望 %q", got, tc.expect)
+			if got := ReadConsent(home); got != tc.expectFact {
+				t.Fatalf("ReadConsent = %q，期望 %q", got, tc.expectFact)
 			}
 			got := capabilitiesByName(home)["hook:consent"]
-			if got.State != adapter.CapabilityState(tc.expect) {
-				t.Fatalf("hook:consent = %+v，期望 %q", got, tc.expect)
+			if got.State != tc.wantState {
+				t.Fatalf("hook:consent = %+v，期望 %s", got, tc.wantState)
+			}
+			if !strings.Contains(got.Reason, tc.wantReason) {
+				t.Fatalf("hook:consent reason = %q，应包含 %q", got.Reason, tc.wantReason)
 			}
 		})
 	}
@@ -235,20 +285,23 @@ func TestCapabilitiesIntegrityStates(t *testing.T) {
 	cases := []struct {
 		name              string
 		setup             func(t *testing.T, home string)
-		expect            adapter.CapabilityState
+		wantState         adapter.CapabilityState
+		wantReason        string
 		wantRuntimeReason string
 	}{
 		{
-			name:   "未安装",
-			setup:  func(t *testing.T, home string) {},
-			expect: adapter.CapabilityState(HookStateMissing),
+			name:       "未安装",
+			setup:      func(t *testing.T, home string) {},
+			wantState:  adapter.CapabilityUnsupported,
+			wantReason: integrityMissingReason,
 		},
 		{
 			name: "没有已记录指纹",
 			setup: func(t *testing.T, home string) {
 				installManagedHooks(t, home)
 			},
-			expect: adapter.CapabilityState(HookStateForeign),
+			wantState:  adapter.CapabilityUnsupported,
+			wantReason: integrityForeignReason,
 		},
 		{
 			name: "指纹一致",
@@ -258,7 +311,8 @@ func TestCapabilitiesIntegrityStates(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			expect: adapter.CapabilityState(HookStateOK),
+			wantState:  adapter.CapabilitySupported,
+			wantReason: integrityOKReason,
 		},
 		{
 			name: "条目被修改",
@@ -275,7 +329,8 @@ func TestCapabilitiesIntegrityStates(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			expect: adapter.CapabilityState(HookStateModified),
+			wantState:  adapter.CapabilityUnsupported,
+			wantReason: integrityModifiedReason,
 		},
 		{
 			name: "配置不可读",
@@ -287,7 +342,8 @@ func TestCapabilitiesIntegrityStates(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			expect:            adapter.CapabilityUnknown,
+			wantState:         adapter.CapabilityUnknown,
+			wantReason:        integrityUnreadable,
 			wantRuntimeReason: integrityUnreadable,
 		},
 	}
@@ -297,8 +353,11 @@ func TestCapabilitiesIntegrityStates(t *testing.T) {
 			tc.setup(t, home)
 			byName := capabilitiesByName(home)
 			got := byName["hook:integrity"]
-			if got.State != tc.expect {
-				t.Fatalf("hook:integrity = %+v，期望 %s", got, tc.expect)
+			if got.State != tc.wantState {
+				t.Fatalf("hook:integrity = %+v，期望 %s", got, tc.wantState)
+			}
+			if got.Reason != tc.wantReason {
+				t.Fatalf("hook:integrity reason = %q，期望 %q", got.Reason, tc.wantReason)
 			}
 			if tc.wantRuntimeReason != "" {
 				runtimeCap := byName["hook:runtime"]
@@ -316,25 +375,24 @@ func TestCapabilitiesRuntimePendingReviewBeforeConsent(t *testing.T) {
 
 	byName := capabilitiesByName(home)
 	runtimeCap := byName["hook:runtime"]
-	if runtimeCap.State != capabilityPendingReview {
-		t.Fatalf("未完成 consent 时 hook:runtime = %+v，期望 pending_review", runtimeCap)
+	if runtimeCap.State != adapter.CapabilityUnknown {
+		t.Fatalf("未完成 consent 时 hook:runtime = %+v，期望 unknown（细粒度 pending_review）", runtimeCap)
 	}
-	if runtimeCap.Reason == "" {
-		t.Fatal("pending_review 必须说明原因")
+	if !strings.Contains(runtimeCap.Reason, runtimePendingReview) {
+		t.Fatalf("pending_review 必须写入 reason：%q", runtimeCap.Reason)
 	}
 	syncCap := byName["hook:sync:pre_tool_call"]
-	if syncCap.State != capabilityPendingReview {
-		t.Fatalf("hook:sync:pre_tool_call = %+v，期望 pending_review", syncCap)
+	if syncCap.State != adapter.CapabilityUnknown {
+		t.Fatalf("hook:sync:pre_tool_call = %+v，期望 unknown", syncCap)
 	}
-	for _, action := range syncCap.Actions {
-		if action == "block" || action == "redact" {
-			t.Fatalf("consent 未完成时不得声明 %q：%+v", action, syncCap)
-		}
+	if len(syncCap.Actions) != 1 || syncCap.Actions[0] != "observe" {
+		t.Fatalf("consent 未完成时只应声明 observe：%v", syncCap.Actions)
 	}
 }
 
 func TestCapabilitiesRuntimeTransition(t *testing.T) {
 	home := capabilityHome(t, "Hermes Agent v0.20.5 (2026.8.19) · build 1")
+	useHomeAsUserHome(t, home)
 	installManagedHooks(t, home)
 	approveManagedEvents(t, home, ManagedEvents())
 	if err := WriteIntegrationState(DefaultStatePath(home), home); err != nil {
@@ -342,11 +400,12 @@ func TestCapabilitiesRuntimeTransition(t *testing.T) {
 	}
 
 	byName := capabilitiesByName(home)
-	if got := byName["hook:runtime"].State; got != capabilityPendingRestart {
-		t.Fatalf("收到首个事件前 hook:runtime = %s，期望 pending_restart", got)
+	runtimeCap := byName["hook:runtime"]
+	if runtimeCap.State != adapter.CapabilityUnknown || !strings.Contains(runtimeCap.Reason, runtimePendingRestart) {
+		t.Fatalf("收到首个事件前 hook:runtime = %+v，期望 unknown + pending_restart", runtimeCap)
 	}
-	if got := byName["hook:integrity"].State; got != adapter.CapabilityState(HookStateOK) {
-		t.Fatalf("安装后 hook:integrity = %s，期望 ok", got)
+	if got := byName["hook:integrity"]; got.State != adapter.CapabilitySupported || got.Reason != integrityOKReason {
+		t.Fatalf("安装后 hook:integrity = %+v，期望 supported / %q", got, integrityOKReason)
 	}
 
 	input, err := os.ReadFile(filepath.Join("testdata", "hooks", "pre_tool_call.json"))
@@ -394,10 +453,13 @@ func TestCapabilitiesSyncRequiresIntegrity(t *testing.T) {
 	if got := byName["hook:runtime"].State; got != adapter.CapabilitySupported {
 		t.Fatalf("已收到事件时 hook:runtime = %s，期望 supported", got)
 	}
-	if got := byName["hook:integrity"].State; got != adapter.CapabilityState(HookStateForeign) {
-		t.Fatalf("hook:integrity = %s，期望 foreign", got)
+	if got := byName["hook:integrity"]; got.State != adapter.CapabilityUnsupported || got.Reason != integrityForeignReason {
+		t.Fatalf("hook:integrity = %+v，期望 unsupported / %q", got, integrityForeignReason)
 	}
 	syncCap := byName["hook:sync:pre_tool_call"]
+	if syncCap.State != adapter.CapabilityUnknown {
+		t.Fatalf("完整性未确认时 hook:sync:pre_tool_call = %+v，期望 unknown", syncCap)
+	}
 	for _, action := range syncCap.Actions {
 		if action == "block" || action == "redact" {
 			t.Fatalf("完整性未确认时不得声明 %q：%+v", action, syncCap)
@@ -411,6 +473,7 @@ func TestCapabilitiesObserveEvents(t *testing.T) {
 	if len(events) != 11 {
 		t.Fatalf("事件数量 = %d，期望 11", len(events))
 	}
+	activateRuntime(t, home)
 	byName := capabilitiesByName(home)
 	for _, event := range events {
 		name := "hook:observe:" + event
@@ -424,12 +487,75 @@ func TestCapabilitiesObserveEvents(t *testing.T) {
 		if len(capability.Actions) != 1 || capability.Actions[0] != "observe" {
 			t.Fatalf("%s actions = %v，期望仅 observe", name, capability.Actions)
 		}
+		if capability.Reason == "" {
+			t.Fatalf("%s 必须说明原因", name)
+		}
 	}
 	// 只有 pre_tool_call 有同步控制点。
 	for name := range byName {
 		if strings.HasPrefix(name, "hook:sync:") && name != "hook:sync:pre_tool_call" {
 			t.Fatalf("不应声明其他同步控制点：%s", name)
 		}
+	}
+}
+
+func TestCapabilitiesObserveNotClaimedBeforeRuntime(t *testing.T) {
+	home := capabilityHome(t, "Hermes Agent v0.20.5 (2026.8.19) · build 1")
+	installManagedHooks(t, home)
+	capability := capabilitiesByName(home)["hook:observe:post_tool_call"]
+	if capability.State == adapter.CapabilitySupported {
+		t.Fatalf("consent 未完成时不得宣称观察已生效：%+v", capability)
+	}
+	if capability.Reason == "" {
+		t.Fatal("未生效的观察能力必须说明原因")
+	}
+}
+
+func TestCapabilitiesHooksDisabled(t *testing.T) {
+	home := capabilityHome(t, "Hermes Agent v0.20.5 (2026.8.19) · build 1")
+	activateRuntime(t, home)
+
+	caps := CapabilitiesWithOptions(home, CapabilityOptions{HooksEnabled: false})
+	byName := map[string]adapter.Capability{}
+	for _, capability := range caps {
+		byName[capability.Name] = capability
+	}
+	if got := byName["hook:runtime"]; got.State != adapter.CapabilityUnsupported || got.Reason != hooksDisabledReason {
+		t.Fatalf("enabled=false 时 hook:runtime = %+v，期望 unsupported / %q", got, hooksDisabledReason)
+	}
+	syncCap := byName["hook:sync:pre_tool_call"]
+	for _, action := range syncCap.Actions {
+		if action == "block" || action == "redact" {
+			t.Fatalf("enabled=false 时不得声明 %q：%+v", action, syncCap)
+		}
+	}
+	if got := byName["hook:observe:pre_tool_call"]; got.State == adapter.CapabilitySupported {
+		t.Fatalf("enabled=false 时不得宣称观察已生效：%+v", got)
+	}
+	assertAllReasons(t, caps)
+}
+
+func TestCapabilitiesStateUnreadable(t *testing.T) {
+	home := capabilityHome(t, "Hermes Agent v0.20.5 (2026.8.19) · build 1")
+	installManagedHooks(t, home)
+	approveManagedEvents(t, home, ManagedEvents())
+	if err := WriteIntegrationState(DefaultStatePath(home), home); err != nil {
+		t.Fatal(err)
+	}
+	// 状态损坏：不能当作“还没有首个事件”，只能报告未知。
+	if err := os.WriteFile(DefaultStatePath(home), []byte("{ not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runtimeCap := capabilitiesByName(home)["hook:runtime"]
+	if runtimeCap.State != adapter.CapabilityUnknown {
+		t.Fatalf("状态损坏时 hook:runtime = %+v，期望 unknown", runtimeCap)
+	}
+	if runtimeCap.Reason != stateUnreadableReason {
+		t.Fatalf("状态损坏时 reason = %q，期望 %q", runtimeCap.Reason, stateUnreadableReason)
+	}
+	if strings.Contains(runtimeCap.Reason, runtimePendingRestart) {
+		t.Fatalf("状态损坏不得伪造 pending_restart：%q", runtimeCap.Reason)
 	}
 }
 
