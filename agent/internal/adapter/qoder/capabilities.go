@@ -26,7 +26,7 @@ func Capabilities(home string, v Variant) []adapter.Capability {
 
 // CapabilitiesAt 按指定配置目录计算能力。两个产品 ID 独立计算，互不继承。
 func CapabilitiesAt(home string, v Variant, configDir string) []adapter.Capability {
-	version, versionReason := DetectVersion(home, v)
+	version, versionReason := DetectVersionForHome(home, v)
 	bypass := DetectBypass(configDir, v)
 	state, hasState := ReadIntegrationState(StatePath(configDir))
 	integrity := integrityState(v, configDir, state, hasState)
