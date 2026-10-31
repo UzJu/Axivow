@@ -1,7 +1,10 @@
 package kilocode
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,11 +56,19 @@ func Installed(path string) bool {
 	return strings.Contains(firstLine, pluginMarker)
 }
 
-// runtimeHeartbeat is the subset of kilocode-runtime.json capability reporting
-// needs. The hook handler (later task) owns the full heartbeat payload.
+// runtimeHeartbeat 是 kilocode-runtime.json 的完整内容，能力探测和 Hook 处理器
+// 共同读写。product 必须恒为 kilocode：其他产品的心跳文件不能冒充 Kilo 心跳。
 type runtimeHeartbeat struct {
-	LastEventAt time.Time `json:"last_event_at"`
+	Product          string    `json:"product"`
+	LastEventAt      time.Time `json:"last_event_at"`
+	PluginVersion    string    `json:"plugin_version,omitempty"`
+	Surface          string    `json:"surface,omitempty"`
+	PluginHash       string    `json:"plugin_hash,omitempty"`
+	DroppedEvents    int       `json:"dropped_events"`
+	FallbackFailures int       `json:"fallback_failures"`
 }
+
+var errHeartbeatProductMismatch = errors.New("kilocode 心跳 product 不匹配，视为 stale")
 
 func readRuntimeHeartbeat(path string) (runtimeHeartbeat, error) {
 	var heartbeat runtimeHeartbeat
@@ -71,7 +82,96 @@ func readRuntimeHeartbeat(path string) (runtimeHeartbeat, error) {
 	if err := json.Unmarshal(data, &heartbeat); err != nil {
 		return runtimeHeartbeat{}, err
 	}
+	if strings.TrimSpace(heartbeat.Product) != productID {
+		return runtimeHeartbeat{}, errHeartbeatProductMismatch
+	}
 	return heartbeat, nil
+}
+
+// persistRuntimeHeartbeat atomically writes the heartbeat with 0600 permissions.
+// product is always stamped kilocode so a foreign state file can never be read
+// back as a Kilo heartbeat.
+func persistRuntimeHeartbeat(stateDir string, heartbeat runtimeHeartbeat) error {
+	path := RuntimeStatePath(stateDir)
+	if path == "" {
+		return nil
+	}
+	heartbeat.Product = productID
+	data, err := json.Marshal(heartbeat)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(stateDir, ".kilocode-runtime-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
+// updateRuntimeHeartbeat refreshes the Kilo heartbeat after one successfully
+// parsed event. A write failure never changes the hook decision.
+func updateRuntimeHeartbeat(spoolPath string, e HookEvent, dropped int) {
+	if strings.TrimSpace(spoolPath) == "" {
+		return
+	}
+	stateDir := filepath.Dir(spoolPath)
+	path := RuntimeStatePath(stateDir)
+	if path == "" {
+		return
+	}
+	previous, _ := readRuntimeHeartbeat(path)
+	heartbeat := runtimeHeartbeat{
+		LastEventAt:      time.Now().UTC(),
+		PluginVersion:    e.PluginVersion,
+		Surface:          surfaceOf(e.Surface),
+		PluginHash:       pluginFileHash(),
+		DroppedEvents:    previous.DroppedEvents + dropped,
+		FallbackFailures: previous.FallbackFailures,
+	}
+	if heartbeat.PluginVersion == "" {
+		heartbeat.PluginVersion = previous.PluginVersion
+	}
+	// 插件诊断是累计计数；取较大值，避免一次 0 值把已知丢弃数清零。
+	if pluginDropped := e.Diagnostics.ObserveDropped + e.Diagnostics.DroppedEvents; pluginDropped > heartbeat.DroppedEvents {
+		heartbeat.DroppedEvents = pluginDropped
+	}
+	if e.Diagnostics.FallbackFailures > heartbeat.FallbackFailures {
+		heartbeat.FallbackFailures = e.Diagnostics.FallbackFailures
+	}
+	_ = persistRuntimeHeartbeat(stateDir, heartbeat)
+}
+
+// pluginFileHash returns the SHA-256 of the installed Axivow Kilo plugin file.
+// HandleHook does not receive plugin_dir, so this is best-effort against the
+// platform default path; a missing file yields an empty hash rather than a
+// guessed value.
+func pluginFileHash() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	data, err := os.ReadFile(PluginPath(home, ""))
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // heartbeatFresh reports whether the plugin was observed within the freshness
