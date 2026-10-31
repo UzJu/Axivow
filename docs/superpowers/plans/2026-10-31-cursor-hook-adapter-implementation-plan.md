@@ -419,7 +419,8 @@ integrations:
 - Modify: `backend/internal/runtime/runtime.go`（`Event`/`StoredEvent` 增加原生 ID）
 - Modify: `backend/internal/transport/agentgrpc/events.go`（映射 `NativeAgentId`/`NativeToolId`）
 - Modify: `backend/internal/storage/postgres/runtime.go`（写入与回读新列）
-- Modify: `backend/internal/runtime/spans.go`（`RegisterSpanProfile`/`BuildSpans`）
+- Modify: `backend/internal/runtime/spans.go`（`RegisterSpanProfile`/`BuildSpans`；超过 ~500 行时把 profile/配对辅助拆到 `span_profile.go`）
+- Create: `backend/internal/runtime/span_profile.go`（`SpanProfile`、注册表、原生 ID 配对辅助）
 - Modify: `backend/internal/transport/http/runtime.go`（Trace 返回原生 ID）
 - Test: `backend/internal/dlp/policy_test.go`、`backend/internal/runtime/spans_test.go`、`backend/internal/transport/agentgrpc/events_test.go`
 
@@ -430,7 +431,7 @@ integrations:
   - `func runtime.RegisterSpanProfile(product string, p SpanProfile)`；Cursor profile：turn 起于 `beforeSubmitPrompt`、止于 `stop`；工具配对 `preToolUse`/`postToolUse` 按 `tool_use_id`；子代理 `subagentStart`/`subagentStop` 按 `subagent_id`
   - `BuildSpans(product, sessionID string, events []StoredEvent, decisions []Decision) []Span`
 
-- [ ] **Step 1: 写失败测试。** 策略校验接受 `cursor` 的 21 个事件、拒绝未知事件；无 `scope.products` 的 cursor deny 规则被拒绝；Claude 行为不变；gRPC 事件映射保留原生 ID；Cursor Span 用 `conversation_id` 配对，工具按 `tool_use_id` 配对，缺 ID 时退回事件序并标 `unknown`。
+- [ ] **Step 1: 写失败测试。** 策略校验接受 `cursor` 的 21 个事件、拒绝未知事件；无 `scope.products` 的 cursor deny 在 **observe 与 block 两种模式** 都被拒绝（与 Agent `ParsePolicyYAML` 一致），observe 下同步点的 deny 仍接受；Claude 行为不变；gRPC 事件映射保留原生 ID；Cursor Span 用 `conversation_id` 配对，工具按 `tool_use_id` 配对，缺 ID 时退回事件序并标 `unknown`；`subagentStop.status=error` 标 error。
 - [ ] **Step 2: 运行确认失败。**
 - [ ] **Step 3: 实现**产品化白名单、原生 ID 迁移/存储/传输与 Span Profile；`agent_product` 字段已存在，只新增 `native_agent_id`、`native_tool_id` 两列（编号接 00016）。
 - [ ] **Step 4: 验证。** `go test ./backend/... && go vet ./backend/...`。
