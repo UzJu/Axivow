@@ -387,18 +387,23 @@ integrations:
 **Files:**
 - Modify: `agent/internal/runtime/sessionmap.go`（`SessionPID.Product`）
 - Modify: `agent/internal/app/commands.go:184-268`
-- Modify: `agent/internal/adapter/cursor/event.go`（记录 PID 时带 `cursor`）
-- Test: `agent/internal/app/commands_test.go`、`agent/internal/runtime/sessionmap_test.go`
+- Create: `agent/internal/procinspect/resolve.go`（父进程链解析，含可注入枚举器）
+- Create: `agent/internal/procinspect/procinspect_darwin.go`、`procinspect_linux.go`、`procinspect_windows.go`（各平台 Probe 枚举器）
+- Modify: `agent/internal/adapter/claudecode/hook.go`、`agent/internal/adapter/codex/event.go`、`agent/internal/adapter/cursor/event.go`（记录解析后的产品进程 PID；解析失败不记录 hook 自身 PID）
+- Test: `agent/internal/app/commands_test.go`、`agent/internal/runtime/sessionmap_test.go`、`agent/internal/procinspect/resolve_test.go`
 
 **Interfaces:**
 - Produces:
-  - `func ProcessMatcherFor(product string) func(platform.Process) bool`：`cursor` 匹配 basename 含 `Cursor`/`cursor-agent`；`claude-code` 匹配 `claude`；`codex` 匹配 `codex`
+  - `func MatcherFor(product string) func(platform.Process) bool`：`cursor` 匹配 basename 等于（忽略大小写）`cursor`、含 `Cursor`，或含 `cursor-agent`；`claude-code` 匹配 `claude`；`codex` 匹配 `codex`；未知产品返回 nil
+  - `func ResolveProductPID(product string, startPID int, enumerate func(context.Context) ([]platform.Process, error)) (int, bool)`：从 startPID 沿 PPID 向上最多 8 层，返回首个匹配产品进程；未命中返回 `(0,false)`
+  - `func DefaultEnumerator() func(context.Context) ([]platform.Process, error)`（每平台 build tag 实现）
   - `func RecordSessionPID(spoolPath, sessionID, product string, pid int) error`；历史记录无产品时按 `claude-code` 兼容
+- 会话记录只写入解析到的产品进程 PID；未解析到时不记录 PID（会话级 kill 明确报“无可终止进程”），绝不把 `axivow-agent hook` 自身 PID 当作产品进程。
 
-- [ ] **Step 1: 写失败测试。** Cursor 会话记录 PID 后可被会话级 kill 终止；不误杀同名无关进程；端点级 kill 覆盖三个产品。
+- [ ] **Step 1: 写失败测试。** Cursor 会话记录产品 PID 后可被会话级 kill 终止；不误杀同名无关进程；端点级 kill 覆盖三个产品；载荷带产品时与会话记录不一致则跳过；历史无产品记录按 `claude-code`；父进程链 synthetic 测试（深度 2 命中、未命中返回 false）；Linux 小写 `cursor` 精确匹配。
 - [ ] **Step 2: 运行确认失败。**
-- [ ] **Step 3: 实现**产品匹配；动作载荷缺产品时使用会话记录中的产品。
-- [ ] **Step 4: 运行。** `go test ./agent/internal/app/ ./agent/internal/runtime/ -v`。
+- [ ] **Step 3: 实现**产品匹配、父进程链解析与三处 adapter 的 PID 记录；动作载荷缺产品时使用会话记录中的产品；未知产品明确报错。
+- [ ] **Step 4: 运行。** `go test ./agent/internal/app/ ./agent/internal/runtime/ ./agent/internal/procinspect/ ./agent/internal/adapter/... -v`。
 - [ ] **Step 5: 提交。** `git commit -m "feat(agent): match cursor processes in kill switch"`。
 
 ---
