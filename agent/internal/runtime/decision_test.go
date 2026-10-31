@@ -72,6 +72,34 @@ func TestDecisionLabelsForUnknownProductDoesNotClaimEnforcement(t *testing.T) {
 	}
 }
 
+func TestDecisionLabelsForKilo(t *testing.T) {
+	// action 与 Claude Code 一致（Axivow 做出的决定）；Kilo 不返回生效回执，
+	// execution_status 只能用 emitted_deny/emitted_redact，绝不声称 enforced。
+	cases := []struct {
+		name       string
+		d          Decision
+		wantAction string
+		wantStatus string
+	}{
+		{"deny", Decision{Action: ActionDeny}, "denied", "emitted_deny"},
+		{"redact", Decision{Action: ActionRedact}, "redacted", "emitted_redact"},
+		{"would block", Decision{WouldAction: ActionDeny}, "would_block", "not_applied"},
+		{"would redact", Decision{WouldAction: ActionRedact}, "would_redact", "not_applied"},
+		{"无动作", Decision{}, "detected", "not_applied"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			action, status := DecisionLabelsFor("kilocode", tc.d)
+			if action != tc.wantAction || status != tc.wantStatus {
+				t.Fatalf("得到 (%q, %q)，期望 (%q, %q)", action, status, tc.wantAction, tc.wantStatus)
+			}
+			if status == "enforced" {
+				t.Fatal("Kilo 不得声称 enforced")
+			}
+		})
+	}
+}
+
 func TestReplaceRedactionPlaceholders(t *testing.T) {
 	placeholder := RedactionPlaceholder("secret.api_key")
 	fields := map[string]any{

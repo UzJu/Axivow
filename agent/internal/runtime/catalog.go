@@ -55,11 +55,38 @@ var codexEvents = []string{
 // codexSynchronousEvents 是 Codex 上已验证可同步阻断的控制点。
 var codexSynchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"}
 
+// kilocodeEvents 是 Kilo Code 插件 API 中 Axivow 注册的事件，注册名与
+// docs/architecture/kilocode-adapter-hooks.md §5 逐字一致。permission.ask 自
+// 7.3.0 起运行时无触发点，不注册；未列出的 experimental/流式事件同样不注册。
+var kilocodeEvents = []string{
+	"plugin.loaded",
+	"chat.message",
+	"tool.execute.before",
+	"tool.execute.after",
+	"command.execute.before",
+	"experimental.session.compacting",
+	"event.session.created",
+	"event.session.status",
+	"event.session.error",
+	"event.session.compacted",
+	"event.permission.asked",
+	"event.permission.replied",
+	"event.file.edited",
+	"event.file.watcher.updated",
+	"event.command.executed",
+}
+
+// kilocodeSynchronousEvents 是 Kilo 上已验证可同步阻断的控制点。
+// tool.execute.before 的 throw 会阻止单次工具调用；permission.ask 不可用。
+var kilocodeSynchronousEvents = []string{"tool.execute.before"}
+
 func init() {
 	RegisterProductEvents("claude-code", claudeCodeEvents, claudeCodeSynchronousEvents)
 	RegisterProductEvents("codex", codexEvents, codexSynchronousEvents)
+	RegisterProductEvents("kilocode", kilocodeEvents, kilocodeSynchronousEvents)
 	RegisterProductRedactable("claude-code", "PreToolUse")
 	RegisterProductRedactable("codex", "PreToolUse")
+	RegisterProductRedactable("kilocode", "tool.execute.before", "tool.execute.after")
 }
 
 // RegisterProductEvents registers or replaces a product's event catalog. Adding
@@ -156,22 +183,25 @@ func synchronousEventForScope(event string, products []string) bool {
 	return false
 }
 
-// synchronousEventForAllProducts requires the event to be a validated
-// synchronous control point for every registered product. A policy without
-// scope.products applies to all products, so a product-specific control point
-// must name its products explicitly instead of relying on this fallback.
+// synchronousEventForAllProducts 判定未限定 scope.products 的策略能否使用该事件
+// 作为同步控制点。只看声明了该事件的产品；这些产品必须全部把事件标记为同步点，
+// 且至少有两个产品共同声明，否则该事件实际只属于单一产品，必须显式写
+// scope.products。这样新增事件集合不相交的产品不会破坏既有共享策略，也不会让
+// 产品专属控制点被无 scope 策略误用。
 func synchronousEventForAllProducts(name string) bool {
 	catalogMu.RLock()
 	defer catalogMu.RUnlock()
-	if len(catalogs) == 0 {
-		return false
-	}
+	declaring := 0
 	for _, catalog := range catalogs {
+		if !catalog.events[name] {
+			continue
+		}
+		declaring++
 		if !catalog.synchronous[name] {
 			return false
 		}
 	}
-	return true
+	return declaring >= 2
 }
 
 func redactableEventForScope(event string, products []string) bool {
@@ -189,21 +219,22 @@ func redactableEventForScope(event string, products []string) bool {
 	return false
 }
 
-// redactableEventForAllProducts requires the event to be rewriteable for every
-// registered product。与同步判定对称：未限定 products 的策略适用于所有产品，
-// 产品专属的可改写控制点必须显式写 products。
+// redactableEventForAllProducts 与同步判定对称：只看声明了该事件的产品；这些
+// 产品必须全部可改写，且至少有两个产品共同声明，否则必须显式写 scope.products。
 func redactableEventForAllProducts(name string) bool {
 	catalogMu.RLock()
 	defer catalogMu.RUnlock()
-	if len(catalogs) == 0 || len(redactable) == 0 {
-		return false
-	}
-	for product := range catalogs {
+	declaring := 0
+	for product, catalog := range catalogs {
+		if !catalog.events[name] {
+			continue
+		}
+		declaring++
 		if !redactable[product][name] {
 			return false
 		}
 	}
-	return true
+	return declaring >= 2
 }
 
 // policyAppliesToProduct 执行 spec.scope.products：空表示适用于所有产品；
