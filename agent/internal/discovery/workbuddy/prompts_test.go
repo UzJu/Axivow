@@ -34,7 +34,7 @@ func TestProjectPromptsFindFilesAndDoNotReadMemoryContent(t *testing.T) {
 		"workbuddy:prompt:" + fingerprint + "/AGENTS.md",
 		"workbuddy:prompt:" + fingerprint + "/rules/a/b.md",
 		"workbuddy:prompt:" + fingerprint + "/commands/cmd.sh",
-		"workbuddy:prompt:" + fingerprint + "/agents/helper.md",
+		"workbuddy:prompt:" + fingerprint + "/.codebuddy/agents/helper.md",
 		"workbuddy:prompt:" + fingerprint + "/SOUL.md",
 	} {
 		if _, ok := findAssetOptional(snap, inventory.AssetPrompt, key); !ok {
