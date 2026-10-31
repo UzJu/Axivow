@@ -63,9 +63,9 @@ func TestDefaultAdaptersIncludesHermes(t *testing.T) {
 	if agentAdapter.Descriptor().ID != "hermes" {
 		t.Fatalf("产品 ID = %q", agentAdapter.Descriptor().ID)
 	}
-	// Task 2 只有只读发现，尚未接入 HookHandler。
-	if _, ok := agentAdapter.(HookHandler); ok {
-		t.Fatal("Hermes 首期骨架不应实现 HookHandler")
+	// Task 5 起 Hermes 通过集成层实现同步 shell hook 处理。
+	if _, ok := agentAdapter.(HookHandler); !ok {
+		t.Fatal("Hermes 应实现 HookHandler")
 	}
 }
 
