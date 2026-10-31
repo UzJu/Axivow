@@ -21,7 +21,7 @@
 | `post_tool_use.json` | `PostToolUse` | `tool_name` | `tool_input`、`tool_response`、`tool_use_id`、`call_id` | 无意见 | `{}` | 仅 Observe；不输出 `updatedToolOutput` |
 | `permission_request.json` | `PermissionRequest` | 无（字段均未验证） | `tool_name`、`tool_input` | 无意见 | `{}` | 无输出 schema；任意策略结果都只观察 |
 | `notification.json` | `Notification` | `notification_type`、`message` | 无 | 无意见 | `{}` | 仅 Observe |
-| `stop.json` | `Stop` | `stop_hook_active` | `last_assistant_message` | 无意见 | `{}` | 仅 Observe；宿主可能不消费 stdout |
+| `stop.json` | `Stop` | `stop_hook_active` | `last_assistant_message`（实测出现；缺失未验证） | 无意见 | `{}` | 仅 Observe；宿主可能不消费 stdout |
 | `pre_compact.json` | `PreCompact` | `trigger` | `custom_instructions` | 无意见 | `{}` | 仅 Observe |
 | `post_compact.json` | `PostCompact` | `trigger` | `compact_summary` | 无意见 | `{}` | 仅 Observe；社区未观察 |
 
@@ -56,13 +56,13 @@
 
 ## 2. 公共字段
 
-所有夹具写入契约定义的公共字段全集，用于覆盖解析路径；解析端必须容忍可选字段缺失。`transcript_path` 只作路径证据，**不读取文件内容**，不进入 `RuntimeEvent.Fields`。
+所有夹具写入契约定义的公共字段全集，用于覆盖解析路径；解析端必须容忍可选字段缺失。夹具写入某字段不代表宿主在每个事件都发送它（实测 `SessionStart` 省略 `cwd`）。`transcript_path` 只作路径证据，**不读取文件内容**，不进入 `RuntimeEvent.Fields`。
 
 | 字段 | 类型 | 必填 | 进入 `Fields` | 进入 `KnownFieldNames` | 证据 | 处理 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `session_id` | string | 必填 | 否 | 否 | [官方] | 映射 `NativeSessionID` |
 | `transcript_path` | string | 必填 | 否 | 否 | [官方] | 只作路径证据，不读取内容 |
-| `cwd` | string | 必填 | 是 | 是 | [官方] | 当前工作目录 |
+| `cwd` | string | 按事件可选；实测 `SessionStart` 省略 | 是 | 是 | [官方]；实机观察 | 当前工作目录；缺失时不产生字段 |
 | `permission_mode` | string | 必填 | 是 | 是 | [官方] | `default`/`plan`/`acceptEdits`/`bypassPermissions`；缺失按“需要审批”处理 |
 | `generation_id` | string | 可选 | 是 | 是 | [官方] | 不可用时省略；缺失时记录 `_axivow_generation_missing` |
 | `hook_event_name` | string | 必填 | 否 | 否 | [官方] | 映射 `NativeEventName` |
@@ -98,7 +98,7 @@
 | `Notification` | `notification_type` | string | 必填 | 是 | 是 | [官方] |
 | `Notification` | `message` | string | 必填 | 是 | 是 | [官方] |
 | `Stop` | `stop_hook_active` | bool | 必填 | 是 | 是 | [官方] |
-| `Stop` | `last_assistant_message` | string | 未验证 | 是 | 是 | [未验证] |
+| `Stop` | `last_assistant_message` | string | 出现已实测；缺失未验证 | 是 | 是 | 实机观察（Stop，出现已实测；缺失未验证） |
 | `PreCompact` | `trigger` | string | 必填 | 是 | 是 | [官方] |
 | `PreCompact` | `custom_instructions` | string | 可选 | 是 | 是 | [官方] |
 | `PostCompact` | `trigger` | string | 必填 | 是 | 是 | [官方] |
