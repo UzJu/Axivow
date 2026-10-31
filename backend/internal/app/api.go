@@ -6,12 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+
+	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/config"
 	"github.com/UzJu/Axivow/backend/internal/identity"
+	"github.com/UzJu/Axivow/backend/internal/jobs"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
+	"github.com/UzJu/Axivow/backend/internal/transport/agentgrpc"
 	httptransport "github.com/UzJu/Axivow/backend/internal/transport/http"
 )
 
@@ -52,9 +60,12 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		return fmt.Errorf("初始化组织与管理员失败: %w", err)
 	}
 
-	ca, err := identity.NewCA()
+	ca, created, err := identity.LoadOrCreateCA(cfg.AgentCA.CertPath, cfg.AgentCA.KeyPath)
 	if err != nil {
-		return fmt.Errorf("生成 Agent CA: %w", err)
+		return fmt.Errorf("加载 Agent CA: %w", err)
+	}
+	if created {
+		logger.Info("已生成并持久化 Agent CA", "cert", cfg.AgentCA.CertPath)
 	}
 
 	handler := httptransport.NewRouter(httptransport.Options{
@@ -73,28 +84,73 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		LoginMaxFailures:    cfg.Auth.LoginMaxFailures,
 		LoginFailureWindow:  cfg.Auth.LoginFailureWindow.D(),
 		LoginLockDuration:   cfg.Auth.LoginLockDuration.D(),
+		TLSEnabled:          cfg.Session.CookiesSecure,
 	})
 
+	// Browser/management listener: plain HTTP, fronted by NGINX which
+	// terminates browser TLS. Agent paths are not served here.
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           handler,
+		Handler:           withoutAgentPaths(handler),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	serverErr := make(chan error, 1)
+	// Agent-facing HTTPS listener: end-to-end TLS; client certificates are
+	// verified when presented (Skill upload requires one, enrollment does not).
+	agentTLS, err := ca.ServerTLSConfig(cfg.TLS.CertHosts, false)
+	if err != nil {
+		return fmt.Errorf("构建 Agent TLS 配置: %w", err)
+	}
+	agentServer := &http.Server{
+		Addr:              cfg.AgentHTTPAddr,
+		Handler:           onlyAgentPaths(handler),
+		ReadHeaderTimeout: 5 * time.Second,
+		TLSConfig:         agentTLS,
+	}
+
+	// Agent gRPC control stream always requires a CA-verified client
+	// certificate; identity is bound to the certificate serial.
+	grpcTLS, err := ca.ServerTLSConfig(cfg.TLS.CertHosts, true)
+	if err != nil {
+		return fmt.Errorf("构建 gRPC TLS 配置: %w", err)
+	}
+	grpcServer := grpc.NewServer(grpc.Creds(credentials.NewTLS(grpcTLS)))
+	agentv1.RegisterAgentControlServiceServer(grpcServer, agentgrpc.NewServer(logger, store, store, store, store))
+
+	grpcListener, err := net.Listen("tcp", cfg.GRPCAddr)
+	if err != nil {
+		return fmt.Errorf("监听 gRPC %s: %w", cfg.GRPCAddr, err)
+	}
+	agentListener, err := net.Listen("tcp", cfg.AgentHTTPAddr)
+	if err != nil {
+		return fmt.Errorf("监听 Agent HTTPS %s: %w", cfg.AgentHTTPAddr, err)
+	}
+
+	serverErr := make(chan error, 3)
 	go func() {
-		logger.Info("Backend API 已启动", "address", cfg.HTTPAddr)
+		logger.Info("Agent gRPC 已启动（mTLS）", "address", cfg.GRPCAddr)
+		serverErr <- grpcServer.Serve(grpcListener)
+	}()
+	go func() {
+		logger.Info("Agent HTTPS 已启动", "address", cfg.AgentHTTPAddr)
+		serverErr <- agentServer.ServeTLS(agentListener, "", "")
+	}()
+	go func() {
+		logger.Info("管理 API 已启动（HTTP，经 NGINX 终止浏览器 TLS）", "address", cfg.HTTPAddr)
 		serverErr <- server.ListenAndServe()
 	}()
 
 	select {
 	case <-ctx.Done():
+		grpcServer.GracefulStop()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		_ = agentServer.Shutdown(shutdownCtx)
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			return err
 		}
 		return nil
 	case err := <-serverErr:
+		grpcServer.Stop()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
@@ -102,14 +158,48 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	}
 }
 
-func RunWorker(ctx context.Context, logger *slog.Logger) error {
+const agentPathPrefix = "/api/v1/agent/"
+
+// onlyAgentPaths restricts a handler to agent-facing routes (and health).
+func onlyAgentPaths(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, agentPathPrefix) || r.URL.Path == "/healthz" || r.URL.Path == "/api/v1/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	})
+}
+
+// withoutAgentPaths hides agent-facing routes from the management listener.
+func withoutAgentPaths(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, agentPathPrefix) {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	logger.Info("Backend Worker 基础进程已启动；尚未装配后台任务")
-	<-ctx.Done()
-	logger.Info("Backend Worker 正在退出")
-	return nil
+	pgCfg := postgres.Config{
+		Host: cfg.Database.Host, Port: cfg.Database.Port, Database: cfg.Database.Name,
+		User: cfg.Database.User, Password: cfg.Database.Password, SSLMode: cfg.Database.SSLMode,
+	}
+	if err := postgres.Migrate(pgCfg, migrationsDir); err != nil {
+		return fmt.Errorf("数据库迁移失败: %w", err)
+	}
+	store, err := postgres.New(ctx, pgCfg)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	worker := jobs.NewAssessmentWorker(logger, store, 3*time.Second)
+	return worker.Run(ctx)
 }
 
 // ensureBootstrapped seeds the single Organization, built-in roles and the

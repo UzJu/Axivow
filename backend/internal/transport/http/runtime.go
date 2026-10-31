@@ -36,14 +36,29 @@ func (s *server) handleGetSessionTrace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话失败")
 		return
 	}
-	// Trace spans/events/decisions are populated by the runtime ingest path
-	// (agent gRPC), which is wired in a later increment; return empty slices
-	// rather than omitting them.
+	// Trace is queried from persisted events and policy decisions; an empty
+	// list means no events have been received for this session, not "safe".
+	events, err := s.runtime.SessionEvents(r.Context(), p.User.OrganizationID, sess.ID)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话事件失败")
+		return
+	}
+	decisions, err := s.runtime.SessionDecisions(r.Context(), p.User.OrganizationID, sess.ID)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询策略决定失败")
+		return
+	}
+	if events == nil {
+		events = []runtime.StoredEvent{}
+	}
+	if decisions == nil {
+		decisions = []runtime.Decision{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"session":          sess,
 		"spans":            []any{},
-		"events":           []any{},
-		"policy_decisions": []any{},
+		"events":           events,
+		"policy_decisions": decisions,
 	})
 }
 

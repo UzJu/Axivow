@@ -114,6 +114,8 @@ type AgentRelease struct {
 
 // AgentInstallation 是安装实例的归属信息。
 type AgentInstallation struct {
+	InstallationID string
+	CertSerial     string
 	OrganizationID string
 	EndpointID     string
 	AgentVersion   string
@@ -127,6 +129,8 @@ type Store interface {
 	CreateEndpoint(ctx context.Context, orgID string, e Endpoint) (Endpoint, error)
 	CreateAgentInstallation(ctx context.Context, orgID, endpointID, installationID, agentVersion, certSerial string) error
 	GetAgentInstallation(ctx context.Context, installationID string) (AgentInstallation, error)
+	GetAgentInstallationByCertificate(ctx context.Context, serial string) (AgentInstallation, error)
+	UpdateInstallationCertificate(ctx context.Context, installationID, newSerial string) error
 	TouchEndpoint(ctx context.Context, orgID, endpointID string, status EndpointStatus, agentVersion string) error
 	SetEndpointStatus(ctx context.Context, orgID, endpointID string, status EndpointStatus) error
 

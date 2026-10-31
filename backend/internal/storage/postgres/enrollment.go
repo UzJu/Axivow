@@ -132,3 +132,30 @@ FROM enrollment_tokens WHERE token_hash = $1 AND organization_id = $2`,
 	}
 	return inventory.EnrollmentToken{}, inventory.ErrEnrollmentTokenConsumed
 }
+
+// GetAgentInstallationByCertificate binds a verified TLS certificate to a live endpoint.
+func (s *Store) GetAgentInstallationByCertificate(ctx context.Context, serial string) (inventory.AgentInstallation, error) {
+	var a inventory.AgentInstallation
+	err := s.pool.QueryRow(ctx, `SELECT a.organization_id, a.endpoint_id, a.installation_id, a.agent_version, a.cert_serial
+ FROM agent_installations a JOIN endpoints e ON e.id = a.endpoint_id AND e.organization_id = a.organization_id
+ WHERE a.cert_serial = $1 AND e.status NOT IN ('revoked', 'uninstalled')`, serial).Scan(&a.OrganizationID, &a.EndpointID, &a.InstallationID, &a.AgentVersion, &a.CertSerial)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return inventory.AgentInstallation{}, inventory.ErrNotFound
+	}
+	return a, err
+}
+
+// UpdateInstallationCertificate records a renewed client certificate serial so
+// only the newest certificate authenticates the installation.
+func (s *Store) UpdateInstallationCertificate(ctx context.Context, installationID, newSerial string) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE agent_installations SET cert_serial = $1 WHERE installation_id = $2`,
+		newSerial, installationID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return inventory.ErrNotFound
+	}
+	return nil
+}

@@ -158,3 +158,75 @@ func (s *Store) UpdateFinding(ctx context.Context, orgID, findingID string, patc
 	}
 	return s.GetFinding(ctx, orgID, findingID)
 }
+
+func (s *Store) ClaimNextRun(ctx context.Context) (assessment.Run, error) {
+	r, err := scanRun(s.pool.QueryRow(ctx, `
+UPDATE assessment_runs SET state = 'static_running'
+WHERE id = (
+  SELECT id FROM assessment_runs
+  WHERE state = 'queued'
+  ORDER BY created_at ASC
+  LIMIT 1
+  FOR UPDATE SKIP LOCKED
+)
+RETURNING id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at`))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return assessment.Run{}, assessment.ErrNotFound
+	}
+	return r, err
+}
+
+func (s *Store) AssetVersionRef(ctx context.Context, orgID, assetVersionID string) (string, string, int64, error) {
+	var assetID, contentHash string
+	var byteSize int64
+	err := s.pool.QueryRow(ctx, `
+SELECT asset_id, content_hash, byte_size FROM asset_versions
+WHERE organization_id = $1 AND id = $2`, orgID, assetVersionID).Scan(&assetID, &contentHash, &byteSize)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", 0, assessment.ErrNotFound
+	}
+	return assetID, contentHash, byteSize, err
+}
+
+func (s *Store) SkillArchiveByHash(ctx context.Context, orgID, contentHash string) ([]byte, error) {
+	var archive []byte
+	err := s.pool.QueryRow(ctx, `
+SELECT archive FROM skill_contents WHERE organization_id = $1 AND sha256 = $2`, orgID, contentHash).Scan(&archive)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, assessment.ErrNotFound
+	}
+	return archive, err
+}
+
+func (s *Store) InsertFindings(ctx context.Context, runID string, findings []assessment.Finding) error {
+	if len(findings) == 0 {
+		return nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	for _, f := range findings {
+		_, err := tx.Exec(ctx, `
+INSERT INTO findings
+  (organization_id, assessment_run_id, asset_id, asset_version_id, content_hash, category, severity, confidence,
+   detector, detector_version, file, line, evidence_hash, trigger, impact, recommendation, state)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+			f.OrganizationID, runID, f.AssetID, f.AssetVersionID, f.ContentHash, f.Category, string(f.Severity), f.Confidence,
+			f.Detector, f.DetectorVersion, f.File, f.Line, f.EvidenceHash, f.Trigger, f.Impact, f.Recommendation, string(f.State))
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) UpdateRunState(ctx context.Context, runID string, state assessment.RunState) error {
+	_, err := s.pool.Exec(ctx, `
+UPDATE assessment_runs
+SET state = $1,
+    completed_at = CASE WHEN $1 IN ('completed','partial','inconclusive','failed','cancelled') THEN now() ELSE completed_at END
+WHERE id = $2`, string(state), runID)
+	return err
+}

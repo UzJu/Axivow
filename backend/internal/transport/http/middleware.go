@@ -40,13 +40,13 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		tokenHash := identity.HashToken(cookie.Value)
 		sess, err := s.identity.GetSession(r.Context(), tokenHash)
 		if err != nil || !sess.IsActive(time.Now()) {
-			clearSessionCookie(w)
+			s.clearSessionCookie(w)
 			writeError(w, r, http.StatusUnauthorized, "unauthenticated", "未登录或会话已失效")
 			return
 		}
 		user, err := s.identity.GetUser(r.Context(), sess.OrgID, sess.UserID)
 		if err != nil || user.Disabled {
-			clearSessionCookie(w)
+			s.clearSessionCookie(w)
 			writeError(w, r, http.StatusUnauthorized, "unauthenticated", "账号不可用")
 			return
 		}
@@ -112,25 +112,25 @@ func isMutatingMethod(method string) bool {
 	}
 }
 
-func clearSessionCookie(w http.ResponseWriter) {
+func (s *server) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   s.secureCookies,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   -1,
 	})
 }
 
-func setSessionCookie(w http.ResponseWriter, token string, absolute time.Duration) {
+func (s *server) setSessionCookie(w http.ResponseWriter, token string, absolute time.Duration) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   s.secureCookies,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   int(absolute.Seconds()),
 	})

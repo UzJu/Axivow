@@ -181,3 +181,51 @@ func validOS(os string) bool {
 		return false
 	}
 }
+
+type renewAgentRequest struct {
+	InstallationID string `json:"installation_id"`
+	CSR            string `json:"csr"`
+}
+
+type renewAgentResponse struct {
+	ClientCert string `json:"client_certificate"`
+	ServerCA   string `json:"server_ca"`
+}
+
+// handleRenewAgent rotates a device certificate over the existing mTLS
+// channel. The presented certificate must still be valid; the new serial
+// replaces the old one so only the newest certificate authenticates.
+func (s *server) handleRenewAgent(w http.ResponseWriter, r *http.Request) {
+	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+		writeError(w, r, http.StatusUnauthorized, "agent_identity_required", "需要经过验证的 Agent 客户端证书")
+		return
+	}
+	serial := r.TLS.VerifiedChains[0][0].SerialNumber.Text(16)
+	inst, err := s.inventory.GetAgentInstallationByCertificate(r.Context(), serial)
+	if err != nil {
+		writeError(w, r, http.StatusUnauthorized, "agent_identity_invalid", "Agent 身份不存在或已撤销")
+		return
+	}
+	var req renewAgentRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
+		return
+	}
+	if req.InstallationID != inst.InstallationID || req.CSR == "" {
+		writeError(w, r, http.StatusForbidden, "identity_mismatch", "安装身份不匹配")
+		return
+	}
+	certPEM, newSerial, err := s.ca.SignCSR([]byte(req.CSR), 90*24*time.Hour)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_csr", "证书请求无效")
+		return
+	}
+	if err := s.inventory.UpdateInstallationCertificate(r.Context(), inst.InstallationID, newSerial); err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "更新证书失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, renewAgentResponse{
+		ClientCert: string(certPEM),
+		ServerCA:   string(s.ca.CertificatePEM()),
+	})
+}

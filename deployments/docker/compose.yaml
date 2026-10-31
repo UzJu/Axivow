@@ -1,5 +1,11 @@
 # Axivow Control Plane 自托管部署。首阶段无 Gateway 服务；沙箱 runner 是独立 Linux 主机。
 # Axivow 进程配置只经只读挂载的 YAML 与 secret 文件提供，不用环境变量注入。
+#
+# 端口边界：
+#   - web 8081：浏览器控制台（NGINX，生产在此终止 TLS）
+#   - api 8080：管理 API（明文，仅经 NGINX 反代，不对外发布）
+#   - api 8082：Agent HTTPS（端到端 TLS，Agent 直连）
+#   - api 9443：Agent gRPC（mTLS，Agent 直连）
 services:
   postgres:
     image: postgres:18
@@ -31,8 +37,13 @@ services:
     volumes:
       - ./backend.yaml:/etc/axivow/backend.yaml:ro
       - ./secrets:/etc/axivow/secrets:ro
-    expose:
-      - "8080"
+      # Agent CA 需要可写（首次启动生成）；多实例共享同一卷，或用
+      # `api --init-ca` 离线预生成后以只读方式挂载。
+      - agent-ca:/etc/axivow/ca
+    ports:
+      # Agent 直连端口（端到端 TLS/mTLS）。
+      - "8082:8082"
+      - "9443:9443"
 
   web:
     build:
@@ -50,3 +61,4 @@ secrets:
 
 volumes:
   pgdata:
+  agent-ca:

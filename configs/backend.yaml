@@ -1,5 +1,14 @@
 # Axivow Backend 本地开发配置（示例；不含密钥原文）
 http_addr: "127.0.0.1:8080"
+agent_http_addr: "127.0.0.1:8082"
+grpc_addr: "127.0.0.1:9443"
+tls:
+  # Agent 专用 HTTPS/gRPC 由 Agent CA 签发证书；Agent 需信任该 CA。
+  cert_hosts: ["127.0.0.1", "localhost"]
+agent_ca:
+  # 相对本配置文件目录解析；由 Backend 首次启动生成并持久化，私钥权限 0600。
+  cert_file: "secrets/agent-ca-cert.pem"
+  key_file: "secrets/agent-ca-key.pem"
 database:
   host: "127.0.0.1"
   port: 5432
@@ -11,6 +20,8 @@ database:
 session:
   idle_timeout: "30m"
   absolute_timeout: "12h"
+  # 本地开发经明文 HTTP 访问控制台，Cookie 不能设 Secure。
+  cookies_secure: false
 auth:
   login_max_failures: 5
   login_failure_window: "10m"

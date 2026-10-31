@@ -1,16 +1,28 @@
 # Axivow Backend 生产配置（容器内挂载到 /etc/axivow/backend.yaml）
+# 管理 API：明文 HTTP，仅由 NGINX 反代到浏览器，不直接暴露。
 http_addr: "0.0.0.0:8080"
+# Agent 专用 HTTPS：端到端 mTLS，由 Agent 直连。
+agent_http_addr: "0.0.0.0:8082"
+# Agent gRPC：mTLS，客户端证书必需。
+grpc_addr: "0.0.0.0:9443"
+tls:
+  cert_hosts: ["api", "localhost", "127.0.0.1"]
+agent_ca:
+  # 可写卷 /etc/axivow/ca；多实例部署须共享同一份 CA，或用 init-ca 离线生成。
+  cert_file: "ca/agent-ca-cert.pem"
+  key_file: "ca/agent-ca-key.pem"
 database:
   host: "postgres"
   port: 5432
   name: "axivow"
   user: "axivow"
-  # 相对本配置文件目录解析到 /etc/axivow/secrets/，真实密码来自只读挂载的 secret 文件。
   password_file: "secrets/postgres-password"
   ssl_mode: "disable"
 session:
   idle_timeout: "30m"
   absolute_timeout: "12h"
+  # 浏览器经 NGINX HTTPS 访问，Cookie 设 Secure。
+  cookies_secure: true
 auth:
   login_max_failures: 5
   login_failure_window: "10m"

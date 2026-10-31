@@ -124,11 +124,11 @@ func (s *server) handleGetAssetContent(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleUploadSkillContent receives a complete, authorized Skill archive. It
-// is agent-facing; in deployment the reverse proxy terminates mTLS, and the
-// organization is resolved to the single deployment org.
+// requires verified end-to-end mTLS and resolves scope from the certificate.
+// Forwarded headers and browser sessions cannot authorize this endpoint.
 func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request) {
 	sha := strings.ToLower(r.PathValue("sha256"))
-	if len(sha) != 64 {
+	if _, err := hex.DecodeString(sha); len(sha) != 64 || err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "sha256 无效")
 		return
 	}
@@ -137,9 +137,13 @@ func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	org, err := s.identity.GetOrganization(r.Context())
+	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+		writeError(w, r, http.StatusUnauthorized, "agent_identity_required", "需要经过验证的 Agent 客户端证书")
+		return
+	}
+	inst, err := s.inventory.GetAgentInstallationByCertificate(r.Context(), r.TLS.VerifiedChains[0][0].SerialNumber.Text(16))
 	if err != nil {
-		writeError(w, r, http.StatusInternalServerError, "internal_error", "上传失败")
+		writeError(w, r, http.StatusUnauthorized, "agent_identity_invalid", "Agent 身份不存在或已撤销")
 		return
 	}
 
@@ -165,7 +169,7 @@ func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	exists, err := s.assets.SkillContentExists(r.Context(), org.ID, sha)
+	exists, err := s.assets.SkillContentExists(r.Context(), inst.OrganizationID, sha)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "上传失败")
 		return
@@ -174,7 +178,7 @@ func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if err := s.assets.StoreSkillContent(r.Context(), org.ID, inventory.SkillContent{
+	if err := s.assets.StoreSkillContent(r.Context(), inst.OrganizationID, inventory.SkillContent{
 		SHA256:   sha,
 		Archive:  data,
 		ByteSize: int64(len(data)),

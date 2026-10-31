@@ -5,32 +5,51 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 	"io"
 	"log/slog"
 	"time"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/policy"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
 
-// Server 实现 AgentControlService。身份由部署的 mTLS 终止点保证，这里按
-// installation_id 解析归属。
+// revocationCheckInterval bounds how long a revoked agent can keep an
+// established stream before the next revalidation closes it.
+const revocationCheckInterval = 30 * time.Second
+
+// Server binds the claimed installation to an end-to-end verified TLS certificate.
 type Server struct {
 	agentv1.UnimplementedAgentControlServiceServer
 	logger    *slog.Logger
 	inventory inventory.Store
+	assets    inventory.AssetStore
+	policies  policy.Store
 	runtime   runtime.Store
 }
 
-func NewServer(logger *slog.Logger, inv inventory.Store, rt runtime.Store) *Server {
+func NewServer(logger *slog.Logger, inv inventory.Store, assets inventory.AssetStore, pol policy.Store, rt runtime.Store) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{logger: logger, inventory: inv, runtime: rt}
+	return &Server{logger: logger, inventory: inv, assets: assets, policies: pol, runtime: rt}
 }
 
 func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error {
+	remote, ok := peer.FromContext(stream.Context())
+	if !ok {
+		return status.Error(codes.Unauthenticated, "需要 Agent 客户端证书")
+	}
+	info, ok := remote.AuthInfo.(credentials.TLSInfo)
+	if !ok || len(info.State.VerifiedChains) == 0 || len(info.State.VerifiedChains[0]) == 0 {
+		return status.Error(codes.Unauthenticated, "需要经过验证的 Agent 客户端证书")
+	}
+	serial := info.State.VerifiedChains[0][0].SerialNumber.Text(16)
 	first, err := stream.Recv()
 	if err != nil {
 		return err
@@ -39,9 +58,9 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 	if hello == nil {
 		return errors.New("Connect 首帧必须是 AgentHello")
 	}
-	inst, err := s.inventory.GetAgentInstallation(stream.Context(), hello.InstallationId)
-	if err != nil {
-		return errors.New("未识别的 installation_id")
+	inst, err := s.inventory.GetAgentInstallationByCertificate(stream.Context(), serial)
+	if err != nil || inst.InstallationID != hello.InstallationId {
+		return status.Error(codes.Unauthenticated, "Agent 安装身份不匹配或已撤销")
 	}
 	if err := stream.Send(&agentv1.BackendMessage{
 		Body: &agentv1.BackendMessage_Welcome{
@@ -50,7 +69,17 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 	}); err != nil {
 		return err
 	}
+	if err := s.deliverPolicy(stream.Context(), stream, inst); err != nil {
+		return err
+	}
+	if err := s.deliverPendingActions(stream.Context(), stream, inst); err != nil {
+		return err
+	}
 
+	// Identity was verified at connect time. Revalidate periodically instead
+	// of on every frame: revocation takes effect within revocationCheckInterval
+	// while the DB sees at most one lookup per interval per connection.
+	lastRevocationCheck := time.Now()
 	for {
 		msg, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -59,6 +88,12 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 		if err != nil {
 			return err
 		}
+		if time.Since(lastRevocationCheck) >= revocationCheckInterval {
+			if _, err := s.inventory.GetAgentInstallationByCertificate(stream.Context(), serial); err != nil {
+				return status.Error(codes.Unauthenticated, "Agent 身份已撤销")
+			}
+			lastRevocationCheck = time.Now()
+		}
 		switch body := msg.GetBody().(type) {
 		case *agentv1.AgentMessage_Heartbeat:
 			if err := s.handleHeartbeat(stream.Context(), inst, hello, body.Heartbeat); err != nil {
@@ -66,6 +101,14 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 			}
 		case *agentv1.AgentMessage_Events:
 			if err := s.handleEvents(stream, inst, hello, body.Events); err != nil {
+				return err
+			}
+		case *agentv1.AgentMessage_AssetSnapshot:
+			if err := s.handleAssetSnapshot(stream.Context(), inst, body.AssetSnapshot); err != nil {
+				return err
+			}
+		case *agentv1.AgentMessage_ActionResult:
+			if err := s.handleActionResult(stream.Context(), stream, inst, body.ActionResult); err != nil {
 				return err
 			}
 		}
@@ -80,11 +123,16 @@ func (s *Server) handleEvents(stream agentv1.AgentControlService_ConnectServer, 
 	events := make([]runtime.Event, 0, len(batch.Events))
 	var maxSeq uint64
 	for _, e := range batch.Events {
-		var normalized, native []byte
+		var normalized []byte
 		if e.NormalizedFields != nil {
 			normalized, _ = json.Marshal(e.NormalizedFields.AsMap())
 		}
-		native = e.NativePayloadJson
+		nativeSessionID := e.NativeSessionId
+		source := e.SessionIdSource
+		if nativeSessionID == "" {
+			nativeSessionID = e.SessionId
+			source = "synthetic"
+		}
 		events = append(events, runtime.Event{
 			InstallationID:  hello.InstallationId,
 			EndpointID:      inst.EndpointID,
@@ -94,8 +142,12 @@ func (s *Server) handleEvents(stream agentv1.AgentControlService_ConnectServer, 
 			Surface:         e.Surface,
 			NativeEventName: e.NativeEventName,
 			NormalizedJSON:  normalized,
-			NativePayload:   native,
+			NativePayload:   e.NativePayloadJson,
 			ObservedAt:      time.Unix(0, e.ObservedAtUnixNano),
+			NativeSessionID: nativeSessionID,
+			OSUserID:        e.OsUserId,
+			AgentInstanceID: e.AgentInstanceId,
+			SessionIDSource: source,
 		})
 		if e.Sequence > maxSeq {
 			maxSeq = e.Sequence
@@ -109,4 +161,202 @@ func (s *Server) handleEvents(stream agentv1.AgentControlService_ConnectServer, 
 		ack.AcceptedEventIds = append(ack.AcceptedEventIds, e.EventId)
 	}
 	return stream.Send(&agentv1.BackendMessage{Body: &agentv1.BackendMessage_Ack{Ack: ack}})
+}
+
+// handleAssetSnapshot upserts each observed asset and, for a complete scan,
+// tombstones source keys that are no longer present. A partial scan never
+// implies removal.
+func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentInstallation, snap *agentv1.AssetSnapshot) error {
+	if snap == nil || s.assets == nil {
+		return nil
+	}
+	observedAt := time.Unix(0, snap.ObservedAtUnixNano)
+	if snap.ObservedAtUnixNano == 0 {
+		observedAt = time.Now().UTC()
+	}
+	var presentKeys []string
+	for _, item := range snap.Items {
+		if item.SourceKey == "" {
+			continue
+		}
+		asset := inventory.Asset{
+			ID:        item.AssetId,
+			AssetType: mapAssetType(item.AssetType),
+			Name:      item.SourceKey,
+			Observed:  true,
+			CreatedAt: observedAt,
+			UpdatedAt: observedAt,
+		}
+		version := inventory.AssetVersion{
+			AssetID:      item.AssetId,
+			Version:      item.Version,
+			ContentHash:  item.ContentHash,
+			ContentState: mapContentState(item.ContentState),
+			ByteSize:     0,
+		}
+		obs := inventory.EndpointAssetObservation{
+			EndpointID:      inst.EndpointID,
+			AssetID:         item.AssetId,
+			SourceScope:     sourceScope(item, snap.SourceScope),
+			SourceKey:       item.SourceKey,
+			SourcePath:      item.SourcePath,
+			PermissionState: mapPermissionState(item.PermissionState),
+			State:           "observed",
+		}
+		if err := s.assets.UpsertAssetObservation(ctx, inst.OrganizationID, asset, version, obs); err != nil {
+			return err
+		}
+		presentKeys = append(presentKeys, item.SourceKey)
+	}
+	if snap.Complete {
+		if err := s.assets.TombstoneAbsentObservations(ctx, inst.OrganizationID, inst.EndpointID, snap.SourceScope, presentKeys); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sourceScope(item *agentv1.AssetItem, snapshotScope string) string {
+	if item.SourceScope != "" {
+		return item.SourceScope
+	}
+	if snapshotScope != "" {
+		return snapshotScope
+	}
+	return "unknown"
+}
+
+func mapAssetType(t agentv1.AssetType) inventory.AssetType {
+	switch t {
+	case agentv1.AssetType_ASSET_TYPE_SKILL:
+		return inventory.AssetTypeSkill
+	case agentv1.AssetType_ASSET_TYPE_MCP_SERVER:
+		return inventory.AssetTypeMCPServer
+	case agentv1.AssetType_ASSET_TYPE_PLUGIN:
+		return inventory.AssetTypePlugin
+	case agentv1.AssetType_ASSET_TYPE_PROMPT:
+		return inventory.AssetTypePrompt
+	case agentv1.AssetType_ASSET_TYPE_MODEL_ENDPOINT:
+		return inventory.AssetTypeModelEndpoint
+	case agentv1.AssetType_ASSET_TYPE_HOOK:
+		return inventory.AssetTypeHook
+	case agentv1.AssetType_ASSET_TYPE_WORKSPACE:
+		return inventory.AssetTypeWorkspace
+	default:
+		return inventory.AssetTypeAgent
+	}
+}
+
+func mapContentState(s agentv1.AssetContentState) string {
+	switch s {
+	case agentv1.AssetContentState_ASSET_CONTENT_STATE_PENDING_UPLOAD:
+		return "pending_upload"
+	case agentv1.AssetContentState_ASSET_CONTENT_STATE_UPLOADED:
+		return "uploaded"
+	case agentv1.AssetContentState_ASSET_CONTENT_STATE_SCANNING:
+		return "scanning"
+	case agentv1.AssetContentState_ASSET_CONTENT_STATE_SCANNED:
+		return "scanned"
+	case agentv1.AssetContentState_ASSET_CONTENT_STATE_FAILED:
+		return "failed"
+	case agentv1.AssetContentState_ASSET_CONTENT_STATE_TOO_LARGE:
+		return "too_large"
+	default:
+		return ""
+	}
+}
+
+func mapPermissionState(s agentv1.PermissionState) string {
+	switch s {
+	case agentv1.PermissionState_PERMISSION_STATE_PERMISSION_DENIED:
+		return "permission_denied"
+	case agentv1.PermissionState_PERMISSION_STATE_NOT_FOUND:
+		return "not_found"
+	case agentv1.PermissionState_PERMISSION_STATE_UNSUPPORTED:
+		return "unsupported"
+	default:
+		return "observed"
+	}
+}
+
+// deliverPolicy sends the latest published policy (if any) as a signed-shape
+// snapshot. First stage does not yet sign snapshots; agents treat the
+// platform TLS channel as the trust boundary and parse only known fields.
+func (s *Server) deliverPolicy(ctx context.Context, stream agentv1.AgentControlService_ConnectServer, inst inventory.AgentInstallation) error {
+	if s.policies == nil {
+		return nil
+	}
+	yamlText, version, ok, err := s.policies.PublishedPolicy(ctx, inst.OrganizationID)
+	if err != nil || !ok {
+		return err
+	}
+	return stream.Send(&agentv1.BackendMessage{
+		Body: &agentv1.BackendMessage_Policy{Policy: &agentv1.PolicySnapshot{
+			PolicyVersion: version,
+			Revision:      version,
+			PolicyYaml:    []byte(yamlText),
+		}},
+	})
+}
+
+// deliverPendingActions sends queued endpoint actions as idempotent commands.
+func (s *Server) deliverPendingActions(ctx context.Context, stream agentv1.AgentControlService_ConnectServer, inst inventory.AgentInstallation) error {
+	actions, err := s.runtime.PendingActionsForEndpoint(ctx, inst.OrganizationID, inst.EndpointID)
+	if err != nil {
+		return err
+	}
+	for _, a := range actions {
+		action := agentv1.ControlAction_CONTROL_ACTION_UNSPECIFIED
+		switch a.Type {
+		case "kill_switch":
+			action = agentv1.ControlAction_CONTROL_ACTION_KILL_SWITCH
+		case "uninstall":
+			action = agentv1.ControlAction_CONTROL_ACTION_UNINSTALL
+		case "recover":
+			action = agentv1.ControlAction_CONTROL_ACTION_RECOVER
+		default:
+			continue // upgrade 由 UpgradeOffer 通道处理，此项跳过
+		}
+		cmd := &agentv1.ControlCommand{
+			CommandId:  a.ID,
+			Action:     action,
+			TargetType: agentv1.ControlTargetType_CONTROL_TARGET_TYPE_ENDPOINT,
+			TargetId:   a.TargetID,
+			Reason:     a.Reason,
+		}
+		if err := stream.Send(&agentv1.BackendMessage{Body: &agentv1.BackendMessage_Command{Command: cmd}}); err != nil {
+			return err
+		}
+		if err := s.runtime.MarkActionDelivered(ctx, inst.OrganizationID, a.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// handleActionResult records the agent-reported outcome. A command is never
+// marked succeeded unless the agent reports SUCCEEDED.
+func (s *Server) handleActionResult(ctx context.Context, stream agentv1.AgentControlService_ConnectServer, inst inventory.AgentInstallation, result *agentv1.ActionResult) error {
+	if result == nil || result.CommandId == "" {
+		return nil
+	}
+	var status runtime.ActionStatus
+	switch result.Status {
+	case agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED:
+		status = runtime.ActionAcknowledged
+	case agentv1.ActionStatus_ACTION_STATUS_EXECUTING:
+		status = runtime.ActionExecuting
+	case agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED:
+		status = runtime.ActionSucceeded
+	case agentv1.ActionStatus_ACTION_STATUS_FAILED:
+		status = runtime.ActionFailed
+	case agentv1.ActionStatus_ACTION_STATUS_UNSUPPORTED:
+		status = runtime.ActionUnsupported
+	case agentv1.ActionStatus_ACTION_STATUS_RECOVERED:
+		status = runtime.ActionRecovered
+	default:
+		status = runtime.ActionAcknowledged
+	}
+	_, err := s.runtime.UpdateActionStatus(ctx, inst.OrganizationID, result.CommandId, status, result.Reason)
+	return err
 }
