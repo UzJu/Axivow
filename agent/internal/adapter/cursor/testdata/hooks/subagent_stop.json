@@ -1,0 +1,32 @@
+{
+  "conversation_id": "3f6b1c8e-4a10-4c2d-9e35-7a8b9c0d1e2f",
+  "generation_id": "gen_01J9Y7B4C5D6E7F8G9H0J1K2L3",
+  "model": "gpt-5.2",
+  "model_id": "gpt-5.2-2026-01-15",
+  "model_params": [
+    {
+      "id": "temperature",
+      "value": 0.2
+    }
+  ],
+  "hook_event_name": "subagentStop",
+  "cursor_version": "3.2.16",
+  "workspace_roots": [
+    "/home/dev/acme-api"
+  ],
+  "user_email": "dev@example.test",
+  "transcript_path": "/home/dev/.cursor/projects/acme-api/agent-transcripts/3f6b1c8e-4a10-4c2d-9e35-7a8b9c0d1e2f.jsonl",
+  "subagent_type": "explore",
+  "status": "completed",
+  "task": "Map the authentication handlers and report hard-coded secrets.",
+  "description": "Locate authentication entry points",
+  "summary": "Found three handlers; one contains a hard-coded key in src/handlers/auth.go.",
+  "duration_ms": 8421,
+  "message_count": 12,
+  "tool_call_count": 5,
+  "loop_count": 1,
+  "modified_files": [
+    "/home/dev/acme-api/src/handlers/auth.go"
+  ],
+  "agent_transcript_path": "/home/dev/.cursor/projects/acme-api/subagent-transcripts/sub_01J9Y7B4C5D6E7F8G9H0J1K2L5.jsonl"
+}
