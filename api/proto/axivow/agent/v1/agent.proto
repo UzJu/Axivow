@@ -6,59 +6,66 @@ option go_package = "github.com/UzJu/Axivow/api/gen/agent/v1;agentv1";
 
 import "google/protobuf/struct.proto";
 
-service AgentControl {
+// AgentControlService is the bidirectional streaming control channel between an
+// enrolled Endpoint Agent and the Control Plane. The Agent dials over mTLS with
+// its device client certificate; the first upstream frame MUST be AgentHello.
+// All field numbers and message names are frozen once released; additive,
+// optional fields are the only compatible change. Never reuse a field number
+// or enum value.
+service AgentControlService {
   rpc Connect(stream AgentMessage) returns (stream BackendMessage);
 }
+
+// ---------------------------------------------------------------------------
+// Upstream (Agent -> Control Plane)
+// ---------------------------------------------------------------------------
 
 message AgentMessage {
   oneof body {
     AgentHello hello = 1;
     AgentHeartbeat heartbeat = 2;
-    AgentEventBatch events = 3;
-    CapabilityReport capabilities = 4;
+    CapabilityReport capabilities = 3;
+    AssetSnapshot asset_snapshot = 4;
+    RuntimeEventBatch events = 5;
+    ActionResult action_result = 6;
+    UpgradeResult upgrade_result = 7;
   }
 }
 
-message BackendMessage {
-  oneof body {
-    AgentAck ack = 1;
-    PolicySnapshot policy = 2;
-    ControlCommand command = 3;
-  }
-}
-
+// AgentHello is the first frame of a Connect stream. It carries the identity
+// the server verifies against the mTLS certificate before accepting anything
+// else. installation_id is issued during enrollment and bound to the client
+// certificate serial.
 message AgentHello {
-  string agent_instance_id = 1;
+  string installation_id = 1;
   string agent_version = 2;
   string os = 3;
   string architecture = 4;
+  string protocol_version = 5;
+  // Highest contiguous sequence the Agent has received an ACK for; used to
+  // resume replay after a reconnect without duplicates.
+  uint64 last_acked_sequence = 6;
 }
 
+// AgentHeartbeat is sent periodically (default every 30s with jitter). The
+// Control Plane marks an endpoint offline after no successful heartbeat within
+// a configured window. It never computes authorization; it only reports
+// observed state.
 message AgentHeartbeat {
   int64 observed_at_unix_nano = 1;
+  // EndpointStatus is the Agent's own self-check summary (see EndpointStatus).
+  string status = 2;
+  // Current policy version cached and applied locally; empty when none.
+  string policy_version = 3;
+  // Number of events currently buffered in the local spool awaiting ACK.
+  uint64 spool_depth = 4;
+  uint64 last_acked_sequence = 5;
 }
 
-message AgentEventBatch {
-  repeated RuntimeEvent events = 1;
-}
-
-message RuntimeEvent {
-  string event_id = 1;
-  uint64 sequence = 2;
-  string agent_product = 3;
-  string product_version = 4;
-  string adapter_version = 5;
-  string surface = 6;
-  string native_event_name = 7;
-  string native_schema_version = 8;
-  string native_session_id = 9;
-  string native_agent_id = 10;
-  string native_tool_id = 11;
-  google.protobuf.Struct normalized_fields = 12;
-  bytes native_payload_json = 13;
-  int64 observed_at_unix_nano = 14;
-}
-
+// CapabilityReport lists, per adapter/hook/mods/os-api, exactly what the Agent
+// can observe and control on this endpoint, with a reason for anything that is
+// unsupported or degraded. The Control Plane must not assume a capability that
+// is not reported here.
 message CapabilityReport {
   repeated AgentCapability capabilities = 1;
 }
@@ -67,25 +74,323 @@ message AgentCapability {
   string agent_product = 1;
   string product_version = 2;
   string adapter_version = 3;
+  // surface: cli | desktop | vs-code | os-probe
   string surface = 4;
+  // capability key, e.g. "hook:PreToolUse", "mods:http.fetch",
+  // "os:process:enumerate".
   string capability = 5;
-  string state = 6;
+  CapabilityState state = 6;
+  // actions the capability supports, e.g. ["observe"], ["observe","block"],
+  // ["observe","redact"].
   repeated string actions = 7;
+  // Reason for a non-supported state (managed override, permission denied...).
   string reason = 8;
+  int64 observed_at_unix_nano = 9;
 }
 
+enum CapabilityState {
+  CAPABILITY_STATE_UNSPECIFIED = 0;
+  CAPABILITY_STATE_SUPPORTED = 1;
+  CAPABILITY_STATE_UNSUPPORTED = 2;
+  CAPABILITY_STATE_MANAGED_OVERRIDE = 3;
+  CAPABILITY_STATE_PERMISSION_DENIED = 4;
+  CAPABILITY_STATE_PLANNED = 5;
+  CAPABILITY_STATE_FAILED = 6;
+}
+
+// AssetSnapshot reports asset inventory. A complete scan may mark previously
+// observed source keys absent (tombstone) only when complete=true; partial or
+// failed scans only update visible items and never imply removal.
+message AssetSnapshot {
+  string scan_id = 1;
+  // scope the scan covers, e.g. "user-settings", "workspace", "project".
+  string source_scope = 2;
+  bool complete = 3;
+  SnapshotType type = 4;
+  repeated AssetItem items = 5;
+  // source keys that a complete scan found absent; server marks them removed.
+  repeated string removed_source_keys = 6;
+  int64 observed_at_unix_nano = 7;
+}
+
+enum SnapshotType {
+  SNAPSHOT_TYPE_UNSPECIFIED = 0;
+  SNAPSHOT_TYPE_FULL = 1;
+  SNAPSHOT_TYPE_DELTA = 2;
+}
+
+// AssetItem is the shared, product-neutral asset envelope. Secrets, tokens and
+// API keys are never placed here; only scrubbed metadata and hashes travel.
+message AssetItem {
+  // Stable identifier derived from content or source (see contract docs).
+  string asset_id = 1;
+  AssetType asset_type = 2;
+  // Semantic version or content-derived version of this asset.
+  string version = 3;
+  // SHA-256 of the canonicalized asset content, when content is collected.
+  string content_hash = 4;
+  // For Skill assets: state of the separate authorized content upload.
+  AssetContentState content_state = 5;
+  string source_scope = 6;
+  string source_path = 7;
+  // Unique per (endpoint_id, source_scope) observation key.
+  string source_key = 8;
+  // SHA-256 of the source artifact (config file, manifest), when applicable.
+  string source_hash = 9;
+  PermissionState permission_state = 10;
+  // 0..1 confidence in the identification.
+  float confidence = 11;
+  string agent_product = 12;
+  string product_version = 13;
+  string adapter_version = 14;
+  string surface = 15;
+  repeated AssetRelationship relationships = 16;
+  // Product-specific scrubbed metadata; never credential values.
+  google.protobuf.Struct metadata = 17;
+  int64 observed_at_unix_nano = 18;
+}
+
+enum AssetType {
+  ASSET_TYPE_UNSPECIFIED = 0;
+  ASSET_TYPE_AGENT = 1;
+  ASSET_TYPE_SKILL = 2;
+  ASSET_TYPE_MCP_SERVER = 3;
+  ASSET_TYPE_PLUGIN = 4;
+  ASSET_TYPE_PROMPT = 5;
+  ASSET_TYPE_MODEL_ENDPOINT = 6;
+  ASSET_TYPE_HOOK = 7;
+  ASSET_TYPE_WORKSPACE = 8;
+}
+
+enum AssetContentState {
+  ASSET_CONTENT_STATE_UNSPECIFIED = 0;
+  ASSET_CONTENT_STATE_PENDING_UPLOAD = 1;
+  ASSET_CONTENT_STATE_UPLOADED = 2;
+  ASSET_CONTENT_STATE_SCANNING = 3;
+  ASSET_CONTENT_STATE_SCANNED = 4;
+  ASSET_CONTENT_STATE_FAILED = 5;
+  ASSET_CONTENT_STATE_TOO_LARGE = 6;
+}
+
+enum PermissionState {
+  PERMISSION_STATE_UNSPECIFIED = 0;
+  PERMISSION_STATE_OBSERVED = 1;
+  PERMISSION_STATE_PERMISSION_DENIED = 2;
+  PERMISSION_STATE_NOT_FOUND = 3;
+  PERMISSION_STATE_UNSUPPORTED = 4;
+}
+
+message AssetRelationship {
+  string src_asset_id = 1;
+  string dst_asset_id = 2;
+  // relation kind, e.g. "has_skill", "uses_mcp", "declares_model_endpoint".
+  string relation = 3;
+  string version = 4;
+}
+
+// RuntimeEventBatch carries a bounded batch of events (<=500 events / 1 MiB).
+// Events within a batch are processed atomically with the ACK cursor.
+message RuntimeEventBatch {
+  string batch_id = 1;
+  repeated RuntimeEvent events = 2;
+}
+
+// RuntimeEvent is the shared, product-neutral runtime event envelope. Unknown
+// native payload fields are preserved verbatim in native_payload_json so no
+// adapter silently drops fields it does not understand.
+message RuntimeEvent {
+  // Idempotency key, unique per (installation_id, event_id).
+  string event_id = 1;
+  // Monotonic sequence per installation; used for ACK cursor and replay.
+  uint64 sequence = 2;
+  string agent_product = 3;
+  string product_version = 4;
+  string adapter_version = 5;
+  // surface: cli | desktop | vs-code | os-probe
+  string surface = 6;
+  // Native event name as reported by the source (e.g. "PreToolUse").
+  string native_event_name = 7;
+  string native_schema_version = 8;
+  // Session correlation. session_id is the product-level session key; see
+  // contract docs for the (endpoint, os_user, installation, product, native
+  // session) composite identity.
+  string session_id = 9;
+  string session_run_id = 10;
+  // native or synthetic (when the source provides no native session id).
+  string session_id_source = 11;
+  string trace_id = 12;
+  string span_id = 13;
+  string parent_span_id = 14;
+  string native_session_id = 15;
+  string native_agent_id = 16;
+  string native_tool_id = 17;
+  // Stable OS SID/UID (not a display name) of the user session.
+  string os_user_id = 18;
+  // Identifies a Claude Code installation in that user scope, not a process.
+  string agent_instance_id = 19;
+  // Normalized, DLP-scrubbed fields for querying.
+  google.protobuf.Struct normalized_fields = 20;
+  // Raw native event payload (JSON bytes), preserving unknown fields.
+  bytes native_payload_json = 21;
+  // Per-field observation coverage; unknown fields must be explicit.
+  repeated FieldCoverage field_coverage = 22;
+  int64 observed_at_unix_nano = 23;
+}
+
+// FieldCoverage states which fields of the event were actually observable at
+// the validated control point. Absence must not be read as "safe".
+message FieldCoverage {
+  string field_path = 1;
+  FieldCoverageState state = 2;
+  string reason = 3;
+}
+
+enum FieldCoverageState {
+  FIELD_COVERAGE_STATE_UNSPECIFIED = 0;
+  FIELD_COVERAGE_STATE_OBSERVED = 1;
+  FIELD_COVERAGE_STATE_NOT_OBSERVED = 2;
+  FIELD_COVERAGE_STATE_NOT_COLLECTED = 3;
+  FIELD_COVERAGE_STATE_UNKNOWN = 4;
+}
+
+// ActionResult reports the outcome of a ControlCommand (kill switch, recover,
+// uninstall). A command is never shown as completed until this message reports
+// the executed outcome for the confirmed command id.
+message ActionResult {
+  string action_id = 1;
+  // command_id echoed from the originating ControlCommand.
+  string command_id = 2;
+  ActionStatus status = 3;
+  string reason = 4;
+  int64 completed_at_unix_nano = 5;
+}
+
+enum ActionStatus {
+  ACTION_STATUS_UNSPECIFIED = 0;
+  ACTION_STATUS_ACKNOWLEDGED = 1;
+  ACTION_STATUS_EXECUTING = 2;
+  ACTION_STATUS_SUCCEEDED = 3;
+  ACTION_STATUS_FAILED = 4;
+  ACTION_STATUS_UNSUPPORTED = 5;
+  ACTION_STATUS_RECOVERED = 6;
+}
+
+// UpgradeResult reports the stage and outcome of an offered upgrade. The
+// Control Plane only marks an upgrade successful on a succeeded result.
+message UpgradeResult {
+  string job_id = 1;
+  string from_version = 2;
+  string to_version = 3;
+  UpgradeStage stage = 4;
+  UpgradeOutcome outcome = 5;
+  string reason = 6;
+  int64 completed_at_unix_nano = 7;
+}
+
+enum UpgradeStage {
+  UPGRADE_STAGE_UNSPECIFIED = 0;
+  UPGRADE_STAGE_OFFERED = 1;
+  UPGRADE_STAGE_DOWNLOADING = 2;
+  UPGRADE_STAGE_VERIFYING = 3;
+  UPGRADE_STAGE_APPLYING = 4;
+}
+
+enum UpgradeOutcome {
+  UPGRADE_OUTCOME_UNSPECIFIED = 0;
+  UPGRADE_OUTCOME_SUCCEEDED = 1;
+  UPGRADE_OUTCOME_FAILED = 2;
+  UPGRADE_OUTCOME_ROLLED_BACK = 3;
+  UPGRADE_OUTCOME_EXPIRED = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Downstream (Control Plane -> Agent)
+// ---------------------------------------------------------------------------
+
+message BackendMessage {
+  oneof body {
+    AgentWelcome welcome = 1;
+    AgentAck ack = 2;
+    PolicySnapshot policy = 3;
+    UpgradeOffer upgrade_offer = 4;
+    ControlCommand command = 5;
+  }
+}
+
+// AgentWelcome is the first downstream frame after a validated AgentHello.
+message AgentWelcome {
+  string endpoint_id = 1;
+  int64 server_time_unix_nano = 2;
+  // Current assigned policy version, empty when none assigned yet.
+  string policy_version = 3;
+}
+
+// AgentAck confirms persisted events. It carries the accepted event ids, the
+// highest contiguous sequence now durably stored, and any rejected items with
+// a reason. A duplicate event receives an accepted ACK without a second write.
 message AgentAck {
   repeated string accepted_event_ids = 1;
   uint64 acknowledged_through_sequence = 2;
+  repeated AckRejection rejected = 3;
 }
 
+message AckRejection {
+  string event_id = 1;
+  string reason = 2;
+}
+
+// PolicySnapshot delivers a platform-signed policy as raw YAML. The Agent
+// verifies the signature before caching or applying it; it never executes
+// arbitrary code or shell from the policy.
 message PolicySnapshot {
   string policy_version = 1;
-  bytes policy_json = 2;
+  string revision = 2;
+  // Canonical policy YAML (apiVersion: axivow/v1), not JSON.
+  bytes policy_yaml = 3;
+  // Detached signature over policy_yaml, verified with the platform key.
+  bytes signature = 4;
+  // Signature expiry; an expired signature fails open per configured mode.
+  int64 expires_at_unix_nano = 5;
 }
 
+// UpgradeOffer offers a specific signed release. The Agent downloads to a
+// private staging area, verifies digest + signature + version monotonicity,
+// then applies via the high-privilege updater.
+message UpgradeOffer {
+  string job_id = 1;
+  string version = 2;
+  string os = 3;
+  string architecture = 4;
+  // SHA-256 of the release artifact.
+  string artifact_sha256 = 5;
+  bytes signature = 6;
+  int64 deadline_unix_nano = 7;
+}
+
+// ControlCommand is an idempotent, signed, time-bounded command. The Agent
+// executes only the assigned action against the assigned target and reports an
+// ActionResult. An unsupported action reports UNSUPPORTED, never success.
 message ControlCommand {
   string command_id = 1;
-  string action = 2;
-  google.protobuf.Struct parameters = 3;
+  ControlAction action = 2;
+  ControlTargetType target_type = 3;
+  string target_id = 4;
+  string reason = 5;
+  int64 expires_at_unix_nano = 6;
+  // Action-specific, scrubbed parameters (never secrets).
+  google.protobuf.Struct parameters = 7;
+}
+
+enum ControlAction {
+  CONTROL_ACTION_UNSPECIFIED = 0;
+  CONTROL_ACTION_KILL_SWITCH = 1;
+  CONTROL_ACTION_UNINSTALL = 2;
+  CONTROL_ACTION_RECOVER = 3;
+}
+
+enum ControlTargetType {
+  CONTROL_TARGET_TYPE_UNSPECIFIED = 0;
+  CONTROL_TARGET_TYPE_ENDPOINT = 1;
+  CONTROL_TARGET_TYPE_AGENT = 2;
+  CONTROL_TARGET_TYPE_SESSION = 3;
 }

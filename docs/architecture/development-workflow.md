@@ -28,6 +28,22 @@
 5. 生成代码只能由生成命令更新；不得手改生成物，也不得把生成物和手写契约分叉。
 6. 集成负责人负责合并所有权边界、解决冲突和最终集成检查；模块负责人不擅自重写其他模块方案。
 
+## 契约生产者/消费者映射
+
+首阶段契约源在 `api/`，由契约负责人单写。生成物（Protobuf Go wire types、OpenAPI 前端客户端）由生成命令产出，分别归 `api/gen/` 与 `frontend/packages/api-client/`，不得手改。下表是 Task 1 冻结的契约面到生产者/消费者的映射，消费者确认后不得自行改动字段语义、ID 来源或状态机。
+
+| 契约源 | 生产者 | 消费者 |
+| --- | --- | --- |
+| `api/openapi/axivow.yaml`（auth/users/roles） | Backend `internal/identity` + `internal/transport/http` | Frontend `packages/api-client`（auth、users） |
+| `api/openapi/axivow.yaml`（endpoints/endpoint-groups/enrollment-tokens/agent-releases/agent） | Backend `internal/transport/http` + `internal/inventory` + `internal/identity` | Frontend（endpoints）；Agent `internal/enrollment`、`internal/transport` |
+| `api/openapi/axivow.yaml`（assets/assessments/findings） | Backend `internal/inventory` + `internal/assessment` + `internal/storage/postgres` | Frontend（assets、assessments）；Agent `internal/inventory`（Skill 上传） |
+| `api/openapi/axivow.yaml`（sessions/policies/actions/audit） | Backend `internal/runtime` + `internal/policy` + `internal/transport/http` + `internal/audit` | Frontend（runtime、policies、actions、audit） |
+| `api/proto/axivow/agent/v1/agent.proto` | Agent `internal/transport`（上行消息）、Backend `internal/transport/agentgrpc`（下行消息） | Backend `internal/runtime`/`internal/policy`/`internal/inventory` 消费上行；Agent `internal/runtime`/`internal/enrollment`/`internal/update` 消费下行 |
+| `api/events/v1/runtime-event.schema.json` | Agent `internal/runtime` + `internal/adapter/*` | Backend `internal/runtime` 入库；文档与校验 |
+| `api/events/v1/asset-snapshot.schema.json` | Agent `internal/discovery` + `internal/inventory` | Backend `internal/inventory` 入库 |
+
+任何一方需要新字段，先由契约负责人在 `api/` 更新版本化契约并说明兼容性，消费者确认后再按所有权实现。
+
 ## 配置统一约束
 
 - Axivow 自身的所有运行时配置都通过 YAML 文件表达并加载，包括 Backend、Worker、Agent、Console 运行时和 Docker 部署配置。

@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axivow.dev/schemas/events/v1/runtime-event.schema.json",
+  "title": "Axivow Runtime Event",
+  "description": "Product-neutral runtime event envelope shared across transports. Unknown native payload fields are preserved verbatim; field-level observation coverage must be explicit so that 'absent' is never read as 'safe'.",
+  "type": "object",
+  "required": [
+    "event_id",
+    "sequence",
+    "agent_product",
+    "surface",
+    "native_event_name",
+    "observed_at_unix_nano"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "description": "Idempotency key, unique per (installation_id, event_id)."
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Monotonic sequence per installation; used for ACK cursor and replay."
+    },
+    "agent_product": {
+      "type": "string",
+      "description": "AI agent product name, e.g. \"claude-code\". Not bound to a single vendor."
+    },
+    "product_version": {
+      "type": "string",
+      "description": "Version of the AI agent product that produced this event."
+    },
+    "adapter_version": {
+      "type": "string",
+      "description": "Version of the Axivow adapter that normalized this event."
+    },
+    "surface": {
+      "type": "string",
+      "enum": ["cli", "desktop", "vs-code", "os-probe"],
+      "description": "Runtime surface that produced the event."
+    },
+    "native_event_name": {
+      "type": "string",
+      "description": "Native event name as reported by the source, e.g. \"PreToolUse\"."
+    },
+    "native_schema_version": {
+      "type": "string",
+      "description": "Version of the native event schema."
+    },
+    "session_id": {
+      "type": "string",
+      "description": "Product-level session key."
+    },
+    "session_run_id": {
+      "type": "string",
+      "description": "Identifies a distinct run/resume within a session."
+    },
+    "session_id_source": {
+      "type": "string",
+      "enum": ["native", "synthetic"],
+      "description": "native when the source provides a session id; synthetic when the adapter generates one."
+    },
+    "trace_id": { "type": "string" },
+    "span_id": { "type": "string" },
+    "parent_span_id": { "type": "string" },
+    "native_session_id": { "type": "string" },
+    "native_agent_id": { "type": "string" },
+    "native_tool_id": { "type": "string" },
+    "os_user_id": {
+      "type": "string",
+      "description": "Stable OS SID/UID, not a display name."
+    },
+    "agent_instance_id": {
+      "type": "string",
+      "description": "Identifies an AI agent installation within a user scope, not a short-lived process."
+    },
+    "normalized_fields": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Normalized, DLP-scrubbed fields for querying. Never credential values."
+    },
+    "native_payload_json": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Raw native event payload, preserving unknown fields."
+    },
+    "field_coverage": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/fieldCoverage" }
+    },
+    "observed_at_unix_nano": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Collection timestamp, Unix nanoseconds."
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "fieldCoverage": {
+      "type": "object",
+      "required": ["field_path", "state"],
+      "properties": {
+        "field_path": { "type": "string" },
+        "state": {
+          "type": "string",
+          "enum": ["observed", "not_observed", "not_collected", "unknown"],
+          "description": "observed / not_observed / not_collected / unknown. Absence must never be read as safe."
+        },
+        "reason": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

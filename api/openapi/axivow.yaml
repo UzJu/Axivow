@@ -2,14 +2,56 @@ openapi: 3.1.0
 info:
   title: Axivow Control Plane API
   version: 0.1.0
-  description: Agent-neutral management API scaffold. Product-specific event fields remain adapter extensions.
+  description: |
+    Agent-neutral management API for the Axivow Control Plane.
+
+    - All management endpoints live under `/api/v1`, return a JSON envelope, use
+      cursor pagination `{items, next_cursor}` for lists, and a uniform error
+      body `{code, message, request_id, details?}`.
+    - Browser traffic authenticates with an HttpOnly session cookie and sends
+      `X-CSRF-Token` on every mutating request.
+    - Agent traffic (`/api/v1/agent/*`) authenticates with mTLS device
+      certificates or a one-time enrollment code, never a web cookie.
+    - Permissions are server-enforced and scoped to the deployment
+      Organization; `x-permission` records the code a route requires.
+
+    First-stage scope: single self-hosted Organization, Claude Code adapter only.
+    The AI Security Gateway is NOT part of this release.
+  license:
+    name: UNLICENSED
+    url: https://spdx.org/licenses/UNLICENSED.html
 servers:
   - url: /api/v1
+tags:
+  - name: auth
+    description: Local account login, session and forced password change.
+  - name: users
+    description: User and built-in role management.
+  - name: roles
+    description: Read-only built-in RBAC roles and permissions.
+  - name: endpoints
+    description: Endpoint inventory, groups, enrollment and lifecycle.
+  - name: agent
+    description: mTLS agent enrollment, content upload and release artifacts.
+  - name: assets
+    description: AI BOM assets, versions, relationships and Skill content.
+  - name: assessments
+    description: Skill assessment runs and findings.
+  - name: runtime
+    description: Agent sessions, traces and runtime events.
+  - name: policies
+    description: Platform-owned Observe/Block policy lifecycle.
+  - name: actions
+    description: Kill switch and recovery control actions.
+  - name: audit
+    description: Audit records across the control plane.
 paths:
   /health:
     get:
       operationId: getHealth
       summary: Check Control Plane health
+      tags: [auth]
+      security: []
       responses:
         '200':
           description: Service is responding
@@ -17,13 +59,1988 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+
+  # --------------------------------------------------------------------- auth
+  /auth/login:
+    post:
+      operationId: login
+      summary: Authenticate with local username/password
+      tags: [auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated; sets session cookie
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+              description: HttpOnly Secure SameSite=Strict session cookie
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '423':
+          description: Account locked after repeated failures
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Rate limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /auth/logout:
+    post:
+      operationId: logout
+      summary: Revoke the current session
+      tags: [auth]
+      responses:
+        '204':
+          description: Session revoked; cookie cleared
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/me:
+    get:
+      operationId: getMe
+      summary: Current user, organization, roles and permissions
+      tags: [auth]
+      responses:
+        '200':
+          description: Current identity and CSRF token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/change-password:
+    post:
+      operationId: changePassword
+      summary: Change password; clears forced-change gate
+      tags: [auth]
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '204':
+          description: Password changed; old sessions revoked; new session issued
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # -------------------------------------------------------------------- users
+  /users:
+    get:
+      operationId: listUsers
+      summary: List users
+      tags: [users]
+      x-permission: users:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Page of users
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createUser
+      summary: Create a user with a one-time initial password
+      tags: [users]
+      x-permission: users:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreate'
+      responses:
+        '201':
+          description: User created; one-time password returned exactly once
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserCreateResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /users/{userID}:
+    parameters:
+      - $ref: '#/components/parameters/UserID'
+    get:
+      operationId: getUser
+      summary: Get a user
+      tags: [users]
+      x-permission: users:read
+      responses:
+        '200':
+          description: User
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateUser
+      summary: Update display name, role or enabled state
+      tags: [users]
+      x-permission: users:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserPatch'
+      responses:
+        '200':
+          description: Updated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # -------------------------------------------------------------------- roles
+  /roles:
+    get:
+      operationId: listRoles
+      summary: List built-in roles and permissions
+      tags: [roles]
+      x-permission: users:read
+      responses:
+        '200':
+          description: Built-in roles
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # --------------------------------------------------------------- endpoints
+  /endpoints:
+    get:
+      operationId: listEndpoints
+      summary: List endpoints with inventory and lifecycle state
+      tags: [endpoints]
+      x-permission: endpoints:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/EndpointStatus' }
+        - name: group_id
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Page of endpoints
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /endpoints/{endpointID}:
+    parameters:
+      - $ref: '#/components/parameters/EndpointID'
+    get:
+      operationId: getEndpoint
+      summary: Get an endpoint
+      tags: [endpoints]
+      x-permission: endpoints:read
+      responses:
+        '200':
+          description: Endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Endpoint'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /endpoints/{endpointID}/upgrade-jobs:
+    parameters:
+      - $ref: '#/components/parameters/EndpointID'
+    post:
+      operationId: createUpgradeJob
+      summary: Queue an upgrade for an endpoint
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpgradeJobRequest'
+      responses:
+        '202':
+          description: Upgrade job queued (not yet succeeded)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpgradeJob'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /endpoints/{endpointID}/uninstall-jobs:
+    parameters:
+      - $ref: '#/components/parameters/EndpointID'
+    post:
+      operationId: createUninstallJob
+      summary: Queue a remote uninstall (step-up confirmation)
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UninstallJobRequest'
+      responses:
+        '202':
+          description: Uninstall job queued (not yet succeeded)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UninstallJob'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /endpoints/{endpointID}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/EndpointID'
+    post:
+      operationId: revokeEndpoint
+      summary: Revoke the device certificate (emergency)
+      tags: [endpoints]
+      x-permission: endpoints:revoke
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevokeRequest'
+      responses:
+        '204':
+          description: Certificate revoked and streams closed
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /endpoint-groups:
+    get:
+      operationId: listEndpointGroups
+      summary: List endpoint groups
+      tags: [endpoints]
+      x-permission: endpoints:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Page of endpoint groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointGroupList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createEndpointGroup
+      summary: Create an endpoint group
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointGroupCreate'
+      responses:
+        '201':
+          description: Group created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointGroup'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /endpoint-groups/{groupID}:
+    parameters:
+      - $ref: '#/components/parameters/GroupID'
+    patch:
+      operationId: updateEndpointGroup
+      summary: Update an endpoint group
+      tags: [endpoints]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointGroupCreate'
+      responses:
+        '200':
+          description: Updated group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointGroup'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # --------------------------------------------------------- enrollment tokens
+  /enrollment-tokens:
+    post:
+      operationId: createEnrollmentToken
+      summary: Create a one-time enrollment code (returned once)
+      tags: [endpoints]
+      x-permission: endpoints:enroll
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnrollmentTokenCreate'
+      responses:
+        '201':
+          description: Enrollment code returned exactly once
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrollmentTokenResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  # --------------------------------------------------------------- agent (mTLS)
+  /agent/enroll:
+    post:
+      operationId: enrollAgent
+      summary: Exchange a one-time code for a device identity (TLS)
+      tags: [agent]
+      security:
+        - enrollmentCode: []
+      parameters:
+        - name: X-Enrollment-Code
+          in: header
+          required: true
+          description: One-time enrollment code; never sent via URL query.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnrollmentRequest'
+      responses:
+        '201':
+          description: Device enrolled; client certificate issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrollmentResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '410':
+          description: Enrollment token already consumed or expired
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /agent/skill-contents/{sha256}:
+    parameters:
+      - name: sha256
+        in: path
+        required: true
+        description: SHA-256 of the archive content; verified server-side.
+        schema: { type: string, pattern: '^[0-9a-fA-F]{64}$' }
+    put:
+      operationId: uploadSkillContent
+      summary: Upload a complete, authorized Skill archive
+      tags: [agent]
+      security:
+        - agentMutualTls: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+        - name: Content-Length
+          in: header
+          required: true
+          description: Declared byte length; must match the streamed bytes.
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/gzip:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '201':
+          description: Archive stored and verified
+        '204':
+          description: Archive already present for this hash
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413':
+          description: Archive exceeds the configured size limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Hash mismatch; bytes not persisted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  # ---------------------------------------------------------- agent releases
+  /agent-releases:
+    get:
+      operationId: listAgentReleases
+      summary: List signed, versioned agent releases
+      tags: [agent]
+      x-permission: endpoints:read
+      responses:
+        '200':
+          description: Agent release index
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentReleaseList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /agent-releases/{version}/{os}/{arch}:
+    parameters:
+      - name: version
+        in: path
+        required: true
+        schema: { type: string }
+      - name: os
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/OS' }
+      - name: arch
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Arch' }
+    get:
+      operationId: getAgentRelease
+      summary: Download a signed agent artifact (ETag=SHA-256)
+      tags: [agent]
+      x-permission: endpoints:read
+      responses:
+        '200':
+          description: Artifact bytes; ETag equals the artifact SHA-256
+          headers:
+            ETag:
+              schema: { type: string }
+            Content-Disposition:
+              schema: { type: string }
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not modified
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ------------------------------------------------------------------- assets
+  /assets:
+    get:
+      operationId: listAssets
+      summary: List assets across the AI BOM
+      tags: [assets]
+      x-permission: assets:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: asset_type
+          in: query
+          schema: { $ref: '#/components/schemas/AssetType' }
+        - name: approved
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Page of assets
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /assets/{assetID}:
+    parameters:
+      - $ref: '#/components/parameters/AssetID'
+    get:
+      operationId: getAsset
+      summary: Get an asset with versions and relationships
+      tags: [assets]
+      x-permission: assets:read
+      responses:
+        '200':
+          description: Asset detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetDetail'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /assets/{assetID}/approval:
+    parameters:
+      - $ref: '#/components/parameters/AssetID'
+    patch:
+      operationId: approveAsset
+      summary: Set approval state, owner and reason
+      tags: [assets]
+      x-permission: assets:approve
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssetApprovalPatch'
+      responses:
+        '200':
+          description: Approval updated; agent observed evidence preserved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /assets/{assetID}/content:
+    parameters:
+      - $ref: '#/components/parameters/AssetID'
+    get:
+      operationId: getAssetContent
+      summary: Download Skill archive content (audited per access)
+      tags: [assets]
+      x-permission: assets:content_read
+      responses:
+        '200':
+          description: Skill archive bytes; access recorded in the audit log
+          content:
+            application/gzip:
+              schema:
+                type: string
+                format: binary
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # -------------------------------------------------------------- assessments
+  /assessments:
+    post:
+      operationId: createAssessment
+      summary: Create an idempotent assessment run for a Skill version
+      tags: [assessments]
+      x-permission: assessments:run
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssessmentRequest'
+      responses:
+        '201':
+          description: Assessment run queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssessmentRun'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /assessments/{runID}:
+    parameters:
+      - $ref: '#/components/parameters/RunID'
+    get:
+      operationId: getAssessment
+      summary: Get an assessment run and its findings
+      tags: [assessments]
+      x-permission: findings:read
+      responses:
+        '200':
+          description: Assessment run
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssessmentRun'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /findings:
+    get:
+      operationId: listFindings
+      summary: List assessment findings
+      tags: [assessments]
+      x-permission: findings:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: asset_id
+          in: query
+          schema: { type: string }
+        - name: severity
+          in: query
+          schema: { $ref: '#/components/schemas/Severity' }
+        - name: state
+          in: query
+          schema: { $ref: '#/components/schemas/FindingState' }
+      responses:
+        '200':
+          description: Page of findings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FindingList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /findings/{findingID}:
+    parameters:
+      - $ref: '#/components/parameters/FindingID'
+    patch:
+      operationId: triageFinding
+      summary: Triage a finding (state, assignee, comment, due date)
+      tags: [assessments]
+      x-permission: findings:triage
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FindingPatch'
+      responses:
+        '200':
+          description: Updated finding
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Finding'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ------------------------------------------------------------------ runtime
+  /sessions:
+    get:
+      operationId: listSessions
+      summary: List agent sessions
+      tags: [runtime]
+      x-permission: runtime:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: endpoint_id
+          in: query
+          schema: { type: string }
+        - name: agent_product
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/SessionStatus' }
+      responses:
+        '200':
+          description: Page of sessions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /sessions/{sessionID}/trace:
+    parameters:
+      - $ref: '#/components/parameters/SessionID'
+    get:
+      operationId: getSessionTrace
+      summary: Get a session timeline with trace and spans
+      tags: [runtime]
+      x-permission: runtime:read
+      description: |
+        Returns the session timeline, trace spans and policy decisions. Sensitive
+        event bodies require the additional `runtime:read_sensitive` permission
+        and are redacted otherwise.
+      responses:
+        '200':
+          description: Session trace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionTrace'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ----------------------------------------------------------------- policies
+  /policies:
+    get:
+      operationId: listPolicies
+      summary: List policies
+      tags: [policies]
+      x-permission: policies:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Page of policies
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createPolicy
+      summary: Create a policy (draft only, not distributed)
+      tags: [policies]
+      x-permission: policies:draft
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PolicyCreate'
+      responses:
+        '201':
+          description: Policy draft created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /policies/{policyID}:
+    parameters:
+      - $ref: '#/components/parameters/PolicyID'
+    get:
+      operationId: getPolicy
+      summary: Get a policy
+      tags: [policies]
+      x-permission: policies:read
+      responses:
+        '200':
+          description: Policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /policies/{policyID}/revisions/{revision}:
+    parameters:
+      - $ref: '#/components/parameters/PolicyID'
+      - name: revision
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    put:
+      operationId: putPolicyRevision
+      summary: Upsert a policy revision as YAML
+      tags: [policies]
+      x-permission: policies:draft
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/yaml:
+            schema:
+              type: string
+              description: "Canonical policy YAML (apiVersion: axivow/v1)"
+      responses:
+        '200':
+          description: Revision validated and stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyRevision'
+        '400':
+          description: YAML parse or schema error with path/line
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /policies/{policyID}/publish:
+    parameters:
+      - $ref: '#/components/parameters/PolicyID'
+    post:
+      operationId: publishPolicy
+      summary: Publish a policy revision (observe or block)
+      tags: [policies]
+      x-permission: policies:publish_observe
+      description: |
+        Requires `policies:publish_observe` for mode=observe, or
+        `policies:publish_block` for mode=block. Publishing is asynchronous;
+        the endpoint returns a publish job id, not immediate delivery.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PolicyPublishRequest'
+      responses:
+        '202':
+          description: Publish job created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyPublishJob'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /policies/{policyID}/rollback:
+    parameters:
+      - $ref: '#/components/parameters/PolicyID'
+    post:
+      operationId: rollbackPolicy
+      summary: Roll back to a prior revision (creates a new revision)
+      tags: [policies]
+      x-permission: policies:rollback
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PolicyRollbackRequest'
+      responses:
+        '202':
+          description: Rollback revision created and re-distributed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyRevision'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  # ------------------------------------------------------------------ actions
+  /actions/kill-switch:
+    post:
+      operationId: issueKillSwitch
+      summary: Issue a kill-switch action
+      tags: [actions]
+      x-permission: actions:issue
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KillSwitchRequest'
+      responses:
+        '202':
+          description: Action pending (not yet executed)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Action'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /actions/{actionID}/recover:
+    parameters:
+      - $ref: '#/components/parameters/ActionID'
+    post:
+      operationId: recoverAction
+      summary: Record a recovery command/result
+      tags: [actions]
+      x-permission: actions:recover
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActionRecoverRequest'
+      responses:
+        '202':
+          description: Recovery recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Action'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /actions:
+    get:
+      operationId: listActions
+      summary: List control actions
+      tags: [actions]
+      x-permission: actions:issue
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Page of actions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  # -------------------------------------------------------------------- audit
+  /audit:
+    get:
+      operationId: listAudit
+      summary: List audit records
+      tags: [audit]
+      x-permission: audit:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: actor_id
+          in: query
+          schema: { type: string }
+        - name: action
+          in: query
+          schema: { type: string }
+        - name: since
+          in: query
+          schema: { type: string, format: date-time }
+        - name: until
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: Page of audit records
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
 components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: axivow_session
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+    enrollmentCode:
+      type: apiKey
+      in: header
+      name: X-Enrollment-Code
+    agentMutualTls:
+      type: mutualTLS
+      description: mTLS device client certificate issued during enrollment.
+
+  parameters:
+    CursorParam:
+      name: cursor
+      in: query
+      schema: { type: string }
+      description: Opaque cursor for the next page.
+    LimitParam:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+    CsrfHeader:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      description: CSRF token from `GET /auth/me`.
+      schema: { type: string }
+    UserID:
+      name: userID
+      in: path
+      required: true
+      schema: { type: string }
+    EndpointID:
+      name: endpointID
+      in: path
+      required: true
+      schema: { type: string }
+    GroupID:
+      name: groupID
+      in: path
+      required: true
+      schema: { type: string }
+    AssetID:
+      name: assetID
+      in: path
+      required: true
+      schema: { type: string }
+    RunID:
+      name: runID
+      in: path
+      required: true
+      schema: { type: string }
+    FindingID:
+      name: findingID
+      in: path
+      required: true
+      schema: { type: string }
+    SessionID:
+      name: sessionID
+      in: path
+      required: true
+      schema: { type: string }
+    PolicyID:
+      name: policyID
+      in: path
+      required: true
+      schema: { type: string }
+    ActionID:
+      name: actionID
+      in: path
+      required: true
+      schema: { type: string }
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Not authenticated
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Not authorized
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
   schemas:
+    Error:
+      type: object
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        request_id:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+
     Health:
       type: object
       required: [service, status]
       properties:
-        service:
+        service: { type: string }
+        status: { type: string }
+
+    # ---------------------------------------------------------------- identity
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string }
+        password: { type: string, writeOnly: true }
+
+    LoginResponse:
+      type: object
+      required: [user, must_change_password]
+      properties:
+        user: { $ref: '#/components/schemas/User' }
+        must_change_password: { type: boolean }
+
+    ChangePasswordRequest:
+      type: object
+      required: [current_password, new_password]
+      properties:
+        current_password: { type: string, writeOnly: true }
+        new_password:
           type: string
+          writeOnly: true
+          minLength: 12
+
+    MeResponse:
+      type: object
+      required: [user, organization, roles, permissions, must_change_password]
+      properties:
+        user: { $ref: '#/components/schemas/User' }
+        organization: { $ref: '#/components/schemas/Organization' }
+        roles:
+          type: array
+          items: { type: string }
+        permissions:
+          type: array
+          items: { type: string }
+        must_change_password: { type: boolean }
+
+    Organization:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+
+    User:
+      type: object
+      required: [id, username, role, disabled, must_change_password, created_at]
+      properties:
+        id: { type: string }
+        username: { type: string }
+        display_name: { type: string }
+        role:
+          type: string
+          enum: [platform_admin, security_admin, security_analyst, endpoint_admin, viewer]
+        disabled: { type: boolean }
+        must_change_password: { type: boolean }
+        last_login_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+
+    UserCreate:
+      type: object
+      required: [username, role]
+      properties:
+        username: { type: string }
+        display_name: { type: string }
+        role:
+          type: string
+          enum: [platform_admin, security_admin, security_analyst, endpoint_admin, viewer]
+
+    UserCreateResponse:
+      type: object
+      required: [user, initial_password]
+      properties:
+        user: { $ref: '#/components/schemas/User' }
+        initial_password:
+          type: string
+          writeOnly: true
+          description: One-time initial password; shown exactly once.
+
+    UserPatch:
+      type: object
+      properties:
+        display_name: { type: string }
+        role:
+          type: string
+          enum: [platform_admin, security_admin, security_analyst, endpoint_admin, viewer]
+        disabled: { type: boolean }
+
+    UserList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/User' }
+        next_cursor: { type: [string, 'null'] }
+
+    Role:
+      type: object
+      required: [name, permissions]
+      properties:
+        name:
+          type: string
+          enum: [platform_admin, security_admin, security_analyst, endpoint_admin, viewer]
+        display_name: { type: string }
+        permissions:
+          type: array
+          items: { type: string }
+
+    RoleList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Role' }
+        next_cursor: { type: [string, 'null'] }
+
+    # --------------------------------------------------------------- endpoints
+    OS:
+      type: string
+      enum: [darwin, windows, linux]
+      description: Go GOOS value; `darwin` is displayed as macOS in the console.
+
+    Arch:
+      type: string
+      enum: [amd64, arm64]
+
+    EndpointStatus:
+      type: string
+      enum:
+        - registered
+        - online
+        - offline
+        - degraded
+        - upgrade_pending
+        - upgrading
+        - rollback
+        - revoked
+        - uninstalling
+        - uninstalled
+
+    Capability:
+      type: object
+      required: [capability, state, actions]
+      properties:
+        agent_product: { type: string }
+        product_version: { type: string }
+        adapter_version: { type: string }
+        surface: { type: string }
+        capability: { type: string }
+        state:
+          type: string
+          enum: [supported, unsupported, managed_override, permission_denied, planned, failed]
+        actions:
+          type: array
+          items: { type: string, enum: [observe, block, redact] }
+        reason: { type: string }
+
+    Endpoint:
+      type: object
+      required: [id, hostname, os, architecture, status, created_at]
+      properties:
+        id: { type: string }
+        hostname: { type: string }
+        os: { $ref: '#/components/schemas/OS' }
+        architecture: { $ref: '#/components/schemas/Arch' }
+        group_id: { type: [string, 'null'] }
+        status: { $ref: '#/components/schemas/EndpointStatus' }
+        installation_id: { type: string }
+        agent_version: { type: string }
+        policy_version: { type: string }
+        last_heartbeat_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+        spool_depth: { type: integer }
+        capabilities:
+          type: array
+          items: { $ref: '#/components/schemas/Capability' }
+        created_at: { type: string, format: date-time }
+
+    EndpointList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Endpoint' }
+        next_cursor: { type: [string, 'null'] }
+
+    EndpointGroup:
+      type: object
+      required: [id, name, created_at]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        labels:
+          type: object
+          additionalProperties: { type: string }
+        created_at: { type: string, format: date-time }
+
+    EndpointGroupCreate:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        labels:
+          type: object
+          additionalProperties: { type: string }
+
+    EndpointGroupList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/EndpointGroup' }
+        next_cursor: { type: [string, 'null'] }
+
+    UpgradeJobRequest:
+      type: object
+      required: [release_version]
+      properties:
+        release_version: { type: string }
+        rollout_id: { type: string }
+
+    UpgradeJob:
+      type: object
+      required: [id, endpoint_id, release_version, state]
+      properties:
+        id: { type: string }
+        endpoint_id: { type: string }
+        release_version: { type: string }
+        state:
+          type: string
+          enum: [queued, offered, downloading, verifying, applying, succeeded, failed, rolled_back, expired]
+        reason: { type: string }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+
+    UninstallJobRequest:
+      type: object
+      required: [reason, idempotency_key]
+      properties:
+        reason: { type: string }
+        idempotency_key: { type: string }
+
+    UninstallJob:
+      type: object
+      required: [id, endpoint_id, state]
+      properties:
+        id: { type: string }
+        endpoint_id: { type: string }
+        state:
+          type: string
+          enum: [queued, sent, acknowledged, uninstalling, succeeded, partial, failed, expired]
+        reason: { type: string }
+        created_at: { type: string, format: date-time }
+
+    RevokeRequest:
+      type: object
+      required: [reason, idempotency_key]
+      properties:
+        reason: { type: string }
+        idempotency_key: { type: string }
+
+    EnrollmentTokenCreate:
+      type: object
+      properties:
+        os: { $ref: '#/components/schemas/OS' }
+        device_group_id: { type: string }
+        expires_in_seconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          default: 900
+
+    EnrollmentTokenResponse:
+      type: object
+      required: [code, expires_at]
+      properties:
+        code:
+          type: string
+          description: One-time enrollment code; returned exactly once.
+        expires_at: { type: string, format: date-time }
+        os: { $ref: '#/components/schemas/OS' }
+        device_group_id: { type: [string, 'null'] }
+
+    EnrollmentRequest:
+      type: object
+      required: [os, architecture, agent_version, csr]
+      properties:
+        os: { $ref: '#/components/schemas/OS' }
+        architecture: { $ref: '#/components/schemas/Arch' }
+        agent_version: { type: string }
+        hostname: { type: string }
+        csr:
+          type: string
+          description: PEM-encoded certificate signing request; the private key never leaves the device.
+
+    EnrollmentResponse:
+      type: object
+      required: [endpoint_id, installation_id, client_certificate, server_ca]
+      properties:
+        endpoint_id: { type: string }
+        installation_id: { type: string }
+        client_certificate:
+          type: string
+          description: PEM-encoded signed device certificate.
+        server_ca:
+          type: string
+          description: PEM-encoded server CA bundle.
+        policy_version: { type: string }
+
+    AgentRelease:
+      type: object
+      required: [version, os, arch, file_sha256, signing_identity]
+      properties:
+        version: { type: string }
+        os: { $ref: '#/components/schemas/OS' }
+        arch: { $ref: '#/components/schemas/Arch' }
+        artifact: { type: string }
+        file_sha256: { type: string }
+        signing_identity: { type: string }
+        min_agent_version: { type: string }
+        mods_bundle_sha256: { type: string }
+        release_notes: { type: string }
+
+    AgentReleaseList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AgentRelease' }
+        next_cursor: { type: [string, 'null'] }
+
+    # ------------------------------------------------------------------ assets
+    AssetType:
+      type: string
+      enum: [agent, skill, mcp_server, plugin, prompt, model_endpoint, hook, workspace]
+
+    Asset:
+      type: object
+      required: [id, asset_type, observed, approved, created_at]
+      properties:
+        id: { type: string }
+        asset_type: { $ref: '#/components/schemas/AssetType' }
+        name: { type: string }
+        observed: { type: boolean }
+        approved: { type: boolean }
+        owner_id: { type: [string, 'null'] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AssetVersion:
+      type: object
+      required: [id, asset_id, version, content_hash, content_state, byte_size]
+      properties:
+        id: { type: string }
+        asset_id: { type: string }
+        version: { type: string }
+        content_hash: { type: string }
+        content_state:
+          type: string
+          enum: [pending_upload, uploaded, scanning, scanned, failed, too_large]
+        byte_size: { type: integer }
+        retention_until: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+
+    AssetRelationship:
+      type: object
+      required: [src_asset_id, dst_asset_id, relation]
+      properties:
+        src_asset_id: { type: string }
+        dst_asset_id: { type: string }
+        relation: { type: string }
+        version: { type: string }
+
+    EndpointAssetObservation:
+      type: object
+      required: [endpoint_id, source_scope, source_key, state, first_seen_at, last_seen_at]
+      properties:
+        endpoint_id: { type: string }
+        source_scope: { type: string }
+        source_key: { type: string }
+        state:
+          type: string
+          enum: [observed, removed]
+        source_path: { type: string }
+        permission_state:
+          type: string
+          enum: [observed, permission_denied, not_found, unsupported]
+        first_seen_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+
+    AssetDetail:
+      allOf:
+        - $ref: '#/components/schemas/Asset'
+        - type: object
+          properties:
+            versions:
+              type: array
+              items: { $ref: '#/components/schemas/AssetVersion' }
+            relationships:
+              type: array
+              items: { $ref: '#/components/schemas/AssetRelationship' }
+            observations:
+              type: array
+              items: { $ref: '#/components/schemas/EndpointAssetObservation' }
+
+    AssetList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Asset' }
+        next_cursor: { type: [string, 'null'] }
+
+    AssetApprovalPatch:
+      type: object
+      required: [approved, reason]
+      properties:
+        approved: { type: boolean }
+        owner_id: { type: [string, 'null'] }
+        reason: { type: string }
+
+    # -------------------------------------------------------------- assessments
+    Severity:
+      type: string
+      enum: [critical, high, medium, low, info]
+
+    FindingState:
+      type: string
+      enum: [open, triaged, remediation_requested, accepted_risk, false_positive, resolved]
+
+    AssessmentRequest:
+      type: object
+      required: [asset_version_id]
+      properties:
+        asset_version_id: { type: string }
+        static: { type: boolean, default: true }
+        ai: { type: boolean, default: false }
+        sandbox: { type: boolean, default: false }
+        task_template_ids:
+          type: array
+          items: { type: string }
+
+    AssessmentRun:
+      type: object
+      required: [id, asset_version_id, state, detectors, created_at]
+      properties:
+        id: { type: string }
+        asset_version_id: { type: string }
+        request_hash: { type: string }
+        state:
+          type: string
+          enum:
+            - queued
+            - static_running
+            - ai_running
+            - sandbox_pending
+            - sandbox_running
+            - completed
+            - partial
+            - inconclusive
+            - failed
+            - cancelled
+        detectors:
+          type: array
+          items: { type: string, enum: [static, ai, sandbox] }
+        provider: { type: string }
+        model: { type: string }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+
+    Finding:
+      type: object
+      required: [id, assessment_run_id, asset_id, content_hash, category, severity, state, created_at]
+      properties:
+        id: { type: string }
+        assessment_run_id: { type: string }
+        asset_id: { type: string }
+        asset_version_id: { type: string }
+        content_hash: { type: string }
+        category: { type: string }
+        severity: { $ref: '#/components/schemas/Severity' }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        detector: { type: string, enum: [static, ai, sandbox] }
+        detector_version: { type: string }
+        file: { type: string }
+        line: { type: integer }
+        evidence_hash: { type: string }
+        trigger: { type: string }
+        impact: { type: string }
+        recommendation: { type: string }
+        state: { $ref: '#/components/schemas/FindingState' }
+        assignee_id: { type: [string, 'null'] }
+        comment: { type: string }
+        due_date: { type: string, format: date }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    FindingList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Finding' }
+        next_cursor: { type: [string, 'null'] }
+
+    FindingPatch:
+      type: object
+      properties:
+        state: { $ref: '#/components/schemas/FindingState' }
+        assignee_id: { type: [string, 'null'] }
+        comment: { type: string }
+        due_date: { type: string, format: date }
+
+    # ------------------------------------------------------------------ runtime
+    SessionStatus:
+      type: string
+      enum: [active, resumed, ended, stale]
+
+    Session:
+      type: object
+      required: [id, endpoint_id, os_user_id, agent_instance_id, agent_product, status, started_at]
+      properties:
+        id: { type: string }
+        endpoint_id: { type: string }
+        os_user_id: { type: string }
+        agent_instance_id: { type: string }
+        agent_product: { type: string }
+        native_session_id: { type: string }
+        session_id_source:
+          type: string
+          enum: [native, synthetic]
+        status: { $ref: '#/components/schemas/SessionStatus' }
+        cwd: { type: string }
+        transcript_path: { type: string }
+        parent_session_id: { type: [string, 'null'] }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time }
+
+    SessionList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Session' }
+        next_cursor: { type: [string, 'null'] }
+
+    RuntimeEvent:
+      type: object
+      required: [event_id, sequence, agent_product, surface, native_event_name, observed_at]
+      properties:
+        event_id: { type: string }
+        sequence: { type: integer }
+        agent_product: { type: string }
+        product_version: { type: string }
+        adapter_version: { type: string }
+        surface: { type: string }
+        native_event_name: { type: string }
+        native_schema_version: { type: string }
+        session_id: { type: string }
+        session_run_id: { type: string }
+        trace_id: { type: string }
+        span_id: { type: string }
+        parent_span_id: { type: string }
+        native_session_id: { type: string }
+        native_agent_id: { type: string }
+        native_tool_id: { type: string }
+        os_user_id: { type: string }
+        agent_instance_id: { type: string }
+        normalized_fields:
+          type: object
+          additionalProperties: true
+        field_coverage:
+          type: array
+          items: { $ref: '#/components/schemas/FieldCoverage' }
+        observed_at: { type: string, format: date-time }
+
+    FieldCoverage:
+      type: object
+      required: [field_path, state]
+      properties:
+        field_path: { type: string }
+        state:
+          type: string
+          enum: [observed, not_observed, not_collected, unknown]
+        reason: { type: string }
+
+    Span:
+      type: object
+      required: [span_id, trace_id]
+      properties:
+        span_id: { type: string }
+        trace_id: { type: string }
+        parent_span_id: { type: string }
+        event_id: { type: string }
+        agent_product: { type: string }
+        surface: { type: string }
+        native_event_name: { type: string }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time }
+
+    PolicyDecision:
+      type: object
+      required: [id, policy_id, policy_version, rule_id, event_id, action, observed_at]
+      properties:
+        id: { type: string }
+        policy_id: { type: string }
+        policy_version: { type: string }
+        rule_id: { type: string }
+        event_id: { type: string }
+        action:
+          type: string
+          enum: [detected, would_block, would_redact, denied, redacted]
+        control_point: { type: string }
+        reason: { type: string }
+        execution_status: { type: string }
+        observed_at: { type: string, format: date-time }
+
+    SessionTrace:
+      type: object
+      required: [session, spans]
+      properties:
+        session: { $ref: '#/components/schemas/Session' }
+        spans:
+          type: array
+          items: { $ref: '#/components/schemas/Span' }
+        events:
+          type: array
+          items: { $ref: '#/components/schemas/RuntimeEvent' }
+        policy_decisions:
+          type: array
+          items: { $ref: '#/components/schemas/PolicyDecision' }
+
+    # ----------------------------------------------------------------- policies
+    PolicyMode:
+      type: string
+      enum: [observe, block]
+
+    Policy:
+      type: object
+      required: [id, name, mode, status, created_at]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        mode: { $ref: '#/components/schemas/PolicyMode' }
         status:
           type: string
+          enum: [draft, validated, observe_published, block_published, superseded, rolled_back]
+        current_revision: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    PolicyList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Policy' }
+        next_cursor: { type: [string, 'null'] }
+
+    PolicyCreate:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+
+    PolicyRevision:
+      type: object
+      required: [revision, hash, policy_yaml, status, created_at]
+      properties:
+        revision: { type: integer }
+        hash: { type: string }
+        policy_yaml:
+          type: string
+          description: "Canonical policy YAML (apiVersion: axivow/v1)."
+        status:
+          type: string
+          enum: [draft, validated, observe_published, block_published, superseded, rolled_back]
+        created_at: { type: string, format: date-time }
+
+    PolicyPublishRequest:
+      type: object
+      required: [revision_hash, mode]
+      properties:
+        revision_hash: { type: string }
+        mode: { $ref: '#/components/schemas/PolicyMode' }
+        target_group_id: { type: string }
+        rollout_percent:
+          type: integer
+          minimum: 1
+          maximum: 100
+
+    PolicyPublishJob:
+      type: object
+      required: [id, policy_id, revision, mode, state]
+      properties:
+        id: { type: string }
+        policy_id: { type: string }
+        revision: { type: integer }
+        mode: { $ref: '#/components/schemas/PolicyMode' }
+        state: { type: string }
+        created_at: { type: string, format: date-time }
+
+    PolicyRollbackRequest:
+      type: object
+      required: [revision]
+      properties:
+        revision: { type: integer, minimum: 1 }
+
+    # ------------------------------------------------------------------ actions
+    ActionStatus:
+      type: string
+      enum: [requested, authorized, sent, acknowledged, executing, succeeded, failed, unsupported, recovered]
+
+    Action:
+      type: object
+      required: [id, type, target_type, target_id, status, created_at]
+      properties:
+        id: { type: string }
+        type:
+          type: string
+          enum: [kill_switch, uninstall, recover]
+        target_type:
+          type: string
+          enum: [endpoint, agent, session]
+        target_id: { type: string }
+        status: { $ref: '#/components/schemas/ActionStatus' }
+        reason: { type: string }
+        idempotency_key: { type: string }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+
+    ActionList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Action' }
+        next_cursor: { type: [string, 'null'] }
+
+    KillSwitchRequest:
+      type: object
+      required: [target_type, target_id, reason, idempotency_key]
+      properties:
+        target_type:
+          type: string
+          enum: [endpoint, agent, session]
+        target_id: { type: string }
+        reason: { type: string }
+        idempotency_key: { type: string }
+
+    ActionRecoverRequest:
+      type: object
+      required: [reason, idempotency_key]
+      properties:
+        reason: { type: string }
+        idempotency_key: { type: string }
+
+    # -------------------------------------------------------------------- audit
+    AuditRecord:
+      type: object
+      required: [id, action, created_at]
+      properties:
+        id: { type: string }
+        actor_id: { type: string }
+        actor_type:
+          type: string
+          enum: [user, agent]
+        action: { type: string }
+        target_type: { type: string }
+        target_id: { type: string }
+        request_id: { type: string }
+        result: { type: string }
+        diff:
+          type: object
+          additionalProperties: true
+          description: Scrubbed change diff; never secrets or Skill content.
+        created_at: { type: string, format: date-time }
+
+    AuditList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AuditRecord' }
+        next_cursor: { type: [string, 'null'] }
+
+security:
+  - sessionCookie: []
+  - csrfHeader: []
