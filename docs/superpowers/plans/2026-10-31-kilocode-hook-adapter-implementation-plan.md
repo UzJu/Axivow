@@ -274,7 +274,7 @@ var kilocodeKnownFieldNames = []string{
 
 **Interfaces:**
 - Consumes: `adapter.Descriptor`、`adapter.Capability`、`runtime.KnownFieldNamesFor`。
-- Produces: `kilocode.New()`、`Descriptor{ID:"kilocode", DisplayName:"Kilo Code", Lifecycle: preview, Version:"0.1.0"}`、`DetectVersion() (string, string)`、`PluginPath(home, pluginDir string) string`、`Capabilities(home, pluginDir, stateDir, version string) []adapter.Capability`、`RuntimeStatePath(stateDir string) string`。
+- Produces: `kilocode.New()`、`Descriptor{ID:"kilocode", DisplayName:"Kilo Code", Lifecycle: preview, Version:"0.1.0"}`、`DetectVersion(binaryPath string) (string, string)`、`PluginPath(home, pluginDir string) string`、`Capabilities(home, pluginDir, stateDir, version string) []adapter.Capability`、`RuntimeStatePath(stateDir string) string`。
 
 - [ ] **Step 1: 增加 YAML 配置**：
 
