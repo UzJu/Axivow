@@ -277,3 +277,33 @@ func mustJSONString(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+func TestHermesKnownFieldNames(t *testing.T) {
+	// 契约：Hermes 字段表为 shell hook 载荷实际暴露的 32 个字段。
+	want := []string{
+		"prompt", "response", "tool_name", "tool_input", "tool_result",
+		"command", "task_id", "turn_id", "tool_call_id", "api_request_id",
+		"model", "platform", "sender_id", "parent_session_id",
+		"child_session_id", "child_role", "child_goal", "child_summary",
+		"child_status", "duration_ms", "status", "error_type",
+		"error_message", "completed", "failed", "interrupted",
+		"turn_exit_reason", "coding", "attempt", "final_response",
+		"changed_paths", "cwd",
+	}
+	got := KnownFieldNamesFor("hermes")
+	if len(got) != len(want) {
+		t.Fatalf("Hermes 已知字段应为 %d 个，得到 %d: %v", len(want), len(got), got)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Hermes 已知字段应为 %v，得到 %v", want, got)
+	}
+	// 返回副本：调用方修改不应污染注册表。
+	got[0] = "tampered"
+	if KnownFieldNamesFor("hermes")[0] == "tampered" {
+		t.Fatal("KnownFieldNamesFor 应返回副本")
+	}
+	// 未知产品仍然返回 nil。
+	if got := KnownFieldNamesFor("hermes-unknown"); got != nil {
+		t.Fatalf("未知产品应返回 nil，得到 %v", got)
+	}
+}

@@ -11,8 +11,8 @@ func DetectSurface() string {
 
 // DetectSurfaceFor infers the runtime surface for a product.
 //
-// Claude Code 已验证 CLI、Desktop、VS Code 三种表面；Codex 官方 hooks 文档只
-// 列出 CLI，IDE/Desktop 未验证，因此这里只按已验证的 CLI 表面返回，遇到嵌入
+// Claude Code 已验证 CLI、Desktop、VS Code 三种表面；Codex 与 Hermes 只验证了
+// CLI 表面，IDE/Desktop 未验证，因此这里只按已验证的 CLI 表面返回，遇到嵌入
 // IDE 的终端信号时返回 unknown，不以 CLI 能力代表其他表面。未知产品一律返回
 // unknown：没有该产品的表面证据时不猜测。
 func DetectSurfaceFor(product string) string {
@@ -21,6 +21,8 @@ func DetectSurfaceFor(product string) string {
 		return detectClaudeCodeSurface()
 	case "codex":
 		return detectCodexSurface()
+	case "hermes":
+		return detectHermesSurface()
 	default:
 		return "unknown"
 	}
@@ -50,6 +52,17 @@ func detectClaudeCodeSurface() string {
 // TERM_PROGRAM=vscode 表示 hook 可能由嵌入 IDE 的终端触发，该表面未验证，
 // 因此返回 unknown 而不是 cli。
 func detectCodexSurface() string {
+	if os.Getenv("TERM_PROGRAM") == "vscode" {
+		return "unknown"
+	}
+	return "cli"
+}
+
+// detectHermesSurface 只承认已验证的 CLI 表面。Hermes 没有专属的运行表面信号；
+// TERM_PROGRAM=vscode 表示 hook 可能由嵌入 IDE 的终端触发，该表面未验证，返回
+// unknown 而不是 cli。不读取 HTTP 代理或 Axivow 自身环境变量，也不猜测
+// Desktop/ACP 表面。
+func detectHermesSurface() string {
 	if os.Getenv("TERM_PROGRAM") == "vscode" {
 		return "unknown"
 	}

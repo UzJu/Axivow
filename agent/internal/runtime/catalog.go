@@ -55,11 +55,24 @@ var codexEvents = []string{
 // codexSynchronousEvents 是 Codex 上已验证可同步阻断的控制点。
 var codexSynchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"}
 
+// hermesEvents 是 Hermes shell hook 可见的 11 个事件。API/transform/stream/
+// gateway/approval/kanban 事件不在 Hook 表面上暴露，不注册到事件目录。
+var hermesEvents = []string{
+	"pre_tool_call", "post_tool_call", "pre_llm_call", "post_llm_call",
+	"on_session_start", "on_session_end", "on_session_finalize", "on_session_reset",
+	"subagent_start", "subagent_stop", "pre_verify",
+}
+
+// hermesSynchronousEvents 是 Hermes 上已验证可同步阻断/改写的控制点。
+var hermesSynchronousEvents = []string{"pre_tool_call"}
+
 func init() {
 	RegisterProductEvents("claude-code", claudeCodeEvents, claudeCodeSynchronousEvents)
 	RegisterProductEvents("codex", codexEvents, codexSynchronousEvents)
+	RegisterProductEvents("hermes", hermesEvents, hermesSynchronousEvents)
 	RegisterProductRedactable("claude-code", "PreToolUse")
 	RegisterProductRedactable("codex", "PreToolUse")
+	RegisterProductRedactable("hermes", "pre_tool_call")
 }
 
 // RegisterProductEvents registers or replaces a product's event catalog. Adding
@@ -157,21 +170,30 @@ func synchronousEventForScope(event string, products []string) bool {
 }
 
 // synchronousEventForAllProducts requires the event to be a validated
-// synchronous control point for every registered product. A policy without
-// scope.products applies to all products, so a product-specific control point
-// must name its products explicitly instead of relying on this fallback.
+// synchronous control point for every registered product that exposes it.
+// A policy without scope.products applies to all products, so a
+// product-specific control point must name its products explicitly instead of
+// relying on this fallback. Products whose catalog does not contain the event
+// can never emit it and therefore cannot weaken the deny safety check; a
+// product that does expose the event but did not verify it as synchronous
+// still rejects the policy. 返回 false 表示没有任何产品暴露该事件。
 func synchronousEventForAllProducts(name string) bool {
-	catalogMu.RLock()
-	defer catalogMu.RUnlock()
-	if len(catalogs) == 0 {
+	if name == "" {
 		return false
 	}
+	catalogMu.RLock()
+	defer catalogMu.RUnlock()
+	exposed := false
 	for _, catalog := range catalogs {
+		if !catalog.events[name] {
+			continue
+		}
+		exposed = true
 		if !catalog.synchronous[name] {
 			return false
 		}
 	}
-	return true
+	return exposed
 }
 
 func redactableEventForScope(event string, products []string) bool {
@@ -190,20 +212,29 @@ func redactableEventForScope(event string, products []string) bool {
 }
 
 // redactableEventForAllProducts requires the event to be rewriteable for every
-// registered product。与同步判定对称：未限定 products 的策略适用于所有产品，
-// 产品专属的可改写控制点必须显式写 products。
+// registered product that exposes it。与同步判定对称：未限定 products 的策略
+// 适用于所有产品，产品专属的可改写控制点必须显式写 products；不暴露该事件的
+// 产品不会收到它，不参与判定。返回 false 表示没有任何产品暴露该事件。
 func redactableEventForAllProducts(name string) bool {
-	catalogMu.RLock()
-	defer catalogMu.RUnlock()
-	if len(catalogs) == 0 || len(redactable) == 0 {
+	if name == "" {
 		return false
 	}
-	for product := range catalogs {
+	catalogMu.RLock()
+	defer catalogMu.RUnlock()
+	if len(redactable) == 0 {
+		return false
+	}
+	exposed := false
+	for product, catalog := range catalogs {
+		if !catalog.events[name] {
+			continue
+		}
+		exposed = true
 		if !redactable[product][name] {
 			return false
 		}
 	}
-	return true
+	return exposed
 }
 
 // policyAppliesToProduct 执行 spec.scope.products：空表示适用于所有产品；
