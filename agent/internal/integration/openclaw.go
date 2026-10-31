@@ -2,12 +2,14 @@ package integration
 
 import (
 	"context"
+	"io"
 	"path/filepath"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/openclaw"
 	discoveryopenclaw "github.com/UzJu/Axivow/agent/internal/discovery/openclaw"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
+	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 // OpenClaw adapts OpenClaw discovery and its in-process bridge plugin to the
@@ -59,4 +61,10 @@ func (*OpenClaw) Uninstall(opts UninstallOptions) error {
 		SettingsPath:     opts.SettingsPath,
 		ProductStatePath: opts.ProductStatePath,
 	})
+}
+
+// HandleHook implements integration.HookHandler for the bridge envelope. The
+// bridge plugin calls the helper or this subcommand with one envelope.
+func (*OpenClaw) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+	return openclaw.HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }
