@@ -46,21 +46,32 @@ func InstanceID(home string) string {
 }
 
 // PluginPath resolves the Axivow Kilo plugin file. An explicit plugin_dir (from
-// integrations.kilocode.plugin_dir) always wins. The macOS/Linux default
-// ~/.config/kilo/plugin/axivow.js was verified on the VM; the Windows default
-// uses os.UserConfigDir()/kilo/plugin/axivow.js and is still unverified, so it
-// can be overridden from YAML.
+// integrations.kilocode.plugin_dir) always wins; otherwise it lives in the
+// global config directory used by asset discovery.
 func PluginPath(home, pluginDir string) string {
 	if dir := strings.TrimSpace(pluginDir); dir != "" {
 		return filepath.Join(dir, pluginFileName)
 	}
-	if goruntime.GOOS == "windows" {
-		if dir, err := os.UserConfigDir(); err == nil && dir != "" {
-			return filepath.Join(dir, "kilo", "plugin", pluginFileName)
+	return filepath.Join(GlobalConfigDir(home), "plugin", pluginFileName)
+}
+
+// GlobalConfigDir resolves Kilo's global configuration directory. Windows uses
+// os.UserConfigDir()/kilo (the VS Code/CLI layout); macOS/Linux keep Kilo's
+// ~/.config/kilo even when XDG_CONFIG_HOME is set, so discovery and PluginPath
+// always agree on where Axivow installs and which configs it scans. The
+// Windows path remains unverified on a real device.
+func GlobalConfigDir(home string) string {
+	return globalConfigDir(home, goruntime.GOOS, os.UserConfigDir)
+}
+
+func globalConfigDir(home, goos string, userConfigDir func() (string, error)) string {
+	if goos == "windows" && userConfigDir != nil {
+		if dir, err := userConfigDir(); err == nil && strings.TrimSpace(dir) != "" {
+			return filepath.Join(dir, "kilo")
 		}
 	}
-	if home == "" {
+	if strings.TrimSpace(home) == "" {
 		home, _ = os.UserHomeDir()
 	}
-	return filepath.Join(home, ".config", "kilo", "plugin", pluginFileName)
+	return filepath.Join(home, ".config", "kilo")
 }

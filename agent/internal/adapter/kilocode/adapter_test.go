@@ -48,6 +48,31 @@ func TestKiloInstanceIDIsHomeAndProductScoped(t *testing.T) {
 	}
 }
 
+func TestKiloGlobalConfigDirMatchesPluginPath(t *testing.T) {
+	home := filepath.Join(string(filepath.Separator), "Users", "example")
+	unixDir := filepath.Join(home, ".config", "kilo")
+	for _, goos := range []string{"darwin", "linux"} {
+		// macOS/Linux 必须与安装路径一致，不使用 XDG/UserConfigDir。
+		got := globalConfigDir(home, goos, func() (string, error) {
+			return filepath.Join(string(filepath.Separator), "xdg", "config"), nil
+		})
+		if got != unixDir {
+			t.Fatalf("%s GlobalConfigDir = %q，期望 %q", goos, got, unixDir)
+		}
+	}
+	winConfig := filepath.Join(string(filepath.Separator), "Users", "example", "AppData", "Roaming")
+	if got := globalConfigDir(home, "windows", func() (string, error) { return winConfig, nil }); got != filepath.Join(winConfig, "kilo") {
+		t.Fatalf("Windows GlobalConfigDir = %q，期望 %q", got, filepath.Join(winConfig, "kilo"))
+	}
+	// UserConfigDir 不可用时回退到 home/.config/kilo，避免漏扫且保持确定路径。
+	if got := globalConfigDir(home, "windows", func() (string, error) { return "", os.ErrNotExist }); got != unixDir {
+		t.Fatalf("Windows 回退 GlobalConfigDir = %q，期望 %q", got, unixDir)
+	}
+	if got := PluginPath(home, ""); got != filepath.Join(GlobalConfigDir(home), "plugin", "axivow.js") {
+		t.Fatalf("PluginPath = %q，应与 GlobalConfigDir 一致", got)
+	}
+}
+
 func TestKiloPaths(t *testing.T) {
 	stateDir := filepath.Join(string(filepath.Separator), "var", "lib", "axivow")
 	if got := ProductStatePath(stateDir); got != filepath.Join(stateDir, "kilocode-install.json") {
