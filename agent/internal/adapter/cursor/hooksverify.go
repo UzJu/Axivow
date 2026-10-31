@@ -4,6 +4,7 @@
 package cursor
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // VerifyHooks 状态。
@@ -151,11 +153,17 @@ func GitTracked(root string) string {
 // gitTrackedRun 是 GitTracked 的可注入实现，测试使用它避免依赖真实仓库。
 var gitTrackedRun = runGitTracked
 
+// gitTrackedTimeout 限制仓库探测时间，异常仓库（网络文件系统、超大索引）
+// 不得拖住安装流程。
+var gitTrackedTimeout = 3 * time.Second
+
 func runGitTracked(root string) string {
 	if strings.TrimSpace(root) == "" {
 		return GitTrackedUnknown
 	}
-	cmd := exec.Command("git", "-C", root, "ls-files", "--error-unmatch", ".cursor/hooks.json")
+	ctx, cancel := context.WithTimeout(context.Background(), gitTrackedTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "--error-unmatch", ".cursor/hooks.json")
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	err := cmd.Run()

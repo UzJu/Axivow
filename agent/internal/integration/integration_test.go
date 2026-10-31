@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/adapter/cursor"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -410,6 +411,214 @@ func TestCursorUninstallRemovesInstalledHooks(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("卸载后应删除 %q，stat err = %v", path, err)
 		}
+	}
+}
+
+func TestCursorInstallDisabledPreservesPreviousPathsForUninstall(t *testing.T) {
+	fakeCursorAgent(t, "3.2.16")
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	root := t.TempDir()
+	a := NewCursor()
+	a.Configure(testCursorSettings())
+	paths := a.Paths(home, stateDir)
+	install := func() error {
+		return a.Install(InstallOptions{
+			Home:             home,
+			ExePath:          "/opt/axivow/bin/axivow-agent",
+			AxivowConfigPath: "/etc/axivow/agent.yaml",
+			ProductStatePath: paths.ProductStatePath,
+			Workspaces:       []string{root},
+		})
+	}
+	if err := install(); err != nil {
+		t.Fatalf("首次 Install: %v", err)
+	}
+	userPath := filepath.Join(home, ".cursor", "hooks.json")
+	projectPath := filepath.Join(root, ".cursor", "hooks.json")
+	for _, path := range []string{userPath, projectPath} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("首次安装缺少 %q: %v", path, err)
+		}
+	}
+
+	settings := testCursorSettings()
+	settings.Enabled = false
+	a.Configure(settings)
+	if err := install(); err != nil {
+		t.Fatalf("禁用后 Install: %v", err)
+	}
+	state := readCursorState(t, paths.ProductStatePath)
+	if state.Enabled {
+		t.Fatal("禁用安装后状态应记录 enabled=false")
+	}
+	if state.UserPath != userPath {
+		t.Fatalf("禁用安装后 user_path 被清空: %q", state.UserPath)
+	}
+	if len(state.Projects) != 1 || state.Projects[0].Path != projectPath {
+		t.Fatalf("禁用安装后 projects 被清空: %+v", state.Projects)
+	}
+	if outcome := a.LastInstallOutcome(); outcome.Status != InstallStatusSkipped || outcome.Reason == "" {
+		t.Fatalf("禁用安装 outcome = %+v", outcome)
+	}
+
+	if err := a.Uninstall(UninstallOptions{
+		Home:             home,
+		ProductStatePath: paths.ProductStatePath,
+		Workspaces:       []string{root},
+	}); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	for _, path := range []string{userPath, projectPath} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("Uninstall 必须按历史状态清理 %q，stat err = %v", path, err)
+		}
+	}
+}
+
+func TestCursorInstallMultipleProjectRoots(t *testing.T) {
+	fakeCursorAgent(t, "3.2.16")
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	roots := []string{t.TempDir(), t.TempDir()}
+	a := NewCursor()
+	a.Configure(testCursorSettings())
+	paths := a.Paths(home, stateDir)
+	if err := a.Install(InstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/bin/axivow-agent",
+		AxivowConfigPath: "/etc/axivow/agent.yaml",
+		ProductStatePath: paths.ProductStatePath,
+		Workspaces:       roots,
+	}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	for _, root := range roots {
+		if _, err := os.Stat(filepath.Join(root, ".cursor", "hooks.json")); err != nil {
+			t.Fatalf("缺少项目级 hooks %q: %v", root, err)
+		}
+	}
+	state := readCursorState(t, paths.ProductStatePath)
+	if len(state.Projects) != len(roots) {
+		t.Fatalf("projects = %+v", state.Projects)
+	}
+	outcome := a.LastInstallOutcome()
+	if outcome.Status != InstallStatusInstalled || len(outcome.Paths) != len(roots)+1 {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+}
+
+// TestCursorHookGateUsesRecordedState verifies the synchronous gate never probes
+// cursor-agent: version comes from the install state, and denials write a
+// coverage gap carrying the CLI event name.
+func TestCursorHookGateUsesRecordedState(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("假 cursor-agent 脚本仅用于 Unix 测试环境")
+	}
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	statePath := filepath.Join(stateDir, "cursor-integration.json")
+	marker := filepath.Join(t.TempDir(), "cursor-agent-invoked")
+	fakeDir := t.TempDir()
+	script := "#!/bin/sh\necho invoked >> '" + marker + "'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(fakeDir, "cursor-agent"), []byte(script), 0o755); err != nil {
+		t.Fatalf("写入失败版 cursor-agent: %v", err)
+	}
+	t.Setenv("PATH", fakeDir)
+
+	a := NewCursor()
+	settings := testCursorSettings()
+	settings.StatePath = statePath
+	a.Configure(settings)
+	spoolPath := filepath.Join(t.TempDir(), "events.jsonl")
+
+	gate := func() (bool, string) {
+		return a.HookAllowed(HookGateInput{
+			Home: home, EventName: "preToolUse", SpoolPath: spoolPath, InstanceID: "cursor-inst",
+		})
+	}
+	assertGap := func() {
+		t.Helper()
+		records, _, err := runtime.ReadEventRecords(spoolPath, 0)
+		if err != nil {
+			t.Fatalf("读取 spool: %v", err)
+		}
+		for _, rec := range records {
+			if rec.NativeEventName != "preToolUse" {
+				continue
+			}
+			if rec.Fields["reason"] == nil || rec.Fields["reason"] == "" {
+				t.Fatalf("coverage gap 缺少原因: %+v", rec.Fields)
+			}
+			return
+		}
+		t.Fatalf("缺少 native_event_name=preToolUse 的 coverage gap：%+v", records)
+	}
+
+	allowed, reason := gate()
+	if allowed || reason == "" {
+		t.Fatalf("状态缺失时必须拒绝，allowed=%v reason=%q", allowed, reason)
+	}
+	assertGap()
+
+	state := cursor.NewIntegrationState("2.9.0")
+	state.Enabled = true
+	if err := cursor.WriteIntegrationState(statePath, state); err != nil {
+		t.Fatalf("写入状态: %v", err)
+	}
+	allowed, reason = gate()
+	if allowed || reason == "" {
+		t.Fatalf("状态版本不足时必须拒绝，allowed=%v reason=%q", allowed, reason)
+	}
+
+	state = cursor.NewIntegrationState("3.2.16")
+	state.Enabled = true
+	if err := cursor.WriteIntegrationState(statePath, state); err != nil {
+		t.Fatalf("写入状态: %v", err)
+	}
+	if allowed, reason := gate(); !allowed {
+		t.Fatalf("状态版本达标时应允许，reason=%q", reason)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("HookGate 不得执行 cursor-agent，stat err = %v", err)
+	}
+}
+
+func TestCursorInstallPartialOutcomeWhenOneRootFails(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("目录权限语义仅在 Unix 测试环境验证")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受目录权限限制")
+	}
+	fakeCursorAgent(t, "3.2.16")
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	good := t.TempDir()
+	bad := t.TempDir()
+	if err := os.Chmod(bad, 0o500); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	defer os.Chmod(bad, 0o700)
+	a := NewCursor()
+	a.Configure(testCursorSettings())
+	paths := a.Paths(home, stateDir)
+	err := a.Install(InstallOptions{
+		Home:             home,
+		ExePath:          "/opt/axivow/bin/axivow-agent",
+		AxivowConfigPath: "/etc/axivow/agent.yaml",
+		ProductStatePath: paths.ProductStatePath,
+		Workspaces:       []string{good, bad},
+	})
+	if err == nil {
+		t.Fatal("一个根不可写时 Install 应返回错误")
+	}
+	outcome := a.LastInstallOutcome()
+	if outcome.Status != InstallStatusPartial {
+		t.Fatalf("outcome = %+v，期望 partial", outcome)
+	}
+	if _, statErr := os.Stat(filepath.Join(good, ".cursor", "hooks.json")); statErr != nil {
+		t.Fatalf("可写根应成功安装: %v", statErr)
 	}
 }
 

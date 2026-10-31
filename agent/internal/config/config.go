@@ -45,8 +45,9 @@ type CursorIntegrationConfig struct {
 	// roots are skipped and recorded in the integration state.
 	ProjectRoots []string `yaml:"project_roots"`
 	// HookTimeoutSeconds is written into every managed hooks.json entry
-	// (1..120). Cursor does not document a stable default, so it is explicit.
-	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
+	// (1..120). Cursor does not document a stable default, so it is explicit;
+	// an omitted value defaults to 10 while an explicit 0 is rejected.
+	HookTimeoutSeconds *int `yaml:"hook_timeout_seconds"`
 	// FailClosed makes Cursor block on crash, timeout or a non-zero exit. It
 	// can lock the IDE when the Agent is unavailable.
 	FailClosed bool `yaml:"fail_closed"`
@@ -69,6 +70,14 @@ func (c CursorIntegrationConfig) AllowUpdatedInput() bool {
 		return true
 	}
 	return *c.RedactAllowUpdatedInput
+}
+
+// TimeoutSeconds reports the effective hook timeout (default 10).
+func (c CursorIntegrationConfig) TimeoutSeconds() int {
+	if c.HookTimeoutSeconds == nil {
+		return 10
+	}
+	return *c.HookTimeoutSeconds
 }
 
 // CursorProjectRoots returns cursor.project_roots when configured, otherwise
@@ -261,8 +270,9 @@ func (c *Config) applyDefaults() {
 	if c.Integrations.Cursor.Scope == "" {
 		c.Integrations.Cursor.Scope = "both"
 	}
-	if c.Integrations.Cursor.HookTimeoutSeconds == 0 {
-		c.Integrations.Cursor.HookTimeoutSeconds = 10
+	if c.Integrations.Cursor.HookTimeoutSeconds == nil {
+		timeout := 10
+		c.Integrations.Cursor.HookTimeoutSeconds = &timeout
 	}
 }
 
@@ -332,7 +342,7 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("integrations.cursor.scope 必须是 both/project/user，实际 %q", c.Integrations.Cursor.Scope)
 	}
-	if err := validateRange("integrations.cursor.hook_timeout_seconds", c.Integrations.Cursor.HookTimeoutSeconds, 1, 120); err != nil {
+	if err := validateRange("integrations.cursor.hook_timeout_seconds", c.Integrations.Cursor.TimeoutSeconds(), 1, 120); err != nil {
 		return err
 	}
 	return nil

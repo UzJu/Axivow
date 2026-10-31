@@ -75,7 +75,7 @@ func runHookCommand(args []string) int {
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	agentID := fs.String("agent", "claude-code", "产品 ID")
-	_ = fs.String("event", "", "原生事件名")
+	eventName := fs.String("event", "", "原生事件名")
 	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
 	// --managed-by 只用于识别 Axivow 自有 Hook 条目；本进程接受并忽略它。
 	managedBy := fs.String("managed-by", "", "所有权标记（仅接受 axivow）")
@@ -103,10 +103,16 @@ func runHookCommand(args []string) int {
 		spoolPath = cfg.EventSpoolPath()
 	}
 
-	// 禁用或版本低于门槛的产品在读取 stdin 前直接退出 0：不写决策、记录或
-	// 覆盖缺口，避免过期 Hook 条目阻断 IDE。
+	// 禁用、未安装或记录版本低于门槛的产品在读取 stdin 前直接退出 0：不写
+	// 决策，只写覆盖缺口，避免过期 Hook 条目阻断 IDE。
 	if gate, ok := agentAdapter.(integration.HookGate); ok {
-		if allowed, reason := gate.HookAllowed(home); !allowed {
+		allowed, reason := gate.HookAllowed(integration.HookGateInput{
+			Home:       home,
+			EventName:  *eventName,
+			SpoolPath:  spoolPath,
+			InstanceID: instanceID,
+		})
+		if !allowed {
 			fmt.Fprintln(os.Stderr, "Axivow Hook：跳过（"+reason+"）")
 			return 0
 		}
@@ -277,20 +283,6 @@ func selectedAdapters(registry *integration.Registry, agents agentList, all bool
 	return out, nil
 }
 
-// applyCursorSettings copies integrations.cursor into the registered adapter so
-// Install, HandleHook and HookAllowed use the YAML values, not adapter defaults.
-func applyCursorSettings(registry *integration.Registry, cfg config.Config) {
-	cursorCfg := cfg.Integrations.Cursor
-	integration.ConfigureCursor(registry, integration.CursorSettings{
-		Enabled:                 cursorCfg.IsEnabled(),
-		Scope:                   cursorCfg.Scope,
-		ProjectRoots:            cfg.CursorProjectRoots(),
-		TimeoutSeconds:          cursorCfg.HookTimeoutSeconds,
-		FailClosed:              cursorCfg.FailClosed,
-		RedactAllowUpdatedInput: cursorCfg.AllowUpdatedInput(),
-	})
-}
-
 // runManageCommand 安装/卸载各 AI 产品的 Axivow 接入组件（默认全部已知产品）。
 func runManageCommand(cmd string, args []string) {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
@@ -373,6 +365,12 @@ func runManageCommand(cmd string, args []string) {
 			failures++
 			fmt.Fprintf(os.Stderr, "Axivow：%s %s 失败：%v\n", agentAdapter.Descriptor().ID, action, err)
 			continue
+		}
+		if cmd == "install" {
+			if reporter, ok := agentAdapter.(integration.InstallOutcomeReporter); ok {
+				printInstallOutcome(agentAdapter.Descriptor().DisplayName, reporter.LastInstallOutcome())
+				continue
+			}
 		}
 		if paths.SettingsPath != "" {
 			fmt.Printf("已%s %s 集成：%s\n", action, agentAdapter.Descriptor().DisplayName, paths.SettingsPath)

@@ -93,13 +93,46 @@ func HookHandlerFor(a Adapter) (HookHandler, bool) {
 	return h, ok
 }
 
+// HookGateInput is the context an adapter needs to decide whether one hook
+// invocation should run. EventName is the native event passed on the CLI;
+// SpoolPath receives a coverage gap when the gate denies.
+type HookGateInput struct {
+	Home       string
+	EventName  string
+	SpoolPath  string
+	InstanceID string
+}
+
 // HookGate is the optional ability to reject a hook invocation before any
 // payload is inspected or any decision is written (for example when the
-// product integration is disabled or the client version is below the supported
-// minimum). A disallowed invocation must exit 0 without output so a stale hook
-// entry never blocks the product.
+// product integration is disabled, not installed, or the recorded client
+// version is below the supported minimum). A disallowed invocation must exit 0
+// without output so a stale hook entry never blocks the product, and the
+// implementation records a coverage gap instead of failing silently.
 type HookGate interface {
-	HookAllowed(home string) (allowed bool, reason string)
+	HookAllowed(in HookGateInput) (allowed bool, reason string)
+}
+
+// InstallOutcome statuses. Callers must never report "installed" when an
+// adapter actually skipped work.
+const (
+	InstallStatusInstalled = "installed"
+	InstallStatusSkipped   = "skipped"
+	InstallStatusPartial   = "partial"
+)
+
+// InstallOutcome describes what an adapter actually wrote during Install.
+type InstallOutcome struct {
+	Status string
+	Reason string
+	Paths  []string
+}
+
+// InstallOutcomeReporter is the optional ability to describe the last Install
+// result. Adapters that can skip or partially install implement it so CLI
+// output stays honest; the base Adapter interface remains unchanged.
+type InstallOutcomeReporter interface {
+	LastInstallOutcome() InstallOutcome
 }
 
 // Registry holds adapters by product ID. It is safe for concurrent use.

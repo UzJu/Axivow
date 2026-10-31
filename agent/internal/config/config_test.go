@@ -182,8 +182,8 @@ func TestCursorIntegrationDefaults(t *testing.T) {
 	if cursor.Scope != "both" {
 		t.Fatalf("scope 默认 = %q，期望 both", cursor.Scope)
 	}
-	if cursor.HookTimeoutSeconds != 10 {
-		t.Fatalf("hook_timeout_seconds 默认 = %d，期望 10", cursor.HookTimeoutSeconds)
+	if cursor.TimeoutSeconds() != 10 {
+		t.Fatalf("hook_timeout_seconds 默认 = %d，期望 10", cursor.TimeoutSeconds())
 	}
 	if !cursor.AllowUpdatedInput() {
 		t.Fatal("redact_allow_updated_input 默认应为 true")
@@ -219,6 +219,7 @@ func TestCursorIntegrationRejectsInvalidValues(t *testing.T) {
 		"scope":            "integrations:\n  cursor:\n    scope: global\n",
 		"timeout":          "integrations:\n  cursor:\n    hook_timeout_seconds: 121\n",
 		"timeout-negative": "integrations:\n  cursor:\n    hook_timeout_seconds: -1\n",
+		"timeout-zero":     "integrations:\n  cursor:\n    hook_timeout_seconds: 0\n",
 	}
 	for name, extra := range cases {
 		if _, err := Load(writeConfig(t, minimalYAML+extra)); err == nil {
