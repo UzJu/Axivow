@@ -315,3 +315,51 @@ Windows 下 `<Documents>` 若 `~/OneDrive/Documents` 存在且 `~/Documents` 不
 - [Agent 分发与 hooks 设计](agent-distribution-and-hooks.md) §6
 - Cline 源码 commit `a6507a62`：`apps/vscode/proto/cline/hooks.proto`、`apps/vscode/src/core/hooks/hook-factory.ts`、`apps/vscode/src/sdk/hooks-adapter.ts`、`apps/vscode/src/core/hooks/HookProcess.ts`、`apps/vscode/src/core/hooks/disk.ts`、`sdk/packages/shared/src/storage/paths.ts`、`apps/vscode/src/shared/storage/state-keys.ts`
 - [Cline hook adapter 实施计划](../superpowers/plans/2026-10-31-cline-hook-adapter-implementation-plan.md)
+
+## 12. 验收记录（2026-11-01）
+
+### 12.1 验收环境与自动化覆盖
+
+- 测试机：macOS 27.2 arm64（Parallels VM，`10.211.55.9`），Go 1.26.10，`GOTOOLCHAIN=local`、`GOPROXY=off`。
+- 该 VM **没有** VS Code、Cline 扩展、`code` CLI 和 `~/Documents/Cline/Hooks`；按任务约束未安装 VS Code/Cline。因此第 12.3 节的真实 4.1.26 实机步骤**本次未执行**，本节只登记自动化已验证的部分。
+- 自动化入口：`test/integration/cline_hook_test.go`。测试黑盒驱动构建出的 `axivow-agent` 二进制，覆盖 CLI 装配 + 真实 adapter 链路（脚本安装 → hook 子命令 → `cline.HandleHook` → 解析 → normalize → DLP → `runtime.Decide` → spool → stdout）；未 mock 这些函数。所有用例使用 `t.TempDir()` 临时 home 与显式路径，不读取开发者真实 home。
+- 已执行命令（均在上述 VM 内）：
+  - `go test ./test/integration/ -run Cline -v`
+  - `go test ./agent/... ./test/integration/ && go vet ./agent/... && go build ./agent/cmd/axivow-agent`
+
+| 自动化场景 | 已验证断言 | 结果 |
+| --- | --- | --- |
+| 夹具 → hook → spool（`pre_tool_use.json`，注入合成密钥 `sk-…`） | stdout 为 `{"cancel":true,"errorMessage":"<非空>"}` 且只含契约字段；spool `agent_product="cline"`、`native_event_name="PreToolUse"`、`session_id=taskId`、`session_id_source="native"`、`product_version="4.1.26"`、`surface="vs-code"`；`tool_input.command` 与 `native_payload` 均为 `[已脱敏:secret.api_key]`，整个 spool 文件不含密钥原文；`_axivow_dlp.applied=false` 且含 `secret.api_key`；覆盖声明 `tool_input=observed`、`prompt=not_observed`；决定记录 `execution_status="emitted_deny"`、`target_event_id` 关联观察事件 | 通过 |
+| 安装往返（全局目录） | `install --agent cline` 生成 6 个脚本；第 2 行精确为 `# axivow-managed-hook: cline/v1`；Unix 权限 `0755`；脚本命令为 `hook --config … --agent cline --event <HookName>`；manifest `schema=axivow.cline.integration/v1`、`client=vscode-extension`、6 条目 sha256 与文件一致、`mode=0755`；执行真实安装的 `PreToolUse` 脚本可得到 cancel 决策并写入 spool；`uninstall` 删除全部自有脚本与 manifest，用户自建同名目录内文件保留 | 通过 |
+| 同名用户 hook 冲突 | 预置非自有 `PreToolUse` 时安装失败并说明“冲突”，用户文件内容不变，不产生其他脚本，不写 manifest | 通过 |
+| `hooksEnabled` 开关 | 默认 `manage_hooks_enabled=false` 时安装/卸载都不改写 `~/.cline/data/globalState.json`；显式 `true` 时安装置为 `true`、卸载恢复原 `false`，且未知键保留 | 通过 |
+| 完整性校验 | 安装后篡改脚本，`uninstall` 报告冲突、保留被篡改文件与 manifest，不删除用户内容 | 通过 |
+| helper 路径与本地回退 | helper 可达时决策与本地回退完全相同，且不记录 `AxivowHelperUnavailable`；helper 地址不可达时回退本地决策，并记录一条 `AxivowHelperUnavailable` | 通过 |
+| 安装脚本执行 | Cline 实际调用的入口（安装出的脚本）以 stdin 夹具执行后，stdout 决策与 spool 记录与直接 `hook` 命令一致 | 通过 |
+
+### 12.2 能力上报状态
+
+自动化测试通过**不改变**能力上报：
+
+- `vsCodeSurfaceVerified` 仍为 `false`；真实 Cline 4.1.26 端点完成第 12.3 节验收前，`hook:runtime`、`hook:surface:vs-code` 保持 `unknown`。
+- `hook:redact` 与 `kill:session` 保持 `unsupported`；Cline 文件式 hook 不能改写入参，redact 只能记录 `would_redact` / `not_applied`。
+- 安装成功不等于事件已生效：首个真实 Hook 事件到达前不宣称 `supported`。
+
+### 12.3 仍需人工在真实 4.1.26 端点完成的验收
+
+必须在装有 VS Code + Cline 4.1.26 的端点上逐项执行并记录证据（截图、spool 片段、Trace/事件视图）：
+
+1. [ ] **安装 6 个脚本**：在 `<Documents>/Cline/Hooks/` 看到 `TaskStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`TaskComplete`、`TaskCancel`，第 2 行为所有权 marker，Unix 权限 `0755`；manifest 记录 6 条哈希。
+2. [ ] **运行一次真实任务并观察事件**：`TaskStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`TaskComplete`（或 `TaskCancel`，二者互斥）到达 Backend；Trace/会话按同一 `taskId` 归组；`product_version` 为实际扩展版本。
+3. [ ] **`PreToolUse` deny**：配置 deny 规则后触发工具调用，确认该工具调用被取消、模型收到 `errorMessage`，spool 记录 `execution_status=emitted_deny`。
+4. [ ] **`UserPromptSubmit` deny**：确认本次运行被取消。
+5. [ ] **`TaskStart` deny**：确认任务未开始。
+6. [ ] **redact 降级**：配置 redact 规则，确认 payload 未被改写，事件以 `would_redact` / `not_applied` 记录，不出现“已脱敏执行”的表述。
+7. [ ] **`hooksEnabled=false`**：关闭开关后运行任务，确认零事件；能力为 `unknown` 且带原因，UI 不显示“已保护”。
+8. [ ] **同名用户 hook 冲突**：在真实目录预置用户 hook 后安装，确认不覆盖、安装失败并给出原因（adapter 行为已自动化验证，仍需确认真实端点上的安装/UI 呈现）。
+9. [ ] **升级**：Agent 升级改变二进制/配置路径后再次安装，确认脚本原地替换、manifest 更新，旧脚本不残留，升级后 Hook 仍可执行。
+10. [ ] **卸载**：确认 6 个自有脚本与 manifest 被移除、用户文件保留；仅当 Axivow 改过 `hooksEnabled` 时恢复原值，其他 Cline 配置不变。
+11. [ ] **Windows（可选）**：确认 `.ps1` 生成、PowerShell 执行、路径含空格/中文，以及企业 `ExecutionPolicy` 限制下的失败表现（应 fail-open 并明确上报未执行）。
+12. [ ] **失败路径**：删除/篡改 hook 脚本后确认 integrity 不一致被报告；hook 超过 30s 记录 `not_applied`；扩展被禁用时零事件且能力为 `unknown`，不得当作安全通过。
+
+完成第 12.3 节全部条目后，方可把 `vsCodeSurfaceVerified` 改为 `true` 并相应更新能力表。
