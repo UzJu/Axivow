@@ -1,10 +1,10 @@
 import { DownOutlined, LockOutlined, LogoutOutlined } from '@ant-design/icons';
-import { App as AntApp, Button, Dropdown, Form, Input, Modal } from 'antd';
 import type { MenuProps } from 'antd';
+import { App as AntApp, Button, Dropdown, Form, Input, Modal } from 'antd';
 import { useState } from 'react';
 import { roleLabel, UserGlyph } from '@/components/AccessControl';
-import { changePassword } from '@/services/ant-design-pro/api';
 import type { CurrentUser } from '@/services/ant-design-pro/api';
+import { changeOwnPassword } from '@/services/axivow/identity';
 import './style.less';
 
 type Props = {
@@ -36,10 +36,7 @@ export default function UserMenu({ user, onLogout, onPasswordChanged }: Props) {
   const submit = async (values: PasswordValues) => {
     setSaving(true);
     try {
-      await changePassword({
-        current_password: values.current_password,
-        new_password: values.new_password,
-      });
+      await changeOwnPassword(values.current_password, values.new_password);
       close();
       message.success('密码已修改，其他已登录会话已退出');
       await onPasswordChanged();
@@ -53,7 +50,12 @@ export default function UserMenu({ user, onLogout, onPasswordChanged }: Props) {
   const menuItems: MenuProps['items'] = [
     { key: 'password', icon: <LockOutlined />, label: '修改密码' },
     { type: 'divider' },
-    { key: 'logout', icon: <LogoutOutlined />, label: '退出登录', danger: true },
+    {
+      key: 'logout',
+      icon: <LogoutOutlined />,
+      label: '退出登录',
+      danger: true,
+    },
   ];
 
   return (
@@ -102,7 +104,12 @@ export default function UserMenu({ user, onLogout, onPasswordChanged }: Props) {
           <Button key="cancel" onClick={close} disabled={saving}>
             取消
           </Button>,
-          <Button key="submit" type="primary" loading={saving} onClick={() => form.submit()}>
+          <Button
+            key="submit"
+            type="primary"
+            loading={saving}
+            onClick={() => form.submit()}
+          >
             修改密码
           </Button>,
         ]}
@@ -110,7 +117,12 @@ export default function UserMenu({ user, onLogout, onPasswordChanged }: Props) {
         <p className="user-menu-hint">
           新密码至少 12 个字符。修改后，其他已登录的会话会自动退出。
         </p>
-        <Form form={form} layout="vertical" requiredMark={false} onFinish={submit}>
+        <Form
+          form={form}
+          layout="vertical"
+          requiredMark={false}
+          onFinish={submit}
+        >
           <Form.Item
             name="current_password"
             label="当前密码"

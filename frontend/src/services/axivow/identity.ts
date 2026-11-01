@@ -52,6 +52,44 @@ function csrfHeaders() {
   return token ? { 'X-CSRF-Token': token } : undefined;
 }
 
+/**
+ * 修改当前账号密码。
+ *
+ * 强制改密页在整页刷新后进入，内存中的 CSRF token 已丢失；这里先重新
+ * 拉取 /auth/me，再用显式 fetch 发送 X-CSRF-Token，避免生成客户端封装
+ * 丢掉自定义头后又被后端以 invalid_csrf 拒绝。
+ */
+export async function changeOwnPassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<void> {
+  await fetchCurrentUser();
+  const csrf = getCsrfToken();
+  const response = await fetch('/api/v1/auth/change-password', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
+    },
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+  });
+  if (!response.ok) {
+    let message = `修改密码失败（${response.status}）`;
+    try {
+      const body = (await response.json()) as { message?: string };
+      if (body.message) message = body.message;
+    } catch {
+      /* 非 JSON 错误体 */
+    }
+    throw new Error(message);
+  }
+}
+
 /** 管理端用户列表；Backend 单页上限 200。 */
 export async function listAllUsers(limit = 200) {
   return request<List<ManagedUser>>(`/api/v1/users?limit=${limit}`, { method: 'GET' });
