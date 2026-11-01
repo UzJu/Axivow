@@ -1,0 +1,24 @@
+# Axivow Kilo Code 薄插件清单。
+# subscriptions 必须与 runtime.RegisteredEventsFor("kilocode") 逐字一致；
+# plugin_test.go 会解析本文件并断言集合完全相等。
+product: kilocode
+plugin_id: axivow-kilocode
+installed_file: axivow.js
+marker: "managed-by: axivow"
+minimum_product_version: "7.8.0"
+subscriptions:
+  - plugin.loaded
+  - chat.message
+  - tool.execute.before
+  - tool.execute.after
+  - command.execute.before
+  - experimental.session.compacting
+  - event.session.created
+  - event.session.status
+  - event.session.error
+  - event.session.compacted
+  - event.permission.asked
+  - event.permission.replied
+  - event.file.edited
+  - event.file.watcher.updated
+  - event.command.executed

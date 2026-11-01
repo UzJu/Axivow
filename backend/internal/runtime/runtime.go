@@ -41,6 +41,40 @@ type Session struct {
 	LastEventAt     *time.Time    `json:"last_event_at"`
 }
 
+// SessionTree is the terminal -> OS user -> agent instance -> session view.
+// It is assembled server-side so the console does not group a truncated
+// session page on the client.
+type SessionTree struct {
+	Endpoints      []SessionTreeEndpoint `json:"endpoints"`
+	TotalSessions  int                   `json:"total_sessions"`
+	ActiveSessions int                   `json:"active_sessions"`
+	GeneratedAt    time.Time             `json:"generated_at"`
+}
+
+type SessionTreeEndpoint struct {
+	EndpointID   string            `json:"endpoint_id"`
+	Hostname     string            `json:"hostname"`
+	Status       string            `json:"status"`
+	Users        []SessionTreeUser `json:"users"`
+	SessionCount int               `json:"session_count"`
+	ActiveCount  int               `json:"active_count"`
+}
+
+type SessionTreeUser struct {
+	OSUserID     string             `json:"os_user_id"`
+	Agents       []SessionTreeAgent `json:"agents"`
+	SessionCount int                `json:"session_count"`
+	ActiveCount  int                `json:"active_count"`
+}
+
+type SessionTreeAgent struct {
+	AgentProduct    string    `json:"agent_product"`
+	AgentInstanceID string    `json:"agent_instance_id"`
+	Sessions        []Session `json:"sessions"`
+	SessionCount    int       `json:"session_count"`
+	ActiveCount     int       `json:"active_count"`
+}
+
 // SessionRun is one run boundary within a session (initial start, resume,
 // fork, compact, ...). It is derived from adapter-reported run ids.
 type SessionRun struct {
@@ -97,44 +131,53 @@ type SessionFilter struct {
 
 // Event 是待摄入的运行时事件（幂等键 installation_id + event_id）。
 type Event struct {
-	InstallationID  string
-	EndpointID      string
-	EventID         string
-	Sequence        int64
-	AgentProduct    string
-	Surface         string
-	NativeEventName string
-	NormalizedJSON  []byte
-	NativePayload   []byte
-	ObservedAt      time.Time
+	InstallationID      string
+	EndpointID          string
+	EventID             string
+	Sequence            int64
+	AgentProduct        string
+	ProductVersion      string
+	AdapterVersion      string
+	Surface             string
+	NativeEventName     string
+	NativeSchemaVersion string
+	NormalizedJSON      []byte
+	NativePayload       []byte
+	ObservedAt          time.Time
 	// Session correlation. An empty NativeSessionID leaves the event
 	// unassigned to a session.
 	NativeSessionID string
+	NativeAgentID   string
+	NativeToolID    string
 	OSUserID        string
 	AgentInstanceID string
 	SessionIDSource string
 	// SessionRunID is the adapter-generated run id for this session; empty
 	// when the source did not provide one.
 	SessionRunID string
-	// NativeAgentID/NativeToolID preserve product-native identifiers used to
-	// pair spans (for example Cursor subagent_id and tool_use_id). They are
-	// optional: an empty value means the source did not expose one.
-	NativeAgentID string
-	NativeToolID  string
+	// FieldCoverage 是逐字段可观察性声明的 JSON 数组
+	// （[{"field_path","state","reason"}]）；nil 表示来源未上报。
+	FieldCoverage []byte
 }
 
 // StoredEvent is a persisted runtime event returned for trace views.
 type StoredEvent struct {
-	EventID         string          `json:"event_id"`
-	Sequence        int64           `json:"sequence"`
-	AgentProduct    string          `json:"agent_product"`
-	Surface         string          `json:"surface"`
-	NativeEventName string          `json:"native_event_name"`
-	NativeAgentID   string          `json:"native_agent_id,omitempty"`
-	NativeToolID    string          `json:"native_tool_id,omitempty"`
-	Normalized      json.RawMessage `json:"normalized_fields,omitempty"`
-	NativePayload   json.RawMessage `json:"native_payload,omitempty"`
-	ObservedAt      time.Time       `json:"observed_at"`
+	EventID             string          `json:"event_id"`
+	Sequence            int64           `json:"sequence"`
+	AgentProduct        string          `json:"agent_product"`
+	ProductVersion      string          `json:"product_version,omitempty"`
+	AdapterVersion      string          `json:"adapter_version,omitempty"`
+	Surface             string          `json:"surface"`
+	NativeEventName     string          `json:"native_event_name"`
+	NativeSchemaVersion string          `json:"native_schema_version,omitempty"`
+	Normalized          json.RawMessage `json:"normalized_fields,omitempty"`
+	NativePayload       json.RawMessage `json:"native_payload,omitempty"`
+	ObservedAt          time.Time       `json:"observed_at"`
+	SessionRunID        string          `json:"session_run_id,omitempty"`
+	NativeToolID        string          `json:"native_tool_id,omitempty"`
+	NativeAgentID       string          `json:"native_agent_id,omitempty"`
+	// FieldCoverage 是逐字段可观察性声明；缺失不等于"已检查"。
+	FieldCoverage json.RawMessage `json:"field_coverage,omitempty"`
 }
 
 // Decision is a persisted policy decision returned for trace views.
@@ -154,11 +197,19 @@ type Decision struct {
 type Store interface {
 	ListSessions(ctx context.Context, orgID, cursor string, limit int, filter SessionFilter) ([]Session, string, error)
 	GetAgentSession(ctx context.Context, orgID, sessionID string) (Session, error)
+	// SessionTree returns the grouped terminal/user/instance/session view.
+	// perInstanceLimit caps the sessions returned per agent instance while
+	// counts still cover every session in scope.
+	SessionTree(ctx context.Context, orgID string, perInstanceLimit int) (SessionTree, error)
 
 	// IngestEvents 幂等写入运行时事件（并落地 Session），返回实际新写入的数量。
 	IngestEvents(ctx context.Context, orgID string, events []Event) (int, error)
 	// SessionEvents 返回某 Session 的事件时间线，按观察时间升序。
 	SessionEvents(ctx context.Context, orgID, sessionID string) ([]StoredEvent, error)
+	// SessionEvent 返回单条事件，用于按需加载正文。
+	SessionEvent(ctx context.Context, orgID, sessionID, eventID string) (StoredEvent, error)
+	// SessionEventsAfter 返回游标之后的增量事件。
+	SessionEventsAfter(ctx context.Context, orgID, sessionID string, afterObservedAt time.Time, afterSequence int64, limit int) ([]StoredEvent, error)
 	// EndpointEvents 返回某端点最近的事件，可按原生事件名过滤（最新在前）。
 	EndpointEvents(ctx context.Context, orgID, endpointID, nativeEventName string, limit int) ([]StoredEvent, error)
 	// SessionRuns 返回某 Session 的 run 边界（启动/恢复/fork 等）。
@@ -166,7 +217,7 @@ type Store interface {
 	// SessionDecisions 返回某 Session 关联的策略决定。
 	SessionDecisions(ctx context.Context, orgID, sessionID string) ([]Decision, error)
 	// ListSensitiveEvents 返回带 `_axivow_dlp` 元数据的运行时事件（最新在前）。
-	ListSensitiveEvents(ctx context.Context, orgID string, filter SensitiveEventFilter) ([]SensitiveEvent, error)
+	ListSensitiveEvents(ctx context.Context, orgID string, filter SensitiveEventFilter) (SensitiveEventPage, error)
 
 	CreateAction(ctx context.Context, orgID string, a Action) (Action, error)
 	GetAction(ctx context.Context, orgID, actionID string) (Action, error)

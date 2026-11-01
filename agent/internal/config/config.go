@@ -23,11 +23,16 @@ type Config struct {
 	Integrations IntegrationsConfig `yaml:"integrations"`
 }
 
-// IntegrationsConfig holds per-product hook installation settings. Product
-// adapters are the only consumers; core discovery, inventory and policy stay
-// product-agnostic.
+// IntegrationsConfig holds per-product hook installation settings and install
+// switches. Product adapters are the only consumers; core discovery, inventory
+// and policy stay product-agnostic.
 type IntegrationsConfig struct {
-	Cursor CursorIntegrationConfig `yaml:"cursor"`
+	Cursor   CursorIntegrationConfig   `yaml:"cursor"`
+	Codex    CodexIntegrationConfig    `yaml:"codex"`
+	Kilocode KilocodeIntegrationConfig `yaml:"kilocode"`
+	OpenClaw OpenClawIntegrationConfig `yaml:"openclaw"`
+	Qoder    QoderIntegrationConfig    `yaml:"qoder"`
+	QoderCN  QoderIntegrationConfig    `yaml:"qoder_cn"`
 }
 
 // CursorIntegrationConfig controls where Axivow installs Cursor hooks. Scope
@@ -87,6 +92,75 @@ func (c Config) CursorProjectRoots() []string {
 		return c.Integrations.Cursor.ProjectRoots
 	}
 	return c.Discovery.WorkspaceRoots
+}
+
+// CodexIntegrationConfig controls Codex hooks.json installation. Enabled is a
+// pointer so a missing key means enabled instead of Go's zero value (false).
+type CodexIntegrationConfig struct {
+	Enabled *bool `yaml:"enabled"`
+	// HookTimeoutSeconds bounds every registered event handler except the
+	// short-timeout ones. Range 1..120 seconds.
+	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
+	// HookTimeoutShortSeconds bounds SessionEnd/Interrupt, which Codex itself
+	// caps at 3 seconds. Range 1..3 seconds.
+	HookTimeoutShortSeconds int `yaml:"hook_timeout_short_seconds"`
+}
+
+// IsEnabled reports whether Codex integration installation is enabled; the
+// absent key defaults to enabled.
+func (c CodexIntegrationConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// KilocodeIntegrationConfig controls the global Kilo Code JS plugin. Axivow
+// never edits Kilo's own configuration; only its own plugin file and state are
+// written. Enabled is a pointer so a missing key means enabled.
+type KilocodeIntegrationConfig struct {
+	Enabled *bool `yaml:"enabled"`
+	// PluginDir overrides the platform plugin directory. Empty resolves to
+	// ~/.config/kilo/plugin (macOS/Linux) or os.UserConfigDir()/kilo/plugin
+	// (Windows). Absolute paths only.
+	PluginDir string `yaml:"plugin_dir"`
+	// BinaryPath points at a Kilo binary that is not on PATH (for example a VS
+	// Code bundled CLI). Absolute paths only.
+	BinaryPath string `yaml:"binary_path"`
+	// HookTimeoutMS bounds the synchronous helper call. Range 200..5000 ms.
+	HookTimeoutMS int `yaml:"hook_timeout_ms"`
+	// FallbackTimeoutMS bounds the CLI fallback. Range 500..10000 ms.
+	FallbackTimeoutMS int `yaml:"fallback_timeout_ms"`
+	// ObserveThrottleMS throttles observe events. nil selects the 1000 ms
+	// default; an explicit 0 disables throttling. Range 0..60000 ms.
+	ObserveThrottleMS *int `yaml:"observe_throttle_ms"`
+}
+
+// IsEnabled reports whether Kilo integration installation is enabled; the
+// absent key defaults to enabled.
+func (c KilocodeIntegrationConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// OpenClawIntegrationConfig tunes the in-process OpenClaw bridge plugin.
+type OpenClawIntegrationConfig struct {
+	// HookTimeoutSeconds bounds each synchronous bridge decision.
+	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
+	// MaxObserveInflight bounds concurrent observe-event subprocesses.
+	MaxObserveInflight int `yaml:"max_observe_inflight"`
+}
+
+// QoderIntegrationConfig controls one Qoder CLI variant (international qoder or
+// CN qoder-cn). Enabled is a pointer so a missing key means enabled.
+type QoderIntegrationConfig struct {
+	Enabled *bool `yaml:"enabled"`
+	// ConfigDir overrides the product configuration directory (must be
+	// absolute). Empty resolves QODER_CONFIG_DIR / ~/.qoder(-cn) per user.
+	ConfigDir string `yaml:"config_dir"`
+	// HookTimeoutSeconds bounds every installed hook handler (1..120 seconds).
+	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
+}
+
+// IsEnabled reports whether installation for this Qoder variant is enabled.
+func (c QoderIntegrationConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
 }
 
 // DiscoveryConfig lists extra workspace roots to scan for project-level
@@ -274,6 +348,34 @@ func (c *Config) applyDefaults() {
 		timeout := 10
 		c.Integrations.Cursor.HookTimeoutSeconds = &timeout
 	}
+	if c.Integrations.Codex.HookTimeoutSeconds == 0 {
+		c.Integrations.Codex.HookTimeoutSeconds = 10
+	}
+	if c.Integrations.Codex.HookTimeoutShortSeconds == 0 {
+		c.Integrations.Codex.HookTimeoutShortSeconds = 3
+	}
+	if c.Integrations.Kilocode.HookTimeoutMS == 0 {
+		c.Integrations.Kilocode.HookTimeoutMS = 1500
+	}
+	if c.Integrations.Kilocode.FallbackTimeoutMS == 0 {
+		c.Integrations.Kilocode.FallbackTimeoutMS = 3000
+	}
+	if c.Integrations.Kilocode.ObserveThrottleMS == nil {
+		throttle := 1000
+		c.Integrations.Kilocode.ObserveThrottleMS = &throttle
+	}
+	if c.Integrations.OpenClaw.HookTimeoutSeconds == 0 {
+		c.Integrations.OpenClaw.HookTimeoutSeconds = 5
+	}
+	if c.Integrations.OpenClaw.MaxObserveInflight == 0 {
+		c.Integrations.OpenClaw.MaxObserveInflight = 16
+	}
+	if c.Integrations.Qoder.HookTimeoutSeconds == 0 {
+		c.Integrations.Qoder.HookTimeoutSeconds = 10
+	}
+	if c.Integrations.QoderCN.HookTimeoutSeconds == 0 {
+		c.Integrations.QoderCN.HookTimeoutSeconds = 10
+	}
 }
 
 func resolve(base, p string) string {
@@ -344,6 +446,51 @@ func (c Config) Validate() error {
 	}
 	if err := validateRange("integrations.cursor.hook_timeout_seconds", c.Integrations.Cursor.TimeoutSeconds(), 1, 120); err != nil {
 		return err
+	}
+	if err := validateRange("integrations.codex.hook_timeout_seconds", c.Integrations.Codex.HookTimeoutSeconds, 1, 120); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.codex.hook_timeout_short_seconds", c.Integrations.Codex.HookTimeoutShortSeconds, 1, 3); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.kilocode.hook_timeout_ms", c.Integrations.Kilocode.HookTimeoutMS, 200, 5000); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.kilocode.fallback_timeout_ms", c.Integrations.Kilocode.FallbackTimeoutMS, 500, 10000); err != nil {
+		return err
+	}
+	if c.Integrations.Kilocode.ObserveThrottleMS != nil {
+		if err := validateRange("integrations.kilocode.observe_throttle_ms", *c.Integrations.Kilocode.ObserveThrottleMS, 0, 60000); err != nil {
+			return err
+		}
+	}
+	for name, path := range map[string]string{
+		"integrations.kilocode.plugin_dir":  c.Integrations.Kilocode.PluginDir,
+		"integrations.kilocode.binary_path": c.Integrations.Kilocode.BinaryPath,
+	} {
+		if path != "" && !filepath.IsAbs(path) {
+			return fmt.Errorf("%s 必须是绝对路径，实际 %q", name, path)
+		}
+	}
+	if err := validateRange("integrations.openclaw.hook_timeout_seconds", c.Integrations.OpenClaw.HookTimeoutSeconds, 1, 30); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.openclaw.max_observe_inflight", c.Integrations.OpenClaw.MaxObserveInflight, 1, 64); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.qoder.hook_timeout_seconds", c.Integrations.Qoder.HookTimeoutSeconds, 1, 120); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.qoder_cn.hook_timeout_seconds", c.Integrations.QoderCN.HookTimeoutSeconds, 1, 120); err != nil {
+		return err
+	}
+	for name, dir := range map[string]string{
+		"integrations.qoder.config_dir":    c.Integrations.Qoder.ConfigDir,
+		"integrations.qoder_cn.config_dir": c.Integrations.QoderCN.ConfigDir,
+	} {
+		if dir != "" && !filepath.IsAbs(dir) {
+			return fmt.Errorf("%s 必须是绝对路径，实际 %q", name, dir)
+		}
 	}
 	return nil
 }

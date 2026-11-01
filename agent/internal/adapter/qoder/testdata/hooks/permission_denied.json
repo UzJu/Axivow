@@ -1,0 +1,1 @@
+{"session_id":"sess-qoder-1","transcript_path":"/tmp/qoder/transcript.jsonl","cwd":"/Users/test/project","hook_event_name":"PermissionDenied","model":"auto","tool_name":"Bash","tool_use_id":"toolu_qoder_3","tool_input":{"command":"curl example.com"},"reason":"denied by rule"}

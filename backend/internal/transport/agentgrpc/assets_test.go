@@ -310,6 +310,12 @@ func TestAssetDisplayNameUsesProductMapping(t *testing.T) {
 			want:    "Codex",
 		},
 		{
+			name:    "openclaw display name",
+			item:    &agentv1.AssetItem{AssetType: agentv1.AssetType_ASSET_TYPE_AGENT},
+			product: "openclaw",
+			want:    "OpenClaw",
+		},
+		{
 			name:    "unknown product falls back to source key",
 			item:    &agentv1.AssetItem{AssetType: agentv1.AssetType_ASSET_TYPE_AGENT, SourceKey: "agent:hermes"},
 			product: "hermes",

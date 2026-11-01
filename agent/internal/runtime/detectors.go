@@ -80,8 +80,8 @@ func builtinDetectorSpecs() []DetectorSpec {
 		{
 			Category:    "pii.phone",
 			Name:        "电话号码",
-			Description: "8-15 位数字的电话号码",
-			Pattern:     `(?:\+?\d{1,3}[ -]?)?(?:\d[ -]?){7,14}\d`,
+			Description: "按电话号码分组形态检测 8-15 位号码（支持国际区号、括号与分隔符）",
+			Pattern:     `\+\d{8,15}|\+\d{1,3}[ -]\d{7,12}|\(\d{2,4}\)[ -]?\d{3}[ -]\d{4}|\d{2,4}[ -]\d{3,4}[ -]\d{4}|\d{3,4}[ -]\d{7,8}|\b1[3-9]\d{9}\b`,
 			Validator:   "phone_digits",
 			Builtin:     true,
 		},
@@ -181,11 +181,18 @@ func CompileDetectorSet(specs []DetectorSpec) (DetectorSet, error) {
 		if err != nil {
 			return DetectorSet{}, fmt.Errorf("探测器 %q 的正则无法编译: %w", spec.Category, err)
 		}
-		set.detectors = append(set.detectors, detector{
+		det := detector{
 			category: spec.Category,
 			re:       re,
 			validate: detectorValidator(spec.Validator),
-		})
+		}
+		if spec.Category == "pii.phone" {
+			det.context = phoneContextOK
+		}
+		if spec.Category == "pii.credit_card" {
+			det.context = identifierContextOK
+		}
+		set.detectors = append(set.detectors, det)
 	}
 	return set, nil
 }

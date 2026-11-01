@@ -18,9 +18,9 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 	if err := dec.Decode(&fields); err != nil {
 		fields = map[string]any{}
 	}
-	// 识别规则跟随当前平台策略；策略缓存不存在时回退内置默认规则。
-	policy := agentruntime.LoadPolicy(a.config.PolicyCachePath())
-	detectorSet := policy.DetectorSet()
+	// 识别规则跟随当前平台策略；策略缓存不存在时回退内置默认规则。策略在
+	// 启动或 applyPolicy 时解析一次，高频 Mods 事件不再逐条读盘。
+	detectorSet := a.modsDetectorSet()
 	dlp := agentruntime.ScrubFieldsWith(detectorSet, fields)
 	scrubbedRaw, _, parsed := agentruntime.ScrubJSONWith(detectorSet, payload)
 	coverage := append([]agentruntime.FieldCoverage{}, dlp.Coverage...)
@@ -61,6 +61,35 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 	if err := agentruntime.AppendEventRecord(a.config.EventSpoolPath(), rec); err != nil {
 		a.logger.Warn("写入 Mods 事件失败", "event", name, "error", err)
 	}
+}
+
+// modsDetectorSet returns the cached detector set for endpoint DLP. The first
+// call loads the policy cache; applyPolicy refreshes it when the control plane
+// delivers a new signed policy.
+func (a *App) modsDetectorSet() agentruntime.DetectorSet {
+	a.modsPolicyMu.RLock()
+	if a.modsDetectorsReady {
+		set := a.modsDetectors
+		a.modsPolicyMu.RUnlock()
+		return set
+	}
+	a.modsPolicyMu.RUnlock()
+
+	set := agentruntime.LoadPolicy(a.config.PolicyCachePath()).DetectorSet()
+	a.modsPolicyMu.Lock()
+	a.modsDetectors = set
+	a.modsDetectorsReady = true
+	a.modsPolicyMu.Unlock()
+	return set
+}
+
+// cacheDetectors stores the detector set derived from a freshly applied policy.
+func (a *App) cacheDetectors(policy agentruntime.Policy) {
+	set := policy.DetectorSet()
+	a.modsPolicyMu.Lock()
+	a.modsDetectors = set
+	a.modsDetectorsReady = true
+	a.modsPolicyMu.Unlock()
 }
 
 // modsSession prefers the native session id carried by the Mods payload and

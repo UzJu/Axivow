@@ -489,6 +489,17 @@ export async function validateSensitivePattern(body: {
   );
 }
 
+export type SensitiveDetection = {
+  category: string;
+  field: string;
+  count: number;
+};
+
+export type SensitiveExcerpt = {
+  field: string;
+  text: string;
+};
+
 export type SensitiveEvent = {
   event_id: string;
   endpoint_id: string;
@@ -497,21 +508,58 @@ export type SensitiveEvent = {
   session_id: string;
   native_event_name: string;
   categories: string[];
+  detections: SensitiveDetection[];
+  excerpts: SensitiveExcerpt[];
   scrubbed: boolean;
   applied: boolean;
   observed_at: string;
+};
+
+export type SensitiveFacet = {
+  value: string;
+  count: number;
+};
+
+export type SensitiveEventPage = {
+  items: SensitiveEvent[];
+  total: number;
+  limit: number;
+  offset: number;
+  facets: {
+    categories: SensitiveFacet[];
+    actions: SensitiveFacet[];
+  };
 };
 
 /** GET /api/v1/sensitive-events：已命中并脱敏后上报的运行时事件 */
 export async function listSensitiveEvents(params?: {
   endpoint_id?: string;
   category?: string;
-  limit?: number;
+  event?: string;
+  action?: 'applied' | 'detected';
+  q?: string;
+  from?: string;
+  to?: string;
+  page?: number;
+  page_size?: number;
 }) {
   const query = new URLSearchParams();
-  if (params?.endpoint_id) query.set('endpoint_id', params.endpoint_id);
-  if (params?.category) query.set('category', params.category);
-  if (params?.limit) query.set('limit', String(params.limit));
+  for (const key of [
+    'endpoint_id',
+    'category',
+    'event',
+    'action',
+    'q',
+    'from',
+    'to',
+  ] as const) {
+    const value = params?.[key];
+    if (value) query.set(key, String(value));
+  }
+  if (params?.page) query.set('page', String(params.page));
+  if (params?.page_size) query.set('page_size', String(params.page_size));
   const suffix = query.toString() ? `?${query.toString()}` : '';
-  return request<{ items: SensitiveEvent[] }>(`/api/v1/sensitive-events${suffix}`, { method: 'GET' });
+  return request<SensitiveEventPage>(`/api/v1/sensitive-events${suffix}`, {
+    method: 'GET',
+  });
 }

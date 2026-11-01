@@ -77,13 +77,76 @@ var cursorSynchronousEvents = []string{
 	"beforeSubmitPrompt",
 }
 
+// kilocodeEvents 是 Kilo Code 插件 API 中 Axivow 注册的事件，注册名与
+// docs/architecture/kilocode-adapter-hooks.md §5 逐字一致。permission.ask 自
+// 7.3.0 起运行时无触发点，不注册；未列出的 experimental/流式事件同样不注册。
+var kilocodeEvents = []string{
+	"plugin.loaded",
+	"chat.message",
+	"tool.execute.before",
+	"tool.execute.after",
+	"command.execute.before",
+	"experimental.session.compacting",
+	"event.session.created",
+	"event.session.status",
+	"event.session.error",
+	"event.session.compacted",
+	"event.permission.asked",
+	"event.permission.replied",
+	"event.file.edited",
+	"event.file.watcher.updated",
+	"event.command.executed",
+}
+
+// kilocodeSynchronousEvents 是 Kilo 上已验证可同步阻断的控制点。
+// tool.execute.before 的 throw 会阻止单次工具调用；permission.ask 不可用。
+var kilocodeSynchronousEvents = []string{"tool.execute.before"}
+
+// openclawEvents 是 OpenClaw typed plugin hooks 的 P0 事件目录，事件名保持
+// OpenClaw 原生 snake_case；契约见 docs/architecture/openclaw-adapter-hooks.md §3。
+var openclawEvents = []string{
+	"session_start", "session_end",
+	"before_agent_run", "llm_input", "llm_output",
+	"before_tool_call", "after_tool_call", "agent_end",
+	"message_received", "message_sent",
+	"before_compaction", "after_compaction",
+	"subagent_spawned", "subagent_ended",
+}
+
+// openclawSynchronousEvents 是 OpenClaw 上已实机验证可同步阻断的控制点。
+var openclawSynchronousEvents = []string{"before_agent_run", "before_tool_call"}
+
+// qoderEvents 是 Qoder CLI 契约事件目录中的 18 个事件，国际版与国内版共用。
+var qoderEvents = []string{
+	"SessionStart", "SessionEnd",
+	"UserPromptSubmit",
+	"PreToolUse", "PostToolUse", "PostToolUseFailure",
+	"PermissionRequest", "PermissionDenied",
+	"Stop", "StopFailure",
+	"SubagentStart", "SubagentStop",
+	"PreCompact", "PostCompact",
+	"Notification", "ConfigChange",
+	"Elicitation", "ElicitationResult",
+}
+
+// qoderSynchronousEvents 是 Qoder 上已验证可同步阻断的控制点。
+var qoderSynchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"}
+
 func init() {
 	RegisterProductEvents("claude-code", claudeCodeEvents, claudeCodeSynchronousEvents)
 	RegisterProductEvents("codex", codexEvents, codexSynchronousEvents)
 	RegisterProductEvents("cursor", cursorEvents, cursorSynchronousEvents)
+	RegisterProductEvents("kilocode", kilocodeEvents, kilocodeSynchronousEvents)
+	RegisterProductEvents("openclaw", openclawEvents, openclawSynchronousEvents)
+	RegisterProductEvents("qoder", qoderEvents, qoderSynchronousEvents)
+	RegisterProductEvents("qoder-cn", qoderEvents, qoderSynchronousEvents)
 	RegisterProductRedactable("claude-code", "PreToolUse")
 	RegisterProductRedactable("codex", "PreToolUse")
 	RegisterProductRedactable("cursor", "preToolUse")
+	RegisterProductRedactable("kilocode", "tool.execute.before", "tool.execute.after")
+	RegisterProductRedactable("openclaw", "before_tool_call")
+	RegisterProductRedactable("qoder", "PreToolUse")
+	RegisterProductRedactable("qoder-cn", "PreToolUse")
 }
 
 // RegisterProductEvents registers or replaces a product's event catalog. Adding
@@ -107,6 +170,27 @@ func RegisterProductEvents(product string, events, synchronous []string) {
 	catalogMu.Lock()
 	defer catalogMu.Unlock()
 	catalogs[product] = catalog
+}
+
+// RegisteredEventsFor 返回某产品已注册事件名的排序副本。未注册的产品返回
+// nil。调用方修改返回值不会影响事件目录；该函数只读，不改变注册状态。
+func RegisteredEventsFor(product string) []string {
+	product = strings.TrimSpace(product)
+	if product == "" {
+		return nil
+	}
+	catalogMu.RLock()
+	defer catalogMu.RUnlock()
+	catalog, ok := catalogs[product]
+	if !ok {
+		return nil
+	}
+	names := make([]string, 0, len(catalog.events))
+	for name := range catalog.events {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // knownEventForAnyProduct 判断事件是否在任一已注册产品的事件目录中。
@@ -137,6 +221,10 @@ func synchronousEventForProduct(product, name string) bool {
 // RegisterProductRedactable registers or replaces the events whose payload
 // Axivow can actually rewrite for a product. Registering an event for one
 // product never enables it for another product.
+//
+// 调用方必须先通过 RegisterProductEvents 声明该事件；redactable 与
+// catalog.events 的一致性由注册顺序保证，这里不做交叉校验，避免初始化期
+// 产生隐式的注册顺序依赖。
 func RegisterProductRedactable(product string, events ...string) {
 	product = strings.TrimSpace(product)
 	if product == "" {
@@ -180,30 +268,28 @@ func synchronousEventForScope(event string, products []string) bool {
 	return false
 }
 
-// synchronousEventForAllProducts requires the event to be a validated
-// synchronous control point for every registered product that declares it, and
-// the event must be shared by at least two products. A policy without
-// scope.products applies to all products, so a product-private control point
-// (例如只有 Cursor 提供的 camelCase 事件) must name its products explicitly
-// instead of relying on this fallback. 产品根本不提供该事件时它不会产生事件，
-// 因此不参与否决；这与既有 Claude Code/Codex 共享事件的行为保持一致。
+// synchronousEventForAllProducts 判定未限定 scope.products 的策略能否使用该事件
+// 作为同步控制点。规则：只看声明了该事件的产品；这些产品必须全部把事件标记为
+// 同步点，且至少有两个产品共同声明，否则该事件实际只属于单一产品，必须显式
+// 写 scope.products。这样新增事件集合不相交的产品不会破坏既有共享策略，也不会
+// 让产品专属控制点被无 scope 策略误用。
 func synchronousEventForAllProducts(name string) bool {
 	catalogMu.RLock()
 	defer catalogMu.RUnlock()
 	if len(catalogs) == 0 {
 		return false
 	}
-	declared := 0
+	declaring := 0
 	for _, catalog := range catalogs {
 		if !catalog.events[name] {
 			continue
 		}
-		declared++
+		declaring++
 		if !catalog.synchronous[name] {
 			return false
 		}
 	}
-	return declared > 1
+	return declaring >= 2
 }
 
 func redactableEventForScope(event string, products []string) bool {
@@ -221,27 +307,26 @@ func redactableEventForScope(event string, products []string) bool {
 	return false
 }
 
-// redactableEventForAllProducts requires the event to be rewriteable for every
-// registered product that declares it, and the event must be shared by at least
-// two products。与同步判定对称：未限定 products 的策略适用于所有产品，产品私有
-// 的可改写控制点（例如只有 Cursor 提供的 preToolUse）必须显式写 products。
+// redactableEventForAllProducts 与同步判定对称：只看声明了该事件的产品；这些
+// 产品必须全部可改写，且至少有两个产品共同声明，否则必须显式写 scope.products。
 func redactableEventForAllProducts(name string) bool {
 	catalogMu.RLock()
 	defer catalogMu.RUnlock()
-	if len(catalogs) == 0 || len(redactable) == 0 {
+	if len(redactable) == 0 {
+		// 没有任何产品声明可改写事件时，未限定 products 的改写策略无法成立。
 		return false
 	}
-	declared := 0
+	declaring := 0
 	for product, catalog := range catalogs {
 		if !catalog.events[name] {
 			continue
 		}
-		declared++
+		declaring++
 		if !redactable[product][name] {
 			return false
 		}
 	}
-	return declared > 1
+	return declaring >= 2
 }
 
 // policyAppliesToProduct 执行 spec.scope.products：空表示适用于所有产品；

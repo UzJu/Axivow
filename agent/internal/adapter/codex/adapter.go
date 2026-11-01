@@ -1,5 +1,7 @@
-// Package codex 是 OpenAI Codex 的产品 adapter。首期只做只读发现与能力报告：
-// 不注册 Codex hooks、不修改 Codex 配置，也不读取 auth.json/sessions/history。
+// Package codex 是 OpenAI Codex 的产品 adapter。它负责只读资产发现、能力报告，
+// 以及在 $CODEX_HOME/hooks.json 中增量安装/卸载带 `--managed-by axivow` 标记的
+// command hook（不写入 trusted_hash，也不改写用户条目）。不读取
+// auth.json/sessions/history。
 package codex
 
 import (
@@ -10,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"strings"
 	"time"
 
@@ -57,6 +60,30 @@ func CodexHome(home string) string {
 // ConfigPath returns the Codex config.toml path for a user home.
 func ConfigPath(home string) string {
 	return filepath.Join(CodexHome(home), "config.toml")
+}
+
+// HooksPath returns the user-level hooks.json path for a user home. It is the
+// only Codex configuration file Axivow installs into.
+func HooksPath(home string) string {
+	return filepath.Join(CodexHome(home), "hooks.json")
+}
+
+// RequirementsPaths returns the managed-policy files that can disable hooks for
+// this OS, highest precedence first. A file that does not exist is skipped.
+func RequirementsPaths() []string {
+	if goruntime.GOOS == "windows" {
+		// Codex reads %ProgramData%; reading the OS variable is platform path
+		// resolution, not Axivow configuration.
+		programData := strings.TrimSpace(os.Getenv("ProgramData"))
+		if programData == "" {
+			programData = `C:\ProgramData`
+		}
+		return []string{filepath.Join(programData, "OpenAI", "Codex", "requirements.toml")}
+	}
+	return []string{
+		"/etc/codex/requirements.toml",
+		"/etc/codex/managed_config.toml",
+	}
 }
 
 // CodexInstanceID is a stable identifier for the Codex installation in the
@@ -122,40 +149,5 @@ func resolveCodexBinary(home string) (string, string) {
 	return "", "未在 PATH 或用户目录中发现 Codex CLI"
 }
 
-// Capabilities reports the honest state of this adapter for a user home: asset
-// discovery is implemented; the Codex hook runtime is not integrated.
-func Capabilities(home string) []adapter.Capability {
-	version, versionReason := DetectVersion(home)
-	state := adapter.CapabilitySupported
-	if version == "" {
-		state = adapter.CapabilityUnknown
-	}
-	return []adapter.Capability{
-		{
-			Name:           "codex.version",
-			State:          state,
-			Reason:         versionReason,
-			ProductVersion: version,
-			Surface:        "cli",
-		},
-		{
-			Name:    "discovery:assets",
-			State:   adapter.CapabilitySupported,
-			Surface: "cli",
-			Reason:  "只读发现 install、config.toml（MCP/模型端点/plugins/hooks）、Skills、AGENTS.md 与 legacy prompts",
-			Actions: []string{"observe"},
-		},
-		{
-			Name:    "hook:runtime",
-			State:   adapter.CapabilityUnsupported,
-			Surface: "cli",
-			Reason:  "首期未接入 Codex hooks 运行时；不接收也不阻断 Codex 事件",
-		},
-		{
-			Name:    "hook:install",
-			State:   adapter.CapabilityUnsupported,
-			Surface: "cli",
-			Reason:  "不会修改 Codex hooks.json 或 config.toml",
-		},
-	}
-}
+// Capabilities 已移至 capabilities.go：按版本、托管策略、信任与完整性逐事件
+// 上报能力，避免 adapter.go 承担能力表职责。

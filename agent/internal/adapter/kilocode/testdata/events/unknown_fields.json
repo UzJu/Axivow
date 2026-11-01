@@ -1,0 +1,28 @@
+{
+  "schema": "axivow.kilocode.plugin/v1",
+  "event": "tool.execute.before",
+  "session_id": "ses_01J9KILO7Q4M2V8R5T3W6X9Y0Z",
+  "call_id": "call_01J9KILO8R5N3W9S6U4X7Y1Z2B",
+  "tool": "bash",
+  "args": {
+    "command": "echo sk-test-FAKE-KNOWN-000000000000"
+  },
+  "cwd": "/workspace/acme-api",
+  "surface": "cli",
+  "plugin_version": "7.8.18",
+  "observed_at": "2026-10-31T00:00:15Z",
+  "diagnostics": {
+    "observe_dropped": 0,
+    "fallback_failures": 0
+  },
+  "future_hook": {
+    "provider_key": "sk-test-FAKE-UNKNOWN-111111111111",
+    "nested": {
+      "attempt": 1
+    }
+  },
+  "x_unknown_string": "AKIAFAKEEXAMPLE0000",
+  "model_provider": {
+    "apiKey": "sk-test-FAKE-UNKNOWN-222222222222"
+  }
+}

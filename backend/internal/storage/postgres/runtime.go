@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -83,6 +85,162 @@ FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, sessionID))
 	return sess, err
 }
 
+// SessionTree groups sessions for the terminal-first console. Counts cover
+// every session in the organization while only the most recent
+// perInstanceLimit sessions are returned per agent instance.
+func (s *Store) SessionTree(ctx context.Context, orgID string, perInstanceLimit int) (runtime.SessionTree, error) {
+	if perInstanceLimit <= 0 {
+		perInstanceLimit = 20
+	}
+	if perInstanceLimit > 100 {
+		perInstanceLimit = 100
+	}
+	rows, err := s.pool.Query(ctx, `
+WITH ordered AS (
+  SELECT s.*,
+    COUNT(*) OVER (PARTITION BY s.endpoint_id, s.os_user_id, s.agent_product, s.agent_instance_id) AS instance_total,
+    COUNT(*) FILTER (WHERE s.status = 'active') OVER (
+      PARTITION BY s.endpoint_id, s.os_user_id, s.agent_product, s.agent_instance_id
+    ) AS instance_active,
+    ROW_NUMBER() OVER (
+      PARTITION BY s.endpoint_id, s.os_user_id, s.agent_product, s.agent_instance_id
+      ORDER BY COALESCE(s.last_event_at, s.started_at) DESC, s.id DESC
+    ) AS rn
+  FROM agent_sessions s
+  WHERE s.organization_id = $1
+)
+SELECT o.id, o.endpoint_id, COALESCE(e.hostname, ''), COALESCE(e.status::text, 'unknown'),
+       o.os_user_id, o.agent_instance_id, o.agent_product, COALESCE(o.native_session_id, ''),
+       o.session_id_source, o.status, COALESCE(o.cwd, ''), COALESCE(o.transcript_path, ''),
+       o.parent_session_id, o.started_at, o.ended_at, o.last_event_at,
+       o.instance_total, o.instance_active
+FROM ordered o
+LEFT JOIN endpoints e ON e.id = o.endpoint_id
+WHERE o.rn <= $2
+ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id, o.rn`, orgID, perInstanceLimit)
+	if err != nil {
+		return runtime.SessionTree{}, err
+	}
+	defer rows.Close()
+
+	type agentNode struct {
+		data    runtime.SessionTreeAgent
+		session int
+	}
+	type userNode struct {
+		data       runtime.SessionTreeUser
+		agentOrder []string
+		agents     map[string]*agentNode
+	}
+	type endpointNode struct {
+		data      runtime.SessionTreeEndpoint
+		userOrder []string
+		users     map[string]*userNode
+	}
+
+	endpointNodes := map[string]*endpointNode{}
+	userNodes := map[string]*userNode{}
+	agentNodes := map[string]*agentNode{}
+
+	for rows.Next() {
+		var sess runtime.Session
+		var endpointID, hostname, endpointStatus string
+		var instanceTotal, instanceActive int64
+		if err := rows.Scan(
+			&sess.ID, &sess.EndpointID, &hostname, &endpointStatus,
+			&sess.OSUserID, &sess.AgentInstanceID, &sess.AgentProduct, &sess.NativeSessionID,
+			&sess.SessionIDSource, &sess.Status, &sess.Cwd, &sess.TranscriptPath,
+			&sess.ParentSessionID, &sess.StartedAt, &sess.EndedAt, &sess.LastEventAt,
+			&instanceTotal, &instanceActive,
+		); err != nil {
+			return runtime.SessionTree{}, err
+		}
+		endpointID = sess.EndpointID
+
+		ep := endpointNodes[endpointID]
+		if ep == nil {
+			ep = &endpointNode{
+				data: runtime.SessionTreeEndpoint{
+					EndpointID: endpointID,
+					Hostname:   hostname,
+					Status:     endpointStatus,
+				},
+				users: map[string]*userNode{},
+			}
+			endpointNodes[endpointID] = ep
+		}
+
+		userKey := endpointID + "\x00" + sess.OSUserID
+		user := userNodes[userKey]
+		if user == nil {
+			user = &userNode{
+				data:   runtime.SessionTreeUser{OSUserID: sess.OSUserID},
+				agents: map[string]*agentNode{},
+			}
+			userNodes[userKey] = user
+			ep.userOrder = append(ep.userOrder, userKey)
+			ep.users[userKey] = user
+		}
+
+		agentKey := userKey + "\x00" + sess.AgentProduct + "\x00" + sess.AgentInstanceID
+		agent := agentNodes[agentKey]
+		if agent == nil {
+			agent = &agentNode{
+				data: runtime.SessionTreeAgent{
+					AgentProduct:    sess.AgentProduct,
+					AgentInstanceID: sess.AgentInstanceID,
+					SessionCount:    int(instanceTotal),
+					ActiveCount:     int(instanceActive),
+				},
+			}
+			agentNodes[agentKey] = agent
+			user.agentOrder = append(user.agentOrder, agentKey)
+			user.agents[agentKey] = agent
+		}
+		agent.data.Sessions = append(agent.data.Sessions, sess)
+	}
+	if err := rows.Err(); err != nil {
+		return runtime.SessionTree{}, err
+	}
+
+	tree := runtime.SessionTree{
+		Endpoints:   make([]runtime.SessionTreeEndpoint, 0, len(endpointNodes)),
+		GeneratedAt: time.Now().UTC(),
+	}
+	for _, ep := range endpointNodes {
+		ep.data.Users = make([]runtime.SessionTreeUser, 0, len(ep.userOrder))
+		for _, userKey := range ep.userOrder {
+			user := ep.users[userKey]
+			user.data.Agents = make([]runtime.SessionTreeAgent, 0, len(user.agentOrder))
+			for _, agentKey := range user.agentOrder {
+				agent := user.agents[agentKey]
+				user.data.SessionCount += agent.data.SessionCount
+				user.data.ActiveCount += agent.data.ActiveCount
+				user.data.Agents = append(user.data.Agents, agent.data)
+			}
+			sort.SliceStable(user.data.Agents, func(i, j int) bool {
+				return user.data.Agents[i].SessionCount > user.data.Agents[j].SessionCount
+			})
+			ep.data.SessionCount += user.data.SessionCount
+			ep.data.ActiveCount += user.data.ActiveCount
+			ep.data.Users = append(ep.data.Users, user.data)
+		}
+		sort.SliceStable(ep.data.Users, func(i, j int) bool {
+			return ep.data.Users[i].SessionCount > ep.data.Users[j].SessionCount
+		})
+		tree.TotalSessions += ep.data.SessionCount
+		tree.ActiveSessions += ep.data.ActiveCount
+		tree.Endpoints = append(tree.Endpoints, ep.data)
+	}
+	sort.SliceStable(tree.Endpoints, func(i, j int) bool {
+		if tree.Endpoints[i].SessionCount != tree.Endpoints[j].SessionCount {
+			return tree.Endpoints[i].SessionCount > tree.Endpoints[j].SessionCount
+		}
+		return tree.Endpoints[i].Hostname < tree.Endpoints[j].Hostname
+	})
+	return tree, nil
+}
+
 func scanAction(row rowScanner) (runtime.Action, error) {
 	var a runtime.Action
 	err := row.Scan(&a.ID, &a.OrganizationID, &a.Type, &a.TargetType, &a.TargetID, &a.Status, &a.Reason, &a.IdempotencyKey, &a.CreatedAt, &a.CompletedAt)
@@ -124,11 +282,16 @@ RETURNING id`,
 
 		tag, err := tx.Exec(ctx, `
 INSERT INTO runtime_events
-  (organization_id, installation_id, endpoint_id, session_id, event_id, sequence, agent_product, surface, native_event_name, native_agent_id, native_tool_id, normalized_fields, native_payload_json, observed_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+  (organization_id, installation_id, endpoint_id, session_id, event_id, sequence,
+   agent_product, product_version, adapter_version, surface, native_event_name,
+   native_schema_version, native_agent_id, native_tool_id, session_run_id,
+   field_coverage, normalized_fields, native_payload_json, observed_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 ON CONFLICT (installation_id, event_id) DO NOTHING`,
-			orgID, e.InstallationID, e.EndpointID, sessionID, e.EventID, e.Sequence, e.AgentProduct, e.Surface,
-			e.NativeEventName, nullableText(e.NativeAgentID), nullableText(e.NativeToolID), e.NormalizedJSON, e.NativePayload, e.ObservedAt)
+			orgID, e.InstallationID, e.EndpointID, sessionID, e.EventID, e.Sequence,
+			e.AgentProduct, e.ProductVersion, e.AdapterVersion, e.Surface, e.NativeEventName,
+			e.NativeSchemaVersion, e.NativeAgentID, e.NativeToolID, e.SessionRunID,
+			e.FieldCoverage, e.NormalizedJSON, e.NativePayload, e.ObservedAt)
 		if err != nil {
 			return 0, err
 		}
@@ -219,7 +382,6 @@ func (s *Store) EndpointEvents(ctx context.Context, orgID, endpointID, nativeEve
 	}
 	rows, err := s.pool.Query(ctx, `
 SELECT event_id, sequence, agent_product, surface, native_event_name,
-       COALESCE(native_agent_id, ''), COALESCE(native_tool_id, ''),
        normalized_fields, native_payload_json, observed_at
 FROM runtime_events
 WHERE organization_id = $1 AND endpoint_id = $2
@@ -235,7 +397,7 @@ LIMIT $4`, orgID, endpointID, nativeEventName, limit)
 		var e runtime.StoredEvent
 		var normalized, payload []byte
 		if err := rows.Scan(&e.EventID, &e.Sequence, &e.AgentProduct, &e.Surface,
-			&e.NativeEventName, &e.NativeAgentID, &e.NativeToolID, &normalized, &payload, &e.ObservedAt); err != nil {
+			&e.NativeEventName, &normalized, &payload, &e.ObservedAt); err != nil {
 			return nil, err
 		}
 		e.Normalized = normalized
@@ -250,15 +412,6 @@ func sessionSource(source string) string {
 		return "synthetic"
 	}
 	return "native"
-}
-
-// nullableText stores empty product-native identifiers as SQL NULL, matching
-// "not provided" rather than an empty string.
-func nullableText(value string) any {
-	if value == "" {
-		return nil
-	}
-	return value
 }
 
 // decisionEventName is the agent-reported policy decision event name. Decisions
@@ -297,9 +450,9 @@ VALUES ($1, $2, $3, NULLIF($4, '')::uuid, $5, $6, $7, $8, $9, $10, $11)`,
 
 func (s *Store) SessionEvents(ctx context.Context, orgID, sessionID string) ([]runtime.StoredEvent, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT event_id, sequence, agent_product, surface, native_event_name,
-       COALESCE(native_agent_id, ''), COALESCE(native_tool_id, ''),
-       normalized_fields, native_payload_json, observed_at
+SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
+       native_event_name, native_schema_version, session_run_id, native_agent_id,
+       native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at
 FROM runtime_events
 WHERE organization_id = $1 AND session_id = $2
 ORDER BY observed_at ASC, sequence ASC`, orgID, sessionID)
@@ -309,16 +462,77 @@ ORDER BY observed_at ASC, sequence ASC`, orgID, sessionID)
 	defer rows.Close()
 	var out []runtime.StoredEvent
 	for rows.Next() {
-		var e runtime.StoredEvent
-		var normalized, payload []byte
-		if err := rows.Scan(&e.EventID, &e.Sequence, &e.AgentProduct, &e.Surface, &e.NativeEventName, &e.NativeAgentID, &e.NativeToolID, &normalized, &payload, &e.ObservedAt); err != nil {
+		event, err := scanStoredEvent(rows)
+		if err != nil {
 			return nil, err
 		}
-		e.Normalized = normalized
-		e.NativePayload = payload
-		out = append(out, e)
+		out = append(out, event)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) SessionEvent(ctx context.Context, orgID, sessionID, eventID string) (runtime.StoredEvent, error) {
+	event, err := scanStoredEvent(s.pool.QueryRow(ctx, `
+SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
+       native_event_name, native_schema_version, session_run_id, native_agent_id,
+       native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at
+FROM runtime_events
+WHERE organization_id = $1 AND session_id = $2 AND event_id = $3`, orgID, sessionID, eventID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return runtime.StoredEvent{}, runtime.ErrNotFound
+	}
+	return event, err
+}
+
+// SessionEventsAfter returns events strictly after the given timeline cursor.
+func (s *Store) SessionEventsAfter(ctx context.Context, orgID, sessionID string, afterObservedAt time.Time, afterSequence int64, limit int) ([]runtime.StoredEvent, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	var observedAt any
+	if afterObservedAt.IsZero() {
+		observedAt = time.Unix(0, 0).UTC()
+	} else {
+		observedAt = afterObservedAt
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
+       native_event_name, native_schema_version, session_run_id, native_agent_id,
+       native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at
+FROM runtime_events
+WHERE organization_id = $1 AND session_id = $2
+  AND (observed_at, sequence) > ($3, $4)
+ORDER BY observed_at ASC, sequence ASC
+LIMIT $5`, orgID, sessionID, observedAt, afterSequence, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []runtime.StoredEvent
+	for rows.Next() {
+		event, err := scanStoredEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, event)
+	}
+	return out, rows.Err()
+}
+
+func scanStoredEvent(row rowScanner) (runtime.StoredEvent, error) {
+	var e runtime.StoredEvent
+	var normalized, payload, coverage []byte
+	if err := row.Scan(
+		&e.EventID, &e.Sequence, &e.AgentProduct, &e.ProductVersion, &e.AdapterVersion,
+		&e.Surface, &e.NativeEventName, &e.NativeSchemaVersion, &e.SessionRunID,
+		&e.NativeAgentID, &e.NativeToolID, &coverage, &normalized, &payload, &e.ObservedAt,
+	); err != nil {
+		return runtime.StoredEvent{}, err
+	}
+	e.Normalized = normalized
+	e.NativePayload = payload
+	e.FieldCoverage = coverage
+	return e, nil
 }
 
 func (s *Store) SessionDecisions(ctx context.Context, orgID, sessionID string) ([]runtime.Decision, error) {

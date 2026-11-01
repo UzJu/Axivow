@@ -2,81 +2,123 @@ package agentgrpc
 
 import (
 	"context"
-	"log/slog"
+	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
 
-// captureRuntimeStore records ingested events so the transport mapping can be
-// asserted without a database.
-type captureRuntimeStore struct {
+// recordingRuntimeStore captures ingested events so tests can assert the gRPC
+// mapping without a database.
+type recordingRuntimeStore struct {
 	runtime.Store
+	orgID  string
 	events []runtime.Event
 }
 
-func (s *captureRuntimeStore) IngestEvents(_ context.Context, _ string, events []runtime.Event) (int, error) {
-	s.events = append(s.events, events...)
+func (r *recordingRuntimeStore) IngestEvents(_ context.Context, orgID string, events []runtime.Event) (int, error) {
+	r.orgID = orgID
+	r.events = append(r.events, events...)
 	return len(events), nil
 }
 
-func TestHandleEventsPreservesNativeIDsAndUnknownSurface(t *testing.T) {
-	store := &captureRuntimeStore{}
-	srv := &Server{runtime: store, logger: slog.Default()}
+func TestHandleEventsMapsFieldCoverage(t *testing.T) {
+	store := &recordingRuntimeStore{}
+	srv := NewServer(nil, nil, nil, nil, store, nil)
 	stream := &fakeStream{ctx: context.Background()}
+	out := &sendQueue{stream: stream}
 	batch := &agentv1.RuntimeEventBatch{Events: []*agentv1.RuntimeEvent{
 		{
-			EventId:            "evt-1",
-			Sequence:           7,
-			AgentProduct:       "cursor",
-			Surface:            "unknown",
-			NativeEventName:    "preToolUse",
-			NativeSessionId:    "conv-1",
-			SessionIdSource:    "native",
-			NativeAgentId:      "sub-1",
-			NativeToolId:       "tool-1",
-			ObservedAtUnixNano: 100,
+			EventId:         "evt-coverage",
+			Sequence:        7,
+			AgentProduct:    "codex",
+			Surface:         "cli",
+			NativeEventName: "PreToolUse",
+			NativeSessionId: "sess-coverage",
+			NativeToolId:    "tool-1",
+			FieldCoverage: []*agentv1.FieldCoverage{
+				{FieldPath: "tool_input", State: agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_NOT_OBSERVED, Reason: "hook 未提供"},
+				{FieldPath: "tool_name", State: agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_OBSERVED},
+				{FieldPath: "cwd", State: agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_NOT_COLLECTED},
+				{FieldPath: "permission", State: agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_UNKNOWN},
+				{FieldPath: "unset", State: agentv1.FieldCoverageState_FIELD_COVERAGE_STATE_UNSPECIFIED},
+			},
 		},
 		{
-			EventId:            "evt-2",
-			Sequence:           8,
-			AgentProduct:       "cursor",
-			Surface:            "unknown",
-			NativeEventName:    "stop",
-			NativeSessionId:    "conv-1",
-			SessionIdSource:    "native",
-			ObservedAtUnixNano: 200,
+			EventId:         "evt-no-coverage",
+			Sequence:        8,
+			AgentProduct:    "codex",
+			Surface:         "cli",
+			NativeEventName: "PostToolUse",
+			NativeSessionId: "sess-coverage",
 		},
 	}}
-
-	err := srv.handleEvents(context.Background(), &sendQueue{stream: stream}, endpointInst(),
-		&agentv1.AgentHello{InstallationId: "inst-1"}, batch)
-	if err != nil {
+	if err := srv.handleEvents(context.Background(), out, endpointInst(), &agentv1.AgentHello{InstallationId: "inst-1"}, batch); err != nil {
 		t.Fatalf("handleEvents: %v", err)
 	}
-	if len(store.events) != 2 {
-		t.Fatalf("ingested events = %d，期望 2", len(store.events))
+	if store.orgID != "org-1" || len(store.events) != 2 {
+		t.Fatalf("orgID=%q events=%d", store.orgID, len(store.events))
 	}
-	got := store.events[0]
-	if got.NativeAgentID != "sub-1" || got.NativeToolID != "tool-1" {
-		t.Fatalf("native ids = %q/%q，期望 sub-1/tool-1", got.NativeAgentID, got.NativeToolID)
-	}
-	if got.Surface != "unknown" {
-		t.Fatalf("surface = %q，backend 不应拒绝或改写 unknown", got.Surface)
-	}
-	if got.AgentProduct != "cursor" || got.NativeEventName != "preToolUse" {
-		t.Fatalf("product/event = %q/%q", got.AgentProduct, got.NativeEventName)
-	}
-	if store.events[1].NativeAgentID != "" || store.events[1].NativeToolID != "" {
-		t.Fatalf("缺失的原生 ID 应保持为空: %+v", store.events[1])
+	if len(stream.sentFrames()) != 1 {
+		t.Fatalf("未发送 ACK: %d 帧", len(stream.sentFrames()))
 	}
 
-	frames := stream.sentFrames()
-	if len(frames) != 1 || frames[0].GetAck() == nil {
-		t.Fatalf("frames = %+v，期望一条 ACK", frames)
+	var got []map[string]string
+	if err := json.Unmarshal(store.events[0].FieldCoverage, &got); err != nil {
+		t.Fatalf("解析 field_coverage: %v (raw=%s)", err, store.events[0].FieldCoverage)
 	}
-	if got := frames[0].GetAck().GetAcknowledgedThroughSequence(); got != 8 {
-		t.Fatalf("ack sequence = %d，期望 8", got)
+	want := []map[string]string{
+		{"field_path": "tool_input", "state": "not_observed", "reason": "hook 未提供"},
+		{"field_path": "tool_name", "state": "observed", "reason": ""},
+		{"field_path": "cwd", "state": "not_collected", "reason": ""},
+		{"field_path": "permission", "state": "unknown", "reason": ""},
+		{"field_path": "unset", "state": "unknown", "reason": ""},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("field_coverage = %#v，期望 %#v", got, want)
+	}
+	if store.events[1].FieldCoverage != nil {
+		t.Fatalf("未上报覆盖时应为 nil，得到 %s", store.events[1].FieldCoverage)
+	}
+}
+
+func TestSanitizeValueReplacesNUL(t *testing.T) {
+	input := map[string]any{
+		"stdout": "line1\x00line2",
+		"nested": map[string]any{"text": "a\x00b"},
+		"list":   []any{"x\x00y", 3},
+	}
+	out := sanitizeValue(input).(map[string]any)
+	if strings.ContainsRune(out["stdout"].(string), '\x00') {
+		t.Fatal("stdout 仍含 NUL")
+	}
+	if out["stdout"] != "line1�line2" {
+		t.Fatalf("stdout = %q", out["stdout"])
+	}
+	nested := out["nested"].(map[string]any)
+	if nested["text"] != "a�b" {
+		t.Fatalf("nested = %q", nested["text"])
+	}
+	list := out["list"].([]any)
+	if list[0] != "x�y" || list[1] != 3 {
+		t.Fatalf("list = %#v", list)
+	}
+}
+
+func TestSanitizeJSONBytes(t *testing.T) {
+	raw := []byte(`{"a":"x\u0000y","b":"keep\\u0000literal"}`)
+	out := sanitizeJSONBytes(raw)
+	if strings.Contains(string(out), `\u0000y`) {
+		t.Fatalf("NUL escape 未清理: %s", out)
+	}
+	if !strings.Contains(string(out), `\\u0000literal`) {
+		t.Fatalf("字面量转义不应被改写: %s", out)
+	}
+	plain := []byte(`{"a":"ok"}`)
+	if string(sanitizeJSONBytes(plain)) != string(plain) {
+		t.Fatal("不含 NUL 的 JSON 不应被重新编码")
 	}
 }

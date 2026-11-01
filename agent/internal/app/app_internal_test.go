@@ -11,6 +11,8 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
+	"github.com/UzJu/Axivow/agent/internal/platform"
+	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 // productStubAdapter returns one deterministic asset and capability per product.
@@ -137,6 +139,26 @@ func TestEventSpoolPathsIncludesGlob(t *testing.T) {
 	}
 	if !found[own] || !found[userEvents] {
 		t.Fatalf("eventSpoolPaths 未包含全部文件: %v", paths)
+	}
+}
+
+func TestClaudeProcessMatcher(t *testing.T) {
+	match := ProcessMatcherFor(agentruntime.ProductClaudeCode)
+	cases := []struct {
+		name string
+		proc platform.Process
+		want bool
+	}{
+		{"executable", platform.Process{Executable: "/usr/local/bin/claude"}, true},
+		{"name fallback", platform.Process{Name: "claude.exe"}, true},
+		{"agent itself", platform.Process{Executable: "/opt/axivow/axivow-agent"}, false},
+		{"unrelated", platform.Process{Executable: "/usr/bin/python3"}, false},
+		{"empty", platform.Process{}, false},
+	}
+	for _, c := range cases {
+		if got := match(c.proc); got != c.want {
+			t.Fatalf("%s: matcher=%v, want %v", c.name, got, c.want)
+		}
 	}
 }
 

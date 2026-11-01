@@ -2,16 +2,50 @@ package runtime
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/UzJu/Axivow/agent/internal/platform"
 )
 
+// fakeProcessEnumeration replaces the probe with a synthetic process table and
+// returns a counter of how often it was called.
+func fakeProcessEnumeration(t *testing.T, procs []platform.Process) *int {
+	t.Helper()
+	calls := new(int)
+	prev := enumerateSessionProcesses
+	enumerateSessionProcesses = func() ([]platform.Process, error) {
+		*calls = *calls + 1
+		return procs, nil
+	}
+	t.Cleanup(func() { enumerateSessionProcesses = prev })
+	return calls
+}
+
+func fakeProcessEnumerationError(t *testing.T) *int {
+	t.Helper()
+	calls := new(int)
+	prev := enumerateSessionProcesses
+	enumerateSessionProcesses = func() ([]platform.Process, error) {
+		*calls = *calls + 1
+		return nil, errors.New("探针不可用")
+	}
+	t.Cleanup(func() { enumerateSessionProcesses = prev })
+	return calls
+}
+
+func testProc(pid, ppid int, name string) platform.Process {
+	return platform.Process{PID: pid, PPID: ppid, Name: name, Executable: "/usr/local/bin/" + name}
+}
+
 func TestRecordAndLoadSessionPID(t *testing.T) {
+	fakeProcessEnumeration(t, nil)
 	dir := t.TempDir()
 	spool := filepath.Join(dir, "events.jsonl")
-	if err := RecordSessionPID(spool, "sess-1", "cursor", 4242); err != nil {
+	if err := RecordSessionPID(spool, "sess-1", ProductCodex, 4242, PIDKindHook); err != nil {
 		t.Fatalf("RecordSessionPID: %v", err)
 	}
 	rec, err := LoadSessionPID(dir, "sess-1")
@@ -21,8 +55,11 @@ func TestRecordAndLoadSessionPID(t *testing.T) {
 	if rec.PID != 4242 || rec.SessionID != "sess-1" {
 		t.Fatalf("record = %+v", rec)
 	}
-	if rec.Product != "cursor" {
-		t.Fatalf("product = %q, want cursor", rec.Product)
+	if rec.Product != ProductCodex || rec.PIDKind != PIDKindHook {
+		t.Fatalf("产品/进程类型未持久化: %+v", rec)
+	}
+	if rec.EffectiveProduct() != ProductCodex || rec.EffectivePIDKind() != PIDKindHook {
+		t.Fatalf("Effective* 与记录不一致: %+v", rec)
 	}
 	if time.Since(rec.ObservedAt) > time.Minute {
 		t.Fatalf("observed_at 过旧: %v", rec.ObservedAt)
@@ -32,33 +69,35 @@ func TestRecordAndLoadSessionPID(t *testing.T) {
 	}
 }
 
-func TestRecordSessionPIDDefaultsToClaudeCode(t *testing.T) {
+func TestRecordSessionPIDDefaultsProductAndKind(t *testing.T) {
+	fakeProcessEnumeration(t, nil)
 	dir := t.TempDir()
 	spool := filepath.Join(dir, "events.jsonl")
-	if err := RecordSessionPID(spool, "sess-1", "  ", 4242); err != nil {
+	if err := RecordSessionPID(spool, "sess-1", "", 4242, ""); err != nil {
 		t.Fatalf("RecordSessionPID: %v", err)
 	}
 	rec, err := LoadSessionPID(dir, "sess-1")
 	if err != nil {
 		t.Fatalf("LoadSessionPID: %v", err)
 	}
-	if rec.Product != DefaultSessionProduct {
-		t.Fatalf("product = %q, want %q", rec.Product, DefaultSessionProduct)
+	if rec.Product != ProductClaudeCode || rec.PIDKind != PIDKindHook {
+		t.Fatalf("空产品/类型应按 claude-code/hook 落盘: %+v", rec)
 	}
 }
 
-func TestLoadSessionPIDBackfillsLegacyProduct(t *testing.T) {
+func TestLoadSessionPIDLegacyRecordDefaults(t *testing.T) {
 	dir := t.TempDir()
 	sessions := filepath.Join(dir, "sessions")
 	if err := os.MkdirAll(sessions, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// 历史记录没有 product 字段。
-	data, _ := json.Marshal(struct {
-		SessionID  string    `json:"session_id"`
-		PID        int       `json:"pid"`
-		ObservedAt time.Time `json:"observed_at"`
-	}{SessionID: "sess-1", PID: 4242, ObservedAt: time.Now()})
+	// Task 8 之前写入的记录只有 session_id/pid/observed_at。
+	legacy := map[string]any{
+		"session_id":  "sess-1",
+		"pid":         4242,
+		"observed_at": time.Now().UTC(),
+	}
+	data, _ := json.Marshal(legacy)
 	path := filepath.Join(sessions, sessionFileName("sess-1"))
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
@@ -67,8 +106,11 @@ func TestLoadSessionPIDBackfillsLegacyProduct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSessionPID: %v", err)
 	}
-	if rec.Product != "claude-code" {
-		t.Fatalf("product = %q, want claude-code", rec.Product)
+	if rec.EffectiveProduct() != ProductClaudeCode {
+		t.Fatalf("历史记录应按 claude-code 兼容: %q", rec.EffectiveProduct())
+	}
+	if rec.EffectivePIDKind() != PIDKindHook {
+		t.Fatalf("历史记录应按 hook 兼容: %q", rec.EffectivePIDKind())
 	}
 }
 
@@ -85,5 +127,195 @@ func TestLoadSessionPIDRejectsMismatchedSession(t *testing.T) {
 	}
 	if _, err := LoadSessionPID(dir, "sess-1"); err == nil {
 		t.Fatal("内容与会话不匹配时应拒绝")
+	}
+}
+
+func TestRecordSessionPIDStoresResolvedClient(t *testing.T) {
+	fakeProcessEnumeration(t, []platform.Process{
+		testProc(4200, 4190, "axivow-agent"), // hook
+		testProc(4190, 4180, "sh"),
+		testProc(4180, 4170, "codex"), // 客户端祖先
+	})
+	dir := t.TempDir()
+	spool := filepath.Join(dir, "events.jsonl")
+	if err := RecordSessionPID(spool, "sess-1", ProductCodex, 4200, PIDKindHook); err != nil {
+		t.Fatalf("RecordSessionPID: %v", err)
+	}
+	rec, err := LoadSessionPID(dir, "sess-1")
+	if err != nil {
+		t.Fatalf("LoadSessionPID: %v", err)
+	}
+	if rec.PID != 4180 {
+		t.Fatalf("pid = %d，期望记录解析出的客户端 4180", rec.PID)
+	}
+	if rec.PIDKind != PIDKindClient {
+		t.Fatalf("pid_kind = %q，期望 client", rec.PIDKind)
+	}
+	if rec.Product != ProductCodex {
+		t.Fatalf("product = %q", rec.Product)
+	}
+}
+
+func TestRecordSessionPIDKeepsHookWhenNoClientAncestor(t *testing.T) {
+	fakeProcessEnumeration(t, []platform.Process{
+		testProc(4200, 4190, "axivow-agent"),
+		testProc(4190, 1, "sh"),
+	})
+	dir := t.TempDir()
+	spool := filepath.Join(dir, "events.jsonl")
+	if err := RecordSessionPID(spool, "sess-1", ProductCodex, 4200, PIDKindHook); err != nil {
+		t.Fatalf("RecordSessionPID: %v", err)
+	}
+	rec, err := LoadSessionPID(dir, "sess-1")
+	if err != nil {
+		t.Fatalf("LoadSessionPID: %v", err)
+	}
+	if rec.PID != 4200 || rec.PIDKind != PIDKindHook {
+		t.Fatalf("未找到客户端祖先时应保留 hook 记录: %+v", rec)
+	}
+}
+
+func TestRecordSessionPIDFallsBackWhenEnumerationFails(t *testing.T) {
+	fakeProcessEnumerationError(t)
+	dir := t.TempDir()
+	spool := filepath.Join(dir, "events.jsonl")
+	if err := RecordSessionPID(spool, "sess-1", ProductCodex, 4200, PIDKindHook); err != nil {
+		t.Fatalf("RecordSessionPID: %v", err)
+	}
+	rec, err := LoadSessionPID(dir, "sess-1")
+	if err != nil {
+		t.Fatalf("LoadSessionPID: %v", err)
+	}
+	if rec.PID != 4200 || rec.PIDKind != PIDKindHook {
+		t.Fatalf("探针失败时应回退为 hook 记录: %+v", rec)
+	}
+}
+
+func TestRecordSessionPIDReusesFreshClientRecord(t *testing.T) {
+	calls := fakeProcessEnumeration(t, []platform.Process{
+		testProc(4200, 4190, "axivow-agent"),
+		testProc(4190, 4180, "sh"),
+		testProc(4180, 4170, "codex"),
+	})
+	dir := t.TempDir()
+	spool := filepath.Join(dir, "events.jsonl")
+	if err := RecordSessionPID(spool, "sess-1", ProductCodex, 4200, PIDKindHook); err != nil {
+		t.Fatalf("RecordSessionPID: %v", err)
+	}
+	if *calls != 1 {
+		t.Fatalf("首次记录应枚举一次，实际 %d 次", *calls)
+	}
+	// 后续 hook 进程 PID 不同，但同一会话已有新鲜 client 记录。
+	if err := RecordSessionPID(spool, "sess-1", ProductCodex, 4300, PIDKindHook); err != nil {
+		t.Fatalf("RecordSessionPID: %v", err)
+	}
+	if *calls != 1 {
+		t.Fatalf("已有新鲜 client 记录时不应重复枚举，实际 %d 次", *calls)
+	}
+	rec, err := LoadSessionPID(dir, "sess-1")
+	if err != nil {
+		t.Fatalf("LoadSessionPID: %v", err)
+	}
+	if rec.PID != 4180 || rec.PIDKind != PIDKindClient {
+		t.Fatalf("新鲜 client 记录不应被覆盖: %+v", rec)
+	}
+}
+
+func TestRecordSessionPIDExplicitClientKindSkipsEnumeration(t *testing.T) {
+	calls := fakeProcessEnumeration(t, []platform.Process{
+		testProc(4180, 4170, "codex"),
+	})
+	dir := t.TempDir()
+	spool := filepath.Join(dir, "events.jsonl")
+	if err := RecordSessionPID(spool, "sess-1", ProductCodex, 4180, PIDKindClient); err != nil {
+		t.Fatalf("RecordSessionPID: %v", err)
+	}
+	if *calls != 0 {
+		t.Fatalf("已解析的 client 记录不应枚举进程表，实际 %d 次", *calls)
+	}
+	rec, err := LoadSessionPID(dir, "sess-1")
+	if err != nil {
+		t.Fatalf("LoadSessionPID: %v", err)
+	}
+	if rec.PID != 4180 || rec.PIDKind != PIDKindClient {
+		t.Fatalf("record = %+v", rec)
+	}
+}
+
+func TestRecordSessionPIDNegativeCacheSkipsEnumeration(t *testing.T) {
+	calls := fakeProcessEnumeration(t, []platform.Process{
+		testProc(4200, 4190, "axivow-agent"),
+		testProc(4190, 1, "sh"),
+	})
+	dir := t.TempDir()
+	spool := filepath.Join(dir, "events.jsonl")
+	if err := RecordSessionPID(spool, "sess-1", ProductCodex, 4200, PIDKindHook); err != nil {
+		t.Fatalf("RecordSessionPID: %v", err)
+	}
+	if *calls != 1 {
+		t.Fatalf("首次记录应枚举一次，实际 %d 次", *calls)
+	}
+	rec, err := LoadSessionPID(dir, "sess-1")
+	if err != nil {
+		t.Fatalf("LoadSessionPID: %v", err)
+	}
+	if rec.LastResolveFailedAt == nil {
+		t.Fatal("解析失败应记录 last_resolve_failed_at")
+	}
+	// 同一会话的后续 hook 进程换了 PID，但负缓存仍在有效期内。
+	if err := RecordSessionPID(spool, "sess-1", ProductCodex, 4300, PIDKindHook); err != nil {
+		t.Fatalf("RecordSessionPID: %v", err)
+	}
+	if *calls != 1 {
+		t.Fatalf("负缓存有效期内不应重复枚举，实际 %d 次", *calls)
+	}
+	after, err := LoadSessionPID(dir, "sess-1")
+	if err != nil {
+		t.Fatalf("LoadSessionPID: %v", err)
+	}
+	if after.PID != 4200 || after.EffectivePIDKind() != PIDKindHook {
+		t.Fatalf("负缓存期间记录不应变化: %+v", after)
+	}
+}
+
+func TestRecordSessionPIDNegativeCacheExpires(t *testing.T) {
+	calls := fakeProcessEnumeration(t, []platform.Process{
+		testProc(4200, 4190, "axivow-agent"),
+		testProc(4190, 4180, "sh"),
+		testProc(4180, 4170, "codex"),
+	})
+	dir := t.TempDir()
+	sessions := filepath.Join(dir, "sessions")
+	if err := os.MkdirAll(sessions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-11 * time.Minute).UTC()
+	data, _ := json.Marshal(map[string]any{
+		"session_id":             "sess-1",
+		"product":                ProductCodex,
+		"pid":                    4200,
+		"pid_kind":               PIDKindHook,
+		"observed_at":            stale,
+		"last_resolve_failed_at": stale,
+	})
+	if err := os.WriteFile(filepath.Join(sessions, sessionFileName("sess-1")), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spool := filepath.Join(dir, "events.jsonl")
+	if err := RecordSessionPID(spool, "sess-1", ProductCodex, 4200, PIDKindHook); err != nil {
+		t.Fatalf("RecordSessionPID: %v", err)
+	}
+	if *calls != 1 {
+		t.Fatalf("负缓存过期后应重新枚举，实际 %d 次", *calls)
+	}
+	rec, err := LoadSessionPID(dir, "sess-1")
+	if err != nil {
+		t.Fatalf("LoadSessionPID: %v", err)
+	}
+	if rec.PID != 4180 || rec.EffectivePIDKind() != PIDKindClient {
+		t.Fatalf("过期后应重新解析出客户端: %+v", rec)
+	}
+	if rec.LastResolveFailedAt != nil {
+		t.Fatalf("解析成功后应清除 last_resolve_failed_at: %v", rec.LastResolveFailedAt)
 	}
 }

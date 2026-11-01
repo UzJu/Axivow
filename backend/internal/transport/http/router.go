@@ -127,6 +127,7 @@ func NewRouter(opts Options) http.Handler {
 	// 注册码仍是唯一秘密且只交互输入。
 	mux.Handle("GET /api/v1/install/agent.sh", s.requestID(http.HandlerFunc(s.handleInstallScript)))
 	mux.Handle("GET /api/v1/install/agent.ps1", s.requestID(http.HandlerFunc(s.handleInstallScriptPS1)))
+	mux.Handle("GET /api/v1/install/uninstall-agent.ps1", s.requestID(http.HandlerFunc(s.handleUninstallScriptPS1)))
 	mux.Handle("GET /api/v1/agent-releases", s.requestID(http.HandlerFunc(s.handleListAgentReleases)))
 	mux.Handle("GET /api/v1/agent-releases/{version}/{os}/{arch}", s.requestID(http.HandlerFunc(s.handleGetAgentRelease)))
 	// Agent-facing endpoints: enrollment is authenticated by the one-time code
@@ -162,7 +163,10 @@ func NewRouter(opts Options) http.Handler {
 
 	// Runtime sessions and control actions.
 	mux.Handle("GET /api/v1/sessions", s.wrap(s.handleListSessions, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sessions/tree", s.wrap(s.handleSessionTree, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/trace", s.wrap(s.handleGetSessionTrace, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sessions/{id}/events/{eventID}", s.wrap(s.handleGetSessionEvent, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sessions/{id}/stream", s.wrap(s.handleSessionStream, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/actions", s.wrap(s.handleListActions, identity.PermActionsIssue))
 	mux.Handle("POST /api/v1/actions/kill-switch", s.wrap(s.handleIssueKillSwitch, identity.PermActionsIssue))
 	mux.Handle("POST /api/v1/actions/{id}/recover", s.wrap(s.handleRecoverAction, identity.PermActionsRecover))

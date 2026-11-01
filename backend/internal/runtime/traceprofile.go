@@ -1,0 +1,503 @@
+package runtime
+
+// 角色常量描述 Profile 事件在 Trace 中的语义。Span 构建按角色分派，
+// 不依赖具体产品的原生事件名。
+const (
+	RoleSessionStart  = "session_start"
+	RoleSessionEnd    = "session_end"
+	RoleTurnStart     = "turn_start"
+	RoleTurnEnd       = "turn_end"
+	RoleToolStart     = "tool_start"
+	RoleToolEnd       = "tool_end"
+	RoleSubagentStart = "subagent_start"
+	RoleSubagentEnd   = "subagent_end"
+	RolePoint         = "point"
+	RoleDecision      = "decision"
+)
+
+// node kind 取值与 Span.Kind 对齐；point 事件只作为时间线上的锚点。
+const (
+	nodeKindSession  = "session"
+	nodeKindTurn     = "turn"
+	nodeKindTool     = "tool"
+	nodeKindSubagent = "subagent"
+	nodeKindPolicy   = "policy"
+	nodeKindEvent    = "event"
+)
+
+// PairingStrategy 描述某产品如何把开始/结束事件配对为区间。
+type PairingStrategy struct {
+	TurnBoundary    string `json:"turn_boundary"`
+	ToolPairing     string `json:"tool_pairing"`
+	SubagentPairing string `json:"subagent_pairing"`
+}
+
+// ProfileEvent 是 Profile 中一条已注册事件及其 Trace 语义。
+// PairWith 指向同一 Profile 内预期的配对结束事件；空表示无固定配对。
+type ProfileEvent struct {
+	Name      string `json:"name"`
+	Role      string `json:"role"`
+	PairWith  string `json:"pair_with,omitempty"`
+	NodeKind  string `json:"node_kind"`
+	EndStatus string `json:"end_status,omitempty"`
+}
+
+// TraceProfile 是某 Agent 产品的 Trace 事件语义集合。Verified 表示该
+// Profile 经过实际事件验证；Fidelity 描述可见事件的完整程度。
+type TraceProfile struct {
+	ID             string          `json:"profile_id"`
+	AgentProduct   string          `json:"agent_product"`
+	Family         string          `json:"family"`
+	Verified       bool            `json:"verified"`
+	Fidelity       string          `json:"fidelity"`
+	HookSurface    string          `json:"hook_surface,omitempty"`
+	ProfileVersion string          `json:"profile_version,omitempty"`
+	Pairing        PairingStrategy `json:"pairing"`
+	Events         []ProfileEvent  `json:"events"`
+}
+
+// ProfilesFor 返回某 Agent 产品的 Trace Profile。未知产品返回空切片，
+// 不推断其事件语义。
+func ProfilesFor(product string) []TraceProfile {
+	switch product {
+	case "claude-code":
+		return []TraceProfile{claudeCodeHookProfile(), claudeModsProfile()}
+	case "codex":
+		return []TraceProfile{codexHookProfile()}
+	case "qoder":
+		return []TraceProfile{qoderHookProfile("qoder")}
+	case "qoder-cn":
+		return []TraceProfile{qoderHookProfile("qoder-cn")}
+	case "openclaw":
+		return []TraceProfile{openclawHookProfile()}
+	case "workbuddy":
+		return []TraceProfile{workbuddyHookProfile()}
+	case "hermes":
+		return []TraceProfile{hermesHookProfile()}
+	case "cursor":
+		return []TraceProfile{cursorHookProfile()}
+	case "cline":
+		return []TraceProfile{clineHookProfile()}
+	case "kilocode":
+		return []TraceProfile{kilocodeHookProfile()}
+	case "pi":
+		return []TraceProfile{piHookProfile()}
+	}
+	return []TraceProfile{}
+}
+
+// LookupEvent 按 profile 顺序查找事件名，返回首个命中。
+func LookupEvent(profiles []TraceProfile, name string) (TraceProfile, ProfileEvent, bool) {
+	for _, profile := range profiles {
+		for _, event := range profile.Events {
+			if event.Name == name {
+				return profile, event, true
+			}
+		}
+	}
+	return TraceProfile{}, ProfileEvent{}, false
+}
+
+// HasEvent 报告 Profile 是否注册了该事件名。
+func HasEvent(profile TraceProfile, name string) bool {
+	for _, event := range profile.Events {
+		if event.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// claudeCodePointEvents 是 Claude Code 已注册但不构成区间的 Hook 事件。
+// 它们只作为时间线锚点，不生成 Span。
+var claudeCodePointEvents = []string{
+	"Setup",
+	"InstructionsLoaded",
+	"UserPromptExpansion",
+	"MessageDisplay",
+	"PermissionRequest",
+	"PostToolBatch",
+	"PermissionDenied",
+	"Notification",
+	"TaskCreated",
+	"TaskCompleted",
+	"TeammateIdle",
+	"ConfigChange",
+	"CwdChanged",
+	"DirectoryAdded",
+	"FileChanged",
+	"WorktreeCreate",
+	"WorktreeRemove",
+	"PreCompact",
+	"PostCompact",
+	"PreModelSwitch",
+	"PostModelSwitch",
+	"Elicitation",
+	"ElicitationResult",
+}
+
+func claudeCodeHookProfile() TraceProfile {
+	events := []ProfileEvent{
+		{Name: "SessionStart", Role: RoleSessionStart, PairWith: "SessionEnd", NodeKind: nodeKindSession},
+		{Name: "SessionEnd", Role: RoleSessionEnd, NodeKind: nodeKindSession},
+		{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn},
+		{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+		{Name: "StopFailure", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "error"},
+		{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
+		{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+		{Name: "PostToolUseFailure", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "error"},
+		{Name: "SubagentStart", Role: RoleSubagentStart, NodeKind: nodeKindSubagent},
+		{Name: "SubagentStop", Role: RoleSubagentEnd, NodeKind: nodeKindSubagent},
+		{Name: "AxivowPolicyDecision", Role: RoleDecision, NodeKind: nodeKindPolicy},
+	}
+	for _, name := range claudeCodePointEvents {
+		events = append(events, ProfileEvent{Name: name, Role: RolePoint, NodeKind: nodeKindEvent})
+	}
+	return TraceProfile{
+		ID:             "claude-code-hook",
+		AgentProduct:   "claude-code",
+		Family:         "hook",
+		Verified:       true,
+		Fidelity:       "L3",
+		HookSurface:    "cli",
+		ProfileVersion: "v1",
+		Pairing: PairingStrategy{
+			TurnBoundary:    "event_sequence",
+			ToolPairing:     "name_lifo",
+			SubagentPairing: "lifo",
+		},
+		Events: events,
+	}
+}
+
+func codexHookProfile() TraceProfile {
+	return TraceProfile{
+		ID:             "codex-hook",
+		AgentProduct:   "codex",
+		Family:         "hook",
+		Verified:       true,
+		Fidelity:       "L3",
+		HookSurface:    "cli",
+		ProfileVersion: "v1",
+		Pairing: PairingStrategy{
+			TurnBoundary:    "turn_id",
+			ToolPairing:     "native_id",
+			SubagentPairing: "agent_id",
+		},
+		Events: []ProfileEvent{
+			{Name: "SessionStart", Role: RoleSessionStart, PairWith: "SessionEnd", NodeKind: nodeKindSession},
+			{Name: "SessionEnd", Role: RoleSessionEnd, NodeKind: nodeKindSession},
+			{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn},
+			{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+			{Name: "Interrupt", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "interrupted"},
+			{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
+			{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "SubagentStart", Role: RoleSubagentStart, NodeKind: nodeKindSubagent},
+			{Name: "SubagentStop", Role: RoleSubagentEnd, NodeKind: nodeKindSubagent},
+			{Name: "PermissionRequest", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "PreCompact", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "PostCompact", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "AxivowPolicyDecision", Role: RoleDecision, NodeKind: nodeKindPolicy},
+		},
+	}
+}
+
+// qoderPointEvents 是 Qoder 已注册但不构成区间的 Hook 事件。
+var qoderPointEvents = []string{
+	"PermissionRequest",
+	"PermissionDenied",
+	"PreCompact",
+	"PostCompact",
+	"Notification",
+	"ConfigChange",
+	"InstructionsLoaded",
+	"CwdChanged",
+	"FileChanged",
+	"WorktreeCreate",
+	"WorktreeRemove",
+	"Elicitation",
+	"ElicitationResult",
+	"TaskCreated",
+	"TaskCompleted",
+	"TeammateIdle",
+	"Setup",
+}
+
+func qoderHookProfile(product string) TraceProfile {
+	events := []ProfileEvent{
+		{Name: "SessionStart", Role: RoleSessionStart, PairWith: "SessionEnd", NodeKind: nodeKindSession},
+		{Name: "SessionEnd", Role: RoleSessionEnd, NodeKind: nodeKindSession},
+		{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn},
+		{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+		{Name: "StopFailure", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "error"},
+		{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
+		{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+		{Name: "PostToolUseFailure", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "error"},
+		{Name: "SubagentStart", Role: RoleSubagentStart, NodeKind: nodeKindSubagent},
+		{Name: "SubagentStop", Role: RoleSubagentEnd, NodeKind: nodeKindSubagent},
+	}
+	for _, name := range qoderPointEvents {
+		events = append(events, ProfileEvent{Name: name, Role: RolePoint, NodeKind: nodeKindEvent})
+	}
+	return TraceProfile{
+		ID:             product + "-hook",
+		AgentProduct:   product,
+		Family:         "hook",
+		Verified:       false,
+		Fidelity:       "L3",
+		HookSurface:    "cli",
+		ProfileVersion: "v1",
+		Pairing: PairingStrategy{
+			TurnBoundary:    "event_sequence",
+			ToolPairing:     "name_lifo",
+			SubagentPairing: "lifo",
+		},
+		Events: events,
+	}
+}
+
+func openclawHookProfile() TraceProfile {
+	return TraceProfile{
+		ID:             "openclaw-hook",
+		AgentProduct:   "openclaw",
+		Family:         "hook",
+		Verified:       false,
+		Fidelity:       "L3",
+		HookSurface:    "cli",
+		ProfileVersion: "v1",
+		Pairing: PairingStrategy{
+			TurnBoundary:    "run_id",
+			ToolPairing:     "native_id",
+			SubagentPairing: "agent_id",
+		},
+		Events: []ProfileEvent{
+			{Name: "session_start", Role: RoleSessionStart, PairWith: "session_end", NodeKind: nodeKindSession},
+			{Name: "session_end", Role: RoleSessionEnd, NodeKind: nodeKindSession},
+			{Name: "before_agent_run", Role: RoleTurnStart, PairWith: "agent_end", NodeKind: nodeKindTurn},
+			{Name: "agent_end", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+			{Name: "before_tool_call", Role: RoleToolStart, PairWith: "after_tool_call", NodeKind: nodeKindTool},
+			{Name: "after_tool_call", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "subagent_spawned", Role: RoleSubagentStart, PairWith: "subagent_ended", NodeKind: nodeKindSubagent},
+			{Name: "subagent_ended", Role: RoleSubagentEnd, NodeKind: nodeKindSubagent},
+			{Name: "llm_input", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "llm_output", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "message_received", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "message_sent", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "before_compaction", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "after_compaction", Role: RolePoint, NodeKind: nodeKindEvent},
+		},
+	}
+}
+
+// workbuddyPointEvents 是 WorkBuddy 仅在能力表中出现、不构成区间的 Hook 事件。
+var workbuddyPointEvents = []string{
+	"PermissionRequest",
+	"PermissionDenied",
+	"Notification",
+	"PreCompact",
+	"PostCompact",
+	"TaskCreated",
+	"TaskCompleted",
+	"TeammateIdle",
+	"InstructionsLoaded",
+	"ConfigChange",
+	"FileChanged",
+	"CwdChanged",
+	"WorktreeCreate",
+	"WorktreeRemove",
+	"Elicitation",
+	"ElicitationResult",
+	"Setup",
+}
+
+func workbuddyHookProfile() TraceProfile {
+	events := []ProfileEvent{
+		{Name: "SessionStart", Role: RoleSessionStart, PairWith: "SessionEnd", NodeKind: nodeKindSession},
+		{Name: "SessionEnd", Role: RoleSessionEnd, NodeKind: nodeKindSession},
+		{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn},
+		{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+		{Name: "StopFailure", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "error"},
+		{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
+		{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+		{Name: "PostToolUseFailure", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "error"},
+		{Name: "SubagentStart", Role: RoleSubagentStart, NodeKind: nodeKindSubagent},
+		{Name: "SubagentStop", Role: RoleSubagentEnd, NodeKind: nodeKindSubagent},
+	}
+	for _, name := range workbuddyPointEvents {
+		events = append(events, ProfileEvent{Name: name, Role: RolePoint, NodeKind: nodeKindEvent})
+	}
+	return TraceProfile{
+		ID:             "workbuddy-hook",
+		AgentProduct:   "workbuddy",
+		Family:         "hook",
+		Verified:       false,
+		Fidelity:       "L3",
+		HookSurface:    "cli",
+		ProfileVersion: "v1",
+		Pairing: PairingStrategy{
+			TurnBoundary:    "generation_id",
+			ToolPairing:     "name_lifo",
+			SubagentPairing: "lifo",
+		},
+		Events: events,
+	}
+}
+
+func hermesHookProfile() TraceProfile {
+	return TraceProfile{
+		ID:             "hermes-hook",
+		AgentProduct:   "hermes",
+		Family:         "hook",
+		Verified:       false,
+		Fidelity:       "L3",
+		HookSurface:    "cli",
+		ProfileVersion: "v1",
+		Pairing: PairingStrategy{
+			TurnBoundary:    "turn_id",
+			ToolPairing:     "native_id",
+			SubagentPairing: "agent_id",
+		},
+		Events: []ProfileEvent{
+			{Name: "on_session_start", Role: RoleSessionStart, PairWith: "on_session_finalize", NodeKind: nodeKindSession},
+			{Name: "on_session_finalize", Role: RoleSessionEnd, NodeKind: nodeKindSession},
+			{Name: "pre_llm_call", Role: RoleTurnStart, PairWith: "post_llm_call", NodeKind: nodeKindTurn},
+			{Name: "post_llm_call", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+			{Name: "pre_tool_call", Role: RoleToolStart, PairWith: "post_tool_call", NodeKind: nodeKindTool},
+			{Name: "post_tool_call", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "subagent_start", Role: RoleSubagentStart, NodeKind: nodeKindSubagent},
+			{Name: "subagent_stop", Role: RoleSubagentEnd, NodeKind: nodeKindSubagent},
+			{Name: "pre_verify", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "on_session_end", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "on_session_reset", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "post_compaction", Role: RolePoint, NodeKind: nodeKindEvent},
+		},
+	}
+}
+
+func cursorHookProfile() TraceProfile {
+	return TraceProfile{
+		ID:             "cursor-hook",
+		AgentProduct:   "cursor",
+		Family:         "hook",
+		Verified:       false,
+		Fidelity:       "L3",
+		HookSurface:    "cli",
+		ProfileVersion: "v1",
+		Pairing: PairingStrategy{
+			TurnBoundary:    "generation_id",
+			ToolPairing:     "native_id",
+			SubagentPairing: "agent_id",
+		},
+		Events: []ProfileEvent{
+			{Name: "sessionStart", Role: RoleSessionStart, PairWith: "sessionEnd", NodeKind: nodeKindSession},
+			{Name: "sessionEnd", Role: RoleSessionEnd, NodeKind: nodeKindSession},
+			{Name: "beforeSubmitPrompt", Role: RoleTurnStart, PairWith: "stop", NodeKind: nodeKindTurn},
+			{Name: "stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+			{Name: "preToolUse", Role: RoleToolStart, PairWith: "postToolUse", NodeKind: nodeKindTool},
+			{Name: "postToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "postToolUseFailure", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "error"},
+			{Name: "subagentStart", Role: RoleSubagentStart, NodeKind: nodeKindSubagent},
+			{Name: "subagentStop", Role: RoleSubagentEnd, NodeKind: nodeKindSubagent},
+			{Name: "beforeShellExecution", Role: RoleToolStart, PairWith: "afterShellExecution", NodeKind: nodeKindTool},
+			{Name: "afterShellExecution", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "beforeMCPExecution", Role: RoleToolStart, PairWith: "afterMCPExecution", NodeKind: nodeKindTool},
+			{Name: "afterMCPExecution", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "beforeReadFile", Role: RoleToolStart, PairWith: "afterFileEdit", NodeKind: nodeKindTool},
+			{Name: "afterFileEdit", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "preCompact", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "workspaceOpen", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "afterAgentResponse", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "afterAgentThought", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "beforeTabFileRead", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "afterTabFileEdit", Role: RolePoint, NodeKind: nodeKindEvent},
+		},
+	}
+}
+
+func clineHookProfile() TraceProfile {
+	return TraceProfile{
+		ID:             "cline-hook",
+		AgentProduct:   "cline",
+		Family:         "hook",
+		Verified:       false,
+		Fidelity:       "L2",
+		HookSurface:    "cli",
+		ProfileVersion: "v1",
+		Pairing: PairingStrategy{
+			TurnBoundary:    "event_sequence",
+			ToolPairing:     "none",
+			SubagentPairing: "none",
+		},
+		Events: []ProfileEvent{
+			{Name: "TaskStart", Role: RoleTurnStart, PairWith: "TaskComplete", NodeKind: nodeKindTurn},
+			{Name: "TaskComplete", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+			{Name: "TaskCancel", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "interrupted"},
+			{Name: "UserPromptSubmit", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
+			{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "TaskResume", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "Notification", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "PreCompact", Role: RolePoint, NodeKind: nodeKindEvent},
+		},
+	}
+}
+
+func kilocodeHookProfile() TraceProfile {
+	return TraceProfile{
+		ID:             "kilocode-hook",
+		AgentProduct:   "kilocode",
+		Family:         "hook",
+		Verified:       false,
+		Fidelity:       "L2",
+		HookSurface:    "cli",
+		ProfileVersion: "v1",
+		Pairing: PairingStrategy{
+			TurnBoundary:    "event_sequence",
+			ToolPairing:     "native_id",
+			SubagentPairing: "none",
+		},
+		Events: []ProfileEvent{
+			{Name: "event.session.created", Role: RoleSessionStart, NodeKind: nodeKindSession},
+			{Name: "tool.execute.before", Role: RoleToolStart, PairWith: "tool.execute.after", NodeKind: nodeKindTool},
+			{Name: "tool.execute.after", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "chat.message", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "command.execute.before", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "event.session.compacted", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "event.session.error", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "event.permission.asked", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "event.permission.replied", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "plugin.loaded", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "event.file.edited", Role: RolePoint, NodeKind: nodeKindEvent},
+		},
+	}
+}
+
+func piHookProfile() TraceProfile {
+	return TraceProfile{
+		ID:             "pi-hook",
+		AgentProduct:   "pi",
+		Family:         "hook",
+		Verified:       false,
+		Fidelity:       "L3",
+		HookSurface:    "cli",
+		ProfileVersion: "v1",
+		Pairing: PairingStrategy{
+			TurnBoundary:    "event_sequence",
+			ToolPairing:     "native_id",
+			SubagentPairing: "none",
+		},
+		Events: []ProfileEvent{
+			{Name: "session_start", Role: RoleSessionStart, PairWith: "session_shutdown", NodeKind: nodeKindSession},
+			{Name: "session_shutdown", Role: RoleSessionEnd, NodeKind: nodeKindSession},
+			{Name: "turn_start", Role: RoleTurnStart, PairWith: "turn_end", NodeKind: nodeKindTurn},
+			{Name: "turn_end", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+			{Name: "tool_call", Role: RoleToolStart, PairWith: "tool_result", NodeKind: nodeKindTool},
+			{Name: "tool_result", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "tool_execution_start", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "tool_execution_end", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "user_bash", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "model_select", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "input", Role: RolePoint, NodeKind: nodeKindEvent},
+		},
+	}
+}

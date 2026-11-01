@@ -16,13 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/UzJu/Axivow/agent/internal/procinspect"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
-
-// productPIDEnumerator 提供进程枚举器；测试可注入合成进程链，生产路径始终
-// 使用当前平台枚举器。
-var productPIDEnumerator = procinspect.DefaultEnumerator
 
 // 事件名与字段标记。Axivow 自有元数据字段以 _axivow_ 前缀命名，不进入契约
 // 字段集（KnownFieldNamesFor），也不冒充原生字段。
@@ -66,11 +61,8 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
 	coverage = truncateToolResponse(fields, coverage)
 	sessionID, sessionSource := sessionIdentity(e)
-	// 记录解析到的产品进程（而不是 Hook 进程自身），供按会话的 Kill Switch
-	// 按产品+PID 校验；未解析到时不写记录，会话级 kill 会明确报告无可终止进程。
-	if pid, ok := procinspect.ResolveProductPID(productID, os.Getpid(), productPIDEnumerator()); ok {
-		_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, pid)
-	}
+	// 记录产生事件的进程，供按会话的 Kill Switch 沿 PPID 解析真正的 Codex 客户端。
+	_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, os.Getpid(), runtime.PIDKindHook)
 
 	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), raw)
 	if !ok {
@@ -95,7 +87,11 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		Coverage:        coverage,
 		ObservedAt:      now,
 	}
-	_ = runtime.AppendEventRecord(spoolPath, obs)
+	// 只有观测事件真正写入 spool 后才刷新运行状态；写入失败不产生“已收到
+	// 事件”的证据。状态文件缺失/损坏时刷新自身 fail-open。
+	if err := runtime.AppendEventRecord(spoolPath, obs); err == nil {
+		refreshRuntimeHookEvent()
+	}
 	if d.RuleID == "" {
 		return
 	}

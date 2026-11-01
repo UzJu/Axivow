@@ -1,0 +1,27 @@
+{
+  "schema": "axivow.kilocode.plugin/v1",
+  "event": "event.session.error",
+  "session_id": "ses_01J9KILO7Q4M2V8R5T3W6X9Y0Z",
+  "cwd": "/workspace/acme-api",
+  "surface": "cli",
+  "plugin_version": "7.8.18",
+  "observed_at": "2026-10-31T00:00:08Z",
+  "diagnostics": {
+    "observe_dropped": 0,
+    "fallback_failures": 0
+  },
+  "error": {
+    "name": "ProviderAuthError",
+    "statusCode": 401,
+    "retryable": false,
+    "response": {
+      "headers": {
+        "authorization": "Bearer sk-test-FAKE-ERROR-000000000000"
+      },
+      "body": "{\"error\":\"invalid api key sk-test-FAKE-ERROR-000000000000\"}"
+    }
+  },
+  "properties": {
+    "type": "session.error"
+  }
+}

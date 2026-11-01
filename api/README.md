@@ -22,7 +22,7 @@ Agent 接入协议面向多个产品 adapter，不与 Claude Code 事件 schema 
 | Runtime 事件 Schema | `events/v1/runtime-event.schema.json` | 共享事件信封，统一 `agent_product`/`adapter_version`/`surface`/原生事件名与 `observed/not_observed/not_collected/unknown` 覆盖语义 |
 | 资产快照 Schema | `events/v1/asset-snapshot.schema.json` | 资产清单信封，统一 `asset_type`/`permission_state`/`content_state` 与 tombstone 语义 |
 
-生成物与实现状态：Protobuf Go 代码、OpenAPI 前端客户端生成物尚未生成；gRPC 服务与 Backend 领域实现由后续任务落地。跨进程字段或接口变更必须先更新以上契约源，再按所有权更新生成物与各模块实现。
+生成物与实现状态：Protobuf Go 代码已生成（`api/gen/agent/v1/`）；OpenAPI 前端客户端生成物尚未生成；gRPC 服务与 Backend 领域实现由后续任务落地。跨进程字段或接口变更必须先更新以上契约源，再按所有权更新生成物与各模块实现。
 
 验证命令（首个版本建立对比基准）：
 

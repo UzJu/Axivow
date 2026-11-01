@@ -63,3 +63,46 @@ integrations:
     fail_closed: false
     # false 时 preToolUse 脱敏不得输出 allow+updated_input，只能降级为 deny。
     redact_allow_updated_input: true
+  # 各 AI 产品接入安装开关。uninstall 不受 enabled 影响，始终清理自有条目。
+  codex:
+    # 为 false 时跳过 Codex hooks.json 安装（已有安装不会被自动移除）。
+    enabled: true
+    # hooks.json 中普通事件的 handler 超时（秒，1–120）。
+    hook_timeout_seconds: 10
+    # SessionEnd/Interrupt 使用短超时（秒，1–3；Codex 自身上限为 3）。
+    hook_timeout_short_seconds: 3
+  # Kilo Code：只安装全局 JS 插件（macOS/Linux ~/.config/kilo/plugin/axivow.js），
+  # 不修改 Kilo 自身配置。Windows 路径未验证，可用 plugin_dir 覆盖。
+  # 本块只通过本 YAML 配置，不得用环境变量覆盖；资产发现只哈希配置内容，不读取密钥。
+  kilocode:
+    # 为 false 时跳过 Kilo 插件安装（卸载始终清理 Axivow 自有插件与状态文件）。
+    enabled: true
+    # 插件目录覆盖（绝对路径）；空表示按平台默认解析。
+    plugin_dir: ""
+    # 可选：VS Code 内置 Kilo 二进制不在 PATH 时使用（绝对路径）。
+    binary_path: ""
+    # 同步 helper 超时（毫秒，200–5000）。
+    hook_timeout_ms: 1500
+    # CLI 回退超时（毫秒，500–10000）。
+    fallback_timeout_ms: 3000
+    # 观察事件节流（毫秒，0–60000；0 关闭节流，缺省 1000）。
+    observe_throttle_ms: 1000
+
+  openclaw:
+    # 桥接插件同步决策超时（秒）；范围 1–30。
+    hook_timeout_seconds: 5
+    # 观察类事件的最大并发子进程数；范围 1–64。
+    max_observe_inflight: 16
+  # Qoder CLI 国际版（qoder 产品 ID）：逐用户维护 ~/.qoder/settings.json。
+  qoder:
+    enabled: true
+    # 可选绝对路径；为空时按 QODER_CONFIG_DIR 或 <home>/.qoder 解析。
+    config_dir: ""
+    # settings.json 中 handler 的超时（秒，1–120）。
+    hook_timeout_seconds: 10
+  # Qoder CLI 国内版（qoder-cn 产品 ID）：逐用户维护 ~/.qoder-cn/settings.json。
+  qoder_cn:
+    enabled: true
+    # 可选绝对路径；为空时按 QODERCN_CONFIG_DIR 或 <home>/.qoder-cn 解析。
+    config_dir: ""
+    hook_timeout_seconds: 10

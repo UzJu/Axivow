@@ -45,7 +45,9 @@ for target in $TARGETS; do
     SIGNING_IDENTITY="${AXIVOW_SIGNING_IDENTITY:-release-key}"
   fi
   # Mods 源码包的稳定摘要，用于发布索引追溯（实际插件由二进制内嵌生成）。
-  mods_sha="$(cd "$ROOT" && find agent/mods/claude-code -type f -print0 | sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}')"
+  # 固定目录顺序：claude-code 后 kilocode；每个目录内按路径排序后串接，
+  # 再对整串取 SHA-256，复用同一个 mods_bundle_sha256 字段。
+  mods_sha="$(cd "$ROOT" && for mods_dir in agent/mods/claude-code agent/mods/kilocode; do find "$mods_dir" -type f -print0 | sort -z | xargs -0 shasum -a 256; done | shasum -a 256 | awk '{print $1}')"
 
   python3 - "$OUT_DIR" "$VERSION" "$os" "$arch" "$artifact" "$sum" "$SIGNING_IDENTITY" "$mods_sha" "$sig" <<'PY'
 import sys, os, yaml

@@ -380,8 +380,8 @@ spec:
 }
 
 func TestSyncEventRequiresExplicitProducts(t *testing.T) {
-	// PermissionRequest 只在 Codex 上可同步阻断；未限定 products 的策略适用于
-	// 所有已注册产品，因此必须拒绝，产品专属同步点要显式写 scope.products。
+	// PermissionRequest 只在 Codex 上可同步阻断且只被 Codex 声明；未限定 products
+	// 的策略只适用于声明该事件的产品，单一产品事件必须显式写 scope.products。
 	unscoped := `apiVersion: axivow/v1
 kind: RuntimePolicy
 spec:
@@ -399,10 +399,91 @@ spec:
 	if _, err := parsePolicy(t, scoped, "rev-1"); err != nil {
 		t.Fatalf("显式限定 products: [codex] 后应可解析: %v", err)
 	}
-	// 所有产品都验证过的同步点不受影响。
+	// Claude Code 与 Codex 共同声明且都验证过的同步点不受影响。
 	shared := strings.Replace(unscoped, "PermissionRequest", "PreToolUse", 1)
 	if _, err := parsePolicy(t, shared, "rev-1"); err != nil {
-		t.Fatalf("所有产品共有的同步控制点应可解析: %v", err)
+		t.Fatalf("Claude Code 与 Codex 共有的同步控制点应可解析: %v", err)
+	}
+}
+
+func TestParsePolicyYAMLAllowsKiloAfterRedact(t *testing.T) {
+	// Kilo 的 tool.execute.after 可原地改写 tool_response；字段白名单必须接受
+	// 该字段，真实执行仍由 redactableEventForScope 与 adapter 把关。
+	text := `apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: redact-kilo-tool-output
+spec:
+  mode: block
+  scope:
+    products: [kilocode]
+  rules:
+    - id: mask-tool-output
+      priority: 10
+      when:
+        event: tool.execute.after
+        field: tool_response
+        detector: secret.api_key
+      then:
+        action: redact
+        replacement: "[已脱敏]"
+`
+	p, err := parsePolicy(t, text, "rev-kilo")
+	if err != nil {
+		t.Fatalf("Kilo tool.execute.after 的 tool_response redact 不应被拒绝: %v", err)
+	}
+	if len(p.Products) != 1 || p.Products[0] != "kilocode" {
+		t.Fatalf("scope.products 应保留 [kilocode]，得到 %v", p.Products)
+	}
+	if len(p.Rules) != 1 || p.Rules[0].Field != "tool_response" || p.Rules[0].Event != "tool.execute.after" {
+		t.Fatalf("规则解析结果错误: %+v", p.Rules)
+	}
+}
+
+func TestParsePolicyYAMLAllowsToolResponseSubfields(t *testing.T) {
+	for _, field := range []string{"tool_input", "tool_input.args", "tool_response", "tool_response.content"} {
+		text := `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: block
+  scope:
+    products: [kilocode]
+  rules:
+    - id: mask-field
+      priority: 1
+      when: {event: tool.execute.before, field: ` + field + `, detector: secret.api_key}
+      then: {action: redact, replacement: "[已脱敏]"}
+`
+		if _, err := parsePolicy(t, text, "rev-kilo"); err != nil {
+			t.Fatalf("字段 %q 应允许 redact: %v", field, err)
+		}
+	}
+}
+
+func TestParsePolicyYAMLRejectsUnrelatedRedactField(t *testing.T) {
+	text := `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: block
+  scope:
+    products: [kilocode]
+  rules:
+    - id: mask-prompt
+      priority: 1
+      when:
+        event: tool.execute.after
+        field: prompt
+        detector: secret.api_key
+      then:
+        action: redact
+        replacement: "[已脱敏]"
+`
+	_, err := parsePolicy(t, text, "rev-kilo")
+	if err == nil {
+		t.Fatal("prompt 不是可重写的工具字段，redact 应被拒绝")
+	}
+	if !strings.Contains(err.Error(), "tool_input/tool_response") {
+		t.Fatalf("错误信息应说明允许的字段，得到: %v", err)
 	}
 }
 

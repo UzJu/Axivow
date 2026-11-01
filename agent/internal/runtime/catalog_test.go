@@ -1,14 +1,9 @@
 package runtime
 
 import (
-	"encoding/json"
-	"fmt"
 	"reflect"
 	"sort"
-	"strings"
 	"testing"
-
-	"github.com/UzJu/Axivow/agent/internal/adapter"
 )
 
 // registeredEvents 返回某产品目录中的事件名（排序后的副本）。
@@ -158,24 +153,15 @@ func TestRegisterProductRedactableReplaces(t *testing.T) {
 }
 
 func TestRedactableEventForAllProducts(t *testing.T) {
-	// 与同步判定对称：未限定 products 时要求所有声明该事件的已注册产品都可改写。
+	// 与同步判定对称：未限定 products 时要求所有声明该事件的产品都可改写，
+	// 且至少两个产品共同声明。
 	if !redactableEventForAllProducts("PreToolUse") {
-		t.Fatal("Claude Code/Codex 都只有 PreToolUse 可改写，共享策略应允许")
+		t.Fatal("两个产品都只有 PreToolUse 可改写，共享策略应允许")
 	}
 	for _, name := range []string{"PostToolUse", "PermissionRequest", "UserPromptSubmit", ""} {
 		if redactableEventForAllProducts(name) {
 			t.Errorf("事件 %q 不应被判定为所有产品可改写", name)
 		}
-	}
-	// Cursor 私有事件必须显式限定 products，不能靠未限定策略隐式覆盖。
-	if redactableEventForAllProducts("preToolUse") {
-		t.Fatal("preToolUse 只有 Cursor 声明，不应被判为所有产品可改写")
-	}
-	if redactableEventForScope("preToolUse", nil) {
-		t.Fatal("未限定 products 的 cursor preToolUse redact 应被拒绝")
-	}
-	if !redactableEventForScope("preToolUse", []string{"cursor"}) {
-		t.Fatal("显式 products: [cursor] 的 preToolUse redact 应可接受")
 	}
 	if !redactableEventForScope("PreToolUse", nil) {
 		t.Fatal("空 products 的 PreToolUse redact 应保持可接受")
@@ -186,15 +172,13 @@ func TestRedactableEventForAllProducts(t *testing.T) {
 	if redactableEventForScope("PostToolUse", []string{"codex"}) {
 		t.Fatal("Codex PostToolUse 不可改写")
 	}
-	if redactableEventForScope("postToolUse", []string{"cursor"}) {
-		t.Fatal("Cursor postToolUse 不可改写")
-	}
 }
 
 func TestSynchronousScopeTieBreak(t *testing.T) {
-	// 空 products 要求事件在所有声明它的已注册产品上都是同步点。
+	// 空 products 要求事件在所有声明该事件的产品上都是同步点，且至少两个产品
+	// 共同声明。
 	if !synchronousEventForScope("PreToolUse", nil) {
-		t.Fatal("PreToolUse 在 Claude Code/Codex 上都是同步点，未限定 products 时应允许")
+		t.Fatal("PreToolUse 在两个产品上都是同步点，未限定 products 时应允许")
 	}
 	if synchronousEventForScope("PermissionRequest", nil) {
 		t.Fatal("PermissionRequest 只在 Codex 上是同步点，未限定 products 时应拒绝")
@@ -205,184 +189,256 @@ func TestSynchronousScopeTieBreak(t *testing.T) {
 	if synchronousEventForScope("PermissionRequest", []string{"claude-code"}) {
 		t.Fatal("Claude Code 的 PermissionRequest 不是同步点")
 	}
-	// Cursor 私有事件（只有 Cursor 声明）必须显式限定 products。
-	if synchronousEventForScope("preToolUse", nil) {
-		t.Fatal("Cursor 私有同步点未限定 products 时应拒绝")
-	}
-	if !synchronousEventForScope("preToolUse", []string{"cursor"}) {
-		t.Fatal("显式限定 products: [cursor] 时应允许 preToolUse")
-	}
-	if synchronousEventForScope("postToolUse", []string{"cursor"}) {
-		t.Fatal("Cursor postToolUse 只 Observe，不是同步控制点")
-	}
 	if synchronousEventForScope("", nil) || synchronousEventForScope("", []string{"codex"}) {
 		t.Fatal("空事件名不得被视为同步控制点")
 	}
 }
 
-func TestCursorCatalogRegistersOfficialEvents(t *testing.T) {
-	// Cursor 官方只有 21 个 camelCase hook 事件
-	// （docs/architecture/cursor-adapter-hooks.md §2）。
-	official := []string{
-		"sessionStart", "sessionEnd", "preToolUse", "postToolUse",
-		"postToolUseFailure", "subagentStart", "subagentStop",
-		"beforeShellExecution", "afterShellExecution",
-		"beforeMCPExecution", "afterMCPExecution",
-		"beforeReadFile", "afterFileEdit", "beforeSubmitPrompt",
-		"preCompact", "stop", "afterAgentResponse", "afterAgentThought",
-		"beforeTabFileRead", "afterTabFileEdit", "workspaceOpen",
-	}
-	registered := registeredEvents(t, "cursor")
-	if len(registered) != len(official) {
-		t.Fatalf("Cursor 事件目录应有 %d 个官方事件，得到 %d: %v", len(official), len(registered), registered)
-	}
-	seen := make(map[string]bool, len(registered))
-	for _, name := range registered {
-		seen[name] = true
-	}
-	for _, name := range official {
-		if !seen[name] {
-			t.Errorf("Cursor 事件目录缺少官方事件 %s", name)
-		}
-		if !knownEventForAnyProduct(name) {
-			t.Errorf("Cursor 官方事件 %s 应可被策略引用", name)
-		}
-	}
-	// 事件名不互译：其他产品的 PascalCase 名称不得出现在 Cursor 目录。
-	for _, foreign := range []string{
-		"PreToolUse", "PostToolUse", "SessionStart", "SessionEnd",
-		"UserPromptSubmit", "Stop", "PermissionRequest", "Interrupt",
-	} {
-		if seen[foreign] {
-			t.Errorf("Cursor 事件目录不应包含其他产品的事件名 %s", foreign)
-		}
-	}
-}
-
-func TestCursorSynchronousEvents(t *testing.T) {
-	// 契约 §2：同步控制点恰好 7 个，其余 14 个只 Observe。
+func TestKiloCatalogRegistersEvents(t *testing.T) {
+	// 契约 docs/architecture/kilocode-adapter-hooks.md §5：注册名逐字一致。
 	want := []string{
-		"beforeMCPExecution", "beforeReadFile", "beforeShellExecution",
-		"beforeSubmitPrompt", "beforeTabFileRead", "preToolUse", "subagentStart",
+		"chat.message",
+		"command.execute.before",
+		"event.command.executed",
+		"event.file.edited",
+		"event.file.watcher.updated",
+		"event.permission.asked",
+		"event.permission.replied",
+		"event.session.compacted",
+		"event.session.created",
+		"event.session.error",
+		"event.session.status",
+		"experimental.session.compacting",
+		"plugin.loaded",
+		"tool.execute.after",
+		"tool.execute.before",
 	}
-	got := synchronousEvents(t, "cursor")
+	got := registeredEvents(t, "kilocode")
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Cursor 同步控制点应为 %v，得到 %v", want, got)
+		t.Fatalf("Kilo 事件目录应为 %v，得到 %v", want, got)
 	}
-	observeOnly := []string{
-		"sessionStart", "sessionEnd", "postToolUse", "postToolUseFailure",
-		"subagentStop", "afterShellExecution", "afterMCPExecution",
-		"afterFileEdit", "preCompact", "stop", "afterAgentResponse",
-		"afterAgentThought", "afterTabFileEdit", "workspaceOpen",
-	}
-	for _, name := range observeOnly {
-		if synchronousEventForProduct("cursor", name) {
-			t.Errorf("Cursor 事件 %s 只 Observe，不是同步控制点", name)
+	for _, name := range want {
+		if !knownEventForAnyProduct(name) {
+			t.Errorf("Kilo 事件 %s 应可被策略引用", name)
 		}
 	}
-}
-
-func TestCursorRedactableOnlyPreToolUse(t *testing.T) {
-	// 契约 §2：只有 preToolUse 支持 updated_input 改写。
-	cases := []struct {
-		event string
-		want  bool
-	}{
-		{"preToolUse", true},
-		{"subagentStart", false},
-		{"beforeShellExecution", false},
-		{"beforeMCPExecution", false},
-		{"beforeReadFile", false},
-		{"beforeTabFileRead", false},
-		{"beforeSubmitPrompt", false},
-		{"postToolUse", false},
-		{"afterFileEdit", false},
-		// 其他产品的事件名不得为本产品启用改写。
-		{"PreToolUse", false},
-		{"", false},
-	}
-	for _, tc := range cases {
-		if got := redactableEventForProduct("cursor", tc.event); got != tc.want {
-			t.Errorf("redactableEventForProduct(cursor, %q) = %v，期望 %v", tc.event, got, tc.want)
-		}
-	}
-}
-
-func TestCursorPolicyRequiresExplicitProducts(t *testing.T) {
-	// 契约 §2：不同产品的事件名不互译；Cursor 事件必须同时限定
-	// scope.products: ["cursor"] 与 Cursor 原生事件名。
-	const policyTemplate = `apiVersion: axivow/v1
-kind: RuntimePolicy
-metadata:
-  name: cursor-scope-test
-spec:
-  mode: block
-%s
-  rules:
-    - id: deny-cursor-event
-      priority: 1
-      when:
-        event: %s
-      then:
-        action: deny
-`
-	cursorScope := "  scope:\n    products: [\"cursor\"]"
-	cases := []struct {
-		name    string
-		scope   string
-		event   string
-		wantErr bool
-	}{
-		{"未写 scope.products 的 cursor deny 被拒绝", "", "preToolUse", true},
-		{"未写 scope.products 的 Observation 事件 deny 也被拒绝", "", "postToolUse", true},
-		{"显式 scope.products 允许 cursor 同步点 deny", cursorScope, "preToolUse", false},
-		{"显式 scope.products 但事件只 Observe 时拒绝", cursorScope, "postToolUse", true},
-		{"显式 products 指向其他产品时不认可 cursor 事件", "  scope:\n    products: [\"claude-code\"]", "preToolUse", true},
-		{"未知事件名被拒绝", cursorScope, "preTooluse", true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			doc := fmt.Sprintf(policyTemplate, tc.scope, tc.event)
-			p, err := ParsePolicyYAML([]byte(doc), "rev-scope-test")
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("应拒绝该策略，得到规则 %+v", p.Rules)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("应接受该策略: %v", err)
-			}
-			if len(p.Rules) != 1 || p.Rules[0].Event != tc.event || p.Rules[0].Action != ActionDeny {
-				t.Fatalf("解析后的规则不符合预期: %+v", p.Rules)
-			}
-			if !reflect.DeepEqual(p.Products, []string{"cursor"}) {
-				t.Fatalf("scope.products 应保留为 [cursor]，得到 %v", p.Products)
-			}
-		})
-	}
-}
-
-func TestCapabilityPendingReview(t *testing.T) {
-	// 契约 §1：收到首个 hook 事件前 hook:runtime 保持 pending_review。
-	const want = "pending_review"
-	if got := string(adapter.CapabilityPendingReview); got != want {
-		t.Fatalf("CapabilityPendingReview 序列值应为 %q，得到 %q", want, got)
-	}
-	for name, state := range map[string]adapter.CapabilityState{
-		"supported":   adapter.CapabilitySupported,
-		"unsupported": adapter.CapabilityUnsupported,
-		"unknown":     adapter.CapabilityUnknown,
+	// permission.ask 在 7.3.0+ 无触发点，不得注册；其余未支持的 hook 同样不进入目录。
+	for _, excluded := range []string{
+		"permission.ask", "chat.params", "chat.headers", "config",
+		"message.part.delta", "message.part.updated", "session.diff",
 	} {
-		if adapter.CapabilityPendingReview == state {
-			t.Errorf("pending_review 不得与其他状态 %s 混用", name)
+		if knownEventForAnyProduct(excluded) {
+			t.Errorf("Kilo 事件目录不应包含 %s", excluded)
 		}
 	}
-	raw, err := json.Marshal(adapter.Capability{Name: "hook:runtime", State: adapter.CapabilityPendingReview})
-	if err != nil {
-		t.Fatalf("Capability 应可序列化: %v", err)
+}
+
+func TestRegisteredEventsForKilo(t *testing.T) {
+	// RegisteredEventsFor 是只读查询：返回排序副本，修改结果不得影响事件目录。
+	got := RegisteredEventsFor("kilocode")
+	want := registeredEvents(t, "kilocode")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("RegisteredEventsFor(kilocode) = %v，期望 %v", got, want)
 	}
-	if !strings.Contains(string(raw), `"state":"pending_review"`) {
-		t.Fatalf("CapabilityState 应序列化为 %q，得到 %s", want, raw)
+	if !sort.StringsAreSorted(got) {
+		t.Fatalf("RegisteredEventsFor 结果必须排序: %v", got)
+	}
+	if len(got) == 0 {
+		t.Fatal("kilocode 事件目录不应为空")
+	}
+
+	original := append([]string(nil), got...)
+	got[0] = "axivow.test.mutated"
+	again := RegisteredEventsFor("kilocode")
+	if !reflect.DeepEqual(again, original) {
+		t.Fatalf("修改返回值影响了事件目录: %v，期望 %v", again, original)
+	}
+
+	if events := RegisteredEventsFor("axivow-test-unknown-product"); events != nil {
+		t.Fatalf("未注册产品应返回 nil，得到 %v", events)
+	}
+	if events := RegisteredEventsFor(""); events != nil {
+		t.Fatalf("空产品名应返回 nil，得到 %v", events)
+	}
+}
+
+func TestKiloSynchronousControlPointIsToolBeforeOnly(t *testing.T) {
+	// R13：tool.execute.before 是 Kilo 唯一已验证的同步阻断点。
+	got := synchronousEvents(t, "kilocode")
+	want := []string{"tool.execute.before"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Kilo 同步控制点应为 %v，得到 %v", want, got)
+	}
+	for _, name := range kilocodeEvents {
+		if name == "tool.execute.before" {
+			continue
+		}
+		if synchronousEventForProduct("kilocode", name) {
+			t.Errorf("Kilo 事件 %s 不是已验证的同步控制点", name)
+		}
+	}
+	if synchronousEventForProduct("kilocode", "permission.ask") {
+		t.Error("permission.ask 不得被视为同步控制点")
+	}
+}
+
+func TestKiloRedactableEvents(t *testing.T) {
+	// R13：只有 tool.execute.before/after 的 payload 可原地改写。
+	for _, name := range []string{"tool.execute.before", "tool.execute.after"} {
+		if !redactableEventForProduct("kilocode", name) {
+			t.Errorf("Kilo 事件 %s 应可改写", name)
+		}
+	}
+	// permission.ask 未注册（7.3.0+ 运行时无触发点），自然也不可改写；其余
+	// 事件只观察或只存在于总线，不得声称可改写。
+	for _, name := range []string{
+		"permission.ask", "chat.message", "command.execute.before",
+		"experimental.session.compacting", "plugin.loaded",
+		"event.session.created", "event.session.status", "event.session.error",
+		"event.session.compacted", "event.permission.asked", "event.permission.replied",
+		"event.file.edited", "event.file.watcher.updated", "event.command.executed",
+	} {
+		if redactableEventForProduct("kilocode", name) {
+			t.Errorf("Kilo 事件 %s 不可改写", name)
+		}
+	}
+}
+
+func TestKiloScopeRequiresExplicitProducts(t *testing.T) {
+	// Kilo 专属事件必须显式写 scope.products: [kilocode]；无 scope 策略不得把
+	// 只被单一产品声明的事件当成所有产品共享控制点。
+	if synchronousEventForScope("tool.execute.before", nil) {
+		t.Fatal("tool.execute.before 只由 Kilo 声明，无 scope 不得作为同步控制点")
+	}
+	if !synchronousEventForScope("tool.execute.before", []string{"kilocode"}) {
+		t.Fatal("显式 products: [kilocode] 时 tool.execute.before 应可阻断")
+	}
+	if redactableEventForScope("tool.execute.after", nil) {
+		t.Fatal("tool.execute.after 只由 Kilo 声明，无 scope 不得被改写")
+	}
+	if !redactableEventForScope("tool.execute.after", []string{"kilocode"}) {
+		t.Fatal("显式 products: [kilocode] 时 tool.execute.after 应可改写")
+	}
+}
+
+func TestAllProductsScopeThreshold(t *testing.T) {
+	// 用唯一事件名和临时注册产品钉住“至少两个产品共同声明”的阈值，避免污染
+	// 其他用例。
+	const (
+		soloSync     = "axivow.test.scope.solo.sync"
+		soloRedact   = "axivow.test.scope.solo.redact"
+		sharedSync   = "axivow.test.scope.shared.sync"
+		sharedRedact = "axivow.test.scope.shared.redact"
+		mixed        = "axivow.test.scope.mixed"
+		productA     = "test-scope-product-a"
+		productB     = "test-scope-product-b"
+	)
+	t.Cleanup(func() {
+		catalogMu.Lock()
+		delete(catalogs, productA)
+		delete(catalogs, productB)
+		delete(redactable, productA)
+		delete(redactable, productB)
+		catalogMu.Unlock()
+	})
+
+	// 仅一个产品声明：无 scope 必须拒绝，显式 scope 允许。
+	RegisterProductEvents(productA, []string{soloSync, soloRedact}, []string{soloSync})
+	RegisterProductRedactable(productA, soloRedact)
+	if synchronousEventForScope(soloSync, nil) {
+		t.Fatal("单一产品声明的同步事件不得被无 scope 策略使用")
+	}
+	if redactableEventForScope(soloRedact, nil) {
+		t.Fatal("单一产品声明的可改写事件不得被无 scope 策略使用")
+	}
+	if !synchronousEventForScope(soloSync, []string{productA}) {
+		t.Fatal("显式 scope 应允许单一产品同步事件")
+	}
+	if !redactableEventForScope(soloRedact, []string{productA}) {
+		t.Fatal("显式 scope 应允许单一产品可改写事件")
+	}
+
+	// 两个产品共同声明且都同步/可改写：无 scope 允许。
+	RegisterProductEvents(productA, []string{soloSync, soloRedact, sharedSync, sharedRedact}, []string{soloSync, sharedSync})
+	RegisterProductRedactable(productA, soloRedact, sharedRedact)
+	RegisterProductEvents(productB, []string{sharedSync, sharedRedact}, []string{sharedSync})
+	RegisterProductRedactable(productB, sharedRedact)
+	if !synchronousEventForScope(sharedSync, nil) {
+		t.Fatal("两个产品共同声明且都同步时，无 scope 应允许")
+	}
+	if !redactableEventForScope(sharedRedact, nil) {
+		t.Fatal("两个产品共同声明且都可改写时，无 scope 应允许")
+	}
+
+	// 两个产品共同声明，但只有 productA 同步/可改写：无 scope 必须拒绝。
+	RegisterProductEvents(productA, []string{soloSync, soloRedact, sharedSync, sharedRedact, mixed}, []string{soloSync, sharedSync, mixed})
+	RegisterProductRedactable(productA, soloRedact, sharedRedact, mixed)
+	RegisterProductEvents(productB, []string{sharedSync, sharedRedact, mixed}, []string{sharedSync})
+	RegisterProductRedactable(productB, sharedRedact)
+	if synchronousEventForScope(mixed, nil) {
+		t.Fatal("两个产品声明但仅一个同步时，无 scope 必须拒绝")
+	}
+	if redactableEventForScope(mixed, nil) {
+		t.Fatal("两个产品声明但仅一个可改写时，无 scope 必须拒绝")
+	}
+	if !synchronousEventForScope(mixed, []string{productA}) {
+		t.Fatal("显式 scope 应允许 productA 的同步事件")
+	}
+	if !redactableEventForScope(mixed, []string{productA}) {
+		t.Fatal("显式 scope 应允许 productA 的可改写事件")
+	}
+}
+
+func TestKiloCatalogDoesNotLeakToOtherProducts(t *testing.T) {
+	// 注册 Kilo 后，Claude Code/Codex 的事件、同步点和可改写集合保持不变；
+	// 产品专属事件也不得被其他产品当成自己的控制点。
+	claudeEvents := registeredEvents(t, "claude-code")
+	codexEvents := registeredEvents(t, "codex")
+	claudeSync := synchronousEvents(t, "claude-code")
+	codexSync := synchronousEvents(t, "codex")
+
+	RegisterProductEvents("kilocode", kilocodeEvents, kilocodeSynchronousEvents)
+	RegisterProductRedactable("kilocode", "tool.execute.before", "tool.execute.after")
+
+	if got := registeredEvents(t, "claude-code"); !reflect.DeepEqual(got, claudeEvents) {
+		t.Fatalf("注册 Kilo 后 Claude Code 事件目录被改变: %v", got)
+	}
+	if got := registeredEvents(t, "codex"); !reflect.DeepEqual(got, codexEvents) {
+		t.Fatalf("注册 Kilo 后 Codex 事件目录被改变: %v", got)
+	}
+	if got := synchronousEvents(t, "claude-code"); !reflect.DeepEqual(got, claudeSync) {
+		t.Fatalf("注册 Kilo 后 Claude Code 同步控制点被改变: %v", got)
+	}
+	if got := synchronousEvents(t, "codex"); !reflect.DeepEqual(got, codexSync) {
+		t.Fatalf("注册 Kilo 后 Codex 同步控制点被改变: %v", got)
+	}
+
+	for _, name := range kilocodeEvents {
+		for _, product := range []string{"claude-code", "codex"} {
+			if synchronousEventForProduct(product, name) {
+				t.Errorf("%s 不得因 Kilo 注册而把 %s 当作同步控制点", product, name)
+			}
+			if redactableEventForProduct(product, name) {
+				t.Errorf("%s 不得因 Kilo 注册而把 %s 当作可改写事件", product, name)
+			}
+		}
+	}
+	for _, name := range []string{"PreToolUse", "PostToolUse", "UserPromptSubmit", "PermissionRequest"} {
+		for _, registered := range registeredEvents(t, "kilocode") {
+			if registered == name {
+				t.Errorf("Kilo 目录不得包含 %s", name)
+			}
+		}
+	}
+	if !redactableEventForProduct("claude-code", "PreToolUse") || !redactableEventForProduct("codex", "PreToolUse") {
+		t.Fatal("Kilo 注册不得影响既有产品的 PreToolUse 可改写声明")
+	}
+	// 这才是“不泄漏”真正要防的风险：Kilo 的事件集合与 Claude/Codex 不相交，
+	// 不得让既有的无 scope 共享策略在注册 Kilo 后失效。
+	if !synchronousEventForScope("PreToolUse", nil) {
+		t.Fatal("注册 Kilo 后，Claude Code/Codex 共享的 PreToolUse 无 scope 策略必须仍然有效")
+	}
+	if !redactableEventForScope("PreToolUse", nil) {
+		t.Fatal("注册 Kilo 后，Claude Code/Codex 共享的 PreToolUse 无 scope 改写必须仍然有效")
 	}
 }

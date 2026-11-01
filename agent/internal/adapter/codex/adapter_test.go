@@ -9,52 +9,75 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 )
 
-func TestCapabilitiesReportsDiscoveryAndUnsupportedHooks(t *testing.T) {
+func TestCapabilitiesReportsPerEventHookStates(t *testing.T) {
 	home := t.TempDir()
-	byName := map[string]adapter.Capability{}
-	for _, capability := range Capabilities(home) {
-		byName[capability.Name] = capability
+	caps := Capabilities(home)
+	if len(caps) == 0 {
+		t.Fatal("能力表不能为空")
 	}
+	byName := capsByName(caps)
 	if got := byName["discovery:assets"]; got.State != adapter.CapabilitySupported {
 		t.Fatalf("discovery:assets = %+v", got)
 	}
-	for _, name := range []string{"hook:runtime", "hook:install"} {
-		got := byName[name]
-		if got.State != adapter.CapabilityUnsupported {
-			t.Fatalf("%s 应报告 unsupported，得到 %+v", name, got)
+	required := []string{
+		"codex.version", "hook:runtime", "hook:install", "hook:trust", "hook:integrity",
+		"hook:sync:PreToolUse", "hook:sync:PermissionRequest", "hook:sync:UserPromptSubmit",
+		"hook:observe:SessionStart", "hook:observe:Interrupt",
+		"hook:experimental:PreModelRequest", "hook:experimental:PostModelRequest",
+		"hook:surface:cli", "hook:surface:exec", "hook:surface:cloud",
+	}
+	for _, name := range required {
+		capability, ok := byName[name]
+		if !ok {
+			t.Fatalf("能力表缺少 %q", name)
 		}
-		if got.Reason == "" {
-			t.Fatalf("%s 应说明原因", name)
+		switch capability.State {
+		case adapter.CapabilitySupported, adapter.CapabilityUnsupported, adapter.CapabilityUnknown:
+		default:
+			t.Fatalf("%s 使用了非法状态 %q", name, capability.State)
+		}
+		if capability.State != adapter.CapabilitySupported && capability.Reason == "" {
+			t.Fatalf("%s 必须说明原因: %+v", name, capability)
 		}
 	}
-	if _, ok := byName["codex.version"]; !ok {
-		t.Fatal("缺少 codex.version 能力")
+	// 未安装 hooks 的 home 绝不能报告运行时已可用。
+	if got := byName["hook:runtime"]; got.State == adapter.CapabilitySupported {
+		t.Fatalf("未安装时 hook:runtime 不应 supported: %+v", got)
+	}
+	if got := byName["hook:surface:cloud"]; got.State != adapter.CapabilityUnsupported {
+		t.Fatalf("hook:surface:cloud = %+v", got)
 	}
 }
 
-func TestInstallWritesOnlyAxivowStateFile(t *testing.T) {
+func TestWriteIntegrationStateMirrorsRuntimeState(t *testing.T) {
 	home := t.TempDir()
 	statePath := filepath.Join(home, ".axivow", "codex-integration.json")
-	if err := WriteIntegrationState(statePath, home); err != nil {
+	state := NewIntegrationState(home, "abc123")
+	state.InstalledAt = state.InstalledAt.UTC()
+	if err := WriteIntegrationState(statePath, state); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(statePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var state struct {
-		Product string `json:"product"`
-		Mode    string `json:"mode"`
-	}
-	if err := json.Unmarshal(data, &state); err != nil {
+	var got IntegrationState
+	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if state.Product != "codex" || state.Mode != "discovery_only" {
-		t.Fatalf("状态文件内容错误: %+v", state)
+	if got.Product != "codex" || got.Mode != "hooks" {
+		t.Fatalf("状态文件内容错误: %+v", got)
 	}
-	// 不应触碰 Codex 配置目录。
-	if _, err := os.Stat(filepath.Join(home, ".codex")); !os.IsNotExist(err) {
-		t.Fatal("Install 不应创建或修改 ~/.codex")
+	if !got.TrustRequired || got.HooksHash != "abc123" || got.Integrity != "ok" {
+		t.Fatalf("信任/完整性字段错误: %+v", got)
+	}
+	// 安装证据必须镜像到 Codex 配置目录，供 Capabilities(home) 读取。
+	runtimeState, err := ReadRuntimeState(home)
+	if err != nil {
+		t.Fatalf("ReadRuntimeState: %v", err)
+	}
+	if runtimeState.HooksHash != "abc123" || !runtimeState.TrustRequired {
+		t.Fatalf("运行状态未镜像安装证据: %+v", runtimeState)
 	}
 	if err := RemoveIntegrationState(statePath); err != nil {
 		t.Fatal(err)
