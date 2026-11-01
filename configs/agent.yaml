@@ -92,3 +92,10 @@ integrations:
     # 可选绝对路径；为空时按 QODERCN_CONFIG_DIR 或 <home>/.qoder-cn 解析。
     config_dir: ""
     hook_timeout_seconds: 10
+
+  workbuddy:
+    # 默认安装；false 只跳过安装，卸载仍会清理 Axivow 自有条目。
+    enabled: true
+    # 写入 WorkBuddy settings.json 中 Axivow handler 的 timeout（秒，1–120）。
+    # 社区实测部分事件宿主上限约 10s，Axivow hook 目标 <2s。
+    hook_timeout_seconds: 10

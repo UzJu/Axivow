@@ -1,0 +1,10 @@
+{
+  "session_id": "fixture-session-0001",
+  "transcript_path": "~/.workbuddy/projects/-Users-fixture-demo/fixture-session-0001.jsonl",
+  "cwd": "/Users/fixture/demo",
+  "permission_mode": "default",
+  "generation_id": "gen-fixture-0001",
+  "hook_event_name": "PostCompact",
+  "trigger": "manual",
+  "compact_summary": "会话讨论了 src/ 目录中的凭据扫描与修复建议。"
+}
