@@ -200,6 +200,18 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - **Hermes 边界与安装**：事件目录、stdin/`extra` 字段、输出契约、exit 2、超时与 `fail_closed`、consent、版本与表面见 [`hermes-adapter-hooks.md`](hermes-adapter-hooks.md)。Axivow 只读 `~/.hermes/shell-hooks-allowlist.json` 与 `hooks_auto_accept`，绝不写入；安装器只增量管理带 `--managed-by axivow` 的条目，保留用户 hook、`hooks.outbound`、注释、顺序与未知键。
 - **Hermes 依赖**：配置为 YAML，复用现有 `go.yaml.in/yaml/v3` 的 Node 级读写，不新增依赖。
 
+### Cline（文件式 hook）
+
+在 Codex 之后接入 Cline，产品 ID 为 `cline`。首批只接 **文件式 hook**（目录 + 文件名注册可执行脚本），不接 SDK 进程内插件 `AgentPlugin.hooks`；JetBrains 与 Desktop 只做发现，实测前能力标 `unknown`。
+
+- **装配与资产**：与 Codex 使用同一 `integration.Registry`，按“产品 × home”发现并发送带 `agent_product = "cline"` 的 `AssetSnapshot`；`source_scope` 使用 `cline-` 前缀、`source_key` 使用 `cline:` 前缀。发现范围：扩展 / CLI / JetBrains / Desktop 安装与版本证据、规则文件、hooks 清单、MCP 配置存在性；不读取 `secrets.json`、`providers.json`、remote-config 中的密钥。
+- **事件与同步点**：4.1.26 实际接线 6 个事件，注册 `TaskStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`TaskComplete`、`TaskCancel`；只有前三者作为同步控制点，`TaskStart` 同时作为 run 边界。`TaskResume`、`Notification`、`PreCompact` 声明但未接线，不注册，能力表标 `unknown`。
+- **fail-open**：Cline 只在 hook 显式输出 `{"cancel":true}` 时阻断；非零退出、非法 JSON、超时、`hooksEnabled=false` 都视为“未执行”，能力表必须是 `unknown`/`unsupported` + 原因，不能当作安全通过。`PostToolUse` 的 `cancel` 只能事后终止整轮，不用于 DLP 改写。
+- **不可改写**：文件式 hook 的 stdin 协议没有改写入参能力，也没有 `overrideInput`；Axivow 不登记 Cline 可改写点，未限定 `scope.products` 的 block+redact 策略继续可解析，Cline 运行时降级为 `would_redact` / `not_applied`。
+- **安装载体**：默认写全局 `<Documents>/Cline/Hooks/<HookName>`（Unix 无扩展名、`0755`、shebang；Windows `<HookName>.ps1`）；`install_scope: workspace` 时才写 `<workspace>/.clinerules/hooks/`。脚本是调用 `axivow-agent hook --agent cline` 的薄壳，第 2 行带 `# axivow-managed-hook: cline/v1` 所有权标记，不含密钥。默认不修改用户 `hooksEnabled`。
+- **供应链风险**：项目级 `.clinerules/hooks/` 是仓库内可提交目录，Cline 自动发现并执行脚本，继承用户完整权限、无沙箱；发现阶段只把它作为可执行资产标记（只读、不执行），供 AI BOM / 审计使用。
+- **边界**：完整契约（版本门槛、stdin 字段、输出 schema、限额、多目录并行合并、表面推断）见 [`cline-adapter-hooks.md`](cline-adapter-hooks.md)。
+
 ## 7. 多产品接入（Kilo Code）
 
 在 Claude Code、Codex 之外接入 Kilo Code，产品 ID 为 `kilocode`，生命周期为 `preview`。完整契约见 [`kilocode-adapter-hooks.md`](kilocode-adapter-hooks.md)。

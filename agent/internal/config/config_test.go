@@ -452,3 +452,72 @@ func TestIntegrationWorkBuddyRejectsUnknownField(t *testing.T) {
 		t.Fatal("workbuddy 未知字段应被拒绝")
 	}
 }
+
+func TestClineIntegrationDefaults(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Integrations.Cline.IsEnabled() {
+		t.Fatal("integrations.cline.enabled 缺省应为 true")
+	}
+	if cfg.Integrations.Cline.InstallScope != "global" {
+		t.Fatalf("install_scope 默认值 = %q，期望 global", cfg.Integrations.Cline.InstallScope)
+	}
+	if cfg.Integrations.Cline.ManageHooksEnabled {
+		t.Fatal("manage_hooks_enabled 缺省应为 false")
+	}
+}
+
+func TestClineIntegrationValidation(t *testing.T) {
+	cases := map[string]string{
+		"非法 scope": `integrations:
+  cline:
+    install_scope: system
+`,
+		"workspace 缺少 roots": `integrations:
+  cline:
+    install_scope: workspace
+`,
+		"相对 roots": `integrations:
+  cline:
+    install_scope: workspace
+    workspace_roots: ["relative/project"]
+`,
+		"空 root": `integrations:
+  cline:
+    workspace_roots: [""]
+`,
+	}
+	for name, block := range cases {
+		if _, err := Load(writeConfig(t, minimalYAML+block)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+}
+
+func TestClineIntegrationAcceptsWorkspaceScope(t *testing.T) {
+	root := t.TempDir()
+	body := minimalYAML + "integrations:\n  cline:\n    enabled: false\n    install_scope: workspace\n    workspace_roots: [\"" + root + "\"]\n    manage_hooks_enabled: true\n"
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	cline := cfg.Integrations.Cline
+	if cline.IsEnabled() {
+		t.Fatal("enabled: false 应生效")
+	}
+	if cline.InstallScope != "workspace" || len(cline.WorkspaceRoots) != 1 || cline.WorkspaceRoots[0] != root {
+		t.Fatalf("cline 配置 = %+v", cline)
+	}
+	if !cline.ManageHooksEnabled {
+		t.Fatal("manage_hooks_enabled: true 应生效")
+	}
+}
+
+func TestClineIntegrationRejectsUnknownField(t *testing.T) {
+	body := minimalYAML + "integrations:\n  cline:\n    unknown_field: true\n"
+	if _, err := Load(writeConfig(t, body)); err == nil {
+		t.Fatal("integrations.cline 的未知字段应被拒绝")
+	}
+}

@@ -97,6 +97,34 @@ func TestDecisionLabelsForCursor(t *testing.T) {
 	}
 }
 
+func TestClineDecisionLabels(t *testing.T) {
+	// 契约 §5.4：Cline 不回执策略是否生效，execution_status 只能使用
+	// emitted_deny / emitted_redact / not_applied，绝不声称 enforced。
+	cases := []struct {
+		name       string
+		d          Decision
+		wantAction string
+		wantStatus string
+	}{
+		{"deny", Decision{Action: ActionDeny}, "denied", "emitted_deny"},
+		{"redact", Decision{Action: ActionRedact}, "redacted", "emitted_redact"},
+		{"非同步命中 would block", Decision{WouldAction: ActionDeny}, "would_block", "not_applied"},
+		{"would redact", Decision{WouldAction: ActionRedact}, "would_redact", "not_applied"},
+		{"无动作", Decision{}, "detected", "not_applied"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			action, status := DecisionLabelsFor("cline", tc.d)
+			if action != tc.wantAction || status != tc.wantStatus {
+				t.Fatalf("得到 (%q, %q)，期望 (%q, %q)", action, status, tc.wantAction, tc.wantStatus)
+			}
+			if status == "enforced" {
+				t.Fatal("Cline 不得声称 enforced")
+			}
+		})
+	}
+}
+
 func TestDecisionLabelsForUnknownProductDoesNotClaimEnforcement(t *testing.T) {
 	for _, d := range []Decision{{Action: ActionDeny}, {Action: ActionRedact}} {
 		action, status := DecisionLabelsFor("unknown-product", d)

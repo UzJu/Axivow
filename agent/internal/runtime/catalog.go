@@ -21,6 +21,9 @@ var (
 	// redactable 记录各产品上 Axivow 能真正改写 payload 的事件；未注册的产品
 	// 和事件一律不改写，也不声称已改写。
 	redactable = map[string]map[string]bool{}
+	// noRedactionProducts 记录契约上无法改写 payload 的产品。未限定
+	// scope.products 的 redact 校验会跳过这些产品，但运行时仍返回不可改写。
+	noRedactionProducts = map[string]bool{}
 )
 
 // claudeCodeEvents 来源于 Claude Code Settings Hook 事件目录
@@ -153,6 +156,15 @@ var hermesEvents = []string{
 // hermesSynchronousEvents 是 Hermes 上已验证可同步阻断/改写的控制点。
 var hermesSynchronousEvents = []string{"pre_tool_call"}
 
+// clineEvents 是 Cline 文件式 hook 在 4.1.26 实际接线的 6 个事件，事件名保持
+// 扩展契约的 PascalCase；契约见 docs/architecture/cline-adapter-hooks.md §3.1。
+// TaskResume/Notification/PreCompact 只有类型/proto/模板，未接线，不注册。
+var clineEvents = []string{"TaskStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "TaskComplete", "TaskCancel"}
+
+// clineSynchronousEvents 是 Cline 上已验证可同步阻断的控制点。
+// PostToolUse 只能事后终止整轮，TaskComplete/TaskCancel 输出被忽略。
+var clineSynchronousEvents = []string{"PreToolUse", "UserPromptSubmit", "TaskStart"}
+
 func init() {
 	RegisterProductEvents("claude-code", claudeCodeEvents, claudeCodeSynchronousEvents)
 	RegisterProductEvents("codex", codexEvents, codexSynchronousEvents)
@@ -163,6 +175,7 @@ func init() {
 	RegisterProductEvents("qoder-cn", qoderEvents, qoderSynchronousEvents)
 	RegisterProductEvents("workbuddy", workbuddyEvents, workbuddySynchronousEvents)
 	RegisterProductEvents("hermes", hermesEvents, hermesSynchronousEvents)
+	RegisterProductEvents("cline", clineEvents, clineSynchronousEvents)
 	RegisterProductRedactable("claude-code", "PreToolUse")
 	RegisterProductRedactable("codex", "PreToolUse")
 	RegisterProductRedactable("cursor", "preToolUse")
@@ -172,6 +185,8 @@ func init() {
 	RegisterProductRedactable("qoder-cn", "PreToolUse")
 	RegisterProductRedactable("workbuddy", "PreToolUse")
 	RegisterProductRedactable("hermes", "pre_tool_call")
+	// Cline 文件式 hook 不能改写入参（契约 §2、§5.3），不注册可改写事件。
+	DeclareProductNoRedaction("cline")
 }
 
 // RegisterProductEvents registers or replaces a product's event catalog. Adding
@@ -278,6 +293,20 @@ func redactableEventForProduct(product, name string) bool {
 	return redactable[product][name]
 }
 
+// DeclareProductNoRedaction 声明该产品无法改写 payload。供策略校验使用：
+// 未限定 scope.products 的 redact 规则会跳过这些产品，避免把“产品不支持改写”
+// 误判成整条通用策略非法；运行时仍按 redactableEventForProduct 返回不可改写，
+// 不会因此声称已脱敏。显式把产品写进 scope.products 的 redact 仍然会被拒绝。
+func DeclareProductNoRedaction(product string) {
+	product = strings.TrimSpace(product)
+	if product == "" {
+		return
+	}
+	catalogMu.Lock()
+	defer catalogMu.Unlock()
+	noRedactionProducts[product] = true
+}
+
 func synchronousEventForScope(event string, products []string) bool {
 	if event == "" {
 		return false
@@ -334,7 +363,9 @@ func redactableEventForScope(event string, products []string) bool {
 
 // redactableEventForAllProducts 与同步判定对称：只看暴露了该事件的产品；这些
 // 产品必须全部可改写（暴露但未验证可改写 → 拒绝），且至少有两个产品共同声明，
-// 否则该事件实际只属于单一产品，必须显式写 scope.products。
+// 否则该事件实际只属于单一产品，必须显式写 scope.products。契约上无法改写
+// payload 的产品（noRedactionProducts，如 Cline 文件式 hook）不参与计数与判定：
+// 它们暴露事件但永远不会执行改写，运行时仍返回不可改写。
 func redactableEventForAllProducts(name string) bool {
 	if name == "" {
 		return false
@@ -348,6 +379,9 @@ func redactableEventForAllProducts(name string) bool {
 	declaring := 0
 	for product, catalog := range catalogs {
 		if !catalog.events[name] {
+			continue
+		}
+		if noRedactionProducts[product] {
 			continue
 		}
 		declaring++

@@ -1,0 +1,168 @@
+package cline
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/UzJu/Axivow/agent/internal/inventory"
+)
+
+// testOptions 隔离宿主机：禁用 PATH/系统模块/Applications 探测并使用固定的
+// darwin 路径规则，避免读到虚拟机上的真实 Cline 安装。
+func testOptions(home string, workspaces ...string) Options {
+	return Options{
+		Home:             home,
+		Workspaces:       workspaces,
+		GOOS:             "darwin",
+		lookPath:         func(string) (string, error) { return "", exec.ErrNotFound },
+		appDirs:          []string{filepath.Join(home, "Applications")},
+		moduleCandidates: []string{},
+	}
+}
+
+func writeFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func findAsset(assets []inventory.Asset, key string) (inventory.Asset, bool) {
+	for _, a := range assets {
+		if a.SourceKey == key {
+			return a, true
+		}
+	}
+	return inventory.Asset{}, false
+}
+
+func snapshotJSON(t *testing.T, snap inventory.Snapshot) string {
+	t.Helper()
+	data, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestDiscoverMissingEverythingIsComplete(t *testing.T) {
+	home := t.TempDir()
+	snap := discoverWith(context.Background(), testOptions(home))
+	if !snap.Complete {
+		t.Fatal("空 home 属于成功的空发现")
+	}
+	if snap.SourceScope != "cline" || snap.AgentProduct != "cline" {
+		t.Fatalf("快照产品范围错误: %+v", snap)
+	}
+	for _, a := range snap.Assets {
+		if a.AssetType == inventory.AssetAgent {
+			t.Fatalf("无安装证据时不应产生 agent 资产: %+v", a)
+		}
+	}
+}
+
+func TestDiscoverClineHomeIsUsageEvidenceOnly(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".cline", "data", "globalState.json"), `{"hooksEnabled":true}`, 0o600)
+
+	snap := discoverWith(context.Background(), testOptions(home))
+	if !snap.Complete {
+		t.Fatal("读取 ~/.cline 目录信息不应使快照不完整")
+	}
+	a, ok := findAsset(snap.Assets, "cline:activity:"+shortFingerprint(home))
+	if !ok {
+		t.Fatalf("~/.cline 存在时应记录活动证据: %+v", snap.Assets)
+	}
+	if a.Metadata["evidence"] != "usage" {
+		t.Fatalf("~/.cline 只能作为使用证据: %+v", a.Metadata)
+	}
+	if a.Metadata["install_evidence"] != false {
+		t.Fatalf("~/.cline 不能被标记为安装证据: %+v", a.Metadata)
+	}
+	if a.ProductVersion != "" {
+		t.Fatalf("~/.cline 不提供版本: %q", a.ProductVersion)
+	}
+	if _, ok := findAsset(snap.Assets, "cline:install:cli:"+shortFingerprint(home)); ok {
+		t.Fatal("~/.cline 存在不应产生 CLI 安装资产")
+	}
+}
+
+func TestDiscoverAssetIDIsUUIDCompatibleAndProductScoped(t *testing.T) {
+	uuidHex := regexp.MustCompile(`^[0-9a-f]{32}$`)
+	key := "cline:hook:workspace-clinerules:abcd1234:PreToolUse"
+	a := newProductAsset(inventory.AssetHook, key)
+	if !uuidHex.MatchString(a.AssetID) {
+		t.Fatalf("asset ID 必须是 32 位十六进制: %q", a.AssetID)
+	}
+	sum := sha256.Sum256([]byte("cline\x00" + string(inventory.AssetHook) + "\x00" + key))
+	if want := hex.EncodeToString(sum[:16]); a.AssetID != want {
+		t.Fatalf("asset ID = %q, want %q", a.AssetID, want)
+	}
+	if a.SourceScope != "cline" || !strings.HasPrefix(a.SourceKey, "cline:") {
+		t.Fatalf("资产命名空间错误: scope=%q key=%q", a.SourceScope, a.SourceKey)
+	}
+	other := newProductAsset(inventory.AssetHook, "cline:hook:workspace-clinerules:abcd1234:PostToolUse")
+	if other.AssetID == a.AssetID {
+		t.Fatal("不同 source key 不应得到相同 asset ID")
+	}
+}
+
+func TestDiscoverMultiHomeDoesNotCollide(t *testing.T) {
+	homeA := t.TempDir()
+	homeB := t.TempDir()
+	for _, home := range []string{homeA, homeB} {
+		writeFile(t, filepath.Join(home, ".vscode", "extensions", "saoudrizwan.claude-dev-4.1.26", "package.json"),
+			`{"version":"4.1.26"}`, 0o600)
+		writeFile(t, filepath.Join(home, ".cline", "data", "globalState.json"), `{}`, 0o600)
+	}
+	a, ok := findAsset(discoverWith(context.Background(), testOptions(homeA)).Assets, "cline:install:vscode:code:"+shortFingerprint(homeA))
+	if !ok {
+		t.Fatal("homeA 缺少扩展安装资产")
+	}
+	b, ok := findAsset(discoverWith(context.Background(), testOptions(homeB)).Assets, "cline:install:vscode:code:"+shortFingerprint(homeB))
+	if !ok {
+		t.Fatal("homeB 缺少扩展安装资产")
+	}
+	if a.AssetID == b.AssetID {
+		t.Fatal("不同 home 的同名扩展不应共享 AssetID")
+	}
+	actA, _ := findAsset(discoverWith(context.Background(), testOptions(homeA)).Assets, "cline:activity:"+shortFingerprint(homeA))
+	actB, _ := findAsset(discoverWith(context.Background(), testOptions(homeB)).Assets, "cline:activity:"+shortFingerprint(homeB))
+	if actA.AssetID == actB.AssetID {
+		t.Fatal("不同 home 的活动证据不应共享 AssetID")
+	}
+}
+
+func TestDiscoverRespectsCanceledContext(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".cline", "data", "globalState.json"), `{}`, 0o600)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	snap := discoverWith(ctx, testOptions(home))
+	if snap.Complete {
+		t.Fatal("context 已取消时扫描不应报告完整")
+	}
+}
+
+func TestDiscoverSnapshotMetadata(t *testing.T) {
+	home := t.TempDir()
+	snap := discoverWith(context.Background(), testOptions(home))
+	if !strings.HasPrefix(snap.ScanID, "cline-") {
+		t.Fatalf("ScanID = %q", snap.ScanID)
+	}
+	if snap.ObservedAt.IsZero() || time.Since(snap.ObservedAt) > time.Minute {
+		t.Fatalf("ObservedAt = %v", snap.ObservedAt)
+	}
+}

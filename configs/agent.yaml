@@ -125,3 +125,14 @@ integrations:
     # true 时只给 pre_tool_call 条目写 fail_closed: true；hook 进程从
     # --config 读取，不使用命令行开关或环境变量。
     fail_closed: false
+
+  cline:
+    # 为 false 时跳过 Cline Hook 脚本安装（已有安装不会被自动移除）。
+    enabled: true
+    # 安装目录：global = <Documents>/Cline/Hooks；workspace = 每个
+    # workspace_roots 下的 .clinerules/hooks。
+    install_scope: global
+    # install_scope=workspace 时必填，必须是绝对路径。
+    workspace_roots: []
+    # 为 true 时允许安装器在 hooksEnabled=false 时原子改为 true，并在卸载时恢复。
+    manage_hooks_enabled: false
