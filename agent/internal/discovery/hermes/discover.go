@@ -1,7 +1,7 @@
-// Package hermes 实现 Hermes Agent 的只读资产发现：Skills、optional-skills、
-// Plugins、Hooks、Cron 任务，以及 config.yaml 中 mcp_servers 的服务器名称。
-// 发现过程不发起网络请求；config.yaml 只解析 MCP 键名，绝不读取任何值；
-// auth.json、.env、SOUL.md、session transcripts 与凭证值从不读取。
+// Package hermes 实现 Hermes Agent 的只读资产发现：CLI 安装表面与版本、Skills、
+// optional-skills、Plugins、Hooks、Cron 任务，以及 config.yaml 中 mcp_servers
+// 的服务器名称。发现过程不发起网络请求；config.yaml 只解析 MCP 键名，绝不读取
+// 任何值；auth.json、.env、SOUL.md、session transcripts 与凭证值从不读取。
 package hermes
 
 import (
@@ -27,10 +27,13 @@ const (
 )
 
 // Options 提供发现所需的根目录。Workspaces 保留给通用 adapter 契约，Hermes
-// 当前只做用户级发现。
+// 当前只做用户级发现。未导出字段仅供测试注入，避免依赖宿主机是否安装 Hermes。
 type Options struct {
 	Home       string
 	Workspaces []string
+
+	lookPath      func(string) (string, error)
+	detectVersion func(string) (string, string)
 }
 
 // Discover 扫描 Hermes 资产并返回快照。Complete 按来源汇总：目录或文件不存在
@@ -43,6 +46,7 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 	hermesHome := hermesadapter.HermesHome(opts.Home)
 
 	scans := []func() ([]inventory.Asset, bool){
+		func() ([]inventory.Asset, bool) { return discoverInstall(opts) },
 		func() ([]inventory.Asset, bool) { return discoverSkills(hermesHome, opts.Home) },
 		func() ([]inventory.Asset, bool) { return discoverManifests(hermesHome, opts.Home) },
 		func() ([]inventory.Asset, bool) { return discoverCron(hermesHome, opts.Home) },

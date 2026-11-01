@@ -25,9 +25,32 @@ func kiloCodeStateDir(home string) string { return filepath.Join(home, ".axivow"
 // KiloCode adapts the global Kilo Code JS plugin installer and hook handler.
 // Axivow only writes its own plugin file and state; Kilo's configuration is
 // never modified.
-type KiloCode struct{}
+type KiloCode struct {
+	// binaryPath 是 integrations.kilocode.binary_path 的覆盖值。
+	binaryPath string
+}
 
 func NewKiloCode() *KiloCode { return &KiloCode{} }
+
+// Configure applies the deployment's binary_path override for discovery.
+func (k *KiloCode) Configure(binaryPath string) {
+	k.binaryPath = strings.TrimSpace(binaryPath)
+}
+
+// ConfigureKiloCode applies integrations.kilocode.binary_path to the registered
+// adapter. A missing adapter is a no-op.
+func ConfigureKiloCode(registry *Registry, binaryPath string) {
+	if registry == nil {
+		return
+	}
+	a, ok := registry.Get("kilocode")
+	if !ok {
+		return
+	}
+	if k, ok := a.(*KiloCode); ok {
+		k.Configure(binaryPath)
+	}
+}
 
 func (*KiloCode) Descriptor() adapter.Descriptor { return kilocode.New().Descriptor() }
 
@@ -46,8 +69,12 @@ func (*KiloCode) Capabilities(home string) []adapter.Capability {
 // Discover reports Kilo installation, config-file evidence and project plugin
 // risk assets through the controlled read-only scanner. It never parses JSONC
 // and never records provider keys, env values or file contents.
-func (*KiloCode) Discover(_ context.Context, home string, workspaces []string) inventory.Snapshot {
-	return discoverykilocode.Scan(home, workspaces)
+func (k *KiloCode) Discover(_ context.Context, home string, workspaces []string) inventory.Snapshot {
+	return discoverykilocode.ScanWithOptions(discoverykilocode.Options{
+		Home:       home,
+		Workspaces: workspaces,
+		BinaryPath: k.binaryPath,
+	})
 }
 
 func (*KiloCode) Paths(home, axivowStateDir string) InstallPaths {

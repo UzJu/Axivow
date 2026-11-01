@@ -17,6 +17,7 @@ import (
 	"time"
 
 	adapteropenclaw "github.com/UzJu/Axivow/agent/internal/adapter/openclaw"
+	"github.com/UzJu/Axivow/agent/internal/discovery/packagejson"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -37,6 +38,10 @@ type Options struct {
 	LookPath   func(string) (string, error)
 	RunVersion func(context.Context, string) ([]byte, error)
 	ReadConfig func(context.Context, string, string, string) ([]byte, error)
+
+	// packageVersion 未导出：测试可注入，避免读取宿主机安装。生产默认读取
+	// 二进制对应包的 package.json。
+	packageVersion func(home, exe string) (string, string)
 }
 
 // Discover 扫描 OpenClaw 资产并返回快照。文件/配置路径不存在属于成功的空发现；
@@ -55,18 +60,43 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 	exe, reason := resolveBinary(opts)
 	version := ""
 	if exe != "" {
-		v, ok := probeVersion(ctx, opts, exe)
-		if !ok {
-			complete = false
+		readPackageVersion := opts.packageVersion
+		if readPackageVersion == nil {
+			readPackageVersion = openClawPackageVersion
+		}
+		pkgVersion, pkgReason := readPackageVersion(opts.Home, exe)
+		verr := ""
+		if pkgVersion != "" {
+			version = pkgVersion
 		} else {
-			version = v
+			v, execReason := probeVersion(ctx, opts, exe)
+			if v != "" {
+				version = v
+			} else {
+				complete = false
+				verr = pkgReason
+				if execReason != "" {
+					if verr != "" {
+						verr += "；" + execReason
+					} else {
+						verr = execReason
+					}
+				}
+				if verr == "" {
+					verr = reason
+				}
+				if verr == "" {
+					verr = "无法从 package.json 或 openclaw --version 取得版本"
+				}
+			}
 		}
 		install := newAsset(inventory.AssetAgent, scopedScope("openclaw-install", opts.Home), "openclaw:install:cli")
 		install.SourcePath = exe
 		install.ProductVersion = version
 		install.Metadata = map[string]any{"surface": "gateway", "command": "openclaw", "install_path": exe}
 		if version == "" {
-			install.Metadata["version_error"] = reason
+			install.Metadata["version_error"] = verr
+			install.Confidence = 0.5
 		}
 		assets = append(assets, install)
 	} else if fileExists(adapteropenclaw.ConfigPath(opts.Home)) {
@@ -117,23 +147,50 @@ func resolveBinary(opts Options) (string, string) {
 	return adapteropenclaw.ResolveBinary(opts.Home)
 }
 
-func probeVersion(ctx context.Context, opts Options, exe string) (string, bool) {
+// openClawPackageVersion 从安装目录的 package.json 读取版本；CLI 入口通常是指向
+// 包内文件的符号链接，守护进程 PATH 缺少 node 时仍可读取。包不在入口路径上时
+// 再按全局 node_modules 中的 openclaw 包查找。
+func openClawPackageVersion(home, exe string) (string, string) {
+	version, _, reason := packagejson.VersionFromBinary(exe)
+	if version != "" {
+		return version, ""
+	}
+	if v, _, why := packagejson.VersionFromNodeModules(home, "openclaw"); v != "" {
+		return v, ""
+	} else if why != "" && reason == "" {
+		reason = why
+	}
+	if reason == "" {
+		reason = "未找到 openclaw 的 package.json"
+	}
+	return "", reason
+}
+
+// probeVersion 返回版本或失败原因。原因用于 metadata.version_error，不能为空，
+// 否则控制台只能看到“版本为空”而无法判断失败阶段。
+func probeVersion(ctx context.Context, opts Options, exe string) (string, string) {
 	if opts.RunVersion != nil {
 		out, err := opts.RunVersion(ctx, exe)
 		if err != nil {
-			return "", false
+			return "", "执行 openclaw --version 失败"
 		}
 		m := versionPattern.FindString(string(out))
-		return m, m != ""
+		if m == "" {
+			return "", "openclaw --version 输出中没有版本号"
+		}
+		return m, ""
 	}
 	cctx, cancel := context.WithTimeout(ctx, versionTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(cctx, exe, "--version").Output()
 	if err != nil {
-		return "", false
+		return "", "无法执行 openclaw --version（未安装、超时或不可执行）"
 	}
 	m := versionPattern.FindString(string(out))
-	return m, m != ""
+	if m == "" {
+		return "", "openclaw --version 输出中没有版本号"
+	}
+	return m, ""
 }
 
 func buildConfigAssets(cfg productConfig, opts Options, version string) ([]inventory.Asset, bool) {
@@ -158,7 +215,14 @@ func buildConfigAssets(cfg productConfig, opts Options, version string) ([]inven
 		if ws == "" {
 			ws = workspace
 		}
-		a.Metadata = map[string]any{"agent_id": id, "workspace": ws, "default": id == "main"}
+		// openclaw:agent:<id> 是运行实例，不是安装点；只有 CLI 可执行文件对应
+		// 的 AssetAgent 才构成安装表面。
+		a.Metadata = map[string]any{
+			"agent_id":         id,
+			"workspace":        ws,
+			"default":          id == "main",
+			"install_evidence": false,
+		}
 		if model, ok := entry.Model.(string); ok && strings.TrimSpace(model) != "" {
 			a.Metadata["model"] = model
 		}

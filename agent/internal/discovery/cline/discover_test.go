@@ -119,6 +119,32 @@ func TestDiscoverAssetIDIsUUIDCompatibleAndProductScoped(t *testing.T) {
 	}
 }
 
+// TestDiscoverRulesOnlyHasNoInstallSurface 验证只有 prompt/rule 资产时不产生任何
+// AssetAgent：这台实机没有扩展、CLI、app 与 ~/.cline，不得伪造安装表面。
+func TestDiscoverRulesOnlyHasNoInstallSurface(t *testing.T) {
+	home := t.TempDir()
+	workspace := t.TempDir()
+	writeFile(t, filepath.Join(workspace, ".clinerules", "rules.md"), "always review\n", 0o600)
+	writeFile(t, filepath.Join(workspace, "AGENTS.md"), "# agents\n", 0o600)
+
+	snap := discoverWith(context.Background(), testOptions(home, workspace))
+	if !snap.Complete {
+		t.Fatalf("仅规则文件的扫描应完整: %+v", snap.Scopes)
+	}
+	foundRule := false
+	for _, a := range snap.Assets {
+		if strings.HasPrefix(a.SourceKey, "cline:rules:workspace:") {
+			foundRule = true
+		}
+		if a.AssetType == inventory.AssetAgent {
+			t.Fatalf("没有安装证据时不得产生 agent 资产: %+v", a)
+		}
+	}
+	if !foundRule {
+		t.Fatalf("应记录 workspace 规则资产: %+v", snap.Assets)
+	}
+}
+
 func TestDiscoverMultiHomeDoesNotCollide(t *testing.T) {
 	homeA := t.TempDir()
 	homeB := t.TempDir()

@@ -17,19 +17,22 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/adapter/jsonc"
 	qoderadapter "github.com/UzJu/Axivow/agent/internal/adapter/qoder"
+	"github.com/UzJu/Axivow/agent/internal/discovery/packagejson"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
 const adapterVersion = "0.1.0"
 
-// Options 提供发现所需的根目录与产品变体。
+// Options 提供发现所需的根目录与产品变体。未导出注入点仅供测试使用。
 type Options struct {
 	Home       string
 	Variant    qoderadapter.Variant
 	ConfigDir  string // 为空时按变体默认目录解析
 	Workspaces []string
 
-	lookPath func(string) (string, error)
+	lookPath       func(string) (string, error)
+	detectVersion  func(string) (string, string)
+	packageVersion func(path string) (string, string)
 }
 
 func configDirFor(opts Options) string {
@@ -98,13 +101,62 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 		"commands":     opts.Variant.Commands,
 		"install_path": path,
 	}
-	version, verr := qoderadapter.DetectVersionForHome(opts.Home, opts.Variant)
-	if verr != "" {
-		a.Metadata["version_error"] = verr
+	// 版本优先读取本地包元数据：Qoder CLI 是 Node 脚本，守护进程 PATH 缺少
+	// node 时无法执行；~/.qoder/entry/qoder 只是 dispatcher，需要按包名找到
+	// @qoder-ai/qodercli 的 package.json。包元数据不可用时才执行 --version。
+	readPackageVersion := opts.packageVersion
+	if readPackageVersion == nil {
+		readPackageVersion = func(path string) (string, string) {
+			return installPackageVersion(opts.Home, path, opts.Variant)
+		}
+	}
+	version, reason := readPackageVersion(path)
+	if version == "" {
+		detect := opts.detectVersion
+		if detect == nil {
+			detect = func(path string) (string, string) {
+				return qoderadapter.VersionFromPath(path, opts.Variant)
+			}
+		}
+		execVersion, execReason := detect(path)
+		if execVersion != "" {
+			version, reason = execVersion, ""
+		} else if execReason != "" {
+			if reason != "" {
+				reason += "；" + execReason
+			} else {
+				reason = execReason
+			}
+		}
+	}
+	if version == "" {
+		if reason == "" {
+			reason = "无法从 package.json 或 " + string(opts.Variant.ProductID) + " --version 取得版本"
+		}
+		a.Metadata["version_error"] = reason
+		a.Confidence = 0.5
 		return []inventory.Asset{a}, false
 	}
 	a.ProductVersion = version
 	return []inventory.Asset{a}, true
+}
+
+// installPackageVersion 从已解析入口向上找 package.json；入口只是 dispatcher
+// （例如 ~/.qoder/entry/qoder）时按变体包名查全局 node_modules。
+func installPackageVersion(home, path string, v qoderadapter.Variant) (string, string) {
+	version, _, reason := packagejson.VersionFromBinary(path)
+	if version != "" {
+		return version, ""
+	}
+	if v2, _, why := packagejson.VersionFromNodeModules(home, v.PackageNames...); v2 != "" {
+		return v2, ""
+	} else if why != "" && reason == "" {
+		reason = why
+	}
+	if reason == "" {
+		reason = "未找到 " + string(v.ProductID) + " 的 package.json"
+	}
+	return "", reason
 }
 
 func discoverSettings(opts Options) ([]inventory.Asset, bool) {

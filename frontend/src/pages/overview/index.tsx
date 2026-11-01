@@ -27,7 +27,6 @@ import {
   StopOutlined,
   SyncOutlined,
   ThunderboltOutlined,
-  ToolOutlined,
   WarningFilled,
   WifiOutlined,
 } from '@ant-design/icons';
@@ -44,6 +43,7 @@ import {
   Progress,
   Row,
   Skeleton,
+  Space,
   Statistic,
   Tag,
   Timeline,
@@ -56,6 +56,16 @@ import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { addressClassRows } from '@/components/AIInventory/address-class';
+import type {
+  List as ApiList,
+  AssessmentRun,
+  Asset,
+  ControlAction,
+  Endpoint,
+  Finding,
+  Session,
+} from '@/services/ant-design-pro/api';
 import {
   listActions,
   listAssessments,
@@ -64,15 +74,8 @@ import {
   listFindings,
   listSessions,
 } from '@/services/ant-design-pro/api';
-import type {
-  AssessmentRun,
-  Asset,
-  ControlAction,
-  Endpoint,
-  Finding,
-  List as ApiList,
-  Session,
-} from '@/services/ant-design-pro/api';
+import type { ModelAddressSummary } from './service';
+import { getModelAddressSummary } from './service';
 
 dayjs.extend(relativeTime);
 
@@ -124,7 +127,7 @@ const assetTypeMeta: Record<
   agent: { label: 'AI Agent', icon: <RobotOutlined />, color: '#0e7c7b' },
   skill: { label: 'Skill', icon: <FileTextOutlined />, color: '#1677ff' },
   mcp_server: { label: 'MCP Server', icon: <ApiOutlined />, color: '#722ed1' },
-  plugin: { label: '插件', icon: <ToolOutlined />, color: '#13c2c2' },
+  plugin: { label: '插件', icon: <AppstoreOutlined />, color: '#13c2c2' },
   prompt: { label: 'Prompt', icon: <MessageOutlined />, color: '#eb2f96' },
   model_endpoint: {
     label: '模型端点',
@@ -261,6 +264,45 @@ function useOverview() {
   const sessions = useResource<Session>(listSessions);
   const actions = useResource<ControlAction>(listActions);
   return { endpoints, assets, findings, assessments, sessions, actions };
+}
+
+type ModelAddressResource = {
+  summary: ModelAddressSummary | null;
+  loading: boolean;
+  refreshing: boolean;
+  error: string;
+  updatedAt: dayjs.Dayjs | null;
+  refresh: () => Promise<void>;
+};
+
+// 模型地址汇总是单个对象而非分页列表，单独维护加载/刷新状态。
+function useModelAddressSummary(): ModelAddressResource {
+  const [summary, setSummary] = useState<ModelAddressSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState('');
+  const [updatedAt, setUpdatedAt] = useState<dayjs.Dayjs | null>(null);
+  const refresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      setSummary(await getModelAddressSummary());
+      setError('');
+      setUpdatedAt(dayjs());
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setRefreshing(false);
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh();
+    }, REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+  return { summary, loading, refreshing, error, updatedAt, refresh };
 }
 
 const useStyles = createStyles(({ token, css }) => {
@@ -588,6 +630,32 @@ const useStyles = createStyles(({ token, css }) => {
       text-align: right;
       font-variant-numeric: tabular-nums;
     `,
+    modelClassList: css`
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    `,
+    modelClassRow: css`
+      display: grid;
+      grid-template-columns: 84px minmax(0, 1fr) 36px;
+      align-items: center;
+      gap: 10px;
+    `,
+    modelClassLabel: css`
+      font-size: 12px;
+      color: ${token.colorTextSecondary};
+      white-space: nowrap;
+    `,
+    modelClassBar: css`
+      margin: 0;
+    `,
+    modelClassCount: css`
+      font-size: 12px;
+      font-weight: 600;
+      color: ${token.colorTextHeading};
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    `,
     endpointBody: css`
       display: flex;
       align-items: center;
@@ -795,25 +863,25 @@ function CardEmpty({
   action?: ReactNode;
 }) {
   return (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          flex: 1,
-          padding: '20px 0',
-        }}
-      >
-        <Flex vertical align="center" gap={4}>
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={
-              <Typography.Text type="secondary">{description}</Typography.Text>
-            }
-          />
-          {action}
-        </Flex>
-      </div>
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flex: 1,
+        padding: '20px 0',
+      }}
+    >
+      <Flex vertical align="center" gap={4}>
+        <Empty
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={
+            <Typography.Text type="secondary">{description}</Typography.Text>
+          }
+        />
+        {action}
+      </Flex>
+    </div>
   );
 }
 
@@ -847,6 +915,7 @@ export default function OverviewPage() {
   const access = useAccess();
   const { styles } = useStyles();
   const resources = useOverview();
+  const modelAddress = useModelAddressSummary();
 
   const endpoints = resources.endpoints.items;
   const assets = resources.assets.items;
@@ -909,9 +978,7 @@ export default function OverviewPage() {
     (s) => s.status === 'active' || s.status === 'resumed',
   ).length;
   const activeSessions = sessions.filter((s) => s.status === 'active').length;
-  const resumedSessions = sessions.filter(
-    (s) => s.status === 'resumed',
-  ).length;
+  const resumedSessions = sessions.filter((s) => s.status === 'resumed').length;
 
   const runningAssessments = assessments.filter((a) =>
     runningStates.has(a.state),
@@ -931,10 +998,14 @@ export default function OverviewPage() {
   ).length;
 
   const recentFindings = [...findings]
-    .sort((a, b) => dayjs(b.created_at).valueOf() - dayjs(a.created_at).valueOf())
+    .sort(
+      (a, b) => dayjs(b.created_at).valueOf() - dayjs(a.created_at).valueOf(),
+    )
     .slice(0, 5);
   const recentActions = [...actions]
-    .sort((a, b) => dayjs(b.created_at).valueOf() - dayjs(a.created_at).valueOf())
+    .sort(
+      (a, b) => dayjs(b.created_at).valueOf() - dayjs(a.created_at).valueOf(),
+    )
     .slice(0, 5);
 
   const endpointStatusCounts: Record<string, number> = {};
@@ -963,8 +1034,7 @@ export default function OverviewPage() {
 
   const assetCounts: Record<string, number> = {};
   for (const asset of assets) {
-    assetCounts[asset.asset_type] =
-      (assetCounts[asset.asset_type] ?? 0) + 1;
+    assetCounts[asset.asset_type] = (assetCounts[asset.asset_type] ?? 0) + 1;
   }
   const assetRows = assetTypeOrder
     .map((key) => ({
@@ -989,7 +1059,11 @@ export default function OverviewPage() {
     string,
     { label: string; color: string; icon: ReactNode }
   > = {
-    requested: { label: '已请求', color: token.colorInfo, icon: <SendOutlined /> },
+    requested: {
+      label: '已请求',
+      color: token.colorInfo,
+      icon: <SendOutlined />,
+    },
     authorized: {
       label: '已授权',
       color: token.colorInfo,
@@ -1016,7 +1090,11 @@ export default function OverviewPage() {
       color: token.colorSuccess,
       icon: <CheckCircleFilled />,
     },
-    failed: { label: '失败', color: token.colorError, icon: <CloseCircleFilled /> },
+    failed: {
+      label: '失败',
+      color: token.colorError,
+      icon: <CloseCircleFilled />,
+    },
     unsupported: {
       label: '不支持',
       color: token.colorError,
@@ -1085,6 +1163,7 @@ export default function OverviewPage() {
   const sourceErrors = [
     { label: '终端', error: resources.endpoints.error },
     { label: 'AI 资产', error: resources.assets.error },
+    { label: '模型地址', error: modelAddress.error },
     { label: '检测发现', error: resources.findings.error },
     { label: '评估任务', error: resources.assessments.error },
     { label: 'Agent 会话', error: resources.sessions.error },
@@ -1094,6 +1173,7 @@ export default function OverviewPage() {
   const refreshingAll =
     resources.endpoints.refreshing ||
     resources.assets.refreshing ||
+    modelAddress.refreshing ||
     resources.findings.refreshing ||
     resources.assessments.refreshing ||
     resources.sessions.refreshing ||
@@ -1102,6 +1182,7 @@ export default function OverviewPage() {
   const updatedAt = [
     resources.endpoints.updatedAt,
     resources.assets.updatedAt,
+    modelAddress.updatedAt,
     resources.findings.updatedAt,
     resources.assessments.updatedAt,
     resources.sessions.updatedAt,
@@ -1112,6 +1193,17 @@ export default function OverviewPage() {
     null,
   );
 
+  const modelClassRows = addressClassRows(modelAddress.summary?.classes ?? []);
+  const modelClassColor: Record<string, string> = {
+    official: token.colorSuccess,
+    official_cloud: token.colorPrimary,
+    aggregator: token.colorWarning,
+    self_hosted: token.colorTextTertiary,
+    mixed: token.colorWarning,
+    unofficial: token.colorError,
+    unknown: token.colorTextQuaternary,
+  };
+
   const refreshAll = () => {
     void resources.endpoints.refresh();
     void resources.assets.refresh();
@@ -1119,6 +1211,7 @@ export default function OverviewPage() {
     void resources.assessments.refresh();
     void resources.sessions.refresh();
     void resources.actions.refresh();
+    void modelAddress.refresh();
   };
 
   const cardStyles = {
@@ -1148,7 +1241,11 @@ export default function OverviewPage() {
             <ClockCircleOutlined />
             更新于 {updatedAt ? updatedAt.format('HH:mm:ss') : '—'}
           </span>
-          <Button icon={<ReloadOutlined />} loading={refreshingAll} onClick={refreshAll}>
+          <Button
+            icon={<ReloadOutlined />}
+            loading={refreshingAll}
+            onClick={refreshAll}
+          >
             立即刷新
           </Button>
         </div>
@@ -1486,26 +1583,31 @@ export default function OverviewPage() {
             ) : (
               <>
                 <div className={styles.assetList}>
-                  {[...assetRows, ...unknownAssetRows].map(({ key, count, meta }) => (
-                    <div key={key} className={styles.assetRow}>
-                      <span
-                        className={styles.assetIcon}
-                        style={{ color: meta.color, background: `${meta.color}14` }}
-                      >
-                        {meta.icon}
-                      </span>
-                      <span className={styles.assetLabel}>{meta.label}</span>
-                      <Progress
-                        className={styles.riskBar}
-                        percent={Math.round((count / assetTotal) * 100)}
-                        showInfo={false}
-                        size="small"
-                        strokeColor={meta.color}
-                        railColor={token.colorFillQuaternary}
-                      />
-                      <span className={styles.assetCount}>{count}</span>
-                    </div>
-                  ))}
+                  {[...assetRows, ...unknownAssetRows].map(
+                    ({ key, count, meta }) => (
+                      <div key={key} className={styles.assetRow}>
+                        <span
+                          className={styles.assetIcon}
+                          style={{
+                            color: meta.color,
+                            background: `${meta.color}14`,
+                          }}
+                        >
+                          {meta.icon}
+                        </span>
+                        <span className={styles.assetLabel}>{meta.label}</span>
+                        <Progress
+                          className={styles.riskBar}
+                          percent={Math.round((count / assetTotal) * 100)}
+                          showInfo={false}
+                          size="small"
+                          strokeColor={meta.color}
+                          railColor={token.colorFillQuaternary}
+                        />
+                        <span className={styles.assetCount}>{count}</span>
+                      </div>
+                    ),
+                  )}
                 </div>
                 <div className={styles.cardFoot}>
                   <span>
@@ -1596,6 +1698,93 @@ export default function OverviewPage() {
                   ) : null}
                 </div>
               </>
+            )}
+          </Card>
+        </Col>
+      </Row>
+
+      <Row gutter={[16, 16]}>
+        <Col span={24}>
+          <Card
+            title={
+              <span className={styles.cardTitle}>
+                <CloudServerOutlined
+                  className={styles.cardTitleIcon}
+                  style={{ color: token.colorPrimary }}
+                />
+                模型地址
+              </span>
+            }
+            extra={
+              access.canAssets ? (
+                <Link to="/inventory/models" className={styles.footLink}>
+                  查看 AI 模型 <ArrowRightOutlined />
+                </Link>
+              ) : undefined
+            }
+            className={styles.analysisCard}
+            styles={cardStyles}
+          >
+            {modelAddress.loading ? (
+              <CardLoading />
+            ) : modelAddress.error ? (
+              <CardEmpty description="模型地址加载失败" />
+            ) : !modelAddress.summary ||
+              modelAddress.summary.model_count === 0 ? (
+              <CardEmpty description="暂无模型端点上报" />
+            ) : (
+              <Row gutter={[24, 16]} align="middle">
+                <Col xs={24} lg={7}>
+                  <Space size={32} wrap>
+                    <Statistic
+                      title="模型端点"
+                      value={modelAddress.summary.model_count}
+                    />
+                    <Statistic
+                      title="使用终端"
+                      value={modelAddress.summary.endpoint_count}
+                    />
+                    <Statistic
+                      title="非官方地址模型"
+                      value={modelAddress.summary.unofficial_model_count}
+                      styles={
+                        modelAddress.summary.unofficial_model_count > 0
+                          ? { content: { color: token.colorError } }
+                          : undefined
+                      }
+                    />
+                  </Space>
+                </Col>
+                <Col xs={24} lg={17}>
+                  <div className={styles.modelClassList}>
+                    {modelClassRows.map((row) => (
+                      <div key={row.class} className={styles.modelClassRow}>
+                        <span className={styles.modelClassLabel}>
+                          {row.label}
+                        </span>
+                        <Progress
+                          className={styles.modelClassBar}
+                          percent={Math.round(
+                            (row.count /
+                              (modelAddress.summary?.model_count ?? 1)) *
+                              100,
+                          )}
+                          strokeColor={
+                            modelClassColor[row.class] ??
+                            token.colorTextTertiary
+                          }
+                          railColor={token.colorFillQuaternary}
+                          showInfo={false}
+                          size="small"
+                        />
+                        <span className={styles.modelClassCount}>
+                          {row.count}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </Col>
+              </Row>
             )}
           </Card>
         </Col>
@@ -1730,7 +1919,9 @@ export default function OverviewPage() {
                     <div className={styles.findingMain}>
                       <div className={styles.rowTitle}>
                         <Tag
-                          color={severityTagColor[finding.severity] ?? 'default'}
+                          color={
+                            severityTagColor[finding.severity] ?? 'default'
+                          }
                         >
                           {severityLabel[finding.severity] ?? finding.severity}
                         </Tag>

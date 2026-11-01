@@ -56,6 +56,19 @@ func DetectVersion(binaryPath string) (string, string) {
 	return "", strings.Join(reasons, "；")
 }
 
+// DetectVersionAt probes exactly one already resolved binary path. Discovery
+// uses it after resolving the install location so the reported version always
+// comes from the same binary the install asset names, never from a second PATH
+// lookup that could pick a different executable.
+func DetectVersionAt(path string) (string, string) {
+	if strings.TrimSpace(path) == "" {
+		return "", "未提供 kilo/kilocode 可执行文件路径"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
+	defer cancel()
+	return detectVersionFrom(ctx, path)
+}
+
 // resolveKiloBinaries returns the binaries to probe in order. The configured
 // override is used even when it is not executable so the caller sees why it
 // failed; PATH lookups follow.

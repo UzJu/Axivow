@@ -122,6 +122,7 @@ func scanConfigDirEnv(opts Options, scope string) ([]inventory.Asset, bool) {
 		"surface":           "cli",
 		"kind":              "config_dir_env",
 		"install_target":    false,
+		"install_evidence":  false,
 		"config_dir_env":    paths,
 		"config_dir_exists": exists,
 	}
@@ -134,9 +135,10 @@ func newDataRootAsset(root, scope string) inventory.Asset {
 	a.AssetID = assetID(inventory.AssetAgent, a.SourceScope+":"+a.SourceKey)
 	a.SourcePath = root
 	a.Metadata = map[string]any{
-		"surface":      "desktop",
-		"kind":         "data_root",
-		"install_path": root,
+		"surface":          "desktop",
+		"kind":             "data_root",
+		"install_path":     root,
+		"install_evidence": false,
 	}
 	return a
 }

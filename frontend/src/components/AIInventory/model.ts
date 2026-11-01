@@ -343,6 +343,34 @@ export function assetProductVersion(asset: EndpointAsset): string {
   return typeof version === 'string' ? version.trim() : '';
 }
 
+/** An installation surface needs an observed Agent asset that is not merely a
+ * usage trace (e.g. Cline's ~/.cline activity evidence). */
+export function isInstallationSurface(asset: EndpointAsset): boolean {
+  if (asset.asset_type !== 'agent') return false;
+  if (asset.permission_state && asset.permission_state !== 'observed') {
+    return false;
+  }
+  return asset.metadata?.install_evidence !== false;
+}
+
+export function installationSurfaceOf(asset: EndpointAsset): string {
+  const surface = asset.metadata?.surface;
+  return typeof surface === 'string' && surface.trim() ? surface.trim() : '';
+}
+
+const surfaceLabels: Record<string, string> = {
+  cli: 'CLI',
+  desktop: '桌面',
+  'vs-code': 'VS Code',
+  jetbrains: 'JetBrains',
+  gateway: 'Gateway',
+  app: '桌面应用',
+};
+
+export function installationSurfaceLabel(surface: string): string {
+  return surfaceLabels[surface] ?? (surface || '未知表面');
+}
+
 export function assetVersion(asset: EndpointAsset): string {
   if (asset.version) return asset.version;
   const productVersion = assetProductVersion(asset);
@@ -458,8 +486,7 @@ export function groupAgents(
   for (const asset of assets) {
     const group = ensure(productOf(asset));
     group.assets.push(asset);
-    if (asset.asset_type === 'agent' && asset.permission_state === 'observed')
-      group.installations.push(asset);
+    if (isInstallationSurface(asset)) group.installations.push(asset);
   }
   for (const item of coverage) ensure(productOf(item)).coverage.push(item);
   // The backend summary is authoritative for the product list when present:
@@ -503,14 +530,43 @@ export function unattributedGroup<T extends AgentGroup>(
   return groups.find((group) => group.kind === 'unattributed');
 }
 
+export function groupVersionError(group: AgentGroup): string {
+  for (const asset of group.installations) {
+    const reason = asset.metadata?.version_error;
+    if (typeof reason === 'string' && reason.trim()) return reason.trim();
+  }
+  return '';
+}
+
+/** Unique installation surfaces with their counts, e.g. CLI 1 · 桌面 1. */
+export function groupInstallationSurfaces(
+  group: AgentGroup,
+): { key: string; label: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const asset of group.installations) {
+    const key = installationSurfaceOf(asset) || 'unknown';
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([key, count]) => ({
+      key,
+      label: installationSurfaceLabel(key),
+      count,
+    }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+}
+
 export function groupComponentCount(group: AgentGroup): number {
   if (typeof group.summary?.asset_count === 'number') {
     // The backend asset_count covers every identified asset for the product,
-    // including Agent installation surfaces; the card reports those separately.
-    const installationIds = new Set(
-      group.installations.map((asset) => asset.asset_id),
+    // including agent assets that are not installation surfaces (usage traces,
+    // data roots, settings). Only non-agent assets are components.
+    const agentIds = new Set(
+      group.assets
+        .filter((asset) => asset.asset_type === 'agent')
+        .map((asset) => asset.asset_id),
     );
-    return Math.max(0, group.summary.asset_count - installationIds.size);
+    return Math.max(0, group.summary.asset_count - agentIds.size);
   }
   return componentCount(group.assets);
 }

@@ -15,6 +15,7 @@ import {
 } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import {
+  AddressClassTag,
   AgentIdentity,
   AssetCounts,
   AssetTypeBadge,
@@ -26,6 +27,10 @@ import {
   InventoryStats,
   ProductTag,
 } from '@/components/AIInventory';
+import {
+  modelAddressStatus,
+  modelAddressSummaryText,
+} from '@/components/AIInventory/address-class';
 import type {
   CatalogAgent,
   CatalogEndpoint,
@@ -36,6 +41,7 @@ import {
   componentCount,
   countingNote,
   counts,
+  groupInstallationSurfaces,
   matchesAssets,
   productGroups,
   productName,
@@ -53,6 +59,7 @@ type AssetObservation = AssetDetail['observations'][number] & {
   // generated client type does not expose it yet.
   agent_product?: string;
   metadata?: Record<string, unknown>;
+  address_class?: string;
 };
 
 function observationProduct(observation: AssetObservation): string {
@@ -221,7 +228,7 @@ export default function AssetsPage() {
         rowKey="id"
         dataSource={visible}
         pagination={{ pageSize: 10, hideOnSinglePage: true }}
-        scroll={{ x: 980 }}
+        scroll={{ x: 1160 }}
         columns={[
           {
             title: 'AI 产品',
@@ -234,9 +241,13 @@ export default function AssetsPage() {
                     ? `v${p.versions.join(' / v')}`
                     : '版本未上报'}
                   {' · '}
-                  {p.installations.length
-                    ? `${p.installations.length} 个安装表面`
-                    : '安装表面未确认'}
+                  {groupInstallationSurfaces(p).length
+                    ? `${p.installations.length} 个安装位置 · ${groupInstallationSurfaces(
+                        p,
+                      )
+                        .map((surface) => `${surface.label} ${surface.count}`)
+                        .join(' · ')}`
+                    : '未发现安装证据'}
                 </span>
               </Space>
             ),
@@ -276,10 +287,31 @@ export default function AssetsPage() {
               <div className="inventory-cell-mix">
                 <CompositionBar assets={p.assets} legend />
                 <span className="inventory-caption inventory-muted">
-                  {counts(p.assets).total} 个资产
+                  {componentCount(p.assets)} 个组件
                 </span>
               </div>
             ),
+          },
+          {
+            title: '模型地址',
+            width: 190,
+            render: (_, p) => {
+              const status = modelAddressStatus(p.assets);
+              if (!status.total) {
+                return <Typography.Text type="secondary">—</Typography.Text>;
+              }
+              return (
+                <Space size={6} wrap>
+                  {status.nonOfficial > 0 && (
+                    <span className="inventory-signal is-gap">
+                      <i />
+                      需关注
+                    </span>
+                  )}
+                  <span>{modelAddressSummaryText(status)}</span>
+                </Space>
+              );
+            },
           },
           {
             title: '覆盖',
@@ -367,8 +399,14 @@ export default function AssetsPage() {
                 },
                 {
                   key: 'install',
-                  label: '安装表面',
-                  children: selected.installations.length,
+                  label: '安装位置',
+                  children: selected.installations.length
+                    ? `${selected.installations.length}（${groupInstallationSurfaces(
+                        selected,
+                      )
+                        .map((surface) => surface.label)
+                        .join(' / ')}）`
+                    : '未发现安装证据',
                 },
                 {
                   key: 'counts',
@@ -493,7 +531,7 @@ export default function AssetsPage() {
                 `${o.endpoint_id}:${o.source_scope}:${o.source_key}`
               }
               dataSource={observations}
-              scroll={{ x: hasObservationProduct ? 760 : 600 }}
+              scroll={{ x: hasObservationProduct ? 890 : 730 }}
               columns={[
                 {
                   title: '终端',
@@ -508,6 +546,17 @@ export default function AssetsPage() {
                         width: 150,
                         render: (_: unknown, o: AssetObservation) => (
                           <ProductTag product={observationProduct(o)} />
+                        ),
+                      },
+                    ]
+                  : []),
+                ...(detail.asset_type === 'model_endpoint'
+                  ? [
+                      {
+                        title: '地址类型',
+                        width: 130,
+                        render: (_: unknown, o: AssetObservation) => (
+                          <AddressClassTag value={o.address_class} />
                         ),
                       },
                     ]

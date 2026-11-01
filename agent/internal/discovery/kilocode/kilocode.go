@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	adapterkilocode "github.com/UzJu/Axivow/agent/internal/adapter/kilocode"
+	"github.com/UzJu/Axivow/agent/internal/discovery/packagejson"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -30,22 +32,60 @@ const (
 type prober struct {
 	lookPath          func(string) (string, error)
 	detectVersion     func(string) (string, string)
+	packageVersion    func(home, binaryPath string) (string, string)
 	globalConfigDir   func(string) string
 	installCandidates func(string) []string
+	// binaryPath 对应 integrations.kilocode.binary_path；非空时优先探测。
+	binaryPath string
 }
 
 // binaryBaseNames 是 PATH 与候选目录中查找的 CLI 名称。
 var binaryBaseNames = []string{"kilo", "kilocode"}
 
+// Options 提供扫描根目录与可选的 CLI 覆盖路径。
+type Options struct {
+	Home       string
+	Workspaces []string
+	// BinaryPath 是 integrations.kilocode.binary_path。为空时按 PATH 与用户
+	// 目录解析；非空时优先使用该路径，保证发现证据与安装配置一致。
+	BinaryPath string
+}
+
 // Scan 只读扫描 Kilo 资产并返回快照。文件不存在或未安装 Kilo 属于成功空发现；
 // 存在但不可读、严格 JSON 解析失败、证据截断或版本探测失败才使快照不完整。
 func Scan(home string, workspaces []string) inventory.Snapshot {
-	return scan(home, workspaces, prober{
+	return ScanWithOptions(Options{Home: home, Workspaces: workspaces})
+}
+
+// ScanWithOptions 是 Scan 的可配置入口，支持 integrations.kilocode.binary_path。
+func ScanWithOptions(opts Options) inventory.Snapshot {
+	return scan(opts.Home, opts.Workspaces, prober{
 		lookPath:          exec.LookPath,
-		detectVersion:     adapterkilocode.DetectVersion,
+		detectVersion:     adapterkilocode.DetectVersionAt,
+		packageVersion:    installPackageVersion,
 		globalConfigDir:   adapterkilocode.GlobalConfigDir,
 		installCandidates: installCandidates,
+		binaryPath:        opts.BinaryPath,
 	})
+}
+
+// installPackageVersion 优先读取安装自带的 package.json；Node CLI 在守护进程
+// PATH 缺少 node 时无法执行 --version，但包元数据仍可读。二进制不是符号链接时
+// 再按已知包名查全局 node_modules。
+func installPackageVersion(home, binaryPath string) (string, string) {
+	version, _, reason := packagejson.VersionFromBinary(binaryPath)
+	if version != "" {
+		return version, ""
+	}
+	if v, _, why := packagejson.VersionFromNodeModules(home, "@kilocode/cli"); v != "" {
+		return v, ""
+	} else if why != "" && reason == "" {
+		reason = why
+	}
+	if reason == "" {
+		reason = "未找到 @kilocode/cli 的 package.json"
+	}
+	return "", reason
 }
 
 func scan(home string, workspaces []string, p prober) inventory.Snapshot {
@@ -57,7 +97,7 @@ func scan(home string, workspaces []string, p prober) inventory.Snapshot {
 		p.lookPath = exec.LookPath
 	}
 	if p.detectVersion == nil {
-		p.detectVersion = adapterkilocode.DetectVersion
+		p.detectVersion = adapterkilocode.DetectVersionAt
 	}
 	if p.globalConfigDir == nil {
 		p.globalConfigDir = adapterkilocode.GlobalConfigDir
@@ -127,7 +167,7 @@ func scan(home string, workspaces []string, p prober) inventory.Snapshot {
 // successful empty discovery; lookup errors and failed version probes are
 // incomplete so an absent report is never mistaken for a full inventory.
 func discoverInstall(home string, p prober) ([]inventory.Asset, bool) {
-	path, command, err := resolveBinary(home, p.lookPath, p.installCandidates)
+	path, command, err := resolveBinary(home, p.binaryPath, p.lookPath, p.installCandidates)
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, true
@@ -142,10 +182,26 @@ func discoverInstall(home string, p prober) ([]inventory.Asset, bool) {
 		"command":      command,
 		"install_path": path,
 	}
-	version, reason := p.detectVersion(path)
+	version, reason := "", ""
+	if p.packageVersion != nil {
+		version, reason = p.packageVersion(home, path)
+	}
+	if version == "" {
+		// 包元数据不可用时才执行 --version；执行失败保留明确原因。
+		execVersion, execReason := p.detectVersion(path)
+		if execVersion != "" {
+			version, reason = execVersion, ""
+		} else if execReason != "" {
+			if reason != "" {
+				reason += "；" + execReason
+			} else {
+				reason = execReason
+			}
+		}
+	}
 	if version == "" {
 		if reason == "" {
-			reason = "无法解析 kilo/kilocode --version 输出"
+			reason = "无法从 package.json 或 kilo/kilocode --version 取得版本"
 		}
 		a.Metadata["version_error"] = reason
 		a.Confidence = 0.5
@@ -155,11 +211,23 @@ func discoverInstall(home string, p prober) ([]inventory.Asset, bool) {
 	return []inventory.Asset{a}, true
 }
 
-// resolveBinary first probes PATH, then user-local install locations. Machine
-// services (root LaunchDaemon/systemd) often run with a PATH that lacks
-// user-specific bin directories, so a PATH-only probe would miss real installs.
-func resolveBinary(home string, lookPath func(string) (string, error), candidates func(string) []string) (string, string, error) {
+// resolveBinary first probes the configured integrations.kilocode.binary_path,
+// then PATH, then user-local install locations. Machine services (root
+// LaunchDaemon/systemd) often run with a PATH that lacks user-specific bin
+// directories, so a PATH-only probe would miss real installs.
+func resolveBinary(home, binaryPath string, lookPath func(string) (string, error), candidates func(string) []string) (string, string, error) {
 	var checkErr error
+	if binaryPath = strings.TrimSpace(binaryPath); binaryPath != "" {
+		info, err := os.Stat(binaryPath)
+		switch {
+		case err == nil && isExecutable(info):
+			return binaryPath, commandName(binaryPath), nil
+		case err != nil:
+			checkErr = fmt.Errorf("配置的 kilo 可执行文件不可用：%w", err)
+		default:
+			checkErr = fmt.Errorf("配置的 kilo 可执行文件不可执行：%s", binaryPath)
+		}
+	}
 	if lookPath != nil {
 		for _, name := range binaryBaseNames {
 			path, err := lookPath(name)
