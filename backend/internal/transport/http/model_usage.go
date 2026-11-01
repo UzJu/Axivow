@@ -23,12 +23,18 @@ func decodeModelUsageKey(token string) (string, bool) {
 	return string(decoded), true
 }
 
+// modelUsageClassScanLimit bounds the identities scanned to apply the
+// Go-side address classification before paging. Model identities are models,
+// not terminals, so this stays small in practice.
+const modelUsageClassScanLimit = 10000
+
 func modelUsageFilterFromQuery(r *http.Request) inventory.ModelUsageFilter {
 	q := r.URL.Query()
 	filter := inventory.ModelUsageFilter{
 		Query:        strings.TrimSpace(q.Get("query")),
 		AgentProduct: q.Get("agent_product"),
 		EndpointID:   q.Get("endpoint_id"),
+		AddressClass: inventory.EndpointAddressClass(strings.TrimSpace(q.Get("address_class"))),
 	}
 	if raw := q.Get("approved"); raw != "" {
 		approved := raw == "true"
@@ -64,8 +70,30 @@ type modelUsageListResponse struct {
 func (s *server) handleListModelUsage(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	filter := modelUsageFilterFromQuery(r)
+	if filter.AddressClass != "" && !inventory.ValidEndpointAddressClass(filter.AddressClass) {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "address_class 无效")
+		return
+	}
 	page := parsePage(r)
 	limit := parseLimit(r)
+	if filter.AddressClass != "" {
+		// Classification is Go-side, so scan the filtered identities first and
+		// narrow the SQL query to the matching keys. Paging and summary still
+		// run over the complete filtered set.
+		candidates, err := s.modelUsage.ListModelUsage(r.Context(), p.User.OrganizationID, filter, 0, modelUsageClassScanLimit)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "查询模型使用情况失败")
+			return
+		}
+		keys := make([]string, 0, len(candidates))
+		for _, item := range candidates {
+			if inventory.ClassifyAddresses(item.Addresses).Class == filter.AddressClass {
+				keys = append(keys, item.Key)
+			}
+		}
+		filter.GroupKeys = keys
+		filter.AddressClass = ""
+	}
 	items, err := s.modelUsage.ListModelUsage(r.Context(), p.User.OrganizationID, filter, (page-1)*limit, limit)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询模型使用情况失败")
@@ -81,6 +109,9 @@ func (s *server) handleListModelUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range items {
 		items[i].Key = encodeModelUsageKey(items[i].Key)
+		profile := inventory.ClassifyAddresses(items[i].Addresses)
+		items[i].AddressClass = profile.Class
+		items[i].AddressClasses = profile.Classes
 	}
 	writeJSON(w, http.StatusOK, modelUsageListResponse{
 		Items: items, Page: page, Limit: limit, Summary: summary,
@@ -92,6 +123,30 @@ type modelUsageObservationsResponse struct {
 	Total int64                                `json:"total"`
 	Page  int                                  `json:"page"`
 	Limit int                                  `json:"limit"`
+}
+
+// handleModelAddressSummary returns the organization-wide model address class
+// overview. Classification happens in Go, so the scan is bounded by
+// modelUsageClassScanLimit and counts model identities, not terminals.
+func (s *server) handleModelAddressSummary(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	items, err := s.modelUsage.ListModelUsage(r.Context(), p.User.OrganizationID, inventory.ModelUsageFilter{}, 0, modelUsageClassScanLimit)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询模型地址失败")
+		return
+	}
+	classes, relay := inventory.SummarizeModelAddressClasses(items)
+	summary, err := s.modelUsage.ModelUsageSummary(r.Context(), p.User.OrganizationID, inventory.ModelUsageFilter{})
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "汇总模型地址失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, inventory.ModelAddressSummary{
+		ModelCount:      summary.ModelCount,
+		EndpointCount:   summary.EndpointCount,
+		RelayModelCount: relay,
+		Classes:         classes,
+	})
 }
 
 func (s *server) handleListModelUsageObservations(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +167,9 @@ func (s *server) handleListModelUsageObservations(w http.ResponseWriter, r *http
 	}
 	if items == nil {
 		items = []inventory.ModelEndpointObservation{}
+	}
+	for i := range items {
+		items[i].AddressClass = inventory.ClassifyEndpointMetadata(items[i].Metadata)
 	}
 	writeJSON(w, http.StatusOK, modelUsageObservationsResponse{
 		Items: items, Total: total, Page: page, Limit: limit,

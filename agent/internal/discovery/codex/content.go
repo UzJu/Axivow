@@ -8,6 +8,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -91,7 +92,7 @@ func scanSkillRoot(root skillRoot) ([]inventory.Asset, bool) {
 			"shared_standard": root.shared,
 			"kind":            "skill",
 		}
-		data, readErr := os.ReadFile(path)
+		data, readErr := fsread.ReadFile(path)
 		if readErr != nil {
 			a := newAsset(inventory.AssetSkill, root.scope, key)
 			a.AssetID = assetID(inventory.AssetSkill, a.SourceScope+":"+a.SourceKey)

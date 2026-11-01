@@ -10,6 +10,18 @@ import type { Endpoint } from '@/services/ant-design-pro/api';
 export const UNATTRIBUTED_ID = 'unattributed';
 export const UNATTRIBUTED_LABEL = '未归属资产';
 
+const problemEndpointStates = new Set([
+  'offline',
+  'degraded',
+  'uninstall_failed',
+  'uninstall_partial',
+]);
+
+/** Endpoint statuses that summaries count as 「异常」. */
+export function isProblemEndpointStatus(status?: string): boolean {
+  return status != null && problemEndpointStates.has(status);
+}
+
 export const productNames: Record<string, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',

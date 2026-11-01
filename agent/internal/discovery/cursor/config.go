@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -14,7 +15,7 @@ import (
 func discoverHooksFile(opts Options) ([]inventory.Asset, bool) {
 	path := filepath.Join(cursorHomeFor(opts), "hooks.json")
 	scope := scopedScope("cursor-user-hooks", opts.Home)
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, true

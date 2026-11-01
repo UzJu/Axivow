@@ -67,6 +67,26 @@ func assetByKey(snap inventory.Snapshot, key string) *inventory.Asset {
 	return nil
 }
 
+// A whitespace-only command names no executable. It must not be sliced into a
+// base name (which panics on an empty field list) and must not be recorded as
+// stdio evidence.
+func TestDiscoverMCPToleratesWhitespaceOnlyCommand(t *testing.T) {
+	cfg := configFixture(t)
+	cfg["mcp"] = `{"servers":{"blank":{"command":"   "}}}`
+	snap := Discover(context.Background(), fixtureOptions(t, cfg))
+
+	asset := assetByKey(snap, "openclaw:mcp:blank")
+	if asset == nil {
+		t.Fatalf("空白 command 的 MCP 资产缺失: %+v", snap.Assets)
+	}
+	if _, ok := asset.Metadata["command"]; ok {
+		t.Fatalf("空白 command 不得写入元数据: %+v", asset.Metadata)
+	}
+	if got := asset.Metadata["transport"]; got != "unknown" {
+		t.Fatalf("transport = %v，期望 unknown", got)
+	}
+}
+
 func TestDiscoverMapsAssetsWithoutSecrets(t *testing.T) {
 	opts := fixtureOptions(t, configFixture(t))
 	snap := Discover(context.Background(), opts)

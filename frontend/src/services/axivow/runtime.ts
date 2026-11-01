@@ -62,6 +62,8 @@ export type TraceSpan = {
 };
 
 export type TraceEvent = {
+  product_version?: string;
+  adapter_version?: string;
   event_id: string;
   sequence: number;
   agent_product: string;

@@ -11,8 +11,12 @@ import (
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
+
+// brandReason 复用共享 ruleexec 的品牌规则，避免测试里手写前缀漂移。
+func brandReason(reason string) string { return ruleexec.BrandReason(reason) }
 
 const (
 	fixtureSessionID = "0193f0c2-7c1a-7c3e-9d2a-3f6b1c8e4a10"
@@ -226,7 +230,7 @@ func TestPreToolUseDenyOutput(t *testing.T) {
 	if hso["hookEventName"] != "PreToolUse" || hso["permissionDecision"] != "deny" {
 		t.Fatalf("deny 输出错误: %v", hso)
 	}
-	if hso["permissionDecisionReason"] != "命中策略规则：rule-1" {
+	if hso["permissionDecisionReason"] != brandReason("命中策略规则：rule-1") {
 		t.Fatalf("reason = %v", hso["permissionDecisionReason"])
 	}
 	if _, ok := hso["updatedInput"]; ok {
@@ -237,12 +241,12 @@ func TestPreToolUseDenyOutput(t *testing.T) {
 func TestDenyWithoutPolicyReasonUsesFallback(t *testing.T) {
 	hso := hookSpecific(t, decodeOutput(t, writeDecisionJSON(t, loadFixture(t, "pre_tool_use"),
 		runtime.Decision{Action: runtime.ActionDeny}, nil)))
-	if hso["permissionDecisionReason"] != "策略拒绝，无附加原因" {
+	if hso["permissionDecisionReason"] != brandReason("策略拒绝，无附加原因") {
 		t.Fatalf("PreToolUse deny 缺少兜底 reason: %v", hso)
 	}
 	out := decodeOutput(t, writeDecisionJSON(t, loadFixture(t, "user_prompt_submit"),
 		runtime.Decision{Action: runtime.ActionDeny}, nil))
-	if out["reason"] != "策略阻止，无附加原因" {
+	if out["reason"] != brandReason("策略阻止，无附加原因") {
 		t.Fatalf("UserPromptSubmit block 缺少兜底 reason: %v", out)
 	}
 }
@@ -387,7 +391,7 @@ func TestPermissionRequestOnlyDenies(t *testing.T) {
 		t.Fatalf("decision 必须是对象: %v", hso["decision"])
 	}
 	assertOnlyKeys(t, decision, "behavior", "message")
-	if decision["behavior"] != "deny" || decision["message"] != "命中策略规则：rule-2" {
+	if decision["behavior"] != "deny" || decision["message"] != brandReason("命中策略规则：rule-2") {
 		t.Fatalf("PermissionRequest deny 输出错误: %v", decision)
 	}
 	if _, ok := hso["permissionDecision"]; ok {
@@ -402,7 +406,7 @@ func TestUserPromptSubmitBlocksOnDeny(t *testing.T) {
 	out := decodeOutput(t, writeDecisionJSON(t, e,
 		runtime.Decision{Action: runtime.ActionDeny, Reason: "命中策略规则：rule-3"}, nil))
 	assertOnlyKeys(t, out, "decision", "reason")
-	if out["decision"] != "block" || out["reason"] != "命中策略规则：rule-3" {
+	if out["decision"] != "block" || out["reason"] != brandReason("命中策略规则：rule-3") {
 		t.Fatalf("UserPromptSubmit block 输出错误: %v", out)
 	}
 	assertEmptyOutput(t, e, runtime.Decision{})

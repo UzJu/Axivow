@@ -200,6 +200,61 @@ func waitForOperation(t *testing.T, events <-chan FileEvent, want FileOperation)
 	}
 }
 
+func TestStartPollingWatcherMarksPollingMode(t *testing.T) {
+	dir := t.TempDir()
+	var reports []CoverageReport
+	events := make(chan FileEvent, 16)
+	watcher, err := StartPollingWatcher(context.Background(), WatchOptions{
+		Roots:    []string{dir},
+		Interval: 20 * time.Millisecond,
+		OnCoverage: func(report CoverageReport) {
+			reports = append(reports, report)
+		},
+	}, func(event FileEvent) {
+		select {
+		case events <- event:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatalf("启动轮询观察失败: %v", err)
+	}
+	defer watcher.Close()
+
+	if len(reports) == 0 {
+		t.Fatal("轮询模式应上报 polling 缺口 coverage")
+	}
+	states := map[string]CoverageState{}
+	for _, report := range reports {
+		if report.Subject != "file" {
+			t.Errorf("coverage subject = %q，期望 file", report.Subject)
+		}
+		for _, field := range report.Fields {
+			states[field.Path] = field.State
+		}
+	}
+	for _, path := range []string{"file.pid", "file.access", "file.open"} {
+		if states[path] != CoverageNotCollected {
+			t.Errorf("%s 应为 not_collected，实际 %q", path, states[path])
+		}
+	}
+	if states["file.watch_mode"] != CoverageObserved {
+		t.Errorf("file.watch_mode 应标记 observed polling，实际 %q", states["file.watch_mode"])
+	}
+
+	file := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("写入临时文件失败: %v", err)
+	}
+	created := waitForOperation(t, events, FileCreate)
+	if created.WatchMode != "polling" {
+		t.Errorf("轮询事件的 watch_mode = %q，期望 polling", created.WatchMode)
+	}
+	if created.PID != 0 {
+		t.Errorf("轮询事件不应伪造 PID，实际 %d", created.PID)
+	}
+}
+
 func TestStartPollingWatcherPermissionDenied(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows 没有 POSIX 权限位")

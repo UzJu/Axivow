@@ -12,7 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 const (
@@ -43,9 +45,10 @@ const (
 )
 
 // recordHookEvent 写入一条已脱敏观测事件；命中策略规则时再写一条
-// AxivowPolicyDecision。传入字段必须是 DLP 脱敏后的结果。返回观测事件 ID，
-// 供覆盖缺口与后续记录关联。
-func recordHookEvent(spoolPath string, e HookEvent, sessionID string, policy runtime.Policy, dlp runtime.DLPResult, decision runtime.Decision, instanceID string) string {
+// AxivowPolicyDecision。传入字段必须是 DLP 脱敏后的结果。findings 是内置规则
+// 的命中（已按同步点重算），ruleCoverage 是规则评估新增的覆盖缺口。返回观测
+// 事件 ID，供覆盖缺口与后续记录关联。
+func recordHookEvent(spoolPath string, e HookEvent, sessionID string, policy runtime.Policy, dlp runtime.DLPResult, decision runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, instanceID string) string {
 	if strings.TrimSpace(spoolPath) == "" {
 		return ""
 	}
@@ -63,6 +66,7 @@ func recordHookEvent(spoolPath string, e HookEvent, sessionID string, policy run
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
 	coverage = appendTruncationCoverage(coverage, fields)
+	coverage = ruleexec.AppendCoverage(coverage, ruleCoverage)
 
 	observed := runtime.EventRecord{
 		EventID:             newEventID(),
@@ -89,6 +93,19 @@ func recordHookEvent(spoolPath string, e HookEvent, sessionID string, policy run
 		return observed.EventID
 	}
 	action, execStatus := runtime.DecisionLabelsFor(productID, decision)
+	decisionFields := map[string]any{
+		"action":           action,
+		"rule_id":          decision.RuleID,
+		"policy_version":   policy.Version,
+		"control_point":    e.Event,
+		"reason":           decision.Reason,
+		"execution_status": execStatus,
+		"target_event_id":  observed.EventID,
+		"detected":         categoriesOf(dlp),
+	}
+	if field := ruleexec.FindingsField(findings); len(field) > 0 {
+		decisionFields["findings"] = field
+	}
 	_ = runtime.AppendEventRecord(spoolPath, runtime.EventRecord{
 		EventID:             newEventID(),
 		NativeEventName:     policyDecisionEventName,
@@ -102,17 +119,8 @@ func recordHookEvent(spoolPath string, e HookEvent, sessionID string, policy run
 		NativeSchemaVersion: e.Schema,
 		OSUserID:            runtime.OSUserID(),
 		AgentInstanceID:     instanceID,
-		Fields: map[string]any{
-			"action":           action,
-			"rule_id":          decision.RuleID,
-			"policy_version":   policy.Version,
-			"control_point":    e.Event,
-			"reason":           decision.Reason,
-			"execution_status": execStatus,
-			"target_event_id":  observed.EventID,
-			"detected":         categoriesOf(dlp),
-		},
-		ObservedAt: now,
+		Fields:              decisionFields,
+		ObservedAt:          now,
 	})
 	return observed.EventID
 }

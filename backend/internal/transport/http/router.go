@@ -9,6 +9,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/modelprovider"
 	"github.com/UzJu/Axivow/backend/internal/policy"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
@@ -16,6 +17,9 @@ import (
 // Options carries the dependencies and bounded session/auth parameters the
 // HTTP layer needs. The app package maps config.Config into it.
 type Options struct {
+	SandboxConfigured          bool
+	ModelManager               *modelprovider.Manager
+	Models                     *modelprovider.Service
 	Logger                     *slog.Logger
 	Identity                   identity.Store
 	Inventory                  inventory.Store
@@ -38,9 +42,15 @@ type Options struct {
 	LoginLockDuration          time.Duration
 	// TLSEnabled marks session cookies Secure; false only for local plain-HTTP dev.
 	TLSEnabled bool
+	// CaptureOriginal asks the Agent to upload truncated plaintext samples via
+	// the next published sensitive-data policy.
+	CaptureOriginal bool
 }
 
 type server struct {
+	sandboxConfigured          bool
+	modelManager               *modelprovider.Manager
+	models                     *modelprovider.Service
 	logger                     *slog.Logger
 	identity                   identity.Store
 	inventory                  inventory.Store
@@ -59,6 +69,7 @@ type server struct {
 	installerAgentPort         int
 	installerGRPCPort          int
 	secureCookies              bool
+	captureOriginal            bool
 	limiter                    *loginRateLimiter
 }
 
@@ -69,6 +80,9 @@ func NewRouter(opts Options) http.Handler {
 		logger = slog.Default()
 	}
 	s := &server{
+		sandboxConfigured:          opts.SandboxConfigured,
+		modelManager:               opts.ModelManager,
+		models:                     opts.Models,
 		logger:                     logger,
 		identity:                   opts.Identity,
 		inventory:                  opts.Inventory,
@@ -87,6 +101,7 @@ func NewRouter(opts Options) http.Handler {
 		installerAgentPort:         opts.InstallerAgentPort,
 		installerGRPCPort:          opts.InstallerGRPCPort,
 		secureCookies:              opts.TLSEnabled,
+		captureOriginal:            opts.CaptureOriginal,
 		limiter:                    newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 	}
 
@@ -143,8 +158,17 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/assets/{id}/content", s.wrap(s.handleGetAssetContent, identity.PermAssetsContentRead))
 	mux.Handle("GET /api/v1/mcp-servers", s.wrap(s.handleListMCPServers, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/mcp-servers/{id}/usage", s.wrap(s.handleListMCPUsage, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/mcp-tools", s.wrap(s.handleListMCPTools, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints", s.wrap(s.handleListModelUsage, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/model-endpoints/address-summary", s.wrap(s.handleModelAddressSummary, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/{key}/endpoints", s.wrap(s.handleListModelUsageObservations, identity.PermAssetsRead))
+
+	mux.Handle("GET /api/v1/system/model-configuration", s.wrap(s.handleModelConfiguration, identity.PermModelsRead))
+	mux.Handle("PUT /api/v1/system/model-configuration", s.wrap(s.handleSaveModelConfiguration, identity.PermModelsWrite))
+	mux.Handle("POST /api/v1/system/model-profiles/{id}/test", s.wrap(s.handleTestModelProfile, identity.PermModelsTest))
+	mux.Handle("PUT /api/v1/model-configuration", s.wrap(s.handleSaveModelConfiguration, identity.PermModelsWrite))
+	mux.Handle("GET /api/v1/model-configuration", s.wrap(s.handleModelConfiguration, identity.PermModelsRead))
+	mux.Handle("POST /api/v1/model-profiles/{id}/test", s.wrap(s.handleTestModelProfile, identity.PermModelsTest))
 
 	// Policies.
 	mux.Handle("GET /api/v1/policies", s.wrap(s.handleListPolicies, identity.PermPoliciesRead))
@@ -160,6 +184,11 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("POST /api/v1/sensitive-protection/publish", s.wrap(s.handlePublishSensitiveProtection, ""))
 	mux.Handle("POST /api/v1/sensitive-protection/validate", s.wrap(s.handleValidateSensitivePattern, identity.PermPoliciesRead))
 	mux.Handle("GET /api/v1/sensitive-events", s.wrap(s.handleListSensitiveEvents, identity.PermRuntimeRead))
+	mux.Handle("POST /api/v1/sensitive-events/{eventID}/reveal", s.wrap(s.handleRevealSensitiveOriginal, identity.PermDlpReveal))
+
+	// Runtime alerts: deduplicated protection hits and their triage lifecycle.
+	mux.Handle("GET /api/v1/runtime/alerts", s.wrap(s.handleListAlerts, identity.PermRuntimeRead))
+	mux.Handle("POST /api/v1/runtime/alerts/{alertID}/triage", s.wrap(s.handleTriageAlert, identity.PermRuntimeTriage))
 
 	// Runtime sessions and control actions.
 	mux.Handle("GET /api/v1/sessions", s.wrap(s.handleListSessions, identity.PermRuntimeRead))
@@ -170,15 +199,27 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/actions", s.wrap(s.handleListActions, identity.PermActionsIssue))
 	mux.Handle("POST /api/v1/actions/kill-switch", s.wrap(s.handleIssueKillSwitch, identity.PermActionsIssue))
 	mux.Handle("POST /api/v1/actions/{id}/recover", s.wrap(s.handleRecoverAction, identity.PermActionsRecover))
+	mux.Handle("POST /api/v1/actions/skill-disposition", s.wrap(s.handleSkillDisposition, identity.PermActionsIssue))
+
+	mux.Handle("POST /api/v1/assessments/{id}/cancel", s.wrap(s.handleCancelAssessment, identity.PermAssessmentsRun))
 
 	// Audit.
 	mux.Handle("GET /api/v1/audit", s.wrap(s.handleListAudit, identity.PermAuditRead))
 
 	// Assessments and findings.
+	mux.Handle("GET /api/v1/skill-assessments", s.wrap(s.handleSkillTasks, identity.PermFindingsRead))
+	mux.Handle("GET /api/v1/skill-assessments/{id}", s.wrap(s.handleSkillTask, identity.PermFindingsRead))
+	mux.Handle("GET /api/v1/skill-assessments/{id}/dispositions", s.wrap(s.handleTaskDispositions, identity.PermFindingsRead))
+	mux.Handle("GET /api/v1/skill-assessments/{id}/structure", s.wrap(s.handleSkillStructure, identity.PermFindingsRead))
+	mux.Handle("GET /api/v1/skill-assessments/{id}/ast", s.wrap(s.handleSkillASTView, identity.PermFindingsRead))
+	mux.Handle("GET /api/v1/assessment-assignees", s.wrap(s.handleAssessmentAssignees, identity.PermFindingsTriage))
+	mux.Handle("GET /api/v1/assessment-readiness", s.wrap(s.handleAssessmentReadiness, identity.PermFindingsRead))
+	mux.Handle("GET /api/v1/assets/{id}/assessments", s.wrap(s.handleAssetAssessments, identity.PermFindingsRead))
 	mux.Handle("GET /api/v1/assessments", s.wrap(s.handleListAssessments, identity.PermFindingsRead))
 	mux.Handle("POST /api/v1/assessments", s.wrap(s.handleCreateAssessment, identity.PermAssessmentsRun))
 	mux.Handle("GET /api/v1/assessments/{id}", s.wrap(s.handleGetAssessment, identity.PermFindingsRead))
 	mux.Handle("GET /api/v1/findings", s.wrap(s.handleListFindings, identity.PermFindingsRead))
+	mux.Handle("GET /api/v1/findings/{id}/trace", s.wrap(s.handleGetFindingTrace, identity.PermFindingsRead))
 	mux.Handle("PATCH /api/v1/findings/{id}", s.wrap(s.handleTriageFinding, identity.PermFindingsTriage))
 
 	return mux

@@ -5,6 +5,7 @@ package windows
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -24,6 +25,8 @@ const (
 	// FILE_NOTIFY_CHANGE_FILE_NAME | DIR_NAME | LAST_WRITE | SIZE | CREATION
 	notifyFilter = 0x00000001 | 0x00000002 | 0x00000008 | 0x00000010 | 0x00000040
 	notifyBuffer = 64 * 1024
+	// watchModeName 标识本实现的观察机制。
+	watchModeName = "readdirectorychanges"
 )
 
 var (
@@ -94,6 +97,24 @@ func (p *Probe) WatchFiles(ctx context.Context, opts platform.WatchOptions, onCh
 		cancel()
 		return platform.StartPollingWatcher(ctx, opts, onChange)
 	}
+	report := func(fields ...platform.FieldCoverage) {
+		if opts.OnCoverage == nil || len(fields) == 0 {
+			return
+		}
+		opts.OnCoverage(platform.CoverageReport{Subject: "file", Fields: fields})
+	}
+	report(
+		platform.FieldCoverage{Path: "file.pid", State: platform.CoverageNotCollected, Reason: "ReadDirectoryChangesW 不报告触发 PID"},
+		platform.FieldCoverage{Path: "file.access", State: platform.CoverageNotCollected, Reason: "ReadDirectoryChangesW 不观察读取"},
+		platform.FieldCoverage{Path: "file.open", State: platform.CoverageNotCollected, Reason: "ReadDirectoryChangesW 不观察打开"},
+		platform.FieldCoverage{Path: "file.watch_mode", State: platform.CoverageObserved, Reason: "readdirectorychanges：子树通知，可能合并事件"},
+	)
+	if skipped := len(opts.Roots) - started; skipped > 0 {
+		report(platform.FieldCoverage{
+			Path: "file.roots", State: platform.CoverageNotObserved,
+			Reason: fmt.Sprintf("%d 个根目录无法打开，已跳过", skipped),
+		})
+	}
 	// Abort blocking ReadDirectoryChangesW calls when the parent context ends
 	// without Close being called first.
 	go func() {
@@ -156,6 +177,7 @@ func processNotifications(buf []byte, root string, excluder *platform.PathExclud
 						PathHash:   platform.HashPath(path),
 						Operation:  op,
 						ObservedAt: time.Now().UTC(),
+						WatchMode:  watchModeName,
 					})
 				}
 			}

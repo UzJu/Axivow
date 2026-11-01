@@ -1,0 +1,305 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/UzJu/Axivow/backend/internal/runtime"
+)
+
+const alertSelect = `SELECT id, organization_id, dedup_key, protection_id, rule_id,
+       severity, rule_severity, category, control_point, decision_action,
+       rule_mode, reason, evidence, status, assignee_id, count, first_seen, last_seen,
+       evidence_event_ids, effect_status, policy_version, model_version, scope,
+       exception_id, triage_comment, created_at, updated_at
+FROM runtime_alerts`
+
+// alertUpsertSQL aggregates repeated hits on one active dedup key. The
+// partial-index predicate must stay identical to migration 00024 so PostgreSQL
+// can infer the conflict target. Closed alerts keep their history; a later hit
+// inserts a fresh active row instead of reviving them.
+const alertUpsertSQL = `
+INSERT INTO runtime_alerts
+  (organization_id, dedup_key, protection_id, rule_id, severity, rule_severity,
+   category, control_point, decision_action, rule_mode, reason, evidence, status,
+   count, first_seen, last_seen, evidence_event_ids, effect_status, policy_version,
+   model_version, scope, exception_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+        $17, $18, $19, $20, $21, $22)
+ON CONFLICT (organization_id, dedup_key)
+  WHERE status IN ('open', 'triaged', 'remediation_requested')
+DO UPDATE SET
+  count = runtime_alerts.count + EXCLUDED.count,
+  first_seen = LEAST(runtime_alerts.first_seen, EXCLUDED.first_seen),
+  last_seen = GREATEST(runtime_alerts.last_seen, EXCLUDED.last_seen),
+  evidence_event_ids = (
+    SELECT COALESCE(jsonb_agg(DISTINCT elem), '[]'::jsonb)
+    FROM jsonb_array_elements(runtime_alerts.evidence_event_ids || EXCLUDED.evidence_event_ids) AS elem
+  ),
+  protection_id = EXCLUDED.protection_id,
+  rule_id = EXCLUDED.rule_id,
+  severity = CASE WHEN EXCLUDED.rule_severity <> '' THEN EXCLUDED.severity ELSE runtime_alerts.severity END,
+  rule_severity = CASE WHEN EXCLUDED.rule_severity <> '' THEN EXCLUDED.rule_severity ELSE runtime_alerts.rule_severity END,
+  category = CASE WHEN EXCLUDED.category <> '' THEN EXCLUDED.category ELSE runtime_alerts.category END,
+  control_point = CASE WHEN EXCLUDED.control_point <> '' THEN EXCLUDED.control_point ELSE runtime_alerts.control_point END,
+  decision_action = EXCLUDED.decision_action,
+  rule_mode = CASE WHEN EXCLUDED.rule_mode <> '' THEN EXCLUDED.rule_mode ELSE runtime_alerts.rule_mode END,
+  reason = CASE WHEN EXCLUDED.reason <> '' THEN EXCLUDED.reason ELSE runtime_alerts.reason END,
+  evidence = CASE WHEN EXCLUDED.evidence <> '[]'::jsonb THEN EXCLUDED.evidence ELSE runtime_alerts.evidence END,
+  effect_status = CASE WHEN EXCLUDED.effect_status <> '' THEN EXCLUDED.effect_status ELSE runtime_alerts.effect_status END,
+  policy_version = EXCLUDED.policy_version,
+  model_version = EXCLUDED.model_version,
+  scope = EXCLUDED.scope,
+  updated_at = now()
+RETURNING id`
+
+func scanAlert(row rowScanner) (runtime.Alert, error) {
+	var a runtime.Alert
+	var evidenceIDs, evidence, scope []byte
+	if err := row.Scan(
+		&a.ID, &a.OrganizationID, &a.DedupKey, &a.ProtectionID, &a.RuleID,
+		&a.Severity, &a.RuleSeverity, &a.Category, &a.ControlPoint,
+		&a.DecisionAction, &a.RuleMode, &a.Reason, &evidence,
+		&a.Status, &a.AssigneeID, &a.Count, &a.FirstSeen, &a.LastSeen,
+		&evidenceIDs, &a.EffectStatus, &a.PolicyVersion, &a.ModelVersion, &scope,
+		&a.ExceptionID, &a.Comment, &a.CreatedAt, &a.UpdatedAt,
+	); err != nil {
+		return runtime.Alert{}, err
+	}
+	a.EvidenceEventIDs = []string{}
+	if len(evidenceIDs) > 0 {
+		if err := json.Unmarshal(evidenceIDs, &a.EvidenceEventIDs); err != nil {
+			return runtime.Alert{}, fmt.Errorf("解析 evidence_event_ids: %w", err)
+		}
+	}
+	a.Evidence = []string{}
+	if len(evidence) > 0 {
+		if err := json.Unmarshal(evidence, &a.Evidence); err != nil {
+			return runtime.Alert{}, fmt.Errorf("解析 evidence: %w", err)
+		}
+	}
+	if len(scope) > 0 {
+		if err := json.Unmarshal(scope, &a.Scope); err != nil {
+			return runtime.Alert{}, fmt.Errorf("解析 scope: %w", err)
+		}
+	}
+	return a, nil
+}
+
+// alertArgs normalizes an alert and returns the positional upsert arguments.
+func alertArgs(orgID string, a runtime.Alert) ([]any, error) {
+	if a.Status == "" {
+		a.Status = runtime.AlertOpen
+	}
+	if !runtime.ValidAlertStatus(a.Status) {
+		return nil, runtime.ErrInvalidAlertPatch
+	}
+	if a.Count <= 0 {
+		a.Count = 1
+	}
+	evidence := a.EvidenceEventIDs
+	if evidence == nil {
+		evidence = []string{}
+	}
+	evidenceJSON, err := json.Marshal(evidence)
+	if err != nil {
+		return nil, err
+	}
+	findingEvidence := a.Evidence
+	if findingEvidence == nil {
+		findingEvidence = []string{}
+	}
+	findingEvidenceJSON, err := json.Marshal(findingEvidence)
+	if err != nil {
+		return nil, err
+	}
+	scopeJSON, err := json.Marshal(a.Scope)
+	if err != nil {
+		return nil, err
+	}
+	return []any{
+		orgID, a.DedupKey, a.ProtectionID, a.RuleID, a.Severity, a.RuleSeverity,
+		a.Category, a.ControlPoint, a.DecisionAction, a.RuleMode, a.Reason,
+		findingEvidenceJSON, string(a.Status), a.Count, a.FirstSeen, a.LastSeen,
+		evidenceJSON, a.EffectStatus, a.PolicyVersion, a.ModelVersion, scopeJSON,
+		a.ExceptionID,
+	}, nil
+}
+
+// recordAlert upserts one derived alert inside the caller's ingest transaction.
+// runtimeSessionID is the internal agent_sessions id for the event, or "" when
+// the event was not correlated to a session.
+func recordAlert(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string) error {
+	alert, ok := runtime.AlertFromEvent(orgID, e, runtimeSessionID)
+	if !ok {
+		return nil
+	}
+	args, err := alertArgs(orgID, alert)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, alertUpsertSQL, args...)
+	return err
+}
+
+func (s *Store) UpsertAlert(ctx context.Context, orgID string, a runtime.Alert) (runtime.Alert, error) {
+	args, err := alertArgs(orgID, a)
+	if err != nil {
+		return runtime.Alert{}, err
+	}
+	var id string
+	if err := s.pool.QueryRow(ctx, alertUpsertSQL, args...).Scan(&id); err != nil {
+		return runtime.Alert{}, err
+	}
+	return s.GetAlert(ctx, orgID, id)
+}
+
+func (s *Store) GetAlert(ctx context.Context, orgID, alertID string) (runtime.Alert, error) {
+	a, err := scanAlert(s.pool.QueryRow(ctx, alertSelect+`
+WHERE organization_id = $1 AND id = $2`, orgID, alertID))
+	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+		return runtime.Alert{}, runtime.ErrNotFound
+	}
+	return a, err
+}
+
+func (s *Store) ListAlerts(ctx context.Context, orgID string, filter runtime.AlertFilter) (runtime.AlertPage, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	where := ` WHERE organization_id = $1`
+	args := []any{orgID}
+	if filter.Status != "" {
+		args = append(args, string(filter.Status))
+		where += fmt.Sprintf(` AND status = $%d`, len(args))
+	}
+	if filter.Severity != "" {
+		args = append(args, filter.Severity)
+		where += fmt.Sprintf(` AND severity = $%d`, len(args))
+	}
+	if filter.ProtectionID != "" {
+		args = append(args, filter.ProtectionID)
+		where += fmt.Sprintf(` AND protection_id = $%d`, len(args))
+	}
+	if filter.EndpointID != "" {
+		args = append(args, filter.EndpointID)
+		where += fmt.Sprintf(` AND scope->>'endpoint_id' = $%d`, len(args))
+	}
+	if filter.SessionID != "" {
+		args = append(args, filter.SessionID)
+		where += fmt.Sprintf(` AND scope->>'session_id' = $%d`, len(args))
+	}
+
+	page := runtime.AlertPage{Items: []runtime.Alert{}, Limit: limit, Offset: offset}
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM runtime_alerts`+where, args...).Scan(&page.Total); err != nil {
+		return runtime.AlertPage{}, err
+	}
+
+	args = append(args, limit, offset)
+	rows, err := s.pool.Query(ctx, alertSelect+where+
+		fmt.Sprintf(` ORDER BY last_seen DESC, id DESC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
+	if err != nil {
+		return runtime.AlertPage{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		a, err := scanAlert(rows)
+		if err != nil {
+			return runtime.AlertPage{}, err
+		}
+		page.Items = append(page.Items, a)
+	}
+	if err := rows.Err(); err != nil {
+		return runtime.AlertPage{}, err
+	}
+	return page, nil
+}
+
+func (s *Store) TriageAlert(ctx context.Context, orgID, alertID string, triage runtime.AlertTriage) (runtime.Alert, error) {
+	if !runtime.ValidAlertStatus(triage.Status) {
+		return runtime.Alert{}, runtime.ErrInvalidAlertPatch
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return runtime.Alert{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var current runtime.AlertStatus
+	err = tx.QueryRow(ctx,
+		`SELECT status FROM runtime_alerts WHERE organization_id = $1 AND id = $2 FOR UPDATE`,
+		orgID, alertID).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+		return runtime.Alert{}, runtime.ErrNotFound
+	}
+	if err != nil {
+		return runtime.Alert{}, err
+	}
+
+	var assignee any
+	setAssignee := triage.AssigneeID != nil
+	if setAssignee && *triage.AssigneeID != "" {
+		// id::text keeps a malformed assignee a validation error instead of a
+		// cast error, matching the finding triage contract.
+		var authorized bool
+		if err := tx.QueryRow(ctx, `
+SELECT EXISTS(SELECT 1 FROM users WHERE id::text = $1 AND organization_id = $2 AND disabled_at IS NULL)`,
+			*triage.AssigneeID, orgID).Scan(&authorized); err != nil {
+			return runtime.Alert{}, err
+		}
+		if !authorized {
+			return runtime.Alert{}, runtime.ErrInvalidAlertPatch
+		}
+		assignee = *triage.AssigneeID
+	}
+
+	setComment := triage.Comment != nil
+	comment := ""
+	if setComment {
+		comment = *triage.Comment
+	}
+	_, err = tx.Exec(ctx, `
+UPDATE runtime_alerts SET
+  status = $1,
+  assignee_id = CASE WHEN $2 THEN $3::text::uuid ELSE assignee_id END,
+  triage_comment = CASE WHEN $4 THEN $5 ELSE triage_comment END,
+  updated_at = now()
+WHERE organization_id = $6 AND id = $7`,
+		string(triage.Status), setAssignee, assignee, setComment, comment, orgID, alertID)
+	if isUniqueViolation(err) {
+		return runtime.Alert{}, runtime.ErrAlertConflict
+	}
+	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+		return runtime.Alert{}, runtime.ErrNotFound
+	}
+	if err != nil {
+		return runtime.Alert{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return runtime.Alert{}, err
+	}
+	return s.GetAlert(ctx, orgID, alertID)
+}
+
+// isInvalidUUID reports PostgreSQL's invalid-text-representation error (22P02),
+// which callers surface as "not found" for path-supplied IDs.
+func isInvalidUUID(err error) bool {
+	var pgErr interface{ SQLState() string }
+	if errors.As(err, &pgErr) {
+		return pgErr.SQLState() == "22P02"
+	}
+	return false
+}

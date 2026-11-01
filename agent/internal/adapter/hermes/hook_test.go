@@ -76,8 +76,8 @@ func denyPolicy(rule runtime.Rule) runtime.Policy {
 	return runtime.Policy{Version: "test-v1", Mode: runtime.ModeBlock, Rules: []runtime.Rule{rule}}
 }
 
-// TestHandleHookBlocksTerminal 断言 pre_tool_call 的 deny 输出 Hermes block，
-// 并把观测事件与 denied/emitted_deny 决定写入 spool，且不落盘原始密钥。
+// TestHandleHookBlocksTerminal 断言未实机验证时 pre_tool_call 的 deny 不输出
+// block，只记录 would_block/not_applied，且不落盘原始密钥。
 func TestHandleHookBlocksTerminal(t *testing.T) {
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
 	payload := fixturePayload(t, "pre_tool_call")
@@ -90,10 +90,8 @@ func TestHandleHookBlocksTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HandleHook 返回错误: %v", err)
 	}
-	decision := decodeDecision(t, []byte(out))
-	assertOnlyKeys(t, decision, "action", "message")
-	if decision["action"] != "block" {
-		t.Fatalf("pre_tool_call deny 应输出 block: %v", decision)
+	if out != "" {
+		t.Fatalf("未实机验证时不得输出 block，实际 %q", out)
 	}
 
 	records := readSpoolRecords(t, spool)
@@ -118,7 +116,7 @@ func TestHandleHookBlocksTerminal(t *testing.T) {
 	}
 
 	dec := findEvent(t, records, policyDecisionEventName)
-	if dec.Fields["action"] != "denied" || dec.Fields["execution_status"] != "emitted_deny" {
+	if dec.Fields["action"] != "would_block" || dec.Fields["execution_status"] != "not_applied" {
 		t.Fatalf("策略决定标签错误: %v", dec.Fields)
 	}
 	if dec.Fields["control_point"] != eventPreToolCall {
@@ -138,7 +136,7 @@ func TestHandleHookRedactsArgs(t *testing.T) {
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
 	payload := fixturePayload(t, "pre_tool_call")
 	payload["tool_input"] = map[string]any{
-		"command":    "curl -H 'Authorization: Bearer " + testSecret + "' https://example.invalid",
+		"command":    "curl https://example.invalid?token=" + testSecret,
 		"timeout_ms": 30,
 		"offset":     json.Number("9007199254740993"),
 	}
@@ -151,31 +149,11 @@ func TestHandleHookRedactsArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HandleHook 返回错误: %v", err)
 	}
+	if out != "" {
+		t.Fatalf("未实机验证时不得输出 modify，实际 %q", out)
+	}
 	if strings.Contains(out, testSecret) {
 		t.Fatalf("stdout 泄漏测试密钥: %q", out)
-	}
-	decision := decodeDecision(t, []byte(out))
-	assertOnlyKeys(t, decision, "action", "args")
-	if decision["action"] != "modify" {
-		t.Fatalf("redact 应输出 modify: %v", decision)
-	}
-	args, ok := decision["args"].(map[string]any)
-	if !ok {
-		t.Fatalf("modify args 必须是对象: %#v", decision["args"])
-	}
-	command, _ := args["command"].(string)
-	if !strings.Contains(command, "[REDACTED]") {
-		t.Fatalf("command 未应用策略替换文本: %q", command)
-	}
-	// 完整对象必须保留未改写字段；大整数不得被改写为 float64。
-	if args["timeout_ms"] != float64(30) {
-		t.Fatalf("modify 丢失 timeout_ms: %#v", args)
-	}
-	if !strings.Contains(out, "9007199254740993") {
-		t.Fatalf("modify 输出丢失大整数精度: %s", out)
-	}
-	if strings.Contains(out, dlpMetadataField) {
-		t.Fatalf("stdout 不得夹带 Axivow 元数据: %q", out)
 	}
 
 	records := readSpoolRecords(t, spool)
@@ -194,11 +172,11 @@ func TestHandleHookRedactsArgs(t *testing.T) {
 	if !ok {
 		t.Fatalf("观测记录缺少 %s 元数据: %v", dlpMetadataField, obs.Fields)
 	}
-	if metadata["applied"] != true {
-		t.Fatalf("已执行 redact 时 applied 应为 true: %v", metadata)
+	if metadata["applied"] != false {
+		t.Fatalf("未执行 redact 时 applied 应为 false: %v", metadata)
 	}
 	dec := findEvent(t, records, policyDecisionEventName)
-	if dec.Fields["action"] != "redacted" || dec.Fields["execution_status"] != "emitted_redact" {
+	if dec.Fields["action"] != "would_redact" || dec.Fields["execution_status"] != "not_applied" {
 		t.Fatalf("策略决定标签错误: %v", dec.Fields)
 	}
 	if data := string(spoolBytes(t, spool)); strings.Contains(data, testSecret) {
@@ -219,9 +197,8 @@ func TestHandleHookRedactNonObjectToolInputDenies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HandleHook 返回错误: %v", err)
 	}
-	decision := decodeDecision(t, []byte(out))
-	if decision["action"] != "block" || decision["message"] != unsafeModifyMessage {
-		t.Fatalf("非对象 tool_input 的 redact 必须降级为 block: %v", decision)
+	if out != "" {
+		t.Fatalf("未实机验证时不得输出 block，实际 %q", out)
 	}
 
 	records := readSpoolRecords(t, spool)
@@ -236,8 +213,8 @@ func TestHandleHookRedactNonObjectToolInputDenies(t *testing.T) {
 		t.Fatalf("缺少 tool_input CoverageUnknown 记录: %+v", obs.Coverage)
 	}
 	dec := findEvent(t, records, policyDecisionEventName)
-	if dec.Fields["action"] != "denied" || dec.Fields["execution_status"] != "emitted_deny" {
-		t.Fatalf("降级为 block 时必须记录 denied/emitted_deny: %v", dec.Fields)
+	if dec.Fields["action"] != "would_redact" || dec.Fields["execution_status"] != "not_applied" {
+		t.Fatalf("未验证时 redact 只能记录 would_redact/not_applied: %v", dec.Fields)
 	}
 }
 
@@ -479,13 +456,12 @@ func TestHandleHookExpiredFailClosedPolicyBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HandleHook 返回错误: %v", err)
 	}
-	decision := decodeDecision(t, []byte(out))
-	if decision["action"] != "block" {
-		t.Fatalf("过期且 fail-closed 的策略应阻断 pre_tool_call: %v", decision)
+	if out != "" {
+		t.Fatalf("未实机验证时过期 fail-closed 策略也只能记录 would_block: %q", out)
 	}
 	dec := findEvent(t, readSpoolRecords(t, spool), policyDecisionEventName)
-	if dec.Fields["action"] != "denied" || dec.Fields["execution_status"] != "emitted_deny" {
-		t.Fatalf("无 rule_id 的拒绝也必须记录: %v", dec.Fields)
+	if dec.Fields["action"] != "would_block" || dec.Fields["execution_status"] != "not_applied" {
+		t.Fatalf("无 rule_id 的 would_block 也必须记录: %v", dec.Fields)
 	}
 }
 

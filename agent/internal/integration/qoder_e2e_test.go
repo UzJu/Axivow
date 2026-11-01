@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -97,13 +98,8 @@ func TestQoderHandleHookEndToEnd(t *testing.T) {
 	if err := handler.HandleHook(bytes.NewReader(input), &stdout, policy, spool, "instance-e2e"); err != nil {
 		t.Fatalf("HandleHook: %v", err)
 	}
-	var out map[string]any
-	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
-		t.Fatalf("stdout 不是 JSON: %v (%s)", err, stdout.String())
-	}
-	hso, _ := out["hookSpecificOutput"].(map[string]any)
-	if hso["hookEventName"] != "PreToolUse" || hso["permissionDecision"] != "deny" {
-		t.Fatalf("决策输出错误: %v", out)
+	if strings.TrimSpace(stdout.String()) != "" {
+		t.Fatalf("未实机验证时不得输出 deny，实际 %q", stdout.String())
 	}
 	data, err := os.ReadFile(spool)
 	if err != nil {
@@ -126,7 +122,7 @@ func TestQoderHandleHookEndToEnd(t *testing.T) {
 			sawObserved = true
 		case "AxivowPolicyDecision":
 			sawDecision = true
-			if rec.Fields["execution_status"] != "emitted_deny" {
+			if rec.Fields["execution_status"] != "not_applied" {
 				t.Fatalf("execution_status = %v", rec.Fields["execution_status"])
 			}
 		}

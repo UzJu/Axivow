@@ -122,7 +122,7 @@ func TestDecideRedact(t *testing.T) {
 	if d.Action != ActionAllow || d.WouldAction != ActionRedact {
 		t.Fatalf("Observe 下应为 allow+would_redact，得到 action=%q would=%q", d.Action, d.WouldAction)
 	}
-	if !strings.Contains(d.Reason, "未执行脱敏") {
+	if !strings.Contains(d.Reason, "would_redact") {
 		t.Fatalf("Observe 下 reason 应说明未执行脱敏: %q", d.Reason)
 	}
 
@@ -162,7 +162,7 @@ func TestDecideExpiredPolicyFailOpen(t *testing.T) {
 	if d.WouldAction != "" {
 		t.Fatalf("过期 fail open 不应评估原规则，得到 would_action=%q", d.WouldAction)
 	}
-	if !strings.Contains(d.Reason, "过期") || !strings.Contains(d.Reason, "open") {
+	if !strings.Contains(d.Reason, "expired") || !strings.Contains(d.Reason, "open") {
 		t.Fatalf("reason 应说明过期并 fail open，得到 %q", d.Reason)
 	}
 }
@@ -177,7 +177,7 @@ func TestDecideExpiredPolicyFailClosed(t *testing.T) {
 		if d.Action != ActionDeny {
 			t.Errorf("过期策略 fail closed 应在 %s 拒绝，得到 %q", name, d.Action)
 		}
-		if !strings.Contains(d.Reason, "策略已过期且 failureMode=closed") {
+		if !strings.Contains(d.Reason, "policy expired with failureMode=closed") {
 			t.Errorf("%s 的 reason 应明确过期与 closed，得到 %q", name, d.Reason)
 		}
 	}
@@ -275,5 +275,81 @@ func TestDecideUnexpiredPolicyStillBlocks(t *testing.T) {
 	d := Decide(p, event("PreToolUse"), map[string]bool{"secret.api_key": true})
 	if d.Action != ActionDeny {
 		t.Fatalf("未过期策略应正常阻断，得到 %q", d.Action)
+	}
+}
+
+func TestRuleEmptyModeInheritsPolicyMode(t *testing.T) {
+	// Rule.Mode 为空表示继承全局模式：全局 observe 只记录。
+	p := denyPolicy(ModeObserve, "PreToolUse")
+	d := Decide(p, event("PreToolUse"), map[string]bool{"secret.api_key": true})
+	if d.Action != ActionAllow || d.WouldAction != ActionDeny {
+		t.Fatalf("空规则 mode 应继承全局 observe，得到 %+v", d)
+	}
+
+	// 空规则 mode 在全局 block 下正常阻断。
+	p = denyPolicy(ModeBlock, "PreToolUse")
+	d = Decide(p, event("PreToolUse"), map[string]bool{"secret.api_key": true})
+	if d.Action != ActionDeny {
+		t.Fatalf("空规则 mode 应继承全局 block，得到 %+v", d)
+	}
+}
+
+func TestRuleObserveOverridesGlobalBlock(t *testing.T) {
+	p := denyPolicy(ModeBlock, "PreToolUse")
+	p.Rules[0].Mode = ModeObserve
+	d := Decide(p, event("PreToolUse"), map[string]bool{"secret.api_key": true})
+	if d.Action != ActionAllow || d.WouldAction != ActionDeny {
+		t.Fatalf("规则 observe 应覆盖全局 block，只记录 would_action，得到 %+v", d)
+	}
+	if d.RuleID != "r1" {
+		t.Fatalf("应保留命中规则 ID，得到 %+v", d)
+	}
+}
+
+func TestRuleBlockOverridesGlobalObserve(t *testing.T) {
+	p := denyPolicy(ModeObserve, "PreToolUse")
+	p.Rules[0].Mode = ModeBlock
+	d := Decide(p, event("PreToolUse"), map[string]bool{"secret.api_key": true})
+	if d.Action != ActionDeny {
+		t.Fatalf("规则 block 应覆盖全局 observe，得到 %+v", d)
+	}
+
+	// 规则 block 覆盖后仍受同步控制点约束：非同步事件只报告，不阻断。
+	p = denyPolicy(ModeObserve, "PostToolUse")
+	p.Rules[0].Mode = ModeBlock
+	d = Decide(p, event("PostToolUse"), map[string]bool{"secret.api_key": true})
+	if d.Action == ActionDeny || d.WouldAction != ActionDeny {
+		t.Fatalf("非同步事件即使规则 block 也不得阻断，得到 %+v", d)
+	}
+}
+
+func TestRuleModeOverridesPolicyModeForRedact(t *testing.T) {
+	// 全局 block + 规则 observe：已验证的改写点也只记录 would_redact。
+	p := redactPolicy(ModeBlock)
+	p.Rules[0].Mode = ModeObserve
+	d := Decide(p, event("PreToolUse"), map[string]bool{"tool_input\x00secret.api_key": true})
+	if d.Action != ActionAllow || d.WouldAction != ActionRedact {
+		t.Fatalf("规则 observe 不应执行改写，得到 %+v", d)
+	}
+	if d.Replacement != "[已脱敏:API_KEY]" {
+		t.Fatalf("would_redact 也应携带 replacement，得到 %+v", d)
+	}
+
+	// 全局 observe + 规则 block：PreToolUse 实际执行改写。
+	p = redactPolicy(ModeObserve)
+	p.Rules[0].Mode = ModeBlock
+	d = Decide(p, event("PreToolUse"), map[string]bool{"tool_input\x00secret.api_key": true})
+	if d.Action != ActionRedact || d.Replacement != "[已脱敏:API_KEY]" {
+		t.Fatalf("规则 block 应执行改写，得到 %+v", d)
+	}
+}
+
+func TestRuleUnknownModeNeverBlocks(t *testing.T) {
+	// 未知规则模式（绕过解析层构造的 Policy）不得落入 block 分支。
+	p := denyPolicy(ModeBlock, "PreToolUse")
+	p.Rules[0].Mode = Mode("enforce")
+	d := Decide(p, event("PreToolUse"), map[string]bool{"secret.api_key": true})
+	if d.Action != ActionAllow || d.WouldAction != "" {
+		t.Fatalf("未知规则模式不应产生决策，得到 %+v", d)
 	}
 }

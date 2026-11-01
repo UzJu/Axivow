@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/integration"
@@ -65,7 +66,7 @@ func startBatchHelper(t *testing.T, ad integration.Adapter) (*Server, string) {
 	return srv, srv.URL()
 }
 
-func postBatch(t *testing.T, url, capability, product string, body string) (*http.Response, batchResponse) {
+func postBatch(t *testing.T, url, capability, product string, body string) (*http.Response, BatchResponse) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, url+"/v1/events/"+product, bytes.NewReader([]byte(body)))
 	if err != nil {
@@ -78,7 +79,7 @@ func postBatch(t *testing.T, url, capability, product string, body string) (*htt
 		t.Fatalf("POST: %v", err)
 	}
 	t.Cleanup(func() { _ = resp.Body.Close() })
-	var parsed batchResponse
+	var parsed BatchResponse
 	_ = json.NewDecoder(resp.Body).Decode(&parsed)
 	return resp, parsed
 }
@@ -141,5 +142,78 @@ func TestBatchEventsTooMany(t *testing.T) {
 	resp, _ := postBatch(t, url, "cap", "openclaw", `{"events":[`+strings.Join(events, ",")+`]}`)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status = %d", resp.StatusCode)
+	}
+}
+
+// TestPostEventsForwardsObservationBatch 覆盖 Hook 进程使用的批量客户端：
+// 事件进入 /v1/events，返回值只统计接收/拒绝，不包含任何决策。
+func TestPostEventsForwardsObservationBatch(t *testing.T) {
+	handled := []string{}
+	ad := &hookTestAdapter{testAdapter: testAdapter{id: "claude-code"}, handled: &handled}
+	_, statePath := startTestHelper(t, Options{
+		Adapter:  ad,
+		Adapters: map[adapter.ProductID]integration.Adapter{"claude-code": ad},
+	})
+	resp, err := PostEvents(statePath, "claude-code", [][]byte{
+		[]byte(`{"hook_event_name":"PostToolUse","session_id":"s1"}`),
+	}, time.Second)
+	if err != nil {
+		t.Fatalf("PostEvents: %v", err)
+	}
+	if resp.Accepted != 1 || len(resp.Rejected) != 0 {
+		t.Fatalf("batch response = %+v", resp)
+	}
+	if len(handled) != 1 || !strings.Contains(handled[0], "PostToolUse") {
+		t.Fatalf("事件未进入 adapter: %v", handled)
+	}
+}
+
+func TestPostEventsReportsRejectedIndex(t *testing.T) {
+	handled := []string{}
+	ad := &hookTestAdapter{testAdapter: testAdapter{id: "claude-code"}, handled: &handled}
+	_, statePath := startTestHelper(t, Options{
+		Adapter:  ad,
+		Adapters: map[adapter.ProductID]integration.Adapter{"claude-code": ad},
+	})
+	resp, err := PostEvents(statePath, "claude-code", [][]byte{
+		[]byte(`{"ok":1}`),
+		[]byte(`{"bad":true}`),
+	}, time.Second)
+	if err != nil {
+		t.Fatalf("PostEvents: %v", err)
+	}
+	if resp.Accepted != 1 || len(resp.Rejected) != 1 || resp.Rejected[0].Index != 1 {
+		t.Fatalf("batch response = %+v", resp)
+	}
+}
+
+// 无效 JSON 在客户端就被拒绝：这是载荷错误，不是 helper 不可用。
+func TestPostEventsRejectsInvalidPayload(t *testing.T) {
+	_, statePath := startTestHelper(t, Options{})
+	_, err := PostEvents(statePath, "claude-code", [][]byte{[]byte("not json")}, time.Second)
+	if !errors.Is(err, ErrInvalidBatchPayload) {
+		t.Fatalf("err = %v，期望 ErrInvalidBatchPayload", err)
+	}
+	var statusErr *StatusError
+	if errors.As(err, &statusErr) {
+		t.Fatalf("载荷错误不应是 StatusError: %v", err)
+	}
+}
+
+// helper 明确拒绝（非 200）时返回类型化 StatusError，调用方据此决定不回退。
+func TestPostEventsReturnsStatusError(t *testing.T) {
+	_, statePath := startTestHelper(t, Options{})
+	state, err := LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Capability = "wrong-capability"
+	if err := SaveState(statePath, state); err != nil {
+		t.Fatal(err)
+	}
+	_, err = PostEvents(statePath, "claude-code", [][]byte{[]byte(`{}`)}, time.Second)
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) || statusErr.Code != http.StatusUnauthorized {
+		t.Fatalf("err = %v，期望 401 StatusError", err)
 	}
 }

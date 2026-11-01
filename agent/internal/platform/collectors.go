@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +16,9 @@ const (
 	EvidenceKindProcess = "process"
 	EvidenceKindSocket  = "socket"
 	EvidenceKindFile    = "file"
+	// EvidenceKindCoverage 表示不绑定单条观察的采集缺口（队列溢出、轮询模式、
+	// 采样窗口内短命进程等）。
+	EvidenceKindCoverage = "coverage"
 )
 
 // 默认采样间隔来自 Task 5 5.6 节：进程 5 秒、连接 15 秒、文件对账 30 秒。
@@ -44,13 +48,16 @@ type CollectorOptions struct {
 }
 
 // Evidence 是一次采集得到的单条证据。Kind 决定哪个字段非空；ObservedAt 是采样
-// 或事件时间，统一为 UTC。
+// 或事件时间，统一为 UTC。OSUserID 是该证据可确定的 OS 用户身份；无法确定时
+// 留空（消费方不得用 Agent 自身用户代替）。
 type Evidence struct {
-	Kind       string     `json:"kind"`
-	Process    *Process   `json:"process,omitempty"`
-	Socket     *Socket    `json:"socket,omitempty"`
-	File       *FileEvent `json:"file,omitempty"`
-	ObservedAt time.Time  `json:"observed_at"`
+	Kind       string          `json:"kind"`
+	Process    *Process        `json:"process,omitempty"`
+	Socket     *Socket         `json:"socket,omitempty"`
+	File       *FileEvent      `json:"file,omitempty"`
+	Coverage   *CoverageReport `json:"coverage,omitempty"`
+	OSUserID   string          `json:"os_user_id,omitempty"`
+	ObservedAt time.Time       `json:"observed_at"`
 }
 
 // StartCollectors 启动进程/socket 周期采样与文件观察，把结果交给 emit。
@@ -89,6 +96,13 @@ func StartCollectors(ctx context.Context, probe Probe, opts CollectorOptions, em
 			Roots:    opts.Roots,
 			Exclude:  opts.Exclude,
 			Interval: fileInterval,
+			OnCoverage: func(report CoverageReport) {
+				collector.emitter.send(Evidence{
+					Kind:       EvidenceKindCoverage,
+					Coverage:   &report,
+					ObservedAt: time.Now().UTC(),
+				})
+			},
 		}, func(event FileEvent) {
 			if event.ObservedAt.IsZero() {
 				event.ObservedAt = time.Now().UTC()
@@ -108,14 +122,43 @@ func StartCollectors(ctx context.Context, probe Probe, opts CollectorOptions, em
 	}
 
 	if processInterval > 0 {
+		// 采样窗口内启动并退出的进程不可见；这是采样探针的固有缺口，启动时
+		// 明确上报一次，避免被误读为“没有发生”。
+		collector.emitCoverage("process", FieldCoverage{
+			Path:   "process.short_lived",
+			State:  CoverageNotCollected,
+			Reason: fmt.Sprintf("进程采样间隔 %s：窗口内启动并退出的进程不可见", processInterval),
+		})
 		collector.wg.Add(1)
 		go collector.processLoop(runCtx, probe, processInterval)
 	}
 	if socketInterval > 0 {
+		collector.emitCoverage("socket", FieldCoverage{
+			Path:   "socket.short_lived",
+			State:  CoverageNotCollected,
+			Reason: fmt.Sprintf("连接采样间隔 %s：窗口内建立并关闭的连接不可见", socketInterval),
+		})
+		collector.emitCoverage("socket", FieldCoverage{
+			Path:   "socket.dns_sni",
+			State:  CoverageNotCollected,
+			Reason: "网络表只提供地址与状态，不采集 DNS 查询与 TLS SNI；未实现出口阻断",
+		})
 		collector.wg.Add(1)
 		go collector.socketLoop(runCtx, probe, socketInterval)
 	}
 	return collector, nil
+}
+
+// emitCoverage 把不绑定单条观察的采集缺口投递到同一证据流。
+func (c *collector) emitCoverage(subject string, fields ...FieldCoverage) {
+	if len(fields) == 0 {
+		return
+	}
+	c.emitter.send(Evidence{
+		Kind:       EvidenceKindCoverage,
+		Coverage:   &CoverageReport{Subject: subject, Fields: fields},
+		ObservedAt: time.Now().UTC(),
+	})
 }
 
 // optionInterval 解释采集间隔：0 取默认值，负数表示关闭。
@@ -131,6 +174,11 @@ type collector struct {
 	emitter *boundedEmitter
 	watcher Watcher
 	wg      sync.WaitGroup
+
+	// 上一轮快照用于集合 diff：只有新增或字段变化的进程/socket 才重新上报，
+	// 避免每轮采样把同一份清单全量重发。
+	prevProcesses map[int]Process
+	prevSockets   map[string]Socket
 
 	closeOnce sync.Once
 	closeErr  error
@@ -174,17 +222,42 @@ func (c *collector) collectProcesses(ctx context.Context, probe Probe) {
 	processes, err := probe.EnumerateProcesses(ctx)
 	if err != nil {
 		// 单轮失败不终止循环，也不补造证据；能力状态由 Capabilities 声明。
+		// 保留上一轮快照，下一轮成功时仍做差异比较，不整份重发。
 		return
 	}
 	observedAt := time.Now().UTC()
+	current := make(map[int]Process, len(processes))
 	for index := range processes {
 		process := processes[index]
+		current[process.PID] = process
+		if previous, ok := c.prevProcesses[process.PID]; ok && sameProcess(previous, process) {
+			continue
+		}
+		evidence := process
 		c.emitter.send(Evidence{
 			Kind:       EvidenceKindProcess,
-			Process:    &process,
+			Process:    &evidence,
+			OSUserID:   process.OSUserID,
 			ObservedAt: observedAt,
 		})
 	}
+	c.prevProcesses = current
+}
+
+// sameProcess 比较影响语义的进程字段。覆盖说明与启动时间也参与比较：受保护
+// 进程从“字段缺失”恢复为“可读”时应重新上报。
+func sameProcess(a, b Process) bool {
+	if a.PID != b.PID || a.PPID != b.PPID || a.Name != b.Name ||
+		a.Executable != b.Executable || a.OSUserID != b.OSUserID || a.Cmdline != b.Cmdline {
+		return false
+	}
+	if (a.StartTime == nil) != (b.StartTime == nil) {
+		return false
+	}
+	if a.StartTime != nil && !a.StartTime.Equal(*b.StartTime) {
+		return false
+	}
+	return slices.Equal(a.Argv, b.Argv) && slices.Equal(a.Coverage, b.Coverage)
 }
 
 func (c *collector) socketLoop(ctx context.Context, probe Probe, interval time.Duration) {
@@ -208,14 +281,36 @@ func (c *collector) collectSockets(ctx context.Context, probe Probe) {
 		return
 	}
 	observedAt := time.Now().UTC()
+	current := make(map[string]Socket, len(sockets))
 	for index := range sockets {
 		socket := sockets[index]
+		key := socketKey(socket)
+		current[key] = socket
+		if previous, ok := c.prevSockets[key]; ok && sameSocket(previous, socket) {
+			continue
+		}
+		evidence := socket
 		c.emitter.send(Evidence{
 			Kind:       EvidenceKindSocket,
-			Socket:     &socket,
+			Socket:     &evidence,
+			OSUserID:   socket.OSUserID,
 			ObservedAt: observedAt,
 		})
 	}
+	c.prevSockets = current
+}
+
+// socketKey 标识一条连接的身份（不含状态），状态变化时仍复用同一 key 并触发
+// 重新上报。
+func socketKey(socket Socket) string {
+	return fmt.Sprintf("%s|%s|%s|%d", socket.Protocol, socket.LocalAddr, socket.RemoteAddr, socket.PID)
+}
+
+func sameSocket(a, b Socket) bool {
+	if a.State != b.State || a.OSUserID != b.OSUserID {
+		return false
+	}
+	return slices.Equal(a.Coverage, b.Coverage)
 }
 
 // boundedEmitter 用有界队列隔离 emit 消费端与采集循环。send 永不阻塞；

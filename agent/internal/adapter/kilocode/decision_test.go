@@ -71,28 +71,24 @@ func TestDecisionEventsAlwaysReturnDecisionObject(t *testing.T) {
 	}
 }
 
-// TestToolExecuteAfterRedactReturnsPayload 明确 tool.execute.after 虽然不是同步
-// 阻断点，但属于可改写决策事件：命中 redact 时必须返回完整 output 替换对象。
-func TestToolExecuteAfterRedactReturnsPayload(t *testing.T) {
+// TestToolExecuteAfterRedactObserveOnly 明确未实机验证时 tool.execute.after 的
+// redact 只记录 would_redact，不返回改写载荷。
+func TestToolExecuteAfterRedactObserveOnly(t *testing.T) {
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
 	stdout, err := runKiloHook(t, kiloRedactOutputPolicy(eventToolAfter, "tool_response"), readFixture(t, "tool_after.json"), spool)
 	if err != nil {
 		t.Fatalf("HandleHook: %v", err)
 	}
 	decision := decodeDecision(t, stdout)
-	if decision["decision"] != "redact" {
-		t.Fatalf("after 命中改写应返回 redact: %v", decision)
+	if decision["decision"] != "allow" {
+		t.Fatalf("未实机验证时应返回 allow: %v", decision)
 	}
-	output, ok := decision["output"].(map[string]any)
-	if !ok {
-		t.Fatalf("redact 必须返回完整 output 替换对象: %v", decision["output"])
+	if decision["output"] != nil || decision["args"] != nil {
+		t.Fatalf("不得返回改写载荷: %v", decision)
 	}
-	for _, key := range []string{"title", "output", "metadata"} {
-		if _, exists := output[key]; !exists {
-			t.Fatalf("替换 output 缺少 %s: %v", key, output)
-		}
-	}
-	if decision["args"] != nil {
-		t.Fatalf("after 决策的 args 必须为 null: %v", decision["args"])
+	policyDecision := mustFindEvent(t, readSpoolRecords(t, spool), policyDecisionEventName)
+	if policyDecision.Fields["action"] != "would_redact" ||
+		policyDecision.Fields["execution_status"] != "not_applied" {
+		t.Fatalf("决策标签 = %v", policyDecision.Fields)
 	}
 }

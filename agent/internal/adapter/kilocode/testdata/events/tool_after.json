@@ -10,7 +10,7 @@
   },
   "output": {
     "title": "cat .env",
-    "output": "OPENAI_API_KEY=AXIVOW-TEST-SECRET-ALPHA\nDB_PASSWORD=hunter2-example\nAPP_ENV=staging",
+    "output": "SAMPLE_VALUE=AXIVOW-TEST-SECRET-ALPHA\nDB_PASSWORD=hunter2-example\nAPP_ENV=staging",
     "metadata": {
       "exit": 0,
       "duration_ms": 34

@@ -82,6 +82,10 @@ func capabilitiesFor(version, versionReason string, bypass BypassState, integrit
 		adapter.Capability{Name: "hook:sync:PreToolUse", State: adapter.CapabilitySupported, Actions: []string{"observe", "block", "redact"}, Reason: "PreToolUse 可在 bypass 模式下阻断并改写输入", ProductVersion: version, Surface: "cli"},
 		adapter.Capability{Name: "hook:sync:UserPromptSubmit", State: adapter.CapabilitySupported, Actions: []string{"observe", "block"}, Reason: "UserPromptSubmit 可阻断用户输入", ProductVersion: version, Surface: "cli"},
 		adapter.Capability{Name: "hook:sync:PermissionRequest", State: adapter.CapabilitySupported, Actions: []string{"observe", "block"}, Reason: "PermissionRequest 可拒绝授权请求", ProductVersion: version, Surface: "cli"},
+		// 内置规则在 PreToolUse/UserPromptSubmit 同步点执行；内置规则目录没有
+		// PermissionRequest 控制点，该事件只由平台策略 deny；PowerShell 命令
+		// 事实尚未映射到内置命令规则。
+		adapter.Capability{Name: "rules:builtin", State: adapter.CapabilitySupported, Actions: []string{"observe", "block"}, Reason: "内置规则在 PreToolUse/UserPromptSubmit 同步点执行；PermissionRequest 仅平台策略；PowerShell 命令尚未映射", ProductVersion: version, Surface: "cli"},
 	)
 	// 观察事件（18 个中除 3 个同步点）
 	for _, event := range managedEvents {

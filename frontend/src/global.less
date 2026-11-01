@@ -61,6 +61,23 @@ body,
   left: unset;
 }
 
+// 侧边栏品牌区：ProLayout 默认 logo 22px、标题 16px，这里放大；
+// 用 #logo 提高优先级，覆盖运行时注入的 css-in-js 样式。
+#logo > a {
+  min-height: 32px;
+
+  > img {
+    height: 32px;
+  }
+
+  > h1 {
+    height: 32px;
+    margin-inline-start: 10px;
+    font-size: 20px;
+    line-height: 32px;
+  }
+}
+
 .ant-pro-sider-collapsed .ant-pro-sider-link span:not([role='img']) {
   display: none;
 }

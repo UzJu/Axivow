@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -56,7 +57,7 @@ func TestDecisionDeny(t *testing.T) {
 	out := decodeDecision(t, writeDecisionJSON(t, e,
 		runtime.Decision{Action: runtime.ActionDeny, Reason: "命中策略规则：rule-1"}, nil))
 	assertOnlyKeys(t, out, "action", "message")
-	if out["action"] != "block" || out["message"] != "命中策略规则：rule-1" {
+	if out["action"] != "block" || out["message"] != ruleexec.BrandReason("命中策略规则：rule-1") {
 		t.Fatalf("deny 输出错误: %v", out)
 	}
 
@@ -77,8 +78,8 @@ func TestDecisionDeny(t *testing.T) {
 // 不含测试密钥，且未改写的键原样保留。
 func TestDecisionModifyUsesScrubbedArgs(t *testing.T) {
 	e := loadFixture(t, "pre_tool_call")
-	e.ToolInput = json.RawMessage(`{"command":"curl -H 'Authorization: Bearer ` + testSecret +
-		`' https://example.invalid","timeout_ms":30,"offset":9007199254740993,"env":{"TOKEN":"` + testSecret + `"}}`)
+	e.ToolInput = json.RawMessage(`{"command":"curl https://example.invalid?token=` + testSecret +
+		`","timeout_ms":30,"offset":9007199254740993,"env":{"TOKEN":"` + testSecret + `"}}`)
 
 	normalized := normalize(e, "inst-test")
 	dlp := runtime.ScrubFieldsWithFor(runtime.DefaultDetectorSet(), productID, normalized.Fields)
@@ -160,7 +161,7 @@ func TestDecisionModifyMissingTopLevelKeyDenies(t *testing.T) {
 	out := decodeDecision(t, writeDecisionJSON(t, e,
 		runtime.Decision{Action: runtime.ActionRedact}, map[string]any{"command": "fixture-tool"}))
 	assertOnlyKeys(t, out, "action", "message")
-	if out["action"] != "block" || out["message"] != unsafeModifyMessage {
+	if out["action"] != "block" || out["message"] != ruleexec.BrandReason(unsafeModifyMessage) {
 		t.Fatalf("缺少顶层键的增量 args 必须降级为 block: %v", out)
 	}
 }
@@ -203,8 +204,8 @@ func TestDecisionRedactNonObjectDenies(t *testing.T) {
 			if message == "" {
 				t.Fatalf("block.message 不能为空: %v", out)
 			}
-			if message != unsafeModifyMessage {
-				t.Fatalf("message = %q，期望固定文案 %q", message, unsafeModifyMessage)
+			if message != ruleexec.BrandReason(unsafeModifyMessage) {
+				t.Fatalf("message = %q，期望固定文案 %q", message, ruleexec.BrandReason(unsafeModifyMessage))
 			}
 		})
 	}

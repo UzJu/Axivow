@@ -69,6 +69,17 @@ func (*Probe) ListSockets(ctx context.Context) ([]platform.Socket, error) {
 		for _, entry := range found {
 			if pid, ok := pidByInode[entry.inode]; ok {
 				entry.socket.PID = pid
+			} else {
+				// 内核 socket 或跨用户权限不足时无法关联 owning PID；不得按
+				// “无进程”处理，显式标 coverage。
+				entry.socket.Coverage = append(entry.socket.Coverage, platform.FieldCoverage{
+					Path: "pid", State: platform.CoverageNotObserved, Reason: "无法读取 owning 进程 fd（内核 socket、进程已退出或权限不足）",
+				})
+			}
+			if entry.socket.OSUserID == "" {
+				entry.socket.Coverage = append(entry.socket.Coverage, platform.FieldCoverage{
+					Path: "os_user_id", State: platform.CoverageNotObserved, Reason: "/proc/net 行缺少可解析的 UID 字段",
+				})
 			}
 			sockets = append(sockets, entry.socket)
 		}
@@ -114,14 +125,22 @@ func readProcNet(path, protocol string) ([]procNetSocket, error) {
 		if err != nil {
 			continue
 		}
+		socket := platform.Socket{
+			Protocol:   protocol,
+			LocalAddr:  local,
+			RemoteAddr: remote,
+			State:      stateName(fields[3], protocol),
+		}
+		// 第 8 个字段（偏移 7）是 socket 的 UID；它描述内核中 socket 的所有者，
+		// 是无需特权的稳定 OS 身份。
+		if len(fields) > 7 {
+			if _, err := strconv.ParseUint(fields[7], 10, 32); err == nil {
+				socket.OSUserID = fields[7]
+			}
+		}
 		result = append(result, procNetSocket{
-			socket: platform.Socket{
-				Protocol:   protocol,
-				LocalAddr:  local,
-				RemoteAddr: remote,
-				State:      stateName(fields[3], protocol),
-			},
-			inode: inode,
+			socket: socket,
+			inode:  inode,
 		})
 	}
 	if err := scanner.Err(); err != nil {

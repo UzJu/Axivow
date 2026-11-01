@@ -3,10 +3,13 @@ package agentgrpc
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // upgradeOfferSignPayload is the canonical byte sequence an agent verifies for
@@ -21,9 +24,36 @@ func upgradeOfferSignPayload(version, osName, arch, artifactSHA256 string, deadl
 // executing a control command. It binds id, action, target, expiry and reason
 // so a replayed or retargeted command cannot be accepted.
 func commandSignPayload(cmd *agentv1.ControlCommand) []byte {
-	return []byte(fmt.Sprintf("axivow-command\n%s\n%d\n%d\n%s\n%d\n%s",
+	params := canonicalCommandParams(cmd)
+	if params == "" {
+		return []byte(fmt.Sprintf("axivow-command\n%s\n%d\n%d\n%s\n%d\n%s",
+			cmd.CommandId, int32(cmd.Action), int32(cmd.TargetType),
+			cmd.TargetId, cmd.ExpiresAtUnixNano, cmd.Reason))
+	}
+	return []byte(fmt.Sprintf("axivow-command-v2\n%s\n%d\n%d\n%s\n%d\n%s\n%s",
 		cmd.CommandId, int32(cmd.Action), int32(cmd.TargetType),
-		cmd.TargetId, cmd.ExpiresAtUnixNano, cmd.Reason))
+		cmd.TargetId, cmd.ExpiresAtUnixNano, cmd.Reason, params))
+}
+
+// canonicalCommandParams binds every parameter into the signed payload. Values
+// are scrubbed, single-line strings; keys are sorted so both sides agree.
+func canonicalCommandParams(cmd *agentv1.ControlCommand) string {
+	if cmd.Parameters == nil || len(cmd.Parameters.Fields) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(cmd.Parameters.Fields))
+	for key := range cmd.Parameters.Fields {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, key := range keys {
+		b.WriteString(key)
+		b.WriteByte('=')
+		b.WriteString(strings.TrimSpace(cmd.Parameters.Fields[key].GetStringValue()))
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 // pushPending polls pending endpoint actions and the published policy at a
@@ -123,6 +153,12 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 			action = agentv1.ControlAction_CONTROL_ACTION_RECOVER
 		case "scan":
 			action = agentv1.ControlAction_CONTROL_ACTION_SCAN
+		case "skill_quarantine":
+			action = agentv1.ControlAction_CONTROL_ACTION_SKILL_QUARANTINE
+		case "skill_delete":
+			action = agentv1.ControlAction_CONTROL_ACTION_SKILL_DELETE
+		case "skill_restore":
+			action = agentv1.ControlAction_CONTROL_ACTION_SKILL_RESTORE
 		default:
 			continue
 		}
@@ -133,6 +169,7 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 			TargetId:          a.TargetID,
 			Reason:            a.Reason,
 			ExpiresAtUnixNano: time.Now().Add(s.commandTTL).UnixNano(),
+			Parameters:        actionParametersStruct(a.Parameters),
 		}
 		if s.signer != nil {
 			cmd.Signature = s.signer.Sign(commandSignPayload(cmd))
@@ -145,4 +182,22 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 		}
 	}
 	return nil
+}
+
+// actionParametersStruct converts scrubbed action parameters into the signed
+// command payload. Nil/empty maps stay nil so existing commands keep the v1
+// signature format.
+func actionParametersStruct(values map[string]string) *structpb.Struct {
+	if len(values) == 0 {
+		return nil
+	}
+	fields := make(map[string]any, len(values))
+	for key, value := range values {
+		fields[key] = value
+	}
+	params, err := structpb.NewStruct(fields)
+	if err != nil {
+		return nil
+	}
+	return params
 }

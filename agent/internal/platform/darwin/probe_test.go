@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/platform"
@@ -51,6 +52,19 @@ func TestEnumerateProcessesSmoke(t *testing.T) {
 		if process.PID <= 0 {
 			t.Errorf("解析出无效 PID: %+v", process)
 		}
+		if process.PID != os.Getpid() {
+			continue
+		}
+		// 自身进程必须可读：验证 UID、启动时间与命令行确实被采集。
+		if process.OSUserID != strconv.Itoa(os.Getuid()) {
+			t.Errorf("自身进程 UID = %q，期望 %d", process.OSUserID, os.Getuid())
+		}
+		if process.StartTime == nil {
+			t.Errorf("自身进程缺少启动时间: %+v", process)
+		}
+		if process.Cmdline == "" {
+			t.Errorf("自身进程缺少命令行: %+v", process)
+		}
 	}
 }
 
@@ -92,16 +106,16 @@ func TestListSocketsSmoke(t *testing.T) {
 }
 
 func TestParseLsof(t *testing.T) {
-	out := "p100\ncnode\nn127.0.0.1:8080\nTST=LISTEN\n" +
-		"p200\ncapp\nn127.0.0.1:5000->93.184.216.34:443\nTST=ESTABLISHED\n"
+	out := "p100\nu501\ncnode\nn127.0.0.1:8080\nTST=LISTEN\n" +
+		"p200\nu502\ncapp\nn127.0.0.1:5000->93.184.216.34:443\nTST=ESTABLISHED\n"
 	sockets := parseLsof(out, "tcp")
 	if len(sockets) != 2 {
 		t.Fatalf("解析出 %d 个 socket，期望 2 个: %+v", len(sockets), sockets)
 	}
-	if sockets[0].PID != 100 || sockets[0].LocalAddr != "127.0.0.1:8080" || sockets[0].State != "LISTEN" {
+	if sockets[0].PID != 100 || sockets[0].OSUserID != "501" || sockets[0].LocalAddr != "127.0.0.1:8080" || sockets[0].State != "LISTEN" {
 		t.Errorf("第一个 socket 解析错误: %+v", sockets[0])
 	}
-	if sockets[1].PID != 200 || sockets[1].RemoteAddr != "93.184.216.34:443" || sockets[1].State != "ESTABLISHED" {
+	if sockets[1].PID != 200 || sockets[1].OSUserID != "502" || sockets[1].RemoteAddr != "93.184.216.34:443" || sockets[1].State != "ESTABLISHED" {
 		t.Errorf("第二个 socket 解析错误: %+v", sockets[1])
 	}
 	if sockets[1].Protocol != "tcp" {
@@ -154,12 +168,12 @@ func TestSplitLsofName(t *testing.T) {
 }
 
 func TestParsePSOutput(t *testing.T) {
-	out := "    1     0 /sbin/launchd\n" +
-		"  100     1 /usr/libexec/logd\n" +
-		"  200   100 app with space in name\n" +
+	out := "    1     0     0 Sat Nov  1 10:00:00 2026 /sbin/launchd\n" +
+		"  100     1     0 Sat Nov  1 10:00:00 2026 /usr/libexec/logd\n" +
+		"  200   100   501 Sat Nov  1 10:00:00 2026 app with space in name\n" +
 		"garbage\n" +
-		"abc 1 /bin/x\n" +
-		"   0 1 /kernel\n"
+		"abc 1 0 Sat Nov  1 10:00:00 2026 /bin/x\n" +
+		"   0 1 0 Sat Nov  1 10:00:00 2026 /kernel\n"
 	processes := parsePSOutput(out)
 	if len(processes) != 3 {
 		t.Fatalf("解析出 %d 个进程，期望 3 个: %+v", len(processes), processes)
@@ -167,8 +181,18 @@ func TestParsePSOutput(t *testing.T) {
 	if processes[0].PID != 1 || processes[0].Executable != "/sbin/launchd" || processes[0].Name != "launchd" {
 		t.Errorf("launchd 解析错误: %+v", processes[0])
 	}
-	if processes[2].PID != 200 || processes[2].Name != "app with space in name" || processes[2].Executable != "" {
-		t.Errorf("含空格名称解析错误: %+v", processes[2])
+	if processes[0].OSUserID != "0" || processes[0].StartTime == nil {
+		t.Errorf("launchd 缺少 UID/启动时间: %+v", processes[0])
+	}
+	if processes[2].PID != 200 || processes[2].OSUserID != "501" || processes[2].Executable != "" {
+		t.Errorf("含空格命令行解析错误: %+v", processes[2])
+	}
+	if processes[2].Name != "app" || processes[2].Cmdline != "app with space in name" {
+		t.Errorf("命令行解析错误: name=%q cmdline=%q", processes[2].Name, processes[2].Cmdline)
+	}
+	// macOS 的 ps 输出不保留 argv 边界：必须标 not_collected，不能猜测切分。
+	if !hasCoverageState(processes[2].Coverage, "argv", platform.CoverageNotCollected) {
+		t.Errorf("argv 应标记 not_collected: %+v", processes[2].Coverage)
 	}
 	if got := parsePSOutput(""); len(got) != 0 {
 		t.Errorf("空输出应返回空列表，实际 %+v", got)
@@ -176,6 +200,15 @@ func TestParsePSOutput(t *testing.T) {
 	if got := parsePSOutput("garbage\n1 2\n"); len(got) != 0 {
 		t.Errorf("无有效行应返回空列表，实际 %+v", got)
 	}
+}
+
+func hasCoverageState(items []platform.FieldCoverage, path string, state platform.CoverageState) bool {
+	for _, item := range items {
+		if item.Path == path && item.State == state {
+			return true
+		}
+	}
+	return false
 }
 
 func TestPSErrorPermissionSemantics(t *testing.T) {

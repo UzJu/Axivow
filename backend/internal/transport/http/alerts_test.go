@@ -1,0 +1,257 @@
+package httptransport
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/identity"
+	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
+)
+
+type alertListResponse struct {
+	Items []struct {
+		AlertID        string   `json:"alert_id"`
+		RuleID         string   `json:"rule_id"`
+		Severity       string   `json:"severity"`
+		RuleSeverity   string   `json:"rule_severity"`
+		Category       string   `json:"category"`
+		ControlPoint   string   `json:"control_point"`
+		DecisionAction string   `json:"decision_action"`
+		RuleMode       string   `json:"rule_mode"`
+		Reason         string   `json:"reason"`
+		Evidence       []string `json:"evidence"`
+		Status         string   `json:"status"`
+		Count          int64    `json:"count"`
+		EvidenceIDs    []string `json:"evidence_event_ids"`
+		EffectStatus   string   `json:"effect_status"`
+		Scope          struct {
+			SessionID        string `json:"session_id"`
+			RuntimeSessionID string `json:"runtime_session_id"`
+		} `json:"scope"`
+	} `json:"items"`
+	Total  int `json:"total"`
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+}
+
+func loginForTest(t *testing.T, handler http.Handler, username, password string) (*http.Cookie, string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+		strings.NewReader(`{"username":"`+username+`","password":"`+password+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("登录 %s status=%d body=%s", username, rec.Code, rec.Body.String())
+	}
+	var body struct {
+		CSRFToken string `json:"csrf_token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.CSRFToken == "" {
+		t.Fatalf("登录响应缺少 csrf_token: %s", rec.Body.String())
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			return c, body.CSRFToken
+		}
+	}
+	t.Fatal("登录未设置会话 Cookie")
+	return nil, ""
+}
+
+func seedAlertTestData(t *testing.T, store interface {
+	GetOrganization(context.Context) (identity.Organization, error)
+	ResetPasswordByUsername(context.Context, string, string, string, bool) (string, error)
+	CreateUser(context.Context, string, identity.CreateUser) (identity.User, error)
+	CreateEndpoint(context.Context, string, inventory.Endpoint) (inventory.Endpoint, error)
+}) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	org, err := store.GetOrganization(ctx)
+	if err != nil {
+		t.Fatalf("GetOrganization: %v", err)
+	}
+	hash, err := identity.HashPassword("123456")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	if _, err := store.ResetPasswordByUsername(ctx, org.ID, "admin", hash, false); err != nil {
+		t.Fatalf("ResetPasswordByUsername: %v", err)
+	}
+	if _, err := store.CreateUser(ctx, org.ID, identity.CreateUser{
+		Username: "viewer", DisplayName: "只读", Role: identity.RoleViewer,
+		PasswordHash: hash, MustChangePassword: false,
+	}); err != nil {
+		t.Fatalf("CreateUser(viewer): %v", err)
+	}
+	endpoint, err := store.CreateEndpoint(ctx, org.ID, inventory.Endpoint{
+		Hostname: "host-alerts", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	return org.ID, endpoint.ID
+}
+
+func makeAlertEvents(t *testing.T, endpointID string) []runtime.Event {
+	t.Helper()
+	t0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	build := func(id string, seq int64, action, rule string, at time.Time) runtime.Event {
+		payload := map[string]any{
+			"action": action, "rule_id": rule, "execution_status": "enforced",
+		}
+		if rule == "rule-1" {
+			payload["control_point"] = "PreToolUse"
+			payload["reason"] = "builtin rule matched: rule-1"
+			payload["findings"] = []any{map[string]any{
+				"rule_id": "rule-1", "category": "command", "control_point": "PreToolUse",
+				"severity": "high", "mode": "block", "action": "deny",
+				"reason": "recursive delete outside workspace", "evidence": []any{"/tmp/x (outside workspace)"},
+			}}
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		return runtime.Event{
+			InstallationID: "inst-http-alerts", EndpointID: endpointID, EventID: id, Sequence: seq,
+			AgentProduct: "claude-code", Surface: "cli", NativeEventName: "AxivowPolicyDecision",
+			NormalizedJSON: raw, ObservedAt: at, NativeSessionID: "sess-http",
+			OSUserID: "501", AgentInstanceID: "claude-http", SessionIDSource: "native",
+		}
+	}
+	return []runtime.Event{
+		build("e1", 1, "denied", "rule-1", t0),
+		build("e2", 2, "denied", "rule-1", t0.Add(time.Minute)),
+		build("e3", 3, "would_block", "rule-2", t0.Add(2*time.Minute)),
+	}
+}
+
+func TestRuntimeAlertsHTTPListAndTriage(t *testing.T) {
+	handler, store, _ := newTestServer(t)
+	orgID, endpointID := seedAlertTestData(t, store)
+	if n, err := store.IngestEvents(context.Background(), orgID, makeAlertEvents(t, endpointID)); err != nil || n != 3 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+
+	adminCookie, adminCSRF := loginForTest(t, handler, "admin", "123456")
+	viewerCookie, viewerCSRF := loginForTest(t, handler, "viewer", "123456")
+
+	do := func(method, path string, body string, cookie *http.Cookie, csrf string) *httptest.ResponseRecorder {
+		var reader *strings.Reader
+		if body == "" {
+			reader = strings.NewReader("")
+		} else {
+			reader = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, path, reader)
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		if csrf != "" {
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 未认证不可读。
+	if rec := do(http.MethodGet, "/api/v1/runtime/alerts", "", nil, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("未登录 GET status=%d", rec.Code)
+	}
+
+	rec := do(http.MethodGet, "/api/v1/runtime/alerts", "", adminCookie, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var page alertListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if page.Total != 2 || len(page.Items) != 2 || page.Limit != 50 || page.Offset != 0 {
+		t.Fatalf("列表形状错误: %+v", page)
+	}
+	if page.Items[0].RuleID != "rule-2" || page.Items[0].Severity != "low" {
+		t.Fatalf("排序/严重度错误: %+v", page.Items[0])
+	}
+	if page.Items[1].Count != 2 || len(page.Items[1].EvidenceIDs) != 2 || page.Items[1].EffectStatus != "enforced" {
+		t.Fatalf("聚合字段错误: %+v", page.Items[1])
+	}
+	if page.Items[1].RuleSeverity != "high" || page.Items[1].Category != "command" ||
+		page.Items[1].ControlPoint != "PreToolUse" || page.Items[1].DecisionAction != "denied" ||
+		page.Items[1].RuleMode != "block" || page.Items[1].Reason != "recursive delete outside workspace" ||
+		len(page.Items[1].Evidence) != 1 {
+		t.Fatalf("规则上下文未返回: %+v", page.Items[1])
+	}
+	if page.Items[1].Scope.SessionID != "sess-http" || page.Items[1].Scope.RuntimeSessionID == "" {
+		t.Fatalf("scope 应同时携带原生与内部会话 ID: %+v", page.Items[1].Scope)
+	}
+
+	// 过滤。
+	rec = do(http.MethodGet, "/api/v1/runtime/alerts?severity=high&status=open&limit=1&offset=0", "", adminCookie, "")
+	var filtered alertListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &filtered); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("过滤 GET status=%d err=%v", rec.Code, err)
+	}
+	if filtered.Total != 1 || len(filtered.Items) != 1 || filtered.Items[0].RuleID != "rule-1" {
+		t.Fatalf("过滤结果错误: %+v", filtered)
+	}
+	if rec := do(http.MethodGet, "/api/v1/runtime/alerts?status=bogus", "", adminCookie, ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法状态 GET status=%d，期望 400", rec.Code)
+	}
+
+	alertID := page.Items[1].AlertID
+	triagePath := "/api/v1/runtime/alerts/" + alertID + "/triage"
+
+	// 非法状态不落库。
+	if rec := do(http.MethodPost, triagePath, `{"status":"bogus"}`, adminCookie, adminCSRF); rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法状态 POST status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 非法负责人被拒绝。
+	if rec := do(http.MethodPost, triagePath, `{"status":"triaged","assignee_id":"not-a-user"}`, adminCookie, adminCSRF); rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法负责人 POST status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 正常分诊。
+	rec = do(http.MethodPost, triagePath, `{"status":"triaged","comment":"已确认"}`, adminCookie, adminCSRF)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("分诊 POST status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var updated struct {
+		AlertID string `json:"alert_id"`
+		Status  string `json:"status"`
+		Comment string `json:"comment"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("解析分诊响应: %v", err)
+	}
+	if updated.AlertID != alertID || updated.Status != "triaged" || updated.Comment != "已确认" {
+		t.Fatalf("分诊响应错误: %+v", updated)
+	}
+	// 未知告警返回 404。
+	if rec := do(http.MethodPost, "/api/v1/runtime/alerts/00000000-0000-4000-8000-0000000000ff/triage",
+		`{"status":"triaged"}`, adminCookie, adminCSRF); rec.Code != http.StatusNotFound {
+		t.Fatalf("未知告警 status=%d，期望 404", rec.Code)
+	}
+
+	// viewer 可读不可分诊。
+	if rec := do(http.MethodGet, "/api/v1/runtime/alerts", "", viewerCookie, ""); rec.Code != http.StatusOK {
+		t.Fatalf("viewer GET status=%d", rec.Code)
+	}
+	if rec := do(http.MethodPost, triagePath, `{"status":"resolved"}`, viewerCookie, viewerCSRF); rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer POST status=%d，期望 403", rec.Code)
+	}
+	// 未带 CSRF 的管理操作被拒绝。
+	if rec := do(http.MethodPost, triagePath, `{"status":"resolved"}`, adminCookie, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("缺少 CSRF status=%d，期望 403", rec.Code)
+	}
+}

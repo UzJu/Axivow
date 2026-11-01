@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -47,6 +48,8 @@ type Server struct {
 	http       *http.Server
 	url        string
 	capability string
+	stopWatch  chan struct{}
+	closeOnce  sync.Once
 }
 
 // Start binds a loopback HTTP endpoint and serves hook decisions. Requests may
@@ -74,7 +77,12 @@ func Start(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{ln: ln, capability: opts.Capability, url: "http://" + ln.Addr().String()}
+	s := &Server{
+		ln:         ln,
+		capability: opts.Capability,
+		url:        "http://" + ln.Addr().String(),
+		stopWatch:  make(chan struct{}),
+	}
 	mux := http.NewServeMux()
 	hook := func(w http.ResponseWriter, r *http.Request) {
 		s.handleHook(w, r, opts)
@@ -93,6 +101,7 @@ func Start(opts Options) (*Server, error) {
 		WriteTimeout:      5 * time.Second,
 	}
 	go func() { _ = s.http.Serve(ln) }()
+	s.startExecutableWatch()
 	return s, nil
 }
 
@@ -103,6 +112,11 @@ func (s *Server) Close() error {
 	if s == nil || s.http == nil {
 		return nil
 	}
+	s.closeOnce.Do(func() {
+		if s.stopWatch != nil {
+			close(s.stopWatch)
+		}
+	})
 	return s.http.Close()
 }
 
@@ -167,21 +181,24 @@ func resolveAdapter(r *http.Request, opts Options) (adapter.ProductID, integrati
 	return product, nil
 }
 
-// batchRequest is the observe-event batch envelope: the plugin forwards the
-// same bridge envelope it would send per event.
-type batchRequest struct {
+// BatchRequest is the observe-event batch envelope: the plugin forwards the
+// same bridge envelope it would send per event. The hook process reuses it to
+// POST one observation event at a time.
+type BatchRequest struct {
 	Schema string            `json:"schema"`
 	Events []json.RawMessage `json:"events"`
 }
 
-type batchRejection struct {
+// BatchRejection reports one event the helper rejected inside an accepted batch.
+type BatchRejection struct {
 	Index int    `json:"index"`
 	Error string `json:"error"`
 }
 
-type batchResponse struct {
+// BatchResponse summarizes an accepted observation batch.
+type BatchResponse struct {
 	Accepted int              `json:"accepted"`
-	Rejected []batchRejection `json:"rejected,omitempty"`
+	Rejected []BatchRejection `json:"rejected,omitempty"`
 }
 
 // handleEvents accepts a bounded batch of observation envelopes and feeds each
@@ -211,7 +228,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, opts Optio
 		http.Error(w, "产品 "+string(ad.Descriptor().ID)+" 未提供同步 Hook 处理", http.StatusNotImplemented)
 		return
 	}
-	var batch batchRequest
+	var batch BatchRequest
 	if err := json.Unmarshal(body, &batch); err != nil {
 		http.Error(w, "批量事件格式无效", http.StatusBadRequest)
 		return
@@ -222,11 +239,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, opts Optio
 	}
 	policy := runtime.LoadPolicy(opts.PolicyPath)
 	instanceID := ad.InstanceID(opts.Home)
-	resp := batchResponse{}
+	resp := BatchResponse{}
 	for i, raw := range batch.Events {
 		var out bytes.Buffer
 		if err := handler.HandleHook(bytes.NewReader(raw), &out, policy, opts.SpoolPath, instanceID); err != nil {
-			resp.Rejected = append(resp.Rejected, batchRejection{Index: i, Error: err.Error()})
+			resp.Rejected = append(resp.Rejected, BatchRejection{Index: i, Error: err.Error()})
 			continue
 		}
 		resp.Accepted++

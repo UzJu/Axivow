@@ -166,15 +166,75 @@ func (e *StatusError) Error() string {
 // product and returns the native decision bytes. The timeout is deliberately
 // short: hook latency must never dominate the AI client's own budget.
 func Evaluate(statePath string, product adapter.ProductID, payload []byte, timeout time.Duration) ([]byte, error) {
-	state, err := LoadState(statePath)
+	state, err := readyState(statePath)
 	if err != nil {
 		return nil, err
 	}
-	if state.URL == "" {
-		return nil, errors.New("helper 尚未就绪")
+	return postHelper(state, "/v1/hook", product, payload, timeout)
+}
+
+// ErrInvalidBatchPayload reports a client-side envelope error: at least one
+// observation payload was not valid JSON, so the batch was never sent. Callers
+// must not record this as an unavailable helper.
+var ErrInvalidBatchPayload = errors.New("观察事件不是有效 JSON")
+
+// PostEvents forwards observation envelopes to the helper's batch endpoint
+// (/v1/events) and returns its accepted/rejected summary. The response carries
+// no decision: observation events must never be turned into a client decision.
+// A non-200 response is a *StatusError, exactly like Evaluate.
+func PostEvents(statePath string, product adapter.ProductID, payloads [][]byte, timeout time.Duration) (BatchResponse, error) {
+	if len(payloads) == 0 {
+		return BatchResponse{}, nil
 	}
+	if len(payloads) > MaxBatchEvents {
+		return BatchResponse{}, fmt.Errorf("观察事件数量 %d 超过上限 %d", len(payloads), MaxBatchEvents)
+	}
+	events := make([]json.RawMessage, len(payloads))
+	for i, payload := range payloads {
+		// json.RawMessage must hold valid JSON; validate here so a malformed
+		// event is reported as a payload error instead of a helper failure.
+		if !json.Valid(payload) {
+			return BatchResponse{}, fmt.Errorf("%w（第 %d 个事件）", ErrInvalidBatchPayload, i)
+		}
+		events[i] = json.RawMessage(payload)
+	}
+	state, err := readyState(statePath)
+	if err != nil {
+		return BatchResponse{}, err
+	}
+	body, err := json.Marshal(BatchRequest{Schema: "axivow.hook.events/v1", Events: events})
+	if err != nil {
+		return BatchResponse{}, err
+	}
+	data, err := postHelper(state, "/v1/events", product, body, timeout)
+	if err != nil {
+		return BatchResponse{}, err
+	}
+	var parsed BatchResponse
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return BatchResponse{}, fmt.Errorf("helper 批量响应无效: %w", err)
+	}
+	return parsed, nil
+}
+
+// readyState loads the helper state and rejects a helper that has not bound
+// its loopback endpoint yet.
+func readyState(statePath string) (State, error) {
+	state, err := LoadState(statePath)
+	if err != nil {
+		return State{}, err
+	}
+	if state.URL == "" {
+		return State{}, errors.New("helper 尚未就绪")
+	}
+	return state, nil
+}
+
+// postHelper sends one authenticated POST to the helper and returns the body
+// for a 200 response. Any other status is an explicit rejection.
+func postHelper(state State, path string, product adapter.ProductID, payload []byte, timeout time.Duration) ([]byte, error) {
 	client := &http.Client{Timeout: timeout}
-	req, err := http.NewRequest(http.MethodPost, state.URL+"/v1/hook", bytes.NewReader(payload))
+	req, err := http.NewRequest(http.MethodPost, state.URL+path, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}

@@ -259,8 +259,17 @@ ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id, o.rn
 
 func scanAction(row rowScanner) (runtime.Action, error) {
 	var a runtime.Action
-	err := row.Scan(&a.ID, &a.OrganizationID, &a.Type, &a.TargetType, &a.TargetID, &a.Status, &a.Reason, &a.IdempotencyKey, &a.CreatedAt, &a.CompletedAt)
-	return a, err
+	var params []byte
+	err := row.Scan(&a.ID, &a.OrganizationID, &a.Type, &a.TargetType, &a.TargetID, &a.Status, &a.Reason, &a.IdempotencyKey, &params, &a.CreatedAt, &a.CompletedAt)
+	if err != nil {
+		return a, err
+	}
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &a.Parameters); err != nil {
+			return a, err
+		}
+	}
+	return a, nil
 }
 
 func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime.Event) (int, error) {
@@ -321,6 +330,16 @@ ON CONFLICT (installation_id, event_id) DO NOTHING`,
 			}
 		}
 		s.recordDecision(ctx, tx, orgID, sessionID, e)
+		// 告警派生与事件写入同事务：仅对本次真正新写入的事件累加，重复
+		// 上报的批次不会重复计数。scope 同时携带内部 Session UUID，
+		// 供前端 trace 路由直接跳转。
+		runtimeSessionID := ""
+		if sessionID != nil {
+			runtimeSessionID = *sessionID
+		}
+		if err := recordAlert(ctx, tx, orgID, e, runtimeSessionID); err != nil {
+			return 0, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
@@ -572,10 +591,9 @@ ORDER BY observed_at ASC`, orgID, sessionID)
 func (s *Store) CreateAction(ctx context.Context, orgID string, a runtime.Action) (runtime.Action, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `
-INSERT INTO control_actions (organization_id, type, target_type, target_id, status, reason, idempotency_key)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id`,
-		orgID, a.Type, a.TargetType, a.TargetID, string(a.Status), a.Reason, a.IdempotencyKey).Scan(&id)
+INSERT INTO control_actions (organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id`, orgID, a.Type, a.TargetType, a.TargetID, string(a.Status), a.Reason, a.IdempotencyKey, actionParameters(a.Parameters)).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return runtime.Action{}, fmt.Errorf("重复的幂等键: %s", a.IdempotencyKey)
@@ -587,7 +605,7 @@ RETURNING id`,
 
 func (s *Store) GetAction(ctx context.Context, orgID, actionID string) (runtime.Action, error) {
 	a, err := scanAction(s.pool.QueryRow(ctx, `
-SELECT id, organization_id, type, target_type, target_id, status, reason, idempotency_key, created_at, completed_at
+SELECT id, organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters, created_at, completed_at
 FROM control_actions WHERE organization_id = $1 AND id = $2`, orgID, actionID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.Action{}, runtime.ErrNotFound
@@ -599,7 +617,7 @@ func (s *Store) ListActions(ctx context.Context, orgID, cursor string, limit int
 	if limit <= 0 {
 		limit = 50
 	}
-	q := `SELECT id, organization_id, type, target_type, target_id, status, reason, idempotency_key, created_at, completed_at
+	q := `SELECT id, organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters, created_at, completed_at
 FROM control_actions WHERE organization_id = $1`
 	args := []any{orgID}
 	if cursor != "" {
@@ -652,7 +670,7 @@ WHERE organization_id = $4 AND id = $5`,
 
 func (s *Store) PendingActionsForEndpoint(ctx context.Context, orgID, endpointID string) ([]runtime.Action, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT id, organization_id, type, target_type, target_id, status, reason, idempotency_key, created_at, completed_at
+SELECT id, organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters, created_at, completed_at
 FROM control_actions
 WHERE organization_id = $1 AND target_type = 'endpoint' AND target_id = $2
   AND status IN ('requested', 'authorized')
@@ -677,4 +695,17 @@ func (s *Store) MarkActionDelivered(ctx context.Context, orgID, actionID string)
 UPDATE control_actions SET status = 'sent'
 WHERE organization_id = $1 AND id = $2 AND status IN ('requested', 'authorized')`, orgID, actionID)
 	return err
+}
+
+// actionParameters serializes scrubbed command parameters. Nil is stored as an
+// empty object so every action row has a stable shape.
+func actionParameters(values map[string]string) []byte {
+	if len(values) == 0 {
+		return []byte("{}")
+	}
+	data, err := json.Marshal(values)
+	if err != nil {
+		return []byte("{}")
+	}
+	return data
 }

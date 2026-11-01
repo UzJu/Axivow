@@ -1,16 +1,29 @@
 package httptransport
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/UzJu/Axivow/backend/internal/dlp"
+	"github.com/UzJu/Axivow/backend/internal/identity"
+	"github.com/UzJu/Axivow/backend/internal/policy"
 )
 
 func sensitivePolicyYAML(detectorPattern, ruleDetector, action string) string {
+	return sensitivePolicyYAMLWithMode("observe", detectorPattern, ruleDetector, action)
+}
+
+func sensitivePolicyYAMLWithMode(mode, detectorPattern, ruleDetector, action string) string {
 	return `apiVersion: axivow/v1
 kind: RuntimePolicy
 metadata:
   name: sensitive-protection
 spec:
-  mode: observe
+  mode: ` + mode + `
   detectors:
     - category: pii.email
       pattern: '` + detectorPattern + `'
@@ -52,9 +65,10 @@ func TestParsePolicyRejectsInvalidDLP(t *testing.T) {
 }
 
 func TestParsePolicyKeepsLegacyRedactRejection(t *testing.T) {
-	// 通用策略端点仍拒绝改写规则，避免静默降级为不支持的控制点。
-	if _, err := parsePolicy(sensitivePolicyYAML(`[a-z]+@[a-z]+\.[a-z]+`, "pii.email", "redact")); err == nil {
-		t.Fatal("通用策略端点应继续拒绝 redact")
+	// 通用策略端点仍拒绝在非可改写控制点执行改写，避免静默降级为不支持的控制点。
+	// （observe 下改写只记录 would_redact，不在此拒绝范围。）
+	if _, err := parsePolicy(sensitivePolicyYAMLWithMode("block", `[a-z]+@[a-z]+\.[a-z]+`, "pii.email", "redact")); err == nil {
+		t.Fatal("通用策略端点应继续拒绝非可改写控制点的 redact")
 	}
 }
 
@@ -76,5 +90,183 @@ func TestParseSensitiveEventPage(t *testing.T) {
 			t.Fatalf("page=%q pageSize=%q limit=%q offset=%q: got (%d,%d), want (%d,%d)",
 				tc.page, tc.pageSize, tc.limit, tc.offset, limit, offset, tc.wantLimit, tc.wantOffset)
 		}
+	}
+}
+
+// fakeSensitivePolicyStore 只实现敏感防护 GET/PUT 用到的策略存储方法。
+type fakeSensitivePolicyStore struct {
+	policy.Store
+	pol       policy.Policy
+	revisions map[int]policy.Revision
+	created   bool
+	saved     policy.Revision
+}
+
+func (f *fakeSensitivePolicyStore) GetPolicyByCategory(_ context.Context, _, _ string) (policy.Policy, error) {
+	if f.pol.ID == "" {
+		return policy.Policy{}, policy.ErrNotFound
+	}
+	return f.pol, nil
+}
+
+func (f *fakeSensitivePolicyStore) CreatePolicy(_ context.Context, _, name, category string) (policy.Policy, error) {
+	f.created = true
+	f.pol = policy.Policy{ID: "p1", Name: name, Category: category}
+	return f.pol, nil
+}
+
+func (f *fakeSensitivePolicyStore) UpsertRevision(_ context.Context, _, policyID string, revision int, yamlText, hash string) (policy.Revision, error) {
+	f.saved = policy.Revision{PolicyID: policyID, Revision: revision, PolicyYAML: yamlText, Hash: hash}
+	return f.saved, nil
+}
+
+func (f *fakeSensitivePolicyStore) GetRevision(_ context.Context, _, _ string, revision int) (policy.Revision, error) {
+	rev, ok := f.revisions[revision]
+	if !ok {
+		return policy.Revision{}, policy.ErrNotFound
+	}
+	return rev, nil
+}
+
+func sensitiveProtectionRequest(method, body string) *http.Request {
+	req := httptest.NewRequest(method, "/api/v1/sensitive-protection", strings.NewReader(body))
+	return req.WithContext(withPrincipal(req.Context(), principal{
+		User: identity.User{OrganizationID: "org-1"},
+	}))
+}
+
+func sensitiveRuleYAML(mode, ruleMode string) string {
+	modeLine := ""
+	if ruleMode != "" {
+		modeLine = "        mode: " + ruleMode + "\n"
+	}
+	return `apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: 敏感信息防护
+spec:
+  mode: ` + mode + `
+  detectors:
+    - category: pii.email
+      pattern: '[a-z]+@[a-z]+\.[a-z]+'
+      validator: none
+      enabled: true
+  rules:
+    - id: rule-1
+      priority: 100
+      when:
+        event: PreToolUse
+        field: tool_input
+        detector: pii.email
+      then:
+        action: deny
+` + modeLine
+}
+
+// TestGetSensitiveProtectionReturnsRuleMode 证明 GET 从已存 YAML 读回规则级 mode，
+// 旧 YAML 无 mode 时返回空值（继承全局）。
+func TestGetSensitiveProtectionReturnsRuleMode(t *testing.T) {
+	store := &fakeSensitivePolicyStore{
+		pol: policy.Policy{
+			ID: "p1", Name: "敏感信息防护", Category: policy.CategorySensitiveData,
+			Mode: policy.ModeBlock, CurrentRevision: 1,
+		},
+		revisions: map[int]policy.Revision{
+			1: {Revision: 1, PolicyYAML: sensitiveRuleYAML(dlp.ModeBlock, dlp.ModeObserve)},
+		},
+	}
+	s := &server{policies: store}
+	rec := httptest.NewRecorder()
+	s.handleGetSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodGet, ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET status = %d，期望 200: %s", rec.Code, rec.Body.String())
+	}
+	var resp sensitiveProtectionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if resp.Mode != dlp.ModeBlock {
+		t.Fatalf("全局 mode = %q，期望 block", resp.Mode)
+	}
+	if len(resp.Rules) != 1 || resp.Rules[0].Mode != dlp.ModeObserve {
+		t.Fatalf("规则 mode = %+v，期望 observe", resp.Rules)
+	}
+
+	// 旧 YAML 没有规则级 mode：解析为空值，语义是继承全局。
+	store.revisions[1] = policy.Revision{Revision: 1, PolicyYAML: sensitiveRuleYAML(dlp.ModeBlock, "")}
+	rec = httptest.NewRecorder()
+	s.handleGetSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodGet, ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("旧 YAML GET status = %d，期望 200: %s", rec.Code, rec.Body.String())
+	}
+	var legacyResp sensitiveProtectionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &legacyResp); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if len(legacyResp.Rules) != 1 || legacyResp.Rules[0].Mode != "" {
+		t.Fatalf("旧 YAML 规则 mode = %+v，期望空值继承全局", legacyResp.Rules)
+	}
+}
+
+// TestSaveSensitiveProtectionRuleMode 证明 PUT 接受并按有效模式校验规则级 mode，
+// 保存的 YAML 完整携带 then.mode。
+func TestSaveSensitiveProtectionRuleMode(t *testing.T) {
+	const body = `{"mode":"block","detectors":[],"rules":[
+		{"id":"rule-1","priority":100,"event":"PostToolUse","field":"tool_output","detector":"pii.email","action":"deny","mode":"observe"}
+	]}`
+	store := &fakeSensitivePolicyStore{pol: policy.Policy{
+		ID: "p1", Name: "敏感信息防护", Category: policy.CategorySensitiveData, Mode: policy.ModeObserve,
+	}}
+	s := &server{policies: store}
+	rec := httptest.NewRecorder()
+	s.handleSaveSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodPut, body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT status = %d，期望 200: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(store.saved.PolicyYAML, "mode: observe") {
+		t.Fatalf("保存的 YAML 缺少规则级 mode:\n%s", store.saved.PolicyYAML)
+	}
+	mode, _, _, rules, err := dlp.ParsePolicyConfig(store.saved.PolicyYAML)
+	if err != nil {
+		t.Fatalf("解析保存的 YAML: %v", err)
+	}
+	if mode != dlp.ModeBlock || len(rules) != 1 || rules[0].Mode != dlp.ModeObserve {
+		t.Fatalf("保存后读回 mode/规则 = (%q, %+v)，期望 (block, rule observe)", mode, rules)
+	}
+}
+
+func TestSaveSensitiveProtectionRejectsInvalidRuleMode(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "非法 mode 取值",
+			body: `{"mode":"block","detectors":[],"rules":[
+				{"id":"rule-1","priority":100,"event":"PreToolUse","field":"tool_input","detector":"pii.email","action":"deny","mode":"audit"}
+			]}`,
+		},
+		{
+			name: "规则 block 覆盖全局 observe 但不在同步控制点",
+			body: `{"mode":"observe","detectors":[],"rules":[
+				{"id":"rule-1","priority":100,"event":"PostToolUse","field":"tool_output","detector":"pii.email","action":"deny","mode":"block"}
+			]}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeSensitivePolicyStore{pol: policy.Policy{
+				ID: "p1", Name: "敏感信息防护", Category: policy.CategorySensitiveData, Mode: policy.ModeObserve,
+			}}
+			s := &server{policies: store}
+			rec := httptest.NewRecorder()
+			s.handleSaveSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodPut, tc.body))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("PUT status = %d，期望 400: %s", rec.Code, rec.Body.String())
+			}
+			if store.saved.PolicyYAML != "" {
+				t.Fatalf("非法配置不应保存: %s", store.saved.PolicyYAML)
+			}
+		})
 	}
 }

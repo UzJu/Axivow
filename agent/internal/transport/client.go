@@ -216,9 +216,16 @@ func (c *Client) Run(ctx context.Context) error {
 	// sentThrough tracks what this connection already transmitted so a wake
 	// signal does not resend events the backend has not ACKed yet. A new
 	// connection starts from lastAcked, replaying anything unconfirmed.
-	sentThrough, err := c.flush(stream, c.spool.LastAcked())
+	sentThrough, more, err := c.flush(stream, c.spool.LastAcked())
 	if err != nil {
 		return err
+	}
+	if more {
+		// 重放超过一个批次时，让 sendLoop 继续排空而不是等下一条新事件。
+		select {
+		case c.wake <- struct{}{}:
+		default:
+		}
 	}
 
 	errCh := make(chan error, 2)
@@ -325,44 +332,74 @@ func (c *Client) sendLoop(ctx context.Context, stream agentv1.AgentControlServic
 				return err
 			}
 		case <-c.wake:
-			next, err := c.flush(stream, sentThrough)
+			next, more, err := c.flush(stream, sentThrough)
 			if err != nil {
 				return err
 			}
 			sentThrough = next
+			if more {
+				// 队列里还有超过一个批次的积压：立刻再排一次唤醒，避免
+				// 剩余事件等到下一条新事件到来才发送。
+				select {
+				case c.wake <- struct{}{}:
+				default:
+				}
+			}
 		}
 	}
 }
 
+// 一个事件批次的边界。字节上限决定成败：gRPC 服务端按字节拒绝超限消息，
+// 而被拒绝的批次永远不会被 ACK，会随重连无限重发。
+const (
+	maxEventBatchCount = 500
+	maxEventBatchBytes = 1 << 20
+)
+
 // flush sends pending events newer than after and returns the highest sequence
-// actually transmitted (or after when nothing was sent).
-func (c *Client) flush(stream agentv1.AgentControlService_ConnectClient, after uint64) (uint64, error) {
+// actually transmitted (or after when nothing was sent). more reports that the
+// spool still holds unsent events, so the caller can drain it without waiting
+// for a new event to arrive.
+func (c *Client) flush(stream agentv1.AgentControlService_ConnectClient, after uint64) (uint64, bool, error) {
 	if lastAcked := c.spool.LastAcked(); lastAcked > after {
 		after = lastAcked
 	}
-	pending := c.spool.Pending(after, 500)
+	pending := c.spool.Pending(after, maxEventBatchCount)
 	if len(pending) == 0 {
-		return after, nil
+		return after, false, nil
 	}
 	batch := &agentv1.RuntimeEventBatch{}
 	sent := after
+	size := 0
 	for _, ev := range pending {
 		var re agentv1.RuntimeEvent
 		if err := proto.Unmarshal(ev.Data, &re); err != nil {
+			// 无法反序列化的事件永远发不出去；推进游标让它随 ACK 被清掉，
+			// 否则它会永久阻塞其后的事件。
+			c.logger.Warn("spool 中的事件无法解析，已跳过", "sequence", ev.Sequence, "error", err)
+			if ev.Sequence > sent {
+				sent = ev.Sequence
+			}
 			continue
 		}
+		// 单条事件本身超预算时仍单独发送：卡住它会阻塞其后所有事件。
+		if len(batch.Events) > 0 && size+proto.Size(&re) > maxEventBatchBytes {
+			break
+		}
 		batch.Events = append(batch.Events, &re)
+		size += proto.Size(&re)
 		if ev.Sequence > sent {
 			sent = ev.Sequence
 		}
 	}
 	if len(batch.Events) == 0 {
-		return sent, nil
+		return sent, false, nil
 	}
+	more := len(pending) == maxEventBatchCount || len(batch.Events) < len(pending)
 	if err := stream.Send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Events{Events: batch}}); err != nil {
-		return sent, err
+		return sent, more, err
 	}
-	return sent, nil
+	return sent, more, nil
 }
 
 // bearerCredentials 把每 Agent 的随机令牌以 `authorization: Bearer <token>` 附加到

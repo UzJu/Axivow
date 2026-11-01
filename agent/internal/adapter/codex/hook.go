@@ -12,10 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -196,15 +199,49 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	normalized := normalize(e)
 	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
 	normalized.Fields = dlp.Fields
-	decision := runtime.Decide(p, normalized, dlp.Matches)
+	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
+	// 内置规则默认 observe；block 只在 Codex 已验证的同步控制点执行，其余
+	// 控制点只记录 would_block。会话型规则（污点、资源计数）需要 session 与
+	// spool 目录；缺失时 ruleexec/rulepack 记录覆盖缺口而不是假装检查完成。
+	sessionID, _ := sessionIdentity(e)
+	stateDir := ""
+	if spoolPath != "" {
+		stateDir = filepath.Dir(spoolPath)
+	}
+	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+		Matches:   dlp.Matches,
+		SessionID: sessionID,
+		StateDir:  stateDir,
+		Now:       time.Now(),
+	})
+	decision := rules.Decision
+	rulesCoverage := ruleexec.AppendCoverage(rules.Coverage, codexRuleCoverage(normalized))
 	var redacted json.RawMessage
 	if decision.Action == runtime.ActionRedact && e.HookEventName == eventPreToolUse {
 		redacted = redactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
 	}
 	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, p, dlp, decision, redacted, agentInstanceID)
+		recordHookEvents(spoolPath, e, data, p, dlp, decision, redacted, rules.Findings, rulesCoverage, agentInstanceID)
 	}
 	return writeDecision(stdout, e, decision, redacted)
+}
+
+// codexRuleCoverage 声明内置规则在 Codex 上无法提取的事实。apply_patch 用补丁
+// 文本提交变更，内置 path 规则只识别 file_path，因此这里显式标记未检查，避免
+// 把“规则未覆盖”误读成“路径规则已通过”。
+func codexRuleCoverage(e adapter.RuntimeEvent) []runtime.FieldCoverage {
+	if e.NativeEventName != eventPreToolUse {
+		return nil
+	}
+	tool, _ := e.Fields["tool_name"].(string)
+	if !strings.EqualFold(strings.TrimSpace(tool), toolApplyPatch) {
+		return nil
+	}
+	return []runtime.FieldCoverage{{
+		Path:   "tool_input.file_path",
+		State:  runtime.CoverageNotCollected,
+		Reason: "Codex apply_patch 以补丁文本提交变更，内置路径规则尚未映射",
+	}}
 }
 
 // normalize 把 Codex Hook 事件映射为共享 RuntimeEvent。字段集与契约 §4.3
@@ -307,14 +344,15 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.R
 
 // writePreToolUseDecision 实现 PreToolUse 的决策表：deny 直接拒绝；redact 仅在
 // 无需审批的 permission_mode 下且能生成合法 updatedInput 时 allow，其他情况
-// 一律 deny。
+// 一律 deny。所有 deny 文案带 Axivow Security 品牌；allow 仍沿用 Codex 官方
+// 字段集，不附加品牌。
 func writePreToolUseDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.RawMessage) error {
 	switch d.Action {
 	case runtime.ActionDeny:
-		return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, orFallback(d.Reason, reasonDenyFallback)))
+		return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, ruleexec.BrandReason(orFallback(d.Reason, reasonDenyFallback))))
 	case runtime.ActionRedact:
 		if reason := updatedInputRejection(e, redacted); reason != "" {
-			return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, withPolicyReason(reason, d.Reason)))
+			return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, ruleexec.BrandReason(withPolicyReason(reason, d.Reason))))
 		}
 		out := preToolUseOutput{}
 		out.HookSpecificOutput.HookEventName = e.HookEventName
@@ -399,7 +437,7 @@ func writePermissionRequestDecision(w io.Writer, e HookEvent, d runtime.Decision
 	out := permissionRequestOutput{}
 	out.HookSpecificOutput.HookEventName = e.HookEventName
 	out.HookSpecificOutput.Decision.Behavior = "deny"
-	out.HookSpecificOutput.Decision.Message = d.Reason
+	out.HookSpecificOutput.Decision.Message = ruleexec.BrandReason(d.Reason)
 	return json.NewEncoder(w).Encode(out)
 }
 
@@ -410,6 +448,6 @@ func writePromptSubmitDecision(w io.Writer, _ HookEvent, d runtime.Decision) err
 	}
 	return json.NewEncoder(w).Encode(promptSubmitOutput{
 		Decision: "block",
-		Reason:   orFallback(d.Reason, reasonPromptFallback),
+		Reason:   ruleexec.BrandReason(orFallback(d.Reason, reasonPromptFallback)),
 	})
 }

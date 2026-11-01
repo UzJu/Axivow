@@ -102,7 +102,7 @@ redact 示例：
   "args": null,
   "output": {
     "title": "cat .env",
-    "output": "OPENAI_API_KEY=[REDACTED:api_key]\nDB_PASSWORD=[REDACTED:password]\nAPP_ENV=staging",
+    "output": "SAMPLE_VALUE=[REDACTED:api_key]\nDB_PASSWORD=[REDACTED:password]\nAPP_ENV=staging",
     "metadata": {
       "exit": 0,
       "duration_ms": 34

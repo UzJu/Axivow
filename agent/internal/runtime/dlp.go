@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -35,6 +36,11 @@ type Detection struct {
 	Category string `json:"category"`
 	Field    string `json:"field"`
 	Count    int    `json:"count"`
+	// Original 是首个命中的原文样本（最多 512 字节）；仅当策略启用
+	// captureOriginal 时填充，供有权限的控制台用户查看“脱敏前”内容。
+	Original string `json:"original,omitempty"`
+	// Truncated 表示 Original 因长度上限被截断。
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // DLPResult 是脱敏后的字段、覆盖状态与检测摘要。
@@ -212,11 +218,18 @@ func (r DLPResult) Metadata(applied bool) map[string]any {
 			seen[d.Category] = true
 			cats = append(cats, d.Category)
 		}
-		detections = append(detections, map[string]any{
+		item := map[string]any{
 			"category": d.Category,
 			"field":    d.Field,
 			"count":    d.Count,
-		})
+		}
+		if d.Original != "" {
+			item["original"] = d.Original
+		}
+		if d.Truncated {
+			item["truncated"] = true
+		}
+		detections = append(detections, item)
 	}
 	return map[string]any{
 		"categories": cats,
@@ -241,6 +254,37 @@ type detector struct {
 // dateLike rejects ISO/date-shaped candidates such as 2026-10-31. Without this
 // guard the broad phone pattern classifies every timestamp date as pii.phone.
 var dateLike = regexp.MustCompile(`^(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}$`)
+
+// maxCapturedOriginalBytes 限制单个命中原文样本的大小，避免事件体积失控。
+const maxCapturedOriginalBytes = 512
+
+// captureOriginalSample 截取命中原文样本；按 UTF-8 字符边界截断。
+func captureOriginalSample(value string) (string, bool) {
+	if len(value) <= maxCapturedOriginalBytes {
+		return value, false
+	}
+	cut := maxCapturedOriginalBytes
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut], true
+}
+
+// assignmentValueOK 排除把环境变量引用或函数调用误当成口令赋值的情况。
+func assignmentValueOK(match, _ string, _, _ int) bool {
+	idx := strings.IndexAny(match, ":=")
+	if idx < 0 {
+		return true
+	}
+	value := strings.Trim(strings.TrimSpace(match[idx+1:]), `"'`)
+	lower := strings.ToLower(value)
+	for _, prefix := range []string{"process.env", "env.", "os.environ", "${", "$("} {
+		if strings.HasPrefix(lower, prefix) {
+			return false
+		}
+	}
+	return !strings.ContainsAny(value, "()")
+}
 
 // phoneContextOK rejects bare digit runs that sit inside identifiers: UUID
 // segments, version strings, hashes and URLs. Formatted numbers (with +, spaces,
@@ -463,16 +507,33 @@ func scrubValue(set DetectorSet, v any, path string, detections map[string]*Dete
 
 func scrubString(set DetectorSet, s, path string, detections map[string]*Detection) string {
 	out := s
+	// URL userinfo is a security signal in its own right (rt.egress.userinfo).
+	// A PII detector may match the whole "user:pass@host" span; replacing that
+	// span verbatim would also remove the "@", making the URL look like it had
+	// no userinfo at all. Keep the structural "@" and host while the credential
+	// itself stays redacted.
 	for _, d := range set.detectors {
 		matches := d.re.FindAllStringIndex(out, -1)
 		if len(matches) == 0 {
 			continue
+		}
+		userinfoEnd := -1
+		if isURLField(path) {
+			if end, ok := urlUserinfoEnd(out); ok {
+				userinfoEnd = end
+			}
 		}
 		var b strings.Builder
 		last := 0
 		for _, loc := range matches {
 			b.WriteString(out[last:loc[0]])
 			match := out[loc[0]:loc[1]]
+			// 已脱敏占位符不再被后续宽泛规则二次改写，避免特定分类被覆盖成宽泛分类。
+			if strings.Contains(match, "[已脱敏:") {
+				b.WriteString(match)
+				last = loc[1]
+				continue
+			}
 			accepted := (d.validate == nil || d.validate(match)) &&
 				(d.context == nil || d.context(match, out, loc[0], loc[1]))
 			if !accepted {
@@ -484,14 +545,60 @@ func scrubString(set DetectorSet, s, path string, detections map[string]*Detecti
 			if detections[key] == nil {
 				detections[key] = &Detection{Category: d.category, Field: path}
 			}
-			detections[key].Count++
-			b.WriteString(RedactionPlaceholder(d.category))
+			det := detections[key]
+			det.Count++
+			if set.captureOriginal && det.Original == "" {
+				det.Original, det.Truncated = captureOriginalSample(match)
+			}
+			placeholder := RedactionPlaceholder(d.category)
+			if userinfoEnd >= 0 && loc[1] > userinfoEnd {
+				// The match consumed the "@" (and possibly part of the host).
+				// Re-append the unmasked suffix beginning with "@" so the URL
+				// still parses as userinfo-bearing for the runtime rulepack.
+				// The regular [已脱敏:...] placeholder contains brackets and a
+				// colon, which net/url rejects in userinfo; use a URL-safe token.
+				b.WriteString(urlRedactedToken)
+				b.WriteString(out[userinfoEnd:])
+				last = len(out)
+				break
+			}
+			b.WriteString(placeholder)
 			last = loc[1]
 		}
 		b.WriteString(out[last:])
 		out = b.String()
 	}
 	return out
+}
+
+// urlRedactedToken replaces URL userinfo. It must stay URL-safe: brackets and
+// colons make net/url reject the whole userinfo, which would hide the fact that
+// the URL carried credentials.
+const urlRedactedToken = "redacted"
+
+// isURLField reports whether a hook field is a URL. Only tool_input.url-like
+// paths get structural URL redaction; arbitrary text keeps whole-match masking.
+func isURLField(path string) bool {
+	return path == "url" || strings.HasSuffix(path, ".url")
+}
+
+// urlUserinfoEnd returns the index of the "@" separating URL userinfo from the
+// host, when the string is a parseable URL carrying userinfo.
+func urlUserinfoEnd(s string) (int, bool) {
+	u, err := url.Parse(s)
+	if err != nil || u.User == nil {
+		return 0, false
+	}
+	start := strings.Index(s, "://")
+	if start < 0 {
+		return 0, false
+	}
+	authStart := start + 3
+	at := strings.IndexByte(s[authStart:], '@')
+	if at < 0 {
+		return 0, false
+	}
+	return authStart + at, true
 }
 
 // ScrubJSON parses raw JSON, scrubs its string values, and returns the

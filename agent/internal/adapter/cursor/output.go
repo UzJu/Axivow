@@ -13,6 +13,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -73,6 +74,19 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.R
 	return writeDecisionWithOptions(w, e, d, redacted, true)
 }
 
+// emitsDecision 报告该事件在 Cursor 上是否属于已验证的同步控制点。只有这些
+// 事件允许写回 deny；其余事件即使决策为 deny 也只记录、不输出。
+func emitsDecision(eventName string) bool {
+	switch eventName {
+	case eventPreToolUse, eventSubagentStart, eventBeforeShellExecution,
+		eventBeforeMCPExecution, eventBeforeReadFile, eventBeforeTabFileRead,
+		eventBeforeSubmitPrompt:
+		return true
+	default:
+		return false
+	}
+}
+
 // writeDecisionWithOptions 是 writeDecision 的可配置版本。allowUpdatedInput
 // 来自 integrations.cursor.redact_allow_updated_input；为 false 时 redact 不得
 // 输出 allow+updated_input，必须显式降级 deny。
@@ -86,7 +100,7 @@ func writeDecisionWithOptions(w io.Writer, e HookEvent, d runtime.Decision, reda
 		}
 		return encodeDecision(w, permissionOutput{
 			Permission:  "deny",
-			UserMessage: orFallback(d.Reason, reasonDenyFallback),
+			UserMessage: brandedOrFallback(d.Reason, reasonDenyFallback),
 		})
 	case eventBeforeTabFileRead:
 		// 官方输出只有 permission，不提供 user_message；策略原因只写 spool。
@@ -100,7 +114,7 @@ func writeDecisionWithOptions(w io.Writer, e HookEvent, d runtime.Decision, reda
 		}
 		return encodeDecision(w, promptSubmitOutput{
 			Continue:    false,
-			UserMessage: orFallback(d.Reason, reasonPromptFallback),
+			UserMessage: brandedOrFallback(d.Reason, reasonPromptFallback),
 		})
 	default:
 		// 其余 14 个事件只观察，任何决策都不输出。
@@ -115,19 +129,19 @@ func writePreToolUseDecision(w io.Writer, e HookEvent, d runtime.Decision, redac
 	case runtime.ActionDeny:
 		return encodeDecision(w, permissionOutput{
 			Permission:  "deny",
-			UserMessage: orFallback(d.Reason, reasonDenyFallback),
+			UserMessage: brandedOrFallback(d.Reason, reasonDenyFallback),
 		})
 	case runtime.ActionRedact:
 		if !allowUpdatedInput {
 			return encodeDecision(w, permissionOutput{
 				Permission:  "deny",
-				UserMessage: withPolicyReason(reasonRedactDisabled, d.Reason),
+				UserMessage: brandedOrFallback(withPolicyReason(reasonRedactDisabled, d.Reason), reasonDenyFallback),
 			})
 		}
 		if reason := updatedInputRejection(e, redacted); reason != "" {
 			return encodeDecision(w, permissionOutput{
 				Permission:  "deny",
-				UserMessage: withPolicyReason(reason, d.Reason),
+				UserMessage: brandedOrFallback(withPolicyReason(reason, d.Reason), reasonDenyFallback),
 			})
 		}
 		return encodeDecision(w, permissionOutput{
@@ -222,6 +236,12 @@ func encodeDecision(w io.Writer, v any) error {
 		return fmt.Errorf("写入 Cursor 决策失败: %w", err)
 	}
 	return nil
+}
+
+// brandedOrFallback 在原因缺失时使用兜底文案，并统一加上 Axivow Security
+// 品牌前缀；所有面向用户的 deny 文案都必须经过它。
+func brandedOrFallback(reason, fallback string) string {
+	return ruleexec.BrandReason(orFallback(reason, fallback))
 }
 
 // orFallback 在策略没有给出原因时返回兜底文案，避免 omitempty 丢掉 golden

@@ -593,3 +593,23 @@ func containsAction(actions []string, want string) bool {
 	}
 	return false
 }
+
+// TestCapabilitiesBuiltinRulesUnverified 断言内置规则控制点虽已映射，但未实机
+// 验证时只能标 unknown，且不得声明 block。
+func TestCapabilitiesBuiltinRulesUnverified(t *testing.T) {
+	home := t.TempDir()
+	useHomeAsUserHome(t, home)
+	capability, ok := capabilitiesByName(home)["rules:builtin"]
+	if !ok {
+		t.Fatal("能力表缺少 rules:builtin")
+	}
+	if capability.State != adapter.CapabilityUnknown {
+		t.Fatalf("rules:builtin = %+v，期望 unknown", capability)
+	}
+	if len(capability.Actions) != 0 {
+		t.Fatalf("unknown 时不得声明动作: %v", capability.Actions)
+	}
+	if !strings.Contains(capability.Reason, "未实机验证") {
+		t.Fatalf("reason 应写明未实机验证: %q", capability.Reason)
+	}
+}

@@ -4,8 +4,11 @@ package identity
 // and use cases. They are server-enforced and scoped to the deployment
 // Organization; the frontend never performs authorization.
 const (
-	PermUsersRead  = "users:read"
-	PermUsersWrite = "users:write"
+	PermModelsRead  = "models:read"
+	PermModelsTest  = "models:test"
+	PermModelsWrite = "models:write"
+	PermUsersRead   = "users:read"
+	PermUsersWrite  = "users:write"
 
 	PermEndpointsRead   = "endpoints:read"
 	PermEndpointsEnroll = "endpoints:enroll"
@@ -23,6 +26,10 @@ const (
 
 	PermRuntimeRead          = "runtime:read"
 	PermRuntimeReadSensitive = "runtime:read_sensitive"
+	PermRuntimeTriage        = "runtime:triage"
+	// PermDlpReveal 允许查看敏感数据事件中被捕获的原文样本；每次查看都会
+	// 写入审计。首版只授予 platform_admin。
+	PermDlpReveal = "dlp:reveal"
 
 	PermPoliciesRead           = "policies:read"
 	PermPoliciesDraft          = "policies:draft"
@@ -48,12 +55,13 @@ const (
 // allPermissions is the canonical, ordered list of every registered permission.
 // platform_admin owns all of them.
 var allPermissions = []string{
+	PermModelsRead, PermModelsTest, PermModelsWrite,
 	PermUsersRead, PermUsersWrite,
 	PermEndpointsRead, PermEndpointsEnroll, PermEndpointsUpdate, PermEndpointsRevoke,
 	PermAssetsRead, PermAssetsContentRead, PermAssetsApprove,
 	PermAssessmentsRun,
 	PermFindingsRead, PermFindingsTriage,
-	PermRuntimeRead, PermRuntimeReadSensitive,
+	PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermDlpReveal,
 	PermPoliciesRead, PermPoliciesDraft, PermPoliciesPublishObserve, PermPoliciesPublishBlock, PermPoliciesRollback,
 	PermActionsIssue, PermActionsRecover,
 	PermAuditRead,
@@ -69,7 +77,7 @@ var BuiltinRoles = map[string][]string{
 		PermAssetsRead, PermAssetsContentRead, PermAssetsApprove,
 		PermAssessmentsRun,
 		PermFindingsRead, PermFindingsTriage,
-		PermRuntimeRead, PermRuntimeReadSensitive,
+		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage,
 		PermPoliciesRead, PermPoliciesDraft, PermPoliciesPublishObserve, PermPoliciesPublishBlock, PermPoliciesRollback,
 		PermActionsIssue, PermActionsRecover,
 		PermAuditRead,
@@ -78,7 +86,7 @@ var BuiltinRoles = map[string][]string{
 		PermEndpointsRead,
 		PermAssetsRead, PermAssetsContentRead,
 		PermFindingsRead, PermFindingsTriage,
-		PermRuntimeRead, PermRuntimeReadSensitive,
+		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage,
 		PermPoliciesRead,
 		PermAuditRead,
 	},

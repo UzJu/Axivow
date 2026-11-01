@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/config"
@@ -496,5 +497,170 @@ func TestHookExitCode(t *testing.T) {
 				t.Fatalf("hookExitCode(%q, %v, %v) = %d，期望 %d", tc.agentID, tc.failClosed, tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+// saveTestHelperState 写入指向测试 HTTP 服务的 helper 状态。
+func saveTestHelperState(t *testing.T, spoolPath, url string) {
+	t.Helper()
+	if err := helper.SaveState(helper.StatePath(spoolPath), helper.State{URL: url, Capability: "cap-test"}); err != nil {
+		t.Fatalf("写入 helper 状态: %v", err)
+	}
+}
+
+// 同步事件继续走 /v1/hook 并原样写回 helper 决策。
+func TestRunHookCommandSynchronousEventUsesHookEndpoint(t *testing.T) {
+	configPath, spoolPath := writeHookTestConfig(t)
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path != "/v1/hook" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"decision":"block","reason":"deny-by-test"}`))
+	}))
+	t.Cleanup(srv.Close)
+	saveTestHelperState(t, spoolPath, srv.URL)
+	replaceStdin(t, []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"ls"}}`))
+
+	var code int
+	out := captureStdout(t, func() {
+		code = runHookCommand([]string{"--agent", "claude-code", "--event", "PreToolUse", "--config", configPath})
+	})
+	if code != 0 {
+		t.Fatalf("退出码 = %d，期望 0", code)
+	}
+	if out != `{"decision":"block","reason":"deny-by-test"}` {
+		t.Fatalf("stdout = %q", out)
+	}
+	if len(paths) != 1 || paths[0] != "/v1/hook" {
+		t.Fatalf("请求路径 = %v，期望 [/v1/hook]", paths)
+	}
+}
+
+// 观察事件走 /v1/events 批量接口：不等待决策、不向 stdout 写任何内容。
+func TestRunHookCommandObservationEventUsesBatchEndpoint(t *testing.T) {
+	configPath, spoolPath := writeHookTestConfig(t)
+	var paths []string
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		body, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(body))
+		if r.URL.Path != "/v1/events" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"accepted":1}`))
+	}))
+	t.Cleanup(srv.Close)
+	saveTestHelperState(t, spoolPath, srv.URL)
+	replaceStdin(t, []byte(`{"hook_event_name":"PostToolUse","session_id":"s1","tool_name":"Bash"}`))
+
+	var code int
+	out := captureStdout(t, func() {
+		code = runHookCommand([]string{"--agent", "claude-code", "--event", "PostToolUse", "--config", configPath})
+	})
+	if code != 0 {
+		t.Fatalf("退出码 = %d，期望 0", code)
+	}
+	if out != "" {
+		t.Fatalf("观察事件不得写 stdout，实际 %q", out)
+	}
+	if len(paths) != 1 || paths[0] != "/v1/events" {
+		t.Fatalf("请求路径 = %v，期望 [/v1/events]", paths)
+	}
+	if len(bodies) != 1 || !strings.Contains(bodies[0], `"PostToolUse"`) || !strings.Contains(bodies[0], `"events"`) {
+		t.Fatalf("批量请求体 = %v", bodies)
+	}
+}
+
+// helper 不可达时观察事件回退本地：只写 spool，stdout 保持为空，不伪造决策。
+func TestRunHookCommandObservationEventFallsBackWithoutDecision(t *testing.T) {
+	configPath, spoolPath := writeHookTestConfig(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "http://" + ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	saveTestHelperState(t, spoolPath, url)
+	replaceStdin(t, []byte(`{"hook_event_name":"PostToolUse","session_id":"s1","tool_name":"Bash"}`))
+
+	var code int
+	out := captureStdout(t, func() {
+		code = runHookCommand([]string{"--agent", "claude-code", "--event", "PostToolUse", "--config", configPath})
+	})
+	if code != 0 {
+		t.Fatalf("helper 不可达时应本地回退，退出码 = %d，期望 0", code)
+	}
+	if out != "" {
+		t.Fatalf("本地回退不得写 stdout，实际 %q", out)
+	}
+	data, err := os.ReadFile(spoolPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "AxivowHelperUnavailable") || !strings.Contains(string(data), "PostToolUse") {
+		t.Fatalf("spool 应包含覆盖缺口与观察事件：%s", data)
+	}
+}
+
+// TestObserveOnlyEventRouting 固定 M1 的路由边界：只有 Claude Code 的 5 个
+// 同步控制点走决策路径，其余 Claude Code 事件与所有其他产品保持原语义。
+func TestObserveOnlyEventRouting(t *testing.T) {
+	cases := []struct {
+		product string
+		event   string
+		want    bool
+	}{
+		{"claude-code", "UserPromptSubmit", false},
+		{"claude-code", "PreToolUse", false},
+		{"claude-code", "PermissionRequest", false},
+		{"claude-code", "ConfigChange", false},
+		{"claude-code", "PostToolBatch", false},
+		{"claude-code", "PostToolUse", true},
+		{"claude-code", "MessageDisplay", true},
+		{"claude-code", "", false},
+		{"codex", "PostToolUse", false},
+		{"hermes", "post_tool_call", false},
+	}
+	for _, tc := range cases {
+		if got := observeOnlyEvent(tc.product, tc.event); got != tc.want {
+			t.Errorf("observeOnlyEvent(%q, %q) = %v，期望 %v", tc.product, tc.event, got, tc.want)
+		}
+	}
+}
+
+// TestHookDeadlinePerEvent 覆盖逐事件 deadline：同步与观察事件在 M1 都是
+// 200ms；2500ms 只作为后续同步模型的预留常量，不得提前启用。
+func TestHookDeadlinePerEvent(t *testing.T) {
+	if got := hookDeadline("claude-code", "PreToolUse"); got != 200*time.Millisecond {
+		t.Fatalf("同步事件 deadline = %v，期望 200ms", got)
+	}
+	if got := hookDeadline("claude-code", "PostToolUse"); got != 200*time.Millisecond {
+		t.Fatalf("观察事件 deadline = %v，期望 200ms", got)
+	}
+	if hookSyncModelTimeout != 2500*time.Millisecond {
+		t.Fatalf("同步模型预留预算 = %v，期望 2500ms", hookSyncModelTimeout)
+	}
+}
+
+// TestHookEventNameFallsBackToPayload 覆盖 --event 缺失时的路由来源。
+func TestHookEventNameFallsBackToPayload(t *testing.T) {
+	payload := []byte(`{"hook_event_name":"PostToolUse","session_id":"s1"}`)
+	if got := hookEventName("", payload); got != "PostToolUse" {
+		t.Fatalf("payload 事件名 = %q，期望 PostToolUse", got)
+	}
+	if got := hookEventName("PreToolUse", payload); got != "PreToolUse" {
+		t.Fatalf("flag 事件名 = %q，期望 PreToolUse", got)
+	}
+	if got := hookEventName("", []byte("not json")); got != "" {
+		t.Fatalf("不可解析载荷应返回空事件名，得到 %q", got)
 	}
 }

@@ -3,11 +3,11 @@ package claudecode
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"os"
 	"path/filepath"
 	"sort"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -162,7 +162,7 @@ func hashBytes(b []byte) string {
 
 // fileHash 返回文件的 SHA-256。文件不存在时返回 os.ErrNotExist。
 func fileHash(path string) (string, error) {
-	b, err := os.ReadFile(path)
+	b, err := fsread.ReadFile(path)
 	if err != nil {
 		return "", err
 	}

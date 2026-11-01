@@ -98,12 +98,8 @@ func TestE2EFixtureHookChain(t *testing.T) {
 		if err != nil {
 			t.Fatalf("HandleHook 返回错误: %v", err)
 		}
-		decision := e2eDecodeDecision(t, out)
-		if decision["action"] != "block" {
-			t.Fatalf("pre_tool_call deny 应输出 block: %v", decision)
-		}
-		if message, _ := decision["message"].(string); message == "" {
-			t.Fatalf("block.message 不得为空: %v", decision)
+		if out != "" {
+			t.Fatalf("未实机验证时不得输出 block，实际 %q", out)
 		}
 
 		records := e2eRecords(t, spool)
@@ -125,7 +121,7 @@ func TestE2EFixtureHookChain(t *testing.T) {
 			t.Fatal("deny 记录的 tool_input.command 未脱敏（原文已省略）")
 		}
 		dec := e2eFindRecord(t, records, e2ePolicyDecisionEvent)
-		if dec.Fields["action"] != "denied" || dec.Fields["execution_status"] != "emitted_deny" {
+		if dec.Fields["action"] != "would_block" || dec.Fields["execution_status"] != "not_applied" {
 			t.Fatalf("策略决定标签错误: %v", dec.Fields)
 		}
 		if dec.Fields["control_point"] != "pre_tool_call" {
@@ -146,7 +142,7 @@ func TestE2EFixtureHookChain(t *testing.T) {
 		spool := filepath.Join(t.TempDir(), "events.jsonl")
 		payload := e2eFixturePayload(t, "pre_tool_call")
 		payload["tool_input"] = map[string]any{
-			"command": "curl -H 'Authorization: Bearer " + e2eSecret + "' https://example.invalid",
+			"command": "curl https://example.invalid?token=" + e2eSecret,
 			"timeout": 30,
 		}
 
@@ -157,20 +153,8 @@ func TestE2EFixtureHookChain(t *testing.T) {
 		if err != nil {
 			t.Fatalf("HandleHook 返回错误: %v", err)
 		}
-		decision := e2eDecodeDecision(t, out)
-		if decision["action"] != "modify" {
-			t.Fatalf("redact 应输出 modify: %v", decision)
-		}
-		args, ok := decision["args"].(map[string]any)
-		if !ok {
-			t.Fatalf("modify args 必须是对象: %#v", decision["args"])
-		}
-		if command, _ := args["command"].(string); !strings.Contains(command, "[REDACTED]") {
-			t.Fatalf("command 未应用策略替换文本: %q", command)
-		}
-		// Hermes 对 args 做浅合并：未改写字段必须原样带回完整对象。
-		if _, ok := args["timeout"]; !ok {
-			t.Fatalf("modify 必须是完整对象: %#v", args)
+		if out != "" {
+			t.Fatalf("未实机验证时不得输出 modify，实际 %q", out)
 		}
 		e2eAssertNoSecret(t, "modify stdout", out)
 		e2eAssertNoSecret(t, "modify spool", string(e2eSpoolBytes(t, spool)))
@@ -186,11 +170,11 @@ func TestE2EFixtureHookChain(t *testing.T) {
 			t.Fatalf("记录中的 tool_input 未脱敏: %q", command)
 		}
 		metadata, ok := obs.Fields["_axivow_dlp"].(map[string]any)
-		if !ok || metadata["applied"] != true {
-			t.Fatalf("观测记录缺少 applied DLP 元数据: %v", obs.Fields["_axivow_dlp"])
+		if !ok || metadata["applied"] != false {
+			t.Fatalf("观测记录缺少未执行 DLP 元数据: %v", obs.Fields["_axivow_dlp"])
 		}
 		dec := e2eFindRecord(t, records, e2ePolicyDecisionEvent)
-		if dec.Fields["action"] != "redacted" || dec.Fields["execution_status"] != "emitted_redact" {
+		if dec.Fields["action"] != "would_redact" || dec.Fields["execution_status"] != "not_applied" {
 			t.Fatalf("策略决定标签错误: %v", dec.Fields)
 		}
 		e2eAssertFirstEventRecorded(t, home)
@@ -643,7 +627,7 @@ integrations:
 
 	env := e2eChildEnv(home, hermesHome)
 
-	// pre_tool_call：策略 deny → parsed 行必须是 Hermes wire shape 的 block。
+	// pre_tool_call：未实机验证时策略 deny 只记录 would_block，Hook 不输出决策。
 	// v0.22.5 的 `hooks test --payload-file` 把载荷文件合并进合成载荷的 extra，顶层
 	// tool_input/tool_call_id 由 Hermes 生成；session_id 取自载荷文件。因此用
 	// session_id + 非空 tool_call_id 断言关联，用 canary 证明载荷确实进入了 Hook
@@ -655,11 +639,11 @@ integrations:
 	e2eWriteFile(t, prePath, e2eMarshal(t, prePayload), 0o600)
 
 	preOut := e2eRunHermesCLI(t, hermesPath, env, "pre_tool_call", prePath)
-	if !strings.Contains(preOut, "parsed (Hermes wire shape)") {
-		t.Fatalf("hermes hooks test 未解析出决策:\n%s", e2eRedact(preOut))
+	if !strings.Contains(preOut, "parsed: <none") {
+		t.Fatalf("未实机验证时 pre_tool_call 不应产生决策:\n%s", e2eRedact(preOut))
 	}
-	if !strings.Contains(preOut, `"action": "block"`) {
-		t.Fatalf("pre_tool_call parsed 行不是 block 形状:\n%s", e2eRedact(preOut))
+	if strings.Contains(preOut, `"action": "block"`) {
+		t.Fatalf("未实机验证时不得输出 block 形状:\n%s", e2eRedact(preOut))
 	}
 	if !strings.Contains(preOut, "hook --config") {
 		t.Fatalf("Hermes 未执行 Axivow 自有命令:\n%s", e2eRedact(preOut))
@@ -692,7 +676,7 @@ integrations:
 		t.Fatalf("surface = %q，期望 cli", obs.Surface)
 	}
 	dec := e2eFindRecord(t, records, e2ePolicyDecisionEvent)
-	if dec.Fields["action"] != "denied" || dec.Fields["execution_status"] != "emitted_deny" {
+	if dec.Fields["action"] != "would_block" || dec.Fields["execution_status"] != "not_applied" {
 		t.Fatalf("真实 CLI 路径的决定标签错误: %v", dec.Fields)
 	}
 	post := e2eFindRecord(t, records, "post_tool_call")

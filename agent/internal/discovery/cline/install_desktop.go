@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -92,7 +93,7 @@ func inspectDesktopBundle(bundle string) (desktopInfo, bool) {
 	info := desktopInfo{versionSource: "unknown"}
 	complete := true
 	plistPath := filepath.Join(bundle, "Contents", "Info.plist")
-	data, err := os.ReadFile(plistPath)
+	data, err := fsread.ReadFile(plistPath)
 	switch {
 	case err == nil:
 		if bytes.HasPrefix(data, []byte("bplist")) {
@@ -127,7 +128,7 @@ func inspectDesktopBundle(bundle string) (desktopInfo, bool) {
 }
 
 func readAppPackageVersion(bundle string) (string, bool) {
-	data, err := os.ReadFile(filepath.Join(bundle, "Contents", "Resources", "app", "package.json"))
+	data, err := fsread.ReadFile(filepath.Join(bundle, "Contents", "Resources", "app", "package.json"))
 	if err != nil {
 		return "", false
 	}

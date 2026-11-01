@@ -16,7 +16,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 // Axivow 自有事件名与字段标记，不冒充 Cline 原生字段。
@@ -35,10 +37,11 @@ const (
 )
 
 // recordHookEvents 把一个观测事件和（命中规则时的）策略决定写入 spool。传入
-// 字段必须是 DLP 脱敏后的结果；原始载荷只以脱敏形式记录。Cline 不回执 hook
-// 决策是否生效，也不调用 runtime.RecordSessionPID：hook 进程是短生命周期进程，
-// 记录的 PID 无法用于按会话终止。
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, agentInstanceID string) {
+// 字段必须是 DLP 脱敏后的结果；原始载荷只以脱敏形式记录。findings 是内置规则
+// 的命中（已按同步点重算），ruleCoverage 是规则评估新增的覆盖缺口。Cline 不回执
+// hook 决策是否生效，也不调用 runtime.RecordSessionPID：hook 进程是短生命周期
+// 进程，记录的 PID 无法用于按会话终止。
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, agentInstanceID string) {
 	if agentInstanceID == "" {
 		agentInstanceID = clineInstanceID()
 	}
@@ -54,6 +57,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		fields[dlpMetadataField] = metadata
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
+	coverage = ruleexec.AppendCoverage(coverage, ruleCoverage)
 	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), raw)
 	if !ok {
 		// 无法解析的原始载荷整条丢弃，避免未检查内容或凭证落盘。
@@ -85,6 +89,19 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		return
 	}
 	action, execStatus := runtime.DecisionLabelsFor(productID, emitted)
+	decisionFields := map[string]any{
+		"action":           action,
+		"rule_id":          d.RuleID,
+		"policy_version":   p.Version,
+		"control_point":    e.HookName,
+		"reason":           emitted.Reason,
+		"execution_status": execStatus,
+		"target_event_id":  obs.EventID,
+		"detected":         categoriesOf(dlp),
+	}
+	if field := ruleexec.FindingsField(findings); len(field) > 0 {
+		decisionFields["findings"] = field
+	}
 	dec := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: policyDecisionEventName,
@@ -96,17 +113,8 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		SessionSource:   sessionSource,
 		OSUserID:        runtime.OSUserID(),
 		AgentInstanceID: agentInstanceID,
-		Fields: map[string]any{
-			"action":           action,
-			"rule_id":          d.RuleID,
-			"policy_version":   p.Version,
-			"control_point":    e.HookName,
-			"reason":           emitted.Reason,
-			"execution_status": execStatus,
-			"target_event_id":  obs.EventID,
-			"detected":         categoriesOf(dlp),
-		},
-		ObservedAt: now,
+		Fields:          decisionFields,
+		ObservedAt:      now,
 	}
 	_ = runtime.AppendEventRecord(spoolPath, dec)
 }
@@ -130,7 +138,7 @@ func emittedDecision(e HookEvent, d runtime.Decision) runtime.Decision {
 			Reason:      "Cline 文件式 hook 不能改写入参，仅记录 would_redact，未执行脱敏",
 		}
 	case runtime.ActionDeny:
-		if !emitsCancel(e.HookName) {
+		if !decisionSupported(e) {
 			return runtime.Decision{
 				Action:      runtime.ActionAllow,
 				WouldAction: runtime.ActionDeny,

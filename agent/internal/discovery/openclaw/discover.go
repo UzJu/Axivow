@@ -306,8 +306,10 @@ func buildConfigAssets(cfg productConfig, opts Options, version string) ([]inven
 			"transport":   transport,
 			"tool_filter": len(server.ToolFilter) > 2,
 		}
-		if server.Command != "" {
-			a.Metadata["command"] = filepath.Base(strings.Fields(server.Command)[0])
+		// 空白 command 没有可执行文件，Fields 会返回空切片；只有确实存在
+		// token 时才记录 base name。
+		if fields := strings.Fields(server.Command); len(fields) > 0 {
+			a.Metadata["command"] = filepath.Base(fields[0])
 		}
 		if host := baseURLHost(server.URL); host != "" {
 			a.Metadata["url_host"] = host

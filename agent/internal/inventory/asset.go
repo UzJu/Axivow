@@ -10,6 +10,7 @@ const (
 	AssetAgent         AssetType = "agent"
 	AssetSkill         AssetType = "skill"
 	AssetMCPServer     AssetType = "mcp_server"
+	AssetMCPTool       AssetType = "mcp_tool"
 	AssetPlugin        AssetType = "plugin"
 	AssetPrompt        AssetType = "prompt"
 	AssetModelEndpoint AssetType = "model_endpoint"

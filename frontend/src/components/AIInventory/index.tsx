@@ -2,18 +2,25 @@ import {
   ApiOutlined,
   AppstoreOutlined,
   CloudServerOutlined,
+  DeploymentUnitOutlined,
+  DisconnectOutlined,
   FileTextOutlined,
   FolderOutlined,
   LinkOutlined,
+  QuestionCircleOutlined,
   RobotOutlined,
   SearchOutlined,
+  SwapOutlined,
+  WifiOutlined,
 } from '@ant-design/icons';
 import {
   Alert,
   Avatar,
+  Card,
   Input,
   Select,
   Space,
+  Statistic,
   Table,
   Tabs,
   Tag,
@@ -30,6 +37,7 @@ import type {
 import {
   addressClassLabel,
   addressClassTone,
+  modelAddressClassRows,
   modelAddressStatus,
 } from './address-class';
 import { DiscoveryScopeTable } from './discovery-scopes';
@@ -393,25 +401,50 @@ export function AgentGroupCard({
   );
 }
 
-function Metric({
+export function StatTile({
+  icon,
+  color,
   label,
   value,
-  tone,
+  unit,
+  extra,
+  foot,
 }: {
+  icon: ReactNode;
+  color: string;
   label: string;
-  value: number;
-  tone?: 'warning';
+  value: number | string;
+  unit?: string;
+  extra?: ReactNode;
+  foot?: ReactNode;
 }) {
-  const { token } = theme.useToken();
   return (
-    <div className="inventory-metric">
-      <span className="inventory-eyebrow">{label}</span>
-      <strong
-        style={tone === 'warning' ? { color: token.colorError } : undefined}
-      >
-        {value}
-      </strong>
-    </div>
+    <Card
+      className="inventory-stat-card"
+      variant="outlined"
+      styles={{ body: { padding: 18 } }}
+    >
+      <div className="inventory-stat-head">
+        <span
+          className="inventory-stat-icon"
+          style={{ color, background: `${color}14` }}
+        >
+          {icon}
+        </span>
+        <span className="inventory-stat-label">{label}</span>
+        {extra}
+      </div>
+      <div className="inventory-stat-value">
+        <Statistic
+          value={value}
+          styles={{
+            content: { fontSize: 30, fontWeight: 600, lineHeight: 1.1 },
+          }}
+        />
+        {unit ? <span className="inventory-stat-unit">{unit}</span> : null}
+      </div>
+      {foot ? <div className="inventory-stat-foot">{foot}</div> : null}
+    </Card>
   );
 }
 
@@ -420,49 +453,132 @@ export function InventoryStats({
   agents,
   assets,
   unattributed,
+  online,
+  problem,
 }: {
   endpoints: number;
   agents: number;
   assets: EndpointAsset[];
   unattributed?: number;
+  online?: number;
+  problem?: number;
 }) {
+  const { token } = theme.useToken();
   const segments = composition(assets);
   const total = segments.reduce((sum, segment) => sum + segment.count, 0);
   const modelStatus = modelAddressStatus(assets);
+  const modelClasses = modelAddressClassRows(modelStatus);
+  const unattributedCount = unattributed ?? 0;
+  const modelClassColor: Record<string, string> = {
+    official: token.colorSuccess,
+    aggregator: token.colorWarning,
+    self_hosted: token.colorTextTertiary,
+    relay: token.colorError,
+    mixed: token.colorWarning,
+    unknown: token.colorTextQuaternary,
+  };
   return (
     <div className="inventory-summary">
-      <div className="inventory-summary-metrics">
-        <Metric label="终端" value={endpoints} />
-        <Metric label="AI 产品" value={agents} />
-        <Metric label="组件" value={total} />
-        {modelStatus.total > 0 && (
-          <Metric label="模型端点" value={modelStatus.total} />
-        )}
-        {modelStatus.relay > 0 && (
-          <Metric label="第三方中转" value={modelStatus.relay} tone="warning" />
-        )}
-        {typeof unattributed === 'number' && unattributed > 0 && (
-          <Metric label="未归属" value={unattributed} />
-        )}
-      </div>
-      <div className="inventory-summary-mix">
-        {segments.length ? (
-          segments.map((segment) => (
-            <span key={segment.type} className="inventory-mix-item">
-              <i style={{ background: segment.color }} />
-              {segment.label}
-              <b>{segment.count}</b>
+      <StatTile
+        icon={<CloudServerOutlined />}
+        color={token.colorPrimary}
+        label="终端"
+        value={endpoints}
+        unit="台"
+        foot={
+          typeof online === 'number' ? (
+            <>
+              <span className="inventory-foot-item">
+                <WifiOutlined style={{ color: token.colorSuccess }} />
+                在线 <b>{online}</b> / {endpoints}
+              </span>
+              <span className="inventory-foot-item">
+                <DisconnectOutlined style={{ color: token.colorError }} />
+                异常 <b>{problem ?? 0}</b>
+              </span>
+            </>
+          ) : undefined
+        }
+      />
+      <StatTile
+        icon={<AppstoreOutlined />}
+        color="#3155d9"
+        label="AI 产品"
+        value={agents}
+        unit="个"
+        foot={
+          unattributedCount > 0 ? (
+            <span className="inventory-foot-item">
+              <QuestionCircleOutlined />
+              未归属组件 <b>{unattributedCount}</b>
             </span>
-          ))
-        ) : (
-          <span className="inventory-muted">尚无组件上报</span>
-        )}
-        <Tooltip title="按 asset_id 去重；同一组件在多台终端只计一次。">
-          <span className="inventory-help" role="img" aria-label="计数口径">
-            ?
-          </span>
-        </Tooltip>
-      </div>
+          ) : (
+            <span className="inventory-foot-muted">全部资产已归属</span>
+          )
+        }
+      />
+      <StatTile
+        icon={<DeploymentUnitOutlined />}
+        color="#722ed1"
+        label="组件"
+        value={total}
+        unit="项"
+        extra={
+          <Tooltip title="按 asset_id 去重；同一组件在多台终端只计一次。">
+            <span className="inventory-help" role="img" aria-label="计数口径">
+              ?
+            </span>
+          </Tooltip>
+        }
+        foot={
+          segments.length ? (
+            segments.map((segment) => (
+              <span key={segment.type} className="inventory-mix-item">
+                <i style={{ background: segment.color }} />
+                {segment.label}
+                <b>{segment.count}</b>
+              </span>
+            ))
+          ) : (
+            <span className="inventory-foot-muted">尚无组件上报</span>
+          )
+        }
+      />
+      {modelStatus.total > 0 && (
+        <StatTile
+          icon={<ApiOutlined />}
+          color="#13a8a8"
+          label="模型端点"
+          value={modelStatus.total}
+          unit="个"
+          foot={modelClasses.map((row) => (
+            <span key={row.class} className="inventory-mix-item">
+              <i
+                style={{
+                  background:
+                    modelClassColor[row.class] ?? token.colorTextQuaternary,
+                }}
+              />
+              {row.label}
+              <b>{row.count}</b>
+            </span>
+          ))}
+        />
+      )}
+      {modelStatus.relay > 0 && (
+        <StatTile
+          icon={<SwapOutlined />}
+          color={token.colorError}
+          label="第三方中转"
+          value={modelStatus.relay}
+          unit="个"
+          foot={
+            <span className="inventory-foot-item inventory-foot-warn">
+              存在第三方中转模型，建议核查
+            </span>
+          }
+        />
+      )}
     </div>
   );
 }

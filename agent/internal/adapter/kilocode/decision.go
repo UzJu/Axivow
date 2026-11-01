@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"io"
 
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -53,7 +54,7 @@ func prepareDecision(e HookEvent, decision runtime.Decision, dlp runtime.DLPResu
 		case runtime.ActionDeny:
 			out := Decision{
 				Schema: decisionSchema, Decision: "deny",
-				Reason: decision.Reason, RuleID: decision.RuleID,
+				Reason: ruleexec.BrandReason(decision.Reason), RuleID: decision.RuleID,
 			}
 			return decision, &out, ""
 		case runtime.ActionRedact:

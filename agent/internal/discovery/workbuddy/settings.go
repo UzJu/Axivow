@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -62,7 +63,7 @@ func parseSettingsSources(sources []settingsSource) ([]inventory.Asset, bool) {
 // parseSettings 解析单个 Settings 文件：permissions、sandbox、Hook 与插件启用
 // 事实。env 值不采集；Hook 命令只保留脱敏后的前 200 字符。
 func parseSettings(path, scope string) ([]inventory.Asset, bool) {
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, true

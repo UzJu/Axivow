@@ -6,9 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -33,7 +36,21 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 
 	normalized := normalize(event)
 	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
-	decision := runtime.Decide(p, normalized, dlp.Matches)
+	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
+	// OpenClaw 只在已验证同步点 before_agent_run/before_tool_call 阻断；其他
+	// 事件上的 block 只记录 would_block。会话型规则需要 session 与 spool 目录。
+	stateDir := ""
+	if spoolPath != "" {
+		stateDir = filepath.Dir(spoolPath)
+	}
+	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+		Matches:         dlp.Matches,
+		SessionID:       normalized.NativeSessionID,
+		StateDir:        stateDir,
+		RulesUnverified: true,
+		Now:             time.Now(),
+	})
+	decision := rules.Decision
 
 	emitted := decision
 	var redacted map[string]any
@@ -48,7 +65,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		}
 	}
 
-	recordBridgeEvents(spoolPath, event, normalized, data, p, dlp, emitted, decision, instanceID)
+	recordBridgeEvents(spoolPath, event, normalized, data, p, dlp, emitted, decision, rules.Findings, rules.Coverage, instanceID)
 	return writeDecision(stdout, event.EventName, emitted, redacted)
 }
 
@@ -255,17 +272,17 @@ func writeDecision(w io.Writer, eventName string, d runtime.Decision, redacted m
 	case "before_tool_call":
 		switch d.Action {
 		case runtime.ActionDeny:
-			out = map[string]any{"block": true, "blockReason": d.Reason}
+			out = map[string]any{"block": true, "blockReason": ruleexec.BrandReason(d.Reason)}
 		case runtime.ActionRedact:
 			if redacted == nil {
-				out = map[string]any{"block": true, "blockReason": "脱敏失败，拒绝执行"}
+				out = map[string]any{"block": true, "blockReason": ruleexec.BrandReason("脱敏失败，拒绝执行")}
 			} else {
 				out = map[string]any{"params": redacted}
 			}
 		}
 	case "before_agent_run":
 		if d.Action == runtime.ActionDeny {
-			out = map[string]any{"outcome": "block", "reason": d.Reason}
+			out = map[string]any{"outcome": "block", "reason": ruleexec.BrandReason(d.Reason)}
 		}
 	}
 	if out == nil {

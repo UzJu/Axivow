@@ -1,7 +1,11 @@
 import {
+  ApiOutlined,
+  AppstoreOutlined,
   CloudServerOutlined,
   ReloadOutlined,
+  SafetyCertificateOutlined,
   SearchOutlined,
+  WarningOutlined,
 } from '@ant-design/icons';
 import {
   App,
@@ -14,9 +18,14 @@ import {
   Table,
   Tag,
   Typography,
+  theme,
 } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { EndpointInventoryView, ProductTag } from '@/components/AIInventory';
+import {
+  EndpointInventoryView,
+  ProductTag,
+  StatTile,
+} from '@/components/AIInventory';
 import {
   productLabel,
   productName,
@@ -26,6 +35,10 @@ import {
 import type { EndpointInventory } from '@/pages/endpoints/service';
 import { getEndpointInventory } from '@/pages/endpoints/service';
 import {
+  addressClassBreakdown,
+  addressClassFilterOptions,
+  addressClassLabel,
+  addressClassTone,
   distributionLabel,
   formatTime,
   kindLabel,
@@ -39,6 +52,7 @@ import {
   usageTitle,
 } from './model-view';
 import type {
+  EndpointAddressClass,
   ModelUsageItem,
   ModelUsageObservation,
   ModelUsageSummary,
@@ -120,6 +134,7 @@ function ProductDistribution({ item }: { item: ModelUsageItem }) {
 
 export default function ModelsPage() {
   const { message } = App.useApp();
+  const { token } = theme.useToken();
   const [items, setItems] = useState<ModelUsageItem[]>([]);
   const [summary, setSummary] = useState<ModelUsageSummary>(emptySummary);
   const [page, setPage] = useState(1);
@@ -129,6 +144,7 @@ export default function ModelsPage() {
   const [query, setQuery] = useState('');
   const debouncedQuery = useDebouncedValue(query, 300);
   const [product, setProduct] = useState<string>();
+  const [addressClass, setAddressClass] = useState<EndpointAddressClass>();
   const requestId = useRef(0);
   const lastFilter = useRef('');
 
@@ -159,6 +175,7 @@ export default function ModelsPage() {
         const data = await listModelUsage({
           query: debouncedQuery || undefined,
           agent_product: product,
+          address_class: addressClass,
           page: targetPage,
           limit: targetSize,
         });
@@ -172,12 +189,14 @@ export default function ModelsPage() {
         if (request === requestId.current) setLoading(false);
       }
     },
-    [debouncedQuery, product],
+    [debouncedQuery, product, addressClass],
   );
 
   // Filters always start at page 1; changing pages reuses the same filters.
   useEffect(() => {
-    const filterKey = `${debouncedQuery}\u0000${product ?? ''}`;
+    const filterKey = `${debouncedQuery}\u0000${product ?? ''}\u0000${
+      addressClass ?? ''
+    }`;
     if (lastFilter.current !== filterKey) {
       lastFilter.current = filterKey;
       if (page !== 1) {
@@ -186,7 +205,7 @@ export default function ModelsPage() {
       }
     }
     void load(page, pageSize);
-  }, [debouncedQuery, product, page, pageSize, load]);
+  }, [debouncedQuery, product, addressClass, page, pageSize, load]);
 
   const loadObservations = useCallback(
     async (key: string, targetPage: number, targetSize: number) => {
@@ -295,28 +314,45 @@ export default function ModelsPage() {
         </Typography.Text>
       </div>
       <div className="inventory-summary">
-        <div className="inventory-summary-metrics">
-          <div className="inventory-metric">
-            <span className="inventory-eyebrow">模型端点</span>
-            <strong>{summary.model_count.toLocaleString('zh-CN')}</strong>
-          </div>
-          <div className="inventory-metric">
-            <span className="inventory-eyebrow">使用终端</span>
-            <strong>{summary.endpoint_count.toLocaleString('zh-CN')}</strong>
-          </div>
-          <div className="inventory-metric">
-            <span className="inventory-eyebrow">AI Agent</span>
-            <strong>{summary.product_count.toLocaleString('zh-CN')}</strong>
-          </div>
-          <div className="inventory-metric">
-            <span className="inventory-eyebrow">待审批资产</span>
-            <strong>{summary.pending_assets.toLocaleString('zh-CN')}</strong>
-          </div>
-          <div className="inventory-metric">
-            <span className="inventory-eyebrow">覆盖缺口</span>
-            <strong>{summary.coverage_count.toLocaleString('zh-CN')}</strong>
-          </div>
-        </div>
+        <StatTile
+          icon={<ApiOutlined />}
+          color="#13a8a8"
+          label="模型端点"
+          value={summary.model_count}
+          unit="个"
+        />
+        <StatTile
+          icon={<CloudServerOutlined />}
+          color={token.colorPrimary}
+          label="使用终端"
+          value={summary.endpoint_count}
+          unit="台"
+        />
+        <StatTile
+          icon={<AppstoreOutlined />}
+          color="#3155d9"
+          label="AI Agent"
+          value={summary.product_count}
+          unit="个"
+        />
+        <StatTile
+          icon={<SafetyCertificateOutlined />}
+          color={token.colorWarning}
+          label="待审批资产"
+          value={summary.pending_assets}
+          unit="项"
+        />
+        <StatTile
+          icon={<WarningOutlined />}
+          color={
+            summary.coverage_count > 0
+              ? token.colorError
+              : token.colorTextTertiary
+          }
+          label="覆盖缺口"
+          value={summary.coverage_count}
+          unit="项"
+        />
       </div>
       <Space wrap className="inventory-filters">
         <Input
@@ -336,6 +372,15 @@ export default function ModelsPage() {
           onChange={setProduct}
           options={productOptions}
           style={{ width: 180 }}
+        />
+        <Select
+          aria-label="地址类型"
+          placeholder="全部地址类型"
+          allowClear
+          value={addressClass}
+          onChange={setAddressClass}
+          options={addressClassFilterOptions()}
+          style={{ width: 160 }}
         />
         <Button
           icon={<ReloadOutlined />}
@@ -367,7 +412,7 @@ export default function ModelsPage() {
             setPage(nextPage);
           },
         }}
-        scroll={{ x: 1088 }}
+        scroll={{ x: 1238 }}
         locale={{
           emptyText: (
             <div className="model-empty">
@@ -408,6 +453,23 @@ export default function ModelsPage() {
                     </span>
                   )}
                 </div>
+              );
+            },
+          },
+          {
+            title: '地址类型',
+            width: 150,
+            render: (_, item) => {
+              const label = addressClassLabel(item.address_class);
+              const breakdown = addressClassBreakdown(item);
+              if (!label) return <span className="inventory-muted">—</span>;
+              return (
+                <Tag
+                  color={addressClassTone(item)}
+                  title={breakdown || undefined}
+                >
+                  {label}
+                </Tag>
               );
             },
           },
@@ -528,6 +590,22 @@ export default function ModelsPage() {
                   ),
                 },
                 {
+                  key: 'address_class',
+                  label: '地址类型',
+                  children: (
+                    <Space size={6} wrap>
+                      <Tag color={addressClassTone(detail)}>
+                        {addressClassLabel(detail.address_class) || '未知'}
+                      </Tag>
+                      {addressClassBreakdown(detail) && (
+                        <span className="inventory-muted">
+                          {addressClassBreakdown(detail)}
+                        </span>
+                      )}
+                    </Space>
+                  ),
+                },
+                {
                   key: 'env',
                   label: '环境变量',
                   children: usageEnvKey(detail) ? (
@@ -585,6 +663,15 @@ export default function ModelsPage() {
                 资产」中的覆盖缺口。
               </Typography.Paragraph>
             )}
+            {(detail.address_class === 'relay' ||
+              detail.address_classes?.some(
+                (entry) => entry.class === 'relay',
+              )) && (
+              <Typography.Paragraph type="warning" style={{ margin: 0 }}>
+                第三方中转指既不属于模型官方（含
+                Azure、Bedrock、百炼等官方云平台），也不属于已知聚合平台的公网地址；分类只依据域名归属，未联网校验服务身份，请结合审批与终端来源核实。
+              </Typography.Paragraph>
+            )}
             <div>
               <Space wrap className="inventory-section-head">
                 <Typography.Title level={5}>使用终端</Typography.Title>
@@ -629,7 +716,7 @@ export default function ModelsPage() {
                     setObsPage(nextPage);
                   },
                 }}
-                scroll={{ x: 820 }}
+                scroll={{ x: 950 }}
                 locale={{ emptyText: '没有符合条件的终端观测' }}
                 columns={[
                   {
@@ -674,6 +761,15 @@ export default function ModelsPage() {
                       <span title={observation.source_scope}>
                         {scopeLabel(observation.source_scope)}
                       </span>
+                    ),
+                  },
+                  {
+                    title: '地址类型',
+                    width: 130,
+                    render: (_, observation) => (
+                      <Tag color={addressClassTone(observation)}>
+                        {addressClassLabel(observation.address_class) || '未知'}
+                      </Tag>
                     ),
                   },
                   {

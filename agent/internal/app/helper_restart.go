@@ -17,6 +17,18 @@ func (a *App) restartUserHelpers() {
 		a.restartDarwinHelpers()
 	case "linux":
 		a.restartLinuxHelpers()
+	case "windows":
+		a.restartWindowsHelpers()
+	}
+}
+
+// restartWindowsHelpers restarts the per-user helper scheduled task so it runs
+// the replaced binary. A user who is not logged on has no helper to restart;
+// hooks keep working through the local fallback until the next logon.
+func (a *App) restartWindowsHelpers() {
+	_ = exec.Command("schtasks.exe", "/End", "/TN", "AxivowAgentHelper").Run()
+	if err := exec.Command("schtasks.exe", "/Run", "/TN", "AxivowAgentHelper").Run(); err != nil {
+		a.logger.Warn("升级后重启 Helper 失败", "task", "AxivowAgentHelper", "error", err)
 	}
 }
 
@@ -30,8 +42,12 @@ func (a *App) restartDarwinHelpers() {
 			continue
 		}
 		domain := "gui/" + account.Uid
-		cmd := exec.Command("launchctl", "asuser", account.Uid, "launchctl", "kickstart", "-k", domain+"/com.axivow.agent.helper")
-		if err := cmd.Run(); err != nil {
+		label := domain + "/com.axivow.agent.helper"
+		// Re-bootstrap instead of kickstart: launchd pins the LaunchAgent to the
+		// code signature it validated, so a kickstart of a replaced binary is
+		// refused (OS_REASON_CODESIGNING) and the helper would stay down.
+		_ = exec.Command("launchctl", "asuser", account.Uid, "launchctl", "bootout", label).Run()
+		if err := exec.Command("launchctl", "asuser", account.Uid, "launchctl", "bootstrap", domain, plist).Run(); err != nil {
 			a.logger.Warn("升级后重启 Helper 失败", "user", username, "error", err)
 		}
 	}

@@ -6,7 +6,9 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 const (
@@ -17,8 +19,9 @@ const (
 
 // recordBridgeEvents appends the scrubbed observation and, when a rule fired,
 // the policy decision. Raw payloads are scrubbed before storage; unparsable
-// payloads are dropped.
-func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.RuntimeEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, emitted, original runtime.Decision, instanceID string) {
+// payloads are dropped. findings/ruleCoverage come from the shared ruleexec
+// evaluation and are recorded alongside the decision.
+func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.RuntimeEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, emitted, original runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, instanceID string) {
 	now := time.Now().UTC()
 	fields := make(map[string]any, len(dlp.Fields)+1)
 	for key, value := range dlp.Fields {
@@ -27,7 +30,7 @@ func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.
 	if metadata := dlp.Metadata(emitted.Action == runtime.ActionRedact); metadata != nil {
 		fields[dlpMetadataField] = metadata
 	}
-	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
+	coverage := ruleexec.AppendCoverage(append([]runtime.FieldCoverage{}, dlp.Coverage...), ruleCoverage)
 	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), raw)
 	if !ok {
 		scrubbedRaw = nil
@@ -61,6 +64,19 @@ func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.
 		return
 	}
 	action, execStatus := runtime.DecisionLabelsFor(productID, emitted)
+	decisionFields := map[string]any{
+		"action":           action,
+		"rule_id":          original.RuleID,
+		"policy_version":   p.Version,
+		"control_point":    event.EventName,
+		"reason":           emitted.Reason,
+		"execution_status": execStatus,
+		"target_event_id":  observation.EventID,
+		"detected":         categoriesOf(dlp),
+	}
+	if rendered := ruleexec.FindingsField(findings); len(rendered) > 0 {
+		decisionFields["findings"] = rendered
+	}
 	decision := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: policyDecisionEventName,
@@ -74,17 +90,8 @@ func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.
 		NativeToolID:    normalized.NativeToolID,
 		AgentInstanceID: instanceID,
 		OSUserID:        runtime.OSUserID(),
-		Fields: map[string]any{
-			"action":           action,
-			"rule_id":          original.RuleID,
-			"policy_version":   p.Version,
-			"control_point":    event.EventName,
-			"reason":           emitted.Reason,
-			"execution_status": execStatus,
-			"target_event_id":  observation.EventID,
-			"detected":         categoriesOf(dlp),
-		},
-		ObservedAt: now,
+		Fields:          decisionFields,
+		ObservedAt:      now,
 	}
 	_ = runtime.AppendEventRecord(spoolPath, decision)
 }

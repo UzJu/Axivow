@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -138,6 +139,10 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 	case agentv1.ControlAction_CONTROL_ACTION_RECOVER:
 		result.Status = agentv1.ActionStatus_ACTION_STATUS_RECOVERED
 		result.Reason = "已确认恢复请求；Kill Switch 终止的进程需用户重新启动"
+	case agentv1.ControlAction_CONTROL_ACTION_SKILL_QUARANTINE,
+		agentv1.ControlAction_CONTROL_ACTION_SKILL_DELETE,
+		agentv1.ControlAction_CONTROL_ACTION_SKILL_RESTORE:
+		return a.handleSkillDisposition(cmd, result)
 	default:
 		result.Reason = "不支持的控制动作"
 	}
@@ -155,13 +160,42 @@ func (a *App) verifyCommandSignature(cmd *agentv1.ControlCommand) error {
 	if err != nil {
 		return err
 	}
-	payload := []byte(fmt.Sprintf("axivow-command\n%s\n%d\n%d\n%s\n%d\n%s",
-		cmd.CommandId, int32(cmd.Action), int32(cmd.TargetType),
-		cmd.TargetId, cmd.ExpiresAtUnixNano, cmd.Reason))
+	params := canonicalCommandParams(cmd)
+	var payload []byte
+	if params == "" {
+		payload = []byte(fmt.Sprintf("axivow-command\n%s\n%d\n%d\n%s\n%d\n%s",
+			cmd.CommandId, int32(cmd.Action), int32(cmd.TargetType),
+			cmd.TargetId, cmd.ExpiresAtUnixNano, cmd.Reason))
+	} else {
+		payload = []byte(fmt.Sprintf("axivow-command-v2\n%s\n%d\n%d\n%s\n%d\n%s\n%s",
+			cmd.CommandId, int32(cmd.Action), int32(cmd.TargetType),
+			cmd.TargetId, cmd.ExpiresAtUnixNano, cmd.Reason, params))
+	}
 	if !ed25519.Verify(pub, payload, cmd.Signature) {
 		return errors.New("签名不匹配")
 	}
 	return nil
+}
+
+// canonicalCommandParams mirrors the backend signer: sorted single-line
+// key=value pairs. Any parameter change invalidates the signature.
+func canonicalCommandParams(cmd *agentv1.ControlCommand) string {
+	if cmd.Parameters == nil || len(cmd.Parameters.Fields) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(cmd.Parameters.Fields))
+	for key := range cmd.Parameters.Fields {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, key := range keys {
+		b.WriteString(key)
+		b.WriteByte('=')
+		b.WriteString(strings.TrimSpace(cmd.Parameters.Fields[key].GetStringValue()))
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 // scheduleRemoteCleanup performs the destructive part of a remote uninstall

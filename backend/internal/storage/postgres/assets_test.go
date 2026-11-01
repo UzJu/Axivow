@@ -631,3 +631,55 @@ func TestEndpointProductsVersionEmptyWithoutAgentObservation(t *testing.T) {
 		t.Fatalf("product = %+v，期望 %+v", got, want)
 	}
 }
+
+// An empty product selects observations that never reported a product (legacy
+// Agents). It must not reach observations that declare a product, otherwise a
+// legacy-style snapshot retires every product on the endpoint.
+func TestEmptyProductScopeQueriesLeaveDeclaredProductsAlone(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+	endpointID := newAssetTestEndpoint(t, store, ctx, orgID, "mixed-product-host")
+
+	seedObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000061", AssetType: inventory.AssetTypeSkill, Name: "claude-skill", AgentProduct: "claude-code", Observed: true},
+		inventory.AssetVersion{Version: "1.0.0", ContentHash: "hash-claude-skill", ContentState: "pending_upload"},
+		inventory.EndpointAssetObservation{
+			EndpointID: endpointID, AgentProduct: "claude-code",
+			SourceScope: "shared-scope", SourceKey: "claude-skill", PermissionState: "observed",
+		}, time.Now().UTC())
+	seedObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000062", AssetType: inventory.AssetTypeSkill, Name: "codex-skill", AgentProduct: "codex", Observed: true},
+		inventory.AssetVersion{Version: "1.0.0", ContentHash: "hash-codex-skill", ContentState: "pending_upload"},
+		inventory.EndpointAssetObservation{
+			EndpointID: endpointID, AgentProduct: "codex",
+			SourceScope: "shared-scope", SourceKey: "codex-skill", PermissionState: "observed",
+		}, time.Now().UTC())
+
+	if err := store.TombstoneAbsentObservations(ctx, orgID, endpointID, "", "shared-scope", []string{}); err != nil {
+		t.Fatalf("TombstoneAbsentObservations: %v", err)
+	}
+
+	states := map[string]string{}
+	for _, assetID := range []string{"00000000-0000-4000-8000-000000000061", "00000000-0000-4000-8000-000000000062"} {
+		observations, err := store.GetAssetObservations(ctx, orgID, assetID)
+		if err != nil {
+			t.Fatalf("GetAssetObservations: %v", err)
+		}
+		for _, o := range observations {
+			states[o.SourceKey] = o.State
+		}
+	}
+	if states["claude-skill"] != "observed" || states["codex-skill"] != "observed" {
+		t.Fatalf("空产品墓碑越过了产品边界: %+v", states)
+	}
+
+	scopes, err := store.ObservedScopes(ctx, orgID, endpointID, "")
+	if err != nil {
+		t.Fatalf("ObservedScopes: %v", err)
+	}
+	if len(scopes) != 0 {
+		t.Fatalf("空产品 ObservedScopes = %v，期望不含任何声明产品的 scope", scopes)
+	}
+}

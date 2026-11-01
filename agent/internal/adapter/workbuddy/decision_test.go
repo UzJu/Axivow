@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -26,7 +27,8 @@ func TestPreToolUseDenyGolden(t *testing.T) {
 	if err := WriteDecision(&buf, e, d, nil); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"命中策略：禁止读取凭证"}}`
+	want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"` +
+		ruleexec.BrandReason("命中策略：禁止读取凭证") + `"}}`
 	if strings.TrimSpace(buf.String()) != want {
 		t.Fatalf("got %s, want %s", buf.String(), want)
 	}
@@ -50,7 +52,7 @@ func TestPromptSubmitBlockGolden(t *testing.T) {
 	if err := WriteDecision(&buf, HookEvent{HookEventName: "UserPromptSubmit"}, d, nil); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"continue":false,"reason":"命中策略"}`
+	want := `{"continue":false,"reason":"` + ruleexec.BrandReason("命中策略") + `"}`
 	if strings.TrimSpace(buf.String()) != want {
 		t.Fatalf("got %s, want %s", buf.String(), want)
 	}
@@ -78,7 +80,8 @@ func TestPreToolUseRedactDeniedInDefaultMode(t *testing.T) {
 	if err := WriteDecision(&buf, e, d, redacted); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"脱敏决策需要用户审批，无法自动改写工具输入（命中策略）"}}`
+	want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"` +
+		ruleexec.BrandReason("脱敏决策需要用户审批，无法自动改写工具输入（命中策略）") + `"}}`
 	if strings.TrimSpace(buf.String()) != want {
 		t.Fatalf("got %s, want %s", buf.String(), want)
 	}
@@ -90,7 +93,8 @@ func TestPreToolUseDenyFallbackReason(t *testing.T) {
 	if err := WriteDecision(&buf, e, runtime.Decision{Action: runtime.ActionDeny}, nil); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"策略拒绝，无附加原因"}}`
+	want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"` +
+		ruleexec.BrandReason("策略拒绝，无附加原因") + `"}}`
 	if strings.TrimSpace(buf.String()) != want {
 		t.Fatalf("got %s, want %s", buf.String(), want)
 	}
@@ -124,7 +128,7 @@ func TestPromptSubmitDenyFallbackReason(t *testing.T) {
 	if err := WriteDecision(&buf, HookEvent{HookEventName: "UserPromptSubmit"}, d, nil); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"continue":false,"reason":"策略阻止，无附加原因"}`
+	want := `{"continue":false,"reason":"` + ruleexec.BrandReason("策略阻止，无附加原因") + `"}`
 	if strings.TrimSpace(buf.String()) != want {
 		t.Fatalf("got %s, want %s", buf.String(), want)
 	}

@@ -11,18 +11,31 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 )
 
-func (s *Store) CreateRun(ctx context.Context, orgID, assetVersionID, requestHash string, detectors []string) (assessment.Run, error) {
+func (s *Store) CreateRun(ctx context.Context, orgID, assetVersionID, requestHash string, detectors []string, snapshot ...assessment.RequestConfig) (assessment.Run, error) {
 	detJSON, err := json.Marshal(detectors)
+	if err != nil {
+		return assessment.Run{}, err
+	}
+	var requestConfig assessment.RequestConfig
+	if len(snapshot) > 0 {
+		requestConfig = snapshot[0]
+	}
+	configJSON, err := json.Marshal(requestConfig)
 	if err != nil {
 		return assessment.Run{}, err
 	}
 	var id string
 	err = s.pool.QueryRow(ctx, `
-INSERT INTO assessment_runs (organization_id, asset_version_id, request_hash, detectors)
-VALUES ($1, $2, $3, $4)
+INSERT INTO assessment_runs (organization_id, asset_version_id, request_hash, detectors,request_config)
+SELECT $1, v.id, $3, $4,$5 FROM asset_versions v
+JOIN assets a ON a.id = v.asset_id AND a.organization_id = v.organization_id
+WHERE v.id = $2 AND v.organization_id = $1 AND a.asset_type = 'skill'
 ON CONFLICT (asset_version_id, request_hash) DO UPDATE SET request_hash = EXCLUDED.request_hash
 RETURNING id`,
-		orgID, assetVersionID, requestHash, detJSON).Scan(&id)
+		orgID, assetVersionID, requestHash, detJSON, configJSON).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return assessment.Run{}, assessment.ErrNotFound
+	}
 	if err != nil {
 		return assessment.Run{}, err
 	}
@@ -31,20 +44,24 @@ RETURNING id`,
 
 func scanRun(row rowScanner) (assessment.Run, error) {
 	var r assessment.Run
-	var detectors []byte
-	err := row.Scan(&r.ID, &r.OrganizationID, &r.AssetVersionID, &r.RequestHash, &r.State, &detectors, &r.Provider, &r.Model, &r.CreatedAt, &r.CompletedAt)
+	var detectors, details, requestConfig []byte
+	err := row.Scan(&r.ID, &r.OrganizationID, &r.AssetVersionID, &r.RequestHash, &r.State, &detectors, &r.Provider, &r.Model, &r.CreatedAt, &r.CompletedAt, &r.Attempt, &details, &requestConfig)
 	if err != nil {
 		return r, err
 	}
 	if len(detectors) > 0 {
 		_ = json.Unmarshal(detectors, &r.Detectors)
 	}
+	_ = json.Unmarshal(requestConfig, &r.RequestConfig)
+	if len(details) > 0 {
+		_ = json.Unmarshal(details, &r.ExecutionDetails)
+	}
 	return r, nil
 }
 
 func (s *Store) GetRun(ctx context.Context, orgID, runID string) (assessment.Run, error) {
 	r, err := scanRun(s.pool.QueryRow(ctx, `
-SELECT id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at
+SELECT id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at, attempt, execution_details,request_config
 FROM assessment_runs WHERE organization_id = $1 AND id = $2`, orgID, runID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return assessment.Run{}, assessment.ErrNotFound
@@ -55,14 +72,16 @@ FROM assessment_runs WHERE organization_id = $1 AND id = $2`, orgID, runID))
 func scanFinding(row rowScanner) (assessment.Finding, error) {
 	var f assessment.Finding
 	err := row.Scan(&f.ID, &f.OrganizationID, &f.AssessmentRunID, &f.AssetID, &f.AssetVersionID, &f.ContentHash,
-		&f.Category, &f.Severity, &f.Confidence, &f.Detector, &f.DetectorVersion, &f.File, &f.Line, &f.EvidenceHash,
+		&f.Category, &f.Severity, &f.Confidence, &f.Detector, &f.DetectorVersion, &f.File, &f.Line,
+		&f.RuleID, &f.Quote, &f.ColumnStart, &f.ColumnEnd, &f.Context, &f.EvidenceRedacted, &f.EvidenceHash,
 		&f.Trigger, &f.Impact, &f.Recommendation, &f.State, &f.AssigneeID, &f.Comment, &f.DueDate, &f.CreatedAt, &f.UpdatedAt)
 	return f, err
 }
 
 const findingSelect = `
 SELECT id, organization_id, assessment_run_id, asset_id, asset_version_id, content_hash,
-       category, severity, confidence, detector, detector_version, file, line, evidence_hash,
+       category, severity, confidence, detector, detector_version, file, line,
+       rule_id, quote, column_start, column_end, context, evidence_redacted, evidence_hash,
        trigger, impact, recommendation, state, assignee_id, comment, due_date, created_at, updated_at
 FROM findings`
 
@@ -72,6 +91,10 @@ func (s *Store) ListFindings(ctx context.Context, orgID, cursor string, limit in
 	}
 	q := findingSelect + ` WHERE organization_id = $1`
 	args := []any{orgID}
+	if filter.AssessmentRunID != "" {
+		args = append(args, filter.AssessmentRunID)
+		q += fmt.Sprintf(` AND assessment_run_id = $%d`, len(args))
+	}
 	if filter.AssetID != "" {
 		args = append(args, filter.AssetID)
 		q += fmt.Sprintf(` AND asset_id = $%d`, len(args))
@@ -132,6 +155,16 @@ func (s *Store) UpdateFinding(ctx context.Context, orgID, findingID string, patc
 		return assessment.Finding{}, err
 	}
 	defer tx.Rollback(ctx)
+	var previous, runID string
+	if err := tx.QueryRow(ctx, `SELECT state,assessment_run_id FROM findings WHERE id=$1 AND organization_id=$2 FOR UPDATE`, findingID, orgID).Scan(&previous, &runID); err != nil {
+		return assessment.Finding{}, err
+	}
+	if patch.AssigneeID != nil && *patch.AssigneeID != "" {
+		var authorized bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND organization_id=$2 AND disabled_at IS NULL)`, *patch.AssigneeID, orgID).Scan(&authorized); err != nil || !authorized {
+			return assessment.Finding{}, assessment.ErrInvalidPatch
+		}
+	}
 
 	if patch.State != nil {
 		if _, err := tx.Exec(ctx, `UPDATE findings SET state = $1, updated_at = now() WHERE id = $2 AND organization_id = $3`, string(*patch.State), findingID, orgID); err != nil {
@@ -153,6 +186,21 @@ func (s *Store) UpdateFinding(ctx context.Context, orgID, findingID string, patc
 			return assessment.Finding{}, err
 		}
 	}
+	next := previous
+	if patch.State != nil {
+		next = string(*patch.State)
+	}
+	comment := ""
+	if patch.Comment != nil {
+		comment = *patch.Comment
+	}
+	var assignee any
+	if patch.AssigneeID != nil && *patch.AssigneeID != "" {
+		assignee = *patch.AssigneeID
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO finding_dispositions(organization_id,assessment_run_id,finding_id,previous_state,state,actor_id,actor_name,assignee_id,comment) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, orgID, runID, findingID, previous, next, patch.ActorID, patch.ActorName, assignee, comment); err != nil {
+		return assessment.Finding{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return assessment.Finding{}, err
 	}
@@ -160,16 +208,20 @@ func (s *Store) UpdateFinding(ctx context.Context, orgID, findingID string, patc
 }
 
 func (s *Store) ClaimNextRun(ctx context.Context) (assessment.Run, error) {
+	if _, err := s.pool.Exec(ctx, `UPDATE assessment_runs SET state='failed',completed_at=now(),execution_details='{"error":"attempts_exhausted"}'::jsonb WHERE state IN ('static_running','ai_running','sandbox_running') AND claimed_at < now()-interval '15 minutes' AND attempt>=3`); err != nil {
+		return assessment.Run{}, err
+	}
+
 	r, err := scanRun(s.pool.QueryRow(ctx, `
-UPDATE assessment_runs SET state = 'static_running'
+UPDATE assessment_runs SET state = 'static_running', claimed_at=now(), attempt=attempt+1
 WHERE id = (
   SELECT id FROM assessment_runs
-  WHERE state = 'queued'
+  WHERE (state = 'queued' OR (state IN ('static_running','ai_running','sandbox_running') AND claimed_at < now()-interval '15 minutes')) AND attempt < 3
   ORDER BY created_at ASC
   LIMIT 1
   FOR UPDATE SKIP LOCKED
 )
-RETURNING id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at`))
+RETURNING id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at, attempt, execution_details,request_config`))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return assessment.Run{}, assessment.ErrNotFound
 	}
@@ -208,18 +260,77 @@ func (s *Store) InsertFindings(ctx context.Context, runID string, findings []ass
 	}
 	defer tx.Rollback(ctx)
 	for _, f := range findings {
-		_, err := tx.Exec(ctx, `
+		trace, err := findingTraceJSON(f.Trace)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
 INSERT INTO findings
   (organization_id, assessment_run_id, asset_id, asset_version_id, content_hash, category, severity, confidence,
-   detector, detector_version, file, line, evidence_hash, trigger, impact, recommendation, state)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+   detector, detector_version, file, line, rule_id, quote, column_start, column_end, context, evidence_redacted,
+   evidence_hash, trigger, impact, recommendation, state, trace)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)`,
 			f.OrganizationID, runID, f.AssetID, f.AssetVersionID, f.ContentHash, f.Category, string(f.Severity), f.Confidence,
-			f.Detector, f.DetectorVersion, f.File, f.Line, f.EvidenceHash, f.Trigger, f.Impact, f.Recommendation, string(f.State))
+			f.Detector, f.DetectorVersion, f.File, f.Line, f.RuleID, f.Quote, f.ColumnStart, f.ColumnEnd, f.Context, f.EvidenceRedacted,
+			f.EvidenceHash, f.Trigger, f.Impact, f.Recommendation, string(f.State), trace)
 		if err != nil {
 			return err
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// findingTraceJSON 序列化 trace；无 trace 的 finding 存空对象，避免写入 null。
+func findingTraceJSON(trace assessment.FindingTrace) ([]byte, error) {
+	if trace.ContentHash == "" && len(trace.Nodes) == 0 && len(trace.Edges) == 0 {
+		return []byte("{}"), nil
+	}
+	return json.Marshal(trace)
+}
+
+// GetFindingTrace 在组织范围内读取 finding 的图数据。AST 数据流优先；没有
+// AST 数据流或存储的 trace 已过期时，用 finding 的证据字段合成判定链路。
+// 两种情况都绑定 finding 的内容哈希，不返回旧版本或跨组织的图。
+func (s *Store) GetFindingTrace(ctx context.Context, orgID, findingID string) (assessment.FindingTrace, error) {
+	var f assessment.Finding
+	var contentHash string
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `
+SELECT content_hash, trace, category, severity, detector, file, line, column_start,
+       quote, rule_id, trigger, context
+FROM findings WHERE organization_id = $1 AND id = $2`, orgID, findingID).Scan(
+		&contentHash, &raw, &f.Category, &f.Severity, &f.Detector, &f.File, &f.Line,
+		&f.ColumnStart, &f.Quote, &f.RuleID, &f.Trigger, &f.Context)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return assessment.FindingTrace{}, assessment.ErrNotFound
+	}
+	if err != nil {
+		return assessment.FindingTrace{}, err
+	}
+	var trace assessment.FindingTrace
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &trace)
+	}
+	if trace.ContentHash != "" && trace.ContentHash != contentHash {
+		// trace 必须绑定 finding 的精确内容版本；不匹配时丢弃旧图再按证据重建。
+		trace = assessment.FindingTrace{}
+	}
+	if trace.Origin == "" && len(trace.Nodes) > 0 {
+		// 旧数据没有 origin 字段，其非空图只能来自 AST 分析。
+		trace.Origin = assessment.TraceOriginAST
+	}
+	if len(trace.Nodes) == 0 {
+		f.ContentHash = contentHash
+		trace = assessment.SynthesizeEvidenceTrace(f, contentHash)
+	}
+	trace.ContentHash = contentHash
+	if trace.Nodes == nil {
+		trace.Nodes = []assessment.TraceNode{}
+	}
+	if trace.Edges == nil {
+		trace.Edges = []assessment.TraceEdge{}
+	}
+	return trace, nil
 }
 
 func (s *Store) UpdateRunState(ctx context.Context, runID string, state assessment.RunState) error {
@@ -237,7 +348,7 @@ func (s *Store) ListRuns(ctx context.Context, orgID, cursor string, limit int) (
 		limit = 50
 	}
 	args := []any{orgID}
-	q := `SELECT id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at
+	q := `SELECT id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at, attempt, execution_details,request_config
 FROM assessment_runs WHERE organization_id = $1`
 	if cursor != "" {
 		args = append(args, cursor)

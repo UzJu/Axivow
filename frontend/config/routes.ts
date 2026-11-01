@@ -71,7 +71,7 @@ export default [
     access: 'canRuntime',
     routes: [
       { path: '/runtime', redirect: '/runtime/sessions' },
-      { path: '/runtime/alerts', name: '告警中心', component: './planned' },
+      { path: '/runtime/alerts', name: '运行时告警', component: './runtime/alerts' },
       {
         path: '/runtime/sessions',
         name: 'Agent 会话',
@@ -117,8 +117,9 @@ export default [
         path: '/detection/skills',
         name: 'Skill 检测',
         access: 'canFindings',
-        component: './detection',
+        component: './skill-tasks',
       },
+      { path: '/detection/skills/tasks/:taskId', name: '检测任务详情', access: 'canFindings', component: './skills/detail', hideInMenu: true },
       {
         path: '/detection/mcp',
         name: 'MCP 检测',
@@ -139,18 +140,7 @@ export default [
         access: 'canPolicies',
         component: './protection/sensitive-data',
       },
-      {
-        path: '/protection/threat-operations',
-        name: '威胁操作防护',
-        access: 'canPolicies',
-        component: './planned',
-      },
-      {
-        path: '/protection/prompt-injection',
-        name: '提示词攻击防护',
-        access: 'canPolicies',
-        component: './planned',
-      },
+      { path: '/protection/runtime', name: '运行时防护', access: 'canPolicies', component: './protection/runtime' },
       {
         path: '/protection/model-access',
         name: '模型访问控制',
@@ -165,6 +155,7 @@ export default [
     icon: 'setting',
     routes: [
       { path: '/system', redirect: '/system/users' },
+      { path: '/system/integrations', redirect: '/system/settings', hideInMenu: true },
       {
         path: '/system/users',
         name: '用户与角色',
@@ -179,10 +170,10 @@ export default [
         hideInMenu: true,
       },
       {
-        path: '/system/integrations',
-        name: '接入与检测引擎',
-        access: 'canUsers',
-        component: './planned',
+        path: '/system/settings',
+        name: '系统配置',
+        access: 'canModels',
+        component: './system-settings',
       },
       {
         path: '/system/retention',
@@ -253,7 +244,7 @@ export default [
     path: '/skills/:id',
     name: 'Skill 检测',
     access: 'canFindings',
-    component: './skills/detail',
+    component: './skill-tasks/legacy',
     hideInMenu: true,
   },
   { path: '/', redirect: '/overview' },

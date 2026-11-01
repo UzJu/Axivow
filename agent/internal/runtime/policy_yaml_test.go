@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -92,6 +93,9 @@ func TestParsePolicyYAMLAcceptsDocumentedShape(t *testing.T) {
 	}
 	if r.Action != ActionRedact || r.Replacement != "[已脱敏:API_KEY]" {
 		t.Fatalf("规则 then 字段错误: %+v", r)
+	}
+	if r.Mode != "" {
+		t.Fatalf("旧策略未写规则级 mode 时应为空并继承全局，得到 %q", r.Mode)
 	}
 }
 
@@ -380,8 +384,8 @@ spec:
 }
 
 func TestSyncEventRequiresExplicitProducts(t *testing.T) {
-	// PermissionRequest 只在 Codex 上可同步阻断且只被 Codex 声明；未限定 products
-	// 的策略只适用于声明该事件的产品，单一产品事件必须显式写 scope.products。
+	// PermissionRequest 被多个产品声明，其中 WorkBuddy 只观察；未限定 products
+	// 的策略不能使用它，必须显式写 scope.products。
 	unscoped := `apiVersion: axivow/v1
 kind: RuntimePolicy
 spec:
@@ -551,5 +555,100 @@ func TestRedactScopeToClineRejected(t *testing.T) {
 	}
 	if redactableEventForScope("PreToolUse", []string{"cline"}) {
 		t.Fatal("Cline 的 PreToolUse 不得被判定为可改写")
+	}
+}
+
+// ruleModePolicyYAML 用于验证 then.mode 的解析、校验与决策。
+const ruleModePolicyYAML = `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: %s
+  rules:
+    - id: mode-override
+      priority: 1
+      when: {event: %s, detector: secret.api_key}
+      then: {action: deny, mode: %s}
+`
+
+func TestParsePolicyYAMLRuleModeOverride(t *testing.T) {
+	cases := []struct {
+		name       string
+		global     Mode
+		rule       Mode
+		eventName  string
+		wantAction Action
+		wantWould  Action
+	}{
+		// 有效 observe 可用于任意已注册事件：全局 block 下该 deny 只记录 would_deny。
+		{"规则 observe 覆盖全局 block", ModeBlock, ModeObserve, "PostToolUse", ActionAllow, ActionDeny},
+		// 有效 block 在已验证同步控制点实际阻断。
+		{"规则 block 覆盖全局 observe", ModeObserve, ModeBlock, "PreToolUse", ActionDeny, ActionAllow},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := mustParsePolicy(t, fmt.Sprintf(ruleModePolicyYAML, tc.global, tc.eventName, tc.rule))
+			if p.Mode != tc.global {
+				t.Fatalf("全局 mode 应保持 %q，得到 %q", tc.global, p.Mode)
+			}
+			if len(p.Rules) != 1 || p.Rules[0].Mode != tc.rule {
+				t.Fatalf("应解析规则级 mode=%q，得到 %+v", tc.rule, p.Rules)
+			}
+			d := Decide(p, event(tc.eventName), map[string]bool{"secret.api_key": true})
+			if d.Action != tc.wantAction || d.WouldAction != tc.wantWould {
+				t.Fatalf("决策不符: %+v", d)
+			}
+		})
+	}
+}
+
+func TestParsePolicyYAMLRuleBlockDenyRequiresSynchronousPoint(t *testing.T) {
+	// 规则级 block 覆盖全局 observe 后，deny 仍必须落在已验证的同步控制点。
+	for _, name := range []string{"PostToolUse", "Notification"} {
+		text := fmt.Sprintf(ruleModePolicyYAML, ModeObserve, name, ModeBlock)
+		if _, err := parsePolicy(t, text, "rev-1"); err == nil {
+			t.Fatalf("有效 block 的 deny 在 %s 上应被拒绝", name)
+		}
+	}
+}
+
+// ruleModeRedactYAML 是 UserPromptSubmit 上的 redact 规则，mode 由用例指定。
+const ruleModeRedactYAML = `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: %s
+  rules:
+    - id: redact-prompt
+      priority: 1
+      when: {event: UserPromptSubmit, field: prompt, detector: secret.api_key}
+      then: {action: redact, mode: %s, replacement: "[REDACTED]"}
+`
+
+func TestParsePolicyYAMLRuleModeAppliesToRedactValidation(t *testing.T) {
+	// 规则级 block（覆盖全局 observe）的 redact 仍必须落在可改写控制点。
+	if _, err := parsePolicy(t, fmt.Sprintf(ruleModeRedactYAML, ModeObserve, ModeBlock), "rev-1"); err == nil {
+		t.Fatal("有效 block 的 redact 在 UserPromptSubmit 上应被拒绝")
+	}
+
+	// 规则级 observe（覆盖全局 block）允许在任意事件记录 would_redact。
+	p := mustParsePolicy(t, fmt.Sprintf(ruleModeRedactYAML, ModeBlock, ModeObserve))
+	if len(p.Rules) != 1 || p.Rules[0].Mode != ModeObserve {
+		t.Fatalf("解析结果错误: %+v", p.Rules)
+	}
+	d := Decide(p, event("UserPromptSubmit"), map[string]bool{"prompt\x00secret.api_key": true})
+	if d.Action != ActionAllow || d.WouldAction != ActionRedact {
+		t.Fatalf("规则 observe 应只记录 would_redact，得到 %+v", d)
+	}
+}
+
+func TestParsePolicyYAMLRejectsInvalidRuleMode(t *testing.T) {
+	for _, ruleMode := range []string{"monitor", "enforce", "Block"} {
+		text := fmt.Sprintf(ruleModePolicyYAML, ModeObserve, "UserPromptSubmit", ruleMode)
+		_, err := parsePolicy(t, text, "rev-1")
+		if err == nil {
+			t.Fatalf("规则 mode %q 应被拒绝", ruleMode)
+		}
+		if !strings.Contains(err.Error(), "mode") {
+			t.Fatalf("错误信息应说明 mode 无效，得到: %v", err)
+		}
 	}
 }

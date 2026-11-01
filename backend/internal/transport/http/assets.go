@@ -32,6 +32,7 @@ func (s *server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 func assetFilterFromQuery(r *http.Request) inventory.AssetFilter {
 	q := r.URL.Query()
 	filter := inventory.AssetFilter{
+		Query:        strings.TrimSpace(q.Get("q")),
 		AssetType:    inventory.AssetType(q.Get("asset_type")),
 		AgentProduct: q.Get("agent_product"),
 		EndpointID:   q.Get("endpoint_id"),
@@ -77,6 +78,11 @@ func (s *server) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	if observations == nil {
 		observations = []inventory.EndpointAssetObservation{}
+	}
+	if asset.AssetType == inventory.AssetTypeModelEndpoint {
+		for i := range observations {
+			observations[i].AddressClass = inventory.ClassifyEndpointMetadata(observations[i].Metadata)
+		}
 	}
 	writeJSON(w, http.StatusOK, assetDetail{
 		Asset:         asset,
@@ -127,10 +133,27 @@ func (s *server) handleGetAssetContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var contentHash string
-	for _, v := range versions {
-		if v.ContentHash != "" {
-			contentHash = v.ContentHash
-			break
+	requestedHash := r.URL.Query().Get("content_hash")
+	if requestedHash != "" {
+		// Evidence is bound to the assessed version. Only serve the hash when it
+		// belongs to this asset, so a finding can never be paired with a newer,
+		// unrelated content version.
+		for _, v := range versions {
+			if v.ContentHash == requestedHash {
+				contentHash = requestedHash
+				break
+			}
+		}
+		if contentHash == "" {
+			writeError(w, r, http.StatusNotFound, "not_found", "指定内容版本不属于该资产")
+			return
+		}
+	} else {
+		for _, v := range versions {
+			if v.ContentHash != "" {
+				contentHash = v.ContentHash
+				break
+			}
 		}
 	}
 	if contentHash == "" {
@@ -150,6 +173,7 @@ func (s *server) handleGetAssetContent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, r, http.StatusUnprocessableEntity, "invalid_archive", "Skill 归档无法解析")
 			return
 		}
+		s.auditContentRead(r, assetID, contentHash, "preview")
 		writeJSON(w, http.StatusOK, skillPreviewResponse{
 			AssetID:   assetID,
 			SHA256:    contentHash,
@@ -158,9 +182,19 @@ func (s *server) handleGetAssetContent(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	s.auditContentRead(r, assetID, contentHash, "archive")
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Length", strconv.FormatInt(int64(len(content.Archive)), 10))
 	_, _ = w.Write(content.Archive)
+}
+
+// auditContentRead records every successful Skill content read. The archive is
+// a controlled asset, so who exported which version has to stay traceable.
+func (s *server) auditContentRead(r *http.Request, assetID, sha256, format string) {
+	s.recordAudit(r, "asset.content.read", "asset", assetID, "success", map[string]any{
+		"sha256": sha256,
+		"format": format,
+	})
 }
 
 // handleUploadSkillContent receives a complete, authorized Skill archive. It

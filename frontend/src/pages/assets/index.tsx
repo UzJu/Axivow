@@ -42,6 +42,7 @@ import {
   countingNote,
   counts,
   groupInstallationSurfaces,
+  isProblemEndpointStatus,
   matchesAssets,
   productGroups,
   productName,
@@ -103,6 +104,12 @@ export default function AssetsPage() {
   const groups = catalogAgents(hosts);
   const products = productGroups(groups);
   const unattributed = unattributedGroup(groups);
+  const onlineHosts = hosts.filter(
+    (h) => h.endpoint.status === 'online',
+  ).length;
+  const problemHosts = hosts.filter((h) =>
+    isProblemEndpointStatus(h.endpoint.status),
+  ).length;
   const visible = products.filter(
     (p) =>
       (!product || p.id === product) &&
@@ -174,6 +181,8 @@ export default function AssetsPage() {
         agents={products.length}
         assets={hosts.flatMap((h) => h.assets)}
         unattributed={componentCount(unattributed?.assets ?? [])}
+        online={onlineHosts}
+        problem={problemHosts}
       />
       <Space wrap className="inventory-filters">
         <Input

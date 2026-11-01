@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -73,7 +74,7 @@ func scanPlugins(root string) ([]inventory.Asset, bool) {
 	installed := map[string]installedPlugin{}
 	installedKnown := false
 	installedPath := filepath.Join(root, "plugins", "installed_plugins.json")
-	data, err := os.ReadFile(installedPath)
+	data, err := fsread.ReadFile(installedPath)
 	switch {
 	case err == nil:
 		parsed, ok := parseInstalledPluginsData(data)
@@ -280,7 +281,7 @@ func loadPluginEnablement(root string) pluginEnablement {
 		ambiguous: map[string]bool{},
 	}
 	for _, file := range []string{"settings.json", "settings.local.json"} {
-		data, err := os.ReadFile(filepath.Join(root, file))
+		data, err := fsread.ReadFile(filepath.Join(root, file))
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
@@ -427,7 +428,7 @@ func collectPluginManifestRefs(root string) ([]pluginManifestRef, bool) {
 }
 
 func readPluginManifest(ref pluginManifestRef) (pluginManifest, error) {
-	data, err := os.ReadFile(ref.path)
+	data, err := fsread.ReadFile(ref.path)
 	if err != nil {
 		return pluginManifest{}, err
 	}

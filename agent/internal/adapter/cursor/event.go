@@ -13,10 +13,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 const (
@@ -83,7 +86,23 @@ func HandleHookWithOptions(stdin io.Reader, stdout io.Writer, p runtime.Policy, 
 	normalized := normalize(event)
 	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
 	normalized.Fields = dlp.Fields
-	decision := runtime.Decide(p, normalized, dlp.Matches)
+	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
+	// 内置规则默认 observe；block 只在 Cursor 已验证的同步控制点、且版本达到
+	// hooks 门槛时执行，其余情况由 ruleexec 记录 would_block。
+	sessionID, _ := sessionIdentity(event)
+	stateDir := ""
+	if spoolPath != "" {
+		stateDir = filepath.Dir(spoolPath)
+	}
+	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+		Matches:          dlp.Matches,
+		SessionID:        sessionID,
+		StateDir:         stateDir,
+		BlockUnsupported: !decisionSupported(event),
+		RulesUnverified:  true,
+		Now:              time.Now(),
+	})
+	decision := rules.Decision
 	var redacted json.RawMessage
 	if decision.Action == runtime.ActionRedact && event.HookEventName == eventPreToolUse {
 		redacted = redactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
@@ -93,7 +112,7 @@ func HandleHookWithOptions(stdin io.Reader, stdout io.Writer, p runtime.Policy, 
 		// 去重是抑制重复记录的最佳努力手段：锁或写入失败时宁可重复记录，也不
 		// 让一条真实事件静默消失。
 		if claimErr != nil || fresh {
-			recordHookEvents(spoolPath, event, data, p, dlp, decision, redacted, agentInstanceID, opts)
+			recordHookEvents(spoolPath, event, data, p, dlp, decision, redacted, rules.Findings, rules.Coverage, agentInstanceID, opts)
 		}
 	}
 	// 事件已被成功解析并处理：记录运行证据，供 hook:runtime 从 pending_review
@@ -101,6 +120,17 @@ func HandleHookWithOptions(stdin io.Reader, stdout io.Writer, p runtime.Policy, 
 	// 但必须留下诊断而不是静默。
 	recordHookEventEvidence(spoolPath, opts, agentInstanceID)
 	return writeDecisionWithOptions(stdout, event, decision, redacted, opts.RedactAllowUpdatedInput)
+}
+
+// decisionSupported 报告本次 payload 是否具备输出阻断决策的能力：事件必须是
+// Cursor 已验证的同步控制点，且 cursor_version 达到 Axivow 的 hooks 门槛。
+// 版本缺失或低于门槛时按未验证处理，只记录 would_block。
+func decisionSupported(e HookEvent) bool {
+	if !emitsDecision(e.HookEventName) {
+		return false
+	}
+	version := strings.TrimSpace(e.CursorVersion)
+	return version != "" && VersionAtLeast(version, MinHooksVersion)
 }
 
 // recordHookEventEvidence 把“已成功处理事件”的证据写入安装状态文件（若可写）与
@@ -156,8 +186,9 @@ func stripUserEmail(raw []byte) []byte {
 }
 
 // recordHookEvents 把一个观测事件和（命中规则时的）策略决定写入 spool。
-// 传入字段必须是 DLP 脱敏后的结果；原始载荷只以脱敏形式记录。
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, agentInstanceID string, opts RuntimeOptions) {
+// 传入字段必须是 DLP 脱敏后的结果；原始载荷只以脱敏形式记录。findings 是
+// 内置规则的命中（已按同步点重算），ruleCoverage 是规则评估阶段新增的覆盖缺口。
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, agentInstanceID string, opts RuntimeOptions) {
 	if agentInstanceID == "" {
 		agentInstanceID = CursorInstanceID("")
 	}
@@ -171,6 +202,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		fields[dlpMetadataField] = metadata
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
+	coverage = ruleexec.AppendCoverage(coverage, ruleCoverage)
 
 	// Raw 必须来自原始 stdin 字节：重新 marshal HookEvent 会丢失 Extra 等未声明
 	// 字段。ScrubJSONWith 与 claudecode/codex 使用同一 DLP 入口；BOM 在解析前
@@ -213,6 +245,19 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		return
 	}
 	action, execStatus := runtime.DecisionLabelsFor(productID, emitted)
+	decisionFields := map[string]any{
+		"action":           action,
+		"rule_id":          emitted.RuleID,
+		"policy_version":   p.Version,
+		"control_point":    e.HookEventName,
+		"reason":           emitted.Reason,
+		"execution_status": execStatus,
+		"target_event_id":  obs.EventID,
+		"detected":         categoriesOf(dlp),
+	}
+	if field := ruleexec.FindingsField(findings); len(field) > 0 {
+		decisionFields["findings"] = field
+	}
 	dec := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: policyDecisionEventName,
@@ -224,17 +269,8 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		SessionSource:   sessionSource,
 		OSUserID:        runtime.OSUserID(),
 		AgentInstanceID: agentInstanceID,
-		Fields: map[string]any{
-			"action":           action,
-			"rule_id":          emitted.RuleID,
-			"policy_version":   p.Version,
-			"control_point":    e.HookEventName,
-			"reason":           emitted.Reason,
-			"execution_status": execStatus,
-			"target_event_id":  obs.EventID,
-			"detected":         categoriesOf(dlp),
-		},
-		ObservedAt: now,
+		Fields:          decisionFields,
+		ObservedAt:      now,
 	}
 	_ = runtime.AppendEventRecord(spoolPath, dec)
 }

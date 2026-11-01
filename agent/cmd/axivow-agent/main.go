@@ -35,8 +35,20 @@ const (
 	// drain stdin（避免 Hermes 写入端 BrokenPipe）并按 fail_closed 选择退出码。
 	maxHookInput = 1 << 20
 
-	productHermes   = "hermes"
-	managedByAxivow = "axivow"
+	productHermes     = "hermes"
+	productClaudeCode = "claude-code"
+	managedByAxivow   = "axivow"
+
+	// hookDecisionTimeout bounds the synchronous helper call. Keep it well
+	// under the AI client's own hook timeout.
+	hookDecisionTimeout = 200 * time.Millisecond
+	// hookObserveTimeout bounds the asynchronous batch call. Observation
+	// events must never delay the client, so they share the short budget.
+	hookObserveTimeout = 200 * time.Millisecond
+	// hookSyncModelTimeout reserves the future synchronous-model budget
+	// (G4 §4.2). M1 does not implement the model path: hookDeadline must not
+	// return it until that path exists, or failures would just get slower.
+	hookSyncModelTimeout = 2500 * time.Millisecond
 
 	// 覆盖缺口原因：核心未把输入交给 adapter 时写入 spool 的固定文案，
 	// 绝不携带载荷内容。
@@ -175,11 +187,18 @@ func runHookCommand(args []string) int {
 	// 这里写入的 client 记录会被 helper 内的 RecordSessionPID 判定为新鲜记录而跳过。
 	recordHookSessionPID(spoolPath, string(agentAdapter.Descriptor().ID), data)
 
+	// M1 事件路由：Claude Code 的同步控制点等待 helper 决策；其余事件只观察，
+	// 走批量接口且不向 stdout 写决策。其他产品保持既有的同步 Hook 语义。
+	eventName := hookEventName(*eventNamePtr, data)
+	if observeOnlyEvent(string(agentAdapter.Descriptor().ID), eventName) {
+		return runObserveEvent(agentAdapter, data, spoolPath, instanceID, *noHelper, policy)
+	}
+
 	// Prefer the per-user helper for the synchronous decision. A short timeout
 	// keeps the AI client's own budget intact; on failure we fall back to the
 	// shared policy cache and record an explicit coverage gap.
 	if spoolPath != "" && !*noHelper {
-		resp, err := helper.Evaluate(helper.StatePath(spoolPath), agentAdapter.Descriptor().ID, data, 200*time.Millisecond)
+		resp, err := helper.Evaluate(helper.StatePath(spoolPath), agentAdapter.Descriptor().ID, data, hookDeadline(string(agentAdapter.Descriptor().ID), eventName))
 		switch {
 		case err == nil:
 			_, _ = os.Stdout.Write(resp)
@@ -203,6 +222,85 @@ func runHookCommand(args []string) int {
 	}
 	if err := handler.HandleHook(bytes.NewReader(data), os.Stdout, policy, spoolPath, instanceID); err != nil {
 		return hookFailure(os.Stderr, *agentID, failClosed, err)
+	}
+	return 0
+}
+
+// hookEventName resolves the native event for routing. The installer passes it
+// via --event; when that is missing (manual invocation) the payload's
+// hook_event_name is used. An unknown name keeps the synchronous path so a
+// malformed payload still follows the existing error handling.
+func hookEventName(flagValue string, payload []byte) string {
+	if name := strings.TrimSpace(flagValue); name != "" {
+		return name
+	}
+	var probe struct {
+		HookEventName string `json:"hook_event_name"`
+	}
+	if err := json.Unmarshal(payload, &probe); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(probe.HookEventName)
+}
+
+// observeOnlyEvent reports whether the event must use the asynchronous
+// observation path. M1 applies the split to Claude Code only; other products
+// keep their existing synchronous hook semantics until their contracts are
+// updated. An empty event name keeps the synchronous path.
+func observeOnlyEvent(product, event string) bool {
+	if product != productClaudeCode || event == "" {
+		return false
+	}
+	return !runtime.IsSynchronousEvent(product, event)
+}
+
+// hookDeadline returns the helper budget for one native event. M1 only runs
+// the deterministic pipeline, so synchronous and observation events share the
+// 200ms budget; hookSyncModelTimeout stays reserved for the future synchronous
+// model path.
+func hookDeadline(product, event string) time.Duration {
+	if observeOnlyEvent(product, event) {
+		return hookObserveTimeout
+	}
+	return hookDecisionTimeout
+}
+
+// runObserveEvent forwards one Claude Code observation event to the helper
+// batch endpoint. It never waits for or writes a decision: stdout stays empty.
+// When the helper is unavailable, local evaluation still appends the event to
+// the spool, but its output is discarded so no decision is fabricated.
+func runObserveEvent(agentAdapter integration.Adapter, data []byte, spoolPath, instanceID string, noHelper bool, policy runtime.Policy) int {
+	product := agentAdapter.Descriptor().ID
+	if spoolPath != "" && !noHelper {
+		resp, err := helper.PostEvents(helper.StatePath(spoolPath), product, [][]byte{data}, hookObserveTimeout)
+		switch {
+		case err == nil:
+			if len(resp.Rejected) > 0 {
+				// 观察事件不得阻断客户端；拒绝原因只写 stderr，不含载荷原文。
+				fmt.Fprintf(os.Stderr, "Axivow Hook：helper 拒绝 %d 个观察事件：%s\n", len(resp.Rejected), resp.Rejected[0].Error)
+			}
+			return 0
+		default:
+			var statusErr *helper.StatusError
+			if errors.As(err, &statusErr) {
+				// helper 已应答并明确拒绝（无效载荷、未知产品等）：不本地重跑。
+				fmt.Fprintf(os.Stderr, "Axivow Hook：helper 明确拒绝观察事件（HTTP %d）：%s\n", statusErr.Code, statusErr.Body)
+				return 1
+			}
+			if !errors.Is(err, helper.ErrInvalidBatchPayload) {
+				helper.RecordUnavailable(spoolPath, string(product), agentAdapter.Descriptor().Version, instanceID, err)
+			}
+		}
+	}
+	handler, ok := integration.HookHandlerFor(agentAdapter)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "Axivow Hook：产品 %q 未提供 Hook 处理\n", product)
+		return 1
+	}
+	// 本地回退只写 spool：观察事件的决策不得出现在 stdout。
+	if err := handler.HandleHook(bytes.NewReader(data), io.Discard, policy, spoolPath, instanceID); err != nil {
+		fmt.Fprintln(os.Stderr, "Axivow Hook：", err)
+		return 1
 	}
 	return 0
 }
@@ -298,25 +396,6 @@ func runHelperCommand(args []string) {
 	registry := integration.DefaultAdapters()
 	applyCursorSettings(registry, cfg)
 	home, _ := os.UserHomeDir()
-	if *ensure {
-		selected, err := selectedAdapters(registry, agents, *all)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "Axivow Helper：", err)
-			os.Exit(2)
-		}
-		exe, _ := os.Executable()
-		configAbs, _ := filepath.Abs(*configPath)
-		stateDir := filepath.Dir(cfg.PolicyCachePath())
-		for _, agentAdapter := range selected {
-			if skipInstallReason(&cfg, agentAdapter) != "" {
-				continue
-			}
-			paths := adapterPathsFor(agentAdapter, &cfg, home, stateDir)
-			if err := agentAdapter.Install(installOptionsFor(agentAdapter, &cfg, home, exe, configAbs, paths)); err != nil {
-				fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
-			}
-		}
-	}
 	statePath := helper.StatePath(cfg.EventSpoolPath())
 	state, err := helper.LoadOrCreateState(statePath)
 	if err != nil {
@@ -359,7 +438,38 @@ func runHelperCommand(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	fmt.Printf("Axivow Helper 已启动：%s\n", srv.URL())
+	if *ensure {
+		// Integration repair runs after the server is ready: a slow or
+		// permission-blocked product install (for example macOS TCC gating a
+		// user data directory) must not keep hooks on the local fallback path.
+		go ensureUserIntegrations(registry, cfg, agents, *all, home, *configPath)
+	}
 	<-ctx.Done()
+}
+
+// ensureUserIntegrations installs or repairs every enabled product integration
+// for the helper's user. Failures degrade only that product's integration and
+// never stop the helper from serving hook decisions.
+func ensureUserIntegrations(registry *integration.Registry, cfg config.Config, agents agentList, all bool, home, configPath string) {
+	selected, err := selectedAdapters(registry, agents, all)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Axivow Helper：", err)
+		return
+	}
+	exe, _ := os.Executable()
+	configAbs, _ := filepath.Abs(configPath)
+	// The helper runs as the user; integration state must stay in that user's
+	// ~/.axivow, not the root-owned shared state directory.
+	stateDir := filepath.Join(home, ".axivow")
+	for _, agentAdapter := range selected {
+		if skipInstallReason(&cfg, agentAdapter) != "" {
+			continue
+		}
+		paths := adapterPathsFor(agentAdapter, &cfg, home, stateDir)
+		if err := agentAdapter.Install(installOptionsFor(agentAdapter, &cfg, home, exe, configAbs, paths)); err != nil {
+			fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
+		}
+	}
 }
 
 // agentList accepts repeated --agent flags and comma-separated values.
@@ -631,11 +741,14 @@ func runManageCommand(cmd string, args []string) {
 		fmt.Fprintln(os.Stderr, "Axivow：", absErr)
 		os.Exit(1)
 	}
+	// User-level integrations keep their installation state beside the user's
+	// own hook state (~/.axivow), never in the root-owned shared directory:
+	// install/uninstall run as the user, so the shared policy-cache directory
+	// is not writable and capabilities read the per-user copy.
 	stateDir := filepath.Join(home, ".axivow")
 	var cfg *config.Config
 	if loaded, err := config.Load(configPath); err == nil {
 		cfg = &loaded
-		stateDir = filepath.Dir(loaded.PolicyCachePath())
 	} else if cmd == "install" {
 		// 配置不可读时无法确认 opt-in；安装按未启用处理，绝不猜测并改写产品配置。
 		fmt.Fprintf(os.Stderr, "Axivow：无法读取配置文件 %q，产品 Hook 安装按 integrations 未启用处理：%v\n", configPath, err)

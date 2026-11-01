@@ -9,6 +9,9 @@ export default function access(initialState?: {
   const perms = currentUser?.permissions ?? [];
   const has = (perm: string) => perms.includes(perm);
   return {
+    canModels: has('models:read'),
+    canRunAssessments: has('assessments:run'),
+    canTriageFindings: has('findings:triage'),
     canOverview: has('endpoints:read'),
     canUsers: has('users:read'),
     canEndpoints: has('endpoints:read'),

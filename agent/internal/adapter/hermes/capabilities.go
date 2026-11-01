@@ -301,6 +301,15 @@ func buildCapabilities(f capabilityFacts) []adapter.Capability {
 			ProductVersion: f.version,
 			Surface:        surfaceCLI,
 		},
+		// 内置规则控制点已映射，但 Hermes 未完成实机验证：规则可以执行，
+		// 结果只能是 observe/would_block，不得宣称 block。
+		adapter.Capability{
+			Name:           "rules:builtin",
+			State:          adapter.CapabilityUnknown,
+			Reason:         "内置规则控制点已映射到 pre_tool_call/post_tool_call/pre_llm_call，但未实机验证；只记录 observe/would_block，不宣称 block",
+			ProductVersion: f.version,
+			Surface:        surfaceCLI,
+		},
 	)
 
 	// 全部 11 个事件各上报一条 observe 能力；pre_tool_call 另有上面的同步能力。

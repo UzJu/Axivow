@@ -25,6 +25,9 @@ export default defineConfig({
     },
   },
   test: {
+    alias: {
+      '@umijs/max': join(__dirname, 'tests/__mocks__/umi-max.tsx'),
+    },
     browser: {
       enabled: true,
       provider: playwright(),

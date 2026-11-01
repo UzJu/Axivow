@@ -189,6 +189,13 @@ func appendAll(caps []adapter.Capability, state adapter.CapabilityState, reason,
 			Actions: []string{"observe", "block"},
 			Reason:  agentReason, ProductVersion: version, Surface: "gateway",
 		},
+		// 内置规则控制点已映射，但 OpenClaw 未完成实机验证：规则可以执行，
+		// 结果只能是 observe/would_block，不得宣称 block。
+		adapter.Capability{
+			Name: "rules:builtin", State: adapter.CapabilityUnknown,
+			Reason:         "内置规则控制点已映射到 before_tool_call/after_tool_call/before_agent_run，但未实机验证；只记录 observe/would_block，不宣称 block",
+			ProductVersion: version, Surface: "gateway",
+		},
 	)
 	return caps
 }

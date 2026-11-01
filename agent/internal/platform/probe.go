@@ -55,21 +55,42 @@ func IsPermissionDenied(err error) bool {
 	return err != nil && (errors.Is(err, ErrPermissionDenied) || errors.Is(err, fs.ErrPermission))
 }
 
-// Process 是进程元数据。只记录标识与可执行文件路径，不读取任何文件内容。
+// Process 是进程元数据。只记录标识、可执行文件路径与命令行，不读取任何文件
+// 内容。命令行本身属于不可信内容，进入事件流前仍需 DLP 处理。
 type Process struct {
 	PID        int    `json:"pid"`
 	PPID       int    `json:"ppid,omitempty"`
 	Name       string `json:"name,omitempty"`
 	Executable string `json:"executable,omitempty"`
+	// OSUserID 是进程所有者的稳定 OS 身份：Linux/macOS 为数字 UID，Windows
+	// 为 SID 字符串。读取失败时为空，并由 Coverage 说明原因。
+	OSUserID string `json:"os_user_id,omitempty"`
+	// Cmdline 是操作系统报告的命令行字符串（有界）。Linux 由 /proc 的
+	// NUL 分隔 argv 拼接；macOS 来自 ps args；Windows 来自
+	// NtQueryInformationProcess(ProcessCommandLineInformation)。
+	Cmdline string `json:"cmdline,omitempty"`
+	// Argv 仅在操作系统直接提供 argv 边界时填充（当前只有 Linux
+	// /proc/<pid>/cmdline）。macOS ps 与 Windows 命令行字符串不保留 argv
+	// 边界，对应平台留空并在 Coverage 标记未采集，不做猜测性切分。
+	Argv []string `json:"argv,omitempty"`
+	// StartTime 是进程启动时间。读取失败时为空。
+	StartTime *time.Time `json:"start_time,omitempty"`
+	// Coverage 只列出未能正常采集的字段；空表示本轮字段均可用。
+	Coverage []FieldCoverage `json:"coverage,omitempty"`
 }
 
 // Socket 是采样得到的网络连接/监听项。地址只记录 host:port，不记录载荷。
+// 不采集 DNS 查询或 TLS SNI：两者都需要更深的网络钩子，本批未实现。
 type Socket struct {
 	Protocol   string `json:"protocol"` // tcp / udp
 	LocalAddr  string `json:"local_addr"`
 	RemoteAddr string `json:"remote_addr,omitempty"`
 	State      string `json:"state,omitempty"`
 	PID        int    `json:"pid,omitempty"`
+	// OSUserID 是 socket 所属进程的稳定 OS 身份；平台网络表不提供时为空。
+	OSUserID string `json:"os_user_id,omitempty"`
+	// Coverage 只列出未能正常采集的字段（如缺少 owning PID）。
+	Coverage []FieldCoverage `json:"coverage,omitempty"`
 }
 
 // FileOperation 是文件变更的操作类型。
@@ -81,6 +102,10 @@ const (
 	FileRemove FileOperation = "remove"
 	FileRename FileOperation = "rename"
 	FileChmod  FileOperation = "chmod"
+	// FileAccess 是读取事件（Linux inotify IN_ACCESS）。轮询实现无法观察读取。
+	FileAccess FileOperation = "access"
+	// FileOpen 是打开事件（Linux inotify IN_OPEN）。轮询实现无法观察打开。
+	FileOpen FileOperation = "open"
 )
 
 // FileEvent 是文件变更摘要。PathHash 是路径的 SHA-256，平台侧不持有原始路径，
@@ -90,6 +115,11 @@ type FileEvent struct {
 	Operation  FileOperation `json:"operation"`
 	ObservedAt time.Time     `json:"observed_at"`
 	PID        int           `json:"pid,omitempty"`
+	// WatchMode 标明观察机制：inotify、readdirectorychanges 或 polling。
+	// 轮询模式可能合并或漏掉瞬时变更，消费方必须按 coverage 处理。
+	WatchMode string `json:"watch_mode,omitempty"`
+	// Coverage 只列出该事件未能采集的字段（如触发 PID）。
+	Coverage []FieldCoverage `json:"coverage,omitempty"`
 }
 
 // HashPath 返回文件路径的稳定哈希，避免把原始敏感路径发送到平台。
@@ -99,10 +129,13 @@ func HashPath(path string) string {
 }
 
 // WatchOptions 描述文件观察范围。Exclude 会与 DefaultExcludedPaths 合并。
+// OnCoverage 可选，用于报告不绑定单条事件的采集缺口（队列溢出、轮询模式、
+// 监听数量上限）；实现不得在 OnCoverage 中阻塞。
 type WatchOptions struct {
-	Roots    []string
-	Exclude  []string
-	Interval time.Duration // 轮询实现使用；不设置时取默认值
+	Roots      []string
+	Exclude    []string
+	Interval   time.Duration // 轮询实现使用；不设置时取默认值
+	OnCoverage func(CoverageReport)
 }
 
 // Watcher 是已启动的文件观察句柄。Close 必须幂等，并且在返回后不再调用
@@ -215,26 +248,26 @@ func normalizeWatchPath(path string) string {
 
 // CapabilitiesForOS 返回指定 GOOS 的三项探针能力状态。darwin/linux/windows
 // 均为已落地的最小实现；真实系统行为（尤其 Windows）仍需实机验证，Reason
-// 中明确写出实现方式与已知缺口，不得当作低延迟审计保证。
+// 中明确写出实现方式、可采集字段与已知缺口，不得当作低延迟审计保证。
 func CapabilitiesForOS(goos string) []Capability {
 	switch goos {
 	case "darwin":
 		return []Capability{
-			{Name: CapabilityProcessEnumerate, State: StateSupported, Reason: "ps -axww 最小实现；未绑定 libproc，需实机验证"},
-			{Name: CapabilityFileWatch, State: StateSupported, Reason: "轮询扫描最小实现；未接入 FSEvents，可能漏掉瞬时变更"},
-			{Name: CapabilityNetworkSockets, State: StateSupported, Reason: "lsof 采样；其他用户进程可能无 PID，需实机验证"},
+			{Name: CapabilityProcessEnumerate, State: StateSupported, Reason: "ps -axww 提供 PID/PPID/UID/启动时间/命令行；argv 边界不可得；受保护进程字段可能缺失；无 root/entitlement 要求；需实机验证"},
+			{Name: CapabilityFileWatch, State: StateSupported, Reason: "轮询扫描（watch_mode=polling）：只比较 mtime/size，不观察 access/open，不提供触发 PID；未接入 FSEvents；可能漏掉瞬时变更"},
+			{Name: CapabilityNetworkSockets, State: StateSupported, Reason: "lsof -FpcnTu 采样，提供 PID/UID 与 TCP 状态；其他用户进程可能无 PID；不采集 DNS/SNI；需实机验证"},
 		}
 	case "linux":
 		return []Capability{
-			{Name: CapabilityProcessEnumerate, State: StateSupported, Reason: "读取 /proc/<pid>/stat 与 exe 链接；不要求 root，单进程不可读时跳过"},
-			{Name: CapabilityFileWatch, State: StateSupported, Reason: "inotify（不可用或队列溢出时降级/存在缺口）；不报告触发 PID"},
-			{Name: CapabilityNetworkSockets, State: StateSupported, Reason: "解析 /proc/net/{tcp,tcp6,udp,udp6}；PID 需同用户 fd 可读，缺权限时精度降级"},
+			{Name: CapabilityProcessEnumerate, State: StateSupported, Reason: "读取 /proc/<pid>/{stat,status,cmdline,exe}：PID/PPID/UID/启动时间/cmdline/argv；不要求 root，单进程不可读时跳过并标 coverage"},
+			{Name: CapabilityFileWatch, State: StateSupported, Reason: "inotify 观察 create/write/remove/rename/attrib/access/open（watch_mode=inotify）；事件不含触发 PID（fanotify 需 CAP_SYS_ADMIN，本批不启用）；监听数与事件速率有上限，溢出记 coverage"},
+			{Name: CapabilityNetworkSockets, State: StateSupported, Reason: "解析 /proc/net/{tcp,tcp6,udp,udp6}，提供 inode/UID/状态；PID 需同用户 fd 可读，缺权限时 PID 留空并标 coverage；不采集 DNS/SNI"},
 		}
 	case "windows":
 		return []Capability{
-			{Name: CapabilityProcessEnumerate, State: StateSupported, Reason: "Toolhelp32Snapshot + QueryFullProcessImageName 最小实现；无权限的进程不含可执行路径，需实机验证"},
-			{Name: CapabilityFileWatch, State: StateSupported, Reason: "ReadDirectoryChangesW 子树通知；目录不可打开时回退轮询；需实机验证"},
-			{Name: CapabilityNetworkSockets, State: StateSupported, Reason: "GetExtendedTcpTable/GetExtendedUdpTable 采样快照；非逐连接审计，需实机验证"},
+			{Name: CapabilityProcessEnumerate, State: StateSupported, Reason: "Toolhelp32Snapshot + PROCESS_QUERY_LIMITED_INFORMATION：QueryFullProcessImageName、NtQueryInformationProcess(ProcessCommandLineInformation)、GetProcessTimes、令牌 SID；受保护进程字段缺失并标 coverage；argv 不解析；需实机验证"},
+			{Name: CapabilityFileWatch, State: StateSupported, Reason: "ReadDirectoryChangesW 子树通知（watch_mode=readdirectorychanges）：观察 create/write/remove/rename，不观察 access/open，不提供触发 PID；目录不可打开时回退 polling；需实机验证"},
+			{Name: CapabilityNetworkSockets, State: StateSupported, Reason: "GetExtendedTcpTable/GetExtendedUdpTable 采样快照：提供 owning PID，不提供 SID、DNS/SNI；非逐连接审计；需实机验证"},
 		}
 	default:
 		return []Capability{
@@ -268,8 +301,9 @@ func (w *pollWatcher) Close() error {
 }
 
 // StartPollingWatcher 是跨平台的最小文件变更观察实现：周期扫描 mtime/size 差异。
-// 它是降级路径（也用于 darwin），不报告触发 PID，可能合并或漏掉两次扫描之间的
-// 瞬时变更。只输出路径哈希、操作与时间，不读取文件内容。
+// 它是降级路径（也用于 darwin），事件标记 watch_mode=polling，不报告触发 PID，
+// 也无法观察 access/open；可能合并或漏掉两次扫描之间的瞬时变更。只输出路径
+// 哈希、操作与时间，不读取文件内容。
 func StartPollingWatcher(ctx context.Context, opts WatchOptions, onChange func(FileEvent)) (Watcher, error) {
 	if onChange == nil {
 		return nil, errors.New("watch: onChange 不能为空")
@@ -315,7 +349,7 @@ func StartPollingWatcher(ctx context.Context, opts WatchOptions, onChange func(F
 		}
 		return nil, errors.New("watch: 没有可观察的根目录")
 	}
-	previous, err := scanTree(roots, excluder)
+	previous, truncated, err := scanTree(roots, excluder)
 	if err != nil {
 		return nil, err
 	}
@@ -323,6 +357,26 @@ func StartPollingWatcher(ctx context.Context, opts WatchOptions, onChange func(F
 	if interval <= 0 {
 		interval = defaultPollInterval
 	}
+	report := func(fields ...FieldCoverage) {
+		if opts.OnCoverage == nil || len(fields) == 0 {
+			return
+		}
+		opts.OnCoverage(CoverageReport{Subject: "file", Fields: fields})
+	}
+	report(
+		FieldCoverage{Path: "file.pid", State: CoverageNotCollected, Reason: "轮询模式不提供触发 PID"},
+		FieldCoverage{Path: "file.access", State: CoverageNotCollected, Reason: "轮询只比较 mtime/size，无法观察读取"},
+		FieldCoverage{Path: "file.open", State: CoverageNotCollected, Reason: "轮询只比较 mtime/size，无法观察打开"},
+		FieldCoverage{Path: "file.watch_mode", State: CoverageObserved, Reason: "polling：可能合并或漏掉瞬时变更，需周期对账"},
+	)
+	reportedTruncated := false
+	limitReport := func() {
+		if truncated && !reportedTruncated {
+			reportedTruncated = true
+			report(FieldCoverage{Path: "file.watch_limit", State: CoverageNotObserved, Reason: fmt.Sprintf("单轮扫描文件数达到上限 %d，超出部分未观察", maxWatchFiles)})
+		}
+	}
+	limitReport()
 	runCtx, cancel := context.WithCancel(ctx)
 	watcher := &pollWatcher{cancel: cancel, done: make(chan struct{})}
 	go func() {
@@ -334,11 +388,13 @@ func StartPollingWatcher(ctx context.Context, opts WatchOptions, onChange func(F
 			case <-runCtx.Done():
 				return
 			case <-ticker.C:
-				current, err := scanTree(roots, excluder)
+				current, currentTruncated, err := scanTree(roots, excluder)
 				if err != nil {
 					// 本轮不可读：保留上一轮快照，避免误报整树删除。
 					continue
 				}
+				truncated = currentTruncated
+				limitReport()
 				emitChanges(previous, current, onChange)
 				previous = current
 			}
@@ -347,8 +403,11 @@ func StartPollingWatcher(ctx context.Context, opts WatchOptions, onChange func(F
 	return watcher, nil
 }
 
-func scanTree(roots []string, excluder *PathExcluder) (map[string]fileStamp, error) {
+// scanTree 返回当前文件快照，并报告是否因为 maxWatchFiles 截断（截断意味着
+// 部分文件不在观察范围内，必须作为 coverage 上报）。
+func scanTree(roots []string, excluder *PathExcluder) (map[string]fileStamp, bool, error) {
 	snapshot := make(map[string]fileStamp, 256)
+	truncated := false
 	var firstErr error
 	for _, root := range roots {
 		rootEntries := make(map[string]fileStamp, 64)
@@ -369,6 +428,7 @@ func scanTree(roots []string, excluder *PathExcluder) (map[string]fileStamp, err
 				return nil
 			}
 			if len(snapshot)+len(rootEntries) >= maxWatchFiles {
+				truncated = true
 				return fs.SkipAll
 			}
 			info, err := entry.Info()
@@ -390,9 +450,9 @@ func scanTree(roots []string, excluder *PathExcluder) (map[string]fileStamp, err
 	}
 	// 任一根目录本轮不可读就放弃整轮，避免把部分快照差异误报为删除。
 	if firstErr != nil {
-		return nil, firstErr
+		return nil, truncated, firstErr
 	}
-	return snapshot, nil
+	return snapshot, truncated, nil
 }
 
 func emitChanges(previous, current map[string]fileStamp, onChange func(FileEvent)) {
@@ -415,11 +475,11 @@ func emitChanges(previous, current map[string]fileStamp, onChange func(FileEvent
 		newStamp, hasNew := current[path]
 		switch {
 		case !hadOld && hasNew:
-			onChange(FileEvent{PathHash: HashPath(path), Operation: FileCreate, ObservedAt: now})
+			onChange(FileEvent{PathHash: HashPath(path), Operation: FileCreate, ObservedAt: now, WatchMode: "polling"})
 		case hadOld && !hasNew:
-			onChange(FileEvent{PathHash: HashPath(path), Operation: FileRemove, ObservedAt: now})
+			onChange(FileEvent{PathHash: HashPath(path), Operation: FileRemove, ObservedAt: now, WatchMode: "polling"})
 		case hadOld && hasNew && (!oldStamp.modTime.Equal(newStamp.modTime) || oldStamp.size != newStamp.size):
-			onChange(FileEvent{PathHash: HashPath(path), Operation: FileWrite, ObservedAt: now})
+			onChange(FileEvent{PathHash: HashPath(path), Operation: FileWrite, ObservedAt: now, WatchMode: "polling"})
 		}
 	}
 }

@@ -15,8 +15,10 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -102,7 +104,23 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		}
 	}
 
-	decision := runtime.Decide(p, normalized, dlp.Matches)
+	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
+	// 内置规则默认 observe；block 只在 Hermes 已验证的同步点 pre_tool_call
+	// 执行，其余事件只记录 would_block。会话型规则需要 session 与 spool 目录；
+	// 缺失时 ruleexec/rulepack 记录覆盖缺口而不是假装检查完成。
+	stateDir := ""
+	if spoolPath != "" {
+		stateDir = filepath.Dir(spoolPath)
+	}
+	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+		Matches:         dlp.Matches,
+		SessionID:       normalized.NativeSessionID,
+		StateDir:        stateDir,
+		RulesUnverified: true,
+		Now:             time.Now(),
+	})
+	decision := rules.Decision
+	coverage = ruleexec.AppendCoverage(coverage, rules.Coverage)
 	// modify 只能基于脱敏后的完整对象；绝不回退到原始 e.ToolInput。
 	scrubbedArgs := scrubbedToolArgs(e, decision, normalized.Fields[toolInputField])
 	emitted := emittedDecision(e, decision, scrubbedArgs)
@@ -129,7 +147,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	if spoolPath != "" {
 		// spool 写入失败不改变决策，也不把 Hook 升级为阻断：审计缺口由 daemon
 		// 的队列/覆盖缺口上报，不能因本地磁盘问题阻断用户操作。
-		if err := recordHookEvents(spoolPath, instanceID, e, normalized, emitted, coverage, p.Version); err == nil {
+		if err := recordHookEvents(spoolPath, instanceID, e, normalized, emitted, rules.Findings, coverage, p.Version); err == nil {
 			// 成功落盘后才记录“已收到首个事件”：安装成功不等于已生效，
 			// pending_restart → supported 依赖这个事实。R19：集成状态是每用户
 			// 文件，与安装、helper 和能力探测共用同一路径；hook 进程按当前用户

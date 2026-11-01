@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/assessment"
+	"github.com/UzJu/Axivow/backend/internal/sandbox"
 )
 
 // AssessmentWorker consumes queued assessment runs and executes the static
@@ -17,6 +18,8 @@ import (
 type AssessmentWorker struct {
 	logger   *slog.Logger
 	store    assessment.WorkerStore
+	models   ModelSnapshot
+	sandbox  sandbox.Evaluator
 	interval time.Duration
 }
 
@@ -64,53 +67,64 @@ func (w *AssessmentWorker) ProcessOne(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
-	finalState, err := w.execute(ctx, run)
-	if err != nil {
-		w.logger.Warn("评估执行失败，标记 failed", "run", run.ID, "error", err)
-		_ = w.store.UpdateRunState(ctx, run.ID, assessment.RunFailed)
-		return true, nil
+	taskCtx, cancel := context.WithTimeout(ctx, 12*time.Minute)
+	defer cancel()
+	if store, ok := w.store.(interface {
+		AssessmentCancelled(context.Context, string, string, int) (bool, error)
+	}); ok {
+		go func() {
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-taskCtx.Done():
+					return
+				case <-ticker.C:
+					cancelled, err := store.AssessmentCancelled(taskCtx, run.OrganizationID, run.ID, run.Attempt)
+					if err != nil || cancelled {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
 	}
-	if err := w.store.UpdateRunState(ctx, run.ID, finalState); err != nil {
-		return true, err
+	findings, finalState, details, err := w.evaluate(taskCtx, run)
+	if err != nil {
+		finalState = assessment.RunFailed
+		details["error"] = "assessment_execution_failed"
+	}
+	// Persist under a fresh bounded context so cancellation/timeout still records
+	// the terminal outcome; stale attempts are fenced by the database.
+	finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer finishCancel()
+	if store, ok := w.store.(AssessmentCompletionStore); ok {
+		if err := store.CompleteAssessment(finishCtx, run, findings, finalState, details); err != nil {
+			return true, err
+		}
+	} else {
+		if err := w.store.InsertFindings(finishCtx, run.ID, findings); err != nil {
+			return true, err
+		}
+		if err := w.store.UpdateRunState(finishCtx, run.ID, finalState); err != nil {
+			return true, err
+		}
 	}
 	w.logger.Info("评估任务完成", "run", run.ID, "state", finalState)
 	return true, nil
 }
 
 func (w *AssessmentWorker) execute(ctx context.Context, run assessment.Run) (assessment.RunState, error) {
-	assetID, contentHash, _, err := w.store.AssetVersionRef(ctx, run.OrganizationID, run.AssetVersionID)
+	findings, state, _, err := w.evaluate(ctx, run)
 	if err != nil {
 		return "", err
-	}
-	archive, err := w.store.SkillArchiveByHash(ctx, run.OrganizationID, contentHash)
-	if errors.Is(err, assessment.ErrNotFound) {
-		// 内容尚未上传：不能判定为安全。
-		return assessment.RunInconclusive, nil
-	}
-	if err != nil {
-		return "", err
-	}
-
-	findings, err := assessment.ScanArchive(contentHash, archive)
-	if err != nil {
-		return "", err
-	}
-	versionID := run.AssetVersionID
-	for i := range findings {
-		findings[i].OrganizationID = run.OrganizationID
-		findings[i].AssessmentRunID = run.ID
-		findings[i].AssetID = assetID
-		findings[i].AssetVersionID = &versionID
 	}
 	if err := w.store.InsertFindings(ctx, run.ID, findings); err != nil {
 		return "", err
 	}
-
-	// 首阶段未配置 AI/沙箱检测：请求了这些检测器时明确 inconclusive。
-	for _, d := range run.Detectors {
-		if d == "ai" || d == "sandbox" {
-			return assessment.RunInconclusive, nil
-		}
-	}
-	return assessment.RunCompleted, nil
+	return state, nil
+}
+func (w *AssessmentWorker) WithSandbox(e sandbox.Evaluator) *AssessmentWorker {
+	w.sandbox = e
+	return w
 }

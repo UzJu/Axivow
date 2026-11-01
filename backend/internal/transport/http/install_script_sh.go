@@ -119,7 +119,10 @@ case "$artifact" in
   *) die "未知制品格式：$artifact" ;;
 esac
 [ -f "$bin" ] || die "制品中未找到二进制"
-install -m 0755 "$bin" "$INSTALL_DIR/axivow-agent"
+# 原子替换：直接覆盖运行中的二进制在 Linux 上会 ETXTBSY；同目录 rename 只替换 inode，
+# 运行中的服务继续使用旧文件直到重启，升级时不会中断或失败。
+install -m 0755 "$bin" "$INSTALL_DIR/.axivow-agent.new"
+mv -f "$INSTALL_DIR/.axivow-agent.new" "$INSTALL_DIR/axivow-agent"
 
 say "==> 准备共享状态目录 $state_dir"
 mkdir -p "$state_dir"
@@ -152,23 +155,28 @@ YAML
 chmod 0755 /etc/axivow
 chmod 0600 /etc/axivow/agent.yaml
 
-CODE="${1:-}"
-if [ -z "$CODE" ]; then
-  printf '\n请粘贴一次性注册码（控制台「端点 → 注册并安装 Agent」生成），输入不回显：\n'
-  if [ -r /dev/tty ]; then
-    old=$(stty -g 2>/dev/null || true); stty -echo 2>/dev/null || true
-    read -r CODE < /dev/tty
-    [ -n "${old:-}" ] && stty "$old" 2>/dev/null || true
-    printf '\n'
-  else
-    read -r CODE
+# 已注册的端点重跑安装脚本只做升级：保留既有令牌，绝不重新注册产生重复端点。
+if [ -s "$identity_dir/agent_token" ] && [ -s "$identity_dir/installation.id" ]; then
+  say "==> 检测到已注册的设备身份，跳过注册（仅升级）"
+else
+  CODE="${1:-}"
+  if [ -z "$CODE" ]; then
+    printf '\n请粘贴一次性注册码（控制台「端点 → 注册并安装 Agent」生成），输入不回显：\n'
+    if [ -r /dev/tty ]; then
+      old=$(stty -g 2>/dev/null || true); stty -echo 2>/dev/null || true
+      read -r CODE < /dev/tty
+      [ -n "${old:-}" ] && stty "$old" 2>/dev/null || true
+      printf '\n'
+    else
+      read -r CODE
+    fi
   fi
-fi
-[ -n "${CODE:-}" ] || die "未提供注册码"
+  [ -n "${CODE:-}" ] || die "未提供注册码"
 
-say "==> 注册设备"
-printf '%%s' "$CODE" | "$INSTALL_DIR/axivow-agent" enroll --config /etc/axivow/agent.yaml
-say "令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。"
+  say "==> 注册设备"
+  printf '%%s' "$CODE" | "$INSTALL_DIR/axivow-agent" enroll --config /etc/axivow/agent.yaml
+  say "令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。"
+fi
 
 say "==> 安装系统服务"
 if [ "$os" = "darwin" ]; then
@@ -192,7 +200,19 @@ PLIST
   agent_log=/var/log/axivow-agent.log
   log_before=$(wc -l < "$agent_log" 2>/dev/null || echo 0)
   launchctl bootout system/com.axivow.agent 2>/dev/null || true
-  launchctl bootstrap system "$plist" || launchctl load -w "$plist"
+  # bootout is asynchronous: retry bootstrap until launchd releases the old job,
+  # otherwise re-installation fails with "Input/output error" and leaves the
+  # previous job (bound to the old binary's signature) in place.
+  tries=0
+  until launchctl bootstrap system "$plist" 2>/dev/null; do
+    tries=$((tries+1))
+    if [ "$tries" -ge 5 ]; then
+      launchctl load -w "$plist" 2>/dev/null || say "警告：无法注册 com.axivow.agent，请检查 $plist 后手动 load。"
+      break
+    fi
+    sleep 1
+  done
+  launchctl print system/com.axivow.agent >/dev/null 2>&1 || say "警告：com.axivow.agent 未处于已注册状态，Agent 可能不会自动启动。"
 else
   unit=/etc/systemd/system/axivow-agent.service
   cat > "$unit" <<UNIT
@@ -239,12 +259,21 @@ install_hook_for_user() {
   # 不能读取机器级共享目录中的 root-only state。
   user_home=$(resolve_user_home "$target_user")
   user_mods_state="$user_home/.axivow/mods-bridge.json"
-  if "$INSTALL_DIR/axivow-agent" install --help 2>&1 | grep -q -e '--mods-state'; then
-    sudo -u "$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg" --mods-state "$user_mods_state"
+  install_rc=0
+  # Go flag 的帮助输出使用单横线（-mods-state）；这里同时接受单/双横线。
+  if "$INSTALL_DIR/axivow-agent" install --help 2>&1 | grep -q -e 'mods-state'; then
+    sudo -u "$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg" --mods-state "$user_mods_state" || install_rc=$?
   else
-    say "当前 CLI 尚未支持 --mods-state；先按普通 Hook 安装，Mods 插件不会启用。"
-    sudo -u "$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg"
+    say "当前 CLI 未提供 --mods-state，使用默认的用户状态路径安装。"
+    sudo -u "$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg" || install_rc=$?
   fi
+  # 未安装的 Codex/OpenClaw 等可选产品会让 install 返回非 0（逐产品错误已打印）；
+  # 只有 Claude Code Hook 确实没有写入 settings.json 时才视为整体失败。
+  if grep -q 'AXIVOW_MANAGED_HOOK=1' "$user_home/.claude/settings.json" 2>/dev/null; then
+    return 0
+  fi
+  [ "$install_rc" -ne 0 ] && return "$install_rc"
+  return 1
 }
 
 install_helper_for_user() {
@@ -254,6 +283,9 @@ install_helper_for_user() {
       agents="$user_home/Library/LaunchAgents"
       plist="$agents/com.axivow.agent.helper.plist"
       mkdir -p "$agents"
+      # The installer runs as root; hand the directory back to the user so they
+      # can manage their own LaunchAgents.
+      chown "$target_user" "$agents"
       cat > "$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

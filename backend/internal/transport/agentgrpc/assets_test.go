@@ -2,6 +2,7 @@ package agentgrpc
 
 import (
 	"context"
+	"sort"
 	"testing"
 	"time"
 
@@ -46,6 +47,16 @@ func (f *fakeAssetStore) TombstoneAbsentObservations(_ context.Context, _, _, pr
 func (f *fakeAssetStore) ObservedScopes(_ context.Context, _, _, product string) ([]string, error) {
 	f.observedProducts = append(f.observedProducts, product)
 	if f.observedScopesByProduct != nil {
+		if product == "" {
+			// The real store drops the product predicate for an empty product,
+			// so it returns the scopes of every product.
+			all := make([]string, 0)
+			for _, scopes := range f.observedScopesByProduct {
+				all = append(all, scopes...)
+			}
+			sort.Strings(all)
+			return all, nil
+		}
 		return append([]string(nil), f.observedScopesByProduct[product]...), nil
 	}
 	return append([]string(nil), f.observedScopes...), nil
@@ -279,6 +290,76 @@ func TestAssetSnapshotProductsDoNotOverwriteEachOther(t *testing.T) {
 	}
 	if got := store.upserts[0].obs.Metadata["agent_product"]; got != "codex" {
 		t.Fatalf("元数据 agent_product = %v，期望 codex", got)
+	}
+}
+
+// A short or malformed source hash must not panic the server; the derived
+// version identity is truncated to at most 12 characters.
+func TestAssetSnapshotDerivesVersionFromSourceHashSafely(t *testing.T) {
+	store := &fakeAssetStore{}
+	srv := NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	snap := &agentv1.AssetSnapshot{
+		Complete: true,
+		Items: []*agentv1.AssetItem{
+			{
+				AssetId: "a1", AssetType: agentv1.AssetType_ASSET_TYPE_SKILL,
+				SourceScope: "user-settings", SourceKey: "skill-short", SourceHash: "x",
+			},
+			{
+				AssetId: "a2", AssetType: agentv1.AssetType_ASSET_TYPE_SKILL,
+				SourceScope: "user-settings", SourceKey: "skill-long",
+				SourceHash: "0123456789abcdef",
+			},
+		},
+	}
+	if err := srv.handleAssetSnapshot(context.Background(), endpointInst(), snap); err != nil {
+		t.Fatalf("handleAssetSnapshot: %v", err)
+	}
+	if len(store.upserts) != 2 {
+		t.Fatalf("upserts = %d，期望 2", len(store.upserts))
+	}
+	if got := store.upserts[0].version.Version; got != "x" {
+		t.Fatalf("短哈希版本 = %q，期望原样保留", got)
+	}
+	if got := store.upserts[1].version.Version; got != "0123456789ab" {
+		t.Fatalf("长哈希版本 = %q，期望截断到 12 字符", got)
+	}
+}
+
+// A complete snapshot that leaves the snapshot-level product empty but carries
+// item-level products must never retire observations of a product it did not
+// report: an empty product query spans every product on the endpoint.
+func TestMixedSnapshotWithoutSnapshotProductKeepsOtherProducts(t *testing.T) {
+	store := &fakeAssetStore{observedScopesByProduct: map[string][]string{
+		"claude-code": {"user-settings"},
+		"codex":       {"codex-config"},
+	}}
+	srv := NewServer(nil, &fakeStatusStore{}, store, nil, nil, nil)
+	snap := &agentv1.AssetSnapshot{
+		Complete: true,
+		Items: []*agentv1.AssetItem{
+			{
+				AssetId: "a1", AssetType: agentv1.AssetType_ASSET_TYPE_SKILL,
+				SourceScope: "user-settings", SourceKey: "skill-1", AgentProduct: "claude-code",
+			},
+			{
+				AssetId: "a2", AssetType: agentv1.AssetType_ASSET_TYPE_SKILL,
+				SourceScope: "codex-config", SourceKey: "skill-2", AgentProduct: "codex",
+			},
+		},
+	}
+	if err := srv.handleAssetSnapshot(context.Background(), endpointInst(), snap); err != nil {
+		t.Fatalf("handleAssetSnapshot: %v", err)
+	}
+	for _, product := range store.observedProducts {
+		if product == "" {
+			t.Fatalf("不应以空产品查询 scope（会命中端点所有产品）: %v", store.observedProducts)
+		}
+	}
+	for _, call := range store.tombstones {
+		if call.product == "" {
+			t.Fatalf("不应以空产品墓碑，调用 = %+v", call)
+		}
 	}
 }
 

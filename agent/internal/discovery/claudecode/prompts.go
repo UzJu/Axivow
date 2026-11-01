@@ -35,6 +35,7 @@ func discoverPrompts(opts Options) ([]inventory.Asset, bool) {
 	}
 
 	complete := true
+	watch := loadFileWatchCoverage(opts.Home)
 	var assets []inventory.Asset
 	for _, s := range sources {
 		a, found, ok := readPromptAsset(s.path, s.scope, s.key, s.name, false)
@@ -42,12 +43,20 @@ func discoverPrompts(opts Options) ([]inventory.Asset, bool) {
 			complete = false
 		}
 		if found {
+			// CLAUDE.md / CLAUDE.local.md 的文内变更只有 FileChanged matcher
+			// 覆盖时才会被 Hook 观察；未覆盖的文件显式标记 not_observed。
+			annotateWatchCoverage(&a, watch)
 			assets = append(assets, a)
 		}
 	}
 
 	legacy, ok := scanLegacyCommands(filepath.Join(opts.Home, ".claude", "commands"), scopedScope("legacy-commands", opts.Home))
 	assets = append(assets, legacy...)
+	if !ok {
+		complete = false
+	}
+	memory, ok := discoverMemory(opts)
+	assets = append(assets, memory...)
 	if !ok {
 		complete = false
 	}

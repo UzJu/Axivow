@@ -81,14 +81,17 @@ func TestValidatePolicyYAMLDetectorlessLegacyPolicy(t *testing.T) {
 	}
 }
 
-func TestValidatePolicyYAMLRejectsObserveNonSyncDeny(t *testing.T) {
+// TestValidatePolicyYAMLModeControlPoints 钉住有效模式的控制点语义：
+// observe 只记录 would_*，可用于任意已注册事件；block 的 deny 必须落在已验证
+// 的同步控制点。
+func TestValidatePolicyYAMLModeControlPoints(t *testing.T) {
 	cases := []struct {
 		name string
 		text string
 	}{
-		{"observe 下非同步点 deny", detectlessPolicyYAML("observe", "PostToolUse")},
-		{"observe 下未限定 products 的 cursor deny", detectlessPolicyYAML("observe", "preToolUse")},
+		{"block 下非同步点 deny", detectlessPolicyYAML("block", "PostToolUse")},
 		{"block 下 cursor 只 Observe 的事件", detectlessPolicyYAML("block", "postToolUse", "cursor")},
+		{"block 下未限定 products 的 cursor deny", detectlessPolicyYAML("block", "preToolUse")},
 		{"未知产品", detectlessPolicyYAML("observe", "preToolUse", "not-a-product")},
 	}
 	for _, tc := range cases {
@@ -98,14 +101,21 @@ func TestValidatePolicyYAMLRejectsObserveNonSyncDeny(t *testing.T) {
 			}
 		})
 	}
-	if err := validatePolicyYAML(detectlessPolicyYAML("observe", "preToolUse", "cursor")); err != nil {
-		t.Fatalf("observe 下显式 scoped 的 cursor 同步点 deny 应被接受: %v", err)
+	for _, text := range []string{
+		detectlessPolicyYAML("observe", "PostToolUse"),
+		detectlessPolicyYAML("observe", "preToolUse"),
+		detectlessPolicyYAML("observe", "preToolUse", "cursor"),
+		detectlessPolicyYAML("block", "preToolUse", "cursor"),
+	} {
+		if err := validatePolicyYAML(text); err != nil {
+			t.Fatalf("合法策略被拒绝: %v\n%s", err, text)
+		}
 	}
 }
 
 func TestRollbackPolicyValidatesTargetRevision(t *testing.T) {
 	legacy := detectlessPolicyYAML("observe", "UserPromptSubmit")
-	invalid := detectlessPolicyYAML("observe", "PostToolUse")
+	invalid := detectlessPolicyYAML("block", "PostToolUse")
 	store := &fakePolicyStore{
 		pol: policy.Policy{ID: "p1", Category: policy.CategoryRuntime},
 		revisions: map[int]policy.Revision{

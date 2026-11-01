@@ -1,0 +1,85 @@
+// 终端列表的平台/状态/版本单元格。信息由图标和色点承载，文字只做补充；
+// 颜色沿用 AIInventory 的墨色/石板色/告警色，不另起一套。
+@ink: #1f2329;
+@slate: #616b76;
+@rule: #e7e9ec;
+@canvas: #f6f7f9;
+@ok: #1f7a4d;
+@gap: #b26a00;
+@danger: #b42318;
+@accent: #3155d9;
+@mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
+
+.endpoint-os {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.endpoint-os-icon {
+  display: inline-flex;
+  font-size: 15px;
+  line-height: 1;
+  color: @slate;
+}
+
+.endpoint-arch {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: @canvas;
+  color: @slate;
+  font-family: @mono;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.endpoint-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: @ink;
+  white-space: nowrap;
+
+  i {
+    width: 7px;
+    height: 7px;
+    flex: none;
+    border-radius: 50%;
+    background: #c0c6cf;
+  }
+
+  &.is-online i {
+    background: @ok;
+    box-shadow: 0 0 0 3px fade(@ok, 12%);
+  }
+
+  &.is-offline i {
+    background: #c0c6cf;
+  }
+
+  &.is-revoked i {
+    background: @danger;
+  }
+
+  &.is-uninstalling i {
+    background: @gap;
+  }
+
+  &.is-upgrading i {
+    background: @accent;
+  }
+}
+
+.endpoint-version {
+  font-family: @mono;
+  font-size: 12px;
+  color: @ink;
+  font-variant-numeric: tabular-nums;
+}
+
+.endpoint-model-total {
+  color: @slate;
+  font-size: 12px;
+  white-space: nowrap;
+}

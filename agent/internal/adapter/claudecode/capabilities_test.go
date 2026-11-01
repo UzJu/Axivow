@@ -108,6 +108,34 @@ func TestCapabilitiesRequireInstalledManagedHooks(t *testing.T) {
 	}
 }
 
+// M1 契约的 5 个同步事件在安装后必须上报 supported + block；只有 PreToolUse
+// 额外支持改写（redact）。
+func TestCapabilitiesAdvertiseM1SynchronousEvents(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	caps := capabilitiesFor(settings, "2.1.0", "", "cli", "")
+	for _, event := range []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest", "ConfigChange", "PostToolBatch"} {
+		capability, ok := capabilityByName(caps, "hook:"+event)
+		if !ok {
+			t.Fatalf("缺少能力 hook:%s", event)
+		}
+		if capability.State != adapter.CapabilitySupported {
+			t.Errorf("hook:%s state = %q，期望 supported", event, capability.State)
+		}
+		actions := strings.Join(capability.Actions, ",")
+		if !strings.Contains(actions, "block") {
+			t.Errorf("hook:%s actions = %v，期望包含 block", event, capability.Actions)
+		}
+		wantRedact := event == "PreToolUse"
+		if strings.Contains(actions, "redact") != wantRedact {
+			t.Errorf("hook:%s actions = %v，redact 期望=%v", event, capability.Actions, wantRedact)
+		}
+	}
+}
+
 func TestCapabilitiesUnsupportedWhenHooksBlocked(t *testing.T) {
 	cases := []struct {
 		name     string

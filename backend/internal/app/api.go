@@ -19,10 +19,16 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/config"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/jobs"
+	"github.com/UzJu/Axivow/backend/internal/modelprovider"
+	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
 	"github.com/UzJu/Axivow/backend/internal/transport/agentgrpc"
 	httptransport "github.com/UzJu/Axivow/backend/internal/transport/http"
 )
+
+// grpcMaxMessageBytes bounds a single Agent gRPC message. It sits well above the
+// Agent's 1 MiB event batch budget so a legitimate batch always fits.
+const grpcMaxMessageBytes = 8 << 20
 
 // bootstrapAdminUsername and bootstrapAdminPassword are the initial
 // credentials seeded only on an empty database. The password is forced to
@@ -37,6 +43,9 @@ const (
 func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if cfg.DLP.CaptureOriginal && !cfg.GRPCTLS.Enabled {
+		logger.Warn("dlp.capture_original 已开启，但 Agent gRPC 未启用 TLS：原文样本可能以明文经过网络，生产环境应启用 grpc_tls")
 	}
 
 	pgCfg := postgres.Config{
@@ -75,7 +84,13 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		logger.Info("已生成并持久化策略签名密钥", "key", cfg.PolicySigning.KeyPath)
 	}
 
+	modelManager, err := modelprovider.NewManager(cfg.ModelsPath, cfg.Models)
+	if err != nil {
+		return fmt.Errorf("初始化模型配置失败: %w", err)
+	}
 	handler := httptransport.NewRouter(httptransport.Options{
+		SandboxConfigured:          cfg.Sandbox.URL != "",
+		ModelManager:               modelManager.WithLedger(store),
 		Logger:                     logger,
 		Identity:                   store,
 		Inventory:                  store,
@@ -98,6 +113,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		LoginFailureWindow: cfg.Auth.LoginFailureWindow.D(),
 		LoginLockDuration:  cfg.Auth.LoginLockDuration.D(),
 		TLSEnabled:         cfg.Session.CookiesSecure,
+		CaptureOriginal:    cfg.DLP.CaptureOriginal,
 	})
 
 	// Single HTTP listener: management API, agent enrollment and Skill upload
@@ -116,8 +132,14 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		agentgrpc.WithCommandTTL(cfg.Agent.CommandTTL.D()),
 		agentgrpc.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()))
 	grpcOpts := []grpc.ServerOption{
-		grpc.UnaryInterceptor(control.UnaryInterceptor),
-		grpc.StreamInterceptor(control.StreamInterceptor),
+		// 先恢复 panic，再做认证：任何 handler 的崩溃都只结束这一条流，
+		// 不能带走整个 Backend 进程。
+		grpc.ChainUnaryInterceptor(agentgrpc.RecoveryUnaryInterceptor(logger), control.UnaryInterceptor),
+		grpc.ChainStreamInterceptor(agentgrpc.RecoveryStreamInterceptor(logger), control.StreamInterceptor),
+		// gRPC 默认只接收 4 MiB。超限批次会被拒绝，而未被 ACK 的批次会随
+		// 重连无限重发，表现为端点永久无法上报。上限在这里显式声明。
+		grpc.MaxRecvMsgSize(grpcMaxMessageBytes),
+		grpc.MaxSendMsgSize(grpcMaxMessageBytes),
 	}
 	if cfg.GRPCTLS.Enabled {
 		cert, err := tls.LoadX509KeyPair(cfg.GRPCTLS.CertPath, cfg.GRPCTLS.KeyPath)
@@ -285,7 +307,18 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		return err
 	}
 	defer store.Close()
-	worker := jobs.NewAssessmentWorker(logger, store, 3*time.Second)
+	models, err := modelprovider.NewManager(cfg.ModelsPath, cfg.Models)
+	if err != nil {
+		return err
+	}
+	worker := jobs.NewAssessmentWorker(logger, store, 3*time.Second).WithModels(models.WithLedger(store).Current)
+	if cfg.Sandbox.URL != "" {
+		runner, err := sandbox.NewClient(cfg.Sandbox)
+		if err != nil {
+			return err
+		}
+		worker.WithSandbox(runner)
+	}
 	return worker.Run(ctx)
 }
 

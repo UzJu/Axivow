@@ -96,20 +96,32 @@ func TestCodexSynchronousEvents(t *testing.T) {
 	}
 }
 
-func TestClaudeCodeCatalogUnchanged(t *testing.T) {
-	// Task 2 只把目录按产品泛化，不改变 Claude Code 的已发布事件与同步点。
-	if got := synchronousEvents(t, "claude-code"); len(got) != 2 || got[0] != "PreToolUse" || got[1] != "UserPromptSubmit" {
-		t.Fatalf("Claude Code 同步控制点应保持 PreToolUse/UserPromptSubmit，得到 %v", got)
+func TestClaudeCodeSynchronousEvents(t *testing.T) {
+	// M1 契约把 PermissionRequest、ConfigChange、PostToolBatch 纳入同步阻断；
+	// 只阻断，不改写。PostToolUse 等观察事件不是同步控制点。
+	want := []string{"ConfigChange", "PermissionRequest", "PostToolBatch", "PreToolUse", "UserPromptSubmit"}
+	got := synchronousEvents(t, "claude-code")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Claude Code 同步控制点应为 %v，得到 %v", want, got)
 	}
-	for _, name := range []string{"PostToolUse", "PermissionRequest", "SessionEnd"} {
+	for _, name := range []string{"PostToolUse", "PostToolUseFailure", "SessionEnd"} {
 		if synchronousEventForProduct("claude-code", name) {
 			t.Errorf("Claude Code 事件 %s 不是已验证的同步控制点", name)
 		}
 	}
-	for _, name := range []string{"PreToolUse", "PermissionRequest", "PostToolUse", "SessionStart"} {
+	for _, name := range []string{"PreToolUse", "PermissionRequest", "PostToolUse", "SessionStart", "ConfigChange", "PostToolBatch"} {
 		if !knownEventForAnyProduct(name) {
 			t.Errorf("Claude Code 事件 %s 应可被策略引用", name)
 		}
+	}
+	if !IsSynchronousEvent("claude-code", "PermissionRequest") {
+		t.Fatal("IsSynchronousEvent 应报告 Claude Code PermissionRequest 为同步点")
+	}
+	if IsSynchronousEvent("claude-code", "PostToolUse") {
+		t.Fatal("IsSynchronousEvent 不得把 PostToolUse 报为同步点")
+	}
+	if IsSynchronousEvent("unknown-product", "PreToolUse") {
+		t.Fatal("IsSynchronousEvent 不得把未知产品报为同步点")
 	}
 }
 
@@ -256,13 +268,13 @@ func TestSynchronousScopeTieBreak(t *testing.T) {
 		t.Fatal("PreToolUse 在所有已注册产品上都是同步点，未限定 products 时应允许")
 	}
 	if synchronousEventForScope("PermissionRequest", nil) {
-		t.Fatal("PermissionRequest 只在 Codex 上是同步点，未限定 products 时应拒绝")
+		t.Fatal("PermissionRequest 仍被异步产品声明（如 WorkBuddy），未限定 products 时应拒绝")
 	}
 	if !synchronousEventForScope("PermissionRequest", []string{"codex"}) {
 		t.Fatal("显式限定 products: [codex] 时应允许 PermissionRequest")
 	}
-	if synchronousEventForScope("PermissionRequest", []string{"claude-code"}) {
-		t.Fatal("Claude Code 的 PermissionRequest 不是同步点")
+	if !synchronousEventForScope("PermissionRequest", []string{"claude-code"}) {
+		t.Fatal("M1 契约把 Claude Code 的 PermissionRequest 纳入同步点，显式 scope 时应允许")
 	}
 	if synchronousEventForScope("", nil) || synchronousEventForScope("", []string{"codex"}) {
 		t.Fatal("空事件名不得被视为同步控制点")

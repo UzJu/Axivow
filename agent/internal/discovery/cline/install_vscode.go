@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -64,7 +65,7 @@ func scanVSCodeExtensions(env *environment, variant vscodeVariant, dir string) (
 	}
 
 	complete := true
-	if data, err := os.ReadFile(filepath.Join(dir, "extensions.json")); err == nil {
+	if data, err := fsread.ReadFile(filepath.Join(dir, "extensions.json")); err == nil {
 		entry, parseErr := findExtensionEntry(data)
 		switch {
 		case parseErr != nil:

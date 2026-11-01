@@ -18,9 +18,15 @@ import (
 )
 
 // synchronousEvents are the events where Axivow can block synchronously.
+// M1 契约（docs/superpowers/plans/security/08-runtime-m1-contract.md §2）把
+// PermissionRequest、ConfigChange、PostToolBatch 纳入同步阻断点；只阻断，
+// 不改写（改写仍只有 PreToolUse 的 updatedInput）。
 var synchronousEvents = map[string]bool{
-	"UserPromptSubmit": true,
-	"PreToolUse":       true,
+	"UserPromptSubmit":  true,
+	"PreToolUse":        true,
+	"PermissionRequest": true,
+	"ConfigChange":      true,
+	"PostToolBatch":     true,
 }
 
 // versionPattern extracts a semver-ish version from `claude --version`.
@@ -61,8 +67,12 @@ func ClaudeInstanceID(home string) string {
 
 // DetectVersion probes the installed Claude Code version with a short timeout.
 // A missing binary or timeout returns ("", reason) rather than a guessed value.
-func DetectVersion() (string, string) {
-	binary := resolveClaudeBinary()
+// DetectVersion reports the Claude Code version installed for home. The
+// machine service runs as root/LocalSystem, so resolving against the process
+// account would miss per-user installs; home must be the user whose
+// integrations are being reported.
+func DetectVersion(home string) (string, string) {
+	binary := resolveClaudeBinary(home)
 	if binary == "" {
 		return "", "未找到 claude 可执行文件（PATH 或常见安装位置）"
 	}
@@ -87,11 +97,13 @@ func claudeCommand(path string, args ...string) *exec.Cmd {
 	return claudeCommandContext(context.Background(), path, args...)
 }
 
-// resolveClaudeBinary returns the launcher for the current user. The search
-// order and the Windows .cmd/.bat handling live in binary.go so discovery uses
-// exactly the same rules.
-func resolveClaudeBinary() string {
-	home, _ := os.UserHomeDir()
+// resolveClaudeBinary returns the launcher for the given user home (empty uses
+// the current user). The search order and the Windows .cmd/.bat handling live
+// in binary.go so discovery uses exactly the same rules.
+func resolveClaudeBinary(home string) string {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
 	path, err := ResolveBinary(home, exec.LookPath)
 	if err != nil {
 		return ""
@@ -104,10 +116,10 @@ func resolveClaudeBinary() string {
 // currently installed; Block is only advertised for validated synchronous
 // control points.
 func Capabilities(home string) []adapter.Capability {
-	version, versionReason := DetectVersion()
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
+	version, versionReason := DetectVersion(home)
 	return capabilitiesFor(SettingsPath(home), version, versionReason, runtime.DetectSurface(), filepath.Join(home, ".axivow"))
 }
 

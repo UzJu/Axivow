@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -43,7 +44,7 @@ func discoverMCP(opts Options) ([]inventory.Asset, bool) {
 }
 
 func parseMCP(path, scope, keyPrefix string) ([]inventory.Asset, bool) {
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, true

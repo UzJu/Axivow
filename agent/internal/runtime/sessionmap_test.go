@@ -347,3 +347,38 @@ func TestRecordSessionPIDNegativeCacheExpires(t *testing.T) {
 		t.Fatalf("解析成功后应清除 last_resolve_failed_at: %v", rec.LastResolveFailedAt)
 	}
 }
+
+func TestListSessionPIDsSkipsInvalidRecords(t *testing.T) {
+	fakeProcessEnumeration(t, nil)
+	dir := t.TempDir()
+	spool := filepath.Join(dir, "events.jsonl")
+	for _, session := range []string{"sess-a", "sess-b"} {
+		if err := RecordSessionPID(spool, session, ProductClaudeCode, 7000, PIDKindClient); err != nil {
+			t.Fatalf("RecordSessionPID(%s): %v", session, err)
+		}
+	}
+	sessions := filepath.Join(dir, "sessions")
+	if err := os.WriteFile(filepath.Join(sessions, "broken.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessions, "empty.json"), []byte(`{"session_id":""}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	records := ListSessionPIDs(dir)
+	if len(records) != 2 {
+		t.Fatalf("ListSessionPIDs 返回 %d 条，期望 2 条: %+v", len(records), records)
+	}
+	ids := map[string]bool{}
+	for _, rec := range records {
+		ids[rec.SessionID] = true
+		if rec.PID != 7000 || rec.EffectivePIDKind() != PIDKindClient {
+			t.Errorf("session 记录异常: %+v", rec)
+		}
+	}
+	if !ids["sess-a"] || !ids["sess-b"] {
+		t.Errorf("缺失会话记录: %+v", ids)
+	}
+	if got := ListSessionPIDs(t.TempDir()); len(got) != 0 {
+		t.Errorf("没有 sessions 目录时应返回空列表: %+v", got)
+	}
+}
