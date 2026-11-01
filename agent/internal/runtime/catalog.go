@@ -293,34 +293,28 @@ func synchronousEventForScope(event string, products []string) bool {
 	return false
 }
 
-// synchronousEventForAllProducts requires the event to be a validated
-// synchronous control point for every registered product that exposes it.
-// A policy without scope.products applies to all products, so a
-// product-specific control point must name its products explicitly instead of
-// relying on this fallback. Products whose catalog does not contain the event
-// can never emit it and therefore cannot weaken the deny safety check; a
-// product that does expose the event but did not verify it as synchronous
-// still rejects the policy. 返回 false 表示没有任何产品暴露该事件。
-//
-// R11：只按“暴露该事件的已注册产品”判定，新增产品使用不重叠的事件名时
-// 不会让既有产品间的未限定策略失效。
+// synchronousEventForAllProducts 判定未限定 scope.products 的策略能否使用该事件
+// 作为同步控制点。规则：只看暴露了该事件的产品；这些产品必须全部把事件标记为
+// 同步点（暴露但未验证为同步 → 拒绝），且至少有两个产品共同声明，否则该事件
+// 实际只属于单一产品，必须显式写 scope.products。这样新增事件集合不相交的产品
+// 不会破坏既有共享策略，也不会让产品专属控制点被无 scope 策略误用。
 func synchronousEventForAllProducts(name string) bool {
 	if name == "" {
 		return false
 	}
 	catalogMu.RLock()
 	defer catalogMu.RUnlock()
-	exposed := false
+	declaring := 0
 	for _, catalog := range catalogs {
 		if !catalog.events[name] {
 			continue
 		}
-		exposed = true
+		declaring++
 		if !catalog.synchronous[name] {
 			return false
 		}
 	}
-	return exposed
+	return declaring >= 2
 }
 
 func redactableEventForScope(event string, products []string) bool {
@@ -338,10 +332,9 @@ func redactableEventForScope(event string, products []string) bool {
 	return false
 }
 
-// redactableEventForAllProducts requires the event to be rewriteable for every
-// registered product that exposes it。与同步判定对称：未限定 products 的策略
-// 适用于所有产品，产品专属的可改写控制点必须显式写 products；不暴露该事件的
-// 产品不会收到它，不参与判定。返回 false 表示没有任何产品暴露该事件。
+// redactableEventForAllProducts 与同步判定对称：只看暴露了该事件的产品；这些
+// 产品必须全部可改写（暴露但未验证可改写 → 拒绝），且至少有两个产品共同声明，
+// 否则该事件实际只属于单一产品，必须显式写 scope.products。
 func redactableEventForAllProducts(name string) bool {
 	if name == "" {
 		return false
@@ -352,17 +345,17 @@ func redactableEventForAllProducts(name string) bool {
 		// 没有任何产品声明可改写事件时，未限定 products 的改写策略无法成立。
 		return false
 	}
-	exposed := false
+	declaring := 0
 	for product, catalog := range catalogs {
 		if !catalog.events[name] {
 			continue
 		}
-		exposed = true
+		declaring++
 		if !redactable[product][name] {
 			return false
 		}
 	}
-	return exposed
+	return declaring >= 2
 }
 
 // policyAppliesToProduct 执行 spec.scope.products：空表示适用于所有产品；

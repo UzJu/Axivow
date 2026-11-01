@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"fmt"
 	"reflect"
 	"sort"
 	"strings"
@@ -197,7 +198,8 @@ func TestWorkBuddyRedactableOnlyPreToolUse(t *testing.T) {
 }
 
 func TestSynchronousScopeTieBreak(t *testing.T) {
-	// 空 products 要求事件在所有暴露该事件的已注册产品上都是同步点（R11）。
+	// 空 products 要求事件在所有声明该事件的产品上都是同步点，且至少两个产品
+	// 共同声明。
 	if !synchronousEventForScope("PreToolUse", nil) {
 		t.Fatal("PreToolUse 在所有已注册产品上都是同步点，未限定 products 时应允许")
 	}
@@ -395,13 +397,11 @@ func TestHermesOnlyPreToolCallRedactable(t *testing.T) {
 	}
 }
 
-func TestKiloScopeUsesExposingProductRule(t *testing.T) {
-	// R11：未限定 products 的策略只要求在“暴露该事件的已注册产品”上验证为
-	// 同步/可改写。Kilo 专属事件只由 Kilo 暴露，因此无 scope 时也可作为同步
-	// 控制点；显式 products: [kilocode] 行为一致。其他产品不暴露该事件，不得
-	// 把它当成自己的控制点。
-	if !synchronousEventForScope("tool.execute.before", nil) {
-		t.Fatal("tool.execute.before 只由 Kilo 暴露且已验证同步，无 scope 应允许")
+func TestKiloScopeRequiresExplicitProducts(t *testing.T) {
+	// Kilo 专属事件必须显式写 scope.products: [kilocode]；无 scope 策略不得把
+	// 只被单一产品声明的事件当成所有产品共享控制点。
+	if synchronousEventForScope("tool.execute.before", nil) {
+		t.Fatal("tool.execute.before 只由 Kilo 声明，无 scope 不得作为同步控制点")
 	}
 	if !synchronousEventForScope("tool.execute.before", []string{"kilocode"}) {
 		t.Fatal("显式 products: [kilocode] 时 tool.execute.before 应可阻断")
@@ -409,8 +409,8 @@ func TestKiloScopeUsesExposingProductRule(t *testing.T) {
 	if synchronousEventForScope("tool.execute.before", []string{"codex"}) {
 		t.Fatal("Codex 不暴露 tool.execute.before，不得作为其同步控制点")
 	}
-	if !redactableEventForScope("tool.execute.after", nil) {
-		t.Fatal("tool.execute.after 只由 Kilo 暴露且已验证可改写，无 scope 应允许")
+	if redactableEventForScope("tool.execute.after", nil) {
+		t.Fatal("tool.execute.after 只由 Kilo 声明，无 scope 不得被改写")
 	}
 	if !redactableEventForScope("tool.execute.after", []string{"kilocode"}) {
 		t.Fatal("显式 products: [kilocode] 时 tool.execute.after 应可改写")
@@ -420,9 +420,9 @@ func TestKiloScopeUsesExposingProductRule(t *testing.T) {
 	}
 }
 
-func TestAllProductsScopeExposedRule(t *testing.T) {
-	// R11：用唯一事件名和临时注册产品钉住“暴露该事件的已注册产品全部已验证”
-	// 的判定，避免污染其他用例；没有任何产品暴露时返回 false。
+func TestAllProductsScopeThreshold(t *testing.T) {
+	// 用唯一事件名和临时注册产品钉住“至少两个产品共同声明”的阈值，避免污染
+	// 其他用例；没有任何产品暴露时同样返回 false。
 	const (
 		soloSync     = "axivow.test.scope.solo.sync"
 		soloRedact   = "axivow.test.scope.solo.redact"
@@ -449,14 +449,14 @@ func TestAllProductsScopeExposedRule(t *testing.T) {
 		t.Fatal("没有产品暴露的事件不得被无 scope 改写策略使用")
 	}
 
-	// 仅一个产品声明且已验证：无 scope 允许；显式 scope 同样允许。
+	// 仅一个产品声明：无 scope 必须拒绝，显式 scope 允许。
 	RegisterProductEvents(productA, []string{soloSync, soloRedact}, []string{soloSync})
 	RegisterProductRedactable(productA, soloRedact)
-	if !synchronousEventForScope(soloSync, nil) {
-		t.Fatal("单一暴露产品已验证同步时，无 scope 应允许")
+	if synchronousEventForScope(soloSync, nil) {
+		t.Fatal("单一产品声明的同步事件不得被无 scope 策略使用")
 	}
-	if !redactableEventForScope(soloRedact, nil) {
-		t.Fatal("单一暴露产品已验证可改写时，无 scope 应允许")
+	if redactableEventForScope(soloRedact, nil) {
+		t.Fatal("单一产品声明的可改写事件不得被无 scope 策略使用")
 	}
 	if !synchronousEventForScope(soloSync, []string{productA}) {
 		t.Fatal("显式 scope 应允许单一产品同步事件")
@@ -576,9 +576,9 @@ spec:
 }
 
 func TestHermesDoesNotWeakenSharedSyncScope(t *testing.T) {
-	// Hermes 使用自己的小写事件名，不暴露 PreToolUse/UserPromptSubmit。未限定
-	// products 的策略按“实际暴露该事件的产品”判定，因此既有共享策略仍可解析，
-	// 而 Hermes 没有验证过的事件也不会被误当作同步点。
+	// Hermes 使用自己的小写事件名，不暴露 PreToolUse/UserPromptSubmit，因此
+	// 既有 Claude/Codex 共享的无 scope 同步点与可改写点仍然成立；Hermes 没有
+	// 验证过的事件也不会被误当作同步点。
 	if !synchronousEventForScope("PreToolUse", nil) {
 		t.Fatal("Hermes 不暴露 PreToolUse，不应让共享的同步点失效")
 	}
@@ -588,11 +588,69 @@ func TestHermesDoesNotWeakenSharedSyncScope(t *testing.T) {
 	if !redactableEventForScope("PreToolUse", nil) {
 		t.Fatal("Hermes 不暴露 PreToolUse，不应让共享的可改写点失效")
 	}
-	if !synchronousEventForScope("pre_tool_call", nil) {
-		t.Fatal("Hermes 专属同步点 pre_tool_call 应可用")
+	// pre_tool_call 只由 Hermes 声明：无 scope 必须拒绝，显式 scope 才允许。
+	if synchronousEventForScope("pre_tool_call", nil) {
+		t.Fatal("Hermes 专属同步点 pre_tool_call 不得被无 scope 策略使用")
 	}
-	if synchronousEventForScope("post_tool_call", nil) {
+	if !synchronousEventForScope("pre_tool_call", []string{"hermes"}) {
+		t.Fatal("显式 products: [hermes] 时 pre_tool_call 应可阻断")
+	}
+	if synchronousEventForScope("post_tool_call", nil) || synchronousEventForScope("post_tool_call", []string{"hermes"}) {
 		t.Fatal("Hermes 只观察事件 post_tool_call 不得作为 deny 点")
+	}
+}
+
+// TestHermesPolicyRequiresExplicitProducts 验证策略解析层与 catalog 一致：
+// 未限定 scope.products 的 Hermes 同步点 deny 被拒绝，显式 scope.products:
+// ["hermes"] 被接受；只 Observe 的 post_tool_call 即使限定 scope 也被拒绝。
+func TestHermesPolicyRequiresExplicitProducts(t *testing.T) {
+	const policyTemplate = `apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: hermes-scope-test
+spec:
+  mode: block
+%s
+  rules:
+    - id: deny-hermes-event
+      priority: 1
+      when:
+        event: %s
+      then:
+        action: deny
+`
+	hermesScope := "  scope:\n    products: [\"hermes\"]"
+	cases := []struct {
+		name    string
+		scope   string
+		event   string
+		wantErr bool
+	}{
+		{"未写 scope.products 的 Hermes 同步点 deny 被拒绝", "", "pre_tool_call", true},
+		{"显式 scope.products 允许 Hermes 同步点 deny", hermesScope, "pre_tool_call", false},
+		{"显式 scope.products 但事件只 Observe 时拒绝", hermesScope, "post_tool_call", true},
+		{"显式 products 指向其他产品时不认可 Hermes 事件", "  scope:\n    products: [\"codex\"]", "pre_tool_call", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := fmt.Sprintf(policyTemplate, tc.scope, tc.event)
+			p, err := ParsePolicyYAML([]byte(doc), "rev-hermes-scope")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("应拒绝该策略，得到规则 %+v", p.Rules)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("应接受该策略: %v", err)
+			}
+			if len(p.Rules) != 1 || p.Rules[0].Event != tc.event || p.Rules[0].Action != ActionDeny {
+				t.Fatalf("解析后的规则不符合预期: %+v", p.Rules)
+			}
+			if len(p.Products) != 1 || p.Products[0] != "hermes" {
+				t.Fatalf("scope.products 应为 [hermes]，得到 %v", p.Products)
+			}
+		})
 	}
 }
 
