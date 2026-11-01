@@ -363,6 +363,7 @@ export default function SessionTraceWorkspace({ trace, capabilities }: Props) {
         node={selected}
         sessionId={session.id}
         onClose={() => setSelected(null)}
+        inline
       />
     </Flex>
   );

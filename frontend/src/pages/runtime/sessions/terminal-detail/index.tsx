@@ -377,15 +377,17 @@ export default function TerminalSessionsPage() {
               <div className="session-list">
                 {sessionGroups.map(({ user, agents }) => (
                   <section key={user.osUserId} className="session-list__user">
-                    <header className="session-list__user-head">
-                      <span>用户 {user.osUserId}</span>
-                      <span>{user.sessionCount} 会话</span>
-                    </header>
+                    {sessionGroups.length > 1 ? (
+                      <header className="session-list__user-head">
+                        <span>用户 {user.osUserId}</span>
+                        <span>{user.sessionCount} 会话</span>
+                      </header>
+                    ) : null}
                     {agents.map(({ agent, sessions: agentSessions }) => {
                       const expanded = expandedAgents.has(agent.key);
                       const visibleSessions = expanded
                         ? agentSessions
-                        : agentSessions.slice(0, 12);
+                        : agentSessions.slice(0, 8);
                       return (
                         <div key={agent.key} className="session-list__agent">
                           <div className="session-list__agent-head">
@@ -393,11 +395,29 @@ export default function TerminalSessionsPage() {
                             <span title={agent.instanceId}>
                               {agent.surface || '未知入口'}
                             </span>
-                            <span className="session-list__agent-count">
-                              {agentSessions.length === agent.sessionCount
-                                ? `${agent.sessionCount} 会话`
-                                : `${agentSessions.length} / ${agent.sessionCount}`}
-                            </span>
+                            {agentSessions.length > 8 ? (
+                              <button
+                                type="button"
+                                className="session-list__toggle"
+                                aria-expanded={expanded}
+                                onClick={() =>
+                                  setExpandedAgents((previous) => {
+                                    const next = new Set(previous);
+                                    if (expanded) next.delete(agent.key);
+                                    else next.add(agent.key);
+                                    return next;
+                                  })
+                                }
+                              >
+                                {expanded
+                                  ? '收起'
+                                  : `${agentSessions.length} 会话`}
+                              </button>
+                            ) : (
+                              <span className="session-list__agent-count">
+                                {agentSessions.length} 会话
+                              </span>
+                            )}
                           </div>
                           <div className="session-list__items">
                             {visibleSessions.map((session) => {
@@ -437,24 +457,6 @@ export default function TerminalSessionsPage() {
                               );
                             })}
                           </div>
-                          {agentSessions.length > 12 ? (
-                            <button
-                              type="button"
-                              className="session-list__more"
-                              onClick={() =>
-                                setExpandedAgents((previous) => {
-                                  const next = new Set(previous);
-                                  if (expanded) next.delete(agent.key);
-                                  else next.add(agent.key);
-                                  return next;
-                                })
-                              }
-                            >
-                              {expanded
-                                ? '收起'
-                                : `显示全部 ${agentSessions.length} 个会话`}
-                            </button>
-                          ) : null}
                         </div>
                       );
                     })}

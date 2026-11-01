@@ -4,9 +4,10 @@ const NODE_WIDTH = 200;
 const NODE_HEIGHT = 52;
 const SIBLING_GAP = 12;
 const ROOT_GAP = 28;
-const RANK_GAP = 70;
+const MAX_COLUMNS = 4;
 
 type Block = {
+  width: number;
   height: number;
   positions: Map<string, { x: number; y: number }>;
 };
@@ -60,49 +61,72 @@ export function layoutGraph(
     return parseTime(left.data.startedAt) - parseTime(right.data.startedAt);
   });
 
-  const build = (node: GraphNode, depth: number, seen: Set<string>): Block => {
+  const build = (node: GraphNode, seen: Set<string>): Block => {
     if (seen.has(node.id)) {
       return {
+        width: NODE_WIDTH,
         height: NODE_HEIGHT,
-        positions: new Map([
-          [node.id, { x: depth * (NODE_WIDTH + RANK_GAP), y: 0 }],
-        ]),
+        positions: new Map([[node.id, { x: 0, y: 0 }]]),
       };
     }
     seen.add(node.id);
 
-    const childBlocks: Array<{ block: Block; y: number }> = [];
-    let cursor = 0;
-    for (const child of children.get(node.id) ?? []) {
-      const block = build(child, depth + 1, seen);
-      childBlocks.push({ block, y: cursor });
-      cursor += block.height + SIBLING_GAP;
+    const childBlocks = (children.get(node.id) ?? []).map((child) =>
+      build(child, seen),
+    );
+    const columns =
+      childBlocks.length <= 1
+        ? 1
+        : Math.min(MAX_COLUMNS, Math.ceil(Math.sqrt(childBlocks.length * 1.2)));
+
+    const rows: Block[][] = [];
+    for (let index = 0; index < childBlocks.length; index += columns) {
+      rows.push(childBlocks.slice(index, index + columns));
     }
-    const childrenHeight = childBlocks.length > 0 ? cursor - SIBLING_GAP : 0;
-    const height = Math.max(NODE_HEIGHT, childrenHeight);
-    const topOffset = (height - childrenHeight) / 2;
+    const rowWidths = rows.map(
+      (row) =>
+        row.reduce((sum, block) => sum + block.width, 0) +
+        (row.length - 1) * SIBLING_GAP,
+    );
+    const contentWidth = Math.max(NODE_WIDTH, ...rowWidths, 0);
 
     const positions = new Map<string, { x: number; y: number }>();
-    for (const { block, y } of childBlocks) {
-      for (const [id, position] of block.positions) {
-        positions.set(id, {
-          x: position.x,
-          y: position.y + y + topOffset,
-        });
+    let cursor = NODE_HEIGHT + SIBLING_GAP;
+    for (const row of rows) {
+      const rowWidth =
+        row.reduce((sum, block) => sum + block.width, 0) +
+        (row.length - 1) * SIBLING_GAP;
+      let x = (contentWidth - rowWidth) / 2;
+      let rowHeight = 0;
+      for (const block of row) {
+        for (const [id, position] of block.positions) {
+          positions.set(id, { x: position.x + x, y: position.y + cursor });
+        }
+        x += block.width + SIBLING_GAP;
+        rowHeight = Math.max(rowHeight, block.height);
       }
+      cursor += rowHeight + SIBLING_GAP;
     }
+
+    const height = childBlocks.length > 0 ? cursor - SIBLING_GAP : NODE_HEIGHT;
+    const firstRowWidth = rowWidths[0] ?? contentWidth;
+    const parentX =
+      childBlocks.length > 0
+        ? (contentWidth - firstRowWidth) / 2 +
+          (childBlocks[0].width - NODE_WIDTH) / 2
+        : 0;
     positions.set(node.id, {
-      x: depth * (NODE_WIDTH + RANK_GAP),
-      y: (height - NODE_HEIGHT) / 2,
+      x: parentX,
+      y: 0,
     });
     seen.delete(node.id);
-    return { height, positions };
+    return { width: contentWidth, height, positions };
   };
 
   const positions = new Map<string, { x: number; y: number }>();
   let y = 0;
   for (const root of roots) {
-    const block = build(root, 0, new Set());
+    const block = build(root, new Set());
     for (const [id, position] of block.positions) {
       positions.set(id, { x: position.x, y: position.y + y });
     }

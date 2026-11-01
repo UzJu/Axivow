@@ -15,8 +15,6 @@ import { aggregateToolSpans } from './aggregate';
 /** 内部探针事件前缀：不进入节点，也不计入未知事件。 */
 const INTERNAL_EVENT_PREFIX = 'Axivow';
 
-const DERIVED_EDGE_LABEL = '按时间归属';
-
 /** 点事件归属父节点时的类型优先级：tool > subagent > turn > session。 */
 const PARENT_PRIORITY: Partial<Record<TraceNodeKind, number>> = {
   tool: 4,
@@ -290,8 +288,8 @@ function viewSpans(
 }
 
 /**
- * Turn options for progressive disclosure: the overview graph only renders
- * Session/Turn nodes, so each turn must be selectable to inspect its tools.
+ * Turn options for optional navigation. The default graph is complete; this
+ * selector only narrows it when an operator wants to study one turn.
  */
 export function turnOptions(trace: SessionTrace) {
   const spans = sortedSpans(trace.spans ?? []);
@@ -326,14 +324,11 @@ export function buildGraph(
   const product = trace.session?.agent_product ?? '';
   const allSpans = sortedSpans(trace.spans ?? []);
   const spanIndex = buildSpanIndex(allSpans);
-  // Small sessions stay fully expanded; large ones open at interval level so
-  // hundreds of tool nodes do not collapse the canvas into an unreadable strip.
-  const overview = !options.focus && allSpans.length > 40;
+  // The default graph is complete. A focus only narrows the canvas when the
+  // operator explicitly picks one turn; nothing is collapsed automatically.
   const spans = options.focus
     ? viewSpans(allSpans, spanIndex, options.focus)
-    : overview
-      ? viewSpans(allSpans, spanIndex)
-      : allSpans;
+    : allSpans;
   const spanIds = new Set(spans.map((span) => span.span_id));
 
   const nodes: GraphNode[] = [];
@@ -414,9 +409,9 @@ export function buildGraph(
       continue;
     }
     points += 1;
-    if (overview || options.points === false) {
-      // Point volume is reported on its parent instead of rendering one node
-      // per event family; the event tab still lists every raw record.
+    if (options.points === false) {
+      // Explicitly turning points off reports their volume on the parent; the
+      // event tab still lists every raw record.
       pointCounts.set(
         parent.span_id,
         (pointCounts.get(parent.span_id) ?? 0) + 1,
@@ -485,7 +480,6 @@ export function buildGraph(
       source: group.parent.span_id,
       target: nodeId,
       type: 'derived',
-      label: count > 1 ? undefined : DERIVED_EDGE_LABEL,
     });
   }
 

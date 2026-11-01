@@ -423,7 +423,6 @@ describe('buildGraph — fixture A: Claude Code session', () => {
     expect(pointNode?.parentId).toBe('tool1');
     const edge = findEdge(result.edges, 'tool1', 'evt:e4', 'derived');
     expect(edge).toBeDefined();
-    expect(edge?.label).toBe('按时间归属');
     // 不应挂到 turn 或 session 上。
     expect(findEdge(result.edges, 't1', 'evt:e4')).toBeUndefined();
     expect(findEdge(result.edges, 's1', 'evt:e4')).toBeUndefined();
@@ -613,20 +612,19 @@ describe('layoutGraph', () => {
     );
   });
 
-  it('keeps parent ranks and sibling order for readable edges', () => {
+  it('places parents above children and keeps sibling order', () => {
     const graph = buildGraph(claudeTrace());
     const laidOut = layoutGraph(graph.nodes, graph.edges);
     const session = laidOut.find((node) => node.id === 's1');
     const turn = laidOut.find((node) => node.id === 't1');
     const tool = laidOut.find((node) => node.id === 'tool1');
-    expect(session?.position.x).toBeLessThan(turn?.position.x ?? 0);
-    expect(turn?.position.x).toBeLessThan(tool?.position.x ?? 0);
-    expect(session?.position.y).toBeDefined();
+    expect(session?.position.y).toBeLessThan(turn?.position.y ?? 0);
+    expect(turn?.position.y).toBeLessThan(tool?.position.y ?? 0);
   });
 });
 
 describe('large sessions', () => {
-  it('opens at interval level and expands one turn on demand', () => {
+  it('keeps the complete chain and offers an explicit focused view', () => {
     const spans: TraceSpan[] = [
       {
         span_id: 's',
@@ -669,10 +667,9 @@ describe('large sessions', () => {
       policy_decisions: [],
     };
 
-    // 1002 spans would collapse into a vertical strip in one canvas; the
-    // default view keeps only Session/Turn and reports their child count.
+    // The default graph is complete; aggregation and turn focus are opt-in.
     const graph = buildGraph(trace);
-    expect(graph.nodes).toHaveLength(2);
+    expect(graph.nodes).toHaveLength(1002);
     expect(graph.stats.spans).toBe(1002);
     expect(findNode(graph.nodes, 't')?.data.attributes.child_count).toBe(1000);
 

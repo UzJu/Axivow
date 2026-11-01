@@ -4,7 +4,6 @@ import {
   Controls,
   type Edge,
   type EdgeTypes,
-  MiniMap,
   type Node,
   ReactFlow,
   SmoothStepEdge,
@@ -32,7 +31,7 @@ type Props = {
   onSelect: (node: GraphNode | null) => void;
 };
 
-const OVERVIEW = 'overview';
+const ALL_NODES = 'all';
 
 const EDGE_TYPES = {
   hierarchy: SmoothStepEdge,
@@ -40,34 +39,51 @@ const EDGE_TYPES = {
   aggregate: SmoothStepEdge,
 } satisfies EdgeTypes;
 
-function FitOnGraphChange({ signature }: { signature: string }) {
+function FitOnGraphChange({
+  signature,
+  fit,
+  anchor,
+}: {
+  signature: string;
+  fit: boolean;
+  anchor: { x: number; y: number };
+}) {
   const flow = useReactFlow();
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void flow.fitView({ padding: 0.05 });
+      if (fit) {
+        void flow.fitView({ padding: 0.05 });
+      } else {
+        const zoom = 0.9;
+        void flow.setViewport({
+          x: 40 - anchor.x * zoom,
+          y: 40 - anchor.y * zoom,
+          zoom,
+        });
+      }
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [flow, signature]);
+  }, [anchor.x, anchor.y, fit, flow, signature]);
   return null;
 }
 
 export default function TraceCanvas({ trace, onSelect }: Props) {
-  // Large sessions (hundreds of tool calls) are unreadable when every call is
-  // its own node; aggregate by default and let the operator expand on demand.
-  const [aggregate, setAggregate] = useState(true);
-  const [showPoints, setShowPoints] = useState(false);
-  const [focus, setFocus] = useState(OVERVIEW);
+  // The complete chain is shown by default. Aggregation and point hiding are
+  // opt-in controls; they never decide the default view for the operator.
+  const [aggregate, setAggregate] = useState(false);
+  const [showPoints, setShowPoints] = useState(true);
+  const [focus, setFocus] = useState(ALL_NODES);
   const turns = useMemo(() => turnOptions(trace), [trace]);
 
   useEffect(() => {
-    setFocus(OVERVIEW);
+    setFocus(ALL_NODES);
   }, [trace.session?.id]);
 
   const built = useMemo(
     () =>
       buildGraph(trace, {
         aggregate,
-        focus: focus === OVERVIEW ? undefined : focus,
+        focus: focus === ALL_NODES ? undefined : focus,
         points: showPoints,
       }),
     [trace, aggregate, focus, showPoints],
@@ -100,6 +116,8 @@ export default function TraceCanvas({ trace, onSelect }: Props) {
   const viewSpanCount = built.nodes.filter(
     (node) => node.type !== 'event',
   ).length;
+  const anchor = layouted.find((node) => node.type === 'session')?.position ??
+    layouted[0]?.position ?? { x: 0, y: 0 };
 
   return (
     <div className="trace-canvas">
@@ -113,8 +131,8 @@ export default function TraceCanvas({ trace, onSelect }: Props) {
             style={{ minWidth: 240 }}
             options={[
               {
-                value: OVERVIEW,
-                label: `会话概览 · ${turns.length} 个 Turn`,
+                value: ALL_NODES,
+                label: `完整链路 · ${built.stats.spans} 个区间 · ${built.stats.points} 条事件`,
               },
               ...turns.map((turn) => ({
                 value: turn.id,
@@ -126,7 +144,7 @@ export default function TraceCanvas({ trace, onSelect }: Props) {
           />
           <Space size={6}>
             <Switch checked={aggregate} onChange={setAggregate} size="small" />
-            <Typography.Text type="secondary">聚合重复工具调用</Typography.Text>
+            <Typography.Text type="secondary">聚合同名工具调用</Typography.Text>
           </Space>
           <Space size={6}>
             <Switch
@@ -137,20 +155,20 @@ export default function TraceCanvas({ trace, onSelect }: Props) {
             <Typography.Text type="secondary">显示原始点事件</Typography.Text>
           </Space>
           <Typography.Text type="secondary">
-            当前视图 {viewSpanCount} 个区间 · {built.stats.points} 个点事件
-            {focus === OVERVIEW ? ` · 全量 ${built.stats.spans} 个区间` : ''}
+            {focus === ALL_NODES
+              ? `完整链路 ${built.stats.spans} 个区间 · ${built.stats.points} 条事件`
+              : `当前 Turn ${viewSpanCount} 个区间 · ${built.stats.points} 条事件`}
             {built.stats.collapsed
-              ? ` · 已折叠 ${built.stats.collapsed} 个`
+              ? ` · 已聚合 ${built.stats.collapsed} 个工具节点`
               : ''}
           </Typography.Text>
         </Space>
       </div>
-      {focus === OVERVIEW &&
-      turns.length > 0 &&
-      (turns.length > 1 || built.stats.spans > 40) ? (
+      {focus === ALL_NODES && built.nodes.length > 40 ? (
         <Typography.Text type="secondary">
-          概览只展示 Session 与 Turn；选择上方 Turn
-          查看其工具、子代理与策略区间。
+          完整链路共 {built.nodes.length}{' '}
+          个节点，按父子层级和时间排序；可滚动或缩放查看，选择上方 Turn
+          仅用于聚焦。
         </Typography.Text>
       ) : null}
       {built.unknownEvents.length ? (
@@ -185,7 +203,7 @@ export default function TraceCanvas({ trace, onSelect }: Props) {
       ) : (
         <div
           className="trace-canvas__flow"
-          style={{ height: 'clamp(420px, 58vh, 680px)' }}
+          style={{ height: 'clamp(480px, 64vh, 760px)' }}
         >
           <ReactFlow
             key={`${focus}:${aggregate}:${showPoints}`}
@@ -197,20 +215,20 @@ export default function TraceCanvas({ trace, onSelect }: Props) {
             onEdgesChange={onEdgesChange}
             onNodeClick={(_, node) => onSelect(nodeById.get(node.id) ?? null)}
             onPaneClick={() => onSelect(null)}
-            fitView
+            fitView={focus !== ALL_NODES}
             fitViewOptions={{ padding: 0.04 }}
-            onInit={(instance) => {
-              requestAnimationFrame(() => instance.fitView({ padding: 0.04 }));
-            }}
-            minZoom={0.15}
+            minZoom={0.03}
             maxZoom={1.8}
+            panOnScroll
+            zoomOnScroll={false}
             proOptions={{ hideAttribution: true }}
           >
             <Background gap={18} size={1} />
             <Controls showInteractive={false} />
-            <MiniMap pannable zoomable />
             <FitOnGraphChange
               signature={`${focus}:${aggregate}:${showPoints}:${nodes.length}`}
+              fit={focus !== ALL_NODES}
+              anchor={anchor}
             />
           </ReactFlow>
         </div>
