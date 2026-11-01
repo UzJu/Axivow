@@ -20,7 +20,8 @@ func WindowsQuote(s string) string {
 }
 
 // PowerShellQuote 用单引号包裹 s，供 PowerShell 解析。PowerShell 单引号
-// 字符串不做变量展开，内部的单引号用连续两个单引号转义。
+// 字符串不做变量展开，内部的单引号用连续两个单引号转义；空格与非 ASCII
+// 字符原样保留。
 func PowerShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }

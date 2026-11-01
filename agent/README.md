@@ -11,4 +11,4 @@
 
 Go 依赖从仓库根目录 `go.mod` 管理，工具链固定为 Go 1.26.10。跨进程协议使用根目录 `api/` 定义的版本化契约；Agent 不得导入 `backend/internal/`。
 
-目前入口和 adapter 注册模型为基础脚手架：运行 `go run ./agent/cmd/axivow-agent --version` 可查看版本；在仓库根目录运行 `go run ./agent/cmd/axivow-agent --config configs/agent.yaml` 可验证 YAML 配置、启动与信号退出。Claude Code adapter 尚未安装 Hook/Mods，也没有采集事件。Axivow Agent 配置禁止环境变量注入。
+目前入口和 adapter 注册模型以可运行脚手架为基础：运行 `go run ./agent/cmd/axivow-agent --version` 可查看版本；在仓库根目录运行 `go run ./agent/cmd/axivow-agent --config configs/agent.yaml` 可验证 YAML 配置、启动与信号退出。内置 adapter 为 Claude Code、Codex 与 Cline：前两者分别接入 Settings/Mods Hook 与 `hooks.json` command handler；Cline 接入 VS Code 系扩展的文件式 Hook，adapter 生命周期为 `preview`。Cline 的 Hook 安装、运行时事件记录与逐项能力上报可用；JetBrains/Desktop 是否执行文件式 Hook 未实机确认，能力表标 `unknown`，不宣称支持。Axivow Agent 配置禁止环境变量注入。

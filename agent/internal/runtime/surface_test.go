@@ -97,6 +97,18 @@ func TestDetectSurfaceForCursor(t *testing.T) {
 	}
 }
 
+func TestClineSurfaceUnknown(t *testing.T) {
+	// Cline 表面由 payload 契约推断（契约 §8.1），环境变量不能冒充已验证表面。
+	clearSurfaceEnv(t)
+	for _, term := range []string{"", "vscode", "Apple_Terminal"} {
+		t.Setenv("TERM_PROGRAM", term)
+		t.Setenv("CLAUDE_CODE_ENTRYPOINT", "claude-vscode")
+		if got := DetectSurfaceFor("cline"); got != "unknown" {
+			t.Fatalf("DetectSurfaceFor(cline) 应返回 unknown，TERM_PROGRAM=%q 时得到 %q", term, got)
+		}
+	}
+}
+
 func TestDetectSurfaceForUnknownProduct(t *testing.T) {
 	clearSurfaceEnv(t)
 	t.Setenv("TERM_PROGRAM", "vscode")

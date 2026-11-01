@@ -34,6 +34,11 @@ func DetectSurfaceFor(product string) string {
 		return detectQoderSurface()
 	case "hermes":
 		return detectHermesSurface()
+	case "cline":
+		// Cline 的运行表面由 payload 契约推断（扩展事件 → vs-code，SDK 事件 →
+		// cli），adapter 在 normalize 中覆盖；这里本身不做进程嗅探，
+		// 也不假设 VS Code 系扩展的表面对其他发行形态成立（契约 §8.1）。
+		return "unknown"
 	default:
 		return "unknown"
 	}

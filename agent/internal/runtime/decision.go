@@ -36,7 +36,9 @@ func emissionStatus(product string, a Action) string {
 	switch product {
 	case "claude-code":
 		return "enforced"
-	case "codex":
+	case "codex", "cline":
+		// Codex 与 Cline 都不回执 hook 决策是否生效，只能表达“已写出”；
+		// Cline 文件式 hook 无法改写，实际只会走到 deny 分支（契约 §5.4）。
 		if a == ActionDeny {
 			return "emitted_deny"
 		}

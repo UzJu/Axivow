@@ -151,6 +151,17 @@ var hermesKnownFieldNames = []string{
 	"changed_paths", "cwd",
 }
 
+// clineKnownFieldNames 是 Cline adapter normalize 实际会产生的字段，
+// 契约见 docs/architecture/cline-adapter-hooks.md §4.3。hookName、taskId、
+// userId 映射为原生事件名/会话 ID 或身份证据，attachments 当前恒为空，
+// 都不进入字段表。
+var clineKnownFieldNames = []string{
+	"prompt", "tool_name", "tool_input", "tool_response", "success",
+	"execution_time_ms", "workspace_roots", "cline_version",
+	"model_provider", "model_slug", "task_ulid", "initial_task",
+	"completion_status", "task_result", "event_timestamp",
+}
+
 // KnownFieldNamesFor 返回产品 adapter 实际会暴露的字段清单（副本）。
 // 未知产品返回 nil：无法确认该产品的字段集合时，不生成 observed/not_observed
 // 覆盖声明，避免把未检查的字段伪装成已检查。
@@ -172,6 +183,8 @@ func KnownFieldNamesFor(product string) []string {
 		return append([]string(nil), workbuddyKnownFieldNames...)
 	case "hermes":
 		return append([]string(nil), hermesKnownFieldNames...)
+	case "cline":
+		return append([]string(nil), clineKnownFieldNames...)
 	default:
 		return nil
 	}

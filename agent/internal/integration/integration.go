@@ -76,6 +76,15 @@ type InstallOptions struct {
 	// Hooks carries shell-hook install settings (for example Hermes
 	// integrations.hermes); ignored by products without shell hooks.
 	Hooks HookSettings
+	// InstallScope selects a product install location where the product supports
+	// more than one (Cline: global or workspace). Empty selects the adapter
+	// default.
+	InstallScope string
+	// WorkspaceRoots are absolute project roots for workspace-scoped installs.
+	WorkspaceRoots []string
+	// ManageHooksEnabled lets an adapter enable the product's own hook switch
+	// when the user disabled it. Adapters record and restore the original value.
+	ManageHooksEnabled bool
 }
 
 // UninstallOptions mirrors InstallOptions for removal.
@@ -246,6 +255,7 @@ func DefaultAdapters() *Registry {
 		// Built-in adapters cannot fail to register; ignore the impossible error.
 		_ = r.Register(NewClaudeCode())
 		_ = r.Register(NewCodex())
+		_ = r.Register(NewCline())
 		_ = r.Register(NewCursor())
 		_ = r.Register(NewKiloCode())
 		_ = r.Register(NewOpenClaw())

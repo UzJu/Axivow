@@ -26,7 +26,10 @@ func TestPowerShellQuote(t *testing.T) {
 	}{
 		{`C:\Program Files\Axivow\agent.exe`, `'C:\Program Files\Axivow\agent.exe'`},
 		{`C:\it's Agent\agent.exe`, `'C:\it''s Agent\agent.exe'`},
+		{`C:\Users\O'Brien\agent.exe`, `'C:\Users\O''Brien\agent.exe'`},
 		{`C:\a''b\agent.exe`, `'C:\a''''b\agent.exe'`},
+		{`D:\用户\Axivow\agent.exe`, `'D:\用户\Axivow\agent.exe'`},
+		{`C:\odd"name\agent.exe`, `'C:\odd"name\agent.exe'`},
 		{"", `''`},
 	}
 	for _, tc := range tests {
