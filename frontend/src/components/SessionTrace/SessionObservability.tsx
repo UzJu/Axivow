@@ -72,6 +72,7 @@ export default function SessionObservability({
   // Other active sessions on the same terminal/user are context only. There is
   // no native causal link across agent products.
   useEffect(() => {
+    // biome-ignore lint/complexity/useOptionalChain: the explicit guard narrows trace for the body.
     if (!trace || trace.session.status !== 'active') {
       setConcurrent([]);
       return;
