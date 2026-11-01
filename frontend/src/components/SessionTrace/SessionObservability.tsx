@@ -4,10 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   getSessionTrace,
   listRuntimeEndpoints,
-  listRuntimeSessions,
   openSessionStream,
   type RuntimeEndpoint,
-  type RuntimeSession,
   type SessionTrace,
 } from '@/services/axivow/runtime';
 import SessionTraceWorkspace from './SessionTraceWorkspace';
@@ -23,7 +21,6 @@ export default function SessionObservability({
 }: Props) {
   const [trace, setTrace] = useState<SessionTrace | null>(null);
   const [endpoints, setEndpoints] = useState<RuntimeEndpoint[]>([]);
-  const [concurrent, setConcurrent] = useState<RuntimeSession[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -69,40 +66,6 @@ export default function SessionObservability({
     };
   }, [sessionId, trace?.session.status, load]);
 
-  // Other active sessions on the same terminal/user are context only. There is
-  // no native causal link across agent products.
-  useEffect(() => {
-    // biome-ignore lint/complexity/useOptionalChain: the explicit guard narrows trace for the body.
-    if (!trace || trace.session.status !== 'active') {
-      setConcurrent([]);
-      return;
-    }
-    let cancelled = false;
-    listRuntimeSessions({
-      endpoint_id: trace.session.endpoint_id,
-      os_user_id: trace.session.os_user_id,
-      status: 'active',
-      limit: 50,
-    })
-      .then((page) => {
-        if (cancelled) return;
-        setConcurrent(
-          (page.items ?? []).filter((item) => item.id !== trace.session.id),
-        );
-      })
-      .catch(() => {
-        if (!cancelled) setConcurrent([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    trace?.session.id,
-    trace?.session.status,
-    trace?.session.endpoint_id,
-    trace?.session.os_user_id,
-  ]);
-
   const endpoint = useMemo(
     () =>
       trace
@@ -144,15 +107,6 @@ export default function SessionObservability({
         <Typography.Text strong>会话</Typography.Text>
         <Typography.Text code>{trace.session.id}</Typography.Text>
       </Space>
-      {concurrent.length ? (
-        <Alert
-          type="info"
-          showIcon
-          title={`同一终端/用户下另有 ${concurrent.length} 个会话同时活跃（${[
-            ...new Set(concurrent.map((item) => item.agent_product)),
-          ].join(' / ')}）。跨产品不建立因果边，仅作时间重叠提示。`}
-        />
-      ) : null}
       <SessionTraceWorkspace
         trace={trace}
         endpoint={endpoint}

@@ -112,14 +112,15 @@ func (s *server) handleGetSessionTrace(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"session":          sess,
-		"runs":             runs,
-		"spans":            spans,
-		"events":           events,
-		"event_total":      eventTotal,
-		"events_truncated": truncated,
-		"policy_decisions": decisions,
-		"trace_profiles":   profiles,
+		"session":             sess,
+		"runs":                runs,
+		"spans":               spans,
+		"events":              events,
+		"event_total":         eventTotal,
+		"events_truncated":    truncated,
+		"policy_decisions":    decisions,
+		"trace_profiles":      profiles,
+		"interval_profile_id": runtime.IntervalProfileID(profiles, events),
 	})
 }
 

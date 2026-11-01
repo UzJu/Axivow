@@ -176,5 +176,8 @@ describe('fromApiSessionTree', () => {
     expect(tree.terminals[0].users[0].agents[0].riskCount).toBe(2);
     expect(tree.terminals[0].users[0].agents[0].version).toBe('2.1.3');
     expect(tree.terminals[0].users[0].agents[0].sessions).toHaveLength(1);
+    expect(
+      tree.terminals.find((item) => item.endpointId === 'ep2'),
+    ).toMatchObject({ hostname: 'win-dev', sessionCount: 0, users: [] });
   });
 });

@@ -228,11 +228,10 @@ export default function AssetsPage() {
         rowKey="id"
         dataSource={visible}
         pagination={{ pageSize: 10, hideOnSinglePage: true }}
-        scroll={{ x: 1160 }}
         columns={[
           {
             title: 'AI 产品',
-            width: 230,
+            width: 240,
             render: (_, p) => (
               <Space orientation="vertical" size={4}>
                 <AgentIdentity product={p.id} />
@@ -254,7 +253,7 @@ export default function AssetsPage() {
           },
           {
             title: '终端',
-            width: 220,
+            width: 200,
             render: (_, p) => (
               <Space orientation="vertical" size={4}>
                 <Typography.Text strong>
@@ -294,7 +293,7 @@ export default function AssetsPage() {
           },
           {
             title: '模型地址',
-            width: 190,
+            width: 170,
             render: (_, p) => {
               const status = modelAddressStatus(p.assets);
               if (!status.total) {
@@ -302,7 +301,7 @@ export default function AssetsPage() {
               }
               return (
                 <Space size={6} wrap>
-                  {status.nonOfficial > 0 && (
+                  {status.relay > 0 && (
                     <span className="inventory-signal is-gap">
                       <i />
                       需关注
@@ -315,7 +314,7 @@ export default function AssetsPage() {
           },
           {
             title: '覆盖',
-            width: 140,
+            width: 130,
             render: (_, p) => <CoveragePill count={p.coverage.length} />,
           },
           {

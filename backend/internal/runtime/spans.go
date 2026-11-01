@@ -66,13 +66,14 @@ func BuildSpans(sessionID string, events []StoredEvent, decisions []Decision) []
 // 仍未闭合的 Span 是运行中（active/resumed）还是未完成。
 func BuildSpansFor(profiles []TraceProfile, status SessionStatus, sessionID string, events []StoredEvent, decisions []Decision) []Span {
 	b := &spanBuilder{
-		sessionID: sessionID,
-		profiles:  profiles,
-		status:    status,
-		spans:     make([]Span, 0, len(events)+len(decisions)),
-		session:   -1,
-		turn:      -1,
-		byEventID: make(map[string]int),
+		sessionID:        sessionID,
+		profiles:         profiles,
+		primaryProfileID: IntervalProfileID(profiles, events),
+		status:           status,
+		spans:            make([]Span, 0, len(events)+len(decisions)),
+		session:          -1,
+		turn:             -1,
+		byEventID:        make(map[string]int),
 	}
 
 	evs := append([]StoredEvent(nil), events...)
@@ -105,16 +106,17 @@ func BuildSpansFor(profiles []TraceProfile, status SessionStatus, sessionID stri
 }
 
 type spanBuilder struct {
-	sessionID string
-	profiles  []TraceProfile
-	status    SessionStatus
-	spans     []Span
-	session   int // 当前开放 session Span 下标，-1 表示无
-	turn      int // 当前开放 turn Span 下标，-1 表示无
-	tools     []int
-	subagents []openSubagent
-	lastAt    time.Time
-	byEventID map[string]int // 起始 event_id -> span 下标，仅事件 Span
+	sessionID        string
+	profiles         []TraceProfile
+	primaryProfileID string
+	status           SessionStatus
+	spans            []Span
+	session          int // 当前开放 session Span 下标，-1 表示无
+	turn             int // 当前开放 turn Span 下标，-1 表示无
+	tools            []int
+	subagents        []openSubagent
+	lastAt           time.Time
+	byEventID        map[string]int // 起始 event_id -> span 下标，仅事件 Span
 }
 
 // openSubagent 记录一个尚未闭合的子代理区间。agentID 是该产品原生 agent_id；
@@ -173,9 +175,19 @@ func (b *spanBuilder) closeAt(idx int, at time.Time, status string, fallback boo
 // 未知事件、point 事件与 decision 事件不生成 Span。
 func (b *spanBuilder) observe(e StoredEvent) {
 	b.lastAt = e.ObservedAt
-	_, event, ok := LookupEvent(b.profiles, e.NativeEventName)
+	profile, event, ok := LookupEvent(b.profiles, e.NativeEventName)
 	if !ok {
 		return
+	}
+	// A session may contain several event families (Claude Hooks + Mods). Only
+	// the dominant family may open/close intervals; the others stay points and
+	// are rendered alongside the graph instead of creating a second tree.
+	if profile.ID != b.primaryProfileID {
+		switch event.Role {
+		case RoleSessionStart, RoleSessionEnd, RoleTurnStart, RoleTurnEnd,
+			RoleToolStart, RoleToolEnd, RoleSubagentStart, RoleSubagentEnd:
+			return
+		}
 	}
 	switch event.Role {
 	case RoleSessionStart:

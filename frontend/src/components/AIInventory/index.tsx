@@ -349,12 +349,12 @@ export function AgentGroupCard({
       {modelStatus.total > 0 && (
         <span className="inventory-plate-meta">
           模型端点 {modelStatus.total}
-          {modelStatus.nonOfficial > 0 && (
+          {modelStatus.relay > 0 && (
             <>
               {' · '}
               <span className="inventory-signal is-gap">
                 <i />
-                非官方 {modelStatus.nonOfficial}
+                第三方中转 {modelStatus.relay}
               </span>
             </>
           )}
@@ -438,12 +438,8 @@ export function InventoryStats({
         {modelStatus.total > 0 && (
           <Metric label="模型端点" value={modelStatus.total} />
         )}
-        {modelStatus.nonOfficial > 0 && (
-          <Metric
-            label="非官方模型"
-            value={modelStatus.nonOfficial}
-            tone="warning"
-          />
+        {modelStatus.relay > 0 && (
+          <Metric label="第三方中转" value={modelStatus.relay} tone="warning" />
         )}
         {typeof unattributed === 'number' && unattributed > 0 && (
           <Metric label="未归属" value={unattributed} />
@@ -490,12 +486,11 @@ export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
       rowKey={(a) => `${a.asset_id}:${a.source_scope}:${a.source_key}`}
       dataSource={assets}
       pagination={{ pageSize: 10, showSizeChanger: true }}
-      scroll={{ x: 960 }}
       locale={{ emptyText: '无覆盖缺口' }}
       columns={[
         {
           title: 'AI 产品',
-          width: 140,
+          width: 120,
           render: (_, a) => <ProductTag product={productOf(a)} />,
         },
         {
@@ -507,7 +502,7 @@ export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
         {
           title: '名称',
           dataIndex: 'name',
-          width: 220,
+          width: 200,
           ellipsis: true,
           render: (_, a) => <AssetName asset={a} />,
         },
@@ -524,13 +519,13 @@ export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
         {
           title: '来源',
           dataIndex: 'source_scope',
-          width: 140,
+          width: 120,
           render: (value) => <span title={value}>{scopeLabel(value)}</span>,
         },
         {
           title: '路径',
           dataIndex: 'source_path',
-          width: 220,
+          width: 200,
           ellipsis: true,
           render: (value) => (
             <span className="inventory-mono" title={value}>
@@ -540,7 +535,7 @@ export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
         },
         {
           title: '原因',
-          width: 220,
+          width: 200,
           render: (_, a) => coverageReason(a),
         },
       ]}
@@ -767,7 +762,6 @@ export function ComponentTable({
           rowKey={(a) => `${a.asset_id}:${a.source_scope}:${a.source_key}`}
           dataSource={filtered}
           pagination={{ pageSize: 8, showSizeChanger: true }}
-          scroll={{ x: showProduct ? 920 : 760 }}
           columns={[
             ...(showProduct
               ? [
@@ -1041,10 +1035,10 @@ export function EndpointInventoryView({
               <b>{modelStatus.total}</b> 个模型端点
             </span>
           )}
-          {modelStatus.nonOfficial > 0 && (
+          {modelStatus.relay > 0 && (
             <span className="inventory-signal is-gap">
               <i />
-              非官方模型 {modelStatus.nonOfficial}
+              第三方中转 {modelStatus.relay}
             </span>
           )}
           <span>

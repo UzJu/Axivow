@@ -228,40 +228,64 @@ export function fromApiSessionTree(
   const endpointById = new Map(
     endpoints.map((endpoint) => [endpoint.id, endpoint]),
   );
-  return {
-    terminals: api.endpoints.map((terminal) => ({
-      endpointId: terminal.endpoint_id,
-      hostname: terminal.hostname || '未知终端',
-      status: terminal.status || 'unknown',
-      sessionCount: terminal.session_count,
-      activeCount: terminal.active_count,
-      riskCount: terminal.risk_count ?? 0,
-      blockedCount: terminal.blocked_count ?? 0,
-      coverageGapCount: terminal.coverage_gap_count ?? 0,
-      users: terminal.users.map((user) => ({
-        osUserId: user.os_user_id || 'unknown-user',
-        sessionCount: user.session_count,
-        activeCount: user.active_count,
-        agents: user.agents.map((agent) => {
-          const capability = capabilityFor(
-            endpointById.get(terminal.endpoint_id),
-            agent.agent_product,
-          );
-          return {
-            key: `${agent.agent_product}::${agent.agent_instance_id}`,
-            product: agent.agent_product,
-            instanceId: agent.agent_instance_id,
-            version: capability?.product_version,
-            surface: capability?.surface,
-            sessions: agent.sessions ?? [],
-            sessionCount: agent.session_count,
-            activeCount: agent.active_count,
-            riskCount: agent.risk_count ?? 0,
-            blockedCount: agent.blocked_count ?? 0,
-          };
-        }),
-      })),
+  const terminals = api.endpoints.map((terminal) => ({
+    endpointId: terminal.endpoint_id,
+    hostname:
+      terminal.hostname ||
+      endpointById.get(terminal.endpoint_id)?.hostname ||
+      '未知终端',
+    status:
+      terminal.status ||
+      endpointById.get(terminal.endpoint_id)?.status ||
+      'unknown',
+    sessionCount: terminal.session_count,
+    activeCount: terminal.active_count,
+    riskCount: terminal.risk_count ?? 0,
+    blockedCount: terminal.blocked_count ?? 0,
+    coverageGapCount: terminal.coverage_gap_count ?? 0,
+    users: terminal.users.map((user) => ({
+      osUserId: user.os_user_id || 'unknown-user',
+      sessionCount: user.session_count,
+      activeCount: user.active_count,
+      agents: user.agents.map((agent) => {
+        const capability = capabilityFor(
+          endpointById.get(terminal.endpoint_id),
+          agent.agent_product,
+        );
+        return {
+          key: `${agent.agent_product}::${agent.agent_instance_id}`,
+          product: agent.agent_product,
+          instanceId: agent.agent_instance_id,
+          version: capability?.product_version,
+          surface: capability?.surface,
+          sessions: agent.sessions ?? [],
+          sessionCount: agent.session_count,
+          activeCount: agent.active_count,
+          riskCount: agent.risk_count ?? 0,
+          blockedCount: agent.blocked_count ?? 0,
+        };
+      }),
     })),
+  }));
+  const seen = new Set(terminals.map((terminal) => terminal.endpointId));
+  // A terminal with no observed sessions is still a terminal the operator
+  // needs to see; include it rather than letting the session tree hide it.
+  for (const endpoint of endpoints) {
+    if (seen.has(endpoint.id)) continue;
+    terminals.push({
+      endpointId: endpoint.id,
+      hostname: endpoint.hostname || '未知终端',
+      status: endpoint.status || 'unknown',
+      sessionCount: 0,
+      activeCount: 0,
+      riskCount: 0,
+      blockedCount: 0,
+      coverageGapCount: 0,
+      users: [],
+    });
+  }
+  return {
+    terminals,
     totalSessions: api.total_sessions,
     activeSessions: api.active_sessions,
     riskCount: api.risk_count ?? 0,
