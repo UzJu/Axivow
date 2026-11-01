@@ -17,10 +17,10 @@ build-worker:
 	go build -o $(BIN_DIR)/axivow-worker ./backend/cmd/axivow-worker
 
 frontend-install:
-	cd frontend && pnpm install
+	cd frontend && npm ci --no-audit --no-fund
 
 frontend-build:
-	cd frontend && pnpm build
+	cd frontend && npm run build
 
 test:
 	go test ./...

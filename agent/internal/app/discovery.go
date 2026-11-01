@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/config"
@@ -18,6 +19,12 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/transport"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
+
+// projectScanMu allows at most one filesystem project scan at a time. A walk
+// can block inside a protected or slow directory even after its deadline, so a
+// timed-out scan keeps the lock until it returns and later runs skip instead of
+// leaking another blocked goroutine.
+var projectScanMu sync.Mutex
 
 // discoveryLoop scans every registered product and uploads snapshots.
 func (a *App) discoveryLoop(ctx context.Context, client *transport.Client) {
@@ -235,7 +242,7 @@ func (a *App) discoveryWorkspaces(homes []string) []string {
 	if a.config.Discovery.ProjectScanDepth != nil {
 		depth = *a.config.Discovery.ProjectScanDepth
 	}
-	scanned := discovery.ScanProjectWorkspaces(roots, discovery.ProjectScanOptions{
+	scanned := a.scanProjectWorkspaces(roots, discovery.ProjectScanOptions{
 		Depth:   depth,
 		MaxDirs: a.config.Discovery.ProjectScanMaxDirs,
 		Timeout: 10 * time.Second,
@@ -258,6 +265,35 @@ func (a *App) discoveryWorkspaces(homes []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// scanProjectWorkspaces runs the bounded filesystem walk without letting a
+// blocked directory syscall stall product discovery. A timed-out walk keeps the
+// mutex until it returns, so later ticks skip rather than spawning more scans.
+func (a *App) scanProjectWorkspaces(roots []string, opts discovery.ProjectScanOptions) []string {
+	if opts.Depth <= 0 || len(roots) == 0 {
+		return nil
+	}
+	if !projectScanMu.TryLock() {
+		a.logger.Warn("项目工作区扫描仍在进行，跳过本次扫描")
+		return nil
+	}
+	done := make(chan []string, 1)
+	go func() {
+		defer projectScanMu.Unlock()
+		done <- discovery.ScanProjectWorkspaces(roots, opts)
+	}()
+	wait := opts.Timeout
+	if wait <= 0 {
+		wait = 10 * time.Second
+	}
+	select {
+	case found := <-done:
+		return found
+	case <-time.After(wait + time.Second):
+		a.logger.Warn("项目工作区扫描超时，先继续产品发现", "roots", len(roots))
+		return nil
+	}
 }
 
 func isHomeDir(path string, homes []string) bool {
