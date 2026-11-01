@@ -73,7 +73,7 @@ function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
       }`}
       style={{ borderLeftColor: kindColor }}
     >
-      <Handle type="target" position={Position.Left} isConnectable={false} />
+      <Handle type="target" position={Position.Top} isConnectable={false} />
       <div className="trace-node__head">
         <span className="trace-node__icon" style={{ color: kindColor }}>
           {kindIcon(data.kind)}
@@ -107,7 +107,7 @@ function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
           <span className="trace-node__pairing">{pointCount} 条事件</span>
         ) : null}
       </div>
-      <Handle type="source" position={Position.Right} isConnectable={false} />
+      <Handle type="source" position={Position.Bottom} isConnectable={false} />
     </div>
   );
 }
