@@ -1,4 +1,4 @@
-import { lookupEvent, selectProfiles } from '../profiles';
+import { lookupEvent, primaryProfile, selectProfiles } from '../profiles';
 import type {
   BuildGraphResult,
   GraphEdge,
@@ -194,6 +194,118 @@ function sortedEvents(events: TraceEvent[]): TraceEvent[] {
   });
 }
 
+type SpanIndex = {
+  byId: Map<string, TraceSpan>;
+  children: Map<string, TraceSpan[]>;
+  descendantCount: Map<string, number>;
+  descendantKinds: Map<string, Map<string, number>>;
+};
+
+function buildSpanIndex(spans: TraceSpan[]): SpanIndex {
+  const byId = new Map(spans.map((span) => [span.span_id, span]));
+  const children = new Map<string, TraceSpan[]>();
+  for (const span of spans) {
+    if (!span.parent_span_id) continue;
+    const list = children.get(span.parent_span_id);
+    if (list) list.push(span);
+    else children.set(span.parent_span_id, [span]);
+  }
+  const descendantCount = new Map<string, number>();
+  const descendantKinds = new Map<string, Map<string, number>>();
+  const visit = (id: string) => {
+    const cached = descendantCount.get(id);
+    if (cached !== undefined) return cached;
+    let total = 0;
+    const kinds = new Map<string, number>();
+    for (const child of children.get(id) ?? []) {
+      total += 1 + visit(child.span_id);
+      kinds.set(child.kind, (kinds.get(child.kind) ?? 0) + 1);
+      for (const [kind, count] of descendantKinds.get(child.span_id) ?? []) {
+        kinds.set(kind, (kinds.get(kind) ?? 0) + count);
+      }
+    }
+    descendantCount.set(id, total);
+    descendantKinds.set(id, kinds);
+    return total;
+  };
+  for (const span of spans) visit(span.span_id);
+  return { byId, children, descendantCount, descendantKinds };
+}
+
+function descendantsOf(index: SpanIndex, rootId: string): Set<string> {
+  const keep = new Set<string>([rootId]);
+  const stack = [rootId];
+  while (stack.length) {
+    const id = stack.pop() as string;
+    for (const child of index.children.get(id) ?? []) {
+      if (keep.has(child.span_id)) continue;
+      keep.add(child.span_id);
+      stack.push(child.span_id);
+    }
+  }
+  return keep;
+}
+
+/**
+ * Pick the spans rendered for a graph view.
+ *
+ * - Overview: session and turn intervals only. Their tool/subagent descendants
+ *   are represented by a child count on the interval node, not as hundreds of
+ *   siblings. Root spans are kept so orphaned runs remain visible.
+ * - Focus: the selected interval plus its full subtree.
+ */
+function viewSpans(
+  allSpans: TraceSpan[],
+  index: SpanIndex,
+  focus?: string,
+): TraceSpan[] {
+  if (focus) {
+    const root = index.byId.get(focus);
+    if (root) {
+      const keep = descendantsOf(index, root.span_id);
+      return allSpans.filter((span) => keep.has(span.span_id));
+    }
+  }
+  const keep = new Set<string>();
+  for (const span of allSpans) {
+    if (span.kind === 'session' || span.kind === 'turn') {
+      keep.add(span.span_id);
+    }
+  }
+  for (const span of allSpans) {
+    if (!span.parent_span_id && !keep.has(span.span_id)) {
+      keep.add(span.span_id);
+    }
+  }
+  for (const span of allSpans) {
+    if (
+      span.kind === 'policy' &&
+      span.parent_span_id &&
+      keep.has(span.parent_span_id)
+    ) {
+      keep.add(span.span_id);
+    }
+  }
+  return allSpans.filter((span) => keep.has(span.span_id));
+}
+
+/**
+ * Turn options for progressive disclosure: the overview graph only renders
+ * Session/Turn nodes, so each turn must be selectable to inspect its tools.
+ */
+export function turnOptions(trace: SessionTrace) {
+  const spans = sortedSpans(trace.spans ?? []);
+  const index = buildSpanIndex(spans);
+  return spans
+    .filter((span) => span.kind === 'turn')
+    .map((span, position) => ({
+      id: span.span_id,
+      label: `Turn ${position + 1}`,
+      startedAt: span.started_at,
+      spanCount: (index.descendantCount.get(span.span_id) ?? 0) + 1,
+    }));
+}
+
 /**
  * 将 SessionTrace 转换为可渲染的执行图（纯数据，无 React、无副作用）。
  *
@@ -209,10 +321,19 @@ function sortedEvents(events: TraceEvent[]): TraceEvent[] {
  */
 export function buildGraph(
   trace: SessionTrace,
-  options: { aggregate?: boolean } = {},
+  options: { aggregate?: boolean; focus?: string; points?: boolean } = {},
 ): BuildGraphResult {
   const product = trace.session?.agent_product ?? '';
-  const spans = sortedSpans(trace.spans ?? []);
+  const allSpans = sortedSpans(trace.spans ?? []);
+  const spanIndex = buildSpanIndex(allSpans);
+  // Small sessions stay fully expanded; large ones open at interval level so
+  // hundreds of tool nodes do not collapse the canvas into an unreadable strip.
+  const overview = !options.focus && allSpans.length > 40;
+  const spans = options.focus
+    ? viewSpans(allSpans, spanIndex, options.focus)
+    : overview
+      ? viewSpans(allSpans, spanIndex)
+      : allSpans;
   const spanIds = new Set(spans.map((span) => span.span_id));
 
   const nodes: GraphNode[] = [];
@@ -220,6 +341,17 @@ export function buildGraph(
 
   for (const span of spans) {
     const data = spanData(span, product);
+    const descendants = spanIndex.descendantCount.get(span.span_id) ?? 0;
+    if (descendants > 0) {
+      const kinds = spanIndex.descendantKinds.get(span.span_id);
+      data.attributes = {
+        ...data.attributes,
+        child_count: descendants,
+        tool_count: kinds?.get('tool') ?? 0,
+        subagent_count: kinds?.get('subagent') ?? 0,
+        policy_count: kinds?.get('policy') ?? 0,
+      };
+    }
     nodes.push({
       id: span.span_id,
       type: data.kind,
@@ -238,8 +370,19 @@ export function buildGraph(
   }
 
   const profiles = selectProfiles(trace);
+  const primary = primaryProfile(trace);
   const sessionSpan = spans.find((span) => span.kind === 'session');
   const unknownEvents: TraceEvent[] = [];
+  const pointGroups = new Map<
+    string,
+    {
+      parent: TraceSpan;
+      name: string;
+      events: TraceEvent[];
+      match: NonNullable<ReturnType<typeof lookupEvent>>;
+    }
+  >();
+  const pointCounts = new Map<string, number>();
   let points = 0;
 
   for (const event of sortedEvents(trace.events ?? [])) {
@@ -251,40 +394,99 @@ export function buildGraph(
       unknownEvents.push(event);
       continue;
     }
+    // Only the dominant family may contribute nodes. Events from a parallel
+    // family (Claude Hooks + Mods in one session) are kept in the event tabs
+    // instead of creating a second, disconnected tree.
+    if (primary && match.profile.profile_id !== primary.profile_id) {
+      unknownEvents.push(event);
+      continue;
+    }
     if (match.event.role !== 'point') {
       continue;
     }
 
     const parent = pickParentSpan(spans, event.observed_at) ?? sessionSpan;
-    const nodeId = `evt:${event.event_id}`;
+    // A point event with no containing interval cannot be placed without
+    // inventing a parent; keep it out of the canvas rather than stacking
+    // unconnected nodes in a column.
+    if (!parent) {
+      if (!options.focus) unknownEvents.push(event);
+      continue;
+    }
+    points += 1;
+    if (overview || options.points === false) {
+      // Point volume is reported on its parent instead of rendering one node
+      // per event family; the event tab still lists every raw record.
+      pointCounts.set(
+        parent.span_id,
+        (pointCounts.get(parent.span_id) ?? 0) + 1,
+      );
+      continue;
+    }
+    const key = `${parent.span_id}\u0000${event.native_event_name}`;
+    const group = pointGroups.get(key);
+    if (group) {
+      group.events.push(event);
+    } else {
+      pointGroups.set(key, {
+        parent,
+        name: event.native_event_name,
+        events: [event],
+        match,
+      });
+    }
+  }
+
+  for (const [spanId, count] of pointCounts) {
+    const node = nodes.find((candidate) => candidate.id === spanId);
+    if (node) {
+      node.data.attributes = {
+        ...node.data.attributes,
+        point_count: count,
+      };
+    }
+  }
+
+  // High-frequency Mods events (telemetry, UI, tool.check) would otherwise
+  // produce hundreds of sibling nodes. Collapse equal events under the same
+  // parent into one counted node; members stay addressable in the details.
+  for (const group of pointGroups.values()) {
+    const first = group.events[0];
+    const count = group.events.length;
+    // A lone event keeps its own id so existing links and detail lookups stay
+    // stable; only repeated events under one parent become a counted node.
+    const nodeId =
+      count > 1
+        ? `evtgrp:${group.parent.span_id}:${group.name}`
+        : `evt:${first.event_id}`;
     nodes.push({
       id: nodeId,
       type: 'event',
       position: { x: 0, y: 0 },
       data: {
         kind: 'event',
-        label: event.native_event_name,
-        nativeEventName: event.native_event_name,
-        status: match.event.end_status,
-        product: event.agent_product || product,
-        profileId: match.profile.profile_id,
-        fidelity: match.profile.fidelity,
+        label: count > 1 ? `${group.name} ×${count}` : group.name,
+        nativeEventName: group.name,
+        status: count > 1 ? undefined : group.match.event.end_status,
+        product: first.agent_product || product,
+        profileId: group.match.profile.profile_id,
+        fidelity: group.match.profile.fidelity,
         pairingConfidence: 'none',
-        startedAt: event.observed_at,
-        attributes: event.normalized_fields ?? {},
+        startedAt: first.observed_at,
+        attributes: count > 1 ? { count } : (first.normalized_fields ?? {}),
+        members:
+          count > 1 ? group.events.map((event) => event.event_id) : undefined,
+        isAggregate: count > 1,
       },
+      parentId: group.parent.span_id,
     });
-    points += 1;
-
-    if (parent) {
-      edges.push({
-        id: `d:${parent.span_id}->${nodeId}`,
-        source: parent.span_id,
-        target: nodeId,
-        type: 'derived',
-        label: DERIVED_EDGE_LABEL,
-      });
-    }
+    edges.push({
+      id: `d:${group.parent.span_id}->${nodeId}`,
+      source: group.parent.span_id,
+      target: nodeId,
+      type: 'derived',
+      label: count > 1 ? undefined : DERIVED_EDGE_LABEL,
+    });
   }
 
   let resultNodes = nodes;

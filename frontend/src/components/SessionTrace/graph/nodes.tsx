@@ -50,6 +50,14 @@ function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
   const statusColor = traceStatusColor(data.status, token);
   const duration = durationLabel(data.durationMs);
   const status = data.status ?? 'observed';
+  const childCount =
+    typeof data.attributes?.child_count === 'number'
+      ? data.attributes.child_count
+      : 0;
+  const pointCount =
+    typeof data.attributes?.point_count === 'number'
+      ? data.attributes.point_count
+      : 0;
 
   return (
     <div
@@ -84,6 +92,12 @@ function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
         ) : null}
         {data.isAggregate && data.members?.length ? (
           <span className="trace-node__pairing">×{data.members.length}</span>
+        ) : null}
+        {childCount > 0 ? (
+          <span className="trace-node__pairing">{childCount} 个区间</span>
+        ) : null}
+        {pointCount > 0 ? (
+          <span className="trace-node__pairing">{pointCount} 条事件</span>
         ) : null}
       </div>
       <Handle type="source" position={Position.Right} isConnectable={false} />

@@ -16,6 +16,7 @@ import {
   Typography,
 } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
+import './workspace.less';
 import { ProductTag } from '@/components/AIInventory';
 import {
   getSessionTree,
@@ -52,6 +53,14 @@ function timeLabel(value?: string) {
   return new Date(value).toLocaleString();
 }
 
+/** Local development builds report "dev"; it says nothing about the
+ *  installed release, so don't surface it as a version. */
+function displayVersion(value?: string) {
+  const version = value?.trim();
+  if (!version || version === 'dev' || version === 'unknown') return '';
+  return version;
+}
+
 function toRows(
   tree: SessionTree,
   endpoints: RuntimeEndpoint[],
@@ -72,7 +81,7 @@ function toRows(
       status: terminal.status,
       os: endpoint?.os ?? '—',
       architecture: endpoint?.architecture ?? '',
-      agentVersion: endpoint?.agent_version,
+      agentVersion: displayVersion(endpoint?.agent_version),
       lastSeenAt: endpoint?.last_seen_at ?? endpoint?.last_heartbeat_at,
       lastEventAt: terminal.lastEventAt,
       products,
@@ -173,6 +182,56 @@ export default function RuntimeSessionsPage() {
     return <Empty description="尚未收到任何终端数据" />;
   }
 
+  const agentColumns = [
+    {
+      title: 'Agent 产品 / 实例',
+      key: 'agent',
+      render: (_: unknown, agent: import('./model').AgentNode) => (
+        <Space orientation="vertical" size={4}>
+          <ProductTag product={agent.product} />
+          <Typography.Text type="secondary">
+            {agent.surface || '未知入口'} ·{' '}
+            {displayVersion(agent.version) || '版本未上报'}
+          </Typography.Text>
+          <Typography.Text code copyable>
+            {agent.instanceId || '未上报实例 ID'}
+          </Typography.Text>
+        </Space>
+      ),
+    },
+    { title: 'OS 用户', dataIndex: 'osUserId', key: 'user' },
+    {
+      title: '会话',
+      key: 'count',
+      render: (_: unknown, agent: import('./model').AgentNode) => (
+        <Space>
+          <Tag color={agent.activeCount ? 'processing' : 'default'}>
+            {agent.activeCount} 进行中
+          </Tag>
+          <Typography.Text>{agent.sessionCount} 总计</Typography.Text>
+        </Space>
+      ),
+    },
+    {
+      title: '操作',
+      key: 'open',
+      render: (_: unknown, agent: import('./model').AgentNode) => {
+        const session =
+          agent.sessions.find((item) => item.status === 'active') ??
+          agent.sessions[0];
+        return session ? (
+          <Link
+            to={`/runtime/sessions/terminals/${session.endpoint_id}?session=${session.id}`}
+          >
+            查看会话 →
+          </Link>
+        ) : (
+          '暂无会话'
+        );
+      },
+    },
+  ];
+
   const online = mergedTree.terminals.filter(
     (terminal) => terminal.status === 'online',
   ).length;
@@ -181,14 +240,22 @@ export default function RuntimeSessionsPage() {
   ).length;
 
   return (
-    <Flex vertical gap="middle">
-      <Row gutter={16}>
-        <Col span={6}>
+    <Flex vertical gap="middle" className="agent-workspace">
+      <div className="session-page-heading">
+        <div>
+          <span className="session-eyebrow">运行时安全 / AGENT SESSIONS</span>
+          <h1>Agent 会话</h1>
+          <p>从终端进入，追踪 Agent 活动、执行链路与安全覆盖。</p>
+        </div>
+        <span className="session-total">{mergedTree.totalSessions} 个会话</span>
+      </div>
+      <Row gutter={[16, 16]}>
+        <Col xs={12} lg={6}>
           <Card size="small">
             <Statistic title="终端" value={mergedTree.terminals.length} />
           </Card>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <Card size="small">
             <Statistic
               title="在线"
@@ -197,7 +264,7 @@ export default function RuntimeSessionsPage() {
             />
           </Card>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <Card size="small">
             <Statistic
               title="存在风险或缺口"
@@ -206,7 +273,7 @@ export default function RuntimeSessionsPage() {
             />
           </Card>
         </Col>
-        <Col span={6}>
+        <Col xs={12} lg={6}>
           <Card size="small">
             <Statistic
               title="进行中会话"
@@ -217,10 +284,19 @@ export default function RuntimeSessionsPage() {
         </Col>
       </Row>
 
-      <Card size="small">
+      <Card
+        size="small"
+        title="终端工作台"
+        extra={
+          <Typography.Text type="secondary">
+            {rows.length} 台终端
+          </Typography.Text>
+        }
+      >
         <Space size={12} wrap style={{ marginBottom: 12 }}>
           <Input.Search
             allowClear
+            aria-label="搜索终端"
             placeholder="搜索终端 / 系统 / Agent 产品"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
@@ -252,7 +328,31 @@ export default function RuntimeSessionsPage() {
           size="small"
           rowKey="endpointId"
           dataSource={rows}
-          pagination={false}
+          pagination={{ defaultPageSize: 15, showSizeChanger: true }}
+          tableLayout="auto"
+          expandable={{
+            rowExpandable: (record) =>
+              !!mergedTree.terminals
+                .find((item) => item.endpointId === record.endpointId)
+                ?.users.some((user) => user.agents.length),
+            expandedRowRender: (record) => (
+              <Table
+                size="small"
+                pagination={false}
+                rowKey="navigationKey"
+                columns={agentColumns}
+                dataSource={mergedTree.terminals
+                  .find((item) => item.endpointId === record.endpointId)
+                  ?.users.flatMap((user) =>
+                    user.agents.map((agent) => ({
+                      ...agent,
+                      osUserId: user.osUserId,
+                      navigationKey: `${user.osUserId}:${agent.key}`,
+                    })),
+                  )}
+              />
+            ),
+          }}
           onRow={(record) => ({
             onClick: () =>
               history.push(`/runtime/sessions/terminals/${record.endpointId}`),
@@ -289,7 +389,11 @@ export default function RuntimeSessionsPage() {
                         : 'orange'
                   }
                 >
-                  {value}
+                  {value === 'online'
+                    ? '在线'
+                    : value === 'offline'
+                      ? '离线'
+                      : '异常'}
                 </Tag>
               ),
             },
@@ -312,7 +416,7 @@ export default function RuntimeSessionsPage() {
                     ))}
                   </Space>
                 ) : (
-                  '—'
+                  <Typography.Text type="secondary">无会话</Typography.Text>
                 ),
             },
             {
@@ -322,22 +426,22 @@ export default function RuntimeSessionsPage() {
                 `${record.activeCount} 进行中 / ${value} 总计`,
             },
             {
-              title: '运行时风险',
+              title: '风险 / 覆盖',
               dataIndex: 'riskCount',
               render: (value: number, record) => (
-                <Space size={4}>
-                  <Tag color={value > 0 ? 'orange' : 'default'}>{value}</Tag>
+                <Space size={4} wrap>
+                  {value > 0 ? <Tag color="orange">{value} 风险</Tag> : null}
                   {record.blockedCount > 0 ? (
                     <Tag color="red">阻断 {record.blockedCount}</Tag>
                   ) : null}
+                  {record.coverageGapCount > 0 ? (
+                    <Tag color="gold">缺口 {record.coverageGapCount}</Tag>
+                  ) : null}
+                  {value + record.blockedCount + record.coverageGapCount ===
+                  0 ? (
+                    <Typography.Text type="secondary">无</Typography.Text>
+                  ) : null}
                 </Space>
-              ),
-            },
-            {
-              title: '覆盖缺口',
-              dataIndex: 'coverageGapCount',
-              render: (value: number) => (
-                <Tag color={value > 0 ? 'gold' : 'default'}>{value}</Tag>
               ),
             },
             {

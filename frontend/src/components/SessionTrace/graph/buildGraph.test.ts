@@ -420,6 +420,7 @@ describe('buildGraph — fixture A: Claude Code session', () => {
     expect(pointNode?.type).toBe('event');
     expect(pointNode?.data.nativeEventName).toBe('Notification');
     expect(pointNode?.data.profileId).toBe('claude-classic');
+    expect(pointNode?.parentId).toBe('tool1');
     const edge = findEdge(result.edges, 'tool1', 'evt:e4', 'derived');
     expect(edge).toBeDefined();
     expect(edge?.label).toBe('按时间归属');
@@ -445,6 +446,37 @@ describe('buildGraph — fixture A: Claude Code session', () => {
       unknown: 1,
       collapsed: 0,
     });
+  });
+
+  it('collapses repeated point events under the same parent', () => {
+    const trace = claudeTrace();
+    trace.events = [
+      ...trace.events.slice(0, 3),
+      event({
+        event_id: 'n1',
+        sequence: 4,
+        native_event_name: 'Notification',
+        observed_at: at(11),
+      }),
+      event({
+        event_id: 'n2',
+        sequence: 5,
+        native_event_name: 'Notification',
+        observed_at: at(12),
+      }),
+    ];
+
+    const collapsed = buildGraph(trace);
+    const node = findNode(collapsed.nodes, 'evtgrp:tool1:Notification');
+    expect(node?.data.label).toBe('Notification ×2');
+    expect(node?.data.members).toEqual(['n1', 'n2']);
+    expect(node?.data.isAggregate).toBe(true);
+    expect(
+      collapsed.nodes.filter(
+        (candidate) => candidate.data.nativeEventName === 'Notification',
+      ),
+    ).toHaveLength(1);
+    expect(collapsed.stats.points).toBe(2);
   });
 });
 
@@ -580,10 +612,34 @@ describe('layoutGraph', () => {
       layoutGraph(result.nodes, result.edges),
     );
   });
+
+  it('wraps a wide sibling layer into columns instead of one tall strip', () => {
+    const trace: SessionTrace = {
+      session: { id: 'wide', agent_product: 'claude-code' },
+      spans: Array.from({ length: 20 }, (_, index) =>
+        span({
+          span_id: `root-${index}`,
+          name: 'tool:Bash',
+          kind: 'tool',
+          started_at: at(index),
+        }),
+      ),
+      events: [],
+      policy_decisions: [],
+    };
+    const graph = buildGraph(trace);
+    const laidOut = layoutGraph(graph.nodes, graph.edges);
+    expect(
+      new Set(laidOut.map((node) => node.position.x)).size,
+    ).toBeGreaterThan(1);
+    expect(new Set(laidOut.map((node) => node.position.y)).size).toBeLessThan(
+      20,
+    );
+  });
 });
 
 describe('large sessions', () => {
-  it('keeps every tool span and aggregates them on demand', () => {
+  it('opens at interval level and expands one turn on demand', () => {
     const spans: TraceSpan[] = [
       {
         span_id: 's',
@@ -626,12 +682,17 @@ describe('large sessions', () => {
       policy_decisions: [],
     };
 
+    // 1002 spans would collapse into a vertical strip in one canvas; the
+    // default view keeps only Session/Turn and reports their child count.
     const graph = buildGraph(trace);
-    expect(graph.nodes).toHaveLength(1002);
+    expect(graph.nodes).toHaveLength(2);
     expect(graph.stats.spans).toBe(1002);
+    expect(findNode(graph.nodes, 't')?.data.attributes.child_count).toBe(1000);
 
-    const aggregated = buildGraph(trace, { aggregate: true });
-    expect(aggregated.nodes).toHaveLength(3);
-    expect(aggregated.stats.collapsed).toBe(1000);
+    const focused = buildGraph(trace, { focus: 't', aggregate: true });
+    expect(focused.nodes).toHaveLength(2);
+    expect(findNode(focused.nodes, 't')).toBeDefined();
+    const aggregateNode = focused.nodes.find((node) => node.data.isAggregate);
+    expect(aggregateNode?.data.members).toHaveLength(1000);
   });
 });

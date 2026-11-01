@@ -90,6 +90,7 @@ export type TraceProfile = {
   fidelity: 'L1' | 'L2' | 'L3';
   hook_surface?: string;
   profile_version?: string;
+  point_fallback?: boolean;
   pairing: {
     turn_boundary: string;
     tool_pairing: string;
@@ -113,6 +114,7 @@ export type SessionTrace = {
   events: TraceEvent[];
   policy_decisions: PolicyDecision[];
   trace_profiles?: TraceProfile[];
+  interval_profile_id?: string;
   runs?: unknown[];
 };
 

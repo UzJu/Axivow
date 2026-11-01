@@ -1,5 +1,7 @@
 package runtime
 
+import "strings"
+
 // 角色常量描述 Profile 事件在 Trace 中的语义。Span 构建按角色分派，
 // 不依赖具体产品的原生事件名。
 const (
@@ -45,15 +47,18 @@ type ProfileEvent struct {
 // TraceProfile 是某 Agent 产品的 Trace 事件语义集合。Verified 表示该
 // Profile 经过实际事件验证；Fidelity 描述可见事件的完整程度。
 type TraceProfile struct {
-	ID             string          `json:"profile_id"`
-	AgentProduct   string          `json:"agent_product"`
-	Family         string          `json:"family"`
-	Verified       bool            `json:"verified"`
-	Fidelity       string          `json:"fidelity"`
-	HookSurface    string          `json:"hook_surface,omitempty"`
-	ProfileVersion string          `json:"profile_version,omitempty"`
-	Pairing        PairingStrategy `json:"pairing"`
-	Events         []ProfileEvent  `json:"events"`
+	ID             string `json:"profile_id"`
+	AgentProduct   string `json:"agent_product"`
+	Family         string `json:"family"`
+	Verified       bool   `json:"verified"`
+	Fidelity       string `json:"fidelity"`
+	HookSurface    string `json:"hook_surface,omitempty"`
+	ProfileVersion string `json:"profile_version,omitempty"`
+	// PointFallback declares that unknown events of this family (for example
+	// Claude Mods dot-separated events) are still point events, not unknown.
+	PointFallback bool            `json:"point_fallback,omitempty"`
+	Pairing       PairingStrategy `json:"pairing"`
+	Events        []ProfileEvent  `json:"events"`
 }
 
 // ProfilesFor 返回某 Agent 产品的 Trace Profile。未知产品返回空切片，
@@ -95,7 +100,49 @@ func LookupEvent(profiles []TraceProfile, name string) (TraceProfile, ProfileEve
 			}
 		}
 	}
+	// Mods and other plugin families use dot-separated event names that may be
+	// newer than the catalog. They stay point events so they are rendered as
+	// observed anchors instead of polluting the unknown-event lane.
+	if strings.Contains(name, ".") {
+		for _, profile := range profiles {
+			if profile.PointFallback {
+				return profile, ProfileEvent{
+					Name:     name,
+					Role:     RolePoint,
+					NodeKind: nodeKindEvent,
+				}, true
+			}
+		}
+	}
 	return TraceProfile{}, ProfileEvent{}, false
+}
+
+// IntervalProfileID returns the profile whose start events actually open
+// session/turn/tool spans in this session. A session can contain several
+// families (Claude Hooks + Mods); only the dominant family may create
+// intervals, otherwise the same session would get two parallel span trees.
+func IntervalProfileID(profiles []TraceProfile, events []StoredEvent) string {
+	bestID := ""
+	bestScore := 0
+	for _, profile := range profiles {
+		score := 0
+		for _, event := range events {
+			for _, declared := range profile.Events {
+				if declared.Name != event.NativeEventName {
+					continue
+				}
+				switch declared.Role {
+				case RoleSessionStart, RoleTurnStart, RoleToolStart, RoleSubagentStart:
+					score++
+				}
+				break
+			}
+		}
+		if score > bestScore {
+			bestID, bestScore = profile.ID, score
+		}
+	}
+	return bestID
 }
 
 // HasEvent 报告 Profile 是否注册了该事件名。

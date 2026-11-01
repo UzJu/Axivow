@@ -215,7 +215,7 @@ func TestProfilesSerializeToJSON(t *testing.T) {
 	}
 }
 
-func TestClaudeModsProfileIsPointOnly(t *testing.T) {
+func TestClaudeModsProfileIntervals(t *testing.T) {
 	var mods *TraceProfile
 	profiles := ProfilesFor("claude-code")
 	for i := range profiles {
@@ -226,12 +226,31 @@ func TestClaudeModsProfileIsPointOnly(t *testing.T) {
 	if mods == nil {
 		t.Fatal("claude-code must include the mods profile")
 	}
-	if mods.Verified || mods.Fidelity != "L1" || mods.HookSurface != "plugin" {
+	if mods.Verified || mods.Fidelity != "L2" || mods.HookSurface != "plugin" || !mods.PointFallback {
 		t.Fatalf("unexpected mods metadata: %+v", mods)
 	}
+	byName := map[string]ProfileEvent{}
 	for _, event := range mods.Events {
-		if event.Role != RolePoint || event.NodeKind != nodeKindEvent {
-			t.Fatalf("mods event %q must be a point event, got %+v", event.Name, event)
-		}
+		byName[event.Name] = event
+	}
+	if byName["session.start"].Role != RoleSessionStart ||
+		byName["session.end"].Role != RoleSessionEnd ||
+		byName["turn.start"].Role != RoleTurnStart ||
+		byName["turn.complete"].Role != RoleTurnEnd {
+		t.Fatalf("mods session/turn intervals missing: %+v", byName)
+	}
+	if byName["tool.call"].Role != RolePoint || byName["turn.step"].Role != RolePoint {
+		t.Fatalf("mods tool/step events must stay point events: %+v", byName)
+	}
+}
+
+func TestLookupEventModsPointFallback(t *testing.T) {
+	profiles := ProfilesFor("claude-code")
+	profile, event, ok := LookupEvent(profiles, "agent.offer")
+	if !ok || profile.Family != "mods" || event.Role != RolePoint {
+		t.Fatalf("dot-separated Mods event must fall back to a point event: %+v %+v %v", profile, event, ok)
+	}
+	if _, _, ok := LookupEvent(profiles, "UnknownHookEvent"); ok {
+		t.Fatal("unknown hook events must remain unknown")
 	}
 }
