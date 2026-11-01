@@ -1175,6 +1175,80 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /sessions/tree:
+    get:
+      operationId: getSessionTree
+      summary: Terminal -> user -> agent instance -> session tree
+      tags: [runtime]
+      x-permission: runtime:read
+      description: |
+        Server-side aggregation so the console does not group a truncated
+        session page on the client. Counts cover all sessions in scope while
+        each instance returns at most `limit` recent sessions.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Session tree
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionTree'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /sessions/{sessionID}/stream:
+    parameters:
+      - $ref: '#/components/parameters/SessionID'
+    get:
+      operationId: streamSessionEvents
+      summary: Stream new runtime events as Server-Sent Events
+      tags: [runtime]
+      x-permission: runtime:read
+      parameters:
+        - name: after
+          in: query
+          schema: { type: string, format: date-time }
+        - name: seq
+          in: query
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: SSE stream of runtime-event and end events
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /sessions/{sessionID}/events/{eventID}:
+    parameters:
+      - $ref: '#/components/parameters/SessionID'
+      - name: eventID
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getSessionEvent
+      summary: Get one runtime event, including its body when permitted
+      tags: [runtime]
+      x-permission: runtime:read
+      description: |
+        Requires runtime:read_sensitive to receive prompt/tool payloads.
+        Without it the response only carries structural fields.
+      responses:
+        '200':
+          description: Runtime event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeEvent'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /sessions/{sessionID}/trace:
     parameters:
       - $ref: '#/components/parameters/SessionID'
@@ -2435,6 +2509,7 @@ components:
         parent_session_id: { type: [string, 'null'] }
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }
+        last_event_at: { type: string, format: date-time }
 
     SessionList:
       type: object
@@ -2473,6 +2548,11 @@ components:
         field_coverage:
           type: array
           items: { $ref: '#/components/schemas/FieldCoverage' }
+        native_payload:
+          type: [object, 'null']
+          additionalProperties: true
+          description: 原始载荷；无 runtime:read_sensitive 权限时省略。
+        received_at: { type: string, format: date-time }
         observed_at: { type: string, format: date-time }
 
     FieldCoverage:
@@ -2487,21 +2567,82 @@ components:
 
     Span:
       type: object
-      required: [span_id, trace_id]
+      required: [span_id, trace_id, session_id, name, kind, status, started_at]
       properties:
         span_id: { type: string }
         trace_id: { type: string }
+        session_id: { type: string }
         parent_span_id: { type: string }
-        event_id: { type: string }
-        agent_product: { type: string }
-        surface: { type: string }
-        native_event_name: { type: string }
+        name: { type: string }
+        kind:
+          type: string
+          enum: [session, turn, tool, subagent, policy]
+        status:
+          type: string
+          enum: [ok, error, incomplete, running, interrupted]
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }
+        attributes:
+          type: object
+          additionalProperties: true
+        incomplete: { type: boolean }
+
+    PairingStrategy:
+      type: object
+      properties:
+        turn_boundary: { type: string }
+        tool_pairing: { type: string }
+        subagent_pairing: { type: string }
+
+    ProfileEvent:
+      type: object
+      required: [name, role, node_kind]
+      properties:
+        name: { type: string }
+        role:
+          type: string
+          enum:
+            [session_start, session_end, turn_start, turn_end,
+             tool_start, tool_end, subagent_start, subagent_end, point, decision]
+        pair_with: { type: string }
+        node_kind:
+          type: string
+          enum: [session, turn, tool, subagent, policy, event]
+        end_status: { type: string }
+
+    TraceProfile:
+      type: object
+      required: [profile_id, agent_product, family, verified, fidelity, pairing, events]
+      properties:
+        profile_id: { type: string }
+        agent_product: { type: string }
+        hook_surface: { type: string }
+        family: { type: string }
+        profile_version: { type: string }
+        verified: { type: boolean }
+        fidelity:
+          type: string
+          enum: [L1, L2, L3]
+        pairing: { $ref: '#/components/schemas/PairingStrategy' }
+        events:
+          type: array
+          items: { $ref: '#/components/schemas/ProfileEvent' }
+
+    SessionRun:
+      type: object
+      required: [id, run_id, status, started_at]
+      properties:
+        id: { type: string }
+        run_id: { type: string }
+        status: { type: string }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time }
+        parent_run_id: { type: string }
+        reason: { type: string }
 
     PolicyDecision:
       type: object
-      required: [id, policy_id, policy_version, rule_id, event_id, action, observed_at]
+      required: [event_id, action, observed_at]
       properties:
         id: { type: string }
         policy_id: { type: string }
@@ -2521,15 +2662,67 @@ components:
       required: [session, spans]
       properties:
         session: { $ref: '#/components/schemas/Session' }
+        runs:
+          type: array
+          items: { $ref: '#/components/schemas/SessionRun' }
         spans:
           type: array
           items: { $ref: '#/components/schemas/Span' }
         events:
           type: array
           items: { $ref: '#/components/schemas/RuntimeEvent' }
+        event_total: { type: integer }
+        events_truncated: { type: boolean }
         policy_decisions:
           type: array
           items: { $ref: '#/components/schemas/PolicyDecision' }
+        trace_profiles:
+          type: array
+          items: { $ref: '#/components/schemas/TraceProfile' }
+
+    SessionTreeAgent:
+      type: object
+      properties:
+        agent_product: { type: string }
+        agent_instance_id: { type: string }
+        sessions:
+          type: array
+          items: { $ref: '#/components/schemas/Session' }
+        session_count: { type: integer }
+        active_count: { type: integer }
+
+    SessionTreeUser:
+      type: object
+      properties:
+        os_user_id: { type: string }
+        agents:
+          type: array
+          items: { $ref: '#/components/schemas/SessionTreeAgent' }
+        session_count: { type: integer }
+        active_count: { type: integer }
+
+    SessionTreeEndpoint:
+      type: object
+      properties:
+        endpoint_id: { type: string }
+        hostname: { type: string }
+        status: { type: string }
+        users:
+          type: array
+          items: { $ref: '#/components/schemas/SessionTreeUser' }
+        session_count: { type: integer }
+        active_count: { type: integer }
+
+    SessionTree:
+      type: object
+      required: [endpoints, total_sessions, active_sessions, generated_at]
+      properties:
+        endpoints:
+          type: array
+          items: { $ref: '#/components/schemas/SessionTreeEndpoint' }
+        total_sessions: { type: integer }
+        active_sessions: { type: integer }
+        generated_at: { type: string, format: date-time }
 
     # ----------------------------------------------------------------- policies
     PolicyMode:
