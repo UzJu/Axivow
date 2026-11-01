@@ -65,24 +65,32 @@ export default function CoveragePanel({ trace, capabilities }: Props) {
         size="small"
         rowKey="key"
         dataSource={rows}
-        pagination={false}
+        pagination={{ pageSize: 12, hideOnSinglePage: true }}
+        tableLayout="fixed"
         columns={[
-          { title: '事件', dataIndex: 'event' },
-          { title: '角色', dataIndex: 'role' },
-          { title: '节点', dataIndex: 'kind' },
+          { title: '事件', dataIndex: 'event', width: 190 },
+          { title: '角色', dataIndex: 'role', width: 130 },
+          { title: '节点', dataIndex: 'kind', width: 90 },
           {
             title: '观测次数',
             dataIndex: 'observed',
+            width: 110,
             render: (value: number) => (value > 0 ? value : '0（未观测）'),
           },
           {
             title: '能力',
             dataIndex: 'capability',
+            width: 100,
             render: (value: string) => (
               <Tag color={observedColor[value] ?? 'default'}>{value}</Tag>
             ),
           },
-          { title: '原因', dataIndex: 'reason', ellipsis: true },
+          {
+            title: '原因',
+            dataIndex: 'reason',
+            ellipsis: true,
+            render: (value: string) => <span title={value}>{value}</span>,
+          },
         ]}
       />
       <Typography.Title level={5} style={{ marginTop: 20 }}>
@@ -93,12 +101,14 @@ export default function CoveragePanel({ trace, capabilities }: Props) {
           size="small"
           rowKey={(row) => `${row.capability}-${row.surface ?? ''}`}
           dataSource={capabilities}
-          pagination={false}
+          pagination={{ pageSize: 10, hideOnSinglePage: true }}
+          tableLayout="fixed"
           columns={[
-            { title: '能力', dataIndex: 'capability' },
+            { title: '能力', dataIndex: 'capability', width: 200 },
             {
               title: '状态',
               dataIndex: 'state',
+              width: 110,
               render: (value: string) => (
                 <Tag color={observedColor[value] ?? 'default'}>{value}</Tag>
               ),
@@ -106,14 +116,21 @@ export default function CoveragePanel({ trace, capabilities }: Props) {
             {
               title: '动作',
               dataIndex: 'actions',
+              width: 160,
               render: (value?: string[]) => value?.join(', ') || '—',
             },
             {
               title: '版本',
               dataIndex: 'product_version',
+              width: 110,
               render: (value?: string) => value || '—',
             },
-            { title: '原因', dataIndex: 'reason', ellipsis: true },
+            {
+              title: '原因',
+              dataIndex: 'reason',
+              ellipsis: true,
+              render: (value: string) => <span title={value}>{value}</span>,
+            },
           ]}
         />
       ) : (

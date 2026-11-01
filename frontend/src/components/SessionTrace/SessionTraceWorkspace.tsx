@@ -4,6 +4,7 @@ import {
   Descriptions,
   Empty,
   Flex,
+  Pagination,
   Space,
   Table,
   Tabs,
@@ -11,7 +12,7 @@ import {
   Timeline,
   Typography,
 } from 'antd';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ProductTag } from '@/components/AIInventory';
 import type {
   Capability,
@@ -21,7 +22,7 @@ import type {
 import CoveragePanel from './CoveragePanel';
 import { buildGraph } from './graph/buildGraph';
 import TraceCanvas from './graph/TraceCanvas';
-import { selectProfiles } from './profiles';
+import { primaryProfile } from './profiles';
 import TraceDetailDrawer from './TraceDetailDrawer';
 import type { GraphNode } from './types';
 import Waterfall from './Waterfall';
@@ -49,9 +50,27 @@ function displayVersion(value?: string) {
 
 export default function SessionTraceWorkspace({ trace, capabilities }: Props) {
   const [selected, setSelected] = useState<GraphNode | null>(null);
-  const profile = selectProfiles(trace)[0];
+  const [eventPage, setEventPage] = useState(1);
+  const profile = primaryProfile(trace);
   const { session } = trace;
   const graphNodes = useMemo(() => buildGraph(trace).nodes, [trace]);
+  const timelinePageSize = 20;
+  const timelinePageCount = Math.max(
+    1,
+    Math.ceil(trace.events.length / timelinePageSize),
+  );
+  const timelineEvents = useMemo(
+    () =>
+      trace.events.slice(
+        (eventPage - 1) * timelinePageSize,
+        eventPage * timelinePageSize,
+      ),
+    [trace.events, eventPage],
+  );
+
+  useEffect(() => {
+    setEventPage(1);
+  }, [session.id]);
   const trust = findCapability(capabilities, 'hook:trust');
   const install = findCapability(capabilities, 'hook:install');
   const versionCap = capabilities?.find(
@@ -75,32 +94,55 @@ export default function SessionTraceWorkspace({ trace, capabilities }: Props) {
   );
 
   const timelineTab = trace.events.length ? (
-    <Timeline
-      items={trace.events.map((event) => ({
-        key: event.event_id,
-        color:
-          event.native_event_name === 'AxivowPolicyDecision' ? 'gray' : 'blue',
-        children: (
-          <div>
-            <Space size={8} wrap>
-              <Typography.Text strong>
-                {event.native_event_name}
-              </Typography.Text>
-              <Tag>{event.agent_product}</Tag>
-              <Typography.Text type="secondary">
-                {event.surface} · {new Date(event.observed_at).toLocaleString()}
-              </Typography.Text>
-            </Space>
-            <pre className="trace-fields">
-              {JSON.stringify(eventFields(event), null, 2)}
-            </pre>
-          </div>
-        ),
-      }))}
-    />
+    <Flex vertical gap="middle">
+      <Space wrap style={{ justifyContent: 'space-between', width: '100%' }}>
+        <Typography.Text type="secondary">
+          共 {trace.events.length} 条事件 · 第 {eventPage} / {timelinePageCount}{' '}
+          页
+        </Typography.Text>
+        <Pagination
+          size="small"
+          current={eventPage}
+          pageSize={timelinePageSize}
+          total={trace.events.length}
+          showSizeChanger={false}
+          onChange={setEventPage}
+        />
+      </Space>
+      <Timeline
+        items={timelineEvents.map((event) => ({
+          key: event.event_id,
+          color:
+            event.native_event_name === 'AxivowPolicyDecision'
+              ? 'gray'
+              : 'blue',
+          content: (
+            <details className="trace-event">
+              <summary>
+                <Space size={8} wrap>
+                  <Typography.Text strong>
+                    {event.native_event_name}
+                  </Typography.Text>
+                  <Tag>{event.agent_product}</Tag>
+                  <Typography.Text type="secondary">
+                    {event.surface} ·{' '}
+                    {new Date(event.observed_at).toLocaleString()}
+                  </Typography.Text>
+                </Space>
+              </summary>
+              <pre className="trace-fields">
+                {JSON.stringify(eventFields(event), null, 2)}
+              </pre>
+            </details>
+          ),
+        }))}
+      />
+    </Flex>
   ) : (
     <Empty description="尚未收到该会话的运行时事件；空列表不代表安全通过。" />
   );
+
+  const hasNativeToolId = trace.events.some((event) => !!event.native_tool_id);
 
   const eventsTab = (
     <Table
@@ -109,28 +151,35 @@ export default function SessionTraceWorkspace({ trace, capabilities }: Props) {
       dataSource={trace.events}
       pagination={{ pageSize: 20, hideOnSinglePage: true }}
       tableLayout="fixed"
+      scroll={{ y: 480 }}
       columns={[
-        { title: '事件', dataIndex: 'native_event_name', width: 180 },
-        { title: '产品', dataIndex: 'agent_product', width: 130 },
-        { title: '表面', dataIndex: 'surface', width: 110 },
+        { title: '事件', dataIndex: 'native_event_name', width: 170 },
+        { title: '产品', dataIndex: 'agent_product', width: 110 },
+        { title: '表面', dataIndex: 'surface', width: 80 },
         {
           title: '时间',
           dataIndex: 'observed_at',
-          width: 180,
+          width: 160,
           render: (value: string) => new Date(value).toLocaleString(),
         },
-        {
-          title: '原生工具 ID',
-          dataIndex: 'native_tool_id',
-          width: 150,
-          render: (value?: string) => value || '—',
-        },
+        ...(hasNativeToolId
+          ? [
+              {
+                title: '原生工具 ID',
+                dataIndex: 'native_tool_id',
+                width: 140,
+                render: (value?: string) => value || '—',
+              },
+            ]
+          : []),
         {
           title: '结构化字段',
           dataIndex: 'normalized_fields',
           ellipsis: true,
-          render: (value?: Record<string, unknown>) =>
-            value ? JSON.stringify(value) : '—',
+          render: (value?: Record<string, unknown>) => {
+            const text = value ? JSON.stringify(value) : '—';
+            return <span title={text}>{text}</span>;
+          },
         },
       ]}
     />

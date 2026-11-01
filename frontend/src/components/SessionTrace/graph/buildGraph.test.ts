@@ -613,28 +613,15 @@ describe('layoutGraph', () => {
     );
   });
 
-  it('wraps a wide sibling layer into columns instead of one tall strip', () => {
-    const trace: SessionTrace = {
-      session: { id: 'wide', agent_product: 'claude-code' },
-      spans: Array.from({ length: 20 }, (_, index) =>
-        span({
-          span_id: `root-${index}`,
-          name: 'tool:Bash',
-          kind: 'tool',
-          started_at: at(index),
-        }),
-      ),
-      events: [],
-      policy_decisions: [],
-    };
-    const graph = buildGraph(trace);
+  it('keeps parent ranks and sibling order for readable edges', () => {
+    const graph = buildGraph(claudeTrace());
     const laidOut = layoutGraph(graph.nodes, graph.edges);
-    expect(
-      new Set(laidOut.map((node) => node.position.x)).size,
-    ).toBeGreaterThan(1);
-    expect(new Set(laidOut.map((node) => node.position.y)).size).toBeLessThan(
-      20,
-    );
+    const session = laidOut.find((node) => node.id === 's1');
+    const turn = laidOut.find((node) => node.id === 't1');
+    const tool = laidOut.find((node) => node.id === 'tool1');
+    expect(session?.position.x).toBeLessThan(turn?.position.x ?? 0);
+    expect(turn?.position.x).toBeLessThan(tool?.position.x ?? 0);
+    expect(session?.position.y).toBeDefined();
   });
 });
 

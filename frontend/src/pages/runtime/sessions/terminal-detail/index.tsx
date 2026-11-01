@@ -13,7 +13,6 @@ import {
   Space,
   Spin,
   Tag,
-  Tree,
   Typography,
 } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
@@ -37,6 +36,16 @@ function timeLabel(value?: string) {
   return new Date(value).toLocaleString();
 }
 
+function compactTime(value?: string) {
+  if (!value) return '—';
+  return new Date(value).toLocaleString('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 function agentVersionLabel(value?: string) {
   const version = value?.trim();
   if (!version || version === 'dev' || version === 'unknown') return '未上报';
@@ -50,13 +59,14 @@ export default function TerminalSessionsPage() {
   const [apiTree, setApiTree] = useState<SessionTreeResponse | null>(null);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('all');
+  const [expandedAgents, setExpandedAgents] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    Promise.all([listRuntimeEndpoints(), getSessionTree()])
+    Promise.all([listRuntimeEndpoints(), getSessionTree(200)])
       .then(([endpointPage, treePage]) => {
         if (cancelled) return;
         setEndpoints(endpointPage.items ?? []);
@@ -124,88 +134,52 @@ export default function TerminalSessionsPage() {
     );
   };
 
-  const navigation = useMemo(
-    () =>
-      terminal?.users.flatMap((user) => {
-        const children = user.agents.flatMap((agent) => {
-          const matching = agent.sessions.filter(
-            (session) =>
-              (status === 'all' || session.status === status) &&
-              [session.id, agent.product, agent.instanceId, user.osUserId]
-                .join(' ')
-                .toLowerCase()
-                .includes(search.trim().toLowerCase()),
-          );
-          return matching.length
-            ? [
-                {
-                  key: `agent:${user.osUserId}:${agent.key}`,
-                  selectable: false,
-                  title: (
-                    <Space size={4} wrap>
-                      <ProductTag product={agent.product} />
-                      <Typography.Text type="secondary">
-                        {matching.length} 会话
-                      </Typography.Text>
-                      <Typography.Text
-                        type="secondary"
-                        title={agent.instanceId}
-                      >
-                        {agent.surface || '未知入口'} ·{' '}
-                        {shortId(agent.instanceId || '未知实例')}
-                      </Typography.Text>
-                    </Space>
-                  ),
-                  children: matching.map((session) => ({
-                    key: session.id,
-                    isLeaf: true,
-                    title: (
-                      <Flex vertical gap={2} style={{ padding: '6px 0' }}>
-                        <Space>
-                          <Typography.Text code>
-                            {shortId(session.id)}
-                          </Typography.Text>
-                          <Tag
-                            color={
-                              session.status === 'active'
-                                ? 'success'
-                                : 'default'
-                            }
-                          >
-                            {session.status === 'active'
-                              ? '进行中'
-                              : session.status === 'ended'
-                                ? '已结束'
-                                : session.status}
-                          </Tag>
-                        </Space>
-                        <Typography.Text
-                          type="secondary"
-                          style={{ fontSize: 12 }}
-                        >
-                          {timeLabel(
-                            session.last_event_at ?? session.started_at,
-                          )}
-                        </Typography.Text>
-                      </Flex>
-                    ),
-                  })),
-                },
-              ]
-            : [];
-        });
-        return children.length
-          ? [
-              {
-                key: `user:${user.osUserId}`,
-                title: `用户 ${user.osUserId}`,
-                selectable: false,
-                children,
-              },
-            ]
-          : [];
-      }) ?? [],
-    [terminal, search, status],
+  const sessionGroups = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return (terminal?.users ?? [])
+      .map((user) => ({
+        user,
+        agents: user.agents
+          .map((agent) => ({
+            agent,
+            sessions: [...agent.sessions]
+              .filter(
+                (session) =>
+                  (status === 'all' || session.status === status) &&
+                  [session.id, agent.product, agent.instanceId, user.osUserId]
+                    .join(' ')
+                    .toLowerCase()
+                    .includes(query),
+              )
+              .sort((left, right) => {
+                const leftActive = left.status === 'active' ? 1 : 0;
+                const rightActive = right.status === 'active' ? 1 : 0;
+                if (leftActive !== rightActive) return rightActive - leftActive;
+                const leftAt = Date.parse(
+                  left.last_event_at ?? left.started_at,
+                );
+                const rightAt = Date.parse(
+                  right.last_event_at ?? right.started_at,
+                );
+                return (
+                  (Number.isFinite(rightAt) ? rightAt : 0) -
+                  (Number.isFinite(leftAt) ? leftAt : 0)
+                );
+              }),
+          }))
+          .filter((entry) => entry.sessions.length > 0),
+      }))
+      .filter((entry) => entry.agents.length > 0);
+  }, [terminal, search, status]);
+
+  const visibleSessionCount = sessionGroups.reduce(
+    (total, group) =>
+      total +
+      group.agents.reduce(
+        (agentTotal, entry) => agentTotal + entry.sessions.length,
+        0,
+      ),
+    0,
   );
 
   if (loading) {
@@ -249,6 +223,9 @@ export default function TerminalSessionsPage() {
               ? '离线'
               : '异常'}
         </Tag>
+        <Typography.Text code title={endpointId}>
+          {shortId(endpointId ?? '')}
+        </Typography.Text>
       </Space>
 
       <Collapse
@@ -340,7 +317,11 @@ export default function TerminalSessionsPage() {
         <Card
           size="small"
           title="Agent 与会话"
-          extra={<Tag>{sessions.length}</Tag>}
+          extra={
+            <Typography.Text type="secondary">
+              {visibleSessionCount} / {sessions.length} 会话
+            </Typography.Text>
+          }
           styles={{ body: { padding: 12 } }}
         >
           <Flex vertical gap={12}>
@@ -354,7 +335,9 @@ export default function TerminalSessionsPage() {
               }
               options={tree?.terminals.map((item) => ({
                 value: item.endpointId,
-                label: `${item.hostname} · ${item.sessionCount} 会话`,
+                label: `${item.hostname} · ${item.sessionCount} 会话 · ${shortId(
+                  item.endpointId,
+                )}`,
               }))}
             />
             <Input
@@ -390,19 +373,94 @@ export default function TerminalSessionsPage() {
                   </>
                 }
               />
-            ) : navigation.length ? (
-              <Tree
-                key={`${endpointId}:${search}:${status}`}
-                blockNode
-                showLine
-                defaultExpandAll
-                selectedKeys={selected ? [selected.id] : []}
-                treeData={navigation}
-                height={420}
-                onSelect={(keys) => {
-                  if (keys.length) selectSession(String(keys[0]));
-                }}
-              />
+            ) : sessionGroups.length ? (
+              <div className="session-list">
+                {sessionGroups.map(({ user, agents }) => (
+                  <section key={user.osUserId} className="session-list__user">
+                    <header className="session-list__user-head">
+                      <span>用户 {user.osUserId}</span>
+                      <span>{user.sessionCount} 会话</span>
+                    </header>
+                    {agents.map(({ agent, sessions: agentSessions }) => {
+                      const expanded = expandedAgents.has(agent.key);
+                      const visibleSessions = expanded
+                        ? agentSessions
+                        : agentSessions.slice(0, 12);
+                      return (
+                        <div key={agent.key} className="session-list__agent">
+                          <div className="session-list__agent-head">
+                            <ProductTag product={agent.product} />
+                            <span title={agent.instanceId}>
+                              {agent.surface || '未知入口'}
+                            </span>
+                            <span className="session-list__agent-count">
+                              {agentSessions.length === agent.sessionCount
+                                ? `${agent.sessionCount} 会话`
+                                : `${agentSessions.length} / ${agent.sessionCount}`}
+                            </span>
+                          </div>
+                          <div className="session-list__items">
+                            {visibleSessions.map((session) => {
+                              const active = session.status === 'active';
+                              return (
+                                <button
+                                  key={session.id}
+                                  type="button"
+                                  className={`session-list__item${
+                                    selected?.id === session.id
+                                      ? ' is-selected'
+                                      : ''
+                                  }`}
+                                  aria-pressed={selected?.id === session.id}
+                                  title={`${
+                                    active ? '进行中' : '已结束'
+                                  } · ${session.id}\n${timeLabel(
+                                    session.last_event_at ?? session.started_at,
+                                  )}`}
+                                  onClick={() => selectSession(session.id)}
+                                >
+                                  <span
+                                    className={`session-list__dot${
+                                      active ? ' is-active' : ''
+                                    }`}
+                                  />
+                                  <span className="session-list__time">
+                                    {compactTime(
+                                      session.last_event_at ??
+                                        session.started_at,
+                                    )}
+                                  </span>
+                                  <span className="session-list__id">
+                                    {shortId(session.id)}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {agentSessions.length > 12 ? (
+                            <button
+                              type="button"
+                              className="session-list__more"
+                              onClick={() =>
+                                setExpandedAgents((previous) => {
+                                  const next = new Set(previous);
+                                  if (expanded) next.delete(agent.key);
+                                  else next.add(agent.key);
+                                  return next;
+                                })
+                              }
+                            >
+                              {expanded
+                                ? '收起'
+                                : `显示全部 ${agentSessions.length} 个会话`}
+                            </button>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </section>
+                ))}
+              </div>
             ) : (
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}

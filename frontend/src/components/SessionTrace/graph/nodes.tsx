@@ -44,6 +44,13 @@ function durationLabel(ms?: number) {
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
+function clockLabel(value?: string) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('zh-CN', { hour12: false });
+}
+
 function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
   const { token } = theme.useToken();
   const kindColor = traceKindColor(data.kind, token);
@@ -77,7 +84,7 @@ function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
       </div>
       <div className="trace-node__meta">
         <span className="trace-node__event" title={data.nativeEventName}>
-          {data.nativeEventName ?? data.kind}
+          {clockLabel(data.startedAt) || data.nativeEventName || data.kind}
         </span>
         {duration ? (
           <span className="trace-node__duration">{duration}</span>

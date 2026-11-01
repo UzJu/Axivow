@@ -3,11 +3,14 @@ import {
   Background,
   Controls,
   type Edge,
+  type EdgeTypes,
   MiniMap,
   type Node,
   ReactFlow,
+  SmoothStepEdge,
   useEdgesState,
   useNodesState,
+  useReactFlow,
 } from '@xyflow/react';
 import { Alert, Empty, Select, Space, Switch, Typography } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
@@ -30,6 +33,23 @@ type Props = {
 };
 
 const OVERVIEW = 'overview';
+
+const EDGE_TYPES = {
+  hierarchy: SmoothStepEdge,
+  derived: SmoothStepEdge,
+  aggregate: SmoothStepEdge,
+} satisfies EdgeTypes;
+
+function FitOnGraphChange({ signature }: { signature: string }) {
+  const flow = useReactFlow();
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void flow.fitView({ padding: 0.05 });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [flow, signature]);
+  return null;
+}
 
 export default function TraceCanvas({ trace, onSelect }: Props) {
   // Large sessions (hundreds of tool calls) are unreadable when every call is
@@ -165,18 +185,23 @@ export default function TraceCanvas({ trace, onSelect }: Props) {
       ) : (
         <div
           className="trace-canvas__flow"
-          style={{ height: 'clamp(360px, 52vh, 640px)' }}
+          style={{ height: 'clamp(420px, 58vh, 680px)' }}
         >
           <ReactFlow
             key={`${focus}:${aggregate}:${showPoints}`}
             nodes={nodes}
             edges={edges}
             nodeTypes={traceNodeTypes}
+            edgeTypes={EDGE_TYPES}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onNodeClick={(_, node) => onSelect(nodeById.get(node.id) ?? null)}
             onPaneClick={() => onSelect(null)}
             fitView
+            fitViewOptions={{ padding: 0.04 }}
+            onInit={(instance) => {
+              requestAnimationFrame(() => instance.fitView({ padding: 0.04 }));
+            }}
             minZoom={0.15}
             maxZoom={1.8}
             proOptions={{ hideAttribution: true }}
@@ -184,6 +209,9 @@ export default function TraceCanvas({ trace, onSelect }: Props) {
             <Background gap={18} size={1} />
             <Controls showInteractive={false} />
             <MiniMap pannable zoomable />
+            <FitOnGraphChange
+              signature={`${focus}:${aggregate}:${showPoints}:${nodes.length}`}
+            />
           </ReactFlow>
         </div>
       )}

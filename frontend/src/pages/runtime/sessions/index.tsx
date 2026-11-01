@@ -61,6 +61,10 @@ function displayVersion(value?: string) {
   return version;
 }
 
+function shortId(value: string) {
+  return value.length > 8 ? value.slice(0, 8) : value;
+}
+
 function toRows(
   tree: SessionTree,
   endpoints: RuntimeEndpoint[],
@@ -111,7 +115,7 @@ export default function RuntimeSessionsPage() {
       try {
         const [endpointPage, treePage] = await Promise.all([
           listRuntimeEndpoints(),
-          getSessionTree(),
+          getSessionTree(200),
         ]);
         if (cancelled) return;
         setEndpoints(endpointPage.items ?? []);
@@ -152,22 +156,35 @@ export default function RuntimeSessionsPage() {
   const rows = useMemo(() => {
     if (!mergedTree) return [];
     const q = search.trim().toLowerCase();
-    return toRows(mergedTree, endpoints).filter((row) => {
-      if (statusFilter !== 'all' && row.status !== statusFilter) return false;
-      if (riskFilter === 'risk' && row.riskCount + row.coverageGapCount === 0) {
-        return false;
-      }
-      if (riskFilter === 'clean' && row.riskCount + row.coverageGapCount > 0) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        row.hostname.toLowerCase().includes(q) ||
-        row.os.toLowerCase().includes(q) ||
-        row.products.some((product) => product.toLowerCase().includes(q)) ||
-        (row.agentVersion ?? '').toLowerCase().includes(q)
-      );
-    });
+    return toRows(mergedTree, endpoints)
+      .filter((row) => {
+        if (statusFilter !== 'all' && row.status !== statusFilter) return false;
+        if (
+          riskFilter === 'risk' &&
+          row.riskCount + row.coverageGapCount === 0
+        ) {
+          return false;
+        }
+        if (
+          riskFilter === 'clean' &&
+          row.riskCount + row.coverageGapCount > 0
+        ) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          row.hostname.toLowerCase().includes(q) ||
+          row.os.toLowerCase().includes(q) ||
+          row.products.some((product) => product.toLowerCase().includes(q)) ||
+          (row.agentVersion ?? '').toLowerCase().includes(q)
+        );
+      })
+      .sort((left, right) => {
+        const leftOnline = left.status === 'online' ? 0 : 1;
+        const rightOnline = right.status === 'online' ? 0 : 1;
+        if (leftOnline !== rightOnline) return leftOnline - rightOnline;
+        return right.sessionCount - left.sessionCount;
+      });
   }, [mergedTree, endpoints, search, statusFilter, riskFilter]);
 
   if (loading) {
@@ -372,6 +389,13 @@ export default function RuntimeSessionsPage() {
                   </Link>
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                     {record.agentVersion ? `Agent ${record.agentVersion}` : ''}
+                  </Typography.Text>
+                  <Typography.Text
+                    code
+                    style={{ fontSize: 11 }}
+                    title={record.endpointId}
+                  >
+                    {shortId(record.endpointId)}
                   </Typography.Text>
                 </Space>
               ),
