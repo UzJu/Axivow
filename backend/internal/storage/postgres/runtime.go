@@ -95,6 +95,14 @@ func (s *Store) SessionTree(ctx context.Context, orgID string, perInstanceLimit 
 	if perInstanceLimit > 100 {
 		perInstanceLimit = 100
 	}
+	agentRisks, err := s.agentRiskCounts(ctx, orgID)
+	if err != nil {
+		return runtime.SessionTree{}, err
+	}
+	coverageGaps, err := s.coverageGapCounts(ctx, orgID)
+	if err != nil {
+		return runtime.SessionTree{}, err
+	}
 	rows, err := s.pool.Query(ctx, `
 WITH ordered AS (
   SELECT s.*,
@@ -161,9 +169,10 @@ ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id, o.rn
 		if ep == nil {
 			ep = &endpointNode{
 				data: runtime.SessionTreeEndpoint{
-					EndpointID: endpointID,
-					Hostname:   hostname,
-					Status:     endpointStatus,
+					EndpointID:       endpointID,
+					Hostname:         hostname,
+					Status:           endpointStatus,
+					CoverageGapCount: coverageGaps[endpointID],
 				},
 				users: map[string]*userNode{},
 			}
@@ -185,12 +194,15 @@ ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id, o.rn
 		agentKey := userKey + "\x00" + sess.AgentProduct + "\x00" + sess.AgentInstanceID
 		agent := agentNodes[agentKey]
 		if agent == nil {
+			risk := agentRisks[endpointID+"\x00"+sess.AgentProduct+"\x00"+sess.AgentInstanceID]
 			agent = &agentNode{
 				data: runtime.SessionTreeAgent{
 					AgentProduct:    sess.AgentProduct,
 					AgentInstanceID: sess.AgentInstanceID,
 					SessionCount:    int(instanceTotal),
 					ActiveCount:     int(instanceActive),
+					RiskCount:       risk.Risk,
+					BlockedCount:    risk.Blocked,
 				},
 			}
 			agentNodes[agentKey] = agent
@@ -216,6 +228,8 @@ ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id, o.rn
 				agent := user.agents[agentKey]
 				user.data.SessionCount += agent.data.SessionCount
 				user.data.ActiveCount += agent.data.ActiveCount
+				ep.data.RiskCount += agent.data.RiskCount
+				ep.data.BlockedCount += agent.data.BlockedCount
 				user.data.Agents = append(user.data.Agents, agent.data)
 			}
 			sort.SliceStable(user.data.Agents, func(i, j int) bool {
@@ -230,6 +244,8 @@ ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id, o.rn
 		})
 		tree.TotalSessions += ep.data.SessionCount
 		tree.ActiveSessions += ep.data.ActiveCount
+		tree.RiskCount += ep.data.RiskCount
+		tree.BlockedCount += ep.data.BlockedCount
 		tree.Endpoints = append(tree.Endpoints, ep.data)
 	}
 	sort.SliceStable(tree.Endpoints, func(i, j int) bool {
@@ -381,8 +397,9 @@ func (s *Store) EndpointEvents(ctx context.Context, orgID, endpointID, nativeEve
 		limit = 100
 	}
 	rows, err := s.pool.Query(ctx, `
-SELECT event_id, sequence, agent_product, surface, native_event_name,
-       normalized_fields, native_payload_json, observed_at
+SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
+       native_event_name, native_schema_version, session_run_id, native_agent_id,
+       native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at
 FROM runtime_events
 WHERE organization_id = $1 AND endpoint_id = $2
   AND ($3 = '' OR native_event_name = $3)
@@ -394,15 +411,11 @@ LIMIT $4`, orgID, endpointID, nativeEventName, limit)
 	defer rows.Close()
 	var out []runtime.StoredEvent
 	for rows.Next() {
-		var e runtime.StoredEvent
-		var normalized, payload []byte
-		if err := rows.Scan(&e.EventID, &e.Sequence, &e.AgentProduct, &e.Surface,
-			&e.NativeEventName, &normalized, &payload, &e.ObservedAt); err != nil {
+		event, err := scanStoredEvent(rows)
+		if err != nil {
 			return nil, err
 		}
-		e.Normalized = normalized
-		e.NativePayload = payload
-		out = append(out, e)
+		out = append(out, event)
 	}
 	return out, rows.Err()
 }

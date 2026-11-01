@@ -6,7 +6,7 @@
 
 ## 0. 结论摘要
 
-1. **交互形态不变**：`/runtime/sessions` 仍是**终端视角的三栏工作台**——左侧「终端 → OS 用户 → Agent 产品/实例 → 会话」树，中间会话工作区（执行图 / 瀑布 / 时间线 / 事件 / 策略 / 覆盖），右侧节点详情。全局"全部会话"仍是树的首项。
+1. **交互形态**：Agent 会话以**终端为入口**。`/runtime/sessions` 是终端列表（状态、Agent 产品、进行中/总会话、运行时风险、覆盖缺口）；点击终端进入终端会话页，先选择 Agent 产品/会话，再查看执行图、瀑布与覆盖。会话深链仍可直接打开。
 2. **多产品不推翻节点体系，但推翻"单 Profile"假设**：React Flow 仍固定 7 种结构节点（session / turn / tool / subagent / policy / point event / unknown）。差别在于：**节点语义由 `(agent_product, event_family)` 的 Trace Profile 决定，绝不能只按事件名匹配**——Codex 与 Claude 同名事件（`SessionStart`、`Stop`、`PermissionRequest`）的字段和阻断语义不同。
 3. **三层归一化**：L1 共享事件目录（`api/events/v1`）→ L2 每个产品声明自己的 Trace Profile（配对策略、状态映射、保真度）→ L3 产品呈现（图标、版本、surface、信任）。前端只消费归一化结果，不解析产品前缀。
 4. **多产品新增两个一等公民**：**信任状态**（Hook 已安装但未信任，不能被解释为"没有动作"）与**配对置信度**（`native_id` 精确配对 vs 名称推断）。二者必须进入覆盖面板。
@@ -256,43 +256,71 @@ type ProductContext = {
 
 | 路由 | 页面 | 说明 |
 | --- | --- | --- |
-| `/runtime/sessions` | 队列视图（树 + 列表） | 默认"全部会话" |
-| `/runtime/sessions/:id` | 会话工作台 | 树保持展开 |
-| 查询参数 | `endpoint`、`user`、`product`、`instance`、`run`、`view`、`node`、`expand` | 全部可深链 |
+| `/runtime/sessions` | 终端列表 | 主入口：状态、Agent 产品、会话数、运行时风险、覆盖缺口 |
+| `/runtime/sessions/terminals/:endpointId` | 终端会话页 | 先选 Agent 产品/会话，再查看可观测；`?session=` 深链 |
+| `/runtime/sessions/:id` | 会话可观测深链 | 带"返回终端会话"入口 |
+| 查询参数 | `session`、`product`、`instance`、`run`、`view`、`node`、`expand` | 全部可深链 |
 
 ### 5.2 布局与宽度预算
 
+**终端列表（主入口）**
+
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│ 运行时安全 / Agent 会话   [产品 ▾] [时间 ▾] [状态 ▾]  刷新 自动              │
+│ 运行时安全 / Agent 会话                                                       │
+│ [终端 12] [在线 9] [存在风险或缺口 3] [进行中会话 7]                          │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ [搜索终端/系统/产品] [全部状态 ▾] [全部风险 ▾]                                │
+│ 终端            状态   系统       Agent 产品      会话      风险   缺口  活动 │
+│ macbook-kye     ●在线  macOS     Claude/Codex    3/12     2/1    0    12:04  │
+│ win-dev         ○离线  Windows   Claude          0/4      0/0    1    11:20  │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+**终端会话页（选择会话 + 可观测）**
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ [返回终端列表]  macbook-kye  ●在线                                            │
+│ 系统 · Agent 版本 · 最近在线 · 会话 · 运行时风险 · 采集缺口                   │
 ├───────────────────┬──────────────────────────────────────────────────────────┤
-│ 终端               │ 会话标题 · Claude Code 2.1.3 · cli · L3 · 已信任         │
-│ │ 全部会话  1,284│ 覆盖条：生命周期 工具 模型 系统证据 策略 信任 数据健康    │
-│ │ ● macbook-kye │ ├──────────────────────────────────────────────────────────┤
-│ │   kye         │ │ [执行图] [瀑布] [时间线] [事件] [策略] [覆盖]            │
-│ │     Claude ●  │ │ ┌──────────────────────────────────────────────────────┐ │
-│ │     Codex  ○  │ │ │ Run 切换 筛选 搜索 适应 小地图 聚合开关              │ │
-│ │ ○ win-dev     │ │ │              React Flow 画布                         │ │
+│ 选择会话           │ [执行图] [瀑布] [时间线] [事件] [策略] [覆盖]            │
+│ 用户 kye           │ ┌──────────────────────────────────────────────────────┐ │
+│  Claude 2.1.3 ●风险│ │              React Flow 画布                         │ │
+│    a1b2 ●active    │ │                                                      │ │
+│    c3d4 ○ended     │ └──────────────────────────────────────────────────────┘ │
+│  Codex 0.9         │                                                          │
 └───────────────────┴──────────────────────────────────────────────────────────┘
 ```
 
-宽度预算同 v1.1：≥1536px 树常驻 + 固定 Inspector；1280–1536 树可折叠 + Drawer；1024 降级为列表 + 详情。最小承诺 1280。
+宽度预算：终端列表为全宽表格；终端会话页左栏 320px + 右侧画布。≥1536px 右侧详情用固定 Inspector，<1536px 用 Drawer；最小承诺 1280。
 
-### 5.3 树与列表
+### 5.3 终端列表与会话选择
 
-- 层级：全部会话 → 终端 → OS 用户 → Agent 产品/实例 → 会话。
+- **终端列表字段**：主机名、状态、系统、Axivow Agent 版本、Agent 产品、进行中/总会话、运行时风险、阻断数、覆盖缺口、最近活动。
+- **运行时风险**：策略决定中 `denied / would_block / redacted / would_redact` 的数量；通过触发事件关联到 Session 与终端。阻断数单列。
+- **覆盖缺口**：`AxivowCoverageGap` 事件数；与风险分开计数，不合并成"问题数"。
+- 点击终端进入终端会话页；会话按 OS 用户 → Agent 产品/实例分组，默认选中第一个进行中会话（否则第一个会话），选择写入 `?session=`。
 - 同一终端多产品并列，产品用图标 + 名称 + 版本 + surface 区分；不合并。
-- 每个实例默认加载最近 20 个会话 + 全量计数，更多走列表筛选。
-- 列表增加产品、版本、surface、信任/覆盖状态列；筛选写入 URL；默认按 `last_event_at` 倒序。
+- 每个实例默认加载最近 20 个会话 + 全量计数。
 - 子会话 `parent_session_id` 本期不采集，统一平铺并标"未关联父会话"。
 
 ---
 
 ## 6. 交互设计
 
-### 6.1 会话工作台
+### 6.1 终端列表与终端会话页
 
-页签同 v1.1：执行图、瀑布、时间线、事件、策略、覆盖。
+- 终端列表是唯一入口：默认全宽表格，支持按状态、风险/缺口、关键词筛选；风险与缺口分开显示。
+- 终端会话页上半部是终端身份与风险摘要，下半部左侧选择会话、右侧展示可观测；切换会话不离开终端上下文。
+- 会话可观测深链打开时提供"返回终端会话"，避免用户丢失终端上下文。
+
+**会话工作台页签**：执行图、瀑布、时间线、事件、策略、覆盖。
+
+- **默认展开，聚合为显式开关**；含 deny/redact、非 ok、跨子 Agent 的节点永不聚合。
+- 聚合节点 id `agg:<turn_span_id>:<tool_name>`，members 保留具体 span/event；展开状态进 URL。
+- 默认页签只计算一次并写回 URL/localStorage，不随节点数翻转。
+- 会话头部增加：产品、版本、surface、Profile ID、保真度、信任状态。
 
 - **默认展开，聚合为显式开关**；含 deny/redact、非 ok、跨子 Agent 的节点永不聚合。
 - 聚合节点 id `agg:<turn_span_id>:<tool_name>`，members 保留具体 span/event；展开状态进 URL。
@@ -454,6 +482,10 @@ frontend/src/services/axivow/runtime.ts  # 类型化 trace/tree/list 请求，�
 
 ## 附录 B：修订记录
 
+### v1.3（交互入口修正）
+
+Agent 会话改为**终端列表 → 终端会话页选会话 → 可观测**：`/runtime/sessions` 展示终端及运行时风险/覆盖缺口；新增 `/runtime/sessions/terminals/:endpointId`；会话深链保留并带返回终端入口。会话树接口补充终端/实例级风险与缺口计数。
+
 ### v1.2（多产品修订）
 
 1. 明确当前产品矩阵：主分支 Claude Code + Codex，其余在 worktree/计划。
@@ -480,11 +512,11 @@ frontend/src/services/axivow/runtime.ts  # 类型化 trace/tree/list 请求，�
 已落地并通过测试：
 
 - 后端：`runtime/traceprofile.go`（Claude/Codex + Qoder/OpenClaw/WorkBuddy/Hermes/Cursor/Cline/Kilo Code/Pi 共 11 个产品 Profile；未合入产品标 `Verified=false`）与 `traceprofile_mods.go`（Mods 点事件 Profile，避免与 Hook 重复开启 session/turn）、`BuildSpansFor`（状态机、Interrupt、原生工具 ID 配对、未知事件不生成 Span、策略决定去重）、`ProjectEvents` 敏感字段投影、`/sessions/{id}/trace` 返回 `trace_profiles` 与事件窗口。
-- 存储：新增迁移 `00017_runtime_event_product_context.sql`，事件保留 `product_version/adapter_version/native_agent_id/native_tool_id/native_schema_version/session_run_id`；gRPC 摄入与查询完整透传，并有存储往返测试。
+- 存储：新增迁移 `00018_runtime_event_product_context.sql`，事件保留 `product_version/adapter_version/native_agent_id/native_tool_id/native_schema_version/session_run_id`；gRPC 摄入与查询完整透传，并有存储往返测试。
 - 接口：`GET /sessions/tree`（服务端终端→用户→实例→会话聚合，实例内按 limit 截断但计数完整）、`GET /sessions/{id}/events/{eventID}`（正文独立鉴权）、`GET /sessions/{id}/stream`（SSE 增量）。
 - 契约：OpenAPI 冻结 `Span`、`Session.last_event_at`、`SessionTrace.runs/trace_profiles/event_total`、`TraceProfile`、`SessionRun`、`SessionTree`、`RuntimeEvent` 原生字段。
 - Agent：Claude Code Hook 采集并上报 `prompt_id/tool_use_id/agent_id/agent_type/duration_ms/SessionStart.source`；`NativeToolID`/`NativeAgentID` 不再误用 transcript_path。
-- 前端：终端树（消费服务端聚合 API，旧接口自动降级）、会话列表、会话工作台（执行图/瀑布/时间线/事件/策略/覆盖）、React Flow 7 类节点、dagre 布局、聚合开关、节点详情、原始事件按需加载、活动会话 SSE 自动刷新、同终端/同用户并发会话的非因果提示、端点能力与信任矩阵。
+- 前端：**终端列表（含运行时风险/阻断/覆盖缺口）→ 终端会话页（按用户/产品选会话）→ 可观测**；会话深链带返回入口、执行图/瀑布/时间线/事件/策略/覆盖、React Flow 7 类节点、dagre 布局、聚合开关、节点详情、原始事件按需加载、活动会话 SSE 自动刷新、同终端/同用户并发会话的非因果提示、端点能力与信任矩阵。
 - 测试：Go 全量 `go test ./...`（含存储、HTTP、gRPC、集成）通过；运行时含 8000 事件大会话测试；前端 34 个测试通过（含 1000 个工具 span 的图模型测试）；`tsc`、Biome、antd lint、生产构建通过。
 
 尚未落地：

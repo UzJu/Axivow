@@ -1,19 +1,20 @@
-import { history } from '@umijs/max';
+import { history, Link } from '@umijs/max';
 import {
   Alert,
   Card,
   Col,
   Empty,
+  Flex,
   Input,
   Row,
+  Select,
   Space,
   Spin,
+  Statistic,
   Table,
   Tag,
-  Tree,
   Typography,
 } from 'antd';
-import type { DataNode } from 'antd/es/tree';
 import { useEffect, useMemo, useState } from 'react';
 import { ProductTag } from '@/components/AIInventory';
 import {
@@ -21,69 +22,78 @@ import {
   listRuntimeEndpoints,
   listRuntimeSessions,
   type RuntimeEndpoint,
-  type RuntimeSession,
   type SessionTreeResponse,
 } from '@/services/axivow/runtime';
 import {
   buildSessionTree,
-  filterSessionTree,
   fromApiSessionTree,
   type SessionTree,
 } from './model';
 
-type Selection = {
-  level: 'all' | 'terminal' | 'user' | 'agent' | 'session';
-  endpointId?: string;
-  osUser?: string;
-  agentKey?: string;
-  sessionId?: string;
+type TerminalRow = {
+  endpointId: string;
+  hostname: string;
+  status: string;
+  os: string;
+  architecture: string;
+  agentVersion?: string;
+  lastSeenAt?: string;
+  lastEventAt?: string;
+  products: string[];
+  sessionCount: number;
+  activeCount: number;
+  riskCount: number;
+  blockedCount: number;
+  coverageGapCount: number;
 };
-
-function shortId(id: string) {
-  return id.length > 10 ? `${id.slice(0, 8)}…` : id;
-}
 
 function timeLabel(value?: string) {
   if (!value) return '—';
   return new Date(value).toLocaleString();
 }
 
-function sessionsForSelection(tree: SessionTree, selection: Selection) {
-  if (selection.level === 'all') {
-    return tree.terminals.flatMap((terminal) =>
-      terminal.users.flatMap((user) =>
-        user.agents.flatMap((agent) => agent.sessions),
+function toRows(
+  tree: SessionTree,
+  endpoints: RuntimeEndpoint[],
+): TerminalRow[] {
+  const byId = new Map(endpoints.map((endpoint) => [endpoint.id, endpoint]));
+  return tree.terminals.map((terminal) => {
+    const endpoint = byId.get(terminal.endpointId);
+    const products = [
+      ...new Set(
+        terminal.users.flatMap((user) =>
+          user.agents.map((agent) => agent.product),
+        ),
       ),
-    );
-  }
-  const terminal = tree.terminals.find(
-    (item) => item.endpointId === selection.endpointId,
-  );
-  if (!terminal) return [];
-  if (selection.level === 'terminal') {
-    return terminal.users.flatMap((user) =>
-      user.agents.flatMap((agent) => agent.sessions),
-    );
-  }
-  const user = terminal.users.find(
-    (item) => item.osUserId === selection.osUser,
-  );
-  if (!user) return [];
-  if (selection.level === 'user') {
-    return user.agents.flatMap((agent) => agent.sessions);
-  }
-  const agent = user.agents.find((item) => item.key === selection.agentKey);
-  return agent?.sessions ?? [];
+    ];
+    return {
+      endpointId: terminal.endpointId,
+      hostname: terminal.hostname,
+      status: terminal.status,
+      os: endpoint?.os ?? '—',
+      architecture: endpoint?.architecture ?? '',
+      agentVersion: endpoint?.agent_version,
+      lastSeenAt: endpoint?.last_seen_at ?? endpoint?.last_heartbeat_at,
+      lastEventAt: terminal.lastEventAt,
+      products,
+      sessionCount: terminal.sessionCount,
+      activeCount: terminal.activeCount,
+      riskCount: terminal.riskCount,
+      blockedCount: terminal.blockedCount,
+      coverageGapCount: terminal.coverageGapCount,
+    };
+  });
 }
 
 export default function RuntimeSessionsPage() {
   const [endpoints, setEndpoints] = useState<RuntimeEndpoint[]>([]);
-  const [sessions, setSessions] = useState<RuntimeSession[]>([]);
   const [apiTree, setApiTree] = useState<SessionTreeResponse | null>(null);
+  const [tree, setTree] = useState<SessionTree | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [selection, setSelection] = useState<Selection>({ level: 'all' });
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [riskFilter, setRiskFilter] = useState('all');
 
   useEffect(() => {
     let cancelled = false;
@@ -97,11 +107,9 @@ export default function RuntimeSessionsPage() {
         if (cancelled) return;
         setEndpoints(endpointPage.items ?? []);
         setApiTree(treePage);
-        setSessions([]);
         setError(null);
       } catch {
-        // Older backends may not expose the tree endpoint yet. Fall back to
-        // grouping the first session page on the client.
+        // Older backends may not expose the tree endpoint yet.
         try {
           const [endpointPage, sessionPage] = await Promise.all([
             listRuntimeEndpoints(),
@@ -109,12 +117,14 @@ export default function RuntimeSessionsPage() {
           ]);
           if (cancelled) return;
           setEndpoints(endpointPage.items ?? []);
-          setSessions(sessionPage.items ?? []);
           setApiTree(null);
+          setTree(
+            buildSessionTree(endpointPage.items ?? [], sessionPage.items ?? []),
+          );
           setError(null);
         } catch (err: unknown) {
           if (cancelled) return;
-          setError(err instanceof Error ? err.message : '加载会话失败');
+          setError(err instanceof Error ? err.message : '加载终端失败');
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -125,164 +135,31 @@ export default function RuntimeSessionsPage() {
     };
   }, []);
 
-  const tree = useMemo(
-    () =>
-      apiTree
-        ? fromApiSessionTree(apiTree, endpoints)
-        : buildSessionTree(endpoints, sessions),
-    [apiTree, endpoints, sessions],
-  );
-  const filtered = useMemo(
-    () => filterSessionTree(tree, search),
-    [tree, search],
+  const mergedTree = useMemo(
+    () => (apiTree ? fromApiSessionTree(apiTree, endpoints) : tree),
+    [apiTree, endpoints, tree],
   );
 
-  const keyMeta = useMemo(() => {
-    const meta = new Map<string, Selection>();
-    meta.set('all', { level: 'all' });
-    for (const terminal of filtered.terminals) {
-      meta.set(`ep:${terminal.endpointId}`, {
-        level: 'terminal',
-        endpointId: terminal.endpointId,
-      });
-      for (const user of terminal.users) {
-        meta.set(`user:${terminal.endpointId}:${user.osUserId}`, {
-          level: 'user',
-          endpointId: terminal.endpointId,
-          osUser: user.osUserId,
-        });
-        for (const agent of user.agents) {
-          meta.set(
-            `agent:${terminal.endpointId}:${user.osUserId}:${agent.key}`,
-            {
-              level: 'agent',
-              endpointId: terminal.endpointId,
-              osUser: user.osUserId,
-              agentKey: agent.key,
-            },
-          );
-          for (const session of agent.sessions) {
-            meta.set(`session:${session.id}`, {
-              level: 'session',
-              sessionId: session.id,
-            });
-          }
-        }
+  const rows = useMemo(() => {
+    if (!mergedTree) return [];
+    const q = search.trim().toLowerCase();
+    return toRows(mergedTree, endpoints).filter((row) => {
+      if (statusFilter !== 'all' && row.status !== statusFilter) return false;
+      if (riskFilter === 'risk' && row.riskCount + row.coverageGapCount === 0) {
+        return false;
       }
-    }
-    return meta;
-  }, [filtered]);
-
-  const treeData = useMemo<DataNode[]>(() => {
-    const nodes: DataNode[] = [
-      {
-        key: 'all',
-        title: (
-          <Space size={8}>
-            <span>全部会话</span>
-            <Typography.Text type="secondary">
-              {tree.totalSessions}（{tree.activeSessions} 进行中）
-            </Typography.Text>
-          </Space>
-        ),
-      },
-    ];
-    for (const terminal of filtered.terminals) {
-      const children: DataNode[] = [];
-      for (const user of terminal.users) {
-        const agentNodes: DataNode[] = user.agents.map((agent) => ({
-          key: `agent:${terminal.endpointId}:${user.osUserId}:${agent.key}`,
-          title: (
-            <Space size={6} wrap>
-              <ProductTag product={agent.product} />
-              {agent.version ? (
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {agent.version}
-                </Typography.Text>
-              ) : null}
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {agent.sessionCount}
-              </Typography.Text>
-            </Space>
-          ),
-          children: agent.sessions.map((session) => ({
-            key: `session:${session.id}`,
-            title: (
-              <Space size={6}>
-                <span>{shortId(session.id)}</span>
-                <Tag
-                  color={session.status === 'active' ? 'green' : 'default'}
-                  style={{ marginInlineEnd: 0 }}
-                >
-                  {session.status}
-                </Tag>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {timeLabel(session.last_event_at ?? session.started_at)}
-                </Typography.Text>
-              </Space>
-            ),
-          })),
-        }));
-        children.push({
-          key: `user:${terminal.endpointId}:${user.osUserId}`,
-          title: (
-            <Space size={8}>
-              <span>{user.osUserId || '未知用户'}</span>
-              <Typography.Text type="secondary">
-                {user.sessionCount}
-              </Typography.Text>
-            </Space>
-          ),
-          children: agentNodes,
-        });
+      if (riskFilter === 'clean' && row.riskCount + row.coverageGapCount > 0) {
+        return false;
       }
-      nodes.push({
-        key: `ep:${terminal.endpointId}`,
-        title: (
-          <Space size={6} wrap>
-            <Tag
-              color={
-                terminal.status === 'online'
-                  ? 'green'
-                  : terminal.status === 'offline'
-                    ? 'default'
-                    : 'orange'
-              }
-              style={{ marginInlineEnd: 0 }}
-            >
-              {terminal.status}
-            </Tag>
-            <span>{terminal.hostname}</span>
-            <Typography.Text type="secondary">
-              {terminal.sessionCount}
-            </Typography.Text>
-          </Space>
-        ),
-        children,
-      });
-    }
-    return nodes;
-  }, [filtered, tree.activeSessions, tree.totalSessions]);
-
-  const rows = useMemo(
-    () => sessionsForSelection(tree, selection),
-    [tree, selection],
-  );
-
-  const selectedKey = useMemo(() => {
-    switch (selection.level) {
-      case 'session':
-        return `session:${selection.sessionId}`;
-      case 'agent':
-        return `agent:${selection.endpointId}:${selection.osUser}:${selection.agentKey}`;
-      case 'user':
-        return `user:${selection.endpointId}:${selection.osUser}`;
-      case 'terminal':
-        return `ep:${selection.endpointId}`;
-      default:
-        return 'all';
-    }
-  }, [selection]);
+      if (!q) return true;
+      return (
+        row.hostname.toLowerCase().includes(q) ||
+        row.os.toLowerCase().includes(q) ||
+        row.products.some((product) => product.toLowerCase().includes(q)) ||
+        (row.agentVersion ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [mergedTree, endpoints, search, statusFilter, riskFilter]);
 
   if (loading) {
     return (
@@ -292,108 +169,186 @@ export default function RuntimeSessionsPage() {
   if (error) {
     return <Alert type="error" showIcon title={error} />;
   }
+  if (!mergedTree) {
+    return <Empty description="尚未收到任何终端数据" />;
+  }
+
+  const online = mergedTree.terminals.filter(
+    (terminal) => terminal.status === 'online',
+  ).length;
+  const risky = mergedTree.terminals.filter(
+    (terminal) => terminal.riskCount + terminal.coverageGapCount > 0,
+  ).length;
 
   return (
-    <Row gutter={16}>
-      <Col flex="280px">
-        <Card size="small" title="终端" styles={{ body: { padding: 12 } }}>
+    <Flex vertical gap="middle">
+      <Row gutter={16}>
+        <Col span={6}>
+          <Card size="small">
+            <Statistic title="终端" value={mergedTree.terminals.length} />
+          </Card>
+        </Col>
+        <Col span={6}>
+          <Card size="small">
+            <Statistic
+              title="在线"
+              value={online}
+              suffix={`/ ${mergedTree.terminals.length}`}
+            />
+          </Card>
+        </Col>
+        <Col span={6}>
+          <Card size="small">
+            <Statistic
+              title="存在风险或缺口"
+              value={risky}
+              styles={{ content: { color: risky ? '#d46b08' : undefined } }}
+            />
+          </Card>
+        </Col>
+        <Col span={6}>
+          <Card size="small">
+            <Statistic
+              title="进行中会话"
+              value={mergedTree.activeSessions}
+              suffix={`/ ${mergedTree.totalSessions}`}
+            />
+          </Card>
+        </Col>
+      </Row>
+
+      <Card size="small">
+        <Space size={12} wrap style={{ marginBottom: 12 }}>
           <Input.Search
             allowClear
-            placeholder="搜索终端 / 用户 / 产品 / 会话"
+            placeholder="搜索终端 / 系统 / Agent 产品"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            style={{ marginBottom: 8 }}
+            style={{ width: 320 }}
           />
-          {tree.totalSessions === 0 ? (
-            <Empty
-              description="尚未收到任何 Agent 会话"
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-            />
-          ) : (
-            <Tree
-              treeData={treeData}
-              defaultExpandAll={false}
-              defaultExpandedKeys={['all']}
-              selectedKeys={[selectedKey]}
-              onSelect={(keys) => {
-                const key = String(keys[0] ?? '');
-                const meta = keyMeta.get(key);
-                if (!meta) return;
-                if (meta.level === 'session' && meta.sessionId) {
-                  history.push(`/runtime/sessions/${meta.sessionId}`);
-                  return;
-                }
-                setSelection(meta);
-              }}
-            />
-          )}
-        </Card>
-      </Col>
-      <Col flex="auto">
-        <Card
-          size="small"
-          title={
-            <Space size={8}>
-              <span>会话</span>
-              <Typography.Text type="secondary">{rows.length}</Typography.Text>
-            </Space>
-          }
-        >
-          <Table<RuntimeSession>
-            size="small"
-            rowKey="id"
-            dataSource={rows}
-            pagination={false}
-            columns={[
-              {
-                title: '会话',
-                dataIndex: 'id',
-                render: (value: string) => (
-                  <a onClick={() => history.push(`/runtime/sessions/${value}`)}>
-                    {shortId(value)}
-                  </a>
-                ),
-              },
-              {
-                title: 'Agent',
-                dataIndex: 'agent_product',
-                render: (value: string) => <ProductTag product={value} />,
-              },
-              { title: 'OS 用户', dataIndex: 'os_user_id' },
-              {
-                title: '实例',
-                dataIndex: 'agent_instance_id',
-                render: (value: string) => (
-                  <Typography.Text code style={{ fontSize: 11 }}>
-                    {shortId(value)}
-                  </Typography.Text>
-                ),
-              },
-              {
-                title: '工作区',
-                dataIndex: 'cwd',
-                ellipsis: true,
-                render: (value?: string) => value || '—',
-              },
-              {
-                title: '状态',
-                dataIndex: 'status',
-                render: (value: string) => (
-                  <Tag color={value === 'active' ? 'green' : 'default'}>
-                    {value}
-                  </Tag>
-                ),
-              },
-              {
-                title: '最近活动',
-                dataIndex: 'last_event_at',
-                render: (value?: string, record?: RuntimeSession) =>
-                  timeLabel(value ?? record?.started_at),
-              },
+          <Select
+            value={statusFilter}
+            onChange={setStatusFilter}
+            style={{ width: 140 }}
+            options={[
+              { value: 'all', label: '全部状态' },
+              { value: 'online', label: '在线' },
+              { value: 'offline', label: '离线' },
+              { value: 'degraded', label: '异常' },
             ]}
           />
-        </Card>
-      </Col>
-    </Row>
+          <Select
+            value={riskFilter}
+            onChange={setRiskFilter}
+            style={{ width: 160 }}
+            options={[
+              { value: 'all', label: '全部风险' },
+              { value: 'risk', label: '有风险/缺口' },
+              { value: 'clean', label: '无风险/缺口' },
+            ]}
+          />
+        </Space>
+        <Table<TerminalRow>
+          size="small"
+          rowKey="endpointId"
+          dataSource={rows}
+          pagination={false}
+          onRow={(record) => ({
+            onClick: () =>
+              history.push(`/runtime/sessions/terminals/${record.endpointId}`),
+            style: { cursor: 'pointer' },
+          })}
+          columns={[
+            {
+              title: '终端',
+              dataIndex: 'hostname',
+              render: (value: string, record) => (
+                <Space size={8}>
+                  <Link
+                    to={`/runtime/sessions/terminals/${record.endpointId}`}
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    {value}
+                  </Link>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {record.agentVersion ? `Agent ${record.agentVersion}` : ''}
+                  </Typography.Text>
+                </Space>
+              ),
+            },
+            {
+              title: '状态',
+              dataIndex: 'status',
+              render: (value: string) => (
+                <Tag
+                  color={
+                    value === 'online'
+                      ? 'green'
+                      : value === 'offline'
+                        ? 'default'
+                        : 'orange'
+                  }
+                >
+                  {value}
+                </Tag>
+              ),
+            },
+            {
+              title: '系统',
+              dataIndex: 'os',
+              render: (value: string, record) =>
+                record.architecture
+                  ? `${value} · ${record.architecture}`
+                  : value,
+            },
+            {
+              title: 'Agent 产品',
+              dataIndex: 'products',
+              render: (products: string[]) =>
+                products.length ? (
+                  <Space size={4} wrap>
+                    {products.map((product) => (
+                      <ProductTag key={product} product={product} />
+                    ))}
+                  </Space>
+                ) : (
+                  '—'
+                ),
+            },
+            {
+              title: '会话',
+              dataIndex: 'sessionCount',
+              render: (value: number, record) =>
+                `${record.activeCount} 进行中 / ${value} 总计`,
+            },
+            {
+              title: '运行时风险',
+              dataIndex: 'riskCount',
+              render: (value: number, record) => (
+                <Space size={4}>
+                  <Tag color={value > 0 ? 'orange' : 'default'}>{value}</Tag>
+                  {record.blockedCount > 0 ? (
+                    <Tag color="red">阻断 {record.blockedCount}</Tag>
+                  ) : null}
+                </Space>
+              ),
+            },
+            {
+              title: '覆盖缺口',
+              dataIndex: 'coverageGapCount',
+              render: (value: number) => (
+                <Tag color={value > 0 ? 'gold' : 'default'}>{value}</Tag>
+              ),
+            },
+            {
+              title: '最近活动',
+              dataIndex: 'lastSeenAt',
+              render: (_: string, record) =>
+                timeLabel(record.lastSeenAt ?? record.lastEventAt),
+            },
+          ]}
+        />
+      </Card>
+    </Flex>
   );
 }

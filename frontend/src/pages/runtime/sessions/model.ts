@@ -15,6 +15,8 @@ export type AgentNode = {
   sessions: RuntimeSession[];
   sessionCount: number;
   activeCount: number;
+  riskCount: number;
+  blockedCount: number;
   lastEventAt?: string;
 };
 
@@ -32,6 +34,9 @@ export type TerminalNode = {
   users: UserNode[];
   sessionCount: number;
   activeCount: number;
+  riskCount: number;
+  blockedCount: number;
+  coverageGapCount: number;
   lastEventAt?: string;
 };
 
@@ -39,6 +44,8 @@ export type SessionTree = {
   terminals: TerminalNode[];
   totalSessions: number;
   activeSessions: number;
+  riskCount: number;
+  blockedCount: number;
 };
 
 function later(a?: string, b?: string) {
@@ -80,6 +87,9 @@ export function buildSessionTree(
         users: [],
         sessionCount: 0,
         activeCount: 0,
+        riskCount: 0,
+        blockedCount: 0,
+        coverageGapCount: 0,
       };
       terminals.set(terminalId, terminal);
     }
@@ -104,6 +114,8 @@ export function buildSessionTree(
         sessions: [],
         sessionCount: 0,
         activeCount: 0,
+        riskCount: 0,
+        blockedCount: 0,
       };
       user.agents.push(agent);
     }
@@ -149,6 +161,8 @@ export function buildSessionTree(
     terminals: sorted,
     totalSessions: sessions.length,
     activeSessions,
+    riskCount: 0,
+    blockedCount: 0,
   };
 }
 
@@ -200,6 +214,8 @@ export function filterSessionTree(
     terminals,
     totalSessions: terminals.reduce((sum, t) => sum + t.sessionCount, 0),
     activeSessions: terminals.reduce((sum, t) => sum + t.activeCount, 0),
+    riskCount: terminals.reduce((sum, t) => sum + t.riskCount, 0),
+    blockedCount: terminals.reduce((sum, t) => sum + t.blockedCount, 0),
   };
 }
 
@@ -219,6 +235,9 @@ export function fromApiSessionTree(
       status: terminal.status || 'unknown',
       sessionCount: terminal.session_count,
       activeCount: terminal.active_count,
+      riskCount: terminal.risk_count ?? 0,
+      blockedCount: terminal.blocked_count ?? 0,
+      coverageGapCount: terminal.coverage_gap_count ?? 0,
       users: terminal.users.map((user) => ({
         osUserId: user.os_user_id || 'unknown-user',
         sessionCount: user.session_count,
@@ -237,11 +256,15 @@ export function fromApiSessionTree(
             sessions: agent.sessions ?? [],
             sessionCount: agent.session_count,
             activeCount: agent.active_count,
+            riskCount: agent.risk_count ?? 0,
+            blockedCount: agent.blocked_count ?? 0,
           };
         }),
       })),
     })),
     totalSessions: api.total_sessions,
     activeSessions: api.active_sessions,
+    riskCount: api.risk_count ?? 0,
+    blockedCount: api.blocked_count ?? 0,
   };
 }

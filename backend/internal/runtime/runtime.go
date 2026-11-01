@@ -48,16 +48,21 @@ type SessionTree struct {
 	Endpoints      []SessionTreeEndpoint `json:"endpoints"`
 	TotalSessions  int                   `json:"total_sessions"`
 	ActiveSessions int                   `json:"active_sessions"`
+	RiskCount      int                   `json:"risk_count"`
+	BlockedCount   int                   `json:"blocked_count"`
 	GeneratedAt    time.Time             `json:"generated_at"`
 }
 
 type SessionTreeEndpoint struct {
-	EndpointID   string            `json:"endpoint_id"`
-	Hostname     string            `json:"hostname"`
-	Status       string            `json:"status"`
-	Users        []SessionTreeUser `json:"users"`
-	SessionCount int               `json:"session_count"`
-	ActiveCount  int               `json:"active_count"`
+	EndpointID       string            `json:"endpoint_id"`
+	Hostname         string            `json:"hostname"`
+	Status           string            `json:"status"`
+	Users            []SessionTreeUser `json:"users"`
+	SessionCount     int               `json:"session_count"`
+	ActiveCount      int               `json:"active_count"`
+	RiskCount        int               `json:"risk_count"`
+	BlockedCount     int               `json:"blocked_count"`
+	CoverageGapCount int               `json:"coverage_gap_count"`
 }
 
 type SessionTreeUser struct {
@@ -73,6 +78,8 @@ type SessionTreeAgent struct {
 	Sessions        []Session `json:"sessions"`
 	SessionCount    int       `json:"session_count"`
 	ActiveCount     int       `json:"active_count"`
+	RiskCount       int       `json:"risk_count"`
+	BlockedCount    int       `json:"blocked_count"`
 }
 
 // SessionRun is one run boundary within a session (initial start, resume,

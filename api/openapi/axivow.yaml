@@ -2690,6 +2690,8 @@ components:
           items: { $ref: '#/components/schemas/Session' }
         session_count: { type: integer }
         active_count: { type: integer }
+        risk_count: { type: integer }
+        blocked_count: { type: integer }
 
     SessionTreeUser:
       type: object
@@ -2712,6 +2714,9 @@ components:
           items: { $ref: '#/components/schemas/SessionTreeUser' }
         session_count: { type: integer }
         active_count: { type: integer }
+        risk_count: { type: integer }
+        blocked_count: { type: integer }
+        coverage_gap_count: { type: integer }
 
     SessionTree:
       type: object
@@ -2722,6 +2727,8 @@ components:
           items: { $ref: '#/components/schemas/SessionTreeEndpoint' }
         total_sessions: { type: integer }
         active_sessions: { type: integer }
+        risk_count: { type: integer }
+        blocked_count: { type: integer }
         generated_at: { type: string, format: date-time }
 
     # ----------------------------------------------------------------- policies
