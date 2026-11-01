@@ -34,6 +34,24 @@ type IntegrationsConfig struct {
 	Qoder     QoderIntegrationConfig     `yaml:"qoder"`
 	QoderCN   QoderIntegrationConfig     `yaml:"qoder_cn"`
 	WorkBuddy WorkBuddyIntegrationConfig `yaml:"workbuddy"`
+	Hermes    HermesIntegrationConfig    `yaml:"hermes"`
+}
+
+// HermesIntegrationConfig configures Hermes shell-hook integration. Shell hooks
+// are an explicit opt-in: Enabled defaults to false so the Agent never rewrites
+// a product's configuration without the user asking for it. FailClosed is the
+// only fail-closed source: the hook process reads it from --config and never
+// from a CLI flag or environment variable.
+type HermesIntegrationConfig struct {
+	Enabled            bool `yaml:"enabled"`
+	HookTimeoutSeconds int  `yaml:"hook_timeout_seconds"`
+	FailClosed         bool `yaml:"fail_closed"`
+}
+
+// IsEnabled reports whether Hermes shell-hook installation is enabled; the
+// zero value is disabled (explicit opt-in).
+func (c HermesIntegrationConfig) IsEnabled() bool {
+	return c.Enabled
 }
 
 // defaultWorkBuddyHookTimeoutSeconds is the handler timeout written into
@@ -414,6 +432,9 @@ func (c *Config) applyDefaults() {
 	if c.Integrations.WorkBuddy.HookTimeoutSeconds == 0 {
 		c.Integrations.WorkBuddy.HookTimeoutSeconds = defaultWorkBuddyHookTimeoutSeconds
 	}
+	if c.Integrations.Hermes.HookTimeoutSeconds == 0 {
+		c.Integrations.Hermes.HookTimeoutSeconds = 10
+	}
 }
 
 func resolve(base, p string) string {
@@ -476,6 +497,9 @@ func (c Config) Validate() error {
 		if value != 0 && (value < 1 || value > 3600) {
 			return fmt.Errorf("%s 必须在 1 到 3600 之间（0 表示默认），实际 %d", name, value)
 		}
+	}
+	if err := validateRange("integrations.hermes.hook_timeout_seconds", c.Integrations.Hermes.HookTimeoutSeconds, 1, 120); err != nil {
+		return err
 	}
 	switch c.Integrations.Cursor.Scope {
 	case "both", "project", "user":

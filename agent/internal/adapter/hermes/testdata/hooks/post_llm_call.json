@@ -1,0 +1,26 @@
+{
+  "hook_event_name": "post_llm_call",
+  "tool_name": null,
+  "tool_input": null,
+  "session_id": "sess_fixture_001",
+  "cwd": "/home/fixture/project",
+  "extra": {
+    "task_id": "task_fixture_001",
+    "turn_id": "sess_fixture_001:task_fixture_001:tur_00000002",
+    "user_message": "Summarize the fixture report.",
+    "conversation_history": [
+      {
+        "role": "user",
+        "content": "Hello from the fixture workspace."
+      },
+      {
+        "role": "assistant",
+        "content": "Fixture assistant reply."
+      }
+    ],
+    "assistant_response": "The fixture report contains three sample findings.",
+    "model": "fixture-model-1",
+    "platform": "cli",
+    "parent_session_id": null
+  }
+}

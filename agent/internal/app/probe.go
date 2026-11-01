@@ -71,6 +71,7 @@ func (a *App) probeRoots() []string {
 	for _, home := range a.discoveryHomes() {
 		add(filepath.Join(home, ".claude"))
 		add(filepath.Join(home, ".codex"))
+		add(filepath.Join(home, ".hermes"))
 		add(filepath.Join(home, ".agents"))
 	}
 	for _, ws := range a.config.Discovery.WorkspaceRoots {

@@ -1,0 +1,13 @@
+{
+  "hook_event_name": "on_session_reset",
+  "tool_name": null,
+  "tool_input": null,
+  "session_id": "sess_fixture_001",
+  "cwd": "/home/fixture/project",
+  "extra": {
+    "session_id": "sess_fixture_001",
+    "reason": "reset",
+    "old_session_id": "sess_fixture_001",
+    "new_session_id": "sess_fixture_003"
+  }
+}

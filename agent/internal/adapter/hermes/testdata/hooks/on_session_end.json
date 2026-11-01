@@ -1,0 +1,17 @@
+{
+  "hook_event_name": "on_session_end",
+  "tool_name": null,
+  "tool_input": null,
+  "session_id": "sess_fixture_001",
+  "cwd": "/home/fixture/project",
+  "extra": {
+    "task_id": "task_fixture_001",
+    "turn_id": "sess_fixture_001:task_fixture_001:tur_00000002",
+    "completed": true,
+    "failed": false,
+    "interrupted": false,
+    "turn_exit_reason": "completed",
+    "model": "fixture-model-1",
+    "platform": "cli"
+  }
+}

@@ -142,6 +142,17 @@ var workbuddyEvents = []string{
 // workbuddySynchronousEvents 只有官方文档与社区实测都确认可同步阻断的控制点。
 var workbuddySynchronousEvents = []string{"PreToolUse", "UserPromptSubmit"}
 
+// hermesEvents 是 Hermes shell hook 可见的 11 个事件。API/transform/stream/
+// gateway/approval/kanban 事件不在 Hook 表面上暴露，不注册到事件目录。
+var hermesEvents = []string{
+	"pre_tool_call", "post_tool_call", "pre_llm_call", "post_llm_call",
+	"on_session_start", "on_session_end", "on_session_finalize", "on_session_reset",
+	"subagent_start", "subagent_stop", "pre_verify",
+}
+
+// hermesSynchronousEvents 是 Hermes 上已验证可同步阻断/改写的控制点。
+var hermesSynchronousEvents = []string{"pre_tool_call"}
+
 func init() {
 	RegisterProductEvents("claude-code", claudeCodeEvents, claudeCodeSynchronousEvents)
 	RegisterProductEvents("codex", codexEvents, codexSynchronousEvents)
@@ -151,6 +162,7 @@ func init() {
 	RegisterProductEvents("qoder", qoderEvents, qoderSynchronousEvents)
 	RegisterProductEvents("qoder-cn", qoderEvents, qoderSynchronousEvents)
 	RegisterProductEvents("workbuddy", workbuddyEvents, workbuddySynchronousEvents)
+	RegisterProductEvents("hermes", hermesEvents, hermesSynchronousEvents)
 	RegisterProductRedactable("claude-code", "PreToolUse")
 	RegisterProductRedactable("codex", "PreToolUse")
 	RegisterProductRedactable("cursor", "preToolUse")
@@ -159,6 +171,7 @@ func init() {
 	RegisterProductRedactable("qoder", "PreToolUse")
 	RegisterProductRedactable("qoder-cn", "PreToolUse")
 	RegisterProductRedactable("workbuddy", "PreToolUse")
+	RegisterProductRedactable("hermes", "pre_tool_call")
 }
 
 // RegisterProductEvents registers or replaces a product's event catalog. Adding
@@ -280,28 +293,34 @@ func synchronousEventForScope(event string, products []string) bool {
 	return false
 }
 
-// synchronousEventForAllProducts 判定未限定 scope.products 的策略能否使用该事件
-// 作为同步控制点。规则：只看声明了该事件的产品；这些产品必须全部把事件标记为
-// 同步点，且至少有两个产品共同声明，否则该事件实际只属于单一产品，必须显式
-// 写 scope.products。这样新增事件集合不相交的产品不会破坏既有共享策略，也不会
-// 让产品专属控制点被无 scope 策略误用。
+// synchronousEventForAllProducts requires the event to be a validated
+// synchronous control point for every registered product that exposes it.
+// A policy without scope.products applies to all products, so a
+// product-specific control point must name its products explicitly instead of
+// relying on this fallback. Products whose catalog does not contain the event
+// can never emit it and therefore cannot weaken the deny safety check; a
+// product that does expose the event but did not verify it as synchronous
+// still rejects the policy. 返回 false 表示没有任何产品暴露该事件。
+//
+// R11：只按“暴露该事件的已注册产品”判定，新增产品使用不重叠的事件名时
+// 不会让既有产品间的未限定策略失效。
 func synchronousEventForAllProducts(name string) bool {
-	catalogMu.RLock()
-	defer catalogMu.RUnlock()
-	if len(catalogs) == 0 {
+	if name == "" {
 		return false
 	}
-	declaring := 0
+	catalogMu.RLock()
+	defer catalogMu.RUnlock()
+	exposed := false
 	for _, catalog := range catalogs {
 		if !catalog.events[name] {
 			continue
 		}
-		declaring++
+		exposed = true
 		if !catalog.synchronous[name] {
 			return false
 		}
 	}
-	return declaring >= 2
+	return exposed
 }
 
 func redactableEventForScope(event string, products []string) bool {
@@ -319,26 +338,31 @@ func redactableEventForScope(event string, products []string) bool {
 	return false
 }
 
-// redactableEventForAllProducts 与同步判定对称：只看声明了该事件的产品；这些
-// 产品必须全部可改写，且至少有两个产品共同声明，否则必须显式写 scope.products。
+// redactableEventForAllProducts requires the event to be rewriteable for every
+// registered product that exposes it。与同步判定对称：未限定 products 的策略
+// 适用于所有产品，产品专属的可改写控制点必须显式写 products；不暴露该事件的
+// 产品不会收到它，不参与判定。返回 false 表示没有任何产品暴露该事件。
 func redactableEventForAllProducts(name string) bool {
+	if name == "" {
+		return false
+	}
 	catalogMu.RLock()
 	defer catalogMu.RUnlock()
 	if len(redactable) == 0 {
 		// 没有任何产品声明可改写事件时，未限定 products 的改写策略无法成立。
 		return false
 	}
-	declaring := 0
+	exposed := false
 	for product, catalog := range catalogs {
 		if !catalog.events[name] {
 			continue
 		}
-		declaring++
+		exposed = true
 		if !redactable[product][name] {
 			return false
 		}
 	}
-	return declaring >= 2
+	return exposed
 }
 
 // policyAppliesToProduct 执行 spec.scope.products：空表示适用于所有产品；

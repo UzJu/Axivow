@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -468,5 +469,32 @@ func TestRunHookCommandOversizeWritesNoOpinion(t *testing.T) {
 	}
 	if string(out) != "{}\n" {
 		t.Fatalf("超限输入 stdout = %q，期望 %q", out, "{}\n")
+	}
+}
+
+// TestHookExitCode 覆盖 fail-closed 退出码组合：只有 hermes + fail_closed +
+// FailClosedError 才升级为 2；其他产品与普通错误保持 1。
+func TestHookExitCode(t *testing.T) {
+	failClosedErr := &integration.FailClosedError{Reason: "internal error"}
+	otherErr := errors.New("internal error")
+	cases := []struct {
+		name       string
+		agentID    string
+		failClosed bool
+		err        error
+		want       int
+	}{
+		{"hermes fail-closed FailClosedError", productHermes, true, failClosedErr, 2},
+		{"hermes fail-closed other error", productHermes, true, otherErr, 1},
+		{"hermes fail-open FailClosedError", productHermes, false, failClosedErr, 1},
+		{"claude-code fail-closed FailClosedError", "claude-code", true, failClosedErr, 1},
+		{"codex fail-closed FailClosedError", "codex", true, failClosedErr, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hookExitCode(tc.agentID, tc.failClosed, tc.err); got != tc.want {
+				t.Fatalf("hookExitCode(%q, %v, %v) = %d，期望 %d", tc.agentID, tc.failClosed, tc.err, got, tc.want)
+			}
+		})
 	}
 }

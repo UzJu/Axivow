@@ -98,9 +98,11 @@ func TestCursorRedactableOnlyPreToolUse(t *testing.T) {
 	}
 }
 
-func TestCursorPolicyRequiresExplicitProducts(t *testing.T) {
-	// 契约 §2：不同产品的事件名不互译；Cursor 事件必须同时限定
-	// scope.products: ["cursor"] 与 Cursor 原生事件名。
+func TestCursorPolicyScopeRules(t *testing.T) {
+	// 契约 §2：不同产品的事件名不互译；Cursor 原生事件名只在 Cursor 上有效。
+	// R11：未限定 scope.products 的策略按“暴露该事件的已注册产品”判定——Cursor
+	// 的同步点无 scope 时可用，只 Observe 的事件仍不得 deny；显式
+	// scope.products: ["cursor"] 行为一致。
 	const policyTemplate = `apiVersion: axivow/v1
 kind: RuntimePolicy
 metadata:
@@ -118,17 +120,18 @@ spec:
 `
 	cursorScope := "  scope:\n    products: [\"cursor\"]"
 	cases := []struct {
-		name    string
-		scope   string
-		event   string
-		wantErr bool
+		name     string
+		scope    string
+		event    string
+		wantErr  bool
+		products []string
 	}{
-		{"未写 scope.products 的 cursor deny 被拒绝", "", "preToolUse", true},
-		{"未写 scope.products 的 Observation 事件 deny 也被拒绝", "", "postToolUse", true},
-		{"显式 scope.products 允许 cursor 同步点 deny", cursorScope, "preToolUse", false},
-		{"显式 scope.products 但事件只 Observe 时拒绝", cursorScope, "postToolUse", true},
-		{"显式 products 指向其他产品时不认可 cursor 事件", "  scope:\n    products: [\"claude-code\"]", "preToolUse", true},
-		{"未知事件名被拒绝", cursorScope, "preTooluse", true},
+		{"未写 scope.products 的 cursor 同步点 deny 允许", "", "preToolUse", false, nil},
+		{"未写 scope.products 的 Observation 事件 deny 被拒绝", "", "postToolUse", true, nil},
+		{"显式 scope.products 允许 cursor 同步点 deny", cursorScope, "preToolUse", false, []string{"cursor"}},
+		{"显式 scope.products 但事件只 Observe 时拒绝", cursorScope, "postToolUse", true, nil},
+		{"显式 products 指向其他产品时不认可 cursor 事件", "  scope:\n    products: [\"claude-code\"]", "preToolUse", true, nil},
+		{"未知事件名被拒绝", cursorScope, "preTooluse", true, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -146,8 +149,13 @@ spec:
 			if len(p.Rules) != 1 || p.Rules[0].Event != tc.event || p.Rules[0].Action != ActionDeny {
 				t.Fatalf("解析后的规则不符合预期: %+v", p.Rules)
 			}
-			if !reflect.DeepEqual(p.Products, []string{"cursor"}) {
-				t.Fatalf("scope.products 应保留为 [cursor]，得到 %v", p.Products)
+			if len(p.Products) != len(tc.products) {
+				t.Fatalf("scope.products 应为 %v，得到 %v", tc.products, p.Products)
+			}
+			for i := range tc.products {
+				if p.Products[i] != tc.products[i] {
+					t.Fatalf("scope.products 应为 %v，得到 %v", tc.products, p.Products)
+				}
 			}
 		})
 	}

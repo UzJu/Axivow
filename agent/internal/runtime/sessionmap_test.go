@@ -45,20 +45,20 @@ func TestRecordAndLoadSessionPID(t *testing.T) {
 	fakeProcessEnumeration(t, nil)
 	dir := t.TempDir()
 	spool := filepath.Join(dir, "events.jsonl")
-	if err := RecordSessionPID(spool, "sess-1", ProductCodex, 4242, PIDKindHook); err != nil {
+	if err := RecordSessionPID(spool, "sess-1", ProductHermes, 4242, PIDKindHook); err != nil {
 		t.Fatalf("RecordSessionPID: %v", err)
 	}
 	rec, err := LoadSessionPID(dir, "sess-1")
 	if err != nil {
 		t.Fatalf("LoadSessionPID: %v", err)
 	}
-	if rec.PID != 4242 || rec.SessionID != "sess-1" {
+	if rec.PID != 4242 || rec.SessionID != "sess-1" || rec.Product != ProductHermes {
 		t.Fatalf("record = %+v", rec)
 	}
-	if rec.Product != ProductCodex || rec.PIDKind != PIDKindHook {
+	if rec.Product != ProductHermes || rec.PIDKind != PIDKindHook {
 		t.Fatalf("产品/进程类型未持久化: %+v", rec)
 	}
-	if rec.EffectiveProduct() != ProductCodex || rec.EffectivePIDKind() != PIDKindHook {
+	if rec.EffectiveProduct() != ProductHermes || rec.EffectivePIDKind() != PIDKindHook {
 		t.Fatalf("Effective* 与记录不一致: %+v", rec)
 	}
 	if time.Since(rec.ObservedAt) > time.Minute {
@@ -91,7 +91,8 @@ func TestLoadSessionPIDLegacyRecordDefaults(t *testing.T) {
 	if err := os.MkdirAll(sessions, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Task 8 之前写入的记录只有 session_id/pid/observed_at。
+	// Task 8 之前写入的记录只有 session_id/pid/observed_at；只能按 claude-code
+	// 解释，不能当成未知产品。
 	legacy := map[string]any{
 		"session_id":  "sess-1",
 		"pid":         4242,
@@ -111,6 +112,33 @@ func TestLoadSessionPIDLegacyRecordDefaults(t *testing.T) {
 	}
 	if rec.EffectivePIDKind() != PIDKindHook {
 		t.Fatalf("历史记录应按 hook 兼容: %q", rec.EffectivePIDKind())
+	}
+	if rec.Product != ProductClaudeCode {
+		t.Fatalf("历史记录 Product = %q，期望 claude-code", rec.Product)
+	}
+}
+
+func TestLoadSessionPIDDefaultsLegacyProduct(t *testing.T) {
+	// 历史记录没有 product 字段；只能按 claude-code 解释，不能当成未知产品。
+	dir := t.TempDir()
+	sessions := filepath.Join(dir, "sessions")
+	if err := os.MkdirAll(sessions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(map[string]any{
+		"session_id":  "sess-legacy",
+		"pid":         4242,
+		"observed_at": time.Now().UTC(),
+	})
+	if err := os.WriteFile(filepath.Join(sessions, sessionFileName("sess-legacy")), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := LoadSessionPID(dir, "sess-legacy")
+	if err != nil {
+		t.Fatalf("LoadSessionPID: %v", err)
+	}
+	if rec.Product != "claude-code" {
+		t.Fatalf("历史记录 Product = %q，期望 claude-code", rec.Product)
 	}
 }
 

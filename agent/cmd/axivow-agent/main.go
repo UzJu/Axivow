@@ -30,6 +30,20 @@ import (
 
 var version = "dev"
 
+const (
+	// maxHookInput 与 adapter 的 1 MiB 上限一致。main 先自行限读，便于在超限时
+	// drain stdin（避免 Hermes 写入端 BrokenPipe）并按 fail_closed 选择退出码。
+	maxHookInput = 1 << 20
+
+	productHermes   = "hermes"
+	managedByAxivow = "axivow"
+
+	// 覆盖缺口原因：核心未把输入交给 adapter 时写入 spool 的固定文案，
+	// 绝不携带载荷内容。
+	hookGapReasonReadFailed = "读取输入失败"
+	hookGapReasonOversize   = "输入超过 1 MiB 上限"
+)
+
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -69,11 +83,16 @@ func main() {
 	runDaemon(nil)
 }
 
-// runHookCommand 是 Claude Code Settings Hook 的同步入口：读 stdin 事件、本地决策、写 stdout。
+// runHookCommand 是 AI 产品同步 Hook 的入口：读 stdin 事件、本地决策、写 stdout。
 // 使用 daemon 写入的本地策略缓存；缓存缺失时回退 Observe（不改变行为）。
-// 返回进程退出码：真正的阻断/拒绝只通过 JSON 决策输出，参数或运行时错误一律
-// 返回非阻断的 1（Claude Code 中 exit 1 是 non-blocking error；exit 2 会阻断
-// PreToolUse/UserPromptSubmit，不能用于 CLI 用法错误）。
+//
+// 退出码：
+//   - 0：正常完成；阻断/拒绝只通过 stdout 的 JSON 决策表达。
+//   - 1：参数或运行时错误。Hermes 中 exit 1 只是告警，不阻断。
+//   - 2：仅在 integrations.hermes.fail_closed 为 true 且产品为 hermes 时，用于
+//     Hook 内部错误（解析失败、输入超限等），由 Hermes 阻断 pre_tool_call。
+//
+// fail_closed 只能来自 --config 指向的 YAML；不提供任何业务 CLI 参数。
 func runHookCommand(args []string) int {
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -85,10 +104,10 @@ func runHookCommand(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
-	// Codex 的安装命令会带 --managed-by axivow。该参数只用于标识安装器，
+	// Codex/Hermes 的安装命令会带 --managed-by axivow。该参数只用于标识安装器，
 	// Hook 决策不依赖它；非 axivow 取值按用法错误处理，保持非阻断退出码。
-	if *managedBy != "" && *managedBy != "axivow" {
-		fmt.Fprintf(os.Stderr, "Axivow Hook：未知 --managed-by %q（仅支持 axivow）\n", *managedBy)
+	if *managedBy != "" && *managedBy != managedByAxivow {
+		fmt.Fprintf(os.Stderr, "Axivow Hook：未知 --managed-by %q（仅支持 %s）\n", *managedBy, managedByAxivow)
 		return 1
 	}
 	// 先解析产品与配置，再读取 stdin：超限输入本身无法解析，但覆盖缺口
@@ -103,10 +122,17 @@ func runHookCommand(args []string) int {
 	instanceID := agentAdapter.InstanceID(home)
 	policy := runtime.DefaultObservePolicy()
 	spoolPath := ""
+	failClosed := false
 	if cfg, err := config.Load(*configPath); err == nil {
 		applyCursorSettings(registry, cfg)
 		policy = runtime.LoadPolicy(cfg.PolicyCachePath())
 		spoolPath = cfg.EventSpoolPath()
+		// fail_closed 只来自 YAML；Hermes Hook 内部错误据此升级为 exit 2。
+		failClosed = cfg.Integrations.Hermes.FailClosed
+	} else {
+		// 配置不可读时无法确认 fail_closed 设置，保持默认 fail-open。只提示路径
+		// 与后果，绝不打印配置内容。
+		fmt.Fprintf(os.Stderr, "Axivow Hook：无法读取配置文件 %q，fail-closed 按 fail-open 处理：%v\n", *configPath, err)
 	}
 
 	// 禁用、未安装或记录版本低于门槛的产品在读取 stdin 前直接退出 0：不写
@@ -124,25 +150,24 @@ func runHookCommand(args []string) int {
 		}
 	}
 
-	data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxHookInput+1))
 	if err != nil {
 		// WorkBuddy 把空 stdout 当作非法 JSON；错误路径也先写合法 {} 表示无意见，
 		// 该输出对 Claude Code/Codex 同样是无意见，不改变既有行为。
 		_, _ = os.Stdout.WriteString("{}\n")
-		fmt.Fprintln(os.Stderr, "Axivow Hook：读取输入失败", err)
-		return 1
+		recordInputGap(agentAdapter, spoolPath, instanceID, *eventNamePtr, hookGapReasonReadFailed,
+			"read_hook_input_failed", "读取 hook stdin 失败，未解析事件")
+		return hookFailure(os.Stderr, *agentID, failClosed, &integration.FailClosedError{Reason: "读取 Hook 输入失败"})
 	}
-	if len(data) > 1<<20 {
+	if len(data) > maxHookInput {
+		// Hermes 会把整个载荷写入 stdin；继续读完剩余字节，避免写入端 BrokenPipe。
+		_, _ = io.Copy(io.Discard, os.Stdin)
 		// WorkBuddy 把空 stdout 当作非法 JSON；超限路径同样先写合法 {} 表示无意见。
 		_, _ = os.Stdout.WriteString("{}\n")
-		fmt.Fprintln(os.Stderr, "Axivow Hook：输入超过 1 MiB 上限")
 		// detail 只描述缺口本身，绝不写入输入原文。
-		if err := runtime.RecordCoverageGap(spoolPath, string(agentAdapter.Descriptor().ID),
-			agentAdapter.Descriptor().Version, instanceID, "oversize_hook_input",
-			"hook stdin 超过 1 MiB 上限，未解析事件"); err != nil {
-			fmt.Fprintln(os.Stderr, "Axivow Hook：写入覆盖缺口失败", err)
-		}
-		return 1
+		recordInputGap(agentAdapter, spoolPath, instanceID, *eventNamePtr, hookGapReasonOversize,
+			"oversize_hook_input", "hook stdin 超过 1 MiB 上限，未解析事件")
+		return hookFailure(os.Stderr, *agentID, failClosed, &integration.FailClosedError{Reason: "Hook 输入超过 1 MiB 上限"})
 	}
 
 	// 记录真实 hook 进程。生产路径的 HandleHook 在 per-user helper 进程内执行，
@@ -177,8 +202,7 @@ func runHookCommand(args []string) int {
 		return 1
 	}
 	if err := handler.HandleHook(bytes.NewReader(data), os.Stdout, policy, spoolPath, instanceID); err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow Hook：", err)
-		return 1
+		return hookFailure(os.Stderr, *agentID, failClosed, err)
 	}
 	return 0
 }
@@ -209,6 +233,48 @@ func hookSessionID(payload []byte) string {
 		return ""
 	}
 	return strings.TrimSpace(probe.SessionID)
+}
+
+// recordInputGap 在核心未能把输入交给 adapter（stdin 读取失败或超过上限）时
+// 记录覆盖缺口。实现了 HookGapRecorder 的产品（如 Hermes）自己写缺口记录；
+// 其余产品沿用 runtime.RecordCoverageGap，保持既有覆盖声明。记录写入失败不
+// 影响退出码。
+func recordInputGap(agentAdapter integration.Adapter, spoolPath, instanceID, eventName, gapReason, coverageReason, coverageDetail string) {
+	if spoolPath == "" {
+		return
+	}
+	if recorder, ok := agentAdapter.(integration.HookGapRecorder); ok {
+		_ = recorder.RecordHookGap(spoolPath, instanceID, eventName, gapReason)
+		return
+	}
+	if err := runtime.RecordCoverageGap(spoolPath, string(agentAdapter.Descriptor().ID),
+		agentAdapter.Descriptor().Version, instanceID, coverageReason, coverageDetail); err != nil {
+		fmt.Fprintln(os.Stderr, "Axivow Hook：写入覆盖缺口失败", err)
+	}
+}
+
+// hookFailure 打印简短错误并返回退出码。stderr 只写简短原因，绝不写载荷或
+// 配置内容。
+func hookFailure(w io.Writer, agentID string, failClosed bool, err error) int {
+	code := hookExitCode(agentID, failClosed, err)
+	var failClosedErr *integration.FailClosedError
+	if code == 2 && errors.As(err, &failClosedErr) {
+		fmt.Fprintln(w, "Axivow Hook：", failClosedErr.Reason)
+		return code
+	}
+	fmt.Fprintln(w, "Axivow Hook：", err)
+	return code
+}
+
+// hookExitCode 是纯退出码决策：只有 Hermes 且 fail_closed 开启时，
+// FailClosedError 才升级为 exit 2（阻断 pre_tool_call）；其他内部错误保持
+// exit 1，不把普通故障伪装成阻断。
+func hookExitCode(agentID string, failClosed bool, err error) int {
+	var failClosedErr *integration.FailClosedError
+	if agentID == productHermes && failClosed && errors.As(err, &failClosedErr) {
+		return 2
+	}
+	return 1
 }
 
 // runHelperCommand runs the per-user helper: it optionally refreshes product
@@ -354,7 +420,8 @@ func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Ad
 			adapter.ProductID("kilocode"),
 			adapter.ProductID("workbuddy"),
 			adapter.ProductID("qoder"),
-			adapter.ProductID("qoder-cn"):
+			adapter.ProductID("qoder-cn"),
+			adapter.ProductID("hermes"):
 			return false
 		default:
 			return true
@@ -371,6 +438,9 @@ func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Ad
 		return cfg.Integrations.Qoder.IsEnabled()
 	case adapter.ProductID("qoder-cn"):
 		return cfg.Integrations.QoderCN.IsEnabled()
+	case adapter.ProductID("hermes"):
+		// Hermes shell hooks 是显式 opt-in：enabled 默认 false。
+		return cfg.Integrations.Hermes.IsEnabled()
 	default:
 		return true
 	}
@@ -437,7 +507,8 @@ func skipInstallReason(cfg *config.Config, agentAdapter integration.Adapter) str
 		case adapter.ProductID("codex"),
 			adapter.ProductID("kilocode"),
 			adapter.ProductID("qoder"),
-			adapter.ProductID("qoder-cn"):
+			adapter.ProductID("qoder-cn"),
+			adapter.ProductID("hermes"):
 			return fmt.Sprintf("未加载配置，无法确认 integrations.%s.enabled", agentAdapter.Descriptor().ID)
 		default:
 			return ""
@@ -475,6 +546,15 @@ func installOptionsFor(agentAdapter integration.Adapter, cfg *config.Config, hom
 		AxivowConfigPath: configPath,
 		SettingsPath:     paths.SettingsPath,
 		ProductStatePath: paths.ProductStatePath,
+	}
+	if cfg != nil {
+		// 需要 shell hooks 的产品（Hermes）只从 YAML 读取安装设置；其余产品
+		// 忽略该字段。
+		opts.Hooks = integration.HookSettings{
+			Enabled:        cfg.Integrations.Hermes.Enabled,
+			TimeoutSeconds: cfg.Integrations.Hermes.HookTimeoutSeconds,
+			FailClosed:     cfg.Integrations.Hermes.FailClosed,
+		}
 	}
 	switch agentAdapter.Descriptor().ID {
 	case adapter.ProductID("codex"):
@@ -548,6 +628,9 @@ func runManageCommand(cmd string, args []string) {
 	if loaded, err := config.Load(configPath); err == nil {
 		cfg = &loaded
 		stateDir = filepath.Dir(loaded.PolicyCachePath())
+	} else if cmd == "install" {
+		// 配置不可读时无法确认 opt-in；安装按未启用处理，绝不猜测并改写产品配置。
+		fmt.Fprintf(os.Stderr, "Axivow：无法读取配置文件 %q，产品 Hook 安装按 integrations 未启用处理：%v\n", configPath, err)
 	}
 	registry := integration.DefaultAdapters()
 	if cfg != nil {

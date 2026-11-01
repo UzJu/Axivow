@@ -67,11 +67,12 @@ func TestOpenClawRedactableEvents(t *testing.T) {
 	}
 }
 
-func TestOpenClawPolicyScopeRequiresExplicitProduct(t *testing.T) {
-	// 无 scope.products 的策略适用于所有产品；OpenClaw 专属同步点不得被
-	// Claude/Codex 策略误用。
-	if synchronousEventForScope("before_tool_call", nil) {
-		t.Fatal("未限定 products 时 before_tool_call 不应被视为同步点")
+func TestOpenClawPolicyScopeExposedRule(t *testing.T) {
+	// R11：未限定 scope.products 的策略只按“暴露该事件的已注册产品”判定。
+	// OpenClaw 专属同步点/可改写点因此无 scope 时可用；指针指向其他产品
+	// （如 Codex）时仍不得继承。
+	if !synchronousEventForScope("before_tool_call", nil) {
+		t.Fatal("未限定 products 时 before_tool_call 应仅因 OpenClaw 暴露而可同步")
 	}
 	if !synchronousEventForScope("before_tool_call", []string{"openclaw"}) {
 		t.Fatal("products: [openclaw] 时应允许 before_tool_call 阻断")
@@ -79,11 +80,14 @@ func TestOpenClawPolicyScopeRequiresExplicitProduct(t *testing.T) {
 	if synchronousEventForScope("before_tool_call", []string{"codex"}) {
 		t.Fatal("Codex 不应继承 OpenClaw 的同步点")
 	}
-	if redactableEventForScope("before_tool_call", nil) {
-		t.Fatal("未限定 products 时 before_tool_call 不应被视为可改写")
+	if !redactableEventForScope("before_tool_call", nil) {
+		t.Fatal("未限定 products 时 before_tool_call 应仅因 OpenClaw 暴露而可改写")
 	}
 	if !redactableEventForScope("before_tool_call", []string{"openclaw"}) {
 		t.Fatal("products: [openclaw] 时应允许 before_tool_call 改写")
+	}
+	if redactableEventForScope("before_tool_call", []string{"codex"}) {
+		t.Fatal("Codex 不应继承 OpenClaw 的可改写点")
 	}
 }
 

@@ -22,6 +22,7 @@ const (
 	ProductCursor     = "cursor"
 	ProductQoder      = "qoder"
 	ProductQoderCN    = "qoder-cn"
+	ProductHermes     = "hermes"
 )
 
 // DefaultSessionProduct is the product assumed for session records written
@@ -186,6 +187,7 @@ func RecordSessionPID(spoolPath, sessionID, product string, pid int, kind string
 }
 
 // LoadSessionPID reads a session→PID record from one user's .axivow directory.
+// 历史记录没有 product 字段时按 claude-code 解释，不视为未知产品。
 func LoadSessionPID(userDir, sessionID string) (SessionPID, error) {
 	var rec SessionPID
 	data, err := os.ReadFile(filepath.Join(userDir, "sessions", sessionFileName(sessionID)))
