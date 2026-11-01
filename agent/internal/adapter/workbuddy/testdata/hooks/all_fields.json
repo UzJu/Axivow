@@ -1,0 +1,34 @@
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "fixture-session-0001",
+  "transcript_path": "~/.workbuddy/projects/-Users-fixture-demo/fixture-session-0001.jsonl",
+  "cwd": "/Users/fixture/demo",
+  "permission_mode": "acceptEdits",
+  "generation_id": "gen-fixture-0001",
+  "client": "workbuddy-cli",
+  "version": "5.7.6",
+  "model": "fixture-model-0001",
+  "prompt": "请扫描 src/ 目录，找出可能泄露的 API Key。",
+  "tool_name": "Bash",
+  "tool_use_id": "toolu_fixture_0001",
+  "call_id": "call_fixture_0001",
+  "tool_input": {
+    "command": "ls -la /Users/fixture/demo"
+  },
+  "tool_response": {
+    "stdout": "total 0\n",
+    "exit_code": 0,
+    "success": true
+  },
+  "source": "startup",
+  "reason": "other",
+  "trigger": "manual",
+  "custom_instructions": "只保留与安全审计相关的上下文。",
+  "compact_summary": "会话讨论了 src/ 目录中的凭据扫描与修复建议。",
+  "notification_type": "permission_prompt",
+  "message": "WorkBuddy 请求确认一次工具调用。",
+  "agent_id": "agent-fixture-0001",
+  "agent_type": "general-purpose",
+  "stop_hook_active": false,
+  "last_assistant_message": "已完成扫描，未发现硬编码凭据。"
+}

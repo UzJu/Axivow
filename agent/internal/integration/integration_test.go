@@ -12,6 +12,7 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/codex"
+	"github.com/UzJu/Axivow/agent/internal/adapter/workbuddy"
 )
 
 // fakeCodexVersion puts a stub `codex --version` first in PATH so version
@@ -604,5 +605,123 @@ func TestCodexInstallRejectedBelowMinimumVersion(t *testing.T) {
 	}
 	if _, statErr := os.Stat(paths.ProductStatePath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("版本不足时不应写状态文件: %v", statErr)
+	}
+}
+
+func TestDefaultAdaptersIncludeWorkBuddy(t *testing.T) {
+	r := DefaultAdapters()
+	if _, ok := r.Get(adapter.ProductID("workbuddy")); !ok {
+		t.Fatal("workbuddy adapter not registered")
+	}
+}
+
+func TestWorkBuddyHookHandlerPresent(t *testing.T) {
+	a, ok := DefaultAdapters().Get(adapter.ProductID("workbuddy"))
+	if !ok {
+		t.Fatal("missing adapter")
+	}
+	if _, ok := HookHandlerFor(a); !ok {
+		t.Fatal("workbuddy must implement HookHandler")
+	}
+}
+
+func TestWorkBuddyDescriptorAndDiscovery(t *testing.T) {
+	a := NewWorkBuddy()
+	d := a.Descriptor()
+	if d.ID != "workbuddy" || d.Version == "" {
+		t.Fatalf("descriptor = %+v", d)
+	}
+	home := t.TempDir()
+	if a.InstanceID(home) == "" {
+		t.Fatal("InstanceID 不能为空")
+	}
+	snap := a.Discover(context.Background(), home, nil)
+	if snap.ObservedAt.IsZero() {
+		t.Fatal("Discover 应设置观察时间")
+	}
+	if snap.SourceScope != "workbuddy" {
+		t.Fatalf("SourceScope = %q", snap.SourceScope)
+	}
+}
+
+func TestWorkBuddyPathsUseExistingDataRootOrDefault(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, ".axivow")
+	paths := NewWorkBuddy().Paths(home, stateDir)
+	if want := filepath.Join(home, ".workbuddy", "settings.json"); paths.SettingsPath != want {
+		t.Fatalf("未安装时 SettingsPath = %q，期望 %q", paths.SettingsPath, want)
+	}
+	if want := filepath.Join(stateDir, "workbuddy-integration.json"); paths.ProductStatePath != want {
+		t.Fatalf("ProductStatePath = %q，期望 %q", paths.ProductStatePath, want)
+	}
+
+	if err := os.MkdirAll(filepath.Join(home, ".workbuddy-ai"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	paths = NewWorkBuddy().Paths(home, stateDir)
+	if want := filepath.Join(home, ".workbuddy-ai", "settings.json"); paths.SettingsPath != want {
+		t.Fatalf("已存在的国际版数据根 SettingsPath = %q，期望 %q", paths.SettingsPath, want)
+	}
+}
+
+func TestWorkBuddyInstallAndUninstallManageHooksAndState(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".workbuddy"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a := NewWorkBuddy()
+	paths := a.Paths(home, filepath.Join(home, ".axivow"))
+	opts := InstallOptions{
+		Home:               home,
+		ExePath:            "/opt/axivow/axivow-agent",
+		AxivowConfigPath:   "/etc/axivow/agent.yaml",
+		SettingsPath:       paths.SettingsPath,
+		ProductStatePath:   paths.ProductStatePath,
+		HookTimeoutSeconds: 7,
+	}
+	if err := a.Install(opts); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+
+	settingsData, err := os.ReadFile(paths.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(settingsData), workbuddy.ManagedHookMarker) {
+		t.Fatalf("settings.json 缺少 Axivow 所有权标记: %s", settingsData)
+	}
+	if !strings.Contains(string(settingsData), "--agent workbuddy") {
+		t.Fatalf("settings.json 缺少产品参数: %s", settingsData)
+	}
+	if !strings.Contains(string(settingsData), `"timeout": 7`) {
+		t.Fatalf("settings.json 未使用配置的超时: %s", settingsData)
+	}
+
+	stateData, err := os.ReadFile(paths.ProductStatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(stateData), `"product": "workbuddy"`) || !strings.Contains(string(stateData), `"mode": "hooks"`) {
+		t.Fatalf("状态文件字段错误: %s", stateData)
+	}
+
+	if err := a.Uninstall(UninstallOptions{
+		Home:             home,
+		ExePath:          opts.ExePath,
+		AxivowConfigPath: opts.AxivowConfigPath,
+		SettingsPath:     paths.SettingsPath,
+		ProductStatePath: paths.ProductStatePath,
+	}); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	settingsData, err = os.ReadFile(paths.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(settingsData), workbuddy.ManagedHookMarker) {
+		t.Fatalf("卸载后 settings.json 仍含自有条目: %s", settingsData)
+	}
+	if _, err := os.Stat(paths.ProductStatePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("卸载后状态文件应删除: %v", err)
 	}
 }

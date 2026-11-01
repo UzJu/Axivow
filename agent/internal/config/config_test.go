@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -15,6 +16,17 @@ func writeConfig(t *testing.T, body string) string {
 		t.Fatalf("写入配置: %v", err)
 	}
 	return path
+}
+
+// validConfig loads the minimal valid YAML so tests can mutate a fully
+// defaulted Config and call Validate directly.
+func validConfig(t *testing.T) Config {
+	t.Helper()
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	return cfg
 }
 
 const minimalYAML = `backend:
@@ -244,6 +256,31 @@ func TestIntegrationsKilocodeDefaults(t *testing.T) {
 	}
 }
 
+func TestWorkBuddyHookTimeoutValidation(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Integrations.WorkBuddy.HookTimeoutSeconds = 0
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("zero must default to 10: %v", err)
+	}
+	cfg.Integrations.WorkBuddy.HookTimeoutSeconds = 121
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("121 must be rejected")
+	}
+}
+
+func TestIntegrationsWorkBuddyDefaults(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Integrations.WorkBuddy.IsEnabled() {
+		t.Fatal("未配置 enabled 时应默认启用")
+	}
+	if cfg.Integrations.WorkBuddy.HookTimeoutSeconds != 10 {
+		t.Fatalf("hook_timeout_seconds 默认值 = %d，期望 10", cfg.Integrations.WorkBuddy.HookTimeoutSeconds)
+	}
+}
+
 func TestIntegrationsKilocodeExplicitValues(t *testing.T) {
 	body := minimalYAML + `integrations:
   kilocode:
@@ -270,6 +307,24 @@ func TestIntegrationsKilocodeExplicitValues(t *testing.T) {
 	}
 	if kilo.ObserveThrottleMS == nil || *kilo.ObserveThrottleMS != 0 {
 		t.Fatalf("显式 observe_throttle_ms: 0 应被保留，得到 %v", kilo.ObserveThrottleMS)
+	}
+}
+
+func TestIntegrationsWorkBuddyExplicitValues(t *testing.T) {
+	body := minimalYAML + `integrations:
+  workbuddy:
+    enabled: false
+    hook_timeout_seconds: 30
+`
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Integrations.WorkBuddy.IsEnabled() {
+		t.Fatal("enabled=false 应被读取")
+	}
+	if cfg.Integrations.WorkBuddy.HookTimeoutSeconds != 30 {
+		t.Fatalf("hook_timeout_seconds = %d，期望 30", cfg.Integrations.WorkBuddy.HookTimeoutSeconds)
 	}
 }
 
@@ -304,6 +359,19 @@ func TestIntegrationsKilocodeAcceptsBoundaries(t *testing.T) {
 	}
 }
 
+func TestIntegrationsWorkBuddyAcceptsBoundaries(t *testing.T) {
+	for _, value := range []int{1, 120} {
+		body := minimalYAML + "integrations:\n  workbuddy:\n    hook_timeout_seconds: " + strconv.Itoa(value) + "\n"
+		cfg, err := Load(writeConfig(t, body))
+		if err != nil {
+			t.Fatalf("hook_timeout_seconds=%d 应被接受: %v", value, err)
+		}
+		if cfg.Integrations.WorkBuddy.HookTimeoutSeconds != value {
+			t.Fatalf("hook_timeout_seconds = %d，期望 %d", cfg.Integrations.WorkBuddy.HookTimeoutSeconds, value)
+		}
+	}
+}
+
 func TestIntegrationsKilocodeRejectsOutOfRange(t *testing.T) {
 	cases := map[string]string{
 		"同步超时过小":   "    hook_timeout_ms: 199\n",
@@ -321,5 +389,29 @@ func TestIntegrationsKilocodeRejectsOutOfRange(t *testing.T) {
 		if _, err := Load(writeConfig(t, body)); err == nil {
 			t.Fatalf("%s 应被拒绝", name)
 		}
+	}
+}
+
+func TestIntegrationsWorkBuddyRejectsOutOfRange(t *testing.T) {
+	cases := map[string]string{
+		"超时过大": "    hook_timeout_seconds: 121\n",
+		"超时为负": "    hook_timeout_seconds: -1\n",
+	}
+	for name, line := range cases {
+		body := minimalYAML + "integrations:\n  workbuddy:\n" + line
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+}
+
+func TestIntegrationWorkBuddyRejectsUnknownField(t *testing.T) {
+	body := minimalYAML + `integrations:
+  workbuddy:
+    hook_timeout_seconds: 10
+    unknown_key: true
+`
+	if _, err := Load(writeConfig(t, body)); err == nil {
+		t.Fatal("workbuddy 未知字段应被拒绝")
 	}
 }

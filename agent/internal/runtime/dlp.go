@@ -107,6 +107,19 @@ var qoderKnownFieldNames = []string{
 	"agent_id", "agent_type", "cwd", "model", "permission_mode",
 }
 
+// workbuddyKnownFieldNames 是 WorkBuddy adapter normalize 实际会产生的字段，
+// 与 agent/internal/adapter/workbuddy/hook.go 的 KnownFieldNames 逐项、逐序一致
+// （契约见 docs/architecture/workbuddy-adapter-hooks.md）。session_id、
+// hook_event_name、transcript_path 映射为原生 ID/事件名或只作路径证据，
+// 不进入字段表；runtime 不导入 adapter 包，此处为复制维护，一致性由测试固定。
+var workbuddyKnownFieldNames = []string{
+	"prompt", "tool_name", "tool_use_id", "call_id", "tool_input", "tool_response",
+	"cwd", "permission_mode", "generation_id", "model", "client", "version",
+	"source", "reason", "trigger", "custom_instructions", "compact_summary",
+	"notification_type", "message", "agent_id", "agent_type",
+	"stop_hook_active", "last_assistant_message",
+}
+
 // KnownFieldNamesFor 返回产品 adapter 实际会暴露的字段清单（副本）。
 // 未知产品返回 nil：无法确认该产品的字段集合时，不生成 observed/not_observed
 // 覆盖声明，避免把未检查的字段伪装成已检查。
@@ -122,6 +135,8 @@ func KnownFieldNamesFor(product string) []string {
 		return append([]string(nil), openclawKnownFieldNames...)
 	case "qoder", "qoder-cn":
 		return append([]string(nil), qoderKnownFieldNames...)
+	case "workbuddy":
+		return append([]string(nil), workbuddyKnownFieldNames...)
 	default:
 		return nil
 	}

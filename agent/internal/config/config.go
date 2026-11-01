@@ -26,11 +26,46 @@ type Config struct {
 // IntegrationsConfig holds per-product install switches and hook budgets. Each
 // product owns its own block so a change to one never implies another.
 type IntegrationsConfig struct {
-	Codex    CodexIntegrationConfig    `yaml:"codex"`
-	Kilocode KilocodeIntegrationConfig `yaml:"kilocode"`
-	OpenClaw OpenClawIntegrationConfig `yaml:"openclaw"`
-	Qoder    QoderIntegrationConfig    `yaml:"qoder"`
-	QoderCN  QoderIntegrationConfig    `yaml:"qoder_cn"`
+	Codex     CodexIntegrationConfig     `yaml:"codex"`
+	Kilocode  KilocodeIntegrationConfig  `yaml:"kilocode"`
+	OpenClaw  OpenClawIntegrationConfig  `yaml:"openclaw"`
+	Qoder     QoderIntegrationConfig     `yaml:"qoder"`
+	QoderCN   QoderIntegrationConfig     `yaml:"qoder_cn"`
+	WorkBuddy WorkBuddyIntegrationConfig `yaml:"workbuddy"`
+}
+
+// defaultWorkBuddyHookTimeoutSeconds is the handler timeout written into
+// WorkBuddy settings.json when hook_timeout_seconds is omitted. Community
+// reports cap some host-side events near 10 seconds, and Axivow hooks target
+// well under 2 seconds.
+const defaultWorkBuddyHookTimeoutSeconds = 10
+
+// WorkBuddyIntegrationConfig controls WorkBuddy hooks installation. Enabled is
+// a pointer so a missing key means enabled instead of Go's zero value (false);
+// enabled=false only skips installation, uninstall always cleans Axivow-owned
+// entries.
+type WorkBuddyIntegrationConfig struct {
+	Enabled *bool `yaml:"enabled"`
+	// HookTimeoutSeconds is the timeout of each Axivow handler in WorkBuddy
+	// settings.json. Range 1..120 seconds; zero selects the default.
+	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
+}
+
+// IsEnabled reports whether WorkBuddy hooks installation is enabled; the
+// absent key defaults to enabled.
+func (c WorkBuddyIntegrationConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// Validate applies the default timeout and enforces the 1..120 second range.
+func (c *WorkBuddyIntegrationConfig) Validate() error {
+	if c.HookTimeoutSeconds == 0 {
+		c.HookTimeoutSeconds = defaultWorkBuddyHookTimeoutSeconds
+	}
+	if c.HookTimeoutSeconds < 1 || c.HookTimeoutSeconds > 120 {
+		return fmt.Errorf("integrations.workbuddy.hook_timeout_seconds 必须在 1–120 之间，实际 %d", c.HookTimeoutSeconds)
+	}
+	return nil
 }
 
 // CodexIntegrationConfig controls Codex hooks.json installation. Enabled is a
@@ -302,6 +337,9 @@ func (c *Config) applyDefaults() {
 	if c.Integrations.QoderCN.HookTimeoutSeconds == 0 {
 		c.Integrations.QoderCN.HookTimeoutSeconds = 10
 	}
+	if c.Integrations.WorkBuddy.HookTimeoutSeconds == 0 {
+		c.Integrations.WorkBuddy.HookTimeoutSeconds = defaultWorkBuddyHookTimeoutSeconds
+	}
 }
 
 func resolve(base, p string) string {
@@ -409,6 +447,9 @@ func (c Config) Validate() error {
 		if dir != "" && !filepath.IsAbs(dir) {
 			return fmt.Errorf("%s 必须是绝对路径，实际 %q", name, dir)
 		}
+	}
+	if err := c.Integrations.WorkBuddy.Validate(); err != nil {
+		return err
 	}
 	return nil
 }
