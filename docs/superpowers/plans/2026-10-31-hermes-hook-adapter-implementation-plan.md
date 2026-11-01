@@ -497,7 +497,7 @@ hooks:
 ## Task 10: 端到端验证与验收
 
 **Files:**
-- Create: `test/integration/hermes_hook_test.go`
+- Create: `agent/internal/adapter/hermes/e2e_test.go`（`package hermes_test`；Go internal 规则禁止 `test/integration/` 导入 adapter，仓库已有 c6633ba 先例）
 - Modify: `docs/architecture/hermes-adapter-hooks.md`（验收记录）
 
 - [ ] **Step 1: 夹具链路测试**：读取 `testdata/hooks/pre_tool_call.json` → `HandleHook` → 断言 block JSON 与 spool 记录含 `agent_product="hermes"`、`native_event_name="pre_tool_call"`、`native_tool_id`、无测试密钥。

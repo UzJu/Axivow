@@ -107,7 +107,7 @@
 | `agent/internal/app/commands.go` | Kill Switch 按产品匹配进程 |
 | `agent/internal/app/events.go` | proto 映射补齐 native 字段 |
 | `agent/internal/integration/codex.go` | Codex adapter 装配 HookHandler 与安装路径 |
-| `backend/migrations/00016_runtime_event_product_context.sql` | 运行时事件补充产品字段（Task 9） |
+| `backend/migrations/00017_runtime_event_product_context.sql` | 运行时事件补充产品字段（Task 9） |
 | `backend/internal/runtime/runtime.go` | Event/StoredEvent 新字段 |
 | `backend/internal/transport/agentgrpc/events.go` | 落库字段映射（Task 9） |
 | `backend/internal/transport/http/runtime.go` | Trace 返回新字段（Task 9） |
@@ -394,7 +394,8 @@ integrations:
 
 **Files:**
 - Modify: `agent/internal/app/commands.go:184-268`
-- Modify: `agent/internal/runtime/sessionmap.go`（`SessionPID` 增加 `Product`、`PIDKind`）
+- Modify: `agent/internal/runtime/sessionmap.go`（`SessionPID` 增加 `Product`、`PIDKind`、`LastResolveFailedAt`）
+- Modify: `agent/cmd/axivow-agent/main.go`（调用 helper 前用真实 hook 进程 PID 记录 session）
 - Modify: `agent/internal/adapter/claudecode/hook.go`（记录产品与 `hook` 类型）
 - Modify: `agent/internal/adapter/codex/event.go`（记录 `codex` 与 `hook` 类型）
 - Test: `agent/internal/app/commands_test.go`、`agent/internal/runtime/sessionmap_test.go`
@@ -402,42 +403,42 @@ integrations:
 **Interfaces:**
 - Produces:
   - `type SessionPID struct { SessionID string; Product string; PID int; PIDKind string; ObservedAt time.Time }`；`PIDKind` 为 `hook`（hook 进程自己）或 `client`（已解析的客户端）。
-  - `func RecordSessionPID(spoolPath, sessionID, product string, pid int, kind string) error`；历史记录无 `Product` 时按 `claude-code`、无 `PIDKind` 时按 `hook` 兼容。
+  - `func RecordSessionPID(spoolPath, sessionID, product string, pid int, kind string) error`：写入时用平台进程表从 hook PID 沿 PPID 解析客户端祖先进程，成功则记录 `PIDKind=client` 与客户端 PID；解析失败才记录 `PIDKind=hook` 并写 `LastResolveFailedAt`，10 分钟内不再枚举。
+  - `main.go` 在调用 helper 前解析 payload 的 `session_id`，用真实 hook 进程 PID 记录；helper 内的记录会被新鲜 client 记录短路。历史记录无 `Product` 时按 `claude-code`、无 `PIDKind` 时按 `hook` 兼容。
   - `func ProcessMatcherFor(product string) func(platform.Process) bool`：`claude-code` 匹配 basename 含 `claude`，`codex` 匹配 basename 含 `codex`。
-  - `killSessionProcess(product, sessionID string)`：从记录的 PID 沿 `PPID` 向上最多 8 层，找到第一个 basename 匹配产品的祖先进程再终止；找不到时返回明确错误，不回退杀 hook/shell。
+  - `killSessionProcess(product, sessionID string)`：优先终止记录中 `PIDKind=client` 的 PID（产品匹配校验）；旧记录为 `hook` 时再从记录 PID 沿 `PPID` 向上最多 8 层解析；找不到时返回明确错误，不回退杀 hook/shell。
   - 端点级 `killManagedProcesses(products []string)`。
 
 - [ ] **Step 1: 写失败测试**：构造 `hook → shell → codex` 假进程表，断言会话级 kill 终止的是 codex、不是 hook/shell；Claude 同样工作；记录过期、PID 不存在、未知产品、找不到客户端祖先时返回明确错误且不误杀；端点级 kill 同时覆盖两产品。
 - [ ] **Step 2: 运行确认失败**。
-- [ ] **Step 3: 实现** `SessionPID` 字段与 `RecordSessionPID` 签名；Claude/Codex 调用点传产品与 `hook`；`killSessionProcess` 用 `newProbe().EnumerateProcesses` 建立 PID→Process 映射并沿 PPID 解析。
+- [ ] **Step 3: 实现** `SessionPID` 字段与 `RecordSessionPID` 签名；写入时通过 `platform/probefactory` 枚举进程并解析客户端祖先（同 session 已有新鲜的 client 记录则跳过枚举）；Claude/Codex 调用点传产品与 `hook`；`killSessionProcess` 优先用 client 记录，旧 hook 记录才沿 PPID 解析。
 - [ ] **Step 4: 兼容旧记录**：无 `Product` 视为 `claude-code`，无 `PIDKind` 视为 `hook`，并加测试。
 - [ ] **Step 5: 运行**：`go test ./agent/internal/app/ ./agent/internal/runtime/ ./agent/internal/adapter/... -v`。
 - [ ] **Step 6: 提交**：`git commit -m "feat(agent): make kill switch product-aware"`。
 
 ---
 
-## Task 9: Backend 运行时事件字段与 Span Profile（需契约评审）
+## Task 9: Backend 运行时事件产品字段（Trace Profile 已存在）
 
-> **前置：** 本 Task 修改 `backend/migrations/`、Backend 运行时结构与 Trace 返回契约，须先按 `docs/architecture/development-workflow.md` 完成接口评审并由契约负责人单写。`api/events/v1/runtime-event.schema.json` 已包含产品字段，本 Task 不修改共享 schema；但 REST/gRPC 语义变化仍需评审。
+> **前置：** 修改 `backend/migrations/` 与 Backend 运行时结构，须先按 `docs/architecture/development-workflow.md` 完成接口评审并由契约负责人单写。`api/events/v1/runtime-event.schema.json` 已包含产品字段，本 Task 不修改共享 schema。并发会话已实现 `TraceProfile`、`ProfilesFor("codex")` 与 HTTP `BuildSpansFor` 接线，本 Task 只补落库字段并验证配对。
 
 **Files:**
-- Create: `backend/migrations/00016_runtime_event_product_context.sql`（编号接现有 00015）
+- Create: `backend/migrations/00017_runtime_event_product_context.sql`（编号接现有 00016_policy_category）
 - Modify: `backend/internal/transport/agentgrpc/events.go:27-43`
-- Modify: `backend/internal/runtime/runtime.go:99-131`
-- Modify: `backend/internal/storage/postgres/runtime.go`（写入与回读）
-- Modify: `backend/internal/transport/http/runtime.go`
-- Modify: `backend/internal/runtime/spans.go:62,157-213`
-- Test: `backend/internal/transport/agentgrpc/events_test.go`、`backend/internal/runtime/spans_test.go`
+- Modify: `backend/internal/runtime/runtime.go`（`Event`、`StoredEvent`）
+- Modify: `backend/internal/storage/postgres/runtime.go`（INSERT 与两处 SELECT）
+- Modify: `backend/internal/transport/http/runtime.go`（仅在 Trace 响应需要显式字段时）
+- Test: `backend/internal/transport/agentgrpc/events_test.go`、`backend/internal/runtime/spans_test.go`、`backend/internal/storage/postgres/runtime_test.go`（若存在）
 
 **Interfaces:**
 - 新增列：`adapter_version`、`product_version`、`native_schema_version`、`native_agent_id`、`native_tool_id`、`field_coverage jsonb`。`agent_product` 已在 `00003_runtime_policy_audit.sql:32`，不重复新增。
-- `type SpanProfile struct { TurnStartEvents, TurnEndEvents, ToolStartEvents, ToolEndEvents []string }` 与 `RegisterSpanProfile(product string, p SpanProfile)`。
-- `BuildSpans` 增加产品参数：`BuildSpans(product, sessionID string, events []StoredEvent, decisions []Decision) []Span`；Codex 按 `turn_id`/`tool_use_id` 配对，Claude 保持现状。
+- `Event` 与 `StoredEvent` 增加对应字段；`field_coverage` 以 JSON 数组存储。
+- 现有 `BuildSpansFor(ProfilesFor(product), status, sessionID, events, decisions)` 与 Codex profile 保持不变；验证 `NativeToolID`/`NativeAgentID` 落库后能按 native_id/agent_id 配对。
 
 - [ ] **Step 1: 写迁移与回落测试**：旧行可读；新事件写入产品字段；未知产品不被拒绝；`field_coverage` 可空。
-- [ ] **Step 2: 写 Span 测试**：Codex 用 `UserPromptSubmit` 开 turn、`Stop` 收 turn，`PreToolUse/PostToolUse` 按 `turn_id`/`tool_use_id` 配对；Claude 事件配对结果不变。
-- [ ] **Step 3: 实现**：gRPC 映射补齐字段；`runtime.go` 的 Event/StoredEvent 加字段；PostgreSQL 读写同步；Trace 返回新字段；Span 构建查产品 profile。
-- [ ] **Step 4: 验证**：`go test ./backend/... && go vet ./backend/...`。
+- [ ] **Step 2: 写 Span 验证测试**：Codex 用 `UserPromptSubmit` 开 turn、`Stop` 收 turn，`PreToolUse/PostToolUse` 按 `tool_use_id` 配对；`Interrupt` 收 turn；Claude 配对结果不变。
+- [ ] **Step 3: 实现**：gRPC 映射补齐字段；`Event`/`StoredEvent` 加字段；PostgreSQL INSERT 与两处 SELECT 同步；Trace 返回新字段。
+- [ ] **Step 4: 验证（VM）**：`vmsync_go && vmgo 'go test ./backend/... -count=1'`。
 - [ ] **Step 5: 提交**：`git commit -m "feat(backend): persist product context for runtime events"`。
 
 ---
