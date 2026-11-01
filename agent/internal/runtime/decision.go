@@ -6,9 +6,9 @@ import "regexp"
 //
 // action 描述 Axivow 做出的决定，各产品一致：denied / redacted，未执行时为
 // would_block / would_redact，无命中为 detected。execution_status 描述该决定
-// 走到了哪一步：Claude Code 使用 enforced；Codex 与 Kilo Code 不返回生效回执，
-// 只能表达“已写出”，因此使用 emitted_deny / emitted_redact，绝不声称 enforced。
-// 未执行的决定与未知产品一律 not_applied，不声称已生效。
+// 走到了哪一步：Claude Code 使用 enforced；Codex、Kilo Code 与 WorkBuddy 不回执
+// hook 决策是否生效，只能表达“已写出”，因此使用 emitted_deny / emitted_redact，
+// 绝不声称 enforced。未执行的决定与未知产品一律 not_applied，不声称已生效。
 func DecisionLabelsFor(product string, d Decision) (action, execStatus string) {
 	switch d.Action {
 	case ActionDeny:
@@ -54,6 +54,12 @@ func emissionStatus(product string, a Action) string {
 		return "emitted_rewrite"
 	case "qoder", "qoder-cn":
 		// Qoder 同样不回执 hook 决策是否生效，只能表达“已写出”。
+		if a == ActionDeny {
+			return "emitted_deny"
+		}
+		return "emitted_redact"
+	case "workbuddy":
+		// WorkBuddy 不回执 hook 决策是否生效，只能表达“已写出”，绝不声称 enforced。
 		if a == ActionDeny {
 			return "emitted_deny"
 		}

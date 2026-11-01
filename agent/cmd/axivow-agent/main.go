@@ -110,10 +110,15 @@ func runHookCommand(args []string) int {
 
 	data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))
 	if err != nil {
+		// WorkBuddy 把空 stdout 当作非法 JSON；错误路径也先写合法 {} 表示无意见，
+		// 该输出对 Claude Code/Codex 同样是无意见，不改变既有行为。
+		_, _ = os.Stdout.WriteString("{}\n")
 		fmt.Fprintln(os.Stderr, "Axivow Hook：读取输入失败", err)
 		return 1
 	}
 	if len(data) > 1<<20 {
+		// WorkBuddy 把空 stdout 当作非法 JSON；超限路径同样先写合法 {} 表示无意见。
+		_, _ = os.Stdout.WriteString("{}\n")
 		fmt.Fprintln(os.Stderr, "Axivow Hook：输入超过 1 MiB 上限")
 		// detail 只描述缺口本身，绝不写入输入原文。
 		if err := runtime.RecordCoverageGap(spoolPath, string(agentAdapter.Descriptor().ID),
@@ -220,7 +225,7 @@ func runHelperCommand(args []string) {
 		configAbs, _ := filepath.Abs(*configPath)
 		stateDir := filepath.Dir(cfg.PolicyCachePath())
 		for _, agentAdapter := range selected {
-			if !shouldInstall(true, &cfg, agentAdapter) {
+			if skipInstallReason(&cfg, agentAdapter) != "" {
 				continue
 			}
 			paths := adapterPathsFor(agentAdapter, &cfg, home, stateDir)
@@ -327,16 +332,24 @@ func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Ad
 		return true
 	}
 	if cfg == nil {
-		return agentAdapter.Descriptor().ID != adapter.ProductID("codex") &&
-			agentAdapter.Descriptor().ID != adapter.ProductID("kilocode") &&
-			agentAdapter.Descriptor().ID != adapter.ProductID("qoder") &&
-			agentAdapter.Descriptor().ID != adapter.ProductID("qoder-cn")
+		switch agentAdapter.Descriptor().ID {
+		case adapter.ProductID("codex"),
+			adapter.ProductID("kilocode"),
+			adapter.ProductID("workbuddy"),
+			adapter.ProductID("qoder"),
+			adapter.ProductID("qoder-cn"):
+			return false
+		default:
+			return true
+		}
 	}
 	switch agentAdapter.Descriptor().ID {
 	case adapter.ProductID("codex"):
 		return cfg.Integrations.Codex.IsEnabled()
 	case adapter.ProductID("kilocode"):
 		return cfg.Integrations.Kilocode.IsEnabled()
+	case adapter.ProductID("workbuddy"):
+		return cfg.Integrations.WorkBuddy.IsEnabled()
 	case adapter.ProductID("qoder"):
 		return cfg.Integrations.Qoder.IsEnabled()
 	case adapter.ProductID("qoder-cn"):
@@ -394,20 +407,46 @@ func manageHomesFor(a integration.Adapter, cfg *config.Config, home string, expl
 	return homes
 }
 
-// hookTimeoutSeconds returns the configured Codex normal handler timeout, or 0
-// so the adapter applies its own default.
-func hookTimeoutSeconds(cfg *config.Config) int {
+// skipInstallReason reports why an install pass must skip this adapter, or ""
+// when it may proceed. When the configuration could not be loaded (cfg == nil)
+// the enabled flag cannot be confirmed, so products with an install switch are
+// skipped; WorkBuddy additionally requires the validated 1–120 hook timeout,
+// so a failed config load must not write timeout 0.
+func skipInstallReason(cfg *config.Config, agentAdapter integration.Adapter) string {
 	if cfg == nil {
-		return 0
+		switch agentAdapter.Descriptor().ID {
+		case adapter.ProductID("workbuddy"):
+			return "未加载配置，无法校验 WorkBuddy hook_timeout_seconds（1–120）"
+		case adapter.ProductID("codex"),
+			adapter.ProductID("kilocode"),
+			adapter.ProductID("qoder"),
+			adapter.ProductID("qoder-cn"):
+			return fmt.Sprintf("未加载配置，无法确认 integrations.%s.enabled", agentAdapter.Descriptor().ID)
+		default:
+			return ""
+		}
 	}
-	return cfg.Integrations.Codex.HookTimeoutSeconds
+	if !shouldInstall(true, cfg, agentAdapter) {
+		return fmt.Sprintf("integrations.%s.enabled=false", agentAdapter.Descriptor().ID)
+	}
+	return ""
 }
 
-func hookTimeoutShortSeconds(cfg *config.Config) int {
+// hookTimeouts returns the per-product handler timeouts. Each product reads its
+// own configuration block. WorkBuddy needs a validated 1–120 value, so callers
+// must skip its install when cfg is nil (see skipInstallReason).
+func hookTimeouts(cfg *config.Config, id adapter.ProductID) (normal, short int) {
 	if cfg == nil {
-		return 0
+		return 0, 0
 	}
-	return cfg.Integrations.Codex.HookTimeoutShortSeconds
+	switch id {
+	case adapter.ProductID("codex"):
+		return cfg.Integrations.Codex.HookTimeoutSeconds, cfg.Integrations.Codex.HookTimeoutShortSeconds
+	case adapter.ProductID("workbuddy"):
+		return cfg.Integrations.WorkBuddy.HookTimeoutSeconds, 0
+	default:
+		return 0, 0
+	}
 }
 
 // installOptionsFor assembles per-adapter install inputs. Product-specific
@@ -422,8 +461,7 @@ func installOptionsFor(agentAdapter integration.Adapter, cfg *config.Config, hom
 	}
 	switch agentAdapter.Descriptor().ID {
 	case adapter.ProductID("codex"):
-		opts.HookTimeoutSeconds = hookTimeoutSeconds(cfg)
-		opts.HookTimeoutShortSeconds = hookTimeoutShortSeconds(cfg)
+		opts.HookTimeoutSeconds, opts.HookTimeoutShortSeconds = hookTimeouts(cfg, adapter.ProductID("codex"))
 	case adapter.ProductID("openclaw"):
 		if cfg != nil {
 			opts.HookTimeoutSeconds = cfg.Integrations.OpenClaw.HookTimeoutSeconds
@@ -442,6 +480,10 @@ func installOptionsFor(agentAdapter integration.Adapter, cfg *config.Config, hom
 	case adapter.ProductID("qoder-cn"):
 		if cfg != nil {
 			opts.HookTimeoutSeconds = cfg.Integrations.QoderCN.HookTimeoutSeconds
+		}
+	case adapter.ProductID("workbuddy"):
+		if cfg != nil {
+			opts.HookTimeoutSeconds = cfg.Integrations.WorkBuddy.HookTimeoutSeconds
 		}
 	}
 	return opts
@@ -494,9 +536,11 @@ func runManageCommand(cmd string, args []string) {
 	}
 	failures := 0
 	for _, agentAdapter := range selected {
-		if cmd == "install" && !shouldInstall(true, cfg, agentAdapter) {
-			fmt.Printf("已跳过 %s 集成：integrations.%s.enabled=false\n", agentAdapter.Descriptor().DisplayName, agentAdapter.Descriptor().ID)
-			continue
+		if cmd == "install" {
+			if reason := skipInstallReason(cfg, agentAdapter); reason != "" {
+				fmt.Printf("已跳过 %s 集成：%s\n", agentAdapter.Descriptor().DisplayName, reason)
+				continue
+			}
 		}
 		homes := manageHomesFor(agentAdapter, cfg, home, *settings != "")
 		for _, targetHome := range homes {

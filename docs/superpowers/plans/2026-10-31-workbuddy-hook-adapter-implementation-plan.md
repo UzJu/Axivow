@@ -62,7 +62,7 @@
 ## Global Constraints
 
 - Agent 配置只从显式 YAML 读取；禁止用环境变量读取或覆盖 Axivow 配置。产品数据根相关的 `WORKBUDDY_CONFIG_DIR`/`CODEBUDDY_CONFIG_DIR` 仅作为第三方产品观察证据（与 `CLAUDE_CONFIG_DIR` 先例一致）。
-- 安装器只增量管理 Axivow 自有条目：保留用户 hook、未知字段、顺序和其他顶层键；写入加锁、备份、原子替换；卸载不得删除整个文件。
+- 安装器只增量管理 Axivow 自有条目：保留用户条目、未知顶层键与语义内容（JSON 键顺序、缩进、换行可能被规范化）；写入加锁、备份、原子替换；卸载不得删除整个文件。
 - 观察不得标成阻断；策略下发、adapter 决策、端点执行结果三者分开记录。
 - 事件离开端点前完成凭证脱敏；无法解析的原载荷丢弃而不是原样上报；`transcript_path` 只记录路径，不读取文件内容。
 - 代码分析使用 codegraph；Go 代码 `gofmt`；每个 Task 合入前运行 `go test ./agent/...`、`go vet ./agent/...` 和目标构建。
@@ -262,7 +262,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"strings"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 )
@@ -359,12 +359,10 @@ func readGenieVersion(path string) string {
 }
 
 func InstanceID(home string) string {
-	roots := ExistingSettingsPaths(home)
-	if len(roots) == 0 {
-		roots = SettingsPaths(home)
+	if strings.TrimSpace(home) == "" {
+		home, _ = os.UserHomeDir()
 	}
-	sort.Strings(roots)
-	sum := sha256.Sum256([]byte(home + "\x00" + roots[0]))
+	sum := sha256.Sum256([]byte(filepath.Clean(home) + "\x00workbuddy"))
 	return "workbuddy-" + hex.EncodeToString(sum[:8])
 }
 ```
@@ -959,10 +957,7 @@ func RedactedToolInput(v any, replacement string) json.RawMessage {
 
 `orFallback` 与 `withPolicyReason` 从 `agent/internal/adapter/codex/hook.go:376-391` 复制，行为一致。
 
-`UpdatedInputRejection` 与 Codex 版本一致，另有两点差异：
-
-- 命令类工具集合包含 `Bash`、`execute_command`、`PowerShell`、`powershell`；这些工具的 `tool_input.command` 必须是 string。
-- `terminal` 类工具若只有 `args` 数组，不允许改写（返回 reason），避免部分覆盖造成未知行为。
+`UpdatedInputRejection` 与 Codex 版本一致，差异是命令类工具集合包含 `Bash`、`execute_command`、`PowerShell`、`powershell`；这些工具的 `tool_input.command` 必须是 string。其他 terminal 工具名尚未实机验证，在 Task 13 确认前不增加额外分支。
 
 ```go
 func UpdatedInputRejection(e HookEvent, redacted json.RawMessage) string {
@@ -1421,8 +1416,21 @@ func TestCapabilitiesUnverifiedEventsAreUnknown(t *testing.T) {
 	if stateOf(caps, "hook:SubagentStop") != adapter.CapabilityUnknown {
 		t.Fatal("unverified event must be unknown")
 	}
-	if stateOf(caps, "hook:PreToolUse") != adapter.CapabilitySupported {
-		t.Fatal("PreToolUse is verified after install")
+	// 语义已验证但尚未安装 Axivow handler：仍为 unknown。
+	if stateOf(caps, "hook:PreToolUse") != adapter.CapabilityUnknown {
+		t.Fatal("verified but uninstalled event must be unknown")
+	}
+}
+
+func TestCapabilitiesInstalledPreToolUseIsSupported(t *testing.T) {
+	home := t.TempDir()
+	mkdir(t, filepath.Join(home, ".workbuddy"))
+	writeFile(t, filepath.Join(home, ".workbuddy", "settings.json"), `{}`)
+	if err := InstallSettings(filepath.Join(home, ".workbuddy", "settings.json"), "/opt/axivow-agent", "/etc/axivow/agent.yaml", 10); err != nil {
+		t.Fatal(err)
+	}
+	if stateOf(Capabilities(home), "hook:PreToolUse") != adapter.CapabilitySupported {
+		t.Fatal("installed PreToolUse must be supported")
 	}
 }
 ```
@@ -1715,6 +1723,8 @@ git commit -m "feat(agent): discover WorkBuddy install, settings, skills, plugin
 ---
 
 ## Task 12: Kill Switch 按产品匹配进程
+
+> **状态：用户取消，已 revert，不在本次范围。** 本节仅保留为历史计划记录，不对应本次交付的代码；Kill Switch 进程匹配改动已撤回，后续如需实施应重新评审。
 
 **Files:**
 - Modify: `agent/internal/app/commands.go`（现有 `isClaudeProcess` 与 Kill Switch 进程匹配处）
