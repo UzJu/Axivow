@@ -250,7 +250,33 @@ Codex 不返回“策略已生效”确认。spool 中的 `execution_status` 只
 
 `agent/internal/adapter/codex/testdata/hooks/` 下每个官方事件一个 JSON 文件，文件名使用 snake_case。夹具是合成数据，用于 Task 4/5/10 的解析、决策与端到端测试；字段名保持官方原文，值为可读的虚构内容，不含真实凭据。字段必填/可选表与逐夹具 golden 输出见同目录 `README.md`。
 
-## 10. 参考
+## 10. 端到端验收记录
+
+| 项 | 内容 |
+| --- | --- |
+| 日期 | 2026-11-01 |
+| 环境 | macOS 测试虚拟机 10.211.55.9（Parallels），Go 1.26.10 darwin/arm64，Codex 0.166.0 |
+| 测试 | `test/integration/codex_hook_e2e_test.go`，`TestCodexHookE2E` |
+| 执行 | `go test ./test/integration -run TestCodexHookE2E -v -count=1`（连续 3 次 PASS）；全量 `go vet ./...` 与 `go test ./... -count=1` 均通过 |
+
+覆盖范围：
+
+- 测试内执行 `go build` 构建真实 `axivow-agent`，在 `t.TempDir()` 隔离的 `HOME`/`CODEX_HOME` 下运行安装、hook 与卸载，不读写真实 `~/.codex` 或用户配置。
+- 安装：12 个官方事件各恰好 1 个命令含 `--managed-by axivow` 的 handler；Unix `command` 与 Windows `commandWindows` 均含 `--agent codex`、`--config` 与转义后的配置路径；`SessionEnd`/`Interrupt` 的 `timeout=3`，其余为 10；用户自有的 `PreToolUse` matcher 组、命令与 `timeout` 原样保留；Axivow 的 `PreToolUse` 组索引为 1（非 0），覆盖信任 state key 依赖真实组位置的情形。
+- Observe：含 `sk-ant-` 测试密钥的 `tool_input.command` 命中 `secret.api_key`；stdout 为空；spool 事件 `agent_product=codex` 且含 `_axivow_dlp`；spool 文件与事件 `raw` 均不含密钥原文。
+- Block deny：stdout 为 `permissionDecision:"deny"`；spool 决策事件 `action=denied`、`execution_status=emitted_deny`。
+- Block redact：`permission_mode=bypassPermissions` 下输出 `permissionDecision:"allow"` 与 `updatedInput`，密钥替换为 `[REDACTED]`，`tool_input` 的其他字段保留；stdout 不含密钥原文。
+- 卸载：用户 hook（含 `matcher` 与 `timeout`）保留，Axivow handler 全部移除，不残留 `hooks.json.axivow.*.bak`，`.axivow-hook-state.json` 与 `codex-integration.json` 已删除。
+
+跳过条件（宿主机能力不足时不把用例变成环境误报）：PATH 中没有 `codex`；`codex --version` 低于 hooks stable 的 0.124.0 或无法解析；宿主机存在 Codex 托管策略文件（`/etc/codex/requirements.toml`、`/etc/codex/managed_config.toml`、Windows `%ProgramData%\OpenAI\Codex\requirements.toml`）；`-short` 模式。每个子进程有 60s 上限。
+
+未覆盖：
+
+- 真实 `codex` 会话加载并执行该 hook（需要登录与 `/hooks` 信任确认），本记录只验证 Agent 侧安装、stdin/stdout 决策与 spool 链路。
+- Windows 实机：仅在 macOS 上运行，`commandWindows` 只做命令字符串断言，未验证 `cmd.exe` 实际执行。
+- Codex Desktop/IDE/VS Code 运行表面的事件集合。
+
+## 11. 参考
 
 - [Codex hooks 官方文档](https://learn.chatgpt.com/docs/hooks)
 - Codex 源码：`codex-rs/hooks/src/lib.rs`、`codex-rs/hooks/src/engine/command_runner.rs`、`codex-rs/config/src/hook_config.rs`

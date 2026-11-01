@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
-	"github.com/UzJu/Axivow/agent/internal/procinspect"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -28,33 +27,32 @@ const (
 	adapterVersion = "0.1.0"
 )
 
-// productPIDEnumerator 提供进程枚举器；测试可注入合成进程链，生产路径始终
-// 使用当前平台枚举器。
-var productPIDEnumerator = procinspect.DefaultEnumerator
-
 // HookEvent 是 Claude Code Settings Hook 的输入信封。官方文档中的公共字段与
 // 常用事件字段显式声明以进入 normalize；结构不确定的字段使用 json.RawMessage
 // 保留原始值。未声明的字段不会丢弃，原始 JSON 仍由 recordHookEvents 保留。
 type HookEvent struct {
-	HookEventName  string          `json:"hook_event_name"`
-	SessionID      string          `json:"session_id"`
-	PromptID       string          `json:"prompt_id"`
-	TranscriptPath string          `json:"transcript_path"`
-	Cwd            string          `json:"cwd"`
-	ScratchpadDir  string          `json:"scratchpad_dir"`
-	PermissionMode string          `json:"permission_mode"`
-	Effort         json.RawMessage `json:"effort"`
-	AgentID        string          `json:"agent_id"`
-	AgentType      string          `json:"agent_type"`
-	Prompt         string          `json:"prompt"`
-	ToolName       string          `json:"tool_name"`
-	ToolUseID      string          `json:"tool_use_id"`
-	ToolInput      json.RawMessage `json:"tool_input"`
-	ToolResponse   json.RawMessage `json:"tool_response"`
-	DurationMS     json.RawMessage `json:"duration_ms"`
-	MCPServer      string          `json:"mcp_server"`
-	Error          json.RawMessage `json:"error"`
-	IsInterrupt    *bool           `json:"is_interrupt"`
+	HookEventName  string `json:"hook_event_name"`
+	SessionID      string `json:"session_id"`
+	PromptID       string `json:"prompt_id"`
+	TranscriptPath string `json:"transcript_path"`
+	Cwd            string `json:"cwd"`
+	ScratchpadDir  string `json:"scratchpad_dir"`
+	PermissionMode string `json:"permission_mode"`
+	// Source is the SessionStart origin (startup|resume|clear|compact); empty
+	// for events that do not carry it.
+	Source       string          `json:"source"`
+	Effort       json.RawMessage `json:"effort"`
+	AgentID      string          `json:"agent_id"`
+	AgentType    string          `json:"agent_type"`
+	Prompt       string          `json:"prompt"`
+	ToolName     string          `json:"tool_name"`
+	ToolUseID    string          `json:"tool_use_id"`
+	ToolInput    json.RawMessage `json:"tool_input"`
+	ToolResponse json.RawMessage `json:"tool_response"`
+	DurationMS   json.RawMessage `json:"duration_ms"`
+	MCPServer    string          `json:"mcp_server"`
+	Error        json.RawMessage `json:"error"`
+	IsInterrupt  *bool           `json:"is_interrupt"`
 	// LastAssistantMessage is the Stop/SubagentStop final assistant text; the
 	// transcript file may lag behind it.
 	LastAssistantMessage  string          `json:"last_assistant_message"`
@@ -166,12 +164,9 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		})
 	}
 	sessionID, sessionSource := sessionIdentity(e)
-	// Record the resolved product process (not the hook process itself) so a
-	// session-targeted Kill Switch can verify a fresh PID. 解析失败时不写记录，
-	// 会话级 kill 会明确报告无可终止进程。
-	if pid, ok := procinspect.ResolveProductPID(productID, os.Getpid(), productPIDEnumerator()); ok {
-		_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, pid)
-	}
+	// Record the producing process so a session-targeted Kill Switch can resolve
+	// the owning Claude Code client instead of terminating every product process.
+	_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, os.Getpid(), runtime.PIDKindHook)
 	obs := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: e.HookEventName,
@@ -277,6 +272,7 @@ func normalize(e HookEvent) adapter.RuntimeEvent {
 	addStringField(fields, "agent_id", e.AgentID)
 	addStringField(fields, "agent_type", e.AgentType)
 	addRawField(fields, "duration_ms", e.DurationMS)
+	addStringField(fields, "source", e.Source)
 	addStringField(fields, "mcp_server", e.MCPServer)
 	addRawField(fields, "error", e.Error)
 	if e.IsInterrupt != nil {
@@ -298,7 +294,8 @@ func normalize(e HookEvent) adapter.RuntimeEvent {
 		Surface:         adapter.Surface(runtime.DetectSurface()),
 		NativeEventName: e.HookEventName,
 		NativeSessionID: e.SessionID,
-		NativeAgentID:   e.TranscriptPath,
+		NativeAgentID:   e.AgentID,
+		NativeToolID:    e.ToolUseID,
 		Fields:          fields,
 	}
 }

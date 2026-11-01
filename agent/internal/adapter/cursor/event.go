@@ -16,13 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/UzJu/Axivow/agent/internal/procinspect"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
-
-// productPIDEnumerator 提供进程枚举器；测试可注入合成进程链，生产路径始终
-// 使用当前平台枚举器。
-var productPIDEnumerator = procinspect.DefaultEnumerator
 
 const (
 	// maxHookInput 限制 Hook 输入大小（契约 §6：超过 1 MiB 丢弃并记录覆盖缺口）。
@@ -188,11 +183,8 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		})
 	}
 	sessionID, sessionSource := sessionIdentity(e)
-	// 记录解析到的产品进程（而不是 Hook 进程自身），供按会话的 Kill Switch
-	// 按产品+PID 校验；未解析到时不写记录，会话级 kill 会明确报告无可终止进程。
-	if pid, ok := procinspect.ResolveProductPID(productID, os.Getpid(), productPIDEnumerator()); ok {
-		_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, pid)
-	}
+	// 记录产生事件的进程，供按会话的 Kill Switch 沿 PPID 解析真正的 Cursor 客户端。
+	_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, os.Getpid(), runtime.PIDKindHook)
 
 	toolID := e.ToolUseID
 	if toolID == "" {

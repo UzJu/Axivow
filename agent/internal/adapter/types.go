@@ -44,16 +44,19 @@ type Capability struct {
 }
 
 type RuntimeEvent struct {
-	ID                  string         `json:"id"`
-	Product             ProductID      `json:"product"`
-	ProductVersion      string         `json:"product_version,omitempty"`
-	AdapterVersion      string         `json:"adapter_version,omitempty"`
-	Surface             Surface        `json:"surface,omitempty"`
-	NativeEventName     string         `json:"native_event_name"`
-	NativeSchemaVersion string         `json:"native_schema_version,omitempty"`
-	NativeSessionID     string         `json:"native_session_id,omitempty"`
-	NativeAgentID       string         `json:"native_agent_id,omitempty"`
-	NativeToolID        string         `json:"native_tool_id,omitempty"`
-	Fields              map[string]any `json:"fields,omitempty"`
-	Raw                 []byte         `json:"raw,omitempty"`
+	ID                  string    `json:"id"`
+	Product             ProductID `json:"product"`
+	ProductVersion      string    `json:"product_version,omitempty"`
+	AdapterVersion      string    `json:"adapter_version,omitempty"`
+	Surface             Surface   `json:"surface,omitempty"`
+	NativeEventName     string    `json:"native_event_name"`
+	NativeSchemaVersion string    `json:"native_schema_version,omitempty"`
+	NativeSessionID     string    `json:"native_session_id,omitempty"`
+	// SessionSource is "native" when the product supplied the session id and
+	// "synthetic" when the adapter derived one.
+	SessionSource string         `json:"session_id_source,omitempty"`
+	NativeAgentID string         `json:"native_agent_id,omitempty"`
+	NativeToolID  string         `json:"native_tool_id,omitempty"`
+	Fields        map[string]any `json:"fields,omitempty"`
+	Raw           []byte         `json:"raw,omitempty"`
 }

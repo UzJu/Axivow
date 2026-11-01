@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // CoverageState 表示字段的观察/检查状态。
@@ -87,6 +88,44 @@ var cursorKnownFieldNames = []string{
 	"tool_output", "trigger", "url", "workspace_roots",
 }
 
+// kilocodeKnownFieldNames 是 Kilo Code adapter normalize 实际会产生的字段，
+// 契约见 docs/architecture/kilocode-adapter-hooks.md §6.1。session_id、event、
+// call_id、tool 映射为原生 ID/事件名，不作为普通字段重复上报。
+var kilocodeKnownFieldNames = []string{
+	"prompt", "tool_name", "tool_input", "tool_response", "tool_use_id",
+	"cwd", "error", "permission_type", "permission_patterns", "permission_reply",
+	"bus_event", "status", "file_path", "command", "arguments", "attachments",
+	"agent", "model", "message_id", "plugin_version", "surface",
+}
+
+// openclawKnownFieldNames 是 OpenClaw adapter normalize 实际会产生的字段，
+// 契约见 docs/architecture/openclaw-adapter-hooks.md §4。sessionId、runId、
+// toolCallId 等映射为原生 ID 或进入字段表；sessionFile/transcript 路径只作
+// 证据，不读取，也不进入字段表。
+var openclawKnownFieldNames = []string{
+	"session_key", "agent_id", "run_id", "tool_name", "tool_call_id",
+	"tool_input", "tool_result", "tool_status", "tool_denied_reason",
+	"prompt", "system_prompt", "history", "messages", "content",
+	"from", "to", "channel_id", "account_id", "sender_id", "sender_is_owner",
+	"success", "error", "duration_ms", "reason", "message_count", "message_id",
+	"model", "provider", "usage", "workspace_dir", "trigger", "sandboxed",
+	"output", "child_session_key", "target_session_key", "target_kind", "outcome",
+	"tokens_before", "tokens_after", "compacted_count", "transcript_archived",
+}
+
+// qoderKnownFieldNames 是 Qoder adapter normalize 实际会产生的字段，契约见
+// docs/architecture/qoder-adapter-hooks.md §4.3。两个产品 ID 共用字段集。
+var qoderKnownFieldNames = []string{
+	"prompt", "tool_name", "tool_input", "tool_response", "tool_use_id",
+	"mcp_context", "mcp_server_name", "original_request_name", "permission_suggestions",
+	"error", "error_type", "error_details", "is_interrupt", "reason",
+	"stop_hook_active", "last_assistant_message",
+	"source", "file_path", "trigger", "custom_instructions", "compact_summary",
+	"notification_type", "message", "title", "details",
+	"action", "content", "mode", "url", "elicitation_id", "requested_schema",
+	"agent_id", "agent_type", "cwd", "model", "permission_mode",
+}
+
 // KnownFieldNamesFor 返回产品 adapter 实际会暴露的字段清单（副本）。
 // 未知产品返回 nil：无法确认该产品的字段集合时，不生成 observed/not_observed
 // 覆盖声明，避免把未检查的字段伪装成已检查。
@@ -98,6 +137,12 @@ func KnownFieldNamesFor(product string) []string {
 		return append([]string(nil), codexKnownFieldNames...)
 	case "cursor":
 		return append([]string(nil), cursorKnownFieldNames...)
+	case "kilocode":
+		return append([]string(nil), kilocodeKnownFieldNames...)
+	case "openclaw":
+		return append([]string(nil), openclawKnownFieldNames...)
+	case "qoder", "qoder-cn":
+		return append([]string(nil), qoderKnownFieldNames...)
 	default:
 		return nil
 	}
@@ -119,14 +164,24 @@ func (r DLPResult) Metadata(applied bool) map[string]any {
 	}
 	cats := make([]string, 0, len(r.Detections))
 	seen := make(map[string]bool, len(r.Detections))
+	detections := make([]any, 0, len(r.Detections))
 	for _, d := range r.Detections {
-		if seen[d.Category] {
-			continue
+		if !seen[d.Category] {
+			seen[d.Category] = true
+			cats = append(cats, d.Category)
 		}
-		seen[d.Category] = true
-		cats = append(cats, d.Category)
+		detections = append(detections, map[string]any{
+			"category": d.Category,
+			"field":    d.Field,
+			"count":    d.Count,
+		})
 	}
-	return map[string]any{"categories": cats, "scrubbed": true, "applied": applied}
+	return map[string]any{
+		"categories": cats,
+		"detections": detections,
+		"scrubbed":   true,
+		"applied":    applied,
+	}
 }
 
 // RedactionPlaceholder 生成不可逆脱敏占位符。
@@ -136,13 +191,108 @@ type detector struct {
 	category string
 	re       *regexp.Regexp
 	validate func(string) bool
+	// context 用于需要检查匹配周边字符的规则（例如裸手机号不能出现在
+	// UUID、版本号或哈希片段里）。start/end 是匹配在 source 中的字节区间。
+	context func(match, source string, start, end int) bool
+}
+
+// dateLike rejects ISO/date-shaped candidates such as 2026-10-31. Without this
+// guard the broad phone pattern classifies every timestamp date as pii.phone.
+var dateLike = regexp.MustCompile(`^(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}$`)
+
+// phoneContextOK rejects bare digit runs that sit inside identifiers: UUID
+// segments, version strings, hashes and URLs. Formatted numbers (with +, spaces,
+// parentheses or hyphens) are handled by the shape validator instead.
+func phoneContextOK(match, source string, start, end int) bool {
+	formatted := strings.ContainsAny(match, "+()- ")
+	checkPrev, checkNext := start > 0, end < len(source)
+	var prev, next rune
+	if checkPrev {
+		prev, _ = utf8.DecodeLastRuneInString(source[:start])
+	}
+	if checkNext {
+		next, _ = utf8.DecodeRuneInString(source[end:])
+	}
+	if formatted {
+		// URL 路径、查询参数和版本后缀里的“带分隔符数字段”不是电话号码。
+		for _, r := range []rune{prev, next} {
+			if r == '/' || r == '?' || r == '&' || r == '=' || r == '%' || r == '#' || r == '_' || r == ':' || r == '-' {
+				return false
+			}
+			if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+				return false
+			}
+		}
+		return true
+	}
+	if checkPrev && isIdentifierRune(prev) {
+		return false
+	}
+	if checkNext && isIdentifierRune(next) {
+		return false
+	}
+	return true
+}
+
+func isIdentifierRune(r rune) bool {
+	return (r >= '0' && r <= '9') ||
+		(r >= 'a' && r <= 'z') ||
+		(r >= 'A' && r <= 'Z') ||
+		r == '.' || r == '_' || r == '-' || r == '/' || r == ':'
+}
+
+// identifierContextOK rejects matches embedded in UUIDs, hashes and version
+// strings. Used by numeric rules such as credit-card detection where Luhn may
+// accidentally succeed on a slice of an identifier.
+func identifierContextOK(_ string, source string, start, end int) bool {
+	if start > 0 {
+		r, _ := utf8.DecodeLastRuneInString(source[:start])
+		if isIdentifierRune(r) {
+			return false
+		}
+	}
+	if end < len(source) {
+		r, _ := utf8.DecodeRuneInString(source[end:])
+		if isIdentifierRune(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // looksLikePhone accepts candidates with at least 8 digits, rejecting long
-// digit runs that are more likely identifiers (handled by Luhn/credit-card).
+// digit runs that are more likely identifiers (handled by Luhn/credit-card),
+// dates, times, and bare 8-digit tokens.
 func looksLikePhone(s string) bool {
-	digits := countDigits(s)
-	return digits >= 8 && digits <= 15
+	trimmed := strings.TrimSpace(s)
+	if dateLike.MatchString(trimmed) {
+		return false
+	}
+	digits := countDigits(trimmed)
+	if digits < 8 || digits > 15 {
+		return false
+	}
+	// 纯 8 位数字更可能是日期/编号；带区号或分隔符的电话仍会保留。
+	if digits == 8 && !strings.ContainsAny(trimmed, "+() -") {
+		return false
+	}
+	// 4-4-4 分组是银行卡的典型格式，不按电话处理。
+	groups := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == ' ' || r == '-' || r == '(' || r == ')'
+	})
+	if len(groups) >= 3 {
+		allFour := true
+		for _, group := range groups {
+			if len(group) != 4 {
+				allFour = false
+				break
+			}
+		}
+		if allFour {
+			return false
+		}
+	}
+	return true
 }
 
 func countDigits(s string) int {
@@ -272,17 +422,32 @@ func scrubValue(set DetectorSet, v any, path string, detections map[string]*Dete
 func scrubString(set DetectorSet, s, path string, detections map[string]*Detection) string {
 	out := s
 	for _, d := range set.detectors {
-		out = d.re.ReplaceAllStringFunc(out, func(match string) string {
-			if d.validate != nil && !d.validate(match) {
-				return match
+		matches := d.re.FindAllStringIndex(out, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		var b strings.Builder
+		last := 0
+		for _, loc := range matches {
+			b.WriteString(out[last:loc[0]])
+			match := out[loc[0]:loc[1]]
+			accepted := (d.validate == nil || d.validate(match)) &&
+				(d.context == nil || d.context(match, out, loc[0], loc[1]))
+			if !accepted {
+				b.WriteString(match)
+				last = loc[1]
+				continue
 			}
 			key := path + "\x00" + d.category
 			if detections[key] == nil {
 				detections[key] = &Detection{Category: d.category, Field: path}
 			}
 			detections[key].Count++
-			return RedactionPlaceholder(d.category)
-		})
+			b.WriteString(RedactionPlaceholder(d.category))
+			last = loc[1]
+		}
+		b.WriteString(out[last:])
+		out = b.String()
 	}
 	return out
 }

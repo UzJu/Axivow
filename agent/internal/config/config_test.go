@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -170,60 +171,155 @@ state:
 	}
 }
 
-func TestCursorIntegrationDefaults(t *testing.T) {
+func TestIntegrationsCodexDefaults(t *testing.T) {
 	cfg, err := Load(writeConfig(t, minimalYAML))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	cursor := cfg.Integrations.Cursor
-	if !cursor.IsEnabled() {
-		t.Fatal("integrations.cursor.enabled 默认应为 true")
+	if !cfg.Integrations.Codex.IsEnabled() {
+		t.Fatal("未配置 enabled 时应默认启用")
 	}
-	if cursor.Scope != "both" {
-		t.Fatalf("scope 默认 = %q，期望 both", cursor.Scope)
+	if cfg.Integrations.Codex.HookTimeoutSeconds != 10 {
+		t.Fatalf("hook_timeout_seconds 默认值 = %d，期望 10", cfg.Integrations.Codex.HookTimeoutSeconds)
 	}
-	if cursor.TimeoutSeconds() != 10 {
-		t.Fatalf("hook_timeout_seconds 默认 = %d，期望 10", cursor.TimeoutSeconds())
-	}
-	if !cursor.AllowUpdatedInput() {
-		t.Fatal("redact_allow_updated_input 默认应为 true")
+	if cfg.Integrations.Codex.HookTimeoutShortSeconds != 3 {
+		t.Fatalf("hook_timeout_short_seconds 默认值 = %d，期望 3", cfg.Integrations.Codex.HookTimeoutShortSeconds)
 	}
 }
 
-func TestCursorIntegrationResolvesProjectRoots(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "agent.yaml")
+func TestIntegrationsCodexExplicitValues(t *testing.T) {
 	body := minimalYAML + `integrations:
-  cursor:
-    scope: project
-    project_roots: ["../workspace"]
+  codex:
+    enabled: false
+    hook_timeout_seconds: 30
+    hook_timeout_short_seconds: 2
 `
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := Load(path)
+	cfg, err := Load(writeConfig(t, body))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	want := filepath.Join(dir, "..", "workspace")
-	if len(cfg.Integrations.Cursor.ProjectRoots) != 1 || cfg.Integrations.Cursor.ProjectRoots[0] != want {
-		t.Fatalf("project_roots = %v，期望 %q", cfg.Integrations.Cursor.ProjectRoots, want)
+	if cfg.Integrations.Codex.IsEnabled() {
+		t.Fatal("enabled=false 应被读取")
 	}
-	if got := cfg.CursorProjectRoots(); len(got) != 1 || got[0] != want {
-		t.Fatalf("CursorProjectRoots = %v", got)
+	if cfg.Integrations.Codex.HookTimeoutSeconds != 30 || cfg.Integrations.Codex.HookTimeoutShortSeconds != 2 {
+		t.Fatalf("超时值 = %+v", cfg.Integrations.Codex)
 	}
 }
 
-func TestCursorIntegrationRejectsInvalidValues(t *testing.T) {
+func TestIntegrationsCodexRejectsOutOfRange(t *testing.T) {
 	cases := map[string]string{
-		"scope":            "integrations:\n  cursor:\n    scope: global\n",
-		"timeout":          "integrations:\n  cursor:\n    hook_timeout_seconds: 121\n",
-		"timeout-negative": "integrations:\n  cursor:\n    hook_timeout_seconds: -1\n",
-		"timeout-zero":     "integrations:\n  cursor:\n    hook_timeout_seconds: 0\n",
+		"普通超时过大": "    hook_timeout_seconds: 121\n",
+		"普通超时为负": "    hook_timeout_seconds: -1\n",
+		"短超时过大":  "    hook_timeout_short_seconds: 4\n",
+		"短超时为负":  "    hook_timeout_short_seconds: -1\n",
 	}
-	for name, extra := range cases {
-		if _, err := Load(writeConfig(t, minimalYAML+extra)); err == nil {
-			t.Fatalf("%s 非法配置应被拒绝", name)
+	for name, line := range cases {
+		body := minimalYAML + "integrations:\n  codex:\n" + line
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+}
+
+func TestIntegrationsKilocodeDefaults(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	kilo := cfg.Integrations.Kilocode
+	if !kilo.IsEnabled() {
+		t.Fatal("未配置 enabled 时应默认启用")
+	}
+	if kilo.PluginDir != "" || kilo.BinaryPath != "" {
+		t.Fatalf("plugin_dir/binary_path 默认应为空：%+v", kilo)
+	}
+	if kilo.HookTimeoutMS != 1500 {
+		t.Fatalf("hook_timeout_ms 默认值 = %d，期望 1500", kilo.HookTimeoutMS)
+	}
+	if kilo.FallbackTimeoutMS != 3000 {
+		t.Fatalf("fallback_timeout_ms 默认值 = %d，期望 3000", kilo.FallbackTimeoutMS)
+	}
+	if kilo.ObserveThrottleMS == nil || *kilo.ObserveThrottleMS != 1000 {
+		t.Fatalf("observe_throttle_ms 默认值 = %v，期望 1000", kilo.ObserveThrottleMS)
+	}
+}
+
+func TestIntegrationsKilocodeExplicitValues(t *testing.T) {
+	body := minimalYAML + `integrations:
+  kilocode:
+    enabled: false
+    plugin_dir: "/opt/kilo/plugin"
+    binary_path: "/opt/kilo/bin/kilo"
+    hook_timeout_ms: 250
+    fallback_timeout_ms: 800
+    observe_throttle_ms: 0
+`
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	kilo := cfg.Integrations.Kilocode
+	if kilo.IsEnabled() {
+		t.Fatal("enabled=false 应被读取")
+	}
+	if kilo.PluginDir != "/opt/kilo/plugin" || kilo.BinaryPath != "/opt/kilo/bin/kilo" {
+		t.Fatalf("路径字段 = %+v", kilo)
+	}
+	if kilo.HookTimeoutMS != 250 || kilo.FallbackTimeoutMS != 800 {
+		t.Fatalf("超时字段 = %+v", kilo)
+	}
+	if kilo.ObserveThrottleMS == nil || *kilo.ObserveThrottleMS != 0 {
+		t.Fatalf("显式 observe_throttle_ms: 0 应被保留，得到 %v", kilo.ObserveThrottleMS)
+	}
+}
+
+func TestIntegrationsKilocodeAcceptsBoundaries(t *testing.T) {
+	cases := []struct {
+		name     string
+		hook     int
+		fallback int
+		throttle int
+	}{
+		{name: "下限", hook: 200, fallback: 500, throttle: 0},
+		{name: "上限", hook: 5000, fallback: 10000, throttle: 60000},
+	}
+	for _, tc := range cases {
+		body := minimalYAML + fmt.Sprintf(`integrations:
+  kilocode:
+    hook_timeout_ms: %d
+    fallback_timeout_ms: %d
+    observe_throttle_ms: %d
+`, tc.hook, tc.fallback, tc.throttle)
+		cfg, err := Load(writeConfig(t, body))
+		if err != nil {
+			t.Fatalf("%s 应被接受: %v", tc.name, err)
+		}
+		kilo := cfg.Integrations.Kilocode
+		if kilo.HookTimeoutMS != tc.hook || kilo.FallbackTimeoutMS != tc.fallback {
+			t.Fatalf("%s 超时值 = %+v", tc.name, kilo)
+		}
+		if kilo.ObserveThrottleMS == nil || *kilo.ObserveThrottleMS != tc.throttle {
+			t.Fatalf("%s observe_throttle_ms = %v，期望 %d", tc.name, kilo.ObserveThrottleMS, tc.throttle)
+		}
+	}
+}
+
+func TestIntegrationsKilocodeRejectsOutOfRange(t *testing.T) {
+	cases := map[string]string{
+		"同步超时过小":   "    hook_timeout_ms: 199\n",
+		"同步超时过大":   "    hook_timeout_ms: 5001\n",
+		"回退超时过小":   "    fallback_timeout_ms: 499\n",
+		"回退超时过大":   "    fallback_timeout_ms: 10001\n",
+		"节流过小":     "    observe_throttle_ms: -1\n",
+		"节流过大":     "    observe_throttle_ms: 60001\n",
+		"插件目录相对路径": "    plugin_dir: \"plugin\"\n",
+		"二进制相对路径":  "    binary_path: \"bin/kilo\"\n",
+		"未知字段":     "    unknown_field: true\n",
+	}
+	for name, line := range cases {
+		body := minimalYAML + "integrations:\n  kilocode:\n" + line
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
 		}
 	}
 }

@@ -2,395 +2,448 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
+	"reflect"
 	"testing"
+	"time"
 
-	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/platform"
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
-// newKillTestApp points discovery at one synthetic home so session records can
-// be loaded without touching real user state.
-func newKillTestApp(t *testing.T) (*App, string) {
+// fakeProcessTable replaces the enumeration and termination seams with a
+// synthetic process table. Unit tests therefore never enumerate or signal real
+// processes; the returned slice records the PIDs the Kill Switch terminated.
+func fakeProcessTable(t *testing.T, procs []platform.Process) *[]int {
 	t.Helper()
-	parent := t.TempDir()
-	home := filepath.Join(parent, "alice")
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		t.Fatal(err)
+	killed := &[]int{}
+	prevEnumerate, prevTerminate := enumerateProcesses, terminatePID
+	enumerateProcesses = func(context.Context) ([]platform.Process, error) { return procs, nil }
+	terminatePID = func(pid int) error {
+		*killed = append(*killed, pid)
+		return nil
 	}
-	a := &App{
-		logger: slog.Default(),
-		config: config.Config{Discovery: config.DiscoveryConfig{
-			UserHomesGlob: filepath.Join(parent, "*"),
-		}},
-	}
-	return a, home
+	t.Cleanup(func() {
+		enumerateProcesses, terminatePID = prevEnumerate, prevTerminate
+	})
+	return killed
 }
 
-func recordTestSessionPID(t *testing.T, home, sessionID, product string, pid int) {
+// fakeSessionHomes replaces home discovery so session records come from a
+// temporary directory instead of the real user homes.
+func fakeSessionHomes(t *testing.T, homes ...string) {
 	t.Helper()
-	if err := agentruntime.RecordSessionPID(filepath.Join(home, ".axivow", "events.jsonl"), sessionID, product, pid); err != nil {
-		t.Fatalf("RecordSessionPID: %v", err)
-	}
+	prev := sessionSearchHomes
+	sessionSearchHomes = func(*App) []string { return homes }
+	t.Cleanup(func() { sessionSearchHomes = prev })
 }
 
-// recordLegacySessionPID writes a pre-product record the way older adapters did.
-func recordLegacySessionPID(t *testing.T, home, sessionID string, pid int) {
+func newTestApp() *App {
+	return &App{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+}
+
+// proc builds one synthetic process entry. The executable basename drives
+// product matching.
+func proc(pid, ppid int, name string) platform.Process {
+	return platform.Process{PID: pid, PPID: ppid, Name: name, Executable: "/usr/local/bin/" + name}
+}
+
+// recordSessionPID writes a hook-kind session record. It bypasses the
+// production writer on purpose: RecordSessionPID enumerates the real process
+// table, while these tests only use synthetic tables.
+func recordSessionPID(t *testing.T, home, sessionID, product string, pid int) {
 	t.Helper()
-	spool := filepath.Join(home, ".axivow", "events.jsonl")
-	if err := agentruntime.RecordSessionPID(spool, sessionID, "claude-code", pid); err != nil {
-		t.Fatal(err)
-	}
-	// 复用 runtime 的文件命名规则，再删除产品字段以模拟历史记录。
+	writeRawSessionRecord(t, home, sessionID, map[string]any{
+		"session_id":  sessionID,
+		"product":     product,
+		"pid":         pid,
+		"pid_kind":    agentruntime.PIDKindHook,
+		"observed_at": time.Now().UTC(),
+	})
+}
+
+// recordClientSessionPID writes an already resolved client-kind session record,
+// as RecordSessionPID does when it finds a product client at hook time.
+func recordClientSessionPID(t *testing.T, home, sessionID, product string, pid int) {
+	t.Helper()
+	writeRawSessionRecord(t, home, sessionID, map[string]any{
+		"session_id":  sessionID,
+		"product":     product,
+		"pid":         pid,
+		"pid_kind":    agentruntime.PIDKindClient,
+		"observed_at": time.Now().UTC(),
+	})
+}
+
+// writeRawSessionRecord writes a session record by hand so tests can control
+// fields the production writer always fills (observed_at, missing product).
+func writeRawSessionRecord(t *testing.T, home, sessionID string, rec map[string]any) {
+	t.Helper()
 	dir := filepath.Join(home, ".axivow", "sessions")
-	entries, err := os.ReadDir(dir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(sessionID))
+	data, err := json.Marshal(rec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var path string
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			path = filepath.Join(dir, entry.Name())
-		}
+	if err := os.WriteFile(filepath.Join(dir, hex.EncodeToString(sum[:8])+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if path == "" {
-		t.Fatal("未找到会话记录文件")
+}
+
+// depthChain returns hook → … → client where the client sits exactly depth PPID
+// levels above the hook. The hook is the axivow-agent binary in hook mode.
+func depthChain(depth int, clientName string) ([]platform.Process, int) {
+	startPID := 500000
+	procs := make([]platform.Process, 0, depth+1)
+	pid := startPID
+	procs = append(procs, proc(pid, pid-10, "axivow-agent"))
+	for d := 1; d < depth; d++ {
+		pid -= 10
+		procs = append(procs, proc(pid, pid-10, "axivow-agent"))
 	}
-	raw, err := os.ReadFile(path)
+	pid -= 10
+	procs = append(procs, proc(pid, pid-10, clientName))
+	return procs, startPID
+}
+
+func TestKillSessionProcessResolvesCodexClientThroughPPID(t *testing.T) {
+	home := t.TempDir()
+	fakeSessionHomes(t, home)
+	recordSessionPID(t, home, "codex-sess", agentruntime.ProductCodex, 4100)
+	killed := fakeProcessTable(t, []platform.Process{
+		proc(4100, 4090, "axivow-agent"), // hook
+		proc(4090, 4080, "sh"),           // 中间 shell
+		proc(4080, 4070, "codex"),        // 真正的 Codex 客户端
+		proc(4070, 1, "launchd"),
+	})
+
+	count, err := newTestApp().killSessionProcess("", "codex-sess")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("killSessionProcess: %v", err)
 	}
-	var record map[string]any
-	if err := json.Unmarshal(raw, &record); err != nil {
-		t.Fatal(err)
+	if count != 1 {
+		t.Fatalf("count = %d, 期望 1", count)
 	}
-	delete(record, "product")
-	legacy, err := json.Marshal(record)
+	if !reflect.DeepEqual(*killed, []int{4080}) {
+		t.Fatalf("终止了 %v，期望只终止 codex 客户端 4080", *killed)
+	}
+}
+
+func TestKillSessionProcessResolvesClaudeClientThroughPPID(t *testing.T) {
+	home := t.TempDir()
+	fakeSessionHomes(t, home)
+	recordSessionPID(t, home, "claude-sess", agentruntime.ProductClaudeCode, 5100)
+	killed := fakeProcessTable(t, []platform.Process{
+		proc(5100, 5090, "axivow-agent"),
+		proc(5090, 5080, "sh"),
+		proc(5080, 1, "claude"),
+	})
+
+	count, err := newTestApp().killSessionProcess("", "claude-sess")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("killSessionProcess: %v", err)
 	}
-	if err := os.WriteFile(path, legacy, 0o600); err != nil {
-		t.Fatal(err)
+	if count != 1 || !reflect.DeepEqual(*killed, []int{5080}) {
+		t.Fatalf("count = %d, 终止了 %v，期望只终止 claude 客户端 5080", count, *killed)
+	}
+}
+
+func TestKillSessionProcessProductFilterMismatchDoesNotKill(t *testing.T) {
+	home := t.TempDir()
+	fakeSessionHomes(t, home)
+	recordSessionPID(t, home, "codex-sess", agentruntime.ProductCodex, 4100)
+	killed := fakeProcessTable(t, []platform.Process{
+		proc(4100, 4090, "axivow-agent"),
+		proc(4090, 4080, "sh"),
+		proc(4080, 4070, "codex"),
+	})
+
+	count, err := newTestApp().killSessionProcess(agentruntime.ProductClaudeCode, "codex-sess")
+	if err == nil {
+		t.Fatal("产品不匹配时应返回明确错误")
+	}
+	if count != 0 || len(*killed) != 0 {
+		t.Fatalf("产品不匹配时不应终止任何进程：count=%d killed=%v", count, *killed)
+	}
+}
+
+func TestKillSessionProcessExpiredRecordDoesNotKill(t *testing.T) {
+	home := t.TempDir()
+	fakeSessionHomes(t, home)
+	writeRawSessionRecord(t, home, "old-sess", map[string]any{
+		"session_id":  "old-sess",
+		"product":     agentruntime.ProductCodex,
+		"pid":         4100,
+		"pid_kind":    agentruntime.PIDKindHook,
+		"observed_at": time.Now().Add(-11 * time.Minute).UTC(),
+	})
+	killed := fakeProcessTable(t, []platform.Process{
+		proc(4100, 4090, "axivow-agent"),
+		proc(4090, 4080, "sh"),
+		proc(4080, 4070, "codex"),
+	})
+
+	count, err := newTestApp().killSessionProcess("", "old-sess")
+	if err == nil {
+		t.Fatal("过期记录应返回明确错误")
+	}
+	if count != 0 || len(*killed) != 0 {
+		t.Fatalf("过期记录不应终止进程：count=%d killed=%v", count, *killed)
+	}
+}
+
+func TestKillSessionProcessMissingPIDDoesNotKill(t *testing.T) {
+	home := t.TempDir()
+	fakeSessionHomes(t, home)
+	recordSessionPID(t, home, "gone-sess", agentruntime.ProductCodex, 4199)
+	killed := fakeProcessTable(t, []platform.Process{
+		proc(4090, 4080, "sh"),
+		proc(4080, 4070, "codex"),
+	})
+
+	count, err := newTestApp().killSessionProcess("", "gone-sess")
+	if err == nil {
+		t.Fatal("记录 PID 不在进程表时应返回明确错误")
+	}
+	if count != 0 || len(*killed) != 0 {
+		t.Fatalf("记录 PID 不存在时不应回退终止其他进程：count=%d killed=%v", count, *killed)
+	}
+}
+
+func TestKillSessionProcessUnknownProductDoesNotKill(t *testing.T) {
+	home := t.TempDir()
+	fakeSessionHomes(t, home)
+	recordSessionPID(t, home, "odd-sess", "unknown-product", 4100)
+	killed := fakeProcessTable(t, []platform.Process{
+		proc(4100, 4090, "axivow-agent"),
+		proc(4090, 4080, "sh"),
+		proc(4080, 4070, "codex"),
+	})
+
+	count, err := newTestApp().killSessionProcess("", "odd-sess")
+	if err == nil {
+		t.Fatal("未知产品应返回明确错误")
+	}
+	if count != 0 || len(*killed) != 0 {
+		t.Fatalf("未知产品不应终止任何进程：count=%d killed=%v", count, *killed)
+	}
+}
+
+func TestKillSessionProcessNoClientAncestorDoesNotKill(t *testing.T) {
+	home := t.TempDir()
+	fakeSessionHomes(t, home)
+	recordSessionPID(t, home, "shell-sess", agentruntime.ProductCodex, 6100)
+	killed := fakeProcessTable(t, []platform.Process{
+		proc(6100, 6090, "axivow-agent"),
+		proc(6090, 6080, "sh"),
+		proc(6080, 1, "zsh"),
+	})
+
+	count, err := newTestApp().killSessionProcess("", "shell-sess")
+	if err == nil {
+		t.Fatal("找不到客户端祖先进程时应返回明确错误")
+	}
+	if count != 0 || len(*killed) != 0 {
+		t.Fatalf("找不到客户端时不得回退终止 hook/shell：count=%d killed=%v", count, *killed)
+	}
+}
+
+func TestKillSessionProcessDepthLimit(t *testing.T) {
+	cases := []struct {
+		name  string
+		depth int
+		kills []int
+	}{
+		{name: "8 层内可解析", depth: 8, kills: []int{499920}},
+		{name: "超过 8 层不解析", depth: 9, kills: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			fakeSessionHomes(t, home)
+			recordSessionPID(t, home, "deep-sess", agentruntime.ProductCodex, 500000)
+			procs, _ := depthChain(tc.depth, "codex")
+			killed := fakeProcessTable(t, procs)
+
+			count, err := newTestApp().killSessionProcess("", "deep-sess")
+			if tc.kills == nil {
+				if err == nil || count != 0 || len(*killed) != 0 {
+					t.Fatalf("超过深度上限时应报错且不终止：count=%d err=%v killed=%v", count, err, *killed)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("killSessionProcess: %v", err)
+			}
+			if !reflect.DeepEqual(*killed, tc.kills) {
+				t.Fatalf("终止了 %v，期望 %v", *killed, tc.kills)
+			}
+		})
+	}
+}
+
+func TestKillSessionProcessUsesResolvedClientRecord(t *testing.T) {
+	home := t.TempDir()
+	fakeSessionHomes(t, home)
+	// hook 观测时已解析出客户端 PID；终止时进程表里只剩客户端，PPID 链已断。
+	recordClientSessionPID(t, home, "resolved-sess", agentruntime.ProductCodex, 9080)
+	killed := fakeProcessTable(t, []platform.Process{
+		proc(9080, 9070, "codex"),
+	})
+
+	count, err := newTestApp().killSessionProcess("", "resolved-sess")
+	if err != nil {
+		t.Fatalf("killSessionProcess: %v", err)
+	}
+	if count != 1 || !reflect.DeepEqual(*killed, []int{9080}) {
+		t.Fatalf("count=%d killed=%v，期望直接终止记录的客户端 9080", count, *killed)
+	}
+}
+
+func TestKillSessionProcessClientRecordProductMismatchDoesNotKill(t *testing.T) {
+	home := t.TempDir()
+	fakeSessionHomes(t, home)
+	recordClientSessionPID(t, home, "reused-sess", agentruntime.ProductCodex, 9080)
+	// 记录的 PID 已被无关进程复用：产品 basename 校验必须拦住。
+	killed := fakeProcessTable(t, []platform.Process{
+		proc(9080, 1, "sh"),
+	})
+
+	count, err := newTestApp().killSessionProcess("", "reused-sess")
+	if err == nil {
+		t.Fatal("client 记录的产品校验失败时应返回明确错误")
+	}
+	if count != 0 || len(*killed) != 0 {
+		t.Fatalf("产品不匹配时不应终止进程：count=%d killed=%v", count, *killed)
+	}
+}
+
+func TestKillSessionProcessLegacyRecordDefaultsToClaude(t *testing.T) {
+	home := t.TempDir()
+	fakeSessionHomes(t, home)
+	writeRawSessionRecord(t, home, "legacy-sess", map[string]any{
+		"session_id":  "legacy-sess",
+		"pid":         7100,
+		"observed_at": time.Now().UTC(),
+	})
+	killed := fakeProcessTable(t, []platform.Process{
+		proc(7100, 7090, "axivow-agent"),
+		proc(7090, 7080, "sh"),
+		proc(7080, 1, "claude"),
+	})
+
+	count, err := newTestApp().killSessionProcess("", "legacy-sess")
+	if err != nil {
+		t.Fatalf("历史记录应按 claude-code 兼容: %v", err)
+	}
+	if count != 1 || !reflect.DeepEqual(*killed, []int{7080}) {
+		t.Fatalf("count=%d killed=%v，期望终止 claude 客户端 7080", count, *killed)
+	}
+}
+
+func TestKillManagedProcessesCoversBothProducts(t *testing.T) {
+	killed := fakeProcessTable(t, []platform.Process{
+		proc(88000001, 1, "claude"),
+		proc(88000002, 1, "codex"),
+		proc(88000003, 1, "node"),
+		proc(88000004, 1, "axivow-agent"),
+		proc(1, 0, "claude"), // PID 1 永不终止
+	})
+
+	count, err := newTestApp().killManagedProcesses([]string{
+		agentruntime.ProductClaudeCode,
+		agentruntime.ProductCodex,
+	})
+	if err != nil {
+		t.Fatalf("killManagedProcesses: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("count = %d, 期望 2", count)
+	}
+	want := []int{88000001, 88000002}
+	if !reflect.DeepEqual(*killed, want) {
+		t.Fatalf("终止了 %v，期望 %v", *killed, want)
+	}
+}
+
+func TestKillManagedProcessesSkipsAgentItself(t *testing.T) {
+	self := os.Getpid()
+	killed := fakeProcessTable(t, []platform.Process{
+		// 即使自身可执行文件叫 claude 也不终止自己。
+		{PID: self, PPID: 1, Name: "claude", Executable: "/usr/local/bin/claude"},
+		proc(88000011, 1, "codex"),
+	})
+
+	count, err := newTestApp().killManagedProcesses([]string{
+		agentruntime.ProductClaudeCode,
+		agentruntime.ProductCodex,
+	})
+	if err != nil {
+		t.Fatalf("killManagedProcesses: %v", err)
+	}
+	if count != 1 || !reflect.DeepEqual(*killed, []int{88000011}) {
+		t.Fatalf("count=%d killed=%v，期望只终止 codex 客户端", count, *killed)
+	}
+}
+
+func TestKillManagedProcessesIgnoresUnknownProduct(t *testing.T) {
+	killed := fakeProcessTable(t, []platform.Process{
+		proc(88000021, 1, "claude"),
+		proc(88000022, 1, "codex"),
+	})
+
+	count, err := newTestApp().killManagedProcesses([]string{"unknown-product"})
+	if err != nil {
+		t.Fatalf("killManagedProcesses: %v", err)
+	}
+	if count != 0 || len(*killed) != 0 {
+		t.Fatalf("未知产品不应终止任何进程：count=%d killed=%v", count, *killed)
+	}
+}
+
+func TestResolveProductProcessHandlesCycle(t *testing.T) {
+	procs := []platform.Process{
+		proc(100, 200, "sh"),
+		proc(200, 100, "zsh"),
+	}
+	if _, ok := agentruntime.ResolveProductProcess(procs, 100, agentruntime.ProductCodex, 8); ok {
+		t.Fatal("PPID 成环时不应解析出进程")
 	}
 }
 
 func TestProcessMatcherFor(t *testing.T) {
 	cases := []struct {
-		name    string
 		product string
-		proc    platform.Process
+		name    string
 		want    bool
 	}{
-		{"claude executable", "claude-code", platform.Process{Executable: "/usr/local/bin/claude"}, true},
-		{"claude name fallback", "claude-code", platform.Process{Name: "claude.exe"}, true},
-		{"codex", "codex", platform.Process{Executable: "/usr/local/bin/codex"}, true},
-		{"cursor app", "cursor", platform.Process{Executable: "/Applications/Cursor.app/Contents/MacOS/Cursor"}, true},
-		{"cursor helper", "cursor", platform.Process{Name: "Cursor Helper (Renderer)"}, true},
-		{"cursor agent", "cursor", platform.Process{Executable: "/usr/local/bin/cursor-agent"}, true},
-		{"cursor lowercase exact", "cursor", platform.Process{Executable: "/usr/bin/cursor"}, true},
-		{"xcursorgen", "cursor", platform.Process{Executable: "/usr/bin/xcursorgen"}, false},
-		{"cursor not claude", "cursor", platform.Process{Executable: "/usr/local/bin/claude"}, false},
-		{"claude not codex", "claude-code", platform.Process{Executable: "/usr/local/bin/codex"}, false},
-		{"agent itself", "claude-code", platform.Process{Executable: "/opt/axivow/axivow-agent"}, false},
-		{"unrelated", "codex", platform.Process{Executable: "/usr/bin/python3"}, false},
-		{"empty process", "cursor", platform.Process{}, false},
+		{agentruntime.ProductClaudeCode, "Claude", true},
+		{agentruntime.ProductClaudeCode, "claude-code", true},
+		{agentruntime.ProductClaudeCode, "codex", false},
+		{agentruntime.ProductCodex, "codex", true},
+		{agentruntime.ProductCodex, "Codex", true},
+		{agentruntime.ProductCodex, "claude", false},
+		{"unknown-product", "claude", false},
+		{"", "codex", false},
 	}
-	for _, c := range cases {
-		match := ProcessMatcherFor(c.product)
-		if match == nil {
-			t.Fatalf("%s: matcher for %q is nil", c.name, c.product)
-		}
-		if got := match(c.proc); got != c.want {
-			t.Fatalf("%s: match=%v, want %v", c.name, got, c.want)
+	for _, tc := range cases {
+		match := ProcessMatcherFor(tc.product)
+		if got := match(proc(10, 1, tc.name)); got != tc.want {
+			t.Fatalf("ProcessMatcherFor(%q)(%q) = %v, 期望 %v", tc.product, tc.name, got, tc.want)
 		}
 	}
-	if ProcessMatcherFor("hermes") != nil {
-		t.Fatal("未知产品不得返回默认匹配器")
-	}
-	if ProcessMatcherFor("") != nil {
-		t.Fatal("空产品不得返回默认匹配器")
-	}
-}
-
-func TestKillSessionProcessKillsRecordedCursorProcess(t *testing.T) {
-	a, home := newKillTestApp(t)
-	const sessionID = "cursor-session-1"
-	recordTestSessionPID(t, home, sessionID, "cursor", 7777)
-
-	procs := []platform.Process{
-		{PID: 7777, Executable: "/Applications/Cursor.app/Contents/MacOS/Cursor"},
-		{PID: 8888, Executable: "/Applications/Cursor.app/Contents/MacOS/Cursor"},
-	}
-	var killed []int
-	count, err := a.killSessionFromProcs("", sessionID, procs, func(pid int) error {
-		killed = append(killed, pid)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("killSessionFromProcs: %v", err)
-	}
-	if count != 1 || len(killed) != 1 || killed[0] != 7777 {
-		t.Fatalf("killed = %v, count = %d；期望只终止记录中的 PID 7777", killed, count)
-	}
-}
-
-func TestKillSessionProcessDoesNotKillReusedPIDForOtherProcess(t *testing.T) {
-	a, home := newKillTestApp(t)
-	const sessionID = "cursor-session-2"
-	recordTestSessionPID(t, home, sessionID, "cursor", 7777)
-
-	// 记录中的 PID 已被无关进程复用；另一个 Cursor 进程不属于该会话。
-	procs := []platform.Process{
-		{PID: 7777, Executable: "/usr/bin/python3"},
-		{PID: 9999, Executable: "/Applications/Cursor.app/Contents/MacOS/Cursor"},
-	}
-	var killed []int
-	count, err := a.killSessionFromProcs("", sessionID, procs, func(pid int) error {
-		killed = append(killed, pid)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("killSessionFromProcs: %v", err)
-	}
-	if count != 0 || len(killed) != 0 {
-		t.Fatalf("killed = %v；不得误杀同名无关进程", killed)
-	}
-}
-
-func TestKillSessionProcessRejectsProductMismatch(t *testing.T) {
-	a, home := newKillTestApp(t)
-	const sessionID = "cursor-session-3"
-	recordTestSessionPID(t, home, sessionID, "cursor", 7777)
-
-	// 记录是 cursor，但 PID 已被 claude 进程复用；命令却声明 claude-code。
-	// 产品不一致必须跳过并明确报告，绝不能因为载荷指向 claude 就终止。
-	procs := []platform.Process{
-		{PID: 7777, Executable: "/usr/local/bin/claude"},
-	}
-	var killed []int
-	count, err := a.killSessionFromProcs("claude-code", sessionID, procs, func(pid int) error {
-		killed = append(killed, pid)
-		return nil
-	})
-	if !errors.Is(err, errSessionProductMismatch) {
-		t.Fatalf("期望产品不一致错误，得到 %v", err)
-	}
-	if count != 0 || len(killed) != 0 {
-		t.Fatalf("killed = %v；产品不一致时不得终止", killed)
-	}
-	if !strings.Contains(err.Error(), "cursor") || !strings.Contains(err.Error(), "claude-code") {
-		t.Fatalf("错误应明确报告双方产品: %v", err)
-	}
-}
-
-func TestKillSessionProcessAcceptsMatchingProduct(t *testing.T) {
-	a, home := newKillTestApp(t)
-	const sessionID = "cursor-session-5"
-	recordTestSessionPID(t, home, sessionID, "cursor", 7777)
-
-	procs := []platform.Process{
-		{PID: 7777, Executable: "/Applications/Cursor.app/Contents/MacOS/Cursor"},
-	}
-	var killed []int
-	count, err := a.killSessionFromProcs("cursor", sessionID, procs, func(pid int) error {
-		killed = append(killed, pid)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("killSessionFromProcs: %v", err)
-	}
-	if count != 1 || len(killed) != 1 || killed[0] != 7777 {
-		t.Fatalf("killed = %v, count = %d；产品一致时应终止记录 PID", killed, count)
-	}
-}
-
-func TestKillSessionProcessUnknownRecordedProduct(t *testing.T) {
-	a, home := newKillTestApp(t)
-	const sessionID = "unknown-product-session"
-	recordTestSessionPID(t, home, sessionID, "hermes", 7777)
-
-	procs := []platform.Process{{PID: 7777, Executable: "/usr/local/bin/hermes"}}
-	called := false
-	_, err := a.killSessionFromProcs("", sessionID, procs, func(int) error {
-		called = true
-		return nil
-	})
-	if !errors.Is(err, errUnknownKillProduct) {
-		t.Fatalf("未知记录产品应明确报错，得到 %v", err)
-	}
-	if called {
-		t.Fatal("未知记录产品不得终止进程")
-	}
-}
-
-func TestKillSessionProcessLegacyRecordUsesClaudeCode(t *testing.T) {
-	a, home := newKillTestApp(t)
-	const sessionID = "legacy-session-1"
-	recordLegacySessionPID(t, home, sessionID, 7777)
-
-	procs := []platform.Process{
-		{PID: 7777, Executable: "/usr/local/bin/claude"},
-	}
-	var killed []int
-	count, err := a.killSessionFromProcs("", sessionID, procs, func(pid int) error {
-		killed = append(killed, pid)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("killSessionFromProcs: %v", err)
-	}
-	if count != 1 || len(killed) != 1 || killed[0] != 7777 {
-		t.Fatalf("killed = %v, count = %d；历史记录应按 claude-code 终止", killed, count)
-	}
-}
-
-func TestKillSessionProcessUnknownProduct(t *testing.T) {
-	a, home := newKillTestApp(t)
-	const sessionID = "cursor-session-4"
-	recordTestSessionPID(t, home, sessionID, "claude-code", 7777)
-
-	procs := []platform.Process{
-		{PID: 7777, Executable: "/usr/local/bin/claude"},
-	}
-	called := false
-	_, err := a.killSessionFromProcs("hermes", sessionID, procs, func(int) error {
-		called = true
-		return nil
-	})
-	if err == nil {
-		t.Fatal("未知产品应返回明确错误")
-	}
-	if !strings.Contains(err.Error(), "hermes") {
-		t.Fatalf("错误应指出未知产品: %v", err)
-	}
-	if called {
-		t.Fatal("未知产品不得终止任何进程")
-	}
-}
-
-func TestKillManagedProcessesCoversBuiltinProducts(t *testing.T) {
-	a, _ := newKillTestApp(t)
-	var killed []int
-	procs := []platform.Process{
-		{PID: 1, Executable: "/sbin/launchd"},
-		{PID: 11, Executable: "/usr/local/bin/claude"},
-		{PID: 12, Executable: "/usr/local/bin/codex"},
-		{PID: 13, Executable: "/Applications/Cursor.app/Contents/MacOS/Cursor"},
-		{PID: 14, Executable: "/usr/local/bin/cursor-agent"},
-		{PID: 15, Name: "Cursor Helper (Renderer)"},
-		{PID: 16, Executable: "/usr/bin/python3"},
-		{PID: os.Getpid(), Executable: "/usr/local/bin/claude"},
-	}
-	count, err := a.killProcessesForProducts(procs, mustMatchers(t, nil), func(pid int) error {
-		killed = append(killed, pid)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("killProcessesForProducts: %v", err)
-	}
-	want := []int{11, 12, 13, 14, 15}
-	if count != len(want) {
-		t.Fatalf("count = %d, want %d (killed=%v)", count, len(want), killed)
-	}
-	for i, pid := range want {
-		if killed[i] != pid {
-			t.Fatalf("killed = %v, want %v", killed, want)
-		}
-	}
-}
-
-func TestKillManagedProcessesWithUnknownProductSkipsEnumeration(t *testing.T) {
-	a, _ := newKillTestApp(t)
-	enumerated := false
-	terminated := false
-	_, err := a.killManagedProcessesWith([]string{"claude-code", "hermes"},
-		func(context.Context) ([]platform.Process, error) {
-			enumerated = true
-			return []platform.Process{{PID: 11, Executable: "/usr/local/bin/claude"}}, nil
-		},
-		func(int) error {
-			terminated = true
-			return nil
-		})
-	if !errors.Is(err, errUnknownKillProduct) {
-		t.Fatalf("未知产品应返回明确错误，得到 %v", err)
-	}
-	if enumerated {
-		t.Fatal("未知产品必须在校验阶段失败，不得枚举进程")
-	}
-	if terminated {
-		t.Fatal("校验失败时不得终止任何进程")
-	}
-}
-
-func TestKillManagedProcessesWithCoversBuiltinProducts(t *testing.T) {
-	a, _ := newKillTestApp(t)
-	procs := []platform.Process{
-		{PID: 11, Executable: "/usr/local/bin/claude"},
-		{PID: 12, Executable: "/usr/local/bin/codex"},
-		{PID: 13, Executable: "/Applications/Cursor.app/Contents/MacOS/Cursor"},
-		{PID: 16, Executable: "/usr/bin/python3"},
-	}
-	var killed []int
-	count, err := a.killManagedProcessesWith(nil,
-		func(context.Context) ([]platform.Process, error) { return procs, nil },
-		func(pid int) error {
-			killed = append(killed, pid)
-			return nil
-		})
-	if err != nil {
-		t.Fatalf("killManagedProcessesWith: %v", err)
-	}
-	if count != 3 || len(killed) != 3 {
-		t.Fatalf("killed = %v, count = %d；端点级应覆盖三个内置产品", killed, count)
-	}
-}
-
-func TestKillManagedProcessesSingleProduct(t *testing.T) {
-	a, _ := newKillTestApp(t)
-	var killed []int
-	procs := []platform.Process{
-		{PID: 11, Executable: "/usr/local/bin/claude"},
-		{PID: 13, Executable: "/Applications/Cursor.app/Contents/MacOS/Cursor"},
-	}
-	count, err := a.killProcessesForProducts(procs, mustMatchers(t, []string{"cursor"}), func(pid int) error {
-		killed = append(killed, pid)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("killProcessesForProducts: %v", err)
-	}
-	if count != 1 || len(killed) != 1 || killed[0] != 13 {
-		t.Fatalf("killed = %v, count = %d；显式产品只应终止该产品", killed, count)
-	}
-}
-
-func mustMatchers(t *testing.T, products []string) []func(platform.Process) bool {
-	t.Helper()
-	matchers, err := matchersForProducts(products)
-	if err != nil {
-		t.Fatalf("matchersForProducts: %v", err)
-	}
-	return matchers
-}
-
-// TestIntegrationStateDirFollowsPolicyCache：远端卸载必须与 CLI 使用同一状态
-// 目录；配置了 policy_cache_file 时取它所在目录，否则退回 home/.axivow。
-func TestIntegrationStateDirFollowsPolicyCache(t *testing.T) {
-	a := &App{}
-	if got := a.integrationStateDir("/home/alice"); got != filepath.Join("/home/alice", ".axivow") {
-		t.Fatalf("无配置时状态目录 = %q", got)
-	}
-	a.config = config.Config{State: config.StateConfig{
-		PolicyCacheFile: "/var/lib/axivow/agent-policy-cache.json",
-	}}
-	if got := a.integrationStateDir("/home/alice"); got != "/var/lib/axivow" {
-		t.Fatalf("配置 policy_cache_file 时状态目录 = %q，期望 /var/lib/axivow", got)
+	// 可执行文件路径为空时退回 Name 匹配。
+	match := ProcessMatcherFor(agentruntime.ProductCodex)
+	if !match(platform.Process{PID: 10, PPID: 1, Name: "codex"}) {
+		t.Fatal("Executable 为空时应按 Name 匹配")
 	}
 }

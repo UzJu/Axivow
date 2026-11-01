@@ -28,6 +28,12 @@ Windows（管理员 PowerShell）：
 irm https://<control-plane>/api/v1/install/agent.ps1 | iex
 ```
 
+Windows 脚本注册 SCM 服务 `AxivowAgent`。若已安装的服务需要更新，脚本用
+`sc.exe config` 更新二进制路径而不是重新 `New-Service`；若二进制尚不支持服务模式
+（旧版）或启动失败，安装**不会中断**，而是告警并注册开机回退任务
+`AxivowAgentBoot`（SYSTEM 身份运行 `run --config`）。服务恢复可用后重新运行安装
+脚本会删除该回退任务。
+
 脚本自动完成：下载制品 → 校验 SHA-256 → 安装二进制与配置 → 安装系统服务 →
 提示粘贴注册码并注册 → 为真实登录用户安装 Claude Code Hook（若存在
 `mods-bridge.json` 同时安装 Mods 插件）。
@@ -46,8 +52,37 @@ irm https://<control-plane>/api/v1/install/agent.ps1 | iex
 
 ### 手动安装（备选）
 
-macOS/Linux 需自行放置二进制、写配置并注册 launchd/systemd；Windows 使用签名 MSI。
-安装后机器级服务运行，`axivow-agent version` 输出版本。
+macOS/Linux 需自行放置二进制、写配置并注册 launchd/systemd；Windows 当前没有 MSI
+制品，使用 `install/agent.ps1` 脚本安装，脚本注册 SCM 服务 `AxivowAgent`（旧版
+二进制不支持服务模式时回退为开机计划任务）。安装后机器级服务（或回退任务）运行，
+`axivow-agent version` 输出版本。
+
+### Windows 手工验收清单
+
+以下步骤需在 Windows 10/Server 2016+ 实机逐项执行并记录结果。**未实机验证的项
+不得当作已确认能力**，检查不到时应记录为“未确认”，不能视为安全通过。
+
+1. **安装**：管理员 PowerShell 执行 `irm https://<control-plane>/api/v1/install/agent.ps1 | iex`。
+   预期安装流程走完；二进制在 `C:\Program Files\Axivow`，机器级配置在
+   `C:\ProgramData\Axivow\agent.yaml`（ACL 仅 SYSTEM/Administrators）。
+2. **服务状态**：`Get-Service AxivowAgent` 与 `sc.exe query AxivowAgent`。
+   新二进制应为 `Running`；旧二进制启动失败时安装不中断，并出现
+   `AxivowAgentBoot` 开机回退任务（`Get-ScheduledTask AxivowAgentBoot`）。
+3. **注册码**：按提示粘贴一次性注册码（或经 `AXIVOW_ENROLLMENT_CODE` 传入）。
+   预期注册成功，`C:\ProgramData\Axivow\identity` 出现本机令牌，控制台不回显。
+4. **心跳**：控制台端点页显示 `online`，最后心跳约每 30 秒更新；停止服务 90 秒后
+   显示 `offline`（不是 `uninstalled`）。
+5. **Hook 事件**：以当前用户运行一次 Claude Code 交互。预期
+   `%USERPROFILE%\.axivow\events.jsonl` 增长，Session Trace 出现对应事件。
+   Hook/Mods 在 Windows 上的实际控制点能力尚未实机验证，需如实记录。
+6. **策略下发**：控制台发布 Observe 策略。预期日志出现「已应用平台策略」；
+   服务不可用、仅靠 `AxivowAgentBoot` 运行时的行为需实机确认。
+7. **升级**：控制台下发升级任务。预期状态以实机结果为准；验证前不得显示或表述为
+   `succeeded`。
+8. **卸载**：管理员 PowerShell 执行
+   `irm https://<control-plane>/api/v1/install/uninstall-agent.ps1 | iex`。
+   预期服务、`AxivowAgentHelper`/`AxivowAgentBoot`、当前用户 Hook/Mods、身份与
+   数据目录被清理，失败项汇总提示；运行中的 exe 需重启后删除。
 
 ## 2. 注册
 
@@ -107,7 +142,7 @@ axivow-agent install --config ~/.axivow/agent.yaml \
    并保留旧版本。
 4. 人工验证回滚：人为让新版本启动失败（例如替换损坏二进制），重启后应恢复
    `.previous` 并回报 `rolled_back`。
-5. Windows 当前应回报 `unsupported`，不能显示成功。
+5. Windows 升级下发需实机验证；在验证前不得把升级状态显示或表述为成功。
 
 ## 7. Kill Switch
 
@@ -139,6 +174,19 @@ axivow-agent install --config ~/.axivow/agent.yaml \
 # 本地完整卸载：
 sudo /opt/axivow/axivow-agent purge --config /etc/axivow/agent.yaml
 ```
+
+Windows 本机卸载（管理员 PowerShell）：
+
+```powershell
+irm https://<control-plane>/api/v1/install/uninstall-agent.ps1 | iex
+```
+
+脚本逐个处理服务、`AxivowAgentHelper`/`AxivowAgentBoot` 计划任务、当前用户
+Hook/Mods 集成、`purge` 与安装/数据目录，单项失败不中断并汇总提示；其他用户仍需
+各自执行
+`axivow-agent.exe uninstall --config "%USERPROFILE%\.axivow\agent.yaml"` 并删除
+自己的 `%USERPROFILE%\.axivow` 目录。正在使用的 exe 若无法立即删除，按脚本说明
+重启后处理。
 
 **预期**：服务、程序、令牌文件、spool、日志、Axivow 管理的 Hook/Mods 全部移除；
 其他插件、MCP、用户 Skill 与项目代码不受影响。远程卸载在回报后清理身份/队列/

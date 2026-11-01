@@ -96,6 +96,7 @@ Claude Code Hook / OS Probe ──运行时事件 DLP──> 本机事件缓冲 
 - Skill 上传发送文件完整内容和原始哈希，供完整性追踪与平台扫描。上传前可做类型/体积/访问许可检查，但不能用运行时 DLP 规则替换、截断或静默脱敏内容。
 - DLP 指 AI Agent 运行期间可见的用户提示、工具参数/结果、返回文本等 Hook/Probe 事件字段；按字段和接入路径尽力检测/脱敏，无法观察处标为未检查。经过 Gateway 的流量由 Gateway 进行完整模型请求/响应 DLP。
 - 敏感数据识别规则由平台策略的 `spec.detectors` 下发（控制台「安全防护 → 敏感信息防护」配置，Backend 版本化保存并签名分发）：同一 `category` 覆盖 Agent 内置规则，`enabled: false` 关闭内置分类。Agent 二进制内的同名规则只是未收到策略时的兜底，不再拥有最终话语权；两端对分类名与正则的一致性由契约测试守护。
+- 命中元数据写入 `normalized_fields._axivow_dlp`：`categories`、字段级 `detections`（字段路径、分类、次数）、`scrubbed` 与 `applied`。控制台据此展示命中字段和脱敏后的上下文片段；原始值已在端点被不可逆替换，事件流不保留可还原明文。宽泛规则必须排除日期、时间戳等常见误报（例如 `pii.phone` 不得匹配 `2026-10-31`）。
 - Skill 原文是受控资产：单独进行上传授权、访问审计、加密、保留期和删除控制。检测结果引用内容哈希和版本，安全分析人员按角色访问原文。
 
 ### 数据库存储方式比较
@@ -195,6 +196,26 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - **依赖**：Codex 配置为 TOML，新增 `github.com/BurntSushi/toml`（纯 Go、BSD-2-Clause）只读解析；不改变其他配置的 YAML 约定。
 - **Cursor 接入（P0，beta）**：产品 ID 为 `cursor`，运行时采集、阻断与安装契约见 [`cursor-adapter-hooks.md`](cursor-adapter-hooks.md)。只注册官方 21 个 camelCase 事件；7 个同步控制点（`preToolUse`、`subagentStart`、`beforeShellExecution`、`beforeMCPExecution`、`beforeReadFile`、`beforeTabFileRead`、`beforeSubmitPrompt`）中，前 6 个权限类只输出 `deny`（`preToolUse` 额外支持 `permission:"allow"` + `updated_input` 改写），`beforeSubmitPrompt` 使用 `continue:false`，其余 14 个事件仅 Observe。安装同时覆盖项目级 `<workspace>/.cursor/hooks.json` 与用户级 `~/.cursor/hooks.json`；企业/Team 来源只检测报告，不写入。Cursor Hooks 仍为 beta，且不保证事件交付、重试或去重：没有收到事件不得解释为没有发生。项目级 hooks 仅在工作区受信时加载，能力表必须上报 `hook:workspace_trust`，未受信工作区不得宣称项目级 hooks 生效。三方导入默认开启，Claude Code hook handler 需按 stdin 形状拒绝 Cursor 事件，避免同一事件重复执行。版本门槛 `3.0.0`，低于门槛不写 `hooks.json`。
 
+## 7. 多产品接入（Kilo Code）
+
+在 Claude Code、Codex 之外接入 Kilo Code，产品 ID 为 `kilocode`，生命周期为 `preview`。完整契约见 [`kilocode-adapter-hooks.md`](kilocode-adapter-hooks.md)。
+
+- **交互模型**：Kilo 没有 shell-command/HTTP/MCP-tool/prompt hook；扩展点是进程内 JS/TS 插件。Axivow 只安装全局薄插件 `~/.config/kilo/plugin/axivow.js`（Windows 实际路径未验证，可由 YAML `plugin_dir` 覆盖），不改 Kilo 配置、不写项目目录。
+- **能力边界**：唯一同步控制点是 `tool.execute.before`（只覆盖经过工具流水线的调用）；`tool.execute.after` 只能改写结果、不能阻止副作用；`chat.message`、`command.execute.before` 只观察；`event` 是 fire-and-forget、同 directory、不保证完整。`permission.ask` 在 7.3.0 起运行时无触发点，标 `unsupported`；fail-closed、用户 `!`、skill 模板 shell、PTY、prompt 附件读取和 Kilo 外部 MCP 客户端均为覆盖盲区。
+- **诚实能力**：插件加载失败、`KILO_PURE`、删除插件、项目插件覆盖全局插件都可能导致无保护或改写被撤销；能力状态依赖心跳与版本，Kilo 不返回生效回执，统一使用 `emitted_deny`/`emitted_redact`，不声称 `enforced`。
+- **验证状态**：VM 实测（mock provider，Kilo 7.8.18）已完成：第 1、2、3、5、6 项通过，第 4、8、9、10 项部分通过，第 7 项未测。`tool.execute.before` 的 throw/原地改写与 `tool.execute.after` 原地改写已验证；真实模型/provider、VS Code、Windows 与用户 `!`/skill 模板/PTY 绕过仍未验证。
+
+### OpenClaw（实施中）
+
+产品 ID 为 `openclaw`，adapter 通过 `agent/internal/integration` 注册。OpenClaw 没有 Claude Code 式的外部进程 hook；阻断能力只能由 Gateway 进程内的 TypeScript 桥接插件实现。因此采用双组件：Go adapter 负责发现、标准化、DLP、策略、spool 与上报，TS 插件只做事件转发与决策回传。
+
+- **事件目录与桥接信封**：见 [`openclaw-adapter-hooks.md`](openclaw-adapter-hooks.md)。P0 同步控制点为 `before_tool_call`（block/params）与 `before_agent_run`（block）；其余 P0 事件只观察。
+- **安装**：插件文件由 Axivow 托管，通过 `plugins.load.paths` 加载；配置通过 `openclaw config patch` 增量写入 `plugins.allow`、`plugins.load.paths`、`plugins.entries.axivow-security.*`。不使用 `plugins install` 作为默认路径（会重写配置并引入本地路径 owner 元数据限制）。
+- **配置边界**：`~/.openclaw/openclaw.json` 是 OpenClaw 自身配置，不改用 Axivow YAML；Axivow 只写自有插件条目，应用前备份并记录补丁前片段。
+- **权限门控**：`plugins.enabled`、`plugins.allow/deny`、`entries.<id>.hooks.allowConversationAccess`、`allowPromptInjection`、版本兼容性都必须进入能力上报；任一缺失时显示 blocked/unknown，不显示为安全。
+- **未覆盖**：Kill Switch 不在本 adapter 范围；OpenClaw 单 Gateway 多会话，按进程终止会误杀其他会话。
+
+## 参考
 
 - [Go release history and support policy](https://go.dev/doc/devel/release)
 - [Go minimum requirements](https://go.dev/wiki/MinimumRequirements)

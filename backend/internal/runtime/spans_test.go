@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -52,7 +53,7 @@ func TestBuildSpansFullTurn(t *testing.T) {
 		spanTestEvent(t, "e1", "SessionEnd", 5, nil),
 	}
 
-	spans := BuildSpans("claude-code", "sess-1", events, nil)
+	spans := BuildSpans("sess-1", events, nil)
 	if len(spans) != 3 {
 		t.Fatalf("want 3 spans, got %d: %+v", len(spans), spans)
 	}
@@ -102,7 +103,7 @@ func TestBuildSpansMissingToolCloseMarksIncomplete(t *testing.T) {
 		spanTestEvent(t, "st1", "Stop", 3, nil),
 	}
 
-	spans := BuildSpans("claude-code", "sess-1", events, nil)
+	spans := BuildSpans("sess-1", events, nil)
 	tool := spanTestFind(t, spans, "tool:Read")
 	if !tool.Incomplete || tool.Status != spanStatusIncomplete {
 		t.Fatalf("tool span without PostToolUse must be incomplete: %+v", tool)
@@ -124,7 +125,7 @@ func TestBuildSpansParallelToolMatchIsLIFO(t *testing.T) {
 		spanTestEvent(t, "c2", "PostToolUse", 4, map[string]any{"tool_name": "Bash"}),
 	}
 
-	spans := BuildSpans("claude-code", "sess-1", events, nil)
+	spans := BuildSpans("sess-1", events, nil)
 	if len(spans) != 2 {
 		t.Fatalf("want 2 tool spans, got %d: %+v", len(spans), spans)
 	}
@@ -164,7 +165,7 @@ func TestBuildSpansSessionEndClosesOpenTurn(t *testing.T) {
 		spanTestEvent(t, "e1", "SessionEnd", 2, nil),
 	}
 
-	spans := BuildSpans("claude-code", "sess-1", events, nil)
+	spans := BuildSpans("sess-1", events, nil)
 	turn := spanTestFind(t, spans, "turn")
 	if !turn.Incomplete || turn.Status != spanStatusIncomplete {
 		t.Fatalf("turn span closed by SessionEnd must be incomplete: %+v", turn)
@@ -193,7 +194,7 @@ func TestBuildSpansDecisionPointSpan(t *testing.T) {
 		ObservedAt:      spanTestAt(2),
 	}}
 
-	spans := BuildSpans("claude-code", "sess-1", events, decisions)
+	spans := BuildSpans("sess-1", events, decisions)
 	policy := spanTestFind(t, spans, "policy:deny")
 	if policy.Kind != spanKindPolicy || policy.ID != "sess-1:policy:p1" {
 		t.Fatalf("unexpected policy span: %+v", policy)
@@ -215,7 +216,7 @@ func TestBuildSpansDecisionPointSpan(t *testing.T) {
 }
 
 func TestBuildSpansEmptyIsNotNil(t *testing.T) {
-	spans := BuildSpans("claude-code", "sess-1", nil, nil)
+	spans := BuildSpans("sess-1", nil, nil)
 	if spans == nil {
 		t.Fatal("BuildSpans must return an empty slice, not nil")
 	}
@@ -224,192 +225,249 @@ func TestBuildSpansEmptyIsNotNil(t *testing.T) {
 	}
 }
 
-// spanTestEventIDs builds an event with product-native identifiers.
-func spanTestEventIDs(t *testing.T, id, name string, offset int, normalized map[string]any, agentID, toolID string) StoredEvent {
+// spanTestFindID 按 span ID 查找，避免同名 Span 的歧义。
+func spanTestFindID(t *testing.T, spans []Span, id string) Span {
 	t.Helper()
+	for _, s := range spans {
+		if s.ID == id {
+			return s
+		}
+	}
+	t.Fatalf("span %q not found in %+v", id, spans)
+	return Span{}
+}
+
+// spanTestCodexEvent 构造带原生工具 ID 的 Codex 风格事件。
+func spanTestCodexEvent(t *testing.T, id, name string, offset int, tool, toolID string) StoredEvent {
+	t.Helper()
+	var normalized map[string]any
+	if tool != "" {
+		normalized = map[string]any{"tool_name": tool}
+	}
 	e := spanTestEvent(t, id, name, offset, normalized)
-	e.NativeAgentID = agentID
+	e.AgentProduct = "codex"
 	e.NativeToolID = toolID
 	return e
 }
 
-// TestBuildSpansCursorPairsToolsByNativeID proves Cursor tools pair by
-// tool_use_id, not by LIFO event order: the first tool closes first even though
-// both tools share the same tool_name.
-func TestBuildSpansCursorPairsToolsByNativeID(t *testing.T) {
+func TestBuildSpansForCodexInterruptClosesTurn(t *testing.T) {
 	events := []StoredEvent{
-		spanTestEventIDs(t, "s0", "sessionStart", 0, nil, "", ""),
-		spanTestEventIDs(t, "u1", "beforeSubmitPrompt", 1, nil, "", ""),
-		spanTestEventIDs(t, "p1", "preToolUse", 2, map[string]any{"tool_name": "Shell"}, "", "tool-1"),
-		spanTestEventIDs(t, "p2", "preToolUse", 3, map[string]any{"tool_name": "Shell"}, "", "tool-2"),
-		spanTestEventIDs(t, "c1", "postToolUse", 4, map[string]any{"tool_name": "Shell"}, "", "tool-1"),
-		spanTestEventIDs(t, "c2", "postToolUse", 5, map[string]any{"tool_name": "Shell"}, "", "tool-2"),
-		spanTestEventIDs(t, "st", "stop", 6, map[string]any{"status": "completed"}, "", ""),
-		spanTestEventIDs(t, "s1", "sessionEnd", 7, nil, "", ""),
+		spanTestEvent(t, "s1", "SessionStart", 0, nil),
+		spanTestEvent(t, "u1", "UserPromptSubmit", 1, nil),
+		spanTestEvent(t, "i1", "Interrupt", 2, nil),
 	}
 
-	spans := BuildSpans("cursor", "sess-1", events, nil)
-	if len(spans) != 4 {
-		t.Fatalf("want session+turn+2 tools = 4 spans, got %d: %+v", len(spans), spans)
+	spans := BuildSpansFor(ProfilesFor("codex"), SessionEnded, "sess-1", events, nil)
+	turn := spanTestFind(t, spans, "turn")
+	if turn.Status != spanStatusInterrupted || turn.Incomplete {
+		t.Fatalf("turn closed by Interrupt must be interrupted: %+v", turn)
+	}
+	if !turn.EndAt.Equal(spanTestAt(2)) {
+		t.Fatalf("turn should end at Interrupt time, got %v", turn.EndAt)
+	}
+}
+
+func TestBuildSpansForCodexPermissionRequestIsPoint(t *testing.T) {
+	events := []StoredEvent{
+		spanTestEvent(t, "s1", "SessionStart", 0, nil),
+		spanTestEvent(t, "pr1", "PermissionRequest", 1, nil),
 	}
 
-	session := spanTestFind(t, spans, "session")
-	if session.Status != spanStatusOK || session.Incomplete || !session.EndAt.Equal(spanTestAt(7)) {
-		t.Fatalf("unexpected cursor session span: %+v", session)
+	spans := BuildSpansFor(ProfilesFor("codex"), SessionEnded, "sess-1", events, nil)
+	if len(spans) != 1 {
+		t.Fatalf("PermissionRequest must not produce a span, got %+v", spans)
+	}
+	if spans[0].Kind != spanKindSession {
+		t.Fatalf("expected only the session span, got %+v", spans[0])
+	}
+}
+
+func TestBuildSpansForUnknownEventIgnored(t *testing.T) {
+	events := []StoredEvent{
+		spanTestEvent(t, "x1", "NotARegisteredEvent", 0, map[string]any{"tool_name": "Bash"}),
+	}
+
+	spans := BuildSpansFor(ProfilesFor("claude-code"), SessionEnded, "sess-1", events, nil)
+	if spans == nil {
+		t.Fatal("BuildSpansFor must return an empty slice, not nil")
+	}
+	if len(spans) != 0 {
+		t.Fatalf("unknown event must not produce a span, got %+v", spans)
+	}
+}
+
+func TestBuildSpansForActiveSessionMarksUnclosedRunning(t *testing.T) {
+	events := []StoredEvent{
+		spanTestEvent(t, "s1", "SessionStart", 0, nil),
+		spanTestEvent(t, "u1", "UserPromptSubmit", 1, nil),
+		spanTestEvent(t, "p1", "PreToolUse", 2, map[string]any{"tool_name": "Read"}),
+	}
+
+	spans := BuildSpansFor(ProfilesFor("claude-code"), SessionActive, "sess-1", events, nil)
+	tool := spanTestFind(t, spans, "tool:Read")
+	if tool.Status != spanStatusRunning || tool.Incomplete {
+		t.Fatalf("unclosed tool in active session must be running: %+v", tool)
 	}
 	turn := spanTestFind(t, spans, "turn")
-	if turn.ID != "sess-1:turn:u1" || turn.ParentID != session.ID {
-		t.Fatalf("unexpected cursor turn span: %+v", turn)
+	if turn.Status != spanStatusRunning || turn.Incomplete {
+		t.Fatalf("unclosed turn in active session must be running: %+v", turn)
 	}
-	if turn.Status != spanStatusOK || turn.Incomplete || !turn.EndAt.Equal(spanTestAt(6)) {
-		t.Fatalf("cursor turn must close at stop: %+v", turn)
-	}
-
-	var first, second Span
-	for _, s := range spans {
-		switch s.ID {
-		case "sess-1:tool:p1":
-			first = s
-		case "sess-1:tool:p2":
-			second = s
-		}
-	}
-	if !first.EndAt.Equal(spanTestAt(4)) || first.Incomplete || first.Status != spanStatusOK {
-		t.Fatalf("tool-1 must close by matching tool_use_id at 4: %+v", first)
-	}
-	if !second.EndAt.Equal(spanTestAt(5)) || second.Incomplete || second.Status != spanStatusOK {
-		t.Fatalf("tool-2 must close by matching tool_use_id at 5: %+v", second)
-	}
-	if first.Attributes[spanAttrPairing] != spanPairingNativeID || first.Attributes[spanAttrNativeToolID] != "tool-1" {
-		t.Fatalf("unexpected tool pairing attributes: %+v", first.Attributes)
+	session := spanTestFind(t, spans, "session")
+	if session.Status != spanStatusRunning || session.Incomplete {
+		t.Fatalf("unclosed session span in active session must be running: %+v", session)
 	}
 }
 
-// TestBuildSpansCursorMissingToolIDFallsBackAndMarksUnknown covers both a
-// missing end id and an unmatched end id: neither may claim native-id pairing.
-func TestBuildSpansCursorMissingToolIDFallsBackAndMarksUnknown(t *testing.T) {
+func TestBuildSpansForNativeToolIDPairing(t *testing.T) {
 	events := []StoredEvent{
-		spanTestEventIDs(t, "p1", "preToolUse", 1, map[string]any{"tool_name": "Read"}, "", ""),
-		spanTestEventIDs(t, "c1", "postToolUse", 2, map[string]any{"tool_name": "Read"}, "", "tool-x"),
-		spanTestEventIDs(t, "p2", "preToolUse", 3, map[string]any{"tool_name": "Grep"}, "", "tool-2"),
-		spanTestEventIDs(t, "c2", "postToolUse", 4, map[string]any{"tool_name": "Grep"}, "", ""),
+		spanTestCodexEvent(t, "p1", "PreToolUse", 1, "Bash", "call_1"),
+		spanTestCodexEvent(t, "p2", "PreToolUse", 2, "Bash", "call_2"),
+		spanTestCodexEvent(t, "c1", "PostToolUse", 3, "Bash", "call_1"),
+		spanTestCodexEvent(t, "c2", "PostToolUse", 4, "Bash", "call_2"),
 	}
 
-	spans := BuildSpans("cursor", "sess-1", events, nil)
-	for _, id := range []string{"sess-1:tool:p1", "sess-1:tool:p2"} {
-		var span Span
-		for _, s := range spans {
-			if s.ID == id {
-				span = s
-			}
-		}
-		if span.ID == "" {
-			t.Fatalf("missing span %s: %+v", id, spans)
-		}
-		if span.Incomplete || span.Status != spanStatusOK {
-			t.Fatalf("%s should be paired by event order: %+v", id, span)
-		}
-		if span.Attributes[spanAttrPairing] != spanPairingUnknown {
-			t.Fatalf("%s must mark event-order fallback as unknown: %+v", id, span.Attributes)
-		}
+	spans := BuildSpansFor(ProfilesFor("codex"), SessionEnded, "sess-1", events, nil)
+	first := spanTestFindID(t, spans, "sess-1:tool:p1")
+	if !first.EndAt.Equal(spanTestAt(3)) || first.Incomplete {
+		t.Fatalf("call_1 must be closed by the call_1 PostToolUse: %+v", first)
+	}
+	if first.Attributes["pairing"] != spanPairingNativeID {
+		t.Fatalf("expected native_id pairing, got %+v", first.Attributes)
+	}
+	second := spanTestFindID(t, spans, "sess-1:tool:p2")
+	if !second.EndAt.Equal(spanTestAt(4)) || second.Incomplete {
+		t.Fatalf("call_2 must be closed by the call_2 PostToolUse: %+v", second)
+	}
+	if second.Attributes["pairing"] != spanPairingNativeID {
+		t.Fatalf("expected native_id pairing, got %+v", second.Attributes)
 	}
 }
 
-// TestBuildSpansCursorSubagentPairing proves subagents match by subagent_id
-// when present; a stop without the id falls back to event order and marks the
-// result unknown.
-func TestBuildSpansCursorSubagentPairing(t *testing.T) {
+func TestBuildSpansForDecisionEventSkippedButPolicySpanKept(t *testing.T) {
 	events := []StoredEvent{
-		spanTestEventIDs(t, "a1", "subagentStart", 1, nil, "sub-1", ""),
-		spanTestEventIDs(t, "a2", "subagentStart", 2, nil, "sub-2", ""),
-		spanTestEventIDs(t, "z1", "subagentStop", 3, nil, "", ""),
-		spanTestEventIDs(t, "z2", "subagentStop", 4, nil, "sub-1", ""),
-	}
-
-	spans := BuildSpans("cursor", "sess-1", events, nil)
-	var first, second Span
-	for _, s := range spans {
-		switch s.ID {
-		case "sess-1:subagent:a1":
-			first = s
-		case "sess-1:subagent:a2":
-			second = s
-		}
-	}
-	if !second.EndAt.Equal(spanTestAt(3)) || second.Attributes[spanAttrPairing] != spanPairingUnknown {
-		t.Fatalf("subagent without id must close by event order and mark unknown: %+v", second)
-	}
-	if !first.EndAt.Equal(spanTestAt(4)) || first.Attributes[spanAttrPairing] != spanPairingNativeID {
-		t.Fatalf("subagent sub-1 must close by subagent_id at 4: %+v", first)
-	}
-	if first.Attributes[spanAttrNativeAgentID] != "sub-1" {
-		t.Fatalf("subagent id attribute = %v", first.Attributes[spanAttrNativeAgentID])
-	}
-}
-
-// TestBuildSpansCursorSubagentStopError proves subagentStop.status=error is
-// reflected on the subagent span instead of being reported as ok.
-func TestBuildSpansCursorSubagentStopError(t *testing.T) {
-	events := []StoredEvent{
-		spanTestEventIDs(t, "a1", "subagentStart", 1, nil, "", ""),
-		spanTestEventIDs(t, "z1", "subagentStop", 2, map[string]any{"status": "error"}, "", ""),
-	}
-	spans := BuildSpans("cursor", "sess-1", events, nil)
-	subagent := spanTestFind(t, spans, "subagent")
-	if subagent.Status != spanStatusError || subagent.Incomplete {
-		t.Fatalf("subagentStop.status=error 应标为 error: %+v", subagent)
-	}
-	if !subagent.EndAt.Equal(spanTestAt(2)) {
-		t.Fatalf("subagent end = %v，期望 2", subagent.EndAt)
-	}
-}
-
-// TestBuildSpansUnknownProductDegradesToPolicySpans proves an unregistered
-// product is not rejected and does not inherit another product's event names:
-// only decision point spans remain.
-func TestBuildSpansUnknownProductDegradesToPolicySpans(t *testing.T) {
-	events := []StoredEvent{
-		spanTestEvent(t, "s0", "SessionStart", 0, nil),
-		spanTestEvent(t, "u1", "UserPromptSubmit", 1, nil),
-		spanTestEvent(t, "p1", "PreToolUse", 2, map[string]any{"tool_name": "Bash"}),
-		spanTestEvent(t, "st", "Stop", 3, nil),
+		spanTestEvent(t, "s1", "SessionStart", 0, nil),
+		spanTestEvent(t, "d1", "AxivowPolicyDecision", 1, nil),
 	}
 	decisions := []Decision{{
-		EventID: "p1", Action: "deny", ObservedAt: spanTestAt(2),
+		EventID:    "d1",
+		Action:     "allow",
+		ObservedAt: spanTestAt(1),
 	}}
 
-	spans := BuildSpans("unregistered-agent", "sess-1", events, decisions)
-	if len(spans) != 1 {
-		t.Fatalf("unknown product must only emit policy spans, got %+v", spans)
+	spans := BuildSpansFor(ProfilesFor("claude-code"), SessionEnded, "sess-1", events, decisions)
+	if len(spans) != 2 {
+		t.Fatalf("want session + policy span only, got %+v", spans)
 	}
-	if spans[0].Kind != spanKindPolicy || spans[0].Name != "policy:deny" {
-		t.Fatalf("unexpected degraded span: %+v", spans[0])
+	for _, s := range spans {
+		if s.ID == "sess-1:event:d1" {
+			t.Fatalf("decision event must not produce an event span: %+v", s)
+		}
+	}
+	policy := spanTestFindID(t, spans, "sess-1:policy:d1")
+	if policy.Kind != spanKindPolicy || policy.Attributes["action"] != "allow" {
+		t.Fatalf("unexpected policy span: %+v", policy)
 	}
 }
 
-func TestRegisterSpanProfile(t *testing.T) {
-	RegisterSpanProfile("test-product", SpanProfile{
-		TurnStart:           []string{"begin"},
-		TurnEnd:             []string{"finish"},
-		ToolStart:           []string{"call"},
-		ToolEnd:             []string{"done"},
-		PairToolsByNativeID: true,
-	})
-	t.Cleanup(func() { RegisterSpanProfile("test-product", SpanProfile{}) })
+func TestBuildSpansForLargeSession(t *testing.T) {
+	events := make([]StoredEvent, 0, 8002)
+	next := func(id, name string, offset int) StoredEvent {
+		e := spanTestEvent(t, id, name, offset, map[string]any{"tool_name": "Bash"})
+		return e
+	}
+	offset := 0
+	events = append(events, next("s", "SessionStart", offset))
+	offset++
+	const turns = 2000
+	for i := 0; i < turns; i++ {
+		events = append(events, next(fmt.Sprintf("u%d", i), "UserPromptSubmit", offset))
+		offset++
+		events = append(events, next(fmt.Sprintf("p%d", i), "PreToolUse", offset))
+		offset++
+		events = append(events, next(fmt.Sprintf("c%d", i), "PostToolUse", offset))
+		offset++
+		events = append(events, next(fmt.Sprintf("st%d", i), "Stop", offset))
+		offset++
+	}
+	events = append(events, next("e", "SessionEnd", offset))
 
+	spans := BuildSpansFor(ProfilesFor("claude-code"), SessionEnded, "sess-large", events, nil)
+	if len(spans) != 1+turns*2 {
+		t.Fatalf("want %d spans, got %d", 1+turns*2, len(spans))
+	}
+	if spans[0].Kind != spanKindSession || spans[0].Status != spanStatusOK {
+		t.Fatalf("unexpected session span: %+v", spans[0])
+	}
+}
+
+// spanTestCodexSubagent 构造带原生 agent_id 的 Codex 子代理事件。
+func spanTestCodexSubagent(t *testing.T, id, name string, offset int, agentID string) StoredEvent {
+	t.Helper()
+	e := spanTestEvent(t, id, name, offset, nil)
+	e.AgentProduct = "codex"
+	e.NativeAgentID = agentID
+	return e
+}
+
+// 并发子代理同时打开、后打开者先结束：结束事件必须按 agent_id 配对。
+func TestBuildSpansForConcurrentSubagentsPairByAgentID(t *testing.T) {
 	events := []StoredEvent{
-		spanTestEventIDs(t, "u1", "begin", 1, nil, "", ""),
-		spanTestEventIDs(t, "p1", "call", 2, map[string]any{"tool_name": "fetch"}, "", "call-1"),
-		spanTestEventIDs(t, "c1", "done", 3, map[string]any{"tool_name": "fetch"}, "", "call-1"),
-		spanTestEventIDs(t, "t1", "finish", 4, nil, "", ""),
+		spanTestCodexSubagent(t, "a1", "SubagentStart", 1, "agent-a"),
+		spanTestCodexSubagent(t, "b1", "SubagentStart", 2, "agent-b"),
+		spanTestCodexSubagent(t, "b2", "SubagentStop", 3, "agent-b"),
+		spanTestCodexSubagent(t, "a2", "SubagentStop", 4, "agent-a"),
 	}
-	spans := BuildSpans("test-product", "sess-1", events, nil)
-	turn := spanTestFind(t, spans, "turn")
-	if !turn.EndAt.Equal(spanTestAt(4)) || turn.Incomplete {
-		t.Fatalf("custom turn profile not applied: %+v", turn)
+
+	spans := BuildSpansFor(ProfilesFor("codex"), SessionEnded, "sess-1", events, nil)
+	a := spanTestFindID(t, spans, "sess-1:subagent:a1")
+	b := spanTestFindID(t, spans, "sess-1:subagent:b1")
+	if !b.EndAt.Equal(spanTestAt(3)) || b.Incomplete {
+		t.Fatalf("agent-b 应由 b2 在第二秒闭合: %+v", b)
 	}
-	tool := spanTestFind(t, spans, "tool:fetch")
-	if !tool.EndAt.Equal(spanTestAt(3)) || tool.Incomplete {
-		t.Fatalf("custom tool profile not applied: %+v", tool)
+	if !a.EndAt.Equal(spanTestAt(4)) || a.Incomplete {
+		t.Fatalf("agent-a 应由 a2 在第三秒闭合: %+v", a)
+	}
+	if a.Attributes["pairing"] != spanPairingAgentID || b.Attributes["pairing"] != spanPairingAgentID {
+		t.Fatalf("配对方式应为 native_agent_id: %+v / %+v", a.Attributes, b.Attributes)
+	}
+}
+
+// 先打开的子代理先结束：只用 LIFO 会关闭错误的区间，必须按 agent_id 配对。
+func TestBuildSpansForSubagentOutOfOrderPairing(t *testing.T) {
+	events := []StoredEvent{
+		spanTestCodexSubagent(t, "a1", "SubagentStart", 1, "agent-a"),
+		spanTestCodexSubagent(t, "b1", "SubagentStart", 2, "agent-b"),
+		spanTestCodexSubagent(t, "a2", "SubagentStop", 3, "agent-a"),
+		spanTestCodexSubagent(t, "b2", "SubagentStop", 4, "agent-b"),
+	}
+
+	spans := BuildSpansFor(ProfilesFor("codex"), SessionEnded, "sess-1", events, nil)
+	a := spanTestFindID(t, spans, "sess-1:subagent:a1")
+	b := spanTestFindID(t, spans, "sess-1:subagent:b1")
+	if !a.EndAt.Equal(spanTestAt(3)) || a.Incomplete {
+		t.Fatalf("agent-a 应由 a2 闭合，LIFO 会错误地关闭 agent-b: %+v", a)
+	}
+	if !b.EndAt.Equal(spanTestAt(4)) || b.Incomplete {
+		t.Fatalf("agent-b 应由 b2 闭合: %+v", b)
+	}
+}
+
+// 结束事件没有原生 agent_id 时回退 LIFO，并记录配对方式。
+func TestBuildSpansForSubagentEndWithoutIDFallsBackToLIFO(t *testing.T) {
+	events := []StoredEvent{
+		spanTestCodexSubagent(t, "a1", "SubagentStart", 1, "agent-a"),
+		spanTestCodexSubagent(t, "b1", "SubagentStart", 2, "agent-b"),
+		spanTestCodexSubagent(t, "x1", "SubagentStop", 3, ""),
+		spanTestCodexSubagent(t, "x2", "SubagentStop", 4, ""),
+	}
+
+	spans := BuildSpansFor(ProfilesFor("codex"), SessionEnded, "sess-1", events, nil)
+	a := spanTestFindID(t, spans, "sess-1:subagent:a1")
+	b := spanTestFindID(t, spans, "sess-1:subagent:b1")
+	if !b.EndAt.Equal(spanTestAt(3)) || b.Attributes["pairing"] != spanPairingLIFO {
+		t.Fatalf("无 ID 时应 LIFO 关闭最近打开的子代理: %+v", b)
+	}
+	if !a.EndAt.Equal(spanTestAt(4)) || a.Attributes["pairing"] != spanPairingLIFO {
+		t.Fatalf("无 ID 时的第二次结束应按 LIFO 关闭剩余子代理: %+v", a)
 	}
 }

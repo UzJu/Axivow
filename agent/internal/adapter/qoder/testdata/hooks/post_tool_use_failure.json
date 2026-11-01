@@ -1,0 +1,1 @@
+{"session_id":"sess-qoder-1","transcript_path":"/tmp/qoder/transcript.jsonl","cwd":"/Users/test/project","hook_event_name":"PostToolUseFailure","model":"auto","tool_name":"Bash","tool_use_id":"toolu_qoder_2","tool_input":{"command":"false"},"error":{"message":"exit status 1"},"error_type":"command_failed","is_interrupt":false}

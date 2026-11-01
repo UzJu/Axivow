@@ -10,46 +10,16 @@ import (
 	"sort"
 	"strings"
 
+	adapterclaudecode "github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
-// resolveClaudeBinary first uses the process PATH, then checks the locations
-// where a user-local Claude Code install commonly lives. The machine service
-// runs as root, whose PATH does not include a user's ~/.local/bin, so the
-// candidate list is what makes per-user discovery work after installation.
-// err 为 exec.ErrNotFound 表示确认不存在；其他错误表示无法完成检查（如权限），
+// resolveClaudeBinary 委托 adapter 的 ResolveBinary：候选路径、可执行判断与
+// Windows 的 .cmd 处理只保留一份实现，避免发现链路与能力探测/Mods 安装漂移。
+// 返回 exec.ErrNotFound 表示确认不存在；其他错误表示无法完成检查（如权限），
 // 调用方据此把来源标记为不完整。
 func resolveClaudeBinary(home string, lookPath func(string) (string, error)) (string, error) {
-	var checkErr error
-	if lookPath != nil {
-		if path, err := lookPath("claude"); err == nil && path != "" {
-			return path, nil
-		} else if err != nil && !errors.Is(err, exec.ErrNotFound) && checkErr == nil {
-			checkErr = err
-		}
-	}
-	candidates := []string{
-		filepath.Join(home, ".local", "bin", "claude"),
-		filepath.Join(home, ".claude", "local", "claude"),
-		filepath.Join(home, ".bun", "bin", "claude"),
-		filepath.Join(home, ".npm-global", "bin", "claude"),
-		"/opt/homebrew/bin/claude",
-		"/usr/local/bin/claude",
-		"/usr/bin/claude",
-	}
-	for _, candidate := range candidates {
-		info, err := os.Stat(candidate)
-		switch {
-		case err == nil && !info.IsDir() && info.Mode()&0o111 != 0:
-			return candidate, nil
-		case err != nil && !os.IsNotExist(err) && checkErr == nil:
-			checkErr = err
-		}
-	}
-	if checkErr != nil {
-		return "", checkErr
-	}
-	return "", exec.ErrNotFound
+	return adapterclaudecode.ResolveBinary(home, lookPath)
 }
 
 // discoverInstall 发现 Claude Code 安装资产：PATH 中的 CLI、Desktop 与 VS Code
@@ -134,7 +104,7 @@ func runClaudeVersion(ctx context.Context, opts Options, path string) (string, e
 	}
 	cctx, cancel := context.WithTimeout(ctx, versionTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, path, "--version").Output()
+	out, err := adapterclaudecode.CommandContext(cctx, path, "--version").Output()
 	if err != nil {
 		return "", fmt.Errorf("执行 claude --version 失败：%w", err)
 	}

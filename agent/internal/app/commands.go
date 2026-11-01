@@ -12,7 +12,6 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/platform"
-	"github.com/UzJu/Axivow/agent/internal/procinspect"
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
@@ -81,14 +80,13 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 			userConfig := filepath.Join(home, ".axivow", "agent.yaml")
 			for _, agentAdapter := range a.adapterList() {
 				productID := agentAdapter.Descriptor().ID
-				paths := agentAdapter.Paths(home, a.integrationStateDir(home))
+				paths := agentAdapter.Paths(home, filepath.Join(home, ".axivow"))
 				if err := agentAdapter.Uninstall(integration.UninstallOptions{
 					Home:             home,
 					ExePath:          exe,
 					AxivowConfigPath: userConfig,
 					SettingsPath:     paths.SettingsPath,
 					ProductStatePath: paths.ProductStatePath,
-					Workspaces:       a.config.CursorProjectRoots(),
 				}); err != nil {
 					failures = append(failures, fmt.Sprintf("%s/%s: %v", home, productID, err))
 				}
@@ -96,6 +94,9 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 			// 只清理 Axivow 自有用户文件与登录 Helper 单元；不动用户其他配置。
 			_ = os.Remove(userConfig)
 			_ = os.Remove(filepath.Join(home, ".axivow", "helper.json"))
+			if err := RemoveUserRuntimeFiles(home); err != nil {
+				failures = append(failures, fmt.Sprintf("%s/用户运行文件: %v", home, err))
+			}
 			_ = os.Remove(filepath.Join(home, "Library", "LaunchAgents", "com.axivow.agent.helper.plist"))
 			_ = os.Remove(filepath.Join(home, ".config", "systemd", "user", "axivow-agent-helper.service"))
 		}
@@ -112,9 +113,10 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 		var count int
 		var err error
 		if cmd.TargetType == agentv1.ControlTargetType_CONTROL_TARGET_TYPE_SESSION {
+			// 会话级终止以记录里的产品为准；若命令显式带产品，则要求与记录一致。
 			count, err = a.killSessionProcess(product, cmd.TargetId)
 		} else {
-			var products []string
+			products := killSwitchProductIDs
 			if product != "" {
 				products = []string{product}
 			}
@@ -122,16 +124,16 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 		}
 		switch {
 		case errors.Is(err, platform.ErrUnsupported):
-			result.Reason = "当前平台 OS 级进程控制不可用；运行时阻断请使用对应产品的 Hooks/Mods 策略"
+			result.Reason = "当前平台 OS 级进程控制不可用；运行时阻断请使用产品 Hooks/Mods 策略"
 		case err != nil:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
-			result.Reason = "终止 AI Agent 进程失败：" + err.Error()
+			result.Reason = "终止 AI 客户端进程失败：" + err.Error()
 		case count == 0:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
-			result.Reason = "未发现可终止的 AI Agent 进程"
+			result.Reason = "未发现可终止的 AI 客户端进程"
 		default:
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED
-			result.Reason = fmt.Sprintf("已终止 %d 个 AI Agent 进程", count)
+			result.Reason = fmt.Sprintf("已终止 %d 个 AI 客户端进程", count)
 		}
 	case agentv1.ControlAction_CONTROL_ACTION_RECOVER:
 		result.Status = agentv1.ActionStatus_ACTION_STATUS_RECOVERED
@@ -176,10 +178,22 @@ func (a *App) scheduleRemoteCleanup() {
 		if a.configPath != "" {
 			_ = os.Remove(a.configPath)
 		}
-		// Unix allows unlinking a running binary; Windows refuses and leaves
-		// it for the service/MSI to remove after stop.
+		// Unix allows unlinking a running binary; Windows refuses and the
+		// platform helper registers it for deletion on the next reboot.
 		if exe, err := os.Executable(); err == nil {
 			_ = os.Remove(exe)
+		}
+		// Windows 额外清理计划任务与安装目录；其他平台为 no-op。
+		_ = platform.RemoveHelperTask()
+		removed, scheduled, failures := platform.PurgeInstallDir()
+		for _, path := range removed {
+			a.logger.Info("远程卸载：已删除", "path", path)
+		}
+		for _, path := range scheduled {
+			a.logger.Warn("远程卸载：文件被占用，已登记重启后删除", "path", path)
+		}
+		for path, err := range failures {
+			a.logger.Warn("远程卸载：删除失败", "path", path, "error", err)
 		}
 		_ = platform.RemoveService()
 		if a.stop != nil {
@@ -188,107 +202,100 @@ func (a *App) scheduleRemoteCleanup() {
 	})
 }
 
-// killSwitchProductIDs 是端点级 Kill Switch 在载荷未指定产品时覆盖的内置产品。
-var killSwitchProductIDs = []string{"claude-code", "codex", "cursor"}
+const (
+	// agentProcessToken identifies this Agent's own processes; they are never
+	// killed by the Kill Switch.
+	agentProcessToken = "axivow-agent"
+)
 
-// errUnknownKillProduct 表示控制命令或会话记录引用了未支持的 Agent 产品。
-var errUnknownKillProduct = errors.New("未知的 Agent 产品")
-
-// errSessionProductMismatch 表示控制命令指定的产品与会话记录的产品不一致。
-var errSessionProductMismatch = errors.New("会话记录产品与命令产品不一致")
-
-// integrationStateDir 决定产品集成状态的目录。配置了 policy_cache_file 时与
-// CLI 安装/卸载一致使用其所在目录（守护进程与 root 安装写的是同一处）；否则
-// 退回用户 home 下的 .axivow。
-func (a *App) integrationStateDir(home string) string {
-	if cachePath := a.config.PolicyCachePath(); cachePath != "" {
-		return filepath.Dir(cachePath)
+// killProcessTableSeams are replaced in tests with synthetic process tables so
+// unit tests never enumerate or signal real processes.
+var (
+	enumerateProcesses = func(ctx context.Context) ([]platform.Process, error) {
+		return newProbe().EnumerateProcesses(ctx)
 	}
-	return filepath.Join(home, ".axivow")
-}
+	terminatePID = func(pid int) error {
+		proc, err := os.FindProcess(pid)
+		if err != nil {
+			return err
+		}
+		return terminateProcess(proc)
+	}
+	sessionSearchHomes = func(a *App) []string { return a.discoveryHomes() }
+)
 
-// commandProduct 读取控制命令的可选 product 参数。缺省时返回空串，由调用方决定
-// 回退到内置产品列表或会话记录中的产品。
+// commandProduct reads the optional product parameter of a control command.
+// Empty means the caller falls back to the built-in list (endpoint level) or to
+// the product recorded with the session (session level).
 //
 // 信任边界：parameters 不在分离签名覆盖的字段内，但 agent↔backend 通道本身已
-// 认证；product 只能在内置三个匹配器之间收窄或转移终止目标，无法扩展到任意
-// 进程，因此这里不把 product 视为独立授权依据。
+// 认证；product 只能在内置产品匹配器之间收窄终止目标，无法扩展到任意进程。
 func commandProduct(cmd *agentv1.ControlCommand) string {
 	params := cmd.GetParameters()
 	if params == nil {
 		return ""
 	}
-	return strings.TrimSpace(params.GetFields()["product"].GetStringValue())
+	return strings.ToLower(strings.TrimSpace(params.GetFields()["product"].GetStringValue()))
 }
 
-// ProcessMatcherFor 返回给定产品的进程匹配器；产品匹配实现位于 procinspect。
-// 未知产品返回 nil：Kill Switch 绝不对未支持的产品退化为“匹配所有进程”。
-func ProcessMatcherFor(product string) func(platform.Process) bool {
-	return procinspect.MatcherFor(product)
+// killSwitchProductIDs are the products the endpoint-level Kill Switch covers
+// when a command does not name one.
+var killSwitchProductIDs = []string{
+	agentruntime.ProductClaudeCode,
+	agentruntime.ProductCodex,
+	agentruntime.ProductCursor,
+	agentruntime.ProductQoder,
+	agentruntime.ProductQoderCN,
 }
 
-func unknownKillProductError(product string) error {
-	return fmt.Errorf("%w %q；支持：%s", errUnknownKillProduct, product, strings.Join(killSwitchProductIDs, ", "))
-}
-
-// matchersForProducts 解析产品列表；空列表使用内置产品。任一未知产品都会在
-// 终止任何进程之前返回明确错误。
+// matchersForProducts validates every product before any process is enumerated
+// or terminated. Unknown products are a hard error: the Kill Switch never
+// degrades to matching every process.
 func matchersForProducts(products []string) ([]func(platform.Process) bool, error) {
 	if len(products) == 0 {
 		products = killSwitchProductIDs
 	}
+	known := make(map[string]bool, len(killSwitchProductIDs))
+	for _, product := range killSwitchProductIDs {
+		known[product] = true
+	}
 	matchers := make([]func(platform.Process) bool, 0, len(products))
 	for _, product := range products {
-		match := ProcessMatcherFor(product)
-		if match == nil {
-			return nil, unknownKillProductError(product)
+		if !known[product] {
+			return nil, fmt.Errorf("未知的 Kill Switch 产品 %q；支持：%s", product, strings.Join(killSwitchProductIDs, ", "))
 		}
-		matchers = append(matchers, match)
+		matchers = append(matchers, ProcessMatcherFor(product))
 	}
 	return matchers, nil
 }
 
-// killManagedProcesses 终止端点级 Kill Switch 可见的 Agent 进程。products 为空时
-// 覆盖全部内置产品；显式列表只覆盖指定产品。
-func (a *App) killManagedProcesses(products []string) (int, error) {
-	return a.killManagedProcessesWith(products, newProbe().EnumerateProcesses, terminatePID)
+// ProcessMatcherFor returns a matcher for one product's client processes. It
+// delegates to the shared runtime matcher so adapters, session records and the
+// Kill Switch all agree on what counts as one product's client.
+func ProcessMatcherFor(product string) func(platform.Process) bool {
+	return agentruntime.ProcessMatcherFor(product)
 }
 
-// killManagedProcessesWith 是可测试的端点级包装：产品校验先于进程枚举，未知
-// 产品不会触发任何枚举或终止。
-func (a *App) killManagedProcessesWith(products []string, enumerate func(context.Context) ([]platform.Process, error), terminate func(int) error) (int, error) {
+// killManagedProcesses terminates every client process of the given products
+// visible to the OS probe. It never targets PID 1, the Agent itself or another
+// axivow-agent process. Unknown product names are rejected before enumeration.
+func (a *App) killManagedProcesses(products []string) (int, error) {
 	matchers, err := matchersForProducts(products)
 	if err != nil {
 		return 0, err
 	}
-	procs, err := enumerate(context.Background())
+	procs, err := enumerateProcesses(context.Background())
 	if err != nil {
 		return 0, err
 	}
-	return a.killProcessesForProducts(procs, matchers, terminate)
-}
-
-// killProcessesForProducts 是端点级终止的可测试核心：只终止 PID > 1、非 Agent
-// 自身且匹配任一产品匹配器的进程。
-func (a *App) killProcessesForProducts(procs []platform.Process, matchers []func(platform.Process) bool, terminate func(int) error) (int, error) {
 	self := os.Getpid()
 	terminated := 0
 	for _, p := range procs {
-		if p.PID <= 1 || p.PID == self {
+		if !isKillableProcess(p, self) || !matchesProduct(p, matchers) {
 			continue
 		}
-		matched := false
-		for _, match := range matchers {
-			if match(p) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			continue
-		}
-		if err := terminate(p.PID); err != nil {
-			a.logger.Warn("终止 Agent 进程失败", "pid", p.PID, "error", err)
+		if err := terminatePID(p.PID); err != nil {
+			a.logger.Warn("终止 AI 客户端进程失败", "pid", p.PID, "name", p.Name, "error", err)
 			continue
 		}
 		terminated++
@@ -296,76 +303,117 @@ func (a *App) killProcessesForProducts(procs []platform.Process, matchers []func
 	return terminated, nil
 }
 
-// killSessionProcess 终止某个原生会话记录的产品进程。product 为空时使用会话
-// 记录中的产品；带产品时必须与记录一致，否则跳过并报告不一致。记录必须新鲜，
-// 且 PID 仍属于记录产品的可执行文件。
+// killSessionProcess terminates the AI client process that owns one native
+// session. A client record is terminating its PID after a product basename
+// check; hook and legacy records are resolved through the process table because
+// the old hook process may already have exited. When nothing resolves, nothing
+// is killed: a hook or intermediate shell is never used as a fallback target.
+// product may be empty, in which case the product recorded with the session is
+// used.
 func (a *App) killSessionProcess(product, sessionID string) (int, error) {
 	if sessionID == "" {
 		return 0, errors.New("缺少会话 ID")
 	}
-	if product != "" && ProcessMatcherFor(product) == nil {
-		return 0, unknownKillProductError(product)
-	}
-	procs, err := newProbe().EnumerateProcesses(context.Background())
+	procs, err := enumerateProcesses(context.Background())
 	if err != nil {
 		return 0, err
 	}
-	return a.killSessionFromProcs(product, sessionID, procs, terminatePID)
-}
-
-// killSessionFromProcs 是会话级终止的可测试核心。会话记录自身的产品是唯一
-// 匹配依据：命令携带的产品只用于一致性校验，不一致时不终止并返回明确错误；
-// PID 已被其他进程复用时同样不会终止。
-func (a *App) killSessionFromProcs(requestedProduct, sessionID string, procs []platform.Process, terminate func(int) error) (int, error) {
-	if sessionID == "" {
-		return 0, errors.New("缺少会话 ID")
-	}
-	if requestedProduct != "" && ProcessMatcherFor(requestedProduct) == nil {
-		return 0, unknownKillProductError(requestedProduct)
-	}
 	byPID := make(map[int]platform.Process, len(procs))
 	for _, p := range procs {
-		byPID[p.PID] = p
+		if _, ok := byPID[p.PID]; !ok {
+			byPID[p.PID] = p
+		}
 	}
+	wanted := strings.ToLower(strings.TrimSpace(product))
+	self := os.Getpid()
 	terminated := 0
-	killed := make(map[int]bool)
-	for _, home := range a.discoveryHomes() {
-		rec, err := agentruntime.LoadSessionPID(filepath.Join(home, ".axivow"), sessionID)
-		if err != nil {
+	killed := make(map[int]bool, 1)
+	var reasons []string
+	for _, home := range sessionSearchHomes(a) {
+		rec, loadErr := agentruntime.LoadSessionPID(filepath.Join(home, ".axivow"), sessionID)
+		if loadErr != nil {
 			continue
 		}
-		if time.Since(rec.ObservedAt) > 10*time.Minute {
+		recProduct := rec.EffectiveProduct()
+		if wanted != "" && wanted != strings.ToLower(recProduct) {
 			continue
 		}
-		match := ProcessMatcherFor(rec.Product)
-		if match == nil {
-			return 0, fmt.Errorf("会话记录：%w", unknownKillProductError(rec.Product))
-		}
-		if requestedProduct != "" && requestedProduct != rec.Product {
-			return 0, fmt.Errorf("%w：记录 %q，命令 %q", errSessionProductMismatch, rec.Product, requestedProduct)
-		}
-		p, ok := byPID[rec.PID]
-		if !ok || killed[rec.PID] {
+		if time.Since(rec.ObservedAt) > agentruntime.SessionPIDMaxAge {
+			reasons = append(reasons, fmt.Sprintf("%s：会话记录已超过 %s 有效期", home, agentruntime.SessionPIDMaxAge))
 			continue
 		}
-		if !match(p) {
+		var target platform.Process
+		var found bool
+		if rec.EffectivePIDKind() == agentruntime.PIDKindClient {
+			// 记录里已是 hook 观测时解析出的客户端 PID：只校验产品，不再走链。
+			if p, ok := byPID[rec.PID]; ok && ProcessMatcherFor(recProduct)(p) {
+				target, found = p, true
+			}
+		} else {
+			target, found = agentruntime.ResolveProductProcess(procs, rec.PID, recProduct, agentruntime.SessionPIDMaxDepth)
+		}
+		if !found {
+			reasons = append(reasons, fmt.Sprintf("%s：记录 PID %d（%s）未解析出 %s 客户端进程，未终止 hook/shell",
+				home, rec.PID, rec.EffectivePIDKind(), recProduct))
 			continue
 		}
-		if err := terminate(rec.PID); err != nil {
-			a.logger.Warn("终止会话 Agent 进程失败", "pid", rec.PID, "session", sessionID, "product", rec.Product, "error", err)
+		if !isKillableProcess(target, self) {
+			reasons = append(reasons, fmt.Sprintf("%s：解析到的进程 PID %d 不可终止（保留进程或 Agent 自身）", home, target.PID))
 			continue
 		}
-		killed[rec.PID] = true
+		if killed[target.PID] {
+			continue
+		}
+		if err := terminatePID(target.PID); err != nil {
+			a.logger.Warn("终止会话客户端进程失败",
+				"pid", target.PID, "product", recProduct, "session_prefix", sessionIDPrefix(sessionID), "error", err)
+			reasons = append(reasons, fmt.Sprintf("%s：终止 PID %d 失败：%v", home, target.PID, err))
+			continue
+		}
+		killed[target.PID] = true
 		terminated++
 	}
-	return terminated, nil
+	if terminated > 0 {
+		return terminated, nil
+	}
+	if len(reasons) == 0 {
+		return 0, fmt.Errorf("未找到会话前缀 %s… 在 %s 内的进程记录", sessionIDPrefix(sessionID), agentruntime.SessionPIDMaxAge)
+	}
+	return 0, errors.New(strings.Join(reasons, "；"))
 }
 
-// terminatePID 按 PID 打开进程并交给平台终止实现。
-func terminatePID(pid int) error {
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return err
+// sessionIDPrefix returns a short, log-safe prefix of a native session id: full
+// session ids never go into logs.
+func sessionIDPrefix(sessionID string) string {
+	const maxRunes = 8
+	runes := []rune(sessionID)
+	if len(runes) <= maxRunes {
+		return sessionID
 	}
-	return terminateProcess(proc)
+	return string(runes[:maxRunes])
+}
+
+// matchesProduct reports whether p matches any of the product matchers.
+func matchesProduct(p platform.Process, matchers []func(platform.Process) bool) bool {
+	for _, match := range matchers {
+		if match(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// isKillableProcess excludes PID 1, the Agent itself and any other axivow-agent
+// process from termination.
+func isKillableProcess(p platform.Process, self int) bool {
+	if p.PID <= 1 || p.PID == self {
+		return false
+	}
+	return !isAgentProcess(p)
+}
+
+// isAgentProcess matches this Agent's own executables by basename.
+func isAgentProcess(p platform.Process) bool {
+	base := agentruntime.ProcessBasename(p)
+	return base != "" && strings.Contains(base, agentProcessToken)
 }

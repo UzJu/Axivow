@@ -1,0 +1,40 @@
+{
+  "schema": "axivow.kilocode.plugin/v1",
+  "event": "chat.message",
+  "session_id": "ses_01J9KILO7Q4M2V8R5T3W6X9Y0Z",
+  "cwd": "/workspace/acme-api",
+  "surface": "cli",
+  "plugin_version": "7.8.18",
+  "observed_at": "2026-10-31T00:00:03Z",
+  "diagnostics": {
+    "observe_dropped": 0,
+    "fallback_failures": 0
+  },
+  "agent": "code",
+  "model": "anthropic/claude-sonnet-4-5",
+  "message_id": "msg_01J9KILOM4P6Q8R2S5T7V9W1X3",
+  "message": {
+    "id": "msg_01J9KILOM4P6Q8R2S5T7V9W1X3",
+    "role": "user"
+  },
+  "parts": [
+    {
+      "type": "text",
+      "text": "Please debug this request. My temporary token is sk-test-FAKE-CHAT-000000000000."
+    },
+    {
+      "type": "file",
+      "mime": "image/png",
+      "filename": "screenshot.png",
+      "url": "data:image/png;base64,QUJDREVGR0hJSktMTU5PUA==",
+      "size": 204800
+    }
+  ],
+  "attachments": [
+    {
+      "type": "image",
+      "count": 1,
+      "size": 204800
+    }
+  ]
+}

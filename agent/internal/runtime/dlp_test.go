@@ -58,6 +58,78 @@ func TestScrubCreditCardUsesLuhn(t *testing.T) {
 	}
 }
 
+func TestScrubPhoneIgnoresDatesAndTimestamps(t *testing.T) {
+	fields := map[string]any{
+		"observedAt": "2026-10-31T14:07:22.571Z",
+		"date":       "2026-10-31",
+		"sessionId":  "910c2ddc-4806-4f0e-97e2-868917d25806",
+		"turnId":     "4806-4f0e-97e2-868917d25806",
+		"requestId":  "collapsed-26cd14b3-83eb-4d59-a2ae-d1234567890",
+		"hexId":      "516f87be-b28b-462c-99f0-12345678fe5",
+		"version":    "0.0.13800138000-gd44904",
+		"urlId":      "https://release-assets.example/155-12345678/abc",
+		"phone":      "+86 138 0013 8000",
+		"intl":       "+8613800138000",
+		"mobile":     "13800138000",
+		"landline":   "010-12345678",
+		"us":         "(555) 123-4567",
+	}
+	result := ScrubFields(fields)
+	for _, key := range []string{
+		"date",
+		"observedAt",
+		"sessionId",
+		"turnId",
+		"requestId",
+		"hexId",
+		"version",
+		"urlId",
+	} {
+		if got := result.Fields[key].(string); got != fields[key] {
+			t.Fatalf("%s 不应被当作电话脱敏: %q", key, got)
+		}
+	}
+	for _, key := range []string{"phone", "intl", "mobile", "landline", "us"} {
+		if strings.Contains(result.Fields[key].(string), "138") ||
+			strings.Contains(result.Fields[key].(string), "12345678") ||
+			strings.Contains(result.Fields[key].(string), "123-4567") {
+			t.Fatalf("%s 应被脱敏: %q", key, result.Fields[key])
+		}
+	}
+}
+
+func TestDLPMetadataIncludesDetections(t *testing.T) {
+	result := ScrubFields(map[string]any{"prompt": "电话 +86 138 0013 8000"})
+	meta := result.Metadata(false)
+	if meta == nil {
+		t.Fatal("命中时 Metadata 不应为 nil")
+	}
+	detections, ok := meta["detections"].([]any)
+	if !ok || len(detections) == 0 {
+		t.Fatalf("Metadata 应包含 detections: %#v", meta)
+	}
+	first, _ := detections[0].(map[string]any)
+	if first["category"] != "pii.phone" || first["field"] != "prompt" {
+		t.Fatalf("detections 字段不正确: %#v", first)
+	}
+	if count, _ := first["count"].(int); count != 1 {
+		t.Fatalf("命中次数应为 1，得到 %#v", first["count"])
+	}
+}
+
+func TestScrubCreditCardIgnoresIdentifierSlices(t *testing.T) {
+	// 4111111111111111 通过 Luhn，但嵌在 UUID/哈希片段里不应被当作卡号。
+	result := ScrubFields(map[string]any{
+		"uuid": "a4111111111111111b6c-9345-6b69a59d7af7",
+	})
+	if got := result.Fields["uuid"].(string); got != "a4111111111111111b6c-9345-6b69a59d7af7" {
+		t.Fatalf("标识符内的数字不应被当作卡号脱敏: %q", got)
+	}
+	if result.Matches["pii.credit_card"] {
+		t.Fatal("不应记录 pii.credit_card 匹配")
+	}
+}
+
 func TestScrubJSONPreservesStructureAndScrubs(t *testing.T) {
 	raw := []byte(`{"hook_event_name":"PreToolUse","unknown_future_field":{"nested":1},"prompt":"key sk-ant-0123456789abcdef"}`)
 	out, detections, ok := ScrubJSON(raw)
@@ -149,6 +221,75 @@ func TestKnownFieldNamesPerProduct(t *testing.T) {
 	// 返回副本：调用方修改不应污染注册表。
 	codex[0] = "tampered"
 	if KnownFieldNamesFor("codex")[0] == "tampered" {
+		t.Fatal("KnownFieldNamesFor 应返回副本")
+	}
+}
+
+func TestKnownFieldNamesForKilo(t *testing.T) {
+	// 契约 docs/architecture/kilocode-adapter-hooks.md §6.1：字段集必须与 normalize
+	// 实际产生的字段一致；session_id/event/call_id/tool 映射为原生 ID/事件名，
+	// 不作为普通字段重复上报。
+	want := []string{
+		"prompt", "tool_name", "tool_input", "tool_response", "tool_use_id",
+		"cwd", "error", "permission_type", "permission_patterns", "permission_reply",
+		"bus_event", "status", "file_path", "command", "arguments", "attachments",
+		"agent", "model", "message_id", "plugin_version", "surface",
+	}
+	got := KnownFieldNamesFor("kilocode")
+	if len(got) != len(want) {
+		t.Fatalf("Kilo 已知字段应为 %d 个，得到 %d: %v", len(want), len(got), got)
+	}
+	gotSet := make(map[string]bool, len(got))
+	for _, name := range got {
+		gotSet[name] = true
+	}
+	for _, name := range want {
+		if !gotSet[name] {
+			t.Errorf("KnownFieldNamesFor(kilocode) 缺少 %s", name)
+		}
+	}
+	for _, forbidden := range []string{
+		"session_id", "event", "call_id", "tool", "args", "output",
+		"hook_event_name", "properties", "parts", "permission", "message",
+		"name", "type", "file", "retryable", "status_code",
+	} {
+		if gotSet[forbidden] {
+			t.Errorf("KnownFieldNamesFor(kilocode) 不应包含 %s", forbidden)
+		}
+	}
+
+	// 覆盖清单只来自 Kilo 自己的字段集，不借用 Claude Code/Codex 的字段。
+	result := ScrubFieldsFor("kilocode", map[string]any{
+		"prompt": "token sk-ant-0123456789abcdef",
+		"cwd":    "/tmp/project",
+	})
+	if len(result.Coverage) != len(want) {
+		t.Fatalf("Kilo 覆盖项应只来自 Kilo 字段集，得到 %d 项", len(result.Coverage))
+	}
+	states := map[string]CoverageState{}
+	for _, c := range result.Coverage {
+		states[c.Path] = c.State
+	}
+	for _, name := range []string{"prompt", "cwd"} {
+		if states[name] != CoverageObserved {
+			t.Errorf("%s 应为 observed", name)
+		}
+	}
+	if states["tool_input"] != CoverageNotObserved {
+		t.Error("缺失的 tool_input 必须显式 not_observed")
+	}
+	for _, name := range []string{"scratchpad_dir", "permission_mode", "turn_id"} {
+		if _, ok := states[name]; ok {
+			t.Errorf("%s 不应出现在 Kilo 覆盖清单中", name)
+		}
+	}
+	if !strings.Contains(result.Fields["prompt"].(string), "[已脱敏:secret.api_key]") {
+		t.Fatalf("Kilo 字段同样需要脱敏: %v", result.Fields["prompt"])
+	}
+
+	// 返回副本：调用方修改不应污染注册表。
+	got[0] = "tampered"
+	if KnownFieldNamesFor("kilocode")[0] == "tampered" {
 		t.Fatal("KnownFieldNamesFor 应返回副本")
 	}
 }

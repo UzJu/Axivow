@@ -1,6 +1,7 @@
 // Package integration defines the product-agnostic seam between the Agent core
-// and a concrete AI Agent product. Claude Code, Codex and Cursor are the
-// built-in implementations; the core never imports a product package directly.
+// and a concrete AI Agent product. Claude Code, Codex, Cursor, Kilo Code,
+// OpenClaw and Qoder are the built-in implementations; the core never imports a
+// product package directly.
 package integration
 
 import (
@@ -42,6 +43,18 @@ type InstallOptions struct {
 	// discovery.workspace_roots (or a product-specific override). Products
 	// without project-level integration ignore it.
 	Workspaces []string
+	// HookTimeoutSeconds bounds product hook handlers, where the product
+	// supports per-handler timeouts. Zero selects the adapter default.
+	HookTimeoutSeconds int
+	// HookTimeoutShortSeconds bounds short-lived handlers (for example Codex
+	// SessionEnd/Interrupt). Zero selects the adapter default.
+	HookTimeoutShortSeconds int
+	// MaxObserveInflight bounds concurrent observe-event subprocesses for
+	// in-process bridges (OpenClaw). Other adapters ignore it.
+	MaxObserveInflight int
+	// HelperStatePath is the per-user helper state file the bridge plugin uses
+	// for local IPC (OpenClaw). Other adapters ignore it.
+	HelperStatePath string
 }
 
 // UninstallOptions mirrors InstallOptions for removal.
@@ -81,8 +94,8 @@ type ProjectRootsProvider interface {
 }
 
 // HookHandler is the optional synchronous-hook capability. Products without a
-// validated hook runtime (for example Codex in this phase) do not implement
-// it; callers must report that explicitly instead of assuming hooks work.
+// validated hook runtime do not implement it; callers must report that
+// explicitly instead of assuming hooks work.
 type HookHandler interface {
 	HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error
 }
@@ -197,6 +210,10 @@ func DefaultAdapters() *Registry {
 		_ = r.Register(NewClaudeCode())
 		_ = r.Register(NewCodex())
 		_ = r.Register(NewCursor())
+		_ = r.Register(NewKiloCode())
+		_ = r.Register(NewOpenClaw())
+		_ = r.Register(NewQoder())
+		_ = r.Register(NewQoderCN())
 		defaultRegistry = r
 	})
 	return defaultRegistry

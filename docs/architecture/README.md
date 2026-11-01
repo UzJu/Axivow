@@ -8,4 +8,5 @@
 - [开发与协作约定](development-workflow.md)：模块文件所有权、多人/多 Agent 协作、接口先行与 YAML 配置强制规则。
 - [自托管容器部署架构](deployment.md)：Docker Compose 服务拓扑、镜像、网络/Secret 边界、升级、备份和 Skill 沙箱部署。
 - [首阶段功能实现细节索引](phase-1-implementation-details.md)：跨任务数据路径、共用约束及 Task 1–8 详细设计导航；每项计划各有独立实现文档。
+- [OpenClaw Adapter Hooks 契约](openclaw-adapter-hooks.md)：事件目录、桥接信封、决策输出、权限门控、安装机制与实机验证结论。
 - 当前各进程和前端处于基础脚手架阶段；实际实现状态以模块 README 与对应 `CLAUDE.md` 为准，不将规划中的能力当作已交付能力。

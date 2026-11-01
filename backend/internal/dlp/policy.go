@@ -62,15 +62,49 @@ var (
 		"beforeSubmitPrompt",
 	}
 
+	// kilocodeEvents / openclawEvents / qoderEvents 与 Agent 目录逐项一致。
+	kilocodeEvents = []string{
+		"plugin.loaded", "chat.message", "tool.execute.before",
+		"tool.execute.after", "command.execute.before",
+		"experimental.session.compacting", "event.session.created",
+		"event.session.status", "event.session.error", "event.session.compacted",
+		"event.permission.asked", "event.permission.replied",
+		"event.file.edited", "event.file.watcher.updated", "event.command.executed",
+	}
+	kilocodeSynchronousEvents = []string{"tool.execute.before"}
+	openclawEvents = []string{
+		"session_start", "session_end", "before_agent_run", "llm_input",
+		"llm_output", "before_tool_call", "after_tool_call", "agent_end",
+		"message_received", "message_sent", "before_compaction",
+		"after_compaction", "subagent_spawned", "subagent_ended",
+	}
+	openclawSynchronousEvents = []string{"before_agent_run", "before_tool_call"}
+	qoderEvents = []string{
+		"SessionStart", "SessionEnd", "UserPromptSubmit",
+		"PreToolUse", "PostToolUse", "PostToolUseFailure",
+		"PermissionRequest", "PermissionDenied", "Stop", "StopFailure",
+		"SubagentStart", "SubagentStop", "PreCompact", "PostCompact",
+		"Notification", "ConfigChange", "Elicitation", "ElicitationResult",
+	}
+	qoderSynchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"}
+
 	productEvents = map[string][]string{
 		"claude-code": claudeCodeEvents,
 		"codex":       codexEvents,
 		"cursor":      cursorEvents,
+		"kilocode":    kilocodeEvents,
+		"openclaw":    openclawEvents,
+		"qoder":       qoderEvents,
+		"qoder-cn":    qoderEvents,
 	}
 	productSynchronousEvents = map[string][]string{
 		"claude-code": claudeCodeSynchronousEvents,
 		"codex":       codexSynchronousEvents,
 		"cursor":      cursorSynchronousEvents,
+		"kilocode":    kilocodeSynchronousEvents,
+		"openclaw":    openclawSynchronousEvents,
+		"qoder":       qoderSynchronousEvents,
+		"qoder-cn":    qoderSynchronousEvents,
 	}
 	// productRedactableEvents 记录 Axivow 在各产品上真正能改写 payload 的事件。
 	// 未登记的产品和事件不会被当作可改写控制点。
@@ -78,6 +112,10 @@ var (
 		"claude-code": {"PreToolUse"},
 		"codex":       {"PreToolUse"},
 		"cursor":      {"preToolUse"},
+		"kilocode":    {"tool.execute.before", "tool.execute.after"},
+		"openclaw":    {"before_tool_call"},
+		"qoder":       {"PreToolUse"},
+		"qoder-cn":    {"PreToolUse"},
 	}
 )
 
@@ -87,10 +125,9 @@ func KnownEventsFor(product string) []string {
 	return copyEvents(productEvents[strings.TrimSpace(product)])
 }
 
-// SynchronousEventsFor 返回指定产品的同步控制点副本；未知产品返回 nil。
-func SynchronousEventsFor(product string) []string {
-	return copyEvents(productSynchronousEvents[strings.TrimSpace(product)])
-}
+// synchronousEvents 是已实机验证可同步阻断/改写的控制点，与 Agent 一致。
+// PermissionRequest 由 Qoder/Codex adapter 支持（Claude Code 不注册该同步点）。
+var synchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"}
 
 // KnownEvents 返回已知 Claude Code 事件名副本（兼容既有调用）。
 func KnownEvents() []string {
@@ -109,6 +146,11 @@ func copyEvents(events []string) []string {
 	out := make([]string, len(events))
 	copy(out, events)
 	return out
+}
+
+// SynchronousEventsFor 返回指定产品的同步控制点副本；未知产品返回 nil。
+func SynchronousEventsFor(product string) []string {
+	return copyEvents(productSynchronousEvents[strings.TrimSpace(product)])
 }
 
 // normalizeProducts 去空白、去重并保持声明顺序。

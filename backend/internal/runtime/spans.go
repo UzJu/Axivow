@@ -33,36 +33,46 @@ const (
 	spanKindSubagent = "subagent"
 	spanKindPolicy   = "policy"
 
-	spanStatusOK         = "ok"
-	spanStatusError      = "error"
-	spanStatusIncomplete = "incomplete"
+	spanStatusOK          = "ok"
+	spanStatusError       = "error"
+	spanStatusInterrupted = "interrupted"
+	spanStatusRunning     = "running"
+	spanStatusIncomplete  = "incomplete"
 
 	// spanAttrSource 标记关联方式：只按同 Session 的事件时间和原生 ID 配对。
 	spanAttrSource = "observed-pair"
-	// 原生 ID 配对结果。unknown 表示该次配对依赖事件顺序，原生 ID 缺失或
-	// 未能匹配，不能声称是可靠的 ID 关联。
-	spanAttrPairing       = "pairing"
-	spanPairingNativeID   = "native-id"
-	spanPairingUnknown    = "unknown"
-	spanAttrNativeAgentID = "native_agent_id"
-	spanAttrNativeToolID  = "native_tool_id"
+
+	// 工具区间配对方式，写入闭合后 Span 的 pairing 属性。
+	spanPairingNativeID = "native_id"
+	spanPairingName     = "name"
+
+	// 子代理区间配对方式，写入闭合后 Span 的 pairing 属性。
+	spanPairingAgentID = "native_agent_id"
+	spanPairingLIFO    = "lifo"
 )
 
 // BuildSpans 从某 Session 已持久化的事件与策略决定构建 Span 列表。
-// 事件按 observed_at（同时间按 sequence）排序后按产品 profile 配对；策略
-// 决定按 observed_at 合并进同一时间线，生成零长度点 Span。没有可靠 parent
-// 的 Span 不设置 ParentID，绝不跨 Session 关联。未知产品使用空 profile，
-// 只保留策略点 Span。
-func BuildSpans(product, sessionID string, events []StoredEvent, decisions []Decision) []Span {
+// 事件按 observed_at（同时间按 sequence）排序后顺序配对；策略决定按
+// observed_at 合并进同一时间线，生成零长度点 Span。没有可靠 parent 的
+// Span 不设置 ParentID，绝不跨 Session 关联。
+//
+// 保留该函数作为 Claude Code 兼容入口；多产品调用使用 BuildSpansFor。
+func BuildSpans(sessionID string, events []StoredEvent, decisions []Decision) []Span {
+	return BuildSpansFor(ProfilesFor("claude-code"), SessionEnded, sessionID, events, decisions)
+}
+
+// BuildSpansFor 按给定产品的 Trace Profile 构建 Span 列表。事件角色来自
+// profiles；不在任何 Profile 中的事件不生成 Span。status 决定时间线末尾
+// 仍未闭合的 Span 是运行中（active/resumed）还是未完成。
+func BuildSpansFor(profiles []TraceProfile, status SessionStatus, sessionID string, events []StoredEvent, decisions []Decision) []Span {
 	b := &spanBuilder{
-		sessionID:    sessionID,
-		profile:      spanProfileFor(product),
-		spans:        make([]Span, 0, len(events)+len(decisions)),
-		session:      -1,
-		turn:         -1,
-		toolByID:     make(map[string]int),
-		subagentByID: make(map[string]int),
-		byEventID:    make(map[string]int),
+		sessionID: sessionID,
+		profiles:  profiles,
+		status:    status,
+		spans:     make([]Span, 0, len(events)+len(decisions)),
+		session:   -1,
+		turn:      -1,
+		byEventID: make(map[string]int),
 	}
 
 	evs := append([]StoredEvent(nil), events...)
@@ -95,21 +105,27 @@ func BuildSpans(product, sessionID string, events []StoredEvent, decisions []Dec
 }
 
 type spanBuilder struct {
-	sessionID    string
-	profile      compiledSpanProfile
-	spans        []Span
-	session      int // 当前开放 session Span 下标，-1 表示无
-	turn         int // 当前开放 turn Span 下标，-1 表示无
-	tools        []int
-	toolByID     map[string]int
-	subagents    []int
-	subagentByID map[string]int
-	lastAt       time.Time
-	byEventID    map[string]int // 起始 event_id -> span 下标，仅事件 Span
+	sessionID string
+	profiles  []TraceProfile
+	status    SessionStatus
+	spans     []Span
+	session   int // 当前开放 session Span 下标，-1 表示无
+	turn      int // 当前开放 turn Span 下标，-1 表示无
+	tools     []int
+	subagents []openSubagent
+	lastAt    time.Time
+	byEventID map[string]int // 起始 event_id -> span 下标，仅事件 Span
+}
+
+// openSubagent 记录一个尚未闭合的子代理区间。agentID 是该产品原生 agent_id；
+// 结束事件带同一 ID 时优先按 ID 配对，缺失时回退 LIFO。
+type openSubagent struct {
+	idx     int
+	agentID string
 }
 
 // open 追加一个尚未闭合的 Span，初始状态为 incomplete；只有匹配到原生
-// 结束事件时才改为 ok/error。
+// 结束事件时才改为 ok/error/interrupted。
 func (b *spanBuilder) open(eventID, kind, name string, at time.Time, parent int, attrs map[string]any) int {
 	s := Span{
 		ID:         b.sessionID + ":" + kind + ":" + eventID,
@@ -153,86 +169,80 @@ func (b *spanBuilder) closeAt(idx int, at time.Time, status string, fallback boo
 	s.Incomplete = false
 }
 
+// observe 按 ProfileEvent.Role 分派事件，不依赖具体产品的原生事件名。
+// 未知事件、point 事件与 decision 事件不生成 Span。
 func (b *spanBuilder) observe(e StoredEvent) {
 	b.lastAt = e.ObservedAt
-	switch b.profile.roles[e.NativeEventName] {
-	case spanRoleSessionStart:
-		// 同一 Session 上再次出现 SessionStart 视为旧区间缺失结束事件。
+	_, event, ok := LookupEvent(b.profiles, e.NativeEventName)
+	if !ok {
+		return
+	}
+	switch event.Role {
+	case RoleSessionStart:
+		// 同一 Session 上再次出现 session_start 视为旧区间缺失结束事件。
 		if b.session >= 0 {
 			b.closeOpenTools(e.ObservedAt)
 			b.closeOpenSubagents(e.ObservedAt)
 			b.closeAt(b.session, e.ObservedAt, "", true)
 		}
 		b.session = b.open(e.EventID, spanKindSession, spanKindSession, e.ObservedAt, -1, baseAttrs(e))
-	case spanRoleSessionEnd:
+	case RoleSessionEnd:
 		b.closeTurn(e.ObservedAt, "", true)
 		if b.session >= 0 {
 			b.closeAt(b.session, e.ObservedAt, spanStatusOK, false)
 			b.session = -1
 		}
-	case spanRoleTurnStart:
+	case RoleTurnStart:
 		// 新 turn 开始意味着上一个 turn 没有等到结束事件。
 		b.closeTurn(e.ObservedAt, "", true)
 		b.turn = b.open(e.EventID, spanKindTurn, spanKindTurn, e.ObservedAt, b.session, baseAttrs(e))
-	case spanRoleTurnEnd, spanRoleTurnError:
-		status := spanStatusOK
-		if b.profile.roles[e.NativeEventName] == spanRoleTurnError || eventReportsError(e) {
-			status = spanStatusError
-		}
-		b.closeTurn(e.ObservedAt, status, false)
-	case spanRoleToolStart:
+	case RoleTurnEnd:
+		b.closeTurn(e.ObservedAt, endStatusSpan(event.EndStatus), false)
+	case RoleToolStart:
 		attrs := baseAttrs(e)
 		name := spanKindTool
 		if tool := normalizedToolName(e); tool != "" {
 			name = spanKindTool + ":" + tool
 			attrs["tool_name"] = tool
 		}
-		var id string
-		if b.profile.pairToolsByNativeID {
-			id = nativeToolID(e)
-			attrs[spanAttrPairing] = pairingFor(id)
-			setAttr(attrs, spanAttrNativeToolID, id)
+		if e.NativeToolID != "" {
+			attrs["native_tool_id"] = e.NativeToolID
 		}
 		parent := b.turn
 		if parent < 0 {
 			parent = b.session
 		}
-		idx := b.open(e.EventID, spanKindTool, name, e.ObservedAt, parent, attrs)
-		b.tools = append(b.tools, idx)
-		if id != "" {
-			b.toolByID[id] = idx
-		}
-	case spanRoleToolEnd, spanRoleToolError:
-		status := spanStatusOK
-		if b.profile.roles[e.NativeEventName] == spanRoleToolError {
-			status = spanStatusError
-		}
-		b.closeTool(e, status)
-	case spanRoleSubagentStart:
+		b.tools = append(b.tools, b.open(e.EventID, spanKindTool, name, e.ObservedAt, parent, attrs))
+	case RoleToolEnd:
+		b.closeTool(e, toolSpanName(e), e.ObservedAt, endStatusSpan(event.EndStatus))
+	case RoleSubagentStart:
 		attrs := baseAttrs(e)
-		var id string
-		if b.profile.pairSubagentsByNativeID {
-			id = nativeAgentID(e)
-			attrs[spanAttrPairing] = pairingFor(id)
-			setAttr(attrs, spanAttrNativeAgentID, id)
+		if e.NativeAgentID != "" {
+			attrs["native_agent_id"] = e.NativeAgentID
 		}
 		parent := b.turn
 		if parent < 0 {
 			parent = b.session
 		}
 		idx := b.open(e.EventID, spanKindSubagent, spanKindSubagent, e.ObservedAt, parent, attrs)
-		b.subagents = append(b.subagents, idx)
-		if id != "" {
-			b.subagentByID[id] = idx
-		}
-	case spanRoleSubagentEnd, spanRoleSubagentError:
-		status := spanStatusOK
-		// Cursor subagentStop 携带 status=completed/error/aborted；明确 error
-		// 时把子代理区间标为 error。
-		if b.profile.roles[e.NativeEventName] == spanRoleSubagentError || eventReportsError(e) {
-			status = spanStatusError
-		}
-		b.closeSubagent(e, status)
+		b.subagents = append(b.subagents, openSubagent{idx: idx, agentID: e.NativeAgentID})
+	case RoleSubagentEnd:
+		b.closeSubagent(e, endStatusSpan(event.EndStatus), e.ObservedAt)
+	case RoleDecision, RolePoint:
+		// decision 事件已由 decisions 生成 policy Span，避免重复；point
+		// 事件不构成区间。
+	}
+}
+
+// endStatusSpan 把 ProfileEvent.EndStatus 映射为 Span 状态；未声明时按 ok。
+func endStatusSpan(endStatus string) string {
+	switch endStatus {
+	case "error":
+		return spanStatusError
+	case "interrupted":
+		return spanStatusInterrupted
+	default:
+		return spanStatusOK
 	}
 }
 
@@ -283,21 +293,17 @@ func (b *spanBuilder) closeTurn(at time.Time, status string, fallback bool) {
 	}
 }
 
-// closeTool 关闭匹配的工具区间。产品启用原生 ID 配对时先按 NativeToolID
-// 精确匹配；ID 缺失或未命中时退回“最近一个同名开放区间”，并把配对标记为
-// unknown（不能把事件序推断伪装成可靠的 ID 关联）。
-func (b *spanBuilder) closeTool(e StoredEvent, status string) {
-	name := toolSpanName(e)
-	var id string
-	if b.profile.pairToolsByNativeID {
-		id = nativeToolID(e)
-		if id != "" {
-			if idx, ok := b.toolByID[id]; ok {
-				b.closeAt(idx, e.ObservedAt, status, false)
-				delete(b.toolByID, id)
-				b.removeTool(idx)
-				return
+// closeTool 关闭一个开放工具区间。结束事件带原生工具 ID 时优先按 ID
+// 精确配对；否则按同名 LIFO 配对。没有匹配区间时不推断配对。
+func (b *spanBuilder) closeTool(e StoredEvent, name string, at time.Time, status string) {
+	if id := e.NativeToolID; id != "" {
+		for i := len(b.tools) - 1; i >= 0; i-- {
+			idx := b.tools[i]
+			if b.toolNativeID(idx) != id {
+				continue
 			}
+			b.closeToolAt(i, idx, at, status, spanPairingNativeID)
+			return
 		}
 	}
 	for i := len(b.tools) - 1; i >= 0; i-- {
@@ -305,80 +311,61 @@ func (b *spanBuilder) closeTool(e StoredEvent, status string) {
 		if b.spans[idx].Name != name {
 			continue
 		}
-		b.closeAt(idx, e.ObservedAt, status, false)
-		if b.profile.pairToolsByNativeID {
-			b.spans[idx].Attributes[spanAttrPairing] = spanPairingUnknown
-		}
-		b.forgetToolID(idx)
-		b.tools = append(b.tools[:i], b.tools[i+1:]...)
+		b.closeToolAt(i, idx, at, status, spanPairingName)
 		return
 	}
 }
 
-func (b *spanBuilder) removeTool(idx int) {
-	for i, open := range b.tools {
-		if open == idx {
-			b.tools = append(b.tools[:i], b.tools[i+1:]...)
-			return
-		}
+func (b *spanBuilder) toolNativeID(idx int) string {
+	if idx < 0 || idx >= len(b.spans) {
+		return ""
 	}
+	id, _ := b.spans[idx].Attributes["native_tool_id"].(string)
+	return id
 }
 
-func (b *spanBuilder) forgetToolID(idx int) {
-	for id, open := range b.toolByID {
-		if open == idx {
-			delete(b.toolByID, id)
-			return
+// closeToolAt 闭合 tools[pos] 指向的 Span 并记录配对方式。
+func (b *spanBuilder) closeToolAt(pos, idx int, at time.Time, status, pairing string) {
+	b.closeAt(idx, at, status, false)
+	if idx >= 0 && idx < len(b.spans) {
+		if b.spans[idx].Attributes == nil {
+			b.spans[idx].Attributes = make(map[string]any)
 		}
+		b.spans[idx].Attributes["pairing"] = pairing
 	}
+	b.tools = append(b.tools[:pos], b.tools[pos+1:]...)
 }
 
-// closeSubagent 与 closeTool 对称：启用原生 ID 时按 NativeAgentID 精确匹配，
-// 否则退回事件序。Cursor 的 subagentStop 官方不提供 subagent_id，因此该事件
-// 总是走事件序回退并标记 unknown。
-func (b *spanBuilder) closeSubagent(e StoredEvent, status string) {
-	var id string
-	if b.profile.pairSubagentsByNativeID {
-		id = nativeAgentID(e)
-		if id != "" {
-			if idx, ok := b.subagentByID[id]; ok {
-				b.closeAt(idx, e.ObservedAt, status, false)
-				delete(b.subagentByID, id)
-				b.removeSubagent(idx)
-				return
+// closeSubagent 闭合一个开放的子代理区间。结束事件带原生 agent_id 时优先
+// 按 ID 精确配对：并发子代理（Codex SubagentStart/SubagentStop）可能乱序
+// 结束，只用 LIFO 会把结束事件挂到错误的区间上。没有可匹配的 ID 时才回退
+// 到最近打开的子代理。
+func (b *spanBuilder) closeSubagent(e StoredEvent, status string, at time.Time) {
+	if id := e.NativeAgentID; id != "" {
+		for i := len(b.subagents) - 1; i >= 0; i-- {
+			if b.subagents[i].agentID != id {
+				continue
 			}
+			b.closeSubagentAt(i, at, status, spanPairingAgentID)
+			return
 		}
 	}
 	if n := len(b.subagents); n > 0 {
-		idx := b.subagents[n-1]
-		b.subagents = b.subagents[:n-1]
-		b.closeAt(idx, e.ObservedAt, status, false)
-		if b.profile.pairSubagentsByNativeID {
-			if b.spans[idx].Attributes == nil {
-				b.spans[idx].Attributes = map[string]any{}
-			}
-			b.spans[idx].Attributes[spanAttrPairing] = spanPairingUnknown
-		}
-		b.forgetSubagentID(idx)
+		b.closeSubagentAt(n-1, at, status, spanPairingLIFO)
 	}
 }
 
-func (b *spanBuilder) removeSubagent(idx int) {
-	for i, open := range b.subagents {
-		if open == idx {
-			b.subagents = append(b.subagents[:i], b.subagents[i+1:]...)
-			return
+// closeSubagentAt 闭合 subagents[pos] 指向的 Span 并记录配对方式。
+func (b *spanBuilder) closeSubagentAt(pos int, at time.Time, status, pairing string) {
+	ref := b.subagents[pos]
+	b.closeAt(ref.idx, at, status, false)
+	if ref.idx >= 0 && ref.idx < len(b.spans) {
+		if b.spans[ref.idx].Attributes == nil {
+			b.spans[ref.idx].Attributes = make(map[string]any)
 		}
+		b.spans[ref.idx].Attributes["pairing"] = pairing
 	}
-}
-
-func (b *spanBuilder) forgetSubagentID(idx int) {
-	for id, open := range b.subagentByID {
-		if open == idx {
-			delete(b.subagentByID, id)
-			return
-		}
-	}
+	b.subagents = append(b.subagents[:pos], b.subagents[pos+1:]...)
 }
 
 func (b *spanBuilder) closeOpenTools(at time.Time) {
@@ -386,20 +373,20 @@ func (b *spanBuilder) closeOpenTools(at time.Time) {
 		b.closeAt(idx, at, "", true)
 	}
 	b.tools = b.tools[:0]
-	b.toolByID = make(map[string]int)
 }
 
 func (b *spanBuilder) closeOpenSubagents(at time.Time) {
-	for _, idx := range b.subagents {
-		b.closeAt(idx, at, "", true)
+	for _, ref := range b.subagents {
+		b.closeAt(ref.idx, at, "", true)
 	}
 	b.subagents = b.subagents[:0]
-	b.subagentByID = make(map[string]int)
 }
 
-// finalize 将时间线末尾仍未闭合的 Span 截至最后一个事件时间，保持
-// incomplete，避免把缺失结束事件误报为正常完成。
+// finalize 将时间线末尾仍未闭合的 Span 截至最后一个事件时间。会话仍在
+// active/resumed 时标记 running；否则标记 incomplete，避免把缺失结束
+// 事件误报为正常完成。
 func (b *spanBuilder) finalize() {
+	active := b.status == SessionActive || b.status == SessionResumed
 	for i := range b.spans {
 		if !b.spans[i].EndAt.IsZero() {
 			continue
@@ -409,6 +396,11 @@ func (b *spanBuilder) finalize() {
 			at = b.spans[i].StartAt
 		}
 		b.spans[i].EndAt = at
+		if active {
+			b.spans[i].Status = spanStatusRunning
+			b.spans[i].Incomplete = false
+			continue
+		}
 		b.spans[i].Status = spanStatusIncomplete
 		b.spans[i].Incomplete = true
 	}
@@ -422,11 +414,14 @@ func (b *spanBuilder) finalize() {
 
 // baseAttrs 只保留非敏感的结构化关联字段，不放 prompt/tool_input 原文。
 func baseAttrs(e StoredEvent) map[string]any {
-	return map[string]any{
+	attrs := map[string]any{
 		"event_id":          e.EventID,
 		"native_event_name": e.NativeEventName,
 		"source":            spanAttrSource,
 	}
+	setAttr(attrs, "agent_product", e.AgentProduct)
+	setAttr(attrs, "surface", e.Surface)
+	return attrs
 }
 
 func setAttr(attrs map[string]any, key, value string) {
@@ -454,19 +449,4 @@ func toolSpanName(e StoredEvent) string {
 		return spanKindTool + ":" + tool
 	}
 	return spanKindTool
-}
-
-// eventReportsError 读取产品标准化字段中的结束状态，仅把明确的 error 映射为
-// error；缺失或未知状态不推断失败。
-func eventReportsError(e StoredEvent) bool {
-	if len(e.Normalized) == 0 {
-		return false
-	}
-	var fields struct {
-		Status string `json:"status"`
-	}
-	if err := json.Unmarshal(e.Normalized, &fields); err != nil {
-		return false
-	}
-	return fields.Status == "error"
 }
