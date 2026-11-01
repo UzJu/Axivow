@@ -36,8 +36,8 @@
     },
     "surface": {
       "type": "string",
-      "enum": ["cli", "desktop", "vs-code", "os-probe"],
-      "description": "Runtime surface that produced the event."
+      "enum": ["cli", "desktop", "vs-code", "os-probe", "unknown"],
+      "description": "Runtime surface that produced the event. `unknown` means the source could not distinguish or report a surface; it must not be read as any specific surface."
     },
     "native_event_name": {
       "type": "string",

@@ -186,7 +186,7 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 
 ## 6. 多产品接入（Codex 首期）
 
-同一终端可以同时安装多个 AI Agent 产品，产品是资产、能力、策略和覆盖度的一等维度。首期在 Claude Code 之外接入 OpenAI Codex CLI，产品 ID 为 `codex`。
+同一终端可以同时安装多个 AI Agent 产品，产品是资产、能力、策略和覆盖度的一等维度。首期在 Claude Code 之外接入 OpenAI Codex CLI，产品 ID 为 `codex`；随后接入 Cursor，产品 ID 为 `cursor`，其 hook 契约见 [`cursor-adapter-hooks.md`](cursor-adapter-hooks.md)。
 
 - **装配**：Agent 通过 `integration.Registry` 加载所有已知 adapter，按“产品 × home”分别执行发现并各自发送 `AssetSnapshot`；快照携带 `agent_product`，Backend 只在同一产品内做 complete 快照墓碑，避免一个产品的完整扫描删除另一个产品的观测。
 - **资产身份**：Claude Code 现有 asset ID 保持不变；Codex 的 `source_scope` 使用 `codex-` 前缀、`source_key` 使用 `codex:` 前缀。跨工具共享的 `~/.agents/skills`、`AGENTS.md` 按各产品分别记录，不强行合并为同一资产；归属只认显式 `agent_product`，无产品标记的观测进入“未归属”，不按数量推断。
@@ -194,6 +194,7 @@ Mods hook 有执行预算、API/schema 变化和 early access 风险；桥接调
 - **Codex 采集面（P0，只读）**：CLI 安装与版本；`$CODEX_HOME/config.toml` 的 `mcp_servers`、`model_providers`（只记 base_url 与变量名）、plugins 启停与 hooks 存在性；`~/.agents/skills`、`$CODEX_HOME/skills`、项目 `.agents/skills` 的 `SKILL.md`；`AGENTS.md`/`AGENTS.override.md`；legacy `prompts/*.md`。凭证值、`auth.json`、sessions、history 不读取。
 - **边界**：Codex hooks 运行时采集与阻断契约、P0 范围见 [`codex-adapter-hooks.md`](codex-adapter-hooks.md)。P0 只注册官方 12 个事件：`PreToolUse`、`PermissionRequest`、`UserPromptSubmit` 为同步控制点，`PreToolUse` 支持 `allow`+`updatedInput` 改写输入，其余事件仅 Observe；未文档化的 `PreModelRequest`/`PostModelRequest` 不注册，只出现在能力表并标 `unknown`。plugins 仅解析启停，不扫描插件缓存 manifest；Desktop/IDE 安装表面证据不足时标 unknown。
 - **依赖**：Codex 配置为 TOML，新增 `github.com/BurntSushi/toml`（纯 Go、BSD-2-Clause）只读解析；不改变其他配置的 YAML 约定。
+- **Cursor 接入（P0，beta）**：产品 ID 为 `cursor`，运行时采集、阻断与安装契约见 [`cursor-adapter-hooks.md`](cursor-adapter-hooks.md)。只注册官方 21 个 camelCase 事件；7 个同步控制点（`preToolUse`、`subagentStart`、`beforeShellExecution`、`beforeMCPExecution`、`beforeReadFile`、`beforeTabFileRead`、`beforeSubmitPrompt`）中，前 6 个权限类只输出 `deny`（`preToolUse` 额外支持 `permission:"allow"` + `updated_input` 改写），`beforeSubmitPrompt` 使用 `continue:false`，其余 14 个事件仅 Observe。安装同时覆盖项目级 `<workspace>/.cursor/hooks.json` 与用户级 `~/.cursor/hooks.json`；企业/Team 来源只检测报告，不写入。Cursor Hooks 仍为 beta，且不保证事件交付、重试或去重：没有收到事件不得解释为没有发生。项目级 hooks 仅在工作区受信时加载，能力表必须上报 `hook:workspace_trust`，未受信工作区不得宣称项目级 hooks 生效。三方导入默认开启，Claude Code hook handler 需按 stdin 形状拒绝 Cursor 事件，避免同一事件重复执行。版本门槛 `3.0.0`，低于门槛不写 `hooks.json`。
 
 ## 7. 多产品接入（Kilo Code）
 

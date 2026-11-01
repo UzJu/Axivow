@@ -19,9 +19,15 @@ import (
 const (
 	ProductClaudeCode = "claude-code"
 	ProductCodex      = "codex"
+	ProductCursor     = "cursor"
 	ProductQoder      = "qoder"
 	ProductQoderCN    = "qoder-cn"
 )
+
+// DefaultSessionProduct is the product assumed for session records written
+// before SessionPID carried a product. Claude Code was the only adapter then,
+// so those legacy records stay killable without being rewritten.
+const DefaultSessionProduct = ProductClaudeCode
 
 // PIDKind 描述记录指向的进程类型。
 const (
@@ -85,6 +91,16 @@ var enumerateSessionProcesses = func() ([]platform.Process, error) {
 		return nil, platform.ErrUnsupported
 	}
 	return probe.EnumerateProcesses(context.Background())
+}
+
+// normalizeSessionProduct keeps empty or whitespace-only products on the
+// Claude Code compatibility path instead of producing a record no matcher can
+// resolve.
+func normalizeSessionProduct(product string) string {
+	if strings.TrimSpace(product) == "" {
+		return DefaultSessionProduct
+	}
+	return product
 }
 
 func sessionFileName(sessionID string) string {
@@ -182,5 +198,7 @@ func LoadSessionPID(userDir, sessionID string) (SessionPID, error) {
 	if rec.SessionID != sessionID {
 		return rec, os.ErrNotExist
 	}
+	// 兼容历史记录：没有 product 的记录由 Claude Code adapter 写入。
+	rec.Product = normalizeSessionProduct(rec.Product)
 	return rec, nil
 }

@@ -28,6 +28,9 @@ const (
 	CapabilitySupported   CapabilityState = "supported"
 	CapabilityUnsupported CapabilityState = "unsupported"
 	CapabilityUnknown     CapabilityState = "unknown"
+	// CapabilityPendingReview 表示原生能力存在但尚无验证结论：例如 Cursor
+	// hook:runtime 在收到首个 hook 事件前保持该状态（契约 §1）。
+	CapabilityPendingReview CapabilityState = "pending_review"
 )
 
 type Capability struct {

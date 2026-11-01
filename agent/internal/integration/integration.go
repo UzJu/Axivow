@@ -1,7 +1,7 @@
 // Package integration defines the product-agnostic seam between the Agent core
-// and a concrete AI Agent product. Claude Code, Codex, Kilo Code, OpenClaw,
-// Qoder and WorkBuddy are the built-in implementations; the core never imports
-// a product package directly.
+// and a concrete AI Agent product. Claude Code, Codex, Cursor, Kilo Code,
+// OpenClaw, Qoder and WorkBuddy are the built-in implementations; the core never
+// imports a product package directly.
 package integration
 
 import (
@@ -39,6 +39,10 @@ type InstallOptions struct {
 	SettingsPath string
 	// ProductStatePath is an Axivow-owned state file for this product.
 	ProductStatePath string
+	// Workspaces are configured project roots injected by the core from
+	// discovery.workspace_roots (or a product-specific override). Products
+	// without project-level integration ignore it.
+	Workspaces []string
 	// HookTimeoutSeconds bounds product hook handlers, where the product
 	// supports per-handler timeouts (Codex, WorkBuddy). Zero selects the
 	// adapter default only for products that define one (Codex); WorkBuddy
@@ -63,6 +67,8 @@ type UninstallOptions struct {
 	AxivowConfigPath string
 	SettingsPath     string
 	ProductStatePath string
+	// Workspaces is a fallback for products whose install state is missing.
+	Workspaces []string
 }
 
 // Adapter is everything the Agent core needs from one AI Agent product.
@@ -101,6 +107,48 @@ type HookHandler interface {
 func HookHandlerFor(a Adapter) (HookHandler, bool) {
 	h, ok := a.(HookHandler)
 	return h, ok
+}
+
+// HookGateInput is the context an adapter needs to decide whether one hook
+// invocation should run. EventName is the native event passed on the CLI;
+// SpoolPath receives a coverage gap when the gate denies.
+type HookGateInput struct {
+	Home       string
+	EventName  string
+	SpoolPath  string
+	InstanceID string
+}
+
+// HookGate is the optional ability to reject a hook invocation before any
+// payload is inspected or any decision is written (for example when the
+// product integration is disabled, not installed, or the recorded client
+// version is below the supported minimum). A disallowed invocation must exit 0
+// without output so a stale hook entry never blocks the product, and the
+// implementation records a coverage gap instead of failing silently.
+type HookGate interface {
+	HookAllowed(in HookGateInput) (allowed bool, reason string)
+}
+
+// InstallOutcome statuses. Callers must never report "installed" when an
+// adapter actually skipped work.
+const (
+	InstallStatusInstalled = "installed"
+	InstallStatusSkipped   = "skipped"
+	InstallStatusPartial   = "partial"
+)
+
+// InstallOutcome describes what an adapter actually wrote during Install.
+type InstallOutcome struct {
+	Status string
+	Reason string
+	Paths  []string
+}
+
+// InstallOutcomeReporter is the optional ability to describe the last Install
+// result. Adapters that can skip or partially install implement it so CLI
+// output stays honest; the base Adapter interface remains unchanged.
+type InstallOutcomeReporter interface {
+	LastInstallOutcome() InstallOutcome
 }
 
 // Registry holds adapters by product ID. It is safe for concurrent use.
@@ -164,6 +212,7 @@ func DefaultAdapters() *Registry {
 		// Built-in adapters cannot fail to register; ignore the impossible error.
 		_ = r.Register(NewClaudeCode())
 		_ = r.Register(NewCodex())
+		_ = r.Register(NewCursor())
 		_ = r.Register(NewKiloCode())
 		_ = r.Register(NewOpenClaw())
 		_ = r.Register(NewQoder())

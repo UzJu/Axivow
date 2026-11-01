@@ -78,7 +78,7 @@ func runHookCommand(args []string) int {
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	agentID := fs.String("agent", "claude-code", "产品 ID")
-	_ = fs.String("event", "", "原生事件名")
+	eventNamePtr := fs.String("event", "", "原生事件名")
 	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
 	managedBy := fs.String("managed-by", "", "Hook 安装所有权标记（仅接受 axivow）")
 	noHelper := fs.Bool("no-helper", false, "调用方已尝试 helper，跳过重复调用")
@@ -104,8 +104,24 @@ func runHookCommand(args []string) int {
 	policy := runtime.DefaultObservePolicy()
 	spoolPath := ""
 	if cfg, err := config.Load(*configPath); err == nil {
+		applyCursorSettings(registry, cfg)
 		policy = runtime.LoadPolicy(cfg.PolicyCachePath())
 		spoolPath = cfg.EventSpoolPath()
+	}
+
+	// 禁用、未安装或记录版本低于门槛的产品在读取 stdin 前直接退出 0：不写
+	// 决策，只写覆盖缺口，避免过期 Hook 条目阻断 IDE。
+	if gate, ok := agentAdapter.(integration.HookGate); ok {
+		allowed, reason := gate.HookAllowed(integration.HookGateInput{
+			Home:       home,
+			EventName:  *eventNamePtr,
+			SpoolPath:  spoolPath,
+			InstanceID: instanceID,
+		})
+		if !allowed {
+			fmt.Fprintln(os.Stderr, "Axivow Hook：跳过（"+reason+"）")
+			return 0
+		}
 	}
 
 	data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))
@@ -214,6 +230,7 @@ func runHelperCommand(args []string) {
 		os.Exit(2)
 	}
 	registry := integration.DefaultAdapters()
+	applyCursorSettings(registry, cfg)
 	home, _ := os.UserHomeDir()
 	if *ensure {
 		selected, err := selectedAdapters(registry, agents, *all)
@@ -485,6 +502,10 @@ func installOptionsFor(agentAdapter integration.Adapter, cfg *config.Config, hom
 		if cfg != nil {
 			opts.HookTimeoutSeconds = cfg.Integrations.WorkBuddy.HookTimeoutSeconds
 		}
+	case adapter.ProductID("cursor"):
+		if cfg != nil {
+			opts.Workspaces = cfg.CursorProjectRoots()
+		}
 	}
 	return opts
 }
@@ -529,6 +550,9 @@ func runManageCommand(cmd string, args []string) {
 		stateDir = filepath.Dir(loaded.PolicyCachePath())
 	}
 	registry := integration.DefaultAdapters()
+	if cfg != nil {
+		applyCursorSettings(registry, *cfg)
+	}
 	selected, err := selectedAdapters(registry, agents, *all)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow：", err)
@@ -569,6 +593,10 @@ func runManageCommand(cmd string, args []string) {
 				continue
 			}
 			if paths.SettingsPath != "" {
+				if reporter, ok := agentAdapter.(integration.InstallOutcomeReporter); ok && cmd == "install" {
+					printInstallOutcome(agentAdapter.Descriptor().DisplayName, reporter.LastInstallOutcome())
+					continue
+				}
 				fmt.Printf("已%s %s 集成（%s）：%s\n", action, agentAdapter.Descriptor().DisplayName, targetHome, paths.SettingsPath)
 			} else {
 				fmt.Printf("已%s %s 集成（%s）\n", action, agentAdapter.Descriptor().DisplayName, targetHome)

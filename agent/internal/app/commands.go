@@ -109,18 +109,18 @@ func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
 		result.Reason = "已移除所有已知用户的 Axivow Hook/Mods 与产品集成状态；机器身份、队列、服务与二进制将在回报后清理"
 		a.scheduleRemoteCleanup()
 	case agentv1.ControlAction_CONTROL_ACTION_KILL_SWITCH:
+		product := commandProduct(cmd)
 		var count int
 		var err error
 		if cmd.TargetType == agentv1.ControlTargetType_CONTROL_TARGET_TYPE_SESSION {
-			// 会话级终止以记录里的产品为准；命令本身不带产品维度。
-			count, err = a.killSessionProcess("", cmd.TargetId)
+			// 会话级终止以记录里的产品为准；若命令显式带产品，则要求与记录一致。
+			count, err = a.killSessionProcess(product, cmd.TargetId)
 		} else {
-			count, err = a.killManagedProcesses([]string{
-				agentruntime.ProductClaudeCode,
-				agentruntime.ProductCodex,
-				agentruntime.ProductQoder,
-				agentruntime.ProductQoderCN,
-			})
+			products := killSwitchProductIDs
+			if product != "" {
+				products = []string{product}
+			}
+			count, err = a.killManagedProcesses(products)
 		}
 		switch {
 		case errors.Is(err, platform.ErrUnsupported):
@@ -224,6 +224,51 @@ var (
 	sessionSearchHomes = func(a *App) []string { return a.discoveryHomes() }
 )
 
+// commandProduct reads the optional product parameter of a control command.
+// Empty means the caller falls back to the built-in list (endpoint level) or to
+// the product recorded with the session (session level).
+//
+// 信任边界：parameters 不在分离签名覆盖的字段内，但 agent↔backend 通道本身已
+// 认证；product 只能在内置产品匹配器之间收窄终止目标，无法扩展到任意进程。
+func commandProduct(cmd *agentv1.ControlCommand) string {
+	params := cmd.GetParameters()
+	if params == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(params.GetFields()["product"].GetStringValue()))
+}
+
+// killSwitchProductIDs are the products the endpoint-level Kill Switch covers
+// when a command does not name one.
+var killSwitchProductIDs = []string{
+	agentruntime.ProductClaudeCode,
+	agentruntime.ProductCodex,
+	agentruntime.ProductCursor,
+	agentruntime.ProductQoder,
+	agentruntime.ProductQoderCN,
+}
+
+// matchersForProducts validates every product before any process is enumerated
+// or terminated. Unknown products are a hard error: the Kill Switch never
+// degrades to matching every process.
+func matchersForProducts(products []string) ([]func(platform.Process) bool, error) {
+	if len(products) == 0 {
+		products = killSwitchProductIDs
+	}
+	known := make(map[string]bool, len(killSwitchProductIDs))
+	for _, product := range killSwitchProductIDs {
+		known[product] = true
+	}
+	matchers := make([]func(platform.Process) bool, 0, len(products))
+	for _, product := range products {
+		if !known[product] {
+			return nil, fmt.Errorf("未知的 Kill Switch 产品 %q；支持：%s", product, strings.Join(killSwitchProductIDs, ", "))
+		}
+		matchers = append(matchers, ProcessMatcherFor(product))
+	}
+	return matchers, nil
+}
+
 // ProcessMatcherFor returns a matcher for one product's client processes. It
 // delegates to the shared runtime matcher so adapters, session records and the
 // Kill Switch all agree on what counts as one product's client.
@@ -233,15 +278,15 @@ func ProcessMatcherFor(product string) func(platform.Process) bool {
 
 // killManagedProcesses terminates every client process of the given products
 // visible to the OS probe. It never targets PID 1, the Agent itself or another
-// axivow-agent process. Unknown product names match nothing.
+// axivow-agent process. Unknown product names are rejected before enumeration.
 func (a *App) killManagedProcesses(products []string) (int, error) {
-	procs, err := enumerateProcesses(context.Background())
+	matchers, err := matchersForProducts(products)
 	if err != nil {
 		return 0, err
 	}
-	matchers := make([]func(platform.Process) bool, 0, len(products))
-	for _, product := range products {
-		matchers = append(matchers, ProcessMatcherFor(product))
+	procs, err := enumerateProcesses(context.Background())
+	if err != nil {
+		return 0, err
 	}
 	self := os.Getpid()
 	terminated := 0

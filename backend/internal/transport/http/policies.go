@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"go.yaml.in/yaml/v3"
 
@@ -164,6 +163,30 @@ func (s *server) handleRollbackPolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
 		return
 	}
+	pol, err := s.policies.GetPolicy(r.Context(), p.User.OrganizationID, r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, policy.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "not_found", "策略不存在")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询策略失败")
+		return
+	}
+	// 回滚同样复用该分类的校验：历史修订可能由旧校验写入，不能绕过当前
+	// 事件白名单与同步点判定重新进入可发布状态。
+	target, err := s.policies.GetRevision(r.Context(), p.User.OrganizationID, pol.ID, req.Revision)
+	if err != nil {
+		if errors.Is(err, policy.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "not_found", "版本不存在")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询版本失败")
+		return
+	}
+	if err := validateStoredRevision(pol, target.PolicyYAML); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
+		return
+	}
 	rev, err := s.policies.Rollback(r.Context(), p.User.OrganizationID, r.PathValue("id"), req.Revision)
 	if err != nil {
 		if errors.Is(err, policy.ErrNotFound) {
@@ -182,7 +205,10 @@ type policyDocument struct {
 	Spec       struct {
 		Mode      string         `yaml:"mode"`
 		Detectors []dlp.Detector `yaml:"detectors"`
-		Rules     []struct {
+		Scope     struct {
+			Products []string `yaml:"products"`
+		} `yaml:"scope"`
+		Rules []struct {
 			ID       string `yaml:"id"`
 			Priority int    `yaml:"priority"`
 			When     struct {
@@ -213,23 +239,30 @@ func parsePolicy(text string) (policyDocument, error) {
 	if doc.Spec.Mode != string(policy.ModeObserve) && doc.Spec.Mode != string(policy.ModeBlock) {
 		return doc, errors.New("spec.mode 必须是 observe 或 block")
 	}
-	synchronous := map[string]bool{"UserPromptSubmit": true, "PreToolUse": true, "PermissionRequest": true}
 	for _, r := range doc.Spec.Rules {
 		switch r.Then.Action {
-		case "deny":
-			if doc.Spec.Mode == string(policy.ModeBlock) && !synchronous[r.When.Event] {
-				return doc, errors.New("规则 " + r.ID + " 的 Block 事件不受同步控制点支持；仅允许 UserPromptSubmit / PreToolUse / PermissionRequest")
-			}
-		case "redact":
-			if r.When.Event != "PreToolUse" {
-				return doc, errors.New("规则 " + r.ID + " 的改写仅支持 PreToolUse")
-			}
-			if r.When.Field != "" && !strings.HasPrefix(r.When.Field, "tool_input") {
-				return doc, errors.New("规则 " + r.ID + " 的改写字段 " + r.When.Field + " 必须以 tool_input 开头")
-			}
+		case "deny", "redact":
+			// 事件名、动作与同步/可改写控制点统一交给 dlp.ValidateRuleEvents：
+			// redact 只在显式 scope.products 下、事件为已验证的可改写点时接受。
 		default:
 			return doc, errors.New("规则 " + r.ID + " 的 action 无效")
 		}
+	}
+	rules := make([]dlp.Rule, 0, len(doc.Spec.Rules))
+	for _, r := range doc.Spec.Rules {
+		rules = append(rules, dlp.Rule{
+			ID:          r.ID,
+			Priority:    r.Priority,
+			Event:       r.When.Event,
+			Field:       r.When.Field,
+			Detector:    r.When.Detector,
+			Action:      r.Then.Action,
+			Replacement: r.Then.Replacement,
+		})
+	}
+	// 事件名、动作与同步控制点按产品目录校验；未知产品与未知事件明确拒绝。
+	if err := dlp.ValidateRuleEvents(doc.Spec.Mode, doc.Spec.Scope.Products, rules); err != nil {
+		return doc, err
 	}
 	// 含检测器的策略走 DLP 校验：非法正则、未知/禁用检测器和未知事件
 	// 都会在通用策略端点被拒绝，避免绕过敏感数据防护的配置校验。
@@ -238,19 +271,7 @@ func parsePolicy(text string) (policyDocument, error) {
 		if err != nil {
 			return doc, err
 		}
-		rules := make([]dlp.Rule, 0, len(doc.Spec.Rules))
-		for _, r := range doc.Spec.Rules {
-			rules = append(rules, dlp.Rule{
-				ID:          r.ID,
-				Priority:    r.Priority,
-				Event:       r.When.Event,
-				Field:       r.When.Field,
-				Detector:    r.When.Detector,
-				Action:      r.Then.Action,
-				Replacement: r.Then.Replacement,
-			})
-		}
-		if err := dlp.ValidateConfig(doc.Spec.Mode, merged, rules); err != nil {
+		if err := dlp.ValidateConfig(doc.Spec.Mode, doc.Spec.Scope.Products, merged, rules); err != nil {
 			return doc, err
 		}
 	}
@@ -260,4 +281,22 @@ func parsePolicy(text string) (policyDocument, error) {
 func validatePolicyYAML(text string) error {
 	_, err := parsePolicy(text)
 	return err
+}
+
+// validateStoredRevision applies the same validation used when the policy was
+// saved: sensitive data policies carry DLP detectors/rules and are validated by
+// the DLP config validator, while generic runtime policies use the RuntimePolicy
+// document validator. This keeps rollback from bypassing either check.
+func validateStoredRevision(pol policy.Policy, yamlText string) error {
+	if pol.Category != policy.CategorySensitiveData {
+		return validatePolicyYAML(yamlText)
+	}
+	mode, products, detectors, rules, err := dlp.ParsePolicyConfig(yamlText)
+	if err != nil {
+		return err
+	}
+	if err := dlp.ValidateDetectors(detectors); err != nil {
+		return err
+	}
+	return dlp.ValidateConfig(mode, products, detectors, rules)
 }

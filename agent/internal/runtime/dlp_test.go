@@ -433,6 +433,70 @@ func TestKnownDetectorCategories(t *testing.T) {
 	}
 }
 
+func TestCursorKnownFieldNames(t *testing.T) {
+	// 契约 docs/architecture/cursor-adapter-hooks.md §4.4 是唯一来源：必须且仅必须
+	// 返回 normalize 实际会产生的 51 个字段，避免出现永远 not_observed 的伪覆盖项。
+	want := []string{
+		"agent_message", "attachments", "command", "composer_mode", "content",
+		"context_tokens", "context_usage_percent", "context_window_size", "cwd",
+		"description", "duration", "duration_ms", "edits", "error_message",
+		"failure_type", "file_path", "final_status", "generation_id", "git_branch",
+		"is_background_agent", "is_first_compaction", "is_interrupt",
+		"is_parallel_worker", "loop_count", "mcp_server_name", "mcp_server_url",
+		"message_count", "messages_to_compact", "model", "model_id", "model_params",
+		"modified_files", "output", "parent_conversation_id", "prompt", "reason",
+		"result_json", "sandbox", "status", "subagent_model", "subagent_type",
+		"summary", "task", "text", "tool_call_count", "tool_input", "tool_name",
+		"tool_output", "trigger", "url", "workspace_roots",
+	}
+	got := KnownFieldNamesFor("cursor")
+	if len(got) != len(want) {
+		t.Fatalf("Cursor 已知字段应为 %d 个，得到 %d: %v", len(want), len(got), got)
+	}
+	wantSet := make(map[string]bool, len(want))
+	for _, name := range want {
+		wantSet[name] = true
+	}
+	gotSet := make(map[string]bool, len(got))
+	for _, name := range got {
+		gotSet[name] = true
+	}
+	// 契约清单中的字段一个都不能缺。
+	for _, name := range want {
+		if !gotSet[name] {
+			t.Errorf("KnownFieldNamesFor(cursor) 缺少 %s", name)
+		}
+	}
+	// 同样不能多：多出来的字段会让覆盖度声称检查了 normalize 不产生的字段。
+	for _, name := range got {
+		if !wantSet[name] {
+			t.Errorf("KnownFieldNamesFor(cursor) 不应包含 %s", name)
+		}
+	}
+	// 原生 ID、事件名、版本、路径证据与 schema 版本不进入字段表。
+	for _, excluded := range []string{
+		"conversation_id", "session_id", "hook_event_name", "cursor_version",
+		"user_email", "transcript_path", "agent_transcript_path",
+		"tool_use_id", "tool_call_id", "subagent_id", "schema_version",
+	} {
+		if gotSet[excluded] {
+			t.Errorf("KnownFieldNamesFor(cursor) 不应包含 %s", excluded)
+		}
+	}
+	// 返回副本：调用方修改不应污染注册表。
+	got[0] = "tampered"
+	if KnownFieldNamesFor("cursor")[0] == "tampered" {
+		t.Fatal("KnownFieldNamesFor 应返回副本")
+	}
+	// 注册 Cursor 不得改变既有产品的字段集。
+	if !reflect.DeepEqual(KnownFieldNamesFor("claude-code"), KnownFieldNames) {
+		t.Fatal("KnownFieldNamesFor(claude-code) 应保持 KnownFieldNames 不变")
+	}
+	if len(KnownFieldNamesFor("codex")) != 16 {
+		t.Fatalf("Codex 已知字段应保持 16 个，得到 %v", KnownFieldNamesFor("codex"))
+	}
+}
+
 func mustJSONString(t *testing.T, v any) string {
 	t.Helper()
 	b, err := json.Marshal(v)

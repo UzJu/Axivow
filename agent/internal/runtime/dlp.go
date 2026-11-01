@@ -69,6 +69,25 @@ var codexKnownFieldNames = []string{
 	"last_assistant_message",
 }
 
+// cursorKnownFieldNames 是 Cursor adapter normalize 实际会产生的字段，契约见
+// docs/architecture/cursor-adapter-hooks.md §4.4（唯一来源，51 项）。conversation_id/
+// session_id/hook_event_name/tool_use_id/tool_call_id/subagent_id 映射为原生 ID 或
+// 事件名；cursor_version 映射 ProductVersion；transcript_path/agent_transcript_path/
+// user_email 只作路径证据或不采集，均不进入字段表。
+var cursorKnownFieldNames = []string{
+	"agent_message", "attachments", "command", "composer_mode", "content",
+	"context_tokens", "context_usage_percent", "context_window_size", "cwd",
+	"description", "duration", "duration_ms", "edits", "error_message",
+	"failure_type", "file_path", "final_status", "generation_id", "git_branch",
+	"is_background_agent", "is_first_compaction", "is_interrupt",
+	"is_parallel_worker", "loop_count", "mcp_server_name", "mcp_server_url",
+	"message_count", "messages_to_compact", "model", "model_id", "model_params",
+	"modified_files", "output", "parent_conversation_id", "prompt", "reason",
+	"result_json", "sandbox", "status", "subagent_model", "subagent_type",
+	"summary", "task", "text", "tool_call_count", "tool_input", "tool_name",
+	"tool_output", "trigger", "url", "workspace_roots",
+}
+
 // kilocodeKnownFieldNames 是 Kilo Code adapter normalize 实际会产生的字段，
 // 契约见 docs/architecture/kilocode-adapter-hooks.md §6.1。session_id、event、
 // call_id、tool 映射为原生 ID/事件名，不作为普通字段重复上报。
@@ -129,6 +148,8 @@ func KnownFieldNamesFor(product string) []string {
 		return append([]string(nil), KnownFieldNames...)
 	case "codex":
 		return append([]string(nil), codexKnownFieldNames...)
+	case "cursor":
+		return append([]string(nil), cursorKnownFieldNames...)
 	case "kilocode":
 		return append([]string(nil), kilocodeKnownFieldNames...)
 	case "openclaw":

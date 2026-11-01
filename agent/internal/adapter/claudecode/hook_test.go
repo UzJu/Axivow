@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -294,5 +295,90 @@ func TestKnownFieldNamesCoverNormalizedFields(t *testing.T) {
 		if !known[name] {
 			t.Errorf("KnownFieldNames 缺少 %s", name)
 		}
+	}
+}
+
+// TestClaudeHandlerIgnoresCursorPayload 保证 Cursor 形状的 stdin 不会被 Claude
+// Code handler 误当作 Claude 事件处理（第三方导入保护）：直接返回 nil，不写
+// spool、不输出决策。
+func TestClaudeHandlerIgnoresCursorPayload(t *testing.T) {
+	cases := map[string]string{
+		"cursor-version":  `{"cursor_version":"3.2.16","hook_event_name":"preToolUse","tool_name":"Shell","tool_input":{"command":"echo sk-ant-0123456789abcdef"}}`,
+		"conversation-id": `{"conversation_id":"conv-1","hook_event_name":"userPromptSubmit","prompt":"sk-ant-0123456789abcdef"}`,
+		"both":            `{"cursor_version":"3.2.16","conversation_id":"conv-1","generation_id":"gen-1","hook_event_name":"preToolUse"}`,
+		// sessionStart/sessionEnd 同时带 session_id 与 cursor_version；cursor_version
+		// 是 Cursor 独有字段，仍必须识别为 Cursor 形状。
+		"cursor-version-with-session-id": `{"cursor_version":"3.2.16","session_id":"cursor-session-1","hook_event_name":"sessionStart"}`,
+	}
+	for name, input := range cases {
+		t.Run(name, func(t *testing.T) {
+			spoolPath := filepath.Join(t.TempDir(), "events.jsonl")
+			var out bytes.Buffer
+			err := HandleHook(strings.NewReader(input), &out, denyPromptPolicy(runtime.ModeBlock), spoolPath, "inst-test")
+			if err != nil {
+				t.Fatalf("Cursor 载荷应被静默忽略，得到错误: %v", err)
+			}
+			if out.Len() != 0 {
+				t.Fatalf("Cursor 载荷不应产生输出，实际 %q", out.String())
+			}
+			if _, statErr := os.Stat(spoolPath); !os.IsNotExist(statErr) {
+				t.Fatalf("Cursor 载荷不应写 spool，stat 错误=%v", statErr)
+			}
+		})
+	}
+}
+
+// TestClaudeHandlerProcessesRealClaudePayload 保证真实 Claude Code 载荷（带
+// session_id、没有 Cursor 独有字段）不会被误跳过。
+func TestClaudeHandlerProcessesRealClaudePayload(t *testing.T) {
+	spoolPath := filepath.Join(t.TempDir(), "events.jsonl")
+	input := `{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"clean prompt"}`
+	var out bytes.Buffer
+	if err := HandleHook(strings.NewReader(input), &out, runtime.DefaultObservePolicy(), spoolPath, "inst-test"); err != nil {
+		t.Fatalf("真实 Claude 载荷应正常处理: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("Observe 模式不应输出决策，实际 %q", out.String())
+	}
+	if _, statErr := os.Stat(spoolPath); statErr != nil {
+		t.Fatalf("真实 Claude 载荷应写入 spool: %v", statErr)
+	}
+}
+
+// TestIsCursorPayloadMatchesAllCursorFixtures 直接遍历 Cursor adapter 的全部
+// 21 个官方事件夹具：包括同时带 session_id 与 cursor_version 的
+// sessionStart/sessionEnd，guard 必须全部识别为 Cursor 形状。
+func TestIsCursorPayloadMatchesAllCursorFixtures(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join("..", "cursor", "testdata", "hooks", "*.json"))
+	if err != nil {
+		t.Fatalf("查找 Cursor 夹具失败: %v", err)
+	}
+	if len(paths) != 21 {
+		t.Fatalf("Cursor 夹具数 = %d，期望 21 个", len(paths))
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("读取夹具 %s 失败: %v", path, err)
+		}
+		if !isCursorPayload(data) {
+			t.Errorf("夹具 %s 未被识别为 Cursor 载荷", filepath.Base(path))
+		}
+	}
+}
+
+// TestIsCursorPayloadRejectsClaudePayload 用真实 Claude Code 形状（session_id，
+// 无 cursor_version/conversation_id）确认 guard 不误伤。
+func TestIsCursorPayloadRejectsClaudePayload(t *testing.T) {
+	cases := map[string]string{
+		"claude-pretooluse": `{"hook_event_name":"PreToolUse","session_id":"s1","transcript_path":"/tmp/t.jsonl","tool_name":"Bash","tool_input":{"command":"ls"}}`,
+		"claude-userprompt": `{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"hi"}`,
+	}
+	for name, input := range cases {
+		t.Run(name, func(t *testing.T) {
+			if isCursorPayload([]byte(input)) {
+				t.Fatalf("真实 Claude 载荷被误判为 Cursor: %s", input)
+			}
+		})
 	}
 }

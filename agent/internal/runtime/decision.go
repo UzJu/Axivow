@@ -41,6 +41,12 @@ func emissionStatus(product string, a Action) string {
 			return "emitted_deny"
 		}
 		return "emitted_redact"
+	case "cursor":
+		// Cursor 不返回决策是否生效的回执，只能表达“已写出”。
+		if a == ActionDeny {
+			return "emitted_deny"
+		}
+		return "emitted_redact"
 	case "kilocode":
 		// Kilo 插件 API 不返回“决策已生效”回执；只能表达已写出，绝不声称 enforced。
 		if a == ActionDeny {

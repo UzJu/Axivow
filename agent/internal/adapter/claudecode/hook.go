@@ -3,11 +3,13 @@
 package claudecode
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -80,6 +82,26 @@ type hookSpecificOutput struct {
 	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
 }
 
+// isCursorPayload 识别 Cursor 形状的 stdin：存在 Cursor 独有的 cursor_version，
+// 或存在 conversation_id 且不存在 session_id。Cursor 的 sessionStart/sessionEnd
+// 会同时带 session_id 与 cursor_version，因此 session_id 不能单独否定前一个条件。
+// 无法解析的输入不在这里吞掉，交由正常解析路径返回诊断错误。
+func isCursorPayload(raw []byte) bool {
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return false
+	}
+	if _, ok := probe["cursor_version"]; ok {
+		return true
+	}
+	if _, ok := probe["session_id"]; ok {
+		return false
+	}
+	_, hasConversation := probe["conversation_id"]
+	return hasConversation
+}
+
 // HandleHook 从 stdin 读取事件、评估策略、向 stdout 写决策，并把脱敏事件与策略决定追加到
 // 本地事件缓冲文件（spoolPath 为空时不写）。诊断错误返回 error（由调用方写 stderr）。
 func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error {
@@ -89,6 +111,13 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	}
 	if len(data) > maxHookInput {
 		return errors.New("Hook 输入超过 1 MiB 上限")
+	}
+	// 第三方导入保护：Cursor 可能把同一份 command hook 配置带到 Claude Code，
+	// 或环境里存在共享注册。Cursor 载荷没有 session_id、带 cursor_version 或
+	// conversation_id；在解析和策略评估前直接忽略，不写 spool、不输出决策。
+	if isCursorPayload(data) {
+		fmt.Fprintln(os.Stderr, "Axivow Hook：忽略 Cursor 形状的输入（第三方导入保护）")
+		return nil
 	}
 	var e HookEvent
 	if err := json.Unmarshal(data, &e); err != nil {

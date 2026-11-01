@@ -6,7 +6,7 @@
 
 **Architecture:** 复用现有 `integration.Adapter`/`HookHandler`、`runtime.Decide`、DLP、spool、`installfile`、`hookcmd` 与按产品注册的事件目录；新增 `agent/internal/adapter/cursor`，负责 Cursor 原生事件解析、camelCase 输出协议和 `hooks.json` 增量安装：**用户级 `~/.cursor/hooks.json` 与项目级 `<workspace>/.cursor/hooks.json` 默认同时安装**，同一事件按身份去重。Cursor 与 Claude Code 的 hook 协议不同（事件名、字段、阻断语义、Windows 执行方式），只共享通用核心，不共享产品实现。Backend 事件白名单与 Span Profile 属于跨模块契约变更，单独作为可延后任务。
 
-**Tech Stack:** Go 1.26.10、标准库 `encoding/json`、现有 YAML 配置、PostgreSQL（无需新迁移）、React 现有 Trace 页面（无新增前端组件）。
+**Tech Stack:** Go 1.26.10、标准库 `encoding/json`、现有 YAML 配置、PostgreSQL（`00017` 迁移新增运行时事件原生 ID 列）、React 现有 Trace 页面（无新增前端组件）。
 
 **Spec:** [Cursor Hooks 官方文档](https://cursor.com/docs/agent/hooks)、[Third-Party Hooks](https://cursor.com/docs/reference/third-party-hooks)、[Cursor 1.7 Changelog](https://cursor.com/changelog/1-7)、[Agent 分发与 Hooks 设计](../../architecture/agent-distribution-and-hooks.md)、[Codex Hook Adapter 计划](2026-10-31-codex-hook-adapter-implementation-plan.md)（结构与通用基础设施先例）。
 
@@ -16,19 +16,19 @@
 
 | 事实 | 结论 | 依据 |
 | --- | --- | --- |
-| Hooks 状态 | **beta**，Cursor 1.7（2025-09-29）引入；3.0 起 `hooks.json` 必须含 `version: 1`，缺失则整个文件静默不加载 | 官方 changelog 1-7；官方文档 |
+| Hooks 状态 | **beta**，Cursor 1.7（2025-09-29）引入；`hooks.json` 顶层 `version` 必填（使用 `1`）；“3.0 起缺失 `version` 则整个文件静默不加载”为社区/待实机确认 | 官方 changelog 1-7；官方文档；社区/本机（待实机复核） |
 | 事件目录 | 官方 21 个 camelCase 事件：`sessionStart`、`sessionEnd`、`preToolUse`、`postToolUse`、`postToolUseFailure`、`subagentStart`、`subagentStop`、`beforeShellExecution`、`afterShellExecution`、`beforeMCPExecution`、`afterMCPExecution`、`beforeReadFile`、`afterFileEdit`、`beforeSubmitPrompt`、`preCompact`、`stop`、`afterAgentResponse`、`afterAgentThought`、`beforeTabFileRead`、`afterTabFileEdit`、`workspaceOpen` | 官方文档 |
 | 配置来源 | 项目 `.cursor/hooks.json`、用户 `~/.cursor/hooks.json`、企业（macOS `/Library/Application Support/Cursor/hooks.json`，Linux/WSL `/etc/cursor/hooks.json`，Windows `C:\ProgramData\Cursor\hooks.json`）、Team dashboard、Plugin；优先级 Enterprise → Team → Project → User → Plugin | 官方文档 |
-| 合并语义 | 同事件所有匹配 hook 并行执行后合并：`deny > ask > allow`；`user_message`/`agent_message` 拼接；`followup_message` 等取最后响应（低优先级可覆盖高优先级） | 官方文档 |
+| 合并语义 | 同事件所有匹配 hook 执行并合并响应（执行顺序与并发性官方未说明，标 `unknown`）：`deny > ask > allow`；`user_message`/`agent_message` 拼接；`followup_message` 等取最后响应（低优先级可覆盖高优先级） | 官方文档 |
 | 条目 schema | `command` 必填；`type` 为 `command`/`prompt`；`timeout` 单位秒，默认仅写「platform default」；`loop_limit` 默认 5；`failClosed` 默认 false；`matcher` 为正则，空串或 `*` 匹配全部 | 官方文档 |
 | stdin 公共字段 | `conversation_id`、`generation_id`、`model`、`model_id`、`model_params`、`hook_event_name`、`cursor_version`、`workspace_roots`、`user_email`、`transcript_path` | 官方文档 |
-| 会话标识 | `conversation_id` 跨轮稳定；`generation_id` 每条用户消息变化；`sessionStart`/`sessionEnd` 的 `session_id` 等于 `conversation_id`；`workspaceOpen` 省略这些字段 | 官方文档 |
+| 会话标识 | `conversation_id` 跨轮稳定；`generation_id` 每条用户消息变化；`sessionStart`/`sessionEnd` 的 `session_id` 自 3.2.16+ 出现、可缺失，存在时等于 `conversation_id`；`workspaceOpen` 省略这些字段 | 官方文档；本机/release notes（3.2.16+，待实机复核） |
 | 输出协议 | 权限类：`permission: allow\|deny`、`user_message`、`agent_message`；`preToolUse` 另有 `updated_input`；`beforeSubmitPrompt` 用 `continue: false`；`stop`/`subagentStop` 用 `followup_message` | 官方文档 |
 | 退出码与失败语义 | `0` 读取 JSON；`2` 阻断；其他非零 fail-open；**权限类 hook 在 JSON 非法或 schema 不匹配时即使 `failClosed:false` 也阻断**；`failClosed:true` 时崩溃、超时、无输出也阻断 | 官方文档 |
 | 阻断实际语义 | 官方称 `ask` 被接受但不强制；论坛（含 Cursor 员工回复）与 3.22.12 资源包显示 `ask`/`allow` 无实际效果，**只有 `deny` 生效** | 官方文档；社区/本机（待实机复核） |
 | 项目 hooks 信任 | 项目 hooks 仅在受信任工作区加载；官方称 Workspace Trust 默认关闭（即默认打开仓库即视为受信） | 官方文档；本机（待实机复核） |
-| 三方导入 | Settings → Agents → Third-Party Imports 默认开启，Cursor 读取 `.claude/settings.local.json`、`.claude/settings.json`、`~/.claude/settings.json` 并映射为 Cursor 事件，优先级低于 Cursor 用户 hooks；`Notification`、`PermissionRequest` 不支持 | 官方 third-party-hooks 文档 |
-| 运行表面 | macOS、Linux/WSL、Windows；Windows 桌面端通过 **PowerShell** 管道执行；云代理仅支持 command hooks 与 project/team/enterprise 来源，无用户级 hooks、无 MCP/Tab/workspaceOpen/session 事件 | 官方文档 |
+| 三方导入 | Settings → Agents → Third-Party Imports 默认开启，Cursor 读取 `.claude/settings.local.json`、`.claude/settings.json`、`~/.claude/settings.json` 并映射为 Cursor 事件；优先级从高到低为 Enterprise → Team → Project → User，三个 `.claude` 来源低于所有 Cursor 来源（Claude project local/project 低于 Cursor user，Claude user 最低）；`Notification`、`PermissionRequest` 不支持 | 官方 third-party-hooks 文档 |
+| 运行表面 | 官方只给出配置路径证据；逐表面（Desktop/CLI/Windows/云代理）支持度未给出完整矩阵，统一标 `unknown`；社区记录 Windows 桌面端通过 PowerShell 管道执行、云代理可能仅支持 command hooks 与 project/team/enterprise 来源 | 官方文档（配置路径）；社区/本机（待实机复核） |
 | CLI | `cursor-agent` 2026-01 起支持部分 hooks 事件（session、stop、pre-compaction、subagent）；`-p` 模式社区报告缺 `stop`/`beforeSubmitPrompt` | 官方 CLI changelog；社区 |
 | 交付保证 | 无重试、去重或补偿；社区报告队列消息跳过 `beforeSubmitPrompt`/`afterAgentResponse`/`stop`、后台子 Agent 的 `subagentStop` 不触发、启动竞态不重放 | 社区 |
 | 输入内容 | `after*` 看到原始文件内容与完整终端输出；`beforeReadFile` 的 `content` 可能写入本地 Hooks 调试日志（即使 deny） | 官方文档；社区 |
@@ -59,12 +59,12 @@
 7. **会话身份不依赖 `generation_id` 配对。** `NativeSessionID = conversation_id`（缺失时退回 `session_id`）；`generation_id` 作为普通字段上报，不用于跨事件配对（IDE 与 CLI 语义不一致）。`NativeToolID = tool_use_id` 或 `tool_call_id`；`NativeAgentID = subagent_id`。
 8. **`transcript_path` 只记录路径、不读文件。** `user_email` 不进入字段表、不上报（最小数据原则），原始载荷保留但由 DLP 统一脱敏。
 9. **安装必须保留式合并。** `hooks.<event>` 是数组，条目可能混有用户与插件条目；按 `--managed-by axivow` 识别自有条目，未知字段原样回写，`version` 保持 `1`，写入加锁、备份、原子替换，卸载不删除整个文件。读取容忍 UTF-8 BOM。
-10. **三方导入冲突显式处理。** Cursor 默认会把 Axivow 写给 Claude Code 的 hooks 当作 Cursor hooks 执行，造成重复事件与错误决策。Claude Code hook handler 增加形状保护：stdin 含 `cursor_version`/`conversation_id` 且不含 `session_id` 时静默退出 0、不记录、不决策；Cursor adapter 能力表报告 `hook:conflict:third_party_import`。
+10. **三方导入冲突显式处理。** Cursor 默认会把 Axivow 写给 Claude Code 的 hooks 当作 Cursor hooks 执行，造成重复事件与错误决策。Claude Code hook handler 增加形状保护：stdin 存在 Cursor 独有的 `cursor_version`（含 sessionStart/sessionEnd 同时带 `session_id` 的情况），或存在 `conversation_id` 且不存在 `session_id` 时，静默退出 0、不记录、不决策；Cursor adapter 能力表报告 `hook:conflict:third_party_import`。
 11. **版本门槛 `3.0.0`。** 只有 3.0+ 保证 `version:1` 语义与当前事件集；低于门槛时 `hook:runtime`、`hook:install:project`、`hook:install:user` 标 `unsupported`，不写 `hooks.json`。逐事件用 `NativeSince` 标注字段/事件引入版本。
-12. **执行状态只表达“已写出”。** Cursor 不返回“策略已生效”确认；spool 的 `execution_status` 使用 `emitted_deny`/`emitted_redact`/`would_block`/`not_applied`，不使用 `enforced`。`failClosed:true` 下超时阻断由 Cursor 完成、Axivow 无法观测，记为 `not_applied` 并注明“由 Cursor failClosed 生效”。
+12. **action 与 execution_status 分开。** Cursor 不返回“策略已生效”确认。`action` 使用 `denied`/`redacted`/`detected`/`would_block`/`would_redact`（`would_block`/`would_redact` 是 action，不是 execution_status）；`execution_status` 使用 `emitted_deny`/`emitted_redact`/`not_applied`，不使用 `enforced`。`failClosed:true` 下超时阻断由 Cursor 完成、Axivow 无法观测，记为 `not_applied` 并注明“由 Cursor failClosed 生效”。
 13. **表面先报 `unknown`。** Cursor hook 进程没有可靠的 Desktop/CLI 区分信号；`DetectSurfaceFor("cursor")` 返回 `unknown`，同时把共享事件 Schema 的 `surface` 枚举补上 `unknown`（当前枚举只有 `cli/desktop/vs-code/os-probe`，而运行时已会返回 `unknown`，这是既有的不一致）。
 14. **项目级安装的仓库影响必须可见可撤销。** 只增量管理带 `--managed-by axivow` 的条目；Axivow 新建的 `.cursor/` 目录与 `hooks.json` 在卸载后若为空则删除。不修改 `.gitignore`/`.git/info/exclude`；安装状态记录 `git_tracked`（`git ls-files` 可判定时）并暴露给能力与安装结果，提醒该文件可能随仓库提交。命令使用 `ExePath` 绝对路径；团队共享要求各端点的 Agent 安装路径一致，路径缺失时按 `fail_closed` 语义处理。
-15. **跨来源重复事件去重。** 用户级与项目级同时安装时，同一事件会被两个 hook 进程各上报一次。写 spool 前用 `(conversation_id, generation_id, hook_event_name, tool_use_id/tool_call_id)` 的 SHA-256 作为键，在 `cursor-dedupe.jsonl` 中查询并登记：TTL 10 秒、文件锁、有界条目数；命中则跳过 spool 写入，stdout 决策照常输出。去重只影响事件记录，不影响阻断。
+15. **跨来源重复事件去重。** 用户级与项目级同时安装时，同一事件会被两个 hook 进程各上报一次。写 spool 前用 `(conversation_id, generation_id, hook_event_name, tool_use_id/tool_call_id)` 的 SHA-256 作为键；当两个 tool id 都缺失时，键还必须并入载荷判别字段（`command`、`file_path`、`tool_name`、`tool_input` 的规范化哈希），避免同一 generation 内两次不同的 shell/读取/MCP 操作被合并。在 `cursor-dedupe.jsonl` 中查询并登记：TTL 10 秒、文件锁、有界条目数；命中则跳过 spool 写入，stdout 决策照常输出。去重只影响事件记录，不影响阻断。
 
 ## 范围与非目标
 
@@ -81,6 +81,7 @@
 - 事件离开端点前完成凭证脱敏；无法解析的原载荷丢弃而不是原样上报；`transcript_path` 只记录路径。
 - Cursor hook 的 stdin 全部视为不可信内容：限读 1 MiB，解析失败写 coverage gap，不把未检查内容上报。
 - 代码分析使用 codegraph（若根索引缺失，用定向 Read/Grep 并在评审中说明）；Go 代码 `gofmt`；每个 Task 合入前运行 `go test ./agent/...`、`go vet ./agent/...` 和目标构建。
+- 所有构建、单元测试、夹具校验与实机验证只在测试虚拟机（10.211.55.9）执行；禁止在宿主 Mac 安装 Agent/Cursor 或运行 Agent 测试。验证入口：`/Users/kye/.axivow-vm/vm-verify.sh`（同步当前 worktree 到 VM 后执行）。
 - 涉及 `api/`、`backend/` 的改动遵循 `docs/architecture/development-workflow.md` 的契约先行与单写者规则。
 - Cursor Hooks 仍为 beta：所有依赖的行为在实现时（而非本计划撰写时）重新对照官方文档核实；官方未确认的结论必须标 `unknown`。
 
@@ -147,13 +148,13 @@
   - `var cursorEvents = []string{...21 个 camelCase...}`
   - `var cursorSynchronousEvents = []string{"preToolUse", "subagentStart", "beforeShellExecution", "beforeMCPExecution", "beforeReadFile", "beforeTabFileRead", "beforeSubmitPrompt"}`
   - `RegisterProductEvents("cursor", cursorEvents, cursorSynchronousEvents)`、`RegisterProductRedactable("cursor", "preToolUse")`
-  - `var cursorKnownFieldNames []string`（见 Task 4 字段映射，二者必须完全一致）
+  - `var cursorKnownFieldNames []string`（清单以契约 §4.4 为唯一来源，Task 4 不得另行枚举）
   - `func KnownFieldNamesFor("cursor") []string`
   - `func DetectSurfaceFor("cursor") string` → `"unknown"`
   - `adapter.CapabilityPendingReview CapabilityState = "pending_review"`
 - Consumes: 现有 `RegisterProductEvents`、`synchronousEventForAllProducts`、`redactableEventForAllProducts`。
 
-- [ ] **Step 1: 写失败测试。** `TestCursorCatalogRegistersOfficialEvents` 断言 21 个事件可见、`PreToolUse`（PascalCase）不在目录；`TestCursorSynchronousEvents` 断言恰好 7 个；`TestCursorRedactableOnlyPreToolUse` 断言 `beforeShellExecution` 不可改写；`TestCursorKnownFieldNames` 断言字段集与 Task 4 一致；`TestCursorPolicyRequiresExplicitProducts` 断言未写 `scope.products` 的 `cursor` 事件 deny 规则被拒绝；`TestCapabilityPendingReview` 断言新常量存在且序列化为 `pending_review`。
+- [ ] **Step 1: 写失败测试。** `TestCursorCatalogRegistersOfficialEvents` 断言 21 个事件可见、`PreToolUse`（PascalCase）不在目录；`TestCursorSynchronousEvents` 断言恰好 7 个；`TestCursorRedactableOnlyPreToolUse` 断言 `beforeShellExecution` 不可改写；`TestCursorKnownFieldNames` 断言字段集与契约 §4.4 一致；`TestCursorPolicyRequiresExplicitProducts` 断言未写 `scope.products` 的 `cursor` 事件 deny 规则被拒绝；`TestCapabilityPendingReview` 断言新常量存在且序列化为 `pending_review`。
 - [ ] **Step 2: 运行确认失败。** `go test ./agent/internal/runtime/ -run 'TestCursor|TestCapabilityPendingReview' -v`。
 - [ ] **Step 3: 实现注册。** 在 `catalog.go` 增加 `cursorEvents`/`cursorSynchronousEvents` 并在 `init()` 注册；`dlp.go` 增加 `cursorKnownFieldNames` 与 case；`surface.go` 增加 cursor 分支返回 `unknown`；`types.go` 增加状态常量。
 - [ ] **Step 4: 运行回归。** `go test ./agent/internal/runtime/ ./agent/internal/adapter/... -v`。
@@ -185,7 +186,7 @@
 
 - [ ] **Step 1: 写失败测试。** 临时 home 下构造 `.cursor/hooks.json`、`mcp.json`、项目 `.cursor/rules` 与 `AGENTS.md`，断言 Discover 返回带 `cursor` 前缀的资产；`DetectVersion` 用假 `cursor-agent` 脚本覆盖成功/失败；`CursorInstanceID` 不与 claude/codex 冲突；`Paths` 解析正确。
 - [ ] **Step 2: 运行确认失败。** `go test ./agent/internal/adapter/cursor/ ./agent/internal/discovery/cursor/ -v`。
-- [ ] **Step 3: 实现。** 按 Codex adapter 的结构实现，资产 `ID`/`source_scope` 带 `cursor` 前缀；发现是只读且不上传文件内容（规则与 MCP 配置作为资产证据上传，与现有 Codex discovery 行为一致）。
+- [ ] **Step 3: 实现。** 按 Codex adapter 的结构实现，资产 `ID`/`source_scope` 带 `cursor` 前缀；发现是只读的，规则与 MCP 配置仅上传哈希与元数据证据，不上传文件内容。
 - [ ] **Step 4: 注册。** `DefaultAdapters()` 增加 `NewCursor()`；补齐 `adapter_test.go` 与 `integration_test.go` 的产品数量断言。
 - [ ] **Step 5: 运行。** `go test ./agent/... -v && go build ./agent/cmd/axivow-agent`。
 - [ ] **Step 6: 提交。** `git commit -m "feat(agent): add cursor adapter discovery"`。
@@ -195,8 +196,9 @@
 ## Task 4: Cursor HookEvent 解析、normalize 与决策输出
 
 **Files:**
-- Create: `agent/internal/adapter/cursor/hook.go`
-- Test: `agent/internal/adapter/cursor/hook_test.go`
+- Create: `agent/internal/adapter/cursor/hook.go`（类型、解析、normalize）
+- Create: `agent/internal/adapter/cursor/output.go`（决策输出结构与 `writeDecision`）
+- Test: `agent/internal/adapter/cursor/hook_test.go`、`output_test.go`（按职责拆分，单文件不超过约 500 行）
 
 **Interfaces:**
 - Produces:
@@ -210,7 +212,6 @@
 type permissionOutput struct {
     Permission   string          `json:"permission,omitempty"`
     UserMessage  string          `json:"user_message,omitempty"`
-    AgentMessage string          `json:"agent_message,omitempty"`
     UpdatedInput json.RawMessage `json:"updated_input,omitempty"`
 }
 
@@ -225,21 +226,23 @@ type promptSubmitOutput struct {
 | 事件 | 策略结果 | stdout |
 | --- | --- | --- |
 | `preToolUse` | allow / 无规则 | 空输出 |
-| `preToolUse` | deny | `{"permission":"deny","user_message":reason,"agent_message":reason}` |
+| `preToolUse` | deny | `{"permission":"deny","user_message":reason}` |
 | `preToolUse` | redact（Block 模式且 `updated_input` 合法） | `{"permission":"allow","updated_input":{...}}` |
 | `preToolUse` | redact，但 `tool_input` 非对象或序列化失败 | `permission:"deny"`，reason 说明无法安全改写 |
 | `subagentStart` | deny | `permission:"deny"` + `user_message` |
-| `beforeShellExecution` / `beforeMCPExecution` | deny | `permission:"deny"` + `user_message` + `agent_message` |
+| `beforeShellExecution` / `beforeMCPExecution` | deny | `permission:"deny"` + `user_message` |
 | `beforeReadFile` | deny | `permission:"deny"` + `user_message` |
 | `beforeTabFileRead` | deny | `permission:"deny"` |
 | `beforeSubmitPrompt` | deny | `{"continue":false,"user_message":reason}` |
 | 其他 14 个事件 | 任意 | 空输出（Observe） |
 
+所有输出都不设置 `agent_message`（契约 §5.3）；`permissionOutput` 不声明该字段。
+
 - 字段映射到 `RuntimeEvent`：
   - `NativeSessionID = conversation_id`，缺失时 `session_id`；`SessionSource` 分别记 `conversation_id`/`session_id`
-  - `NativeToolID = tool_use_id`（缺失时 `tool_call_id`）；`NativeAgentID = subagent_id`；`NativeSchemaVersion = cursor_version`
-  - `Fields`：`prompt`、`tool_name`、`tool_input`、`tool_output`、`tool_use_id`、`tool_call_id`、`command`、`cwd`、`file_path`、`content`、`edits`、`output`、`duration_ms`、`status`、`trigger`、`subagent_id`、`subagent_type`、`task`、`parent_conversation_id`、`agent_message`、`mcp_server_name`、`url`、`sandbox`、`error_message`、`failure_type`、`text`、`workspace_roots`、`model`、`model_id`、`generation_id`（`session_id` 只映射 `NativeSessionID`，不重复进 Fields）
-  - 不进入 Fields：`transcript_path`、`user_email`、`model_params`（仅用于观察的原始载荷）
+  - `NativeToolID = tool_use_id`（缺失时 `tool_call_id`）；`NativeAgentID = subagent_id`；`cursor_version` 映射 `RuntimeEvent.ProductVersion`，`NativeSchemaVersion` 不设置
+  - `Fields` 与 `KnownFieldNamesFor("cursor")`：按契约 §4.2 逐事件映射，契约 §4.4 是唯一字段清单，Task 4 不再手写枚举
+  - 不进入 Fields：原生 ID（`conversation_id`/`session_id`/`tool_use_id`/`tool_call_id`/`subagent_id`）、`hook_event_name`、`cursor_version`、`transcript_path`、`agent_transcript_path`、`user_email`；`model_params` 按契约 §4.1 进入 `Fields` 与 `KnownFieldNamesFor`
 
 - [ ] **Step 1: 写失败测试。** 用 Task 1 夹具逐事件覆盖决策表；额外覆盖：未知字段保留、`tool_input` 非对象、BOM 前缀、`workspaceOpen` 缺 `conversation_id`、`user_email` 不出现在 Fields、`transcript_path` 不读取、`beforeSubmitPrompt` 输出 `continue:false`、其他事件零输出。
 - [ ] **Step 2: 运行确认失败。** `go test ./agent/internal/adapter/cursor/ -run TestHook -v`。
@@ -254,7 +257,9 @@ type promptSubmitOutput struct {
 
 **Files:**
 - Modify: `agent/internal/adapter/cursor/hook.go`
+- Modify: `agent/internal/adapter/cursor/output.go`
 - Create: `agent/internal/adapter/cursor/event.go`
+- Modify: `agent/internal/runtime/decision.go`（`emissionStatus` 增加 `cursor` 分支 → `emitted_deny`/`emitted_redact`；否则默认 `not_applied`）
 - Modify: `agent/internal/adapter/claudecode/hook.go:82-107`
 - Modify: `agent/internal/adapter/claudecode/hook_test.go`
 - Test: `agent/internal/adapter/cursor/hook_test.go`、`event_test.go`
@@ -262,13 +267,13 @@ type promptSubmitOutput struct {
 **Interfaces:**
 - Produces:
   - `func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error`
-  - `func isCursorPayload(raw []byte) bool`（Claude handler 使用）：存在 `cursor_version` 或 `conversation_id`，且不存在 `session_id`
+  - `func isCursorPayload(raw []byte) bool`（Claude handler 使用）：存在 Cursor 独有的 `cursor_version`，或存在 `conversation_id` 且不存在 `session_id`
   - `func dedupeKey(e HookEvent) string`、`func claimEvent(spoolPath, key string) (fresh bool, err error)`：去重文件 `cursor-dedupe.jsonl` 与 spool 同目录，文件锁 + 10 秒 TTL + 有界条目
-- Consumes: `runtime.ScrubFieldsFor("cursor", ...)`、`runtime.Decide`、`runtime.DecisionLabelsFor("cursor", ...)`、`runtime.AppendEventRecord`、`runtime.RecordSessionPID`。
+- Consumes: `runtime.ScrubFieldsFor("cursor", ...)`、`runtime.Decide`、`runtime.DecisionLabelsFor("cursor", ...)`（需 `decision.go` 的 `emissionStatus` 增加 cursor 分支）、`runtime.AppendEventRecord`、`runtime.RecordSessionPID`。
 
 - [ ] **Step 1: 写失败测试。** `TestHandleHookRedactsAndRecords` 断言 spool 不含测试密钥、含 `_axivow_dlp`、coverage 完整、`agent_product="cursor"`；`TestHandleHookDenyOutput` 断言 deny JSON；`TestHandleHookParseFailureRecordsGap` 断言畸形 JSON 写 `AxivowCoverageGap` 且 stdout 为空；`TestHandleHookOversizeTruncates`；`TestSessionIdentityFallback` 覆盖 conversation_id → session_id → synthetic；`TestClaudeHandlerIgnoresCursorPayload` 断言 Claude handler 对 Cursor 形状 stdin 返回 nil 且不写 spool；`TestDuplicateAcrossScopesRecordsOnce` 断言两次相同事件只写一条记录、两次都输出决策；`TestDedupeExpires` 断言超过 TTL 的同一键再次记录。
 - [ ] **Step 2: 运行确认失败。**
-- [ ] **Step 3: 实现 HandleHook。** 限读 1 MiB → 剥离 BOM → 解析（失败写 coverage gap）→ normalize → `ScrubFieldsFor("cursor")` → `Decide` → `claimEvent` 去重 → 写 spool（观测事件 + `AxivowPolicyDecision`）→ 写决策。流程顺序参考 `claudecode/hook.go:82-108`；去重命中时仍计算并输出决策。
+- [ ] **Step 3: 实现 HandleHook。** 限读 1 MiB → 剥离 BOM → 解析（失败写 coverage gap）→ normalize → `ScrubFieldsFor("cursor")` → `Decide` → `claimEvent` 去重 → 写 spool（观测事件 + `AxivowPolicyDecision`，`SessionSource` 取 `sessionIdentity` 的来源）→ 写决策。Raw 必须由**原始 stdin 字节**经 `ScrubJSONWith` 生成，不得重新 marshal `HookEvent`（会丢失 `Extra`）；`decision.go` 的 `emissionStatus` 增加 `cursor` 分支。流程顺序参考 `claudecode/hook.go:82-108`；去重命中时仍计算并输出决策。
 - [ ] **Step 4: 实现三方导入保护。** `claudecode.HandleHook` 在解析前调用 `isCursorPayload`，命中时直接返回 nil（不读策略、不写 spool、不输出）。记录一条本地诊断日志，不产生运行时事件。
 - [ ] **Step 5: 运行。** `go test ./agent/internal/adapter/cursor/ ./agent/internal/adapter/claudecode/ -v`。
 - [ ] **Step 6: 提交。** `git commit -m "feat(agent): record cursor hook events with third-party import guard"`。
@@ -334,8 +339,8 @@ integrations:
 - [ ] **Step 2: 运行确认失败。** `go test ./agent/internal/adapter/cursor/ -run TestHooksFile -v`。
 - [ ] **Step 3: 实现配置与项目根解析。** `integrations.cursor` 默认值、范围校验（timeout 1–120）；`project_roots` 为空时使用 `discovery.workspace_roots`（沿用现有展开规则）；根不存在时跳过并写入状态 `skipped[]`；`enabled=false` 时 `Install` 不写任何文件，hook 子命令检测到禁用后直接退出 0（保留发现与能力上报，能力表标明 disabled）。
 - [ ] **Step 4: 实现保留式解析与原子写。** 顶层 `map[string]json.RawMessage`，`hooks` 用 `map[string][]json.RawMessage`；只解析含自有标记的条目，其余原样写回；通过 `installfile.Update` 写入；命令构造用 `hookcmd.ShellQuote`/`PowerShellQuote`；路径参数化，项目级与用户级共用同一实现。
-- [ ] **Step 5: 实现完整性与仓库可见性。** 安装时把期望命令的 SHA-256 写入 `cursor-integration.json`（0600，记录 `scope`、`projects[]`、`git_tracked`）；`VerifyHooks` 区分 `ok`/`missing`/`modified`/`foreign`；`git` 可用时用 `git -C <root> ls-files --error-unmatch .cursor/hooks.json` 判定跟踪状态，不可用记 `unknown`；不修改 `.gitignore`。
-- [ ] **Step 6: 装配。** `integration.Cursor.Install` 检查版本门槛与 `enabled` 后按 scope 安装（`both` 时用户级与项目级都写）；`InstallOptions.Workspaces` 由 app 从配置注入；`Uninstall` 按状态记录清理已安装路径（项目目录已不存在时记录诊断并跳过）；`HandleHook` 委托 adapter。
+- [ ] **Step 5: 实现完整性与仓库可见性。** 安装时把期望命令的 SHA-256 写入 `cursor-integration.json`（记录 `scope`、`projects[]`、`git_tracked`）；**该文件不含密钥，权限 0644、目录 0755，与策略缓存一致，保证以普通用户运行的 hook 能读取 root 安装时写的状态**；`VerifyHooks` 区分 `ok`/`missing`/`modified`/`foreign`；`git` 可用时用 `git -C <root> ls-files --error-unmatch .cursor/hooks.json` 判定跟踪状态，不可用记 `unknown`；不修改 `.gitignore`。
+- [ ] **Step 6: 装配。** `integration.Cursor.Install` 检查版本门槛与 `enabled` 后按 scope 安装（`both` 时用户级与项目级都写）；`InstallOptions.Workspaces` 由 app 从配置注入；**被禁用或版本不足而跳过安装时，必须保留上一轮状态的 `user_path`/`projects[]`，确保后续 `Uninstall` 仍能清理已写入的条目**；**安装期版本探测瞬时失败时保留上一轮 `product_version`/`hooks_hash`，不得清空为不可用**；`Uninstall` 按状态记录清理已安装路径（项目目录已不存在时记录诊断并跳过）；`HookGate` **不得每个 hook 重新探测版本**，应读取安装状态中的 `product_version`，门禁拒绝时写入 coverage gap；`HandleHook` 委托 adapter。
 - [ ] **Step 7: 运行。** `go test ./agent/... && go vet ./agent/... && go build ./agent/cmd/axivow-agent`。
 - [ ] **Step 8: 提交。** `git commit -m "feat(agent): install cursor hooks at project scope"`。
 
@@ -360,9 +365,10 @@ integrations:
   - `hook:install:project` / `hook:install:user`：版本 ≥ 3.0、`enabled` 且 scope 包含该层时 `supported`，否则 `unsupported` + reason（项目层无可用根时 reason 说明）
   - `hook:workspace_trust`：项目 hooks 是否在当前工作区加载，实机确认前标 `unknown`
   - `hook:runtime`：未收到首个事件时 `pending_review`；收到后 `supported`；版本不足 `unsupported`
+  - 线上映射：`pending_review` 不在 proto 能力枚举中，`toProtoCapabilities` 必须映射为 `CAPABILITY_STATE_UNKNOWN` 并在 reason 中写明“等待首个 Cursor hook 事件”；不新增 proto 枚举值（避免共享契约变更）。
   - `hook:enforce:<event>`（7 个）：actions `observe`、`block`；`preToolUse` 另加 `redact`；`ask` 标 `unsupported`
   - `hook:observe:<event>`（其余 14 个）：`observe`
-  - `hook:surface:desktop`：`supported`；`hook:surface:cli`：`unknown`（逐事件实机确认前）；`hook:surface:cloud`：`unsupported`
+  - `hook:surface:desktop` / `hook:surface:cli`：`unknown`（逐表面实机确认前，不把 CLI 能力外推）；`hook:surface:cloud`：`unsupported`（官方说明云代理无用户级 hooks 与 session 事件）
   - `hook:conflict:third_party_import`：`supported`（已防护）/`unknown`（无法判断）
   - `hook:fail_closed`：`on`/`off` 的 reason 文本
 
@@ -381,18 +387,23 @@ integrations:
 **Files:**
 - Modify: `agent/internal/runtime/sessionmap.go`（`SessionPID.Product`）
 - Modify: `agent/internal/app/commands.go:184-268`
-- Modify: `agent/internal/adapter/cursor/event.go`（记录 PID 时带 `cursor`）
-- Test: `agent/internal/app/commands_test.go`、`agent/internal/runtime/sessionmap_test.go`
+- Create: `agent/internal/procinspect/resolve.go`（父进程链解析，含可注入枚举器）
+- Create: `agent/internal/procinspect/procinspect_darwin.go`、`procinspect_linux.go`、`procinspect_windows.go`（各平台 Probe 枚举器）
+- Modify: `agent/internal/adapter/claudecode/hook.go`、`agent/internal/adapter/codex/event.go`、`agent/internal/adapter/cursor/event.go`（记录解析后的产品进程 PID；解析失败不记录 hook 自身 PID）
+- Test: `agent/internal/app/commands_test.go`、`agent/internal/runtime/sessionmap_test.go`、`agent/internal/procinspect/resolve_test.go`
 
 **Interfaces:**
 - Produces:
-  - `func ProcessMatcherFor(product string) func(platform.Process) bool`：`cursor` 匹配 basename 含 `Cursor`/`cursor-agent`；`claude-code` 匹配 `claude`；`codex` 匹配 `codex`
+  - `func MatcherFor(product string) func(platform.Process) bool`：`cursor` 匹配 basename 等于（忽略大小写）`cursor`、含 `Cursor`，或含 `cursor-agent`；`claude-code` 匹配 `claude`；`codex` 匹配 `codex`；未知产品返回 nil
+  - `func ResolveProductPID(product string, startPID int, enumerate func(context.Context) ([]platform.Process, error)) (int, bool)`：从 startPID 沿 PPID 向上最多 8 层，返回首个匹配产品进程；未命中返回 `(0,false)`
+  - `func DefaultEnumerator() func(context.Context) ([]platform.Process, error)`（每平台 build tag 实现）
   - `func RecordSessionPID(spoolPath, sessionID, product string, pid int) error`；历史记录无产品时按 `claude-code` 兼容
+- 会话记录只写入解析到的产品进程 PID；未解析到时不记录 PID（会话级 kill 明确报“无可终止进程”），绝不把 `axivow-agent hook` 自身 PID 当作产品进程。
 
-- [ ] **Step 1: 写失败测试。** Cursor 会话记录 PID 后可被会话级 kill 终止；不误杀同名无关进程；端点级 kill 覆盖三个产品。
+- [ ] **Step 1: 写失败测试。** Cursor 会话记录产品 PID 后可被会话级 kill 终止；不误杀同名无关进程；端点级 kill 覆盖三个产品；载荷带产品时与会话记录不一致则跳过；历史无产品记录按 `claude-code`；父进程链 synthetic 测试（深度 2 命中、未命中返回 false）；Linux 小写 `cursor` 精确匹配。
 - [ ] **Step 2: 运行确认失败。**
-- [ ] **Step 3: 实现**产品匹配；动作载荷缺产品时使用会话记录中的产品。
-- [ ] **Step 4: 运行。** `go test ./agent/internal/app/ ./agent/internal/runtime/ -v`。
+- [ ] **Step 3: 实现**产品匹配、父进程链解析与三处 adapter 的 PID 记录；动作载荷缺产品时使用会话记录中的产品；未知产品明确报错。
+- [ ] **Step 4: 运行。** `go test ./agent/internal/app/ ./agent/internal/runtime/ ./agent/internal/procinspect/ ./agent/internal/adapter/... -v`。
 - [ ] **Step 5: 提交。** `git commit -m "feat(agent): match cursor processes in kill switch"`。
 
 ---
@@ -404,19 +415,25 @@ integrations:
 **Files:**
 - Modify: `api/events/v1/runtime-event.schema.json:37-41`（`surface` 枚举补 `unknown`）
 - Modify: `backend/internal/dlp/policy.go:22-39`（`KnownEventsFor(product)`）
-- Modify: `backend/internal/runtime/spans.go`（`RegisterSpanProfile`/`BuildSpans`）
-- Modify: `backend/internal/transport/http/runtime.go`（若 Trace 需要展示新字段）
-- Test: `backend/internal/dlp/policy_test.go`、`backend/internal/runtime/spans_test.go`
+- Create: `backend/migrations/00017_runtime_event_native_ids.sql`（`native_agent_id`、`native_tool_id`）
+- Modify: `backend/internal/runtime/runtime.go`（`Event`/`StoredEvent` 增加原生 ID）
+- Modify: `backend/internal/transport/agentgrpc/events.go`（映射 `NativeAgentId`/`NativeToolId`）
+- Modify: `backend/internal/storage/postgres/runtime.go`（写入与回读新列）
+- Modify: `backend/internal/runtime/spans.go`（`RegisterSpanProfile`/`BuildSpans`；超过 ~500 行时把 profile/配对辅助拆到 `span_profile.go`）
+- Create: `backend/internal/runtime/span_profile.go`（`SpanProfile`、注册表、原生 ID 配对辅助）
+- Modify: `backend/internal/transport/http/runtime.go`（Trace 返回原生 ID）
+- Test: `backend/internal/dlp/policy_test.go`、`backend/internal/runtime/spans_test.go`、`backend/internal/transport/agentgrpc/events_test.go`
 
 **Interfaces:**
 - Produces:
   - `func dlp.KnownEventsFor(product string) []string`、`func dlp.SynchronousEventsFor(product string) []string`；旧 `KnownEvents()` 保留为 `claude-code` 包装
+  - `runtime.Event`/`runtime.StoredEvent` 增加 `NativeAgentID`、`NativeToolID`
   - `func runtime.RegisterSpanProfile(product string, p SpanProfile)`；Cursor profile：turn 起于 `beforeSubmitPrompt`、止于 `stop`；工具配对 `preToolUse`/`postToolUse` 按 `tool_use_id`；子代理 `subagentStart`/`subagentStop` 按 `subagent_id`
   - `BuildSpans(product, sessionID string, events []StoredEvent, decisions []Decision) []Span`
 
-- [ ] **Step 1: 写失败测试。** 策略校验接受 `cursor` 的 21 个事件、拒绝未知事件；无 `scope.products` 的 cursor deny 规则被拒绝；Claude 行为不变；Cursor Span 用 `conversation_id` 配对，缺 `tool_use_id` 时退回事件序并标 `unknown`。
+- [ ] **Step 1: 写失败测试。** 策略校验接受 `cursor` 的 21 个事件、拒绝未知事件；无 `scope.products` 的 cursor deny 在 **observe 与 block 两种模式** 都被拒绝（与 Agent `ParsePolicyYAML` 一致），observe 下同步点的 deny 仍接受；Claude 行为不变；gRPC 事件映射保留原生 ID；Cursor Span 用 `conversation_id` 配对，工具按 `tool_use_id` 配对，缺 ID 时退回事件序并标 `unknown`；`subagentStop.status=error` 标 error。
 - [ ] **Step 2: 运行确认失败。**
-- [ ] **Step 3: 实现**产品化白名单与 Span Profile；`agent_product` 字段已存在，无需迁移。
+- [ ] **Step 3: 实现**产品化白名单、原生 ID 迁移/存储/传输与 Span Profile；`agent_product` 字段已存在，只新增 `native_agent_id`、`native_tool_id` 两列（编号接 00016）。
 - [ ] **Step 4: 验证。** `go test ./backend/... && go vet ./backend/...`。
 - [ ] **Step 5: 提交。** `git commit -m "feat(backend): accept cursor runtime events and build spans"`。
 

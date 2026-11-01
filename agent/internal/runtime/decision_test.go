@@ -70,6 +70,33 @@ func TestWorkBuddyEmissionStatusNeverEnforced(t *testing.T) {
 	}
 }
 
+func TestDecisionLabelsForCursor(t *testing.T) {
+	// Cursor 同样不回执 hook 决策是否生效，只能表达“已写出”；不得使用 enforced。
+	cases := []struct {
+		name       string
+		d          Decision
+		wantAction string
+		wantStatus string
+	}{
+		{"deny", Decision{Action: ActionDeny}, "denied", "emitted_deny"},
+		{"redact", Decision{Action: ActionRedact}, "redacted", "emitted_redact"},
+		{"would block", Decision{WouldAction: ActionDeny}, "would_block", "not_applied"},
+		{"would redact", Decision{WouldAction: ActionRedact}, "would_redact", "not_applied"},
+		{"无动作", Decision{}, "detected", "not_applied"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			action, status := DecisionLabelsFor("cursor", tc.d)
+			if action != tc.wantAction || status != tc.wantStatus {
+				t.Fatalf("得到 (%q, %q)，期望 (%q, %q)", action, status, tc.wantAction, tc.wantStatus)
+			}
+			if status == "enforced" {
+				t.Fatal("Cursor 不得声称 enforced")
+			}
+		})
+	}
+}
+
 func TestDecisionLabelsForUnknownProductDoesNotClaimEnforcement(t *testing.T) {
 	for _, d := range []Decision{{Action: ActionDeny}, {Action: ActionRedact}} {
 		action, status := DecisionLabelsFor("unknown-product", d)

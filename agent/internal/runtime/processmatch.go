@@ -33,6 +33,19 @@ func ProcessMatcherFor(product string) func(platform.Process) bool {
 	case ProductQoder, ProductQoderCN:
 		// 覆盖 qoder/qodercli/qodercn/qoderclicn 四个二进制名。
 		token = "qoder"
+	case ProductCursor:
+		// Cursor 的客户端进程名跨平台不同：macOS/Windows 为 Cursor(.exe) 或
+		// Cursor Helper，Linux 启动器为小写 cursor；cursor-agent 为 CLI。
+		return func(p platform.Process) bool {
+			base := ProcessBasename(p)
+			if base == "" {
+				return false
+			}
+			lower := strings.ToLower(base)
+			return strings.EqualFold(base, "cursor") ||
+				strings.Contains(base, "Cursor") ||
+				strings.Contains(lower, "cursor-agent")
+		}
 	default:
 		return func(platform.Process) bool { return false }
 	}

@@ -2856,6 +2856,13 @@ components:
           type: string
           enum: [draft, validated, observe_published, block_published, superseded, rolled_back]
         current_revision: { type: integer }
+        scope:
+          type: object
+          description: "Optional product scope; empty means all products."
+          properties:
+            products:
+              type: array
+              items: { type: string }
         detectors:
           type: array
           items: { $ref: '#/components/schemas/DlpDetector' }
@@ -2868,6 +2875,13 @@ components:
       required: [mode, detectors, rules]
       properties:
         mode: { $ref: '#/components/schemas/PolicyMode' }
+        scope:
+          type: object
+          description: "Optional product scope. Redact on a product-specific rewrite control point (for example Cursor preToolUse) requires products to list that product."
+          properties:
+            products:
+              type: array
+              items: { type: string }
         detectors:
           type: array
           items: { $ref: '#/components/schemas/DlpDetector' }
