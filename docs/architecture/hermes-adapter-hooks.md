@@ -210,6 +210,7 @@ Hermes 规范形态：
 - `message` 必须非空；策略原因为空时使用固定文案，不得输出空 message。
 - Hermes 同时接受 Claude/Cursor 兼容形态 `{"decision":"block","reason":"..."}`，但 Axivow 只输出上面的 Hermes 规范形态，避免双写歧义。
 - 只对 `pre_tool_call` 输出 block；其余事件即使策略为 deny 也不输出阻断 JSON（仅记录 `would_block`/`detected`）。
+- 策略作用域：`pre_tool_call` 只由 Hermes 声明，属于产品专属同步点；deny/redact 策略必须显式写 `scope.products: ["hermes"]`。未限定 `scope.products` 的策略只适用于被至少两个产品共同声明且全部验证为同步/可改写的事件，因此 Hermes 专属事件不能用无 scope 策略；`post_tool_call` 等只 Observe 事件在任何 scope 下都不得 deny。
 
 ### 5.2 modify
 
