@@ -52,6 +52,10 @@ func TestSettingsRecordsPermissionsAndHooks(t *testing.T) {
 	if settings.Metadata["sandbox_enabled"] != true {
 		t.Fatalf("sandbox_enabled = %+v", settings.Metadata["sandbox_enabled"])
 	}
+	// Settings 是配置证据，不是安装表面；前端只应把 .app 算作安装位置。
+	if settings.Metadata["install_evidence"] != false {
+		t.Fatalf("Settings 不得作为安装表面: %+v", settings.Metadata)
+	}
 	if settings.Metadata["disable_all_hooks"] != true {
 		t.Fatalf("disable_all_hooks = %+v", settings.Metadata["disable_all_hooks"])
 	}

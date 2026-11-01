@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"testing"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
@@ -443,13 +444,190 @@ func TestEndpointProductsAggregate(t *testing.T) {
 	if len(products) != 2 {
 		t.Fatalf("products = %+v，期望两个产品（无产品标记项被排除）", products)
 	}
+	// 这些 fixture 都是 skill 资产；它们 metadata 里的 product_version 不能
+	// 冒充产品版本，产品版本只来自 agent 安装观测。
 	want := map[string]inventory.EndpointProduct{
-		"claude-code": {AgentProduct: "claude-code", ProductVersion: "2.1.0", AdapterVersion: "1.2.0", AssetCount: 1, CoverageCount: 1},
-		"codex":       {AgentProduct: "codex", ProductVersion: "0.9.0", AdapterVersion: "0.3.0", AssetCount: 1, CoverageCount: 0},
+		"claude-code": {AgentProduct: "claude-code", AssetCount: 1, CoverageCount: 1},
+		"codex":       {AgentProduct: "codex", AssetCount: 1, CoverageCount: 0},
 	}
 	for _, p := range products {
 		if p != want[p.AgentProduct] {
 			t.Fatalf("product = %+v，期望 %+v", p, want[p.AgentProduct])
 		}
+	}
+}
+
+// seedObservation 走正常 upsert 写入一条观测，然后改写 last_seen_at，让按
+// 最近观测选取产品版本的断言不依赖测试执行时序。
+func seedObservation(t *testing.T, store *Store, ctx context.Context, orgID string, asset inventory.Asset, version inventory.AssetVersion, obs inventory.EndpointAssetObservation, lastSeen time.Time) {
+	t.Helper()
+	if err := store.UpsertAssetObservation(ctx, orgID, asset, version, obs); err != nil {
+		t.Fatalf("UpsertAssetObservation(%s/%s): %v", obs.AgentProduct, obs.SourceKey, err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+UPDATE endpoint_asset_observations SET last_seen_at = $1
+WHERE endpoint_id = $2 AND agent_product = $3 AND source_scope = $4 AND source_key = $5`,
+		lastSeen, obs.EndpointID, obs.AgentProduct, obs.SourceScope, obs.SourceKey); err != nil {
+		t.Fatalf("设置 last_seen_at(%s/%s): %v", obs.AgentProduct, obs.SourceKey, err)
+	}
+}
+
+func newAssetTestEndpoint(t *testing.T, store *Store, ctx context.Context, orgID, hostname string) string {
+	t.Helper()
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: hostname, OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	return endpoint.ID
+}
+
+// TestEndpointProductsUsesLatestAgentObservationVersion 证明产品版本按
+// last_seen_at 取最新 agent 安装观测，而不是按字符串 MAX 聚合并把 1.9.0
+// 误判为比 1.10.0 新。
+func TestEndpointProductsUsesLatestAgentObservationVersion(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+	endpointID := newAssetTestEndpoint(t, store, ctx, orgID, "agent-version-host")
+
+	now := time.Now().UTC()
+	seedObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000040", AssetType: inventory.AssetTypeAgent, Name: "Claude Code", AgentProduct: "claude-code", Observed: true},
+		inventory.AssetVersion{Version: "1.9.0", ContentHash: "hash-old", ContentState: "not_applicable"},
+		inventory.EndpointAssetObservation{
+			EndpointID: endpointID, AgentProduct: "claude-code",
+			SourceScope: "installations", SourceKey: "install-old", PermissionState: "observed",
+			Metadata: map[string]any{"product_version": "1.9.0", "adapter_version": "0.8.0"},
+		}, now.Add(-48*time.Hour))
+	seedObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000041", AssetType: inventory.AssetTypeAgent, Name: "Claude Code", AgentProduct: "claude-code", Observed: true},
+		inventory.AssetVersion{Version: "1.10.0", ContentHash: "hash-new", ContentState: "not_applicable"},
+		inventory.EndpointAssetObservation{
+			EndpointID: endpointID, AgentProduct: "claude-code",
+			SourceScope: "installations", SourceKey: "install-new", PermissionState: "observed",
+			Metadata: map[string]any{"product_version": "1.10.0", "adapter_version": "0.9.0"},
+		}, now)
+
+	products, err := store.EndpointProducts(ctx, orgID, endpointID)
+	if err != nil {
+		t.Fatalf("EndpointProducts: %v", err)
+	}
+	if len(products) != 1 {
+		t.Fatalf("products = %+v，期望 1 个产品", products)
+	}
+	got := products[0]
+	want := inventory.EndpointProduct{
+		AgentProduct: "claude-code", ProductVersion: "1.10.0", AdapterVersion: "0.9.0",
+		AssetCount: 2, CoverageCount: 0,
+	}
+	if got != want {
+		t.Fatalf("product = %+v，期望 %+v", got, want)
+	}
+}
+
+// TestEndpointProductsIgnoresRemovedAndNonAgentVersions 证明 removed 观测、
+// 不可读观测和非 agent 资产上的版本都不会成为产品版本——即使它们的
+// last_seen_at 更晚、版本号字符串更大。
+func TestEndpointProductsIgnoresRemovedAndNonAgentVersions(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+	endpointID := newAssetTestEndpoint(t, store, ctx, orgID, "agent-version-filter-host")
+
+	now := time.Now().UTC()
+	// 当前仍有效的 agent 安装观测。
+	seedObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000042", AssetType: inventory.AssetTypeAgent, Name: "Claude Code", AgentProduct: "claude-code", Observed: true},
+		inventory.AssetVersion{Version: "1.10.0", ContentHash: "hash-live", ContentState: "not_applicable"},
+		inventory.EndpointAssetObservation{
+			EndpointID: endpointID, AgentProduct: "claude-code",
+			SourceScope: "installations", SourceKey: "install-live", PermissionState: "observed",
+			Metadata: map[string]any{"product_version": "1.10.0", "adapter_version": "0.9.0"},
+		}, now.Add(-time.Hour))
+	// 已消失（tombstone）的旧安装，版本号更大且 last_seen_at 更晚。
+	seedObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000043", AssetType: inventory.AssetTypeAgent, Name: "Claude Code", AgentProduct: "claude-code", Observed: true},
+		inventory.AssetVersion{Version: "9.9.9", ContentHash: "hash-removed", ContentState: "not_applicable"},
+		inventory.EndpointAssetObservation{
+			EndpointID: endpointID, AgentProduct: "claude-code",
+			SourceScope: "installations", SourceKey: "install-removed", PermissionState: "observed",
+			Metadata: map[string]any{"product_version": "9.9.9", "adapter_version": "9.9.9"},
+		}, now.Add(2*time.Hour))
+	// 不可读的 agent 安装：存在但不是成功识别。
+	seedObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000044", AssetType: inventory.AssetTypeAgent, Name: "Claude Code", AgentProduct: "claude-code", Observed: true},
+		inventory.AssetVersion{Version: "8.8.8", ContentHash: "hash-denied", ContentState: "not_applicable"},
+		inventory.EndpointAssetObservation{
+			EndpointID: endpointID, AgentProduct: "claude-code",
+			SourceScope: "install-denied", SourceKey: "install-denied", PermissionState: "permission_denied",
+			Metadata: map[string]any{"product_version": "8.8.8", "adapter_version": "8.8.8"},
+		}, now.Add(3*time.Hour))
+	// 非 agent 资产也携带快照级版本字段，但不得参与产品版本。
+	seedObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000045", AssetType: inventory.AssetTypeSkill, Name: "skill-with-version", AgentProduct: "claude-code", Observed: true},
+		inventory.AssetVersion{Version: "1.0.0", ContentHash: "hash-skill", ContentState: "pending_upload"},
+		inventory.EndpointAssetObservation{
+			EndpointID: endpointID, AgentProduct: "claude-code",
+			SourceScope: "user-settings", SourceKey: "skill-with-version", PermissionState: "observed",
+			Metadata: map[string]any{"product_version": "7.7.7", "adapter_version": "7.7.7"},
+		}, now.Add(4*time.Hour))
+
+	// 完整快照只看到 install-live，其余 installations scope 内的 agent 观测
+	// 被标记 removed。
+	if err := store.TombstoneAbsentObservations(ctx, orgID, endpointID, "claude-code", "installations", []string{"install-live"}); err != nil {
+		t.Fatalf("TombstoneAbsentObservations: %v", err)
+	}
+
+	products, err := store.EndpointProducts(ctx, orgID, endpointID)
+	if err != nil {
+		t.Fatalf("EndpointProducts: %v", err)
+	}
+	if len(products) != 1 {
+		t.Fatalf("products = %+v，期望 1 个产品", products)
+	}
+	got := products[0]
+	want := inventory.EndpointProduct{
+		AgentProduct: "claude-code", ProductVersion: "1.10.0", AdapterVersion: "0.9.0",
+		// 有效识别：install-live + skill；覆盖缺口：不可读的 install-denied。
+		AssetCount: 2, CoverageCount: 1,
+	}
+	if got != want {
+		t.Fatalf("product = %+v，期望 %+v", got, want)
+	}
+}
+
+// TestEndpointProductsVersionEmptyWithoutAgentObservation 证明没有合格 agent
+// 安装观测时返回空串，而不是回退到组件行上的版本字段。
+func TestEndpointProductsVersionEmptyWithoutAgentObservation(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+	endpointID := newAssetTestEndpoint(t, store, ctx, orgID, "agent-version-empty-host")
+
+	seedObservation(t, store, ctx, orgID,
+		inventory.Asset{ID: "00000000-0000-4000-8000-000000000046", AssetType: inventory.AssetTypeSkill, Name: "skill-only", AgentProduct: "codex", Observed: true},
+		inventory.AssetVersion{Version: "1.0.0", ContentHash: "hash-only-skill", ContentState: "pending_upload"},
+		inventory.EndpointAssetObservation{
+			EndpointID: endpointID, AgentProduct: "codex",
+			SourceScope: "user-settings", SourceKey: "skill-only", PermissionState: "observed",
+			Metadata: map[string]any{"product_version": "0.9.0", "adapter_version": "0.3.0"},
+		}, time.Now().UTC())
+
+	products, err := store.EndpointProducts(ctx, orgID, endpointID)
+	if err != nil {
+		t.Fatalf("EndpointProducts: %v", err)
+	}
+	if len(products) != 1 {
+		t.Fatalf("products = %+v，期望 1 个产品", products)
+	}
+	got := products[0]
+	want := inventory.EndpointProduct{AgentProduct: "codex", AssetCount: 1, CoverageCount: 0}
+	if got != want {
+		t.Fatalf("product = %+v，期望 %+v", got, want)
 	}
 }

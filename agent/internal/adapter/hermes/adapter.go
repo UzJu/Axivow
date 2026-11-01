@@ -87,13 +87,40 @@ func HermesInstanceID(home string) string {
 	return "hermes-" + hex.EncodeToString(sum[:8])
 }
 
-// DetectVersion 在短超时内探测已安装的 Hermes CLI 版本。二进制缺失、执行失败或
-// 输出中没有版本号时返回 ("", reason)，不猜测版本；执行失败时原因包含实际使用
-// 的二进制路径与经过截断/压缩的错误输出，避免把“未安装”与“执行出错”混为一谈。
+// DetectVersion 优先读取本地安装元数据（git describe、install-stamp.json 等），
+// 避免执行会触发网络操作的 `hermes --version`；本地元数据不可用时才在短超时内
+// 执行已解析的二进制。二进制缺失、执行失败或输出中没有版本号时返回
+// ("", reason)，不猜测版本。
 func DetectVersion(home string) (string, string) {
-	path, reason := resolveHermesBinary(home)
+	localVersion, localReason := LocalVersion(home)
+	if localVersion != "" {
+		return localVersion, ""
+	}
+	path, reason := ResolveBinary(home)
 	if path == "" {
+		if localReason != "" {
+			return "", localReason + "；" + reason
+		}
 		return "", reason
+	}
+	version, execReason := DetectVersionAt(path)
+	if version != "" {
+		return version, ""
+	}
+	if localReason != "" && execReason != "" {
+		return "", localReason + "；" + execReason
+	}
+	if execReason != "" {
+		return "", execReason
+	}
+	return "", localReason
+}
+
+// DetectVersionAt 探测一个已解析的 Hermes CLI 路径。发现层已经确定实际安装
+// 路径时使用它，避免再次按 PATH 解析导致证据与真实安装不一致。
+func DetectVersionAt(path string) (string, string) {
+	if strings.TrimSpace(path) == "" {
+		return "", "未提供 Hermes CLI 路径"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
 	defer cancel()
@@ -132,6 +159,12 @@ func versionFailureReason(ctx context.Context, path string, err error, out []byt
 		return prefix
 	}
 	return prefix + "：" + detail
+}
+
+// ResolveBinary 返回一个用户 home 对应的 Hermes CLI 路径；找不到时返回空路径
+// 与原因。发现层用它取得与版本探测一致的安装路径。
+func ResolveBinary(home string) (string, string) {
+	return resolveHermesBinary(home)
 }
 
 // resolveHermesBinary 先查 PATH，再查常见安装位置。以机器服务身份运行（root）

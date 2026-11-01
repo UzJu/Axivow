@@ -52,6 +52,9 @@ func fixtureOptions(t *testing.T, cfg map[string]string) Options {
 			}
 			return []byte(data), nil
 		},
+		packageVersion: func(string, string) (string, string) {
+			return "", "测试未提供 package.json"
+		},
 	}
 }
 
@@ -179,6 +182,126 @@ func TestDiscoverWithoutInstallIsCompleteEmpty(t *testing.T) {
 	}
 	if len(snap.Assets) != 0 {
 		t.Fatalf("未安装不应有资产，得到 %v", assetKeys(snap))
+	}
+}
+
+// TestDiscoverReadsPackageVersionWithoutExecuting 模拟实机根因：CLI 是指向包内
+// 的 Node 脚本，PATH 无 node；版本应来自 package.json，且不得执行该脚本。
+func TestDiscoverReadsPackageVersionWithoutExecuting(t *testing.T) {
+	home := t.TempDir()
+	pkgDir := filepath.Join(home, ".local", "lib", "node_modules", "openclaw")
+	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "package.json"),
+		[]byte(`{"name":"openclaw","version":"2026.10.9"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(pkgDir, "openclaw.mjs")
+	if err := os.WriteFile(exe, []byte("#!/usr/bin/env node\nprocess.exit(1)\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := Options{
+		Home: home,
+		LookPath: func(string) (string, error) {
+			return exe, nil
+		},
+		RunVersion: func(context.Context, string) ([]byte, error) {
+			t.Fatal("package.json 可读时不应执行 Node CLI")
+			return nil, nil
+		},
+		ReadConfig: func(context.Context, string, string, string) ([]byte, error) {
+			return nil, errPathAbsent
+		},
+	}
+	snap := Discover(context.Background(), opts)
+	if !snap.Complete {
+		t.Fatalf("包元数据提供版本时应完整: %+v", snap)
+	}
+	install := assetByKey(snap, "openclaw:install:cli")
+	if install == nil {
+		t.Fatal("缺少安装资产")
+	}
+	if install.ProductVersion != "2026.10.9" {
+		t.Fatalf("ProductVersion = %q，期望 package.json 的 2026.10.9", install.ProductVersion)
+	}
+	if _, ok := install.Metadata["version_error"]; ok {
+		t.Fatalf("成功时不应有 version_error: %+v", install.Metadata)
+	}
+}
+
+// TestDiscoverVersionFailureRecordsVersionError 验证版本为空时安装资产仍保留，
+// 且 metadata.version_error 给出明确原因。
+func TestDiscoverVersionFailureRecordsVersionError(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(context.Context, string) ([]byte, error)
+	}{
+		{
+			name: "执行失败",
+			run: func(context.Context, string) ([]byte, error) {
+				return nil, errors.New("openclaw not executable")
+			},
+		},
+		{
+			name: "输出中没有版本号",
+			run: func(context.Context, string) ([]byte, error) {
+				return []byte("openclaw dev build"), nil
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := Options{
+				Home: t.TempDir(),
+				LookPath: func(string) (string, error) {
+					return "/fake/bin/openclaw", nil
+				},
+				RunVersion: tc.run,
+				ReadConfig: func(context.Context, string, string, string) ([]byte, error) {
+					return nil, errPathAbsent
+				},
+				packageVersion: func(string, string) (string, string) {
+					return "", "测试未提供 package.json"
+				},
+			}
+			snap := Discover(context.Background(), opts)
+			if snap.Complete {
+				t.Fatal("版本探测失败必须使来源不完整")
+			}
+			install := assetByKey(snap, "openclaw:install:cli")
+			if install == nil {
+				t.Fatal("版本探测失败仍必须保留安装资产")
+			}
+			if install.ProductVersion != "" {
+				t.Fatalf("失败时不得猜测版本: %q", install.ProductVersion)
+			}
+			reason, _ := install.Metadata["version_error"].(string)
+			if reason == "" {
+				t.Fatalf("version_error 不能为空: %+v", install.Metadata)
+			}
+		})
+	}
+}
+
+// TestDiscoverRuntimeAgentsAreNotInstallEvidence 验证 openclaw:agent:<id> 是运行
+// 实例而不是安装点，只有 CLI 资产构成安装表面。
+func TestDiscoverRuntimeAgentsAreNotInstallEvidence(t *testing.T) {
+	snap := Discover(context.Background(), fixtureOptions(t, nil))
+	main := assetByKey(snap, "openclaw:agent:main")
+	if main == nil {
+		t.Fatal("缺少默认 main agent")
+	}
+	if main.Metadata["install_evidence"] != false {
+		t.Fatalf("运行实例不得作为安装表面: %+v", main.Metadata)
+	}
+	install := assetByKey(snap, "openclaw:install:cli")
+	if install == nil {
+		t.Fatal("缺少 CLI 安装资产")
+	}
+	if install.Metadata["install_evidence"] == false {
+		t.Fatalf("CLI 资产应作为安装表面: %+v", install.Metadata)
 	}
 }
 

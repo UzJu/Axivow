@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	qoderadapter "github.com/UzJu/Axivow/agent/internal/adapter/qoder"
+	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
 func writeFile(t *testing.T, path, body string) {
@@ -114,6 +117,127 @@ func TestDiscoverMalformedSettingsIncomplete(t *testing.T) {
 	if snapshot.Complete {
 		t.Fatal("损坏配置应使快照不完整")
 	}
+}
+
+// TestDiscoverInstallUsesResolvedPath 验证版本探测使用先解析到的 CLI 路径：
+// PATH 找不到时从注入的解析结果取得路径，并真实执行该二进制。
+func TestDiscoverInstallUsesResolvedPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不支持 /bin/sh 测试脚本")
+	}
+	home := t.TempDir()
+	path := filepath.Join(home, "vendor", "bin", "qoder")
+	writeFile(t, path, "#!/bin/sh\necho \"Qoder 1.2.9\"\n")
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatalf("设置可执行权限: %v", err)
+	}
+
+	snapshot := Discover(context.Background(), Options{
+		Home:    home,
+		Variant: qoderadapter.International,
+		lookPath: func(name string) (string, error) {
+			if name == "qoder" {
+				return path, nil
+			}
+			return "", exec.ErrNotFound
+		},
+		packageVersion: func(string) (string, string) {
+			return "", "测试未提供 package.json"
+		},
+	})
+	if !snapshot.Complete {
+		t.Fatalf("已解析路径探测成功应 complete: %+v", snapshot)
+	}
+	install := findAssetBySourceKey(t, snapshot, "qoder:install:cli")
+	if install.SourcePath != path {
+		t.Fatalf("安装路径 = %q，期望 %q", install.SourcePath, path)
+	}
+	if install.ProductVersion != "1.2.9" {
+		t.Fatalf("版本 = %q，期望从已解析路径取得 1.2.9", install.ProductVersion)
+	}
+	if install.Metadata["install_path"] != path || install.Metadata["surface"] != "cli" {
+		t.Fatalf("安装元数据 = %+v", install.Metadata)
+	}
+}
+
+// TestDiscoverReadsPackageVersionWithoutExecuting 模拟实机根因：qodercli 是
+// Node bundle，PATH 无 node；版本应来自包内 package.json，不执行 CLI。
+func TestDiscoverReadsPackageVersionWithoutExecuting(t *testing.T) {
+	home := t.TempDir()
+	pkgDir := filepath.Join(home, ".local", "lib", "node_modules", "@qoder-ai", "qodercli")
+	bundle := filepath.Join(pkgDir, "bundle", "qodercli.js")
+	writeFile(t, filepath.Join(pkgDir, "package.json"),
+		`{"name":"@qoder-ai/qodercli","version":"1.1.81"}`)
+	writeFile(t, bundle, "#!/usr/bin/env node\nprocess.exit(1)\n")
+	if err := os.Chmod(bundle, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot := Discover(context.Background(), Options{
+		Home:    home,
+		Variant: qoderadapter.International,
+		lookPath: func(name string) (string, error) {
+			if name == "qodercli" {
+				return bundle, nil
+			}
+			return "", exec.ErrNotFound
+		},
+		detectVersion: func(string) (string, string) {
+			t.Fatal("package.json 可读时不应执行 Node CLI")
+			return "", ""
+		},
+	})
+	if !snapshot.Complete {
+		t.Fatalf("包元数据提供版本时应 complete: %+v", snapshot)
+	}
+	install := findAssetBySourceKey(t, snapshot, "qoder:install:cli")
+	if install.ProductVersion != "1.1.81" {
+		t.Fatalf("版本 = %q，期望 package.json 的 1.1.81", install.ProductVersion)
+	}
+}
+
+// TestDiscoverResolvesDispatcherToPackage 覆盖 ~/.qoder/entry/qoder 只是
+// dispatcher 的实机布局：按变体包名找到 @qoder-ai/qodercli/package.json。
+func TestDiscoverResolvesDispatcherToPackage(t *testing.T) {
+	home := t.TempDir()
+	pkgDir := filepath.Join(home, ".local", "lib", "node_modules", "@qoder-ai", "qodercli")
+	writeFile(t, filepath.Join(pkgDir, "package.json"),
+		`{"name":"@qoder-ai/qodercli","version":"1.1.81"}`)
+	dispatcher := filepath.Join(home, ".qoder", "entry", "qoder")
+	writeFile(t, dispatcher, "#!/usr/bin/env bash\nexit 127\n")
+	if err := os.Chmod(dispatcher, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot := Discover(context.Background(), Options{
+		Home:    home,
+		Variant: qoderadapter.International,
+		lookPath: func(string) (string, error) {
+			return dispatcher, nil
+		},
+		detectVersion: func(string) (string, string) {
+			t.Fatal("dispatcher 不应被执行")
+			return "", ""
+		},
+	})
+	if !snapshot.Complete {
+		t.Fatalf("dispatcher 触发的包元数据解析应 complete: %+v", snapshot)
+	}
+	install := findAssetBySourceKey(t, snapshot, "qoder:install:cli")
+	if install.ProductVersion != "1.1.81" {
+		t.Fatalf("版本 = %q，期望从 qodercli 包取得 1.1.81", install.ProductVersion)
+	}
+}
+
+func findAssetBySourceKey(t *testing.T, snapshot inventory.Snapshot, key string) inventory.Asset {
+	t.Helper()
+	for _, asset := range snapshot.Assets {
+		if asset.SourceKey == key {
+			return asset
+		}
+	}
+	t.Fatalf("未找到 source_key=%q，现有资产: %+v", key, snapshot.Assets)
+	return inventory.Asset{}
 }
 
 func fmtMetadata(meta map[string]any) string {

@@ -71,8 +71,10 @@ func New(logger *slog.Logger, version string, cfg config.Config, configPath stri
 	}
 	registry := integration.DefaultAdapters()
 	// 守护进程也可能触发安装/清理，必须使用 YAML 中的产品集成参数，而不是
-	// adapter 默认值。
+	// adapter 默认值。发现同样要使用 YAML 指定的二进制与配置目录覆盖值。
 	integration.ConfigureCursor(registry, cursorSettings(cfg))
+	integration.ConfigureKiloCode(registry, cfg.Integrations.Kilocode.BinaryPath)
+	integration.ConfigureQoder(registry, cfg.Integrations.Qoder.ConfigDir, cfg.Integrations.QoderCN.ConfigDir)
 	return &App{
 		logger:      logger,
 		version:     version,

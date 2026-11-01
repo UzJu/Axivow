@@ -1,0 +1,105 @@
+// Package packagejson 从本地 Node 包元数据读取产品版本。Agent 守护进程的 PATH
+// 往往缺少 node，直接执行 Node CLI 的 --version 会失败；安装目录中的
+// package.json 是同一安装的本地事实，可在不执行、不联网的前提下提供版本。
+package packagejson
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type manifest struct {
+	Version string `json:"version"`
+}
+
+// VersionFromBinary 返回与一个已解析 CLI 路径关联的最近 package.json 版本。
+// 路径先做符号链接解析（例如 ~/.local/bin/kilo -> @kilocode/cli/bin/kilo），
+// 再从该文件目录逐级向上查找最近的 package.json。找到但无法解析时返回原因，
+// 不再继续向上，避免误读无关父目录的清单。函数不执行任何进程。
+func VersionFromBinary(binaryPath string) (version, manifestPath, reason string) {
+	path := strings.TrimSpace(binaryPath)
+	if path == "" {
+		return "", "", "未提供 CLI 路径"
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != "" {
+		path = resolved
+	}
+	dir := path
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		dir = filepath.Dir(path)
+	}
+	start := dir
+	for {
+		candidate := filepath.Join(dir, "package.json")
+		if _, err := os.Stat(candidate); err == nil {
+			return manifestVersion(candidate)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", "", "未在 " + start + " 及其上级目录找到 package.json"
+}
+
+// VersionFromNodeModules 在常见的全局 node_modules 根目录中按包名查找版本。
+// 用于 CLI 入口只是 dispatcher（例如 ~/.qoder/entry/qoder）或二进制不是符号链接
+// 的情况；找不到时返回原因。
+func VersionFromNodeModules(home string, packageNames ...string) (version, manifestPath, reason string) {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	roots := []string{
+		filepath.Join(home, ".local", "lib", "node_modules"),
+		filepath.Join(home, ".npm-global", "lib", "node_modules"),
+		"/opt/homebrew/lib/node_modules",
+		"/usr/local/lib/node_modules",
+		"/usr/lib/node_modules",
+	}
+	var reasons []string
+	for _, root := range roots {
+		for _, name := range packageNames {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			candidate := filepath.Join(root, filepath.FromSlash(name), "package.json")
+			if _, err := os.Stat(candidate); err != nil {
+				if !os.IsNotExist(err) {
+					reasons = append(reasons, "无法读取 "+candidate)
+				}
+				continue
+			}
+			v, path, why := manifestVersion(candidate)
+			if v != "" {
+				return v, path, ""
+			}
+			if why != "" {
+				reasons = append(reasons, why)
+			}
+		}
+	}
+	if len(reasons) > 0 {
+		return "", "", strings.Join(reasons, "；")
+	}
+	return "", "", "未在常见 node_modules 目录发现包 " + strings.Join(packageNames, ", ")
+}
+
+// manifestVersion 读取一个 package.json 的 version 字段。
+func manifestVersion(path string) (version, manifestPath, reason string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", path, "无法读取 " + path
+	}
+	var m manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return "", path, "无法解析 " + path
+	}
+	if v := strings.TrimSpace(m.Version); v != "" {
+		return v, path, ""
+	}
+	return "", path, path + " 缺少 version"
+}

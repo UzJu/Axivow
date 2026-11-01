@@ -22,10 +22,35 @@ import (
 // home is integrated independently by the caller.
 type Qoder struct {
 	Variant qoderadapter.Variant
+	// configDir 是 integrations.qoder(.qoder_cn).config_dir 的覆盖值。
+	configDir string
 }
 
 func NewQoder() *Qoder   { return &Qoder{Variant: qoderadapter.International} }
 func NewQoderCN() *Qoder { return &Qoder{Variant: qoderadapter.CN} }
+
+// Configure applies the deployment's config_dir override for discovery.
+func (q *Qoder) Configure(configDir string) {
+	q.configDir = strings.TrimSpace(configDir)
+}
+
+// ConfigureQoder applies integrations.qoder and integrations.qoder_cn config_dir
+// overrides to the registered adapters. Missing adapters are a no-op.
+func ConfigureQoder(registry *Registry, qoderConfigDir, qoderCNConfigDir string) {
+	if registry == nil {
+		return
+	}
+	if a, ok := registry.Get("qoder"); ok {
+		if q, ok := a.(*Qoder); ok {
+			q.Configure(qoderConfigDir)
+		}
+	}
+	if a, ok := registry.Get("qoder-cn"); ok {
+		if q, ok := a.(*Qoder); ok {
+			q.Configure(qoderCNConfigDir)
+		}
+	}
+}
 
 func (q *Qoder) Descriptor() adapter.Descriptor { return qoderadapter.New(q.Variant).Descriptor() }
 
@@ -39,6 +64,7 @@ func (q *Qoder) Discover(ctx context.Context, home string, workspaces []string) 
 	return qoderdiscovery.Discover(ctx, qoderdiscovery.Options{
 		Home:       home,
 		Variant:    q.Variant,
+		ConfigDir:  q.configDir,
 		Workspaces: workspaces,
 	})
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	adapterkilocode "github.com/UzJu/Axivow/agent/internal/adapter/kilocode"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -366,6 +367,127 @@ func TestScanFindsInstallFromUserLocalBin(t *testing.T) {
 	}
 	if install.ProductVersion != "7.8.18" {
 		t.Fatalf("版本 = %q，期望 7.8.18", install.ProductVersion)
+	}
+}
+
+func TestScanUsesResolvedCandidatePathForVersionProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不支持 /bin/sh 测试脚本")
+	}
+	home := t.TempDir()
+	path := filepath.Join(home, ".local", "bin", "kilo")
+	writeTestFile(t, path, "#!/bin/sh\necho \"kilo 7.8.18\"\n")
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatalf("设置可执行权限: %v", err)
+	}
+
+	// PATH 找不到，但候选目录解析到二进制：版本必须来自该已解析路径，而不是
+	// 退回 PATH 查找。
+	snapshot := scan(home, nil, prober{
+		lookPath:          func(string) (string, error) { return "", exec.ErrNotFound },
+		detectVersion:     adapterkilocode.DetectVersionAt,
+		globalConfigDir:   testGlobalConfigDir,
+		installCandidates: func(string) []string { return []string{path} },
+	})
+	if !snapshot.Complete {
+		t.Fatalf("已解析路径探测成功应 complete：%v", assetKeys(snapshot))
+	}
+	install := findAssetByKey(t, snapshot, "kilocode:install:cli")
+	if install.SourcePath != path {
+		t.Fatalf("安装路径 = %q，期望 %q", install.SourcePath, path)
+	}
+	if install.ProductVersion != "7.8.18" {
+		t.Fatalf("版本 = %q，期望 7.8.18", install.ProductVersion)
+	}
+	if install.Metadata["install_path"] != path || install.Metadata["surface"] != "cli" {
+		t.Fatalf("安装元数据 = %+v", install.Metadata)
+	}
+}
+
+func TestScanWithOptionsUsesConfiguredBinaryPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不支持 /bin/sh 测试脚本")
+	}
+	home := t.TempDir()
+	path := filepath.Join(home, "vendor", "bin", "kilo")
+	writeTestFile(t, path, "#!/bin/sh\necho \"kilo 7.9.1\"\n")
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatalf("设置可执行权限: %v", err)
+	}
+	// 同时提供包元数据，使测试不依赖宿主机是否全局安装 @kilocode/cli。
+	writeTestFile(t, filepath.Join(home, "vendor", "package.json"),
+		`{"name":"vendor-cli","version":"7.9.1"}`)
+
+	// integrations.kilocode.binary_path 不在 PATH、也不在默认候选目录中。
+	snapshot := ScanWithOptions(Options{Home: home, BinaryPath: path})
+	if !snapshot.Complete {
+		t.Fatalf("配置路径探测成功应 complete：%v", assetKeys(snapshot))
+	}
+	install := findAssetByKey(t, snapshot, "kilocode:install:cli")
+	if install.SourcePath != path || install.ProductVersion != "7.9.1" {
+		t.Fatalf("安装证据 = %+v", install)
+	}
+}
+
+// TestScanReadsPackageVersionWhenNodeCLIUnavailable 模拟实机根因：CLI 是 Node
+// 脚本、守护进程 PATH 无 node，但安装目录的 package.json 可读。版本必须来自包
+// 元数据，且不得执行 Node CLI。
+func TestScanReadsPackageVersionWhenNodeCLIUnavailable(t *testing.T) {
+	home := t.TempDir()
+	pkgDir := filepath.Join(home, ".local", "lib", "node_modules", "@kilocode", "cli")
+	writeTestFile(t, filepath.Join(pkgDir, "package.json"),
+		`{"name":"@kilocode/cli","version":"7.8.18"}`)
+	binary := filepath.Join(pkgDir, "bin", "kilo")
+	writeTestFile(t, binary, "#!/usr/bin/env node\nprocess.exit(1)\n")
+	if err := os.Chmod(binary, 0o755); err != nil {
+		t.Fatalf("设置可执行权限: %v", err)
+	}
+
+	snapshot := scan(home, nil, prober{
+		lookPath:          func(string) (string, error) { return "", exec.ErrNotFound },
+		detectVersion:     func(string) (string, string) { t.Fatal("package.json 可读时不应执行 Node CLI"); return "", "" },
+		packageVersion:    installPackageVersion,
+		globalConfigDir:   testGlobalConfigDir,
+		installCandidates: func(string) []string { return []string{binary} },
+	})
+	if !snapshot.Complete {
+		t.Fatalf("包元数据提供版本时应 complete：%v", assetKeys(snapshot))
+	}
+	install := findAssetByKey(t, snapshot, "kilocode:install:cli")
+	if install.ProductVersion != "7.8.18" {
+		t.Fatalf("版本 = %q，期望来自 package.json 的 7.8.18", install.ProductVersion)
+	}
+	if install.Metadata["version_error"] != nil {
+		t.Fatalf("不应有 version_error: %+v", install.Metadata)
+	}
+}
+
+// TestInstallPackageVersionResolvesSymlink 覆盖实机的符号链接入口：
+// ~/.local/bin/kilo -> @kilocode/cli/bin/kilo。
+func TestInstallPackageVersionResolvesSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 创建符号链接需要额外权限")
+	}
+	home := t.TempDir()
+	pkgDir := filepath.Join(home, ".local", "lib", "node_modules", "@kilocode", "cli")
+	writeTestFile(t, filepath.Join(pkgDir, "package.json"),
+		`{"name":"@kilocode/cli","version":"7.8.18"}`)
+	binary := filepath.Join(pkgDir, "bin", "kilo")
+	writeTestFile(t, binary, "#!/usr/bin/env node\nprocess.exit(1)\n")
+	if err := os.Chmod(binary, 0o755); err != nil {
+		t.Fatalf("设置可执行权限: %v", err)
+	}
+	link := filepath.Join(home, ".local", "bin", "kilo")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(binary, link); err != nil {
+		t.Skipf("无法创建符号链接: %v", err)
+	}
+
+	version, reason := installPackageVersion(home, link)
+	if version != "7.8.18" {
+		t.Fatalf("符号链接入口版本 = %q（%s），期望 7.8.18", version, reason)
 	}
 }
 

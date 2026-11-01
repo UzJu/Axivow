@@ -219,21 +219,63 @@ ORDER BY a.asset_type, a.name, o.source_scope, o.source_key`, args...)
 // EndpointProducts aggregates each AI product's identified assets and coverage
 // gaps for one endpoint. Observations without an agent_product are excluded
 // because their ownership is unknown, not because they are safe.
+//
+// The reported product/adapter version comes only from the endpoint's own agent
+// installation observation: asset_type = 'agent', still observed and readable,
+// and the row with the most recent last_seen_at that carries a non-empty value.
+// Every snapshot item carries the product/adapter version in its metadata, so
+// aggregating across all asset types by string comparison would let stale
+// copies (1.9.0 > 1.10.0), tombstones or component rows win over the live
+// installation.
 func (s *Store) EndpointProducts(ctx context.Context, orgID, endpointID string) ([]inventory.EndpointProduct, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT agent_product,
-       COALESCE(MAX(metadata->>'product_version'), ''),
-       COALESCE(MAX(metadata->>'adapter_version'), ''),
-       COUNT(DISTINCT asset_id) FILTER (
-           WHERE state = 'observed' AND (permission_state = 'observed' OR permission_state = '')
-       ),
-       COUNT(*) FILTER (
-           WHERE state = 'observed' AND permission_state <> 'observed' AND permission_state <> ''
-       )
-FROM endpoint_asset_observations
-WHERE organization_id = $1 AND endpoint_id = $2 AND agent_product <> ''
-GROUP BY agent_product
-ORDER BY agent_product`, orgID, endpointID)
+WITH counted AS (
+    SELECT agent_product,
+           COUNT(DISTINCT asset_id) FILTER (
+               WHERE state = 'observed' AND (permission_state = 'observed' OR permission_state = '')
+           ) AS asset_count,
+           COUNT(*) FILTER (
+               WHERE state = 'observed' AND permission_state <> 'observed' AND permission_state <> ''
+           ) AS coverage_count
+    FROM endpoint_asset_observations
+    WHERE organization_id = $1 AND endpoint_id = $2 AND agent_product <> ''
+    GROUP BY agent_product
+),
+product_versions AS (
+    SELECT DISTINCT ON (o.agent_product)
+           o.agent_product,
+           o.metadata->>'product_version' AS product_version
+    FROM endpoint_asset_observations o
+    JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
+    WHERE o.organization_id = $1 AND o.endpoint_id = $2 AND o.agent_product <> ''
+      AND a.asset_type = 'agent'
+      AND o.state = 'observed'
+      AND (o.permission_state = 'observed' OR o.permission_state = '')
+      AND COALESCE(o.metadata->>'product_version', '') <> ''
+    ORDER BY o.agent_product, o.last_seen_at DESC, o.id DESC
+),
+adapter_versions AS (
+    SELECT DISTINCT ON (o.agent_product)
+           o.agent_product,
+           o.metadata->>'adapter_version' AS adapter_version
+    FROM endpoint_asset_observations o
+    JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
+    WHERE o.organization_id = $1 AND o.endpoint_id = $2 AND o.agent_product <> ''
+      AND a.asset_type = 'agent'
+      AND o.state = 'observed'
+      AND (o.permission_state = 'observed' OR o.permission_state = '')
+      AND COALESCE(o.metadata->>'adapter_version', '') <> ''
+    ORDER BY o.agent_product, o.last_seen_at DESC, o.id DESC
+)
+SELECT c.agent_product,
+       COALESCE(pv.product_version, ''),
+       COALESCE(av.adapter_version, ''),
+       c.asset_count,
+       c.coverage_count
+FROM counted c
+LEFT JOIN product_versions pv ON pv.agent_product = c.agent_product
+LEFT JOIN adapter_versions av ON av.agent_product = c.agent_product
+ORDER BY c.agent_product`, orgID, endpointID)
 	if err != nil {
 		return nil, err
 	}

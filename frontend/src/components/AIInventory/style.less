@@ -56,6 +56,8 @@
 .inventory-summary-metrics {
   display: flex;
   align-items: stretch;
+  flex-wrap: wrap;
+  row-gap: 12px;
   gap: 0;
 }
 .inventory-metric {
@@ -301,6 +303,13 @@ button.inventory-plate:hover .inventory-plate-action > span {
 }
 .inventory-signal.is-gap i {
   background: #b26a00;
+}
+.inventory-signal.is-neutral {
+  color: #5c6672;
+  background: #f3f5f6;
+}
+.inventory-signal.is-neutral i {
+  background: #8a939c;
 }
 
 /* Type badge: icon + tinted pill, same palette as the composition bar. */

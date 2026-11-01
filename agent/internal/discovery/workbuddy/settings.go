@@ -89,6 +89,8 @@ func parseSettings(path, scope string) ([]inventory.Asset, bool) {
 	meta := map[string]any{
 		"kind":             "settings",
 		"content_uploaded": false,
+		// Settings 是配置证据，不是安装表面；只有 .app 才是安装点。
+		"install_evidence": false,
 	}
 
 	if raw, ok := root["permissions"]; ok && !isJSONNull(raw) {
@@ -201,7 +203,11 @@ func brokenSettingsAsset(path, scope string, state inventory.PermissionState, re
 	a.SourcePath = path
 	a.PermissionState = state
 	a.Confidence = 0.5
-	a.Metadata = map[string]any{"kind": "settings", "reason": reason}
+	a.Metadata = map[string]any{
+		"kind":             "settings",
+		"reason":           reason,
+		"install_evidence": false,
+	}
 	return a
 }
 

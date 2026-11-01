@@ -10,9 +10,12 @@ import "github.com/UzJu/Axivow/agent/internal/adapter"
 
 // Variant 描述一个 Qoder CLI 发行变体（国际版或国内版）。
 type Variant struct {
-	ProductID       adapter.ProductID
-	DisplayName     string
-	Commands        []string
+	ProductID   adapter.ProductID
+	DisplayName string
+	Commands    []string
+	// PackageNames 是 CLI 对应的 npm 包名，供发现层在入口只是 dispatcher 时
+	// 读取包内 package.json 的版本。
+	PackageNames    []string
 	ConfigDirName   string
 	ConfigEnv       string
 	HeadlessFastEnv string
@@ -23,6 +26,7 @@ var International = Variant{
 	ProductID:       "qoder",
 	DisplayName:     "Qoder CLI",
 	Commands:        []string{"qoder", "qodercli"},
+	PackageNames:    []string{"@qoder-ai/qodercli"},
 	ConfigDirName:   ".qoder",
 	ConfigEnv:       "QODER_CONFIG_DIR",
 	HeadlessFastEnv: "QODER_HEADLESS_FAST_HOOKS",
@@ -33,6 +37,7 @@ var CN = Variant{
 	ProductID:       "qoder-cn",
 	DisplayName:     "Qoder CLI（国内版）",
 	Commands:        []string{"qodercn", "qoderclicn"},
+	PackageNames:    []string{"@qodercn-ai/qoderclicn"},
 	ConfigDirName:   ".qoder-cn",
 	ConfigEnv:       "QODERCN_CONFIG_DIR",
 	HeadlessFastEnv: "QODERCN_HEADLESS_FAST_HOOKS",

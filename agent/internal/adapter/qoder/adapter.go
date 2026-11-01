@@ -95,8 +95,20 @@ func DetectVersionForHome(home string, v Variant) (string, string) {
 	return versionFromPath(path, reason, v)
 }
 
+// VersionFromPath 探测一个已解析的变体 CLI 路径。发现层已经在候选目录中找到
+// 可执行文件时使用它，避免再次按 PATH/默认目录解析而丢失已解析路径。
+func VersionFromPath(path string, v Variant) (string, string) {
+	if strings.TrimSpace(path) == "" {
+		return "", "未提供 " + v.id() + " CLI 路径"
+	}
+	return versionFromPath(path, "", v)
+}
+
 func versionFromPath(path, reason string, v Variant) (string, string) {
 	if path == "" {
+		if reason == "" {
+			reason = "未提供 " + v.id() + " CLI 路径"
+		}
 		return "", reason
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)

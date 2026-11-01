@@ -33,6 +33,10 @@ func TestInstallDetectsAppAndVersion(t *testing.T) {
 	if asset.Metadata["install_path"] != app {
 		t.Fatalf("install_path = %+v", asset.Metadata["install_path"])
 	}
+	// .app 是唯一安装表面；不得被标记为 install_evidence=false。
+	if asset.Metadata["install_evidence"] == false {
+		t.Fatalf(".app 安装资产必须作为安装表面: %+v", asset.Metadata)
+	}
 }
 
 func TestInstallMissingVersionFileIsComplete(t *testing.T) {
@@ -86,6 +90,10 @@ func TestDataRootEvidence(t *testing.T) {
 	if asset.Metadata["kind"] != "data_root" {
 		t.Fatalf("kind = %+v", asset.Metadata["kind"])
 	}
+	// 数据根只证明使用过 WorkBuddy，不是安装点。
+	if asset.Metadata["install_evidence"] != false {
+		t.Fatalf("数据根不得作为安装表面: %+v", asset.Metadata)
+	}
 }
 
 // TestInstallRecordsConfigDirEnvEvidence 验证配置目录环境变量只作为发现证据：
@@ -114,6 +122,9 @@ func TestInstallRecordsConfigDirEnvEvidence(t *testing.T) {
 	asset := findAsset(t, snap, inventory.AssetAgent, "workbuddy:install:config_dir_env")
 	if asset.Metadata["install_target"] != false {
 		t.Fatalf("install_target = %+v", asset.Metadata["install_target"])
+	}
+	if asset.Metadata["install_evidence"] != false {
+		t.Fatalf("环境变量证据不得作为安装表面: %+v", asset.Metadata)
 	}
 	paths, ok := asset.Metadata["config_dir_env"].(map[string]any)
 	if !ok {

@@ -7,7 +7,6 @@ import {
   LinkOutlined,
   RobotOutlined,
   SearchOutlined,
-  ThunderboltOutlined,
 } from '@ant-design/icons';
 import {
   Alert,
@@ -17,8 +16,10 @@ import {
   Space,
   Table,
   Tabs,
+  Tag,
   Tooltip,
   Typography,
+  theme,
 } from 'antd';
 import { type ReactNode, useState } from 'react';
 import type {
@@ -26,6 +27,11 @@ import type {
   EndpointInventory,
   ProbeEvent,
 } from '@/pages/endpoints/service';
+import {
+  addressClassLabel,
+  addressClassTone,
+  modelAddressStatus,
+} from './address-class';
 import { DiscoveryScopeTable } from './discovery-scopes';
 import { agentIcons } from './icons';
 import type { AgentGroup } from './model';
@@ -39,6 +45,8 @@ import {
   groupAgents,
   groupComponentCount,
   groupCoverageCount,
+  groupInstallationSurfaces,
+  groupVersionError,
   kindNames,
   metadataLabel,
   permissionLabel,
@@ -62,6 +70,26 @@ function productClass(product?: string) {
   return product
     ? `is-${product.replace(/[^a-z0-9-]/gi, '-')}`
     : 'is-unattributed';
+}
+
+/** Address class chip for model endpoints; renders nothing for other assets. */
+export function AddressClassTag({
+  value,
+  title,
+}: {
+  value?: string;
+  title?: string;
+}) {
+  if (!value) return null;
+  return (
+    <Tag
+      color={addressClassTone({ address_class: value })}
+      title={title}
+      style={{ marginInlineEnd: 0 }}
+    >
+      {addressClassLabel(value)}
+    </Tag>
+  );
 }
 
 export function AgentIdentity({
@@ -128,7 +156,7 @@ const typeMeta: Record<
     label: 'Skill',
     color: '#a94f2c',
     bg: '#fbeee8',
-    icon: <ThunderboltOutlined />,
+    icon: <FileTextOutlined />,
   },
   mcp_server: {
     label: 'MCP',
@@ -262,9 +290,12 @@ export function CoveragePill({ count }: { count: number }) {
       {count} 个覆盖缺口
     </span>
   ) : (
-    <span className="inventory-signal is-ok">
+    <span
+      className="inventory-signal is-neutral"
+      title="仅表示未上报权限或发现缺口，不代表版本或安装已确认"
+    >
       <i />
-      覆盖完整
+      未发现缺口
     </span>
   );
 }
@@ -283,6 +314,17 @@ export function AgentGroupCard({
   const className = `inventory-plate ${selected ? 'is-selected' : ''} ${productClass(
     isProduct ? group.id : undefined,
   )}`;
+  const surfaces = groupInstallationSurfaces(group);
+  const versionText = group.versions.length
+    ? `v${group.versions.join(' / v')}`
+    : '版本未上报';
+  const versionError = groupVersionError(group);
+  const modelStatus = modelAddressStatus(group.assets);
+  const surfaceText = surfaces.length
+    ? `${group.installations.length} 个安装位置 · ${surfaces
+        .map((surface) => `${surface.label} ${surface.count}`)
+        .join(' · ')}`
+    : '未发现安装证据';
   const body = (
     <>
       <span className="inventory-plate-rail" aria-hidden />
@@ -292,19 +334,32 @@ export function AgentGroupCard({
           label={isProduct ? undefined : UNATTRIBUTED_LABEL}
         />
         {isProduct && (
-          <span className="inventory-plate-version">
-            {group.versions.length ? `v${group.versions[0]}` : '版本未上报'}
+          <span
+            className="inventory-plate-version"
+            title={versionError ? `版本未上报：${versionError}` : undefined}
+          >
+            {versionText}
           </span>
         )}
       </span>
       <span className="inventory-plate-meta">
-        {isProduct
-          ? group.installations.length
-            ? `${group.installations.length} 个安装表面`
-            : '安装表面未确认'
-          : '未上报 agent_product'}
+        {isProduct ? surfaceText : '未上报 agent_product'}
       </span>
       <CompositionBar assets={group.assets} />
+      {modelStatus.total > 0 && (
+        <span className="inventory-plate-meta">
+          模型端点 {modelStatus.total}
+          {modelStatus.nonOfficial > 0 && (
+            <>
+              {' · '}
+              <span className="inventory-signal is-gap">
+                <i />
+                非官方 {modelStatus.nonOfficial}
+              </span>
+            </>
+          )}
+        </span>
+      )}
       <span className="inventory-plate-foot">
         <span className="inventory-plate-count">
           <b>{groupComponentCount(group)}</b> 个组件
@@ -338,11 +393,24 @@ export function AgentGroupCard({
   );
 }
 
-function Metric({ label, value }: { label: string; value: number }) {
+function Metric({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: number;
+  tone?: 'warning';
+}) {
+  const { token } = theme.useToken();
   return (
     <div className="inventory-metric">
       <span className="inventory-eyebrow">{label}</span>
-      <strong>{value}</strong>
+      <strong
+        style={tone === 'warning' ? { color: token.colorError } : undefined}
+      >
+        {value}
+      </strong>
     </div>
   );
 }
@@ -360,12 +428,23 @@ export function InventoryStats({
 }) {
   const segments = composition(assets);
   const total = segments.reduce((sum, segment) => sum + segment.count, 0);
+  const modelStatus = modelAddressStatus(assets);
   return (
     <div className="inventory-summary">
       <div className="inventory-summary-metrics">
         <Metric label="终端" value={endpoints} />
         <Metric label="AI 产品" value={agents} />
         <Metric label="组件" value={total} />
+        {modelStatus.total > 0 && (
+          <Metric label="模型端点" value={modelStatus.total} />
+        )}
+        {modelStatus.nonOfficial > 0 && (
+          <Metric
+            label="非官方模型"
+            value={modelStatus.nonOfficial}
+            tone="warning"
+          />
+        )}
         {typeof unattributed === 'number' && unattributed > 0 && (
           <Metric label="未归属" value={unattributed} />
         )}
@@ -516,6 +595,14 @@ function Evidence({ asset }: { asset: EndpointAsset }) {
         </a>,
         ['endpoint', 'base_url'],
       );
+    if (asset.address_class)
+      add(
+        '地址类型',
+        <Space size={6} wrap>
+          <AddressClassTag value={asset.address_class} />
+          <span className="inventory-muted">按域名归属分类</span>
+        </Space>,
+      );
     const env = metaText(asset, 'env_var') || metaText(asset, 'env_key');
     if (env)
       add('环境变量', <span className="inventory-mono">{env}</span>, [
@@ -587,17 +674,30 @@ function AssetName({
   const subtitle = assetSubtitle(asset);
   return (
     <span className="inventory-asset-name">
-      {asset.asset_type === 'skill' && onOpenSkill ? (
-        <button
-          type="button"
-          className="inventory-skill-link"
-          onClick={() => onOpenSkill(asset)}
-        >
-          {title}
-        </button>
-      ) : (
-        <strong>{title}</strong>
-      )}
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          flexWrap: 'wrap',
+          minWidth: 0,
+        }}
+      >
+        {asset.asset_type === 'skill' && onOpenSkill ? (
+          <button
+            type="button"
+            className="inventory-skill-link"
+            onClick={() => onOpenSkill(asset)}
+          >
+            {title}
+          </button>
+        ) : (
+          <strong>{title}</strong>
+        )}
+        {asset.asset_type === 'model_endpoint' && (
+          <AddressClassTag value={asset.address_class} />
+        )}
+      </span>
       {subtitle && (
         <span className="inventory-mono inventory-asset-sub" title={subtitle}>
           {subtitle}
@@ -905,6 +1005,7 @@ export function EndpointInventoryView({
   );
   const host = inventory.endpoint;
   const totalComponents = counts(inventory.assets).total;
+  const modelStatus = modelAddressStatus(inventory.assets);
   const processCount = inventory.probes.filter(
     (p) => p.normalized_fields?.kind === 'process',
   ).length;
@@ -935,6 +1036,17 @@ export function EndpointInventoryView({
           <span>
             <b>{totalComponents}</b> 个资产
           </span>
+          {modelStatus.total > 0 && (
+            <span>
+              <b>{modelStatus.total}</b> 个模型端点
+            </span>
+          )}
+          {modelStatus.nonOfficial > 0 && (
+            <span className="inventory-signal is-gap">
+              <i />
+              非官方模型 {modelStatus.nonOfficial}
+            </span>
+          )}
           <span>
             <b>{discoveryScopes.length}</b> 个发现范围
           </span>
