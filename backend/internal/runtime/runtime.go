@@ -125,8 +125,11 @@ type Action struct {
 	Status         ActionStatus `json:"status"`
 	Reason         string       `json:"reason"`
 	IdempotencyKey string       `json:"idempotency_key"`
-	CreatedAt      time.Time    `json:"created_at"`
-	CompletedAt    *time.Time   `json:"completed_at"`
+	// Parameters are scrubbed, action-specific values bound into the signed
+	// command (for example source_path and content_hash).
+	Parameters  map[string]string `json:"parameters,omitempty"`
+	CreatedAt   time.Time         `json:"created_at"`
+	CompletedAt *time.Time        `json:"completed_at"`
 }
 
 // SessionFilter narrows the session listing.
@@ -225,6 +228,19 @@ type Store interface {
 	SessionDecisions(ctx context.Context, orgID, sessionID string) ([]Decision, error)
 	// ListSensitiveEvents 返回带 `_axivow_dlp` 元数据的运行时事件（最新在前）。
 	ListSensitiveEvents(ctx context.Context, orgID string, filter SensitiveEventFilter) (SensitiveEventPage, error)
+	// GetSensitiveEvent 返回单个敏感事件，用于权限受控的原文揭示。
+	GetSensitiveEvent(ctx context.Context, orgID, eventID string) (SensitiveEvent, error)
+
+	// ListAlerts 返回按 last_seen 倒序的告警列表（org 作用域 + offset 分页）。
+	ListAlerts(ctx context.Context, orgID string, filter AlertFilter) (AlertPage, error)
+	// GetAlert 返回单个告警；不存在或跨组织时返回 ErrNotFound。
+	GetAlert(ctx context.Context, orgID, alertID string) (Alert, error)
+	// UpsertAlert 写入告警：同组织活动 dedup_key 已存在时累加 count 并更新
+	// last_seen/证据，否则新建。用于事件摄入之外的显式写入路径。
+	UpsertAlert(ctx context.Context, orgID string, alert Alert) (Alert, error)
+	// TriageAlert 更新状态/负责人/说明。非法状态返回 ErrInvalidAlertPatch，
+	// 造成活动 dedup 冲突返回 ErrAlertConflict，跨组织返回 ErrNotFound。
+	TriageAlert(ctx context.Context, orgID, alertID string, triage AlertTriage) (Alert, error)
 
 	CreateAction(ctx context.Context, orgID string, a Action) (Action, error)
 	GetAction(ctx context.Context, orgID, actionID string) (Action, error)

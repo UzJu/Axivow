@@ -14,8 +14,8 @@ import (
 )
 
 // ListSockets 通过 lsof 采样 TCP/UDP socket（含 IPv4/IPv6 与监听项）。lsof 只对
-// 当前用户可见的进程提供 PID；其他用户进程可能被省略或没有 PID（此时 PID 为 0），
-// 这是已知缺口（非逐连接审计）。
+// 当前用户可见的进程提供 PID/UID；其他用户进程可能被省略或没有 PID（此时 PID
+// 为 0），这是已知缺口（非逐连接审计）。不采集 DNS/SNI。
 func (*Probe) ListSockets(ctx context.Context) ([]platform.Socket, error) {
 	var sockets []platform.Socket
 	var permErr error
@@ -30,6 +30,18 @@ func (*Probe) ListSockets(ctx context.Context) ([]platform.Socket, error) {
 		}
 		sockets = append(sockets, found...)
 	}
+	for index := range sockets {
+		if sockets[index].PID == 0 {
+			sockets[index].Coverage = append(sockets[index].Coverage, platform.FieldCoverage{
+				Path: "pid", State: platform.CoverageNotObserved, Reason: "lsof 未提供该 socket 的 owning PID（其他用户进程或权限不足）",
+			})
+		}
+		if sockets[index].OSUserID == "" {
+			sockets[index].Coverage = append(sockets[index].Coverage, platform.FieldCoverage{
+				Path: "os_user_id", State: platform.CoverageNotObserved, Reason: "lsof 未提供该 socket 的 UID",
+			})
+		}
+	}
 	if len(sockets) == 0 && permErr != nil {
 		return nil, permErr
 	}
@@ -40,7 +52,7 @@ func listSocketsFor(ctx context.Context, protocol string) ([]platform.Socket, er
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, "lsof", "-nP", "-FpcnT", "-i"+protocol).Output()
+	out, err := exec.CommandContext(ctx, "lsof", "-nP", "-FpcnTu", "-i"+protocol).Output()
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
@@ -63,12 +75,13 @@ func listSocketsFor(ctx context.Context, protocol string) ([]platform.Socket, er
 	return parseLsof(string(out), strings.ToLower(protocol)), nil
 }
 
-// parseLsof 解析 `lsof -FpcnT` 输出。每个 n 行是一个 socket；T 行携带 TCP 状态
-// （UDP 可能为 Unbound 等）。IPv4/IPv6、监听 socket（无 "->"）与缺少 PID 的条目
-// 都必须能安全处理；不认识的字段前缀直接忽略。
+// parseLsof 解析 `lsof -FpcnTu` 输出。p 行是进程、u 行是 UID、n 行是 socket、
+// T 行携带 TCP 状态（UDP 可能为 Unbound 等）。IPv4/IPv6、监听 socket（无 "->"）
+// 与缺少 PID 的条目都必须能安全处理；不认识的字段前缀直接忽略。
 func parseLsof(out, protocol string) []platform.Socket {
 	sockets := make([]platform.Socket, 0, 16)
 	currentPID := 0
+	currentUID := ""
 	var pending *platform.Socket
 
 	flush := func() {
@@ -95,6 +108,8 @@ func parseLsof(out, protocol string) []platform.Socket {
 				continue
 			}
 			currentPID = pid
+		case 'u':
+			currentUID = strings.TrimSpace(line[1:])
 		case 'n':
 			flush()
 			local, remote := splitLsofName(line[1:])
@@ -103,6 +118,7 @@ func parseLsof(out, protocol string) []platform.Socket {
 				LocalAddr:  local,
 				RemoteAddr: remote,
 				PID:        currentPID,
+				OSUserID:   currentUID,
 			}
 		case 'T':
 			if pending != nil && strings.HasPrefix(line, "TST=") {

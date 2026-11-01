@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -33,7 +34,7 @@ func scanEndpoints(root string) ([]inventory.Asset, bool) {
 }
 
 func scanModelsJSON(path, scope string) ([]inventory.Asset, bool) {
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, true
@@ -247,7 +248,7 @@ func jsonStringList(raw json.RawMessage) []string {
 }
 
 func scanConfigYAML(path, scope string) ([]inventory.Asset, bool) {
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, true

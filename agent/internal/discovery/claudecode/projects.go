@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 )
 
 // maxRecordedProjects bounds how many project paths are taken from
@@ -21,7 +23,7 @@ func ProjectRoots(home string) []string {
 // recorded in ~/.claude.json. This is cheaper and more accurate than guessing
 // from running processes: the file lists every project the CLI has opened.
 func claudeProjectWorkspaces(home string) []string {
-	data, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	data, err := fsread.ReadFile(filepath.Join(home, ".claude.json"))
 	if err != nil {
 		return nil
 	}

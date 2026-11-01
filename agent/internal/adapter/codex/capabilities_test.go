@@ -605,3 +605,27 @@ func TestEventStateKeysCoverOfficialEvents(t *testing.T) {
 		}
 	}
 }
+
+// TestBuiltinRuleCapability 断言内置规则能力只在版本与托管策略允许时声明
+// observe/block；无法确认版本或 hooks 被禁用时不得宣称可执行。
+func TestBuiltinRuleCapability(t *testing.T) {
+	home := t.TempDir()
+	supported := mustCapability(t, capsByName(capabilitiesFor(home, "0.141.0", "", enabledPolicy())), "rules:builtin")
+	if supported.State != adapter.CapabilitySupported {
+		t.Fatalf("rules:builtin = %+v，期望 supported", supported)
+	}
+	if got := strings.Join(supported.Actions, ","); got != "observe,block" {
+		t.Fatalf("rules:builtin actions = %q", got)
+	}
+	assertReason(t, supported, "PreToolUse/UserPromptSubmit")
+
+	unknown := mustCapability(t, capsByName(capabilitiesFor(home, "", "无法探测", enabledPolicy())), "rules:builtin")
+	if unknown.State != adapter.CapabilityUnknown || len(unknown.Actions) != 0 {
+		t.Fatalf("版本未知时 rules:builtin = %+v", unknown)
+	}
+
+	disabled := mustCapability(t, capsByName(capabilitiesFor(home, "0.141.0", "", disabledPolicy())), "rules:builtin")
+	if disabled.State != adapter.CapabilityUnsupported || len(disabled.Actions) != 0 {
+		t.Fatalf("hooks 被禁用时 rules:builtin = %+v", disabled)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -45,7 +46,7 @@ func discoverSettings(opts Options) ([]inventory.Asset, bool) {
 // parseSettings 解析单个 Settings 文件：Hook、Plugin 与模型端点。
 // env/header/token 字段只记录键名与“存在”，值绝不采集。
 func parseSettings(path, scope, home string, enablement pluginEnablement, userSettings bool) ([]inventory.Asset, bool) {
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, true

@@ -10,6 +10,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -52,7 +53,7 @@ func discoverConfig(opts Options) ([]inventory.Asset, bool) {
 	path := filepath.Join(codexHome, "config.toml")
 	scope := scopedScope("codex-user-config", opts.Home)
 
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, true
@@ -266,7 +267,7 @@ func pluginAssets(plugins map[string]codexPlugin, path, scope, sourceHash string
 func discoverHooksFile(opts Options) ([]inventory.Asset, bool) {
 	path := filepath.Join(codexHomeFor(opts), "hooks.json")
 	scope := scopedScope("codex-user-hooks", opts.Home)
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, true

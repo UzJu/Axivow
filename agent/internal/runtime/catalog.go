@@ -43,7 +43,11 @@ var claudeCodeEvents = []string{
 }
 
 // claudeCodeSynchronousEvents 是已实机验证可同步阻断/改写的控制点。
-var claudeCodeSynchronousEvents = []string{"UserPromptSubmit", "PreToolUse"}
+// M1 契约把 PermissionRequest、ConfigChange、PostToolBatch 纳入同步阻断；
+// 只有 PreToolUse 可改写（updatedInput）。
+var claudeCodeSynchronousEvents = []string{
+	"UserPromptSubmit", "PreToolUse", "PermissionRequest", "ConfigChange", "PostToolBatch",
+}
 
 // codexEvents 是 Codex 官方文档列出的 12 个 hook 事件，事件名保持官方
 // PascalCase；契约见 docs/architecture/codex-adapter-hooks.md §2。
@@ -256,6 +260,33 @@ func synchronousEventForProduct(product, name string) bool {
 	defer catalogMu.RUnlock()
 	catalog, ok := catalogs[product]
 	return ok && catalog.synchronous[name]
+}
+
+// IsSynchronousEvent reports whether the event is a validated synchronous
+// control point for the product. The hook entry point uses it to route an
+// event to /v1/hook (decision required) or /v1/events (observation only).
+// Unknown products and events are never synchronous.
+func IsSynchronousEvent(product, name string) bool {
+	return synchronousEventForProduct(product, name)
+}
+
+// AnySynchronousEvent reports whether at least one registered product treats
+// the event as a validated synchronous control point. It is used for builtin
+// rules that are not scoped to a single product: a block is publishable when
+// some applicable product can actually enforce it, while products that cannot
+// still report would_block at runtime.
+func AnySynchronousEvent(name string) bool {
+	if name == "" {
+		return false
+	}
+	catalogMu.RLock()
+	defer catalogMu.RUnlock()
+	for _, catalog := range catalogs {
+		if catalog.synchronous[name] {
+			return true
+		}
+	}
+	return false
 }
 
 // RegisterProductRedactable registers or replaces the events whose payload

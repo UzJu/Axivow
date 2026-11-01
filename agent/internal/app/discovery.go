@@ -13,6 +13,7 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/discovery"
+	"github.com/UzJu/Axivow/agent/internal/discovery/mcptools"
 	"github.com/UzJu/Axivow/agent/internal/enrollment"
 	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
@@ -157,6 +158,16 @@ func (a *App) discoverySnapshots(homes []string) []inventory.Snapshot {
 				addScope(scopeMetaByKey, "project:"+filepath.Clean(workspace), "project", workspace, found.Complete)
 			}
 		}
+		var mcpToolScope *inventory.ScopeResult
+		if string(product) == mcptools.ProductID {
+			result, baselinePath := a.collectMCPToolAssets(&snap, now)
+			if result.Incomplete {
+				// 基线读取/解析失败时保守处理：不据此推断任何资产移除。
+				snap.Complete = false
+			}
+			scope := result.ScopeResult(baselinePath)
+			mcpToolScope = &scope
+		}
 		for i := range snap.Assets {
 			if snap.Assets[i].AgentProduct == "" {
 				snap.Assets[i].AgentProduct = string(product)
@@ -164,9 +175,96 @@ func (a *App) discoverySnapshots(homes []string) []inventory.Snapshot {
 		}
 		snap.Assets = dedupeAssetIDs(snap.Assets)
 		snap.Scopes = buildScopeResults(scopeMetaByKey, snap.Assets)
+		if mcpToolScope != nil {
+			snap.Scopes = append(snap.Scopes, *mcpToolScope)
+		}
 		snapshots = append(snapshots, snap)
 	}
 	return snapshots
+}
+
+// collectMCPToolAssets 把端点 tool.describe 基线转换为 mcp_tool 资产并加入
+// claude-code 快照。基线由 Mods 被动观测生成；本函数不执行 MCP server，也不
+// 主动调用 tools/list。缺少基线或工具未加载时不伪造资产，只在 server 资产
+// metadata 与返回结果中标注 coverage=not_observed。
+func (a *App) collectMCPToolAssets(snap *inventory.Snapshot, now time.Time) (mcptools.Result, string) {
+	baselinePath := a.mcpToolBaselinePath()
+	result := mcptools.Collect(mcptools.Options{
+		BaselinePath: baselinePath,
+		Servers:      mcpServerRefs(snap.Assets),
+		Now:          now,
+	})
+	snap.Assets = append(snap.Assets, result.Assets...)
+	markMCPServerToolCoverage(snap.Assets, result)
+	return result, baselinePath
+}
+
+// mcpToolBaselinePath 返回端点 MCP 工具描述基线路径；spool 目录不可用时为空。
+func (a *App) mcpToolBaselinePath() string {
+	dir := a.modsBaselineDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, mcptools.BaselineFileName)
+}
+
+// mcpServerRefs 从 Claude MCP 配置发现的 server 资产构造关联引用。
+func mcpServerRefs(assets []inventory.Asset) []mcptools.ServerRef {
+	var refs []mcptools.ServerRef
+	for _, asset := range assets {
+		if asset.AssetType != inventory.AssetMCPServer || asset.AssetID == "" {
+			continue
+		}
+		name, _ := asset.Metadata["name"].(string)
+		if name == "" {
+			continue
+		}
+		refs = append(refs, mcptools.ServerRef{Name: name, AssetID: asset.AssetID})
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].Name != refs[j].Name {
+			return refs[i].Name < refs[j].Name
+		}
+		return refs[i].AssetID < refs[j].AssetID
+	})
+	return refs
+}
+
+// markMCPServerToolCoverage 在每个 MCP server 资产上记录工具观测数量。没有
+// 工具记录的 server 标记 not_observed，避免把“未加载/未描述”当成“没有工具”。
+func markMCPServerToolCoverage(assets []inventory.Asset, result mcptools.Result) {
+	observed := make(map[string]int, len(result.Assets))
+	for _, asset := range result.Assets {
+		server, _ := asset.Metadata["server"].(string)
+		if server != "" {
+			observed[server]++
+		}
+	}
+	for i := range assets {
+		if assets[i].AssetType != inventory.AssetMCPServer {
+			continue
+		}
+		name, _ := assets[i].Metadata["name"].(string)
+		if name == "" {
+			continue
+		}
+		if assets[i].Metadata == nil {
+			assets[i].Metadata = make(map[string]any)
+		}
+		count := observed[name]
+		assets[i].Metadata["mcp_tools_observed"] = count
+		if count > 0 {
+			assets[i].Metadata["mcp_tools_coverage"] = mcptools.CoverageObserved
+			delete(assets[i].Metadata, "mcp_tools_reason")
+			continue
+		}
+		assets[i].Metadata["mcp_tools_coverage"] = mcptools.CoverageNotObserved
+		if result.Incomplete {
+			assets[i].Metadata["mcp_tools_reason"] = "MCP 工具描述基线不可用，未观测到该 server 的工具；不判定工具不存在"
+		} else {
+			assets[i].Metadata["mcp_tools_reason"] = "未观测到该 server 的工具描述（未加载或未通过 Mods 描述）；不判定工具不存在"
+		}
+	}
 }
 
 type scopeMeta struct {
@@ -493,6 +591,8 @@ func assetTypeProto(t inventory.AssetType) agentv1.AssetType {
 		return agentv1.AssetType_ASSET_TYPE_MODEL_ENDPOINT
 	case inventory.AssetHook:
 		return agentv1.AssetType_ASSET_TYPE_HOOK
+	case inventory.AssetMCPTool:
+		return agentv1.AssetType_ASSET_TYPE_MCP_TOOL
 	default:
 		return agentv1.AssetType_ASSET_TYPE_AGENT
 	}

@@ -18,6 +18,15 @@ import (
 // share a source scope. Items may override the snapshot-level product; an
 // empty snapshot product keeps the legacy endpoint-wide behavior for older
 // agents that predate the field.
+// tombstoneableScope reports whether an absent observation may be retired by a
+// complete snapshot. MCP tool observations come from passive tool.describe,
+// which is not a complete tools/list; deleting the local baseline must not be
+// interpreted as "the tool disappeared". Backend baseline/approval owns that
+// decision later.
+func tombstoneableScope(scope string) bool {
+	return !strings.HasPrefix(scope, "mcp-tool:")
+}
+
 func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentInstallation, snap *agentv1.AssetSnapshot) error {
 	if snap == nil || s.assets == nil {
 		return nil
@@ -32,8 +41,13 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 	type productScope struct{ product, scope string }
 	presentByProductScope := map[productScope][]string{}
 	// 即使快照没有任何 item，也要记录快照声明的产品，以便 complete 快照
-	// 仍能回收该产品已消失的 scope。空产品表示旧 Agent 的整端点行为。
-	products := map[string]struct{}{snapshotProduct: {}}
+	// 仍能回收该产品已消失的 scope。只有整个快照都没有产品信息时（旧 Agent）
+	// 才回落到空产品；空产品会命中端点上的所有产品，绝不能用它代表一个
+	// 已经在 item 上声明了产品的快照。
+	products := map[string]struct{}{}
+	if snapshotProduct != "" {
+		products[snapshotProduct] = struct{}{}
+	}
 	var upsertErr error
 	for _, item := range snap.Items {
 		if item.SourceKey == "" {
@@ -64,9 +78,15 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 		if item.AdapterVersion != "" {
 			metadata["adapter_version"] = item.AdapterVersion
 		}
+		assetType := mapAssetType(item.AssetType)
+		if assetType == inventory.AssetTypeUnknown {
+			// Never silently relabel an enum this build does not know as an
+			// agent asset; keep the raw numeric value as evidence instead.
+			metadata["reported_asset_type"] = item.AssetType.String()
+		}
 		asset := inventory.Asset{
 			ID:           item.AssetId,
-			AssetType:    mapAssetType(item.AssetType),
+			AssetType:    assetType,
 			Name:         assetDisplayName(item, metadata, product),
 			AgentProduct: product,
 			Observed:     true,
@@ -78,11 +98,21 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 		versionText := strings.TrimSpace(item.Version)
 		// Config-derived assets have no content hash; a source artifact hash is
 		// their version identity (a config change creates a new version row).
+		// The hash comes from the Agent and may be arbitrarily short, so the
+		// prefix is only ever taken when it exists.
+		if versionText == "" && asset.AssetType == inventory.AssetTypeMCPTool && contentHash != "" {
+			versionText = hashPrefix(contentHash)
+		}
 		if versionText == "" && sourceHash != "" {
-			versionText = sourceHash[:12]
+			versionText = hashPrefix(sourceHash)
 		}
 		state := mapContentState(item.ContentState)
 		if contentHash == "" && state == "" {
+			state = "not_applicable"
+		}
+		// An MCP tool description is collected as a hash only, never as an
+		// uploadable content asset.
+		if asset.AssetType == inventory.AssetTypeMCPTool && state == "" {
 			state = "not_applicable"
 		}
 		version := inventory.AssetVersion{
@@ -122,6 +152,10 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 		}
 		presentByProductScope[productScope{product, scope}] = append(presentByProductScope[productScope{product, scope}], item.SourceKey)
 	}
+	// 旧 Agent 完全不报送产品信息：回落到空产品，保留其整端点回收语义。
+	if len(products) == 0 {
+		products[""] = struct{}{}
+	}
 	if upsertErr != nil {
 		// A single malformed item must not erase the rest of the inventory.
 		// Skip tombstones because this snapshot is incomplete on the server
@@ -130,6 +164,9 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 	}
 	if snap.Complete {
 		for group, keys := range presentByProductScope {
+			if !tombstoneableScope(group.scope) {
+				continue
+			}
 			if err := s.assets.TombstoneAbsentObservations(ctx, inst.OrganizationID, inst.EndpointID, group.product, group.scope, keys); err != nil {
 				return err
 			}
@@ -150,6 +187,9 @@ func (s *Server) handleAssetSnapshot(ctx context.Context, inst inventory.AgentIn
 			}
 			for _, scope := range observedScopes {
 				if _, present := presentByProductScope[productScope{product, scope}]; present {
+					continue
+				}
+				if !tombstoneableScope(scope) {
 					continue
 				}
 				// Pass an empty (non-nil) key slice so the SQL predicate
@@ -216,6 +256,19 @@ func assetDisplayName(item *agentv1.AssetItem, meta map[string]any, agentProduct
 		if v, ok := meta["model"].(string); ok && v != "" {
 			return v
 		}
+	case agentv1.AssetType_ASSET_TYPE_MCP_TOOL:
+		// Tools are identified by server and tool name, not by an opaque
+		// source key; fall back to whichever half is present.
+		server, _ := meta["server"].(string)
+		tool, _ := meta["tool"].(string)
+		switch {
+		case server != "" && tool != "":
+			return server + "/" + tool
+		case tool != "":
+			return tool
+		case server != "":
+			return server
+		}
 	}
 	return item.SourceKey
 }
@@ -251,10 +304,15 @@ func sourceScope(item *agentv1.AssetItem, snapshotScope string) string {
 
 func mapAssetType(t agentv1.AssetType) inventory.AssetType {
 	switch t {
+	case agentv1.AssetType_ASSET_TYPE_UNSPECIFIED:
+		// Legacy Agents predate the enum and send zero for their agent asset.
+		return inventory.AssetTypeAgent
 	case agentv1.AssetType_ASSET_TYPE_SKILL:
 		return inventory.AssetTypeSkill
 	case agentv1.AssetType_ASSET_TYPE_MCP_SERVER:
 		return inventory.AssetTypeMCPServer
+	case agentv1.AssetType_ASSET_TYPE_MCP_TOOL:
+		return inventory.AssetTypeMCPTool
 	case agentv1.AssetType_ASSET_TYPE_PLUGIN:
 		return inventory.AssetTypePlugin
 	case agentv1.AssetType_ASSET_TYPE_PROMPT:
@@ -266,8 +324,17 @@ func mapAssetType(t agentv1.AssetType) inventory.AssetType {
 	case agentv1.AssetType_ASSET_TYPE_WORKSPACE:
 		return inventory.AssetTypeWorkspace
 	default:
-		return inventory.AssetTypeAgent
+		return inventory.AssetTypeUnknown
 	}
+}
+
+// hashPrefix returns a short, human-readable version label for a hash without
+// assuming any minimum length.
+func hashPrefix(hash string) string {
+	if len(hash) > 12 {
+		return hash[:12]
+	}
+	return hash
 }
 
 func mapContentState(s agentv1.AssetContentState) string {

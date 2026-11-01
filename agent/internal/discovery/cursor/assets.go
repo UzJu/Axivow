@@ -3,11 +3,11 @@ package cursor
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"os"
 	"path/filepath"
 	"sort"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -47,7 +47,7 @@ func hashBytes(b []byte) string {
 }
 
 func fileHash(path string) (string, error) {
-	b, err := os.ReadFile(path)
+	b, err := fsread.ReadFile(path)
 	if err != nil {
 		return "", err
 	}

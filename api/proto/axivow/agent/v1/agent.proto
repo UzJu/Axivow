@@ -180,6 +180,12 @@ enum AssetType {
   ASSET_TYPE_MODEL_ENDPOINT = 6;
   ASSET_TYPE_HOOK = 7;
   ASSET_TYPE_WORKSPACE = 8;
+  // A single tool exposed by an MCP server. Metadata carries server, tool,
+  // scope, hash_version, truncated and is_deferred. content_hash binds the
+  // description; source_hash binds server/tool/scope plus the description
+  // hash so the same tool can be compared across endpoints. No env/header
+  // values or credentials are ever placed here.
+  ASSET_TYPE_MCP_TOOL = 9;
 }
 
 enum AssetContentState {
@@ -283,6 +289,9 @@ message ActionResult {
   ActionStatus status = 3;
   string reason = 4;
   int64 completed_at_unix_nano = 5;
+  // Structured execution evidence (quarantine path, hash match, post-scan id).
+  // Never contains file contents or secrets.
+  google.protobuf.Struct details = 6;
 }
 
 enum ActionStatus {
@@ -400,8 +409,11 @@ message ControlCommand {
   int64 expires_at_unix_nano = 6;
   // Action-specific, scrubbed parameters (never secrets).
   google.protobuf.Struct parameters = 7;
-  // Detached Ed25519 signature over:
+  // Detached Ed25519 signature. Commands without parameters use the v1 payload:
   // axivow-command\n<command_id>\n<action>\n<target_type>\n<target_id>\n<expires>\n<reason>
+  // Commands with parameters use v2, appending sorted key=value lines so the
+  // target path and content hash cannot be swapped independently:
+  // axivow-command-v2\n<id>\n<action>\n<target_type>\n<target_id>\n<expires>\n<reason>\n<k=v>...
   bytes signature = 8;
 }
 
@@ -414,6 +426,14 @@ enum ControlAction {
   // command and runs discovery asynchronously; it must not claim the scan has
   // finished when it only queued it.
   CONTROL_ACTION_SCAN = 4;
+  // Disable a Skill by atomically renaming its SKILL.md and archiving the whole
+  // directory under the user's quarantine store. Reversible via RESTORE.
+  CONTROL_ACTION_SKILL_QUARANTINE = 5;
+  // Permanently remove a Skill directory after archiving it. This is
+  // irreversible unless a retained quarantine archive exists.
+  CONTROL_ACTION_SKILL_DELETE = 6;
+  // Restore a previously quarantined Skill from its command journal.
+  CONTROL_ACTION_SKILL_RESTORE = 7;
 }
 
 enum ControlTargetType {

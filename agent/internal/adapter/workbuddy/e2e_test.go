@@ -169,9 +169,9 @@ func TestWorkBuddyHookScrubsCredentialBeforeSpool(t *testing.T) {
 	}
 }
 
-// TestWorkBuddyHookDenyEmitsDecision 验证 Block 策略在已验证的同步控制点
-// UserPromptSubmit 上输出阻断，并在 spool 中记录 emitted_deny 而不是 enforced。
-func TestWorkBuddyHookDenyEmitsDecision(t *testing.T) {
+// TestWorkBuddyHookDenyObserveOnly 验证 WorkBuddy 未实机验证时，Block 策略
+// 只记录 would_block/not_applied，stdout 保持空意见 {}。
+func TestWorkBuddyHookDenyObserveOnly(t *testing.T) {
 	policy := runtime.DefaultObservePolicy()
 	policy.Version = "e2e-policy"
 	policy.Mode = runtime.ModeBlock
@@ -193,18 +193,8 @@ func TestWorkBuddyHookDenyEmitsDecision(t *testing.T) {
 		t.Fatalf("HandleHook: %v", err)
 	}
 
-	var decision struct {
-		Continue *bool  `json:"continue"`
-		Reason   string `json:"reason"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &decision); err != nil {
-		t.Fatalf("stdout 不是合法 JSON: %q: %v", out.String(), err)
-	}
-	if decision.Continue == nil || *decision.Continue {
-		t.Fatalf("阻断输出 continue 必须为 false: %s", out.String())
-	}
-	if decision.Reason == "" {
-		t.Fatalf("阻断输出缺少 reason: %s", out.String())
+	if strings.TrimSpace(out.String()) != "{}" {
+		t.Fatalf("未实机验证时应输出空意见 {}，实际 %q", out.String())
 	}
 
 	records := readEventRecords(t, spoolPath)
@@ -215,15 +205,12 @@ func TestWorkBuddyHookDenyEmitsDecision(t *testing.T) {
 	if dec.NativeEventName != "AxivowPolicyDecision" {
 		t.Fatalf("决定事件名 = %q", dec.NativeEventName)
 	}
-	if action, _ := dec.Fields["action"].(string); action != "denied" {
-		t.Fatalf("action = %v, want denied", dec.Fields["action"])
+	if action, _ := dec.Fields["action"].(string); action != "would_block" {
+		t.Fatalf("action = %v, want would_block", dec.Fields["action"])
 	}
 	status, _ := dec.Fields["execution_status"].(string)
-	if status != "emitted_deny" {
-		t.Fatalf("execution_status = %q, want emitted_deny", status)
-	}
-	if status == "enforced" {
-		t.Fatal("端点不得把 hook 输出谎报为 enforced")
+	if status != "not_applied" {
+		t.Fatalf("execution_status = %q, want not_applied", status)
 	}
 }
 

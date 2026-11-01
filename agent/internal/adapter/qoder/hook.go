@@ -14,10 +14,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -198,15 +201,49 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	normalized := normalize(e, v)
 	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), v.id(), normalized.Fields)
 	normalized.Fields = dlp.Fields
-	decision := runtime.Decide(p, normalized, dlp.Matches)
+	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
+	// Qoder 的 PreToolUse/UserPromptSubmit/PermissionRequest 是已验证同步点；
+	// 其他事件上的 block 只记录 would_block。会话型规则需要 session 与 spool
+	// 目录，缺失时记录覆盖缺口。
+	sessionID, _ := sessionIdentity(e)
+	stateDir := ""
+	if spoolPath != "" {
+		stateDir = filepath.Dir(spoolPath)
+	}
+	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+		Matches:         dlp.Matches,
+		SessionID:       sessionID,
+		StateDir:        stateDir,
+		RulesUnverified: true,
+		Now:             time.Now(),
+	})
+	decision := rules.Decision
+	ruleCoverage := ruleexec.AppendCoverage(rules.Coverage, qoderRuleCoverage(normalized))
 	var redacted json.RawMessage
 	if decision.Action == runtime.ActionRedact && e.HookEventName == eventPreToolUse {
 		redacted = redactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
 	}
 	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, p, dlp, decision, redacted, agentInstanceID, v)
+		recordHookEvents(spoolPath, e, data, p, dlp, decision, redacted, rules.Findings, ruleCoverage, agentInstanceID, v)
 	}
 	return writeDecision(stdout, e, decision, redacted)
+}
+
+// qoderRuleCoverage 声明内置规则在 Qoder 上无法提取的事实：命令事实提取器
+// 只识别 Bash 形状，PowerShell 的命令语义未映射，不能把“未检查”当成通过。
+func qoderRuleCoverage(e adapter.RuntimeEvent) []runtime.FieldCoverage {
+	if e.NativeEventName != eventPreToolUse {
+		return nil
+	}
+	tool, _ := e.Fields["tool_name"].(string)
+	if !strings.EqualFold(strings.TrimSpace(tool), toolPowerShell) {
+		return nil
+	}
+	return []runtime.FieldCoverage{{
+		Path:   "tool_input.command",
+		State:  runtime.CoverageNotCollected,
+		Reason: "PowerShell 命令尚未映射到内置命令规则",
+	}}
 }
 
 // normalize 把 Qoder Hook 事件映射为共享 RuntimeEvent。字段集与契约 §4.3 的
@@ -327,10 +364,10 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.R
 func writePreToolUseDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.RawMessage) error {
 	switch d.Action {
 	case runtime.ActionDeny:
-		return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, orFallback(d.Reason, reasonDenyFallback)))
+		return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, ruleexec.BrandReason(orFallback(d.Reason, reasonDenyFallback))))
 	case runtime.ActionRedact:
 		if reason := updatedInputRejection(e, redacted); reason != "" {
-			return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, withPolicyReason(reason, d.Reason)))
+			return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, ruleexec.BrandReason(withPolicyReason(reason, d.Reason))))
 		}
 		out := preToolUseOutput{}
 		out.HookSpecificOutput.HookEventName = e.HookEventName
@@ -401,7 +438,7 @@ func writePermissionRequestDecision(w io.Writer, e HookEvent, d runtime.Decision
 	out := permissionRequestOutput{}
 	out.HookSpecificOutput.HookEventName = e.HookEventName
 	out.HookSpecificOutput.Decision.Behavior = "deny"
-	out.HookSpecificOutput.Decision.Message = d.Reason
+	out.HookSpecificOutput.Decision.Message = ruleexec.BrandReason(d.Reason)
 	return json.NewEncoder(w).Encode(out)
 }
 
@@ -413,6 +450,6 @@ func writePromptSubmitDecision(w io.Writer, d runtime.Decision) error {
 	}
 	return json.NewEncoder(w).Encode(promptSubmitOutput{
 		Decision: "deny",
-		Reason:   orFallback(d.Reason, reasonPromptFallback),
+		Reason:   ruleexec.BrandReason(orFallback(d.Reason, reasonPromptFallback)),
 	})
 }

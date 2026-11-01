@@ -1,0 +1,358 @@
+import { Link } from '@umijs/max';
+import { Alert, Button, Descriptions, Table, Tag, Typography } from 'antd';
+import { useEffect, useState } from 'react';
+import type {
+  RuntimeAlert,
+  RuntimeAlertRuleInfo,
+} from '@/services/axivow/alerts';
+import { listRuntimeAlerts } from '@/services/axivow/alerts';
+import type { SessionTrace, TraceEvent } from '@/services/axivow/runtime';
+import { getSessionEvent, getSessionTrace } from '@/services/axivow/runtime';
+import {
+  formatAlertTime,
+  resultMeta,
+  ruleTitle,
+  scopeValue,
+  statusMeta,
+} from './model';
+
+export default function AlertInvestigation({
+  alert,
+  ruleCatalog,
+}: {
+  alert: RuntimeAlert;
+  ruleCatalog?: ReadonlyMap<string, RuntimeAlertRuleInfo>;
+}) {
+  const sessionId = scopeValue(alert.scope, 'runtime_session_id');
+  const endpointId = scopeValue(alert.scope, 'endpoint_id');
+  const [trace, setTrace] = useState<SessionTrace>();
+  const [related, setRelated] = useState<RuntimeAlert[]>([]);
+  const [relatedTotal, setRelatedTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [retry, setRetry] = useState(0);
+  const [event, setEvent] = useState<TraceEvent>();
+  const [eventError, setEventError] = useState('');
+  const [eventLoading, setEventLoading] = useState(false);
+  const [eventId, setEventId] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setErrors([]);
+    Promise.allSettled([
+      sessionId ? getSessionTrace(sessionId) : Promise.resolve(undefined),
+      endpointId
+        ? listRuntimeAlerts({ endpoint_id: endpointId, limit: 20, offset: 0 })
+        : Promise.resolve(undefined),
+    ]).then(([session, alerts]) => {
+      if (cancelled) return;
+      const failures: string[] = [];
+      if (session.status === 'fulfilled') setTrace(session.value);
+      else failures.push('会话上下文加载失败');
+      if (alerts.status === 'fulfilled') {
+        setRelated(
+          (alerts.value?.items ?? []).filter(
+            (item) => item.alert_id !== alert.alert_id,
+          ),
+        );
+        setRelatedTotal(alerts.value?.total ?? 0);
+      } else failures.push('同端点告警加载失败');
+      setErrors(failures);
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, endpointId, alert.alert_id, retry]);
+
+  useEffect(() => {
+    if (!eventId || !sessionId) return;
+    let cancelled = false;
+    setEvent(undefined);
+    setEventError('');
+    setEventLoading(true);
+    getSessionEvent(sessionId, eventId)
+      .then((data) => {
+        if (!cancelled) setEvent(data);
+      })
+      .catch(() => {
+        if (!cancelled)
+          setEventError('事件详情加载失败，可能已过保留期或无访问权限。');
+      })
+      .finally(() => {
+        if (!cancelled) setEventLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, eventId, retry]);
+
+  const evidenceIds = new Set(alert.evidence_event_ids ?? []);
+  const evidenceEvents = (trace?.events ?? []).filter(
+    (item) =>
+      evidenceIds.has(item.event_id) &&
+      item.native_event_name !== 'AxivowPolicyDecision',
+  );
+  const sourceEvent = [...evidenceEvents].sort((a, b) =>
+    b.observed_at.localeCompare(a.observed_at),
+  )[0];
+  const eventCwd = sourceEvent?.normalized_fields?.cwd;
+  return (
+    <div className="alert-detail-stack">
+      <div className="alert-section-intro">
+        <h3>从告警还原执行上下文</h3>
+        <Typography.Text type="secondary">
+          证据事件与会话按内部会话 ID
+          关联；同端点告警仅用于排查，不代表存在因果关系。
+        </Typography.Text>
+      </div>
+      {errors.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          title={errors.join('；')}
+          action={<Button onClick={() => setRetry((n) => n + 1)}>重试</Button>}
+        />
+      )}
+      {!sessionId && (
+        <Alert
+          type="info"
+          showIcon
+          title="未关联内部会话"
+          description="该告警未上报内部会话 ID，无法加载执行链。原生会话 ID 不用于替代关联。"
+        />
+      )}
+      <section className="alert-drawer__section">
+        <div className="alert-drawer__section-head">
+          <h3>会话与命中环境</h3>
+          {sessionId && (
+            <Link to={`/runtime/sessions/${encodeURIComponent(sessionId)}`}>
+              打开完整会话 →
+            </Link>
+          )}
+        </div>
+        {loading ? (
+          <p role="status">正在加载关联数据…</p>
+        ) : trace ? (
+          <Descriptions
+            column={{ xs: 1, sm: 2 }}
+            size="small"
+            items={[
+              {
+                key: 'source',
+                label: '环境证据来源',
+                span: 2,
+                children: sourceEvent
+                  ? `${sourceEvent.event_id} · ${formatAlertTime(sourceEvent.observed_at)}`
+                  : '当前会话窗口未包含命中观测事件，可通过下方证据引用单独读取',
+              },
+              {
+                key: 'cwd',
+                label: '命中时工作目录',
+                children:
+                  typeof eventCwd === 'string' ? eventCwd : '关联证据未提供',
+              },
+              {
+                key: 'version',
+                label: '产品版本',
+                children: sourceEvent?.product_version || '关联证据未提供',
+              },
+              {
+                key: 'surface',
+                label: '接入方式',
+                children: sourceEvent?.surface || '关联证据未提供',
+              },
+              {
+                key: 'user',
+                label: '执行用户',
+                children: trace.session.os_user_id || '未上报',
+              },
+              {
+                key: 'start',
+                label: '会话开始',
+                children: formatAlertTime(trace.session.started_at),
+              },
+              {
+                key: 'end',
+                label: '最近事件',
+                children: formatAlertTime(trace.session.last_event_at),
+              },
+            ]}
+          />
+        ) : (
+          <Typography.Text type="secondary">暂无可用会话环境。</Typography.Text>
+        )}
+      </section>
+      <section className="alert-drawer__section">
+        <div className="alert-drawer__section-head">
+          <h3>证据事件与执行链</h3>
+          <span>按观测时间排序</span>
+        </div>
+        <div className="alert-event-references">
+          {[...evidenceIds].map((id) => (
+            <Button
+              key={id}
+              disabled={!sessionId}
+              onClick={() => setEventId(id)}
+            >
+              {id}
+            </Button>
+          ))}
+        </div>
+        {trace?.events_truncated && (
+          <Alert
+            type="info"
+            title={`当前仅展示 ${trace.events.length} / ${trace.event_total ?? '未知'} 条会话事件；证据引用可单独加载。`}
+          />
+        )}
+        <Table<TraceEvent>
+          rowKey="event_id"
+          size="small"
+          loading={loading}
+          dataSource={[...(trace?.events ?? [])].sort((a, b) =>
+            a.observed_at.localeCompare(b.observed_at),
+          )}
+          pagination={{ pageSize: 8, showSizeChanger: false }}
+          scroll={{ x: 600 }}
+          columns={[
+            {
+              title: '时间',
+              key: 'time',
+              width: 180,
+              render: (_, item) => formatAlertTime(item.observed_at),
+            },
+            {
+              title: '事件',
+              key: 'name',
+              render: (_, item) => (
+                <>
+                  <Button type="link" onClick={() => setEventId(item.event_id)}>
+                    {item.native_event_name || item.event_id}
+                  </Button>
+                  {evidenceIds.has(item.event_id) && (
+                    <Tag color="orange">命中证据</Tag>
+                  )}
+                </>
+              ),
+            },
+            {
+              title: '工具调用 ID',
+              dataIndex: 'native_tool_id',
+              render: (value) => value || '未上报',
+            },
+          ]}
+          locale={{ emptyText: '暂无可用事件，不能据此判断未发生操作。' }}
+        />
+        {eventId && (
+          <div className="alert-event-detail">
+            <div className="alert-drawer__section-head">
+              <h3>事件详情</h3>
+              <Button onClick={() => setEventId('')}>收起</Button>
+            </div>
+            <Typography.Text copyable>{eventId}</Typography.Text>
+            {eventLoading && <p role="status">正在加载事件…</p>}
+            {eventError && (
+              <Alert
+                type="warning"
+                title={eventError}
+                action={
+                  <Button onClick={() => setRetry((n) => n + 1)}>重试</Button>
+                }
+              />
+            )}
+            {event && (
+              <pre>
+                {event.normalized_fields
+                  ? JSON.stringify(event.normalized_fields, null, 2)
+                  : '事件内容未返回，可能未采集或当前账号无敏感内容读取权限。'}
+              </pre>
+            )}
+          </div>
+        )}
+      </section>
+      <section className="alert-drawer__section">
+        <h3>关联策略决策</h3>
+        <Table
+          rowKey={(item) =>
+            item.id || `${item.event_id}-${item.rule_id}-${item.action}`
+          }
+          size="small"
+          loading={loading}
+          dataSource={(trace?.policy_decisions ?? []).filter(
+            (item) =>
+              evidenceIds.has(item.event_id) || item.rule_id === alert.rule_id,
+          )}
+          pagination={{ pageSize: 5, showSizeChanger: false }}
+          scroll={{ x: 600 }}
+          columns={[
+            {
+              title: '规则',
+              dataIndex: 'rule_id',
+              render: (id) => ruleTitle(id, ruleCatalog),
+            },
+            { title: '策略动作', dataIndex: 'action' },
+            {
+              title: '执行回报',
+              dataIndex: 'execution_status',
+              render: (value) => value || '未上报',
+            },
+            {
+              title: '判定依据',
+              dataIndex: 'reason',
+              render: (value) => value || '未上报',
+            },
+          ]}
+          locale={{ emptyText: '当前会话数据中没有匹配的策略决策。' }}
+        />
+      </section>
+      <section className="alert-drawer__section">
+        <div className="alert-drawer__section-head">
+          <h3>同端点告警</h3>
+          <span>端点共 {relatedTotal} 条 · 展示最近 20 条中的其他告警</span>
+        </div>
+        {!endpointId ? (
+          <Typography.Text type="secondary">
+            未提供端点 ID，无法关联。
+          </Typography.Text>
+        ) : (
+          <Table
+            rowKey="alert_id"
+            size="small"
+            loading={loading}
+            dataSource={related}
+            pagination={{ pageSize: 5, showSizeChanger: false }}
+            scroll={{ x: 600 }}
+            columns={[
+              {
+                title: '规则',
+                dataIndex: 'rule_id',
+                render: (id) => ruleTitle(id, ruleCatalog),
+              },
+              {
+                title: '执行结论',
+                key: 'result',
+                render: (_, item) => (
+                  <Tag color={resultMeta(item).color}>
+                    {resultMeta(item).label}
+                  </Tag>
+                ),
+              },
+              {
+                title: '状态',
+                dataIndex: 'status',
+                render: (value) => statusMeta(value).label,
+              },
+              {
+                title: '最近出现',
+                dataIndex: 'last_seen',
+                render: formatAlertTime,
+              },
+            ]}
+            locale={{ emptyText: '当前返回范围内暂无其他告警。' }}
+          />
+        )}
+      </section>
+    </div>
+  );
+}

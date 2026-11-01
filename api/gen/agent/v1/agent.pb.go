@@ -144,6 +144,12 @@ const (
 	AssetType_ASSET_TYPE_MODEL_ENDPOINT AssetType = 6
 	AssetType_ASSET_TYPE_HOOK           AssetType = 7
 	AssetType_ASSET_TYPE_WORKSPACE      AssetType = 8
+	// A single tool exposed by an MCP server. Metadata carries server, tool,
+	// scope, hash_version, truncated and is_deferred. content_hash binds the
+	// description; source_hash binds server/tool/scope plus the description
+	// hash so the same tool can be compared across endpoints. No env/header
+	// values or credentials are ever placed here.
+	AssetType_ASSET_TYPE_MCP_TOOL AssetType = 9
 )
 
 // Enum value maps for AssetType.
@@ -158,6 +164,7 @@ var (
 		6: "ASSET_TYPE_MODEL_ENDPOINT",
 		7: "ASSET_TYPE_HOOK",
 		8: "ASSET_TYPE_WORKSPACE",
+		9: "ASSET_TYPE_MCP_TOOL",
 	}
 	AssetType_value = map[string]int32{
 		"ASSET_TYPE_UNSPECIFIED":    0,
@@ -169,6 +176,7 @@ var (
 		"ASSET_TYPE_MODEL_ENDPOINT": 6,
 		"ASSET_TYPE_HOOK":           7,
 		"ASSET_TYPE_WORKSPACE":      8,
+		"ASSET_TYPE_MCP_TOOL":       9,
 	}
 )
 
@@ -552,6 +560,14 @@ const (
 	// command and runs discovery asynchronously; it must not claim the scan has
 	// finished when it only queued it.
 	ControlAction_CONTROL_ACTION_SCAN ControlAction = 4
+	// Disable a Skill by atomically renaming its SKILL.md and archiving the whole
+	// directory under the user's quarantine store. Reversible via RESTORE.
+	ControlAction_CONTROL_ACTION_SKILL_QUARANTINE ControlAction = 5
+	// Permanently remove a Skill directory after archiving it. This is
+	// irreversible unless a retained quarantine archive exists.
+	ControlAction_CONTROL_ACTION_SKILL_DELETE ControlAction = 6
+	// Restore a previously quarantined Skill from its command journal.
+	ControlAction_CONTROL_ACTION_SKILL_RESTORE ControlAction = 7
 )
 
 // Enum value maps for ControlAction.
@@ -562,13 +578,19 @@ var (
 		2: "CONTROL_ACTION_UNINSTALL",
 		3: "CONTROL_ACTION_RECOVER",
 		4: "CONTROL_ACTION_SCAN",
+		5: "CONTROL_ACTION_SKILL_QUARANTINE",
+		6: "CONTROL_ACTION_SKILL_DELETE",
+		7: "CONTROL_ACTION_SKILL_RESTORE",
 	}
 	ControlAction_value = map[string]int32{
-		"CONTROL_ACTION_UNSPECIFIED": 0,
-		"CONTROL_ACTION_KILL_SWITCH": 1,
-		"CONTROL_ACTION_UNINSTALL":   2,
-		"CONTROL_ACTION_RECOVER":     3,
-		"CONTROL_ACTION_SCAN":        4,
+		"CONTROL_ACTION_UNSPECIFIED":      0,
+		"CONTROL_ACTION_KILL_SWITCH":      1,
+		"CONTROL_ACTION_UNINSTALL":        2,
+		"CONTROL_ACTION_RECOVER":          3,
+		"CONTROL_ACTION_SCAN":             4,
+		"CONTROL_ACTION_SKILL_QUARANTINE": 5,
+		"CONTROL_ACTION_SKILL_DELETE":     6,
+		"CONTROL_ACTION_SKILL_RESTORE":    7,
 	}
 )
 
@@ -1038,7 +1060,7 @@ type AgentCapability struct {
 	AgentProduct   string                 `protobuf:"bytes,1,opt,name=agent_product,json=agentProduct,proto3" json:"agent_product,omitempty"`
 	ProductVersion string                 `protobuf:"bytes,2,opt,name=product_version,json=productVersion,proto3" json:"product_version,omitempty"`
 	AdapterVersion string                 `protobuf:"bytes,3,opt,name=adapter_version,json=adapterVersion,proto3" json:"adapter_version,omitempty"`
-	// surface: cli | desktop | vs-code | os-probe
+	// surface: cli | desktop | vs-code | os-probe | unknown
 	Surface string `protobuf:"bytes,4,opt,name=surface,proto3" json:"surface,omitempty"`
 	// capability key, e.g. "hook:PreToolUse", "mods:http.fetch",
 	// "os:process:enumerate".
@@ -1678,7 +1700,7 @@ type RuntimeEvent struct {
 	AgentProduct   string `protobuf:"bytes,3,opt,name=agent_product,json=agentProduct,proto3" json:"agent_product,omitempty"`
 	ProductVersion string `protobuf:"bytes,4,opt,name=product_version,json=productVersion,proto3" json:"product_version,omitempty"`
 	AdapterVersion string `protobuf:"bytes,5,opt,name=adapter_version,json=adapterVersion,proto3" json:"adapter_version,omitempty"`
-	// surface: cli | desktop | vs-code | os-probe
+	// surface: cli | desktop | vs-code | os-probe | unknown
 	Surface string `protobuf:"bytes,6,opt,name=surface,proto3" json:"surface,omitempty"`
 	// Native event name as reported by the source (e.g. "PreToolUse").
 	NativeEventName     string `protobuf:"bytes,7,opt,name=native_event_name,json=nativeEventName,proto3" json:"native_event_name,omitempty"`
@@ -1975,8 +1997,11 @@ type ActionResult struct {
 	Status              ActionStatus `protobuf:"varint,3,opt,name=status,proto3,enum=axivow.agent.v1.ActionStatus" json:"status,omitempty"`
 	Reason              string       `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
 	CompletedAtUnixNano int64        `protobuf:"varint,5,opt,name=completed_at_unix_nano,json=completedAtUnixNano,proto3" json:"completed_at_unix_nano,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Structured execution evidence (quarantine path, hash match, post-scan id).
+	// Never contains file contents or secrets.
+	Details       *structpb.Struct `protobuf:"bytes,6,opt,name=details,proto3" json:"details,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ActionResult) Reset() {
@@ -2042,6 +2067,13 @@ func (x *ActionResult) GetCompletedAtUnixNano() int64 {
 		return x.CompletedAtUnixNano
 	}
 	return 0
+}
+
+func (x *ActionResult) GetDetails() *structpb.Struct {
+	if x != nil {
+		return x.Details
+	}
+	return nil
 }
 
 // UpgradeResult reports the stage and outcome of an offered upgrade. The
@@ -2637,8 +2669,11 @@ type ControlCommand struct {
 	ExpiresAtUnixNano int64                  `protobuf:"varint,6,opt,name=expires_at_unix_nano,json=expiresAtUnixNano,proto3" json:"expires_at_unix_nano,omitempty"`
 	// Action-specific, scrubbed parameters (never secrets).
 	Parameters *structpb.Struct `protobuf:"bytes,7,opt,name=parameters,proto3" json:"parameters,omitempty"`
-	// Detached Ed25519 signature over:
+	// Detached Ed25519 signature. Commands without parameters use the v1 payload:
 	// axivow-command\n<command_id>\n<action>\n<target_type>\n<target_id>\n<expires>\n<reason>
+	// Commands with parameters use v2, appending sorted key=value lines so the
+	// target path and content hash cannot be swapped independently:
+	// axivow-command-v2\n<id>\n<action>\n<target_type>\n<target_id>\n<expires>\n<reason>\n<k=v>...
 	Signature     []byte `protobuf:"bytes,8,opt,name=signature,proto3" json:"signature,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2858,14 +2893,15 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"field_path\x18\x01 \x01(\tR\tfieldPath\x129\n" +
 	"\x05state\x18\x02 \x01(\x0e2#.axivow.agent.v1.FieldCoverageStateR\x05state\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xce\x01\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\x81\x02\n" +
 	"\fActionResult\x12\x1b\n" +
 	"\taction_id\x18\x01 \x01(\tR\bactionId\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x02 \x01(\tR\tcommandId\x125\n" +
 	"\x06status\x18\x03 \x01(\x0e2\x1d.axivow.agent.v1.ActionStatusR\x06status\x12\x16\n" +
 	"\x06reason\x18\x04 \x01(\tR\x06reason\x123\n" +
-	"\x16completed_at_unix_nano\x18\x05 \x01(\x03R\x13completedAtUnixNano\"\xa5\x02\n" +
+	"\x16completed_at_unix_nano\x18\x05 \x01(\x03R\x13completedAtUnixNano\x121\n" +
+	"\adetails\x18\x06 \x01(\v2\x17.google.protobuf.StructR\adetails\"\xa5\x02\n" +
 	"\rUpgradeResult\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12!\n" +
 	"\ffrom_version\x18\x02 \x01(\tR\vfromVersion\x12\x1d\n" +
@@ -2933,7 +2969,7 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\fSnapshotType\x12\x1d\n" +
 	"\x19SNAPSHOT_TYPE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12SNAPSHOT_TYPE_FULL\x10\x01\x12\x17\n" +
-	"\x13SNAPSHOT_TYPE_DELTA\x10\x02*\xea\x01\n" +
+	"\x13SNAPSHOT_TYPE_DELTA\x10\x02*\x83\x02\n" +
 	"\tAssetType\x12\x1a\n" +
 	"\x16ASSET_TYPE_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10ASSET_TYPE_AGENT\x10\x01\x12\x14\n" +
@@ -2943,7 +2979,8 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\x11ASSET_TYPE_PROMPT\x10\x05\x12\x1d\n" +
 	"\x19ASSET_TYPE_MODEL_ENDPOINT\x10\x06\x12\x13\n" +
 	"\x0fASSET_TYPE_HOOK\x10\a\x12\x18\n" +
-	"\x14ASSET_TYPE_WORKSPACE\x10\b*\x88\x02\n" +
+	"\x14ASSET_TYPE_WORKSPACE\x10\b\x12\x17\n" +
+	"\x13ASSET_TYPE_MCP_TOOL\x10\t*\x88\x02\n" +
 	"\x11AssetContentState\x12#\n" +
 	"\x1fASSET_CONTENT_STATE_UNSPECIFIED\x10\x00\x12&\n" +
 	"\"ASSET_CONTENT_STATE_PENDING_UPLOAD\x10\x01\x12 \n" +
@@ -2983,13 +3020,16 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\x19UPGRADE_OUTCOME_SUCCEEDED\x10\x01\x12\x1a\n" +
 	"\x16UPGRADE_OUTCOME_FAILED\x10\x02\x12\x1f\n" +
 	"\x1bUPGRADE_OUTCOME_ROLLED_BACK\x10\x03\x12\x1b\n" +
-	"\x17UPGRADE_OUTCOME_EXPIRED\x10\x04*\xa2\x01\n" +
+	"\x17UPGRADE_OUTCOME_EXPIRED\x10\x04*\x8a\x02\n" +
 	"\rControlAction\x12\x1e\n" +
 	"\x1aCONTROL_ACTION_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aCONTROL_ACTION_KILL_SWITCH\x10\x01\x12\x1c\n" +
 	"\x18CONTROL_ACTION_UNINSTALL\x10\x02\x12\x1a\n" +
 	"\x16CONTROL_ACTION_RECOVER\x10\x03\x12\x17\n" +
-	"\x13CONTROL_ACTION_SCAN\x10\x04*\x9a\x01\n" +
+	"\x13CONTROL_ACTION_SCAN\x10\x04\x12#\n" +
+	"\x1fCONTROL_ACTION_SKILL_QUARANTINE\x10\x05\x12\x1f\n" +
+	"\x1bCONTROL_ACTION_SKILL_DELETE\x10\x06\x12 \n" +
+	"\x1cCONTROL_ACTION_SKILL_RESTORE\x10\a*\x9a\x01\n" +
 	"\x11ControlTargetType\x12#\n" +
 	"\x1fCONTROL_TARGET_TYPE_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cCONTROL_TARGET_TYPE_ENDPOINT\x10\x01\x12\x1d\n" +
@@ -3070,24 +3110,25 @@ var file_axivow_agent_v1_agent_proto_depIdxs = []int32{
 	22, // 19: axivow.agent.v1.RuntimeEvent.field_coverage:type_name -> axivow.agent.v1.FieldCoverage
 	5,  // 20: axivow.agent.v1.FieldCoverage.state:type_name -> axivow.agent.v1.FieldCoverageState
 	6,  // 21: axivow.agent.v1.ActionResult.status:type_name -> axivow.agent.v1.ActionStatus
-	7,  // 22: axivow.agent.v1.UpgradeResult.stage:type_name -> axivow.agent.v1.UpgradeStage
-	8,  // 23: axivow.agent.v1.UpgradeResult.outcome:type_name -> axivow.agent.v1.UpgradeOutcome
-	26, // 24: axivow.agent.v1.BackendMessage.welcome:type_name -> axivow.agent.v1.AgentWelcome
-	27, // 25: axivow.agent.v1.BackendMessage.ack:type_name -> axivow.agent.v1.AgentAck
-	29, // 26: axivow.agent.v1.BackendMessage.policy:type_name -> axivow.agent.v1.PolicySnapshot
-	30, // 27: axivow.agent.v1.BackendMessage.upgrade_offer:type_name -> axivow.agent.v1.UpgradeOffer
-	31, // 28: axivow.agent.v1.BackendMessage.command:type_name -> axivow.agent.v1.ControlCommand
-	28, // 29: axivow.agent.v1.AgentAck.rejected:type_name -> axivow.agent.v1.AckRejection
-	9,  // 30: axivow.agent.v1.ControlCommand.action:type_name -> axivow.agent.v1.ControlAction
-	10, // 31: axivow.agent.v1.ControlCommand.target_type:type_name -> axivow.agent.v1.ControlTargetType
-	32, // 32: axivow.agent.v1.ControlCommand.parameters:type_name -> google.protobuf.Struct
-	11, // 33: axivow.agent.v1.AgentControlService.Connect:input_type -> axivow.agent.v1.AgentMessage
-	25, // 34: axivow.agent.v1.AgentControlService.Connect:output_type -> axivow.agent.v1.BackendMessage
-	34, // [34:35] is the sub-list for method output_type
-	33, // [33:34] is the sub-list for method input_type
-	33, // [33:33] is the sub-list for extension type_name
-	33, // [33:33] is the sub-list for extension extendee
-	0,  // [0:33] is the sub-list for field type_name
+	32, // 22: axivow.agent.v1.ActionResult.details:type_name -> google.protobuf.Struct
+	7,  // 23: axivow.agent.v1.UpgradeResult.stage:type_name -> axivow.agent.v1.UpgradeStage
+	8,  // 24: axivow.agent.v1.UpgradeResult.outcome:type_name -> axivow.agent.v1.UpgradeOutcome
+	26, // 25: axivow.agent.v1.BackendMessage.welcome:type_name -> axivow.agent.v1.AgentWelcome
+	27, // 26: axivow.agent.v1.BackendMessage.ack:type_name -> axivow.agent.v1.AgentAck
+	29, // 27: axivow.agent.v1.BackendMessage.policy:type_name -> axivow.agent.v1.PolicySnapshot
+	30, // 28: axivow.agent.v1.BackendMessage.upgrade_offer:type_name -> axivow.agent.v1.UpgradeOffer
+	31, // 29: axivow.agent.v1.BackendMessage.command:type_name -> axivow.agent.v1.ControlCommand
+	28, // 30: axivow.agent.v1.AgentAck.rejected:type_name -> axivow.agent.v1.AckRejection
+	9,  // 31: axivow.agent.v1.ControlCommand.action:type_name -> axivow.agent.v1.ControlAction
+	10, // 32: axivow.agent.v1.ControlCommand.target_type:type_name -> axivow.agent.v1.ControlTargetType
+	32, // 33: axivow.agent.v1.ControlCommand.parameters:type_name -> google.protobuf.Struct
+	11, // 34: axivow.agent.v1.AgentControlService.Connect:input_type -> axivow.agent.v1.AgentMessage
+	25, // 35: axivow.agent.v1.AgentControlService.Connect:output_type -> axivow.agent.v1.BackendMessage
+	35, // [35:36] is the sub-list for method output_type
+	34, // [34:35] is the sub-list for method input_type
+	34, // [34:34] is the sub-list for extension type_name
+	34, // [34:34] is the sub-list for extension extendee
+	0,  // [0:34] is the sub-list for field type_name
 }
 
 func init() { file_axivow_agent_v1_agent_proto_init() }

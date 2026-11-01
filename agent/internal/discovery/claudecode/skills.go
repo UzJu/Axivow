@@ -99,6 +99,11 @@ func scanSkillRoot(root, scope, keyPrefix string) ([]inventory.Asset, bool) {
 			"relative_path": key,
 			"skill_dir":     filepath.Dir(path),
 		}
+		// Skill 目录清单：路径 + 大小 + SHA-256，有界且不读取二进制/超限文件，
+		// 供 Backend 做内容漂移比对。
+		if !attachDirectoryManifest(&a, filepath.Dir(path)) {
+			complete = false
+		}
 		assets = append(assets, a)
 		return nil
 	})

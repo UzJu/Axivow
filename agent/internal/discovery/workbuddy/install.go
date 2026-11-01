@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -188,7 +189,7 @@ func readProductVersion(app string) (version string, found bool, err error) {
 		filepath.Join(app, "cli", "product.json"),
 	}
 	for _, path := range candidates {
-		data, readErr := os.ReadFile(path)
+		data, readErr := fsread.ReadFile(path)
 		if readErr != nil {
 			if os.IsNotExist(readErr) {
 				continue

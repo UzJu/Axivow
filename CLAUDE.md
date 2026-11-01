@@ -114,6 +114,8 @@ Axivow/
 ## 通用开发约定
 
 - 代码分析优先使用 codegraph：先通过 `codegraph_explore` 获取相关符号源码与调用关系，再决定是否需要直接读取文件。
+- 优先使用会话提供的 MCP 获取权威信息，不凭记忆猜测：`codegraph` 用于代码分析（见上），`antd` 用于 Ant Design 组件信息（见前端约定），`context7` 用于第三方库/框架文档，`Playwright` 用于浏览器页面交互与验证，图标可用 `dashboard-icons` 查询。以会话实际可用的 MCP 为准；MCP 不可用时改用官方文档，并在交付说明中注明。
+- 禁止使用 git worktree：不创建、不切换到 `git worktree`，也不使用 EnterWorktree/ExitWorktree。所有开发、测试和提交在当前工作目录完成，避免多工作树造成迁移版本、分支和构建状态不一致。
 - Go 基线为 Go 1.26.10，根目录 `go.mod` 用 `go 1.26.0` 声明语言版本并以 `toolchain go1.26.10` 锁定工具链。Go 工具链下限为 macOS 12+、Windows 10/Server 2016+、Linux amd64 kernel 3.2+；这不是全功能 Probe 的产品支持承诺，平台采集/控制 API 需按 OS 单独验证。
 - 优先使用 Go 标准库；新增依赖前检查维护状态、许可证、Go 版本和 macOS/Windows/Linux 支持矩阵，并记录用途。当前仅保留 YAML 配置解析这一项必需第三方依赖；增加其他依赖需说明具体用途和跨平台兼容性。
 - 包保持小而聚焦；错误包含必要上下文；避免全局可变状态、静默失败和隐式副作用。
@@ -121,6 +123,7 @@ Axivow/
 - Go 代码使用 `gofmt`；常规验证包括 `go test ./...`、`go vet ./...` 和目标构建。
 - 前端采用 React、TypeScript、Vite、Ant Design、React Router、TanStack Query、pnpm workspace；Node.js 基线为 26 LTS。详细约定见 `docs/architecture/frontend-stack.md`。
 - 前端 API 类型以 `api/openapi/` 为来源；服务端必须重新验证身份、RBAC、策略和资源访问，不能信任前端传来的角色或判定。
+- 前端涉及 Ant Design 组件时必须先用 antd MCP 查询再写代码：用 `antd_info`/`antd_doc` 确认 props、API 与版本差异，用 `antd_demo` 获取可用示例，用 `antd_semantic`/`antd_token` 确认语义化 classNames/styles 定制与设计 token；禁止凭记忆编写组件属性，也禁止自造替代组件。组件用法以 MCP 查询结果为准，并保证 `npx antd lint ./src` 通过（详见 `frontend/CLAUDE.md`）。
 - 面向用户的 CLI 和文档默认中文；协议字段、代码标识符及产品/框架专有名词保留原文。
 
 ## AI Agent 测试环境约束

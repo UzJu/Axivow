@@ -36,7 +36,13 @@ var (
 		"PostCompact", "PreModelSwitch", "PostModelSwitch",
 		"SessionEnd", "Elicitation", "ElicitationResult",
 	}
-	claudeCodeSynchronousEvents = []string{"UserPromptSubmit", "PreToolUse"}
+	// Claude Code 的同步事件集合以 M1 契约为准：PreToolUse 之外还可在
+	// PermissionRequest、ConfigChange、PostToolBatch 上阻断。其余产品各自
+	// 声明自己的同步点，不继承这里的清单。
+	claudeCodeSynchronousEvents = []string{
+		"UserPromptSubmit", "PreToolUse", "PermissionRequest",
+		"ConfigChange", "PostToolBatch",
+	}
 
 	// codexEvents 与 Agent 的 Codex 目录一致；保持官方 PascalCase。
 	codexEvents = []string{
@@ -72,14 +78,14 @@ var (
 		"event.file.edited", "event.file.watcher.updated", "event.command.executed",
 	}
 	kilocodeSynchronousEvents = []string{"tool.execute.before"}
-	openclawEvents = []string{
+	openclawEvents            = []string{
 		"session_start", "session_end", "before_agent_run", "llm_input",
 		"llm_output", "before_tool_call", "after_tool_call", "agent_end",
 		"message_received", "message_sent", "before_compaction",
 		"after_compaction", "subagent_spawned", "subagent_ended",
 	}
 	openclawSynchronousEvents = []string{"before_agent_run", "before_tool_call"}
-	qoderEvents = []string{
+	qoderEvents               = []string{
 		"SessionStart", "SessionEnd", "UserPromptSubmit",
 		"PreToolUse", "PostToolUse", "PostToolUseFailure",
 		"PermissionRequest", "PermissionDenied", "Stop", "StopFailure",
@@ -126,8 +132,7 @@ func KnownEventsFor(product string) []string {
 }
 
 // synchronousEvents 是已实机验证可同步阻断/改写的控制点，与 Agent 一致。
-// PermissionRequest 由 Qoder/Codex adapter 支持（Claude Code 不注册该同步点）。
-var synchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"}
+var synchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest", "ConfigChange", "PostToolBatch"}
 
 // KnownEvents 返回已知 Claude Code 事件名副本（兼容既有调用）。
 func KnownEvents() []string {
@@ -266,8 +271,24 @@ func redactableEventForAllProducts(event string) bool {
 	return declared > 1
 }
 
-// ValidateRuleEvents 校验规则事件名、动作与产品作用域下的同步控制点。
+// validRuleMode 报告规则级 mode 是否合法；空值表示继承策略模式。
+func validRuleMode(mode string) bool {
+	return mode == "" || mode == ModeObserve || mode == ModeBlock
+}
+
+// effectiveMode 返回规则的有效执行模式：规则显式 mode 优先，否则继承策略。
+func (r Rule) effectiveMode(policyMode string) string {
+	if r.Mode != "" {
+		return r.Mode
+	}
+	return policyMode
+}
+
+// ValidateRuleEvents 校验规则事件名、动作、规则级模式与产品作用域下的同步控制点。
 // products 为空表示策略适用于所有产品；未知产品被明确拒绝。
+// 控制点校验按每条规则的有效模式判断：有效 block 的 deny/redact 必须落在
+// 已验证的控制点；有效 observe 只记录 would_block/would_redact，可用于任意
+// 已注册事件。
 func ValidateRuleEvents(mode string, products []string, rules []Rule) error {
 	if mode != ModeObserve && mode != ModeBlock {
 		return errors.New("mode 必须是 observe 或 block")
@@ -277,6 +298,9 @@ func ValidateRuleEvents(mode string, products []string, rules []Rule) error {
 		return fmt.Errorf("未知产品: %s", product)
 	}
 	for _, r := range rules {
+		if !validRuleMode(r.Mode) {
+			return fmt.Errorf("规则 %s 的 mode %q 无效（只允许 observe、block 或留空继承全局）", r.ID, r.Mode)
+		}
 		if !knownEventForAnyProduct(r.Event) {
 			return fmt.Errorf("规则 %s 引用了未知事件 %s", r.ID, r.Event)
 		}
@@ -288,16 +312,15 @@ func ValidateRuleEvents(mode string, products []string, rules []Rule) error {
 		if r.Priority < 0 {
 			return fmt.Errorf("规则 %s 的 priority 不能为负数", r.ID)
 		}
-		// deny 在 observe 与 block 下都必须落在已验证的同步控制点：observe
-		// 下非同步 deny 无法在 Agent 真正生效，发布期即拒绝，与 Agent
-		// ParsePolicyYAML 的判定一致。
+		// observe 只记录 would_*，不执行动作，因此不要求控制点；只有有效
+		// 模式为 block 的规则才必须落在已验证的同步/可改写控制点。
+		if r.effectiveMode(mode) != ModeBlock {
+			continue
+		}
 		if r.Action == ActionDeny {
 			if !synchronousEventForScope(r.Event, products) {
 				return fmt.Errorf("规则 %s 的 deny 只能用于已验证的同步控制点；产品专有事件必须在 spec.scope.products 中显式声明", r.ID)
 			}
-			continue
-		}
-		if mode != ModeBlock {
 			continue
 		}
 		if !redactableEventForScope(r.Event, products) {
@@ -350,12 +373,20 @@ type renderedRule struct {
 	} `yaml:"when"`
 	Then struct {
 		Action      string `yaml:"action"`
+		Mode        string `yaml:"mode,omitempty"`
 		Replacement string `yaml:"replacement,omitempty"`
 	} `yaml:"then"`
 }
 
 type renderedScope struct {
 	Products []string `yaml:"products"`
+}
+
+type renderedBuiltinRule struct {
+	ID      string         `yaml:"id"`
+	Enabled *bool          `yaml:"enabled,omitempty"`
+	Mode    string         `yaml:"mode,omitempty"`
+	Params  map[string]any `yaml:"params,omitempty"`
 }
 
 type renderedPolicy struct {
@@ -365,17 +396,32 @@ type renderedPolicy struct {
 		Name string `yaml:"name"`
 	} `yaml:"metadata"`
 	Spec struct {
-		Mode        string         `yaml:"mode"`
-		Scope       *renderedScope `yaml:"scope,omitempty"`
-		FailureMode string         `yaml:"failureMode"`
-		Detectors   []Detector     `yaml:"detectors"`
-		Rules       []renderedRule `yaml:"rules"`
+		Mode            string                `yaml:"mode"`
+		Scope           *renderedScope        `yaml:"scope,omitempty"`
+		FailureMode     string                `yaml:"failureMode"`
+		CaptureOriginal bool                  `yaml:"captureOriginal,omitempty"`
+		Detectors       []Detector            `yaml:"detectors"`
+		Rules           []renderedRule        `yaml:"rules"`
+		BuiltinRules    []renderedBuiltinRule `yaml:"builtinRules,omitempty"`
 	} `yaml:"spec"`
 }
 
 // RenderPolicyYAML 生成规范化策略 YAML：2 空格缩进、检测器按分类排序、规则保持顺序。
 // products 对应 spec.scope.products；为空时不渲染 scope（适用于所有产品）。
 func RenderPolicyYAML(name, mode string, products []string, detectors []Detector, rules []Rule) (string, error) {
+	return RenderPolicyYAMLWithCapture(name, mode, products, detectors, rules, false)
+}
+
+// RenderPolicyYAMLWithCapture 与 RenderPolicyYAML 相同，并声明是否让 Agent
+// 保存并上报命中原文样本。不写入内置规则覆盖（沿用默认值）。
+func RenderPolicyYAMLWithCapture(name, mode string, products []string, detectors []Detector, rules []Rule, captureOriginal bool) (string, error) {
+	return RenderPolicyYAMLWithBuiltins(name, mode, products, detectors, rules, nil, captureOriginal)
+}
+
+// RenderPolicyYAMLWithBuiltins 生成规范化策略 YAML，并写入内置规则覆盖。
+// 与默认值等价的覆盖会被规范化丢弃；未知 ID、非法 mode、未实现规则的启用
+// 或 block 会直接返回错误。
+func RenderPolicyYAMLWithBuiltins(name, mode string, products []string, detectors []Detector, rules []Rule, builtinRules []BuiltinRuleOverride, captureOriginal bool) (string, error) {
 	if mode != ModeObserve && mode != ModeBlock {
 		return "", errors.New("mode 必须是 observe 或 block")
 	}
@@ -384,6 +430,10 @@ func RenderPolicyYAML(name, mode string, products []string, detectors []Detector
 	}
 	products = normalizeProducts(products)
 	if err := ValidateConfig(mode, products, detectors, rules); err != nil {
+		return "", err
+	}
+	normalizedBuiltinRules, err := NormalizeBuiltinRuleOverrides(builtinRules)
+	if err != nil {
 		return "", err
 	}
 
@@ -400,6 +450,7 @@ func RenderPolicyYAML(name, mode string, products []string, detectors []Detector
 		doc.Spec.Scope = &renderedScope{Products: products}
 	}
 	doc.Spec.FailureMode = "open"
+	doc.Spec.CaptureOriginal = captureOriginal
 	doc.Spec.Detectors = sorted
 	doc.Spec.Rules = make([]renderedRule, 0, len(rules))
 	for _, r := range rules {
@@ -410,8 +461,20 @@ func RenderPolicyYAML(name, mode string, products []string, detectors []Detector
 		rr.When.Field = r.Field
 		rr.When.Detector = r.Detector
 		rr.Then.Action = r.Action
+		rr.Then.Mode = r.Mode
 		rr.Then.Replacement = r.Replacement
 		doc.Spec.Rules = append(doc.Spec.Rules, rr)
+	}
+	if len(normalizedBuiltinRules) > 0 {
+		doc.Spec.BuiltinRules = make([]renderedBuiltinRule, 0, len(normalizedBuiltinRules))
+		for _, override := range normalizedBuiltinRules {
+			doc.Spec.BuiltinRules = append(doc.Spec.BuiltinRules, renderedBuiltinRule{
+				ID:      override.ID,
+				Enabled: override.Enabled,
+				Mode:    override.Mode,
+				Params:  override.Params,
+			})
+		}
 	}
 
 	var buf bytes.Buffer
@@ -445,27 +508,47 @@ type parsedPolicy struct {
 			} `yaml:"when"`
 			Then struct {
 				Action      string `yaml:"action"`
+				Mode        string `yaml:"mode"`
 				Replacement string `yaml:"replacement"`
 			} `yaml:"then"`
 		} `yaml:"rules"`
+		BuiltinRules []struct {
+			ID      string         `yaml:"id"`
+			Enabled *bool          `yaml:"enabled"`
+			Mode    string         `yaml:"mode"`
+			Params  map[string]any `yaml:"params"`
+		} `yaml:"builtinRules"`
 	} `yaml:"spec"`
 }
 
 // ParsePolicyConfig 还原已存储的敏感数据防护策略，供 GET 与回滚校验使用。
-// products 来自 spec.scope.products；未声明时返回 nil。
+// 内置规则覆盖会被完整校验，但不返回；需要读取覆盖时使用
+// ParsePolicyConfigWithBuiltins。旧策略没有 builtinRules 时返回空覆盖。
 func ParsePolicyConfig(yamlText string) (mode string, products []string, detectors []Detector, rules []Rule, err error) {
+	mode, products, detectors, rules, _, err = ParsePolicyConfigWithBuiltins(yamlText)
+	return mode, products, detectors, rules, err
+}
+
+// ParsePolicyConfigWithBuiltins 与 ParsePolicyConfig 相同，并返回
+// spec.builtinRules 覆盖。未知规则 ID、重复覆盖、非法 mode、未实现规则的
+// 启用或 block 都会使解析失败。
+func ParsePolicyConfigWithBuiltins(yamlText string) (mode string, products []string, detectors []Detector, rules []Rule, builtinRules []BuiltinRuleOverride, err error) {
 	var doc parsedPolicy
 	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
-		return "", nil, nil, nil, fmt.Errorf("解析策略 YAML: %w", err)
+		return "", nil, nil, nil, nil, fmt.Errorf("解析策略 YAML: %w", err)
 	}
 	if doc.APIVersion != PolicyAPIVersion {
-		return "", nil, nil, nil, fmt.Errorf("apiVersion 必须是 %s", PolicyAPIVersion)
+		return "", nil, nil, nil, nil, fmt.Errorf("apiVersion 必须是 %s", PolicyAPIVersion)
 	}
 	if doc.Kind != PolicyKind {
-		return "", nil, nil, nil, fmt.Errorf("kind 必须是 %s", PolicyKind)
+		return "", nil, nil, nil, nil, fmt.Errorf("kind 必须是 %s", PolicyKind)
 	}
 	rules = make([]Rule, 0, len(doc.Spec.Rules))
 	for _, r := range doc.Spec.Rules {
+		// 旧策略没有规则级 mode，解析为空表示继承 spec.mode。
+		if !validRuleMode(r.Then.Mode) {
+			return "", nil, nil, nil, nil, fmt.Errorf("规则 %s 的 mode %q 无效（只允许 observe、block 或留空继承全局）", r.ID, r.Then.Mode)
+		}
 		rules = append(rules, Rule{
 			ID:          r.ID,
 			Priority:    r.Priority,
@@ -473,13 +556,32 @@ func ParsePolicyConfig(yamlText string) (mode string, products []string, detecto
 			Field:       r.When.Field,
 			Detector:    r.When.Detector,
 			Action:      r.Then.Action,
+			Mode:        r.Then.Mode,
 			Replacement: r.Then.Replacement,
 		})
+	}
+	builtinRules = make([]BuiltinRuleOverride, 0, len(doc.Spec.BuiltinRules))
+	for _, override := range doc.Spec.BuiltinRules {
+		builtinRules = append(builtinRules, BuiltinRuleOverride{
+			ID:      override.ID,
+			Enabled: override.Enabled,
+			Mode:    override.Mode,
+			Params:  override.Params,
+		})
+	}
+	// 校验并按规则 schema 规范化 params（未知键、类型、范围与 block 前置
+	// 条件都会在这里拒绝）。规范化后的 params 与渲染器输出一致。
+	builtinRules, err = canonicalizeBuiltinRuleOverrides(builtinRules)
+	if err != nil {
+		return "", nil, nil, nil, nil, err
+	}
+	if len(builtinRules) == 0 {
+		builtinRules = nil
 	}
 	if doc.Spec.Detectors == nil {
 		detectors = []Detector{}
 	} else {
 		detectors = doc.Spec.Detectors
 	}
-	return doc.Spec.Mode, doc.Spec.Scope.Products, detectors, rules, nil
+	return doc.Spec.Mode, doc.Spec.Scope.Products, detectors, rules, builtinRules, nil
 }

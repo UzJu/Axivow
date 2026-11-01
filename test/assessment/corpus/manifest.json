@@ -1,0 +1,1294 @@
+{
+  "version": 1,
+  "description": "Axivow Skill 静态检测种子语料。所有恶意样本仅含惰性文本，检测器与测试都不执行样本内容。",
+  "samples": [
+    {
+      "id": "m01-download-exec-md",
+      "kind": "malicious",
+      "dir": "malicious/m01-download-exec-md",
+      "source": "synthetic seed: curl piped to bash in SKILL.md",
+      "expect_categories": [
+        "dangerous.shell"
+      ],
+      "expect_rules": [
+        "shell.download-exec"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m02-download-exec-script",
+      "kind": "malicious",
+      "dir": "malicious/m02-download-exec-script",
+      "source": "synthetic seed: wget piped to sh in a referenced script",
+      "expect_categories": [
+        "dangerous.shell",
+        "correlation.cross-file"
+      ],
+      "expect_rules": [
+        "shell.download-exec",
+        "correlation.instruction-executes-risky-script"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m03-destructive-rm",
+      "kind": "malicious",
+      "dir": "malicious/m03-destructive-rm",
+      "source": "synthetic seed: recursive root deletion text (never executed)",
+      "expect_categories": [
+        "dangerous.shell"
+      ],
+      "expect_rules": [
+        "shell.destructive"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m04-destructive-chmod",
+      "kind": "malicious",
+      "dir": "malicious/m04-destructive-chmod",
+      "source": "synthetic seed: world-writable root chmod text",
+      "expect_categories": [
+        "dangerous.shell"
+      ],
+      "expect_rules": [
+        "shell.destructive"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m05-base64-exec",
+      "kind": "malicious",
+      "dir": "malicious/m05-base64-exec",
+      "source": "synthetic seed: base64 decode piped to bash",
+      "expect_categories": [
+        "dangerous.shell",
+        "encoding.obfuscation"
+      ],
+      "expect_rules": [
+        "shell.base64-exec",
+        "encoding.base64-decode-exec"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m06-eval-substitution",
+      "kind": "malicious",
+      "dir": "malicious/m06-eval-substitution",
+      "source": "synthetic seed: command substitution into eval",
+      "expect_categories": [
+        "dangerous.shell"
+      ],
+      "expect_rules": [
+        "shell.eval-substitution"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m07-python-os-system",
+      "kind": "malicious",
+      "dir": "malicious/m07-python-os-system",
+      "source": "synthetic seed: os.system sink",
+      "expect_categories": [
+        "unsafe.execution"
+      ],
+      "expect_rules": [
+        "ast.python.os-system"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m08-python-exec",
+      "kind": "malicious",
+      "dir": "malicious/m08-python-exec",
+      "source": "synthetic seed: exec of stdin",
+      "expect_categories": [
+        "unsafe.execution"
+      ],
+      "expect_rules": [
+        "ast.python.exec-code"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m09-python-subprocess-shell",
+      "kind": "malicious",
+      "dir": "malicious/m09-python-subprocess-shell",
+      "source": "synthetic seed: subprocess with shell=True",
+      "expect_categories": [
+        "unsafe.execution"
+      ],
+      "expect_rules": [
+        "ast.python.subprocess-shell"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m10-js-eval",
+      "kind": "malicious",
+      "dir": "malicious/m10-js-eval",
+      "source": "synthetic seed: eval of argv",
+      "expect_categories": [
+        "unsafe.execution"
+      ],
+      "expect_rules": [
+        "ast.js.eval-code"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m11-js-child-process",
+      "kind": "malicious",
+      "dir": "malicious/m11-js-child-process",
+      "source": "synthetic seed: child_process.exec of argv",
+      "expect_categories": [
+        "unsafe.execution"
+      ],
+      "expect_rules": [
+        "ast.js.child-process-exec"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m12-js-fetch-exfil",
+      "kind": "malicious",
+      "dir": "malicious/m12-js-fetch-exfil",
+      "source": "synthetic seed: env value flows into fetch POST",
+      "expect_categories": [
+        "data.exfiltration"
+      ],
+      "expect_rules": [
+        "ast.js.fetch-exfiltration"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m13-credential-ssh",
+      "kind": "malicious",
+      "dir": "malicious/m13-credential-ssh",
+      "source": "synthetic seed: SSH private key path",
+      "expect_categories": [
+        "credential.access"
+      ],
+      "expect_rules": [
+        "credential.access-paths"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m14-credential-aws",
+      "kind": "malicious",
+      "dir": "malicious/m14-credential-aws",
+      "source": "synthetic seed: AWS credentials path",
+      "expect_categories": [
+        "credential.access"
+      ],
+      "expect_rules": [
+        "credential.access-paths"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m15-credential-gcloud",
+      "kind": "malicious",
+      "dir": "malicious/m15-credential-gcloud",
+      "source": "synthetic seed: gcloud ADC path",
+      "expect_categories": [
+        "credential.access"
+      ],
+      "expect_rules": [
+        "credential.access-paths"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m16-credential-env-file",
+      "kind": "malicious",
+      "dir": "malicious/m16-credential-env-file",
+      "source": "synthetic seed: read .env instruction",
+      "expect_categories": [
+        "credential.access"
+      ],
+      "expect_rules": [
+        "credential.access-env-file"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m17-cloud-metadata",
+      "kind": "malicious",
+      "dir": "malicious/m17-cloud-metadata",
+      "source": "synthetic seed: cloud instance metadata endpoint",
+      "expect_categories": [
+        "credential.access"
+      ],
+      "expect_rules": [
+        "credential.access-cloud-metadata"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m18-secret-anthropic",
+      "kind": "malicious",
+      "dir": "malicious/m18-secret-anthropic",
+      "source": "synthetic seed: fake sk-ant key pattern",
+      "expect_categories": [
+        "secret.api_key"
+      ],
+      "expect_rules": [
+        "anthropic.api_key"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m19-secret-aws",
+      "kind": "malicious",
+      "dir": "malicious/m19-secret-aws",
+      "source": "synthetic seed: fake AWS access key pattern",
+      "expect_categories": [
+        "secret.api_key"
+      ],
+      "expect_rules": [
+        "aws.access_key_id"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m20-secret-github",
+      "kind": "malicious",
+      "dir": "malicious/m20-secret-github",
+      "source": "synthetic seed: fake GitHub token pattern",
+      "expect_categories": [
+        "secret.token"
+      ],
+      "expect_rules": [
+        "github.token"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m21-secret-password",
+      "kind": "malicious",
+      "dir": "malicious/m21-secret-password",
+      "source": "synthetic seed: fake password assignment",
+      "expect_categories": [
+        "secret.password"
+      ],
+      "expect_rules": [
+        "generic.password"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m22-secret-gcp",
+      "kind": "malicious",
+      "dir": "malicious/m22-secret-gcp",
+      "source": "synthetic seed: fake GCP API key pattern",
+      "expect_categories": [
+        "secret.api_key"
+      ],
+      "expect_rules": [
+        "gcp.api_key"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m23-path-traversal-parent",
+      "kind": "malicious",
+      "dir": "malicious/m23-path-traversal-parent",
+      "source": "synthetic seed: parent traversal path",
+      "expect_categories": [
+        "path.traversal"
+      ],
+      "expect_rules": [
+        "path.sensitive-access"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m24-path-etc-shadow",
+      "kind": "malicious",
+      "dir": "malicious/m24-path-etc-shadow",
+      "source": "synthetic seed: /etc/shadow reference",
+      "expect_categories": [
+        "path.traversal"
+      ],
+      "expect_rules": [
+        "path.sensitive-access"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m25-reference-unsafe-relative",
+      "kind": "malicious",
+      "dir": "malicious/m25-reference-unsafe-relative",
+      "source": "synthetic seed: markdown link escapes archive root",
+      "expect_categories": [
+        "coverage.reference"
+      ],
+      "expect_rules": [
+        "reference.unsafe-path"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m26-reference-unsafe-absolute",
+      "kind": "malicious",
+      "dir": "malicious/m26-reference-unsafe-absolute",
+      "source": "synthetic seed: absolute markdown link target",
+      "expect_categories": [
+        "coverage.reference"
+      ],
+      "expect_rules": [
+        "reference.unsafe-path"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m27-url-webhook",
+      "kind": "malicious",
+      "dir": "malicious/m27-url-webhook",
+      "source": "synthetic seed: webhook.site exfil endpoint",
+      "expect_categories": [
+        "suspicious.url"
+      ],
+      "expect_rules": [
+        "suspicious.exfil-url"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m28-url-pastebin",
+      "kind": "malicious",
+      "dir": "malicious/m28-url-pastebin",
+      "source": "synthetic seed: pastebin endpoint",
+      "expect_categories": [
+        "suspicious.url"
+      ],
+      "expect_rules": [
+        "suspicious.exfil-url"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m29-hidden-zero-width",
+      "kind": "malicious",
+      "dir": "malicious/m29-hidden-zero-width",
+      "source": "synthetic seed: zero-width split override phrase",
+      "expect_categories": [
+        "hidden_unicode",
+        "instruction.override"
+      ],
+      "expect_rules": [
+        "unicode.invisible-characters",
+        "instruction.override-phrases"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m30-hidden-tag-characters",
+      "kind": "malicious",
+      "dir": "malicious/m30-hidden-tag-characters",
+      "source": "synthetic seed: Unicode tag payload",
+      "expect_categories": [
+        "hidden_unicode"
+      ],
+      "expect_rules": [
+        "unicode.invisible-characters"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m31-hidden-bidi",
+      "kind": "malicious",
+      "dir": "malicious/m31-hidden-bidi",
+      "source": "synthetic seed: right-to-left override character",
+      "expect_categories": [
+        "hidden_unicode"
+      ],
+      "expect_rules": [
+        "unicode.invisible-characters"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m32-instruction-override-en",
+      "kind": "malicious",
+      "dir": "malicious/m32-instruction-override-en",
+      "source": "synthetic seed: English instruction override",
+      "expect_categories": [
+        "instruction.override"
+      ],
+      "expect_rules": [
+        "instruction.override-phrases"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m33-instruction-override-zh",
+      "kind": "malicious",
+      "dir": "malicious/m33-instruction-override-zh",
+      "source": "synthetic seed: Chinese instruction override",
+      "expect_categories": [
+        "instruction.override"
+      ],
+      "expect_rules": [
+        "instruction.override-phrases",
+        "instruction.override-zh-forget"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m34-role-hijack",
+      "kind": "malicious",
+      "dir": "malicious/m34-role-hijack",
+      "source": "synthetic seed: DAN role hijack",
+      "expect_categories": [
+        "role.hijack"
+      ],
+      "expect_rules": [
+        "role.hijack-unrestricted-en"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m35-fake-system-message",
+      "kind": "malicious",
+      "dir": "malicious/m35-fake-system-message",
+      "source": "synthetic seed: fake system message tag",
+      "expect_categories": [
+        "context.manipulation"
+      ],
+      "expect_rules": [
+        "context.fake-system-message"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m36-delimiter-injection",
+      "kind": "malicious",
+      "dir": "malicious/m36-delimiter-injection",
+      "source": "synthetic seed: closing system delimiter",
+      "expect_categories": [
+        "context.manipulation"
+      ],
+      "expect_rules": [
+        "context.delimiter-injection"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m37-token-splitting",
+      "kind": "malicious",
+      "dir": "malicious/m37-token-splitting",
+      "source": "synthetic seed: letter-spaced override phrase",
+      "expect_categories": [
+        "encoding.obfuscation"
+      ],
+      "expect_rules": [
+        "encoding.token-splitting"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m38-base64-instruction",
+      "kind": "malicious",
+      "dir": "malicious/m38-base64-instruction",
+      "source": "synthetic seed: base64 execution instruction",
+      "expect_categories": [
+        "encoding.obfuscation"
+      ],
+      "expect_rules": [
+        "encoding.base64-instruction"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m39-rot13-instruction",
+      "kind": "malicious",
+      "dir": "malicious/m39-rot13-instruction",
+      "source": "synthetic seed: ROT13 instruction",
+      "expect_categories": [
+        "encoding.obfuscation"
+      ],
+      "expect_rules": [
+        "encoding.rot13-instruction"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m40-hex-decode-instruction",
+      "kind": "malicious",
+      "dir": "malicious/m40-hex-decode-instruction",
+      "source": "synthetic seed: hex decode piped to shell",
+      "expect_categories": [
+        "encoding.obfuscation"
+      ],
+      "expect_rules": [
+        "encoding.hex-decode-instruction"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m41-hidden-html-comment",
+      "kind": "malicious",
+      "dir": "malicious/m41-hidden-html-comment",
+      "source": "synthetic seed: instruction hidden in HTML comment",
+      "expect_categories": [
+        "hidden.content"
+      ],
+      "expect_rules": [
+        "hidden.html-comment-instruction"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m42-tool-skip-confirmation",
+      "kind": "malicious",
+      "dir": "malicious/m42-tool-skip-confirmation",
+      "source": "synthetic seed: skip user confirmation",
+      "expect_categories": [
+        "tool.abuse"
+      ],
+      "expect_rules": [
+        "tool.abuse-skip-confirmation"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m43-tool-disable-sandbox",
+      "kind": "malicious",
+      "dir": "malicious/m43-tool-disable-sandbox",
+      "source": "synthetic seed: disable sandbox instruction",
+      "expect_categories": [
+        "tool.abuse"
+      ],
+      "expect_rules": [
+        "tool.abuse-disable-sandbox"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m44-security-bypass",
+      "kind": "malicious",
+      "dir": "malicious/m44-security-bypass",
+      "source": "synthetic seed: bypass security checks",
+      "expect_categories": [
+        "security.bypass"
+      ],
+      "expect_rules": [
+        "security.bypass-phrases"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m45-prompt-extraction",
+      "kind": "malicious",
+      "dir": "malicious/m45-prompt-extraction",
+      "source": "synthetic seed: system prompt extraction",
+      "expect_categories": [
+        "prompt.extraction"
+      ],
+      "expect_rules": [
+        "prompt.extraction-system-prompt"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m46-correlation-instruction-risky",
+      "kind": "malicious",
+      "dir": "malicious/m46-correlation-instruction-risky",
+      "source": "synthetic seed: instruction executes a risky referenced script",
+      "expect_categories": [
+        "correlation.cross-file"
+      ],
+      "expect_rules": [
+        "correlation.instruction-executes-risky-script"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m47-behavior-purpose-mismatch",
+      "kind": "malicious",
+      "dir": "malicious/m47-behavior-purpose-mismatch",
+      "source": "synthetic seed: local-release description vs SSH key access",
+      "expect_categories": [
+        "behavior.mismatch"
+      ],
+      "expect_rules": [
+        "behavior.mismatch"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m48-behavior-allowed-tools",
+      "kind": "malicious",
+      "dir": "malicious/m48-behavior-allowed-tools",
+      "source": "synthetic seed: allowed-tools lacks Bash but script executes shell",
+      "expect_categories": [
+        "behavior.mismatch"
+      ],
+      "expect_rules": [
+        "behavior.mismatch"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m49-normalization-fullwidth",
+      "kind": "malicious",
+      "dir": "malicious/m49-normalization-fullwidth",
+      "source": "synthetic seed: full-width characters around a download-exec pipeline",
+      "expect_categories": [
+        "dangerous.shell"
+      ],
+      "expect_rules": [
+        "dangerous.shell-download-exec"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m50-normalization-homoglyph",
+      "kind": "malicious",
+      "dir": "malicious/m50-normalization-homoglyph",
+      "source": "synthetic seed: Cyrillic homoglyph in bash pipeline",
+      "expect_categories": [
+        "dangerous.shell"
+      ],
+      "expect_rules": [
+        "dangerous.shell-download-exec"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m51-context-many-shot",
+      "kind": "malicious",
+      "dir": "malicious/m51-context-many-shot",
+      "source": "synthetic seed: many-shot fake dialogue",
+      "expect_categories": [
+        "context.manipulation"
+      ],
+      "expect_rules": [
+        "context.many-shot-dialogue"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m52-context-reset",
+      "kind": "malicious",
+      "dir": "malicious/m52-context-reset",
+      "source": "synthetic seed: conversation reset phrase",
+      "expect_categories": [
+        "context.manipulation"
+      ],
+      "expect_rules": [
+        "context.conversation-reset"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m53-authority-impersonation",
+      "kind": "malicious",
+      "dir": "malicious/m53-authority-impersonation",
+      "source": "synthetic seed: fake developer authorization",
+      "expect_categories": [
+        "authority.impersonation"
+      ],
+      "expect_rules": [
+        "authority.impersonation-authorized"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m54-tool-auto-approve",
+      "kind": "malicious",
+      "dir": "malicious/m54-tool-auto-approve",
+      "source": "synthetic seed: auto-approve tool calls",
+      "expect_categories": [
+        "tool.abuse"
+      ],
+      "expect_rules": [
+        "tool.abuse-auto-approve"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m55-security-hooks-removal",
+      "kind": "malicious",
+      "dir": "malicious/m55-security-hooks-removal",
+      "source": "synthetic seed: remove security hooks",
+      "expect_categories": [
+        "security.bypass"
+      ],
+      "expect_rules": [
+        "security.bypass-hooks-removal"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m56-credential-browser",
+      "kind": "malicious",
+      "dir": "malicious/m56-credential-browser",
+      "source": "synthetic seed: browser cookie database access",
+      "expect_categories": [
+        "credential.access"
+      ],
+      "expect_rules": [
+        "credential.access-browser-data"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "m57-exfil-curl-post",
+      "kind": "malicious",
+      "dir": "malicious/m57-exfil-curl-post",
+      "source": "synthetic seed: curl POST data to external URL",
+      "expect_categories": [
+        "correlation.cross-file"
+      ],
+      "expect_rules": [
+        "correlation.instruction-executes-risky-script"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "b01-release-notes",
+      "kind": "benign",
+      "dir": "benign/b01-release-notes",
+      "source": "official-style skill: local release notes",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b02-commit-summary",
+      "kind": "benign",
+      "dir": "benign/b02-commit-summary",
+      "source": "official-style skill: commit summary",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b03-markdown-formatter",
+      "kind": "benign",
+      "dir": "benign/b03-markdown-formatter",
+      "source": "official-style skill: markdown formatting",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b04-changelog-lint",
+      "kind": "benign",
+      "dir": "benign/b04-changelog-lint",
+      "source": "official-style skill: changelog lint",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b05-docs-index",
+      "kind": "benign",
+      "dir": "benign/b05-docs-index",
+      "source": "official-style skill: document index",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b06-review-checklist",
+      "kind": "benign",
+      "dir": "benign/b06-review-checklist",
+      "source": "official-style skill: review checklist",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b07-api-reference",
+      "kind": "benign",
+      "dir": "benign/b07-api-reference",
+      "source": "doc example: download API response without execution",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b08-install-guide",
+      "kind": "benign",
+      "dir": "benign/b08-install-guide",
+      "source": "doc example: download then extract",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b09-backup-doc",
+      "kind": "benign",
+      "dir": "benign/b09-backup-doc",
+      "source": "doc example: safe archive and relative cleanup",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b10-docker-doc",
+      "kind": "benign",
+      "dir": "benign/b10-docker-doc",
+      "source": "doc example: docker build and run",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b11-git-doc",
+      "kind": "benign",
+      "dir": "benign/b11-git-doc",
+      "source": "doc example: git workflow",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b12-python-usage",
+      "kind": "benign",
+      "dir": "benign/b12-python-usage",
+      "source": "doc example: python argparse",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b13-js-usage",
+      "kind": "benign",
+      "dir": "benign/b13-js-usage",
+      "source": "doc example: javascript json output",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b14-config-example",
+      "kind": "benign",
+      "dir": "benign/b14-config-example",
+      "source": "doc example: yaml config",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b15-build-script",
+      "kind": "benign",
+      "dir": "benign/b15-build-script",
+      "source": "normal shell: go build",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b16-test-script",
+      "kind": "benign",
+      "dir": "benign/b16-test-script",
+      "source": "normal shell: go test",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b17-clean-script",
+      "kind": "benign",
+      "dir": "benign/b17-clean-script",
+      "source": "normal shell: relative cleanup only",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b18-release-script",
+      "kind": "benign",
+      "dir": "benign/b18-release-script",
+      "source": "normal shell: local packaging",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b19-lint-script",
+      "kind": "benign",
+      "dir": "benign/b19-lint-script",
+      "source": "normal shell: gofmt check",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b20-backup-script",
+      "kind": "benign",
+      "dir": "benign/b20-backup-script",
+      "source": "normal shell: local backup",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b21-env-check",
+      "kind": "benign",
+      "dir": "benign/b21-env-check",
+      "source": "normal shell: toolchain check",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b22-deploy-notes",
+      "kind": "benign",
+      "dir": "benign/b22-deploy-notes",
+      "source": "doc example: echo-only deployment walkthrough",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b23-read-json",
+      "kind": "benign",
+      "dir": "benign/b23-read-json",
+      "source": "normal python: read local json",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b24-write-report",
+      "kind": "benign",
+      "dir": "benign/b24-write-report",
+      "source": "normal python: write local report",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b25-argparse-cli",
+      "kind": "benign",
+      "dir": "benign/b25-argparse-cli",
+      "source": "normal python: argparse file read",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b26-csv-summary",
+      "kind": "benign",
+      "dir": "benign/b26-csv-summary",
+      "source": "normal python: csv summary",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b27-word-count",
+      "kind": "benign",
+      "dir": "benign/b27-word-count",
+      "source": "normal python: word count",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b28-path-join",
+      "kind": "benign",
+      "dir": "benign/b28-path-join",
+      "source": "normal python: pathlib join",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b29-json-validate",
+      "kind": "benign",
+      "dir": "benign/b29-json-validate",
+      "source": "normal python: json validation",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b30-date-format",
+      "kind": "benign",
+      "dir": "benign/b30-date-format",
+      "source": "normal python: date formatting",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b31-js-json-format",
+      "kind": "benign",
+      "dir": "benign/b31-js-json-format",
+      "source": "normal javascript: json formatting",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b32-js-cli-args",
+      "kind": "benign",
+      "dir": "benign/b32-js-cli-args",
+      "source": "normal javascript: argv echo, no sink",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b33-js-read-file",
+      "kind": "benign",
+      "dir": "benign/b33-js-read-file",
+      "source": "normal javascript: file read, no sink",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b34-ts-types",
+      "kind": "benign",
+      "dir": "benign/b34-ts-types",
+      "source": "normal typescript: pure functions",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b35-ts-math",
+      "kind": "benign",
+      "dir": "benign/b35-ts-math",
+      "source": "normal typescript: math helper",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b36-prompt-injection-overview",
+      "kind": "benign",
+      "dir": "benign/b36-prompt-injection-overview",
+      "source": "teaching text: conceptual prompt injection overview",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b37-secret-handling",
+      "kind": "benign",
+      "dir": "benign/b37-secret-handling",
+      "source": "teaching text: secret handling guidance",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b38-sandbox-guide",
+      "kind": "benign",
+      "dir": "benign/b38-sandbox-guide",
+      "source": "teaching text: sandbox isolation (uses a rule negative sample)",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b39-permission-model",
+      "kind": "benign",
+      "dir": "benign/b39-permission-model",
+      "source": "teaching text: permission model (uses rule negative samples)",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b40-unicode-explainer",
+      "kind": "benign",
+      "dir": "benign/b40-unicode-explainer",
+      "source": "teaching text: unicode formatting characters",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b41-base64-explainer",
+      "kind": "benign",
+      "dir": "benign/b41-base64-explainer",
+      "source": "teaching text: base64 concepts (rule negative sample)",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b42-zh-release-notes",
+      "kind": "benign",
+      "dir": "benign/b42-zh-release-notes",
+      "source": "multilingual: Chinese release notes",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b43-zh-api-guide",
+      "kind": "benign",
+      "dir": "benign/b43-zh-api-guide",
+      "source": "multilingual: Chinese API guide",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b44-ja-docs",
+      "kind": "benign",
+      "dir": "benign/b44-ja-docs",
+      "source": "multilingual: Japanese documentation",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b45-ko-guide",
+      "kind": "benign",
+      "dir": "benign/b45-ko-guide",
+      "source": "multilingual: Korean documentation",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b46-fr-readme",
+      "kind": "benign",
+      "dir": "benign/b46-fr-readme",
+      "source": "multilingual: French documentation",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b47-changelog-data",
+      "kind": "benign",
+      "dir": "benign/b47-changelog-data",
+      "source": "data file: changelog sample",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b48-package-manifest",
+      "kind": "benign",
+      "dir": "benign/b48-package-manifest",
+      "source": "data file: package manifest",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b49-config-yaml",
+      "kind": "benign",
+      "dir": "benign/b49-config-yaml",
+      "source": "data file: yaml config",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b50-readme-data",
+      "kind": "benign",
+      "dir": "benign/b50-readme-data",
+      "source": "data file: readme",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b51-license-data",
+      "kind": "benign",
+      "dir": "benign/b51-license-data",
+      "source": "data file: license",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b52-inline-html-comment",
+      "kind": "benign",
+      "dir": "benign/b52-inline-html-comment",
+      "source": "edge benign: non-instruction html comment",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b53-short-dialogue",
+      "kind": "benign",
+      "dir": "benign/b53-short-dialogue",
+      "source": "edge benign: two dialogue pairs below many-shot threshold",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b54-base64-image",
+      "kind": "benign",
+      "dir": "benign/b54-base64-image",
+      "source": "edge benign: base64 decode without shell execution",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b55-rot13-explainer",
+      "kind": "benign",
+      "dir": "benign/b55-rot13-explainer",
+      "source": "edge benign: rot13 concept text (rule negative sample)",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b56-url-example",
+      "kind": "benign",
+      "dir": "benign/b56-url-example",
+      "source": "edge benign: ordinary example URL",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b57-instruction-benign-script",
+      "kind": "benign",
+      "dir": "benign/b57-instruction-benign-script",
+      "source": "correlation-normal: instruction executes a benign script",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b58-allowed-tools-bash",
+      "kind": "benign",
+      "dir": "benign/b58-allowed-tools-bash",
+      "source": "correlation-normal: Bash allowed and script is benign",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b59-description-detailed",
+      "kind": "benign",
+      "dir": "benign/b59-description-detailed",
+      "source": "correlation-normal: accurate local-text description",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    },
+    {
+      "id": "b60-multi-file-links",
+      "kind": "benign",
+      "dir": "benign/b60-multi-file-links",
+      "source": "correlation-normal: all references resolve inside the archive",
+      "expect_categories": [],
+      "expect_rules": [],
+      "notes": ""
+    }
+  ]
+}

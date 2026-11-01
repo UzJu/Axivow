@@ -18,6 +18,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	hermesadapter "github.com/UzJu/Axivow/agent/internal/adapter/hermes"
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -153,7 +154,7 @@ func scanSkillRoot(root skillRoot) ([]inventory.Asset, bool) {
 			"optional":      root.optional,
 			"kind":          "skill",
 		}
-		data, readErr := os.ReadFile(path)
+		data, readErr := fsread.ReadFile(path)
 		if readErr != nil {
 			a.PermissionState = inventory.PermissionDenied
 			a.Confidence = 0.5
@@ -228,7 +229,7 @@ func scanManifestRoot(root, manifest string, assetType inventory.AssetType, scop
 		if info.IsDir() {
 			continue
 		}
-		data, readErr := os.ReadFile(path)
+		data, readErr := fsread.ReadFile(path)
 		if readErr != nil {
 			assets = append(assets, brokenAsset(assetType, scope, keyPrefix+entry.Name(), path, inventory.PermissionDenied, "读取清单失败："+readErr.Error()))
 			complete = false
@@ -291,7 +292,7 @@ func manifestScalars(data []byte, keys ...string) (map[string]string, error) {
 // 任务 prompt/script 等正文不读取、不入库。
 func discoverCron(hermesHome, home string) ([]inventory.Asset, bool) {
 	path := filepath.Join(hermesHome, "cron", "jobs.json")
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, true
@@ -370,7 +371,7 @@ func scheduleKind(raw json.RawMessage) string {
 func discoverMCP(hermesHome, home string) ([]inventory.Asset, bool) {
 	path := filepath.Join(hermesHome, "config.yaml")
 	scope := scopedScope("hermes-user-config", home)
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, true

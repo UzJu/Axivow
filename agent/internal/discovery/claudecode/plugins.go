@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -68,7 +69,7 @@ func loadPluginEnablement(home string) pluginEnablement {
 		ambiguous: map[string]bool{},
 	}
 	for _, file := range []string{"settings.json", "settings.local.json"} {
-		data, err := os.ReadFile(filepath.Join(home, ".claude", file))
+		data, err := fsread.ReadFile(filepath.Join(home, ".claude", file))
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
@@ -104,12 +105,24 @@ func (e pluginEnablement) state(name string) (enabled, known bool) {
 	return value, true
 }
 
-// discoverPlugins 扫描插件目录中的 manifest（`.claude-plugin/plugin.json` 或
+// discoverPlugins 扫描插件 manifest 与插件内 Skill，并补充项目 npm/npx 供应链
+// 依赖版本（只读 package.json/锁文件，不执行 npm/npx）。
+func discoverPlugins(opts Options) ([]inventory.Asset, bool) {
+	assets, complete := discoverPluginDirs(opts)
+	packages, packagesOK := discoverProjectPackages(opts)
+	assets = append(assets, packages...)
+	if !packagesOK {
+		complete = false
+	}
+	return assets, complete
+}
+
+// discoverPluginDirs 扫描插件目录中的 manifest（`.claude-plugin/plugin.json` 或
 // 插件根目录的 `plugin.json`），记录 name/version/components/hash，并把插件内的
 // `skills/**/SKILL.md` 作为 Skill 资产。settings.enabledPlugins 的名称仍由
 // parseSettings 发现，二者按插件名去重合并。只有已启用插件才产出资产并扫描其
 // Skill；未启用（enabledPlugins=false 或未列出）的插件只属于发现覆盖信息。
-func discoverPlugins(opts Options) ([]inventory.Asset, bool) {
+func discoverPluginDirs(opts Options) ([]inventory.Asset, bool) {
 	root := filepath.Join(opts.Home, ".claude", "plugins")
 	scope := scopedScope("user-plugins", opts.Home)
 	info, err := os.Stat(root)
@@ -188,7 +201,7 @@ func parsePluginManifest(path, scope, home string, enablement pluginEnablement) 
 	}
 	fallbackName := filepath.Base(root)
 
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		// 无法读取 manifest 时只能按目录名判断启用状态；已确认未启用的插件
 		// 不产出错误资产，避免 marketplace 缓存噪声。
@@ -262,7 +275,14 @@ func parsePluginManifest(path, scope, home string, enablement pluginEnablement) 
 	if len(components) > 0 {
 		a.Metadata["components"] = components
 	}
+	// 插件目录清单：路径 + 大小 + SHA-256；node_modules/.git/cache 跳过，
+	// 二进制与超限文件只计数不读取，供 Backend 做插件内容漂移比对。
+	manifestComplete := attachDirectoryManifest(&a, root)
 	assets := []inventory.Asset{a}
+	if !manifestComplete {
+		// 目录清单读取失败作为来源不完整上报，但仍保留已确认的组件资产。
+		return assets, false
+	}
 	if !knownState || !enabled {
 		// 只有已启用插件的 Skill 才进入资产清单。
 		return assets, true

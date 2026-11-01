@@ -47,7 +47,7 @@
         "asset_id": { "type": "string", "description": "Stable identifier derived from content or source." },
         "asset_type": {
           "type": "string",
-          "enum": ["agent", "skill", "mcp_server", "plugin", "prompt", "model_endpoint", "hook", "workspace"]
+          "enum": ["agent", "skill", "mcp_server", "mcp_tool", "plugin", "prompt", "model_endpoint", "hook", "workspace"]
         },
         "version": { "type": "string" },
         "content_hash": { "type": "string", "description": "SHA-256 of canonicalized asset content." },

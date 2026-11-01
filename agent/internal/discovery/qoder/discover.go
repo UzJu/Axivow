@@ -17,6 +17,7 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/adapter/jsonc"
 	qoderadapter "github.com/UzJu/Axivow/agent/internal/adapter/qoder"
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/discovery/packagejson"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
@@ -161,7 +162,7 @@ func installPackageVersion(home, path string, v qoderadapter.Variant) (string, s
 
 func discoverSettings(opts Options) ([]inventory.Asset, bool) {
 	path := qoderadapter.SettingsPath(configDirFor(opts))
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, true
 	}
@@ -190,7 +191,7 @@ func discoverSettings(opts Options) ([]inventory.Asset, bool) {
 
 func discoverMCP(opts Options) ([]inventory.Asset, bool) {
 	path := qoderadapter.SettingsPath(configDirFor(opts))
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, true
 	}
@@ -239,7 +240,7 @@ func discoverMCP(opts Options) ([]inventory.Asset, bool) {
 
 func discoverPlugins(opts Options) ([]inventory.Asset, bool) {
 	path := qoderadapter.SettingsPath(configDirFor(opts))
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, true
 	}
@@ -353,7 +354,7 @@ func hashBytes(b []byte) string {
 }
 
 func fileHash(path string) (string, error) {
-	b, err := os.ReadFile(path)
+	b, err := fsread.ReadFile(path)
 	if err != nil {
 		return "", err
 	}

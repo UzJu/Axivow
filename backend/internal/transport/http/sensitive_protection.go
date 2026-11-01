@@ -37,6 +37,17 @@ type sensitiveProtectionResponse struct {
 	Scope           sensitiveProtectionScope `json:"scope"`
 	Detectors       []dlp.Detector           `json:"detectors"`
 	Rules           []dlp.Rule               `json:"rules"`
+	// BuiltinRules 是内置运行时规则目录（含未实现计划项）与策略覆盖折算后的
+	// 有效状态，参数化规则附带默认值与覆盖合并后的当前 params；未创建策略或
+	// 旧策略没有 builtinRules 时返回默认值。
+	BuiltinRules []dlp.BuiltinRuleState `json:"builtin_rules"`
+}
+
+// defaultBuiltinRuleStates 返回全部内置规则的默认状态。目录是静态且已校验
+// 的，这里忽略理论上的错误。
+func defaultBuiltinRuleStates() []dlp.BuiltinRuleState {
+	states, _ := dlp.BuiltinRuleStates(nil)
+	return states
 }
 
 // handleGetSensitiveProtection 返回当前敏感数据防护配置；未创建策略时返回
@@ -44,11 +55,12 @@ type sensitiveProtectionResponse struct {
 func (s *server) handleGetSensitiveProtection(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	resp := sensitiveProtectionResponse{
-		Mode:      dlp.ModeObserve,
-		Status:    string(policy.StatusDraft),
-		Scope:     sensitiveProtectionScope{Products: []string{}},
-		Detectors: dlp.BuiltinDetectors(),
-		Rules:     []dlp.Rule{},
+		Mode:         dlp.ModeObserve,
+		Status:       string(policy.StatusDraft),
+		Scope:        sensitiveProtectionScope{Products: []string{}},
+		Detectors:    dlp.BuiltinDetectors(),
+		Rules:        []dlp.Rule{},
+		BuiltinRules: defaultBuiltinRuleStates(),
 	}
 	pol, err := s.policies.GetPolicyByCategory(r.Context(), p.User.OrganizationID, policy.CategorySensitiveData)
 	if errors.Is(err, policy.ErrNotFound) {
@@ -77,9 +89,14 @@ func (s *server) handleGetSensitiveProtection(w http.ResponseWriter, r *http.Req
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询策略版本失败")
 		return
 	}
-	mode, products, detectors, rules, err := dlp.ParsePolicyConfig(rev.PolicyYAML)
+	mode, products, detectors, rules, builtinOverrides, err := dlp.ParsePolicyConfigWithBuiltins(rev.PolicyYAML)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "invalid_policy", "解析敏感信息防护策略失败")
+		return
+	}
+	builtinRules, err := dlp.BuiltinRuleStates(builtinOverrides)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "invalid_policy", "解析内置规则覆盖失败")
 		return
 	}
 	if products == nil {
@@ -89,6 +106,7 @@ func (s *server) handleGetSensitiveProtection(w http.ResponseWriter, r *http.Req
 	resp.Scope = sensitiveProtectionScope{Products: products}
 	resp.Detectors = detectors
 	resp.Rules = rules
+	resp.BuiltinRules = builtinRules
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -98,6 +116,8 @@ type sensitiveProtectionSaveRequest struct {
 	Scope     *sensitiveProtectionScope `json:"scope"`
 	Detectors []dlp.Detector            `json:"detectors"`
 	Rules     []dlp.Rule                `json:"rules"`
+	// BuiltinRules 是内置规则覆盖；缺省表示全部沿用默认值。
+	BuiltinRules []dlp.BuiltinRuleOverride `json:"builtin_rules"`
 }
 
 type sensitiveProtectionSaveResponse struct {
@@ -105,6 +125,10 @@ type sensitiveProtectionSaveResponse struct {
 	Revision int    `json:"revision"`
 	Hash     string `json:"hash"`
 	YAML     string `json:"yaml"`
+	// BuiltinRules 是保存后折算出的内置规则状态（含 product_support），
+	// 形状与 GET /sensitive-protection 的 builtin_rules 一致，便于控制台
+	// 保存后直接刷新逐产品能力，不必额外重新读取。
+	BuiltinRules []dlp.BuiltinRuleState `json:"builtin_rules"`
 }
 
 // handleSaveSensitiveProtection 合并内置检测器、校验配置并保存为新版本。
@@ -125,7 +149,16 @@ func (s *server) handleSaveSensitiveProtection(w http.ResponseWriter, r *http.Re
 		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
 		return
 	}
-	yamlText, err := dlp.RenderPolicyYAML(sensitivePolicyName, req.Mode, products, merged, req.Rules)
+	if err := dlp.ValidateBuiltinRuleOverrides(req.BuiltinRules); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_builtin_rules", err.Error())
+		return
+	}
+	builtinRules, err := dlp.BuiltinRuleStates(req.BuiltinRules)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_builtin_rules", err.Error())
+		return
+	}
+	yamlText, err := dlp.RenderPolicyYAMLWithBuiltins(sensitivePolicyName, req.Mode, products, merged, req.Rules, req.BuiltinRules, s.captureOriginal)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
 		return
@@ -149,10 +182,11 @@ func (s *server) handleSaveSensitiveProtection(w http.ResponseWriter, r *http.Re
 		return
 	}
 	writeJSON(w, http.StatusOK, sensitiveProtectionSaveResponse{
-		PolicyID: pol.ID,
-		Revision: rev.Revision,
-		Hash:     rev.Hash,
-		YAML:     yamlText,
+		PolicyID:     pol.ID,
+		Revision:     rev.Revision,
+		Hash:         rev.Hash,
+		YAML:         yamlText,
+		BuiltinRules: builtinRules,
 	})
 }
 

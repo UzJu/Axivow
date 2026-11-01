@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"io"
 
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -80,10 +81,10 @@ func WriteDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.R
 func writePreToolUse(w io.Writer, e HookEvent, d runtime.Decision, redacted json.RawMessage) error {
 	switch d.Action {
 	case runtime.ActionDeny:
-		return writePreToolUseDeny(w, e.HookEventName, orFallback(d.Reason, reasonDenyFallback))
+		return writePreToolUseDeny(w, e.HookEventName, ruleexec.BrandReason(orFallback(d.Reason, reasonDenyFallback)))
 	case runtime.ActionRedact:
 		if reason := UpdatedInputRejection(e, redacted); reason != "" {
-			return writePreToolUseDeny(w, e.HookEventName, withPolicyReason(reason, d.Reason))
+			return writePreToolUseDeny(w, e.HookEventName, ruleexec.BrandReason(withPolicyReason(reason, d.Reason)))
 		}
 		out := preToolUseOutput{}
 		out.HookSpecificOutput.HookEventName = e.HookEventName
@@ -114,7 +115,7 @@ func writePromptSubmit(w io.Writer, d runtime.Decision) error {
 	cont := false
 	return json.NewEncoder(w).Encode(promptSubmitOutput{
 		Continue: &cont,
-		Reason:   orFallback(d.Reason, reasonPromptSubmitFallback),
+		Reason:   ruleexec.BrandReason(orFallback(d.Reason, reasonPromptSubmitFallback)),
 	})
 }
 

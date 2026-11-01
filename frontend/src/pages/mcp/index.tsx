@@ -1,4 +1,11 @@
-import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  ApartmentOutlined,
+  AppstoreOutlined,
+  CloudServerOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  WarningOutlined,
+} from '@ant-design/icons';
 import {
   App,
   Button,
@@ -10,12 +17,14 @@ import {
   Table,
   Tag,
   Typography,
+  theme,
 } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import {
   AssetVersionPanel,
   EndpointInventoryView,
   ProductTag,
+  StatTile,
 } from '@/components/AIInventory';
 import {
   permissionLabel,
@@ -53,6 +62,7 @@ function productOptions(summary: McpSummary) {
 
 export default function MCPPage() {
   const { message } = App.useApp();
+  const { token } = theme.useToken();
   const [items, setItems] = useState<McpServerRow[]>([]);
   const [summary, setSummary] = useState<McpSummary>(EMPTY_SUMMARY);
   const [total, setTotal] = useState(0);
@@ -184,27 +194,39 @@ export default function MCPPage() {
         </Typography.Text>
       </div>
       <div className="inventory-summary">
-        <div className="inventory-summary-metrics">
-          <div className="inventory-metric">
-            <span className="inventory-eyebrow">MCP Server</span>
-            <strong>{summary.servers}</strong>
-          </div>
-          <div className="inventory-metric">
-            <span className="inventory-eyebrow">使用终端</span>
-            <strong>{summary.endpoints}</strong>
-          </div>
-          <div className="inventory-metric">
-            <span className="inventory-eyebrow">AI 产品</span>
-            <strong>{summary.products}</strong>
-          </div>
-          <div className="inventory-metric">
-            <span className="inventory-eyebrow">覆盖缺口</span>
-            <strong>{summary.coverage}</strong>
-          </div>
-        </div>
-        <span className="inventory-caption inventory-muted">
-          MCP 以 Server 为单位计数；工具清单未采集时不做推断。
-        </span>
+        <StatTile
+          icon={<ApartmentOutlined />}
+          color="#722ed1"
+          label="MCP Server"
+          value={summary.servers}
+          unit="个"
+        />
+        <StatTile
+          icon={<CloudServerOutlined />}
+          color={token.colorPrimary}
+          label="使用终端"
+          value={summary.endpoints}
+          unit="台"
+        />
+        <StatTile
+          icon={<AppstoreOutlined />}
+          color="#3155d9"
+          label="AI 产品"
+          value={summary.products}
+          unit="个"
+        />
+        <StatTile
+          icon={<WarningOutlined />}
+          color={
+            summary.coverage > 0 ? token.colorError : token.colorTextTertiary
+          }
+          label="覆盖缺口"
+          value={summary.coverage}
+          unit="项"
+        />
+      </div>
+      <div className="inventory-caption inventory-muted inventory-summary-note">
+        MCP 以 Server 为单位计数；工具清单未采集时不做推断。
       </div>
       <Space wrap className="inventory-filters">
         <Input

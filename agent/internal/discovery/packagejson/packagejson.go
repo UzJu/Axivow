@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 )
 
 type manifest struct {
@@ -90,7 +92,7 @@ func VersionFromNodeModules(home string, packageNames ...string) (version, manif
 
 // manifestVersion 读取一个 package.json 的 version 字段。
 func manifestVersion(path string) (version, manifestPath, reason string) {
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		return "", path, "无法读取 " + path
 	}

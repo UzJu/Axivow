@@ -86,6 +86,13 @@ func (s *server) handleGetEndpointInventory(w http.ResponseWriter, r *http.Reque
 			products = []inventory.EndpointProduct{}
 		}
 	}
+	inventory.ResolveModelEndpointAddresses(assets)
+	inventory.AssignModelEndpointIdentities(assets)
+	for i := range assets {
+		if assets[i].AssetType == inventory.AssetTypeModelEndpoint {
+			assets[i].AddressClass = inventory.ClassifyEndpointMetadata(assets[i].Metadata)
+		}
+	}
 	probes := []runtime.StoredEvent{}
 	if s.runtime != nil && r.URL.Query().Get("include_probes") != "false" {
 		if probes, err = s.runtime.EndpointEvents(r.Context(), p.User.OrganizationID, endpointID, "AxivowOSProbe", 200); err != nil {
@@ -95,6 +102,9 @@ func (s *server) handleGetEndpointInventory(w http.ResponseWriter, r *http.Reque
 		if probes == nil {
 			probes = []runtime.StoredEvent{}
 		}
+		// 端点证据不属于敏感事件接口；统一按非敏感投影，确保即使事件里误带
+		// DLP 原文样本也不会经此接口泄露。
+		probes = runtime.ProjectEvents(probes, false)
 	}
 	discoveryScopes := []inventory.DiscoveryScope{}
 	if store, ok := s.assets.(inventory.DiscoveryScopeStore); ok {

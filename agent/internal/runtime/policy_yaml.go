@@ -32,6 +32,12 @@ type policySpec struct {
 	FailureMode string         `yaml:"failureMode"`
 	Detectors   []DetectorSpec `yaml:"detectors"`
 	Rules       []policyRule   `yaml:"rules"`
+	// BuiltinRules 覆盖内置运行时规则；未列出的规则使用默认值。旧策略没有
+	// 该字段时行为完全不变。
+	BuiltinRules []policyBuiltinRule `yaml:"builtinRules"`
+	// CaptureOriginal 为 true 时，DLP 在脱敏前保存命中原文样本（截断）并随
+	// 事件元数据上报，供有权限的控制台用户查看“脱敏前”内容。
+	CaptureOriginal bool `yaml:"captureOriginal"`
 }
 
 type policyRule struct {
@@ -44,8 +50,51 @@ type policyRule struct {
 	} `yaml:"when"`
 	Then struct {
 		Action      string `yaml:"action"`
+		Mode        string `yaml:"mode"`
 		Replacement string `yaml:"replacement"`
 	} `yaml:"then"`
+}
+
+// policyBuiltinRule 是 spec.builtinRules 的文档形状。Enabled 用指针区分
+// “未填写（默认启用）”和“显式关闭”。Params 是规则专属参数，具体键与
+// 类型由规则目录逐条校验。
+type policyBuiltinRule struct {
+	ID      string         `yaml:"id"`
+	Enabled *bool          `yaml:"enabled"`
+	Mode    string         `yaml:"mode"`
+	Params  map[string]any `yaml:"params"`
+}
+
+// normalizeBuiltinRuleOverrides 校验并规范化内置规则覆盖：ID 去空白且不能
+// 重复，mode 只允许 observe/block/空，未知 ID 与不安全的 block 配置由规则
+// 目录校验器拒绝。空列表返回 nil，保持旧策略行为不变。
+func normalizeBuiltinRuleOverrides(specs []policyBuiltinRule, products []string) ([]BuiltinRuleOverride, error) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(specs))
+	out := make([]BuiltinRuleOverride, 0, len(specs))
+	for i, spec := range specs {
+		id := strings.TrimSpace(spec.ID)
+		if id == "" {
+			return nil, fmt.Errorf("第 %d 条内置规则覆盖缺少 id", i+1)
+		}
+		if seen[id] {
+			return nil, fmt.Errorf("内置规则 %q 重复出现", id)
+		}
+		seen[id] = true
+		override := BuiltinRuleOverride{
+			ID:      id,
+			Enabled: spec.Enabled,
+			Mode:    strings.TrimSpace(spec.Mode),
+			Params:  spec.Params,
+		}
+		if err := validateBuiltinOverride(override, products); err != nil {
+			return nil, err
+		}
+		out = append(out, override)
+	}
+	return out, nil
 }
 
 // knownPolicyEvents 已迁移为按产品注册的事件目录（见 catalog.go）。
@@ -56,7 +105,9 @@ type policyRule struct {
 // version 是 PolicySnapshot 携带的平台修订标识，不从文档中读取。
 // expiresAtUnixNano 可选：由 PolicySnapshot 的过期时间传入；缺省表示不设过期。
 // 严格性要求：拒绝未知字段与多文档、校验 apiVersion/kind/mode/failureMode、
-// 规则 action/detector/event/priority，以及 redact 必须提供 replacement。
+// 规则 action/mode/detector/event/priority，以及 redact 必须提供 replacement。
+// 规则级 mode 为空时继承 spec.mode；校验（deny 的同步控制点、redact 的可改写
+// 控制点）一律按有效模式判断，而不是只看全局模式。
 func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (Policy, error) {
 	var doc policyFile
 	dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -104,11 +155,19 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 		knownDetectors[c] = true
 	}
 
+	products := normalizeProducts(doc.Spec.Scope.Products)
+	builtinRules, err := normalizeBuiltinRuleOverrides(doc.Spec.BuiltinRules, products)
+	if err != nil {
+		return Policy{}, fmt.Errorf("spec.builtinRules 无效: %w", err)
+	}
+
 	p := Policy{
 		Version:           version,
 		Mode:              mode,
-		Products:          normalizeProducts(doc.Spec.Scope.Products),
+		Products:          products,
 		Detectors:         normalizeDetectorSpecs(doc.Spec.Detectors),
+		BuiltinRules:      builtinRules,
+		CaptureOriginal:   doc.Spec.CaptureOriginal,
 		ExpiresAtUnixNano: expires,
 		FailureMode:       failureMode,
 		Status:            PolicyStatusActive,
@@ -123,17 +182,29 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 		if r.Priority < 0 {
 			return Policy{}, fmt.Errorf("规则 %q 的 priority 不能为负数", r.ID)
 		}
+		ruleMode := Mode(r.Then.Mode)
+		switch ruleMode {
+		case "", ModeObserve, ModeBlock:
+		default:
+			return Policy{}, fmt.Errorf("规则 %q 的 mode 无效: %q（只允许 observe/block 或省略以继承全局）", r.ID, r.Then.Mode)
+		}
+		effective := mode
+		if ruleMode != "" {
+			effective = ruleMode
+		}
 		if r.When.Event != "" && !knownEventForAnyProduct(r.When.Event) {
 			return Policy{}, fmt.Errorf("规则 %q 引用了未知事件: %q", r.ID, r.When.Event)
 		}
 		if r.When.Detector != "" && !knownDetectors[r.When.Detector] {
 			return Policy{}, fmt.Errorf("规则 %q 引用了未知 detector: %q", r.ID, r.When.Detector)
 		}
-		if action == ActionDeny && !synchronousEventForScope(r.When.Event, p.Products) {
-			// 未限定 scope.products 的策略适用于所有声明该事件的产品；这些产品
-			// 必须全部把事件标记为同步点，且至少两个产品共同声明。事件只被单一
-			// 产品声明时必须显式写 scope.products（例如 Hermes 专属策略需写
-			// scope.products: ["hermes"]，Kilo 专属策略需写 [kilocode]）。
+		if action == ActionDeny && effective == ModeBlock && !synchronousEventForScope(r.When.Event, p.Products) {
+			// 有效 block 的 deny 只能在已验证的同步控制点执行；未限定 scope.products
+			// 的策略适用于所有声明该事件的产品，这些产品必须全部把事件标记为同步点，
+			// 且至少两个产品共同声明。事件只被单一产品声明时必须显式写
+			// scope.products（例如 Hermes 专属策略需写 scope.products: ["hermes"]，
+			// Kilo 专属策略需写 [kilocode]）。有效 observe 只记录 would_deny，
+			// 可用于任意已注册事件，不做此限制。
 			return Policy{}, fmt.Errorf("规则 %q 的 deny 只能用于已验证的同步控制点；未限定 scope.products 时该事件必须在所有声明它的产品上可同步阻断且至少被两个产品共同声明，单一产品事件须显式写 scope.products，当前事件: %q", r.ID, r.When.Event)
 		}
 		if action == ActionRedact {
@@ -143,7 +214,7 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 			// Observe 模式允许对任意可见字段记录 would_redact；Block 模式只能
 			// 在已验证的可改写控制点执行真实改写（如 Claude/Codex/Hermes 的
 			// PreToolUse/pre_tool_call、Kilo 的 tool.execute.before/after）。
-			if mode == ModeBlock {
+			if effective == ModeBlock {
 				if !redactableEventForScope(r.When.Event, p.Products) {
 					return Policy{}, fmt.Errorf("规则 %q 的 redact 在 block 模式下只支持已验证的可改写控制点，当前事件: %q", r.ID, r.When.Event)
 				}
@@ -159,6 +230,7 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 			Field:       r.When.Field,
 			Detector:    r.When.Detector,
 			Action:      action,
+			Mode:        ruleMode,
 			Replacement: r.Then.Replacement,
 		})
 	}

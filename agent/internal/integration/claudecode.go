@@ -61,7 +61,7 @@ func (*ClaudeCode) Install(opts InstallOptions) error {
 	}
 
 	statusPath := claudecode.ModsStatusPath(opts.ProductStatePath)
-	version, versionReason := claudecode.DetectVersion()
+	version, versionReason := claudecode.DetectVersion(opts.Home)
 	surface := runtime.DetectSurface()
 	support := claudecode.ModsSupport(version, surface)
 	status := claudecode.ModsInstallStatus{

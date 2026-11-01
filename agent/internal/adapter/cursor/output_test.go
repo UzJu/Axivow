@@ -86,7 +86,7 @@ func TestWriteDecisionPreToolUse(t *testing.T) {
 		out := decodeOutput(t, writeDecisionJSON(t, e,
 			runtime.Decision{Action: runtime.ActionDeny, Reason: "命中策略规则：r1"}, nil))
 		assertOnlyKeys(t, out, "permission", "user_message")
-		if out["permission"] != "deny" || out["user_message"] != "命中策略规则：r1" {
+		if out["permission"] != "deny" || out["user_message"] != "Axivow Security blocked: 命中策略规则：r1" {
 			t.Fatalf("deny 输出错误: %v", out)
 		}
 	})
@@ -199,7 +199,7 @@ func TestWriteDecisionPermissionEvents(t *testing.T) {
 			out := decodeOutput(t, writeDecisionJSON(t, e,
 				runtime.Decision{Action: runtime.ActionDeny, Reason: reason}, nil))
 			assertOnlyKeys(t, out, "permission", "user_message")
-			if out["permission"] != "deny" || out["user_message"] != reason {
+			if out["permission"] != "deny" || out["user_message"] != "Axivow Security blocked: "+reason {
 				t.Fatalf("%s deny 输出错误: %v", tc.event, out)
 			}
 			assertEmptyOutput(t, e, runtime.Decision{Action: runtime.ActionAllow}, nil)
@@ -223,7 +223,7 @@ func TestWriteDecisionBeforeSubmitPrompt(t *testing.T) {
 	out := decodeOutput(t, writeDecisionJSON(t, e,
 		runtime.Decision{Action: runtime.ActionDeny, Reason: "命中策略规则：prompt"}, nil))
 	assertOnlyKeys(t, out, "continue", "user_message")
-	if out["continue"] != false || out["user_message"] != "命中策略规则：prompt" {
+	if out["continue"] != false || out["user_message"] != "Axivow Security blocked: 命中策略规则：prompt" {
 		t.Fatalf("continue:false 输出错误: %v", out)
 	}
 	if _, ok := out["permission"]; ok {

@@ -59,8 +59,36 @@ if ($ReleasePublicKey) {
 Expand-Archive -Path $zip -DestinationPath $tmp -Force
 
 New-Item -ItemType Directory -Force -Path $InstallDir, $StateDir, (Join-Path $StateDir 'identity') | Out-Null
+
+# Windows 不能覆盖正在运行的 .exe：重跑安装（升级）前先停掉服务和开机回退任务，
+# 否则 Copy-Item 会因文件占用失败并中断整个安装。
+$targetExe = Join-Path $InstallDir 'axivow-agent.exe'
+$existingService = Get-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue
+if ($existingService -and $existingService.Status -ne 'Stopped') {
+  Write-Host '==> 停止正在运行的 AxivowAgent 服务以替换二进制'
+  Stop-Service -Name 'AxivowAgent' -Force -ErrorAction SilentlyContinue
+  try { $existingService.WaitForStatus('Stopped', '00:00:30') } catch {}
+}
+$bootTask = Get-ScheduledTask -TaskName 'AxivowAgentBoot' -ErrorAction SilentlyContinue
+if ($bootTask -and $bootTask.State -eq 'Running') {
+  try { Stop-ScheduledTask -TaskName 'AxivowAgentBoot' } catch {}
+}
 $exe = Get-ChildItem $tmp -Filter 'axivow-agent*.exe' | Select-Object -First 1
-Copy-Item $exe.FullName (Join-Path $InstallDir 'axivow-agent.exe') -Force
+$copied = $false
+for ($i = 0; $i -lt 20; $i++) {
+  try {
+    Copy-Item $exe.FullName $targetExe -Force -ErrorAction Stop
+    $copied = $true
+    break
+  } catch {
+    Start-Sleep -Milliseconds 500
+  }
+}
+if (-not $copied) {
+  # 保持端点可用优先于本次安装：恢复原服务后再报错。
+  if ($existingService) { try { Start-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue } catch {} }
+  throw "替换 $targetExe 失败：文件仍被占用，请确认 AxivowAgent 服务已停止后重试"
+}
 
 # 机器级配置：共享策略缓存 + 用户 spool/homes 通配，不包含任何用户 Hook 配置。
 @"
@@ -82,17 +110,25 @@ try {
   Write-Warning "无法收紧机器级配置 ACL：$($_.Exception.Message)"
 }
 
-Write-Host '==> 注册（令牌仅保存在端点本机）'
-$plain = $env:AXIVOW_ENROLLMENT_CODE
-if (-not $plain) {
-  $secure = Read-Host '请粘贴一次性注册码（控制台生成）' -AsSecureString
-  $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+# 已注册的端点重跑安装脚本只做升级：保留既有令牌，绝不重新注册产生重复端点。
+$tokenPath = Join-Path $StateDir 'identity\agent_token'
+$installationPath = Join-Path $StateDir 'identity\installation.id'
+if ((Test-Path -LiteralPath $tokenPath) -and (Test-Path -LiteralPath $installationPath)) {
+  Write-Host '==> 检测到已注册的设备身份，跳过注册（仅升级）'
+  Remove-Item Env:\AXIVOW_ENROLLMENT_CODE -ErrorAction SilentlyContinue
+} else {
+  Write-Host '==> 注册（令牌仅保存在端点本机）'
+  $plain = $env:AXIVOW_ENROLLMENT_CODE
+  if (-not $plain) {
+    $secure = Read-Host '请粘贴一次性注册码（控制台生成）' -AsSecureString
+    $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+  }
+  Remove-Item Env:\AXIVOW_ENROLLMENT_CODE -ErrorAction SilentlyContinue
+  if (-not $plain) { throw '未提供注册码' }
+  $plain | & (Join-Path $InstallDir 'axivow-agent.exe') enroll --config $ConfigPath
+  if ($LASTEXITCODE -ne 0) { throw '注册失败' }
+  Write-Host '注册完成：令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。'
 }
-Remove-Item Env:\AXIVOW_ENROLLMENT_CODE -ErrorAction SilentlyContinue
-if (-not $plain) { throw '未提供注册码' }
-$plain | & (Join-Path $InstallDir 'axivow-agent.exe') enroll --config $ConfigPath
-if ($LASTEXITCODE -ne 0) { throw '注册失败' }
-Write-Host '注册完成：令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。'
 
 Write-Host '==> 注册系统服务'
 $exePath = Join-Path $InstallDir 'axivow-agent.exe'
@@ -155,7 +191,10 @@ state:
 
 Write-Host '==> 为当前管理员安装用户级 Claude Code Hook'
 $currentConfig = New-AxivowUserConfig $env:USERPROFILE
-& (Join-Path $InstallDir 'axivow-agent.exe') install --config $currentConfig
+# Mods 插件以普通用户运行，必须读取该用户自己的 bridge 状态副本（0600）；
+# 机器级共享状态由服务写入且 ACL 收紧，插件不能用它。
+$currentModsState = Join-Path $env:USERPROFILE '.axivow\mods-bridge.json'
+& (Join-Path $InstallDir 'axivow-agent.exe') install --config $currentConfig --mods-state $currentModsState
 if ($LASTEXITCODE -ne 0) { throw '当前用户的 Claude Code Hook 安装失败' }
 
 Write-Host '==> 注册当前用户的登录 Helper'

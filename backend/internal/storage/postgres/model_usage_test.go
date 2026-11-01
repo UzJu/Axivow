@@ -108,6 +108,9 @@ func TestModelUsageAggregatesTerminalsAndMergesProviderConfig(t *testing.T) {
 	if model.Metadata["name"] != "deepseek" {
 		t.Fatalf("模型行未合并提供方名称: %+v", model.Metadata)
 	}
+	if len(model.Addresses) != 1 || model.Addresses[0] != "https://api.deepseek.com" {
+		t.Fatalf("模型行未聚合地址证据: %+v", model.Addresses)
+	}
 	if len(model.Products) != 1 || model.Products[0].EndpointCount != 2 {
 		t.Fatalf("模型声明的产品分布 = %+v", model.Products)
 	}
@@ -175,6 +178,85 @@ func TestModelUsageAggregatesTerminalsAndMergesProviderConfig(t *testing.T) {
 	}
 	if len(page2) != 2 || page2[0].Key == page[0].Key {
 		t.Fatalf("第二页 = %+v", page2)
+	}
+
+	narrowed, err := store.ListModelUsage(ctx, orgID,
+		inventory.ModelUsageFilter{GroupKeys: []string{"model:deepseek:deepseek-flash"}}, 0, 50)
+	if err != nil {
+		t.Fatalf("按分类结果收窄 ListModelUsage: %v", err)
+	}
+	if len(narrowed) != 1 || narrowed[0].Key != "model:deepseek:deepseek-flash" {
+		t.Fatalf("收窄结果 = %+v", narrowed)
+	}
+	empty, err := store.ListModelUsage(ctx, orgID, inventory.ModelUsageFilter{GroupKeys: []string{}}, 0, 50)
+	if err != nil {
+		t.Fatalf("空匹配 ListModelUsage: %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("空匹配应返回 0 行，实际 %d", len(empty))
+	}
+	narrowedSummary, err := store.ModelUsageSummary(ctx, orgID,
+		inventory.ModelUsageFilter{GroupKeys: []string{"model:deepseek:deepseek-flash"}})
+	if err != nil {
+		t.Fatalf("收窄 ModelUsageSummary: %v", err)
+	}
+	if narrowedSummary.ModelCount != 1 || narrowedSummary.EndpointCount != 2 ||
+		narrowedSummary.ProductCount != 1 || narrowedSummary.PendingAssets != 1 ||
+		narrowedSummary.CoverageCount != 0 {
+		t.Fatalf("收窄汇总 = %+v", narrowedSummary)
+	}
+}
+
+// The summary must narrow to the same rows the list shows: a search that
+// returns one model identity cannot report four in the page header.
+func TestModelUsageSummaryAppliesQueryFilter(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "query-host", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+
+	seed := func(assetID, key string, meta map[string]any) {
+		asset := inventory.Asset{
+			ID: assetID, AssetType: inventory.AssetTypeModelEndpoint,
+			Name: key, AgentProduct: "codex", Observed: true,
+		}
+		version := inventory.AssetVersion{Version: "1", ContentHash: "hash-" + key, ContentState: "pending_upload", ByteSize: 1}
+		if err := store.UpsertAssetObservation(ctx, orgID, asset, version,
+			modelObservation(endpoint.ID, "codex", "codex-user-config", key, meta)); err != nil {
+			t.Fatalf("Upsert %s: %v", key, err)
+		}
+	}
+	seed("00000000-0000-4000-8000-000000000201", "codex:model:deepseek",
+		map[string]any{"model": "deepseek-flash", "model_provider": "deepseek"})
+	seed("00000000-0000-4000-8000-000000000202", "codex:model:openai",
+		map[string]any{"model": "gpt-4o", "model_provider": "openai"})
+
+	filter := inventory.ModelUsageFilter{Query: "deepseek"}
+
+	items, err := store.ListModelUsage(ctx, orgID, filter, 0, 50)
+	if err != nil {
+		t.Fatalf("ListModelUsage: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("列表命中 = %d，期望 1（keys = %v）", len(items), items)
+	}
+
+	summary, err := store.ModelUsageSummary(ctx, orgID, filter)
+	if err != nil {
+		t.Fatalf("ModelUsageSummary: %v", err)
+	}
+	if summary.ModelCount != 1 {
+		t.Fatalf("汇总模型数 = %d，期望与列表一致为 1", summary.ModelCount)
+	}
+	if summary.EndpointCount != 1 {
+		t.Fatalf("汇总端点/观测数 = %d，期望 1", summary.EndpointCount)
 	}
 }
 

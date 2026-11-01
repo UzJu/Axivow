@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -37,7 +38,7 @@ func discoverExtensions(opts Options) ([]inventory.Asset, bool) {
 			"manifest":         "package.json",
 			"content_uploaded": false,
 		}
-		data, readErr := os.ReadFile(manifestPath)
+		data, readErr := fsread.ReadFile(manifestPath)
 		if readErr != nil {
 			a.Metadata = meta
 			if os.IsNotExist(readErr) {

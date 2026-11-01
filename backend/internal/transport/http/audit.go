@@ -11,7 +11,7 @@ import (
 // request, but is logged by the caller when relevant.
 func (s *server) recordAudit(r *http.Request, action, targetType, targetID, result string, diff map[string]any) {
 	p, ok := principalFrom(r.Context())
-	if !ok {
+	if !ok || s.identity == nil {
 		return
 	}
 	_ = s.identity.AppendAudit(r.Context(), p.User.OrganizationID, audit.Record{

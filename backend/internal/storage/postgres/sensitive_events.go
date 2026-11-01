@@ -3,8 +3,11 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
@@ -98,49 +101,84 @@ LEFT JOIN agent_sessions s ON s.id = e.session_id`
 			&e.SessionID, &e.NativeEventName, &fields, &e.ObservedAt); err != nil {
 			return runtime.SensitiveEventPage{}, err
 		}
-		e.Categories = []string{}
-		e.Detections = []runtime.SensitiveDetection{}
-		e.Excerpts = []runtime.SensitiveExcerpt{}
-
-		var normalized map[string]any
-		_ = json.Unmarshal(fields, &normalized)
-		// 元数据损坏时保留事件行，只把分类与命中详情置空。
-		if raw, ok := normalized["_axivow_dlp"]; ok {
-			if meta, ok := raw.(map[string]any); ok {
-				if cats, ok := meta["categories"].([]any); ok {
-					for _, c := range cats {
-						if text, ok := c.(string); ok && text != "" {
-							e.Categories = append(e.Categories, text)
-						}
-					}
-				}
-				if items, ok := meta["detections"].([]any); ok {
-					for _, item := range items {
-						rec, _ := item.(map[string]any)
-						category, _ := rec["category"].(string)
-						field, _ := rec["field"].(string)
-						count, _ := rec["count"].(float64)
-						if category == "" {
-							continue
-						}
-						e.Detections = append(e.Detections, runtime.SensitiveDetection{
-							Category: category,
-							Field:    field,
-							Count:    int(count),
-						})
-					}
-				}
-				e.Scrubbed, _ = meta["scrubbed"].(bool)
-				e.Applied, _ = meta["applied"].(bool)
-			}
-		}
-		e.Excerpts = sensitiveExcerpts(normalized, e.Detections)
+		parseSensitiveEvent(fields, &e)
 		page.Items = append(page.Items, e)
 	}
 	if err := rows.Err(); err != nil {
 		return runtime.SensitiveEventPage{}, err
 	}
 	return page, nil
+}
+
+// GetSensitiveEvent 返回单个敏感事件（组织作用域）。原文样本只用于 reveal
+// 接口；未配置或未上报时 Original 为空。
+func (s *Store) GetSensitiveEvent(ctx context.Context, orgID, eventID string) (runtime.SensitiveEvent, error) {
+	var e runtime.SensitiveEvent
+	var fields []byte
+	err := s.pool.QueryRow(ctx, `
+SELECT e.event_id, e.endpoint_id, COALESCE(en.hostname,''), e.agent_product,
+       COALESCE(s.native_session_id,''), e.native_event_name,
+       e.normalized_fields, e.observed_at
+FROM runtime_events e
+LEFT JOIN endpoints en ON en.id = e.endpoint_id
+LEFT JOIN agent_sessions s ON s.id = e.session_id
+WHERE e.organization_id = $1 AND e.event_id::text = $2
+  AND e.normalized_fields ? '_axivow_dlp'`, orgID, eventID).Scan(
+		&e.EventID, &e.EndpointID, &e.Hostname, &e.AgentProduct,
+		&e.SessionID, &e.NativeEventName, &fields, &e.ObservedAt)
+	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+		return runtime.SensitiveEvent{}, runtime.ErrNotFound
+	}
+	if err != nil {
+		return runtime.SensitiveEvent{}, err
+	}
+	parseSensitiveEvent(fields, &e)
+	return e, nil
+}
+
+// parseSensitiveEvent 从 normalized_fields 的 `_axivow_dlp` 元数据填充事件；
+// 元数据损坏时保留事件行，只把分类与命中详情置空。
+func parseSensitiveEvent(fields []byte, e *runtime.SensitiveEvent) {
+	e.Categories = []string{}
+	e.Detections = []runtime.SensitiveDetection{}
+	e.Excerpts = []runtime.SensitiveExcerpt{}
+
+	var normalized map[string]any
+	_ = json.Unmarshal(fields, &normalized)
+	if raw, ok := normalized["_axivow_dlp"]; ok {
+		if meta, ok := raw.(map[string]any); ok {
+			if cats, ok := meta["categories"].([]any); ok {
+				for _, c := range cats {
+					if text, ok := c.(string); ok && text != "" {
+						e.Categories = append(e.Categories, text)
+					}
+				}
+			}
+			if items, ok := meta["detections"].([]any); ok {
+				for _, item := range items {
+					rec, _ := item.(map[string]any)
+					category, _ := rec["category"].(string)
+					field, _ := rec["field"].(string)
+					count, _ := rec["count"].(float64)
+					if category == "" {
+						continue
+					}
+					original, _ := rec["original"].(string)
+					truncated, _ := rec["truncated"].(bool)
+					e.Detections = append(e.Detections, runtime.SensitiveDetection{
+						Category:  category,
+						Field:     field,
+						Count:     int(count),
+						Original:  original,
+						Truncated: truncated,
+					})
+				}
+			}
+			e.Scrubbed, _ = meta["scrubbed"].(bool)
+			e.Applied, _ = meta["applied"].(bool)
+		}
+	}
+	e.Excerpts = sensitiveExcerpts(normalized, e.Detections)
 }
 
 // sensitiveFacets 聚合当前筛选结果中的分类和动作分布。聚合失败时返回空结果，

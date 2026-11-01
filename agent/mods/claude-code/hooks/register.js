@@ -303,6 +303,60 @@ function sendThrottled($, event, payload) {
   send($, event, payload, suppressed > 0 ? { coalesced: suppressed } : undefined);
 }
 
+// tool.describe 按 (provider, tool) 去重/节流：同一工具在窗口内重复上报才合并；
+// 同一批次的其它工具或描述变化必须立即上报，不能按事件名整体丢弃。
+const MAX_TOOL_DESCRIBE_KEYS = 512;
+const toolDescribeState = Object.create(null);
+
+function toolDescribeKey(event) {
+  const provider = apiField(event, 'provider') || apiField(event, 'server') || '';
+  const tool = apiField(event, 'tool') || apiField(event, 'name') || '';
+  return String(provider) + '\u0000' + String(tool);
+}
+
+function toolDescribeFingerprint(event) {
+  const provider = apiField(event, 'provider') || apiField(event, 'server') || '';
+  const tool = apiField(event, 'tool') || apiField(event, 'name') || '';
+  const description = apiField(event, 'description');
+  const isDeferred = apiField(event, 'isDeferred');
+  return [
+    String(provider),
+    String(tool),
+    isDeferred === true ? '1' : '0',
+    fingerprintText(description),
+  ].join('\u0000');
+}
+
+// 只保存描述的有界指纹：完整描述可能很大，插件不应按工具长期持有原文。
+function fingerprintText(value) {
+  if (typeof value !== 'string') return '';
+  if (value.length <= 1024) return value;
+  return value.slice(0, 512) + '#' + value.length + '#' + value.slice(-512);
+}
+
+function sendToolDescribe($, event) {
+  const now = Date.now();
+  const key = toolDescribeKey(event);
+  const fingerprint = toolDescribeFingerprint(event);
+  let state = toolDescribeState[key];
+  if (state && now - state.at < THROTTLE_MS && state.fingerprint === fingerprint) {
+    state.suppressed += 1;
+    return;
+  }
+  if (!state) {
+    if (Object.keys(toolDescribeState).length >= MAX_TOOL_DESCRIBE_KEYS) {
+      for (const existing of Object.keys(toolDescribeState)) delete toolDescribeState[existing];
+    }
+    state = { at: 0, fingerprint: '', suppressed: 0 };
+    toolDescribeState[key] = state;
+  }
+  const suppressed = state.suppressed;
+  state.at = now;
+  state.fingerprint = fingerprint;
+  state.suppressed = 0;
+  send($, 'tool.describe', event, suppressed > 0 ? { coalesced: suppressed } : undefined);
+}
+
 async function observeFailure(event, $, e, next) {
   const failure = next && next.error ? next.error : { kind: 'throw', message: 'unknown' };
   const message = (failure.kind || 'throw') + ': ' + (failure.message || 'unknown');
@@ -548,7 +602,7 @@ export function register(on, options) {
   // Tools
   on('tool.call', async ($, e, next) => { send($, 'tool.call', e); return next(e); }).catch(async ($, e, next) => observeFailure('tool.call', $, e, next));
   on('tool.check', async ($, e, next) => { send($, 'tool.check', e); return next(e); }).catch(async ($, e, next) => observeFailure('tool.check', $, e, next));
-  on('tool.describe', async ($, e, next) => { sendThrottled($, 'tool.describe', e); return next(e); }).catch(async ($, e, next) => observeFailure('tool.describe', $, e, next));
+  on('tool.describe', async ($, e, next) => { sendToolDescribe($, e); return next(e); }).catch(async ($, e, next) => observeFailure('tool.describe', $, e, next));
 
   // Prompts and what Claude reads
   on('prompt.submit', async ($, e, next) => { send($, 'prompt.submit', e); return next(e); }).catch(async ($, e, next) => observeFailure('prompt.submit', $, e, next));

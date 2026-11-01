@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"io"
 
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -59,16 +60,16 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, scrubbedArgs ma
 	case runtime.ActionDeny:
 		return encodeOutput(w, blockOutput{
 			Action:  actionBlock,
-			Message: firstNonEmpty(d.Reason, denyFallbackMessage),
+			Message: ruleexec.BrandReason(firstNonEmpty(d.Reason, denyFallbackMessage)),
 		})
 	case runtime.ActionRedact:
 		args, ok := safeModifyArgs(e, scrubbedArgs)
 		if !ok {
-			return encodeOutput(w, blockOutput{Action: actionBlock, Message: unsafeModifyMessage})
+			return encodeOutput(w, blockOutput{Action: actionBlock, Message: ruleexec.BrandReason(unsafeModifyMessage)})
 		}
 		data, err := json.Marshal(modifyOutput{Action: actionModify, Args: args})
 		if err != nil {
-			return encodeOutput(w, blockOutput{Action: actionBlock, Message: unsafeModifyMessage})
+			return encodeOutput(w, blockOutput{Action: actionBlock, Message: ruleexec.BrandReason(unsafeModifyMessage)})
 		}
 		_, err = w.Write(append(data, '\n'))
 		return err

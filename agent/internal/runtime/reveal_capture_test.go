@@ -1,0 +1,103 @@
+package runtime
+
+import (
+	"strings"
+	"testing"
+)
+
+const capturePolicy = `apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: sensitive-protection
+spec:
+  mode: observe
+  captureOriginal: true
+`
+
+func TestCaptureOriginalSample(t *testing.T) {
+	p, err := ParsePolicyYAML([]byte(capturePolicy), "rev-capture")
+	if err != nil {
+		t.Fatalf("解析策略失败: %v", err)
+	}
+	res := ScrubFieldsWith(p.DetectorSet(), map[string]any{
+		"prompt": "contact alice@example.com for details",
+	})
+	var found *Detection
+	for i := range res.Detections {
+		if res.Detections[i].Category == "pii.email" {
+			found = &res.Detections[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("应命中 pii.email: %+v", res.Detections)
+	}
+	if found.Original != "alice@example.com" {
+		t.Fatalf("原文样本 = %q", found.Original)
+	}
+	if found.Truncated {
+		t.Fatal("短样本不应标记截断")
+	}
+
+	meta := res.Metadata(false)
+	detections, _ := meta["detections"].([]any)
+	if len(detections) == 0 {
+		t.Fatalf("元数据缺少 detections: %+v", meta)
+	}
+	item, _ := detections[0].(map[string]any)
+	if item["original"] != "alice@example.com" {
+		t.Fatalf("元数据 original = %v", item["original"])
+	}
+}
+
+func TestNoCaptureWithoutPolicyFlag(t *testing.T) {
+	p, err := ParsePolicyYAML([]byte(`apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: sensitive-protection
+spec:
+  mode: observe
+`), "rev-plain")
+	if err != nil {
+		t.Fatalf("解析策略失败: %v", err)
+	}
+	res := ScrubFieldsWith(p.DetectorSet(), map[string]any{
+		"prompt": "contact alice@example.com",
+	})
+	for _, d := range res.Detections {
+		if d.Original != "" {
+			t.Fatalf("未开启 captureOriginal 时不应上报原文: %+v", d)
+		}
+	}
+	meta := res.Metadata(false)
+	detections, _ := meta["detections"].([]any)
+	if len(detections) > 0 {
+		item, _ := detections[0].(map[string]any)
+		if _, ok := item["original"]; ok {
+			t.Fatalf("元数据不应包含 original: %+v", item)
+		}
+	}
+}
+
+func TestCaptureOriginalTruncates(t *testing.T) {
+	p, err := ParsePolicyYAML([]byte(capturePolicy), "rev-truncate")
+	if err != nil {
+		t.Fatalf("解析策略失败: %v", err)
+	}
+	long := strings.Repeat("a", 600) + "@example.com"
+	res := ScrubFieldsWith(p.DetectorSet(), map[string]any{"prompt": long})
+	var found *Detection
+	for i := range res.Detections {
+		if res.Detections[i].Category == "pii.email" {
+			found = &res.Detections[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("应命中 pii.email: %+v", res.Detections)
+	}
+	if !found.Truncated {
+		t.Fatal("超长样本应标记截断")
+	}
+	if len(found.Original) > maxCapturedOriginalBytes {
+		t.Fatalf("原文样本超过上限: %d", len(found.Original))
+	}
+}

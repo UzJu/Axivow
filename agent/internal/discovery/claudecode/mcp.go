@@ -7,8 +7,15 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
+
+// MCPServerSourceKey 是 MCP server 资产在配置范围内的稳定 source key。
+// mcp_tool 资产通过它与生成工具的 server 配置关联；不要在别处复制该格式。
+func MCPServerSourceKey(name string) string {
+	return "mcp:" + name
+}
 
 // discoverMCP 解析 ~/.claude.json 与项目 .mcp.json 的 mcpServers。
 // server 的 env/headers 值绝不采集，只记录键名与存在性；args 中明显的凭证参数脱敏。
@@ -34,7 +41,7 @@ func discoverMCP(opts Options) ([]inventory.Asset, bool) {
 }
 
 func parseMCP(path, scope string) ([]inventory.Asset, bool) {
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, true
@@ -69,8 +76,8 @@ func parseMCP(path, scope string) ([]inventory.Asset, bool) {
 			Headers map[string]string `json:"headers"`
 		}
 		if json.Unmarshal(root.MCPServers[name], &server) != nil {
-			a := newAsset(inventory.AssetMCPServer, scope, "mcp:"+name)
-			a.AssetID = assetID(inventory.AssetMCPServer, scope+":mcp:"+name)
+			a := newAsset(inventory.AssetMCPServer, scope, MCPServerSourceKey(name))
+			a.AssetID = assetID(inventory.AssetMCPServer, scope+":"+MCPServerSourceKey(name))
 			a.SourcePath = path
 			a.SourceHash = sourceHash
 			a.PermissionState = inventory.PermissionUnsupported
@@ -80,8 +87,8 @@ func parseMCP(path, scope string) ([]inventory.Asset, bool) {
 			complete = false
 			continue
 		}
-		a := newAsset(inventory.AssetMCPServer, scope, "mcp:"+name)
-		a.AssetID = assetID(inventory.AssetMCPServer, scope+":mcp:"+name)
+		a := newAsset(inventory.AssetMCPServer, scope, MCPServerSourceKey(name))
+		a.AssetID = assetID(inventory.AssetMCPServer, scope+":"+MCPServerSourceKey(name))
 		a.SourcePath = path
 		a.SourceHash = sourceHash
 		meta := map[string]any{

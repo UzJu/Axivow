@@ -1,27 +1,35 @@
+import { InfoCircleOutlined, SearchOutlined } from '@ant-design/icons';
 import {
-  InfoCircleOutlined,
-  SafetyCertificateOutlined,
-  SearchOutlined,
-} from '@ant-design/icons';
-import {
+  Alert,
   Button,
   DatePicker,
+  Empty,
   Input,
-  Pagination,
   Popover,
-  Select,
-  Skeleton,
+  Segmented,
+  Space,
+  Statistic,
+  Table,
   Tag,
+  Typography,
 } from 'antd';
+import type { ColumnsType } from 'antd/es/table';
 import dayjs, { type Dayjs } from 'dayjs';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   SensitiveEvent,
   SensitiveEventPage,
 } from '@/services/ant-design-pro/api';
 import { listSensitiveEvents } from '@/services/ant-design-pro/api';
 import SensitiveEventDrawer from './detail-drawer';
-import { categoryColor, categoryTone, InlineExcerpt } from './shared';
+import {
+  categoryLabel,
+  categoryTone,
+  eventName,
+  eventSeverity,
+  InlineExcerpt,
+  severityLabel,
+} from './shared';
 import './style.less';
 
 const { RangePicker } = DatePicker;
@@ -52,11 +60,11 @@ export default function SensitiveEventsPage() {
   const [pageSize, setPageSize] = useState(20);
   const [qDraft, setQDraft] = useState('');
   const [eventDraft, setEventDraft] = useState('');
-  const [categoryDraft, setCategoryDraft] = useState<string>();
-  const [actionDraft, setActionDraft] = useState<'applied' | 'detected'>();
   const [rangeDraft, setRangeDraft] = useState<[Dayjs, Dayjs] | null>(null);
   const [selected, setSelected] = useState<SensitiveEvent | null>(null);
   const requestId = useRef(0);
+  const [view, setView] = useState<string>('events');
+  const [density, setDensity] = useState<'small' | 'middle'>('middle');
 
   const load = useCallback(async () => {
     const id = ++requestId.current;
@@ -86,8 +94,8 @@ export default function SensitiveEventsPage() {
     const next: AppliedFilters = {};
     if (qDraft.trim()) next.q = qDraft.trim();
     if (eventDraft.trim()) next.event = eventDraft.trim();
-    if (categoryDraft) next.category = categoryDraft;
-    if (actionDraft) next.action = actionDraft;
+    if (filters.category) next.category = filters.category;
+    if (filters.action) next.action = filters.action;
     if (rangeDraft) {
       next.from = rangeDraft[0].toISOString();
       next.to = rangeDraft[1].toISOString();
@@ -96,11 +104,29 @@ export default function SensitiveEventsPage() {
     setFilters(next);
   };
 
+  const pickCategory = (value?: string) => {
+    setPage(1);
+    setFilters((prev) => {
+      const next: AppliedFilters = { ...prev };
+      if (value) next.category = value;
+      else delete next.category;
+      return next;
+    });
+  };
+
+  const pickAction = (value?: 'applied' | 'detected') => {
+    setPage(1);
+    setFilters((prev) => {
+      const next: AppliedFilters = { ...prev };
+      if (value) next.action = value;
+      else delete next.action;
+      return next;
+    });
+  };
+
   const reset = () => {
     setQDraft('');
     setEventDraft('');
-    setCategoryDraft(undefined);
-    setActionDraft(undefined);
     setRangeDraft(null);
     setPage(1);
     setFilters({});
@@ -116,46 +142,193 @@ export default function SensitiveEventsPage() {
   const rewriteCount =
     data.facets.actions.find((item) => item.value === 'applied')?.count ?? 0;
   const categoryCount = data.facets.categories.length;
-  const categoryOptions = data.facets.categories.map((item) => ({
-    value: item.value,
-    label: `${item.value} · ${item.count}`,
-  }));
+
+  const facets = useMemo(() => {
+    const items = data.facets.categories.map((item) => ({ ...item }));
+    if (
+      filters.category &&
+      !items.some((item) => item.value === filters.category)
+    ) {
+      items.unshift({ value: filters.category, count: 0 });
+    }
+    return items;
+  }, [data.facets.categories, filters.category]);
 
   const rows = data.items;
 
-  return (
-    <div className="dlp-page">
-      <header className="dlp-head">
-        <div className="dlp-head__title">
-          <h1>敏感数据事件</h1>
-          <Popover
-            content="命中事实不等于告警或阻断。原始值已在端点脱敏；未出现的字段不等于未检查。"
-            trigger="click"
-            placement="bottomLeft"
+  const sessionRows = useMemo(() => {
+    const groups = new Map<string, SensitiveEvent[]>();
+    rows.forEach((item) => {
+      const key = item.session_id
+        ? `${item.endpoint_id}:${item.session_id}`
+        : item.event_id;
+      groups.set(key, [...(groups.get(key) ?? []), item]);
+    });
+    return [...groups.entries()].map(([key, items]) => ({ key, items }));
+  }, [rows]);
+  const columns: ColumnsType<SensitiveEvent> = [
+    {
+      title: '时间',
+      key: 'time',
+      width: 150,
+      render: (_, item) => (
+        <>
+          <div>{dayjs(item.observed_at).format('HH:mm:ss')}</div>
+          <Typography.Text type="secondary">
+            {dayjs(item.observed_at).format('YYYY-MM-DD')}
+          </Typography.Text>
+        </>
+      ),
+    },
+    {
+      title: '风险',
+      key: 'risk',
+      width: 85,
+      render: (_, item) => (
+        <Tag
+          color={
+            categoryTone(
+              item.categories.find((c) => categoryTone(c) === 'danger') ??
+                item.categories[0],
+            ) === 'danger'
+              ? 'error'
+              : 'gold'
+          }
+        >
+          {severityLabel[eventSeverity(item.categories)]}
+        </Tag>
+      ),
+    },
+    {
+      title: '事件与命中摘要',
+      key: 'event',
+      width: 380,
+      render: (_, item) => (
+        <div className="ev-table-summary">
+          <Button
+            type="link"
+            style={{ padding: 0, height: 'auto' }}
+            onClick={() => setSelected(item)}
           >
-            <Button
-              type="text"
-              size="small"
-              icon={<InfoCircleOutlined />}
-              aria-label="判定口径"
-            />
-          </Popover>
+            {eventName(item.native_event_name)}
+          </Button>
+          <Typography.Text type="secondary">
+            {item.native_event_name}
+          </Typography.Text>
+          <InlineExcerpt
+            excerpt={item.excerpts[0]}
+            product={item.agent_product}
+          />
         </div>
-        <div className="dlp-head__stats">
-          <span>
-            <b>{data.total}</b> 命中
-          </span>
-          <span>
-            <b>{rewriteCount}</b> 改写
-          </span>
-          <span>
-            <b>{categoryCount}</b> 分类
-          </span>
+      ),
+    },
+    {
+      title: '终端 / Agent',
+      key: 'host',
+      width: 190,
+      render: (_, item) => (
+        <div className="ev-table-summary">
+          <Typography.Text ellipsis={{ tooltip: true }}>
+            {item.hostname || item.endpoint_id}
+          </Typography.Text>
+          <Typography.Text type="secondary">
+            {item.agent_product || '—'}
+          </Typography.Text>
+        </div>
+      ),
+    },
+    {
+      title: '敏感类型',
+      key: 'categories',
+      width: 180,
+      render: (_, item) => (
+        <Space size={[0, 4]} wrap>
+          {item.categories.map((c) => (
+            <Tag key={c}>{categoryLabel(c)}</Tag>
+          ))}
+        </Space>
+      ),
+    },
+    {
+      title: 'Agent 处置',
+      key: 'action',
+      width: 130,
+      render: (_, item) => (
+        <Tag color={item.applied ? 'success' : 'default'}>
+          {item.applied ? '已改写' : '仅检测'}
+        </Tag>
+      ),
+    },
+    {
+      title: '会话',
+      key: 'session',
+      width: 130,
+      render: (_, item) =>
+        item.session_id ? (
+          <Button
+            type="link"
+            size="small"
+            onClick={() => {
+              setQDraft(item.session_id);
+              setPage(1);
+              setFilters((prev) => ({ ...prev, q: item.session_id }));
+            }}
+          >
+            {item.session_id.slice(0, 8)}
+          </Button>
+        ) : (
+          '—'
+        ),
+    },
+  ];
+  const pagination = {
+    current: page,
+    pageSize,
+    total: data.total,
+    showSizeChanger: true,
+    pageSizeOptions: [10, 20, 50],
+    onChange: (next: number, size: number) => {
+      setPageSize(size);
+      setPage(size !== pageSize ? 1 : next);
+    },
+  };
+
+  const actionValue = filters.action ?? 'all';
+
+  return (
+    <div className="ev-page">
+      <header className="ev-head">
+        <div className="ev-head__main">
+          <span className="ev-head__eyebrow">运行时安全 · 数据防泄漏</span>
+          <div className="ev-head__title">
+            <h1>敏感数据事件</h1>
+            <Popover
+              content="命中事实不等于告警或阻断。原始值已在端点脱敏；未出现的字段不等于未检查。"
+              trigger="click"
+              placement="bottomLeft"
+            >
+              <Button
+                type="text"
+                size="small"
+                icon={<InfoCircleOutlined />}
+                aria-label="判定口径"
+              />
+            </Popover>
+          </div>
+          <p className="ev-head__desc">
+            调查敏感信息命中，区分 Agent 处置结果与上报证据的脱敏状态。
+          </p>
         </div>
       </header>
 
-      <section className="dlp-toolbar" aria-label="筛选敏感数据事件">
-        <div className="dlp-toolbar__row">
+      <div className="ev-metrics">
+        <Statistic title="匹配事件数" value={data.total} />
+        <Statistic title="改写已执行" value={rewriteCount} />
+        <Statistic title="涉及分类" value={categoryCount} />
+      </div>
+
+      <section className="ev-toolbar" aria-label="筛选敏感数据事件">
+        <div className="ev-toolbar__row">
           <Input
             allowClear
             prefix={<SearchOutlined />}
@@ -163,7 +336,8 @@ export default function SensitiveEventsPage() {
             value={qDraft}
             onChange={(event) => setQDraft(event.target.value)}
             onPressEnter={applyFilters}
-            className="dlp-toolbar__search"
+            className="ev-toolbar__search"
+            aria-label="搜索主机、会话或事件"
           />
           <RangePicker
             showTime
@@ -173,159 +347,193 @@ export default function SensitiveEventsPage() {
                 value?.[0] && value[1] ? [value[0], value[1]] : null,
               )
             }
-            className="dlp-toolbar__range"
+            className="ev-toolbar__range"
           />
           <Button type="primary" onClick={applyFilters}>
             查询
           </Button>
-        </div>
-        <div className="dlp-toolbar__row dlp-toolbar__row--secondary">
-          <Select
-            allowClear
-            value={categoryDraft}
-            placeholder="数据分类"
-            options={categoryOptions}
-            onChange={setCategoryDraft}
-            className="dlp-toolbar__select"
-            notFoundContent="暂无分类"
-          />
-          <Select
-            allowClear
-            value={actionDraft}
-            placeholder="策略动作"
-            options={[
-              { value: 'detected', label: '仅检测' },
-              { value: 'applied', label: '改写已执行' },
-            ]}
-            onChange={setActionDraft}
-            className="dlp-toolbar__select dlp-toolbar__select--short"
-          />
-          <Input
-            allowClear
-            value={eventDraft}
-            placeholder="事件名，如 prompt.attachment"
-            onChange={(event) => setEventDraft(event.target.value)}
-            onPressEnter={applyFilters}
-            className="dlp-toolbar__event"
-          />
           {hasFilters ? (
             <Button type="text" onClick={reset}>
               清除筛选
             </Button>
           ) : null}
         </div>
+        <div className="ev-toolbar__row ev-toolbar__row--filters">
+          <Input
+            allowClear
+            value={eventDraft}
+            placeholder="事件名，如 prompt.attachment"
+            onChange={(event) => setEventDraft(event.target.value)}
+            onPressEnter={applyFilters}
+            className="ev-toolbar__event"
+            aria-label="按事件名筛选"
+          />
+          <span className="ev-toolbar__sep" aria-hidden="true" />
+          <div className="ev-facets">
+            <span className="ev-facets__label">分类</span>
+            <Tag.CheckableTag
+              checked={!filters.category}
+              onChange={() => pickCategory(undefined)}
+            >
+              全部
+            </Tag.CheckableTag>
+            {facets.map((item) => (
+              <Tag.CheckableTag
+                key={item.value}
+                checked={filters.category === item.value}
+                onChange={(checked) =>
+                  pickCategory(checked ? item.value : undefined)
+                }
+              >
+                {categoryLabel(item.value)} {item.count}
+              </Tag.CheckableTag>
+            ))}
+          </div>
+          <div className="ev-action-filter">
+            <Segmented
+              size="small"
+              value={actionValue}
+              onChange={(value) =>
+                pickAction(
+                  value === 'all'
+                    ? undefined
+                    : (value as 'applied' | 'detected'),
+                )
+              }
+              options={[
+                { value: 'all', label: '全部动作' },
+                { value: 'detected', label: '仅检测' },
+                { value: 'applied', label: '改写已执行' },
+              ]}
+            />
+          </div>
+        </div>
       </section>
 
-      {error ? (
-        <div className="dlp-error">
-          <strong>无法加载敏感数据事件</strong>
-          <span>{error}</span>
-          <Button size="small" onClick={load}>
-            重试
-          </Button>
+      <section className="ev-ledger">
+        <div className="ev-table-tools">
+          <Segmented
+            value={view}
+            onChange={(value) => setView(String(value))}
+            options={[
+              { value: 'events', label: '事件' },
+              { value: 'sessions', label: '按会话聚合（本页）' },
+            ]}
+          />
+          <Space>
+            <Typography.Text type="secondary">
+              {data.total} 个匹配事件
+            </Typography.Text>
+            <Segmented
+              value={density}
+              onChange={(value) => setDensity(value as 'small' | 'middle')}
+              options={[
+                { value: 'middle', label: '舒适' },
+                { value: 'small', label: '紧凑' },
+              ]}
+            />
+          </Space>
         </div>
-      ) : (
-        <section className="dlp-ledger" aria-busy={loading}>
-          <div className="dlp-ledger__head" aria-hidden="true">
-            <span>时间</span>
-            <span>事件</span>
-            <span>结果</span>
-          </div>
-          {loading && rows.length === 0 ? (
-            <div className="dlp-skeleton">
-              {[0, 1, 2, 3].map((key) => (
-                <Skeleton key={key} active paragraph={{ rows: 1 }} />
-              ))}
-            </div>
-          ) : rows.length === 0 ? (
-            <div className="dlp-empty">
-              <SafetyCertificateOutlined />
-              <h3>没有命中</h3>
-              <p>调整筛选条件，或到会话详情查看覆盖范围。</p>
-              {hasFilters ? <Button onClick={reset}>清除筛选</Button> : null}
-            </div>
-          ) : (
-            <div className={loading ? 'dlp-rows is-loading' : 'dlp-rows'}>
-              {rows.map((item) => (
-                <button
-                  key={item.event_id}
-                  type="button"
-                  className={`dlp-row dlp-row--${categoryTone(item.categories[0])}`}
-                  onClick={() => setSelected(item)}
-                >
-                  <span className="dlp-row__time">
-                    <strong>
-                      {dayjs(item.observed_at).format('HH:mm:ss')}
-                    </strong>
-                    <span>{dayjs(item.observed_at).format('MM-DD')}</span>
-                  </span>
-                  <span className="dlp-row__body">
-                    <span className="dlp-row__meta">
-                      <span className="dlp-event">
-                        {item.native_event_name}
-                      </span>
-                      <span className="dlp-host">
-                        {item.hostname || item.endpoint_id}
-                      </span>
-                      {item.session_id ? (
-                        <span className="dlp-session">
-                          {item.session_id.slice(0, 8)}
-                        </span>
-                      ) : null}
-                    </span>
-                    <InlineExcerpt excerpt={item.excerpts[0]} />
-                  </span>
-                  <span className="dlp-row__result">
-                    <span className="dlp-cats">
-                      {item.categories.slice(0, 3).map((category) => (
-                        <Tag
-                          key={category}
-                          color={categoryColor(category)}
-                          variant="filled"
-                        >
-                          {category}
-                        </Tag>
+        {error ? (
+          <Alert
+            type="error"
+            showIcon
+            title="无法加载敏感数据事件"
+            description={error}
+            action={<Button onClick={load}>重试</Button>}
+          />
+        ) : view === 'events' ? (
+          <Table<SensitiveEvent>
+            rowKey="event_id"
+            columns={columns}
+            dataSource={rows}
+            loading={loading}
+            size={density}
+            scroll={{ x: 1240 }}
+            pagination={pagination}
+            rowClassName={(item) =>
+              item.event_id === selected?.event_id ? 'ev-table-selected' : ''
+            }
+            locale={{
+              emptyText: <Empty description="没有符合筛选条件的事件" />,
+            }}
+          />
+        ) : (
+          <>
+            <Alert
+              type="info"
+              showIcon
+              title="仅聚合当前分页的事件；翻页可查看其他结果。不同终端的会话分别展示。"
+            />
+            <Table
+              rowKey="key"
+              dataSource={sessionRows}
+              loading={loading}
+              size={density}
+              pagination={pagination}
+              scroll={{ x: 700 }}
+              columns={[
+                {
+                  title: '会话',
+                  render: (_, group) =>
+                    group.items[0].session_id || '无会话 ID',
+                },
+                {
+                  title: '终端',
+                  render: (_, group) =>
+                    group.items[0].hostname || group.items[0].endpoint_id,
+                },
+                {
+                  title: '本页事件数',
+                  render: (_, group) => group.items.length,
+                },
+                {
+                  title: '敏感类型',
+                  render: (_, group) => (
+                    <Space wrap>
+                      {[
+                        ...new Set(
+                          group.items.flatMap((item) => item.categories),
+                        ),
+                      ].map((c) => (
+                        <Tag key={c}>{categoryLabel(c)}</Tag>
                       ))}
-                    </span>
-                    <span
-                      className={`dlp-state ${
-                        item.applied ? 'is-rewrite' : 'is-detect'
-                      }`}
-                    >
-                      <i />
-                      {item.applied ? '改写已执行' : '仅检测'}
-                    </span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          <footer className="dlp-pager">
-            <span>{data.total} 条</span>
-            <Pagination
-              size="small"
-              current={page}
-              pageSize={pageSize}
-              total={data.total}
-              showSizeChanger
-              pageSizeOptions={[10, 20, 50]}
-              onChange={(nextPage, nextSize) => {
-                if (nextSize !== pageSize) {
-                  setPageSize(nextSize);
-                  setPage(1);
-                  return;
-                }
-                setPage(nextPage);
+                    </Space>
+                  ),
+                },
+              ]}
+              expandable={{
+                expandedRowRender: (group) => (
+                  <Table
+                    rowKey="event_id"
+                    columns={columns}
+                    dataSource={group.items}
+                    pagination={false}
+                    size="small"
+                    scroll={{ x: 1240 }}
+                  />
+                ),
               }}
             />
-          </footer>
-        </section>
-      )}
+          </>
+        )}
+      </section>
 
       <SensitiveEventDrawer
+        key={selected?.event_id ?? 'closed'}
         event={selected}
         onClose={() => setSelected(null)}
+        previous={
+          rows[
+            rows.findIndex((item) => item.event_id === selected?.event_id) - 1
+          ]
+        }
+        next={
+          rows[
+            rows.findIndex((item) => item.event_id === selected?.event_id) + 1
+          ]
+        }
+        onNavigate={setSelected}
       />
     </div>
   );

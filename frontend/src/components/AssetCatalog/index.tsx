@@ -1,6 +1,7 @@
 import { SearchOutlined } from '@ant-design/icons';
-import { Link, request } from '@umijs/max';
+import { Link, request, useAccess } from '@umijs/max';
 import {
+  Alert,
   Button,
   Descriptions,
   Drawer,
@@ -18,8 +19,10 @@ import {
 } from '@/components/AIInventory';
 import { scopeLabel } from '@/components/AIInventory/model';
 import { SkillPreviewDrawer } from '@/components/AIInventory/skill-preview';
+import AssessmentCreateDrawer from '@/components/AssessmentCreateDrawer';
 import type { Asset, AssetDetail, List } from '@/services/ant-design-pro/api';
 import { getAsset } from '@/services/ant-design-pro/api';
+import type { Run } from '@/services/axivow/assessments';
 
 type CatalogKind = 'skills' | 'mcp' | 'models';
 type CatalogAsset = Asset & { agent_product?: string };
@@ -32,7 +35,7 @@ const configs: Record<
   skills: {
     assetType: 'skill',
     title: 'Skill',
-    description: '按 Skill 资产查看版本、来源与所在终端，进入检测结果。',
+    description: '查看 Skill 内容、版本与来源。',
   },
   mcp: {
     assetType: 'mcp_server',
@@ -56,6 +59,9 @@ function catalogName(asset: CatalogAsset): string {
 
 export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
   const config = configs[kind];
+  const access = useAccess();
+  const [scanAsset, setScanAsset] = useState<string>();
+  const [created, setCreated] = useState<Run>();
   const [assets, setAssets] = useState<CatalogAsset[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -109,6 +115,24 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
 
   return (
     <>
+      {created && (
+        <Alert
+          type="success"
+          title="检测任务已创建"
+          closable={{ onClose: () => setCreated(undefined) }}
+          action={
+            <Link to={`/detection/skills/tasks/${created.id}`}>查看任务</Link>
+          }
+          style={{ marginBottom: 16 }}
+        />
+      )}
+      <AssessmentCreateDrawer
+        open={Boolean(scanAsset)}
+        assetId={scanAsset}
+        onClose={() => setScanAsset(undefined)}
+        onCreated={setCreated}
+      />
+
       <div className="inventory-heading">
         <Typography.Title level={3}>{config.title}</Typography.Title>
         <Typography.Text type="secondary">{config.description}</Typography.Text>
@@ -195,12 +219,14 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
                 <Button size="small" onClick={() => void openDetail(asset)}>
                   详情
                 </Button>
-                {asset.asset_type === 'skill' && (
-                  <Link to={`/skills/${asset.id}`}>
-                    <Button size="small" type="link">
-                      检测
-                    </Button>
-                  </Link>
+                {asset.asset_type === 'skill' && access.canRunAssessments && (
+                  <Button
+                    size="small"
+                    type="link"
+                    onClick={() => setScanAsset(asset.id)}
+                  >
+                    检测
+                  </Button>
                 )}
               </Space>
             ),
@@ -257,7 +283,7 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
                   查看内容
                 </Button>
                 <Link to={`/skills/${detail.id}`}>
-                  <Button>检测结果</Button>
+                  <Button>最近报告</Button>
                 </Link>
               </Space>
             )}

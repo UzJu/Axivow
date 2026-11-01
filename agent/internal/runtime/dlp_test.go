@@ -43,6 +43,27 @@ func TestScrubDetectsSecretInNestedToolInput(t *testing.T) {
 	}
 }
 
+func TestScrubURLUserinfoKeepsStructureWithoutSecret(t *testing.T) {
+	fields := map[string]any{
+		"tool_name": "WebFetch",
+		"tool_input": map[string]any{
+			"url": "https://alice:s3cret@example.com/upload",
+		},
+	}
+	result := ScrubFields(fields)
+	url := result.Fields["tool_input"].(map[string]any)["url"].(string)
+	if strings.Contains(url, "s3cret") {
+		t.Fatalf("脱敏后仍含 URL 口令: %s", url)
+	}
+	// 保留 @host，否则 rt.egress.userinfo 无法判断 URL 是否携带 userinfo。
+	if !strings.Contains(url, "@example.com/") {
+		t.Fatalf("脱敏不应移除 userinfo 的 @host 结构: %s", url)
+	}
+	if !strings.Contains(url, "redacted") {
+		t.Fatalf("缺少 URL 安全的脱敏标记: %s", url)
+	}
+}
+
 func TestScrubCreditCardUsesLuhn(t *testing.T) {
 	valid := "4111 1111 1111 1111" // Luhn 有效
 	invalid := "4111 1111 1111 1112"
@@ -449,19 +470,38 @@ func TestWorkBuddyKnownFieldNamesMatchAdapterContract(t *testing.T) {
 func TestKnownDetectorCategories(t *testing.T) {
 	cats := KnownDetectorCategories()
 	want := map[string]bool{
-		"secret.api_key": true, "secret.private_key": true,
-		"credential.password": true, "pii.email": true,
-		"pii.phone": true, "pii.credit_card": true,
+		"secret.private_key":      true,
+		"secret.api_key":          true,
+		"secret.jwt":              true,
+		"cloud.aws_access_key":    true,
+		"cloud.aliyun_access_key": true,
+		"cloud.github_token":      true,
+		"credential.password":     true,
+		"finance.iban":            true,
+		"finance.crypto_wallet":   true,
+		"pii.email":               true,
+		"pii.phone":               true,
+		"pii.credit_card":         true,
+		"pii.cn_id":               true,
+		"pii.us_ssn":              true,
+		"pii.passport":            true,
 	}
-	if len(cats) != len(want) {
-		t.Fatalf("分类数量不符: %v", cats)
+	if len(cats) < 30 {
+		t.Fatalf("内置分类数量不足: %v", cats)
 	}
 	for i, c := range cats {
-		if !want[c] {
+		if !strings.HasPrefix(c, "secret.") && !strings.HasPrefix(c, "cloud.") &&
+			!strings.HasPrefix(c, "credential.") && !strings.HasPrefix(c, "finance.") &&
+			!strings.HasPrefix(c, "pii.") {
 			t.Fatalf("出现未预期分类: %q", c)
 		}
 		if i > 0 && cats[i-1] > c {
 			t.Fatalf("分类清单应按字典序排序: %v", cats)
+		}
+	}
+	for c := range want {
+		if !slices.Contains(cats, c) {
+			t.Fatalf("缺少内置分类 %q: %v", c, cats)
 		}
 	}
 	// 返回副本：修改结果不应影响后续调用。

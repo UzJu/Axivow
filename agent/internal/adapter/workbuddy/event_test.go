@@ -282,7 +282,7 @@ func TestRecordHookEventsWritesDecisionRecord(t *testing.T) {
 	}
 	p := runtime.DefaultObservePolicy()
 	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), string(ProductID), Normalize(e).Fields)
-	recordHookEvents(spool, e, data, p, dlp, runtime.Decision{Action: runtime.ActionDeny, RuleID: "deny-read-secret"}, nil, "inst-1")
+	recordHookEvents(spool, e, data, p, dlp, runtime.Decision{Action: runtime.ActionDeny, RuleID: "deny-read-secret"}, nil, nil, nil, "inst-1")
 	recs := readEvents(t, spool)
 	if len(recs) != 2 {
 		t.Fatalf("want observation + decision, got %+v", recs)

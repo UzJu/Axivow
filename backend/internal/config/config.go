@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/UzJu/Axivow/backend/internal/modelprovider"
+	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -39,6 +41,10 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 // Config is the Backend runtime configuration, loaded exclusively from a
 // strictly validated YAML file. No environment variable overrides it.
 type Config struct {
+	Sandbox    sandbox.ClientConfig `yaml:"sandbox"`
+	ModelsFile string               `yaml:"models_file"`
+	ModelsPath string               `yaml:"-"`
+	Models     modelprovider.Config `yaml:"models"`
 	// HTTPAddr is the single HTTP listener for the management API and the
 	// agent-facing enrollment/Skill-upload endpoints. It is plain HTTP in the
 	// default deployment because NGINX terminates browser TLS; it must never be
@@ -60,6 +66,16 @@ type Config struct {
 	Agent         Agent         `yaml:"agent"`
 	AgentReleases AgentReleases `yaml:"agent_releases"`
 	PolicySigning PolicySigning `yaml:"policy_signing"`
+	DLP           DLPConfig     `yaml:"dlp"`
+}
+
+// DLPConfig controls optional endpoint DLP behavior. CaptureOriginal makes the
+// Agent keep a truncated plaintext sample of each hit and upload it with the
+// event; the console can show it only through the permission-gated reveal
+// endpoint. Off by default because it changes the "originals never leave the
+// endpoint" guarantee.
+type DLPConfig struct {
+	CaptureOriginal bool `yaml:"capture_original"`
 }
 
 // PolicySigning points at the ed25519 key used to sign policy snapshots.
@@ -249,6 +265,14 @@ func Load(path string) (Config, error) {
 		cfg.AgentReleases.PublicKeyPath = keyPath
 	}
 
+	if cfg.Sandbox.URL != "" {
+		cfg.Sandbox.CAFile = resolvePath(filepath.Dir(path), cfg.Sandbox.CAFile)
+		cfg.Sandbox.CertFile = resolvePath(filepath.Dir(path), cfg.Sandbox.CertFile)
+		cfg.Sandbox.KeyFile = resolvePath(filepath.Dir(path), cfg.Sandbox.KeyFile)
+	}
+	if err := cfg.loadModels(path); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 

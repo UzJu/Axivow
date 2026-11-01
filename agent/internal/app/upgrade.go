@@ -87,7 +87,14 @@ func (a *App) handleUpgradeOffer(offer *agentv1.UpgradeOffer) *agentv1.UpgradeRe
 	a.restartUserHelpers()
 	// Let the service manager restart the daemon so the new binary can prove
 	// itself. The result frame above is sent before this fires.
-	if a.stop != nil {
+	if scheduled, err := reRegisterService(); scheduled {
+		if err != nil {
+			a.logger.Warn("升级后无法重新注册服务，等待自动重启", "error", err)
+			if a.stop != nil {
+				time.AfterFunc(time.Second, a.stop)
+			}
+		}
+	} else if a.stop != nil {
 		time.AfterFunc(time.Second, a.stop)
 	}
 	return res
@@ -158,4 +165,20 @@ func (a *App) reportPendingUpgrade(client *transport.Client) {
 		return
 	}
 	client.SendUpgradeResult(res)
+	if pr.Status != update.PendingStatusRolledBack {
+		return
+	}
+	// A rollback put a different binary back on disk; it must run instead of the
+	// rejected one. launchd also has to register it again because the job is
+	// bound to the code signature it validated.
+	scheduled, err := reRegisterService()
+	if scheduled && err == nil {
+		return
+	}
+	if err != nil {
+		a.logger.Warn("回滚后无法重新注册服务，等待自动重启", "error", err)
+	}
+	if a.stop != nil {
+		time.AfterFunc(time.Second, a.stop)
+	}
 }

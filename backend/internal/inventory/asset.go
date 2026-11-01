@@ -17,6 +17,13 @@ const (
 	AssetTypeModelEndpoint AssetType = "model_endpoint"
 	AssetTypeHook          AssetType = "hook"
 	AssetTypeWorkspace     AssetType = "workspace"
+	// AssetTypeMCPTool is one tool exposed by an MCP server. Its observation
+	// metadata carries server/tool/scope/hash_version/truncated/is_deferred;
+	// the version hashes bind the tool identity and description.
+	AssetTypeMCPTool AssetType = "mcp_tool"
+	// AssetTypeUnknown keeps a forward-compatible report that this build does
+	// not understand. It is never silently relabeled as an agent asset.
+	AssetTypeUnknown AssetType = "unknown"
 )
 
 // Asset is the organization-level component definition.
@@ -46,11 +53,12 @@ type AssetVersion struct {
 	// SourceHash fingerprints the config/manifest that produced an asset with
 	// no uploaded content (MCP, model endpoint, hook). Empty for content assets
 	// whose identity comes from ContentHash.
-	SourceHash     string     `json:"source_hash"`
-	ContentState   string     `json:"content_state"`
-	ByteSize       int64      `json:"byte_size"`
-	RetentionUntil *time.Time `json:"retention_until"`
-	CreatedAt      time.Time  `json:"created_at"`
+	SourceHash       string     `json:"source_hash"`
+	ContentAvailable bool       `json:"content_available"`
+	ContentState     string     `json:"content_state"`
+	ByteSize         int64      `json:"byte_size"`
+	RetentionUntil   *time.Time `json:"retention_until"`
+	CreatedAt        time.Time  `json:"created_at"`
 }
 
 // AssetRelationship links two assets with a typed relation.
@@ -80,6 +88,8 @@ type EndpointAssetObservation struct {
 	Metadata    map[string]any `json:"metadata,omitempty"`
 	FirstSeenAt time.Time      `json:"first_seen_at"`
 	LastSeenAt  time.Time      `json:"last_seen_at"`
+	// AddressClass is set for model_endpoint observations only.
+	AddressClass EndpointAddressClass `json:"address_class,omitempty"`
 }
 
 // EndpointAsset is one asset observation scoped to an endpoint, used by the
@@ -97,6 +107,13 @@ type EndpointAsset struct {
 	Metadata        map[string]any `json:"metadata,omitempty"`
 	Version         string         `json:"version,omitempty"`
 	ContentHash     string         `json:"content_hash,omitempty"`
+	// AddressClass is set for model_endpoint assets only; it classifies the
+	// reported endpoint or base_url evidence.
+	AddressClass EndpointAddressClass `json:"address_class,omitempty"`
+	// ModelIdentity is set for model_endpoint assets only. A model declaration
+	// and the provider configuration it references share one identity so
+	// consumers can count the logical model once.
+	ModelIdentity string `json:"model_identity,omitempty"`
 }
 
 // EndpointProduct summarizes one AI product's assets on an endpoint. It is
@@ -114,6 +131,7 @@ type EndpointProduct struct {
 // endpoint observations, so an asset is returned when any observation has the
 // requested product/endpoint.
 type AssetFilter struct {
+	Query        string
 	AssetType    AssetType
 	Approved     *bool
 	AgentProduct string

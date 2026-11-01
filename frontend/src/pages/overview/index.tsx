@@ -57,6 +57,7 @@ import relativeTime from 'dayjs/plugin/relativeTime';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { addressClassRows } from '@/components/AIInventory/address-class';
+import { isProblemEndpointStatus } from '@/components/AIInventory/model';
 import type {
   List as ApiList,
   AssessmentRun,
@@ -187,13 +188,6 @@ const pendingActionStates = new Set([
   'sent',
   'acknowledged',
   'executing',
-]);
-
-const problemEndpointStates = new Set([
-  'offline',
-  'degraded',
-  'uninstall_failed',
-  'uninstall_partial',
 ]);
 
 function messageOf(error: unknown) {
@@ -930,7 +924,7 @@ export default function OverviewPage() {
   );
   const onlineEndpoints = endpoints.filter((e) => e.status === 'online').length;
   const problemEndpoints = endpoints.filter((e) =>
-    problemEndpointStates.has(e.status),
+    isProblemEndpointStatus(e.status),
   ).length;
   const onlineRate = endpointTotal
     ? Math.round((onlineEndpoints / endpointTotal) * 100)
@@ -1196,11 +1190,10 @@ export default function OverviewPage() {
   const modelClassRows = addressClassRows(modelAddress.summary?.classes ?? []);
   const modelClassColor: Record<string, string> = {
     official: token.colorSuccess,
-    official_cloud: token.colorPrimary,
     aggregator: token.colorWarning,
     self_hosted: token.colorTextTertiary,
+    relay: token.colorError,
     mixed: token.colorWarning,
-    unofficial: token.colorError,
     unknown: token.colorTextQuaternary,
   };
 
@@ -1745,10 +1738,10 @@ export default function OverviewPage() {
                       value={modelAddress.summary.endpoint_count}
                     />
                     <Statistic
-                      title="非官方地址模型"
-                      value={modelAddress.summary.unofficial_model_count}
+                      title="第三方中转模型"
+                      value={modelAddress.summary.relay_model_count}
                       styles={
-                        modelAddress.summary.unofficial_model_count > 0
+                        modelAddress.summary.relay_model_count > 0
                           ? { content: { color: token.colorError } }
                           : undefined
                       }

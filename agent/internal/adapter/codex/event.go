@@ -16,7 +16,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 // 事件名与字段标记。Axivow 自有元数据字段以 _axivow_ 前缀命名，不进入契约
@@ -41,8 +43,9 @@ const (
 
 // recordHookEvents 把一个观测事件和（命中规则时的）策略决定写入 spool。
 // 传入字段必须是 DLP 脱敏后的结果；原始载荷只以脱敏形式记录。redacted 是
-// 调用方生成的 updatedInput，用于确认 redact 是否真的能输出改写。
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, agentInstanceID string) {
+// 调用方生成的 updatedInput，用于确认 redact 是否真的能输出改写。findings/
+// ruleCoverage 来自共享 ruleexec 评估：命中写入决策记录，覆盖缺口并入事件。
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, agentInstanceID string) {
 	if agentInstanceID == "" {
 		agentInstanceID = CodexInstanceID("")
 	}
@@ -60,6 +63,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
 	coverage = truncateToolResponse(fields, coverage)
+	coverage = ruleexec.AppendCoverage(coverage, ruleCoverage)
 	sessionID, sessionSource := sessionIdentity(e)
 	// 记录产生事件的进程，供按会话的 Kill Switch 沿 PPID 解析真正的 Codex 客户端。
 	_ = runtime.RecordSessionPID(spoolPath, sessionID, productID, os.Getpid(), runtime.PIDKindHook)
@@ -96,6 +100,19 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		return
 	}
 	action, execStatus := runtime.DecisionLabelsFor(productID, emitted)
+	decisionFields := map[string]any{
+		"action":           action,
+		"rule_id":          d.RuleID,
+		"policy_version":   p.Version,
+		"control_point":    e.HookEventName,
+		"reason":           emitted.Reason,
+		"execution_status": execStatus,
+		"target_event_id":  obs.EventID,
+		"detected":         categoriesOf(dlp),
+	}
+	if rendered := ruleexec.FindingsField(findings); len(rendered) > 0 {
+		decisionFields["findings"] = rendered
+	}
 	dec := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: policyDecisionEventName,
@@ -108,17 +125,8 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		SessionSource:   sessionSource,
 		OSUserID:        runtime.OSUserID(),
 		AgentInstanceID: agentInstanceID,
-		Fields: map[string]any{
-			"action":           action,
-			"rule_id":          d.RuleID,
-			"policy_version":   p.Version,
-			"control_point":    e.HookEventName,
-			"reason":           emitted.Reason,
-			"execution_status": execStatus,
-			"target_event_id":  obs.EventID,
-			"detected":         categoriesOf(dlp),
-		},
-		ObservedAt: now,
+		Fields:          decisionFields,
+		ObservedAt:      now,
 	}
 	_ = runtime.AppendEventRecord(spoolPath, dec)
 }

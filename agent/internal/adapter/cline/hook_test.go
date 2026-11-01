@@ -419,8 +419,8 @@ func TestHookDecisionTable(t *testing.T) {
 				if decoded["cancel"] != true {
 					t.Fatalf("%s deny 输出缺少 cancel:true: %v", e.HookName, decoded)
 				}
-				if decoded["errorMessage"] != d.Reason {
-					t.Fatalf("%s errorMessage = %v，期望 %q", e.HookName, decoded["errorMessage"], d.Reason)
+				if decoded["errorMessage"] != "Axivow Security blocked: "+d.Reason {
+					t.Fatalf("%s errorMessage = %v，期望品牌前缀 + %q", e.HookName, decoded["errorMessage"], d.Reason)
 				}
 				continue
 			}

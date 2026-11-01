@@ -1,3 +1,9 @@
+import {
+  AppleFilled,
+  DesktopOutlined,
+  LinuxOutlined,
+  WindowsFilled,
+} from '@ant-design/icons';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
 import { ModalForm, ProFormText, ProTable } from '@ant-design/pro-components';
 import { Link } from '@umijs/max';
@@ -14,14 +20,20 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { useRef, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 import {
+  AddressClassTag,
   AgentGroupCard,
   AssetCounts,
   AssetTypeBadge,
   InventoryStats,
   ProductTag,
 } from '@/components/AIInventory';
+import {
+  addressClassTone,
+  modelAddressClassRows,
+  modelAddressStatus,
+} from '@/components/AIInventory/address-class';
 import type { CatalogEndpoint } from '@/components/AIInventory/model';
 import {
   assetDisplayName,
@@ -30,6 +42,7 @@ import {
   componentCount,
   countingNote,
   groupAgents,
+  isProblemEndpointStatus,
   kindNames,
   matchesAssets,
   permissionLabel,
@@ -51,6 +64,7 @@ import {
 import InstallAgentDrawer from './install-drawer';
 import type { EndpointAsset, EndpointInventory, ProbeEvent } from './service';
 import { getEndpointInventory } from './service';
+import './style.less';
 
 const osNames: Record<string, string> = {
   darwin: 'macOS',
@@ -65,6 +79,55 @@ const statusColor: Record<string, string> = {
   uninstalling: 'orange',
   upgrading: 'blue',
 };
+
+const statusLabels: Record<string, string> = {
+  online: '在线',
+  offline: '离线',
+  revoked: '已撤销',
+  uninstalling: '卸载中',
+  upgrading: '升级中',
+};
+
+const osIcons: Record<string, ReactNode> = {
+  darwin: <AppleFilled />,
+  windows: <WindowsFilled />,
+  linux: <LinuxOutlined />,
+};
+
+/** Platform identity: vendor icon, readable OS name, and the arch it runs. */
+function OSBadge({ os, architecture }: { os: string; architecture?: string }) {
+  return (
+    <span className="endpoint-os">
+      <span className="endpoint-os-icon" aria-hidden>
+        {osIcons[os] ?? <DesktopOutlined />}
+      </span>
+      <span>{osNames[os] ?? os}</span>
+      {architecture ? (
+        <span className="endpoint-arch">{architecture}</span>
+      ) : null}
+    </span>
+  );
+}
+
+/** Filled dot + localised label; the dot carries the state colour. */
+function StatusBadge({ status }: { status: string }) {
+  return (
+    <span className={`endpoint-status is-${status}`}>
+      <i aria-hidden />
+      {statusLabels[status] ?? status}
+    </span>
+  );
+}
+
+/** Version is evidence, not prose: monospace, with a v-prefix only when numeric. */
+function AgentVersion({ version }: { version?: string }) {
+  if (!version) return <Typography.Text type="secondary">—</Typography.Text>;
+  return (
+    <span className="endpoint-version">
+      {/^\d/.test(version) ? `v${version}` : version}
+    </span>
+  );
+}
 
 const assetStatTypes = [
   'skill',
@@ -192,7 +255,19 @@ function AssetTable({ assets }: { assets: EndpointAsset[] }) {
               }
               return (
                 <span className="inventory-asset-name">
-                  <strong>{title}</strong>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <strong>{title}</strong>
+                    {asset.asset_type === 'model_endpoint' && (
+                      <AddressClassTag value={asset.address_class} />
+                    )}
+                  </span>
                   {subtitle && (
                     <span
                       className="inventory-mono inventory-asset-sub"
@@ -447,21 +522,24 @@ function EndpointDrawerContent({
           {
             key: 'os',
             label: 'OS / 架构',
-            children: `${osNames[inventory.endpoint.os] ?? inventory.endpoint.os} / ${inventory.endpoint.architecture}`,
+            children: (
+              <OSBadge
+                os={inventory.endpoint.os}
+                architecture={inventory.endpoint.architecture}
+              />
+            ),
           },
           {
             key: 'status',
             label: '状态',
-            children: (
-              <Tag color={statusColor[inventory.endpoint.status] ?? 'blue'}>
-                {inventory.endpoint.status}
-              </Tag>
-            ),
+            children: <StatusBadge status={inventory.endpoint.status} />,
           },
           {
             key: 'version',
             label: 'Agent 版本',
-            children: inventory.endpoint.agent_version || '-',
+            children: (
+              <AgentVersion version={inventory.endpoint.agent_version} />
+            ),
           },
           {
             key: 'installation',
@@ -598,6 +676,7 @@ export default function EndpointsPage() {
     {
       title: '终端电脑',
       dataIndex: 'hostname',
+      width: 150,
       render: (_, r) => (
         <Button
           type="link"
@@ -612,6 +691,7 @@ export default function EndpointsPage() {
     },
     {
       title: 'AI Agent',
+      width: 320,
       render: (_, r) => {
         const products = productGroups(
           groupsForHost(hosts.find((h) => h.endpoint.id === r.id)),
@@ -629,32 +709,82 @@ export default function EndpointsPage() {
     },
     {
       title: '资产总览',
+      width: 190,
       render: (_, r) => (
         <AssetCounts
           assets={hosts.find((h) => h.endpoint.id === r.id)?.assets ?? []}
         />
       ),
     },
-    { title: 'OS', dataIndex: 'os', render: (_, r) => osNames[r.os] ?? r.os },
-    { title: '架构', dataIndex: 'architecture', search: false },
+    {
+      title: '模型端点',
+      width: 220,
+      search: false,
+      render: (_, r) => {
+        const status = modelAddressStatus(
+          hosts.find((h) => h.endpoint.id === r.id)?.assets ?? [],
+        );
+        if (!status.total) {
+          return <Typography.Text type="secondary">—</Typography.Text>;
+        }
+        return (
+          <Space size={[4, 4]} wrap>
+            <span className="endpoint-model-total">{status.total} 个</span>
+            {modelAddressClassRows(status).map((row) => (
+              <Tag
+                key={row.class}
+                color={addressClassTone({ address_class: row.class })}
+                style={{ marginInlineEnd: 0 }}
+              >
+                {row.label} {row.count}
+              </Tag>
+            ))}
+            {status.relay > 0 && (
+              <span className="inventory-signal is-gap">
+                <i />
+                需关注
+              </span>
+            )}
+          </Space>
+        );
+      },
+    },
+    {
+      title: '系统',
+      dataIndex: 'os',
+      width: 150,
+      render: (_, r) => <OSBadge os={r.os} architecture={r.architecture} />,
+    },
     {
       title: '状态',
       dataIndex: 'status',
-      render: (_, r) => (
-        <Tag color={statusColor[r.status] ?? 'blue'}>{r.status}</Tag>
-      ),
+      width: 96,
+      render: (_, r) => <StatusBadge status={r.status} />,
     },
-    { title: 'Agent 版本', dataIndex: 'agent_version', search: false },
+    {
+      title: 'Agent 版本',
+      dataIndex: 'agent_version',
+      width: 108,
+      search: false,
+      render: (_, r) => <AgentVersion version={r.agent_version} />,
+    },
     {
       title: '最后心跳',
       dataIndex: 'last_heartbeat_at',
       valueType: 'dateTime',
+      width: 168,
       search: false,
     },
-    { title: 'Spool', dataIndex: 'spool_depth', search: false },
+    {
+      title: 'Spool',
+      dataIndex: 'spool_depth',
+      width: 76,
+      search: false,
+    },
     {
       title: '操作',
       valueType: 'option',
+      width: 200,
       render: (_, r) => [
         <a
           key="scan"
@@ -730,6 +860,12 @@ export default function EndpointsPage() {
   const hostUnattributed = hosts.flatMap(
     (host) => unattributedGroup(groupsForHost(host))?.assets ?? [],
   );
+  const onlineHosts = hosts.filter(
+    (host) => host.endpoint.status === 'online',
+  ).length;
+  const problemHosts = hosts.filter((host) =>
+    isProblemEndpointStatus(host.endpoint.status),
+  ).length;
 
   return (
     <>
@@ -744,6 +880,8 @@ export default function EndpointsPage() {
         agents={hostProductIds.length}
         assets={hosts.flatMap((h) => h.assets)}
         unattributed={componentCount(hostUnattributed)}
+        online={onlineHosts}
+        problem={problemHosts}
       />
       <Space wrap className="inventory-filters">
         <Input
@@ -797,7 +935,7 @@ export default function EndpointsPage() {
         rowKey="id"
         search={false}
         pagination={{ pageSize: 10, showSizeChanger: true }}
-        scroll={{ x: 1400 }}
+        scroll={{ x: 1720 }}
         params={{ query, os, status, product }}
         columns={columns}
         onRow={(record) => ({

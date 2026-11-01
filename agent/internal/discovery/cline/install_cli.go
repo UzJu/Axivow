@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -97,7 +98,7 @@ func readPackageVersion(path string) (version, source string, ok bool) {
 }
 
 func readPackageVersionIfExists(path string) (version, source string, readable, exists bool) {
-	data, err := os.ReadFile(path)
+	data, err := fsread.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", "", false, false

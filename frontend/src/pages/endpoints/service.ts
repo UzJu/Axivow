@@ -11,6 +11,12 @@ export type EndpointAsset = {
   permission_state: string;
   state: string;
   metadata?: Record<string, unknown>;
+  // Set by the backend for model_endpoint assets: who operates the reported
+  // endpoint address (official, aggregator, self_hosted, relay, ...).
+  address_class?: string;
+  // Logical model identity; a model declaration and its provider
+  // configuration share one identity so they count once.
+  model_identity?: string;
   version?: string;
   content_hash?: string;
   // Newer backends expose the adapter envelope at the top level. Older

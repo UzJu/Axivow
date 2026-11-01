@@ -134,7 +134,8 @@ func (s *Store) ListModelUsage(ctx context.Context, orgID string, filter invento
          COUNT(DISTINCT asset_id) FILTER (WHERE usable AND approved) AS approved_count,
          COUNT(*) FILTER (WHERE gap) AS coverage_count,
          MIN(first_seen_at) FILTER (WHERE usable) AS first_seen_at,
-         MAX(last_seen_at) FILTER (WHERE usable) AS last_seen_at
+         MAX(last_seen_at) FILTER (WHERE usable) AS last_seen_at,
+         COALESCE(array_agg(DISTINCT address) FILTER (WHERE usable AND address <> ''), '{}'::text[]) AS addresses
   FROM obs GROUP BY group_key
 ), sample AS (
   SELECT DISTINCT ON (group_key) group_key, asset_name, display_metadata, kind
@@ -144,12 +145,20 @@ func (s *Store) ListModelUsage(ctx context.Context, orgID string, filter invento
 SELECT agg.group_key, COALESCE(sample.asset_name, ''), COALESCE(sample.display_metadata, '{}'::jsonb),
        COALESCE(sample.kind, 'endpoint'),
        agg.endpoint_count, agg.asset_count, agg.approved_count, agg.coverage_count,
-       agg.first_seen_at, agg.last_seen_at
+       agg.first_seen_at, agg.last_seen_at, agg.addresses
 FROM agg LEFT JOIN sample ON sample.group_key = agg.group_key
 WHERE (agg.endpoint_count > 0 OR agg.coverage_count > 0)`
 	if filter.Query != "" {
 		args = append(args, "%"+filter.Query+"%")
-		q += fmt.Sprintf(` AND (agg.group_key ILIKE $%d OR sample.asset_name ILIKE $%d)`, len(args), len(args))
+		// Match the model identity or any asset name in the group, not only the
+		// representative sample row, so summary and drill-down can share it.
+		q += fmt.Sprintf(` AND (agg.group_key ILIKE $%d OR EXISTS (
+  SELECT 1 FROM obs mo WHERE mo.group_key = agg.group_key AND mo.asset_name ILIKE $%d))`,
+			len(args), len(args))
+	}
+	if filter.GroupKeys != nil {
+		args = append(args, filter.GroupKeys)
+		q += fmt.Sprintf(` AND agg.group_key = ANY($%d)`, len(args))
 	}
 	args = append(args, limit, offset)
 	q += fmt.Sprintf(` ORDER BY agg.endpoint_count DESC, agg.group_key ASC LIMIT $%d OFFSET $%d`, len(args)-1, len(args))
@@ -164,7 +173,7 @@ WHERE (agg.endpoint_count > 0 OR agg.coverage_count > 0)`
 		var item inventory.ModelEndpointUsage
 		var metadata []byte
 		if err := rows.Scan(&item.Key, &item.Name, &metadata, &item.Kind, &item.EndpointCount, &item.AssetCount,
-			&item.ApprovedCount, &item.CoverageCount, &item.FirstSeenAt, &item.LastSeenAt); err != nil {
+			&item.ApprovedCount, &item.CoverageCount, &item.FirstSeenAt, &item.LastSeenAt, &item.Addresses); err != nil {
 			return nil, err
 		}
 		if len(metadata) > 0 {
@@ -226,16 +235,37 @@ ORDER BY group_key, agent_product`, len(args))
 }
 
 // ModelUsageSummary aggregates the same filtered observations without
-// pagination, so the overview stays correct on any page.
+// pagination, so the overview stays correct on any page. It applies the
+// query filter exactly like ListModelUsage does; an unfiltered summary next to
+// a filtered list makes the page header contradict the table.
 func (s *Store) ModelUsageSummary(ctx context.Context, orgID string, filter inventory.ModelUsageFilter) (inventory.ModelUsageSummary, error) {
 	cte, args := modelUsageObs(orgID, filter)
-	q := cte + `
+	q := cte
+	where := ""
+	if filter.Query != "" {
+		args = append(args, "%"+filter.Query+"%")
+		q += fmt.Sprintf(`, matched AS (
+  SELECT group_key FROM obs
+  WHERE group_key ILIKE $%d OR asset_name ILIKE $%d
+  GROUP BY group_key
+)`, len(args), len(args))
+		where = ` WHERE group_key IN (SELECT group_key FROM matched)`
+	}
+	if filter.GroupKeys != nil {
+		args = append(args, filter.GroupKeys)
+		if where == "" {
+			where = fmt.Sprintf(` WHERE group_key = ANY($%d)`, len(args))
+		} else {
+			where += fmt.Sprintf(` AND group_key = ANY($%d)`, len(args))
+		}
+	}
+	q += `
 SELECT COUNT(DISTINCT group_key) FILTER (WHERE usable OR gap),
        COUNT(DISTINCT endpoint_id) FILTER (WHERE usable),
        COUNT(DISTINCT agent_product) FILTER (WHERE usable AND agent_product <> ''),
        COUNT(DISTINCT asset_id) FILTER (WHERE usable AND NOT approved),
        COUNT(*) FILTER (WHERE gap)
-FROM obs`
+FROM obs` + where
 	var summary inventory.ModelUsageSummary
 	err := s.pool.QueryRow(ctx, q, args...).Scan(&summary.ModelCount, &summary.EndpointCount,
 		&summary.ProductCount, &summary.PendingAssets, &summary.CoverageCount)

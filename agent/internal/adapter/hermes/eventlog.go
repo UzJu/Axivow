@@ -16,7 +16,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 const (
@@ -36,8 +38,8 @@ const (
 
 // recordHookEvents 把一个已脱敏的观测事件和（命中规则时的）策略决定写入 spool。
 // ev.Raw 已由调用方用 ScrubJSONWith 脱敏；coverage 是最终的字段覆盖声明；
-// policyVersion 来自本地策略快照。
-func recordHookEvents(spoolPath, instanceID string, e HookEvent, ev adapter.RuntimeEvent, d runtime.Decision, coverage []runtime.FieldCoverage, policyVersion string) error {
+// findings 来自共享 ruleexec 的内置规则评估，命中时随决定记录写入。
+func recordHookEvents(spoolPath, instanceID string, e HookEvent, ev adapter.RuntimeEvent, d runtime.Decision, findings []rulepack.Finding, coverage []runtime.FieldCoverage, policyVersion string) error {
 	if spoolPath == "" {
 		return nil
 	}
@@ -81,6 +83,19 @@ func recordHookEvents(spoolPath, instanceID string, e HookEvent, ev adapter.Runt
 		return nil
 	}
 	action, execStatus := decisionLabels(d)
+	decisionFields := map[string]any{
+		"action":           action,
+		"rule_id":          d.RuleID,
+		"policy_version":   policyVersion,
+		"control_point":    ev.NativeEventName,
+		"reason":           d.Reason,
+		"execution_status": execStatus,
+		"target_event_id":  obs.EventID,
+		"detected":         detectedCategories(fields),
+	}
+	if rendered := ruleexec.FindingsField(findings); len(rendered) > 0 {
+		decisionFields["findings"] = rendered
+	}
 	dec := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: policyDecisionEventName,
@@ -93,17 +108,8 @@ func recordHookEvents(spoolPath, instanceID string, e HookEvent, ev adapter.Runt
 		NativeToolID:    ev.NativeToolID,
 		OSUserID:        runtime.OSUserID(),
 		AgentInstanceID: instanceID,
-		Fields: map[string]any{
-			"action":           action,
-			"rule_id":          d.RuleID,
-			"policy_version":   policyVersion,
-			"control_point":    ev.NativeEventName,
-			"reason":           d.Reason,
-			"execution_status": execStatus,
-			"target_event_id":  obs.EventID,
-			"detected":         detectedCategories(fields),
-		},
-		ObservedAt: now,
+		Fields:          decisionFields,
+		ObservedAt:      now,
 	}
 	return runtime.AppendEventRecord(spoolPath, dec)
 }
@@ -181,6 +187,9 @@ func decisionLabels(d runtime.Decision) (action, execStatus string) {
 	}
 	if d.WouldAction == runtime.ActionDeny {
 		return "would_block", "not_applied"
+	}
+	if d.WouldAction == runtime.ActionRedact {
+		return "would_redact", "not_applied"
 	}
 	return "detected", "not_applied"
 }

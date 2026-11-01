@@ -12,13 +12,19 @@ import (
 )
 
 // platformClaudeCandidates returns Windows install locations, appended after
-// the shared user-local candidates. %APPDATA% comes from os.UserConfigDir;
-// %LOCALAPPDATA% and %ProgramFiles% are read only to locate third-party
-// Claude Code installations. They are not Axivow configuration and never
-// override Axivow settings, which remain YAML-only.
+// the shared user-local candidates. %APPDATA% and %LOCALAPPDATA% are derived
+// from home so the machine service can resolve a user's npm/native install;
+// the process environment would point at the service account instead.
+// %ProgramFiles% is read only to locate third-party Claude Code installations.
+// They are not Axivow configuration and never override Axivow settings, which
+// remain YAML-only.
 func platformClaudeCandidates(home string) []string {
 	appData, _ := os.UserConfigDir()
 	localAppData := os.Getenv("LOCALAPPDATA")
+	if home != "" {
+		appData = filepath.Join(home, "AppData", "Roaming")
+		localAppData = filepath.Join(home, "AppData", "Local")
+	}
 	programFiles := os.Getenv("ProgramFiles")
 	return windowsClaudeCandidates(home, appData, localAppData, programFiles)
 }

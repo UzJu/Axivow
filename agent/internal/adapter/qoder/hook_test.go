@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -153,7 +154,7 @@ func TestPreToolUseDenyOutput(t *testing.T) {
 	if hso["hookEventName"] != "PreToolUse" || hso["permissionDecision"] != "deny" {
 		t.Fatalf("deny 输出错误: %v", hso)
 	}
-	if hso["permissionDecisionReason"] != "命中策略" {
+	if hso["permissionDecisionReason"] != ruleexec.BrandReason("命中策略") {
 		t.Fatalf("reason = %v", hso["permissionDecisionReason"])
 	}
 }
@@ -257,7 +258,7 @@ func TestPermissionRequestDenyOutput(t *testing.T) {
 		t.Fatalf("hookEventName = %v", hso["hookEventName"])
 	}
 	decision, _ := hso["decision"].(map[string]any)
-	if decision["behavior"] != "deny" || decision["message"] != "不授权" {
+	if decision["behavior"] != "deny" || decision["message"] != ruleexec.BrandReason("不授权") {
 		t.Fatalf("decision = %v", decision)
 	}
 }
@@ -302,10 +303,8 @@ func TestHandleHookDenyAndScrub(t *testing.T) {
 	if err := HandleHook(bytes.NewReader(input), &stdout, policy, spool, "inst-1", International); err != nil {
 		t.Fatalf("HandleHook: %v", err)
 	}
-	out := decodeOutput(t, stdout.Bytes())
-	hso := hookSpecific(t, out)
-	if hso["permissionDecision"] != "deny" {
-		t.Fatalf("应 deny: %v", hso)
+	if strings.TrimSpace(stdout.String()) != "" {
+		t.Fatalf("未实机验证时不得输出 deny，实际 %q", stdout.String())
 	}
 	data, err := os.ReadFile(spool)
 	if err != nil {
@@ -328,7 +327,7 @@ func TestHandleHookDenyAndScrub(t *testing.T) {
 		}
 		if rec.NativeEventName == "AxivowPolicyDecision" {
 			foundDecision = true
-			if rec.Fields["execution_status"] != "emitted_deny" {
+			if rec.Fields["execution_status"] != "not_applied" {
 				t.Fatalf("execution_status = %v", rec.Fields["execution_status"])
 			}
 		}

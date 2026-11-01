@@ -24,6 +24,10 @@ func (s *Store) ListAssets(ctx context.Context, orgID, cursor string, limit int,
 	q := `SELECT a.id, a.organization_id, a.asset_type, a.name, a.agent_product, a.observed, a.approved, a.owner_id, a.created_at, a.updated_at
 FROM assets a WHERE a.organization_id = $1`
 	args := []any{orgID}
+	if filter.Query != "" {
+		args = append(args, "%"+filter.Query+"%")
+		q += fmt.Sprintf(` AND a.name ILIKE $%d`, len(args))
+	}
 	if filter.AssetType != "" {
 		args = append(args, string(filter.AssetType))
 		q += fmt.Sprintf(` AND a.asset_type = $%d`, len(args))
@@ -91,7 +95,7 @@ FROM assets WHERE organization_id = $1 AND id = $2`, orgID, assetID))
 
 func (s *Store) GetAssetVersions(ctx context.Context, orgID, assetID string) ([]inventory.AssetVersion, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT id, asset_id, organization_id, version, content_hash, source_hash, content_state, byte_size, retention_until, created_at
+SELECT id, asset_id, organization_id, version, content_hash, source_hash, content_state, byte_size, retention_until, created_at, EXISTS(SELECT 1 FROM skill_contents c WHERE c.organization_id=asset_versions.organization_id AND c.sha256=asset_versions.content_hash AND (asset_versions.retention_until IS NULL OR asset_versions.retention_until>now()) AND (c.retention_until IS NULL OR c.retention_until>now()))
 FROM asset_versions WHERE organization_id = $1 AND asset_id = $2 ORDER BY created_at DESC, id DESC`, orgID, assetID)
 	if err != nil {
 		return nil, err
@@ -100,7 +104,7 @@ FROM asset_versions WHERE organization_id = $1 AND asset_id = $2 ORDER BY create
 	var out []inventory.AssetVersion
 	for rows.Next() {
 		var v inventory.AssetVersion
-		if err := rows.Scan(&v.ID, &v.AssetID, &v.OrganizationID, &v.Version, &v.ContentHash, &v.SourceHash, &v.ContentState, &v.ByteSize, &v.RetentionUntil, &v.CreatedAt); err != nil {
+		if err := rows.Scan(&v.ID, &v.AssetID, &v.OrganizationID, &v.Version, &v.ContentHash, &v.SourceHash, &v.ContentState, &v.ByteSize, &v.RetentionUntil, &v.CreatedAt, &v.ContentAvailable); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -293,18 +297,15 @@ ORDER BY c.agent_product`, orgID, endpointID)
 
 // ObservedScopes returns distinct source scopes that still have an observed
 // observation for the endpoint. Removed-only scopes are excluded so a complete
-// snapshot does not tombstone them again. A non-empty agentProduct narrows the
-// result to that product so one product's complete snapshot cannot retire
-// another product's scopes; empty keeps the legacy endpoint-wide behavior.
+// snapshot does not tombstone them again. The result is always narrowed to a
+// single product: an empty product means the observations that never reported
+// one (legacy Agents), never "every product on the endpoint".
 func (s *Store) ObservedScopes(ctx context.Context, orgID, endpointID, agentProduct string) ([]string, error) {
 	q := `
 SELECT DISTINCT source_scope FROM endpoint_asset_observations
 WHERE organization_id = $1 AND endpoint_id = $2 AND state = 'observed'`
-	args := []any{orgID, endpointID}
-	if agentProduct != "" {
-		args = append(args, agentProduct)
-		q += fmt.Sprintf(` AND agent_product = $%d`, len(args))
-	}
+	args := []any{orgID, endpointID, agentProduct}
+	q += ` AND agent_product = $3`
 	q += ` ORDER BY source_scope`
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -444,19 +445,17 @@ ON CONFLICT (endpoint_id, agent_product, source_scope, source_key) DO UPDATE
 
 // TombstoneAbsentObservations marks observations of
 // (endpoint, agent_product, source_scope) not present in presentSourceKeys as
-// removed. An empty agentProduct keeps the legacy endpoint-wide scope behavior
-// used by agents that do not report a product.
+// removed. The update is always narrowed to one product: an empty agentProduct
+// means the observations that never reported one (legacy Agents), never
+// "every product on the endpoint".
 func (s *Store) TombstoneAbsentObservations(ctx context.Context, orgID, endpointID, agentProduct, sourceScope string, presentSourceKeys []string) error {
 	q := `
 UPDATE endpoint_asset_observations
 SET state = 'removed'
 WHERE organization_id = $1 AND endpoint_id = $2 AND source_scope = $3
-  AND NOT (source_key = ANY($4::text[]))`
-	args := []any{orgID, endpointID, sourceScope, presentSourceKeys}
-	if agentProduct != "" {
-		args = append(args, agentProduct)
-		q += fmt.Sprintf(` AND agent_product = $%d`, len(args))
-	}
+  AND NOT (source_key = ANY($4::text[]))
+  AND agent_product = $5`
+	args := []any{orgID, endpointID, sourceScope, presentSourceKeys, agentProduct}
 	_, err := s.pool.Exec(ctx, q, args...)
 	return err
 }

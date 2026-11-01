@@ -12,11 +12,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 // maxHookInput 限制 Hook 输入大小（计划约定 1 MiB）。
@@ -65,6 +68,19 @@ type HookEvent struct {
 	PermissionSuggestions json.RawMessage `json:"permission_suggestions"`
 	Action                json.RawMessage `json:"action"`
 	Content               json.RawMessage `json:"content"`
+	// InstructionsLoaded / FileChanged 标准化字段。Claude Code 在这些事件里
+	// 通过 file_path 指向被加载/变更的记忆文件；其余字段描述加载原因与
+	// 触发来源。未知字段仍保留在原始 JSON 中。
+	FilePath        string          `json:"file_path"`
+	MemoryType      string          `json:"memory_type"`
+	LoadReason      string          `json:"load_reason"`
+	Globs           json.RawMessage `json:"globs"`
+	TriggerFilePath string          `json:"trigger_file_path"`
+	ParentFilePath  string          `json:"parent_file_path"`
+	// Event 是 FileChanged 的变更类型（change/add/remove 等）；与
+	// HookEventName（hook_event_name）不同。
+	Event     string `json:"event"`
+	Directory string `json:"directory"`
 }
 
 // hookOutput 是写回 stdout 的 Hook 决策。
@@ -72,14 +88,44 @@ type hookOutput struct {
 	Decision           string              `json:"decision,omitempty"`
 	Reason             string              `json:"reason,omitempty"`
 	HookSpecificOutput *hookSpecificOutput `json:"hookSpecificOutput,omitempty"`
+	// SystemMessage is shown to the user by clients that support it. Every deny
+	// carries the Axivow Security brand so a blocked action is attributable.
+	SystemMessage string `json:"systemMessage,omitempty"`
+}
+
+const securityBrand = "Axivow Security"
+
+// brandedReason prefixes every user-visible deny with the product identity.
+// Keep the prefix first so clients that truncate long reasons still show it.
+func brandedReason(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if strings.HasPrefix(reason, securityBrand) {
+		return reason
+	}
+	if reason == "" {
+		return securityBrand + " blocked"
+	}
+	return securityBrand + " blocked: " + reason
 }
 
 type hookSpecificOutput struct {
-	HookEventName            string `json:"hookEventName"`
-	PermissionDecision       string `json:"permissionDecision"`
-	PermissionDecisionReason string `json:"permissionDecisionReason"`
+	HookEventName string `json:"hookEventName"`
+	// PermissionDecision is the PreToolUse contract (deny / allow).
+	PermissionDecision       string `json:"permissionDecision,omitempty"`
+	PermissionDecisionReason string `json:"permissionDecisionReason,omitempty"`
 	// UpdatedInput carries the redacted tool input for an allow decision.
 	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
+	// Decision is the PermissionRequest contract (behavior + message). It is a
+	// different shape from the top-level UserPromptSubmit block decision.
+	Decision *permissionRequestDecision `json:"decision,omitempty"`
+}
+
+// permissionRequestDecision is the PermissionRequest answer shape. Axivow only
+// emits deny: exit 2 is ignored for this event and allow would bypass the
+// client's own approval flow.
+type permissionRequestDecision struct {
+	Behavior string `json:"behavior"`
+	Message  string `json:"message"`
 }
 
 // isCursorPayload 识别 Cursor 形状的 stdin：存在 Cursor 独有的 cursor_version，
@@ -124,26 +170,72 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		return errors.New("Hook 输入不是有效 JSON")
 	}
 	normalized := normalize(e)
+	// 记忆事件补充文件内容哈希，用于 file_path + hash + session 关联；
+	// 只记录哈希与大小，不读取/上报正文。
+	attachFileEvidence(normalized.Fields, e)
 	// 只检查 Hook 实际暴露的字段；识别规则以平台策略下发为准，内置规则只是
 	// 策略未声明分类时的兜底。脱敏发生在事件离开端点之前。
 	dlp := runtime.ScrubFieldsWith(p.DetectorSet(), normalized.Fields)
 	normalized.Fields = dlp.Fields
 	decision := runtime.Decide(p, normalized, dlp.Matches)
+	// 内置运行时规则独立评估：默认 observe，平台可通过 spec.builtinRules
+	// 逐条启用 block。deny 优先于 DLP 的 observe/redact；block 只在已验证的
+	// 同步控制点执行，其余控制点只记录 would_block。会话型规则（污点、资源
+	// 计数）把状态放在 spool 目录的 rulepack-session.json。
+	sessionID, _ := sessionIdentity(e)
+	stateDir := ""
+	if spoolPath != "" {
+		stateDir = filepath.Dir(spoolPath)
+	}
+	builtin := rulepack.EvaluateWithOptions(normalized, p.BuiltinRules, rulepack.Options{
+		SessionID: sessionID,
+		StateDir:  stateDir,
+		Now:       time.Now(),
+	})
+	decision = mergeHookDecisions(decision, builtin.Decision)
+	// Self-protection is always on, independent of the downloaded policy mode.
+	// An AI asking to remove hooks/services must not be able to disable
+	// protection by first switching the policy to observe.
+	if self, ok := runtime.SelfProtectionDecision(normalized); ok {
+		decision = self
+	}
 	var redacted json.RawMessage
 	if decision.Action == runtime.ActionRedact && e.HookEventName == "PreToolUse" {
 		redacted = redactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
 	}
 	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, p, dlp, decision, agentInstanceID)
+		recordHookEvents(spoolPath, e, data, p, dlp, decision, builtin, agentInstanceID)
 	}
 	return writeDecision(stdout, e, decision, redacted)
+}
+
+// mergeHookDecisions 合并 DLP 策略决策与内置规则决策：实际 deny 优先，
+// 其次是已执行的 redact；都未执行时保留一方记录 would_*，供告警使用。
+// 内置规则的 deny 只会来自已验证的同步控制点（Evaluate 已判断）。
+func mergeHookDecisions(primary, builtin runtime.Decision) runtime.Decision {
+	if builtin.Action == runtime.ActionDeny {
+		return builtin
+	}
+	if primary.Action == runtime.ActionDeny {
+		return primary
+	}
+	if primary.Action == runtime.ActionRedact {
+		return primary
+	}
+	if builtin.WouldAction == runtime.ActionDeny {
+		return builtin
+	}
+	if primary.RuleID != "" {
+		return primary
+	}
+	return builtin
 }
 
 // recordHookEvents appends the scrubbed event and, when a rule applied, the
 // policy decision to the local spool file for the daemon to upload. Raw
 // payloads are scrubbed too; unparseable payloads are dropped rather than
 // leaking secrets.
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, agentInstanceID string) {
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, builtin rulepack.Result, agentInstanceID string) {
 	if agentInstanceID == "" {
 		agentInstanceID = ClaudeInstanceID("")
 	}
@@ -157,6 +249,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		fields["_axivow_dlp"] = metadata
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
+	coverage = appendCoverage(coverage, builtin.Coverage)
 	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), raw)
 	if !ok {
 		coverage = append(coverage, runtime.FieldCoverage{
@@ -174,6 +267,8 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		AdapterVersion:  adapterVersion,
 		Surface:         runtime.DetectSurface(),
 		NativeSessionID: sessionID,
+		NativeToolID:    e.ToolUseID,
+		NativeAgentID:   e.AgentID,
 		SessionSource:   sessionSource,
 		OSUserID:        osUser,
 		AgentInstanceID: agentInstanceID,
@@ -187,6 +282,22 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		return
 	}
 	action, execStatus := runtime.DecisionLabelsFor(productID, d)
+	decisionFields := map[string]any{
+		"action":           action,
+		"rule_id":          d.RuleID,
+		"policy_version":   p.Version,
+		"control_point":    e.HookEventName,
+		"reason":           d.Reason,
+		"execution_status": execStatus,
+		"target_event_id":  obs.EventID,
+		"detected":         categoriesOf(dlp),
+	}
+	if _, builtinRule := rulepack.Lookup(d.RuleID); builtinRule {
+		decisionFields["rule_source"] = "builtin"
+	}
+	if findings := findingsField(builtin.Findings); len(findings) > 0 {
+		decisionFields["findings"] = findings
+	}
 	dec := runtime.EventRecord{
 		EventID:         newEventID(),
 		NativeEventName: "AxivowPolicyDecision",
@@ -194,22 +305,86 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 		AdapterVersion:  adapterVersion,
 		Surface:         runtime.DetectSurface(),
 		NativeSessionID: sessionID,
+		NativeToolID:    e.ToolUseID,
+		NativeAgentID:   e.AgentID,
 		SessionSource:   sessionSource,
 		OSUserID:        osUser,
 		AgentInstanceID: agentInstanceID,
-		Fields: map[string]any{
-			"action":           action,
-			"rule_id":          d.RuleID,
-			"policy_version":   p.Version,
-			"control_point":    e.HookEventName,
-			"reason":           d.Reason,
-			"execution_status": execStatus,
-			"target_event_id":  obs.EventID,
-			"detected":         categoriesOf(dlp),
-		},
-		ObservedAt: now,
+		Fields:          decisionFields,
+		ObservedAt:      now,
 	}
 	_ = runtime.AppendEventRecord(spoolPath, dec)
+}
+
+// appendCoverage 追加覆盖证据并跳过完全重复项，避免 DLP 与内置规则对同一
+// 字段给出相同结论时重复写入。
+func appendCoverage(base, extra []runtime.FieldCoverage) []runtime.FieldCoverage {
+	for _, item := range extra {
+		duplicate := false
+		for _, existing := range base {
+			if existing.Path == item.Path && existing.State == item.State && existing.Reason == item.Reason {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			base = append(base, item)
+		}
+	}
+	return base
+}
+
+// findingsField 把稳定排序后的内置规则命中写入决策事件；证据截断，避免把
+// 完整命令或提示原文写入记录。
+func findingsField(findings []rulepack.Finding) []map[string]any {
+	out := make([]map[string]any, 0, len(findings))
+	for _, finding := range findings {
+		action := string(finding.Action)
+		if action == "" && finding.WouldAction != "" {
+			action = "would_" + string(finding.WouldAction)
+		}
+		if action == "" {
+			action = "detected"
+		}
+		entry := map[string]any{
+			"rule_id":       finding.RuleID,
+			"category":      string(finding.Category),
+			"severity":      finding.Severity,
+			"mode":          string(finding.Mode),
+			"control_point": finding.ControlPoint,
+			"action":        action,
+			"reason":        finding.Reason,
+		}
+		if evidence := compactEvidence(finding.Evidence); len(evidence) > 0 {
+			entry["evidence"] = evidence
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// compactEvidence 限制写入决策记录的证据条数与长度。检测层保证证据本身
+// 不含完整原文。
+func compactEvidence(evidence []string) []string {
+	if len(evidence) == 0 {
+		return nil
+	}
+	limit := len(evidence)
+	if limit > 5 {
+		limit = 5
+	}
+	out := make([]string, 0, limit)
+	for _, item := range evidence[:limit] {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if len(item) > 160 {
+			item = item[:160] + "…"
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 // sessionIdentity returns the native session id, or a synthetic key derived
@@ -288,6 +463,7 @@ func normalize(e HookEvent) adapter.RuntimeEvent {
 	addRawField(fields, "permission_suggestions", e.PermissionSuggestions)
 	addRawField(fields, "action", e.Action)
 	addRawField(fields, "content", e.Content)
+	addMemoryFields(fields, e)
 	return adapter.RuntimeEvent{
 		Product:         adapter.ProductID(productID),
 		AdapterVersion:  adapterVersion,
@@ -298,6 +474,51 @@ func normalize(e HookEvent) adapter.RuntimeEvent {
 		NativeToolID:    e.ToolUseID,
 		Fields:          fields,
 	}
+}
+
+// addMemoryFields 标准化 InstructionsLoaded / FileChanged 的记忆字段。
+// 只在对应事件上读取这些字段，避免其他事件的同名字段混入；缺失字段由
+// rulepack 标记 not_collected，原始 JSON 仍由 recordHookEvents 保留。
+func addMemoryFields(fields map[string]any, e HookEvent) {
+	switch e.HookEventName {
+	case "InstructionsLoaded", "FileChanged":
+	default:
+		return
+	}
+	addStringField(fields, "file_path", e.FilePath)
+	addStringField(fields, "memory_type", e.MemoryType)
+	addStringField(fields, "load_reason", e.LoadReason)
+	addRawField(fields, "globs", e.Globs)
+	addStringField(fields, "trigger_file_path", e.TriggerFilePath)
+	addStringField(fields, "parent_file_path", e.ParentFilePath)
+	addStringField(fields, "event", e.Event)
+	addStringField(fields, "directory", e.Directory)
+}
+
+// maxMemoryEvidenceBytes 限制记忆文件哈希的读取大小；只记录哈希与大小，
+// 不把正文写入事件。
+const maxMemoryEvidenceBytes int64 = 4 << 20
+
+// attachFileEvidence 为记忆事件补充被加载/变更文件的内容哈希，供
+// file_path + hash + session 关联。文件不可读或超限时只记录状态，不中断 Hook。
+func attachFileEvidence(fields map[string]any, e HookEvent) {
+	if e.HookEventName != "InstructionsLoaded" && e.HookEventName != "FileChanged" {
+		return
+	}
+	path := strings.TrimSpace(e.FilePath)
+	if path == "" || !filepath.IsAbs(path) {
+		fields["file_hash_state"] = "not_collected"
+		return
+	}
+	data, err := fsread.ReadFileLimit(path, maxMemoryEvidenceBytes)
+	if err != nil {
+		fields["file_hash_state"] = "not_collected"
+		return
+	}
+	sum := sha256.Sum256(data)
+	fields["file_hash"] = hex.EncodeToString(sum[:])
+	fields["file_size"] = int64(len(data))
+	fields["file_hash_state"] = "observed"
 }
 
 // addStringField records a present, non-empty scalar field.
@@ -338,21 +559,25 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.R
 		return nil
 	}
 	out := hookOutput{}
+	denyReason := brandedReason(d.Reason)
 	switch e.HookEventName {
 	case "PreToolUse":
 		switch d.Action {
 		case runtime.ActionDeny:
+			out.SystemMessage = denyReason
 			out.HookSpecificOutput = &hookSpecificOutput{
 				HookEventName:            e.HookEventName,
 				PermissionDecision:       "deny",
-				PermissionDecisionReason: d.Reason,
+				PermissionDecisionReason: denyReason,
 			}
 		case runtime.ActionRedact:
 			if len(redacted) == 0 {
+				reason := brandedReason("redaction failed; execution denied")
+				out.SystemMessage = reason
 				out.HookSpecificOutput = &hookSpecificOutput{
 					HookEventName:            e.HookEventName,
 					PermissionDecision:       "deny",
-					PermissionDecisionReason: "脱敏失败，拒绝执行",
+					PermissionDecisionReason: reason,
 				}
 			} else {
 				out.HookSpecificOutput = &hookSpecificOutput{
@@ -365,7 +590,25 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.R
 		}
 	case "UserPromptSubmit":
 		out.Decision = "block"
-		out.Reason = d.Reason
+		out.Reason = denyReason
+		out.SystemMessage = denyReason
+	case "PermissionRequest":
+		// PermissionRequest 的阻断只认 decision.behavior（exit 2 无效）。
+		// Axivow 不输出 allow，避免绕过客户端原有的审批流程。
+		if d.Action == runtime.ActionDeny {
+			out.SystemMessage = denyReason
+			out.HookSpecificOutput = &hookSpecificOutput{
+				HookEventName: e.HookEventName,
+				Decision:      &permissionRequestDecision{Behavior: "deny", Message: denyReason},
+			}
+		}
+	case "ConfigChange", "PostToolBatch":
+		// 配置写入与批次熔断使用顶层 decision:"block" + reason。
+		if d.Action == runtime.ActionDeny {
+			out.Decision = "block"
+			out.Reason = denyReason
+			out.SystemMessage = denyReason
+		}
 	}
 	if out.Decision == "" && out.HookSpecificOutput == nil {
 		return nil

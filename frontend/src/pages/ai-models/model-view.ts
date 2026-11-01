@@ -1,10 +1,23 @@
 import {
+  addressClassBreakdown,
+  addressClassFilterOptions,
+  addressClassLabel,
+  addressClassTone,
+} from '@/components/AIInventory/address-class';
+import {
   assetDisplayName,
   assetSubtitle,
   endpointProvider,
 } from '@/components/AIInventory/model';
 import type { EndpointAsset } from '@/pages/endpoints/service';
 import type { ModelUsageItem, ModelUsageProduct } from './service';
+
+export {
+  addressClassBreakdown,
+  addressClassFilterOptions,
+  addressClassLabel,
+  addressClassTone,
+};
 
 /** Product accents used by the inventory surfaces; unknown products stay gray. */
 const productColors: Record<string, string> = {

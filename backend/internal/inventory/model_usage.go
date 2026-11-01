@@ -26,6 +26,12 @@ type ModelEndpointUsage struct {
 	FirstSeenAt   *time.Time          `json:"first_seen_at,omitempty"`
 	LastSeenAt    *time.Time          `json:"last_seen_at,omitempty"`
 	Products      []ModelUsageProduct `json:"products"`
+	// Addresses is the distinct address evidence behind this identity. It is
+	// classified into AddressClass/AddressClasses when the API responds and is
+	// never serialized raw.
+	Addresses      []string             `json:"-"`
+	AddressClass   EndpointAddressClass `json:"address_class"`
+	AddressClasses []EndpointClassCount `json:"address_classes"`
 }
 
 // ModelUsageProduct is one AI Agent product's share of a model's usage.
@@ -45,6 +51,47 @@ type ModelUsageSummary struct {
 	CoverageCount int64 `json:"coverage_count"`
 }
 
+// ModelAddressSummary is the organization-wide address class overview used by
+// the security overview. Classes count model identities, not terminals.
+type ModelAddressSummary struct {
+	ModelCount      int64                `json:"model_count"`
+	EndpointCount   int64                `json:"endpoint_count"`
+	RelayModelCount int64                `json:"relay_model_count"`
+	Classes         []EndpointClassCount `json:"classes"`
+}
+
+// SummarizeModelAddressClasses classifies each model identity and returns the
+// per-class identity counts plus how many identities use a third-party relay
+// (directly or as part of a mixed profile).
+func SummarizeModelAddressClasses(items []ModelEndpointUsage) ([]EndpointClassCount, int64) {
+	counts := make(map[EndpointAddressClass]int)
+	var relay int64
+	for i := range items {
+		profile := ClassifyAddresses(items[i].Addresses)
+		counts[profile.Class]++
+		if profile.Class == EndpointClassRelay {
+			relay++
+			continue
+		}
+		if profile.Class != EndpointClassMixed {
+			continue
+		}
+		for _, entry := range profile.Classes {
+			if entry.Class == EndpointClassRelay && entry.Count > 0 {
+				relay++
+				break
+			}
+		}
+	}
+	classes := make([]EndpointClassCount, 0, len(counts))
+	for _, class := range endpointClassOrder {
+		if count := counts[class]; count > 0 {
+			classes = append(classes, EndpointClassCount{Class: class, Count: count})
+		}
+	}
+	return classes, relay
+}
+
 // ModelUsageFilter narrows model usage without loading every observation.
 type ModelUsageFilter struct {
 	// Query matches the model identity, asset name and endpoint hostname.
@@ -52,6 +99,13 @@ type ModelUsageFilter struct {
 	AgentProduct string
 	EndpointID   string
 	Approved     *bool
+	// AddressClass keeps identities whose classified address profile matches.
+	// Empty means no class filter.
+	AddressClass EndpointAddressClass
+	// GroupKeys narrows the query to identities the caller already selected
+	// (used after Go-side classification). nil means no narrowing; an empty
+	// slice matches nothing.
+	GroupKeys []string
 }
 
 // ModelEndpointObservation is one terminal's observation of a model, joined
@@ -68,8 +122,11 @@ type ModelEndpointObservation struct {
 	PermissionState  string         `json:"permission_state"`
 	State            string         `json:"state"`
 	Metadata         map[string]any `json:"metadata,omitempty"`
-	FirstSeenAt      time.Time      `json:"first_seen_at"`
-	LastSeenAt       time.Time      `json:"last_seen_at"`
+	// AddressClass classifies this observation's endpoint or base_url
+	// evidence; unknown when the observation reported no address.
+	AddressClass EndpointAddressClass `json:"address_class"`
+	FirstSeenAt  time.Time            `json:"first_seen_at"`
+	LastSeenAt   time.Time            `json:"last_seen_at"`
 }
 
 // ModelUsageStore is implemented by the asset store. It is kept separate from

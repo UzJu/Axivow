@@ -26,8 +26,8 @@ func TestDuplicateAcrossScopesRecordsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("第二次 HandleHook: %v", err)
 	}
-	if first == "" || first != second {
-		t.Fatalf("两次都应输出相同决策: first=%q second=%q", first, second)
+	if first != "" || first != second {
+		t.Fatalf("未实机验证的 Cursor 只能输出空意见: first=%q second=%q", first, second)
 	}
 	records := readSpool(t, spoolPath)
 	if got := countRecords(records, eventPreToolUse); got != 1 {

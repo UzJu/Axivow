@@ -11,10 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -326,15 +329,15 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision) error {
 	if d.Action != runtime.ActionDeny {
 		return nil
 	}
-	if !emitsCancel(e.HookName) {
+	if !decisionSupported(e) {
 		// PostToolUse 的 cancel 只能事后终止整轮；TaskComplete/TaskCancel 输出被
-		// 忽略；未知事件与 SDK 事件一律不输出。
+		// 忽略；未知事件与 SDK 事件一律不输出。版本未达核对基线时也不输出。
 		return nil
 	}
 	cancel := true
 	return json.NewEncoder(w).Encode(hookOutput{
 		Cancel:       &cancel,
-		ErrorMessage: orFallback(d.Reason, reasonDenyFallback),
+		ErrorMessage: ruleexec.BrandReason(orFallback(d.Reason, reasonDenyFallback)),
 	})
 }
 
@@ -365,11 +368,37 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	normalized := normalize(e)
 	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
 	normalized.Fields = dlp.Fields
-	decision := runtime.Decide(p, normalized, dlp.Matches)
+	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
+	// 只有扩展契约的同步事件、且 clineVersion 达到逐事件核对基线时才允许
+	// 输出阻断；其余情况由 ruleexec 记录 would_block。
+	sessionID, _ := sessionIdentity(e)
+	stateDir := ""
 	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, p, dlp, decision, agentInstanceID)
+		stateDir = filepath.Dir(spoolPath)
+	}
+	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+		Matches:          dlp.Matches,
+		SessionID:        sessionID,
+		StateDir:         stateDir,
+		BlockUnsupported: !decisionSupported(e),
+		RulesUnverified:  true,
+		Now:              time.Now(),
+	})
+	decision := rules.Decision
+	if spoolPath != "" {
+		recordHookEvents(spoolPath, e, data, p, dlp, decision, rules.Findings, rules.Coverage, agentInstanceID)
 	}
 	return writeDecision(stdout, e, decision)
+}
+
+// decisionSupported 报告本次事件是否具备输出阻断的能力：原始 hookName 必须
+// 是已验证的同步控制点，且 Cline 扩展版本不低于逐事件源码核对基线 4.1.26。
+// 版本缺失或更旧时按未验证处理，只记录 would_block。
+func decisionSupported(e HookEvent) bool {
+	if !emitsCancel(e.HookName) {
+		return false
+	}
+	return versionAtLeast(strings.TrimSpace(e.ClineVersion), auditedHooksVersion)
 }
 
 // emitsCancel 报告原始 hookName 是否为 Cline 已验证的同步控制点。writeDecision

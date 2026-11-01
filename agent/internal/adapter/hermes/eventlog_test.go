@@ -21,7 +21,7 @@ func TestDecisionLabelsForHermes(t *testing.T) {
 		{"deny", runtime.Decision{Action: runtime.ActionDeny}, "denied", "emitted_deny"},
 		{"redact", runtime.Decision{Action: runtime.ActionRedact}, "redacted", "emitted_redact"},
 		{"would-block", runtime.Decision{Action: runtime.ActionAllow, WouldAction: runtime.ActionDeny}, "would_block", "not_applied"},
-		{"unapplied-redact", runtime.Decision{Action: runtime.ActionAllow, WouldAction: runtime.ActionRedact}, "detected", "not_applied"},
+		{"unapplied-redact", runtime.Decision{Action: runtime.ActionAllow, WouldAction: runtime.ActionRedact}, "would_redact", "not_applied"},
 		{"detected", runtime.Decision{}, "detected", "not_applied"},
 	}
 	for _, tc := range cases {
@@ -66,7 +66,7 @@ func TestRecordHookEventsWritesObservationAndDecision(t *testing.T) {
 
 	err := recordHookEvents(spool, "inst-test", e, ev, runtime.Decision{
 		Action: runtime.ActionDeny, RuleID: "rule-1", Reason: "命中策略规则：rule-1",
-	}, coverage, "policy-v7")
+	}, nil, coverage, "policy-v7")
 	if err != nil {
 		t.Fatalf("recordHookEvents: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestRecordHookEventsWritesObservationAndDecision(t *testing.T) {
 func TestRecordHookEventsNoRuleWritesObservationOnly(t *testing.T) {
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
 	e := HookEvent{HookEventName: eventPreToolCall}
-	if err := recordHookEvents(spool, "inst-test", e, testRuntimeEvent(), runtime.Decision{}, nil, "policy-v7"); err != nil {
+	if err := recordHookEvents(spool, "inst-test", e, testRuntimeEvent(), runtime.Decision{}, nil, nil, "policy-v7"); err != nil {
 		t.Fatalf("recordHookEvents: %v", err)
 	}
 	records := readSpoolRecords(t, spool)
@@ -131,7 +131,7 @@ func TestRecordHookEventsNoRuleWritesObservationOnly(t *testing.T) {
 
 // TestRecordHookEventsEmptySpoolPathNoops 断言 spoolPath 为空时不创建文件。
 func TestRecordHookEventsEmptySpoolPathNoops(t *testing.T) {
-	if err := recordHookEvents("", "inst-test", HookEvent{}, testRuntimeEvent(), runtime.Decision{Action: runtime.ActionDeny, RuleID: "r"}, nil, "policy-v7"); err != nil {
+	if err := recordHookEvents("", "inst-test", HookEvent{}, testRuntimeEvent(), runtime.Decision{Action: runtime.ActionDeny, RuleID: "r"}, nil, nil, "policy-v7"); err != nil {
 		t.Fatalf("recordHookEvents: %v", err)
 	}
 }

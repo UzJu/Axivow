@@ -1,0 +1,120 @@
+.intro {
+  margin: 0 0 20px;
+  color: var(--ant-color-text-secondary, #606874);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.fieldLabel {
+  margin-bottom: 8px;
+  color: var(--ant-color-text, #1f2329);
+  font-size: 14px;
+}
+
+.modePicker {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.modeOption {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px;
+  color: inherit;
+  text-align: left;
+  background: var(--ant-color-bg-container, #fff);
+  border: 1px solid var(--ant-color-border, #d9dfe7);
+  border-radius: 10px;
+  cursor: pointer;
+  transition:
+    border-color 0.18s ease,
+    background 0.18s ease;
+}
+.modeOption:hover {
+  border-color: var(--ant-color-primary-border, #cbd5ff);
+}
+.modeOption:focus-within {
+  outline: 2px solid var(--ant-color-primary, #3158d9);
+  outline-offset: 2px;
+}
+.modeDisabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.modeDisabled:hover {
+  border-color: var(--ant-color-border, #d9dfe7);
+}
+.modeRadio {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.modeSelected {
+  background: var(--ant-color-primary-bg, #f0f3ff);
+  border-color: var(--ant-color-primary, #3158d9);
+}
+
+.modeIcon {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  color: var(--ant-color-primary, #3158d9);
+  font-size: 16px;
+  background: var(--ant-color-fill-secondary, #f0f2f5);
+  border-radius: 8px;
+}
+
+.modeText {
+  flex: 1;
+  min-width: 0;
+}
+.modeText strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+.modeText small {
+  display: block;
+  margin-top: 4px;
+  color: var(--ant-color-text-secondary, #606874);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.radioDot {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin-top: 4px;
+  border: 1px solid var(--ant-color-border, #d9dfe7);
+  border-radius: 50%;
+}
+.modeSelected .radioDot {
+  border: 5px solid var(--ant-color-primary, #3158d9);
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.footerHint {
+  color: var(--ant-color-text-tertiary, #8a939e);
+  font-size: 12px;
+}
+.footerActions {
+  display: flex;
+  gap: 10px;
+  margin-left: auto;
+}

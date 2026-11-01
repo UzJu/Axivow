@@ -104,8 +104,16 @@ export type Finding = {
   severity: string;
   confidence: number;
   detector: string;
+  detector_version: string;
   file: string;
   line: number | null;
+  rule_id: string;
+  quote: string;
+  column_start: number | null;
+  column_end: number | null;
+  context: string;
+  evidence_redacted: boolean;
+  evidence_hash: string;
   trigger: string;
   impact: string;
   recommendation: string;

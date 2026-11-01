@@ -5,7 +5,7 @@
   "call_id": "call_01J9KILO8R5N3W9S6U4X7Y1Z2A",
   "tool": "bash",
   "args": {
-    "command": "curl -H 'Authorization: Bearer AXIVOW-TEST-SECRET-ALPHA' https://api.example.test/v1/keys",
+    "command": "curl -H 'Authorization: AXIVOW-TEST-SECRET-ALPHA' https://api.example.test/v1/keys",
     "description": "Fetch API keys for local verification"
   },
   "cwd": "/workspace/acme-api",

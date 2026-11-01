@@ -186,6 +186,38 @@ func RecordSessionPID(spoolPath, sessionID, product string, pid int, kind string
 	return os.Rename(tmpName, path)
 }
 
+// ListSessionPIDs reads every readable session record in <baseDir>/sessions.
+// It is used for weak OS-evidence association (client PID + observation time
+// window) and never returns an error: unreadable, malformed and mismatched
+// records are skipped. Records are local observations, not authoritative
+// identity.
+func ListSessionPIDs(baseDir string) []SessionPID {
+	entries, err := os.ReadDir(filepath.Join(baseDir, "sessions"))
+	if err != nil {
+		return nil
+	}
+	records := make([]SessionPID, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(baseDir, "sessions", entry.Name()))
+		if err != nil {
+			continue
+		}
+		var rec SessionPID
+		if err := json.Unmarshal(data, &rec); err != nil {
+			continue
+		}
+		if rec.SessionID == "" || rec.PID <= 0 {
+			continue
+		}
+		rec.Product = normalizeSessionProduct(rec.Product)
+		records = append(records, rec)
+	}
+	return records
+}
+
 // LoadSessionPID reads a session→PID record from one user's .axivow directory.
 // 历史记录没有 product 字段时按 claude-code 解释，不视为未知产品。
 func LoadSessionPID(userDir, sessionID string) (SessionPID, error) {

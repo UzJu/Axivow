@@ -1,4 +1,10 @@
 import { request } from '@umijs/max';
+import type {
+  EndpointAddressClass,
+  EndpointClassCount,
+} from '@/components/AIInventory/address-class';
+
+export type { EndpointAddressClass, EndpointClassCount };
 
 /** One AI Agent product's share of a model identity's usage. */
 export type ModelUsageProduct = {
@@ -24,6 +30,10 @@ export type ModelUsageItem = {
   coverage_count: number;
   first_seen_at?: string;
   last_seen_at?: string;
+  /** Primary address class; mixed when the identity uses several classes. */
+  address_class: EndpointAddressClass;
+  /** Distinct-address counts per class, most concerning first. */
+  address_classes: EndpointClassCount[];
   products: ModelUsageProduct[];
 };
 
@@ -54,6 +64,8 @@ export type ModelUsageObservation = {
   permission_state: string;
   state: string;
   metadata?: Record<string, unknown>;
+  /** Class of this observation's own endpoint or base_url evidence. */
+  address_class: EndpointAddressClass;
   first_seen_at: string;
   last_seen_at: string;
 };
@@ -62,6 +74,7 @@ export type ModelUsageQuery = {
   query?: string;
   agent_product?: string;
   endpoint_id?: string;
+  address_class?: EndpointAddressClass;
   page?: number;
   limit?: number;
 };
