@@ -1,0 +1,8 @@
+{
+  "hook_event_name": "workspaceOpen",
+  "cursor_version": "3.2.16",
+  "workspace_roots": [
+    "/home/dev/acme-api"
+  ],
+  "user_email": "dev@example.test"
+}

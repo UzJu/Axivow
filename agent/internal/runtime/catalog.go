@@ -55,6 +55,28 @@ var codexEvents = []string{
 // codexSynchronousEvents 是 Codex 上已验证可同步阻断的控制点。
 var codexSynchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"}
 
+// cursorEvents 是 Cursor Agent Hooks 官方文档列出的 21 个事件，事件名保持官方
+// camelCase；契约见 docs/architecture/cursor-adapter-hooks.md §2。不同产品的
+// 事件名不互译：Cursor 目录不接受其他产品的 PascalCase 名称，策略引用未知事件
+// 会得到明确的解析错误。
+var cursorEvents = []string{
+	"sessionStart", "sessionEnd", "preToolUse", "postToolUse",
+	"postToolUseFailure", "subagentStart", "subagentStop",
+	"beforeShellExecution", "afterShellExecution",
+	"beforeMCPExecution", "afterMCPExecution",
+	"beforeReadFile", "afterFileEdit", "beforeSubmitPrompt",
+	"preCompact", "stop", "afterAgentResponse", "afterAgentThought",
+	"beforeTabFileRead", "afterTabFileEdit", "workspaceOpen",
+}
+
+// cursorSynchronousEvents 是 Cursor 契约确认的 7 个同步控制点；其余 14 个事件
+// 只 Observe。其中只有 preToolUse 支持 updated_input 改写。
+var cursorSynchronousEvents = []string{
+	"preToolUse", "subagentStart", "beforeShellExecution",
+	"beforeMCPExecution", "beforeReadFile", "beforeTabFileRead",
+	"beforeSubmitPrompt",
+}
+
 // kilocodeEvents 是 Kilo Code 插件 API 中 Axivow 注册的事件，注册名与
 // docs/architecture/kilocode-adapter-hooks.md §5 逐字一致。permission.ask 自
 // 7.3.0 起运行时无触发点，不注册；未列出的 experimental/流式事件同样不注册。
@@ -82,8 +104,6 @@ var kilocodeSynchronousEvents = []string{"tool.execute.before"}
 
 // openclawEvents 是 OpenClaw typed plugin hooks 的 P0 事件目录，事件名保持
 // OpenClaw 原生 snake_case；契约见 docs/architecture/openclaw-adapter-hooks.md §3。
-// before_channel_ingress、message_sending、reply_payload_sending、
-// tool_result_persist、before_message_write 等未实机确认返回语义的事件不注册。
 var openclawEvents = []string{
 	"session_start", "session_end",
 	"before_agent_run", "llm_input", "llm_output",
@@ -97,8 +117,6 @@ var openclawEvents = []string{
 var openclawSynchronousEvents = []string{"before_agent_run", "before_tool_call"}
 
 // qoderEvents 是 Qoder CLI 契约事件目录中的 18 个事件，国际版与国内版共用。
-// 契约见 docs/architecture/qoder-adapter-hooks.md §2；WorktreeCreate 等仅观察
-// 不兼容的事件与官方未文档化事件不注册，策略引用它们会得到明确的未知事件错误。
 var qoderEvents = []string{
 	"SessionStart", "SessionEnd",
 	"UserPromptSubmit",
@@ -127,6 +145,7 @@ var workbuddySynchronousEvents = []string{"PreToolUse", "UserPromptSubmit"}
 func init() {
 	RegisterProductEvents("claude-code", claudeCodeEvents, claudeCodeSynchronousEvents)
 	RegisterProductEvents("codex", codexEvents, codexSynchronousEvents)
+	RegisterProductEvents("cursor", cursorEvents, cursorSynchronousEvents)
 	RegisterProductEvents("kilocode", kilocodeEvents, kilocodeSynchronousEvents)
 	RegisterProductEvents("openclaw", openclawEvents, openclawSynchronousEvents)
 	RegisterProductEvents("qoder", qoderEvents, qoderSynchronousEvents)
@@ -134,6 +153,7 @@ func init() {
 	RegisterProductEvents("workbuddy", workbuddyEvents, workbuddySynchronousEvents)
 	RegisterProductRedactable("claude-code", "PreToolUse")
 	RegisterProductRedactable("codex", "PreToolUse")
+	RegisterProductRedactable("cursor", "preToolUse")
 	RegisterProductRedactable("kilocode", "tool.execute.before", "tool.execute.after")
 	RegisterProductRedactable("openclaw", "before_tool_call")
 	RegisterProductRedactable("qoder", "PreToolUse")
@@ -268,6 +288,9 @@ func synchronousEventForScope(event string, products []string) bool {
 func synchronousEventForAllProducts(name string) bool {
 	catalogMu.RLock()
 	defer catalogMu.RUnlock()
+	if len(catalogs) == 0 {
+		return false
+	}
 	declaring := 0
 	for _, catalog := range catalogs {
 		if !catalog.events[name] {

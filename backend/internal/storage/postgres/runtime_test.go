@@ -98,6 +98,8 @@ func TestRuntimeEventDeduplication(t *testing.T) {
 		AgentProduct:    "claude-code",
 		Surface:         "cli",
 		NativeEventName: "PreToolUse",
+		NativeAgentID:   "agent-1",
+		NativeToolID:    "tool-1",
 		ObservedAt:      time.Now().UTC(),
 	}
 
@@ -108,10 +110,13 @@ func TestRuntimeEventDeduplication(t *testing.T) {
 	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{ev}); err != nil || n != 0 {
 		t.Fatalf("重复摄入应写入 0 条，得到 n=%d err=%v", n, err)
 	}
-	// 不同事件正常写入。
+	// 不同事件正常写入，并显式清空原生 ID：覆盖“空值写 NULL + COALESCE
+	// 回读为空串”的路径；不能沿用 ev 的 agent-1/tool-1。
 	ev2 := ev
 	ev2.EventID = "evt-2"
 	ev2.Sequence = 2
+	ev2.NativeAgentID = ""
+	ev2.NativeToolID = ""
 	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{ev2}); err != nil || n != 1 {
 		t.Fatalf("新事件应写入 1 条，得到 n=%d err=%v", n, err)
 	}
@@ -127,6 +132,30 @@ func TestRuntimeEventDeduplication(t *testing.T) {
 	}
 	if len(probes) != 1 || probes[0].NativeEventName != "AxivowOSProbe" {
 		t.Fatalf("EndpointEvents = %+v", probes)
+	}
+
+	// 原生 ID 必须写入并在回读时保留；缺失值回读为空串而不是报错。
+	tools, err := store.EndpointEvents(ctx, orgID, endpoint.ID, "PreToolUse", 10)
+	if err != nil {
+		t.Fatalf("EndpointEvents(PreToolUse): %v", err)
+	}
+	if len(tools) != 2 {
+		t.Fatalf("PreToolUse 事件数 = %d，期望 2: %+v", len(tools), tools)
+	}
+	var withIDs, withoutIDs *runtime.StoredEvent
+	for i := range tools {
+		switch tools[i].EventID {
+		case "evt-1":
+			withIDs = &tools[i]
+		case "evt-2":
+			withoutIDs = &tools[i]
+		}
+	}
+	if withIDs == nil || withIDs.NativeAgentID != "agent-1" || withIDs.NativeToolID != "tool-1" {
+		t.Fatalf("原生 ID 回读 = %+v", withIDs)
+	}
+	if withoutIDs == nil || withoutIDs.NativeAgentID != "" || withoutIDs.NativeToolID != "" {
+		t.Fatalf("缺失原生 ID 应回读为空串: %+v", withoutIDs)
 	}
 }
 

@@ -15,14 +15,28 @@ import (
 // sensitivePolicyName 是敏感数据防护策略的固定名称。
 const sensitivePolicyName = "敏感信息防护"
 
+// sensitiveProtectionScope 是敏感数据防护策略的产品作用域。products 为空表示
+// 适用于所有产品；产品专有事件（例如 Cursor 的 preToolUse 改写）必须显式声明。
+type sensitiveProtectionScope struct {
+	Products []string `json:"products"`
+}
+
+func normalizedScopeProducts(scope *sensitiveProtectionScope) []string {
+	if scope == nil || len(scope.Products) == 0 {
+		return nil
+	}
+	return scope.Products
+}
+
 type sensitiveProtectionResponse struct {
-	PolicyID        string         `json:"policy_id"`
-	PolicyName      string         `json:"policy_name"`
-	Mode            string         `json:"mode"`
-	Status          string         `json:"status"`
-	CurrentRevision int            `json:"current_revision"`
-	Detectors       []dlp.Detector `json:"detectors"`
-	Rules           []dlp.Rule     `json:"rules"`
+	PolicyID        string                   `json:"policy_id"`
+	PolicyName      string                   `json:"policy_name"`
+	Mode            string                   `json:"mode"`
+	Status          string                   `json:"status"`
+	CurrentRevision int                      `json:"current_revision"`
+	Scope           sensitiveProtectionScope `json:"scope"`
+	Detectors       []dlp.Detector           `json:"detectors"`
+	Rules           []dlp.Rule               `json:"rules"`
 }
 
 // handleGetSensitiveProtection 返回当前敏感数据防护配置；未创建策略时返回
@@ -32,6 +46,7 @@ func (s *server) handleGetSensitiveProtection(w http.ResponseWriter, r *http.Req
 	resp := sensitiveProtectionResponse{
 		Mode:      dlp.ModeObserve,
 		Status:    string(policy.StatusDraft),
+		Scope:     sensitiveProtectionScope{Products: []string{}},
 		Detectors: dlp.BuiltinDetectors(),
 		Rules:     []dlp.Rule{},
 	}
@@ -62,21 +77,27 @@ func (s *server) handleGetSensitiveProtection(w http.ResponseWriter, r *http.Req
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询策略版本失败")
 		return
 	}
-	mode, detectors, rules, err := dlp.ParsePolicyConfig(rev.PolicyYAML)
+	mode, products, detectors, rules, err := dlp.ParsePolicyConfig(rev.PolicyYAML)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "invalid_policy", "解析敏感信息防护策略失败")
 		return
 	}
+	if products == nil {
+		products = []string{}
+	}
 	resp.Mode = mode
+	resp.Scope = sensitiveProtectionScope{Products: products}
 	resp.Detectors = detectors
 	resp.Rules = rules
 	writeJSON(w, http.StatusOK, resp)
 }
 
 type sensitiveProtectionSaveRequest struct {
-	Mode      string         `json:"mode"`
-	Detectors []dlp.Detector `json:"detectors"`
-	Rules     []dlp.Rule     `json:"rules"`
+	Mode string `json:"mode"`
+	// Scope 可选；声明 products 后才能在产品专有的可改写控制点上使用 redact。
+	Scope     *sensitiveProtectionScope `json:"scope"`
+	Detectors []dlp.Detector            `json:"detectors"`
+	Rules     []dlp.Rule                `json:"rules"`
 }
 
 type sensitiveProtectionSaveResponse struct {
@@ -99,11 +120,12 @@ func (s *server) handleSaveSensitiveProtection(w http.ResponseWriter, r *http.Re
 		writeError(w, r, http.StatusBadRequest, "invalid_detectors", err.Error())
 		return
 	}
-	if err := dlp.ValidateConfig(req.Mode, merged, req.Rules); err != nil {
+	products := normalizedScopeProducts(req.Scope)
+	if err := dlp.ValidateConfig(req.Mode, products, merged, req.Rules); err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
 		return
 	}
-	yamlText, err := dlp.RenderPolicyYAML(sensitivePolicyName, req.Mode, merged, req.Rules)
+	yamlText, err := dlp.RenderPolicyYAML(sensitivePolicyName, req.Mode, products, merged, req.Rules)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
 		return
@@ -182,7 +204,7 @@ func (s *server) handlePublishSensitiveProtection(w http.ResponseWriter, r *http
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询策略版本失败")
 		return
 	}
-	yamlMode, _, _, err := dlp.ParsePolicyConfig(target.PolicyYAML)
+	yamlMode, _, _, _, err := dlp.ParsePolicyConfig(target.PolicyYAML)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
 		return

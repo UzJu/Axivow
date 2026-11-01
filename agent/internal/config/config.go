@@ -23,9 +23,11 @@ type Config struct {
 	Integrations IntegrationsConfig `yaml:"integrations"`
 }
 
-// IntegrationsConfig holds per-product install switches and hook budgets. Each
-// product owns its own block so a change to one never implies another.
+// IntegrationsConfig holds per-product hook installation settings and install
+// switches. Product adapters are the only consumers; core discovery, inventory
+// and policy stay product-agnostic.
 type IntegrationsConfig struct {
+	Cursor    CursorIntegrationConfig    `yaml:"cursor"`
 	Codex     CodexIntegrationConfig     `yaml:"codex"`
 	Kilocode  KilocodeIntegrationConfig  `yaml:"kilocode"`
 	OpenClaw  OpenClawIntegrationConfig  `yaml:"openclaw"`
@@ -66,6 +68,65 @@ func (c *WorkBuddyIntegrationConfig) Validate() error {
 		return fmt.Errorf("integrations.workbuddy.hook_timeout_seconds 必须在 1–120 之间，实际 %d", c.HookTimeoutSeconds)
 	}
 	return nil
+}
+
+// CursorIntegrationConfig controls where Axivow installs Cursor hooks. Scope
+// defaults to "both"; enabled and redact_allow_updated_input default to true so
+// an omitted block keeps the documented behaviour.
+type CursorIntegrationConfig struct {
+	// Enabled=false keeps discovery and capability reporting but writes no
+	// hooks.json and makes the hook subcommand exit 0 without a decision.
+	Enabled *bool `yaml:"enabled"`
+	// Scope is both|project|user. Both installs the user-level file and one
+	// file per project root; Cursor executes duplicates and the adapter
+	// deduplicates events by native identity.
+	Scope string `yaml:"scope"`
+	// ProjectRoots overrides discovery.workspace_roots when non-empty. Missing
+	// roots are skipped and recorded in the integration state.
+	ProjectRoots []string `yaml:"project_roots"`
+	// HookTimeoutSeconds is written into every managed hooks.json entry
+	// (1..120). Cursor does not document a stable default, so it is explicit;
+	// an omitted value defaults to 10 while an explicit 0 is rejected.
+	HookTimeoutSeconds *int `yaml:"hook_timeout_seconds"`
+	// FailClosed makes Cursor block on crash, timeout or a non-zero exit. It
+	// can lock the IDE when the Agent is unavailable.
+	FailClosed bool `yaml:"fail_closed"`
+	// RedactAllowUpdatedInput permits preToolUse redaction to emit
+	// allow+updated_input. When false, redaction degrades to deny.
+	RedactAllowUpdatedInput *bool `yaml:"redact_allow_updated_input"`
+}
+
+// IsEnabled reports the effective enabled flag (default true).
+func (c CursorIntegrationConfig) IsEnabled() bool {
+	if c.Enabled == nil {
+		return true
+	}
+	return *c.Enabled
+}
+
+// AllowUpdatedInput reports the effective rewrite permission (default true).
+func (c CursorIntegrationConfig) AllowUpdatedInput() bool {
+	if c.RedactAllowUpdatedInput == nil {
+		return true
+	}
+	return *c.RedactAllowUpdatedInput
+}
+
+// TimeoutSeconds reports the effective hook timeout (default 10).
+func (c CursorIntegrationConfig) TimeoutSeconds() int {
+	if c.HookTimeoutSeconds == nil {
+		return 10
+	}
+	return *c.HookTimeoutSeconds
+}
+
+// CursorProjectRoots returns cursor.project_roots when configured, otherwise
+// the general discovery workspace roots.
+func (c Config) CursorProjectRoots() []string {
+	if len(c.Integrations.Cursor.ProjectRoots) > 0 {
+		return c.Integrations.Cursor.ProjectRoots
+	}
+	return c.Discovery.WorkspaceRoots
 }
 
 // CodexIntegrationConfig controls Codex hooks.json installation. Enabled is a
@@ -255,6 +316,9 @@ func Load(path string) (Config, error) {
 	for i, root := range cfg.Discovery.WorkspaceRoots {
 		cfg.Discovery.WorkspaceRoots[i] = resolve(base, root)
 	}
+	for i, root := range cfg.Integrations.Cursor.ProjectRoots {
+		cfg.Integrations.Cursor.ProjectRoots[i] = resolve(base, root)
+	}
 	cfg.applyDefaults()
 	cfg.State.IdentityDir = resolve(base, cfg.State.IdentityDir)
 	cfg.State.PolicyCacheFile = resolve(base, cfg.State.PolicyCacheFile)
@@ -264,6 +328,9 @@ func Load(path string) (Config, error) {
 	}
 	for i, root := range cfg.Discovery.WorkspaceRoots {
 		cfg.Discovery.WorkspaceRoots[i] = resolve(base, root)
+	}
+	for i, root := range cfg.Integrations.Cursor.ProjectRoots {
+		cfg.Integrations.Cursor.ProjectRoots[i] = resolve(base, root)
 	}
 	cfg.applyDefaults()
 	if err := cfg.Validate(); err != nil {
@@ -308,6 +375,13 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Probe.FileReconcileSeconds == 0 {
 		c.Probe.FileReconcileSeconds = 30
+	}
+	if c.Integrations.Cursor.Scope == "" {
+		c.Integrations.Cursor.Scope = "both"
+	}
+	if c.Integrations.Cursor.HookTimeoutSeconds == nil {
+		timeout := 10
+		c.Integrations.Cursor.HookTimeoutSeconds = &timeout
 	}
 	if c.Integrations.Codex.HookTimeoutSeconds == 0 {
 		c.Integrations.Codex.HookTimeoutSeconds = 10
@@ -402,6 +476,14 @@ func (c Config) Validate() error {
 		if value != 0 && (value < 1 || value > 3600) {
 			return fmt.Errorf("%s 必须在 1 到 3600 之间（0 表示默认），实际 %d", name, value)
 		}
+	}
+	switch c.Integrations.Cursor.Scope {
+	case "both", "project", "user":
+	default:
+		return fmt.Errorf("integrations.cursor.scope 必须是 both/project/user，实际 %q", c.Integrations.Cursor.Scope)
+	}
+	if err := validateRange("integrations.cursor.hook_timeout_seconds", c.Integrations.Cursor.TimeoutSeconds(), 1, 120); err != nil {
+		return err
 	}
 	if err := validateRange("integrations.codex.hook_timeout_seconds", c.Integrations.Codex.HookTimeoutSeconds, 1, 120); err != nil {
 		return err

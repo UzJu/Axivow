@@ -2,6 +2,7 @@ package app
 
 import (
 	"os"
+	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -36,6 +37,7 @@ func toProtoCapabilities(productID, adapterVersion string, caps []adapter.Capabi
 	out := make([]*agentv1.AgentCapability, 0, len(caps))
 	for _, c := range caps {
 		state := agentv1.CapabilityState_CAPABILITY_STATE_UNSPECIFIED
+		reason := c.Reason
 		switch c.State {
 		case adapter.CapabilitySupported:
 			state = agentv1.CapabilityState_CAPABILITY_STATE_SUPPORTED
@@ -43,6 +45,13 @@ func toProtoCapabilities(productID, adapterVersion string, caps []adapter.Capabi
 			state = agentv1.CapabilityState_CAPABILITY_STATE_UNSUPPORTED
 		case adapter.CapabilityUnknown:
 			state = agentv1.CapabilityState_CAPABILITY_STATE_UNSPECIFIED
+		case adapter.CapabilityPendingReview:
+			// proto 能力枚举没有 pending_review；映射为 UNKNOWN 并在 reason 中
+			// 保留语义，避免为单一产品状态修改共享契约。
+			state = agentv1.CapabilityState_CAPABILITY_STATE_UNSPECIFIED
+			if strings.TrimSpace(reason) == "" {
+				reason = "等待首个 Cursor hook 事件"
+			}
 		}
 		out = append(out, &agentv1.AgentCapability{
 			AgentProduct:       productID,
@@ -52,7 +61,7 @@ func toProtoCapabilities(productID, adapterVersion string, caps []adapter.Capabi
 			Capability:         c.Name,
 			State:              state,
 			Actions:            c.Actions,
-			Reason:             c.Reason,
+			Reason:             reason,
 			ObservedAtUnixNano: time.Now().UnixNano(),
 		})
 	}
