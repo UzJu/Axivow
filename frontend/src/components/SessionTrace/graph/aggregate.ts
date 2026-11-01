@@ -58,6 +58,16 @@ function aggregatePairing(members: GraphNode[]): PairingConfidence {
   return 'none';
 }
 
+function aggregateStatus(members: GraphNode[]): string {
+  const statuses = members.map((member) => member.data.status);
+  if (statuses.includes('error')) return 'error';
+  if (statuses.includes('interrupted')) return 'interrupted';
+  if (statuses.includes('incomplete') || statuses.includes('running')) {
+    return 'incomplete';
+  }
+  return 'ok';
+}
+
 function buildAggregateNode(aggId: string, members: GraphNode[]): GraphNode {
   const first = members[0];
   let totalDuration: number | undefined;
@@ -71,7 +81,7 @@ function buildAggregateNode(aggId: string, members: GraphNode[]): GraphNode {
   const data: GraphNodeData = {
     kind: 'tool',
     label: first.data.label,
-    status: 'ok',
+    status: aggregateStatus(members),
     product: first.data.product,
     pairingConfidence: aggregatePairing(members),
     startedAt: earliestTime(members.map((member) => member.data.startedAt)),
@@ -96,13 +106,16 @@ function groupKey(node: GraphNode): string {
 }
 
 /**
- * 折叠重复的成功 tool 节点。
+ * 折叠重复的 tool 节点。
  *
  * 仅聚合同时满足以下条件的节点：
- * - type 为 tool 且 status 为 ok；
+ * - type 为 tool，且不是已聚合节点；
  * - 同一 parentId、同一 label；
  * - 没有任何 policy 节点的边指向该 tool；
  * - 同组至少 2 个成员。
+ *
+ * 聚合节点状态按成员取最严重值（error > interrupted > incomplete > ok），
+ * 失败调用不会因为折叠而消失。
  *
  * 生成的聚合节点 id 为 `agg:<parentId>:<label>`，成员 id 保存在
  * data.members。成员节点被移除，指向成员的入边改为 parent → agg
@@ -131,7 +144,7 @@ export function aggregateToolSpans(
   for (const node of nodes) {
     if (
       node.type !== 'tool' ||
-      node.data.status !== 'ok' ||
+      node.data.isAggregate ||
       policyConnected.has(node.id)
     ) {
       continue;

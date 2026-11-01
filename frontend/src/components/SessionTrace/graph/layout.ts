@@ -1,86 +1,112 @@
 import type { GraphEdge, GraphNode } from '../types';
 
-const NODE_WIDTH = 208;
-const NODE_HEIGHT = 72;
-const GAP_X = 40;
-const GAP_Y = 34;
-const LAYER_GAP = 60;
-const MAX_COLUMNS = 6;
+const NODE_WIDTH = 200;
+const NODE_HEIGHT = 52;
+const SIBLING_GAP = 12;
+const ROOT_GAP = 28;
+const RANK_GAP = 70;
 
-function depthOf(
-  node: GraphNode,
-  byId: Map<string, GraphNode>,
-  cache: Map<string, number>,
-  visiting: Set<string>,
-): number {
-  const cached = cache.get(node.id);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const parentId = node.parentId;
-  const parent = parentId ? byId.get(parentId) : undefined;
-  if (!parent || visiting.has(parent.id)) {
-    cache.set(node.id, 0);
-    return 0;
-  }
-  visiting.add(node.id);
-  const depth = depthOf(parent, byId, cache, visiting) + 1;
-  visiting.delete(node.id);
-  cache.set(node.id, depth);
-  return depth;
+type Block = {
+  height: number;
+  positions: Map<string, { x: number; y: number }>;
+};
+
+function parseTime(value?: string): number {
+  if (!value) return Number.POSITIVE_INFINITY;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
 }
 
 /**
- * Layered grid layout.
+ * Ordered tree layout.
  *
- * A dagre LR tree stacks every sibling in one column, so a session with dozens
- * of turns/tools collapses into a tall, unreadable strip. This keeps hierarchy
- * depth as rows and wraps each layer into columns, keeping the graph close to
- * the canvas aspect ratio. Edges still show parent/child relationships.
+ * A generic ranker can reorder siblings to reduce edge length, which makes a
+ * turn column look random. Here every node keeps its input order (spans are
+ * already chronological): children are stacked beside their parent in start
+ * time order, so the graph reads top-to-bottom and edges never cross between
+ * unrelated branches.
  */
 export function layoutGraph(
   nodes: GraphNode[],
   _edges: GraphEdge[],
 ): GraphNode[] {
-  if (nodes.length === 0) {
-    return [];
-  }
+  if (nodes.length === 0) return [];
+
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const depthCache = new Map<string, number>();
-  const layers = new Map<number, GraphNode[]>();
+  const order = new Map(nodes.map((node, index) => [node.id, index]));
+  const children = new Map<string, GraphNode[]>();
+  const roots: GraphNode[] = [];
   for (const node of nodes) {
-    const depth = depthOf(node, byId, depthCache, new Set());
-    const layer = layers.get(depth);
-    if (layer) {
-      layer.push(node);
-    } else {
-      layers.set(depth, [node]);
+    const parent = node.parentId ? byId.get(node.parentId) : undefined;
+    if (!parent) {
+      roots.push(node);
+      continue;
     }
+    const list = children.get(parent.id);
+    if (list) list.push(node);
+    else children.set(parent.id, [node]);
   }
+  for (const list of children.values()) {
+    list.sort(
+      (left, right) =>
+        parseTime(left.data.startedAt) - parseTime(right.data.startedAt) ||
+        (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0),
+    );
+  }
+  // The session envelope is the entry point; orphaned roots follow by time.
+  roots.sort((left, right) => {
+    if (left.type === 'session') return -1;
+    if (right.type === 'session') return 1;
+    return parseTime(left.data.startedAt) - parseTime(right.data.startedAt);
+  });
+
+  const build = (node: GraphNode, depth: number, seen: Set<string>): Block => {
+    if (seen.has(node.id)) {
+      return {
+        height: NODE_HEIGHT,
+        positions: new Map([
+          [node.id, { x: depth * (NODE_WIDTH + RANK_GAP), y: 0 }],
+        ]),
+      };
+    }
+    seen.add(node.id);
+
+    const childBlocks: Array<{ block: Block; y: number }> = [];
+    let cursor = 0;
+    for (const child of children.get(node.id) ?? []) {
+      const block = build(child, depth + 1, seen);
+      childBlocks.push({ block, y: cursor });
+      cursor += block.height + SIBLING_GAP;
+    }
+    const childrenHeight = childBlocks.length > 0 ? cursor - SIBLING_GAP : 0;
+    const height = Math.max(NODE_HEIGHT, childrenHeight);
+    const topOffset = (height - childrenHeight) / 2;
+
+    const positions = new Map<string, { x: number; y: number }>();
+    for (const { block, y } of childBlocks) {
+      for (const [id, position] of block.positions) {
+        positions.set(id, {
+          x: position.x,
+          y: position.y + y + topOffset,
+        });
+      }
+    }
+    positions.set(node.id, {
+      x: depth * (NODE_WIDTH + RANK_GAP),
+      y: (height - NODE_HEIGHT) / 2,
+    });
+    seen.delete(node.id);
+    return { height, positions };
+  };
 
   const positions = new Map<string, { x: number; y: number }>();
-  const depths = [...layers.keys()].sort((left, right) => left - right);
-  let cursorY = 0;
-
-  for (const depth of depths) {
-    const layer = layers.get(depth) ?? [];
-    const count = layer.length;
-    const columns =
-      count <= 1 ? 1 : Math.min(MAX_COLUMNS, Math.ceil(Math.sqrt(count * 1.5)));
-    const rows = Math.ceil(count / columns);
-    const fullWidth = columns * NODE_WIDTH + (columns - 1) * GAP_X;
-
-    for (let index = 0; index < count; index += 1) {
-      const row = Math.floor(index / columns);
-      const column = index % columns;
-      const rowCount = Math.min(columns, count - row * columns);
-      const rowWidth = rowCount * NODE_WIDTH + (rowCount - 1) * GAP_X;
-      positions.set(layer[index].id, {
-        x: (fullWidth - rowWidth) / 2 + column * (NODE_WIDTH + GAP_X),
-        y: cursorY + row * (NODE_HEIGHT + GAP_Y),
-      });
+  let y = 0;
+  for (const root of roots) {
+    const block = build(root, 0, new Set());
+    for (const [id, position] of block.positions) {
+      positions.set(id, { x: position.x, y: position.y + y });
     }
-    cursorY += rows * (NODE_HEIGHT + GAP_Y) + LAYER_GAP;
+    y += block.height + ROOT_GAP;
   }
 
   return nodes.map((node) => ({
