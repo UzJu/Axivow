@@ -158,6 +158,8 @@ export type SessionTreeAgent = {
   sessions: RuntimeSession[];
   session_count: number;
   active_count: number;
+  risk_count?: number;
+  blocked_count?: number;
 };
 
 export type SessionTreeUser = {
@@ -174,12 +176,17 @@ export type SessionTreeEndpoint = {
   users: SessionTreeUser[];
   session_count: number;
   active_count: number;
+  risk_count?: number;
+  blocked_count?: number;
+  coverage_gap_count?: number;
 };
 
 export type SessionTreeResponse = {
   endpoints: SessionTreeEndpoint[];
   total_sessions: number;
   active_sessions: number;
+  risk_count?: number;
+  blocked_count?: number;
   generated_at: string;
 };
 

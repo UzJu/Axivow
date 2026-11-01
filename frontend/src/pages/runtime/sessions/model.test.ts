@@ -131,6 +131,8 @@ describe('fromApiSessionTree', () => {
     const api: SessionTreeResponse = {
       total_sessions: 1,
       active_sessions: 1,
+      risk_count: 2,
+      blocked_count: 1,
       generated_at: '2026-11-01T09:00:00Z',
       endpoints: [
         {
@@ -139,6 +141,9 @@ describe('fromApiSessionTree', () => {
           status: 'online',
           session_count: 1,
           active_count: 1,
+          risk_count: 2,
+          blocked_count: 1,
+          coverage_gap_count: 3,
           users: [
             {
               os_user_id: 'kye',
@@ -150,6 +155,8 @@ describe('fromApiSessionTree', () => {
                   agent_instance_id: 'claude-a',
                   session_count: 1,
                   active_count: 1,
+                  risk_count: 2,
+                  blocked_count: 1,
                   sessions: [sessions[0]],
                 },
               ],
@@ -160,8 +167,13 @@ describe('fromApiSessionTree', () => {
     };
     const tree = fromApiSessionTree(api, endpoints);
     expect(tree.totalSessions).toBe(1);
+    expect(tree.riskCount).toBe(2);
     expect(tree.terminals[0].hostname).toBe('macbook');
+    expect(tree.terminals[0].riskCount).toBe(2);
+    expect(tree.terminals[0].blockedCount).toBe(1);
+    expect(tree.terminals[0].coverageGapCount).toBe(3);
     expect(tree.terminals[0].users[0].agents[0].product).toBe('claude-code');
+    expect(tree.terminals[0].users[0].agents[0].riskCount).toBe(2);
     expect(tree.terminals[0].users[0].agents[0].version).toBe('2.1.3');
     expect(tree.terminals[0].users[0].agents[0].sessions).toHaveLength(1);
   });

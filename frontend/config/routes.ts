@@ -78,6 +78,12 @@ export default [
         component: './runtime/sessions',
       },
       {
+        path: '/runtime/sessions/terminals/:endpointId',
+        name: '终端会话',
+        component: './runtime/sessions/terminal-detail',
+        hideInMenu: true,
+      },
+      {
         path: '/runtime/sessions/:id',
         name: '会话详情',
         component: './runtime/session-detail',
