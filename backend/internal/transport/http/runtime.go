@@ -1,9 +1,14 @@
 package httptransport
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
+	"time"
 
+	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
 
@@ -23,6 +28,22 @@ func (s *server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		sessions = []runtime.Session{}
 	}
 	writeList(w, sessions, next)
+}
+
+func (s *server) handleSessionTree(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	limit := 20
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	tree, err := s.runtime.SessionTree(r.Context(), p.User.OrganizationID, limit)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话树失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, tree)
 }
 
 func (s *server) handleGetSessionTrace(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +72,10 @@ func (s *server) handleGetSessionTrace(w http.ResponseWriter, r *http.Request) {
 	if events == nil {
 		events = []runtime.StoredEvent{}
 	}
+	// Event bodies and tool payloads are sensitive. Users without
+	// runtime:read_sensitive only receive structural fields.
+	sensitive := identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive)
+	events = runtime.ProjectEvents(events, sensitive)
 	if decisions == nil {
 		decisions = []runtime.Decision{}
 	}
@@ -62,13 +87,138 @@ func (s *server) handleGetSessionTrace(w http.ResponseWriter, r *http.Request) {
 	if runs == nil {
 		runs = []runtime.SessionRun{}
 	}
+	// Span semantics are product-specific. Unknown products yield no spans and
+	// the UI falls back to the raw event timeline. Spans are always derived
+	// from the full event history; only the event list is windowed.
+	profiles := runtime.ProfilesFor(sess.AgentProduct)
+	spans := runtime.BuildSpansFor(profiles, sess.Status, sess.ID, events, decisions)
+
+	eventTotal := len(events)
+	eventLimit := 1000
+	if raw := r.URL.Query().Get("event_limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			eventLimit = n
+		}
+	}
+	truncated := false
+	if eventLimit > 0 && len(events) > eventLimit {
+		events = events[len(events)-eventLimit:]
+		truncated = true
+	}
+	if r.URL.Query().Get("include") != "full" {
+		for i := range events {
+			events[i].NativePayload = nil
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"session":          sess,
 		"runs":             runs,
-		"spans":            runtime.BuildSpans(sess.ID, events, decisions),
+		"spans":            spans,
 		"events":           events,
+		"event_total":      eventTotal,
+		"events_truncated": truncated,
 		"policy_decisions": decisions,
+		"trace_profiles":   profiles,
 	})
+}
+
+// handleGetSessionEvent returns a single event body for users allowed to see
+// sensitive fields. The trace endpoint returns metadata only by default.
+func (s *server) handleGetSessionEvent(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	sess, err := s.runtime.GetAgentSession(r.Context(), p.User.OrganizationID, r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, runtime.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "not_found", "会话不存在")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话失败")
+		return
+	}
+	event, err := s.runtime.SessionEvent(r.Context(), p.User.OrganizationID, sess.ID, r.PathValue("eventID"))
+	if err != nil {
+		if errors.Is(err, runtime.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "not_found", "事件不存在")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询事件失败")
+		return
+	}
+	sensitive := identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive)
+	projected := runtime.ProjectEvents([]runtime.StoredEvent{event}, sensitive)
+	writeJSON(w, http.StatusOK, projected[0])
+}
+
+// handleSessionStream emits runtime events as Server-Sent Events. It is a
+// polling bridge so the API server needs no in-memory pub/sub yet.
+func (s *server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	sess, err := s.runtime.GetAgentSession(r.Context(), p.User.OrganizationID, r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, runtime.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "not_found", "会话不存在")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话失败")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, r, http.StatusInternalServerError, "stream_unsupported", "当前服务不支持流式响应")
+		return
+	}
+	sensitive := identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+
+	var after time.Time
+	var sequence int64
+	if raw := r.URL.Query().Get("after"); raw != "" {
+		if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+			after = t
+		}
+	}
+	if raw := r.URL.Query().Get("seq"); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			sequence = n
+		}
+	}
+
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		events, err := s.runtime.SessionEventsAfter(r.Context(), p.User.OrganizationID, sess.ID, after, sequence, 200)
+		if err != nil {
+			return
+		}
+		events = runtime.ProjectEvents(events, sensitive)
+		for i := range events {
+			events[i].NativePayload = nil
+			data, err := json.Marshal(events[i])
+			if err != nil {
+				continue
+			}
+			fmt.Fprintf(w, "id: %d\nevent: runtime-event\ndata: %s\n\n", events[i].Sequence, data)
+			after = events[i].ObservedAt
+			sequence = events[i].Sequence
+		}
+		flusher.Flush()
+		if sess.Status == runtime.SessionEnded && len(events) == 0 {
+			fmt.Fprint(w, "event: end\ndata: {}\n\n")
+			flusher.Flush()
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func (s *server) handleListActions(w http.ResponseWriter, r *http.Request) {

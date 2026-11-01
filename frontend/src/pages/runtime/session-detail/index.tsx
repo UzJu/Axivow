@@ -1,121 +1,153 @@
-import { ProCard, ProDescriptions } from '@ant-design/pro-components';
-import { useModel, useParams } from '@umijs/max';
-import { Alert, Empty, Spin, Table, Tag, Timeline, Typography } from 'antd';
-import { useEffect, useState } from 'react';
-import { getSessionTrace } from '@/services/ant-design-pro/api';
-import type { PolicyDecision, RuntimeEvent, SessionTrace } from '@/services/ant-design-pro/api';
-
-const actionColor: Record<string, string> = {
-  denied: 'red',
-  would_block: 'orange',
-  redacted: 'volcano',
-  would_redact: 'gold',
-  detected: 'blue',
-};
-
-function EventDetail({ event, sensitive }: { event: RuntimeEvent; sensitive: boolean }) {
-  if (!sensitive) {
-    return <Typography.Text type="secondary">正文字段需 runtime:read_sensitive 权限</Typography.Text>;
-  }
-  return (
-    <pre className="trace-fields">{JSON.stringify(event.normalized_fields ?? {}, null, 2)}</pre>
-  );
-}
+import { Link, useParams } from '@umijs/max';
+import { Alert, Button, Flex, Space, Spin, Typography } from 'antd';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import SessionTraceWorkspace from '@/components/SessionTrace/SessionTraceWorkspace';
+import {
+  getSessionTrace,
+  listRuntimeEndpoints,
+  listRuntimeSessions,
+  openSessionStream,
+  type RuntimeEndpoint,
+  type RuntimeSession,
+  type SessionTrace,
+} from '@/services/axivow/runtime';
 
 export default function SessionTracePage() {
   const { id } = useParams<{ id: string }>();
-  const { initialState } = useModel('@@initialState');
-  const sensitive = (initialState?.currentUser?.permissions ?? []).includes('runtime:read_sensitive');
   const [trace, setTrace] = useState<SessionTrace | null>(null);
+  const [endpoints, setEndpoints] = useState<RuntimeEndpoint[]>([]);
+  const [concurrent, setConcurrent] = useState<RuntimeSession[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(
+    async (silent = false) => {
+      if (!id) return;
+      if (!silent) setLoading(true);
+      try {
+        const [sessionTrace, endpointPage] = await Promise.all([
+          getSessionTrace(id),
+          listRuntimeEndpoints(),
+        ]);
+        setTrace(sessionTrace);
+        setEndpoints(endpointPage.items ?? []);
+        setError(null);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : '加载会话失败');
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [id],
+  );
 
   useEffect(() => {
-    if (!id) return;
+    void load();
+  }, [load]);
+
+  // Active sessions stream change notifications; each notification triggers a
+  // debounced metadata refetch so spans are re-derived server-side.
+  useEffect(() => {
+    if (!id || trace?.session.status !== 'active') return;
+    let timer: number | undefined;
+    const close = openSessionStream(id, () => {
+      if (timer) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        void load(true);
+      }, 800);
+    });
+    return () => {
+      close();
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [id, trace?.session.status, load]);
+
+  // Other active sessions on the same terminal/user are shown as context only.
+  // There is no native causal link across agent products, so the UI must not
+  // draw edges between them.
+  useEffect(() => {
+    if (!trace || trace.session.status !== 'active') {
+      setConcurrent([]);
+      return;
+    }
     let cancelled = false;
-    getSessionTrace(id)
-      .then((data) => {
-        if (!cancelled) setTrace(data);
+    listRuntimeSessions({
+      endpoint_id: trace.session.endpoint_id,
+      os_user_id: trace.session.os_user_id,
+      status: 'active',
+      limit: 50,
+    })
+      .then((page) => {
+        if (cancelled) return;
+        setConcurrent(
+          (page.items ?? []).filter((item) => item.id !== trace.session.id),
+        );
       })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '加载会话失败');
+      .catch(() => {
+        if (!cancelled) setConcurrent([]);
       });
     return () => {
       cancelled = true;
     };
-  }, [id]);
+  }, [
+    trace?.session.id,
+    trace?.session.status,
+    trace?.session.endpoint_id,
+    trace?.session.os_user_id,
+  ]);
 
+  const endpoint = useMemo(
+    () =>
+      trace
+        ? endpoints.find((item) => item.id === trace.session.endpoint_id)
+        : undefined,
+    [endpoints, trace],
+  );
+
+  const capabilities = useMemo(
+    () =>
+      endpoint?.capabilities?.filter(
+        (cap) => cap.agent_product === trace?.session.agent_product,
+      ),
+    [endpoint, trace],
+  );
+
+  if (loading) {
+    return (
+      <Spin size="large" style={{ display: 'block', margin: '80px auto' }} />
+    );
+  }
   if (error) {
     return <Alert type="error" showIcon title={error} />;
   }
   if (!trace) {
-    return <Spin size="large" />;
+    return <Alert type="warning" showIcon title="会话不存在或无权访问" />;
   }
 
-  const decisionColumns = [
-    { title: '动作', dataIndex: 'action', render: (a: string) => <Tag color={actionColor[a] ?? 'default'}>{a}</Tag> },
-    { title: '规则', dataIndex: 'rule_id' },
-    { title: '控制点', dataIndex: 'control_point' },
-    { title: '执行状态', dataIndex: 'execution_status' },
-    { title: '原因', dataIndex: 'reason' },
-    { title: '时间', dataIndex: 'observed_at', render: (t: string) => new Date(t).toLocaleString() },
-  ];
-
-  const { session } = trace;
-
   return (
-    <div className="trace-page">
-      <ProCard title="会话" variant="outlined">
-        <ProDescriptions
-          column={3}
-          dataSource={session}
-          columns={[
-            { title: '产品', dataIndex: 'agent_product' },
-            { title: '状态', dataIndex: 'status' },
-            { title: 'OS 用户', dataIndex: 'os_user_id' },
-            { title: '会话来源', dataIndex: 'session_id_source' },
-            { title: '工作目录', dataIndex: 'cwd', span: 2 },
-            { title: '开始时间', dataIndex: 'started_at', valueType: 'dateTime' },
-          ]}
+    <Flex vertical gap="middle">
+      <Space size={12} wrap>
+        <Link to="/runtime/sessions">
+          <Button size="small">返回会话列表</Button>
+        </Link>
+        <Typography.Text strong>会话</Typography.Text>
+        <Typography.Text code>{trace.session.id}</Typography.Text>
+      </Space>
+      {concurrent.length ? (
+        <Alert
+          type="info"
+          showIcon
+          title={`同一终端/用户下另有 ${concurrent.length} 个会话同时活跃（${[
+            ...new Set(concurrent.map((item) => item.agent_product)),
+          ].join(' / ')}）。跨产品不建立因果边，仅作时间重叠提示。`}
         />
-      </ProCard>
-
-      <ProCard title="事件时间线" variant="outlined" style={{ marginTop: 16 }}>
-        {trace.events.length === 0 ? (
-          <Empty description="尚未收到该会话的运行时事件。事件经 Agent 上报后出现在这里，空列表不代表安全通过。" />
-        ) : (
-          <Timeline
-            items={trace.events.map((ev) => ({
-              key: ev.event_id,
-              color: ev.native_event_name === 'AxivowPolicyDecision' ? 'gray' : 'blue',
-              children: (
-                <div>
-                  <Typography.Text strong>{ev.native_event_name}</Typography.Text>{' '}
-                  <Typography.Text type="secondary">
-                    {ev.agent_product} · {ev.surface} · {new Date(ev.observed_at).toLocaleString()}
-                  </Typography.Text>
-                  <div>
-                    <EventDetail event={ev} sensitive={sensitive} />
-                  </div>
-                </div>
-              ),
-            }))}
-          />
-        )}
-      </ProCard>
-
-      <ProCard title="策略判定" variant="outlined" style={{ marginTop: 16 }}>
-        {trace.policy_decisions.length === 0 ? (
-          <Empty description="该会话没有策略判定记录。Observe 模式只记录不改变行为；Block 仅在同步控制点生效。" />
-        ) : (
-          <Table<PolicyDecision>
-            rowKey={(r) => `${r.event_id}-${r.rule_id}-${r.observed_at}`}
-            size="small"
-            pagination={false}
-            dataSource={trace.policy_decisions}
-            columns={decisionColumns}
-          />
-        )}
-      </ProCard>
-    </div>
+      ) : null}
+      <SessionTraceWorkspace
+        trace={trace}
+        endpoint={endpoint}
+        capabilities={capabilities}
+      />
+    </Flex>
   );
 }

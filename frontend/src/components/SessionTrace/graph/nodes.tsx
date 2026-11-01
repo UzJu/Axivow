@@ -1,0 +1,102 @@
+import {
+  ApartmentOutlined,
+  BellOutlined,
+  MessageOutlined,
+  QuestionCircleOutlined,
+  RobotOutlined,
+  SafetyCertificateOutlined,
+  ToolOutlined,
+} from '@ant-design/icons';
+import {
+  Handle,
+  type Node,
+  type NodeProps,
+  type NodeTypes,
+  Position,
+} from '@xyflow/react';
+import { Typography, theme } from 'antd';
+import { traceKindColor, traceStatusColor } from '../tokens';
+import type { GraphNodeData, TraceNodeKind } from '../types';
+
+type TraceFlowNode = Node<GraphNodeData, TraceNodeKind>;
+
+function kindIcon(kind: TraceNodeKind) {
+  switch (kind) {
+    case 'session':
+      return <ApartmentOutlined />;
+    case 'turn':
+      return <MessageOutlined />;
+    case 'tool':
+      return <ToolOutlined />;
+    case 'subagent':
+      return <RobotOutlined />;
+    case 'policy':
+      return <SafetyCertificateOutlined />;
+    case 'event':
+      return <BellOutlined />;
+    default:
+      return <QuestionCircleOutlined />;
+  }
+}
+
+function durationLabel(ms?: number) {
+  if (ms == null || Number.isNaN(ms)) return null;
+  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
+  const { token } = theme.useToken();
+  const kindColor = traceKindColor(data.kind, token);
+  const statusColor = traceStatusColor(data.status, token);
+  const duration = durationLabel(data.durationMs);
+  const status = data.status ?? 'observed';
+
+  return (
+    <div
+      className={`trace-node${selected ? ' is-selected' : ''}${
+        data.isAggregate ? ' is-aggregate' : ''
+      }`}
+      style={{ borderLeftColor: kindColor }}
+    >
+      <Handle type="target" position={Position.Left} isConnectable={false} />
+      <div className="trace-node__head">
+        <span className="trace-node__icon" style={{ color: kindColor }}>
+          {kindIcon(data.kind)}
+        </span>
+        <Typography.Text ellipsis className="trace-node__title">
+          {data.label}
+        </Typography.Text>
+      </div>
+      <div className="trace-node__meta">
+        <span className="trace-node__event" title={data.nativeEventName}>
+          {data.nativeEventName ?? data.kind}
+        </span>
+        {duration ? (
+          <span className="trace-node__duration">{duration}</span>
+        ) : null}
+      </div>
+      <div className="trace-node__footer">
+        <span className="trace-node__status" style={{ color: statusColor }}>
+          {status}
+        </span>
+        {data.pairingConfidence !== 'none' ? (
+          <span className="trace-node__pairing">{data.pairingConfidence}</span>
+        ) : null}
+        {data.isAggregate && data.members?.length ? (
+          <span className="trace-node__pairing">×{data.members.length}</span>
+        ) : null}
+      </div>
+      <Handle type="source" position={Position.Right} isConnectable={false} />
+    </div>
+  );
+}
+
+export const traceNodeTypes = {
+  session: TraceNodeCard,
+  turn: TraceNodeCard,
+  tool: TraceNodeCard,
+  subagent: TraceNodeCard,
+  policy: TraceNodeCard,
+  event: TraceNodeCard,
+  unknown: TraceNodeCard,
+} satisfies NodeTypes;

@@ -209,6 +209,76 @@ func TestNormalizeIncludesExtendedOfficialFields(t *testing.T) {
 	}
 }
 
+func TestNormalizeNativeIDs(t *testing.T) {
+	// PreToolUse 的 tool_use_id 进入 NativeToolID；缺少 agent_id 时
+	// NativeAgentID 保持为空，transcript_path 不得再冒充 agent id。
+	var pre HookEvent
+	if err := json.Unmarshal([]byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_use_id":"toolu_01ABC","tool_input":{"command":"ls"},"transcript_path":"/tmp/transcript.jsonl"}`), &pre); err != nil {
+		t.Fatal(err)
+	}
+	preEvent := normalize(pre)
+	if preEvent.NativeToolID != "toolu_01ABC" {
+		t.Fatalf("NativeToolID = %q，期望 toolu_01ABC", preEvent.NativeToolID)
+	}
+	if preEvent.NativeAgentID != "" {
+		t.Fatalf("无 agent_id 时 NativeAgentID 应为空，得到 %q", preEvent.NativeAgentID)
+	}
+
+	// SubagentStop 的 agent_id 进入 NativeAgentID，agent_type 进入 Fields。
+	var sub HookEvent
+	if err := json.Unmarshal([]byte(`{"hook_event_name":"SubagentStop","session_id":"s1","agent_id":"agent-1","agent_type":"Explore","transcript_path":"/tmp/transcript.jsonl"}`), &sub); err != nil {
+		t.Fatal(err)
+	}
+	subEvent := normalize(sub)
+	if subEvent.NativeAgentID != "agent-1" {
+		t.Fatalf("NativeAgentID = %q，期望 agent-1", subEvent.NativeAgentID)
+	}
+	if got := subEvent.Fields["agent_type"]; got != "Explore" {
+		t.Fatalf("Fields[agent_type] = %#v，期望 Explore", got)
+	}
+	if subEvent.NativeToolID != "" {
+		t.Fatalf("无 tool_use_id 时 NativeToolID 应为空，得到 %q", subEvent.NativeToolID)
+	}
+}
+
+func TestNormalizeSessionStartIncludesSource(t *testing.T) {
+	var event HookEvent
+	if err := json.Unmarshal([]byte(`{"hook_event_name":"SessionStart","session_id":"s1","source":"resume"}`), &event); err != nil {
+		t.Fatal(err)
+	}
+	fields := normalize(event).Fields
+	if fields["source"] != "resume" {
+		t.Fatalf("Fields[source] = %#v，期望 resume", fields["source"])
+	}
+}
+
+func TestNormalizeIncludesDurationMS(t *testing.T) {
+	var event HookEvent
+	if err := json.Unmarshal([]byte(`{"hook_event_name":"PostToolUse","session_id":"s1","duration_ms":1234}`), &event); err != nil {
+		t.Fatal(err)
+	}
+	fields := normalize(event).Fields
+	if got, ok := fields["duration_ms"]; !ok || got != json.Number("1234") {
+		t.Fatalf("Fields[duration_ms] = %#v（存在=%v），期望 json.Number(\"1234\")", got, ok)
+	}
+}
+
+func TestNormalizeOmitsMissingFields(t *testing.T) {
+	var event HookEvent
+	if err := json.Unmarshal([]byte(`{"hook_event_name":"SessionEnd","session_id":"s1"}`), &event); err != nil {
+		t.Fatal(err)
+	}
+	normalized := normalize(event)
+	for _, key := range []string{"prompt_id", "tool_use_id", "agent_id", "agent_type", "duration_ms", "source"} {
+		if _, ok := normalized.Fields[key]; ok {
+			t.Errorf("缺失字段 %s 不应写入 Fields", key)
+		}
+	}
+	if normalized.NativeAgentID != "" || normalized.NativeToolID != "" {
+		t.Fatalf("缺失原生 ID 时不应填充: agent=%q tool=%q", normalized.NativeAgentID, normalized.NativeToolID)
+	}
+}
+
 func TestKnownFieldNamesCoverNormalizedFields(t *testing.T) {
 	known := map[string]bool{}
 	for _, name := range runtime.KnownFieldNames {

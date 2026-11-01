@@ -2,12 +2,36 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
+
+// assertFieldCoverage decodes the stored coverage JSON (jsonb reorders object
+// keys) and checks the values round-tripped unchanged.
+func assertFieldCoverage(t *testing.T, label string, raw json.RawMessage) {
+	t.Helper()
+	var entries []struct {
+		FieldPath string `json:"field_path"`
+		State     string `json:"state"`
+		Reason    string `json:"reason"`
+	}
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatalf("%s: 解析 field_coverage: %v (raw=%s)", label, err, raw)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("%s: field_coverage 条数 = %d，期望 2 (raw=%s)", label, len(entries), raw)
+	}
+	if entries[0].FieldPath != "tool_input" || entries[0].State != "not_observed" || entries[0].Reason != "hook 未提供" {
+		t.Fatalf("%s: entries[0] = %+v", label, entries[0])
+	}
+	if entries[1].FieldPath != "tool_name" || entries[1].State != "observed" || entries[1].Reason != "" {
+		t.Fatalf("%s: entries[1] = %+v", label, entries[1])
+	}
+}
 
 func TestSessionRunsCreatedSupersededAndClosed(t *testing.T) {
 	store := newTestStore(t)
@@ -103,5 +127,147 @@ func TestRuntimeEventDeduplication(t *testing.T) {
 	}
 	if len(probes) != 1 || probes[0].NativeEventName != "AxivowOSProbe" {
 		t.Fatalf("EndpointEvents = %+v", probes)
+	}
+}
+
+func TestRuntimeEventProductContextRoundTrip(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000003"
+	bootstrapOrg(ctx, t, store, orgID, "org-product-context", "admin")
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-product", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	ev := runtime.Event{
+		InstallationID:      "inst-product",
+		EndpointID:          endpoint.ID,
+		EventID:             "ctx-1",
+		Sequence:            1,
+		AgentProduct:        "codex",
+		ProductVersion:      "0.9.0",
+		AdapterVersion:      "0.1.0",
+		Surface:             "cli",
+		NativeEventName:     "PreToolUse",
+		NativeSchemaVersion: "hooks/v1",
+		NativeSessionID:     "sess-product",
+		SessionIDSource:     "native",
+		SessionRunID:        "run-1",
+		NativeToolID:        "toolu_1",
+		NativeAgentID:       "agent-1",
+		FieldCoverage: []byte(`[{"field_path":"tool_input","state":"not_observed","reason":"hook 未提供"},` +
+			`{"field_path":"tool_name","state":"observed","reason":""}]`),
+		ObservedAt: time.Now().UTC(),
+	}
+	ev2 := ev
+	ev2.EventID, ev2.Sequence, ev2.NativeEventName = "ctx-2", 2, "PostToolUse"
+	// 未上报覆盖时列保持 NULL，旧行/低版本 adapter 不应被强制补值。
+	ev2.FieldCoverage = nil
+	ev2.ObservedAt = ev.ObservedAt.Add(time.Second)
+	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{ev, ev2}); err != nil || n != 2 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	sessions, _, err := store.ListSessions(ctx, orgID, "", 10, runtime.SessionFilter{})
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("ListSessions sessions=%d err=%v", len(sessions), err)
+	}
+	events, err := store.SessionEvents(ctx, orgID, sessions[0].ID)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("SessionEvents events=%d err=%v", len(events), err)
+	}
+	got := events[0]
+	if got.ProductVersion != "0.9.0" || got.AdapterVersion != "0.1.0" ||
+		got.NativeToolID != "toolu_1" || got.NativeAgentID != "agent-1" ||
+		got.SessionRunID != "run-1" || got.NativeSchemaVersion != "hooks/v1" {
+		t.Fatalf("product context 未完整回读: %+v", got)
+	}
+	assertFieldCoverage(t, "SessionEvents", got.FieldCoverage)
+	if events[1].FieldCoverage != nil {
+		t.Fatalf("未上报覆盖时应为空，得到 %s", events[1].FieldCoverage)
+	}
+	single, err := store.SessionEvent(ctx, orgID, sessions[0].ID, "ctx-1")
+	if err != nil || single.NativeToolID != "toolu_1" {
+		t.Fatalf("SessionEvent = %+v err=%v", single, err)
+	}
+	assertFieldCoverage(t, "SessionEvent", single.FieldCoverage)
+	after, err := store.SessionEventsAfter(ctx, orgID, sessions[0].ID, time.Time{}, 0, 10)
+	if err != nil || len(after) != 2 {
+		t.Fatalf("SessionEventsAfter events=%d err=%v", len(after), err)
+	}
+	assertFieldCoverage(t, "SessionEventsAfter", after[0].FieldCoverage)
+	none, err := store.SessionEventsAfter(ctx, orgID, sessions[0].ID, ev2.ObservedAt, ev2.Sequence, 10)
+	if err != nil || len(none) != 0 {
+		t.Fatalf("游标之后不应再有事件: n=%d err=%v", len(none), err)
+	}
+}
+
+func TestSessionTreeGroupsAndCapsSessions(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000004"
+	bootstrapOrg(ctx, t, store, orgID, "org-session-tree", "admin")
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-tree", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	t0 := time.Now().UTC()
+	events := []runtime.Event{
+		{InstallationID: "inst-tree", EndpointID: endpoint.ID, EventID: "tree-1", Sequence: 1,
+			AgentProduct: "claude-code", Surface: "cli", NativeEventName: "SessionStart",
+			NativeSessionID: "sess-a1", SessionIDSource: "native", OSUserID: "501",
+			AgentInstanceID: "claude-a", ObservedAt: t0},
+		{InstallationID: "inst-tree", EndpointID: endpoint.ID, EventID: "tree-2", Sequence: 2,
+			AgentProduct: "claude-code", Surface: "cli", NativeEventName: "SessionStart",
+			NativeSessionID: "sess-a2", SessionIDSource: "native", OSUserID: "501",
+			AgentInstanceID: "claude-a", ObservedAt: t0.Add(time.Minute)},
+		{InstallationID: "inst-tree", EndpointID: endpoint.ID, EventID: "tree-3", Sequence: 3,
+			AgentProduct: "claude-code", Surface: "cli", NativeEventName: "SessionStart",
+			NativeSessionID: "sess-a3", SessionIDSource: "native", OSUserID: "501",
+			AgentInstanceID: "claude-a", ObservedAt: t0.Add(2 * time.Minute)},
+		{InstallationID: "inst-tree", EndpointID: endpoint.ID, EventID: "tree-4", Sequence: 4,
+			AgentProduct: "codex", Surface: "cli", NativeEventName: "SessionStart",
+			NativeSessionID: "sess-b1", SessionIDSource: "native", OSUserID: "501",
+			AgentInstanceID: "codex-b", ObservedAt: t0.Add(3 * time.Minute)},
+	}
+	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != 4 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+
+	tree, err := store.SessionTree(ctx, orgID, 2)
+	if err != nil {
+		t.Fatalf("SessionTree: %v", err)
+	}
+	if tree.TotalSessions != 4 || tree.ActiveSessions != 4 {
+		t.Fatalf("tree totals = %+v", tree)
+	}
+	if len(tree.Endpoints) != 1 || tree.Endpoints[0].Hostname != "host-tree" {
+		t.Fatalf("endpoints = %+v", tree.Endpoints)
+	}
+	ep := tree.Endpoints[0]
+	if ep.SessionCount != 4 || len(ep.Users) != 1 {
+		t.Fatalf("endpoint = %+v", ep)
+	}
+	if len(ep.Users[0].Agents) != 2 {
+		t.Fatalf("agents = %+v", ep.Users[0].Agents)
+	}
+	var claude, codex *runtime.SessionTreeAgent
+	for i := range ep.Users[0].Agents {
+		agent := &ep.Users[0].Agents[i]
+		switch agent.AgentProduct {
+		case "claude-code":
+			claude = agent
+		case "codex":
+			codex = agent
+		}
+	}
+	if claude == nil || claude.SessionCount != 3 || len(claude.Sessions) != 2 {
+		t.Fatalf("claude agent 未按 perInstanceLimit 截断: %+v", claude)
+	}
+	if codex == nil || codex.SessionCount != 1 || len(codex.Sessions) != 1 {
+		t.Fatalf("codex agent = %+v", codex)
 	}
 }
