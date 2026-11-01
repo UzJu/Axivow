@@ -1,0 +1,16 @@
+{
+  "hook_event_name": "subagent_start",
+  "tool_name": null,
+  "tool_input": null,
+  "session_id": "sess_fixture_001",
+  "cwd": "/home/fixture/project",
+  "extra": {
+    "parent_session_id": "sess_fixture_001",
+    "parent_turn_id": "sess_fixture_001:task_fixture_001:tur_00000003",
+    "parent_subagent_id": "subagent_fixture_parent_001",
+    "child_session_id": "sess_fixture_child_001",
+    "child_subagent_id": "subagent_fixture_child_001",
+    "child_role": "researcher",
+    "child_goal": "Collect synthetic fixture evidence."
+  }
+}

@@ -139,6 +139,18 @@ var workbuddyKnownFieldNames = []string{
 	"stop_hook_active", "last_assistant_message",
 }
 
+// hermesKnownFieldNames 是 Hermes shell hook 载荷实际会暴露的字段。
+var hermesKnownFieldNames = []string{
+	"prompt", "response", "tool_name", "tool_input", "tool_result",
+	"command", "task_id", "turn_id", "tool_call_id", "api_request_id",
+	"model", "platform", "sender_id", "parent_session_id",
+	"child_session_id", "child_role", "child_goal", "child_summary",
+	"child_status", "duration_ms", "status", "error_type",
+	"error_message", "completed", "failed", "interrupted",
+	"turn_exit_reason", "coding", "attempt", "final_response",
+	"changed_paths", "cwd",
+}
+
 // KnownFieldNamesFor 返回产品 adapter 实际会暴露的字段清单（副本）。
 // 未知产品返回 nil：无法确认该产品的字段集合时，不生成 observed/not_observed
 // 覆盖声明，避免把未检查的字段伪装成已检查。
@@ -158,6 +170,8 @@ func KnownFieldNamesFor(product string) []string {
 		return append([]string(nil), qoderKnownFieldNames...)
 	case "workbuddy":
 		return append([]string(nil), workbuddyKnownFieldNames...)
+	case "hermes":
+		return append([]string(nil), hermesKnownFieldNames...)
 	default:
 		return nil
 	}

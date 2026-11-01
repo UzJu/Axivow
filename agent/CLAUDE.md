@@ -31,6 +31,7 @@
 - 本地只执行已验证、已确认并适用于当前版本/OS 的策略；向平台报告策略版本、接收确认和实际执行结果。
 - 发往 Backend 前，对任一 AI Agent adapter/Probe 实际可见的运行时事件数据尽力执行 DLP 和凭证过滤；不能把不可见字段标成已检查。该脱敏不得静默改写独立上传的 Skill 原文。
 - 事件先写入有界本地缓冲，按 Backend ACK 续传；队列空间、保留时间、重试间隔和磁盘用量必须受限。
+- Hermes shell hook 安装只增量维护 `~/.hermes/config.yaml` 中命令含 `--managed-by axivow` 的条目：保留用户 hooks、`hooks.outbound`、未知键、注释与键顺序；`hooks` 或事件键结构不符时拒绝写入（`ErrHooksConflict`）。`integrations.hermes.enabled` 默认 false（显式 opt-in）；`hook_timeout_seconds` 默认 10、范围 1–120；`fail_closed` 只写到 `pre_tool_call` 条目，hook 进程从 `--config` 读取，不使用命令行开关或环境变量。安装器只读 `~/.hermes/shell-hooks-allowlist.json` 与顶层 `hooks_auto_accept` 判断 consent，绝不写入；错误信息只含路径与键名，`config.yaml` 可能含明文 provider key，禁止把配置内容写进错误或日志。
 
 ## 代码结构约定
 
@@ -38,7 +39,7 @@
 - 禁止在单个 Go 文件中堆叠超长内容。新文件保持单一职责、规模可控（通常不超过约 500 行）；当文件因承担多个职责而明显超长时必须拆分到独立文件（类型/配置、核心逻辑、传输与适配、测试各自成文件），不得机械按行切割。已超长的现有文件不得继续在其中追加新职责或大段逻辑，新增内容放入新的聚焦文件。
 - `cmd/axivow-agent/` 只负责读取配置、装配模块、启动服务和优雅退出。
 - 当前 `cmd/axivow-agent/` 与 `internal/app/` 仅提供版本输出、启动/信号退出流程；尚未扫描端点、安装 Hook/Mods、采集运行时事件或连接 Backend。
-- `internal/adapter/` 定义通用描述、安装实例、能力状态、事件信封和 adapter 注册表；产品特定接入放在 `internal/adapter/<product>/`。内置 adapter 包括 `claudecode`、`codex`、`kilocode`、`openclaw`、`qoder` 与 `workbuddy`；OpenClaw 通过 `internal/integration/openclaw.go` 装配，桥接插件源码与嵌入资源在 `agent/plugins/openclaw/`。
+- `internal/adapter/` 定义通用描述、安装实例、能力状态、事件信封和 adapter 注册表；产品特定接入放在 `internal/adapter/<product>/`。内置 adapter 包括 `claudecode`、`codex`、`cursor`、`kilocode`、`openclaw`、`qoder`、`qoder-cn`、`workbuddy` 与 `hermes`；OpenClaw 通过 `internal/integration/openclaw.go` 装配，桥接插件源码与嵌入资源在 `agent/plugins/openclaw/`。
 - `internal/adapter/codex/` 负责 Codex 只读资产发现与用户级 hook 接入：以增量方式维护 `$CODEX_HOME/hooks.json` 中命令含 `--managed-by axivow` 的 command handler，保留用户条目、`description` 与其他顶层字段；安装前读取 `config.toml` 与托管 `requirements.toml` 判断 hooks 是否被禁用，安装后在 `codex-integration.json` 记录期望命令指纹、`trust_required` 与完整性状态。能力上报按版本/托管策略/完整性/信任与首事件证据逐事件给出；信任状态只读 `config.toml` 的 `[hooks.state]`（按 hooks.json 中自有 handler 的实际组/处理器索引匹配），绝不写 `trusted_hash`。首个 hook 事件时间等运行证据记录在 `$CODEX_HOME/.axivow-hook-state.json`（0600）。
 - `integrations.codex` 控制 Codex 接入安装：`enabled=false` 只跳过安装（卸载始终清理自有条目），`hook_timeout_seconds`（1–120，默认 10）与 `hook_timeout_short_seconds`（1–3，默认 3，用于 `SessionEnd`/`Interrupt`）写入每个 handler 的 `timeout`。
 - `integrations.kilocode` 控制 Kilo Code 全局 JS 插件接入：`enabled` 缺省 true（`false` 只跳过安装，卸载始终清理 Axivow 自有插件与状态文件），`plugin_dir` 为空按平台解析（非空必须是绝对路径），`binary_path` 为空回退 PATH 探测 `kilo`/`kilocode`（非空必须是绝对路径），`hook_timeout_ms`（200–5000，默认 1500）、`fallback_timeout_ms`（500–10000，默认 3000）、`observe_throttle_ms`（0–60000，默认 1000，0 关闭节流）。Kilo 自身配置不被 Axivow 修改。
@@ -49,6 +50,7 @@
 - Qoder 的 `PreToolUse` 只在 `acceptEdits`/`bypassPermissions` 下允许 redact 改写；其余事件只观察。`disableAllHooks`、`hooksConfig.enabled=false`、`hooksConfig.headlessFastMode` 等旁路只检测并上报，不修改用户配置。
 - `internal/adapter/workbuddy/` 负责 WorkBuddy 只读资产发现与用户级 `settings.json` Hook 接入：国内版 `.workbuddy` 与国际版 `.workbuddy-ai` 两个数据根可同机共存，只增量管理命令含 `AXIVOW_MANAGED_HOOK=1` 与 `--agent workbuddy` 的 handler，保留用户条目；`disableAllHooks=true` 视为不支持且不写配置；安装后写 `workbuddy-integration.json`。未发现数据根时报告未安装，不创建目录。
 - `integrations.workbuddy` 控制 WorkBuddy 接入安装：`enabled=false` 只跳过安装（uninstall/purge 始终清理自有 Hook、备份与 `workbuddy-integration.json`），`hook_timeout_seconds`（1–120，默认 10）经 `InstallOptions.HookTimeoutSeconds` 原样写入每个 Axivow handler 的 `timeout`，adapter 内不得另立默认常量。配置加载失败时 CLI 跳过 WorkBuddy 安装，不得以 timeout 0 写入 settings。命令 Hook 的 stdin 读取失败或超过 1 MiB 时先向 stdout 输出合法 `{}` 再返回非阻断退出码，避免 WorkBuddy 把空 stdout 当非法 JSON；Claude Code/Codex 同样将 `{}` 视为无意见。
+- `internal/adapter/hermes/` 与 `internal/integration/hermes.go` 提供 Hermes Agent 只读发现、`integrations.hermes` shell hook 安装与同步 hook 处理；生命周期 `preview`。`enabled=true` 时向 `~/.hermes/config.yaml` 增量注册命令含 `--managed-by axivow` 的 11 个事件条目。安装条目、consent、重启和首个事件是不同状态，不得仅因条目已写入就宣称 Hook 已生效；能力上报通过 `CapabilitiesWithSettings` 反映 `enabled=false`。`--config` 未加载时 install 跳过 Hermes（无法确认 opt-in），hook 的 `fail_closed` 也只在 YAML 可读时生效。
 - `mods/claude-code/` 当前仅有设计说明；后续 JS/TS 插件源代码、清单、构建与签名资源归此目录管理，并与 Go Agent 统一版本和卸载生命周期。
 - `internal/{discovery,runtime,transport,spool}/` 已实现 Claude Code、Codex 与 OpenClaw 的发现、事件、策略与上传路径；具体能力以各包测试和实现为准，不因目录存在推断所有产品已覆盖。
 - Agent 配置样例位于仓库根目录 `configs/agent.yaml`；入口已通过 `--config` 加载 YAML，缺文件、未知字段或非法 endpoint 都会使启动失败。

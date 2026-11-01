@@ -26,6 +26,21 @@ type InstallPaths struct {
 	ProductStatePath string
 }
 
+// HookSettings carries the product-neutral shell-hook install inputs from the
+// Agent YAML config. Products without shell hooks ignore them; each adapter
+// stays the owner of what it registers.
+type HookSettings struct {
+	// Enabled is false by default: a product's own configuration is only
+	// rewritten when the deployment explicitly opts in.
+	Enabled bool
+	// TimeoutSeconds is the per-entry hook timeout; adapters apply their own
+	// validated default when it is zero.
+	TimeoutSeconds int
+	// FailClosed is honoured only by products with a verified synchronous
+	// control point; the hook process reads it from AxivowConfigPath.
+	FailClosed bool
+}
+
 // InstallOptions carries per-user install inputs. Adapters must only touch
 // Axivow-owned entries: they never rewrite unrelated user configuration.
 type InstallOptions struct {
@@ -58,6 +73,9 @@ type InstallOptions struct {
 	// HelperStatePath is the per-user helper state file the bridge plugin uses
 	// for local IPC (OpenClaw). Other adapters ignore it.
 	HelperStatePath string
+	// Hooks carries shell-hook install settings (for example Hermes
+	// integrations.hermes); ignored by products without shell hooks.
+	Hooks HookSettings
 }
 
 // UninstallOptions mirrors InstallOptions for removal.
@@ -101,6 +119,14 @@ type ProjectRootsProvider interface {
 // explicitly instead of assuming hooks work.
 type HookHandler interface {
 	HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error
+}
+
+// HookGapRecorder is the optional capability to record a coverage gap for input
+// the core never handed to the adapter (stdin read failure or the 1 MiB input
+// limit). The record must never contain payload bytes; only the event name and
+// a fixed reason are reported.
+type HookGapRecorder interface {
+	RecordHookGap(spoolPath, instanceID, eventName, reason string) error
 }
 
 // HookHandlerFor returns the adapter's hook handler when it implements one.
@@ -149,6 +175,14 @@ type InstallOutcome struct {
 // output stays honest; the base Adapter interface remains unchanged.
 type InstallOutcomeReporter interface {
 	LastInstallOutcome() InstallOutcome
+}
+
+// CapabilitiesWithSettings is the optional deployment-aware capability report.
+// Products whose capability facts depend on the Agent's integration settings
+// (for example Hermes shell hooks being disabled) implement it; callers must
+// fall back to Adapter.Capabilities when it is absent.
+type CapabilitiesWithSettings interface {
+	CapabilitiesWithSettings(home string, settings HookSettings) []adapter.Capability
 }
 
 // Registry holds adapters by product ID. It is safe for concurrent use.
@@ -218,6 +252,7 @@ func DefaultAdapters() *Registry {
 		_ = r.Register(NewQoder())
 		_ = r.Register(NewQoderCN())
 		_ = r.Register(NewWorkBuddy())
+		_ = r.Register(NewHermes())
 		defaultRegistry = r
 	})
 	return defaultRegistry

@@ -246,6 +246,7 @@ var killSwitchProductIDs = []string{
 	agentruntime.ProductCursor,
 	agentruntime.ProductQoder,
 	agentruntime.ProductQoderCN,
+	agentruntime.ProductHermes,
 }
 
 // matchersForProducts validates every product before any process is enumerated

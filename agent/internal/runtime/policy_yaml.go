@@ -130,22 +130,21 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 			return Policy{}, fmt.Errorf("规则 %q 引用了未知 detector: %q", r.ID, r.When.Detector)
 		}
 		if action == ActionDeny && !synchronousEventForScope(r.When.Event, p.Products) {
-			// 未限定 scope.products 的策略适用于所有声明该事件的产品；这些产品
-			// 必须全部把事件标记为同步点，且至少两个产品共同声明。事件只被单一
-			// 产品声明时必须显式写 scope.products，例如 Kilo 专属策略需写
-			// scope.products: [kilocode]。
-			return Policy{}, fmt.Errorf("规则 %q 的 deny 只能用于已验证的同步控制点；未限定 scope.products 时该事件必须在所有声明它的产品上可同步阻断且至少被两个产品共同声明，单一产品事件须显式写 scope.products，当前事件: %q", r.ID, r.When.Event)
+			// 未限定 scope.products 的策略适用于所有已注册产品，因此只有在所有
+			// 暴露该事件的产品上都是已验证同步控制点的事件才能 deny；不暴露该事件
+			// 的产品不会收到它，不参与判定；产品专属同步点必须显式写
+			// scope.products（R11：未限定策略只按暴露该事件的产品判定）。
+			return Policy{}, fmt.Errorf("规则 %q 的 deny 只能用于已验证的同步控制点；未限定 scope.products 时该事件必须在所有暴露该事件的已注册产品上可同步阻断，当前事件: %q", r.ID, r.When.Event)
 		}
 		if action == ActionRedact {
 			if strings.TrimSpace(r.Then.Replacement) == "" {
 				return Policy{}, fmt.Errorf("规则 %q 的 redact 必须提供 replacement", r.ID)
 			}
-			// Observe 模式允许对任意可见字段记录 would_redact；Block 模式只能
-			// 在已验证的可改写控制点执行真实改写（如 Claude/Codex 的
-			// PreToolUse、Kilo 的 tool.execute.before/after）。
+			// Observe 模式允许对任意可见字段记录 would_redact；Block 模式只能在
+			// 已注册产品声明为可改写的事件上执行真实改写。
 			if mode == ModeBlock {
 				if !redactableEventForScope(r.When.Event, p.Products) {
-					return Policy{}, fmt.Errorf("规则 %q 的 redact 在 block 模式下只支持已验证的可改写控制点，当前事件: %q", r.ID, r.When.Event)
+					return Policy{}, fmt.Errorf("规则 %q 的 redact 在 block 模式下仅在已注册产品声明为可改写的事件上支持改写，当前事件: %q", r.ID, r.When.Event)
 				}
 				if r.When.Field != "" && !redactableField(r.When.Field) {
 					return Policy{}, fmt.Errorf("规则 %q 的 redact 只能作用于 tool_input/tool_response 字段，当前字段: %q", r.ID, r.When.Field)

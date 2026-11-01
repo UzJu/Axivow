@@ -113,3 +113,15 @@ integrations:
     # 写入 WorkBuddy settings.json 中 Axivow handler 的 timeout（秒，1–120）。
     # 社区实测部分事件宿主上限约 10s，Axivow hook 目标 <2s。
     hook_timeout_seconds: 10
+
+  hermes:
+    # 显式 opt-in：默认 false，只有开启后安装才会向 ~/.hermes/config.yaml
+    # 注册 Axivow 自有 shell hooks（命令含 --managed-by axivow）。
+    # 在 Backend Hermes 事件目录与会话支持（Task 9）落地前不得默认开启：
+    # 端点采集到的事件无法在 Backend 正确归属/呈现。
+    enabled: false
+    # 写入每个 hook 条目的 timeout（秒），范围 1–120；默认 10。
+    hook_timeout_seconds: 10
+    # true 时只给 pre_tool_call 条目写 fail_closed: true；hook 进程从
+    # --config 读取，不使用命令行开关或环境变量。
+    fail_closed: false
