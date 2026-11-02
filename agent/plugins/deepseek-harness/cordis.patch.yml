@@ -1,0 +1,6 @@
+# Axivow security bundle layer: inserts exactly one Cordis row.
+# The row waits for the tools service (inject) and registers the tool gate,
+# the monotonic guard, and the observation listeners from index.js.
+- insert:
+    - id: axivow-security
+      name: '@axivow/dsh-security'

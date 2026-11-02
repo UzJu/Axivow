@@ -1,10 +1,11 @@
 package runtime
 
 import (
-	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -25,6 +26,9 @@ type EventRecord struct {
 	Surface         string `json:"surface"`
 	NativeSessionID string `json:"session_id,omitempty"`
 	SessionSource   string `json:"session_id_source,omitempty"`
+	// SessionRunID 是来源显式给出的 run 身份（bridge v2 ctx.run_id）。
+	// 写入、离线追加与上传都必须原样保留。
+	SessionRunID string `json:"session_run_id,omitempty"`
 	// NativeAgentID/NativeToolID/NativeSchemaVersion 保留产品原生标识，跨进程
 	// 上报后仍可回溯到该产品的原生会话/工具调用；产品未提供时留空。
 	NativeAgentID       string          `json:"native_agent_id,omitempty"`
@@ -95,8 +99,14 @@ func RecordCoverageGap(spoolPath, product, adapterVersion, instanceID, reason, d
 	return AppendEventRecord(spoolPath, rec)
 }
 
-// ReadEventRecords reads records appended after offset. On a parse error the
-// malformed line is skipped; offset advances past everything read.
+// maxEventLineBytes 与旧 scanner 的 2 MiB 上限一致；超长行仍被消费，
+// 只是不解析，避免永久阻塞后续事件。
+const maxEventLineBytes = 2 * 1024 * 1024
+
+// ReadEventRecords reads records appended after offset. A trailing line
+// without a newline is a concurrent append still in progress and is NOT
+// consumed: the next read must see the complete line. Malformed complete lines
+// and oversize lines are consumed and skipped.
 func ReadEventRecords(path string, offset int64) ([]EventRecord, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -116,21 +126,32 @@ func ReadEventRecords(path string, offset int64) ([]EventRecord, int64, error) {
 	if _, err := f.Seek(offset, 0); err != nil {
 		return nil, offset, err
 	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, offset, err
+	}
 	var records []EventRecord
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
 	consumed := offset
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		consumed += int64(len(line)) + 1
+	for {
+		end := bytes.IndexByte(data, '\n')
+		if end < 0 {
+			// 剩余字节没有换行：可能是尚未写完的半行。
+			break
+		}
+		line := data[:end]
+		data = data[end+1:]
+		consumed += int64(end) + 1
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		if len(line) > maxEventLineBytes {
+			continue
+		}
 		var rec EventRecord
 		if err := json.Unmarshal(line, &rec); err != nil {
 			continue
 		}
 		records = append(records, rec)
-	}
-	if err := scanner.Err(); err != nil {
-		return records, consumed, err
 	}
 	return records, consumed, nil
 }

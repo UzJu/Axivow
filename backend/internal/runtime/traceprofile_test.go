@@ -18,6 +18,7 @@ var traceProfileProducts = []string{
 	"cline",
 	"kilocode",
 	"pi",
+	"deepseek-harness",
 }
 
 func TestTraceProfilesRolesAndPairs(t *testing.T) {

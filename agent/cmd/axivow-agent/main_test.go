@@ -21,6 +21,53 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
+func TestDeepSeekHarnessInstallGateAndOptions(t *testing.T) {
+	adapterValue := integration.NewDeepSeekHarness()
+	cfg := config.Config{}
+	cfg.State.EventSpoolFile = filepath.Join(t.TempDir(), "events.jsonl")
+	cfg.Integrations.DeepSeekHarness.Profile = "web"
+
+	if shouldInstall(true, &cfg, adapterValue) {
+		t.Fatal("deepseek_harness 默认关闭，安装必须跳过")
+	}
+	if shouldInstall(true, nil, adapterValue) {
+		t.Fatal("配置未加载时不能确认 opt-in，安装必须跳过")
+	}
+	if reason := skipInstallReason(&cfg, adapterValue); !strings.Contains(reason, "integrations.deepseek_harness.enabled=false") {
+		t.Fatalf("skip reason = %q", reason)
+	}
+
+	cfg.Integrations.DeepSeekHarness.Enabled = true
+	cfg.Integrations.DeepSeekHarness.FailClosed = true
+	cfg.Integrations.DeepSeekHarness.HookTimeoutSeconds = 7
+	cfg.Integrations.DeepSeekHarness.MaxObserveInflight = 9
+	cfg.Integrations.DeepSeekHarness.BinaryPath = "/opt/dsh"
+	if !shouldInstall(true, &cfg, adapterValue) {
+		t.Fatal("enabled=true 时安装不应被跳过")
+	}
+	if !shouldInstall(false, &cfg, adapterValue) {
+		t.Fatal("卸载不受 enabled 影响")
+	}
+
+	opts := installOptionsFor(adapterValue, &cfg, "/home/user", "/opt/axivow/axivow-agent", "/opt/axivow/agent.yaml", integration.InstallPaths{})
+	if opts.ProductProfile != "web" || opts.ProductBinaryPath != "/opt/dsh" {
+		t.Fatalf("opts = %+v", opts)
+	}
+	if opts.HookTimeoutSeconds != 7 || opts.MaxObserveInflight != 9 || !opts.PluginFailClosed {
+		t.Fatalf("opts = %+v", opts)
+	}
+	if opts.HelperStatePath == "" {
+		t.Fatal("helper state path must be wired for the plugin")
+	}
+
+	if got := integrationConfigKey("deepseek-harness"); got != "deepseek_harness" {
+		t.Fatalf("config key = %q", got)
+	}
+	if got := integrationConfigKey("qoder-cn"); got != "qoder_cn" {
+		t.Fatalf("config key = %q", got)
+	}
+}
+
 // CLI 用法错误必须是 Claude Code 的非阻断退出码（1），不能是会阻断
 // PreToolUse/UserPromptSubmit 的 exit 2；真正的 deny 只通过 Hook JSON 输出。
 func TestRunHookCommandFlagErrorIsNonBlocking(t *testing.T) {

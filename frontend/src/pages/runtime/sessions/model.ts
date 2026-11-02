@@ -130,7 +130,8 @@ export function buildSessionTree(
     user.sessionCount += 1;
     terminal.sessionCount += 1;
 
-    if (session.status === 'active') {
+    // active 与 resumed 都是“未观察到结束”，统计口径必须和 Backend 树一致。
+    if (session.status === 'active' || session.status === 'resumed') {
       activeSessions += 1;
       agent.activeCount += 1;
       user.activeCount += 1;

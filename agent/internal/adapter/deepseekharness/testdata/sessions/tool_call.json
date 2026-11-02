@@ -1,0 +1,32 @@
+{
+  "schema": "axivow.deepseek-harness.bridge/v2",
+  "event_id": "fixture-tool-call",
+  "event_name": "tool/call",
+  "harness_version": "0.2.2-alpha.2",
+  "plugin_version": "0.2.0",
+  "profile": "web",
+  "received_at_ms": 1761912420000,
+  "event": {
+    "seq": 7,
+    "time": 1761912420000,
+    "turn": 1,
+    "step": 1,
+    "callId": "call-fixture-1",
+    "name": "bash",
+    "arguments": "{\"command\":\"ls\"}"
+  },
+  "ctx": {
+    "session_id": "sess-fixture",
+    "agent_id": "agent-fixture-2",
+    "cwd": "/workspace",
+    "harness_home": "/home/user/.dsh",
+    "profile": "web",
+    "runtime_id": "runtime-fixture",
+    "run_id": "run-fixture-2",
+    "source_seq": 7,
+    "native_seq": 7,
+    "native_time": 1761912420000,
+    "start_observed": true,
+    "lifecycle_incomplete": false
+  }
+}

@@ -1,9 +1,14 @@
 package runtime
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -59,8 +64,11 @@ func TestRecordCoverageGapWritesGapEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("spool 权限 = %o，期望 600", perm)
+	// Windows 不落实 POSIX 权限位（Chmod 只影响只读位），这里只断言内容。
+	if goruntime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("spool 权限 = %o，期望 600", perm)
+		}
 	}
 	records, _, err := ReadEventRecords(path, 0)
 	if err != nil {
@@ -152,5 +160,53 @@ func TestTruncateEventFileFullyReadKeepsSmallFile(t *testing.T) {
 	}
 	if truncated {
 		t.Fatal("未超过上限不得截断")
+	}
+}
+
+// TestAppendEventRecordFromConcurrentProducers pins the cross-platform write
+// path: concurrent hook processes append whole JSONL lines under an exclusive
+// lock. On Windows the handle must be opened read-write or LockFileEx fails.
+func TestAppendEventRecordFromConcurrentProducers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	const producers = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, producers)
+	for i := 0; i < producers; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			errs <- AppendEventRecord(path, EventRecord{
+				EventID:         fmt.Sprintf("evt-%d", n),
+				NativeEventName: "probe",
+				AgentProduct:    "test",
+				Surface:         "cli",
+				ObservedAt:      time.Now().UTC(),
+			})
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := 0
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var rec EventRecord
+		if err := json.Unmarshal(line, &rec); err != nil {
+			t.Fatalf("line %d is not whole JSON: %v (%q)", lines, err, line)
+		}
+		lines++
+	}
+	if lines != producers {
+		t.Fatalf("lines = %d, want %d", lines, producers)
 	}
 }

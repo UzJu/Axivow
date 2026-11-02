@@ -65,6 +65,12 @@ func BuildSpans(sessionID string, events []StoredEvent, decisions []Decision) []
 // profiles；不在任何 Profile 中的事件不生成 Span。status 决定时间线末尾
 // 仍未闭合的 Span 是运行中（active/resumed）还是未完成。
 func BuildSpansFor(profiles []TraceProfile, status SessionStatus, sessionID string, events []StoredEvent, decisions []Decision) []Span {
+	// DeepSeek Harness v2 先按 run 独立构建，再合并到逻辑 Session 根；
+	// v1 或没有 run 证据的会话保持原解释。
+	if harnessV2Evidence(profiles, events) {
+		return buildHarnessV2Spans(profiles, status, sessionID, events, decisions)
+	}
+	profiles = harnessProfilesMatching(profiles, events)
 	b := &spanBuilder{
 		sessionID:        sessionID,
 		profiles:         profiles,
@@ -107,6 +113,9 @@ func BuildSpansFor(profiles []TraceProfile, status SessionStatus, sessionID stri
 
 type spanBuilder struct {
 	sessionID        string
+	// idPrefix 是 Span ID 的作用域前缀；run 分组构建时包含 run 身份，
+	// 避免不同 run 的同名事件聚合到同一节点。
+	idPrefix         string
 	profiles         []TraceProfile
 	primaryProfileID string
 	status           SessionStatus
@@ -117,6 +126,15 @@ type spanBuilder struct {
 	subagents        []openSubagent
 	lastAt           time.Time
 	byEventID        map[string]int // 起始 event_id -> span 下标，仅事件 Span
+}
+
+// spanID 生成 Span 标识。idPrefix 为空时退回 Session 作用域。
+func (b *spanBuilder) spanID(kind, eventID string) string {
+	prefix := b.idPrefix
+	if prefix == "" {
+		prefix = b.sessionID
+	}
+	return prefix + ":" + kind + ":" + eventID
 }
 
 // openSubagent 记录一个尚未闭合的子代理区间。agentID 是该产品原生 agent_id；
@@ -130,7 +148,7 @@ type openSubagent struct {
 // 结束事件时才改为 ok/error/interrupted。
 func (b *spanBuilder) open(eventID, kind, name string, at time.Time, parent int, attrs map[string]any) int {
 	s := Span{
-		ID:         b.sessionID + ":" + kind + ":" + eventID,
+		ID:         b.spanID(kind, eventID),
 		TraceID:    b.sessionID,
 		SessionID:  b.sessionID,
 		Name:       name,
@@ -226,7 +244,7 @@ func (b *spanBuilder) observe(e StoredEvent) {
 		}
 		b.tools = append(b.tools, b.open(e.EventID, spanKindTool, name, e.ObservedAt, parent, attrs))
 	case RoleToolEnd:
-		b.closeTool(e, toolSpanName(e), e.ObservedAt, endStatusSpan(event.EndStatus))
+		b.closeTool(e, toolSpanName(e), e.ObservedAt, toolEndStatus(e, endStatusSpan(event.EndStatus)))
 	case RoleSubagentStart:
 		attrs := baseAttrs(e)
 		if e.NativeAgentID != "" {
@@ -279,7 +297,7 @@ func (b *spanBuilder) policy(d Decision) {
 		parent = b.session
 	}
 	span := Span{
-		ID:         b.sessionID + ":" + spanKindPolicy + ":" + d.EventID,
+		ID:         b.spanID(spanKindPolicy, d.EventID),
 		TraceID:    b.sessionID,
 		SessionID:  b.sessionID,
 		Name:       spanKindPolicy + ":" + d.Action,
@@ -317,15 +335,31 @@ func (b *spanBuilder) closeTool(e StoredEvent, name string, at time.Time, status
 			b.closeToolAt(i, idx, at, status, spanPairingNativeID)
 			return
 		}
+		// Harness 提供了原生 ID 却找不到同 run 的区间时，不得退回去闭合
+		// 另一个 ID 的同名工具。其他产品保持历史 name_lifo 语义。
+		if strictToolPairing(e) {
+			return
+		}
 	}
 	for i := len(b.tools) - 1; i >= 0; i-- {
 		idx := b.tools[i]
 		if b.spans[idx].Name != name {
 			continue
 		}
+		// 严格产品只在“两端都没有 ID”时允许同名回退：起点带 ID 而结果
+		// 缺失 ID 时不能闭合同名的另一个调用。
+		if strictToolPairing(e) && b.toolNativeID(idx) != "" {
+			continue
+		}
 		b.closeToolAt(i, idx, at, status, spanPairingName)
 		return
 	}
+}
+
+// strictToolPairing 只对 Harness 启用严格配对：提供了 ID 就必须按 ID 配对，
+// 找不到时保持未闭合，而不是闭合同名但不同 ID 的区间。
+func strictToolPairing(e StoredEvent) bool {
+	return e.AgentProduct == "deepseek-harness"
 }
 
 func (b *spanBuilder) toolNativeID(idx int) string {

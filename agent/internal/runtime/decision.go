@@ -72,6 +72,12 @@ func emissionStatus(product string, a Action) string {
 			return "emitted_deny"
 		}
 		return "emitted_redact"
+	case "deepseek-harness":
+		// Harness 不向插件回执 guard/拒绝是否已生效；只能表达已写出。
+		if a == ActionDeny {
+			return "emitted_deny"
+		}
+		return "emitted_redact"
 	default:
 		return "not_applied"
 	}

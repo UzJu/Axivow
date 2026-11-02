@@ -18,7 +18,7 @@
 
 ## 图标
 
-通过用户指定的 `https://dashboardicons.com/api/mcp` 实际调用 match_icons（批量）与 get_icon（Claude、Hermes 精确消歧）获取。图标从 MCP 返回的 SVG CDN URL 下载至 `frontend/public/icons/agents`，前端使用同源静态地址，不依赖浏览器访问外网；原始 URL、映射及许可元数据保存在 `icons.ts`。Claude、Codex、Cursor、Gemini CLI、Hermes Agent 来自 LobeHub（MIT，Icons by LobeHub）；OpenClaw 来自 Dashboard Icons。界面在品牌标识的 title 显示署名；未知产品或网络加载失败使用通用 Robot 图标。图标支持不代表探针已实现该产品的发现。
+通过用户指定的 `https://dashboardicons.com/api/mcp` 实际调用 match_icons（批量）与 get_icon（Claude、Hermes 精确消歧）获取。图标从 MCP 返回的 SVG CDN URL 下载至 `frontend/public/icons/agents`，前端使用同源静态地址，不依赖浏览器访问外网；原始 URL、映射及许可元数据保存在 `icons.ts`。Claude、Codex、Cursor、Gemini CLI、Hermes Agent、DeepSeek Harness 来自 LobeHub（MIT，Icons by LobeHub）；OpenClaw 来自 Dashboard Icons。界面在品牌标识的 title 显示署名；未知产品或网络加载失败使用通用 Robot 图标。图标支持不代表探针已实现该产品的发现。
 
 - LobeHub MIT 许可：https://github.com/lobehub/lobe-icons/blob/master/LICENSE
 - 图标检索来源：https://dashboardicons.com

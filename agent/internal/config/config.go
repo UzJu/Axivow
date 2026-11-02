@@ -36,6 +36,37 @@ type IntegrationsConfig struct {
 	WorkBuddy WorkBuddyIntegrationConfig `yaml:"workbuddy"`
 	Hermes    HermesIntegrationConfig    `yaml:"hermes"`
 	Cline     ClineIntegrationConfig     `yaml:"cline"`
+
+	DeepSeekHarness DeepSeekHarnessIntegrationConfig `yaml:"deepseek_harness"`
+}
+
+// DeepSeekHarnessIntegrationConfig controls the Axivow Cordis bundle installed
+// into one Harness profile. Plugin installation is an explicit opt-in: Enabled
+// defaults to false so the Agent never writes into a Harness profile unless the
+// deployment asks for it.
+type DeepSeekHarnessIntegrationConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// Home overrides the Harness home. Empty resolves DSH_HOME for the current
+	// user, otherwise <user home>/.dsh.
+	Home string `yaml:"home"`
+	// Profile is the Harness profile whose bundle list Axivow manages. Empty
+	// defaults to "web".
+	Profile string `yaml:"profile"`
+	// BinaryPath points at a dsh CLI that is not on PATH. Absolute.
+	BinaryPath string `yaml:"binary_path"`
+	// HookTimeoutSeconds bounds one synchronous bridge decision (1–30).
+	HookTimeoutSeconds int `yaml:"hook_timeout_seconds"`
+	// FailClosed denies at the two synchronous control points when neither the
+	// helper nor the CLI can answer. Observe mode always allows.
+	FailClosed bool `yaml:"fail_closed"`
+	// MaxObserveInflight bounds fallback CLI subprocesses for observations.
+	MaxObserveInflight int `yaml:"max_observe_inflight"`
+}
+
+// IsEnabled reports whether DeepSeek Harness bundle installation is enabled;
+// the zero value is disabled (explicit opt-in).
+func (c DeepSeekHarnessIntegrationConfig) IsEnabled() bool {
+	return c.Enabled
 }
 
 // HermesIntegrationConfig configures Hermes shell-hook integration. Shell hooks
@@ -362,19 +393,6 @@ func Load(path string) (Config, error) {
 		cfg.Integrations.Cursor.ProjectRoots[i] = resolve(base, root)
 	}
 	cfg.applyDefaults()
-	cfg.State.IdentityDir = resolve(base, cfg.State.IdentityDir)
-	cfg.State.PolicyCacheFile = resolve(base, cfg.State.PolicyCacheFile)
-	cfg.State.EventSpoolFile = resolve(base, cfg.State.EventSpoolFile)
-	if cfg.Backend.GRPCTLS.CAFile != "" {
-		cfg.Backend.GRPCTLS.CAFile = resolve(base, cfg.Backend.GRPCTLS.CAFile)
-	}
-	for i, root := range cfg.Discovery.WorkspaceRoots {
-		cfg.Discovery.WorkspaceRoots[i] = resolve(base, root)
-	}
-	for i, root := range cfg.Integrations.Cursor.ProjectRoots {
-		cfg.Integrations.Cursor.ProjectRoots[i] = resolve(base, root)
-	}
-	cfg.applyDefaults()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("校验配置文件 %q: %w", path, err)
 	}
@@ -461,6 +479,15 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Integrations.Cline.InstallScope == "" {
 		c.Integrations.Cline.InstallScope = "global"
+	}
+	if c.Integrations.DeepSeekHarness.Profile == "" {
+		c.Integrations.DeepSeekHarness.Profile = "web"
+	}
+	if c.Integrations.DeepSeekHarness.HookTimeoutSeconds == 0 {
+		c.Integrations.DeepSeekHarness.HookTimeoutSeconds = 5
+	}
+	if c.Integrations.DeepSeekHarness.MaxObserveInflight == 0 {
+		c.Integrations.DeepSeekHarness.MaxObserveInflight = 16
 	}
 }
 
@@ -585,6 +612,44 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := validateClineIntegration(c.Integrations.Cline); err != nil {
+		return err
+	}
+	if err := validateDeepSeekHarnessIntegration(c.Integrations.DeepSeekHarness); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateDeepSeekHarnessIntegration enforces one safe profile segment and the
+// bounded plugin budgets. A profile name with separators could escape the
+// Harness profiles directory; absolute paths are required for overrides.
+func validateDeepSeekHarnessIntegration(c DeepSeekHarnessIntegrationConfig) error {
+	profile := strings.TrimSpace(c.Profile)
+	if profile == "" || profile == "." || profile == ".." {
+		return fmt.Errorf("integrations.deepseek_harness.profile 无效：%q", c.Profile)
+	}
+	for _, r := range profile {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= 'A' && r <= 'Z':
+		case r >= '0' && r <= '9':
+		case r == '.' || r == '_' || r == '-':
+		default:
+			return fmt.Errorf("integrations.deepseek_harness.profile 只能包含字母、数字、点、下划线和连字符，实际 %q", c.Profile)
+		}
+	}
+	for name, path := range map[string]string{
+		"integrations.deepseek_harness.home":        c.Home,
+		"integrations.deepseek_harness.binary_path": c.BinaryPath,
+	} {
+		if path != "" && !filepath.IsAbs(path) {
+			return fmt.Errorf("%s 必须是绝对路径，实际 %q", name, path)
+		}
+	}
+	if err := validateRange("integrations.deepseek_harness.hook_timeout_seconds", c.HookTimeoutSeconds, 1, 30); err != nil {
+		return err
+	}
+	if err := validateRange("integrations.deepseek_harness.max_observe_inflight", c.MaxObserveInflight, 1, 64); err != nil {
 		return err
 	}
 	return nil

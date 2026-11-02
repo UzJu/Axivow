@@ -85,6 +85,8 @@ func ProfilesFor(product string) []TraceProfile {
 		return []TraceProfile{clineHookProfile()}
 	case "kilocode":
 		return []TraceProfile{kilocodeHookProfile()}
+	case "deepseek-harness":
+		return []TraceProfile{deepseekHarnessProfileV2(), deepseekHarnessProfileV1()}
 	case "pi":
 		return []TraceProfile{piHookProfile()}
 	}
@@ -515,6 +517,88 @@ func kilocodeHookProfile() TraceProfile {
 			{Name: "event.permission.replied", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "plugin.loaded", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "event.file.edited", Role: RolePoint, NodeKind: nodeKindEvent},
+		},
+	}
+}
+
+// deepseekHarnessProfileV2 maps the bridge/v2 lifecycle events to run-scoped
+// spans. agent/created opens the run and agent/disposed closes it;
+// session/created is only a point so a live Agent is never opened twice, and
+// session/disposed is at most a fallback close inside the same run.
+// Interception points stay timeline anchors: they describe a policy gate, not
+// the start of a tool execution. Verified=false until a real Harness run is
+// recorded.
+func deepseekHarnessProfileV2() TraceProfile {
+	return TraceProfile{
+		ID:             "deepseek-harness-v2",
+		AgentProduct:   "deepseek-harness",
+		Family:         "plugin",
+		Verified:       false,
+		Fidelity:       "L3",
+		HookSurface:    "plugin",
+		ProfileVersion: "v2",
+		Pairing: PairingStrategy{
+			TurnBoundary:    "run_turn_number",
+			ToolPairing:     "run_native_id",
+			SubagentPairing: "none",
+		},
+		Events: []ProfileEvent{
+			{Name: HarnessAgentCreated, Role: RoleSessionStart, PairWith: HarnessAgentDisposed, NodeKind: nodeKindSession},
+			{Name: HarnessAgentDisposed, Role: RoleSessionEnd, NodeKind: nodeKindSession},
+			{Name: HarnessSessionDisposed, Role: RoleSessionEnd, NodeKind: nodeKindSession},
+			{Name: HarnessSessionCreated, Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: HarnessAgentStatus, Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "turn/start", Role: RoleTurnStart, PairWith: "turn/end", NodeKind: nodeKindTurn},
+			{Name: "turn/end", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+			{Name: "tool/call", Role: RoleToolStart, PairWith: "tool/result", NodeKind: nodeKindTool},
+			{Name: "tool/result", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "step/start", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "step/end", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "user/message", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "assistant/message", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "agent/pre-step", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "tools/pre-execute", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "tools/post-execute", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "tools/result", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "AxivowToolOutcome", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "AxivowPolicyDecision", Role: RoleDecision, NodeKind: nodeKindPolicy},
+		},
+	}
+}
+
+// deepseekHarnessProfileV1 keeps sessions recorded by the v1 bridge readable:
+// session/created is their only start fact. It is selected only when no v2
+// run identity exists, so a session never gets two competing start intervals.
+func deepseekHarnessProfileV1() TraceProfile {
+	return TraceProfile{
+		ID:             "deepseek-harness",
+		AgentProduct:   "deepseek-harness",
+		Family:         "plugin",
+		Verified:       false,
+		Fidelity:       "L3",
+		HookSurface:    "plugin",
+		ProfileVersion: "v1",
+		Pairing: PairingStrategy{
+			TurnBoundary:    "turn_number",
+			ToolPairing:     "native_id",
+			SubagentPairing: "none",
+		},
+		Events: []ProfileEvent{
+			{Name: "session/created", Role: RoleSessionStart, NodeKind: nodeKindSession},
+			{Name: "turn/start", Role: RoleTurnStart, PairWith: "turn/end", NodeKind: nodeKindTurn},
+			{Name: "turn/end", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+			{Name: "tool/call", Role: RoleToolStart, PairWith: "tool/result", NodeKind: nodeKindTool},
+			{Name: "tool/result", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
+			{Name: "step/start", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "step/end", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "user/message", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "assistant/message", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "agent/pre-step", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "tools/pre-execute", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "tools/post-execute", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "tools/result", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "AxivowToolOutcome", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "AxivowPolicyDecision", Role: RoleDecision, NodeKind: nodeKindPolicy},
 		},
 	}
 }

@@ -131,14 +131,18 @@ func runHookCommand(args []string) int {
 		return 1
 	}
 	home, _ := os.UserHomeDir()
-	instanceID := agentAdapter.InstanceID(home)
 	policy := runtime.DefaultObservePolicy()
 	spoolPath := ""
+	stateDir := ""
 	failClosed := false
 	if cfg, err := config.Load(*configPath); err == nil {
 		applyCursorSettings(registry, cfg)
+		// DeepSeek Harness 的 profile 同时决定实例身份与安装目录，必须在
+		// 计算 instanceID 之前应用。
+		applyDeepSeekHarnessSettings(registry, cfg)
 		policy = runtime.LoadPolicy(cfg.PolicyCachePath())
 		spoolPath = cfg.EventSpoolPath()
+		stateDir = filepath.Dir(cfg.PolicyCachePath())
 		// fail_closed 只来自 YAML；Hermes Hook 内部错误据此升级为 exit 2。
 		failClosed = cfg.Integrations.Hermes.FailClosed
 	} else {
@@ -147,6 +151,8 @@ func runHookCommand(args []string) int {
 		fmt.Fprintf(os.Stderr, "Axivow Hook：无法读取配置文件 %q，fail-closed 按 fail-open 处理：%v\n", *configPath, err)
 	}
 
+	instanceID := agentAdapter.InstanceID(home)
+
 	// 禁用、未安装或记录版本低于门槛的产品在读取 stdin 前直接退出 0：不写
 	// 决策，只写覆盖缺口，避免过期 Hook 条目阻断 IDE。
 	if gate, ok := agentAdapter.(integration.HookGate); ok {
@@ -154,6 +160,7 @@ func runHookCommand(args []string) int {
 			Home:       home,
 			EventName:  *eventNamePtr,
 			SpoolPath:  spoolPath,
+			StateDir:   stateDir,
 			InstanceID: instanceID,
 		})
 		if !allowed {
@@ -395,6 +402,7 @@ func runHelperCommand(args []string) {
 	}
 	registry := integration.DefaultAdapters()
 	applyCursorSettings(registry, cfg)
+	applyDeepSeekHarnessSettings(registry, cfg)
 	home, _ := os.UserHomeDir()
 	statePath := helper.StatePath(cfg.EventSpoolPath())
 	state, err := helper.LoadOrCreateState(statePath)
@@ -531,7 +539,8 @@ func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Ad
 			adapter.ProductID("workbuddy"),
 			adapter.ProductID("qoder"),
 			adapter.ProductID("qoder-cn"),
-			adapter.ProductID("hermes"):
+			adapter.ProductID("hermes"),
+			adapter.ProductID("deepseek-harness"):
 			return false
 		default:
 			return true
@@ -553,6 +562,9 @@ func shouldInstall(install bool, cfg *config.Config, agentAdapter integration.Ad
 		return cfg.Integrations.Hermes.IsEnabled()
 	case adapter.ProductID("cline"):
 		return cfg.Integrations.Cline.IsEnabled()
+	case adapter.ProductID("deepseek-harness"):
+		// DeepSeek Harness bundle 安装是显式 opt-in：enabled 默认 false。
+		return cfg.Integrations.DeepSeekHarness.IsEnabled()
 	default:
 		return true
 	}
@@ -620,16 +632,29 @@ func skipInstallReason(cfg *config.Config, agentAdapter integration.Adapter) str
 			adapter.ProductID("kilocode"),
 			adapter.ProductID("qoder"),
 			adapter.ProductID("qoder-cn"),
-			adapter.ProductID("hermes"):
-			return fmt.Sprintf("未加载配置，无法确认 integrations.%s.enabled", agentAdapter.Descriptor().ID)
+			adapter.ProductID("hermes"),
+			adapter.ProductID("deepseek-harness"):
+			return fmt.Sprintf("未加载配置，无法确认 integrations.%s.enabled", integrationConfigKey(agentAdapter.Descriptor().ID))
 		default:
 			return ""
 		}
 	}
 	if !shouldInstall(true, cfg, agentAdapter) {
-		return fmt.Sprintf("integrations.%s.enabled=false", agentAdapter.Descriptor().ID)
+		return fmt.Sprintf("integrations.%s.enabled=false", integrationConfigKey(agentAdapter.Descriptor().ID))
 	}
 	return ""
+}
+
+// integrationConfigKey maps a product ID to its YAML key where they differ.
+func integrationConfigKey(id adapter.ProductID) string {
+	switch id {
+	case adapter.ProductID("qoder-cn"):
+		return "qoder_cn"
+	case adapter.ProductID("deepseek-harness"):
+		return "deepseek_harness"
+	default:
+		return string(id)
+	}
 }
 
 // hookTimeouts returns the per-product handler timeouts. Each product reads its
@@ -704,6 +729,15 @@ func installOptionsFor(agentAdapter integration.Adapter, cfg *config.Config, hom
 			opts.WorkspaceRoots = cfg.Integrations.Cline.WorkspaceRoots
 			opts.ManageHooksEnabled = cfg.Integrations.Cline.ManageHooksEnabled
 		}
+	case adapter.ProductID("deepseek-harness"):
+		if cfg != nil {
+			opts.ProductProfile = cfg.Integrations.DeepSeekHarness.Profile
+			opts.ProductBinaryPath = cfg.Integrations.DeepSeekHarness.BinaryPath
+			opts.HookTimeoutSeconds = cfg.Integrations.DeepSeekHarness.HookTimeoutSeconds
+			opts.MaxObserveInflight = cfg.Integrations.DeepSeekHarness.MaxObserveInflight
+			opts.PluginFailClosed = cfg.Integrations.DeepSeekHarness.FailClosed
+			opts.HelperStatePath = helper.StatePath(cfg.EventSpoolPath())
+		}
 	}
 	return opts
 }
@@ -756,6 +790,7 @@ func runManageCommand(cmd string, args []string) {
 	registry := integration.DefaultAdapters()
 	if cfg != nil {
 		applyCursorSettings(registry, *cfg)
+		applyDeepSeekHarnessSettings(registry, *cfg)
 	}
 	selected, err := selectedAdapters(registry, agents, *all)
 	if err != nil {
@@ -782,13 +817,18 @@ func runManageCommand(cmd string, args []string) {
 			if cmd == "install" {
 				err = agentAdapter.Install(installOptionsFor(agentAdapter, cfg, targetHome, exePath, configAbs, paths))
 			} else {
-				err = agentAdapter.Uninstall(integration.UninstallOptions{
+				options := integration.UninstallOptions{
 					Home:             targetHome,
 					ExePath:          exePath,
 					AxivowConfigPath: configAbs,
 					SettingsPath:     paths.SettingsPath,
 					ProductStatePath: paths.ProductStatePath,
-				})
+				}
+				if cfg != nil {
+					options.ProductProfile = cfg.Integrations.DeepSeekHarness.Profile
+					options.ProductBinaryPath = cfg.Integrations.DeepSeekHarness.BinaryPath
+				}
+				err = agentAdapter.Uninstall(options)
 			}
 			action := map[string]string{"install": "安装到", "uninstall": "从移除"}[cmd]
 			if err != nil {

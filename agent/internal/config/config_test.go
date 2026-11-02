@@ -38,6 +38,29 @@ state:
   event_spool_file: "events.jsonl"
 `
 
+func TestLoadResolvesRelativeStatePathsOnce(t *testing.T) {
+	path := writeConfig(t, minimalYAML)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	base := filepath.Dir(path)
+	for name, got := range map[string]string{
+		"identity": cfg.IdentityDirPath(),
+		"policy":   cfg.PolicyCachePath(),
+		"events":   cfg.EventSpoolPath(),
+	} {
+		want := filepath.Join(base, map[string]string{
+			"identity": "identity",
+			"policy":   "policy.json",
+			"events":   "events.jsonl",
+		}[name])
+		if got != want {
+			t.Fatalf("%s = %q, want %q（相对路径只能解析一次）", name, got, want)
+		}
+	}
+}
+
 func TestLoadAppliesBoundedDefaults(t *testing.T) {
 	cfg, err := Load(writeConfig(t, minimalYAML))
 	if err != nil {
@@ -63,6 +86,72 @@ func TestLoadAppliesBoundedDefaults(t *testing.T) {
 	}
 	if cfg.Integrations.Hermes.FailClosed {
 		t.Fatal("integrations.hermes.fail_closed 默认必须为 false")
+	}
+}
+
+func TestDeepSeekHarnessDefaults(t *testing.T) {
+	cfg := validConfig(t)
+	dsh := cfg.Integrations.DeepSeekHarness
+	if dsh.IsEnabled() {
+		t.Fatal("deepseek_harness 必须显式 opt-in（默认关闭）")
+	}
+	if dsh.Profile != "web" {
+		t.Fatalf("profile = %q, want web", dsh.Profile)
+	}
+	if dsh.HookTimeoutSeconds != 5 || dsh.MaxObserveInflight != 16 {
+		t.Fatalf("budgets = %d/%d", dsh.HookTimeoutSeconds, dsh.MaxObserveInflight)
+	}
+}
+
+func TestDeepSeekHarnessExplicitSettings(t *testing.T) {
+	path := writeConfig(t, minimalYAML+`integrations:
+  deepseek_harness:
+    enabled: true
+    profile: headless
+    hook_timeout_seconds: 8
+    fail_closed: true
+    max_observe_inflight: 4
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	dsh := cfg.Integrations.DeepSeekHarness
+	if !dsh.IsEnabled() || dsh.Profile != "headless" || !dsh.FailClosed {
+		t.Fatalf("settings = %+v", dsh)
+	}
+	if dsh.HookTimeoutSeconds != 8 || dsh.MaxObserveInflight != 4 {
+		t.Fatalf("budgets = %d/%d", dsh.HookTimeoutSeconds, dsh.MaxObserveInflight)
+	}
+}
+
+func TestDeepSeekHarnessRejectsUnsafeSettings(t *testing.T) {
+	cases := []string{
+		`integrations:
+  deepseek_harness:
+    profile: "../etc"
+`,
+		`integrations:
+  deepseek_harness:
+    home: relative/path
+`,
+		`integrations:
+  deepseek_harness:
+    binary_path: relative/dsh
+`,
+		`integrations:
+  deepseek_harness:
+    hook_timeout_seconds: 60
+`,
+		`integrations:
+  deepseek_harness:
+    max_observe_inflight: 1000
+`,
+	}
+	for _, body := range cases {
+		if _, err := Load(writeConfig(t, minimalYAML+body)); err == nil {
+			t.Fatalf("配置被接受：%s", body)
+		}
 	}
 }
 

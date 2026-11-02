@@ -99,6 +99,10 @@ function policyLabel(span: TraceSpan): string {
 function spanLabel(span: TraceSpan): string {
   switch (span.kind) {
     case 'session':
+      // Harness v2 把每个 run 画成 kind=session 的子节点，用 scope 区分；
+      // 它不是持久会话本身，显示为 Run。
+      if (span.attributes?.scope === 'run') return 'Run';
+      if (span.attributes?.scope === 'legacy') return 'Legacy';
       return 'Session';
     case 'turn':
       return 'Turn';

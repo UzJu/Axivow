@@ -229,14 +229,23 @@ export default function SessionTraceWorkspace({ trace, capabilities }: Props) {
                 <Typography.Text strong>会话信息</Typography.Text>
                 <ProductTag product={session.agent_product} />
                 <Tag
-                  color={session.status === 'active' ? 'processing' : 'default'}
+                  color={
+                    session.status === 'active' || session.status === 'resumed'
+                      ? 'processing'
+                      : 'default'
+                  }
                 >
                   {session.status === 'active'
-                    ? '进行中'
-                    : session.status === 'ended'
-                      ? '已结束'
-                      : session.status}
+                    ? '进行中 · 未观测到结束'
+                    : session.status === 'resumed'
+                      ? '已恢复 · 未观测到结束'
+                      : session.status === 'ended'
+                        ? '已结束'
+                        : session.status}
                 </Tag>
+                {profile && !profile.verified ? (
+                  <Tag color="gold">未实机验证</Tag>
+                ) : null}
                 <Typography.Text type="secondary">
                   {trace.events.length} 条原始事件
                 </Typography.Text>

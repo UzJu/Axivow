@@ -34,6 +34,7 @@ func (a *App) appendLocalEvent(ev *agentv1.RuntimeEvent) {
 		Surface:             ev.Surface,
 		NativeSessionID:     ev.NativeSessionId,
 		SessionSource:       ev.SessionIdSource,
+		SessionRunID:        ev.SessionRunId,
 		NativeAgentID:       ev.NativeAgentId,
 		NativeToolID:        ev.NativeToolId,
 		NativeSchemaVersion: ev.NativeSchemaVersion,
@@ -154,7 +155,7 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 		NativeAgentId:       rec.NativeAgentID,
 		NativeToolId:        rec.NativeToolID,
 		NativeSchemaVersion: rec.NativeSchemaVersion,
-		SessionRunId:        a.currentRun(rec.NativeSessionID, rec.NativeEventName),
+		SessionRunId:        a.currentRun(rec),
 		OsUserId:            osUser,
 		AgentInstanceId:     agentInstance,
 		NormalizedFields:    fields,
@@ -162,21 +163,6 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 		FieldCoverage:       toProtoCoverage(rec.Coverage),
 		ObservedAtUnixNano:  rec.ObservedAt.UnixNano(),
 	}
-}
-
-// currentRun tracks a per-session run id, starting a new run on SessionStart,
-// PreCompact or Cline's TaskStart. Resumed sessions keep the previous run id
-// until the next run-start event.
-func (a *App) currentRun(sessionID, eventName string) string {
-	if sessionID == "" {
-		return ""
-	}
-	a.runMu.Lock()
-	defer a.runMu.Unlock()
-	if eventName == "SessionStart" || eventName == "PreCompact" || eventName == "TaskStart" {
-		a.runByID[sessionID] = "run-" + newRunID()
-	}
-	return a.runByID[sessionID]
 }
 
 func newRunID() string {

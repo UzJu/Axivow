@@ -15,7 +15,7 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ProductTag } from '@/components/AIInventory';
 import SessionObservability from '@/components/SessionTrace/SessionObservability';
 import {
@@ -25,6 +25,7 @@ import {
   type SessionTreeResponse,
 } from '@/services/axivow/runtime';
 import { fromApiSessionTree } from '../model';
+import { useSessionRefresh } from '../use-session-refresh';
 import '../workspace.less';
 
 function shortId(id: string) {
@@ -55,35 +56,37 @@ function agentVersionLabel(value?: string) {
 export default function TerminalSessionsPage() {
   const { endpointId } = useParams<{ endpointId: string }>();
   const [searchParams] = useSearchParams();
-  const [endpoints, setEndpoints] = useState<RuntimeEndpoint[]>([]);
-  const [apiTree, setApiTree] = useState<SessionTreeResponse | null>(null);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('all');
   const [expandedAgents, setExpandedAgents] = useState<Set<string>>(new Set());
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
+  // 端点元信息只加载一次，不随会话刷新重复请求。
+  const [endpoints, setEndpoints] = useState<RuntimeEndpoint[]>([]);
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    Promise.all([listRuntimeEndpoints(), getSessionTree(200)])
-      .then(([endpointPage, treePage]) => {
-        if (cancelled) return;
-        setEndpoints(endpointPage.items ?? []);
-        setApiTree(treePage);
-        setError(null);
+    let active = true;
+    listRuntimeEndpoints()
+      .then((page) => {
+        if (active) setEndpoints(page.items ?? []);
       })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : '加载终端失败');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+      .catch(() => {
+        // 元信息失败不影响会话读取。
       });
     return () => {
-      cancelled = true;
+      active = false;
     };
   }, []);
+
+  // 终端页与列表页共用刷新调度器：可见时每 10 秒重读一次，选中会话由
+  // querySession 保持，不会跳到最新记录。
+  const load = useCallback(async () => {
+    const treePage = await getSessionTree(200);
+    return { apiTree: treePage as SessionTreeResponse | null };
+  }, []);
+  const { data, loading, error, refresh } = useSessionRefresh(
+    endpointId ?? 'terminal',
+    load,
+  );
+  const apiTree: SessionTreeResponse | null = data?.apiTree ?? null;
 
   const tree = useMemo(
     () => (apiTree ? fromApiSessionTree(apiTree, endpoints) : null),
@@ -152,8 +155,12 @@ export default function TerminalSessionsPage() {
                     .includes(query),
               )
               .sort((left, right) => {
-                const leftActive = left.status === 'active' ? 1 : 0;
-                const rightActive = right.status === 'active' ? 1 : 0;
+                const leftActive =
+                  left.status === 'active' || left.status === 'resumed' ? 1 : 0;
+                const rightActive =
+                  right.status === 'active' || right.status === 'resumed'
+                    ? 1
+                    : 0;
                 if (leftActive !== rightActive) return rightActive - leftActive;
                 const leftAt = Date.parse(
                   left.last_event_at ?? left.started_at,
@@ -187,7 +194,8 @@ export default function TerminalSessionsPage() {
       <Spin size="large" style={{ display: 'block', margin: '80px auto' }} />
     );
   }
-  if (error) {
+  if (error && !apiTree) {
+    // 已经有数据时保留上次结果，只提示错误，不渲染成“终端不存在”。
     return <Alert type="error" showIcon title={error} />;
   }
   if (!terminal) {
@@ -213,6 +221,12 @@ export default function TerminalSessionsPage() {
         <Button size="small" onClick={() => history.push('/runtime/sessions')}>
           返回终端列表
         </Button>
+        <Button size="small" onClick={refresh}>
+          刷新
+        </Button>
+        {error ? (
+          <Typography.Text type="danger">{error}</Typography.Text>
+        ) : null}
         <Typography.Title level={4} style={{ margin: 0 }}>
           {terminal.hostname}
         </Typography.Title>
@@ -356,6 +370,7 @@ export default function TerminalSessionsPage() {
               options={[
                 { value: 'all', label: '全部状态' },
                 { value: 'active', label: '进行中' },
+                { value: 'resumed', label: '已恢复（未观测到结束）' },
                 { value: 'ended', label: '已结束' },
               ]}
             />
@@ -421,7 +436,9 @@ export default function TerminalSessionsPage() {
                           </div>
                           <div className="session-list__items">
                             {visibleSessions.map((session) => {
-                              const active = session.status === 'active';
+                              const active =
+                                session.status === 'active' ||
+                                session.status === 'resumed';
                               return (
                                 <button
                                   key={session.id}
@@ -433,7 +450,11 @@ export default function TerminalSessionsPage() {
                                   }`}
                                   aria-pressed={selected?.id === session.id}
                                   title={`${
-                                    active ? '进行中' : '已结束'
+                                    session.status === 'resumed'
+                                      ? '已恢复 · 未观测到结束'
+                                      : active
+                                        ? '进行中 · 未观测到结束'
+                                        : '已结束'
                                   } · ${session.id}\n${timeLabel(
                                     session.last_event_at ?? session.started_at,
                                   )}`}

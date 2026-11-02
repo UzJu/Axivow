@@ -23,6 +23,7 @@ func TestKnownEventsForProduct(t *testing.T) {
 		{"claude-code", 33, 5},
 		{"codex", 12, 3},
 		{"cursor", 21, 7},
+		{"deepseek-harness", 16, 2},
 	}
 	for _, tc := range cases {
 		if got := len(KnownEventsFor(tc.product)); got != tc.events {
@@ -127,6 +128,21 @@ func TestProductCatalogsMatchAgent(t *testing.T) {
 				"PreCompact", "PostCompact", "UserPromptSubmit", "Stop", "Interrupt",
 			},
 			synchronous: []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"},
+		},
+		{
+			product: "deepseek-harness",
+			events: []string{
+				"session/created", "session/disposed",
+				"agent/created", "agent/disposed", "agent/status",
+				"turn/start", "turn/end",
+				"step/start", "step/end",
+				"user/message", "assistant/message",
+				"tool/call", "tool/result",
+				"agent/pre-step",
+				"tools/pre-execute",
+				"AxivowToolOutcome",
+			},
+			synchronous: []string{"agent/pre-step", "tools/pre-execute"},
 		},
 	}
 	for _, tc := range cases {
