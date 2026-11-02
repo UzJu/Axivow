@@ -2,8 +2,13 @@ package postgres
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/UzJu/Axivow/backend/internal/audit"
 )
@@ -26,19 +31,69 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 	return err
 }
 
-func (s *Store) ListAuditRecords(ctx context.Context, orgID, cursor string, limit int) ([]audit.Record, string, error) {
+// auditSelect joins the operator's current display identity. actor_id is text
+// (agents are not platform users), so the id is compared as text.
+const auditSelect = `
+SELECT a.id, a.organization_id, a.actor_id, a.actor_type,
+       COALESCE(u.display_name, ''), COALESCE(u.username, ''),
+       a.action, a.target_type, a.target_id, a.request_id, a.result, a.diff, a.created_at
+FROM audit_records a
+LEFT JOIN users u ON u.organization_id = a.organization_id AND u.id::text = a.actor_id`
+
+func (s *Store) ListAuditRecords(ctx context.Context, orgID string, filter audit.Filter) ([]audit.Record, string, error) {
+	limit := filter.Limit
 	if limit <= 0 {
 		limit = 50
 	}
-	q := `SELECT id, organization_id, actor_id, actor_type, action, target_type, target_id, request_id, result, diff, created_at
-FROM audit_records WHERE organization_id = $1`
+	conds := []string{"a.organization_id = $1"}
 	args := []any{orgID}
-	if cursor != "" {
-		args = append(args, cursor)
-		q += fmt.Sprintf(` AND id > $%d`, len(args))
+
+	if filter.ActorID != "" {
+		args = append(args, filter.ActorID)
+		conds = append(conds, fmt.Sprintf("a.actor_id = $%d", len(args)))
 	}
+	if filter.Action != "" {
+		args = append(args, filter.Action)
+		n := len(args)
+		conds = append(conds, fmt.Sprintf(
+			"(a.action = $%d OR left(a.action, length($%d) + 1) = $%d || '.')", n, n, n))
+	}
+	if filter.TargetType != "" {
+		args = append(args, filter.TargetType)
+		conds = append(conds, fmt.Sprintf("a.target_type = $%d", len(args)))
+	}
+	switch filter.Outcome {
+	case audit.OutcomeSuccess:
+		conds = append(conds, "a.result = 'success'")
+	case audit.OutcomeRequested:
+		conds = append(conds, "a.result = 'requested'")
+	case audit.OutcomeUnavailable:
+		conds = append(conds, "a.result = 'no_sample'")
+	case audit.OutcomeFailed:
+		conds = append(conds, "a.result NOT IN ('success', 'requested', 'no_sample')")
+	}
+	if filter.Since != nil {
+		args = append(args, *filter.Since)
+		conds = append(conds, fmt.Sprintf("a.created_at >= $%d", len(args)))
+	}
+	if filter.Until != nil {
+		args = append(args, *filter.Until)
+		conds = append(conds, fmt.Sprintf("a.created_at < $%d", len(args)))
+	}
+	if filter.Cursor != "" {
+		createdAt, id, err := decodeAuditCursor(filter.Cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		args = append(args, createdAt, id)
+		conds = append(conds, fmt.Sprintf("(a.created_at, a.id) < ($%d::timestamptz, $%d::uuid)", len(args)-1, len(args)))
+	}
+
 	args = append(args, limit+1)
-	q += fmt.Sprintf(` ORDER BY id ASC LIMIT $%d`, len(args))
+	q := auditSelect + `
+WHERE ` + strings.Join(conds, " AND ") + fmt.Sprintf(`
+ORDER BY a.created_at DESC, a.id DESC
+LIMIT $%d`, len(args))
 
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -49,7 +104,8 @@ FROM audit_records WHERE organization_id = $1`
 	for rows.Next() {
 		var r audit.Record
 		var diff []byte
-		if err := rows.Scan(&r.ID, &r.OrgID, &r.ActorID, &r.ActorType, &r.Action, &r.TargetType, &r.TargetID, &r.RequestID, &r.Result, &diff, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.OrgID, &r.ActorID, &r.ActorType, &r.ActorName, &r.ActorUsername,
+			&r.Action, &r.TargetType, &r.TargetID, &r.RequestID, &r.Result, &diff, &r.CreatedAt); err != nil {
 			return nil, "", err
 		}
 		if len(diff) > 0 {
@@ -63,7 +119,99 @@ FROM audit_records WHERE organization_id = $1`
 	next := ""
 	if len(out) > limit {
 		out = out[:limit]
-		next = out[limit-1].ID
+		last := out[limit-1]
+		next = encodeAuditCursor(last.CreatedAt, last.ID)
 	}
 	return out, next, nil
+}
+
+func (s *Store) SummarizeAudit(ctx context.Context, orgID string, since, until *time.Time) (audit.Summary, error) {
+	summary := audit.Summary{
+		Actors: []audit.ActorSummary{},
+		Outcomes: map[string]int{
+			audit.OutcomeSuccess:     0,
+			audit.OutcomeRequested:   0,
+			audit.OutcomeUnavailable: 0,
+			audit.OutcomeFailed:      0,
+		},
+	}
+	conds := []string{"a.organization_id = $1"}
+	args := []any{orgID}
+	if since != nil {
+		args = append(args, *since)
+		conds = append(conds, fmt.Sprintf("a.created_at >= $%d", len(args)))
+	}
+	if until != nil {
+		args = append(args, *until)
+		conds = append(conds, fmt.Sprintf("a.created_at < $%d", len(args)))
+	}
+	where := strings.Join(conds, " AND ")
+
+	rows, err := s.pool.Query(ctx, `
+SELECT a.actor_id, COALESCE(u.display_name, ''), COALESCE(u.username, ''), COUNT(*)
+FROM audit_records a
+LEFT JOIN users u ON u.organization_id = a.organization_id AND u.id::text = a.actor_id
+WHERE `+where+`
+GROUP BY a.actor_id, u.display_name, u.username
+ORDER BY COUNT(*) DESC, a.actor_id ASC`, args...)
+	if err != nil {
+		return audit.Summary{}, err
+	}
+	for rows.Next() {
+		var actor audit.ActorSummary
+		if err := rows.Scan(&actor.ActorID, &actor.ActorName, &actor.ActorUsername, &actor.Count); err != nil {
+			rows.Close()
+			return audit.Summary{}, err
+		}
+		summary.Actors = append(summary.Actors, actor)
+		summary.Total += actor.Count
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return audit.Summary{}, err
+	}
+
+	resultRows, err := s.pool.Query(ctx,
+		`SELECT a.result, COUNT(*) FROM audit_records a WHERE `+where+` GROUP BY a.result`, args...)
+	if err != nil {
+		return audit.Summary{}, err
+	}
+	defer resultRows.Close()
+	for resultRows.Next() {
+		var result string
+		var count int
+		if err := resultRows.Scan(&result, &count); err != nil {
+			return audit.Summary{}, err
+		}
+		summary.Outcomes[audit.OutcomeForResult(result)] += count
+	}
+	if err := resultRows.Err(); err != nil {
+		return audit.Summary{}, err
+	}
+	return summary, nil
+}
+
+func encodeAuditCursor(createdAt time.Time, id string) string {
+	raw := createdAt.UTC().Format(time.RFC3339Nano) + "|" + id
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeAuditCursor(cursor string) (time.Time, string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return time.Time{}, "", audit.ErrInvalidCursor
+	}
+	ts, id, ok := strings.Cut(string(raw), "|")
+	if !ok || id == "" {
+		return time.Time{}, "", audit.ErrInvalidCursor
+	}
+	createdAt, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return time.Time{}, "", audit.ErrInvalidCursor
+	}
+	var parsed pgtype.UUID
+	if err := parsed.Scan(id); err != nil {
+		return time.Time{}, "", audit.ErrInvalidCursor
+	}
+	return createdAt, id, nil
 }

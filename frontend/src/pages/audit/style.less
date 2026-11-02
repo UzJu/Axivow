@@ -1,0 +1,230 @@
+// 审计台账：以操作人为主轴的安静账本。结构沿用 AccessControl 的
+// 墨色、石板灰与发丝线；色彩只出现在操作人条与结果信号上。
+.audit-overview {
+  margin-bottom: 16px;
+  overflow: hidden;
+  background: var(--acc-surface);
+  border: 1px solid var(--acc-rule);
+  border-radius: 12px;
+}
+.audit-overview .access-summary {
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--acc-rule-soft);
+  border-radius: 0;
+}
+
+/* ------------------------------------------------------------- actors */
+.audit-actors {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 20px;
+}
+.audit-actors__label {
+  margin-right: 4px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--acc-slate);
+}
+.audit-actors__hint {
+  font-size: 12px;
+  color: var(--acc-muted);
+}
+.audit-actor-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 10px 0 5px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--acc-ink);
+  white-space: nowrap;
+  background: var(--acc-surface);
+  border: 1px solid var(--acc-rule);
+  border-radius: 999px;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+.audit-actor-chip:hover {
+  border-color: #c7cdd4;
+}
+.audit-actor-chip:focus-visible {
+  outline: 2px solid var(--acc-brand);
+  outline-offset: 2px;
+}
+.audit-actor-chip.is-selected {
+  color: #0e5f5e;
+  background: #eef4f4;
+  border-color: var(--acc-brand);
+}
+.audit-actor-chip em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--acc-muted);
+  font-variant-numeric: tabular-nums;
+}
+.audit-actor-chip.is-selected em {
+  color: var(--acc-brand);
+}
+
+/* -------------------------------------------------------------- table */
+.audit-table .ant-table-tbody > tr > td {
+  vertical-align: middle;
+}
+.audit-time {
+  font-family: var(--acc-mono);
+  font-size: 12px;
+  color: var(--acc-slate);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.audit-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.audit-action__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  font-size: 14px;
+  color: var(--acc-slate);
+  background: var(--acc-canvas);
+  border: 1px solid var(--acc-rule-soft);
+  border-radius: 8px;
+}
+.audit-action__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.35;
+}
+.audit-action__text strong {
+  font-weight: 600;
+}
+.audit-action__text small {
+  display: flex;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--acc-muted);
+}
+.audit-action__text code {
+  font-family: var(--acc-mono);
+  font-size: 11px;
+  color: var(--acc-muted);
+}
+
+/* ------------------------------------------------------------ outcomes */
+.audit-outcome {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--acc-ink);
+  white-space: nowrap;
+}
+.audit-outcome i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: var(--acc-muted);
+  border-radius: 50%;
+}
+.audit-outcome small {
+  font-family: var(--acc-mono);
+  font-size: 11px;
+  color: var(--acc-muted);
+}
+.audit-outcome.is-ok i {
+  background: var(--acc-ok);
+}
+.audit-outcome.is-warn {
+  color: var(--acc-warn);
+}
+.audit-outcome.is-warn i {
+  background: var(--acc-warn);
+}
+.audit-outcome.is-danger {
+  color: var(--acc-danger);
+}
+.audit-outcome.is-danger i {
+  background: var(--acc-danger);
+}
+.audit-outcome.is-muted {
+  color: var(--acc-muted);
+}
+
+/* --------------------------------------------------------------- foot */
+.audit-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+}
+.audit-foot span {
+  font-size: 12px;
+  color: var(--acc-slate);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------- drawer */
+.audit-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.audit-detail__actor {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--acc-canvas);
+  border: 1px solid var(--acc-rule);
+  border-radius: 10px;
+}
+.audit-detail__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.audit-detail__action code {
+  font-family: var(--acc-mono);
+  font-size: 11px;
+  color: var(--acc-muted);
+}
+.audit-detail__diff h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--acc-ink);
+}
+.audit-detail__diff pre {
+  max-height: 360px;
+  margin: 0;
+  padding: 14px;
+  overflow: auto;
+  font-family: var(--acc-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--acc-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--acc-canvas);
+  border: 1px solid var(--acc-rule);
+  border-radius: 10px;
+}
+.audit-detail__diff p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--acc-slate);
+}
