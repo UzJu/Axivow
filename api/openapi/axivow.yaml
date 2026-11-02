@@ -2106,15 +2106,29 @@ paths:
         - $ref: '#/components/parameters/LimitParam'
         - name: actor_id
           in: query
+          description: 按操作人用户 ID 过滤。
           schema: { type: string }
         - name: action
           in: query
+          description: 按动作过滤；可传完整动作或点分域前缀（如 user 匹配 user.create）。
           schema: { type: string }
+        - name: target_type
+          in: query
+          description: 按目标类型过滤。
+          schema: { type: string }
+        - name: outcome
+          in: query
+          description: 按结果归类过滤；failed 涵盖除 success/requested/no_sample 以外的结果码。
+          schema:
+            type: string
+            enum: [success, requested, unavailable, failed]
         - name: since
           in: query
+          description: 起始时间（含），RFC 3339。
           schema: { type: string, format: date-time }
         - name: until
           in: query
+          description: 结束时间（不含），RFC 3339，必须晚于 since。
           schema: { type: string, format: date-time }
       responses:
         '200':
@@ -4649,6 +4663,12 @@ components:
         actor_type:
           type: string
           enum: [user, agent]
+        actor_name:
+          type: string
+          description: 操作人当前显示名；账号已删除或非用户主体时为空。
+        actor_username:
+          type: string
+          description: 操作人登录名；账号已删除或非用户主体时为空。
         action: { type: string }
         target_type: { type: string }
         target_id: { type: string }
@@ -4668,6 +4688,38 @@ components:
           type: array
           items: { $ref: '#/components/schemas/AuditRecord' }
         next_cursor: { type: [string, 'null'] }
+        summary:
+          allOf:
+            - $ref: '#/components/schemas/AuditSummary'
+          description: 仅在首屏（无 cursor）返回；统计口径为所选时间范围，不受其它列表筛选影响。
+
+    AuditSummary:
+      type: object
+      required: [total, actors, outcomes]
+      properties:
+        total:
+          type: integer
+          description: 时间范围内的操作总数。
+        actors:
+          type: array
+          description: 按操作次数降序的操作人分布。
+          items:
+            type: object
+            required: [actor_id, count]
+            properties:
+              actor_id: { type: string }
+              actor_name: { type: string }
+              actor_username: { type: string }
+              count: { type: integer }
+        outcomes:
+          type: object
+          description: 按结果归类的计数；四个键始终存在。
+          required: [success, requested, unavailable, failed]
+          properties:
+            success: { type: integer }
+            requested: { type: integer }
+            unavailable: { type: integer }
+            failed: { type: integer }
 
 security:
   - sessionCookie: []

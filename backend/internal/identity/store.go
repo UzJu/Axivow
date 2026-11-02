@@ -53,7 +53,9 @@ type Store interface {
 	// Roles
 	ListRoles(ctx context.Context) ([]Role, error)
 
-	// Audit
+	// Audit. Listing is newest-first; Summary covers the time range only so
+	// the console can present per-operator activity alongside filtered rows.
 	AppendAudit(ctx context.Context, orgID string, rec audit.Record) error
-	ListAuditRecords(ctx context.Context, orgID, cursor string, limit int) ([]audit.Record, string, error)
+	ListAuditRecords(ctx context.Context, orgID string, filter audit.Filter) ([]audit.Record, string, error)
+	SummarizeAudit(ctx context.Context, orgID string, since, until *time.Time) (audit.Summary, error)
 }
