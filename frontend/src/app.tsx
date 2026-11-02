@@ -5,8 +5,8 @@ import { App as AntApp } from 'antd';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import UserMenu from '@/components/UserMenu';
-import { getCsrfToken, outLogin } from '@/services/ant-design-pro/api';
 import type { CurrentUser } from '@/services/ant-design-pro/api';
+import { getCsrfToken, outLogin } from '@/services/ant-design-pro/api';
 import { fetchCurrentUser } from '@/services/axivow/identity';
 import { errorConfig } from './requestErrorConfig';
 
@@ -28,7 +28,9 @@ export async function getInitialState(): Promise<{
       return await fetchCurrentUser({ skipErrorHandler: true });
     } catch {
       const { pathname, search, hash } = history.location;
-      history.replace(`${loginPath}?redirect=${encodeURIComponent(pathname + search + hash)}`);
+      history.replace(
+        `${loginPath}?redirect=${encodeURIComponent(pathname + search + hash)}`,
+      );
     }
     return undefined;
   };
@@ -40,7 +42,10 @@ export async function getInitialState(): Promise<{
   return { fetchUserInfo };
 }
 
-export const layout: RunTimeLayoutConfig = ({ initialState, setInitialState }) => {
+export const layout: RunTimeLayoutConfig = ({
+  initialState,
+  setInitialState,
+}) => {
   const currentUser = initialState?.currentUser;
 
   const handleLogout = async () => {
@@ -68,7 +73,8 @@ export const layout: RunTimeLayoutConfig = ({ initialState, setInitialState }) =
     logo: '/logo-mark.webp',
     layout: 'side',
     menu: { locale: false },
-    menuItemRender: (item, dom) => (item.path ? <Link to={item.path}>{dom}</Link> : dom),
+    menuItemRender: (item, dom) =>
+      item.path ? <Link to={item.path}>{dom}</Link> : dom,
     actionsRender: () => [],
     avatarProps: {
       title: currentUser?.display_name || currentUser?.username,
@@ -82,12 +88,17 @@ export const layout: RunTimeLayoutConfig = ({ initialState, setInitialState }) =
     },
     onPageChange: () => {
       const { location } = history;
-      if (!currentUser && location.pathname !== loginPath) {
-        history.replace(`${loginPath}?redirect=${encodeURIComponent(location.pathname + location.search + location.hash)}`);
+      if (!currentUser?.username && location.pathname !== loginPath) {
+        history.replace(
+          `${loginPath}?redirect=${encodeURIComponent(location.pathname + location.search + location.hash)}`,
+        );
         return;
       }
       // 首次登录强制改密：除改密页外一律重定向。
-      if (currentUser?.must_change_password && location.pathname !== changePasswordPath) {
+      if (
+        currentUser?.must_change_password &&
+        location.pathname !== changePasswordPath
+      ) {
         history.replace(changePasswordPath);
       }
     },

@@ -98,6 +98,11 @@ export default defineConfig({
    * @description 生成资源清单，配合 routePrefetch 使用
    */
   manifest: {},
+  /**
+   * @name favicon
+   * @description 使用带产品名的文件名，避免浏览器继续命中 Ant Design Pro 的旧图标缓存。
+   */
+  favicons: ['/favicon-axivow.ico'],
   //============== 以下都是max的插件配置 ===============
   /**
    * @name 数据流插件
