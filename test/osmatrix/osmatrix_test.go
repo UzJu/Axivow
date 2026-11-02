@@ -97,8 +97,6 @@ integrations:
     enabled: false
   hermes:
     enabled: false
-  cline:
-    enabled: false
 `,
 		filepath.Join(dir, "identity"),
 		filepath.Join(dir, "policy.json"),

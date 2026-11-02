@@ -3,6 +3,7 @@ package runtime
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -41,6 +42,9 @@ func TestSaveAndLoadPolicyRoundTrip(t *testing.T) {
 }
 
 func TestSavePolicyFilePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 使用 ACL 而非 Unix mode；0600/0644 断言不适用")
+	}
 	path := filepath.Join(t.TempDir(), "shared", "policy-cache.json")
 	if err := SavePolicy(path, DefaultObservePolicy()); err != nil {
 		t.Fatal(err)
