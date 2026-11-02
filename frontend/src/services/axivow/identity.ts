@@ -30,8 +30,19 @@ type MeResponse = Partial<CurrentUser> & { user?: MeUser };
  * 在 API 边界统一归一化，避免布局、访问控制读到 undefined。
  */
 export async function fetchCurrentUser(options?: { [key: string]: any }): Promise<CurrentUser> {
-  const raw = (await queryMe(options)) as unknown as MeResponse;
-  const user = raw.user ?? {};
+  const payload = (await queryMe(options)) as unknown;
+  // 代理/网关异常时可能返回 HTML 或空响应；不能把非用户对象当成“已登录但无权限”，
+  // 否则 access 会渲染 403 页而不是回到登录页。
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('当前用户响应无效');
+  }
+  const raw = payload as MeResponse;
+  const nested = raw.user;
+  const user: MeUser =
+    nested && typeof nested === 'object' && !Array.isArray(nested)
+      ? nested
+      : {};
+  const permissions = raw.permissions ?? user.permissions;
   const current: CurrentUser = {
     id: user.id ?? raw.id ?? '',
     username: user.username ?? raw.username ?? '',
@@ -39,10 +50,15 @@ export async function fetchCurrentUser(options?: { [key: string]: any }): Promis
     role: user.role ?? raw.role ?? '',
     disabled: user.disabled ?? raw.disabled ?? false,
     must_change_password: raw.must_change_password ?? user.must_change_password ?? false,
-    permissions: raw.permissions ?? user.permissions ?? [],
+    permissions: Array.isArray(permissions)
+      ? permissions.filter((item): item is string => typeof item === 'string')
+      : [],
     organization: raw.organization ?? user.organization ?? { id: '', name: '' },
     csrf_token: raw.csrf_token ?? user.csrf_token ?? '',
   };
+  if (!current.username && !current.id) {
+    throw new Error('当前用户响应缺少身份信息');
+  }
   if (current.csrf_token) setCsrfToken(current.csrf_token);
   return current;
 }
