@@ -268,6 +268,126 @@ func TestNormalizeIncludesDurationMS(t *testing.T) {
 	}
 }
 
+// TestHookEventAcceptsMCPProvenanceObject 覆盖 Claude Code 2.1.274+ 的
+// mcp_server 对象形状（{name, source}）。该字段若按字符串解析，MCP 工具的
+// 整条 Hook 输入会解析失败，事件与 DLP 都不会执行。
+func TestHookEventAcceptsMCPProvenanceObject(t *testing.T) {
+	const input = `{
+		"hook_event_name":"PreToolUse",
+		"session_id":"s1",
+		"tool_name":"mcp__memory__search",
+		"tool_use_id":"toolu_mcp",
+		"tool_input":{"query":"axivow"},
+		"mcp_server":{"name":"memory","source":"user"}
+	}`
+	var event HookEvent
+	if err := json.Unmarshal([]byte(input), &event); err != nil {
+		t.Fatalf("mcp_server 对象不应导致解析失败: %v", err)
+	}
+	normalized := normalize(event)
+	server, ok := normalized.Fields["mcp_server"].(map[string]any)
+	if !ok {
+		t.Fatalf("mcp_server 应保留结构化对象，得到 %#v", normalized.Fields["mcp_server"])
+	}
+	if server["name"] != "memory" || server["source"] != "user" {
+		t.Fatalf("mcp_server 字段被改写: %#v", server)
+	}
+	if normalized.NativeToolID != "toolu_mcp" {
+		t.Fatalf("NativeToolID = %q，期望 toolu_mcp", normalized.NativeToolID)
+	}
+
+	// 字符串形状（老客户端/第三方）仍需兼容。
+	var legacy HookEvent
+	if err := json.Unmarshal([]byte(`{"hook_event_name":"PostToolUse","session_id":"s1","mcp_server":"memory"}`), &legacy); err != nil {
+		t.Fatalf("字符串 mcp_server 不应导致解析失败: %v", err)
+	}
+	if got := normalize(legacy).Fields["mcp_server"]; got != "memory" {
+		t.Fatalf("字符串 mcp_server = %#v，期望 memory", got)
+	}
+}
+
+// TestPostToolUseFailureNormalizedAndRecorded 确认失败回执进入事件流，并保留
+// tool_use_id / error / is_interrupt / duration_ms 供告警按 tool_use_id 关联。
+func TestPostToolUseFailureNormalizedAndRecorded(t *testing.T) {
+	const input = `{
+		"hook_event_name":"PostToolUseFailure",
+		"session_id":"s1",
+		"cwd":"/workspace",
+		"tool_name":"Bash",
+		"tool_use_id":"toolu_fail",
+		"tool_input":{"command":"npm test"},
+		"error":"Exit code 1\nError: Cannot find module 'express'",
+		"is_interrupt":false,
+		"duration_ms":4187
+	}`
+	var event HookEvent
+	if err := json.Unmarshal([]byte(input), &event); err != nil {
+		t.Fatal(err)
+	}
+	normalized := normalize(event)
+	if normalized.NativeEventName != "PostToolUseFailure" {
+		t.Fatalf("NativeEventName = %q", normalized.NativeEventName)
+	}
+	if normalized.NativeToolID != "toolu_fail" {
+		t.Fatalf("NativeToolID = %q，期望 toolu_fail", normalized.NativeToolID)
+	}
+	for key, want := range map[string]any{
+		"tool_name":    "Bash",
+		"tool_use_id":  "toolu_fail",
+		"error":        "Exit code 1\nError: Cannot find module 'express'",
+		"is_interrupt": false,
+		"duration_ms":  json.Number("4187"),
+	} {
+		if got := normalized.Fields[key]; got != want {
+			t.Errorf("字段 %s = %#v，期望 %#v", key, got, want)
+		}
+	}
+	if _, ok := normalized.Fields["tool_response"]; ok {
+		t.Fatal("PostToolUseFailure 不携带 tool_response，不得伪造返回内容")
+	}
+
+	spool := filepath.Join(t.TempDir(), "events.jsonl")
+	var out bytes.Buffer
+	if err := HandleHook(strings.NewReader(input), &out, runtime.DefaultObservePolicy(), spool, "inst-test"); err != nil {
+		t.Fatal(err)
+	}
+	records, _, err := runtime.ReadEventRecords(spool, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("spool 事件数 = %d，期望 1", len(records))
+	}
+	if records[0].NativeEventName != "PostToolUseFailure" || records[0].NativeToolID != "toolu_fail" {
+		t.Fatalf("spool 事件 = %q / tool=%q", records[0].NativeEventName, records[0].NativeToolID)
+	}
+	if got, _ := records[0].Fields["error"].(string); !strings.Contains(got, "Exit code 1") {
+		t.Fatalf("spool error = %#v", records[0].Fields["error"])
+	}
+}
+
+// TestMCPToolEventNotDroppedByHandleHook 验证 MCP 工具事件经过完整 Handler
+// 后仍写入 spool，而不是因 mcp_server 形状返回解析错误。
+func TestMCPToolEventNotDroppedByHandleHook(t *testing.T) {
+	spool := filepath.Join(t.TempDir(), "events.jsonl")
+	var out bytes.Buffer
+	input := `{"hook_event_name":"PostToolUse","session_id":"s1","tool_name":"mcp__memory__search","tool_use_id":"toolu_mcp","tool_response":{"items":[]},"mcp_server":{"name":"memory","source":"project"}}`
+	if err := HandleHook(strings.NewReader(input), &out, runtime.DefaultObservePolicy(), spool, "inst-test"); err != nil {
+		t.Fatalf("MCP 工具事件不应解析失败: %v", err)
+	}
+	records, _, err := runtime.ReadEventRecords(spool, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("spool 事件数 = %d，期望 1", len(records))
+	}
+	server, ok := records[0].Fields["mcp_server"].(map[string]any)
+	if !ok || server["source"] != "project" {
+		t.Fatalf("spool mcp_server = %#v", records[0].Fields["mcp_server"])
+	}
+}
+
 func TestNormalizeOmitsMissingFields(t *testing.T) {
 	var event HookEvent
 	if err := json.Unmarshal([]byte(`{"hook_event_name":"SessionEnd","session_id":"s1"}`), &event); err != nil {

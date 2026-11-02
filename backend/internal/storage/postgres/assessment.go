@@ -99,6 +99,17 @@ func (s *Store) ListFindings(ctx context.Context, orgID, cursor string, limit in
 		args = append(args, filter.AssetID)
 		q += fmt.Sprintf(` AND asset_id = $%d`, len(args))
 	}
+	if filter.EndpointID != "" {
+		args = append(args, filter.EndpointID)
+		// Findings belong to the asset (and its assessed content version), while
+		// endpoint presence is an observation. Joining through the observation
+		// keeps that distinction instead of inventing a finding.endpoint_id.
+		q += fmt.Sprintf(` AND EXISTS (
+  SELECT 1 FROM endpoint_asset_observations o
+  WHERE o.organization_id = findings.organization_id
+    AND o.asset_id = findings.asset_id
+    AND o.endpoint_id = $%d)`, len(args))
+	}
 	if filter.Severity != "" {
 		args = append(args, string(filter.Severity))
 		q += fmt.Sprintf(` AND severity = $%d`, len(args))

@@ -8,6 +8,9 @@ export function useAccess() {
 export function useModel() {
   return {};
 }
+export function useSearchParams() {
+  return [new URLSearchParams(), () => {}] as const;
+}
 export function request(): never {
   throw new Error(
     'Mock the API at its service boundary in browser component tests',

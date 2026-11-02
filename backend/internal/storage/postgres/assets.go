@@ -135,8 +135,10 @@ WHERE (src_asset_id = $1 OR dst_asset_id = $1)
 
 func (s *Store) GetAssetObservations(ctx context.Context, orgID, assetID string) ([]inventory.EndpointAssetObservation, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT id, organization_id, endpoint_id, asset_id, asset_version_id, agent_product, source_scope, source_key, source_path, permission_state, state, metadata, first_seen_at, last_seen_at
-FROM endpoint_asset_observations WHERE organization_id = $1 AND asset_id = $2`, orgID, assetID)
+SELECT o.id, o.organization_id, o.endpoint_id, o.asset_id, o.asset_version_id, o.agent_product, o.source_scope, o.source_key, o.source_path, o.permission_state, o.state, o.metadata, o.first_seen_at, o.last_seen_at, COALESCE(e.hostname, '')
+FROM endpoint_asset_observations o
+LEFT JOIN endpoints e ON e.id = o.endpoint_id AND e.organization_id = o.organization_id
+WHERE o.organization_id = $1 AND o.asset_id = $2`, orgID, assetID)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +147,7 @@ FROM endpoint_asset_observations WHERE organization_id = $1 AND asset_id = $2`, 
 	for rows.Next() {
 		var o inventory.EndpointAssetObservation
 		var metadata []byte
-		if err := rows.Scan(&o.ID, &o.OrganizationID, &o.EndpointID, &o.AssetID, &o.AssetVersionID, &o.AgentProduct, &o.SourceScope, &o.SourceKey, &o.SourcePath, &o.PermissionState, &o.State, &metadata, &o.FirstSeenAt, &o.LastSeenAt); err != nil {
+		if err := rows.Scan(&o.ID, &o.OrganizationID, &o.EndpointID, &o.AssetID, &o.AssetVersionID, &o.AgentProduct, &o.SourceScope, &o.SourceKey, &o.SourcePath, &o.PermissionState, &o.State, &metadata, &o.FirstSeenAt, &o.LastSeenAt, &o.EndpointHostname); err != nil {
 			return nil, err
 		}
 		if len(metadata) > 0 {

@@ -1,0 +1,261 @@
+import { describe, expect, it } from 'vitest';
+import type {
+  SessionTrace,
+  TraceEvent,
+  TraceProfile,
+} from '@/services/axivow/runtime';
+import { resolveExecutionEvidence, toolResultText } from './execution-evidence';
+
+function event(
+  name: string,
+  fields: Record<string, unknown>,
+  extra: Partial<TraceEvent> = {},
+): TraceEvent {
+  return {
+    event_id: `${name}-1`,
+    sequence: 1,
+    agent_product: 'claude-code',
+    surface: 'cli',
+    native_event_name: name,
+    normalized_fields: fields,
+    observed_at: '2026-11-02T00:00:00Z',
+    ...extra,
+  };
+}
+
+const claudeProfile: TraceProfile = {
+  profile_id: 'claude-code-hook',
+  agent_product: 'claude-code',
+  family: 'hook',
+  verified: true,
+  fidelity: 'L3',
+  pairing: {
+    turn_boundary: 'event_sequence',
+    tool_pairing: 'name_lifo',
+    subagent_pairing: 'lifo',
+  },
+  events: [
+    { name: 'PreToolUse', role: 'tool_start', node_kind: 'tool' },
+    { name: 'PostToolUse', role: 'tool_end', node_kind: 'tool' },
+    { name: 'PostToolUseFailure', role: 'tool_end', node_kind: 'tool' },
+  ],
+};
+
+function trace(
+  events: TraceEvent[],
+  profiles: TraceProfile[] = [claudeProfile],
+  truncated = false,
+): SessionTrace {
+  return {
+    session: {
+      id: 's1',
+      endpoint_id: 'e1',
+      os_user_id: 'u1',
+      agent_instance_id: 'i1',
+      agent_product: 'claude-code',
+      status: 'active',
+      started_at: '2026-11-02T00:00:00Z',
+    },
+    spans: [],
+    events,
+    policy_decisions: [],
+    trace_profiles: profiles,
+    events_truncated: truncated,
+  } as SessionTrace;
+}
+
+function resolve(
+  overrides: Partial<Parameters<typeof resolveExecutionEvidence>[0]> = {},
+) {
+  return resolveExecutionEvidence({
+    observation: event('PreToolUse', {
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_1',
+    }),
+    traceRequested: true,
+    traceLoading: false,
+    traceFailed: false,
+    canReadSensitive: true,
+    ...overrides,
+  });
+}
+
+describe('toolResultText', () => {
+  it('renders stdout/stderr and rejects empty containers', () => {
+    expect(
+      toolResultText(
+        event('PostToolUse', { tool_response: { stdout: 'ok', stderr: '' } }),
+      ),
+    ).toBe('ok');
+    expect(toolResultText(event('PostToolUse', { tool_response: {} }))).toBe(
+      '',
+    );
+    expect(toolResultText(event('PostToolUse', { tool_response: [] }))).toBe(
+      '',
+    );
+    expect(toolResultText(event('PostToolUse', { error: 'boom' }))).toBe(
+      'boom',
+    );
+  });
+});
+
+describe('resolveExecutionEvidence', () => {
+  it('does not claim execution without tool_use_id', () => {
+    const evidence = resolve({
+      observation: event('PreToolUse', { tool_name: 'Bash' }),
+    });
+    expect(evidence.kind).toBe('no_tool_id');
+    expect(evidence.description).toContain('不代表工具未执行');
+  });
+
+  it('requires an explicit read before showing a result state', () => {
+    expect(resolve({ traceRequested: false }).kind).toBe('not_requested');
+    expect(resolve({ traceRequested: true, traceLoading: true }).kind).toBe(
+      'loading',
+    );
+    expect(resolve({ traceFailed: true }).kind).toBe('trace_failed');
+  });
+
+  it('reports collected tool output', () => {
+    const evidence = resolve({
+      trace: trace([
+        event('PreToolUse', { tool_name: 'Bash', tool_use_id: 'toolu_1' }),
+        event('PostToolUse', {
+          tool_name: 'Bash',
+          tool_use_id: 'toolu_1',
+          tool_response: { stdout: 'ok' },
+          duration_ms: 12,
+        }),
+      ]),
+    });
+    expect(evidence.kind).toBe('reported');
+    expect(evidence.resultText).toBe('ok');
+    expect(evidence.matchedVia).toBe('tool_use_id');
+  });
+
+  it('marks collected failure output with error tone', () => {
+    const evidence = resolve({
+      trace: trace([
+        event('PostToolUseFailure', {
+          tool_name: 'Bash',
+          tool_use_id: 'toolu_1',
+          error: 'Exit code 1',
+          is_interrupt: false,
+        }),
+      ]),
+    });
+    expect(evidence.kind).toBe('reported_failure');
+    expect(evidence.tone).toBe('error');
+    expect(evidence.resultText).toBe('Exit code 1');
+  });
+
+  it('distinguishes a Post event without content from a restricted response', () => {
+    const empty = resolve({
+      trace: trace([
+        event('PostToolUse', {
+          tool_name: 'Bash',
+          tool_use_id: 'toolu_1',
+          tool_input: { command: 'ls' },
+          tool_response: {},
+        }),
+      ]),
+    });
+    expect(empty.kind).toBe('reported_empty');
+
+    const restricted = resolve({
+      canReadSensitive: false,
+      trace: trace([
+        event('PostToolUse', {
+          tool_name: 'Bash',
+          tool_use_id: 'toolu_1',
+        }),
+      ]),
+    });
+    expect(restricted.kind).toBe('reported_restricted');
+    expect(restricted.description).toContain('runtime:read_sensitive');
+
+    const interrupted = resolve({
+      trace: trace([
+        event('PostToolUseFailure', {
+          tool_name: 'Bash',
+          tool_use_id: 'toolu_1',
+          is_interrupt: true,
+        }),
+      ]),
+    });
+    expect(interrupted.kind).toBe('reported_empty');
+    expect(interrupted.description).toContain('is_interrupt=true');
+  });
+
+  it('distinguishes PreToolUse seen without a Post event', () => {
+    const evidence = resolve({
+      trace: trace([
+        event('PreToolUse', { tool_name: 'Bash', tool_use_id: 'toolu_1' }),
+      ]),
+    });
+    expect(evidence.kind).toBe('pre_without_post');
+    expect(evidence.description).toContain('未回执 ≠ 未执行');
+  });
+
+  it('does not infer non-reporting from a truncated event window', () => {
+    const evidence = resolve({
+      trace: trace(
+        [event('PreToolUse', { tool_name: 'Bash', tool_use_id: 'toolu_1' })],
+        [claudeProfile],
+        true,
+      ),
+    });
+    expect(evidence.kind).toBe('truncated');
+  });
+
+  it('reports a product with no declared tool_end event as not reporting results', () => {
+    const noToolEnd: TraceProfile = {
+      ...claudeProfile,
+      profile_id: 'other',
+      events: [{ name: 'SomeStart', role: 'tool_start', node_kind: 'tool' }],
+    };
+    const evidence = resolve({ trace: trace([], [noToolEnd]) });
+    expect(evidence.kind).toBe('product_unsupported');
+  });
+
+  it('does not assert product capability without a trace profile', () => {
+    const evidence = resolve({ trace: trace([], []) });
+    expect(evidence.kind).toBe('profile_unknown');
+  });
+
+  it('reports missing Post events when the product declares tool_end', () => {
+    const evidence = resolve({
+      observation: event('PostToolBatch', { tool_use_id: 'toolu_1' }),
+      trace: trace([]),
+    });
+    expect(evidence.kind).toBe('not_reported');
+  });
+
+  it('matches non-Claude tool_end events through native_tool_id', () => {
+    const otherProfile: TraceProfile = {
+      ...claudeProfile,
+      profile_id: 'other',
+      agent_product: 'openclaw',
+      events: [
+        { name: 'before_tool_call', role: 'tool_start', node_kind: 'tool' },
+        { name: 'after_tool_call', role: 'tool_end', node_kind: 'tool' },
+      ],
+    };
+    const captured = event(
+      'after_tool_call',
+      { tool_name: 'shell', tool_response: { ok: true } },
+      { agent_product: 'openclaw', native_tool_id: 'call-1' },
+    );
+    const evidence = resolve({
+      observation: event('before_tool_call', {}, { native_tool_id: 'call-1' }),
+      trace: {
+        ...trace([captured], [otherProfile]),
+        session: {
+          ...trace([]).session,
+          agent_product: 'openclaw',
+        },
+      },
+    });
+    expect(evidence.kind).toBe('reported');
+  });
+});

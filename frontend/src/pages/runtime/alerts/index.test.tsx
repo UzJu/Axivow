@@ -23,9 +23,13 @@ vi.mock('@umijs/max', () => ({
   useModel: () => ({
     initialState: { currentUser: { permissions: state.permissions } },
   }),
+  useSearchParams: () => [new URLSearchParams(), () => {}],
   Link: ({ to, children }: { to: string; children: ReactNode }) => (
     <a href={to}>{children}</a>
   ),
+  request: () => {
+    throw new Error('request 应在服务边界被 mock');
+  },
 }));
 
 vi.mock('@/services/axivow/alerts', () => api);

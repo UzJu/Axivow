@@ -1,6 +1,7 @@
 import { Link } from '@umijs/max';
-import { Alert, Button, Flex, Space, Spin, Typography } from 'antd';
+import { Alert, Button, Flex, Space, Spin, Tag, Typography } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import {
   getSessionTrace,
   listRuntimeEndpoints,
@@ -23,6 +24,7 @@ export default function SessionObservability({
   const [endpoints, setEndpoints] = useState<RuntimeEndpoint[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [alertTotal, setAlertTotal] = useState(0);
 
   const load = useCallback(
     async (silent = false) => {
@@ -47,6 +49,26 @@ export default function SessionObservability({
   useEffect(() => {
     void load();
   }, [load]);
+
+  // 会话到告警的反向入口：只有原生 session_id 才与告警作用域可确认关联。
+  useEffect(() => {
+    const nativeSessionId = trace?.session.native_session_id;
+    if (!nativeSessionId) {
+      setAlertTotal(0);
+      return;
+    }
+    let cancelled = false;
+    listRuntimeAlerts({ session_id: nativeSessionId, limit: 1, offset: 0 })
+      .then((page) => {
+        if (!cancelled) setAlertTotal(page?.total ?? 0);
+      })
+      .catch(() => {
+        if (!cancelled) setAlertTotal(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [trace?.session.native_session_id]);
 
   // Active sessions stream change notifications; each notification triggers a
   // debounced metadata refetch so spans are re-derived server-side.
@@ -106,6 +128,15 @@ export default function SessionObservability({
         ) : null}
         <Typography.Text strong>会话</Typography.Text>
         <Typography.Text code>{trace.session.id}</Typography.Text>
+        {trace.session.native_session_id && alertTotal > 0 ? (
+          <Link
+            to={`/runtime/alerts?session_id=${encodeURIComponent(
+              trace.session.native_session_id,
+            )}`}
+          >
+            <Tag color="red">相关告警 {alertTotal}</Tag>
+          </Link>
+        ) : null}
       </Space>
       <SessionTraceWorkspace
         trace={trace}

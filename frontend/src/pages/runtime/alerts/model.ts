@@ -58,9 +58,9 @@ export const alertEffectMeta: Record<string, AlertMeta> = {
   },
   observed: { label: '仅观察', color: 'blue' },
   not_applied: {
-    label: '未执行',
+    label: '策略未应用',
     color: 'orange',
-    note: '决定未应用到运行时，实际效果未确认。',
+    note: '规则已命中，但策略决定未应用到运行时；工具是否执行必须依据工具返回，不能据此判定未执行。',
   },
   failed: { label: '执行失败', color: 'red' },
 };
@@ -79,6 +79,29 @@ export function effectMeta(status?: string): AlertMeta {
       label: `${status}（未识别）`,
     }
   );
+}
+
+/** 策略动作的中文表达；原始值保留在 title 中供技术核查。 */
+export const decisionActionLabels: Record<string, string> = {
+  block: '阻断',
+  deny: '阻断',
+  would_block: '建议阻断（未应用）',
+  redact: '改写',
+  would_redact: '建议改写（未应用）',
+  allow: '允许',
+  detected: '仅检测',
+  observe: '观察',
+};
+
+export function decisionActionLabel(action?: string) {
+  if (!action) return '未上报';
+  return decisionActionLabels[action] ?? action;
+}
+
+/** 端点回执的落地状态；未知值不声称已生效。 */
+export function executionStatusLabel(status?: string) {
+  if (!status) return '未上报';
+  return effectMeta(status).label;
 }
 
 export function statusMeta(status?: string): AlertMeta {
@@ -264,7 +287,14 @@ export function resultMeta(
   const short = alert.decision_action
     ? alertResultShortLabels[alert.decision_action]
     : undefined;
-  if (!short) return effectMeta(alert.effect_status);
+  if (!short) {
+    // 旧告警没有 decision_action 时，not_applied 也不能表述成“未执行”：
+    // 它只说明决定未应用，不能证明工具调用没有发生。
+    if (alert.effect_status === 'not_applied') {
+      return { label: '执行结果未知', color: 'orange' };
+    }
+    return effectMeta(alert.effect_status);
+  }
   return {
     label: short,
     color: conclusionToneColors[conclusionMeta(alert).tone],

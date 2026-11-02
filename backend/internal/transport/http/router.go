@@ -156,8 +156,11 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/assets/{id}", s.wrap(s.handleGetAsset, identity.PermAssetsRead))
 	mux.Handle("PATCH /api/v1/assets/{id}/approval", s.wrap(s.handleApproveAsset, identity.PermAssetsApprove))
 	mux.Handle("GET /api/v1/assets/{id}/content", s.wrap(s.handleGetAssetContent, identity.PermAssetsContentRead))
+	mux.Handle("GET /api/v1/assets/{id}/runtime-invocations", s.wrap(s.handleSkillRuntimeInvocations, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/mcp-servers", s.wrap(s.handleListMCPServers, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/mcp-servers/risk", s.wrap(s.handleListMCPServerRisks, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/mcp-servers/{id}/usage", s.wrap(s.handleListMCPUsage, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/mcp-servers/{id}/risk", s.wrap(s.handleGetMCPServerRisk, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/mcp-tools", s.wrap(s.handleListMCPTools, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints", s.wrap(s.handleListModelUsage, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/address-summary", s.wrap(s.handleModelAddressSummary, identity.PermAssetsRead))
@@ -189,6 +192,7 @@ func NewRouter(opts Options) http.Handler {
 	// Runtime alerts: deduplicated protection hits and their triage lifecycle.
 	mux.Handle("GET /api/v1/runtime/alerts", s.wrap(s.handleListAlerts, identity.PermRuntimeRead))
 	mux.Handle("POST /api/v1/runtime/alerts/{alertID}/triage", s.wrap(s.handleTriageAlert, identity.PermRuntimeTriage))
+	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/related-skills", s.wrap(s.handleAlertRelatedSkills, identity.PermRuntimeRead))
 
 	// Runtime sessions and control actions.
 	mux.Handle("GET /api/v1/sessions", s.wrap(s.handleListSessions, identity.PermRuntimeRead))

@@ -27,7 +27,8 @@ describe('effectMeta', () => {
   it('does not treat written or missing effects as safe', () => {
     expect(effectMeta('emitted_deny').label).toContain('未回执');
     expect(effectMeta('emitted_deny').note).toContain('不能视为已拦截');
-    expect(effectMeta('not_applied').label).toBe('未执行');
+    expect(effectMeta('not_applied').label).toBe('策略未应用');
+    expect(effectMeta('not_applied').note).toContain('不能据此判定未执行');
     expect(effectMeta(undefined).label).toBe('效果未确认');
     expect(effectMeta(undefined).note).toContain('不代表已拦截或安全');
   });
@@ -254,5 +255,12 @@ describe('resultMeta', () => {
         effect_status: 'observed',
       }).label,
     ).toBe('仅观察');
+    expect(
+      resultMeta({
+        decision_action: '',
+        control_point: '',
+        effect_status: 'not_applied',
+      }).label,
+    ).toBe('执行结果未知');
   });
 });

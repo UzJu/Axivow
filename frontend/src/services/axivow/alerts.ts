@@ -103,6 +103,7 @@ export type RuntimeAlertRuleDetection = {
 export type RuntimeAlertRuleInfo = {
   id: string;
   title: string;
+  description?: string;
   category: string;
   severity: string;
   detection?: RuntimeAlertRuleDetection;
@@ -149,6 +150,10 @@ export async function listAlertRuleCatalog(): Promise<RuntimeAlertRuleInfo[]> {
         typeof raw.title === 'string' && raw.title.trim()
           ? raw.title
           : raw.id,
+      description:
+        typeof raw.description === 'string' && raw.description.trim()
+          ? raw.description
+          : undefined,
       category: typeof raw.category === 'string' ? raw.category : '',
       severity: typeof raw.severity === 'string' ? raw.severity : '',
       ...(detection ? { detection } : {}),

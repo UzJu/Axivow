@@ -5,12 +5,17 @@ import {
   SafetyCertificateOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { Link } from '@umijs/max';
+import { Link, useModel } from '@umijs/max';
 import { Alert, Button, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import type { RuntimeAlert } from '@/services/axivow/alerts';
-import type { TraceEvent } from '@/services/axivow/runtime';
-import { getSessionEvent } from '@/services/axivow/runtime';
+import type { SessionTrace, TraceEvent } from '@/services/axivow/runtime';
+import { getSessionEvent, getSessionTrace } from '@/services/axivow/runtime';
+import {
+  evidenceTagColor,
+  matchedViaLabel,
+  resolveExecutionEvidence,
+} from './execution-evidence';
 import {
   agentProductLabel,
   conclusionMeta,
@@ -20,6 +25,10 @@ import {
 
 function textValue(value: unknown): string {
   return typeof value === 'string' ? value : '';
+}
+
+function clip(value: string, limit = 4000) {
+  return value.length > limit ? `${value.slice(0, limit)}\n…（已截断）` : value;
 }
 
 /** Read the observation referenced by the alert, never execute or infer its outcome. */
@@ -36,8 +45,17 @@ export default function AlertOverview({
   onInvestigate: () => void;
   onTriage: () => void;
 }) {
+  const { initialState } = useModel('@@initialState');
+  const canReadSensitive =
+    initialState?.currentUser?.permissions?.includes(
+      'runtime:read_sensitive',
+    ) ?? false;
   const sessionId = scopeValue(alert.scope, 'runtime_session_id');
   const [events, setEvents] = useState<TraceEvent[]>([]);
+  const [trace, setTrace] = useState<SessionTrace>();
+  const [traceLoading, setTraceLoading] = useState(false);
+  const [traceRequested, setTraceRequested] = useState(false);
+  const [traceFailed, setTraceFailed] = useState(false);
   const [loading, setLoading] = useState(Boolean(sessionId));
   const [failed, setFailed] = useState(0);
   const [retry, setRetry] = useState(0);
@@ -73,6 +91,29 @@ export default function AlertOverview({
     };
   }, [sessionId, referenceKey, retry]);
 
+  useEffect(() => {
+    let cancelled = false;
+    setTrace(undefined);
+    setTraceFailed(false);
+    setTraceLoading(Boolean(sessionId && traceRequested));
+    if (!sessionId || !traceRequested) return;
+    getSessionTrace(sessionId)
+      .then((value) => {
+        if (!cancelled) setTrace(value);
+      })
+      .catch(() => {
+        // 会话窗口可能已过保留期或读取失败。此时不能把“读取失败”展示成
+        // “未采集”，执行结果保持未知。
+        if (!cancelled) setTraceFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setTraceLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, retry, traceRequested]);
+
   const observation = events
     .filter((event) => event.native_event_name !== 'AxivowPolicyDecision')
     .sort((a, b) =>
@@ -99,6 +140,19 @@ export default function AlertOverview({
   const agent =
     agentProductLabel(scopeValue(alert.scope, 'agent_product')) || '未知 Agent';
   const user = scopeValue(alert.scope, 'os_user_id');
+  const evidence = resolveExecutionEvidence({
+    observation,
+    trace,
+    traceRequested,
+    traceLoading,
+    traceFailed,
+    canReadSensitive,
+  });
+  const resultEvent = evidence.resultEvent;
+  const resultFields = resultEvent?.normalized_fields ?? {};
+  const resultText = evidence.resultText;
+  const canLoadResult = Boolean(sessionId && evidence.toolUseId);
+  const duration = resultFields.duration_ms;
   const conclusion = conclusionMeta(alert);
   const observe =
     alert.decision_action === 'would_block' ||
@@ -212,6 +266,94 @@ export default function AlertOverview({
           <section className="alert-case__section">
             <div className="alert-case__section-title">
               <span className="alert-case__step">02</span>
+              <h3>实际执行结果</h3>
+              <Tag color={evidenceTagColor(evidence.tone)}>
+                {evidence.label}
+              </Tag>
+            </div>
+            {evidence.kind === 'not_requested' && canLoadResult ? (
+              <div className="alert-case__missing">
+                <strong>尚未读取工具返回</strong>
+                <p>{evidence.description}</p>
+                <Button size="small" onClick={() => setTraceRequested(true)}>
+                  读取执行结果
+                </Button>
+              </div>
+            ) : evidence.kind === 'trace_failed' ? (
+              <div className="alert-case__missing">
+                <strong>{evidence.label}</strong>
+                <p>{evidence.description}</p>
+                <Button
+                  size="small"
+                  onClick={() => {
+                    setTraceFailed(false);
+                    setRetry((value) => value + 1);
+                  }}
+                >
+                  重新读取执行结果
+                </Button>
+              </div>
+            ) : resultEvent ? (
+              <div className="alert-case__code">
+                <div className="alert-case__code-header">
+                  <span>
+                    <CodeOutlined /> 工具返回
+                    {typeof duration === 'number' ? ` · ${duration}ms` : ''}
+                  </span>
+                  {resultText ? (
+                    <Typography.Text
+                      copyable={{ text: resultText }}
+                      className="alert-case__copy"
+                    >
+                      复制
+                    </Typography.Text>
+                  ) : null}
+                </div>
+                {resultText ? (
+                  <pre>{clip(resultText)}</pre>
+                ) : (
+                  <div className="alert-case__missing">
+                    <strong>{evidence.label}</strong>
+                    <p>{evidence.description}</p>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="alert-case__missing">
+                <strong>{evidence.label}</strong>
+                <p>{evidence.description}</p>
+                {evidence.kind !== 'loading' && canLoadResult ? (
+                  <Button
+                    size="small"
+                    onClick={() => setRetry((value) => value + 1)}
+                  >
+                    重新读取执行结果
+                  </Button>
+                ) : null}
+              </div>
+            )}
+            <div className="alert-case__context">
+              <DesktopOutlined />
+              <span>关联方式</span>
+              <code>
+                {evidence.toolUseId
+                  ? `tool_use_id=${evidence.toolUseId}`
+                  : '未提供 tool_use_id'}
+                {evidence.matchedVia
+                  ? ` · 匹配字段 ${matchedViaLabel(evidence.matchedVia)}`
+                  : ''}
+              </code>
+            </div>
+            {resultEvent ? (
+              <div className="alert-case__source">
+                结果来源：{resultEvent.event_id} ·{' '}
+                {formatAlertTime(resultEvent.observed_at)}
+              </div>
+            ) : null}
+          </section>
+          <section className="alert-case__section">
+            <div className="alert-case__section-title">
+              <span className="alert-case__step">03</span>
               <h3>为什么需要关注</h3>
             </div>
             <p className="alert-case__explanation">{why}</p>
@@ -242,7 +384,7 @@ export default function AlertOverview({
         <aside className="alert-case__aside">
           <section className="alert-case__action">
             <div className="alert-case__section-title">
-              <span className="alert-case__step">03</span>
+              <span className="alert-case__step">04</span>
               <h3>接下来怎么处理</h3>
             </div>
             <p>{next}</p>

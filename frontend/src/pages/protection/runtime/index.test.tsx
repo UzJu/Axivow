@@ -21,6 +21,8 @@ const state = vi.hoisted(() => ({
 }));
 
 const api = vi.hoisted(() => ({
+  getCsrfToken: vi.fn(() => 'test-csrf-token'),
+  setCsrfToken: vi.fn(),
   getSensitiveProtection: vi.fn(),
   saveSensitiveProtection: vi.fn(),
   publishSensitiveProtection: vi.fn(),
@@ -33,6 +35,9 @@ vi.mock('@umijs/max', () => ({
   Link: ({ to, children }: { to: string; children: ReactNode }) => (
     <a href={to}>{children}</a>
   ),
+  request: () => {
+    throw new Error('request 应在服务边界被 mock');
+  },
 }));
 
 // 在 API 边界打桩，让本地 runtime-protection service 的真实归一化逻辑参与测试。
@@ -403,7 +408,7 @@ describe('RuntimeProtectionPage', () => {
     await expect
       .element(page.getByText('Axivow 自保护（Hook / 设置 / 服务）'))
       .toBeVisible();
-    await expect.element(page.getByText('全局 Observe')).toBeVisible();
+    await expect.element(page.getByText('全局 观察')).toBeVisible();
     await expect.element(page.getByText('版本 3')).toBeVisible();
     await expect.element(page.getByText('与已保存版本一致')).toBeVisible();
 
@@ -999,7 +1004,7 @@ describe('RuntimeProtectionPage', () => {
       .toBe(1);
     expect(api.publishSensitiveProtection).toHaveBeenCalledWith('observe');
     expect(api.saveSensitiveProtection).toHaveBeenCalledTimes(1);
-    await expect.element(page.getByText(/已发布 Observe 策略/)).toBeVisible();
+    await expect.element(page.getByText(/已发布观察策略/)).toBeVisible();
   });
 
   it('publishes directly and reports a publish failure', async () => {

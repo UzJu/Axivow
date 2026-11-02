@@ -238,7 +238,7 @@ export default function SessionTraceWorkspace({ trace, capabilities }: Props) {
                       : session.status}
                 </Tag>
                 <Typography.Text type="secondary">
-                  {trace.events.length} 条事件
+                  {trace.events.length} 条原始事件
                 </Typography.Text>
               </Space>
             ),

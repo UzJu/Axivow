@@ -9,12 +9,15 @@ import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import type { SessionTrace, TraceEvent } from '@/services/axivow/runtime';
 import { getSessionEvent, getSessionTrace } from '@/services/axivow/runtime';
 import {
+  decisionActionLabel,
+  executionStatusLabel,
   formatAlertTime,
   resultMeta,
   ruleTitle,
   scopeValue,
   statusMeta,
 } from './model';
+import AlertRelatedSkills from './related-skills';
 
 export default function AlertInvestigation({
   alert,
@@ -107,6 +110,7 @@ export default function AlertInvestigation({
           关联；同端点告警仅用于排查，不代表存在因果关系。
         </Typography.Text>
       </div>
+      <AlertRelatedSkills alertId={alert.alert_id} />
       {errors.length > 0 && (
         <Alert
           type="warning"
@@ -291,16 +295,33 @@ export default function AlertInvestigation({
               dataIndex: 'rule_id',
               render: (id) => ruleTitle(id, ruleCatalog),
             },
-            { title: '策略动作', dataIndex: 'action' },
+            {
+              title: '策略动作',
+              dataIndex: 'action',
+              render: (value?: string) => (
+                <span title={value || undefined}>
+                  {decisionActionLabel(value)}
+                </span>
+              ),
+            },
             {
               title: '执行回报',
               dataIndex: 'execution_status',
-              render: (value) => value || '未上报',
+              render: (value?: string) => (
+                <span title={value || undefined}>
+                  {executionStatusLabel(value)}
+                </span>
+              ),
             },
             {
-              title: '判定依据',
+              title: '检测器判定原文',
               dataIndex: 'reason',
-              render: (value) => value || '未上报',
+              render: (value?: string) =>
+                value ? (
+                  <span title="检测器上报的原始英文原因">{value}</span>
+                ) : (
+                  '未上报'
+                ),
             },
           ]}
           locale={{ emptyText: '当前会话数据中没有匹配的策略决策。' }}

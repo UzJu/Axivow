@@ -53,9 +53,12 @@ type HookEvent struct {
 	ToolInput    json.RawMessage `json:"tool_input"`
 	ToolResponse json.RawMessage `json:"tool_response"`
 	DurationMS   json.RawMessage `json:"duration_ms"`
-	MCPServer    string          `json:"mcp_server"`
-	Error        json.RawMessage `json:"error"`
-	IsInterrupt  *bool           `json:"is_interrupt"`
+	// MCPServer 在 Claude Code 2.1.274+ 是 { name, source } 对象（McpServerProvenance），
+	// 早期或第三方形状也可能是字符串。用 RawMessage 保留原始形状，避免对象形状
+	// 使整条 Hook 输入解析失败而丢失 MCP 工具事件。
+	MCPServer   json.RawMessage `json:"mcp_server"`
+	Error       json.RawMessage `json:"error"`
+	IsInterrupt *bool           `json:"is_interrupt"`
 	// LastAssistantMessage is the Stop/SubagentStop final assistant text; the
 	// transcript file may lag behind it.
 	LastAssistantMessage  string          `json:"last_assistant_message"`
@@ -448,7 +451,7 @@ func normalize(e HookEvent) adapter.RuntimeEvent {
 	addStringField(fields, "agent_type", e.AgentType)
 	addRawField(fields, "duration_ms", e.DurationMS)
 	addStringField(fields, "source", e.Source)
-	addStringField(fields, "mcp_server", e.MCPServer)
+	addRawField(fields, "mcp_server", e.MCPServer)
 	addRawField(fields, "error", e.Error)
 	if e.IsInterrupt != nil {
 		fields["is_interrupt"] = *e.IsInterrupt

@@ -97,7 +97,7 @@ export default [
       {
         path: '/runtime/observability',
         name: '可观测性',
-        component: './planned',
+        component: './runtime/observability',
       },
       {
         path: '/runtime/actions',

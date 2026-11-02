@@ -1,4 +1,5 @@
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import { Link } from '@umijs/max';
 import {
   App,
   Button,
@@ -543,9 +544,20 @@ export default function AssetsPage() {
               columns={[
                 {
                   title: '终端',
-                  render: (_, o: AssetObservation) =>
-                    hosts.find((h) => h.endpoint.id === o.endpoint_id)?.endpoint
-                      .hostname ?? o.endpoint_id,
+                  render: (_, o: AssetObservation) => {
+                    const hostname =
+                      hosts.find((h) => h.endpoint.id === o.endpoint_id)
+                        ?.endpoint.hostname ?? o.endpoint_id;
+                    return (
+                      <Link
+                        to={`/inventory/endpoints?endpoint=${encodeURIComponent(
+                          o.endpoint_id,
+                        )}`}
+                      >
+                        {hostname}
+                      </Link>
+                    );
+                  },
                 },
                 ...(hasObservationProduct
                   ? [

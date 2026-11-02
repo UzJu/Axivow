@@ -154,6 +154,7 @@ func (s *server) handleListFindings(w http.ResponseWriter, r *http.Request) {
 	filter := assessment.FindingFilter{
 		AssessmentRunID: r.URL.Query().Get("assessment_run_id"),
 		AssetID:         r.URL.Query().Get("asset_id"),
+		EndpointID:      r.URL.Query().Get("endpoint_id"),
 		Severity:        assessment.Severity(r.URL.Query().Get("severity")),
 		State:           assessment.FindingState(r.URL.Query().Get("state")),
 	}

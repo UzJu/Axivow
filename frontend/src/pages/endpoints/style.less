@@ -83,3 +83,30 @@
   font-size: 12px;
   white-space: nowrap;
 }
+
+.endpoint-risk-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  background: @canvas;
+  border: 1px solid @rule;
+  border-radius: 8px;
+}
+
+.endpoint-risk-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.endpoint-risk-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 12px;
+  > h5 {
+    margin: 0;
+  }
+}
