@@ -1,0 +1,179 @@
+package deepseekharness
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/UzJu/Axivow/agent/internal/inventory"
+)
+
+const bundleName = "@axivow/dsh-security"
+
+func writeFixture(t *testing.T, root string) {
+	t.Helper()
+	profileDir := filepath.Join(root, ".dsh", "profiles", "web")
+	bundleDir := filepath.Join(profileDir, "node_modules", filepath.FromSlash(bundleName))
+	if err := os.MkdirAll(bundleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		filepath.Join(profileDir, "package.json"): `{"name":"web","dsh":{"profile":{"bundles":["` + bundleName + `"]}}}`,
+		filepath.Join(bundleDir, "package.json"):  `{"name":"` + bundleName + `","version":"0.1.0","dsh":{"bundle":{"patch":"./cordis.patch.yml"}}}`,
+		filepath.Join(bundleDir, "cordis.patch.yml"): `# test bundle
+- insert:
+    - id: axivow-security
+      name: '@axivow/dsh-security'
+      inject:
+        - tools
+      config:
+        helperStatePath: !!js process.env.AXIVOW_HELPER
+`,
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func options(root string) Options {
+	return Options{
+		Home:        root,
+		HarnessHome: filepath.Join(root, ".dsh"),
+		Profile:     "web",
+		ResolveDSH:  func(string, string) (string, string) { return "/opt/dsh", "" },
+		DetectDSH:   func(string, string) (string, string) { return "0.2.2-alpha.2", "" },
+		NowFunction: func() time.Time { return time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC) },
+	}
+}
+
+func assetByKey(assets []inventory.Asset, key string) (inventory.Asset, bool) {
+	for _, asset := range assets {
+		if asset.SourceKey == key {
+			return asset, true
+		}
+	}
+	return inventory.Asset{}, false
+}
+
+func TestDiscoverProfileBundleAndPluginRows(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root)
+	snap := Discover(context.Background(), options(root))
+	if !snap.Complete {
+		t.Fatalf("snapshot incomplete: %+v", snap)
+	}
+	if snap.AgentProduct != productID {
+		t.Fatalf("product = %q", snap.AgentProduct)
+	}
+
+	install, ok := assetByKey(snap.Assets, "deepseek-harness:install:cli")
+	if !ok || install.ProductVersion != "0.2.2-alpha.2" {
+		t.Fatalf("install asset = %+v (found=%v)", install, ok)
+	}
+	profile, ok := assetByKey(snap.Assets, "deepseek-harness:profile:web")
+	if !ok {
+		t.Fatal("profile asset missing")
+	}
+	if _, ok := profile.Metadata["unresolved_surfaces"]; !ok {
+		t.Fatalf("profile metadata = %v", profile.Metadata)
+	}
+	bundle, ok := assetByKey(snap.Assets, "deepseek-harness:bundle:"+bundleName)
+	if !ok || bundle.Version != "0.1.0" {
+		t.Fatalf("bundle asset = %+v (found=%v)", bundle, ok)
+	}
+	row, ok := assetByKey(snap.Assets, "deepseek-harness:plugin:"+bundleName+":axivow-security")
+	if !ok {
+		t.Fatal("plugin row asset missing")
+	}
+	if row.Metadata["plugin_id"] != "axivow-security" {
+		t.Fatalf("row metadata = %v", row.Metadata)
+	}
+	if row.Metadata["dynamic_config"] != true {
+		t.Fatalf("dynamic config not flagged: %v", row.Metadata)
+	}
+}
+
+func TestDiscoverMissingHarnessHomeIsEmptySuccess(t *testing.T) {
+	root := t.TempDir()
+	snap := Discover(context.Background(), options(root))
+	if !snap.Complete {
+		t.Fatal("missing harness home must be a successful empty scan")
+	}
+	if len(snap.Assets) != 1 {
+		t.Fatalf("assets = %d, want only the install evidence", len(snap.Assets))
+	}
+}
+
+func TestDiscoverMalformedBundlePatchIsIncomplete(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root)
+	patchPath := filepath.Join(root, ".dsh", "profiles", "web", "node_modules", filepath.FromSlash(bundleName), "cordis.patch.yml")
+	if err := os.WriteFile(patchPath, []byte("- insert: [\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap := Discover(context.Background(), options(root))
+	if snap.Complete {
+		t.Fatal("unparsable bundle patch must make the snapshot incomplete")
+	}
+}
+
+func TestDiscoverRejectsUnsafeBundleName(t *testing.T) {
+	root := t.TempDir()
+	profileDir := filepath.Join(root, ".dsh", "profiles", "web")
+	if err := os.MkdirAll(profileDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"web","dsh":{"profile":{"bundles":["../../outside"]}}}`
+	if err := os.WriteFile(filepath.Join(profileDir, "package.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap := Discover(context.Background(), options(root))
+	if snap.Complete {
+		t.Fatal("an unsafe bundle name must make the snapshot incomplete")
+	}
+	asset, ok := assetByKey(snap.Assets, "deepseek-harness:bundle:../../outside")
+	if !ok {
+		t.Fatal("unsafe bundle name must still be reported")
+	}
+	if asset.Metadata["reason"] != "invalid_bundle_name" {
+		t.Fatalf("metadata = %v", asset.Metadata)
+	}
+}
+
+func TestDiscoverRejectsUnsafePatchPath(t *testing.T) {
+	root := t.TempDir()
+	profileDir := filepath.Join(root, ".dsh", "profiles", "web")
+	bundleDir := filepath.Join(profileDir, "node_modules", filepath.FromSlash(bundleName))
+	if err := os.MkdirAll(bundleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"web","dsh":{"profile":{"bundles":["` + bundleName + `"]}}}`
+	if err := os.WriteFile(filepath.Join(profileDir, "package.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bundleManifest := `{"name":"` + bundleName + `","dsh":{"bundle":{"patch":"../../../../outside.yml"}}}`
+	if err := os.WriteFile(filepath.Join(bundleDir, "package.json"), []byte(bundleManifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap := Discover(context.Background(), options(root))
+	if snap.Complete {
+		t.Fatal("an escaping patch path must make the snapshot incomplete")
+	}
+}
+
+func TestParsePatchDoesNotEvaluateJSExpressions(t *testing.T) {
+	rows, dynamic, err := parsePatch([]byte("- insert:\n    - id: demo\n      name: '@demo/plugin'\n      config:\n        x: !!js process.exit(1)\n"))
+	if err != nil {
+		t.Fatalf("parsePatch: %v", err)
+	}
+	if len(rows) != 1 || rows[0].ID != "demo" || rows[0].Name != "@demo/plugin" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if !dynamic {
+		t.Fatal("!!js expression must be reported as dynamic")
+	}
+}

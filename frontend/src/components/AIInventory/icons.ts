@@ -170,4 +170,9 @@ export const agentIcons: Record<string, AgentIcon> = {
     source: 'native',
     license: null,
   },
+  'deepseek-harness': lobe(
+    '/icons/agents/deepseek.svg',
+    'deepseek-color',
+    'https://lobehub.com/icons/deepseek',
+  ),
 };

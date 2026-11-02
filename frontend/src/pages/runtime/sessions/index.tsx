@@ -1,6 +1,7 @@
 import { history, Link } from '@umijs/max';
 import {
   Alert,
+  Button,
   Card,
   Col,
   Empty,
@@ -15,7 +16,7 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './workspace.less';
 import { ProductTag } from '@/components/AIInventory';
 import {
@@ -30,6 +31,7 @@ import {
   fromApiSessionTree,
   type SessionTree,
 } from './model';
+import { useSessionRefresh } from './use-session-refresh';
 
 type TerminalRow = {
   endpointId: string;
@@ -99,54 +101,52 @@ function toRows(
 }
 
 export default function RuntimeSessionsPage() {
-  const [endpoints, setEndpoints] = useState<RuntimeEndpoint[]>([]);
-  const [apiTree, setApiTree] = useState<SessionTreeResponse | null>(null);
-  const [tree, setTree] = useState<SessionTree | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [riskFilter, setRiskFilter] = useState('all');
 
+  // 端点元信息只加载一次，不随会话刷新重复请求。
+  const [endpoints, setEndpoints] = useState<RuntimeEndpoint[]>([]);
+  const endpointsRef = useRef<RuntimeEndpoint[]>([]);
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    (async () => {
-      try {
-        const [endpointPage, treePage] = await Promise.all([
-          listRuntimeEndpoints(),
-          getSessionTree(200),
-        ]);
-        if (cancelled) return;
-        setEndpoints(endpointPage.items ?? []);
-        setApiTree(treePage);
-        setError(null);
-      } catch {
-        // Older backends may not expose the tree endpoint yet.
-        try {
-          const [endpointPage, sessionPage] = await Promise.all([
-            listRuntimeEndpoints(),
-            listRuntimeSessions({ limit: 200 }),
-          ]);
-          if (cancelled) return;
-          setEndpoints(endpointPage.items ?? []);
-          setApiTree(null);
-          setTree(
-            buildSessionTree(endpointPage.items ?? [], sessionPage.items ?? []),
-          );
-          setError(null);
-        } catch (err: unknown) {
-          if (cancelled) return;
-          setError(err instanceof Error ? err.message : '加载终端失败');
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
+    let active = true;
+    listRuntimeEndpoints()
+      .then((page) => {
+        if (!active) return;
+        endpointsRef.current = page.items ?? [];
+        setEndpoints(page.items ?? []);
+      })
+      .catch(() => {
+        // 元信息失败不影响会话读取；表格会显示“—”而不是零会话。
+      });
     return () => {
-      cancelled = true;
+      active = false;
     };
   }, []);
+
+  // 列表与终端页共用一个刷新调度器：页面可见时每 10 秒重新读取，新入库
+  // 的会话无需手动刷新即可出现。
+  const load = useCallback(async () => {
+    try {
+      const treePage = await getSessionTree(200);
+      return { apiTree: treePage, tree: null as SessionTree | null };
+    } catch {
+      // Older backends may not expose the tree endpoint yet.
+      const sessionPage = await listRuntimeSessions({ limit: 200 });
+      return {
+        apiTree: null as SessionTreeResponse | null,
+        tree: buildSessionTree(endpointsRef.current, sessionPage.items ?? []),
+      };
+    }
+  }, []);
+  const {
+    data,
+    error,
+    loading,
+    refresh,
+  } = useSessionRefresh('runtime-sessions', load);
+  const apiTree = data?.apiTree ?? null;
+  const tree = data?.tree ?? null;
 
   const mergedTree = useMemo(
     () => (apiTree ? fromApiSessionTree(apiTree, endpoints) : tree),
@@ -192,11 +192,13 @@ export default function RuntimeSessionsPage() {
       <Spin size="large" style={{ display: 'block', margin: '80px auto' }} />
     );
   }
-  if (error) {
-    return <Alert type="error" showIcon title={error} />;
-  }
   if (!mergedTree) {
-    return <Empty description="尚未收到任何终端数据" />;
+    // 失败时显示错误，而不是渲染成“零会话”。
+    return error ? (
+      <Alert type="error" showIcon title={error} />
+    ) : (
+      <Empty description="尚未收到任何终端数据" />
+    );
   }
 
   const agentColumns = [
@@ -264,8 +266,23 @@ export default function RuntimeSessionsPage() {
           <h1>Agent 会话</h1>
           <p>从终端进入，追踪 Agent 活动、执行链路与安全覆盖。</p>
         </div>
-        <span className="session-total">{mergedTree.totalSessions} 个会话</span>
+        <Space size={12}>
+          <Button size="small" onClick={refresh}>
+            刷新
+          </Button>
+          <span className="session-total">
+            {mergedTree.totalSessions} 个会话
+          </span>
+        </Space>
       </div>
+      {error ? (
+        <Alert
+          type="warning"
+          showIcon
+          banner
+          title={`刷新失败，显示的是上一次数据：${error}`}
+        />
+      ) : null}
       <Row gutter={[16, 16]}>
         <Col xs={12} lg={6}>
           <Card size="small">

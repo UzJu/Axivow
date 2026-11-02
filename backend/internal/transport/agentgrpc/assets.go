@@ -287,6 +287,8 @@ func productDisplayName(agentProduct string) string {
 		return "Qoder CLI"
 	case "qoder-cn":
 		return "Qoder CLI（国内版）"
+	case "deepseek-harness":
+		return "DeepSeek Harness"
 	default:
 		return ""
 	}

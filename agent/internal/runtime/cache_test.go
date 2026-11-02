@@ -3,6 +3,7 @@ package runtime
 import (
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 	"time"
 )
@@ -49,9 +50,12 @@ func TestSavePolicyFilePermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 策略不是秘密，用户级 Hook 需要读取；文件权限必须为 0644。
-	if mode := info.Mode().Perm(); mode != 0o644 {
-		t.Fatalf("策略缓存文件权限应为 0644，得到 %o", mode)
+	// 策略不是秘密，用户级 Hook 需要读取；POSIX 上文件权限必须为 0644。
+	// Windows 不落实 POSIX 权限位，只断言文件已写出。
+	if goruntime.GOOS != "windows" {
+		if mode := info.Mode().Perm(); mode != 0o644 {
+			t.Fatalf("策略缓存文件权限应为 0644，得到 %o", mode)
+		}
 	}
 }
 

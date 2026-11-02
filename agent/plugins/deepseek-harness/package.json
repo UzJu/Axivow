@@ -1,0 +1,25 @@
+{
+  "name": "@axivow/dsh-security",
+  "version": "0.2.0",
+  "description": "Axivow security bridge bundle for DeepSeek Harness",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "session.js",
+    "cordis.patch.yml",
+    "bridge.json",
+    "package.json"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "UNLICENSED"
+}

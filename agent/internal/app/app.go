@@ -75,6 +75,7 @@ func New(logger *slog.Logger, version string, cfg config.Config, configPath stri
 	integration.ConfigureCursor(registry, cursorSettings(cfg))
 	integration.ConfigureKiloCode(registry, cfg.Integrations.Kilocode.BinaryPath)
 	integration.ConfigureQoder(registry, cfg.Integrations.Qoder.ConfigDir, cfg.Integrations.QoderCN.ConfigDir)
+	integration.ConfigureDeepSeekHarness(registry, deepSeekHarnessSettings(cfg))
 	return &App{
 		logger:      logger,
 		version:     version,
@@ -103,6 +104,22 @@ func cursorSettings(cfg config.Config) integration.CursorSettings {
 		RedactAllowUpdatedInput: cursorCfg.AllowUpdatedInput(),
 		StatePath:               statePath,
 		EvidencePath:            integration.EvidencePathForSpool(cfg.EventSpoolPath()),
+	}
+}
+
+// deepSeekHarnessSettings maps integrations.deepseek_harness to the adapter
+// settings. Profile and home decide instance identity, so the daemon applies
+// them before any discovery or hook pass.
+func deepSeekHarnessSettings(cfg config.Config) integration.DeepSeekHarnessSettings {
+	dsh := cfg.Integrations.DeepSeekHarness
+	return integration.DeepSeekHarnessSettings{
+		Enabled:            dsh.IsEnabled(),
+		Home:               dsh.Home,
+		Profile:            dsh.Profile,
+		BinaryPath:         dsh.BinaryPath,
+		HookTimeoutSeconds: dsh.HookTimeoutSeconds,
+		FailClosed:         dsh.FailClosed,
+		MaxObserveInflight: dsh.MaxObserveInflight,
 	}
 }
 
@@ -255,6 +272,13 @@ func (a *App) dial(agentToken string) (*grpc.ClientConn, error) {
 	return grpc.NewClient(a.config.Backend.GRPCAddr,
 		grpc.WithTransportCredentials(creds),
 		grpc.WithPerRPCCredentials(auth),
+		// The default 4 MiB receive limit rejected a 5.2 MiB upstream batch.
+		// Batches are byte-capped in transport.flush; these limits also cover a
+		// single large event and future policy snapshots.
+		grpc.WithDefaultCallOptions(
+			grpc.MaxCallRecvMsgSize(8<<20),
+			grpc.MaxCallSendMsgSize(8<<20),
+		),
 	)
 }
 

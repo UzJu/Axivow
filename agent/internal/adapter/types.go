@@ -52,6 +52,9 @@ type RuntimeEvent struct {
 	NativeEventName     string    `json:"native_event_name"`
 	NativeSchemaVersion string    `json:"native_schema_version,omitempty"`
 	NativeSessionID     string    `json:"native_session_id,omitempty"`
+	// SessionRunID 是适配器显式上报的 run 身份；由插件在入队前生成，
+	// 不能由通用回退逻辑覆盖。
+	SessionRunID string `json:"session_run_id,omitempty"`
 	// SessionSource is "native" when the product supplied the session id and
 	// "synthetic" when the adapter derived one.
 	SessionSource string         `json:"session_id_source,omitempty"`

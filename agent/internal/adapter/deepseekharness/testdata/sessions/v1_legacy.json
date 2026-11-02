@@ -1,0 +1,16 @@
+{
+  "schema": "axivow.deepseek-harness.bridge/v1",
+  "event_name": "session/created",
+  "harness_version": "0.2.2-alpha.2",
+  "plugin_version": "0.1.0",
+  "profile": "web",
+  "received_at_ms": 1761912300000,
+  "event": { "session_id": "sess-legacy", "cwd": "/workspace" },
+  "ctx": {
+    "session_id": "sess-legacy",
+    "agent_id": "",
+    "cwd": "/workspace",
+    "harness_home": "/home/user/.dsh",
+    "profile": "web"
+  }
+}

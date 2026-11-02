@@ -168,6 +168,22 @@ var clineKnownFieldNames = []string{
 	"completion_status", "task_result", "event_timestamp",
 }
 
+// deepseekHarnessKnownFieldNames 是 DeepSeek Harness adapter normalize 实际会
+// 产生的字段，契约见 docs/architecture/deepseek-harness-adapter-hooks.md §4。
+// session_id、agent_id、callId 映射为原生 ID；event/seq/time 只作信封证据，
+// 都不进入字段表。
+var deepseekHarnessKnownFieldNames = []string{
+	"profile", "harness_home", "cwd", "turn", "step", "reason",
+	"runtime_id", "source_seq", "native_seq", "native_time",
+	"source", "status", "lifecycle_incomplete", "start_observed",
+	"ambiguous_live_agents",
+	"message_id", "prompt", "source_kind", "output", "content_types",
+	"model", "provider", "usage", "interrupted",
+	"tool_name", "tool_call_id", "tool_input", "tool_result", "tool_status",
+	"error", "message_count", "payload_truncated",
+	"action", "would_action", "rule_id",
+}
+
 // KnownFieldNamesFor 返回产品 adapter 实际会暴露的字段清单（副本）。
 // 未知产品返回 nil：无法确认该产品的字段集合时，不生成 observed/not_observed
 // 覆盖声明，避免把未检查的字段伪装成已检查。
@@ -191,6 +207,8 @@ func KnownFieldNamesFor(product string) []string {
 		return append([]string(nil), hermesKnownFieldNames...)
 	case "cline":
 		return append([]string(nil), clineKnownFieldNames...)
+	case "deepseek-harness":
+		return append([]string(nil), deepseekHarnessKnownFieldNames...)
 	default:
 		return nil
 	}

@@ -1,0 +1,24 @@
+{
+  "schema": "axivow.deepseek-harness.bridge/v2",
+  "event_id": "fixture-created",
+  "event_name": "session/created",
+  "harness_version": "0.2.2-alpha.2",
+  "plugin_version": "0.2.0",
+  "profile": "web",
+  "received_at_ms": 1761912345000,
+  "event": { "session_id": "sess-fixture", "cwd": "/workspace" },
+  "ctx": {
+    "session_id": "sess-fixture",
+    "agent_id": "",
+    "cwd": "/workspace",
+    "harness_home": "/home/user/.dsh",
+    "profile": "web",
+    "runtime_id": "runtime-fixture",
+    "run_id": "run-fixture",
+    "source_seq": 1,
+    "native_seq": 1,
+    "native_time": 1761912345000,
+    "start_observed": false,
+    "lifecycle_incomplete": true
+  }
+}

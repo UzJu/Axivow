@@ -136,3 +136,24 @@ integrations:
     workspace_roots: []
     # 为 true 时允许安装器在 hooksEnabled=false 时原子改为 true，并在卸载时恢复。
     manage_hooks_enabled: false
+
+  deepseek_harness:
+    # 显式 opt-in：默认 false。false 时只做只读资产发现与能力上报，
+    # 不向任何 Harness profile 写入 bundle。
+    # 控制点按上游源码契约接入，尚未在真实 Harness 运行时验证；平台能力
+    # 上报为 pending_review，不得当作已经实机验证的阻断。
+    enabled: false
+    # Harness home 覆盖（绝对路径）；为空时按 DSH_HOME 或 <home>/.dsh 解析。
+    home: ""
+    # 安装 bundle 的 Harness profile；默认 web。卸载按安装状态记录清理。
+    profile: web
+    # dsh CLI 覆盖（绝对路径）；为空时从 PATH 与常见安装位置解析。
+    # 桌面版自带 CLI 时必须显式指定（桌面版路径尚未实机验证）。
+    binary_path: ""
+    # 单次同步桥接决策超时（秒，1–30）。
+    hook_timeout_seconds: 5
+    # helper 与 CLI 都失败时，仅在 agent/pre-step 与 tools/pre-execute 两个
+    # 同步控制点按拒绝处理；Observe 模式始终放行。默认 false（放行并记覆盖缺口）。
+    fail_closed: false
+    # 观察事件回退 CLI 的最大并发数（1–64）。
+    max_observe_inflight: 16

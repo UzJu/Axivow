@@ -169,6 +169,25 @@ var clineEvents = []string{"TaskStart", "UserPromptSubmit", "PreToolUse", "PostT
 // PostToolUse 只能事后终止整轮，TaskComplete/TaskCancel 输出被忽略。
 var clineSynchronousEvents = []string{"PreToolUse", "UserPromptSubmit", "TaskStart"}
 
+// deepseekHarnessEvents 是 DeepSeek Harness 0.2.2-alpha.2 源码核对基线的
+// 事件目录：持久会话事件保留上游名称（turn/start、tool/call…），拦截点保留
+// Cordis 事件名。契约见 docs/architecture/deepseek-harness-adapter-hooks.md §3。
+var deepseekHarnessEvents = []string{
+	"session/created", "session/disposed",
+	"agent/created", "agent/disposed", "agent/status",
+	"turn/start", "turn/end",
+	"step/start", "step/end",
+	"user/message", "assistant/message",
+	"tool/call", "tool/result",
+	"agent/pre-step",
+	"tools/pre-execute",
+	"AxivowToolOutcome",
+}
+
+// deepseekHarnessSynchronousEvents 是瀑布式拦截点：agent/pre-step 可在进入
+// 下一步前拒绝；tools/pre-execute 由插件用单调 guard 执行最终拒绝。
+var deepseekHarnessSynchronousEvents = []string{"agent/pre-step", "tools/pre-execute"}
+
 func init() {
 	RegisterProductEvents("claude-code", claudeCodeEvents, claudeCodeSynchronousEvents)
 	RegisterProductEvents("codex", codexEvents, codexSynchronousEvents)
@@ -180,6 +199,7 @@ func init() {
 	RegisterProductEvents("workbuddy", workbuddyEvents, workbuddySynchronousEvents)
 	RegisterProductEvents("hermes", hermesEvents, hermesSynchronousEvents)
 	RegisterProductEvents("cline", clineEvents, clineSynchronousEvents)
+	RegisterProductEvents("deepseek-harness", deepseekHarnessEvents, deepseekHarnessSynchronousEvents)
 	RegisterProductRedactable("claude-code", "PreToolUse")
 	RegisterProductRedactable("codex", "PreToolUse")
 	RegisterProductRedactable("cursor", "preToolUse")
@@ -191,6 +211,9 @@ func init() {
 	RegisterProductRedactable("hermes", "pre_tool_call")
 	// Cline 文件式 hook 不能改写入参（契约 §2、§5.3），不注册可改写事件。
 	DeclareProductNoRedaction("cline")
+	// DeepSeek Harness 的工具参数在策略前已解析、冻结并写入日志，
+	// PreToolDecision 不提供改写通道（契约 §4.2），因此不注册可改写事件。
+	DeclareProductNoRedaction("deepseek-harness")
 }
 
 // RegisterProductEvents registers or replaces a product's event catalog. Adding

@@ -193,6 +193,12 @@ func (s *server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for {
+		// 每轮重新读取 Session 状态：建连后的结束/恢复必须反映到本轮，
+		// 不能继续用建连时的快照判断是否发 end。
+		current, err := s.runtime.GetAgentSession(r.Context(), p.User.OrganizationID, sess.ID)
+		if err != nil {
+			return
+		}
 		events, err := s.runtime.SessionEventsAfter(r.Context(), p.User.OrganizationID, sess.ID, after, sequence, 200)
 		if err != nil {
 			return
@@ -209,7 +215,7 @@ func (s *server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
 			sequence = events[i].Sequence
 		}
 		flusher.Flush()
-		if sess.Status == runtime.SessionEnded && len(events) == 0 {
+		if current.Status == runtime.SessionEnded && len(events) == 0 {
 			fmt.Fprint(w, "event: end\ndata: {}\n\n")
 			flusher.Flush()
 			return

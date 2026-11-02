@@ -71,8 +71,18 @@ type InstallOptions struct {
 	// in-process bridges (OpenClaw). Other adapters ignore it.
 	MaxObserveInflight int
 	// HelperStatePath is the per-user helper state file the bridge plugin uses
-	// for local IPC (OpenClaw). Other adapters ignore it.
+	// for local IPC (OpenClaw, DeepSeek Harness). Other adapters ignore it.
 	HelperStatePath string
+	// ProductProfile selects a product sub-instance where the product supports
+	// one (DeepSeek Harness profile). Other adapters ignore it.
+	ProductProfile string
+	// ProductBinaryPath is an explicit product CLI override (DeepSeek Harness
+	// dsh binary). Absolute when set; other adapters ignore it.
+	ProductBinaryPath string
+	// PluginFailClosed makes an in-process plugin deny at its verified
+	// synchronous control points when neither the helper nor the CLI can answer
+	// (DeepSeek Harness). It is not a shell-hook setting.
+	PluginFailClosed bool
 	// Hooks carries shell-hook install settings (for example Hermes
 	// integrations.hermes); ignored by products without shell hooks.
 	Hooks HookSettings
@@ -96,6 +106,10 @@ type UninstallOptions struct {
 	ProductStatePath string
 	// Workspaces is a fallback for products whose install state is missing.
 	Workspaces []string
+	// ProductProfile and ProductBinaryPath mirror InstallOptions for products
+	// that need them to locate their own install (DeepSeek Harness).
+	ProductProfile    string
+	ProductBinaryPath string
 }
 
 // Adapter is everything the Agent core needs from one AI Agent product.
@@ -148,9 +162,13 @@ func HookHandlerFor(a Adapter) (HookHandler, bool) {
 // invocation should run. EventName is the native event passed on the CLI;
 // SpoolPath receives a coverage gap when the gate denies.
 type HookGateInput struct {
-	Home       string
-	EventName  string
-	SpoolPath  string
+	Home      string
+	EventName string
+	SpoolPath string
+	// StateDir is the Axivow-owned state directory where per-product
+	// integration markers live. Empty means the caller could not resolve it and
+	// the gate must report the integration as unknown instead of guessing.
+	StateDir   string
 	InstanceID string
 }
 
@@ -263,6 +281,7 @@ func DefaultAdapters() *Registry {
 		_ = r.Register(NewQoderCN())
 		_ = r.Register(NewWorkBuddy())
 		_ = r.Register(NewHermes())
+		_ = r.Register(NewDeepSeekHarness())
 		defaultRegistry = r
 	})
 	return defaultRegistry

@@ -30,6 +30,7 @@ export const productNames: Record<string, string> = {
   cursor: 'Cursor',
   'gemini-cli': 'Gemini CLI',
   openclaw: 'OpenClaw',
+  'deepseek-harness': 'DeepSeek Harness',
   hermes: 'Hermes',
   qwen: 'Qwen Code',
   cline: 'Cline',

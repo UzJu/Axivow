@@ -94,23 +94,39 @@ var (
 	}
 	qoderSynchronousEvents = []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"}
 
+	// deepseekHarnessEvents 与 Agent 的 DeepSeek Harness 目录逐项一致。
+	deepseekHarnessEvents = []string{
+		"session/created", "session/disposed",
+		"agent/created", "agent/disposed", "agent/status",
+		"turn/start", "turn/end",
+		"step/start", "step/end",
+		"user/message", "assistant/message",
+		"tool/call", "tool/result",
+		"agent/pre-step",
+		"tools/pre-execute",
+		"AxivowToolOutcome",
+	}
+	deepseekHarnessSynchronousEvents = []string{"agent/pre-step", "tools/pre-execute"}
+
 	productEvents = map[string][]string{
-		"claude-code": claudeCodeEvents,
-		"codex":       codexEvents,
-		"cursor":      cursorEvents,
-		"kilocode":    kilocodeEvents,
-		"openclaw":    openclawEvents,
-		"qoder":       qoderEvents,
-		"qoder-cn":    qoderEvents,
+		"claude-code":      claudeCodeEvents,
+		"codex":            codexEvents,
+		"cursor":           cursorEvents,
+		"kilocode":         kilocodeEvents,
+		"openclaw":         openclawEvents,
+		"qoder":            qoderEvents,
+		"qoder-cn":         qoderEvents,
+		"deepseek-harness": deepseekHarnessEvents,
 	}
 	productSynchronousEvents = map[string][]string{
-		"claude-code": claudeCodeSynchronousEvents,
-		"codex":       codexSynchronousEvents,
-		"cursor":      cursorSynchronousEvents,
-		"kilocode":    kilocodeSynchronousEvents,
-		"openclaw":    openclawSynchronousEvents,
-		"qoder":       qoderSynchronousEvents,
-		"qoder-cn":    qoderSynchronousEvents,
+		"claude-code":      claudeCodeSynchronousEvents,
+		"codex":            codexSynchronousEvents,
+		"cursor":           cursorSynchronousEvents,
+		"kilocode":         kilocodeSynchronousEvents,
+		"openclaw":         openclawSynchronousEvents,
+		"qoder":            qoderSynchronousEvents,
+		"qoder-cn":         qoderSynchronousEvents,
+		"deepseek-harness": deepseekHarnessSynchronousEvents,
 	}
 	// productRedactableEvents 记录 Axivow 在各产品上真正能改写 payload 的事件。
 	// 未登记的产品和事件不会被当作可改写控制点。
