@@ -1,5 +1,5 @@
 import { request } from '@umijs/max';
-import type { Endpoint } from '@/services/ant-design-pro/api';
+import type { Endpoint, Finding } from '@/services/ant-design-pro/api';
 
 export type EndpointAsset = {
   asset_id: string;
@@ -77,4 +77,12 @@ export async function getEndpointInventory(id: string) {
   return request<EndpointInventory>(`/api/v1/endpoints/${id}/inventory`, {
     method: 'GET',
   });
+}
+
+/** Findings belonging to assets currently observed on this endpoint. */
+export async function listEndpointFindings(endpointId: string, limit = 200) {
+  return request<{ items: Finding[]; next_cursor?: string | null }>(
+    `/api/v1/findings?endpoint_id=${encodeURIComponent(endpointId)}&limit=${limit}`,
+    { method: 'GET' },
+  );
 }

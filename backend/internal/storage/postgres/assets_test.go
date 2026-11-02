@@ -91,6 +91,9 @@ func TestAssetSnapshotIdempotencyAndTombstone(t *testing.T) {
 	if observations[0].Metadata["install_path"] != "/usr/local/bin/claude" {
 		t.Fatalf("install_path 未持久化: %+v", observations[0].Metadata)
 	}
+	if observations[0].EndpointHostname != "asset-test-host" {
+		t.Fatalf("endpoint_hostname = %q，期望 asset-test-host", observations[0].EndpointHostname)
+	}
 
 	// A second observation with a different source key.
 	obs2 := obs

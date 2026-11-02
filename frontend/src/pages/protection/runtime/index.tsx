@@ -27,6 +27,13 @@ import {
   Typography,
 } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  formatAlertTime,
+  resultMeta,
+  severityMeta,
+} from '@/pages/runtime/alerts/model';
+import type { RuntimeAlert } from '@/services/axivow/alerts';
+import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import type {
   BuiltinRule,
   BuiltinRuleCapability,
@@ -198,7 +205,7 @@ function errorText(err: unknown, fallback: string) {
 }
 
 function modeLabel(mode: ProtectionMode) {
-  return mode === 'block' ? 'Block' : 'Observe';
+  return mode === 'block' ? '拦截' : '观察';
 }
 
 const DEFAULT_RUNTIME_PAGE_SIZE = 10;
@@ -400,6 +407,91 @@ function builtinParamEntries(rule: BuiltinRule) {
   });
 }
 
+function RuleRecentAlerts({ ruleId }: { ruleId: string }) {
+  const [items, setItems] = useState<RuntimeAlert[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    listRuntimeAlerts({ protection_id: ruleId, limit: 5, offset: 0 })
+      .then((page) => {
+        if (cancelled) return;
+        setItems(page.items ?? []);
+        setTotal(page.total ?? 0);
+      })
+      .catch(() => {
+        if (!cancelled) setError('最近告警加载失败');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ruleId]);
+
+  return (
+    <Flex vertical gap={8}>
+      <Space size={8} wrap>
+        <Typography.Text strong>最近告警</Typography.Text>
+        <Tag>{loading ? '加载中' : `${total} 条`}</Tag>
+      </Space>
+      {error ? (
+        <Alert type="warning" showIcon title={error} />
+      ) : loading ? (
+        <Typography.Text type="secondary">
+          正在读取该规则的告警…
+        </Typography.Text>
+      ) : items.length === 0 ? (
+        <Typography.Text type="secondary">
+          尚无该规则的运行时告警。规则命中并上报后才产生告警；没有告警不代表规则未生效。
+        </Typography.Text>
+      ) : (
+        <Flex vertical gap={6}>
+          {items.map((alert) => {
+            const severity = severityMeta(alert.severity);
+            const result = resultMeta(alert);
+            return (
+              <Flex
+                key={alert.alert_id}
+                align="center"
+                gap={8}
+                wrap="wrap"
+                style={{
+                  padding: '6px 8px',
+                  background: 'var(--ant-color-fill-quaternary)',
+                  borderRadius: 6,
+                }}
+              >
+                <Tag color={severity.color}>{severity.label}</Tag>
+                <Tag color={result.color}>{result.label}</Tag>
+                <Typography.Text type="secondary">
+                  {formatAlertTime(alert.last_seen)}
+                </Typography.Text>
+                <Typography.Text ellipsis style={{ flex: 1, minWidth: 120 }}>
+                  {alert.reason || '未上报命中原因'}
+                </Typography.Text>
+              </Flex>
+            );
+          })}
+        </Flex>
+      )}
+      {items.length > 0 ? (
+        <Typography.Text type="secondary">
+          原因为检测器上报的原始英文依据；规则中文说明见本抽屉底部。
+        </Typography.Text>
+      ) : null}
+      <Link to={`/runtime/alerts?protection_id=${encodeURIComponent(ruleId)}`}>
+        查看该规则的全部告警
+      </Link>
+    </Flex>
+  );
+}
+
 function BuiltinRuleDetail({ rule }: { rule: BuiltinRule }) {
   const effective = effectiveBuiltinRuleMode(rule);
   const followsDefault = rule.mode !== 'observe' && rule.mode !== 'block';
@@ -426,7 +518,13 @@ function BuiltinRuleDetail({ rule }: { rule: BuiltinRule }) {
           {
             key: 'severity',
             label: '严重度',
-            children: rule.severity || '未上报',
+            children: rule.severity ? (
+              <Tag color={severityMeta(rule.severity).color}>
+                {severityMeta(rule.severity).label}
+              </Tag>
+            ) : (
+              '未上报'
+            ),
           },
           {
             key: 'default-mode',
@@ -482,6 +580,7 @@ function BuiltinRuleDetail({ rule }: { rule: BuiltinRule }) {
         ]}
       />
       <DetectionSection detection={rule.detection} />
+      <RuleRecentAlerts ruleId={rule.id} />
       <ProductSupportSection rule={rule} />
       {rule.description ? (
         <Typography.Paragraph type="secondary" style={{ margin: 0 }}>
@@ -894,7 +993,7 @@ export default function RuntimeProtectionPage() {
       await publishRuntimeProtection(policyMode);
       await load();
       message.success(
-        policyMode === 'block' ? '已发布 Block 策略' : '已发布 Observe 策略',
+        policyMode === 'block' ? '已发布拦截策略' : '已发布观察策略',
       );
     } catch (err) {
       message.error(`发布失败：${errorText(err, '未知错误')}`);

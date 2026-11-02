@@ -64,6 +64,41 @@ func managedCommand(t *testing.T, hooks map[string][]map[string]any, event strin
 	return ""
 }
 
+// TestInstallToolEventsMatchAllTools 固定工具事件的匹配语义。Claude Code
+// 官方 hooks 文档规定 matcher 为 "*"、空串或省略时匹配全部工具；PostToolUseFailure
+// 与 PreToolUse/PostToolUse 一样按 tool_name 过滤。这里防止未来把 matcher
+// 收窄成单个工具名，导致失败回执被静默漏采。
+func TestInstallToolEventsMatchAllTools(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	if err := Install(settings, exePath, "/etc/axivow/agent.yaml"); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	hooks := readHooks(t, settings)
+	for _, event := range []string{"PreToolUse", "PostToolUse", "PostToolUseFailure"} {
+		found := false
+		for _, group := range hooks[event] {
+			handlers, _ := group["hooks"].([]any)
+			for _, h := range handlers {
+				handler, _ := h.(map[string]any)
+				cmd, _ := handler["command"].(string)
+				if !strings.Contains(cmd, ManagedHookMarker) {
+					continue
+				}
+				found = true
+				if matcher, ok := group["matcher"]; ok {
+					if text, _ := matcher.(string); text != "*" && text != "" {
+						t.Errorf("%s 的 Axivow matcher = %q，会漏掉其他工具", event, text)
+					}
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s 未安装 Axivow Hook", event)
+		}
+	}
+}
+
 func TestInstallUninstallPreservesOtherSettings(t *testing.T) {
 	dir := t.TempDir()
 	settings := filepath.Join(dir, "settings.json")

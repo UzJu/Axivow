@@ -88,6 +88,10 @@ type EndpointAssetObservation struct {
 	Metadata    map[string]any `json:"metadata,omitempty"`
 	FirstSeenAt time.Time      `json:"first_seen_at"`
 	LastSeenAt  time.Time      `json:"last_seen_at"`
+	// EndpointHostname is joined from endpoints for investigator-facing views.
+	// It is empty when the endpoint row was removed; callers must fall back to
+	// EndpointID rather than treating the observation as unattributed.
+	EndpointHostname string `json:"endpoint_hostname,omitempty"`
 	// AddressClass is set for model_endpoint observations only.
 	AddressClass EndpointAddressClass `json:"address_class,omitempty"`
 }

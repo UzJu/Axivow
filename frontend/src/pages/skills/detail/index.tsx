@@ -17,6 +17,7 @@ import Dispositions from '@/pages/skill-tasks/dispositions';
 import useTask from '@/pages/skill-tasks/use-task';
 import type { Finding } from '@/services/ant-design-pro/api';
 import type { Run } from '@/services/axivow/assessments';
+import AffectedEndpoints from './affected-endpoints';
 import DispositionModal from './disposition-modal';
 import FindingsPanel from './findings-panel';
 import {
@@ -33,6 +34,7 @@ import {
 } from './presentation';
 import ReportSummary, { Coverage, SourceInfo } from './report-summary';
 import RestoreModal from './restore-modal';
+import RuntimeInvocations from './runtime-invocations';
 import StructureView, { type StructureNode } from './structure-view';
 import styles from './style.less';
 
@@ -203,6 +205,8 @@ export default function SkillTaskDetail() {
                     </main>
                     <aside>
                       <SourceInfo task={task} />
+                      <AffectedEndpoints task={task} />
+                      <RuntimeInvocations assetId={task.asset_id} />
                       <Coverage run={task} />
                     </aside>
                   </div>

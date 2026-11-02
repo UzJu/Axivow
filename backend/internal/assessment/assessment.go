@@ -165,8 +165,10 @@ type Finding struct {
 type FindingFilter struct {
 	AssessmentRunID string
 	AssetID         string
-	Severity        Severity
-	State           FindingState
+	// EndpointID narrows findings to assets currently observed on that endpoint.
+	EndpointID string
+	Severity   Severity
+	State      FindingState
 }
 
 // FindingPatch carries finding triage mutations.

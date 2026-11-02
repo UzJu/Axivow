@@ -7,6 +7,7 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import {
+  Alert,
   App,
   Button,
   Descriptions,
@@ -15,6 +16,7 @@ import {
   Select,
   Space,
   Table,
+  Tabs,
   Tag,
   Typography,
   theme,
@@ -35,6 +37,12 @@ import type { EndpointInventory } from '@/pages/endpoints/service';
 import { getEndpointInventory } from '@/pages/endpoints/service';
 import type { AssetDetail } from '@/services/ant-design-pro/api';
 import { getAsset } from '@/services/ant-design-pro/api';
+import type { McpServerRisk } from '@/services/axivow/mcp-risk';
+import {
+  loadMcpServerRisk,
+  loadMcpServerRisks,
+} from '@/services/axivow/mcp-risk';
+import McpRiskPanel, { riskLevelTag } from './risk';
 import type { McpServerRow, McpSummary, McpUsageRow } from './service';
 import { loadMcpServers, loadMcpUsage } from './service';
 import './style.less';
@@ -64,6 +72,8 @@ export default function MCPPage() {
   const { message } = App.useApp();
   const { token } = theme.useToken();
   const [items, setItems] = useState<McpServerRow[]>([]);
+  const [risks, setRisks] = useState<Record<string, McpServerRisk>>({});
+  const [riskError, setRiskError] = useState('');
   const [summary, setSummary] = useState<McpSummary>(EMPTY_SUMMARY);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -75,6 +85,9 @@ export default function MCPPage() {
   const [reloadKey, setReloadKey] = useState(0);
 
   const [detail, setDetail] = useState<McpServerRow | null>(null);
+  const [detailRisk, setDetailRisk] = useState<McpServerRisk | null>(null);
+  const [detailRiskLoading, setDetailRiskLoading] = useState(false);
+  const [detailRiskError, setDetailRiskError] = useState('');
   const [versions, setVersions] = useState<AssetDetail | null>(null);
   const [versionsError, setVersionsError] = useState('');
   const [usage, setUsage] = useState<McpUsageRow[]>([]);
@@ -97,24 +110,45 @@ export default function MCPPage() {
     const timer = setTimeout(async () => {
       setLoading(true);
       setError('');
-      try {
-        const data = await loadMcpServers({
-          q: query || undefined,
-          agent_product: product,
-          endpoint_hostname: endpointHost || undefined,
-          limit: PAGE_SIZE,
-          offset: (page - 1) * PAGE_SIZE,
-        });
-        if (request !== listRequest.current) return;
-        setItems(data.items ?? []);
-        setSummary(data.summary ?? EMPTY_SUMMARY);
-        setTotal(data.total ?? 0);
-      } catch (e) {
-        if (request === listRequest.current)
-          setError(e instanceof Error ? e.message : '加载失败');
-      } finally {
-        if (request === listRequest.current) setLoading(false);
+      const params = {
+        q: query || undefined,
+        agent_product: product,
+        endpoint_hostname: endpointHost || undefined,
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
+      };
+      const [listResult, riskResult] = await Promise.allSettled([
+        loadMcpServers(params),
+        loadMcpServerRisks(params),
+      ]);
+      if (request !== listRequest.current) return;
+      if (listResult.status === 'fulfilled') {
+        setItems(listResult.value.items ?? []);
+        setSummary(listResult.value.summary ?? EMPTY_SUMMARY);
+        setTotal(listResult.value.total ?? 0);
+      } else {
+        setError(
+          listResult.reason instanceof Error
+            ? listResult.reason.message
+            : '加载失败',
+        );
       }
+      if (riskResult.status === 'fulfilled') {
+        setRisks(
+          Object.fromEntries(
+            (riskResult.value.items ?? []).map((risk) => [risk.asset_id, risk]),
+          ),
+        );
+        setRiskError('');
+      } else {
+        setRisks({});
+        setRiskError(
+          riskResult.reason instanceof Error
+            ? riskResult.reason.message
+            : '风险核对加载失败',
+        );
+      }
+      setLoading(false);
     }, 250);
     return () => clearTimeout(timer);
   }, [query, product, endpointHost, page, reloadKey]);
@@ -133,6 +167,34 @@ export default function MCPPage() {
           setVersionsError(
             error instanceof Error ? error.message : '版本加载失败',
           );
+      });
+    return () => {
+      active = false;
+    };
+  }, [detail]);
+
+  useEffect(() => {
+    if (!detail) {
+      setDetailRisk(null);
+      setDetailRiskError('');
+      return;
+    }
+    let active = true;
+    setDetailRisk(null);
+    setDetailRiskError('');
+    setDetailRiskLoading(true);
+    loadMcpServerRisk(detail.asset_id)
+      .then((risk) => {
+        if (active) setDetailRisk(risk);
+      })
+      .catch((error) => {
+        if (active)
+          setDetailRiskError(
+            error instanceof Error ? error.message : '风险核对加载失败',
+          );
+      })
+      .finally(() => {
+        if (active) setDetailRiskLoading(false);
       });
     return () => {
       active = false;
@@ -228,6 +290,13 @@ export default function MCPPage() {
       <div className="inventory-caption inventory-muted inventory-summary-note">
         MCP 以 Server 为单位计数；工具清单未采集时不做推断。
       </div>
+      <Alert
+        type="info"
+        showIcon
+        title="基于配置与清单的风险核对，不是代码级静态检测。"
+        description="规则只读取已观测的审批状态、传输方式、启动命令、工具定义哈希和工具名；不读取工具描述原文、不执行工具、不做代码审计。未覆盖：工具描述语义、实现代码漏洞、实际调用行为、凭证与数据流、远程服务端实现。「观察中」「已批准」或「未命中规则」都不代表安全。"
+        style={{ marginBottom: 12 }}
+      />
       <Space wrap className="inventory-filters">
         <Input
           aria-label="搜索 MCP Server"
@@ -278,11 +347,16 @@ export default function MCPPage() {
           MCP 加载失败：{error}
         </Typography.Paragraph>
       )}
+      {riskError && !error && (
+        <Typography.Paragraph type="warning">
+          风险核对暂不可用：{riskError}（资产清单仍可正常查看）
+        </Typography.Paragraph>
+      )}
       <Table<McpServerRow>
         loading={loading}
         rowKey="asset_id"
         dataSource={items}
-        scroll={{ x: 980 }}
+        scroll={{ x: 1140 }}
         pagination={{
           current: page,
           pageSize: PAGE_SIZE,
@@ -347,23 +421,46 @@ export default function MCPPage() {
             ),
           },
           {
-            title: '覆盖',
+            title: '工具清单',
             width: 140,
             render: (_, row) =>
               row.coverage_count > 0 ? (
                 <span className="inventory-signal is-gap">
                   <i />
-                  {row.coverage_count} 个缺口
+                  {row.coverage_count} 个采集缺口
                 </span>
               ) : (
                 <span className="inventory-signal is-ok">
                   <i />
-                  覆盖完整
+                  清单已采集
                 </span>
               ),
           },
           {
-            title: '状态',
+            title: '风险核对',
+            width: 160,
+            render: (_, row) => {
+              const risk = risks[row.asset_id];
+              if (!risk) {
+                return (
+                  <span className="inventory-muted">
+                    {riskError ? '暂不可用' : '—'}
+                  </span>
+                );
+              }
+              const level = riskLevelTag(risk.risk_level, risk.tool_inventory);
+              return (
+                <Space size={4} wrap>
+                  <Tag color={level.color}>{level.label}</Tag>
+                  <span className="inventory-muted">
+                    {risk.finding_count} 项规则
+                  </span>
+                </Space>
+              );
+            },
+          },
+          {
+            title: '观测 / 审批',
             width: 170,
             render: (_, row) => (
               <Space size={6} wrap>
@@ -400,150 +497,185 @@ export default function MCPPage() {
         styles={{ wrapper: { width: 'min(960px, 100vw)' } }}
       >
         {detail && (
-          <Space orientation="vertical" size="large" style={{ width: '100%' }}>
-            <Descriptions
-              column={2}
-              items={[
-                {
-                  key: 'usage',
-                  label: '使用规模',
-                  children: `${detail.endpoint_count} 台终端 · ${detail.product_count} 个 AI 产品`,
-                },
-                {
-                  key: 'transport',
-                  label: '传输方式',
-                  children: detail.transport || '—',
-                },
-                {
-                  key: 'target',
-                  label: '启动命令 / 地址',
-                  span: 2,
-                  children: (
-                    <span className="inventory-mono">
-                      {detail.target || '—'}
-                    </span>
-                  ),
-                },
-                {
-                  key: 'products',
-                  label: 'AI 产品',
-                  span: 2,
-                  children: detail.products.length ? (
-                    <Space size={4} wrap>
-                      {detail.products.map((id) => (
-                        <ProductTag key={id} product={id} />
-                      ))}
-                    </Space>
-                  ) : (
-                    <span className="inventory-muted">未归属</span>
-                  ),
-                },
-                {
-                  key: 'approved',
-                  label: '审批',
-                  children: detail.approved ? '已批准' : '未批准',
-                },
-                {
-                  key: 'updated',
-                  label: '最近更新',
-                  children: detail.updated_at,
-                },
-              ]}
-            />
-            <div>
-              <div className="mcp-detail-head">
-                <Typography.Title level={5}>使用明细</Typography.Title>
-                <Input
-                  aria-label="搜索使用明细"
-                  prefix={<SearchOutlined />}
-                  placeholder="搜索终端、AI 产品或来源"
-                  allowClear
-                  value={usageQuery}
-                  onChange={(event) => {
-                    setUsageQuery(event.target.value);
-                    setUsagePage(1);
-                  }}
-                  style={{ width: 260 }}
-                />
-              </div>
-              <Table<McpUsageRow>
-                size="small"
-                rowKey={(row) =>
-                  `${row.endpoint_id}:${row.source_scope}:${row.agent_product}`
-                }
-                loading={usageLoading}
-                dataSource={usage}
-                scroll={{ x: 760 }}
-                pagination={{
-                  current: usagePage,
-                  pageSize: USAGE_PAGE_SIZE,
-                  total: usageTotal,
-                  showSizeChanger: false,
-                  showTotal: (count) => `共 ${count} 条`,
-                  onChange: setUsagePage,
-                }}
-                columns={[
-                  {
-                    title: '终端',
-                    render: (_, row) => (
-                      <button
-                        type="button"
-                        className="mcp-host-link"
-                        onClick={() =>
-                          void openHost(row.endpoint_id, row.hostname)
+          <Tabs
+            items={[
+              {
+                key: 'overview',
+                label: '资产与使用',
+                children: (
+                  <Space
+                    orientation="vertical"
+                    size="large"
+                    style={{ width: '100%' }}
+                  >
+                    <Descriptions
+                      column={2}
+                      items={[
+                        {
+                          key: 'usage',
+                          label: '使用规模',
+                          children: `${detail.endpoint_count} 台终端 · ${detail.product_count} 个 AI 产品`,
+                        },
+                        {
+                          key: 'transport',
+                          label: '传输方式',
+                          children: detail.transport || '—',
+                        },
+                        {
+                          key: 'target',
+                          label: '启动命令 / 地址',
+                          span: 2,
+                          children: (
+                            <span className="inventory-mono">
+                              {detail.target || '—'}
+                            </span>
+                          ),
+                        },
+                        {
+                          key: 'products',
+                          label: 'AI 产品',
+                          span: 2,
+                          children: detail.products.length ? (
+                            <Space size={4} wrap>
+                              {detail.products.map((id) => (
+                                <ProductTag key={id} product={id} />
+                              ))}
+                            </Space>
+                          ) : (
+                            <span className="inventory-muted">未归属</span>
+                          ),
+                        },
+                        {
+                          key: 'approved',
+                          label: '审批',
+                          children: detail.approved ? '已批准' : '未批准',
+                        },
+                        {
+                          key: 'updated',
+                          label: '最近更新',
+                          children: detail.updated_at,
+                        },
+                      ]}
+                    />
+                    <div>
+                      <div className="mcp-detail-head">
+                        <Typography.Title level={5}>使用明细</Typography.Title>
+                        <Input
+                          aria-label="搜索使用明细"
+                          prefix={<SearchOutlined />}
+                          placeholder="搜索终端、AI 产品或来源"
+                          allowClear
+                          value={usageQuery}
+                          onChange={(event) => {
+                            setUsageQuery(event.target.value);
+                            setUsagePage(1);
+                          }}
+                          style={{ width: 260 }}
+                        />
+                      </div>
+                      <Table<McpUsageRow>
+                        size="small"
+                        rowKey={(row) =>
+                          `${row.endpoint_id}:${row.source_scope}:${row.agent_product}`
                         }
-                      >
-                        {row.hostname}
-                      </button>
-                    ),
-                  },
-                  {
-                    title: '状态',
-                    width: 80,
-                    render: (_, row) =>
-                      row.endpoint_status === 'online' ? '在线' : '离线',
-                  },
-                  {
-                    title: 'AI 产品',
-                    width: 130,
-                    render: (_, row) =>
-                      row.agent_product ? (
-                        <ProductTag product={row.agent_product} />
-                      ) : (
-                        <span className="inventory-muted">未归属</span>
-                      ),
-                  },
-                  {
-                    title: '来源',
-                    width: 110,
-                    render: (_, row) => scopeLabel(row.source_scope),
-                  },
-                  {
-                    title: '路径',
-                    ellipsis: true,
-                    render: (_, row) => (
-                      <span className="inventory-mono">
-                        {row.source_path || '—'}
-                      </span>
-                    ),
-                  },
-                  {
-                    title: '证据',
-                    width: 90,
-                    render: (_, row) => permissionLabel(row.permission_state),
-                  },
-                ]}
-              />
-            </div>
-            <div>
-              <Typography.Title level={5}>配置版本</Typography.Title>
-              <AssetVersionPanel
-                assetType="mcp_server"
-                versions={versions?.versions ?? []}
-                error={versionsError}
-              />
-            </div>
-          </Space>
+                        loading={usageLoading}
+                        dataSource={usage}
+                        scroll={{ x: 760 }}
+                        pagination={{
+                          current: usagePage,
+                          pageSize: USAGE_PAGE_SIZE,
+                          total: usageTotal,
+                          showSizeChanger: false,
+                          showTotal: (count) => `共 ${count} 条`,
+                          onChange: setUsagePage,
+                        }}
+                        columns={[
+                          {
+                            title: '终端',
+                            render: (_, row) => (
+                              <button
+                                type="button"
+                                className="mcp-host-link"
+                                onClick={() =>
+                                  void openHost(row.endpoint_id, row.hostname)
+                                }
+                              >
+                                {row.hostname}
+                              </button>
+                            ),
+                          },
+                          {
+                            title: '状态',
+                            width: 80,
+                            render: (_, row) =>
+                              row.endpoint_status === 'online'
+                                ? '在线'
+                                : '离线',
+                          },
+                          {
+                            title: 'AI 产品',
+                            width: 130,
+                            render: (_, row) =>
+                              row.agent_product ? (
+                                <ProductTag product={row.agent_product} />
+                              ) : (
+                                <span className="inventory-muted">未归属</span>
+                              ),
+                          },
+                          {
+                            title: '来源',
+                            width: 110,
+                            render: (_, row) => scopeLabel(row.source_scope),
+                          },
+                          {
+                            title: '路径',
+                            ellipsis: true,
+                            render: (_, row) => (
+                              <span className="inventory-mono">
+                                {row.source_path || '—'}
+                              </span>
+                            ),
+                          },
+                          {
+                            title: '证据',
+                            width: 90,
+                            render: (_, row) =>
+                              permissionLabel(row.permission_state),
+                          },
+                        ]}
+                      />
+                    </div>
+                    <div>
+                      <Typography.Title level={5}>配置版本</Typography.Title>
+                      <AssetVersionPanel
+                        assetType="mcp_server"
+                        versions={versions?.versions ?? []}
+                        error={versionsError}
+                      />
+                    </div>
+                  </Space>
+                ),
+              },
+              {
+                key: 'risk',
+                label: '风险核对',
+                children: detailRisk ? (
+                  <McpRiskPanel risk={detailRisk} />
+                ) : detailRiskLoading ? (
+                  <Typography.Text type="secondary">
+                    正在加载风险核对…
+                  </Typography.Text>
+                ) : (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    title="风险核对暂不可用"
+                    description={detailRiskError || '接口未返回风险核对结果。'}
+                  />
+                ),
+              },
+            ]}
+          />
         )}
       </Drawer>
       <Drawer

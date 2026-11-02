@@ -6,7 +6,7 @@ import {
 } from '@ant-design/icons';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
 import { ModalForm, ProFormText, ProTable } from '@ant-design/pro-components';
-import { Link } from '@umijs/max';
+import { Link, useAccess, useSearchParams } from '@umijs/max';
 import {
   App,
   Button,
@@ -18,9 +18,10 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
-import { type ReactNode, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import {
   AddressClassTag,
   AgentGroupCard,
@@ -62,6 +63,7 @@ import {
   revokeEndpoint,
 } from '@/services/ant-design-pro/api';
 import InstallAgentDrawer from './install-drawer';
+import RiskPanel from './risk-panel';
 import type { EndpointAsset, EndpointInventory, ProbeEvent } from './service';
 import { getEndpointInventory } from './service';
 import './style.less';
@@ -504,6 +506,8 @@ function EndpointDrawerContent({
 }: {
   inventory: EndpointInventory;
 }) {
+  const access = useAccess();
+  const showRisk = Boolean(access.canFindings || access.canRuntime);
   const coverage = inventory.coverage ?? [];
   const groups = groupAgents(inventory.assets, coverage, inventory.products);
   const products = productGroups(groups);
@@ -543,7 +547,7 @@ function EndpointDrawerContent({
           },
           {
             key: 'installation',
-            label: 'Installation ID',
+            label: '安装 ID',
             children: inventory.endpoint.installation_id || '-',
           },
           {
@@ -558,7 +562,7 @@ function EndpointDrawerContent({
           },
           {
             key: 'spool',
-            label: 'Spool',
+            label: '待发送队列（Spool）',
             children: inventory.endpoint.spool_depth,
           },
           {
@@ -569,7 +573,6 @@ function EndpointDrawerContent({
           {
             key: 'asset-stats',
             label: '该主机资产',
-            span: 2,
             children: (
               <Space size={16} wrap>
                 {assetCounts(inventory.assets).map((stat) => (
@@ -621,6 +624,20 @@ function EndpointDrawerContent({
       </div>
       <Tabs
         items={[
+          ...(showRisk
+            ? [
+                {
+                  key: 'risk',
+                  label: '风险',
+                  children: (
+                    <RiskPanel
+                      endpointId={inventory.endpoint.id}
+                      assets={inventory.assets}
+                    />
+                  ),
+                },
+              ]
+            : []),
           {
             key: 'assets',
             label: `资产 (${inventory.assets.length})`,
@@ -656,6 +673,8 @@ export default function EndpointsPage() {
   const [installOpen, setInstallOpen] = useState(false);
   const [inventory, setInventory] = useState<EndpointInventory | null>(null);
   const [inventoryLoading, setInventoryLoading] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const openedFromQuery = useRef(false);
 
   const openInventory = async (id: string) => {
     const request = ++inventoryRequest.current;
@@ -671,6 +690,16 @@ export default function EndpointsPage() {
       if (request === inventoryRequest.current) setInventoryLoading(false);
     }
   };
+
+  // Skill / 终端风险页通过 ?endpoint= 深链到该终端；打开后清理参数，避免刷新重复弹出。
+  useEffect(() => {
+    if (openedFromQuery.current) return;
+    const id = searchParams.get('endpoint');
+    if (!id) return;
+    openedFromQuery.current = true;
+    void openInventory(id);
+    setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   const columns: ProColumns<Endpoint>[] = [
     {
@@ -776,7 +805,11 @@ export default function EndpointsPage() {
       search: false,
     },
     {
-      title: 'Spool',
+      title: (
+        <Tooltip title="端点本地尚未成功上报的事件队列长度；持续增长可能表示与 Backend 连接异常。">
+          <span>待发送队列</span>
+        </Tooltip>
+      ),
       dataIndex: 'spool_depth',
       width: 76,
       search: false,

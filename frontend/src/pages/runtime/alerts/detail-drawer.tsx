@@ -120,6 +120,9 @@ export default function AlertDetailDrawer({
   const ruleMode = ruleModeMeta(alert?.rule_mode);
   const title = alert ? ruleTitle(alert.rule_id, ruleCatalog) : '';
   const detection = ruleDetection(alert?.rule_id, ruleCatalog);
+  const ruleSummary = alert
+    ? ruleCatalog?.get(alert.rule_id)?.description
+    : undefined;
   const conclusion = alert ? conclusionMeta(alert) : null;
   const reason = alert?.reason?.trim() ?? '';
   const evidence = alert?.evidence ?? [];
@@ -233,10 +236,20 @@ export default function AlertDetailDrawer({
                         <div className="alert-drawer__section-head">
                           <h3>命中依据</h3>
                         </div>
-                        {reason ? (
-                          <Typography.Paragraph className="alert-drawer__reason">
-                            {reason}
+                        {ruleSummary ? (
+                          <Typography.Paragraph>
+                            {ruleSummary}
                           </Typography.Paragraph>
+                        ) : null}
+                        {reason ? (
+                          <>
+                            <Typography.Text type="secondary">
+                              检测器上报的原始原因（英文）
+                            </Typography.Text>
+                            <Typography.Paragraph className="alert-drawer__reason">
+                              {reason}
+                            </Typography.Paragraph>
+                          </>
                         ) : (
                           <Typography.Text type="secondary">
                             未上报命中原因。
@@ -306,7 +319,7 @@ export default function AlertDetailDrawer({
                           },
                           {
                             key: 'effect',
-                            label: '端点执行状态',
+                            label: '策略落地状态',
                             children: effect.note ? (
                               <Tooltip title={effect.note}>
                                 <Tag color={effect.color}>{effect.label}</Tag>
@@ -355,7 +368,15 @@ export default function AlertDetailDrawer({
                             {
                               key: 'endpoint',
                               label: '端点',
-                              children: endpointText,
+                              children: endpointId ? (
+                                <Link
+                                  to={`/inventory/endpoints?endpoint=${encodeURIComponent(endpointId)}`}
+                                >
+                                  {endpointText}
+                                </Link>
+                              ) : (
+                                endpointText
+                              ),
                             },
                             {
                               key: 'osuser',

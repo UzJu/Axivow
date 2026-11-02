@@ -8,7 +8,7 @@ import {
 } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
 import { ProTable } from '@ant-design/pro-components';
-import { useModel } from '@umijs/max';
+import { useModel, useSearchParams } from '@umijs/max';
 import { Alert, Button, Select, Tag, Tooltip, Typography } from 'antd';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -69,6 +69,7 @@ export default function RuntimeAlertsPage() {
   const { initialState } = useModel('@@initialState');
   const permissions = initialState?.currentUser?.permissions ?? [];
   const canTriage = permissions.includes('runtime:triage');
+  const [searchParams] = useSearchParams();
 
   const [items, setItems] = useState<RuntimeAlert[]>([]);
   const [total, setTotal] = useState(0);
@@ -76,6 +77,15 @@ export default function RuntimeAlertsPage() {
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const [status, setStatus] = useState<string>();
   const [severity, setSeverity] = useState<string>();
+  const [endpointId, setEndpointId] = useState<string | undefined>(
+    () => searchParams.get('endpoint_id') ?? undefined,
+  );
+  const [sessionId, setSessionId] = useState<string | undefined>(
+    () => searchParams.get('session_id') ?? undefined,
+  );
+  const [protectionId, setProtectionId] = useState<string | undefined>(
+    () => searchParams.get('protection_id') ?? undefined,
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<RuntimeAlert | null>(null);
@@ -94,6 +104,9 @@ export default function RuntimeAlertsPage() {
       const data = await listRuntimeAlerts({
         status,
         severity,
+        endpoint_id: endpointId,
+        session_id: sessionId,
+        protection_id: protectionId,
         limit: pageSize,
         offset: (page - 1) * pageSize,
       });
@@ -107,7 +120,7 @@ export default function RuntimeAlertsPage() {
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [status, severity, page, pageSize]);
+  }, [status, severity, endpointId, sessionId, protectionId, page, pageSize]);
 
   // 规则目录与端点主机名只用于可读映射；加载失败保持空映射，列回退原始 ID。
   const loadLookups = useCallback(async () => {
@@ -186,6 +199,23 @@ export default function RuntimeAlertsPage() {
               </Typography.Text>
             ) : null}
           </div>
+        );
+      },
+    },
+    {
+      title: '命中对象',
+      key: 'evidence',
+      width: 220,
+      render: (_, record) => {
+        const evidence = record.evidence?.filter(Boolean) ?? [];
+        const text = evidence[0] || record.reason || '未上报';
+        return (
+          <Typography.Text
+            ellipsis={{ tooltip: evidence.join('\n') || record.reason }}
+            style={{ maxWidth: 210 }}
+          >
+            {text}
+          </Typography.Text>
         );
       },
     },
@@ -346,6 +376,42 @@ export default function RuntimeAlertsPage() {
         columns={columns}
         scroll={{ x: 1200 }}
         toolBarRender={() => [
+          endpointId ? (
+            <Tag
+              key="endpoint"
+              closable
+              onClose={() => {
+                setEndpointId(undefined);
+                setPage(1);
+              }}
+            >
+              终端：{endpointNames.get(endpointId) || endpointId}
+            </Tag>
+          ) : null,
+          sessionId ? (
+            <Tag
+              key="session"
+              closable
+              onClose={() => {
+                setSessionId(undefined);
+                setPage(1);
+              }}
+            >
+              会话：{sessionId}
+            </Tag>
+          ) : null,
+          protectionId ? (
+            <Tag
+              key="rule"
+              closable
+              onClose={() => {
+                setProtectionId(undefined);
+                setPage(1);
+              }}
+            >
+              规则：{ruleTitle(protectionId, ruleCatalog)}
+            </Tag>
+          ) : null,
           <Select
             key="status"
             aria-label="告警状态"

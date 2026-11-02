@@ -81,6 +81,40 @@ func TestSkillStaticAssessmentEndToEnd(t *testing.T) {
 	if err != nil || len(scoped) != len(findings) {
 		t.Fatal("report-scoped findings missing")
 	}
+	endpoint, err := store.CreateEndpoint(ctx, org, inventory.Endpoint{
+		Hostname: "finding-endpoint", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetRow, err := store.GetAsset(ctx, org, asset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, err := store.GetAssetVersions(ctx, org, asset)
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("asset versions: %v %v", versions, err)
+	}
+	if err := store.UpsertAssetObservation(ctx, org, assetRow, versions[0], inventory.EndpointAssetObservation{
+		EndpointID: endpoint.ID, SourceScope: "user-skills", SourceKey: "static-smoke",
+		SourcePath: "/skills/static-smoke/SKILL.md", PermissionState: "observed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	byEndpoint, _, err := store.ListFindings(ctx, org, "", 100, assessment.FindingFilter{EndpointID: endpoint.ID})
+	if err != nil || len(byEndpoint) != len(findings) {
+		t.Fatalf("endpoint-scoped findings = %d，期望 %d: %v", len(byEndpoint), len(findings), err)
+	}
+	otherEndpoint, err := store.CreateEndpoint(ctx, org, inventory.Endpoint{
+		Hostname: "other-endpoint", OS: "linux", Architecture: "amd64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	none, _, err := store.ListFindings(ctx, org, "", 100, assessment.FindingFilter{EndpointID: otherEndpoint.ID})
+	if err != nil || len(none) != 0 {
+		t.Fatalf("unrelated endpoint exposed findings: %d %v", len(none), err)
+	}
 	history, err := store.ListAssetAssessmentRuns(ctx, org, asset)
 	if err != nil || len(history) != 1 || history[0].ID != run.ID {
 		t.Fatal("asset report history mismatch")

@@ -132,7 +132,7 @@ export default function TraceCanvas({ trace, onSelect }: Props) {
             options={[
               {
                 value: ALL_NODES,
-                label: `完整链路 · ${built.stats.spans} 个区间 · ${built.stats.points} 条事件`,
+                label: `完整链路 · ${built.stats.spans} 个区间 · ${built.stats.points} 个点事件`,
               },
               ...turns.map((turn) => ({
                 value: turn.id,
@@ -156,14 +156,20 @@ export default function TraceCanvas({ trace, onSelect }: Props) {
           </Space>
           <Typography.Text type="secondary">
             {focus === ALL_NODES
-              ? `完整链路 ${built.stats.spans} 个区间 · ${built.stats.points} 条事件`
-              : `当前 Turn ${viewSpanCount} 个区间 · ${built.stats.points} 条事件`}
+              ? `完整链路 ${built.stats.spans} 个区间 · ${built.stats.points} 个点事件`
+              : `当前 Turn ${viewSpanCount} 个区间 · ${built.stats.points} 个点事件`}
             {built.stats.collapsed
               ? ` · 已聚合 ${built.stats.collapsed} 个工具节点`
               : ''}
           </Typography.Text>
         </Space>
       </div>
+      {built.stats.spans > 0 && built.stats.points === 0 ? (
+        <Typography.Text type="secondary">
+          当前会话的事件都用于构成执行区间（如 Pre/Post
+          工具配对），没有单独的点事件； 点事件为 0 不代表没有发生事件。
+        </Typography.Text>
+      ) : null}
       {focus === ALL_NODES && built.nodes.length > 40 ? (
         <Typography.Text type="secondary">
           完整链路共 {built.nodes.length}{' '}

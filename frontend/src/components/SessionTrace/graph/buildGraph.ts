@@ -305,6 +305,28 @@ export function turnOptions(trace: SessionTrace) {
 }
 
 /**
+ * React Flow 要求父节点出现在子节点之前。区间按开始时间排序时，父子同刻
+ * 可能因 span_id 字典序把子节点排在前面；这里做一次稳定的父先于子排序，
+ * 不改变同层节点的相对顺序。
+ */
+function orderParentsFirst(nodes: GraphNode[]): GraphNode[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const state = new Map<string, 1 | 2>();
+  const ordered: GraphNode[] = [];
+  const visit = (node: GraphNode) => {
+    const current = state.get(node.id);
+    if (current === 2 || current === 1) return;
+    state.set(node.id, 1);
+    const parent = node.parentId ? byId.get(node.parentId) : undefined;
+    if (parent) visit(parent);
+    state.set(node.id, 2);
+    ordered.push(node);
+  };
+  for (const node of nodes) visit(node);
+  return ordered;
+}
+
+/**
  * 将 SessionTrace 转换为可渲染的执行图（纯数据，无 React、无副作用）。
  *
  * 规则：
@@ -494,7 +516,7 @@ export function buildGraph(
   }
 
   return {
-    nodes: resultNodes,
+    nodes: orderParentsFirst(resultNodes),
     edges: resultEdges,
     unknownEvents,
     stats: {

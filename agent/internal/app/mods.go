@@ -22,6 +22,24 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 	if fields == nil {
 		fields = map[string]any{}
 	}
+	// classic.<Event> 的 e 与 Settings Hook stdin 相同。把工具字段提升到
+	// 顶层，才能和 Go Hook 路径一样按 tool_use_id 关联工具结果；提升发生在
+	// DLP 之前，值仍会按当前策略脱敏。
+	classic := modsbridge.IsClassicFallbackEvent(name)
+	if classic {
+		for key, value := range classicHookFields(parsed.Payload) {
+			fields[key] = value
+		}
+	}
+	normalizedEvent := modsbridge.NormalizedEventName(name)
+	nativeToolID := ""
+	if classic {
+		// 事件语义就是对应的 Settings Hook 事件；去掉 classic. 前缀让 Trace
+		// Profile、告警关联与前端结果匹配使用同一事件名。原始来源仍保留在
+		// fields["mods_event"] 与脱敏后的 Raw 中。
+		normalizedEvent = strings.TrimPrefix(name, "classic.")
+		nativeToolID = classicToolID(parsed.Payload)
+	}
 	// DLP 识别规则跟随当前平台策略；策略缓存不存在时回退内置默认规则。
 	// detector 在启动或 applyPolicy 时缓存，Mods 高频事件不逐条读盘；只有
 	// 低频的 tool.describe 在生成漂移证据时读取当前 builtinRules 覆盖。
@@ -79,7 +97,6 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 	// M5c：委派链与模型用量先写入会话状态，再让规则在 ModsAgentSpawn 上
 	// 消费状态产生观察性 finding。Mods 路径不生成同步决策、不阻塞事件。
 	now := time.Now()
-	normalizedEvent := modsbridge.NormalizedEventName(name)
 	stateFields := dlp.Fields
 	if name == "agent.spawn" {
 		if parent := modsParentAgent(parsed); parent != "" {
@@ -118,6 +135,7 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 		AdapterVersion:  productAdapterVersion,
 		Surface:         agentruntime.DetectSurface(),
 		NativeSessionID: sessionID,
+		NativeToolID:    nativeToolID,
 		SessionSource:   source,
 		OSUserID:        agentruntime.OSUserID(),
 		AgentInstanceID: instanceID,
@@ -319,6 +337,39 @@ func (a *App) cacheDetectors(policy agentruntime.Policy) {
 	a.modsDetectors = set
 	a.modsDetectorsReady = true
 	a.modsPolicyMu.Unlock()
+}
+
+// classicHookFields 把 classic.<Event> 载荷中的工具字段提升到规范化字段。
+// classic 事件的载荷与 Settings Hook stdin 相同，提升后 Mods 回退路径与 Go
+// Hook 路径使用同一字段名，告警才能按 tool_use_id 找到 PostToolUse /
+// PostToolUseFailure。只提升已知字段；未知字段仍保留在脱敏后的原始载荷中。
+func classicHookFields(payload map[string]any) map[string]any {
+	keys := []string{
+		"tool_name", "tool_use_id", "tool_input", "tool_response",
+		"error", "duration_ms", "mcp_server", "cwd",
+	}
+	fields := make(map[string]any, len(keys)+1)
+	for _, key := range keys {
+		value, ok := payload[key]
+		if !ok || value == nil {
+			continue
+		}
+		if text, isString := value.(string); isString && strings.TrimSpace(text) == "" {
+			continue
+		}
+		fields[key] = value
+	}
+	if interrupt, ok := payload["is_interrupt"].(bool); ok {
+		fields["is_interrupt"] = interrupt
+	}
+	return fields
+}
+
+// classicToolID 读取 classic 载荷里的 tool_use_id；缺失或类型不符时返回空串，
+// 不猜测工具身份。
+func classicToolID(payload map[string]any) string {
+	id, _ := payload["tool_use_id"].(string)
+	return strings.TrimSpace(id)
 }
 
 // modsSession prefers the native session id carried by the Mods payload and

@@ -586,6 +586,38 @@ describe('buildGraph — purity and stability', () => {
     buildGraph(trace, { aggregate: true });
     expect(trace).toEqual(snapshot);
   });
+
+  it('orders parents before children when spans share a start time', () => {
+    // span_id 字典序会把 policy 排在 tool 前面；React Flow 要求父节点先出现。
+    const trace: SessionTrace = {
+      session: { id: 'session-1', agent_product: 'claude-code' },
+      spans: [
+        span({
+          span_id: 's:policy:1',
+          parent_span_id: 's:tool:1',
+          kind: 'policy',
+          started_at: at(0),
+        }),
+        span({
+          span_id: 's:tool:1',
+          kind: 'tool',
+          started_at: at(0),
+        }),
+      ],
+      events: [],
+      policy_decisions: [],
+      trace_profiles: [claudeProfile],
+    };
+
+    const built = buildGraph(trace);
+    const parentIndex = built.nodes.findIndex((node) => node.id === 's:tool:1');
+    const childIndex = built.nodes.findIndex(
+      (node) => node.id === 's:policy:1',
+    );
+
+    expect(parentIndex).toBeGreaterThanOrEqual(0);
+    expect(childIndex).toBeGreaterThan(parentIndex);
+  });
 });
 
 describe('layoutGraph', () => {

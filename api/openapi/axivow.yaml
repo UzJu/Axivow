@@ -881,6 +881,44 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /assets/{assetID}/runtime-invocations:
+    parameters:
+      - $ref: '#/components/parameters/AssetID'
+    get:
+      operationId: listSkillRuntimeInvocations
+      summary: List sessions that invoked this Skill asset
+      tags: [runtime]
+      x-permission: runtime:read
+      description: |
+        Aggregates Skill tool calls per session. Only endpoints where the
+        asset is observed (state = 'observed') are considered; the Skill name
+        must equal tool_input.skill exactly. When both the event and the asset
+        report agent_product, they must match. Same-name assets on other
+        endpoints are never included.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 }
+      responses:
+        '200':
+          description: Page of sessions that invoked the Skill
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillRuntimeInvocationPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: Skill linkage read model unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   # ------------------------------------------------------------ model endpoints
   /model-endpoints:
     get:
@@ -1087,6 +1125,57 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /mcp-servers/risk:
+    get:
+      operationId: listMcpServerRisks
+      summary: Configuration and catalogue risk check for MCP Servers (not a code scan)
+      description: >-
+        Deterministic/heuristic rules over observed approval, transport, command,
+        tool identity hashes and tool names. Tool descriptions are not stored and
+        are not semantically analysed; no code is executed.
+      tags: [assets]
+      x-permission: assets:read
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: agent_product, in: query, schema: { type: string } }
+        - { name: endpoint_id, in: query, schema: { type: string } }
+        - { name: endpoint_hostname, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        '200':
+          description: One assessed row per MCP Server
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/McpServerRisk' } }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /mcp-servers/{assetID}/risk:
+    parameters:
+      - $ref: '#/components/parameters/AssetID'
+    get:
+      operationId: getMcpServerRisk
+      summary: One MCP Server's configuration and catalogue risk assessment
+      tags: [assets]
+      x-permission: assets:read
+      responses:
+        '200':
+          description: Risk assessment
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/McpServerRisk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /mcp-tools:
     get:
       operationId: listMcpTools
@@ -1225,6 +1314,10 @@ paths:
         - name: assessment_run_id
           in: query
           schema: { type: string }
+        - name: endpoint_id
+          in: query
+          schema: { type: string }
+          description: Only findings for assets observed on this endpoint.
         - name: severity
           in: query
           schema: { $ref: '#/components/schemas/Severity' }
@@ -1494,6 +1587,44 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
           description: Another active alert already owns the dedup key
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/alerts/{alertID}/related-skills:
+    parameters:
+      - name: alertID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getAlertRelatedSkills
+      summary: List Skill assets confirmed for an alert session
+      tags: [runtime]
+      x-permission: runtime:read
+      description: |
+        Resolves the alert session (internal runtime_session_id, falling back
+        to native session id + endpoint), reads PreToolUse calls with
+        tool_name='Skill', and matches tool_input.skill exactly against Skill
+        assets observed on the same endpoint. Ambiguous same-name candidates
+        are flagged; unmatched names are returned separately. A same-session
+        invocation is not proof of causation.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Confirmed and unmatched Skill linkage
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AlertRelatedSkills' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: Skill linkage read model unavailable
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -2941,6 +3072,9 @@ components:
       required: [endpoint_id, source_scope, source_key, state, first_seen_at, last_seen_at]
       properties:
         endpoint_id: { type: string }
+        endpoint_hostname:
+          type: string
+          description: Joined endpoint hostname for investigator views; empty when the endpoint row no longer exists.
         agent_product:
           type: string
           description: AI product that produced this observation; empty for legacy agents that did not report one.
@@ -3545,6 +3679,130 @@ components:
           format: uuid
           description: Omit to keep the current assignee; send an empty string to clear it.
         comment: { type: string, maxLength: 4000 }
+
+    SkillRuntimeInvocation:
+      type: object
+      required: [session_id, endpoint_id, endpoint_hostname, agent_product, native_session_id, session_status, last_invoked_at, invocation_count, alert_count]
+      properties:
+        session_id: { type: string, description: Backend-internal agent_sessions.id }
+        endpoint_id: { type: string }
+        endpoint_hostname: { type: string }
+        agent_product: { type: string }
+        native_session_id: { type: string }
+        session_status: { type: string }
+        last_invoked_at: { type: string, format: date-time }
+        tool_use_id: { type: string }
+        invocation_count: { type: integer, minimum: 0 }
+        alert_count: { type: integer, minimum: 0 }
+
+    SkillRuntimeInvocationPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SkillRuntimeInvocation' }
+        total: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
+
+    SkillAssetCandidate:
+      type: object
+      required: [asset_id, name]
+      properties:
+        asset_id: { type: string }
+        name: { type: string }
+        version: { type: string }
+        source_path: { type: string }
+        agent_product: { type: string }
+
+    AlertRelatedSkill:
+      type: object
+      required: [asset_id, name, endpoint_id, endpoint_hostname, invocation_count, last_invoked_at, alert_count, evidence, ambiguous]
+      properties:
+        asset_id: { type: string }
+        name: { type: string }
+        version: { type: string }
+        source_path: { type: string }
+        agent_product: { type: string }
+        endpoint_id: { type: string }
+        endpoint_hostname: { type: string }
+        session_id: { type: string, description: Backend-internal agent_sessions.id }
+        native_session_id: { type: string }
+        invocation_count: { type: integer, minimum: 0 }
+        last_invoked_at: { type: string, format: date-time }
+        alert_count: { type: integer, minimum: 0 }
+        evidence:
+          type: array
+          items: { type: string }
+        ambiguous: { type: boolean }
+        candidates:
+          type: array
+          items: { $ref: '#/components/schemas/SkillAssetCandidate' }
+
+    UnmatchedSkillName:
+      type: object
+      required: [name, invocation_count, last_invoked_at, reason]
+      properties:
+        name: { type: string }
+        invocation_count: { type: integer, minimum: 0 }
+        last_invoked_at: { type: string, format: date-time }
+        endpoint_id: { type: string }
+        endpoint_hostname: { type: string }
+        reason: { type: string }
+
+    AlertRelatedSkills:
+      type: object
+      required: [alert_id, matched, unmatched, basis, note]
+      properties:
+        alert_id: { type: string }
+        session_id: { type: string }
+        matched:
+          type: array
+          items: { $ref: '#/components/schemas/AlertRelatedSkill' }
+        unmatched:
+          type: array
+          items: { $ref: '#/components/schemas/UnmatchedSkillName' }
+        basis:
+          type: array
+          items: { type: string }
+        note: { type: string, description: Same-session presence is not causation. }
+
+    McpServerRisk:
+      type: object
+      required: [asset_id, name, tool_inventory, tool_count, risk_level, finding_count, findings, limitations, assessed_at]
+      properties:
+        asset_id: { type: string }
+        name: { type: string }
+        transport: { type: string }
+        target: { type: string }
+        endpoint_count: { type: integer }
+        product_count: { type: integer }
+        products: { type: array, items: { type: string } }
+        coverage_count: { type: integer }
+        observed: { type: boolean }
+        approved: { type: boolean }
+        updated_at: { type: string, format: date-time }
+        tool_inventory: { type: string, enum: [observed, not_observed] }
+        tool_count: { type: integer }
+        risk_level: { type: string, enum: [high, medium, low, info, none] }
+        finding_count: { type: integer }
+        findings:
+          type: array
+          items:
+            type: object
+            required: [rule_id, title, severity, evidence, rationale, limitations]
+            properties:
+              rule_id: { type: string }
+              title: { type: string }
+              severity: { type: string, enum: [high, medium, low, info] }
+              tool: { type: string }
+              scope: { type: string }
+              evidence: { type: object, additionalProperties: { type: string } }
+              rationale: { type: string }
+              limitations: { type: string }
+        limitations: { type: array, items: { type: string } }
+        assessed_at: { type: string, format: date-time }
 
     RuntimeEvent:
       type: object
