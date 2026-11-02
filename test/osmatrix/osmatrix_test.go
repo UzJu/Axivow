@@ -134,6 +134,27 @@ func serviceEnabled() bool {
 	return os.Getenv(serviceEnv) == "1"
 }
 
+// serviceTempDir 创建服务测试目录，并保证 root/SYSTEM 写入的文件能被清理。
+// 不能用 t.TempDir：服务以 root 运行后，测试进程无权删除其创建的子目录。
+func serviceTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "axivow-osmatrix-")
+	if err != nil {
+		t.Fatalf("创建服务测试目录失败: %v", err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatalf("放宽服务测试目录权限失败: %v", err)
+	}
+	t.Cleanup(func() {
+		if runtime.GOOS == "windows" {
+			_ = exec.Command("cmd", "/c", "rmdir", "/s", "/q", dir).Run()
+			return
+		}
+		_ = exec.Command("sudo", "-n", "rm", "-rf", dir).Run()
+	})
+	return dir
+}
+
 func TestAgentVersion(t *testing.T) {
 	bin := buildAgent(t)
 	_, env := isolatedEnv(t)
@@ -261,7 +282,7 @@ func waitFor(t *testing.T, timeout time.Duration, what string, fn func() (bool, 
 
 func runLaunchdTest(t *testing.T) {
 	bin := buildAgent(t)
-	dir := t.TempDir()
+	dir := serviceTempDir(t)
 	cfg := writeConfig(t, dir)
 	label := fmt.Sprintf("com.axivow.osmatrix.%d", os.Getpid())
 	plistPath := filepath.Join(dir, label+".plist")
@@ -314,7 +335,7 @@ func runLaunchdTest(t *testing.T) {
 
 func runSystemdTest(t *testing.T) {
 	bin := buildAgent(t)
-	dir := t.TempDir()
+	dir := serviceTempDir(t)
 	cfg := writeConfig(t, dir)
 	unit := fmt.Sprintf("axivow-osmatrix-%d.service", os.Getpid())
 	unitPath := filepath.Join("/etc/systemd/system", unit)

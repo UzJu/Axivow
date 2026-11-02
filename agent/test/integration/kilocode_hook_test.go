@@ -306,19 +306,22 @@ func TestKiloHookEndToEndDenyPolicy(t *testing.T) {
 		t.Fatalf("status = %d，响应 %s", status, body)
 	}
 	decision := decodeKiloDecision(t, body)
-	if decision["decision"] != "allow" {
-		t.Fatalf("未实机验证时只能返回 allow: %v", decision)
+	if decision["decision"] != "deny" {
+		t.Fatalf("decision = %v", decision)
 	}
-	if decision["args"] != nil || decision["output"] != nil {
-		t.Fatalf("不得返回改写载荷: %v", decision)
+	if decision["rule_id"] != "kilo-e2e-deny" {
+		t.Fatalf("rule_id = %v", decision["rule_id"])
+	}
+	if reason, _ := decision["reason"].(string); strings.Contains(reason, "AXIVOW-TEST-SECRET-ALPHA") {
+		t.Fatalf("reason 不得包含命中 secret: %q", reason)
 	}
 
 	policyDecision := findPolicyDecision(t, env.records(t), "kilo-e2e-deny")
-	if policyDecision.Fields["action"] != "would_block" {
+	if policyDecision.Fields["action"] != "denied" {
 		t.Fatalf("action = %v", policyDecision.Fields["action"])
 	}
-	if policyDecision.Fields["execution_status"] != "not_applied" {
-		t.Fatalf("execution_status = %v", policyDecision.Fields["execution_status"])
+	if policyDecision.Fields["execution_status"] != "emitted_deny" {
+		t.Fatalf("execution_status = %v，Kilo 不得声称 enforced", policyDecision.Fields["execution_status"])
 	}
 	spool, err := os.ReadFile(env.spoolPath)
 	if err != nil {
@@ -338,18 +341,23 @@ func TestKiloHookEndToEndRedactOnlyForRedactableEvents(t *testing.T) {
 		t.Fatalf("status = %d，响应 %s", status, body)
 	}
 	decision := decodeKiloDecision(t, body)
-	if decision["decision"] != "allow" {
-		t.Fatalf("未实机验证时只能返回 allow: %v", decision)
+	if decision["decision"] != "redact" {
+		t.Fatalf("decision = %v", decision)
 	}
-	if decision["output"] != nil {
-		t.Fatalf("不得返回改写载荷: %v", decision["output"])
+	output, ok := decision["output"].(map[string]any)
+	if !ok {
+		t.Fatalf("redact 决策必须返回完整 output: %v", decision["output"])
+	}
+	text, _ := output["output"].(string)
+	if !strings.Contains(text, "[REDACTED]") {
+		t.Fatalf("output 未应用替换: %v", output)
 	}
 	for _, leaked := range []string{"AXIVOW-TEST-SECRET-ALPHA", "hunter2-example"} {
 		if strings.Contains(body, leaked) {
 			t.Fatalf("响应泄漏 %s: %s", leaked, body)
 		}
 	}
-	if execStatus := findPolicyDecision(t, env.records(t), "kilo-e2e-redact").Fields["execution_status"]; execStatus != "not_applied" {
+	if execStatus := findPolicyDecision(t, env.records(t), "kilo-e2e-redact").Fields["execution_status"]; execStatus != "emitted_redact" {
 		t.Fatalf("execution_status = %v", execStatus)
 	}
 
