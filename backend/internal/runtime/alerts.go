@@ -319,9 +319,14 @@ func AlertFromEvent(orgID string, e Event, runtimeSessionID string) (Alert, bool
 	if seen.IsZero() {
 		seen = time.Now().UTC()
 	}
+	// Aggregate by endpoint/session/rule/control point, not by action: a rule
+	// first records would_block and a later verified decision (for example
+	// session-risk deny) must update the same alert instead of creating a
+	// second one. decision_action/effect_status on the row reflect the latest
+	// decision.
 	alert := Alert{
 		OrganizationID:   orgID,
-		DedupKey:         strings.Join([]string{e.EndpointID, e.NativeSessionID, d.RuleID, d.Action}, "|"),
+		DedupKey:         strings.Join([]string{e.EndpointID, e.NativeSessionID, d.RuleID, d.ControlPoint}, "|"),
 		ProtectionID:     protectionID,
 		RuleID:           d.RuleID,
 		Severity:         severity,

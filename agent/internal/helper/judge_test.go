@@ -677,3 +677,55 @@ func TestSessionRiskBlocksWithoutSyncModel(t *testing.T) {
 		t.Fatalf("同步模型关闭时异步风险仍应阻断，got %q", out)
 	}
 }
+
+func TestHandleHookRecordsSessionRiskDenyDecision(t *testing.T) {
+	dir := t.TempDir()
+	policyPath := filepath.Join(dir, "policy.json")
+	policyJSON := `{"version":"p-1","runtime":{"mode":"observe","judgment":{"sync":{"events":["PreToolUse"],"timeout_ms":1000,"risk_block_threshold":40}}},"sensitive":{"mode":"observe"}}`
+	if err := os.WriteFile(policyPath, []byte(policyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeHelperSessionRiskCache(t, dir, 0, map[string]int{"s1": 90})
+	spool := filepath.Join(dir, "events.jsonl")
+	srv, err := Start(Options{
+		Addr:       "127.0.0.1:0",
+		Capability: "cap-1",
+		PolicyPath: policyPath,
+		SpoolPath:  spool,
+		Home:       t.TempDir(),
+		Adapter:    stubAdapter{id: "claude-code", decision: "{}"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`)
+	status, body := postHookPath(t, srv, "/v1/hook/claude-code", payload)
+	if status != 200 || !strings.Contains(string(body), "session risk score exceeds threshold") {
+		t.Fatalf("status=%d body=%s", status, body)
+	}
+	data, err := os.ReadFile(spool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.Contains(line, `"native_event_name":"AxivowPolicyDecision"`) {
+			continue
+		}
+		var rec struct {
+			Fields map[string]any `json:"fields"`
+		}
+		if json.Unmarshal([]byte(line), &rec) != nil {
+			continue
+		}
+		if rec.Fields["action"] == "denied" && rec.Fields["execution_status"] == "emitted_deny" &&
+			rec.Fields["reason"] == sessionRiskDecisionReason {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("spool 缺少 session-risk denied/emitted_deny 决策: %s", data)
+	}
+}
