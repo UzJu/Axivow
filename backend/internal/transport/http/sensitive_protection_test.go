@@ -351,3 +351,48 @@ func TestSaveSensitiveProtectionRejectsInvalidRuleMode(t *testing.T) {
 		})
 	}
 }
+
+func TestSensitiveProtectionCaptureOriginalRoundTrip(t *testing.T) {
+	captureYAML := strings.Replace(sensitiveRuleYAML(dlp.ModeObserve, ""),
+		"spec:\n  mode:", "spec:\n  captureOriginal: true\n  mode:", 1)
+	store := &fakeSensitivePolicyStore{
+		pol: policy.Policy{
+			ID: "p1", Name: "敏感信息防护", Category: policy.CategorySensitiveData,
+			Mode: policy.ModeObserve, CurrentRevision: 1,
+		},
+		revisions: map[int]policy.Revision{1: {Revision: 1, PolicyYAML: captureYAML}},
+	}
+	s := &server{policies: store, captureOriginal: false}
+	rec := httptest.NewRecorder()
+	s.handleGetSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodGet, ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var got sensitiveProtectionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("解析 GET: %v", err)
+	}
+	if !got.CaptureOriginal {
+		t.Fatal("GET 未返回策略中的 capture_original=true")
+	}
+
+	// 未提供字段时保留当前值。
+	rec = httptest.NewRecorder()
+	s.handleSaveSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodPut, `{"mode":"observe"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if capture, err := dlp.ParseCaptureOriginal(store.saved.PolicyYAML); err != nil || !capture {
+		t.Fatalf("省略字段应保留 true: capture=%v err=%v", capture, err)
+	}
+
+	// 显式关闭后写入新版本。
+	rec = httptest.NewRecorder()
+	s.handleSaveSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodPut, `{"mode":"observe","capture_original":false}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if capture, err := dlp.ParseCaptureOriginal(store.saved.PolicyYAML); err != nil || capture {
+		t.Fatalf("显式关闭后应为 false: capture=%v err=%v", capture, err)
+	}
+}

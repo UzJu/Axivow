@@ -37,6 +37,10 @@ type sensitiveProtectionResponse struct {
 	Scope           sensitiveProtectionScope `json:"scope"`
 	Detectors       []dlp.Detector           `json:"detectors"`
 	Rules           []dlp.Rule               `json:"rules"`
+	// CaptureOriginal controls whether the Agent uploads truncated plaintext
+	// samples for matched sensitive fields. It is stored in the sensitive
+	// policy YAML, so changing it requires save + publish.
+	CaptureOriginal bool `json:"capture_original"`
 }
 
 // handleGetSensitiveProtection 返回当前敏感数据防护配置；未创建策略时返回
@@ -44,11 +48,12 @@ type sensitiveProtectionResponse struct {
 func (s *server) handleGetSensitiveProtection(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	resp := sensitiveProtectionResponse{
-		Mode:      dlp.ModeObserve,
-		Status:    string(policy.StatusDraft),
-		Scope:     sensitiveProtectionScope{Products: []string{}},
-		Detectors: dlp.BuiltinDetectors(),
-		Rules:     []dlp.Rule{},
+		Mode:            dlp.ModeObserve,
+		Status:          string(policy.StatusDraft),
+		Scope:           sensitiveProtectionScope{Products: []string{}},
+		Detectors:       dlp.BuiltinDetectors(),
+		Rules:           []dlp.Rule{},
+		CaptureOriginal: s.captureOriginal,
 	}
 	pol, err := s.policies.GetPolicyByCategory(r.Context(), p.User.OrganizationID, policy.CategorySensitiveData)
 	if errors.Is(err, policy.ErrNotFound) {
@@ -82,6 +87,11 @@ func (s *server) handleGetSensitiveProtection(w http.ResponseWriter, r *http.Req
 		writeError(w, r, http.StatusInternalServerError, "invalid_policy", "解析敏感信息防护策略失败")
 		return
 	}
+	captureOriginal, err := dlp.ParseCaptureOriginal(rev.PolicyYAML)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "invalid_policy", "解析敏感信息防护策略失败")
+		return
+	}
 	if products == nil {
 		products = []string{}
 	}
@@ -89,6 +99,7 @@ func (s *server) handleGetSensitiveProtection(w http.ResponseWriter, r *http.Req
 	resp.Scope = sensitiveProtectionScope{Products: products}
 	resp.Detectors = detectors
 	resp.Rules = rules
+	resp.CaptureOriginal = captureOriginal
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -100,6 +111,8 @@ type sensitiveProtectionSaveRequest struct {
 	// Detectors/Rules 省略时保留当前版本的对应配置。
 	Detectors *[]dlp.Detector `json:"detectors"`
 	Rules     *[]dlp.Rule     `json:"rules"`
+	// CaptureOriginal 省略时保留当前策略值；首次保存回退到服务端默认值。
+	CaptureOriginal *bool `json:"capture_original"`
 }
 
 type sensitiveProtectionSaveResponse struct {
@@ -125,6 +138,7 @@ func (s *server) handleSaveSensitiveProtection(w http.ResponseWriter, r *http.Re
 	currentDetectors := dlp.BuiltinDetectors()
 	currentRules := []dlp.Rule{}
 	var currentProducts []string
+	captureOriginal := s.captureOriginal
 	if polErr == nil && pol.CurrentRevision > 0 {
 		rev, err := s.policies.GetRevision(r.Context(), p.User.OrganizationID, pol.ID, pol.CurrentRevision)
 		if err != nil {
@@ -137,6 +151,11 @@ func (s *server) handleSaveSensitiveProtection(w http.ResponseWriter, r *http.Re
 			return
 		}
 		currentProducts, currentDetectors, currentRules = products, detectors, rules
+		captureOriginal, err = dlp.ParseCaptureOriginal(rev.PolicyYAML)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "invalid_policy", "解析当前策略失败")
+			return
+		}
 	}
 
 	detectors := currentDetectors
@@ -161,7 +180,10 @@ func (s *server) handleSaveSensitiveProtection(w http.ResponseWriter, r *http.Re
 		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
 		return
 	}
-	yamlText, err := dlp.RenderPolicyYAMLWithCapture(sensitivePolicyName, req.Mode, products, detectors, rules, s.captureOriginal)
+	if req.CaptureOriginal != nil {
+		captureOriginal = *req.CaptureOriginal
+	}
+	yamlText, err := dlp.RenderPolicyYAMLWithCapture(sensitivePolicyName, req.Mode, products, detectors, rules, captureOriginal)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_policy", err.Error())
 		return
@@ -184,7 +206,7 @@ func (s *server) handleSaveSensitiveProtection(w http.ResponseWriter, r *http.Re
 		return
 	}
 	s.recordAudit(r, "sensitive_protection.save", "policy", pol.ID, "success", map[string]any{
-		"revision": rev.Revision, "mode": req.Mode,
+		"revision": rev.Revision, "mode": req.Mode, "capture_original": captureOriginal,
 	})
 	writeJSON(w, http.StatusOK, sensitiveProtectionSaveResponse{
 		PolicyID: pol.ID,

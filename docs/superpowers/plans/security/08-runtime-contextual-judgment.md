@@ -804,3 +804,11 @@ P0（异步研判）、P1（同步链路，默认关闭）和 P2（会话风险/
 - `runtime:judgment_run`：对告警发起重新研判。
 - 人工结论（feedback）仍使用 `runtime:triage`。
 - 无 `runtime:judgment_read` 时，列表和抽屉不展示研判摘要；不能以「无风险」代替「无权限查看」。
+
+## 19. 控制台开关（2026-11 补充）
+
+- **同步兜底**：`runtime_judgment_settings.enabled`，控制规则未给出决策时的同步模型调用。
+- **异步告警研判**：`runtime_judgment_settings.async_enabled`，规则命中并产生告警后由 Worker 异步分析；只写结论与证据，不改变规则阻断。未开启时 `enqueueJudgmentJob` 不入队。
+- **控制点不再由用户逐项选择**：控制台保存时自动覆盖全部已支持 Hook 事件；Agent 再按产品能力、同步控制点和 canary 决定是否实际调用。`events` 仍保留在 API 中以兼容旧客户端。
+- **服务端 Worker 可用性**：`configs/backend.yaml` 的 `runtime_judgment.enabled` 只表示 Worker 是否部署可用；组织是否实际产生异步研判由页面 `async_enabled` 控制。页面顶部不再显示“服务端未启用”横幅，状态由开关表达。
+- **敏感信息原文采集**：`capture_original` 现在随敏感信息防护策略保存，并在页面提供开关；修改后必须保存并发布策略，Agent 才会收到。原文仍只允许通过 `dlp:reveal` 权限查看。

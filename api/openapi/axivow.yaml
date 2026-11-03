@@ -4985,7 +4985,7 @@ components:
 
     SensitiveProtectionConfig:
       type: object
-      required: [policy_id, policy_name, mode, status, current_revision, detectors, rules]
+      required: [policy_id, policy_name, mode, status, current_revision, detectors, rules, capture_original]
       properties:
         policy_id: { type: string }
         policy_name: { type: string }
@@ -5007,6 +5007,12 @@ components:
         rules:
           type: array
           items: { $ref: '#/components/schemas/DlpRule' }
+        capture_original:
+          type: boolean
+          description: |
+            Whether the Agent uploads a truncated (max 512 bytes) plaintext
+            sample for matched sensitive fields. Stored in the policy YAML;
+            save and publish for the change to reach the endpoint.
 
     SensitiveProtectionSaveRequest:
       type: object
@@ -5028,6 +5034,9 @@ components:
           type: array
           description: Omitted preserves the current DLP rules. Built-in runtime rules are managed by /runtime-protection and are rejected here.
           items: { $ref: '#/components/schemas/DlpRule' }
+        capture_original:
+          type: boolean
+          description: Omitted preserves the current value; the first save falls back to the server default.
 
     SensitiveProtectionSaveResponse:
       type: object
@@ -5048,9 +5057,10 @@ components:
 
     RuntimeJudgmentSettings:
       type: object
-      required: [enabled, events, timeout_ms, min_confidence, failure_mode, risk_block_threshold, canary_percent, shadow]
+      required: [enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode, risk_block_threshold, canary_percent, shadow]
       properties:
-        enabled: { type: boolean }
+        enabled: { type: boolean, description: Enable synchronous fallback when deterministic rules produce no decision. }
+        async_enabled: { type: boolean, description: Enable asynchronous alert judgment in the Worker. Missing/legacy rows default to false. }
         events:
           type: array
           description: |
@@ -5101,6 +5111,12 @@ components:
             sync_enabled:
               type: boolean
               description: Whether synchronous AI fallback is enabled for pre-action control points.
+            async_enabled:
+              type: boolean
+              description: Whether the organization has enabled asynchronous alert judgment.
+            async_available:
+              type: boolean
+              description: Whether the server's asynchronous judgment Worker is enabled.
             shadow:
               type: boolean
               description: When true, synchronous conclusions are recorded but never block.

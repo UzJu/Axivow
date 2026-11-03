@@ -27,19 +27,41 @@ func enqueueJudgmentJob(ctx context.Context, tx pgx.Tx, orgID string, alert runt
 	if alert.ID == "" || e.NativeEventName != decisionEventName {
 		return nil
 	}
+	// Async adjudication is an organization-level switch. The worker may be
+	// running, but no new jobs are queued until an administrator enables it in
+	// the console.
+	enabled, err := judgmentAsyncEnabled(ctx, tx, orgID)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return nil
+	}
 	eventID := e.EventID
 	// The decision event references the original tool/prompt event. Judge the
 	// original action, not the AxivowPolicyDecision envelope.
 	if len(alert.EvidenceEventIDs) > 1 {
 		eventID = alert.EvidenceEventIDs[len(alert.EvidenceEventIDs)-1]
 	}
-	_, err := tx.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 INSERT INTO runtime_judgment_jobs
   (organization_id, alert_id, event_id, session_id, trigger_kind, policy_version, shadow)
 VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, false)
 ON CONFLICT DO NOTHING`,
 		orgID, alert.ID, eventID, alert.Scope.RuntimeSessionID, string(judgment.TriggerPolicyDecision), alert.PolicyVersion)
 	return err
+}
+
+// judgmentAsyncEnabled reads the organization switch inside the ingest
+// transaction. Missing settings mean async adjudication is off.
+func judgmentAsyncEnabled(ctx context.Context, tx pgx.Tx, orgID string) (bool, error) {
+	var enabled bool
+	err := tx.QueryRow(ctx, `
+SELECT async_enabled FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(&enabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return enabled, err
 }
 
 func (s *Store) Enqueue(ctx context.Context, orgID, alertID, eventID, sessionID string, kind judgment.TriggerKind, policyVersion string, shadow bool) error {

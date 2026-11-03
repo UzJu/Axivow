@@ -60,7 +60,8 @@ dlp:
   # 高风险：开启后 Agent 会把每个命中分类的首个原文样本（最多 512 字节）
   # 随事件上报，控制台凭 dlp:reveal 权限可查看。原文会以明文写入事件存储，
   # 生产环境请确认数据库访问控制、备份加密与审计要求后再开启。
-  # 修改后需要重新保存/发布敏感信息防护策略，Agent 才会收到 captureOriginal。
+  # 页面“敏感信息防护 → 采集命中原文样本”可覆盖；修改后保存并发布策略，
+  # Agent 才会收到 captureOriginal。此处仅作为首次保存/未创建策略时的默认值。
   capture_original: true
 
 # 可选的全局 AI 模型配置：省略时静态检测正常工作，AI 功能仍为 not_configured。
@@ -87,10 +88,11 @@ dlp:
 # 独立模型文件支持控制台原子保存，API/Worker 自动读取最新版本。
 models_file: "models.yaml"
 
-# 运行时上下文语义研判：默认关闭。开启后复用 models 的默认 profile，
-# 不需要为 DeepSeek-v4-flash 单独创建配置；如需指定已有 profile 才填 profile_id。
+# 运行时上下文语义研判：Worker 可用性开关。组织级异步研判默认关闭，
+# 需要在控制台“运行时防护 → AI 研判设置”中显式开启；开启后复用 models
+# 的默认 profile，不需要为 DeepSeek-v4-flash 单独创建配置。
 runtime_judgment:
-  enabled: false
+  enabled: true
   profile_id: ""              # 空 = 使用 models.default_profile
   data_policy: "metadata_only" # metadata_only | redacted_excerpt | local_only
   max_events: 40

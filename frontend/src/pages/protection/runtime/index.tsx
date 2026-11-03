@@ -37,7 +37,6 @@ import type {
   ProtectionMode,
   RuleDetectionMethod,
   RuleParams,
-  RuntimeJudgmentSummary,
   RuntimeProtectionConfig,
   RuntimeRuleDetection,
 } from '@/services/axivow/runtime-protection';
@@ -476,42 +475,6 @@ function JudgmentCoverageSection({ rule }: { rule: BuiltinRule }) {
         description={JUDGMENT_COVERAGE_DISCLAIMER}
       />
     </Flex>
-  );
-}
-
-/** 顶层异步研判状态条：只展示服务端上报，不做成逐规则列。 */
-function JudgmentSummaryBar({
-  judgment,
-}: {
-  judgment?: RuntimeJudgmentSummary;
-}) {
-  if (judgment?.async_status === 'available') {
-    return (
-      <Alert
-        type="info"
-        showIcon
-        title="命中后 AI 研判：已启用（异步、仅建议、不阻断）"
-        description="异步研判由服务端 Worker 执行，不改变策略决定；下方卡片只配置同步兜底。"
-      />
-    );
-  }
-  if (judgment?.async_status === 'disabled') {
-    return (
-      <Alert
-        type="warning"
-        showIcon
-        title="命中后 AI 研判：未启用（服务端配置）"
-        description="服务端未启用异步研判；未启用不等于风险已被规则排除。"
-      />
-    );
-  }
-  return (
-    <Alert
-      type="warning"
-      showIcon
-      title="命中后 AI 研判：状态未上报"
-      description="服务端未返回异步研判状态；未上报不代表已启用或未启用。"
-    />
   );
 }
 
@@ -1363,9 +1326,10 @@ export default function RuntimeProtectionPage() {
           </Space>
         </header>
 
-        <JudgmentSummaryBar judgment={config.judgment} />
-
-        <JudgmentSettingsCard canEdit={canDraft} />
+        <JudgmentSettingsCard
+          canEdit={canDraft}
+          asyncAvailable={config.judgment?.async_available}
+        />
 
         <section className="runtime-protection__policy" aria-label="防护策略">
           <div className="runtime-protection__policy-heading">

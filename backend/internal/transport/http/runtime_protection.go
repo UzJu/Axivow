@@ -20,11 +20,13 @@ const runtimePolicyName = "运行时防护"
 // RuntimeJudgmentCapability 是运行时研判能力的顶层摘要，供控制台在规则
 // 列表之外展示组织级配置状态。
 type RuntimeJudgmentCapability struct {
-	SyncEnabled bool       `json:"sync_enabled"`
-	Shadow      bool       `json:"shadow"`
-	Events      []string   `json:"events"`
-	UpdatedAt   *time.Time `json:"updated_at,omitempty"`
-	AsyncStatus string     `json:"async_status"`
+	SyncEnabled    bool       `json:"sync_enabled"`
+	AsyncEnabled   bool       `json:"async_enabled"`
+	AsyncAvailable bool       `json:"async_available"`
+	Shadow         bool       `json:"shadow"`
+	Events         []string   `json:"events"`
+	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
+	AsyncStatus    string     `json:"async_status"`
 }
 
 // judgmentStatsStore 是规则研判统计的读取端口；由 runtime.Store 的具体实现
@@ -55,16 +57,13 @@ func defaultBuiltinRuleStates() []dlp.BuiltinRuleState {
 }
 
 // attachJudgmentCoverage 为每条规则附加研判覆盖，并返回组织级研判能力摘要。
-// 读取研判设置失败或 store 未实现时，逐规则同步状态为 unknown，但顶层
-// async_status 仍按服务端配置（JudgmentAsyncAvailable）返回。统计读取失败
-// 时保持零值，不影响接口。
+// 读取研判设置失败或 store 未实现时，逐规则同步状态为 unknown；异步状态
+// 同时取决于服务端 Worker 是否可用和组织开关。统计读取失败时保持零值。
 func (s *server) attachJudgmentCoverage(ctx context.Context, orgID string, states []dlp.BuiltinRuleState) RuntimeJudgmentCapability {
 	capability := RuntimeJudgmentCapability{
-		AsyncStatus: dlp.JudgmentAsyncDisabled,
-		Events:      []string{},
-	}
-	if s.judgmentAsyncAvailable {
-		capability.AsyncStatus = dlp.JudgmentAsyncAvailable
+		AsyncStatus:    dlp.JudgmentAsyncUnknown,
+		AsyncAvailable: s.judgmentAsyncAvailable,
+		Events:         []string{},
 	}
 
 	var settings *dlp.JudgmentCoverageSettings
@@ -85,11 +84,19 @@ func (s *server) attachJudgmentCoverage(ctx context.Context, orgID string, state
 				Shadow:  item.Shadow,
 			}
 			capability.SyncEnabled = item.Enabled
+			capability.AsyncEnabled = item.AsyncEnabled
 			capability.Shadow = item.Shadow
 			capability.Events = append([]string{}, events...)
 			if !item.UpdatedAt.IsZero() {
 				updated := item.UpdatedAt
 				capability.UpdatedAt = &updated
+			}
+			if s.judgmentAsyncAvailable {
+				if item.AsyncEnabled {
+					capability.AsyncStatus = dlp.JudgmentAsyncAvailable
+				} else {
+					capability.AsyncStatus = dlp.JudgmentAsyncDisabled
+				}
 			}
 		}
 	}

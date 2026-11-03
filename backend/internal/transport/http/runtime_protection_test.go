@@ -378,7 +378,8 @@ func TestRuntimeProtectionJudgmentCoverage(t *testing.T) {
 	lastJudged := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
 	judgmentStore := &fakeJudgmentRuntime{
 		settings: judgment.Settings{
-			Enabled: true, Events: []string{"UserPromptSubmit", "PreToolUse"}, Shadow: false, UpdatedAt: updated,
+			Enabled: true, AsyncEnabled: true,
+			Events: []string{"UserPromptSubmit", "PreToolUse"}, Shadow: false, UpdatedAt: updated,
 		},
 		stats: map[string]dlp.RuleJudgmentStats{
 			"rt.command.privilege": {Total: 4, Succeeded: 3, Failed: 1, LastJudgedAt: &lastJudged},
@@ -454,12 +455,12 @@ func TestRuntimeProtectionJudgmentDisabled(t *testing.T) {
 	judgmentStore := &fakeJudgmentRuntime{
 		settings: judgment.Settings{Enabled: false, Events: []string{"PreToolUse"}},
 	}
-	s := &server{policies: &fakeSensitivePolicyStore{}, runtime: judgmentStore, judgmentAsyncAvailable: false}
+	s := &server{policies: &fakeSensitivePolicyStore{}, runtime: judgmentStore, judgmentAsyncAvailable: true}
 	rec := httptest.NewRecorder()
 	s.handleGetRuntimeProtection(rec, runtimeProtectionRequest(http.MethodGet, ""))
 	resp := decodeRuntimeResponse(t, rec)
 
-	if resp.Judgment.SyncEnabled || resp.Judgment.AsyncStatus != dlp.JudgmentAsyncDisabled {
+	if resp.Judgment.SyncEnabled || resp.Judgment.AsyncEnabled || resp.Judgment.AsyncStatus != dlp.JudgmentAsyncDisabled {
 		t.Fatalf("顶层 judgment = %+v，期望同步关闭、异步 disabled", resp.Judgment)
 	}
 	index := builtinRuleIndex(resp.BuiltinRules)
@@ -478,8 +479,11 @@ func TestRuntimeProtectionJudgmentSettingsUnavailable(t *testing.T) {
 	// runtime store 未实现研判设置端口：覆盖 unknown，统计保持零值。
 	untouched := &server{policies: &fakeSensitivePolicyStore{}, judgmentAsyncAvailable: true}
 	resp := getRuntimeProtection(t, untouched)
-	if resp.Judgment.SyncEnabled || resp.Judgment.AsyncStatus != dlp.JudgmentAsyncAvailable {
-		t.Fatalf("顶层 judgment = %+v，期望异步仍按服务端配置", resp.Judgment)
+	if resp.Judgment.SyncEnabled || resp.Judgment.AsyncStatus != dlp.JudgmentAsyncUnknown {
+		t.Fatalf("顶层 judgment = %+v，期望设置不可读时异步 unknown", resp.Judgment)
+	}
+	if !resp.Judgment.AsyncAvailable {
+		t.Fatalf("顶层 judgment = %+v，期望服务端仍报告 async_available", resp.Judgment)
 	}
 	if resp.Judgment.Events == nil || len(resp.Judgment.Events) != 0 {
 		t.Fatalf("不可读设置时顶层 events = %v，期望空数组", resp.Judgment.Events)
@@ -511,7 +515,7 @@ func TestRuntimeProtectionJudgmentSettingsUnavailable(t *testing.T) {
 
 func TestRuntimeProtectionSaveIncludesJudgmentCoverage(t *testing.T) {
 	judgmentStore := &fakeJudgmentRuntime{
-		settings: judgment.Settings{Enabled: true, Shadow: true},
+		settings: judgment.Settings{Enabled: true, AsyncEnabled: true, Shadow: true},
 	}
 	s := &server{policies: newFakeProtectionPolicyStore(), runtime: judgmentStore, judgmentAsyncAvailable: true}
 	body := `{"mode":"observe","builtin_rules":[{"id":"rt.command.privilege","enabled":false}]}`

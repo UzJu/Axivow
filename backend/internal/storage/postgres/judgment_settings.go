@@ -13,10 +13,10 @@ func (s *Store) GetJudgmentSettings(ctx context.Context, orgID string) (judgment
 	item := judgment.DefaultSettings()
 	var events []string
 	err := s.pool.QueryRow(ctx, `
-SELECT enabled, events, timeout_ms, min_confidence, failure_mode,
+SELECT enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
        risk_block_threshold, canary_percent, shadow, updated_at
 FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(
-		&item.Enabled, &events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
+		&item.Enabled, &item.AsyncEnabled, &events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return judgment.DefaultSettings(), nil
@@ -36,19 +36,20 @@ func (s *Store) SaveJudgmentSettings(ctx context.Context, orgID string, item jud
 	}
 	err := s.pool.QueryRow(ctx, `
 INSERT INTO runtime_judgment_settings
-  (organization_id, enabled, events, timeout_ms, min_confidence, failure_mode,
+  (organization_id, enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
    risk_block_threshold, canary_percent, shadow, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
 ON CONFLICT (organization_id) DO UPDATE SET
-  enabled = EXCLUDED.enabled, events = EXCLUDED.events, timeout_ms = EXCLUDED.timeout_ms,
+  enabled = EXCLUDED.enabled, async_enabled = EXCLUDED.async_enabled,
+  events = EXCLUDED.events, timeout_ms = EXCLUDED.timeout_ms,
   min_confidence = EXCLUDED.min_confidence, failure_mode = EXCLUDED.failure_mode,
   risk_block_threshold = EXCLUDED.risk_block_threshold, canary_percent = EXCLUDED.canary_percent,
   shadow = EXCLUDED.shadow, updated_at = now()
-RETURNING enabled, events, timeout_ms, min_confidence, failure_mode,
+RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
           risk_block_threshold, canary_percent, shadow, updated_at`,
-		orgID, item.Enabled, item.Events, item.TimeoutMS, item.MinConfidence, item.FailureMode,
+		orgID, item.Enabled, item.AsyncEnabled, item.Events, item.TimeoutMS, item.MinConfidence, item.FailureMode,
 		item.RiskBlockThreshold, item.CanaryPercent, item.Shadow,
-	).Scan(&item.Enabled, &item.Events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
+	).Scan(&item.Enabled, &item.AsyncEnabled, &item.Events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.UpdatedAt)
 	return item, err
 }
