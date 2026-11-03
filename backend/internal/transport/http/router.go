@@ -123,7 +123,13 @@ func NewRouter(opts Options) http.Handler {
 		// admin handler verifies it. Everything else is console-authenticated.
 		mux.Handle("/api/v1/gateway/bundles", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/", s.wrap(func(w http.ResponseWriter, r *http.Request) {
-			opts.GatewayAdmin.ServeHTTP(w, r)
+			perm := identity.PermGatewayRead
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				perm = identity.PermGatewayWrite
+			}
+			s.requirePermission(perm, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				opts.GatewayAdmin.ServeHTTP(w, r)
+			})).ServeHTTP(w, r)
 		}, ""))
 	}
 

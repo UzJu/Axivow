@@ -43,6 +43,10 @@ const (
 	PermActionsRecover = "actions:recover"
 
 	PermAuditRead = "audit:read"
+
+	// Gateway 控制面：读取应用于 trace/审计，写入用于 Key、路由与发布。
+	PermGatewayRead  = "gateway:read"
+	PermGatewayWrite = "gateway:write"
 )
 
 // Built-in role names. Phase 1 binds each user to exactly one role.
@@ -67,6 +71,7 @@ var allPermissions = []string{
 	PermPoliciesRead, PermPoliciesDraft, PermPoliciesPublishObserve, PermPoliciesPublishBlock, PermPoliciesRollback,
 	PermActionsIssue, PermActionsRecover,
 	PermAuditRead,
+	PermGatewayRead, PermGatewayWrite,
 }
 
 // BuiltinRoles maps each role name to its permission set. Absence of a
@@ -83,6 +88,7 @@ var BuiltinRoles = map[string][]string{
 		PermPoliciesRead, PermPoliciesDraft, PermPoliciesPublishObserve, PermPoliciesPublishBlock, PermPoliciesRollback,
 		PermActionsIssue, PermActionsRecover,
 		PermAuditRead,
+		PermGatewayRead, PermGatewayWrite,
 	},
 	RoleSecurityAnalyst: {
 		PermEndpointsRead,
@@ -91,6 +97,7 @@ var BuiltinRoles = map[string][]string{
 		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermRuntimeJudgmentRead, PermRuntimeJudgmentRun,
 		PermPoliciesRead,
 		PermAuditRead,
+		PermGatewayRead,
 	},
 	RoleEndpointAdmin: {
 		PermEndpointsRead, PermEndpointsEnroll, PermEndpointsUpdate, PermEndpointsRevoke,
