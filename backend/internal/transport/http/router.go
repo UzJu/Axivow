@@ -159,6 +159,9 @@ func NewRouter(opts Options) http.Handler {
 	// web session or client certificate is involved.
 	mux.Handle("POST /api/v1/agent/enroll", s.requestID(http.HandlerFunc(s.handleEnrollAgent)))
 	mux.Handle("PUT /api/v1/agent/skill-contents/{sha256}", s.requestID(http.HandlerFunc(s.handleUploadSkillContent)))
+	// Session risks are pulled by the Agent daemon for local sync blocking; the
+	// installation token is the only scope input.
+	mux.Handle("GET /api/v1/agent/session-risks", s.requestID(http.HandlerFunc(s.handleAgentSessionRisks)))
 
 	// Assets.
 	mux.Handle("GET /api/v1/assets", s.wrap(s.handleListAssets, identity.PermAssetsRead))

@@ -170,19 +170,66 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// Backend-published session risk is a local fast path: it can block the
+	// next synchronous action even when the synchronous model is disabled or
+	// slow. Rule deny/redact still wins through mergeHookOutput.
+	blocked := false
+	if deny := sessionRiskBlock(opts, product, body, policy, instanceID); len(deny) > 0 {
+		merged := mergeHookOutput(out.Bytes(), deny)
+		if !bytes.Equal(merged, out.Bytes()) {
+			out.Reset()
+			_, _ = out.Write(merged)
+			blocked = true
+		}
+	}
 	// Contextual judgment runs after the deterministic path for every eligible
 	// synchronous control point, not just when rules stayed silent. The rule
 	// result is authoritative when it actually blocked or rewrote the action;
 	// otherwise (allow/observe/would_block/no opinion) the model may escalate
 	// to deny.
-	if deny := judgeSync(r.Context(), opts, product, body, policy, instanceID, history); len(deny) > 0 {
-		merged := mergeHookOutput(out.Bytes(), deny)
-		out.Reset()
-		_, _ = out.Write(merged)
+	if !blocked {
+		if deny := judgeSync(r.Context(), opts, product, body, policy, instanceID, history); len(deny) > 0 {
+			merged := mergeHookOutput(out.Bytes(), deny)
+			out.Reset()
+			_, _ = out.Write(merged)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out.Bytes())
+}
+
+// sessionRiskBlock applies the daemon-written Backend session risk cache before
+// any model call. It does not depend on the synchronous model switch: an
+// organization may enable continuous adjudication and a risk threshold without
+// enabling synchronous model calls. Rule deny/redact remains authoritative.
+func sessionRiskBlock(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID string) []byte {
+	if policy.Runtime.Judgment == nil {
+		return nil
+	}
+	sync := policy.Runtime.Judgment.Sync
+	if sync.Shadow || sync.RiskBlockThreshold <= 0 {
+		return nil
+	}
+	var event map[string]any
+	if err := json.Unmarshal(payload, &event); err != nil {
+		return nil
+	}
+	eventName, _ := event["hook_event_name"].(string)
+	if !runtime.IsSynchronousEvent(string(product), eventName) {
+		return nil
+	}
+	if len(sync.Events) > 0 && !judgeEventAllowed(sync.Events, eventName) {
+		return nil
+	}
+	sessionID := sessionIDFor(product, event)
+	if score, checked := backendSessionRiskScore(opts.PolicyPath, sessionID); !checked {
+		_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, sessionRiskGapReason,
+			"后端会话风险缓存不可用、已过期或缺少会话 ID，本次未执行会话风险拦截")
+	} else if score >= sync.RiskBlockThreshold {
+		return judgeDenyFor(product, eventName, "session risk score exceeds threshold")
+	}
+	return nil
 }
 
 // judgeSync asks the per-user helper's daemon bridge for a contextual verdict.
@@ -219,13 +266,13 @@ func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, pay
 	if !runtime.IsSynchronousEvent(string(product), eventName) {
 		return nil
 	}
+	sessionID := sessionIDFor(product, event)
 	if sync.CanaryPercent > 0 && sync.CanaryPercent < 100 {
 		digest := sha256.Sum256(payload)
 		if int(digest[0])%100 >= sync.CanaryPercent {
 			return nil
 		}
 	}
-	sessionID := sessionIDFor(product, event)
 	if !sync.Shadow && sync.RiskBlockThreshold > 0 && sessionID != "" {
 		judgmentRiskMu.Lock()
 		risk := loadJudgmentRisk(opts.Home)[sessionID]
@@ -584,6 +631,47 @@ func saveJudgmentRisk(home string, scores map[string]int) {
 func writeAll(f *os.File, data []byte) error {
 	_, err := f.Write(data)
 	return err
+}
+
+// sessionRiskGapReason marks a sync control point whose Backend session risk
+// could not be consulted. It is reported as a coverage gap, never as "safe".
+const sessionRiskGapReason = "session_risk_unavailable"
+
+// sessionRiskMaxAge bounds how old the daemon-written cache may be. The daemon
+// refreshes it every 5 seconds; an older file means the signal is not current
+// and must not be used to block or to claim the session was checked.
+const sessionRiskMaxAge = 30 * time.Second
+
+type helperSessionRiskEntry struct {
+	RiskScore int `json:"risk_score"`
+}
+
+type helperSessionRiskCache struct {
+	UpdatedAt string                            `json:"updated_at"`
+	Sessions  map[string]helperSessionRiskEntry `json:"sessions"`
+}
+
+// backendSessionRiskScore resolves the current native session's risk from the
+// daemon-written cache. checked is false when the cache is missing, corrupt,
+// stale or there is no native session id; callers must record a coverage gap.
+// A fresh cache without an entry is a valid "no elevated risk" answer.
+func backendSessionRiskScore(policyPath, sessionID string) (float64, bool) {
+	if policyPath == "" || sessionID == "" {
+		return 0, false
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(policyPath), "session-risk.json"))
+	if err != nil {
+		return 0, false
+	}
+	var cache helperSessionRiskCache
+	if json.Unmarshal(data, &cache) != nil || cache.Sessions == nil {
+		return 0, false
+	}
+	updated, err := time.Parse(time.RFC3339, cache.UpdatedAt)
+	if err != nil || time.Since(updated) > sessionRiskMaxAge {
+		return 0, false
+	}
+	return float64(cache.Sessions[sessionID].RiskScore), true
 }
 
 func sessionIDFor(product adapter.ProductID, event map[string]any) string {
