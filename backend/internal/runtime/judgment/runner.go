@@ -147,6 +147,11 @@ func (r *Runner) ProcessOne(ctx context.Context) (bool, error) {
 		judgment = r.Evaluate(ctx, alert, events, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.Shadow)
 	}
 	if err := r.Store.SaveJudgment(ctx, job, judgment); err != nil {
+		// Do not leave the claimed job in running forever after a persistence
+		// failure; mark it failed so it is visible and can be requeued manually.
+		if failErr := r.Store.FailJob(ctx, job, "save_failed"); failErr != nil && r.Logger != nil {
+			r.Logger.Warn("标记研判任务失败状态失败", "job", job.ID, "error", failErr)
+		}
 		return true, fmt.Errorf("保存研判结果: %w", err)
 	}
 	if r.Logger != nil {
@@ -361,6 +366,9 @@ func (r *Runner) saveFailure(ctx context.Context, job Job, judgment Judgment, co
 		r.Logger.Warn("研判任务失败", "job", job.ID, "code", code, "error", cause)
 	}
 	if err := r.Store.SaveJudgment(ctx, job, judgment); err != nil {
+		if failErr := r.Store.FailJob(ctx, job, "save_failed"); failErr != nil && r.Logger != nil {
+			r.Logger.Warn("标记研判任务失败状态失败", "job", job.ID, "error", failErr)
+		}
 		return true, err
 	}
 	return true, nil
@@ -379,6 +387,9 @@ func (r *Runner) saveSkipped(ctx context.Context, job Job, judgment Judgment, co
 		r.Logger.Warn("研判任务跳过", "job", job.ID, "code", code, "error", cause)
 	}
 	if err := r.Store.SaveJudgment(ctx, job, judgment); err != nil {
+		if failErr := r.Store.FailJob(ctx, job, "save_failed"); failErr != nil && r.Logger != nil {
+			r.Logger.Warn("标记跳过的研判任务失败状态失败", "job", job.ID, "error", failErr)
+		}
 		return true, err
 	}
 	return true, nil
