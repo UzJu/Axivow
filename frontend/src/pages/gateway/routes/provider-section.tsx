@@ -1,5 +1,5 @@
 import { PlusOutlined } from '@ant-design/icons';
-import { App, Button, Form, Input, Modal, Spin, Tag, Typography } from 'antd';
+import { App, Button, Form, Input, Modal, Popconfirm, Spin, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { EmptyState } from '@/pages/gateway/shared';
 import {
@@ -64,6 +64,7 @@ export function ProviderSection(props: {
   statuses: Record<string, CredentialState>;
   loading: boolean;
   onRefresh: () => Promise<void>;
+  onDelete?: (provider: GatewayProvider) => void;
 }) {
   const { styles } = useRoutesStyles();
   const { message } = App.useApp();
@@ -236,6 +237,19 @@ export function ProviderSection(props: {
                     >
                       编辑凭证
                     </Button>
+                    {props.onDelete ? (
+                      <Popconfirm
+                        title="删除该 Provider？"
+                        description="引用它的路由会失效；请先删除相关路由。"
+                        okText="删除"
+                        cancelText="取消"
+                        onConfirm={() => props.onDelete?.(provider)}
+                      >
+                        <Button type="link" size="small" danger>
+                          删除
+                        </Button>
+                      </Popconfirm>
+                    ) : null}
                   </div>
                 </div>
               </div>
