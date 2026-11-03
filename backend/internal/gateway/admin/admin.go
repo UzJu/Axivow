@@ -18,6 +18,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
 	"github.com/UzJu/Axivow/backend/internal/gateway/events"
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
+	"github.com/UzJu/Axivow/backend/internal/gateway/persist"
 	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
@@ -66,6 +67,8 @@ func (s *Store) SetPG(p *PG) { s.pg = p }
 type TraceStore interface {
 	Write(ctx context.Context, t trace.Trace) error
 	Query(ctx context.Context, q trace.Query) ([]trace.Trace, error)
+	Series(ctx context.Context, from time.Time) ([]persist.SeriesPoint, error)
+	Models(ctx context.Context, from time.Time) ([]persist.ModelUsage, error)
 }
 
 // EventWriter persists gateway findings into runtime events.
