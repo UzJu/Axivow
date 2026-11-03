@@ -17,6 +17,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/metrics"
 	"github.com/UzJu/Axivow/backend/internal/gateway/protocol"
+	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
 
 type Inspector struct {
@@ -27,6 +28,7 @@ type Inspector struct {
 	sink       *audit.Sink
 	metrics    *metrics.Registry
 	events     *events.Store
+	traces     interface{ Write(trace.Trace) }
 	log        *slog.Logger
 }
 
@@ -46,9 +48,24 @@ func (i *Inspector) Compiled() *inspect.Compiled { return i.compiled.Load() }
 
 func (i *Inspector) SetEvents(s *events.Store) { i.events = s }
 
+func (i *Inspector) SetTraceSink(s interface{ Write(trace.Trace) }) { i.traces = s }
+
 func (i *Inspector) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		if i.traces != nil {
+			reqID := r.Header.Get("X-Request-Id")
+			if reqID == "" {
+				reqID = time.Now().UTC().Format("20060102T150405.000000000")
+			}
+			defer func() {
+				i.traces.Write(trace.Trace{
+					ID: reqID, AppID: r.Header.Get("X-Axivow-App"),
+					Status: "200", StartedAt: start,
+					LatencyMS: int(time.Since(start).Milliseconds()),
+				})
+			}()
+		}
 		compiled := i.compiled.Load()
 		if compiled == nil || r.Body == nil || r.Body == http.NoBody {
 			next.ServeHTTP(w, r)
