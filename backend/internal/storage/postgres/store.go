@@ -77,6 +77,8 @@ func New(ctx context.Context, cfg Config) (*Store, error) {
 }
 
 // Close releases the pool.
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
 func (s *Store) Close() {
 	s.pool.Close()
 }

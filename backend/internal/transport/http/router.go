@@ -36,6 +36,7 @@ type Options struct {
 	SkillUploadMaxBytes        int64
 	AgentReleasesDir           string
 	AgentReleasesPublicKeyPath string
+	GatewayAdmin               http.Handler
 	PolicySigner               *identity.PolicySigner
 	InstallerAgentPort         int
 	InstallerGRPCPort          int
@@ -117,6 +118,11 @@ func NewRouter(opts Options) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health)
 	mux.HandleFunc("GET /api/v1/health", health)
+	if opts.GatewayAdmin != nil {
+		mux.Handle("/api/v1/gateway/", s.wrap(func(w http.ResponseWriter, r *http.Request) {
+			opts.GatewayAdmin.ServeHTTP(w, r)
+		}, ""))
+	}
 
 	// Public.
 	mux.Handle("POST /api/v1/auth/login", s.requestID(http.HandlerFunc(s.handleLogin)))
@@ -226,6 +232,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/sessions", s.wrap(s.handleListSessions, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/tree", s.wrap(s.handleSessionTree, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/trace", s.wrap(s.handleGetSessionTrace, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sessions/{id}/conversation", s.wrap(s.handleGetSessionConversation, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/events/{eventID}", s.wrap(s.handleGetSessionEvent, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/stream", s.wrap(s.handleSessionStream, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/actions", s.wrap(s.handleListActions, identity.PermActionsIssue))

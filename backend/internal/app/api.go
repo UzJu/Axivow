@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"crypto/ed25519"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/config"
 	"github.com/UzJu/Axivow/backend/internal/identity"
@@ -24,6 +25,9 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
 	"github.com/UzJu/Axivow/backend/internal/transport/agentgrpc"
+	"os"
+
+	"github.com/UzJu/Axivow/backend/internal/gateway/admin"
 	httptransport "github.com/UzJu/Axivow/backend/internal/transport/http"
 )
 
@@ -110,7 +114,17 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		},
 		Logger: logger,
 	}
+	gwSecret, _ := os.ReadFile(cfg.PolicySigning.KeyPath)
+	if len(gwSecret) == 0 {
+		gwSecret = []byte("axivow-gateway-admin")
+	}
+	gwStore := admin.New(gwSecret)
+	gwStore.SetPG(admin.NewPG(store.Pool()))
+	_, gwPriv, _ := ed25519.GenerateKey(rand.Reader)
+	gatewayAdmin := gwStore.Handler(gwPriv)
+
 	handler := httptransport.NewRouter(httptransport.Options{
+		GatewayAdmin:               gatewayAdmin,
 		SandboxConfigured:          cfg.Sandbox.URL != "",
 		ModelManager:               modelManager,
 		Logger:                     logger,
