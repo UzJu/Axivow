@@ -37,6 +37,7 @@ import type {
   ProtectionMode,
   RuleDetectionMethod,
   RuleParams,
+  RuntimeJudgmentSummary,
   RuntimeProtectionConfig,
   RuntimeRuleDetection,
 } from '@/services/axivow/runtime-protection';
@@ -53,9 +54,14 @@ import {
   publishRuntimeProtection,
   saveRuntimeProtection,
 } from '@/services/axivow/runtime-protection';
+import JudgmentSettingsCard from './JudgmentSettingsCard';
 import {
   BuiltinRuleTable,
   categoryLabels,
+  JUDGMENT_COVERAGE_DISCLAIMER,
+  judgmentAsyncStatusLabel,
+  judgmentStatusLabel,
+  judgmentStatusMeta,
   modeLabel,
   numberParam,
   PlannedRuleTable,
@@ -64,7 +70,6 @@ import {
   productStatusMeta,
   tagList,
 } from './RuleWorkbench';
-import JudgmentSettingsCard from './JudgmentSettingsCard';
 import './style.less';
 
 /** 搜索别名：让用户用安全领域常用说法也能找到同一组规则。 */
@@ -288,6 +293,225 @@ function DetectionSection({ detection }: { detection?: RuntimeRuleDetection }) {
         )}
       </div>
     </Flex>
+  );
+}
+
+/**
+ * AI 研判：同步兜底覆盖与逐产品明细。缺失时明确显示“未上报”，
+ * 不能推断为“未覆盖”；固定文案提醒 AI 建议不等于策略决定。
+ */
+function JudgmentCoverageSection({ rule }: { rule: BuiltinRule }) {
+  if (!rule.implemented) {
+    return (
+      <Alert
+        type="info"
+        showIcon
+        title="不适用（未实现）"
+        description="该规则尚未实现，不参与 AI 兜底覆盖。"
+      />
+    );
+  }
+  const coverage = rule.judgment_coverage;
+  if (!coverage) {
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        title="服务端未上报 AI 兜底覆盖"
+        description="未上报不代表未覆盖，也不能推断已覆盖；请升级 Backend 后重新加载。"
+      />
+    );
+  }
+  const syncMeta = judgmentStatusMeta[coverage.sync_status];
+  return (
+    <Flex vertical gap={16}>
+      <Flex wrap gap={8} align="center">
+        <Typography.Text strong>同步兜底</Typography.Text>
+        <Tag color={syncMeta.color}>{syncMeta.label}</Tag>
+        <Typography.Text type="secondary">
+          异步研判：{judgmentAsyncStatusLabel[coverage.async_status]}
+        </Typography.Text>
+      </Flex>
+      <section>
+        <Typography.Title level={5} style={{ marginTop: 0 }}>
+          控制点与命中事件
+        </Typography.Title>
+        <Flex vertical gap={6}>
+          <Flex wrap gap={6} align="center">
+            <Typography.Text type="secondary">控制点</Typography.Text>
+            {coverage.decision_points.length > 0 ? (
+              <Space size={4} wrap>
+                {coverage.decision_points.map((point) => (
+                  <code key={point}>{point}</code>
+                ))}
+              </Space>
+            ) : (
+              <Typography.Text type="secondary">未上报</Typography.Text>
+            )}
+          </Flex>
+          <Flex wrap gap={6} align="center">
+            <Typography.Text type="secondary">命中事件</Typography.Text>
+            {coverage.matched_events.length > 0 ? (
+              <Space size={4} wrap>
+                {coverage.matched_events.map((event) => (
+                  <code key={event}>{event}</code>
+                ))}
+              </Space>
+            ) : (
+              <Typography.Text type="secondary">
+                {coverage.sync_status === 'disabled'
+                  ? '未启用'
+                  : coverage.sync_status === 'not_applicable'
+                    ? '不适用'
+                    : coverage.sync_status === 'unknown'
+                      ? '未上报'
+                      : '无'}
+              </Typography.Text>
+            )}
+          </Flex>
+        </Flex>
+      </section>
+      {coverage.products === undefined ? (
+        <Typography.Text type="secondary">
+          服务端未上报逐产品覆盖
+        </Typography.Text>
+      ) : coverage.products.length === 0 ? (
+        <Alert
+          type="warning"
+          showIcon
+          title="没有适用产品"
+          description="服务端返回的逐产品覆盖为空。"
+        />
+      ) : (
+        <section>
+          <Typography.Title level={5} style={{ marginTop: 0 }}>
+            逐产品覆盖
+          </Typography.Title>
+          <div className="runtime-protection__product-table">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">产品</th>
+                  <th scope="col">状态</th>
+                  <th scope="col">控制点 / 命中事件</th>
+                </tr>
+              </thead>
+              <tbody>
+                {coverage.products.map((item) => (
+                  <tr key={item.product}>
+                    <td>{productLabel(item.product)}</td>
+                    <td>
+                      <Tag
+                        color={
+                          judgmentStatusMeta[
+                            item.status as keyof typeof judgmentStatusMeta
+                          ]?.color
+                        }
+                      >
+                        {judgmentStatusLabel(item.status)}
+                      </Tag>
+                    </td>
+                    <td>
+                      <Space size={4} wrap>
+                        {item.control_points.map((point) => (
+                          <code key={point}>{point}</code>
+                        ))}
+                        {item.matched_events.map((event) => (
+                          <Tag key={`event:${event}`}>{event}</Tag>
+                        ))}
+                      </Space>
+                      {item.reason ? (
+                        <p className="runtime-protection__product-reason">
+                          {item.reason}
+                        </p>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+      {coverage.stats ? (
+        <Descriptions
+          size="small"
+          column={{ xs: 1, sm: 2 }}
+          className="runtime-protection__detail-summary"
+          items={[
+            {
+              key: 'total',
+              label: '总次数',
+              children: coverage.stats.total,
+            },
+            {
+              key: 'succeeded',
+              label: '成功',
+              children: coverage.stats.succeeded,
+            },
+            { key: 'failed', label: '失败', children: coverage.stats.failed },
+            {
+              key: 'undetermined',
+              label: '不可判定',
+              children: coverage.stats.undetermined,
+            },
+            {
+              key: 'last-judged',
+              label: '最近研判',
+              children: coverage.stats.last_judged_at
+                ? formatAlertTime(coverage.stats.last_judged_at)
+                : '未上报',
+            },
+          ]}
+        />
+      ) : (
+        <Typography.Text type="secondary">
+          服务端未上报实际研判统计
+        </Typography.Text>
+      )}
+      <Alert
+        type="info"
+        showIcon
+        title="AI 建议，不是策略决定"
+        description={JUDGMENT_COVERAGE_DISCLAIMER}
+      />
+    </Flex>
+  );
+}
+
+/** 顶层异步研判状态条：只展示服务端上报，不做成逐规则列。 */
+function JudgmentSummaryBar({
+  judgment,
+}: {
+  judgment?: RuntimeJudgmentSummary;
+}) {
+  if (judgment?.async_status === 'available') {
+    return (
+      <Alert
+        type="info"
+        showIcon
+        title="命中后 AI 研判：已启用（异步、仅建议、不阻断）"
+        description="异步研判由服务端 Worker 执行，不改变策略决定；下方卡片只配置同步兜底。"
+      />
+    );
+  }
+  if (judgment?.async_status === 'disabled') {
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        title="命中后 AI 研判：未启用（服务端配置）"
+        description="服务端未启用异步研判；未启用不等于风险已被规则排除。"
+      />
+    );
+  }
+  return (
+    <Alert
+      type="warning"
+      showIcon
+      title="命中后 AI 研判：状态未上报"
+      description="服务端未返回异步研判状态；未上报不代表已启用或未启用。"
+    />
   );
 }
 
@@ -569,6 +793,11 @@ function BuiltinRuleDetail({
           key: 'products',
           label: `产品能力${rule.product_support ? ` (${rule.product_support.length})` : ''}`,
           children: <ProductSupportSection rule={rule} />,
+        },
+        {
+          key: 'judgment',
+          label: 'AI 研判',
+          children: <JudgmentCoverageSection rule={rule} />,
         },
         {
           key: 'alerts',
@@ -1133,6 +1362,8 @@ export default function RuntimeProtectionPage() {
             </Tooltip>
           </Space>
         </header>
+
+        <JudgmentSummaryBar judgment={config.judgment} />
 
         <JudgmentSettingsCard canEdit={canDraft} />
 

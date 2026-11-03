@@ -75,6 +75,25 @@ type AlertScope struct {
 	OSUserID         string `json:"os_user_id,omitempty"`
 }
 
+// AlertJudgmentSummary is the latest AI judgment attached to an alert. It is
+// a bounded projection for list/detail views; the full rationale, evidence and
+// model metadata stay behind the judgment detail endpoint.
+type AlertJudgmentSummary struct {
+	ID                string    `json:"judgment_id"`
+	Status            string    `json:"status"`
+	Verdict           string    `json:"verdict,omitempty"`
+	RiskScore         int       `json:"risk_score"`
+	Confidence        float64   `json:"confidence"`
+	RecommendedAction string    `json:"recommended_action,omitempty"`
+	TriggerKind       string    `json:"trigger_kind,omitempty"`
+	ErrorCode         string    `json:"error_code,omitempty"`
+	Shadow            bool      `json:"shadow"`
+	CreatedAt         time.Time `json:"created_at"`
+	// Stale reports that the judgment predates the alert's last hit, so a
+	// newer event may not have been adjudicated yet.
+	Stale bool `json:"stale"`
+}
+
 // Alert is an organization-scoped aggregation of repeated protection hits for
 // one dedup key. It never carries secret values, only references to evidence
 // events.
@@ -114,6 +133,9 @@ type Alert struct {
 	AssetID         string `json:"asset_id"`
 	AssetVersionID  string `json:"asset_version_id"`
 	AssetLinkSource string `json:"asset_link_source"`
+	// Judgment is the newest judgment for this alert, or nil when none exists
+	// or the caller may not read judgments.
+	Judgment *AlertJudgmentSummary `json:"judgment,omitempty"`
 }
 
 // AlertFilter narrows the alert listing. Limit/Offset are page controls, not

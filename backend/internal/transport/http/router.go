@@ -47,6 +47,9 @@ type Options struct {
 	// CaptureOriginal asks the Agent to upload truncated plaintext samples via
 	// the next published sensitive-data policy.
 	CaptureOriginal bool
+	// JudgmentAsyncAvailable reports whether the async judgment worker is
+	// configured, so the console can distinguish available from disabled.
+	JudgmentAsyncAvailable bool
 }
 
 type server struct {
@@ -73,6 +76,7 @@ type server struct {
 	installerGRPCPort          int
 	secureCookies              bool
 	captureOriginal            bool
+	judgmentAsyncAvailable     bool
 	limiter                    *loginRateLimiter
 }
 
@@ -106,6 +110,7 @@ func NewRouter(opts Options) http.Handler {
 		installerGRPCPort:          opts.InstallerGRPCPort,
 		secureCookies:              opts.TLSEnabled,
 		captureOriginal:            opts.CaptureOriginal,
+		judgmentAsyncAvailable:     opts.JudgmentAsyncAvailable,
 		limiter:                    newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 	}
 

@@ -6,9 +6,10 @@ import {
   SearchOutlined,
 } from '@ant-design/icons';
 import { Link, useModel } from '@umijs/max';
-import { Alert, Button, Tag, Typography } from 'antd';
+import { Alert, Button, Space, Tag, Typography, theme } from 'antd';
 import { useEffect, useState } from 'react';
 import type { RuntimeAlert } from '@/services/axivow/alerts';
+import { getRuntimeJudgment } from '@/services/axivow/judgments';
 import type { SessionTrace, TraceEvent } from '@/services/axivow/runtime';
 import { getSessionEvent, getSessionTrace } from '@/services/axivow/runtime';
 import {
@@ -16,6 +17,7 @@ import {
   matchedViaLabel,
   resolveExecutionEvidence,
 } from './execution-evidence';
+import { JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
   conclusionMeta,
@@ -36,15 +38,25 @@ export default function AlertOverview({
   alert,
   title,
   endpoint,
+  canReadJudgment,
+  canRunJudgment,
+  onOpenJudgment,
+  onRunJudgment,
   onInvestigate,
   onTriage,
 }: {
   alert: RuntimeAlert;
   title: string;
   endpoint: string;
+  /** 缺少 runtime:judgment_read 时整个摘要块不渲染。 */
+  canReadJudgment: boolean;
+  canRunJudgment: boolean;
+  onOpenJudgment: () => void;
+  onRunJudgment: () => void;
   onInvestigate: () => void;
   onTriage: () => void;
 }) {
+  const { token } = theme.useToken();
   const { initialState } = useModel('@@initialState');
   const canReadSensitive =
     initialState?.currentUser?.permissions?.includes(
@@ -59,6 +71,34 @@ export default function AlertOverview({
   const [loading, setLoading] = useState(Boolean(sessionId));
   const [failed, setFailed] = useState(0);
   const [retry, setRetry] = useState(0);
+  const [judgmentRationale, setJudgmentRationale] = useState('');
+  const [judgmentRationaleLoading, setJudgmentRationaleLoading] =
+    useState(false);
+  const [judgmentRationaleFailed, setJudgmentRationaleFailed] = useState(false);
+  const judgmentId = alert.judgment?.judgment_id;
+  // 列表摘要按契约不含 rationale；详情抽屉只对当前告警补一次完整研判请求，
+  // 不构成列表 N+1。
+  useEffect(() => {
+    let cancelled = false;
+    setJudgmentRationale('');
+    setJudgmentRationaleFailed(false);
+    setJudgmentRationaleLoading(false);
+    if (!canReadJudgment || !judgmentId) return;
+    setJudgmentRationaleLoading(true);
+    getRuntimeJudgment(judgmentId)
+      .then((value) => {
+        if (!cancelled) setJudgmentRationale(value.rationale?.trim() ?? '');
+      })
+      .catch(() => {
+        if (!cancelled) setJudgmentRationaleFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setJudgmentRationaleLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canReadJudgment, judgmentId]);
   // Aggregated alerts may contain many references. Bound preview requests;
   // the investigation view remains the entry to the complete session window.
   const ids = [...new Set(alert.evidence_event_ids ?? [])].slice(0, 6);
@@ -177,9 +217,85 @@ export default function AlertOverview({
 
   return (
     <div className="alert-case">
+      {canReadJudgment ? (
+        <section
+          className="alert-case__judgment"
+          style={{
+            border: `1px solid ${token.colorBorderSecondary}`,
+            borderRadius: token.borderRadiusLG,
+            background: token.colorFillQuaternary,
+            padding: 16,
+            marginBottom: 16,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div className="alert-case__eyebrow" style={{ margin: 0 }}>
+              <SafetyCertificateOutlined /> AI 研判{' '}
+              <span>建议，不是策略决定</span>
+            </div>
+            <Space wrap>
+              <Button size="small" onClick={onOpenJudgment}>
+                查看 AI 研判详情
+              </Button>
+              {!alert.judgment && canRunJudgment ? (
+                <Button size="small" type="primary" onClick={onRunJudgment}>
+                  发起 AI 研判
+                </Button>
+              ) : null}
+            </Space>
+          </div>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 12,
+              flexWrap: 'wrap',
+              marginTop: 8,
+            }}
+          >
+            <JudgmentTag judgment={alert.judgment} />
+            <Typography.Text type="secondary">
+              研判时间：
+              {alert.judgment
+                ? formatAlertTime(alert.judgment.created_at)
+                : '尚未研判'}
+            </Typography.Text>
+          </div>
+          {judgmentRationale ? (
+            <p style={{ margin: '8px 0 0' }}>{judgmentRationale}</p>
+          ) : (
+            <p style={{ margin: '8px 0 0' }}>
+              {!alert.judgment
+                ? '该告警尚未生成 AI 研判；未研判不代表没有风险。'
+                : judgmentRationaleLoading
+                  ? '正在读取理由摘要…'
+                  : judgmentRationaleFailed
+                    ? '理由摘要读取失败；请查看 AI 研判详情。'
+                    : '未提供理由摘要；请查看 AI 研判详情。'}
+            </p>
+          )}
+          {alert.judgment?.stale ? (
+            <Alert
+              type="warning"
+              showIcon
+              title="研判早于最近一次命中"
+              description="该结论可能已过期，请结合最近证据复核或重新研判。"
+              style={{ marginTop: 8 }}
+            />
+          ) : null}
+        </section>
+      ) : null}
       <div className="alert-case__lead">
         <div className="alert-case__eyebrow">
-          <SafetyCertificateOutlined /> 事件研判{' '}
+          <SafetyCertificateOutlined /> 告警概览{' '}
           <span>{formatAlertTime(alert.last_seen)}</span>
         </div>
         <h2>

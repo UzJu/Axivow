@@ -129,6 +129,9 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		LoginLockDuration:  cfg.Auth.LoginLockDuration.D(),
 		TLSEnabled:         cfg.Session.CookiesSecure,
 		CaptureOriginal:    cfg.DLP.CaptureOriginal,
+		// 异步研判是否真的启用以服务端配置为准，控制台据此展示 per-rule
+		// async_status，不能仅凭已落库统计推断。
+		JudgmentAsyncAvailable: cfg.RuntimeJudgment.Enabled,
 	})
 
 	// Single HTTP listener: management API, agent enrollment and Skill upload

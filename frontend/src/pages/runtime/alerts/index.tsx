@@ -22,6 +22,7 @@ import {
   listRuntimeAlerts,
 } from '@/services/axivow/alerts';
 import AlertDetailDrawer from './detail-drawer';
+import { JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
   effectMeta,
@@ -70,6 +71,7 @@ export default function RuntimeAlertsPage() {
   const permissions = initialState?.currentUser?.permissions ?? [];
   const canTriage = permissions.includes('runtime:triage');
   const canRunJudgment = permissions.includes('runtime:judgment_run');
+  const canReadJudgment = permissions.includes('runtime:judgment_read');
   const [searchParams] = useSearchParams();
 
   const [items, setItems] = useState<RuntimeAlert[]>([]);
@@ -164,6 +166,13 @@ export default function RuntimeAlertsPage() {
     );
   };
 
+  const judgmentColumn: ProColumns<RuntimeAlert> = {
+    title: 'AI 研判',
+    key: 'judgment',
+    width: 190,
+    render: (_, record) => <JudgmentTag judgment={record.judgment} />,
+  };
+
   const columns: ProColumns<RuntimeAlert>[] = [
     {
       title: '严重度',
@@ -256,6 +265,7 @@ export default function RuntimeAlertsPage() {
         return effect.note ? <Tooltip title={effect.note}>{tag}</Tooltip> : tag;
       },
     },
+    ...(canReadJudgment ? [judgmentColumn] : []),
     {
       title: '命中次数',
       dataIndex: 'count',
@@ -375,7 +385,7 @@ export default function RuntimeAlertsPage() {
         loading={loading}
         dataSource={items}
         columns={columns}
-        scroll={{ x: 1200 }}
+        scroll={{ x: canReadJudgment ? 1390 : 1200 }}
         toolBarRender={() => [
           endpointId ? (
             <Tag
@@ -480,6 +490,7 @@ export default function RuntimeAlertsPage() {
         alert={selected}
         canTriage={canTriage}
         canRunJudgment={canRunJudgment}
+        canReadJudgment={canReadJudgment}
         ruleCatalog={ruleCatalog}
         endpointNames={endpointNames}
         onClose={() => setSelected(null)}

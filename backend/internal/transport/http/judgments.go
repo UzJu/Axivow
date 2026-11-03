@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -9,13 +10,38 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
 
+// alertJudgmentLister is an optional store capability. Keeping it out of
+// judgment.Store lets stores that only know the alert link keep compiling;
+// callers fall back to ListByAlert.
+type alertJudgmentLister interface {
+	ListForAlert(ctx context.Context, orgID, alertID, sessionID, ruleID string, limit int) ([]judgment.Judgment, error)
+}
+
 func (s *server) handleListAlertJudgments(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	if s.judgments == nil {
+	if s.judgments == nil || s.runtime == nil {
 		writeError(w, r, http.StatusServiceUnavailable, "judgment_unavailable", "研判服务未启用")
 		return
 	}
-	items, err := s.judgments.ListByAlert(r.Context(), p.User.OrganizationID, r.PathValue("alertID"), parseLimit(r))
+	// Resolve the alert first: synchronous judgments carry no alert id, so they
+	// are matched by the alert's native session id and rule id.
+	alert, err := s.runtime.GetAlert(r.Context(), p.User.OrganizationID, r.PathValue("alertID"))
+	if errors.Is(err, runtime.ErrNotFound) {
+		writeError(w, r, http.StatusNotFound, "not_found", "告警不存在")
+		return
+	}
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "读取告警失败")
+		return
+	}
+	limit := parseLimit(r)
+	var items []judgment.Judgment
+	if lister, ok := s.judgments.(alertJudgmentLister); ok {
+		items, err = lister.ListForAlert(r.Context(), p.User.OrganizationID, alert.ID,
+			alert.Scope.SessionID, alert.RuleID, limit)
+	} else {
+		items, err = s.judgments.ListByAlert(r.Context(), p.User.OrganizationID, alert.ID, limit)
+	}
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询研判结果失败")
 		return

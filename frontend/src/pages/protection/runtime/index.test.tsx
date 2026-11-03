@@ -5,6 +5,8 @@ import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 import type {
   BuiltinRule,
+  JudgmentCoverage,
+  JudgmentSyncStatus,
   ProductSupport,
   ProductSupportStatus,
   RuntimeProtectionConfig,
@@ -22,6 +24,8 @@ const state = vi.hoisted(() => ({
   loadError: null as Error | null,
   saveError: null as Error | null,
   publishError: null as Error | null,
+  judgmentSettings: null as unknown,
+  judgmentSettingsError: null as Error | null,
 }));
 
 const http = vi.hoisted(() => ({
@@ -348,6 +352,69 @@ function runtimeConfig(
   };
 }
 
+const judgmentSettingsFixture = {
+  enabled: true,
+  events: ['UserPromptSubmit', 'PreToolUse'],
+  timeout_ms: 2500,
+  min_confidence: 0.8,
+  failure_mode: 'observe',
+  risk_block_threshold: 0,
+  canary_percent: 100,
+  shadow: false,
+  updated_at: '2026-11-02T08:00:00Z',
+};
+
+function judgmentCoverage(
+  overrides: Partial<JudgmentCoverage> = {},
+): JudgmentCoverage {
+  return {
+    sync_status: 'covered',
+    async_status: 'available',
+    decision_points: ['PreToolUse'],
+    matched_events: ['PreToolUse'],
+    products: [
+      {
+        product: 'claude-code',
+        status: 'covered',
+        control_points: ['PreToolUse'],
+        matched_events: ['PreToolUse'],
+        reason: '',
+      },
+    ],
+    stats: {
+      total: 12,
+      succeeded: 9,
+      failed: 2,
+      undetermined: 1,
+      skipped: 0,
+      last_judged_at: '2026-11-02T12:30:00Z',
+    },
+    ...overrides,
+  };
+}
+
+/** 给前七条规则分别设置一种 AI 兜底状态，其余规则保持未上报。 */
+function catalogRulesWithJudgment(): BuiltinRule[] {
+  const statuses: Record<string, JudgmentSyncStatus> = {
+    'rt.command.download_exec': 'covered',
+    'rt.command.recursive_delete': 'shadow',
+    'rt.command.privilege': 'partial',
+    'rt.command.obfuscated_exec': 'uncovered',
+    'rt.command.reverse_shell': 'disabled',
+    'rt.path.sensitive_read': 'not_applicable',
+    'rt.path.outside_workspace_write': 'unknown',
+  };
+  return catalogRules().map((rule) => {
+    const status = statuses[rule.id];
+    return status
+      ? {
+          ...rule,
+          judgment_coverage: judgmentCoverage({ sync_status: status }),
+        }
+      : rule;
+  });
+}
+
 async function renderPage() {
   await render(
     <AntApp>
@@ -419,8 +486,14 @@ beforeEach(async () => {
   state.loadError = null;
   state.saveError = null;
   state.publishError = null;
+  state.judgmentSettings = judgmentSettingsFixture;
+  state.judgmentSettingsError = null;
   http.request.mockImplementation(
     async (url: string, options?: { method?: string; data?: unknown }) => {
+      if (url === '/api/v1/runtime/judgment-settings') {
+        if (state.judgmentSettingsError) throw state.judgmentSettingsError;
+        return state.judgmentSettings;
+      }
       if (url === '/api/v1/runtime-protection') {
         if (options?.method === 'PUT') {
           if (state.saveError) throw state.saveError;
@@ -501,13 +574,14 @@ describe('RuntimeProtectionPage', () => {
     await expect.element(page.getByText(/0 \/ 20/)).toBeVisible();
   });
 
-  it('lays out the workbench in six columns with compact product summaries', async () => {
+  it('lays out the workbench in seven columns with compact product summaries', async () => {
     await renderPage();
 
     for (const name of [
       '规则名称',
       '规则描述',
       '产品能力',
+      'AI 兜底',
       '模式',
       '启用',
       '操作',
@@ -536,6 +610,152 @@ describe('RuntimeProtectionPage', () => {
     const dialog = page.getByRole('dialog');
     await expect.element(dialog).toBeVisible();
     await dialog.getByRole('tab', { name: /产品能力/ }).click();
+  });
+
+  it('maps AI fallback coverage statuses and keeps missing coverage as not reported', async () => {
+    state.runtimeConfig = runtimeConfig({
+      builtin_rules: catalogRulesWithJudgment(),
+    });
+    await renderPage();
+
+    for (const label of [
+      '已覆盖',
+      '已覆盖 · 影子',
+      '部分覆盖',
+      '未覆盖',
+      '未启用',
+      '不适用',
+    ]) {
+      await expect
+        .element(page.getByText(label, { exact: true }).first())
+        .toBeVisible();
+    }
+    // 未知状态与缺失字段都必须显示“未上报”，不能推断为“未覆盖”。
+    await expect
+      .element(page.getByText('未上报', { exact: true }).first())
+      .toBeVisible();
+    await expect
+      .element(page.getByText('未覆盖', { exact: true }))
+      .toHaveTextContent('未覆盖');
+  });
+
+  it('shows AI coverage, product table and statistics in the rule drawer', async () => {
+    const rules = catalogRules().map((rule) =>
+      rule.id === 'rt.command.download_exec'
+        ? { ...rule, judgment_coverage: judgmentCoverage() }
+        : rule,
+    );
+    state.runtimeConfig = runtimeConfig({ builtin_rules: rules });
+    await renderPage();
+
+    await page
+      .getByRole('button', {
+        name: '查看内置规则 rt.command.download_exec 详情',
+      })
+      .click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('tab', { name: 'AI 研判', exact: true }).click();
+
+    await expect
+      .element(dialog.getByText('已覆盖', { exact: true }).first())
+      .toBeVisible();
+    await expect.element(dialog.getByText('逐产品覆盖')).toBeVisible();
+    await expect.element(dialog.getByText('总次数')).toBeVisible();
+    await expect.element(dialog.getByText('不可判定')).toBeVisible();
+    await expect
+      .element(dialog.getByText('AI 建议，不是策略决定'))
+      .toBeVisible();
+    await expect
+      .element(dialog.getByText(/覆盖只表示 AI 可能在该控制点提供建议/))
+      .toBeVisible();
+  });
+
+  it('shows not reported instead of uncovered when judgment coverage is missing', async () => {
+    await renderPage();
+
+    await page
+      .getByRole('button', {
+        name: '查看内置规则 rt.command.download_exec 详情',
+      })
+      .click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('tab', { name: 'AI 研判', exact: true }).click();
+
+    await expect
+      .element(dialog.getByText('服务端未上报 AI 兜底覆盖'))
+      .toBeVisible();
+    await expect
+      .element(dialog.getByText('未覆盖', { exact: true }))
+      .not.toBeInTheDocument();
+  });
+
+  it('shows the async judgment status bar as enabled', async () => {
+    state.runtimeConfig = runtimeConfig({
+      judgment: {
+        sync_enabled: true,
+        shadow: false,
+        events: ['PreToolUse'],
+        async_status: 'available',
+      },
+    });
+    await renderPage();
+
+    await expect
+      .element(page.getByText('命中后 AI 研判：已启用（异步、仅建议、不阻断）'))
+      .toBeVisible();
+  });
+
+  it('shows the async judgment status bar as disabled by server config', async () => {
+    state.runtimeConfig = runtimeConfig({
+      judgment: {
+        sync_enabled: false,
+        shadow: false,
+        events: [],
+        async_status: 'disabled',
+      },
+    });
+    await renderPage();
+
+    await expect
+      .element(page.getByText('命中后 AI 研判：未启用（服务端配置）'))
+      .toBeVisible();
+  });
+
+  it('shows the async judgment status bar as not reported when missing', async () => {
+    await renderPage();
+
+    await expect
+      .element(page.getByText('命中后 AI 研判：状态未上报'))
+      .toBeVisible();
+  });
+
+  it('disables judgment settings save when the settings load fails', async () => {
+    state.judgmentSettingsError = new Error('runtime:judgment_read 权限不足');
+    await renderPage();
+
+    await expect
+      .element(page.getByText('读取 AI 研判同步配置失败'))
+      .toBeVisible();
+    await expect
+      .element(page.getByText(/runtime:judgment_read 权限不足/))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole('button', { name: /^保\s*存$/ }))
+      .toBeDisabled();
+    // 读取失败时不能把默认值当作真实配置提交。
+    expect(
+      http.request.mock.calls.filter(
+        ([url, options]) =>
+          url === '/api/v1/runtime/judgment-settings' &&
+          options?.method === 'PUT',
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('shows the judgment settings last saved time', async () => {
+    await renderPage();
+
+    await expect.element(page.getByText(/最近保存：/)).toBeVisible();
   });
 
   it('summarizes capability counts and opens product evidence on demand', async () => {

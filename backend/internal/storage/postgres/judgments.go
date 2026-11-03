@@ -223,6 +223,36 @@ LIMIT $3`, orgID, alertID, limit)
 	return out, rows.Err()
 }
 
+// ListForAlert returns judgments for one alert page: direct alert-linked
+// results plus synchronous judgments that carry no alert id but match the
+// alert's native session id and rule id. An empty ruleID matches any rule in
+// that session, mirroring alerts without a rule.
+func (s *Store) ListForAlert(ctx context.Context, orgID, alertID, sessionID, ruleID string, limit int) ([]judgment.Judgment, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := s.pool.Query(ctx, judgmentSelect+`
+WHERE organization_id = $1
+  AND (alert_id = $2
+       OR ($3 <> '' AND alert_id IS NULL AND session_id = $3
+           AND ($4 = '' OR COALESCE(rule_id, '') = $4)))
+ORDER BY created_at DESC
+LIMIT $5`, orgID, alertID, sessionID, ruleID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]judgment.Judgment, 0)
+	for rows.Next() {
+		item, err := scanJudgment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) Get(ctx context.Context, orgID, id string) (judgment.Judgment, error) {
 	item, err := scanJudgment(s.pool.QueryRow(ctx, judgmentSelect+`
 WHERE organization_id = $1 AND id = $2`, orgID, id))

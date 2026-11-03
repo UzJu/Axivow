@@ -156,14 +156,31 @@ func TestRunnerEvaluateUsesValidatedEvidence(t *testing.T) {
 	}
 }
 
-func TestRunnerEvaluateModelFailureIsUndetermined(t *testing.T) {
+func TestRunnerEvaluateModelFailureIsFailed(t *testing.T) {
 	events := []runtime.StoredEvent{testEvent("e2", "PreToolUse", map[string]any{"tool_name": "Bash"})}
 	runner := &Runner{
 		Models: func() (Model, error) { return fakeModel{err: modelprovider.ErrUnavailable}, nil },
 		Config: Config{ProfileID: "test", DataPolicy: DataPolicyMetadataOnly, MaxEvents: 10, MaxInputTokens: 8000},
 	}
 	item := runner.Evaluate(context.Background(), testAlert(), events, "e2", TriggerPolicyDecision, "p-1", false)
-	if item.Verdict != VerdictUndetermined || item.ErrorCode != "model_unavailable" {
-		t.Fatalf("unexpected judgment: %+v", item)
+	if item.Status != StatusFailed || item.Verdict != VerdictUndetermined || item.ErrorCode != "model_unavailable" {
+		t.Fatalf("模型执行失败应持久化为 failed: %+v", item)
+	}
+}
+
+func TestRunnerEvaluateModelUndeterminedStaysUndetermined(t *testing.T) {
+	events := []runtime.StoredEvent{testEvent("e2", "PreToolUse", map[string]any{"tool_name": "Bash"})}
+	runner := &Runner{
+		Models: func() (Model, error) {
+			return fakeModel{text: `{"verdict":"undetermined","risk_score":10,"confidence":0.3,"categories":[],"evidence":[],"rationale":"证据不足","recommended_action":"review","missing_context":["用户意图"]}`}, nil
+		},
+		Config: Config{ProfileID: "test", DataPolicy: DataPolicyMetadataOnly, MaxEvents: 10, MaxInputTokens: 8000},
+	}
+	item := runner.Evaluate(context.Background(), testAlert(), events, "e2", TriggerPolicyDecision, "p-1", false)
+	if item.Status != StatusUndetermined || item.Verdict != VerdictUndetermined {
+		t.Fatalf("模型成功但不可判定应保持 undetermined: %+v", item)
+	}
+	if item.ErrorCode != "" {
+		t.Fatalf("不可判定不是执行错误，error_code 应为空: %+v", item)
 	}
 }

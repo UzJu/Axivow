@@ -1,4 +1,5 @@
 import { request } from '@umijs/max';
+import type { AlertJudgmentSummary } from './alerts';
 import { mutationHeaders } from './mutations';
 
 export type RuntimeJudgmentVerdict =
@@ -56,6 +57,57 @@ export type RuntimeJudgmentFeedback = {
   verdict: 'confirmed' | 'false_positive' | 'needs_review' | 'inconclusive';
   note?: string;
 };
+
+/** 触发方式中文表达；未知值原样保留，不推断。 */
+export const judgmentTriggerLabels: Record<string, string> = {
+  policy_decision: '策略命中',
+  user_prompt: '用户输入',
+  sampling: '抽样',
+  interval: '周期',
+  session_end: '会话结束',
+  session_timeout: '会话超时',
+};
+
+export function judgmentTriggerKindLabel(kind?: string): string {
+  if (!kind) return '未上报';
+  return judgmentTriggerLabels[kind] ?? kind;
+}
+
+/**
+ * 同会话同步研判由 Agent gRPC 的 JudgeRuntimeEvent 直接产生，没有告警 ID
+ * （SaveDirect 不写 alert_id）；异步告警研判一定挂在告警上。列表按
+ * created_at 倒序混排，因此用 alert_id 区分来源。
+ */
+export function isSynchronousJudgment(
+  judgment: Pick<RuntimeJudgment, 'alert_id'>,
+): boolean {
+  return !judgment.alert_id;
+}
+
+export function judgmentOriginLabel(
+  judgment: Pick<RuntimeJudgment, 'alert_id'>,
+): '同步兜底' | '告警研判' {
+  return isSynchronousJudgment(judgment) ? '同步兜底' : '告警研判';
+}
+
+/** 把完整研判结果裁剪为列表/摘要使用的形状。 */
+export function judgmentToSummary(
+  judgment: RuntimeJudgment,
+): AlertJudgmentSummary {
+  return {
+    judgment_id: judgment.judgment_id,
+    status: judgment.status,
+    verdict: judgment.verdict,
+    risk_score: judgment.risk_score,
+    confidence: judgment.confidence,
+    recommended_action: judgment.recommended_action,
+    trigger_kind: judgment.trigger_kind,
+    error_code: judgment.error_code,
+    shadow: judgment.shadow,
+    created_at: judgment.created_at,
+    stale: false,
+  };
+}
 
 export async function listAlertJudgments(
   alertId: string,

@@ -44,8 +44,9 @@ type Runner struct {
 }
 
 // ProcessOne claims at most one job. It returns false when the queue is empty.
-// Model failures are persisted as an undetermined judgment (never as benign)
-// and do not abort the worker loop.
+// Execution failures are persisted as a failed judgment (never as benign) and
+// do not abort the worker loop. Status=undetermined stays reserved for a model
+// that ran successfully but could not reach a conclusion.
 func (r *Runner) ProcessOne(ctx context.Context) (bool, error) {
 	job, err := r.Store.ClaimJob(ctx)
 	if errors.Is(err, ErrNoJob) {
@@ -217,7 +218,11 @@ func (r *Runner) saveFailure(ctx context.Context, job Job, judgment Judgment, co
 }
 
 func failJudgment(judgment Judgment, code string) Judgment {
-	judgment.Status = StatusUndetermined
+	// Failed marks an execution error (model unavailable, invalid output, ...).
+	// The verdict remains undetermined because the model never produced a
+	// usable conclusion; this keeps "failed" distinct from a model-reported
+	// undetermined verdict.
+	judgment.Status = StatusFailed
 	judgment.Verdict = VerdictUndetermined
 	judgment.ErrorCode = code
 	judgment.Rationale = "研判未能完成：" + code

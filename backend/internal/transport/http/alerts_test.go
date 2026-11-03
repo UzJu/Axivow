@@ -12,24 +12,39 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
+
+type alertJudgmentJSON struct {
+	JudgmentID        string  `json:"judgment_id"`
+	Status            string  `json:"status"`
+	Verdict           string  `json:"verdict"`
+	RiskScore         int     `json:"risk_score"`
+	Confidence        float64 `json:"confidence"`
+	RecommendedAction string  `json:"recommended_action"`
+	TriggerKind       string  `json:"trigger_kind"`
+	ErrorCode         string  `json:"error_code"`
+	Shadow            bool    `json:"shadow"`
+	Stale             bool    `json:"stale"`
+}
 
 type alertListResponse struct {
 	Items []struct {
-		AlertID        string   `json:"alert_id"`
-		RuleID         string   `json:"rule_id"`
-		Severity       string   `json:"severity"`
-		RuleSeverity   string   `json:"rule_severity"`
-		Category       string   `json:"category"`
-		ControlPoint   string   `json:"control_point"`
-		DecisionAction string   `json:"decision_action"`
-		RuleMode       string   `json:"rule_mode"`
-		Reason         string   `json:"reason"`
-		Evidence       []string `json:"evidence"`
-		Status         string   `json:"status"`
-		Count          int64    `json:"count"`
-		EvidenceIDs    []string `json:"evidence_event_ids"`
-		EffectStatus   string   `json:"effect_status"`
+		AlertID        string             `json:"alert_id"`
+		RuleID         string             `json:"rule_id"`
+		Severity       string             `json:"severity"`
+		RuleSeverity   string             `json:"rule_severity"`
+		Category       string             `json:"category"`
+		ControlPoint   string             `json:"control_point"`
+		DecisionAction string             `json:"decision_action"`
+		RuleMode       string             `json:"rule_mode"`
+		Reason         string             `json:"reason"`
+		Evidence       []string           `json:"evidence"`
+		Status         string             `json:"status"`
+		Count          int64              `json:"count"`
+		EvidenceIDs    []string           `json:"evidence_event_ids"`
+		EffectStatus   string             `json:"effect_status"`
+		Judgment       *alertJudgmentJSON `json:"judgment"`
 		Scope          struct {
 			SessionID        string `json:"session_id"`
 			RuntimeSessionID string `json:"runtime_session_id"`
@@ -253,5 +268,108 @@ func TestRuntimeAlertsHTTPListAndTriage(t *testing.T) {
 	// 未带 CSRF 的管理操作被拒绝。
 	if rec := do(http.MethodPost, triagePath, `{"status":"resolved"}`, adminCookie, ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("缺少 CSRF status=%d，期望 403", rec.Code)
+	}
+}
+
+// TestAlertJudgmentVisibilityRequiresJudgmentPermission verifies that a caller
+// with runtime:read but without runtime:judgment_read sees alerts but never the
+// AI conclusion, on both the list and the triage response.
+func TestAlertJudgmentVisibilityRequiresJudgmentPermission(t *testing.T) {
+	handler, store, _ := newTestServer(t)
+	ctx := context.Background()
+	orgID, endpointID := seedAlertTestData(t, store)
+	if n, err := store.IngestEvents(ctx, orgID, makeAlertEvents(t, endpointID)); err != nil || n != 3 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
+	if err != nil {
+		t.Fatalf("ListAlerts: %v", err)
+	}
+	var alert runtime.Alert
+	for _, item := range page.Items {
+		if item.RuleID == "rule-1" {
+			alert = item
+		}
+	}
+	if alert.ID == "" {
+		t.Fatalf("未找到 rule-1 告警: %+v", page.Items)
+	}
+	createdAt := alert.LastSeen.Add(time.Minute)
+	saved, err := store.SaveDirect(ctx, judgment.Judgment{
+		OrganizationID: orgID, AlertID: alert.ID, EventID: "judgment-visibility",
+		SessionID: alert.Scope.RuntimeSessionID, RuleID: alert.RuleID,
+		Status: judgment.StatusFailed, Verdict: judgment.VerdictUndetermined,
+		RecommendedAction: "review", ErrorCode: "model_unavailable",
+		TriggerKind: judgment.TriggerPolicyDecision, PromptVersion: judgment.PromptVersion,
+		ModelProfile: "test", CreatedAt: createdAt, UpdatedAt: createdAt,
+	})
+	if err != nil {
+		t.Fatalf("SaveDirect: %v", err)
+	}
+
+	adminCookie, _ := loginForTest(t, handler, "admin", "123456")
+	viewerCookie, _ := loginForTest(t, handler, "viewer", "123456")
+
+	getAlerts := func(cookie *http.Cookie) alertListResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/runtime/alerts", nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET alerts status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var body alertListResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("解析告警列表: %v", err)
+		}
+		return body
+	}
+
+	adminPage := getAlerts(adminCookie)
+	var adminAlert *alertJudgmentJSON
+	for _, item := range adminPage.Items {
+		if item.RuleID == "rule-1" {
+			adminAlert = item.Judgment
+		}
+	}
+	if adminAlert == nil {
+		t.Fatal("platform_admin 应看到告警的最新研判摘要")
+	}
+	if adminAlert.JudgmentID != saved.ID || adminAlert.Status != string(judgment.StatusFailed) ||
+		adminAlert.Verdict != string(judgment.VerdictUndetermined) || adminAlert.ErrorCode != "model_unavailable" ||
+		adminAlert.RecommendedAction != "review" || adminAlert.TriggerKind != string(judgment.TriggerPolicyDecision) ||
+		adminAlert.Stale {
+		t.Fatalf("研判摘要字段错误: %+v", adminAlert)
+	}
+
+	viewerPage := getAlerts(viewerCookie)
+	for _, item := range viewerPage.Items {
+		if item.Judgment != nil {
+			t.Fatalf("viewer 不应看到研判结论: %+v", item.Judgment)
+		}
+	}
+
+	// A viewer principal without runtime:judgment_read must also get a triage
+	// response without the judgment summary.
+	srv := &server{runtime: store}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/runtime/alerts/"+alert.ID+"/triage",
+		strings.NewReader(`{"status":"triaged"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.SetPathValue("alertID", alert.ID)
+	req = req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{
+		ID: "viewer-principal", OrganizationID: orgID, Role: identity.RoleViewer,
+	}}))
+	rec := httptest.NewRecorder()
+	srv.handleTriageAlert(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("分诊 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var triaged map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &triaged); err != nil {
+		t.Fatalf("解析分诊响应: %v", err)
+	}
+	if raw, ok := triaged["judgment"]; ok && string(raw) != "null" {
+		t.Fatalf("无权限的分诊响应不应带研判摘要: %s", raw)
 	}
 }
