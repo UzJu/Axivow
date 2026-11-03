@@ -115,6 +115,9 @@ type DLPConfig struct {
 type GatewayControl struct {
 	TokenFile string `yaml:"token_file"`
 	TokenPath string `yaml:"-"`
+	// KEKFile enables envelope encryption for provider credentials.
+	KEKFile string `yaml:"kek_file"`
+	KEKPath string `yaml:"-"`
 }
 
 // PolicySigning points at the ed25519 key used to sign policy snapshots.
@@ -316,6 +319,13 @@ func Load(path string) (Config, error) {
 			tokenPath = filepath.Join(filepath.Dir(path), tokenPath)
 		}
 		cfg.Gateway.TokenPath = filepath.Clean(tokenPath)
+	}
+	if cfg.Gateway.KEKFile != "" {
+		kekPath := cfg.Gateway.KEKFile
+		if !filepath.IsAbs(kekPath) {
+			kekPath = filepath.Join(filepath.Dir(path), kekPath)
+		}
+		cfg.Gateway.KEKPath = filepath.Clean(kekPath)
 	}
 	if cfg.AgentReleases.Dir != "" {
 		relDir := cfg.AgentReleases.Dir

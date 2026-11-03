@@ -31,6 +31,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/admin"
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/persist"
+	"github.com/UzJu/Axivow/backend/internal/gateway/upstream"
 	httptransport "github.com/UzJu/Axivow/backend/internal/transport/http"
 )
 
@@ -126,6 +127,16 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	gwStore.SetPG(gwPG)
 	gwStore.SetTraces(persist.NewTraces(store.Pool()))
 	gwStore.SetEventWriter(persist.NewEvents(store.Pool()))
+	gwStore.SetCredentialStore(gwPG)
+	if cfg.Gateway.KEKPath != "" {
+		kek, err := upstream.LoadKEK(cfg.Gateway.KEKPath)
+		if err != nil {
+			return fmt.Errorf("读取 gateway.kek_file: %w", err)
+		}
+		gwStore.SetKEK(kek)
+	} else {
+		logger.Warn("gateway.kek_file 未配置，Provider 凭证功能不可用")
+	}
 	if org, err := store.GetOrganization(ctx); err == nil {
 		gwStore.SetOrganizationID(org.ID)
 	} else {

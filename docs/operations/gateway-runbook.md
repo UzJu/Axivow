@@ -47,6 +47,19 @@ openssl pkey -in configs/secrets/policy-signing-key.pem -pubout -out /etc/axivow
 4. `secrets.keyHMACFile` 必须指向与 Backend `policy_signing.key_file` 内容相同的文件（同一份密钥材料用于虚拟 Key 的 HMAC 校验）；不一致会导致所有虚拟 Key 校验失败。
 5. 在控制台发布策略后，网关在 `pollInterval` 内拉取 `/api/v1/gateway/bundles`；响应带 `ETag` 与 `X-Axivow-Signature`，网关校验签名后才应用。
 
+## Provider 凭证
+
+- Backend `gateway.kek_file` 指向 32 字节 KEK Secret（0600）；网关不持有 KEK。
+- 控制台或 API 写入凭证（会话 + `gateway:write`）：
+
+```bash
+curl -X PUT https://backend/api/v1/gateway/credentials/openai \
+  -H "X-CSRF-Token: <token>" --cookie "<session>" \
+  -d '{"credential":"sk-..."}'
+```
+
+- Bundle 中 Provider 配 `credentialRef: openai` 与 `authHeader`（默认 `Authorization`，可设 `x-api-key`）。网关按 provider 拉取并注入，同时剥离客户端自带的 `Authorization`/`x-api-key`/`api-key`；凭证拉取失败按 502 失败关闭，不回落使用客户端密钥。
+
 ## PostgreSQL 分区与保留期
 
 - 网关默认只在进程内存保留 trace 与 DLP 发现；要让控制台「可观测」「敏感数据事件」看到 Gateway 数据，配置 `trace.storage`：

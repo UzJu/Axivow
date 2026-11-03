@@ -1,13 +1,18 @@
 package admin
 
 import (
+	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/UzJu/Axivow/backend/internal/dlp"
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
@@ -127,4 +132,58 @@ func TestBundlesEndpointAuthAndETag(t *testing.T) {
 		t.Fatalf("want 304, got %d", rec2.Code)
 	}
 	_ = rev
+}
+
+type fakeCredStore struct {
+	sealed map[string][]byte
+}
+
+func (f *fakeCredStore) SaveCredential(_ context.Context, id string, sealed []byte) error {
+	if f.sealed == nil {
+		f.sealed = map[string][]byte{}
+	}
+	f.sealed[id] = sealed
+	return nil
+}
+
+func (f *fakeCredStore) GetCredential(_ context.Context, id string) ([]byte, error) {
+	sealed, ok := f.sealed[id]
+	if !ok {
+		return nil, pgx.ErrNoRows
+	}
+	return sealed, nil
+}
+
+func TestCredentialEndpoints(t *testing.T) {
+	s := New([]byte("server-secret"))
+	s.SetControlToken([]byte("ctl"))
+	s.SetCredentialStore(&fakeCredStore{})
+	s.SetKEK(bytes.Repeat([]byte{1}, 32))
+	h := s.Handler(edSigner{})
+
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/gateway/credentials/openai",
+		strings.NewReader(`{"credential":"sk-upstream"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("put code = %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/gateway/internal/credentials/openai", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("want 401 without bearer, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/gateway/internal/credentials/openai", nil)
+	req.Header.Set("Authorization", "Bearer ctl")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "sk-upstream") {
+		t.Fatalf("internal fetch = %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), string(bytes.Repeat([]byte{1}, 32))) {
+		t.Fatal("response leaked key material")
+	}
 }

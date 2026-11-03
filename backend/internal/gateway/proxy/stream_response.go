@@ -16,6 +16,10 @@ type Options struct {
 	// SSEWrap wraps a text/event-stream body for the matched route. Return
 	// nil to pass through.
 	SSEWrap func(ctx context.Context, route routing.Route, r io.Reader) io.ReadCloser
+	// Credential resolves the upstream credential for a provider. An empty
+	// header/value means no injection. An error fails the request closed
+	// instead of falling back to the client's own provider key.
+	Credential func(ctx context.Context, providerID string) (header, value string, err error)
 	// Strict buffers and rewrites the whole response for strict routes.
 	Strict    func([]byte) ([]byte, error)
 	StrictMax int64

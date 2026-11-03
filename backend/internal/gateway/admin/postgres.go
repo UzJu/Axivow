@@ -181,3 +181,19 @@ func (p *PG) LoadConfig(ctx context.Context) ([]routing.Route, []policy.Provider
 	}
 	return routes, providers, nil
 }
+
+func (p *PG) SaveCredential(ctx context.Context, providerID string, sealed []byte) error {
+	_, err := p.pool.Exec(ctx, `
+INSERT INTO gateway_provider_credentials (provider_id, sealed, updated_at)
+VALUES ($1, $2, now())
+ON CONFLICT (provider_id) DO UPDATE SET sealed = EXCLUDED.sealed, updated_at = now()`,
+		providerID, sealed)
+	return err
+}
+
+func (p *PG) GetCredential(ctx context.Context, providerID string) ([]byte, error) {
+	var sealed []byte
+	err := p.pool.QueryRow(ctx,
+		`SELECT sealed FROM gateway_provider_credentials WHERE provider_id = $1`, providerID).Scan(&sealed)
+	return sealed, err
+}

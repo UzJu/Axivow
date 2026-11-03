@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -83,6 +85,50 @@ func TestUpstreamTimeout504(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://gw.local/v1/chat", nil))
 	if rec.Code != 504 && rec.Code != 502 {
+		t.Fatalf("code = %d", rec.Code)
+	}
+}
+
+func TestCredentialInjectionReplacesClientKey(t *testing.T) {
+	var gotAuth, gotKey string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotKey = r.Header.Get("x-api-key")
+		w.WriteHeader(200)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	rt, _ := routing.New([]routing.Route{{Hosts: []string{"gw.local"}, Paths: []string{"/v1"}, Provider: "p"}})
+	opts := Options{Credential: func(_ context.Context, providerID string) (string, string, error) {
+		if providerID != "p" {
+			t.Fatalf("provider = %s", providerID)
+		}
+		return "x-api-key", "provider-secret", nil
+	}}
+	h := HandlerWithOptions(rt, func(string) (*url.URL, bool) { return u, true }, NewTransport(config.Timeouts{}, config.Limits{}), opts)
+	req := httptest.NewRequest(http.MethodPost, "http://gw.local/v1/chat", nil)
+	req.Header.Set("Authorization", "Bearer client-key")
+	req.Header.Set("x-api-key", "client-key")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if gotAuth != "" || gotKey != "provider-secret" {
+		t.Fatalf("auth=%q key=%q", gotAuth, gotKey)
+	}
+}
+
+func TestCredentialFailureFailsClosed(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("upstream must not be called without a credential")
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	rt, _ := routing.New([]routing.Route{{Hosts: []string{"gw.local"}, Paths: []string{"/v1"}, Provider: "p"}})
+	opts := Options{Credential: func(context.Context, string) (string, string, error) {
+		return "", "", errors.New("vault down")
+	}}
+	h := HandlerWithOptions(rt, func(string) (*url.URL, bool) { return u, true }, NewTransport(config.Timeouts{}, config.Limits{}), opts)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://gw.local/v1/chat", nil))
+	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("code = %d", rec.Code)
 	}
 }
