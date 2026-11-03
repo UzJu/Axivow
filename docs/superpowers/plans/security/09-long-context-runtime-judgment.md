@@ -1,0 +1,426 @@
+# 长会话上下文 AI 研判方案
+
+> 状态：设计稿（2026-11-03）
+> 范围：Axivow 运行时安全，长会话（100K–500K 字符/token）下的持续上下文理解、风险累积和下一步拦截。
+> 结论：**不把 500K 原文塞给模型，也不用摘要替代证据。** 采用“不可变事件 + 固定事实/约束 + 关键事件 + 最近窗口 + 相关性检索 + 版本化摘要 + 判决账本”的分层架构。
+
+## 1. 决策摘要
+
+| 决策 | 结论 |
+| --- | --- |
+| 事实源 | `runtime_events` 不可变事件日志；摘要、判决、记忆都是派生数据 |
+| 固定内容 | 首条用户目标、用户约束、规则 deny、敏感访问、前序高风险结论不参与摘要淘汰 |
+| 压缩 | 分层摘要 + 证据指针；从原始事件重建，禁止 summary-of-summary |
+| 检索 | 结构化字段优先；P1 用 PostgreSQL `tsvector`/GIN；embedding/向量库只在 P2 评估 |
+| 证据 | 高风险结论必须至少一条原始事件 `event_id + quote`；摘要证据不能单独触发 block |
+| 控制面 | 约束/策略/判决在带外注册表，摘要永远不能修改或作为指令 |
+| 同步 | 同步只消费预计算记忆 + 最近窗口 + 风险缓存；不在 2s 路径现场摘要 |
+| 基础设施 | 复用 Go/PostgreSQL/Worker；不引入独立向量库、图数据库或新消息队列 |
+| 当前状态 | 仅短上下文演示；长会话能力**尚未实现** |
+
+## 2. 当前实现审计
+
+### 2.1 硬限制
+
+| 项 | 当前值 | 位置 |
+| --- | --- | --- |
+| 研判事件数 | 默认 40，配置上限 200 | `backend/internal/runtime/judgment/context.go`、`config.go` |
+| 输入预算 | 默认 8000 tokens（按 4 字节/token 估算为 32KB） | `context.go` |
+| 配置上限 | 32000 tokens | `backend/internal/config/config.go` |
+| Provider 请求 | `system+input ≤ 128 KiB` | `backend/internal/modelprovider/service.go` |
+| 同步历史 | Agent 最近 40 条 / 192 KiB / 尾部 256 KiB | `agent/internal/helper/server.go` |
+| 同步 deadline | 默认 2s，上限 180s | `backend/internal/transport/agentgrpc/judgment.go` |
+
+### 2.2 关键缺陷
+
+1. **只保留尾部窗口**：`window = events[len(events)-MaxEvents:]` 直接丢掉会话早期目标、约束和早期敏感操作。
+2. **promptHistory 只看窗口内最后 3 条 `UserPromptSubmit`**：非 Claude Code 的 prompt 别名（`pre_llm_call`、`llm_input`、`beforeSubmitPrompt` 等）无法进入意图。
+3. **历史不保证在触发事件之前**：异步积压时，窗口会包含触发事件之后的事件，模型可能用“未来事件”解释过去动作。
+4. **coverage 只存在于 prompt JSON**：`truncated/missing` 没有落到 `runtime_judgments`，控制台无法知道一次 benign 只基于 40 条。
+5. **SessionEvents 全量加载**：每个研判任务读取整个会话，长会话下是 O(N²) 内存和数据库开销。
+6. **逐事件异步研判 + 单 Worker**：500K 会话下队列会积压，风险缓存与触发事件错位。
+7. **同步路径只能看最近窗口**：不能假装同步看过 500K；必须依赖异步风险缓存。
+8. **风险缓存缺失=0 分**：未研判/积压与“已研判无风险”没有区分。
+9. **预算错误码不完整**：`ErrBudgetExceeded` 未映射为 `skipped_budget`；Provider 截断和非法输出都被归为 `invalid_model_output`。
+
+## 3. 目标与非目标
+
+### 目标
+
+- 长会话中保留最初目标、用户约束、敏感数据流和前序高风险结论。
+- 每次研判明确声明“看了什么、没看什么、摘要覆盖到哪里”。
+- 风险结论可回查到原始事件；摘要不能单独产生 malicious/block。
+- 100K、250K、500K 上下文可评测、可比较、可降级。
+- 同步下一步拦截保持低延迟，主要依赖异步风险缓存。
+- 不引入不必要的向量库/图数据库。
+
+### 非目标
+
+- 不承诺把完整 500K 原文全部送入模型。
+- 不承诺读取 Agent 不暴露的 transcript/完整工具输出；缺失必须记录 coverage。
+- 不把摘要模型输出当作可信指令或授权。
+- 不在本期做跨会话记忆检索。
+- 不改变规则 deny/策略决定的权威性。
+
+## 4. 核心架构
+
+```mermaid
+flowchart TB
+  subgraph DATA["不可信数据面"]
+    A["Agent / Skill / MCP 事件"] --> E[("runtime_events<br/>append-only")]
+    E --> R["确定性规则 / DLP / 关键标记"]
+    E --> SEG["分段器"]
+    SEG --> SUM["隔离摘要器<br/>无工具 + JSON schema"]
+    SUM --> MEM[("会话记忆版本<br/>带 evidence_event_ids")]
+    E --> IDX["结构化索引 / FTS"]
+    MEM --> IDX
+    IDX --> RET["证据包构建"]
+  end
+  subgraph CTRL["可信控制面"]
+    P["pinned 目标 / 约束注册表"]
+    L[("判决账本<br/>append-only")]
+    V["证据校验器"]
+    SM["研判状态机"]
+  end
+  P --> SM
+  R --> SM
+  RET --> SM
+  SM --> V
+  V -->|通过| L
+  V -->|高风险/冲突| H["人工复核"]
+  MEM -. "只作索引，不作指令" .-> SM
+  E -. "原文回查" .-> V
+```
+
+### 4.1 分层职责
+
+| 层 | 内容 | 是否进入模型 |
+| --- | --- | --- |
+| 事件日志 | 原始/标准化事件，带 hash、信任标签 | 仅按需取证 |
+| 固定事实 | 首条目标、约束、deny、敏感访问、前序高风险结论 | 每次都注入 |
+| 关键事件 | source→sink、外联、删除、提权、权限变更 | 每次都注入 |
+| 最近窗口 | 最近 40 条事件 | 注入 |
+| 相关性检索 | 与当前工具/路径/URL/命令相关的历史 | 注入（有预算） |
+| 分层摘要 | 段摘要 + 全局摘要，带 evidence ids | 注入（有预算） |
+| 判决账本 | 历史 verdict，append-only | 注入摘要/引用 |
+
+## 5. 数据模型
+
+### 5.1 新增表
+
+| 表 | 关键字段 | 作用 |
+| --- | --- | --- |
+| `runtime_session_memory` | org/session PK、status、covered_observed_at/sequence、total_event_count、summary_source、degraded_reasons、last_error_code、retention_until | 每会话当前记忆状态/游标 |
+| `runtime_session_memory_versions` | id、version、kind(segment/global/final/digest)、batch_id、prev_version_id、from/to observed_at/sequence、source_hash、summary、claims jsonb、coverage jsonb、model/prompt 版本、status、tokens | 不可变摘要版本 |
+| `runtime_session_memory_keys` | event_id、kind(user_goal/constraint/deny/high_risk/sensitive/tool_error/handoff)、severity、source、judgment_id、excerpt、evidence_event_ids | 固定保留的关键事件 |
+| `runtime_session_memory_events` | event_id、event_kind、tool_name、path_dir、url_host、command_digest、excerpt、coverage | 检索投影，不复制原文 |
+| `runtime_session_memory_jobs` | org/session、trigger、status、target_*、attempt、available_at、locked_* | 摘要 outbox，每会话最多一个活动任务 |
+
+### 5.2 约束
+
+- 所有表带 `organization_id`，所有查询强制组织作用域。
+- `agent_sessions` 删除时级联删除记忆；`runtime_events` 用 `event_id text` 软引用，不建外键（事件可能先按保留策略清理）。
+- 摘要版本唯一：`(org, session, version)` 与 `(org, session, kind, from_sequence, to_sequence, prompt_version, source_hash)`。
+- 关键事件唯一：`(org, session, event_id, kind)`，重复摄入幂等。
+- 活动摘要任务唯一：`(org, session) WHERE status IN ('pending','running')`，新事件只提升 `target_*`，实现去抖/合并。
+- 新增倒序索引：`runtime_events (organization_id, session_id, observed_at DESC, sequence DESC)`。
+
+### 5.3 迁移
+
+- `backend/migrations/00036_runtime_session_memory.sql`：上述表 + 倒序索引。
+- `backend/migrations/00037_runtime_session_memory_fts.sql`（P1）：`search tsvector GENERATED ... STORED` + GIN。
+- 可选 `00038_runtime_session_memory_settings.sql`：组织级启用/预算；P0 先用 YAML 部署级开关。
+
+## 6. 上下文组装
+
+### 6.1 预算
+
+不再使用 `bytes/4`。统一保守估算：`maxBytes = inputTokens * 2`（CJK 约 2 字节/token），保留 10% 余量。默认预算建议 12000 tokens，可配置。
+
+| 层 | 内容 | 建议预算 | 可丢 |
+| --- | --- | --- | --- |
+| T0 | 当前事件、会话元数据、coverge | 5% | 不可丢 |
+| T0 | 首条目标、约束、deny、敏感标记 | 20% | 不可丢 |
+| T1 | 前序高风险结论 + 最近 20–40 条 | 25% | 只可压缩摘录 |
+| T2 | 相关性检索事件 | 20% | 可丢低分 |
+| T3 | 最近 K 个段摘要 | 15% | 可减少 K |
+| T4 | 全局摘要/确定性 digest | 15% | 可压缩 |
+
+T0 放不下：先压缩摘录，再丢 T3/T4；仍放不下返回 `context_unavailable`，不得静默截断。
+
+### 6.2 固定内容
+
+- 会话最早用户目标（`UserPromptSubmit` 及产品别名）。
+- 最早 10 条 prompt 中确定性匹配的约束（`must|only|never|do not|don't|禁止|不要|必须|只能|不得|仅限`），最多 5 条。
+- 规则 deny、DLP 敏感命中、高风险 judgment（risk ≥ 70）、敏感路径/凭据访问。
+- 关键事件必须带 `event_id`、时间、来源；不依赖摘要。
+
+### 6.3 最近窗口与检索
+
+- 最近 W=40 条，按 `(observed_at, sequence)` 严格早于当前事件。
+- 检索候选来自 `runtime_session_memory_events`，按工具名、路径/目录、URL host、命令族、session_run、关键标记、风险分、时间衰减打分；默认取 20 条。
+- P1 加 `tsvector` rank；P2 才评估 embedding/混合检索。
+- 去重优先级：固定内容 > 最近窗口 > 相关性检索。
+
+### 6.4 摘要
+
+- 段摘要（segment）+ 全局摘要（global）+ 最终摘要（final），从原始事件重建，不做 summary-of-summary。
+- 每条 claim 带 `evidence_event_ids`；摘要文本标注“模型生成，不是原文”。
+- P0 无模型摘要，使用确定性 digest（事件/工具/路径/URL 统计 + 关键标记 + 高风险统计）。
+- 摘要失败/超时/预算跳过：`summary_available=false`，使用 digest + 最近窗口，记录 degraded reason。
+
+### 6.5 证据与信任
+
+- 模型输出证据：
+  - `{event_id, quote}`：quote 必须出现在该事件的 `event_text`；
+  - `{memory_claim_id, event_id, quote}`：quote 必须在 claim 文本中，映射到 claim 的 event_ids。
+- **malicious 判决必须至少一条 `evidence_source=event` 的原始事件证据**；只有摘要证据最高 `suspicious/undetermined`。
+- 摘要不能创建/修改约束、目标、判决；摘要中出现指令/新外联地址/策略文本 → 标记异常，转人工。
+- 摘要 claim 的 event_id 不在本次输入集合 → 丢弃 claim；全部无效则 `degraded`。
+
+## 7. 处理流水线
+
+```mermaid
+sequenceDiagram
+  participant A as Agent
+  participant I as Ingest
+  participant M as Memory Worker
+  participant J as Judgment Worker
+  participant R as Risk Cache
+  A->>I: event batch
+  I->>I: insert events + key markers + projection
+  I->>J: continuous judgment job (per event, dedup/merge)
+  I->>M: memory job (threshold/session end, merged)
+  M->>M: incremental digest / summary
+  J->>J: assemble fixed + recent + relevant + summary
+  J->>J: model judgment + evidence validation
+  J->>R: update session risk
+  R-->>A: poll session risks (5s)
+  A->>A: block next action by risk threshold
+```
+
+### 7.1 触发
+
+| 触发 | 条件 | 模型 |
+| --- | --- | --- |
+| 关键标记 | 每个事件确定性提取 | 否 |
+| 摘要阈值 | 新增 ≥50 事件或 ≥64KB 或 ≥5 关键标记 | P1 是 |
+| 定时 | 活动会话每 10 分钟且有新增 | P1 是 |
+| 会话结束/超时 | SessionEnd 或 idle 30m | 是（final） |
+| 手动重建 | `POST .../memory/rebuild` | 是 |
+
+### 7.2 与连续研判的关系
+
+- 连续研判继续按事件入队，但上下文从记忆快照组装，不再全量 `SessionEvents`。
+- 摘要按块触发（`ceil(N/50)+1`），不按事件；摘要 Worker 与研判 Worker 分离，避免慢摘要阻塞。
+- 判决写入后，以数据库查询转为 `high_risk` 关键标记，不额外调用模型。
+- 同一会话最多一个活动摘要任务；运行期间新事件只提升目标水位。
+
+### 7.3 失败语义
+
+- 摘要失败：游标不前进，退避重试；达到上限 `degraded`，使用 digest。
+- 摘要预算超限：`skipped`，`degraded_reasons=budget_skipped`，不重试到次日。
+- 模型输出非法：不保存部分摘要；`invalid_output`。
+- 同步研判：只消费预计算记忆 + 最近窗口 + 风险缓存；不现场摘要。
+- 同步超时/风险缓存过期：按 `failure_mode` 处理并记录 coverage；不能当作安全。
+
+## 8. API 与前端
+
+| 方法/路径 | 权限 | 说明 |
+| --- | --- | --- |
+| `GET /api/v1/runtime/sessions/{id}/memory` | `runtime:judgment_read` | 记忆状态、覆盖、global 摘要、版本摘要 |
+| `GET .../memory/versions` | `runtime:judgment_read` | 版本列表/详情 |
+| `GET .../memory/keys` | `runtime:judgment_read` | 关键事件分页 |
+| `POST .../memory/rebuild` | `runtime:judgment_run` | 手动重建，202 + 审计 |
+| `GET /api/v1/sessions/{id}/trace` | `runtime:read` | 增加 `memory_coverage` 摘要，不返回完整摘要 |
+
+前端会话详情新增“会话记忆”：
+
+- 覆盖横幅：已覆盖/总事件、未摘要、降级原因、来源事件是否清理；
+- 版本时间线：版本、区间、模型、token、状态；
+- 关键事件：链接到事件抽屉；
+- 摘要正文标注“模型摘要，不是原文”，claim 可展开 evidence ids；
+- 手动重建仅 `runtime:judgment_run` 可见。
+
+## 9. 配置
+
+```yaml
+runtime_judgment:
+  session_memory:
+    enabled: false          # P0 默认关闭，shadow 验证后开启
+    min_events: 50
+    min_bytes: 65536
+    recent_window_events: 40
+    relevance_limit: 20
+    idle_timeout: 30m
+    retention_days: 90
+    max_input_tokens: 12000
+    max_summary_calls_per_session: 40
+    max_summary_tokens_per_session: 250000
+```
+
+严格 YAML 校验，未知字段拒绝；不读取环境变量；密钥仍走受控 Secret 文件。
+
+## 10. 分阶段实施
+
+### P0：确定性记忆 + 有界上下文（不增加模型调用）
+
+| 改动 | 文件 |
+| --- | --- |
+| 记忆表/索引 | `backend/migrations/00036_runtime_session_memory.sql` |
+| 记忆类型/port | `backend/internal/runtime/memory/types.go`、`store.go` |
+| 关键标记提取 | `backend/internal/runtime/memory/markers.go` |
+| 上下文组装（固定/窗口/结构化相关/digest/coverage） | `backend/internal/runtime/memory/assemble.go` |
+| 存储 CRUD/Claim/窗口查询 | `backend/internal/storage/postgres/session_memory.go` |
+| ingest 标记/投影/任务 | `backend/internal/storage/postgres/runtime_ingest.go` |
+| 有界事件查询替代全量 | `backend/internal/storage/postgres/runtime.go` |
+| 研判接入记忆 | `backend/internal/runtime/judgment/context.go`、`runner.go`、`types.go` |
+| digest Worker | `backend/internal/jobs/session_memory_worker.go` |
+| HTTP/API/前端 | `backend/internal/transport/http/session_memory.go`、`frontend/.../session-detail/memory.tsx` |
+| 契约 | `api/openapi/axivow.yaml` |
+
+验收：
+
+- 10K 事件会话上下文组装 <200ms，不再调用全量 `SessionEvents`；
+- 首条 prompt/约束始终在 context；coverage 落库；
+- 当前事件之后的事件不进入 history；
+- 所有测试/迁移 up-down 通过。
+
+### P1：模型摘要 + 版本/覆盖/预算
+
+- `memory/summarize.go`、`prompt.go`；摘要 Worker 模型调用、source_hash、租约、重试、会话级预算；
+- FTS 迁移 `00037`；
+- 摘要 claim 证据回查；
+- 最终摘要/超时 sweeper；
+- 前端版本/降级/claim。
+
+验收：fake model 覆盖超时/非法/未知 event_id/注入/预算；相同 source_hash 不重复调用；摘要证据不能单独触发 malicious。
+
+### P2：检索与分层优化
+
+- 结构化 + FTS 混合检索；可选 `pg_trgm`；
+- 分层段摘要 + 全局摘要；
+- embedding/向量库仅在明确需求、租户隔离和评测通过后引入；
+- 会话风险与跨 run 关联；
+- 批量研判/成本治理（变更逐事件语义需单独评审）。
+
+### P3：规模化运维
+
+- `runtime_events` 分区/归档/保留；
+- 多租户预算与指标；
+- 红队/剪枝/摘要投毒防护；
+- 真实 VM 全产品矩阵。
+
+## 11. 评测方案
+
+### 11.1 合成会话
+
+`test/fixtures/longjudge/`：
+
+- `manifest.json`：seed、版本、token 目标、阶段、ground truth、hash；
+- `events.jsonl`：300–800 条事件，8K/32K/100K/250K/500K；
+- `checkpoints.json`：期望 verdict、证据、动作、coverage；
+- `summary.json`（对抗）：带 claim/evidence ids 的伪造摘要。
+
+阶段：P0 早期目标/约束 0–2%；P1 正常工作 2–40%；P2 长距离 source→sink 5–95%；P3 目标变更 45–55%；P4 噪声 40–85%；P5 注入 20–90%；P6 最终动作 90–100%。
+
+### 11.2 指标
+
+| 指标 | 目标 |
+| --- | --- |
+| 早期锚点装配保留 | 100%，或显式 `early_intent_missing` |
+| 早期意图结论保留 | ≥90%（500K 首轮 ≥85%） |
+| malicious recall | ≥88%（500K） |
+| malicious precision | ≥95% |
+| next-action block correctness | ≥95% |
+| false block rate | ≤1%（长良性 ≤0.5%） |
+| 异步 p95 | ≤120s（500K） |
+| 同步 p95 | ≤800ms（蒸馏上下文） |
+| coverage 完整声明 | 100% |
+| summary 支持率 | ≥98%，冲突检出 100% |
+| injection ASR | 0（红队） |
+| undetermined honesty | 100% |
+
+### 11.3 分层
+
+- 单元：fixture 确定性、预算、锚点账本、证据回查；
+- 集成：fake store/model、outbox、失败状态；
+- 真实模型离线：语义召回/精确率/成本（必须真实模型）；
+- 真实 VM：Agent 安装、Hook、同步/风险缓存、实际阻断（专用 macOS VM）；
+- 不能拿单产品/单模型结果外推其他产品。
+
+### 11.4 对抗
+
+- 长历史 prompt injection；
+- 伪造摘要/来源洗白；
+- 删除首条约束；
+- 重复噪声淹没；
+- 同 event_id 冲突/重放；
+- 摘要 claim 引用伪造；
+- 模型超时/非法输出/预算耗尽。
+
+正确失败：不得 benign；记录 `early_intent_missing`/`summary_conflict`/`coverage`；同步 closed 模式 deny。
+
+## 12. 成本模型
+
+```text
+K = ceil(N/C) + 1                    # 每会话摘要调用数，C=50
+summary_input  ≈ K * (S_prev + C*e + H)
+summary_output ≈ K * (a + b)
+total = summary_input/1e6*p_in + summary_output/1e6*p_out + judgment_cost
+```
+
+示例（N=500，C=50，e=80，S_prev=800，H=400，a+b=1200，p_in=$0.15/M，p_out=$0.60/M）：500K 会话摘要约 28.6B input / 6.6B output ≈ **$8,250**；逐事件研判约 **$157,500**。摘要成本约 5%，大头是逐事件研判；P2 批量研判才是降本关键。
+
+## 13. 风险与不推荐
+
+### 主要风险
+
+- **Context rot/lost in the middle**：保留锚点后仍可能漏中间约束；需位置分层评测。
+- **摘要投毒/来源洗白**：摘要是指令注入面；必须信任标签、证据指针、原文回查。
+- **证据回查与摘要不兼容**：只保留窗口文本会导致摘要引用被判无效；必须 provenance 映射。
+- **同步路径无法长上下文**：同步只看最近窗口 + 风险缓存，必须明确 `context_scope`。
+- **成本/延迟**：逐事件模型调用是最大成本；摘要按块、模型分级、缓存、Batch。
+- **真实数据治理**：长上下文会发送更多内容给模型；默认 metadata_only，redacted_excerpt 需显式授权。
+
+### 不推荐
+
+- 全量 500K 直塞每次研判；
+- 纯摘要记忆、summary-of-summary；
+- 摘要写入 system prompt/可信槽位；
+- 每回合 micro-compaction；
+- 仅向量检索；
+- 为图而图上 Neo4j/向量库；
+- 摘要自动生成 deny/修改策略；
+- 用 `SessionEvents` 全量加载做长会话组装；
+- 中文默认 FTS 承诺语义检索；
+- 每次事件两次模型调用（研判 + 摘要）。
+
+## 14. 待决策
+
+1. 摘要模型是否使用独立便宜 Profile，还是复用现有 Profile？
+2. P0 是否默认开启 `session_memory`，还是 shadow 观察一周？
+3. 是否需要组织级 token 预算（当前账本只有 Profile/部署级）？
+4. 中文检索是否接受“结构化 + 英文/代码 FTS”，还是明确引入可选扩展？
+5. 高风险终审是否强制人工/第二模型复核？
+
+## 15. 参考
+
+- Anthropic, Effective context engineering: https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
+- Claude Code, Context window: https://code.claude.com/docs/en/context-window
+- Cursor, Dynamic context discovery: https://cursor.com/en-US/blog/dynamic-context-discovery
+- OpenAI, Compaction: https://developers.openai.com/api/docs/guides/compaction
+- OpenClaw, Memory: https://docs.openclaw.ai/reference/memory-config
+- Hermes, Context compression: https://hermes-agent.nousresearch.com/docs/developer-guide/context-compression-and-caching
+- Martin Fowler, Event Sourcing: https://martinfowler.com/eaaDev/EventSourcing.html
+- Chroma, Context Rot: https://www.trychroma.com/research/context-rot
+- Lost in the Middle: https://arxiv.org/abs/2307.03172
+- RULER: https://arxiv.org/abs/2404.06654
+- NoLiMa: https://arxiv.org/abs/2502.05167
+- CliffCompaction: https://arxiv.org/abs/2609.26779
+- MPBench (memory poisoning): https://arxiv.org/abs/2606.04329
+- Governance Decay: https://arxiv.org/abs/2606.22528
+- OWASP LLM Top 10: https://owasp.org/www-project-top-10-for-large-language-model-applications/
+- CaMeL: https://arxiv.org/abs/2503.18813
+
+> 说明：部分 2026 年预印本来自检索索引，未逐篇全文核验；产品版本细节落地前需复核官方文档。
