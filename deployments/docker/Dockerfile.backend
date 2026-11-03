@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Axivow Backend API 镜像：Go 构建 → distroless nonroot 运行。
 FROM golang:1.26 AS build
 WORKDIR /src
