@@ -10,6 +10,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
+	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
 
 // Handler exposes the control-plane domain over HTTP. Authentication/RBAC is
@@ -107,10 +108,39 @@ func (s *Store) Handler(priv ed25519.PrivateKey) http.Handler {
 		writeJSON(w, 200, map[string]any{"items": routes})
 	})
 	mux.HandleFunc("/api/v1/gateway/traces", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"items": []any{}})
+		if s.traces == nil {
+			writeJSON(w, 200, map[string]any{"items": []any{}})
+			return
+		}
+		q := trace.Query{
+			From:  parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour)),
+			To:    parseTimeOr(r.URL.Query().Get("to"), time.Now()),
+			AppID: r.URL.Query().Get("app"),
+			Model: r.URL.Query().Get("model"),
+		}
+		q.Limit, _ = strconv.Atoi(r.URL.Query().Get("limit"))
+		items, err := s.traces.Query(r.Context(), q)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		if items == nil {
+			items = []trace.Trace{}
+		}
+		writeJSON(w, 200, map[string]any{"items": items})
 	})
 	mux.HandleFunc("/api/v1/gateway/usage", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"requests": 0, "tokens": 0, "ttft_ms": 0, "blocked": 0})
+		if s.pg == nil {
+			writeJSON(w, 200, map[string]any{"requests": 0, "tokens": 0, "ttft_ms": 0, "blocked": 0})
+			return
+		}
+		since := parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour))
+		u, err := s.pg.Usage(r.Context(), since)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, u)
 	})
 	mux.HandleFunc("/api/v1/gateway/audit/ingest", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -130,6 +160,19 @@ func (s *Store) Handler(priv ed25519.PrivateKey) http.Handler {
 		w.WriteHeader(http.StatusAccepted)
 	})
 	return mux
+}
+
+func parseTimeOr(raw string, fallback time.Time) time.Time {
+	if raw == "" {
+		return fallback
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t
+	}
+	if sec, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return time.Unix(sec, 0)
+	}
+	return fallback
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

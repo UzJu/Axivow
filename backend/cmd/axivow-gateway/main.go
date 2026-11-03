@@ -14,9 +14,12 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
 	"github.com/UzJu/Axivow/backend/internal/gateway/auth"
@@ -85,8 +88,27 @@ func run() error {
 	})
 	go sink.Run(ctx)
 	inspector := pipeline.New(nil, cfg.Limits.MaxInspectBodyBytes, "block", sink, reg, log)
-	inspector.SetEvents(events.NewStore())
-	inspector.SetTraceSink(trace.NewStore())
+	eventSink := interface{ Write(events.Event) }(events.NewStore())
+	traceSink := interface{ Write(trace.Trace) }(trace.NewStore())
+	if cfg.Trace.Storage.DSNFile != "" {
+		dsn, err := os.ReadFile(cfg.Trace.Storage.DSNFile)
+		if err != nil {
+			return fmt.Errorf("读取 trace.storage.dsnFile: %w", err)
+		}
+		pool, err := pgxpool.New(ctx, strings.TrimSpace(string(dsn)))
+		if err != nil {
+			return fmt.Errorf("解析 trace 数据库连接串: %w", err)
+		}
+		defer pool.Close()
+		es := events.NewAsyncSink(events.NewPG(pool), cfg.Trace.Storage.OrganizationID, cfg.Trace.Storage.QueueSize, log)
+		ts := trace.NewAsyncSink(trace.NewPG(pool), cfg.Trace.Storage.QueueSize, log)
+		go es.Run(ctx)
+		go ts.Run(ctx)
+		eventSink, traceSink = es, ts
+		log.Info("gateway trace storage enabled", "organization_id", cfg.Trace.Storage.OrganizationID)
+	}
+	inspector.SetEvents(eventSink)
+	inspector.SetTraceSink(traceSink)
 
 	var verifier *auth.Verifier
 	if cfg.Secrets.KeyHMACFile != "" {
