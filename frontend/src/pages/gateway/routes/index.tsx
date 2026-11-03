@@ -1,33 +1,581 @@
-import { Card, Space, Table, Tag, Typography } from 'antd';
-import { useEffect, useState } from 'react';
-import { request } from '@umijs/max';
+import { PlusOutlined } from '@ant-design/icons';
+import { Link, request, useNavigate, useSearchParams } from '@umijs/max';
+import {
+  Alert,
+  App,
+  Button,
+  Form,
+  Divider,
+  Input,
+  Input as AntInput,
+  Modal,
+  Select,
+  Table,
+  Tag,
+} from 'antd';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  EmptyState,
+  PageHeader,
+  SectionCard,
+  useGatewayStyles,
+} from '@/pages/gateway/shared';
+import {
+  type GatewayProvider,
+  type GatewayRoute,
+  getCredentialStatus,
+  listProviders,
+  putCredential,
+  replaceProviders,
+  replaceRoutes,
+} from '@/services/axivow/gateway';
+import { type CredentialState, ProviderSection } from './provider-section';
+import { useRoutesStyles } from './styles';
 
-type Route = { hosts: string[]; paths: string[]; protocol: string; provider: string; streaming_profile?: string };
+type RouteItem = GatewayRoute & { rate_limit_rpm?: number; enabled?: boolean };
+
+type OnboardValues = {
+  provider_id: string;
+  base_url: string;
+  auth_header?: string;
+  credential?: string;
+  hosts: string;
+  paths: string;
+  protocol: string;
+  streaming_profile: string;
+};
+
+type RouteFormValues = {
+  hosts: string;
+  paths: string;
+  protocol: string;
+  provider: string;
+  streaming_profile: string;
+};
+
+const PROTOCOL_OPTIONS = [
+  { value: 'openai', label: 'openai' },
+  { value: 'anthropic', label: 'anthropic' },
+  { value: 'openai-responses', label: 'openai-responses' },
+];
+
+const STREAMING_OPTIONS = [
+  { value: 'experience', label: 'experience' },
+  { value: 'strict', label: 'strict · 全缓冲' },
+];
+
+function splitList(value?: string): string[] {
+  return (value ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function listValidator(label: string) {
+  return {
+    validator: (_: unknown, value?: string) =>
+      splitList(value).length > 0
+        ? Promise.resolve()
+        : Promise.reject(new Error(`请至少填写一个 ${label}`)),
+  };
+}
+
+function sameRoute(a: GatewayRoute, b: GatewayRoute): boolean {
+  return (
+    a.provider === b.provider &&
+    (a.protocol ?? '') === (b.protocol ?? '') &&
+    (a.streaming_profile ?? '') === (b.streaming_profile ?? '') &&
+    (a.hosts ?? []).join('|') === (b.hosts ?? []).join('|') &&
+    (a.paths ?? []).join('|') === (b.paths ?? []).join('|')
+  );
+}
+
+async function fetchRoutes(): Promise<RouteItem[]> {
+  const res = await request<{ items: RouteItem[] }>('/api/v1/gateway/routes');
+  return res.items ?? [];
+}
 
 export default function GatewayRoutesPage() {
-  const [items, setItems] = useState<Route[]>([]);
-  useEffect(() => {
-    request('/api/v1/gateway/routes')
-      .then((r) => setItems(r.items ?? []))
-      .catch(() => setItems([]));
+  const { message } = App.useApp();
+  const { styles: sharedStyles } = useGatewayStyles();
+  const { styles } = useRoutesStyles();
+  const [providers, setProviders] = useState<GatewayProvider[]>([]);
+  const [statuses, setStatuses] = useState<Record<string, CredentialState>>({});
+  const [loadingProviders, setLoadingProviders] = useState(true);
+  const [providerError, setProviderError] = useState('');
+  const [routes, setRoutes] = useState<RouteItem[]>([]);
+  const [loadingRoutes, setLoadingRoutes] = useState(true);
+  const [routeError, setRouteError] = useState('');
+  const [routeModalOpen, setRouteModalOpen] = useState(false);
+  const [editingRoute, setEditingRoute] = useState<GatewayRoute | null>(null);
+  const [savingRoute, setSavingRoute] = useState(false);
+  const [onboardOpen, setOnboardOpen] = useState(false);
+  const [savingOnboard, setSavingOnboard] = useState(false);
+  const [onboardForm] = Form.useForm<OnboardValues>();
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const [routeForm] = Form.useForm<RouteFormValues>();
+
+  const loadProviders = useCallback(async () => {
+    setLoadingProviders(true);
+    try {
+      const res = await listProviders();
+      const items = res.items ?? [];
+      setProviders(items);
+      const entries = await Promise.all(
+        items.map(async (provider) => {
+          try {
+            const status = await getCredentialStatus(provider.id);
+            return [
+              provider.id,
+              status.configured ? 'configured' : 'missing',
+            ] as const;
+          } catch {
+            return [provider.id, 'unknown'] as const;
+          }
+        }),
+      );
+      setStatuses(
+        Object.fromEntries(entries) as Record<string, CredentialState>,
+      );
+      setProviderError('');
+    } catch (err) {
+      setProviderError(
+        err instanceof Error ? err.message : '加载 Provider 失败',
+      );
+    } finally {
+      setLoadingProviders(false);
+    }
   }, []);
+
+  const loadRoutes = useCallback(async () => {
+    setLoadingRoutes(true);
+    try {
+      setRoutes(await fetchRoutes());
+      setRouteError('');
+    } catch (err) {
+      setRouteError(err instanceof Error ? err.message : '加载路由失败');
+    } finally {
+      setLoadingRoutes(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadProviders();
+  }, [loadProviders]);
+  useEffect(() => {
+    void loadRoutes();
+  }, [loadRoutes]);
+
+  useEffect(() => {
+    if (searchParams.get('action') === 'add') {
+      openOnboarding();
+      navigate('/gateway/routes', { replace: true });
+    }
+  }, [searchParams, navigate]);
+
+  const openOnboarding = () => {
+    onboardForm.resetFields();
+    onboardForm.setFieldsValue({ protocol: 'openai', streaming_profile: 'experience' });
+    setOnboardOpen(true);
+  };
+
+  const saveOnboarding = async () => {
+    let values: OnboardValues;
+    try {
+      values = await onboardForm.validateFields();
+    } catch {
+      return;
+    }
+    setSavingOnboard(true);
+    try {
+      const providerID = values.provider_id.trim();
+      const currentProviders = await listProviders();
+      const items = currentProviders.items ?? [];
+      if (items.some((item) => item.id === providerID)) {
+        message.error(`Provider ${providerID} 已存在，请直接为它新增路由`);
+        return;
+      }
+      const nextProviders = [
+        ...items,
+        {
+          id: providerID,
+          base_url: values.base_url.trim(),
+          auth_header: values.auth_header?.trim() || 'Authorization',
+          credential_ref: values.credential ? providerID : undefined,
+        },
+      ];
+      await replaceProviders(nextProviders);
+      if (values.credential) {
+        await putCredential(providerID, values.credential);
+      }
+      const currentRoutes = await fetchRoutes();
+      await replaceRoutes([
+        ...currentRoutes,
+        {
+          hosts: splitList(values.hosts),
+          paths: splitList(values.paths),
+          protocol: values.protocol,
+          provider: providerID,
+          streaming_profile: values.streaming_profile,
+        },
+      ]);
+      message.success('接入已创建：请求会按该路由转发到上游并注入凭证');
+      setOnboardOpen(false);
+      await Promise.all([loadProviders(), loadRoutes()]);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '接入配置失败');
+    } finally {
+      setSavingOnboard(false);
+    }
+  };
+
+  const openCreateRoute = () => {
+    setEditingRoute(null);
+    routeForm.resetFields();
+    routeForm.setFieldsValue({
+      protocol: 'openai',
+      streaming_profile: 'experience',
+    });
+    setRouteModalOpen(true);
+  };
+
+  const openEditRoute = (route: GatewayRoute) => {
+    setEditingRoute(route);
+    routeForm.resetFields();
+    routeForm.setFieldsValue({
+      hosts: (route.hosts ?? []).join(', '),
+      paths: (route.paths ?? []).join(', '),
+      protocol: route.protocol || 'openai',
+      provider: route.provider,
+      streaming_profile: route.streaming_profile || 'experience',
+    });
+    setRouteModalOpen(true);
+  };
+
+  const closeRouteModal = () => {
+    setRouteModalOpen(false);
+    setEditingRoute(null);
+    routeForm.resetFields();
+  };
+
+  const saveRoute = async () => {
+    let values: RouteFormValues;
+    try {
+      values = await routeForm.validateFields();
+    } catch {
+      return;
+    }
+    const next: GatewayRoute = {
+      hosts: splitList(values.hosts),
+      paths: splitList(values.paths),
+      protocol: values.protocol,
+      provider: values.provider,
+      streaming_profile: values.streaming_profile,
+    };
+    setSavingRoute(true);
+    try {
+      const current = await fetchRoutes();
+      const items = [...current];
+      const index = editingRoute
+        ? items.findIndex((item) => sameRoute(item, editingRoute))
+        : -1;
+      if (index >= 0) {
+        items[index] = next;
+      } else {
+        items.push(next);
+      }
+      await replaceRoutes(items);
+      message.success(editingRoute ? '路由已更新' : '路由已新增');
+      closeRouteModal();
+      await loadRoutes();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '保存路由失败');
+    } finally {
+      setSavingRoute(false);
+    }
+  };
+
   return (
-    <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-      <Typography.Title level={3} style={{ margin: 0 }}>模型与路由</Typography.Title>
-      <Card>
-        <Table<Route>
-          rowKey={(r) => `${r.hosts?.[0]}-${r.paths?.[0]}`}
-          dataSource={items}
-          locale={{ emptyText: '尚未发布路由 Bundle' }}
+    <div className={sharedStyles.page}>
+      <PageHeader
+        title="模型与路由"
+        description="管理上游 Provider、路由规则与流式检测策略。"
+        actions={
+          <>
+            <Link to="/governance/policies">
+              <Button>编辑检测规则</Button>
+            </Link>
+            <Button onClick={openCreateRoute}>新增路由</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openOnboarding}>
+              接入模型
+            </Button>
+          </>
+        }
+      />
+
+      {providerError || routeError ? (
+        <Alert
+          type="warning"
+          showIcon
+          title="Gateway 配置加载不完整"
+          description={[providerError, routeError].filter(Boolean).join('；')}
+        />
+      ) : null}
+
+      <ProviderSection
+        providers={providers}
+        statuses={statuses}
+        loading={loadingProviders}
+        onRefresh={loadProviders}
+      />
+
+      <SectionCard
+        title="路由"
+        description="按 Host + Path 匹配；未命中的请求不会转发。strict 会缓冲完整响应，首 token 延迟等于整段生成时间。"
+      >
+        <Table<RouteItem>
+          rowKey={(route) =>
+            `${(route.hosts ?? []).join(',')}|${(route.paths ?? []).join(',')}|${route.provider}`
+          }
+          loading={loadingRoutes}
+          dataSource={routes}
+          pagination={false}
+          locale={{
+            emptyText: (
+              <EmptyState
+                title="尚未配置路由"
+                description="新增路由后，命中 Host + Path 的请求才会被转发。"
+              />
+            ),
+          }}
           columns={[
-            { title: 'Host', dataIndex: 'hosts', render: (v: string[]) => v?.join(', ') },
-            { title: 'Path', dataIndex: 'paths', render: (v: string[]) => v?.join(', ') },
-            { title: '协议', dataIndex: 'protocol' },
-            { title: 'Provider', dataIndex: 'provider' },
-            { title: '流式策略', dataIndex: 'streaming_profile', render: (v?: string) => <Tag>{v || 'experience'}</Tag> },
+            {
+              title: 'Host / Path',
+              key: 'hostPath',
+              render: (_: unknown, route: RouteItem) => (
+                <div>
+                  <div className={styles.host}>
+                    {(route.hosts ?? []).join(', ') || '—'}
+                  </div>
+                  <div className={styles.path}>
+                    {(route.paths ?? []).join(', ') || '—'}
+                  </div>
+                </div>
+              ),
+            },
+            {
+              title: '协议',
+              dataIndex: 'protocol',
+              render: (value?: string) => <Tag>{value || '—'}</Tag>,
+            },
+            {
+              title: 'Provider',
+              dataIndex: 'provider',
+              render: (value?: string) => value || '—',
+            },
+            {
+              title: '流式策略',
+              dataIndex: 'streaming_profile',
+              render: (value?: string) => {
+                if (value === 'strict') {
+                  return <Tag color="orange">strict · 全缓冲</Tag>;
+                }
+                if (value === 'experience' || !value) {
+                  return <Tag color="blue">experience</Tag>;
+                }
+                return <Tag>{value}</Tag>;
+              },
+            },
+            {
+              title: '限流',
+              dataIndex: 'rate_limit_rpm',
+              render: (value?: number) =>
+                value != null ? (
+                  <span className={styles.num}>{value} RPM</span>
+                ) : (
+                  <span className={sharedStyles.muted}>默认</span>
+                ),
+            },
+            {
+              title: '状态',
+              dataIndex: 'enabled',
+              render: (value?: boolean) =>
+                value === false ? (
+                  <Tag>已停用</Tag>
+                ) : (
+                  <Tag color="green">启用</Tag>
+                ),
+            },
+            {
+              title: '操作',
+              key: 'actions',
+              width: 72,
+              render: (_: unknown, route: RouteItem) => (
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ padding: 0 }}
+                  onClick={() => openEditRoute(route)}
+                >
+                  编辑
+                </Button>
+              ),
+            },
           ]}
         />
-      </Card>
-    </Space>
+        <div className={styles.note}>
+          strict 模式会缓冲完整响应，首 token
+          延迟等于整段生成时间；并发与缓冲的默认上限见 Gateway
+          配置，超过上限的请求会被拒绝，不会降级为流式。
+        </div>
+      </SectionCard>
+
+      <Modal
+        title={editingRoute ? '编辑路由' : '新增路由'}
+        open={routeModalOpen}
+        onCancel={closeRouteModal}
+        onOk={() => void saveRoute()}
+        confirmLoading={savingRoute}
+        okText="保存"
+        forceRender
+      >
+        <Form form={routeForm} layout="vertical" requiredMark={false}>
+          <Form.Item
+            name="hosts"
+            label="Hosts（逗号分隔）"
+            rules={[
+              { required: true, message: '请填写 Host' },
+              listValidator('Host'),
+            ]}
+          >
+            <Input
+              placeholder="api.openai.com, api.internal.corp"
+              autoComplete="off"
+            />
+          </Form.Item>
+          <Form.Item
+            name="paths"
+            label="Paths（逗号分隔）"
+            rules={[
+              { required: true, message: '请填写 Path' },
+              listValidator('Path'),
+            ]}
+          >
+            <Input
+              placeholder="/v1/chat/completions, /v1/messages"
+              autoComplete="off"
+            />
+          </Form.Item>
+          <Form.Item
+            name="protocol"
+            label="协议"
+            rules={[{ required: true, message: '请选择协议' }]}
+          >
+            <Select options={PROTOCOL_OPTIONS} placeholder="选择协议" />
+          </Form.Item>
+          <Form.Item
+            name="provider"
+            label="Provider"
+            rules={[{ required: true, message: '请选择 Provider' }]}
+          >
+            <Select
+              showSearch={{ optionFilterProp: 'label' }}
+              placeholder={
+                providers.length === 0 ? '尚未配置 Provider' : '选择 Provider'
+              }
+              options={providers.map((provider) => ({
+                value: provider.id,
+                label: provider.id,
+              }))}
+              notFoundContent="尚未配置 Provider"
+            />
+          </Form.Item>
+          <Form.Item
+            name="streaming_profile"
+            label="流式策略"
+            rules={[{ required: true, message: '请选择流式策略' }]}
+          >
+            <Select options={STREAMING_OPTIONS} placeholder="选择流式策略" />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="接入模型"
+        open={onboardOpen}
+        onCancel={() => setOnboardOpen(false)}
+        onOk={() => void saveOnboarding()}
+        confirmLoading={savingOnboard}
+        okText="保存接入"
+        width={640}
+        destroyOnHidden
+      >
+        <Form form={onboardForm} layout="vertical" requiredMark={false}>
+          <Divider plain>
+            上游 Provider
+          </Divider>
+          <Form.Item
+            name="provider_id"
+            label="Provider ID"
+            rules={[{ required: true, whitespace: true, message: '请填写 Provider ID' }]}
+            extra="例如 openai、anthropic、azure-prod；创建后用于路由引用"
+          >
+            <Input placeholder="openai" autoComplete="off" />
+          </Form.Item>
+          <Form.Item
+            name="base_url"
+            label="上游地址 Base URL"
+            rules={[
+              { required: true, whitespace: true, message: '请填写上游地址' },
+              { type: 'url', message: '请输入合法 URL' },
+            ]}
+            extra="请求会被转发到这个地址，例如 https://api.openai.com"
+          >
+            <Input placeholder="https://api.openai.com" autoComplete="off" />
+          </Form.Item>
+          <Form.Item
+            name="auth_header"
+            label="凭证注入头"
+            extra="Authorization 会自动加 Bearer 前缀；也可填 x-api-key"
+          >
+            <AntInput placeholder="Authorization" autoComplete="off" />
+          </Form.Item>
+          <Form.Item
+            name="credential"
+            label="上游凭证（可选）"
+            extra="填写后立即加密存储，网关转发时注入并剥离客户端密钥；留空则透传客户端凭证"
+          >
+            <AntInput.Password placeholder="sk-..." autoComplete="new-password" />
+          </Form.Item>
+
+          <Divider plain>
+            路由规则
+          </Divider>
+          <Form.Item
+            name="hosts"
+            label="Hosts（逗号分隔）"
+            rules={[listValidator('Host')]}
+            extra="客户端请求的 Host，例如 api.openai.com"
+          >
+            <Input placeholder="api.openai.com" autoComplete="off" />
+          </Form.Item>
+          <Form.Item
+            name="paths"
+            label="Paths（逗号分隔）"
+            rules={[listValidator('Path')]}
+            extra="例如 /v1/chat/completions"
+          >
+            <Input placeholder="/v1/chat/completions" autoComplete="off" />
+          </Form.Item>
+          <Form.Item name="protocol" label="协议" rules={[{ required: true }]}>
+            <Select options={PROTOCOL_OPTIONS} />
+          </Form.Item>
+          <Form.Item name="streaming_profile" label="流式策略" rules={[{ required: true }]}>
+            <Select options={STREAMING_OPTIONS} />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </div>
   );
 }

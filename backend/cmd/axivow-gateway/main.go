@@ -271,6 +271,9 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 	opts := proxy.Options{Credential: credential}
 
 	if inspector != nil {
+		opts.InspectJSON = func(body []byte) ([]byte, bool, error) {
+			return inspector.Compiled().RedactJSON(body)
+		}
 		opts.SSEWrap = func(ctx context.Context, route routing.Route, r io.Reader) io.ReadCloser {
 			c := inspector.Compiled()
 			rec, _ := trace.RecorderFromContext(ctx)

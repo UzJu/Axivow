@@ -50,6 +50,9 @@ func e2eChain(t *testing.T, route routing.Route, upstream *httptest.Server) (htt
 	insp := pipeline.New(nil, 1<<20, "block", nil, nil, slog.Default())
 	insp.SetCompiled(e2eCompiled(t))
 	opts := Options{
+		InspectJSON: func(body []byte) ([]byte, bool, error) {
+			return insp.Compiled().RedactJSON(body)
+		},
 		SSEWrap: func(ctx context.Context, r routing.Route, body io.Reader) io.ReadCloser {
 			rec, _ := trace.RecorderFromContext(ctx)
 			if strings.EqualFold(r.Protocol, "anthropic") {
@@ -174,5 +177,36 @@ func TestE2EAnthropicSDKStreamIsRedacted(t *testing.T) {
 	}
 	if recorded.Model != "claude" || recorded.InputTokens != 11 || recorded.OutputTokens != 5 {
 		t.Fatalf("trace metadata = %+v", recorded)
+	}
+}
+
+func TestE2ENonStreamJSONResponseIsRedacted(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(200)
+		fmt.Fprint(w, `{"id":"msg_1","model":"claude","content":[{"type":"text","text":"call 13800138000"}],"usage":{"input_tokens":3,"output_tokens":5}}`)
+	}))
+	defer upstream.Close()
+
+	h, _ := e2eChain(t, routing.Route{Hosts: []string{"api.gw"}, Paths: []string{"/v1/messages"}, Provider: "a", Protocol: "anthropic"}, upstream)
+	req := httptest.NewRequest(http.MethodPost, "http://api.gw/v1/messages",
+		strings.NewReader(`{"model":"claude","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != 200 {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	out := rec.Body.String()
+	if strings.Contains(out, "13800138000") || !strings.Contains(out, "[[PII_PHONE_CN]]") {
+		t.Fatalf("non-stream response not redacted: %s", out)
+	}
+	var v map[string]any
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
+		t.Fatalf("invalid JSON after rewrite: %v %s", err, out)
+	}
+	if v["model"] != "claude" {
+		t.Fatalf("model lost: %v", v["model"])
 	}
 }

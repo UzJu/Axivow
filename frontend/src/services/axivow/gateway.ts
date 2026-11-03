@@ -9,14 +9,25 @@ export type GatewayKey = {
   expires_at?: string;
 };
 
+export type GatewayFindingSummary = {
+  rule_id?: string;
+  detector?: string;
+  field_path?: string;
+  action?: string;
+  count?: number;
+};
+
 export type GatewayAudit = {
   event_id: string;
+  request_id?: string;
   occurred_at: string;
   app_id?: string;
   model?: string;
   decision?: string;
+  protocol?: string;
   http_status?: number;
   latency_ms?: number;
+  findings?: GatewayFindingSummary[];
 };
 
 export type GatewayTrace = {
