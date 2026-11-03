@@ -6,11 +6,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /out/axivow-backend ./backend/cmd/axivow-backend \
- && CGO_ENABLED=0 go build -trimpath -o /out/axivow-worker ./backend/cmd/axivow-worker
+ && CGO_ENABLED=0 go build -trimpath -o /out/axivow-worker ./backend/cmd/axivow-worker \
+ && CGO_ENABLED=0 go build -trimpath -o /out/axivow-gateway ./backend/cmd/axivow-gateway
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/axivow-backend /usr/local/bin/axivow-backend
 COPY --from=build /out/axivow-worker /usr/local/bin/axivow-worker
+COPY --from=build /out/axivow-gateway /usr/local/bin/axivow-gateway
 COPY backend/migrations /app/backend/migrations
 WORKDIR /app
 # 配置经只读挂载提供（--config /etc/axivow/backend.yaml）。
