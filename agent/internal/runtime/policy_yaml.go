@@ -42,6 +42,24 @@ type policySpec struct {
 	// CaptureOriginal 为 true 时，DLP 在脱敏前保存命中原文样本（截断）并随
 	// 事件元数据上报，供有权限的控制台用户查看“脱敏前”内容。
 	CaptureOriginal bool `yaml:"captureOriginal"`
+	// Judgment 是 bundle runtime section 的同步研判配置；旧策略没有该字段，
+	// 保持纯本地确定性路径。
+	Judgment *policyJudgmentSpec `yaml:"judgment"`
+}
+
+type policyJudgmentSpec struct {
+	Sync policyJudgmentSyncSpec `yaml:"sync"`
+}
+
+type policyJudgmentSyncSpec struct {
+	Enabled            bool     `yaml:"enabled"`
+	Events             []string `yaml:"events"`
+	TimeoutMS          int      `yaml:"timeout_ms"`
+	MinConfidence      float64  `yaml:"min_confidence"`
+	FailureMode        string   `yaml:"failure_mode"`
+	RiskBlockThreshold float64  `yaml:"risk_block_threshold"`
+	CanaryPercent      int      `yaml:"canary_percent"`
+	Shadow             bool     `yaml:"shadow"`
 }
 
 type policyRule struct {
@@ -182,6 +200,35 @@ func parsePolicySpec(spec policySpec, version string, expires int64) (Policy, er
 		ExpiresAtUnixNano: expires,
 		FailureMode:       failureMode,
 		Status:            PolicyStatusActive,
+	}
+	if spec.Judgment != nil {
+		sync := spec.Judgment.Sync
+		if sync.TimeoutMS < 100 || sync.TimeoutMS > 180000 {
+			return Policy{}, fmt.Errorf("spec.runtime.judgment.sync.timeout_ms 超出范围: %d", sync.TimeoutMS)
+		}
+		if sync.MinConfidence < 0 || sync.MinConfidence > 1 {
+			return Policy{}, fmt.Errorf("spec.runtime.judgment.sync.min_confidence 超出范围: %v", sync.MinConfidence)
+		}
+		if sync.RiskBlockThreshold < 0 || sync.RiskBlockThreshold > 100 {
+			return Policy{}, fmt.Errorf("spec.runtime.judgment.sync.risk_block_threshold 超出范围: %v", sync.RiskBlockThreshold)
+		}
+		if sync.CanaryPercent < 0 || sync.CanaryPercent > 100 {
+			return Policy{}, fmt.Errorf("spec.runtime.judgment.sync.canary_percent 超出范围: %d", sync.CanaryPercent)
+		}
+		if sync.FailureMode != "" && sync.FailureMode != string(FailureModeOpen) &&
+			sync.FailureMode != string(FailureModeClosed) && sync.FailureMode != "observe" {
+			return Policy{}, fmt.Errorf("spec.runtime.judgment.sync.failure_mode 无效: %q", sync.FailureMode)
+		}
+		p.Judgment = &JudgmentPolicy{Sync: JudgmentSync{
+			Enabled:            sync.Enabled,
+			Events:             append([]string(nil), sync.Events...),
+			TimeoutMS:          sync.TimeoutMS,
+			MinConfidence:      sync.MinConfidence,
+			FailureMode:        FailureMode(sync.FailureMode),
+			RiskBlockThreshold: sync.RiskBlockThreshold,
+			CanaryPercent:      sync.CanaryPercent,
+			Shadow:             sync.Shadow,
+		}}
 	}
 	for i, r := range spec.Rules {
 		action := Action(r.Then.Action)

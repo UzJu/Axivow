@@ -43,6 +43,13 @@ type Runner struct {
 	Now    func() time.Time
 }
 
+// sessionReader is the optional session lookup used by continuous
+// adjudication. A job without an alert must resolve its session (endpoint,
+// product, instance, OS user) before a context can be built.
+type sessionReader interface {
+	GetAgentSession(ctx context.Context, orgID, sessionID string) (runtime.Session, error)
+}
+
 // ProcessOne claims at most one job. It returns false when the queue is empty.
 // Execution failures are persisted as a failed judgment (never as benign) and
 // do not abort the worker loop. Status=undetermined stays reserved for a model
@@ -72,16 +79,29 @@ func (r *Runner) ProcessOne(ctx context.Context) (bool, error) {
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	alert, err := r.Store.GetAlert(ctx, job.OrganizationID, job.AlertID)
-	if err != nil {
-		return r.saveFailure(ctx, job, judgment, "alert_unavailable", err)
-	}
-	judgment.RuleID = alert.RuleID
-	judgment.ControlPoint = alert.ControlPoint
-	judgment.EndpointID = alert.Scope.EndpointID
 	if strings.TrimSpace(job.SessionID) == "" {
 		return r.saveFailure(ctx, job, judgment, "session_unavailable", nil)
 	}
+	var alert runtime.Alert
+	if strings.TrimSpace(job.AlertID) == "" {
+		// Continuous session adjudication: there is no alert or rule signal.
+		// Build a synthetic scope from the stored session; it only feeds the
+		// context packet and the judgment row and never creates or updates an
+		// alert.
+		session, err := r.session(ctx, job)
+		if err != nil {
+			return r.saveFailure(ctx, job, judgment, "session_unavailable", err)
+		}
+		alert = alertForSession(job, session)
+	} else {
+		alert, err = r.Store.GetAlert(ctx, job.OrganizationID, job.AlertID)
+		if err != nil {
+			return r.saveFailure(ctx, job, judgment, "alert_unavailable", err)
+		}
+		judgment.RuleID = alert.RuleID
+		judgment.ControlPoint = alert.ControlPoint
+	}
+	judgment.EndpointID = alert.Scope.EndpointID
 	events, err := r.Store.SessionEvents(ctx, job.OrganizationID, job.SessionID)
 	if err != nil {
 		return r.saveFailure(ctx, job, judgment, "context_unavailable", err)
@@ -92,10 +112,38 @@ func (r *Runner) ProcessOne(ctx context.Context) (bool, error) {
 	}
 	if r.Logger != nil {
 		r.Logger.Info("研判任务完成",
-			"judgment", judgment.ID, "alert", job.AlertID, "verdict", judgment.Verdict,
-			"status", judgment.Status, "latency_ms", judgment.LatencyMS, "error", judgment.ErrorCode)
+			"judgment", judgment.ID, "alert", job.AlertID, "trigger", job.TriggerKind,
+			"verdict", judgment.Verdict, "status", judgment.Status,
+			"latency_ms", judgment.LatencyMS, "error", judgment.ErrorCode)
 	}
 	return true, nil
+}
+
+// session resolves the internal session row for a continuous job.
+func (r *Runner) session(ctx context.Context, job Job) (runtime.Session, error) {
+	reader, ok := r.Store.(sessionReader)
+	if !ok {
+		return runtime.Session{}, errors.New("研判存储不支持读取会话")
+	}
+	return reader.GetAgentSession(ctx, job.OrganizationID, job.SessionID)
+}
+
+// alertForSession builds the synthetic, alert-free scope used by continuous
+// adjudication. Rule and control-point fields stay empty; the context builder
+// falls back to the triggering event's own native name.
+func alertForSession(job Job, session runtime.Session) runtime.Alert {
+	return runtime.Alert{
+		OrganizationID: job.OrganizationID,
+		PolicyVersion:  job.PolicyVersion,
+		Scope: runtime.AlertScope{
+			EndpointID:       session.EndpointID,
+			SessionID:        session.NativeSessionID,
+			RuntimeSessionID: session.ID,
+			AgentProduct:     session.AgentProduct,
+			AgentInstanceID:  session.AgentInstanceID,
+			OSUserID:         session.OSUserID,
+		},
+	}
 }
 
 // Evaluate builds the context packet and calls the configured model. It never

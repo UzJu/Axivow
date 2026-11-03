@@ -31,15 +31,29 @@ func TestIngestEnqueuesJudgmentForTargetEvent(t *testing.T) {
 	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{target, decision}); err != nil || n != 2 {
 		t.Fatalf("IngestEvents n=%d err=%v", n, err)
 	}
-	job, err := store.ClaimJob(ctx)
-	if err != nil {
-		t.Fatalf("ClaimJob: %v", err)
+	// The prompt/tool event also gets a continuous session job in the same
+	// transaction; jobs share created_at, so collect both by trigger kind.
+	var job, continuous judgment.Job
+	for i := 0; i < 2; i++ {
+		claimed, err := store.ClaimJob(ctx)
+		if err != nil {
+			t.Fatalf("ClaimJob: %v", err)
+		}
+		if claimed.TriggerKind == judgment.TriggerSessionEvent {
+			continuous = claimed
+		} else {
+			job = claimed
+		}
 	}
 	if job.EventID != "target-1" || job.AlertID == "" || job.SessionID == "" {
 		t.Fatalf("job = %+v", job)
 	}
 	if job.TriggerKind != judgment.TriggerPolicyDecision {
 		t.Fatalf("trigger = %q", job.TriggerKind)
+	}
+	if continuous.EventID != "target-1" || continuous.AlertID != "" || continuous.SessionID == "" ||
+		continuous.TriggerKind != judgment.TriggerSessionEvent || !continuous.Shadow {
+		t.Fatalf("持续研判任务 = %+v", continuous)
 	}
 
 	item := judgment.Judgment{
@@ -208,5 +222,72 @@ func TestIngestDoesNotEnqueueWhenAsyncDisabled(t *testing.T) {
 	}
 	if _, err := store.ClaimJob(ctx); !errors.Is(err, judgment.ErrNoJob) {
 		t.Fatalf("异步关闭时不应入队，ClaimJob err=%v", err)
+	}
+}
+
+func sessionEventFor(endpointID, eventID string, seq int64, name string, at time.Time) runtime.Event {
+	return runtime.Event{
+		InstallationID: "inst-alerts", EndpointID: endpointID, EventID: eventID, Sequence: seq,
+		AgentProduct: "claude-code", Surface: "cli", NativeEventName: name,
+		ObservedAt: at, NativeSessionID: "sess-continuous",
+		OSUserID: "501", AgentInstanceID: "claude-continuous", SessionIDSource: "native",
+	}
+}
+
+// TestIngestEnqueuesContinuousJudgmentForPromptToolResult covers continuous
+// adjudication: prompt, tool call and tool result each get an alert-free,
+// shadow session job, lifecycle noise gets none, and re-ingest stays deduped.
+func TestIngestEnqueuesContinuousJudgmentForPromptToolResult(t *testing.T) {
+	store, ctx, orgID, endpoint := alertTestSetup(t)
+	settings := judgment.DefaultSettings()
+	settings.AsyncEnabled = true
+	if _, err := store.SaveJudgmentSettings(ctx, orgID, settings); err != nil {
+		t.Fatalf("SaveJudgmentSettings: %v", err)
+	}
+	at := time.Date(2026, 11, 2, 1, 0, 0, 0, time.UTC)
+	events := []runtime.Event{
+		sessionEventFor(endpoint.ID, "prompt-1", 1, "UserPromptSubmit", at),
+		sessionEventFor(endpoint.ID, "tool-1", 2, "PreToolUse", at.Add(time.Second)),
+		sessionEventFor(endpoint.ID, "result-1", 3, "PostToolUse", at.Add(2*time.Second)),
+		// Lifecycle noise must not enqueue.
+		sessionEventFor(endpoint.ID, "lifecycle-start", 4, "SessionStart", at.Add(3*time.Second)),
+		sessionEventFor(endpoint.ID, "lifecycle-stop", 5, "Stop", at.Add(4*time.Second)),
+	}
+	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != 5 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	jobs := map[string]judgment.Job{}
+	for i := 0; i < 3; i++ {
+		job, err := store.ClaimJob(ctx)
+		if err != nil {
+			t.Fatalf("ClaimJob %d: %v", i, err)
+		}
+		jobs[job.EventID] = job
+	}
+	if _, err := store.ClaimJob(ctx); !errors.Is(err, judgment.ErrNoJob) {
+		t.Fatalf("生命周期或重复任务不应入队，ClaimJob err=%v", err)
+	}
+	for _, eventID := range []string{"prompt-1", "tool-1", "result-1"} {
+		job, ok := jobs[eventID]
+		if !ok {
+			t.Fatalf("缺少 %s 的持续研判任务: %+v", eventID, jobs)
+		}
+		if job.AlertID != "" || job.SessionID == "" || !job.Shadow || job.TriggerKind != judgment.TriggerSessionEvent {
+			t.Fatalf("%s 任务字段错误: %+v", eventID, job)
+		}
+	}
+	if _, ok := jobs["lifecycle-start"]; ok {
+		t.Fatalf("SessionStart 不应入队: %+v", jobs)
+	}
+	if _, ok := jobs["lifecycle-stop"]; ok {
+		t.Fatalf("Stop 不应入队: %+v", jobs)
+	}
+
+	// Duplicate delivery is idempotent and does not enqueue a second job.
+	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != 0 {
+		t.Fatalf("重复上报 n=%d err=%v", n, err)
+	}
+	if _, err := store.ClaimJob(ctx); !errors.Is(err, judgment.ErrNoJob) {
+		t.Fatalf("重复上报不应新增任务，ClaimJob err=%v", err)
 	}
 }

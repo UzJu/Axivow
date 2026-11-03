@@ -269,3 +269,27 @@ func TestRenderPolicyBundleIncludesJudgmentSync(t *testing.T) {
 		t.Fatalf("bundle missing judgment sync: %s", yamlText)
 	}
 }
+
+func TestPublishedRuntimeKeepsJudgmentSection(t *testing.T) {
+	runtimeYAML, err := RenderPolicyYAMLWithBuiltins("runtime", ModeObserve, nil, nil, nil, nil, false)
+	if err != nil {
+		t.Fatalf("render runtime: %v", err)
+	}
+	judgment := &JudgmentSection{Sync: JudgmentSyncSection{
+		Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 30000,
+		MinConfidence: 0.75, FailureMode: "observe",
+	}}
+	text, err := BuildPolicyBundleFromPublishedWithJudgment(
+		"rev-1", runtimeYAML, true, "", "", false, judgment)
+	if err != nil {
+		t.Fatalf("BuildPolicyBundleFromPublishedWithJudgment: %v", err)
+	}
+	parsed, err := ParsePolicyBundle(text)
+	if err != nil {
+		t.Fatalf("ParsePolicyBundle: %v", err)
+	}
+	if parsed.Runtime.Judgment == nil || !parsed.Runtime.Judgment.Sync.Enabled ||
+		parsed.Runtime.Judgment.Sync.TimeoutMS != 30000 {
+		t.Fatalf("published runtime 丢失 judgment: %+v", parsed.Runtime.Judgment)
+	}
+}

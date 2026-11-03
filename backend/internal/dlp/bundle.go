@@ -276,15 +276,17 @@ func BuildPolicyBundleFromPublished(runtimeVersion, runtimeYAML string, runtimeP
 // the deterministic-only bundle byte-for-byte.
 func BuildPolicyBundleFromPublishedWithJudgment(runtimeVersion, runtimeYAML string, runtimePublished bool, sensitiveVersion, sensitiveYAML string, sensitivePublished bool, judgment *JudgmentSection) (string, error) {
 	runtimeSection := DefaultRuntimeSection()
-	if judgment != nil {
-		runtimeSection.Judgment = judgment
-	}
 	if runtimePublished {
 		var err error
 		runtimeSection, err = RuntimeSectionFromPolicyYAML(runtimeVersion, runtimeYAML)
 		if err != nil {
 			return "", fmt.Errorf("生成运行时防护 section: %w", err)
 		}
+	}
+	// Judgment is owned by runtime_judgment_settings, not the published policy
+	// YAML. Apply it after parsing so the published section cannot overwrite it.
+	if judgment != nil {
+		runtimeSection.Judgment = judgment
 	}
 	sensitiveSection := DefaultSensitiveSection()
 	if sensitivePublished {
@@ -381,6 +383,7 @@ type parsedPolicyBundle struct {
 			Mode         string                `yaml:"mode"`
 			Scope        bundleScopeDoc        `yaml:"scope"`
 			BuiltinRules []BuiltinRuleOverride `yaml:"builtinRules"`
+			Judgment     *JudgmentSection      `yaml:"judgment"`
 		} `yaml:"runtime"`
 		Sensitive struct {
 			Version         string         `yaml:"version"`
@@ -424,6 +427,7 @@ func ParsePolicyBundle(yamlText string) (PolicyBundle, error) {
 				Mode:         doc.Spec.Runtime.Mode,
 				Products:     doc.Spec.Runtime.Scope.Products,
 				BuiltinRules: builtinRules,
+				Judgment:     doc.Spec.Runtime.Judgment,
 			},
 			Sensitive: SensitiveSection{
 				Version:         bundleSectionVersion(doc.Spec.Sensitive.Version),

@@ -17,6 +17,45 @@ type alertJudgmentLister interface {
 	ListForAlert(ctx context.Context, orgID, alertID, sessionID, ruleID string, limit int) ([]judgment.Judgment, error)
 }
 
+// sessionJudgmentLister is the optional session risk view capability.
+type sessionJudgmentLister interface {
+	ListBySession(ctx context.Context, orgID, sessionID string, limit int) ([]judgment.Judgment, judgment.SessionJudgmentSummary, error)
+}
+
+// handleListSessionJudgments returns the session's judgments plus the bounded
+// risk summary used by the session view. The session is resolved first so a
+// session from another organization is a plain 404.
+func (s *server) handleListSessionJudgments(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	if s.judgments == nil || s.runtime == nil {
+		writeError(w, r, http.StatusServiceUnavailable, "judgment_unavailable", "研判服务未启用")
+		return
+	}
+	session, err := s.runtime.GetAgentSession(r.Context(), p.User.OrganizationID, r.PathValue("sessionID"))
+	if errors.Is(err, runtime.ErrNotFound) {
+		writeError(w, r, http.StatusNotFound, "not_found", "会话不存在")
+		return
+	}
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话失败")
+		return
+	}
+	lister, ok := s.judgments.(sessionJudgmentLister)
+	if !ok {
+		writeError(w, r, http.StatusServiceUnavailable, "judgment_unavailable", "研判服务未启用")
+		return
+	}
+	items, summary, err := lister.ListBySession(r.Context(), p.User.OrganizationID, session.ID, parseLimit(r))
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询研判结果失败")
+		return
+	}
+	if items == nil {
+		items = []judgment.Judgment{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "summary": summary})
+}
+
 func (s *server) handleListAlertJudgments(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	if s.judgments == nil || s.runtime == nil {

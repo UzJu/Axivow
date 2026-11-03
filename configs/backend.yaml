@@ -94,7 +94,7 @@ models_file: "models.yaml"
 runtime_judgment:
   enabled: true
   profile_id: ""              # 空 = 使用 models.default_profile
-  data_policy: "metadata_only" # metadata_only | redacted_excerpt | local_only
+  data_policy: "redacted_excerpt" # metadata_only | redacted_excerpt | local_only
   max_events: 40
   max_input_tokens: 8000
   interval_seconds: 5

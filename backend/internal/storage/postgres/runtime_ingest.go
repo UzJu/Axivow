@@ -27,6 +27,14 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 	}
 	defer tx.Rollback(ctx)
 
+	// Async adjudication is an organization-level switch. Read it once per
+	// batch so a disabled organization enqueues neither alert nor continuous
+	// judgment jobs.
+	judgmentEnabled, err := judgmentAsyncEnabled(ctx, tx, orgID)
+	if err != nil {
+		return 0, err
+	}
+
 	accepted := make([]runtime.Event, 0, len(events))
 	for _, e := range events {
 		// 资产关联在事件写入前解析；解析失败只记日志并留空（未知），不阻断
@@ -69,7 +77,7 @@ ON CONFLICT (installation_id, event_id) DO NOTHING`,
 	for _, e := range accepted {
 		if e.NativeSessionID == "" {
 			s.recordDecision(ctx, tx, orgID, nil, e)
-			if err := s.recordIngestDerivations(ctx, tx, orgID, e, ""); err != nil {
+			if err := s.recordIngestDerivations(ctx, tx, orgID, e, "", judgmentEnabled); err != nil {
 				return 0, err
 			}
 			continue
@@ -90,7 +98,7 @@ WHERE organization_id = $2 AND installation_id = $3 AND event_id = $4`,
 			return 0, err
 		}
 		s.recordDecision(ctx, tx, orgID, &sessionID, e)
-		if err := s.recordIngestDerivations(ctx, tx, orgID, e, sessionID); err != nil {
+		if err := s.recordIngestDerivations(ctx, tx, orgID, e, sessionID, judgmentEnabled); err != nil {
 			return 0, err
 		}
 	}
@@ -109,16 +117,22 @@ WHERE organization_id = $2 AND installation_id = $3 AND event_id = $4`,
 
 // recordIngestDerivations 在同一事务内派生告警与研判任务。仅对本次真正
 // 新写入的事件调用，重复上报的批次不会重复计数；scope 同时携带内部
-// Session UUID，供前端 trace 路由直接跳转。
-func (s *Store) recordIngestDerivations(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string) error {
+// Session UUID，供前端 trace 路由直接跳转。告警任务与持续会话任务使用
+// 不同 trigger_kind，互不覆盖。
+func (s *Store) recordIngestDerivations(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string, judgmentEnabled bool) error {
 	alert, ok, err := recordAlert(ctx, tx, orgID, e, runtimeSessionID)
 	if err != nil {
 		return err
 	}
-	if ok {
-		return enqueueJudgmentJob(ctx, tx, orgID, alert, e)
+	if judgmentEnabled && ok {
+		if err := enqueueJudgmentJob(ctx, tx, orgID, alert, e); err != nil {
+			return err
+		}
 	}
-	return nil
+	if !judgmentEnabled {
+		return nil
+	}
+	return enqueueContinuousJudgmentJob(ctx, tx, orgID, e, runtimeSessionID)
 }
 
 // eventOrderKey 让同一 Session 的事件相邻，并按复合键排序，保证并发批次

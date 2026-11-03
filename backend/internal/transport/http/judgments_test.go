@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
+	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
@@ -115,5 +116,137 @@ func TestListAlertJudgmentsUnknownAlert(t *testing.T) {
 	srv.handleListAlertJudgments(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status=%d body=%s，期望 404", rec.Code, rec.Body.String())
+	}
+}
+
+type sessionSeeder interface {
+	IngestEvents(ctx context.Context, orgID string, events []runtime.Event) (int, error)
+	ListSessions(ctx context.Context, orgID, cursor string, limit int, filter runtime.SessionFilter) ([]runtime.Session, string, error)
+}
+
+func seedSessionForJudgments(t *testing.T, store sessionSeeder, orgID, endpointID, installationID, nativeID string) runtime.Session {
+	t.Helper()
+	ctx := context.Background()
+	raw, _ := json.Marshal(map[string]any{"tool_name": "Bash"})
+	event := runtime.Event{
+		InstallationID: installationID, EndpointID: endpointID, EventID: nativeID + "-e1", Sequence: 1,
+		AgentProduct: "claude-code", Surface: "cli", NativeEventName: "PreToolUse",
+		NormalizedJSON: raw, ObservedAt: time.Date(2026, 11, 2, 1, 0, 0, 0, time.UTC),
+		NativeSessionID: nativeID, OSUserID: "501", AgentInstanceID: "claude-judgments",
+		SessionIDSource: "native",
+	}
+	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{event}); err != nil || n != 1 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	sessions, _, err := store.ListSessions(ctx, orgID, "", 50, runtime.SessionFilter{})
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	for _, session := range sessions {
+		if session.NativeSessionID == nativeID {
+			return session
+		}
+	}
+	t.Fatalf("未找到会话 %s: %+v", nativeID, sessions)
+	return runtime.Session{}
+}
+
+func sessionJudgmentsRequest(t *testing.T, srv *server, orgID, sessionID string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet,
+		"/api/v1/runtime/sessions/"+sessionID+"/judgments?limit=100", nil)
+	req.SetPathValue("sessionID", sessionID)
+	req = req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{
+		ID: "admin-principal", OrganizationID: orgID, Role: identity.RolePlatformAdmin,
+	}}))
+	rec := httptest.NewRecorder()
+	srv.handleListSessionJudgments(rec, req)
+	return rec
+}
+
+// TestListSessionJudgmentsReturnsItemsAndSummary covers the session risk view:
+// newest judgments first and a summary whose max risk matches the session risk
+// semantics (malicious/suspicious only).
+func TestListSessionJudgmentsReturnsItemsAndSummary(t *testing.T) {
+	_, store, _ := newTestServer(t)
+	ctx := context.Background()
+	orgID, endpointID := seedAlertTestData(t, store)
+	session := seedSessionForJudgments(t, store, orgID, endpointID, "inst-http-judgment", "sess-http-judgment")
+
+	base := time.Date(2026, 11, 2, 2, 0, 0, 0, time.UTC)
+	makeItem := func(eventID string, at time.Time, verdict judgment.Verdict, risk int) judgment.Judgment {
+		return judgment.Judgment{
+			OrganizationID: orgID, EventID: eventID, SessionID: session.ID, EndpointID: endpointID,
+			Status: judgment.StatusSucceeded, Verdict: verdict, RiskScore: risk, Confidence: 0.7,
+			TriggerKind: judgment.TriggerSessionEvent, Shadow: true,
+			PromptVersion: judgment.PromptVersion, ModelProfile: "test", CreatedAt: at, UpdatedAt: at,
+		}
+	}
+	if _, err := store.SaveDirect(ctx, makeItem("session-j-old", base, judgment.VerdictSuspicious, 40)); err != nil {
+		t.Fatalf("SaveDirect old: %v", err)
+	}
+	newer, err := store.SaveDirect(ctx, makeItem("session-j-new", base.Add(time.Minute), judgment.VerdictMalicious, 70))
+	if err != nil {
+		t.Fatalf("SaveDirect new: %v", err)
+	}
+
+	srv := &server{runtime: store, judgments: store}
+	rec := sessionJudgmentsRequest(t, srv, orgID, session.ID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Items   []judgment.Judgment             `json:"items"`
+		Summary judgment.SessionJudgmentSummary `json:"summary"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if len(body.Items) != 2 || body.Items[0].ID != newer.ID {
+		t.Fatalf("items 应按 created_at 倒序: %+v", body.Items)
+	}
+	if body.Summary.Count != 2 || body.Summary.MaxRiskScore != 70 ||
+		body.Summary.LatestVerdict != string(judgment.VerdictMalicious) ||
+		body.Summary.LatestAt == nil || !body.Summary.LatestAt.Equal(base.Add(time.Minute)) {
+		t.Fatalf("summary 错误: %+v", body.Summary)
+	}
+}
+
+// TestListSessionJudgmentsCrossOrganizationNotFound proves the session scope is
+// enforced server-side: another organization's session id is a 404.
+func TestListSessionJudgmentsCrossOrganizationNotFound(t *testing.T) {
+	_, store, _ := newTestServer(t)
+	ctx := context.Background()
+	orgA, _ := seedAlertTestData(t, store)
+
+	orgBID := "00000000-0000-4000-8000-000000000002"
+	hash, err := identity.HashPassword("123456")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	roles := make([]identity.Role, 0, len(identity.BuiltinRoles))
+	for name, perms := range identity.BuiltinRoles {
+		roles = append(roles, identity.Role{Name: name, DisplayName: identity.RoleDisplayNames[name], Permissions: perms})
+	}
+	if err := store.Bootstrap(ctx, identity.Organization{ID: orgBID, Name: "org-b"}, roles, identity.CreateUser{
+		Username: "admin-b", DisplayName: "管理员B", Role: identity.RolePlatformAdmin,
+		PasswordHash: hash, MustChangePassword: false,
+	}); err != nil {
+		t.Fatalf("Bootstrap org-b: %v", err)
+	}
+	endpointB, err := store.CreateEndpoint(ctx, orgBID, inventory.Endpoint{
+		Hostname: "host-b", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint org-b: %v", err)
+	}
+	sessionB := seedSessionForJudgments(t, store, orgBID, endpointB.ID, "inst-http-org-b", "sess-http-org-b")
+
+	srv := &server{runtime: store, judgments: store}
+	if rec := sessionJudgmentsRequest(t, srv, orgA, sessionB.ID); rec.Code != http.StatusNotFound {
+		t.Fatalf("跨组织访问 status=%d body=%s，期望 404", rec.Code, rec.Body.String())
+	}
+	if rec := sessionJudgmentsRequest(t, srv, orgBID, sessionB.ID); rec.Code != http.StatusOK {
+		t.Fatalf("本组织访问 status=%d body=%s，期望 200", rec.Code, rec.Body.String())
 	}
 }

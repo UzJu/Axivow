@@ -276,11 +276,13 @@ func hookDeadline(product, event string) time.Duration {
 	return hookDecisionTimeout
 }
 
-// judgmentSyncTimeout returns the policy-owned deadline for a verified
-// product/event. Empty timeout keeps the conservative 2500ms default; an
-// explicit policy value may extend it for a measured fast model.
+// judgmentSyncTimeout returns the policy-owned deadline for any verified
+// product/event synchronous control point. Empty timeout keeps the conservative
+// 2500ms default; an explicit policy value may extend it for a measured fast
+// model. Products without a verified synchronous event keep the short
+// deterministic budget.
 func judgmentSyncTimeout(policy runtime.PolicyBundle, product, event string) (time.Duration, bool) {
-	if product != "claude-code" || policy.Runtime.Judgment == nil {
+	if policy.Runtime.Judgment == nil || !runtime.IsSynchronousEvent(product, event) {
 		return 0, false
 	}
 	sync := policy.Runtime.Judgment.Sync
@@ -303,8 +305,8 @@ func judgmentSyncTimeout(policy runtime.PolicyBundle, product, event string) (ti
 		return hookSyncModelTimeout, true
 	}
 	timeout := time.Duration(sync.TimeoutMS)*time.Millisecond + 500*time.Millisecond
-	if timeout > 15*time.Second {
-		timeout = 15 * time.Second
+	if timeout > 60*time.Second {
+		timeout = 60 * time.Second
 	}
 	return timeout, true
 }

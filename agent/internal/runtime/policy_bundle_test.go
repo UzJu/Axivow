@@ -224,3 +224,32 @@ func TestLoadPolicyBundleNormalizesSectionsIndependently(t *testing.T) {
 		t.Fatalf("合法 sensitive section 不应被另一个 section 降级，得到 %+v", got.Sensitive)
 	}
 }
+
+func TestPolicyBundleRoundTripKeepsJudgment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.json")
+	want := PolicyBundle{
+		Version: "bundle-judgment",
+		Runtime: Policy{
+			Version: "runtime-1",
+			Mode:    ModeObserve,
+			Judgment: &JudgmentPolicy{Sync: JudgmentSync{
+				Enabled: true, Events: []string{"PreToolUse", "pre_tool_call"},
+				TimeoutMS: 30000, MinConfidence: 0.75, FailureMode: FailureModeOpen,
+				RiskBlockThreshold: 70, CanaryPercent: 100,
+			}},
+		},
+		Sensitive: Policy{Version: "sensitive-1", Mode: ModeObserve},
+	}
+	if err := SavePolicyBundle(path, want); err != nil {
+		t.Fatalf("SavePolicyBundle: %v", err)
+	}
+	got := LoadPolicyBundle(path)
+	if got.Runtime.Judgment == nil || !got.Runtime.Judgment.Sync.Enabled {
+		t.Fatalf("judgment 未保留: %+v", got.Runtime.Judgment)
+	}
+	if got.Runtime.Judgment.Sync.TimeoutMS != 30000 ||
+		got.Runtime.Judgment.Sync.RiskBlockThreshold != 70 ||
+		len(got.Runtime.Judgment.Sync.Events) != 2 {
+		t.Fatalf("judgment 字段错误: %+v", got.Runtime.Judgment.Sync)
+	}
+}

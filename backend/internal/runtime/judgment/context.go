@@ -164,6 +164,20 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 	}
 
 	prompts := promptHistory(window)
+	signals := signalsDoc{
+		Session: sessionDoc{
+			AlertID:          alert.ID,
+			DecisionAction:   alert.DecisionAction,
+			EffectStatus:     alert.EffectStatus,
+			EvidenceEventIDs: boundedStrings(alert.EvidenceEventIDs, 12, 80),
+		},
+	}
+	// Continuous session adjudication has no alert or rule. An empty
+	// rule_findings list is honest: the model must judge the event from the
+	// session context, not from a fabricated rule signal.
+	if findings := ruleSignals(alert); len(findings) > 0 {
+		signals.RuleFindings = findings
+	}
 	doc := contextDoc{
 		SchemaVersion: ContextVersion,
 		RequestID:     eventID,
@@ -173,26 +187,9 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 			EndpointID:    alert.Scope.EndpointID,
 			AgentInstance: alert.Scope.AgentInstanceID,
 		},
-		Action: actionFromEvent(current, alert, opts.DataPolicy),
-		Signals: signalsDoc{
-			RuleFindings: []ruleSignal{{
-				RuleID:       alert.RuleID,
-				Category:     alert.Category,
-				Severity:     alert.Severity,
-				ControlPoint: alert.ControlPoint,
-				Action:       alert.DecisionAction,
-				RuleMode:     alert.RuleMode,
-				Reason:       scrubText(alert.Reason, 600),
-				Evidence:     boundedStrings(alert.Evidence, 8, 300),
-			}},
-			Session: sessionDoc{
-				AlertID:          alert.ID,
-				DecisionAction:   alert.DecisionAction,
-				EffectStatus:     alert.EffectStatus,
-				EvidenceEventIDs: boundedStrings(alert.EvidenceEventIDs, 12, 80),
-			},
-		},
-		Policy: policyDoc{Version: alert.PolicyVersion, RuleID: alert.RuleID},
+		Action:  actionFromEvent(current, alert, opts.DataPolicy),
+		Signals: signals,
+		Policy:  policyDoc{Version: alert.PolicyVersion, RuleID: alert.RuleID},
 		Coverage: coverageDoc{
 			Missing:   missingContext(window, current),
 			Truncated: truncated,
@@ -257,6 +254,27 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 		doc.History = doc.History[1:]
 		doc.Coverage.Truncated = true
 	}
+}
+
+// ruleSignals projects the alert's deterministic rule hit. It returns nil when
+// there is nothing to report (continuous session events carry no rule), so the
+// context never invents an empty rule finding.
+func ruleSignals(alert runtime.Alert) []ruleSignal {
+	if alert.RuleID == "" && alert.Category == "" && alert.Severity == "" &&
+		alert.ControlPoint == "" && alert.DecisionAction == "" && alert.RuleMode == "" &&
+		alert.Reason == "" && len(alert.Evidence) == 0 {
+		return nil
+	}
+	return []ruleSignal{{
+		RuleID:       alert.RuleID,
+		Category:     alert.Category,
+		Severity:     alert.Severity,
+		ControlPoint: alert.ControlPoint,
+		Action:       alert.DecisionAction,
+		RuleMode:     alert.RuleMode,
+		Reason:       scrubText(alert.Reason, 600),
+		Evidence:     boundedStrings(alert.Evidence, 8, 300),
+	}}
 }
 
 func findEvent(events []runtime.StoredEvent, eventID string) (runtime.StoredEvent, bool) {
