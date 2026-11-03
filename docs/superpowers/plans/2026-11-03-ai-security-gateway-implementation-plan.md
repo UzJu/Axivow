@@ -14,6 +14,14 @@
 
 ---
 
+## 实现状态（2026-11-03）
+
+- **已交付**：数据面（`backend/cmd/axivow-gateway` + `backend/internal/gateway/{routing,proxy,stream,inspect,protocol,pipeline,auth,quota,trace,events,metrics,audit,server}`）、控制面（`gateway/admin`，挂在 `/api/v1/gateway/`，`/bundles` 用 Bearer 令牌、ETag、ed25519 签名）、迁移 `00045`–`00048`、trace/事件异步写 PostgreSQL（`trace.storage`）、虚拟 Key、严格 YAML 配置；前端 5 个页面（应用、模型与路由、请求、可观测、用量与健康）。
+- **已验证**：`go build ./backend/...`、`go vet`、`go test ./backend/internal/gateway/...`、前端 `tsc` / `build` / `vitest`（32 文件 318 用例）、OpenAI 与 Anthropic SSE 端到端脱敏测试、压测桩（32 并发 1s：41,645 请求、0 错误、p50 0.67ms、p99 2.30ms）。
+- **未验证**：Docker Compose / macOS 虚拟机部署验收；官方 SDK（openai-python、Anthropic SDK、Vercel AI SDK）真实回放；`api/openapi/axivow.yaml` 尚未补 Gateway 端点（共享契约单写）；50M 请求/日的容量与保留期仍需实测。
+
+---
+
 ## Global Constraints
 
 以下约束适用于每一个任务，任务说明中不再重复。违反任意一条即视为任务未完成。
