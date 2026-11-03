@@ -774,3 +774,36 @@ func TestSessionMemoryRelevantByToolAndPath(t *testing.T) {
 		t.Fatalf("相关事件顺序错误: %+v", relevant)
 	}
 }
+
+func TestIngestEnqueuesSummaryJobWhenEnabled(t *testing.T) {
+	store := newTestStore(t)
+	store.ConfigureSessionMemory(true, "redacted_excerpt")
+	store.ConfigureSessionMemorySummary(true)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-0000000000c8"
+	bootstrapOrg(ctx, t, store, orgID, "org-summary-enqueue", "admin")
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-summary-enqueue", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	base := memoryTestBase(endpoint.ID, "sess-summary-enqueue")
+	t0 := time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC)
+	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{
+		memoryTestEvent(base, "summary-enqueue-1", 7, "PreToolUse", t0, map[string]any{"tool_name": "Bash"}),
+	}); err != nil || n != 1 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	session := memoryTestSession(t, store, ctx, orgID, "sess-summary-enqueue")
+	var trigger string
+	var target int64
+	if err := store.pool.QueryRow(ctx, `
+SELECT trigger, target_sequence FROM runtime_session_memory_jobs
+WHERE organization_id=$1 AND session_id=$2`, orgID, session.ID).Scan(&trigger, &target); err != nil {
+		t.Fatalf("读取摘要任务: %v", err)
+	}
+	if trigger != memory.SummaryKindSegment || target != 7 {
+		t.Fatalf("摘要任务字段错误: trigger=%s target=%d", trigger, target)
+	}
+}

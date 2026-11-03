@@ -1,6 +1,6 @@
 # 长会话上下文 AI 研判方案
 
-> 状态：P0 已实现（2026-11-03）；P1/P2/P3 未实现。
+> 状态：P0 已实现（2026-11-03）；P1 摘要后端已实现但默认关闭；P2/P3 未实现。
 > 范围：Axivow 运行时安全，长会话（100K–500K 字符/token）下的持续上下文理解、风险累积和下一步拦截。
 > 结论：**不把 500K 原文塞给模型，也不用摘要替代证据。** 采用“不可变事件 + 固定事实/约束 + 关键事件 + 最近窗口 + 相关性检索 + 版本化摘要 + 判决账本”的分层架构。
 
@@ -306,25 +306,26 @@ runtime_judgment:
 #### P0 性能实测（2026-11-03）
 
 - 10K 投影：`SessionMemorySnapshot` 约 5.3ms。
-- 10K 单事务全链路摄入：约 14.6s（记忆按会话批量写入）；1K 单批约 1.23s。
-- 100K 全链路按 10×10K 批次：10 批合计约 162s，批后快照约 8ms。
-- 100K 单事务曾超过 10 分钟超时，说明不应把超大事件集放进一个 `IngestEvents` 事务；真实 Agent 必须按有界批次摄入。
+- 10K 单事务全链路摄入（记忆开启、批量记忆）：约 1.16s（约 8.6K events/s）。
+- 100K 按 10×10K 批次：约 10.6s（约 9.4K events/s）；100K 单事务优化后约 9.7–11.5s。
+- 500K 按 50×10K 批次：约 45.5s；批后 200 条窗口快照约 9.4ms。该测试开启会话记忆、关闭异步模型研判，不等同于 500K 次模型调用。
 - 500K 投影、100 个 key、1000 个路径、100 个 URL host：默认 20 条窗口快照约 7.3ms，200 条窗口约 4.0ms，`BuildContextFromMemory(200)` 约 13.8ms，packet 约 23.8KB。
 - 500K 批量写入测试库约 7.8s；这是直接 SQL 批量构造，不代表真实逐批 Agent 摄入。
 - 相关性检索按当前事件的 tool/path/URL/command 维度分别走索引，再在 Go 中合并评分；`relevance_limit` 默认 20。
 - 注意：500K 批量插入后若 PostgreSQL 尚未 `ANALYZE`，统计信息仍按少量行估算，首次 recent 查询可能选择 bitmap scan，实测约 212ms；执行 `ANALYZE runtime_session_memory_events` 后恢复为索引扫描。生产应依赖 autovacuum/analyze，或在批量导入后显式 ANALYZE。
-- 以上是单机 PostgreSQL 测试库结果；500K 完整 Agent 摄入、并发租户和真实模型链路仍未验证。
+- 综上，事件摄入 + 记忆读取已具备 500K 规模的可运行路径；500K 次真实模型研判的延迟/成本仍未验证。
 - 记忆快照的 `recent` 是查询时的最近 20 条投影，再过滤掉当前事件及之后的事件；当前事件若早于该窗口，history 可能为空，coverage 会标记 `memory_recent_filtered`，不会伪造历史。
 - Claude Code Mods 的 `ModsPromptSubmit` 只上报 `prompt_chars`、不带 prompt 原文：P0 仍会计数并投影，但会标记 `prompt_text_unavailable`，不会生成假的 `user_goal`。
 - 高风险研判（非 shadow、risk ≥ 70）会写入 `high_risk` 固定 key，只保存分数、结论与证据 event ID，不复制模型 rationale。
 
-### P1：模型摘要 + 版本/覆盖/预算
+### P1：模型摘要 + 版本/覆盖/预算（后端已实现，默认关闭）
 
-- `memory/summarize.go`、`prompt.go`；摘要 Worker 模型调用、source_hash、租约、重试、会话级预算；
-- FTS 迁移 `00037`；
-- 摘要 claim 证据回查；
-- 最终摘要/超时 sweeper；
-- 前端版本/降级/claim。
+- `00040_runtime_session_memory_summary.sql`：`runtime_session_memory_versions`、`runtime_session_memory_jobs`、摘要水位字段。
+- `memory/summary.go`、`summary_prompt.go`、`segment.go`：严格 JSON、claim event_ids 必须在段输入内、禁止 summary-of-summary。
+- `jobs/session_memory_worker.go`：source_hash 幂等、租约、退避、5 次失败 degraded、会话级调用预算、预算超限 skipped_budget。
+- `judgment/assemble.go`、`runner.go`：`memory.summary` 只作为索引；摘要不进入 EventText；预算先丢 history，再丢 claims/正文，最后失败；metadata_only 不发送摘要正文。
+- 配置 `runtime_judgment.session_memory.summary`：默认 `enabled: false`，启用后 Worker 才运行。
+- 尚未完成：最终摘要/超时 sweeper、FTS、前端版本/claim 展示、真实模型验收。
 
 验收：fake model 覆盖超时/非法/未知 event_id/注入/预算；相同 source_hash 不重复调用；摘要证据不能单独触发 malicious。
 

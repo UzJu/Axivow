@@ -51,6 +51,7 @@ type Store struct {
 	// disabled deployment neither writes nor exposes memory content.
 	sessionMemoryEnabled    bool
 	sessionMemoryDataPolicy string
+	sessionSummaryEnabled   bool
 }
 
 // ConfigureSessionMemory applies the deployment-level memory switch and data
@@ -62,6 +63,12 @@ func (s *Store) ConfigureSessionMemory(enabled bool, dataPolicy string) {
 
 // SessionMemoryEnabled reports whether collection is enabled for this store.
 func (s *Store) SessionMemoryEnabled() bool { return s.sessionMemoryEnabled }
+
+// ConfigureSessionMemorySummary enables enqueueing P1 summary jobs during
+// ingestion. The summary Worker itself is a separate process component.
+func (s *Store) ConfigureSessionMemorySummary(enabled bool) {
+	s.sessionSummaryEnabled = enabled
+}
 
 // New opens a connection pool and verifies connectivity.
 func New(ctx context.Context, cfg Config) (*Store, error) {

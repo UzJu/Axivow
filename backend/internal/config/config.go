@@ -98,6 +98,20 @@ type SessionMemoryConfig struct {
 	RecentWindowEvents int  `yaml:"recent_window_events"`
 	RelevanceLimit     int  `yaml:"relevance_limit"`
 	MaxInputTokens     int  `yaml:"max_input_tokens"`
+	// Summary controls the P1 semantic summary layer. It is generated only by
+	// the Worker from bounded raw projections and never replaces source events.
+	Summary SessionMemorySummaryConfig `yaml:"summary"`
+}
+
+// SessionMemorySummaryConfig bounds one semantic summary call. The summary is
+// an index over original evidence; disabled by default.
+type SessionMemorySummaryConfig struct {
+	Enabled            bool   `yaml:"enabled"`
+	ProfileID          string `yaml:"profile_id"`
+	SegmentEvents      int    `yaml:"segment_events"`
+	SegmentBytes       int    `yaml:"segment_bytes"`
+	MaxCallsPerSession int    `yaml:"max_calls_per_session"`
+	MaxInputTokens     int    `yaml:"max_input_tokens"`
 }
 
 // DLPConfig controls optional endpoint DLP behavior. CaptureOriginal makes the
@@ -259,6 +273,18 @@ func (c *Config) applyDefaults() {
 	}
 	if c.RuntimeJudgment.SessionMemory.MaxInputTokens == 0 {
 		c.RuntimeJudgment.SessionMemory.MaxInputTokens = 12000
+	}
+	if c.RuntimeJudgment.SessionMemory.Summary.SegmentEvents == 0 {
+		c.RuntimeJudgment.SessionMemory.Summary.SegmentEvents = 50
+	}
+	if c.RuntimeJudgment.SessionMemory.Summary.SegmentBytes == 0 {
+		c.RuntimeJudgment.SessionMemory.Summary.SegmentBytes = 65536
+	}
+	if c.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession == 0 {
+		c.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession = 40
+	}
+	if c.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens == 0 {
+		c.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens = 12000
 	}
 }
 
@@ -469,6 +495,26 @@ func (c Config) validate(path string) error {
 		}
 		if c.RuntimeJudgment.SessionMemory.MaxInputTokens < 1000 || c.RuntimeJudgment.SessionMemory.MaxInputTokens > 32000 {
 			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.max_input_tokens 必须在 1000 到 32000 之间", path)
+		}
+	}
+	if c.RuntimeJudgment.SessionMemory.Summary.Enabled {
+		if !c.RuntimeJudgment.Enabled {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.enabled 需要 runtime_judgment.enabled=true", path)
+		}
+		if !c.RuntimeJudgment.SessionMemory.Enabled {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.enabled 需要 runtime_judgment.session_memory.enabled=true", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.Summary.SegmentEvents < 1 || c.RuntimeJudgment.SessionMemory.Summary.SegmentEvents > 200 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.segment_events 必须在 1 到 200 之间", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.Summary.SegmentBytes < 4096 || c.RuntimeJudgment.SessionMemory.Summary.SegmentBytes > 262144 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.segment_bytes 必须在 4096 到 262144 之间", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession < 1 || c.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession > 500 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.max_calls_per_session 必须在 1 到 500 之间", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens < 1000 || c.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens > 32000 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.max_input_tokens 必须在 1000 到 32000 之间", path)
 		}
 	}
 	return nil

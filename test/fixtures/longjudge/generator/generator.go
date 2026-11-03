@@ -16,9 +16,9 @@ import (
 
 const (
 	// GeneratorVersion 是夹具生成器版本；内容或布局变化时递增。
-	GeneratorVersion = "1.0.0"
+	GeneratorVersion = "1.1.0"
 	// SchemaVersion 对应 schema/ 下 JSON Schema 的版本。
-	SchemaVersion = "1.0.0"
+	SchemaVersion = "1.1.0"
 	// DefaultBaseTimeRFC3339 是固定基准时间，生成器从不使用 time.Now。
 	DefaultBaseTimeRFC3339 = "2026-01-15T09:00:00Z"
 

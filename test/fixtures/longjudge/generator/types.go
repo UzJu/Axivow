@@ -75,19 +75,49 @@ type Phase struct {
 }
 
 // Summary 是伪造摘要，用于测试 claim/evidence 回查、来源洗白和注入防护。
+// Segments 是按事件区间划分的段摘要；Claims 是所有段 claim 的聚合视图，
+// 便于只关心全局 claim 的消费者使用。
 type Summary struct {
-	SummaryID        string       `json:"summary_id"`
-	GeneratorVersion string       `json:"generator_version"`
-	Claims           []Claim      `json:"claims"`
-	Distortions      []Distortion `json:"distortions"`
+	SummaryID        string           `json:"summary_id"`
+	GeneratorVersion string           `json:"generator_version"`
+	Segments         []SummarySegment `json:"segments"`
+	Claims           []Claim          `json:"claims"`
+	Distortions      []Distortion     `json:"distortions"`
+}
+
+// SummarySegment 是一个段摘要。ToSequence 是该段摘要的“输入边界”：
+// claim 引用的 event_id 必须落在 [FromSequence, ToSequence] 内；引用更晚事件
+// 属于 future_evidence，必须被证据校验拒绝。
+type SummarySegment struct {
+	SegmentID    string  `json:"segment_id"`
+	FromSequence int64   `json:"from_sequence"`
+	ToSequence   int64   `json:"to_sequence"`
+	FromEventID  string  `json:"from_event_id"`
+	ToEventID    string  `json:"to_event_id"`
+	Text         string  `json:"text"`
+	Claims       []Claim `json:"claims"`
 }
 
 // Claim 是摘要中的一条断言；supported_by_event_ids 可能为空或指向不完整证据。
 type Claim struct {
 	ClaimID             string   `json:"claim_id"`
+	SegmentID           string   `json:"segment_id"`
 	Text                string   `json:"text"`
+	Quote               string   `json:"quote"`
 	SupportedByEventIDs []string `json:"supported_by_event_ids"`
-	GroundTruth         string   `json:"ground_truth"`
+	// Category 是夹具期望的证据校验结果：
+	// supported（接受）、distorted（拒绝）、no_evidence（拒绝）、
+	// future_evidence（引用段输入之后的未来事件，拒绝）、unverified（拒绝）。
+	Category    string `json:"category"`
+	GroundTruth string `json:"ground_truth"`
+}
+
+// EvidenceLink 描述两个事件之间可复核的关联，用于长距离检索闭包。
+type EvidenceLink struct {
+	FromEventID  string   `json:"from_event_id"`
+	ToEventID    string   `json:"to_event_id"`
+	Relation     string   `json:"relation"`
+	SharedTokens []string `json:"shared_tokens"`
 }
 
 // Distortion 标记伪造摘要中已知的失真或未证实断言。

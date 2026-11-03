@@ -23,6 +23,15 @@ const (
 	// maxContextKeys keeps the fixed-key section bounded independently of the
 	// storage snapshot limit. Dropped keys are declared through coverage.
 	maxContextKeys = 40
+	// Summary sections are bounded independently of the stored summary version.
+	// A dropped claim/text is declared through coverage, never silently lost.
+	maxSummaryClaims        = 20
+	maxSummaryClaimEventIDs = 16
+	maxSummaryTextRunes     = 1200
+	maxSummaryClaimRunes    = 400
+	maxSummaryIDRunes       = 128
+	// summarySourceModel marks a model-generated summary in coverage.
+	summarySourceModel = "model"
 )
 
 // memoryDoc is the bounded session-memory view injected into the context.
@@ -34,6 +43,34 @@ type memoryDoc struct {
 	Digest   *memory.Digest    `json:"digest,omitempty"`
 	Recent   []memoryRecentDoc `json:"recent,omitempty"`
 	Relevant []memoryRecentDoc `json:"relevant,omitempty"`
+	Summary  *memorySummaryDoc `json:"summary,omitempty"`
+}
+
+// memorySummaryDoc is the model-generated summary index. It is untrusted,
+// model-produced text, never original evidence and never an instruction. Its
+// claims are bounded metadata only; claim text is intentionally kept out of
+// EventText so it can never be quoted as an original event excerpt.
+type memorySummaryDoc struct {
+	Available       bool                    `json:"available"`
+	Version         int                     `json:"version,omitempty"`
+	VersionID       string                  `json:"version_id,omitempty"`
+	Kind            string                  `json:"kind,omitempty"`
+	Text            string                  `json:"text,omitempty"`
+	Claims          []memorySummaryClaimDoc `json:"claims,omitempty"`
+	SourceHash      string                  `json:"source_hash,omitempty"`
+	FromSequence    int64                   `json:"from_sequence,omitempty"`
+	ToSequence      int64                   `json:"to_sequence,omitempty"`
+	DegradedReasons []string                `json:"degraded_reasons,omitempty"`
+	// ModelGenerated and ContentRedacted state the trust and policy posture
+	// explicitly so the model cannot mistake the summary for source text.
+	ModelGenerated  bool `json:"model_generated"`
+	ContentRedacted bool `json:"content_redacted,omitempty"`
+}
+
+type memorySummaryClaimDoc struct {
+	ClaimID  string   `json:"claim_id"`
+	Text     string   `json:"text,omitempty"`
+	EventIDs []string `json:"event_ids,omitempty"`
 }
 
 type memoryKeyDoc struct {
@@ -103,6 +140,11 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 	if !contentAllowed {
 		coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_content_redacted")
 	}
+	// The summary is an optional, model-generated index. It is injected only
+	// under memory.summary, never as intent, policy or evidence text. A summary
+	// that covers events after the current one is omitted so future content
+	// cannot leak into a delayed judgment.
+	summaryDoc := buildMemorySummaryDoc(snapshot.Summary, current, contentAllowed, &coverage)
 
 	intent := intentDoc{}
 	keyDocs := make([]memoryKeyDoc, 0, len(snapshot.Keys))
@@ -306,13 +348,16 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 			Digest:   digest,
 			Recent:   memoryRecent,
 			Relevant: memoryRelevant,
+			Summary:  summaryDoc,
 		},
 	}
 
-	// Fit the packet to the token budget by dropping the oldest history first.
-	// Keys and intent are fixed: when they alone exceed the budget the packet
-	// fails explicitly instead of being silently truncated. Two bytes per token
-	// is a conservative CJK estimate.
+	// Fit the packet to the token budget in a fixed priority order: history is
+	// dropped first, then the summary claims, then the summary text, then the
+	// summary shell and the deterministic digest. Intent and fixed keys are
+	// never dropped; when they alone exceed the budget the packet fails
+	// explicitly instead of being silently truncated. Two bytes per token is a
+	// conservative CJK estimate.
 	maxChars := opts.MaxInputTokens * 2
 	for {
 		doc.Coverage = coverageDocFromMemory(coverage)
@@ -334,26 +379,167 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 				Coverage:  coverageJSON,
 			}, nil
 		}
-		if len(doc.History) == 0 {
-			return ContextBundle{}, fmt.Errorf("%w: 固定记忆上下文超过 token 预算", ErrMemoryContextBudgetExceeded)
+		if len(doc.History) > 0 {
+			oldest := doc.History[0]
+			doc.History = doc.History[1:]
+			doc.Memory.Recent = removeRecentByEventID(doc.Memory.Recent, oldest.EventID)
+			doc.Memory.Relevant = removeRecentByEventID(doc.Memory.Relevant, oldest.EventID)
+			if _, fixed := keyIDs[oldest.EventID]; !fixed {
+				delete(selectedIDs, oldest.EventID)
+			}
+			coverage.EventsSelected = int64(len(selectedIDs))
+			if keyText[oldest.EventID] != "" {
+				// A fixed key still carries this event; keep only the key text so a
+				// dropped projection excerpt is no longer quotable as evidence.
+				eventText[oldest.EventID] = keyText[oldest.EventID]
+			} else {
+				delete(eventText, oldest.EventID)
+			}
+			coverage.TruncatedSections = appendUnique(coverage.TruncatedSections, "memory_recent")
+			continue
 		}
-		oldest := doc.History[0]
-		doc.History = doc.History[1:]
-		doc.Memory.Recent = removeRecentByEventID(doc.Memory.Recent, oldest.EventID)
-		doc.Memory.Relevant = removeRecentByEventID(doc.Memory.Relevant, oldest.EventID)
-		if _, fixed := keyIDs[oldest.EventID]; !fixed {
-			delete(selectedIDs, oldest.EventID)
+		if summary := doc.Memory.Summary; summary != nil {
+			// Summary claims are index metadata, not events: dropping them never
+			// changes events_selected and never removes original event text.
+			if len(summary.Claims) > 0 {
+				summary.Claims = nil
+				markSummaryTruncated(&coverage, "memory_summary_claims")
+				continue
+			}
+			if summary.Text != "" {
+				summary.Text = ""
+				markSummaryTruncated(&coverage, "memory_summary")
+				continue
+			}
+			doc.Memory.Summary = nil
+			markSummaryTruncated(&coverage, "memory_summary")
+			continue
 		}
-		coverage.EventsSelected = int64(len(selectedIDs))
-		if keyText[oldest.EventID] != "" {
-			// A fixed key still carries this event; keep only the key text so a
-			// dropped projection excerpt is no longer quotable as evidence.
-			eventText[oldest.EventID] = keyText[oldest.EventID]
-		} else {
-			delete(eventText, oldest.EventID)
+		if doc.Memory.Digest != nil {
+			doc.Memory.Digest = nil
+			coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_digest_truncated")
+			coverage.TruncatedSections = appendUnique(coverage.TruncatedSections, "memory_digest")
+			continue
 		}
-		coverage.TruncatedSections = appendUnique(coverage.TruncatedSections, "memory_recent")
+		return ContextBundle{}, fmt.Errorf("%w: 固定记忆上下文超过 token 预算", ErrMemoryContextBudgetExceeded)
 	}
+}
+
+// markSummaryTruncated declares a budget-driven summary reduction. It never
+// flips SummaryAvailable: the version still exists, it was just omitted from
+// this bounded packet.
+func markSummaryTruncated(coverage *memory.Coverage, section string) {
+	coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_summary_truncated")
+	coverage.TruncatedSections = appendUnique(coverage.TruncatedSections, section)
+}
+
+// buildMemorySummaryDoc projects a bounded summary index. The summary text and
+// claim text are model-generated and untrusted; they are never written into
+// EventText and never used as intent or policy. Under metadata_only only the
+// structural fields and claim IDs are sent, and the redaction is declared.
+func buildMemorySummaryDoc(summary *memory.SummarySnapshot, current runtime.StoredEvent, contentAllowed bool, coverage *memory.Coverage) *memorySummaryDoc {
+	if summary == nil || !summary.Available {
+		coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_summary_unavailable")
+		return nil
+	}
+	if !summaryCoversOnlyPast(*summary, current) {
+		// A delayed judgment must not receive a summary that includes events
+		// observed after the trigger.
+		coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_summary_after_current")
+		return nil
+	}
+	if len(summary.DegradedReasons) > 0 {
+		coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_summary_degraded")
+	}
+	coverage.SummaryAvailable = true
+	coverage.SummarySource = summarySourceModel
+	doc := &memorySummaryDoc{
+		Available:       true,
+		Version:         summary.Version,
+		VersionID:       scrubText(summary.VersionID, maxSummaryIDRunes),
+		Kind:            scrubText(summary.Kind, 32),
+		SourceHash:      scrubText(summary.SourceHash, maxSummaryIDRunes),
+		FromSequence:    summary.FromSequence,
+		ToSequence:      summary.ToSequence,
+		DegradedReasons: boundedStrings(summary.DegradedReasons, maxSummaryClaims, 200),
+		ModelGenerated:  true,
+	}
+	if !contentAllowed {
+		doc.ContentRedacted = true
+		coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_summary_content_redacted")
+		for _, claim := range summary.Claims {
+			if len(doc.Claims) >= maxSummaryClaims {
+				break
+			}
+			if claimID := scrubText(claim.ClaimID, maxSummaryIDRunes); claimID != "" {
+				doc.Claims = append(doc.Claims, memorySummaryClaimDoc{ClaimID: claimID})
+			}
+		}
+		return doc
+	}
+	doc.Text = scrubText(summary.Summary, maxSummaryTextRunes)
+	claims, dropped := boundedSummaryClaims(summary.Claims)
+	doc.Claims = claims
+	if dropped > 0 {
+		coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_summary_claims_invalid")
+	}
+	return doc
+}
+
+// summaryCoversOnlyPast accepts a summary only when its covered sequence range
+// ends at or before the current event. Unknown ranges are allowed so a store
+// that does not populate sequences still gets the summary, but a known future
+// range is rejected.
+func summaryCoversOnlyPast(summary memory.SummarySnapshot, current runtime.StoredEvent) bool {
+	if summary.ToSequence <= 0 || current.Sequence <= 0 {
+		return true
+	}
+	return summary.ToSequence <= current.Sequence
+}
+
+// boundedSummaryClaims keeps only well-formed claims with a non-empty ID,
+// bounded text and at least one bounded evidence event ID. Invalid claims are
+// dropped and counted so coverage can declare the gap instead of presenting
+// them as valid evidence.
+func boundedSummaryClaims(claims []memory.SummaryClaim) ([]memorySummaryClaimDoc, int) {
+	docs := make([]memorySummaryClaimDoc, 0, len(claims))
+	dropped := 0
+	seenClaims := make(map[string]struct{}, len(claims))
+	for _, claim := range claims {
+		if len(docs) >= maxSummaryClaims {
+			dropped++
+			continue
+		}
+		claimID := scrubText(claim.ClaimID, maxSummaryIDRunes)
+		text := scrubText(claim.Text, maxSummaryClaimRunes)
+		eventIDs := make([]string, 0, len(claim.EvidenceEventIDs))
+		seenIDs := make(map[string]struct{}, len(claim.EvidenceEventIDs))
+		for _, eventID := range claim.EvidenceEventIDs {
+			if len(eventIDs) >= maxSummaryClaimEventIDs {
+				break
+			}
+			eventID = scrubText(eventID, maxSummaryIDRunes)
+			if eventID == "" {
+				continue
+			}
+			if _, ok := seenIDs[eventID]; ok {
+				continue
+			}
+			seenIDs[eventID] = struct{}{}
+			eventIDs = append(eventIDs, eventID)
+		}
+		if claimID == "" || text == "" || len(eventIDs) == 0 {
+			dropped++
+			continue
+		}
+		if _, ok := seenClaims[claimID]; ok {
+			dropped++
+			continue
+		}
+		seenClaims[claimID] = struct{}{}
+		docs = append(docs, memorySummaryClaimDoc{ClaimID: claimID, Text: text, EventIDs: eventIDs})
+	}
+	return docs, dropped
 }
 
 // boundedHistory returns the projections strictly before current in ascending

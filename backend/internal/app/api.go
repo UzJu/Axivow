@@ -78,6 +78,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		cfg.RuntimeJudgment.SessionMemory.Enabled,
 		cfg.RuntimeJudgment.DataPolicy,
 	)
+	store.ConfigureSessionMemorySummary(cfg.RuntimeJudgment.SessionMemory.Summary.Enabled)
 
 	if err := ensureBootstrapped(ctx, store, logger); err != nil {
 		return fmt.Errorf("初始化组织与管理员失败: %w", err)
@@ -413,6 +414,7 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		cfg.RuntimeJudgment.SessionMemory.Enabled,
 		cfg.RuntimeJudgment.DataPolicy,
 	)
+	store.ConfigureSessionMemorySummary(cfg.RuntimeJudgment.SessionMemory.Summary.Enabled)
 	models, err := modelprovider.NewManager(cfg.ModelsPath, cfg.Models)
 	if err != nil {
 		return err
@@ -447,6 +449,23 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		go func() {
 			if err := judgmentWorker.Run(ctx); err != nil && ctx.Err() == nil {
 				logger.Error("研判 Worker 退出", "error", err)
+			}
+		}()
+	}
+	if cfg.RuntimeJudgment.SessionMemory.Summary.Enabled {
+		summaryWorker := jobs.NewSessionMemoryWorker(logger, store,
+			func() (jobs.Model, error) { return models.Current() },
+			jobs.SessionMemoryWorkerConfig{
+				Enabled:            true,
+				ProfileID:          cfg.RuntimeJudgment.SessionMemory.Summary.ProfileID,
+				SegmentEvents:      cfg.RuntimeJudgment.SessionMemory.Summary.SegmentEvents,
+				SegmentBytes:       cfg.RuntimeJudgment.SessionMemory.Summary.SegmentBytes,
+				MaxCallsPerSession: cfg.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession,
+				MaxInputTokens:     cfg.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens,
+			}, 10*time.Second)
+		go func() {
+			if err := summaryWorker.Run(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("会话摘要 Worker 退出", "error", err)
 			}
 		}()
 	}
