@@ -1,0 +1,141 @@
+name: OS Matrix
+
+# 跨操作系统验证 Agent 探针：单元测试、交叉编译、真实二进制 Hook/安装卸载，
+# 以及 launchd/systemd/SCM 服务生命周期。服务测试只在一次性的托管 runner
+# 上运行，不在开发机安装系统服务。
+
+on:
+  push:
+    branches:
+      - main
+      - test/gha-os-matrix
+  pull_request:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: os-matrix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: unit-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-22.04
+          - ubuntu-24.04
+          - macos-15
+          - macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build agent
+        run: go build ./agent/...
+      - name: Unit tests
+        run: go test ./agent/... -count=1
+      - name: Vet
+        run: go vet ./agent/...
+
+  build-windows:
+    name: build-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-2022
+          - windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build agent
+        run: go build ./agent/...
+      - name: Vet
+        run: go vet ./agent/...
+
+  windows-unit-report:
+    # 已知缺口：现有单元测试大量断言 Unix mode（0600/0644），Windows 上
+    # Mode().Perm() 返回 666/777。该 job 只暴露问题，不阻塞矩阵。
+    name: windows-unit-known-gaps
+    runs-on: windows-2025
+    timeout-minutes: 25
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Unit tests (informational)
+        run: go test ./agent/... -count=1
+
+  cross-build:
+    name: cross-build-${{ matrix.goos }}-${{ matrix.goarch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+          - { goos: windows, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Cross build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -eux
+          out="$RUNNER_TEMP/axivow-agent-${GOOS}-${GOARCH}"
+          CGO_ENABLED=0 go build -trimpath -o "$out" ./agent/cmd/axivow-agent
+          test -s "$out"
+          file "$out" || true
+
+  os-smoke:
+    name: smoke-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-22.04
+          - ubuntu-24.04
+          - windows-2022
+          - windows-2025
+          - macos-15
+          - macos-15-intel
+    env:
+      AXIVOW_OSMATRIX_SERVICE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Real-binary OS smoke
+        run: go test ./test/osmatrix -v -count=1

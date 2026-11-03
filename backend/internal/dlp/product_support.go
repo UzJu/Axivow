@@ -78,9 +78,11 @@ var productBlockVerificationLevels = map[string]productBlockVerification{
 // ruleBlockProductAllowlist 收窄特定规则的 block 产品范围。未登记的规则允许
 // 所有达到 block 验证等级的产品；空列表表示任何产品都暂不可 block。
 var ruleBlockProductAllowlist = map[string][]string{
-	// goal_drift 依赖 Claude Code 的意图事实，非 Claude 产品不得 block。
-	RuleSessionGoalDrift: {"claude-code"},
-	// usage_budget 的 Mods usage 事件尚未实机验证，任何产品暂不可 block。
+	// goal_drift 依赖意图事实：Claude Code 端到端验证，Codex 仅在 Hook 进程级
+	// 验证（真实 codex exec 端到端未完成），block 时由 reason 注明该限制。
+	RuleSessionGoalDrift: {"claude-code", "codex"},
+	// usage_budget 的 Mods usage 事件尚未实机验证，任何产品暂不可 block；
+	// Backend block 校验据此拒绝配置。
 	RuleModelUsageBudget: {},
 }
 
@@ -338,7 +340,7 @@ func blockSupportReason(product string) string {
 func ruleUnverifiedNote(ruleID string) string {
 	switch ruleID {
 	case RuleSessionGoalDrift:
-		return "规则依赖 Claude Code 意图事实"
+		return "规则依赖已验证的意图事实"
 	case RuleModelUsageBudget:
 		return "usage 事件未验证"
 	default:

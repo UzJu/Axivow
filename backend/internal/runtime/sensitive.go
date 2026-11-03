@@ -41,6 +41,13 @@ type SensitiveEvent struct {
 	Scrubbed        bool                 `json:"scrubbed"`
 	Applied         bool                 `json:"applied"`
 	ObservedAt      time.Time            `json:"observed_at"`
+	// Read-only asset linkage projection. AssetID empty means unknown; the
+	// tool fields only expose the tool name and the Skill name, never other
+	// tool_input content.
+	AssetID        string `json:"asset_id"`
+	AssetVersionID string `json:"asset_version_id"`
+	ToolName       string `json:"tool_name"`
+	ToolInputSkill string `json:"tool_input_skill"`
 }
 
 // SensitiveEventFilter 过滤敏感事件列表。Category 匹配 `_axivow_dlp.categories`

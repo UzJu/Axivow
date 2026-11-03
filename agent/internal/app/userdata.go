@@ -16,6 +16,7 @@ func userRuntimePaths(home string) []string {
 		filepath.Join(base, "events.jsonl"),
 		filepath.Join(base, "sessions"),
 		filepath.Join(base, "identity"),
+		filepath.Join(base, "judge-bridge.json"),
 	}
 }
 

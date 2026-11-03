@@ -387,8 +387,10 @@ func builtinParamsEqualDefault(ruleID string, params map[string]any) bool {
 
 // validateBuiltinRuleBlock 校验 block 的模式前置条件：MCP 与模型切换规则必须
 // 配置非空 allowlist，委派规则的控制点 ModsAgentSpawn 不是同步控制点因而永远
-// 不能 block，且所有规则的 block 仍须落在已验证的同步控制点。当前
-// PreModelSwitch 尚未验证为同步控制点，因此模型切换规则实际上不能 block，
+// 不能 block，且所有规则的 block 仍须落在已验证的同步控制点。此外，block 必须
+// 至少有一个产品在能力矩阵中达到 block；矩阵全为 observe/unknown/unsupported
+// 时拒绝配置，避免策略展示与配置校验不一致。
+// 当前 PreModelSwitch 尚未验证为同步控制点，因此模型切换规则实际上不能 block，
 // 与 Agent rulepack 的校验保持一致（否则 Backend 会生成 Agent 拒绝的策略）。
 func validateBuiltinRuleBlock(rule BuiltinRule, params map[string]any) error {
 	switch rule.ID {
@@ -408,7 +410,22 @@ func validateBuiltinRuleBlock(rule BuiltinRule, params map[string]any) error {
 	if !rule.supportsBlock() {
 		return fmt.Errorf("内置规则 %s 没有已验证的同步控制点，不能设置为 block", rule.ID)
 	}
+	if !ruleHasBlockVerifiedProduct(rule) {
+		return fmt.Errorf("内置规则 %s 在全部已注册产品上都未完成实机阻断验证，不能设置为 block", rule.ID)
+	}
 	return nil
+}
+
+// ruleHasBlockVerifiedProduct 报告规则是否至少在一个已注册产品的能力矩阵中
+// 达到 block。矩阵未完成实机验证的产品不会出现 block，因此这里直接复用
+// builtinRuleProductSupport，保证配置校验与展示一致。
+func ruleHasBlockVerifiedProduct(rule BuiltinRule) bool {
+	for _, support := range builtinRuleProductSupport(rule) {
+		if support.Status == ProductSupportBlock {
+			return true
+		}
+	}
+	return false
 }
 
 func mcpAllowlistConfigured(params map[string]any) bool {

@@ -17,7 +17,7 @@ func scanSession(row rowScanner) (runtime.Session, error) {
 	var s runtime.Session
 	err := row.Scan(&s.ID, &s.OrganizationID, &s.EndpointID, &s.OSUserID, &s.AgentInstanceID, &s.AgentProduct,
 		&s.NativeSessionID, &s.SessionIDSource, &s.Status, &s.Cwd, &s.TranscriptPath, &s.ParentSessionID,
-		&s.StartedAt, &s.EndedAt, &s.LastEventAt)
+		&s.StartedAt, &s.EndedAt, &s.LastEventAt, &s.RiskScore)
 	return s, err
 }
 
@@ -27,7 +27,10 @@ func (s *Store) ListSessions(ctx context.Context, orgID, cursor string, limit in
 	}
 	q := `SELECT id, organization_id, endpoint_id, os_user_id, agent_instance_id, agent_product,
        native_session_id, session_id_source, status, cwd, transcript_path, parent_session_id,
-       started_at, ended_at, last_event_at
+       started_at, ended_at, last_event_at,
+       COALESCE((SELECT MAX(j.risk_score) FROM runtime_judgments j
+                 WHERE j.session_id = agent_sessions.id::text
+                   AND j.verdict IN ('malicious','suspicious')), 0)
 FROM agent_sessions WHERE organization_id = $1`
 	args := []any{orgID}
 	if filter.EndpointID != "" {
@@ -40,7 +43,12 @@ FROM agent_sessions WHERE organization_id = $1`
 	}
 	if filter.Status != "" {
 		args = append(args, string(filter.Status))
-		q += fmt.Sprintf(` AND status = $%d`, len(args))
+		if filter.Status == runtime.SessionActive {
+			// resumed 表示恢复后仍在进行，筛选“进行中”必须包含它。
+			q += fmt.Sprintf(` AND status IN ($%d, 'resumed')`, len(args))
+		} else {
+			q += fmt.Sprintf(` AND status = $%d`, len(args))
+		}
 	}
 	if cursor != "" {
 		args = append(args, cursor)
@@ -77,7 +85,10 @@ func (s *Store) GetAgentSession(ctx context.Context, orgID, sessionID string) (r
 	sess, err := scanSession(s.pool.QueryRow(ctx, `
 SELECT id, organization_id, endpoint_id, os_user_id, agent_instance_id, agent_product,
        native_session_id, session_id_source, status, cwd, transcript_path, parent_session_id,
-       started_at, ended_at, last_event_at
+       started_at, ended_at, last_event_at,
+       COALESCE((SELECT MAX(j.risk_score) FROM runtime_judgments j
+                 WHERE j.session_id = agent_sessions.id::text
+                   AND j.verdict IN ('malicious','suspicious')), 0)
 FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, sessionID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.Session{}, runtime.ErrNotFound
@@ -304,7 +315,8 @@ func (s *Store) EndpointEvents(ctx context.Context, orgID, endpointID, nativeEve
 	rows, err := s.pool.Query(ctx, `
 SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
        native_event_name, native_schema_version, session_run_id, native_agent_id,
-       native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at
+       native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at,
+       COALESCE(asset_id::text, ''), COALESCE(asset_version_id::text, ''), asset_link_source
 FROM runtime_events
 WHERE organization_id = $1 AND endpoint_id = $2
   AND ($3 = '' OR native_event_name = $3)
@@ -366,11 +378,35 @@ VALUES ($1, $2, $3, NULLIF($4, '')::uuid, $5, $6, $7, $8, $9, $10, $11)`,
 		orgID, sessionID, target, d.PolicyID, d.PolicyVersion, d.RuleID, d.Action, d.ControlPoint, d.Reason, d.ExecutionStatus, e.ObservedAt)
 }
 
+// SessionEventsByNative resolves a product-native session to the internal
+// agent_sessions id and returns its stored event window. It is used by the
+// synchronous judge, where the current event has not been ingested yet.
+func (s *Store) SessionEventsByNative(ctx context.Context, orgID, endpointID, osUserID, agentInstanceID, product, nativeSessionID string) ([]runtime.StoredEvent, error) {
+	if nativeSessionID == "" {
+		return nil, nil
+	}
+	var sessionID string
+	err := s.pool.QueryRow(ctx, `
+SELECT id FROM agent_sessions
+WHERE organization_id = $1 AND endpoint_id = $2 AND os_user_id = $3
+  AND agent_instance_id = $4 AND agent_product = $5 AND native_session_id = $6
+ORDER BY last_event_at DESC
+LIMIT 1`, orgID, endpointID, osUserID, agentInstanceID, product, nativeSessionID).Scan(&sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.SessionEvents(ctx, orgID, sessionID)
+}
+
 func (s *Store) SessionEvents(ctx context.Context, orgID, sessionID string) ([]runtime.StoredEvent, error) {
 	rows, err := s.pool.Query(ctx, `
 SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
        native_event_name, native_schema_version, session_run_id, native_agent_id,
-       native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at
+       native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at,
+       COALESCE(asset_id::text, ''), COALESCE(asset_version_id::text, ''), asset_link_source
 FROM runtime_events
 WHERE organization_id = $1 AND session_id = $2
 ORDER BY observed_at ASC, sequence ASC`, orgID, sessionID)
@@ -393,7 +429,8 @@ func (s *Store) SessionEvent(ctx context.Context, orgID, sessionID, eventID stri
 	event, err := scanStoredEvent(s.pool.QueryRow(ctx, `
 SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
        native_event_name, native_schema_version, session_run_id, native_agent_id,
-       native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at
+       native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at,
+       COALESCE(asset_id::text, ''), COALESCE(asset_version_id::text, ''), asset_link_source
 FROM runtime_events
 WHERE organization_id = $1 AND session_id = $2 AND event_id = $3`, orgID, sessionID, eventID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -416,7 +453,8 @@ func (s *Store) SessionEventsAfter(ctx context.Context, orgID, sessionID string,
 	rows, err := s.pool.Query(ctx, `
 SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
        native_event_name, native_schema_version, session_run_id, native_agent_id,
-       native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at
+       native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at,
+       COALESCE(asset_id::text, ''), COALESCE(asset_version_id::text, ''), asset_link_source
 FROM runtime_events
 WHERE organization_id = $1 AND session_id = $2
   AND (observed_at, sequence) > ($3, $4)
@@ -444,6 +482,7 @@ func scanStoredEvent(row rowScanner) (runtime.StoredEvent, error) {
 		&e.EventID, &e.Sequence, &e.AgentProduct, &e.ProductVersion, &e.AdapterVersion,
 		&e.Surface, &e.NativeEventName, &e.NativeSchemaVersion, &e.SessionRunID,
 		&e.NativeAgentID, &e.NativeToolID, &coverage, &normalized, &payload, &e.ObservedAt,
+		&e.AssetID, &e.AssetVersionID, &e.AssetLinkSource,
 	); err != nil {
 		return runtime.StoredEvent{}, err
 	}

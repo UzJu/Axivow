@@ -12,6 +12,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
 	"github.com/UzJu/Axivow/backend/internal/policy"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
 
 // Options carries the dependencies and bounded session/auth parameters the
@@ -27,6 +28,7 @@ type Options struct {
 	ModelUsage                 inventory.ModelUsageStore
 	Policies                   policy.Store
 	Runtime                    runtime.Store
+	Judgments                  judgment.Store
 	Assessments                assessment.Store
 	SessionIdle                time.Duration
 	SessionAbsolute            time.Duration
@@ -58,6 +60,7 @@ type server struct {
 	modelUsage                 inventory.ModelUsageStore
 	policies                   policy.Store
 	runtime                    runtime.Store
+	judgments                  judgment.Store
 	assessments                assessment.Store
 	sessionIdle                time.Duration
 	sessionAbsolute            time.Duration
@@ -90,6 +93,7 @@ func NewRouter(opts Options) http.Handler {
 		modelUsage:                 opts.ModelUsage,
 		policies:                   opts.Policies,
 		runtime:                    opts.Runtime,
+		judgments:                  opts.Judgments,
 		assessments:                opts.Assessments,
 		sessionIdle:                opts.SessionIdle,
 		sessionAbsolute:            opts.SessionAbsolute,
@@ -153,6 +157,7 @@ func NewRouter(opts Options) http.Handler {
 
 	// Assets.
 	mux.Handle("GET /api/v1/assets", s.wrap(s.handleListAssets, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/assets/risk-summary", s.wrap(s.handleAssetRiskSummary, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/assets/{id}", s.wrap(s.handleGetAsset, identity.PermAssetsRead))
 	mux.Handle("PATCH /api/v1/assets/{id}/approval", s.wrap(s.handleApproveAsset, identity.PermAssetsApprove))
 	mux.Handle("GET /api/v1/assets/{id}/content", s.wrap(s.handleGetAssetContent, identity.PermAssetsContentRead))
@@ -189,10 +194,21 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/sensitive-events", s.wrap(s.handleListSensitiveEvents, identity.PermRuntimeRead))
 	mux.Handle("POST /api/v1/sensitive-events/{eventID}/reveal", s.wrap(s.handleRevealSensitiveOriginal, identity.PermDlpReveal))
 
+	// Runtime protection (built-in runtime rules, independent policy/mode).
+	mux.Handle("GET /api/v1/runtime/judgment-settings", s.wrap(s.handleGetJudgmentSettings, identity.PermPoliciesRead))
+	mux.Handle("PUT /api/v1/runtime/judgment-settings", s.wrap(s.handleSaveJudgmentSettings, identity.PermPoliciesDraft))
+	mux.Handle("GET /api/v1/runtime-protection", s.wrap(s.handleGetRuntimeProtection, identity.PermPoliciesRead))
+	mux.Handle("PUT /api/v1/runtime-protection", s.wrap(s.handleSaveRuntimeProtection, identity.PermPoliciesDraft))
+	mux.Handle("POST /api/v1/runtime-protection/publish", s.wrap(s.handlePublishRuntimeProtection, ""))
+
 	// Runtime alerts: deduplicated protection hits and their triage lifecycle.
 	mux.Handle("GET /api/v1/runtime/alerts", s.wrap(s.handleListAlerts, identity.PermRuntimeRead))
 	mux.Handle("POST /api/v1/runtime/alerts/{alertID}/triage", s.wrap(s.handleTriageAlert, identity.PermRuntimeTriage))
 	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/related-skills", s.wrap(s.handleAlertRelatedSkills, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/judgments", s.wrap(s.handleListAlertJudgments, identity.PermRuntimeJudgmentRead))
+	mux.Handle("POST /api/v1/runtime/alerts/{alertID}/judgments", s.wrap(s.handleRunAlertJudgment, identity.PermRuntimeJudgmentRun))
+	mux.Handle("GET /api/v1/runtime/judgments/{judgmentID}", s.wrap(s.handleGetJudgment, identity.PermRuntimeJudgmentRead))
+	mux.Handle("POST /api/v1/runtime/judgments/{judgmentID}/feedback", s.wrap(s.handleJudgmentFeedback, identity.PermRuntimeTriage))
 
 	// Runtime sessions and control actions.
 	mux.Handle("GET /api/v1/sessions", s.wrap(s.handleListSessions, identity.PermRuntimeRead))

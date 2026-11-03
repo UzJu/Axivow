@@ -147,11 +147,19 @@ export default function AlertOverview({
     traceLoading,
     traceFailed,
     canReadSensitive,
+    controlPoint: alert.control_point,
   });
   const resultEvent = evidence.resultEvent;
   const resultFields = resultEvent?.normalized_fields ?? {};
   const resultText = evidence.resultText;
   const canLoadResult = Boolean(sessionId && evidence.toolUseId);
+  const isPromptEvent = alert.control_point === 'UserPromptSubmit';
+  const resultSectionTitle =
+    evidence.kind === 'not_applicable'
+      ? isPromptEvent
+        ? '输入拦截结果'
+        : '控制点结果'
+      : '实际执行结果';
   const duration = resultFields.duration_ms;
   const conclusion = conclusionMeta(alert);
   const observe =
@@ -199,7 +207,7 @@ export default function AlertOverview({
             <div className="alert-case__section-title">
               <span className="alert-case__step">01</span>
               <h3>它尝试做什么</h3>
-              <Tag>{tool || '工具未上报'}</Tag>
+              <Tag>{tool || (isPromptEvent ? '用户输入' : '工具未上报')}</Tag>
             </div>
             <div className="alert-case__code">
               <div className="alert-case__code-header">
@@ -266,12 +274,17 @@ export default function AlertOverview({
           <section className="alert-case__section">
             <div className="alert-case__section-title">
               <span className="alert-case__step">02</span>
-              <h3>实际执行结果</h3>
+              <h3>{resultSectionTitle}</h3>
               <Tag color={evidenceTagColor(evidence.tone)}>
                 {evidence.label}
               </Tag>
             </div>
-            {evidence.kind === 'not_requested' && canLoadResult ? (
+            {evidence.kind === 'not_applicable' ? (
+              <div className="alert-case__missing">
+                <strong>{evidence.label}</strong>
+                <p>{evidence.description}</p>
+              </div>
+            ) : evidence.kind === 'not_requested' && canLoadResult ? (
               <div className="alert-case__missing">
                 <strong>尚未读取工具返回</strong>
                 <p>{evidence.description}</p>
@@ -332,18 +345,20 @@ export default function AlertOverview({
                 ) : null}
               </div>
             )}
-            <div className="alert-case__context">
-              <DesktopOutlined />
-              <span>关联方式</span>
-              <code>
-                {evidence.toolUseId
-                  ? `tool_use_id=${evidence.toolUseId}`
-                  : '未提供 tool_use_id'}
-                {evidence.matchedVia
-                  ? ` · 匹配字段 ${matchedViaLabel(evidence.matchedVia)}`
-                  : ''}
-              </code>
-            </div>
+            {evidence.kind !== 'not_applicable' ? (
+              <div className="alert-case__context">
+                <DesktopOutlined />
+                <span>关联方式</span>
+                <code>
+                  {evidence.toolUseId
+                    ? `tool_use_id=${evidence.toolUseId}`
+                    : '未提供 tool_use_id'}
+                  {evidence.matchedVia
+                    ? ` · 匹配字段 ${matchedViaLabel(evidence.matchedVia)}`
+                    : ''}
+                </code>
+              </div>
+            ) : null}
             {resultEvent ? (
               <div className="alert-case__source">
                 结果来源：{resultEvent.event_id} ·{' '}

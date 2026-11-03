@@ -86,3 +86,14 @@ dlp:
 
 # 独立模型文件支持控制台原子保存，API/Worker 自动读取最新版本。
 models_file: "models.yaml"
+
+# 运行时上下文语义研判：默认关闭。开启后复用 models 的默认 profile，
+# 不需要为 DeepSeek-v4-flash 单独创建配置；如需指定已有 profile 才填 profile_id。
+runtime_judgment:
+  enabled: false
+  profile_id: ""              # 空 = 使用 models.default_profile
+  data_policy: "metadata_only" # metadata_only | redacted_excerpt | local_only
+  max_events: 40
+  max_input_tokens: 8000
+  interval_seconds: 5
+  shadow: true                # 只写研判结果，不修改告警状态/级别

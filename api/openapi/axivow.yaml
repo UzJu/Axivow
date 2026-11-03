@@ -47,6 +47,8 @@ tags:
     description: Platform-owned Observe/Block policy lifecycle.
   - name: sensitive-protection
     description: Manageable sensitive data detectors, rules and DLP events.
+  - name: runtime-protection
+    description: Built-in runtime protection rules with an independent policy and mode.
   - name: actions
     description: Kill switch and recovery control actions.
   - name: audit
@@ -785,6 +787,48 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AssetList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /assets/risk-summary:
+    get:
+      operationId: listAssetRiskSummaries
+      summary: Batch risk summary for assets shown in AI BOM views
+      tags: [assets]
+      x-permission: assets:read
+      description: |
+        Aggregates existing risk evidence per asset without changing the asset
+        catalogue. Sources are permission-gated independently: `skill_findings`
+        requires `findings:read`; `runtime_alerts` and `sensitive_events`
+        require `runtime:read`; `mcp_config` requires only `assets:read`.
+        Unauthorized sources are omitted and reported in
+        `unauthorized_sources`; they must never be rendered as `none`.
+
+        `risk_state` distinguishes an assessed asset with no findings
+        (`assessed` + `risk_level: none`) from an asset that was never checked
+        (`not_assessed`), from a check that could not produce a conclusion
+        (`unknown`), and from a source the caller may not read
+        (`not_authorized`). Runtime alerts and sensitive events are linked by
+        evidence (session/endpoint/tool name), not by a stored asset key; their
+        source entries carry `inferred: true` and a `link_basis`.
+      parameters:
+        - name: asset_ids
+          in: query
+          required: true
+          schema: { type: string }
+          description: Comma-separated asset IDs. 1-200 IDs per request.
+        - name: sources
+          in: query
+          schema: { type: string }
+          description: Comma-separated subset of skill_findings, mcp_config, runtime_alerts, sensitive_events.
+      responses:
+        '200':
+          description: Risk summaries for the requested assets
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetRiskSummaryList'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -1629,6 +1673,124 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /runtime/alerts/{alertID}/judgments:
+    parameters:
+      - name: alertID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: listAlertJudgments
+      summary: List contextual AI judgments for an alert
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      description: |
+        Judgments are advisory, organization-scoped results. They never replace
+        the policy decision or the endpoint execution result.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Judgment list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeJudgmentList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Judgment service not enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    post:
+      operationId: runAlertJudgment
+      summary: Enqueue a fresh AI judgment for an alert
+      tags: [runtime]
+      x-permission: runtime:judgment_run
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '202':
+          description: Judgment queued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [queued] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: Judgment service not enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/judgments/{judgmentID}:
+    parameters:
+      - name: judgmentID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getRuntimeJudgment
+      summary: Get one AI judgment
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      responses:
+        '200':
+          description: Judgment detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeJudgment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: Judgment service not enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/judgments/{judgmentID}/feedback:
+    parameters:
+      - name: judgmentID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: submitJudgmentFeedback
+      summary: Record a human conclusion for an AI judgment
+      tags: [runtime]
+      x-permission: runtime:triage
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/JudgmentFeedbackRequest' }
+      responses:
+        '201':
+          description: Feedback stored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JudgmentFeedback' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: Judgment service not enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   # ----------------------------------------------------------------- policies
   /policies:
     get:
@@ -1794,14 +1956,10 @@ paths:
       tags: [sensitive-protection]
       x-permission: policies:read
       description: |
-        Returns the current detectors, DLP rules and the full built-in runtime
-        rule catalog with stored overrides applied (`builtin_rules`). Before a
-        policy exists the response carries built-in detectors, no DLP rules,
-        and default built-in rule states. Parameterized rules include effective
-        `params` with defaults applied. Every rule includes a static
-        `product_support` matrix: only entries with `status: block` may be shown
-        as enforced, while `observe`, `unknown` and `unsupported` are shown as
-        not blocking on that product.
+        Returns the current detectors and DLP rules for the `sensitive_data`
+        policy category. Built-in runtime rules are managed by
+        `/runtime-protection` and are not part of this response. Before a
+        policy exists the response carries built-in detectors and no DLP rules.
       responses:
         '200':
           description: Sensitive data protection configuration
@@ -1818,11 +1976,10 @@ paths:
       x-permission: policies:draft
       description: |
         Merges custom detectors over the built-in defaults, validates patterns
-        with Go RE2, validates `builtin_rules` overrides including per-rule
-        `params` (unknown keys, wrong types and out-of-range values are
-        rejected), and stores the rendered YAML (including
-        `spec.builtinRules`) as revision `current_revision + 1`. The policy is
-        not distributed until published.
+        with Go RE2, and stores detectors and DLP rules as revision
+        `current_revision + 1`. Built-in runtime rules are not accepted here;
+        use `/runtime-protection`. The policy is not distributed until
+        published.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
       requestBody:
@@ -1860,6 +2017,120 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/SensitiveProtectionPublishRequest'
+      responses:
+        '202':
+          description: Published policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ----------------------------------------------------- runtime protection
+  /runtime/judgment-settings:
+    get:
+      operationId: getRuntimeJudgmentSettings
+      summary: Get contextual judgment sync settings
+      tags: [runtime]
+      x-permission: policies:read
+      responses:
+        '200':
+          description: Judgment sync settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeJudgmentSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: saveRuntimeJudgmentSettings
+      summary: Save contextual judgment sync settings
+      tags: [runtime]
+      x-permission: policies:draft
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RuntimeJudgmentSettings' }
+      responses:
+        '200':
+          description: Saved settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeJudgmentSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /runtime-protection:
+    get:
+      operationId: getRuntimeProtection
+      summary: Get the runtime protection configuration
+      tags: [runtime-protection]
+      x-permission: policies:read
+      description: |
+        Returns the built-in runtime rule catalog and the stored overrides for
+        the `runtime` policy category. Sensitive data detectors and DLP rules
+        are managed separately under `/sensitive-protection`.
+      responses:
+        '200':
+          description: Runtime protection configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeProtectionConfig'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: saveRuntimeProtection
+      summary: Save runtime protection as a new policy revision
+      tags: [runtime-protection]
+      x-permission: policies:draft
+      description: |
+        Accepts only `mode`, `scope` and `builtin_rules`. Detectors and DLP
+        rules belong to the sensitive-protection policy and are rejected here.
+        Omitted sections preserve the current runtime revision.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuntimeProtectionSaveRequest'
+      responses:
+        '200':
+          description: Revision saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeProtectionSaveResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /runtime-protection/publish:
+    post:
+      operationId: publishRuntimeProtection
+      summary: Publish the current runtime protection revision
+      tags: [runtime-protection]
+      x-permission: policies:publish_observe
+      description: |
+        Requires `policies:publish_observe` for mode=observe, or
+        `policies:publish_block` for mode=block. Publishing affects only the
+        `runtime` policy category and never changes the sensitive policy.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuntimeProtectionPublishRequest'
       responses:
         '202':
           description: Published policy
@@ -3150,6 +3421,114 @@ components:
           items: { $ref: '#/components/schemas/Asset' }
         next_cursor: { type: [string, 'null'] }
 
+    AssetRiskLevel:
+      type: string
+      enum: [critical, high, medium, low, info, none, unknown]
+      description: >-
+        Highest effective severity across authorized sources. `none` means at
+        least one source was assessed and produced no findings; `unknown`
+        means no source could produce a conclusion (not assessed, incomplete,
+        or no authorized source).
+
+    AssetRiskState:
+      type: string
+      enum: [assessed, not_assessed, unknown, not_authorized]
+      description: >-
+        Aggregate state for the asset. `not_authorized` is only used when every
+        requested source was filtered by permission; the response also lists
+        each omitted source in `unauthorized_sources`.
+
+    AssetRiskSeverityCounts:
+      type: object
+      required: [critical, high, medium, low, info]
+      properties:
+        critical: { type: integer }
+        high: { type: integer }
+        medium: { type: integer }
+        low: { type: integer }
+        info: { type: integer }
+
+    AssetRiskSourceSummary:
+      type: object
+      required: [source, risk_level, finding_count, by_severity, inferred, link_basis, limitations]
+      properties:
+        source:
+          type: string
+          enum: [skill_findings, mcp_config, runtime_alerts, sensitive_events]
+        risk_level: { $ref: '#/components/schemas/AssetRiskLevel' }
+        finding_count:
+          type: integer
+          description: Non-coverage findings counted for this source, including non-resolved states except false_positive and resolved.
+        open_finding_count: { type: integer }
+        alert_count:
+          type: integer
+          description: Runtime alerts linked to this asset through the session/endpoint/tool evidence.
+        event_count:
+          type: integer
+          description: Sensitive events linked to this asset through the session/endpoint/tool evidence.
+        coverage_gap_count:
+          type: integer
+          description: Coverage gaps are not risk findings and are never added to finding_count.
+        by_severity: { $ref: '#/components/schemas/AssetRiskSeverityCounts' }
+        last_seen_at: { type: [string, 'null'], format: date-time }
+        last_assessed_at: { type: [string, 'null'], format: date-time }
+        assessment_state:
+          type: string
+          enum: [not_run, queued, running, completed, failed, inconclusive, unknown]
+        link_basis:
+          type: string
+          enum: [asset_id, skill_name_endpoint, session_endpoint, endpoint, none]
+          description: How the source was attached to this asset. Only asset_id is a stored, direct key.
+        inferred:
+          type: boolean
+          description: True when the source is linked by evidence rather than a stored asset key.
+        limitations:
+          type: array
+          items: { type: string }
+
+    AssetRiskSummary:
+      type: object
+      required: [asset_id, asset_type, name, agent_product, risk_state, risk_level, sources, unauthorized_sources]
+      properties:
+        asset_id: { type: string }
+        asset_type: { $ref: '#/components/schemas/AssetType' }
+        name: { type: string }
+        agent_product: { type: string }
+        risk_state: { $ref: '#/components/schemas/AssetRiskState' }
+        risk_level: { $ref: '#/components/schemas/AssetRiskLevel' }
+        sources:
+          type: array
+          items: { $ref: '#/components/schemas/AssetRiskSourceSummary' }
+        unauthorized_sources:
+          type: array
+          items: { type: string }
+        limitations:
+          type: array
+          items: { type: string }
+
+    AssetRiskSummaryTotals:
+      type: object
+      required: [assets_total, assets_with_risk, assets_assessed_none, assets_not_assessed, assets_unknown, by_severity]
+      properties:
+        assets_total: { type: integer }
+        assets_with_risk: { type: integer }
+        assets_assessed_none: { type: integer }
+        assets_not_assessed: { type: integer }
+        assets_unknown: { type: integer }
+        by_severity: { $ref: '#/components/schemas/AssetRiskSeverityCounts' }
+
+    AssetRiskSummaryList:
+      type: object
+      required: [items, summary, unauthorized_sources]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AssetRiskSummary' }
+        summary: { $ref: '#/components/schemas/AssetRiskSummaryTotals' }
+        unauthorized_sources:
+          type: array
+          items: { type: string }
+
     AssetApprovalPatch:
       type: object
       required: [approved, reason]
@@ -3667,6 +4046,14 @@ components:
         policy_version: { type: string }
         model_version: { type: string }
         scope: { $ref: '#/components/schemas/AlertScope' }
+        asset_id:
+          type: string
+          description: Linked asset, when the triggering event resolved to exactly one asset. Empty means unresolved, never "no asset involved".
+        asset_version_id: { type: string }
+        asset_link_source:
+          type: string
+          enum: [agent, backend, ambiguous, none, '']
+          description: How the alert's asset linkage was resolved. Empty means historical or not attempted.
         exception_id: { type: [string, 'null'], format: uuid }
         comment: { type: string, description: Latest triage comment. }
         created_at: { type: string, format: date-time }
@@ -3693,6 +4080,87 @@ components:
           format: uuid
           description: Omit to keep the current assignee; send an empty string to clear it.
         comment: { type: string, maxLength: 4000 }
+
+    RuntimeJudgment:
+      type: object
+      required: [judgment_id, event_id, status, trigger_kind, risk_score, confidence, categories, evidence, shadow]
+      properties:
+        judgment_id: { type: string, format: uuid }
+        alert_id: { type: [string, 'null'], format: uuid }
+        event_id: { type: string }
+        session_id: { type: string }
+        endpoint_id: { type: [string, 'null'], format: uuid }
+        rule_id: { type: string }
+        control_point: { type: string }
+        status:
+          type: string
+          enum: [succeeded, failed, undetermined, skipped_budget]
+        verdict:
+          type: string
+          enum: [benign, suspicious, malicious, undetermined]
+        risk_score: { type: integer, minimum: 0, maximum: 100 }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        categories:
+          type: array
+          items: { type: string }
+        evidence:
+          type: array
+          items:
+            type: object
+            required: [event_id, quote]
+            properties:
+              event_id: { type: string }
+              quote: { type: string }
+        rationale: { type: string, description: AI explanation; treat as untrusted display text. }
+        recommended_action:
+          type: string
+          enum: [allow, review, block, '']
+        model_profile: { type: string }
+        model_name: { type: string }
+        model_revision: { type: string }
+        prompt_version: { type: string }
+        context_version: { type: string }
+        policy_version: { type: string }
+        context_hash: { type: string }
+        trigger_kind:
+          type: string
+          enum: [policy_decision, user_prompt, sampling, interval, session_end, session_timeout]
+        shadow: { type: boolean }
+        cache_hit: { type: boolean }
+        input_tokens: { type: integer }
+        output_tokens: { type: integer }
+        latency_ms: { type: integer, format: int64 }
+        error_code: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    RuntimeJudgmentList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/RuntimeJudgment' }
+
+    JudgmentFeedbackRequest:
+      type: object
+      required: [verdict]
+      properties:
+        verdict:
+          type: string
+          enum: [confirmed, false_positive, needs_review, inconclusive]
+        note: { type: string, maxLength: 4000 }
+
+    JudgmentFeedback:
+      type: object
+      required: [feedback_id, judgment_id, actor_id, verdict, created_at]
+      properties:
+        feedback_id: { type: string, format: uuid }
+        judgment_id: { type: string, format: uuid }
+        actor_id: { type: string, format: uuid }
+        verdict: { type: string }
+        note: { type: string }
+        created_at: { type: string, format: date-time }
 
     SkillRuntimeInvocation:
       type: object
@@ -4187,6 +4655,31 @@ components:
           description: "Known blind spots, false-positive sources and coverage gaps."
           items: { type: string }
 
+    RuleGuidance:
+      type: object
+      description: Backend-owned display metadata aligned with the rulepack; never stored in policy YAML.
+      required: [objective, attack_principle, attack_methods, defense_mechanism, examples]
+      properties:
+        objective: { type: string }
+        attack_principle: { type: string }
+        attack_methods:
+          type: array
+          items:
+            type: object
+            required: [title, description]
+            properties:
+              title: { type: string }
+              description: { type: string }
+        defense_mechanism: { type: string }
+        examples:
+          type: array
+          items:
+            type: object
+            required: [title, content]
+            properties:
+              title: { type: string }
+              content: { type: string }
+
     BuiltinRuleState:
       type: object
       description: |
@@ -4204,6 +4697,7 @@ components:
         - implemented
         - configurable
         - detection
+        - guidance
         - enabled
         - mode
         - source
@@ -4236,6 +4730,8 @@ components:
           description: "Whether the console may change enabled, mode and params. Matches implemented."
         detection:
           $ref: '#/components/schemas/Detection'
+        guidance:
+          $ref: '#/components/schemas/RuleGuidance'
         enabled:
           type: boolean
           description: "Effective enabled state after applying the stored override."
@@ -4394,7 +4890,7 @@ components:
 
     SensitiveProtectionConfig:
       type: object
-      required: [policy_id, policy_name, mode, status, current_revision, detectors, rules, builtin_rules]
+      required: [policy_id, policy_name, mode, status, current_revision, detectors, rules]
       properties:
         policy_id: { type: string }
         policy_name: { type: string }
@@ -4416,52 +4912,31 @@ components:
         rules:
           type: array
           items: { $ref: '#/components/schemas/DlpRule' }
-        builtin_rules:
-          type: array
-          description: |
-            Full built-in runtime rule catalog with the stored overrides
-            applied (currently 20 implemented rules; planned entries would have
-            `implemented: false`). Defaults are returned before a policy exists
-            and for policies saved without `spec.builtinRules`: every
-            implemented rule enabled=true with default_mode=observe (effective
-            mode observe), and parameterized rules carry default `params`.
-          items: { $ref: '#/components/schemas/BuiltinRuleState' }
 
     SensitiveProtectionSaveRequest:
       type: object
-      required: [mode, detectors, rules]
+      required: [mode]
       properties:
         mode: { $ref: '#/components/schemas/PolicyMode' }
         scope:
           type: object
-          description: "Optional product scope. Redact on a product-specific rewrite control point (for example Cursor preToolUse) requires products to list that product."
+          description: "Optional product scope. Redact on a product-specific rewrite control point (for example Cursor preToolUse) requires products to list that product. Omitted preserves the current scope."
           properties:
             products:
               type: array
               items: { type: string }
         detectors:
           type: array
+          description: Omitted preserves the current detectors; the sensitive-data page submits its own detector list.
           items: { $ref: '#/components/schemas/DlpDetector' }
         rules:
           type: array
+          description: Omitted preserves the current DLP rules. Built-in runtime rules are managed by /runtime-protection and are rejected here.
           items: { $ref: '#/components/schemas/DlpRule' }
-        builtin_rules:
-          type: array
-          description: |
-            Built-in rule overrides written to `spec.builtinRules`, including
-            per-rule `params`. Omitted means all rules use defaults; an empty
-            array removes existing overrides. Entries equal to the defaults
-            (including default params) are normalized away. Unknown IDs,
-            duplicate IDs, invalid modes, enabling or blocking a planned rule,
-            invalid params (unknown key, wrong type, out of range), blocking
-            MCP/model rules without a non-empty allowlist, and any block
-            without a validated synchronous control point are rejected with
-            code `invalid_builtin_rules`.
-          items: { $ref: '#/components/schemas/BuiltinRuleOverride' }
 
     SensitiveProtectionSaveResponse:
       type: object
-      required: [policy_id, revision, hash, yaml, builtin_rules]
+      required: [policy_id, revision, hash, yaml]
       properties:
         policy_id: { type: string }
         revision: { type: integer }
@@ -4469,14 +4944,80 @@ components:
         yaml:
           type: string
           description: "Canonical policy YAML (apiVersion: axivow/v1)."
-        builtin_rules:
-          type: array
-          description: |
-            Built-in rule states after saving, in the same shape as the GET
-            response, including each rule's per-product `product_support`.
-          items: { $ref: '#/components/schemas/BuiltinRuleState' }
 
     SensitiveProtectionPublishRequest:
+      type: object
+      required: [mode]
+      properties:
+        mode: { $ref: '#/components/schemas/PolicyMode' }
+
+    RuntimeJudgmentSettings:
+      type: object
+      required: [enabled, events, timeout_ms, min_confidence, failure_mode, risk_block_threshold, canary_percent, shadow]
+      properties:
+        enabled: { type: boolean }
+        events:
+          type: array
+          items: { type: string, enum: [UserPromptSubmit, PreToolUse, PermissionRequest, ConfigChange, PostToolBatch] }
+        timeout_ms: { type: integer, minimum: 100, maximum: 180000 }
+        min_confidence: { type: number, minimum: 0, maximum: 1 }
+        failure_mode: { type: string, enum: [observe, closed] }
+        risk_block_threshold: { type: number, minimum: 0, maximum: 100 }
+        canary_percent: { type: integer, minimum: 0, maximum: 100 }
+        shadow: { type: boolean }
+        updated_at: { type: string, format: date-time }
+
+    RuntimeProtectionConfig:
+      type: object
+      required: [policy_id, policy_name, mode, status, current_revision, scope, builtin_rules]
+      properties:
+        policy_id: { type: string }
+        policy_name: { type: string }
+        mode: { $ref: '#/components/schemas/PolicyMode' }
+        status:
+          type: string
+          enum: [draft, validated, observe_published, block_published, superseded, rolled_back]
+        current_revision: { type: integer }
+        scope:
+          type: object
+          properties:
+            products:
+              type: array
+              items: { type: string }
+        builtin_rules:
+          type: array
+          items: { $ref: '#/components/schemas/BuiltinRuleState' }
+
+    RuntimeProtectionSaveRequest:
+      type: object
+      required: [mode]
+      properties:
+        mode: { $ref: '#/components/schemas/PolicyMode' }
+        scope:
+          type: object
+          description: Omitted preserves the current runtime scope.
+          properties:
+            products:
+              type: array
+              items: { type: string }
+        builtin_rules:
+          type: array
+          description: Omitted preserves the current runtime rule overrides.
+          items: { $ref: '#/components/schemas/BuiltinRuleOverride' }
+
+    RuntimeProtectionSaveResponse:
+      type: object
+      required: [policy_id, revision, hash, yaml, builtin_rules]
+      properties:
+        policy_id: { type: string }
+        revision: { type: integer }
+        hash: { type: string }
+        yaml: { type: string }
+        builtin_rules:
+          type: array
+          items: { $ref: '#/components/schemas/BuiltinRuleState' }
+
+    RuntimeProtectionPublishRequest:
       type: object
       required: [mode]
       properties:
@@ -4535,6 +5076,16 @@ components:
               text: { type: string }
         scrubbed: { type: boolean }
         applied: { type: boolean }
+        asset_id:
+          type: string
+          description: Linked asset resolved from the event, when exactly one asset matched. Empty means unresolved.
+        asset_version_id: { type: string }
+        tool_name:
+          type: string
+          description: Normalized tool name observed in the event, when reported.
+        tool_input_skill:
+          type: string
+          description: Skill name from tool_input.skill only. Other tool input fields are never projected.
         observed_at: { type: string, format: date-time }
 
     SensitiveRevealRequest:

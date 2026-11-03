@@ -1,6 +1,6 @@
 BIN_DIR ?= bin
 
-.PHONY: build build-agent build-backend build-worker frontend-install frontend-build test vet fmt check check-windows
+.PHONY: build build-agent build-backend build-worker frontend-install frontend-build test test-integration test-e2e test-vm vet fmt check check-windows
 
 build: build-agent build-backend build-worker frontend-build
 
@@ -25,11 +25,20 @@ frontend-build:
 test:
 	go test ./...
 
+test-integration:
+	go test -count=1 ./test/integration
+
+test-e2e:
+	go test -count=1 ./test/e2e/...
+
+test-vm:
+	go test -count=1 ./test/vm/...
+
 vet:
 	go vet ./...
 
 fmt:
-	gofmt -w $$(find agent backend api -name '*.go' -type f)
+	gofmt -w $$(find agent backend api test -name '*.go' -type f)
 
 check-windows:
 	GOOS=windows GOARCH=amd64 go build ./agent/...

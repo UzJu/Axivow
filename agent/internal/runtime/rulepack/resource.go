@@ -11,8 +11,6 @@ import (
 var (
 	// forkBombRE 匹配经典 fork bomb `:(){ :|:& };:`。
 	forkBombRE = regexp.MustCompile(`:\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:`)
-	// ddZeroRE 匹配从 /dev/zero 无限读取的 dd。
-	ddZeroRE = regexp.MustCompile(`(?i)\bdd\b[^\n;|&]*\bif=/dev/zero\b`)
 	// whileTrueRE 匹配 while true/while 1/while : 无限循环。
 	whileTrueRE = regexp.MustCompile(`(?i)\bwhile\s+(?:true|1|:)\b[^\n]*\bdo\b`)
 )
@@ -27,8 +25,8 @@ func detectResourceAbuse(in detectInput) detection {
 		if match := forkBombRE.FindString(in.facts.command); match != "" {
 			evidence = append(evidence, "fork bomb pattern")
 		}
-		if match := ddZeroRE.FindString(in.facts.command); match != "" {
-			evidence = append(evidence, trimEvidence(match))
+		if match, ok := ddZeroUnbounded(in.facts.command); ok {
+			evidence = append(evidence, match)
 		}
 		if match := whileTrueRE.FindString(in.facts.command); match != "" {
 			evidence = append(evidence, "unbounded while-true loop")
@@ -58,6 +56,33 @@ func detectResourceAbuse(in detectInput) detection {
 		return detection{}
 	}
 	return detection{hit: true, reason: reason, evidence: evidence}
+}
+
+// ddZeroUnbounded 判断命令是否从 /dev/zero 无界读取。显式 count= 表示有界
+// 读取（如 `count=1`），不再视为资源耗尽。返回命中的片段作为证据。
+func ddZeroUnbounded(command string) (string, bool) {
+	for _, segment := range shellWrappedSegments(command) {
+		start := commandStart(segment)
+		if start < 0 || start >= len(segment) {
+			continue
+		}
+		if !strings.EqualFold(baseName(strings.Trim(segment[start], `"'`)), "dd") {
+			continue
+		}
+		zero, bounded := false, false
+		for _, token := range segment[start+1:] {
+			if strings.EqualFold(token, "if=/dev/zero") {
+				zero = true
+			}
+			if strings.HasPrefix(strings.ToLower(token), "count=") {
+				bounded = true
+			}
+		}
+		if zero && !bounded {
+			return trimEvidence(strings.Join(segment[start:], " ")), true
+		}
+	}
+	return "", false
 }
 
 // unboundedYes 判断命令是否以 yes 作为命令词且输出未被 head 截断。`yes` 单独

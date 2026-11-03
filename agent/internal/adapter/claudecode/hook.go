@@ -153,7 +153,8 @@ func isCursorPayload(raw []byte) bool {
 
 // HandleHook 从 stdin 读取事件、评估策略、向 stdout 写决策，并把脱敏事件与策略决定追加到
 // 本地事件缓冲文件（spoolPath 为空时不写）。诊断错误返回 error（由调用方写 stderr）。
-func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error {
+func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, agentInstanceID string) error {
+	policy := source.AsPolicyBundle()
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
 	if err != nil {
 		return err
@@ -178,9 +179,9 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	attachFileEvidence(normalized.Fields, e)
 	// 只检查 Hook 实际暴露的字段；识别规则以平台策略下发为准，内置规则只是
 	// 策略未声明分类时的兜底。脱敏发生在事件离开端点之前。
-	dlp := runtime.ScrubFieldsWith(p.DetectorSet(), normalized.Fields)
+	dlp := runtime.ScrubFieldsWith(policy.Sensitive.DetectorSet(), normalized.Fields)
 	normalized.Fields = dlp.Fields
-	decision := runtime.Decide(p, normalized, dlp.Matches)
+	decision := runtime.Decide(policy.Sensitive, normalized, dlp.Matches)
 	// 内置运行时规则独立评估：默认 observe，平台可通过 spec.builtinRules
 	// 逐条启用 block。deny 优先于 DLP 的 observe/redact；block 只在已验证的
 	// 同步控制点执行，其余控制点只记录 would_block。会话型规则（污点、资源
@@ -190,10 +191,12 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	if spoolPath != "" {
 		stateDir = filepath.Dir(spoolPath)
 	}
-	builtin := rulepack.EvaluateWithOptions(normalized, p.BuiltinRules, rulepack.Options{
+	builtin := rulepack.EvaluateWithOptions(normalized, policy.Runtime.BuiltinRules, rulepack.Options{
 		SessionID: sessionID,
 		StateDir:  stateDir,
 		Now:       time.Now(),
+		Mode:      policy.BuiltinModeFallback(),
+		Products:  policy.BuiltinProducts(),
 	})
 	decision = mergeHookDecisions(decision, builtin.Decision)
 	// Self-protection is always on, independent of the downloaded policy mode.
@@ -207,7 +210,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		redacted = redactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
 	}
 	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, p, dlp, decision, builtin, agentInstanceID)
+		recordHookEvents(spoolPath, e, data, policy, dlp, decision, builtin, agentInstanceID)
 	}
 	return writeDecision(stdout, e, decision, redacted)
 }
@@ -238,7 +241,7 @@ func mergeHookDecisions(primary, builtin runtime.Decision) runtime.Decision {
 // policy decision to the local spool file for the daemon to upload. Raw
 // payloads are scrubbed too; unparseable payloads are dropped rather than
 // leaking secrets.
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, builtin rulepack.Result, agentInstanceID string) {
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, d runtime.Decision, builtin rulepack.Result, agentInstanceID string) {
 	if agentInstanceID == "" {
 		agentInstanceID = ClaudeInstanceID("")
 	}
@@ -253,7 +256,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
 	coverage = appendCoverage(coverage, builtin.Coverage)
-	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), raw)
+	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), raw)
 	if !ok {
 		coverage = append(coverage, runtime.FieldCoverage{
 			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以整绝凭证泄漏",
@@ -288,7 +291,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	decisionFields := map[string]any{
 		"action":           action,
 		"rule_id":          d.RuleID,
-		"policy_version":   p.Version,
+		"policy_version":   policy.Version,
 		"control_point":    e.HookEventName,
 		"reason":           d.Reason,
 		"execution_status": execStatus,
@@ -617,6 +620,18 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.R
 		return nil
 	}
 	return json.NewEncoder(w).Encode(out)
+}
+
+// JudgeDeny encodes a contextual-judgment deny using the same native output
+// contract as a rule deny. It is exported for the helper's synchronous judge
+// merger; only already-verified control points may call it.
+func JudgeDeny(eventName, reason string) []byte {
+	var out bytes.Buffer
+	_ = writeDecision(&out, HookEvent{HookEventName: eventName}, runtime.Decision{
+		Action: runtime.ActionDeny,
+		Reason: reason,
+	}, nil)
+	return out.Bytes()
 }
 
 // redactedToolInput marshals the scrubbed tool input and applies the policy's

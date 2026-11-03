@@ -50,6 +50,9 @@ func (s *Server) handleEvents(ctx context.Context, out *sendQueue, inst inventor
 			SessionIDSource:     source,
 			SessionRunID:        e.SessionRunId,
 			FieldCoverage:       fieldCoverageJSON(e.FieldCoverage),
+			AssetID:             e.AssetId,
+			AssetVersionID:      e.AssetVersionId,
+			AssetLinkSource:     e.AssetLinkSource,
 		})
 		if e.Sequence > maxSeq {
 			maxSeq = e.Sequence

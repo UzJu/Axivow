@@ -1,0 +1,126 @@
+name: macOS LaunchDaemon Spike
+
+# 一次性验证：GitHub 托管 macOS runner 能否安装带 LaunchDaemon 的 pkg、
+# 通过 launchctl 注册并启动系统服务、卸载后清理干净。
+# 只在测试分支上触发，不进入主分支流程，不使用任何密钥。
+
+on:
+  push:
+    branches:
+      - test/gha-macos-spike
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-launchd-spike-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  spike:
+    name: spike-${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - macos-15
+          - macos-26
+          - macos-15-intel
+    steps:
+      - name: Environment
+        run: |
+          set -x
+          sw_vers
+          uname -m
+          id
+          if sudo -n true 2>/dev/null; then echo "PASSWORDLESS_SUDO=yes"; else echo "PASSWORDLESS_SUDO=no"; fi
+          csrutil status || true
+          spctl --status || true
+
+      - name: Build unsigned pkg with LaunchDaemon
+        run: |
+          set -eux
+          ROOT="$RUNNER_TEMP/spike-root"
+          OUT="$RUNNER_TEMP/spike-out"
+          mkdir -p "$ROOT/Library/LaunchDaemons" "$ROOT/usr/local/bin" "$OUT"
+
+          cat > "$ROOT/usr/local/bin/axivow-spike.sh" <<'SH'
+          #!/bin/sh
+          echo "started $(date -u +%FT%TZ) uid=$(id -u)" >> /tmp/axivow-spike.log
+          sleep 30
+          SH
+          chmod 755 "$ROOT/usr/local/bin/axivow-spike.sh"
+
+          cat > "$ROOT/Library/LaunchDaemons/com.axivow.spike.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>Label</key><string>com.axivow.spike</string>
+            <key>ProgramArguments</key>
+            <array><string>/usr/local/bin/axivow-spike.sh</string></array>
+            <key>RunAtLoad</key><true/>
+            <key>KeepAlive</key><false/>
+            <key>StandardOutPath</key><string>/tmp/axivow-spike.out</string>
+            <key>StandardErrorPath</key><string>/tmp/axivow-spike.err</string>
+          </dict>
+          </plist>
+          PLIST
+          chmod 644 "$ROOT/Library/LaunchDaemons/com.axivow.spike.plist"
+
+          pkgbuild --root "$ROOT" --identifier com.axivow.spike --version 1.0.0 \
+            --install-location / "$OUT/axivow-spike.pkg"
+          pkgutil --check-signature "$OUT/axivow-spike.pkg" || true
+          ls -l "$OUT"
+
+      - name: Install pkg
+        run: |
+          set -eux
+          sudo installer -pkg "$RUNNER_TEMP/spike-out/axivow-spike.pkg" -target /
+          sudo chown root:wheel /Library/LaunchDaemons/com.axivow.spike.plist
+          sudo chmod 644 /Library/LaunchDaemons/com.axivow.spike.plist
+          test -f /Library/LaunchDaemons/com.axivow.spike.plist
+          pkgutil --pkg-info com.axivow.spike
+
+      - name: Bootstrap and inspect daemon
+        run: |
+          set -eux
+          sudo launchctl bootstrap system /Library/LaunchDaemons/com.axivow.spike.plist || \
+            sudo launchctl load -w /Library/LaunchDaemons/com.axivow.spike.plist
+          sleep 3
+          sudo launchctl print system/com.axivow.spike | tee "$RUNNER_TEMP/launchctl-print.txt"
+          test -s /tmp/axivow-spike.log
+          cat /tmp/axivow-spike.log
+
+      - name: Kickstart and stop
+        run: |
+          set -eux
+          sudo launchctl kickstart -k system/com.axivow.spike || true
+          sleep 2
+          sudo launchctl bootout system/com.axivow.spike || \
+            sudo launchctl unload -w /Library/LaunchDaemons/com.axivow.spike.plist
+          grep -c "started" /tmp/axivow-spike.log
+
+      - name: Uninstall and check residue
+        run: |
+          set -eux
+          sudo rm -f /Library/LaunchDaemons/com.axivow.spike.plist /usr/local/bin/axivow-spike.sh
+          sudo pkgutil --forget com.axivow.spike
+          test ! -e /Library/LaunchDaemons/com.axivow.spike.plist
+          test ! -e /usr/local/bin/axivow-spike.sh
+          echo "RESIDUE_CHECK=ok"
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/launchctl-print.txt
+            /tmp/axivow-spike.log
+            /tmp/axivow-spike.out
+            /tmp/axivow-spike.err
+          if-no-files-found: warn

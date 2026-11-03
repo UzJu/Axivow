@@ -235,6 +235,13 @@ func TestValidateBuiltinRuleOverridesRejectsInvalid(t *testing.T) {
 		{"委托规则 block 缺少同步控制点", []BuiltinRuleOverride{{
 			ID: RuleSessionDelegation, Mode: ModeBlock,
 		}}},
+		{"用量预算 block 未完成实机验证", []BuiltinRuleOverride{{
+			ID: RuleModelUsageBudget, Mode: ModeBlock,
+		}}},
+		{"用量预算 block 带参数仍被拒绝", []BuiltinRuleOverride{{
+			ID: RuleModelUsageBudget, Mode: ModeBlock,
+			Params: map[string]any{ParamMaxTokens: 2000, ParamMaxCostUSD: 12.5},
+		}}},
 		{"委托深度越界", []BuiltinRuleOverride{{
 			ID: RuleSessionDelegation, Params: map[string]any{ParamMaxDepth: MaxDelegationMaxDepth + 1},
 		}}},
@@ -265,18 +272,16 @@ func TestValidateBuiltinRuleOverridesRejectsInvalid(t *testing.T) {
 		})
 	}
 
-	// 已实现规则可以禁用；MCP 配置非空 allowlist 后可以 block；goal_drift 与
-	// usage_budget 的 PreToolUse 是同步控制点，可以直接 block；delegation 只能
-	// observe 但可以配置 maxDepth。
+	// 已实现规则可以禁用；MCP 配置非空 allowlist 后可以 block；goal_drift 在
+	// Claude Code（端到端）与 Codex（hook 级）可 block；usage_budget 在矩阵中
+	// 尚无任何产品完成阻断验证，block 被拒绝；delegation 只能 observe 但可以
+	// 配置 maxDepth。
 	ok := []BuiltinRuleOverride{
 		{ID: RuleResourceAbuse, Enabled: boolPtr(false), Mode: ModeObserve},
 		{ID: RuleMCPToolPolicy, Mode: ModeBlock, Params: map[string]any{
 			ParamAllowedServers: []any{"github"},
 		}},
 		{ID: RuleSessionGoalDrift, Mode: ModeBlock},
-		{ID: RuleModelUsageBudget, Mode: ModeBlock, Params: map[string]any{
-			ParamMaxTokens: 2000, ParamMaxCostUSD: 12.5,
-		}},
 		{ID: RuleSessionDelegation, Mode: ModeObserve, Params: map[string]any{ParamMaxDepth: 5}},
 	}
 	if err := ValidateBuiltinRuleOverrides(ok); err != nil {

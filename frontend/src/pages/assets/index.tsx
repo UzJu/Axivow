@@ -1,6 +1,7 @@
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { Link } from '@umijs/max';
 import {
+  Alert,
   App,
   Button,
   Card,
@@ -14,7 +15,7 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AddressClassTag,
   AgentIdentity,
@@ -38,6 +39,7 @@ import type {
 } from '@/components/AIInventory/model';
 import {
   assetDisplayName,
+  assetRisksOf,
   catalogAgents,
   componentCount,
   countingNote,
@@ -51,6 +53,14 @@ import {
   unattributedGroup,
 } from '@/components/AIInventory/model';
 import { loadCatalog } from '@/components/AIInventory/service';
+import { AssetRiskBadge } from '@/components/AssetRisk/AssetRiskBadge';
+import AssetRiskPanel from '@/components/AssetRisk/AssetRiskPanel';
+import {
+  aggregateAssetRisks,
+  assetHasRiskSource,
+  riskApplicableIDs,
+} from '@/components/AssetRisk/model';
+import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
 import type { EndpointInventory } from '@/pages/endpoints/service';
 import { getEndpointInventory } from '@/pages/endpoints/service';
 import type { AssetDetail } from '@/services/ant-design-pro/api';
@@ -105,6 +115,16 @@ export default function AssetsPage() {
   const groups = catalogAgents(hosts);
   const products = productGroups(groups);
   const unattributed = unattributedGroup(groups);
+  const {
+    summaries: riskSummaries,
+    loading: riskLoading,
+    error: riskError,
+    reload: reloadRisks,
+  } = useAssetRiskSummaries(riskApplicableIDs(hosts.flatMap((h) => h.assets)));
+  const riskIndex = useMemo(
+    () => new Map(riskSummaries.map((item) => [item.asset_id, item])),
+    [riskSummaries],
+  );
   const onlineHosts = hosts.filter(
     (h) => h.endpoint.status === 'online',
   ).length;
@@ -233,6 +253,19 @@ export default function AssetsPage() {
           资产加载失败：{error}。请刷新重试，当前统计可能未更新。
         </Typography.Paragraph>
       )}
+      {riskError && (
+        <Alert
+          type="warning"
+          showIcon
+          title="风险摘要加载失败"
+          description={`${riskError}。风险列显示“风险未加载”，不代表资产无风险。`}
+          action={
+            <Button size="small" onClick={reloadRisks}>
+              重试
+            </Button>
+          }
+        />
+      )}
       <Table<CatalogAgent>
         loading={loading}
         rowKey="id"
@@ -326,6 +359,27 @@ export default function AssetsPage() {
             title: '覆盖',
             width: 130,
             render: (_, p) => <CoveragePill count={p.coverage.length} />,
+          },
+          {
+            title: '风险',
+            width: 240,
+            render: (_, p) => {
+              const summaries = assetRisksOf(riskIndex, p.assets);
+              return (
+                <AssetRiskBadge
+                  aggregate={
+                    summaries.length
+                      ? aggregateAssetRisks(summaries)
+                      : undefined
+                  }
+                  loading={riskLoading}
+                  error={riskError}
+                  applicable={p.assets.some((asset) =>
+                    assetHasRiskSource(asset.asset_type),
+                  )}
+                />
+              );
+            },
           },
           {
             title: '操作',
@@ -514,6 +568,10 @@ export default function AssetsPage() {
                   children: detail.created_at,
                 },
               ]}
+            />
+            <AssetRiskPanel
+              assetId={detail.id}
+              initialSummary={riskIndex.get(detail.id)}
             />
             <Button
               onClick={async () => {

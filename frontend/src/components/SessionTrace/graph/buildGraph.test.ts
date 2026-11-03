@@ -415,6 +415,17 @@ describe('buildGraph — fixture A: Claude Code session', () => {
     expect(findEdge(result.edges, 't1', 'tool1', 'hierarchy')).toBeDefined();
   });
 
+  it('drops a parentId when the focus view excludes that parent', () => {
+    const focused = buildGraph(claudeTrace(), { focus: 't1' });
+    const turn = findNode(focused.nodes, 't1');
+    const tool = findNode(focused.nodes, 'tool1');
+
+    // Session root is not part of a single-turn focus; keeping the dangling
+    // parentId would make React Flow warn and can hide the turn.
+    expect(turn?.parentId).toBeUndefined();
+    expect(tool?.parentId).toBe('t1');
+  });
+
   it('attaches the point event to the innermost containing span', () => {
     const pointNode = findNode(result.nodes, 'evt:e4');
     expect(pointNode?.type).toBe('event');

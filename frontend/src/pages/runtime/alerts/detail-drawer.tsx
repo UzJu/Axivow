@@ -27,6 +27,7 @@ import type {
 } from '@/services/axivow/alerts';
 import { triageRuntimeAlert } from '@/services/axivow/alerts';
 import AlertInvestigation from './investigation';
+import AlertJudgment from './judgment';
 import {
   agentProductLabel,
   categoryLabel,
@@ -79,6 +80,7 @@ function itemList(items: string[], className: string, mono: boolean) {
 export default function AlertDetailDrawer({
   alert,
   canTriage,
+  canRunJudgment,
   ruleCatalog,
   endpointNames,
   onClose,
@@ -86,6 +88,7 @@ export default function AlertDetailDrawer({
 }: {
   alert: RuntimeAlert | null;
   canTriage: boolean;
+  canRunJudgment: boolean;
   /** builtin_rules 目录（规则标题与检测逻辑）；不可用时为空映射。 */
   ruleCatalog?: ReadonlyMap<string, RuntimeAlertRuleInfo>;
   /** endpoint_id → hostname；加载失败时为空映射，页面回退展示 ID。 */
@@ -222,6 +225,17 @@ export default function AlertDetailDrawer({
                     endpoint={endpointHostname || endpointId}
                     onInvestigate={() => setActiveTab('investigation')}
                     onTriage={() => setActiveTab('triage')}
+                  />
+                ),
+              },
+              {
+                key: 'judgment',
+                label: 'AI 研判',
+                children: (
+                  <AlertJudgment
+                    alert={alert}
+                    canRun={canRunJudgment}
+                    canTriage={canTriage}
                   />
                 ),
               },

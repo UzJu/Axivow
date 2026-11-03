@@ -67,6 +67,22 @@ type Config struct {
 	AgentReleases AgentReleases `yaml:"agent_releases"`
 	PolicySigning PolicySigning `yaml:"policy_signing"`
 	DLP           DLPConfig     `yaml:"dlp"`
+	// RuntimeJudgment controls asynchronous contextual adjudication. It reuses
+	// the platform model configuration; ProfileID empty means the configured
+	// default profile (for example an existing DeepSeek-v4-flash profile).
+	RuntimeJudgment JudgmentConfig `yaml:"runtime_judgment"`
+}
+
+// JudgmentConfig bounds one runtime adjudication request. It is optional and
+// disabled by default; no model names are hardcoded here.
+type JudgmentConfig struct {
+	Enabled         bool   `yaml:"enabled"`
+	ProfileID       string `yaml:"profile_id"`
+	DataPolicy      string `yaml:"data_policy"`
+	MaxEvents       int    `yaml:"max_events"`
+	MaxInputTokens  int    `yaml:"max_input_tokens"`
+	IntervalSeconds int    `yaml:"interval_seconds"`
+	Shadow          bool   `yaml:"shadow"`
 }
 
 // DLPConfig controls optional endpoint DLP behavior. CaptureOriginal makes the
@@ -196,6 +212,18 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Agent.UpgradeOfferTTL.D() == 0 {
 		c.Agent.UpgradeOfferTTL = Duration(defaultAgentUpgradeOfferTTL)
+	}
+	if c.RuntimeJudgment.DataPolicy == "" {
+		c.RuntimeJudgment.DataPolicy = "metadata_only"
+	}
+	if c.RuntimeJudgment.MaxEvents == 0 {
+		c.RuntimeJudgment.MaxEvents = 40
+	}
+	if c.RuntimeJudgment.MaxInputTokens == 0 {
+		c.RuntimeJudgment.MaxInputTokens = 8000
+	}
+	if c.RuntimeJudgment.IntervalSeconds == 0 {
+		c.RuntimeJudgment.IntervalSeconds = 5
 	}
 }
 
@@ -363,6 +391,22 @@ func (c Config) validate(path string) error {
 	}
 	if c.GRPCTLS.Enabled && (c.GRPCTLS.CertFile == "" || c.GRPCTLS.KeyFile == "") {
 		return fmt.Errorf("配置文件 %q 启用 grpc_tls 时必须提供 cert_file/key_file", path)
+	}
+	if c.RuntimeJudgment.Enabled {
+		switch c.RuntimeJudgment.DataPolicy {
+		case "metadata_only", "redacted_excerpt", "local_only":
+		default:
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.data_policy 必须是 metadata_only、redacted_excerpt 或 local_only", path)
+		}
+		if c.RuntimeJudgment.MaxEvents < 1 || c.RuntimeJudgment.MaxEvents > 200 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.max_events 必须在 1 到 200 之间", path)
+		}
+		if c.RuntimeJudgment.MaxInputTokens < 1000 || c.RuntimeJudgment.MaxInputTokens > 32000 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.max_input_tokens 必须在 1000 到 32000 之间", path)
+		}
+		if c.RuntimeJudgment.IntervalSeconds < 1 || c.RuntimeJudgment.IntervalSeconds > 3600 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.interval_seconds 必须在 1 到 3600 之间", path)
+		}
 	}
 	return nil
 }

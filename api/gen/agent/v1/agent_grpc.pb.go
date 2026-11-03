@@ -2,7 +2,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.6.2
 // - protoc             (unknown)
-// source: axivow/agent/v1/agent.proto
+// source: api/proto/axivow/agent/v1/agent.proto
 
 package agentv1
 
@@ -19,7 +19,8 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AgentControlService_Connect_FullMethodName = "/axivow.agent.v1.AgentControlService/Connect"
+	AgentControlService_Connect_FullMethodName           = "/axivow.agent.v1.AgentControlService/Connect"
+	AgentControlService_JudgeRuntimeEvent_FullMethodName = "/axivow.agent.v1.AgentControlService/JudgeRuntimeEvent"
 )
 
 // AgentControlServiceClient is the client API for AgentControlService service.
@@ -35,6 +36,10 @@ const (
 // or enum value.
 type AgentControlServiceClient interface {
 	Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[AgentMessage, BackendMessage], error)
+	// JudgeRuntimeEvent is a bounded synchronous adjudication request. It is
+	// separate from the event stream so a slow model cannot block ACKs. The
+	// server authenticates it with the same per-Agent Bearer token.
+	JudgeRuntimeEvent(ctx context.Context, in *JudgeRuntimeEventRequest, opts ...grpc.CallOption) (*JudgeRuntimeEventResponse, error)
 }
 
 type agentControlServiceClient struct {
@@ -58,6 +63,16 @@ func (c *agentControlServiceClient) Connect(ctx context.Context, opts ...grpc.Ca
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AgentControlService_ConnectClient = grpc.BidiStreamingClient[AgentMessage, BackendMessage]
 
+func (c *agentControlServiceClient) JudgeRuntimeEvent(ctx context.Context, in *JudgeRuntimeEventRequest, opts ...grpc.CallOption) (*JudgeRuntimeEventResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(JudgeRuntimeEventResponse)
+	err := c.cc.Invoke(ctx, AgentControlService_JudgeRuntimeEvent_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AgentControlServiceServer is the server API for AgentControlService service.
 // All implementations must embed UnimplementedAgentControlServiceServer
 // for forward compatibility.
@@ -71,6 +86,10 @@ type AgentControlService_ConnectClient = grpc.BidiStreamingClient[AgentMessage, 
 // or enum value.
 type AgentControlServiceServer interface {
 	Connect(grpc.BidiStreamingServer[AgentMessage, BackendMessage]) error
+	// JudgeRuntimeEvent is a bounded synchronous adjudication request. It is
+	// separate from the event stream so a slow model cannot block ACKs. The
+	// server authenticates it with the same per-Agent Bearer token.
+	JudgeRuntimeEvent(context.Context, *JudgeRuntimeEventRequest) (*JudgeRuntimeEventResponse, error)
 	mustEmbedUnimplementedAgentControlServiceServer()
 }
 
@@ -83,6 +102,9 @@ type UnimplementedAgentControlServiceServer struct{}
 
 func (UnimplementedAgentControlServiceServer) Connect(grpc.BidiStreamingServer[AgentMessage, BackendMessage]) error {
 	return status.Error(codes.Unimplemented, "method Connect not implemented")
+}
+func (UnimplementedAgentControlServiceServer) JudgeRuntimeEvent(context.Context, *JudgeRuntimeEventRequest) (*JudgeRuntimeEventResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method JudgeRuntimeEvent not implemented")
 }
 func (UnimplementedAgentControlServiceServer) mustEmbedUnimplementedAgentControlServiceServer() {}
 func (UnimplementedAgentControlServiceServer) testEmbeddedByValue()                             {}
@@ -112,13 +134,36 @@ func _AgentControlService_Connect_Handler(srv interface{}, stream grpc.ServerStr
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AgentControlService_ConnectServer = grpc.BidiStreamingServer[AgentMessage, BackendMessage]
 
+func _AgentControlService_JudgeRuntimeEvent_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(JudgeRuntimeEventRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentControlServiceServer).JudgeRuntimeEvent(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentControlService_JudgeRuntimeEvent_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentControlServiceServer).JudgeRuntimeEvent(ctx, req.(*JudgeRuntimeEventRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AgentControlService_ServiceDesc is the grpc.ServiceDesc for AgentControlService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
 var AgentControlService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "axivow.agent.v1.AgentControlService",
 	HandlerType: (*AgentControlServiceServer)(nil),
-	Methods:     []grpc.MethodDesc{},
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "JudgeRuntimeEvent",
+			Handler:    _AgentControlService_JudgeRuntimeEvent_Handler,
+		},
+	},
 	Streams: []grpc.StreamDesc{
 		{
 			StreamName:    "Connect",
@@ -127,5 +172,5 @@ var AgentControlService_ServiceDesc = grpc.ServiceDesc{
 			ClientStreams: true,
 		},
 	},
-	Metadata: "axivow/agent/v1/agent.proto",
+	Metadata: "api/proto/axivow/agent/v1/agent.proto",
 }

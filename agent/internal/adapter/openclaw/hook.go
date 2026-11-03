@@ -19,7 +19,8 @@ import (
 // spool; only before_tool_call and before_agent_run can emit a block or rewrite.
 // Malformed input is recorded as a coverage gap and never treated as a safe
 // observation.
-func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, instanceID string) error {
+func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, instanceID string) error {
+	policy := source.AsPolicyBundle()
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookBytes+1))
 	if err != nil {
 		return err
@@ -35,7 +36,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	}
 
 	normalized := normalize(event)
-	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
+	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), productID, normalized.Fields)
 	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
 	// OpenClaw 只在已验证同步点 before_agent_run/before_tool_call 阻断；其他
 	// 事件上的 block 只记录 would_block。会话型规则需要 session 与 spool 目录。
@@ -43,7 +44,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	if spoolPath != "" {
 		stateDir = filepath.Dir(spoolPath)
 	}
-	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+	rules := ruleexec.Evaluate(normalized, policy, ruleexec.Options{
 		Matches:         dlp.Matches,
 		SessionID:       normalized.NativeSessionID,
 		StateDir:        stateDir,
@@ -65,7 +66,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		}
 	}
 
-	recordBridgeEvents(spoolPath, event, normalized, data, p, dlp, emitted, decision, rules.Findings, rules.Coverage, instanceID)
+	recordBridgeEvents(spoolPath, event, normalized, data, policy, dlp, emitted, decision, rules.Findings, rules.Coverage, instanceID)
 	return writeDecision(stdout, event.EventName, emitted, redacted)
 }
 
@@ -289,4 +290,11 @@ func writeDecision(w io.Writer, eventName string, d runtime.Decision, redacted m
 		return nil
 	}
 	return json.NewEncoder(w).Encode(out)
+}
+
+// JudgeDeny encodes a contextual-judgment deny for OpenClaw.
+func JudgeDeny(eventName, reason string) []byte {
+	var out bytes.Buffer
+	_ = writeDecision(&out, eventName, runtime.Decision{Action: runtime.ActionDeny, Reason: reason}, nil)
+	return out.Bytes()
 }

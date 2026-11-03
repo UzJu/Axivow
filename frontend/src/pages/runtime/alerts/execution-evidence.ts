@@ -12,6 +12,7 @@ export type ExecutionEvidenceKind =
   | 'loading'
   | 'not_requested'
   | 'trace_failed'
+  | 'not_applicable'
   | 'no_tool_id'
   | 'truncated'
   | 'product_unsupported'
@@ -164,7 +165,16 @@ export type ExecutionEvidenceInput = {
   traceLoading: boolean;
   traceFailed: boolean;
   canReadSensitive: boolean;
+  /** Alert's native control point; UserPromptSubmit/ConfigChange are not tool calls. */
+  controlPoint?: string;
 };
+
+const TOOL_CONTROL_POINTS = new Set([
+  'PreToolUse',
+  'PermissionRequest',
+  'PostToolUse',
+  'PostToolUseFailure',
+]);
 
 const DEFAULT_TOOL_END = ['PostToolUse', 'PostToolUseFailure'];
 const DEFAULT_TOOL_START = ['PreToolUse'];
@@ -180,6 +190,7 @@ export function resolveExecutionEvidence({
   traceLoading,
   traceFailed,
   canReadSensitive,
+  controlPoint,
 }: ExecutionEvidenceInput): ExecutionEvidence {
   const fields = fieldsOf(observation);
   const toolUseId =
@@ -190,6 +201,18 @@ export function resolveExecutionEvidence({
     truncated: trace?.events_truncated === true,
   };
 
+  if (controlPoint && !TOOL_CONTROL_POINTS.has(controlPoint)) {
+    return {
+      ...base,
+      kind: 'not_applicable',
+      label: '该控制点没有工具调用',
+      tone: 'default',
+      description:
+        controlPoint === 'UserPromptSubmit'
+          ? '告警来自 UserPromptSubmit：Axivow 在用户输入提交阶段返回策略决定，不存在工具调用、tool_use_id 或工具返回。这里不需要关联工具结果，也不能据此判断某个工具已执行或未执行。'
+          : `告警来自 ${controlPoint}，该控制点不是工具调用，不存在 tool_use_id 或工具返回；请在该控制点语义下理解执行结果。`,
+    };
+  }
   if (!toolUseId) {
     return {
       ...base,

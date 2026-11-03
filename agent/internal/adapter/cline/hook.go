@@ -7,6 +7,7 @@
 package cline
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -344,7 +345,8 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision) error {
 // HandleHook 从 stdin 读取一个 Cline 文件式 hook 事件、本地评估策略、向 stdout
 // 写决策，并把脱敏事件与策略决定追加到 spoolPath（为空时不写）。输入超过 1 MiB
 // 或不是合法 JSON 时只记录覆盖缺口并返回 error，stdout 必须保持为空（契约 §6）。
-func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error {
+func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, agentInstanceID string) error {
+	policy := source.AsPolicyBundle()
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
 	if err != nil {
 		return err
@@ -366,7 +368,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		recordHookRuntimeEvidence(spoolPath)
 	}
 	normalized := normalize(e)
-	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
+	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), productID, normalized.Fields)
 	normalized.Fields = dlp.Fields
 	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
 	// 只有扩展契约的同步事件、且 clineVersion 达到逐事件核对基线时才允许
@@ -376,7 +378,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	if spoolPath != "" {
 		stateDir = filepath.Dir(spoolPath)
 	}
-	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+	rules := ruleexec.Evaluate(normalized, policy, ruleexec.Options{
 		Matches:          dlp.Matches,
 		SessionID:        sessionID,
 		StateDir:         stateDir,
@@ -386,7 +388,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	})
 	decision := rules.Decision
 	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, p, dlp, decision, rules.Findings, rules.Coverage, agentInstanceID)
+		recordHookEvents(spoolPath, e, data, policy, dlp, decision, rules.Findings, rules.Coverage, agentInstanceID)
 	}
 	return writeDecision(stdout, e, decision)
 }
@@ -419,4 +421,11 @@ func orFallback(reason, fallback string) string {
 		return reason
 	}
 	return fallback
+}
+
+// JudgeDeny encodes a contextual-judgment deny for Cline.
+func JudgeDeny(eventName, reason string) []byte {
+	var out bytes.Buffer
+	_ = writeDecision(&out, HookEvent{HookName: eventName, ClineVersion: "4.1.26"}, runtime.Decision{Action: runtime.ActionDeny, Reason: reason})
+	return out.Bytes()
 }

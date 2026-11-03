@@ -29,18 +29,28 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 
 	accepted := make([]runtime.Event, 0, len(events))
 	for _, e := range events {
+		// 资产关联在事件写入前解析；解析失败只记日志并留空（未知），不阻断
+		// 整批事件。Agent 上报的资产必须属于当前组织才会被采用。
+		link := s.resolveEventAssetLink(ctx, tx, orgID, e)
+		e.AssetID = link.AssetID
+		e.AssetVersionID = link.AssetVersionID
+		e.AssetLinkSource = link.Source
+
 		tag, err := tx.Exec(ctx, `
 INSERT INTO runtime_events
   (organization_id, installation_id, endpoint_id, session_id, event_id, sequence,
    agent_product, product_version, adapter_version, surface, native_event_name,
    native_schema_version, native_agent_id, native_tool_id, session_run_id,
-   field_coverage, normalized_fields, native_payload_json, observed_at)
-VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+   field_coverage, normalized_fields, native_payload_json, observed_at,
+   asset_id, asset_version_id, asset_link_source)
+VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+        $19, $20, $21)
 ON CONFLICT (installation_id, event_id) DO NOTHING`,
 			orgID, e.InstallationID, e.EndpointID, e.EventID, e.Sequence,
 			e.AgentProduct, e.ProductVersion, e.AdapterVersion, e.Surface, e.NativeEventName,
 			e.NativeSchemaVersion, e.NativeAgentID, e.NativeToolID, e.SessionRunID,
-			e.FieldCoverage, e.NormalizedJSON, e.NativePayload, e.ObservedAt)
+			e.FieldCoverage, e.NormalizedJSON, e.NativePayload, e.ObservedAt,
+			nullableID(link.AssetID), nullableID(link.AssetVersionID), link.Source)
 		if err != nil {
 			return 0, err
 		}
@@ -59,6 +69,9 @@ ON CONFLICT (installation_id, event_id) DO NOTHING`,
 	for _, e := range accepted {
 		if e.NativeSessionID == "" {
 			s.recordDecision(ctx, tx, orgID, nil, e)
+			if err := s.recordIngestDerivations(ctx, tx, orgID, e, ""); err != nil {
+				return 0, err
+			}
 			continue
 		}
 		sessionID, err := ensureSession(ctx, tx, orgID, e)
@@ -77,6 +90,9 @@ WHERE organization_id = $2 AND installation_id = $3 AND event_id = $4`,
 			return 0, err
 		}
 		s.recordDecision(ctx, tx, orgID, &sessionID, e)
+		if err := s.recordIngestDerivations(ctx, tx, orgID, e, sessionID); err != nil {
+			return 0, err
+		}
 	}
 
 	for sessionID := range harnessSessions {
@@ -89,6 +105,20 @@ WHERE organization_id = $2 AND installation_id = $3 AND event_id = $4`,
 		return 0, err
 	}
 	return len(accepted), nil
+}
+
+// recordIngestDerivations 在同一事务内派生告警与研判任务。仅对本次真正
+// 新写入的事件调用，重复上报的批次不会重复计数；scope 同时携带内部
+// Session UUID，供前端 trace 路由直接跳转。
+func (s *Store) recordIngestDerivations(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string) error {
+	alert, ok, err := recordAlert(ctx, tx, orgID, e, runtimeSessionID)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return enqueueJudgmentJob(ctx, tx, orgID, alert, e)
+	}
+	return nil
 }
 
 // eventOrderKey 让同一 Session 的事件相邻，并按复合键排序，保证并发批次

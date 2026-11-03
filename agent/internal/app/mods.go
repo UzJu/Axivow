@@ -116,12 +116,18 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 			Fields:          stateFields,
 		}, now)...)
 		if name == "agent.spawn" {
-			overrides := agentruntime.LoadPolicy(a.config.PolicyCachePath()).BuiltinRules
+			bundle := agentruntime.LoadPolicyBundle(a.config.PolicyCachePath())
 			result := rulepack.EvaluateWithOptions(adapter.RuntimeEvent{
 				Product:         adapter.ProductID(productID),
 				NativeEventName: normalizedEvent,
 				Fields:          stateFields,
-			}, overrides, rulepack.Options{SessionID: sessionID, StateDir: stateDir, Now: now})
+			}, bundle.Runtime.BuiltinRules, rulepack.Options{
+				SessionID: sessionID,
+				StateDir:  stateDir,
+				Now:       now,
+				Mode:      bundle.BuiltinModeFallback(),
+				Products:  bundle.BuiltinProducts(),
+			})
 			coverage = appendModsCoverage(coverage, result.Coverage...)
 			if findings := modsFindingsField(result.Findings); len(findings) > 0 {
 				dlp.Fields["findings"] = findings
@@ -213,12 +219,15 @@ func (a *App) structureToolDescribe(parsed modsbridge.ParsedEvent) (map[string]a
 		})
 	}
 	// 只在 MCP 规则消费 change；结果仅作为本事件的检测证据。
-	overrides := agentruntime.LoadPolicy(a.config.PolicyCachePath()).BuiltinRules
+	bundle := agentruntime.LoadPolicyBundle(a.config.PolicyCachePath())
 	result := rulepack.EvaluateWithOptions(adapter.RuntimeEvent{
 		Product:         adapter.ProductID("claude-code"),
 		NativeEventName: rulepack.ModsToolDescribeEvent,
 		Fields:          fields,
-	}, overrides, rulepack.Options{})
+	}, bundle.Runtime.BuiltinRules, rulepack.Options{
+		Mode:     bundle.BuiltinModeFallback(),
+		Products: bundle.BuiltinProducts(),
+	})
 	coverage = appendModsCoverage(coverage, result.Coverage...)
 	if findings := modsFindingsField(result.Findings); len(findings) > 0 {
 		fields["findings"] = findings
@@ -322,7 +331,7 @@ func (a *App) modsDetectorSet() agentruntime.DetectorSet {
 	}
 	a.modsPolicyMu.RUnlock()
 
-	set := agentruntime.LoadPolicy(a.config.PolicyCachePath()).DetectorSet()
+	set := agentruntime.LoadPolicyBundle(a.config.PolicyCachePath()).Sensitive.DetectorSet()
 	a.modsPolicyMu.Lock()
 	a.modsDetectors = set
 	a.modsDetectorsReady = true
@@ -330,9 +339,10 @@ func (a *App) modsDetectorSet() agentruntime.DetectorSet {
 	return set
 }
 
-// cacheDetectors stores the detector set derived from a freshly applied policy.
-func (a *App) cacheDetectors(policy agentruntime.Policy) {
-	set := policy.DetectorSet()
+// cacheDetectors stores the detector set derived from a freshly applied policy
+// bundle. DLP detectors live only in the sensitive section.
+func (a *App) cacheDetectors(bundle agentruntime.PolicyBundle) {
+	set := bundle.Sensitive.DetectorSet()
 	a.modsPolicyMu.Lock()
 	a.modsDetectors = set
 	a.modsDetectorsReady = true

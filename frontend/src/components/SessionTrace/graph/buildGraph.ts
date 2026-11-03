@@ -378,7 +378,13 @@ export function buildGraph(
       type: data.kind,
       position: { x: 0, y: 0 },
       data,
-      parentId: span.parent_span_id,
+      // Focus views can exclude the parent span (for example the session root
+      // when focusing one turn). A dangling parentId makes React Flow warn and
+      // can hide the node, so keep the hierarchy only when the parent is present.
+      parentId:
+        span.parent_span_id && spanIds.has(span.parent_span_id)
+          ? span.parent_span_id
+          : undefined,
     });
     if (span.parent_span_id && spanIds.has(span.parent_span_id)) {
       edges.push({

@@ -176,6 +176,14 @@ func (c *Client) signal() {
 	}
 }
 
+// Judge sends one bounded synchronous adjudication request over the existing
+// authenticated connection. It does not use the event stream, so a slow model
+// cannot block event ACKs.
+func (c *Client) Judge(ctx context.Context, req *agentv1.JudgeRuntimeEventRequest) (*agentv1.JudgeRuntimeEventResponse, error) {
+	client := agentv1.NewAgentControlServiceClient(c.conn)
+	return client.JudgeRuntimeEvent(ctx, req)
+}
+
 // Run 打开 Connect 流并运行收发循环，直到 ctx 取消。
 func (c *Client) Run(ctx context.Context) error {
 	client := agentv1.NewAgentControlServiceClient(c.conn)

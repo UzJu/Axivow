@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -128,13 +129,13 @@ func TestOperationFor(t *testing.T) {
 		mask uint32
 		want platform.FileOperation
 	}{
-		{0x100 /* IN_CREATE */, platform.FileCreate},
-		{0x002 /* IN_MODIFY */, platform.FileWrite},
-		{0x200 /* IN_DELETE */, platform.FileRemove},
-		{0x040 /* IN_MOVED_FROM */, platform.FileRename},
-		{0x008 /* IN_ATTRIB */, platform.FileChmod},
-		{0x001 /* IN_ACCESS */, platform.FileAccess},
-		{0x020 /* IN_OPEN */, platform.FileOpen},
+		{syscall.IN_CREATE, platform.FileCreate},
+		{syscall.IN_MODIFY, platform.FileWrite},
+		{syscall.IN_DELETE, platform.FileRemove},
+		{syscall.IN_MOVED_FROM, platform.FileRename},
+		{syscall.IN_ATTRIB, platform.FileChmod},
+		{syscall.IN_ACCESS, platform.FileAccess},
+		{syscall.IN_OPEN, platform.FileOpen},
 	}
 	for _, testCase := range cases {
 		got, ok := operationFor(testCase.mask)

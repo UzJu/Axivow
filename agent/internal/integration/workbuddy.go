@@ -59,6 +59,6 @@ func (*WorkBuddy) Uninstall(opts UninstallOptions) error {
 	return workbuddy.Uninstall(opts.Home, opts.ExePath, opts.AxivowConfigPath, opts.ProductStatePath)
 }
 
-func (*WorkBuddy) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+func (*WorkBuddy) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
 	return workbuddy.HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }

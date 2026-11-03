@@ -194,7 +194,7 @@ export default function DetectorModal({
             style={{ fontFamily: 'monospace' }}
           />
         </Form.Item>
-        <Form.Item name="validator" label="附加校验" initialValue="">
+        <Form.Item name="validator" label="附加校验">
           <Select
             options={[
               { value: '', label: '无' },

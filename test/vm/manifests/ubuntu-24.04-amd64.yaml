@@ -1,0 +1,19 @@
+# L4 VM 测试矩阵示例：Ubuntu 24.04 amd64（SSH）。
+# package 中的 <version> 由后续打包/执行器替换，当前骨架不会解析或执行它。
+schema: axivow.vm-matrix/v1
+targets:
+  - id: ubuntu-24.04-amd64
+    os: linux
+    version: "24.04"
+    arch: amd64
+    runner: ssh
+    image: axivow/ubuntu-24.04
+    package: build/axivow-agent_<version>_amd64.deb
+    layers:
+      - install
+      - upgrade
+      - service
+      - uninstall
+      - permissions
+    env:
+      AXIVOW_VM_TEST: "1"

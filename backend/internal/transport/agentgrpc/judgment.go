@@ -1,0 +1,182 @@
+package agentgrpc
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
+)
+
+const (
+	defaultJudgeDeadline = 2 * time.Second
+	maxJudgeDeadline     = 180 * time.Second
+)
+
+// JudgeRuntimeEvent evaluates one bounded event window synchronously. The
+// caller must fall back to deterministic policy on any error; this RPC never
+// returns a rule deny.
+func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntimeEventRequest) (*agentv1.JudgeRuntimeEventResponse, error) {
+	auth, ok := authContextFrom(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "缺少 Agent 身份")
+	}
+	if req == nil || len(req.Events) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "研判请求没有事件")
+	}
+	if s.judgments == nil {
+		return &agentv1.JudgeRuntimeEventResponse{
+			Verdict: string(judgment.VerdictUndetermined), ErrorCode: "judgment_unavailable",
+		}, nil
+	}
+	deadline := time.Now().Add(defaultJudgeDeadline)
+	if req.DeadlineUnixNano > 0 {
+		requested := time.Unix(0, req.DeadlineUnixNano)
+		if requested.Before(deadline) {
+			deadline = requested
+		}
+	}
+	if max := time.Now().Add(maxJudgeDeadline); deadline.After(max) {
+		deadline = max
+	}
+	judgeCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+
+	events := storedEventsFromJudgeRequest(req)
+	if len(events) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "研判事件无法解析")
+	}
+	currentEventID := strings.TrimSpace(req.CurrentEventId)
+	if currentEventID == "" {
+		currentEventID = events[len(events)-1].EventID
+	}
+	events = s.enrichJudgeWindow(ctx, auth, req, events)
+	alert := syntheticAlert(auth, req, events, currentEventID)
+	result := s.judgments.Evaluate(judgeCtx, alert, events, currentEventID,
+		judgment.TriggerPolicyDecision, req.PolicyVersion, false)
+	if saved, saveErr := s.judgments.Store.SaveDirect(judgeCtx, result); saveErr == nil {
+		result = saved
+	}
+	resp := &agentv1.JudgeRuntimeEventResponse{
+		JudgmentId:        result.ID,
+		Verdict:           string(result.Verdict),
+		RiskScore:         int32(result.RiskScore),
+		Confidence:        result.Confidence,
+		Categories:        result.Categories,
+		Rationale:         result.Rationale,
+		RecommendedAction: result.RecommendedAction,
+		ErrorCode:         result.ErrorCode,
+		LatencyMs:         result.LatencyMS,
+		ModelProfile:      result.ModelProfile,
+		PromptVersion:     result.PromptVersion,
+	}
+	for _, item := range result.Evidence {
+		resp.Evidence = append(resp.Evidence, &agentv1.JudgeEvidence{EventId: item.EventID, Quote: item.Quote})
+	}
+	return resp, nil
+}
+
+func (s *Server) enrichJudgeWindow(ctx context.Context, auth authContext, req *agentv1.JudgeRuntimeEventRequest, current []runtime.StoredEvent) []runtime.StoredEvent {
+	reader, ok := s.runtime.(interface {
+		SessionEventsByNative(context.Context, string, string, string, string, string, string) ([]runtime.StoredEvent, error)
+	})
+	if !ok || len(req.Events) == 0 {
+		return current
+	}
+	first := req.Events[0]
+	nativeSession := first.NativeSessionId
+	if nativeSession == "" {
+		nativeSession = first.SessionId
+	}
+	if nativeSession == "" {
+		return current
+	}
+	history, err := reader.SessionEventsByNative(ctx, auth.Installation.OrganizationID,
+		auth.Installation.EndpointID, first.OsUserId, first.AgentInstanceId,
+		first.AgentProduct, nativeSession)
+	if err != nil || len(history) == 0 {
+		return current
+	}
+	seen := make(map[string]bool, len(current))
+	for _, event := range current {
+		seen[event.EventID] = true
+	}
+	out := make([]runtime.StoredEvent, 0, len(history)+len(current))
+	for _, event := range history {
+		if !seen[event.EventID] {
+			out = append(out, event)
+			seen[event.EventID] = true
+		}
+	}
+	out = append(out, current...)
+	return out
+}
+
+func storedEventsFromJudgeRequest(req *agentv1.JudgeRuntimeEventRequest) []runtime.StoredEvent {
+	out := make([]runtime.StoredEvent, 0, len(req.Events))
+	for _, event := range req.Events {
+		if event == nil || event.EventId == "" {
+			continue
+		}
+		var normalized []byte
+		if event.NormalizedFields != nil {
+			normalized, _ = json.Marshal(sanitizeValue(event.NormalizedFields.AsMap()))
+		}
+		out = append(out, runtime.StoredEvent{
+			EventID:             event.EventId,
+			Sequence:            int64(event.Sequence),
+			AgentProduct:        event.AgentProduct,
+			ProductVersion:      event.ProductVersion,
+			AdapterVersion:      event.AdapterVersion,
+			Surface:             event.Surface,
+			NativeEventName:     event.NativeEventName,
+			NativeSchemaVersion: event.NativeSchemaVersion,
+			Normalized:          normalized,
+			ObservedAt:          time.Unix(0, event.ObservedAtUnixNano),
+			SessionRunID:        event.SessionRunId,
+			NativeToolID:        event.NativeToolId,
+			NativeAgentID:       event.NativeAgentId,
+			FieldCoverage:       fieldCoverageJSON(event.FieldCoverage),
+			AssetID:             event.AssetId,
+			AssetVersionID:      event.AssetVersionId,
+			AssetLinkSource:     event.AssetLinkSource,
+		})
+	}
+	return out
+}
+
+func syntheticAlert(auth authContext, req *agentv1.JudgeRuntimeEventRequest, events []runtime.StoredEvent, currentEventID string) runtime.Alert {
+	sessionID := ""
+	product := ""
+	for _, event := range events {
+		if product == "" {
+			product = event.AgentProduct
+		}
+	}
+	for _, event := range req.Events {
+		if event != nil && event.EventId == currentEventID {
+			sessionID = event.NativeSessionId
+			if sessionID == "" {
+				sessionID = event.SessionId
+			}
+			break
+		}
+	}
+	return runtime.Alert{
+		OrganizationID: auth.Installation.OrganizationID,
+		RuleID:         req.RuleId,
+		ControlPoint:   req.ControlPoint,
+		DecisionAction: "would_block",
+		Scope: runtime.AlertScope{
+			EndpointID:       auth.Installation.EndpointID,
+			RuntimeSessionID: sessionID,
+			AgentProduct:     product,
+		},
+	}
+}

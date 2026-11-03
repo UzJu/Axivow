@@ -163,3 +163,10 @@ func cloneObject(object map[string]any) (map[string]any, bool) {
 	}
 	return cloned, true
 }
+
+// JudgeDeny encodes a contextual-judgment deny for the Kilo plugin.
+func JudgeDeny(reason string) []byte {
+	var out bytes.Buffer
+	_ = writeDecision(&out, Decision{Schema: decisionSchema, Decision: "deny", Reason: ruleexec.BrandReason(reason)})
+	return out.Bytes()
+}

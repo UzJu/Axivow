@@ -427,6 +427,10 @@ func (a *App) runDiscovery(client *transport.Client) {
 		return
 	}
 	for _, snap := range a.discoverySnapshots(homes) {
+		// 先用本次成功构建的快照更新 Skill 名称索引，事件转换才能把运行时
+		// Skill 调用关联到已发现的资产。部分失败（complete=false）的扫描不
+		// 清空已有索引，避免因临时读失败丢失已知关联。
+		a.updateAssetIndex(snap)
 		if client != nil {
 			uploaded := a.uploadSkillArchives(snap.Assets)
 			protoSnap := toProtoSnapshot(snap)
@@ -447,6 +451,16 @@ func (a *App) runDiscovery(client *transport.Client) {
 		}
 		a.logger.Info("离线资产快照已写入", "path", path, "product", snap.AgentProduct, "homes", len(homes), "assets", len(snap.Assets))
 	}
+}
+
+// updateAssetIndex replaces one product's Skill-name index from a completed
+// snapshot. Partial snapshots (complete=false) may be missing assets only
+// because a source was unreadable, so they must not clear known entries.
+func (a *App) updateAssetIndex(snap inventory.Snapshot) {
+	if !snap.Complete || a.assetIndex == nil {
+		return
+	}
+	a.assetIndex.replaceProductAssets(snap.AgentProduct, snap.Assets)
 }
 
 // uploadSkillArchives archives and uploads each discovered Skill, replacing the

@@ -133,10 +133,12 @@ func canonicalKilo(e adapter.RuntimeEvent) adapter.RuntimeEvent {
 		out.NativeEventName = "UserPromptSubmit"
 	case "command.execute.before":
 		// command.execute.before 只观察；映射后仍由同步点重算保持 would_block。
-		// command 是模板名，arguments 才是实际参数，两者拼接后交给命令规则。
+		// command 是模板名而不是可执行命令，arguments 才是实际传入的文本；
+		// 把模板名拼进命令会让命令规则把整段当成一个未知程序，漏掉其中的
+		// curl|bash 等危险片段。因此优先用 arguments，缺失时退回 command。
 		command := stringField(e.Fields, "command")
 		if text, ok := e.Fields["arguments"].(string); ok && strings.TrimSpace(text) != "" {
-			command = strings.TrimSpace(command + " " + text)
+			command = strings.TrimSpace(text)
 		}
 		if strings.TrimSpace(command) == "" {
 			return out

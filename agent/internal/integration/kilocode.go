@@ -146,7 +146,7 @@ func (*KiloCode) Uninstall(opts UninstallOptions) error {
 	return errors.Join(errs...)
 }
 
-func (*KiloCode) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+func (*KiloCode) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
 	return kilocode.New().HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }
 

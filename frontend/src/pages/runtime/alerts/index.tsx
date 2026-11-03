@@ -69,6 +69,7 @@ export default function RuntimeAlertsPage() {
   const { initialState } = useModel('@@initialState');
   const permissions = initialState?.currentUser?.permissions ?? [];
   const canTriage = permissions.includes('runtime:triage');
+  const canRunJudgment = permissions.includes('runtime:judgment_run');
   const [searchParams] = useSearchParams();
 
   const [items, setItems] = useState<RuntimeAlert[]>([]);
@@ -478,6 +479,7 @@ export default function RuntimeAlertsPage() {
       <AlertDetailDrawer
         alert={selected}
         canTriage={canTriage}
+        canRunJudgment={canRunJudgment}
         ruleCatalog={ruleCatalog}
         endpointNames={endpointNames}
         onClose={() => setSelected(null)}

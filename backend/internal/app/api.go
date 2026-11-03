@@ -20,6 +20,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/jobs"
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
 	"github.com/UzJu/Axivow/backend/internal/transport/agentgrpc"
@@ -88,9 +89,22 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	if err != nil {
 		return fmt.Errorf("初始化模型配置失败: %w", err)
 	}
+	modelManager.WithLedger(store)
+	judgeRunner := &judgment.Runner{
+		Store:  store,
+		Models: func() (judgment.Model, error) { return modelManager.Current() },
+		Config: judgment.Config{
+			ProfileID:      cfg.RuntimeJudgment.ProfileID,
+			DataPolicy:     judgment.DataPolicy(cfg.RuntimeJudgment.DataPolicy),
+			MaxEvents:      cfg.RuntimeJudgment.MaxEvents,
+			MaxInputTokens: cfg.RuntimeJudgment.MaxInputTokens,
+			Shadow:         cfg.RuntimeJudgment.Shadow,
+		},
+		Logger: logger,
+	}
 	handler := httptransport.NewRouter(httptransport.Options{
 		SandboxConfigured:          cfg.Sandbox.URL != "",
-		ModelManager:               modelManager.WithLedger(store),
+		ModelManager:               modelManager,
 		Logger:                     logger,
 		Identity:                   store,
 		Inventory:                  store,
@@ -98,6 +112,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		ModelUsage:                 store,
 		Policies:                   store,
 		Runtime:                    store,
+		Judgments:                  store,
 		Assessments:                store,
 		SessionIdle:                cfg.Session.IdleTimeout.D(),
 		SessionAbsolute:            cfg.Session.AbsoluteTimeout.D(),
@@ -130,7 +145,8 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	control := agentgrpc.NewServer(logger, store, store, store, store, signer,
 		agentgrpc.WithAgentReleasesDir(cfg.AgentReleases.DirPath),
 		agentgrpc.WithCommandTTL(cfg.Agent.CommandTTL.D()),
-		agentgrpc.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()))
+		agentgrpc.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()),
+		agentgrpc.WithJudgmentRunner(judgeRunner))
 	grpcOpts := []grpc.ServerOption{
 		// 先恢复 panic，再做认证：任何 handler 的崩溃都只结束这一条流，
 		// 不能带走整个 Backend 进程。
@@ -318,6 +334,27 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 			return err
 		}
 		worker.WithSandbox(runner)
+	}
+	go func() {
+		if err := jobs.NewRetentionWorker(logger, store, time.Hour).Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("运行时数据清理 Worker 退出", "error", err)
+		}
+	}()
+	if cfg.RuntimeJudgment.Enabled {
+		judgmentWorker := jobs.NewJudgmentWorker(logger, store, func() (judgment.Model, error) {
+			return models.Current()
+		}, judgment.Config{
+			ProfileID:      cfg.RuntimeJudgment.ProfileID,
+			DataPolicy:     judgment.DataPolicy(cfg.RuntimeJudgment.DataPolicy),
+			MaxEvents:      cfg.RuntimeJudgment.MaxEvents,
+			MaxInputTokens: cfg.RuntimeJudgment.MaxInputTokens,
+			Shadow:         cfg.RuntimeJudgment.Shadow,
+		}, time.Duration(cfg.RuntimeJudgment.IntervalSeconds)*time.Second)
+		go func() {
+			if err := judgmentWorker.Run(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("研判 Worker 退出", "error", err)
+			}
+		}()
 	}
 	return worker.Run(ctx)
 }
