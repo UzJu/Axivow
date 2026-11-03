@@ -1,13 +1,17 @@
 services:
   gateway:
     profiles: ["gateway"]
+    build:
+      context: ../..
+      dockerfile: deployments/docker/Dockerfile.backend
     image: axivow/backend:1.0.0
     command: ["/usr/local/bin/axivow-gateway", "--config", "/etc/axivow/gateway.yaml"]
     ports:
       - "8443:8443"
     volumes:
-      - ./configs:/etc/axivow:ro
+      - ../configs/gateway.yaml:/etc/axivow/gateway.yaml:ro
       - ./secrets:/etc/axivow/secrets:ro
+      - gateway-state:/var/lib/axivow/gateway
     read_only: true
     security_opt:
       - no-new-privileges:true
@@ -18,3 +22,6 @@ services:
       interval: 15s
       timeout: 3s
       retries: 3
+
+volumes:
+  gateway-state:

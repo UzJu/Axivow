@@ -95,6 +95,7 @@ func (s *sseRewriter) Read(p []byte) (int, error) {
 				}
 				return 0, io.EOF
 			}
+			println("SSE READERR", err.Error())
 			return 0, err
 		}
 		s.handle(ev)
@@ -109,6 +110,9 @@ func (s *sseRewriter) handle(ev stream.Event) {
 		s.observe(ev.Data)
 	}
 	if string(bytes.TrimSpace(ev.Data)) == "[DONE]" {
+		// Flush before the sentinel: SDKs stop reading at [DONE], so a tail
+		// emitted afterwards would be lost.
+		s.emitFlush()
 		s.buf.WriteString("data: [DONE]\n\n")
 		return
 	}

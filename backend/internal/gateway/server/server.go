@@ -104,6 +104,9 @@ func recoverMiddleware(next http.Handler, log *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if v := recover(); v != nil {
+				if v == http.ErrAbortHandler {
+					panic(v) // client/stream aborted; net/http handles it quietly
+				}
 				log.Error("gateway panic", "path", r.URL.Path, "panic", v, "stack", string(debug.Stack()))
 				http.Error(w, `{"error":{"message":"internal_error"}}`, http.StatusInternalServerError)
 			}

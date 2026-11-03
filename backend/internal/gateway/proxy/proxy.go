@@ -88,7 +88,12 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 				return nil
 			}
 			route, _ := resp.Request.Context().Value(routeKey{}).(routing.Route)
-			if opts.SSEWrap != nil && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+			if opts.SSEWrap != nil && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") &&
+				resp.Header.Get("Content-Encoding") == "" {
+				// Rewriting changes the body length; a copied Content-Length
+				// would abort the stream ("wrote more than declared").
+				resp.Header.Del("Content-Length")
+				resp.ContentLength = -1
 				if body := opts.SSEWrap(resp.Request.Context(), route, resp.Body); body != nil {
 					resp.Body = body
 				}

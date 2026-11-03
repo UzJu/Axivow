@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -58,6 +60,7 @@ func main() {
 
 func run() error {
 	configPath := flag.String("config", "", "path to gateway YAML config")
+	healthcheck := flag.Bool("healthcheck", false, "probe the local /livez endpoint and exit")
 	flag.Parse()
 	if *configPath == "" {
 		return errors.New("--config 必填")
@@ -65,6 +68,9 @@ func run() error {
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		return err
+	}
+	if *healthcheck {
+		return probeLivez(cfg)
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
@@ -212,6 +218,35 @@ func run() error {
 
 	log.Info("axivow gateway starting", "address", cfg.Listen.Address)
 	return srv.Run(ctx)
+}
+
+func probeLivez(cfg config.Config) error {
+	scheme := "http"
+	if cfg.Listen.TLS.CertFile != "" {
+		scheme = "https"
+	}
+	host, port, err := net.SplitHostPort(cfg.Listen.Address)
+	if err != nil {
+		return fmt.Errorf("解析 listen.address: %w", err)
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	client := &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // local liveness probe
+		},
+	}
+	resp, err := client.Get(scheme + "://" + net.JoinHostPort(host, port) + "/livez")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("livez 状态码 %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, reg *metrics.Registry, inspector *pipeline.Inspector, verifier *auth.Verifier, credential func(ctx context.Context, providerID string) (string, string, error)) http.Handler {

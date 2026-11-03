@@ -107,6 +107,12 @@ func TestE2EOpenAISDKStreamIsRedacted(t *testing.T) {
 	if !strings.Contains(out, "[DONE]") || !strings.Contains(out, `"finish_reason":"stop"`) {
 		t.Fatalf("stream shape broken for SDK: %s", out)
 	}
+	if i, j := strings.Index(out, "[[PII_PHONE_CN]]"), strings.Index(out, "[DONE]"); i < 0 || j < 0 || i > j {
+		t.Fatalf("redacted tail must precede [DONE]: %s", out)
+	}
+	if rec.Header().Get("Content-Length") != "" {
+		t.Fatalf("rewritten stream must not keep Content-Length: %q", rec.Header().Get("Content-Length"))
+	}
 	if recorded.Model != "gpt" || recorded.InputTokens != 7 || recorded.OutputTokens != 9 {
 		t.Fatalf("trace metadata = %+v", recorded)
 	}
