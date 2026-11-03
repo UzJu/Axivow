@@ -29,6 +29,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/proxy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 	"github.com/UzJu/Axivow/backend/internal/gateway/server"
+	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
 
 type dynamicRouter struct {
@@ -85,6 +86,7 @@ func run() error {
 	go sink.Run(ctx)
 	inspector := pipeline.New(nil, cfg.Limits.MaxInspectBodyBytes, "block", sink, reg, log)
 	inspector.SetEvents(events.NewStore())
+	inspector.SetTraceSink(trace.NewStore())
 
 	var verifier *auth.Verifier
 	if cfg.Secrets.KeyHMACFile != "" {
