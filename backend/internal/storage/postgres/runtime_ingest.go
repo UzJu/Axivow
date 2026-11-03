@@ -74,6 +74,7 @@ ON CONFLICT (installation_id, event_id) DO NOTHING`,
 	})
 
 	harnessSessions := map[string]bool{}
+	memoryEventsBySession := map[string][]runtime.Event{}
 	for _, e := range accepted {
 		if e.NativeSessionID == "" {
 			s.recordDecision(ctx, tx, orgID, nil, e)
@@ -101,8 +102,13 @@ WHERE organization_id = $2 AND installation_id = $3 AND event_id = $4`,
 		if err := s.recordIngestDerivations(ctx, tx, orgID, e, sessionID, judgmentEnabled); err != nil {
 			return 0, err
 		}
-		// 会话记忆是确定性派生数据；失败只回滚保存点，不阻断事件摄入。
-		s.recordSessionMemory(ctx, tx, orgID, sessionID, e)
+		if s.sessionMemoryEnabled {
+			memoryEventsBySession[sessionID] = append(memoryEventsBySession[sessionID], e)
+		}
+	}
+
+	for sessionID, events := range memoryEventsBySession {
+		s.recordSessionMemoryBatch(ctx, tx, orgID, sessionID, events)
 	}
 
 	for sessionID := range harnessSessions {

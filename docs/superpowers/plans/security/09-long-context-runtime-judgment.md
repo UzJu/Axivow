@@ -306,10 +306,14 @@ runtime_judgment:
 #### P0 性能实测（2026-11-03）
 
 - 10K 投影：`SessionMemorySnapshot` 约 5.3ms。
+- 10K 单事务全链路摄入：约 14.6s（记忆按会话批量写入）；1K 单批约 1.23s。
+- 100K 全链路按 10×10K 批次：10 批合计约 162s，批后快照约 8ms。
+- 100K 单事务曾超过 10 分钟超时，说明不应把超大事件集放进一个 `IngestEvents` 事务；真实 Agent 必须按有界批次摄入。
 - 500K 投影、100 个 key、1000 个路径、100 个 URL host：默认 20 条窗口快照约 7.3ms，200 条窗口约 4.0ms，`BuildContextFromMemory(200)` 约 13.8ms，packet 约 23.8KB。
 - 500K 批量写入测试库约 7.8s；这是直接 SQL 批量构造，不代表真实逐批 Agent 摄入。
+- 相关性检索按当前事件的 tool/path/URL/command 维度分别走索引，再在 Go 中合并评分；`relevance_limit` 默认 20。
 - 注意：500K 批量插入后若 PostgreSQL 尚未 `ANALYZE`，统计信息仍按少量行估算，首次 recent 查询可能选择 bitmap scan，实测约 212ms；执行 `ANALYZE runtime_session_memory_events` 后恢复为索引扫描。生产应依赖 autovacuum/analyze，或在批量导入后显式 ANALYZE。
-- 以上是单机 PostgreSQL 测试库结果，不是 500K 全链路 Agent 摄入或多租户并发结论。
+- 以上是单机 PostgreSQL 测试库结果；500K 完整 Agent 摄入、并发租户和真实模型链路仍未验证。
 - 记忆快照的 `recent` 是查询时的最近 20 条投影，再过滤掉当前事件及之后的事件；当前事件若早于该窗口，history 可能为空，coverage 会标记 `memory_recent_filtered`，不会伪造历史。
 - Claude Code Mods 的 `ModsPromptSubmit` 只上报 `prompt_chars`、不带 prompt 原文：P0 仍会计数并投影，但会标记 `prompt_text_unavailable`，不会生成假的 `user_goal`。
 - 高风险研判（非 shadow、risk ≥ 70）会写入 `high_risk` 固定 key，只保存分数、结论与证据 event ID，不复制模型 rationale。

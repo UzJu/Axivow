@@ -134,4 +134,8 @@ type Snapshot struct {
 	Keys      []Key        `json:"keys"`
 	Digest    Digest       `json:"digest"`
 	Recent    []Projection `json:"recent"`
+	// Relevant is populated only for a judgment context request; the public
+	// snapshot endpoint leaves it empty. It carries mid-session events related
+	// to the current action (tool/path/URL/command family).
+	Relevant []Projection `json:"relevant,omitempty"`
 }
