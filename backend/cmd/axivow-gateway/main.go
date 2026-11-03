@@ -31,6 +31,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 	"github.com/UzJu/Axivow/backend/internal/gateway/server"
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
+	"github.com/UzJu/Axivow/backend/internal/gateway/upstream"
 )
 
 type dynamicRouter struct {
@@ -77,6 +78,13 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	var controlToken string
+	if raw, err := os.ReadFile(cfg.ControlPlane.TokenFile); err != nil {
+		log.Warn("控制面令牌不可读取，凭证注入与 trace ingest 关闭", "error", err)
+	} else {
+		controlToken = strings.TrimSpace(string(raw))
+	}
+
 	reg := metrics.New()
 	sink := audit.NewSink(cfg.Audit.QueueSize, cfg.Audit.BatchSize, cfg.Audit.FlushInterval.Std(), func(_ context.Context, batch []audit.Event) error {
 		for _, ev := range batch {
@@ -89,13 +97,11 @@ func run() error {
 	eventSink := interface{ Write(events.Event) }(events.NewStore())
 	traceSink := interface{ Write(trace.Trace) }(trace.NewStore())
 	if cfg.Trace.Storage.Enabled {
-		token, err := os.ReadFile(cfg.ControlPlane.TokenFile)
-		if err != nil {
-			return fmt.Errorf("读取控制面令牌用于 trace ingest: %w", err)
+		if controlToken == "" {
+			return errors.New("trace.storage.enabled 需要可读的 controlPlane.tokenFile")
 		}
-		tok := strings.TrimSpace(string(token))
-		es := events.NewAsyncSink(events.NewHTTPSink(cfg.ControlPlane.BaseURL, tok), cfg.Trace.Storage.QueueSize, log)
-		ts := trace.NewAsyncSink(trace.NewHTTPSink(cfg.ControlPlane.BaseURL, tok), cfg.Trace.Storage.QueueSize, log)
+		es := events.NewAsyncSink(events.NewHTTPSink(cfg.ControlPlane.BaseURL, controlToken), cfg.Trace.Storage.QueueSize, log)
+		ts := trace.NewAsyncSink(trace.NewHTTPSink(cfg.ControlPlane.BaseURL, controlToken), cfg.Trace.Storage.QueueSize, log)
 		go es.Run(ctx)
 		go ts.Run(ctx)
 		eventSink, traceSink = es, ts
@@ -150,7 +156,30 @@ func run() error {
 		log.Warn("no bundle loaded; gateway will return no_route until control plane is reachable")
 	}
 
-	srv := server.New(cfg, buildHandler(cfg, dr, loader, reg, inspector, verifier), log)
+	var credential func(ctx context.Context, providerID string) (string, string, error)
+	if controlToken != "" {
+		credClient := upstream.NewClient(cfg.ControlPlane.BaseURL, controlToken)
+		credential = func(ctx context.Context, providerID string) (string, string, error) {
+			b := loader.Current()
+			if b == nil {
+				return "", "", nil
+			}
+			for _, p := range b.Providers {
+				if p.ID != providerID || p.CredentialRef == "" {
+					continue
+				}
+				value, err := credClient.Credential(ctx, p.CredentialRef)
+				if err != nil {
+					log.Error("provider credential unavailable", "provider", p.ID, "error", err)
+					return "", "", err
+				}
+				return p.AuthHeader, value, nil
+			}
+			return "", "", nil
+		}
+	}
+
+	srv := server.New(cfg, buildHandler(cfg, dr, loader, reg, inspector, verifier, credential), log)
 	srv.SetReady(dr.cur.Load() != nil && !loader.Stale(time.Now()))
 
 	go func() {
@@ -180,7 +209,7 @@ func run() error {
 	return srv.Run(ctx)
 }
 
-func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, reg *metrics.Registry, inspector *pipeline.Inspector, verifier *auth.Verifier) http.Handler {
+func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, reg *metrics.Registry, inspector *pipeline.Inspector, verifier *auth.Verifier, credential func(ctx context.Context, providerID string) (string, string, error)) http.Handler {
 	tr := proxy.NewTransport(cfg.Timeouts, cfg.Limits)
 	resolve := func(id string) (*url.URL, bool) {
 		b := loader.Current()
@@ -199,7 +228,8 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 		}
 		return nil, false
 	}
-	opts := proxy.Options{}
+	opts := proxy.Options{Credential: credential}
+
 	if inspector != nil {
 		opts.SSEWrap = func(ctx context.Context, route routing.Route, r io.Reader) io.ReadCloser {
 			c := inspector.Compiled()

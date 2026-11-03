@@ -47,6 +47,8 @@ type Store struct {
 	events    EventWriter
 	orgID     string
 	ctlToken  []byte
+	kek       []byte
+	creds     CredentialStore
 	policySrc func(context.Context) ([]dlp.Detector, []inspect.Rule, error)
 }
 
@@ -76,6 +78,18 @@ func (s *Store) SetTraces(t TraceStore) { s.traces = t }
 
 // SetEventWriter enables ingest of gateway findings as runtime events.
 func (s *Store) SetEventWriter(e EventWriter) { s.events = e }
+
+// CredentialStore persists sealed provider credentials.
+type CredentialStore interface {
+	SaveCredential(ctx context.Context, providerID string, sealed []byte) error
+	GetCredential(ctx context.Context, providerID string) ([]byte, error)
+}
+
+// SetCredentialStore enables provider credential management.
+func (s *Store) SetCredentialStore(c CredentialStore) { s.creds = c }
+
+// SetKEK enables envelope encryption for provider credentials.
+func (s *Store) SetKEK(kek []byte) { s.kek = kek }
 
 // SetOrganizationID binds ingested data to the deployment organization.
 func (s *Store) SetOrganizationID(id string) { s.orgID = id }

@@ -62,6 +62,9 @@ gateway:
   # 与网关配置 controlPlane.tokenFile 指向的文件内容保持一致。
   # 未配置或文件不存在时 /api/v1/gateway/bundles 禁用，网关无法获得路由与策略。
   token_file: "secrets/gateway-control-token"
+  # Provider 凭证信封加密的 KEK（32 字节：原始、hex 或 base64），权限 0600。
+  # 未配置时 Provider 凭证管理不可用，Bundle 中的 credentialRef 无法注入。
+  kek_file: "secrets/gateway-kek"
 
 dlp:
   # 高风险：开启后 Agent 会把每个命中分类的首个原文样本（最多 512 字节）

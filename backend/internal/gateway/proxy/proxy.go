@@ -23,6 +23,12 @@ import (
 
 type targetKey struct{}
 type routeKey struct{}
+type credentialKey struct{}
+
+type injectedCredential struct {
+	header string
+	value  string
+}
 
 // NewTransport builds the upstream transport. DisableCompression keeps the
 // upstream Content-Encoding untouched so bodies can be inspected later.
@@ -93,6 +99,16 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 			target, _ := pr.In.Context().Value(targetKey{}).(*url.URL)
 			pr.SetURL(target)
 			pr.Out.Host = target.Host
+			if cr, ok := pr.In.Context().Value(credentialKey{}).(injectedCredential); ok {
+				pr.Out.Header.Del("Authorization")
+				pr.Out.Header.Del("x-api-key")
+				pr.Out.Header.Del("api-key")
+				if strings.EqualFold(cr.header, "authorization") {
+					pr.Out.Header.Set("Authorization", "Bearer "+cr.value)
+				} else {
+					pr.Out.Header.Set(cr.header, cr.value)
+				}
+			}
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			status := http.StatusBadGateway
@@ -117,6 +133,19 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 		}
 		ctx := context.WithValue(r.Context(), routeKey{}, route)
 		ctx = context.WithValue(ctx, targetKey{}, target)
+		if opts.Credential != nil {
+			header, value, err := opts.Credential(r.Context(), route.Provider)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "credential_unavailable")
+				return
+			}
+			if value != "" {
+				if header == "" {
+					header = "Authorization"
+				}
+				ctx = context.WithValue(ctx, credentialKey{}, injectedCredential{header: header, value: value})
+			}
+		}
 		r = r.WithContext(ctx)
 		upstreamStart := time.Now()
 		rp.ServeHTTP(w, r)

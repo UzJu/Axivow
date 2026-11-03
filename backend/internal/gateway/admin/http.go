@@ -19,6 +19,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
+	"github.com/UzJu/Axivow/backend/internal/gateway/upstream"
 )
 
 // Handler exposes the control-plane domain over HTTP. Authentication/RBAC is
@@ -79,6 +80,84 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/api/v1/gateway/credentials/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/credentials/")
+		if id == "" || strings.Contains(id, "/") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_provider"})
+			return
+		}
+		if s.creds == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "credential_store_disabled"})
+			return
+		}
+		switch r.Method {
+		case http.MethodPut:
+			if len(s.kek) != 32 {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "kek_not_configured"})
+				return
+			}
+			var body struct {
+				Credential string `json:"credential"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil || body.Credential == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+				return
+			}
+			sealed, err := upstream.Seal(s.kek, []byte(body.Credential))
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "seal_failed"})
+				return
+			}
+			if err := s.creds.SaveCredential(r.Context(), id, sealed); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "save_failed"})
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case http.MethodGet:
+			_, err := s.creds.GetCredential(r.Context(), id)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				writeJSON(w, http.StatusOK, map[string]any{"configured": false})
+			case err != nil:
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read_failed"})
+			default:
+				writeJSON(w, http.StatusOK, map[string]any{"configured": true})
+			}
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+	mux.HandleFunc("/api/v1/gateway/internal/credentials/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.controlAuthorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if s.creds == nil || len(s.kek) != 32 {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "credential_store_disabled"})
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/internal/credentials/")
+		sealed, err := s.creds.GetCredential(r.Context(), id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read_failed"})
+			return
+		}
+		plaintext, err := upstream.Open(s.kek, sealed)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "open_failed"})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"credential": string(plaintext)})
 	})
 	mux.HandleFunc("/api/v1/gateway/ingest/traces", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
