@@ -54,12 +54,11 @@ openssl pkey -in configs/secrets/policy-signing-key.pem -pubout -out /etc/axivow
 ```yaml
 trace:
   storage:
-    dsnFile: /etc/axivow/secrets/gateway-dsn   # 0600，内容为 PostgreSQL DSN
-    organizationId: "<与 Backend organizations.id 一致>"
+    enabled: true
     queueSize: 10000
 ```
 
-- 数据面只入队，由单进程后台 worker 写入 `gateway_traces` 与 `runtime_events(source='gateway')`；队列满时丢弃并计数，不会阻塞请求，也不会因数据库不可用影响转发。未配置 `dsnFile` 时控制台对应页面为空。
+- 数据面只入队，由后台 worker 批量 POST 到 Backend 的 `/api/v1/gateway/ingest/traces` 与 `/ingest/events`（Bearer 服务令牌），由 Backend 写入 `gateway_traces` 与 `runtime_events(source='gateway')`。数据面不直连 PostgreSQL，`scripts/ci/gateway-import-boundary.sh` 会强制检查。队列满时丢弃并计数，不会阻塞请求。未启用时控制台对应页面为空。
 - 原始 trace 分区按天创建，过期分区 `DROP`，不要对大表执行 `DELETE`。
 - 聚合表保留 90 天（建议值，按配置调整）。
 - 磁盘超过 80% 时告警；扩容前先确认保留期配置。

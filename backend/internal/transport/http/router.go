@@ -122,6 +122,8 @@ func NewRouter(opts Options) http.Handler {
 		// The gateway fetches signed bundles with its own bearer token; the
 		// admin handler verifies it. Everything else is console-authenticated.
 		mux.Handle("/api/v1/gateway/bundles", opts.GatewayAdmin)
+		mux.Handle("/api/v1/gateway/ingest/traces", opts.GatewayAdmin)
+		mux.Handle("/api/v1/gateway/ingest/events", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/", s.wrap(func(w http.ResponseWriter, r *http.Request) {
 			perm := identity.PermGatewayRead
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {

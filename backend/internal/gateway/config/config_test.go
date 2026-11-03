@@ -96,33 +96,25 @@ func TestLoadRejectsInvalidFailureMode(t *testing.T) {
 }
 
 func TestLoadValidatesTraceStorage(t *testing.T) {
-	withOrg := validYAML + `
-trace:
-  storage:
-    organizationId: "00000000-0000-0000-0000-000000000000"
-`
-	if _, err := Load(writeTemp(t, withOrg)); err == nil || !strings.Contains(err.Error(), "dsnFile") {
-		t.Fatalf("want dsnFile error, got %v", err)
-	}
-	withDSN := validYAML + `
-trace:
-  storage:
-    dsnFile: /etc/axivow/secrets/gateway-dsn
-`
-	if _, err := Load(writeTemp(t, withDSN)); err == nil || !strings.Contains(err.Error(), "organizationId") {
-		t.Fatalf("want organizationId error, got %v", err)
-	}
 	ok := validYAML + `
 trace:
   storage:
-    dsnFile: /etc/axivow/secrets/gateway-dsn
-    organizationId: "00000000-0000-0000-0000-000000000000"
+    enabled: true
 `
 	c, err := Load(writeTemp(t, ok))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Trace.Storage.QueueSize != 10000 {
-		t.Fatalf("queue size = %d", c.Trace.Storage.QueueSize)
+	if !c.Trace.Storage.Enabled || c.Trace.Storage.QueueSize != 10000 {
+		t.Fatalf("storage = %+v", c.Trace.Storage)
+	}
+	bad := validYAML + `
+trace:
+  storage:
+    enabled: true
+    queueSize: -1
+`
+	if _, err := Load(writeTemp(t, bad)); err == nil {
+		t.Fatal("want negative queueSize error")
 	}
 }

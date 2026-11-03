@@ -9,20 +9,18 @@ import (
 type fakeWriter struct {
 	mu  sync.Mutex
 	got []Event
-	org string
 }
 
-func (w *fakeWriter) WriteRuntime(_ context.Context, orgID string, ev Event) error {
+func (w *fakeWriter) Write(_ context.Context, ev Event) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.org = orgID
 	w.got = append(w.got, ev)
 	return nil
 }
 
-func TestAsyncSinkWritesWithOrganization(t *testing.T) {
+func TestAsyncSinkPersistsQueuedEvents(t *testing.T) {
 	w := &fakeWriter{}
-	s := NewAsyncSink(w, "org-1", 8, nil)
+	s := NewAsyncSink(w, 8, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { s.Run(ctx); close(done) }()
@@ -33,7 +31,16 @@ func TestAsyncSinkWritesWithOrganization(t *testing.T) {
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if len(w.got) != 1 || w.got[0].TraceID != "t1" || w.org != "org-1" {
-		t.Fatalf("wrote %+v org=%q", w.got, w.org)
+	if len(w.got) != 1 || w.got[0].TraceID != "t1" {
+		t.Fatalf("wrote %+v", w.got)
+	}
+}
+
+func TestAsyncSinkDropsWhenFull(t *testing.T) {
+	s := NewAsyncSink(&fakeWriter{}, 1, nil)
+	s.Write(Event{TraceID: "a"})
+	s.Write(Event{TraceID: "b"})
+	if s.Dropped() != 1 {
+		t.Fatalf("want 1 dropped, got %d", s.Dropped())
 	}
 }

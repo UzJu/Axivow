@@ -16,6 +16,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/dlp"
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
+	"github.com/UzJu/Axivow/backend/internal/gateway/events"
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
@@ -42,7 +43,9 @@ type Store struct {
 	audit     []audit.Event
 	version   int
 	pg        *PG
-	traces    *trace.PG
+	traces    TraceStore
+	events    EventWriter
+	orgID     string
 	ctlToken  []byte
 	policySrc func(context.Context) ([]dlp.Detector, []inspect.Rule, error)
 }
@@ -57,9 +60,25 @@ func (s *Store) SetControlToken(token []byte) { s.ctlToken = token }
 
 func (s *Store) SetPG(p *PG) { s.pg = p }
 
-// SetTraces enables the observability and usage views; PostgreSQL holds the
-// traces the gateway data plane writes.
-func (s *Store) SetTraces(t *trace.PG) { s.traces = t }
+// TraceStore queries persisted traces for the observability and usage views.
+type TraceStore interface {
+	Write(ctx context.Context, t trace.Trace) error
+	Query(ctx context.Context, q trace.Query) ([]trace.Trace, error)
+}
+
+// EventWriter persists gateway findings into runtime events.
+type EventWriter interface {
+	WriteRuntime(ctx context.Context, orgID string, ev events.Event) error
+}
+
+// SetTraces enables the observability and usage views.
+func (s *Store) SetTraces(t TraceStore) { s.traces = t }
+
+// SetEventWriter enables ingest of gateway findings as runtime events.
+func (s *Store) SetEventWriter(e EventWriter) { s.events = e }
+
+// SetOrganizationID binds ingested data to the deployment organization.
+func (s *Store) SetOrganizationID(id string) { s.orgID = id }
 
 // SetPolicySource supplies the platform DLP policy used to build bundle rules.
 func (s *Store) SetPolicySource(fn func(context.Context) ([]dlp.Detector, []inspect.Rule, error)) {
