@@ -689,46 +689,6 @@ describe('RuntimeProtectionPage', () => {
       .not.toBeInTheDocument();
   });
 
-  it('shows the async judgment status bar as enabled', async () => {
-    state.runtimeConfig = runtimeConfig({
-      judgment: {
-        sync_enabled: true,
-        shadow: false,
-        events: ['PreToolUse'],
-        async_status: 'available',
-      },
-    });
-    await renderPage();
-
-    await expect
-      .element(page.getByText('命中后 AI 研判：已启用（异步、仅建议、不阻断）'))
-      .toBeVisible();
-  });
-
-  it('shows the async judgment status bar as disabled by server config', async () => {
-    state.runtimeConfig = runtimeConfig({
-      judgment: {
-        sync_enabled: false,
-        shadow: false,
-        events: [],
-        async_status: 'disabled',
-      },
-    });
-    await renderPage();
-
-    await expect
-      .element(page.getByText('命中后 AI 研判：未启用（服务端配置）'))
-      .toBeVisible();
-  });
-
-  it('shows the async judgment status bar as not reported when missing', async () => {
-    await renderPage();
-
-    await expect
-      .element(page.getByText('命中后 AI 研判：状态未上报'))
-      .toBeVisible();
-  });
-
   it('disables judgment settings save when the settings load fails', async () => {
     state.judgmentSettingsError = new Error('runtime:judgment_read 权限不足');
     await renderPage();

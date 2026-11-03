@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -11,6 +12,11 @@ import (
 
 func TestIngestEnqueuesJudgmentForTargetEvent(t *testing.T) {
 	store, ctx, orgID, endpoint := alertTestSetup(t)
+	settings := judgment.DefaultSettings()
+	settings.AsyncEnabled = true
+	if _, err := store.SaveJudgmentSettings(ctx, orgID, settings); err != nil {
+		t.Fatalf("SaveJudgmentSettings: %v", err)
+	}
 	at := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
 	fields, _ := json.Marshal(map[string]any{
 		"tool_name": "Bash", "tool_input": map[string]any{"command": "echo hi"},
@@ -188,5 +194,19 @@ func TestListForAlertIncludesSynchronousJudgment(t *testing.T) {
 	direct, err := store.ListByAlert(ctx, orgID, alert.ID, 10)
 	if err != nil || len(direct) != 1 || direct[0].ID != asyncItem.ID {
 		t.Fatalf("ListByAlert len=%d err=%v", len(direct), err)
+	}
+}
+
+func TestIngestDoesNotEnqueueWhenAsyncDisabled(t *testing.T) {
+	store, ctx, orgID, endpoint := alertTestSetup(t)
+	at := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	events := []runtime.Event{
+		decisionEventFor(endpoint.ID, "d-disabled", 1, "would_block", "rule-disabled", at, "target-disabled"),
+	}
+	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != 1 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	if _, err := store.ClaimJob(ctx); !errors.Is(err, judgment.ErrNoJob) {
+		t.Fatalf("异步关闭时不应入队，ClaimJob err=%v", err)
 	}
 }

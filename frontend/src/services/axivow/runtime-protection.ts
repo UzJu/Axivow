@@ -133,6 +133,8 @@ export type JudgmentCoverage = {
 /** 顶层 judgment：Agent 命中后异步 AI 研判的服务端状态摘要。 */
 export type RuntimeJudgmentSummary = {
   sync_enabled: boolean;
+  async_enabled?: boolean;
+  async_available?: boolean;
   shadow: boolean;
   events: string[];
   updated_at?: string;
@@ -448,6 +450,8 @@ export function normalizeRuntimeJudgment(
       : undefined;
   return {
     sync_enabled: raw.sync_enabled === true,
+    async_enabled: raw.async_enabled === true,
+    async_available: raw.async_available === true,
     shadow: raw.shadow === true,
     events: normalizeTagValues(raw.events),
     async_status: normalizeJudgmentAsyncStatus(raw.async_status),

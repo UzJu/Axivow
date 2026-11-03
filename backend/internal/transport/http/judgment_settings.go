@@ -62,7 +62,8 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.recordAudit(r, "runtime.judgment.settings.save", "runtime_judgment_settings", p.User.OrganizationID, "success", map[string]any{
-		"enabled": saved.Enabled, "timeout_ms": saved.TimeoutMS, "shadow": saved.Shadow,
+		"enabled": saved.Enabled, "async_enabled": saved.AsyncEnabled,
+		"timeout_ms": saved.TimeoutMS, "shadow": saved.Shadow,
 	})
 	writeJSON(w, http.StatusOK, saved)
 }

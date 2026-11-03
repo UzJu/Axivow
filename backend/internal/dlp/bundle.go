@@ -464,6 +464,13 @@ func ParsePolicyBundle(yamlText string) (PolicyBundle, error) {
 	}
 }
 
+// ParseCaptureOriginal reads the sensitive section's captureOriginal flag from
+// a stored policy YAML document. It is used by the console to expose the
+// current value without requiring a model or runtime round-trip.
+func ParseCaptureOriginal(yamlText string) (bool, error) {
+	return parseCaptureOriginal(yamlText)
+}
+
 func parseCaptureOriginal(yamlText string) (bool, error) {
 	var doc struct {
 		Spec struct {

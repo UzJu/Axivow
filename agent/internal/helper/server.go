@@ -255,6 +255,13 @@ func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, pay
 	if !judgeEventAllowed(sync.Events, eventName) {
 		return nil
 	}
+	// Auto-enabling all hook events must not turn observe-only events into
+	// synchronous model calls. Only product-verified synchronous control
+	// points can run the sync fallback; others are still covered by the alert
+	// path.
+	if !runtime.IsSynchronousEvent(string(product), eventName) {
+		return nil
+	}
 	if sync.CanaryPercent > 0 && sync.CanaryPercent < 100 {
 		digest := sha256.Sum256(payload)
 		if int(digest[0])%100 >= sync.CanaryPercent {

@@ -5,9 +5,9 @@ import { render } from 'vitest-browser-react';
 import SensitiveProtectionPage from './index';
 
 const api = vi.hoisted(() => ({
-  getSensitiveProtection: vi.fn(),
-  saveSensitiveProtection: vi.fn(),
-  publishSensitiveProtection: vi.fn(),
+  getSensitiveProtectionConfig: vi.fn(),
+  saveSensitiveProtectionConfig: vi.fn(),
+  publishSensitiveProtectionConfig: vi.fn(),
   validateSensitivePattern: vi.fn(),
 }));
 
@@ -26,16 +26,30 @@ vi.mock('@umijs/max', () => ({
   }),
 }));
 
-vi.mock('@/services/ant-design-pro/api', () => api);
+vi.mock('@/services/ant-design-pro/api', () => ({
+  validateSensitivePattern: api.validateSensitivePattern,
+}));
+vi.mock('@/services/axivow/sensitive-protection', () => ({
+  getSensitiveProtectionConfig: api.getSensitiveProtectionConfig,
+  saveSensitiveProtectionConfig: api.saveSensitiveProtectionConfig,
+  publishSensitiveProtectionConfig: api.publishSensitiveProtectionConfig,
+}));
 
 beforeEach(() => {
   vi.clearAllMocks();
-  api.getSensitiveProtection.mockResolvedValue({
+  api.saveSensitiveProtectionConfig.mockResolvedValue({
+    policy_id: 'pol-sensitive',
+    revision: 8,
+    hash: 'abcdef1234567890',
+    yaml: 'kind: RuntimePolicy',
+  });
+  api.getSensitiveProtectionConfig.mockResolvedValue({
     policy_id: 'pol-sensitive',
     policy_name: '敏感信息防护',
     mode: 'block',
     status: 'block_published',
     current_revision: 7,
+    capture_original: true,
     detectors: [
       {
         category: 'secret.api_key',
@@ -101,6 +115,28 @@ describe('SensitiveProtectionPage', () => {
     await expect
       .element(page.getByText(/查看 .* 个产品/))
       .not.toBeInTheDocument();
+  });
+
+  it('toggles capture_original and submits it with the draft', async () => {
+    await render(
+      <AntApp>
+        <SensitiveProtectionPage />
+      </AntApp>,
+    );
+
+    const capture = page.getByRole('switch', {
+      name: '采集命中原文样本',
+    });
+    await expect.element(capture).toBeChecked();
+    await capture.click();
+    await page.getByRole('button', { name: '保存草稿' }).click();
+
+    await expect
+      .poll(() => api.saveSensitiveProtectionConfig.mock.calls.length)
+      .toBe(1);
+    expect(api.saveSensitiveProtectionConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ capture_original: false }),
+    );
   });
 
   it('adds a runtime rule when the field picker is in tags mode', async () => {

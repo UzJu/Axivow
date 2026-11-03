@@ -78,3 +78,19 @@ func TestJudgeSyncBlocksNextActionBySessionRisk(t *testing.T) {
 		t.Fatalf("expected session-risk deny, got %q", string(out))
 	}
 }
+
+func TestJudgeSyncSkipsNonSynchronousEvent(t *testing.T) {
+	policy := runtime.PolicyBundle{
+		Runtime: runtime.Policy{
+			Mode: runtime.ModeObserve,
+			Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{
+				Enabled: true, Events: []string{"PostToolUse"}, TimeoutMS: 1000,
+			}},
+		},
+	}
+	out := judgeSync(context.Background(), Options{Home: t.TempDir()}, "claude-code",
+		[]byte(`{"hook_event_name":"PostToolUse"}`), policy, "i")
+	if out != nil {
+		t.Fatalf("PostToolUse 不是同步控制点，不应调用同步研判: %s", out)
+	}
+}
