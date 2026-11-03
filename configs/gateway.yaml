@@ -18,7 +18,10 @@ controlPlane:
   maxStaleness: 10m
 secrets:
   kekFile: /etc/axivow/secrets/credential-kek
-  keyHMACFile: /etc/axivow/secrets/key-hmac
+  # 虚拟 Key 的 HMAC 密钥。必须与 Backend 的 policy_signing.key_file 文件内容
+  # 完全一致（Backend 用同一份密钥材料签发与校验 Key 记录）；否则所有虚拟 Key
+  # 校验失败。文件权限 0600。
+  keyHMACFile: /etc/axivow/secrets/policy-signing-key.pem
 limits:
   maxRequestBodyBytes: 33554432
   maxInspectBodyBytes: 2097152

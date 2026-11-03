@@ -44,7 +44,8 @@ tail -100 /var/log/axivow-gateway.log
 openssl pkey -in configs/secrets/policy-signing-key.pem -pubout -out /etc/axivow/secrets/bundle.pub
 ```
 
-4. 在控制台发布策略后，网关在 `pollInterval` 内拉取 `/api/v1/gateway/bundles`；响应带 `ETag` 与 `X-Axivow-Signature`，网关校验签名后才应用。
+4. `secrets.keyHMACFile` 必须指向与 Backend `policy_signing.key_file` 内容相同的文件（同一份密钥材料用于虚拟 Key 的 HMAC 校验）；不一致会导致所有虚拟 Key 校验失败。
+5. 在控制台发布策略后，网关在 `pollInterval` 内拉取 `/api/v1/gateway/bundles`；响应带 `ETag` 与 `X-Axivow-Signature`，网关校验签名后才应用。
 
 ## PostgreSQL 分区与保留期
 
