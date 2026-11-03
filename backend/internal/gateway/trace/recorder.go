@@ -44,6 +44,13 @@ func (r *Recorder) SetModel(model string) {
 	r.mu.Unlock()
 }
 
+// Tokens returns input+output tokens; 0 means usage was never reported.
+func (r *Recorder) Tokens() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.inTokens + r.outTokens
+}
+
 func (r *Recorder) Model() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

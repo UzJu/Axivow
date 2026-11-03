@@ -18,6 +18,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/metrics"
 	"github.com/UzJu/Axivow/backend/internal/gateway/protocol"
+	"github.com/UzJu/Axivow/backend/internal/gateway/quota"
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
 
@@ -64,6 +65,9 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		r = r.WithContext(trace.WithRecorder(r.Context(), rec))
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		blocked := false
+		if res, ok := quota.ReservationFromContext(r.Context()); ok {
+			defer func() { res.Settle(rec.Tokens()) }()
+		}
 		if i.traces != nil {
 			defer func() {
 				label := strconv.Itoa(sw.status)

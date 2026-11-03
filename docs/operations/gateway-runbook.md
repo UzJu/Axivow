@@ -60,6 +60,12 @@ curl -X PUT https://backend/api/v1/gateway/credentials/openai \
 
 - Bundle 中 Provider 配 `credentialRef: openai` 与 `authHeader`（默认 `Authorization`，可设 `x-api-key`）。网关按 provider 拉取并注入，同时剥离客户端自带的 `Authorization`/`x-api-key`/`api-key`；凭证拉取失败按 502 失败关闭，不回落使用客户端密钥。
 
+## 按 Key 配额
+
+- `limits.defaultKeyRpm` / `defaultKeyTpm` 启用每虚拟 Key 的请求与 Token 限额；0 表示关闭。
+- 超限返回 429 `quota_exceeded`。请求前按 `Content-Length/4` 预留 Token，响应后按 provider 实际上报的 usage 结算并回补差额；provider 未上报 usage 时保留预留（标记为未知，不伪造）。
+- 多副本部署时每个实例独立执行配额，总量约为配置值 × 副本数。
+
 ## PostgreSQL 分区与保留期
 
 - 网关默认只在进程内存保留 trace 与 DLP 发现；要让控制台「可观测」「敏感数据事件」看到 Gateway 数据，配置 `trace.storage`：

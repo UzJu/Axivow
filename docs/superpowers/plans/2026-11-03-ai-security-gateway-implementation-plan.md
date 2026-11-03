@@ -19,7 +19,9 @@
 - **已交付**：数据面（`backend/cmd/axivow-gateway` + `backend/internal/gateway/{routing,proxy,stream,inspect,protocol,pipeline,auth,quota,trace,events,metrics,audit,server}`）、控制面（`gateway/admin`，挂在 `/api/v1/gateway/`，`/bundles` 用 Bearer 令牌、ETag、ed25519 签名）、迁移 `00045`–`00048`、trace/事件异步写 PostgreSQL（`trace.storage`）、虚拟 Key、严格 YAML 配置；前端 5 个页面（应用、模型与路由、请求、可观测、用量与健康）。
 - **已验证**：`go build ./backend/...`、`go vet`、`go test ./backend/internal/gateway/...`、前端 `tsc` / `build` / `vitest`（32 文件 318 用例）、OpenAI 与 Anthropic SSE 端到端脱敏测试、压测桩（32 并发 1s：41,645 请求、0 错误、p50 0.67ms、p99 2.30ms）。
 - **本版补充**：trace 记录模型、Token、TTFT 与 inspect/upstream span；审计事件补全应用/模型/状态码；控制台可创建虚拟 Key、查看 trace 详情；新增 `gateway:read`/`gateway:write` 权限并服务端强制。
-- **未完成**：T22C Provider 凭证（`CredentialRef`/KEK 已建模但未注入上游请求）；T23 配额（`quota.Limiter` 未接入请求路径，无按 Key RPM/TPM 与用量结算）；官方 SDK 真实回放；Docker Compose / macOS 虚拟机部署验收；`api/openapi/axivow.yaml` 尚未补 Gateway 端点；50M 请求/日容量未实测。
+- **T22C 已实现**：KEK 信封加密（每凭证随机 DEK，AES-256-GCM），凭证存 `gateway_provider_credentials`；网关经 Bearer 服务通道拉取并短 TTL 缓存，按 `authHeader` 注入并剥离客户端原始凭证，拉取失败 502 失败关闭；`scripts/ci/gateway-import-boundary.sh` 保证数据面不链接 pgx。
+- **T23 已实现**：按 Key RPM/TPM 令牌桶（`limits.defaultKeyRpm/defaultKeyTpm`），请求前预留、响应后按实际 usage 结算；`quota.ExtractUsage` 覆盖 OpenAI 与 Anthropic。
+- **未完成**：官方 SDK 真实回放；Docker Compose / macOS 虚拟机部署验收；`api/openapi/axivow.yaml` 尚未补 Gateway 端点；50M 请求/日容量未实测。
 
 ---
 
