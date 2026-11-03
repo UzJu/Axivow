@@ -180,6 +180,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 			out.Reset()
 			_, _ = out.Write(merged)
 			blocked = true
+			recordSessionRiskDecision(opts, product, body, policy, instanceID)
 		}
 	}
 	// Contextual judgment runs after the deterministic path for every eligible

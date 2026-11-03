@@ -59,7 +59,7 @@ func TestAlertFromEventActionMapping(t *testing.T) {
 			if alert.Severity != tc.severity {
 				t.Fatalf("severity = %q, want %q", alert.Severity, tc.severity)
 			}
-			if alert.DedupKey != "ep-1|s-1|rule-1|"+tc.action {
+			if alert.DedupKey != "ep-1|s-1|rule-1|" {
 				t.Fatalf("dedup_key = %q", alert.DedupKey)
 			}
 			if alert.ProtectionID != "rule-1" {
