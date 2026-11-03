@@ -21,7 +21,8 @@
 - **本版补充**：trace 记录模型、Token、TTFT 与 inspect/upstream span；审计事件补全应用/模型/状态码；控制台可创建虚拟 Key、查看 trace 详情；新增 `gateway:read`/`gateway:write` 权限并服务端强制。
 - **T22C 已实现**：KEK 信封加密（每凭证随机 DEK，AES-256-GCM），凭证存 `gateway_provider_credentials`；网关经 Bearer 服务通道拉取并短 TTL 缓存，按 `authHeader` 注入并剥离客户端原始凭证，拉取失败 502 失败关闭；`scripts/ci/gateway-import-boundary.sh` 保证数据面不链接 pgx。
 - **T23 已实现**：按 Key RPM/TPM 令牌桶（`limits.defaultKeyRpm/defaultKeyTpm`），请求前预留、响应后按实际 usage 结算；`quota.ExtractUsage` 覆盖 OpenAI 与 Anthropic。
-- **未完成**：官方 SDK 真实回放；Docker Compose / macOS 虚拟机部署验收；`api/openapi/axivow.yaml` 尚未补 Gateway 端点；50M 请求/日容量未实测。
+- **部署演练（2026-11-03）**：Linux 静态二进制在容器内挂载只读配置与 Secret 运行（Docker Hub 不可达，基座临时用本地 `python:3.12-slim`，未产出 distroless 镜像），验证 `/livez`、`/readyz`、Bundle 拉取与验签、Provider 凭证注入且剥离客户端密钥、请求与流式响应脱敏、trace/事件批量 ingest、`--healthcheck`、429 配额。600 rps × 10s：5,986 请求、0 错误、p50 0.43ms、p99 0.97ms（本机 mock 上游）。
+- **未完成**：官方 SDK 真实回放；Docker 镜像构建因 registry 网络不可达未完成（Dockerfile 与 compose 已修复）；`api/openapi/axivow.yaml` 尚未补 Gateway 端点（共享契约由契约负责人单写）；真实供应商链路与 50M 请求/日的容量/保留期未实测。
 
 ---
 
