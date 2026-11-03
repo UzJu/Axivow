@@ -11,6 +11,9 @@ import (
 // ErrNotFound is returned when a session or action does not exist in scope.
 var ErrNotFound = errors.New("runtime: not found")
 
+// ErrInvalidCursor 表示分页游标无法解析：格式非法，或引用的行已不存在。
+var ErrInvalidCursor = errors.New("runtime: invalid cursor")
+
 // SessionStatus is the lifecycle state of an agent session.
 type SessionStatus string
 
@@ -42,6 +45,17 @@ type Session struct {
 	// RiskScore is derived from contextual judgments: the highest malicious or
 	// suspicious risk score observed in this session, or 0 when none exists.
 	RiskScore int `json:"risk_score"`
+	// Title is a query-time projection of the first prompt event, not a stored
+	// column: it follows the event retention window instead of outliving it.
+	Title string `json:"title,omitempty"`
+	// FirstPromptAt is when the first prompt event was observed.
+	FirstPromptAt *time.Time `json:"first_prompt_at,omitempty"`
+}
+
+// SessionTitle is the first-prompt projection attached to a session listing.
+type SessionTitle struct {
+	Text     string    `json:"title"`
+	PromptAt time.Time `json:"first_prompt_at"`
 }
 
 // SessionTree is the terminal -> OS user -> agent instance -> session view.
@@ -137,9 +151,14 @@ type Action struct {
 
 // SessionFilter narrows the session listing.
 type SessionFilter struct {
-	EndpointID   string
-	AgentProduct string
-	Status       SessionStatus
+	EndpointID      string
+	AgentProduct    string
+	Status          SessionStatus
+	OSUserID        string
+	AgentInstanceID string
+	// OrderRecent 按 COALESCE(last_event_at, started_at) DESC, id DESC 排序，
+	// 游标为上一页最后一个会话 id；为 false 时保持 id ASC 游标语义。
+	OrderRecent bool
 }
 
 // Event 是待摄入的运行时事件（幂等键 installation_id + event_id）。
@@ -246,6 +265,8 @@ type Store interface {
 	SessionEvent(ctx context.Context, orgID, sessionID, eventID string) (StoredEvent, error)
 	// SessionEventsAfter 返回游标之后的增量事件。
 	SessionEventsAfter(ctx context.Context, orgID, sessionID string, afterObservedAt time.Time, afterSequence int64, limit int) ([]StoredEvent, error)
+	// SessionTitles 返回当前页会话的首条 prompt 摘要（查询时投影，不落库）。
+	SessionTitles(ctx context.Context, orgID string, sessionIDs []string) (map[string]SessionTitle, error)
 	// EndpointEvents 返回某端点最近的事件，可按原生事件名过滤（最新在前）。
 	EndpointEvents(ctx context.Context, orgID, endpointID, nativeEventName string, limit int) ([]StoredEvent, error)
 	// SessionRuns 返回某 Session 的 run 边界（启动/恢复/fork 等）。

@@ -272,7 +272,9 @@ func (s *Store) ListAlerts(ctx context.Context, orgID string, filter runtime.Ale
 	}
 	if filter.SessionID != "" {
 		args = append(args, filter.SessionID)
-		where += fmt.Sprintf(` AND scope->>'session_id' = $%d`, len(args))
+		// Callers may pass either the adapter-native session id or the Backend's
+		// internal agent_sessions id; both must reach the same alert.
+		where += fmt.Sprintf(` AND (scope->>'session_id' = $%d OR scope->>'runtime_session_id' = $%d)`, len(args), len(args))
 	}
 
 	page := runtime.AlertPage{Items: []runtime.Alert{}, Limit: limit, Offset: offset}

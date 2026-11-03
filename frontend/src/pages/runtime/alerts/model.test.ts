@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   agentProductLabel,
+  alertSession,
   categoryLabel,
   conclusionMeta,
   detectionMethodMeta,
@@ -84,6 +85,40 @@ describe('traceLink', () => {
       label: '查看终端会话',
     });
     expect(traceLink(undefined)).toBeNull();
+  });
+});
+
+describe('alertSession', () => {
+  it('prefers the internal runtime session id and links to its trace', () => {
+    expect(
+      alertSession({
+        endpoint_id: 'ep-1',
+        session_id: 'native-1',
+        runtime_session_id: 'runtime-12345678',
+      }),
+    ).toEqual({
+      id: 'runtime-12345678',
+      label: 'runtime-…',
+      link: { to: '/runtime/sessions/runtime-12345678', label: '查看会话 trace' },
+    });
+  });
+
+  it('keeps the native id visible but only links to the terminal', () => {
+    expect(
+      alertSession({ endpoint_id: 'ep-1', session_id: 'native-1' }),
+    ).toEqual({
+      id: 'native-1',
+      label: 'native-1…',
+      link: { to: '/runtime/sessions/terminals/ep-1', label: '查看终端会话' },
+    });
+  });
+
+  it('marks an alert without any session ref as unrelated', () => {
+    expect(alertSession(undefined)).toEqual({
+      id: '',
+      label: '未关联',
+      link: null,
+    });
   });
 });
 

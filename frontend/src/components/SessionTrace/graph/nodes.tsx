@@ -16,7 +16,7 @@ import {
 } from '@xyflow/react';
 import { Typography, theme } from 'antd';
 import { traceKindColor, traceStatusColor } from '../tokens';
-import type { GraphNodeData, TraceNodeKind } from '../types';
+import type { GraphNodeData, TraceNodeKind, TurnPromptState } from '../types';
 
 type TraceFlowNode = Node<GraphNodeData, TraceNodeKind>;
 
@@ -51,6 +51,19 @@ function clockLabel(value?: string) {
   return date.toLocaleTimeString('zh-CN', { hour12: false });
 }
 
+function turnPromptStatusLabel(state?: TurnPromptState): string | undefined {
+  switch (state) {
+    case 'not_observed':
+      return '未采集用户输入';
+    case 'permission_denied':
+      return '无权限查看';
+    case 'not_loaded':
+      return '未加载用户输入';
+    default:
+      return undefined;
+  }
+}
+
 function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
   const { token } = theme.useToken();
   const kindColor = traceKindColor(data.kind, token);
@@ -65,6 +78,8 @@ function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
     typeof data.attributes?.point_count === 'number'
       ? data.attributes.point_count
       : 0;
+  const turnPromptStatus =
+    data.kind === 'turn' ? turnPromptStatusLabel(data.promptState) : undefined;
 
   return (
     <div
@@ -99,6 +114,9 @@ function TraceNodeCard({ data, selected }: NodeProps<TraceFlowNode>) {
         ) : null}
         {data.isAggregate && data.members?.length ? (
           <span className="trace-node__pairing">×{data.members.length}</span>
+        ) : null}
+        {turnPromptStatus ? (
+          <span className="trace-node__pairing">{turnPromptStatus}</span>
         ) : null}
         {childCount > 0 ? (
           <span className="trace-node__pairing">{childCount} 个区间</span>

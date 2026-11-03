@@ -34,14 +34,23 @@ type PairingStrategy struct {
 	SubagentPairing string `json:"subagent_pairing"`
 }
 
+// MessageRole 把产品事件映射为与产品无关的对话角色。空值表示该事件不参与
+// 对话投影；未声明 MessageRole 的产品仍可查看 Trace，但不产生对话正文。
+const (
+	MessageRoleUser           = "message.user"
+	MessageRoleAssistantDelta = "message.assistant.delta"
+	MessageRoleAssistantFinal = "message.assistant.final"
+)
+
 // ProfileEvent 是 Profile 中一条已注册事件及其 Trace 语义。
 // PairWith 指向同一 Profile 内预期的配对结束事件；空表示无固定配对。
 type ProfileEvent struct {
-	Name      string `json:"name"`
-	Role      string `json:"role"`
-	PairWith  string `json:"pair_with,omitempty"`
-	NodeKind  string `json:"node_kind"`
-	EndStatus string `json:"end_status,omitempty"`
+	Name        string `json:"name"`
+	Role        string `json:"role"`
+	PairWith    string `json:"pair_with,omitempty"`
+	NodeKind    string `json:"node_kind"`
+	EndStatus   string `json:"end_status,omitempty"`
+	MessageRole string `json:"message_role,omitempty"`
 }
 
 // TraceProfile 是某 Agent 产品的 Trace 事件语义集合。Verified 表示该
@@ -163,7 +172,6 @@ var claudeCodePointEvents = []string{
 	"Setup",
 	"InstructionsLoaded",
 	"UserPromptExpansion",
-	"MessageDisplay",
 	"PermissionRequest",
 	"PostToolBatch",
 	"PermissionDenied",
@@ -189,9 +197,12 @@ func claudeCodeHookProfile() TraceProfile {
 	events := []ProfileEvent{
 		{Name: "SessionStart", Role: RoleSessionStart, PairWith: "SessionEnd", NodeKind: nodeKindSession},
 		{Name: "SessionEnd", Role: RoleSessionEnd, NodeKind: nodeKindSession},
-		{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn},
-		{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+		{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn, MessageRole: MessageRoleUser},
+		{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok", MessageRole: MessageRoleAssistantFinal},
 		{Name: "StopFailure", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "error"},
+		// MessageDisplay 是助手正文分片事件；正文只在 native_payload.delta 中，
+		// 对话投影按 message_id/index 合并，因此在 Trace 中仍是 point。
+		{Name: "MessageDisplay", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleAssistantDelta},
 		{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
 		{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
 		{Name: "PostToolUseFailure", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "error"},
@@ -236,8 +247,8 @@ func codexHookProfile() TraceProfile {
 		Events: []ProfileEvent{
 			{Name: "SessionStart", Role: RoleSessionStart, PairWith: "SessionEnd", NodeKind: nodeKindSession},
 			{Name: "SessionEnd", Role: RoleSessionEnd, NodeKind: nodeKindSession},
-			{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn},
-			{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+			{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn, MessageRole: MessageRoleUser},
+			{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok", MessageRole: MessageRoleAssistantFinal},
 			{Name: "Interrupt", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "interrupted"},
 			{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
 			{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},

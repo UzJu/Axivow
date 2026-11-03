@@ -14,18 +14,31 @@ import (
 
 func (s *server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
+	query := r.URL.Query()
 	filter := runtime.SessionFilter{
-		EndpointID:   r.URL.Query().Get("endpoint_id"),
-		AgentProduct: r.URL.Query().Get("agent_product"),
-		Status:       runtime.SessionStatus(r.URL.Query().Get("status")),
+		EndpointID:      query.Get("endpoint_id"),
+		OSUserID:        query.Get("os_user_id"),
+		AgentProduct:    query.Get("agent_product"),
+		AgentInstanceID: query.Get("agent_instance_id"),
+		Status:          runtime.SessionStatus(query.Get("status")),
+		OrderRecent:     query.Get("order") == "recent",
 	}
-	sessions, next, err := s.runtime.ListSessions(r.Context(), p.User.OrganizationID, r.URL.Query().Get("cursor"), parseLimit(r), filter)
+	sessions, next, err := s.runtime.ListSessions(r.Context(), p.User.OrganizationID, query.Get("cursor"), parseLimit(r), filter)
 	if err != nil {
+		if errors.Is(err, runtime.ErrInvalidCursor) {
+			writeError(w, r, http.StatusBadRequest, "invalid_cursor", "cursor 无效")
+			return
+		}
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话失败")
 		return
 	}
 	if sessions == nil {
 		sessions = []runtime.Session{}
+	}
+	// The title is a prompt excerpt; callers without runtime:read_sensitive
+	// already lose the prompt itself, so they must not receive it via titles.
+	if identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive) {
+		sessions = s.attachSessionTitles(r.Context(), p.User.OrganizationID, sessions)
 	}
 	writeList(w, sessions, next)
 }
@@ -42,6 +55,11 @@ func (s *server) handleSessionTree(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话树失败")
 		return
+	}
+	// Same projection boundary as the session list: titles are prompt excerpts
+	// and stay behind runtime:read_sensitive.
+	if identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive) {
+		tree = s.attachSessionTreeTitles(r.Context(), p.User.OrganizationID, tree)
 	}
 	writeJSON(w, http.StatusOK, tree)
 }

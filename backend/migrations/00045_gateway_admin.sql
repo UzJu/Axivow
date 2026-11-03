@@ -1,3 +1,4 @@
+-- +goose Up
 CREATE TABLE IF NOT EXISTS gateway_keys (
     key_id         text PRIMARY KEY,
     tenant_id      text NOT NULL,

@@ -342,6 +342,24 @@ export function traceLink(scope?: RuntimeAlertScope) {
   return null;
 }
 
+/**
+ * 告警列表里的会话标识：优先内部 Session UUID（与 trace 路由一致），没有时
+ * 退回原生 session_id。两者都缺失表示事件未能关联到会话，不能当作已关联。
+ */
+export function alertSession(scope?: RuntimeAlertScope) {
+  const runtimeSessionId = scopeValue(scope, 'runtime_session_id');
+  const nativeSessionId = scopeValue(scope, 'session_id');
+  const id = runtimeSessionId || nativeSessionId;
+  if (!id) {
+    return { id: '', label: '未关联', link: null };
+  }
+  return {
+    id,
+    label: `${id.slice(0, 8)}…`,
+    link: traceLink(scope),
+  };
+}
+
 export function triageStatusOptions() {
   return [
     { value: 'open', label: '待处理' },

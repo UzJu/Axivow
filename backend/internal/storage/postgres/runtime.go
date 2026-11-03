@@ -37,9 +37,17 @@ FROM agent_sessions WHERE organization_id = $1`
 		args = append(args, filter.EndpointID)
 		q += fmt.Sprintf(` AND endpoint_id = $%d`, len(args))
 	}
+	if filter.OSUserID != "" {
+		args = append(args, filter.OSUserID)
+		q += fmt.Sprintf(` AND os_user_id = $%d`, len(args))
+	}
 	if filter.AgentProduct != "" {
 		args = append(args, filter.AgentProduct)
 		q += fmt.Sprintf(` AND agent_product = $%d`, len(args))
+	}
+	if filter.AgentInstanceID != "" {
+		args = append(args, filter.AgentInstanceID)
+		q += fmt.Sprintf(` AND agent_instance_id = $%d`, len(args))
 	}
 	if filter.Status != "" {
 		args = append(args, string(filter.Status))
@@ -50,12 +58,26 @@ FROM agent_sessions WHERE organization_id = $1`
 			q += fmt.Sprintf(` AND status = $%d`, len(args))
 		}
 	}
-	if cursor != "" {
-		args = append(args, cursor)
-		q += fmt.Sprintf(` AND id > $%d`, len(args))
+	if filter.OrderRecent {
+		if cursor != "" {
+			sortAt, err := s.sessionSortKey(ctx, orgID, cursor)
+			if err != nil {
+				return nil, "", err
+			}
+			args = append(args, sortAt, cursor)
+			// keyset：返回严格早于游标 (ts, id) 的行，避免 offset 漂移。
+			q += fmt.Sprintf(` AND (COALESCE(last_event_at, started_at), id) < ($%d, $%d)`, len(args)-1, len(args))
+		}
+		args = append(args, limit+1)
+		q += fmt.Sprintf(` ORDER BY COALESCE(last_event_at, started_at) DESC, id DESC LIMIT $%d`, len(args))
+	} else {
+		if cursor != "" {
+			args = append(args, cursor)
+			q += fmt.Sprintf(` AND id > $%d`, len(args))
+		}
+		args = append(args, limit+1)
+		q += fmt.Sprintf(` ORDER BY id ASC LIMIT $%d`, len(args))
 	}
-	args = append(args, limit+1)
-	q += fmt.Sprintf(` ORDER BY id ASC LIMIT $%d`, len(args))
 
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -480,8 +502,9 @@ WHERE organization_id = $1 AND session_id = $2 AND event_id = $3`, orgID, sessio
 }
 
 // SessionEventsAfter returns events strictly after the given timeline cursor.
+// The limit cap matches the conversation projection window (2000 events).
 func (s *Store) SessionEventsAfter(ctx context.Context, orgID, sessionID string, afterObservedAt time.Time, afterSequence int64, limit int) ([]runtime.StoredEvent, error) {
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 || limit > 2000 {
 		limit = 200
 	}
 	var observedAt any

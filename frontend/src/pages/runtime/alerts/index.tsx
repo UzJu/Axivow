@@ -8,7 +8,7 @@ import {
 } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
 import { ProTable } from '@ant-design/pro-components';
-import { useModel, useSearchParams } from '@umijs/max';
+import { useModel, useSearchParams, Link } from '@umijs/max';
 import { Alert, Button, Select, Tag, Tooltip, Typography } from 'antd';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -25,6 +25,7 @@ import AlertDetailDrawer from './detail-drawer';
 import { JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
+  alertSession,
   effectMeta,
   formatAlertTime,
   resultMeta,
@@ -251,6 +252,25 @@ export default function RuntimeAlertsPage() {
           </Tooltip>
         ) : (
           <Typography.Text code>{endpointId}</Typography.Text>
+        );
+      },
+    },
+    {
+      title: '会话',
+      key: 'session',
+      width: 150,
+      render: (_, record) => {
+        const session = alertSession(record.scope);
+        if (!session.id) {
+          return <Typography.Text type="secondary">未关联</Typography.Text>;
+        }
+        if (!session.link) {
+          return <Typography.Text code>{session.label}</Typography.Text>;
+        }
+        return (
+          <Tooltip title={session.id}>
+            <Link to={session.link.to}>{session.label}</Link>
+          </Tooltip>
         );
       },
     },

@@ -3,9 +3,11 @@ import { Alert, Button, Flex, Space, Spin, Tag, Typography } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import {
+  getSessionConversation,
   getSessionTrace,
   listRuntimeEndpoints,
   openSessionStream,
+  type ConversationPage,
   type RuntimeEndpoint,
   type SessionTrace,
 } from '@/services/axivow/runtime';
@@ -21,6 +23,12 @@ export default function SessionObservability({
   showTerminalLink = false,
 }: Props) {
   const [trace, setTrace] = useState<SessionTrace | null>(null);
+  const [conversation, setConversation] = useState<ConversationPage | null>(
+    null,
+  );
+  const [conversationError, setConversationError] = useState<string | null>(
+    null,
+  );
   const [endpoints, setEndpoints] = useState<RuntimeEndpoint[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -30,12 +38,28 @@ export default function SessionObservability({
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [sessionTrace, endpointPage] = await Promise.all([
-          getSessionTrace(sessionId),
-          listRuntimeEndpoints(),
-        ]);
+        const [sessionTrace, endpointPage, conversationResult] =
+          await Promise.all([
+            getSessionTrace(sessionId),
+            listRuntimeEndpoints(),
+            // 对话与 trace 并行加载；对话失败不阻断执行图等已有排查入口。
+            getSessionConversation(sessionId)
+              .then((page) => ({
+                page,
+                error: null as string | null,
+              }))
+              .catch((err: unknown) => ({
+                page: null,
+                error: err instanceof Error ? err.message : '加载对话失败',
+              })),
+          ]);
         setTrace(sessionTrace);
         setEndpoints(endpointPage.items ?? []);
+        // 刷新失败时保留上一次的对话内容，只提示错误。
+        if (conversationResult.page) {
+          setConversation(conversationResult.page);
+        }
+        setConversationError(conversationResult.error);
         setError(null);
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : '加载会话失败');
@@ -142,6 +166,8 @@ export default function SessionObservability({
         trace={trace}
         endpoint={endpoint}
         capabilities={capabilities}
+        conversation={conversation}
+        conversationError={conversationError}
       />
     </Flex>
   );
