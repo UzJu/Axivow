@@ -1,3 +1,4 @@
+-- +goose Up
 -- Gateway data-plane configuration: routes and providers published to the
 -- gateway as a signed bundle. Single-row document keyed to one deployment.
 CREATE TABLE IF NOT EXISTS gateway_config (

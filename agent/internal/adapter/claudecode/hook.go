@@ -84,6 +84,13 @@ type HookEvent struct {
 	// HookEventName（hook_event_name）不同。
 	Event     string `json:"event"`
 	Directory string `json:"directory"`
+	// MessageDisplay 的流式正文：delta 是助手正文增量，message_id 标识所属
+	// 消息，index 是消息序号，final 标记该消息结束。字段缺失时保持零值，
+	// normalize 只在客户端实际提供时写入规范化字段。
+	Delta        string `json:"delta"`
+	MessageID    string `json:"message_id"`
+	MessageIndex *int   `json:"index"`
+	Final        *bool  `json:"final"`
 }
 
 // hookOutput 是写回 stdout 的 Hook 决策。
@@ -256,6 +263,9 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
 	coverage = appendCoverage(coverage, builtin.Coverage)
+	if _, truncated := truncateTextDelta(e.Delta); truncated {
+		coverage = markTextDeltaTruncated(coverage)
+	}
 	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), raw)
 	if !ok {
 		coverage = append(coverage, runtime.FieldCoverage{
@@ -469,6 +479,7 @@ func normalize(e HookEvent) adapter.RuntimeEvent {
 	addRawField(fields, "permission_suggestions", e.PermissionSuggestions)
 	addRawField(fields, "action", e.Action)
 	addRawField(fields, "content", e.Content)
+	addMessageDisplayFields(fields, e)
 	addMemoryFields(fields, e)
 	return adapter.RuntimeEvent{
 		Product:         adapter.ProductID(productID),

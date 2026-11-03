@@ -133,6 +133,7 @@ function claudeTrace(): SessionTrace {
         kind: 'turn',
         started_at: at(1),
         ended_at: at(50),
+        attributes: { event_id: 'e1' },
       }),
       span({
         span_id: 'tool1',
@@ -394,6 +395,7 @@ describe('buildGraph — fixture A: Claude Code session', () => {
     expect(findNode(result.nodes, 's1')?.data.label).toBe('Session');
     expect(findNode(result.nodes, 't1')?.type).toBe('turn');
     expect(findNode(result.nodes, 't1')?.data.label).toBe('Turn');
+    expect(findNode(result.nodes, 't1')?.data.promptState).toBe('not_observed');
     expect(findNode(result.nodes, 'tool1')?.type).toBe('tool');
     expect(findNode(result.nodes, 'tool1')?.data.label).toBe('tool:Bash');
   });
@@ -487,6 +489,101 @@ describe('buildGraph — fixture A: Claude Code session', () => {
       ),
     ).toHaveLength(1);
     expect(collapsed.stats.points).toBe(2);
+  });
+});
+
+describe('buildGraph — Turn prompt summary', () => {
+  it('uses the prompt from the turn event as the Turn label', () => {
+    const trace = claudeTrace();
+    trace.events = trace.events.map((entry) =>
+      entry.event_id === 'e1'
+        ? {
+            ...entry,
+            normalized_fields: { prompt: '  请检查 /tmp 下的文件\n并给出结论  ' },
+          }
+        : entry,
+    );
+
+    const turn = findNode(buildGraph(trace).nodes, 't1');
+    expect(turn?.data.label).toBe('请检查 /tmp 下的文件 并给出结论');
+    expect(turn?.data.promptExcerpt).toBe('请检查 /tmp 下的文件 并给出结论');
+    expect(turn?.data.promptState).toBe('observed');
+  });
+
+  it('truncates long prompts to about 40 characters', () => {
+    const trace = claudeTrace();
+    trace.events = trace.events.map((entry) =>
+      entry.event_id === 'e1'
+        ? { ...entry, normalized_fields: { prompt: '长'.repeat(50) } }
+        : entry,
+    );
+
+    const turn = findNode(buildGraph(trace).nodes, 't1');
+    expect(turn?.data.label).toBe(`${'长'.repeat(40)}…`);
+    expect(Array.from(turn?.data.label ?? '')).toHaveLength(41);
+  });
+
+  it('keeps Turn and marks not_loaded when the start event is outside the window', () => {
+    const trace = claudeTrace();
+    trace.events = trace.events.filter((entry) => entry.event_id !== 'e1');
+
+    const turn = findNode(buildGraph(trace).nodes, 't1');
+    expect(turn?.data.label).toBe('Turn');
+    expect(turn?.data.promptState).toBe('not_loaded');
+  });
+
+  it('keeps Turn and marks permission_denied when prompt is stripped by permission', () => {
+    const trace = claudeTrace();
+    trace.events = trace.events.map((entry) =>
+      entry.event_id === 'e1'
+        ? { ...entry, normalized_fields: { prompt: '不该下发的正文' } }
+        : entry,
+    );
+    trace.spans = trace.spans.map((entry) =>
+      entry.span_id === 't1'
+        ? {
+            ...entry,
+            attributes: { event_id: 'e1', prompt_state: 'permission_denied' },
+          }
+        : entry,
+    );
+
+    const turn = findNode(buildGraph(trace).nodes, 't1');
+    expect(turn?.data.label).toBe('Turn');
+    expect(turn?.data.promptState).toBe('permission_denied');
+    expect(turn?.data.promptExcerpt).toBeUndefined();
+  });
+
+  it('marks permission_denied when field coverage shows prompt was observed but stripped', () => {
+    const trace = claudeTrace();
+    trace.events = trace.events.map((entry) =>
+      entry.event_id === 'e1'
+        ? {
+            ...entry,
+            field_coverage: [{ field_path: 'prompt', state: 'observed' }],
+          }
+        : entry,
+    );
+
+    const turn = findNode(buildGraph(trace).nodes, 't1');
+    expect(turn?.data.label).toBe('Turn');
+    expect(turn?.data.promptState).toBe('permission_denied');
+  });
+
+  it('uses the optional prompt_excerpt for cross-window turns', () => {
+    const trace = claudeTrace();
+    trace.spans = trace.spans.map((entry) =>
+      entry.span_id === 't1'
+        ? {
+            ...entry,
+            attributes: { event_id: 'missing', prompt_excerpt: '旧窗口摘要' },
+          }
+        : entry,
+    );
+
+    const turn = findNode(buildGraph(trace).nodes, 't1');
+    expect(turn?.data.label).toBe('旧窗口摘要');
+    expect(turn?.data.promptState).toBe('observed');
   });
 });
 

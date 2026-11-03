@@ -1433,18 +1433,38 @@ paths:
       summary: List agent sessions
       tags: [runtime]
       x-permission: runtime:read
+      description: |
+        Sessions in scope, cursor-paginated. By default rows are ordered by
+        `id ASC` and the cursor is the last returned id. With `order=recent`
+        rows are ordered by `COALESCE(last_event_at, started_at) DESC, id DESC`
+        and the cursor is the last returned session id of the previous page;
+        the server resolves its sort key and returns strictly earlier rows.
+        An unknown or malformed cursor with `order=recent` returns `400
+        invalid_cursor`.
       parameters:
         - $ref: '#/components/parameters/CursorParam'
         - $ref: '#/components/parameters/LimitParam'
         - name: endpoint_id
           in: query
           schema: { type: string }
+        - name: os_user_id
+          in: query
+          schema: { type: string }
         - name: agent_product
+          in: query
+          schema: { type: string }
+        - name: agent_instance_id
           in: query
           schema: { type: string }
         - name: status
           in: query
           schema: { $ref: '#/components/schemas/SessionStatus' }
+        - name: order
+          in: query
+          description: Use `recent` to page sessions newest-first with a keyset cursor.
+          schema:
+            type: string
+            enum: [recent]
       responses:
         '200':
           description: Page of sessions
@@ -1452,6 +1472,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SessionList'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -1548,6 +1569,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SessionTrace'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /sessions/{sessionID}/conversation:
+    parameters:
+      - $ref: '#/components/parameters/SessionID'
+    get:
+      operationId: getSessionConversation
+      summary: Project a session event stream into a conversation replay
+      tags: [runtime]
+      x-permission: runtime:read
+      description: |
+        Returns product-neutral conversation items (user/assistant messages,
+        tool calls, policy decisions and system events) derived from the stored
+        event stream. Item bodies require `runtime:read_sensitive`; callers
+        without it receive `text_state=permission_denied` and no tool
+        input/output. Pagination is turn-aligned: `next_cursor` points after the
+        last event included in the page, so a turn's deltas never split across
+        pages. Raw event bodies remain available through
+        `GET /sessions/{sessionID}/events/{eventID}`.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - name: limit
+          in: query
+          description: Maximum number of user turns in this page.
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: Conversation page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -4031,6 +4087,13 @@ components:
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }
         last_event_at: { type: string, format: date-time }
+        title:
+          type: string
+          description: |
+            Query-time projection of the first prompt event (80 characters,
+            whitespace collapsed, already DLP-scrubbed). Never stored; it
+            disappears with the event retention window.
+        first_prompt_at: { type: string, format: date-time }
 
     SessionList:
       type: object
@@ -4644,6 +4707,10 @@ components:
           type: string
           enum: [session, turn, tool, subagent, policy, event]
         end_status: { type: string }
+        message_role:
+          type: string
+          enum: [message.user, message.assistant.delta, message.assistant.final]
+          description: Product-neutral dialogue role used by the conversation projection.
 
     TraceProfile:
       type: object
@@ -4716,6 +4783,81 @@ components:
           type: array
           items: { $ref: '#/components/schemas/TraceProfile' }
         interval_profile_id: { type: string }
+
+    ConversationItem:
+      type: object
+      required: [id, kind, turn_id, actor, observed_at, text, text_state, source, event_ids]
+      properties:
+        id:
+          type: string
+          description: Stable item id (user:<event_id>, assistant:<message_id>, tool:<tool_use_id>, ...).
+        kind:
+          type: string
+          enum: [user_message, assistant_message, tool_call, policy, system_event]
+        turn_id: { type: string }
+        actor:
+          type: string
+          enum: [user, assistant, tool, policy, system]
+        observed_at: { type: string, format: date-time }
+        text:
+          type: string
+          description: Bounded, permission-projected body; empty when not observed or hidden.
+        text_state:
+          type: string
+          enum: [observed, redacted, permission_denied, not_observed, truncated]
+        source:
+          type: string
+          enum: [normalized, native_payload]
+        event_ids:
+          type: array
+          items: { type: string }
+        tool: { $ref: '#/components/schemas/ConversationTool' }
+        attrs:
+          type: object
+          additionalProperties: true
+
+    ConversationTool:
+      type: object
+      required: [name, status]
+      properties:
+        name: { type: string }
+        input_summary:
+          type: string
+          description: Bounded input summary; empty without runtime:read_sensitive.
+        output_summary:
+          type: string
+          description: Bounded output summary (single item cap 8 KiB); empty without runtime:read_sensitive.
+        status:
+          type: string
+          enum: [ok, error, unpaired, inferred]
+
+    ConversationCoverage:
+      type: object
+      required: [prompt, assistant_text, tool_io]
+      properties:
+        prompt:
+          type: string
+          enum: [observed, partial, not_observed, permission_denied]
+        assistant_text:
+          type: string
+          enum: [observed, partial, not_observed, permission_denied]
+        tool_io:
+          type: string
+          enum: [observed, partial, not_observed, permission_denied]
+
+    ConversationPage:
+      type: object
+      required: [session_id, items, coverage]
+      properties:
+        session_id: { type: string }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ConversationItem' }
+        next_cursor: { type: [string, 'null'] }
+        coverage: { $ref: '#/components/schemas/ConversationCoverage' }
+        truncated:
+          type: boolean
+          description: The event window or page byte budget was hit; the page may be incomplete.
 
     SessionTreeAgent:
       type: object

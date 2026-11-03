@@ -349,12 +349,15 @@ func (a *App) cacheDetectors(bundle agentruntime.PolicyBundle) {
 	a.modsPolicyMu.Unlock()
 }
 
-// classicHookFields 把 classic.<Event> 载荷中的工具字段提升到规范化字段。
-// classic 事件的载荷与 Settings Hook stdin 相同，提升后 Mods 回退路径与 Go
-// Hook 路径使用同一字段名，告警才能按 tool_use_id 找到 PostToolUse /
-// PostToolUseFailure。只提升已知字段；未知字段仍保留在脱敏后的原始载荷中。
+// classicHookFields 把 classic.<Event> 载荷中的用户消息与工具字段提升到规范化
+// 字段。classic 事件的载荷与 Settings Hook stdin 相同，提升后 Mods 回退路径与
+// Go Hook 路径使用同一字段名，告警才能按 tool_use_id 找到 PostToolUse /
+// PostToolUseFailure，后端也能从 classic.UserPromptSubmit 投影用户消息。只提升
+// 已知字段；未知字段仍保留在脱敏后的原始载荷中，prompt.* 结构化事件仍只保留
+// 摘要，不因本次提升改变正文策略。
 func classicHookFields(payload map[string]any) map[string]any {
 	keys := []string{
+		"prompt", "prompt_id",
 		"tool_name", "tool_use_id", "tool_input", "tool_response",
 		"error", "duration_ms", "mcp_server", "cwd",
 	}

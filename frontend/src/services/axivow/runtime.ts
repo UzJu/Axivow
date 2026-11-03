@@ -43,6 +43,10 @@ export type RuntimeSession = {
   started_at: string;
   ended_at?: string;
   last_event_at?: string;
+  /** 首条用户消息的有界摘要；由后端查询时投影，无权限或事件过期时缺失。 */
+  title?: string;
+  /** 首条用户消息的观测时间。 */
+  first_prompt_at?: string;
   product_version?: string;
   surface?: string;
 };
@@ -61,6 +65,12 @@ export type TraceSpan = {
   incomplete?: boolean;
 };
 
+export type FieldCoverage = {
+  field_path?: string;
+  state?: string;
+  reason?: string;
+};
+
 export type TraceEvent = {
   product_version?: string;
   adapter_version?: string;
@@ -76,6 +86,7 @@ export type TraceEvent = {
   session_run_id?: string;
   native_tool_id?: string;
   native_agent_id?: string;
+  field_coverage?: FieldCoverage[];
 };
 
 export type PolicyDecision = {
@@ -154,8 +165,69 @@ export type SessionQuery = {
   agent_instance_id?: string;
   os_user_id?: string;
   status?: string;
+  /** 按最近活动倒序分页；cursor 传上一页最后一个会话 id。 */
+  order?: 'recent';
   cursor?: string;
   limit?: number;
+};
+
+export type ConversationItemKind =
+  | 'user_message'
+  | 'assistant_message'
+  | 'tool_call'
+  | 'policy'
+  | 'system_event';
+
+export type ConversationActor = 'user' | 'assistant' | 'tool' | 'policy';
+
+export type ConversationTextState =
+  | 'observed'
+  | 'redacted'
+  | 'permission_denied'
+  | 'not_observed'
+  | 'truncated';
+
+export type ConversationSource = 'normalized' | 'native_payload';
+
+export type ConversationToolStatus = 'ok' | 'error' | 'unpaired' | 'inferred';
+
+export type ConversationTool = {
+  name: string;
+  input_summary?: string;
+  output_summary?: string;
+  status?: ConversationToolStatus;
+  /** 后端可选返回的耗时；缺失时前端不推断。 */
+  duration_ms?: number;
+};
+
+export type ConversationItem = {
+  id: string;
+  kind: ConversationItemKind;
+  turn_id?: string;
+  actor?: ConversationActor;
+  observed_at: string;
+  text?: string;
+  text_state?: ConversationTextState;
+  source?: ConversationSource;
+  event_ids?: string[];
+  tool?: ConversationTool;
+  attrs?: Record<string, unknown>;
+};
+
+export type ConversationCoverage = {
+  prompt?: string;
+  assistant_text?: string;
+  tool_io?: string;
+  [key: string]: string | undefined;
+};
+
+export type ConversationPage = {
+  session_id: string;
+  items: ConversationItem[];
+  next_cursor?: string | null;
+  coverage?: ConversationCoverage;
+  /** 事件窗口或字节预算触发截断；结果不完整。 */
+  truncated?: boolean;
 };
 
 export type SessionTreeAgent = {
@@ -220,6 +292,20 @@ export async function getSessionTrace(sessionId: string) {
   return request<SessionTrace>(`/api/v1/sessions/${sessionId}/trace`, {
     method: 'GET',
   });
+}
+
+export async function getSessionConversation(
+  sessionId: string,
+  cursor?: string,
+  limit = 20,
+) {
+  return request<ConversationPage>(
+    `/api/v1/sessions/${sessionId}/conversation`,
+    {
+      method: 'GET',
+      params: { cursor: cursor || undefined, limit },
+    },
+  );
 }
 
 export async function getSessionEvent(sessionId: string, eventId: string) {

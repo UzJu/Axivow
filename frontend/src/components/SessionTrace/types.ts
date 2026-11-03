@@ -27,6 +27,13 @@ export type TraceSpan = {
   incomplete?: boolean;
 };
 
+/** 字段级可观察性声明；缺失不等于“已检查”。 */
+export type FieldCoverage = {
+  field_path?: string;
+  state?: string;
+  reason?: string;
+};
+
 /** 后端返回的原始运行时事件。 */
 export type TraceEvent = {
   event_id: string;
@@ -38,6 +45,7 @@ export type TraceEvent = {
   observed_at: string;
   native_tool_id?: string;
   native_agent_id?: string;
+  field_coverage?: FieldCoverage[];
 };
 
 /** 后端返回的策略决定。 */
@@ -133,6 +141,13 @@ export type TraceNodeKind =
 
 export type PairingConfidence = 'exact' | 'inferred' | 'none';
 
+/** Turn 节点用户输入摘要的观测状态；未加载/未采集/无权限必须显式区分。 */
+export type TurnPromptState =
+  | 'observed'
+  | 'not_observed'
+  | 'permission_denied'
+  | 'not_loaded';
+
 export type GraphNodeData = {
   kind: TraceNodeKind;
   label: string;
@@ -148,6 +163,10 @@ export type GraphNodeData = {
   attributes: Record<string, unknown>;
   members?: string[];
   isAggregate?: boolean;
+  /** Turn 节点对应的用户 prompt 摘要（约 40 字符）。 */
+  promptExcerpt?: string;
+  /** 摘要不可用时的原因，供节点展示“未采集/无权限/未加载”。 */
+  promptState?: TurnPromptState;
 };
 
 export type GraphNode = {

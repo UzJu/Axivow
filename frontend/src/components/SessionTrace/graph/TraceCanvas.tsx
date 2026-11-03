@@ -29,6 +29,8 @@ type FlowNode = Node<GraphNodeData, TraceNodeKind>;
 type Props = {
   trace: SessionTrace;
   onSelect: (node: GraphNode | null) => void;
+  /** 对话页“跳到执行图”请求聚焦的 span id。 */
+  focusRequest?: string;
 };
 
 const ALL_NODES = 'all';
@@ -67,7 +69,7 @@ function FitOnGraphChange({
   return null;
 }
 
-export default function TraceCanvas({ trace, onSelect }: Props) {
+export default function TraceCanvas({ trace, onSelect, focusRequest }: Props) {
   // The complete chain is shown by default. Aggregation and point hiding are
   // opt-in controls; they never decide the default view for the operator.
   const [aggregate, setAggregate] = useState(false);
@@ -78,6 +80,12 @@ export default function TraceCanvas({ trace, onSelect }: Props) {
   useEffect(() => {
     setFocus(ALL_NODES);
   }, [trace.session?.id]);
+
+  useEffect(() => {
+    if (focusRequest) {
+      setFocus(focusRequest);
+    }
+  }, [focusRequest]);
 
   const built = useMemo(
     () =>
@@ -118,6 +126,11 @@ export default function TraceCanvas({ trace, onSelect }: Props) {
   ).length;
   const anchor = layouted.find((node) => node.type === 'session')?.position ??
     layouted[0]?.position ?? { x: 0, y: 0 };
+  const turnIds = new Set(turns.map((turn) => turn.id));
+  const focusRequestOption =
+    focusRequest && !turnIds.has(focusRequest)
+      ? [{ value: focusRequest, label: '对话定位节点' }]
+      : [];
 
   return (
     <div className="trace-canvas">
@@ -140,6 +153,7 @@ export default function TraceCanvas({ trace, onSelect }: Props) {
                   turn.startedAt,
                 ).toLocaleTimeString()} · ${turn.spanCount} 个区间`,
               })),
+              ...focusRequestOption,
             ]}
           />
           <Space size={6}>

@@ -394,7 +394,7 @@ func TestNormalizeOmitsMissingFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	normalized := normalize(event)
-	for _, key := range []string{"prompt_id", "tool_use_id", "agent_id", "agent_type", "duration_ms", "source"} {
+	for _, key := range []string{"prompt_id", "tool_use_id", "agent_id", "agent_type", "duration_ms", "source", "text_delta", "message_id", "message_index", "final"} {
 		if _, ok := normalized.Fields[key]; ok {
 			t.Errorf("缺失字段 %s 不应写入 Fields", key)
 		}
@@ -415,6 +415,7 @@ func TestKnownFieldNamesCoverNormalizedFields(t *testing.T) {
 		"error", "is_interrupt", "last_assistant_message", "reason", "from_model",
 		"to_model", "task_id", "task_subject", "task_description",
 		"permission_suggestions", "action", "content",
+		"text_delta", "message_id", "message_index", "final",
 	} {
 		if !known[name] {
 			t.Errorf("KnownFieldNames 缺少 %s", name)

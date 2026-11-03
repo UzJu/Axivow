@@ -87,7 +87,8 @@ type SensitiveEventPage struct {
 }
 
 // sensitiveNormalizedFields 是敏感投影时从 normalized_fields 中移除的字段。
-var sensitiveNormalizedFields = []string{"prompt", "tool_input", "tool_response"}
+// text_delta 是 Agent 后续上报的助手正文分片，必须与 prompt 同级保护。
+var sensitiveNormalizedFields = []string{"prompt", "tool_input", "tool_response", "text_delta"}
 
 // ProjectEvents returns events with sensitive fields removed when sensitive=false.
 // sensitive=true 时保留 prompt/tool_input/tool_response，但无论哪种模式都会

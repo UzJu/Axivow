@@ -1,3 +1,4 @@
+-- +goose Up
 CREATE TABLE IF NOT EXISTS gateway_traces (
     id            text NOT NULL,
     session_id    text NOT NULL DEFAULT '',
@@ -36,9 +37,11 @@ CREATE TABLE IF NOT EXISTS gateway_rollup_hour (
 );
 
 -- Creates a daily partition when it does not exist. Called by the retention job.
+-- +goose StatementBegin
 CREATE OR REPLACE FUNCTION gateway_create_trace_partition(day date) RETURNS void AS $$
 BEGIN
     EXECUTE format('CREATE TABLE IF NOT EXISTS gateway_traces_%s PARTITION OF gateway_traces FOR VALUES FROM (%L) TO (%L)',
         to_char(day, 'YYYYMMDD'), day, day + 1);
 END;
 $$ LANGUAGE plpgsql;
+-- +goose StatementEnd

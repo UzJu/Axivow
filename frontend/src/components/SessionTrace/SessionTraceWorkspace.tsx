@@ -16,9 +16,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { ProductTag } from '@/components/AIInventory';
 import type {
   Capability,
+  ConversationItem,
+  ConversationPage,
   RuntimeEndpoint,
   SessionTrace,
 } from '@/services/axivow/runtime';
+import ConversationView from './Conversation';
 import CoveragePanel from './CoveragePanel';
 import { buildGraph } from './graph/buildGraph';
 import TraceCanvas from './graph/TraceCanvas';
@@ -31,6 +34,8 @@ type Props = {
   trace: SessionTrace;
   endpoint?: RuntimeEndpoint;
   capabilities?: Capability[];
+  conversation?: ConversationPage | null;
+  conversationError?: string | null;
 };
 
 function findCapability(capabilities: Capability[] | undefined, name: string) {
@@ -48,12 +53,52 @@ function displayVersion(value?: string) {
   return version;
 }
 
-export default function SessionTraceWorkspace({ trace, capabilities }: Props) {
+function nodeEventIds(node: GraphNode): string[] {
+  const ids = new Set<string>();
+  const attrEventId = node.data.attributes?.event_id;
+  if (typeof attrEventId === 'string') ids.add(attrEventId);
+  if (node.id.startsWith('evt:')) ids.add(node.id.slice('evt:'.length));
+  for (const member of node.data.members ?? []) ids.add(member);
+  return [...ids];
+}
+
+/** 聚焦到节点所属的 Turn，事件/工具细节仍通过下方详情卡展示。 */
+function turnAncestorId(
+  node: GraphNode,
+  byId: Map<string, GraphNode>,
+): string {
+  let current = node;
+  const visited = new Set<string>();
+  while (current.parentId && !visited.has(current.parentId)) {
+    visited.add(current.parentId);
+    const parent = byId.get(current.parentId);
+    if (!parent) break;
+    if (parent.type === 'turn') return parent.id;
+    current = parent;
+  }
+  return node.id;
+}
+
+export default function SessionTraceWorkspace({
+  trace,
+  capabilities,
+  conversation,
+  conversationError,
+}: Props) {
   const [selected, setSelected] = useState<GraphNode | null>(null);
+  const [activeTab, setActiveTab] = useState('conversation');
+  const [focusRequest, setFocusRequest] = useState<string | undefined>();
   const [eventPage, setEventPage] = useState(1);
   const profile = primaryProfile(trace);
   const { session } = trace;
   const graphNodes = useMemo(() => buildGraph(trace).nodes, [trace]);
+  const graphEventIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const node of graphNodes) {
+      for (const eventId of nodeEventIds(node)) ids.add(eventId);
+    }
+    return ids;
+  }, [graphNodes]);
   const timelinePageSize = 20;
   const timelinePageCount = Math.max(
     1,
@@ -70,6 +115,9 @@ export default function SessionTraceWorkspace({ trace, capabilities }: Props) {
 
   useEffect(() => {
     setEventPage(1);
+    setActiveTab('conversation');
+    setFocusRequest(undefined);
+    setSelected(null);
   }, [session.id]);
   const trust = findCapability(capabilities, 'hook:trust');
   const install = findCapability(capabilities, 'hook:install');
@@ -81,7 +129,49 @@ export default function SessionTraceWorkspace({ trace, capabilities }: Props) {
       (session as { product_version?: string }).product_version,
   );
 
-  const graphTab = <TraceCanvas trace={trace} onSelect={setSelected} />;
+  const graphTab = (
+    <TraceCanvas
+      trace={trace}
+      onSelect={setSelected}
+      focusRequest={focusRequest}
+    />
+  );
+
+  const jumpToConversationItem = (item: ConversationItem) => {
+    const eventIds = new Set(item.event_ids ?? []);
+    const promptId =
+      typeof item.attrs?.prompt_id === 'string'
+        ? item.attrs.prompt_id
+        : undefined;
+    const node =
+      graphNodes.find((candidate) =>
+        nodeEventIds(candidate).some(
+          (eventId) => eventIds.has(eventId) || eventId === promptId,
+        ),
+      ) ??
+      graphNodes.find((candidate) => {
+        const attrPromptId = candidate.data.attributes?.prompt_id;
+        return typeof attrPromptId === 'string' && attrPromptId === promptId;
+      }) ??
+      graphNodes.find((candidate) => candidate.id === item.turn_id);
+    if (!node) return false;
+    const nodesById = new Map(graphNodes.map((entry) => [entry.id, entry]));
+    setSelected(node);
+    setFocusRequest(turnAncestorId(node, nodesById));
+    setActiveTab('graph');
+    return true;
+  };
+
+  const conversationTab = (
+    <ConversationView
+      sessionId={session.id}
+      page={conversation}
+      error={conversationError}
+      graphEventIds={graphEventIds}
+      onJumpToGraph={jumpToConversationItem}
+      onOpenPolicies={() => setActiveTab('policies')}
+    />
+  );
 
   const waterfallTab = (
     <Waterfall
@@ -351,7 +441,10 @@ export default function SessionTraceWorkspace({ trace, capabilities }: Props) {
 
       <Card styles={{ body: { padding: '4px 20px 20px' } }}>
         <Tabs
+          activeKey={activeTab}
+          onChange={setActiveTab}
           items={[
+            { key: 'conversation', label: '对话', children: conversationTab },
             { key: 'graph', label: '执行图', children: graphTab },
             { key: 'waterfall', label: '瀑布', children: waterfallTab },
             { key: 'timeline', label: '时间线', children: timelineTab },
