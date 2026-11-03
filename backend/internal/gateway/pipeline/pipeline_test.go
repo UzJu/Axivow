@@ -46,9 +46,11 @@ func TestInspectorBlocks(t *testing.T) {
 func TestInspectorRedacts(t *testing.T) {
 	in := testInspector(t, "redact")
 	var got string
+	var gotLen int64
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		got = string(b)
+		gotLen = r.ContentLength
 		w.WriteHeader(200)
 	})
 	h := in.Middleware(next)
@@ -63,8 +65,8 @@ func TestInspectorRedacts(t *testing.T) {
 	if !strings.Contains(got, "[[PII_PHONE_CN]]") {
 		t.Fatalf("missing placeholder: %s", got)
 	}
-	if req.ContentLength != int64(len(got)) {
-		t.Fatalf("content length = %d, body = %d", req.ContentLength, len(got))
+	if gotLen != int64(len(got)) {
+		t.Fatalf("content length = %d, body = %d", gotLen, len(got))
 	}
 }
 

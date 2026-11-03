@@ -10,18 +10,26 @@ import (
 )
 
 // AnthropicSSERewriter redacts content_block_delta.text_delta events.
-func AnthropicSSERewriter(r io.Reader, c *inspect.Compiled, maxEvent int) io.ReadCloser {
-	if c == nil {
-		return io.NopCloser(r)
+func AnthropicSSERewriter(r io.Reader, c *inspect.Compiled, maxEvent int, observe ...func([]byte)) io.ReadCloser {
+	var obs func([]byte)
+	if len(observe) > 0 {
+		obs = observe[0]
 	}
-	return &anthropicRewriter{fr: stream.NewFramer(r, maxEvent), det: stream.NewStreamDetector(c)}
+	if c == nil {
+		if obs == nil {
+			return io.NopCloser(r)
+		}
+		return &observeReader{fr: stream.NewFramer(r, maxEvent), observe: obs}
+	}
+	return &anthropicRewriter{fr: stream.NewFramer(r, maxEvent), det: stream.NewStreamDetector(c), observe: obs}
 }
 
 type anthropicRewriter struct {
-	fr   *stream.Framer
-	det  *stream.Detector
-	buf  bytes.Buffer
-	done bool
+	fr      *stream.Framer
+	det     *stream.Detector
+	observe func([]byte)
+	buf     bytes.Buffer
+	done    bool
 }
 
 func (s *anthropicRewriter) Read(p []byte) (int, error) {
@@ -46,6 +54,9 @@ func (s *anthropicRewriter) Read(p []byte) (int, error) {
 func (s *anthropicRewriter) Close() error { return nil }
 
 func (s *anthropicRewriter) handle(ev stream.Event) {
+	if s.observe != nil {
+		s.observe(ev.Data)
+	}
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(ev.Data, &top); err != nil {
 		s.writeRaw(ev)
