@@ -8,6 +8,7 @@ import (
 	"net/http/httptrace"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +30,9 @@ func main() {
 	rate := flag.Int("rate", 200, "requests per second")
 	duration := flag.Duration("duration", 30*time.Second, "test duration")
 	concurrency := flag.Int("concurrency", 200, "max in-flight requests")
+	host := flag.String("host", "", "Host header override")
+	auth := flag.String("auth", "", "Authorization header value")
+	body := flag.String("body", "", "request body")
 	flag.Parse()
 
 	client := &http.Client{Transport: &http.Transport{
@@ -67,10 +71,23 @@ func main() {
 				},
 				GotFirstResponseByte: func() { firstByte = time.Now() },
 			}
-			req, err := http.NewRequest(http.MethodPost, *url, nil)
+			var reader io.Reader
+			if *body != "" {
+				reader = strings.NewReader(*body)
+			}
+			req, err := http.NewRequest(http.MethodPost, *url, reader)
 			if err != nil {
 				errs.Add(1)
 				return
+			}
+			if *auth != "" {
+				req.Header.Set("Authorization", *auth)
+			}
+			if *body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			if *host != "" {
+				req.Host = *host
 			}
 			req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 			resp, err := client.Do(req)
