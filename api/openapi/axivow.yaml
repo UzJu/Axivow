@@ -1791,6 +1791,51 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /runtime/sessions/{sessionID}/judgments:
+    parameters:
+      - $ref: '#/components/parameters/SessionID'
+    get:
+      operationId: listSessionJudgments
+      summary: List contextual AI judgments for a session
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      description: |
+        Returns the session's contextual AI judgments, newest first, plus an
+        aggregate summary for the session risk timeline. `items` includes
+        `trigger_kind=session_event` continuous judgments, which are produced
+        from session events (user prompt, tool call, tool result) rather than
+        from a rule alert and may carry no `alert_id`.
+
+        `summary` aggregates the returned page only: `count` is the number of
+        items in this response and `max_risk_score` covers those items. When
+        the session has more judgments than `limit`, older judgments are not
+        included in the summary.
+
+        Judgments are advisory, organization-scoped results. `shadow=true`
+        judgments do not drive alert state, but their risk score still counts
+        toward the session risk score. No judgment ever replaces the policy
+        decision or the endpoint execution result; `benign` or `undetermined`
+        must not be read as "safe".
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 100 }
+      responses:
+        '200':
+          description: Session judgment list and summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionJudgmentList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: Judgment service not enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   # ----------------------------------------------------------------- policies
   /policies:
     get:
@@ -4160,8 +4205,21 @@ components:
         context_hash: { type: string }
         trigger_kind:
           type: string
-          enum: [policy_decision, user_prompt, sampling, interval, session_end, session_timeout]
-        shadow: { type: boolean }
+          enum: [policy_decision, session_event, user_prompt, sampling, interval, session_end, session_timeout]
+          description: |
+            Why the judgment was produced. `policy_decision` means a rule/alert
+            review. `session_event` means continuous judgment of a session
+            event (user prompt, tool call or tool result) that did not
+            necessarily raise an alert; such judgments may have no `alert_id`.
+            `shadow=true` judgments do not drive alert state, but their risk
+            score still contributes to the session risk score.
+        shadow:
+          type: boolean
+          description: |
+            True when the judgment was recorded without changing alert state.
+            Shadow judgments never change alert status and never drive a block
+            by themselves; their risk score still counts toward the session
+            risk score.
         cache_hit: { type: boolean }
         input_tokens: { type: integer }
         output_tokens: { type: integer }
@@ -4177,6 +4235,44 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/RuntimeJudgment' }
+
+    SessionJudgmentList:
+      type: object
+      description: |
+        Contextual judgments for one session plus a page-scoped summary used by
+        the session risk timeline. Items include both alert-backed
+        (`policy_decision`) and continuous (`session_event`) judgments.
+      required: [items, summary]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/RuntimeJudgment' }
+        summary: { $ref: '#/components/schemas/SessionJudgmentSummary' }
+
+    SessionJudgmentSummary:
+      type: object
+      description: Aggregate of the judgments returned in the same response page.
+      required: [count, max_risk_score, latest_verdict, latest_at]
+      properties:
+        count:
+          type: integer
+          minimum: 0
+          description: Number of judgments in this response page.
+        max_risk_score:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Highest risk score among the returned judgments; 0 when the page is empty.
+        latest_verdict:
+          type: string
+          enum: [benign, suspicious, malicious, undetermined]
+          description: |
+            Verdict of the newest returned judgment; `undetermined` when the
+            page is empty or the newest judgment has no verdict.
+        latest_at:
+          type: [string, 'null']
+          format: date-time
+          description: Creation time of the newest returned judgment; null when the page is empty.
 
     JudgmentFeedbackRequest:
       type: object

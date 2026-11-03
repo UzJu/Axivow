@@ -812,3 +812,94 @@ P0（异步研判）、P1（同步链路，默认关闭）和 P2（会话风险/
 - **控制点不再由用户逐项选择**：控制台保存时自动覆盖全部已支持 Hook 事件；Agent 再按产品能力、同步控制点和 canary 决定是否实际调用。`events` 仍保留在 API 中以兼容旧客户端。
 - **服务端 Worker 可用性**：`configs/backend.yaml` 的 `runtime_judgment.enabled` 只表示 Worker 是否部署可用；组织是否实际产生异步研判由页面 `async_enabled` 控制。页面顶部不再显示“服务端未启用”横幅，状态由开关表达。
 - **敏感信息原文采集**：`capture_original` 现在随敏感信息防护策略保存，并在页面提供开关；修改后必须保存并发布策略，Agent 才会收到。原文仍只允许通过 `dlp:reveal` 权限查看。
+
+## 20. 持续上下文研判（2026-11 设计）
+
+本节是新阶段的改造设计：把研判从「规则告警后的复核」推进到「覆盖会话事件流的持续研判」，并让同步链路在规则未拦截时消费本地最近会话上下文。实现以 `api/openapi/axivow.yaml` 当次契约为准；同步拦截仍受 10.5 门槛和 shadow/canary 约束。
+
+### 20.1 现状与本次改造的差异
+
+| 维度 | 旧行为（截至 2026-11） | 本次改造 |
+| --- | --- | --- |
+| 异步触发 | 只有规则命中并产生告警后才写 outbox 复核（触发策略 A）；规则漏报时没有研判 | 每个用户 prompt、工具调用、工具结果事件都入队异步研判，使用最近会话窗口 |
+| 覆盖范围 | 以单次命中为中心，跨步骤数据流只能靠上下文拼接 | 事件级持续研判覆盖规则漏报、意图偏离和跨步骤 source→sink |
+| 会话风险 | 只有派生 `risk_score`（该会话 malicious/suspicious 研判最高分），没有可展示的时间线 | 会话风险分由研判结果聚合，控制台会话详情展示风险时间线 |
+| 同步输入 | `JudgeRuntimeEvent` 只发当前事件，上下文主要由 Backend 已落库窗口补齐 | Agent 在规则未实际 deny/redact 时，发送当前动作 + 本地最近会话上下文 |
+| 同步决策 | 规则决策优先，模型恶意可升级 deny | 语义不变；本地会话上下文提高模型对当前动作的判断质量，规则 deny 仍然永远优先 |
+
+关键边界：旧行为「只在告警后复核」意味着没有告警就没有 AI 研判；新行为补上持续研判，但**已发生事件**的结论只能影响后续动作、会话风险和展示，不能追溯阻断。
+
+### 20.2 持续触发与会话窗口
+
+- 触发事件范围固定为用户 prompt（`UserPromptSubmit` 等）、工具调用（`PreToolUse` 等）和工具结果（`PostToolUse` 等）三类；会话结束/超时复盘继续保留，作为兜底。
+- 每类事件入队时写 `trigger_kind=session_event`，与规则告警的 `policy_decision` 区分。`session_event` 研判可能没有 `alert_id`，只按 `session_id` 关联；`RuntimeJudgment.alert_id` 已允许为 null。
+- 上下文使用最近会话窗口：从已脱敏的 `runtime_events` 取该 session 最近 N 条（默认 40，硬上限由配置控制），按 `observed_at` 排序；保留用户 prompt、工具调用、工具结果摘要和策略决定。窗口被截断时写 `coverage.truncated=true`，缺失项写 `coverage.missing`，不能把缺失当作安全。
+- 入队与事件摄入同事务写 outbox；幂等键至少包含 `organization_id + event_id + trigger_kind + policy_version`，避免重复投递同一事件产生多条结论。
+- `shadow=true` 的持续研判只写结论，不驱动告警状态或级别；但其风险分仍进入会话风险。
+
+### 20.3 会话风险聚合与时间线
+
+- 会话风险分由研判结果聚合：取该会话 `malicious`/`suspicious` 研判的最高 `risk_score`（含 shadow），0 表示没有此类研判，**不表示安全**。
+- 会话风险必须能解释来源：时间线展示每条研判的 verdict、`risk_score`、`confidence`、`trigger_kind`、`shadow`、证据事件和缺失上下文。
+- 控制台会话详情使用新增接口：
+
+```text
+GET /api/v1/runtime/sessions/{sessionID}/judgments?limit=100
+权限：runtime:judgment_read
+```
+
+响应：
+
+```yaml
+items: [RuntimeJudgment]          # 按 created_at 倒序；含 policy_decision 与 session_event
+summary:
+  count: integer                  # 本页条数
+  max_risk_score: integer         # 本页最高风险分
+  latest_verdict: benign|suspicious|malicious|undetermined
+  latest_at: date-time | null     # 本页最新研判时间；空页为 null
+```
+
+`summary` 只聚合本次返回页；会话研判数超过 `limit` 时，更早的结论不计入 `max_risk_score`。空页返回 `count=0`、`max_risk_score=0`、`latest_verdict=undetermined`、`latest_at=null`。
+
+- 时间线必须区分三条独立轴：策略决定（deny/redact）、端点执行结果、AI 建议。`undetermined`、`skipped_budget`、`failed` 和空结果都不得渲染为「安全」。
+
+### 20.4 下一步同步拦截
+
+在我方规则未实际 deny/redact 时，同步链路按以下方式工作：
+
+1. 仅对白名单动作前控制点（如 `PreToolUse`、`PermissionRequest`）且策略显式开启同步升级时触发；默认关闭。
+2. Agent 发送当前动作 + 本地最近会话上下文（spool 最近脱敏事件 + 会话状态）；不读取 transcript 正文，不发送 `native_payload`。Backend 再用已落库的前序窗口补齐上下文；Agent 上下文缺失或过期时按已落库窗口降级并记录 coverage。
+3. 合并规则保持 6.3 的矩阵：
+   - 规则 deny/redact 永远优先，模型 `benign` 不能降低或撤销规则结果；
+   - 模型 `malicious` 且 `confidence` 达到阈值、策略允许、控制点已验证可阻断时，可把规则未拦截的动作升级为 deny；
+   - 模型 `suspicious` 只升级告警/会话风险，不直接 deny；
+   - 模型 `benign` 不能作为放行依据。
+4. 超时（默认 2s 预算）、熔断、shadow、canary、策略缺失/过期、模型输出非法、上下文不足时，一律保持规则决策并记录 `judgment_timeout` / `judgment_unavailable` / `judgment_invalid` / `judgment_offline` 或 coverage，**不得伪造阻断，也不得当作安全**。
+5. 同步研判本身不写告警状态；结论仍按 `session_id + rule_id` 关联到匹配告警，并计入会话风险。
+
+### 20.5 成本控制
+
+持续研判按事件触发，必须同时具备以下约束，任何一项触发都必须是可查询的显式状态，不能静默丢弃：
+
+- **事件范围**：只入队用户 prompt、工具调用、工具结果；其他事后事件不单独触发，只作为窗口上下文。
+- **窗口上限**：`max_events`、`max_input_tokens` 是硬上限；超限先裁剪低价值工具输出，再降低 history 条数，最后标记 `truncated`。
+- **shadow/canary**：新端点/新组织先 `shadow=true`（只写结论）；canary 按 `event_id` 哈希限制同步模型调用比例，保证同一会话行为一致。
+- **预算**：复用 profile 每日 token 预算；耗尽时任务落 `status=skipped_budget` 并计数，不能丢任务或伪造 benign。
+- **去重与缓存**：同一 `context_hash + prompt_version + policy_version + model_profile` 的重复请求可复用结论，`cache_hit` 对调用方可见。
+- **采样**：采样只用于 shadow 和召回测量，不能静默改变生产判定；被采样跳过的事件必须可统计。
+
+### 20.6 契约与实现要点
+
+- OpenAPI：新增 `GET /api/v1/runtime/sessions/{sessionID}/judgments`（`limit` 1–100，默认 100，权限 `runtime:judgment_read`），响应 `SessionJudgmentList`（`items` + `summary`）。
+- `RuntimeJudgment.trigger_kind` 新增 `session_event`；`shadow=true` 不驱动告警状态，但风险分进入会话风险。
+- 事件入队与事件落库同事务；预算/采样/限流拒绝必须落 `skipped_budget` 或 coverage 字段，不能静默丢任务。
+- 同步协议 `JudgeRuntimeEvent` 请求增加有界、脱敏的本地会话上下文；旧 Agent 不发送时按已落库窗口降级，不能因字段缺失失败。
+- 旧 API/Worker 不提供会话研判接口时，前端显示「未上报」，不能显示「无风险」。
+
+### 20.7 不做什么
+
+- 不把持续研判或异步结论描述为「已阻断」；阻断只能是规则/策略/端点执行结果。
+- 不让模型覆盖规则 deny/redact，也不把模型 verdict 当作权限或放行边界。
+- 不读取 transcript 正文，不发送 `native_payload`。
+- 不用「模型未发现问题」代替「已验证安全」；失败、超时、预算耗尽、上下文不足一律 undetermined/coverage。
+- 不跨组织读取会话、事件或研判；所有查询按 `organization_id` 限定。

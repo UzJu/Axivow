@@ -19,6 +19,12 @@
 `judgment_coverage` 是只读覆盖与统计，不写入策略 YAML，也不构成逐规则 AI 开关——
 同步研判的启停仍由组织级 `/runtime/judgment-settings` 控制。
 
+持续上下文研判（`trigger_kind=session_event`）按会话事件触发，不挂在单条规则上；
+它计入组织/会话风险与会话研判时间线（`GET /api/v1/runtime/sessions/{sessionID}/judgments`），
+但不改变 `judgment_coverage` 的语义：规则级 `sync_status`/`async_status` 仍只表示
+AI **是否可能**在该规则控制点提供建议，不代表该规则已命中或已排除风险。
+`shadow=true` 的研判不驱动告警状态，但风险分计入会话风险，展示时必须与策略决定、执行结果区分。
+
 修改 rulepack 检测行为时，同步更新该规则说明和既有 `detection` 信号。
 描述必须符合实际检测范围与产品控制点能力，不能把观察事件描述为可同步阻断，
 不能把会话时间关联描述为精确数据流追踪。示例中的远程资源使用保留示例域名或地址。

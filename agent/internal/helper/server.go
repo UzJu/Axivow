@@ -162,20 +162,23 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 		return
 	}
 	instanceID := ad.InstanceID(opts.Home)
+	// Snapshot the spool before the handler appends the current event so the
+	// judgment request does not carry it twice.
+	history := snapshotJudgeHistory(opts.SpoolPath)
 	var out bytes.Buffer
 	if err := handler.HandleHook(bytes.NewReader(body), &out, policy, opts.SpoolPath, instanceID); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	// Contextual judgment is an escalation after the deterministic path: it
-	// never overrides a rule deny and only runs when no rule wrote a decision.
-	// WorkBuddy uses "{}" as its explicit no-op, so treat that as empty too.
-	noDecision := out.Len() == 0 || strings.TrimSpace(out.String()) == "{}"
-	if noDecision {
-		if deny := judgeSync(r.Context(), opts, product, body, policy, instanceID); len(deny) > 0 {
-			out.Reset()
-			out.Write(deny)
-		}
+	// Contextual judgment runs after the deterministic path for every eligible
+	// synchronous control point, not just when rules stayed silent. The rule
+	// result is authoritative when it actually blocked or rewrote the action;
+	// otherwise (allow/observe/would_block/no opinion) the model may escalate
+	// to deny.
+	if deny := judgeSync(r.Context(), opts, product, body, policy, instanceID, history); len(deny) > 0 {
+		merged := mergeHookOutput(out.Bytes(), deny)
+		out.Reset()
+		_, _ = out.Write(merged)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -183,9 +186,358 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 }
 
 // judgeSync asks the per-user helper's daemon bridge for a contextual verdict.
-// Only Claude Code's verified action-before control points are eligible in the
-// first rollout; other products remain async-only until their E2E matrix
-// proves the output contract.
+// It runs for every eligible synchronous control point after the deterministic
+// rules produced their output: a rule deny/redact is never overridden, but a
+// rule allow/observe/would_block/no-op can be escalated to deny by the model.
+// The request carries the current (not yet persisted) event plus the session's
+// recent scrubbed local events so the model sees the action in context.
+func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID string, history judgeHistory) []byte {
+	switch product {
+	case "claude-code", "codex", "cursor", "kilocode", "qoder", "qoder-cn", "workbuddy", "hermes", "cline", "openclaw":
+	default:
+		return nil
+	}
+	if policy.Runtime.Judgment == nil {
+		return nil
+	}
+	sync := policy.Runtime.Judgment.Sync
+	if !sync.Enabled {
+		return nil
+	}
+	var event map[string]any
+	if err := json.Unmarshal(payload, &event); err != nil {
+		return nil
+	}
+	eventName, _ := event["hook_event_name"].(string)
+	if !judgeEventAllowed(sync.Events, eventName) {
+		return nil
+	}
+	// Auto-enabling all hook events must not turn observe-only events into
+	// synchronous model calls. Only product-verified synchronous control
+	// points can run the sync fallback; others are still covered by the alert
+	// path.
+	if !runtime.IsSynchronousEvent(string(product), eventName) {
+		return nil
+	}
+	if sync.CanaryPercent > 0 && sync.CanaryPercent < 100 {
+		digest := sha256.Sum256(payload)
+		if int(digest[0])%100 >= sync.CanaryPercent {
+			return nil
+		}
+	}
+	sessionID := sessionIDFor(product, event)
+	if !sync.Shadow && sync.RiskBlockThreshold > 0 && sessionID != "" {
+		judgmentRiskMu.Lock()
+		risk := loadJudgmentRisk(opts.Home)[sessionID]
+		judgmentRiskMu.Unlock()
+		if float64(risk) >= sync.RiskBlockThreshold {
+			return judgeDenyFor(product, eventName, "session risk score exceeds threshold")
+		}
+	}
+	// The current event may not have reached the Backend yet, so the request
+	// must carry it explicitly along with the session's recent local events.
+	// History is filtered to this product/session and bounded in count and
+	// bytes; raw payloads are never included and only the already-scrubbed
+	// normalized fields leave the endpoint.
+	historyEvents, historyErr := recentSessionEvents(opts.SpoolPath, string(product), sessionID, history, defaultJudgeHistoryEvents, judgeHistoryBudgetBytes)
+	if historyErr != nil {
+		// A failed history read is a coverage gap, not a safe result and not a
+		// block: judgment still runs on the current event alone.
+		_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, judgeHistoryGapReason, "本地会话历史读取失败，本次研判仅基于当前事件")
+	}
+	scrubbed := runtime.ScrubFieldsWith(policy.Sensitive.DetectorSet(), event)
+	statePath := judgebridge.StatePath(opts.Home)
+	timeout := time.Duration(sync.TimeoutMS) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	requestID := hashPayload(payload)
+	current := judgebridge.Event{
+		EventID:         requestID,
+		AgentProduct:    string(product),
+		Surface:         runtime.DetectSurfaceFor(string(product)),
+		NativeEventName: eventName,
+		NativeSessionID: sessionID,
+		OSUserID:        runtime.OSUserID(),
+		AgentInstanceID: instanceID,
+		Normalized:      scrubbed.Fields,
+		ObservedAt:      time.Now().UTC(),
+	}
+	events := make([]judgebridge.Event, 0, len(historyEvents)+1)
+	events = append(events, historyEvents...)
+	events = append(events, current)
+	req := judgebridge.Request{
+		RequestID:      requestID,
+		PolicyVersion:  policy.Version,
+		ControlPoint:   eventName,
+		CurrentEventID: requestID,
+		DeadlineMS:     int(timeout / time.Millisecond),
+		Events:         events,
+	}
+	resp, err := judgebridge.Judge(ctx, statePath, req, timeout+500*time.Millisecond)
+	if err != nil {
+		if sync.FailureMode == runtime.FailureModeClosed {
+			return judgeDenyFor(product, eventName, "contextual judgment unavailable (fail closed)")
+		}
+		return nil
+	}
+	if resp.Verdict == "undetermined" && sync.FailureMode == runtime.FailureModeClosed {
+		return judgeDenyFor(product, eventName, "contextual judgment undetermined (fail closed)")
+	}
+	if sessionID != "" && resp.RiskScore > 0 {
+		judgmentRiskMu.Lock()
+		scores := loadJudgmentRisk(opts.Home)
+		if resp.RiskScore > scores[sessionID] {
+			scores[sessionID] = resp.RiskScore
+		}
+		saveJudgmentRisk(opts.Home, scores)
+		judgmentRiskMu.Unlock()
+	}
+	if sync.Shadow {
+		return nil
+	}
+	if resp.Verdict != "malicious" || resp.Confidence < syncMinConfidence(sync.MinConfidence) {
+		return nil
+	}
+	reason := resp.Rationale
+	if reason == "" {
+		reason = "contextual judgment classified this action as malicious"
+	}
+	return judgeDenyFor(product, eventName, "contextual risk: "+reason)
+}
+
+const (
+	// defaultJudgeHistoryEvents bounds how many recent session events accompany
+	// the current action in one synchronous judgment request.
+	defaultJudgeHistoryEvents = 40
+	// judgeHistoryReadBytes bounds how much of the spool tail is read.
+	judgeHistoryReadBytes = 256 << 10
+	// judgeHistoryBudgetBytes bounds the serialized history part of a request.
+	// The current event is always included; it is already bounded by
+	// MaxBodyBytes.
+	judgeHistoryBudgetBytes = 192 << 10
+	// judgeHistoryGapReason marks a judgment that ran without the session's
+	// local history, so "history not read" is never reported as "checked".
+	judgeHistoryGapReason = "judge_history_unreadable"
+)
+
+// judgeHistory is a bounded snapshot of the user's local spool taken before the
+// deterministic handler appended the current event.
+type judgeHistory struct {
+	EndOffset int64
+	Err       error
+}
+
+// snapshotJudgeHistory records the spool size before the handler runs. A
+// missing spool means "nothing local yet", not an error.
+func snapshotJudgeHistory(spoolPath string) judgeHistory {
+	if spoolPath == "" {
+		return judgeHistory{}
+	}
+	info, err := os.Stat(spoolPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return judgeHistory{}
+		}
+		return judgeHistory{Err: err}
+	}
+	return judgeHistory{EndOffset: info.Size()}
+}
+
+// recentSessionEvents returns up to maxEvents scrubbed events belonging to
+// (product, sessionID), oldest first. Only records written before the current
+// event are considered and the read is bounded to the tail of the file. Other
+// sessions' content is never returned.
+func recentSessionEvents(spoolPath, product, sessionID string, history judgeHistory, maxEvents, maxBytes int) ([]judgebridge.Event, error) {
+	if history.Err != nil {
+		return nil, history.Err
+	}
+	if spoolPath == "" || sessionID == "" || history.EndOffset <= 0 {
+		return nil, nil
+	}
+	f, err := os.Open(spoolPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+	start := history.EndOffset - judgeHistoryReadBytes
+	if start < 0 {
+		start = 0
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, history.EndOffset-start))
+	if err != nil {
+		return nil, err
+	}
+	if start > 0 {
+		// The window starts mid-record; drop through the first newline.
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			data = data[i+1:]
+		} else {
+			data = nil
+		}
+	}
+	selected := make([]judgebridge.Event, 0, maxEvents)
+	for len(data) > 0 {
+		i := bytes.IndexByte(data, '\n')
+		if i < 0 {
+			break
+		}
+		line := bytes.TrimSpace(data[:i])
+		data = data[i+1:]
+		if len(line) == 0 {
+			continue
+		}
+		var rec runtime.EventRecord
+		if json.Unmarshal(line, &rec) != nil {
+			continue
+		}
+		if rec.NativeSessionID != sessionID {
+			continue
+		}
+		if product != "" && rec.AgentProduct != "" && rec.AgentProduct != product {
+			continue
+		}
+		selected = append(selected, judgeEventFromRecord(rec))
+	}
+	if len(selected) > maxEvents {
+		selected = selected[len(selected)-maxEvents:]
+	}
+	// Keep the newest history within the byte budget; drop the oldest first.
+	// The newest event is always kept even if it alone exceeds the budget.
+	startIdx := len(selected)
+	total := 0
+	for i := len(selected) - 1; i >= 0; i-- {
+		size := len(marshalJudgeEvent(selected[i]))
+		if i < len(selected)-1 && total+size > maxBytes {
+			break
+		}
+		total += size
+		startIdx = i
+	}
+	return selected[startIdx:], nil
+}
+
+// judgeEventFromRecord converts a stored scrubbed record into the wire event.
+// Raw payloads are deliberately not copied.
+func judgeEventFromRecord(rec runtime.EventRecord) judgebridge.Event {
+	id := rec.EventID
+	if id == "" {
+		id = hashPayload([]byte(fmt.Sprintf("%s|%s|%s|%d", rec.AgentProduct, rec.NativeEventName, rec.NativeSessionID, rec.ObservedAt.UnixNano())))
+	}
+	return judgebridge.Event{
+		EventID:             id,
+		AgentProduct:        rec.AgentProduct,
+		ProductVersion:      rec.ProductVersion,
+		AdapterVersion:      rec.AdapterVersion,
+		Surface:             rec.Surface,
+		NativeEventName:     rec.NativeEventName,
+		NativeSchemaVersion: rec.NativeSchemaVersion,
+		NativeSessionID:     rec.NativeSessionID,
+		NativeAgentID:       rec.NativeAgentID,
+		NativeToolID:        rec.NativeToolID,
+		OSUserID:            rec.OSUserID,
+		AgentInstanceID:     rec.AgentInstanceID,
+		Normalized:          rec.Fields,
+		ObservedAt:          rec.ObservedAt,
+	}
+}
+
+func marshalJudgeEvent(event judgebridge.Event) []byte {
+	data, err := json.Marshal(event)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+// mergeHookOutput applies the contextual judgment to the deterministic output.
+// A rule deny/redact always wins; otherwise a model deny replaces the rule
+// allow/observe/no-op. A nil/empty model decision leaves the rule output
+// untouched.
+func mergeHookOutput(ruleOutput, judgeDeny []byte) []byte {
+	if len(judgeDeny) == 0 || ruleOutputHeld(ruleOutput) {
+		return ruleOutput
+	}
+	return judgeDeny
+}
+
+// ruleOutputHeld reports whether the deterministic handler's stdout is an
+// actual block/deny or an input rewrite (redact/modify). Such output is the
+// authoritative rule result and the contextual model must never override it.
+// Empty output and "{}" (WorkBuddy's explicit no-op) are not held. Unknown
+// output is kept because it cannot be proven safe to replace.
+func ruleOutputHeld(output []byte) bool {
+	trimmed := bytes.TrimSpace(output)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) {
+		return false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return true
+	}
+	if len(obj) == 0 {
+		return false
+	}
+	switch strings.ToLower(stringValue(obj["decision"])) {
+	case "block", "deny", "redact", "modify":
+		return true
+	}
+	switch strings.ToLower(stringValue(obj["permission"])) {
+	case "deny":
+		return true
+	case "allow":
+		if _, ok := obj["updated_input"]; ok {
+			return true
+		}
+	}
+	switch strings.ToLower(stringValue(obj["action"])) {
+	case "block", "modify":
+		return true
+	}
+	if strings.ToLower(stringValue(obj["outcome"])) == "block" {
+		return true
+	}
+	if cancel, ok := obj["cancel"].(bool); ok && cancel {
+		return true
+	}
+	if block, ok := obj["block"].(bool); ok && block {
+		return true
+	}
+	if cont, ok := obj["continue"].(bool); ok && !cont {
+		return true
+	}
+	if _, ok := obj["updated_input"]; ok {
+		return true
+	}
+	// OpenClaw's redact returns the complete replacement params object.
+	if _, ok := obj["params"]; ok {
+		return true
+	}
+	if hso, ok := obj["hookSpecificOutput"].(map[string]any); ok {
+		switch strings.ToLower(stringValue(hso["permissionDecision"])) {
+		case "deny":
+			return true
+		case "allow":
+			if raw, ok := hso["updatedInput"]; ok && raw != nil {
+				return true
+			}
+		}
+		if decision, ok := hso["decision"].(map[string]any); ok {
+			if strings.ToLower(stringValue(decision["behavior"])) == "deny" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// judgmentRiskMu serializes the per-user session risk file.
 var judgmentRiskMu sync.Mutex
 
 type judgmentRiskState struct {
@@ -232,106 +584,6 @@ func saveJudgmentRisk(home string, scores map[string]int) {
 func writeAll(f *os.File, data []byte) error {
 	_, err := f.Write(data)
 	return err
-}
-
-func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID string) []byte {
-	switch product {
-	case "claude-code", "codex", "cursor", "kilocode", "qoder", "qoder-cn", "workbuddy", "hermes", "cline", "openclaw":
-	default:
-		return nil
-	}
-	if policy.Runtime.Judgment == nil {
-		return nil
-	}
-	sync := policy.Runtime.Judgment.Sync
-	if !sync.Enabled {
-		return nil
-	}
-	var event map[string]any
-	if err := json.Unmarshal(payload, &event); err != nil {
-		return nil
-	}
-	eventName, _ := event["hook_event_name"].(string)
-	if !judgeEventAllowed(sync.Events, eventName) {
-		return nil
-	}
-	// Auto-enabling all hook events must not turn observe-only events into
-	// synchronous model calls. Only product-verified synchronous control
-	// points can run the sync fallback; others are still covered by the alert
-	// path.
-	if !runtime.IsSynchronousEvent(string(product), eventName) {
-		return nil
-	}
-	if sync.CanaryPercent > 0 && sync.CanaryPercent < 100 {
-		digest := sha256.Sum256(payload)
-		if int(digest[0])%100 >= sync.CanaryPercent {
-			return nil
-		}
-	}
-	sessionID := sessionIDFor(product, event)
-	if !sync.Shadow && sync.RiskBlockThreshold > 0 && sessionID != "" {
-		judgmentRiskMu.Lock()
-		risk := loadJudgmentRisk(opts.Home)[sessionID]
-		judgmentRiskMu.Unlock()
-		if float64(risk) >= sync.RiskBlockThreshold {
-			return judgeDenyFor(product, eventName, "session risk score exceeds threshold")
-		}
-	}
-	scrubbed := runtime.ScrubFieldsWith(policy.Sensitive.DetectorSet(), event)
-	statePath := judgebridge.StatePath(opts.Home)
-	timeout := time.Duration(sync.TimeoutMS) * time.Millisecond
-	if timeout <= 0 {
-		timeout = 2 * time.Second
-	}
-	requestID := hashPayload(payload)
-	req := judgebridge.Request{
-		RequestID:      requestID,
-		PolicyVersion:  policy.Version,
-		ControlPoint:   eventName,
-		CurrentEventID: requestID,
-		DeadlineMS:     int(timeout / time.Millisecond),
-		Events: []judgebridge.Event{{
-			EventID:         requestID,
-			AgentProduct:    string(product),
-			Surface:         runtime.DetectSurfaceFor(string(product)),
-			NativeEventName: eventName,
-			NativeSessionID: sessionID,
-			OSUserID:        runtime.OSUserID(),
-			AgentInstanceID: instanceID,
-			Normalized:      scrubbed.Fields,
-			ObservedAt:      time.Now().UTC(),
-		}},
-	}
-	resp, err := judgebridge.Judge(ctx, statePath, req, timeout+500*time.Millisecond)
-	if err != nil {
-		if sync.FailureMode == runtime.FailureModeClosed {
-			return judgeDenyFor(product, eventName, "contextual judgment unavailable (fail closed)")
-		}
-		return nil
-	}
-	if resp.Verdict == "undetermined" && sync.FailureMode == runtime.FailureModeClosed {
-		return judgeDenyFor(product, eventName, "contextual judgment undetermined (fail closed)")
-	}
-	if sessionID != "" && resp.RiskScore > 0 {
-		judgmentRiskMu.Lock()
-		scores := loadJudgmentRisk(opts.Home)
-		if resp.RiskScore > scores[sessionID] {
-			scores[sessionID] = resp.RiskScore
-		}
-		saveJudgmentRisk(opts.Home, scores)
-		judgmentRiskMu.Unlock()
-	}
-	if sync.Shadow {
-		return nil
-	}
-	if resp.Verdict != "malicious" || resp.Confidence < syncMinConfidence(sync.MinConfidence) {
-		return nil
-	}
-	reason := resp.Rationale
-	if reason == "" {
-		reason = "contextual judgment classified this action as malicious"
-	}
-	return judgeDenyFor(product, eventName, "contextual risk: "+reason)
 }
 
 func sessionIDFor(product adapter.ProductID, event map[string]any) string {

@@ -22,19 +22,10 @@ const judgmentSelect = `SELECT id, organization_id, COALESCE(alert_id::text, '')
 FROM runtime_judgments`
 
 // enqueueJudgmentJob writes one outbox row inside the event ingest transaction.
-// Only policy-decision events raise alerts, so only those are enqueued today.
+// Only policy-decision events raise alerts, so only those are enqueued here.
+// The caller has already read the organization's async switch for the batch.
 func enqueueJudgmentJob(ctx context.Context, tx pgx.Tx, orgID string, alert runtime.Alert, e runtime.Event) error {
 	if alert.ID == "" || e.NativeEventName != decisionEventName {
-		return nil
-	}
-	// Async adjudication is an organization-level switch. The worker may be
-	// running, but no new jobs are queued until an administrator enables it in
-	// the console.
-	enabled, err := judgmentAsyncEnabled(ctx, tx, orgID)
-	if err != nil {
-		return err
-	}
-	if !enabled {
 		return nil
 	}
 	eventID := e.EventID
@@ -43,12 +34,50 @@ func enqueueJudgmentJob(ctx context.Context, tx pgx.Tx, orgID string, alert runt
 	if len(alert.EvidenceEventIDs) > 1 {
 		eventID = alert.EvidenceEventIDs[len(alert.EvidenceEventIDs)-1]
 	}
-	_, err = tx.Exec(ctx, `
+	_, err := tx.Exec(ctx, `
 INSERT INTO runtime_judgment_jobs
   (organization_id, alert_id, event_id, session_id, trigger_kind, policy_version, shadow)
 VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, false)
 ON CONFLICT DO NOTHING`,
 		orgID, alert.ID, eventID, alert.Scope.RuntimeSessionID, string(judgment.TriggerPolicyDecision), alert.PolicyVersion)
+	return err
+}
+
+// continuousJudgmentEvents lists the prompt, tool-call and tool-result events
+// that receive a continuous session judgment. Lifecycle, notification,
+// compaction and policy-decision events are deliberately excluded: they add
+// context but not a new action to adjudicate.
+var continuousJudgmentEvents = map[string]bool{
+	// User prompt / intent.
+	"UserPromptSubmit": true, "beforeSubmitPrompt": true, "chat.message": true,
+	"message_received": true, "llm_input": true, "pre_llm_call": true, "agent/pre-step": true,
+	// Tool invocation.
+	"PreToolUse": true, "preToolUse": true, "PermissionRequest": true,
+	"before_tool_call": true, "pre_tool_call": true,
+	"tool.execute.before": true, "tools/pre-execute": true,
+	"beforeShellExecution": true, "beforeMCPExecution": true,
+	"beforeReadFile": true, "beforeTabFileRead": true,
+	// Tool result.
+	"PostToolUse": true, "PostToolUseFailure": true,
+	"postToolUse": true, "postToolUseFailure": true,
+	"after_tool_call": true, "post_tool_call": true,
+	"tool.execute.after": true, "afterShellExecution": true,
+	"afterMCPExecution": true, "afterFileEdit": true, "afterTabFileEdit": true,
+}
+
+// enqueueContinuousJudgmentJob queues a shadow judgment for one ordinary
+// session event. It carries no alert id, only the internal session id, so the
+// result feeds the session risk view without creating or changing alerts.
+func enqueueContinuousJudgmentJob(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string) error {
+	if runtimeSessionID == "" || e.NativeEventName == decisionEventName || !continuousJudgmentEvents[e.NativeEventName] {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+INSERT INTO runtime_judgment_jobs
+  (organization_id, alert_id, event_id, session_id, trigger_kind, policy_version, shadow)
+VALUES ($1, NULL, $2, $3, $4, '', true)
+ON CONFLICT DO NOTHING`,
+		orgID, e.EventID, runtimeSessionID, string(judgment.TriggerSessionEvent))
 	return err
 }
 
@@ -68,7 +97,7 @@ func (s *Store) Enqueue(ctx context.Context, orgID, alertID, eventID, sessionID 
 	_, err := s.pool.Exec(ctx, `
 INSERT INTO runtime_judgment_jobs
   (organization_id, alert_id, event_id, session_id, trigger_kind, policy_version, shadow)
-VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7)
+VALUES ($1, NULLIF($2, '')::uuid, $3, NULLIF($4, ''), $5, $6, $7)
 ON CONFLICT DO NOTHING`, orgID, alertID, eventID, sessionID, string(kind), policyVersion, shadow)
 	return err
 }
@@ -85,7 +114,7 @@ WHERE id = (
   FOR UPDATE SKIP LOCKED
   LIMIT 1
 )
-RETURNING id, organization_id, COALESCE(judgment_id::text, ''), alert_id::text,
+RETURNING id, organization_id, COALESCE(judgment_id::text, ''), COALESCE(alert_id::text, ''),
           event_id, COALESCE(session_id, ''), trigger_kind, policy_version, attempt, shadow`,
 	).Scan(&job.ID, &job.OrganizationID, &job.JudgmentID, &job.AlertID,
 		&job.EventID, &job.SessionID, &job.TriggerKind, &job.PolicyVersion, &job.Attempt, &job.Shadow)
@@ -243,6 +272,49 @@ LIMIT $3`, orgID, alertID, limit)
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+// ListBySession returns the newest judgments for one internal agent session
+// (created_at DESC) plus a session-level summary. Count and max risk cover the
+// whole session, not just the returned page; max risk mirrors the session list
+// query by counting only malicious/suspicious verdicts.
+func (s *Store) ListBySession(ctx context.Context, orgID, sessionID string, limit int) ([]judgment.Judgment, judgment.SessionJudgmentSummary, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	var summary judgment.SessionJudgmentSummary
+	if err := s.pool.QueryRow(ctx, `
+SELECT COUNT(*),
+       COALESCE(MAX(risk_score) FILTER (WHERE verdict IN ('malicious','suspicious')), 0)
+FROM runtime_judgments
+WHERE organization_id = $1 AND session_id = $2`, orgID, sessionID).Scan(&summary.Count, &summary.MaxRiskScore); err != nil {
+		return nil, judgment.SessionJudgmentSummary{}, err
+	}
+	rows, err := s.pool.Query(ctx, judgmentSelect+`
+WHERE organization_id = $1 AND session_id = $2
+ORDER BY created_at DESC, id DESC
+LIMIT $3`, orgID, sessionID, limit)
+	if err != nil {
+		return nil, judgment.SessionJudgmentSummary{}, err
+	}
+	defer rows.Close()
+	out := make([]judgment.Judgment, 0)
+	for rows.Next() {
+		item, err := scanJudgment(rows)
+		if err != nil {
+			return nil, judgment.SessionJudgmentSummary{}, err
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, judgment.SessionJudgmentSummary{}, err
+	}
+	if len(out) > 0 {
+		summary.LatestVerdict = string(out[0].Verdict)
+		latest := out[0].CreatedAt
+		summary.LatestAt = &latest
+	}
+	return out, summary, nil
 }
 
 // ListForAlert returns judgments for one alert page: direct alert-linked

@@ -58,9 +58,23 @@ export type RuntimeJudgmentFeedback = {
   note?: string;
 };
 
+/** 会话级研判摘要；count 为后端统计的研判总数，可能大于返回的 items。 */
+export type SessionJudgmentSummary = {
+  count: number;
+  max_risk_score: number;
+  latest_verdict?: string;
+  latest_at?: string;
+};
+
+export type SessionJudgmentsResponse = {
+  items: RuntimeJudgment[];
+  summary: SessionJudgmentSummary;
+};
+
 /** 触发方式中文表达；未知值原样保留，不推断。 */
 export const judgmentTriggerLabels: Record<string, string> = {
   policy_decision: '策略命中',
+  session_event: '会话事件',
   user_prompt: '用户输入',
   sampling: '抽样',
   interval: '周期',
@@ -118,6 +132,57 @@ export async function listAlertJudgments(
     { method: 'GET', params: { limit } },
   );
   return data.items ?? [];
+}
+
+function nonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+/**
+ * 会话级研判结果：items 与后端 summary 一并返回。summary 缺失或非法时按
+ * items 推导，避免把“没有摘要”渲染成 0 次研判；总数仍以返回条数为下限。
+ */
+export function normalizeSessionJudgments(
+  raw: Partial<SessionJudgmentsResponse> | null | undefined,
+): SessionJudgmentsResponse {
+  const items = Array.isArray(raw?.items) ? raw.items : [];
+  const maxFromItems = items.reduce(
+    (max, item) => Math.max(max, nonNegativeNumber(item?.risk_score) ?? 0),
+    0,
+  );
+  const summary = raw?.summary;
+  return {
+    items,
+    summary: {
+      count: nonNegativeNumber(summary?.count) ?? items.length,
+      max_risk_score:
+        nonNegativeNumber(summary?.max_risk_score) ?? maxFromItems,
+      latest_verdict:
+        typeof summary?.latest_verdict === 'string' && summary.latest_verdict
+          ? summary.latest_verdict
+          : undefined,
+      latest_at:
+        typeof summary?.latest_at === 'string' && summary.latest_at
+          ? summary.latest_at
+          : undefined,
+    },
+  };
+}
+
+/**
+ * 当前会话的 AI 研判。只读取一页（默认最多 100 条），不做逐事件补取。
+ */
+export async function listSessionJudgments(
+  sessionId: string,
+  limit = 100,
+): Promise<SessionJudgmentsResponse> {
+  const data = await request<Partial<SessionJudgmentsResponse>>(
+    `/api/v1/runtime/sessions/${encodeURIComponent(sessionId)}/judgments`,
+    { method: 'GET', params: { limit } },
+  );
+  return normalizeSessionJudgments(data);
 }
 
 export async function getRuntimeJudgment(

@@ -40,6 +40,9 @@ type TriggerKind string
 
 const (
 	TriggerPolicyDecision TriggerKind = "policy_decision"
+	// TriggerSessionEvent marks a continuous adjudication of one ordinary
+	// session event (prompt, tool call or tool result) that has no alert.
+	TriggerSessionEvent   TriggerKind = "session_event"
 	TriggerUserPrompt     TriggerKind = "user_prompt"
 	TriggerSampling       TriggerKind = "sampling"
 	TriggerInterval       TriggerKind = "interval"
@@ -114,6 +117,17 @@ type Job struct {
 	PolicyVersion  string
 	Attempt        int
 	Shadow         bool
+}
+
+// SessionJudgmentSummary is the bounded session risk view derived from the
+// session's judgments. MaxRiskScore mirrors ListSessions/GetAgentSession: it is
+// the highest risk among malicious or suspicious verdicts, so shadow
+// judgments still contribute risk without ever driving a block.
+type SessionJudgmentSummary struct {
+	Count         int        `json:"count"`
+	MaxRiskScore  int        `json:"max_risk_score"`
+	LatestVerdict string     `json:"latest_verdict,omitempty"`
+	LatestAt      *time.Time `json:"latest_at,omitempty"`
 }
 
 // Feedback is an append-only human conclusion for one judgment.

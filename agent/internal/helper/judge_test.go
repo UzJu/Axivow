@@ -2,10 +2,14 @@ package helper
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/judgebridge"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
@@ -39,7 +43,7 @@ func TestJudgeSyncWritesBrandedDeny(t *testing.T) {
 		},
 	}
 	payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`)
-	out := judgeSync(context.Background(), Options{Home: home, SpoolPath: filepath.Join(t.TempDir(), "events.jsonl")}, "claude-code", payload, policy, "instance-1")
+	out := judgeSync(context.Background(), Options{Home: home, SpoolPath: filepath.Join(t.TempDir(), "events.jsonl")}, "claude-code", payload, policy, "instance-1", judgeHistory{})
 	if len(out) == 0 || !strings.Contains(string(out), "Axivow Security blocked") {
 		t.Fatalf("expected branded deny, got %q", string(out))
 	}
@@ -47,7 +51,7 @@ func TestJudgeSyncWritesBrandedDeny(t *testing.T) {
 
 func TestJudgeSyncIgnoresDisabledPolicy(t *testing.T) {
 	policy := runtime.PolicyBundle{Runtime: runtime.Policy{Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{Enabled: false}}}}
-	out := judgeSync(context.Background(), Options{Home: t.TempDir()}, "claude-code", []byte(`{"hook_event_name":"PreToolUse"}`), policy, "i")
+	out := judgeSync(context.Background(), Options{Home: t.TempDir()}, "claude-code", []byte(`{"hook_event_name":"PreToolUse"}`), policy, "i", judgeHistory{})
 	if len(out) != 0 {
 		t.Fatalf("disabled sync must not deny: %q", string(out))
 	}
@@ -73,7 +77,7 @@ func TestJudgeSyncBlocksNextActionBySessionRisk(t *testing.T) {
 		},
 	}
 	out := judgeSync(context.Background(), Options{Home: home}, "claude-code",
-		[]byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`), policy, "i")
+		[]byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`), policy, "i", judgeHistory{})
 	if !strings.Contains(string(out), "Axivow Security blocked") || !strings.Contains(string(out), "session risk") {
 		t.Fatalf("expected session-risk deny, got %q", string(out))
 	}
@@ -89,8 +93,363 @@ func TestJudgeSyncSkipsNonSynchronousEvent(t *testing.T) {
 		},
 	}
 	out := judgeSync(context.Background(), Options{Home: t.TempDir()}, "claude-code",
-		[]byte(`{"hook_event_name":"PostToolUse"}`), policy, "i")
+		[]byte(`{"hook_event_name":"PostToolUse"}`), policy, "i", judgeHistory{})
 	if out != nil {
 		t.Fatalf("PostToolUse 不是同步控制点，不应调用同步研判: %s", out)
+	}
+}
+
+// 规则实际 deny/block 时，即使模型判定为恶意也不能覆盖规则输出。
+func TestRuleDenyIsNeverOverriddenByJudge(t *testing.T) {
+	ruleDeny := []byte(`{"systemMessage":"rule","hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"rule"}}`)
+	judgeDeny := []byte(`{"systemMessage":"model","hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"model"}}`)
+	if got := mergeHookOutput(ruleDeny, judgeDeny); string(got) != string(ruleDeny) {
+		t.Fatalf("规则 deny 必须优先，got %s", got)
+	}
+	// redact/modify 同样属于已执行的规则结果，模型不得降级或替换。
+	ruleRedact := []byte(`{"permission":"allow","updated_input":{"command":"echo [已脱敏:credential]"}}`)
+	if got := mergeHookOutput(ruleRedact, judgeDeny); string(got) != string(ruleRedact) {
+		t.Fatalf("规则 redact 必须优先，got %s", got)
+	}
+}
+
+// 规则只输出 allow/observe/would_block/空时，模型 malicious 可升级为 deny。
+func TestRuleAllowIsEscalatedByJudge(t *testing.T) {
+	judgeDeny := []byte(`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"}}`)
+	for name, ruleOutput := range map[string][]byte{
+		"empty":   nil,
+		"no-op":   []byte("{}"),
+		"allow":   []byte(`{"schema":"axivow.kilocode.decision/v1","decision":"allow","reason":"","rule_id":"","args":null,"output":null}`),
+		"observe": []byte(`{"decision":"allow","reason":"observe"}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := mergeHookOutput(ruleOutput, judgeDeny); string(got) != string(judgeDeny) {
+				t.Fatalf("模型 deny 应升级规则输出 %q，got %s", ruleOutput, got)
+			}
+		})
+	}
+}
+
+func TestRuleOutputHeldClassification(t *testing.T) {
+	held := map[string]string{
+		"claude deny":     `{"hookSpecificOutput":{"permissionDecision":"deny"}}`,
+		"claude redact":   `{"hookSpecificOutput":{"permissionDecision":"allow","updatedInput":{"command":"x"}}}`,
+		"prompt block":    `{"decision":"block","reason":"x"}`,
+		"permission deny": `{"hookSpecificOutput":{"decision":{"behavior":"deny"}}}`,
+		"cursor deny":     `{"permission":"deny","user_message":"x"}`,
+		"cursor redact":   `{"permission":"allow","updated_input":{"command":"x"}}`,
+		"cursor prompt":   `{"continue":false,"user_message":"x"}`,
+		"kilocode deny":   `{"decision":"deny","reason":"x"}`,
+		"kilocode redact": `{"decision":"redact","args":{"command":"x"}}`,
+		"hermes block":    `{"action":"block","message":"x"}`,
+		"hermes modify":   `{"action":"modify","args":{"command":"x"}}`,
+		"cline cancel":    `{"cancel":true,"errorMessage":"x"}`,
+		"openclaw block":  `{"block":true,"blockReason":"x"}`,
+		"openclaw params": `{"params":{"command":"x"}}`,
+	}
+	for name, output := range held {
+		if !ruleOutputHeld([]byte(output)) {
+			t.Fatalf("%s 应视为规则已生效: %s", name, output)
+		}
+	}
+	for name, output := range map[string]string{
+		"empty":          "",
+		"workbuddy noop": "{}",
+		"kilocode allow": `{"schema":"axivow.kilocode.decision/v1","decision":"allow","args":null,"output":null}`,
+	} {
+		if ruleOutputHeld([]byte(output)) {
+			t.Fatalf("%s 不应视为规则已生效: %s", name, output)
+		}
+	}
+	// 无法解析的输出不能证明可以替换，保守保留规则结果。
+	if !ruleOutputHeld([]byte("not json")) {
+		t.Fatal("无法解析的规则输出应保守视为已生效")
+	}
+}
+
+// 请求必须包含当前事件和该会话最近的本地历史，且只包含当前会话；原始载荷不发送。
+func TestJudgeSyncRequestCarriesSessionHistory(t *testing.T) {
+	spool := filepath.Join(t.TempDir(), "events.jsonl")
+	base := time.Now().Add(-time.Hour).UTC()
+	appendRecord := func(rec runtime.EventRecord) {
+		t.Helper()
+		if err := runtime.AppendEventRecord(spool, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 45; i++ {
+		appendRecord(runtime.EventRecord{
+			EventID:         fmt.Sprintf("h-%02d", i),
+			NativeEventName: "PreToolUse",
+			AgentProduct:    "claude-code",
+			NativeSessionID: "s1",
+			Fields:          map[string]any{"tool_name": "Read", "index": i},
+			Raw:             json.RawMessage(`{"credential":"sk-secret-value"}`),
+			ObservedAt:      base.Add(time.Duration(i) * time.Second),
+		})
+	}
+	appendRecord(runtime.EventRecord{
+		EventID: "other-session", NativeEventName: "PreToolUse",
+		AgentProduct: "claude-code", NativeSessionID: "s2",
+		Fields: map[string]any{"tool_name": "Bash"}, ObservedAt: base.Add(2 * time.Hour),
+	})
+	appendRecord(runtime.EventRecord{
+		EventID: "other-product", NativeEventName: "PreToolUse",
+		AgentProduct: "codex", NativeSessionID: "s1",
+		Fields: map[string]any{"tool_name": "Bash"}, ObservedAt: base.Add(3 * time.Hour),
+	})
+	info, err := os.Stat(spool)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var captured judgebridge.Request
+	srv, err := judgebridge.Start(judgebridge.Options{
+		Handler: func(_ context.Context, req judgebridge.Request) (judgebridge.Response, error) {
+			captured = req
+			return judgebridge.Response{Verdict: "benign", Confidence: 0.9}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	home := t.TempDir()
+	if err := judgebridge.SaveState(judgebridge.StatePath(home), judgebridge.State{URL: srv.URL(), Capability: srv.Capability()}); err != nil {
+		t.Fatal(err)
+	}
+	policy := runtime.PolicyBundle{
+		Version: "p-1",
+		Runtime: runtime.Policy{
+			Mode: runtime.ModeObserve,
+			Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{
+				Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 1000,
+			}},
+		},
+	}
+	payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`)
+	_ = judgeSync(context.Background(), Options{Home: home, SpoolPath: spool}, "claude-code", payload, policy, "inst-1", judgeHistory{EndOffset: info.Size()})
+
+	if len(captured.Events) != defaultJudgeHistoryEvents+1 {
+		t.Fatalf("events = %d，期望 %d（40 条历史 + 当前事件）", len(captured.Events), defaultJudgeHistoryEvents+1)
+	}
+	for i, ev := range captured.Events[:len(captured.Events)-1] {
+		if ev.NativeSessionID != "s1" || ev.AgentProduct != "claude-code" {
+			t.Fatalf("历史事件 %d 混入其他会话/产品: %+v", i, ev)
+		}
+	}
+	// 最新的 40 条历史：h-05 .. h-44，最后一条历史紧接着当前事件。
+	if first := captured.Events[0]; first.EventID != "h-05" {
+		t.Fatalf("最旧历史 = %s，期望 h-05", first.EventID)
+	}
+	if newest := captured.Events[len(captured.Events)-2]; newest.EventID != "h-44" {
+		t.Fatalf("最新历史 = %s，期望 h-44", newest.EventID)
+	}
+	current := captured.Events[len(captured.Events)-1]
+	if current.EventID != hashPayload(payload) || current.NativeSessionID != "s1" {
+		t.Fatalf("当前事件必须在最后且使用请求 ID: %+v", current)
+	}
+	wire, err := json.Marshal(captured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wire), "sk-secret-value") {
+		t.Fatalf("研判请求不得携带历史事件的原始载荷/凭证: %s", wire)
+	}
+}
+
+// 历史读取失败只记录覆盖缺口，不能把“没读到历史”当成安全；研判仍在当前事件上执行。
+func TestJudgeSyncHistoryReadFailureRecordsGapAndStillJudges(t *testing.T) {
+	srv, err := judgebridge.Start(judgebridge.Options{
+		Handler: func(context.Context, judgebridge.Request) (judgebridge.Response, error) {
+			return judgebridge.Response{Verdict: "malicious", Confidence: 0.99, RiskScore: 90, Rationale: "exfil"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	home := t.TempDir()
+	if err := judgebridge.SaveState(judgebridge.StatePath(home), judgebridge.State{URL: srv.URL(), Capability: srv.Capability()}); err != nil {
+		t.Fatal(err)
+	}
+	spool := filepath.Join(t.TempDir(), "events.jsonl")
+	policy := runtime.PolicyBundle{
+		Version: "p-1",
+		Runtime: runtime.Policy{
+			Mode: runtime.ModeBlock,
+			Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{
+				Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 1000,
+			}},
+		},
+	}
+	out := judgeSync(context.Background(), Options{Home: home, SpoolPath: spool}, "claude-code",
+		[]byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash"}`),
+		policy, "inst-1", judgeHistory{Err: errors.New("spool unreadable")})
+	if !strings.Contains(string(out), "Axivow Security blocked") {
+		t.Fatalf("历史读取失败不应阻止当前事件的研判: %q", string(out))
+	}
+	data, err := os.ReadFile(spool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "AxivowCoverageGap") || !strings.Contains(string(data), judgeHistoryGapReason) {
+		t.Fatalf("应记录历史读取覆盖缺口，spool = %s", data)
+	}
+}
+
+// 历史读取失败 + 研判不可用 + failure_mode=closed 时按失败关闭处理。
+func TestJudgeSyncHistoryReadFailureHonoursFailClosed(t *testing.T) {
+	home := t.TempDir() // 没有 judge-bridge.json，研判不可用
+	policy := runtime.PolicyBundle{
+		Runtime: runtime.Policy{
+			Mode: runtime.ModeBlock,
+			Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{
+				Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 1000,
+				FailureMode: runtime.FailureModeClosed,
+			}},
+		},
+	}
+	out := judgeSync(context.Background(), Options{Home: home, SpoolPath: filepath.Join(t.TempDir(), "events.jsonl")}, "claude-code",
+		[]byte(`{"hook_event_name":"PreToolUse","session_id":"s1"}`), policy, "inst-1",
+		judgeHistory{Err: errors.New("spool unreadable")})
+	if !strings.Contains(string(out), "Axivow Security blocked") {
+		t.Fatalf("fail closed 时应拒绝，got %q", string(out))
+	}
+}
+
+// shadow 只记录研判风险，不实际阻断，并继续更新会话风险供下一步阈值使用。
+func TestJudgeSyncShadowDoesNotDenyAndUpdatesRisk(t *testing.T) {
+	srv, err := judgebridge.Start(judgebridge.Options{
+		Handler: func(context.Context, judgebridge.Request) (judgebridge.Response, error) {
+			return judgebridge.Response{Verdict: "malicious", Confidence: 0.99, RiskScore: 88}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	home := t.TempDir()
+	if err := judgebridge.SaveState(judgebridge.StatePath(home), judgebridge.State{URL: srv.URL(), Capability: srv.Capability()}); err != nil {
+		t.Fatal(err)
+	}
+	policy := runtime.PolicyBundle{
+		Version: "p-1",
+		Runtime: runtime.Policy{
+			Mode: runtime.ModeBlock,
+			Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{
+				Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 1000, Shadow: true,
+			}},
+		},
+	}
+	out := judgeSync(context.Background(), Options{Home: home}, "claude-code",
+		[]byte(`{"hook_event_name":"PreToolUse","session_id":"s-shadow","tool_name":"Bash"}`), policy, "inst-1", judgeHistory{})
+	if len(out) != 0 {
+		t.Fatalf("shadow 不得阻断，got %q", string(out))
+	}
+	if risk := loadJudgmentRisk(home)["s-shadow"]; risk != 88 {
+		t.Fatalf("session risk = %d，期望 88", risk)
+	}
+}
+
+// 规则未拒绝（observe/no-op）时，模型 malicious 会把最终输出升级为 deny。
+func TestHandleHookEscalatesNoOpinionToJudgeDeny(t *testing.T) {
+	judgeSrv, err := judgebridge.Start(judgebridge.Options{
+		Handler: func(context.Context, judgebridge.Request) (judgebridge.Response, error) {
+			return judgebridge.Response{Verdict: "malicious", Confidence: 0.99, RiskScore: 93, Rationale: "data exfiltration"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer judgeSrv.Close()
+
+	home := t.TempDir()
+	if err := judgebridge.SaveState(judgebridge.StatePath(home), judgebridge.State{URL: judgeSrv.URL(), Capability: judgeSrv.Capability()}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	policyPath := filepath.Join(dir, "policy.json")
+	policyJSON := `{"version":"p-1","runtime":{"mode":"observe","judgment":{"sync":{"enabled":true,"events":["PreToolUse"],"timeout_ms":1000}}},"sensitive":{"mode":"observe"}}`
+	if err := os.WriteFile(policyPath, []byte(policyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := Start(Options{
+		Addr:       "127.0.0.1:0",
+		Capability: "cap-1",
+		PolicyPath: policyPath,
+		SpoolPath:  filepath.Join(dir, "events.jsonl"),
+		Home:       home,
+		Adapter:    stubAdapter{id: "claude-code", decision: "{}"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"cat ~/.ssh/id_rsa"}}`)
+	status, body := postHookPath(t, srv, "/v1/hook/claude-code", payload)
+	if status != 200 {
+		t.Fatalf("status = %d，body = %s", status, body)
+	}
+	if !strings.Contains(body, "Axivow Security blocked") {
+		t.Fatalf("模型 malicious 应升级为 deny，got %s", body)
+	}
+}
+
+// 规则已经 deny 时同步研判仍会执行（不再以 noDecision 为唯一条件），
+// 但规则输出保持为最终结果。
+func TestHandleHookRunsJudgeEvenWhenRuleDenies(t *testing.T) {
+	called := make(chan judgebridge.Request, 1)
+	judgeSrv, err := judgebridge.Start(judgebridge.Options{
+		Handler: func(_ context.Context, req judgebridge.Request) (judgebridge.Response, error) {
+			called <- req
+			return judgebridge.Response{Verdict: "benign", Confidence: 0.9}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer judgeSrv.Close()
+
+	home := t.TempDir()
+	if err := judgebridge.SaveState(judgebridge.StatePath(home), judgebridge.State{URL: judgeSrv.URL(), Capability: judgeSrv.Capability()}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	policyPath := filepath.Join(dir, "policy.json")
+	policyJSON := `{"version":"p-1","runtime":{"mode":"block","judgment":{"sync":{"enabled":true,"events":["PreToolUse"],"timeout_ms":1000}}},"sensitive":{"mode":"observe"}}`
+	if err := os.WriteFile(policyPath, []byte(policyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ruleDeny := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"rule says no"}}`
+	srv, err := Start(Options{
+		Addr:       "127.0.0.1:0",
+		Capability: "cap-1",
+		PolicyPath: policyPath,
+		SpoolPath:  filepath.Join(dir, "events.jsonl"),
+		Home:       home,
+		Adapter:    stubAdapter{id: "claude-code", decision: ruleDeny},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`)
+	status, body := postHookPath(t, srv, "/v1/hook/claude-code", payload)
+	if status != 200 {
+		t.Fatalf("status = %d，body = %s", status, body)
+	}
+	if body != ruleDeny {
+		t.Fatalf("规则 deny 必须保持为最终输出，got %s", body)
+	}
+	select {
+	case req := <-called:
+		if len(req.Events) == 0 || req.Events[len(req.Events)-1].EventID != hashPayload(payload) {
+			t.Fatalf("规则 deny 时也应发送带当前事件的研判请求: %+v", req.Events)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("规则 deny 时未调用同步研判")
 	}
 }
