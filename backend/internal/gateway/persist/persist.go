@@ -1,0 +1,91 @@
+// Package persist holds the PostgreSQL adapters for gateway data. It is linked
+// only into the Backend; the gateway data plane must not import pgx.
+package persist
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/UzJu/Axivow/backend/internal/gateway/events"
+	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
+)
+
+type Traces struct{ pool *pgxpool.Pool }
+
+func NewTraces(pool *pgxpool.Pool) *Traces { return &Traces{pool: pool} }
+
+func (p *Traces) Write(ctx context.Context, t trace.Trace) error {
+	spans, _ := json.Marshal(t.Spans)
+	_, err := p.pool.Exec(ctx, `
+INSERT INTO gateway_traces (id, session_id, app_id, model, status, started_at, latency_ms, ttft_ms, input_tokens, output_tokens, spans)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+ON CONFLICT (id, started_at) DO NOTHING`,
+		t.ID, t.SessionID, t.AppID, t.Model, t.Status, t.StartedAt, t.LatencyMS, t.TTFTMS, t.InputTokens, t.OutputTokens, spans)
+	return err
+}
+
+func (p *Traces) Query(ctx context.Context, q trace.Query) ([]trace.Trace, error) {
+	limit := q.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := p.pool.Query(ctx, `
+SELECT id, session_id, app_id, model, status, started_at, latency_ms, ttft_ms, input_tokens, output_tokens, spans
+FROM gateway_traces
+WHERE started_at >= $1 AND started_at <= $2
+  AND ($3 = '' OR app_id = $3)
+  AND ($4 = '' OR model = $4)
+ORDER BY started_at DESC LIMIT $5`, q.From, q.To, q.AppID, q.Model, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []trace.Trace
+	for rows.Next() {
+		var t trace.Trace
+		var spans []byte
+		if err := rows.Scan(&t.ID, &t.SessionID, &t.AppID, &t.Model, &t.Status, &t.StartedAt,
+			&t.LatencyMS, &t.TTFTMS, &t.InputTokens, &t.OutputTokens, &spans); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(spans, &t.Spans)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+type Events struct{ pool *pgxpool.Pool }
+
+func NewEvents(pool *pgxpool.Pool) *Events { return &Events{pool: pool} }
+
+// WriteRuntime writes a gateway finding into runtime_events with
+// source='gateway'; endpoint_id is null for gateway traffic.
+func (p *Events) WriteRuntime(ctx context.Context, orgID string, ev events.Event) error {
+	fields := map[string]any{
+		"_axivow_dlp": map[string]any{
+			"categories": ev.Categories,
+			"applied":    ev.Decision == "redact",
+		},
+		"_axivow_gateway": map[string]any{
+			"trace_id":  ev.TraceID,
+			"app_id":    ev.AppID,
+			"model":     ev.Model,
+			"direction": ev.Direction,
+			"decision":  ev.Decision,
+		},
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	_, err = p.pool.Exec(ctx, `
+INSERT INTO runtime_events
+  (organization_id, installation_id, endpoint_id, event_id, sequence, agent_product, surface,
+   native_event_name, normalized_fields, observed_at, source)
+VALUES ($1,$2,NULL,$3,0,'ai-gateway','gateway','GatewayRequest',$4,$5,'gateway')
+ON CONFLICT (organization_id, source, event_id) DO NOTHING`,
+		orgID, "gateway:"+orgID, ev.TraceID+":"+ev.Direction, raw, ev.ObservedAt)
+	return err
+}

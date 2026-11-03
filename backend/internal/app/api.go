@@ -30,7 +30,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/dlp"
 	"github.com/UzJu/Axivow/backend/internal/gateway/admin"
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
-	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
+	"github.com/UzJu/Axivow/backend/internal/gateway/persist"
 	httptransport "github.com/UzJu/Axivow/backend/internal/transport/http"
 )
 
@@ -124,7 +124,13 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	gwStore := admin.New(gwSecret)
 	gwPG := admin.NewPG(store.Pool())
 	gwStore.SetPG(gwPG)
-	gwStore.SetTraces(trace.NewPG(store.Pool()))
+	gwStore.SetTraces(persist.NewTraces(store.Pool()))
+	gwStore.SetEventWriter(persist.NewEvents(store.Pool()))
+	if org, err := store.GetOrganization(ctx); err == nil {
+		gwStore.SetOrganizationID(org.ID)
+	} else {
+		logger.Warn("读取组织失败，Gateway 事件 ingest 不可用", "error", err)
+	}
 	if routes, providers, err := gwPG.LoadConfig(ctx); err != nil {
 		logger.Warn("加载 Gateway 路由配置失败", "error", err)
 	} else if len(routes) > 0 || len(providers) > 0 {
