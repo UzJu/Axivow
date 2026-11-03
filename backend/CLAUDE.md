@@ -20,7 +20,7 @@
 - HTTP REST API 服务浏览器控制台与平台集成；Agent gRPC 服务处理探针注册、事件流、ACK、策略分发和安全响应控制。
 - API Server 和 Worker 是同一模块化 Backend 的独立运行进程；不得未经架构评审就拆成微服务。
 - 生产目标使用 Docker Engine + Compose v2；API、Worker、可选 Gateway 和一次性 Migrator 从同一 Backend OCI 镜像以不同入口运行。Backend 目录目前尚无可部署 Dockerfile/Compose。
-- Gateway 是平台可选接入能力，设计为独立入口和容器，不要求 Agent 接入依赖 Gateway；当前只预留 `internal/gateway/`，入口尚未实现。
+- Gateway 是平台可选接入能力，独立入口为 `cmd/axivow-gateway`，控制面在 `internal/gateway/admin`（挂在 `/api/v1/gateway/`，Bundle 端点 `/api/v1/gateway/bundles` 用 Bearer 令牌鉴权）。数据面通过 `trace.storage` 异步写 PostgreSQL。
 - Skill/组件 AI 检测在异步 Worker 中编排；不可信内容的实际执行必须交给独立沙箱运行边界。
 - Skill 完整内容由 Agent 通过授权的独立上传接口写入 PostgreSQL 内容版本表；该上传不走运行时事件 DLP 脱敏，也不进入 Agent gRPC 长连接事件流。
 - Skill 内容和高频运行时 Event/Trace 分表存储。内容版本采用不可变哈希标识，并受租户授权、访问审计、保留/删除及数据库备份策略约束。
@@ -52,7 +52,7 @@
 - `cmd/axivow-backend` 启动 HTTP API；启动时对 PostgreSQL 执行 goose 迁移（`backend/migrations/`）并在空库上幂等 bootstrap 单组织 + 内置角色 + 管理员 `admin/123456`（首次登录强制改密）。`/healthz` 与 `/api/v1/health` 仅返回进程存活，不得作为数据库可用或 Agent 服务就绪的探针。
 - 已实现：本地账号登录/登出/`me`/改密（bcrypt cost 12、HttpOnly Secure SameSite 会话、CSRF、登录限流）、用户/RBAC（五个内置角色、permission code 服务端校验、组织作用域）、端点与设备组清单接口。领域逻辑在 `internal/identity`、`internal/inventory`、`internal/audit`，持久化在 `internal/storage/postgres`（pgx + 手写参数化查询 + goose 迁移），HTTP 在 `internal/transport/http`。
 - `cmd/axivow-worker` 当前只验证独立进程启动和信号退出，尚未消费任务。
-- 尚未实现：Agent gRPC（`internal/transport/agentgrpc/` 仍为占位）、资产/Skill 内容上传、评估、运行时 Session/Trace、策略分发、Kill Switch、Gateway。
+- 已实现 Gateway 数据面与控制面（P0–P3）；尚未实现：Agent gRPC（`internal/transport/agentgrpc/` 仍为占位）、资产/Skill 内容上传、评估、运行时 Session/Trace、策略分发、Kill Switch。
 - `api/openapi/` 已冻结完整管理 API 契约（Task 1）；Protobuf 尚未生成可运行服务代码。
 - 本地命令：`go run ./backend/cmd/axivow-backend --config configs/backend.yaml`（需本地 PostgreSQL 与 `configs/secrets/postgres-password`）；测试 `go test ./backend/internal/...` 需要测试库 `axivow_test`、`axivow_test_app`、`axivow_test_http`。新增 HTTP 路由时继续放在 transport 层并通过 app 装配。
 

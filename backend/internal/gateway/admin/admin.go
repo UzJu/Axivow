@@ -2,7 +2,7 @@
 package admin
 
 import (
-	"crypto/ed25519"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -43,13 +43,77 @@ type Store struct {
 	version   int
 	pg        *PG
 	traces    *trace.PG
+	ctlToken  []byte
+	policySrc func(context.Context) ([]dlp.Detector, []inspect.Rule, error)
 }
+
+// Signer signs policy bundle revisions (identity.PolicySigner satisfies it).
+type Signer interface {
+	Sign(data []byte) []byte
+}
+
+// SetControlToken enables GET /bundles bearer authentication for the gateway.
+func (s *Store) SetControlToken(token []byte) { s.ctlToken = token }
 
 func (s *Store) SetPG(p *PG) { s.pg = p }
 
 // SetTraces enables the observability and usage views; PostgreSQL holds the
 // traces the gateway data plane writes.
 func (s *Store) SetTraces(t *trace.PG) { s.traces = t }
+
+// SetPolicySource supplies the platform DLP policy used to build bundle rules.
+func (s *Store) SetPolicySource(fn func(context.Context) ([]dlp.Detector, []inspect.Rule, error)) {
+	s.policySrc = fn
+}
+
+// RefreshPolicy reloads detectors and rules from the platform policy source.
+func (s *Store) RefreshPolicy(ctx context.Context) error {
+	if s.policySrc == nil {
+		return nil
+	}
+	detectors, rules, err := s.policySrc(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := inspect.Compile(detectors, rules); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.detectors, s.rules = detectors, rules
+	s.mu.Unlock()
+	return nil
+}
+
+// Config returns the current route/provider document.
+func (s *Store) Config() ([]routing.Route, []policy.Provider) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]routing.Route(nil), s.routes...), append([]policy.Provider(nil), s.providers...)
+}
+
+// SetRoutes validates and replaces the route table.
+func (s *Store) SetRoutes(routes []routing.Route) error {
+	if _, err := routing.New(routes); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.routes = routes
+	s.mu.Unlock()
+	return nil
+}
+
+// SetProviders replaces the upstream provider table.
+func (s *Store) SetProviders(providers []policy.Provider) error {
+	for _, p := range providers {
+		if p.ID == "" || p.BaseURL == "" {
+			return fmt.Errorf("provider 必须同时配置 id 和 base_url")
+		}
+	}
+	s.mu.Lock()
+	s.providers = providers
+	s.mu.Unlock()
+	return nil
+}
 
 func New(secret []byte) *Store {
 	return &Store{secret: secret, keys: map[string]policy.Key{}}
@@ -107,7 +171,7 @@ func (s *Store) DisableKey(keyID string) error {
 }
 
 // Publish builds, validates and signs a new immutable bundle revision.
-func (s *Store) Publish(priv ed25519.PrivateKey, ttl time.Duration) (Revision, error) {
+func (s *Store) Publish(sig Signer, ttl time.Duration) (Revision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.version++
@@ -136,7 +200,7 @@ func (s *Store) Publish(priv ed25519.PrivateKey, ttl time.Duration) (Revision, e
 		ID:        s.version,
 		Version:   b.Version,
 		Raw:       raw,
-		Signature: ed25519.Sign(priv, raw),
+		Signature: sig.Sign(raw),
 		CreatedAt: time.Now(),
 	}
 	s.revisions = append(s.revisions, rev)

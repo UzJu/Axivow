@@ -1,21 +1,27 @@
 package admin
 
 import (
-	"crypto/ed25519"
+	"context"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
+	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
 
 // Handler exposes the control-plane domain over HTTP. Authentication/RBAC is
 // expected to be enforced by the embedding Backend router.
-func (s *Store) Handler(priv ed25519.PrivateKey) http.Handler {
+func (s *Store) Handler(sig Signer) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/gateway/keys", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -72,12 +78,44 @@ func (s *Store) Handler(priv ed25519.PrivateKey) http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("/api/v1/gateway/bundles", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.controlAuthorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		rev, ok, err := s.latestRevision(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no_bundle"})
+			return
+		}
+		etag := `"` + rev.Version + `"`
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		w.Header().Set("X-Axivow-Signature", base64.StdEncoding.EncodeToString(rev.Signature))
+		w.Header().Set("Content-Type", "application/x-yaml")
+		_, _ = w.Write(rev.Raw)
+	})
 	mux.HandleFunc("/api/v1/gateway/policy/publish", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || len(priv) != ed25519.PrivateKeySize {
+		if r.Method != http.MethodPost {
 			writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
 			return
 		}
-		rev, err := s.Publish(priv, 24*time.Hour)
+		if err := s.RefreshPolicy(r.Context()); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		rev, err := s.Publish(sig, 24*time.Hour)
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
@@ -102,10 +140,48 @@ func (s *Store) Handler(priv ed25519.PrivateKey) http.Handler {
 		writeJSON(w, 200, map[string]any{"items": items})
 	})
 	mux.HandleFunc("/api/v1/gateway/routes", func(w http.ResponseWriter, r *http.Request) {
-		s.mu.RLock()
-		routes := append([]routing.Route(nil), s.routes...)
-		s.mu.RUnlock()
+		if r.Method == http.MethodPut {
+			var body struct {
+				Items []routing.Route `json:"items"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				writeJSON(w, 400, map[string]string{"error": "invalid_body"})
+				return
+			}
+			if err := s.SetRoutes(body.Items); err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			if !s.persistConfig(r.Context(), w) {
+				return
+			}
+			writeJSON(w, 200, map[string]any{"items": body.Items})
+			return
+		}
+		routes, _ := s.Config()
 		writeJSON(w, 200, map[string]any{"items": routes})
+	})
+	mux.HandleFunc("/api/v1/gateway/providers", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			var body struct {
+				Items []policy.Provider `json:"items"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				writeJSON(w, 400, map[string]string{"error": "invalid_body"})
+				return
+			}
+			if err := s.SetProviders(body.Items); err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			if !s.persistConfig(r.Context(), w) {
+				return
+			}
+			writeJSON(w, 200, map[string]any{"items": body.Items})
+			return
+		}
+		_, providers := s.Config()
+		writeJSON(w, 200, map[string]any{"items": providers})
 	})
 	mux.HandleFunc("/api/v1/gateway/traces", func(w http.ResponseWriter, r *http.Request) {
 		if s.traces == nil {
@@ -160,6 +236,42 @@ func (s *Store) Handler(priv ed25519.PrivateKey) http.Handler {
 		w.WriteHeader(http.StatusAccepted)
 	})
 	return mux
+}
+
+func (s *Store) persistConfig(ctx context.Context, w http.ResponseWriter) bool {
+	if s.pg == nil {
+		return true
+	}
+	routes, providers := s.Config()
+	if err := s.pg.SaveConfig(ctx, routes, providers); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return false
+	}
+	return true
+}
+
+func (s *Store) controlAuthorized(r *http.Request) bool {
+	if len(s.ctlToken) == 0 {
+		return false
+	}
+	const prefix = "Bearer "
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, prefix) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(auth[len(prefix):])), s.ctlToken) == 1
+}
+
+func (s *Store) latestRevision(ctx context.Context) (Revision, bool, error) {
+	if s.pg == nil {
+		rev, ok := s.CurrentRevision()
+		return rev, ok, nil
+	}
+	rev, err := s.pg.LatestRevision(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Revision{}, false, nil
+	}
+	return rev, err == nil, err
 }
 
 func parseTimeOr(raw string, fallback time.Time) time.Time {

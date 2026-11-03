@@ -80,8 +80,9 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 				resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
 				return nil
 			}
+			route, _ := resp.Request.Context().Value(routeKey{}).(routing.Route)
 			if opts.SSEWrap != nil && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-				if body := opts.SSEWrap(resp.Body); body != nil {
+				if body := opts.SSEWrap(route, resp.Body); body != nil {
 					resp.Body = body
 				}
 			}

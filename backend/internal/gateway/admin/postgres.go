@@ -3,13 +3,16 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
 	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
+	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 )
 
 // PG persists control-plane state in PostgreSQL. It is used by the Backend
@@ -58,6 +61,14 @@ func (p *PG) SaveRevision(ctx context.Context, rev Revision) error {
 	_, err := p.pool.Exec(ctx, `INSERT INTO gateway_policy_revisions (version, raw, signature) VALUES ($1,$2,$3)`,
 		rev.Version, rev.Raw, rev.Signature)
 	return err
+}
+
+// LatestRevision returns the newest published bundle revision.
+func (p *PG) LatestRevision(ctx context.Context) (Revision, error) {
+	var rev Revision
+	err := p.pool.QueryRow(ctx, `SELECT id, version, raw, signature, created_at
+FROM gateway_policy_revisions ORDER BY id DESC LIMIT 1`).Scan(&rev.ID, &rev.Version, &rev.Raw, &rev.Signature, &rev.CreatedAt)
+	return rev, err
 }
 
 func (p *PG) RecordAudit(ctx context.Context, ev audit.Event) error {
@@ -131,4 +142,42 @@ SELECT count(*),
 FROM gateway_traces WHERE started_at >= $1`, since).
 		Scan(&u.Requests, &u.Tokens, &u.TTFTMS, &u.Blocked)
 	return u, err
+}
+
+// SaveConfig persists the route/provider document the bundle is built from.
+func (p *PG) SaveConfig(ctx context.Context, routes []routing.Route, providers []policy.Provider) error {
+	rawRoutes, err := json.Marshal(routes)
+	if err != nil {
+		return err
+	}
+	rawProviders, err := json.Marshal(providers)
+	if err != nil {
+		return err
+	}
+	_, err = p.pool.Exec(ctx,
+		`UPDATE gateway_config SET routes = $1, providers = $2, updated_at = now() WHERE id = 1`,
+		rawRoutes, rawProviders)
+	return err
+}
+
+// LoadConfig reads the persisted route/provider document.
+func (p *PG) LoadConfig(ctx context.Context) ([]routing.Route, []policy.Provider, error) {
+	var rawRoutes, rawProviders []byte
+	err := p.pool.QueryRow(ctx, `SELECT routes, providers FROM gateway_config WHERE id = 1`).
+		Scan(&rawRoutes, &rawProviders)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var routes []routing.Route
+	var providers []policy.Provider
+	if err := json.Unmarshal(rawRoutes, &routes); err != nil {
+		return nil, nil, err
+	}
+	if err := json.Unmarshal(rawProviders, &providers); err != nil {
+		return nil, nil, err
+	}
+	return routes, providers, nil
 }

@@ -6,13 +6,15 @@ import (
 	"io"
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
+	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 	"github.com/UzJu/Axivow/backend/internal/gateway/stream"
 )
 
 // Options customizes response handling.
 type Options struct {
-	// SSEWrap wraps a text/event-stream body. Return nil to pass through.
-	SSEWrap func(io.Reader) io.ReadCloser
+	// SSEWrap wraps a text/event-stream body for the matched route. Return
+	// nil to pass through.
+	SSEWrap func(route routing.Route, r io.Reader) io.ReadCloser
 	// Strict buffers and rewrites the whole response for strict routes.
 	Strict    func([]byte) ([]byte, error)
 	StrictMax int64

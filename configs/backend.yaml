@@ -54,7 +54,14 @@ agent_releases:
   # public_key_file: "secrets/release-public.pem"
 policy_signing:
   # 平台策略快照签名密钥（ed25519，首次启动生成，权限 0600）。
+  # AI Security Gateway 校验 Bundle 使用同一公钥（与 Agent 策略公钥一致）。
   key_file: "secrets/policy-signing-key.pem"
+
+gateway:
+  # Gateway 拉取签名 Bundle 的 Bearer 令牌 Secret 文件（0600）。
+  # 与网关配置 controlPlane.tokenFile 指向的文件内容保持一致。
+  # 未配置或文件不存在时 /api/v1/gateway/bundles 禁用，网关无法获得路由与策略。
+  token_file: "secrets/gateway-control-token"
 
 dlp:
   # 高风险：开启后 Agent 会把每个命中分类的首个原文样本（最多 512 字节）
