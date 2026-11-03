@@ -9,6 +9,7 @@ import {
   Input,
   Input as AntInput,
   Modal,
+  Popconfirm,
   Select,
   Table,
   Tag,
@@ -174,6 +175,31 @@ export default function GatewayRoutesPage() {
     }
   }, [searchParams, navigate]);
 
+  const deleteProvider = async (provider: GatewayProvider) => {
+    if (routes.some((route) => route.provider === provider.id)) {
+      message.error('仍有路由引用该 Provider，请先删除对应路由');
+      return;
+    }
+    try {
+      await replaceProviders(providers.filter((item) => item.id !== provider.id));
+      message.success('Provider 已删除');
+      await loadProviders();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '删除失败');
+    }
+  };
+
+  const deleteRoute = async (route: GatewayRoute) => {
+    try {
+      const current = await fetchRoutes();
+      await replaceRoutes(current.filter((item) => !sameRoute(item, route)));
+      message.success('路由已删除');
+      await loadRoutes();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '删除失败');
+    }
+  };
+
   const openOnboarding = () => {
     onboardForm.resetFields();
     onboardForm.setFieldsValue({ protocol: 'openai', streaming_profile: 'experience' });
@@ -328,6 +354,7 @@ export default function GatewayRoutesPage() {
         statuses={statuses}
         loading={loadingProviders}
         onRefresh={loadProviders}
+        onDelete={(provider) => void deleteProvider(provider)}
       />
 
       <SectionCard
@@ -412,6 +439,7 @@ export default function GatewayRoutesPage() {
               key: 'actions',
               width: 72,
               render: (_: unknown, route: RouteItem) => (
+                <>
                 <Button
                   type="link"
                   size="small"
@@ -420,6 +448,17 @@ export default function GatewayRoutesPage() {
                 >
                   编辑
                 </Button>
+                <Popconfirm
+                  title="删除该路由？"
+                  okText="删除"
+                  cancelText="取消"
+                  onConfirm={() => void deleteRoute(route)}
+                >
+                  <Button type="link" size="small" danger>
+                    删除
+                  </Button>
+                </Popconfirm>
+                </>
               ),
             },
           ]}
