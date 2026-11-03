@@ -1,0 +1,86 @@
+import { Tag, Typography } from 'antd';
+import type { ReactNode } from 'react';
+import { decisionLabel } from './format';
+import { useGatewayStyles } from './styles';
+
+export function PageHeader(props: {
+  title: string;
+  description?: ReactNode;
+  actions?: ReactNode;
+}) {
+  const { styles } = useGatewayStyles();
+  return (
+    <div className={styles.pageHead}>
+      <div>
+        <h1 className={styles.pageTitle}>{props.title}</h1>
+        {props.description ? <p className={styles.pageDesc}>{props.description}</p> : null}
+      </div>
+      {props.actions ? <div className={styles.actions}>{props.actions}</div> : null}
+    </div>
+  );
+}
+
+export function StatCard(props: { label: ReactNode; value: ReactNode; foot?: ReactNode }) {
+  const { styles } = useGatewayStyles();
+  return (
+    <div className={styles.stat}>
+      <div className={styles.statLabel}>{props.label}</div>
+      <div className={styles.statValue}>{props.value}</div>
+      {props.foot ? <div className={styles.statFoot}>{props.foot}</div> : null}
+    </div>
+  );
+}
+
+export function SectionCard(props: {
+  title?: ReactNode;
+  description?: ReactNode;
+  extra?: ReactNode;
+  noPadding?: boolean;
+  children: ReactNode;
+}) {
+  const { styles } = useGatewayStyles();
+  return (
+    <div className={styles.card}>
+      <div className={props.noPadding ? undefined : styles.cardBody}>
+        {props.title || props.extra ? (
+          <div className={styles.cardHead}>
+            <div>
+              {props.title ? <div className={styles.cardTitle}>{props.title}</div> : null}
+              {props.description ? <div className={styles.cardDesc}>{props.description}</div> : null}
+            </div>
+            {props.extra}
+          </div>
+        ) : null}
+        {props.children}
+      </div>
+    </div>
+  );
+}
+
+export function DecisionTag(props: { decision?: string }) {
+  const { text, color } = decisionLabel(props.decision);
+  return <Tag color={color}>{text}</Tag>;
+}
+
+export function StatusTag(props: { status?: string }) {
+  const s = props.status || '';
+  if (s === 'blocked') return <Tag color="red">已阻断</Tag>;
+  if (/^2/.test(s)) return <Tag color="green">{s}</Tag>;
+  if (/^4/.test(s)) return <Tag color="orange">{s}</Tag>;
+  if (/^5/.test(s)) return <Tag color="red">{s}</Tag>;
+  return <Tag>{s || '—'}</Tag>;
+}
+
+export function EmptyState(props: { title: string; description?: ReactNode }) {
+  return (
+    <div style={{ padding: '40px 0', textAlign: 'center' }}>
+      <Typography.Title level={4} style={{ marginBottom: 4 }}>
+        {props.title}
+      </Typography.Title>
+      <Typography.Text type="secondary">{props.description}</Typography.Text>
+    </div>
+  );
+}
+
+export { useGatewayStyles } from './styles';
+export * from './format';

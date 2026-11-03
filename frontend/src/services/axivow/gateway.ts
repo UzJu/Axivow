@@ -52,8 +52,78 @@ export async function disableKey(keyID: string): Promise<void> {
   });
 }
 
-export async function listAudit(): Promise<{ items: GatewayAudit[] }> {
-  return request('/api/v1/gateway/audit');
+export async function listAudit(params?: {
+  decision?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<{ items: GatewayAudit[]; has_more?: boolean }> {
+  return request('/api/v1/gateway/audit', { params });
+}
+
+export type GatewayProvider = {
+  id: string;
+  base_url: string;
+  auth_header?: string;
+  credential_ref?: string;
+};
+
+export type GatewayRoute = {
+  hosts: string[];
+  paths: string[];
+  protocol?: string;
+  provider: string;
+  streaming_profile?: string;
+};
+
+export async function listProviders(): Promise<{ items: GatewayProvider[] }> {
+  return request('/api/v1/gateway/providers');
+}
+
+export async function replaceRoutes(items: GatewayRoute[]): Promise<{ items: GatewayRoute[] }> {
+  return request('/api/v1/gateway/routes', { method: 'PUT', data: { items } });
+}
+
+export async function replaceProviders(
+  items: GatewayProvider[],
+): Promise<{ items: GatewayProvider[] }> {
+  return request('/api/v1/gateway/providers', { method: 'PUT', data: { items } });
+}
+
+export async function getCredentialStatus(
+  providerID: string,
+): Promise<{ configured: boolean }> {
+  return request(`/api/v1/gateway/credentials/${encodeURIComponent(providerID)}`);
+}
+
+export async function putCredential(providerID: string, credential: string): Promise<void> {
+  return request(`/api/v1/gateway/credentials/${encodeURIComponent(providerID)}`, {
+    method: 'PUT',
+    data: { credential },
+  });
+}
+
+export type GatewaySeriesPoint = {
+  bucket: string;
+  requests: number;
+  blocked: number;
+  tokens: number;
+  ttft_ms: number;
+};
+
+export type GatewayModelUsage = { model: string; requests: number; tokens: number };
+
+export async function getUsageSeries(params?: {
+  from?: string;
+}): Promise<{ items: GatewaySeriesPoint[] }> {
+  return request('/api/v1/gateway/usage/series', { params });
+}
+
+export async function getUsageModels(params?: {
+  from?: string;
+}): Promise<{ items: GatewayModelUsage[] }> {
+  return request('/api/v1/gateway/usage/models', { params });
 }
 
 export async function listTraces(params?: {
@@ -62,7 +132,8 @@ export async function listTraces(params?: {
   app?: string;
   model?: string;
   limit?: number;
-}): Promise<{ items: GatewayTrace[] }> {
+  offset?: number;
+}): Promise<{ items: GatewayTrace[]; has_more?: boolean }> {
   return request('/api/v1/gateway/traces', { params });
 }
 

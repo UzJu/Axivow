@@ -81,7 +81,7 @@ VALUES ($1,$2,$3,$4) ON CONFLICT (event_id) DO NOTHING`, ev.EventID, ev.Occurred
 	return err
 }
 
-func (p *PG) QueryAudit(ctx context.Context, decision string, from, to time.Time, limit int) ([]audit.Event, error) {
+func (p *PG) QueryAudit(ctx context.Context, decision string, from, to time.Time, limit, offset int) ([]audit.Event, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -97,6 +97,11 @@ func (p *PG) QueryAudit(ctx context.Context, decision string, from, to time.Time
 	}
 	args = append(args, limit)
 	q += fmt.Sprintf(" ORDER BY occurred_at DESC LIMIT $%d", len(args))
+	if offset < 0 {
+		offset = 0
+	}
+	args = append(args, offset)
+	q += fmt.Sprintf(" OFFSET $%d", len(args))
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err

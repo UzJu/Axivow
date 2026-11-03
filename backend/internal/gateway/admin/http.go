@@ -16,6 +16,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
 	"github.com/UzJu/Axivow/backend/internal/gateway/events"
+	"github.com/UzJu/Axivow/backend/internal/gateway/persist"
 	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
@@ -272,13 +273,24 @@ func (s *Store) Handler(sig Signer) http.Handler {
 	})
 	mux.HandleFunc("/api/v1/gateway/audit", func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		from := parseTimeOr(r.URL.Query().Get("from"), time.Time{})
+		to := parseTimeOr(r.URL.Query().Get("to"), time.Time{})
 		if s.pg != nil {
-			items, err := s.pg.QueryAudit(r.Context(), r.URL.Query().Get("decision"), time.Time{}, time.Time{}, limit)
+			want := limit
+			if want <= 0 || want > 200 {
+				want = 50
+			}
+			items, err := s.pg.QueryAudit(r.Context(), r.URL.Query().Get("decision"), from, to, want+1, offset)
 			if err != nil {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
 				return
 			}
-			writeJSON(w, 200, map[string]any{"items": items})
+			hasMore := len(items) > want
+			if hasMore {
+				items = items[:want]
+			}
+			writeJSON(w, 200, map[string]any{"items": items, "has_more": hasMore})
 			return
 		}
 		items := s.QueryAudit(r.URL.Query().Get("decision"), time.Time{}, time.Time{}, limit)
@@ -340,15 +352,27 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			Model: r.URL.Query().Get("model"),
 		}
 		q.Limit, _ = strconv.Atoi(r.URL.Query().Get("limit"))
+		q.Offset, _ = strconv.Atoi(r.URL.Query().Get("offset"))
+		if q.Offset < 0 {
+			q.Offset = 0
+		}
+		// Fetch one extra row to report has_more without a count(*) over 50M/day.
+		want := q.Limit
+		q.Limit++
 		items, err := s.traces.Query(r.Context(), q)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
+		hasMore := false
+		if want > 0 && len(items) > want {
+			items = items[:want]
+			hasMore = true
+		}
 		if items == nil {
 			items = []trace.Trace{}
 		}
-		writeJSON(w, 200, map[string]any{"items": items})
+		writeJSON(w, 200, map[string]any{"items": items, "has_more": hasMore})
 	})
 	mux.HandleFunc("/api/v1/gateway/usage", func(w http.ResponseWriter, r *http.Request) {
 		if s.pg == nil {
@@ -362,6 +386,38 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			return
 		}
 		writeJSON(w, 200, u)
+	})
+	mux.HandleFunc("/api/v1/gateway/usage/series", func(w http.ResponseWriter, r *http.Request) {
+		if s.traces == nil {
+			writeJSON(w, 200, map[string]any{"items": []any{}})
+			return
+		}
+		since := parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour))
+		items, err := s.traces.Series(r.Context(), since)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		if items == nil {
+			items = []persist.SeriesPoint{}
+		}
+		writeJSON(w, 200, map[string]any{"items": items})
+	})
+	mux.HandleFunc("/api/v1/gateway/usage/models", func(w http.ResponseWriter, r *http.Request) {
+		if s.traces == nil {
+			writeJSON(w, 200, map[string]any{"items": []any{}})
+			return
+		}
+		since := parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour))
+		items, err := s.traces.Models(r.Context(), since)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		if items == nil {
+			items = []persist.ModelUsage{}
+		}
+		writeJSON(w, 200, map[string]any{"items": items})
 	})
 	mux.HandleFunc("/api/v1/gateway/audit/ingest", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

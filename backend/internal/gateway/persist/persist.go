@@ -5,6 +5,7 @@ package persist
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -37,7 +38,7 @@ FROM gateway_traces
 WHERE started_at >= $1 AND started_at <= $2
   AND ($3 = '' OR app_id = $3)
   AND ($4 = '' OR model = $4)
-ORDER BY started_at DESC LIMIT $5`, q.From, q.To, q.AppID, q.Model, limit)
+ORDER BY started_at DESC LIMIT $5 OFFSET $6`, q.From, q.To, q.AppID, q.Model, limit, max(q.Offset, 0))
 	if err != nil {
 		return nil, err
 	}
@@ -52,6 +53,68 @@ ORDER BY started_at DESC LIMIT $5`, q.From, q.To, q.AppID, q.Model, limit)
 		}
 		_ = json.Unmarshal(spans, &t.Spans)
 		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// SeriesPoint is one hourly usage bucket.
+type SeriesPoint struct {
+	Bucket   time.Time `json:"bucket"`
+	Requests int64     `json:"requests"`
+	Blocked  int64     `json:"blocked"`
+	Tokens   int64     `json:"tokens"`
+	TTFTMS   int64     `json:"ttft_ms"`
+}
+
+// ModelUsage aggregates token usage per model.
+type ModelUsage struct {
+	Model    string `json:"model"`
+	Requests int64  `json:"requests"`
+	Tokens   int64  `json:"tokens"`
+}
+
+func (p *Traces) Series(ctx context.Context, from time.Time) ([]SeriesPoint, error) {
+	rows, err := p.pool.Query(ctx, `
+SELECT date_trunc('hour', started_at) AS bucket,
+       count(*),
+       count(*) FILTER (WHERE status = 'blocked'),
+       COALESCE(sum(input_tokens + output_tokens), 0),
+       COALESCE(avg(ttft_ms) FILTER (WHERE ttft_ms > 0), 0)::bigint
+FROM gateway_traces WHERE started_at >= $1
+GROUP BY 1 ORDER BY 1`, from)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SeriesPoint
+	for rows.Next() {
+		var s SeriesPoint
+		if err := rows.Scan(&s.Bucket, &s.Requests, &s.Blocked, &s.Tokens, &s.TTFTMS); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (p *Traces) Models(ctx context.Context, from time.Time) ([]ModelUsage, error) {
+	rows, err := p.pool.Query(ctx, `
+SELECT COALESCE(NULLIF(model, ''), 'unknown') AS model,
+       count(*),
+       COALESCE(sum(input_tokens + output_tokens), 0)
+FROM gateway_traces WHERE started_at >= $1
+GROUP BY 1 ORDER BY 3 DESC LIMIT 12`, from)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ModelUsage
+	for rows.Next() {
+		var m ModelUsage
+		if err := rows.Scan(&m.Model, &m.Requests, &m.Tokens); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
 	}
 	return out, rows.Err()
 }

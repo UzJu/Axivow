@@ -32,6 +32,7 @@ type Query struct {
 	AppID    string
 	Model    string
 	Limit    int
+	Offset   int
 }
 
 type Store struct {
