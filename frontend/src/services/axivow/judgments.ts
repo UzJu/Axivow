@@ -42,6 +42,8 @@ export type RuntimeJudgment = {
   context_version?: string;
   policy_version?: string;
   context_hash?: string;
+  /** 有界上下文覆盖声明；不包含 prompt/tool 原文。 */
+  context_coverage?: Record<string, unknown>;
   trigger_kind: string;
   shadow: boolean;
   cache_hit: boolean;

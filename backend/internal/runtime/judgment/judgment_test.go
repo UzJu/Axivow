@@ -556,6 +556,128 @@ func TestBuildContextCoverageForAlertPath(t *testing.T) {
 	}
 }
 
+// TestBuildContextFromMemoryMetadataOnlyHidesContent verifies the memory path
+// obeys the same metadata_only data policy as the legacy event-window path.
+func TestBuildContextFromMemoryMetadataOnlyHidesContent(t *testing.T) {
+	base := time.Date(2026, 11, 2, 5, 0, 0, 0, time.UTC)
+	current := memoryTestEvent("e-current", base.Add(10*time.Second), 10, "PreToolUse", map[string]any{
+		"tool_name": "Bash", "tool_input": map[string]any{"command": "echo current"},
+	})
+	snapshot := memory.Snapshot{
+		Status: memory.StatusReady,
+		Coverage: memory.Coverage{
+			EventsTotal: 2, EventsSelected: 2,
+			MissingFields: []string{}, TruncatedSections: []string{},
+		},
+		Keys: []memory.Key{
+			{EventID: "e-goal", Kind: memory.KindUserGoal, Excerpt: "secret goal token=abcdef", ObservedAt: base, Sequence: 1},
+			{EventID: "e-deny", Kind: memory.KindDeny, Excerpt: "secret command", ObservedAt: base, Sequence: 1},
+		},
+		Recent: []memory.Projection{
+			{EventID: "e-old", ObservedAt: base, Sequence: 1, EventKind: "tool", ToolName: "Bash", PathDir: "/home/kye/secret", URLHost: "evil.example", CommandDigest: "digest", Excerpt: "secret path"},
+		},
+		Digest: memory.Digest{
+			EventCount: 2, TopPaths: []memory.Facet{{Value: "/home/kye/secret", Count: 1}},
+			TopURLHosts: []memory.Facet{{Value: "evil.example", Count: 1}},
+		},
+	}
+	bundle, err := BuildContextFromMemory(runtime.Alert{}, current, snapshot, ContextOptions{
+		DataPolicy: DataPolicyMetadataOnly, MaxInputTokens: 8000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(bundle.JSON)
+	for _, leaked := range []string{"secret goal", "token=abcdef", "secret command", "secret path", "/home/kye/secret", "evil.example"} {
+		if strings.Contains(text, leaked) {
+			t.Fatalf("metadata_only 上下文泄漏 %q: %s", leaked, text)
+		}
+	}
+	decoded := decodeMemoryContext(t, bundle)
+	if decoded.Intent.Goal != "" || len(decoded.Intent.Constraints) != 0 {
+		t.Fatalf("metadata_only 不应注入目标/约束文本: %+v", decoded.Intent)
+	}
+	if !containsString(decoded.Memory.Coverage.MissingFields, "memory_content_redacted") {
+		t.Fatalf("metadata_only 应声明内容被策略隐藏: %+v", decoded.Memory.Coverage)
+	}
+}
+
+// TestBuildContextFromMemoryCurrentOnlyIsNotTruncated verifies normal removal
+// of the current event from history is not reported as a future-event truncation.
+func TestBuildContextFromMemoryCurrentOnlyIsNotTruncated(t *testing.T) {
+	base := time.Date(2026, 11, 2, 6, 0, 0, 0, time.UTC)
+	current := memoryTestEvent("e-current", base, 1, "PreToolUse", map[string]any{"tool_name": "Bash"})
+	snapshot := memory.Snapshot{
+		Status:   memory.StatusReady,
+		Coverage: memory.Coverage{EventsTotal: 1, EventsSelected: 1, MissingFields: []string{}, TruncatedSections: []string{}},
+		Recent:   []memory.Projection{memoryProjectionFor("e-current", base, 1, "tool", "current")},
+	}
+	bundle, err := BuildContextFromMemory(runtime.Alert{}, current, snapshot, ContextOptions{
+		DataPolicy: DataPolicyRedactedExcerpt, MaxInputTokens: 8000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := decodeMemoryContext(t, bundle)
+	if containsString(decoded.Memory.Coverage.TruncatedSections, "memory_recent_filtered") {
+		t.Fatalf("仅排除当前事件不应标记为 future 截断: %+v", decoded.Memory.Coverage)
+	}
+	if len(decoded.History) != 0 {
+		t.Fatalf("history 应为空: %+v", decoded.History)
+	}
+}
+
+// TestBuildContextAlertFiltersFutureEvents verifies the legacy alert path now
+// applies the same causal boundary as the memory path.
+func TestBuildContextAlertFiltersFutureEvents(t *testing.T) {
+	base := time.Date(2026, 11, 2, 7, 0, 0, 0, time.UTC)
+	events := []runtime.StoredEvent{
+		memoryTestEvent("e-past", base, 1, "UserPromptSubmit", map[string]any{"prompt": "past"}),
+		memoryTestEvent("e-current", base.Add(time.Second), 2, "PreToolUse", map[string]any{"tool_name": "Bash"}),
+		memoryTestEvent("e-future", base.Add(2*time.Second), 3, "PostToolUse", map[string]any{"tool_name": "Bash"}),
+	}
+	bundle, err := BuildContext(runtime.Alert{}, events, "e-current", ContextOptions{
+		DataPolicy: DataPolicyRedactedExcerpt, MaxEvents: 10, MaxInputTokens: 8000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(bundle.JSON), "e-future") {
+		t.Fatalf("alert history 不得包含未来事件: %s", bundle.JSON)
+	}
+}
+
+// TestBuildContextFromMemoryCapsKeys verifies a large key set is bounded and
+// declared instead of making every future judgment fail the fixed budget.
+func TestBuildContextFromMemoryCapsKeys(t *testing.T) {
+	base := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+	current := memoryTestEvent("e-current", base.Add(time.Hour), 200, "PreToolUse", map[string]any{"tool_name": "Bash"})
+	snapshot := memory.Snapshot{Status: memory.StatusReady}
+	for i := 0; i < 100; i++ {
+		kind := memory.KindDeny
+		if i == 0 {
+			kind = memory.KindUserGoal
+		}
+		snapshot.Keys = append(snapshot.Keys, memory.Key{
+			EventID: "key-" + string(rune('a'+i%26)) + string(rune('0'+i/26)),
+			Kind:    kind, Excerpt: strings.Repeat("key ", 100), ObservedAt: base.Add(time.Duration(i) * time.Second), Sequence: int64(i + 1),
+		})
+	}
+	bundle, err := BuildContextFromMemory(runtime.Alert{}, current, snapshot, ContextOptions{
+		DataPolicy: DataPolicyRedactedExcerpt, MaxInputTokens: 12000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := decodeMemoryContext(t, bundle)
+	if len(decoded.Memory.Keys) > maxContextKeys {
+		t.Fatalf("key 数量未被限制: %d", len(decoded.Memory.Keys))
+	}
+	if !containsString(decoded.Memory.Coverage.MissingFields, "memory_keys") {
+		t.Fatalf("key 截断应显式声明: %+v", decoded.Memory.Coverage)
+	}
+}
+
 // TestBuildContextFromMemoryKeepsKeysUnderBudget verifies the token budget
 
 // drops history first and never drops intent or fixed keys.
@@ -579,7 +701,7 @@ func TestBuildContextFromMemoryKeepsKeysUnderBudget(t *testing.T) {
 			"tool", strings.Repeat("x", 400)))
 	}
 	bundle, err := BuildContextFromMemory(runtime.Alert{}, current, snapshot, ContextOptions{
-		DataPolicy: DataPolicyMetadataOnly, MaxInputTokens: 1000,
+		DataPolicy: DataPolicyRedactedExcerpt, MaxInputTokens: 1000,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -611,14 +733,51 @@ func TestBuildContextFromMemoryBudgetExceeded(t *testing.T) {
 		},
 	}
 	_, err := BuildContextFromMemory(runtime.Alert{}, current, snapshot, ContextOptions{
-		DataPolicy: DataPolicyMetadataOnly, MaxInputTokens: 10,
+		DataPolicy: DataPolicyRedactedExcerpt, MaxInputTokens: 10,
 	})
 	if !errors.Is(err, ErrMemoryContextBudgetExceeded) {
 		t.Fatalf("固定部分超预算应返回明确错误: %v", err)
 	}
 }
 
+// TestRunnerMemoryBudgetIsSkipped verifies an over-budget fixed memory context
+// is recorded as skipped_budget, not as a permanent context_unavailable failure.
+func TestRunnerMemoryBudgetIsSkipped(t *testing.T) {
+	base := time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC)
+	current := memoryTestEvent("e-current", base.Add(time.Minute), 2, "PreToolUse", map[string]any{"tool_name": "Bash"})
+	store := &fakeJudgmentStore{
+		job: Job{
+			ID: "job-budget", OrganizationID: "org-1", SessionID: "session-1",
+			EventID: "e-current", TriggerKind: TriggerSessionEvent, Attempt: 1,
+		},
+		session: runtime.Session{ID: "session-1", NativeSessionID: "native-1", AgentProduct: "claude-code"},
+		current: current,
+		snapshot: memory.Snapshot{
+			Status: memory.StatusReady,
+			Keys: []memory.Key{{
+				EventID: "e-goal", Kind: memory.KindUserGoal,
+				Excerpt: strings.Repeat("goal ", 400), ObservedAt: base, Sequence: 1,
+			}},
+		},
+	}
+	runner := &Runner{
+		Store: store,
+		Config: Config{
+			DataPolicy: DataPolicyRedactedExcerpt, SessionMemoryEnabled: true,
+			SessionMemoryMaxInputTokens: 10, RecentWindowEvents: 20,
+		},
+	}
+	processed, err := runner.ProcessOne(context.Background())
+	if err != nil || !processed {
+		t.Fatalf("ProcessOne processed=%v err=%v", processed, err)
+	}
+	if len(store.saved) != 1 || store.saved[0].Status != StatusSkipped || store.saved[0].ErrorCode != "budget_exceeded" {
+		t.Fatalf("预算超限应记录 skipped_budget: %+v", store.saved)
+	}
+}
+
 // TestRunnerSessionMemoryPathSkipsSessionEvents verifies continuous jobs use
+
 // the memory snapshot and never call SessionEvents.
 func TestRunnerSessionMemoryPathSkipsSessionEvents(t *testing.T) {
 	base := time.Date(2026, 11, 2, 4, 0, 0, 0, time.UTC)

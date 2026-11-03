@@ -58,11 +58,12 @@ type contextMeta struct {
 }
 
 type intentDoc struct {
-	Current     string   `json:"current,omitempty"`
-	Previous    []string `json:"previous,omitempty"`
-	Readonly    bool     `json:"readonly,omitempty"`
-	Goal        string   `json:"goal,omitempty"`
-	Constraints []string `json:"constraints,omitempty"`
+	Current     string         `json:"current,omitempty"`
+	Previous    []string       `json:"previous,omitempty"`
+	Readonly    bool           `json:"readonly,omitempty"`
+	Goal        string         `json:"goal,omitempty"`
+	Constraints []string       `json:"constraints,omitempty"`
+	Sources     []intentSource `json:"sources,omitempty"`
 }
 
 type actionDoc struct {
@@ -164,11 +165,33 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 	if !ok {
 		return ContextBundle{}, fmt.Errorf("触发事件不在会话窗口中")
 	}
+	currentIndex := -1
+	for i, event := range events {
+		if event.EventID == current.EventID {
+			currentIndex = i
+			break
+		}
+	}
+
+	// Alert jobs may lag behind ingestion. Never let events observed after the
+	// trigger event become history; the legacy path had the same causal bug the
+	// memory path fixes. Events earlier in the stored order at the same
+	// timestamp/sequence are history; later ones are future.
+	past := make([]runtime.StoredEvent, 0, len(events))
+	future := false
+	for i, event := range events {
+		if i <= currentIndex || storedEventBefore(event, current) {
+			past = append(past, event)
+			continue
+		}
+		future = true
+	}
+	events = past
 
 	// Keep the newest window; history is the oldest-to-newest subset before the
 	// current event. A truncated window is explicit, never silent.
 	window := events
-	truncated := false
+	truncated := future
 	if len(window) > opts.MaxEvents {
 		window = window[len(window)-opts.MaxEvents:]
 		truncated = true
@@ -271,6 +294,7 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 		oldest := doc.History[0]
 		delete(text, oldest.EventID)
 		doc.History = doc.History[1:]
+		doc.Coverage.Events--
 		doc.Coverage.Truncated = true
 	}
 }
@@ -303,6 +327,18 @@ func findEvent(events []runtime.StoredEvent, eventID string) (runtime.StoredEven
 		}
 	}
 	return runtime.StoredEvent{}, false
+}
+
+// storedEventBefore applies the same strict timeline order as the memory
+// projection: earlier observed_at, or the same instant with a smaller sequence.
+func storedEventBefore(event, current runtime.StoredEvent) bool {
+	if event.EventID == current.EventID {
+		return false
+	}
+	if event.ObservedAt.Before(current.ObservedAt) {
+		return true
+	}
+	return event.ObservedAt.Equal(current.ObservedAt) && event.Sequence < current.Sequence
 }
 
 func normalizedMap(event runtime.StoredEvent) map[string]any {

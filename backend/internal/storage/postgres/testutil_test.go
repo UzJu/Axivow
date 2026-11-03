@@ -53,6 +53,7 @@ func newTestStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatalf("连接测试库: %v", err)
 	}
+	store.ConfigureSessionMemory(true, "redacted_excerpt")
 	t.Cleanup(store.Close)
 	return store
 }

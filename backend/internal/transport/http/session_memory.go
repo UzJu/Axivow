@@ -41,6 +41,10 @@ func (s *server) handleGetSessionMemory(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	snapshot, err := reader.SessionMemorySnapshot(r.Context(), p.User.OrganizationID, session.ID)
+	if errors.Is(err, memory.ErrDisabled) {
+		writeError(w, r, http.StatusServiceUnavailable, "memory_unavailable", "会话记忆未启用")
+		return
+	}
 	if errors.Is(err, runtime.ErrNotFound) {
 		writeError(w, r, http.StatusNotFound, "not_found", "会话不存在")
 		return

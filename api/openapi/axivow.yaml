@@ -4244,6 +4244,13 @@ components:
         context_version: { type: string }
         policy_version: { type: string }
         context_hash: { type: string }
+        context_coverage:
+          type: object
+          additionalProperties: true
+          description: |
+            Bounded declaration of what the context packet contained or could
+            not contain (event window, missing fields, truncation, memory
+            coverage). It contains no prompt or tool originals.
         trigger_kind:
           type: string
           enum: [policy_decision, session_event, user_prompt, sampling, interval, session_end, session_timeout]
@@ -4328,7 +4335,8 @@ components:
         session_id: { type: string }
         status:
           type: string
-          description: Current memory status (for example ready, partial, degraded).
+          enum: [pending, ready, degraded]
+          description: Current memory status.
         coverage:
           type: object
           required: [events_total, events_selected, summary_available, summary_source, missing_fields, truncated_sections, events_purged]

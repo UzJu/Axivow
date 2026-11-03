@@ -5,9 +5,11 @@ import (
 	"time"
 )
 
-// DeleteExpiredRuntime removes runtime events, alerts and judgments past their
-// retention window. Judgments and alerts are removed before events so foreign
-// keys never leave orphaned rows.
+// DeleteExpiredRuntime removes runtime events, alerts, judgments and derived
+// session memory past their retention window. Judgments and alerts are removed
+// before events so foreign keys never leave orphaned rows. Memory rows are
+// independent copies of prompt/tool excerpts, so they must expire even when the
+// source events are retained longer.
 func (s *Store) DeleteExpiredRuntime(ctx context.Context, now time.Time) (int64, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -18,6 +20,9 @@ func (s *Store) DeleteExpiredRuntime(ctx context.Context, now time.Time) (int64,
 	for _, query := range []string{
 		`DELETE FROM runtime_judgments WHERE retention_until < $1`,
 		`DELETE FROM runtime_alerts WHERE retention_until < $1`,
+		`DELETE FROM runtime_session_memory_events WHERE retention_until < $1`,
+		`DELETE FROM runtime_session_memory_keys WHERE retention_until < $1`,
+		`DELETE FROM runtime_session_memory WHERE retention_until < $1`,
 		`DELETE FROM runtime_events WHERE retention_until < $1`,
 	} {
 		tag, err := tx.Exec(ctx, query, now)

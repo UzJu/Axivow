@@ -18,7 +18,12 @@ import (
 // must record a failure instead of silently sending a truncated packet.
 var ErrMemoryContextBudgetExceeded = errors.New("memory_context_budget_exceeded")
 
-const memoryObservedAtLayout = "2006-01-02T15:04:05Z"
+const (
+	memoryObservedAtLayout = "2006-01-02T15:04:05Z"
+	// maxContextKeys keeps the fixed-key section bounded independently of the
+	// storage snapshot limit. Dropped keys are declared through coverage.
+	maxContextKeys = 40
+)
 
 // memoryDoc is the bounded session-memory view injected into the context.
 // Key markers are fixed: they are never dropped to satisfy the event window or
@@ -37,6 +42,13 @@ type memoryKeyDoc struct {
 	Source     string `json:"source,omitempty"`
 	Excerpt    string `json:"excerpt,omitempty"`
 	ObservedAt string `json:"observed_at,omitempty"`
+}
+
+// intentSource lets the model cite the original event for a fixed goal or
+// constraint without duplicating its text into memory.keys.
+type intentSource struct {
+	EventID string `json:"event_id"`
+	Kind    string `json:"kind"`
 }
 
 type memoryRecentDoc struct {
@@ -66,6 +78,7 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 	if opts.DataPolicy == DataPolicyLocalOnly {
 		return ContextBundle{}, fmt.Errorf("local_only data policy has no local model provider")
 	}
+	contentAllowed := opts.DataPolicy != DataPolicyMetadataOnly
 
 	recent, filtered, capped := boundedHistory(snapshot.Recent, current, opts.RecentWindowEvents)
 
@@ -86,14 +99,24 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 	if capped {
 		coverage.TruncatedSections = appendUnique(coverage.TruncatedSections, "memory_recent")
 	}
+	if !contentAllowed {
+		coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_content_redacted")
+	}
 
 	intent := intentDoc{}
 	keyDocs := make([]memoryKeyDoc, 0, len(snapshot.Keys))
 	eventText := make(map[string]string, len(snapshot.Keys)+len(recent)+1)
 	keyText := make(map[string]string, len(snapshot.Keys))
+	keyIDs := make(map[string]struct{}, len(snapshot.Keys))
+	selectedIDs := map[string]struct{}{current.EventID: {}}
 	goalSet := false
 	keysFiltered := false
-	for _, key := range snapshot.Keys {
+	contextKeys, keysCapped := contextKeySubset(snapshot.Keys, maxContextKeys)
+	if keysCapped {
+		coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_keys")
+		coverage.TruncatedSections = appendUnique(coverage.TruncatedSections, "keys")
+	}
+	for _, key := range contextKeys {
 		// A delayed judgment must not see a key extracted from a later event.
 		// The current event's own key is allowed; only strictly later keys are
 		// dropped.
@@ -101,20 +124,31 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 			keysFiltered = true
 			continue
 		}
-		excerpt := scrubText(key.Excerpt, 1000)
-		appendEventText(eventText, key.EventID, excerpt)
-		appendEventText(keyText, key.EventID, excerpt)
-		switch key.Kind {
-		case memory.KindUserGoal:
-			if !goalSet && excerpt != "" {
-				intent.Goal = excerpt
-				goalSet = true
-				continue
-			}
-		case memory.KindConstraint:
-			if excerpt != "" {
-				intent.Constraints = append(intent.Constraints, excerpt)
-				continue
+		excerpt := ""
+		if contentAllowed {
+			excerpt = scrubText(key.Excerpt, 320)
+			appendEventText(eventText, key.EventID, excerpt)
+			appendEventText(keyText, key.EventID, excerpt)
+		}
+		if key.EventID != "" {
+			keyIDs[key.EventID] = struct{}{}
+			selectedIDs[key.EventID] = struct{}{}
+		}
+		if contentAllowed {
+			switch key.Kind {
+			case memory.KindUserGoal:
+				if !goalSet && excerpt != "" {
+					intent.Goal = excerpt
+					intent.Sources = append(intent.Sources, intentSource{EventID: key.EventID, Kind: string(key.Kind)})
+					goalSet = true
+					continue
+				}
+			case memory.KindConstraint:
+				if excerpt != "" {
+					intent.Constraints = append(intent.Constraints, excerpt)
+					intent.Sources = append(intent.Sources, intentSource{EventID: key.EventID, Kind: string(key.Kind)})
+					continue
+				}
 			}
 		}
 		keyDocs = append(keyDocs, memoryKeyDoc{
@@ -136,6 +170,10 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 	var digest *memory.Digest
 	if !hasAfterCurrent(snapshot.Recent, snapshot.Keys, current) {
 		value := snapshot.Digest
+		if !contentAllowed {
+			value.TopPaths = nil
+			value.TopURLHosts = nil
+		}
 		digest = &value
 	} else {
 		coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_digest_after_current")
@@ -144,27 +182,38 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 	history := make([]historyDoc, 0, len(recent))
 	memoryRecent := make([]memoryRecentDoc, 0, len(recent))
 	for _, projection := range recent {
-		excerpt := scrubText(projection.Excerpt, 1000)
+		excerpt := ""
+		pathDir := ""
+		urlHost := ""
+		commandDigest := ""
+		if contentAllowed {
+			excerpt = scrubText(projection.Excerpt, 1000)
+			pathDir = projection.PathDir
+			urlHost = projection.URLHost
+			commandDigest = projection.CommandDigest
+			appendEventText(eventText, projection.EventID, excerpt)
+		}
 		history = append(history, historyDoc{
 			EventID:      projection.EventID,
 			Kind:         projection.EventKind,
 			Tool:         projection.ToolName,
 			Summary:      excerpt,
-			ResultDigest: projection.CommandDigest,
+			ResultDigest: commandDigest,
 			ObservedAt:   formatObserved(projection.ObservedAt),
 		})
 		memoryRecent = append(memoryRecent, memoryRecentDoc{
 			EventID:       projection.EventID,
 			EventKind:     projection.EventKind,
 			Tool:          projection.ToolName,
-			PathDir:       projection.PathDir,
-			URLHost:       projection.URLHost,
-			CommandDigest: projection.CommandDigest,
+			PathDir:       pathDir,
+			URLHost:       urlHost,
+			CommandDigest: commandDigest,
 			Excerpt:       excerpt,
 			ObservedAt:    formatObserved(projection.ObservedAt),
 		})
-		appendEventText(eventText, projection.EventID, excerpt)
+		selectedIDs[projection.EventID] = struct{}{}
 	}
+	coverage.EventsSelected = int64(len(selectedIDs))
 
 	action := actionFromEvent(current, alert, opts.DataPolicy)
 	appendEventText(eventText, current.EventID, actionText(current, opts.DataPolicy))
@@ -235,6 +284,10 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 		oldest := doc.History[0]
 		doc.History = doc.History[1:]
 		doc.Memory.Recent = removeRecentByEventID(doc.Memory.Recent, oldest.EventID)
+		if _, fixed := keyIDs[oldest.EventID]; !fixed {
+			delete(selectedIDs, oldest.EventID)
+		}
+		coverage.EventsSelected = int64(len(selectedIDs))
 		if keyText[oldest.EventID] != "" {
 			// A fixed key still carries this event; keep only the key text so a
 			// dropped projection excerpt is no longer quotable as evidence.
@@ -247,17 +300,24 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 }
 
 // boundedHistory returns the projections strictly before current in ascending
-// timeline order. filtered reports that current/later projections were removed;
-// capped reports that the configured recent window removed older projections.
+// timeline order. filtered reports that later projections were removed; the
+// current event itself is skipped normally and is not a truncation. capped
+// reports that the configured recent window removed older projections.
 func boundedHistory(recent []memory.Projection, current runtime.StoredEvent, limit int) ([]memory.Projection, bool, bool) {
 	out := make([]memory.Projection, 0, len(recent))
+	filtered := false
 	for _, projection := range recent {
-		if !projectionBefore(projection, current) {
+		if projection.EventID == current.EventID {
 			continue
 		}
-		out = append(out, projection)
+		if projectionBefore(projection, current) {
+			out = append(out, projection)
+			continue
+		}
+		// A different projection that is not earlier is strictly later (the
+		// current event was already skipped above).
+		filtered = true
 	}
-	filtered := len(out) != len(recent)
 	sort.SliceStable(out, func(i, j int) bool {
 		if !out[i].ObservedAt.Equal(out[j].ObservedAt) {
 			return out[i].ObservedAt.Before(out[j].ObservedAt)
@@ -325,6 +385,59 @@ func hasAfterCurrent(recent []memory.Projection, keys []memory.Key, current runt
 		}
 	}
 	return false
+}
+
+// contextKeySubset keeps the most security-relevant keys when a snapshot has
+// more keys than the context budget should carry. The full snapshot remains
+// available through the memory API.
+func contextKeySubset(keys []memory.Key, limit int) ([]memory.Key, bool) {
+	if limit <= 0 || len(keys) <= limit {
+		return keys, false
+	}
+	out := append([]memory.Key(nil), keys...)
+	sort.SliceStable(out, func(i, j int) bool {
+		left, right := memoryKeyPriority(out[i].Kind), memoryKeyPriority(out[j].Kind)
+		if left != right {
+			return left < right
+		}
+		if !out[i].ObservedAt.Equal(out[j].ObservedAt) {
+			return out[i].ObservedAt.After(out[j].ObservedAt)
+		}
+		if out[i].Sequence != out[j].Sequence {
+			return out[i].Sequence > out[j].Sequence
+		}
+		return out[i].EventID > out[j].EventID
+	})
+	out = out[:limit]
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].ObservedAt.Equal(out[j].ObservedAt) {
+			return out[i].ObservedAt.Before(out[j].ObservedAt)
+		}
+		if out[i].Sequence != out[j].Sequence {
+			return out[i].Sequence < out[j].Sequence
+		}
+		return out[i].EventID < out[j].EventID
+	})
+	return out, true
+}
+
+func memoryKeyPriority(kind memory.Kind) int {
+	switch kind {
+	case memory.KindUserGoal:
+		return 0
+	case memory.KindConstraint:
+		return 1
+	case memory.KindHighRisk:
+		return 2
+	case memory.KindDeny:
+		return 3
+	case memory.KindSensitive:
+		return 4
+	case memory.KindToolError:
+		return 5
+	default:
+		return 6
+	}
 }
 
 func cloneMemoryCoverage(coverage memory.Coverage) memory.Coverage {

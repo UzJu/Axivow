@@ -5,8 +5,14 @@ package memory
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 )
+
+// ErrDisabled means the deployment has not enabled session memory. The API
+// must report an unavailable feature instead of returning an empty snapshot
+// that could be mistaken for a clean session.
+var ErrDisabled = errors.New("session memory disabled")
 
 // Kind 是固定关键标记的类型。P0 只按确定性规则产生这些标记。
 type Kind string
