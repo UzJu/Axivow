@@ -62,6 +62,9 @@ type Limits struct {
 	MaxConcurrentStrict    int   `yaml:"maxConcurrentStrict"`
 	MaxSSEEventBytes       int   `yaml:"maxSSEEventBytes"`
 	MaxConcurrentRequests  int   `yaml:"maxConcurrentRequests"`
+	// DefaultKeyRPM/TPM enable per-key quotas; 0 disables enforcement.
+	DefaultKeyRPM int `yaml:"defaultKeyRpm"`
+	DefaultKeyTPM int `yaml:"defaultKeyTpm"`
 }
 
 type Timeouts struct {
@@ -213,6 +216,9 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.MaxInspectBodyBytes > c.Limits.MaxRequestBodyBytes {
 		return errors.New("maxInspectBodyBytes 不能大于 maxRequestBodyBytes")
+	}
+	if c.Limits.DefaultKeyRPM < 0 || c.Limits.DefaultKeyTPM < 0 {
+		return errors.New("defaultKeyRpm/defaultKeyTpm 不能为负数")
 	}
 	if c.Limits.MaxConcurrentRequests <= 0 {
 		return errors.New("maxConcurrentRequests 必须大于 0")

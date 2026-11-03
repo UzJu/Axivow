@@ -28,6 +28,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/pipeline"
 	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/proxy"
+	"github.com/UzJu/Axivow/backend/internal/gateway/quota"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 	"github.com/UzJu/Axivow/backend/internal/gateway/server"
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
@@ -119,6 +120,10 @@ func run() error {
 		verifier = auth.NewVerifier(nil, hmacSecret)
 	} else {
 		log.Warn("secrets.keyHMACFile 未配置，虚拟 Key 校验已禁用")
+	}
+
+	if cfg.Limits.DefaultKeyRPM > 0 && verifier != nil {
+		verifier.SetLimiter(quota.NewManager(cfg.Limits.DefaultKeyRPM, cfg.Limits.DefaultKeyTPM))
 	}
 
 	dr := &dynamicRouter{}

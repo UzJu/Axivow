@@ -30,6 +30,9 @@ limits:
   maxConcurrentStrict: 32
   maxSSEEventBytes: 1048576
   maxConcurrentRequests: 2000
+  # 每个虚拟 Key 的限额；0 表示不启用。多副本按实例分摊。
+  defaultKeyRpm: 600
+  defaultKeyTpm: 200000
 timeouts:
   upstreamDial: 3s
   upstreamTLSHandshake: 5s

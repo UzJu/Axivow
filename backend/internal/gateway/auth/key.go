@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
+	"github.com/UzJu/Axivow/backend/internal/gateway/quota"
 )
 
 var (
@@ -31,11 +32,15 @@ type Identity struct {
 }
 
 type Verifier struct {
-	mu     sync.RWMutex
-	keys   map[string]policy.Key
-	secret []byte
-	now    func() time.Time
+	mu      sync.RWMutex
+	keys    map[string]policy.Key
+	secret  []byte
+	now     func() time.Time
+	limiter quota.Limiter
 }
+
+// SetLimiter enables per-key RPM/TPM enforcement.
+func (v *Verifier) SetLimiter(l quota.Limiter) { v.limiter = l }
 
 func NewVerifier(keys []policy.Key, secret []byte) *Verifier {
 	m := make(map[string]policy.Key, len(keys))
@@ -111,6 +116,17 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 			_, _ = w.Write([]byte(`{"error":{"message":"invalid_api_key","code":"invalid_api_key"}}`))
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(WithIdentity(r.Context(), id)))
+		ctx := WithIdentity(r.Context(), id)
+		if v.limiter != nil {
+			tokens := quota.EstimateTokens(r.ContentLength)
+			if !v.limiter.Reserve(id.KeyID, tokens, time.Now()) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":{"message":"quota_exceeded","code":"quota_exceeded"}}`))
+				return
+			}
+			ctx = quota.WithReservation(ctx, quota.NewReservation(id.KeyID, tokens, v.limiter))
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
