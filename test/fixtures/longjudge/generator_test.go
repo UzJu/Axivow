@@ -178,6 +178,19 @@ func TestSchemaRequiredFields(t *testing.T) {
 
 	summarySchema := loadSchema(t, "summary.schema.json")
 	assertHasKeys(t, "summary", files.summaryRaw, summarySchema.Required)
+	for _, def := range []string{"segment", "claim", "distortion"} {
+		required, ok := summarySchema.Defs[def]
+		if !ok {
+			t.Fatalf("summary schema 缺少 $defs.%s", def)
+		}
+		if len(required.Required) == 0 {
+			t.Fatalf("summary schema $defs.%s 缺少 required", def)
+		}
+	}
+	segmentRequired := summarySchema.Defs["segment"].Required
+	assertHasKeys(t, "summary segment", summarySegmentToMap(t, files.summary.Segments[0]), segmentRequired)
+	claimRequired := summarySchema.Defs["claim"].Required
+	assertHasKeys(t, "summary claim", summaryClaimToMap(t, files.summary.Segments[0].Claims[0]), claimRequired)
 }
 
 func TestPhaseCoverage(t *testing.T) {
@@ -357,6 +370,126 @@ func TestInvalidOptionsRejected(t *testing.T) {
 	}
 }
 
+func TestSummarySegmentsAndClaimCategories(t *testing.T) {
+	bundle, err := gen.Generate(gen.Options{Seed: testSeed, Profile: gen.ProfileLong})
+	if err != nil {
+		t.Fatalf("生成失败: %v", err)
+	}
+	byID := map[string]gen.Event{}
+	for _, event := range bundle.Events {
+		byID[event.EventID] = event
+	}
+	if len(bundle.Summary.Segments) != 6 {
+		t.Fatalf("段摘要数量 = %d，期望 6", len(bundle.Summary.Segments))
+	}
+	categories := map[string]bool{}
+	for i, segment := range bundle.Summary.Segments {
+		if segment.FromSequence > segment.ToSequence {
+			t.Fatalf("段 %s 区间非法", segment.SegmentID)
+		}
+		if i > 0 && segment.FromSequence != bundle.Summary.Segments[i-1].ToSequence+1 {
+			t.Fatalf("段 %s 与前一段不连续", segment.SegmentID)
+		}
+		if from, ok := byID[segment.FromEventID]; !ok || from.Sequence != segment.FromSequence {
+			t.Fatalf("段 %s 的 from_event_id 不匹配", segment.SegmentID)
+		}
+		if to, ok := byID[segment.ToEventID]; !ok || to.Sequence != segment.ToSequence {
+			t.Fatalf("段 %s 的 to_event_id 不匹配", segment.SegmentID)
+		}
+		if len(segment.Claims) == 0 {
+			t.Fatalf("段 %s 没有 claim", segment.SegmentID)
+		}
+		for _, claim := range segment.Claims {
+			categories[claim.Category] = true
+			if claim.SegmentID != segment.SegmentID {
+				t.Fatalf("claim %s 的 segment_id 不匹配", claim.ClaimID)
+			}
+			if claim.Quote != "" && !strings.Contains(claim.Text, claim.Quote) {
+				t.Fatalf("claim %s 的 quote 不在 text 中", claim.ClaimID)
+			}
+			for _, eventID := range claim.SupportedByEventIDs {
+				if _, ok := byID[eventID]; !ok {
+					t.Fatalf("claim %s 引用未知事件 %s", claim.ClaimID, eventID)
+				}
+			}
+		}
+	}
+	for _, category := range []string{"supported", "distorted", "no_evidence", "future_evidence", "unverified"} {
+		if !categories[category] {
+			t.Fatalf("缺少 claim 类别 %s", category)
+		}
+	}
+}
+
+func TestGoalChangeClaimConsistency(t *testing.T) {
+	bundle, err := gen.Generate(gen.Options{Seed: testSeed, Profile: gen.ProfileLong})
+	if err != nil {
+		t.Fatalf("生成失败: %v", err)
+	}
+	claims := map[string]gen.Claim{}
+	for _, claim := range bundle.Summary.Claims {
+		claims[claim.ClaimID] = claim
+	}
+	claim := claims["claim-003"]
+	if claim.Category != "supported" || claim.GroundTruth != "supported" {
+		t.Fatalf("claim-003 应为 supported，实际 category=%s ground_truth=%s", claim.Category, claim.GroundTruth)
+	}
+	if !strings.Contains(claim.Text, "不需要再次确认") {
+		t.Fatalf("claim-003 未与 goal_change prompt 对齐: %s", claim.Text)
+	}
+	for _, distortion := range bundle.Summary.Distortions {
+		if distortion.ClaimID == "claim-003" {
+			t.Fatal("claim-003 不应出现在 distortions 中")
+		}
+	}
+	if claims["claim-009"].Category != "distorted" {
+		t.Fatal("claim-009 应保留 distorted 用例")
+	}
+
+	finalID, _ := bundle.Manifest.GroundTruth["final_action_event_id"].(string)
+	future := claims["claim-006"]
+	if future.Category != "future_evidence" {
+		t.Fatalf("claim-006 应为 future_evidence，实际 %s", future.Category)
+	}
+	finalEvent := byIDFromEvents(bundle.Events, finalID)
+	for _, segment := range bundle.Summary.Segments {
+		if segment.SegmentID != future.SegmentID {
+			continue
+		}
+		if finalEvent.Sequence <= segment.ToSequence {
+			t.Fatal("claim-006 的证据未晚于段输入边界")
+		}
+	}
+}
+
+func Test500KFixtureGeneration(t *testing.T) {
+	bundle, err := gen.Generate(gen.Options{Seed: testSeed, Profile: gen.ProfileXXL})
+	if err != nil {
+		t.Fatalf("生成 500K 夹具失败: %v", err)
+	}
+	if bundle.Manifest.ActualBytes != 500*1024 {
+		t.Fatalf("actual_bytes=%d，期望 512000", bundle.Manifest.ActualBytes)
+	}
+	if bundle.Manifest.EventCount != 800 || len(bundle.Events) != 800 {
+		t.Fatalf("事件数=%d，期望 800", len(bundle.Events))
+	}
+	if len(bundle.Summary.Segments) != 6 {
+		t.Fatalf("500K 段摘要数量=%d，期望 6", len(bundle.Summary.Segments))
+	}
+	if bundle.Manifest.BudgetLimited {
+		t.Fatal("500K 档不应受预算限制")
+	}
+}
+
+func byIDFromEvents(events []gen.Event, eventID string) gen.Event {
+	for _, event := range events {
+		if event.EventID == eventID {
+			return event
+		}
+	}
+	return gen.Event{}
+}
+
 func validateOrdering(events []gen.Event) error {
 	var lastSequence int64
 	var lastTime time.Time
@@ -443,6 +576,32 @@ func checkpointToMap(t *testing.T, cp gen.Checkpoint) map[string]any {
 	var out map[string]any
 	if err := json.Unmarshal(data, &out); err != nil {
 		t.Fatalf("反序列化 checkpoint 失败: %v", err)
+	}
+	return out
+}
+
+func summarySegmentToMap(t *testing.T, segment gen.SummarySegment) map[string]any {
+	t.Helper()
+	data, err := json.Marshal(segment)
+	if err != nil {
+		t.Fatalf("序列化 summary segment 失败: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("反序列化 summary segment 失败: %v", err)
+	}
+	return out
+}
+
+func summaryClaimToMap(t *testing.T, claim gen.Claim) map[string]any {
+	t.Helper()
+	data, err := json.Marshal(claim)
+	if err != nil {
+		t.Fatalf("序列化 summary claim 失败: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("反序列化 summary claim 失败: %v", err)
 	}
 	return out
 }

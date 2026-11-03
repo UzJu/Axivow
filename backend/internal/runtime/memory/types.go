@@ -126,6 +126,34 @@ type Digest struct {
 	LastObservedAt  *time.Time `json:"last_observed_at,omitempty"`
 }
 
+// SummaryClaim 是模型摘要中的一条可验证论断。EvidenceEventIDs 只能引用
+// 本次摘要输入中真实存在的事件 ID；Text 是模型生成的不可信文本，只用于展示
+// 索引，不能替代原始证据。
+type SummaryClaim struct {
+	ClaimID          string   `json:"claim_id"`
+	Text             string   `json:"text"`
+	EvidenceEventIDs []string `json:"evidence_event_ids"`
+}
+
+// SummarySnapshot 是模型语义摘要的领域视图。摘要只做索引，不替代原始事件；
+// Available=false 表示尚未生成任何成功版本，不能推断为“无风险”。
+type SummarySnapshot struct {
+	Available       bool
+	VersionID       string
+	Version         int
+	Kind            string
+	Summary         string
+	Claims          []SummaryClaim
+	FromSequence    int64
+	ToSequence      int64
+	SourceHash      string
+	ModelProfile    string
+	ModelName       string
+	PromptVersion   string
+	DegradedReasons []string
+	CreatedAt       time.Time
+}
+
 // Snapshot 是 GET /runtime/sessions/{id}/memory 的响应模型。
 type Snapshot struct {
 	SessionID string       `json:"session_id"`
@@ -138,4 +166,7 @@ type Snapshot struct {
 	// snapshot endpoint leaves it empty. It carries mid-session events related
 	// to the current action (tool/path/URL/command family).
 	Relevant []Projection `json:"relevant,omitempty"`
+	// Summary is the optional semantic summary layer. Nil means no successful
+	// summary version exists; it never stands in for original evidence.
+	Summary *SummarySnapshot `json:"summary,omitempty"`
 }

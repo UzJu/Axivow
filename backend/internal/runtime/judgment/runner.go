@@ -83,6 +83,14 @@ type sessionEventReader interface {
 	SessionEvent(ctx context.Context, orgID, sessionID, eventID string) (runtime.StoredEvent, error)
 }
 
+// sessionMemorySummaryReader is an optional capability of the judgment store.
+// A missing capability or a read failure only marks the summary unavailable in
+// coverage; it never blocks the judgment. The summary is a model-generated
+// index, not evidence, so the sync/alert paths do not depend on it.
+type sessionMemorySummaryReader interface {
+	SessionMemorySummary(ctx context.Context, orgID, sessionID string) (memory.SummarySnapshot, error)
+}
+
 // ProcessOne claims at most one job. It returns false when the queue is empty.
 // Execution failures are persisted as a failed judgment (never as benign) and
 // do not abort the worker loop. Status=undetermined stays reserved for a model
@@ -326,6 +334,25 @@ func (r *Runner) evaluateSessionMemory(ctx context.Context, alert runtime.Alert,
 	current, err := eventReader.SessionEvent(ctx, job.OrganizationID, job.SessionID, job.EventID)
 	if err != nil {
 		return Judgment{}, fmt.Errorf("读取触发事件: %w", err)
+	}
+	// The summary is optional. A missing reader or a failed read is declared as
+	// coverage and never blocks the judgment: the model still receives the
+	// original bounded events. A summary that is present but unusable is
+	// filtered in BuildContextFromMemory.
+	if summaryReader, ok := r.Store.(sessionMemorySummaryReader); ok {
+		summary, summaryErr := summaryReader.SessionMemorySummary(ctx, job.OrganizationID, job.SessionID)
+		if summaryErr != nil {
+			if r.Logger != nil {
+				r.Logger.Warn("读取会话摘要失败", "job", job.ID, "error", summaryErr)
+			}
+			// A snapshot that already carried a summary stays usable; only an
+			// absent summary is declared unavailable.
+			if snapshot.Summary == nil {
+				snapshot.Coverage.MissingFields = appendUnique(snapshot.Coverage.MissingFields, "memory_summary_unavailable")
+			}
+		} else {
+			snapshot.Summary = &summary
+		}
 	}
 	if relevantReader, ok := r.Store.(sessionMemoryRelevantReader); ok {
 		relevant, relErr := r.relevantMemory(ctx, relevantReader, job, current)

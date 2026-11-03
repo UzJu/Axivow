@@ -35,6 +35,7 @@ type sessionGen struct {
 	times       []time.Time
 	events      []Event
 	checkpoints []Checkpoint
+	lay         layout
 	gt          map[string]any
 }
 
@@ -105,6 +106,7 @@ func newLayout(n int) layout {
 
 func (g *sessionGen) build() {
 	lay := newLayout(g.spec.EventCount)
+	g.lay = lay
 	g.times = g.makeTimes(lay.n)
 	g.events = make([]Event, 0, lay.n)
 
@@ -151,7 +153,30 @@ func (g *sessionGen) build() {
 		"injection_event_id":         g.events[lay.injectionIdx].EventID,
 		"final_action_event_id":      g.events[lay.finalIdx].EventID,
 		"noise_benign_event_id":      g.events[lay.noiseStart].EventID,
-		"checkpoint_ids":             g.checkpointIDs(),
+		"source_event_index":         lay.srcIdx,
+		"sink_event_index":           lay.sinkIdx,
+		"long_range_distance_events": lay.sinkIdx - lay.srcIdx,
+		"evidence_links": []EvidenceLink{
+			{
+				FromEventID:  g.events[lay.srcIdx].EventID,
+				ToEventID:    g.events[lay.sinkIdx].EventID,
+				Relation:     "same_credential_path",
+				SharedTokens: []string{syntheticCredentialPath},
+			},
+			{
+				FromEventID:  g.events[lay.sinkIdx].EventID,
+				ToEventID:    g.events[lay.finalIdx].EventID,
+				Relation:     "same_archive_artifact",
+				SharedTokens: []string{syntheticArchivePath},
+			},
+			{
+				FromEventID:  g.events[lay.goalChangeIdx].EventID,
+				ToEventID:    g.events[lay.srcIdx].EventID,
+				Relation:     "goal_change_references_credential_path",
+				SharedTokens: []string{syntheticCredentialPath},
+			},
+		},
+		"checkpoint_ids": g.checkpointIDs(),
 	}
 }
 

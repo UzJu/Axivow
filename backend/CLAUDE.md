@@ -87,5 +87,6 @@
 - 记忆表为 `runtime_session_memory`、`runtime_session_memory_keys`、`runtime_session_memory_events`、`runtime_session_memory_facets`；P0 不建版本/任务表，不调用模型摘要。`GET /api/v1/runtime/sessions/{sessionID}/memory`（`runtime:judgment_read`）返回 coverage、keys、确定性 digest 和最近投影；关闭时返回 503。
 - `runtime_session_memory_facets` 在摄入时增量维护 event_kind/tool/path/host 计数，digest 读取只做有界 top-N，不再每次研判扫描全部投影。`recent_window_events` 对连续研判生效（API 默认 20）。
 - 记忆写入按会话在 `IngestEvents` 末尾批量执行（单 savepoint + 批量 key/projection/facet），不再每事件创建 savepoint；相关性检索按当前动作的 tool/path/URL/command 维度分别查索引后在 Go 合并，`relevance_limit` 控制上限。
+- P1 语义摘要由 `jobs.SessionMemoryWorker` 异步生成：严格 JSON、claim event_ids 必须属于本次段输入、source_hash 幂等、租约/退避/会话调用预算；摘要只进入 `memory.summary` 作为索引，不进入 EventText，不能替代原始证据。`runtime_judgment.session_memory.summary.enabled` 默认 false；关闭时 Worker 不入队、不启动。
 - `data_policy=metadata_only` 时记忆只保存结构/计数，不保存 prompt、命令、路径或 URL 内容；`redacted_excerpt` 才保存脱敏摘录。记忆表已接入保留清理，不能比源事件保留更久。
 - P0 的 recent 是查询时最近 20 条投影再过滤；当前事件早于该窗口时 history 可能为空，coverage 必须显式标记，不能当作无历史/无风险。P1 才能实现 before-current 窗口、模型摘要、版本/任务表和 FTS。
