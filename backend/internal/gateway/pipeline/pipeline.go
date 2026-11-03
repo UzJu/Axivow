@@ -60,52 +60,61 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 			reqID = fmt.Sprintf("%d-%d", start.UnixNano(), i.seq.Add(1))
 		}
 		appID := r.Header.Get("X-Axivow-App")
-		status := "200"
+		rec := trace.NewRecorder(start)
+		r = r.WithContext(trace.WithRecorder(r.Context(), rec))
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		blocked := false
 		if i.traces != nil {
 			defer func() {
-				i.traces.Write(trace.Trace{
-					ID: reqID, AppID: appID,
-					Status: status, StartedAt: start,
-					LatencyMS: int(time.Since(start).Milliseconds()),
-				})
+				label := strconv.Itoa(sw.status)
+				if blocked {
+					label = "blocked"
+				}
+				i.traces.Write(rec.Trace(reqID, appID, label, time.Now()))
 			}()
 		}
+		forward := func() { next.ServeHTTP(sw, r) }
+
 		compiled := i.compiled.Load()
 		if compiled == nil || r.Body == nil || r.Body == http.NoBody {
-			next.ServeHTTP(w, r)
+			forward()
 			return
 		}
 		ct := r.Header.Get("Content-Type")
 		if ct != "" && !strings.HasPrefix(ct, "application/json") {
-			next.ServeHTTP(w, r)
+			forward()
 			return
 		}
 		prefix, err := io.ReadAll(io.LimitReader(r.Body, i.maxInspect+1))
 		if err != nil {
-			next.ServeHTTP(w, r)
+			forward()
 			return
 		}
 		if int64(len(prefix)) > i.maxInspect {
 			r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(prefix), r.Body))
-			i.record(r, audit.Event{Decision: "allow", Action: "skipped_large_body"}, start)
-			next.ServeHTTP(w, r)
+			forward()
+			i.record(r, audit.Event{Decision: "allow", Action: "skipped_large_body", AppID: appID}, start, sw.status)
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(prefix))
+		rec.SetModel(requestModel(prefix))
 
 		extractor, ok := i.registry.For(r.Host, r.URL.Path)
 		if !ok {
-			next.ServeHTTP(w, r)
+			forward()
 			return
 		}
+		inspectStart := time.Now()
 		fields, err := extractor.ExtractRequest(prefix)
 		if err != nil {
-			i.record(r, audit.Event{Decision: "allow", Action: "parse_failed"}, start)
-			next.ServeHTTP(w, r)
+			rec.AddSpan("inspect", time.Since(inspectStart), "parse_failed")
+			forward()
+			i.record(r, audit.Event{Decision: "allow", Action: "parse_failed", AppID: appID}, start, sw.status)
 			return
 		}
 		d := compiled.Evaluate(fields, i.mode)
-		ev := audit.Event{Decision: d.Action, Action: d.Action, Protocol: extractor.Name()}
+		rec.AddSpan("inspect", time.Since(inspectStart), "ok")
+		ev := audit.Event{Decision: d.Action, Action: d.Action, Protocol: extractor.Name(), AppID: appID, Model: rec.Model()}
 		if i.events != nil && len(d.Findings) > 0 {
 			cats := map[string]bool{}
 			for _, f := range d.Findings {
@@ -115,7 +124,7 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 			for c := range cats {
 				list = append(list, c)
 			}
-			i.events.Write(events.Event{TraceID: reqID, AppID: appID, Direction: "request", Categories: list, Decision: d.Action})
+			i.events.Write(events.Event{TraceID: reqID, AppID: appID, Model: rec.Model(), Direction: "request", Categories: list, Decision: d.Action})
 		}
 		for _, f := range d.Findings {
 			ev.Findings = append(ev.Findings, audit.FindingSummary{
@@ -123,29 +132,68 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 			})
 		}
 		if d.Action == "block" {
-			status = "blocked"
-			i.record(r, ev, start)
-			writeError(w, http.StatusForbidden, "blocked_by_policy")
+			blocked = true
+			writeError(sw, http.StatusForbidden, "blocked_by_policy")
+			i.record(r, ev, start, http.StatusForbidden)
 			return
 		}
 		if d.Action == "redact" && len(d.Redactions) > 0 {
 			out, err := protocol.ApplyFieldReplacements(prefix, d.Redactions)
 			if err != nil {
 				i.log.Error("gateway redaction failed", "error", err)
-				i.record(r, audit.Event{Decision: "allow", Action: "redact_failed"}, start)
-				next.ServeHTTP(w, r)
+				forward()
+				i.record(r, audit.Event{Decision: "allow", Action: "redact_failed", AppID: appID, Model: rec.Model()}, start, sw.status)
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(out))
 			r.ContentLength = int64(len(out))
 			r.Header.Set("Content-Length", strconv.Itoa(len(out)))
 		}
-		i.record(r, ev, start)
-		next.ServeHTTP(w, r)
+		forward()
+		i.record(r, ev, start, sw.status)
 	})
 }
 
-func (i *Inspector) record(r *http.Request, ev audit.Event, start time.Time) {
+// statusWriter captures the response status without hiding Flusher or
+// ResponseController support from the proxy.
+type statusWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	if !s.wroteHeader {
+		s.status = code
+		s.wroteHeader = true
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusWriter) Write(b []byte) (int, error) {
+	if !s.wroteHeader {
+		s.WriteHeader(http.StatusOK)
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+func (s *statusWriter) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+func requestModel(body []byte) string {
+	var v struct {
+		Model string `json:"model"`
+	}
+	_ = json.Unmarshal(body, &v)
+	return v.Model
+}
+
+func (i *Inspector) record(r *http.Request, ev audit.Event, start time.Time, status int) {
 	ev.EventID = r.Header.Get("X-Request-Id")
 	if ev.EventID == "" {
 		ev.EventID = time.Now().UTC().Format("20060102T150405.000000000")
@@ -153,6 +201,7 @@ func (i *Inspector) record(r *http.Request, ev audit.Event, start time.Time) {
 	ev.RequestID = ev.EventID
 	ev.OccurredAt = time.Now()
 	ev.LatencyMS = time.Since(start).Milliseconds()
+	ev.HTTPStatus = status
 	if i.sink != nil {
 		if !i.sink.Emit(ev) && i.metrics != nil {
 			i.metrics.IncAuditDropped()

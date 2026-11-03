@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 
@@ -14,27 +15,69 @@ import (
 type Options struct {
 	// SSEWrap wraps a text/event-stream body for the matched route. Return
 	// nil to pass through.
-	SSEWrap func(route routing.Route, r io.Reader) io.ReadCloser
+	SSEWrap func(ctx context.Context, route routing.Route, r io.Reader) io.ReadCloser
 	// Strict buffers and rewrites the whole response for strict routes.
 	Strict    func([]byte) ([]byte, error)
 	StrictMax int64
 }
 
 // OpenAISSERewriter redacts delta.content while preserving every other field.
-func OpenAISSERewriter(r io.Reader, c *inspect.Compiled, maxEvent int) io.ReadCloser {
-	if c == nil {
-		return io.NopCloser(r)
+func OpenAISSERewriter(r io.Reader, c *inspect.Compiled, maxEvent int, observe ...func([]byte)) io.ReadCloser {
+	var obs func([]byte)
+	if len(observe) > 0 {
+		obs = observe[0]
 	}
-	return &sseRewriter{fr: stream.NewFramer(r, maxEvent), det: stream.NewStreamDetector(c), c: c}
+	if c == nil {
+		if obs == nil {
+			return io.NopCloser(r)
+		}
+		return &observeReader{fr: stream.NewFramer(r, maxEvent), observe: obs}
+	}
+	return &sseRewriter{fr: stream.NewFramer(r, maxEvent), det: stream.NewStreamDetector(c), c: c, observe: obs}
 }
 
 type sseRewriter struct {
-	fr   *stream.Framer
-	det  *stream.Detector
-	c    *inspect.Compiled
-	buf  bytes.Buffer
-	done bool
+	fr      *stream.Framer
+	det     *stream.Detector
+	c       *inspect.Compiled
+	observe func([]byte)
+	buf     bytes.Buffer
+	done    bool
 }
+
+// observeReader forwards SSE bytes untouched while reporting each event, for
+// routes with no active redaction rules.
+type observeReader struct {
+	fr      *stream.Framer
+	observe func([]byte)
+	buf     bytes.Buffer
+	done    bool
+}
+
+func (o *observeReader) Read(p []byte) (int, error) {
+	for o.buf.Len() == 0 {
+		ev, err := o.fr.Next()
+		if err != nil {
+			if err == io.EOF {
+				return 0, io.EOF
+			}
+			return 0, err
+		}
+		if string(bytes.TrimSpace(ev.Data)) != "[DONE]" {
+			o.observe(ev.Data)
+		}
+		if len(ev.Raw) > 0 {
+			o.buf.Write(ev.Raw)
+		} else {
+			o.buf.WriteString("data: ")
+			o.buf.Write(ev.Data)
+			o.buf.WriteString("\n\n")
+		}
+	}
+	return o.buf.Read(p)
+}
+
+func (o *observeReader) Close() error { return nil }
 
 func (s *sseRewriter) Read(p []byte) (int, error) {
 	for s.buf.Len() == 0 {
@@ -58,6 +101,9 @@ func (s *sseRewriter) Read(p []byte) (int, error) {
 func (s *sseRewriter) Close() error { return nil }
 
 func (s *sseRewriter) handle(ev stream.Event) {
+	if s.observe != nil && string(bytes.TrimSpace(ev.Data)) != "[DONE]" {
+		s.observe(ev.Data)
+	}
 	if string(bytes.TrimSpace(ev.Data)) == "[DONE]" {
 		s.buf.WriteString("data: [DONE]\n\n")
 		return

@@ -1,0 +1,162 @@
+package trace
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"time"
+)
+
+// Recorder accumulates per-request telemetry (model, token usage, TTFT and
+// stage spans) while the response streams. The pipeline stores it in the
+// request context; the proxy and SSE rewriters feed it without buffering the
+// response.
+type Recorder struct {
+	mu          sync.Mutex
+	start       time.Time
+	model       string
+	inTokens    int
+	outTokens   int
+	ttftMS      int
+	firstOutput bool
+	spans       []Span
+}
+
+type recorderKey struct{}
+
+func NewRecorder(start time.Time) *Recorder { return &Recorder{start: start} }
+
+func WithRecorder(ctx context.Context, r *Recorder) context.Context {
+	return context.WithValue(ctx, recorderKey{}, r)
+}
+
+func RecorderFromContext(ctx context.Context) (*Recorder, bool) {
+	r, ok := ctx.Value(recorderKey{}).(*Recorder)
+	return r, ok
+}
+
+func (r *Recorder) SetModel(model string) {
+	if model == "" {
+		return
+	}
+	r.mu.Lock()
+	r.model = model
+	r.mu.Unlock()
+}
+
+func (r *Recorder) Model() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.model
+}
+
+// MarkOutput records the first model output token for TTFT.
+func (r *Recorder) MarkOutput() {
+	r.mu.Lock()
+	if !r.firstOutput {
+		r.firstOutput = true
+		r.ttftMS = int(time.Since(r.start).Milliseconds())
+	}
+	r.mu.Unlock()
+}
+
+// SetUsage updates token counts; zero values are ignored so partial reports
+// (Anthropic sends input and output in different events) merge.
+func (r *Recorder) SetUsage(in, out int) {
+	r.mu.Lock()
+	if in > 0 {
+		r.inTokens = in
+	}
+	if out > 0 {
+		r.outTokens = out
+	}
+	r.mu.Unlock()
+}
+
+func (r *Recorder) AddSpan(name string, duration time.Duration, status string) {
+	r.mu.Lock()
+	r.spans = append(r.spans, Span{
+		Name:       name,
+		StartMS:    int(time.Since(r.start).Milliseconds() - duration.Milliseconds()),
+		DurationMS: int(duration.Milliseconds()),
+		Status:     status,
+	})
+	r.mu.Unlock()
+}
+
+// Trace assembles the stored record. end is when the request finished.
+func (r *Recorder) Trace(id, appID, status string, end time.Time) Trace {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return Trace{
+		ID:           id,
+		AppID:        appID,
+		Model:        r.model,
+		Status:       status,
+		StartedAt:    r.start,
+		LatencyMS:    int(end.Sub(r.start).Milliseconds()),
+		TTFTMS:       r.ttftMS,
+		InputTokens:  r.inTokens,
+		OutputTokens: r.outTokens,
+		Spans:        append([]Span(nil), r.spans...),
+	}
+}
+
+// ObserveOpenAIEvent consumes one OpenAI SSE data payload without retaining it.
+func (r *Recorder) ObserveOpenAIEvent(data []byte) {
+	var ev struct {
+		Model   string `json:"model"`
+		Choices []struct {
+			Delta struct {
+				Content string `json:"content"`
+			} `json:"delta"`
+		} `json:"choices"`
+		Usage struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
+	}
+	if json.Unmarshal(data, &ev) != nil {
+		return
+	}
+	r.SetModel(ev.Model)
+	if len(ev.Choices) > 0 && ev.Choices[0].Delta.Content != "" {
+		r.MarkOutput()
+	}
+	if ev.Usage.PromptTokens > 0 || ev.Usage.CompletionTokens > 0 {
+		r.SetUsage(ev.Usage.PromptTokens, ev.Usage.CompletionTokens)
+	}
+}
+
+// ObserveAnthropicEvent consumes one Anthropic SSE data payload.
+func (r *Recorder) ObserveAnthropicEvent(data []byte) {
+	var ev struct {
+		Type    string `json:"type"`
+		Message struct {
+			Model string `json:"model"`
+			Usage struct {
+				InputTokens int `json:"input_tokens"`
+			} `json:"usage"`
+		} `json:"message"`
+		Delta struct {
+			Text string `json:"text"`
+		} `json:"delta"`
+		Usage struct {
+			OutputTokens int `json:"output_tokens"`
+		} `json:"usage"`
+	}
+	if json.Unmarshal(data, &ev) != nil {
+		return
+	}
+	switch ev.Type {
+	case "message_start":
+		r.SetModel(ev.Message.Model)
+		r.SetUsage(ev.Message.Usage.InputTokens, 0)
+	case "content_block_delta":
+		if ev.Delta.Text != "" {
+			r.MarkOutput()
+		}
+	case "message_delta":
+		r.SetUsage(0, ev.Usage.OutputTokens)
+	}
+}

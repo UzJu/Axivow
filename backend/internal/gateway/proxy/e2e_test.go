@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,7 +17,12 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/pipeline"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
+	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
+
+type traceSinkFunc func(trace.Trace)
+
+func (f traceSinkFunc) Write(t trace.Trace) { f(t) }
 
 func e2eCompiled(t *testing.T) *inspect.Compiled {
 	t.Helper()
@@ -44,9 +50,16 @@ func e2eChain(t *testing.T, route routing.Route, upstream *httptest.Server) (htt
 	insp := pipeline.New(nil, 1<<20, "block", nil, nil, slog.Default())
 	insp.SetCompiled(e2eCompiled(t))
 	opts := Options{
-		SSEWrap: func(r routing.Route, body io.Reader) io.ReadCloser {
+		SSEWrap: func(ctx context.Context, r routing.Route, body io.Reader) io.ReadCloser {
+			rec, _ := trace.RecorderFromContext(ctx)
 			if strings.EqualFold(r.Protocol, "anthropic") {
+				if rec != nil {
+					return AnthropicSSERewriter(body, insp.Compiled(), 1<<20, rec.ObserveAnthropicEvent)
+				}
 				return AnthropicSSERewriter(body, insp.Compiled(), 1<<20)
+			}
+			if rec != nil {
+				return OpenAISSERewriter(body, insp.Compiled(), 1<<20, rec.ObserveOpenAIEvent)
 			}
 			return OpenAISSERewriter(body, insp.Compiled(), 1<<20)
 		},
@@ -67,12 +80,14 @@ func TestE2EOpenAISDKStreamIsRedacted(t *testing.T) {
 		for _, part := range []string{"138", "0013", "8000"} {
 			fmt.Fprintf(w, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt\",\"choices\":[{\"index\":0,\"delta\":{\"content\":%q},\"finish_reason\":null}]}\n\n", part)
 		}
-		fmt.Fprint(w, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: {\"id\":\"c1\",\"model\":\"gpt\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":9}}\n\n")
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	defer upstream.Close()
 
-	h, _ := e2eChain(t, routing.Route{Hosts: []string{"api.gw"}, Paths: []string{"/v1/chat/completions"}, Provider: "p", Protocol: "openai"}, upstream)
+	h, insp := e2eChain(t, routing.Route{Hosts: []string{"api.gw"}, Paths: []string{"/v1/chat/completions"}, Provider: "p", Protocol: "openai"}, upstream)
+	var recorded trace.Trace
+	insp.SetTraceSink(traceSinkFunc(func(tr trace.Trace) { recorded = tr }))
 	req := httptest.NewRequest(http.MethodPost, "http://api.gw/v1/chat/completions",
 		strings.NewReader(`{"model":"gpt","stream":true,"messages":[{"role":"user","content":"call 13800138000"}]}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -92,6 +107,12 @@ func TestE2EOpenAISDKStreamIsRedacted(t *testing.T) {
 	if !strings.Contains(out, "[DONE]") || !strings.Contains(out, `"finish_reason":"stop"`) {
 		t.Fatalf("stream shape broken for SDK: %s", out)
 	}
+	if recorded.Model != "gpt" || recorded.InputTokens != 7 || recorded.OutputTokens != 9 {
+		t.Fatalf("trace metadata = %+v", recorded)
+	}
+	if len(recorded.Spans) == 0 {
+		t.Fatalf("trace spans missing: %+v", recorded)
+	}
 	for _, line := range strings.Split(out, "\n") {
 		if !strings.HasPrefix(line, "data: ") || line == "data: [DONE]" {
 			continue
@@ -108,12 +129,13 @@ func TestE2EAnthropicSDKStreamIsRedacted(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(200)
 		frames := []string{
-			`event: message_start` + "\n" + `data: {"type":"message_start","message":{"id":"msg_1","model":"claude"}}` + "\n\n",
+			`event: message_start` + "\n" + `data: {"type":"message_start","message":{"id":"msg_1","model":"claude","usage":{"input_tokens":11}}}` + "\n\n",
 			`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n",
 			`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"138"}}` + "\n\n",
 			`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"0013"}}` + "\n\n",
 			`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"8000"}}` + "\n\n",
 			`event: content_block_stop` + "\n" + `data: {"type":"content_block_stop","index":0}` + "\n\n",
+			`event: message_delta` + "\n" + `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}` + "\n\n",
 			`event: message_stop` + "\n" + `data: {"type":"message_stop"}` + "\n\n",
 		}
 		for _, f := range frames {
@@ -122,7 +144,9 @@ func TestE2EAnthropicSDKStreamIsRedacted(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	h, _ := e2eChain(t, routing.Route{Hosts: []string{"api.gw"}, Paths: []string{"/v1/messages"}, Provider: "a", Protocol: "anthropic"}, upstream)
+	h, insp := e2eChain(t, routing.Route{Hosts: []string{"api.gw"}, Paths: []string{"/v1/messages"}, Provider: "a", Protocol: "anthropic"}, upstream)
+	var recorded trace.Trace
+	insp.SetTraceSink(traceSinkFunc(func(tr trace.Trace) { recorded = tr }))
 	req := httptest.NewRequest(http.MethodPost, "http://api.gw/v1/messages",
 		strings.NewReader(`{"model":"claude","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -138,5 +162,8 @@ func TestE2EAnthropicSDKStreamIsRedacted(t *testing.T) {
 	}
 	if !strings.Contains(out, "event: message_stop") {
 		t.Fatalf("anthropic framing broken: %s", out)
+	}
+	if recorded.Model != "claude" || recorded.InputTokens != 11 || recorded.OutputTokens != 5 {
+		t.Fatalf("trace metadata = %+v", recorded)
 	}
 }

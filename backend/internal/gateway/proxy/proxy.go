@@ -18,6 +18,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/config"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
+	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
 
 type targetKey struct{}
@@ -82,7 +83,7 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 			}
 			route, _ := resp.Request.Context().Value(routeKey{}).(routing.Route)
 			if opts.SSEWrap != nil && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-				if body := opts.SSEWrap(route, resp.Body); body != nil {
+				if body := opts.SSEWrap(resp.Request.Context(), route, resp.Body); body != nil {
 					resp.Body = body
 				}
 			}
@@ -117,7 +118,11 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 		ctx := context.WithValue(r.Context(), routeKey{}, route)
 		ctx = context.WithValue(ctx, targetKey{}, target)
 		r = r.WithContext(ctx)
+		upstreamStart := time.Now()
 		rp.ServeHTTP(w, r)
+		if rec, ok := trace.RecorderFromContext(r.Context()); ok {
+			rec.AddSpan("upstream", time.Since(upstreamStart), "ok")
+		}
 	})
 }
 
