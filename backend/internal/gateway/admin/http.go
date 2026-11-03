@@ -1,0 +1,132 @@
+package admin
+
+import (
+	"crypto/ed25519"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
+)
+
+// Handler exposes the control-plane domain over HTTP. Authentication/RBAC is
+// expected to be enforced by the embedding Backend router.
+func (s *Store) Handler(priv ed25519.PrivateKey) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/gateway/keys", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			var req struct {
+				TenantID string   `json:"tenant_id"`
+				AppID    string   `json:"app_id"`
+				Models   []string `json:"models"`
+				TTLSec   int      `json:"ttl_seconds"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				writeJSON(w, 400, map[string]string{"error": "invalid_body"})
+				return
+			}
+			k, raw, err := s.CreateKey(req.TenantID, req.AppID, req.Models, time.Duration(req.TTLSec)*time.Second)
+			if err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			if s.pg != nil {
+				_ = s.pg.SaveKey(r.Context(), k)
+			}
+			writeJSON(w, 201, map[string]any{"key": k, "secret": raw})
+		case http.MethodGet:
+			if s.pg != nil {
+				keys, err := s.pg.ListKeys(r.Context())
+				if err != nil {
+					writeJSON(w, 500, map[string]string{"error": err.Error()})
+					return
+				}
+				writeJSON(w, 200, map[string]any{"items": keys})
+				return
+			}
+			s.mu.RLock()
+			out := make([]any, 0, len(s.keys))
+			for _, k := range s.keys {
+				out = append(out, k)
+			}
+			s.mu.RUnlock()
+			writeJSON(w, 200, map[string]any{"items": out})
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+	mux.HandleFunc("/api/v1/gateway/keys/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/disable") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/keys/"), "/disable")
+		if err := s.DisableKey(id); err != nil {
+			writeJSON(w, 404, map[string]string{"error": err.Error()})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/api/v1/gateway/policy/publish", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || len(priv) != ed25519.PrivateKeySize {
+			writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
+			return
+		}
+		rev, err := s.Publish(priv, 24*time.Hour)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if s.pg != nil {
+			_ = s.pg.SaveRevision(r.Context(), rev)
+		}
+		writeJSON(w, 201, map[string]any{"revision": rev.ID, "version": rev.Version, "signature": rev.Signature})
+	})
+	mux.HandleFunc("/api/v1/gateway/audit", func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if s.pg != nil {
+			items, err := s.pg.QueryAudit(r.Context(), r.URL.Query().Get("decision"), time.Time{}, time.Time{}, limit)
+			if err != nil {
+				writeJSON(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"items": items})
+			return
+		}
+		items := s.QueryAudit(r.URL.Query().Get("decision"), time.Time{}, time.Time{}, limit)
+		writeJSON(w, 200, map[string]any{"items": items})
+	})
+	mux.HandleFunc("/api/v1/gateway/traces", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"items": []any{}})
+	})
+	mux.HandleFunc("/api/v1/gateway/usage", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"requests": 0, "tokens": 0, "ttft_ms": 0, "blocked": 0})
+	})
+	mux.HandleFunc("/api/v1/gateway/audit/ingest", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var ev audit.Event
+		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "invalid_body"})
+			return
+		}
+		if s.pg != nil {
+			_ = s.pg.RecordAudit(r.Context(), ev)
+		} else {
+			s.RecordAudit(ev)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	})
+	return mux
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

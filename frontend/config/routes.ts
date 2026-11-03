@@ -195,10 +195,11 @@ export default [
     icon: 'cloud',
     routes: [
       { path: '/gateway', redirect: '/gateway/apps' },
-      { path: '/gateway/apps', name: '应用与接入', component: './planned' },
-      { path: '/gateway/routes', name: '模型与路由', component: './planned' },
-      { path: '/gateway/requests', name: '请求记录', component: './planned' },
-      { path: '/gateway/usage', name: '用量与健康', component: './planned' },
+      { path: '/gateway/apps', name: '应用与接入', access: 'canGateway', component: './gateway/apps' },
+      { path: '/gateway/routes', name: '模型与路由', access: 'canGateway', component: './gateway/routes' },
+      { path: '/gateway/requests', name: '请求记录', access: 'canGateway', component: './gateway/requests' },
+      { path: '/gateway/observability', name: '可观测', access: 'canGateway', component: './gateway/observability' },
+      { path: '/gateway/usage', name: '用量与健康', access: 'canGateway', component: './gateway/usage' },
     ],
   },
   // 旧路径保留重定向，避免已有链接失效。

@@ -1,0 +1,20 @@
+services:
+  gateway:
+    profiles: ["gateway"]
+    image: axivow/backend:1.0.0
+    command: ["/usr/local/bin/axivow-gateway", "--config", "/etc/axivow/gateway.yaml"]
+    ports:
+      - "8443:8443"
+    volumes:
+      - ./configs:/etc/axivow:ro
+      - ./secrets:/etc/axivow/secrets:ro
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/axivow-gateway", "--config", "/etc/axivow/gateway.yaml", "--healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
