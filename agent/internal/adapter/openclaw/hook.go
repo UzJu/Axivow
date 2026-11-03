@@ -50,11 +50,10 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 		SessionID:       normalized.NativeSessionID,
 		StateDir:        stateDir,
 		RulesUnverified: true,
-		VerifiedBlockRules: map[string]bool{
-			// 2026-11-03 macOS VM 已验证：before_tool_call 上该规则可实际拒绝。
-			rulepack.RuleDownloadExec: true,
-		},
-		Now: time.Now(),
+		// before_tool_call 与 before_agent_run 已完成 OpenClaw 实机阻断验证；
+		// 对应同步点上的所有已实现规则共用同一决策与输出契约。
+		VerifiedBlockRules: rulepack.RuleIDsAtControlPoints("PreToolUse", "UserPromptSubmit"),
+		Now:                time.Now(),
 	})
 	decision := rules.Decision
 

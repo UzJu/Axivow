@@ -124,23 +124,23 @@ func TestHandleHookVerifiedBuiltinCommandRuleBlocks(t *testing.T) {
 	}
 }
 
-// TestHandleHookUnverifiedBuiltinRuleStaysObserve 断言未列入逐规则白名单的
-// rule 即使设为 block，也只记录 would_block。
-func TestHandleHookUnverifiedBuiltinRuleStaysObserve(t *testing.T) {
+// TestHandleHookBuiltinPrivilegeRuleBlocks 断言 OpenClaw 已验证同步点上，
+// 另一条内置规则也可以实际输出品牌化 block。
+func TestHandleHookBuiltinPrivilegeRuleBlocks(t *testing.T) {
 	payload := bridgePayload(t, "before_tool_call", map[string]any{
 		"toolName":   "exec",
 		"params":     map[string]any{"command": "chmod 777 /tmp/axivow-no-file"},
-		"toolCallId": "call-unverified",
+		"toolCallId": "call-privilege",
 	}, baseCtx())
 	out, spool := runHook(t, payload, builtinBlockPolicy(rulepack.RulePrivilege))
-	if out != "" {
-		t.Fatalf("未验证规则不得输出 block，实际 %q", out)
+	if !strings.Contains(string(out), "block") || !strings.Contains(string(out), "Axivow Security blocked") {
+		t.Fatalf("已验证规则应输出品牌化 block，实际 %q", out)
 	}
 	dec, ok := findNamedEvent(readEvents(t, spool), policyDecisionEventName)
 	if !ok {
 		t.Fatal("spool 缺少策略决定")
 	}
-	if dec.Fields["action"] != "would_block" || dec.Fields["execution_status"] != "not_applied" {
+	if dec.Fields["action"] != "denied" || dec.Fields["execution_status"] != "emitted_block" {
 		t.Fatalf("决策标签 = %v", dec.Fields)
 	}
 }

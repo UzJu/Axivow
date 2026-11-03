@@ -341,3 +341,26 @@ func severityRank(severity string) int {
 		return 0
 	}
 }
+
+// RuleIDsAtControlPoints 返回所有已实现且声明的控制点与给定同步点相交的
+// 规则 ID。产品 adapter 只有在对应同步点完成阻断契约验证后才可用它构造
+// 逐规则可阻断集合；未实现规则永远不会出现在结果中。
+func RuleIDsAtControlPoints(controlPoints ...string) map[string]bool {
+	wanted := make(map[string]bool, len(controlPoints))
+	for _, point := range controlPoints {
+		wanted[point] = true
+	}
+	out := make(map[string]bool)
+	for _, rule := range catalogRules {
+		if !rule.Implemented {
+			continue
+		}
+		for _, point := range rule.ControlPoints {
+			if wanted[point] {
+				out[rule.ID] = true
+				break
+			}
+		}
+	}
+	return out
+}
