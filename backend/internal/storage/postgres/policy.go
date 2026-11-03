@@ -247,7 +247,9 @@ func publishedRevisionLabel(rev publishedRevision) string {
 // PublishedPolicyBundle 分别读取 runtime 与 sensitive_data 分类最新已发布
 // revision，组合成 Agent 下发的 RuntimePolicyBundle。某分类未发布时使用该
 // section 的默认值；bundle version 中未发布分类记为 none，任一分类发布新
-// revision 都会改变 version。
+// revision 都会改变 version。组织开启同步或异步研判任一能力时都附加
+// judgment section：只有异步开启时 sync.enabled=false，但风险阈值等设置仍
+// 随 bundle 下发，供端点按异步研判结果执行本地拦截。
 func (s *Store) PublishedPolicyBundle(ctx context.Context, orgID string) (string, string, bool, error) {
 	runtimeRev, err := s.latestPublishedRevision(ctx, orgID, policy.CategoryRuntime)
 	if err != nil {
@@ -261,14 +263,17 @@ func (s *Store) PublishedPolicyBundle(ctx context.Context, orgID string) (string
 	if err != nil {
 		return "", "", false, err
 	}
-	if !runtimeRev.OK && !sensitiveRev.OK && !settings.Enabled {
+	judgmentConfigured := settings.Enabled || settings.AsyncEnabled
+	if !runtimeRev.OK && !sensitiveRev.OK && !judgmentConfigured {
 		return "", "", false, nil
 	}
 	var judgmentSection *dlp.JudgmentSection
 	settingsTag := "off"
-	if settings.Enabled {
+	if judgmentConfigured {
+		// sync.enabled 只跟随同步研判开关；异步开启不改变同步模型语义，
+		// 但阈值与事件等设置仍需下发。
 		judgmentSection = &dlp.JudgmentSection{Sync: dlp.JudgmentSyncSection{
-			Enabled: true, Events: settings.Events, TimeoutMS: settings.TimeoutMS,
+			Enabled: settings.Enabled, Events: settings.Events, TimeoutMS: settings.TimeoutMS,
 			MinConfidence: settings.MinConfidence, FailureMode: settings.FailureMode,
 			RiskBlockThreshold: settings.RiskBlockThreshold, CanaryPercent: settings.CanaryPercent,
 			Shadow: settings.Shadow,

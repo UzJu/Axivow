@@ -3,11 +3,13 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/backend/internal/dlp"
 	"github.com/UzJu/Axivow/backend/internal/policy"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
 
 const samplePolicyYAML = `apiVersion: axivow/v1
@@ -214,5 +216,48 @@ func TestPublishedPolicyBundle(t *testing.T) {
 	// 旧单策略读取保留，用于兼容。
 	if _, _, ok, err := store.PublishedPolicy(ctx, orgID); err != nil || !ok {
 		t.Fatalf("PublishedPolicy 兼容读取 = ok %v, err %v", ok, err)
+	}
+}
+
+// TestPublishedPolicyBundleOnlyAsyncIncludesJudgment 验证只开启异步研判时仍会
+// 下发 judgment section：sync.enabled 保持 false（不改变同步模型语义），但
+// 组织设置的风险阈值随 bundle 下发，供端点按异步结果本地拦截。
+func TestPublishedPolicyBundleOnlyAsyncIncludesJudgment(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+
+	settings := judgment.DefaultSettings()
+	settings.Enabled = false
+	settings.AsyncEnabled = true
+	settings.RiskBlockThreshold = 70
+	if _, err := store.SaveJudgmentSettings(ctx, orgID, settings); err != nil {
+		t.Fatalf("SaveJudgmentSettings: %v", err)
+	}
+
+	// 两个策略分类都未发布，但异步研判已配置：仍要生成 bundle。
+	yamlText, version, ok, err := store.PublishedPolicyBundle(ctx, orgID)
+	if err != nil || !ok {
+		t.Fatalf("仅异步研判时 bundle = ok %v, err %v，期望 ok=true", ok, err)
+	}
+	if !strings.Contains(version, "-on-") {
+		t.Fatalf("version = %q，期望包含研判设置标记", version)
+	}
+	bundle, err := dlp.ParsePolicyBundle(yamlText)
+	if err != nil {
+		t.Fatalf("ParsePolicyBundle: %v", err)
+	}
+	if bundle.Runtime.Judgment == nil {
+		t.Fatal("仅开启异步研判时 bundle 必须包含 judgment section")
+	}
+	if bundle.Runtime.Judgment.Sync.Enabled {
+		t.Fatal("同步研判关闭时 sync.enabled 必须为 false")
+	}
+	if bundle.Runtime.Judgment.Sync.RiskBlockThreshold != 70 {
+		t.Fatalf("risk_block_threshold = %v，期望 70", bundle.Runtime.Judgment.Sync.RiskBlockThreshold)
+	}
+	if bundle.Runtime.Mode != dlp.ModeObserve || bundle.Sensitive.Mode != dlp.ModeObserve {
+		t.Fatalf("未发布分类应使用默认 observe section: %+v / %+v", bundle.Runtime, bundle.Sensitive)
 	}
 }

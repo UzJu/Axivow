@@ -8,12 +8,223 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/judgebridge"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
+
+// writeHelperSessionRiskCache writes the daemon-owned cache next to a policy
+// cache path and returns that policy path. A non-positive age marks a stale
+// file; a nil sessions map writes a malformed cache.
+func writeHelperSessionRiskCache(t *testing.T, dir string, age time.Duration, sessions map[string]int) string {
+	t.Helper()
+	if sessions == nil {
+		if err := os.WriteFile(filepath.Join(dir, "session-risk.json"), []byte(`{"sessions":`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(dir, "policy-cache.json")
+	}
+	entries := map[string]any{}
+	for id, score := range sessions {
+		entries[id] = map[string]any{"risk_score": score, "verdict": "malicious"}
+	}
+	data, err := json.Marshal(map[string]any{
+		"updated_at": time.Now().Add(-age).UTC().Format(time.RFC3339),
+		"sessions":   entries,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session-risk.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "policy-cache.json")
+}
+
+func riskBlockPolicy(threshold float64, shadow bool) runtime.PolicyBundle {
+	return runtime.PolicyBundle{
+		Version: "p-risk",
+		Runtime: runtime.Policy{
+			Mode: runtime.ModeBlock,
+			Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{
+				Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 1000,
+				RiskBlockThreshold: threshold, Shadow: shadow,
+			}},
+		},
+	}
+}
+
+// 后端会话风险缓存命中时，必须在调用同步模型之前返回品牌化 deny。
+func TestJudgeSyncSessionRiskCacheBlocksBeforeModel(t *testing.T) {
+	var calls atomic.Int32
+	srv, err := judgebridge.Start(judgebridge.Options{
+		Handler: func(context.Context, judgebridge.Request) (judgebridge.Response, error) {
+			calls.Add(1)
+			return judgebridge.Response{Verdict: "benign", Confidence: 0.9}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	home := t.TempDir()
+	if err := judgebridge.SaveState(judgebridge.StatePath(home), judgebridge.State{URL: srv.URL(), Capability: srv.Capability()}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	policyPath := writeHelperSessionRiskCache(t, dir, 0, map[string]int{"s-risk": 90})
+	out := sessionRiskBlock(Options{Home: home, PolicyPath: policyPath, SpoolPath: filepath.Join(dir, "events.jsonl")},
+		"claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`),
+		riskBlockPolicy(70, false), "i")
+	if !strings.Contains(string(out), "Axivow Security blocked") ||
+		!strings.Contains(string(out), "session risk score exceeds threshold") {
+		t.Fatalf("expected branded session-risk deny, got %q", string(out))
+	}
+	if calls.Load() != 0 {
+		t.Fatal("命中会话风险缓存后不得调用同步模型")
+	}
+}
+
+// 低于阈值时不拦截，同步研判仍按原流程执行。
+func TestJudgeSyncSessionRiskCacheBelowThresholdStillJudges(t *testing.T) {
+	called := make(chan struct{}, 1)
+	srv, err := judgebridge.Start(judgebridge.Options{
+		Handler: func(context.Context, judgebridge.Request) (judgebridge.Response, error) {
+			called <- struct{}{}
+			return judgebridge.Response{Verdict: "benign", Confidence: 0.9}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	home := t.TempDir()
+	if err := judgebridge.SaveState(judgebridge.StatePath(home), judgebridge.State{URL: srv.URL(), Capability: srv.Capability()}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	policyPath := writeHelperSessionRiskCache(t, dir, 0, map[string]int{"s-risk": 40})
+	if out := sessionRiskBlock(Options{Home: home, PolicyPath: policyPath, SpoolPath: filepath.Join(dir, "events.jsonl")},
+		"claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`),
+		riskBlockPolicy(70, false), "i"); out != nil {
+		t.Fatalf("低于阈值不得拦截: %q", string(out))
+	}
+	_ = judgeSync(context.Background(), Options{Home: home, PolicyPath: policyPath, SpoolPath: filepath.Join(dir, "events.jsonl")},
+		"claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`),
+		riskBlockPolicy(70, false), "i", judgeHistory{})
+	select {
+	case <-called:
+	default:
+		t.Fatal("低于阈值时同步研判仍应执行")
+	}
+}
+
+// 缓存缺失/损坏/过期时不得拦截，但必须记录 session_risk_unavailable 覆盖缺口。
+func TestJudgeSyncSessionRiskCacheUnavailableRecordsGap(t *testing.T) {
+	cases := map[string]func(t *testing.T, dir string) string{
+		"missing": func(t *testing.T, dir string) string {
+			return filepath.Join(dir, "policy-cache.json")
+		},
+		"corrupt": func(t *testing.T, dir string) string {
+			return writeHelperSessionRiskCache(t, dir, 0, nil)
+		},
+		"stale": func(t *testing.T, dir string) string {
+			return writeHelperSessionRiskCache(t, dir, time.Hour, map[string]int{"s-risk": 90})
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			policyPath := setup(t, dir)
+			spool := filepath.Join(dir, "events.jsonl")
+			out := sessionRiskBlock(Options{Home: t.TempDir(), PolicyPath: policyPath, SpoolPath: spool},
+				"claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`),
+				riskBlockPolicy(70, false), "i")
+			if out != nil {
+				t.Fatalf("缓存不可用时不得拦截: %q", string(out))
+			}
+			data, err := os.ReadFile(spool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), "AxivowCoverageGap") || !strings.Contains(string(data), sessionRiskGapReason) {
+				t.Fatalf("应记录会话风险覆盖缺口，spool = %s", data)
+			}
+		})
+	}
+}
+
+// 缓存有效但当前会话没有条目属于“未发现风险”，不是覆盖缺口。
+func TestJudgeSyncSessionRiskCacheAbsentSessionDoesNotGap(t *testing.T) {
+	dir := t.TempDir()
+	policyPath := writeHelperSessionRiskCache(t, dir, 0, map[string]int{"s-other": 90})
+	spool := filepath.Join(dir, "events.jsonl")
+	out := sessionRiskBlock(Options{Home: t.TempDir(), PolicyPath: policyPath, SpoolPath: spool},
+		"claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash"}`),
+		riskBlockPolicy(70, false), "i")
+	if out != nil {
+		t.Fatalf("其他会话的风险不得影响当前会话: %q", string(out))
+	}
+	if _, err := os.Stat(spool); err == nil {
+		data, _ := os.ReadFile(spool)
+		if strings.Contains(string(data), sessionRiskGapReason) {
+			t.Fatalf("有效缓存缺少当前会话不应记录缺口: %s", data)
+		}
+	}
+}
+
+// threshold<=0 时不启用风险拦截，也不记录缺口。
+func TestJudgeSyncSessionRiskCacheDisabledByThreshold(t *testing.T) {
+	dir := t.TempDir()
+	policyPath := writeHelperSessionRiskCache(t, dir, 0, map[string]int{"s-risk": 100})
+	spool := filepath.Join(dir, "events.jsonl")
+	out := sessionRiskBlock(Options{Home: t.TempDir(), PolicyPath: policyPath, SpoolPath: spool},
+		"claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`),
+		riskBlockPolicy(0, false), "i")
+	if out != nil {
+		t.Fatalf("threshold<=0 不得拦截: %q", string(out))
+	}
+	if data, err := os.ReadFile(spool); err == nil && strings.Contains(string(data), sessionRiskGapReason) {
+		t.Fatalf("未启用风险拦截时不应记录缺口: %s", data)
+	}
+}
+
+// 规则实际 deny 时，即使会话风险缓存命中，规则输出仍是最终结果。
+func TestHandleHookRuleDenyBeatsSessionRiskCache(t *testing.T) {
+	dir := t.TempDir()
+	policyPath := filepath.Join(dir, "policy.json")
+	policyJSON := `{"version":"p-1","runtime":{"mode":"block","judgment":{"sync":{"enabled":true,"events":["PreToolUse"],"timeout_ms":1000,"risk_block_threshold":70}}},"sensitive":{"mode":"observe"}}`
+	if err := os.WriteFile(policyPath, []byte(policyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeHelperSessionRiskCache(t, dir, 0, map[string]int{"s1": 99})
+
+	ruleDeny := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"rule says no"}}`
+	srv, err := Start(Options{
+		Addr:       "127.0.0.1:0",
+		Capability: "cap-1",
+		PolicyPath: policyPath,
+		SpoolPath:  filepath.Join(dir, "events.jsonl"),
+		Home:       t.TempDir(),
+		Adapter:    stubAdapter{id: "claude-code", decision: ruleDeny},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`)
+	status, body := postHookPath(t, srv, "/v1/hook/claude-code", payload)
+	if status != 200 {
+		t.Fatalf("status = %d，body = %s", status, body)
+	}
+	if body != ruleDeny {
+		t.Fatalf("规则 deny 必须保持为最终输出，got %s", body)
+	}
+}
 
 func TestJudgeSyncWritesBrandedDeny(t *testing.T) {
 	srv, err := judgebridge.Start(judgebridge.Options{
@@ -451,5 +662,18 @@ func TestHandleHookRunsJudgeEvenWhenRuleDenies(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("规则 deny 时未调用同步研判")
+	}
+}
+
+func TestSessionRiskBlocksWithoutSyncModel(t *testing.T) {
+	dir := t.TempDir()
+	policyPath := writeHelperSessionRiskCache(t, dir, 0, map[string]int{"s-risk": 90})
+	policy := riskBlockPolicy(70, false)
+	policy.Runtime.Judgment.Sync.Enabled = false
+	out := sessionRiskBlock(Options{PolicyPath: policyPath, SpoolPath: filepath.Join(dir, "events.jsonl")},
+		"claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`),
+		policy, "i")
+	if !strings.Contains(string(out), "Axivow Security blocked") {
+		t.Fatalf("同步模型关闭时异步风险仍应阻断，got %q", out)
 	}
 }

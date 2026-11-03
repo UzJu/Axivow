@@ -179,6 +179,9 @@ func (a *App) Run(ctx context.Context) error {
 	a.stop = cancel
 	ctx = runCtx
 	a.logFullDiskAccess()
+	// The helper cannot reach the Backend itself: the daemon keeps the token and
+	// publishes session risk to the shared cache the helper reads per hook.
+	a.startSessionRiskPoller(ctx)
 
 	conn, err := a.dial(identity.AgentToken)
 	if err != nil {
