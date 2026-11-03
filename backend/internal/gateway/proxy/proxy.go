@@ -25,6 +25,8 @@ type targetKey struct{}
 type routeKey struct{}
 type credentialKey struct{}
 
+var errBlockedResponse = errors.New("response blocked by policy")
+
 type injectedCredential struct {
 	header string
 	value  string
@@ -87,6 +89,34 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 				resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
 				return nil
 			}
+			if opts.InspectJSON != nil && strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") &&
+				resp.Header.Get("Content-Encoding") == "" {
+				max := opts.StrictMax
+				if max <= 0 {
+					max = 8 << 20
+				}
+				raw, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+				if err != nil {
+					return err
+				}
+				if int64(len(raw)) > max {
+					resp.Body = struct {
+						io.Reader
+						io.Closer
+					}{io.MultiReader(bytes.NewReader(raw), resp.Body), resp.Body}
+					return nil
+				}
+				out, blocked, err := opts.InspectJSON(raw)
+				if err != nil {
+					return err
+				}
+				if blocked {
+					return errBlockedResponse
+				}
+				resp.Body = io.NopCloser(bytes.NewReader(out))
+				resp.ContentLength = int64(len(out))
+				resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
+			}
 			route, _ := resp.Request.Context().Value(routeKey{}).(routing.Route)
 			if opts.SSEWrap != nil && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") &&
 				resp.Header.Get("Content-Encoding") == "" {
@@ -116,6 +146,10 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 			}
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if errors.Is(err, errBlockedResponse) {
+				writeError(w, http.StatusForbidden, "blocked_by_policy")
+				return
+			}
 			status := http.StatusBadGateway
 			if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) {
 				status = http.StatusGatewayTimeout
