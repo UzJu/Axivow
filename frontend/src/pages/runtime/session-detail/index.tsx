@@ -2,6 +2,7 @@ import { useModel, useParams } from '@umijs/max';
 import { Alert, Flex } from 'antd';
 import SessionObservability from '@/components/SessionTrace/SessionObservability';
 import SessionAiRisk from './ai-risk';
+import SessionMemoryCard from './memory';
 
 export default function SessionTracePage() {
   const { id } = useParams<{ id: string }>();
@@ -16,6 +17,7 @@ export default function SessionTracePage() {
     <Flex vertical gap="middle">
       <SessionObservability sessionId={id} showTerminalLink />
       <SessionAiRisk sessionId={id} canRead={canReadJudgment} />
+      <SessionMemoryCard sessionId={id} canRead={canReadJudgment} />
     </Flex>
   );
 }

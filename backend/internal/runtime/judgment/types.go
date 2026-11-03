@@ -7,6 +7,7 @@ package judgment
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -71,38 +72,41 @@ type Evidence struct {
 
 // Judgment is one immutable adjudication result.
 type Judgment struct {
-	ID                string      `json:"judgment_id"`
-	OrganizationID    string      `json:"-"`
-	AlertID           string      `json:"alert_id,omitempty"`
-	EventID           string      `json:"event_id"`
-	SessionID         string      `json:"session_id,omitempty"`
-	EndpointID        string      `json:"endpoint_id,omitempty"`
-	RuleID            string      `json:"rule_id,omitempty"`
-	ControlPoint      string      `json:"control_point,omitempty"`
-	Status            Status      `json:"status"`
-	Verdict           Verdict     `json:"verdict,omitempty"`
-	RiskScore         int         `json:"risk_score"`
-	Confidence        float64     `json:"confidence"`
-	Categories        []string    `json:"categories"`
-	Evidence          []Evidence  `json:"evidence"`
-	Rationale         string      `json:"rationale,omitempty"`
-	RecommendedAction string      `json:"recommended_action,omitempty"`
-	ModelProfile      string      `json:"model_profile,omitempty"`
-	ModelName         string      `json:"model_name,omitempty"`
-	ModelRevision     string      `json:"model_revision,omitempty"`
-	PromptVersion     string      `json:"prompt_version,omitempty"`
-	ContextVersion    string      `json:"context_version,omitempty"`
-	PolicyVersion     string      `json:"policy_version,omitempty"`
-	ContextHash       string      `json:"context_hash,omitempty"`
-	TriggerKind       TriggerKind `json:"trigger_kind"`
-	Shadow            bool        `json:"shadow"`
-	CacheHit          bool        `json:"cache_hit"`
-	InputTokens       int         `json:"input_tokens"`
-	OutputTokens      int         `json:"output_tokens"`
-	LatencyMS         int64       `json:"latency_ms"`
-	ErrorCode         string      `json:"error_code,omitempty"`
-	CreatedAt         time.Time   `json:"created_at"`
-	UpdatedAt         time.Time   `json:"updated_at"`
+	ID                string     `json:"judgment_id"`
+	OrganizationID    string     `json:"-"`
+	AlertID           string     `json:"alert_id,omitempty"`
+	EventID           string     `json:"event_id"`
+	SessionID         string     `json:"session_id,omitempty"`
+	EndpointID        string     `json:"endpoint_id,omitempty"`
+	RuleID            string     `json:"rule_id,omitempty"`
+	ControlPoint      string     `json:"control_point,omitempty"`
+	Status            Status     `json:"status"`
+	Verdict           Verdict    `json:"verdict,omitempty"`
+	RiskScore         int        `json:"risk_score"`
+	Confidence        float64    `json:"confidence"`
+	Categories        []string   `json:"categories"`
+	Evidence          []Evidence `json:"evidence"`
+	Rationale         string     `json:"rationale,omitempty"`
+	RecommendedAction string     `json:"recommended_action,omitempty"`
+	ModelProfile      string     `json:"model_profile,omitempty"`
+	ModelName         string     `json:"model_name,omitempty"`
+	ModelRevision     string     `json:"model_revision,omitempty"`
+	PromptVersion     string     `json:"prompt_version,omitempty"`
+	ContextVersion    string     `json:"context_version,omitempty"`
+	PolicyVersion     string     `json:"policy_version,omitempty"`
+	ContextHash       string     `json:"context_hash,omitempty"`
+	// ContextCoverage is the bounded coverage JSON of the context packet that
+	// produced this judgment. It never contains event or prompt originals.
+	ContextCoverage json.RawMessage `json:"context_coverage,omitempty"`
+	TriggerKind     TriggerKind     `json:"trigger_kind"`
+	Shadow          bool            `json:"shadow"`
+	CacheHit        bool            `json:"cache_hit"`
+	InputTokens     int             `json:"input_tokens"`
+	OutputTokens    int             `json:"output_tokens"`
+	LatencyMS       int64           `json:"latency_ms"`
+	ErrorCode       string          `json:"error_code,omitempty"`
+	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"`
 }
 
 // Job is one outbox row claimed by the judgment worker.

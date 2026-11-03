@@ -94,11 +94,15 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		Store:  store,
 		Models: func() (judgment.Model, error) { return modelManager.Current() },
 		Config: judgment.Config{
-			ProfileID:      cfg.RuntimeJudgment.ProfileID,
-			DataPolicy:     judgment.DataPolicy(cfg.RuntimeJudgment.DataPolicy),
-			MaxEvents:      cfg.RuntimeJudgment.MaxEvents,
-			MaxInputTokens: cfg.RuntimeJudgment.MaxInputTokens,
-			Shadow:         cfg.RuntimeJudgment.Shadow,
+			ProfileID:                   cfg.RuntimeJudgment.ProfileID,
+			DataPolicy:                  judgment.DataPolicy(cfg.RuntimeJudgment.DataPolicy),
+			MaxEvents:                   cfg.RuntimeJudgment.MaxEvents,
+			MaxInputTokens:              cfg.RuntimeJudgment.MaxInputTokens,
+			Shadow:                      cfg.RuntimeJudgment.Shadow,
+			SessionMemoryEnabled:        cfg.RuntimeJudgment.SessionMemory.Enabled,
+			RecentWindowEvents:          cfg.RuntimeJudgment.SessionMemory.RecentWindowEvents,
+			RelevanceLimit:              cfg.RuntimeJudgment.SessionMemory.RelevanceLimit,
+			SessionMemoryMaxInputTokens: cfg.RuntimeJudgment.SessionMemory.MaxInputTokens,
 		},
 		Logger: logger,
 	}
@@ -347,11 +351,15 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		judgmentWorker := jobs.NewJudgmentWorker(logger, store, func() (judgment.Model, error) {
 			return models.Current()
 		}, judgment.Config{
-			ProfileID:      cfg.RuntimeJudgment.ProfileID,
-			DataPolicy:     judgment.DataPolicy(cfg.RuntimeJudgment.DataPolicy),
-			MaxEvents:      cfg.RuntimeJudgment.MaxEvents,
-			MaxInputTokens: cfg.RuntimeJudgment.MaxInputTokens,
-			Shadow:         cfg.RuntimeJudgment.Shadow,
+			ProfileID:                   cfg.RuntimeJudgment.ProfileID,
+			DataPolicy:                  judgment.DataPolicy(cfg.RuntimeJudgment.DataPolicy),
+			MaxEvents:                   cfg.RuntimeJudgment.MaxEvents,
+			MaxInputTokens:              cfg.RuntimeJudgment.MaxInputTokens,
+			Shadow:                      cfg.RuntimeJudgment.Shadow,
+			SessionMemoryEnabled:        cfg.RuntimeJudgment.SessionMemory.Enabled,
+			RecentWindowEvents:          cfg.RuntimeJudgment.SessionMemory.RecentWindowEvents,
+			RelevanceLimit:              cfg.RuntimeJudgment.SessionMemory.RelevanceLimit,
+			SessionMemoryMaxInputTokens: cfg.RuntimeJudgment.SessionMemory.MaxInputTokens,
 		}, time.Duration(cfg.RuntimeJudgment.IntervalSeconds)*time.Second)
 		go func() {
 			if err := judgmentWorker.Run(ctx); err != nil && ctx.Err() == nil {

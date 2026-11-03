@@ -3,12 +3,14 @@ package judgment
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/memory"
 )
 
 func testEvent(id, name string, fields map[string]any) runtime.StoredEvent {
@@ -176,13 +178,19 @@ func (m *capturingModel) Generate(_ context.Context, _, _, input string) (modelp
 // fakeJudgmentStore is an in-memory judgment.Store used to exercise the worker
 // path without PostgreSQL.
 type fakeJudgmentStore struct {
-	job      Job
-	claimed  bool
-	session  runtime.Session
-	alerts   map[string]runtime.Alert
-	events   []runtime.StoredEvent
-	saved    []Judgment
-	savedJob Job
+	job       Job
+	claimed   bool
+	session   runtime.Session
+	alerts    map[string]runtime.Alert
+	events    []runtime.StoredEvent
+	eventsErr error
+	saved     []Judgment
+	savedJob  Job
+	// Memory path fixtures and call tracking.
+	snapshot           memory.Snapshot
+	current            runtime.StoredEvent
+	memoryErr          error
+	sessionEventsCalls int
 }
 
 func (f *fakeJudgmentStore) ClaimJob(context.Context) (Job, error) {
@@ -212,7 +220,25 @@ func (f *fakeJudgmentStore) GetAgentSession(_ context.Context, _, sessionID stri
 }
 
 func (f *fakeJudgmentStore) SessionEvents(context.Context, string, string) ([]runtime.StoredEvent, error) {
+	f.sessionEventsCalls++
+	if f.eventsErr != nil {
+		return nil, f.eventsErr
+	}
 	return f.events, nil
+}
+
+func (f *fakeJudgmentStore) SessionMemorySnapshot(context.Context, string, string) (memory.Snapshot, error) {
+	if f.memoryErr != nil {
+		return memory.Snapshot{}, f.memoryErr
+	}
+	return f.snapshot, nil
+}
+
+func (f *fakeJudgmentStore) SessionEvent(context.Context, string, string, string) (runtime.StoredEvent, error) {
+	if f.memoryErr != nil {
+		return runtime.StoredEvent{}, f.memoryErr
+	}
+	return f.current, nil
 }
 
 func (f *fakeJudgmentStore) SaveJudgment(_ context.Context, job Job, item Judgment) error {
@@ -341,5 +367,362 @@ func TestRunnerEvaluateModelUndeterminedStaysUndetermined(t *testing.T) {
 	}
 	if item.ErrorCode != "" {
 		t.Fatalf("不可判定不是执行错误，error_code 应为空: %+v", item)
+	}
+}
+
+func memoryTestEvent(id string, at time.Time, seq int64, name string, fields map[string]any) runtime.StoredEvent {
+	raw, _ := json.Marshal(fields)
+	return runtime.StoredEvent{
+		EventID: id, NativeEventName: name, Normalized: raw,
+		ObservedAt: at, Sequence: seq,
+	}
+}
+
+func memoryProjectionFor(id string, at time.Time, seq int64, kind, excerpt string) memory.Projection {
+	return memory.Projection{
+		EventID: id, ObservedAt: at, Sequence: seq, EventKind: kind, Excerpt: excerpt,
+	}
+}
+
+type decodedMemoryContext struct {
+	Intent struct {
+		Goal        string   `json:"goal"`
+		Constraints []string `json:"constraints"`
+	} `json:"intent"`
+	History []struct {
+		EventID string `json:"event_id"`
+	} `json:"history"`
+	Memory struct {
+		Coverage struct {
+			MissingFields     []string `json:"missing_fields"`
+			TruncatedSections []string `json:"truncated_sections"`
+		} `json:"coverage"`
+		Keys []struct {
+			EventID string `json:"event_id"`
+			Kind    string `json:"kind"`
+		} `json:"keys"`
+		Recent []struct {
+			EventID string `json:"event_id"`
+		} `json:"recent"`
+	} `json:"memory"`
+}
+
+func decodeMemoryContext(t *testing.T, bundle ContextBundle) decodedMemoryContext {
+	t.Helper()
+	var decoded decodedMemoryContext
+	if err := json.Unmarshal(bundle.JSON, &decoded); err != nil {
+		t.Fatalf("解析记忆上下文: %v", err)
+	}
+	return decoded
+}
+
+// TestBuildContextFromMemoryHistoryBoundary verifies strict timeline ordering:
+// only events strictly before the current event become history, and the
+// current/later events never appear in history or memory.recent.
+func TestBuildContextFromMemoryHistoryBoundary(t *testing.T) {
+	base := time.Date(2026, 11, 2, 1, 0, 0, 0, time.UTC)
+	current := memoryTestEvent("e-current", base.Add(10*time.Second), 10, "PreToolUse", map[string]any{
+		"tool_name": "Bash", "tool_input": map[string]any{"command": "echo hi"},
+	})
+	snapshot := memory.Snapshot{
+		SessionID: "session-1",
+		Status:    memory.StatusReady,
+		Coverage: memory.Coverage{
+			EventsTotal: 5, EventsSelected: 5,
+			MissingFields: []string{}, TruncatedSections: []string{},
+		},
+		Keys: []memory.Key{
+			{EventID: "e-earlier", Kind: memory.KindUserGoal, Source: "prompt", Excerpt: "deploy the app", ObservedAt: base, Sequence: 5},
+			{EventID: "e-earlier", Kind: memory.KindConstraint, Source: "prompt", Excerpt: "do not delete files", ObservedAt: base, Sequence: 5},
+			{EventID: "e-current", Kind: memory.KindDeny, Severity: "high", Source: "policy_decision", Excerpt: "denied rm -rf", ObservedAt: base.Add(10 * time.Second), Sequence: 10},
+		},
+		Recent: []memory.Projection{
+			memoryProjectionFor("e-earlier", base, 5, "prompt", "deploy the app"),
+			memoryProjectionFor("e-same-before", base.Add(10*time.Second), 9, "tool", "tool before"),
+			memoryProjectionFor("e-current", base.Add(10*time.Second), 10, "tool", "current projection"),
+			memoryProjectionFor("e-same-after", base.Add(10*time.Second), 11, "tool", "tool after"),
+			memoryProjectionFor("e-later", base.Add(20*time.Second), 12, "tool", "future tool"),
+		},
+	}
+	bundle, err := BuildContextFromMemory(runtime.Alert{Scope: runtime.AlertScope{RuntimeSessionID: "session-1"}}, current, snapshot, ContextOptions{
+		DataPolicy: DataPolicyRedactedExcerpt, MaxInputTokens: 8000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := decodeMemoryContext(t, bundle)
+	if len(decoded.History) != 2 || decoded.History[0].EventID != "e-earlier" || decoded.History[1].EventID != "e-same-before" {
+		t.Fatalf("history 只应包含严格早于当前事件的事件: %+v", decoded.History)
+	}
+	if len(decoded.Memory.Recent) != 2 || decoded.Memory.Recent[0].EventID != "e-earlier" || decoded.Memory.Recent[1].EventID != "e-same-before" {
+		t.Fatalf("memory.recent 应与 history 同源: %+v", decoded.Memory.Recent)
+	}
+	text := string(bundle.JSON)
+	for _, excluded := range []string{"e-same-after", "e-later", "current projection", "future tool"} {
+		if strings.Contains(text, excluded) {
+			t.Fatalf("上下文不得包含当前之后的事件 %q: %s", excluded, text)
+		}
+	}
+	if decoded.Intent.Goal != "deploy the app" {
+		t.Fatalf("user_goal 应注入 intent.goal: %+v", decoded.Intent)
+	}
+	if len(decoded.Intent.Constraints) != 1 || decoded.Intent.Constraints[0] != "do not delete files" {
+		t.Fatalf("constraint 应注入 intent.constraints: %+v", decoded.Intent)
+	}
+	if len(decoded.Memory.Keys) != 1 || decoded.Memory.Keys[0].EventID != "e-current" || decoded.Memory.Keys[0].Kind != "deny" {
+		t.Fatalf("其余 key 应注入 memory.keys: %+v", decoded.Memory.Keys)
+	}
+	if !containsString(decoded.Memory.Coverage.TruncatedSections, "memory_recent_filtered") {
+		t.Fatalf("过滤当前/未来事件应显式标注: %+v", decoded.Memory.Coverage)
+	}
+	if !strings.Contains(bundle.EventText["e-earlier"], "deploy the app") {
+		t.Fatalf("EventText 应包含 key/history excerpt: %+v", bundle.EventText)
+	}
+	if !strings.Contains(bundle.EventText["e-current"], "echo hi") {
+		t.Fatalf("EventText 应包含 current actionText: %+v", bundle.EventText)
+	}
+}
+
+// TestBuildContextFromMemoryFiltersFutureKeysAndDigest verifies a delayed
+// judgment cannot see a key or the session-wide digest from a later event.
+func TestBuildContextFromMemoryFiltersFutureKeysAndDigest(t *testing.T) {
+	base := time.Date(2026, 11, 2, 3, 0, 0, 0, time.UTC)
+	current := memoryTestEvent("e-current", base.Add(10*time.Second), 10, "PreToolUse", map[string]any{"tool_name": "Bash"})
+	snapshot := memory.Snapshot{
+		Status: memory.StatusReady,
+		Coverage: memory.Coverage{
+			EventsTotal: 3, EventsSelected: 3,
+			MissingFields: []string{}, TruncatedSections: []string{},
+		},
+		Keys: []memory.Key{
+			{EventID: "e-goal", Kind: memory.KindUserGoal, Excerpt: "keep it local", ObservedAt: base, Sequence: 1},
+			{EventID: "e-future", Kind: memory.KindDeny, Excerpt: "future deny", ObservedAt: base.Add(time.Minute), Sequence: 20},
+		},
+		Recent: []memory.Projection{
+			memoryProjectionFor("e-goal", base, 1, "prompt", "keep it local"),
+			memoryProjectionFor("e-current", base.Add(10*time.Second), 10, "tool", "current"),
+			memoryProjectionFor("e-future", base.Add(time.Minute), 20, "tool", "future tool"),
+		},
+	}
+	bundle, err := BuildContextFromMemory(runtime.Alert{}, current, snapshot, ContextOptions{
+		DataPolicy: DataPolicyRedactedExcerpt, MaxInputTokens: 8000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(bundle.JSON), "future deny") || strings.Contains(string(bundle.JSON), "future tool") {
+		t.Fatalf("上下文不得包含未来 key/投影: %s", bundle.JSON)
+	}
+	decoded := decodeMemoryContext(t, bundle)
+	if !containsString(decoded.Memory.Coverage.MissingFields, "memory_keys_filtered") {
+		t.Fatalf("未来 key 被过滤应显式声明: %+v", decoded.Memory.Coverage)
+	}
+	if !containsString(decoded.Memory.Coverage.MissingFields, "memory_digest_after_current") {
+		t.Fatalf("未来事件存在时不得注入会话总摘要: %+v", decoded.Memory.Coverage)
+	}
+	var raw struct {
+		Memory struct {
+			Digest json.RawMessage `json:"digest"`
+		} `json:"memory"`
+	}
+	if err := json.Unmarshal(bundle.JSON, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.Memory.Digest) != 0 {
+		t.Fatalf("未来事件存在时 memory.digest 应省略: %s", raw.Memory.Digest)
+	}
+}
+
+// TestBuildContextCoverageForAlertPath verifies the legacy alert path also
+// persists a coverage declaration instead of an empty object.
+func TestBuildContextCoverageForAlertPath(t *testing.T) {
+	base := time.Date(2026, 11, 2, 4, 0, 0, 0, time.UTC)
+	events := []runtime.StoredEvent{
+		memoryTestEvent("e1", base, 1, "UserPromptSubmit", map[string]any{"prompt": "hello"}),
+		memoryTestEvent("e2", base.Add(time.Second), 2, "PreToolUse", map[string]any{"tool_name": "Bash"}),
+	}
+	bundle, err := BuildContext(runtime.Alert{}, events, "e2", ContextOptions{
+		DataPolicy: DataPolicyMetadataOnly, MaxEvents: 1, MaxInputTokens: 8000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var coverage map[string]any
+	if err := json.Unmarshal(bundle.Coverage, &coverage); err != nil {
+		t.Fatalf("coverage JSON 无效: %v", err)
+	}
+	if coverage["event_window"] != float64(1) || coverage["truncated"] != true {
+		t.Fatalf("alert 路径 coverage 应包含窗口与截断: %+v", coverage)
+	}
+}
+
+// TestBuildContextFromMemoryKeepsKeysUnderBudget verifies the token budget
+
+// drops history first and never drops intent or fixed keys.
+func TestBuildContextFromMemoryKeepsKeysUnderBudget(t *testing.T) {
+	base := time.Date(2026, 11, 2, 2, 0, 0, 0, time.UTC)
+	current := memoryTestEvent("e-current", base.Add(time.Hour), 99, "PostToolUse", map[string]any{"tool_name": "Bash"})
+	snapshot := memory.Snapshot{
+		Status: memory.StatusReady,
+		Coverage: memory.Coverage{
+			MissingFields: []string{}, TruncatedSections: []string{},
+		},
+		Keys: []memory.Key{
+			{EventID: "e-goal", Kind: memory.KindUserGoal, Excerpt: "ship the release", ObservedAt: base, Sequence: 1},
+			{EventID: "e-goal", Kind: memory.KindConstraint, Excerpt: "never touch production", ObservedAt: base, Sequence: 1},
+			{EventID: "e-deny", Kind: memory.KindDeny, Severity: "high", Excerpt: "denied drop table", ObservedAt: base, Sequence: 1},
+		},
+	}
+	for i := 0; i < 20; i++ {
+		snapshot.Recent = append(snapshot.Recent, memoryProjectionFor(
+			"e-history-"+string(rune('a'+i)), base.Add(time.Duration(i)*time.Second), int64(i+1),
+			"tool", strings.Repeat("x", 400)))
+	}
+	bundle, err := BuildContextFromMemory(runtime.Alert{}, current, snapshot, ContextOptions{
+		DataPolicy: DataPolicyMetadataOnly, MaxInputTokens: 1000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bundle.JSON) > 4000 {
+		t.Fatalf("上下文超过预算: %d", len(bundle.JSON))
+	}
+	decoded := decodeMemoryContext(t, bundle)
+	if decoded.Intent.Goal != "ship the release" || len(decoded.Intent.Constraints) != 1 {
+		t.Fatalf("预算裁剪不得丢弃 intent: %+v", decoded.Intent)
+	}
+	if len(decoded.Memory.Keys) != 1 || decoded.Memory.Keys[0].EventID != "e-deny" {
+		t.Fatalf("预算裁剪不得丢弃固定 key: %+v", decoded.Memory.Keys)
+	}
+	if len(decoded.History) >= 20 {
+		t.Fatalf("预算不足时应先丢弃 history: %d", len(decoded.History))
+	}
+}
+
+// TestBuildContextFromMemoryBudgetExceeded verifies an over-budget fixed part
+// fails explicitly instead of silently truncating.
+func TestBuildContextFromMemoryBudgetExceeded(t *testing.T) {
+	base := time.Date(2026, 11, 2, 3, 0, 0, 0, time.UTC)
+	current := memoryTestEvent("e-current", base.Add(time.Minute), 2, "PreToolUse", map[string]any{"tool_name": "Bash"})
+	snapshot := memory.Snapshot{
+		Status: memory.StatusReady,
+		Keys: []memory.Key{
+			{EventID: "e-goal", Kind: memory.KindUserGoal, Excerpt: strings.Repeat("goal ", 120), ObservedAt: base, Sequence: 1},
+		},
+	}
+	_, err := BuildContextFromMemory(runtime.Alert{}, current, snapshot, ContextOptions{
+		DataPolicy: DataPolicyMetadataOnly, MaxInputTokens: 10,
+	})
+	if !errors.Is(err, ErrMemoryContextBudgetExceeded) {
+		t.Fatalf("固定部分超预算应返回明确错误: %v", err)
+	}
+}
+
+// TestRunnerSessionMemoryPathSkipsSessionEvents verifies continuous jobs use
+// the memory snapshot and never call SessionEvents.
+func TestRunnerSessionMemoryPathSkipsSessionEvents(t *testing.T) {
+	base := time.Date(2026, 11, 2, 4, 0, 0, 0, time.UTC)
+	current := memoryTestEvent("e2", base.Add(time.Second), 2, "PreToolUse", map[string]any{
+		"tool_name": "Bash", "tool_input": map[string]any{"command": "echo hi"},
+	})
+	store := &fakeJudgmentStore{
+		job: Job{
+			ID: "job-1", OrganizationID: "org-1", SessionID: "session-1",
+			EventID: "e2", TriggerKind: TriggerSessionEvent, Shadow: true, Attempt: 1,
+		},
+		session: runtime.Session{
+			ID: "session-1", EndpointID: "endpoint-1", NativeSessionID: "native-1",
+			AgentProduct: "claude-code", AgentInstanceID: "claude-1", OSUserID: "501",
+		},
+		eventsErr: errors.New("memory path must not read the full event window"),
+		current:   current,
+		snapshot: memory.Snapshot{
+			SessionID: "session-1", Status: memory.StatusReady,
+			Coverage: memory.Coverage{EventsTotal: 2, EventsSelected: 2, MissingFields: []string{}, TruncatedSections: []string{}},
+			Keys: []memory.Key{
+				{EventID: "e1", Kind: memory.KindUserGoal, Excerpt: "check build output", ObservedAt: base, Sequence: 1},
+			},
+			Recent: []memory.Projection{
+				memoryProjectionFor("e1", base, 1, "prompt", "check build output"),
+				memoryProjectionFor("e2", base.Add(time.Second), 2, "tool", "echo hi"),
+			},
+		},
+	}
+	model := &capturingModel{text: `{"verdict":"suspicious","risk_score":40,"confidence":0.7,"categories":["dangerous_command"],"evidence":[{"event_id":"e2","quote":"echo hi"}],"rationale":"工具调用风险","recommended_action":"review","missing_context":[]}`}
+	runner := &Runner{
+		Store: store,
+		Models: func() (Model, error) {
+			return model, nil
+		},
+		Config: Config{
+			ProfileID: "test", DataPolicy: DataPolicyRedactedExcerpt,
+			MaxEvents: 10, MaxInputTokens: 8000,
+			SessionMemoryEnabled: true, RecentWindowEvents: 20,
+			SessionMemoryMaxInputTokens: 12000,
+		},
+	}
+	processed, err := runner.ProcessOne(context.Background())
+	if err != nil || !processed {
+		t.Fatalf("ProcessOne processed=%v err=%v", processed, err)
+	}
+	if store.sessionEventsCalls != 0 {
+		t.Fatalf("记忆路径不得调用 SessionEvents，调用次数=%d", store.sessionEventsCalls)
+	}
+	if len(store.saved) != 1 {
+		t.Fatalf("saved=%d，期望 1", len(store.saved))
+	}
+	got := store.saved[0]
+	if got.Status != StatusSucceeded || got.Verdict != VerdictSuspicious {
+		t.Fatalf("研判结果错误: %+v", got)
+	}
+	if len(got.ContextCoverage) == 0 || string(got.ContextCoverage) == "{}" {
+		t.Fatalf("研判应带上下文 coverage: %s", got.ContextCoverage)
+	}
+	var coverage memory.Coverage
+	if err := json.Unmarshal(got.ContextCoverage, &coverage); err != nil {
+		t.Fatalf("coverage JSON 无效: %v", err)
+	}
+	if coverage.EventsTotal != 2 {
+		t.Fatalf("coverage 未保留原值: %+v", coverage)
+	}
+	if !strings.Contains(model.input, `"memory"`) || !strings.Contains(model.input, "check build output") {
+		t.Fatalf("记忆上下文缺少 memory 段或 goal: %s", model.input)
+	}
+}
+
+// TestRunnerSessionMemoryFailureDoesNotFallBack verifies a memory read failure
+// records context_unavailable and never silently loads the full event window.
+func TestRunnerSessionMemoryFailureDoesNotFallBack(t *testing.T) {
+	store := &fakeJudgmentStore{
+		job: Job{
+			ID: "job-1", OrganizationID: "org-1", SessionID: "session-1",
+			EventID: "e2", TriggerKind: TriggerSessionEvent, Shadow: true, Attempt: 1,
+		},
+		session: runtime.Session{
+			ID: "session-1", EndpointID: "endpoint-1", NativeSessionID: "native-1",
+			AgentProduct: "claude-code", AgentInstanceID: "claude-1", OSUserID: "501",
+		},
+		events:    []runtime.StoredEvent{testEvent("e2", "PreToolUse", nil)},
+		memoryErr: errors.New("memory unavailable"),
+	}
+	runner := &Runner{
+		Store: store,
+		Models: func() (Model, error) {
+			return fakeModel{}, nil
+		},
+		Config: Config{
+			ProfileID: "test", DataPolicy: DataPolicyMetadataOnly,
+			SessionMemoryEnabled: true, RecentWindowEvents: 20,
+		},
+	}
+	processed, err := runner.ProcessOne(context.Background())
+	if err != nil || !processed {
+		t.Fatalf("ProcessOne processed=%v err=%v", processed, err)
+	}
+	if store.sessionEventsCalls != 0 {
+		t.Fatalf("记忆失败不得回退 SessionEvents，调用次数=%d", store.sessionEventsCalls)
+	}
+	if len(store.saved) != 1 || store.saved[0].Status != StatusFailed || store.saved[0].ErrorCode != "context_unavailable" {
+		t.Fatalf("记忆失败应记录 context_unavailable: %+v", store.saved)
 	}
 }

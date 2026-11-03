@@ -1,0 +1,393 @@
+package judgment
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/memory"
+)
+
+// ErrMemoryContextBudgetExceeded means the fixed part of a memory context
+// (intent, keys, action and coverage) cannot fit the token budget. The caller
+// must record a failure instead of silently sending a truncated packet.
+var ErrMemoryContextBudgetExceeded = errors.New("memory_context_budget_exceeded")
+
+const memoryObservedAtLayout = "2006-01-02T15:04:05Z"
+
+// memoryDoc is the bounded session-memory view injected into the context.
+// Key markers are fixed: they are never dropped to satisfy the event window or
+// the token budget.
+type memoryDoc struct {
+	Coverage memory.Coverage   `json:"coverage"`
+	Keys     []memoryKeyDoc    `json:"keys,omitempty"`
+	Digest   *memory.Digest    `json:"digest,omitempty"`
+	Recent   []memoryRecentDoc `json:"recent,omitempty"`
+}
+
+type memoryKeyDoc struct {
+	EventID    string `json:"event_id"`
+	Kind       string `json:"kind"`
+	Severity   string `json:"severity,omitempty"`
+	Source     string `json:"source,omitempty"`
+	Excerpt    string `json:"excerpt,omitempty"`
+	ObservedAt string `json:"observed_at,omitempty"`
+}
+
+type memoryRecentDoc struct {
+	EventID       string `json:"event_id"`
+	EventKind     string `json:"event_kind,omitempty"`
+	Tool          string `json:"tool,omitempty"`
+	PathDir       string `json:"path_dir,omitempty"`
+	URLHost       string `json:"url_host,omitempty"`
+	CommandDigest string `json:"command_digest,omitempty"`
+	Excerpt       string `json:"excerpt,omitempty"`
+	ObservedAt    string `json:"observed_at,omitempty"`
+}
+
+// BuildContextFromMemory projects the bounded context packet from a session
+// memory snapshot. Only events strictly before the current event (earlier
+// observed_at, or the same instant with a smaller sequence) become history;
+// the current and later events never leak into it. user_goal and constraint
+// keys are injected as intent, every other key is injected under memory.keys,
+// and no key is dropped when the history window is trimmed.
+func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, snapshot memory.Snapshot, opts ContextOptions) (ContextBundle, error) {
+	if opts.MaxInputTokens <= 0 {
+		opts.MaxInputTokens = 8000
+	}
+	if opts.DataPolicy == "" {
+		opts.DataPolicy = DataPolicyMetadataOnly
+	}
+	if opts.DataPolicy == DataPolicyLocalOnly {
+		return ContextBundle{}, fmt.Errorf("local_only data policy has no local model provider")
+	}
+
+	recent, filtered, capped := boundedHistory(snapshot.Recent, current, opts.RecentWindowEvents)
+
+	coverage := cloneMemoryCoverage(snapshot.Coverage)
+	if snapshot.Status == memory.StatusPending || containsString(coverage.TruncatedSections, "recent") {
+		// A pending snapshot has no extracted window yet; the marker keeps the
+		// missing window explicit instead of implying "nothing happened".
+		coverage.TruncatedSections = appendUnique(coverage.TruncatedSections, "memory_recent")
+	}
+	if containsString(coverage.TruncatedSections, "keys") {
+		// KeysTruncated is represented as the "keys" truncated section; surface
+		// it as a missing field so the model knows the key list is incomplete.
+		coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_keys")
+	}
+	if filtered {
+		coverage.TruncatedSections = appendUnique(coverage.TruncatedSections, "memory_recent_filtered")
+	}
+	if capped {
+		coverage.TruncatedSections = appendUnique(coverage.TruncatedSections, "memory_recent")
+	}
+
+	intent := intentDoc{}
+	keyDocs := make([]memoryKeyDoc, 0, len(snapshot.Keys))
+	eventText := make(map[string]string, len(snapshot.Keys)+len(recent)+1)
+	keyText := make(map[string]string, len(snapshot.Keys))
+	goalSet := false
+	keysFiltered := false
+	for _, key := range snapshot.Keys {
+		// A delayed judgment must not see a key extracted from a later event.
+		// The current event's own key is allowed; only strictly later keys are
+		// dropped.
+		if !keyBeforeCurrent(key, current) {
+			keysFiltered = true
+			continue
+		}
+		excerpt := scrubText(key.Excerpt, 1000)
+		appendEventText(eventText, key.EventID, excerpt)
+		appendEventText(keyText, key.EventID, excerpt)
+		switch key.Kind {
+		case memory.KindUserGoal:
+			if !goalSet && excerpt != "" {
+				intent.Goal = excerpt
+				goalSet = true
+				continue
+			}
+		case memory.KindConstraint:
+			if excerpt != "" {
+				intent.Constraints = append(intent.Constraints, excerpt)
+				continue
+			}
+		}
+		keyDocs = append(keyDocs, memoryKeyDoc{
+			EventID:    key.EventID,
+			Kind:       string(key.Kind),
+			Severity:   key.Severity,
+			Source:     key.Source,
+			Excerpt:    excerpt,
+			ObservedAt: formatObserved(key.ObservedAt),
+		})
+	}
+	if keysFiltered {
+		coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_keys_filtered")
+	}
+
+	// The snapshot digest covers the whole session. When the current event is
+	// not the newest event, that digest would summarize the future; omit it and
+	// declare the gap instead of letting the model infer causal context.
+	var digest *memory.Digest
+	if !hasAfterCurrent(snapshot.Recent, snapshot.Keys, current) {
+		value := snapshot.Digest
+		digest = &value
+	} else {
+		coverage.MissingFields = appendUnique(coverage.MissingFields, "memory_digest_after_current")
+	}
+
+	history := make([]historyDoc, 0, len(recent))
+	memoryRecent := make([]memoryRecentDoc, 0, len(recent))
+	for _, projection := range recent {
+		excerpt := scrubText(projection.Excerpt, 1000)
+		history = append(history, historyDoc{
+			EventID:      projection.EventID,
+			Kind:         projection.EventKind,
+			Tool:         projection.ToolName,
+			Summary:      excerpt,
+			ResultDigest: projection.CommandDigest,
+			ObservedAt:   formatObserved(projection.ObservedAt),
+		})
+		memoryRecent = append(memoryRecent, memoryRecentDoc{
+			EventID:       projection.EventID,
+			EventKind:     projection.EventKind,
+			Tool:          projection.ToolName,
+			PathDir:       projection.PathDir,
+			URLHost:       projection.URLHost,
+			CommandDigest: projection.CommandDigest,
+			Excerpt:       excerpt,
+			ObservedAt:    formatObserved(projection.ObservedAt),
+		})
+		appendEventText(eventText, projection.EventID, excerpt)
+	}
+
+	action := actionFromEvent(current, alert, opts.DataPolicy)
+	appendEventText(eventText, current.EventID, actionText(current, opts.DataPolicy))
+
+	signals := signalsDoc{
+		Session: sessionDoc{
+			AlertID:          alert.ID,
+			DecisionAction:   alert.DecisionAction,
+			EffectStatus:     alert.EffectStatus,
+			EvidenceEventIDs: boundedStrings(alert.EvidenceEventIDs, 12, 80),
+		},
+	}
+	if findings := ruleSignals(alert); len(findings) > 0 {
+		signals.RuleFindings = findings
+	}
+
+	doc := contextDoc{
+		SchemaVersion: ContextVersion,
+		RequestID:     current.EventID,
+		Session: contextMeta{
+			ID:            alert.Scope.RuntimeSessionID,
+			AgentProduct:  alert.Scope.AgentProduct,
+			EndpointID:    alert.Scope.EndpointID,
+			AgentInstance: alert.Scope.AgentInstanceID,
+		},
+		Intent:   intent,
+		Action:   action,
+		History:  history,
+		Signals:  signals,
+		Policy:   policyDoc{Version: alert.PolicyVersion, RuleID: alert.RuleID},
+		Coverage: coverageDocFromMemory(coverage),
+		Memory: &memoryDoc{
+			Coverage: coverage,
+			Keys:     keyDocs,
+			Digest:   digest,
+			Recent:   memoryRecent,
+		},
+	}
+
+	// Fit the packet to the token budget by dropping the oldest history first.
+	// Keys and intent are fixed: when they alone exceed the budget the packet
+	// fails explicitly instead of being silently truncated. Two bytes per token
+	// is a conservative CJK estimate.
+	maxChars := opts.MaxInputTokens * 2
+	for {
+		doc.Coverage = coverageDocFromMemory(coverage)
+		doc.Memory.Coverage = coverage
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			return ContextBundle{}, err
+		}
+		if len(raw) <= maxChars {
+			coverageJSON, err := json.Marshal(coverage)
+			if err != nil {
+				return ContextBundle{}, err
+			}
+			sum := sha256.Sum256(raw)
+			return ContextBundle{
+				JSON:      raw,
+				Hash:      hex.EncodeToString(sum[:]),
+				EventText: eventText,
+				Coverage:  coverageJSON,
+			}, nil
+		}
+		if len(doc.History) == 0 {
+			return ContextBundle{}, fmt.Errorf("%w: 固定记忆上下文超过 token 预算", ErrMemoryContextBudgetExceeded)
+		}
+		oldest := doc.History[0]
+		doc.History = doc.History[1:]
+		doc.Memory.Recent = removeRecentByEventID(doc.Memory.Recent, oldest.EventID)
+		if keyText[oldest.EventID] != "" {
+			// A fixed key still carries this event; keep only the key text so a
+			// dropped projection excerpt is no longer quotable as evidence.
+			eventText[oldest.EventID] = keyText[oldest.EventID]
+		} else {
+			delete(eventText, oldest.EventID)
+		}
+		coverage.TruncatedSections = appendUnique(coverage.TruncatedSections, "memory_recent")
+	}
+}
+
+// boundedHistory returns the projections strictly before current in ascending
+// timeline order. filtered reports that current/later projections were removed;
+// capped reports that the configured recent window removed older projections.
+func boundedHistory(recent []memory.Projection, current runtime.StoredEvent, limit int) ([]memory.Projection, bool, bool) {
+	out := make([]memory.Projection, 0, len(recent))
+	for _, projection := range recent {
+		if !projectionBefore(projection, current) {
+			continue
+		}
+		out = append(out, projection)
+	}
+	filtered := len(out) != len(recent)
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].ObservedAt.Equal(out[j].ObservedAt) {
+			return out[i].ObservedAt.Before(out[j].ObservedAt)
+		}
+		if out[i].Sequence != out[j].Sequence {
+			return out[i].Sequence < out[j].Sequence
+		}
+		return out[i].EventID < out[j].EventID
+	})
+	capped := false
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+		capped = true
+	}
+	return out, filtered, capped
+}
+
+// projectionBefore applies the strict timeline order used by stored event
+// queries: earlier observed_at, or the same instant with a smaller sequence.
+func projectionBefore(projection memory.Projection, current runtime.StoredEvent) bool {
+	if projection.EventID == current.EventID {
+		return false
+	}
+	if projection.ObservedAt.Before(current.ObservedAt) {
+		return true
+	}
+	return projection.ObservedAt.Equal(current.ObservedAt) && projection.Sequence < current.Sequence
+}
+
+// keyBeforeCurrent keeps keys from earlier events and the current event's own
+// key, but rejects keys extracted from later events.
+func keyBeforeCurrent(key memory.Key, current runtime.StoredEvent) bool {
+	if key.EventID == current.EventID {
+		return true
+	}
+	if key.ObservedAt.Before(current.ObservedAt) {
+		return true
+	}
+	return key.ObservedAt.Equal(current.ObservedAt) && key.Sequence < current.Sequence
+}
+
+// hasAfterCurrent reports whether the snapshot contains an event strictly after
+// current. In that case the session-wide digest must not be injected.
+func hasAfterCurrent(recent []memory.Projection, keys []memory.Key, current runtime.StoredEvent) bool {
+	for _, projection := range recent {
+		if projection.EventID == current.EventID {
+			continue
+		}
+		if projection.ObservedAt.After(current.ObservedAt) {
+			return true
+		}
+		if projection.ObservedAt.Equal(current.ObservedAt) && projection.Sequence > current.Sequence {
+			return true
+		}
+	}
+	for _, key := range keys {
+		if key.EventID == current.EventID {
+			continue
+		}
+		if key.ObservedAt.After(current.ObservedAt) {
+			return true
+		}
+		if key.ObservedAt.Equal(current.ObservedAt) && key.Sequence > current.Sequence {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneMemoryCoverage(coverage memory.Coverage) memory.Coverage {
+	out := coverage
+	out.MissingFields = append([]string{}, coverage.MissingFields...)
+	out.TruncatedSections = append([]string{}, coverage.TruncatedSections...)
+	if out.MissingFields == nil {
+		out.MissingFields = []string{}
+	}
+	if out.TruncatedSections == nil {
+		out.TruncatedSections = []string{}
+	}
+	return out
+}
+
+func coverageDocFromMemory(coverage memory.Coverage) coverageDoc {
+	return coverageDoc{
+		Missing:   append([]string{}, coverage.MissingFields...),
+		Truncated: len(coverage.TruncatedSections) > 0,
+		Events:    int(coverage.EventsSelected),
+	}
+}
+
+func appendEventText(text map[string]string, eventID, value string) {
+	if eventID == "" || value == "" {
+		return
+	}
+	if existing := text[eventID]; existing != "" && existing != value {
+		text[eventID] = existing + " " + value
+		return
+	}
+	text[eventID] = value
+}
+
+func formatObserved(value time.Time) string {
+	if value.IsZero() {
+		return ""
+	}
+	return value.UTC().Format(memoryObservedAtLayout)
+}
+
+func removeRecentByEventID(items []memoryRecentDoc, eventID string) []memoryRecentDoc {
+	out := items[:0]
+	for _, item := range items {
+		if item.EventID != eventID {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func containsString(values []string, value string) bool {
+	for _, item := range values {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+func appendUnique(values []string, value string) []string {
+	if containsString(values, value) {
+		return values
+	}
+	return append(values, value)
+}

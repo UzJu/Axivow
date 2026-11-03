@@ -101,6 +101,8 @@ WHERE organization_id = $2 AND installation_id = $3 AND event_id = $4`,
 		if err := s.recordIngestDerivations(ctx, tx, orgID, e, sessionID, judgmentEnabled); err != nil {
 			return 0, err
 		}
+		// 会话记忆是确定性派生数据；失败只回滚保存点，不阻断事件摄入。
+		s.recordSessionMemory(ctx, tx, orgID, sessionID, e)
 	}
 
 	for sessionID := range harnessSessions {

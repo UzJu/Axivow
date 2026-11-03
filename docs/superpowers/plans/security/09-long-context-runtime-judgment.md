@@ -1,6 +1,6 @@
 # 长会话上下文 AI 研判方案
 
-> 状态：设计稿（2026-11-03）
+> 状态：P0 已实现（2026-11-03）；P1/P2/P3 未实现。
 > 范围：Axivow 运行时安全，长会话（100K–500K 字符/token）下的持续上下文理解、风险累积和下一步拦截。
 > 结论：**不把 500K 原文塞给模型，也不用摘要替代证据。** 采用“不可变事件 + 固定事实/约束 + 关键事件 + 最近窗口 + 相关性检索 + 版本化摘要 + 判决账本”的分层架构。
 
@@ -228,7 +228,7 @@ sequenceDiagram
 
 | 方法/路径 | 权限 | 说明 |
 | --- | --- | --- |
-| `GET /api/v1/runtime/sessions/{id}/memory` | `runtime:judgment_read` | 记忆状态、覆盖、global 摘要、版本摘要 |
+| `GET /api/v1/runtime/sessions/{id}/memory` | `runtime:judgment_read` | P0 返回 coverage/keys/digest/recent（见 §10 P0 实现契约） |
 | `GET .../memory/versions` | `runtime:judgment_read` | 版本列表/详情 |
 | `GET .../memory/keys` | `runtime:judgment_read` | 关键事件分页 |
 | `POST .../memory/rebuild` | `runtime:judgment_run` | 手动重建，202 + 审计 |
@@ -285,6 +285,24 @@ runtime_judgment:
 - 首条 prompt/约束始终在 context；coverage 落库；
 - 当前事件之后的事件不进入 history；
 - 所有测试/迁移 up-down 通过。
+
+#### P0 实现契约
+
+| 项 | 契约 |
+| --- | --- |
+| 表 | `runtime_session_memory`、`runtime_session_memory_keys`、`runtime_session_memory_events`；`runtime_session_memory_versions`、`runtime_session_memory_jobs` 属于 P1，P0 未建 |
+| API | `GET /api/v1/runtime/sessions/{sessionID}/memory`，权限 `runtime:judgment_read`；响应 `SessionMemory`：`session_id`、`status`、`coverage`、`keys`、`digest`、`recent`；错误 401/403/404/500/503 |
+| 模型 | P0 **不调用模型**；`digest` 为确定性统计；`summary_available=false`，`summary_source=none` |
+| 摘要 | 模型摘要未接入；`summary_source=model` 与版本表留给 P1 |
+| 前端 | 会话详情只展示 `coverage`、`keys`、`digest`、`recent`；必须显式呈现 `missing_fields`、`truncated_sections`、`events_purged` |
+
+- 前端不得把“未覆盖、摘要缺失、事件已清理”展示为“无风险”；`keys` 为空只表示未命中固定标记，不代表会话安全。
+- P0 响应字段以 `api/openapi/axivow.yaml` 的 `SessionMemory` 为准；新增字段先更新契约再实现。
+- `coverage` 中 `summary_source` 的枚举固定为 `none|digest|model`，P0 只产生 `none`；`keys.kind` 固定为 `user_goal|constraint|deny|sensitive|high_risk|tool_error`。
+- P0 仅对无告警的连续会话研判走记忆快照；告警研判仍使用原有事件窗口。`session_memory.enabled` 默认 false，启用前先 shadow 验证。
+- 记忆快照的 `recent` 是查询时的最近 20 条投影，再过滤掉当前事件及之后的事件；当前事件若早于该窗口，history 可能为空，coverage 会标记 `memory_recent_filtered`，不会伪造历史。
+- Claude Code Mods 的 `ModsPromptSubmit` 只上报 `prompt_chars`、不带 prompt 原文：P0 仍会计数并投影，但会标记 `prompt_text_unavailable`，不会生成假的 `user_goal`。
+- 高风险研判（非 shadow、risk ≥ 70）会写入 `high_risk` 固定 key，只保存分数、结论与证据 event ID，不复制模型 rationale。
 
 ### P1：模型摘要 + 版本/覆盖/预算
 

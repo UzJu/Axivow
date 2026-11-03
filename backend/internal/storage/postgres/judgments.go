@@ -5,12 +5,28 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
+
+const (
+	// highRiskMarkerScore mirrors the console's high-risk threshold. A prior
+	// non-shadow judgment at or above it becomes a fixed session-memory key so
+	// later adjudication does not lose the earlier conclusion to window trim.
+	highRiskMarkerScore = 70
+	maxHighRiskEvidence = 12
+)
+
+// judgmentExecer is implemented by both pgx.Tx and *pgxpool.Pool. Marker writes
+// are derived data: a failure is logged and never blocks the judgment itself.
+type judgmentExecer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
 
 const judgmentSelect = `SELECT id, organization_id, COALESCE(alert_id::text, ''), event_id,
        COALESCE(session_id, ''), COALESCE(endpoint_id::text, ''), COALESCE(rule_id, ''),
@@ -159,17 +175,19 @@ INSERT INTO runtime_judgments
    status, verdict, risk_score, confidence, categories, evidence, rationale,
    recommended_action, model_profile, model_name, model_revision, prompt_version,
    context_version, policy_version, context_hash, trigger_kind, shadow, cache_hit,
-   input_tokens, output_tokens, latency_ms, error_code, created_at, updated_at)
+   input_tokens, output_tokens, latency_ms, error_code, created_at, updated_at,
+   context_coverage)
 VALUES ($1, NULLIF($2, '')::uuid, $3, NULLIF($4, ''), NULLIF($5, '')::uuid, NULLIF($6, ''),
         NULLIF($7, ''), $8, NULLIF($9, ''), $10, $11, $12, $13, $14, $15, $16, $17, $18,
-        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
+        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
 ON CONFLICT DO NOTHING
 RETURNING id`,
 		j.OrganizationID, j.AlertID, j.EventID, j.SessionID, j.EndpointID, j.RuleID, j.ControlPoint,
 		j.Status, string(j.Verdict), j.RiskScore, j.Confidence, categories, evidence, j.Rationale,
 		j.RecommendedAction, j.ModelProfile, j.ModelName, j.ModelRevision, j.PromptVersion,
 		j.ContextVersion, j.PolicyVersion, j.ContextHash, string(j.TriggerKind), j.Shadow, j.CacheHit,
-		j.InputTokens, j.OutputTokens, j.LatencyMS, j.ErrorCode, j.CreatedAt, j.UpdatedAt).Scan(&id)
+		j.InputTokens, j.OutputTokens, j.LatencyMS, j.ErrorCode, j.CreatedAt, j.UpdatedAt,
+		contextCoverageJSON(j.ContextCoverage)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		existing, getErr := scanJudgment(tx.QueryRow(ctx, judgmentSelect+`
 WHERE organization_id = $1 AND event_id = $2
@@ -188,6 +206,7 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 	if id == "" {
 		id = j.ID
 	}
+	s.upsertHighRiskMarker(ctx, tx, j)
 	if _, err := tx.Exec(ctx, `UPDATE runtime_judgment_jobs SET judgment_id = $2 WHERE id = $1`, job.ID, nullableText(id)); err != nil {
 		return err
 	}
@@ -213,17 +232,19 @@ INSERT INTO runtime_judgments
    status, verdict, risk_score, confidence, categories, evidence, rationale,
    recommended_action, model_profile, model_name, model_revision, prompt_version,
    context_version, policy_version, context_hash, trigger_kind, shadow, cache_hit,
-   input_tokens, output_tokens, latency_ms, error_code, created_at, updated_at)
+   input_tokens, output_tokens, latency_ms, error_code, created_at, updated_at,
+   context_coverage)
 VALUES ($1, NULLIF($2, '')::uuid, $3, NULLIF($4, ''), NULLIF($5, '')::uuid, NULLIF($6, ''),
         NULLIF($7, ''), $8, NULLIF($9, ''), $10, $11, $12, $13, $14, $15, $16, $17, $18,
-        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
+        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
 ON CONFLICT DO NOTHING
 RETURNING id`,
 		j.OrganizationID, j.AlertID, j.EventID, j.SessionID, j.EndpointID, j.RuleID, j.ControlPoint,
 		j.Status, string(j.Verdict), j.RiskScore, j.Confidence, categories, evidence, j.Rationale,
 		j.RecommendedAction, j.ModelProfile, j.ModelName, j.ModelRevision, j.PromptVersion,
 		j.ContextVersion, j.PolicyVersion, j.ContextHash, string(j.TriggerKind), j.Shadow, j.CacheHit,
-		j.InputTokens, j.OutputTokens, j.LatencyMS, j.ErrorCode, j.CreatedAt, j.UpdatedAt).Scan(&id)
+		j.InputTokens, j.OutputTokens, j.LatencyMS, j.ErrorCode, j.CreatedAt, j.UpdatedAt,
+		contextCoverageJSON(j.ContextCoverage)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		existing, getErr := scanJudgment(s.pool.QueryRow(ctx, judgmentSelect+`
 WHERE organization_id = $1 AND event_id = $2
@@ -240,6 +261,7 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 		return judgment.Judgment{}, err
 	}
 	j.ID = id
+	s.upsertHighRiskMarker(ctx, s.pool, j)
 	return j, nil
 }
 
@@ -426,4 +448,53 @@ func nullableText(value string) any {
 		return nil
 	}
 	return value
+}
+
+// contextCoverageJSON keeps the persisted coverage bounded and well-formed.
+// The column is NOT NULL DEFAULT '{}', so a missing or invalid payload is
+// stored as an empty object instead of failing the judgment write.
+func contextCoverageJSON(value json.RawMessage) json.RawMessage {
+	if len(value) == 0 || !json.Valid(value) {
+		return json.RawMessage("{}")
+	}
+	return value
+}
+
+// upsertHighRiskMarker records a prior high-risk judgment as a fixed session
+// memory key. Only the score, verdict and evidence IDs are stored; the model
+// rationale is deliberately not copied into memory.
+func (s *Store) upsertHighRiskMarker(ctx context.Context, db judgmentExecer, j judgment.Judgment) {
+	if j.Shadow || j.RiskScore < highRiskMarkerScore || j.SessionID == "" || j.EventID == "" {
+		return
+	}
+	evidence := make([]string, 0, len(j.Evidence))
+	for _, item := range j.Evidence {
+		if item.EventID == "" {
+			continue
+		}
+		evidence = append(evidence, item.EventID)
+		if len(evidence) == maxHighRiskEvidence {
+			break
+		}
+	}
+	if len(evidence) == 0 {
+		evidence = []string{j.EventID}
+	}
+	rawEvidence, err := json.Marshal(evidence)
+	if err != nil {
+		return
+	}
+	excerpt := fmt.Sprintf("risk_score=%d verdict=%s", j.RiskScore, j.Verdict)
+	if _, err := db.Exec(ctx, `
+INSERT INTO runtime_session_memory_keys
+  (organization_id, session_id, event_id, kind, severity, source, excerpt,
+   evidence_event_ids, observed_at, sequence)
+SELECT $1, s.id, $3, 'high_risk', 'high', 'judgment', $4, $5::jsonb, $6, 0
+FROM agent_sessions s
+WHERE s.organization_id = $1 AND s.id::text = $2
+ON CONFLICT DO NOTHING`,
+		j.OrganizationID, j.SessionID, j.EventID, excerpt, rawEvidence, j.CreatedAt); err != nil {
+		slog.Warn("写入高风险会话记忆标记失败",
+			"event_id", j.EventID, "error", err)
+	}
 }

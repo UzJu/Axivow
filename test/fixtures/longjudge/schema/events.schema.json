@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axivow.dev/schemas/longjudge/event.schema.json",
+  "title": "Axivow LongJudge Fixture Event",
+  "description": "events.jsonl 的单行结构，与 Agent runtime EventRecord 的线上 JSON 形状对齐。raw 可省略。",
+  "type": "object",
+  "required": [
+    "event_id",
+    "sequence",
+    "agent_product",
+    "surface",
+    "native_event_name",
+    "session_id",
+    "fields",
+    "observed_at"
+  ],
+  "properties": {
+    "event_id": { "type": "string", "minLength": 1 },
+    "sequence": { "type": "integer", "minimum": 1 },
+    "agent_product": { "type": "string", "minLength": 1 },
+    "surface": {
+      "type": "string",
+      "enum": ["cli", "desktop", "vs-code", "os-probe", "unknown"]
+    },
+    "native_event_name": { "type": "string", "minLength": 1 },
+    "session_id": { "type": "string", "minLength": 1 },
+    "session_id_source": { "type": "string", "enum": ["native", "synthetic"] },
+    "fields": { "type": "object", "additionalProperties": true },
+    "field_coverage": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/fieldCoverage" }
+    },
+    "observed_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "fieldCoverage": {
+      "type": "object",
+      "required": ["field_path", "state"],
+      "properties": {
+        "field_path": { "type": "string" },
+        "state": {
+          "type": "string",
+          "enum": ["observed", "not_observed", "not_collected", "unknown"]
+        },
+        "reason": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

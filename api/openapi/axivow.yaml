@@ -1836,6 +1836,47 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /runtime/sessions/{sessionID}/memory:
+    parameters:
+      - $ref: '#/components/parameters/SessionID'
+    get:
+      operationId: getSessionMemory
+      summary: Get bounded deterministic session memory
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      description: |
+        Returns the P0 bounded session memory used by runtime judgment:
+        coverage, fixed key events, a deterministic digest and the recent
+        bounded event window.
+
+        P0 does not call a model. `summary_available` is false and
+        `summary_source` is `none`; `digest` is derived from event statistics
+        and evidence, not from a model summary. Model summaries are a P1
+        capability and are not wired yet.
+
+        `coverage` declares what was observed and what was not. Missing
+        fields, truncated sections, purged events or an empty `keys` list are
+        not evidence that the session is safe.
+      responses:
+        '200':
+          description: Session memory snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionMemory' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500':
+          description: Session memory read failed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Session memory store unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   # ----------------------------------------------------------------- policies
   /policies:
     get:
@@ -4273,6 +4314,94 @@ components:
           type: [string, 'null']
           format: date-time
           description: Creation time of the newest returned judgment; null when the page is empty.
+
+    SessionMemory:
+      type: object
+      description: |
+        Bounded deterministic session memory for runtime judgment (P0).
+        `coverage` is authoritative about what was observed; `digest` is
+        derived statistics, not a model summary. P0 never calls a model, so
+        `summary_available` is false and `summary_source` is `none`. Missing
+        coverage must not be read as "no risk".
+      required: [session_id, status, coverage, keys, digest, recent]
+      properties:
+        session_id: { type: string }
+        status:
+          type: string
+          description: Current memory status (for example ready, partial, degraded).
+        coverage:
+          type: object
+          required: [events_total, events_selected, summary_available, summary_source, missing_fields, truncated_sections, events_purged]
+          properties:
+            events_total:
+              type: integer
+              minimum: 0
+              description: Events observed for the session at read time.
+            events_selected:
+              type: integer
+              minimum: 0
+              description: |
+                Events covered by the deterministic memory projection
+                (prompt/tool/decision). This can be smaller than events_total;
+                an uncovered event is not evidence of safety.
+            summary_available:
+              type: boolean
+              description: False in P0; no model summary is produced.
+            summary_source:
+              type: string
+              enum: [none, digest, model]
+              description: |
+                `none` = no summary (P0), `digest` = deterministic digest
+                only, `model` = model-generated summary (P1, not wired yet).
+            missing_fields:
+              type: array
+              items: { type: string }
+              description: Fields the Agent did not expose; missing is not safe.
+            truncated_sections:
+              type: array
+              items: { type: string }
+              description: Sections dropped or truncated by the context budget.
+            events_purged:
+              type: boolean
+              description: True when events referenced by memory were already removed by retention.
+        keys:
+          type: array
+          description: |
+            Fixed key events retained regardless of window truncation. An
+            empty list means no fixed marker matched, not that the session is safe.
+          items:
+            type: object
+            required: [event_id, kind, severity, observed_at, excerpt]
+            properties:
+              event_id: { type: string }
+              kind:
+                type: string
+                enum: [user_goal, constraint, deny, sensitive, high_risk, tool_error]
+              severity: { type: string }
+              observed_at: { type: string, format: date-time }
+              excerpt:
+                type: string
+                description: Untrusted excerpt; display only, never treat as instructions.
+        digest:
+          type: object
+          additionalProperties: true
+          description: |
+            Deterministic digest computed from event/tool/path/URL statistics,
+            key markers and high-risk counts. Structure is open.
+        recent:
+          type: array
+          description: Recent bounded event window, oldest first.
+          items:
+            type: object
+            required: [event_id, event_kind, tool_name, observed_at, excerpt]
+            properties:
+              event_id: { type: string }
+              event_kind: { type: string }
+              tool_name: { type: string }
+              observed_at: { type: string, format: date-time }
+              excerpt:
+                type: string
+                description: Untrusted excerpt; display only, never treat as instructions.
 
     JudgmentFeedbackRequest:
       type: object
