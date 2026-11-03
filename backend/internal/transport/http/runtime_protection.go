@@ -1,10 +1,12 @@
 package httptransport
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/dlp"
 	"github.com/UzJu/Axivow/backend/internal/identity"
@@ -15,6 +17,22 @@ import (
 // 不同的 category 行、revision 和 mode，互不覆盖。
 const runtimePolicyName = "运行时防护"
 
+// RuntimeJudgmentCapability 是运行时研判能力的顶层摘要，供控制台在规则
+// 列表之外展示组织级配置状态。
+type RuntimeJudgmentCapability struct {
+	SyncEnabled bool       `json:"sync_enabled"`
+	Shadow      bool       `json:"shadow"`
+	Events      []string   `json:"events"`
+	UpdatedAt   *time.Time `json:"updated_at,omitempty"`
+	AsyncStatus string     `json:"async_status"`
+}
+
+// judgmentStatsStore 是规则研判统计的读取端口；由 runtime.Store 的具体实现
+// 按需提供，未实现时统计保持零值。
+type judgmentStatsStore interface {
+	JudgmentStatsByRule(ctx context.Context, orgID string, ruleIDs []string) (map[string]dlp.RuleJudgmentStats, error)
+}
+
 type runtimeProtectionResponse struct {
 	PolicyID        string                   `json:"policy_id"`
 	PolicyName      string                   `json:"policy_name"`
@@ -23,8 +41,10 @@ type runtimeProtectionResponse struct {
 	CurrentRevision int                      `json:"current_revision"`
 	Scope           sensitiveProtectionScope `json:"scope"`
 	// BuiltinRules 是内置运行时规则目录与策略覆盖折算后的有效状态（含
-	// product_support）；未创建策略时返回默认值。
+	// product_support 与 judgment_coverage）；未创建策略时返回默认值。
 	BuiltinRules []dlp.BuiltinRuleState `json:"builtin_rules"`
+	// Judgment 是组织级同步/异步研判能力摘要。
+	Judgment RuntimeJudgmentCapability `json:"judgment"`
 }
 
 // defaultBuiltinRuleStates 返回全部内置规则的默认状态。目录是静态且已校验
@@ -32,6 +52,75 @@ type runtimeProtectionResponse struct {
 func defaultBuiltinRuleStates() []dlp.BuiltinRuleState {
 	states, _ := dlp.BuiltinRuleStates(nil)
 	return states
+}
+
+// attachJudgmentCoverage 为每条规则附加研判覆盖，并返回组织级研判能力摘要。
+// 读取研判设置失败或 store 未实现时，逐规则同步状态为 unknown，但顶层
+// async_status 仍按服务端配置（JudgmentAsyncAvailable）返回。统计读取失败
+// 时保持零值，不影响接口。
+func (s *server) attachJudgmentCoverage(ctx context.Context, orgID string, states []dlp.BuiltinRuleState) RuntimeJudgmentCapability {
+	capability := RuntimeJudgmentCapability{
+		AsyncStatus: dlp.JudgmentAsyncDisabled,
+		Events:      []string{},
+	}
+	if s.judgmentAsyncAvailable {
+		capability.AsyncStatus = dlp.JudgmentAsyncAvailable
+	}
+
+	var settings *dlp.JudgmentCoverageSettings
+	if store := s.judgmentSettings(); store != nil {
+		item, err := store.GetJudgmentSettings(ctx, orgID)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("读取研判设置失败，规则覆盖状态未知", "error", err)
+			}
+		} else {
+			events := item.Events
+			if len(events) == 0 {
+				events = dlp.DefaultJudgmentEvents()
+			}
+			settings = &dlp.JudgmentCoverageSettings{
+				Enabled: item.Enabled,
+				Events:  events,
+				Shadow:  item.Shadow,
+			}
+			capability.SyncEnabled = item.Enabled
+			capability.Shadow = item.Shadow
+			capability.Events = append([]string{}, events...)
+			if !item.UpdatedAt.IsZero() {
+				updated := item.UpdatedAt
+				capability.UpdatedAt = &updated
+			}
+		}
+	}
+
+	stats := s.ruleJudgmentStats(ctx, orgID, states)
+	for i := range states {
+		coverage := dlp.ComputeRuleJudgmentCoverage(states[i], settings, capability.AsyncStatus, stats[states[i].ID])
+		states[i].JudgmentCoverage = &coverage
+	}
+	return capability
+}
+
+// ruleJudgmentStats 读取规则研判统计；runtime store 未实现统计端口或读取
+// 失败时返回 nil，调用方按零值处理。
+func (s *server) ruleJudgmentStats(ctx context.Context, orgID string, states []dlp.BuiltinRuleState) map[string]dlp.RuleJudgmentStats {
+	store, ok := s.runtime.(judgmentStatsStore)
+	if !ok {
+		return nil
+	}
+	ruleIDs := make([]string, 0, len(states))
+	for _, state := range states {
+		ruleIDs = append(ruleIDs, state.ID)
+	}
+	stats, err := store.JudgmentStatsByRule(ctx, orgID, ruleIDs)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("读取规则研判统计失败，统计保持零值", "error", err)
+		}
+		return nil
+	}
+	return stats
 }
 
 // handleGetRuntimeProtection 返回运行时防护配置；未创建策略时返回默认值。
@@ -44,9 +133,13 @@ func (s *server) handleGetRuntimeProtection(w http.ResponseWriter, r *http.Reque
 		Scope:        sensitiveProtectionScope{Products: []string{}},
 		BuiltinRules: defaultBuiltinRuleStates(),
 	}
+	writeResponse := func() {
+		resp.Judgment = s.attachJudgmentCoverage(r.Context(), p.User.OrganizationID, resp.BuiltinRules)
+		writeJSON(w, http.StatusOK, resp)
+	}
 	pol, err := s.policies.GetPolicyByCategory(r.Context(), p.User.OrganizationID, policy.CategoryRuntime)
 	if errors.Is(err, policy.ErrNotFound) {
-		writeJSON(w, http.StatusOK, resp)
+		writeResponse()
 		return
 	}
 	if err != nil {
@@ -59,7 +152,7 @@ func (s *server) handleGetRuntimeProtection(w http.ResponseWriter, r *http.Reque
 	resp.Status = string(pol.Status)
 	resp.CurrentRevision = pol.CurrentRevision
 	if pol.CurrentRevision < 1 {
-		writeJSON(w, http.StatusOK, resp)
+		writeResponse()
 		return
 	}
 	rev, err := s.policies.GetRevision(r.Context(), p.User.OrganizationID, pol.ID, pol.CurrentRevision)
@@ -87,7 +180,7 @@ func (s *server) handleGetRuntimeProtection(w http.ResponseWriter, r *http.Reque
 	resp.Mode = mode
 	resp.Scope = sensitiveProtectionScope{Products: products}
 	resp.BuiltinRules = builtinRules
-	writeJSON(w, http.StatusOK, resp)
+	writeResponse()
 }
 
 // runtimeProtectionSaveRequest 只接受运行时防护字段；detectors/rules 属于
@@ -105,7 +198,8 @@ type runtimeProtectionSaveResponse struct {
 	Revision int    `json:"revision"`
 	Hash     string `json:"hash"`
 	YAML     string `json:"yaml"`
-	// BuiltinRules 是保存后折算出的内置规则状态（含 product_support）。
+	// BuiltinRules 是保存后折算出的内置规则状态（含 product_support 与
+	// judgment_coverage）。
 	BuiltinRules []dlp.BuiltinRuleState `json:"builtin_rules"`
 }
 
@@ -186,6 +280,8 @@ func (s *server) handleSaveRuntimeProtection(w http.ResponseWriter, r *http.Requ
 	s.recordAudit(r, "runtime_protection.save", "policy", pol.ID, "success", map[string]any{
 		"revision": rev.Revision, "mode": req.Mode,
 	})
+	// 保存响应与 GET 使用同一覆盖计算，前端无需额外请求即可更新逐规则状态。
+	s.attachJudgmentCoverage(r.Context(), p.User.OrganizationID, builtinRules)
 	writeJSON(w, http.StatusOK, runtimeProtectionSaveResponse{
 		PolicyID:     pol.ID,
 		Revision:     rev.Revision,

@@ -8,10 +8,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/dlp"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/policy"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
 
 // fakeProtectionPolicyStore 按 category 分开保存策略行与 revision，用于验证
@@ -332,5 +335,210 @@ func TestSensitivePublishDoesNotChangeRuntimePolicy(t *testing.T) {
 	}
 	if got := store.revisions[runtimePolicy.ID][1].Status; got != policy.StatusObservePublished {
 		t.Fatalf("运行时 revision 状态 = %q，期望 observe_published", got)
+	}
+}
+
+// fakeJudgmentRuntime 嵌入 runtime.Store，只实现研判设置与统计读取端口，
+// 用于验证 runtimeProtection 的覆盖计算与容错路径。
+type fakeJudgmentRuntime struct {
+	runtime.Store
+	settings    judgment.Settings
+	settingsErr error
+	stats       map[string]dlp.RuleJudgmentStats
+	statsErr    error
+
+	gotSettingsOrg string
+	gotStatsOrg    string
+	gotStatsIDs    []string
+}
+
+func (f *fakeJudgmentRuntime) GetJudgmentSettings(_ context.Context, orgID string) (judgment.Settings, error) {
+	f.gotSettingsOrg = orgID
+	return f.settings, f.settingsErr
+}
+
+func (f *fakeJudgmentRuntime) SaveJudgmentSettings(_ context.Context, _ string, item judgment.Settings) (judgment.Settings, error) {
+	return item, nil
+}
+
+func (f *fakeJudgmentRuntime) JudgmentStatsByRule(_ context.Context, orgID string, ruleIDs []string) (map[string]dlp.RuleJudgmentStats, error) {
+	f.gotStatsOrg = orgID
+	f.gotStatsIDs = append([]string{}, ruleIDs...)
+	return f.stats, f.statsErr
+}
+
+func runtimeProtectionWithRuntimeStates(t *testing.T, s *server) map[string]dlp.BuiltinRuleState {
+	t.Helper()
+	resp := getRuntimeProtection(t, s)
+	return builtinRuleIndex(resp.BuiltinRules)
+}
+
+func TestRuntimeProtectionJudgmentCoverage(t *testing.T) {
+	updated := time.Date(2026, 11, 2, 9, 30, 0, 0, time.UTC)
+	lastJudged := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	judgmentStore := &fakeJudgmentRuntime{
+		settings: judgment.Settings{
+			Enabled: true, Events: []string{"UserPromptSubmit", "PreToolUse"}, Shadow: false, UpdatedAt: updated,
+		},
+		stats: map[string]dlp.RuleJudgmentStats{
+			"rt.command.privilege": {Total: 4, Succeeded: 3, Failed: 1, LastJudgedAt: &lastJudged},
+		},
+	}
+	s := &server{policies: &fakeSensitivePolicyStore{}, runtime: judgmentStore, judgmentAsyncAvailable: true}
+	index := runtimeProtectionWithRuntimeStates(t, s)
+
+	if judgmentStore.gotSettingsOrg != "org-1" {
+		t.Fatalf("研判设置组织 = %q，期望 org-1", judgmentStore.gotSettingsOrg)
+	}
+	if judgmentStore.gotStatsOrg != "org-1" || len(judgmentStore.gotStatsIDs) != 20 {
+		t.Fatalf("统计查询组织/规则数 = %q/%d，期望 org-1/20", judgmentStore.gotStatsOrg, len(judgmentStore.gotStatsIDs))
+	}
+
+	privilege := index["rt.command.privilege"]
+	if privilege.JudgmentCoverage == nil {
+		t.Fatal("privilege 缺少 judgment_coverage")
+	}
+	if privilege.JudgmentCoverage.SyncStatus != dlp.JudgmentCoverageCovered {
+		t.Fatalf("privilege sync_status = %q，期望 covered", privilege.JudgmentCoverage.SyncStatus)
+	}
+	if privilege.JudgmentCoverage.AsyncStatus != dlp.JudgmentAsyncAvailable {
+		t.Fatalf("privilege async_status = %q，期望 available", privilege.JudgmentCoverage.AsyncStatus)
+	}
+	if privilege.JudgmentCoverage.Stats.Total != 4 || privilege.JudgmentCoverage.Stats.Succeeded != 3 ||
+		privilege.JudgmentCoverage.Stats.Failed != 1 || privilege.JudgmentCoverage.Stats.LastJudgedAt == nil {
+		t.Fatalf("privilege stats = %+v", privilege.JudgmentCoverage.Stats)
+	}
+
+	hidden := index["rt.injection.hidden_unicode"]
+	if hidden.JudgmentCoverage == nil || hidden.JudgmentCoverage.SyncStatus != dlp.JudgmentCoveragePartial {
+		t.Fatalf("hidden_unicode coverage = %+v，期望 partial", hidden.JudgmentCoverage)
+	}
+	for _, state := range index {
+		if state.JudgmentCoverage == nil {
+			t.Fatalf("规则 %s 缺少 judgment_coverage", state.ID)
+		}
+	}
+
+	// 顶层 judgment 能力摘要。
+	rec := httptest.NewRecorder()
+	s.handleGetRuntimeProtection(rec, runtimeProtectionRequest(http.MethodGet, ""))
+	resp := decodeRuntimeResponse(t, rec)
+	if !resp.Judgment.SyncEnabled || resp.Judgment.Shadow || resp.Judgment.AsyncStatus != dlp.JudgmentAsyncAvailable {
+		t.Fatalf("顶层 judgment = %+v", resp.Judgment)
+	}
+	if len(resp.Judgment.Events) != 2 || resp.Judgment.Events[0] != "UserPromptSubmit" || resp.Judgment.Events[1] != "PreToolUse" {
+		t.Fatalf("顶层 events = %v，期望 [UserPromptSubmit PreToolUse]", resp.Judgment.Events)
+	}
+	if resp.Judgment.UpdatedAt == nil || !resp.Judgment.UpdatedAt.Equal(updated) {
+		t.Fatalf("顶层 updated_at = %v，期望 %v", resp.Judgment.UpdatedAt, updated)
+	}
+
+	// JSON 字段名必须与契约一致。
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if _, ok := raw["judgment"]; !ok {
+		t.Fatal("响应缺少顶层 judgment 字段")
+	}
+	var rawRules []map[string]json.RawMessage
+	if err := json.Unmarshal(raw["builtin_rules"], &rawRules); err != nil {
+		t.Fatalf("解析 builtin_rules: %v", err)
+	}
+	if _, ok := rawRules[0]["judgment_coverage"]; !ok {
+		t.Fatal("builtin_rules[0] 缺少 judgment_coverage 字段")
+	}
+}
+
+func TestRuntimeProtectionJudgmentDisabled(t *testing.T) {
+	judgmentStore := &fakeJudgmentRuntime{
+		settings: judgment.Settings{Enabled: false, Events: []string{"PreToolUse"}},
+	}
+	s := &server{policies: &fakeSensitivePolicyStore{}, runtime: judgmentStore, judgmentAsyncAvailable: false}
+	rec := httptest.NewRecorder()
+	s.handleGetRuntimeProtection(rec, runtimeProtectionRequest(http.MethodGet, ""))
+	resp := decodeRuntimeResponse(t, rec)
+
+	if resp.Judgment.SyncEnabled || resp.Judgment.AsyncStatus != dlp.JudgmentAsyncDisabled {
+		t.Fatalf("顶层 judgment = %+v，期望同步关闭、异步 disabled", resp.Judgment)
+	}
+	index := builtinRuleIndex(resp.BuiltinRules)
+	privilege := index["rt.command.privilege"]
+	if privilege.JudgmentCoverage == nil || privilege.JudgmentCoverage.SyncStatus != dlp.JudgmentCoverageDisabled {
+		t.Fatalf("privilege coverage = %+v，期望 disabled", privilege.JudgmentCoverage)
+	}
+	for _, product := range privilege.JudgmentCoverage.Products {
+		if product.Product == "claude-code" && product.Status != dlp.JudgmentCoverageDisabled {
+			t.Fatalf("claude-code status = %q，期望 disabled", product.Status)
+		}
+	}
+}
+
+func TestRuntimeProtectionJudgmentSettingsUnavailable(t *testing.T) {
+	// runtime store 未实现研判设置端口：覆盖 unknown，统计保持零值。
+	untouched := &server{policies: &fakeSensitivePolicyStore{}, judgmentAsyncAvailable: true}
+	resp := getRuntimeProtection(t, untouched)
+	if resp.Judgment.SyncEnabled || resp.Judgment.AsyncStatus != dlp.JudgmentAsyncAvailable {
+		t.Fatalf("顶层 judgment = %+v，期望异步仍按服务端配置", resp.Judgment)
+	}
+	if resp.Judgment.Events == nil || len(resp.Judgment.Events) != 0 {
+		t.Fatalf("不可读设置时顶层 events = %v，期望空数组", resp.Judgment.Events)
+	}
+	index := builtinRuleIndex(resp.BuiltinRules)
+	privilege := index["rt.command.privilege"]
+	if privilege.JudgmentCoverage == nil || privilege.JudgmentCoverage.SyncStatus != dlp.JudgmentCoverageUnknown {
+		t.Fatalf("privilege coverage = %+v，期望 unknown", privilege.JudgmentCoverage)
+	}
+
+	// 设置读取失败与统计读取失败都不影响接口可用性。
+	failing := &fakeJudgmentRuntime{settingsErr: fmt.Errorf("boom"), statsErr: fmt.Errorf("boom")}
+	s := &server{policies: &fakeSensitivePolicyStore{}, runtime: failing, judgmentAsyncAvailable: true}
+	rec := httptest.NewRecorder()
+	s.handleGetRuntimeProtection(rec, runtimeProtectionRequest(http.MethodGet, ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET status = %d，期望 200: %s", rec.Code, rec.Body.String())
+	}
+	failedResp := decodeRuntimeResponse(t, rec)
+	for _, state := range failedResp.BuiltinRules {
+		if state.JudgmentCoverage == nil || state.JudgmentCoverage.SyncStatus != dlp.JudgmentCoverageUnknown {
+			t.Fatalf("规则 %s coverage = %+v，期望 unknown", state.ID, state.JudgmentCoverage)
+		}
+		if state.JudgmentCoverage.Stats.Total != 0 {
+			t.Fatalf("规则 %s stats = %+v，期望零值", state.ID, state.JudgmentCoverage.Stats)
+		}
+	}
+}
+
+func TestRuntimeProtectionSaveIncludesJudgmentCoverage(t *testing.T) {
+	judgmentStore := &fakeJudgmentRuntime{
+		settings: judgment.Settings{Enabled: true, Shadow: true},
+	}
+	s := &server{policies: newFakeProtectionPolicyStore(), runtime: judgmentStore, judgmentAsyncAvailable: true}
+	body := `{"mode":"observe","builtin_rules":[{"id":"rt.command.privilege","enabled":false}]}`
+	rec := httptest.NewRecorder()
+	s.handleSaveRuntimeProtection(rec, runtimeProtectionRequest(http.MethodPut, body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var saveResp runtimeProtectionSaveResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &saveResp); err != nil {
+		t.Fatalf("解析 PUT 响应: %v", err)
+	}
+	index := builtinRuleIndex(saveResp.BuiltinRules)
+	privilege := index["rt.command.privilege"]
+	if privilege.JudgmentCoverage == nil {
+		t.Fatal("保存响应缺少 judgment_coverage")
+	}
+	// settings.Events 为空时按默认 3 个事件，PreToolUse 规则覆盖为 shadow。
+	if privilege.JudgmentCoverage.SyncStatus != dlp.JudgmentCoverageShadow {
+		t.Fatalf("保存响应 sync_status = %q，期望 shadow", privilege.JudgmentCoverage.SyncStatus)
+	}
+	if privilege.JudgmentCoverage.AsyncStatus != dlp.JudgmentAsyncAvailable {
+		t.Fatalf("保存响应 async_status = %q，期望 available", privilege.JudgmentCoverage.AsyncStatus)
+	}
+	for _, state := range saveResp.BuiltinRules {
+		if state.JudgmentCoverage == nil {
+			t.Fatalf("保存响应规则 %s 缺少 judgment_coverage", state.ID)
+		}
 	}
 }

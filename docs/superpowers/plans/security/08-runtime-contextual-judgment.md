@@ -1,7 +1,7 @@
 # 运行时上下文语义研判（Contextual Runtime Judgment）实现方案
 
 - 日期：2026-11-02
-- 状态：设计，未实现
+- 状态：P0/P1/P2 主体已实现（2026-11）；同步链路默认关闭，需完成 10.5 门槛后开启
 - 关系：深化 `07-runtime-protection.md` 的「同步模型升级」预留能力，不替代规则引擎、DLP 和现有告警链路
 - 目标读者：Agent、Backend、Frontend、安全运营
 
@@ -479,7 +479,7 @@ Agent 侧不同步读取 Backend 配置；同步升级开关经策略 Bundle 下
 
 ## 9. 实现落点
 
-### 9.1 P0：异步研判（先交付，不影响现有阻断）
+### 9.1 P0：异步研判（已实现，2026-11）
 
 1. `backend/internal/storage/postgres/runtime.go`
    - `IngestEvents` 事务内、`recordAlert` 之后写 `runtime_judgment_jobs` outbox。
@@ -501,7 +501,7 @@ Agent 侧不同步读取 Backend 配置；同步升级开关经策略 Bundle 下
 8. `backend/internal/app/api.go` 装配模型 Manager、上下文构造器和 Worker；API 进程只处理同步请求，异步仍在 Worker。
 9. 补基础合规项：runtime_events/runtime_alerts/runtime_judgments 的保留期字段与清理 job；策略/防护配置变更审计；研判调用审计（只记 profile/revision/prompt_version/input_hash/tokens/结果码，不记原文）。
 
-### 9.2 P1：同步升级（可选，验证后再开）
+### 9.2 P1：同步升级（链路已实现，默认关闭，验证后再开）
 
 现状阻塞（必须先解决）：
 
@@ -530,7 +530,7 @@ Agent 侧不同步读取 Backend 配置；同步升级开关经策略 Bundle 下
 - 模型输出 schema 非法/证据回查失败 → 本地决策 + `judgment_invalid`。
 - 只有策略显式开启且 `failure_mode=closed`、事件为已验证同步点时才允许 deny；模型 verdict 永不当成权限边界。
 
-### 9.3 P2：会话风险与反馈闭环
+### 9.3 P2：会话风险与反馈闭环（主体已实现，评估闭环待补）
 
 - `runtime_sessions.risk_score`（或派生视图）：异步研判累计、时间衰减、规则命中加权。
 - 风险分超过阈值时，下一轮 `PreToolUse` 触发 review/step-up；高风险动作可 deny，但必须显式策略。
@@ -739,3 +739,68 @@ Agent 侧不同步读取 Backend 配置；同步升级开关经策略 Bundle 下
 - **策略变更审计**：策略发布/回滚、runtime protection 保存/发布、sensitive protection 保存/发布均写 audit record。
 - **同步策略管理 UI**：新增 `/runtime/judgment-settings` GET/PUT 和运行时防护页「AI 上下文研判同步」卡片，支持启用、控制点、超时、置信度、失败模式、会话风险阈值、canary、shadow。
 - **验证**：Go 全量测试/构建、前端 tsc/117 个相关测试/生产构建通过；VM 验证会话风险阻断与 Codex deny。其他产品输出已编译并有单元测试覆盖基础 API，但未逐产品做真实客户端 E2E。
+
+## 18. 控制台可见性（2026-11 实现）
+
+P0（异步研判）、P1（同步链路，默认关闭）和 P2（会话风险/反馈）主体均已实现，本节记录控制台实际展示入口及其契约；字段以 `api/openapi/axivow.yaml` 和当次实现为准。
+
+### 18.1 规则页「AI 兜底」
+
+运行时防护规则列表新增「AI 兜底」列，数据来自 `GET`/`PUT /api/v1/runtime-protection` 响应的 `builtin_rules[].judgment_coverage`：
+
+- `sync_status`：同步兜底覆盖状态，取值 `covered`、`shadow`、`partial`、`uncovered`、`disabled`、`not_applicable`、`unknown`。
+- `async_status`：异步研判是否可用，取值 `available`、`disabled`、`unknown`。
+- `decision_points` / `matched_events`：可咨询同步研判的控制点，以及按事件名匹配到的规则事件。
+- `products[]`：逐产品的 `status`、`control_points`、`matched_events` 和 `reason`。
+- `stats`：该规则的研判总数、成功/失败/不可判定数量和最近研判时间。
+
+语义边界：
+
+- 覆盖按**事件名**匹配，只表示 AI **可能**在该控制点提供建议，不代表某条告警已经命中或已经排除风险。
+- 旧服务端不返回 `judgment_coverage` 时，UI 显示「未上报」，不能显示成「未覆盖」，也不能据此推断 AI 不可用。
+- 当前**没有逐规则 AI 开关**：`judgment_coverage` 是只读覆盖与统计，不进入策略 YAML，不能改变规则的 `enabled`/`mode`。同步研判的开启/关闭仍是组织级 `/runtime/judgment-settings`；异步触发由后端策略决定，二者都不是规则级开关。
+
+### 18.2 异步研判与同步兜底的区别
+
+| 维度 | 异步研判 | 同步兜底 |
+| --- | --- | --- |
+| 触发时机 | 事件落库/告警聚合后由 Worker 执行 | 端点 Hook 在动作前请求 `JudgeRuntimeEvent` |
+| 主要用途 | 告警定级、证据解释、会话风险 | 规则未拒绝时补充 AI 建议，满足条件才升级为 deny |
+| 对动作的影响 | 不改变已发生动作 | 受超时、shadow、canary、`failure_mode` 约束 |
+| 与告警的关系 | 直接挂到 `alert_id` | 按 `session_id + rule_id` 关联到匹配告警 |
+| 覆盖字段 | `judgment_coverage.async_status` | `judgment_coverage.sync_status` 与顶层 `judgment` |
+
+两者都不替代确定性规则：规则 `deny`/`redact` 永远优先；AI 结论是独立于「策略决定」和「执行效果」的第三条轴，不能写入告警状态字段。
+
+`GET /api/v1/runtime-protection` 顶层 `judgment` 返回组织级同步研判概览：`sync_enabled`、`shadow`、`events`、`updated_at`、`async_status`。旧服务端省略时按未知处理，不能假定为关闭。
+
+### 18.3 告警列表、抽屉与 AI 页签
+
+- **告警列表**：每行展示最新研判摘要（`Alert.judgment`，即 `AlertJudgmentSummary`），包含状态、verdict、风险分、置信度、`shadow` 和 `stale`；列表不加载 rationale 等长文本。
+- **告警抽屉概览**：显示同一摘要，固定标注「AI 建议，非策略决定」，点击进入 AI 页签。
+- **AI 页签**：完整研判列表与详情（`/runtime/alerts/{id}/judgments`、`/runtime/judgments/{id}`），包含 verdict、风险分、置信度、中文 rationale、证据事件、模型 profile/版本、耗时和 token；人工结论通过 feedback 追加，不覆盖模型结论。
+
+状态语义：
+
+| 展示 | 数据条件 | 含义 |
+| --- | --- | --- |
+| 未研判 | `Alert.judgment` 为 null 或缺省 | 尚无研判记录 |
+| 研判中 | 异步任务已入队但未完成 | 不能当作安全 |
+| 失败 | `status=failed` | 展示 `error_code`，失败不代表无风险 |
+| 不可判定 | `status=undetermined` 或 `verdict=undetermined` | 上下文/模型失败，不能当作安全 |
+| 预算跳过 | `status=skipped_budget` | 预算耗尽，未执行研判 |
+| 未发现风险 | `verdict=benign` | 只表示未发现风险，不是「安全」 |
+| 可疑 / 恶意 | `verdict=suspicious` / `malicious` | 需要结合证据人工确认 |
+| 影子 | `shadow=true` | 只记录结论，不改变告警状态或动作 |
+| stale | `stale=true` | 研判时间早于告警最近一次命中，提示重新研判 |
+
+### 18.4 同步研判与告警的关联
+
+同步研判发生在事件入库之前，没有 `alert_id`。后端按 `session_id + rule_id` 把研判结果关联到该会话、该规则最近的告警；同一会话同一规则多次命中时取时间最近的一条。关联失败时保留独立研判记录，不伪造告警。`AlertJudgmentSummary.stale` 用于提示关联的研判早于告警最新一次命中。
+
+### 18.5 权限
+
+- `runtime:judgment_read`：查看告警研判列表/详情、规则 AI 覆盖与研判摘要。
+- `runtime:judgment_run`：对告警发起重新研判。
+- 人工结论（feedback）仍使用 `runtime:triage`。
+- 无 `runtime:judgment_read` 时，列表和抽屉不展示研判摘要；不能以「无风险」代替「无权限查看」。

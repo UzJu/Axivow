@@ -12,6 +12,13 @@
 | `defense_mechanism` | 实际检查的内容、时机及处理机制 |
 | `examples[]` | 命中示例，每项包含 `title`、`content` |
 
+运行时防护 GET/PUT 响应的 `builtin_rules[]` 还可包含只读 `judgment_coverage`，用于控制台「AI 兜底」列：
+`sync_status`、`async_status`、`decision_points`、`matched_events`、`products[]` 和 `stats`。
+它按规则 `control_points` 的事件名与 AI 研判事件配置匹配，只表示 AI **可能**在该控制点提供建议，
+不代表某条告警已命中或已排除风险；旧服务端省略该字段时，前端显示「未上报」。
+`judgment_coverage` 是只读覆盖与统计，不写入策略 YAML，也不构成逐规则 AI 开关——
+同步研判的启停仍由组织级 `/runtime/judgment-settings` 控制。
+
 修改 rulepack 检测行为时，同步更新该规则说明和既有 `detection` 信号。
 描述必须符合实际检测范围与产品控制点能力，不能把观察事件描述为可同步阻断，
 不能把会话时间关联描述为精确数据流追踪。示例中的远程资源使用保留示例域名或地址。

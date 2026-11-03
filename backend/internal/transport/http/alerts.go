@@ -6,8 +6,17 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
+
+// canReadJudgments reports whether the caller may see AI judgment summaries
+// attached to alerts. Reading alerts does not imply reading judgment
+// conclusions, so callers without runtime:judgment_read get alerts with the
+// judgment field stripped.
+func canReadJudgments(p principal) bool {
+	return identity.HasPermission(p.User.Role, identity.PermRuntimeJudgmentRead)
+}
 
 // handleListAlerts returns the organization-scoped alert list ordered by
 // last_seen (newest first). It deliberately exposes evidence references only,
@@ -35,6 +44,11 @@ func (s *server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	}
 	if page.Items == nil {
 		page.Items = []runtime.Alert{}
+	}
+	if !canReadJudgments(p) {
+		for i := range page.Items {
+			page.Items[i].Judgment = nil
+		}
 	}
 	writeJSON(w, http.StatusOK, page)
 }
@@ -81,6 +95,9 @@ func (s *server) handleTriageAlert(w http.ResponseWriter, r *http.Request) {
 			writeError(w, r, http.StatusInternalServerError, "internal_error", "更新告警失败")
 		}
 		return
+	}
+	if !canReadJudgments(p) {
+		alert.Judgment = nil
 	}
 	s.recordAudit(r, "runtime.alert.triage", "runtime_alert", alert.ID, "success", map[string]any{
 		"status":   alert.Status,

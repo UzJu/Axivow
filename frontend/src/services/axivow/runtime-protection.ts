@@ -72,6 +72,73 @@ const PRODUCT_SUPPORT_STATUSES: readonly ProductSupportStatus[] = [
   'unsupported',
 ];
 
+/**
+ * AI 兜底同步覆盖状态（GET /runtime-protection 的 judgment_coverage.sync_status）。
+ * 覆盖只表示 AI 可能在该控制点提供建议，不代表已检出或已排除风险。
+ */
+export type JudgmentSyncStatus =
+  | 'covered'
+  | 'shadow'
+  | 'partial'
+  | 'uncovered'
+  | 'disabled'
+  | 'not_applicable'
+  | 'unknown';
+
+export const JUDGMENT_SYNC_STATUSES: readonly JudgmentSyncStatus[] = [
+  'covered',
+  'shadow',
+  'partial',
+  'uncovered',
+  'disabled',
+  'not_applicable',
+  'unknown',
+];
+
+/** 异步 AI 研判的服务端状态；旧 Backend 不返回时按 unknown（未上报）处理。 */
+export type JudgmentAsyncStatus = 'available' | 'disabled' | 'unknown';
+
+/** 单条规则在单个产品上的 AI 兜底覆盖。status 保留后端原文，未知值不猜测。 */
+export type JudgmentProductCoverage = {
+  product: string;
+  status: string;
+  control_points: string[];
+  matched_events: string[];
+  reason?: string;
+};
+
+/** 实际研判次数统计；缺失表示未上报，不能伪造为 0。 */
+export type JudgmentStats = {
+  total: number;
+  succeeded: number;
+  failed: number;
+  undetermined: number;
+  skipped: number;
+  last_judged_at?: string;
+};
+
+/**
+ * 单条内置规则的 AI 兜底覆盖。旧 Backend 不返回时为 undefined，页面必须显示
+ * “未上报”，不能推断为“未覆盖”。products/stats 缺失同样保留为 undefined。
+ */
+export type JudgmentCoverage = {
+  sync_status: JudgmentSyncStatus;
+  async_status: JudgmentAsyncStatus;
+  decision_points: string[];
+  matched_events: string[];
+  products?: JudgmentProductCoverage[];
+  stats?: JudgmentStats;
+};
+
+/** 顶层 judgment：Agent 命中后异步 AI 研判的服务端状态摘要。 */
+export type RuntimeJudgmentSummary = {
+  sync_enabled: boolean;
+  shadow: boolean;
+  events: string[];
+  updated_at?: string;
+  async_status: JudgmentAsyncStatus;
+};
+
 /** 检测方法：确定性规则匹配或启发式加权打分。 */
 export type RuleDetectionMethod = 'deterministic' | 'heuristic';
 
@@ -124,6 +191,8 @@ export type BuiltinRule = {
   product_support?: ProductSupport[];
   detection?: RuntimeRuleDetection;
   guidance?: RuntimeRuleGuidance;
+  /** AI 兜底覆盖；缺失表示服务端未上报，不能推断为未覆盖。 */
+  judgment_coverage?: JudgmentCoverage;
 };
 
 /**
@@ -274,6 +343,116 @@ export function normalizeProductSupport(
     });
   }
   return out;
+}
+
+/**
+ * 归一化 AI 研判同步状态：只接受契约内的取值，未知值一律按 unknown（未上报）
+ * 处理，不猜测为已覆盖或未覆盖。
+ */
+export function normalizeJudgmentSyncStatus(
+  value: unknown,
+): JudgmentSyncStatus {
+  return JUDGMENT_SYNC_STATUSES.includes(value as JudgmentSyncStatus)
+    ? (value as JudgmentSyncStatus)
+    : 'unknown';
+}
+
+/** 异步研判状态只接受 available / disabled，其余（含缺失）按 unknown 处理。 */
+export function normalizeJudgmentAsyncStatus(
+  value: unknown,
+): JudgmentAsyncStatus {
+  return value === 'available' || value === 'disabled' ? value : 'unknown';
+}
+
+function nonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+/** 研判统计：total 缺失或非法时整段按未上报处理，不伪造 0。 */
+function normalizeJudgmentStats(raw: unknown): JudgmentStats | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const total = nonNegativeNumber(raw.total);
+  if (total === undefined) return undefined;
+  const lastJudgedAt =
+    typeof raw.last_judged_at === 'string' && raw.last_judged_at.trim()
+      ? raw.last_judged_at.trim()
+      : undefined;
+  return {
+    total,
+    succeeded: nonNegativeNumber(raw.succeeded) ?? 0,
+    failed: nonNegativeNumber(raw.failed) ?? 0,
+    undetermined: nonNegativeNumber(raw.undetermined) ?? 0,
+    skipped: nonNegativeNumber(raw.skipped) ?? 0,
+    ...(lastJudgedAt ? { last_judged_at: lastJudgedAt } : {}),
+  };
+}
+
+/** 逐产品 AI 覆盖：未声明的数组按未上报处理；未知状态保留原文。 */
+function normalizeJudgmentProducts(
+  raw: unknown,
+): JudgmentProductCoverage[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: JudgmentProductCoverage[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!isPlainObject(item)) continue;
+    const product = typeof item.product === 'string' ? item.product.trim() : '';
+    if (!product || seen.has(product)) continue;
+    seen.add(product);
+    const status =
+      typeof item.status === 'string' && item.status.trim()
+        ? item.status.trim()
+        : 'unknown';
+    const reason =
+      typeof item.reason === 'string' && item.reason.trim()
+        ? item.reason.trim()
+        : undefined;
+    out.push({
+      product,
+      status,
+      control_points: normalizeTagValues(item.control_points),
+      matched_events: normalizeTagValues(item.matched_events),
+      ...(reason ? { reason } : {}),
+    });
+  }
+  return out;
+}
+
+/** 非对象（旧 Backend 或畸形数据）返回 undefined，页面显示“未上报”。 */
+export function normalizeJudgmentCoverage(
+  raw: unknown,
+): JudgmentCoverage | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const products = normalizeJudgmentProducts(raw.products);
+  const stats = normalizeJudgmentStats(raw.stats);
+  return {
+    sync_status: normalizeJudgmentSyncStatus(raw.sync_status),
+    async_status: normalizeJudgmentAsyncStatus(raw.async_status),
+    decision_points: normalizeTagValues(raw.decision_points),
+    matched_events: normalizeTagValues(raw.matched_events),
+    ...(products ? { products } : {}),
+    ...(stats ? { stats } : {}),
+  };
+}
+
+/** 顶层 judgment：非对象或未返回时为 undefined，不能推断异步研判已启用。 */
+export function normalizeRuntimeJudgment(
+  raw: unknown,
+): RuntimeJudgmentSummary | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const updatedAt =
+    typeof raw.updated_at === 'string' && raw.updated_at.trim()
+      ? raw.updated_at.trim()
+      : undefined;
+  return {
+    sync_enabled: raw.sync_enabled === true,
+    shadow: raw.shadow === true,
+    events: normalizeTagValues(raw.events),
+    async_status: normalizeJudgmentAsyncStatus(raw.async_status),
+    ...(updatedAt ? { updated_at: updatedAt } : {}),
+  };
 }
 
 /**
@@ -596,6 +775,8 @@ export type RuntimeProtectionConfig = {
   scope?: { products?: string[] };
   /** 旧 Backend 不返回该字段；undefined 表示无法读取内置规则目录。 */
   builtin_rules?: BuiltinRule[];
+  /** 顶层异步研判摘要；旧 Backend 不返回时为 undefined，页面显示“未上报”。 */
+  judgment?: RuntimeJudgmentSummary;
 };
 
 export type RuntimeProtectionSaveResult = {
@@ -637,6 +818,7 @@ function normalizeBuiltinRule(raw: unknown): BuiltinRule | null {
   const productSupport = normalizeProductSupport(item.product_support);
   const detection = normalizeRuleDetection(item.detection);
   const guidance = normalizeRuleGuidance(item.guidance);
+  const judgmentCoverage = normalizeJudgmentCoverage(item.judgment_coverage);
   return {
     id: item.id,
     category: typeof item.category === 'string' ? item.category : '',
@@ -661,6 +843,7 @@ function normalizeBuiltinRule(raw: unknown): BuiltinRule | null {
     ...(productSupport ? { product_support: productSupport } : {}),
     ...(detection ? { detection } : {}),
     ...(guidance ? { guidance } : {}),
+    ...(judgmentCoverage ? { judgment_coverage: judgmentCoverage } : {}),
   };
 }
 
@@ -753,6 +936,10 @@ export function normalizeRuntimeProtectionConfig(
   const builtinRules = normalizeBuiltinRules(data.builtin_rules);
   if (builtinRules) {
     config.builtin_rules = builtinRules;
+  }
+  const judgment = normalizeRuntimeJudgment(data.judgment);
+  if (judgment) {
+    config.judgment = judgment;
   }
   return config;
 }

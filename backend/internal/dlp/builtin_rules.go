@@ -66,6 +66,9 @@ type BuiltinRuleState struct {
 	Source         string           `json:"source"`
 	Params         map[string]any   `json:"params,omitempty"`
 	ProductSupport []ProductSupport `json:"product_support"`
+	// JudgmentCoverage 是组织研判设置与事件匹配折算出的逐规则覆盖和实际
+	// 研判统计；仅在 HTTP 响应附加，目录本身不计算。
+	JudgmentCoverage *RuleJudgmentCoverage `json:"judgment_coverage,omitempty"`
 }
 
 // builtinRuleCatalog 的声明顺序即控制台展示顺序：先 M3a 的 12 条规则，再

@@ -5,19 +5,53 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
 
+// alertSelect reads one alert row plus its newest judgment. The lateral join
+// matches a judgment either by its direct alert link (asynchronous worker
+// result) or, for synchronous judgments without an alert id, by the alert's
+// native session id and rule id. Only the latest match is attached.
+//
+// The alert table stays unqualified and the lateral columns carry a
+// judgment_ prefix so the WHERE/ORDER BY fragments appended by GetAlert and
+// ListAlerts remain unambiguous.
 const alertSelect = `SELECT id, organization_id, dedup_key, protection_id, rule_id,
        severity, rule_severity, category, control_point, decision_action,
        rule_mode, reason, evidence, status, assignee_id, count, first_seen, last_seen,
        evidence_event_ids, effect_status, policy_version, model_version, scope,
        exception_id, triage_comment, created_at, updated_at,
-       COALESCE(asset_id::text, ''), COALESCE(asset_version_id::text, ''), asset_link_source
-FROM runtime_alerts`
+       COALESCE(asset_id::text, ''), COALESCE(asset_version_id::text, ''), asset_link_source,
+       j.judgment_id, j.judgment_status, j.judgment_verdict, j.judgment_risk_score,
+       j.judgment_confidence, j.judgment_recommended_action, j.judgment_trigger_kind,
+       j.judgment_error_code, j.judgment_shadow, j.judgment_created_at, j.judgment_stale
+FROM runtime_alerts
+LEFT JOIN LATERAL (
+    SELECT j.id::text AS judgment_id,
+           j.status AS judgment_status,
+           COALESCE(j.verdict, '') AS judgment_verdict,
+           j.risk_score AS judgment_risk_score,
+           j.confidence AS judgment_confidence,
+           j.recommended_action AS judgment_recommended_action,
+           j.trigger_kind AS judgment_trigger_kind,
+           j.error_code AS judgment_error_code,
+           j.shadow AS judgment_shadow,
+           j.created_at AS judgment_created_at,
+           (j.created_at < runtime_alerts.last_seen) AS judgment_stale
+    FROM runtime_judgments j
+    WHERE j.organization_id = runtime_alerts.organization_id
+      AND (j.alert_id = runtime_alerts.id
+           OR (j.alert_id IS NULL
+               AND COALESCE(runtime_alerts.scope->>'session_id', '') <> ''
+               AND j.session_id = runtime_alerts.scope->>'session_id'
+               AND COALESCE(j.rule_id, '') = runtime_alerts.rule_id))
+    ORDER BY j.created_at DESC, j.id DESC
+    LIMIT 1
+) j ON true`
 
 // alertUpsertSQL aggregates repeated hits on one active dedup key. The
 // partial-index predicate must stay identical to migration 00024 so PostgreSQL
@@ -71,6 +105,11 @@ RETURNING id`
 func scanAlert(row rowScanner) (runtime.Alert, error) {
 	var a runtime.Alert
 	var evidenceIDs, evidence, scope []byte
+	var judgmentID, judgmentStatus, judgmentVerdict, judgmentAction, judgmentTrigger, judgmentError *string
+	var judgmentRisk *int
+	var judgmentConfidence *float64
+	var judgmentShadow, judgmentStale *bool
+	var judgmentCreatedAt *time.Time
 	if err := row.Scan(
 		&a.ID, &a.OrganizationID, &a.DedupKey, &a.ProtectionID, &a.RuleID,
 		&a.Severity, &a.RuleSeverity, &a.Category, &a.ControlPoint,
@@ -79,8 +118,26 @@ func scanAlert(row rowScanner) (runtime.Alert, error) {
 		&evidenceIDs, &a.EffectStatus, &a.PolicyVersion, &a.ModelVersion, &scope,
 		&a.ExceptionID, &a.Comment, &a.CreatedAt, &a.UpdatedAt,
 		&a.AssetID, &a.AssetVersionID, &a.AssetLinkSource,
+		&judgmentID, &judgmentStatus, &judgmentVerdict, &judgmentRisk,
+		&judgmentConfidence, &judgmentAction, &judgmentTrigger,
+		&judgmentError, &judgmentShadow, &judgmentCreatedAt, &judgmentStale,
 	); err != nil {
 		return runtime.Alert{}, err
+	}
+	if judgmentID != nil && judgmentStatus != nil && judgmentCreatedAt != nil {
+		a.Judgment = &runtime.AlertJudgmentSummary{
+			ID:                *judgmentID,
+			Status:            *judgmentStatus,
+			Verdict:           stringOrEmpty(judgmentVerdict),
+			RiskScore:         intOrZero(judgmentRisk),
+			Confidence:        floatOrZero(judgmentConfidence),
+			RecommendedAction: stringOrEmpty(judgmentAction),
+			TriggerKind:       stringOrEmpty(judgmentTrigger),
+			ErrorCode:         stringOrEmpty(judgmentError),
+			Shadow:            judgmentShadow != nil && *judgmentShadow,
+			CreatedAt:         *judgmentCreatedAt,
+			Stale:             judgmentStale != nil && *judgmentStale,
+		}
 	}
 	a.EvidenceEventIDs = []string{}
 	if len(evidenceIDs) > 0 {
@@ -317,4 +374,25 @@ func isInvalidUUID(err error) bool {
 		return pgErr.SQLState() == "22P02"
 	}
 	return false
+}
+
+func stringOrEmpty(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+func intOrZero(value *int) int {
+	if value == nil {
+		return 0
+	}
+	return *value
+}
+
+func floatOrZero(value *float64) float64 {
+	if value == nil {
+		return 0
+	}
+	return *value
 }

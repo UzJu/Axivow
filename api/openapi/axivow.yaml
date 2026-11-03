@@ -4056,8 +4056,44 @@ components:
           description: How the alert's asset linkage was resolved. Empty means historical or not attempted.
         exception_id: { type: [string, 'null'], format: uuid }
         comment: { type: string, description: Latest triage comment. }
+        judgment:
+          description: |
+            Latest contextual AI judgment linked to this alert (by session+rule
+            for synchronous judgments, or by alert for asynchronous ones).
+            Null or omitted means no judgment has been produced yet. This is an
+            independent evidence axis; it never changes `status` or `severity`.
+          oneOf:
+            - $ref: '#/components/schemas/AlertJudgmentSummary'
+            - type: 'null'
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+
+    AlertJudgmentSummary:
+      type: object
+      description: Compact view of the latest AI judgment attached to an alert.
+      required: [judgment_id, status, risk_score, confidence, shadow, created_at, stale]
+      properties:
+        judgment_id: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [succeeded, failed, undetermined, skipped_budget]
+        verdict:
+          type: string
+          enum: [benign, suspicious, malicious, undetermined]
+        risk_score: { type: integer, minimum: 0, maximum: 100 }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        recommended_action:
+          type: string
+          enum: [allow, review, block, '']
+        trigger_kind: { type: string }
+        error_code: { type: string }
+        shadow:
+          type: boolean
+          description: True when the judgment was recorded without changing alert state.
+        created_at: { type: string, format: date-time }
+        stale:
+          type: boolean
+          description: Judgment time is earlier than the alert's most recent hit.
 
     AlertList:
       type: object
@@ -4764,6 +4800,65 @@ components:
             rule's effective `mode` still applies globally; this field does not
             change execution mode.
           items: { $ref: '#/components/schemas/ProductSupport' }
+        judgment_coverage:
+          type: object
+          description: |
+            Read-only AI contextual-judgment coverage for this rule. Coverage is
+            matched by event name: it only means AI may be able to provide advice
+            at that control point, not that a risk has been hit or excluded for a
+            specific alert. It never changes the rule's `enabled`/`mode` and is
+            not a per-rule AI switch. Older servers omit this field; the console
+            must then show "未上报" instead of treating the rule as uncovered.
+          properties:
+            sync_status:
+              type: string
+              enum: [covered, shadow, partial, uncovered, disabled, not_applicable, unknown]
+              description: >-
+                Synchronous AI fallback coverage: `covered` means the rule's
+                matched events can be judged synchronously; `shadow` means
+                conclusions are recorded without blocking; `partial` means only
+                some matched events/products are covered; `uncovered` means no
+                synchronous judgment is available; `disabled` means the sync
+                switch is off; `not_applicable` means the rule is planned or no
+                product supports synchronous judgment for it; `unknown` means
+                old/insufficient data or unreadable settings.
+            async_status:
+              type: string
+              enum: [available, disabled, unknown]
+              description: Whether asynchronous AI judgment could consume this rule's alerts.
+            decision_points:
+              type: array
+              description: Control points where a synchronous judgment could be consulted.
+              items: { type: string }
+            matched_events:
+              type: array
+              description: Rule event names that matched the configured judgment events.
+              items: { type: string }
+            products:
+              type: array
+              items:
+                type: object
+                properties:
+                  product: { type: string }
+                  status:
+                    type: string
+                    enum: [covered, shadow, partial, uncovered, disabled, not_applicable, unknown]
+                  control_points:
+                    type: array
+                    items: { type: string }
+                  matched_events:
+                    type: array
+                    items: { type: string }
+                  reason: { type: string }
+            stats:
+              type: object
+              properties:
+                total: { type: integer }
+                succeeded: { type: integer }
+                failed: { type: integer }
+                undetermined: { type: integer }
+                skipped: { type: integer }
+                last_judged_at: { type: string, format: date-time }
         params:
           type: object
           additionalProperties: true
@@ -4958,7 +5053,16 @@ components:
         enabled: { type: boolean }
         events:
           type: array
-          items: { type: string, enum: [UserPromptSubmit, PreToolUse, PermissionRequest, ConfigChange, PostToolBatch] }
+          description: |
+            Events allowed to trigger synchronous judgment. Allowed values:
+            `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`,
+            `ConfigChange`, `PostToolBatch`, `preToolUse`,
+            `beforeSubmitPrompt`, `beforeShellExecution`,
+            `beforeMCPExecution`, `beforeReadFile`, `beforeTabFileRead`,
+            `subagentStart`, `tool.execute.before`, `pre_tool_call`,
+            `TaskStart`, `before_tool_call`, `before_agent_run`.
+            Values outside this list are ignored by the server.
+          items: { type: string }
         timeout_ms: { type: integer, minimum: 100, maximum: 180000 }
         min_confidence: { type: number, minimum: 0, maximum: 1 }
         failure_mode: { type: string, enum: [observe, closed] }
@@ -4987,6 +5091,28 @@ components:
         builtin_rules:
           type: array
           items: { $ref: '#/components/schemas/BuiltinRuleState' }
+        judgment:
+          type: object
+          description: |
+            AI contextual-judgment sync overview for this organization (GET
+            response only). Older servers omit it; the console must treat it as
+            unknown instead of assuming judgment is off.
+          properties:
+            sync_enabled:
+              type: boolean
+              description: Whether synchronous AI fallback is enabled for pre-action control points.
+            shadow:
+              type: boolean
+              description: When true, synchronous conclusions are recorded but never block.
+            events:
+              type: array
+              description: Events configured for synchronous judgment.
+              items: { type: string }
+            updated_at: { type: string, format: date-time }
+            async_status:
+              type: string
+              enum: [available, disabled, unknown]
+              description: Whether the asynchronous judgment pipeline is available.
 
     RuntimeProtectionSaveRequest:
       type: object

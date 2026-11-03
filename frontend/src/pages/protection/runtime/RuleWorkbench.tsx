@@ -12,8 +12,12 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
+import dayjs from 'dayjs';
 import type {
   BuiltinRule,
+  JudgmentAsyncStatus,
+  JudgmentCoverage,
+  JudgmentSyncStatus,
   ProductSupport,
   ProductSupportStatus,
   ProtectionMode,
@@ -31,6 +35,7 @@ const COLUMN_WIDTHS = {
   rule: 245,
   description: 290,
   products: 150,
+  judgment: 120,
   mode: 175,
   enabled: 65,
   actions: 100,
@@ -39,6 +44,7 @@ const COLUMN_WIDTHS = {
 const TABLE_SCROLL_X =
   COLUMN_WIDTHS.rule +
   COLUMN_WIDTHS.products +
+  COLUMN_WIDTHS.judgment +
   COLUMN_WIDTHS.mode +
   COLUMN_WIDTHS.description +
   COLUMN_WIDTHS.enabled +
@@ -192,6 +198,69 @@ export function productSupportSummary(
     .join(' · ');
 }
 
+/**
+ * AI 兜底状态映射。覆盖只表示 AI 可能在该控制点提供建议，不代表已检出或
+ * 已排除风险；缺失/未知一律显示“未上报”，不能推断为“未覆盖”。
+ */
+export const judgmentStatusMeta: Record<
+  JudgmentSyncStatus,
+  { label: string; color?: string }
+> = {
+  covered: { label: '已覆盖', color: 'blue' },
+  shadow: { label: '已覆盖 · 影子', color: 'gold' },
+  partial: { label: '部分覆盖', color: 'blue' },
+  uncovered: { label: '未覆盖' },
+  disabled: { label: '未启用' },
+  not_applicable: { label: '不适用' },
+  unknown: { label: '未上报', color: 'orange' },
+};
+
+/** 异步研判状态文案；只用于顶层状态条与详情，不作为逐规则列。 */
+export const judgmentAsyncStatusLabel: Record<JudgmentAsyncStatus, string> = {
+  available: '已启用',
+  disabled: '未启用',
+  unknown: '未上报',
+};
+
+/**
+ * 固定说明：覆盖不等于检出，也不等于安全结论。表格 Tooltip 与详情都必须
+ * 原样展示，不能改写为“已防护”。
+ */
+export const JUDGMENT_COVERAGE_DISCLAIMER =
+  '覆盖只表示 AI 可能在该控制点提供建议，不代表已检出或已排除风险；未发现风险不是安全结论。';
+
+/** 逐产品状态文案：已知同步状态用中文，未知值保留后端原文。 */
+export function judgmentStatusLabel(status: string): string {
+  return judgmentStatusMeta[status as JudgmentSyncStatus]?.label ?? status;
+}
+
+function formatJudgmentTime(value: string): string {
+  const time = dayjs(value);
+  return time.isValid() ? time.format('YYYY-MM-DD HH:mm:ss') : value;
+}
+
+/** 表格 Tooltip：固定说明 + 实际统计；没有统计时不伪造 0。 */
+function judgmentTooltip(coverage?: JudgmentCoverage) {
+  const stats = coverage?.stats;
+  return (
+    <div style={{ maxWidth: 320 }}>
+      <div>{JUDGMENT_COVERAGE_DISCLAIMER}</div>
+      {stats ? (
+        <div style={{ marginTop: 6 }}>
+          <div>
+            实际研判：总次数 {stats.total} · 成功 {stats.succeeded} · 失败{' '}
+            {stats.failed} · 不可判定 {stats.undetermined} · 预算跳过{' '}
+            {stats.skipped}
+          </div>
+          {stats.last_judged_at ? (
+            <div>最近研判：{formatJudgmentTime(stats.last_judged_at)}</div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 type BuiltinRuleTableProps = {
   rules: BuiltinRule[];
   pagination: TablePaginationConfig;
@@ -279,6 +348,27 @@ export function BuiltinRuleTable({
               查看 {support.length} 个产品
             </Button>
           </Flex>
+        );
+      },
+    },
+    {
+      title: 'AI 兜底',
+      key: 'judgment',
+      width: COLUMN_WIDTHS.judgment,
+      render: (_, rule) => {
+        if (!rule.implemented) {
+          return (
+            <Typography.Text type="secondary">不适用（未实现）</Typography.Text>
+          );
+        }
+        const coverage = rule.judgment_coverage;
+        const meta = coverage
+          ? judgmentStatusMeta[coverage.sync_status]
+          : judgmentStatusMeta.unknown;
+        return (
+          <Tooltip title={judgmentTooltip(coverage)}>
+            <Tag color={meta.color}>{meta.label}</Tag>
+          </Tooltip>
         );
       },
     },
@@ -458,6 +548,14 @@ export function PlannedRuleTable({
         ),
     },
     {
+      title: 'AI 兜底',
+      key: 'judgment',
+      width: COLUMN_WIDTHS.judgment,
+      render: () => (
+        <Typography.Text type="secondary">不适用（未实现）</Typography.Text>
+      ),
+    },
+    {
       title: '默认模式',
       dataIndex: 'default_mode',
       width: 100,
@@ -500,7 +598,7 @@ export function PlannedRuleTable({
       columns={columns}
       dataSource={rules}
       pagination={pagination}
-      scroll={{ x: 1258 }}
+      scroll={{ x: 1378 }}
     />
   );
 }
