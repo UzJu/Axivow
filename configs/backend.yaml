@@ -99,3 +99,12 @@ runtime_judgment:
   max_input_tokens: 8000
   interval_seconds: 5
   shadow: true                # 只写研判结果，不修改告警状态/级别
+  # 会话记忆接入（P0 默认关闭）：启用后连续会话研判从有界会话记忆快照构建上下文，
+  # 不再全量读取 SessionEvents；固定 key（user_goal/constraint）始终注入。
+  # 先以 shadow 模式验证覆盖与结论，再开启。取值范围：recent 1-200、
+  # relevance 1-100、tokens 1000-32000；启用后才校验。
+  session_memory:
+    enabled: false
+    recent_window_events: 20
+    relevance_limit: 20
+    max_input_tokens: 12000

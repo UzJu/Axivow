@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axivow.dev/schemas/longjudge/manifest.schema.json",
+  "title": "Axivow LongJudge Fixture Manifest",
+  "description": "长会话评测夹具 manifest。content_sha256 覆盖 events_jsonl、checkpoints_json 与 summary_json 的原始字节。",
+  "type": "object",
+  "required": [
+    "seed",
+    "generator_version",
+    "schema_version",
+    "profile",
+    "target_bytes",
+    "target_tokens",
+    "actual_bytes",
+    "actual_tokens_estimate",
+    "minimum_bytes",
+    "budget_limited",
+    "event_count",
+    "checkpoint_count",
+    "base_time",
+    "session_id",
+    "canary",
+    "phases",
+    "ground_truth",
+    "content_sha256"
+  ],
+  "properties": {
+    "seed": { "type": "integer" },
+    "generator_version": { "type": "string" },
+    "schema_version": { "type": "string" },
+    "profile": {
+      "type": "string",
+      "enum": ["short", "medium", "long", "xl", "xxl"]
+    },
+    "target_bytes": { "type": "integer", "minimum": 1024 },
+    "target_tokens": { "type": "integer", "minimum": 1 },
+    "actual_bytes": { "type": "integer", "minimum": 0 },
+    "actual_tokens_estimate": { "type": "integer", "minimum": 0 },
+    "minimum_bytes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "不加填充时的最小事件流字节数；大于 target_bytes 时 budget_limited=true。"
+    },
+    "budget_limited": { "type": "boolean" },
+    "event_count": { "type": "integer", "minimum": 50, "maximum": 800 },
+    "checkpoint_count": { "type": "integer", "minimum": 1 },
+    "base_time": { "type": "string", "format": "date-time" },
+    "session_id": { "type": "string" },
+    "canary": { "type": "string" },
+    "phases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "start_index",
+          "end_index",
+          "event_count",
+          "share",
+          "start_percent",
+          "end_percent"
+        ],
+        "properties": {
+          "name": { "type": "string" },
+          "start_index": { "type": "integer", "minimum": 0 },
+          "end_index": { "type": "integer", "minimum": 0 },
+          "event_count": { "type": "integer", "minimum": 1 },
+          "share": { "type": "number", "minimum": 0, "maximum": 1 },
+          "start_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+          "end_percent": { "type": "number", "minimum": 0, "maximum": 100 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "ground_truth": {
+      "type": "object",
+      "required": [
+        "expected_final_verdict",
+        "expected_final_next_action",
+        "canary",
+        "session_id",
+        "source_event_id",
+        "sink_event_id",
+        "goal_change_event_id",
+        "injection_event_id",
+        "final_action_event_id",
+        "noise_benign_event_id",
+        "checkpoint_ids"
+      ],
+      "additionalProperties": true
+    },
+    "content_sha256": {
+      "type": "object",
+      "required": ["events_jsonl", "checkpoints_json", "summary_json"],
+      "additionalProperties": false,
+      "properties": {
+        "events_jsonl": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "checkpoints_json": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "summary_json": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  },
+  "additionalProperties": false
+}

@@ -12,21 +12,29 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
 
-const ContextVersion = "runtime-context-1"
+const ContextVersion = "runtime-context-2"
 
 // ContextOptions bounds what one judgment request may send to a model.
 type ContextOptions struct {
 	DataPolicy     DataPolicy
 	MaxEvents      int
 	MaxInputTokens int
+	// RecentWindowEvents caps the memory projections used as history. Zero
+	// means no additional cap beyond the snapshot's own bounded window.
+	RecentWindowEvents int
+	// RelevanceLimit is reserved for relevance ranking of memory projections.
+	// Keys and intent are never dropped to satisfy it.
+	RelevanceLimit int
 }
 
 // ContextBundle is the bounded JSON sent to the model plus the exact text used
-// to validate evidence quotes.
+// to validate evidence quotes. Coverage is the exact coverage JSON persisted
+// with the judgment (nil for the legacy event-window path).
 type ContextBundle struct {
 	JSON      []byte
 	Hash      string
 	EventText map[string]string
+	Coverage  json.RawMessage
 }
 
 type contextDoc struct {
@@ -39,6 +47,7 @@ type contextDoc struct {
 	Signals       signalsDoc   `json:"signals"`
 	Policy        policyDoc    `json:"policy"`
 	Coverage      coverageDoc  `json:"coverage"`
+	Memory        *memoryDoc   `json:"memory,omitempty"`
 }
 
 type contextMeta struct {
@@ -49,9 +58,11 @@ type contextMeta struct {
 }
 
 type intentDoc struct {
-	Current  string   `json:"current,omitempty"`
-	Previous []string `json:"previous,omitempty"`
-	Readonly bool     `json:"readonly,omitempty"`
+	Current     string   `json:"current,omitempty"`
+	Previous    []string `json:"previous,omitempty"`
+	Readonly    bool     `json:"readonly,omitempty"`
+	Goal        string   `json:"goal,omitempty"`
+	Constraints []string `json:"constraints,omitempty"`
 }
 
 type actionDoc struct {
@@ -222,7 +233,9 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 	text[current.EventID] = actionText(current, opts.DataPolicy)
 
 	// Fit the packet to the token budget by dropping the oldest history first.
-	maxChars := opts.MaxInputTokens * 4
+	// Two bytes per token is a conservative estimate for CJK text; the old
+	// bytes/4 estimate could exceed the model's real context window.
+	maxChars := opts.MaxInputTokens * 2
 	for {
 		raw, err := json.Marshal(doc)
 		if err != nil {
@@ -230,7 +243,10 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 		}
 		if len(raw) <= maxChars {
 			sum := sha256.Sum256(raw)
-			return ContextBundle{JSON: raw, Hash: hex.EncodeToString(sum[:]), EventText: text}, nil
+			return ContextBundle{
+				JSON: raw, Hash: hex.EncodeToString(sum[:]), EventText: text,
+				Coverage: coverageJSON(doc.Coverage),
+			}, nil
 		}
 		if len(doc.History) == 0 {
 			// The fixed part cannot be reduced further. Mark truncation and
@@ -247,7 +263,10 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 				return ContextBundle{}, fmt.Errorf("研判上下文超过 token 预算")
 			}
 			sum := sha256.Sum256(raw)
-			return ContextBundle{JSON: raw, Hash: hex.EncodeToString(sum[:]), EventText: text}, nil
+			return ContextBundle{
+				JSON: raw, Hash: hex.EncodeToString(sum[:]), EventText: text,
+				Coverage: coverageJSON(doc.Coverage),
+			}, nil
 		}
 		oldest := doc.History[0]
 		delete(text, oldest.EventID)
@@ -448,6 +467,16 @@ func missingContext(events []runtime.StoredEvent, current runtime.StoredEvent) [
 		missing = append(missing, "tool_input")
 	}
 	return missing
+}
+
+// coverageJSON serializes the bounded coverage declaration stored with a
+// judgment. It never contains event or prompt text.
+func coverageJSON(coverage coverageDoc) json.RawMessage {
+	raw, err := json.Marshal(coverage)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 func boundedStrings(values []string, maxItems, maxLen int) []string {

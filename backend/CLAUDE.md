@@ -79,3 +79,11 @@
 ### 全局模型配置修订
 
 模型目录是系统级共享能力，管理入口 `/system/settings`，规范 API 为 `/api/v1/system/model-configuration`。`default_profile` 替代开发中的 Skill 专属字段，各业务复用通用 Generate/ResolveProfile 接口。控制台使用结构化供应商/模型表单；API Key write-only 保存到 0600 Secret 文件，YAML 仍只保存引用。`models_file` 配置支持 API/Worker 自动读取新 revision。以上规则优先于前文初版仅只读/测试接口的状态描述。
+
+## 运行时研判与会话记忆（P0）
+
+- `runtime_judgment` 控制异步上下文研判；`models` 提供模型 Profile。`runtime_judgment.session_memory.enabled` 默认 false，只有显式开启后才让无告警的连续会话研判使用有界会话记忆快照；告警研判仍走原有事件窗口。启用前先保持 `shadow: true` 验证。
+- `session_memory` 参数：`recent_window_events`（1–200）、`relevance_limit`（1–100，P0 预留）、`max_input_tokens`（1000–32000）。未知字段拒绝，禁止环境变量覆盖。
+- 记忆表为 `runtime_session_memory`、`runtime_session_memory_keys`、`runtime_session_memory_events`；P0 不建版本/任务表，不调用模型摘要。`GET /api/v1/runtime/sessions/{sessionID}/memory`（`runtime:judgment_read`）返回 coverage、keys、确定性 digest 和最近投影。
+- 当前事件之后的事件不进入 history；`user_goal`/`constraint` 固定保留；高风险非 shadow 研判写入 `high_risk` key，但只存分数/结论/证据 ID。Mods 等不暴露 prompt 原文的事件会标记 `prompt_text_unavailable`，不得伪造目标。
+- P0 的 recent 是查询时最近 20 条投影再过滤；当前事件早于该窗口时 history 可能为空，coverage 必须显式标记，不能当作无历史/无风险。P1 才能实现 before-current 窗口、模型摘要、版本/任务表和 FTS。

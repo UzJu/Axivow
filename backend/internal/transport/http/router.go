@@ -219,6 +219,8 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("POST /api/v1/runtime/judgments/{judgmentID}/feedback", s.wrap(s.handleJudgmentFeedback, identity.PermRuntimeTriage))
 	// Continuous session judgments and their risk summary.
 	mux.Handle("GET /api/v1/runtime/sessions/{sessionID}/judgments", s.wrap(s.handleListSessionJudgments, identity.PermRuntimeJudgmentRead))
+	// Bounded deterministic session memory for long-session judgment context.
+	mux.Handle("GET /api/v1/runtime/sessions/{sessionID}/memory", s.wrap(s.handleGetSessionMemory, identity.PermRuntimeJudgmentRead))
 
 	// Runtime sessions and control actions.
 	mux.Handle("GET /api/v1/sessions", s.wrap(s.handleListSessions, identity.PermRuntimeRead))

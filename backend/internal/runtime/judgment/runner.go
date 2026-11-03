@@ -10,6 +10,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/memory"
 )
 
 // Config controls one runner. ProfileID is optional: empty means the platform
@@ -21,6 +22,18 @@ type Config struct {
 	MaxEvents      int
 	MaxInputTokens int
 	Shadow         bool
+	// SessionMemoryEnabled routes continuous (alert-free) session jobs through
+	// the bounded session memory snapshot instead of the full SessionEvents
+	// window. Alert jobs keep the legacy event-window path.
+	SessionMemoryEnabled bool
+	// RecentWindowEvents caps history projections from the memory snapshot.
+	RecentWindowEvents int
+	// RelevanceLimit is reserved for memory relevance ranking. Fixed keys and
+	// intent are never dropped to satisfy it.
+	RelevanceLimit int
+	// SessionMemoryMaxInputTokens bounds the memory context packet. Zero means
+	// the assemble default (12000 tokens from configuration).
+	SessionMemoryMaxInputTokens int
 }
 
 // Model is the bounded model invocation surface. *modelprovider.Service
@@ -48,6 +61,17 @@ type Runner struct {
 // product, instance, OS user) before a context can be built.
 type sessionReader interface {
 	GetAgentSession(ctx context.Context, orgID, sessionID string) (runtime.Session, error)
+}
+
+// sessionMemoryReader and sessionEventReader are optional capabilities of the
+// judgment store. The memory path requires both; a store that cannot provide
+// them fails explicitly instead of falling back to a full SessionEvents scan.
+type sessionMemoryReader interface {
+	SessionMemorySnapshot(ctx context.Context, orgID, sessionID string) (memory.Snapshot, error)
+}
+
+type sessionEventReader interface {
+	SessionEvent(ctx context.Context, orgID, sessionID, eventID string) (runtime.StoredEvent, error)
 }
 
 // ProcessOne claims at most one job. It returns false when the queue is empty.
@@ -102,11 +126,23 @@ func (r *Runner) ProcessOne(ctx context.Context) (bool, error) {
 		judgment.ControlPoint = alert.ControlPoint
 	}
 	judgment.EndpointID = alert.Scope.EndpointID
-	events, err := r.Store.SessionEvents(ctx, job.OrganizationID, job.SessionID)
-	if err != nil {
-		return r.saveFailure(ctx, job, judgment, "context_unavailable", err)
+	if r.Config.SessionMemoryEnabled && strings.TrimSpace(job.AlertID) == "" {
+		// Continuous session jobs use the bounded memory snapshot. On any
+		// failure the job is recorded as context_unavailable; it never falls
+		// back to loading the full session window (that would silently restore
+		// the O(N²) path the memory snapshot exists to avoid).
+		evaluated, err := r.evaluateSessionMemory(ctx, alert, job)
+		if err != nil {
+			return r.saveFailure(ctx, job, judgment, "context_unavailable", err)
+		}
+		judgment = evaluated
+	} else {
+		events, err := r.Store.SessionEvents(ctx, job.OrganizationID, job.SessionID)
+		if err != nil {
+			return r.saveFailure(ctx, job, judgment, "context_unavailable", err)
+		}
+		judgment = r.Evaluate(ctx, alert, events, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.Shadow)
 	}
-	judgment = r.Evaluate(ctx, alert, events, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.Shadow)
 	if err := r.Store.SaveJudgment(ctx, job, judgment); err != nil {
 		return true, fmt.Errorf("保存研判结果: %w", err)
 	}
@@ -146,12 +182,34 @@ func alertForSession(job Job, session runtime.Session) runtime.Alert {
 	}
 }
 
-// Evaluate builds the context packet and calls the configured model. It never
-// writes to the database, so both the forked worker and the synchronous RPC
-// share exactly the same validation and merge semantics.
+// Evaluate builds the context packet from the event window and calls the
+// configured model. It never writes to the database, so both the forked worker
+// and the synchronous RPC share exactly the same validation and merge
+// semantics. The alert path keeps the legacy event-window behavior.
 func (r *Runner) Evaluate(ctx context.Context, alert runtime.Alert, events []runtime.StoredEvent, eventID string, trigger TriggerKind, policyVersion string, shadow bool) Judgment {
+	judgment := r.baseJudgment(alert, eventID, trigger, policyVersion, shadow)
+	bundle, err := BuildContext(alert, events, eventID, ContextOptions{
+		DataPolicy:     r.Config.DataPolicy,
+		MaxEvents:      r.Config.MaxEvents,
+		MaxInputTokens: r.Config.MaxInputTokens,
+	})
+	if err != nil {
+		return failJudgment(judgment, "context_unavailable")
+	}
+	return r.evaluateBundle(ctx, judgment, bundle)
+}
+
+// EvaluateBundle calls the configured model with an already-built context
+// packet. The memory path uses it to pass the snapshot-derived bundle while
+// sharing the exact same validation, evidence checks and merge semantics as the
+// event-window path. Coverage is persisted on the judgment.
+func (r *Runner) EvaluateBundle(ctx context.Context, alert runtime.Alert, bundle ContextBundle, eventID string, trigger TriggerKind, policyVersion string, shadow bool) Judgment {
+	return r.evaluateBundle(ctx, r.baseJudgment(alert, eventID, trigger, policyVersion, shadow), bundle)
+}
+
+func (r *Runner) baseJudgment(alert runtime.Alert, eventID string, trigger TriggerKind, policyVersion string, shadow bool) Judgment {
 	now := r.now()
-	judgment := Judgment{
+	return Judgment{
 		OrganizationID: alert.OrganizationID,
 		AlertID:        alert.ID,
 		EventID:        eventID,
@@ -170,15 +228,11 @@ func (r *Runner) Evaluate(ctx context.Context, alert runtime.Alert, events []run
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	bundle, err := BuildContext(alert, events, eventID, ContextOptions{
-		DataPolicy:     r.Config.DataPolicy,
-		MaxEvents:      r.Config.MaxEvents,
-		MaxInputTokens: r.Config.MaxInputTokens,
-	})
-	if err != nil {
-		return failJudgment(judgment, "context_unavailable")
-	}
+}
+
+func (r *Runner) evaluateBundle(ctx context.Context, judgment Judgment, bundle ContextBundle) Judgment {
 	judgment.ContextHash = bundle.Hash
+	judgment.ContextCoverage = bundle.Coverage
 	if r.Models == nil {
 		if r.Logger != nil {
 			r.Logger.Warn("研判模型来源未配置")
@@ -226,6 +280,50 @@ func (r *Runner) Evaluate(ctx context.Context, alert runtime.Alert, events []run
 	judgment.RecommendedAction = parsed.RecommendedAction
 	judgment.UpdatedAt = r.now()
 	return judgment
+}
+
+// evaluateSessionMemory builds a bounded context from the session memory
+// snapshot and evaluates it. Both memory and single-event reads are optional
+// store capabilities; a missing capability is an explicit failure, never a
+// silent fallback to the full event window.
+func (r *Runner) evaluateSessionMemory(ctx context.Context, alert runtime.Alert, job Job) (Judgment, error) {
+	memoryReader, ok := r.Store.(sessionMemoryReader)
+	if !ok {
+		return Judgment{}, errors.New("研判存储不支持读取会话记忆")
+	}
+	eventReader, ok := r.Store.(sessionEventReader)
+	if !ok {
+		return Judgment{}, errors.New("研判存储不支持读取单条事件")
+	}
+	snapshot, err := memoryReader.SessionMemorySnapshot(ctx, job.OrganizationID, job.SessionID)
+	if err != nil {
+		return Judgment{}, fmt.Errorf("读取会话记忆: %w", err)
+	}
+	current, err := eventReader.SessionEvent(ctx, job.OrganizationID, job.SessionID, job.EventID)
+	if err != nil {
+		return Judgment{}, fmt.Errorf("读取触发事件: %w", err)
+	}
+	bundle, err := BuildContextFromMemory(alert, current, snapshot, r.memoryContextOptions())
+	if err != nil {
+		return Judgment{}, err
+	}
+	return r.EvaluateBundle(ctx, alert, bundle, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.Shadow), nil
+}
+
+// memoryContextOptions uses the dedicated session-memory token budget so the
+// memory path stays independent from the legacy event-window budget.
+func (r *Runner) memoryContextOptions() ContextOptions {
+	maxTokens := r.Config.SessionMemoryMaxInputTokens
+	if maxTokens <= 0 {
+		maxTokens = 12000
+	}
+	return ContextOptions{
+		DataPolicy:         r.Config.DataPolicy,
+		MaxEvents:          r.Config.MaxEvents,
+		MaxInputTokens:     maxTokens,
+		RecentWindowEvents: r.Config.RecentWindowEvents,
+		RelevanceLimit:     r.Config.RelevanceLimit,
+	}
 }
 
 // resolveProfileID uses the configured default profile. If the platform has

@@ -83,6 +83,20 @@ type JudgmentConfig struct {
 	MaxInputTokens  int    `yaml:"max_input_tokens"`
 	IntervalSeconds int    `yaml:"interval_seconds"`
 	Shadow          bool   `yaml:"shadow"`
+	// SessionMemory routes continuous session adjudication through the bounded
+	// session memory snapshot. Disabled by default; enable after shadow
+	// validation. Alert adjudication keeps the event-window path.
+	SessionMemory SessionMemoryConfig `yaml:"session_memory"`
+}
+
+// SessionMemoryConfig bounds the memory context used by continuous session
+// adjudication. It has its own token budget so enabling it does not change the
+// alert-path context size.
+type SessionMemoryConfig struct {
+	Enabled            bool `yaml:"enabled"`
+	RecentWindowEvents int  `yaml:"recent_window_events"`
+	RelevanceLimit     int  `yaml:"relevance_limit"`
+	MaxInputTokens     int  `yaml:"max_input_tokens"`
 }
 
 // DLPConfig controls optional endpoint DLP behavior. CaptureOriginal makes the
@@ -224,6 +238,15 @@ func (c *Config) applyDefaults() {
 	}
 	if c.RuntimeJudgment.IntervalSeconds == 0 {
 		c.RuntimeJudgment.IntervalSeconds = 5
+	}
+	if c.RuntimeJudgment.SessionMemory.RecentWindowEvents == 0 {
+		c.RuntimeJudgment.SessionMemory.RecentWindowEvents = 20
+	}
+	if c.RuntimeJudgment.SessionMemory.RelevanceLimit == 0 {
+		c.RuntimeJudgment.SessionMemory.RelevanceLimit = 20
+	}
+	if c.RuntimeJudgment.SessionMemory.MaxInputTokens == 0 {
+		c.RuntimeJudgment.SessionMemory.MaxInputTokens = 12000
 	}
 }
 
@@ -406,6 +429,20 @@ func (c Config) validate(path string) error {
 		}
 		if c.RuntimeJudgment.IntervalSeconds < 1 || c.RuntimeJudgment.IntervalSeconds > 3600 {
 			return fmt.Errorf("配置文件 %q 的 runtime_judgment.interval_seconds 必须在 1 到 3600 之间", path)
+		}
+	}
+	if c.RuntimeJudgment.SessionMemory.Enabled {
+		if !c.RuntimeJudgment.Enabled {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.enabled 需要 runtime_judgment.enabled=true", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.RecentWindowEvents < 1 || c.RuntimeJudgment.SessionMemory.RecentWindowEvents > 200 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.recent_window_events 必须在 1 到 200 之间", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.RelevanceLimit < 1 || c.RuntimeJudgment.SessionMemory.RelevanceLimit > 100 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.relevance_limit 必须在 1 到 100 之间", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.MaxInputTokens < 1000 || c.RuntimeJudgment.SessionMemory.MaxInputTokens > 32000 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.max_input_tokens 必须在 1000 到 32000 之间", path)
 		}
 	}
 	return nil

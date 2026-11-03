@@ -425,6 +425,46 @@ ORDER BY observed_at ASC, sequence ASC`, orgID, sessionID)
 	return out, rows.Err()
 }
 
+// SessionEventsRecent returns at most limit of the newest events for a session,
+// then restores them to ascending timeline order. Memory paths use this instead
+// of loading the full session event window.
+func (s *Store) SessionEventsRecent(ctx context.Context, orgID, sessionID string, limit int) ([]runtime.StoredEvent, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
+       native_event_name, native_schema_version, session_run_id, native_agent_id,
+       native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at,
+       COALESCE(asset_id::text, ''), COALESCE(asset_version_id::text, ''), asset_link_source
+FROM runtime_events
+WHERE organization_id = $1 AND session_id = $2
+ORDER BY observed_at DESC, sequence DESC
+LIMIT $3`, orgID, sessionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]runtime.StoredEvent, 0, limit)
+	for rows.Next() {
+		event, err := scanStoredEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}
+
 func (s *Store) SessionEvent(ctx context.Context, orgID, sessionID, eventID string) (runtime.StoredEvent, error) {
 	event, err := scanStoredEvent(s.pool.QueryRow(ctx, `
 SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
