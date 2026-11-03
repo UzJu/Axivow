@@ -33,6 +33,7 @@ type memoryDoc struct {
 	Keys     []memoryKeyDoc    `json:"keys,omitempty"`
 	Digest   *memory.Digest    `json:"digest,omitempty"`
 	Recent   []memoryRecentDoc `json:"recent,omitempty"`
+	Relevant []memoryRecentDoc `json:"relevant,omitempty"`
 }
 
 type memoryKeyDoc struct {
@@ -181,6 +182,7 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 
 	history := make([]historyDoc, 0, len(recent))
 	memoryRecent := make([]memoryRecentDoc, 0, len(recent))
+	seen := make(map[string]struct{}, len(recent)+len(snapshot.Relevant))
 	for _, projection := range recent {
 		excerpt := ""
 		pathDir := ""
@@ -211,8 +213,61 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 			Excerpt:       excerpt,
 			ObservedAt:    formatObserved(projection.ObservedAt),
 		})
+		seen[projection.EventID] = struct{}{}
 		selectedIDs[projection.EventID] = struct{}{}
 	}
+	memoryRelevant := make([]memoryRecentDoc, 0, len(snapshot.Relevant))
+	for _, projection := range snapshot.Relevant {
+		if projection.EventID == current.EventID || !projectionBefore(projection, current) {
+			continue
+		}
+		if _, exists := seen[projection.EventID]; exists {
+			continue
+		}
+		seen[projection.EventID] = struct{}{}
+		excerpt := ""
+		pathDir := ""
+		urlHost := ""
+		commandDigest := ""
+		if contentAllowed {
+			excerpt = scrubText(projection.Excerpt, 1000)
+			pathDir = projection.PathDir
+			urlHost = projection.URLHost
+			commandDigest = projection.CommandDigest
+			appendEventText(eventText, projection.EventID, excerpt)
+		}
+		history = append(history, historyDoc{
+			EventID:      projection.EventID,
+			Kind:         projection.EventKind,
+			Tool:         projection.ToolName,
+			Summary:      excerpt,
+			ResultDigest: commandDigest,
+			ObservedAt:   formatObserved(projection.ObservedAt),
+		})
+		memoryRelevant = append(memoryRelevant, memoryRecentDoc{
+			EventID:       projection.EventID,
+			EventKind:     projection.EventKind,
+			Tool:          projection.ToolName,
+			PathDir:       pathDir,
+			URLHost:       urlHost,
+			CommandDigest: commandDigest,
+			Excerpt:       excerpt,
+			ObservedAt:    formatObserved(projection.ObservedAt),
+		})
+		selectedIDs[projection.EventID] = struct{}{}
+	}
+	sort.SliceStable(history, func(i, j int) bool {
+		if history[i].ObservedAt != history[j].ObservedAt {
+			return history[i].ObservedAt < history[j].ObservedAt
+		}
+		return history[i].EventID < history[j].EventID
+	})
+	sort.SliceStable(memoryRelevant, func(i, j int) bool {
+		if memoryRelevant[i].ObservedAt != memoryRelevant[j].ObservedAt {
+			return memoryRelevant[i].ObservedAt < memoryRelevant[j].ObservedAt
+		}
+		return memoryRelevant[i].EventID < memoryRelevant[j].EventID
+	})
 	coverage.EventsSelected = int64(len(selectedIDs))
 
 	action := actionFromEvent(current, alert, opts.DataPolicy)
@@ -250,6 +305,7 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 			Keys:     keyDocs,
 			Digest:   digest,
 			Recent:   memoryRecent,
+			Relevant: memoryRelevant,
 		},
 	}
 
@@ -284,6 +340,7 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 		oldest := doc.History[0]
 		doc.History = doc.History[1:]
 		doc.Memory.Recent = removeRecentByEventID(doc.Memory.Recent, oldest.EventID)
+		doc.Memory.Relevant = removeRecentByEventID(doc.Memory.Relevant, oldest.EventID)
 		if _, fixed := keyIDs[oldest.EventID]; !fixed {
 			delete(selectedIDs, oldest.EventID)
 		}

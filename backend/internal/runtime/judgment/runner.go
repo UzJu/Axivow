@@ -74,6 +74,11 @@ type sessionMemoryLimitReader interface {
 	SessionMemorySnapshotLimit(ctx context.Context, orgID, sessionID string, limit int) (memory.Snapshot, error)
 }
 
+type sessionMemoryRelevantReader interface {
+	SessionMemoryRelevant(ctx context.Context, orgID, sessionID string, before time.Time, beforeSequence int64,
+		toolName, pathDir, urlHost, commandDigest string, limit int) ([]memory.Projection, error)
+}
+
 type sessionEventReader interface {
 	SessionEvent(ctx context.Context, orgID, sessionID, eventID string) (runtime.StoredEvent, error)
 }
@@ -322,11 +327,42 @@ func (r *Runner) evaluateSessionMemory(ctx context.Context, alert runtime.Alert,
 	if err != nil {
 		return Judgment{}, fmt.Errorf("读取触发事件: %w", err)
 	}
+	if relevantReader, ok := r.Store.(sessionMemoryRelevantReader); ok {
+		relevant, relErr := r.relevantMemory(ctx, relevantReader, job, current)
+		if relErr != nil {
+			if r.Logger != nil {
+				r.Logger.Warn("读取会话相关记忆失败", "job", job.ID, "error", relErr)
+			}
+			snapshot.Coverage.MissingFields = appendUnique(snapshot.Coverage.MissingFields, "memory_relevance_unavailable")
+		} else {
+			snapshot.Relevant = relevant
+		}
+	}
 	bundle, err := BuildContextFromMemory(alert, current, snapshot, r.memoryContextOptions())
 	if err != nil {
 		return Judgment{}, err
 	}
 	return r.EvaluateBundle(ctx, alert, bundle, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.Shadow), nil
+}
+
+// relevantMemory selects mid-session projections related to the current action.
+func (r *Runner) relevantMemory(ctx context.Context, reader sessionMemoryRelevantReader, job Job, current runtime.StoredEvent) ([]memory.Projection, error) {
+	source := memory.SourceEvent{
+		EventID:         current.EventID,
+		NativeEventName: current.NativeEventName,
+		Normalized:      current.Normalized,
+		ObservedAt:      current.ObservedAt,
+		Sequence:        current.Sequence,
+	}
+	classification := memory.Classify(source)
+	projection, _ := memory.ProjectEvent(source, classification)
+	limit := r.Config.RelevanceLimit
+	if limit <= 0 {
+		limit = 20
+	}
+	return reader.SessionMemoryRelevant(ctx, job.OrganizationID, job.SessionID,
+		current.ObservedAt, current.Sequence,
+		projection.ToolName, projection.PathDir, projection.URLHost, projection.CommandDigest, limit)
 }
 
 // memoryContextOptions uses the dedicated session-memory token budget so the

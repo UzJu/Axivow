@@ -404,6 +404,9 @@ type decodedMemoryContext struct {
 		Recent []struct {
 			EventID string `json:"event_id"`
 		} `json:"recent"`
+		Relevant []struct {
+			EventID string `json:"event_id"`
+		} `json:"relevant"`
 	} `json:"memory"`
 }
 
@@ -675,6 +678,39 @@ func TestBuildContextFromMemoryCapsKeys(t *testing.T) {
 	}
 	if !containsString(decoded.Memory.Coverage.MissingFields, "memory_keys") {
 		t.Fatalf("key 截断应显式声明: %+v", decoded.Memory.Coverage)
+	}
+}
+
+// TestBuildContextFromMemoryIncludesRelevantMidSessionEvents verifies a
+// related event outside the recent window still reaches history and evidence.
+func TestBuildContextFromMemoryIncludesRelevantMidSessionEvents(t *testing.T) {
+	base := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	current := memoryTestEvent("e-current", base.Add(time.Hour), 100, "PreToolUse", map[string]any{"tool_name": "Bash"})
+	snapshot := memory.Snapshot{
+		Status:   memory.StatusReady,
+		Coverage: memory.Coverage{EventsTotal: 2, EventsSelected: 2, MissingFields: []string{}, TruncatedSections: []string{}},
+		Recent: []memory.Projection{
+			memoryProjectionFor("e-recent", base.Add(59*time.Minute), 99, "tool", "recent"),
+		},
+		Relevant: []memory.Projection{
+			memoryProjectionFor("e-relevant", base.Add(time.Minute), 2, "tool", "related earlier tool"),
+		},
+	}
+	bundle, err := BuildContextFromMemory(runtime.Alert{}, current, snapshot, ContextOptions{
+		DataPolicy: DataPolicyRedactedExcerpt, MaxInputTokens: 8000, RecentWindowEvents: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := decodeMemoryContext(t, bundle)
+	if len(decoded.Memory.Relevant) != 1 || decoded.Memory.Relevant[0].EventID != "e-relevant" {
+		t.Fatalf("相关事件未进入 memory.relevant: %+v", decoded.Memory.Relevant)
+	}
+	if !strings.Contains(string(bundle.JSON), "related earlier tool") {
+		t.Fatalf("相关事件未进入 history: %s", bundle.JSON)
+	}
+	if !strings.Contains(bundle.EventText["e-relevant"], "related earlier tool") {
+		t.Fatalf("相关事件未进入证据文本: %+v", bundle.EventText)
 	}
 }
 

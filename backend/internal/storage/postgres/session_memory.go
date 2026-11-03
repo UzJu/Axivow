@@ -526,6 +526,99 @@ LIMIT $3`, orgID, sessionID, limit+1)
 	return out, truncated, nil
 }
 
+// SessionMemoryRelevant returns bounded mid-session projections related to the
+// current action. It queries each indexed dimension separately and merges
+// scores in Go, avoiding an OR scan over the full projection table.
+func (s *Store) SessionMemoryRelevant(ctx context.Context, orgID, sessionID string, before time.Time, beforeSequence int64, toolName, pathDir, urlHost, commandDigest string, limit int) ([]memory.Projection, error) {
+	if !s.sessionMemoryEnabled {
+		return nil, memory.ErrDisabled
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	type scored struct {
+		projection memory.Projection
+		score      int
+	}
+	byEvent := map[string]*scored{}
+	addRows := func(column, value string, weight int) error {
+		if value == "" {
+			return nil
+		}
+		rows, err := s.pool.Query(ctx, `
+SELECT event_id, observed_at, sequence, event_kind, tool_name, path_dir, url_host,
+       command_digest, excerpt, coverage
+FROM runtime_session_memory_events
+WHERE organization_id = $1 AND session_id = $2
+  AND (observed_at < $3 OR (observed_at = $3 AND sequence < $4))
+  AND `+column+` = $5
+ORDER BY observed_at DESC, sequence DESC
+LIMIT $6`, orgID, sessionID, before, beforeSequence, value, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				projection memory.Projection
+				coverage   []byte
+			)
+			if err := rows.Scan(&projection.EventID, &projection.ObservedAt, &projection.Sequence,
+				&projection.EventKind, &projection.ToolName, &projection.PathDir,
+				&projection.URLHost, &projection.CommandDigest, &projection.Excerpt, &coverage); err != nil {
+				return err
+			}
+			if len(coverage) > 0 {
+				projection.Coverage = append(json.RawMessage(nil), coverage...)
+			}
+			item := byEvent[projection.EventID]
+			if item == nil {
+				item = &scored{projection: projection}
+				byEvent[projection.EventID] = item
+			}
+			item.score += weight
+		}
+		return rows.Err()
+	}
+	if err := addRows("command_digest", commandDigest, 5); err != nil {
+		return nil, err
+	}
+	if err := addRows("tool_name", toolName, 4); err != nil {
+		return nil, err
+	}
+	if err := addRows("path_dir", pathDir, 4); err != nil {
+		return nil, err
+	}
+	if err := addRows("url_host", urlHost, 3); err != nil {
+		return nil, err
+	}
+	out := make([]memory.Projection, 0, len(byEvent))
+	for _, item := range byEvent {
+		out = append(out, item.projection)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		left, right := byEvent[out[i].EventID].score, byEvent[out[j].EventID].score
+		if left != right {
+			return left > right
+		}
+		if !out[i].ObservedAt.Equal(out[j].ObservedAt) {
+			return out[i].ObservedAt.After(out[j].ObservedAt)
+		}
+		return out[i].Sequence > out[j].Sequence
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	// Return ascending for context assembly, matching Recent.
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}
+
 func (s *Store) sessionMemoryDigest(ctx context.Context, orgID, sessionID string, state memory.State) (memory.Digest, error) {
 	byEventKind, err := s.memoryFacetTop(ctx, orgID, sessionID, "event_kind", 0)
 	if err != nil {

@@ -733,3 +733,44 @@ func TestSessionMemoryReportsPurgedSourceEvents(t *testing.T) {
 		t.Fatalf("源事件已删除时 events_purged 应为 true: %+v", snapshot.Coverage)
 	}
 }
+
+func TestSessionMemoryRelevantByToolAndPath(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-0000000000c7"
+	bootstrapOrg(ctx, t, store, orgID, "org-memory-relevance", "admin")
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-memory-relevance", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	base := memoryTestBase(endpoint.ID, "sess-memory-relevance")
+	t0 := time.Date(2026, 11, 3, 9, 30, 0, 0, time.UTC)
+	events := []runtime.Event{
+		memoryTestEvent(base, "rel-1", 1, "PreToolUse", t0, map[string]any{
+			"tool_name": "Bash", "tool_input": map[string]any{"command": "cat /repo/a", "file_path": "/repo/a"},
+		}),
+		memoryTestEvent(base, "rel-2", 2, "PreToolUse", t0.Add(time.Second), map[string]any{
+			"tool_name": "Read", "tool_input": map[string]any{"file_path": "/other/b"},
+		}),
+		memoryTestEvent(base, "rel-3", 3, "PreToolUse", t0.Add(2*time.Second), map[string]any{
+			"tool_name": "Bash", "tool_input": map[string]any{"command": "cat /repo/a", "file_path": "/repo/a"},
+		}),
+	}
+	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != len(events) {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	session := memoryTestSession(t, store, ctx, orgID, "sess-memory-relevance")
+	relevant, err := store.SessionMemoryRelevant(ctx, orgID, session.ID,
+		t0.Add(10*time.Second), 10, "Bash", "/repo", "", "", 10)
+	if err != nil {
+		t.Fatalf("SessionMemoryRelevant: %v", err)
+	}
+	if len(relevant) != 2 {
+		t.Fatalf("相关事件数 = %d，期望 2: %+v", len(relevant), relevant)
+	}
+	if relevant[0].EventID != "rel-1" || relevant[1].EventID != "rel-3" {
+		t.Fatalf("相关事件顺序错误: %+v", relevant)
+	}
+}
