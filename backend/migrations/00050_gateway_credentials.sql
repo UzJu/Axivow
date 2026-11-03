@@ -1,3 +1,4 @@
+-- +goose Up
 -- Envelope-encrypted upstream provider credentials. Only the Backend holds the
 -- KEK; the gateway fetches plaintext over the control-plane channel.
 CREATE TABLE IF NOT EXISTS gateway_provider_credentials (
@@ -5,3 +6,6 @@ CREATE TABLE IF NOT EXISTS gateway_provider_credentials (
     sealed      bytea       NOT NULL,
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
+
+-- +goose Down
+DROP TABLE IF EXISTS gateway_provider_credentials;
