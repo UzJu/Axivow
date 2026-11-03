@@ -4,6 +4,7 @@ package pipeline
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -27,9 +28,10 @@ type Inspector struct {
 	mode       string
 	sink       *audit.Sink
 	metrics    *metrics.Registry
-	events     *events.Store
+	events     interface{ Write(events.Event) }
 	traces     interface{ Write(trace.Trace) }
 	log        *slog.Logger
+	seq        atomic.Uint64
 }
 
 func New(registry *protocol.Registry, maxInspect int64, mode string, sink *audit.Sink, reg *metrics.Registry, log *slog.Logger) *Inspector {
@@ -46,22 +48,24 @@ func (i *Inspector) SetCompiled(c *inspect.Compiled) { i.compiled.Store(c) }
 
 func (i *Inspector) Compiled() *inspect.Compiled { return i.compiled.Load() }
 
-func (i *Inspector) SetEvents(s *events.Store) { i.events = s }
+func (i *Inspector) SetEvents(s interface{ Write(events.Event) }) { i.events = s }
 
 func (i *Inspector) SetTraceSink(s interface{ Write(trace.Trace) }) { i.traces = s }
 
 func (i *Inspector) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		reqID := r.Header.Get("X-Request-Id")
+		if reqID == "" {
+			reqID = fmt.Sprintf("%d-%d", start.UnixNano(), i.seq.Add(1))
+		}
+		appID := r.Header.Get("X-Axivow-App")
+		status := "200"
 		if i.traces != nil {
-			reqID := r.Header.Get("X-Request-Id")
-			if reqID == "" {
-				reqID = time.Now().UTC().Format("20060102T150405.000000000")
-			}
 			defer func() {
 				i.traces.Write(trace.Trace{
-					ID: reqID, AppID: r.Header.Get("X-Axivow-App"),
-					Status: "200", StartedAt: start,
+					ID: reqID, AppID: appID,
+					Status: status, StartedAt: start,
 					LatencyMS: int(time.Since(start).Milliseconds()),
 				})
 			}()
@@ -111,7 +115,7 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 			for c := range cats {
 				list = append(list, c)
 			}
-			i.events.Write(events.Event{Direction: "request", Categories: list, Decision: d.Action})
+			i.events.Write(events.Event{TraceID: reqID, AppID: appID, Direction: "request", Categories: list, Decision: d.Action})
 		}
 		for _, f := range d.Findings {
 			ev.Findings = append(ev.Findings, audit.FindingSummary{
@@ -119,6 +123,7 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 			})
 		}
 		if d.Action == "block" {
+			status = "blocked"
 			i.record(r, ev, start)
 			writeError(w, http.StatusForbidden, "blocked_by_policy")
 			return

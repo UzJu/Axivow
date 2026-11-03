@@ -44,3 +44,10 @@ trace:
   contentRetentionDays: 7
   captureSample: "20%"
   rollupRetentionDays: 90
+  # 可选：写入共享 PostgreSQL，控制台的「可观测」与「敏感数据事件」才能看到
+  # Gateway 数据。dsnFile 指向权限受控的 Secret 文件；organizationId 必须与
+  # Backend 组织一致。未配置时 trace 与发现只保存在进程内存。
+  # storage:
+  #   dsnFile: /etc/axivow/secrets/gateway-dsn
+  #   organizationId: "00000000-0000-0000-0000-000000000000"
+  #   queueSize: 10000

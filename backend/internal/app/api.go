@@ -28,6 +28,7 @@ import (
 	"os"
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/admin"
+	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 	httptransport "github.com/UzJu/Axivow/backend/internal/transport/http"
 )
 
@@ -120,6 +121,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	}
 	gwStore := admin.New(gwSecret)
 	gwStore.SetPG(admin.NewPG(store.Pool()))
+	gwStore.SetTraces(trace.NewPG(store.Pool()))
 	_, gwPriv, _ := ed25519.GenerateKey(rand.Reader)
 	gatewayAdmin := gwStore.Handler(gwPriv)
 

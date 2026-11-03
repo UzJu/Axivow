@@ -84,9 +84,19 @@ type Audit struct {
 }
 
 type Trace struct {
-	ContentRetentionDays int    `yaml:"contentRetentionDays"`
-	CaptureSample        string `yaml:"captureSample"`
-	RollupRetentionDays  int    `yaml:"rollupRetentionDays"`
+	ContentRetentionDays int          `yaml:"contentRetentionDays"`
+	CaptureSample        string       `yaml:"captureSample"`
+	RollupRetentionDays  int          `yaml:"rollupRetentionDays"`
+	Storage              TraceStorage `yaml:"storage"`
+}
+
+// TraceStorage points the gateway at the shared PostgreSQL so traces and
+// gateway DLP findings are visible in the Backend console. Optional: when
+// dsnFile is empty they stay in process memory only.
+type TraceStorage struct {
+	DSNFile        string `yaml:"dsnFile"`
+	OrganizationID string `yaml:"organizationId"`
+	QueueSize      int    `yaml:"queueSize"`
 }
 
 type Config struct {
@@ -180,6 +190,9 @@ func (c *Config) applyDefaults() {
 	if c.Trace.CaptureSample == "" {
 		c.Trace.CaptureSample = "20%"
 	}
+	if c.Trace.Storage.QueueSize == 0 {
+		c.Trace.Storage.QueueSize = 10000
+	}
 }
 
 var validCaptureSamples = map[string]bool{
@@ -218,6 +231,15 @@ func (c Config) Validate() error {
 	}
 	if c.Trace.ContentRetentionDays < 0 || c.Trace.RollupRetentionDays < 0 {
 		return errors.New("trace retention 不能为负数")
+	}
+	if c.Trace.Storage.DSNFile == "" && c.Trace.Storage.OrganizationID != "" {
+		return errors.New("trace.storage.organizationId 已配置但 dsnFile 为空")
+	}
+	if c.Trace.Storage.DSNFile != "" && strings.TrimSpace(c.Trace.Storage.OrganizationID) == "" {
+		return errors.New("配置 trace.storage.dsnFile 时必须提供 organizationId")
+	}
+	if c.Trace.Storage.DSNFile != "" && c.Trace.Storage.QueueSize <= 0 {
+		return errors.New("trace.storage.queueSize 必须大于 0")
 	}
 	return nil
 }

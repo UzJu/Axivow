@@ -36,6 +36,17 @@ tail -100 /var/log/axivow-gateway.log
 
 ## PostgreSQL 分区与保留期
 
+- 网关默认只在进程内存保留 trace 与 DLP 发现；要让控制台「可观测」「敏感数据事件」看到 Gateway 数据，配置 `trace.storage`：
+
+```yaml
+trace:
+  storage:
+    dsnFile: /etc/axivow/secrets/gateway-dsn   # 0600，内容为 PostgreSQL DSN
+    organizationId: "<与 Backend organizations.id 一致>"
+    queueSize: 10000
+```
+
+- 数据面只入队，由单进程后台 worker 写入 `gateway_traces` 与 `runtime_events(source='gateway')`；队列满时丢弃并计数，不会阻塞请求，也不会因数据库不可用影响转发。未配置 `dsnFile` 时控制台对应页面为空。
 - 原始 trace 分区按天创建，过期分区 `DROP`，不要对大表执行 `DELETE`。
 - 聚合表保留 90 天（建议值，按配置调整）。
 - 磁盘超过 80% 时告警；扩容前先确认保留期配置。

@@ -112,3 +112,23 @@ func nullTime(t time.Time) any {
 	}
 	return t
 }
+
+// Usage aggregates gateway traces since a cutoff for the usage page.
+type Usage struct {
+	Requests int64 `json:"requests"`
+	Tokens   int64 `json:"tokens"`
+	TTFTMS   int64 `json:"ttft_ms"`
+	Blocked  int64 `json:"blocked"`
+}
+
+func (p *PG) Usage(ctx context.Context, since time.Time) (Usage, error) {
+	var u Usage
+	err := p.pool.QueryRow(ctx, `
+SELECT count(*),
+       COALESCE(sum(input_tokens + output_tokens), 0),
+       COALESCE(avg(ttft_ms), 0)::bigint,
+       count(*) FILTER (WHERE status = 'blocked')
+FROM gateway_traces WHERE started_at >= $1`, since).
+		Scan(&u.Requests, &u.Tokens, &u.TTFTMS, &u.Blocked)
+	return u, err
+}

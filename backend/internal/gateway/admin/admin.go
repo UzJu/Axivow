@@ -19,6 +19,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
+	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
 
 type Revision struct {
@@ -41,9 +42,14 @@ type Store struct {
 	audit     []audit.Event
 	version   int
 	pg        *PG
+	traces    *trace.PG
 }
 
 func (s *Store) SetPG(p *PG) { s.pg = p }
+
+// SetTraces enables the observability and usage views; PostgreSQL holds the
+// traces the gateway data plane writes.
+func (s *Store) SetTraces(t *trace.PG) { s.traces = t }
 
 func New(secret []byte) *Store {
 	return &Store{secret: secret, keys: map[string]policy.Key{}}
