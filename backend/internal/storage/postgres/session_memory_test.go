@@ -383,6 +383,13 @@ func TestSessionEventsRecentBoundedAndOrdered(t *testing.T) {
 		t.Fatalf("snapshot recent 应为最近 %d 条升序: first=%s last=%s",
 			memory.MaxRecentProjections, snapshot.Recent[0].EventID, snapshot.Recent[len(snapshot.Recent)-1].EventID)
 	}
+	limited, err := store.SessionMemorySnapshotLimit(ctx, orgID, session.ID, 5)
+	if err != nil {
+		t.Fatalf("SessionMemorySnapshotLimit: %v", err)
+	}
+	if len(limited.Recent) != 5 || limited.Recent[0].EventID != "recent-26" || limited.Recent[4].EventID != "recent-30" {
+		t.Fatalf("自定义 recent 窗口未生效: %+v", limited.Recent)
+	}
 }
 
 // TestSessionMemoryDeclaresModsPromptTextGap verifies metadata-only Mods
