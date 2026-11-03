@@ -3,6 +3,9 @@ package admin
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -13,6 +16,10 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 )
+
+type edSigner struct{ key ed25519.PrivateKey }
+
+func (s edSigner) Sign(b []byte) []byte { return ed25519.Sign(s.key, b) }
 
 func TestCreateKeyAndVerify(t *testing.T) {
 	s := New([]byte("server-secret"))
@@ -47,7 +54,7 @@ func TestPublishSignsBundle(t *testing.T) {
 	if _, _, err := s.CreateKey("org", "app", nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	rev, err := s.Publish(priv, time.Hour)
+	rev, err := s.Publish(edSigner{priv}, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,4 +78,53 @@ func TestQueryAudit(t *testing.T) {
 	if len(got) != 1 || got[0].EventID != "1" {
 		t.Fatalf("got %+v", got)
 	}
+}
+
+func TestBundlesEndpointAuthAndETag(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	s := New([]byte("server-secret"))
+	s.SetControlToken([]byte("ctl-token"))
+	if err := s.SetConfig(
+		[]routing.Route{{Hosts: []string{"api.openai.com"}, Paths: []string{"/v1"}, Protocol: "openai", Provider: "openai"}},
+		[]policy.Provider{{ID: "openai", BaseURL: "https://api.openai.com"}},
+		nil, nil,
+	); err != nil {
+		t.Fatal(err)
+	}
+	rev, err := s.Publish(edSigner{priv}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler(edSigner{priv})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/gateway/bundles", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("want 401 without token, got %d", rec.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/bundles", nil)
+	req.Header.Set("Authorization", "Bearer ctl-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("want 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	sig, err := base64.StdEncoding.DecodeString(rec.Header().Get("X-Axivow-Signature"))
+	if err != nil {
+		t.Fatalf("signature header: %v", err)
+	}
+	if err := policy.Verify(rec.Body.Bytes(), sig, pub); err != nil {
+		t.Fatalf("bundle signature: %v", err)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/gateway/bundles", nil)
+	req.Header.Set("Authorization", "Bearer ctl-token")
+	req.Header.Set("If-None-Match", rec.Header().Get("ETag"))
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req)
+	if rec2.Code != http.StatusNotModified {
+		t.Fatalf("want 304, got %d", rec2.Code)
+	}
+	_ = rev
 }

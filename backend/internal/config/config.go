@@ -57,16 +57,17 @@ type Config struct {
 	// GRPCTLS optionally serves the Agent control stream over server TLS. It
 	// is separate from the HTTP listener so a deployment can terminate browser
 	// TLS at NGINX while still encrypting Agent gRPC traffic.
-	GRPCTLS       TLS           `yaml:"grpc_tls"`
-	Database      Database      `yaml:"database"`
-	Session       Session       `yaml:"session"`
-	Auth          Auth          `yaml:"auth"`
-	Enrollment    Enrollment    `yaml:"enrollment"`
-	Assets        Assets        `yaml:"assets"`
-	Agent         Agent         `yaml:"agent"`
-	AgentReleases AgentReleases `yaml:"agent_releases"`
-	PolicySigning PolicySigning `yaml:"policy_signing"`
-	DLP           DLPConfig     `yaml:"dlp"`
+	GRPCTLS       TLS            `yaml:"grpc_tls"`
+	Database      Database       `yaml:"database"`
+	Session       Session        `yaml:"session"`
+	Auth          Auth           `yaml:"auth"`
+	Enrollment    Enrollment     `yaml:"enrollment"`
+	Assets        Assets         `yaml:"assets"`
+	Agent         Agent          `yaml:"agent"`
+	AgentReleases AgentReleases  `yaml:"agent_releases"`
+	PolicySigning PolicySigning  `yaml:"policy_signing"`
+	Gateway       GatewayControl `yaml:"gateway"`
+	DLP           DLPConfig      `yaml:"dlp"`
 	// RuntimeJudgment controls asynchronous contextual adjudication. It reuses
 	// the platform model configuration; ProfileID empty means the configured
 	// default profile (for example an existing DeepSeek-v4-flash profile).
@@ -106,6 +107,14 @@ type SessionMemoryConfig struct {
 // endpoint" guarantee.
 type DLPConfig struct {
 	CaptureOriginal bool `yaml:"capture_original"`
+}
+
+// GatewayControl configures the AI Security Gateway control plane. The gateway
+// fetches signed bundles from /api/v1/gateway/bundles with this bearer token.
+// Empty TokenFile disables the bundle endpoint.
+type GatewayControl struct {
+	TokenFile string `yaml:"token_file"`
+	TokenPath string `yaml:"-"`
 }
 
 // PolicySigning points at the ed25519 key used to sign policy snapshots.
@@ -301,6 +310,13 @@ func Load(path string) (Config, error) {
 		policyKey = filepath.Join(filepath.Dir(path), policyKey)
 	}
 	cfg.PolicySigning.KeyPath = filepath.Clean(policyKey)
+	if cfg.Gateway.TokenFile != "" {
+		tokenPath := cfg.Gateway.TokenFile
+		if !filepath.IsAbs(tokenPath) {
+			tokenPath = filepath.Join(filepath.Dir(path), tokenPath)
+		}
+		cfg.Gateway.TokenPath = filepath.Clean(tokenPath)
+	}
 	if cfg.AgentReleases.Dir != "" {
 		relDir := cfg.AgentReleases.Dir
 		if !filepath.IsAbs(relDir) {

@@ -207,8 +207,13 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 	}
 	opts := proxy.Options{}
 	if inspector != nil {
-		opts.SSEWrap = func(r io.Reader) io.ReadCloser {
-			return proxy.OpenAISSERewriter(r, inspector.Compiled(), cfg.Limits.MaxSSEEventBytes)
+		opts.SSEWrap = func(route routing.Route, r io.Reader) io.ReadCloser {
+			switch strings.ToLower(route.Protocol) {
+			case "anthropic", "messages":
+				return proxy.AnthropicSSERewriter(r, inspector.Compiled(), cfg.Limits.MaxSSEEventBytes)
+			default:
+				return proxy.OpenAISSERewriter(r, inspector.Compiled(), cfg.Limits.MaxSSEEventBytes)
+			}
 		}
 		opts.StrictMax = cfg.Limits.MaxStrictBufferBytes
 		opts.Strict = func(body []byte) ([]byte, error) {

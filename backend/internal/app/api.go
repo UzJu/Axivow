@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -15,7 +16,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
-	"crypto/ed25519"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/config"
 	"github.com/UzJu/Axivow/backend/internal/identity"
@@ -27,7 +27,9 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/transport/agentgrpc"
 	"os"
 
+	"github.com/UzJu/Axivow/backend/internal/dlp"
 	"github.com/UzJu/Axivow/backend/internal/gateway/admin"
+	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 	httptransport "github.com/UzJu/Axivow/backend/internal/transport/http"
 )
@@ -120,10 +122,50 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		gwSecret = []byte("axivow-gateway-admin")
 	}
 	gwStore := admin.New(gwSecret)
-	gwStore.SetPG(admin.NewPG(store.Pool()))
+	gwPG := admin.NewPG(store.Pool())
+	gwStore.SetPG(gwPG)
 	gwStore.SetTraces(trace.NewPG(store.Pool()))
-	_, gwPriv, _ := ed25519.GenerateKey(rand.Reader)
-	gatewayAdmin := gwStore.Handler(gwPriv)
+	if routes, providers, err := gwPG.LoadConfig(ctx); err != nil {
+		logger.Warn("加载 Gateway 路由配置失败", "error", err)
+	} else if len(routes) > 0 || len(providers) > 0 {
+		if err := gwStore.SetConfig(routes, providers, nil, nil); err != nil {
+			logger.Warn("Gateway 路由配置无效", "error", err)
+		}
+	}
+	gwStore.SetPolicySource(func(ctx context.Context) ([]dlp.Detector, []inspect.Rule, error) {
+		org, err := store.GetOrganization(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		yamlText, _, ok, err := store.PublishedPolicy(ctx, org.ID)
+		if err != nil || !ok {
+			return nil, nil, err
+		}
+		_, _, detectors, rules, _, err := dlp.ParsePolicyConfigWithBuiltins(yamlText)
+		if err != nil {
+			return nil, nil, err
+		}
+		return detectors, admin.GatewayRules(rules), nil
+	})
+	if err := gwStore.RefreshPolicy(ctx); err != nil {
+		logger.Warn("加载 Gateway DLP 策略失败", "error", err)
+	}
+	if cfg.Gateway.TokenPath != "" {
+		token, err := os.ReadFile(cfg.Gateway.TokenPath)
+		switch {
+		case err == nil:
+			gwStore.SetControlToken(bytes.TrimSpace(token))
+		case errors.Is(err, os.ErrNotExist):
+			logger.Warn("gateway.token_file 不存在，Bundle 端点已禁用", "path", cfg.Gateway.TokenPath)
+		default:
+			return fmt.Errorf("读取 gateway.token_file: %w", err)
+		}
+	} else {
+		logger.Warn("gateway.token_file 未配置，Gateway 无法拉取策略 Bundle")
+	}
+	// The gateway verifies bundles with the same key Agents use for policy,
+	// so the verification key is stable across Backend restarts.
+	gatewayAdmin := gwStore.Handler(signer)
 
 	handler := httptransport.NewRouter(httptransport.Options{
 		GatewayAdmin:               gatewayAdmin,

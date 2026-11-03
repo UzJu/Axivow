@@ -34,6 +34,18 @@ tail -100 /var/log/axivow-gateway.log
 
 若 Bundle 过期且 `failureMode` 为 `closed`，请求会被拒绝；恢复控制面后等待一个轮询周期。
 
+## 控制面接入
+
+1. Backend `configs/backend.yaml` 配置 `gateway.token_file`，写入一个高熵随机串（0600）；未配置或文件缺失时 `/api/v1/gateway/bundles` 禁用。
+2. 网关 `controlPlane.tokenFile` 指向内容相同的 Secret 文件；`controlPlane.baseURL` 指向 Backend。
+3. 网关 `controlPlane.bundlePublicKeyFile` 使用 Backend `policy_signing.key_file` 对应的公钥（与 Agent 策略公钥是同一把），导出方式：
+
+```bash
+openssl pkey -in configs/secrets/policy-signing-key.pem -pubout -out /etc/axivow/secrets/bundle.pub
+```
+
+4. 在控制台发布策略后，网关在 `pollInterval` 内拉取 `/api/v1/gateway/bundles`；响应带 `ETag` 与 `X-Axivow-Signature`，网关校验签名后才应用。
+
 ## PostgreSQL 分区与保留期
 
 - 网关默认只在进程内存保留 trace 与 DLP 发现；要让控制台「可观测」「敏感数据事件」看到 Gateway 数据，配置 `trace.storage`：

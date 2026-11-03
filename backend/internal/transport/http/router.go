@@ -119,6 +119,9 @@ func NewRouter(opts Options) http.Handler {
 	mux.HandleFunc("GET /healthz", health)
 	mux.HandleFunc("GET /api/v1/health", health)
 	if opts.GatewayAdmin != nil {
+		// The gateway fetches signed bundles with its own bearer token; the
+		// admin handler verifies it. Everything else is console-authenticated.
+		mux.Handle("/api/v1/gateway/bundles", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/", s.wrap(func(w http.ResponseWriter, r *http.Request) {
 			opts.GatewayAdmin.ServeHTTP(w, r)
 		}, ""))
