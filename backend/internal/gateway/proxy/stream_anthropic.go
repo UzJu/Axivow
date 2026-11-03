@@ -64,6 +64,10 @@ func (s *anthropicRewriter) handle(ev stream.Event) {
 	}
 	var typ string
 	_ = json.Unmarshal(top["type"], &typ)
+	if typ == "content_block_stop" || typ == "message_stop" {
+		// Deliver the held tail inside the block; SDKs stop at these events.
+		s.emitFlush()
+	}
 	if typ != "content_block_delta" {
 		s.writeRaw(ev)
 		return

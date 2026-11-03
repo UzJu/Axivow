@@ -169,6 +169,9 @@ func TestE2EAnthropicSDKStreamIsRedacted(t *testing.T) {
 	if !strings.Contains(out, "event: message_stop") {
 		t.Fatalf("anthropic framing broken: %s", out)
 	}
+	if i, j := strings.Index(out, "[[PII_PHONE_CN]]"), strings.Index(out, "event: message_stop"); i < 0 || j < 0 || i > j {
+		t.Fatalf("redacted tail must precede message_stop: %s", out)
+	}
 	if recorded.Model != "claude" || recorded.InputTokens != 11 || recorded.OutputTokens != 5 {
 		t.Fatalf("trace metadata = %+v", recorded)
 	}
