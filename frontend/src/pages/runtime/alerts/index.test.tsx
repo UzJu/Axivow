@@ -39,6 +39,8 @@ vi.mock('@/services/axivow/runtime', () => ({
 }));
 vi.mock('@/services/ant-design-pro/api', () => ({
   listEndpoints: api.listEndpoints,
+  getCsrfToken: () => 'test-csrf',
+  setCsrfToken: vi.fn(),
 }));
 
 function alert(overrides: Partial<RuntimeAlert> = {}): RuntimeAlert {

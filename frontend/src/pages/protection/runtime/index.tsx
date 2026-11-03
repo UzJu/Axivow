@@ -1,17 +1,16 @@
 import {
   LockOutlined,
+  SafetyCertificateOutlined,
   SearchOutlined,
-  SettingOutlined,
 } from '@ant-design/icons';
 import { Link, useModel } from '@umijs/max';
-import type { TablePaginationConfig, TableProps } from 'antd';
+import type { TablePaginationConfig } from 'antd';
 import {
   Alert,
   App,
   Button,
   Descriptions,
   Drawer,
-  Empty,
   Flex,
   Input,
   InputNumber,
@@ -19,8 +18,6 @@ import {
   Select,
   Space,
   Spin,
-  Switch,
-  Table,
   Tabs,
   Tag,
   Tooltip,
@@ -37,17 +34,13 @@ import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import type {
   BuiltinRule,
   BuiltinRuleCapability,
-  ProductSupportStatus,
   ProtectionMode,
   RuleDetectionMethod,
-  RuleMode,
   RuleParams,
   RuntimeProtectionConfig,
-  RuntimeRule,
   RuntimeRuleDetection,
 } from '@/services/axivow/runtime-protection';
 import {
-  builtinRuleBlockDisabledReason,
   builtinRuleCapability,
   builtinRuleOverrides,
   builtinRuleParamErrors,
@@ -55,142 +48,66 @@ import {
   builtinRuleParams,
   builtinRuleValidationIssues,
   effectiveBuiltinRuleMode,
-  effectiveRuleMode,
   getRuntimeProtection,
   normalizeBuiltinRuleParams,
   publishRuntimeProtection,
   saveRuntimeProtection,
 } from '@/services/axivow/runtime-protection';
+import {
+  BuiltinRuleTable,
+  categoryLabels,
+  modeLabel,
+  numberParam,
+  PlannedRuleTable,
+  paramFieldMeta,
+  productLabel,
+  productStatusMeta,
+  tagList,
+} from './RuleWorkbench';
+import JudgmentSettingsCard from './JudgmentSettingsCard';
 import './style.less';
 
-const categoryLabels: Record<string, string> = {
-  command: '命令',
-  path: '路径',
-  egress: '出口',
-  injection: '注入',
-  mcp: 'MCP',
-  model: '模型',
-  session: '会话',
-  resource: '资源',
+/** 搜索别名：让用户用安全领域常用说法也能找到同一组规则。 */
+const categoryAliases: Record<string, string> = {
+  command: '命令 shell 执行 远程代码 下载执行 删除 提权',
+  path: '凭据 敏感文件 ssh aws keychain 路径 写入',
+  egress: '外联 外发 数据外传 网络 ip 私网 元数据 url',
+  injection:
+    '提示词注入 提示注入 prompt injection jailbreak 指令覆盖 角色冒充 隐藏字符',
+  mcp: 'mcp 工具 越权 未授权 allowlist',
+  model: '模型 切换 越权 用量 token 成本 预算',
+  session: '会话 污点 数据外传 目标漂移 委派 子 agent',
+  resource: '资源 耗尽 fork bomb 事件洪泛 频率',
 };
+
+function matchesRuleKeyword(rule: BuiltinRule, query: string) {
+  const keyword = query.trim().toLowerCase();
+  if (!keyword) return true;
+  const haystack = [
+    rule.title,
+    rule.id,
+    rule.description,
+    categoryLabels[rule.category] ?? rule.category,
+    categoryAliases[rule.category] ?? '',
+  ]
+    .join(' ')
+    .toLowerCase();
+  if (haystack.includes(keyword)) return true;
+  // 允许“Prompt Injection”这类空格写法命中中文别名。
+  return keyword.split(/\s+/).every((part) => haystack.includes(part));
+}
 
 type BuiltinStatusFilter = 'all' | 'enabled' | 'disabled' | 'block';
 
-const productLabels: Record<string, string> = {
-  'claude-code': 'Claude Code',
-  codex: 'Codex',
-  cursor: 'Cursor',
-  kilocode: 'Kilo Code',
-  cline: 'Cline',
-  hermes: 'Hermes',
-  openclaw: 'OpenClaw',
-  qoder: 'Qoder',
-  workbuddy: 'WorkBuddy',
+/** 运行时防护策略独立状态（与敏感信息防护无关）。 */
+const protectionStatusMeta: Record<string, { label: string; color: string }> = {
+  draft: { label: '未发布', color: 'default' },
+  validated: { label: '已校验', color: 'blue' },
+  observe_published: { label: '已发布 Observe', color: 'cyan' },
+  block_published: { label: '已发布 Block', color: 'red' },
+  superseded: { label: '已被取代', color: 'default' },
+  rolled_back: { label: '已回滚', color: 'orange' },
 };
-
-/** 产品能力状态色彩；unknown/unsupported 绝不能用“拦截”色。 */
-const productStatusMeta: Record<
-  ProductSupportStatus,
-  { label: string; color?: string }
-> = {
-  block: { label: '可拦截', color: 'red' },
-  observe: { label: '仅观察', color: 'gold' },
-  unknown: { label: '未验证', color: 'blue' },
-  unsupported: { label: '不支持' },
-};
-
-function productLabel(product: string): string {
-  return productLabels[product] ?? product;
-}
-
-const paramFieldMeta: Record<
-  string,
-  { label: string; placeholder?: string; help?: string }
-> = {
-  allowedServers: {
-    label: '允许的 MCP Server',
-    placeholder: '例如 github、internal-*',
-    help: '支持精确匹配与 * 后缀通配；留空则只观察。',
-  },
-  allowedTools: {
-    label: '允许的 MCP 工具',
-    placeholder: '例如 github_search',
-    help: '匹配 mcp__<server>__<tool> 中的工具名。',
-  },
-  allowedModels: {
-    label: '允许的模型',
-    placeholder: '例如 claude-sonnet-*',
-    help: '支持 * 前缀/后缀通配；PreModelSwitch 未验证，仅观察。',
-  },
-  ttlSeconds: {
-    label: '污点 TTL（秒）',
-    help: '默认 1800，范围 60–86400。',
-  },
-  maxEventsPerMinute: {
-    label: '每分钟事件上限',
-    help: '默认 120，范围 1–10000。',
-  },
-  threshold: {
-    label: '命中阈值（0–1）',
-    help: '默认 0.6，范围 0–1。',
-  },
-  maxDepth: {
-    label: '委派深度上限',
-    help: '默认 3，范围 1–10；超过或形成父子环时仅记录。',
-  },
-  maxTokens: {
-    label: 'Token 上限',
-    help: '默认 1,000,000，范围 1,000–100,000,000。',
-  },
-  maxCostUsd: {
-    label: '成本上限（USD）',
-    help: '默认 5，范围 0.01–1000。',
-  },
-};
-
-function tagList(params: RuleParams, key: string): string[] {
-  const value = params[key];
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === 'string')
-    : [];
-}
-
-function numberParam(params: RuleParams, key: string): number | null {
-  const value = params[key];
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function builtinRuleParamSummary(rule: BuiltinRule): string {
-  const params = builtinRuleParams(rule);
-  switch (rule.id) {
-    case 'rt.mcp.tool_policy': {
-      const servers = tagList(params, 'allowedServers').length;
-      const tools = tagList(params, 'allowedTools').length;
-      return servers + tools === 0
-        ? '未配置 allowlist'
-        : `servers ${servers} · tools ${tools}`;
-    }
-    case 'rt.model.switch_allowlist': {
-      const models = tagList(params, 'allowedModels').length;
-      return models === 0 ? '未配置 allowlist' : `models ${models}`;
-    }
-    case 'rt.session.taint':
-      return `TTL ${numberParam(params, 'ttlSeconds') ?? '—'} 秒`;
-    case 'rt.resource.abuse':
-      return `${numberParam(params, 'maxEventsPerMinute') ?? '—'} 次/分`;
-    case 'rt.injection.classifier':
-      return `阈值 ${numberParam(params, 'threshold') ?? '—'}`;
-    case 'rt.session.delegation':
-      return `深度上限 ${numberParam(params, 'maxDepth') ?? '—'}`;
-    case 'rt.model.usage_budget': {
-      const tokens = numberParam(params, 'maxTokens');
-      const cost = numberParam(params, 'maxCostUsd');
-      return `${tokens === null ? '—' : tokens.toLocaleString('en-US')} tokens · $${cost === null ? '—' : cost}`;
-    }
-    default:
-      return '';
-  }
-}
 
 function paramsFingerprint(params?: RuleParams): string {
   if (!params) return '';
@@ -202,10 +119,6 @@ function paramsFingerprint(params?: RuleParams): string {
 
 function errorText(err: unknown, fallback: string) {
   return err instanceof Error && err.message ? err.message : fallback;
-}
-
-function modeLabel(mode: ProtectionMode) {
-  return mode === 'block' ? '拦截' : '观察';
 }
 
 const DEFAULT_RUNTIME_PAGE_SIZE = 10;
@@ -279,39 +192,51 @@ function ProductSupportSection({ rule }: { rule: BuiltinRule }) {
   const blockMode = effectiveBuiltinRuleMode(rule) === 'block';
   const hasNonBlock = support.some((item) => item.status !== 'block');
   return (
-    <Flex vertical gap={6}>
-      <Typography.Text strong>产品能力</Typography.Text>
-      {support.map((item) => (
-        <Flex key={item.product} align="center" gap={8} wrap>
-          <Tag color={productStatusMeta[item.status].color}>
-            {productStatusMeta[item.status].label}
-          </Tag>
-          <Typography.Text>{productLabel(item.product)}</Typography.Text>
-          {item.control_points.length ? (
-            <Space size={4} wrap>
-              {item.control_points.map((point) => (
-                <Typography.Text key={point} code>
-                  {point}
-                </Typography.Text>
-              ))}
-            </Space>
-          ) : null}
-          {item.reason ? (
-            <Typography.Text
-              type="secondary"
-              className="runtime-protection__hint"
-            >
-              {item.reason}
-            </Typography.Text>
-          ) : null}
-        </Flex>
-      ))}
+    <section>
+      <Typography.Title level={5} style={{ marginTop: 0 }}>
+        产品支持情况
+      </Typography.Title>
+      <div className="runtime-protection__product-table">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">产品</th>
+              <th scope="col">能力</th>
+              <th scope="col">控制点</th>
+            </tr>
+          </thead>
+          <tbody>
+            {support.map((item) => (
+              <tr key={item.product}>
+                <td>{productLabel(item.product)}</td>
+                <td>
+                  <Tag color={productStatusMeta[item.status].color}>
+                    {productStatusMeta[item.status].label}
+                  </Tag>
+                </td>
+                <td>
+                  <Space size={4} wrap>
+                    {item.control_points.map((point) => (
+                      <code key={point}>{point}</code>
+                    ))}
+                  </Space>
+                  {item.reason ? (
+                    <p className="runtime-protection__product-reason">
+                      {item.reason}
+                    </p>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       {blockMode && hasNonBlock ? (
-        <Typography.Text type="secondary" className="runtime-protection__hint">
+        <p className="runtime-protection__hint">
           当前为拦截模式：仅“可拦截”产品会阻断，其余产品只观察或不适用。
-        </Typography.Text>
+        </p>
       ) : null}
-    </Flex>
+    </section>
   );
 }
 
@@ -337,7 +262,7 @@ function DetectionSection({ detection }: { detection?: RuntimeRuleDetection }) {
   }
   const method = detectionMethodMeta[detection.method];
   return (
-    <Flex vertical gap={10}>
+    <Flex vertical gap={10} className="runtime-protection__detail-section">
       <Flex align="center" gap={8} wrap>
         <Typography.Text strong>检测逻辑</Typography.Text>
         <Tag color={method.color}>{method.label}</Tag>
@@ -359,23 +284,6 @@ function DetectionSection({ detection }: { detection?: RuntimeRuleDetection }) {
             className="runtime-protection__hint"
           >
             未上报检测信号
-          </Typography.Text>
-        )}
-      </div>
-      <div>
-        <Typography.Text strong>已知限制</Typography.Text>
-        {detection.limitations.length > 0 ? (
-          <ul className="runtime-protection__detail-list">
-            {detection.limitations.map((limitation) => (
-              <li key={limitation}>{limitation}</li>
-            ))}
-          </ul>
-        ) : (
-          <Typography.Text
-            type="secondary"
-            className="runtime-protection__hint"
-          >
-            未上报已知限制
           </Typography.Text>
         )}
       </div>
@@ -417,10 +325,14 @@ function RuleRecentAlerts({ ruleId }: { ruleId: string }) {
     let cancelled = false;
     setLoading(true);
     setError('');
-    listRuntimeAlerts({ protection_id: ruleId, limit: 5, offset: 0 })
+    listRuntimeAlerts({ protection_id: ruleId, limit: 10, offset: 0 })
       .then((page) => {
         if (cancelled) return;
-        setItems(page.items ?? []);
+        setItems(
+          [...(page.items ?? [])]
+            .sort((a, b) => Date.parse(b.last_seen) - Date.parse(a.last_seen))
+            .slice(0, 10),
+        );
         setTotal(page.total ?? 0);
       })
       .catch(() => {
@@ -438,7 +350,9 @@ function RuleRecentAlerts({ ruleId }: { ruleId: string }) {
     <Flex vertical gap={8}>
       <Space size={8} wrap>
         <Typography.Text strong>最近告警</Typography.Text>
-        <Tag>{loading ? '加载中' : `${total} 条`}</Tag>
+        <Typography.Text type="secondary">
+          最新 10 条 · 按时间倒序
+        </Typography.Text>
       </Space>
       {error ? (
         <Alert type="warning" showIcon title={error} />
@@ -472,7 +386,9 @@ function RuleRecentAlerts({ ruleId }: { ruleId: string }) {
                 <Typography.Text type="secondary">
                   {formatAlertTime(alert.last_seen)}
                 </Typography.Text>
-                <Typography.Text ellipsis style={{ flex: 1, minWidth: 120 }}>
+                <Typography.Text
+                  style={{ flexBasis: '100%', overflowWrap: 'anywhere' }}
+                >
                   {alert.reason || '未上报命中原因'}
                 </Typography.Text>
               </Flex>
@@ -482,7 +398,12 @@ function RuleRecentAlerts({ ruleId }: { ruleId: string }) {
       )}
       {items.length > 0 ? (
         <Typography.Text type="secondary">
-          原因为检测器上报的原始英文依据；规则中文说明见本抽屉底部。
+          命中原因为检测器上报的原始依据。
+        </Typography.Text>
+      ) : null}
+      {!loading && !error ? (
+        <Typography.Text type="secondary">
+          已显示 {items.length} 条 · 共 {total} 条
         </Typography.Text>
       ) : null}
       <Link to={`/runtime/alerts?protection_id=${encodeURIComponent(ruleId)}`}>
@@ -492,21 +413,28 @@ function RuleRecentAlerts({ ruleId }: { ruleId: string }) {
   );
 }
 
-function BuiltinRuleDetail({ rule }: { rule: BuiltinRule }) {
+function BuiltinRuleDetail({
+  rule,
+  initialTab = 'overview',
+}: {
+  rule: BuiltinRule;
+  initialTab?: 'overview' | 'products';
+}) {
   const effective = effectiveBuiltinRuleMode(rule);
   const followsDefault = rule.mode !== 'observe' && rule.mode !== 'block';
   const paramEntries = builtinParamEntries(rule);
-  return (
-    <Flex vertical gap={14}>
+  const guidance = rule.guidance;
+  const overview = (
+    <Flex vertical gap={4}>
       <Descriptions
         size="small"
-        column={2}
-        bordered
+        column={{ xs: 1, sm: 2 }}
+        className="runtime-protection__detail-summary"
         items={[
           {
             key: 'id',
             label: '规则 ID',
-            span: 2,
+            span: 'filled',
             children: <Typography.Text code>{rule.id}</Typography.Text>,
           },
           {
@@ -549,7 +477,7 @@ function BuiltinRuleDetail({ rule }: { rule: BuiltinRule }) {
           {
             key: 'control-points',
             label: '控制点',
-            span: 2,
+            span: 'filled',
             children: rule.control_points.length ? (
               <Space size={4} wrap>
                 {rule.control_points.map((point) => (
@@ -563,7 +491,7 @@ function BuiltinRuleDetail({ rule }: { rule: BuiltinRule }) {
           {
             key: 'params',
             label: '参数摘要',
-            span: 2,
+            span: 'filled',
             children:
               paramEntries.length > 0 ? (
                 <Flex vertical gap={2}>
@@ -579,96 +507,82 @@ function BuiltinRuleDetail({ rule }: { rule: BuiltinRule }) {
           },
         ]}
       />
-      <DetectionSection detection={rule.detection} />
-      <RuleRecentAlerts ruleId={rule.id} />
-      <ProductSupportSection rule={rule} />
+      {guidance?.objective ? (
+        <section className="runtime-protection__detail-section">
+          <h3>防护目标</h3>
+          <p>{guidance.objective}</p>
+        </section>
+      ) : null}
       {rule.description ? (
-        <Typography.Paragraph type="secondary" style={{ margin: 0 }}>
-          {rule.description}
-        </Typography.Paragraph>
+        <section className="runtime-protection__detail-section">
+          <h3>规则描述</h3>
+          <p>{rule.description}</p>
+        </section>
+      ) : null}
+      {guidance?.attack_principle ? (
+        <section className="runtime-protection__detail-section">
+          <h3>攻击原理</h3>
+          <p>{guidance.attack_principle}</p>
+        </section>
+      ) : null}
+      {guidance?.attack_methods.length ? (
+        <section className="runtime-protection__detail-section">
+          <h3>常见攻击手法</h3>
+          <ol className="runtime-protection__attack-methods">
+            {guidance.attack_methods.map((method) => (
+              <li key={method.title}>
+                <strong>{method.title}</strong>
+                <p>{method.description}</p>
+              </li>
+            ))}
+          </ol>
+        </section>
+      ) : null}
+      {guidance?.defense_mechanism ? (
+        <section className="runtime-protection__detail-section">
+          <h3>防护机制</h3>
+          <p>{guidance.defense_mechanism}</p>
+        </section>
+      ) : null}
+      <DetectionSection detection={rule.detection} />
+      {guidance?.examples.length ? (
+        <section className="runtime-protection__detail-section">
+          <h3>命中示例</h3>
+          {guidance.examples.map((example) => (
+            <figure className="runtime-protection__example" key={example.title}>
+              <figcaption>{example.title}</figcaption>
+              <pre>
+                <code>{example.content}</code>
+              </pre>
+            </figure>
+          ))}
+        </section>
       ) : null}
     </Flex>
   );
-}
-
-function DlpRuleDetail({
-  rule,
-  policyMode,
-}: {
-  rule: RuntimeRule;
-  policyMode: ProtectionMode;
-}) {
-  const effective = effectiveRuleMode(rule, policyMode);
-  const hasOverride = rule.mode === 'observe' || rule.mode === 'block';
   return (
-    <Flex vertical gap={14}>
-      <Descriptions
-        size="small"
-        column={2}
-        bordered
-        items={[
-          {
-            key: 'id',
-            label: '规则 ID',
-            span: 2,
-            children: <Typography.Text code>{rule.id}</Typography.Text>,
-          },
-          { key: 'priority', label: '优先级', children: `P${rule.priority}` },
-          {
-            key: 'action',
-            label: '动作',
-            children: (
-              <Tag color={rule.action === 'deny' ? 'red' : 'orange'}>
-                {rule.action === 'deny' ? '拒绝' : '改写'}
-              </Tag>
-            ),
-          },
-          {
-            key: 'event',
-            label: '事件',
-            children: <Typography.Text code>{rule.event}</Typography.Text>,
-          },
-          {
-            key: 'field',
-            label: '字段',
-            children: (
-              <Typography.Text code>
-                {rule.field || '任意可见字段'}
-              </Typography.Text>
-            ),
-          },
-          {
-            key: 'detector',
-            label: '检测器',
-            span: 2,
-            children: <Typography.Text code>{rule.detector}</Typography.Text>,
-          },
-          {
-            key: 'mode',
-            label: '有效模式',
-            span: 2,
-            children: (
-              <Tag color={effective === 'block' ? 'red' : 'gold'}>
-                {hasOverride
-                  ? `${modeLabel(effective)}（规则覆盖）`
-                  : `跟随全局 · ${modeLabel(effective)}`}
-              </Tag>
-            ),
-          },
-        ]}
-      />
-      <Alert
-        type="warning"
-        showIcon
-        title="未上报检测逻辑"
-        description="本页未收到该 DLP 规则的检测逻辑元数据；检测由关联的敏感信息检测器执行，这里不做推断。"
-      />
-    </Flex>
+    <Tabs
+      defaultActiveKey={initialTab}
+      items={[
+        { key: 'overview', label: '规则概览', children: overview },
+        {
+          key: 'products',
+          label: `产品能力${rule.product_support ? ` (${rule.product_support.length})` : ''}`,
+          children: <ProductSupportSection rule={rule} />,
+        },
+        {
+          key: 'alerts',
+          label: '最近告警',
+          children: <RuleRecentAlerts ruleId={rule.id} />,
+        },
+      ]}
+    />
   );
 }
 
 /**
- * 运行时防护目录：内置规则与 DLP 规则的运行时模式、参数和启用状态。
+ * 运行时防护目录：内置运行时规则的执行模式、参数和启用状态。
+ * 敏感信息识别与 DLP 规则属于独立的「敏感信息防护」模块。
  * 观察模式只记录 would_*，不改变运行时行为。
  */
 export default function RuntimeProtectionPage() {
@@ -680,8 +594,8 @@ export default function RuntimeProtectionPage() {
   const canPublishBlock = permissions.includes('policies:publish_block');
 
   const [config, setConfig] = useState<RuntimeProtectionConfig | null>(null);
-  const [rules, setRules] = useState<RuntimeRule[]>([]);
   const [builtinRules, setBuiltinRules] = useState<BuiltinRule[]>([]);
+  const [policyMode, setPolicyMode] = useState<ProtectionMode>('observe');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -693,17 +607,19 @@ export default function RuntimeProtectionPage() {
   const [productFilter, setProductFilter] = useState('all');
   const [pendingBlockIds, setPendingBlockIds] = useState<string[]>([]);
   const [confirmPublishOpen, setConfirmPublishOpen] = useState(false);
-  const [detailTarget, setDetailTarget] = useState<
-    { kind: 'builtin'; id: string } | { kind: 'dlp'; id: string } | null
-  >(null);
+  const [detailTarget, setDetailTarget] = useState<{
+    kind: 'builtin';
+    id: string;
+    tab?: 'overview' | 'products';
+  } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const data = await getRuntimeProtection();
       setConfig(data);
-      setRules(data.rules ?? []);
       setBuiltinRules(data.builtin_rules ?? []);
+      setPolicyMode(data.mode ?? 'observe');
       setError('');
     } catch (err) {
       setError(errorText(err, '加载运行时防护配置失败'));
@@ -716,7 +632,6 @@ export default function RuntimeProtectionPage() {
     void load();
   }, [load]);
 
-  const policyMode: ProtectionMode = config?.mode ?? 'observe';
   const builtinCatalogMissing = config?.builtin_rules === undefined;
   const implementedRules = useMemo(
     () => builtinRules.filter((rule) => rule.implemented),
@@ -726,10 +641,6 @@ export default function RuntimeProtectionPage() {
     () => builtinRules.filter((rule) => !rule.implemented),
     [builtinRules],
   );
-  const sortedRules = useMemo(
-    () => [...rules].sort((a, b) => a.priority - b.priority),
-    [rules],
-  );
   const validationIssues = useMemo(
     () => builtinRuleValidationIssues(builtinRules),
     [builtinRules],
@@ -737,13 +648,7 @@ export default function RuntimeProtectionPage() {
 
   const changeCount = useMemo(() => {
     if (!config) return 0;
-    let count = 0;
-    const originalDLP = new Map(
-      config.rules.map((rule) => [rule.id, rule.mode ?? '']),
-    );
-    for (const rule of rules) {
-      if ((originalDLP.get(rule.id) ?? '') !== (rule.mode ?? '')) count += 1;
-    }
+    let count = policyMode === (config.mode ?? 'observe') ? 0 : 1;
     const originalBuiltin = new Map(
       (config.builtin_rules ?? []).map((rule) => [rule.id, rule]),
     );
@@ -759,7 +664,7 @@ export default function RuntimeProtectionPage() {
       }
     }
     return count;
-  }, [config, rules, builtinRules]);
+  }, [config, builtinRules, policyMode]);
 
   const capabilityCounts = useMemo(() => {
     const counts: Record<BuiltinRuleCapability, number> = {
@@ -781,12 +686,20 @@ export default function RuntimeProtectionPage() {
       new Set(implementedRules.map((rule) => rule.category)),
     );
     return [
-      { value: 'all', label: '全部类别' },
+      { value: 'all', label: '全部风险域' },
       ...categories.map((category) => ({
         value: category,
         label: categoryLabels[category] ?? category,
       })),
     ];
+  }, [implementedRules]);
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const rule of implementedRules) {
+      counts[rule.category] = (counts[rule.category] ?? 0) + 1;
+    }
+    return counts;
   }, [implementedRules]);
 
   const productOptions = useMemo(() => {
@@ -827,9 +740,7 @@ export default function RuntimeProtectionPage() {
         return false;
       }
       if (keyword) {
-        const haystack =
-          `${rule.title} ${rule.id} ${rule.description}`.toLowerCase();
-        if (!haystack.includes(keyword)) return false;
+        if (!matchesRuleKeyword(rule, keyword)) return false;
       }
       return true;
     });
@@ -840,11 +751,6 @@ export default function RuntimeProtectionPage() {
     filteredRules.length,
     builtinFilterKey,
     '内置规则每页条数',
-  );
-  const dlpPagination = useTablePagination(
-    sortedRules.length,
-    '',
-    'DLP 规则每页条数',
   );
   const plannedPagination = useTablePagination(
     unimplementedRules.length,
@@ -863,35 +769,27 @@ export default function RuntimeProtectionPage() {
     ? builtinRuleParamErrors({ ...editingRule, params: draftParams })
     : {};
 
-  const hasEffectiveBlock =
-    rules.some((rule) => effectiveRuleMode(rule, policyMode) === 'block') ||
-    builtinRules.some(
-      (rule) =>
-        rule.implemented &&
-        rule.enabled &&
-        effectiveBuiltinRuleMode(rule) === 'block',
-    );
+  const hasEffectiveBlock = builtinRules.some(
+    (rule) =>
+      rule.implemented &&
+      rule.enabled &&
+      effectiveBuiltinRuleMode(rule) === 'block',
+  );
   const missingBlockPermission = hasEffectiveBlock && !canPublishBlock;
   const publishPermissionMissing =
     policyMode === 'block' ? !canPublishBlock : !canPublishObserve;
 
   const addedBlockRuleIds = useMemo(() => {
     if (!config) return [];
-    const current = new Set<string>([
-      ...rules
-        .filter((rule) => effectiveRuleMode(rule, policyMode) === 'block')
-        .map((rule) => rule.id),
-      ...implementedRules
+    const current = new Set<string>(
+      implementedRules
         .filter(
           (rule) => rule.enabled && effectiveBuiltinRuleMode(rule) === 'block',
         )
         .map((rule) => rule.id),
-    ]);
-    const original = new Set<string>([
-      ...config.rules
-        .filter((rule) => effectiveRuleMode(rule, policyMode) === 'block')
-        .map((rule) => rule.id),
-      ...(config.builtin_rules ?? [])
+    );
+    const original = new Set<string>(
+      (config.builtin_rules ?? [])
         .filter(
           (rule) =>
             rule.implemented &&
@@ -899,9 +797,9 @@ export default function RuntimeProtectionPage() {
             effectiveBuiltinRuleMode(rule) === 'block',
         )
         .map((rule) => rule.id),
-    ]);
+    );
     return Array.from(current).filter((id) => !original.has(id));
-  }, [config, rules, implementedRules, policyMode]);
+  }, [config, implementedRules]);
 
   const saveDisabled =
     !canDraft || changeCount === 0 || validationIssues.length > 0;
@@ -919,12 +817,6 @@ export default function RuntimeProtectionPage() {
     : missingBlockPermission || publishPermissionMissing
       ? '缺少对应的发布权限'
       : '';
-
-  const updateRuleMode = (id: string, mode: RuleMode) => {
-    setRules((prev) =>
-      prev.map((rule) => (rule.id === id ? { ...rule, mode } : rule)),
-    );
-  };
 
   const updateBuiltinRule = (
     id: string,
@@ -964,8 +856,7 @@ export default function RuntimeProtectionPage() {
 
   const saveBody = () => ({
     mode: policyMode,
-    detectors: config?.detectors ?? [],
-    rules,
+    scope: config?.scope,
     builtinRules: builtinRuleOverrides(builtinRules),
   });
 
@@ -1041,425 +932,16 @@ export default function RuntimeProtectionPage() {
     detailTarget?.kind === 'builtin'
       ? (builtinRules.find((rule) => rule.id === detailTarget.id) ?? null)
       : null;
-  const detailDlp =
-    detailTarget?.kind === 'dlp'
-      ? (sortedRules.find((rule) => rule.id === detailTarget.id) ?? null)
-      : null;
-  const detailOpen =
-    detailTarget !== null && (detailBuiltin !== null || detailDlp !== null);
+  const detailOpen = detailBuiltin !== null;
   const detailTitle = detailBuiltin
     ? `${detailBuiltin.title} · 详情`
-    : detailDlp
-      ? `DLP 规则 ${detailDlp.id} · 详情`
-      : '规则详情';
+    : '规则详情';
   const closeDetail = () => setDetailTarget(null);
-
-  const effectiveModeTag = (rule: RuntimeRule) => {
-    const effective = effectiveRuleMode(rule, policyMode);
-    const followsGlobal = rule.mode !== 'observe' && rule.mode !== 'block';
-    if (effective === 'block') {
-      return (
-        <Tag color="red">{followsGlobal ? '跟随全局 · 拦截' : '拦截'}</Tag>
-      );
-    }
-    return (
-      <Tag color="gold">
-        {followsGlobal ? '跟随全局 · 观察' : '观察（不阻断）'}
-      </Tag>
-    );
-  };
-
-  const dlpColumns: TableProps<RuntimeRule>['columns'] = [
-    {
-      title: '规则',
-      dataIndex: 'id',
-      width: 210,
-      render: (_, rule) => (
-        <Space size={6}>
-          <Typography.Text code>{rule.id}</Typography.Text>
-          <Tag>P{rule.priority}</Tag>
-        </Space>
-      ),
-    },
-    {
-      title: '事件',
-      dataIndex: 'event',
-      width: 150,
-      render: (_, rule) => <Typography.Text code>{rule.event}</Typography.Text>,
-    },
-    {
-      title: '字段',
-      dataIndex: 'field',
-      width: 150,
-      render: (_, rule) => (
-        <Typography.Text code>{rule.field || '任意可见字段'}</Typography.Text>
-      ),
-    },
-    {
-      title: '检测器',
-      dataIndex: 'detector',
-      width: 170,
-      render: (_, rule) => (
-        <Typography.Text code>{rule.detector}</Typography.Text>
-      ),
-    },
-    {
-      title: '动作',
-      dataIndex: 'action',
-      width: 120,
-      render: (_, rule) => (
-        <Tag color={rule.action === 'deny' ? 'red' : 'orange'}>
-          {rule.action === 'deny' ? '拒绝' : '改写'}
-        </Tag>
-      ),
-    },
-    {
-      title: '有效模式',
-      key: 'effective-mode',
-      width: 150,
-      render: (_, rule) => effectiveModeTag(rule),
-    },
-    {
-      title: '模式',
-      key: 'mode',
-      width: 150,
-      render: (_, rule) => (
-        <Select
-          size="small"
-          style={{ width: 130 }}
-          value={rule.mode ?? ''}
-          disabled={!canDraft}
-          aria-label={`规则 ${rule.id} 执行模式`}
-          onChange={(value) => updateRuleMode(rule.id, value as RuleMode)}
-          options={[
-            { value: '', label: '跟随全局' },
-            { value: 'observe', label: '观察' },
-            {
-              value: 'block',
-              label: '拦截',
-              disabled: !canPublishBlock,
-            },
-          ]}
-        />
-      ),
-    },
-    {
-      title: '操作',
-      key: 'detail',
-      width: 80,
-      render: (_, rule) => (
-        <Button
-          size="small"
-          type="link"
-          aria-label={`查看 DLP 规则 ${rule.id} 详情`}
-          onClick={() => setDetailTarget({ kind: 'dlp', id: rule.id })}
-        >
-          详情
-        </Button>
-      ),
-    },
-  ];
-
-  const builtinColumns: TableProps<BuiltinRule>['columns'] = [
-    {
-      title: '规则',
-      key: 'rule',
-      width: 280,
-      render: (_, rule) => (
-        <Flex vertical gap={0}>
-          <Typography.Text strong>{rule.title}</Typography.Text>
-          <Typography.Text type="secondary" code>
-            {rule.id}
-          </Typography.Text>
-        </Flex>
-      ),
-    },
-    {
-      title: '类别',
-      dataIndex: 'category',
-      width: 90,
-      render: (_, rule) => (
-        <Tag>{categoryLabels[rule.category] ?? rule.category ?? '未知'}</Tag>
-      ),
-    },
-    {
-      title: '控制点',
-      dataIndex: 'control_points',
-      width: 180,
-      render: (_, rule) =>
-        rule.control_points.length ? (
-          <Space size={4} wrap>
-            {rule.control_points.map((point) => (
-              <Tag key={point}>{point}</Tag>
-            ))}
-          </Space>
-        ) : (
-          <Typography.Text type="secondary">未声明</Typography.Text>
-        ),
-    },
-    {
-      title: '产品能力',
-      key: 'products',
-      width: 280,
-      render: (_, rule) => {
-        const support = rule.product_support;
-        return (
-          <Flex vertical gap={2} align="flex-start">
-            {support === undefined ? (
-              <Typography.Text type="secondary">未上报</Typography.Text>
-            ) : support.length === 0 ? (
-              <Typography.Text type="secondary">无适用产品</Typography.Text>
-            ) : (
-              <Space size={4} wrap>
-                {Object.entries(productStatusMeta).map(([status, meta]) => {
-                  const count = support.filter(
-                    (item) => item.status === status,
-                  ).length;
-                  return count ? (
-                    <Tag key={status} color={meta.color}>
-                      {meta.label} {count}
-                    </Tag>
-                  ) : null;
-                })}
-                <Button
-                  type="link"
-                  size="small"
-                  onClick={() =>
-                    setDetailTarget({ kind: 'builtin', id: rule.id })
-                  }
-                >
-                  查看 {support.length} 个产品
-                </Button>
-              </Space>
-            )}
-          </Flex>
-        );
-      },
-    },
-    {
-      title: '当前模式',
-      key: 'mode',
-      width: 190,
-      render: (_, rule) => {
-        const disabledReason = builtinRuleBlockDisabledReason(rule);
-        return (
-          <Flex vertical gap={2}>
-            <Select
-              size="small"
-              style={{ width: 140 }}
-              value={rule.mode}
-              disabled={!canDraft || !rule.configurable}
-              aria-label={`内置规则 ${rule.id} 执行模式`}
-              onChange={(value) =>
-                updateBuiltinRule(rule.id, { mode: value as RuleMode })
-              }
-              options={[
-                {
-                  value: '',
-                  label: `跟随默认（${modeLabel(rule.default_mode)}）`,
-                },
-                { value: 'observe', label: '观察' },
-                {
-                  value: 'block',
-                  label: '拦截',
-                  disabled: !canPublishBlock || disabledReason !== null,
-                },
-              ]}
-            />
-            {disabledReason ? (
-              <Typography.Text
-                type="secondary"
-                className="runtime-protection__hint"
-              >
-                {disabledReason}
-              </Typography.Text>
-            ) : null}
-          </Flex>
-        );
-      },
-    },
-    {
-      title: '启用',
-      key: 'enabled',
-      width: 70,
-      render: (_, rule) => (
-        <Switch
-          size="small"
-          checked={rule.enabled}
-          disabled={!canDraft || !rule.configurable}
-          aria-label={`内置规则 ${rule.id} 启用`}
-          onChange={(checked) =>
-            updateBuiltinRule(rule.id, { enabled: checked })
-          }
-        />
-      ),
-    },
-    {
-      title: '参数',
-      key: 'params',
-      width: 200,
-      render: (_, rule) => {
-        const schema = builtinRuleParamSchema(rule.id);
-        if (!schema) {
-          return <Typography.Text type="secondary">—</Typography.Text>;
-        }
-        if (schema.fields.length === 0) {
-          return (
-            <Flex vertical gap={2}>
-              <Typography.Text type="secondary">无参数</Typography.Text>
-              {schema.hint ? (
-                <Typography.Text
-                  type="secondary"
-                  className="runtime-protection__hint"
-                >
-                  {schema.hint}
-                </Typography.Text>
-              ) : null}
-            </Flex>
-          );
-        }
-        return (
-          <Flex vertical gap={2} align="flex-start">
-            <Typography.Text type="secondary">
-              {builtinRuleParamSummary(rule)}
-            </Typography.Text>
-            {schema.hint ? (
-              <Typography.Text
-                type="secondary"
-                className="runtime-protection__hint"
-              >
-                {schema.hint}
-              </Typography.Text>
-            ) : null}
-            <Button
-              size="small"
-              type="link"
-              icon={<SettingOutlined />}
-              disabled={!canDraft || !rule.configurable}
-              aria-label={`配置内置规则 ${rule.id} 参数`}
-              onClick={() => openRuleConfig(rule)}
-            >
-              配置
-            </Button>
-          </Flex>
-        );
-      },
-    },
-    {
-      title: '状态',
-      key: 'status',
-      width: 130,
-      render: (_, rule) => {
-        const blockUnsupported = builtinRuleParamSchema(
-          rule.id,
-        )?.blockUnsupported;
-        return (
-          <Space size={4} wrap>
-            {rule.configurable ? (
-              <Tag color="green">可配置</Tag>
-            ) : (
-              <Tag>只读</Tag>
-            )}
-            {blockUnsupported ? (
-              <Tooltip title={blockUnsupported.reason}>
-                <Tag color="gold">仅观察</Tag>
-              </Tooltip>
-            ) : null}
-          </Space>
-        );
-      },
-    },
-    {
-      title: '操作',
-      key: 'detail',
-      width: 80,
-      render: (_, rule) => (
-        <Button
-          size="small"
-          type="link"
-          aria-label={`查看内置规则 ${rule.id} 详情`}
-          onClick={() => setDetailTarget({ kind: 'builtin', id: rule.id })}
-        >
-          详情
-        </Button>
-      ),
-    },
-  ];
-
-  const plannedColumns: TableProps<BuiltinRule>['columns'] = [
-    {
-      title: '规则',
-      key: 'rule',
-      render: (_, rule) => (
-        <Flex vertical gap={0}>
-          <Typography.Text>{rule.title}</Typography.Text>
-          <Typography.Text type="secondary" code>
-            {rule.id}
-          </Typography.Text>
-        </Flex>
-      ),
-    },
-    {
-      title: '类别',
-      dataIndex: 'category',
-      width: 100,
-      render: (_, rule) => (
-        <Tag>{categoryLabels[rule.category] ?? rule.category ?? '未知'}</Tag>
-      ),
-    },
-    {
-      title: '控制点',
-      dataIndex: 'control_points',
-      width: 200,
-      render: (_, rule) =>
-        rule.control_points.length ? (
-          <Space size={4} wrap>
-            {rule.control_points.map((point) => (
-              <Tag key={point}>{point}</Tag>
-            ))}
-          </Space>
-        ) : (
-          <Typography.Text type="secondary">未声明</Typography.Text>
-        ),
-    },
-    {
-      title: '默认模式',
-      dataIndex: 'default_mode',
-      width: 100,
-      render: (_, rule) => (
-        <Tag color={rule.default_mode === 'block' ? 'red' : 'gold'}>
-          {modeLabel(rule.default_mode)}
-        </Tag>
-      ),
-    },
-    {
-      title: '状态',
-      key: 'status',
-      width: 120,
-      render: () => <Tag>未实现（只读）</Tag>,
-    },
-    {
-      title: '操作',
-      key: 'detail',
-      width: 80,
-      render: (_, rule) => (
-        <Button
-          size="small"
-          type="link"
-          aria-label={`查看未实现规则 ${rule.id} 详情`}
-          onClick={() => setDetailTarget({ kind: 'builtin', id: rule.id })}
-        >
-          详情
-        </Button>
-      ),
-    },
-  ];
 
   const stats = [
     { label: '已实现规则', value: implementedRules.length },
-    { label: '至少一个产品可 block', value: capabilityCounts.block },
+    { label: '支持拦截', value: capabilityCounts.block },
     { label: '仅观察', value: capabilityCounts.observe },
-    { label: '未知/不支持', value: capabilityCounts.unknown },
   ];
 
   const builtinTab = (
@@ -1471,7 +953,7 @@ export default function RuntimeProtectionPage() {
       >
         <LockOutlined aria-hidden="true" />
         <strong>Axivow 自保护（Hook / 设置 / 服务）</strong>
-        <Tag color="red">始终拦截（锁定）</Tag>
+        <Tag color="green">始终拦截（锁定）</Tag>
       </div>
 
       {builtinCatalogMissing ? (
@@ -1483,14 +965,48 @@ export default function RuntimeProtectionPage() {
         />
       ) : (
         <>
-          <Flex wrap gap={8} align="center">
+          <Flex
+            wrap
+            gap={6}
+            role="group"
+            aria-label="风险域快捷筛选"
+            className="runtime-protection__risk-domains"
+          >
+            <Button
+              size="small"
+              type={categoryFilter === 'all' ? 'primary' : 'default'}
+              aria-pressed={categoryFilter === 'all'}
+              onClick={() => setCategoryFilter('all')}
+            >
+              全部 {implementedRules.length}
+            </Button>
+            {Object.entries(categoryLabels)
+              .filter(([category]) => (categoryCounts[category] ?? 0) > 0)
+              .map(([category, label]) => (
+                <Button
+                  key={category}
+                  size="small"
+                  type={categoryFilter === category ? 'primary' : 'default'}
+                  aria-pressed={categoryFilter === category}
+                  onClick={() => setCategoryFilter(category)}
+                >
+                  {label} {categoryCounts[category]}
+                </Button>
+              ))}
+          </Flex>
+          <Flex
+            wrap
+            gap={8}
+            align="center"
+            className="runtime-protection__filters"
+          >
             <Input
               allowClear
               prefix={<SearchOutlined />}
-              placeholder="搜索规则标题或 ID"
+              placeholder="搜索风险名称、规则 ID 或提示词注入"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              style={{ width: 240 }}
+              style={{ flex: '1 1 240px', minWidth: 180 }}
               aria-label="搜索内置规则"
             />
             <Select
@@ -1526,62 +1042,30 @@ export default function RuntimeProtectionPage() {
               {filteredRules.length} / {implementedRules.length}
             </Typography.Text>
           </Flex>
-          <Table<BuiltinRule>
-            rowKey="id"
-            size="small"
-            columns={builtinColumns}
-            dataSource={filteredRules}
+          <BuiltinRuleTable
+            rules={filteredRules}
             pagination={builtinPagination}
-            scroll={{ x: 1500 }}
-            locale={{
-              emptyText: (
-                <Empty
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description="没有匹配的规则"
-                />
-              ),
-            }}
+            canDraft={canDraft}
+            canPublishBlock={canPublishBlock}
+            onModeChange={(id, mode) => updateBuiltinRule(id, { mode })}
+            onEnabledChange={(id, enabled) =>
+              updateBuiltinRule(id, { enabled })
+            }
+            onOpenParams={openRuleConfig}
+            onOpenDetail={(rule, tab) =>
+              setDetailTarget({ kind: 'builtin', id: rule.id, tab })
+            }
           />
         </>
       )}
     </Flex>
   );
 
-  const dlpTab = (
-    <Flex vertical gap={8}>
-      <Table<RuntimeRule>
-        rowKey="id"
-        size="small"
-        columns={dlpColumns}
-        dataSource={sortedRules}
-        pagination={dlpPagination}
-        scroll={{ x: 1160 }}
-        locale={{
-          emptyText: (
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description="暂无 DLP 规则"
-            >
-              <Link to="/protection/sensitive-data">
-                <Button size="small" type="primary">
-                  前往创建
-                </Button>
-              </Link>
-            </Empty>
-          ),
-        }}
-      />
-    </Flex>
-  );
-
   const plannedTab = (
-    <Table<BuiltinRule>
-      rowKey="id"
-      size="small"
-      columns={plannedColumns}
-      dataSource={unimplementedRules}
+    <PlannedRuleTable
+      rules={unimplementedRules}
       pagination={plannedPagination}
-      scroll={{ x: 880 }}
+      onOpenDetail={(rule) => setDetailTarget({ kind: 'builtin', id: rule.id })}
     />
   );
 
@@ -1590,11 +1074,6 @@ export default function RuntimeProtectionPage() {
       key: 'builtin',
       label: `内置规则 (${implementedRules.length})`,
       children: builtinTab,
-    },
-    {
-      key: 'dlp',
-      label: `DLP 规则 (${sortedRules.length})`,
-      children: dlpTab,
     },
     ...(unimplementedRules.length > 0
       ? [
@@ -1626,12 +1105,9 @@ export default function RuntimeProtectionPage() {
         <header className="runtime-protection__header">
           <div className="runtime-protection__heading">
             <h1>运行时防护</h1>
-            <p>内置规则与 DLP 的运行时模式。</p>
+            <p>在 Agent 执行的关键节点识别风险，控制高危行为。</p>
           </div>
           <Space wrap>
-            <Link to="/protection/sensitive-data">
-              <Button>管理检测器</Button>
-            </Link>
             <Tooltip title={saveDisabledReason}>
               <span>
                 <Button
@@ -1658,34 +1134,74 @@ export default function RuntimeProtectionPage() {
           </Space>
         </header>
 
-        <Flex
-          wrap
-          gap={12}
-          align="center"
-          className="runtime-protection__statusline"
-        >
-          <Tag color={policyMode === 'block' ? 'red' : 'gold'}>
-            全局 {modeLabel(policyMode)}
-          </Tag>
-          <Typography.Text type="secondary">
-            版本 {config.current_revision}
-          </Typography.Text>
-          <Typography.Text type={changeCount > 0 ? undefined : 'secondary'}>
-            {changeCount > 0 ? `未保存 ${changeCount} 项` : '与已保存版本一致'}
-          </Typography.Text>
-          {!canDraft ? (
-            <Typography.Text type="secondary">只读</Typography.Text>
-          ) : null}
-        </Flex>
+        <JudgmentSettingsCard canEdit={canDraft} />
 
-        <Flex wrap gap={12} role="group" aria-label="运行时规则统计">
-          {stats.map((stat) => (
-            <div className="runtime-protection__stat" key={stat.label}>
-              <span>{stat.label}</span>
-              <strong>{stat.value}</strong>
-            </div>
-          ))}
-        </Flex>
+        <section className="runtime-protection__policy" aria-label="防护策略">
+          <div className="runtime-protection__policy-heading">
+            <SafetyCertificateOutlined aria-hidden="true" />
+            <h2>防护策略</h2>
+          </div>
+          <Flex
+            wrap
+            gap={12}
+            align="center"
+            className="runtime-protection__statusline"
+          >
+            <Tooltip
+              title={
+                policyMode === 'block'
+                  ? '仅在已验证的同步控制点按产品能力阻断，其余产品与规则保持观察。'
+                  : '观察模式只记录命中，不改变 AI Agent 的运行行为。'
+              }
+            >
+              <Space size={6} align="center">
+                <Typography.Text type="secondary">执行模式</Typography.Text>
+                <Select
+                  size="small"
+                  value={policyMode}
+                  aria-label="运行时防护执行模式"
+                  disabled={!canDraft}
+                  style={{ width: 210 }}
+                  options={[
+                    { value: 'observe', label: '观察 · 只记录' },
+                    { value: 'block', label: '拦截 · 按产品能力阻断' },
+                  ]}
+                  onChange={(value: ProtectionMode) => setPolicyMode(value)}
+                />
+              </Space>
+            </Tooltip>
+            {config.status ? (
+              <Tag
+                color={protectionStatusMeta[config.status]?.color ?? 'default'}
+              >
+                {protectionStatusMeta[config.status]?.label ?? config.status}
+              </Tag>
+            ) : null}
+            <Typography.Text type="secondary">
+              版本 {config.current_revision}
+            </Typography.Text>
+            <Typography.Text type={changeCount > 0 ? undefined : 'secondary'}>
+              {changeCount > 0
+                ? `未保存 ${changeCount} 项`
+                : '与已保存版本一致'}
+            </Typography.Text>
+            {!canDraft ? (
+              <Typography.Text type="secondary">只读</Typography.Text>
+            ) : null}
+          </Flex>
+
+          <fieldset
+            className="runtime-protection__stats"
+            aria-label="运行时规则统计"
+          >
+            {stats.map((stat) => (
+              <div className="runtime-protection__stat" key={stat.label}>
+                <span>{stat.label}</span>
+                <strong>{stat.value}</strong>
+              </div>
+            ))}
+          </fieldset>
+        </section>
 
         {validationIssues.length > 0 ? (
           <Alert
@@ -1704,19 +1220,89 @@ export default function RuntimeProtectionPage() {
           />
         ) : null}
 
-        <Tabs size="small" items={tabItems} />
+        <section
+          className="runtime-protection__workbench"
+          aria-label="防护规则"
+        >
+          <div className="runtime-protection__workbench-heading">
+            <h2>防护规则</h2>
+            <Typography.Text type="secondary">
+              敏感信息与 DLP 请前往「敏感信息防护」配置
+            </Typography.Text>
+          </div>
+          <Tabs size="small" items={tabItems} />
+        </section>
 
         <Drawer
           open={detailOpen}
-          size={560}
-          title={detailTitle}
+          size="min(700px, 100vw)"
+          className="runtime-protection__drawer"
+          styles={{
+            body: { padding: '0 24px 24px' },
+            header: { padding: '20px 24px' },
+            footer: { padding: '14px 24px' },
+          }}
+          closable={{ placement: 'end' }}
+          title={
+            <div className="runtime-protection__drawer-title">
+              <Space size={6} wrap>
+                {detailBuiltin?.category ? (
+                  <Tag>
+                    {categoryLabels[detailBuiltin.category] ??
+                      detailBuiltin.category}
+                  </Tag>
+                ) : null}
+                {detailBuiltin?.severity ? (
+                  <Tag color={severityMeta(detailBuiltin.severity).color}>
+                    {severityMeta(detailBuiltin.severity).label}
+                  </Tag>
+                ) : null}
+                <Tag color={detailBuiltin?.enabled ? 'green' : undefined}>
+                  {detailBuiltin?.enabled ? '已启用' : '已停用'}
+                </Tag>
+              </Space>
+              <h2>{detailTitle}</h2>
+              <Typography.Text
+                type="secondary"
+                copyable={{ text: detailBuiltin?.id }}
+              >
+                {detailBuiltin?.id}
+              </Typography.Text>
+            </div>
+          }
           onClose={closeDetail}
           destroyOnHidden
-          footer={<Button onClick={closeDetail}>关闭</Button>}
+          footer={
+            <Flex align="center" justify="space-between" gap={12}>
+              <Typography.Text type="secondary">
+                内置规则 · 规则内容只读
+              </Typography.Text>
+              <Space>
+                <Button onClick={closeDetail}>关闭</Button>
+                {detailBuiltin &&
+                (builtinRuleParamSchema(detailBuiltin.id)?.fields.length ?? 0) >
+                  0 ? (
+                  <Button
+                    type="primary"
+                    disabled={!canDraft || !detailBuiltin.configurable}
+                    onClick={() => {
+                      closeDetail();
+                      openRuleConfig(detailBuiltin);
+                    }}
+                  >
+                    配置参数
+                  </Button>
+                ) : null}
+              </Space>
+            </Flex>
+          }
         >
-          {detailBuiltin ? <BuiltinRuleDetail rule={detailBuiltin} /> : null}
-          {detailDlp ? (
-            <DlpRuleDetail rule={detailDlp} policyMode={policyMode} />
+          {detailBuiltin ? (
+            <BuiltinRuleDetail
+              key={`${detailBuiltin.id}:${detailTarget?.tab ?? 'overview'}`}
+              rule={detailBuiltin}
+              initialTab={detailTarget?.tab}
+            />
           ) : null}
         </Drawer>
 

@@ -112,6 +112,7 @@ WITH current_obs AS (
          o.endpoint_id::text AS endpoint_id,
          o.last_seen_at,
          o.metadata,
+         a.id::text AS asset_id,
          COALESCE(NULLIF(o.metadata->>'server',''), '') AS server,
          COALESCE(NULLIF(o.metadata->>'tool',''), '') AS tool,
          COALESCE(NULLIF(o.metadata->>'scope',''), NULLIF(o.source_scope,''), '') AS scope,
@@ -135,12 +136,13 @@ WITH current_obs AS (
   WHERE o.organization_id = $1 AND a.asset_type = 'mcp_tool'
     AND COALESCE(NULLIF(o.metadata->>'server',''), '') = ANY($2)
 )
-SELECT g.server, g.tool, g.scope, g.hash,
+SELECT g.server, g.tool, g.scope, g.asset_id, g.hash,
        g.truncated, g.deferred, g.endpoint_count,
        COALESCE(prev.hash, '') AS previous_hash,
        COALESCE(variants.items, '[]'::jsonb) AS hash_variants
 FROM (
   SELECT server, tool, scope,
+    COALESCE((array_agg(asset_id ORDER BY last_seen_at DESC, obs_id DESC))[1], '') AS asset_id,
     COALESCE((array_agg(effective_hash ORDER BY last_seen_at DESC, obs_id DESC) FILTER (WHERE effective_hash <> ''))[1], '') AS hash,
     bool_or(COALESCE(metadata->>'truncated','') = 'true') AS truncated,
     bool_or(COALESCE(metadata->>'is_deferred','') = 'true') AS deferred,
@@ -187,7 +189,7 @@ ORDER BY g.server ASC, g.tool ASC, g.scope ASC`
 	for rows.Next() {
 		var item inventory.MCPToolSummary
 		var variants []byte
-		if err := rows.Scan(&item.Server, &item.Tool, &item.Scope, &item.Hash,
+		if err := rows.Scan(&item.Server, &item.Tool, &item.Scope, &item.AssetID, &item.Hash,
 			&item.Truncated, &item.Deferred, &item.EndpointCount,
 			&item.PreviousHash, &variants); err != nil {
 			return nil, err

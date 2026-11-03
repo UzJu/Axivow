@@ -1,0 +1,26 @@
+{
+  "schema": "axivow.test-lock/v1",
+  "entries": [
+    {
+      "product": "claude-code",
+      "version": "2.1.287",
+      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.287.tgz",
+      "sha256": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "fetched_at": "2026-10-31T02:15:00Z"
+    },
+    {
+      "product": "claude-code",
+      "version": "2.1.309",
+      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.309.tgz",
+      "sha256": "b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+      "fetched_at": "2026-10-31T02:20:00Z"
+    },
+    {
+      "product": "codex",
+      "version": "0.124.0",
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.124.0/codex-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+      "fetched_at": "2026-10-31T02:25:00Z"
+    }
+  ]
+}

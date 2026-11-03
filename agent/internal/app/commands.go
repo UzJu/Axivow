@@ -209,6 +209,7 @@ func (a *App) scheduleRemoteCleanup() {
 		_ = os.Remove(a.config.PolicyCachePath())
 		_ = os.Remove(a.config.EventSpoolPath())
 		_ = os.Remove(filepath.Join(filepath.Dir(a.config.PolicyCachePath()), "mods-bridge.json"))
+		_ = os.Remove(filepath.Join(filepath.Dir(a.config.PolicyCachePath()), "judge-bridge.json"))
 		if a.configPath != "" {
 			_ = os.Remove(a.configPath)
 		}

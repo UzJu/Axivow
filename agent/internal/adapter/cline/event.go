@@ -41,7 +41,7 @@ const (
 // 的命中（已按同步点重算），ruleCoverage 是规则评估新增的覆盖缺口。Cline 不回执
 // hook 决策是否生效，也不调用 runtime.RecordSessionPID：hook 进程是短生命周期
 // 进程，记录的 PID 无法用于按会话终止。
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, agentInstanceID string) {
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, d runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, agentInstanceID string) {
 	if agentInstanceID == "" {
 		agentInstanceID = clineInstanceID()
 	}
@@ -58,7 +58,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
 	coverage = ruleexec.AppendCoverage(coverage, ruleCoverage)
-	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), raw)
+	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), raw)
 	if !ok {
 		// 无法解析的原始载荷整条丢弃，避免未检查内容或凭证落盘。
 		scrubbedRaw = nil
@@ -92,7 +92,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	decisionFields := map[string]any{
 		"action":           action,
 		"rule_id":          d.RuleID,
-		"policy_version":   p.Version,
+		"policy_version":   policy.Version,
 		"control_point":    e.HookName,
 		"reason":           emitted.Reason,
 		"execution_status": execStatus,

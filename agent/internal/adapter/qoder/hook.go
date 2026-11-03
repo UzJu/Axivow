@@ -183,7 +183,8 @@ func parseHookEvent(data []byte) (HookEvent, error) {
 // HandleHook 读取一个 Qoder Hook 事件、本地评估策略、向 stdout 写决策，并把
 // 脱敏事件与策略决定追加到 spoolPath（为空时不写）。诊断错误返回 error，此时
 // stdout 保持为空。
-func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string, v Variant) error {
+func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, agentInstanceID string, v Variant) error {
+	policy := source.AsPolicyBundle()
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
 	if err != nil {
 		return err
@@ -199,7 +200,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		return err
 	}
 	normalized := normalize(e, v)
-	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), v.id(), normalized.Fields)
+	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), v.id(), normalized.Fields)
 	normalized.Fields = dlp.Fields
 	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
 	// Qoder 的 PreToolUse/UserPromptSubmit/PermissionRequest 是已验证同步点；
@@ -210,7 +211,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	if spoolPath != "" {
 		stateDir = filepath.Dir(spoolPath)
 	}
-	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+	rules := ruleexec.Evaluate(normalized, policy, ruleexec.Options{
 		Matches:         dlp.Matches,
 		SessionID:       sessionID,
 		StateDir:        stateDir,
@@ -224,7 +225,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		redacted = redactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
 	}
 	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, p, dlp, decision, redacted, rules.Findings, ruleCoverage, agentInstanceID, v)
+		recordHookEvents(spoolPath, e, data, policy, dlp, decision, redacted, rules.Findings, ruleCoverage, agentInstanceID, v)
 	}
 	return writeDecision(stdout, e, decision, redacted)
 }
@@ -452,4 +453,11 @@ func writePromptSubmitDecision(w io.Writer, d runtime.Decision) error {
 		Decision: "deny",
 		Reason:   ruleexec.BrandReason(orFallback(d.Reason, reasonPromptFallback)),
 	})
+}
+
+// JudgeDeny encodes a contextual-judgment deny using Qoder's native output.
+func JudgeDeny(eventName, reason string) []byte {
+	var out bytes.Buffer
+	_ = writeDecision(&out, HookEvent{HookEventName: eventName}, runtime.Decision{Action: runtime.ActionDeny, Reason: reason}, nil)
+	return out.Bytes()
 }

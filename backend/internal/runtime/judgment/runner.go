@@ -1,0 +1,252 @@
+package judgment
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/modelprovider"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
+)
+
+// Config controls one runner. ProfileID is optional: empty means the platform
+// default profile, so an existing DeepSeek-v4-flash configuration is reused
+// without creating a second model profile.
+type Config struct {
+	ProfileID      string
+	DataPolicy     DataPolicy
+	MaxEvents      int
+	MaxInputTokens int
+	Shadow         bool
+}
+
+// Model is the bounded model invocation surface. *modelprovider.Service
+// implements it; tests provide a deterministic fake.
+type Model interface {
+	Generate(ctx context.Context, profileID, system, input string) (modelprovider.Result, error)
+}
+
+// ModelSource resolves the currently configured model on each job so a
+// configuration revision takes effect without restarting the worker.
+type ModelSource func() (Model, error)
+
+// Runner evaluates a bounded context packet and, in worker mode, persists the
+// result. The same evaluation path is used by the synchronous gRPC judge.
+type Runner struct {
+	Store  Store
+	Models ModelSource
+	Config Config
+	Logger *slog.Logger
+	Now    func() time.Time
+}
+
+// ProcessOne claims at most one job. It returns false when the queue is empty.
+// Model failures are persisted as an undetermined judgment (never as benign)
+// and do not abort the worker loop.
+func (r *Runner) ProcessOne(ctx context.Context) (bool, error) {
+	job, err := r.Store.ClaimJob(ctx)
+	if errors.Is(err, ErrNoJob) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	now := r.now()
+	judgment := Judgment{
+		OrganizationID: job.OrganizationID,
+		AlertID:        job.AlertID,
+		EventID:        job.EventID,
+		SessionID:      job.SessionID,
+		TriggerKind:    job.TriggerKind,
+		PolicyVersion:  job.PolicyVersion,
+		Shadow:         job.Shadow,
+		Status:         StatusUndetermined,
+		Verdict:        VerdictUndetermined,
+		PromptVersion:  PromptVersion,
+		ContextVersion: ContextVersion,
+		ModelProfile:   r.Config.ProfileID,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	alert, err := r.Store.GetAlert(ctx, job.OrganizationID, job.AlertID)
+	if err != nil {
+		return r.saveFailure(ctx, job, judgment, "alert_unavailable", err)
+	}
+	judgment.RuleID = alert.RuleID
+	judgment.ControlPoint = alert.ControlPoint
+	judgment.EndpointID = alert.Scope.EndpointID
+	if strings.TrimSpace(job.SessionID) == "" {
+		return r.saveFailure(ctx, job, judgment, "session_unavailable", nil)
+	}
+	events, err := r.Store.SessionEvents(ctx, job.OrganizationID, job.SessionID)
+	if err != nil {
+		return r.saveFailure(ctx, job, judgment, "context_unavailable", err)
+	}
+	judgment = r.Evaluate(ctx, alert, events, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.Shadow)
+	if err := r.Store.SaveJudgment(ctx, job, judgment); err != nil {
+		return true, fmt.Errorf("保存研判结果: %w", err)
+	}
+	if r.Logger != nil {
+		r.Logger.Info("研判任务完成",
+			"judgment", judgment.ID, "alert", job.AlertID, "verdict", judgment.Verdict,
+			"status", judgment.Status, "latency_ms", judgment.LatencyMS, "error", judgment.ErrorCode)
+	}
+	return true, nil
+}
+
+// Evaluate builds the context packet and calls the configured model. It never
+// writes to the database, so both the forked worker and the synchronous RPC
+// share exactly the same validation and merge semantics.
+func (r *Runner) Evaluate(ctx context.Context, alert runtime.Alert, events []runtime.StoredEvent, eventID string, trigger TriggerKind, policyVersion string, shadow bool) Judgment {
+	now := r.now()
+	judgment := Judgment{
+		OrganizationID: alert.OrganizationID,
+		AlertID:        alert.ID,
+		EventID:        eventID,
+		SessionID:      alert.Scope.RuntimeSessionID,
+		EndpointID:     alert.Scope.EndpointID,
+		RuleID:         alert.RuleID,
+		ControlPoint:   alert.ControlPoint,
+		TriggerKind:    trigger,
+		PolicyVersion:  policyVersion,
+		Shadow:         shadow,
+		Status:         StatusUndetermined,
+		Verdict:        VerdictUndetermined,
+		PromptVersion:  PromptVersion,
+		ContextVersion: ContextVersion,
+		ModelProfile:   r.Config.ProfileID,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	bundle, err := BuildContext(alert, events, eventID, ContextOptions{
+		DataPolicy:     r.Config.DataPolicy,
+		MaxEvents:      r.Config.MaxEvents,
+		MaxInputTokens: r.Config.MaxInputTokens,
+	})
+	if err != nil {
+		return failJudgment(judgment, "context_unavailable")
+	}
+	judgment.ContextHash = bundle.Hash
+	if r.Models == nil {
+		if r.Logger != nil {
+			r.Logger.Warn("研判模型来源未配置")
+		}
+		return failJudgment(judgment, "model_unconfigured")
+	}
+	model, err := r.Models()
+	if err != nil || model == nil {
+		if r.Logger != nil {
+			r.Logger.Warn("研判模型不可用", "error", err, "nil", model == nil)
+		}
+		return failJudgment(judgment, "model_unconfigured")
+	}
+	profileID := r.resolveProfileID(model)
+	if profileID == "" {
+		return failJudgment(judgment, "model_unconfigured")
+	}
+	judgment.ModelProfile = profileID
+	started := time.Now()
+	result, callErr := model.Generate(ctx, profileID, SystemPrompt(), string(bundle.JSON))
+	judgment.LatencyMS = time.Since(started).Milliseconds()
+	judgment.InputTokens = result.InputTokens
+	judgment.OutputTokens = result.OutputTokens
+	if callErr != nil {
+		return failJudgment(judgment, modelErrorCode(callErr))
+	}
+	parsed, err := ParseOutput(result.Text, bundle)
+	if err != nil {
+		if r.Logger != nil {
+			prefix := result.Text
+			if len(prefix) > 300 {
+				prefix = prefix[:300]
+			}
+			r.Logger.Warn("研判模型输出不可解析", "error", err, "length", len(result.Text), "prefix", prefix)
+		}
+		return failJudgment(judgment, "invalid_model_output")
+	}
+	judgment.Status = parsed.Status
+	judgment.Verdict = parsed.Verdict
+	judgment.RiskScore = parsed.RiskScore
+	judgment.Confidence = parsed.Confidence
+	judgment.Categories = parsed.Categories
+	judgment.Evidence = parsed.Evidence
+	judgment.Rationale = parsed.Rationale
+	judgment.RecommendedAction = parsed.RecommendedAction
+	judgment.UpdatedAt = r.now()
+	return judgment
+}
+
+// resolveProfileID uses the configured default profile. If the platform has
+// exactly one profile but no default (a common local setup), it selects that
+// profile instead of failing the whole judgment path.
+func (r *Runner) resolveProfileID(model Model) string {
+	if strings.TrimSpace(r.Config.ProfileID) != "" {
+		return strings.TrimSpace(r.Config.ProfileID)
+	}
+	viewer, ok := model.(interface {
+		View() modelprovider.ConfigurationView
+	})
+	if !ok {
+		return ""
+	}
+	view := viewer.View()
+	if view.DefaultProfile != "" {
+		return view.DefaultProfile
+	}
+	if len(view.Profiles) == 1 {
+		return view.Profiles[0].ID
+	}
+	if r.Logger != nil {
+		r.Logger.Warn("研判模型配置没有默认 profile 且 profile 数不为 1", "profiles", len(view.Profiles))
+	}
+	return ""
+}
+
+func (r *Runner) saveFailure(ctx context.Context, job Job, judgment Judgment, code string, cause error) (bool, error) {
+	judgment = failJudgment(judgment, code)
+	if r.Logger != nil && cause != nil {
+		r.Logger.Warn("研判任务失败", "job", job.ID, "code", code, "error", cause)
+	}
+	if err := r.Store.SaveJudgment(ctx, job, judgment); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+func failJudgment(judgment Judgment, code string) Judgment {
+	judgment.Status = StatusUndetermined
+	judgment.Verdict = VerdictUndetermined
+	judgment.ErrorCode = code
+	judgment.Rationale = "研判未能完成：" + code
+	judgment.UpdatedAt = time.Now().UTC()
+	return judgment
+}
+
+func (r *Runner) now() time.Time {
+	if r.Now != nil {
+		return r.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func modelErrorCode(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "model_timeout"
+	case errors.Is(err, context.Canceled):
+		return "model_canceled"
+	case errors.Is(err, modelprovider.ErrBusy):
+		return "model_busy"
+	case errors.Is(err, modelprovider.ErrNotConfigured):
+		return "model_unconfigured"
+	case errors.Is(err, modelprovider.ErrInvalidOutput), errors.Is(err, modelprovider.ErrOutputTruncated):
+		return "invalid_model_output"
+	case errors.Is(err, modelprovider.ErrUnavailable):
+		return "model_unavailable"
+	default:
+		return "model_error"
+	}
+}

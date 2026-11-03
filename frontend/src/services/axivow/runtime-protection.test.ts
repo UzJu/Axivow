@@ -1,9 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const http = vi.hoisted(() => ({
+  request: vi.fn(),
+}));
+
+vi.mock('@umijs/max', () => ({
+  request: http.request,
+}));
+
 const api = vi.hoisted(() => ({
-  getSensitiveProtection: vi.fn(),
-  saveSensitiveProtection: vi.fn(),
-  publishSensitiveProtection: vi.fn(),
+  getCsrfToken: vi.fn(() => 'test-csrf-token'),
+  setCsrfToken: vi.fn(),
 }));
 
 vi.mock('@/services/ant-design-pro/api', () => api);
@@ -29,7 +36,9 @@ import {
   normalizeBuiltinRules,
   normalizeProductSupport,
   normalizeRuleDetection,
+  normalizeRuleGuidance,
   normalizeRuleMode,
+  normalizeRuntimeProtectionConfig,
   productSupportCanBlock,
   publishRuntimeProtection,
   saveRuntimeProtection,
@@ -51,7 +60,7 @@ function builtin(overrides: Partial<BuiltinRule> = {}): BuiltinRule {
   return {
     id: 'rt.command.download_exec',
     category: 'command',
-    title: '下载后执行',
+    title: '远程代码执行 · 下载执行',
     description: '',
     control_points: ['PreToolUse'],
     default_mode: 'observe',
@@ -102,93 +111,117 @@ describe('effectiveRuleMode', () => {
 });
 
 describe('getRuntimeProtection', () => {
-  it('normalizes missing and invalid rule modes to inherit', async () => {
-    api.getSensitiveProtection.mockResolvedValue({
-      policy_id: 'pol-1',
-      policy_name: '组织策略',
+  it('reads the runtime endpoint and keeps only runtime fields', async () => {
+    http.request.mockResolvedValue({
+      policy_id: 'pol-runtime',
+      policy_name: '运行时防护',
       mode: 'block',
       status: 'block_published',
       current_revision: 7,
-      detectors: [],
-      rules: [
-        rule(),
-        rule({ id: 'rule-2', mode: 'observe' }),
-        rule({ id: 'rule-3', mode: 'block' }),
-        rule({ id: 'rule-4', mode: 'audit' as never }),
-      ],
+      scope: { products: ['claude-code'] },
+      builtin_rules: [builtin({ mode: 'block', source: 'policy' })],
+      // 过渡期 Backend 仍可能带出敏感信息字段；运行时模块必须丢弃。
+      detectors: [{ category: 'secret.api_key' }],
+      rules: [{ id: 'rule-1' }],
     });
 
     const config = await getRuntimeProtection();
 
-    expect(config.mode).toBe('block');
-    expect(config.current_revision).toBe(7);
-    expect(config.rules.map((item) => item.mode)).toEqual([
-      '',
-      'observe',
-      'block',
-      '',
-    ]);
+    expect(http.request).toHaveBeenCalledWith('/api/v1/runtime-protection', {
+      method: 'GET',
+    });
+    expect(config).toMatchObject({
+      policy_id: 'pol-runtime',
+      policy_name: '运行时防护',
+      mode: 'block',
+      status: 'block_published',
+      current_revision: 7,
+      scope: { products: ['claude-code'] },
+    });
+    expect(config.builtin_rules?.[0].mode).toBe('block');
+    expect(config).not.toHaveProperty('detectors');
+    expect(config).not.toHaveProperty('rules');
   });
 
-  it('falls back to observe for an unknown global mode', async () => {
-    api.getSensitiveProtection.mockResolvedValue({
+  it('falls back to observe for an unknown mode and omits a missing catalog', async () => {
+    http.request.mockResolvedValue({
       policy_id: '',
-      policy_name: '',
       mode: 'audit',
       status: 'draft',
       current_revision: 0,
-      detectors: [],
-      rules: [],
     });
 
     const config = await getRuntimeProtection();
     expect(config.mode).toBe('observe');
+    expect(config.builtin_rules).toBeUndefined();
+  });
+});
+
+describe('normalizeRuntimeProtectionConfig', () => {
+  it('drops sensitive sections and normalizes scope products', () => {
+    const config = normalizeRuntimeProtectionConfig({
+      policy_id: 'pol-1',
+      mode: 'block',
+      current_revision: 2,
+      scope: { products: ['claude-code', ' claude-code ', '', 7] },
+      detectors: [],
+      rules: [],
+      builtin_rules: [{ id: 'rt.command.download_exec' }],
+    });
+
+    expect(config.scope).toEqual({ products: ['claude-code'] });
+    expect(config.builtin_rules).toHaveLength(1);
+    expect(config).not.toHaveProperty('detectors');
+    expect(config).not.toHaveProperty('rules');
   });
 });
 
 describe('saveRuntimeProtection', () => {
-  it('saves detectors unchanged and forwards rule-level mode', async () => {
-    api.saveSensitiveProtection.mockResolvedValue({
-      policy_id: 'pol-1',
+  it('submits only mode, scope and builtin_rules to the runtime endpoint', async () => {
+    http.request.mockResolvedValue({
+      policy_id: 'pol-runtime',
       revision: 2,
       hash: 'abc',
       yaml: '',
     });
-    const detectors = [
-      {
-        category: 'secret.api_key',
-        name: 'API Key',
-        description: '',
-        pattern: 'sk-',
-        validator: 'none' as const,
-        enabled: true,
-        builtin: true,
-      },
-    ];
-    const rules = [rule({ mode: 'block' })];
-
     const result = await saveRuntimeProtection({
       mode: 'block',
-      detectors,
-      rules,
+      scope: { products: ['claude-code'] },
       builtinRules: [
         { id: 'rt.command.download_exec', enabled: true, mode: 'block' },
       ],
     });
 
-    expect(api.saveSensitiveProtection).toHaveBeenCalledWith({
-      mode: 'block',
-      detectors,
-      rules,
-      builtin_rules: [
-        { id: 'rt.command.download_exec', enabled: true, mode: 'block' },
-      ],
+    expect(http.request).toHaveBeenCalledWith('/api/v1/runtime-protection', {
+      method: 'PUT',
+      data: {
+        mode: 'block',
+        scope: { products: ['claude-code'] },
+        builtin_rules: [
+          { id: 'rt.command.download_exec', enabled: true, mode: 'block' },
+        ],
+      },
+      headers: { 'X-CSRF-Token': 'test-csrf-token' },
     });
-    expect(
-      (api.saveSensitiveProtection.mock.calls[0][0].rules as RuntimeRule[])[0]
-        .mode,
-    ).toBe('block');
+    const payload = http.request.mock.calls[0][1].data;
+    expect(payload).not.toHaveProperty('detectors');
+    expect(payload).not.toHaveProperty('rules');
     expect(result.revision).toBe(2);
+  });
+
+  it('omits scope when the caller does not provide it', async () => {
+    http.request.mockResolvedValue({
+      policy_id: 'pol-runtime',
+      revision: 3,
+      hash: 'def',
+      yaml: '',
+    });
+
+    await saveRuntimeProtection({ mode: 'observe', builtinRules: [] });
+
+    const payload = http.request.mock.calls[0][1].data;
+    expect(payload).toEqual({ mode: 'observe', builtin_rules: [] });
+    expect(payload).not.toHaveProperty('scope');
   });
 });
 
@@ -346,7 +379,9 @@ describe('normalizeRuleDetection', () => {
 describe('effectiveBuiltinRuleMode', () => {
   it('uses the override mode and falls back to the rule default', () => {
     expect(
-      effectiveBuiltinRuleMode(builtin({ mode: 'block', default_mode: 'observe' })),
+      effectiveBuiltinRuleMode(
+        builtin({ mode: 'block', default_mode: 'observe' }),
+      ),
     ).toBe('block');
     expect(
       effectiveBuiltinRuleMode(builtin({ mode: '', default_mode: 'block' })),
@@ -361,7 +396,9 @@ describe('builtinRuleOverrides', () => {
   it('omits rules kept at their defaults', () => {
     expect(builtinRuleOverrides([builtin()])).toEqual([]);
     expect(
-      builtinRuleOverrides([builtin({ mode: 'observe', default_mode: 'observe' })]),
+      builtinRuleOverrides([
+        builtin({ mode: 'observe', default_mode: 'observe' }),
+      ]),
     ).toEqual([]);
   });
 
@@ -410,12 +447,19 @@ describe('builtinRuleOverrides', () => {
 });
 
 describe('publishRuntimeProtection', () => {
-  it('publishes with the requested global mode', async () => {
-    api.publishSensitiveProtection.mockResolvedValue({ status: 'observe_published' });
+  it('publishes the runtime policy with the requested mode', async () => {
+    http.request.mockResolvedValue({ status: 'observe_published' });
 
     await publishRuntimeProtection('observe');
 
-    expect(api.publishSensitiveProtection).toHaveBeenCalledWith('observe');
+    expect(http.request).toHaveBeenCalledWith(
+      '/api/v1/runtime-protection/publish',
+      {
+        method: 'POST',
+        data: { mode: 'observe' },
+        headers: { 'X-CSRF-Token': 'test-csrf-token' },
+      },
+    );
   });
 });
 
@@ -445,7 +489,9 @@ describe('builtin rule params', () => {
       maxTokens: 1000000,
       maxCostUsd: 5,
     });
-    expect(defaultBuiltinRuleParams('rt.command.download_exec')).toBeUndefined();
+    expect(
+      defaultBuiltinRuleParams('rt.command.download_exec'),
+    ).toBeUndefined();
   });
 
   it('fills defaults, trims tags and drops invalid or out-of-range values', () => {
@@ -545,7 +591,10 @@ describe('builtin rule params', () => {
       builtinRuleOverrides([
         builtin({
           id: 'rt.mcp.tool_policy',
-          params: { allowedServers: ['github', 'internal-*'], allowedTools: [] },
+          params: {
+            allowedServers: ['github', 'internal-*'],
+            allowedTools: [],
+          },
         }),
         builtin({ id: 'rt.session.taint', params: { ttlSeconds: 900 } }),
       ]),
@@ -959,10 +1008,7 @@ describe('product support', () => {
     expect(
       productSupportCanBlock(
         builtin({
-          product_support: [
-            ps('claude-code', 'unknown'),
-            ps('codex', 'block'),
-          ],
+          product_support: [ps('claude-code', 'unknown'), ps('codex', 'block')],
         }),
       ),
     ).toBe(true);
@@ -981,10 +1027,7 @@ describe('product support', () => {
       builtinRuleBlockDisabledReason(
         builtin({
           id: 'rt.session.taint',
-          product_support: [
-            ps('claude-code', 'observe'),
-            ps('codex', 'block'),
-          ],
+          product_support: [ps('claude-code', 'observe'), ps('codex', 'block')],
         }),
       ),
     ).toBeNull();
@@ -1067,5 +1110,50 @@ describe('product support', () => {
       }),
     ).toEqual({});
     expect(builtinRuleParamErrors(taint)).toEqual({});
+  });
+});
+
+describe('backend rule guidance', () => {
+  it('normalizes backend text and rejects malformed entries without fabricating defaults', () => {
+    expect(normalizeRuleGuidance(undefined)).toBeUndefined();
+    expect(normalizeRuleGuidance({})).toBeUndefined();
+    expect(
+      normalizeRuleGuidance({
+        objective: 123,
+        attack_methods: ['invalid'],
+        examples: [null],
+      }),
+    ).toBeUndefined();
+    const raw = {
+      objective: ' 后端防护目标 ',
+      attack_principle: ' 后端原理 ',
+      defense_mechanism: ' 后端机制 ',
+      attack_methods: [
+        null,
+        { title: ' 手法 ', description: ' 说明 ' },
+        { title: '缺少说明' },
+      ],
+      examples: [
+        { title: ' 示例 ', content: ' <example> ' },
+        { content: '缺少标题' },
+      ],
+    };
+    const rules = normalizeBuiltinRules([
+      {
+        id: 'server.rule',
+        implemented: true,
+        mode: 'block',
+        source: 'policy',
+        guidance: raw,
+      },
+    ]);
+    expect(rules?.[0].guidance).toEqual({
+      objective: '后端防护目标',
+      attack_principle: '后端原理',
+      defense_mechanism: '后端机制',
+      attack_methods: [{ title: '手法', description: '说明' }],
+      examples: [{ title: '示例', content: '<example>' }],
+    });
+    expect(builtinRuleOverrides(rules ?? [])[0]).not.toHaveProperty('guidance');
   });
 });

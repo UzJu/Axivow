@@ -77,7 +77,10 @@ LEFT JOIN agent_sessions s ON s.id = e.session_id`
 
 	query := `SELECT e.event_id, e.endpoint_id, COALESCE(en.hostname,''), e.agent_product,
        COALESCE(s.native_session_id,''), e.native_event_name,
-       e.normalized_fields, e.observed_at` + joins + whereSQL +
+       e.normalized_fields, e.observed_at,
+       COALESCE(e.asset_id::text, ''), COALESCE(e.asset_version_id::text, ''),
+       COALESCE(e.normalized_fields->>'tool_name', ''),
+       COALESCE(e.normalized_fields->'tool_input'->>'skill', '')` + joins + whereSQL +
 		fmt.Sprintf(" ORDER BY e.observed_at DESC, e.event_id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	args = append(args, limit, offset)
 
@@ -98,7 +101,8 @@ LEFT JOIN agent_sessions s ON s.id = e.session_id`
 		var e runtime.SensitiveEvent
 		var fields []byte
 		if err := rows.Scan(&e.EventID, &e.EndpointID, &e.Hostname, &e.AgentProduct,
-			&e.SessionID, &e.NativeEventName, &fields, &e.ObservedAt); err != nil {
+			&e.SessionID, &e.NativeEventName, &fields, &e.ObservedAt,
+			&e.AssetID, &e.AssetVersionID, &e.ToolName, &e.ToolInputSkill); err != nil {
 			return runtime.SensitiveEventPage{}, err
 		}
 		parseSensitiveEvent(fields, &e)
@@ -118,14 +122,18 @@ func (s *Store) GetSensitiveEvent(ctx context.Context, orgID, eventID string) (r
 	err := s.pool.QueryRow(ctx, `
 SELECT e.event_id, e.endpoint_id, COALESCE(en.hostname,''), e.agent_product,
        COALESCE(s.native_session_id,''), e.native_event_name,
-       e.normalized_fields, e.observed_at
+       e.normalized_fields, e.observed_at,
+       COALESCE(e.asset_id::text, ''), COALESCE(e.asset_version_id::text, ''),
+       COALESCE(e.normalized_fields->>'tool_name', ''),
+       COALESCE(e.normalized_fields->'tool_input'->>'skill', '')
 FROM runtime_events e
 LEFT JOIN endpoints en ON en.id = e.endpoint_id
 LEFT JOIN agent_sessions s ON s.id = e.session_id
 WHERE e.organization_id = $1 AND e.event_id::text = $2
   AND e.normalized_fields ? '_axivow_dlp'`, orgID, eventID).Scan(
 		&e.EventID, &e.EndpointID, &e.Hostname, &e.AgentProduct,
-		&e.SessionID, &e.NativeEventName, &fields, &e.ObservedAt)
+		&e.SessionID, &e.NativeEventName, &fields, &e.ObservedAt,
+		&e.AssetID, &e.AssetVersionID, &e.ToolName, &e.ToolInputSkill)
 	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
 		return runtime.SensitiveEvent{}, runtime.ErrNotFound
 	}

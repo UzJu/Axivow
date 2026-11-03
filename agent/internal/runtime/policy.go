@@ -126,13 +126,39 @@ type Policy struct {
 	Detectors []DetectorSpec `json:"detectors,omitempty" yaml:"detectors,omitempty"`
 	// CaptureOriginal 对应 spec.captureOriginal：为 true 时 DLP 保存命中原文
 	// 样本并随 `_axivow_dlp` 元数据上报，供授权查看。
-	CaptureOriginal   bool        `json:"capture_original,omitempty" yaml:"capture_original,omitempty"`
-	Rules             []Rule      `json:"rules" yaml:"rules"`
-	ExpiresAtUnixNano int64       `json:"expires_at_unix_nano,omitempty" yaml:"expires_at_unix_nano,omitempty"`
-	FailureMode       FailureMode `json:"failure_mode,omitempty" yaml:"failure_mode,omitempty"`
+	CaptureOriginal bool   `json:"capture_original,omitempty" yaml:"capture_original,omitempty"`
+	Rules           []Rule `json:"rules" yaml:"rules"`
+	// Judgment 对应 spec.runtime.judgment：同步语义研判的显式开关。
+	// 缺省为 nil，旧策略保持纯本地确定性路径。
+	Judgment          *JudgmentPolicy `json:"judgment,omitempty" yaml:"judgment,omitempty"`
+	ExpiresAtUnixNano int64           `json:"expires_at_unix_nano,omitempty" yaml:"expires_at_unix_nano,omitempty"`
+	FailureMode       FailureMode     `json:"failure_mode,omitempty" yaml:"failure_mode,omitempty"`
 	// Status/StatusReason 是加载时派生的运行状态说明，不持久化。
 	Status       PolicyStatus `json:"-" yaml:"-"`
 	StatusReason string       `json:"-" yaml:"-"`
+}
+
+// JudgmentPolicy is the platform-owned synchronous adjudication configuration.
+type JudgmentPolicy struct {
+	Sync JudgmentSync `json:"sync,omitempty" yaml:"sync,omitempty"`
+}
+
+// JudgmentSync is deliberately conservative: it must be explicitly enabled and
+// only applies to the listed, already verified control points.
+type JudgmentSync struct {
+	Enabled       bool        `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Events        []string    `json:"events,omitempty" yaml:"events,omitempty"`
+	TimeoutMS     int         `json:"timeout_ms,omitempty" yaml:"timeout_ms,omitempty"`
+	MinConfidence float64     `json:"min_confidence,omitempty" yaml:"min_confidence,omitempty"`
+	FailureMode   FailureMode `json:"failure_mode,omitempty" yaml:"failure_mode,omitempty"`
+	// RiskBlockThreshold blocks the next action of a session when its last
+	// sync judgment risk score is at or above this value. 0 disables it.
+	RiskBlockThreshold float64 `json:"risk_block_threshold,omitempty" yaml:"risk_block_threshold,omitempty"`
+	// CanaryPercent limits sync model calls to a deterministic percentage of
+	// sessions/events. 0 or 100 means all; 1..99 is a canary.
+	CanaryPercent int `json:"canary_percent,omitempty" yaml:"canary_percent,omitempty"`
+	// Shadow records a sync judgment but never denies.
+	Shadow bool `json:"shadow,omitempty" yaml:"shadow,omitempty"`
 }
 
 // Decision 是一次策略评估的结果。

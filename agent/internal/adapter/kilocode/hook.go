@@ -497,7 +497,8 @@ func parseMessageID(raw json.RawMessage, issues map[string]string) string {
 // HandleHook 读取一个 Kilo 插件信封、执行 DLP 与本地策略、记录 spool、刷新心跳
 // 并向 stdout 写决策。解析失败或超过 1 MiB 时 fail-open：不输出决策、只写覆盖
 // 缺口并返回 nil。该签名满足 integration.HookHandler。
-func (a *Adapter) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+func (a *Adapter) HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, instanceID string) error {
+	policy := source.AsPolicyBundle()
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
 	if err != nil {
 		return err
@@ -518,7 +519,7 @@ func (a *Adapter) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.P
 	}
 
 	normalized := normalize(e, instanceID)
-	dlp := runtime.ScrubFieldsWithFor(policy.DetectorSet(), productID, normalized.Fields)
+	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), productID, normalized.Fields)
 	normalized.Fields = dlp.Fields
 	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
 	// 只有 tool.execute.before 是已验证同步点；其他事件由 rulepack/ruleexec

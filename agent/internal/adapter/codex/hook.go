@@ -180,7 +180,8 @@ func parseHookEvent(data []byte) (HookEvent, error) {
 // DLP 使用平台策略的规则集：事件字段经 ScrubFieldsWithFor 脱敏，原始载荷经
 // ScrubJSONWith 脱敏后再写入 spool。PreToolUse 的 updatedInput 只基于脱敏后的
 // tool_input 构造，绝不回退到原始 e.ToolInput。
-func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error {
+func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, agentInstanceID string) error {
+	policy := source.AsPolicyBundle()
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
 	if err != nil {
 		return err
@@ -197,7 +198,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		return err
 	}
 	normalized := normalize(e)
-	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
+	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), productID, normalized.Fields)
 	normalized.Fields = dlp.Fields
 	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
 	// 内置规则默认 observe；block 只在 Codex 已验证的同步控制点执行，其余
@@ -208,7 +209,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	if spoolPath != "" {
 		stateDir = filepath.Dir(spoolPath)
 	}
-	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+	rules := ruleexec.Evaluate(normalized, policy, ruleexec.Options{
 		Matches:   dlp.Matches,
 		SessionID: sessionID,
 		StateDir:  stateDir,
@@ -221,7 +222,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		redacted = redactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
 	}
 	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, p, dlp, decision, redacted, rules.Findings, rulesCoverage, agentInstanceID)
+		recordHookEvents(spoolPath, e, data, policy, dlp, decision, redacted, rules.Findings, rulesCoverage, agentInstanceID)
 	}
 	return writeDecision(stdout, e, decision, redacted)
 }
@@ -328,6 +329,17 @@ func redactedToolInput(v any, replacement string) json.RawMessage {
 // 视为无意见）。redacted 是调用方用 redactedToolInput 生成的、已应用策略替换
 // 文本的 tool_input；只有能据此生成合法 updatedInput 时 PreToolUse 的 redact
 // 才输出 allow，否则显式 deny，绝不静默放行。
+// JudgeDeny encodes a contextual-judgment deny using Codex's native output
+// contract. It is exported for the helper's synchronous judge merger.
+func JudgeDeny(eventName, reason string) []byte {
+	var out bytes.Buffer
+	_ = writeDecision(&out, HookEvent{HookEventName: eventName}, runtime.Decision{
+		Action: runtime.ActionDeny,
+		Reason: reason,
+	}, nil)
+	return out.Bytes()
+}
+
 func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.RawMessage) error {
 	switch e.HookEventName {
 	case eventPreToolUse:

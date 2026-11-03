@@ -51,15 +51,15 @@ func checkProductSupportStates(t *testing.T, states []dlp.BuiltinRuleState) {
 	}
 }
 
-// TestSensitiveProtectionProductSupportWireShape 验证 GET 与 PUT 响应都携带
-// product_support，且不改动规则 mode 语义。
-func TestSensitiveProtectionProductSupportWireShape(t *testing.T) {
+// TestRuntimeProtectionProductSupportWireShape 验证运行时防护 GET 与 PUT 响应
+// 都携带 product_support，且不改动规则 mode 语义。
+func TestRuntimeProtectionProductSupportWireShape(t *testing.T) {
 	store := &fakeSensitivePolicyStore{}
 	s := &server{policies: store}
 
 	// GET：未创建策略时也返回完整矩阵。
 	rec := httptest.NewRecorder()
-	s.handleGetSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodGet, ""))
+	s.handleGetRuntimeProtection(rec, runtimeProtectionRequest(http.MethodGet, ""))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET status = %d，期望 200: %s", rec.Code, rec.Body.String())
 	}
@@ -83,16 +83,16 @@ func TestSensitiveProtectionProductSupportWireShape(t *testing.T) {
 	}
 
 	// PUT：保存后响应同样返回矩阵；全局 mode/覆盖语义不变。
-	const body = `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[
+	const body = `{"mode":"observe","builtin_rules":[
 		{"id":"rt.command.privilege","enabled":false},
 		{"id":"rt.command.download_exec","mode":"block"}
 	]}`
 	putRec := httptest.NewRecorder()
-	s.handleSaveSensitiveProtection(putRec, sensitiveProtectionRequest(http.MethodPut, body))
+	s.handleSaveRuntimeProtection(putRec, runtimeProtectionRequest(http.MethodPut, body))
 	if putRec.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d，期望 200: %s", putRec.Code, putRec.Body.String())
 	}
-	var saveResp sensitiveProtectionSaveResponse
+	var saveResp runtimeProtectionSaveResponse
 	if err := json.Unmarshal(putRec.Body.Bytes(), &saveResp); err != nil {
 		t.Fatalf("解析 PUT JSON: %v", err)
 	}

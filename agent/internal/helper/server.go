@@ -2,19 +2,34 @@ package helper
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
+	"github.com/UzJu/Axivow/agent/internal/adapter/cline"
+	"github.com/UzJu/Axivow/agent/internal/adapter/codex"
+	"github.com/UzJu/Axivow/agent/internal/adapter/cursor"
+	"github.com/UzJu/Axivow/agent/internal/adapter/hermes"
+	"github.com/UzJu/Axivow/agent/internal/adapter/kilocode"
+	"github.com/UzJu/Axivow/agent/internal/adapter/openclaw"
+	"github.com/UzJu/Axivow/agent/internal/adapter/qoder"
+	"github.com/UzJu/Axivow/agent/internal/adapter/workbuddy"
 	"github.com/UzJu/Axivow/agent/internal/integration"
+	"github.com/UzJu/Axivow/agent/internal/judgebridge"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -97,8 +112,8 @@ func Start(opts Options) (*Server, error) {
 	s.http = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 2 * time.Second,
-		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      5 * time.Second,
+		ReadTimeout:       185 * time.Second,
+		WriteTimeout:      185 * time.Second,
 	}
 	go func() { _ = s.http.Serve(ln) }()
 	s.startExecutableWatch()
@@ -134,7 +149,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
 		return
 	}
-	policy := runtime.LoadPolicy(opts.PolicyPath)
+	policy := runtime.LoadPolicyBundle(opts.PolicyPath)
 	product, ad := resolveAdapter(r, opts)
 	if ad == nil {
 		http.Error(w, "未知产品："+string(product), http.StatusNotFound)
@@ -152,9 +167,245 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// Contextual judgment is an escalation after the deterministic path: it
+	// never overrides a rule deny and only runs when no rule wrote a decision.
+	// WorkBuddy uses "{}" as its explicit no-op, so treat that as empty too.
+	noDecision := out.Len() == 0 || strings.TrimSpace(out.String()) == "{}"
+	if noDecision {
+		if deny := judgeSync(r.Context(), opts, product, body, policy, instanceID); len(deny) > 0 {
+			out.Reset()
+			out.Write(deny)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out.Bytes())
+}
+
+// judgeSync asks the per-user helper's daemon bridge for a contextual verdict.
+// Only Claude Code's verified action-before control points are eligible in the
+// first rollout; other products remain async-only until their E2E matrix
+// proves the output contract.
+var judgmentRiskMu sync.Mutex
+
+type judgmentRiskState struct {
+	Scores map[string]int `json:"scores"`
+}
+
+func judgmentRiskPath(home string) string {
+	return filepath.Join(home, ".axivow", "judgment-risk.json")
+}
+
+func loadJudgmentRisk(home string) map[string]int {
+	data, err := os.ReadFile(judgmentRiskPath(home))
+	if err != nil {
+		return map[string]int{}
+	}
+	var state judgmentRiskState
+	if json.Unmarshal(data, &state) != nil || state.Scores == nil {
+		return map[string]int{}
+	}
+	return state.Scores
+}
+
+func saveJudgmentRisk(home string, scores map[string]int) {
+	path := judgmentRiskPath(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return
+	}
+	data, err := json.Marshal(judgmentRiskState{Scores: scores})
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".judgment-risk-*")
+	if err != nil {
+		return
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if tmp.Chmod(0o600) != nil || writeAll(tmp, data) != nil || tmp.Close() != nil {
+		return
+	}
+	_ = os.Rename(name, path)
+}
+
+func writeAll(f *os.File, data []byte) error {
+	_, err := f.Write(data)
+	return err
+}
+
+func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID string) []byte {
+	switch product {
+	case "claude-code", "codex", "cursor", "kilocode", "qoder", "qoder-cn", "workbuddy", "hermes", "cline", "openclaw":
+	default:
+		return nil
+	}
+	if policy.Runtime.Judgment == nil {
+		return nil
+	}
+	sync := policy.Runtime.Judgment.Sync
+	if !sync.Enabled {
+		return nil
+	}
+	var event map[string]any
+	if err := json.Unmarshal(payload, &event); err != nil {
+		return nil
+	}
+	eventName, _ := event["hook_event_name"].(string)
+	if !judgeEventAllowed(sync.Events, eventName) {
+		return nil
+	}
+	if sync.CanaryPercent > 0 && sync.CanaryPercent < 100 {
+		digest := sha256.Sum256(payload)
+		if int(digest[0])%100 >= sync.CanaryPercent {
+			return nil
+		}
+	}
+	sessionID := sessionIDFor(product, event)
+	if !sync.Shadow && sync.RiskBlockThreshold > 0 && sessionID != "" {
+		judgmentRiskMu.Lock()
+		risk := loadJudgmentRisk(opts.Home)[sessionID]
+		judgmentRiskMu.Unlock()
+		if float64(risk) >= sync.RiskBlockThreshold {
+			return judgeDenyFor(product, eventName, "session risk score exceeds threshold")
+		}
+	}
+	scrubbed := runtime.ScrubFieldsWith(policy.Sensitive.DetectorSet(), event)
+	statePath := judgebridge.StatePath(opts.Home)
+	timeout := time.Duration(sync.TimeoutMS) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	requestID := hashPayload(payload)
+	req := judgebridge.Request{
+		RequestID:      requestID,
+		PolicyVersion:  policy.Version,
+		ControlPoint:   eventName,
+		CurrentEventID: requestID,
+		DeadlineMS:     int(timeout / time.Millisecond),
+		Events: []judgebridge.Event{{
+			EventID:         requestID,
+			AgentProduct:    string(product),
+			Surface:         runtime.DetectSurfaceFor(string(product)),
+			NativeEventName: eventName,
+			NativeSessionID: sessionID,
+			OSUserID:        runtime.OSUserID(),
+			AgentInstanceID: instanceID,
+			Normalized:      scrubbed.Fields,
+			ObservedAt:      time.Now().UTC(),
+		}},
+	}
+	resp, err := judgebridge.Judge(ctx, statePath, req, timeout+500*time.Millisecond)
+	if err != nil {
+		if sync.FailureMode == runtime.FailureModeClosed {
+			return judgeDenyFor(product, eventName, "contextual judgment unavailable (fail closed)")
+		}
+		return nil
+	}
+	if resp.Verdict == "undetermined" && sync.FailureMode == runtime.FailureModeClosed {
+		return judgeDenyFor(product, eventName, "contextual judgment undetermined (fail closed)")
+	}
+	if sessionID != "" && resp.RiskScore > 0 {
+		judgmentRiskMu.Lock()
+		scores := loadJudgmentRisk(opts.Home)
+		if resp.RiskScore > scores[sessionID] {
+			scores[sessionID] = resp.RiskScore
+		}
+		saveJudgmentRisk(opts.Home, scores)
+		judgmentRiskMu.Unlock()
+	}
+	if sync.Shadow {
+		return nil
+	}
+	if resp.Verdict != "malicious" || resp.Confidence < syncMinConfidence(sync.MinConfidence) {
+		return nil
+	}
+	reason := resp.Rationale
+	if reason == "" {
+		reason = "contextual judgment classified this action as malicious"
+	}
+	return judgeDenyFor(product, eventName, "contextual risk: "+reason)
+}
+
+func sessionIDFor(product adapter.ProductID, event map[string]any) string {
+	if value := stringValue(event["session_id"]); value != "" {
+		return value
+	}
+	switch product {
+	case "cline":
+		return stringValue(event["taskId"])
+	case "cursor":
+		return stringValue(event["conversation_id"])
+	case "openclaw":
+		if value := stringValue(event["session_id"]); value != "" {
+			return value
+		}
+		return stringValue(event["run_id"])
+	default:
+		return ""
+	}
+}
+
+func judgeDenyFor(product adapter.ProductID, eventName, reason string) []byte {
+	switch product {
+	case "claude-code":
+		return claudecode.JudgeDeny(eventName, reason)
+	case "codex":
+		return codex.JudgeDeny(eventName, reason)
+	case "cursor":
+		return cursor.JudgeDeny(eventName, reason)
+	case "kilocode":
+		return kilocode.JudgeDeny(reason)
+	case "qoder", "qoder-cn":
+		return qoder.JudgeDeny(eventName, reason)
+	case "workbuddy":
+		return workbuddy.JudgeDeny(eventName, reason)
+	case "hermes":
+		return hermes.JudgeDeny(eventName, reason)
+	case "cline":
+		return cline.JudgeDeny(eventName, reason)
+	case "openclaw":
+		return openclaw.JudgeDeny(eventName, reason)
+	default:
+		return nil
+	}
+}
+
+func syncMinConfidence(value float64) float64 {
+	if value <= 0 || value > 1 {
+		return 0.8
+	}
+	return value
+}
+
+func judgeEventAllowed(events []string, eventName string) bool {
+	if eventName == "" {
+		return false
+	}
+	if len(events) == 0 {
+		switch eventName {
+		case "PreToolUse", "PermissionRequest", "UserPromptSubmit":
+			return true
+		default:
+			return false
+		}
+	}
+	for _, allowed := range events {
+		if allowed == eventName {
+			return true
+		}
+	}
+	return false
+}
+
+func hashPayload(payload []byte) string {
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:16])
+}
+
+func stringValue(value any) string {
+	text, _ := value.(string)
+	return text
 }
 
 // resolveAdapter routes one request to a product adapter. The product may be
@@ -237,7 +488,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, opts Optio
 		http.Error(w, "批量事件数量超限", http.StatusBadRequest)
 		return
 	}
-	policy := runtime.LoadPolicy(opts.PolicyPath)
+	policy := runtime.LoadPolicyBundle(opts.PolicyPath)
 	instanceID := ad.InstanceID(opts.Home)
 	resp := BatchResponse{}
 	for i, raw := range batch.Events {

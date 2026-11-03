@@ -1,0 +1,28 @@
+# 运行时规则说明元数据
+
+运行时规则列表使用 `title` 与 `description`，分别显示在「规则名称」与「规则描述」列。
+详细说明由后端 `backend/internal/dlp/builtin_rule_guidance.json` 按稳定规则 ID 统一维护，
+通过运行时防护 GET 与保存响应中的 `builtin_rules[].guidance` 返回：
+
+| 字段 | 用途 |
+| --- | --- |
+| `objective` | 防护目标 |
+| `attack_principle` | 攻击如何发生及其风险 |
+| `attack_methods[]` | 常见手法，每项包含 `title`、`description` |
+| `defense_mechanism` | 实际检查的内容、时机及处理机制 |
+| `examples[]` | 命中示例，每项包含 `title`、`content` |
+
+修改 rulepack 检测行为时，同步更新该规则说明和既有 `detection` 信号。
+描述必须符合实际检测范围与产品控制点能力，不能把观察事件描述为可同步阻断，
+不能把会话时间关联描述为精确数据流追踪。示例中的远程资源使用保留示例域名或地址。
+
+元数据编译进后端，更新后随后端版本发布，不需要数据库迁移。
+`Guidance` 使用 `yaml:"-"`，不进入策略 YAML、规则覆盖提交或 Agent 执行配置。
+目录覆盖、返回数据副本隔离、GET/PUT 透传和不写入策略的行为由后端测试验证。
+
+前端仅展示接口提供的纯文本，不按规则 ID 拼接原理或攻击手法；旧后端缺少 `guidance`
+时隐藏对应详细说明，继续展示已有规则摘要及检测信号。「已知限制」不在详情抽屉展示。
+
+详情分为规则概览、产品能力和最近告警。最近告警在打开对应标签时按 `protection_id`
+请求 `limit=10&offset=0`；后端按 `last_seen DESC, id DESC` 返回，前端也限制为最多 10 条。
+更多记录通过带规则过滤条件的「查看该规则的全部告警」入口进入告警页。

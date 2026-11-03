@@ -23,9 +23,13 @@ type policyMetadata struct {
 	Name string `yaml:"name"`
 }
 
+// policySpec 是单段策略的文档形状。旧 RuntimePolicy 与 RuntimePolicyBundle
+// 的 runtime/sensitive section 共用该结构：bundle section 通过 version 字段
+// 携带分类修订；旧策略的 version 直接来自 PolicySnapshot。
 type policySpec struct {
-	Mode  string `yaml:"mode"`
-	Scope struct {
+	Version string `yaml:"version"`
+	Mode    string `yaml:"mode"`
+	Scope   struct {
 		Groups   []string `yaml:"groups"`
 		Products []string `yaml:"products"`
 	} `yaml:"scope"`
@@ -126,27 +130,34 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 	if doc.Kind != "RuntimePolicy" {
 		return Policy{}, fmt.Errorf("不支持的策略 kind: %q", doc.Kind)
 	}
-	mode := Mode(doc.Spec.Mode)
-	if mode != ModeObserve && mode != ModeBlock {
-		return Policy{}, fmt.Errorf("无效策略模式: %q", doc.Spec.Mode)
+	var expires int64
+	if len(expiresAtUnixNano) > 0 {
+		expires = expiresAtUnixNano[0]
 	}
-	failureMode := FailureMode(doc.Spec.FailureMode)
+	return parsePolicySpec(doc.Spec, version, expires)
+}
+
+// parsePolicySpec 校验并转换单段策略。旧 RuntimePolicy 与 bundle 的两个
+// section 共用该逻辑；section 的语义由调用方决定：runtime section 只消费
+// builtinRules/mode/scope，sensitive section 只消费 detectors/rules/mode/
+// scope/captureOriginal。
+func parsePolicySpec(spec policySpec, version string, expires int64) (Policy, error) {
+	mode := Mode(spec.Mode)
+	if mode != ModeObserve && mode != ModeBlock {
+		return Policy{}, fmt.Errorf("无效策略模式: %q", spec.Mode)
+	}
+	failureMode := FailureMode(spec.FailureMode)
 	switch failureMode {
 	case "":
 		failureMode = FailureModeOpen
 	case FailureModeOpen, FailureModeClosed:
 	default:
-		return Policy{}, fmt.Errorf("无效 failureMode: %q", doc.Spec.FailureMode)
-	}
-
-	var expires int64
-	if len(expiresAtUnixNano) > 0 {
-		expires = expiresAtUnixNano[0]
+		return Policy{}, fmt.Errorf("无效 failureMode: %q", spec.FailureMode)
 	}
 
 	// 平台策略可覆盖内置识别规则并新增分类；规则引用必须在合并后的启用
 	// 分类中，避免下发一份引用不存在 detector 的策略。
-	detectorSet, err := CompileDetectorSet(doc.Spec.Detectors)
+	detectorSet, err := CompileDetectorSet(spec.Detectors)
 	if err != nil {
 		return Policy{}, fmt.Errorf("spec.detectors 无效: %w", err)
 	}
@@ -155,8 +166,8 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 		knownDetectors[c] = true
 	}
 
-	products := normalizeProducts(doc.Spec.Scope.Products)
-	builtinRules, err := normalizeBuiltinRuleOverrides(doc.Spec.BuiltinRules, products)
+	products := normalizeProducts(spec.Scope.Products)
+	builtinRules, err := normalizeBuiltinRuleOverrides(spec.BuiltinRules, products)
 	if err != nil {
 		return Policy{}, fmt.Errorf("spec.builtinRules 无效: %w", err)
 	}
@@ -165,14 +176,14 @@ func ParsePolicyYAML(data []byte, version string, expiresAtUnixNano ...int64) (P
 		Version:           version,
 		Mode:              mode,
 		Products:          products,
-		Detectors:         normalizeDetectorSpecs(doc.Spec.Detectors),
+		Detectors:         normalizeDetectorSpecs(spec.Detectors),
 		BuiltinRules:      builtinRules,
-		CaptureOriginal:   doc.Spec.CaptureOriginal,
+		CaptureOriginal:   spec.CaptureOriginal,
 		ExpiresAtUnixNano: expires,
 		FailureMode:       failureMode,
 		Status:            PolicyStatusActive,
 	}
-	for i, r := range doc.Spec.Rules {
+	for i, r := range spec.Rules {
 		action := Action(r.Then.Action)
 		switch action {
 		case ActionDeny, ActionRedact:

@@ -109,6 +109,11 @@ type Alert struct {
 	Comment          string      `json:"comment"`
 	CreatedAt        time.Time   `json:"created_at"`
 	UpdatedAt        time.Time   `json:"updated_at"`
+	// Asset linkage inherited from the triggering event. Empty values are
+	// unknown, not evidence that no asset was involved.
+	AssetID         string `json:"asset_id"`
+	AssetVersionID  string `json:"asset_version_id"`
+	AssetLinkSource string `json:"asset_link_source"`
 }
 
 // AlertFilter narrows the alert listing. Limit/Offset are page controls, not
@@ -318,6 +323,9 @@ func AlertFromEvent(orgID string, e Event, runtimeSessionID string) (Alert, bool
 			AgentInstanceID:  e.AgentInstanceID,
 			OSUserID:         e.OSUserID,
 		},
+		AssetID:         e.AssetID,
+		AssetVersionID:  e.AssetVersionID,
+		AssetLinkSource: e.AssetLinkSource,
 	}
 	if finding, ok := primaryFinding(d); ok {
 		alert.RuleSeverity = finding.Severity

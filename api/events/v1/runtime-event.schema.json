@@ -88,6 +88,19 @@
       "type": "array",
       "items": { "$ref": "#/$defs/fieldCoverage" }
     },
+    "asset_id": {
+      "type": "string",
+      "description": "Optional shared asset identity from AssetSnapshot. The Agent fills this only when the event resolves to exactly one discovered asset; empty means unresolved, never 'no asset involved'."
+    },
+    "asset_version_id": {
+      "type": "string",
+      "description": "Backend-assigned asset version id. Agents normally leave this empty; the Backend resolves the version from endpoint observations."
+    },
+    "asset_link_source": {
+      "type": "string",
+      "enum": ["agent", "backend", "ambiguous", "none"],
+      "description": "Why the asset linkage was set. `ambiguous` and `none` must not be read as proof that no asset was involved."
+    },
     "observed_at_unix_nano": {
       "type": "integer",
       "minimum": 0,

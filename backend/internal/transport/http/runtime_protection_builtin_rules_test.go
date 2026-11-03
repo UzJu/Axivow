@@ -17,27 +17,23 @@ func builtinOverridesYAML(overrides string) string {
 	return `apiVersion: axivow/v1
 kind: RuntimePolicy
 metadata:
-  name: 敏感信息防护
+  name: 运行时防护
 spec:
   mode: observe
-  detectors:
-    - category: pii.email
-      pattern: '[a-z]+@[a-z]+\.[a-z]+'
-      validator: none
-      enabled: true
+  detectors: []
   rules: []
   builtinRules:
 ` + overrides
 }
 
-func getSensitiveProtection(t *testing.T, s *server) sensitiveProtectionResponse {
+func getRuntimeProtection(t *testing.T, s *server) runtimeProtectionResponse {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	s.handleGetSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodGet, ""))
+	s.handleGetRuntimeProtection(rec, runtimeProtectionRequest(http.MethodGet, ""))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET status = %d，期望 200: %s", rec.Code, rec.Body.String())
 	}
-	var resp sensitiveProtectionResponse
+	var resp runtimeProtectionResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("解析响应: %v", err)
 	}
@@ -84,13 +80,13 @@ func paramStrings(t *testing.T, params map[string]any, key string) []string {
 	return out
 }
 
-// TestGetSensitiveProtectionBuiltinRuleDefaults 覆盖未创建策略与旧策略两种
+// TestGetRuntimeProtectionBuiltinRuleDefaults 覆盖未创建策略与旧策略两种
 // 默认状态：20 条已实现规则启用、mode 空值（跟随 default_mode=observe），
 // 参数化规则返回默认 params。
-func TestGetSensitiveProtectionBuiltinRuleDefaults(t *testing.T) {
+func TestGetRuntimeProtectionBuiltinRuleDefaults(t *testing.T) {
 	// 未创建策略。
 	s := &server{policies: &fakeSensitivePolicyStore{}}
-	resp := getSensitiveProtection(t, s)
+	resp := getRuntimeProtection(t, s)
 	if len(resp.BuiltinRules) != 20 {
 		t.Fatalf("未创建策略的 builtin_rules 数量 = %d，期望 20", len(resp.BuiltinRules))
 	}
@@ -139,20 +135,20 @@ func TestGetSensitiveProtectionBuiltinRuleDefaults(t *testing.T) {
 	// 旧策略没有 builtinRules：行为与未创建策略一致。
 	legacyStore := &fakeSensitivePolicyStore{
 		pol: policy.Policy{
-			ID: "p1", Name: "敏感信息防护", Category: policy.CategorySensitiveData,
+			ID: "p1", Name: runtimePolicyName, Category: policy.CategoryRuntime,
 			Mode: policy.ModeObserve, CurrentRevision: 1,
 		},
 		revisions: map[int]policy.Revision{
-			1: {Revision: 1, PolicyYAML: sensitiveRuleYAML(dlp.ModeObserve, "")},
+			1: {Revision: 1, PolicyYAML: runtimePolicyYAML(dlp.ModeObserve, nil)},
 		},
 	}
-	legacyResp := getSensitiveProtection(t, &server{policies: legacyStore})
+	legacyResp := getRuntimeProtection(t, &server{policies: legacyStore})
 	if len(legacyResp.BuiltinRules) != 20 || !legacyResp.BuiltinRules[0].Enabled || legacyResp.BuiltinRules[0].Source != dlp.BuiltinRuleSourceDefault {
 		t.Fatalf("旧策略 builtin_rules = %+v，期望默认值", legacyResp.BuiltinRules[:1])
 	}
 }
 
-func TestGetSensitiveProtectionBuiltinRuleOverrides(t *testing.T) {
+func TestGetRuntimeProtectionBuiltinRuleOverrides(t *testing.T) {
 	yamlText := builtinOverridesYAML(`    - id: rt.command.privilege
       enabled: false
     - id: rt.command.download_exec
@@ -160,12 +156,12 @@ func TestGetSensitiveProtectionBuiltinRuleOverrides(t *testing.T) {
 `)
 	store := &fakeSensitivePolicyStore{
 		pol: policy.Policy{
-			ID: "p1", Name: "敏感信息防护", Category: policy.CategorySensitiveData,
+			ID: "p1", Name: runtimePolicyName, Category: policy.CategoryRuntime,
 			Mode: policy.ModeObserve, CurrentRevision: 1,
 		},
 		revisions: map[int]policy.Revision{1: {Revision: 1, PolicyYAML: yamlText}},
 	}
-	resp := getSensitiveProtection(t, &server{policies: store})
+	resp := getRuntimeProtection(t, &server{policies: store})
 	index := builtinRuleIndex(resp.BuiltinRules)
 	if got := index["rt.command.privilege"]; got.Enabled || got.Mode != dlp.ModeObserve || got.Source != dlp.BuiltinRuleSourcePolicy {
 		t.Fatalf("privilege 状态 = %+v，期望禁用、默认 observe 且 source=policy", got)
@@ -178,18 +174,18 @@ func TestGetSensitiveProtectionBuiltinRuleOverrides(t *testing.T) {
 	}
 }
 
-func TestSaveSensitiveProtectionBuiltinRules(t *testing.T) {
-	const body = `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[
+func TestSaveRuntimeProtectionBuiltinRules(t *testing.T) {
+	const body = `{"mode":"observe","builtin_rules":[
 		{"id":"rt.command.privilege","enabled":false},
 		{"id":"rt.command.download_exec","mode":"block"},
 		{"id":"rt.path.sensitive_read","enabled":true,"mode":"observe"}
 	]}`
 	store := &fakeSensitivePolicyStore{pol: policy.Policy{
-		ID: "p1", Name: "敏感信息防护", Category: policy.CategorySensitiveData, Mode: policy.ModeObserve,
+		ID: "p1", Name: runtimePolicyName, Category: policy.CategoryRuntime, Mode: policy.ModeObserve,
 	}}
 	s := &server{policies: store}
 	rec := httptest.NewRecorder()
-	s.handleSaveSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodPut, body))
+	s.handleSaveRuntimeProtection(rec, runtimeProtectionRequest(http.MethodPut, body))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d，期望 200: %s", rec.Code, rec.Body.String())
 	}
@@ -199,9 +195,12 @@ func TestSaveSensitiveProtectionBuiltinRules(t *testing.T) {
 	if strings.Contains(store.saved.PolicyYAML, "rt.path.sensitive_read") {
 		t.Fatalf("默认值等价的覆盖不应写入 YAML:\n%s", store.saved.PolicyYAML)
 	}
-	_, _, _, _, overrides, err := dlp.ParsePolicyConfigWithBuiltins(store.saved.PolicyYAML)
+	_, _, detectors, rules, overrides, err := dlp.ParsePolicyConfigWithBuiltins(store.saved.PolicyYAML)
 	if err != nil {
 		t.Fatalf("解析保存的 YAML: %v", err)
+	}
+	if len(detectors) != 0 || len(rules) != 0 {
+		t.Fatalf("运行时策略不应写入 detectors/rules: %d/%d", len(detectors), len(rules))
 	}
 	if len(overrides) != 2 {
 		t.Fatalf("保存的覆盖数量 = %d，期望 2: %+v", len(overrides), overrides)
@@ -210,7 +209,7 @@ func TestSaveSensitiveProtectionBuiltinRules(t *testing.T) {
 	// 保存后 GET 读回同样的覆盖状态。
 	store.pol.CurrentRevision = 1
 	store.revisions = map[int]policy.Revision{1: store.saved}
-	resp := getSensitiveProtection(t, s)
+	resp := getRuntimeProtection(t, s)
 	index := builtinRuleIndex(resp.BuiltinRules)
 	if got := index["rt.command.privilege"]; got.Enabled || got.Source != dlp.BuiltinRuleSourcePolicy {
 		t.Fatalf("保存后 privilege 状态 = %+v", got)
@@ -220,8 +219,8 @@ func TestSaveSensitiveProtectionBuiltinRules(t *testing.T) {
 	}
 }
 
-func TestSaveSensitiveProtectionBuiltinRuleParams(t *testing.T) {
-	const body = `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[
+func TestSaveRuntimeProtectionBuiltinRuleParams(t *testing.T) {
+	const body = `{"mode":"observe","builtin_rules":[
 		{"id":"rt.mcp.tool_policy","mode":"block","params":{"allowedServers":["github","internal-*"],"allowedTools":["github_search"]}},
 		{"id":"rt.model.switch_allowlist","params":{"allowedModels":["claude-*","gpt-4o"]}},
 		{"id":"rt.session.taint","params":{"ttlSeconds":600}},
@@ -229,11 +228,11 @@ func TestSaveSensitiveProtectionBuiltinRuleParams(t *testing.T) {
 		{"id":"rt.injection.classifier","params":{"threshold":0.75}}
 	]}`
 	store := &fakeSensitivePolicyStore{pol: policy.Policy{
-		ID: "p1", Name: "敏感信息防护", Category: policy.CategorySensitiveData, Mode: policy.ModeObserve,
+		ID: "p1", Name: runtimePolicyName, Category: policy.CategoryRuntime, Mode: policy.ModeObserve,
 	}}
 	s := &server{policies: store}
 	rec := httptest.NewRecorder()
-	s.handleSaveSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodPut, body))
+	s.handleSaveRuntimeProtection(rec, runtimeProtectionRequest(http.MethodPut, body))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d，期望 200: %s", rec.Code, rec.Body.String())
 	}
@@ -254,7 +253,7 @@ func TestSaveSensitiveProtectionBuiltinRuleParams(t *testing.T) {
 	// 保存后 GET 读回同样的参数与模式。
 	store.pol.CurrentRevision = 1
 	store.revisions = map[int]policy.Revision{1: store.saved}
-	resp := getSensitiveProtection(t, s)
+	resp := getRuntimeProtection(t, s)
 	index := builtinRuleIndex(resp.BuiltinRules)
 	if got := index[dlp.RuleMCPToolPolicy]; got.Mode != dlp.ModeBlock ||
 		len(paramStrings(t, got.Params, dlp.ParamAllowedServers)) != 2 ||
@@ -279,18 +278,18 @@ func TestSaveSensitiveProtectionBuiltinRuleParams(t *testing.T) {
 	}
 }
 
-func TestSaveSensitiveProtectionM5cBuiltinRuleParams(t *testing.T) {
-	const body = `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[
+func TestSaveRuntimeProtectionM5cBuiltinRuleParams(t *testing.T) {
+	const body = `{"mode":"observe","builtin_rules":[
 		{"id":"rt.session.goal_drift","mode":"block"},
 		{"id":"rt.session.delegation","params":{"maxDepth":5}},
-		{"id":"rt.model.usage_budget","mode":"block","params":{"maxTokens":2000000,"maxCostUsd":12.5}}
+		{"id":"rt.model.usage_budget","params":{"maxTokens":2000000,"maxCostUsd":12.5}}
 	]}`
 	store := &fakeSensitivePolicyStore{pol: policy.Policy{
-		ID: "p1", Name: "敏感信息防护", Category: policy.CategorySensitiveData, Mode: policy.ModeObserve,
+		ID: "p1", Name: runtimePolicyName, Category: policy.CategoryRuntime, Mode: policy.ModeObserve,
 	}}
 	s := &server{policies: store}
 	rec := httptest.NewRecorder()
-	s.handleSaveSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodPut, body))
+	s.handleSaveRuntimeProtection(rec, runtimeProtectionRequest(http.MethodPut, body))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d，期望 200: %s", rec.Code, rec.Body.String())
 	}
@@ -310,7 +309,7 @@ func TestSaveSensitiveProtectionM5cBuiltinRuleParams(t *testing.T) {
 
 	store.pol.CurrentRevision = 1
 	store.revisions = map[int]policy.Revision{1: store.saved}
-	resp := getSensitiveProtection(t, s)
+	resp := getRuntimeProtection(t, s)
 	index := builtinRuleIndex(resp.BuiltinRules)
 	if got := index[dlp.RuleSessionGoalDrift]; got.Mode != dlp.ModeBlock || got.Source != dlp.BuiltinRuleSourcePolicy || got.Params != nil {
 		t.Fatalf("goal_drift 状态 = %+v，期望 block、source=policy 且无参数", got)
@@ -319,91 +318,95 @@ func TestSaveSensitiveProtectionM5cBuiltinRuleParams(t *testing.T) {
 		paramNumber(t, got.Params, dlp.ParamMaxDepth) != 5 {
 		t.Fatalf("delegation 状态 = %+v，期望 observe 与 maxDepth=5", got)
 	}
-	if got := index[dlp.RuleModelUsageBudget]; got.Mode != dlp.ModeBlock || got.Source != dlp.BuiltinRuleSourcePolicy ||
+	if got := index[dlp.RuleModelUsageBudget]; got.Mode != dlp.ModeObserve || got.Source != dlp.BuiltinRuleSourcePolicy ||
 		paramNumber(t, got.Params, dlp.ParamMaxTokens) != 2000000 ||
 		paramNumber(t, got.Params, dlp.ParamMaxCostUSD) != 12.5 {
-		t.Fatalf("usage_budget 状态 = %+v，期望 block 与预算参数", got)
+		t.Fatalf("usage_budget 状态 = %+v，期望 observe 与预算参数", got)
 	}
 }
 
-func TestSaveSensitiveProtectionRejectsInvalidBuiltinRules(t *testing.T) {
+func TestSaveRuntimeProtectionRejectsInvalidBuiltinRules(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
 	}{
 		{
 			name: "未知 ID",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.unknown.rule","enabled":false}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.unknown.rule","enabled":false}]}`,
 		},
 		{
 			name: "MCP block 缺少 allowlist",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.mcp.tool_policy","mode":"block"}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.mcp.tool_policy","mode":"block"}]}`,
 		},
 		{
 			name: "模型切换 block 空 allowlist",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.model.switch_allowlist","mode":"block","params":{"allowedModels":[]}}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.model.switch_allowlist","mode":"block","params":{"allowedModels":[]}}]}`,
 		},
 		{
 			name: "模型切换 block 缺少同步控制点",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.model.switch_allowlist","mode":"block","params":{"allowedModels":["claude-*"]}}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.model.switch_allowlist","mode":"block","params":{"allowedModels":["claude-*"]}}]}`,
 		},
 		{
 			name: "参数越界",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.session.taint","params":{"ttlSeconds":10}}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.session.taint","params":{"ttlSeconds":10}}]}`,
 		},
 		{
 			name: "参数类型错误",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.injection.classifier","params":{"threshold":"high"}}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.injection.classifier","params":{"threshold":"high"}}]}`,
 		},
 		{
 			name: "未知参数键",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.resource.abuse","params":{"maxEventsPerMinute":100,"extra":1}}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.resource.abuse","params":{"maxEventsPerMinute":100,"extra":1}}]}`,
 		},
 		{
 			name: "非法 mode",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.command.privilege","mode":"audit"}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.command.privilege","mode":"audit"}]}`,
 		},
 		{
 			name: "重复 ID",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.command.privilege"},{"id":"rt.command.privilege","enabled":false}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.command.privilege"},{"id":"rt.command.privilege","enabled":false}]}`,
 		},
 		{
 			name: "委托规则 block 不是同步控制点",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.session.delegation","mode":"block"}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.session.delegation","mode":"block"}]}`,
+		},
+		{
+			name: "用量预算 block 未完成实机验证",
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.model.usage_budget","mode":"block"}]}`,
 		},
 		{
 			name: "委托深度越界",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.session.delegation","params":{"maxDepth":11}}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.session.delegation","params":{"maxDepth":11}}]}`,
 		},
 		{
 			name: "用量 maxTokens 越界",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.model.usage_budget","params":{"maxTokens":999}}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.model.usage_budget","params":{"maxTokens":999}}]}`,
 		},
 		{
 			name: "用量 maxCostUsd 越界",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.model.usage_budget","params":{"maxCostUsd":1000.5}}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.model.usage_budget","params":{"maxCostUsd":1000.5}}]}`,
 		},
 		{
 			name: "用量参数类型错误",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.model.usage_budget","params":{"maxTokens":"1000000"}}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.model.usage_budget","params":{"maxTokens":"1000000"}}]}`,
 		},
 		{
 			name: "用量参数未知键",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.model.usage_budget","params":{"maxTokens":2000,"maxCalls":10}}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.model.usage_budget","params":{"maxTokens":2000,"maxCalls":10}}]}`,
 		},
 		{
 			name: "目标漂移不接受参数",
-			body: `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.session.goal_drift","params":{"maxDepth":3}}]}`,
+			body: `{"mode":"observe","builtin_rules":[{"id":"rt.session.goal_drift","params":{"maxDepth":3}}]}`,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &fakeSensitivePolicyStore{pol: policy.Policy{
-				ID: "p1", Name: "敏感信息防护", Category: policy.CategorySensitiveData, Mode: policy.ModeObserve,
+				ID: "p1", Name: runtimePolicyName, Category: policy.CategoryRuntime, Mode: policy.ModeObserve,
 			}}
 			s := &server{policies: store}
 			rec := httptest.NewRecorder()
-			s.handleSaveSensitiveProtection(rec, sensitiveProtectionRequest(http.MethodPut, tc.body))
+			s.handleSaveRuntimeProtection(rec, runtimeProtectionRequest(http.MethodPut, tc.body))
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("PUT status = %d，期望 400: %s", rec.Code, rec.Body.String())
 			}
@@ -447,23 +450,23 @@ func (f *orgRecordingPolicyStore) GetRevision(_ context.Context, _, _ string, re
 	return policy.Revision{}, policy.ErrNotFound
 }
 
-func TestSensitiveProtectionBuiltinRulesOrganizationScope(t *testing.T) {
+func TestRuntimeProtectionBuiltinRulesOrganizationScope(t *testing.T) {
 	store := &orgRecordingPolicyStore{
 		policies:  map[string]policy.Policy{},
 		revisions: map[string]map[int]policy.Revision{},
 	}
 	s := &server{policies: store}
 	for _, org := range []string{"org-1", "org-2"} {
-		req := sensitiveProtectionRequest(http.MethodGet, "")
+		req := runtimeProtectionRequest(http.MethodGet, "")
 		req = req.WithContext(withPrincipal(req.Context(), principal{
 			User: identity.User{OrganizationID: org},
 		}))
 		rec := httptest.NewRecorder()
-		s.handleGetSensitiveProtection(rec, req)
+		s.handleGetRuntimeProtection(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s GET status = %d", org, rec.Code)
 		}
-		var resp sensitiveProtectionResponse
+		var resp runtimeProtectionResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("%s 解析响应: %v", org, err)
 		}
@@ -475,12 +478,12 @@ func TestSensitiveProtectionBuiltinRulesOrganizationScope(t *testing.T) {
 		t.Fatalf("GET 组织参数 = %v，期望 [org-1 org-2]", store.readOrg)
 	}
 
-	const body = `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.command.privilege","enabled":false}]}`
+	const body = `{"mode":"observe","builtin_rules":[{"id":"rt.command.privilege","enabled":false}]}`
 	for _, org := range []string{"org-1", "org-2"} {
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/sensitive-protection", strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/runtime-protection", strings.NewReader(body))
 		req = req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{OrganizationID: org}}))
 		rec := httptest.NewRecorder()
-		s.handleSaveSensitiveProtection(rec, req)
+		s.handleSaveRuntimeProtection(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s PUT status = %d: %s", org, rec.Code, rec.Body.String())
 		}
@@ -490,7 +493,7 @@ func TestSensitiveProtectionBuiltinRulesOrganizationScope(t *testing.T) {
 	}
 }
 
-func TestSensitiveProtectionBuiltinRulesPermissions(t *testing.T) {
+func TestRuntimeProtectionBuiltinRulesPermissions(t *testing.T) {
 	store := &fakeSensitivePolicyStore{}
 	s := &server{policies: store}
 
@@ -504,16 +507,16 @@ func TestSensitiveProtectionBuiltinRulesPermissions(t *testing.T) {
 		{identity.RoleEndpointAdmin, http.StatusForbidden},
 	}
 	for _, tc := range getCases {
-		req := sensitiveProtectionRequest(http.MethodGet, "")
+		req := runtimeProtectionRequest(http.MethodGet, "")
 		req = req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{OrganizationID: "org-1", Role: tc.role}}))
 		rec := httptest.NewRecorder()
-		s.requirePermission(identity.PermPoliciesRead, http.HandlerFunc(s.handleGetSensitiveProtection)).ServeHTTP(rec, req)
+		s.requirePermission(identity.PermPoliciesRead, http.HandlerFunc(s.handleGetRuntimeProtection)).ServeHTTP(rec, req)
 		if rec.Code != tc.want {
 			t.Fatalf("GET role=%s status = %d，期望 %d", tc.role, rec.Code, tc.want)
 		}
 	}
 
-	const body = `{"mode":"observe","detectors":[],"rules":[],"builtin_rules":[{"id":"rt.command.privilege","enabled":false}]}`
+	const body = `{"mode":"observe","builtin_rules":[{"id":"rt.command.privilege","enabled":false}]}`
 	putCases := []struct {
 		role string
 		want int
@@ -523,12 +526,12 @@ func TestSensitiveProtectionBuiltinRulesPermissions(t *testing.T) {
 		{identity.RoleViewer, http.StatusForbidden},
 	}
 	for _, tc := range putCases {
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/sensitive-protection", strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/runtime-protection", strings.NewReader(body))
 		req = req.WithContext(withPrincipal(req.Context(), principal{
 			User: identity.User{OrganizationID: "org-1", Role: tc.role},
 		}))
 		rec := httptest.NewRecorder()
-		s.requirePermission(identity.PermPoliciesDraft, http.HandlerFunc(s.handleSaveSensitiveProtection)).ServeHTTP(rec, req)
+		s.requirePermission(identity.PermPoliciesDraft, http.HandlerFunc(s.handleSaveRuntimeProtection)).ServeHTTP(rec, req)
 		if rec.Code != tc.want {
 			t.Fatalf("PUT role=%s status = %d，期望 %d: %s", tc.role, rec.Code, tc.want, rec.Body.String())
 		}

@@ -131,7 +131,7 @@ func runHookCommand(args []string) int {
 		return 1
 	}
 	home, _ := os.UserHomeDir()
-	policy := runtime.DefaultObservePolicy()
+	policy := runtime.DefaultObserveBundle()
 	spoolPath := ""
 	stateDir := ""
 	failClosed := false
@@ -140,7 +140,7 @@ func runHookCommand(args []string) int {
 		// DeepSeek Harness 的 profile 同时决定实例身份与安装目录，必须在
 		// 计算 instanceID 之前应用。
 		applyDeepSeekHarnessSettings(registry, cfg)
-		policy = runtime.LoadPolicy(cfg.PolicyCachePath())
+		policy = runtime.LoadPolicyBundle(cfg.PolicyCachePath())
 		spoolPath = cfg.EventSpoolPath()
 		stateDir = filepath.Dir(cfg.PolicyCachePath())
 		// fail_closed 只来自 YAML；Hermes Hook 内部错误据此升级为 exit 2。
@@ -205,7 +205,11 @@ func runHookCommand(args []string) int {
 	// keeps the AI client's own budget intact; on failure we fall back to the
 	// shared policy cache and record an explicit coverage gap.
 	if spoolPath != "" && !*noHelper {
-		resp, err := helper.Evaluate(helper.StatePath(spoolPath), agentAdapter.Descriptor().ID, data, hookDeadline(string(agentAdapter.Descriptor().ID), eventName))
+		deadline := hookDeadline(string(agentAdapter.Descriptor().ID), eventName)
+		if syncDeadline, ok := judgmentSyncTimeout(policy, string(agentAdapter.Descriptor().ID), eventName); ok {
+			deadline = syncDeadline
+		}
+		resp, err := helper.Evaluate(helper.StatePath(spoolPath), agentAdapter.Descriptor().ID, data, deadline)
 		switch {
 		case err == nil:
 			_, _ = os.Stdout.Write(resp)
@@ -272,11 +276,44 @@ func hookDeadline(product, event string) time.Duration {
 	return hookDecisionTimeout
 }
 
+// judgmentSyncTimeout returns the policy-owned deadline for a verified
+// product/event. Empty timeout keeps the conservative 2500ms default; an
+// explicit policy value may extend it for a measured fast model.
+func judgmentSyncTimeout(policy runtime.PolicyBundle, product, event string) (time.Duration, bool) {
+	if product != "claude-code" || policy.Runtime.Judgment == nil {
+		return 0, false
+	}
+	sync := policy.Runtime.Judgment.Sync
+	if !sync.Enabled {
+		return 0, false
+	}
+	allowed := len(sync.Events) == 0
+	if !allowed {
+		for _, candidate := range sync.Events {
+			if candidate == event {
+				allowed = true
+				break
+			}
+		}
+	}
+	if !allowed {
+		return 0, false
+	}
+	if sync.TimeoutMS <= 0 {
+		return hookSyncModelTimeout, true
+	}
+	timeout := time.Duration(sync.TimeoutMS)*time.Millisecond + 500*time.Millisecond
+	if timeout > 15*time.Second {
+		timeout = 15 * time.Second
+	}
+	return timeout, true
+}
+
 // runObserveEvent forwards one Claude Code observation event to the helper
 // batch endpoint. It never waits for or writes a decision: stdout stays empty.
 // When the helper is unavailable, local evaluation still appends the event to
 // the spool, but its output is discarded so no decision is fabricated.
-func runObserveEvent(agentAdapter integration.Adapter, data []byte, spoolPath, instanceID string, noHelper bool, policy runtime.Policy) int {
+func runObserveEvent(agentAdapter integration.Adapter, data []byte, spoolPath, instanceID string, noHelper bool, policy runtime.PolicyBundle) int {
 	product := agentAdapter.Descriptor().ID
 	if spoolPath != "" && !noHelper {
 		resp, err := helper.PostEvents(helper.StatePath(spoolPath), product, [][]byte{data}, hookObserveTimeout)

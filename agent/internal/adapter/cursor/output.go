@@ -260,3 +260,10 @@ func withPolicyReason(reason, policyReason string) string {
 	}
 	return reason + "（" + policyReason + "）"
 }
+
+// JudgeDeny encodes a contextual-judgment deny using Cursor's native output.
+func JudgeDeny(eventName, reason string) []byte {
+	var out bytes.Buffer
+	_ = writeDecision(&out, HookEvent{HookEventName: eventName}, runtime.Decision{Action: runtime.ActionDeny, Reason: reason}, nil)
+	return out.Bytes()
+}

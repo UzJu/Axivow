@@ -109,10 +109,13 @@ func TestWatchFilesDetectsChanges(t *testing.T) {
 	}()
 
 	file := filepath.Join(dir, "a.txt")
+	// ReadDirectoryChangesW only reports changes that happen after the
+	// blocking call starts; give the watcher goroutine a moment to arm.
+	time.Sleep(200 * time.Millisecond)
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		t.Fatalf("写入临时文件失败: %v", err)
 	}
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		select {
 		case event := <-events:

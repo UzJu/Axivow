@@ -5,6 +5,7 @@ import type {
   ProbeEvent,
 } from '@/pages/endpoints/service';
 import type { Endpoint } from '@/services/ant-design-pro/api';
+import type { AssetRiskSummary } from '@/services/axivow/asset-risk';
 
 /** Stable group id for components that carry no explicit agent_product. */
 export const UNATTRIBUTED_ID = 'unattributed';
@@ -57,6 +58,7 @@ export const kindNames: Record<string, string> = {
   agent: 'AI Agent',
   skill: 'Skill',
   mcp_server: 'MCP',
+  mcp_tool: 'MCP 工具',
   plugin: '插件',
   prompt: '指令',
   hook: 'Hook',
@@ -426,6 +428,39 @@ export function uniqueAssets(assets: EndpointAsset[]): EndpointAsset[] {
   const unique = new Map<string, EndpointAsset>();
   for (const asset of assets) unique.set(asset.asset_id, asset);
   return [...unique.values()];
+}
+
+/** Unique, non-empty asset IDs for one risk-summary batch call. */
+export function catalogAssetIds(assets: EndpointAsset[]): string[] {
+  return [...new Set(assets.map((asset) => asset.asset_id).filter(Boolean))];
+}
+
+export type AssetRiskIndex = ReadonlyMap<string, AssetRiskSummary>;
+
+/** Join risk summaries to catalog rows by asset_id. */
+export function assetRiskIndex(
+  summaries: AssetRiskSummary[],
+): AssetRiskIndex {
+  return new Map(summaries.map((summary) => [summary.asset_id, summary]));
+}
+
+/**
+ * Summaries for the assets of one product/endpoint row, de-duplicated by
+ * asset_id so evidence from the same asset on several endpoints counts once.
+ */
+export function assetRisksOf(
+  index: AssetRiskIndex,
+  assets: EndpointAsset[],
+): AssetRiskSummary[] {
+  const seen = new Set<string>();
+  const result: AssetRiskSummary[] = [];
+  for (const asset of assets) {
+    if (seen.has(asset.asset_id)) continue;
+    seen.add(asset.asset_id);
+    const summary = index.get(asset.asset_id);
+    if (summary) result.push(summary);
+  }
+  return result;
 }
 
 export function counts(assets: EndpointAsset[]) {

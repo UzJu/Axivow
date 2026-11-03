@@ -15,21 +15,26 @@ const alertSelect = `SELECT id, organization_id, dedup_key, protection_id, rule_
        severity, rule_severity, category, control_point, decision_action,
        rule_mode, reason, evidence, status, assignee_id, count, first_seen, last_seen,
        evidence_event_ids, effect_status, policy_version, model_version, scope,
-       exception_id, triage_comment, created_at, updated_at
+       exception_id, triage_comment, created_at, updated_at,
+       COALESCE(asset_id::text, ''), COALESCE(asset_version_id::text, ''), asset_link_source
 FROM runtime_alerts`
 
 // alertUpsertSQL aggregates repeated hits on one active dedup key. The
 // partial-index predicate must stay identical to migration 00024 so PostgreSQL
 // can infer the conflict target. Closed alerts keep their history; a later hit
 // inserts a fresh active row instead of reviving them.
+//
+// Asset linkage from later hits only fills empty columns: an alert that already
+// carries a direct (agent/backend) link is never repointed by an inferred or
+// ambiguous later hit.
 const alertUpsertSQL = `
 INSERT INTO runtime_alerts
   (organization_id, dedup_key, protection_id, rule_id, severity, rule_severity,
    category, control_point, decision_action, rule_mode, reason, evidence, status,
    count, first_seen, last_seen, evidence_event_ids, effect_status, policy_version,
-   model_version, scope, exception_id)
+   model_version, scope, exception_id, asset_id, asset_version_id, asset_link_source)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-        $17, $18, $19, $20, $21, $22)
+        $17, $18, $19, $20, $21, $22, $23, $24, $25)
 ON CONFLICT (organization_id, dedup_key)
   WHERE status IN ('open', 'triaged', 'remediation_requested')
 DO UPDATE SET
@@ -54,6 +59,12 @@ DO UPDATE SET
   policy_version = EXCLUDED.policy_version,
   model_version = EXCLUDED.model_version,
   scope = EXCLUDED.scope,
+  asset_id = COALESCE(runtime_alerts.asset_id, EXCLUDED.asset_id),
+  asset_version_id = COALESCE(runtime_alerts.asset_version_id, EXCLUDED.asset_version_id),
+  asset_link_source = CASE
+    WHEN runtime_alerts.asset_id IS NULL AND EXCLUDED.asset_id IS NOT NULL THEN EXCLUDED.asset_link_source
+    WHEN runtime_alerts.asset_link_source = '' THEN EXCLUDED.asset_link_source
+    ELSE runtime_alerts.asset_link_source END,
   updated_at = now()
 RETURNING id`
 
@@ -67,6 +78,7 @@ func scanAlert(row rowScanner) (runtime.Alert, error) {
 		&a.Status, &a.AssigneeID, &a.Count, &a.FirstSeen, &a.LastSeen,
 		&evidenceIDs, &a.EffectStatus, &a.PolicyVersion, &a.ModelVersion, &scope,
 		&a.ExceptionID, &a.Comment, &a.CreatedAt, &a.UpdatedAt,
+		&a.AssetID, &a.AssetVersionID, &a.AssetLinkSource,
 	); err != nil {
 		return runtime.Alert{}, err
 	}
@@ -126,24 +138,27 @@ func alertArgs(orgID string, a runtime.Alert) ([]any, error) {
 		a.Category, a.ControlPoint, a.DecisionAction, a.RuleMode, a.Reason,
 		findingEvidenceJSON, string(a.Status), a.Count, a.FirstSeen, a.LastSeen,
 		evidenceJSON, a.EffectStatus, a.PolicyVersion, a.ModelVersion, scopeJSON,
-		a.ExceptionID,
+		a.ExceptionID, nullableID(a.AssetID), nullableID(a.AssetVersionID), a.AssetLinkSource,
 	}, nil
 }
 
 // recordAlert upserts one derived alert inside the caller's ingest transaction.
 // runtimeSessionID is the internal agent_sessions id for the event, or "" when
-// the event was not correlated to a session.
-func recordAlert(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string) error {
+// the event was not correlated to a session. It returns the persisted alert
+// (with its id) and ok=false when the event is not an alerting decision.
+func recordAlert(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string) (runtime.Alert, bool, error) {
 	alert, ok := runtime.AlertFromEvent(orgID, e, runtimeSessionID)
 	if !ok {
-		return nil
+		return runtime.Alert{}, false, nil
 	}
 	args, err := alertArgs(orgID, alert)
 	if err != nil {
-		return err
+		return runtime.Alert{}, false, err
 	}
-	_, err = tx.Exec(ctx, alertUpsertSQL, args...)
-	return err
+	if err := tx.QueryRow(ctx, alertUpsertSQL, args...).Scan(&alert.ID); err != nil {
+		return runtime.Alert{}, false, err
+	}
+	return alert, true, nil
 }
 
 func (s *Store) UpsertAlert(ctx context.Context, orgID string, a runtime.Alert) (runtime.Alert, error) {

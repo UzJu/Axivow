@@ -9,13 +9,13 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
 
-// deliverPolicy sends the latest published policy (if any) as a signed
+// deliverPolicy sends the latest published policy bundle (if any) as a signed
 // snapshot and returns the version it delivered (empty when none exists).
 func (s *Server) deliverPolicy(ctx context.Context, out *sendQueue, inst inventory.AgentInstallation) (string, error) {
 	if s.policies == nil {
 		return "", nil
 	}
-	yamlText, version, ok, err := s.policies.PublishedPolicy(ctx, inst.OrganizationID)
+	yamlText, version, ok, err := s.policies.PublishedPolicyBundle(ctx, inst.OrganizationID)
 	if err != nil || !ok {
 		return "", err
 	}
@@ -25,14 +25,14 @@ func (s *Server) deliverPolicy(ctx context.Context, out *sendQueue, inst invento
 	return version, nil
 }
 
-// deliverPolicyIfChanged re-reads the published policy and sends a signed
-// snapshot only when the version differs from lastVersion. It returns the
-// version the connection is now known to hold.
+// deliverPolicyIfChanged re-reads the published policy bundle and sends a
+// signed snapshot only when the version differs from lastVersion. It returns
+// the version the connection is now known to hold.
 func (s *Server) deliverPolicyIfChanged(ctx context.Context, out *sendQueue, inst inventory.AgentInstallation, lastVersion string) (string, error) {
 	if s.policies == nil {
 		return lastVersion, nil
 	}
-	yamlText, version, ok, err := s.policies.PublishedPolicy(ctx, inst.OrganizationID)
+	yamlText, version, ok, err := s.policies.PublishedPolicyBundle(ctx, inst.OrganizationID)
 	if err != nil || !ok {
 		return lastVersion, err
 	}

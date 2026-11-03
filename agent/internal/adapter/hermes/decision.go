@@ -8,6 +8,7 @@
 package hermes
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 
@@ -112,4 +113,11 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// JudgeDeny encodes a contextual-judgment deny for Hermes.
+func JudgeDeny(eventName, reason string) []byte {
+	var out bytes.Buffer
+	_ = writeDecision(&out, HookEvent{HookEventName: eventName}, runtime.Decision{Action: runtime.ActionDeny, Reason: reason}, nil)
+	return out.Bytes()
 }

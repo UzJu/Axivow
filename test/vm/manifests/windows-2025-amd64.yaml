@@ -1,0 +1,18 @@
+# L4 VM 测试矩阵示例：Windows Server 2025 amd64（WinRM）。
+# package 中的 <version> 由后续打包/执行器替换，当前骨架不会解析或执行它。
+schema: axivow.vm-matrix/v1
+targets:
+  - id: windows-2025-amd64
+    os: windows
+    version: "2025"
+    arch: amd64
+    runner: winrm
+    image: axivow/windows-server-2025
+    package: build/axivow-agent-<version>.msi
+    layers:
+      - install
+      - upgrade
+      - service
+      - uninstall
+    env:
+      AXIVOW_VM_TEST: "1"

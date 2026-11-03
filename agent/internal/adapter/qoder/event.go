@@ -36,7 +36,7 @@ const (
 // recordHookEvents 把一个观测事件和（命中规则时的）策略决定写入 spool。
 // 传入字段必须是 DLP 脱敏后的结果。findings/ruleCoverage 来自共享 ruleexec：
 // 内置规则命中写入决定记录，规则覆盖缺口并入事件覆盖声明。
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, agentInstanceID string, v Variant) {
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, agentInstanceID string, v Variant) {
 	if agentInstanceID == "" {
 		agentInstanceID = InstanceID("", v)
 	}
@@ -55,7 +55,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	// 记录产生事件的进程，供按会话的 Kill Switch 沿 PPID 解析真正的 Qoder 客户端。
 	_ = runtime.RecordSessionPID(spoolPath, sessionID, v.id(), os.Getpid(), runtime.PIDKindHook)
 
-	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), raw)
+	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), raw)
 	if !ok {
 		coverage = append(coverage, runtime.FieldCoverage{
 			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以杜绝凭证泄漏",
@@ -86,7 +86,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	decisionFields := map[string]any{
 		"action":           action,
 		"rule_id":          d.RuleID,
-		"policy_version":   p.Version,
+		"policy_version":   policy.Version,
 		"control_point":    e.HookEventName,
 		"reason":           emitted.Reason,
 		"execution_status": execStatus,

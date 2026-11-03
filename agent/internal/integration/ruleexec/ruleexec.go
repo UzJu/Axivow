@@ -56,20 +56,33 @@ type Result struct {
 }
 
 // Evaluate 对单个已脱敏事件执行完整同步规则评估。e 必须是 DLP 之后的事件，
-// opts.Matches 必须来自同一次 DLP 扫描；否则平台策略无法按分类命中。
-func Evaluate(e adapter.RuntimeEvent, p runtime.Policy, opts Options) Result {
+// opts.Matches 必须来自同一次 DLP 扫描；否则 DLP 平台规则无法按分类命中。
+// source 接受新的 PolicyBundle 或旧的单段 Policy（包装为共享 mode/scope 的
+// 兼容 bundle）。
+//
+// bundle 的两个 section 严格分工：
+//   - sensitive：DLP 平台规则（Rules/Mode/scope/CaptureOriginal）由
+//     runtime.Decide 决策；detectors 只用于事件脱敏（adapter 侧）。
+//   - runtime：内置运行时规则（BuiltinRules）由 rulepack 评估，section 的
+//     mode/scope 是规则的全局 fallback。
+//
+// 任一 section 的 block 不会被另一 section 的 observe 降级。
+func Evaluate(e adapter.RuntimeEvent, source runtime.PolicySource, opts Options) Result {
+	bundle := source.AsPolicyBundle()
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
-	primary := runtime.Decide(p, e, opts.Matches)
+	primary := runtime.Decide(bundle.Sensitive, e, opts.Matches)
 	// rulepack 的检测器按 Claude Code 形状提取事实；canonicalForRulepack 把
 	// 其他产品的原生工具事件映射到同一形状，再按原始事件重新校验同步点是否
 	// 真正可阻断。
-	builtin := rulepack.EvaluateWithOptions(canonicalForRulepack(e), p.BuiltinRules, rulepack.Options{
+	builtin := rulepack.EvaluateWithOptions(canonicalForRulepack(e), bundle.Runtime.BuiltinRules, rulepack.Options{
 		SessionID: strings.TrimSpace(opts.SessionID),
 		StateDir:  strings.TrimSpace(opts.StateDir),
 		Now:       now,
+		Mode:      bundle.BuiltinModeFallback(),
+		Products:  bundle.BuiltinProducts(),
 	})
 	builtin = reconcileFindings(e, builtin, !opts.BlockUnsupported && !opts.RulesUnverified)
 	result := Result{

@@ -39,6 +39,9 @@ type Session struct {
 	StartedAt       time.Time     `json:"started_at"`
 	EndedAt         *time.Time    `json:"ended_at"`
 	LastEventAt     *time.Time    `json:"last_event_at"`
+	// RiskScore is derived from contextual judgments: the highest malicious or
+	// suspicious risk score observed in this session, or 0 when none exists.
+	RiskScore int `json:"risk_score"`
 }
 
 // SessionTree is the terminal -> OS user -> agent instance -> session view.
@@ -168,7 +171,25 @@ type Event struct {
 	// FieldCoverage 是逐字段可观察性声明的 JSON 数组
 	// （[{"field_path","state","reason"}]）；nil 表示来源未上报。
 	FieldCoverage []byte
+	// Asset linkage. The Agent may report AssetID only when it resolved the
+	// event to exactly one discovered asset; the Backend validates organization
+	// membership and may resolve the link from endpoint observations instead.
+	AssetID        string
+	AssetVersionID string
+	// AssetLinkSource is set by the Backend after resolution; values are
+	// AssetLinkSourceAgent/Backend/Ambiguous/None.
+	AssetLinkSource string
 }
+
+// Asset link sources recorded on runtime events and alerts. Empty means the row
+// predates asset linkage (or resolution was skipped) and must be read as
+// unknown, never as "this asset had no runtime evidence".
+const (
+	AssetLinkSourceAgent     = "agent"
+	AssetLinkSourceBackend   = "backend"
+	AssetLinkSourceAmbiguous = "ambiguous"
+	AssetLinkSourceNone      = "none"
+)
 
 // StoredEvent is a persisted runtime event returned for trace views.
 type StoredEvent struct {
@@ -188,6 +209,11 @@ type StoredEvent struct {
 	NativeAgentID       string          `json:"native_agent_id,omitempty"`
 	// FieldCoverage 是逐字段可观察性声明；缺失不等于"已检查"。
 	FieldCoverage json.RawMessage `json:"field_coverage,omitempty"`
+	// AssetID/AssetVersionID/AssetLinkSource expose the stored linkage; empty
+	// AssetID means unknown, not "no asset".
+	AssetID         string `json:"asset_id,omitempty"`
+	AssetVersionID  string `json:"asset_version_id,omitempty"`
+	AssetLinkSource string `json:"asset_link_source,omitempty"`
 }
 
 // Decision is a persisted policy decision returned for trace views.

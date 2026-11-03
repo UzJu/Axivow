@@ -39,7 +39,7 @@ func (stubAdapter) Paths(string, string) integration.InstallPaths {
 }
 func (stubAdapter) Install(integration.InstallOptions) error     { return nil }
 func (stubAdapter) Uninstall(integration.UninstallOptions) error { return nil }
-func (s stubAdapter) HandleHook(stdin io.Reader, stdout io.Writer, _ runtime.Policy, _, _ string) error {
+func (s stubAdapter) HandleHook(stdin io.Reader, stdout io.Writer, _ runtime.PolicySource, _, _ string) error {
 	_, _ = io.Copy(io.Discard, stdin)
 	decision := s.decision
 	if decision == "" {

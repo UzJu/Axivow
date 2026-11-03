@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -49,22 +50,30 @@ func AppendEventRecord(path string, rec EventRecord) error {
 	}
 	f, err := openEventLogForAppend(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("打开事件 spool: %w", err)
 	}
 	defer f.Close()
 	// Hook processes for multiple sessions can append concurrently; an
 	// exclusive lock keeps JSONL lines intact on every platform.
 	if err := lockFile(f); err != nil {
-		return err
+		return fmt.Errorf("锁定事件 spool: %w", err)
 	}
 	defer unlockFile(f)
+	// Windows opens the spool without O_APPEND (see eventlog_append_windows.go),
+	// so position at the current end while the exclusive lock is held. On Unix
+	// O_APPEND makes the write itself append regardless of the offset.
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		return fmt.Errorf("定位事件 spool 末尾: %w", err)
+	}
 	data, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	_, err = f.Write(data)
-	return err
+	if _, err = f.Write(data); err != nil {
+		return fmt.Errorf("写入事件 spool: %w", err)
+	}
+	return nil
 }
 
 // RecordCoverageGap appends one explicit AxivowCoverageGap event (0600, append).

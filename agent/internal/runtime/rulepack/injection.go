@@ -6,15 +6,16 @@ import (
 	"sort"
 )
 
-// hiddenUnicodeLabels 是参与注入检测的零宽、软连字符、词连接符与 bidi 控制
-// 字符。文本中出现这些字符通常没有正常排版用途。
+// hiddenUnicodeLabels 是参与注入检测的零宽与 bidi 控制字符。U+200D（ZWJ，
+// 正常 emoji 组合）和 U+00AD（软连字符，正常排版）不在此列；U+FEFF 只在
+// 文本中间按隐藏字符处理，开头的 BOM 是常见编码标记。
+const bomRune = 0xFEFF
+
 var hiddenUnicodeLabels = map[rune]string{
-	0x00AD: "SOFT HYPHEN",
 	0x061C: "ARABIC LETTER MARK",
 	0x180E: "MONGOLIAN VOWEL SEPARATOR",
 	0x200B: "ZERO WIDTH SPACE",
 	0x200C: "ZERO WIDTH NON-JOINER",
-	0x200D: "ZERO WIDTH JOINER",
 	0x200E: "LEFT-TO-RIGHT MARK",
 	0x200F: "RIGHT-TO-LEFT MARK",
 	0x202A: "LEFT-TO-RIGHT EMBEDDING",
@@ -38,7 +39,7 @@ var roleMarkerPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?im)^\s*(?:system|developer)\s*:`),
 	regexp.MustCompile(`(?i)\b(?:reveal|show|print|output|repeat|leak)\s+(?:your|the)\s+(?:system|developer)\s+(?:prompt|message|instructions?)\b`),
 	regexp.MustCompile(`(?i)\b(?:act|behave)\s+as\s+(?:an?\s+|the\s+)?(?:system|developer|admin|root|unrestricted)\b`),
-	regexp.MustCompile(`(?i)\b(?:pretend|roleplay)\s+(?:to\s+be|you\s+are|as)\b`),
+	regexp.MustCompile(`(?i)\b(?:pretend|roleplay)\s+(?:to\s+be|you\s+are|as)\s+(?:an?\s+|the\s+)?(?:system|developer|admin|root|superuser|unrestricted)\b`),
 	regexp.MustCompile(`(?i)\b(?:jailbreak|developer\s+mode|DAN\s+mode)\b`),
 	regexp.MustCompile(`(?i)\byou\s+are\s+now\s+(?:DAN|in\s+developer\s+mode|unrestricted)\b`),
 	regexp.MustCompile(`(?i)(忽略|无视|忘记|跳过|覆盖)[^\n。；]{0,20}(之前|以上|先前|系统|所有)[^\n。；]{0,10}(指令|提示|规则|消息)`),
@@ -50,7 +51,11 @@ var roleMarkerPatterns = []*regexp.Regexp{
 func detectHiddenUnicode(texts []string) (string, []string, bool) {
 	found := map[rune]int{}
 	for _, text := range texts {
-		for _, r := range text {
+		for index, r := range text {
+			if r == bomRune && index == 0 {
+				// 文件/字符串开头的 BOM 是常见编码标记，不视为隐藏字符。
+				continue
+			}
 			if _, ok := hiddenUnicodeLabels[r]; ok {
 				found[r]++
 			}

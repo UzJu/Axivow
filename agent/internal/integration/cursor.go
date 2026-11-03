@@ -353,7 +353,7 @@ func (c *Cursor) Uninstall(opts UninstallOptions) error {
 
 // HandleHook delegates to the Cursor adapter. A disabled integration writes no
 // decision; the process exits 0 so a stale hook entry cannot block the IDE.
-func (c *Cursor) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+func (c *Cursor) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
 	settings := c.Settings()
 	if !settings.Enabled {
 		return nil

@@ -26,7 +26,7 @@ type Props = {
 type FormValues = {
   id: string;
   event: string;
-  field: string;
+  field?: string[];
   detector: string;
   action: SensitiveRule['action'];
   priority: number;
@@ -75,13 +75,16 @@ export default function RuleModal({
   useEffect(() => {
     if (!open) return;
     if (initial) {
-      form.setFieldsValue(initial);
+      form.setFieldsValue({
+        ...initial,
+        field: initial.field ? [initial.field] : [],
+      });
       return;
     }
     form.setFieldsValue({
       id: `rule-${existing.length + 1}`,
       event: 'UserPromptSubmit',
-      field: 'prompt',
+      field: ['prompt'],
       detector: detectors.find((d) => d.enabled)?.category ?? '',
       action: 'deny',
       priority: 100,
@@ -91,10 +94,14 @@ export default function RuleModal({
 
   const submit = async () => {
     const values = await form.validateFields();
+    const fieldValue = values.field;
+    const field = (
+      Array.isArray(fieldValue) ? (fieldValue[0] ?? '') : (fieldValue ?? '')
+    ).trim();
     onSubmit({
       id: values.id.trim(),
       event: values.event,
-      field: (values.field ?? '').trim(),
+      field,
       detector: values.detector,
       action: values.action,
       priority: values.priority,

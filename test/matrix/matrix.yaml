@@ -1,0 +1,33 @@
+# Axivow 测试版本矩阵初版。
+# schema 版本化配置格式；products 声明产品与版本通道，os_targets 声明可调度的
+# 操作系统与支持的测试层，skips 记录暂不执行的组合。
+schema: axivow.test-matrix/v1
+products:
+  - id: claude-code
+    source: npm
+    package: "@anthropic-ai/claude-code"
+    surfaces: [cli]
+    versions: ["2.1.287", "2.1.309", "latest"]
+    hooks:
+      mode: settings+mods
+      floor: "2.1.287"
+    e2e:
+      runner: hosted-linux
+      protocol: anthropic-messages
+  - id: codex
+    source: github-release
+    package: openai/codex
+    surfaces: [cli]
+    versions: ["0.124.0", "0.166.0", "latest"]
+    hooks:
+      floor: "0.124.0"
+      headless_flag: "--dangerously-bypass-hook-trust"
+    e2e:
+      runner: hosted-linux
+      protocol: openai-responses
+os_targets:
+  - {id: linux-amd64, os: linux, arch: amd64, runner: ubuntu-24.04, layers: [L2, L3]}
+  - {id: macos-arm64, os: darwin, arch: arm64, runner: self-hosted-macos-vm, layers: [L2, L3, L4]}
+  - {id: windows-amd64, os: windows, arch: amd64, runner: self-hosted-win-vm, layers: [L2, L4]}
+skips:
+  - {product: cline, layer: L3, reason: "VS Code 需 GUI，先人工 VM"}

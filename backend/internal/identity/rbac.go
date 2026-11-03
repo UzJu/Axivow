@@ -27,6 +27,8 @@ const (
 	PermRuntimeRead          = "runtime:read"
 	PermRuntimeReadSensitive = "runtime:read_sensitive"
 	PermRuntimeTriage        = "runtime:triage"
+	PermRuntimeJudgmentRead  = "runtime:judgment_read"
+	PermRuntimeJudgmentRun   = "runtime:judgment_run"
 	// PermDlpReveal 允许查看敏感数据事件中被捕获的原文样本；每次查看都会
 	// 写入审计。首版只授予 platform_admin。
 	PermDlpReveal = "dlp:reveal"
@@ -61,7 +63,7 @@ var allPermissions = []string{
 	PermAssetsRead, PermAssetsContentRead, PermAssetsApprove,
 	PermAssessmentsRun,
 	PermFindingsRead, PermFindingsTriage,
-	PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermDlpReveal,
+	PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermRuntimeJudgmentRead, PermRuntimeJudgmentRun, PermDlpReveal,
 	PermPoliciesRead, PermPoliciesDraft, PermPoliciesPublishObserve, PermPoliciesPublishBlock, PermPoliciesRollback,
 	PermActionsIssue, PermActionsRecover,
 	PermAuditRead,
@@ -77,7 +79,7 @@ var BuiltinRoles = map[string][]string{
 		PermAssetsRead, PermAssetsContentRead, PermAssetsApprove,
 		PermAssessmentsRun,
 		PermFindingsRead, PermFindingsTriage,
-		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage,
+		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermRuntimeJudgmentRead, PermRuntimeJudgmentRun,
 		PermPoliciesRead, PermPoliciesDraft, PermPoliciesPublishObserve, PermPoliciesPublishBlock, PermPoliciesRollback,
 		PermActionsIssue, PermActionsRecover,
 		PermAuditRead,
@@ -86,7 +88,7 @@ var BuiltinRoles = map[string][]string{
 		PermEndpointsRead,
 		PermAssetsRead, PermAssetsContentRead,
 		PermFindingsRead, PermFindingsTriage,
-		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage,
+		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermRuntimeJudgmentRead, PermRuntimeJudgmentRun,
 		PermPoliciesRead,
 		PermAuditRead,
 	},

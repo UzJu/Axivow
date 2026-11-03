@@ -116,7 +116,8 @@ func ParseHookEvent(data []byte) (HookEvent, error) {
 // 当作非法 JSON，错误路径也不能留下空输出。DLP 使用平台策略的规则集，事件字段
 // 经 ScrubFieldsWithFor 脱敏，原始 stdin 经 ScrubJSONWith 脱敏后写入 Raw，保留
 // 未知字段以便回放；PreToolUse 的 updatedInput 只基于脱敏后的 tool_input 构造。
-func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error {
+func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, agentInstanceID string) error {
+	policy := source.AsPolicyBundle()
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
 	if err != nil {
 		_, _ = stdout.Write(noOpinion)
@@ -143,7 +144,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		return err
 	}
 	normalized := Normalize(e)
-	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), string(ProductID), normalized.Fields)
+	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), string(ProductID), normalized.Fields)
 	normalized.Fields = dlp.Fields
 	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
 	// WorkBuddy 只在 PreToolUse/UserPromptSubmit 已验证同步阻断；其他事件的
@@ -153,7 +154,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	if spoolPath != "" {
 		stateDir = filepath.Dir(spoolPath)
 	}
-	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+	rules := ruleexec.Evaluate(normalized, policy, ruleexec.Options{
 		Matches:         dlp.Matches,
 		SessionID:       sessionID,
 		StateDir:        stateDir,
@@ -168,7 +169,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		redacted = RedactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
 	}
 	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, p, dlp, decision, redacted, rules.Findings, ruleCoverage, agentInstanceID)
+		recordHookEvents(spoolPath, e, data, policy, dlp, decision, redacted, rules.Findings, ruleCoverage, agentInstanceID)
 	}
 	return WriteDecision(stdout, e, decision, redacted)
 }
