@@ -22,7 +22,9 @@
 - **T22C 已实现**：KEK 信封加密（每凭证随机 DEK，AES-256-GCM），凭证存 `gateway_provider_credentials`；网关经 Bearer 服务通道拉取并短 TTL 缓存，按 `authHeader` 注入并剥离客户端原始凭证，拉取失败 502 失败关闭；`scripts/ci/gateway-import-boundary.sh` 保证数据面不链接 pgx。
 - **T23 已实现**：按 Key RPM/TPM 令牌桶（`limits.defaultKeyRpm/defaultKeyTpm`），请求前预留、响应后按实际 usage 结算；`quota.ExtractUsage` 覆盖 OpenAI 与 Anthropic。
 - **部署演练（2026-11-03）**：Linux 静态二进制在容器内挂载只读配置与 Secret 运行（Docker Hub 不可达，基座临时用本地 `python:3.12-slim`，未产出 distroless 镜像），验证 `/livez`、`/readyz`、Bundle 拉取与验签、Provider 凭证注入且剥离客户端密钥、请求与流式响应脱敏、trace/事件批量 ingest、`--healthcheck`、429 配额。600 rps × 10s：5,986 请求、0 错误、p50 0.43ms、p99 0.97ms（本机 mock 上游）。
-- **未完成**：官方 SDK 真实回放；Docker 镜像构建因 registry 网络不可达未完成（Dockerfile 与 compose 已修复）；`api/openapi/axivow.yaml` 尚未补 Gateway 端点（共享契约由契约负责人单写）；真实供应商链路与 50M 请求/日的容量/保留期未实测。
+- **SDK 回放（2026-11-03）**：OpenAI Python SDK `3.42.1` 与 Anthropic SDK `2.4.0` 流式请求网关，SDK 重组文本为 `[[PII_PHONE_CN]]`，`finish_reason=stop`、`message_stop` 正常；上游分别收到注入的 `Authorization`/`x-api-key`，客户端密钥被剥离，请求正文已脱敏。脚本见 `test/load/gateway/sdk_replay.py`。
+- **未完成**：Docker 镜像构建因 Docker Hub 网络不可达未完成（Dockerfile 与 compose 已修复，容器演练用本地 Linux 静态二进制）；`api/openapi/axivow.yaml` 尚未补 Gateway 端点（共享契约由契约负责人单写）；真实供应商链路与 50M 请求/日的容量/保留期未实测。
+- **验证口径**：600 rps、5,986 请求、0 错误、p99 0.97ms 是本机 mock 上游的单实例结果，不代表真实供应商网络下的生产容量。
 
 ---
 
