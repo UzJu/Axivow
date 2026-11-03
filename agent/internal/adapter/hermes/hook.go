@@ -20,6 +20,7 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 const (
@@ -118,7 +119,11 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 		SessionID:       normalized.NativeSessionID,
 		StateDir:        stateDir,
 		RulesUnverified: true,
-		Now:             time.Now(),
+		VerifiedBlockRules: map[string]bool{
+			// 2026-11-03 macOS VM 已验证：pre_tool_call 上该规则可实际拒绝。
+			rulepack.RuleRecursiveDelete: true,
+		},
+		Now: time.Now(),
 	})
 	decision := rules.Decision
 	coverage = ruleexec.AppendCoverage(coverage, rules.Coverage)
