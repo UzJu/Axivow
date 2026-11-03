@@ -491,7 +491,7 @@ SELECT event_id, observed_at, sequence, event_kind, tool_name, path_dir, url_hos
        command_digest, excerpt, coverage
 FROM runtime_session_memory_events
 WHERE organization_id = $1 AND session_id = $2
-ORDER BY observed_at DESC, sequence DESC, event_id DESC
+ORDER BY observed_at DESC, sequence DESC
 LIMIT $3`, orgID, sessionID, limit+1)
 	if err != nil {
 		return nil, false, err
