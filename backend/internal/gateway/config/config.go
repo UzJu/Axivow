@@ -1,0 +1,223 @@
+// Package config loads and validates the gateway YAML configuration.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Duration is a YAML-friendly time.Duration ("3s", "500ms").
+type Duration time.Duration
+
+func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
+	var s string
+	if err := value.Decode(&s); err != nil {
+		return fmt.Errorf("duration must be a string: %w", err)
+	}
+	parsed, err := time.ParseDuration(s)
+	if err != nil {
+		return fmt.Errorf("invalid duration %q: %w", s, err)
+	}
+	*d = Duration(parsed)
+	return nil
+}
+
+func (d Duration) Std() time.Duration { return time.Duration(d) }
+
+type TLS struct {
+	CertFile string `yaml:"certFile"`
+	KeyFile  string `yaml:"keyFile"`
+}
+
+type Listen struct {
+	Address string `yaml:"address"`
+	TLS     TLS    `yaml:"tls"`
+}
+
+type ControlPlane struct {
+	BaseURL             string   `yaml:"baseURL"`
+	TokenFile           string   `yaml:"tokenFile"`
+	BundlePublicKeyFile string   `yaml:"bundlePublicKeyFile"`
+	LKGFile             string   `yaml:"lkgFile"`
+	PollInterval        Duration `yaml:"pollInterval"`
+	MaxStaleness        Duration `yaml:"maxStaleness"`
+}
+
+type Secrets struct {
+	KEKFile     string `yaml:"kekFile"`
+	KeyHMACFile string `yaml:"keyHMACFile"`
+}
+
+type Limits struct {
+	MaxRequestBodyBytes    int64 `yaml:"maxRequestBodyBytes"`
+	MaxInspectBodyBytes    int64 `yaml:"maxInspectBodyBytes"`
+	MaxResponseBufferBytes int64 `yaml:"maxResponseBufferBytes"`
+	MaxStrictBufferBytes   int64 `yaml:"maxStrictBufferBytes"`
+	MaxConcurrentStrict    int   `yaml:"maxConcurrentStrict"`
+	MaxSSEEventBytes       int   `yaml:"maxSSEEventBytes"`
+	MaxConcurrentRequests  int   `yaml:"maxConcurrentRequests"`
+}
+
+type Timeouts struct {
+	UpstreamDial           Duration `yaml:"upstreamDial"`
+	UpstreamTLSHandshake   Duration `yaml:"upstreamTLSHandshake"`
+	UpstreamResponseHeader Duration `yaml:"upstreamResponseHeader"`
+	UpstreamIdle           Duration `yaml:"upstreamIdle"`
+	Inspection             Duration `yaml:"inspection"`
+}
+
+type FailureMode struct {
+	Request  string `yaml:"request"`
+	Response string `yaml:"response"`
+}
+
+type Audit struct {
+	QueueSize     int      `yaml:"queueSize"`
+	BatchSize     int      `yaml:"batchSize"`
+	FlushInterval Duration `yaml:"flushInterval"`
+}
+
+type Trace struct {
+	ContentRetentionDays int    `yaml:"contentRetentionDays"`
+	CaptureSample        string `yaml:"captureSample"`
+	RollupRetentionDays  int    `yaml:"rollupRetentionDays"`
+}
+
+type Config struct {
+	Listen       Listen       `yaml:"listen"`
+	ControlPlane ControlPlane `yaml:"controlPlane"`
+	Secrets      Secrets      `yaml:"secrets"`
+	Limits       Limits       `yaml:"limits"`
+	Timeouts     Timeouts     `yaml:"timeouts"`
+	FailureMode  FailureMode  `yaml:"failureMode"`
+	Audit        Audit        `yaml:"audit"`
+	Trace        Trace        `yaml:"trace"`
+}
+
+// Load reads a strict YAML config file. Unknown fields and invalid values fail.
+func Load(path string) (Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("读取配置 %s: %w", path, err)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	var c Config
+	if err := dec.Decode(&c); err != nil {
+		return Config{}, fmt.Errorf("解析配置: %w", err)
+	}
+	c.applyDefaults()
+	if err := c.Validate(); err != nil {
+		return Config{}, err
+	}
+	return c, nil
+}
+
+func (c *Config) applyDefaults() {
+	if c.ControlPlane.PollInterval == 0 {
+		c.ControlPlane.PollInterval = Duration(15 * time.Second)
+	}
+	if c.ControlPlane.MaxStaleness == 0 {
+		c.ControlPlane.MaxStaleness = Duration(10 * time.Minute)
+	}
+	if c.Limits.MaxRequestBodyBytes == 0 {
+		c.Limits.MaxRequestBodyBytes = 32 << 20
+	}
+	if c.Limits.MaxInspectBodyBytes == 0 {
+		c.Limits.MaxInspectBodyBytes = 2 << 20
+	}
+	if c.Limits.MaxResponseBufferBytes == 0 {
+		c.Limits.MaxResponseBufferBytes = 4 << 20
+	}
+	if c.Limits.MaxStrictBufferBytes == 0 {
+		c.Limits.MaxStrictBufferBytes = 8 << 20
+	}
+	if c.Limits.MaxConcurrentStrict == 0 {
+		c.Limits.MaxConcurrentStrict = 32
+	}
+	if c.Limits.MaxSSEEventBytes == 0 {
+		c.Limits.MaxSSEEventBytes = 1 << 20
+	}
+	if c.Limits.MaxConcurrentRequests == 0 {
+		c.Limits.MaxConcurrentRequests = 2000
+	}
+	if c.Timeouts.UpstreamDial == 0 {
+		c.Timeouts.UpstreamDial = Duration(3 * time.Second)
+	}
+	if c.Timeouts.UpstreamTLSHandshake == 0 {
+		c.Timeouts.UpstreamTLSHandshake = Duration(5 * time.Second)
+	}
+	if c.Timeouts.UpstreamResponseHeader == 0 {
+		c.Timeouts.UpstreamResponseHeader = Duration(120 * time.Second)
+	}
+	if c.Timeouts.UpstreamIdle == 0 {
+		c.Timeouts.UpstreamIdle = Duration(120 * time.Second)
+	}
+	if c.Timeouts.Inspection == 0 {
+		c.Timeouts.Inspection = Duration(80 * time.Millisecond)
+	}
+	if c.Audit.QueueSize == 0 {
+		c.Audit.QueueSize = 10000
+	}
+	if c.Audit.BatchSize == 0 {
+		c.Audit.BatchSize = 500
+	}
+	if c.Audit.FlushInterval == 0 {
+		c.Audit.FlushInterval = Duration(2 * time.Second)
+	}
+	if c.Trace.ContentRetentionDays == 0 {
+		c.Trace.ContentRetentionDays = 7
+	}
+	if c.Trace.RollupRetentionDays == 0 {
+		c.Trace.RollupRetentionDays = 90
+	}
+	if c.Trace.CaptureSample == "" {
+		c.Trace.CaptureSample = "20%"
+	}
+}
+
+var validCaptureSamples = map[string]bool{
+	"10%": true, "20%": true, "50%": true, "100%": true, "high_risk_only": true,
+}
+
+func (c Config) Validate() error {
+	if strings.TrimSpace(c.Listen.Address) == "" {
+		return errors.New("listen.address 必填")
+	}
+	if c.ControlPlane.BaseURL == "" {
+		return errors.New("controlPlane.baseURL 必填")
+	}
+	if c.ControlPlane.TokenFile == "" {
+		return errors.New("controlPlane.tokenFile 必填")
+	}
+	if c.ControlPlane.BundlePublicKeyFile == "" {
+		return errors.New("controlPlane.bundlePublicKeyFile 必填")
+	}
+	if c.Limits.MaxInspectBodyBytes > c.Limits.MaxRequestBodyBytes {
+		return errors.New("maxInspectBodyBytes 不能大于 maxRequestBodyBytes")
+	}
+	if c.Limits.MaxConcurrentRequests <= 0 {
+		return errors.New("maxConcurrentRequests 必须大于 0")
+	}
+	if c.Limits.MaxConcurrentStrict <= 0 {
+		return errors.New("maxConcurrentStrict 必须大于 0")
+	}
+	for name, v := range map[string]string{"request": c.FailureMode.Request, "response": c.FailureMode.Response} {
+		if v != "open" && v != "closed" {
+			return fmt.Errorf("failureMode.%s 必须是 open 或 closed", name)
+		}
+	}
+	if !validCaptureSamples[c.Trace.CaptureSample] {
+		return fmt.Errorf("trace.captureSample 必须是 10%%、20%%、50%%、100%% 或 high_risk_only")
+	}
+	if c.Trace.ContentRetentionDays < 0 || c.Trace.RollupRetentionDays < 0 {
+		return errors.New("trace retention 不能为负数")
+	}
+	return nil
+}

@@ -1,0 +1,114 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
+	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
+)
+
+// PG persists control-plane state in PostgreSQL. It is used by the Backend
+// API; the data plane never imports it.
+type PG struct {
+	pool *pgxpool.Pool
+}
+
+func NewPG(pool *pgxpool.Pool) *PG { return &PG{pool: pool} }
+
+func (p *PG) SaveKey(ctx context.Context, k policy.Key) error {
+	models, _ := json.Marshal(k.AllowedModels)
+	_, err := p.pool.Exec(ctx, `
+INSERT INTO gateway_keys (key_id, tenant_id, app_id, secret_hash, allowed_models, disabled, expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7)
+ON CONFLICT (key_id) DO UPDATE SET disabled=EXCLUDED.disabled,
+  allowed_models=EXCLUDED.allowed_models, expires_at=EXCLUDED.expires_at`,
+		k.KeyID, k.TenantID, k.AppID, k.SecretHash, models, k.Disabled, nullTime(k.ExpiresAt))
+	return err
+}
+
+func (p *PG) ListKeys(ctx context.Context) ([]policy.Key, error) {
+	rows, err := p.pool.Query(ctx, `SELECT key_id, tenant_id, app_id, secret_hash, allowed_models, disabled, expires_at FROM gateway_keys ORDER BY key_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []policy.Key
+	for rows.Next() {
+		var k policy.Key
+		var models []byte
+		var expires *time.Time
+		if err := rows.Scan(&k.KeyID, &k.TenantID, &k.AppID, &k.SecretHash, &models, &k.Disabled, &expires); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(models, &k.AllowedModels)
+		if expires != nil {
+			k.ExpiresAt = *expires
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+func (p *PG) SaveRevision(ctx context.Context, rev Revision) error {
+	_, err := p.pool.Exec(ctx, `INSERT INTO gateway_policy_revisions (version, raw, signature) VALUES ($1,$2,$3)`,
+		rev.Version, rev.Raw, rev.Signature)
+	return err
+}
+
+func (p *PG) RecordAudit(ctx context.Context, ev audit.Event) error {
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	_, err = p.pool.Exec(ctx, `INSERT INTO gateway_audit (event_id, occurred_at, decision, payload)
+VALUES ($1,$2,$3,$4) ON CONFLICT (event_id) DO NOTHING`, ev.EventID, ev.OccurredAt, ev.Decision, payload)
+	return err
+}
+
+func (p *PG) QueryAudit(ctx context.Context, decision string, from, to time.Time, limit int) ([]audit.Event, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := `SELECT payload FROM gateway_audit WHERE ($1 = '' OR decision = $1)`
+	args := []any{decision}
+	if !from.IsZero() {
+		args = append(args, from)
+		q += fmt.Sprintf(" AND occurred_at >= $%d", len(args))
+	}
+	if !to.IsZero() {
+		args = append(args, to)
+		q += fmt.Sprintf(" AND occurred_at <= $%d", len(args))
+	}
+	args = append(args, limit)
+	q += fmt.Sprintf(" ORDER BY occurred_at DESC LIMIT $%d", len(args))
+	rows, err := p.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []audit.Event
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var ev audit.Event
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			continue
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func nullTime(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t
+}

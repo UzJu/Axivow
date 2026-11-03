@@ -1,0 +1,46 @@
+# Axivow AI Security Gateway 配置示例
+# 仅通过 --config 指定；禁止环境变量覆盖。
+apiVersion: axivow/v1
+kind: GatewayConfig
+metadata:
+  name: gateway
+listen:
+  address: "0.0.0.0:8443"
+  tls:
+    certFile: /etc/axivow/tls/gateway.crt
+    keyFile: /etc/axivow/tls/gateway.key
+controlPlane:
+  baseURL: https://backend.internal:8443
+  tokenFile: /etc/axivow/secrets/gateway-control-token
+  bundlePublicKeyFile: /etc/axivow/secrets/bundle.pub
+  lkgFile: /var/lib/axivow/gateway/bundle.lkg
+  pollInterval: 15s
+  maxStaleness: 10m
+secrets:
+  kekFile: /etc/axivow/secrets/credential-kek
+  keyHMACFile: /etc/axivow/secrets/key-hmac
+limits:
+  maxRequestBodyBytes: 33554432
+  maxInspectBodyBytes: 2097152
+  maxResponseBufferBytes: 4194304
+  maxStrictBufferBytes: 8388608
+  maxConcurrentStrict: 32
+  maxSSEEventBytes: 1048576
+  maxConcurrentRequests: 2000
+timeouts:
+  upstreamDial: 3s
+  upstreamTLSHandshake: 5s
+  upstreamResponseHeader: 120s
+  upstreamIdle: 120s
+  inspection: 80ms
+failureMode:
+  request: open
+  response: open
+audit:
+  queueSize: 10000
+  batchSize: 500
+  flushInterval: 2s
+trace:
+  contentRetentionDays: 7
+  captureSample: "20%"
+  rollupRetentionDays: 90

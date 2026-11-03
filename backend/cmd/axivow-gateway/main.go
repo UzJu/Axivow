@@ -1,0 +1,232 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
+	"github.com/UzJu/Axivow/backend/internal/gateway/auth"
+	"github.com/UzJu/Axivow/backend/internal/gateway/config"
+	"github.com/UzJu/Axivow/backend/internal/gateway/events"
+	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
+	"github.com/UzJu/Axivow/backend/internal/gateway/metrics"
+	"github.com/UzJu/Axivow/backend/internal/gateway/pipeline"
+	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
+	"github.com/UzJu/Axivow/backend/internal/gateway/proxy"
+	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
+	"github.com/UzJu/Axivow/backend/internal/gateway/server"
+)
+
+type dynamicRouter struct {
+	cur atomic.Pointer[routing.Router]
+}
+
+func (d *dynamicRouter) set(r *routing.Router) { d.cur.Store(r) }
+
+func (d *dynamicRouter) Match(host, path string) (routing.Route, bool) {
+	r := d.cur.Load()
+	if r == nil {
+		return routing.Route{}, false
+	}
+	return r.Match(host, path)
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "axivow-gateway:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	configPath := flag.String("config", "", "path to gateway YAML config")
+	flag.Parse()
+	if *configPath == "" {
+		return errors.New("--config 必填")
+	}
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		return err
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(log)
+
+	pub, err := readPublicKey(cfg.ControlPlane.BundlePublicKeyFile)
+	if err != nil {
+		return err
+	}
+	loader := policy.NewLoader(cfg, pub)
+	_ = loader.LoadLastKnownGood()
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	reg := metrics.New()
+	sink := audit.NewSink(cfg.Audit.QueueSize, cfg.Audit.BatchSize, cfg.Audit.FlushInterval.Std(), func(_ context.Context, batch []audit.Event) error {
+		for _, ev := range batch {
+			log.Info("gateway audit", "event_id", ev.EventID, "decision", ev.Decision, "status", ev.HTTPStatus, "latency_ms", ev.LatencyMS)
+		}
+		return nil
+	})
+	go sink.Run(ctx)
+	inspector := pipeline.New(nil, cfg.Limits.MaxInspectBodyBytes, "block", sink, reg, log)
+	inspector.SetEvents(events.NewStore())
+
+	var verifier *auth.Verifier
+	if cfg.Secrets.KeyHMACFile != "" {
+		hmacSecret, err := os.ReadFile(cfg.Secrets.KeyHMACFile)
+		if err != nil {
+			return fmt.Errorf("读取 key HMAC secret: %w", err)
+		}
+		verifier = auth.NewVerifier(nil, hmacSecret)
+	} else {
+		log.Warn("secrets.keyHMACFile 未配置，虚拟 Key 校验已禁用")
+	}
+
+	dr := &dynamicRouter{}
+	apply := func() bool {
+		b := loader.Current()
+		if b == nil {
+			return false
+		}
+		r, err := routing.New(b.Routes)
+		if err != nil {
+			log.Error("bundle routes invalid", "error", err)
+			return false
+		}
+		dr.set(r)
+		if verifier != nil {
+			verifier.SetKeys(b.Keys)
+		}
+		if len(b.Rules) > 0 {
+			c, err := inspect.Compile(b.Detectors, b.Rules)
+			if err != nil {
+				log.Error("bundle rules invalid", "error", err)
+				return false
+			}
+			inspector.SetCompiled(c)
+		}
+		return true
+	}
+
+	refreshCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	if err := loader.Refresh(refreshCtx); err != nil {
+		log.Warn("initial bundle refresh failed; using last-known-good if present", "error", err)
+	}
+	cancel()
+	if !apply() {
+		log.Warn("no bundle loaded; gateway will return no_route until control plane is reachable")
+	}
+
+	srv := server.New(cfg, buildHandler(cfg, dr, loader, reg, inspector, verifier), log)
+	srv.SetReady(dr.cur.Load() != nil && !loader.Stale(time.Now()))
+
+	go func() {
+		ticker := time.NewTicker(cfg.ControlPlane.PollInterval.Std())
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				refreshCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				err := loader.Refresh(refreshCtx)
+				cancel()
+				if err != nil {
+					log.Warn("bundle refresh failed", "error", err, "stale", loader.Stale(time.Now()))
+					srv.SetReady(!loader.Stale(time.Now()))
+					continue
+				}
+				if apply() {
+					srv.SetReady(!loader.Stale(time.Now()))
+				}
+			}
+		}
+	}()
+
+	log.Info("axivow gateway starting", "address", cfg.Listen.Address)
+	return srv.Run(ctx)
+}
+
+func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, reg *metrics.Registry, inspector *pipeline.Inspector, verifier *auth.Verifier) http.Handler {
+	tr := proxy.NewTransport(cfg.Timeouts, cfg.Limits)
+	resolve := func(id string) (*url.URL, bool) {
+		b := loader.Current()
+		if b == nil {
+			return nil, false
+		}
+		for _, p := range b.Providers {
+			if p.ID != id {
+				continue
+			}
+			u, err := url.Parse(p.BaseURL)
+			if err != nil {
+				return nil, false
+			}
+			return u, true
+		}
+		return nil, false
+	}
+	opts := proxy.Options{}
+	if inspector != nil {
+		opts.SSEWrap = func(r io.Reader) io.ReadCloser {
+			return proxy.OpenAISSERewriter(r, inspector.Compiled(), cfg.Limits.MaxSSEEventBytes)
+		}
+		opts.StrictMax = cfg.Limits.MaxStrictBufferBytes
+		opts.Strict = func(body []byte) ([]byte, error) {
+			c := inspector.Compiled()
+			if c == nil {
+				return body, nil
+			}
+			text := string(body)
+			return []byte(c.Redact(text, c.ScanText(text, "response"))), nil
+		}
+	}
+	gateway := proxy.HandlerWithOptions(dr, resolve, tr, opts)
+	if inspector != nil {
+		gateway = inspector.Middleware(gateway)
+	}
+	if verifier != nil {
+		gateway = verifier.Middleware(gateway)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", reg.Handler())
+	mux.Handle("/", gateway)
+	return mux
+}
+
+func readPublicKey(path string) (ed25519.PublicKey, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取 bundle 公钥: %w", err)
+	}
+	if block, _ := pem.Decode(data); block != nil {
+		key, err := x509.ParsePKIXPublicKey(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("解析 bundle 公钥: %w", err)
+		}
+		ed, ok := key.(ed25519.PublicKey)
+		if !ok {
+			return nil, errors.New("bundle 公钥不是 ed25519")
+		}
+		return ed, nil
+	}
+	if len(data) == ed25519.PublicKeySize {
+		return ed25519.PublicKey(data), nil
+	}
+	return nil, errors.New("bundle 公钥格式不支持（需要 PEM 或 32 字节 raw）")
+}

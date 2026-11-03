@@ -1,0 +1,175 @@
+package proxy
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+
+	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
+	"github.com/UzJu/Axivow/backend/internal/gateway/stream"
+)
+
+// Options customizes response handling.
+type Options struct {
+	// SSEWrap wraps a text/event-stream body. Return nil to pass through.
+	SSEWrap func(io.Reader) io.ReadCloser
+	// Strict buffers and rewrites the whole response for strict routes.
+	Strict    func([]byte) ([]byte, error)
+	StrictMax int64
+}
+
+// OpenAISSERewriter redacts delta.content while preserving every other field.
+func OpenAISSERewriter(r io.Reader, c *inspect.Compiled, maxEvent int) io.ReadCloser {
+	if c == nil {
+		return io.NopCloser(r)
+	}
+	return &sseRewriter{fr: stream.NewFramer(r, maxEvent), det: stream.NewStreamDetector(c), c: c}
+}
+
+type sseRewriter struct {
+	fr   *stream.Framer
+	det  *stream.Detector
+	c    *inspect.Compiled
+	buf  bytes.Buffer
+	done bool
+}
+
+func (s *sseRewriter) Read(p []byte) (int, error) {
+	for s.buf.Len() == 0 {
+		ev, err := s.fr.Next()
+		if err != nil {
+			if err == io.EOF {
+				if !s.done {
+					s.done = true
+					s.emitFlush()
+					continue
+				}
+				return 0, io.EOF
+			}
+			return 0, err
+		}
+		s.handle(ev)
+	}
+	return s.buf.Read(p)
+}
+
+func (s *sseRewriter) Close() error { return nil }
+
+func (s *sseRewriter) handle(ev stream.Event) {
+	if string(bytes.TrimSpace(ev.Data)) == "[DONE]" {
+		s.buf.WriteString("data: [DONE]\n\n")
+		return
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(ev.Data, &top); err != nil {
+		s.writeRaw(ev)
+		return
+	}
+	var choices []map[string]json.RawMessage
+	if err := json.Unmarshal(top["choices"], &choices); err != nil || len(choices) == 0 {
+		s.writeRaw(ev)
+		return
+	}
+	var delta map[string]json.RawMessage
+	if err := json.Unmarshal(choices[0]["delta"], &delta); err != nil {
+		s.writeRaw(ev)
+		return
+	}
+	if rawTC, ok := delta["tool_calls"]; ok {
+		var tcs []struct {
+			Index    int    `json:"index"`
+			ID       string `json:"id,omitempty"`
+			Type     string `json:"type,omitempty"`
+			Function struct {
+				Name      string `json:"name,omitempty"`
+				Arguments string `json:"arguments,omitempty"`
+			} `json:"function"`
+		}
+		if json.Unmarshal(rawTC, &tcs) == nil && len(tcs) > 0 {
+			for i := range tcs {
+				if tcs[i].Function.Arguments == "" {
+					continue
+				}
+				args := tcs[i].Function.Arguments
+				tcs[i].Function.Arguments = s.c.Redact(args, s.c.ScanText(args, "response"))
+			}
+			if b, err := json.Marshal(tcs); err == nil {
+				delta["tool_calls"] = b
+				if d, err := json.Marshal(delta); err == nil {
+					choices[0]["delta"] = d
+					if cc, err := json.Marshal(choices); err == nil {
+						top["choices"] = cc
+						if data, err := json.Marshal(top); err == nil {
+							s.buf.WriteString("data: ")
+							s.buf.Write(data)
+							s.buf.WriteString("\n\n")
+							return
+						}
+					}
+				}
+			}
+		}
+	}
+	rawContent, ok := delta["content"]
+	if !ok {
+		s.writeRaw(ev)
+		return
+	}
+	var content string
+	if err := json.Unmarshal(rawContent, &content); err != nil {
+		s.writeRaw(ev)
+		return
+	}
+	out := s.det.Feed(content)
+	delta["content"] = json.RawMessage(quote(out))
+	d, err := json.Marshal(delta)
+	if err != nil {
+		s.writeRaw(ev)
+		return
+	}
+	choices[0]["delta"] = d
+	c, err := json.Marshal(choices)
+	if err != nil {
+		s.writeRaw(ev)
+		return
+	}
+	top["choices"] = c
+	data, err := json.Marshal(top)
+	if err != nil {
+		s.writeRaw(ev)
+		return
+	}
+	s.buf.WriteString("data: ")
+	s.buf.Write(data)
+	s.buf.WriteString("\n\n")
+}
+
+func (s *sseRewriter) emitFlush() {
+	rest := s.det.Flush()
+	if rest == "" {
+		return
+	}
+	chunk := map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": rest}}}}
+	data, _ := json.Marshal(chunk)
+	s.buf.WriteString("data: ")
+	s.buf.Write(data)
+	s.buf.WriteString("\n\n")
+}
+
+func (s *sseRewriter) writeRaw(ev stream.Event) {
+	if len(ev.Raw) > 0 {
+		s.buf.Write(ev.Raw)
+		return
+	}
+	s.buf.WriteString("data: ")
+	s.buf.Write(ev.Data)
+	s.buf.WriteString("\n\n")
+}
+
+func quote(s string) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	return string(bytes.TrimRight(buf.Bytes(), "\n"))
+}
