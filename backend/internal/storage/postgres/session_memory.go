@@ -375,12 +375,16 @@ SELECT EXISTS(
         AND e.event_id = k.event_id
     )
   UNION ALL
-  SELECT 1 FROM runtime_session_memory_events m
-  WHERE m.organization_id = $1 AND m.session_id = $2
-    AND NOT EXISTS (
+  SELECT 1 FROM (
+    SELECT event_id FROM runtime_session_memory_events
+    WHERE organization_id = $1 AND session_id = $2
+    ORDER BY observed_at DESC, sequence DESC
+    LIMIT 20
+  ) m
+  WHERE NOT EXISTS (
       SELECT 1 FROM runtime_events e
-      WHERE e.organization_id = m.organization_id
-        AND e.session_id = m.session_id
+      WHERE e.organization_id = $1
+        AND e.session_id = $2
         AND e.event_id = m.event_id
     )
 )`, orgID, sessionID).Scan(&purged)
