@@ -5,7 +5,8 @@ services:
       context: ../..
       dockerfile: deployments/docker/Dockerfile.backend
     image: axivow/backend:1.0.0
-    command: ["/usr/local/bin/axivow-gateway", "--config", "/etc/axivow/gateway.yaml"]
+    entrypoint: ["/usr/local/bin/axivow-gateway"]
+    command: ["--config", "/etc/axivow/gateway.yaml"]
     ports:
       - "8443:8443"
     volumes:
