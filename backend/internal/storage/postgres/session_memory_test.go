@@ -492,3 +492,237 @@ func TestJudgmentWritesHighRiskMemoryKey(t *testing.T) {
 		t.Fatalf("high_risk 证据 ID 错误: %+v", highRisk.EvidenceEventIDs)
 	}
 }
+
+func TestSessionMemoryDisabledStopsCollectionAndReads(t *testing.T) {
+	store := newTestStore(t)
+	store.ConfigureSessionMemory(false, "redacted_excerpt")
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-0000000000c1"
+	bootstrapOrg(ctx, t, store, orgID, "org-memory-disabled", "admin")
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-memory-disabled", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	base := memoryTestBase(endpoint.ID, "sess-memory-disabled")
+	t0 := time.Date(2026, 11, 3, 4, 0, 0, 0, time.UTC)
+	events := []runtime.Event{
+		memoryTestEvent(base, "disabled-1", 1, "UserPromptSubmit", t0, map[string]any{"prompt": "must stay private"}),
+	}
+	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != len(events) {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	session := memoryTestSession(t, store, ctx, orgID, "sess-memory-disabled")
+	if _, err := store.SessionMemorySnapshot(ctx, orgID, session.ID); !errors.Is(err, memory.ErrDisabled) {
+		t.Fatalf("关闭记忆后快照应返回 ErrDisabled，实际 %v", err)
+	}
+	var count int
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM runtime_session_memory WHERE organization_id=$1 AND session_id=$2`, orgID, session.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("关闭记忆后不应写入记忆状态，实际 %d", count)
+	}
+}
+
+func TestSessionMemoryMetadataOnlyStoresNoContent(t *testing.T) {
+	store := newTestStore(t)
+	store.ConfigureSessionMemory(true, "metadata_only")
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-0000000000c2"
+	bootstrapOrg(ctx, t, store, orgID, "org-memory-metadata", "admin")
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-memory-metadata", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	base := memoryTestBase(endpoint.ID, "sess-memory-metadata")
+	t0 := time.Date(2026, 11, 3, 5, 0, 0, 0, time.UTC)
+	events := []runtime.Event{
+		memoryTestEvent(base, "metadata-1", 1, "UserPromptSubmit", t0, map[string]any{"prompt": "must keep token=secret-value"}),
+	}
+	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != len(events) {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	session := memoryTestSession(t, store, ctx, orgID, "sess-memory-metadata")
+	snapshot, err := store.SessionMemorySnapshot(ctx, orgID, session.ID)
+	if err != nil {
+		t.Fatalf("SessionMemorySnapshot: %v", err)
+	}
+	if len(snapshot.Keys) == 0 {
+		t.Fatalf("metadata_only 仍应保留结构 key: %+v", snapshot.Keys)
+	}
+	for _, key := range snapshot.Keys {
+		if key.Excerpt != "" {
+			t.Fatalf("metadata_only 不应保存 key 原文: %+v", key)
+		}
+	}
+	if len(snapshot.Recent) != 1 || snapshot.Recent[0].Excerpt != "" {
+		t.Fatalf("metadata_only 不应保存投影原文: %+v", snapshot.Recent)
+	}
+	if !containsText(snapshot.Coverage.MissingFields, "content_redacted_by_policy") {
+		t.Fatalf("metadata_only 应声明内容被隐藏: %+v", snapshot.Coverage)
+	}
+}
+
+func TestDeleteExpiredRuntimeRemovesSessionMemory(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-0000000000c3"
+	bootstrapOrg(ctx, t, store, orgID, "org-memory-retention", "admin")
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-memory-retention", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	base := memoryTestBase(endpoint.ID, "sess-memory-retention")
+	t0 := time.Date(2026, 11, 3, 6, 0, 0, 0, time.UTC)
+	events := []runtime.Event{
+		memoryTestEvent(base, "retention-1", 1, "UserPromptSubmit", t0, map[string]any{"prompt": "expire this"}),
+	}
+	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != len(events) {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	session := memoryTestSession(t, store, ctx, orgID, "sess-memory-retention")
+	for _, query := range []string{
+		`UPDATE runtime_session_memory SET retention_until = now() - interval '1 day' WHERE session_id = $1`,
+		`UPDATE runtime_session_memory_keys SET retention_until = now() - interval '1 day' WHERE session_id = $1`,
+		`UPDATE runtime_session_memory_events SET retention_until = now() - interval '1 day' WHERE session_id = $1`,
+	} {
+		if _, err := store.pool.Exec(ctx, query, session.ID); err != nil {
+			t.Fatalf("缩短记忆保留期: %v", err)
+		}
+	}
+	if _, err := store.DeleteExpiredRuntime(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("DeleteExpiredRuntime: %v", err)
+	}
+	for _, table := range []string{"runtime_session_memory", "runtime_session_memory_keys", "runtime_session_memory_events"} {
+		var count int
+		if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM `+table+` WHERE session_id = $1`, session.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("%s 过期后未清理: %d", table, count)
+		}
+	}
+}
+
+func TestHighRiskMarkerResolvesNativeSessionID(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-0000000000c4"
+	bootstrapOrg(ctx, t, store, orgID, "org-memory-native-marker", "admin")
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-memory-native-marker", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	base := memoryTestBase(endpoint.ID, "sess-memory-native-marker")
+	t0 := time.Date(2026, 11, 3, 7, 0, 0, 0, time.UTC)
+	events := []runtime.Event{
+		memoryTestEvent(base, "native-marker-1", 1, "UserPromptSubmit", t0, map[string]any{"prompt": "read the logs"}),
+	}
+	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != len(events) {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	session := memoryTestSession(t, store, ctx, orgID, "sess-memory-native-marker")
+	if _, err := store.SaveDirect(ctx, judgment.Judgment{
+		OrganizationID: orgID, EventID: "native-marker-1", SessionID: session.NativeSessionID,
+		EndpointID: endpoint.ID, Status: judgment.StatusSucceeded, Verdict: judgment.VerdictMalicious,
+		RiskScore: 88, Confidence: 0.9, ModelProfile: "test", PromptVersion: judgment.PromptVersion,
+		ContextVersion: judgment.ContextVersion, TriggerKind: judgment.TriggerSessionEvent,
+		Evidence:  []judgment.Evidence{{EventID: "native-marker-1", Quote: "read the logs"}},
+		CreatedAt: t0, UpdatedAt: t0,
+	}); err != nil {
+		t.Fatalf("SaveDirect: %v", err)
+	}
+	snapshot, err := store.SessionMemorySnapshot(ctx, orgID, session.ID)
+	if err != nil {
+		t.Fatalf("SessionMemorySnapshot: %v", err)
+	}
+	for _, key := range snapshot.Keys {
+		if key.Kind == memory.KindHighRisk {
+			if key.ObservedAt.IsZero() || key.ObservedAt.After(t0) {
+				t.Fatalf("high_risk 应使用事件时间，实际 %v", key.ObservedAt)
+			}
+			return
+		}
+	}
+	t.Fatalf("原生 session ID 未写入 high_risk 标记: %+v", snapshot.Keys)
+}
+
+func TestSessionMemoryStartsMidSession(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-0000000000c5"
+	bootstrapOrg(ctx, t, store, orgID, "org-memory-mid-session", "admin")
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-memory-mid-session", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	base := memoryTestBase(endpoint.ID, "sess-memory-mid-session")
+	t0 := time.Date(2026, 11, 3, 8, 0, 0, 0, time.UTC)
+	store.ConfigureSessionMemory(false, "redacted_excerpt")
+	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{
+		memoryTestEvent(base, "mid-1", 1, "UserPromptSubmit", t0, map[string]any{"prompt": "the real first goal"}),
+	}); err != nil || n != 1 {
+		t.Fatalf("IngestEvents prior n=%d err=%v", n, err)
+	}
+	store.ConfigureSessionMemory(true, "redacted_excerpt")
+	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{
+		memoryTestEvent(base, "mid-2", 2, "UserPromptSubmit", t0.Add(time.Minute), map[string]any{"prompt": "a later instruction"}),
+	}); err != nil || n != 1 {
+		t.Fatalf("IngestEvents later n=%d err=%v", n, err)
+	}
+	session := memoryTestSession(t, store, ctx, orgID, "sess-memory-mid-session")
+	snapshot, err := store.SessionMemorySnapshot(ctx, orgID, session.ID)
+	if err != nil {
+		t.Fatalf("SessionMemorySnapshot: %v", err)
+	}
+	if snapshot.Coverage.EventsTotal != 2 || snapshot.Coverage.EventsSelected != 1 {
+		t.Fatalf("中开启记忆应保留真实总事件数并声明未覆盖历史: %+v", snapshot.Coverage)
+	}
+	if snapshot.Status != memory.StatusDegraded || !containsText(snapshot.Coverage.MissingFields, "memory_started_mid_session") {
+		t.Fatalf("中开启记忆应标记 degraded/memory_started_mid_session: %+v %+v", snapshot.Status, snapshot.Coverage)
+	}
+	if len(snapshot.Keys) == 0 || snapshot.Keys[0].Excerpt != "a later instruction" {
+		t.Fatalf("新事件 key 应存在，但不能补造历史目标: %+v", snapshot.Keys)
+	}
+}
+
+func TestSessionMemoryReportsPurgedSourceEvents(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-0000000000c6"
+	bootstrapOrg(ctx, t, store, orgID, "org-memory-purged", "admin")
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-memory-purged", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	base := memoryTestBase(endpoint.ID, "sess-memory-purged")
+	t0 := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{
+		memoryTestEvent(base, "purged-1", 1, "UserPromptSubmit", t0, map[string]any{"prompt": "source will be purged"}),
+	}); err != nil || n != 1 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	session := memoryTestSession(t, store, ctx, orgID, "sess-memory-purged")
+	if _, err := store.pool.Exec(ctx, `DELETE FROM runtime_events WHERE organization_id=$1 AND session_id=$2`, orgID, session.ID); err != nil {
+		t.Fatalf("删除源事件: %v", err)
+	}
+	snapshot, err := store.SessionMemorySnapshot(ctx, orgID, session.ID)
+	if err != nil {
+		t.Fatalf("SessionMemorySnapshot: %v", err)
+	}
+	if !snapshot.Coverage.EventsPurged {
+		t.Fatalf("源事件已删除时 events_purged 应为 true: %+v", snapshot.Coverage)
+	}
+}

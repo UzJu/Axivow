@@ -82,8 +82,8 @@
 
 ## 运行时研判与会话记忆（P0）
 
-- `runtime_judgment` 控制异步上下文研判；`models` 提供模型 Profile。`runtime_judgment.session_memory.enabled` 默认 false，只有显式开启后才让无告警的连续会话研判使用有界会话记忆快照；告警研判仍走原有事件窗口。启用前先保持 `shadow: true` 验证。
+- `runtime_judgment` 控制异步上下文研判；`models` 提供模型 Profile。`runtime_judgment.session_memory.enabled` 默认 false；关闭时既不采集记忆，也不提供 `/memory` API；开启后才让无告警的连续会话研判使用有界会话记忆快照，告警研判仍走原有事件窗口。启用前先保持 `shadow: true` 验证。
 - `session_memory` 参数：`recent_window_events`（1–200）、`relevance_limit`（1–100，P0 预留）、`max_input_tokens`（1000–32000）。未知字段拒绝，禁止环境变量覆盖。
-- 记忆表为 `runtime_session_memory`、`runtime_session_memory_keys`、`runtime_session_memory_events`；P0 不建版本/任务表，不调用模型摘要。`GET /api/v1/runtime/sessions/{sessionID}/memory`（`runtime:judgment_read`）返回 coverage、keys、确定性 digest 和最近投影。
-- 当前事件之后的事件不进入 history；`user_goal`/`constraint` 固定保留；高风险非 shadow 研判写入 `high_risk` key，但只存分数/结论/证据 ID。Mods 等不暴露 prompt 原文的事件会标记 `prompt_text_unavailable`，不得伪造目标。
+- 记忆表为 `runtime_session_memory`、`runtime_session_memory_keys`、`runtime_session_memory_events`；P0 不建版本/任务表，不调用模型摘要。`GET /api/v1/runtime/sessions/{sessionID}/memory`（`runtime:judgment_read`）返回 coverage、keys、确定性 digest 和最近投影；关闭时返回 503。
+- `data_policy=metadata_only` 时记忆只保存结构/计数，不保存 prompt、命令、路径或 URL 内容；`redacted_excerpt` 才保存脱敏摘录。记忆表已接入保留清理，不能比源事件保留更久。
 - P0 的 recent 是查询时最近 20 条投影再过滤；当前事件早于该窗口时 history 可能为空，coverage 必须显式标记，不能当作无历史/无风险。P1 才能实现 before-current 窗口、模型摘要、版本/任务表和 FTS。

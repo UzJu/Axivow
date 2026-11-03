@@ -133,6 +133,9 @@ func (r *Runner) ProcessOne(ctx context.Context) (bool, error) {
 		// the O(N²) path the memory snapshot exists to avoid).
 		evaluated, err := r.evaluateSessionMemory(ctx, alert, job)
 		if err != nil {
+			if errors.Is(err, ErrMemoryContextBudgetExceeded) {
+				return r.saveSkipped(ctx, job, judgment, "budget_exceeded", err)
+			}
 			return r.saveFailure(ctx, job, judgment, "context_unavailable", err)
 		}
 		judgment = evaluated
@@ -356,6 +359,24 @@ func (r *Runner) saveFailure(ctx context.Context, job Job, judgment Judgment, co
 	judgment = failJudgment(judgment, code)
 	if r.Logger != nil && cause != nil {
 		r.Logger.Warn("研判任务失败", "job", job.ID, "code", code, "error", cause)
+	}
+	if err := r.Store.SaveJudgment(ctx, job, judgment); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// saveSkipped records a budget-limited judgment as skipped rather than failed.
+// The job is still completed, but callers can distinguish a context budget
+// decision from a storage/model failure.
+func (r *Runner) saveSkipped(ctx context.Context, job Job, judgment Judgment, code string, cause error) (bool, error) {
+	judgment.Status = StatusSkipped
+	judgment.Verdict = VerdictUndetermined
+	judgment.ErrorCode = code
+	judgment.Rationale = "研判上下文超出预算，已跳过"
+	judgment.UpdatedAt = r.now()
+	if r.Logger != nil {
+		r.Logger.Warn("研判任务跳过", "job", job.ID, "code", code, "error", cause)
 	}
 	if err := r.Store.SaveJudgment(ctx, job, judgment); err != nil {
 		return true, err

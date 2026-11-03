@@ -46,7 +46,22 @@ func (c Config) DSN() string {
 // Store implements identity.Store and inventory.Store over pgx.
 type Store struct {
 	pool *pgxpool.Pool
+	// Session memory settings are applied once at process startup before
+	// serving requests. They gate collection as well as judgment use so a
+	// disabled deployment neither writes nor exposes memory content.
+	sessionMemoryEnabled    bool
+	sessionMemoryDataPolicy string
 }
+
+// ConfigureSessionMemory applies the deployment-level memory switch and data
+// policy. It must run before event ingestion starts.
+func (s *Store) ConfigureSessionMemory(enabled bool, dataPolicy string) {
+	s.sessionMemoryEnabled = enabled
+	s.sessionMemoryDataPolicy = dataPolicy
+}
+
+// SessionMemoryEnabled reports whether collection is enabled for this store.
+func (s *Store) SessionMemoryEnabled() bool { return s.sessionMemoryEnabled }
 
 // New opens a connection pool and verifies connectivity.
 func New(ctx context.Context, cfg Config) (*Store, error) {
@@ -66,13 +81,28 @@ func (s *Store) Close() {
 	s.pool.Close()
 }
 
-// Migrate applies the SQL migrations in dir using goose.
+// Migrate applies the SQL migrations in dir using goose. API and Worker run
+// this at startup, so a PostgreSQL advisory lock serializes concurrent DDL and
+// avoids duplicate-type races on a fresh deployment.
 func Migrate(cfg Config, dir string) error {
 	db, err := sql.Open("pgx", cfg.DSN())
 	if err != nil {
 		return fmt.Errorf("打开迁移连接: %w", err)
 	}
 	defer db.Close()
+	ctx := context.Background()
+	lockConn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("获取迁移锁连接: %w", err)
+	}
+	defer lockConn.Close()
+	const lockSQL = "SELECT pg_advisory_lock(hashtext('axivow_schema_migrations')::bigint)"
+	if _, err := lockConn.ExecContext(ctx, lockSQL); err != nil {
+		return fmt.Errorf("获取迁移锁: %w", err)
+	}
+	defer func() {
+		_, _ = lockConn.ExecContext(ctx, "SELECT pg_advisory_unlock(hashtext('axivow_schema_migrations')::bigint)")
+	}()
 	goose.SetDialect("postgres")
 	if err := goose.Up(db, dir); err != nil {
 		return fmt.Errorf("应用迁移: %w", err)

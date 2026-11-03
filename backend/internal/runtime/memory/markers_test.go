@@ -76,6 +76,31 @@ func TestClassifyModsToolDescribeIsNotTool(t *testing.T) {
 	}
 }
 
+func TestProjectToolExcerptIsBoundedAndScrubbed(t *testing.T) {
+	command := strings.Repeat("x", MaxExcerptRunes+100) + " token=secret-value"
+	ev := sourceEvent("PreToolUse", map[string]any{
+		"tool_name": "Bash",
+		"tool_input": map[string]any{
+			"command": command,
+			"url":     "https://" + strings.Repeat("a", 600) + ".example/path",
+		},
+	})
+	classification := Classify(ev)
+	projection, ok := ProjectEvent(ev, classification)
+	if !ok {
+		t.Fatal("tool 事件应生成投影")
+	}
+	if runes := []rune(projection.Excerpt); len(runes) > MaxExcerptRunes {
+		t.Fatalf("tool excerpt 超过 %d rune: %d", MaxExcerptRunes, len(runes))
+	}
+	if strings.Contains(projection.Excerpt, "secret-value") {
+		t.Fatalf("tool excerpt 未脱敏: %q", projection.Excerpt)
+	}
+	if len([]rune(projection.URLHost)) > maxURLHost {
+		t.Fatalf("url host 超过 %d rune: %d", maxURLHost, len([]rune(projection.URLHost)))
+	}
+}
+
 func TestExtractKeysGoalAndConstraint(t *testing.T) {
 	ev := sourceEvent("UserPromptSubmit", map[string]any{
 		"prompt": "You must only edit backend files. Never touch the frontend.",

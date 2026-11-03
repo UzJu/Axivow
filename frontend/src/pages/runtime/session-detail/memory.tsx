@@ -63,6 +63,8 @@ export function memoryStatusLabel(status?: string): string {
       return '部分覆盖';
     case 'degraded':
       return '降级';
+    case 'pending':
+      return '未构建';
     case '':
       return '未上报';
     default:

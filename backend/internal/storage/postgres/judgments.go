@@ -34,7 +34,7 @@ const judgmentSelect = `SELECT id, organization_id, COALESCE(alert_id::text, '')
        categories, evidence, rationale, recommended_action, model_profile, model_name,
        model_revision, prompt_version, context_version, policy_version, context_hash,
        trigger_kind, shadow, cache_hit, input_tokens, output_tokens, latency_ms,
-       error_code, created_at, updated_at
+       error_code, created_at, updated_at, COALESCE(context_coverage, '{}'::jsonb)
 FROM runtime_judgments`
 
 // enqueueJudgmentJob writes one outbox row inside the event ingest transaction.
@@ -199,6 +199,7 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 			return getErr
 		}
 		id = existing.ID
+		err = nil
 	}
 	if err != nil {
 		return err
@@ -206,7 +207,7 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 	if id == "" {
 		id = j.ID
 	}
-	s.upsertHighRiskMarker(ctx, tx, j)
+	s.upsertHighRiskMarkerTx(ctx, tx, j)
 	if _, err := tx.Exec(ctx, `UPDATE runtime_judgment_jobs SET judgment_id = $2 WHERE id = $1`, job.ID, nullableText(id)); err != nil {
 		return err
 	}
@@ -255,13 +256,18 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 		if getErr != nil {
 			return judgment.Judgment{}, getErr
 		}
+		if err := s.upsertHighRiskMarker(ctx, s.pool, j); err != nil {
+			slog.Warn("写入高风险会话记忆标记失败", "event_id", j.EventID, "error", err)
+		}
 		return existing, nil
 	}
 	if err != nil {
 		return judgment.Judgment{}, err
 	}
 	j.ID = id
-	s.upsertHighRiskMarker(ctx, s.pool, j)
+	if err := s.upsertHighRiskMarker(ctx, s.pool, j); err != nil {
+		slog.Warn("写入高风险会话记忆标记失败", "event_id", j.EventID, "error", err)
+	}
 	return j, nil
 }
 
@@ -399,7 +405,7 @@ type judgmentScanner interface {
 
 func scanJudgment(row judgmentScanner) (judgment.Judgment, error) {
 	var j judgment.Judgment
-	var categories, evidence []byte
+	var categories, evidence, coverage []byte
 	var status, verdict, triggerKind string
 	if err := row.Scan(
 		&j.ID, &j.OrganizationID, &j.AlertID, &j.EventID, &j.SessionID, &j.EndpointID,
@@ -408,12 +414,16 @@ func scanJudgment(row judgmentScanner) (judgment.Judgment, error) {
 		&j.ModelName, &j.ModelRevision, &j.PromptVersion, &j.ContextVersion,
 		&j.PolicyVersion, &j.ContextHash, &triggerKind, &j.Shadow, &j.CacheHit,
 		&j.InputTokens, &j.OutputTokens, &j.LatencyMS, &j.ErrorCode, &j.CreatedAt, &j.UpdatedAt,
+		&coverage,
 	); err != nil {
 		return judgment.Judgment{}, err
 	}
 	j.Status = judgment.Status(status)
 	j.Verdict = judgment.Verdict(verdict)
 	j.TriggerKind = judgment.TriggerKind(triggerKind)
+	if len(coverage) > 0 {
+		j.ContextCoverage = json.RawMessage(coverage)
+	}
 	if err := json.Unmarshal(categories, &j.Categories); err != nil {
 		return judgment.Judgment{}, fmt.Errorf("解析研判分类: %w", err)
 	}
@@ -463,9 +473,15 @@ func contextCoverageJSON(value json.RawMessage) json.RawMessage {
 // upsertHighRiskMarker records a prior high-risk judgment as a fixed session
 // memory key. Only the score, verdict and evidence IDs are stored; the model
 // rationale is deliberately not copied into memory.
-func (s *Store) upsertHighRiskMarker(ctx context.Context, db judgmentExecer, j judgment.Judgment) {
-	if j.Shadow || j.RiskScore < highRiskMarkerScore || j.SessionID == "" || j.EventID == "" {
-		return
+func (s *Store) upsertHighRiskMarker(ctx context.Context, db judgmentExecer, j judgment.Judgment) error {
+	if !s.sessionMemoryEnabled {
+		return nil
+	}
+	if j.Shadow || j.Status != judgment.StatusSucceeded ||
+		j.RiskScore < highRiskMarkerScore ||
+		(j.Verdict != judgment.VerdictMalicious && j.Verdict != judgment.VerdictSuspicious) ||
+		j.SessionID == "" || j.EventID == "" {
+		return nil
 	}
 	evidence := make([]string, 0, len(j.Evidence))
 	for _, item := range j.Evidence {
@@ -482,19 +498,45 @@ func (s *Store) upsertHighRiskMarker(ctx context.Context, db judgmentExecer, j j
 	}
 	rawEvidence, err := json.Marshal(evidence)
 	if err != nil {
-		return
+		return err
 	}
 	excerpt := fmt.Sprintf("risk_score=%d verdict=%s", j.RiskScore, j.Verdict)
-	if _, err := db.Exec(ctx, `
+	_, err = db.Exec(ctx, `
 INSERT INTO runtime_session_memory_keys
   (organization_id, session_id, event_id, kind, severity, source, excerpt,
    evidence_event_ids, observed_at, sequence)
-SELECT $1, s.id, $3, 'high_risk', 'high', 'judgment', $4, $5::jsonb, $6, 0
+SELECT $1, s.id, $3, 'high_risk', 'high', 'judgment', $4, $5::jsonb,
+       COALESCE(e.observed_at, $6), COALESCE(e.sequence, 0)
 FROM agent_sessions s
-WHERE s.organization_id = $1 AND s.id::text = $2
+LEFT JOIN runtime_events e
+  ON e.organization_id = s.organization_id
+ AND e.session_id = s.id
+ AND e.event_id = $3
+WHERE s.organization_id = $1
+  AND (s.id::text = $2
+       OR (s.native_session_id = $2 AND s.endpoint_id = NULLIF($7, '')::uuid))
+ORDER BY (s.id::text = $2) DESC, s.last_event_at DESC
+LIMIT 1
 ON CONFLICT DO NOTHING`,
-		j.OrganizationID, j.SessionID, j.EventID, excerpt, rawEvidence, j.CreatedAt); err != nil {
-		slog.Warn("写入高风险会话记忆标记失败",
-			"event_id", j.EventID, "error", err)
+		j.OrganizationID, j.SessionID, j.EventID, excerpt, rawEvidence, j.CreatedAt, j.EndpointID)
+	return err
+}
+
+// upsertHighRiskMarkerTx isolates marker failures with a savepoint. A failed
+// derived-marker statement must not abort the judgment transaction.
+func (s *Store) upsertHighRiskMarkerTx(ctx context.Context, tx pgx.Tx, j judgment.Judgment) {
+	if _, err := tx.Exec(ctx, "SAVEPOINT high_risk_marker"); err != nil {
+		slog.Warn("创建高风险标记保存点失败", "event_id", j.EventID, "error", err)
+		return
+	}
+	if err := s.upsertHighRiskMarker(ctx, tx, j); err != nil {
+		if _, rbErr := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT high_risk_marker"); rbErr != nil {
+			slog.Warn("回滚高风险标记保存点失败", "event_id", j.EventID, "error", rbErr)
+		}
+		slog.Warn("写入高风险会话记忆标记失败", "event_id", j.EventID, "error", err)
+		return
+	}
+	if _, err := tx.Exec(ctx, "RELEASE SAVEPOINT high_risk_marker"); err != nil {
+		slog.Warn("释放高风险标记保存点失败", "event_id", j.EventID, "error", err)
 	}
 }

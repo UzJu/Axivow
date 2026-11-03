@@ -44,6 +44,7 @@ func newTestServer(t *testing.T) (http.Handler, *postgres.Store, postgres.Config
 	if err != nil {
 		t.Fatalf("连接测试库: %v", err)
 	}
+	store.ConfigureSessionMemory(true, "redacted_excerpt")
 	t.Cleanup(store.Close)
 
 	// Bootstrap the default admin so login works.

@@ -18,6 +18,9 @@ import (
 // recordSessionMemory 在事件摄入事务内写入确定性会话记忆。任何提取或写入
 // 失败都回滚到保存点并记录日志，不影响同一批事件摄入与 ACK。
 func (s *Store) recordSessionMemory(ctx context.Context, tx pgx.Tx, orgID, sessionID string, e runtime.Event) {
+	if !s.sessionMemoryEnabled {
+		return
+	}
 	if strings.TrimSpace(sessionID) == "" {
 		// Unlinked events cannot own a session-scoped memory row. They still
 		// remain in runtime_events; skipping here avoids a savepoint error per
@@ -34,6 +37,7 @@ func (s *Store) recordSessionMemory(ctx context.Context, tx pgx.Tx, orgID, sessi
 			slog.Warn("回滚会话记忆保存点失败",
 				"event_id", e.EventID, "session_id", sessionID, "error", rbErr)
 		}
+		s.markSessionMemoryFailure(ctx, tx, orgID, sessionID)
 		slog.Warn("会话记忆提取失败，已跳过且未阻断事件摄入",
 			"event_id", e.EventID, "session_id", sessionID, "error", err)
 		return
@@ -41,6 +45,39 @@ func (s *Store) recordSessionMemory(ctx context.Context, tx pgx.Tx, orgID, sessi
 	if _, err := tx.Exec(ctx, "RELEASE SAVEPOINT session_memory"); err != nil {
 		slog.Warn("释放会话记忆保存点失败",
 			"event_id", e.EventID, "session_id", sessionID, "error", err)
+	}
+}
+
+// markSessionMemoryFailure records a degraded state after an extraction error.
+// It runs in a nested savepoint so a secondary failure cannot abort the event
+// ingestion transaction.
+func (s *Store) markSessionMemoryFailure(ctx context.Context, tx pgx.Tx, orgID, sessionID string) {
+	if _, err := tx.Exec(ctx, "SAVEPOINT session_memory_failure"); err != nil {
+		slog.Warn("创建会话记忆失败标记保存点失败", "session_id", sessionID, "error", err)
+		return
+	}
+	if _, err := tx.Exec(ctx, `
+INSERT INTO runtime_session_memory
+  (organization_id, session_id, status, total_event_count, covered_event_count,
+   summary_source, degraded_reasons, last_error_code, updated_at)
+VALUES ($1, $2, 'degraded', 0, 0, 'none', '["memory_write_failed"]'::jsonb, 'memory_write_failed', now())
+ON CONFLICT (organization_id, session_id) DO UPDATE SET
+  status = 'degraded',
+  degraded_reasons = CASE
+    WHEN runtime_session_memory.degraded_reasons @> '["memory_write_failed"]'::jsonb
+      THEN runtime_session_memory.degraded_reasons
+    ELSE runtime_session_memory.degraded_reasons || '["memory_write_failed"]'::jsonb
+  END,
+  last_error_code = 'memory_write_failed',
+  updated_at = now()`, orgID, sessionID); err != nil {
+		if _, rbErr := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT session_memory_failure"); rbErr != nil {
+			slog.Warn("回滚会话记忆失败标记保存点失败", "session_id", sessionID, "error", rbErr)
+		}
+		slog.Warn("记录会话记忆失败状态失败", "session_id", sessionID, "error", err)
+		return
+	}
+	if _, err := tx.Exec(ctx, "RELEASE SAVEPOINT session_memory_failure"); err != nil {
+		slog.Warn("释放会话记忆失败标记保存点失败", "session_id", sessionID, "error", err)
 	}
 }
 
@@ -54,6 +91,33 @@ func (s *Store) writeSessionMemory(ctx context.Context, tx pgx.Tx, orgID, sessio
 		FieldCoverage:   e.FieldCoverage,
 	}
 	classification := memory.Classify(source)
+	contentAllowed := strings.EqualFold(s.sessionMemoryDataPolicy, "redacted_excerpt")
+
+	// If this is the first memory row for a session that already has events
+	// (feature enabled mid-session or migration upgrade), start the counter at
+	// the real event count and declare the missing historical extraction.
+	initialTotal := int64(1)
+	startedMidSession := false
+	var stateExists bool
+	if err := tx.QueryRow(ctx, `
+SELECT EXISTS(
+  SELECT 1 FROM runtime_session_memory
+  WHERE organization_id = $1 AND session_id = $2
+)`, orgID, sessionID).Scan(&stateExists); err != nil {
+		return err
+	}
+	if !stateExists {
+		var eventTotal int64
+		if err := tx.QueryRow(ctx, `
+SELECT count(*) FROM runtime_events
+WHERE organization_id = $1 AND session_id = $2`, orgID, sessionID).Scan(&eventTotal); err != nil {
+			return err
+		}
+		if eventTotal > 1 {
+			initialTotal = eventTotal
+			startedMidSession = true
+		}
+	}
 
 	var state memory.ExtractionState
 	if classification.IsPrompt {
@@ -72,6 +136,11 @@ SELECT
 	}
 
 	for _, key := range memory.ExtractKeys(source, classification, state) {
+		if !contentAllowed {
+			// metadata_only (or an unset policy) keeps the structural marker but
+			// never persists prompt/tool text.
+			key.Excerpt = ""
+		}
 		evidence, err := json.Marshal(key.EvidenceEventIDs)
 		if err != nil {
 			return err
@@ -88,6 +157,12 @@ ON CONFLICT (organization_id, session_id, event_id, kind) DO NOTHING`,
 	}
 
 	projection, projected := memory.ProjectEvent(source, classification)
+	if !contentAllowed {
+		projection.Excerpt = ""
+		projection.PathDir = ""
+		projection.URLHost = ""
+		projection.CommandDigest = ""
+	}
 	if projected {
 		var coverage any
 		if len(projection.Coverage) > 0 {
@@ -109,6 +184,16 @@ ON CONFLICT (organization_id, session_id, event_id) DO NOTHING`,
 	degraded := []string{}
 	status := memory.StatusReady
 	errorCode := ""
+	if !contentAllowed {
+		degraded = append(degraded, "content_redacted_by_policy")
+	}
+	if startedMidSession {
+		degraded = append(degraded, "memory_started_mid_session")
+		status = memory.StatusDegraded
+		if errorCode == "" {
+			errorCode = "memory_started_mid_session"
+		}
+	}
 	if classification.ParseError && classification.EventKind != "" {
 		degraded = append(degraded, "normalized_fields_unparsable")
 		status = memory.StatusDegraded
@@ -136,7 +221,7 @@ ON CONFLICT (organization_id, session_id, event_id) DO NOTHING`,
 INSERT INTO runtime_session_memory
   (organization_id, session_id, status, total_event_count, covered_event_count,
    summary_source, degraded_reasons, last_error_code, updated_at)
-VALUES ($1, $2, $3, 1, $4, 'none', $5::jsonb, $6, now())
+VALUES ($1, $2, $3, $7, $4, 'none', $5::jsonb, $6, now())
 ON CONFLICT (organization_id, session_id) DO UPDATE SET
   status = CASE
     WHEN runtime_session_memory.status = 'degraded' OR EXCLUDED.status = 'degraded' THEN 'degraded'
@@ -156,13 +241,16 @@ ON CONFLICT (organization_id, session_id) DO UPDATE SET
   END,
   updated_at = now(),
   retention_until = GREATEST(runtime_session_memory.retention_until, now() + interval '90 days')`,
-		orgID, sessionID, string(status), covered, string(reasons), errorCode)
+		orgID, sessionID, string(status), covered, string(reasons), errorCode, initialTotal)
 	return err
 }
 
 // SessionMemorySnapshot 返回有界的会话记忆快照。会话不存在或跨组织时返回
 // runtime.ErrNotFound；没有记忆行时返回 pending 空快照。
 func (s *Store) SessionMemorySnapshot(ctx context.Context, orgID, sessionID string) (memory.Snapshot, error) {
+	if !s.sessionMemoryEnabled {
+		return memory.Snapshot{}, memory.ErrDisabled
+	}
 	var exists int
 	err := s.pool.QueryRow(ctx, `
 SELECT 1 FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, sessionID).Scan(&exists)
@@ -189,7 +277,7 @@ SELECT 1 FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, ses
 	if err != nil {
 		return memory.Snapshot{}, err
 	}
-	return memory.BuildSnapshot(memory.SnapshotInput{
+	snapshot := memory.BuildSnapshot(memory.SnapshotInput{
 		SessionID:       sessionID,
 		HasState:        hasState,
 		State:           state,
@@ -199,7 +287,42 @@ SELECT 1 FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, ses
 		KeysTruncated:   keysTruncated,
 		RecentTruncated: recentTruncated,
 		Now:             time.Now().UTC(),
-	}), nil
+	})
+	if hasState {
+		if purged, err := s.sessionMemorySourcePurged(ctx, orgID, sessionID); err == nil && purged {
+			snapshot.Coverage.EventsPurged = true
+		}
+	}
+	return snapshot, nil
+}
+
+// sessionMemorySourcePurged reports whether any key/projection references an
+// event that is no longer present in runtime_events. This is stronger than
+// comparing the memory row's retention deadline: a long-running session can
+// outlive individual source events.
+func (s *Store) sessionMemorySourcePurged(ctx context.Context, orgID, sessionID string) (bool, error) {
+	var purged bool
+	err := s.pool.QueryRow(ctx, `
+SELECT EXISTS(
+  SELECT 1 FROM runtime_session_memory_keys k
+  WHERE k.organization_id = $1 AND k.session_id = $2
+    AND NOT EXISTS (
+      SELECT 1 FROM runtime_events e
+      WHERE e.organization_id = k.organization_id
+        AND e.session_id = k.session_id
+        AND e.event_id = k.event_id
+    )
+  UNION ALL
+  SELECT 1 FROM runtime_session_memory_events m
+  WHERE m.organization_id = $1 AND m.session_id = $2
+    AND NOT EXISTS (
+      SELECT 1 FROM runtime_events e
+      WHERE e.organization_id = m.organization_id
+        AND e.session_id = m.session_id
+        AND e.event_id = m.event_id
+    )
+)`, orgID, sessionID).Scan(&purged)
+	return purged, err
 }
 
 func (s *Store) sessionMemoryState(ctx context.Context, orgID, sessionID string) (memory.State, bool, error) {

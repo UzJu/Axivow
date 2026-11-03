@@ -299,6 +299,7 @@ runtime_judgment:
 - 前端不得把“未覆盖、摘要缺失、事件已清理”展示为“无风险”；`keys` 为空只表示未命中固定标记，不代表会话安全。
 - P0 响应字段以 `api/openapi/axivow.yaml` 的 `SessionMemory` 为准；新增字段先更新契约再实现。
 - `coverage` 中 `summary_source` 的枚举固定为 `none|digest|model`，P0 只产生 `none`；`keys.kind` 固定为 `user_goal|constraint|deny|sensitive|high_risk|tool_error`。
+- `session_memory.enabled=false` 时既不采集记忆也不提供 `/memory` 数据（API 返回 503）；`data_policy=metadata_only` 时只保存结构/计数，不保存 prompt、命令、路径或 URL 内容。记忆表已接入 retention 清理。
 - P0 仅对无告警的连续会话研判走记忆快照；告警研判仍使用原有事件窗口。`session_memory.enabled` 默认 false，启用前先 shadow 验证。
 - 记忆快照的 `recent` 是查询时的最近 20 条投影，再过滤掉当前事件及之后的事件；当前事件若早于该窗口，history 可能为空，coverage 会标记 `memory_recent_filtered`，不会伪造历史。
 - Claude Code Mods 的 `ModsPromptSubmit` 只上报 `prompt_chars`、不带 prompt 原文：P0 仍会计数并投影，但会标记 `prompt_text_unavailable`，不会生成假的 `user_goal`。

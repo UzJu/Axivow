@@ -194,3 +194,18 @@ func TestGetSessionMemoryNotFoundAndCrossOrganization(t *testing.T) {
 		t.Fatalf("跨组织会话 status=%d body=%s，期望 404", rec.Code, rec.Body.String())
 	}
 }
+
+func TestGetSessionMemoryDisabledReturns503(t *testing.T) {
+	_, store, _ := newTestServer(t)
+	orgID := "00000000-0000-4000-8000-000000000001"
+	session := seedSessionMemory(t, store, orgID, "sess-http-memory-disabled")
+	store.ConfigureSessionMemory(false, "metadata_only")
+	srv := &server{runtime: store}
+	rec := sessionMemoryRequest(t, srv, orgID, session.ID)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("关闭记忆应返回 503，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "memory_unavailable") {
+		t.Fatalf("错误码应为 memory_unavailable: %s", rec.Body.String())
+	}
+}

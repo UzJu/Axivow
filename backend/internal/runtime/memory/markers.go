@@ -61,7 +61,22 @@ const (
 
 	maxPathRunes = 256
 	maxToolName  = 128
+	maxURLHost   = 256
 )
+
+// excerptScrubRules removes obvious credential shapes before an excerpt is
+// persisted or shown. It mirrors the judgment context scrubber so memory is
+// not a less-protected copy of prompt/tool text.
+var excerptScrubRules = []struct {
+	re   *regexp.Regexp
+	repl string
+}{
+	{regexp.MustCompile(`(?i)(password|passwd|token|secret|api[_-]?key|authorization)\s*[:=]\s*[^\s,;"']+`), `$1=[redacted]`},
+	{regexp.MustCompile(`AKIA[0-9A-Z]{16}`), `[redacted-aws-key]`},
+	{regexp.MustCompile(`sk-[A-Za-z0-9_-]{16,}`), `[redacted-api-key]`},
+	{regexp.MustCompile(`ghp_[A-Za-z0-9]{20,}`), `[redacted-github-token]`},
+	{regexp.MustCompile(`://[^/\s:@]+:[^/\s@]+@`), `://[redacted]@`},
+}
 
 // promptEventNames 覆盖首批产品与常见别名；全部按小写比较。
 var promptEventNames = map[string]struct{}{
@@ -75,22 +90,32 @@ var promptEventNames = map[string]struct{}{
 	"pre_llm_call":       {},
 	"user/message":       {},
 	"prompt.submit":      {},
+	"message_received":   {},
 }
 
 var toolEventNames = map[string]struct{}{
-	"pretooluse":          {},
-	"posttooluse":         {},
-	"posttoolusefailure":  {},
-	"tool.execute.before": {},
-	"tool.execute.after":  {},
-	"tool/call":           {},
-	"tool.call":           {},
-	"tool/result":         {},
-	"before_tool_call":    {},
-	"pre_tool_call":       {},
-	"post_tool_call":      {},
-	"tools/pre-execute":   {},
-	"tools/post-execute":  {},
+	"pretooluse":             {},
+	"posttooluse":            {},
+	"posttoolusefailure":     {},
+	"permissionrequest":      {},
+	"tool.execute.before":    {},
+	"tool.execute.after":     {},
+	"tool/call":              {},
+	"tool.call":              {},
+	"tool/result":            {},
+	"before_tool_call":       {},
+	"pre_tool_call":          {},
+	"post_tool_call":         {},
+	"tools/pre-execute":      {},
+	"tools/post-execute":     {},
+	"beforeshellexecution":   {},
+	"beforemcpexecution":     {},
+	"beforereadfile":         {},
+	"beforetabfileread":      {},
+	"aftershellexecution":    {},
+	"aftermcpexecution":      {},
+	"afterfileedit":          {},
+	"aftertabfileedit":       {},
 }
 
 // constraintPattern 是确定性约束词；不调用模型。
@@ -149,7 +174,7 @@ func Classify(ev SourceEvent) Classification {
 	if input, ok := fields["tool_input"].(map[string]any); ok {
 		path := firstString(input, "file_path", "path", "notebook_path", "target_file", "file")
 		c.PathDir = pathDir(path)
-		c.URLHost = hostOf(firstString(input, "url"))
+		c.URLHost = boundedString(hostOf(firstString(input, "url")), maxURLHost)
 		c.Command = stringValue(input["command"])
 	}
 	if c.IsTool && toolFailed(name, fields) {
@@ -190,7 +215,7 @@ func ProjectEvent(ev SourceEvent, c Classification) (Projection, bool) {
 	case EventKindPrompt:
 		p.Excerpt = BoundExcerpt(c.Prompt)
 	case EventKindTool:
-		p.Excerpt = toolExcerpt(c)
+		p.Excerpt = BoundExcerpt(toolExcerpt(c))
 	case EventKindDecision:
 		p.Excerpt = BoundExcerpt(firstNonEmpty(c.Reason, c.Action))
 	}
@@ -255,9 +280,13 @@ func ExtractKeys(ev SourceEvent, c Classification, st ExtractionState) []Key {
 	return out
 }
 
-// BoundExcerpt 收敛空白并按 rune 截断，避免把超长正文写入记忆。
+// BoundExcerpt 收敛空白、掩码明显凭据并按 rune 截断，避免把超长或密钥原文
+// 写入记忆。
 func BoundExcerpt(value string) string {
 	value = strings.Join(strings.Fields(value), " ")
+	for _, rule := range excerptScrubRules {
+		value = rule.re.ReplaceAllString(value, rule.repl)
+	}
 	runes := []rune(value)
 	if len(runes) > MaxExcerptRunes {
 		return string(runes[:MaxExcerptRunes])

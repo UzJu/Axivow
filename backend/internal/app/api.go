@@ -66,6 +66,10 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		return err
 	}
 	defer store.Close()
+	store.ConfigureSessionMemory(
+		cfg.RuntimeJudgment.SessionMemory.Enabled,
+		cfg.RuntimeJudgment.DataPolicy,
+	)
 
 	if err := ensureBootstrapped(ctx, store, logger); err != nil {
 		return fmt.Errorf("初始化组织与管理员失败: %w", err)
@@ -330,6 +334,10 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		return err
 	}
 	defer store.Close()
+	store.ConfigureSessionMemory(
+		cfg.RuntimeJudgment.SessionMemory.Enabled,
+		cfg.RuntimeJudgment.DataPolicy,
+	)
 	models, err := modelprovider.NewManager(cfg.ModelsPath, cfg.Models)
 	if err != nil {
 		return err
