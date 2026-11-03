@@ -23,7 +23,10 @@
 - **T23 已实现**：按 Key RPM/TPM 令牌桶（`limits.defaultKeyRpm/defaultKeyTpm`），请求前预留、响应后按实际 usage 结算；`quota.ExtractUsage` 覆盖 OpenAI 与 Anthropic。
 - **部署演练（2026-11-03）**：Linux 静态二进制在容器内挂载只读配置与 Secret 运行（Docker Hub 不可达，基座临时用本地 `python:3.12-slim`，未产出 distroless 镜像），验证 `/livez`、`/readyz`、Bundle 拉取与验签、Provider 凭证注入且剥离客户端密钥、请求与流式响应脱敏、trace/事件批量 ingest、`--healthcheck`、429 配额。600 rps × 10s：5,986 请求、0 错误、p50 0.43ms、p99 0.97ms（本机 mock 上游）。
 - **SDK 回放（2026-11-03）**：OpenAI Python SDK `3.42.1` 与 Anthropic SDK `2.4.0` 流式请求网关，SDK 重组文本为 `[[PII_PHONE_CN]]`，`finish_reason=stop`、`message_stop` 正常；上游分别收到注入的 `Authorization`/`x-api-key`，客户端密钥被剥离，请求正文已脱敏。脚本见 `test/load/gateway/sdk_replay.py`。
-- **未完成**：Docker 镜像构建因 Docker Hub 网络不可达未完成（Dockerfile 与 compose 已修复，容器演练用本地 Linux 静态二进制）；`api/openapi/axivow.yaml` 尚未补 Gateway 端点（共享契约由契约负责人单写）；真实供应商链路与 50M 请求/日的容量/保留期未实测。
+- **真实上游验证（2026-11-04）**：网关以虚拟 Key 代理 DeepSeek Anthropic 兼容端点（`https://api.deepseek.com/anthropic`，`deepseek-v4-flash`），Anthropic Python SDK 流式与非流式调用均成功；请求侧脱敏使上游只收到占位符，响应侧脱敏把模型自行生成的手机号替换为 `[[PII_PHONE_CN]]`（新增非流式 JSON 检查路径）；上游凭证由网关注入、客户端密钥被剥离。测试密钥只存在于进程环境与加密存储，未写入仓库或日志。
+- **镜像验证（2026-11-04）**：修复 Dockerfile（Backend/Worker CGO、Gateway 静态，运行时 `base-debian12:nonroot`，模块代理可用 build-arg 覆盖），成功构建 `axivow/backend:1.0.0`（151MB）；distroless 容器内 `/livez`、`/readyz`、`--healthcheck`、Bundle 拉取与流式脱敏均通过。
+- **OpenAPI**：新增独立 `api/openapi/gateway.yaml` 覆盖控制台与服务端点；`api/openapi/axivow.yaml` 的合并由契约负责人单写。
+- **未完成**：真实供应商下的 50M 请求/日容量与保留期实测；主 OpenAPI 文件合并。
 - **验证口径**：600 rps、5,986 请求、0 错误、p99 0.97ms 是本机 mock 上游的单实例结果，不代表真实供应商网络下的生产容量。
 
 ---
