@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
+	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 )
 
 // Handler exposes the control-plane domain over HTTP. Authentication/RBAC is
@@ -98,6 +99,12 @@ func (s *Store) Handler(priv ed25519.PrivateKey) http.Handler {
 		}
 		items := s.QueryAudit(r.URL.Query().Get("decision"), time.Time{}, time.Time{}, limit)
 		writeJSON(w, 200, map[string]any{"items": items})
+	})
+	mux.HandleFunc("/api/v1/gateway/routes", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.RLock()
+		routes := append([]routing.Route(nil), s.routes...)
+		s.mu.RUnlock()
+		writeJSON(w, 200, map[string]any{"items": routes})
 	})
 	mux.HandleFunc("/api/v1/gateway/traces", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"items": []any{}})
