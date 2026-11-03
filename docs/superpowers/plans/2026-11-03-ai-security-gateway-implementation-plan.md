@@ -18,7 +18,8 @@
 
 - **已交付**：数据面（`backend/cmd/axivow-gateway` + `backend/internal/gateway/{routing,proxy,stream,inspect,protocol,pipeline,auth,quota,trace,events,metrics,audit,server}`）、控制面（`gateway/admin`，挂在 `/api/v1/gateway/`，`/bundles` 用 Bearer 令牌、ETag、ed25519 签名）、迁移 `00045`–`00048`、trace/事件异步写 PostgreSQL（`trace.storage`）、虚拟 Key、严格 YAML 配置；前端 5 个页面（应用、模型与路由、请求、可观测、用量与健康）。
 - **已验证**：`go build ./backend/...`、`go vet`、`go test ./backend/internal/gateway/...`、前端 `tsc` / `build` / `vitest`（32 文件 318 用例）、OpenAI 与 Anthropic SSE 端到端脱敏测试、压测桩（32 并发 1s：41,645 请求、0 错误、p50 0.67ms、p99 2.30ms）。
-- **未验证**：Docker Compose / macOS 虚拟机部署验收；官方 SDK（openai-python、Anthropic SDK、Vercel AI SDK）真实回放；`api/openapi/axivow.yaml` 尚未补 Gateway 端点（共享契约单写）；50M 请求/日的容量与保留期仍需实测。
+- **本版补充**：trace 记录模型、Token、TTFT 与 inspect/upstream span；审计事件补全应用/模型/状态码；控制台可创建虚拟 Key、查看 trace 详情；新增 `gateway:read`/`gateway:write` 权限并服务端强制。
+- **未完成**：T22C Provider 凭证（`CredentialRef`/KEK 已建模但未注入上游请求）；T23 配额（`quota.Limiter` 未接入请求路径，无按 Key RPM/TPM 与用量结算）；官方 SDK 真实回放；Docker Compose / macOS 虚拟机部署验收；`api/openapi/axivow.yaml` 尚未补 Gateway 端点；50M 请求/日容量未实测。
 
 ---
 
