@@ -97,6 +97,8 @@ func (s *Store) writeSessionMemory(ctx context.Context, tx pgx.Tx, orgID, sessio
 	// (feature enabled mid-session or migration upgrade), start the counter at
 	// the real event count and declare the missing historical extraction.
 	initialTotal := int64(1)
+	initialFirst := e.ObservedAt
+	initialLast := e.ObservedAt
 	startedMidSession := false
 	var stateExists bool
 	if err := tx.QueryRow(ctx, `
@@ -109,8 +111,10 @@ SELECT EXISTS(
 	if !stateExists {
 		var eventTotal int64
 		if err := tx.QueryRow(ctx, `
-SELECT count(*) FROM runtime_events
-WHERE organization_id = $1 AND session_id = $2`, orgID, sessionID).Scan(&eventTotal); err != nil {
+SELECT count(*), COALESCE(MIN(observed_at), $3), COALESCE(MAX(observed_at), $3)
+FROM runtime_events
+WHERE organization_id = $1 AND session_id = $2`, orgID, sessionID, e.ObservedAt).Scan(
+			&eventTotal, &initialFirst, &initialLast); err != nil {
 			return err
 		}
 		if eventTotal > 1 {
@@ -179,6 +183,9 @@ ON CONFLICT (organization_id, session_id, event_id) DO NOTHING`,
 			projection.CommandDigest, projection.Excerpt, coverage); err != nil {
 			return err
 		}
+		if err := s.recordMemoryFacets(ctx, tx, orgID, sessionID, projection); err != nil {
+			return err
+		}
 	}
 
 	degraded := []string{}
@@ -220,8 +227,9 @@ ON CONFLICT (organization_id, session_id, event_id) DO NOTHING`,
 	_, err = tx.Exec(ctx, `
 INSERT INTO runtime_session_memory
   (organization_id, session_id, status, total_event_count, covered_event_count,
-   summary_source, degraded_reasons, last_error_code, updated_at)
-VALUES ($1, $2, $3, $7, $4, 'none', $5::jsonb, $6, now())
+   summary_source, degraded_reasons, last_error_code, updated_at,
+   first_observed_at, last_observed_at)
+VALUES ($1, $2, $3, $7, $4, 'none', $5::jsonb, $6, now(), $8, $9)
 ON CONFLICT (organization_id, session_id) DO UPDATE SET
   status = CASE
     WHEN runtime_session_memory.status = 'degraded' OR EXCLUDED.status = 'degraded' THEN 'degraded'
@@ -240,14 +248,68 @@ ON CONFLICT (organization_id, session_id) DO UPDATE SET
     ELSE runtime_session_memory.last_error_code
   END,
   updated_at = now(),
+  first_observed_at = LEAST(
+    COALESCE(runtime_session_memory.first_observed_at, EXCLUDED.first_observed_at),
+    EXCLUDED.first_observed_at),
+  last_observed_at = GREATEST(
+    COALESCE(runtime_session_memory.last_observed_at, EXCLUDED.last_observed_at),
+    EXCLUDED.last_observed_at),
   retention_until = GREATEST(runtime_session_memory.retention_until, now() + interval '90 days')`,
-		orgID, sessionID, string(status), covered, string(reasons), errorCode, initialTotal)
+		orgID, sessionID, string(status), covered, string(reasons), errorCode, initialTotal,
+		initialFirst, initialLast)
 	return err
+}
+
+// recordMemoryFacets maintains the bounded digest counters incrementally.
+// Reads then use a handful of indexed top-N queries instead of scanning every
+// projection each time a judgment runs.
+func (s *Store) recordMemoryFacets(ctx context.Context, tx pgx.Tx, orgID, sessionID string, p memory.Projection) error {
+	facets := []struct {
+		kind  string
+		value string
+	}{
+		{"event_kind", p.EventKind},
+		{"tool", p.ToolName},
+		{"path", p.PathDir},
+		{"host", p.URLHost},
+	}
+	for _, facet := range facets {
+		if facet.value == "" {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `
+INSERT INTO runtime_session_memory_facets
+  (organization_id, session_id, facet_kind, facet_value, count)
+VALUES ($1, $2, $3, $4, 1)
+ON CONFLICT (organization_id, session_id, facet_kind, facet_value) DO UPDATE SET
+  count = runtime_session_memory_facets.count + 1`,
+			orgID, sessionID, facet.kind, facet.value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SessionMemorySnapshot 返回有界的会话记忆快照。会话不存在或跨组织时返回
 // runtime.ErrNotFound；没有记忆行时返回 pending 空快照。
 func (s *Store) SessionMemorySnapshot(ctx context.Context, orgID, sessionID string) (memory.Snapshot, error) {
+	return s.sessionMemorySnapshot(ctx, orgID, sessionID, memory.MaxRecentProjections)
+}
+
+// SessionMemorySnapshotLimit returns the same snapshot with a caller-selected
+// recent window. It is used by continuous judgment so recent_window_events can
+// exceed the API's default without changing the public endpoint.
+func (s *Store) SessionMemorySnapshotLimit(ctx context.Context, orgID, sessionID string, limit int) (memory.Snapshot, error) {
+	if limit <= 0 {
+		limit = memory.MaxRecentProjections
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	return s.sessionMemorySnapshot(ctx, orgID, sessionID, limit)
+}
+
+func (s *Store) sessionMemorySnapshot(ctx context.Context, orgID, sessionID string, recentLimit int) (memory.Snapshot, error) {
 	if !s.sessionMemoryEnabled {
 		return memory.Snapshot{}, memory.ErrDisabled
 	}
@@ -269,7 +331,7 @@ SELECT 1 FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, ses
 	if err != nil {
 		return memory.Snapshot{}, err
 	}
-	recent, recentTruncated, err := s.sessionMemoryRecent(ctx, orgID, sessionID, memory.MaxRecentProjections)
+	recent, recentTruncated, err := s.sessionMemoryRecent(ctx, orgID, sessionID, recentLimit)
 	if err != nil {
 		return memory.Snapshot{}, err
 	}
@@ -333,11 +395,13 @@ func (s *Store) sessionMemoryState(ctx context.Context, orgID, sessionID string)
 	)
 	err := s.pool.QueryRow(ctx, `
 SELECT status, total_event_count, covered_event_count, summary_source,
-       degraded_reasons, last_error_code, updated_at, retention_until
+       degraded_reasons, last_error_code, updated_at, retention_until,
+       first_observed_at, last_observed_at
 FROM runtime_session_memory
 WHERE organization_id = $1 AND session_id = $2`, orgID, sessionID).Scan(
 		&status, &state.TotalEventCount, &state.CoveredEventCount, &state.SummarySource,
-		&reasons, &state.LastErrorCode, &state.UpdatedAt, &state.RetentionUntil)
+		&reasons, &state.LastErrorCode, &state.UpdatedAt, &state.RetentionUntil,
+		&state.FirstObservedAt, &state.LastObservedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return memory.State{}, false, nil
 	}
@@ -459,42 +523,24 @@ LIMIT $3`, orgID, sessionID, limit+1)
 }
 
 func (s *Store) sessionMemoryDigest(ctx context.Context, orgID, sessionID string, state memory.State) (memory.Digest, error) {
-	byEventKind, err := s.memoryFacets(ctx, `
-SELECT event_kind, count(*) FROM runtime_session_memory_events
-WHERE organization_id = $1 AND session_id = $2 AND event_kind <> ''
-GROUP BY event_kind`, orgID, sessionID)
+	byEventKind, err := s.memoryFacetTop(ctx, orgID, sessionID, "event_kind", 0)
 	if err != nil {
 		return memory.Digest{}, err
 	}
-	byTool, err := s.memoryFacets(ctx, `
-SELECT tool_name, count(*) FROM runtime_session_memory_events
-WHERE organization_id = $1 AND session_id = $2 AND tool_name <> ''
-GROUP BY tool_name`, orgID, sessionID)
+	byTool, err := s.memoryFacetTop(ctx, orgID, sessionID, "tool", 50)
 	if err != nil {
 		return memory.Digest{}, err
 	}
-	paths, err := s.memoryFacets(ctx, `
-SELECT path_dir, count(*) FROM runtime_session_memory_events
-WHERE organization_id = $1 AND session_id = $2 AND path_dir <> ''
-GROUP BY path_dir`, orgID, sessionID)
+	paths, err := s.memoryFacetTop(ctx, orgID, sessionID, "path", 5)
 	if err != nil {
 		return memory.Digest{}, err
 	}
-	hosts, err := s.memoryFacets(ctx, `
-SELECT url_host, count(*) FROM runtime_session_memory_events
-WHERE organization_id = $1 AND session_id = $2 AND url_host <> ''
-GROUP BY url_host`, orgID, sessionID)
+	hosts, err := s.memoryFacetTop(ctx, orgID, sessionID, "host", 5)
 	if err != nil {
 		return memory.Digest{}, err
 	}
 	keyCounts, err := s.memoryKeyCounts(ctx, orgID, sessionID)
 	if err != nil {
-		return memory.Digest{}, err
-	}
-	var first, last *time.Time
-	if err := s.pool.QueryRow(ctx, `
-SELECT MIN(observed_at), MAX(observed_at) FROM runtime_session_memory_events
-WHERE organization_id = $1 AND session_id = $2`, orgID, sessionID).Scan(&first, &last); err != nil {
 		return memory.Digest{}, err
 	}
 	return memory.BuildDigest(memory.DigestInput{
@@ -504,9 +550,24 @@ WHERE organization_id = $1 AND session_id = $2`, orgID, sessionID).Scan(&first, 
 		Paths:           paths,
 		URLHosts:        hosts,
 		KeyCounts:       keyCounts,
-		FirstObservedAt: first,
-		LastObservedAt:  last,
+		FirstObservedAt: state.FirstObservedAt,
+		LastObservedAt:  state.LastObservedAt,
 	}), nil
+}
+
+// memoryFacetTop reads a bounded, indexed facet slice. limit=0 returns all
+// values for small dimensions such as event_kind.
+func (s *Store) memoryFacetTop(ctx context.Context, orgID, sessionID, kind string, limit int) ([]memory.Facet, error) {
+	query := `
+SELECT facet_value, count FROM runtime_session_memory_facets
+WHERE organization_id = $1 AND session_id = $2 AND facet_kind = $3
+ORDER BY count DESC, facet_value ASC`
+	args := []any{orgID, sessionID, kind}
+	if limit > 0 {
+		query += " LIMIT $4"
+		args = append(args, limit)
+	}
+	return s.memoryFacets(ctx, query, args...)
 }
 
 func (s *Store) memoryFacets(ctx context.Context, query string, args ...any) ([]memory.Facet, error) {

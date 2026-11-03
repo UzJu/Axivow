@@ -70,6 +70,10 @@ type sessionMemoryReader interface {
 	SessionMemorySnapshot(ctx context.Context, orgID, sessionID string) (memory.Snapshot, error)
 }
 
+type sessionMemoryLimitReader interface {
+	SessionMemorySnapshotLimit(ctx context.Context, orgID, sessionID string, limit int) (memory.Snapshot, error)
+}
+
 type sessionEventReader interface {
 	SessionEvent(ctx context.Context, orgID, sessionID, eventID string) (runtime.StoredEvent, error)
 }
@@ -303,7 +307,14 @@ func (r *Runner) evaluateSessionMemory(ctx context.Context, alert runtime.Alert,
 	if !ok {
 		return Judgment{}, errors.New("研判存储不支持读取单条事件")
 	}
-	snapshot, err := memoryReader.SessionMemorySnapshot(ctx, job.OrganizationID, job.SessionID)
+	var snapshot memory.Snapshot
+	var err error
+	if limiter, ok := r.Store.(sessionMemoryLimitReader); ok {
+		snapshot, err = limiter.SessionMemorySnapshotLimit(
+			ctx, job.OrganizationID, job.SessionID, r.Config.RecentWindowEvents)
+	} else {
+		snapshot, err = memoryReader.SessionMemorySnapshot(ctx, job.OrganizationID, job.SessionID)
+	}
 	if err != nil {
 		return Judgment{}, fmt.Errorf("读取会话记忆: %w", err)
 	}

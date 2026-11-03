@@ -90,6 +90,8 @@ type State struct {
 	LastErrorCode     string
 	UpdatedAt         time.Time
 	RetentionUntil    time.Time
+	FirstObservedAt   *time.Time
+	LastObservedAt    *time.Time
 }
 
 // Coverage 是 API 中权威的覆盖声明。
