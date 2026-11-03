@@ -245,6 +245,14 @@ func canonicalizeHermesTool(fields map[string]any) {
 // canonicalOpenClaw 映射 OpenClaw typed hook 的工具/事件形状。
 func canonicalOpenClaw(e adapter.RuntimeEvent) adapter.RuntimeEvent {
 	out := cloneEvent(e)
+	// OpenClaw 的 before_tool_call 没有顶层 cwd；插件从同会话的
+	// before_agent_run/llm_input 缓存 workspaceDir 后写入该字段。规则事实
+	// 统一使用 cwd。
+	if _, ok := out.Fields["cwd"]; !ok {
+		if workspace, ok := out.Fields["workspace_dir"].(string); ok && workspace != "" {
+			out.Fields["cwd"] = workspace
+		}
+	}
 	switch e.NativeEventName {
 	case "before_tool_call":
 		out.NativeEventName = "PreToolUse"

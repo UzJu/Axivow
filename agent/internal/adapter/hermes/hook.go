@@ -119,11 +119,10 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 		SessionID:       normalized.NativeSessionID,
 		StateDir:        stateDir,
 		RulesUnverified: true,
-		VerifiedBlockRules: map[string]bool{
-			// 2026-11-03 macOS VM 已验证：pre_tool_call 上该规则可实际拒绝。
-			rulepack.RuleRecursiveDelete: true,
-		},
-		Now: time.Now(),
+		// pre_tool_call 已完成 Hermes 实机阻断验证；该控制点上所有已实现规则
+		// 共用同一决策与输出契约。PreModelSwitch/委派等非同步规则不会列入。
+		VerifiedBlockRules: rulepack.RuleIDsAtControlPoints("PreToolUse"),
+		Now:                time.Now(),
 	})
 	decision := rules.Decision
 	coverage = ruleexec.AppendCoverage(coverage, rules.Coverage)

@@ -41,6 +41,8 @@ function loadBridge() {
 }
 
 const bridge = loadBridge();
+const workspaceBySession = new Map();
+const MAX_WORKSPACE_CACHE = 500;
 let observeInflight = 0;
 const observeQueue = [];
 let flushTimer = null;
@@ -57,6 +59,32 @@ function loadHelper() {
   } catch {
     return null;
   }
+}
+
+function sessionKeys(ctx) {
+  return [ctx?.sessionKey, ctx?.sessionId, ctx?.runId].filter(Boolean);
+}
+
+// before_tool_call 的 ctx 不携带 workspaceDir；从同一会话的
+// before_agent_run / llm_input 缓存补上，规则才能判断工作区边界。
+function rememberWorkspace(ctx) {
+  if (!ctx?.workspaceDir) return;
+  for (const key of sessionKeys(ctx)) {
+    workspaceBySession.delete(key);
+    workspaceBySession.set(key, ctx.workspaceDir);
+  }
+  while (workspaceBySession.size > MAX_WORKSPACE_CACHE) {
+    workspaceBySession.delete(workspaceBySession.keys().next().value);
+  }
+}
+
+function effectiveCtx(ctx) {
+  if (ctx?.workspaceDir) return ctx;
+  for (const key of sessionKeys(ctx)) {
+    const workspaceDir = workspaceBySession.get(key);
+    if (workspaceDir) return { ...ctx, workspaceDir };
+  }
+  return ctx;
 }
 
 function envelope(eventName, event, ctx) {
@@ -218,10 +246,12 @@ export default definePluginEntry({
       api.on(
         eventName,
         async (event, ctx) => {
+          rememberWorkspace(ctx);
+          const hookCtx = effectiveCtx(ctx);
           if (GATE_HOOKS.has(eventName)) {
-            return await decide(eventName, event, ctx);
+            return await decide(eventName, event, hookCtx);
           }
-          observe(eventName, event, ctx);
+          observe(eventName, event, hookCtx);
           if (FLUSH_NOW_HOOKS.has(eventName)) {
             await flushObserve();
           }
