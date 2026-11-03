@@ -302,6 +302,14 @@ runtime_judgment:
 - `session_memory.enabled=false` 时既不采集记忆也不提供 `/memory` 数据（API 返回 503）；`data_policy=metadata_only` 时只保存结构/计数，不保存 prompt、命令、路径或 URL 内容。记忆表已接入 retention 清理。
 - `runtime_session_memory_facets` 增量维护 event_kind/tool/path/host 计数；digest 读取只做有界 top-N，避免每次研判对全部投影做 GROUP BY。连续研判的 `recent_window_events` 现在生效（API 默认 20）。
 - P0 仅对无告警的连续会话研判走记忆快照；告警研判仍使用原有事件窗口。`session_memory.enabled` 默认 false，启用前先 shadow 验证。
+
+#### P0 性能实测（2026-11-03）
+
+- 10K 投影：`SessionMemorySnapshot` 约 5.3ms。
+- 500K 投影、100 个 key、1000 个路径、100 个 URL host：默认 20 条窗口快照约 7.3ms，200 条窗口约 4.0ms，`BuildContextFromMemory(200)` 约 13.8ms，packet 约 23.8KB。
+- 500K 批量写入测试库约 7.8s；这是直接 SQL 批量构造，不代表真实逐批 Agent 摄入。
+- 注意：500K 批量插入后若 PostgreSQL 尚未 `ANALYZE`，统计信息仍按少量行估算，首次 recent 查询可能选择 bitmap scan，实测约 212ms；执行 `ANALYZE runtime_session_memory_events` 后恢复为索引扫描。生产应依赖 autovacuum/analyze，或在批量导入后显式 ANALYZE。
+- 以上是单机 PostgreSQL 测试库结果，不是 500K 全链路 Agent 摄入或多租户并发结论。
 - 记忆快照的 `recent` 是查询时的最近 20 条投影，再过滤掉当前事件及之后的事件；当前事件若早于该窗口，history 可能为空，coverage 会标记 `memory_recent_filtered`，不会伪造历史。
 - Claude Code Mods 的 `ModsPromptSubmit` 只上报 `prompt_chars`、不带 prompt 原文：P0 仍会计数并投影，但会标记 `prompt_text_unavailable`，不会生成假的 `user_goal`。
 - 高风险研判（非 shadow、risk ≥ 70）会写入 `high_risk` 固定 key，只保存分数、结论与证据 event ID，不复制模型 rationale。
