@@ -5618,6 +5618,14 @@ components:
       required: [session_id, items, coverage]
       properties:
         session_id: { type: string }
+        session_ids:
+          type: array
+          items: { type: string }
+          description: Internal sessions merged for this native session (Hook and Mods fragments), requested session first.
+        merged_fragments:
+          type: integer
+          minimum: 0
+          description: Number of sibling internal sessions merged beyond the requested one.
         items:
           type: array
           items: { $ref: '#/components/schemas/ConversationItem' }
@@ -5636,6 +5644,14 @@ components:
         session_id:
           type: string
           description: Backend internal runtime session id (`agent_sessions.id`) resolved from the alert scope.
+        session_ids:
+          type: array
+          items: { type: string }
+          description: Internal sessions merged for this native session, requested session first.
+        merged_fragments:
+          type: integer
+          minimum: 0
+          description: Number of sibling internal sessions merged beyond the requested one.
         items:
           type: array
           items: { $ref: '#/components/schemas/ConversationItem' }
