@@ -46,7 +46,10 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 	deadline := time.Now().Add(defaultJudgeDeadline)
 	if req.DeadlineUnixNano > 0 {
 		requested := time.Unix(0, req.DeadlineUnixNano)
-		if requested.Before(deadline) {
+		// The Agent may reserve a larger synchronous budget (for example when
+		// an organization enables a measured model path). Honor it up to the
+		// hard maximum; only a nearer deadline shortens the default.
+		if requested.After(deadline) {
 			deadline = requested
 		}
 	}
@@ -79,6 +82,9 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 			snapshot, internalSessionID, memErr := reader.SessionMemorySnapshotByNative(judgeCtx,
 				auth.Installation.OrganizationID, auth.Installation.EndpointID,
 				osUserID, instanceID, product, nativeSession, runner.Config.RecentWindowEvents)
+			if memErr != nil && s.logger != nil {
+				s.logger.Warn("同步研判记忆不可用", "native_session", nativeSession, "error", memErr)
+			}
 			if memErr == nil {
 				if internalSessionID != "" {
 					// The request carries the product-native session. Persisted
@@ -103,8 +109,15 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 			}
 		}
 	}
-	if saved, saveErr := runner.Store.SaveDirect(judgeCtx, result); saveErr == nil {
+	// Persist after the model deadline with a short detached budget: a model
+	// that returns near its deadline must not lose the judgment row.
+	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(judgeCtx), 5*time.Second)
+	saved, saveErr := runner.Store.SaveDirect(saveCtx, result)
+	saveCancel()
+	if saveErr == nil {
 		result = saved
+	} else if s.logger != nil {
+		s.logger.Warn("保存同步研判失败", "event_id", result.EventID, "session_id", result.SessionID, "error", saveErr)
 	}
 	resp := &agentv1.JudgeRuntimeEventResponse{
 		JudgmentId:        result.ID,

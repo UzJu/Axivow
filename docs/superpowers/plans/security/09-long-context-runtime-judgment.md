@@ -335,7 +335,7 @@ runtime_judgment:
 - 验收后已恢复 VM Agent 到 `8080/9443`，停止临时 E2E 服务、删除临时配置并恢复本地组织设置为默认关闭。
 - 2026-11-04 实机补充验证：VM Claude Code 会话 `e3c7d5da-7ae7-4cb6-a2dd-7821924037ec` 产生 9 条事件、3 条记忆投影、1 个关键 key；摘要 Worker 使用 `deepseek-v4-flash` 生成 131 字符摘要/2 条 claim，`/memory` 返回 `summary_available=true`、`summary_source=model`。告警会话 `58c513d8-94da-48f7-a0d8-956dd7e690ec` 产生 `policy_decision` 研判 `malicious/88`，其 `context_coverage` 为 `events_total/events_selected` 的记忆格式，确认告警路径使用会话记忆。Worker 空闲扫描在 15 分钟内成功处理 16 个 `idle` 摘要任务；对真实投影执行 `websearch_to_tsquery` 命中 `example.com`，确认 FTS 生效。
 - 验证中发现并修复：摘要 Worker 的 `profile_id` 为空时没有回退到唯一/默认模型 Profile，导致真实摘要报 `model_not_configured`；已按研判路径同样回退并加入回归测试。
-- 同步路径：直接调用 per-user helper 的 `/v1/hook/claude-code` 未触发 `judgeSync`；直接调用 Judge bridge 的 `/v1/judge` 能到达后端并返回 `invalid_model_output`（模型 Profile 已解析），但没有形成可关联的持久化 judgment（测试使用的 native session 没有内部 UUID）。因此同步记忆路径的代码已接通、后端可调用，但 VM 上的完整同步落库仍未验证；不能标记为通过。
+- 同步路径：直接调用 Judge bridge 的 `/v1/judge`（30s deadline）成功返回真实模型结论 `suspicious/38`，持久化 judgment `e18fa41b-c1f9-481e-8079-40e42fca49dd` 绑定到内部会话 `e3c7d5da-7ae7-4cb6-a2dd-7821924037ec`，`context_coverage` 为 `events_total:9` 的记忆格式，确认同步 gRPC 路径使用了会话记忆。验证中修复两个真实问题：同步 deadline 把请求的更长预算错误截回 2s；模型返回后使用已过期 context 保存导致 judgment 丢失，现改为独立 5s 持久化预算。
 - 未做：500K 次模型调用成本。
 - 记忆快照的 `recent` 是查询时的最近 20 条投影，再过滤掉当前事件及之后的事件；当前事件若早于该窗口，history 可能为空，coverage 会标记 `memory_recent_filtered`，不会伪造历史。
 - Claude Code Mods 的 `ModsPromptSubmit` 只上报 `prompt_chars`、不带 prompt 原文：P0 仍会计数并投影，但会标记 `prompt_text_unavailable`，不会生成假的 `user_goal`。
