@@ -145,7 +145,9 @@ func runHookCommand(args []string) int {
 		applyDeepSeekHarnessSettings(registry, cfg)
 		policy = runtime.LoadPolicy(cfg.PolicyCachePath())
 		spoolPath = cfg.EventSpoolPath()
-		stateDir = filepath.Dir(cfg.PolicyCachePath())
+		// DSH 安装状态写在用户 spool 目录（默认 ~/.axivow）；Hook 门控必须用
+		// 同一个目录，不能拿机器级 policy cache 目录去查用户状态。
+		stateDir = filepath.Dir(spoolPath)
 		// fail_closed 只来自 YAML；Hermes Hook 内部错误据此升级为 exit 2。
 		failClosed = cfg.Integrations.Hermes.FailClosed
 	} else {
@@ -786,6 +788,11 @@ func runManageCommand(cmd string, args []string) {
 	var cfg *config.Config
 	if loaded, err := config.Load(configPath); err == nil {
 		cfg = &loaded
+		// 用户集成状态与事件 spool 同目录；自定义 spool 时不能退回 ~/.axivow，
+		// 否则安装状态与 Hook 门控会指向不同位置。
+		if spool := loaded.EventSpoolPath(); spool != "" {
+			stateDir = filepath.Dir(spool)
+		}
 	} else if cmd == "install" {
 		// 配置不可读时无法确认 opt-in；安装按未启用处理，绝不猜测并改写产品配置。
 		fmt.Fprintf(os.Stderr, "Axivow：无法读取配置文件 %q，产品 Hook 安装按 integrations 未启用处理：%v\n", configPath, err)

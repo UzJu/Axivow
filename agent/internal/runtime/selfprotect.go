@@ -42,9 +42,24 @@ func SelfProtectionDecision(e adapter.RuntimeEvent) (Decision, bool) {
 		return qoderSelfProtection(e)
 	case "workbuddy":
 		return workBuddySelfProtection(e)
+	case "deepseek-harness":
+		return deepseekHarnessSelfProtection(e)
 	default:
 		return Decision{}, false
 	}
+}
+
+// deepseekHarnessSelfProtection only uses the verified synchronous tool gate.
+// It protects Axivow-owned state and the installed bundle from write/edit/shell
+// tampering; it never blocks reads or unrelated .dsh configuration.
+func deepseekHarnessSelfProtection(e adapter.RuntimeEvent) (Decision, bool) {
+	if e.NativeEventName != "PreToolUse" {
+		return Decision{}, false
+	}
+	if reason := preToolSelfProtection(e); reason != "" {
+		return Decision{Action: ActionDeny, RuleID: SelfProtectionRuleID, Reason: reason}, true
+	}
+	return Decision{}, false
 }
 
 // claudeCodeSelfProtection is the M1 Claude Code mapping.
@@ -316,7 +331,7 @@ func axivowTamperReason(lower string) string {
 	if !hasAny(lower, "rm ", "rm -", "rmdir", "mv ", "sed -i", "perl -pi", "truncate", ">", ">>", "chmod", "chown", "delete", "launchctl", "systemctl", "uninstall", "purge", "jq ", "tee ") {
 		return ""
 	}
-	if hasAny(lower, "/.axivow", "~/.axivow", "axivow-mods", "/opt/axivow", "/etc/axivow", "com.axivow", "axivow-agent") {
+	if hasAny(lower, "/.axivow", "\\.axivow", "~/.axivow", "axivow-mods", "/opt/axivow", "/etc/axivow", "com.axivow", "axivow-agent", "@axivow") {
 		return "attempted to modify or remove Axivow Security files, plugin, or service"
 	}
 	return ""
@@ -389,6 +404,12 @@ func isAxivowOwnedPath(path, cwd string) bool {
 		if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
 			return true
 		}
+	}
+	// DSH bundle 安装在 profile 的 node_modules 下，不在 ~/.axivow；按包名
+	// 保护 Axivow 自有目录，不扩大到整个 profile 或 .dsh。
+	normalized := filepath.ToSlash(path)
+	if strings.Contains(normalized, "/@axivow/") || strings.HasSuffix(normalized, "/@axivow") {
+		return true
 	}
 	// Axivow 写入的集成状态文件名是产品专属的，即使状态目录被配置到别处也按
 	// Axivow 自有文件保护。

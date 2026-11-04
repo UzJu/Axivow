@@ -135,7 +135,7 @@ const server = createServer((req, res) => {
         return;
       }
       toolRequests += 1;
-      sse(res, toolCallEvents("printf axivow > dsh-marker.txt"));
+      sse(res, toolCallEvents(process.env.MOCK_TOOL_COMMAND || "printf axivow > dsh-marker.txt"));
     });
     return;
   }
