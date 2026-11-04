@@ -1,0 +1,31 @@
+name: runtime-detection
+
+on:
+  pull_request:
+    paths:
+      - "backend/internal/runtime/detection/**"
+      - "backend/internal/runtime/judgment/**"
+      - "backend/internal/storage/postgres/**"
+      - "backend/migrations/**"
+      - "test/runtimeeval/**"
+      - "backend/cmd/axivow-runtime-eval/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-and-corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Runtime detection unit tests
+        run: go test ./backend/internal/runtime/detection/... ./backend/internal/runtime/judgment/... -count=1
+      - name: Corpus schema and fingerprint
+        run: go test ./test/runtimeeval/... -count=1
+      - name: Build evaluator
+        run: go build ./backend/cmd/axivow-runtime-eval
