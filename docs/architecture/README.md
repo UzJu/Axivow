@@ -10,4 +10,5 @@
 - [首阶段功能实现细节索引](phase-1-implementation-details.md)：跨任务数据路径、共用约束及 Task 1–8 详细设计导航；每项计划各有独立实现文档。
 - [OpenClaw Adapter Hooks 契约](openclaw-adapter-hooks.md)：事件目录、桥接信封、决策输出、权限门控、安装机制与实机验证结论。
 - [DeepSeek Harness Adapter 接入契约](deepseek-harness-adapter-hooks.md)：Cordis bundle 接入、事件目录、单调 guard、fail-open/fail_closed、bundle 安装与未验证边界。
+- [运行时 AI 语义全链路检测架构](runtime-detection-architecture.md)：事实层、会话图、语义状态、多家族 finding、完整性格、语义污点、metadata-only critic 与业内算法取舍。
 - 当前各进程和前端处于基础脚手架阶段；实际实现状态以模块 README 与对应 `CLAUDE.md` 为准，不将规划中的能力当作已交付能力。
