@@ -53,7 +53,11 @@ func SelfProtectionDecision(e adapter.RuntimeEvent) (Decision, bool) {
 // It protects Axivow-owned state and the installed bundle from write/edit/shell
 // tampering; it never blocks reads or unrelated .dsh configuration.
 func deepseekHarnessSelfProtection(e adapter.RuntimeEvent) (Decision, bool) {
-	if e.NativeEventName != "PreToolUse" {
+	// ruleexec 传入的是原生事件；DSH 的工具门禁名是 tools/pre-execute。
+	// PreToolUse 仅用于直接调用/测试中的 canonical 视图。
+	switch e.NativeEventName {
+	case "tools/pre-execute", "PreToolUse":
+	default:
 		return Decision{}, false
 	}
 	if reason := preToolSelfProtection(e); reason != "" {
