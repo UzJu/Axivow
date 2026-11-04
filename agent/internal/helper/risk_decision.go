@@ -16,7 +16,7 @@ const sessionRiskDecisionReason = "session risk score exceeds threshold"
 // helper-side session-risk deny. Adapters write their own rule decision before
 // the helper sees the output; without this correction the endpoint actually
 // blocks while the control plane still records the earlier would_block.
-func recordSessionRiskDecision(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID string) {
+func recordSessionRiskDecision(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID, alertID string) {
 	if opts.SpoolPath == "" {
 		return
 	}
@@ -34,13 +34,15 @@ func recordSessionRiskDecision(opts Options, product adapter.ProductID, payload 
 		targetID = hashPayload(payload)
 	}
 	now := time.Now().UTC()
+	action, execStatus := runtime.DecisionLabelsFor(string(product), runtime.Decision{Action: runtime.ActionDeny})
 	fields := map[string]any{
-		"action":           "denied",
+		"action":           action,
 		"rule_id":          ruleID,
+		"alert_id":         alertID,
 		"policy_version":   policy.Version,
 		"control_point":    eventName,
 		"reason":           sessionRiskDecisionReason,
-		"execution_status": "emitted_deny",
+		"execution_status": execStatus,
 		"target_event_id":  targetID,
 	}
 	_ = runtime.AppendEventRecord(opts.SpoolPath, runtime.EventRecord{
@@ -49,6 +51,48 @@ func recordSessionRiskDecision(opts Options, product adapter.ProductID, payload 
 		AgentProduct:    string(product),
 		Surface:         runtime.DetectSurfaceFor(string(product)),
 		NativeSessionID: sessionID,
+		SessionSource:   "payload.session_id",
+		OSUserID:        runtime.OSUserID(),
+		AgentInstanceID: instanceID,
+		Fields:          fields,
+		ObservedAt:      now,
+	})
+}
+
+// recordContextualDecision appends the policy-decision event for a synchronous
+// contextual block. The AI alert already exists on the control plane; alert_id
+// lets ingestion write the endpoint's actual execution result back to that
+// alert instead of creating a second, rule-less alert.
+func recordContextualDecision(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID, alertID, reason string) {
+	if opts.SpoolPath == "" || alertID == "" {
+		return
+	}
+	var event map[string]any
+	if json.Unmarshal(payload, &event) != nil {
+		return
+	}
+	eventName, _ := event["hook_event_name"].(string)
+	if eventName == "" {
+		return
+	}
+	action, execStatus := runtime.DecisionLabelsFor(string(product), runtime.Decision{Action: runtime.ActionDeny})
+	now := time.Now().UTC()
+	fields := map[string]any{
+		"action":           action,
+		"rule_id":          "",
+		"alert_id":         alertID,
+		"policy_version":   policy.Version,
+		"control_point":    eventName,
+		"reason":           "contextual risk: " + reason,
+		"execution_status": execStatus,
+		"target_event_id":  hashPayload(payload),
+	}
+	_ = runtime.AppendEventRecord(opts.SpoolPath, runtime.EventRecord{
+		EventID:         hashPayload(append(append([]byte(nil), payload...), []byte(now.Format(time.RFC3339Nano))...)),
+		NativeEventName: "AxivowPolicyDecision",
+		AgentProduct:    string(product),
+		Surface:         runtime.DetectSurfaceFor(string(product)),
+		NativeSessionID: sessionIDFor(product, event),
 		SessionSource:   "payload.session_id",
 		OSUserID:        runtime.OSUserID(),
 		AgentInstanceID: instanceID,

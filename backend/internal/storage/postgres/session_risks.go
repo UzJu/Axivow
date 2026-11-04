@@ -14,6 +14,7 @@ type EndpointSessionRisk = struct {
 	Verdict         string
 	ControlPoint    string
 	RuleID          string
+	AlertID         string
 	UpdatedAt       time.Time
 }
 
@@ -30,10 +31,11 @@ func (s *Store) ListEndpointSessionRisks(ctx context.Context, orgID, endpointID 
 	}
 	rows, err := s.pool.Query(ctx, `
 SELECT s.native_session_id, best.risk_score, COALESCE(best.verdict, ''),
-       COALESCE(best.control_point, ''), COALESCE(best.rule_id, ''), best.created_at
+       COALESCE(best.control_point, ''), COALESCE(best.rule_id, ''),
+       COALESCE(best.alert_id::text, ''), best.created_at
 FROM agent_sessions s
 JOIN LATERAL (
-    SELECT j.risk_score, j.verdict, j.control_point, j.rule_id, j.created_at
+    SELECT j.risk_score, j.verdict, j.control_point, j.rule_id, j.alert_id, j.created_at
     FROM runtime_judgments j
     WHERE j.organization_id = s.organization_id
       AND j.verdict IN ('malicious', 'suspicious')
@@ -53,7 +55,7 @@ LIMIT $4`, orgID, endpointID, since, limit)
 	for rows.Next() {
 		var item EndpointSessionRisk
 		if err := rows.Scan(&item.NativeSessionID, &item.RiskScore, &item.Verdict,
-			&item.ControlPoint, &item.RuleID, &item.UpdatedAt); err != nil {
+			&item.ControlPoint, &item.RuleID, &item.AlertID, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, item)

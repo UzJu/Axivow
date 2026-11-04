@@ -35,6 +35,7 @@ type sessionRiskRecord struct {
 	Verdict         string `json:"verdict"`
 	ControlPoint    string `json:"control_point"`
 	RuleID          string `json:"rule_id"`
+	AlertID         string `json:"alert_id,omitempty"`
 	UpdatedAt       string `json:"updated_at"`
 }
 
@@ -50,6 +51,7 @@ type sessionRiskCacheEntry struct {
 	UpdatedAt    string `json:"updated_at"`
 	ControlPoint string `json:"control_point"`
 	RuleID       string `json:"rule_id"`
+	AlertID      string `json:"alert_id,omitempty"`
 }
 
 // sessionRiskCacheFile is the atomically replaced cache shared with helpers.
@@ -174,6 +176,7 @@ func (p *SessionRiskPoller) pollOnce(ctx context.Context) (int, error) {
 			UpdatedAt:    item.UpdatedAt,
 			ControlPoint: item.ControlPoint,
 			RuleID:       item.RuleID,
+			AlertID:      item.AlertID,
 		}
 	}
 	if err := writeSessionRiskCache(p.cachePath, cache); err != nil {

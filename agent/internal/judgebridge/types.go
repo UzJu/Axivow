@@ -140,6 +140,10 @@ type Response struct {
 	LatencyMS         int64    `json:"latency_ms,omitempty"`
 	ModelProfile      string   `json:"model_profile,omitempty"`
 	PromptVersion     string   `json:"prompt_version,omitempty"`
+	// AlertID is the AI alert created by this synchronous judgment. The helper
+	// echoes it on the policy-decision event so the backend can record the
+	// endpoint's actual execution result on the same alert.
+	AlertID string `json:"alert_id,omitempty"`
 }
 
 // Judge sends one request to the local daemon bridge.
