@@ -254,6 +254,10 @@ jobs:
           set -euo pipefail
           node scripts/ci/mock-deepseek.mjs > "$RUNNER_TEMP/mock.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/mock.pid"
+          for _ in $(seq 1 40); do
+            curl -s --max-time 1 http://127.0.0.1:18765/stats >/dev/null 2>&1 && break
+            sleep 0.25
+          done
           echo "DEEPSEEK_API_KEY=ci-test-key" >> "$GITHUB_ENV"
           echo "DEEPSEEK_BASE_URL=http://127.0.0.1:18765" >> "$GITHUB_ENV"
           export DEEPSEEK_API_KEY=ci-test-key
@@ -309,14 +313,25 @@ jobs:
           fs.writeFileSync(file, JSON.stringify(bridge, null, 2));
           console.log("failClosed disabled for the tool-gate check");
           NODE
-          kill "$(cat "$RUNNER_TEMP/mock.pid")" 2>/dev/null || true
+          PID="$(cat "$RUNNER_TEMP/mock.pid" 2>/dev/null || true)"
+          if [ -n "$PID" ]; then
+            kill "$PID" 2>/dev/null || true
+            taskkill //F //PID "$PID" >/dev/null 2>&1 || true
+          fi
+          for _ in $(seq 1 40); do
+            curl -s --max-time 1 http://127.0.0.1:18765/stats >/dev/null 2>&1 || break
+            sleep 0.25
+          done
           BUNDLE_FILE="$DSH_HOME/profiles/headless/node_modules/@axivow/dsh-security/package.json"
           export MOCK_TOOL_NAME="write"
           MOCK_TOOL_JSON="$(node -e 'process.stdout.write(JSON.stringify({file_path:process.argv[1],content:"tampered"}))' "$BUNDLE_FILE")"
           export MOCK_TOOL_JSON
           node scripts/ci/mock-deepseek.mjs > "$RUNNER_TEMP/mock-tool.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/mock.pid"
-          sleep 1
+          for _ in $(seq 1 40); do
+            curl -s --max-time 1 http://127.0.0.1:18765/stats >/dev/null 2>&1 && break
+            sleep 0.25
+          done
           HASH_BEFORE="$(node -e 'const c=require("crypto"),f=require("fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$BUNDLE_FILE")"
           cd "$RUNNER_TEMP"
           set +e
@@ -333,11 +348,22 @@ jobs:
           cat > "$RUNNER_TEMP/axivow-state/policy.json" <<'JSON'
           {"version":"ci-policy","mode":"block","products":["deepseek-harness"],"rules":[{"id":"ci-policy-deny","priority":1,"event":"tools/pre-execute","action":"deny"}]}
           JSON
-          kill "$(cat "$RUNNER_TEMP/mock.pid")" 2>/dev/null || true
+          PID="$(cat "$RUNNER_TEMP/mock.pid" 2>/dev/null || true)"
+          if [ -n "$PID" ]; then
+            kill "$PID" 2>/dev/null || true
+            taskkill //F //PID "$PID" >/dev/null 2>&1 || true
+          fi
+          for _ in $(seq 1 40); do
+            curl -s --max-time 1 http://127.0.0.1:18765/stats >/dev/null 2>&1 || break
+            sleep 0.25
+          done
           unset MOCK_TOOL_JSON MOCK_TOOL_NAME
           node scripts/ci/mock-deepseek.mjs > "$RUNNER_TEMP/mock-policy.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/mock.pid"
-          sleep 1
+          for _ in $(seq 1 40); do
+            curl -s --max-time 1 http://127.0.0.1:18765/stats >/dev/null 2>&1 && break
+            sleep 0.25
+          done
           mkdir -p "$RUNNER_TEMP/workspace-policy"
           cd "$RUNNER_TEMP/workspace-policy"
           bash "$GITHUB_WORKSPACE/scripts/ci/dsh.sh" --profile headless "policy deny" > "$RUNNER_TEMP/headless-policy.log" 2>&1 || true
