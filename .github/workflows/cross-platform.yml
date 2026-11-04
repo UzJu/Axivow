@@ -173,6 +173,10 @@ jobs:
           mkdir -p "$DSH_HOME"
           echo "DSH_HOME=$DSH_HOME" >> "$GITHUB_ENV"
           echo "AGENT_BIN=$AGENT_BIN" >> "$GITHUB_ENV"
+          # Shipped profiles initialize through the plugin command; --dump-config
+          # alone does not create the profile directory.
+          bash scripts/ci/dsh.sh plugin --profile headless list || true
+          test -f "$DSH_HOME/profiles/headless/package.json"
           bash scripts/ci/dsh.sh --profile headless --dump-config > "$RUNNER_TEMP/dump-before.yml"
           test -s "$RUNNER_TEMP/dump-before.yml"
 
@@ -221,6 +225,7 @@ jobs:
           if (bridge.inventoryEnabled !== true) throw new Error("inventoryEnabled not set");
           if (bridge.controlEnabled !== true) throw new Error("controlEnabled not set");
           console.log("bundle verified:", record.bundle_dir);
+          require("node:fs").appendFileSync(process.env.GITHUB_ENV, "DSH_BUNDLE_DIR=" + record.bundle_dir + String.fromCharCode(10));
           NODE
 
       - name: Verify bundle is composed into the real profile
@@ -230,26 +235,58 @@ jobs:
           bash scripts/ci/dsh.sh --profile headless --dump-config > "$RUNNER_TEMP/dump-after.yml"
           grep -q "axivow-security" "$RUNNER_TEMP/dump-after.yml"
 
-      - name: First real session (model may be unavailable)
-        shell: bash
-        run: |
-          set -uo pipefail
-          bash scripts/ci/dsh.sh --profile headless "reply with ok" > "$RUNNER_TEMP/headless.log" 2>&1 &
-          pid=$!
-          for _ in $(seq 1 60); do
-            kill -0 "$pid" 2>/dev/null || break
-            sleep 2
-          done
-          kill "$pid" 2>/dev/null || true
-          wait "$pid" 2>/dev/null || true
-          grep -a "deepseek-harness" "$RUNNER_TEMP/axivow-state/events.jsonl" | head -3 || true
-
-      - name: Assert at least one DSH event was recorded
+      - name: Run one real Harness session against a mock Messages model
         shell: bash
         run: |
           set -euo pipefail
-          test -s "$RUNNER_TEMP/axivow-state/events.jsonl"
+          node scripts/ci/mock-deepseek.mjs > "$RUNNER_TEMP/mock.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/mock.pid"
+          echo "DEEPSEEK_API_KEY=ci-test-key" >> "$GITHUB_ENV"
+          echo "DEEPSEEK_BASE_URL=http://127.0.0.1:18765" >> "$GITHUB_ENV"
+          export DEEPSEEK_API_KEY=ci-test-key
+          export DEEPSEEK_BASE_URL=http://127.0.0.1:18765
+          sleep 1
+          mkdir -p "$RUNNER_TEMP/workspace-ok"
+          cd "$RUNNER_TEMP/workspace-ok"
+          bash "$GITHUB_WORKSPACE/scripts/ci/dsh.sh" --profile headless "run the tool" > "$RUNNER_TEMP/headless.log" 2>&1
+          test -f dsh-marker.txt
           grep -q '"agent_product":"deepseek-harness"' "$RUNNER_TEMP/axivow-state/events.jsonl"
+          grep -q '"native_event_name":"tool/call"' "$RUNNER_TEMP/axivow-state/events.jsonl"
+          grep -q '"native_event_name":"tool/result"' "$RUNNER_TEMP/axivow-state/events.jsonl"
+
+      - name: Verify fail_closed denies the real pre-step
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEEPSEEK_API_KEY="${DEEPSEEK_API_KEY:-ci-test-key}"
+          export DEEPSEEK_BASE_URL="${DEEPSEEK_BASE_URL:-http://127.0.0.1:18765}"
+          STATS_BEFORE="$(curl -s http://127.0.0.1:18765/stats)"
+          node - "$DSH_BUNDLE_DIR" <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const file = path.join(process.argv[2], "bridge.json");
+          const bridge = JSON.parse(fs.readFileSync(file, "utf8"));
+          bridge.failClosed = true;
+          fs.writeFileSync(file, JSON.stringify(bridge, null, 2));
+          console.log("failClosed enabled");
+          NODE
+          mv "$AGENT_BIN" "$AGENT_BIN.off"
+          mkdir -p "$RUNNER_TEMP/workspace-block"
+          cd "$RUNNER_TEMP/workspace-block"
+          set +e
+          bash "$GITHUB_WORKSPACE/scripts/ci/dsh.sh" --profile headless "run the tool" > "$RUNNER_TEMP/headless-block.log" 2>&1
+          BLOCK_EXIT=$?
+          set -e
+          mv "$AGENT_BIN.off" "$AGENT_BIN"
+          test "$BLOCK_EXIT" -ne 0
+          test ! -f dsh-marker.txt
+          STATS_AFTER="$(curl -s http://127.0.0.1:18765/stats)"
+          node -e 'const a=JSON.parse(process.argv[1]), b=JSON.parse(process.argv[2]); if (b.toolRequests !== a.toolRequests) { console.error("model was called during deny", a, b); process.exit(1) }' "$STATS_BEFORE" "$STATS_AFTER"
+
+      - name: Stop mock model
+        if: always()
+        shell: bash
+        run: kill "$(cat "$RUNNER_TEMP/mock.pid")" 2>/dev/null || true
 
       - name: Uninstall and verify cleanup
         shell: bash
@@ -275,5 +312,7 @@ jobs:
             ${{ runner.temp }}/dump-before.yml
             ${{ runner.temp }}/dump-after.yml
             ${{ runner.temp }}/headless.log
+            ${{ runner.temp }}/headless-block.log
+            ${{ runner.temp }}/mock.log
             ${{ runner.temp }}/axivow-state/events.jsonl
           if-no-files-found: warn
