@@ -139,6 +139,10 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Install pnpm (Harness plugin manager)
+        shell: bash
+        run: npm install -g pnpm@11.28.5
+
       - name: Install real DeepSeek Harness (source baseline)
         shell: bash
         run: |
