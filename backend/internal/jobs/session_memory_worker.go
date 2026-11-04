@@ -53,6 +53,12 @@ type summarySettingsReader interface {
 	GetJudgmentSettings(ctx context.Context, orgID string) (judgment.Settings, error)
 }
 
+// summarySweeper is optional so test stores only implement the job methods they
+// exercise. The production PostgreSQL store also enqueues idle summary jobs.
+type summarySweeper interface {
+	EnqueueIdleSummaryJobs(ctx context.Context, limit int) (int, error)
+}
+
 // SessionMemoryWorkerConfig 是摘要 Worker 的运行时预算。零值使用默认值。
 type SessionMemoryWorkerConfig struct {
 	Enabled            bool
@@ -99,10 +105,13 @@ func NewSessionMemoryWorker(logger *slog.Logger, store SessionSummaryStore, mode
 	}
 }
 
-// Run processes pending summary jobs until ctx is cancelled.
+// Run processes pending summary jobs until ctx is cancelled. It also performs a
+// bounded idle sweep every minute so sessions that stop producing events still
+// receive a final summary target.
 func (w *SessionMemoryWorker) Run(ctx context.Context) error {
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
+	var lastSweep time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -116,6 +125,17 @@ func (w *SessionMemoryWorker) Run(ctx context.Context) error {
 				}
 				if !processed {
 					break
+				}
+			}
+			if w.cfg.Enabled && w.now().Sub(lastSweep) >= time.Minute {
+				lastSweep = w.now()
+				if sweeper, ok := w.store.(summarySweeper); ok {
+					queued, err := sweeper.EnqueueIdleSummaryJobs(ctx, 100)
+					if err != nil {
+						w.logger.Warn("会话摘要空闲扫描失败", "error", err)
+					} else if queued > 0 {
+						w.logger.Info("会话摘要空闲扫描已入队", "jobs", queued)
+					}
 				}
 			}
 		}

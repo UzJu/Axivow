@@ -341,6 +341,58 @@ WHERE organization_id = $1 AND session_id = $2`,
 	}, nil
 }
 
+// EnqueueIdleSummaryJobs queues a summary target for sessions whose projected
+// events have been idle beyond their organization timeout and whose latest
+// projection is not covered by the summary watermark. It is safe to call from
+// multiple Workers: the active-job unique index makes enqueueing idempotent.
+func (s *Store) EnqueueIdleSummaryJobs(ctx context.Context, limit int) (int, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `
+WITH candidates AS (
+  SELECT m.organization_id, m.session_id,
+         max(p.sequence) AS target_sequence,
+         max(p.observed_at) AS target_observed_at
+  FROM runtime_session_memory m
+  JOIN runtime_judgment_settings s ON s.organization_id = m.organization_id
+  JOIN runtime_session_memory_events p
+    ON p.organization_id = m.organization_id AND p.session_id = m.session_id
+  WHERE s.session_memory_enabled
+    AND s.summary_enabled
+    AND s.data_policy = 'redacted_excerpt'
+    AND m.last_observed_at IS NOT NULL
+    AND m.last_observed_at < now() - (s.summary_idle_timeout_seconds * interval '1 second')
+    AND NOT EXISTS (
+      SELECT 1 FROM runtime_session_memory_jobs j
+      WHERE j.organization_id = m.organization_id AND j.session_id = m.session_id
+        AND j.status IN ('pending', 'running')
+    )
+  GROUP BY m.organization_id, m.session_id, m.summary_through_sequence
+  HAVING max(p.sequence) > m.summary_through_sequence
+  ORDER BY max(p.observed_at) ASC
+  LIMIT $1
+)
+INSERT INTO runtime_session_memory_jobs
+  (organization_id, session_id, trigger, target_sequence, target_observed_at)
+SELECT organization_id, session_id, 'idle', target_sequence, target_observed_at
+FROM candidates
+ON CONFLICT (organization_id, session_id) WHERE status IN ('pending', 'running') DO NOTHING
+RETURNING id`, limit)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
 // ClaimSummaryJob 领取一条 pending 任务（或租约过期的 running 任务），
 // 使用 FOR UPDATE SKIP LOCKED 支持多 Worker，并返回会话当前摘要水位。
 func (s *Store) ClaimSummaryJob(ctx context.Context, workerID string) (memory.SummaryJob, error) {

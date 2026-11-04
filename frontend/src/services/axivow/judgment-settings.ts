@@ -13,6 +13,8 @@ export type SessionMemorySummarySettings = {
   segment_bytes: number;
   max_calls_per_session: number;
   max_input_tokens: number;
+  /** 会话停止上报后多久触发最终摘要扫描。 */
+  idle_timeout_seconds: number;
 };
 
 export type SessionMemorySettings = {
@@ -96,6 +98,7 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
       segment_bytes: 65536,
       max_calls_per_session: 40,
       max_input_tokens: 12000,
+      idle_timeout_seconds: 1800,
     },
   },
 };

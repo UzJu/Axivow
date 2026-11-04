@@ -83,10 +83,10 @@
 ## 运行时研判与会话记忆
 
 - `runtime_judgment` 是部署默认值；组织级配置保存在 `runtime_judgment_settings`，由控制台 `GET/PUT /api/v1/runtime/judgment-settings` 管理并在每次摄入/研判/摘要任务中读取。YAML 仅在组织没有保存行时提供默认值；修改控制台开关无需重启 API/Worker。
-- `session_memory` 参数：`recent_window_events`（1–200）、`relevance_limit`（1–100）、`max_input_tokens`（1000–32000）；`summary` 参数：`enabled`、`profile_id`、`segment_events`（1–200）、`segment_bytes`（4096–262144）、`max_calls_per_session`（1–500）、`max_input_tokens`（1000–32000）。未知字段拒绝，禁止环境变量覆盖。
+- `session_memory` 参数：`recent_window_events`（1–200）、`relevance_limit`（1–100）、`max_input_tokens`（1000–32000）；`summary` 参数：`enabled`、`profile_id`、`segment_events`（1–200）、`segment_bytes`（4096–262144）、`max_calls_per_session`（1–500）、`max_input_tokens`（1000–32000）、`idle_timeout_seconds`（60–86400）。未知字段拒绝，禁止环境变量覆盖。
 - 记忆表为 `runtime_session_memory`、`runtime_session_memory_keys`、`runtime_session_memory_events`、`runtime_session_memory_facets`；P1 摘要版本/任务表为 `runtime_session_memory_versions`、`runtime_session_memory_jobs`。`GET /api/v1/runtime/sessions/{sessionID}/memory`（`runtime:judgment_read`）返回 coverage、keys、确定性 digest、最近投影和可选摘要；关闭时返回 503。
 - `runtime_session_memory_facets` 在摄入时增量维护 event_kind/tool/path/host 计数，digest 读取只做有界 top-N，不再每次研判扫描全部投影。`recent_window_events` 对连续研判生效（API 默认 20）。
-- 记忆写入按会话在 `IngestEvents` 末尾批量执行（单 savepoint + 批量 key/projection/facet），不再每事件创建 savepoint；相关性检索按当前动作的 tool/path/URL/command 维度分别查索引后在 Go 合并，`relevance_limit` 控制上限。
-- P1 语义摘要由 `jobs.SessionMemoryWorker` 异步生成：严格 JSON、claim event_ids 必须属于本次段输入、source_hash 幂等、租约/退避/会话调用预算；摘要只进入 `memory.summary` 作为索引，不进入 EventText，不能替代原始证据。Worker 的启用、模型 Profile、分段与调用预算按任务所属组织读取控制台设置；摘要仅在 `data_policy=redacted_excerpt` 时入队/执行，`metadata_only` 不生成空摘要。`GET .../memory/versions` 返回版本历史，`POST .../memory/rebuild`（`runtime:judgment_run`）只入队重建。
+- 记忆写入按会话在 `IngestEvents` 末尾批量执行（单 savepoint + 批量 key/projection/facet），不再每事件创建 savepoint；相关性检索按当前动作的 tool/path/URL/command 维度和 PostgreSQL FTS（`runtime_session_memory_events.search` GIN）分别查索引后在 Go 合并，`relevance_limit` 控制上限。
+- P1 语义摘要由 `jobs.SessionMemoryWorker` 异步生成：严格 JSON、claim event_ids 必须属于本次段输入、source_hash 幂等、租约/退避、会话调用预算和空闲扫描（`EnqueueIdleSummaryJobs`，按组织 `idle_timeout_seconds`）；摘要只进入 `memory.summary` 作为索引，不进入 EventText，不能替代原始证据。Worker 的启用、模型 Profile、分段与调用预算按任务所属组织读取控制台设置；摘要仅在 `data_policy=redacted_excerpt` 时入队/执行，`metadata_only` 不生成空摘要。`GET .../memory/versions` 返回版本历史，`POST .../memory/rebuild`（`runtime:judgment_run`）只入队重建。
 - `data_policy=metadata_only` 时记忆只保存结构/计数，不保存 prompt、命令、路径或 URL 内容；`redacted_excerpt` 才保存脱敏摘录。记忆表已接入保留清理，不能比源事件保留更久。
-- 同步 gRPC 研判和异步告警研判按组织读取 `profile_id`、`data_policy`、`max_events`、`max_input_tokens`、`shadow`；组织设置覆盖部署默认值。告警路径仍使用原有事件窗口，连续会话路径使用有界记忆快照。
+- 同步 gRPC 研判和异步告警研判按组织读取 `profile_id`、`data_policy`、`max_events`、`max_input_tokens`、`shadow`；组织设置覆盖部署默认值。连续会话、告警和同步 gRPC 路径均优先使用有界会话记忆快照（同步路径按 native session 解析，当前事件仍来自请求，不伪造证据）；快照不可用时回退原事件窗口。

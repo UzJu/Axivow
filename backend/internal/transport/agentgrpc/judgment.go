@@ -12,12 +12,20 @@ import (
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
+	"github.com/UzJu/Axivow/backend/internal/runtime/memory"
 )
 
 const (
 	defaultJudgeDeadline = 2 * time.Second
 	maxJudgeDeadline     = 180 * time.Second
 )
+
+// syncMemoryReader is the optional bounded-memory capability used by the
+// synchronous judge. A disabled organization returns memory.ErrDisabled and
+// the judge keeps the Agent-provided event window.
+type syncMemoryReader interface {
+	SessionMemorySnapshotByNative(ctx context.Context, orgID, endpointID, osUserID, agentInstanceID, product, nativeSessionID string, limit int) (memory.Snapshot, string, error)
+}
 
 // JudgeRuntimeEvent evaluates one bounded event window synchronously. The
 // caller must fall back to deterministic policy on any error; this RPC never
@@ -61,6 +69,35 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 	runner := s.judgments.ForOrganization(judgeCtx, auth.Installation.OrganizationID)
 	result := runner.Evaluate(judgeCtx, alert, events, currentEventID,
 		judgment.TriggerPolicyDecision, req.PolicyVersion, false)
+	// If the organization has memory enabled and the native session is already
+	// known, use the bounded snapshot instead of only the small Agent window.
+	// The current event is still taken verbatim from the request; projections
+	// are never turned into synthetic evidence.
+	if reader, ok := s.runtime.(syncMemoryReader); ok {
+		current, nativeSession, osUserID, instanceID, product := currentJudgeContext(req, events, currentEventID)
+		if current.EventID != "" && nativeSession != "" {
+			snapshot, _, memErr := reader.SessionMemorySnapshotByNative(judgeCtx,
+				auth.Installation.OrganizationID, auth.Installation.EndpointID,
+				osUserID, instanceID, product, nativeSession, runner.Config.RecentWindowEvents)
+			if memErr == nil {
+				maxTokens := runner.Config.SessionMemoryMaxInputTokens
+				if maxTokens <= 0 {
+					maxTokens = runner.Config.MaxInputTokens
+				}
+				bundle, buildErr := judgment.BuildContextFromMemory(alert, current, snapshot, judgment.ContextOptions{
+					DataPolicy:         runner.Config.DataPolicy,
+					MaxEvents:          runner.Config.MaxEvents,
+					MaxInputTokens:     maxTokens,
+					RecentWindowEvents: runner.Config.RecentWindowEvents,
+					RelevanceLimit:     runner.Config.RelevanceLimit,
+				})
+				if buildErr == nil {
+					result = runner.EvaluateBundle(judgeCtx, alert, bundle, currentEventID,
+						judgment.TriggerPolicyDecision, req.PolicyVersion, false)
+				}
+			}
+		}
+	}
 	if saved, saveErr := runner.Store.SaveDirect(judgeCtx, result); saveErr == nil {
 		result = saved
 	}
@@ -150,6 +187,32 @@ func storedEventsFromJudgeRequest(req *agentv1.JudgeRuntimeEventRequest) []runti
 		})
 	}
 	return out
+}
+
+// currentJudgeContext returns the current stored event plus the native session
+// fields needed to resolve memory. StoredEvent intentionally does not carry
+// endpoint/user/instance scope, so those come from the request envelope.
+func currentJudgeContext(req *agentv1.JudgeRuntimeEventRequest, events []runtime.StoredEvent, currentEventID string) (runtime.StoredEvent, string, string, string, string) {
+	nativeSession, osUser, instanceID, product := "", "", "", ""
+	for _, event := range req.Events {
+		if event == nil || event.EventId != currentEventID {
+			continue
+		}
+		nativeSession = event.NativeSessionId
+		if nativeSession == "" {
+			nativeSession = event.SessionId
+		}
+		osUser = event.OsUserId
+		instanceID = event.AgentInstanceId
+		product = event.AgentProduct
+		break
+	}
+	for _, event := range events {
+		if event.EventID == currentEventID {
+			return event, nativeSession, osUser, instanceID, product
+		}
+	}
+	return runtime.StoredEvent{}, nativeSession, osUser, instanceID, product
 }
 
 func syntheticAlert(auth authContext, req *agentv1.JudgeRuntimeEventRequest, events []runtime.StoredEvent, currentEventID string) runtime.Alert {

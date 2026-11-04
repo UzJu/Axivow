@@ -349,6 +349,13 @@ export default function JudgmentSettingsCard({
           >
             <InputNumber min={1000} max={32000} step={1000} />
           </Form.Item>
+          <Form.Item
+            name={['session_memory', 'summary', 'idle_timeout_seconds']}
+            label="空闲触发 (秒)"
+            tooltip="会话停止上报后，超过该时长由 Worker 补一次最终摘要"
+          >
+            <InputNumber min={60} max={86400} step={60} />
+          </Form.Item>
         </Space>
       </Form>
     </Card>

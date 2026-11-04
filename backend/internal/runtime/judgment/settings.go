@@ -11,6 +11,7 @@ type SessionMemorySummarySettings struct {
 	SegmentBytes       int    `json:"segment_bytes"`
 	MaxCallsPerSession int    `json:"max_calls_per_session"`
 	MaxInputTokens     int    `json:"max_input_tokens"`
+	IdleTimeoutSeconds int    `json:"idle_timeout_seconds"`
 }
 
 // SessionMemorySettings bounds the deterministic memory snapshot used by
@@ -62,7 +63,7 @@ func DefaultSettings() Settings {
 			Enabled: false, RecentWindowEvents: 20, RelevanceLimit: 20, MaxInputTokens: 12000,
 			Summary: SessionMemorySummarySettings{
 				Enabled: false, ProfileID: "", SegmentEvents: 50, SegmentBytes: 65536,
-				MaxCallsPerSession: 40, MaxInputTokens: 12000,
+				MaxCallsPerSession: 40, MaxInputTokens: 12000, IdleTimeoutSeconds: 1800,
 			},
 		},
 	}

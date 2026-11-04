@@ -290,8 +290,33 @@ ON CONFLICT (organization_id, session_id, facet_kind, facet_value) DO UPDATE SET
 	return nil
 }
 
-// SessionMemorySnapshot 返回有界的会话记忆快照。会话不存在或跨组织时返回
-// runtime.ErrNotFound；没有记忆行时返回 pending 空快照。
+// SessionMemorySnapshotByNative resolves a product-native session and returns
+// its bounded snapshot. The synchronous judge uses this because its current
+// event may not have been ingested yet; no synthetic event is fabricated.
+func (s *Store) SessionMemorySnapshotByNative(ctx context.Context, orgID, endpointID, osUserID, agentInstanceID, product, nativeSessionID string, limit int) (memory.Snapshot, string, error) {
+	if strings.TrimSpace(nativeSessionID) == "" {
+		return memory.Snapshot{}, "", runtime.ErrNotFound
+	}
+	var sessionID string
+	err := s.pool.QueryRow(ctx, `
+SELECT id FROM agent_sessions
+WHERE organization_id = $1 AND endpoint_id = $2 AND os_user_id = $3
+  AND agent_instance_id = $4 AND agent_product = $5 AND native_session_id = $6
+ORDER BY last_event_at DESC
+LIMIT 1`, orgID, endpointID, osUserID, agentInstanceID, product, nativeSessionID).Scan(&sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return memory.Snapshot{}, "", runtime.ErrNotFound
+	}
+	if err != nil {
+		return memory.Snapshot{}, "", err
+	}
+	snapshot, err := s.SessionMemorySnapshotLimit(ctx, orgID, sessionID, limit)
+	return snapshot, sessionID, err
+}
+
+// SessionMemorySnapshot returns the bounded memory snapshot. A missing session
+// or cross-organization access returns runtime.ErrNotFound; no memory row
+// returns a pending empty snapshot.
 func (s *Store) SessionMemorySnapshot(ctx context.Context, orgID, sessionID string) (memory.Snapshot, error) {
 	return s.sessionMemorySnapshot(ctx, orgID, sessionID, memory.MaxRecentProjections)
 }
@@ -540,7 +565,7 @@ LIMIT $3`, orgID, sessionID, limit+1)
 // SessionMemoryRelevant returns bounded mid-session projections related to the
 // current action. It queries each indexed dimension separately and merges
 // scores in Go, avoiding an OR scan over the full projection table.
-func (s *Store) SessionMemoryRelevant(ctx context.Context, orgID, sessionID string, before time.Time, beforeSequence int64, toolName, pathDir, urlHost, commandDigest string, limit int) ([]memory.Projection, error) {
+func (s *Store) SessionMemoryRelevant(ctx context.Context, orgID, sessionID string, before time.Time, beforeSequence int64, toolName, pathDir, urlHost, commandDigest, searchText string, limit int) ([]memory.Projection, error) {
 	settings, err := s.GetJudgmentSettings(ctx, orgID)
 	if err != nil {
 		return nil, err
@@ -609,6 +634,48 @@ LIMIT $6`, orgID, sessionID, before, beforeSequence, value, limit)
 	}
 	if err := addRows("url_host", urlHost, 3); err != nil {
 		return nil, err
+	}
+	// FTS is an additional scoring dimension; it never replaces the exact
+	// tool/path/URL/command indexes. The query is built from the current
+	// action's bounded excerpt and only searches the projection table.
+	if strings.TrimSpace(searchText) != "" {
+		rows, err := s.pool.Query(ctx, `
+SELECT event_id, observed_at, sequence, event_kind, tool_name, path_dir, url_host,
+       command_digest, excerpt, coverage
+FROM runtime_session_memory_events,
+     websearch_to_tsquery('simple', $5) AS query
+WHERE organization_id = $1 AND session_id = $2
+  AND (observed_at < $3 OR (observed_at = $3 AND sequence < $4))
+  AND search @@ query
+ORDER BY ts_rank(search, query) DESC, observed_at DESC, sequence DESC
+LIMIT $6`, orgID, sessionID, before, beforeSequence, searchText, limit)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				projection memory.Projection
+				coverage   []byte
+			)
+			if err := rows.Scan(&projection.EventID, &projection.ObservedAt, &projection.Sequence,
+				&projection.EventKind, &projection.ToolName, &projection.PathDir,
+				&projection.URLHost, &projection.CommandDigest, &projection.Excerpt, &coverage); err != nil {
+				return nil, err
+			}
+			if len(coverage) > 0 {
+				projection.Coverage = append(json.RawMessage(nil), coverage...)
+			}
+			item := byEvent[projection.EventID]
+			if item == nil {
+				item = &scored{projection: projection}
+				byEvent[projection.EventID] = item
+			}
+			item.score += 6
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	}
 	out := make([]memory.Projection, 0, len(byEvent))
 	for _, item := range byEvent {

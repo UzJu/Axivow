@@ -91,6 +91,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		cfg.RuntimeJudgment.SessionMemory.Summary.SegmentBytes,
 		cfg.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession,
 		cfg.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens,
+		cfg.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds,
 	)
 
 	if err := ensureBootstrapped(ctx, store, logger); err != nil {
@@ -452,6 +453,7 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		cfg.RuntimeJudgment.SessionMemory.Summary.SegmentBytes,
 		cfg.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession,
 		cfg.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens,
+		cfg.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds,
 	)
 	models, err := modelprovider.NewManager(cfg.ModelsPath, cfg.Models)
 	if err != nil {

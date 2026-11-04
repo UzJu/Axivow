@@ -61,6 +61,7 @@ type Store struct {
 	summarySegmentBytes     int
 	summaryMaxCalls         int
 	summaryMaxInputTokens   int
+	summaryIdleTimeout      int
 }
 
 // ConfigureJudgmentDefaults sets the deployment fallback for organizations
@@ -91,12 +92,13 @@ func (s *Store) ConfigureSessionMemorySummary(enabled bool) {
 
 // ConfigureSessionMemorySummaryDefaults sets the deployment fallback summary
 // budget used when an organization has no saved settings row.
-func (s *Store) ConfigureSessionMemorySummaryDefaults(profileID string, segmentEvents, segmentBytes, maxCalls, maxInputTokens int) {
+func (s *Store) ConfigureSessionMemorySummaryDefaults(profileID string, segmentEvents, segmentBytes, maxCalls, maxInputTokens, idleTimeoutSeconds int) {
 	s.summaryProfileID = profileID
 	s.summarySegmentEvents = segmentEvents
 	s.summarySegmentBytes = segmentBytes
 	s.summaryMaxCalls = maxCalls
 	s.summaryMaxInputTokens = maxInputTokens
+	s.summaryIdleTimeout = idleTimeoutSeconds
 }
 
 // New opens a connection pool and verifies connectivity.

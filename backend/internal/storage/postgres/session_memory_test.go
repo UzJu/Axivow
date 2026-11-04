@@ -811,7 +811,7 @@ func TestSessionMemoryRelevantByToolAndPath(t *testing.T) {
 	}
 	session := memoryTestSession(t, store, ctx, orgID, "sess-memory-relevance")
 	relevant, err := store.SessionMemoryRelevant(ctx, orgID, session.ID,
-		t0.Add(10*time.Second), 10, "Bash", "/repo", "", "", 10)
+		t0.Add(10*time.Second), 10, "Bash", "/repo", "", "", "", 10)
 	if err != nil {
 		t.Fatalf("SessionMemoryRelevant: %v", err)
 	}
@@ -820,6 +820,92 @@ func TestSessionMemoryRelevantByToolAndPath(t *testing.T) {
 	}
 	if relevant[0].EventID != "rel-1" || relevant[1].EventID != "rel-3" {
 		t.Fatalf("相关事件顺序错误: %+v", relevant)
+	}
+}
+
+func TestSessionMemoryRelevantUsesFTS(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-0000000000c9"
+	bootstrapOrg(ctx, t, store, orgID, "org-memory-fts", "admin")
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-memory-fts", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	base := memoryTestBase(endpoint.ID, "sess-memory-fts")
+	t0 := time.Date(2026, 11, 4, 7, 0, 0, 0, time.UTC)
+	events := []runtime.Event{
+		memoryTestEvent(base, "fts-1", 1, "UserPromptSubmit", t0, map[string]any{"prompt": "needle-fts canary summary target"}),
+		memoryTestEvent(base, "fts-2", 2, "PreToolUse", t0.Add(time.Second), map[string]any{
+			"tool_name": "Read", "tool_input": map[string]any{"file_path": "/other/file"},
+		}),
+	}
+	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != len(events) {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	session := memoryTestSession(t, store, ctx, orgID, "sess-memory-fts")
+	relevant, err := store.SessionMemoryRelevant(ctx, orgID, session.ID,
+		t0.Add(10*time.Second), 10, "", "", "", "", "needle-fts", 10)
+	if err != nil {
+		t.Fatalf("SessionMemoryRelevant: %v", err)
+	}
+	if len(relevant) != 1 || relevant[0].EventID != "fts-1" {
+		t.Fatalf("FTS 应命中 fts-1: %+v", relevant)
+	}
+}
+
+func TestEnqueueIdleSummaryJobs(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-0000000000ca"
+	bootstrapOrg(ctx, t, store, orgID, "org-summary-idle", "admin")
+	settings := judgment.DefaultSettings()
+	settings.DataPolicy = "redacted_excerpt"
+	settings.SessionMemory.Enabled = true
+	settings.SessionMemory.Summary.Enabled = true
+	settings.SessionMemory.Summary.IdleTimeoutSeconds = 60
+	if _, err := store.SaveJudgmentSettings(ctx, orgID, settings); err != nil {
+		t.Fatalf("SaveJudgmentSettings: %v", err)
+	}
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-summary-idle", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	base := memoryTestBase(endpoint.ID, "sess-summary-idle")
+	t0 := time.Date(2026, 11, 4, 8, 0, 0, 0, time.UTC)
+	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{
+		memoryTestEvent(base, "idle-1", 1, "UserPromptSubmit", t0, map[string]any{"prompt": "summarize this"}),
+	}); err != nil || n != 1 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	session := memoryTestSession(t, store, ctx, orgID, "sess-summary-idle")
+	if _, err := store.pool.Exec(ctx, `DELETE FROM runtime_session_memory_jobs WHERE organization_id=$1 AND session_id=$2`, orgID, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `UPDATE runtime_session_memory SET last_observed_at=now()-interval '2 hours', summary_through_sequence=0 WHERE organization_id=$1 AND session_id=$2`, orgID, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := store.EnqueueIdleSummaryJobs(ctx, 10)
+	if err != nil {
+		t.Fatalf("EnqueueIdleSummaryJobs: %v", err)
+	}
+	if queued != 1 {
+		t.Fatalf("idle jobs = %d，期望 1", queued)
+	}
+	var trigger string
+	if err := store.pool.QueryRow(ctx, `SELECT trigger FROM runtime_session_memory_jobs WHERE organization_id=$1 AND session_id=$2 AND status='pending'`, orgID, session.ID).Scan(&trigger); err != nil {
+		t.Fatal(err)
+	}
+	if trigger != "idle" {
+		t.Fatalf("trigger = %q，期望 idle", trigger)
+	}
+	// An active job suppresses a duplicate idle target.
+	if queued, err := store.EnqueueIdleSummaryJobs(ctx, 10); err != nil || queued != 0 {
+		t.Fatalf("重复 idle sweep queued=%d err=%v，期望 0", queued, err)
 	}
 }
 

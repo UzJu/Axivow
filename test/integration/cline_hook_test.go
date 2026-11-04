@@ -132,7 +132,7 @@ func newHookEnv(t *testing.T, policy string) *hookEnv {
 		policyPath:   filepath.Join(home, "state", "policy.json"),
 		spoolPath:    filepath.Join(home, "state", "events.jsonl"),
 		hooksDir:     filepath.Join(home, "Documents", "Cline", "Hooks"),
-		manifestPath: filepath.Join(home, "state", "cline-integration.json"),
+		manifestPath: filepath.Join(home, ".axivow", "cline-integration.json"),
 	}
 	if err := os.MkdirAll(env.stateDir, 0o755); err != nil {
 		t.Fatalf("创建状态目录失败: %v", err)
@@ -279,29 +279,15 @@ func countRecords(records []eventRecord, product, name string) int {
 	return n
 }
 
-// decodeCancel 断言 stdout 是 cancel 决策，并返回 errorMessage。
-func decodeCancel(t *testing.T, raw []byte) string {
+// assertClineWouldBlock 断言 Cline 未实机验证时只记录 would_block/not_applied，
+// 不向客户端输出 cancel。Cline 的阻断能力必须在完成 VM 验收后再升级。
+func assertClineWouldBlock(t *testing.T, records []eventRecord) eventRecord {
 	t.Helper()
-	if len(raw) == 0 {
-		t.Fatal("期望 cancel 输出，实际 stdout 为空")
+	dec := findRecord(t, records, "cline", "AxivowPolicyDecision")
+	if dec.Fields["action"] != "would_block" || dec.Fields["execution_status"] != "not_applied" {
+		t.Fatalf("Cline decision = %v，期望 would_block/not_applied", dec.Fields)
 	}
-	var out map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("决策输出不是合法 JSON: %v (%s)", err, raw)
-	}
-	for key := range out {
-		if key != "cancel" && key != "errorMessage" {
-			t.Fatalf("决策输出包含非契约字段 %q: %s", key, raw)
-		}
-	}
-	if out["cancel"] != true {
-		t.Fatalf("决策输出缺少 cancel:true: %s", raw)
-	}
-	message, _ := out["errorMessage"].(string)
-	if message == "" {
-		t.Fatalf("cancel 决策缺少非空 errorMessage: %s", raw)
-	}
-	return message
+	return dec
 }
 
 func readFixture(t *testing.T, name string) []byte {
@@ -346,7 +332,7 @@ func hookFileName(event string) string {
 }
 
 // TestClineHookFixtureToSpool 覆盖夹具 → hook 命令 → HandleHook → spool 全链路：
-// deny 输出、原生字段、DLP 脱敏、覆盖声明，并且 spool 文本中绝不出现测试密钥。
+// would_block 输出、原生字段、DLP 脱敏、覆盖声明，并且 spool 文本中绝不出现测试密钥。
 func TestClineHookFixtureToSpool(t *testing.T) {
 	env := newHookEnv(t, denyPreToolUsePolicy)
 	payload := preToolUseWithSecret(t)
@@ -355,9 +341,12 @@ func TestClineHookFixtureToSpool(t *testing.T) {
 	if res.code != 0 {
 		t.Fatalf("hook 退出码 = %d，stderr=%s", res.code, res.stderr)
 	}
-	decodeCancel(t, res.stdout)
+	if len(res.stdout) != 0 {
+		t.Fatalf("Cline 未实机验证时不得输出 cancel，实际 %q", res.stdout)
+	}
 
 	records := env.spoolRecords(t)
+	assertClineWouldBlock(t, records)
 	obs := findRecord(t, records, "cline", "PreToolUse")
 	if obs.ProductVersion != fixtureUname {
 		t.Fatalf("product_version = %q，期望 %q", obs.ProductVersion, fixtureUname)
@@ -425,13 +414,14 @@ func TestClineHookFixtureToSpool(t *testing.T) {
 		t.Fatalf("prompt 覆盖状态 = %q，期望 not_observed", states["prompt"])
 	}
 
-	// 策略决定记录必须与实际输出一致：emitted_deny，且指向观察事件。
+	// 策略决定记录必须与实际输出一致：Cline 未实机验证时是 would_block/not_applied，
+	// 且指向观察事件。
 	dec := findRecord(t, records, "cline", "AxivowPolicyDecision")
-	if dec.Fields["execution_status"] != "emitted_deny" {
-		t.Fatalf("execution_status = %v，期望 emitted_deny", dec.Fields["execution_status"])
+	if dec.Fields["execution_status"] != "not_applied" {
+		t.Fatalf("execution_status = %v，期望 not_applied", dec.Fields["execution_status"])
 	}
-	if dec.Fields["action"] != "denied" {
-		t.Fatalf("action = %v，期望 denied", dec.Fields["action"])
+	if dec.Fields["action"] != "would_block" {
+		t.Fatalf("action = %v，期望 would_block", dec.Fields["action"])
 	}
 	if dec.Fields["control_point"] != "PreToolUse" || dec.Fields["rule_id"] != "rule-deny-pretool" {
 		t.Fatalf("决定记录字段错误: %v", dec.Fields)
@@ -545,8 +535,12 @@ func TestClineHookInstallUninstallRoundTrip(t *testing.T) {
 	if err := script.Run(); err != nil {
 		t.Fatalf("执行安装脚本失败: %v (%s)", err, stderr.Bytes())
 	}
-	decodeCancel(t, stdout.Bytes())
-	if countRecords(env.spoolRecords(t), "cline", "PreToolUse") != 1 {
+	if len(stdout.Bytes()) != 0 {
+		t.Fatalf("Cline 未实机验证时不得输出 cancel，实际 %q", stdout.Bytes())
+	}
+	records := env.spoolRecords(t)
+	assertClineWouldBlock(t, records)
+	if countRecords(records, "cline", "PreToolUse") != 1 {
 		t.Fatal("安装脚本执行后 spool 中没有 PreToolUse 记录")
 	}
 
@@ -717,9 +711,12 @@ func TestClineHookHelperAndLocalFallback(t *testing.T) {
 	if helperRes.code != 0 {
 		t.Fatalf("helper 路径 hook 退出码 = %d，stderr=%s", helperRes.code, helperRes.stderr)
 	}
-	helperMessage := decodeCancel(t, helperRes.stdout)
+	if len(helperRes.stdout) != 0 {
+		t.Fatalf("Cline 未实机验证时不得输出 cancel，实际 %q", helperRes.stdout)
+	}
 
 	records := env.spoolRecords(t)
+	helperDecision := assertClineWouldBlock(t, records)
 	if countRecords(records, "cline", "AxivowHelperUnavailable") != 0 {
 		t.Fatal("helper 可达时不应记录 AxivowHelperUnavailable")
 	}
@@ -739,11 +736,8 @@ func TestClineHookHelperAndLocalFallback(t *testing.T) {
 	if localRes.code != 0 {
 		t.Fatalf("本地回退 hook 退出码 = %d，stderr=%s", localRes.code, localRes.stderr)
 	}
-	if len(localRes.stdout) == 0 {
-		t.Fatal("本地回退也必须输出决策")
-	}
-	if got := decodeCancel(t, localRes.stdout); got != helperMessage {
-		t.Fatalf("helper 决策 = %q，本地回退 = %q", helperMessage, got)
+	if len(localRes.stdout) != 0 {
+		t.Fatalf("本地回退也不得输出 cancel，实际 %q", localRes.stdout)
 	}
 	after := env.spoolRecords(t)
 	if len(after) <= before {
@@ -755,6 +749,10 @@ func TestClineHookHelperAndLocalFallback(t *testing.T) {
 	}
 	if countRecords(appended, "cline", "PreToolUse") != 1 {
 		t.Fatal("本地回退必须记录 PreToolUse 事件")
+	}
+	localDecision := assertClineWouldBlock(t, appended)
+	if localDecision.Fields["reason"] != helperDecision.Fields["reason"] {
+		t.Fatalf("helper 决策原因 = %v，本地回退 = %v", helperDecision.Fields["reason"], localDecision.Fields["reason"])
 	}
 }
 

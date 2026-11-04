@@ -122,7 +122,8 @@ runtime_judgment:
     # 投影调用模型生成可验证摘要；摘要只做索引，不替代原始事件，也不把上一版
     # 摘要当输入。需要 models 配置；失败只影响摘要层，不阻塞事件摄入与研判。
     # 取值范围：segment_events 1-200、segment_bytes 4096-262144、
-    # max_calls_per_session 1-500、max_input_tokens 1000-32000；启用后才校验。
+    # max_calls_per_session 1-500、max_input_tokens 1000-32000、
+    # idle_timeout_seconds 60-86400；启用后才校验。
     summary:
       enabled: false
       profile_id: ""             # 空 = 使用 models.default_profile
@@ -130,3 +131,4 @@ runtime_judgment:
       segment_bytes: 65536
       max_calls_per_session: 40
       max_input_tokens: 12000
+      idle_timeout_seconds: 1800

@@ -1,6 +1,6 @@
 # 长会话上下文 AI 研判方案
 
-> 状态：P0 已实现（2026-11-03）；P1 摘要后端与组织级控制台配置已实现，默认关闭；P2/P3 未实现。
+> 状态：P0/P1 已实现（2026-11-04），包含组织级控制台配置、摘要版本/重建、空闲 sweeper、FTS 和同步/告警记忆接入；默认关闭；P2/P3 未实现。
 > 范围：Axivow 运行时安全，长会话（100K–500K 字符/token）下的持续上下文理解、风险累积和下一步拦截。
 > 结论：**不把 500K 原文塞给模型，也不用摘要替代证据。** 采用“不可变事件 + 固定事实/约束 + 关键事件 + 最近窗口 + 相关性检索 + 版本化摘要 + 判决账本”的分层架构。
 
@@ -247,16 +247,18 @@ sequenceDiagram
 ```yaml
 runtime_judgment:
   session_memory:
-    enabled: false          # P0 默认关闭，shadow 验证后开启
-    min_events: 50
-    min_bytes: 65536
+    enabled: false          # 部署默认；控制台保存后按组织覆盖
     recent_window_events: 40
     relevance_limit: 20
-    idle_timeout: 30m
-    retention_days: 90
     max_input_tokens: 12000
-    max_summary_calls_per_session: 40
-    max_summary_tokens_per_session: 250000
+    summary:
+      enabled: false
+      profile_id: ""
+      segment_events: 50
+      segment_bytes: 65536
+      max_calls_per_session: 40
+      max_input_tokens: 12000
+      idle_timeout_seconds: 1800
 ```
 
 严格 YAML 校验，未知字段拒绝；不读取环境变量；密钥仍走受控 Secret 文件。
@@ -308,7 +310,7 @@ runtime_judgment:
 - 10K 投影：`SessionMemorySnapshot` 约 5.3ms。
 - 10K 单事务全链路摄入（记忆开启、批量记忆）：约 1.16s（约 8.6K events/s）。
 - 100K 按 10×10K 批次：约 10.6s（约 9.4K events/s）；100K 单事务优化后约 9.7–11.5s。
-- 500K 按 50×10K 批次：约 45.5s；批后 200 条窗口快照约 9.4ms。该测试开启会话记忆、关闭异步模型研判，不等同于 500K 次模型调用。
+- 500K 按 50×10K 批次：约 46.0s；批后 200 条窗口快照冷启动约 18ms、热路径约 4ms。该测试开启会话记忆、关闭异步模型研判，不等同于 500K 次模型调用。
 - 500K 投影、100 个 key、1000 个路径、100 个 URL host：默认 20 条窗口快照约 7.3ms，200 条窗口约 4.0ms，`BuildContextFromMemory(200)` 约 13.8ms，packet 约 23.8KB。
 - 500K 批量写入测试库约 7.8s；这是直接 SQL 批量构造，不代表真实逐批 Agent 摄入。
 - 相关性检索按当前事件的 tool/path/URL/command 维度分别走索引，再在 Go 中合并评分；`relevance_limit` 默认 20。
@@ -338,14 +340,14 @@ runtime_judgment:
 
 ### P1：模型摘要 + 版本/覆盖/预算（后端已实现，默认关闭）
 
-- `00040_runtime_session_memory_summary.sql`：`runtime_session_memory_versions`、`runtime_session_memory_jobs`、摘要水位字段。
+- `00040_runtime_session_memory_summary.sql`：`runtime_session_memory_versions`、`runtime_session_memory_jobs`、摘要水位字段；`00052_runtime_memory_ops.sql`：空闲摘要超时与 FTS `tsvector`/GIN。
 - `memory/summary.go`、`summary_prompt.go`、`segment.go`：严格 JSON、claim event_ids 必须在段输入内、禁止 summary-of-summary。
 - `jobs/session_memory_worker.go`：source_hash 幂等、租约、退避、5 次失败 degraded、会话级调用预算、预算超限 skipped_budget；每次任务按组织读取控制台配置。
 - `judgment/assemble.go`、`runner.go`：`memory.summary` 只作为索引；摘要不进入 EventText；预算先丢 history，再丢 claims/正文，最后失败；metadata_only 不发送摘要正文，且不生成空摘要。
 - 组织级配置：`runtime_judgment_settings` 保存同步/异步开关、模型 Profile、数据策略、事件/Token 预算、会话记忆与摘要参数；摄入、同步 gRPC、告警 Worker、摘要 Worker 均按组织读取，控制台保存后无需重启。
 - 控制台：运行时防护页可配置并保存上述参数；会话详情展示摘要版本历史、claim/证据事件，并提供 `runtime:judgment_run` 手动重建入口（只入队）。
 - API：`GET .../memory/versions`、`POST .../memory/rebuild`（202）。
-- 尚未完成：最终摘要/超时 sweeper、FTS、500K 次逐事件真实模型成本/限流验收（已做有界真实模型摘要红队样本，见 §10 P1 真实模型验收）。
+- 已完成：空闲 sweeper（`EnqueueIdleSummaryJobs`，每 Worker 分钟扫描）、FTS 相关性维度（`to_tsvector('simple')` + GIN）、告警与同步 gRPC 记忆快照接入。尚未完成：500K 次逐事件真实模型成本/限流验收（已做有界真实模型摘要红队样本，见 §10 P1 真实模型验收）。
 
 验收：fake model 覆盖超时/非法/未知 event_id/注入/预算；相同 source_hash 不重复调用；摘要证据不能单独触发 malicious。
 
