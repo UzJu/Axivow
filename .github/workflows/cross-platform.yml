@@ -212,7 +212,10 @@ jobs:
               profile: headless
           YAML
           "$AGENT_BIN" install --config "$RUNNER_TEMP/agent.yaml" --agent deepseek-harness
-          STATE_FILE="$(find "$HOME/.axivow" "$STATE" -maxdepth 2 -name 'deepseek-harness-*.json' 2>/dev/null | head -n1)"
+          STATE_FILE="$(find "$STATE" -name 'deepseek-harness-*.json' 2>/dev/null | head -n1)"
+          if [ -z "$STATE_FILE" ]; then
+            STATE_FILE="$(find "$HOME/.axivow" -name 'deepseek-harness-*.json' 2>/dev/null | head -n1)"
+          fi
           test -n "$STATE_FILE"
           node - "$(dirname "$STATE_FILE")" <<'NODE'
           const fs = require("node:fs");
