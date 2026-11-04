@@ -31,7 +31,8 @@
 - **覆盖补强（2026-11-04，5 个并行 subagent）**：admin 72.9%、persist 83.7%、pipeline 95.6%、server 92.1%、inspect 79.4%、proxy 77.4%；新增 admin PG/HTTP 集成测试、启动/优雅退出/TLS/故障注入、配额结算、ingest 三端点、bench 基准与 run.sh/CI 包装、scripts/gateway/smoke.sh；OpenAPI 已合并进主契约；前端五页按原型校正并新增页面测试。修复：禁用 Key 未落库、/audit?limit=200 被截断、/traces 默认只返回 1 条、无规则 trace 丢模型、指标把 403 记为 200、示例 gateway.yaml 顶部字段导致无法启动。
 - **正文捕获与 findings（2026-11-04）**：`trace.captureSample` 按 trace id 确定性采样，敏感决策（block/redact/alert 或命中规则）100% 捕获；只保存脱敏后的请求体，observe/alert 的原始正文不落库；响应体仅对非流式 redact 捕获（流式不额外缓冲）。新增 `gateway_trace_content` 写入与 `GET /gateway/traces/{id}/content`，可观测页「输入输出」「检测与评分」展示真实内容与 findings。迁移编号因并行任务占用改为 `00053`。
 - **请求记录与版式（2026-11-04）**：请求记录改为“每个经过网关的请求原样记录”——请求行、请求头、请求体、响应状态/头/正文（单 body 上限 `audit.maxCaptureBytes`），401/429 等鉴权前失败也会记录；内容由 Backend 用 KEK 加密存 `gateway_request_logs`，读取写 `request_log_read` 审计。控制台请求详情展示原文；页面改为全宽，菜单顺序调整为 AI Gateway 在系统管理之前。
-- **仍未覆盖**：真实供应商下的 50M 请求/日容量与保留期实测（1 小时 600 rps soak 脚本 `scripts/ci/gateway-soak.sh` 已启动，结果待记录）；成本、风险评分仍无数据源；P95/覆盖率/流水线健康已由 trace/audit 推导接入。
+- **双接入模式与 Key 分组（2026-11-04）**：路由新增 `authMode: virtual | passthrough`；virtual 校验 Axivow 虚拟 Key 并注入 Provider 凭证，passthrough 保留客户端原始 Header、不注入/不剥离凭证（供已有企业网关接入）。虚拟 Key 增加 `name`/`group` 分类分组并随 Bundle 下发；`allowedModels` 白名单在数据面强制（403 `model_not_allowed`）。应用页重构为「虚拟 Key 接入 / 透传接入」两视图，接入信息明确为 Axivow 网关地址而非模型供应商地址。
+- **仍未覆盖**：真实供应商下的 50M 请求/日容量与保留期实测（1 小时 600 rps soak 脚本 `scripts/ci/gateway-soak.sh` 已启动，结果待记录）；成本、风险评分仍无数据源。
 - **验证口径**：600 rps、5,986 请求、0 错误、p99 0.97ms 是本机 mock 上游的单实例结果，不代表真实供应商网络下的生产容量。
 
 ---
