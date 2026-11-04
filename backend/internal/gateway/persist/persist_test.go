@@ -44,7 +44,12 @@ func newTestPool(t *testing.T) *pgxpool.Pool {
 			started_at timestamptz NOT NULL, latency_ms integer NOT NULL DEFAULT 0,
 			ttft_ms integer NOT NULL DEFAULT 0, input_tokens integer NOT NULL DEFAULT 0,
 			output_tokens integer NOT NULL DEFAULT 0, spans jsonb NOT NULL DEFAULT '[]',
+			findings jsonb NOT NULL DEFAULT '[]',
 			PRIMARY KEY (id, started_at))`,
+		`DROP TABLE IF EXISTS gwtest.gateway_trace_content`,
+		`CREATE TABLE gwtest.gateway_trace_content (
+			trace_id text NOT NULL, created_at timestamptz NOT NULL, content bytea NOT NULL,
+			PRIMARY KEY (trace_id, created_at))`,
 		`DROP TABLE IF EXISTS gwtest.runtime_events`,
 		`CREATE TABLE gwtest.runtime_events (
 			organization_id text NOT NULL, installation_id text NOT NULL, endpoint_id text,
@@ -145,5 +150,23 @@ func TestEventsWriteRuntimeIdempotent(t *testing.T) {
 	_ = pool.QueryRow(ctx, `SELECT installation_id FROM runtime_events LIMIT 1`).Scan(&install)
 	if install != "gateway:org-1" {
 		t.Fatalf("installation_id = %q", install)
+	}
+}
+
+func TestTraceContentRoundTrip(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	store := NewTraces(pool)
+	now := time.Now().UTC()
+	if _, ok, err := store.GetContent(ctx, "missing"); err != nil || ok {
+		t.Fatalf("missing content: ok=%v err=%v", ok, err)
+	}
+	payload := []byte(`{"request":"hello","response":"world"}`)
+	if err := store.PutContent(ctx, "t1", now, payload); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := store.GetContent(ctx, "t1")
+	if err != nil || !ok || string(got) != string(payload) {
+		t.Fatalf("content = %s ok=%v err=%v", got, ok, err)
 	}
 }

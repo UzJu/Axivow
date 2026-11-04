@@ -140,7 +140,9 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	gwStore := admin.New(gwSecret)
 	gwPG := admin.NewPG(store.Pool())
 	gwStore.SetPG(gwPG)
-	gwStore.SetTraces(persist.NewTraces(store.Pool()))
+	gwTraces := persist.NewTraces(store.Pool())
+	gwStore.SetTraces(gwTraces)
+	gwStore.SetContentStore(gwTraces)
 	gwStore.SetEventWriter(persist.NewEvents(store.Pool()))
 	gwStore.SetCredentialStore(gwPG)
 	if err := gwStore.LoadKeys(ctx); err != nil {

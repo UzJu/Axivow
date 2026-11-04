@@ -128,3 +128,54 @@ func TestIngestAuditRequiresStorage(t *testing.T) {
 		t.Fatalf("want 503 without PG, got %d", rec.Code)
 	}
 }
+
+type fakeContentStore struct {
+	payload []byte
+	ok      bool
+	stored  string
+}
+
+func (f *fakeContentStore) PutContent(_ context.Context, traceID string, _ time.Time, payload []byte) error {
+	f.stored = traceID
+	f.payload = payload
+	f.ok = true
+	return nil
+}
+
+func (f *fakeContentStore) GetContent(_ context.Context, traceID string) ([]byte, bool, error) {
+	if !f.ok || traceID != f.stored {
+		return nil, false, nil
+	}
+	return f.payload, true, nil
+}
+
+func TestIngestStoresCapturedContent(t *testing.T) {
+	s := New(nil)
+	s.SetControlToken([]byte("ctl"))
+	s.SetTraces(&fakeTraceStore{})
+	content := &fakeContentStore{}
+	s.SetContentStore(content)
+	h := s.Handler(edSigner{})
+
+	rec := ingestRequest(t, h, "/api/v1/gateway/ingest/traces", "ctl",
+		`{"items":[{"id":"t1","started_at":"2026-11-04T00:00:00Z","content":{"request":"aGVsbG8="}}]}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if content.stored != "t1" || len(content.payload) == 0 {
+		t.Fatalf("content not stored: %q %s", content.stored, content.payload)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/traces/t1/content", nil)
+	got := httptest.NewRecorder()
+	h.ServeHTTP(got, req)
+	if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "hello") {
+		t.Fatalf("content endpoint = %d %s", got.Code, got.Body.String())
+	}
+
+	missing := httptest.NewRecorder()
+	h.ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/api/v1/gateway/traces/missing/content", nil))
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("missing content = %d", missing.Code)
+	}
+}

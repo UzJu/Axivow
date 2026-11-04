@@ -107,6 +107,9 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 					return nil
 				}
 				out, blocked, err := opts.InspectJSON(resp.Request.Context(), raw)
+				if rec, ok := trace.RecorderFromContext(resp.Request.Context()); ok && err == nil {
+					rec.SetResponseContent(out)
+				}
 				if err != nil {
 					return err
 				}

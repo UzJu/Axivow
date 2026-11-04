@@ -83,7 +83,14 @@ var gatewayTestSchema = []string{
 		input_tokens  integer NOT NULL DEFAULT 0,
 		output_tokens integer NOT NULL DEFAULT 0,
 		spans         jsonb NOT NULL DEFAULT '[]',
+		findings      jsonb NOT NULL DEFAULT '[]',
 		PRIMARY KEY (id, started_at)
+	)`,
+	`CREATE TABLE gateway_trace_content (
+		trace_id   text NOT NULL,
+		created_at timestamptz NOT NULL,
+		content    bytea NOT NULL,
+		PRIMARY KEY (trace_id, created_at)
 	)`,
 }
 

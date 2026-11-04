@@ -18,6 +18,26 @@ type Trace struct {
 	InputTokens  int       `json:"input_tokens"`
 	OutputTokens int       `json:"output_tokens"`
 	Spans        []Span    `json:"spans,omitempty"`
+	Findings     []Finding `json:"findings,omitempty"`
+	// Content is only populated when capture is enabled. Bodies are stored
+	// redacted in gateway_trace_content, never in the trace row.
+	Content *CapturedContent `json:"content,omitempty"`
+}
+
+// Finding is the detection summary attached to a trace.
+type Finding struct {
+	RuleID    string `json:"rule_id"`
+	Detector  string `json:"detector"`
+	Action    string `json:"action"`
+	FieldPath string `json:"field_path,omitempty"`
+	Count     int    `json:"count"`
+}
+
+// CapturedContent carries the redacted request/response bodies for a sampled
+// trace. Both fields are optional.
+type CapturedContent struct {
+	Request  []byte `json:"request,omitempty"`
+	Response []byte `json:"response,omitempty"`
 }
 
 type Span struct {

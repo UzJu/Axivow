@@ -45,6 +45,7 @@ type Store struct {
 	version   int
 	pg        *PG
 	traces    TraceStore
+	content   ContentStore
 	events    EventWriter
 	orgID     string
 	ctlToken  []byte
@@ -75,6 +76,15 @@ type TraceStore interface {
 type EventWriter interface {
 	WriteRuntime(ctx context.Context, orgID string, ev events.Event) error
 }
+
+// ContentStore stores redacted bodies for captured traces.
+type ContentStore interface {
+	PutContent(ctx context.Context, traceID string, at time.Time, payload []byte) error
+	GetContent(ctx context.Context, traceID string) ([]byte, bool, error)
+}
+
+// SetContentStore enables trace content capture storage.
+func (s *Store) SetContentStore(c ContentStore) { s.content = c }
 
 // SetTraces enables the observability and usage views.
 func (s *Store) SetTraces(t TraceStore) { s.traces = t }

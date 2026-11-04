@@ -190,6 +190,14 @@ func (s *Store) Handler(sig Signer) http.Handler {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
 				return
 			}
+			if s.content != nil && t.Content != nil && (len(t.Content.Request) > 0 || len(t.Content.Response) > 0) {
+				payload, err := json.Marshal(t.Content)
+				if err == nil {
+					if err := s.content.PutContent(r.Context(), t.ID, t.StartedAt, payload); err != nil {
+						slog.Warn("gateway trace content store failed", "trace_id", t.ID, "error", err)
+					}
+				}
+			}
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": len(body.Items)})
 	})
@@ -410,6 +418,41 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			items = []trace.Trace{}
 		}
 		writeJSON(w, 200, map[string]any{"items": items, "has_more": hasMore})
+	})
+	mux.HandleFunc("/api/v1/gateway/traces/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/traces/")
+		id = strings.TrimSuffix(id, "/content")
+		if id == "" || strings.Contains(id, "/") || !strings.HasSuffix(r.URL.Path, "/content") {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
+		if s.content == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "content_store_disabled"})
+			return
+		}
+		payload, ok, err := s.content.GetContent(r.Context(), id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read_failed"})
+			return
+		}
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "content_not_captured"})
+			return
+		}
+		var captured trace.CapturedContent
+		if err := json.Unmarshal(payload, &captured); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "invalid_content"})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]string{
+			"request":  string(captured.Request),
+			"response": string(captured.Response),
+		})
 	})
 	mux.HandleFunc("/api/v1/gateway/usage", func(w http.ResponseWriter, r *http.Request) {
 		if s.pg == nil {
