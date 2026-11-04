@@ -46,6 +46,9 @@ func newTestPool(t *testing.T) *pgxpool.Pool {
 			output_tokens integer NOT NULL DEFAULT 0, spans jsonb NOT NULL DEFAULT '[]',
 			findings jsonb NOT NULL DEFAULT '[]',
 			PRIMARY KEY (id, started_at))`,
+		`DROP TABLE IF EXISTS gwtest.gateway_request_logs`,
+		`CREATE TABLE gwtest.gateway_request_logs (
+			request_id text PRIMARY KEY, captured_at timestamptz NOT NULL DEFAULT now(), content bytea NOT NULL)`,
 		`DROP TABLE IF EXISTS gwtest.gateway_trace_content`,
 		`CREATE TABLE gwtest.gateway_trace_content (
 			trace_id text NOT NULL, created_at timestamptz NOT NULL, content bytea NOT NULL,
@@ -182,5 +185,24 @@ func TestTraceContentRoundTrip(t *testing.T) {
 	got, ok, err := store.GetContent(ctx, "t1")
 	if err != nil || !ok || string(got) != string(payload) {
 		t.Fatalf("content = %s ok=%v err=%v", got, ok, err)
+	}
+}
+
+func TestRequestLogRoundTrip(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	store := NewRequestLogs(pool)
+	if _, ok, err := store.Get(ctx, "missing"); err != nil || ok {
+		t.Fatalf("missing = %v %v", ok, err)
+	}
+	if err := store.Put(ctx, "req-1", time.Now().UTC(), []byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(ctx, "req-1", time.Now().UTC(), []byte("sealed-2")); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := store.Get(ctx, "req-1")
+	if err != nil || !ok || string(got) != "sealed-2" {
+		t.Fatalf("get = %q %v %v", got, ok, err)
 	}
 }

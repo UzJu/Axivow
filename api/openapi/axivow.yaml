@@ -3358,6 +3358,53 @@ paths:
               schema: { $ref: '#/components/schemas/GatewayUsageHealth' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/request-logs/{requestID}:
+    get:
+      operationId: getGatewayRequestLog
+      tags: [gateway]
+      summary: 读取某个请求的原始请求/响应（加密存储，读取写审计）
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: requestID
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 原始请求与响应
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GatewayRequestLog' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /gateway/ingest/request-log:
+    post:
+      operationId: ingestGatewayRequestLog
+      tags: [gateway]
+      summary: 上报一个请求的原始请求/响应（服务令牌）
+      security:
+        - gatewayBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_id]
+              properties:
+                request_id: { type: string }
+                request: { type: string }
+                response: { type: string }
+                truncated: { type: boolean }
+                captured_at: { type: string, format: date-time }
+      responses:
+        '202': { description: 已接收 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /gateway/credentials/{providerID}:
     get:
       operationId: getGatewayCredentialStatus
@@ -4890,6 +4937,14 @@ components:
         dedup_key: { type: string, description: Organization-scoped aggregation key. }
         protection_id: { type: string }
         rule_id: { type: string }
+        detection_source:
+          type: string
+          enum: [rule, ai, rule+ai, unknown]
+          description: |
+            Which detection layer produced this alert. `rule` is a deterministic
+            rule hit, `ai` is an AI contextual judgment hit without a rule,
+            `rule+ai` means both. `unknown` means the server did not report a
+            source; never infer it from the presence of an AI judgment.
         severity:
           $ref: '#/components/schemas/AlertSeverity'
         rule_severity:
@@ -6802,6 +6857,12 @@ components:
         model: { type: string }
         requests: { type: integer }
         tokens: { type: integer }
+    GatewayRequestLog:
+      type: object
+      properties:
+        request: { type: string }
+        response: { type: string }
+        truncated: { type: boolean }
     GatewayUsageHealth:
       type: object
       properties:

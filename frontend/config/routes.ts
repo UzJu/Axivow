@@ -2,7 +2,7 @@
  * Axivow 控制台信息架构，对应 docs/design/interaction-and-data-contracts.md
  * NAV-01a 的全局菜单。access 仅控制菜单可见性；授权始终由 Backend 校验。
  *
- * 结构：安全概览 / AI BOM / 运行时安全 / 安全检测 / 安全防护 / 系统管理 / AI Gateway。
+ * 结构：安全概览 / AI BOM / 运行时安全 / 安全检测 / 安全防护 / AI Gateway / 系统管理。
  * 安全评估与策略中心不再作为一级菜单：检测任务与报告归入“安全检测”，
  * 规则配置与发布归入“安全防护”，响应任务归入运行时安全 → 响应记录。
  */
@@ -150,6 +150,19 @@ export default [
     ],
   },
   {
+    path: '/gateway',
+    name: 'AI Gateway',
+    icon: 'cloud',
+    routes: [
+      { path: '/gateway', redirect: '/gateway/apps' },
+      { path: '/gateway/apps', name: '应用与接入', access: 'canGateway', component: './gateway/apps' },
+      { path: '/gateway/routes', name: '模型与路由', access: 'canGateway', component: './gateway/routes' },
+      { path: '/gateway/requests', name: '请求记录', access: 'canGateway', component: './gateway/requests' },
+      { path: '/gateway/observability', name: '可观测', access: 'canGateway', component: './gateway/observability' },
+      { path: '/gateway/usage', name: '用量与健康', access: 'canGateway', component: './gateway/usage' },
+    ],
+  },
+  {
     path: '/system',
     name: '系统管理',
     icon: 'setting',
@@ -187,19 +200,6 @@ export default [
         access: 'canAudit',
         component: './audit',
       },
-    ],
-  },
-  {
-    path: '/gateway',
-    name: 'AI Gateway',
-    icon: 'cloud',
-    routes: [
-      { path: '/gateway', redirect: '/gateway/apps' },
-      { path: '/gateway/apps', name: '应用与接入', access: 'canGateway', component: './gateway/apps' },
-      { path: '/gateway/routes', name: '模型与路由', access: 'canGateway', component: './gateway/routes' },
-      { path: '/gateway/requests', name: '请求记录', access: 'canGateway', component: './gateway/requests' },
-      { path: '/gateway/observability', name: '可观测', access: 'canGateway', component: './gateway/observability' },
-      { path: '/gateway/usage', name: '用量与健康', access: 'canGateway', component: './gateway/usage' },
     ],
   },
   // 旧路径保留重定向，避免已有链接失效。

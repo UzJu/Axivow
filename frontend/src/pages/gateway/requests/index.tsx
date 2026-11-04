@@ -21,7 +21,12 @@ import {
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { type GatewayAudit, listAudit } from '@/services/axivow/gateway';
+import {
+  type GatewayAudit,
+  type GatewayRequestLog,
+  getRequestLog,
+  listAudit,
+} from '@/services/axivow/gateway';
 import {
   DecisionTag,
   EmptyState,
@@ -135,6 +140,26 @@ export default function GatewayRequestsPage() {
   const [range, setRange] = useState<AppliedRange>(() => presetRange('24h'));
   const [search, setSearch] = useState('');
   const [detail, setDetail] = useState<AuditRow | null>(null);
+  const [rawLog, setRawLog] = useState<GatewayRequestLog | null>(null);
+  const [rawLogLoading, setRawLogLoading] = useState(false);
+
+  useEffect(() => {
+    if (!detail) {
+      setRawLog(null);
+      return;
+    }
+    let alive = true;
+    setRawLogLoading(true);
+    void getRequestLog(detail.event_id).then((value) => {
+      if (alive) {
+        setRawLog(value);
+        setRawLogLoading(false);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [detail]);
 
   const runQuery = useCallback(
     async (
@@ -487,7 +512,7 @@ export default function GatewayRequestsPage() {
         }
         open={detail !== null}
         onClose={() => setDetail(null)}
-        size={560}
+        size={760}
         destroyOnHidden
       >
         {detail ? (
@@ -617,8 +642,74 @@ export default function GatewayRequestsPage() {
                 <Typography.Text type="secondary">无命中规则</Typography.Text>
               )}
             </div>
-            <div className={styles.muted}>
-              请求与响应正文不在此处展示；检测证据仅保留规则、字段路径与动作。
+            <div>
+              <Typography.Text
+                strong
+                style={{ display: 'block', marginBottom: 10 }}
+              >
+                原始请求与响应
+              </Typography.Text>
+              {rawLogLoading ? (
+                <Typography.Text type="secondary">加载中…</Typography.Text>
+              ) : rawLog && (rawLog.request || rawLog.response) ? (
+                <>
+                  {rawLog.truncated ? (
+                    <Tag color="orange" style={{ marginBottom: 8 }}>
+                      正文超过单条上限，已截断
+                    </Tag>
+                  ) : null}
+                  {rawLog.request ? (
+                    <div style={{ marginBottom: 12 }}>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        请求（原样）
+                      </Typography.Text>
+                      <pre
+                        style={{
+                          margin: '6px 0 0',
+                          padding: 12,
+                          background: token.colorFillQuaternary,
+                          borderRadius: token.borderRadius,
+                          fontSize: 12,
+                          lineHeight: '20px',
+                          whiteSpace: 'pre-wrap',
+                          wordBreak: 'break-all',
+                          maxHeight: 320,
+                          overflow: 'auto',
+                        }}
+                      >
+                        {rawLog.request}
+                      </pre>
+                    </div>
+                  ) : null}
+                  {rawLog.response ? (
+                    <div>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        响应（原样）
+                      </Typography.Text>
+                      <pre
+                        style={{
+                          margin: '6px 0 0',
+                          padding: 12,
+                          background: token.colorFillQuaternary,
+                          borderRadius: token.borderRadius,
+                          fontSize: 12,
+                          lineHeight: '20px',
+                          whiteSpace: 'pre-wrap',
+                          wordBreak: 'break-all',
+                          maxHeight: 320,
+                          overflow: 'auto',
+                        }}
+                      >
+                        {rawLog.response}
+                      </pre>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <Typography.Text type="secondary">
+                  该请求没有原始记录（Gateway 未开启 body 捕获，或记录已过保留期）。
+                </Typography.Text>
+              )}
             </div>
           </>
         ) : null}
