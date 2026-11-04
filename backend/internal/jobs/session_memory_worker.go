@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 	"github.com/UzJu/Axivow/backend/internal/runtime/memory"
 )
 
@@ -42,6 +44,13 @@ type SessionSummaryStore interface {
 	CompleteSummaryJob(ctx context.Context, orgID, jobID string) error
 	FailSummaryJob(ctx context.Context, orgID, jobID, code string, retryAt time.Time) error
 	SkipSummaryJob(ctx context.Context, orgID, jobID, code string) error
+}
+
+// summarySettingsReader is optional so older test stores and deployments keep
+// working; the production store implements it and its organization settings
+// override the deployment Worker defaults.
+type summarySettingsReader interface {
+	GetJudgmentSettings(ctx context.Context, orgID string) (judgment.Settings, error)
 }
 
 // SessionMemoryWorkerConfig 是摘要 Worker 的运行时预算。零值使用默认值。
@@ -130,35 +139,47 @@ func (w *SessionMemoryWorker) ProcessOne(ctx context.Context) (bool, error) {
 }
 
 func (w *SessionMemoryWorker) process(ctx context.Context, job memory.SummaryJob) (bool, error) {
+	cfg, enabled, err := w.configFor(ctx, job.OrganizationID)
+	if err != nil {
+		return true, w.fail(ctx, job, "store_unavailable", err)
+	}
+	if !enabled {
+		// A queued job can survive a console toggle. Complete it without a model
+		// call; the next enabled ingestion will enqueue a fresh target.
+		if err := w.store.CompleteSummaryJob(ctx, job.OrganizationID, job.ID); err != nil {
+			return true, err
+		}
+		return true, nil
+	}
 	calls, err := w.store.SummaryCallCount(ctx, job.OrganizationID, job.SessionID)
 	if err != nil {
 		return true, w.fail(ctx, job, "store_unavailable", err)
 	}
-	if calls > w.cfg.MaxCallsPerSession {
+	if calls > cfg.MaxCallsPerSession {
 		if err := w.store.SkipSummaryJob(ctx, job.OrganizationID, job.ID, "skipped_budget"); err != nil {
 			return true, err
 		}
 		w.logger.Info("会话摘要达到调用预算，已跳过",
 			"job", job.ID, "session", job.SessionID, "calls", calls,
-			"max_calls", w.cfg.MaxCallsPerSession)
+			"max_calls", cfg.MaxCallsPerSession)
 		return true, nil
 	}
 
-	model, profileID, err := w.resolveModel()
+	model, profileID, err := w.resolveModel(cfg.ProfileID)
 	if err != nil {
 		return true, w.fail(ctx, job, "model_unconfigured", err)
 	}
 
-	maxBytes := w.cfg.SegmentBytes
-	if w.cfg.MaxInputTokens > 0 {
+	maxBytes := cfg.SegmentBytes
+	if cfg.MaxInputTokens > 0 {
 		// 粗略预算：CJK 约 3 字节/token，ASCII 约 4 字节/token；取 3 作为
 		// 保守上限，避免分段明显超过 max_input_tokens。
-		if tokenBytes := w.cfg.MaxInputTokens * 3; tokenBytes < maxBytes {
+		if tokenBytes := cfg.MaxInputTokens * 3; tokenBytes < maxBytes {
 			maxBytes = tokenBytes
 		}
 	}
 	segment, ok, err := w.store.SummarySegment(ctx, job.OrganizationID, job.SessionID,
-		job.AfterSequence, job.TargetSequence, w.cfg.SegmentEvents, maxBytes)
+		job.AfterSequence, job.TargetSequence, cfg.SegmentEvents, maxBytes)
 	if err != nil {
 		return true, w.fail(ctx, job, "segment_unavailable", err)
 	}
@@ -274,7 +295,47 @@ func (w *SessionMemoryWorker) fail(ctx context.Context, job memory.SummaryJob, c
 	return nil
 }
 
-func (w *SessionMemoryWorker) resolveModel() (Model, string, error) {
+// configFor resolves the effective per-organization summary budget. The
+// deployment config remains the fallback for stores that cannot expose saved
+// settings (including test doubles).
+func (w *SessionMemoryWorker) configFor(ctx context.Context, orgID string) (SessionMemoryWorkerConfig, bool, error) {
+	cfg := w.cfg
+	reader, ok := w.store.(summarySettingsReader)
+	if !ok {
+		return cfg, cfg.Enabled, nil
+	}
+	settings, err := reader.GetJudgmentSettings(ctx, orgID)
+	if err != nil {
+		return cfg, false, err
+	}
+	cfg.Enabled = settings.SessionMemory.Summary.Enabled &&
+		strings.EqualFold(settings.DataPolicy, "redacted_excerpt")
+	if !cfg.Enabled {
+		return cfg, false, nil
+	}
+	if settings.SessionMemory.Summary.ProfileID != "" {
+		cfg.ProfileID = settings.SessionMemory.Summary.ProfileID
+	}
+	if settings.SessionMemory.Summary.SegmentEvents > 0 {
+		cfg.SegmentEvents = settings.SessionMemory.Summary.SegmentEvents
+	}
+	if settings.SessionMemory.Summary.SegmentBytes > 0 {
+		cfg.SegmentBytes = settings.SessionMemory.Summary.SegmentBytes
+	}
+	if settings.SessionMemory.Summary.MaxCallsPerSession > 0 {
+		cfg.MaxCallsPerSession = settings.SessionMemory.Summary.MaxCallsPerSession
+	}
+	if settings.SessionMemory.Summary.MaxInputTokens > 0 {
+		cfg.MaxInputTokens = settings.SessionMemory.Summary.MaxInputTokens
+	}
+	cfg.SegmentEvents = clampInt(cfg.SegmentEvents, defaultSummarySegmentEvents, 1, memory.MaxSummarySegmentEvents)
+	cfg.SegmentBytes = clampInt(cfg.SegmentBytes, defaultSummarySegmentBytes, memory.MinSummarySegmentBytes, memory.MaxSummarySegmentBytes)
+	cfg.MaxCallsPerSession = clampInt(cfg.MaxCallsPerSession, defaultSummaryMaxCalls, 1, 500)
+	cfg.MaxInputTokens = clampInt(cfg.MaxInputTokens, defaultSummaryMaxTokens, 1000, 32000)
+	return cfg, true, nil
+}
+
+func (w *SessionMemoryWorker) resolveModel(profileID string) (Model, string, error) {
 	if w.models == nil {
 		return nil, "", errors.New("摘要模型来源未配置")
 	}
@@ -285,7 +346,7 @@ func (w *SessionMemoryWorker) resolveModel() (Model, string, error) {
 	if model == nil {
 		return nil, "", errors.New("摘要模型不可用")
 	}
-	return model, w.cfg.ProfileID, nil
+	return model, profileID, nil
 }
 
 func summaryModelName(model Model, profileID string) string {

@@ -91,7 +91,7 @@ func tempIngestMigrationDir(t *testing.T) string {
 		if _, err := fmt.Sscanf(match[1], "%d", &version); err != nil {
 			continue
 		}
-		if version >= 45 {
+		if version >= 45 && version <= 50 {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(source, entry.Name()))
@@ -326,7 +326,7 @@ WHERE organization_id = $2 AND installation_id = $3 AND event_id = $4`,
 
 	mark = time.Now()
 	for sessionID, sessionEvents := range memoryEventsBySession {
-		store.recordSessionMemoryBatch(ctx, tx, orgID, sessionID, sessionEvents)
+		store.recordSessionMemoryBatch(ctx, tx, orgID, sessionID, sessionEvents, "redacted_excerpt")
 	}
 	p.MemoryBatch += time.Since(mark)
 

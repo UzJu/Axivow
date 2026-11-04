@@ -36,6 +36,32 @@ type Config struct {
 	SessionMemoryMaxInputTokens int
 }
 
+// withSettings overlays organization-owned values on a deployment default.
+func (c Config) withSettings(s Settings) Config {
+	c.ProfileID = s.ProfileID
+	if s.DataPolicy == string(DataPolicyRedactedExcerpt) || s.DataPolicy == string(DataPolicyMetadataOnly) {
+		c.DataPolicy = DataPolicy(s.DataPolicy)
+	}
+	if s.MaxEvents > 0 {
+		c.MaxEvents = s.MaxEvents
+	}
+	if s.MaxInputTokens > 0 {
+		c.MaxInputTokens = s.MaxInputTokens
+	}
+	c.Shadow = s.Shadow
+	c.SessionMemoryEnabled = s.SessionMemory.Enabled
+	if s.SessionMemory.RecentWindowEvents > 0 {
+		c.RecentWindowEvents = s.SessionMemory.RecentWindowEvents
+	}
+	if s.SessionMemory.RelevanceLimit > 0 {
+		c.RelevanceLimit = s.SessionMemory.RelevanceLimit
+	}
+	if s.SessionMemory.MaxInputTokens > 0 {
+		c.SessionMemoryMaxInputTokens = s.SessionMemory.MaxInputTokens
+	}
+	return c
+}
+
 // Model is the bounded model invocation surface. *modelprovider.Service
 // implements it; tests provide a deterministic fake.
 type Model interface {
@@ -103,6 +129,40 @@ func (r *Runner) ProcessOne(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return r.processClaimed(ctx, job)
+}
+
+// ForOrganization returns a runner configured by the organization's saved
+// runtime settings. The synchronous gRPC judge uses this so a console change
+// applies to pre-action judgment without a process restart.
+func (r *Runner) ForOrganization(ctx context.Context, orgID string) *Runner {
+	reader, ok := r.Store.(interface {
+		GetJudgmentSettings(context.Context, string) (Settings, error)
+	})
+	if !ok {
+		return r
+	}
+	settings, err := reader.GetJudgmentSettings(ctx, orgID)
+	if err != nil {
+		if r.Logger != nil {
+			r.Logger.Warn("读取组织研判配置失败，使用部署默认值", "organization_id", orgID, "error", err)
+		}
+		return r
+	}
+	clone := *r
+	clone.Config = r.Config.withSettings(settings)
+	return &clone
+}
+
+func (r *Runner) processClaimed(ctx context.Context, job Job) (bool, error) {
+	effective := r.ForOrganization(ctx, job.OrganizationID)
+	if effective != r {
+		return effective.processClaimedWithSettings(ctx, job)
+	}
+	return r.processClaimedWithSettings(ctx, job)
+}
+
+func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool, error) {
 	now := r.now()
 	judgment := Judgment{
 		OrganizationID: job.OrganizationID,
@@ -124,6 +184,7 @@ func (r *Runner) ProcessOne(ctx context.Context) (bool, error) {
 		return r.saveFailure(ctx, job, judgment, "session_unavailable", nil)
 	}
 	var alert runtime.Alert
+	var err error
 	if strings.TrimSpace(job.AlertID) == "" {
 		// Continuous session adjudication: there is no alert or rule signal.
 		// Build a synthetic scope from the stored session; it only feeds the

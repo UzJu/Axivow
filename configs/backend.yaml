@@ -98,9 +98,9 @@ dlp:
 # 独立模型文件支持控制台原子保存，API/Worker 自动读取最新版本。
 models_file: "models.yaml"
 
-# 运行时上下文语义研判：Worker 可用性开关。组织级异步研判默认关闭，
-# 需要在控制台“运行时防护 → AI 研判设置”中显式开启；开启后复用 models
-# 的默认 profile，不需要为 DeepSeek-v4-flash 单独创建配置。
+# 运行时上下文语义研判：以下值是部署默认值，只用于组织尚未在控制台保存
+# 配置的情况。控制台“运行时防护 → 运行时安全与 AI 研判”保存后，同步/异步
+# 研判、会话记忆和摘要 Worker 均按组织配置执行，无需重启。
 runtime_judgment:
   enabled: true
   profile_id: ""              # 空 = 使用 models.default_profile

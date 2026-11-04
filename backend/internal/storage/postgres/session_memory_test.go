@@ -533,6 +533,54 @@ func TestSessionMemoryDisabledStopsCollectionAndReads(t *testing.T) {
 	}
 }
 
+func TestOrganizationSettingsOverrideDeploymentMemorySwitch(t *testing.T) {
+	store := newTestStore(t)
+	// Deployment default is off; the organization row saved from the console is
+	// the effective switch and must work without a process restart.
+	store.ConfigureSessionMemory(false, "metadata_only")
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-0000000000c4"
+	bootstrapOrg(ctx, t, store, orgID, "org-memory-console", "admin")
+	settings := judgment.DefaultSettings()
+	settings.SessionMemory.Enabled = true
+	settings.DataPolicy = "redacted_excerpt"
+	if _, err := store.SaveJudgmentSettings(ctx, orgID, settings); err != nil {
+		t.Fatalf("SaveJudgmentSettings: %v", err)
+	}
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-memory-console", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	base := memoryTestBase(endpoint.ID, "sess-memory-console")
+	t0 := time.Date(2026, 11, 4, 6, 0, 0, 0, time.UTC)
+	events := []runtime.Event{
+		memoryTestEvent(base, "console-1", 1, "UserPromptSubmit", t0, map[string]any{"prompt": "must keep this"}),
+	}
+	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != len(events) {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	session := memoryTestSession(t, store, ctx, orgID, "sess-memory-console")
+	snapshot, err := store.SessionMemorySnapshot(ctx, orgID, session.ID)
+	if err != nil {
+		t.Fatalf("SessionMemorySnapshot: %v", err)
+	}
+	if len(snapshot.Recent) != 1 || snapshot.Recent[0].Excerpt == "" {
+		t.Fatalf("组织设置启用后应按 redacted_excerpt 写入记忆: %+v", snapshot.Recent)
+	}
+
+	// Saving the console switch off takes effect for the next batch while the
+	// deployment default stays unchanged.
+	settings.SessionMemory.Enabled = false
+	if _, err := store.SaveJudgmentSettings(ctx, orgID, settings); err != nil {
+		t.Fatalf("SaveJudgmentSettings off: %v", err)
+	}
+	if _, err := store.SessionMemorySnapshot(ctx, orgID, session.ID); !errors.Is(err, memory.ErrDisabled) {
+		t.Fatalf("组织关闭记忆后快照应返回 ErrDisabled，实际 %v", err)
+	}
+}
+
 func TestSessionMemoryMetadataOnlyStoresNoContent(t *testing.T) {
 	store := newTestStore(t)
 	store.ConfigureSessionMemory(true, "metadata_only")

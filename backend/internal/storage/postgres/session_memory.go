@@ -310,11 +310,15 @@ func (s *Store) SessionMemorySnapshotLimit(ctx context.Context, orgID, sessionID
 }
 
 func (s *Store) sessionMemorySnapshot(ctx context.Context, orgID, sessionID string, recentLimit int) (memory.Snapshot, error) {
-	if !s.sessionMemoryEnabled {
+	settings, err := s.GetJudgmentSettings(ctx, orgID)
+	if err != nil {
+		return memory.Snapshot{}, err
+	}
+	if !settings.SessionMemory.Enabled {
 		return memory.Snapshot{}, memory.ErrDisabled
 	}
 	var exists int
-	err := s.pool.QueryRow(ctx, `
+	err = s.pool.QueryRow(ctx, `
 SELECT 1 FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, sessionID).Scan(&exists)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return memory.Snapshot{}, runtime.ErrNotFound
@@ -355,7 +359,7 @@ SELECT 1 FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, ses
 			snapshot.Coverage.EventsPurged = true
 		}
 	}
-	if s.sessionSummaryEnabled && strings.EqualFold(s.sessionMemoryDataPolicy, "redacted_excerpt") {
+	if settings.SessionMemory.Summary.Enabled && strings.EqualFold(settings.DataPolicy, "redacted_excerpt") {
 		if summary, err := s.SessionMemorySummary(ctx, orgID, sessionID); err == nil && summary.Available {
 			snapshot.Summary = &summary
 			snapshot.Coverage.SummaryAvailable = true
@@ -537,7 +541,11 @@ LIMIT $3`, orgID, sessionID, limit+1)
 // current action. It queries each indexed dimension separately and merges
 // scores in Go, avoiding an OR scan over the full projection table.
 func (s *Store) SessionMemoryRelevant(ctx context.Context, orgID, sessionID string, before time.Time, beforeSequence int64, toolName, pathDir, urlHost, commandDigest string, limit int) ([]memory.Projection, error) {
-	if !s.sessionMemoryEnabled {
+	settings, err := s.GetJudgmentSettings(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if !settings.SessionMemory.Enabled {
 		return nil, memory.ErrDisabled
 	}
 	if limit <= 0 {

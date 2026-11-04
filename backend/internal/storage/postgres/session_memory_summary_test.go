@@ -15,8 +15,8 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/runtime/memory"
 )
 
-// newSummaryTestStore applies migrations only up to 00040 so tests are not
-// blocked by in-progress migrations owned by other workstreams.
+// newSummaryTestStore applies all committed migrations, including the
+// organization runtime-settings row required by summary version writes.
 func newSummaryTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -36,9 +36,9 @@ func newSummaryTestStore(t *testing.T) *Store {
 		db.Close()
 		t.Fatalf("设置 goose dialect: %v", err)
 	}
-	if err := goose.UpTo(db, "../../../migrations", 40); err != nil {
+	if err := goose.UpTo(db, "../../../migrations", 51); err != nil {
 		db.Close()
-		t.Fatalf("迁移测试库到 40: %v", err)
+		t.Fatalf("迁移测试库到 51: %v", err)
 	}
 	db.Close()
 	store, err := New(ctx, testConfig())

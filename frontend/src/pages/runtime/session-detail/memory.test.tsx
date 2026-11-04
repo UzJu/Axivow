@@ -320,7 +320,16 @@ describe('SessionMemoryCard', () => {
   });
 
   it('展示模型摘要、claim 和事件证据，不把摘要当原始证据', async () => {
-    http.request.mockResolvedValue(memoryWithSummary());
+    const summary = memoryWithSummary();
+    http.request.mockImplementation(async (url: string) => {
+      if (url.includes('/memory/versions')) {
+        return {
+          items: summary.summary ? [summary.summary] : [],
+          next_before: 0,
+        };
+      }
+      return summary;
+    });
 
     await renderMemory();
 
@@ -334,7 +343,10 @@ describe('SessionMemoryCard', () => {
     await expect
       .element(page.getByText(/恶意、阻断或外传结论必须回查/))
       .toBeVisible();
-    expect(http.request).toHaveBeenCalledTimes(1);
+    await expect
+      .element(page.getByText('摘要版本历史（1）'))
+      .toBeVisible();
+    expect(http.request).toHaveBeenCalledTimes(2);
   });
 
   it('后端声明摘要可用但未返回摘要时明确显示状态不一致', async () => {

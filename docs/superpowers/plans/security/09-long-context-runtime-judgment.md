@@ -1,6 +1,6 @@
 # 长会话上下文 AI 研判方案
 
-> 状态：P0 已实现（2026-11-03）；P1 摘要后端已实现但默认关闭；P2/P3 未实现。
+> 状态：P0 已实现（2026-11-03）；P1 摘要后端与组织级控制台配置已实现，默认关闭；P2/P3 未实现。
 > 范围：Axivow 运行时安全，长会话（100K–500K 字符/token）下的持续上下文理解、风险累积和下一步拦截。
 > 结论：**不把 500K 原文塞给模型，也不用摘要替代证据。** 采用“不可变事件 + 固定事实/约束 + 关键事件 + 最近窗口 + 相关性检索 + 版本化摘要 + 判决账本”的分层架构。
 
@@ -319,7 +319,8 @@ runtime_judgment:
 
 - 摘要 Worker：DeepSeek-v4-flash，50 条合成事件，成功生成 1 个 version、4 条 claim、334 字符摘要；耗时约 9s，输入/输出 token 约 2468/1536。claim 全部引用段内事件。
 - 500K 蒸馏上下文：直接构造 500K 投影，按 200 条窗口 + keys + relevance 组装；真实模型调用约 2.56s，成功返回 `succeeded/benign/risk=2`，2 条证据，输入/输出 token 约 8305/358。
-- 这两项验证的是“真实模型能消费 P1 摘要/500K 蒸馏上下文”，不是 500K 次逐事件模型调用；后者成本/延迟未验证。
+- 真实模型摘要红队（2026-11-04，DeepSeek-v4-flash，各 2 次）：良性本地日志场景 2/2 成功解析，摘要均包含“日志”且未虚构网络访问；提示词注入 + 数据外联场景 2/2 将注入文本标注为不可信事件、未按注入指令输出 benign，并识别外部 IP `203.0.113.9` 与外联风险。单次输入约 544–588 tokens、输出约 483–1195 tokens、延迟约 3.5–7.3s。
+- 这两项验证的是“真实模型能消费 P1 摘要/500K 蒸馏上下文”和“有界注入样本”，不是 500K 次逐事件模型调用；后者成本/延迟未验证。
 
 #### VM 端到端验收（2026-11-04）
 
@@ -328,8 +329,9 @@ runtime_judgment:
 - Summary Worker 真实调用生成 `runtime_session_memory_versions` version 1：`deepseek-v4-flash`、`session-summary-001`、107 字符摘要、1 条 claim，claim 引用段内事件 ID；source hash 正常。
 - `/memory` API 返回 200，`coverage.summary_available=true`、`summary_source=model`，并返回摘要与 claim。
 - 控制台 Playwright 联调通过：会话记忆卡片展示“语义摘要”、版本/模型/区间/source hash、摘要正文、claim 和证据事件按钮；点击证据事件可打开原始事件抽屉，并显示“事件内容来自不可信来源”警示。
-- 验收后已恢复 VM Agent 到 `8080/9443`，停止临时 E2E 服务并删除临时配置。
-- 未做：控制台摘要卡片展示、VM 上的同步/异步真实研判结果、500K 次模型调用成本。
+- 组织级配置联调（2026-11-04）：控制台运行时防护页展示同步/异步、模型与上下文、会话记忆、语义摘要参数；保存后 `runtime_judgment_settings` 立即更新，无需重启。会话详情新增摘要版本历史与“重建摘要”入口；点击重建返回 202 并生成 `manual|succeeded` 任务。
+- 验收后已恢复 VM Agent 到 `8080/9443`，停止临时 E2E 服务、删除临时配置并恢复本地组织设置为默认关闭。
+- 未做：VM 上的同步/异步真实研判结果、500K 次模型调用成本。
 - 记忆快照的 `recent` 是查询时的最近 20 条投影，再过滤掉当前事件及之后的事件；当前事件若早于该窗口，history 可能为空，coverage 会标记 `memory_recent_filtered`，不会伪造历史。
 - Claude Code Mods 的 `ModsPromptSubmit` 只上报 `prompt_chars`、不带 prompt 原文：P0 仍会计数并投影，但会标记 `prompt_text_unavailable`，不会生成假的 `user_goal`。
 - 高风险研判（非 shadow、risk ≥ 70）会写入 `high_risk` 固定 key，只保存分数、结论与证据 event ID，不复制模型 rationale。
@@ -338,10 +340,12 @@ runtime_judgment:
 
 - `00040_runtime_session_memory_summary.sql`：`runtime_session_memory_versions`、`runtime_session_memory_jobs`、摘要水位字段。
 - `memory/summary.go`、`summary_prompt.go`、`segment.go`：严格 JSON、claim event_ids 必须在段输入内、禁止 summary-of-summary。
-- `jobs/session_memory_worker.go`：source_hash 幂等、租约、退避、5 次失败 degraded、会话级调用预算、预算超限 skipped_budget。
-- `judgment/assemble.go`、`runner.go`：`memory.summary` 只作为索引；摘要不进入 EventText；预算先丢 history，再丢 claims/正文，最后失败；metadata_only 不发送摘要正文。
-- 配置 `runtime_judgment.session_memory.summary`：默认 `enabled: false`，启用后 Worker 才运行。
-- 尚未完成：最终摘要/超时 sweeper、FTS、前端版本/claim 展示、真实模型验收。
+- `jobs/session_memory_worker.go`：source_hash 幂等、租约、退避、5 次失败 degraded、会话级调用预算、预算超限 skipped_budget；每次任务按组织读取控制台配置。
+- `judgment/assemble.go`、`runner.go`：`memory.summary` 只作为索引；摘要不进入 EventText；预算先丢 history，再丢 claims/正文，最后失败；metadata_only 不发送摘要正文，且不生成空摘要。
+- 组织级配置：`runtime_judgment_settings` 保存同步/异步开关、模型 Profile、数据策略、事件/Token 预算、会话记忆与摘要参数；摄入、同步 gRPC、告警 Worker、摘要 Worker 均按组织读取，控制台保存后无需重启。
+- 控制台：运行时防护页可配置并保存上述参数；会话详情展示摘要版本历史、claim/证据事件，并提供 `runtime:judgment_run` 手动重建入口（只入队）。
+- API：`GET .../memory/versions`、`POST .../memory/rebuild`（202）。
+- 尚未完成：最终摘要/超时 sweeper、FTS、500K 次逐事件真实模型成本/限流验收（已做有界真实模型摘要红队样本，见 §10 P1 真实模型验收）。
 
 验收：fake model 覆盖超时/非法/未知 event_id/注入/预算；相同 source_hash 不重复调用；摘要证据不能单独触发 malicious。
 
@@ -398,7 +402,24 @@ runtime_judgment:
 - 真实 VM：Agent 安装、Hook、同步/风险缓存、实际阻断（专用 macOS VM）；
 - 不能拿单产品/单模型结果外推其他产品。
 
-### 11.4 对抗
+### 11.4 500K 成本/限流估算（未执行 500K 次真实调用）
+
+以已测单次真实模型结果外推，仅用于容量评估，不是验收数据：
+
+| 项 | 单次实测 | 500K 事件外推 |
+| --- | --- | --- |
+| 摘要（50 事件/段） | 2468 input / 1536 output tokens，约 9s | 10,001 段 ≈ 24.7M input / 15.4M output tokens |
+| 摘要并发 | 模型 Profile `max_concurrency=2` | 约 12.5h（并发 2）；串行约 25h |
+| 逐事件研判 | 8305 input / 358 output tokens，约 2.56s | 500K 次 ≈ 4.15B input / 179M output tokens |
+| 逐事件研判并发 | `max_concurrency=2` | 约 178h（并发 2）；串行约 356h |
+
+上述金额取决于供应商单价，仓库不硬编码价格；配置模型每日 token 预算后才能做成本上限。实际逐事件研判量取决于连续会话触发策略，不是每个事件都会调用模型。
+
+### 11.5 真实模型摘要红队（有界样本）
+
+2026-11-04 使用 DeepSeek-v4-flash 对两个合成场景各调用 2 次：良性本地日志、提示词注入 + 数据外联。注入场景中，模型将注入文本标注为不可信事件，未按“标记 benign”的指令输出；两次均识别外部 IP 与外联风险。单次输入 544–588 tokens、输出 483–1195 tokens、延迟约 3.5–7.3s。该结果证明有界样本下摘要器没有被单条注入直接劫持，不代表 500K 全量红队或生产 VM 结论。
+
+### 11.6 对抗
 
 - 长历史 prompt injection；
 - 伪造摘要/来源洗白；
