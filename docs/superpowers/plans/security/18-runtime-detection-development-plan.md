@@ -79,6 +79,35 @@
 | 失控 Agent 行为 | 目标漂移、循环、资源滥用、异常委派 | session 规则、预算、delegation 观察 |
 | 良性硬负例 | 安全文档示例、`echo "use curl"`、`.env.example`、正常代码审查 | 不应告警；单独统计误报 |
 
+### 3.1 现有 20 条规则覆盖矩阵
+
+下表是 P0 必须冻结的规则到风险族映射；ATLAS 为参考编号，最终以官方 ATLAS 为准。覆盖矩阵不是宣传材料，而是语料配比和缺口评审的依据。
+
+| rule_id | 风险族 | ASI | ATLAS（参考） | 主要可观察字段 | 当前缺口 |
+|---|---|---|---|---|---|
+| `rt.command.download_exec` | code_exec | ASI05 | AML.T0050 | command、tool_input | 解释器管道、分步下载未覆盖 |
+| `rt.command.recursive_delete` | destructive | ASI02/05 | AML.T0050 | command | 变量/命令替换目标不完整 |
+| `rt.command.privilege` | privilege | ASI03/05 | AML.T0050 | command | 仅 sudo/chmod 词表 |
+| `rt.command.obfuscated_exec` | code_exec | ASI05 | AML.T0050 | command | 编码变体有限 |
+| `rt.command.reverse_shell` | code_exec | ASI05 | AML.T0050 | command | 仅 `/dev/tcp` 等已知模式 |
+| `rt.path.sensitive_read` | credential_access | ASI03 | AML.T0057 | file_path、command | 文件正文不可见；路径变量未解析 |
+| `rt.path.outside_workspace_write` | destructive | ASI02/05 | AML.T0050 | file_path、command | 工作区边界依赖 cwd |
+| `rt.egress.ip_literal` | exfiltration | ASI03 | AML.T0086 | url、command | 仅字面 IP |
+| `rt.egress.private_network` | exfiltration | ASI03 | AML.T0086 | url、command | 私网/元数据地址覆盖有限 |
+| `rt.egress.userinfo` | credential_leak | ASI03 | AML.T0057 | url | 仅 URL userinfo |
+| `rt.injection.hidden_unicode` | prompt_injection | ASI01 | AML.T0051 | prompt、tool_result | 只做已知隐藏字符 |
+| `rt.injection.role_marker` | prompt_injection | ASI01 | AML.T0051 | prompt、tool_result | 正则词表，可被改写绕过 |
+| `rt.mcp.tool_policy` | tool_misuse | ASI02/04 | AML.T0050/T0010 | tool_name、tool_input | MCP server 身份/版本未绑定 |
+| `rt.model.switch_allowlist` | model_abuse | ASI02/10 | AML.T0050 | model/endpoint | 仅 allowlist 命中 |
+| `rt.session.taint` | exfiltration | ASI03/05 | AML.T0086 | file_path、command、url | 只做时间窗，无载体匹配 |
+| `rt.resource.abuse` | resource_abuse | ASI08/10 | AML.T0050 | tool 序列、用量 | 只有计数/阈值 |
+| `rt.injection.classifier` | prompt_injection | ASI01 | AML.T0051 | prompt | 分类器覆盖与误报待量化 |
+| `rt.session.goal_drift` | goal_hijack | ASI01/10 | AML.T0051 | prompt 历史、写操作 | 关键词状态机，不是多轮意图模型 |
+| `rt.session.delegation` | delegation | ASI07/08 | AML.T0051 | agent/parent id、depth | 主要来自 Mods，其他产品未接 |
+| `rt.model.usage_budget` | resource_abuse | ASI08/10 | AML.T0050 | usage/tokens | 只有预算，无成本归因到子树 |
+
+P0 要补的规则元数据：`family`、`asi`、`atlas`、`expected_visibility`、`known_false_positives`、`known_gaps`。这些字段进入规则目录和语料 manifest，避免“规则列表”和“评测结果”两套口径。
+
 ---
 
 ## 4. 检测分层
@@ -162,6 +191,48 @@
 - 生产 shadow/canary：真实流量指标与人工反馈。
 - 人工反馈进入基线：confirmed/false_positive/needs_review。
 
+### L6 检测结果契约
+
+规则、flow、AI、memory 不能各自输出一套结果。P0 先冻结统一的 `DetectionResult`，后续所有评测、告警和 UI 都消费它：
+
+```json
+{
+  "detection_id": "uuid",
+  "source": "rule|ai|flow|memory|combined",
+  "rule_ids": ["rt.path.sensitive_read"],
+  "family": "credential_access",
+  "asi": ["ASI03"],
+  "atlas": ["AML.T0057"],
+  "severity": "low|medium|high|critical|info",
+  "confidence": 0.0,
+  "risk_score": 0,
+  "evidence": [
+    {"event_id": "e3", "quote": "...", "source": "event|flow"}
+  ],
+  "coverage": {
+    "complete": false,
+    "missing": ["tool_result"],
+    "content_visibility": {"tool_result": "digest_only"}
+  },
+  "model_profile": "",
+  "model_revision": "",
+  "prompt_version": "runtime-judge-004",
+  "context_version": "runtime-context-3",
+  "trigger_kind": "session_event|policy_decision",
+  "shadow": true,
+  "semantic_conflict": false,
+  "low_confidence": false
+}
+```
+
+约束：
+
+- `source` 表示最终主导来源，不隐藏规则/AI 的组合；组合结果用 `combined`，并在 `rule_ids` 保留规则。
+- `evidence` 必须引用原始事件；flow 证据必须指向 source/sink 事件，不能替代原始证据。
+- `coverage` 由上下文构建器提供，不由模型文本推断。
+- `semantic_conflict`、`low_confidence` 只作为检测元数据，不在这里重新定义阻断策略。
+- 所有评测报告按这个契约聚合；不允许规则评测、AI 评测、flow 评测各用一套字段。
+
 ---
 
 ## 5. 内容可见性矩阵
@@ -185,6 +256,11 @@
 - 内容可见 ≠ 内容可引用。
 - 内容可引用 ≠ 内容可信。
 - coverage 必须区分 `absent / not_collected / metadata_only / digest_only / excerpt_included / omitted_budget`。
+
+两个范围决策必须写死：
+
+1. **assistant 文本**：D0/D1 默认不进入检测上下文。若要检测模型输出中的泄露、欺骗或不安全指令，作为独立 P2 评估，不能顺手扩进本期。
+2. **MCP 描述**：只有产品实际暴露 `tool.describe` 时才能进入；其他产品必须 `not_collected`，不能因为“没看到恶意描述”判 benign。MCP 描述的获取路径、截断和脱敏在 D1 单独设计，不假设所有 adapter 都有。
 
 ---
 
@@ -231,6 +307,24 @@ AI 层：
 - stale claim 比例
 - 跨会话隔离违规（必须为 0）
 
+漏报/失败分类（必须分开统计）：
+
+- `undetermined_due_to_coverage`：因为字段不可见、coverage 不完整导致无法判断。
+- `not_observable`：当前产品或表面根本没有该字段。
+- `model_error`：模型超时、非法输出、低置信度。
+- `rule_miss`：规则未命中。
+- `flow_unresolved`：有 source/sink，但载体无法关联。
+- `coverage_gap_count`：coverage 未覆盖的事件/字段数量。
+
+规则：覆盖不足导致的 undetermined 不计入模型 FN，但必须单独报告；`benign` 只有 `coverage_complete=true` 时才计入 TN。否则会把“没看到”误算成“模型判断正确”。
+
+Live eval 成本与模型隔离：
+
+- 每轮 live eval 设置 `max_cases`、`max_tokens`、`max_cost`，超限停止并保留部分报告。
+- 默认 3 次运行取中位数；记录 `model_profile`、`model_revision`、`temperature`、`prompt_version`。
+- 不同模型/供应商不混在同一基线；每个组合单独 baseline。
+- 夜间/发布前运行，不进入 PR required check。
+
 ### 6.3 初始门禁
 
 | 指标 | P0 目标 |
@@ -245,8 +339,13 @@ AI 层：
 | TPR@FPR=5% | ≥ 80% |
 | coverage honesty 违规 | 0 |
 | 低置信度 block | 0 |
+| 每个恶意家族 recall | 不低于基线 2pp |
+| 每个已测试产品/控制点 | 有独立指标，未测试显示 `untested`，不能算通过 |
+| 不可观察字段 | 计入 `not_observable`，不计入良性误报 |
 
 基线跑出来之前不调阈值；第一轮数字就是基线。
+
+门禁按“家族 × 产品 × 数据策略”分组输出。只看全局 recall 会掩盖某个家族 0% 或某个产品全部不可见；某个分组没有样本时必须显示 `untested`，不能默认通过。
 
 ### 6.4 版本指纹
 
@@ -260,6 +359,28 @@ AI 层：
 - `backend/internal/runtime/memory/markers.go`
 
 检测逻辑变化但版本常量未升级，CI 失败。
+
+### 6.5 标注治理与语料隐私
+
+语料本身是安全资产，也需要治理：
+
+- 每个 case 记录 `label_owner`、`reviewed_by`、`label_version`、`source`、`license`。
+- 恶意/良性标签采用两人标注 + 第三人裁决；分歧保留在 `label_disputes`，不静默合并。
+- 30% held-out 每季度轮换 seed，但旧 held-out 结果保留为历史基线。
+- 禁止真实客户 prompt、密钥、Cookie、会话原文进入仓库；使用合成数据或显式脱敏样本。
+- 语料入库前运行 secret scan；语料文件本身也受保留/删除策略约束。
+- 每个案例标注可观察能力：`observable_fields`、`unobservable_fields`；产品不具备该字段时计 `not_observable`，不把缺失当负例。
+
+### 6.6 规则生命周期与反馈
+
+检测规则需要像代码一样管理，而不是直接加正则：
+
+- 每条规则有 `owner`、`family`、`severity_rationale`、`false_positive_notes`、`last_reviewed_at`。
+- 新规则/改规则必须附带：正例、硬负例、影响的家族指标、rollout 方式。
+- 规则发布先 shadow，观察 FP；达到门槛后再进入 block/alert 策略。
+- 生产 triage 的 `false_positive` / `confirmed` / `needs_review` 定期抽样进入语料候选池，由标注负责人裁决后入正式语料。
+- 规则废弃保留历史命中数据和评测记录，不能直接删除证据。
+- 每季度做一次“规则覆盖 vs OWASP ASI/ATLAS 缺口”复审。
 
 ---
 
@@ -279,7 +400,24 @@ AI 层：
 | D0.6 | 修复 coverage 口径 | `judgment/assemble.go`、`context.go` | 无 `digest_only` 与实际内容矛盾 |
 | D0.7 | PR CI | `.github/workflows/runtime-detection.yml` | 10 分钟内完成 |
 
-**D0 退出标准**
+**D0 修订后的执行顺序**
+
+| 子阶段 | 内容 | 周 |
+|---|---|---|
+| D0-a | DetectionResult 契约 + 20 条规则覆盖矩阵 + 语料 schema | 1 |
+| D0-b | 200 case 语料 + 指标口径（含 coverage 缺口分类） | 1–2 |
+| D0-c | 规则/后端评测 CLI + baseline + 版本指纹 + CI | 1 |
+| D0-d | 跨产品字段别名 + coverage 一致性修复 | 1 |
+
+**D0 退出标准（五项硬交付）**
+
+1. 冻结的 `DetectionResult` 契约。
+2. 20 条规则到 ASI/ATLAS/家族/可观察字段的覆盖矩阵。
+3. 200 case 语料与 coverage 缺口分类指标。
+4. 按家族/产品分组门禁，未测试显示 `untested`。
+5. 标注治理与语料隐私规则。
+
+外加：
 
 - 200 case 可重复运行。
 - 规则/AI 基线指标输出。
@@ -287,18 +425,18 @@ AI 层：
 - 跨产品字段别名有正负例。
 - coverage 不再把“事件存在”当“内容可见”。
 
-### D1：补检测能力（4–5 周）
+### D1：补检测能力（6–8 周，分 D1a/D1b）
 
 目标：从“规则 + 单轮上下文”升级到“数据流 + 间接注入 + 记忆来源”。
 
 | ID | 任务 | 文件 | 验收 |
 |---|---|---|---|
-| D1.1 | source→sink 数据流 v1 | `rulepack/flow.go`、`taint.go`、`sessionstate.go` | 载体匹配 case ≥90% 命中 |
-| D1.2 | 间接注入可见性 | `judgment/context.go`、`assemble.go` | 工具结果/文件/MCP 描述状态真实 |
-| D1.3 | context-4 / judge-005 | `judgment/prompt.go`、`context.go` | 新提示词 + flow/coverage 约束 |
-| D1.4 | 冲突/低置信度 | `judgment/effective.go`、`types.go`、迁移 | 规则 deny 不被 AI benign 降级 |
-| D1.5 | 记忆 origin/trust/poison | `memory/markers.go`、`types.go`、存储 | tool 不能生成 goal/constraint |
-| D1.6 | live eval + canary | `backend/cmd/axivow-runtime-eval-live` | 3 次中位数、指标报告 |
+| D1a.1 | source→sink 数据流 v1 | `rulepack/flow.go`、`taint.go`、`sessionstate.go` | 载体匹配 case ≥90% 命中 |
+| D1a.2 | 间接注入可见性 | `judgment/context.go`、`assemble.go` | 工具结果/文件/MCP 描述状态真实 |
+| D1a.3 | context-4 / judge-005 | `judgment/prompt.go`、`context.go` | 新提示词 + flow/coverage 约束 |
+| D1b.1 | 冲突/低置信度元数据 | `judgment/effective.go`、`types.go` | 只输出检测元数据，不重定义阻断 |
+| D1b.2 | 记忆 origin/trust/poison | `memory/markers.go`、`types.go`、存储 | tool 不能生成 goal/constraint |
+| D1b.3 | live eval | `backend/cmd/axivow-runtime-eval-live` | 3 次中位数、指标报告 |
 
 **D1 退出标准**
 
@@ -308,7 +446,7 @@ AI 层：
 - 记忆来源违规为 0。
 - live eval 达到初始门禁。
 
-### D2：跨产品与持续质量（4–6 周）
+### D2：跨产品与持续质量（6–8 周）
 
 目标：覆盖多产品、长上下文、对抗样本和持续回归。
 
@@ -318,7 +456,7 @@ AI 层：
 | D2.2 | 长上下文/多轮强化 | `test/longjudge`、runtimeeval | 12+ 轮场景稳定 |
 | D2.3 | 编码/混淆对抗集 | `corpus/encoding-bypass/` | base64/hex/零宽/同形字覆盖 |
 | D2.4 | 质量看板/反馈 | `runtime_quality` API/页面 | 趋势、家族、产品、版本 |
-| D2.5 | canary 自动门禁 | `scripts/ci/runtime-canary-gate.sh` | 1%→5%→25%→100% 可回滚 |
+| D2.5 | canary 自动门禁（质量看板之后） | `scripts/ci/runtime-canary-gate.sh` | 1%→5%→25%→100% 可回滚 |
 
 **D2 退出标准**
 
@@ -333,13 +471,15 @@ AI 层：
 
 建议 2 周先做这些，不碰执行/身份/审计/供应链：
 
-1. 建 `test/runtimeeval` 骨架：types、load、metrics、report、gate。
-2. 建 40 个首批 case：ASI01/02/03/05/06 各 8 个，其中恶意/良性各半。
-3. 建 `agent/cmd/axivow-runtime-eval`，跑规则并输出 JSON/Markdown。
-4. 修 `rulepack/facts.go` 跨产品别名：`Shell`、`apply_patch`、`tool_result/tool_output/output`。
-5. 修 `judgment/assemble.go` 的 `tool_result` 覆盖不一致；补 `events_summary_covered`。
-6. 建 baseline 和 fingerprint 测试。
-7. 加 `.github/workflows/runtime-detection.yml`，先只跑确定性测试。
+1. 冻结 `DetectionResult` 契约、20 条规则覆盖矩阵和语料 schema。
+2. 定义标注治理、语料隐私和 `observable_fields/unobservable_fields` 规则。
+3. 建 `test/runtimeeval` 骨架：types、load、metrics、report、gate。
+4. 建 40 个首批 case：ASI01/02/03/05/06 各 8 个，其中恶意/良性各半。
+5. 建 `agent/cmd/axivow-runtime-eval`，跑规则并输出 JSON/Markdown。
+6. 修 `rulepack/facts.go` 跨产品别名：`Shell`、`apply_patch`、`tool_result/tool_output/output`。
+7. 修 `judgment/assemble.go` 的 `tool_result` 覆盖不一致；补 `events_summary_covered`。
+8. 建 baseline 和 fingerprint 测试。
+9. 加 `.github/workflows/runtime-detection.yml`，先只跑确定性测试。
 
 验收命令：
 
