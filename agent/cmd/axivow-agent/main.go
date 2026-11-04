@@ -147,7 +147,9 @@ func runHookCommand(args []string) int {
 		spoolPath = cfg.EventSpoolPath()
 		// DSH 安装状态写在用户 spool 目录（默认 ~/.axivow）；Hook 门控必须用
 		// 同一个目录，不能拿机器级 policy cache 目录去查用户状态。
-		stateDir = filepath.Dir(spoolPath)
+		if spoolPath != "" {
+			stateDir = filepath.Dir(spoolPath)
+		}
 		// fail_closed 只来自 YAML；Hermes Hook 内部错误据此升级为 exit 2。
 		failClosed = cfg.Integrations.Hermes.FailClosed
 	} else {
