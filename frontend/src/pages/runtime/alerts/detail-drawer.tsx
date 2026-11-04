@@ -32,14 +32,12 @@ import AlertJudgment from './judgment';
 import { DetectionSourceTag, JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
-  categoryLabel,
   conclusionMeta,
   detectionMethodMeta,
   effectMeta,
   formatAlertTime,
   ruleDetection,
   ruleModeMeta,
-  ruleTitle,
   scopeValue,
   severityMeta,
   statusMeta,
@@ -134,13 +132,7 @@ export default function AlertDetailDrawer({
   const severity = severityMeta(alert?.severity);
   const ruleSeverity = severityMeta(alert?.rule_severity);
   const ruleMode = ruleModeMeta(alert?.rule_mode);
-  const title = alert
-    ? alert.rule_id
-      ? ruleTitle(alert.rule_id, ruleCatalog)
-      : alert.detection_source === 'ai'
-        ? `AI 上下文：${categoryLabel(alert.category)}`
-        : categoryLabel(alert.category)
-    : '';
+  const title = alert?.detection?.display_title ?? '';
   const detection = ruleDetection(alert?.rule_id, ruleCatalog);
   const ruleSummary = alert
     ? ruleCatalog?.get(alert.rule_id)?.description
@@ -224,10 +216,7 @@ export default function AlertDetailDrawer({
               <span>{title}</span>
               <Tag color={severity.color}>{severity.label}</Tag>
               <Tag color={status.color}>{status.label}</Tag>
-              <DetectionSourceTag
-                source={alert.detection_source}
-                hasRule={Boolean(alert.rule_id)}
-              />
+              <DetectionSourceTag detection={alert.detection} />
               {canReadJudgment ? (
                 <JudgmentTag
                   judgment={alert.judgment}
@@ -361,7 +350,7 @@ export default function AlertDetailDrawer({
                           {
                             key: 'category',
                             label: '类别',
-                            children: categoryLabel(alert.category),
+                            children: alert.detection?.category_label || '—',
                           },
                           {
                             key: 'control-point',

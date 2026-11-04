@@ -30,23 +30,36 @@ type alertJudgmentJSON struct {
 
 type alertListResponse struct {
 	Items []struct {
-		AlertID         string             `json:"alert_id"`
-		RuleID          string             `json:"rule_id"`
-		DetectionSource string             `json:"detection_source"`
-		Severity        string             `json:"severity"`
-		RuleSeverity    string             `json:"rule_severity"`
-		Category        string             `json:"category"`
-		ControlPoint    string             `json:"control_point"`
-		DecisionAction  string             `json:"decision_action"`
-		RuleMode        string             `json:"rule_mode"`
-		Reason          string             `json:"reason"`
-		Evidence        []string           `json:"evidence"`
-		Status          string             `json:"status"`
-		Count           int64              `json:"count"`
-		EvidenceIDs     []string           `json:"evidence_event_ids"`
-		EffectStatus    string             `json:"effect_status"`
-		Judgment        *alertJudgmentJSON `json:"judgment"`
-		Scope           struct {
+		AlertID   string `json:"alert_id"`
+		RuleID    string `json:"rule_id"`
+		Detection *struct {
+			Source            string `json:"source"`
+			SourceLabel       string `json:"source_label"`
+			BasisTitle        string `json:"basis_title"`
+			Name              string `json:"name"`
+			DisplayTitle      string `json:"display_title"`
+			CategoryLabel     string `json:"category_label"`
+			HitObject         string `json:"hit_object"`
+			EvidenceLabel     string `json:"evidence_label"`
+			EmptyEvidenceNote string `json:"empty_evidence_note"`
+			Explanation       string `json:"explanation"`
+			Reason            string `json:"reason"`
+			ReasonLabel       string `json:"reason_label"`
+		} `json:"detection"`
+		Severity       string             `json:"severity"`
+		RuleSeverity   string             `json:"rule_severity"`
+		Category       string             `json:"category"`
+		ControlPoint   string             `json:"control_point"`
+		DecisionAction string             `json:"decision_action"`
+		RuleMode       string             `json:"rule_mode"`
+		Reason         string             `json:"reason"`
+		Evidence       []string           `json:"evidence"`
+		Status         string             `json:"status"`
+		Count          int64              `json:"count"`
+		EvidenceIDs    []string           `json:"evidence_event_ids"`
+		EffectStatus   string             `json:"effect_status"`
+		Judgment       *alertJudgmentJSON `json:"judgment"`
+		Scope          struct {
 			SessionID        string `json:"session_id"`
 			RuntimeSessionID string `json:"runtime_session_id"`
 		} `json:"scope"`
@@ -198,7 +211,7 @@ func TestRuntimeAlertsHTTPListAndTriage(t *testing.T) {
 		t.Fatalf("列表形状错误: %+v", page)
 	}
 	if page.Items[0].RuleID != "rule-2" || page.Items[0].Severity != "low" ||
-		page.Items[0].DetectionSource != "rule" {
+		page.Items[0].Detection == nil || page.Items[0].Detection.Source != "rule" {
 		t.Fatalf("排序/严重度错误: %+v", page.Items[0])
 	}
 	if page.Items[1].Count != 2 || len(page.Items[1].EvidenceIDs) != 2 || page.Items[1].EffectStatus != "enforced" {
@@ -376,30 +389,71 @@ func TestAlertJudgmentVisibilityRequiresJudgmentPermission(t *testing.T) {
 	}
 }
 
-func TestAlertDetectionSourceDistinguishesRuleAndAI(t *testing.T) {
-	rule := runtime.Alert{RuleID: "rt.command.download_exec"}
-	ai := runtime.Alert{Judgment: &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "malicious"}}
-	both := runtime.Alert{RuleID: "rt.command.download_exec", Judgment: &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "suspicious"}}
-	failed := runtime.Alert{RuleID: "rt.command.download_exec", Judgment: &runtime.AlertJudgmentSummary{Status: "failed", Verdict: "undetermined"}}
-	benign := runtime.Alert{RuleID: "rt.command.download_exec", Judgment: &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "benign"}}
+func TestAlertDetectionDistinguishesRuleAndAI(t *testing.T) {
+	rule := runtime.Alert{RuleID: "rt.command.download_exec", Category: "command", Reason: "pipe into bash"}
+	ai := runtime.Alert{
+		ProtectionID: "runtime.ai-context", Category: "prompt_injection",
+		DetectionName: "凭据窃取与外传",
+		Reason:        "模型判断会话正在读取凭据并外传",
+		Judgment:      &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "malicious"},
+	}
+	both := runtime.Alert{
+		RuleID: "rt.command.download_exec", Category: "command",
+		Judgment: &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "suspicious"},
+	}
+	failed := runtime.Alert{
+		RuleID: "rt.command.download_exec", Category: "command",
+		Judgment: &runtime.AlertJudgmentSummary{Status: "failed", Verdict: "undetermined"},
+	}
+	benign := runtime.Alert{
+		RuleID: "rt.command.download_exec", Category: "command",
+		Judgment: &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "benign"},
+	}
 
 	cases := []struct {
-		name string
-		item runtime.Alert
-		read bool
-		want string
+		name       string
+		item       runtime.Alert
+		read       bool
+		wantSource string
+		wantTitle  string
+		wantLabel  string
+		wantReason string
 	}{
-		{"rule", rule, true, "rule"},
-		{"ai", ai, true, "ai"},
-		{"both", both, true, "rule+ai"},
-		{"failed-is-rule", failed, true, "rule"},
-		{"benign-is-rule", benign, true, "rule"},
-		{"viewer-cannot-infer-ai", both, false, "rule"},
+		{"rule", rule, true, "rule", "远程代码执行 · 下载执行", "规则命中", "pipe into bash"},
+		{"ai", ai, true, "ai", "AI 上下文：凭据窃取与外传", "AI 上下文命中", "模型判断会话正在读取凭据并外传"},
+		{"both", both, true, "rule+ai", "远程代码执行 · 下载执行", "规则 + AI 上下文命中", ""},
+		{"failed-is-rule", failed, true, "rule", "远程代码执行 · 下载执行", "规则命中", ""},
+		{"benign-is-rule", benign, true, "rule", "远程代码执行 · 下载执行", "规则命中", ""},
+		{"viewer-cannot-infer-ai", both, false, "rule", "远程代码执行 · 下载执行", "规则命中", ""},
 	}
 	for _, tc := range cases {
-		if got := alertDetectionSource(tc.item, tc.read); got != tc.want {
-			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			got := buildAlertDetection(tc.item, tc.read)
+			if got.Source != tc.wantSource {
+				t.Fatalf("source=%q want %q", got.Source, tc.wantSource)
+			}
+			if got.DisplayTitle != tc.wantTitle {
+				t.Fatalf("display_title=%q want %q", got.DisplayTitle, tc.wantTitle)
+			}
+			if got.SourceLabel != tc.wantLabel {
+				t.Fatalf("source_label=%q want %q", got.SourceLabel, tc.wantLabel)
+			}
+			if got.Reason != tc.wantReason {
+				t.Fatalf("reason=%q want %q", got.Reason, tc.wantReason)
+			}
+		})
+	}
+
+	viewer := buildAlertDetection(ai, false)
+	if viewer.Source != "unknown" || viewer.CategoryLabel != "" || viewer.Reason != "" ||
+		viewer.DisplayTitle != "运行时风险" || viewer.BasisTitle != "运行时风险" {
+		t.Fatalf("无研判权限的 viewer 不应推断 AI 命中: %+v", viewer)
+	}
+	if aiDetection := buildAlertDetection(ai, true); aiDetection.Name != "凭据窃取与外传" ||
+		aiDetection.BasisTitle != "凭据窃取与外传" || aiDetection.HitObject != "会话上下文" ||
+		aiDetection.EvidenceLabel != "AI 研判依据" ||
+		aiDetection.EmptyEvidenceNote == "" {
+		t.Fatalf("AI-only 告警应说明会话上下文依据: %+v", aiDetection)
 	}
 }
 
@@ -422,8 +476,9 @@ ORDER BY started_at DESC LIMIT 1`, orgID).Scan(&internalSessionID); err != nil {
 		EndpointID: endpointID, Status: judgment.StatusSucceeded,
 		Verdict: judgment.VerdictMalicious, RiskScore: 86, Confidence: 0.92,
 		RecommendedAction: "block", Categories: []string{"prompt_injection"},
-		Rationale:   "模型识别到会话正在读取凭证并外传",
-		TriggerKind: judgment.TriggerSessionEvent, ModelName: "test-model",
+		DetectionName: "凭据窃取与外传",
+		Rationale:     "模型识别到会话正在读取凭证并外传",
+		TriggerKind:   judgment.TriggerSessionEvent, ModelName: "test-model",
 		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	})
 	if err != nil {
@@ -463,8 +518,11 @@ ORDER BY started_at DESC LIMIT 1`, orgID).Scan(&internalSessionID); err != nil {
 		t.Fatalf("告警列表未展示 AI-only 告警 %s", saved.AlertID)
 	}
 	adminAI := adminPage.Items[adminIdx]
-	if adminAI.DetectionSource != "ai" || adminAI.RuleID != "" {
+	if adminAI.Detection == nil || adminAI.Detection.Source != "ai" || adminAI.RuleID != "" {
 		t.Fatalf("AI-only 告警来源错误: %+v", adminAI)
+	}
+	if adminAI.Detection.Name != "凭据窃取与外传" || adminAI.Detection.BasisTitle != "凭据窃取与外传" {
+		t.Fatalf("AI-only 告警应展示模型生成的检测名称: %+v", adminAI.Detection)
 	}
 	if adminAI.Judgment == nil || adminAI.Judgment.Verdict != "malicious" {
 		t.Fatalf("AI-only 告警应关联恶意研判: %+v", adminAI.Judgment)
@@ -488,7 +546,10 @@ ORDER BY started_at DESC LIMIT 1`, orgID).Scan(&internalSessionID); err != nil {
 	if viewerAI.Judgment != nil {
 		t.Fatalf("无研判权限的 viewer 不应看到 AI 研判: %+v", viewerAI.Judgment)
 	}
-	if viewerAI.DetectionSource == "ai" || viewerAI.DetectionSource == "rule+ai" {
-		t.Fatalf("无研判权限的 viewer 不应推断 AI 命中: %q", viewerAI.DetectionSource)
+	if viewerAI.Detection == nil || viewerAI.Detection.Source != "unknown" {
+		t.Fatalf("无研判权限的 viewer 不应推断 AI 命中: %+v", viewerAI.Detection)
+	}
+	if viewerAI.Detection.CategoryLabel != "" || viewerAI.Detection.Reason != "" {
+		t.Fatalf("无研判权限的 viewer 不应看到 AI 类别或理由: %+v", viewerAI.Detection)
 	}
 }

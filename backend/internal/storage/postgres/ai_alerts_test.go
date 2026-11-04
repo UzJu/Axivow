@@ -38,8 +38,8 @@ func TestSaveDirectCreatesAIOnlyAlert(t *testing.T) {
 			EndpointID: endpoint.ID, RuleID: "", ControlPoint: "PreToolUse",
 			Status: judgment.StatusSucceeded, Verdict: judgment.VerdictMalicious,
 			RiskScore: 82, Confidence: 0.91, RecommendedAction: "block",
-			Categories: []string{category}, Rationale: "模型判断该会话在窃取凭证",
-			Evidence:   []judgment.Evidence{{EventID: eventID, Quote: "cat ~/.ssh/id_rsa"}},
+			DetectionName: "凭据窃取与外传", Categories: []string{category}, Rationale: "模型判断该会话在窃取凭证",
+			Evidence:    []judgment.Evidence{{EventID: eventID, Quote: "cat ~/.ssh/id_rsa"}},
 			TriggerKind: judgment.TriggerSessionEvent, ModelName: "test-model",
 			CreatedAt: at, UpdatedAt: at,
 		})
@@ -72,6 +72,9 @@ func TestSaveDirectCreatesAIOnlyAlert(t *testing.T) {
 	}
 	if aiAlert.ProtectionID != aiAlertProtectionID || aiAlert.RuleID != "" {
 		t.Fatalf("AI 告警来源字段错误: %+v", aiAlert)
+	}
+	if aiAlert.DetectionName != "凭据窃取与外传" {
+		t.Fatalf("AI 告警应保存模型生成的检测名称: %+v", aiAlert)
 	}
 	if aiAlert.Scope.RuntimeSessionID != internalID || aiAlert.Scope.SessionID != "sess-alerts" {
 		t.Fatalf("AI 告警会话作用域错误: %+v", aiAlert.Scope)

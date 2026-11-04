@@ -29,7 +29,6 @@ import {
   effectMeta,
   formatAlertTime,
   resultMeta,
-  categoryLabel,
   ruleTitle,
   scopeValue,
   severityMeta,
@@ -194,34 +193,30 @@ export default function RuntimeAlertsPage() {
       key: 'detection_basis',
       width: 320,
       render: (_, record) => {
-        const hasRule = Boolean(record.rule_id);
-        const title = hasRule ? ruleTitle(record.rule_id, ruleCatalog) : '';
-        const reason = record.reason?.trim() ?? '';
-        const basis = hasRule ? title : reason || categoryLabel(record.category);
+        const detection = record.detection;
+        const basis = detection?.basis_title ?? '—';
         return (
           <div className="alert-rule-cell">
             <div className="alert-basis-cell__head">
-              <DetectionSourceTag
-                source={record.detection_source}
-                hasRule={hasRule}
-              />
-              {!hasRule && record.category ? (
+              <DetectionSourceTag detection={detection} />
+              {!detection?.rule_id && detection?.category_label ? (
                 <span className="alert-basis-cell__category">
-                  {categoryLabel(record.category)}
+                  {detection.category_label}
                 </span>
               ) : null}
             </div>
             <span className="alert-rule-cell__title" title={basis}>
               {basis}
             </span>
-            {hasRule && record.rule_id !== title ? (
+            {detection?.rule_id &&
+            detection.rule_id !== detection.rule_title ? (
               <Typography.Text
                 code
                 type="secondary"
                 className="alert-rule-cell__id"
-                ellipsis={{ tooltip: record.rule_id }}
+                ellipsis={{ tooltip: detection.rule_id }}
               >
-                {record.rule_id}
+                {detection.rule_id}
               </Typography.Text>
             ) : null}
           </div>
@@ -233,18 +228,15 @@ export default function RuntimeAlertsPage() {
       key: 'evidence',
       width: 220,
       render: (_, record) => {
+        const detection = record.detection;
         const evidence = record.evidence?.filter(Boolean) ?? [];
-        const hasEvidence = evidence.length > 0;
-        const text = hasEvidence
-          ? evidence[0]
-          : record.rule_id
-            ? record.reason || '—'
-            : '会话上下文';
-        const tooltip = hasEvidence
-          ? evidence.join('\n')
-          : record.rule_id
-            ? record.reason
-            : '该告警依据会话上下文判定，没有单条工具证据。';
+        const text = detection?.hit_object ?? evidence[0] ?? '—';
+        const tooltip =
+          evidence.length > 0
+            ? evidence.join('\n')
+            : detection?.source === 'ai'
+              ? '该告警依据会话上下文判定，没有单条工具证据。'
+              : detection?.reason;
         return (
           <Typography.Text ellipsis={{ tooltip }} style={{ maxWidth: 210 }}>
             {text}

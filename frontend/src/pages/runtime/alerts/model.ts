@@ -119,34 +119,6 @@ export function severityMeta(severity?: string): AlertMeta {
   return alertSeverityMeta[severity] ?? { label: severity, color: 'default' };
 }
 
-/** 命中类别；未知值原样保留，缺失一律“未上报”，不推断。 */
-export const alertCategoryLabels: Record<string, string> = {
-  command: '命令',
-  path: '路径',
-  egress: '出口',
-  injection: '注入',
-  mcp: 'MCP',
-  model: '模型',
-  session: '会话',
-  resource: '资源',
-  prompt_injection: '提示词注入',
-  credential_access: '凭据访问',
-  data_exfiltration: '数据外传',
-  command_execution: '命令执行',
-  privilege_escalation: '权限提升',
-  destructive_action: '破坏性操作',
-  tool_abuse: '工具滥用',
-  policy_bypass: '策略绕过',
-  persistence: '持久化',
-  lateral_movement: '横向移动',
-  supply_chain: '供应链',
-};
-
-export function categoryLabel(category?: string): string {
-  if (!category) return '未上报';
-  return alertCategoryLabels[category] ?? category;
-}
-
 /** AI Agent 产品名可读映射；未知产品保留原值，缺失返回空串由调用方补“未提供”。 */
 export const alertProductLabels: Record<string, string> = {
   'claude-code': 'Claude Code',

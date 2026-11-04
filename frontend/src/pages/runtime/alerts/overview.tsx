@@ -20,7 +20,6 @@ import {
 import { JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
-  categoryLabel,
   conclusionMeta,
   formatAlertTime,
   scopeValue,
@@ -206,13 +205,8 @@ export default function AlertOverview({
   const observe =
     alert.decision_action === 'would_block' ||
     alert.decision_action === 'would_redact';
-  const recursiveDelete = alert.rule_id === 'rt.command.recursive_delete';
-  const aiOnly = !alert.rule_id && alert.detection_source === 'ai';
-  const why = aiOnly
-    ? `AI 上下文研判将会话判定为「${categoryLabel(alert.category)}」风险。判定依据是跨事件的会话上下文，而不是单条确定性规则；请结合 AI 研判理由与会话记录核对意图、数据流和影响范围。`
-    : recursiveDelete
-      ? '递归删除可能同时移除目标目录及其子目录。此规则检查根目录、用户目录、工作区根或工作区外的删除目标；具体命中对象以下方上报证据为准。'
-      : `该操作触发了「${title}」规则。请结合命中证据核对操作对象与授权范围。`;
+  const detection = alert.detection;
+  const why = detection?.explanation ?? '后端未提供检测依据；请结合会话记录核对命中原因。';
   const next = observe
     ? '先核查操作是否已执行、目标是否受影响；确认不是正常业务操作后，再评估将规则切换为拦截模式。'
     : alert.effect_status === 'enforced'
@@ -493,7 +487,7 @@ export default function AlertOverview({
             </div>
             <p className="alert-case__explanation">{why}</p>
             <div className="alert-case__evidence-label">
-              {aiOnly ? 'AI 研判依据' : '检测器上报的命中证据'}
+              {detection?.evidence_label ?? '命中证据'}
             </div>
             {alert.evidence?.length ? (
               <ul className="alert-case__evidence">
@@ -505,14 +499,13 @@ export default function AlertOverview({
               </ul>
             ) : (
               <p className="alert-case__source">
-                {aiOnly
-                  ? '该告警由会话上下文研判命中，没有单条工具证据；请查看下方 AI 研判理由与会话对话。'
-                  : '未上报证据片段，无法确认具体命中对象。'}
+                {detection?.empty_evidence_note ??
+                  '未上报证据片段，无法确认具体命中对象。'}
               </p>
             )}
             {alert.reason && (
               <details className="alert-case__reason">
-                <summary>{aiOnly ? '查看 AI 研判摘要' : '查看检测器原始判定'}</summary>
+                <summary>{detection?.reason_label ?? '查看原始判定'}</summary>
                 <p>{alert.reason}</p>
               </details>
             )}

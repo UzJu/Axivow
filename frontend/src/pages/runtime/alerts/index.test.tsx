@@ -71,6 +71,24 @@ function alert(overrides: Partial<RuntimeAlert> = {}): RuntimeAlert {
     alert_id: 'alert-1',
     protection_id: 'prot-1',
     rule_id: 'rule-1',
+    detection: {
+      source: 'rule',
+      source_label: '规则命中',
+      source_note: '确定性规则命中；AI 是否研判需查看 AI 研判列。',
+      display_title: '执行危险命令',
+      basis_title: '执行危险命令',
+      name: '执行危险命令',
+      category: 'command',
+      category_label: '命令',
+      rule_id: 'rule-1',
+      rule_title: '执行危险命令',
+      reason: '命令命中危险执行规则',
+      hit_object: 'rm -rf /tmp/demo',
+      evidence_label: '检测器上报的命中证据',
+      empty_evidence_note: '未上报证据片段，无法确认具体命中对象。',
+      reason_label: '查看检测器原始判定',
+      explanation: '该操作触发了「执行危险命令」规则。请结合命中证据核对操作对象与授权范围。',
+    },
     severity: 'high',
     rule_severity: 'high',
     category: 'command',
@@ -748,11 +766,27 @@ describe('RuntimeAlertsPage AI-only detection basis', () => {
           alert_id: 'alert-ai',
           protection_id: 'runtime.ai-context',
           rule_id: '',
-          detection_source: 'ai',
           category: 'prompt_injection',
           decision_action: 'would_block',
           effect_status: 'not_applied',
-          reason: '模型识别到会话正在读取凭证并外传',
+          detection: {
+            source: 'ai',
+            source_label: 'AI 上下文命中',
+            source_note: '模型基于会话上下文命中；没有规则命中，AI 结论不能单独表示已阻断。',
+            display_title: 'AI 上下文：凭据窃取与外传',
+            basis_title: '凭据窃取与外传',
+            name: '凭据窃取与外传',
+            category: 'prompt_injection',
+            category_label: '提示词注入',
+            reason: '模型识别到会话正在读取凭证并外传',
+            hit_object: '会话上下文',
+            evidence_label: 'AI 研判依据',
+            empty_evidence_note:
+              '该告警由会话上下文研判命中，没有单条工具证据；请查看 AI 研判理由与会话对话。',
+            reason_label: '查看 AI 研判摘要',
+            explanation:
+              'AI 上下文研判判定为「凭据窃取与外传」。判定依据是跨事件的会话上下文，而不是单条确定性规则。',
+          },
           rule_severity: 'critical',
           severity: 'critical',
         }),
@@ -768,9 +802,7 @@ describe('RuntimeAlertsPage AI-only detection basis', () => {
       .toBeVisible()
     await expect.element(page.getByText('AI 上下文命中')).toBeVisible()
     await expect.element(page.getByText('提示词注入').first()).toBeVisible()
-    await expect
-      .element(page.getByText('模型识别到会话正在读取凭证并外传'))
-      .toBeVisible()
+    await expect.element(page.getByText('凭据窃取与外传')).toBeVisible()
     await expect.element(page.getByText('无规则命中')).not.toBeInTheDocument()
   })
 })
