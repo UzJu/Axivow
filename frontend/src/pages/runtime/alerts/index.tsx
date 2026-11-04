@@ -22,7 +22,7 @@ import {
   listRuntimeAlerts,
 } from '@/services/axivow/alerts';
 import AlertDetailDrawer from './detail-drawer';
-import { JudgmentTag } from './judgment-ui';
+import { DetectionSourceTag, JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
   alertSession,
@@ -167,6 +167,18 @@ export default function RuntimeAlertsPage() {
     );
   };
 
+  const sourceColumn: ProColumns<RuntimeAlert> = {
+    title: '检测来源',
+    key: 'detection_source',
+    width: 190,
+    render: (_, record) => (
+      <DetectionSourceTag
+        source={record.detection_source}
+        hasRule={Boolean(record.rule_id)}
+      />
+    ),
+  };
+
   const judgmentColumn: ProColumns<RuntimeAlert> = {
     title: 'AI 研判',
     key: 'judgment',
@@ -285,6 +297,7 @@ export default function RuntimeAlertsPage() {
         return effect.note ? <Tooltip title={effect.note}>{tag}</Tooltip> : tag;
       },
     },
+    sourceColumn,
     ...(canReadJudgment ? [judgmentColumn] : []),
     {
       title: '命中次数',

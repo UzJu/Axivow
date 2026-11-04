@@ -65,10 +65,14 @@ export type AlertJudgmentSummary = {
   stale: boolean;
 };
 
+export type AlertDetectionSource = 'rule' | 'ai' | 'rule+ai' | 'unknown';
+
 export type RuntimeAlert = {
   alert_id: string;
   protection_id: string;
   rule_id: string;
+  /** 后端派生：规则命中、AI 上下文命中或两者；缺失时按 rule_id 回退。 */
+  detection_source?: AlertDetectionSource;
   /** 有效严重度：规则严重度与动作严重度取较高者；旧数据可能为空。 */
   severity: string;
   /** 规则自身严重度（critical|high|medium|low）；旧数据可能为空。 */

@@ -103,7 +103,11 @@ type Alert struct {
 	DedupKey       string `json:"dedup_key"`
 	ProtectionID   string `json:"protection_id"`
 	RuleID         string `json:"rule_id"`
-	Severity       string `json:"severity"`
+	// DetectionSource is derived for the alert list. It distinguishes a
+	// deterministic rule hit from an AI contextual judgment hit; it is never
+	// inferred from the model text in the frontend.
+	DetectionSource string `json:"detection_source,omitempty"`
+	Severity        string `json:"severity"`
 	// RuleSeverity is the built-in rule's own severity. Severity is the
 	// effective alert severity (the higher of the rule severity and the
 	// action floor), so an observe-mode hit of a high rule is still high.

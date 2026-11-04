@@ -29,7 +29,7 @@ import { triageRuntimeAlert } from '@/services/axivow/alerts';
 import AlertConversation from './alert-conversation';
 import AlertInvestigation from './investigation';
 import AlertJudgment from './judgment';
-import { JudgmentTag } from './judgment-ui';
+import { DetectionSourceTag, JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
   categoryLabel,
@@ -218,6 +218,10 @@ export default function AlertDetailDrawer({
               <span>{title}</span>
               <Tag color={severity.color}>{severity.label}</Tag>
               <Tag color={status.color}>{status.label}</Tag>
+              <DetectionSourceTag
+                source={alert.detection_source}
+                hasRule={Boolean(alert.rule_id)}
+              />
               {canReadJudgment ? (
                 <JudgmentTag
                   judgment={alert.judgment}

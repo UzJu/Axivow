@@ -352,7 +352,7 @@ export function BuiltinRuleTable({
       },
     },
     {
-      title: 'AI 兜底',
+      title: '检测来源',
       key: 'judgment',
       width: COLUMN_WIDTHS.judgment,
       render: (_, rule) => {
@@ -366,9 +366,12 @@ export function BuiltinRuleTable({
           ? judgmentStatusMeta[coverage.sync_status]
           : judgmentStatusMeta.unknown;
         return (
-          <Tooltip title={judgmentTooltip(coverage)}>
-            <Tag color={meta.color}>{meta.label}</Tag>
-          </Tooltip>
+          <Space size={4} wrap>
+            <Tag color="blue">规则</Tag>
+            <Tooltip title={judgmentTooltip(coverage)}>
+              <Tag color={meta.color}>{meta.label}</Tag>
+            </Tooltip>
+          </Space>
         );
       },
     },
@@ -548,11 +551,11 @@ export function PlannedRuleTable({
         ),
     },
     {
-      title: 'AI 兜底',
+      title: '检测来源',
       key: 'judgment',
       width: COLUMN_WIDTHS.judgment,
       render: () => (
-        <Typography.Text type="secondary">不适用（未实现）</Typography.Text>
+        <Typography.Text type="secondary">规则（自定义/未实现）</Typography.Text>
       ),
     },
     {
