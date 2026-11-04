@@ -18,7 +18,9 @@ import (
 // Malformed input becomes a coverage gap and is never treated as a safe
 // observation.
 func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, instanceID string) error {
-	return handleHook(stdin, stdout, p, spoolPath, instanceID, true)
+	// The package-level entry keeps the conservative default: control points are
+	// only treated as verified through explicit Adapter configuration.
+	return handleHook(stdin, stdout, p, spoolPath, instanceID, true, false)
 }
 
 // HandleHook evaluates one envelope with the deployment's enabled switch. A
@@ -26,10 +28,10 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 // plugin does not fall into its fail_closed branch merely because the
 // integration was switched off.
 func (a *Adapter) HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, instanceID string) error {
-	return handleHook(stdin, stdout, p, spoolPath, instanceID, a.Enabled())
+	return handleHook(stdin, stdout, p, spoolPath, instanceID, a.Enabled(), a.RulesVerified())
 }
 
-func handleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, instanceID string, enabled bool) error {
+func handleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, instanceID string, enabled, rulesVerified bool) error {
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookBytes+1))
 	if err != nil {
 		return err
@@ -73,7 +75,7 @@ func handleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		stateDir = filepath.Dir(spoolPath)
 	}
 
-	decision, findings, ruleCoverage := evaluateWithReceipt(spoolPath, event, data, normalized, p, dlp, stateDir)
+	decision, findings, ruleCoverage := evaluateWithReceipt(spoolPath, event, data, normalized, p, dlp, stateDir, rulesVerified)
 	recordBridgeEvents(spoolPath, event, normalized, data, p, dlp, decision, decision, findings, ruleCoverage, effectiveInstance)
 	return writeDecision(stdout, event.EventName, decision)
 }
@@ -81,7 +83,7 @@ func handleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 // evaluateWithReceipt 让同一 v2 信封在 helper 与 CLI 回退之间只执行一次规则。
 // 首次评估写持久回执；重投复用首次决定与命中，不再读写规则状态，避免预算、
 // usage 与污点被重复累计。
-func evaluateWithReceipt(spoolPath string, event BridgeEvent, data []byte, normalized adapter.RuntimeEvent, p runtime.Policy, dlp runtime.DLPResult, stateDir string) (runtime.Decision, []rulepack.Finding, []runtime.FieldCoverage) {
+func evaluateWithReceipt(spoolPath string, event BridgeEvent, data []byte, normalized adapter.RuntimeEvent, p runtime.Policy, dlp runtime.DLPResult, stateDir string, rulesVerified bool) (runtime.Decision, []rulepack.Finding, []runtime.FieldCoverage) {
 	dir := receiptDir(spoolPath)
 	digest := receiptDigest(data)
 	// 只有会读写会话状态或构成同步决策的事件需要回执。普通观察事件（tool/call、
@@ -122,9 +124,10 @@ func evaluateWithReceipt(spoolPath string, event BridgeEvent, data []byte, norma
 		Matches:   dlp.Matches,
 		SessionID: normalized.NativeSessionID,
 		StateDir:  stateDir,
-		// 两个同步控制点尚未在真实 Harness 运行时验证：策略与内置规则只产出
-		// observe/would_block，不声称已阻断。fail_closed 由插件独立生效。
-		RulesUnverified: true,
+		// 默认不声称控制点已验证；部署在目标 Harness 版本上完成实机验证后，
+		// 可通过 integrations.deepseek_harness.trust_control_points 显式启用
+		// 真实拒绝。fail_closed 与自保护不受该开关影响。
+		RulesUnverified: !rulesVerified,
 		Now:             time.Now(),
 	})
 	coverage = ruleexec.AppendCoverage(coverage, rules.Coverage)

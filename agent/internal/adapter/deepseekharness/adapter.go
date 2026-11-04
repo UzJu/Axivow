@@ -36,6 +36,12 @@ func (a *Adapter) Configure(c Configuration) {
 	a.config = c
 }
 
+// RulesVerified reports the explicit deployment assertion that both
+// synchronous control points were verified on the target Harness build.
+func (a *Adapter) RulesVerified() bool {
+	return a.Configuration().RulesVerified
+}
+
 // Configuration returns a copy of the current deployment values.
 func (a *Adapter) Configuration() Configuration {
 	a.mu.RLock()

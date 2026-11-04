@@ -21,5 +21,6 @@ func applyDeepSeekHarnessSettings(registry *integration.Registry, cfg config.Con
 		FailClosed:         dsh.FailClosed,
 		MaxObserveInflight: dsh.MaxObserveInflight,
 		StateDir:           filepath.Dir(cfg.EventSpoolPath()),
+		TrustControlPoints: dsh.TrustControlPoints,
 	})
 }

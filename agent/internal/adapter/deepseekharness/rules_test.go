@@ -358,3 +358,42 @@ func TestDSHUnsupportedBoundaryCapabilities(t *testing.T) {
 		t.Fatalf("kill:session = %+v (found=%v)", kill, ok)
 	}
 }
+
+// trust_control_points 才允许策略实际拒绝；默认仍是 would_block。
+func TestDSHTRulesVerifiedEnablesPolicyDeny(t *testing.T) {
+	policy := runtime.Policy{
+		Version: "rev-verified", Mode: runtime.ModeBlock, Products: []string{productID},
+		Rules: []runtime.Rule{{
+			ID: "ci-policy-deny", Priority: 1, Event: "tools/pre-execute",
+			Action: runtime.ActionDeny,
+		}},
+	}
+	payload := v2Payload(t, "evt-verified", "tools/pre-execute", map[string]any{
+		"call_id": "call-1", "name": "write",
+		"arguments": map[string]any{"file_path": "/tmp/x", "content": "x"},
+	}, v2Ctx())
+
+	unverified := New()
+	unverified.Configure(Configuration{Enabled: true})
+	out := runV2(t, payload, policy, "")
+	var decision map[string]any
+	if err := json.Unmarshal([]byte(out), &decision); err != nil {
+		t.Fatalf("decision = %q", out)
+	}
+	if decision["action"] != "allow" || decision["would_action"] != "deny" {
+		t.Fatalf("unverified decision = %v", decision)
+	}
+
+	verified := New()
+	verified.Configure(Configuration{Enabled: true, RulesVerified: true})
+	var buf bytes.Buffer
+	if err := verified.HandleHook(bytes.NewReader(payload), &buf, policy, "", "instance-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(buf.Bytes(), &decision); err != nil {
+		t.Fatalf("verified decision = %q", buf.String())
+	}
+	if decision["action"] != "deny" || decision["rule_id"] != "ci-policy-deny" {
+		t.Fatalf("verified decision = %v", decision)
+	}
+}
