@@ -283,6 +283,20 @@ export default function GatewayRequestsPage() {
       ),
     },
     {
+      title: 'TTFT',
+      dataIndex: 'ttft_ms',
+      width: 90,
+      render: (value?: number) => (
+        <span className={styles.mono}>{value ? formatDuration(value) : '—'}</span>
+      ),
+    },
+    {
+      title: '流式',
+      dataIndex: 'stream',
+      width: 70,
+      render: (value?: boolean) => (value ? '是' : '否'),
+    },
+    {
       title: '协议',
       dataIndex: 'protocol',
       width: 90,

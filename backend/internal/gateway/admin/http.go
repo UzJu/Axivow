@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -192,6 +193,38 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": len(body.Items)})
 	})
+	mux.HandleFunc("/api/v1/gateway/ingest/audit", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.controlAuthorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if s.pg == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "audit_storage_disabled"})
+			return
+		}
+		var body struct {
+			Items []audit.Event `json:"items"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+			return
+		}
+		if len(body.Items) > 1000 {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "too_many_items"})
+			return
+		}
+		for _, ev := range body.Items {
+			if err := s.pg.RecordAudit(r.Context(), ev); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
+				return
+			}
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": len(body.Items)})
+	})
 	mux.HandleFunc("/api/v1/gateway/ingest/events", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -218,6 +251,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		}
 		for _, ev := range body.Items {
 			if err := s.events.WriteRuntime(r.Context(), s.orgID, ev); err != nil {
+				slog.Error("gateway event ingest failed", "error", err)
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
 				return
 			}

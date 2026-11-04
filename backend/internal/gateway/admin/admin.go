@@ -168,6 +168,25 @@ func (s *Store) SetConfig(routes []routing.Route, providers []policy.Provider, d
 	return nil
 }
 
+// LoadKeys hydrates the in-memory key map from PostgreSQL after a restart.
+func (s *Store) LoadKeys(ctx context.Context) error {
+	if s.pg == nil {
+		return nil
+	}
+	keys, err := s.pg.ListKeys(ctx)
+	if err != nil {
+		return err
+	}
+	m := make(map[string]policy.Key, len(keys))
+	for _, k := range keys {
+		m[k.KeyID] = k
+	}
+	s.mu.Lock()
+	s.keys = m
+	s.mu.Unlock()
+	return nil
+}
+
 // CreateKey returns the key record and the one-time plaintext secret.
 func (s *Store) CreateKey(tenantID, appID string, models []string, ttl time.Duration) (policy.Key, string, error) {
 	buf := make([]byte, 24)

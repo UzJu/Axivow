@@ -133,7 +133,7 @@ function UsagePanel(props: {
                   return (
                     <div key={m.model} className={styles.barRow}>
                       <span className={styles.barName} title={m.model}>
-                        {m.model}
+                        {m.model === 'unknown' ? '未知模型' : m.model}
                       </span>
                       <div className={styles.barTrack}>
                         <div

@@ -84,6 +84,9 @@ type Audit struct {
 	QueueSize     int      `yaml:"queueSize"`
 	BatchSize     int      `yaml:"batchSize"`
 	FlushInterval Duration `yaml:"flushInterval"`
+	// Ingest ships audit events to the Backend so the console request log
+	// reflects real traffic.
+	Ingest bool `yaml:"ingest"`
 }
 
 type Trace struct {

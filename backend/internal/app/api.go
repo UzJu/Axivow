@@ -129,6 +129,9 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	gwStore.SetTraces(persist.NewTraces(store.Pool()))
 	gwStore.SetEventWriter(persist.NewEvents(store.Pool()))
 	gwStore.SetCredentialStore(gwPG)
+	if err := gwStore.LoadKeys(ctx); err != nil {
+		logger.Warn("加载 Gateway 虚拟 Key 失败", "error", err)
+	}
 	if cfg.Gateway.KEKPath != "" {
 		kek, err := upstream.LoadKEK(cfg.Gateway.KEKPath)
 		if err != nil {
@@ -155,15 +158,24 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		if err != nil {
 			return nil, nil, err
 		}
-		yamlText, _, ok, err := store.PublishedPolicy(ctx, org.ID)
+		yamlText, _, ok, err := store.PublishedSensitivePolicy(ctx, org.ID)
 		if err != nil || !ok {
 			return nil, nil, err
 		}
-		_, _, detectors, rules, _, err := dlp.ParsePolicyConfigWithBuiltins(yamlText)
+		mode, _, detectors, rules, _, err := dlp.ParsePolicyConfigWithBuiltins(yamlText)
 		if err != nil {
 			return nil, nil, err
 		}
-		return detectors, admin.GatewayRules(rules), nil
+		if len(rules) == 0 {
+			// Policies may ship detectors without explicit rules; apply the
+			// policy mode to every enabled detector.
+			for _, d := range detectors {
+				if d.Enabled {
+					rules = append(rules, dlp.Rule{ID: d.Category, Detector: d.Category, Action: "deny"})
+				}
+			}
+		}
+		return detectors, admin.GatewayRules(rules, mode), nil
 	})
 	if err := gwStore.RefreshPolicy(ctx); err != nil {
 		logger.Warn("加载 Gateway DLP 策略失败", "error", err)

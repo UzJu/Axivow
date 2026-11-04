@@ -106,7 +106,7 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 					}{io.MultiReader(bytes.NewReader(raw), resp.Body), resp.Body}
 					return nil
 				}
-				out, blocked, err := opts.InspectJSON(raw)
+				out, blocked, err := opts.InspectJSON(resp.Request.Context(), raw)
 				if err != nil {
 					return err
 				}
@@ -134,6 +134,10 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 			target, _ := pr.In.Context().Value(targetKey{}).(*url.URL)
 			pr.SetURL(target)
 			pr.Out.Host = target.Host
+			// Let the transport negotiate and transparently decompress; explicit
+			// client Accept-Encoding leaves responses gzip-encoded, which the
+			// inspection paths deliberately skip.
+			pr.Out.Header.Del("Accept-Encoding")
 			if cr, ok := pr.In.Context().Value(credentialKey{}).(injectedCredential); ok {
 				pr.Out.Header.Del("Authorization")
 				pr.Out.Header.Del("x-api-key")

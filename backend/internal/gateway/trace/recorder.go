@@ -19,6 +19,8 @@ type Recorder struct {
 	outTokens   int
 	ttftMS      int
 	firstOutput bool
+	streaming   bool
+	sessionID   string
 	spans       []Span
 }
 
@@ -49,6 +51,31 @@ func (r *Recorder) Tokens() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.inTokens + r.outTokens
+}
+
+// TTFT returns time-to-first-output in milliseconds (0 when not observed).
+func (r *Recorder) TTFT() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ttftMS
+}
+
+// Streaming reports whether the response was event-streamed.
+func (r *Recorder) Streaming() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.streaming
+}
+
+// SetSession records the client-provided session id (Anthropic metadata.user_id
+// or OpenAI user).
+func (r *Recorder) SetSession(id string) {
+	if id == "" {
+		return
+	}
+	r.mu.Lock()
+	r.sessionID = id
+	r.mu.Unlock()
 }
 
 func (r *Recorder) Model() string {
@@ -97,6 +124,7 @@ func (r *Recorder) Trace(id, appID, status string, end time.Time) Trace {
 	defer r.mu.Unlock()
 	return Trace{
 		ID:           id,
+		SessionID:    r.sessionID,
 		AppID:        appID,
 		Model:        r.model,
 		Status:       status,
@@ -111,6 +139,9 @@ func (r *Recorder) Trace(id, appID, status string, end time.Time) Trace {
 
 // ObserveOpenAIEvent consumes one OpenAI SSE data payload without retaining it.
 func (r *Recorder) ObserveOpenAIEvent(data []byte) {
+	r.mu.Lock()
+	r.streaming = true
+	r.mu.Unlock()
 	var ev struct {
 		Model   string `json:"model"`
 		Choices []struct {
@@ -135,8 +166,29 @@ func (r *Recorder) ObserveOpenAIEvent(data []byte) {
 	}
 }
 
+// ObserveJSON consumes a non-streaming response body for model/usage metadata.
+func (r *Recorder) ObserveJSON(data []byte) {
+	var ev struct {
+		Model string `json:"model"`
+		Usage struct {
+			InputTokens      int `json:"input_tokens"`
+			OutputTokens     int `json:"output_tokens"`
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
+	}
+	if json.Unmarshal(data, &ev) != nil {
+		return
+	}
+	r.SetModel(ev.Model)
+	r.SetUsage(ev.Usage.InputTokens+ev.Usage.PromptTokens, ev.Usage.OutputTokens+ev.Usage.CompletionTokens)
+}
+
 // ObserveAnthropicEvent consumes one Anthropic SSE data payload.
 func (r *Recorder) ObserveAnthropicEvent(data []byte) {
+	r.mu.Lock()
+	r.streaming = true
+	r.mu.Unlock()
 	var ev struct {
 		Type    string `json:"type"`
 		Message struct {

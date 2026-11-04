@@ -9,7 +9,7 @@ import (
 // A deny rule blocks, a redact rule masks; observe-mode rules only alert. Each
 // source rule applies to both request and response because the gateway inspects
 // both directions of the same conversation.
-func GatewayRules(rules []dlp.Rule) []inspect.Rule {
+func GatewayRules(rules []dlp.Rule, policyMode string) []inspect.Rule {
 	out := make([]inspect.Rule, 0, len(rules)*2)
 	for _, r := range rules {
 		if r.Detector == "" {
@@ -17,7 +17,7 @@ func GatewayRules(rules []dlp.Rule) []inspect.Rule {
 		}
 		action, mode := "redact", ""
 		switch {
-		case r.Mode == "observe":
+		case policyMode == "observe" || r.Mode == "observe":
 			action, mode = "alert", "observe"
 		case r.Action == "deny":
 			action = "block"

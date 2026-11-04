@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
+	"github.com/UzJu/Axivow/backend/internal/gateway/auth"
 	"github.com/UzJu/Axivow/backend/internal/gateway/events"
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/metrics"
@@ -74,24 +75,49 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 				if blocked {
 					label = "blocked"
 				}
-				i.traces.Write(rec.Trace(reqID, appID, label, time.Now()))
+				traceApp := appID
+				if traceApp == "" {
+					if id, ok := auth.FromContext(r.Context()); ok {
+						traceApp = id.AppID
+					}
+				}
+				i.traces.Write(rec.Trace(reqID, traceApp, label, time.Now()))
 			}()
 		}
 		forward := func() { next.ServeHTTP(sw, r) }
 
 		compiled := i.compiled.Load()
 		if compiled == nil || r.Body == nil || r.Body == http.NoBody {
+			model, proto := "", ""
+			if r.Body != nil && r.Body != http.NoBody {
+				ct := r.Header.Get("Content-Type")
+				if ct == "" || strings.HasPrefix(ct, "application/json") {
+					prefix, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+					r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(prefix), r.Body))
+					if len(prefix) <= 64<<10 {
+						model = requestModel(prefix)
+						rec.SetSession(requestSession(prefix))
+					}
+				}
+				if ex, ok := i.registry.For(r.Host, r.URL.Path); ok {
+					proto = ex.Name()
+				}
+			}
+			rec.AddSpan("inspect", time.Since(start), "ok")
 			forward()
+			i.record(r, audit.Event{Decision: "allow", Action: "no_rules", AppID: appID, Model: model, Protocol: proto}, start, sw.status)
 			return
 		}
 		ct := r.Header.Get("Content-Type")
 		if ct != "" && !strings.HasPrefix(ct, "application/json") {
 			forward()
+			i.record(r, audit.Event{Decision: "allow", Action: "skipped_content_type", AppID: appID}, start, sw.status)
 			return
 		}
 		prefix, err := io.ReadAll(io.LimitReader(r.Body, i.maxInspect+1))
 		if err != nil {
 			forward()
+			i.record(r, audit.Event{Decision: "allow", Action: "read_body_failed", AppID: appID}, start, sw.status)
 			return
 		}
 		if int64(len(prefix)) > i.maxInspect {
@@ -102,10 +128,12 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(prefix))
 		rec.SetModel(requestModel(prefix))
+		rec.SetSession(requestSession(prefix))
 
 		extractor, ok := i.registry.For(r.Host, r.URL.Path)
 		if !ok {
 			forward()
+			i.record(r, audit.Event{Decision: "allow", Action: "no_protocol_match", AppID: appID}, start, sw.status)
 			return
 		}
 		inspectStart := time.Now()
@@ -128,7 +156,7 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 			for c := range cats {
 				list = append(list, c)
 			}
-			i.events.Write(events.Event{TraceID: reqID, AppID: appID, Model: rec.Model(), Direction: "request", Categories: list, Decision: d.Action})
+			i.events.Write(events.Event{TraceID: reqID, AppID: appID, Model: rec.Model(), Direction: "request", Categories: list, Decision: d.Action, ObservedAt: time.Now()})
 		}
 		for _, f := range d.Findings {
 			ev.Findings = append(ev.Findings, audit.FindingSummary{
@@ -189,6 +217,20 @@ func (s *statusWriter) Flush() {
 
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
+func requestSession(body []byte) string {
+	var v struct {
+		Metadata struct {
+			UserID string `json:"user_id"`
+		} `json:"metadata"`
+		User string `json:"user"`
+	}
+	_ = json.Unmarshal(body, &v)
+	if v.Metadata.UserID != "" {
+		return v.Metadata.UserID
+	}
+	return v.User
+}
+
 func requestModel(body []byte) string {
 	var v struct {
 		Model string `json:"model"`
@@ -198,6 +240,12 @@ func requestModel(body []byte) string {
 }
 
 func (i *Inspector) record(r *http.Request, ev audit.Event, start time.Time, status int) {
+	if id, ok := auth.FromContext(r.Context()); ok {
+		ev.KeyID = id.KeyID
+		if ev.AppID == "" {
+			ev.AppID = id.AppID
+		}
+	}
 	ev.EventID = r.Header.Get("X-Request-Id")
 	if ev.EventID == "" {
 		ev.EventID = time.Now().UTC().Format("20060102T150405.000000000")
@@ -206,6 +254,10 @@ func (i *Inspector) record(r *http.Request, ev audit.Event, start time.Time, sta
 	ev.OccurredAt = time.Now()
 	ev.LatencyMS = time.Since(start).Milliseconds()
 	ev.HTTPStatus = status
+	if rec, ok := trace.RecorderFromContext(r.Context()); ok {
+		ev.TTFTMS = int64(rec.TTFT())
+		ev.Stream = rec.Streaming()
+	}
 	if i.sink != nil {
 		if !i.sink.Emit(ev) && i.metrics != nil {
 			i.metrics.IncAuditDropped()

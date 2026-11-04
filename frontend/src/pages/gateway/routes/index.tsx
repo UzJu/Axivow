@@ -26,6 +26,7 @@ import {
   type GatewayRoute,
   getCredentialStatus,
   listProviders,
+  publishPolicy,
   putCredential,
   replaceProviders,
   replaceRoutes,
@@ -112,6 +113,7 @@ export default function GatewayRoutesPage() {
   const [savingRoute, setSavingRoute] = useState(false);
   const [onboardOpen, setOnboardOpen] = useState(false);
   const [savingOnboard, setSavingOnboard] = useState(false);
+  const [publishing, setPublishing] = useState(false);
   const [onboardForm] = Form.useForm<OnboardValues>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -186,6 +188,18 @@ export default function GatewayRoutesPage() {
       await loadProviders();
     } catch (err) {
       message.error(err instanceof Error ? err.message : '删除失败');
+    }
+  };
+
+  const publish = async () => {
+    setPublishing(true);
+    try {
+      const res = await publishPolicy();
+      message.success(`策略已发布：版本 ${res.version}，Gateway 将在下次轮询时生效`);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '发布失败');
+    } finally {
+      setPublishing(false);
     }
   };
 
@@ -333,6 +347,9 @@ export default function GatewayRoutesPage() {
               <Button>编辑检测规则</Button>
             </Link>
             <Button onClick={openCreateRoute}>新增路由</Button>
+            <Button loading={publishing} onClick={() => void publish()}>
+              发布到网关
+            </Button>
             <Button type="primary" icon={<PlusOutlined />} onClick={openOnboarding}>
               接入模型
             </Button>

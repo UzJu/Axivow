@@ -93,7 +93,19 @@ func run() error {
 	}
 
 	reg := metrics.New()
-	sink := audit.NewSink(cfg.Audit.QueueSize, cfg.Audit.BatchSize, cfg.Audit.FlushInterval.Std(), func(_ context.Context, batch []audit.Event) error {
+	var auditIngest *audit.HTTPSink
+	if cfg.Audit.Ingest && controlToken != "" {
+		auditIngest = audit.NewHTTPSink(cfg.ControlPlane.BaseURL, controlToken)
+	}
+	sink := audit.NewSink(cfg.Audit.QueueSize, cfg.Audit.BatchSize, cfg.Audit.FlushInterval.Std(), func(ctx context.Context, batch []audit.Event) error {
+		if auditIngest != nil {
+			if err := auditIngest.WriteBatch(ctx, batch); err != nil {
+				log.Warn("gateway audit ingest failed", "count", len(batch), "error", err)
+				return err
+			}
+			log.Info("gateway audit ingested", "count", len(batch))
+			return nil
+		}
 		for _, ev := range batch {
 			log.Info("gateway audit", "event_id", ev.EventID, "decision", ev.Decision, "status", ev.HTTPStatus, "latency_ms", ev.LatencyMS)
 		}
@@ -271,7 +283,10 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 	opts := proxy.Options{Credential: credential}
 
 	if inspector != nil {
-		opts.InspectJSON = func(body []byte) ([]byte, bool, error) {
+		opts.InspectJSON = func(ctx context.Context, body []byte) ([]byte, bool, error) {
+			if rec, ok := trace.RecorderFromContext(ctx); ok {
+				rec.ObserveJSON(body)
+			}
 			return inspector.Compiled().RedactJSON(body)
 		}
 		opts.SSEWrap = func(ctx context.Context, route routing.Route, r io.Reader) io.ReadCloser {

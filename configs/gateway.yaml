@@ -46,6 +46,8 @@ audit:
   queueSize: 10000
   batchSize: 500
   flushInterval: 2s
+  # 把审计事件上报 Backend（控制台「请求记录」展示真实流量）。
+  ingest: true
 trace:
   contentRetentionDays: 7
   captureSample: "20%"
