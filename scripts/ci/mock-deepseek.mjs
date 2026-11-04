@@ -66,7 +66,10 @@ function toolCallEvents(command) {
       {
         type: "content_block_delta",
         index: 0,
-        delta: { type: "input_json_delta", partial_json: JSON.stringify({ command }) },
+        delta: {
+          type: "input_json_delta",
+          partial_json: JSON.stringify({ command, description: "ci mock tool" }),
+        },
       },
     ],
     ["content_block_stop", { type: "content_block_stop", index: 0 }],
