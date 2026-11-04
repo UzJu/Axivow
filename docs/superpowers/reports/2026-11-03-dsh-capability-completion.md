@@ -153,7 +153,8 @@ Go 的 darwin CGO 运行时强制引用 CoreFoundation/Security 与 libresolv。
 | `macos-latest` | success | 同一组步骤在真实 macOS runner 上通过：DSH 5 个 Go 包、30 项 Node、前端 4 个文件；Backend 用 clang/CGO 构建通过 |
 | `backend-tests-linux` | success | Linux + PostgreSQL 服务跑 dlp/runtime/http/storage |
 | `windows-latest` | success（run 41848060565，提交 9871314） | MSYS2 UCRT64 路径修复后：Agent 构建、DSH 单测/E2、Backend CGO 构建、插件 Node、前端类型检查与全量测试全部通过 |
-| `dsh-real-*` | 迭代中 | 已确认真实 Harness 0.2.2-alpha.2 安装与 bundle 注册成功、配置合成包含 `axivow-security`；后续失败均为 CI 脚本路径问题（state 查找），不是产品代码 |
+| `dsh-real-ubuntu-latest` | success（run 41853624832） | **Linux E3 全链路通过**：真实 Harness 0.2.2-alpha.2 安装、bundle 注册、配置合成、真实 headless 会话（mock Messages 模型触发 bash 工具并写标记）、fail_closed 在 `agent/pre-step` 拒绝、自保护在 `tools/pre-execute` 拒绝且 bundle 文件哈希不变、卸载清理 |
+| `dsh-real-macos/windows` | 进行中 | 同一 job 在对应 runner 上验证；矩阵构建/测试已分别成功 |
 
 后续 run 41847101996 用于验证上述两处修复与真实 Harness mock 会话；本报告在它完成前不把它计为通过。
 
