@@ -212,7 +212,9 @@ jobs:
               profile: headless
           YAML
           "$AGENT_BIN" install --config "$RUNNER_TEMP/agent.yaml" --agent deepseek-harness
-          node - "$STATE" <<'NODE'
+          STATE_FILE="$(find "$HOME/.axivow" "$STATE" -maxdepth 2 -name 'deepseek-harness-*.json' 2>/dev/null | head -n1)"
+          test -n "$STATE_FILE"
+          node - "$(dirname "$STATE_FILE")" <<'NODE'
           const fs = require("node:fs");
           const path = require("node:path");
           const state = process.argv[2];
@@ -295,15 +297,11 @@ jobs:
         run: |
           set -euo pipefail
           "$AGENT_BIN" uninstall --config "$RUNNER_TEMP/agent.yaml" --agent deepseek-harness
-          node - "$RUNNER_TEMP/axivow-state" <<'NODE'
-          const fs = require("node:fs");
-          const path = require("node:path");
-          const state = process.argv[2];
-          if (fs.readdirSync(state).some((f) => f.startsWith("deepseek-harness-") && f.endsWith(".json"))) {
-            throw new Error("DSH state file survived uninstall");
-          }
-          console.log("uninstall verified");
-          NODE
+          if find "$HOME/.axivow" "$RUNNER_TEMP/axivow-state" -maxdepth 2 -name 'deepseek-harness-*.json' 2>/dev/null | grep -q .; then
+            echo "DSH state file survived uninstall" >&2
+            exit 1
+          fi
+          echo "uninstall verified"
 
       - name: Upload evidence
         if: always()
