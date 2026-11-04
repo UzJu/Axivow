@@ -120,3 +120,156 @@ jobs:
           CGO_ENABLED: '1'
           CC: gcc
         run: go test ./backend/internal/dlp ./backend/internal/runtime ./backend/internal/transport/http ./backend/internal/storage/postgres -count=1
+
+  dsh-real-e2e:
+    name: dsh-real-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install real DeepSeek Harness (source baseline)
+        shell: bash
+        run: |
+          npm install -g @deepseek-ai/dsh@0.2.2-alpha.2
+          bash scripts/ci/dsh.sh --version
+
+      - name: Build Agent
+        shell: bash
+        run: |
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            OUT="$(cygpath -m "$RUNNER_TEMP")/axivow-agent.exe"
+          else
+            OUT="$RUNNER_TEMP/axivow-agent"
+          fi
+          CGO_ENABLED=0 go build -o "$OUT" ./agent/cmd/axivow-agent
+
+      - name: Initialize isolated Harness profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            DSH_HOME="$(cygpath -m "$RUNNER_TEMP")/dsh-home"
+            AGENT_BIN="$(cygpath -m "$RUNNER_TEMP")/axivow-agent.exe"
+          else
+            DSH_HOME="$RUNNER_TEMP/dsh-home"
+            AGENT_BIN="$RUNNER_TEMP/axivow-agent"
+          fi
+          mkdir -p "$DSH_HOME"
+          echo "DSH_HOME=$DSH_HOME" >> "$GITHUB_ENV"
+          echo "AGENT_BIN=$AGENT_BIN" >> "$GITHUB_ENV"
+          bash scripts/ci/dsh.sh --profile headless --dump-config > "$RUNNER_TEMP/dump-before.yml"
+          test -s "$RUNNER_TEMP/dump-before.yml"
+
+      - name: Install Axivow DSH integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          STATE="$RUNNER_TEMP/axivow-state"
+          mkdir -p "$STATE/identity"
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            STATE_W="$(cygpath -m "$STATE")"
+            DSH_W="$DSH_HOME"
+            ENDPOINT="http://127.0.0.1:8080"
+          else
+            STATE_W="$STATE"
+            DSH_W="$DSH_HOME"
+            ENDPOINT="http://127.0.0.1:8080"
+          fi
+          cat > "$RUNNER_TEMP/agent.yaml" <<YAML
+          backend:
+            endpoint: "http://127.0.0.1:8080"
+            grpc_addr: "127.0.0.1:9443"
+          state:
+            identity_dir: "$STATE_W/identity"
+            policy_cache_file: "$STATE_W/policy.json"
+            event_spool_file: "$STATE_W/events.jsonl"
+          integrations:
+            deepseek_harness:
+              enabled: true
+              home: "$DSH_W"
+              profile: headless
+          YAML
+          "$AGENT_BIN" install --config "$RUNNER_TEMP/agent.yaml" --agent deepseek-harness
+          node - "$STATE" <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const state = process.argv[2];
+          const files = fs.readdirSync(state).filter((f) => f.startsWith("deepseek-harness-") && f.endsWith(".json"));
+          if (files.length !== 1) throw new Error("expected one DSH state file, got " + files);
+          const record = JSON.parse(fs.readFileSync(path.join(state, files[0]), "utf8"));
+          if (record.mode !== "bundle") throw new Error("mode=" + record.mode);
+          for (const name of ["package.json", "bridge.json", "index.js", "session.js", "inventory.js", "control.js"]) {
+            if (!fs.existsSync(path.join(record.bundle_dir, name))) throw new Error("bundle missing " + name);
+          }
+          const bridge = JSON.parse(fs.readFileSync(path.join(record.bundle_dir, "bridge.json"), "utf8"));
+          if (bridge.inventoryEnabled !== true) throw new Error("inventoryEnabled not set");
+          if (bridge.controlEnabled !== true) throw new Error("controlEnabled not set");
+          console.log("bundle verified:", record.bundle_dir);
+          NODE
+
+      - name: Verify bundle is composed into the real profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/ci/dsh.sh --profile headless --dump-config > "$RUNNER_TEMP/dump-after.yml"
+          grep -q "axivow-security" "$RUNNER_TEMP/dump-after.yml"
+
+      - name: First real session (model may be unavailable)
+        shell: bash
+        run: |
+          set -uo pipefail
+          bash scripts/ci/dsh.sh --profile headless "reply with ok" > "$RUNNER_TEMP/headless.log" 2>&1 &
+          pid=$!
+          for _ in $(seq 1 60); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 2
+          done
+          kill "$pid" 2>/dev/null || true
+          wait "$pid" 2>/dev/null || true
+          grep -a "deepseek-harness" "$RUNNER_TEMP/axivow-state/events.jsonl" | head -3 || true
+
+      - name: Assert at least one DSH event was recorded
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/axivow-state/events.jsonl"
+          grep -q '"agent_product":"deepseek-harness"' "$RUNNER_TEMP/axivow-state/events.jsonl"
+
+      - name: Uninstall and verify cleanup
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$AGENT_BIN" uninstall --config "$RUNNER_TEMP/agent.yaml" --agent deepseek-harness
+          node - "$RUNNER_TEMP/axivow-state" <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const state = process.argv[2];
+          if (fs.readdirSync(state).some((f) => f.startsWith("deepseek-harness-") && f.endsWith(".json"))) {
+            throw new Error("DSH state file survived uninstall");
+          }
+          console.log("uninstall verified");
+          NODE
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-e2e-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/dump-before.yml
+            ${{ runner.temp }}/dump-after.yml
+            ${{ runner.temp }}/headless.log
+            ${{ runner.temp }}/axivow-state/events.jsonl
+          if-no-files-found: warn
