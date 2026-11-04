@@ -64,14 +64,34 @@ say "verify bundle composition"
 bash "$REPO/scripts/ci/dsh.sh" --profile headless --dump-config > "$TMP/dump-after.yml"
 grep -q "axivow-security" "$TMP/dump-after.yml"
 
+wait_mock_up() {
+  for _ in $(seq 1 40); do
+    if curl -s --max-time 1 http://127.0.0.1:18765/stats >/dev/null 2>&1; then return 0; fi
+    sleep 0.25
+  done
+  return 1
+}
+wait_mock_down() {
+  for _ in $(seq 1 40); do
+    if ! curl -s --max-time 1 http://127.0.0.1:18765/stats >/dev/null 2>&1; then return 0; fi
+    sleep 0.25
+  done
+  return 1
+}
 start_mock() {
   local log="$1"
   node "$REPO/scripts/ci/mock-deepseek.mjs" > "$log" 2>&1 &
   echo $! > "$TMP/mock.pid"
-  sleep 1
+  wait_mock_up || { echo "mock did not start" >&2; cat "$log" >&2; return 1; }
 }
 stop_mock() {
-  kill "$(cat "$TMP/mock.pid" 2>/dev/null)" 2>/dev/null || true
+  local pid
+  pid="$(cat "$TMP/mock.pid" 2>/dev/null || true)"
+  if [ -n "$pid" ]; then
+    kill "$pid" 2>/dev/null || true
+    taskkill //F //PID "$pid" >/dev/null 2>&1 || true
+  fi
+  wait_mock_down || { echo "mock did not stop" >&2; return 1; }
   rm -f "$TMP/mock.pid"
 }
 
