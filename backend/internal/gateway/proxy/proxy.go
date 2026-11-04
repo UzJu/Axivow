@@ -179,7 +179,7 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 		}
 		ctx := context.WithValue(r.Context(), routeKey{}, route)
 		ctx = context.WithValue(ctx, targetKey{}, target)
-		if opts.Credential != nil {
+		if opts.Credential != nil && route.EffectiveAuthMode() != routing.AuthModePassthrough {
 			header, value, err := opts.Credential(r.Context(), route.Provider)
 			if err != nil {
 				writeError(w, http.StatusBadGateway, "credential_unavailable")

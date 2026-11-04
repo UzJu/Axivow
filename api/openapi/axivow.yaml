@@ -6733,6 +6733,8 @@ components:
         key_id: { type: string }
         tenant_id: { type: string }
         app_id: { type: string }
+        name: { type: string, description: 自定义 Key 名称 }
+        group: { type: string, description: 分类/分组，用于控制台归组 }
         allowed_models:
           type: array
           items: { type: string }
@@ -6757,6 +6759,10 @@ components:
         streaming_profile:
           type: string
           enum: [experience, strict]
+        auth_mode:
+          type: string
+          enum: [virtual, passthrough]
+          description: virtual 校验 Axivow 虚拟 Key 并注入上游凭证；passthrough 保留客户端 Header。
     GatewayProvider:
       type: object
       required: [id, base_url]

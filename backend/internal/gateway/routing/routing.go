@@ -13,7 +13,19 @@ type Route struct {
 	Protocol         string   `yaml:"protocol" json:"protocol"`
 	Provider         string   `yaml:"provider" json:"provider"`
 	StreamingProfile string   `yaml:"streamingProfile,omitempty" json:"streaming_profile,omitempty"`
+	// AuthMode selects how the route authenticates callers:
+	//   virtual (default) — require an Axivow virtual key (axg_...) and inject
+	//     the provider credential when configured;
+	//   passthrough — accept the caller's own headers unchanged (e.g. an
+	//     existing corporate gateway) and never inject or strip credentials.
+	AuthMode string `yaml:"authMode,omitempty" json:"auth_mode,omitempty"`
 }
+
+// AuthModeVirtual and AuthModePassthrough are the supported route auth modes.
+const (
+	AuthModeVirtual     = "virtual"
+	AuthModePassthrough = "passthrough"
+)
 
 type compiledRoute struct {
 	route Route
@@ -36,6 +48,9 @@ func New(routes []Route) (*Router, error) {
 	for _, route := range routes {
 		if len(route.Hosts) == 0 || len(route.Paths) == 0 {
 			return nil, fmt.Errorf("route 必须同时配置 hosts 和 paths")
+		}
+		if route.AuthMode != "" && route.AuthMode != AuthModeVirtual && route.AuthMode != AuthModePassthrough {
+			return nil, fmt.Errorf("route authMode 必须是 virtual 或 passthrough: %s", route.AuthMode)
 		}
 		cr := compiledRoute{route: route}
 		for _, h := range route.Hosts {
@@ -126,4 +141,12 @@ func pathMatch(prefix, path string) bool {
 		return false
 	}
 	return len(path) == len(prefix) || path[len(prefix)] == '/'
+}
+
+// EffectiveAuthMode returns the route's auth mode, defaulting to virtual.
+func (r Route) EffectiveAuthMode() string {
+	if r.AuthMode == "" {
+		return AuthModeVirtual
+	}
+	return r.AuthMode
 }

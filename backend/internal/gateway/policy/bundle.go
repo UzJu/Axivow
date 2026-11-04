@@ -27,6 +27,8 @@ type Key struct {
 	KeyID         string    `yaml:"keyID" json:"key_id"`
 	TenantID      string    `yaml:"tenantID" json:"tenant_id"`
 	AppID         string    `yaml:"appID" json:"app_id"`
+	Name          string    `yaml:"name,omitempty" json:"name,omitempty"`
+	Group         string    `yaml:"group,omitempty" json:"group,omitempty"`
 	SecretHash    string    `yaml:"secretHash" json:"-"`
 	AllowedModels []string  `yaml:"allowedModels,omitempty" json:"allowed_models,omitempty"`
 	Disabled      bool      `yaml:"disabled,omitempty" json:"disabled,omitempty"`

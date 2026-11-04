@@ -14,6 +14,8 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
+  Segmented,
+  Select,
   Space,
   Table,
   Tabs,
@@ -39,7 +41,21 @@ import {
   useGatewayStyles,
 } from '../shared';
 
-type CreateForm = { app_id: string; models?: string; ttl_days?: number };
+type CreateForm = {
+  name?: string;
+  group?: string;
+  app_id: string;
+  models?: string;
+  ttl_days?: number;
+};
+
+type RouteItem = {
+  hosts: string[];
+  paths: string[];
+  protocol?: string;
+  provider: string;
+  auth_mode?: string;
+};
 
 const BASE_URL_PLACEHOLDER = 'https://<gateway-host>:8443';
 
@@ -70,6 +86,9 @@ export default function GatewayAppsPage() {
   const [saving, setSaving] = useState(false);
   const [secret, setSecret] = useState('');
   const [flow, setFlow] = useState({ providers: 0, routes: 0 });
+  const [routes, setRoutes] = useState<RouteItem[]>([]);
+  const [activeMode, setActiveMode] = useState<'virtual' | 'passthrough'>('virtual');
+  const [groupFilter, setGroupFilter] = useState<string>('');
   const [form] = Form.useForm<CreateForm>();
   const navigate = useNavigate();
 
@@ -81,7 +100,7 @@ export default function GatewayAppsPage() {
           listKeys(),
           getUsage(),
           request<{ items: unknown[] }>('/api/v1/gateway/providers'),
-          request<{ items: unknown[] }>('/api/v1/gateway/routes'),
+          request<{ items: RouteItem[] }>('/api/v1/gateway/routes'),
         ]);
       if (keysResult.status === 'fulfilled') {
         setItems(keysResult.value.items ?? []);
@@ -94,6 +113,9 @@ export default function GatewayAppsPage() {
           requests: usageResult.value.requests ?? 0,
           blocked: usageResult.value.blocked ?? 0,
         });
+      }
+      if (routesResult.status === 'fulfilled') {
+        setRoutes(routesResult.value.items ?? []);
       }
       setFlow({
         providers:
@@ -126,10 +148,12 @@ export default function GatewayAppsPage() {
     if (!q) return items;
     return items.filter(
       (item) =>
-        item.key_id.toLowerCase().includes(q) ||
-        (item.app_id ?? '').toLowerCase().includes(q),
+        (item.key_id.toLowerCase().includes(q) ||
+          (item.app_id ?? '').toLowerCase().includes(q) ||
+          (item.name ?? '').toLowerCase().includes(q)) &&
+        (!groupFilter || item.group === groupFilter),
     );
-  }, [items, query]);
+  }, [items, query, groupFilter]);
 
   const firstKey = items.at(0);
   const apiKeyPreview = firstKey ? `axg_${firstKey.key_id}_••••` : 'axg_••••';
@@ -186,6 +210,8 @@ client = Anthropic(
         .filter(Boolean);
       const res = await createKey({
         app_id: values.app_id.trim(),
+        name: values.name?.trim() || undefined,
+        group: values.group?.trim() || undefined,
         models: models.length > 0 ? models : undefined,
         ttl_seconds: values.ttl_days ? values.ttl_days * 86400 : undefined,
       });
@@ -214,15 +240,17 @@ client = Anthropic(
     <div className={styles.page}>
       <PageHeader
         title="应用与接入"
-        description="通过 Gateway 接入 AI 应用，管理虚拟 Key、接入地址与上游凭证。"
+        description="管理应用以虚拟 Key 接入 Axivow 网关；已有 AI 网关可用透传模式接入。模型与上游在「模型与路由」配置，这里不配置模型供应商。"
         actions={
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => setOpen(true)}
-          >
-            创建 Key
-          </Button>
+          activeMode === 'virtual' ? (
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>
+              创建 Key
+            </Button>
+          ) : (
+            <Button type="primary" onClick={() => navigate('/gateway/routes?action=add')}>
+              新增透传路由
+            </Button>
+          )
         }
       />
 
@@ -243,13 +271,23 @@ client = Anthropic(
           foot="仅统计经过 Gateway 的请求"
         />
         <StatCard
-          label="24h 阻断数"
-          value={formatCount(usage.blocked)}
-          foot="仅统计经过 Gateway 的请求"
+          label="透传路由"
+          value={formatCount(routes.filter((r) => r.auth_mode === 'passthrough').length)}
+          foot="保留客户端 Header，不注入凭证"
         />
       </div>
 
-      {!loading && flow.routes === 0 ? (
+      <Segmented
+        block
+        value={activeMode}
+        onChange={(value) => setActiveMode(value as 'virtual' | 'passthrough')}
+        options={[
+          { label: '虚拟 Key 接入', value: 'virtual' },
+          { label: '透传接入', value: 'passthrough' },
+        ]}
+      />
+
+      {activeMode === 'virtual' && !loading && flow.routes === 0 ? (
         <Alert
           type="warning"
           showIcon
@@ -272,19 +310,31 @@ client = Anthropic(
         />
       ) : null}
 
-      <div className={styles.splitLayout}>
+      <div className={styles.splitLayout} style={{ display: activeMode === 'virtual' ? undefined : 'none' }}>
         <SectionCard
           title="应用与虚拟 Key"
           description="Key 绑定租户与应用；创建后 secret 只显示一次。"
           extra={
-            <Input
-              allowClear
-              prefix={<SearchOutlined />}
-              placeholder="搜索 Key ID 或应用"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              style={{ width: 220 }}
-            />
+            <Space>
+              <Select
+                allowClear
+                placeholder="全部分组"
+                value={groupFilter || undefined}
+                onChange={(value) => setGroupFilter(value ?? '')}
+                style={{ width: 160 }}
+                options={[...new Set(items.map((item) => item.group).filter(Boolean))].map(
+                  (group) => ({ value: group, label: group }),
+                )}
+              />
+              <Input
+                allowClear
+                prefix={<SearchOutlined />}
+                placeholder="搜索名称 / Key ID / 应用"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                style={{ width: 240 }}
+              />
+            </Space>
           }
         >
           {error ? (
@@ -317,22 +367,30 @@ client = Anthropic(
               columns={[
                 {
                   title: '名称',
-                  dataIndex: 'key_id',
+                  dataIndex: 'name',
                   width: 210,
-                  render: (v: string) => (
-                    <Typography.Text
-                      strong
-                      style={{ fontFamily: token.fontFamilyCode, fontSize: 13 }}
-                    >
-                      {v}
-                    </Typography.Text>
+                  render: (v: string | undefined, row) => (
+                    <div>
+                      <Typography.Text strong>{v || row.key_id}</Typography.Text>
+                      {v ? (
+                        <div className={styles.muted} style={{ fontFamily: token.fontFamilyCode }}>
+                          {row.key_id}
+                        </div>
+                      ) : null}
+                    </div>
                   ),
                 },
                 {
                   title: '应用',
                   dataIndex: 'app_id',
-                  width: 140,
+                  width: 130,
                   render: (v?: string) => v || '—',
+                },
+                {
+                  title: '分组',
+                  dataIndex: 'group',
+                  width: 110,
+                  render: (v?: string) => (v ? <Tag>{v}</Tag> : '—'),
                 },
                 {
                   title: '允许模型',
@@ -401,7 +459,7 @@ client = Anthropic(
 
         <SectionCard
           title="接入信息"
-          description="把应用的 Base URL 指向网关即可，无需改 SDK。"
+          description="这是 Axivow 网关地址（应用的 Base URL 指向这里），不是模型供应商地址；模型与上游在「模型与路由」配置。"
         >
           <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
             <div>
@@ -474,7 +532,57 @@ client = Anthropic(
         </SectionCard>
       </div>
 
-      {!loading ? (
+      {activeMode === 'passthrough' ? (
+        <SectionCard
+          title="透传接入"
+          description="已有 AI 网关把请求转发到 Axivow：保留客户端原始 Header（包括上游鉴权），只做检测、脱敏、审计和转发，不注入也不剥离凭证。"
+        >
+          {routes.filter((route) => route.auth_mode === 'passthrough').length === 0 ? (
+            <EmptyState
+              title="还没有透传路由"
+              description="在「模型与路由」新增路由时选择「透传」，并保留客户端 Header。"
+              icon={<AppstoreOutlined />}
+            />
+          ) : (
+            <Table<RouteItem>
+              rowKey={(route) => `${route.hosts?.[0]}-${route.paths?.[0]}`}
+              dataSource={routes.filter((route) => route.auth_mode === 'passthrough')}
+              pagination={false}
+              size="small"
+              columns={[
+                {
+                  title: 'Host / Path',
+                  render: (_, route) => (
+                    <div>
+                      <div style={{ fontFamily: token.fontFamilyCode }}>
+                        {route.hosts?.join(', ')}
+                      </div>
+                      <div className={styles.muted}>{route.paths?.join(', ')}</div>
+                    </div>
+                  ),
+                },
+                {
+                  title: '协议',
+                  dataIndex: 'protocol',
+                  render: (v?: string) => <Tag>{v || '—'}</Tag>,
+                },
+                { title: 'Provider', dataIndex: 'provider' },
+              ]}
+            />
+          )}
+          <div style={{ marginTop: 12 }}>
+            <Button
+              type="link"
+              style={{ padding: 0 }}
+              onClick={() => navigate('/gateway/routes?action=add')}
+            >
+              去「模型与路由」新增透传路由
+            </Button>
+          </div>
+        </SectionCard>
+      ) : null}
+
+      {activeMode === 'virtual' && !loading ? (
         <SectionCard
           title="接入流程"
           description="三步完成后，应用的模型请求才会真正经过网关。"
@@ -493,8 +601,8 @@ client = Anthropic(
                 {flow.routes > 0 ? '已完成' : '待完成'}
               </Tag>
               <Typography.Text>
-                ② 配置上游 Provider（{flow.providers} 个）与路由（{flow.routes}{' '}
-                条），网关按 Host/Path 转发并注入上游凭证
+                ② 在「模型与路由」配置 Provider（{flow.providers} 个）与虚拟 Key
+                路由（{flow.routes} 条），网关按 Host/Path 转发并注入上游凭证
               </Typography.Text>
               {flow.routes === 0 ? (
                 <Button
@@ -527,6 +635,12 @@ client = Anthropic(
         destroyOnHidden
       >
         <Form form={form} layout="vertical" requiredMark={false}>
+          <Form.Item name="name" label="Key 名称（可选）">
+            <Input placeholder="例如 智能客服-生产" autoComplete="off" />
+          </Form.Item>
+          <Form.Item name="group" label="分组（可选）">
+            <Input placeholder="例如 客服团队 / 生产环境" autoComplete="off" />
+          </Form.Item>
           <Form.Item
             name="app_id"
             label="应用标识"

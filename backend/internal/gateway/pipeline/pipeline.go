@@ -3,6 +3,7 @@ package pipeline
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -128,6 +129,11 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 					proto = ex.Name()
 				}
 			}
+			if !modelAllowed(r.Context(), model) {
+				writeError(sw, http.StatusForbidden, "model_not_allowed")
+				i.record(r, audit.Event{Decision: "deny", Action: "model_not_allowed", AppID: appID, Model: model, Protocol: proto}, start, http.StatusForbidden)
+				return
+			}
 			rec.AddSpan("inspect", time.Since(start), "ok")
 			if i.capture != "" && trace.ShouldCapture(reqID, i.capture, false) {
 				rec.SetCapture(true)
@@ -160,6 +166,11 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		r.Body = io.NopCloser(bytes.NewReader(prefix))
 		rec.SetModel(requestModel(prefix))
 		rec.SetSession(requestSession(prefix))
+		if !modelAllowed(r.Context(), rec.Model()) {
+			writeError(sw, http.StatusForbidden, "model_not_allowed")
+			i.record(r, audit.Event{Decision: "deny", Action: "model_not_allowed", AppID: appID, Model: rec.Model()}, start, http.StatusForbidden)
+			return
+		}
 
 		extractor, ok := i.registry.For(r.Host, r.URL.Path)
 		if !ok {
@@ -272,6 +283,19 @@ func (s *statusWriter) Flush() {
 }
 
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+func modelAllowed(ctx context.Context, model string) bool {
+	id, ok := auth.FromContext(ctx)
+	if !ok || len(id.AllowedModels) == 0 || model == "" {
+		return true
+	}
+	for _, m := range id.AllowedModels {
+		if m == model {
+			return true
+		}
+	}
+	return false
+}
 
 func requestSession(body []byte) string {
 	var v struct {

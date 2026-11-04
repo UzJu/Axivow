@@ -170,3 +170,32 @@ func TestRewriteStripsClientAcceptEncoding(t *testing.T) {
 		t.Fatalf("Accept-Encoding leaked upstream: %q", gotEncoding)
 	}
 }
+
+func TestPassthroughRouteKeepsClientCredential(t *testing.T) {
+	var gotAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(200)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	rt, _ := routing.New([]routing.Route{{
+		Hosts: []string{"gw.local"}, Paths: []string{"/v1"}, Provider: "p",
+		AuthMode: routing.AuthModePassthrough,
+	}})
+	called := false
+	opts := Options{Credential: func(context.Context, string) (string, string, error) {
+		called = true
+		return "Authorization", "provider-secret", nil
+	}}
+	h := HandlerWithOptions(rt, func(string) (*url.URL, bool) { return u, true }, NewTransport(config.Timeouts{}, config.Limits{}), opts)
+	req := httptest.NewRequest(http.MethodPost, "http://gw.local/v1/chat", nil)
+	req.Header.Set("Authorization", "Bearer client-upstream-key")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if called {
+		t.Fatal("credential resolver must not run for passthrough routes")
+	}
+	if gotAuth != "Bearer client-upstream-key" {
+		t.Fatalf("client header not preserved: %q", gotAuth)
+	}
+}

@@ -38,6 +38,8 @@ var gatewayTestSchema = []string{
 		key_id         text PRIMARY KEY,
 		tenant_id      text NOT NULL,
 		app_id         text NOT NULL,
+		key_name       text NOT NULL DEFAULT '',
+		key_group      text NOT NULL DEFAULT '',
 		secret_hash    text NOT NULL,
 		allowed_models jsonb NOT NULL DEFAULT '[]',
 		disabled       boolean NOT NULL DEFAULT false,

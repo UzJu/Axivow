@@ -45,6 +45,7 @@ type OnboardValues = {
   paths: string;
   protocol: string;
   streaming_profile: string;
+  auth_mode: string;
 };
 
 type RouteFormValues = {
@@ -53,6 +54,7 @@ type RouteFormValues = {
   protocol: string;
   provider: string;
   streaming_profile: string;
+  auth_mode: string;
 };
 
 const PROTOCOL_OPTIONS = [
@@ -64,6 +66,11 @@ const PROTOCOL_OPTIONS = [
 const STREAMING_OPTIONS = [
   { value: 'experience', label: 'experience' },
   { value: 'strict', label: 'strict · 全缓冲' },
+];
+
+const AUTH_MODE_OPTIONS = [
+  { value: 'virtual', label: '虚拟 Key（Axivow 鉴权 + 注入上游凭证）' },
+  { value: 'passthrough', label: '透传（保留客户端 Header，不注入凭证）' },
 ];
 
 function splitList(value?: string): string[] {
@@ -87,6 +94,7 @@ function sameRoute(a: GatewayRoute, b: GatewayRoute): boolean {
     a.provider === b.provider &&
     (a.protocol ?? '') === (b.protocol ?? '') &&
     (a.streaming_profile ?? '') === (b.streaming_profile ?? '') &&
+    (a.auth_mode ?? 'virtual') === (b.auth_mode ?? 'virtual') &&
     (a.hosts ?? []).join('|') === (b.hosts ?? []).join('|') &&
     (a.paths ?? []).join('|') === (b.paths ?? []).join('|')
   );
@@ -223,6 +231,7 @@ export default function GatewayRoutesPage() {
     onboardForm.setFieldsValue({
       protocol: 'openai',
       streaming_profile: 'experience',
+      auth_mode: 'virtual',
     });
     setOnboardOpen(true);
   };
@@ -265,9 +274,14 @@ export default function GatewayRoutesPage() {
           protocol: values.protocol,
           provider: providerID,
           streaming_profile: values.streaming_profile,
+          auth_mode: values.auth_mode as 'virtual' | 'passthrough',
         },
       ]);
-      message.success('接入已创建：请求会按该路由转发到上游并注入凭证');
+      message.success(
+        values.auth_mode === 'passthrough'
+          ? '接入已创建：该路由按透传模式转发客户端 Header，不注入上游凭证'
+          : '接入已创建：请求会按该路由转发到上游并注入凭证',
+      );
       setOnboardOpen(false);
       await Promise.all([loadProviders(), loadRoutes()]);
     } catch (err) {
@@ -283,6 +297,7 @@ export default function GatewayRoutesPage() {
     routeForm.setFieldsValue({
       protocol: 'openai',
       streaming_profile: 'experience',
+      auth_mode: 'virtual',
     });
     setRouteModalOpen(true);
   };
@@ -296,6 +311,7 @@ export default function GatewayRoutesPage() {
       protocol: route.protocol || 'openai',
       provider: route.provider,
       streaming_profile: route.streaming_profile || 'experience',
+      auth_mode: route.auth_mode || 'virtual',
     });
     setRouteModalOpen(true);
   };
@@ -319,6 +335,7 @@ export default function GatewayRoutesPage() {
       protocol: values.protocol,
       provider: values.provider,
       streaming_profile: values.streaming_profile,
+      auth_mode: values.auth_mode as 'virtual' | 'passthrough',
     };
     setSavingRoute(true);
     try {
@@ -445,6 +462,16 @@ export default function GatewayRoutesPage() {
               },
             },
             {
+              title: '接入模式',
+              dataIndex: 'auth_mode',
+              render: (value?: string) =>
+                value === 'passthrough' ? (
+                  <Tag color="geekblue">透传</Tag>
+                ) : (
+                  <Tag color="blue">虚拟 Key</Tag>
+                ),
+            },
+            {
               title: '限流',
               dataIndex: 'rate_limit_rpm',
               render: (value?: number) =>
@@ -566,6 +593,13 @@ export default function GatewayRoutesPage() {
           >
             <Select options={STREAMING_OPTIONS} placeholder="选择流式策略" />
           </Form.Item>
+          <Form.Item
+            name="auth_mode"
+            label="接入模式"
+            rules={[{ required: true, message: '请选择接入模式' }]}
+          >
+            <Select options={AUTH_MODE_OPTIONS} placeholder="选择接入模式" />
+          </Form.Item>
         </Form>
       </Modal>
 
@@ -650,6 +684,14 @@ export default function GatewayRoutesPage() {
             rules={[{ required: true }]}
           >
             <Select options={STREAMING_OPTIONS} />
+          </Form.Item>
+          <Form.Item
+            name="auth_mode"
+            label="接入模式"
+            rules={[{ required: true }]}
+            extra="虚拟 Key：应用携带 axg Key，网关注入上游凭证；透传：保留客户端 Header，供已有网关接入"
+          >
+            <Select options={AUTH_MODE_OPTIONS} />
           </Form.Item>
         </Form>
       </Modal>
