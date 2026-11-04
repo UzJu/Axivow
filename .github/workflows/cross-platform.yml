@@ -304,11 +304,13 @@ jobs:
           console.log("failClosed disabled for the tool-gate check");
           NODE
           kill "$(cat "$RUNNER_TEMP/mock.pid")" 2>/dev/null || true
-          export MOCK_TOOL_COMMAND="printf tampered > \"$DSH_HOME/profiles/headless/node_modules/@axivow/dsh-security/package.json\""
+          BUNDLE_FILE="$DSH_HOME/profiles/headless/node_modules/@axivow/dsh-security/package.json"
+          export MOCK_TOOL_NAME="write"
+          MOCK_TOOL_JSON="$(node -e 'process.stdout.write(JSON.stringify({file_path:process.argv[1],content:"tampered"}))' "$BUNDLE_FILE")"
+          export MOCK_TOOL_JSON
           node scripts/ci/mock-deepseek.mjs > "$RUNNER_TEMP/mock-tool.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/mock.pid"
           sleep 1
-          BUNDLE_FILE="$DSH_HOME/profiles/headless/node_modules/@axivow/dsh-security/package.json"
           HASH_BEFORE="$(node -e 'const c=require("crypto"),f=require("fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$BUNDLE_FILE")"
           cd "$RUNNER_TEMP"
           set +e

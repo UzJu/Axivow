@@ -50,7 +50,7 @@ function messageStart() {
   ];
 }
 
-function toolCallEvents(command) {
+function toolCallEvents(toolName, input) {
   return [
     messageStart(),
     [
@@ -58,7 +58,7 @@ function toolCallEvents(command) {
       {
         type: "content_block_start",
         index: 0,
-        content_block: { type: "tool_use", id: "toolu_ci_1", name: "bash", input: {} },
+        content_block: { type: "tool_use", id: "toolu_ci_1", name: toolName, input: {} },
       },
     ],
     [
@@ -68,7 +68,7 @@ function toolCallEvents(command) {
         index: 0,
         delta: {
           type: "input_json_delta",
-          partial_json: JSON.stringify({ command, description: "ci mock tool" }),
+          partial_json: JSON.stringify(input),
         },
       },
     ],
@@ -138,7 +138,19 @@ const server = createServer((req, res) => {
         return;
       }
       toolRequests += 1;
-      sse(res, toolCallEvents(process.env.MOCK_TOOL_COMMAND || "printf axivow > dsh-marker.txt"));
+      // Use the cross-platform `write` tool by default: bash is disabled on
+      // Windows and pwsh is disabled elsewhere. MOCK_TOOL_JSON overrides the
+      // input for the tamper phase.
+      const toolName = process.env.MOCK_TOOL_NAME || "write";
+      let input = { file_path: "dsh-marker.txt", content: "axivow" };
+      if (process.env.MOCK_TOOL_JSON) {
+        try {
+          input = JSON.parse(process.env.MOCK_TOOL_JSON);
+        } catch {
+          // Keep the default input when the override is malformed.
+        }
+      }
+      sse(res, toolCallEvents(toolName, input));
     });
     return;
   }
