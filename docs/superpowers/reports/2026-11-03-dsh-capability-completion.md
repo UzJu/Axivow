@@ -172,7 +172,8 @@ Windows 同一 job 全部步骤 success（含真实 Harness 安装、bundle 注�
 | `backend-tests-linux` | success | Linux + PostgreSQL 服务跑 dlp/runtime/http/storage |
 | `windows-latest` | success（run 41848060565，提交 9871314） | MSYS2 UCRT64 路径修复后：Agent 构建、DSH 单测/E2、Backend CGO 构建、插件 Node、前端类型检查与全量测试全部通过 |
 | `dsh-real-ubuntu-latest` | success（run 41853624832） | **Linux E3 全链路通过**：真实 Harness 0.2.2-alpha.2 安装、bundle 注册、配置合成、真实 headless 会话（mock Messages 模型触发 bash 工具并写标记）、fail_closed 在 `agent/pre-step` 拒绝、自保护在 `tools/pre-execute` 拒绝且 bundle 文件哈希不变、卸载清理 |
-| `dsh-real-macos/windows` | 进行中 | 同一 job 在对应 runner 上验证；矩阵构建/测试已分别成功 |
+| `dsh-real-windows-latest` | success（run 41855524368） | **Windows E3 全链路通过**：安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载 |
+| `dsh-real-macos-latest` | 排队中 | 独立 macOS job 两次在 runner 分配前被取消；已改在 macOS 矩阵 job 内执行同一脚本；2026-11-04T16:10Z 起 GitHub Actions 处于 `degraded_performance`，所有平台 job 排队未分配 runner |
 
 后续 run 41847101996 用于验证上述两处修复与真实 Harness mock 会话；本报告在它完成前不把它计为通过。
 
@@ -240,7 +241,7 @@ Windows 同一 job 全部步骤 success（含真实 Harness 安装、bundle 注�
 | macOS 测试二进制（arm64，CGO=0） | DSH adapter/discovery/ruleexec/helper 四包 `go test -c` 通过（Mach-O）；**未运行** |
 | 真实 DSH Linux（E3） | **通过**：安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载 |
 | 真实 DSH Windows（E3） | **通过**：同上全部步骤（GitHub windows-latest） |
-| 真实 DSH macOS（E3） | 矩阵构建/测试通过；E3 job 在 runner 启动前被取消，已重跑，结果待定 |
+| 真实 DSH macOS（E3） | 矩阵构建/测试通过；独立 macOS E3 job 两次在 runner 分配前被取消，改为在已获得 runner 的 macOS 矩阵 job 内执行同一脚本，结果待定 |
 
 ## 5. 未完成与限度
 
