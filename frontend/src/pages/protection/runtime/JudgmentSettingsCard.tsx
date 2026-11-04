@@ -47,6 +47,8 @@ export default function JudgmentSettingsCard({
   const [updatedAt, setUpdatedAt] = useState<string | undefined>();
   const sessionMemory = Form.useWatch('session_memory', form);
   const dataPolicy = Form.useWatch('data_policy', form);
+  const semanticDetection = Form.useWatch('semantic_detection_enabled', form);
+  const detectionPlan = Form.useWatch('detection_plan', form);
   const memoryEnabled = Boolean(sessionMemory?.enabled);
   const summaryAllowed = memoryEnabled && dataPolicy === 'redacted_excerpt';
 
@@ -311,6 +313,124 @@ export default function JudgmentSettingsCard({
             />
           </Form.Item>
         </Space>
+
+        <Divider orientation="horizontal" plain>
+          AI 语义全链路检测
+        </Divider>
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          title="检测以家族级 findings 为主，规则只做迁移期基线"
+          description="一次模型调用基于规范化事实、会话图、语义状态与覆盖率输出 0..N 个家族结论。shadow 只记录不影响告警；primary 才进入现有研判与执行链路。覆盖率不足时不会判为安全。"
+        />
+        <Space wrap size="large" align="start">
+          <Form.Item
+            name="semantic_detection_enabled"
+            label="启用语义检测"
+            valuePropName="checked"
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item
+            name={['detection_plan', 'mode']}
+            label="运行模式"
+            tooltip="shadow 只落库不改变告警；primary 成为主结果"
+          >
+            <Select
+              style={{ width: 170 }}
+              options={[
+                { label: 'Shadow（影子）', value: 'shadow' },
+                { label: 'Primary（主路径）', value: 'primary' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item
+            name={['detection_plan', 'risk_gating']}
+            label="风险门控"
+            valuePropName="checked"
+            tooltip="跳过低信息事件，降低模型调用量"
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item
+            name={['detection_plan', 'fast_max_facts']}
+            label="Fast 事实数"
+          >
+            <InputNumber min={1} max={200} />
+          </Form.Item>
+          <Form.Item
+            name={['detection_plan', 'deep_max_facts']}
+            label="Deep 事实数"
+          >
+            <InputNumber min={1} max={500} />
+          </Form.Item>
+          <Form.Item
+            name={['detection_plan', 'min_confidence']}
+            label="最低置信度"
+          >
+            <InputNumber min={0} max={1} step={0.05} />
+          </Form.Item>
+          <Form.Item
+            name={['detection_plan', 'max_findings']}
+            label="单次最大结论"
+          >
+            <InputNumber min={1} max={16} />
+          </Form.Item>
+          <Form.Item
+            name="rule_alerts_enabled"
+            label="保留规则告警"
+            valuePropName="checked"
+            tooltip="关闭后规则仍作为策略决定/联锁运行，但不再创建规则告警；AI findings 仍会投影告警"
+          >
+            <Switch />
+          </Form.Item>
+        </Space>
+        <Space wrap size="large" align="start">
+          <Form.Item
+            name={['detection_plan', 'semantic_taint']}
+            label="语义污点"
+            valuePropName="checked"
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item
+            name={['detection_plan', 'counterfactual']}
+            label="反事实信号"
+            valuePropName="checked"
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item
+            name={['detection_plan', 'behavior_baseline']}
+            label="行为基线"
+            valuePropName="checked"
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item
+            name={['detection_plan', 'metadata_critic']}
+            label="元数据 Critic"
+            valuePropName="checked"
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item
+            name={['detection_plan', 'max_tokens_per_session']}
+            label="会话 Token 预算"
+          >
+            <InputNumber min={1000} max={10000000} step={10000} />
+          </Form.Item>
+        </Space>
+        {semanticDetection && detectionPlan?.mode === 'shadow' ? (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 12 }}
+            title="当前为 Shadow 模式"
+            description="检测结论会落库并展示，但不会改变现有告警、风险分或阻断。确认指标后切换到 Primary。"
+          />
+        ) : null}
 
         <Divider orientation="horizontal" plain>
           会话记忆

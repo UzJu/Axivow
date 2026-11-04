@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
@@ -11,9 +12,19 @@ import (
 // JudgmentWorker consumes the runtime judgment outbox. It is intentionally
 // separate from AssessmentWorker so a slow model cannot delay Skill scans.
 type JudgmentWorker struct {
-	logger   *slog.Logger
-	runner   *judgment.Runner
-	interval time.Duration
+	logger      *slog.Logger
+	runner      *judgment.Runner
+	interval    time.Duration
+	concurrency int
+}
+
+// WithConcurrency sets how many independent workers drain the queue per tick.
+// ClaimJob uses FOR UPDATE SKIP LOCKED, so multiple workers never share a job.
+func (w *JudgmentWorker) WithConcurrency(n int) *JudgmentWorker {
+	if n > 0 {
+		w.concurrency = n
+	}
+	return w
 }
 
 func NewJudgmentWorker(logger *slog.Logger, store judgment.Store, models judgment.ModelSource, cfg judgment.Config, interval time.Duration) *JudgmentWorker {
@@ -39,16 +50,28 @@ func (w *JudgmentWorker) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			for {
-				processed, err := w.ProcessOne(ctx)
-				if err != nil {
-					w.logger.Warn("研判任务循环失败", "error", err)
-					break
-				}
-				if !processed {
-					break
-				}
+			concurrency := w.concurrency
+			if concurrency <= 0 {
+				concurrency = 1
 			}
+			var wg sync.WaitGroup
+			for i := 0; i < concurrency; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for {
+						processed, err := w.ProcessOne(ctx)
+						if err != nil {
+							w.logger.Warn("研判任务循环失败", "error", err)
+							return
+						}
+						if !processed {
+							return
+						}
+					}
+				}()
+			}
+			wg.Wait()
 		}
 	}
 }

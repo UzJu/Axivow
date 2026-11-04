@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
 
@@ -69,11 +70,12 @@ func (s *Store) judgmentSettings(ctx context.Context, q judgmentSettingsQuerier,
 	item := s.defaultJudgmentSettings()
 	var events []string
 	var sourcesJSON []byte
+	var planJSON []byte
 	err := q.QueryRow(ctx, `
 SELECT enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
        risk_block_threshold, canary_percent, shadow, profile_id, data_policy,
-       context_profile, content_sources,
-       max_events, max_input_tokens,
+       context_profile, content_sources, semantic_detection_enabled, detection_plan,
+       rule_alerts_enabled, max_events, max_input_tokens,
        session_memory_enabled, session_memory_recent_window_events,
        session_memory_relevance_limit, session_memory_max_input_tokens,
        summary_enabled, summary_profile_id, summary_segment_events,
@@ -82,8 +84,8 @@ SELECT enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
 FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(
 		&item.Enabled, &item.AsyncEnabled, &events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.ProfileID, &item.DataPolicy,
-		&item.ContextProfile, &sourcesJSON,
-		&item.MaxEvents, &item.MaxInputTokens,
+		&item.ContextProfile, &sourcesJSON, &item.SemanticDetectionEnabled, &planJSON,
+		&item.RuleAlertsEnabled, &item.MaxEvents, &item.MaxInputTokens,
 		&item.SessionMemory.Enabled, &item.SessionMemory.RecentWindowEvents,
 		&item.SessionMemory.RelevanceLimit, &item.SessionMemory.MaxInputTokens,
 		&item.SessionMemory.Summary.Enabled, &item.SessionMemory.Summary.ProfileID,
@@ -110,6 +112,14 @@ FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(
 	if item.ContentSources == (judgment.ContentSources{}) {
 		item.ContentSources = judgment.DefaultContentSources()
 	}
+	if len(planJSON) > 0 {
+		if err := json.Unmarshal(planJSON, &item.DetectionPlan); err != nil {
+			return judgment.Settings{}, err
+		}
+	}
+	if item.DetectionPlan.Mode == "" {
+		item.DetectionPlan = detection.DefaultPlan()
+	}
 	return item, nil
 }
 
@@ -118,6 +128,13 @@ func (s *Store) SaveJudgmentSettings(ctx context.Context, orgID string, item jud
 		item.Events = []string{}
 	}
 	sourcesJSON, err := json.Marshal(item.ContentSources)
+	if err != nil {
+		return judgment.Settings{}, err
+	}
+	if item.DetectionPlan.Mode == "" {
+		item.DetectionPlan = detection.DefaultPlan()
+	}
+	planJSON, err := json.Marshal(item.DetectionPlan)
 	if err != nil {
 		return judgment.Settings{}, err
 	}
@@ -131,9 +148,10 @@ INSERT INTO runtime_judgment_settings
    summary_enabled, summary_profile_id, summary_segment_events,
    summary_segment_bytes, summary_max_calls_per_session,
    summary_max_input_tokens, summary_idle_timeout_seconds, updated_at,
-   context_profile, content_sources)
+   context_profile, content_sources, semantic_detection_enabled, detection_plan,
+   rule_alerts_enabled)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, now(), $26, $27)
+        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, now(), $26, $27, $28, $29, $30)
 ON CONFLICT (organization_id) DO UPDATE SET
   enabled = EXCLUDED.enabled, async_enabled = EXCLUDED.async_enabled,
   events = EXCLUDED.events, timeout_ms = EXCLUDED.timeout_ms,
@@ -155,11 +173,14 @@ ON CONFLICT (organization_id) DO UPDATE SET
   summary_idle_timeout_seconds = EXCLUDED.summary_idle_timeout_seconds,
   context_profile = EXCLUDED.context_profile,
   content_sources = EXCLUDED.content_sources,
+  semantic_detection_enabled = EXCLUDED.semantic_detection_enabled,
+  detection_plan = EXCLUDED.detection_plan,
+  rule_alerts_enabled = EXCLUDED.rule_alerts_enabled,
   updated_at = now()
 RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
           risk_block_threshold, canary_percent, shadow, profile_id, data_policy,
-          context_profile, content_sources,
-          max_events, max_input_tokens,
+          context_profile, content_sources, semantic_detection_enabled, detection_plan,
+          rule_alerts_enabled, max_events, max_input_tokens,
           session_memory_enabled, session_memory_recent_window_events,
           session_memory_relevance_limit, session_memory_max_input_tokens,
           summary_enabled, summary_profile_id, summary_segment_events,
@@ -174,12 +195,12 @@ RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mo
 		item.SessionMemory.Summary.SegmentEvents, item.SessionMemory.Summary.SegmentBytes,
 		item.SessionMemory.Summary.MaxCallsPerSession, item.SessionMemory.Summary.MaxInputTokens,
 		item.SessionMemory.Summary.IdleTimeoutSeconds,
-		item.ContextProfile, sourcesJSON,
+		item.ContextProfile, sourcesJSON, item.SemanticDetectionEnabled, planJSON, item.RuleAlertsEnabled,
 	).Scan(
 		&item.Enabled, &item.AsyncEnabled, &item.Events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.ProfileID, &item.DataPolicy,
-		&item.ContextProfile, &sourcesJSON,
-		&item.MaxEvents, &item.MaxInputTokens,
+		&item.ContextProfile, &sourcesJSON, &item.SemanticDetectionEnabled, &planJSON,
+		&item.RuleAlertsEnabled, &item.MaxEvents, &item.MaxInputTokens,
 		&item.SessionMemory.Enabled, &item.SessionMemory.RecentWindowEvents,
 		&item.SessionMemory.RelevanceLimit, &item.SessionMemory.MaxInputTokens,
 		&item.SessionMemory.Summary.Enabled, &item.SessionMemory.Summary.ProfileID,

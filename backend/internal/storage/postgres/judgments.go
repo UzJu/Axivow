@@ -35,7 +35,7 @@ const judgmentSelect = `SELECT id, organization_id, COALESCE(alert_id::text, '')
        model_revision, prompt_version, context_version, policy_version, context_hash,
        trigger_kind, shadow, cache_hit, input_tokens, output_tokens, latency_ms,
        error_code, created_at, updated_at, COALESCE(context_coverage, '{}'::jsonb),
-       COALESCE(model_missing_context, '[]'::jsonb)
+       COALESCE(model_missing_context, '[]'::jsonb), COALESCE(detection_name, '')
 FROM runtime_judgments`
 
 // enqueueJudgmentJob writes one outbox row inside the event ingest transaction.
@@ -64,6 +64,12 @@ ON CONFLICT DO NOTHING`,
 // that receive a continuous session judgment. Lifecycle, notification,
 // compaction and policy-decision events are deliberately excluded: they add
 // context but not a new action to adjudicate.
+// deepJudgmentEvents trigger a deep pass at session end. Stop/SessionEnd carry
+// no new action but are the right point to analyze the full chain.
+var deepJudgmentEvents = map[string]bool{
+	"SessionEnd": true, "session_end": true,
+}
+
 var continuousJudgmentEvents = map[string]bool{
 	// User prompt / intent.
 	"UserPromptSubmit": true, "beforeSubmitPrompt": true, "chat.message": true,
@@ -117,6 +123,17 @@ INSERT INTO runtime_judgment_jobs
 VALUES ($1, NULLIF($2, '')::uuid, $3, NULLIF($4, ''), $5, $6, $7)
 ON CONFLICT DO NOTHING`, orgID, alertID, eventID, sessionID, string(kind), policyVersion, shadow)
 	return err
+}
+
+// SessionJudgmentTokens reports tokens already spent on one session. It is the
+// input to the per-session semantic detection budget.
+func (s *Store) SessionJudgmentTokens(ctx context.Context, orgID, sessionID string) (int, error) {
+	var total int
+	err := s.pool.QueryRow(ctx, `
+SELECT COALESCE(SUM(input_tokens + output_tokens), 0)::int
+FROM runtime_judgments
+WHERE organization_id = $1 AND session_id::text = $2`, orgID, sessionID).Scan(&total)
+	return total, err
 }
 
 func (s *Store) ClaimJob(ctx context.Context) (judgment.Job, error) {
@@ -177,10 +194,10 @@ INSERT INTO runtime_judgments
    recommended_action, model_profile, model_name, model_revision, prompt_version,
    context_version, policy_version, context_hash, trigger_kind, shadow, cache_hit,
    input_tokens, output_tokens, latency_ms, error_code, created_at, updated_at,
-   context_coverage, model_missing_context)
+   context_coverage, model_missing_context, detection_name)
 VALUES ($1, NULLIF($2, '')::uuid, $3, NULLIF($4, ''), NULLIF($5, '')::uuid, NULLIF($6, ''),
         NULLIF($7, ''), $8, NULLIF($9, ''), $10, $11, $12, $13, $14, $15, $16, $17, $18,
-        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
+        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)
 ON CONFLICT DO NOTHING
 RETURNING id`,
 		j.OrganizationID, j.AlertID, j.EventID, j.SessionID, j.EndpointID, j.RuleID, j.ControlPoint,
@@ -188,7 +205,7 @@ RETURNING id`,
 		j.RecommendedAction, j.ModelProfile, j.ModelName, j.ModelRevision, j.PromptVersion,
 		j.ContextVersion, j.PolicyVersion, j.ContextHash, string(j.TriggerKind), j.Shadow, j.CacheHit,
 		j.InputTokens, j.OutputTokens, j.LatencyMS, j.ErrorCode, j.CreatedAt, j.UpdatedAt,
-		contextCoverageJSON(j.ContextCoverage), missingContextJSON(j.MissingContext)).Scan(&id)
+		contextCoverageJSON(j.ContextCoverage), missingContextJSON(j.MissingContext), j.DetectionName).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		existing, getErr := scanJudgment(tx.QueryRow(ctx, judgmentSelect+`
 WHERE organization_id = $1 AND event_id = $2
@@ -243,10 +260,10 @@ INSERT INTO runtime_judgments
    recommended_action, model_profile, model_name, model_revision, prompt_version,
    context_version, policy_version, context_hash, trigger_kind, shadow, cache_hit,
    input_tokens, output_tokens, latency_ms, error_code, created_at, updated_at,
-   context_coverage, model_missing_context)
+   context_coverage, model_missing_context, detection_name)
 VALUES ($1, NULLIF($2, '')::uuid, $3, NULLIF($4, ''), NULLIF($5, '')::uuid, NULLIF($6, ''),
         NULLIF($7, ''), $8, NULLIF($9, ''), $10, $11, $12, $13, $14, $15, $16, $17, $18,
-        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
+        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)
 ON CONFLICT DO NOTHING
 RETURNING id`,
 		j.OrganizationID, j.AlertID, j.EventID, j.SessionID, j.EndpointID, j.RuleID, j.ControlPoint,
@@ -254,7 +271,7 @@ RETURNING id`,
 		j.RecommendedAction, j.ModelProfile, j.ModelName, j.ModelRevision, j.PromptVersion,
 		j.ContextVersion, j.PolicyVersion, j.ContextHash, string(j.TriggerKind), j.Shadow, j.CacheHit,
 		j.InputTokens, j.OutputTokens, j.LatencyMS, j.ErrorCode, j.CreatedAt, j.UpdatedAt,
-		contextCoverageJSON(j.ContextCoverage), missingContextJSON(j.MissingContext)).Scan(&id)
+		contextCoverageJSON(j.ContextCoverage), missingContextJSON(j.MissingContext), j.DetectionName).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		existing, getErr := scanJudgment(s.pool.QueryRow(ctx, judgmentSelect+`
 WHERE organization_id = $1 AND event_id = $2
@@ -439,7 +456,7 @@ func scanJudgment(row judgmentScanner) (judgment.Judgment, error) {
 		&j.ModelName, &j.ModelRevision, &j.PromptVersion, &j.ContextVersion,
 		&j.PolicyVersion, &j.ContextHash, &triggerKind, &j.Shadow, &j.CacheHit,
 		&j.InputTokens, &j.OutputTokens, &j.LatencyMS, &j.ErrorCode, &j.CreatedAt, &j.UpdatedAt,
-		&coverage, &missing,
+		&coverage, &missing, &j.DetectionName,
 	); err != nil {
 		return judgment.Judgment{}, err
 	}

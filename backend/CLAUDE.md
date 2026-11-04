@@ -98,3 +98,13 @@
 - `model_missing_context` 持久化在 `runtime_judgments.model_missing_context`；它只表达模型自报缺口，平台 `context_coverage` 是权威覆盖率。shadow 研判不产生实际阻断，告警必须显式展示影子标记；会话风险快路径只消费非 shadow 风险。
 - AI 告警使用 `aggregation_version=2`：`runtime_alerts` 保存首次/最新检测名称、峰值严重度、shadow 和 `latest_judgment_id`；每次命中写入不可变 `runtime_alert_detections`。告警 upsert 不允许把已执行状态、严重度或首次理由降级。`GET /api/v1/runtime/alerts/{alertID}/detections` 返回检测实例历史。
 - `runtime_judgment_settings` 支持 `context_profile`（minimal/balanced/extended）和 `content_sources`（user_prompt/tool_input/tool_result/memory_excerpt/memory_summary/rule_observation）；`bounded` 才发送脱敏正文，`keys_only`/`digest`/`off` 不发送正文。context builder 必须按这些值写 `content_visibility`，不能用 data_policy 推断。
+
+## AI 语义全链路检测
+
+- 组织设置 `semantic_detection_enabled` 与 `detection_plan` 控制语义检测；`mode=shadow` 只落库 findings，`primary` 才进入现有研判/执行链路。`rule_alerts_enabled=false` 是 D2 退役开关：规则命中仍记录策略决定和联锁，但不再创建规则告警；AI findings 仍投影 AI 告警。
+- 检测主链在 `internal/runtime/detection/`：Canonical Facts → Session Graph + Semantic State → 一次语义调用输出 family-scoped findings → Coverage/Confidence 门禁 → 融合。证据必须逐字匹配 `facts[].text`，状态/图/覆盖率不是证据。
+- `api/events/v1/runtime-fact.schema.json` 是跨进程事实契约；`runtime_detection_facts/edges/state/findings/campaigns` 是 Backend 持久化缓存，原始 `runtime_events` 才是证据。事实/边/状态可重建。
+- `GET /api/v1/runtime/detection-findings`、`GET/PATCH .../{id}`、`GET /api/v1/runtime/detection-quality`、`GET /api/v1/runtime/detection-campaigns` 分别提供结论、人工处置、质量聚合和跨会话活动；`family_label` 由后端返回，前端不得硬编码家族语义。
+- 风险门控只跳过低信息事件；工具结果中的指令性内容、敏感来源、外联 sink 必须进入分析。长会话按相关性保留当前事件、注入载体、敏感源和外联 sink，token 预算裁剪不得丢掉当前证据正文。
+- `test/runtimeeval` 保存完整语料与 12/40/80/full 分层；`test/runtimeeval/external` 定义 AgentDojo/ASB/InjecAgent/τ-Bench/AgentDyn 归一化导入格式。`backend/cmd/axivow-runtime-eval` 用真实模型回放并输出 recall/FPR/evidence/coverage；百分比门禁只对 full 语料生效。
+- 语义污点 L0/L1 为确定性，L2 目前是 token-shingle 相似度、L3 是确定性反事实近似；Metadata Critic 是 metadata-only 第二意见，默认关闭，均不得成为唯一告警依据。

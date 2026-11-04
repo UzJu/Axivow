@@ -152,7 +152,7 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 				return 0, err
 			}
 			s.recordDecision(ctx, tx, orgID, &sessionID, e)
-			if err := s.recordIngestDerivationsCollect(ctx, tx, orgID, e, sessionID, judgmentEnabled, &continuousJobs); err != nil {
+			if err := s.recordIngestDerivationsCollect(ctx, tx, orgID, e, sessionID, judgmentEnabled, settings.RuleAlertsEnabled, &continuousJobs); err != nil {
 				return 0, err
 			}
 			if memoryEnabled {
@@ -273,24 +273,41 @@ func eventNeedsDirectAssetLookup(e runtime.Event) bool {
 // Session UUID，供前端 trace 路由直接跳转。告警任务与持续会话任务使用
 // 不同 trigger_kind，互不覆盖。
 func (s *Store) recordIngestDerivations(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string, judgmentEnabled bool) error {
-	return s.recordIngestDerivationsCollect(ctx, tx, orgID, e, runtimeSessionID, judgmentEnabled, nil)
+	settings, err := s.judgmentSettingsTx(ctx, tx, orgID)
+	if err != nil {
+		return err
+	}
+	return s.recordIngestDerivationsCollect(ctx, tx, orgID, e, runtimeSessionID, judgmentEnabled, settings.RuleAlertsEnabled, nil)
 }
 
 // recordIngestDerivationsCollect optionally defers continuous session-event
 // jobs into continuous, so IngestEvents can enqueue them with bulk statements.
 // A nil collector keeps the original per-event behavior.
-func (s *Store) recordIngestDerivationsCollect(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string, judgmentEnabled bool, continuous *[]continuousJudgmentEntry) error {
-	alert, ok, err := recordAlert(ctx, tx, orgID, e, runtimeSessionID)
-	if err != nil {
-		return err
-	}
-	if judgmentEnabled && ok {
-		if err := enqueueJudgmentJob(ctx, tx, orgID, alert, e); err != nil {
+func (s *Store) recordIngestDerivationsCollect(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string, judgmentEnabled, ruleAlertsEnabled bool, continuous *[]continuousJudgmentEntry) error {
+	var alert runtime.Alert
+	var ok bool
+	var err error
+	if ruleAlertsEnabled {
+		alert, ok, err = recordAlert(ctx, tx, orgID, e, runtimeSessionID)
+		if err != nil {
 			return err
+		}
+		if judgmentEnabled && ok {
+			if err := enqueueJudgmentJob(ctx, tx, orgID, alert, e); err != nil {
+				return err
+			}
 		}
 	}
 	if !judgmentEnabled {
 		return nil
+	}
+	if deepJudgmentEvents[e.NativeEventName] && runtimeSessionID != "" {
+		entry := continuousJudgmentEntry{EventID: e.EventID, SessionID: runtimeSessionID, TriggerKind: string(judgment.TriggerSessionEnd)}
+		if continuous != nil {
+			*continuous = append(*continuous, entry)
+			return nil
+		}
+		return insertContinuousJudgmentJobsBatch(ctx, tx, orgID, []continuousJudgmentEntry{entry}, string(judgment.TriggerSessionEvent))
 	}
 	if continuous != nil {
 		if runtimeSessionID == "" || e.NativeEventName == decisionEventName || !continuousJudgmentEvents[e.NativeEventName] {

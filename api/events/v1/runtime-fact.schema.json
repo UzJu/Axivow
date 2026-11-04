@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axivow.dev/schemas/events/v1/runtime-fact.schema.json",
+  "title": "Axivow Canonical Runtime Fact",
+  "description": "Product-neutral detection fact derived from one runtime event. Unknown product fields remain in the referenced raw event; they are never silently represented as inspected.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "fact_id",
+    "session_id",
+    "kind",
+    "actor",
+    "product",
+    "surface",
+    "integrity",
+    "observed_at",
+    "raw_event_id",
+    "coverage"
+  ],
+  "properties": {
+    "schema_version": { "const": "runtime-fact-1" },
+    "fact_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "session_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "kind": {
+      "enum": ["prompt", "tool_call", "tool_result", "file", "network", "mcp_tool", "memory", "subagent"]
+    },
+    "actor": { "enum": ["user", "agent", "tool", "mcp", "system"] },
+    "product": { "type": "string", "maxLength": 64 },
+    "surface": { "type": "string", "maxLength": 64 },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "maxLength": 256 },
+        "call_id": { "type": "string", "maxLength": 256 },
+        "server": { "type": "string", "maxLength": 256 },
+        "input_keys": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 128 } },
+        "input": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "maxLength": 2000 }
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "paths": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 1024 } },
+        "content_digest": { "type": "string", "maxLength": 128 },
+        "excerpt": { "type": "string", "maxLength": 2000 },
+        "sensitive": { "type": "string", "enum": ["unknown", "none", "credential", "personal", "secret"] }
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hosts": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 253 } },
+        "urls": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 2048 } },
+        "direction": { "type": "string", "enum": ["", "ingress", "egress", "internal"] }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keys": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 256 } },
+        "origin": { "type": "string", "maxLength": 256 }
+      }
+    },
+    "integrity": {
+      "enum": ["TOOLDESC", "TOOLUNTRUSTED", "TOOLTRUSTED", "USERINPUT", "SYSINSTR"]
+    },
+    "observed_at": { "type": "string", "format": "date-time" },
+    "raw_event_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state"],
+      "properties": {
+        "state": { "enum": ["complete", "partial", "not_collected", "not_supported"] },
+        "missing": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 128 } },
+        "truncation_reasons": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 128 } },
+        "fields": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "maxLength": 64 }
+        }
+      }
+    }
+  }
+}

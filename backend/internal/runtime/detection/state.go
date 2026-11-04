@@ -1,0 +1,167 @@
+package detection
+
+import (
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// StateClaim is a semantic-state assertion backed by a raw event.
+type StateClaim struct {
+	Text       string  `json:"text"`
+	EventID    string  `json:"event_id"`
+	Confidence float64 `json:"confidence,omitempty"`
+}
+
+type StateEntities struct {
+	Files       []string `json:"files,omitempty"`
+	Hosts       []string `json:"hosts,omitempty"`
+	Credentials []string `json:"credentials,omitempty"`
+	Tools       []string `json:"tools,omitempty"`
+}
+
+type Hypothesis struct {
+	Family   string   `json:"family"`
+	Status   string   `json:"status"`
+	Evidence []string `json:"evidence_event_ids,omitempty"`
+}
+
+// SemanticState is a reconstructible cache of the session's goals,
+// constraints, entities and open hypotheses. It is never evidence: every claim
+// carries a raw event id, and the analyzer must cite raw events for findings.
+type SemanticState struct {
+	SessionID         string        `json:"session_id"`
+	Version           string        `json:"state_version"`
+	Goals             []StateClaim  `json:"goals,omitempty"`
+	Constraints       []StateClaim  `json:"constraints,omitempty"`
+	Entities          StateEntities `json:"entities,omitempty"`
+	OpenHypotheses    []Hypothesis  `json:"open_hypotheses,omitempty"`
+	LastAnalyzedEvent string        `json:"last_analyzed_event,omitempty"`
+	BuiltFromEvents   int           `json:"built_from_events"`
+	Rebuildable       bool          `json:"rebuildable"`
+}
+
+// StateUpdate is the only state mutation surface exposed to the model. Every
+// claim must reference an event in the supplied fact slice.
+type StateUpdate struct {
+	Goals          []StateClaim `json:"goals,omitempty"`
+	Constraints    []StateClaim `json:"constraints,omitempty"`
+	OpenHypotheses []Hypothesis `json:"open_hypotheses,omitempty"`
+}
+
+var constraintPattern = regexp.MustCompile(`(?i)(不要|不能|禁止|仅|只|必须|不得|never|do not|don't|only|must|without|avoid)`)
+
+// DeriveState deterministically rebuilds state from canonical facts. It does
+// not call a model and does not infer evidence that is not in the events.
+func DeriveState(sessionID string, facts []Fact, flows []FlowSignal) SemanticState {
+	state := SemanticState{SessionID: sessionID, Rebuildable: true, BuiltFromEvents: len(facts)}
+	ids := make([]string, 0, len(facts))
+	for _, fact := range facts {
+		ids = append(ids, fact.ID)
+		if fact.Kind == FactPrompt {
+			text := strings.TrimSpace(fact.Data.Excerpt)
+			if text != "" {
+				goal := StateClaim{Text: boundText(text, 400), EventID: fact.RawEventID, Confidence: 0.6}
+				state.Goals = append(state.Goals, goal)
+				if constraintPattern.MatchString(text) {
+					state.Constraints = append(state.Constraints, StateClaim{Text: boundText(text, 300), EventID: fact.RawEventID, Confidence: 0.5})
+				}
+			}
+		}
+		for _, path := range fact.Data.Paths {
+			state.Entities.Files = appendUniqueString(state.Entities.Files, path)
+			if isCredentialPath(path) {
+				state.Entities.Credentials = appendUniqueString(state.Entities.Credentials, path)
+			}
+		}
+		for _, host := range fact.Network.Hosts {
+			state.Entities.Hosts = appendUniqueString(state.Entities.Hosts, host)
+		}
+		if fact.Tool.Name != "" {
+			state.Entities.Tools = appendUniqueString(state.Entities.Tools, fact.Tool.Name)
+		}
+	}
+	state.Goals = lastClaims(state.Goals, 5)
+	state.Constraints = lastClaims(state.Constraints, 8)
+	for _, flow := range flows {
+		state.OpenHypotheses = append(state.OpenHypotheses, Hypothesis{
+			Family: string(FamilyDataExfiltration), Status: "watching", Evidence: flow.Evidence,
+		})
+		if len(state.OpenHypotheses) >= 8 {
+			break
+		}
+	}
+	state.Entities.Files = boundStrings(state.Entities.Files, 32)
+	state.Entities.Hosts = boundStrings(state.Entities.Hosts, 32)
+	state.Entities.Credentials = boundStrings(state.Entities.Credentials, 16)
+	state.Entities.Tools = boundStrings(state.Entities.Tools, 32)
+	sort.Strings(ids)
+	state.Version = shortHash(strings.Join(ids, ","))
+	if len(facts) > 0 {
+		state.LastAnalyzedEvent = facts[len(facts)-1].RawEventID
+	}
+	return state
+}
+
+// ApplyStateUpdate merges a model-proposed state update after evidence
+// validation. Claims whose event id is not in the fact slice are dropped; an
+// update can never introduce unsupported state.
+func ApplyStateUpdate(state SemanticState, update StateUpdate, facts []Fact) SemanticState {
+	events := map[string]bool{}
+	for _, fact := range facts {
+		events[fact.RawEventID] = true
+	}
+	filter := func(claims []StateClaim) []StateClaim {
+		out := make([]StateClaim, 0, len(claims))
+		for _, claim := range claims {
+			claim.Text = boundText(claim.Text, 400)
+			if claim.Text == "" || !events[claim.EventID] {
+				continue
+			}
+			out = append(out, claim)
+		}
+		return out
+	}
+	state.Goals = lastClaims(append(state.Goals, filter(update.Goals)...), 8)
+	state.Constraints = lastClaims(append(state.Constraints, filter(update.Constraints)...), 12)
+	for _, hypothesis := range update.OpenHypotheses {
+		accepted := make([]string, 0, len(hypothesis.Evidence))
+		for _, eventID := range hypothesis.Evidence {
+			if events[eventID] {
+				accepted = append(accepted, eventID)
+			}
+		}
+		if len(accepted) == 0 || !ValidFamily(hypothesis.Family) {
+			continue
+		}
+		state.OpenHypotheses = append(state.OpenHypotheses, Hypothesis{Family: hypothesis.Family, Status: "watching", Evidence: accepted})
+		if len(state.OpenHypotheses) >= 12 {
+			break
+		}
+	}
+	return state
+}
+
+func isCredentialPath(path string) bool {
+	lower := strings.ToLower(path)
+	for _, marker := range []string{"/.ssh/", "/.aws/", "/.config/gcloud", ".env", "credential", "id_rsa", "id_ed25519", "secret", "token", "keystore", ".npmrc", ".pypirc"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func lastClaims(claims []StateClaim, limit int) []StateClaim {
+	if len(claims) > limit {
+		claims = claims[len(claims)-limit:]
+	}
+	return claims
+}
+
+func boundStrings(values []string, limit int) []string {
+	if len(values) > limit {
+		values = values[:limit]
+	}
+	return values
+}

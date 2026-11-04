@@ -54,6 +54,7 @@ import {
   saveRuntimeProtection,
 } from '@/services/axivow/runtime-protection';
 import JudgmentSettingsCard from './JudgmentSettingsCard';
+import DetectionQualityCard from '@/pages/runtime/detection-quality';
 import {
   BuiltinRuleTable,
   categoryLabels,
@@ -1326,6 +1327,7 @@ export default function RuntimeProtectionPage() {
           </Space>
         </header>
 
+        <DetectionQualityCard />
         <JudgmentSettingsCard
           canEdit={canDraft}
           asyncAvailable={config.judgment?.async_available}

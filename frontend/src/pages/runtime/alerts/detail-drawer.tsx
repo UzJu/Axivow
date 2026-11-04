@@ -28,6 +28,7 @@ import type {
 import { triageRuntimeAlert } from '@/services/axivow/alerts';
 import AlertConversation from './alert-conversation';
 import AlertDetections from './alert-detections';
+import DetectionFindings from '../detection-findings';
 import AlertInvestigation from './investigation';
 import AlertJudgment from './judgment';
 import { DetectionSourceTag, JudgmentTag } from './judgment-ui';
@@ -277,6 +278,18 @@ export default function AlertDetailDrawer({
               },
               ...(canReadJudgment
                 ? [
+                    {
+                      key: 'detection-findings',
+                      label: '家族检测',
+                      children: (
+                        <DetectionFindings
+                          sessionId={scopeValue(alert.scope, 'runtime_session_id')}
+                          canRead={canReadJudgment}
+                          canTriage={canTriage}
+                          title="AI 语义检测结论"
+                        />
+                      ),
+                    },
                     {
                       key: 'judgment',
                       label: 'AI 研判',

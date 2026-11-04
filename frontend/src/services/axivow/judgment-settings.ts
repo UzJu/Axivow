@@ -37,6 +37,24 @@ export type ContentSources = {
   rule_observation: ContentSourceMode;
 };
 
+export type DetectionPlan = {
+  mode: 'shadow' | 'primary';
+  fast_enabled: boolean;
+  deep_enabled: boolean;
+  risk_gating: boolean;
+  max_findings: number;
+  fast_max_facts: number;
+  deep_max_facts: number;
+  min_confidence: number;
+  semantic_taint: boolean;
+  counterfactual: boolean;
+  metadata_critic: boolean;
+  behavior_baseline: boolean;
+  max_model_calls_per_turn: number;
+  max_tokens_per_session: number;
+  sampling_percent: number;
+};
+
 export type RuntimeJudgmentSettings = {
   /** 同步兜底研判：规则未给出决策时才调用模型。 */
   enabled: boolean;
@@ -58,6 +76,11 @@ export type RuntimeJudgmentSettings = {
   max_events: number;
   max_input_tokens: number;
   session_memory: SessionMemorySettings;
+  /** AI 语义全链路检测：家族级 findings、覆盖率门禁与 fast/deep。 */
+  semantic_detection_enabled: boolean;
+  detection_plan: DetectionPlan;
+  /** D2 规则退役开关：关闭后规则仍记录策略决定，但不再创建规则告警。 */
+  rule_alerts_enabled: boolean;
   updated_at?: string;
 };
 
@@ -108,6 +131,25 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
   },
   max_events: 40,
   max_input_tokens: 8000,
+  semantic_detection_enabled: false,
+  rule_alerts_enabled: true,
+  detection_plan: {
+    mode: 'shadow',
+    fast_enabled: true,
+    deep_enabled: true,
+    risk_gating: true,
+    max_findings: 8,
+    fast_max_facts: 24,
+    deep_max_facts: 80,
+    min_confidence: 0.55,
+    semantic_taint: true,
+    counterfactual: true,
+    metadata_critic: false,
+    behavior_baseline: true,
+    max_model_calls_per_turn: 1,
+    max_tokens_per_session: 240000,
+    sampling_percent: 100,
+  },
   session_memory: {
     enabled: false,
     recent_window_events: 20,
@@ -144,6 +186,10 @@ export function normalizeJudgmentSettings(
     content_sources: {
       ...defaultJudgmentSettings.content_sources,
       ...value?.content_sources,
+    },
+    detection_plan: {
+      ...defaultJudgmentSettings.detection_plan,
+      ...value?.detection_plan,
     },
     session_memory: {
       ...defaultJudgmentSettings.session_memory,
