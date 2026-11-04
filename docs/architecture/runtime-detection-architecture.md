@@ -90,7 +90,7 @@ AI 语义分析更适合这些。
 
 | 算法/系统 | 类型 | 核心机制 | 公开结果/证据 | 对我们的取舍 |
 |---|---|---|---|---|
-| **PromptArmor** (arXiv 2507.15219, ICLR 2026) | 注入检测/清洗 | 训练-free LLM 检测、抽取、删除注入；再交给主 Agent | AgentDojo 上 GPT-4.1 等 FPR/FNR <1%；但自适应/级联攻击可把 ASR 推到 75.5%，且存在 over-defense | 可做注入预过滤器/signal，不能作为唯一检测；必须用自适应攻击评测 |
+| **PromptArmor** (arXiv 2507.15219, ICLR 2026) | 注入检测/清洗 | 训练-free LLM 检测、抽取、删除注入；再交给主 Agent | AgentDojo 上 GPT-4.1 等 FPR/FNR <1%；自适应攻击下效果会显著下降，具体数字随攻击与后端模型变化（早期文档引用的 75.5% 未独立核实，已移除） | 可做注入预过滤器/signal，不能作为唯一检测；必须用自适应攻击评测 |
 | **User Alignment Critic** (Google Chrome, 2025-12) | 动作对齐检测 | 独立 evaluator 只看动作元数据/用户目标，不看不可信网页内容；不匹配则 veto | 官方架构，强调 metadata-only 隔离；可抵抗网页注入污染 evaluator | 适合高风险动作的第二意见；需要动作元数据和目标；可能偏保守 |
 | **CaMeL** (arXiv 2503.18813) | 预防/授权 | privileged LLM 生成受限程序；自定义解释器；capability + IFC | AgentDojo 上可证明安全地完成约 67–77% 任务；需要人工策略 | 不直接复刻解释器；吸收“数据流图 + capability + 策略”思想 |
 | **RTBAS** (arXiv 2502.08966) | 检测/授权 | IFC + LM judge + attention-saliency dependency screeners；不确定时要求确认 | 报告 AgentDojo 定向攻击 100% 阻止，约 2% utility loss | 可做 flow/guard 信号；不要把它当纯检测准确率 |
@@ -435,8 +435,9 @@ Fusion 是纯逻辑：
 
 ## 7. 迁移阶段
 
-### R0：事实/图/契约（2–3 周）
+### R0：成本/可见性/事实契约（3–4 周）
 
+- 先做 per-turn job 合并、风险门控、并发/预算；修复 tool_result/assistant/MCP 可见性和 coverage 硬编码。
 - 在 `api/events/` 定义 canonical fact schema（跨进程契约，不放业务逻辑）。
 - 在 `backend/internal/runtime/detection/` 实现 graph、semantic analyzer、finding、coverage。
 - Agent 只负责按 `api/events` 契约产出 facts；不导入 Backend 检测实现，也不维护规则库。

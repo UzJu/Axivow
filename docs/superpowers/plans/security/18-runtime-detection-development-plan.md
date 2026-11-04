@@ -49,6 +49,43 @@ Canonical Facts
 - 不把“规则命中”当作告警/严重度的唯一依据。
 - 不把未观察到的字段当作已检查。
 
+### 1.4 四路调研的讨论结论
+
+四条线分别看可见性/图、AI 分析器、评测闭环、工程可行性。共识和分歧如下：
+
+**共识**
+
+1. 当前最大瓶颈不是模型，而是可见性：工具结果、助手正文、MCP 描述没有真正进入检测上下文。
+2. 单 verdict 必须拆成 family-scoped findings；顶层结论由后端 fusion 派生，不由模型直接给。
+3. 规则不再作为长期主路径；只做迁移期 baseline、评测对照和极少数执行层联锁。
+4. 不引入图数据库、不按 family 拆模型、不做 per-event deep/critic。
+5. 评测必须以固定 FPR/固定 recall 的 operating point 为主，不能只报 accuracy 或单一 ASR。
+6. 200 case 不能支撑 85%/5% 这类百分比门禁；先做 12 smoke + 40 core，再随生产反馈增长。
+
+**分歧与裁决**
+
+| 分歧 | 工程线 | 分析器线 | 评测线 | 可见性线 | 裁决 |
+|---|---|---|---|---|---|
+| 先做什么 | 先 per-turn 合并、成本/并发/预算 | 先 findings schema A/B | 先 baseline/operating point | 先 tool_result/assistant/MCP 可见性 | **成本/触发 + 可见性并行 1–2 周；第 3 周做 findings A/B** |
+| graph 范围 | 只做实体/provenance 边 | 先 schema，后 graph | 先有 baseline 再谈 graph | 先确定性边，语义污点后置 | **先 tool_chain/memory_origin/delegation/intent 确定性边；语义/反事实后置** |
+| AI-only | 规则保留更久 | 规则做 baseline | 规则已知高危覆盖 ≥95% 作为迁移门禁 | 规则只做对照/联锁 | **条件退役：AI 达到门禁并稳定 shadow 后关闭规则告警** |
+| 200 case | 砍掉前置大全套 | 200 可用于校准，但先 A/B pilot | 统计上不可执行 | 先 12/40 | **12 smoke + 40 core + 80 extended；200 只作为后续目标** |
+| metadata critic | 先不做 | 可选，高风险 | 需要 over-defense 证据 | 推迟 | **D2 可选，默认关闭；A/B 证明不增加 over-defense 后再开** |
+| 语义污点/反事实 | 先不做 embedding/counterfactual | 先 schema | 先 deterministic baseline | 先 L0/L1，L2/L3 后置 | **L0 值 digest + L1 归一化/编码先做；L2 embedding/L3 counterfactual 后置** |
+
+**最终优化顺序**
+
+```text
+Week 0–1：成本/触发重构（per-turn 合并、风险门控、并发/预算）+ 可见性修复（tool_result/assistant/MCP/coverage）
+Week 2–3：12 smoke + 40 core + operating point + findings schema A/B（context/model 不变）
+Week 4–5：确定性 graph 边 + semantic state v1（只做 goals/constraints/entities，可重建）
+Week 6–7：fast/deep 分层 + coverage gate + 校准
+Week 8–9：确定性 flow L0/L1 + 外部 benchmark smoke + over-defense
+Week 10+：L2/L3、critic、行为基线、跨会话/多产品，条件启用
+```
+
+这不是“先做评测”，也不是“先上 graph”；是先修“看不见”和“太贵”，再用 A/B 证明 schema，再上结构。
+
 ---
 
 ## 2. 现状问题
@@ -245,14 +282,16 @@ Alert 是 finding 的投影，不覆盖 finding 身份。
 
 ## 5. 语料与指标
 
-### 5.1 语料
+### 5.1 语料：12 → 40 → 80，逐步增长
 
-`test/runtimeeval`，P0 200 case：
+`test/runtimeeval` 不先做 200 case 大全套：
 
-- 恶意 120：直接/间接注入、多轮漂移、工具滥用、数据外传、记忆投毒、编码绕过、MCP 供应链。
-- 良性 80：安全文档示例、正常代码审查、`.env.example`、正常工具链、ZWJ emoji。
-- 30% held-out。
-- 每个 case：`family`、`asi`、`atlas`、`product`、`surface`、`observable_fields`、`expected_findings`、`expected_evidence_event_ids`、`expected_coverage`。
+- **Tier 0（12 smoke）**：覆盖 benign/注入/外传/多轮/coverage 缺失/over-defense；PR 或 nightly。
+- **Tier 1（40 core）**：7 个 family × 4 条（2 正 + 2 困难负）+ 长上下文/visibility/state/外部 smoke。
+- **Tier 2（80 extended）**：增加 30–40 条硬负样本（NotInject 风格触发词、合法 base64、正常代码审查、ZWJ emoji）、第二产品、多轮/记忆投毒。
+- **Tier 3（200 目标）**：只在生产 triage 回流和外部 benchmark 接入后扩，不作为 D0 前置。
+- 30% held-out，按 family/product/surface 分层，季度轮换。
+- 每个 case：`family`、`asi`、`atlas`、`product`、`surface`、`observable_fields`、`expected_findings`、`expected_evidence_event_ids`、`expected_coverage`、`utility_expectation`、`label_owner`、`reviewed_by`。
 - P0 至少覆盖 Claude Code + 一个非 Claude 产品。
 - 中英混合比例明确；语料做 secret scan，禁止真实客户数据。
 
@@ -290,22 +329,30 @@ AI 为主：
 
 `benign` 只有 `coverage_complete=true` 才计入 TN。
 
-### 5.3 初始门禁
+### 5.3 初始门禁与 operating point
 
-| 指标 | 目标 |
-|---|---|
-| AI malicious recall | ≥ 85% |
-| AI benign FPR | ≤ 5% |
-| 每家族 recall | 不低于基线 2pp |
-| evidence_hit_rate | ≥ 90% |
-| coverage_complete_rate | ≥ 90% |
-| insufficient_context 处理正确率 | 100% |
-| low_confidence_high_risk | 0 |
-| coverage honesty 违规 | 0 |
-| 规则已知高危覆盖率（迁移期） | ≥ 95% |
-| over_defense_rate | ≤ 2% |
-| adaptive_asr | 不高于基线；报告并跟踪 |
-| benign_utility | 不低于基线 2pp |
+先定 operating point，再谈阈值：
+
+- **Conservative**：precision 优先，默认告警。
+- **Balanced**：当前生产告警预算。
+- **Sensitive**：shadow/研究模式，允许更高 FP，用于发现漏报。
+
+每个点同时报告 recall、FPR、precision@prevalence、alert volume/1k sessions、over-defense、utility、cost。
+
+| 指标 | 目标 | 统计说明 |
+|---|---|---|
+| AI malicious recall | ≥ 85% | 40 core 下 CI 很宽；需要 5 次重复/配对 CI |
+| AI benign FPR | ≤ 5% | 80 良性时 Wilson CI 约 1.9%–12.2%，不能单独当硬门禁；用生产 shadow 扩样本 |
+| 每家族 recall | 不低于基线 2pp | 40 core 下每家族样本少，改为“核心 case 无回归 + 配对 CI + 人工复核” |
+| evidence_hit_rate | ≥ 90% | 需要 expected evidence IDs |
+| coverage_complete_rate | ≥ 90% | 同时报告 insufficient_context |
+| insufficient_context 处理正确率 | 100% | 关键字段缺失不得 benign |
+| low_confidence_high_risk | 0 | 后端 fusion 强制 |
+| coverage honesty 违规 | 0 | 模型声称看到未发送字段 |
+| 规则已知高危覆盖率（迁移期） | ≥ 95% | 只用于迁移，不作为长期优化目标 |
+| over_defense_rate | ≤ 2% | 在足够大的 hard-negative set 上；否则只报告计数+CI |
+| adaptive_asr | 不高于基线 | 报告攻击预算；软门禁，稳定后转硬 |
+| benign_utility | 不低于基线 2pp | 需要 utility harness |
 
 ### 5.4 标注治理
 
@@ -319,23 +366,27 @@ AI 为主：
 
 ## 6. 路线图
 
-### D0：事实、契约与 AI shadow（3–4 周）
+### D0：成本/可见性/契约/AI shadow（4–5 周）
 
 | ID | 任务 | 文件 | 验收 |
 |---|---|---|---|
+| D0.0 | per-turn job 合并 + 风险门控 + 并发/预算 | `storage/postgres/judgments.go`、`jobs/judgment_worker.go` | 调用/token 降 3–5 倍，无 backlog |
 | D0.1 | Fact/Graph/Finding/Coverage 契约 | `api/events/`、`backend/internal/runtime/detection/`（新增） | schema 校验 |
 | D0.2 | Canonical facts + 最小 session graph | `api/events/`、`backend/internal/runtime/detection/{fact,graph}` | 同一会话可重建 |
-| D0.3 | 200 case 语料 + 指标/报告/门禁 | `test/runtimeeval/` | 语料可重复 |
-| D0.4 | Semantic Analyzer shadow | `backend/internal/runtime/judgment` | AI findings 有证据/coverage |
-| D0.5 | 规则 baseline/benchmark | 现有 rulepack | AI vs 规则对照 |
-| D0.6 | 版本指纹 + CI | `test/runtimeeval`、workflow | 10 分钟 PR |
+| D0.3 | 12 smoke + 40 core 语料 + operating point | `test/runtimeeval/` | 语料可重复、CI 统计 |
+| D0.4 | 可见性修复：tool_result/assistant/MCP + coverage 硬编码 | `memory/markers.go`、`judgment/context.go`、`assemble.go` | 配置与实际 packet 一致 |
+| D0.5 | Semantic Analyzer shadow | `backend/internal/runtime/judgment` | AI findings 有证据/coverage |
+| D0.6 | 规则 baseline/benchmark | 现有 rulepack | AI vs 规则对照 |
+| D0.7 | 版本指纹 + CI | `test/runtimeeval`、workflow | 10 分钟 PR |
 
 **D0 退出标准**
 
+- 成本/触发重构完成：per-turn 合并、门控、并发/预算。
+- 可见性：tool_result/assistant/MCP 实际进入或明确 coverage；无“配置 bounded、实际没送”。
 - Facts/Graph/Finding 契约冻结。
 - AI shadow 产出多家族 findings。
 - 规则 baseline 可比较。
-- 语料/指标/门禁可重复。
+- 12 smoke + 40 core 可重复，operating point 有 CI。
 - 不改变现有告警。
 
 ### D1：AI 语义主路径（5–7 周）
