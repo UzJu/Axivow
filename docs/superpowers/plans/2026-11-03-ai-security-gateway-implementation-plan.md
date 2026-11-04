@@ -29,7 +29,8 @@
 - **控制台真实链路（2026-11-04）**：用控制台配置 Provider（DeepSeek，凭证加密存储）、路由与虚拟 Key，发布 Bundle 后由网关转发真实流量；请求记录出现真实应用/Key/模型/延迟/TTFT/流式与 DLP 命中规则（`pii.phone-request`，observe 告警），可观测按 `metadata.user_id` 分会话展示 Token/TTFT/调用链，用量页显示真实统计；敏感数据事件写入 `runtime_events(source='gateway')`。同时修复：无规则时审计不上报、审计缺 Key/应用/模型、非流式响应不脱敏、observe 规则误改正文、`Accept-Encoding` 导致检查被跳过、Key 重启后丢失、事件 ingest 冲突键错误。
 - **测试补强（2026-11-04）**：新增 persist（真实 PostgreSQL，83.7%）、ingest 端点、block 响应、tool 参数脱敏、Accept-Encoding、observe 不改正文等测试；前端新增应用/路由/请求/可观测页面测试。Gateway 相关 Go 测试 100 个，前端 36 个测试文件 336 用例全部通过。
 - **覆盖补强（2026-11-04，5 个并行 subagent）**：admin 72.9%、persist 83.7%、pipeline 95.6%、server 92.1%、inspect 79.4%、proxy 77.4%；新增 admin PG/HTTP 集成测试、启动/优雅退出/TLS/故障注入、配额结算、ingest 三端点、bench 基准与 run.sh/CI 包装、scripts/gateway/smoke.sh；OpenAPI 已合并进主契约；前端五页按原型校正并新增页面测试。修复：禁用 Key 未落库、/audit?limit=200 被截断、/traces 默认只返回 1 条、无规则 trace 丢模型、指标把 403 记为 200、示例 gateway.yaml 顶部字段导致无法启动。
-- **仍未覆盖**：真实供应商下的 50M 请求/日容量与保留期实测（仅有 600 rps 短时与 mock 基准）；1 小时夜间 soak 未自动化；redact_failed 与 server Shutdown 错误分支需注入故障，公共 API 不可达。
+- **正文捕获与 findings（2026-11-04）**：`trace.captureSample` 按 trace id 确定性采样，敏感决策（block/redact/alert 或命中规则）100% 捕获；只保存脱敏后的请求体，observe/alert 的原始正文不落库；响应体仅对非流式 redact 捕获（流式不额外缓冲）。新增 `gateway_trace_content` 写入与 `GET /gateway/traces/{id}/content`，可观测页「输入输出」「检测与评分」展示真实内容与 findings。迁移编号因并行任务占用改为 `00053`。
+- **仍未覆盖**：真实供应商下的 50M 请求/日容量与保留期实测（1 小时 600 rps soak 脚本 `scripts/ci/gateway-soak.sh` 已启动，结果待记录）；成本、风险评分、P95/覆盖率、流水线健康仍无数据源；trace 分页仍为有界 OFFSET（计划要求 keyset cursor）；redact_failed 与 server Shutdown 错误分支需注入故障，公共 API 不可达。
 - **验证口径**：600 rps、5,986 请求、0 错误、p99 0.97ms 是本机 mock 上游的单实例结果，不代表真实供应商网络下的生产容量。
 
 ---
