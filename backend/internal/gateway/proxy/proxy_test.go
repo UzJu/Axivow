@@ -132,3 +132,41 @@ func TestCredentialFailureFailsClosed(t *testing.T) {
 		t.Fatalf("code = %d", rec.Code)
 	}
 }
+
+func TestBlockedJSONResponseReturns403(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(200)
+		fmt.Fprint(w, `{"text":"secret"}`)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	rt, _ := routing.New([]routing.Route{{Hosts: []string{"gw.local"}, Paths: []string{"/v1"}, Provider: "p"}})
+	opts := Options{InspectJSON: func(context.Context, []byte) ([]byte, bool, error) {
+		return []byte(`{"text":"[[BLOCKED]]"}`), true, nil
+	}}
+	h := HandlerWithOptions(rt, func(string) (*url.URL, bool) { return u, true }, NewTransport(config.Timeouts{}, config.Limits{}), opts)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://gw.local/v1/chat", nil))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "blocked_by_policy") {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRewriteStripsClientAcceptEncoding(t *testing.T) {
+	var gotEncoding string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotEncoding = r.Header.Get("Accept-Encoding")
+		w.WriteHeader(200)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	rt, _ := routing.New([]routing.Route{{Hosts: []string{"gw.local"}, Paths: []string{"/v1"}, Provider: "p"}})
+	h := Handler(rt, func(string) (*url.URL, bool) { return u, true }, NewTransport(config.Timeouts{}, config.Limits{}))
+	req := httptest.NewRequest(http.MethodPost, "http://gw.local/v1/chat", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if gotEncoding != "" {
+		t.Fatalf("Accept-Encoding leaked upstream: %q", gotEncoding)
+	}
+}

@@ -61,3 +61,19 @@ func TestStreamPreservesToolCalls(t *testing.T) {
 		t.Fatalf("tool_calls lost: %s", out)
 	}
 }
+
+func TestStreamRedactsToolCallArguments(t *testing.T) {
+	in := `data: {"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"t1","function":{"name":"lookup","arguments":"{\"phone\":\"13800138000\"}"}}]},"finish_reason":null}]}` + "\n\n" +
+		`data: [DONE]` + "\n\n"
+	out, err := io.ReadAll(OpenAISSERewriter(strings.NewReader(in), redactCompiled(t), 1<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	if strings.Contains(s, "13800138000") {
+		t.Fatalf("tool arguments leaked: %s", s)
+	}
+	if !strings.Contains(s, "[[PII_PHONE_CN]]") {
+		t.Fatalf("tool arguments not redacted: %s", s)
+	}
+}
