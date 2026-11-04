@@ -52,6 +52,7 @@ var productSupportProducts = []string{
 	"qoder",
 	"qoder-cn",
 	"workbuddy",
+	"deepseek-harness",
 }
 
 // productBlockVerification 记录产品同步阻断能力的实机验证程度。adapter 目录
@@ -184,6 +185,18 @@ var productCanonicalCapabilities = func() map[string]map[string]canonicalProduct
 		CanonicalToolAfter:    verifiedCapability(false, "PostToolUse"),
 		CanonicalPromptSubmit: verifiedCapability(true, "UserPromptSubmit"),
 	}
+	// DeepSeek Harness 的映射按上游源码契约登记，但两个同步点尚未在真实
+	// Harness 运行时验证（能力面板为 pending_review），因此不进入
+	// productBlockVerificationLevels，任何规则都不得标 block。
+	deepseekHarness := map[string]canonicalProductCapability{
+		CanonicalToolBefore:   verifiedCapability(true, "tools/pre-execute"),
+		CanonicalToolAfter:    verifiedCapability(false, "tool/result"),
+		CanonicalPromptSubmit: verifiedCapability(false, "user/message"),
+		// 只有 origin=subagent + parentSession 的 session/created 构成委派事实。
+		CanonicalAgentSpawn: verifiedCapability(false, "session/created"),
+		// assistant/message.usage 是唯一用量来源；缺失不是零用量。
+		CanonicalTurnUsage: verifiedCapability(false, "assistant/message"),
+	}
 	return map[string]map[string]canonicalProductCapability{
 		"claude-code": claudeCode,
 		"codex":       codex,
@@ -195,6 +208,8 @@ var productCanonicalCapabilities = func() map[string]map[string]canonicalProduct
 		"qoder":       qoder,
 		"qoder-cn":    qoder,
 		"workbuddy":   workbuddy,
+
+		"deepseek-harness": deepseekHarness,
 	}
 }()
 

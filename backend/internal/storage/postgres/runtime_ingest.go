@@ -59,6 +59,10 @@ ON CONFLICT (installation_id, event_id) DO NOTHING`,
 	for _, e := range accepted {
 		if e.NativeSessionID == "" {
 			s.recordDecision(ctx, tx, orgID, nil, e)
+			// 决策事件即使没有 Session 也要生成告警；告警作用域会缺少会话 ID。
+			if err := recordAlert(ctx, tx, orgID, e, ""); err != nil {
+				return 0, err
+			}
 			continue
 		}
 		sessionID, err := ensureSession(ctx, tx, orgID, e)
@@ -77,6 +81,9 @@ WHERE organization_id = $2 AND installation_id = $3 AND event_id = $4`,
 			return 0, err
 		}
 		s.recordDecision(ctx, tx, orgID, &sessionID, e)
+		if err := recordAlert(ctx, tx, orgID, e, sessionID); err != nil {
+			return 0, err
+		}
 	}
 
 	for sessionID := range harnessSessions {

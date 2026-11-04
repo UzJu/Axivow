@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -69,7 +70,14 @@ type bridgeFile struct {
 	FailClosed         bool   `json:"failClosed"`
 	MaxObserveInflight int    `json:"maxObserveInflight"`
 	HelperStatePath    string `json:"helperStatePath,omitempty"`
-	InstalledAt        string `json:"installedAt"`
+	// InventoryEnabled turns on the bounded runtime registry observation
+	// (tools/skills). Older bundles without the module must not be told to
+	// publish: the plugin treats a missing flag as disabled.
+	InventoryEnabled bool   `json:"inventoryEnabled"`
+	// ControlEnabled lets the bundle poll the helper's local control queue for
+	// a verified kill_session command. Older bundles ignore it.
+	ControlEnabled bool     `json:"controlEnabled"`
+	InstalledAt      string `json:"installedAt"`
 }
 
 // runDSH executes the Harness CLI. It is replaceable in tests so no test
@@ -117,7 +125,10 @@ func Install(ctx context.Context, cfg InstallConfig) error {
 	}
 	profileDir := ProfileDir(harnessHome, profile)
 	if _, err := os.Stat(ProfilePackagePath(harnessHome, profile)); err != nil {
-		return fmt.Errorf("Harness profile %q 未初始化（%s）；先运行 dsh --profile %s", profile, profileDir, profile)
+		// 不静默切换到另一个 profile：把实际存在的 profile 列出来，由用户显式
+		// 选择。把 desktop 的安装写成 web 生效是最危险的误报。
+		return fmt.Errorf("Harness profile %q 未初始化（%s）；先运行 dsh --profile %s。已初始化的 profile：%s",
+			profile, profileDir, profile, strings.Join(availableProfiles(harnessHome), "、"))
 	}
 	exe, reason := resolveBinary(harnessHome, cfg.BinaryPath)
 	if exe == "" {
@@ -290,6 +301,29 @@ func profileReference(harnessHome, profile string) (selected, known bool) {
 	return false, true
 }
 
+// availableProfiles lists initialized profiles for diagnostics. It never
+// changes the configured profile.
+func availableProfiles(harnessHome string) []string {
+	entries, err := os.ReadDir(filepath.Join(harnessHome, "profiles"))
+	if err != nil {
+		return []string{"（无）"}
+	}
+	var names []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(ProfilePackagePath(harnessHome, entry.Name())); err == nil {
+			names = append(names, entry.Name())
+		}
+	}
+	if len(names) == 0 {
+		return []string{"（无）"}
+	}
+	sort.Strings(names)
+	return names
+}
+
 func gateForProfile(harnessHome, profile string) GateReport {
 	a := New()
 	a.Configure(Configuration{Home: harnessHome, Profile: profile})
@@ -310,6 +344,8 @@ func writeBridgeFile(dir string, cfg InstallConfig, harnessHome, profile, versio
 		FailClosed:         cfg.FailClosed,
 		MaxObserveInflight: inflight,
 		HelperStatePath:    cfg.HelperStatePath,
+		InventoryEnabled:   true,
+		ControlEnabled:     true,
 		InstalledAt:        time.Now().UTC().Format(time.RFC3339),
 	}, "", "  ")
 	if err != nil {

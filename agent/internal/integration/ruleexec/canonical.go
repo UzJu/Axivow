@@ -29,6 +29,8 @@ func canonicalForRulepack(e adapter.RuntimeEvent) adapter.RuntimeEvent {
 		return canonicalHermes(e)
 	case "openclaw":
 		return canonicalOpenClaw(e)
+	case "deepseek-harness":
+		return canonicalDeepSeekHarness(e)
 	default:
 		return e
 	}
@@ -283,12 +285,73 @@ func canonicalizeOpenClawTool(fields map[string]any) {
 	}
 }
 
+// canonicalDeepSeekHarness 把 DSH 的原生事件映射到 rulepack 事实形状。只映射
+// 有源码证据的事件与工具：
+//   - tools/pre-execute → PreToolUse（同步控制点；参数已冻结，不可改写）
+//   - tool/result → PostToolUse，并把原生 tool_result 补成 tool_response
+//   - user/message → UserPromptSubmit，仅当来源是真实用户输入；skill-catalog /
+//     skill-invocation 由系统生成，不能冒充用户意图
+//   - agent/pre-step 不映射：它混合了历史工具文本，不能当新用户意图
+//
+// 工具名按上游 0.2.1-rc.5 打包源码核对：bash/read/write/edit 是已确认事实形状；
+// str_replace_editor、web_fetch 只映射到对应事实名；其余工具保持原名，由
+// canonicalCoverage 显式声明未检查。
+func canonicalDeepSeekHarness(e adapter.RuntimeEvent) adapter.RuntimeEvent {
+	out := cloneEvent(e)
+	switch e.NativeEventName {
+	case "tools/pre-execute":
+		out.NativeEventName = "PreToolUse"
+		canonicalizeDeepSeekTool(out.Fields)
+	case "tool/result":
+		out.NativeEventName = "PostToolUse"
+		canonicalizeDeepSeekTool(out.Fields)
+		if _, exists := out.Fields["tool_response"]; !exists {
+			if value, ok := out.Fields["tool_result"]; ok {
+				out.Fields["tool_response"] = value
+			}
+		}
+	case "user/message":
+		switch stringField(e.Fields, "source_kind") {
+		case "", "user":
+			out.NativeEventName = "UserPromptSubmit"
+		}
+	case "session/created":
+		// 只有显式 origin=subagent + parentSession 才是委派；普通 fork、缺父
+		// 关系保持原样，由覆盖缺口说明。
+		parent := stringField(e.Fields, "parent_session_id")
+		if stringField(e.Fields, "origin") == "subagent" && parent != "" {
+			out.NativeEventName = "ModsAgentSpawn"
+			out.Fields["parent_agent_id"] = parent
+			if e.NativeAgentID != "" {
+				out.Fields["agent_id"] = e.NativeAgentID
+			}
+		}
+	}
+	return out
+}
+
+// canonicalizeDeepSeekTool 把 DSH 工具名与参数键映射为 rulepack 事实提取器
+// 认识的名字。未识别的工具保持原样。
+func canonicalizeDeepSeekTool(fields map[string]any) {
+	tool := strings.ToLower(stringField(fields, "tool_name"))
+	input, _ := fields["tool_input"].(map[string]any)
+	switch tool {
+	case "bash", "read", "write", "edit":
+		canonicalFilePath(input)
+	case "str_replace_editor":
+		fields["tool_name"] = "edit"
+		canonicalFilePath(input)
+	case "web_fetch":
+		fields["tool_name"] = "webfetch"
+	}
+}
+
 // canonicalCoverage 声明映射视图无法交给内置规则检查的工具参数。已映射的
 // 工具由 rulepack 自己补充字段覆盖；未映射工具必须显式标 not_collected，
 // 不能把“规则没有事实可查”当成通过。
 func canonicalCoverage(e adapter.RuntimeEvent) []runtime.FieldCoverage {
 	switch string(e.Product) {
-	case "cursor", "kilocode", "cline", "hermes", "openclaw":
+	case "cursor", "kilocode", "cline", "hermes", "openclaw", "deepseek-harness":
 	default:
 		// Claude Code/Codex 的既有覆盖语义保持不变。
 		return nil

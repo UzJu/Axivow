@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 const (
@@ -59,7 +61,17 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 	}
 
 	switch event.EventName {
-	case "session/created", "session/disposed", "agent/created", "agent/disposed", "agent/status":
+	case "session/created":
+		// Session header is the authoritative delegation fact: only an explicit
+		// origin=subagent + parentSession is a child Agent; a plain fork is not.
+		put("parent_session_id", firstString(ev["parent_session"], ev["parentSession"]))
+		put("origin", firstString(ev["origin"]))
+		if depth := ev["delegation_depth"]; depth != nil {
+			put("delegation_depth", depth)
+		} else {
+			put("delegation_depth", ev["delegationDepth"])
+		}
+	case "session/disposed", "agent/created", "agent/disposed", "agent/status":
 		// Identity and lifecycle evidence only; no content to record.
 	case "turn/end":
 		put("reason", firstString(ev["reason"]))
@@ -69,6 +81,22 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 		put("content_types", contentTypes(ev["content"]))
 		if source, ok := ev["source"].(map[string]any); ok {
 			put("source_kind", firstString(source["kind"]))
+			put("source_form", firstString(source["form"]))
+			// 显式调用是结构化来源事实：只有 source.kind=skill-invocation 才算
+			// 用户/系统一次真实加载；目录发布只记可见，正文文本不触发关联。
+			if firstString(source["kind"]) == "skill-invocation" {
+				if name := firstString(source["name"]); name != "" {
+					put("skill_invocation", map[string]any{
+						"schema_version":  skillInvocationSchema,
+						"name":            name,
+						"provider":        firstString(source["provider"]),
+						"invocation_kind": "instructions",
+						"outcome":         "loaded",
+						"occurrence_id":   skillOccurrenceID(sessionKey(ctx, ev), firstString(ev["id"]), "instructions"),
+						"evidence":        "skill-invocation user message",
+					})
+				}
+			}
 		}
 	case "assistant/message":
 		if message, ok := ev["message"].(map[string]any); ok {
@@ -81,6 +109,14 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 			}
 		}
 		put("usage", ev["usage"])
+		if usage := normalizeUsage(ev["usage"]); usage != nil {
+			put("usage_tokens", usage["tokens"])
+			put("usage_source", usage["source"])
+			put("usage_input", usage["input"])
+			put("usage_output", usage["output"])
+			put("usage_cache_read", usage["cache_read"])
+			put("usage_cache_write", usage["cache_write"])
+		}
 		if interrupted, ok := ev["interrupted"].(bool); ok && interrupted {
 			put("interrupted", true)
 		}
@@ -88,6 +124,17 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 		put("tool_call_id", firstString(ev["callId"]))
 		put("tool_name", firstString(ev["name"]))
 		put("tool_input", parseArguments(ev["arguments"]))
+		if skillName := skillToolArgument(ev["arguments"]); skillName != "" {
+			// 工具加载先记为 attempted；只有对应结果或加载事件才升级为
+			// loaded，失败保留 failed。调用身份绑定 Session+run+call。
+			put("skill_invocation", map[string]any{
+				"schema_version":  skillInvocationSchema,
+				"name":            skillName,
+				"invocation_kind": "tool",
+				"outcome":         "attempted",
+				"occurrence_id":   skillOccurrenceID(sessionKey(ctx, ev), firstString(ev["callId"]), "tool"),
+			})
+		}
 	case "tool/result":
 		if message, ok := ev["message"].(map[string]any); ok {
 			put("message_id", firstString(message["id"]))
@@ -103,10 +150,22 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 		if messages, ok := ev["messages"].([]any); ok {
 			put("message_count", len(messages))
 		}
+		// 模型选择事实只用于观察；不是已阻断的控制点。
+		if selection, ok := ev["modelSelection"].(map[string]any); ok {
+			put("model", firstString(selection["model"]))
+			put("provider", firstString(selection["provider"]))
+			put("model_selection_source", "pre-step")
+		}
 	case "tools/pre-execute":
 		put("tool_call_id", firstString(ev["call_id"]))
 		put("tool_name", firstString(ev["name"]))
 		put("tool_input", ev["arguments"])
+	case "AxivowControlResult":
+		put("command_id", firstString(ev["command_id"]))
+		put("control_action", firstString(ev["action"]))
+		put("control_status", firstString(ev["status"]))
+		put("reason", firstString(ev["reason"]))
+		put("run_id", firstString(ev["run_id"]))
 	case "AxivowToolOutcome":
 		put("tool_call_id", firstString(ev["call_id"]))
 		put("tool_name", firstString(ev["name"]))
@@ -114,6 +173,20 @@ func normalize(event BridgeEvent) adapter.RuntimeEvent {
 		put("action", firstString(ev["action"]))
 		put("would_action", firstString(ev["would_action"]))
 		put("rule_id", firstString(ev["rule_id"]))
+		if name := firstString(ev["skill_name"]); name != "" {
+			outcome := "failed"
+			if firstString(ev["tool_status"]) == "ok" {
+				outcome = "loaded"
+			}
+			put("skill_invocation", map[string]any{
+				"schema_version":  skillInvocationSchema,
+				"name":            name,
+				"invocation_kind": "tool",
+				"outcome":         outcome,
+				"occurrence_id":   skillOccurrenceID(sessionKey(ctx, ev), firstString(ev["call_id"]), "tool"),
+				"evidence":        "tool result",
+			})
+		}
 	}
 
 	sessionID := firstString(ctx["session_id"], ev["session_id"])
@@ -319,7 +392,7 @@ func firstString(values ...any) string {
 // recordBridgeEvents appends the scrubbed observation and, when a rule fired,
 // the policy decision. Raw payloads are scrubbed before storage; unparsable
 // payloads are dropped rather than stored unchecked.
-func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.RuntimeEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, emitted, original runtime.Decision, instanceID string) {
+func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.RuntimeEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, emitted, original runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, instanceID string) {
 	observedAt, timeGap := observedTimeOf(event)
 	fields := make(map[string]any, len(dlp.Fields)+1)
 	for key, value := range dlp.Fields {
@@ -328,7 +401,7 @@ func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.
 	if metadata := dlp.Metadata(emitted.Action == runtime.ActionRedact); metadata != nil {
 		fields[dlpMetadataField] = metadata
 	}
-	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
+	coverage := ruleexec.AppendCoverage(append([]runtime.FieldCoverage{}, dlp.Coverage...), ruleCoverage)
 	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), raw)
 	if !ok {
 		scrubbedRaw = nil
@@ -406,6 +479,9 @@ func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.
 			"detected":         categoriesOf(dlp),
 		},
 		ObservedAt: observedAt,
+	}
+	if rendered := ruleexec.FindingsField(findings); len(rendered) > 0 {
+		decision.Fields["findings"] = rendered
 	}
 	_ = runtime.AppendEventRecord(spoolPath, decision)
 }
@@ -506,6 +582,127 @@ func millisTime(raw any) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return at, true
+}
+
+// skillInvocationSchema 是 S01 冻结的调用事实版本。调用事实只是普通字段，
+// 不进入策略控制点。
+const skillInvocationSchema = "axivow.skill-invocation/v1"
+
+// skillToolArgument 只从结构化的 skill 工具参数里取 name。模型正文中的同名
+// 文本不产生调用事实。
+func skillToolArgument(raw any) string {
+	parsed := parseArguments(raw)
+	args, ok := parsed.(map[string]any)
+	if !ok {
+		return ""
+	}
+	return firstString(args["name"])
+}
+
+// sessionKey 绑定 Session 与 run：同一 call id 在恢复后的新 run 里不能复用
+// 旧 run 的调用事实。
+func sessionKey(ctx, ev map[string]any) string {
+	return firstString(ctx["session_id"], ev["session_id"]) + "\x00" + firstString(ctx["run_id"])
+}
+
+// skillOccurrenceID 生成稳定调用身份。同一工具调用的 attempted 与结果事件
+// 使用同一 ID，便于去重；不同 run 的相同 call id 不会相撞。
+func skillOccurrenceID(scope, identity, kind string) string {
+	if identity == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(skillInvocationSchema + "\x00" + kind + "\x00" + scope + "\x00" + identity))
+	return "dsh-skill-" + hex.EncodeToString(sum[:16])
+}
+
+// normalizeUsage 把上游 usage 归一到 token 事实。优先使用权威 totalTokens；
+// 否则按 input/output/cacheRead/cacheWrite 互不重叠字段推导并标 derived。
+// reasoningTokens 已含在 output 中，不重复累加；缺失 usage 返回 nil（不是零）。
+func normalizeUsage(raw any) map[string]any {
+	usage, ok := raw.(map[string]any)
+	if !ok || len(usage) == 0 {
+		return nil
+	}
+	values := make(map[string]int64, len(usage))
+	for key, value := range usage {
+		number, ok := nonNegativeInt(value)
+		if !ok {
+			continue
+		}
+		values[usageKey(key)] = number
+	}
+	pick := func(keys ...string) (int64, bool) {
+		for _, key := range keys {
+			if value, ok := values[key]; ok {
+				return value, true
+			}
+		}
+		return 0, false
+	}
+	input, hasInput := pick("inputtokens", "prompttokens")
+	output, hasOutput := pick("outputtokens", "completiontokens")
+	cacheRead, hasCacheRead := pick("cachedtokens", "cachereadtokens", "cachereadinputtokens")
+	cacheWrite, hasCacheWrite := pick("cachewritetokens", "cachecreationinputtokens")
+	total, hasTotal := pick("totaltokens", "tokens", "tokencount")
+	if !hasTotal {
+		total = input + output + cacheRead + cacheWrite
+	}
+	if !hasInput && !hasOutput && !hasCacheRead && !hasCacheWrite && !hasTotal {
+		return nil
+	}
+	source := "derived"
+	if hasTotal {
+		source = "authoritative"
+	}
+	return map[string]any{
+		"tokens":      total,
+		"source":      source,
+		"input":       input,
+		"output":      output,
+		"cache_read":  cacheRead,
+		"cache_write": cacheWrite,
+	}
+}
+
+// usageKey 归一不同命名风格（input_tokens / inputTokens）。
+func usageKey(key string) string {
+	var builder strings.Builder
+	builder.Grow(len(key))
+	for _, r := range strings.ToLower(key) {
+		switch r {
+		case '_', '-', ' ', '.':
+			continue
+		default:
+			builder.WriteRune(r)
+		}
+	}
+	return builder.String()
+}
+
+// nonNegativeInt 只接受有限、非负的整数值；浮点仅在其为整数时接受。
+func nonNegativeInt(value any) (int64, bool) {
+	switch typed := value.(type) {
+	case json.Number:
+		if number, err := typed.Int64(); err == nil && number >= 0 {
+			return number, true
+		}
+		if number, err := typed.Float64(); err == nil && number >= 0 && number == float64(int64(number)) {
+			return int64(number), true
+		}
+	case float64:
+		if typed >= 0 && typed == float64(int64(typed)) {
+			return int64(typed), true
+		}
+	case int:
+		if typed >= 0 {
+			return int64(typed), true
+		}
+	case int64:
+		if typed >= 0 {
+			return typed, true
+		}
+	}
+	return 0, false
 }
 
 // decisionEventID 对 (事件身份, 策略版本, 动作) 做确定性哈希，同一原信封

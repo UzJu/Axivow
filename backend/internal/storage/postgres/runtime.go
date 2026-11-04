@@ -40,7 +40,14 @@ FROM agent_sessions WHERE organization_id = $1`
 	}
 	if filter.Status != "" {
 		args = append(args, string(filter.Status))
-		q += fmt.Sprintf(` AND status = $%d`, len(args))
+		// “进行中”必须包含恢复后的会话：resumed 仍是 live Session，漏掉会让
+		// 列表/终端页看不到刚恢复的 DSH 会话。
+		if filter.Status == runtime.SessionActive {
+			args = append(args, string(runtime.SessionResumed))
+			q += fmt.Sprintf(` AND status IN ($%d, $%d)`, len(args)-1, len(args))
+		} else {
+			q += fmt.Sprintf(` AND status = $%d`, len(args))
+		}
 	}
 	if cursor != "" {
 		args = append(args, cursor)
@@ -302,7 +309,7 @@ func (s *Store) EndpointEvents(ctx context.Context, orgID, endpointID, nativeEve
 		limit = 100
 	}
 	rows, err := s.pool.Query(ctx, `
-SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
+SELECT id, event_id, sequence, agent_product, product_version, adapter_version, surface,
        native_event_name, native_schema_version, session_run_id, native_agent_id,
        native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at
 FROM runtime_events
@@ -368,12 +375,12 @@ VALUES ($1, $2, $3, NULLIF($4, '')::uuid, $5, $6, $7, $8, $9, $10, $11)`,
 
 func (s *Store) SessionEvents(ctx context.Context, orgID, sessionID string) ([]runtime.StoredEvent, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
+SELECT id, event_id, sequence, agent_product, product_version, adapter_version, surface,
        native_event_name, native_schema_version, session_run_id, native_agent_id,
        native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at
 FROM runtime_events
 WHERE organization_id = $1 AND session_id = $2
-ORDER BY observed_at ASC, sequence ASC`, orgID, sessionID)
+ORDER BY observed_at ASC, sequence ASC, id ASC`, orgID, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -391,7 +398,7 @@ ORDER BY observed_at ASC, sequence ASC`, orgID, sessionID)
 
 func (s *Store) SessionEvent(ctx context.Context, orgID, sessionID, eventID string) (runtime.StoredEvent, error) {
 	event, err := scanStoredEvent(s.pool.QueryRow(ctx, `
-SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
+SELECT id, event_id, sequence, agent_product, product_version, adapter_version, surface,
        native_event_name, native_schema_version, session_run_id, native_agent_id,
        native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at
 FROM runtime_events
@@ -403,7 +410,15 @@ WHERE organization_id = $1 AND session_id = $2 AND event_id = $3`, orgID, sessio
 }
 
 // SessionEventsAfter returns events strictly after the given timeline cursor.
+// It is the legacy two-column form; new callers use SessionEventsAfterCursor.
 func (s *Store) SessionEventsAfter(ctx context.Context, orgID, sessionID string, afterObservedAt time.Time, afterSequence int64, limit int) ([]runtime.StoredEvent, error) {
+	return s.SessionEventsAfterCursor(ctx, orgID, sessionID, afterObservedAt, afterSequence, "", limit)
+}
+
+// SessionEventsAfterCursor reads events by the stable full order
+// (observed_at, sequence, id). observed_at + sequence alone is not unique across
+// installations, so the primary key breaks ties deterministically.
+func (s *Store) SessionEventsAfterCursor(ctx context.Context, orgID, sessionID string, afterObservedAt time.Time, afterSequence int64, afterID string, limit int) ([]runtime.StoredEvent, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
@@ -413,15 +428,26 @@ func (s *Store) SessionEventsAfter(ctx context.Context, orgID, sessionID string,
 	} else {
 		observedAt = afterObservedAt
 	}
-	rows, err := s.pool.Query(ctx, `
-SELECT event_id, sequence, agent_product, product_version, adapter_version, surface,
+	// 旧游标只有 (observed_at, sequence)：用两列严格大于，避免把锚点行本身
+	// 当成“之后的事件”。新游标额外带主键，三列全序去重。
+	where := "AND (observed_at, sequence) > ($3, $4)"
+	args := []any{orgID, sessionID, observedAt, afterSequence}
+	limitPlaceholder := 5
+	if afterID != "" {
+		where = "AND (observed_at, sequence, id) > ($3, $4, $5::uuid)"
+		args = append(args, afterID)
+		limitPlaceholder = 6
+	}
+	args = append(args, limit)
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+SELECT id, event_id, sequence, agent_product, product_version, adapter_version, surface,
        native_event_name, native_schema_version, session_run_id, native_agent_id,
        native_tool_id, field_coverage, normalized_fields, native_payload_json, observed_at
 FROM runtime_events
 WHERE organization_id = $1 AND session_id = $2
-  AND (observed_at, sequence) > ($3, $4)
-ORDER BY observed_at ASC, sequence ASC
-LIMIT $5`, orgID, sessionID, observedAt, afterSequence, limit)
+  %s
+ORDER BY observed_at ASC, sequence ASC, id ASC
+LIMIT $%d`, where, limitPlaceholder), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -437,11 +463,32 @@ LIMIT $5`, orgID, sessionID, observedAt, afterSequence, limit)
 	return out, rows.Err()
 }
 
+// SessionCursorAnchorExists reports whether the cursor's anchor row is still
+// present in this session. Retention cleanup makes an old cursor unusable: the
+// stream must ask the client for a full re-query instead of silently skipping
+// the gap.
+func (s *Store) SessionCursorAnchorExists(ctx context.Context, orgID, sessionID string, afterObservedAt time.Time, afterSequence int64, afterID string) (bool, error) {
+	if afterID == "" {
+		return true, nil
+	}
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM runtime_events
+  WHERE organization_id = $1 AND session_id = $2
+    AND observed_at = $3 AND sequence = $4 AND id = $5::uuid
+)`, orgID, sessionID, afterObservedAt, afterSequence, afterID).Scan(&exists)
+	if isInvalidUUID(err) {
+		return false, runtime.ErrInvalidCursor
+	}
+	return exists, err
+}
+
 func scanStoredEvent(row rowScanner) (runtime.StoredEvent, error) {
 	var e runtime.StoredEvent
 	var normalized, payload, coverage []byte
 	if err := row.Scan(
-		&e.EventID, &e.Sequence, &e.AgentProduct, &e.ProductVersion, &e.AdapterVersion,
+		&e.StorageID, &e.EventID, &e.Sequence, &e.AgentProduct, &e.ProductVersion, &e.AdapterVersion,
 		&e.Surface, &e.NativeEventName, &e.NativeSchemaVersion, &e.SessionRunID,
 		&e.NativeAgentID, &e.NativeToolID, &coverage, &normalized, &payload, &e.ObservedAt,
 	); err != nil {

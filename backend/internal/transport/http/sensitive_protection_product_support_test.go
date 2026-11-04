@@ -21,6 +21,7 @@ var expectedProductSupportProducts = []string{
 	"qoder",
 	"qoder-cn",
 	"workbuddy",
+	"deepseek-harness",
 }
 
 func checkProductSupportStates(t *testing.T, states []dlp.BuiltinRuleState) {

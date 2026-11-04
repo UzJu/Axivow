@@ -1,6 +1,6 @@
 import { DesktopOutlined } from '@ant-design/icons';
 import { Link } from '@umijs/max';
-import { Alert, Button, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Space, Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { productName } from '@/components/AIInventory/model';
 import type {
@@ -158,7 +158,18 @@ export default function RuntimeInvocations({ assetId }: { assetId: string }) {
               },
               {
                 title: '调用次数',
-                dataIndex: 'invocation_count',
+                key: 'invocation',
+                render: (_, item) => (
+                  <Space size={4} wrap>
+                    <Tag color="success">已加载 {item.invocation_count ?? 0}</Tag>
+                    {item.failed_count ? (
+                      <Tag color="error">失败 {item.failed_count}</Tag>
+                    ) : null}
+                    {item.attempted_count ? (
+                      <Tag>尝试 {item.attempted_count}</Tag>
+                    ) : null}
+                  </Space>
+                ),
               },
               {
                 title: '告警',

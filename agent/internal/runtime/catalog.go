@@ -182,6 +182,7 @@ var deepseekHarnessEvents = []string{
 	"agent/pre-step",
 	"tools/pre-execute",
 	"AxivowToolOutcome",
+	"AxivowControlResult",
 }
 
 // deepseekHarnessSynchronousEvents 是瀑布式拦截点：agent/pre-step 可在进入

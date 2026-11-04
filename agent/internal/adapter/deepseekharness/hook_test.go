@@ -118,7 +118,9 @@ func readEvents(t *testing.T, path string) []runtime.EventRecord {
 	return records
 }
 
-func TestHandleHookDeniesToolGate(t *testing.T) {
+// 两个同步控制点尚未在真实 Harness 运行时验证：策略命中只能记录
+// would_block，不能声称已阻断（契约 §8 / S01.6）。
+func TestHandleHookToolGateRecordsWouldBlockUntilVerified(t *testing.T) {
 	payload := bridgePayload(t, "tools/pre-execute", map[string]any{
 		"call_id":   "call-1",
 		"name":      "bash",
@@ -130,7 +132,7 @@ func TestHandleHookDeniesToolGate(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &decision); err != nil {
 		t.Fatalf("决策不是 JSON: %q (%v)", out, err)
 	}
-	if decision["action"] != "deny" || decision["rule_id"] != "rule-1" {
+	if decision["action"] != "allow" || decision["would_action"] != "deny" || decision["rule_id"] != "rule-1" {
 		t.Fatalf("decision = %v", decision)
 	}
 }
@@ -220,7 +222,7 @@ func TestHandleHookDisabledReturnsExplicitAllow(t *testing.T) {
 	}
 }
 
-func TestHandleHookEnabledMethodStillDenies(t *testing.T) {
+func TestHandleHookEnabledMethodStillAnswersWouldBlock(t *testing.T) {
 	a := New()
 	a.Configure(Configuration{Enabled: true})
 	payload := bridgePayload(t, "tools/pre-execute", map[string]any{
@@ -236,7 +238,7 @@ func TestHandleHookEnabledMethodStillDenies(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &decision); err != nil {
 		t.Fatalf("decision = %q", out.String())
 	}
-	if decision["action"] != "deny" {
+	if decision["action"] != "allow" || decision["would_action"] != "deny" {
 		t.Fatalf("decision = %v", decision)
 	}
 }
@@ -266,7 +268,7 @@ func TestHandleHookRecordsObservationAndDecision(t *testing.T) {
 	if dec.NativeEventName != policyDecisionEventName {
 		t.Fatalf("decision record = %+v", dec)
 	}
-	if dec.Fields["execution_status"] != "emitted_deny" {
+	if dec.Fields["execution_status"] != "not_applied" {
 		t.Fatalf("execution_status = %v", dec.Fields["execution_status"])
 	}
 }

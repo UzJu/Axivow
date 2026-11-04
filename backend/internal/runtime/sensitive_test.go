@@ -79,8 +79,9 @@ func TestProjectEventsNonSensitiveUnparseableNormalized(t *testing.T) {
 	in := []StoredEvent{sensitiveTestEvent(raw)}
 
 	out := ProjectEvents(in, false)
-	if string(out[0].Normalized) != raw {
-		t.Fatalf("unparseable normalized fields must be kept as-is, got %q", string(out[0].Normalized))
+	// 无法解析时不能把原文透传给无权限用户：保守返回空投影。
+	if string(out[0].Normalized) != "{}" {
+		t.Fatalf("unparseable normalized fields must project to {}, got %q", string(out[0].Normalized))
 	}
 	if out[0].NativePayload != nil {
 		t.Fatalf("native_payload must still be cleared, got %s", out[0].NativePayload)
@@ -93,5 +94,33 @@ func TestProjectEventsEmptyInput(t *testing.T) {
 	}
 	if out := ProjectEvents(nil, true); out == nil {
 		t.Fatal("ProjectEvents must return an empty slice, not nil")
+	}
+}
+
+// TestProjectEventsDSHContentAliases：DSH 的 output/tool_result 与 Claude 的
+// prompt/tool_input/tool_response 受同一条正文权限控制，不能因字段名不同绕过。
+func TestProjectEventsDSHContentAliases(t *testing.T) {
+	normalized := `{"output":"assistant secret","tool_result":"tool secret","prompt":"user secret","tool_name":"bash","tool_status":"ok","tool_call_id":"call-1"}`
+	in := []StoredEvent{sensitiveTestEvent(normalized)}
+
+	out := ProjectEvents(in, false)
+	fields := sensitiveTestFields(t, out[0].Normalized)
+	for _, key := range []string{"output", "tool_result", "prompt"} {
+		if _, ok := fields[key]; ok {
+			t.Fatalf("content field %q must be removed without permission: %+v", key, fields)
+		}
+	}
+	for _, key := range []string{"tool_name", "tool_status", "tool_call_id"} {
+		if _, ok := fields[key]; !ok {
+			t.Fatalf("non-content evidence %q must remain: %+v", key, fields)
+		}
+	}
+
+	withPermission := ProjectEvents([]StoredEvent{sensitiveTestEvent(normalized)}, true)
+	kept := sensitiveTestFields(t, withPermission[0].Normalized)
+	for _, key := range []string{"output", "tool_result", "prompt"} {
+		if _, ok := kept[key]; !ok {
+			t.Fatalf("content field %q must be kept with permission: %+v", key, kept)
+		}
 	}
 }

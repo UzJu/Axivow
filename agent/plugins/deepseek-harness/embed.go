@@ -12,12 +12,12 @@ import (
 
 // Version is the bundle version written into package.json and reported by the
 // plugin envelope.
-const Version = "0.2.0"
+const Version = "0.2.1"
 
 // session.js is embedded explicitly: package.files alone does not put it into
 // the installed bundle, and a missing module breaks the whole plugin at load.
 //
-//go:embed package.json cordis.patch.yml index.js session.js
+//go:embed package.json cordis.patch.yml index.js session.js inventory.js control.js
 var files embed.FS
 
 // Files exposes the embedded bundle assets.

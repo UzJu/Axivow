@@ -20,8 +20,10 @@ export type ExecutionEvidenceKind =
   | 'not_reported'
   | 'reported'
   | 'reported_failure'
+  | 'reported_interrupted'
   | 'reported_empty'
-  | 'reported_restricted';
+  | 'reported_restricted'
+  | 'ambiguous_result';
 
 export type ExecutionEvidenceTone = 'success' | 'error' | 'warning' | 'default';
 
@@ -52,7 +54,10 @@ function fieldsOf(event?: TraceEvent): Fields {
 export function toolResultText(event?: TraceEvent): string {
   if (!event) return '';
   const fields = fieldsOf(event);
-  const response = fields.tool_response;
+  // 不同产品对工具结果使用不同别名：Claude 用 tool_response，DSH 用
+  // tool_result。两者同等处理，不能因为命名不同把结果误报成“未采集”。
+  const response =
+    fields.tool_response !== undefined ? fields.tool_response : fields.tool_result;
   if (typeof response === 'string') return response;
   if (typeof response === 'number' || typeof response === 'boolean') {
     return String(response);
@@ -65,9 +70,43 @@ export function toolResultText(event?: TraceEvent): string {
     const stdout = textValue(object.stdout);
     const stderr = textValue(object.stderr);
     if (stdout || stderr) return [stdout, stderr].filter(Boolean).join('\n');
+    // DSH 的工具结果是消息内容块数组；只拼接 text 块。
+    if (Array.isArray(object.content)) {
+      const text = object.content
+        .map((block) =>
+          block && typeof block === 'object'
+            ? textValue((block as Fields).text)
+            : '',
+        )
+        .filter(Boolean)
+        .join('\n');
+      if (text) return text;
+    }
     return Object.keys(object).length ? JSON.stringify(response, null, 2) : '';
   }
   return textValue(fields.error);
+}
+
+type ToolStatus = 'ok' | 'error' | 'interrupted' | 'unknown';
+
+/**
+ * 工具结果的失败状态只依据结构化证据解释：tool_status、显式中断标记或
+ * 产品声明的 tool_end 事件名。不能用内容里是否出现 failure 字样推断。
+ */
+function toolStatusOf(event: TraceEvent): ToolStatus {
+  const fields = fieldsOf(event);
+  const status = textValue(fields.tool_status).toLowerCase();
+  if (status === 'ok') return 'ok';
+  if (status === 'error' || status === 'failed') return 'error';
+  if (status === 'interrupted' || status === 'cancelled' || status === 'canceled') {
+    return 'interrupted';
+  }
+  if (fields.interrupted === true || fields.is_interrupt === true) {
+    return 'interrupted';
+  }
+  if (event.native_event_name.toLowerCase().includes('failure')) return 'error';
+  if (textValue(fields.error)) return 'error';
+  return 'unknown';
 }
 
 /**
@@ -81,10 +120,10 @@ function contentRestricted(
 ): boolean {
   if (canReadSensitive) return false;
   const fields = fieldsOf(event);
+  const hasResult =
+    'tool_response' in fields || 'tool_result' in fields || 'output' in fields;
   return (
-    !('tool_response' in fields) &&
-    !('tool_input' in fields) &&
-    typeof fields.tool_name === 'string'
+    !hasResult && !('tool_input' in fields) && typeof fields.tool_name === 'string'
   );
 }
 
@@ -111,17 +150,41 @@ function toolIdOf(event: TraceEvent): string {
   return '';
 }
 
+type ToolMatch =
+  | { kind: 'found'; match: ToolEvent }
+  | { kind: 'ambiguous' }
+  | { kind: 'none' };
+
+/**
+ * 按工具 ID 与 run 身份匹配。同一 call id 在不同 run 里是不同调用；只有
+ * run 缺失且候选来自多个 run 时才返回 ambiguous，绝不任取第一个。
+ */
 function findToolEvent(
   events: TraceEvent[],
   names: Set<string>,
   toolUseId: string,
-): ToolEvent | undefined {
+  runID: string,
+): ToolMatch {
+  const candidates: ToolEvent[] = [];
   for (const event of events) {
     if (!names.has(event.native_event_name)) continue;
     const via = eventToolId(event);
-    if (via && toolIdOf(event) === toolUseId) return { event, via };
+    if (via && toolIdOf(event) === toolUseId) candidates.push({ event, via });
   }
-  return undefined;
+  if (candidates.length === 0) return { kind: 'none' };
+  if (runID) {
+    const exact = candidates.filter(
+      (candidate) => textValue(candidate.event.session_run_id) === runID,
+    );
+    if (exact.length === 1) return { kind: 'found', match: exact[0] };
+    if (exact.length > 1) return { kind: 'ambiguous' };
+    return { kind: 'none' };
+  }
+  const runs = new Set(
+    candidates.map((candidate) => textValue(candidate.event.session_run_id)),
+  );
+  if (candidates.length > 1 && runs.size > 1) return { kind: 'ambiguous' };
+  return { kind: 'found', match: candidates[0] };
 }
 
 type ProfileRoles = {
@@ -241,48 +304,109 @@ export function resolveExecutionEvidence({
     ? profiles.toolStart
     : new Set(DEFAULT_TOOL_START);
   const events = trace.events ?? [];
+  const runID =
+    textValue(fields.session_run_id) || textValue(observation?.session_run_id);
 
-  const result = findToolEvent(events, endNames, toolUseId);
-  if (result) {
+  const resultMatch = findToolEvent(events, endNames, toolUseId, runID);
+  if (resultMatch.kind === 'ambiguous') {
+    return {
+      ...base,
+      kind: 'ambiguous_result',
+      label: '同一工具 ID 存在多个 run，无法确认',
+      tone: 'warning',
+      description:
+        '同一 native tool ID 出现在多个 run 中，而当前观测缺少可判定的 run 身份；不能任选其中一个结果，也不代表工具未执行。',
+    };
+  }
+  if (resultMatch.kind === 'found') {
+    const result = resultMatch.match;
     const resultText = toolResultText(result.event);
-    const failure = result.event.native_event_name
-      .toLowerCase()
-      .includes('failure');
+    const status = toolStatusOf(result.event);
     if (resultText) {
+      if (status === 'error') {
+        return {
+          ...base,
+          kind: 'reported_failure',
+          label: '已采集工具失败返回',
+          tone: 'error',
+          description:
+            '该内容来自会话中的工具结束事件且状态为失败；错误文本格式由客户端决定，不代表风险已被消除。',
+          resultEvent: result.event,
+          resultText,
+          matchedVia: result.via,
+        };
+      }
+      if (status === 'interrupted') {
+        return {
+          ...base,
+          kind: 'reported_interrupted',
+          label: '已采集工具中断返回',
+          tone: 'warning',
+          description:
+            '该内容来自会话中的工具结束事件且状态为中断；内容可能不完整，不代表执行成功。',
+          resultEvent: result.event,
+          resultText,
+          matchedVia: result.via,
+        };
+      }
       return {
         ...base,
-        kind: failure ? 'reported_failure' : 'reported',
-        label: failure ? '已采集工具失败返回' : '已采集工具返回',
-        tone: failure ? 'error' : 'success',
-        description: failure
-          ? '该内容来自会话中的 PostToolUseFailure 事件，说明工具已开始执行并失败；错误文本格式由客户端决定，不代表风险已被消除。'
-          : '该内容来自会话中的工具结束事件，证明客户端上报了工具返回；不代表风险已被消除。',
+        kind: 'reported',
+        label:
+          status === 'ok' ? '已采集工具返回' : '已采集工具返回（状态未知）',
+        tone: status === 'ok' ? 'success' : 'default',
+        description:
+          status === 'ok'
+            ? '该内容来自会话中的工具结束事件，证明客户端上报了工具返回；不代表风险已被消除。'
+            : '该内容来自会话中的工具结束事件，但事件没有给出可解释的成功/失败状态；不代表执行成功。',
         resultEvent: result.event,
         resultText,
         matchedVia: result.via,
       };
     }
     const restricted = contentRestricted(result.event, canReadSensitive);
-    const interrupted = fieldsOf(result.event).is_interrupt === true;
     return {
       ...base,
-      kind: restricted ? 'reported_restricted' : 'reported_empty',
+      kind: restricted
+        ? 'reported_restricted'
+        : status === 'interrupted'
+          ? 'reported_interrupted'
+          : status === 'error'
+            ? 'reported_failure'
+            : 'reported_empty',
       label: restricted
         ? '已采集 Post 事件，内容不可见'
-        : '已采集 Post 事件，缺少返回内容',
-      tone: 'warning',
+        : status === 'interrupted'
+          ? '已采集 Post 事件，工具被中断'
+          : status === 'error'
+            ? '已采集 Post 事件，工具失败且无返回文本'
+            : '已采集 Post 事件，缺少返回内容',
+      tone: status === 'error' ? 'error' : 'warning',
       description: restricted
         ? '已采集到工具结束事件，但当前账号没有 runtime:read_sensitive 权限，返回内容被过滤；这不代表执行成功或失败。'
-        : interrupted
-          ? '已采集到工具结束事件且 is_interrupt=true：工具被中断，事件没有携带 tool_response / error 内容；这不代表执行成功或失败。'
-          : '已采集到工具结束事件，但事件没有携带 tool_response / error 内容；这不代表执行成功或失败。',
+        : status === 'interrupted'
+          ? '已采集到工具结束事件且状态为中断：中断的工具没有完整返回；这不代表执行成功或失败。'
+          : status === 'error'
+            ? '已采集到工具结束事件且状态为失败，但事件没有携带可展示的返回文本；工具确实失败了，不代表风险已被消除。'
+            : '已采集到工具结束事件，但事件没有携带 tool_response / tool_result / error 内容；这不代表执行成功或失败。',
       resultEvent: result.event,
       resultText: '',
       matchedVia: result.via,
     };
   }
 
-  const pre = findToolEvent(events, startNames, toolUseId);
+  const preMatch = findToolEvent(events, startNames, toolUseId, runID);
+  const pre = preMatch.kind === 'found' ? preMatch.match : undefined;
+  if (preMatch.kind === 'ambiguous') {
+    return {
+      ...base,
+      kind: 'ambiguous_result',
+      label: '同一工具 ID 存在多个 run，无法确认',
+      tone: 'warning',
+      description:
+        '同一 native tool ID 出现在多个 run 中，而当前观测缺少可判定的 run 身份；不能任选其中一个结果。',
+    };
+  }
   if (base.truncated) {
     return {
       ...base,

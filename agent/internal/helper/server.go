@@ -50,6 +50,7 @@ type Server struct {
 	capability string
 	stopWatch  chan struct{}
 	closeOnce  sync.Once
+	control    *controlQueue
 }
 
 // Start binds a loopback HTTP endpoint and serves hook decisions. Requests may
@@ -82,6 +83,7 @@ func Start(opts Options) (*Server, error) {
 		capability: opts.Capability,
 		url:        "http://" + ln.Addr().String(),
 		stopWatch:  make(chan struct{}),
+		control:    newControlQueue(),
 	}
 	mux := http.NewServeMux()
 	hook := func(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +96,11 @@ func Start(opts Options) (*Server, error) {
 	}
 	mux.HandleFunc("/v1/events", events)
 	mux.HandleFunc("/v1/events/", events)
+	control := func(w http.ResponseWriter, r *http.Request) {
+		s.handleControl(w, r, opts)
+	}
+	mux.HandleFunc("/v1/control", control)
+	mux.HandleFunc("/v1/control/", control)
 	s.http = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 2 * time.Second,

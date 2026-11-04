@@ -1,14 +1,19 @@
 # syntax=docker/dockerfile:1
-# Axivow Backend API 镜像：Go 构建 → distroless nonroot 运行。
+# Axivow Backend API 镜像：带 C 工具链的构建层 → 含 glibc 的 distroless 运行层。
+#
+# 静态扫描的 AST 检测依赖 tree-sitter 的 CGO bindings；CGO_ENABLED=0 会让这些
+# bindings 被构建约束排除，产出“能编译但 AST 永远缺失”的镜像。因此：
+#   - 构建层保留 gcc 并显式 CGO_ENABLED=1；
+#   - 运行层使用 base-debian12（含 glibc），不能用 static 镜像承载动态链接产物。
 FROM golang:1.26 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/axivow-backend ./backend/cmd/axivow-backend \
- && CGO_ENABLED=0 go build -trimpath -o /out/axivow-worker ./backend/cmd/axivow-worker
+RUN CGO_ENABLED=1 go build -trimpath -o /out/axivow-backend ./backend/cmd/axivow-backend \
+ && CGO_ENABLED=1 go build -trimpath -o /out/axivow-worker ./backend/cmd/axivow-worker
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/base-debian12:nonroot
 COPY --from=build /out/axivow-backend /usr/local/bin/axivow-backend
 COPY --from=build /out/axivow-worker /usr/local/bin/axivow-worker
 COPY backend/migrations /app/backend/migrations

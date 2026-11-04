@@ -1,0 +1,122 @@
+name: cross-platform
+
+# 三平台验证：Agent/Backend 构建、DSH 相关测试、插件 Node 测试与前端类型检查。
+# Backend 的 AST 依赖 tree-sitter 的 CGO bindings，因此每个平台都必须有 C 工具链；
+# CGO_ENABLED=0 会让 bindings 被构建约束排除，不能作为通过依据。
+on:
+  push:
+    branches: [main, phase-1-detailed-plans, dsh-capability-verification]
+  pull_request:
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install C toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gcc
+
+      - name: Install C toolchain (Windows / MSYS2 UCRT64)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Build Agent (all platforms, CGO off)
+        shell: bash
+        run: |
+          CGO_ENABLED=0 go build ./agent/...
+          CGO_ENABLED=0 go vet ./agent/internal/adapter/deepseekharness ./agent/internal/discovery/deepseekharness ./agent/internal/integration/ruleexec
+
+      - name: DSH unit and integration tests
+        shell: bash
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          case "${{ runner.os }}" in
+            Windows) export CC="C:/msys64/ucrt64/bin/gcc.exe"; export PATH="/c/msys64/ucrt64/bin:$PATH"; export TMP="$(cygpath -w "$RUNNER_TEMP")"; export TEMP="$TMP" ;;
+            macOS) export CC=clang ;;
+            *) export CC=gcc ;;
+          esac
+          go test ./agent/internal/adapter/deepseekharness ./agent/internal/discovery/deepseekharness ./agent/internal/integration/ruleexec -count=1
+          go test ./agent/internal/integration -run 'TestDeepSeekHarness' -count=1
+          go test ./test/integration -run 'TestDSH' -count=1
+
+      - name: Build Backend with CGO
+        shell: bash
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          case "${{ runner.os }}" in
+            Windows) export CC="C:/msys64/ucrt64/bin/gcc.exe"; export PATH="/c/msys64/ucrt64/bin:$PATH"; export TMP="$(cygpath -w "$RUNNER_TEMP")"; export TEMP="$TMP" ;;
+            macOS) export CC=clang ;;
+            *) export CC=gcc ;;
+          esac
+          go build ./backend/...
+          go vet ./backend/internal/dlp ./backend/internal/runtime ./backend/internal/transport/http ./backend/internal/storage/postgres
+
+      - name: Plugin Node tests
+        run: node --test agent/plugins/deepseek-harness/test/inventory.test.mjs agent/plugins/deepseek-harness/test/plugin.test.mjs agent/plugins/deepseek-harness/test/session.test.mjs
+
+      - name: Frontend install and typecheck
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx tsc --noEmit
+
+      - name: Frontend affected tests
+        working-directory: frontend
+        run: |
+          npx playwright install chromium
+          npx vitest run src/pages/runtime/alerts/execution-evidence.test.ts src/components/SessionTrace/SessionObservability.test.tsx src/services/axivow/runtime.test.ts src/pages/runtime/sessions/use-session-refresh.test.ts
+
+  backend-db:
+    name: backend-tests-linux
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: axivow
+          POSTGRES_PASSWORD: axivow_local_dev
+          POSTGRES_DB: axivow_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U axivow"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install C toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc postgresql-client
+      - name: Create additional test database
+        run: PGPASSWORD=axivow_local_dev createdb -h 127.0.0.1 -U axivow axivow_test_http
+      - name: Backend tests with CGO
+        env:
+          CGO_ENABLED: '1'
+          CC: gcc
+        run: go test ./backend/internal/dlp ./backend/internal/runtime ./backend/internal/transport/http ./backend/internal/storage/postgres -count=1

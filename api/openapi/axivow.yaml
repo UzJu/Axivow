@@ -3696,7 +3696,7 @@ components:
 
     SkillRuntimeInvocation:
       type: object
-      required: [session_id, endpoint_id, endpoint_hostname, agent_product, native_session_id, session_status, last_invoked_at, invocation_count, alert_count]
+      required: [session_id, endpoint_id, endpoint_hostname, agent_product, native_session_id, session_status, last_invoked_at, invocation_count, failed_count, attempted_count, alert_count]
       properties:
         session_id: { type: string, description: Backend-internal agent_sessions.id }
         endpoint_id: { type: string }
@@ -3706,7 +3706,9 @@ components:
         session_status: { type: string }
         last_invoked_at: { type: string, format: date-time }
         tool_use_id: { type: string }
-        invocation_count: { type: integer, minimum: 0 }
+        invocation_count: { type: integer, minimum: 0, description: Occurrences whose outcome is loaded }
+        failed_count: { type: integer, minimum: 0, description: Occurrences whose outcome is failed; never counted as loaded }
+        attempted_count: { type: integer, minimum: 0, description: Occurrences observed without a result yet }
         alert_count: { type: integer, minimum: 0 }
 
     SkillRuntimeInvocationPage:
@@ -4255,7 +4257,7 @@ components:
           description: |
             Static per-product capability matrix, one entry for each registered
             product (`claude-code`, `codex`, `cursor`, `kilocode`, `cline`,
-            `hermes`, `openclaw`, `qoder`, `qoder-cn`, `workbuddy`), in that
+            `hermes`, `openclaw`, `qoder`, `qoder-cn`, `workbuddy`, `deepseek-harness`), in that
             order. `block` is returned only for `claude-code` (end-to-end
             verified) and `codex` (hook-process-level verification only; the
             `reason` states that `codex exec` is not verified). Cursor,
@@ -4313,6 +4315,7 @@ components:
             - qoder
             - qoder-cn
             - workbuddy
+            - deepseek-harness
           description: "Registered product identifier."
         status:
           type: string

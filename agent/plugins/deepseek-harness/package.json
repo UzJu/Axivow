@@ -1,6 +1,6 @@
 {
   "name": "@axivow/dsh-security",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Axivow security bridge bundle for DeepSeek Harness",
   "type": "module",
   "main": "index.js",
@@ -12,6 +12,8 @@
   "files": [
     "index.js",
     "session.js",
+    "control.js",
+    "inventory.js",
     "cordis.patch.yml",
     "bridge.json",
     "package.json"

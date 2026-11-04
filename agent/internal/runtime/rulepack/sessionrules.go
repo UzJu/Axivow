@@ -179,6 +179,86 @@ func detectUsageBudget(in detectInput) detection {
 	}
 }
 
+// recordRuntimeFacts 把产品无关的运行时事实写入会话状态：
+//   - assistant/message 的 usage 按原生消息身份去重后累计；
+//   - session/created 只有 origin=subagent 且 parentSession 明确时才记录委派。
+//
+// 缺失身份或字段时记录覆盖缺口，不猜测。普通 fork、缺父关系与跨进程未知
+// 关系都不建立父子边。
+func recordRuntimeFacts(f *facts, e adapter.RuntimeEvent, load func() (*sessionStore, string), sessionID string, now time.Time) {
+	switch e.NativeEventName {
+	case "assistant/message":
+		if _, present := e.Fields["usage"]; !present {
+			return
+		}
+		tokens, ok := int64Field(e.Fields, "usage_tokens")
+		if !ok {
+			f.addCoverage("usage", runtime.CoverageNotCollected, "usage 存在但没有可识别的 token 字段")
+			return
+		}
+		messageID := strings.TrimSpace(stringField(e.Fields, "message_id"))
+		if messageID == "" {
+			f.addCoverage("usage_message_id", runtime.CoverageNotCollected, "缺少原生消息身份，无法去重，未计入用量预算")
+			return
+		}
+		store, reason := load()
+		if store == nil {
+			f.addCoverage("rulepack.session_state", runtime.CoverageNotCollected, reason)
+			return
+		}
+		store.addUsageOnce(sessionID, messageID, tokens, 0, now)
+	case "session/created":
+		if strings.TrimSpace(stringField(e.Fields, "origin")) != "subagent" {
+			// 普通 fork / 新会话不是子 Agent。
+			return
+		}
+		parent := boundedDelegationID(stringField(e.Fields, "parent_session_id"))
+		child := boundedDelegationID(firstNonEmptyString(e.NativeAgentID, sessionID))
+		if parent == "" || child == "" {
+			f.addCoverage("delegation_parent", runtime.CoverageNotCollected, "子会话缺少 parentSession 或子身份，未建立委派关系")
+			return
+		}
+		store, reason := load()
+		if store == nil {
+			f.addCoverage("rulepack.session_state", runtime.CoverageNotCollected, reason)
+			return
+		}
+		store.recordDelegation(sessionID, parent, child, now)
+	}
+}
+
+// int64Field 读取非负整数字段；json.Number/float64/字符串形态都可识别。
+func int64Field(fields map[string]any, key string) (int64, bool) {
+	value, ok := fields[key]
+	if !ok {
+		return 0, false
+	}
+	switch typed := value.(type) {
+	case float64:
+		if typed >= 0 && typed == float64(int64(typed)) {
+			return int64(typed), true
+		}
+	case int64:
+		if typed >= 0 {
+			return typed, true
+		}
+	case int:
+		if typed >= 0 {
+			return int64(typed), true
+		}
+	}
+	return 0, false
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 // RecordModsEvent 用 Mods 观察事件更新 rulepack-session.json：
 //   - ModsAgentSpawn 维护委派树、最大深度与环的判定输入；
 //   - ModsTurnComplete/ModsSessionUsage 累计 token 与成本。

@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "product": "deepseek-harness",
+  "comment": "DeepSeek Harness 的 canonical 控制点映射。Agent 侧 canonical 视图与 Backend 逐产品能力矩阵都必须与此文件一致；两端各有测试读取本文件，防止单边漂移。Synchronous 只表示 adapter 契约声明，是否允许 block 仍由实机验证等级决定。",
+  "synchronous_only": ["agent/pre-step"],
+  "canonical": {
+    "tool.before": {
+      "native": ["tools/pre-execute"],
+      "synchronous": true
+    },
+    "tool.after": {
+      "native": ["tool/result"],
+      "synchronous": false
+    },
+    "prompt.submit": {
+      "native": ["user/message"],
+      "synchronous": false
+    },
+    "agent.spawn": {
+      "native": ["session/created"],
+      "synchronous": false
+    },
+    "turn.usage": {
+      "native": ["assistant/message"],
+      "synchronous": false
+    }
+  }
+}

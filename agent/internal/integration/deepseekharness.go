@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -23,6 +24,10 @@ type DeepSeekHarnessSettings struct {
 	HookTimeoutSeconds int
 	FailClosed         bool
 	MaxObserveInflight int
+	// StateDir is the per-user Axivow state directory that holds the runtime
+	// inventory cache (the event spool's directory). Empty falls back to
+	// <home>/.axivow.
+	StateDir string
 }
 
 // DeepSeekHarness adapts Harness discovery and its Cordis bundle to the
@@ -97,12 +102,20 @@ func (h *DeepSeekHarness) resolved(home string) (harnessHome, profile string, se
 
 func (h *DeepSeekHarness) Discover(ctx context.Context, home string, workspaces []string) inventory.Snapshot {
 	harnessHome, profile, settings := h.resolved(home)
+	// 运行时观察缓存跟随事件 spool 的用户目录。机器级服务扫描其他用户 home
+	// 时不能用本进程的 spool 目录，否则永远找不到该用户的 cache；此时按安装
+	// 约定退回 <home>/.axivow。
+	stateDir := filepath.Join(home, ".axivow")
+	if current, err := os.UserHomeDir(); err == nil && filepath.Clean(current) == filepath.Clean(home) && settings.StateDir != "" {
+		stateDir = settings.StateDir
+	}
 	return discoverydeepseekharness.Discover(ctx, discoverydeepseekharness.Options{
 		Home:        home,
 		HarnessHome: harnessHome,
 		Profile:     profile,
 		BinaryPath:  settings.BinaryPath,
 		Workspaces:  workspaces,
+		StateDir:    stateDir,
 	})
 }
 

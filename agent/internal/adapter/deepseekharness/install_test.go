@@ -55,7 +55,7 @@ func stubInstallEnvironment(t *testing.T) (*[]dshCall, string) {
 			if err := os.WriteFile(filepath.Join(bundleDir, "bridge.json"), []byte(bridgeData), 0o600); err != nil {
 				return nil, err
 			}
-			for _, name := range []string{"index.js", "session.js"} {
+			for _, name := range []string{"index.js", "session.js", "inventory.js", "control.js"} {
 				if err := os.WriteFile(filepath.Join(bundleDir, name), []byte("export {};\n"), 0o644); err != nil {
 					return nil, err
 				}
@@ -153,7 +153,7 @@ func TestInstallWritesBundleAndRegistersProfile(t *testing.T) {
 	}
 
 	bundleDir := BundleDirFor(statePath)
-	for _, name := range []string{"package.json", "index.js", "cordis.patch.yml", "bridge.json"} {
+	for _, name := range []string{"package.json", "index.js", "session.js", "inventory.js", "control.js", "cordis.patch.yml", "bridge.json"} {
 		if _, err := os.Stat(filepath.Join(bundleDir, name)); err != nil {
 			t.Fatalf("bundle 缺少 %s: %v", name, err)
 		}
@@ -168,6 +168,10 @@ func TestInstallWritesBundleAndRegistersProfile(t *testing.T) {
 	}
 	if !bridge.FailClosed || bridge.TimeoutMS != 5000 || bridge.HelperStatePath != "/tmp/helper.json" {
 		t.Fatalf("bridge = %+v", bridge)
+	}
+	// 新安装必须同时打开运行时目录观察；旧 bundle 没有该开关时保持关闭。
+	if !bridge.InventoryEnabled {
+		t.Fatalf("bridge.inventoryEnabled = false, want true: %+v", bridge)
 	}
 	if bridge.BundleName != AxivowBundleName || bridge.Profile != "web" {
 		t.Fatalf("bridge = %+v", bridge)

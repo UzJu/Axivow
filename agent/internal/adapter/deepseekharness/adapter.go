@@ -88,6 +88,30 @@ func instanceID(harnessHome, profile string) string {
 	return productID + "-" + hex.EncodeToString(sum[:8])
 }
 
+// InstanceIDFor derives the same per-(home, profile) instance identity the
+// adapter reports. Discovery uses it to find that instance's runtime inventory
+// cache without trusting a path supplied by the bundle.
+func InstanceIDFor(harnessHome, profile string) string {
+	return instanceID(harnessHome, profile)
+}
+
+// AgentsHome resolves the shared agents root: DSH_AGENTS_HOME, then ~/.agents.
+// Like HarnessHome it honours the variable only for the current user.
+func AgentsHome(home string) string {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if current, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == filepath.Clean(current) {
+		if value := strings.TrimSpace(os.Getenv("DSH_AGENTS_HOME")); value != "" {
+			if strings.HasPrefix(value, "~/") || value == "~" {
+				return filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(value, "~"), "/"))
+			}
+			return value
+		}
+	}
+	return filepath.Join(home, ".agents")
+}
+
 // HarnessHome resolves dsh's own state directory. DSH_HOME is Harness's
 // configuration contract and is honoured only for the current user, matching
 // how the product itself resolves its home; it never supplies Axivow settings.

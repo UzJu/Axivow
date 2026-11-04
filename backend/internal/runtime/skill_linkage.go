@@ -23,8 +23,13 @@ type SkillRuntimeInvocation struct {
 	SessionStatus    string    `json:"session_status"`
 	LastInvokedAt    time.Time `json:"last_invoked_at"`
 	// ToolUseID is the native tool-use id of the most recent invocation.
-	ToolUseID       string `json:"tool_use_id,omitempty"`
-	InvocationCount int64  `json:"invocation_count"`
+	ToolUseID string `json:"tool_use_id,omitempty"`
+	// InvocationCount counts occurrences whose structured outcome is loaded.
+	// Failed/attempted attempts are reported separately; they never count as a
+	// Skill load and never establish alert linkage.
+	InvocationCount int64 `json:"invocation_count"`
+	FailedCount     int64 `json:"failed_count"`
+	AttemptedCount  int64 `json:"attempted_count"`
 	// AlertCount counts every runtime alert correlated to this session
 	// (internal session id, or native session id + endpoint fallback).
 	AlertCount int64 `json:"alert_count"`
