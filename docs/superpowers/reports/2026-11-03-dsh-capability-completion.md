@@ -149,7 +149,7 @@ Go 的 darwin CGO 运行时强制引用 CoreFoundation/Security 与 libresolv。
 
 `dsh-real-*` job 在隔离的 `DSH_HOME` 中安装 npm 发布的 `@deepseek-ai/dsh@0.2.2-alpha.2`，用 `dsh plugin` 初始化 headless profile，执行 `axivow-agent install`、配置合成检查、真实 headless 会话（本地 Messages mock 模型触发 `write` 工具）、`fail_closed` 预步拒绝、自保护工具门禁拒绝与卸载。
 
-Ubuntu 与 Windows 全部步骤 success；macOS 首次 job 在 runner 启动前被取消，已触发失败 job 重跑。
+Ubuntu、Windows 全部步骤 success；macOS 在 `macos-15-intel` runner 上全部步骤 success（run 41875217444）。
 
 Linux（ubuntu-latest）全部步骤 success：
 
@@ -161,7 +161,7 @@ Linux（ubuntu-latest）全部步骤 success：
 6. 自保护命中时 `tools/pre-execute` 实际拒绝，bundle `package.json` 哈希不变，spool 出现 `rule_id=self-protection`；
 7. 卸载后状态文件与自有 bundle 清理。
 
-Windows 同一 job 全部步骤 success（含真实 Harness 安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载）。macOS 的矩阵构建与测试已成功，E3 job 重跑结果待定。
+macOS 同一脚本在 `macos-15-intel` 上全部步骤 success。三平台均已完成真实 Harness 的安装、会话、拒绝与卸载验收。
 
 ### GitHub Actions 实测（run 41845949396，2026-11-04）
 
@@ -173,7 +173,7 @@ Windows 同一 job 全部步骤 success（含真实 Harness 安装、bundle 注�
 | `windows-latest` | success（run 41848060565，提交 9871314） | MSYS2 UCRT64 路径修复后：Agent 构建、DSH 单测/E2、Backend CGO 构建、插件 Node、前端类型检查与全量测试全部通过 |
 | `dsh-real-ubuntu-latest` | success（run 41853624832） | **Linux E3 全链路通过**：真实 Harness 0.2.2-alpha.2 安装、bundle 注册、配置合成、真实 headless 会话（mock Messages 模型触发 bash 工具并写标记）、fail_closed 在 `agent/pre-step` 拒绝、自保护在 `tools/pre-execute` 拒绝且 bundle 文件哈希不变、卸载清理 |
 | `dsh-real-windows-latest` | success（run 41855524368） | **Windows E3 全链路通过**：安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载 |
-| `dsh-real-macos-latest` | 排队中 | 独立 macOS job 两次在 runner 分配前被取消；改在 macOS 矩阵 job 与最小 macOS-only job 内执行同一脚本，仍在 Actions 故障期间排队 15 分钟后被取消；已设置 Actions 恢复后自动重跑 |
+| `macOS DSH E2E`（macos-15-intel，run 41875217444） | success | **macOS E3 全链路通过**：DSH 单测/E2、真实 Harness 安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载 |
 
 后续 run 41847101996 用于验证上述两处修复与真实 Harness mock 会话；本报告在它完成前不把它计为通过。
 
@@ -241,11 +241,11 @@ Windows 同一 job 全部步骤 success（含真实 Harness 安装、bundle 注�
 | macOS 测试二进制（arm64，CGO=0） | DSH adapter/discovery/ruleexec/helper 四包 `go test -c` 通过（Mach-O）；**未运行** |
 | 真实 DSH Linux（E3） | **通过**：安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载 |
 | 真实 DSH Windows（E3） | **通过**：同上全部步骤（GitHub windows-latest） |
-| 真实 DSH macOS（E3） | 矩阵构建/测试通过；独立 macOS E3 job 两次在 runner 分配前被取消，改为在已获得 runner 的 macOS 矩阵 job 内执行同一脚本，结果待定 |
+| 真实 DSH macOS（E3） | **通过**：macos-15-intel runner 上安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载 |
 
 ## 5. 未完成与限度
 
-1. **E3 状态**：Linux 与 Windows 已在 GitHub 托管 runner（专用一次性 VM）完成真实 Harness 安装、bundle 注册、真实会话、fail_closed 预步拒绝、自保护工具门禁拒绝与卸载；macOS 的矩阵构建/测试通过，E3 job 重跑待定。规则级 `RulesUnverified` 仍保持：控制点能实际拒绝已被验证，但每条内置规则在真实 Harness 上的语义尚未逐条验收，因此策略/内置规则继续只产出 would_block。
+1. **E3 状态**：Linux、Windows、macOS 均已在 GitHub 托管 runner（专用一次性 VM）完成真实 Harness 安装、bundle 注册、真实会话、fail_closed 预步拒绝、自保护工具门禁拒绝与卸载。规则级 `RulesUnverified` 仍保持：控制点能实际拒绝已被验证，但每条内置规则在真实 Harness 上的语义尚未逐条验收，因此策略/内置规则继续只产出 would_block。
 2. **S14 边界**：参数原地改写仍未实现（参数冻结，只记 would_redact）；单 Session 取消已实现本地协议并标记 `pending_review`，未在真实 Harness 验证；DSH Skill 沙箱未实现（需要独立 Linux runner + runsc）。
 3. **完整 MCP 来源**：未修改上游 `mcp-client`；工具来源未知保持 `unassigned`，不创建已确认 server/tool 关系。
 4. **Backend 平台证据**：Windows 本机全量测试通过；Linux 在 QEMU 内运行 DSH/后端核心包（579 项）并验证后端二进制加载；macOS 仅产出交叉链接的 Mach-O（TBD 存根 + dynamic lookup），未运行，需 macOS 主机或 CI runner。
