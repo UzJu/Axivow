@@ -314,6 +314,12 @@ runtime_judgment:
 - 相关性检索按当前事件的 tool/path/URL/command 维度分别走索引，再在 Go 中合并评分；`relevance_limit` 默认 20。
 - 注意：500K 批量插入后若 PostgreSQL 尚未 `ANALYZE`，统计信息仍按少量行估算，首次 recent 查询可能选择 bitmap scan，实测约 212ms；执行 `ANALYZE runtime_session_memory_events` 后恢复为索引扫描。生产应依赖 autovacuum/analyze，或在批量导入后显式 ANALYZE。
 - 综上，事件摄入 + 记忆读取已具备 500K 规模的可运行路径；500K 次真实模型研判的延迟/成本仍未验证。
+
+#### P1 真实模型验收（2026-11-04）
+
+- 摘要 Worker：DeepSeek-v4-flash，50 条合成事件，成功生成 1 个 version、4 条 claim、334 字符摘要；耗时约 9s，输入/输出 token 约 2468/1536。claim 全部引用段内事件。
+- 500K 蒸馏上下文：直接构造 500K 投影，按 200 条窗口 + keys + relevance 组装；真实模型调用约 2.56s，成功返回 `succeeded/benign/risk=2`，2 条证据，输入/输出 token 约 8305/358。
+- 这两项验证的是“真实模型能消费 P1 摘要/500K 蒸馏上下文”，不是 500K 次逐事件模型调用；后者成本/延迟未验证。
 - 记忆快照的 `recent` 是查询时的最近 20 条投影，再过滤掉当前事件及之后的事件；当前事件若早于该窗口，history 可能为空，coverage 会标记 `memory_recent_filtered`，不会伪造历史。
 - Claude Code Mods 的 `ModsPromptSubmit` 只上报 `prompt_chars`、不带 prompt 原文：P0 仍会计数并投影，但会标记 `prompt_text_unavailable`，不会生成假的 `user_goal`。
 - 高风险研判（非 shadow、risk ≥ 70）会写入 `high_risk` 固定 key，只保存分数、结论与证据 event ID，不复制模型 rationale。
