@@ -8,14 +8,15 @@ import {
   useState,
 } from 'react';
 import {
-  getSessionConversation,
   type ConversationCoverage,
   type ConversationItem,
   type ConversationPage,
+  getSessionConversation,
 } from '@/services/axivow/runtime';
 import ConversationItemView from './ConversationItemView';
 import {
   appendConversationPage,
+  CONVERSATION_AUTO_LOAD_DISTANCE,
   conversationDistanceToBottom,
   conversationStateFromPage,
   conversationUnavailable,
@@ -25,7 +26,6 @@ import {
   isCoverageIncomplete,
   itemsHaveTextState,
   shouldAutoLoadConversation,
-  CONVERSATION_AUTO_LOAD_DISTANCE,
 } from './model';
 import './style.less';
 
@@ -35,6 +35,8 @@ type Props = {
   page?: ConversationPage | null;
   loading?: boolean;
   error?: string | null;
+  /** 覆盖默认会话对话请求；告警等其它入口可注入自己的数据源。 */
+  fetchPage?: (cursor?: string) => Promise<ConversationPage>;
   /** 当前执行图窗口内可定位的 event_id 集合。 */
   graphEventIds?: Set<string>;
   onJumpToGraph?: (item: ConversationItem) => void;
@@ -46,6 +48,7 @@ export default function ConversationView({
   page,
   loading = false,
   error,
+  fetchPage,
   graphEventIds,
   onJumpToGraph,
   onOpenPolicies,
@@ -55,6 +58,11 @@ export default function ConversationView({
   const [selfLoading, setSelfLoading] = useState(selfLoad);
   const [selfError, setSelfError] = useState<string | null>(null);
   const effectivePage = selfLoad ? selfPage : page;
+  const loadPage = useCallback(
+    (cursor?: string) =>
+      fetchPage ? fetchPage(cursor) : getSessionConversation(sessionId, cursor),
+    [fetchPage, sessionId],
+  );
 
   const [state, setState] = useState(() =>
     conversationStateFromPage(effectivePage),
@@ -77,7 +85,7 @@ export default function ConversationView({
     if (!selfLoad) return;
     let cancelled = false;
     setSelfLoading(true);
-    getSessionConversation(sessionId)
+    loadPage()
       .then((result) => {
         if (!cancelled) {
           setSelfPage(result);
@@ -95,7 +103,7 @@ export default function ConversationView({
     return () => {
       cancelled = true;
     };
-  }, [selfLoad, sessionId]);
+  }, [selfLoad, loadPage]);
 
   useEffect(() => {
     setState(conversationStateFromPage(effectivePage));
@@ -124,7 +132,7 @@ export default function ConversationView({
       loadingRef.current = true;
       setLoadingMore(true);
       try {
-        const next = await getSessionConversation(sessionId, cursor);
+        const next = await loadPage(cursor);
         setState((current) => appendConversationPage(current, next));
         if (next.coverage) {
           setCoverage((current) => ({ ...current, ...next.coverage }));
@@ -137,7 +145,7 @@ export default function ConversationView({
         setLoadingMore(false);
       }
     },
-    [sessionId, state.nextCursor],
+    [loadPage, state.nextCursor],
   );
 
   // 内容不足一屏时没有滚动事件，主动续载直到可滚动或没有更多。
@@ -242,7 +250,8 @@ export default function ConversationView({
           title="部分正文已按权限隐藏"
           description={
             <span>
-              当前角色缺少 <Typography.Text code>runtime:read_sensitive</Typography.Text>
+              当前角色缺少{' '}
+              <Typography.Text code>runtime:read_sensitive</Typography.Text>
               ，无法查看用户/助手正文。可在角色管理中申请权限后重新打开会话。
             </span>
           }
@@ -309,12 +318,18 @@ export default function ConversationView({
       {state.items.length ? (
         <Space size={8} wrap>
           {state.nextCursor ? (
-            <Button size="small" loading={loadingMore} onClick={() => void loadMore()}>
+            <Button
+              size="small"
+              loading={loadingMore}
+              onClick={() => void loadMore()}
+            >
               加载更多
             </Button>
           ) : null}
           {loadingMore ? (
-            <Typography.Text type="secondary">正在加载更多对话…</Typography.Text>
+            <Typography.Text type="secondary">
+              正在加载更多对话…
+            </Typography.Text>
           ) : null}
           {!state.nextCursor && !moreError ? (
             <Typography.Text type="secondary">没有更多对话</Typography.Text>
