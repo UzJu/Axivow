@@ -60,8 +60,14 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		reqID := r.Header.Get("X-Request-Id")
 		if reqID == "" {
 			reqID = fmt.Sprintf("%d-%d", start.UnixNano(), i.seq.Add(1))
+			r.Header.Set("X-Request-Id", reqID)
 		}
 		appID := r.Header.Get("X-Axivow-App")
+		if appID == "" {
+			if id, ok := auth.FromContext(r.Context()); ok {
+				appID = id.AppID
+			}
+		}
 		rec := trace.NewRecorder(start)
 		r = r.WithContext(trace.WithRecorder(r.Context(), rec))
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
@@ -96,6 +102,7 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 					r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(prefix), r.Body))
 					if len(prefix) <= 64<<10 {
 						model = requestModel(prefix)
+						rec.SetModel(model)
 						rec.SetSession(requestSession(prefix))
 					}
 				}
@@ -133,7 +140,7 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		extractor, ok := i.registry.For(r.Host, r.URL.Path)
 		if !ok {
 			forward()
-			i.record(r, audit.Event{Decision: "allow", Action: "no_protocol_match", AppID: appID}, start, sw.status)
+			i.record(r, audit.Event{Decision: "allow", Action: "no_protocol_match", AppID: appID, Model: rec.Model()}, start, sw.status)
 			return
 		}
 		inspectStart := time.Now()
@@ -264,7 +271,7 @@ func (i *Inspector) record(r *http.Request, ev audit.Event, start time.Time, sta
 		}
 	}
 	if i.metrics != nil {
-		i.metrics.IncRequest(ev.Protocol, http.StatusOK)
+		i.metrics.IncRequest(ev.Protocol, ev.HTTPStatus)
 		for _, f := range ev.Findings {
 			i.metrics.IncDetect(f.RuleID, f.Action)
 		}
