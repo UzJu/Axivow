@@ -12,6 +12,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/quota"
+	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 )
 
 func hash(secret, value string) string {
@@ -77,5 +78,21 @@ func TestMiddlewareQuota(t *testing.T) {
 	}
 	if req().Code != http.StatusTooManyRequests {
 		t.Fatal("third request should be limited")
+	}
+}
+
+func TestMiddlewareSkipsVerificationForPassthroughRoute(t *testing.T) {
+	v := NewVerifier(nil, []byte("secret"))
+	called := false
+	h := v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(200)
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat", nil)
+	req = req.WithContext(routing.WithRoute(req.Context(), routing.Route{AuthMode: routing.AuthModePassthrough}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if !called || rec.Code != 200 {
+		t.Fatalf("passthrough route blocked: code=%d", rec.Code)
 	}
 }

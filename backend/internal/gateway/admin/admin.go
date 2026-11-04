@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -209,8 +210,14 @@ func (s *Store) LoadKeys(ctx context.Context) error {
 	return nil
 }
 
+// KeyMeta carries optional key classification.
+type KeyMeta struct {
+	Name  string
+	Group string
+}
+
 // CreateKey returns the key record and the one-time plaintext secret.
-func (s *Store) CreateKey(tenantID, appID string, models []string, ttl time.Duration) (policy.Key, string, error) {
+func (s *Store) CreateKey(tenantID, appID string, models []string, ttl time.Duration, meta ...KeyMeta) (policy.Key, string, error) {
 	buf := make([]byte, 24)
 	if _, err := rand.Read(buf); err != nil {
 		return policy.Key{}, "", err
@@ -228,6 +235,10 @@ func (s *Store) CreateKey(tenantID, appID string, models []string, ttl time.Dura
 	}
 	if ttl > 0 {
 		k.ExpiresAt = time.Now().Add(ttl)
+	}
+	if len(meta) > 0 {
+		k.Name = strings.TrimSpace(meta[0].Name)
+		k.Group = strings.TrimSpace(meta[0].Group)
 	}
 	s.mu.Lock()
 	s.keys[keyID] = k

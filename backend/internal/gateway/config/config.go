@@ -87,6 +87,11 @@ type Audit struct {
 	// Ingest ships audit events to the Backend so the console request log
 	// reflects real traffic.
 	Ingest bool `yaml:"ingest"`
+	// CaptureBodies records the raw request/response of every proxied request
+	// (encrypted at rest by the Backend, access audited).
+	CaptureBodies bool `yaml:"captureBodies"`
+	// MaxCaptureBytes bounds each captured body.
+	MaxCaptureBytes int64 `yaml:"maxCaptureBytes"`
 }
 
 type Trace struct {
@@ -190,6 +195,9 @@ func (c *Config) applyDefaults() {
 	if c.Audit.FlushInterval == 0 {
 		c.Audit.FlushInterval = Duration(2 * time.Second)
 	}
+	if c.Audit.MaxCaptureBytes == 0 {
+		c.Audit.MaxCaptureBytes = 1 << 20
+	}
 	if c.Trace.ContentRetentionDays == 0 {
 		c.Trace.ContentRetentionDays = 7
 	}
@@ -223,6 +231,9 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.MaxInspectBodyBytes > c.Limits.MaxRequestBodyBytes {
 		return errors.New("maxInspectBodyBytes 不能大于 maxRequestBodyBytes")
+	}
+	if c.Audit.MaxCaptureBytes < 0 {
+		return errors.New("audit.maxCaptureBytes 不能为负数")
 	}
 	if c.Limits.DefaultKeyRPM < 0 || c.Limits.DefaultKeyTPM < 0 {
 		return errors.New("defaultKeyRpm/defaultKeyTpm 不能为负数")

@@ -38,3 +38,17 @@ func TestNewRejectsInvalidRoute(t *testing.T) {
 		t.Fatal("want error for unsupported wildcard")
 	}
 }
+
+func TestAuthModeValidation(t *testing.T) {
+	if _, err := New([]Route{{Hosts: []string{"a"}, Paths: []string{"/v1"}, Provider: "p", AuthMode: "bogus"}}); err == nil {
+		t.Fatal("invalid authMode must be rejected")
+	}
+	r, err := New([]Route{{Hosts: []string{"a"}, Paths: []string{"/v1"}, Provider: "p"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, ok := r.Match("a", "/v1")
+	if !ok || route.EffectiveAuthMode() != AuthModeVirtual {
+		t.Fatalf("default mode = %+v", route)
+	}
+}

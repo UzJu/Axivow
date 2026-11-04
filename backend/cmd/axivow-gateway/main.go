@@ -332,6 +332,7 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 	if inspector != nil {
 		gateway = inspector.Middleware(gateway)
 	}
+	gateway = routing.Middleware(dr, gateway)
 	if verifier != nil {
 		gateway = verifier.Middleware(gateway)
 	}

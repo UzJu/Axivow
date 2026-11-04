@@ -26,16 +26,17 @@ func NewPG(pool *pgxpool.Pool) *PG { return &PG{pool: pool} }
 func (p *PG) SaveKey(ctx context.Context, k policy.Key) error {
 	models, _ := json.Marshal(k.AllowedModels)
 	_, err := p.pool.Exec(ctx, `
-INSERT INTO gateway_keys (key_id, tenant_id, app_id, secret_hash, allowed_models, disabled, expires_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7)
+INSERT INTO gateway_keys (key_id, tenant_id, app_id, key_name, key_group, secret_hash, allowed_models, disabled, expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
 ON CONFLICT (key_id) DO UPDATE SET disabled=EXCLUDED.disabled,
+  key_name=EXCLUDED.key_name, key_group=EXCLUDED.key_group,
   allowed_models=EXCLUDED.allowed_models, expires_at=EXCLUDED.expires_at`,
-		k.KeyID, k.TenantID, k.AppID, k.SecretHash, models, k.Disabled, nullTime(k.ExpiresAt))
+		k.KeyID, k.TenantID, k.AppID, k.Name, k.Group, k.SecretHash, models, k.Disabled, nullTime(k.ExpiresAt))
 	return err
 }
 
 func (p *PG) ListKeys(ctx context.Context) ([]policy.Key, error) {
-	rows, err := p.pool.Query(ctx, `SELECT key_id, tenant_id, app_id, secret_hash, allowed_models, disabled, expires_at FROM gateway_keys ORDER BY key_id`)
+	rows, err := p.pool.Query(ctx, `SELECT key_id, tenant_id, app_id, key_name, key_group, secret_hash, allowed_models, disabled, expires_at FROM gateway_keys ORDER BY key_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +46,7 @@ func (p *PG) ListKeys(ctx context.Context) ([]policy.Key, error) {
 		var k policy.Key
 		var models []byte
 		var expires *time.Time
-		if err := rows.Scan(&k.KeyID, &k.TenantID, &k.AppID, &k.SecretHash, &models, &k.Disabled, &expires); err != nil {
+		if err := rows.Scan(&k.KeyID, &k.TenantID, &k.AppID, &k.Name, &k.Group, &k.SecretHash, &models, &k.Disabled, &expires); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(models, &k.AllowedModels)

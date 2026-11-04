@@ -4,6 +4,8 @@ export type GatewayKey = {
   key_id: string;
   tenant_id?: string;
   app_id?: string;
+  name?: string;
+  group?: string;
   allowed_models?: string[];
   disabled?: boolean;
   expires_at?: string;
@@ -68,6 +70,8 @@ export async function listKeys(): Promise<{ items: GatewayKey[] }> {
 export async function createKey(body: {
   tenant_id?: string;
   app_id: string;
+  name?: string;
+  group?: string;
   models?: string[];
   ttl_seconds?: number;
 }): Promise<{ key: GatewayKey; secret: string }> {
@@ -103,6 +107,7 @@ export type GatewayRoute = {
   protocol?: string;
   provider: string;
   streaming_profile?: string;
+  auth_mode?: 'virtual' | 'passthrough';
 };
 
 export async function listProviders(): Promise<{ items: GatewayProvider[] }> {

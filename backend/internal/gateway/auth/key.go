@@ -15,6 +15,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/quota"
+	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 )
 
 var (
@@ -109,6 +110,12 @@ func FromContext(ctx context.Context) (Identity, bool) {
 // Middleware enforces a valid virtual key on every request it wraps.
 func (v *Verifier) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Pass-through routes accept the caller's own credentials (for example
+		// an existing corporate gateway); no Axivow key is required.
+		if route, ok := routing.FromContext(r.Context()); ok && route.EffectiveAuthMode() == routing.AuthModePassthrough {
+			next.ServeHTTP(w, r)
+			return
+		}
 		id, err := v.Verify(r.Header.Get("Authorization"))
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")

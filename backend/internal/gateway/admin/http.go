@@ -35,6 +35,8 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			var req struct {
 				TenantID string   `json:"tenant_id"`
 				AppID    string   `json:"app_id"`
+				Name     string   `json:"name"`
+				Group    string   `json:"group"`
 				Models   []string `json:"models"`
 				TTLSec   int      `json:"ttl_seconds"`
 			}
@@ -42,7 +44,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 				writeJSON(w, 400, map[string]string{"error": "invalid_body"})
 				return
 			}
-			k, raw, err := s.CreateKey(req.TenantID, req.AppID, req.Models, time.Duration(req.TTLSec)*time.Second)
+			k, raw, err := s.CreateKey(req.TenantID, req.AppID, req.Models, time.Duration(req.TTLSec)*time.Second, KeyMeta{Name: req.Name, Group: req.Group})
 			if err != nil {
 				writeJSON(w, 400, map[string]string{"error": err.Error()})
 				return

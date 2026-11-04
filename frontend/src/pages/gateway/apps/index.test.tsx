@@ -67,11 +67,22 @@ describe('GatewayAppsPage', () => {
     );
 
     await expect.element(page.getByText('real-e2e')).toBeVisible();
-    await expect.element(page.getByText('k1')).toBeVisible();
+    await expect.element(page.getByText('k1').first()).toBeVisible();
     await expect.element(page.getByText('还没有配置转发路由')).toBeVisible();
     await expect.element(page.getByText('接入流程')).toBeVisible();
     await expect
       .element(page.getByText('0 条', { exact: false }))
       .toBeVisible();
+  });
+
+  it('switches to the passthrough explanation', async () => {
+    await render(
+      <AntApp>
+        <GatewayAppsPage />
+      </AntApp>,
+    );
+    await page.getByText('透传接入').click();
+    await expect.element(page.getByText('还没有透传路由')).toBeVisible();
+    await expect.element(page.getByText('保留客户端原始 Header', { exact: false })).toBeVisible();
   });
 });
