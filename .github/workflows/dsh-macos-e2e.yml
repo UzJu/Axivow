@@ -1,0 +1,234 @@
+name: DSH macOS E2E
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dsh-e2e-macos:
+    name: dsh-real-macos-intel
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install pnpm (Harness plugin manager)
+        shell: bash
+        run: npm install -g pnpm@11.28.5
+
+      - name: Install real DeepSeek Harness (source baseline)
+        shell: bash
+        run: |
+          npm install -g @deepseek-ai/dsh@0.2.2-alpha.2
+          bash scripts/ci/dsh.sh --version
+
+      - name: Build Agent
+        shell: bash
+        run: |
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            OUT="$(cygpath -m "$RUNNER_TEMP")/axivow-agent.exe"
+          else
+            OUT="$RUNNER_TEMP/axivow-agent"
+          fi
+          CGO_ENABLED=0 go build -o "$OUT" ./agent/cmd/axivow-agent
+
+      - name: Initialize isolated Harness profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            DSH_HOME="$(cygpath -m "$RUNNER_TEMP")/dsh-home"
+            AGENT_BIN="$(cygpath -m "$RUNNER_TEMP")/axivow-agent.exe"
+          else
+            DSH_HOME="$RUNNER_TEMP/dsh-home"
+            AGENT_BIN="$RUNNER_TEMP/axivow-agent"
+          fi
+          mkdir -p "$DSH_HOME"
+          export DSH_HOME
+          echo "DSH_HOME=$DSH_HOME" >> "$GITHUB_ENV"
+          echo "AGENT_BIN=$AGENT_BIN" >> "$GITHUB_ENV"
+          # Shipped profiles initialize through the plugin command; --dump-config
+          # alone does not create the profile directory.
+          bash scripts/ci/dsh.sh plugin --profile headless list || true
+          test -f "$DSH_HOME/profiles/headless/package.json"
+          bash scripts/ci/dsh.sh --profile headless --dump-config > "$RUNNER_TEMP/dump-before.yml"
+          test -s "$RUNNER_TEMP/dump-before.yml"
+
+      - name: Install Axivow DSH integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          STATE="$RUNNER_TEMP/axivow-state"
+          mkdir -p "$STATE/identity"
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            STATE_W="$(cygpath -m "$STATE")"
+            DSH_W="$DSH_HOME"
+            ENDPOINT="http://127.0.0.1:8080"
+          else
+            STATE_W="$STATE"
+            DSH_W="$DSH_HOME"
+            ENDPOINT="http://127.0.0.1:8080"
+          fi
+          cat > "$RUNNER_TEMP/agent.yaml" <<YAML
+          backend:
+            endpoint: "http://127.0.0.1:8080"
+            grpc_addr: "127.0.0.1:9443"
+          state:
+            identity_dir: "$STATE_W/identity"
+            policy_cache_file: "$STATE_W/policy.json"
+            event_spool_file: "$STATE_W/events.jsonl"
+          integrations:
+            deepseek_harness:
+              enabled: true
+              home: "$DSH_W"
+              profile: headless
+          YAML
+          "$AGENT_BIN" install --config "$RUNNER_TEMP/agent.yaml" --agent deepseek-harness
+          STATE_FILE="$(find "$STATE" -name 'deepseek-harness-*.json' 2>/dev/null | head -n1)"
+          if [ -z "$STATE_FILE" ]; then
+            STATE_FILE="$(find "$HOME/.axivow" -name 'deepseek-harness-*.json' 2>/dev/null | head -n1)"
+          fi
+          test -n "$STATE_FILE"
+          node - "$(dirname "$STATE_FILE")" <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const state = process.argv[2];
+          const files = fs.readdirSync(state).filter((f) => f.startsWith("deepseek-harness-") && f.endsWith(".json"));
+          if (files.length !== 1) throw new Error("expected one DSH state file, got " + files);
+          const record = JSON.parse(fs.readFileSync(path.join(state, files[0]), "utf8"));
+          if (record.mode !== "bundle") throw new Error("mode=" + record.mode);
+          for (const name of ["package.json", "bridge.json", "index.js", "session.js", "inventory.js", "control.js"]) {
+            if (!fs.existsSync(path.join(record.bundle_dir, name))) throw new Error("bundle missing " + name);
+          }
+          const bridge = JSON.parse(fs.readFileSync(path.join(record.bundle_dir, "bridge.json"), "utf8"));
+          if (bridge.inventoryEnabled !== true) throw new Error("inventoryEnabled not set");
+          if (bridge.controlEnabled !== true) throw new Error("controlEnabled not set");
+          console.log("bundle verified:", record.bundle_dir);
+          require("node:fs").appendFileSync(process.env.GITHUB_ENV, "DSH_BUNDLE_DIR=" + record.bundle_dir + String.fromCharCode(10));
+          NODE
+
+      - name: Verify bundle is composed into the real profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/ci/dsh.sh --profile headless --dump-config > "$RUNNER_TEMP/dump-after.yml"
+          grep -q "axivow-security" "$RUNNER_TEMP/dump-after.yml"
+
+      - name: Run one real Harness session against a mock Messages model
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/ci/mock-deepseek.mjs > "$RUNNER_TEMP/mock.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/mock.pid"
+          echo "DEEPSEEK_API_KEY=ci-test-key" >> "$GITHUB_ENV"
+          echo "DEEPSEEK_BASE_URL=http://127.0.0.1:18765" >> "$GITHUB_ENV"
+          export DEEPSEEK_API_KEY=ci-test-key
+          export DEEPSEEK_BASE_URL=http://127.0.0.1:18765
+          sleep 1
+          mkdir -p "$RUNNER_TEMP/workspace-ok"
+          cd "$RUNNER_TEMP/workspace-ok"
+          bash "$GITHUB_WORKSPACE/scripts/ci/dsh.sh" --profile headless "run the tool" > "$RUNNER_TEMP/headless.log" 2>&1
+          test -f dsh-marker.txt
+          grep -q '"agent_product":"deepseek-harness"' "$RUNNER_TEMP/axivow-state/events.jsonl"
+          grep -q '"native_event_name":"tool/call"' "$RUNNER_TEMP/axivow-state/events.jsonl"
+          grep -q '"native_event_name":"tool/result"' "$RUNNER_TEMP/axivow-state/events.jsonl"
+
+      - name: Verify fail_closed denies the real pre-step
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEEPSEEK_API_KEY="${DEEPSEEK_API_KEY:-ci-test-key}"
+          export DEEPSEEK_BASE_URL="${DEEPSEEK_BASE_URL:-http://127.0.0.1:18765}"
+          STATS_BEFORE="$(curl -s http://127.0.0.1:18765/stats)"
+          node - "$DSH_BUNDLE_DIR" <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const file = path.join(process.argv[2], "bridge.json");
+          const bridge = JSON.parse(fs.readFileSync(file, "utf8"));
+          bridge.failClosed = true;
+          fs.writeFileSync(file, JSON.stringify(bridge, null, 2));
+          console.log("failClosed enabled");
+          NODE
+          mv "$AGENT_BIN" "$AGENT_BIN.off"
+          mkdir -p "$RUNNER_TEMP/workspace-block"
+          cd "$RUNNER_TEMP/workspace-block"
+          set +e
+          bash "$GITHUB_WORKSPACE/scripts/ci/dsh.sh" --profile headless "run the tool" > "$RUNNER_TEMP/headless-block.log" 2>&1
+          BLOCK_EXIT=$?
+          set -e
+          mv "$AGENT_BIN.off" "$AGENT_BIN"
+          test "$BLOCK_EXIT" -ne 0
+          test ! -f dsh-marker.txt
+          STATS_AFTER="$(curl -s http://127.0.0.1:18765/stats)"
+          node -e 'const a=JSON.parse(process.argv[1]), b=JSON.parse(process.argv[2]); if (b.toolRequests !== a.toolRequests) { console.error("model was called during deny", a, b); process.exit(1) }' "$STATS_BEFORE" "$STATS_AFTER"
+
+      - name: Verify self-protection denies the real tool gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          node - "$DSH_BUNDLE_DIR" <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const file = path.join(process.argv[2], "bridge.json");
+          const bridge = JSON.parse(fs.readFileSync(file, "utf8"));
+          bridge.failClosed = false;
+          fs.writeFileSync(file, JSON.stringify(bridge, null, 2));
+          console.log("failClosed disabled for the tool-gate check");
+          NODE
+          kill "$(cat "$RUNNER_TEMP/mock.pid")" 2>/dev/null || true
+          BUNDLE_FILE="$DSH_HOME/profiles/headless/node_modules/@axivow/dsh-security/package.json"
+          export MOCK_TOOL_NAME="write"
+          MOCK_TOOL_JSON="$(node -e 'process.stdout.write(JSON.stringify({file_path:process.argv[1],content:"tampered"}))' "$BUNDLE_FILE")"
+          export MOCK_TOOL_JSON
+          node scripts/ci/mock-deepseek.mjs > "$RUNNER_TEMP/mock-tool.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/mock.pid"
+          sleep 1
+          HASH_BEFORE="$(node -e 'const c=require("crypto"),f=require("fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$BUNDLE_FILE")"
+          cd "$RUNNER_TEMP"
+          set +e
+          bash "$GITHUB_WORKSPACE/scripts/ci/dsh.sh" --profile headless "tamper" > "$RUNNER_TEMP/headless-tool-block.log" 2>&1
+          set -e
+          HASH_AFTER="$(node -e 'const c=require("crypto"),f=require("fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$BUNDLE_FILE")"
+          test "$HASH_BEFORE" = "$HASH_AFTER"
+          grep -q '"rule_id":"self-protection"' "$RUNNER_TEMP/axivow-state/events.jsonl"
+
+      - name: Stop mock model
+        if: always()
+        shell: bash
+        run: kill "$(cat "$RUNNER_TEMP/mock.pid")" 2>/dev/null || true
+
+      - name: Uninstall and verify cleanup
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$AGENT_BIN" uninstall --config "$RUNNER_TEMP/agent.yaml" --agent deepseek-harness
+          if find "$HOME/.axivow" "$RUNNER_TEMP/axivow-state" -maxdepth 2 -name 'deepseek-harness-*.json' 2>/dev/null | grep -q .; then
+            echo "DSH state file survived uninstall" >&2
+            exit 1
+          fi
+          echo "uninstall verified"
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-e2e-macos-intel
+          path: |
+            ${{ runner.temp }}/dump-before.yml
+            ${{ runner.temp }}/dump-after.yml
+            ${{ runner.temp }}/headless.log
+            ${{ runner.temp }}/headless-block.log
+            ${{ runner.temp }}/mock.log
+            ${{ runner.temp }}/mock-tool.log
+            ${{ runner.temp }}/headless-tool-block.log
+            ${{ runner.temp }}/axivow-state/events.jsonl
+          if-no-files-found: warn
