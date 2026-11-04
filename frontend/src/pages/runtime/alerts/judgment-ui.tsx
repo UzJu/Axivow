@@ -293,7 +293,7 @@ export function detectionSourceMeta(
     default:
       return {
         key: 'unknown',
-        label: '来源未上报',
+        label: '来源未知',
         color: 'default',
         note: '后端未提供检测来源；不能推断为规则或 AI 命中。',
       };

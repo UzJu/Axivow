@@ -207,6 +207,14 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 	if id == "" {
 		id = j.ID
 	}
+	j.ID = id
+	if alertID, alertErr := s.upsertAIAlert(ctx, tx, j); alertErr != nil {
+		return alertErr
+	} else if alertID != "" {
+		if _, err := tx.Exec(ctx, `UPDATE runtime_judgments SET alert_id = $2 WHERE id = $1`, id, alertID); err != nil {
+			return err
+		}
+	}
 	s.upsertHighRiskMarkerTx(ctx, tx, j)
 	if _, err := tx.Exec(ctx, `UPDATE runtime_judgment_jobs SET judgment_id = $2 WHERE id = $1`, job.ID, nullableText(id)); err != nil {
 		return err
@@ -265,6 +273,14 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 		return judgment.Judgment{}, err
 	}
 	j.ID = id
+	if alertID, alertErr := s.upsertAIAlert(ctx, s.pool, j); alertErr != nil {
+		return judgment.Judgment{}, alertErr
+	} else if alertID != "" {
+		if _, err := s.pool.Exec(ctx, `UPDATE runtime_judgments SET alert_id = $2 WHERE id = $1`, id, alertID); err != nil {
+			return judgment.Judgment{}, err
+		}
+		j.AlertID = alertID
+	}
 	if err := s.upsertHighRiskMarker(ctx, s.pool, j); err != nil {
 		slog.Warn("写入高风险会话记忆标记失败", "event_id", j.EventID, "error", err)
 	}

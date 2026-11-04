@@ -619,24 +619,20 @@ describe('RuntimeProtectionPage', () => {
     await renderPage();
 
     for (const label of [
-      '已覆盖',
-      '已覆盖 · 影子',
-      '部分覆盖',
-      '未覆盖',
-      '未启用',
-      '不适用',
+      'AI 实时感知',
+      'AI 实时感知 · 影子',
+      'AI 未启用',
+      'AI 不适用',
+      '规则检测',
     ]) {
       await expect
         .element(page.getByText(label, { exact: true }).first())
         .toBeVisible();
     }
-    // 未知状态与缺失字段都必须显示“未上报”，不能推断为“未覆盖”。
-    await expect
-      .element(page.getByText('未上报', { exact: true }).first())
-      .toBeVisible();
-    await expect
-      .element(page.getByText('未覆盖', { exact: true }))
-      .toHaveTextContent('未覆盖');
+    // 覆盖统计不是检测来源，不得在规则列表中显示这些内部状态。
+    expect(page.getByText('部分覆盖', { exact: true }).elements()).toHaveLength(0);
+    expect(page.getByText('未覆盖', { exact: true }).elements()).toHaveLength(0);
+    expect(page.getByText('未上报', { exact: true }).elements()).toHaveLength(0);
   });
 
   it('shows AI coverage, product table and statistics in the rule drawer', async () => {
