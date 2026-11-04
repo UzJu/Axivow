@@ -7,6 +7,24 @@ export const useGatewayStyles = createStyles(({ token, css }) => ({
     gap: 16px;
     width: 100%;
     margin: 0;
+
+    .ant-table {
+      font-size: 13px;
+    }
+    .ant-table-thead > tr > th {
+      background: ${token.colorFillQuaternary};
+      color: ${token.colorTextSecondary};
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .ant-table-tbody > tr > td {
+      padding: 12px 16px;
+      font-size: 13px;
+    }
+    .ant-tag {
+      font-size: 12px;
+      line-height: 20px;
+    }
   `,
   pageHead: css`
     display: flex;

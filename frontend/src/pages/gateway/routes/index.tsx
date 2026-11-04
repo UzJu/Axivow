@@ -6,6 +6,7 @@ import {
   App,
   Button,
   Divider,
+  Dropdown,
   Form,
   Input,
   Modal,
@@ -377,10 +378,21 @@ export default function GatewayRoutesPage() {
             >
               新增路由
             </Button>
-            <Button onClick={openOnboarding}>接入模型</Button>
-            <Button loading={publishing} onClick={() => void publish()}>
-              发布到网关
-            </Button>
+            <Dropdown
+              menu={{
+                items: [
+                  { key: 'onboard', label: '接入模型', onClick: openOnboarding },
+                  {
+                    key: 'publish',
+                    label: '发布到网关',
+                    onClick: () => void publish(),
+                    disabled: publishing,
+                  },
+                ],
+              }}
+            >
+              <Button>更多</Button>
+            </Dropdown>
           </>
         }
       />
