@@ -76,10 +76,15 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 	if reader, ok := s.runtime.(syncMemoryReader); ok {
 		current, nativeSession, osUserID, instanceID, product := currentJudgeContext(req, events, currentEventID)
 		if current.EventID != "" && nativeSession != "" {
-			snapshot, _, memErr := reader.SessionMemorySnapshotByNative(judgeCtx,
+			snapshot, internalSessionID, memErr := reader.SessionMemorySnapshotByNative(judgeCtx,
 				auth.Installation.OrganizationID, auth.Installation.EndpointID,
 				osUserID, instanceID, product, nativeSession, runner.Config.RecentWindowEvents)
 			if memErr == nil {
+				if internalSessionID != "" {
+					// The request carries the product-native session. Persisted
+					// judgments and alerts use the internal agent_sessions id.
+					alert.Scope.RuntimeSessionID = internalSessionID
+				}
 				maxTokens := runner.Config.SessionMemoryMaxInputTokens
 				if maxTokens <= 0 {
 					maxTokens = runner.Config.MaxInputTokens
