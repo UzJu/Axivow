@@ -87,8 +87,16 @@ type Judgment struct {
 	// DetectionName is a short, model-generated Chinese name for this
 	// detection, shown as the alert title. It is not a verdict and does not
 	// replace the rationale or evidence.
-	DetectionName     string     `json:"detection_name,omitempty"`
-	Categories        []string   `json:"categories"`
+	DetectionName string   `json:"detection_name,omitempty"`
+	Categories    []string `json:"categories"`
+	// MissingContext is the model's bounded list of fields it needed but did
+	// not receive. It is persisted with the judgment and never treated as
+	// platform coverage; platform coverage is authoritative.
+	MissingContext []string `json:"missing_context,omitempty"`
+	// EffectiveAction is derived by the backend, not model output.
+	EffectiveAction   string     `json:"effective_action,omitempty"`
+	Enforceable       bool       `json:"enforceable"`
+	SemanticsVersion  string     `json:"semantics_version,omitempty"`
 	Evidence          []Evidence `json:"evidence"`
 	Rationale         string     `json:"rationale,omitempty"`
 	RecommendedAction string     `json:"recommended_action,omitempty"`

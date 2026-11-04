@@ -261,6 +261,12 @@ message JudgeRuntimeEventResponse {
   // plane can write the endpoint's actual execution result back to that alert
   // instead of creating a second, rule-less alert.
   string alert_id = 13;
+  // effective_action is the backend-authoritative action (allow|review|block).
+  // Enforcement requires enforceable=true and shadow=false.
+  string effective_action = 14;
+  bool enforceable = 15;
+  bool shadow = 16;
+  string semantics_version = 17;
 }
 
 // RuntimeEvent is the shared, product-neutral runtime event envelope. Unknown

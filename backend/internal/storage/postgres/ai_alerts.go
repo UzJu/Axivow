@@ -2,6 +2,9 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"sort"
 	"strings"
 	"time"
 
@@ -55,7 +58,7 @@ WHERE organization_id = $1 AND id::text = $2`, j.OrganizationID, j.SessionID).Sc
 	scope.AgentInstanceID = instance
 	scope.OSUserID = osUser
 
-	severity := aiAlertSeverity(j.RiskScore)
+	severity := aiAlertSeverity(j)
 	category := "ai.context"
 	if len(j.Categories) > 0 && strings.TrimSpace(j.Categories[0]) != "" {
 		category = strings.TrimSpace(j.Categories[0])
@@ -83,7 +86,7 @@ WHERE organization_id = $1 AND id::text = $2`, j.OrganizationID, j.SessionID).Sc
 	}
 	alert := runtime.Alert{
 		OrganizationID:   j.OrganizationID,
-		DedupKey:         "ai|" + j.SessionID + "|" + category,
+		DedupKey:         aiAlertDedupKey(j.SessionID, category, j.Categories, j.ControlPoint),
 		ProtectionID:     aiAlertProtectionID,
 		RuleID:           "",
 		DetectionName:    aiAlertName(j.DetectionName),
@@ -131,15 +134,46 @@ func aiAlertName(value string) string {
 	return value
 }
 
-func aiAlertSeverity(score int) string {
-	switch {
-	case score >= 80:
-		return "critical"
-	case score >= 60:
-		return "high"
-	case score >= 40:
-		return "medium"
-	default:
-		return "low"
+func aiAlertSeverity(j judgment.Judgment) string {
+	if j.Shadow {
+		return "info"
 	}
+	severity := "low"
+	switch {
+	case j.RiskScore >= 80:
+		severity = "critical"
+	case j.RiskScore >= 60:
+		severity = "high"
+	case j.RiskScore >= 40:
+		severity = "medium"
+	}
+	// A high score without adequate confidence must not create a critical
+	// human-facing alert.
+	if j.Confidence > 0 && j.Confidence < 0.5 && severityRankAI(severity) > severityRankAI("medium") {
+		severity = "medium"
+	}
+	return severity
+}
+
+func severityRankAI(severity string) int {
+	switch severity {
+	case "critical":
+		return 4
+	case "high":
+		return 3
+	case "medium":
+		return 2
+	case "low":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func aiAlertDedupKey(sessionID, primaryCategory string, categories []string, controlPoint string) string {
+	sorted := append([]string(nil), categories...)
+	sort.Strings(sorted)
+	sum := sha256.Sum256([]byte(strings.Join(sorted, ",")))
+	key := "ai|v2|" + sessionID + "|" + primaryCategory + "|" + controlPoint
+	return key + "|" + hex.EncodeToString(sum[:4])
 }

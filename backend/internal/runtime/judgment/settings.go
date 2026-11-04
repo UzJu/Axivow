@@ -58,7 +58,7 @@ func DefaultSettings() Settings {
 		Events:    []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest"},
 		TimeoutMS: 2500, MinConfidence: 0.8, FailureMode: "observe",
 		RiskBlockThreshold: 0, CanaryPercent: 100, Shadow: false,
-		ProfileID: "", DataPolicy: "metadata_only", MaxEvents: 40, MaxInputTokens: 8000,
+		ProfileID: "", DataPolicy: "redacted_excerpt", MaxEvents: 40, MaxInputTokens: 8000,
 		SessionMemory: SessionMemorySettings{
 			Enabled: false, RecentWindowEvents: 20, RelevanceLimit: 20, MaxInputTokens: 12000,
 			Summary: SessionMemorySummarySettings{

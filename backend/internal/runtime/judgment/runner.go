@@ -22,6 +22,10 @@ type Config struct {
 	MaxEvents      int
 	MaxInputTokens int
 	Shadow         bool
+	// SyncEnabled and MinConfidence are used to derive the enforceability of a
+	// synchronous judgment. The worker keeps them at their zero values.
+	SyncEnabled   bool
+	MinConfidence float64
 	// SessionMemoryEnabled routes both continuous and alert jobs through the
 	// bounded session memory snapshot instead of loading the full SessionEvents
 	// window. The snapshot still includes the triggering event and alert scope.
@@ -49,6 +53,8 @@ func (c Config) withSettings(s Settings) Config {
 		c.MaxInputTokens = s.MaxInputTokens
 	}
 	c.Shadow = s.Shadow
+	c.SyncEnabled = s.Enabled
+	c.MinConfidence = s.MinConfidence
 	c.SessionMemoryEnabled = s.SessionMemory.Enabled
 	if s.SessionMemory.RecentWindowEvents > 0 {
 		c.RecentWindowEvents = s.SessionMemory.RecentWindowEvents
@@ -362,9 +368,14 @@ func (r *Runner) evaluateBundle(ctx context.Context, judgment Judgment, bundle C
 	judgment.Confidence = parsed.Confidence
 	judgment.DetectionName = parsed.DetectionName
 	judgment.Categories = parsed.Categories
+	judgment.MissingContext = parsed.MissingContext
 	judgment.Evidence = parsed.Evidence
 	judgment.Rationale = parsed.Rationale
 	judgment.RecommendedAction = parsed.RecommendedAction
+	effective := DeriveEffective(judgment, r.Config.MinConfidence, r.Config.SyncEnabled, judgment.Shadow)
+	judgment.EffectiveAction = string(effective.Action)
+	judgment.Enforceable = effective.Enforceable
+	judgment.SemanticsVersion = effective.SemanticsVersion
 	judgment.UpdatedAt = r.now()
 	return judgment
 }

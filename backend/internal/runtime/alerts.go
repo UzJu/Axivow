@@ -101,6 +101,7 @@ type AlertJudgmentSummary struct {
 // judgment.
 type AlertDetection struct {
 	Source            string `json:"source"`
+	Shadow            bool   `json:"shadow"`
 	SourceLabel       string `json:"source_label"`
 	SourceNote        string `json:"source_note"`
 	DisplayTitle      string `json:"display_title"`

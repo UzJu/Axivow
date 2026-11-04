@@ -63,7 +63,7 @@ func recordSessionRiskDecision(opts Options, product adapter.ProductID, payload 
 // contextual block. The AI alert already exists on the control plane; alert_id
 // lets ingestion write the endpoint's actual execution result back to that
 // alert instead of creating a second, rule-less alert.
-func recordContextualDecision(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID, alertID, reason string) {
+func recordContextualDecision(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID, alertID, judgmentID, effectiveAction, semanticsVersion string, shadow bool, reason string) {
 	if opts.SpoolPath == "" || alertID == "" {
 		return
 	}
@@ -78,14 +78,18 @@ func recordContextualDecision(opts Options, product adapter.ProductID, payload [
 	action, execStatus := runtime.DecisionLabelsFor(string(product), runtime.Decision{Action: runtime.ActionDeny})
 	now := time.Now().UTC()
 	fields := map[string]any{
-		"action":           action,
-		"rule_id":          "",
-		"alert_id":         alertID,
-		"policy_version":   policy.Version,
-		"control_point":    eventName,
-		"reason":           "contextual risk: " + reason,
-		"execution_status": execStatus,
-		"target_event_id":  hashPayload(payload),
+		"action":            action,
+		"rule_id":           "",
+		"alert_id":          alertID,
+		"judgment_id":       judgmentID,
+		"effective_action":  effectiveAction,
+		"semantics_version": semanticsVersion,
+		"shadow":            shadow,
+		"policy_version":    policy.Version,
+		"control_point":     eventName,
+		"reason":            "contextual risk: " + reason,
+		"execution_status":  execStatus,
+		"target_event_id":   hashPayload(payload),
 	}
 	_ = runtime.AppendEventRecord(opts.SpoolPath, runtime.EventRecord{
 		EventID:         hashPayload(append(append([]byte(nil), payload...), []byte(now.Format(time.RFC3339Nano))...)),

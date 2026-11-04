@@ -219,6 +219,15 @@ export default function JudgmentSettingsCard({
         <Divider orientation="horizontal" plain>
           模型与上下文
         </Divider>
+        {dataPolicy === 'metadata_only' ? (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="仅元数据模式不会发送提示正文"
+            description="模型只能看到事件类型、工具名和规则信号，无法判断多轮意图变化、命令内容或工具输出。需要上下文检测时请选择脱敏摘录。"
+          />
+        ) : null}
         <Space wrap size="large" align="start">
           <Form.Item
             name="profile_id"

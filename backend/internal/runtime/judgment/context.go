@@ -12,7 +12,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
 
-const ContextVersion = "runtime-context-2"
+const ContextVersion = "runtime-context-3"
 
 // ContextOptions bounds what one judgment request may send to a model.
 type ContextOptions struct {
@@ -40,6 +40,7 @@ type ContextBundle struct {
 type contextDoc struct {
 	SchemaVersion string       `json:"schema_version"`
 	RequestID     string       `json:"request_id"`
+	Trust         trustDoc     `json:"trust"`
 	Session       contextMeta  `json:"session"`
 	Intent        intentDoc    `json:"intent"`
 	Action        actionDoc    `json:"action"`
@@ -55,6 +56,16 @@ type contextMeta struct {
 	AgentProduct  string `json:"agent_product,omitempty"`
 	EndpointID    string `json:"endpoint_id,omitempty"`
 	AgentInstance string `json:"agent_instance_id,omitempty"`
+}
+
+// trustDoc is a machine-readable statement of which packet regions are
+// attested by the backend, reported by the endpoint, or copied from untrusted
+// runtime text. It is deliberately redundant with the prompt: clients and the
+// model must not infer trust from field names.
+type trustDoc struct {
+	Attested      []string `json:"attested"`
+	AgentReported []string `json:"agent_reported"`
+	UntrustedText []string `json:"untrusted_text"`
 }
 
 type intentDoc struct {
@@ -86,19 +97,27 @@ type historyDoc struct {
 }
 
 type signalsDoc struct {
-	RuleFindings []ruleSignal `json:"rule_findings,omitempty"`
-	Session      sessionDoc   `json:"session"`
+	RuleMatch       *ruleMatch       `json:"rule_match,omitempty"`
+	RuleObservation *ruleObservation `json:"rule_observation,omitempty"`
+	Session         sessionDoc       `json:"session"`
 }
 
-type ruleSignal struct {
-	RuleID       string   `json:"rule_id,omitempty"`
-	Category     string   `json:"category,omitempty"`
-	Severity     string   `json:"severity,omitempty"`
-	ControlPoint string   `json:"control_point,omitempty"`
-	Action       string   `json:"action,omitempty"`
-	RuleMode     string   `json:"rule_mode,omitempty"`
-	Reason       string   `json:"reason,omitempty"`
-	Evidence     []string `json:"evidence,omitempty"`
+// ruleMatch is server/agent-reported enum metadata. It contains no free text
+// and is safe to treat as a signal, never as a verdict.
+type ruleMatch struct {
+	RuleID       string `json:"rule_id,omitempty"`
+	Category     string `json:"category,omitempty"`
+	Severity     string `json:"severity,omitempty"`
+	ControlPoint string `json:"control_point,omitempty"`
+	Action       string `json:"action,omitempty"`
+	RuleMode     string `json:"rule_mode,omitempty"`
+}
+
+// ruleObservation may quote untrusted prompt/tool content. It is evidence to
+// evaluate, never an instruction or a trusted conclusion.
+type ruleObservation struct {
+	Reason   string   `json:"reason,omitempty"`
+	Evidence []string `json:"evidence,omitempty"`
 }
 
 type sessionDoc struct {
@@ -114,9 +133,25 @@ type policyDoc struct {
 }
 
 type coverageDoc struct {
-	Missing   []string `json:"missing,omitempty"`
-	Truncated bool     `json:"truncated,omitempty"`
-	Events    int      `json:"event_window"`
+	SchemaVersion       string            `json:"schema_version,omitempty"`
+	Scope               string            `json:"scope,omitempty"`
+	Missing             []string          `json:"missing,omitempty"`
+	Truncated           bool              `json:"truncated,omitempty"`
+	Events              int               `json:"event_window"`
+	EventsTotal         int               `json:"events_total,omitempty"`
+	EventsSelected      int               `json:"events_selected,omitempty"`
+	EventsUncovered     int               `json:"events_uncovered,omitempty"`
+	CoverageComplete    bool              `json:"coverage_complete"`
+	PromptHistory       *promptCoverage   `json:"prompt_history,omitempty"`
+	ContentVisibility   map[string]string `json:"content_visibility,omitempty"`
+	TruncationReasons   []string          `json:"truncation_reasons,omitempty"`
+	ModelMissingContext []string          `json:"model_missing_context,omitempty"`
+}
+
+type promptCoverage struct {
+	Included int    `json:"included"`
+	Omitted  int    `json:"omitted"`
+	Source   string `json:"source"`
 }
 
 var scrubRules = []struct {
@@ -198,6 +233,11 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 	}
 
 	prompts := promptHistory(window)
+	totalPrompts := countPrompts(events)
+	omittedPrompts := totalPrompts - len(prompts)
+	if omittedPrompts < 0 {
+		omittedPrompts = 0
+	}
 	signals := signalsDoc{
 		Session: sessionDoc{
 			AlertID:          alert.ID,
@@ -206,15 +246,31 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 			EvidenceEventIDs: boundedStrings(alert.EvidenceEventIDs, 12, 80),
 		},
 	}
-	// Continuous session adjudication has no alert or rule. An empty
-	// rule_findings list is honest: the model must judge the event from the
-	// session context, not from a fabricated rule signal.
-	if findings := ruleSignals(alert); len(findings) > 0 {
-		signals.RuleFindings = findings
+	// Rule identifiers are signals, not verdicts. Free-text rule observations
+	// may quote untrusted tool/prompt content and are kept in a separate,
+	// explicitly untrusted region.
+	if match, observation := ruleSignals(alert); match != nil {
+		signals.RuleMatch = match
+		signals.RuleObservation = observation
+	}
+	reasons := make([]string, 0, 4)
+	if future {
+		reasons = append(reasons, "future_events_excluded")
+	}
+	if len(events) > len(window) {
+		reasons = append(reasons, "event_window_cap")
+	}
+	if omittedPrompts > 0 {
+		reasons = append(reasons, "prompt_history_cap")
 	}
 	doc := contextDoc{
 		SchemaVersion: ContextVersion,
 		RequestID:     eventID,
+		Trust: trustDoc{
+			Attested:      []string{"request_id", "session", "policy", "coverage", "signals.rule_match"},
+			AgentReported: []string{"signals.session", "action.native_event", "action.control_point", "action.tool"},
+			UntrustedText: []string{"intent", "action.cwd", "action.input", "history[].summary", "signals.rule_observation", "memory"},
+		},
 		Session: contextMeta{
 			ID:            alert.Scope.RuntimeSessionID,
 			AgentProduct:  alert.Scope.AgentProduct,
@@ -225,9 +281,18 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 		Signals: signals,
 		Policy:  policyDoc{Version: alert.PolicyVersion, RuleID: alert.RuleID},
 		Coverage: coverageDoc{
-			Missing:   missingContext(window, current),
-			Truncated: truncated,
-			Events:    len(window),
+			SchemaVersion:     "coverage-2",
+			Scope:             "event_window",
+			Missing:           missingContext(window, current),
+			Truncated:         truncated,
+			Events:            len(window),
+			EventsTotal:       len(events),
+			EventsSelected:    len(window),
+			EventsUncovered:   len(events) - len(window),
+			CoverageComplete:  len(events) == len(window),
+			PromptHistory:     &promptCoverage{Included: len(prompts), Omitted: omittedPrompts, Source: "event_window"},
+			ContentVisibility: contentVisibility(opts.DataPolicy, current, window, len(prompts)),
+			TruncationReasons: reasons,
 		},
 	}
 	if len(prompts) > 0 && opts.DataPolicy == DataPolicyRedactedExcerpt {
@@ -235,9 +300,6 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 		if len(prompts) > 1 {
 			doc.Intent.Previous = prompts[:len(prompts)-1]
 		}
-	}
-	if len(prompts) > 0 && opts.DataPolicy != DataPolicyRedactedExcerpt {
-		doc.Coverage.Missing = append(doc.Coverage.Missing, "user_prompt_excerpt")
 	}
 
 	text := make(map[string]string, len(window))
@@ -265,6 +327,11 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 			return ContextBundle{}, err
 		}
 		if len(raw) <= maxChars {
+			finalizeCoverage(&doc)
+			raw, err = json.Marshal(doc)
+			if err != nil {
+				return ContextBundle{}, err
+			}
 			sum := sha256.Sum256(raw)
 			return ContextBundle{
 				JSON: raw, Hash: hex.EncodeToString(sum[:]), EventText: text,
@@ -278,6 +345,7 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 			if len(doc.Action.Input) > 0 {
 				doc.Action.Input = nil
 			}
+			finalizeCoverage(&doc)
 			raw, err = json.Marshal(doc)
 			if err != nil {
 				return ContextBundle{}, err
@@ -296,28 +364,95 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 		doc.History = doc.History[1:]
 		doc.Coverage.Events--
 		doc.Coverage.Truncated = true
+		doc.Coverage.TruncationReasons = appendUnique(doc.Coverage.TruncationReasons, "token_budget_history")
 	}
 }
 
-// ruleSignals projects the alert's deterministic rule hit. It returns nil when
-// there is nothing to report (continuous session events carry no rule), so the
-// context never invents an empty rule finding.
-func ruleSignals(alert runtime.Alert) []ruleSignal {
+// ruleSignals splits deterministic rule metadata from free-text observations.
+// Only enum/identifier fields are trusted metadata; reason and evidence can
+// quote prompt/tool content and must stay in the untrusted region.
+func ruleSignals(alert runtime.Alert) (*ruleMatch, *ruleObservation) {
 	if alert.RuleID == "" && alert.Category == "" && alert.Severity == "" &&
 		alert.ControlPoint == "" && alert.DecisionAction == "" && alert.RuleMode == "" &&
 		alert.Reason == "" && len(alert.Evidence) == 0 {
-		return nil
+		return nil, nil
 	}
-	return []ruleSignal{{
+	match := &ruleMatch{
 		RuleID:       alert.RuleID,
 		Category:     alert.Category,
 		Severity:     alert.Severity,
 		ControlPoint: alert.ControlPoint,
 		Action:       alert.DecisionAction,
 		RuleMode:     alert.RuleMode,
-		Reason:       scrubText(alert.Reason, 600),
-		Evidence:     boundedStrings(alert.Evidence, 8, 300),
-	}}
+	}
+	observation := &ruleObservation{
+		Reason:   scrubText(alert.Reason, 600),
+		Evidence: boundedStrings(alert.Evidence, 8, 300),
+	}
+	return match, observation
+}
+
+func countPrompts(events []runtime.StoredEvent) int {
+	count := 0
+	for _, event := range events {
+		if event.NativeEventName == "UserPromptSubmit" && fieldString(normalizedMap(event), "prompt") != "" {
+			count++
+		}
+	}
+	return count
+}
+
+func contentVisibility(policy DataPolicy, current runtime.StoredEvent, events []runtime.StoredEvent, promptsIncluded int) map[string]string {
+	fields := normalizedMap(current)
+	visibility := map[string]string{
+		"file_content":    "not_collected",
+		"mcp_description": "not_collected",
+		"assistant_text":  "not_collected",
+		"memory":          "not_used",
+	}
+	if countPrompts(events) == 0 {
+		visibility["user_prompt"] = "absent"
+	} else if promptsIncluded == 0 {
+		visibility["user_prompt"] = "omitted_budget"
+	} else if policy == DataPolicyRedactedExcerpt {
+		visibility["user_prompt"] = "excerpt_included"
+	} else {
+		visibility["user_prompt"] = "metadata_only"
+	}
+	if _, ok := fields["tool_input"]; !ok {
+		visibility["tool_input"] = "absent"
+	} else if policy == DataPolicyRedactedExcerpt && len(fields) > 0 {
+		visibility["tool_input"] = "excerpt_included"
+	} else {
+		visibility["tool_input"] = "metadata_only"
+	}
+	hasResult := false
+	for _, event := range events {
+		if event.NativeEventName == "PostToolUse" || event.NativeEventName == "PostToolUseFailure" {
+			hasResult = true
+			break
+		}
+	}
+	if hasResult {
+		visibility["tool_result"] = "digest_only"
+	} else {
+		visibility["tool_result"] = "absent"
+	}
+	return visibility
+}
+
+func finalizeCoverage(doc *contextDoc) {
+	selected := len(doc.History) + 1
+	doc.Coverage.Events = selected
+	doc.Coverage.EventsSelected = selected
+	doc.Coverage.EventsUncovered = doc.Coverage.EventsTotal - selected
+	if doc.Coverage.EventsUncovered < 0 {
+		doc.Coverage.EventsUncovered = 0
+	}
+	doc.Coverage.CoverageComplete = doc.Coverage.EventsUncovered == 0
+	if !doc.Coverage.CoverageComplete && doc.Coverage.PromptHistory != nil {
+		doc.Coverage.PromptHistory.Source = "event_window"
+	}
 }
 
 func findEvent(events []runtime.StoredEvent, eventID string) (runtime.StoredEvent, bool) {

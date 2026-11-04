@@ -193,3 +193,32 @@ func TestSaveDirectSkipsAIAlertForBenignOrRuleJudgment(t *testing.T) {
 		t.Fatalf("已有规则归属的研判不应另建 AI 告警: %+v", ruleBound)
 	}
 }
+
+func TestSaveDirectPersistsModelMissingContext(t *testing.T) {
+	store, ctx, orgID, endpoint := alertTestSetup(t)
+	t0 := time.Date(2026, 11, 4, 1, 0, 0, 0, time.UTC)
+	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{
+		decisionEventFor(endpoint.ID, "d-missing", 1, "denied", "rule-missing", t0, "target-missing"),
+	}); err != nil || n != 1 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	internalID := internalSessionID(t, store, orgID, "sess-alerts")
+	item, err := store.SaveDirect(ctx, judgment.Judgment{
+		OrganizationID: orgID, EventID: "missing-1", SessionID: internalID,
+		EndpointID: endpoint.ID, Status: judgment.StatusSucceeded,
+		Verdict: judgment.VerdictUndetermined, RiskScore: 10, Confidence: 0.4,
+		Categories:     []string{"prompt_injection"},
+		MissingContext: []string{"tool_result", "user_prompt_excerpt"},
+		TriggerKind:    judgment.TriggerSessionEvent, CreatedAt: t0, UpdatedAt: t0,
+	})
+	if err != nil {
+		t.Fatalf("SaveDirect: %v", err)
+	}
+	got, err := store.Get(ctx, orgID, item.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if len(got.MissingContext) != 2 || got.MissingContext[0] != "tool_result" {
+		t.Fatalf("missing_context = %+v", got.MissingContext)
+	}
+}

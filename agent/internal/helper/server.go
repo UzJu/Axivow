@@ -333,7 +333,7 @@ func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, pay
 	if resp.Verdict == "undetermined" && sync.FailureMode == runtime.FailureModeClosed {
 		return judgeDenyFor(product, eventName, "contextual judgment undetermined (fail closed)")
 	}
-	if sessionID != "" && resp.RiskScore > 0 {
+	if !resp.Shadow && sessionID != "" && resp.RiskScore > 0 {
 		judgmentRiskMu.Lock()
 		scores := loadJudgmentRisk(opts.Home)
 		if resp.RiskScore > scores[sessionID] {
@@ -342,17 +342,28 @@ func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, pay
 		saveJudgmentRisk(opts.Home, scores)
 		judgmentRiskMu.Unlock()
 	}
-	if sync.Shadow {
-		return nil
-	}
-	if resp.Verdict != "malicious" || resp.Confidence < syncMinConfidence(sync.MinConfidence) {
-		return nil
+	if resp.SemanticsVersion != "" {
+		// Backend-authoritative execution view. A model recommendation cannot
+		// downgrade a malicious verdict, and a shadow judgment never blocks.
+		if resp.Shadow || !resp.Enforceable || resp.EffectiveAction != "block" {
+			return nil
+		}
+	} else {
+		// Legacy backend without effective_action: preserve the old behavior
+		// but keep the organization shadow switch authoritative.
+		if sync.Shadow {
+			return nil
+		}
+		if resp.Verdict != "malicious" || resp.Confidence < syncMinConfidence(sync.MinConfidence) {
+			return nil
+		}
 	}
 	reason := resp.Rationale
 	if reason == "" {
 		reason = "contextual judgment classified this action as malicious"
 	}
-	recordContextualDecision(opts, product, payload, policy, instanceID, resp.AlertID, reason)
+	recordContextualDecision(opts, product, payload, policy, instanceID,
+		resp.AlertID, resp.JudgmentID, resp.EffectiveAction, resp.SemanticsVersion, resp.Shadow, reason)
 	return judgeDenyFor(product, eventName, "contextual risk: "+reason)
 }
 

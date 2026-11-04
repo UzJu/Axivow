@@ -5088,6 +5088,17 @@ components:
               event_id: { type: string }
               quote: { type: string }
         rationale: { type: string, description: AI explanation; treat as untrusted display text. }
+        detection_name: { type: string, description: Short AI-generated detection name; treat as untrusted display text. }
+        missing_context:
+          type: array
+          items: { type: string }
+          description: Fields the model reported as unavailable. Platform coverage remains authoritative.
+        effective_action:
+          type: string
+          enum: [allow, review, block, '']
+          description: Backend-derived execution action; model recommended_action is only a suggestion.
+        enforceable: { type: boolean, description: Whether the backend authorizes this judgment to block. }
+        semantics_version: { type: string, description: Version of the effective-action contract. }
         recommended_action:
           type: string
           enum: [allow, review, block, '']
@@ -5103,8 +5114,9 @@ components:
           additionalProperties: true
           description: |
             Bounded declaration of what the context packet contained or could
-            not contain (event window, missing fields, truncation, memory
-            coverage). It contains no prompt or tool originals.
+            not contain. `coverage-2` adds event counts, content_visibility
+            (sent/redacted/digest_only/withheld/absent), prompt history counts
+            and truncation reasons. It contains no prompt or tool originals.
         trigger_kind:
           type: string
           enum: [policy_decision, session_event, user_prompt, sampling, interval, session_end, session_timeout]

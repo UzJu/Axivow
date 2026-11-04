@@ -83,7 +83,7 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
   canary_percent: 100,
   shadow: false,
   profile_id: '',
-  data_policy: 'metadata_only',
+  data_policy: 'redacted_excerpt',
   max_events: 40,
   max_input_tokens: 8000,
   session_memory: {

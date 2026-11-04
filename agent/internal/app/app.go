@@ -389,7 +389,12 @@ func (a *App) judgeRemote(ctx context.Context, req judgebridge.Request) (judgebr
 		LatencyMS:         resp.LatencyMs,
 		ModelProfile:      resp.ModelProfile,
 		PromptVersion:     resp.PromptVersion,
+		JudgmentID:        resp.JudgmentId,
 		AlertID:           resp.AlertId,
+		EffectiveAction:   resp.EffectiveAction,
+		Enforceable:       resp.Enforceable,
+		Shadow:            resp.Shadow,
+		SemanticsVersion:  resp.SemanticsVersion,
 	}, nil
 }
 

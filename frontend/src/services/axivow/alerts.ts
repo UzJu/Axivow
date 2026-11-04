@@ -73,6 +73,7 @@ export type AlertDetectionSource = 'rule' | 'ai' | 'rule+ai' | 'unknown';
  */
 export type RuntimeAlertDetection = {
   source: AlertDetectionSource;
+  shadow: boolean;
   source_label: string;
   source_note: string;
   display_title: string;
