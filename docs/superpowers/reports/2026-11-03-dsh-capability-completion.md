@@ -150,7 +150,7 @@ Go 的 darwin CGO 运行时强制引用 CoreFoundation/Security 与 libresolv。
 
 `dsh-real-*` job 在隔离的 `DSH_HOME` 中安装 npm 发布的 `@deepseek-ai/dsh@0.2.2-alpha.2`，用 `dsh plugin` 初始化 headless profile，执行 `axivow-agent install`、配置合成检查、真实 headless 会话（本地 Messages mock 模型触发 `write` 工具）、`fail_closed` 预步拒绝、自保护工具门禁拒绝与卸载。
 
-Ubuntu、Windows 全部步骤 success；macOS 在 `macos-15-intel` runner 上全部步骤 success（run 41875217444）。
+Ubuntu、Windows 与 macOS 全部步骤 success；三平台均验证了策略 deny（`trust_control_points=true`）。
 
 Linux（ubuntu-latest）全部步骤 success：
 
@@ -163,7 +163,7 @@ Linux（ubuntu-latest）全部步骤 success：
 7. `trust_control_points=true` 时，平台策略 deny 在 `tools/pre-execute` 实际阻断工具，spool 出现 `rule_id=ci-policy-deny`；
 8. 卸载后状态文件与自有 bundle 清理。
 
-macOS 同一脚本在 `macos-15-intel` 上全部步骤 success。三平台均已完成真实 Harness 的安装、会话、拒绝与卸载验收。
+三平台均已完成真实 Harness 的安装、会话、三种拒绝路径（fail_closed / 自保护 / 策略）与卸载验收。
 
 ### GitHub Actions 实测（run 41845949396，2026-11-04）
 
@@ -173,9 +173,9 @@ macOS 同一脚本在 `macos-15-intel` 上全部步骤 success。三平台均已
 | `macos-latest` | success | 同一组步骤在真实 macOS runner 上通过：DSH 5 个 Go 包、30 项 Node、前端 4 个文件；Backend 用 clang/CGO 构建通过 |
 | `backend-tests-linux` | success | Linux + PostgreSQL 服务跑 dlp/runtime/http/storage |
 | `windows-latest` | success（run 41848060565，提交 9871314） | MSYS2 UCRT64 路径修复后：Agent 构建、DSH 单测/E2、Backend CGO 构建、插件 Node、前端类型检查与全量测试全部通过 |
-| `dsh-real-ubuntu-latest` | success（run 41853624832） | **Linux E3 全链路通过**：真实 Harness 0.2.2-alpha.2 安装、bundle 注册、配置合成、真实 headless 会话（mock Messages 模型触发 bash 工具并写标记）、fail_closed 在 `agent/pre-step` 拒绝、自保护在 `tools/pre-execute` 拒绝且 bundle 文件哈希不变、卸载清理 |
-| `dsh-real-windows-latest` | success（run 41855524368） | **Windows E3 全链路通过**：安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载 |
-| `macOS DSH E2E`（macos-15-intel，run 41875217444） | success | **macOS E3 全链路通过**：DSH 单测/E2、真实 Harness 安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载 |
+| `dsh-real-ubuntu-latest` | success（run 41876540863） | **Linux E3 全链路通过**：真实 Harness 0.2.2-alpha.2 安装、bundle 注册、配置合成、真实 headless 会话、fail_closed 在 `agent/pre-step` 拒绝、自保护在 `tools/pre-execute` 拒绝、`trust_control_points` 下的策略 deny、卸载清理 |
+| `dsh-real-windows-latest` | success（run 41884317340） | **Windows E3 全链路通过**：安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、`trust_control_points` 下的策略 deny、卸载 |
+| `macOS DSH E2E`（macos-15-intel，run 41876540806） | success | **macOS E3 全链路通过**：DSH 单测/E2、真实 Harness 安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、策略 deny、卸载 |
 
 后续 run 41847101996 用于验证上述两处修复与真实 Harness mock 会话；本报告在它完成前不把它计为通过。
 
@@ -242,8 +242,8 @@ macOS 同一脚本在 `macos-15-intel` 上全部步骤 success。三平台均已
 | Backend macOS amd64/arm64 | 用 TBD 存根 + `-undefined dynamic_lookup` 交叉链接出 Mach-O（26.9/25.5 MB）；**未运行**，需 macOS 主机验证 |
 | macOS 测试二进制（arm64，CGO=0） | DSH adapter/discovery/ruleexec/helper 四包 `go test -c` 通过（Mach-O）；**未运行** |
 | 真实 DSH Linux（E3） | **通过**：安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载 |
-| 真实 DSH Windows（E3） | **通过**：同上全部步骤（GitHub windows-latest） |
-| 真实 DSH macOS（E3） | **通过**：macos-15-intel runner 上安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载 |
+| 真实 DSH Windows（E3） | **通过**：同上全部步骤，含策略 deny（GitHub windows-latest） |
+| 真实 DSH macOS（E3） | **通过**：macos-15-intel runner 上安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、策略 deny、卸载 |
 
 ## 5. 未完成与限度
 
