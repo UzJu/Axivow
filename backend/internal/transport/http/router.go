@@ -232,6 +232,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/runtime/alerts", s.wrap(s.handleListAlerts, identity.PermRuntimeRead))
 	mux.Handle("POST /api/v1/runtime/alerts/{alertID}/triage", s.wrap(s.handleTriageAlert, identity.PermRuntimeTriage))
 	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/related-skills", s.wrap(s.handleAlertRelatedSkills, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/conversation", s.wrap(s.handleGetAlertConversation, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/judgments", s.wrap(s.handleListAlertJudgments, identity.PermRuntimeJudgmentRead))
 	mux.Handle("POST /api/v1/runtime/alerts/{alertID}/judgments", s.wrap(s.handleRunAlertJudgment, identity.PermRuntimeJudgmentRun))
 	mux.Handle("GET /api/v1/runtime/judgments/{judgmentID}", s.wrap(s.handleGetJudgment, identity.PermRuntimeJudgmentRead))

@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
   listEndpoints: vi.fn(),
   getSessionTrace: vi.fn(),
   getSessionEvent: vi.fn(),
+  getSessionConversation: vi.fn(),
 }));
 
 const judgmentApi = vi.hoisted(() => ({
@@ -52,6 +53,10 @@ vi.mock('@/services/axivow/judgments', async (importOriginal) => {
 vi.mock('@/services/axivow/runtime', () => ({
   getSessionTrace: api.getSessionTrace,
   getSessionEvent: api.getSessionEvent,
+  getSessionConversation: api.getSessionConversation,
+}));
+vi.mock('@/components/SessionTrace/Conversation/AssistantMarkdown', () => ({
+  default: ({ text }: { text: string }) => <div>{text}</div>,
 }));
 vi.mock('@/services/ant-design-pro/api', () => ({
   listEndpoints: api.listEndpoints,
@@ -200,6 +205,11 @@ beforeEach(async () => {
       tool_input: { command: 'example-command' },
     },
   });
+  api.getSessionConversation.mockResolvedValue({
+    session_id: 'runtime-s-1',
+    items: [],
+    coverage: { prompt: 'not_observed' },
+  });
   api.listAlertRuleCatalog.mockResolvedValue(catalog());
   api.listEndpoints.mockResolvedValue(endpoints);
   api.triageRuntimeAlert.mockImplementation(
@@ -276,6 +286,39 @@ describe('RuntimeAlertsPage', () => {
       .toBeVisible();
     await expect.element(page.getByText('匹配危险命令模式')).toBeVisible();
     await expect.element(page.getByText('仅匹配已知命令模式')).toBeVisible();
+  });
+
+  it('opens the alert conversation tab and renders session messages', async () => {
+    api.getSessionConversation.mockResolvedValue({
+      session_id: 'runtime-s-1',
+      items: [
+        {
+          id: 'user:evt-a',
+          kind: 'user_message',
+          observed_at: '2026-11-01T00:00:00Z',
+          text: '请检查这个仓库',
+          text_state: 'observed',
+        },
+        {
+          id: 'assistant:evt-b',
+          kind: 'assistant_message',
+          observed_at: '2026-11-01T00:01:00Z',
+          text: '我会先查看目录结构',
+          text_state: 'observed',
+        },
+      ],
+    });
+
+    await renderPage();
+    await page.getByRole('button', { name: '详情' }).click();
+    await page.getByRole('tab', { name: '会话对话' }).click();
+
+    await expect.element(page.getByText('请检查这个仓库')).toBeVisible();
+    await expect.element(page.getByText('我会先查看目录结构')).toBeVisible();
+    expect(api.getSessionConversation).toHaveBeenCalledWith(
+      'runtime-s-1',
+      undefined,
+    );
   });
 
   it('renders critical severity and falls back to IDs when lookups fail', async () => {

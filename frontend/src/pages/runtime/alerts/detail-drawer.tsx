@@ -26,6 +26,7 @@ import type {
   RuntimeAlertStatus,
 } from '@/services/axivow/alerts';
 import { triageRuntimeAlert } from '@/services/axivow/alerts';
+import AlertConversation from './alert-conversation';
 import AlertInvestigation from './investigation';
 import AlertJudgment from './judgment';
 import { JudgmentTag } from './judgment-ui';
@@ -258,6 +259,13 @@ export default function AlertDetailDrawer({
                     onInvestigate={() => setActiveTab('investigation')}
                     onTriage={() => setActiveTab('triage')}
                   />
+                ),
+              },
+              {
+                key: 'conversation',
+                label: '会话对话',
+                children: (
+                  <AlertConversation key={alert.alert_id} alert={alert} />
                 ),
               },
               ...(canReadJudgment
