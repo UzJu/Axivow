@@ -6,7 +6,7 @@
 
 日期：2026-11-03（调研始于 11 月 2 日，文件名保留初始日期）。Axivow 基线：`36e45c7`。Harness 源码核对基线：`ce7073d51254c26cd63b22a60835b8f948deb447`，现有 adapter 版本门槛为 `0.2.2-alpha.2`。
 
-**本文状态：方案完成；S00–S13 的代码实施已于 2026-11-03 完成到 E0/E1/E2；S14 的单 Session 取消已实现本地协议，参数改写与沙箱按证据保持不支持；E3 未执行。** 实际改动、测试数量、压测结果与未验证项见 [`docs/superpowers/reports/2026-11-03-dsh-capability-completion.md`](../reports/2026-11-03-dsh-capability-completion.md)。下文仍保留原始方案与提示词，作为契约与验收标准；未完成项不得按已完成读取。
+**本文状态：方案完成；S00–S13 的代码实施已于 2026-11-03 完成到 E0/E1/E2；S14 的单 Session 取消已实现本地协议，参数改写与沙箱按证据保持不支持；E3 已在 Linux 与 Windows 的 GitHub 托管 runner 完成，macOS E3 因 GitHub Actions 故障待重跑。** 实际改动、测试数量、压测结果与未验证项见 [`docs/superpowers/reports/2026-11-03-dsh-capability-completion.md`](../reports/2026-11-03-dsh-capability-completion.md)。下文仍保留原始方案与提示词，作为契约与验收标准；未完成项不得按已完成读取。
 
 首轮（2026-11-02）只核对本地和上游源码、编写文档；没有安装/运行测试 Agent，没有修改 DSH 用户配置，没有执行下文业务测试。实施轮没有安装真实 Harness，也没有在 VM 上执行安装脚本。
 
