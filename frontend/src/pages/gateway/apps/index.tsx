@@ -14,7 +14,6 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
-  Segmented,
   Select,
   Space,
   Table,
@@ -277,13 +276,13 @@ client = Anthropic(
         />
       </div>
 
-      <Segmented
-        block
-        value={activeMode}
-        onChange={(value) => setActiveMode(value as 'virtual' | 'passthrough')}
-        options={[
-          { label: '虚拟 Key 接入', value: 'virtual' },
-          { label: '透传接入', value: 'passthrough' },
+      <Tabs
+        size="small"
+        activeKey={activeMode}
+        onChange={(key) => setActiveMode(key as 'virtual' | 'passthrough')}
+        items={[
+          { key: 'virtual', label: '虚拟 Key 接入' },
+          { key: 'passthrough', label: '透传接入' },
         ]}
       />
 
@@ -459,7 +458,7 @@ client = Anthropic(
 
         <SectionCard
           title="接入信息"
-          description="这是 Axivow 网关地址（应用的 Base URL 指向这里），不是模型供应商地址；模型与上游在「模型与路由」配置。"
+          description="应用的 Base URL 指向这里；模型与上游在「模型与路由」配置。"
         >
           <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
             <div>
@@ -579,50 +578,6 @@ client = Anthropic(
               去「模型与路由」新增透传路由
             </Button>
           </div>
-        </SectionCard>
-      ) : null}
-
-      {activeMode === 'virtual' && !loading ? (
-        <SectionCard
-          title="接入流程"
-          description="三步完成后，应用的模型请求才会真正经过网关。"
-        >
-          <Space orientation="vertical" size={8} style={{ width: '100%' }}>
-            <Space>
-              <Tag color={items.length > 0 ? 'green' : 'default'}>
-                {items.length > 0 ? '已完成' : '待完成'}
-              </Tag>
-              <Typography.Text>
-                ① 创建虚拟 Key，替换应用里的 Base URL 与 api_key
-              </Typography.Text>
-            </Space>
-            <Space>
-              <Tag color={flow.routes > 0 ? 'green' : 'default'}>
-                {flow.routes > 0 ? '已完成' : '待完成'}
-              </Tag>
-              <Typography.Text>
-                ② 在「模型与路由」配置 Provider（{flow.providers} 个）与虚拟 Key
-                路由（{flow.routes} 条），网关按 Host/Path 转发并注入上游凭证
-              </Typography.Text>
-              {flow.routes === 0 ? (
-                <Button
-                  size="small"
-                  type="link"
-                  onClick={() => navigate('/gateway/routes?action=add')}
-                >
-                  去配置
-                </Button>
-              ) : null}
-            </Space>
-            <Space>
-              <Tag color={usage.requests > 0 ? 'green' : 'default'}>
-                {usage.requests > 0 ? '已产生流量' : '待验证'}
-              </Tag>
-              <Typography.Text>
-                ③ 发送一次请求，在「请求记录」确认流量已到达网关
-              </Typography.Text>
-            </Space>
-          </Space>
         </SectionCard>
       ) : null}
 

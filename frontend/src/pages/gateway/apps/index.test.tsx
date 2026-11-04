@@ -69,10 +69,7 @@ describe('GatewayAppsPage', () => {
     await expect.element(page.getByText('real-e2e')).toBeVisible();
     await expect.element(page.getByText('k1').first()).toBeVisible();
     await expect.element(page.getByText('还没有配置转发路由')).toBeVisible();
-    await expect.element(page.getByText('接入流程')).toBeVisible();
-    await expect
-      .element(page.getByText('0 条', { exact: false }))
-      .toBeVisible();
+    await expect.element(page.getByRole('tab', { name: '虚拟 Key 接入' })).toBeVisible();
   });
 
   it('switches to the passthrough explanation', async () => {
