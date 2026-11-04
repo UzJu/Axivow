@@ -15,6 +15,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
 	"github.com/UzJu/Axivow/backend/internal/gateway/auth"
+	"github.com/UzJu/Axivow/backend/internal/gateway/capture"
 	"github.com/UzJu/Axivow/backend/internal/gateway/events"
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/metrics"
@@ -317,6 +318,7 @@ func (i *Inspector) record(r *http.Request, ev audit.Event, start time.Time, sta
 		if !i.sink.Emit(ev) && i.metrics != nil {
 			i.metrics.IncAuditDropped()
 		}
+		capture.MarkAudited(r.Context())
 	}
 	if i.metrics != nil {
 		i.metrics.IncRequest(ev.Protocol, ev.HTTPStatus)

@@ -86,7 +86,9 @@ func (p *PG) QueryAudit(ctx context.Context, decision string, from, to time.Time
 	if limit <= 0 || limit > 201 {
 		limit = 50
 	}
-	q := `SELECT payload FROM gateway_audit WHERE ($1 = '' OR decision = $1)`
+	q := `SELECT payload FROM gateway_audit
+WHERE ($1 = '' OR decision = $1)
+  AND COALESCE(payload->>'action','') NOT IN ('trace_content_read','request_log_read')`
 	args := []any{decision}
 	if !from.IsZero() {
 		args = append(args, from)

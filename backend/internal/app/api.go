@@ -143,6 +143,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	gwTraces := persist.NewTraces(store.Pool())
 	gwStore.SetTraces(gwTraces)
 	gwStore.SetContentStore(gwTraces)
+	gwStore.SetRequestLogStore(persist.NewRequestLogs(store.Pool()))
 	// Captured gateway bodies are encrypted at rest and expire on a fixed
 	// schedule; the purge job runs for the lifetime of the API process.
 	purgeCtx, stopPurge := context.WithCancel(ctx)

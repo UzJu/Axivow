@@ -34,25 +34,26 @@ type Revision struct {
 }
 
 type Store struct {
-	mu        sync.RWMutex
-	secret    []byte
-	routes    []routing.Route
-	providers []policy.Provider
-	detectors []dlp.Detector
-	rules     []inspect.Rule
-	keys      map[string]policy.Key
-	revisions []Revision
-	audit     []audit.Event
-	version   int
-	pg        *PG
-	traces    TraceStore
-	content   ContentStore
-	events    EventWriter
-	orgID     string
-	ctlToken  []byte
-	kek       []byte
-	creds     CredentialStore
-	policySrc func(context.Context) ([]dlp.Detector, []inspect.Rule, error)
+	mu          sync.RWMutex
+	secret      []byte
+	routes      []routing.Route
+	providers   []policy.Provider
+	detectors   []dlp.Detector
+	rules       []inspect.Rule
+	keys        map[string]policy.Key
+	revisions   []Revision
+	audit       []audit.Event
+	version     int
+	pg          *PG
+	traces      TraceStore
+	content     ContentStore
+	requestLogs RequestLogStore
+	events      EventWriter
+	orgID       string
+	ctlToken    []byte
+	kek         []byte
+	creds       CredentialStore
+	policySrc   func(context.Context) ([]dlp.Detector, []inspect.Rule, error)
 }
 
 // Signer signs policy bundle revisions (identity.PolicySigner satisfies it).
@@ -87,6 +88,15 @@ type ContentStore interface {
 
 // SetContentStore enables trace content capture storage.
 func (s *Store) SetContentStore(c ContentStore) { s.content = c }
+
+// RequestLogStore stores sealed raw request/response pairs for the request log.
+type RequestLogStore interface {
+	Put(ctx context.Context, requestID string, at time.Time, sealed []byte) error
+	Get(ctx context.Context, requestID string) ([]byte, bool, error)
+}
+
+// SetRequestLogStore enables raw request-log capture storage.
+func (s *Store) SetRequestLogStore(r RequestLogStore) { s.requestLogs = r }
 
 // SetTraces enables the observability and usage views.
 func (s *Store) SetTraces(t TraceStore) { s.traces = t }

@@ -13,10 +13,11 @@ vi.mock('antd-style', () => ({
 import { render } from 'vitest-browser-react';
 import GatewayRequestsPage from './index';
 
-const api = vi.hoisted(() => ({ listAudit: vi.fn() }));
+const api = vi.hoisted(() => ({ listAudit: vi.fn(), getRequestLog: vi.fn() }));
 
 vi.mock('@/services/axivow/gateway', () => ({
   listAudit: api.listAudit,
+  getRequestLog: api.getRequestLog,
 }));
 
 function row(overrides: Record<string, unknown> = {}) {
@@ -49,6 +50,7 @@ beforeEach(async () => {
   await page.viewport(1440, 1000);
   vi.clearAllMocks();
   api.listAudit.mockResolvedValue({ items: [row()], has_more: false });
+  api.getRequestLog.mockResolvedValue({ request: 'POST /v1 HTTP/1.1', response: 'HTTP/1.1 200' });
 });
 
 describe('GatewayRequestsPage', () => {

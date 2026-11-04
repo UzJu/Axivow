@@ -125,6 +125,7 @@ func NewRouter(opts Options) http.Handler {
 		mux.Handle("/api/v1/gateway/ingest/traces", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/ingest/events", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/ingest/audit", opts.GatewayAdmin)
+		mux.Handle("/api/v1/gateway/ingest/request-log", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/internal/credentials/", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/", s.wrap(func(w http.ResponseWriter, r *http.Request) {
 			perm := identity.PermGatewayRead

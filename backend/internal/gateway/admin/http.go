@@ -212,6 +212,99 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": len(body.Items)})
 	})
+	mux.HandleFunc("/api/v1/gateway/ingest/request-log", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.controlAuthorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if s.requestLogs == nil || len(s.kek) != 32 {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "request_log_disabled"})
+			return
+		}
+		var body struct {
+			RequestID  string    `json:"request_id"`
+			Request    string    `json:"request"`
+			Response   string    `json:"response"`
+			Truncated  bool      `json:"truncated"`
+			CapturedAt time.Time `json:"captured_at"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&body); err != nil || body.RequestID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+			return
+		}
+		payload, err := json.Marshal(map[string]any{
+			"request": body.Request, "response": body.Response, "truncated": body.Truncated,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "encode_failed"})
+			return
+		}
+		sealed, err := upstream.Seal(s.kek, payload)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "seal_failed"})
+			return
+		}
+		if err := s.requestLogs.Put(r.Context(), body.RequestID, body.CapturedAt, sealed); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": 1})
+	})
+	mux.HandleFunc("/api/v1/gateway/request-logs/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/request-logs/")
+		if id == "" || strings.Contains(id, "/") {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
+		if s.requestLogs == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "request_log_disabled"})
+			return
+		}
+		if len(s.kek) != 32 {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "kek_not_configured"})
+			return
+		}
+		sealed, ok, err := s.requestLogs.Get(r.Context(), id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read_failed"})
+			return
+		}
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "request_log_not_found"})
+			return
+		}
+		plain, err := upstream.Open(s.kek, sealed)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "content_unreadable"})
+			return
+		}
+		readEvent := audit.Event{
+			EventID: "reqlog:" + id, RequestID: id, Action: "request_log_read",
+			Decision: "allow", OccurredAt: time.Now(),
+		}
+		if s.pg != nil {
+			if err := s.pg.RecordAudit(r.Context(), readEvent); err != nil {
+				slog.Warn("request log read audit failed", "request_id", id, "error", err)
+			}
+		} else {
+			s.RecordAudit(readEvent)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(plain, &payload); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "invalid_content"})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, payload)
+	})
 	mux.HandleFunc("/api/v1/gateway/ingest/audit", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)

@@ -132,6 +132,23 @@ func TestIngestAuditRequiresStorage(t *testing.T) {
 	}
 }
 
+type fakeRequestLogs struct {
+	sealed map[string][]byte
+}
+
+func (f *fakeRequestLogs) Put(_ context.Context, id string, _ time.Time, sealed []byte) error {
+	if f.sealed == nil {
+		f.sealed = map[string][]byte{}
+	}
+	f.sealed[id] = sealed
+	return nil
+}
+
+func (f *fakeRequestLogs) Get(_ context.Context, id string) ([]byte, bool, error) {
+	v, ok := f.sealed[id]
+	return v, ok, nil
+}
+
 type fakeContentStore struct {
 	payload []byte
 	ok      bool
@@ -219,5 +236,39 @@ func TestIngestDropsContentWithoutKEK(t *testing.T) {
 	h.ServeHTTP(got, httptest.NewRequest(http.MethodGet, "/api/v1/gateway/traces/t1/content", nil))
 	if got.Code != http.StatusServiceUnavailable {
 		t.Fatalf("content read without KEK = %d %s", got.Code, got.Body.String())
+	}
+}
+
+func TestRequestLogIngestAndRead(t *testing.T) {
+	s := New(nil)
+	s.SetControlToken([]byte("ctl"))
+	logs := &fakeRequestLogs{}
+	s.SetRequestLogStore(logs)
+	s.SetKEK([]byte("0123456789abcdef0123456789abcdef"))
+	h := s.Handler(edSigner{})
+
+	rec := ingestRequest(t, h, "/api/v1/gateway/ingest/request-log", "ctl",
+		`{"request_id":"req-1","request":"POST /v1 HTTP/1.1\r\n\r\nbody","response":"HTTP/1.1 200\r\n\r\nok","truncated":false}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("ingest = %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(string(logs.sealed["req-1"]), "body") {
+		t.Fatal("request log stored in plaintext")
+	}
+
+	got := httptest.NewRecorder()
+	h.ServeHTTP(got, httptest.NewRequest(http.MethodGet, "/api/v1/gateway/request-logs/req-1", nil))
+	if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "POST /v1") {
+		t.Fatalf("read = %d %s", got.Code, got.Body.String())
+	}
+	audits := s.QueryAudit("", time.Time{}, time.Time{}, 10)
+	if len(audits) != 1 || audits[0].Action != "request_log_read" {
+		t.Fatalf("audit = %+v", audits)
+	}
+
+	missing := httptest.NewRecorder()
+	h.ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/api/v1/gateway/request-logs/nope", nil))
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("missing = %d", missing.Code)
 	}
 }

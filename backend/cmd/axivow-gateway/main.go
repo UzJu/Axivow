@@ -23,6 +23,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
 	"github.com/UzJu/Axivow/backend/internal/gateway/auth"
+	"github.com/UzJu/Axivow/backend/internal/gateway/capture"
 	"github.com/UzJu/Axivow/backend/internal/gateway/config"
 	"github.com/UzJu/Axivow/backend/internal/gateway/events"
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
@@ -207,7 +208,14 @@ func run() error {
 		}
 	}
 
-	srv := server.New(cfg, buildHandler(cfg, dr, loader, reg, inspector, verifier, credential), log)
+	var captureSink *capture.AsyncSink
+	if cfg.Audit.CaptureBodies && controlToken != "" {
+		captureSink = capture.NewAsyncSink(capture.NewHTTPSink(cfg.ControlPlane.BaseURL, controlToken), 2000, log)
+		go captureSink.Run(ctx)
+		log.Info("request body capture enabled", "max_bytes", cfg.Audit.MaxCaptureBytes)
+	}
+
+	srv := server.New(cfg, buildHandler(cfg, dr, loader, reg, inspector, verifier, credential, sink, captureSink), log)
 	srv.SetReady(dr.cur.Load() != nil && !loader.Stale(time.Now()))
 
 	go func() {
@@ -266,7 +274,7 @@ func probeLivez(cfg config.Config) error {
 	return nil
 }
 
-func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, reg *metrics.Registry, inspector *pipeline.Inspector, verifier *auth.Verifier, credential func(ctx context.Context, providerID string) (string, string, error)) http.Handler {
+func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, reg *metrics.Registry, inspector *pipeline.Inspector, verifier *auth.Verifier, credential func(ctx context.Context, providerID string) (string, string, error), auditSink *audit.Sink, captureSink *capture.AsyncSink) http.Handler {
 	tr := proxy.NewTransport(cfg.Timeouts, cfg.Limits)
 	resolve := func(id string) (*url.URL, bool) {
 		b := loader.Current()
@@ -326,6 +334,9 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 	}
 	if verifier != nil {
 		gateway = verifier.Middleware(gateway)
+	}
+	if captureSink != nil {
+		gateway = capture.Middleware(captureSink, cfg.Audit.MaxCaptureBytes, auditSink.Emit, slog.Default())(gateway)
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", reg.Handler())

@@ -55,6 +55,12 @@ export type GatewayTrace = {
 
 export type GatewayTraceContent = { request?: string; response?: string };
 
+export type GatewayRequestLog = {
+  request?: string;
+  response?: string;
+  truncated?: boolean;
+};
+
 export async function listKeys(): Promise<{ items: GatewayKey[] }> {
   return request('/api/v1/gateway/keys');
 }
@@ -147,6 +153,14 @@ export async function publishPolicy(): Promise<{
 export async function getTraceContent(id: string): Promise<GatewayTraceContent | null> {
   try {
     return await request(`/api/v1/gateway/traces/${encodeURIComponent(id)}/content`);
+  } catch {
+    return null;
+  }
+}
+
+export async function getRequestLog(id: string): Promise<GatewayRequestLog | null> {
+  try {
+    return await request(`/api/v1/gateway/request-logs/${encodeURIComponent(id)}`);
   } catch {
     return null;
   }

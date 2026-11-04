@@ -55,6 +55,11 @@ audit:
   #   队列满时丢弃并计数，不阻塞请求。
   # - false：只写进程日志，控制台的请求记录为空。
   ingest: true
+  # 原样记录每个经过网关的请求/响应（请求行、头、正文）用于「请求记录」。
+  # 每个 body 上限 maxCaptureBytes；Backend 用 gateway.kek_file 加密存储，
+  # 读取需要 gateway:read 并写入审计。关闭时页面只显示元数据。
+  captureBodies: true
+  maxCaptureBytes: 1048576
 trace:
   # 正文捕获总开关。默认 false：只上报 trace 元数据，不保存请求/响应正文。
   # 开启后按 captureSample 抽样（block/redact/alert 始终 100% 捕获），
