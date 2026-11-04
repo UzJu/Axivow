@@ -30,6 +30,7 @@ import {
   type SessionMemoryKey,
   type SessionMemoryRecent,
 } from '@/services/axivow/session-memory';
+import SessionMemorySummaryView from './summary';
 
 const memoryKeyKindLabels: Record<string, string> = {
   user_goal: '用户目标',
@@ -420,7 +421,8 @@ export default function SessionMemoryCard({
     const empty =
       data.keys.length === 0 &&
       data.recent.length === 0 &&
-      digestEntries.length === 0;
+      digestEntries.length === 0 &&
+      !data.summary?.available;
 
     const keyColumns: ColumnsType<SessionMemoryKey> = [
       {
@@ -527,6 +529,11 @@ export default function SessionMemoryCard({
           />
         ) : (
           <>
+            <SessionMemorySummaryView
+              summary={data.summary}
+              coverage={data.coverage}
+              onOpenEvent={setEventId}
+            />
             <div>
               <Typography.Title level={5} style={{ marginTop: 0 }}>
                 关键事件（{data.keys.length}）
