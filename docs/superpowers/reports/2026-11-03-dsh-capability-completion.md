@@ -145,6 +145,18 @@ QEMU 11.1（便携解压，未安装系统服务）+ Alpine `vmlinuz-virt` 6.18.
 
 Go 的 darwin CGO 运行时强制引用 CoreFoundation/Security 与 libresolv。非 macOS 主机没有 SDK，因此本轮用空的 TBD 存根 + `-undefined,dynamic_lookup` 让链接器接受这些系统符号，产出 Mach-O。真实 macOS 上符号由系统框架提供；但**没有在 macOS 加载或运行**，不能据此声明 macOS 可用。正式验证应使用新增 CI 的 macOS runner 原生构建与测试。
 
+### GitHub Actions 实测（run 41845949396，2026-11-04）
+
+| Job | 结果 | 内容 |
+|---|---|---|
+| `ubuntu-latest` | success | Agent/Backend CGO 构建、DSH 单测/E2、插件 Node、前端 |
+| `macos-latest` | success | 同一组步骤在真实 macOS runner 上通过：DSH 5 个 Go 包、30 项 Node、前端 4 个文件；Backend 用 clang/CGO 构建通过 |
+| `backend-tests-linux` | success | Linux + PostgreSQL 服务跑 dlp/runtime/http/storage |
+| `windows-latest` | success（run 41848060565，提交 9871314） | MSYS2 UCRT64 路径修复后：Agent 构建、DSH 单测/E2、Backend CGO 构建、插件 Node、前端类型检查与全量测试全部通过 |
+| `dsh-real-*` | 迭代中 | 已确认真实 Harness 0.2.2-alpha.2 安装与 bundle 注册成功、配置合成包含 `axivow-security`；后续失败均为 CI 脚本路径问题（state 查找），不是产品代码 |
+
+后续 run 41847101996 用于验证上述两处修复与真实 Harness mock 会话；本报告在它完成前不把它计为通过。
+
 ### CI 三平台工作流
 
 新增 `.github/workflows/cross-platform.yml`：Linux/macOS/Windows 矩阵执行 Agent 构建、DSH 单测/E2、Backend CGO 构建、插件 Node 测试与前端类型检查；另有 Linux + PostgreSQL 服务跑 Backend 全量单测。**本轮没有运行该工作流**（未推送），它是可复现的三平台验证入口，不是已通过证据。
