@@ -739,3 +739,38 @@ describe('告警调查工作区', () => {
     expect(api.getSessionTrace).not.toHaveBeenCalled();
   });
 });
+
+describe('RuntimeAlertsPage AI-only detection basis', () => {
+  it('shows why an AI-only alert hit instead of an empty rule label', async () => {
+    api.listRuntimeAlerts.mockResolvedValue({
+      items: [
+        alert({
+          alert_id: 'alert-ai',
+          protection_id: 'runtime.ai-context',
+          rule_id: '',
+          detection_source: 'ai',
+          category: 'prompt_injection',
+          decision_action: 'would_block',
+          effect_status: 'not_applied',
+          reason: '模型识别到会话正在读取凭证并外传',
+          rule_severity: 'critical',
+          severity: 'critical',
+        }),
+      ],
+      total: 1,
+      limit: 20,
+      offset: 0,
+    })
+    await renderPage()
+
+    await expect
+      .element(page.getByRole('columnheader', { name: '检测依据' }))
+      .toBeVisible()
+    await expect.element(page.getByText('AI 上下文命中')).toBeVisible()
+    await expect.element(page.getByText('提示词注入').first()).toBeVisible()
+    await expect
+      .element(page.getByText('模型识别到会话正在读取凭证并外传'))
+      .toBeVisible()
+    await expect.element(page.getByText('无规则命中')).not.toBeInTheDocument()
+  })
+})
