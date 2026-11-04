@@ -1,0 +1,63 @@
+import { App as AntApp } from 'antd';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import { render } from 'vitest-browser-react';
+import GatewayObservabilityPage from './index';
+
+vi.mock('antd-style', () => ({
+  createStyles: () => () => ({
+    styles: new Proxy({}, { get: () => '' }),
+    cx: (...args: unknown[]) => args.filter(Boolean).join(' '),
+    theme: {},
+  }),
+}));
+
+const api = vi.hoisted(() => ({ listTraces: vi.fn() }));
+
+vi.mock('@umijs/max', () => ({
+  history: { push: vi.fn(), replace: vi.fn() },
+  useNavigate: () => vi.fn(),
+  useSearchParams: () => [new URLSearchParams(), vi.fn()],
+  request: vi.fn(),
+  Link: ({ children }: { children: unknown }) => children,
+}));
+vi.mock('@/services/axivow/gateway', () => ({ listTraces: api.listTraces }));
+
+beforeEach(async () => {
+  await page.viewport(1440, 1000);
+  vi.clearAllMocks();
+  api.listTraces.mockResolvedValue({
+    items: [
+      {
+        id: 'trace-1',
+        session_id: 'sess_demo',
+        app_id: 'real-e2e',
+        model: 'deepseek-v4-flash',
+        status: '200',
+        started_at: '2026-11-04T01:00:00Z',
+        latency_ms: 1200,
+        ttft_ms: 380,
+        input_tokens: 40,
+        output_tokens: 60,
+        spans: [
+          { name: 'inspect', start_ms: 1, duration_ms: 5, status: 'ok' },
+          { name: 'upstream', start_ms: 10, duration_ms: 1100, status: 'ok' },
+        ],
+      },
+    ],
+    has_more: false,
+  });
+});
+
+describe('GatewayObservabilityPage', () => {
+  it('groups traces by client session and shows tokens', async () => {
+    await render(
+      <AntApp>
+        <GatewayObservabilityPage />
+      </AntApp>,
+    );
+    await expect.element(page.getByText('sess_demo · real-e2e · 1 条')).toBeVisible();
+    await expect.element(page.getByText('09:00:00 · deepseek-v4-flash', { exact: false }).first()).toBeVisible();
+    await expect.element(page.getByText('100 tok', { exact: false }).first()).toBeVisible();
+  });
+});
