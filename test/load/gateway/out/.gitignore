@@ -1,0 +1,4 @@
+# 基准输出目录：baseline.txt / current.txt 由 test/load/gateway/run.sh 生成。
+# 结果与机器/CPU 相关，不作为仓库内容提交。
+*
+!.gitignore

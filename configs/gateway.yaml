@@ -1,11 +1,14 @@
 # Axivow AI Security Gateway 配置示例
 # 仅通过 --config 指定；禁止环境变量覆盖。
-apiVersion: axivow/v1
-kind: GatewayConfig
-metadata:
-  name: gateway
+# 网关按 config.Config 严格解析，未知字段会启动失败。
 listen:
   address: "0.0.0.0:8443"
+  # TLS 部署示例：以下为容器内绝对路径，证书与私钥由部署方以只读方式挂载。
+  # - 证书文件为 PEM 证书链（服务器证书 + 中间证书），私钥为未加密 PEM，权限 0600；
+  # - Docker 部署参考 deployments/docker/compose.gateway.yaml 的注释挂载：
+  #     - ../../configs/tls:/etc/axivow/tls:ro
+  # - 证书轮换当前在重启后生效；重启前用 openssl 校验证书与私钥匹配，
+  #   并用 scripts/gateway/smoke.sh 复验 /livez、/readyz。
   tls:
     certFile: /etc/axivow/tls/gateway.crt
     keyFile: /etc/axivow/tls/gateway.key
@@ -47,6 +50,10 @@ audit:
   batchSize: 500
   flushInterval: 2s
   # 把审计事件上报 Backend（控制台「请求记录」展示真实流量）。
+  # - true：按 batchSize/flushInterval 批量 POST 到 Backend ingest，使用
+  #   controlPlane.tokenFile 的服务令牌；queueSize 为异步队列上限，
+  #   队列满时丢弃并计数，不阻塞请求。
+  # - false：只写进程日志，控制台的请求记录为空。
   ingest: true
 trace:
   contentRetentionDays: 7
@@ -55,6 +62,7 @@ trace:
   # 可选：通过 Backend ingest API 上报 trace 与 DLP 发现，控制台的「可观测」
   # 与「敏感数据事件」才能看到 Gateway 数据。数据面不直连 PostgreSQL。
   # 需要 controlPlane.tokenFile 具备 ingest 权限（与 bundle 同一服务令牌）。
+  # storage 关闭时 trace 只在进程内存保留，进程重启后丢失。
   # storage:
   #   enabled: true
   #   queueSize: 10000
