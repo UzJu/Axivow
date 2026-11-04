@@ -215,6 +215,30 @@ func recordAlert(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, 
 	if !ok {
 		return runtime.Alert{}, false, nil
 	}
+	if alert.ExecutionAlertID != "" {
+		// A synchronous contextual block reports the endpoint's real execution
+		// result for an alert created by the same judgment. Update that alert
+		// instead of inserting a second, rule-less alert.
+		_, err := tx.Exec(ctx, `
+UPDATE runtime_alerts
+SET decision_action = $3,
+    effect_status = $4,
+    policy_version = CASE WHEN $5 <> '' THEN $5 ELSE policy_version END,
+    last_seen = GREATEST(last_seen, $6),
+    evidence_event_ids = (
+      SELECT COALESCE(jsonb_agg(DISTINCT elem), '[]'::jsonb)
+      FROM jsonb_array_elements(evidence_event_ids || to_jsonb(ARRAY[$7]::text[])) AS elem
+    ),
+    updated_at = now()
+WHERE organization_id = $1 AND id = $2
+  AND COALESCE(scope->>'endpoint_id', '') = $8`,
+			orgID, alert.ExecutionAlertID, alert.DecisionAction, alert.EffectStatus,
+			alert.PolicyVersion, alert.LastSeen, e.EventID, e.EndpointID)
+		if err != nil {
+			return runtime.Alert{}, false, err
+		}
+		return runtime.Alert{ID: alert.ExecutionAlertID}, false, nil
+	}
 	args, err := alertArgs(orgID, alert)
 	if err != nil {
 		return runtime.Alert{}, false, err

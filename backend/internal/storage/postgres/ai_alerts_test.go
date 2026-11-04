@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -109,6 +110,49 @@ func TestSaveDirectCreatesAIOnlyAlert(t *testing.T) {
 	for _, alert := range page.Items {
 		if alert.ID == first.AlertID && alert.Count != 2 {
 			t.Fatalf("AI 告警 count=%d，期望 2", alert.Count)
+		}
+	}
+
+	// The endpoint reports the actual execution result for the same AI alert.
+	// Ingestion must update that alert, not create a second rule-less alert.
+	decision, _ := json.Marshal(map[string]any{
+		"action":           "denied",
+		"alert_id":         first.AlertID,
+		"rule_id":          "",
+		"policy_version":   "p-1",
+		"execution_status": "enforced",
+		"control_point":    "PreToolUse",
+		"reason":           "contextual risk: 模型判定为恶意",
+		"target_event_id":  "ai-1",
+	})
+	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{{
+		InstallationID: "inst-alerts", EndpointID: endpoint.ID, EventID: "ai-exec-1", Sequence: 99,
+		AgentProduct: "claude-code", Surface: "cli", NativeEventName: "AxivowPolicyDecision",
+		NormalizedJSON: decision, ObservedAt: t0.Add(3 * time.Minute),
+		NativeSessionID: "sess-alerts", OSUserID: "501", AgentInstanceID: "claude-alerts",
+		SessionIDSource: "native",
+	}}); err != nil || n != 1 {
+		t.Fatalf("IngestEvents execution n=%d err=%v", n, err)
+	}
+	page, err = store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
+	if err != nil || page.Total != 2 {
+		t.Fatalf("执行回写后 total=%d err=%v，不应新增告警", page.Total, err)
+	}
+	for _, alert := range page.Items {
+		if alert.ID != first.AlertID {
+			continue
+		}
+		if alert.EffectStatus != "enforced" || alert.DecisionAction != "denied" {
+			t.Fatalf("AI 告警未回写执行结果: %+v", alert)
+		}
+		found := false
+		for _, id := range alert.EvidenceEventIDs {
+			if id == "ai-exec-1" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("执行事件未进入告警证据: %+v", alert.EvidenceEventIDs)
 		}
 	}
 }

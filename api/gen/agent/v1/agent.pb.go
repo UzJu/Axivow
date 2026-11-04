@@ -1849,8 +1849,13 @@ type JudgeRuntimeEventResponse struct {
 	LatencyMs         int64                  `protobuf:"varint,10,opt,name=latency_ms,json=latencyMs,proto3" json:"latency_ms,omitempty"`
 	ModelProfile      string                 `protobuf:"bytes,11,opt,name=model_profile,json=modelProfile,proto3" json:"model_profile,omitempty"`
 	PromptVersion     string                 `protobuf:"bytes,12,opt,name=prompt_version,json=promptVersion,proto3" json:"prompt_version,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// alert_id is set when the synchronous judgment created or reused an AI
+	// alert. The Agent echoes it on the policy-decision event so the control
+	// plane can write the endpoint's actual execution result back to that alert
+	// instead of creating a second, rule-less alert.
+	AlertId       string `protobuf:"bytes,13,opt,name=alert_id,json=alertId,proto3" json:"alert_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *JudgeRuntimeEventResponse) Reset() {
@@ -1963,6 +1968,13 @@ func (x *JudgeRuntimeEventResponse) GetModelProfile() string {
 func (x *JudgeRuntimeEventResponse) GetPromptVersion() string {
 	if x != nil {
 		return x.PromptVersion
+	}
+	return ""
+}
+
+func (x *JudgeRuntimeEventResponse) GetAlertId() string {
+	if x != nil {
+		return x.AlertId
 	}
 	return ""
 }
@@ -3182,7 +3194,7 @@ const file_api_proto_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\x12deadline_unix_nano\x18\a \x01(\x03R\x10deadlineUnixNano\"@\n" +
 	"\rJudgeEvidence\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x14\n" +
-	"\x05quote\x18\x02 \x01(\tR\x05quote\"\xc8\x03\n" +
+	"\x05quote\x18\x02 \x01(\tR\x05quote\"\xe3\x03\n" +
 	"\x19JudgeRuntimeEventResponse\x12\x1f\n" +
 	"\vjudgment_id\x18\x01 \x01(\tR\n" +
 	"judgmentId\x12\x18\n" +
@@ -3204,7 +3216,8 @@ const file_api_proto_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"latency_ms\x18\n" +
 	" \x01(\x03R\tlatencyMs\x12#\n" +
 	"\rmodel_profile\x18\v \x01(\tR\fmodelProfile\x12%\n" +
-	"\x0eprompt_version\x18\f \x01(\tR\rpromptVersion\"\xa6\b\n" +
+	"\x0eprompt_version\x18\f \x01(\tR\rpromptVersion\x12\x19\n" +
+	"\balert_id\x18\r \x01(\tR\aalertId\"\xa6\b\n" +
 	"\fRuntimeEvent\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x1a\n" +
 	"\bsequence\x18\x02 \x01(\x04R\bsequence\x12#\n" +

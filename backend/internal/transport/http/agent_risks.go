@@ -22,6 +22,7 @@ type agentSessionRiskRow = struct {
 	Verdict         string
 	ControlPoint    string
 	RuleID          string
+	AlertID         string
 	UpdatedAt       time.Time
 }
 
@@ -37,6 +38,7 @@ type agentSessionRisk struct {
 	Verdict         string    `json:"verdict"`
 	ControlPoint    string    `json:"control_point"`
 	RuleID          string    `json:"rule_id"`
+	AlertID         string    `json:"alert_id,omitempty"`
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
@@ -74,6 +76,7 @@ func (s *server) handleAgentSessionRisks(w http.ResponseWriter, r *http.Request)
 			Verdict:         row.Verdict,
 			ControlPoint:    row.ControlPoint,
 			RuleID:          row.RuleID,
+			AlertID:         row.AlertID,
 			UpdatedAt:       row.UpdatedAt,
 		})
 	}

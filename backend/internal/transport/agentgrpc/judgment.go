@@ -131,6 +131,7 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 		LatencyMs:         result.LatencyMS,
 		ModelProfile:      result.ModelProfile,
 		PromptVersion:     result.PromptVersion,
+		AlertId:           result.AlertID,
 	}
 	for _, item := range result.Evidence {
 		resp.Evidence = append(resp.Evidence, &agentv1.JudgeEvidence{EventId: item.EventID, Quote: item.Quote})

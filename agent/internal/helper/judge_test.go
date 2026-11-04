@@ -76,7 +76,7 @@ func TestJudgeSyncSessionRiskCacheBlocksBeforeModel(t *testing.T) {
 	}
 	dir := t.TempDir()
 	policyPath := writeHelperSessionRiskCache(t, dir, 0, map[string]int{"s-risk": 90})
-	out := sessionRiskBlock(Options{Home: home, PolicyPath: policyPath, SpoolPath: filepath.Join(dir, "events.jsonl")},
+	out, _ := sessionRiskBlock(Options{Home: home, PolicyPath: policyPath, SpoolPath: filepath.Join(dir, "events.jsonl")},
 		"claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`),
 		riskBlockPolicy(70, false), "i")
 	if !strings.Contains(string(out), "Axivow Security blocked") ||
@@ -107,7 +107,7 @@ func TestJudgeSyncSessionRiskCacheBelowThresholdStillJudges(t *testing.T) {
 	}
 	dir := t.TempDir()
 	policyPath := writeHelperSessionRiskCache(t, dir, 0, map[string]int{"s-risk": 40})
-	if out := sessionRiskBlock(Options{Home: home, PolicyPath: policyPath, SpoolPath: filepath.Join(dir, "events.jsonl")},
+	if out, _ := sessionRiskBlock(Options{Home: home, PolicyPath: policyPath, SpoolPath: filepath.Join(dir, "events.jsonl")},
 		"claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`),
 		riskBlockPolicy(70, false), "i"); out != nil {
 		t.Fatalf("低于阈值不得拦截: %q", string(out))
@@ -140,7 +140,7 @@ func TestJudgeSyncSessionRiskCacheUnavailableRecordsGap(t *testing.T) {
 			dir := t.TempDir()
 			policyPath := setup(t, dir)
 			spool := filepath.Join(dir, "events.jsonl")
-			out := sessionRiskBlock(Options{Home: t.TempDir(), PolicyPath: policyPath, SpoolPath: spool},
+			out, _ := sessionRiskBlock(Options{Home: t.TempDir(), PolicyPath: policyPath, SpoolPath: spool},
 				"claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`),
 				riskBlockPolicy(70, false), "i")
 			if out != nil {
@@ -162,7 +162,7 @@ func TestJudgeSyncSessionRiskCacheAbsentSessionDoesNotGap(t *testing.T) {
 	dir := t.TempDir()
 	policyPath := writeHelperSessionRiskCache(t, dir, 0, map[string]int{"s-other": 90})
 	spool := filepath.Join(dir, "events.jsonl")
-	out := sessionRiskBlock(Options{Home: t.TempDir(), PolicyPath: policyPath, SpoolPath: spool},
+	out, _ := sessionRiskBlock(Options{Home: t.TempDir(), PolicyPath: policyPath, SpoolPath: spool},
 		"claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash"}`),
 		riskBlockPolicy(70, false), "i")
 	if out != nil {
@@ -181,7 +181,7 @@ func TestJudgeSyncSessionRiskCacheDisabledByThreshold(t *testing.T) {
 	dir := t.TempDir()
 	policyPath := writeHelperSessionRiskCache(t, dir, 0, map[string]int{"s-risk": 100})
 	spool := filepath.Join(dir, "events.jsonl")
-	out := sessionRiskBlock(Options{Home: t.TempDir(), PolicyPath: policyPath, SpoolPath: spool},
+	out, _ := sessionRiskBlock(Options{Home: t.TempDir(), PolicyPath: policyPath, SpoolPath: spool},
 		"claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`),
 		riskBlockPolicy(0, false), "i")
 	if out != nil {
@@ -232,6 +232,7 @@ func TestJudgeSyncWritesBrandedDeny(t *testing.T) {
 			return judgebridge.Response{
 				Verdict: "malicious", Confidence: 0.99, RiskScore: 95,
 				Rationale: "read credentials then upload",
+				AlertID:   "alert-ctx-1",
 			}, nil
 		},
 	})
@@ -254,9 +255,28 @@ func TestJudgeSyncWritesBrandedDeny(t *testing.T) {
 		},
 	}
 	payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo hi"}}`)
-	out := judgeSync(context.Background(), Options{Home: home, SpoolPath: filepath.Join(t.TempDir(), "events.jsonl")}, "claude-code", payload, policy, "instance-1", judgeHistory{})
+	spool := filepath.Join(t.TempDir(), "events.jsonl")
+	out := judgeSync(context.Background(), Options{Home: home, SpoolPath: spool}, "claude-code", payload, policy, "instance-1", judgeHistory{})
 	if len(out) == 0 || !strings.Contains(string(out), "Axivow Security blocked") {
 		t.Fatalf("expected branded deny, got %q", string(out))
+	}
+	records, _, err := runtime.ReadEventRecords(spool, 0)
+	if err != nil {
+		t.Fatalf("ReadEventRecords: %v", err)
+	}
+	var decision *runtime.EventRecord
+	for i := range records {
+		if records[i].NativeEventName == "AxivowPolicyDecision" {
+			decision = &records[i]
+		}
+	}
+	if decision == nil {
+		t.Fatal("contextual block must append a policy-decision event")
+	}
+	if decision.Fields["alert_id"] != "alert-ctx-1" ||
+		decision.Fields["action"] != "denied" ||
+		decision.Fields["execution_status"] != "enforced" {
+		t.Fatalf("decision event = %+v", decision.Fields)
 	}
 }
 
@@ -670,7 +690,7 @@ func TestSessionRiskBlocksWithoutSyncModel(t *testing.T) {
 	policyPath := writeHelperSessionRiskCache(t, dir, 0, map[string]int{"s-risk": 90})
 	policy := riskBlockPolicy(70, false)
 	policy.Runtime.Judgment.Sync.Enabled = false
-	out := sessionRiskBlock(Options{PolicyPath: policyPath, SpoolPath: filepath.Join(dir, "events.jsonl")},
+	out, _ := sessionRiskBlock(Options{PolicyPath: policyPath, SpoolPath: filepath.Join(dir, "events.jsonl")},
 		"claude-code", []byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`),
 		policy, "i")
 	if !strings.Contains(string(out), "Axivow Security blocked") {
@@ -720,12 +740,48 @@ func TestHandleHookRecordsSessionRiskDenyDecision(t *testing.T) {
 		if json.Unmarshal([]byte(line), &rec) != nil {
 			continue
 		}
-		if rec.Fields["action"] == "denied" && rec.Fields["execution_status"] == "emitted_deny" &&
+		if rec.Fields["action"] == "denied" && rec.Fields["execution_status"] == "enforced" &&
 			rec.Fields["reason"] == sessionRiskDecisionReason {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("spool 缺少 session-risk denied/emitted_deny 决策: %s", data)
+		t.Fatalf("spool 缺少 session-risk denied/enforced 决策: %s", data)
+	}
+}
+
+// 会话风险阻断必须把触发它的 AI 告警 ID 带回控制面，否则执行结果会写到
+// 新告警上，原 AI 告警仍显示 not_applied。
+func TestSessionRiskBlockCarriesAlertID(t *testing.T) {
+	dir := t.TempDir()
+	policyPath := filepath.Join(dir, "policy-cache.json")
+	cache := fmt.Sprintf(`{"updated_at":%q,"sessions":{"s-risk":{"risk_score":90,"alert_id":"alert-ai-9"}}}`,
+		time.Now().UTC().Format(time.RFC3339))
+	if err := os.WriteFile(filepath.Join(dir, "session-risk.json"), []byte(cache), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	policy := riskBlockPolicy(70, false)
+	payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s-risk","tool_name":"Bash"}`)
+	out, alertID := sessionRiskBlock(Options{PolicyPath: policyPath, SpoolPath: filepath.Join(dir, "events.jsonl")},
+		"claude-code", payload, policy, "i")
+	if len(out) == 0 || alertID != "alert-ai-9" {
+		t.Fatalf("out=%q alertID=%q", out, alertID)
+	}
+
+	spool := filepath.Join(dir, "events.jsonl")
+	recordSessionRiskDecision(Options{SpoolPath: spool}, "claude-code", payload, policy, "i", alertID)
+	records, _, err := runtime.ReadEventRecords(spool, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decision *runtime.EventRecord
+	for i := range records {
+		if records[i].NativeEventName == "AxivowPolicyDecision" {
+			decision = &records[i]
+		}
+	}
+	if decision == nil || decision.Fields["alert_id"] != "alert-ai-9" ||
+		decision.Fields["execution_status"] != "enforced" {
+		t.Fatalf("session-risk decision = %+v", decision)
 	}
 }

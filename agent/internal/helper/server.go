@@ -174,13 +174,13 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 	// next synchronous action even when the synchronous model is disabled or
 	// slow. Rule deny/redact still wins through mergeHookOutput.
 	blocked := false
-	if deny := sessionRiskBlock(opts, product, body, policy, instanceID); len(deny) > 0 {
+	if deny, alertID := sessionRiskBlock(opts, product, body, policy, instanceID); len(deny) > 0 {
 		merged := mergeHookOutput(out.Bytes(), deny)
 		if !bytes.Equal(merged, out.Bytes()) {
 			out.Reset()
 			_, _ = out.Write(merged)
 			blocked = true
-			recordSessionRiskDecision(opts, product, body, policy, instanceID)
+			recordSessionRiskDecision(opts, product, body, policy, instanceID, alertID)
 		}
 	}
 	// Contextual judgment runs after the deterministic path for every eligible
@@ -204,33 +204,34 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 // any model call. It does not depend on the synchronous model switch: an
 // organization may enable continuous adjudication and a risk threshold without
 // enabling synchronous model calls. Rule deny/redact remains authoritative.
-func sessionRiskBlock(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID string) []byte {
+func sessionRiskBlock(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID string) ([]byte, string) {
 	if policy.Runtime.Judgment == nil {
-		return nil
+		return nil, ""
 	}
 	sync := policy.Runtime.Judgment.Sync
 	if sync.Shadow || sync.RiskBlockThreshold <= 0 {
-		return nil
+		return nil, ""
 	}
 	var event map[string]any
 	if err := json.Unmarshal(payload, &event); err != nil {
-		return nil
+		return nil, ""
 	}
 	eventName, _ := event["hook_event_name"].(string)
 	if !runtime.IsSynchronousEvent(string(product), eventName) {
-		return nil
+		return nil, ""
 	}
 	if len(sync.Events) > 0 && !judgeEventAllowed(sync.Events, eventName) {
-		return nil
+		return nil, ""
 	}
 	sessionID := sessionIDFor(product, event)
-	if score, checked := backendSessionRiskScore(opts.PolicyPath, sessionID); !checked {
+	score, alertID, checked := backendSessionRiskScore(opts.PolicyPath, sessionID)
+	if !checked {
 		_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, sessionRiskGapReason,
 			"后端会话风险缓存不可用、已过期或缺少会话 ID，本次未执行会话风险拦截")
 	} else if score >= sync.RiskBlockThreshold {
-		return judgeDenyFor(product, eventName, "session risk score exceeds threshold")
+		return judgeDenyFor(product, eventName, "session risk score exceeds threshold"), alertID
 	}
-	return nil
+	return nil, ""
 }
 
 // judgeSync asks the per-user helper's daemon bridge for a contextual verdict.
@@ -351,6 +352,7 @@ func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, pay
 	if reason == "" {
 		reason = "contextual judgment classified this action as malicious"
 	}
+	recordContextualDecision(opts, product, payload, policy, instanceID, resp.AlertID, reason)
 	return judgeDenyFor(product, eventName, "contextual risk: "+reason)
 }
 
@@ -644,7 +646,8 @@ const sessionRiskGapReason = "session_risk_unavailable"
 const sessionRiskMaxAge = 30 * time.Second
 
 type helperSessionRiskEntry struct {
-	RiskScore int `json:"risk_score"`
+	RiskScore int    `json:"risk_score"`
+	AlertID   string `json:"alert_id,omitempty"`
 }
 
 type helperSessionRiskCache struct {
@@ -656,23 +659,24 @@ type helperSessionRiskCache struct {
 // daemon-written cache. checked is false when the cache is missing, corrupt,
 // stale or there is no native session id; callers must record a coverage gap.
 // A fresh cache without an entry is a valid "no elevated risk" answer.
-func backendSessionRiskScore(policyPath, sessionID string) (float64, bool) {
+func backendSessionRiskScore(policyPath, sessionID string) (float64, string, bool) {
 	if policyPath == "" || sessionID == "" {
-		return 0, false
+		return 0, "", false
 	}
 	data, err := os.ReadFile(filepath.Join(filepath.Dir(policyPath), "session-risk.json"))
 	if err != nil {
-		return 0, false
+		return 0, "", false
 	}
 	var cache helperSessionRiskCache
 	if json.Unmarshal(data, &cache) != nil || cache.Sessions == nil {
-		return 0, false
+		return 0, "", false
 	}
 	updated, err := time.Parse(time.RFC3339, cache.UpdatedAt)
 	if err != nil || time.Since(updated) > sessionRiskMaxAge {
-		return 0, false
+		return 0, "", false
 	}
-	return float64(cache.Sessions[sessionID].RiskScore), true
+	entry := cache.Sessions[sessionID]
+	return float64(entry.RiskScore), entry.AlertID, true
 }
 
 func sessionIDFor(product adapter.ProductID, event map[string]any) string {
