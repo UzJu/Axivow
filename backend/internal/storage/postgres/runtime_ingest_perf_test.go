@@ -91,9 +91,6 @@ func tempIngestMigrationDir(t *testing.T) string {
 		if _, err := fmt.Sscanf(match[1], "%d", &version); err != nil {
 			continue
 		}
-		if version >= 45 && version <= 50 {
-			continue
-		}
 		data, err := os.ReadFile(filepath.Join(source, entry.Name()))
 		if err != nil {
 			t.Fatalf("读取迁移 %s: %v", entry.Name(), err)

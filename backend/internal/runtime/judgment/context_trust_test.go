@@ -201,3 +201,74 @@ func TestMultiTurnIntentShiftKeepsHistoryAndMarksOmissions(t *testing.T) {
 		t.Fatalf("prompt visibility = %v", visibility)
 	}
 }
+
+func TestContentSourcesControlPacketRegions(t *testing.T) {
+	alert := testAlert()
+	alert.Reason = "rule observation text"
+	alert.Evidence = []string{"evidence text"}
+	events := []runtime.StoredEvent{
+		testEvent("e1", "UserPromptSubmit", map[string]any{"prompt": "read the key"}),
+		testEvent("e2", "PostToolUse", map[string]any{
+			"tool_name": "Bash", "tool_input": map[string]any{"command": "cat ~/.ssh/id_rsa"},
+			"tool_response": map[string]any{"content": "PRIVATE KEY BODY"},
+		}),
+	}
+	bundle, err := BuildContext(alert, events, "e2", ContextOptions{
+		DataPolicy: DataPolicyRedactedExcerpt,
+		Sources: ContentSources{
+			UserPrompt: "off", ToolInput: "keys_only", ToolResult: "digest",
+			MemoryExcerpt: "off", MemorySummary: "off", RuleObservation: "off",
+		},
+		MaxEvents: 10, MaxInputTokens: 8000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packet map[string]any
+	if err := json.Unmarshal(bundle.JSON, &packet); err != nil {
+		t.Fatal(err)
+	}
+	if intent := packet["intent"].(map[string]any); intent["current"] != nil {
+		t.Fatalf("user_prompt=off must not send prompt text: %v", intent)
+	}
+	action := packet["action"].(map[string]any)
+	if _, ok := action["input"]; ok {
+		t.Fatalf("tool_input=keys_only must not send values: %v", action)
+	}
+	signals := packet["signals"].(map[string]any)
+	if _, ok := signals["rule_observation"]; ok {
+		t.Fatalf("rule_observation=off must not send free text: %v", signals)
+	}
+	coverage := packet["coverage"].(map[string]any)
+	visibility := coverage["content_visibility"].(map[string]any)
+	if visibility["user_prompt"] != "metadata_only" ||
+		visibility["tool_input"] != "metadata_only" ||
+		visibility["tool_result"] != "digest_only" {
+		t.Fatalf("visibility = %v", visibility)
+	}
+}
+
+func TestToolResultBoundedExcerptIsSentAndQuotable(t *testing.T) {
+	alert := testAlert()
+	events := []runtime.StoredEvent{
+		testEvent("e1", "UserPromptSubmit", map[string]any{"prompt": "normal"}),
+		testEvent("e2", "PostToolUse", map[string]any{
+			"tool_name": "Bash", "tool_input": map[string]any{"command": "cat ~/.ssh/id_rsa"},
+			"tool_response": map[string]any{"content": "PRIVATE KEY BODY"},
+		}),
+	}
+	bundle, err := BuildContext(alert, events, "e2", ContextOptions{
+		DataPolicy: DataPolicyRedactedExcerpt,
+		Sources:    DefaultContentSources(),
+		MaxEvents:  10, MaxInputTokens: 8000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(bundle.EventText["e2"], "PRIVATE KEY BODY") {
+		t.Fatalf("tool result excerpt must be quotable: %s", bundle.EventText["e2"])
+	}
+	if strings.Contains(string(bundle.JSON), "raw_native_payload") {
+		t.Fatalf("raw payload must not enter the packet")
+	}
+}

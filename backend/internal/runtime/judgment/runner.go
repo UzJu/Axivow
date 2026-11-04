@@ -19,6 +19,8 @@ import (
 type Config struct {
 	ProfileID      string
 	DataPolicy     DataPolicy
+	ContextProfile string
+	ContentSources ContentSources
 	MaxEvents      int
 	MaxInputTokens int
 	Shadow         bool
@@ -45,6 +47,12 @@ func (c Config) withSettings(s Settings) Config {
 	c.ProfileID = s.ProfileID
 	if s.DataPolicy == string(DataPolicyRedactedExcerpt) || s.DataPolicy == string(DataPolicyMetadataOnly) {
 		c.DataPolicy = DataPolicy(s.DataPolicy)
+	}
+	if s.ContextProfile != "" {
+		c.ContextProfile = s.ContextProfile
+	}
+	if s.ContentSources != (ContentSources{}) {
+		c.ContentSources = s.ContentSources
 	}
 	if s.MaxEvents > 0 {
 		c.MaxEvents = s.MaxEvents
@@ -282,6 +290,7 @@ func (r *Runner) Evaluate(ctx context.Context, alert runtime.Alert, events []run
 	judgment := r.baseJudgment(alert, eventID, trigger, policyVersion, shadow)
 	bundle, err := BuildContext(alert, events, eventID, ContextOptions{
 		DataPolicy:     r.Config.DataPolicy,
+		Sources:        r.Config.ContentSources,
 		MaxEvents:      r.Config.MaxEvents,
 		MaxInputTokens: r.Config.MaxInputTokens,
 	})
@@ -475,6 +484,7 @@ func (r *Runner) memoryContextOptions() ContextOptions {
 	}
 	return ContextOptions{
 		DataPolicy:         r.Config.DataPolicy,
+		Sources:            r.Config.ContentSources,
 		MaxEvents:          r.Config.MaxEvents,
 		MaxInputTokens:     maxTokens,
 		RecentWindowEvents: r.Config.RecentWindowEvents,

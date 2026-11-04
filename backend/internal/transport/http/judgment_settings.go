@@ -51,7 +51,13 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 	item.ProfileID = strings.TrimSpace(item.ProfileID)
 	item.SessionMemory.Summary.ProfileID = strings.TrimSpace(item.SessionMemory.Summary.ProfileID)
 	if item.DataPolicy == "" {
-		item.DataPolicy = "metadata_only"
+		item.DataPolicy = "redacted_excerpt"
+	}
+	if item.ContextProfile == "" {
+		item.ContextProfile = "balanced"
+	}
+	if item.ContentSources == (judgment.ContentSources{}) {
+		item.ContentSources = judgment.DefaultContentSources()
 	}
 	if item.MaxEvents == 0 {
 		item.MaxEvents = 40
@@ -92,6 +98,7 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		item.CanaryPercent < 0 || item.CanaryPercent > 100 ||
 		(item.FailureMode != "observe" && item.FailureMode != "closed") ||
 		(item.DataPolicy != "metadata_only" && item.DataPolicy != "redacted_excerpt") ||
+		(item.ContextProfile != "minimal" && item.ContextProfile != "balanced" && item.ContextProfile != "extended") ||
 		item.MaxEvents < 1 || item.MaxEvents > 200 ||
 		item.MaxInputTokens < 1000 || item.MaxInputTokens > 32000 ||
 		item.SessionMemory.RecentWindowEvents < 1 || item.SessionMemory.RecentWindowEvents > 200 ||
@@ -103,6 +110,18 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		item.SessionMemory.Summary.MaxInputTokens < 1000 || item.SessionMemory.Summary.MaxInputTokens > 32000 ||
 		item.SessionMemory.Summary.IdleTimeoutSeconds < 60 || item.SessionMemory.Summary.IdleTimeoutSeconds > 86400 {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "研判配置范围无效")
+		return
+	}
+	validSource := func(value string) bool {
+		return value == "off" || value == "keys_only" || value == "digest" || value == "bounded" || value == "claims_only"
+	}
+	if !validSource(item.ContentSources.UserPrompt) ||
+		!validSource(item.ContentSources.ToolInput) ||
+		!validSource(item.ContentSources.ToolResult) ||
+		!validSource(item.ContentSources.MemoryExcerpt) ||
+		!validSource(item.ContentSources.MemorySummary) ||
+		!validSource(item.ContentSources.RuleObservation) {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "内容来源配置无效")
 		return
 	}
 	if item.SessionMemory.Summary.Enabled && !item.SessionMemory.Enabled {
@@ -119,6 +138,8 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		"timeout_ms": saved.TimeoutMS, "shadow": saved.Shadow,
 		"session_memory_enabled": saved.SessionMemory.Enabled,
 		"summary_enabled":        saved.SessionMemory.Summary.Enabled,
+		"context_profile":        saved.ContextProfile,
+		"content_sources":        saved.ContentSources,
 	})
 	writeJSON(w, http.StatusOK, saved)
 }

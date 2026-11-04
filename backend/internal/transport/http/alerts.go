@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -124,4 +125,32 @@ func parseOffset(r *http.Request) int {
 		return 0
 	}
 	return n
+}
+
+type alertDetectionStore interface {
+	ListAlertDetections(context.Context, string, string, int) ([]runtime.AlertDetectionEvent, error)
+}
+
+// handleListAlertDetections returns the immutable detection instances for one
+// alert. Alert triage state is shared; detection history is not overwritten by
+// later judgments.
+func (s *server) handleListAlertDetections(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	store, ok := s.runtime.(alertDetectionStore)
+	if !ok {
+		writeError(w, r, http.StatusServiceUnavailable, "detections_unavailable", "检测历史服务未启用")
+		return
+	}
+	items, err := store.ListAlertDetections(r.Context(), p.User.OrganizationID, r.PathValue("alertID"), 100)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询检测历史失败")
+		return
+	}
+	if items == nil {
+		items = []runtime.AlertDetectionEvent{}
+	}
+	for i := range items {
+		items[i].CategoryLabel = alertCategoryLabel(items[i].Category)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

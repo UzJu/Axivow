@@ -113,6 +113,19 @@ func TestSaveDirectCreatesAIOnlyAlert(t *testing.T) {
 		}
 	}
 
+	detections, err := store.ListAlertDetections(ctx, orgID, first.AlertID, 10)
+	if err != nil || len(detections) != 2 {
+		t.Fatalf("detections=%d err=%v", len(detections), err)
+	}
+	if detections[0].DetectionName != "凭据窃取与外传" || detections[0].Shadow {
+		t.Fatalf("detection history = %+v", detections[0])
+	}
+	for _, alert := range page.Items {
+		if alert.ID == first.AlertID && (alert.AggregationVersion != 2 || alert.DetectionKey == "") {
+			t.Fatalf("AI alert aggregation fields = %+v", alert)
+		}
+	}
+
 	// The endpoint reports the actual execution result for the same AI alert.
 	// Ingestion must update that alert, not create a second rule-less alert.
 	decision, _ := json.Marshal(map[string]any{
