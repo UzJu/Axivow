@@ -3,14 +3,16 @@
 ## 启动
 
 1. 准备 `/etc/axivow/gateway.yaml`（参考 `configs/gateway.yaml`）。
-2. 将控制面令牌、Bundle 公钥、KEK、Key HMAC secret 放入 `/etc/axivow/secrets`，权限 0600。
+2. 将控制面令牌、Bundle 公钥、KEK、Key HMAC secret 放入 `/etc/axivow/secrets`，权限 0600。Docker Compose（`compose.gateway.yaml`）默认把仓库根目录的 `configs/secrets` 只读挂载到该路径；TLS 证书目录需按文件内注释挂载 `configs/tls`。
 3. 启动：
 
 ```bash
 docker compose -f deployments/docker/compose.yaml -f deployments/docker/compose.gateway.yaml --profile gateway up -d gateway
 ```
 
-## 健康检查
+## 健康检查与冒烟
+
+基础探针：
 
 ```bash
 curl -fsS https://gateway.local:8443/livez
@@ -19,6 +21,49 @@ curl -fsS https://gateway.local:8443/metrics | head
 ```
 
 `/readyz` 返回 503 表示 Bundle 未加载或已过期；先检查控制面与 `/var/lib/axivow/gateway/bundle.lkg`。
+
+一键冒烟（`scripts/gateway/smoke.sh`）：
+
+```bash
+# 仅存活/就绪检查
+BASE_URL=https://gateway.local:8443 scripts/gateway/smoke.sh
+
+# 附带一次最小 chat 转发校验（需要虚拟 Key）
+BASE_URL=https://gateway.local:8443 \
+API_KEY_FILE=/etc/axivow/secrets/gateway-smoke-key \
+  scripts/gateway/smoke.sh
+
+# 本地自签证书
+BASE_URL=https://127.0.0.1:8443 INSECURE=1 scripts/gateway/smoke.sh
+```
+
+- 脚本依次检查 `/livez`、`/readyz`；两者非 200 时退出非零并给出排查提示。
+- 提供 `API_KEY` 或 `API_KEY_FILE` 时，额外向 `/v1/chat/completions` 发送一次最小请求，断言非 5xx；未提供时明确输出 SKIP，不把未验证模型转发当成通过。
+- Key 通过 `API_KEY_FILE`（0600）读取，避免写入脚本、仓库或命令行历史；脚本不写死任何密钥。
+- 验证上游转发时应使用真实可用的虚拟 Key 与已发布路由；4xx 只告警不失败，需结合网关日志确认是否为路由/鉴权/上游参数问题。
+
+## 性能基准与回归
+
+基准入口为 `test/load/gateway/run.sh`，覆盖 `inspect.Compile/Scan`、`stream` Framer 与 Detector、`trace.Recorder`、`proxy` 透传与 SSE。
+
+```bash
+# 首次运行：生成当前环境的基线（test/load/gateway/out/baseline.txt）
+test/load/gateway/run.sh
+
+# 后续运行：输出 current 并与 baseline 对比
+BENCH_COUNT=5 test/load/gateway/run.sh
+
+# CI 包装入口；可用 BENCHTIME 缩短单次时长
+BENCHTIME=100ms scripts/ci/gateway-bench.sh
+```
+
+- 安装 `benchstat` 后脚本会打印基线/当前对比：`go install golang.org/x/perf/cmd/benchstat@latest`；未安装时只输出文件路径与安装提示，不伪造回归结论。
+- 基线必须来自目标部署环境，记录主机、CPU、Go 版本与命令行；不要混用不同机器的数据。
+- 回归阈值按 M0b 实测基线与部署目标确定，脚本不硬编码百分比阈值；出现明显劣化时再结合 `benchstat` 的 p 值人工判断是否阻断发布。
+- 环境变量：`OUT_DIR`（输出目录）、`BENCH_COUNT`（重复次数，默认 5）、`BENCHTIME`（单次时长）、`PKG`（测试包）。
+- 1 小时每夜 soak 尚未纳入自动化。当前可在专用环境执行短时检查：
+  `go test ./backend/internal/gateway/proxy/ -run TestSoakProxy -v`
+  正式 soak 需另行监控 goroutine/RSS/fd 回落并记录结果，不能复用短测数字冒充。
 
 ## 证书轮换
 

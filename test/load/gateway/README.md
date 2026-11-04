@@ -36,6 +36,23 @@ Record: QPS, p50/p95/p99, TTFT, errors, connection reuse, RSS, GC count/pause.
 - This is a local mock measurement, not a production benchmark and not a
   model-latency comparison.
 
+## 基准回归
+
+`run.sh` 运行 `./backend/internal/gateway/...` 的全部 benchmark（含 `inspect`、`stream`、`trace`、`proxy`），
+输出 `out/baseline.txt` 与 `out/current.txt`，安装 `benchstat` 时打印对比：
+
+```bash
+# 首次运行生成基线；再次运行对比
+test/load/gateway/run.sh
+BENCH_COUNT=5 test/load/gateway/run.sh
+
+# CI 包装入口（可缩短单次时长）
+BENCHTIME=100ms scripts/ci/gateway-bench.sh
+```
+
+基线必须记录主机、CPU、Go 版本，且只在同一环境内比较；阈值按 M0b 实测基线确定，
+脚本未硬编码回归百分比。`out/` 为本地结果目录，不提交。
+
 ## 官方 SDK 回放
 
 `python3 sdk_replay.py` 用 OpenAI Python SDK 与 Anthropic SDK 以流式方式请求网关，校验 SDK 重组后的文本只包含脱敏占位符、`finish_reason`/`message_stop` 正常。需要：
