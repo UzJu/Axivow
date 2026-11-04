@@ -82,7 +82,8 @@ VALUES ($1,$2,$3,$4) ON CONFLICT (event_id) DO NOTHING`, ev.EventID, ev.Occurred
 }
 
 func (p *PG) QueryAudit(ctx context.Context, decision string, from, to time.Time, limit, offset int) ([]audit.Event, error) {
-	if limit <= 0 || limit > 200 {
+	// The HTTP handler asks for limit+1 rows (up to 201) to detect has_more.
+	if limit <= 0 || limit > 201 {
 		limit = 50
 	}
 	q := `SELECT payload FROM gateway_audit WHERE ($1 = '' OR decision = $1)`

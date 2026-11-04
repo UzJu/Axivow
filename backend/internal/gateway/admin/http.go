@@ -77,7 +77,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/keys/"), "/disable")
-		if err := s.DisableKey(id); err != nil {
+		if err := s.DisableKey(r.Context(), id); err != nil {
 			writeJSON(w, 404, map[string]string{"error": err.Error()})
 			return
 		}
@@ -391,8 +391,11 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			q.Offset = 0
 		}
 		// Fetch one extra row to report has_more without a count(*) over 50M/day.
+		// An unspecified limit stays 0 so the store applies its default.
 		want := q.Limit
-		q.Limit++
+		if want > 0 {
+			q.Limit++
+		}
 		items, err := s.traces.Query(r.Context(), q)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})

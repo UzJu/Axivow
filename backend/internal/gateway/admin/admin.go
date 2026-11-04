@@ -213,15 +213,21 @@ func (s *Store) CreateKey(tenantID, appID string, models []string, ttl time.Dura
 	return k, "axg_" + keyID + "_" + secret, nil
 }
 
-func (s *Store) DisableKey(keyID string) error {
+func (s *Store) DisableKey(ctx context.Context, keyID string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	k, ok := s.keys[keyID]
+	if ok {
+		k.Disabled = true
+		s.keys[keyID] = k
+	}
+	s.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("未知 key: %s", keyID)
 	}
-	k.Disabled = true
-	s.keys[keyID] = k
+	if s.pg != nil {
+		// Persist so the disabled state survives a restart and bundle rebuilds.
+		return s.pg.SaveKey(ctx, k)
+	}
 	return nil
 }
 

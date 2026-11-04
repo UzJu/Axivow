@@ -37,7 +37,7 @@ func TestCreateKeyAndVerify(t *testing.T) {
 	if err != nil || id.AppID != "app" {
 		t.Fatalf("%+v %v", id, err)
 	}
-	if err := s.DisableKey(k.KeyID); err != nil {
+	if err := s.DisableKey(context.Background(), k.KeyID); err != nil {
 		t.Fatal(err)
 	}
 	v.SetKeys([]policy.Key{k})

@@ -108,7 +108,9 @@ func recoverMiddleware(next http.Handler, log *slog.Logger) http.Handler {
 					panic(v) // client/stream aborted; net/http handles it quietly
 				}
 				log.Error("gateway panic", "path", r.URL.Path, "panic", v, "stack", string(debug.Stack()))
-				http.Error(w, `{"error":{"message":"internal_error"}}`, http.StatusInternalServerError)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":{"message":"internal_error"}}`))
 			}
 		}()
 		next.ServeHTTP(w, r)
