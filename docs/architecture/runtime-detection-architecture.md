@@ -7,6 +7,8 @@
 > 前提：开发阶段，不背旧规则/旧结果兼容  
 > 原则：大胆改结构，但不为“新”而新；能用确定性事实层解决的，不交给模型；能用一次模型调用解决的，不拆成多次
 
+> **文档关系**：本文件是架构决策依据，解释为什么这样设计；具体任务、排期、文件和验收以 [18-runtime-detection-development-plan.md](../superpowers/plans/security/18-runtime-detection-development-plan.md) 为准。
+
 ---
 
 ## 1. 结论

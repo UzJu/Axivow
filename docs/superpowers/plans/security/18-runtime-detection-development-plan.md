@@ -7,6 +7,8 @@
 > 前提：开发阶段，不背旧规则/旧结果兼容  
 > 配套架构：[runtime-detection-architecture.md](../../../architecture/runtime-detection-architecture.md)
 
+> **文档关系**：本文件是唯一执行方案，包含阶段、任务、文件、验收和门禁；架构提案只解释设计依据，不单独作为交付计划。
+
 ---
 
 ## 1. 目标与边界
