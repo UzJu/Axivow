@@ -11,7 +11,7 @@ import (
 func dshPreTool(tool string, input map[string]any) adapter.RuntimeEvent {
 	return adapter.RuntimeEvent{
 		Product:         "deepseek-harness",
-		NativeEventName: "PreToolUse",
+		NativeEventName: "tools/pre-execute",
 		Fields: map[string]any{
 			"tool_name":  tool,
 			"tool_input": input,

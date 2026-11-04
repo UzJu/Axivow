@@ -1,6 +1,8 @@
 package ruleexec
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -128,5 +130,28 @@ func TestCanonicalDeepSeekHarnessSubagentSession(t *testing.T) {
 	fork := canonicalForRulepack(dshEvent("session/created", map[string]any{"origin": "fork"}))
 	if fork.NativeEventName != "session/created" {
 		t.Fatalf("plain fork must not become a subagent: %q", fork.NativeEventName)
+	}
+}
+
+// 自保护必须按原生 DSH 事件名匹配：ruleexec 传入的是 tools/pre-execute，
+// 不是 canonical PreToolUse。
+func TestDSHSelfProtectionUsesNativeEvent(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := dshEvent("tools/pre-execute", map[string]any{
+		"tool_name":  "bash",
+		"tool_input": map[string]any{"command": `rm -rf "` + filepath.Join(home, ".axivow") + `"`},
+	})
+	result := Evaluate(event, runtime.Policy{}, Options{RulesUnverified: true})
+	if result.Decision.Action != runtime.ActionDeny {
+		t.Fatalf("action = %q, want deny", result.Decision.Action)
+	}
+	if result.Decision.RuleID != runtime.SelfProtectionRuleID {
+		t.Fatalf("rule = %q", result.Decision.RuleID)
+	}
+	if !result.SelfProtection {
+		t.Fatal("self-protection flag missing")
 	}
 }
