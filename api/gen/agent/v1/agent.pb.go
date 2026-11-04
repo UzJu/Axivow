@@ -1853,9 +1853,15 @@ type JudgeRuntimeEventResponse struct {
 	// alert. The Agent echoes it on the policy-decision event so the control
 	// plane can write the endpoint's actual execution result back to that alert
 	// instead of creating a second, rule-less alert.
-	AlertId       string `protobuf:"bytes,13,opt,name=alert_id,json=alertId,proto3" json:"alert_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	AlertId string `protobuf:"bytes,13,opt,name=alert_id,json=alertId,proto3" json:"alert_id,omitempty"`
+	// effective_action is the backend-authoritative action (allow|review|block).
+	// Enforcement requires enforceable=true and shadow=false.
+	EffectiveAction  string `protobuf:"bytes,14,opt,name=effective_action,json=effectiveAction,proto3" json:"effective_action,omitempty"`
+	Enforceable      bool   `protobuf:"varint,15,opt,name=enforceable,proto3" json:"enforceable,omitempty"`
+	Shadow           bool   `protobuf:"varint,16,opt,name=shadow,proto3" json:"shadow,omitempty"`
+	SemanticsVersion string `protobuf:"bytes,17,opt,name=semantics_version,json=semanticsVersion,proto3" json:"semantics_version,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *JudgeRuntimeEventResponse) Reset() {
@@ -1975,6 +1981,34 @@ func (x *JudgeRuntimeEventResponse) GetPromptVersion() string {
 func (x *JudgeRuntimeEventResponse) GetAlertId() string {
 	if x != nil {
 		return x.AlertId
+	}
+	return ""
+}
+
+func (x *JudgeRuntimeEventResponse) GetEffectiveAction() string {
+	if x != nil {
+		return x.EffectiveAction
+	}
+	return ""
+}
+
+func (x *JudgeRuntimeEventResponse) GetEnforceable() bool {
+	if x != nil {
+		return x.Enforceable
+	}
+	return false
+}
+
+func (x *JudgeRuntimeEventResponse) GetShadow() bool {
+	if x != nil {
+		return x.Shadow
+	}
+	return false
+}
+
+func (x *JudgeRuntimeEventResponse) GetSemanticsVersion() string {
+	if x != nil {
+		return x.SemanticsVersion
 	}
 	return ""
 }
@@ -3194,7 +3228,7 @@ const file_api_proto_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\x12deadline_unix_nano\x18\a \x01(\x03R\x10deadlineUnixNano\"@\n" +
 	"\rJudgeEvidence\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x14\n" +
-	"\x05quote\x18\x02 \x01(\tR\x05quote\"\xe3\x03\n" +
+	"\x05quote\x18\x02 \x01(\tR\x05quote\"\xf5\x04\n" +
 	"\x19JudgeRuntimeEventResponse\x12\x1f\n" +
 	"\vjudgment_id\x18\x01 \x01(\tR\n" +
 	"judgmentId\x12\x18\n" +
@@ -3217,7 +3251,11 @@ const file_api_proto_axivow_agent_v1_agent_proto_rawDesc = "" +
 	" \x01(\x03R\tlatencyMs\x12#\n" +
 	"\rmodel_profile\x18\v \x01(\tR\fmodelProfile\x12%\n" +
 	"\x0eprompt_version\x18\f \x01(\tR\rpromptVersion\x12\x19\n" +
-	"\balert_id\x18\r \x01(\tR\aalertId\"\xa6\b\n" +
+	"\balert_id\x18\r \x01(\tR\aalertId\x12)\n" +
+	"\x10effective_action\x18\x0e \x01(\tR\x0feffectiveAction\x12 \n" +
+	"\venforceable\x18\x0f \x01(\bR\venforceable\x12\x16\n" +
+	"\x06shadow\x18\x10 \x01(\bR\x06shadow\x12+\n" +
+	"\x11semantics_version\x18\x11 \x01(\tR\x10semanticsVersion\"\xa6\b\n" +
 	"\fRuntimeEvent\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x1a\n" +
 	"\bsequence\x18\x02 \x01(\x04R\bsequence\x12#\n" +

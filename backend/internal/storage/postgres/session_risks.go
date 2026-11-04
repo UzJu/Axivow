@@ -39,6 +39,7 @@ JOIN LATERAL (
     FROM runtime_judgments j
     WHERE j.organization_id = s.organization_id
       AND j.verdict IN ('malicious', 'suspicious')
+      AND j.shadow = false
       AND (j.session_id = s.id::text
            OR (j.session_id = s.native_session_id AND j.endpoint_id = s.endpoint_id))
     ORDER BY j.risk_score DESC, j.created_at DESC

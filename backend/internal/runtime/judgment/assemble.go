@@ -323,13 +323,19 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 			EvidenceEventIDs: boundedStrings(alert.EvidenceEventIDs, 12, 80),
 		},
 	}
-	if findings := ruleSignals(alert); len(findings) > 0 {
-		signals.RuleFindings = findings
+	if match, observation := ruleSignals(alert); match != nil {
+		signals.RuleMatch = match
+		signals.RuleObservation = observation
 	}
 
 	doc := contextDoc{
 		SchemaVersion: ContextVersion,
 		RequestID:     current.EventID,
+		Trust: trustDoc{
+			Attested:      []string{"request_id", "session", "policy", "coverage", "signals.rule_match"},
+			AgentReported: []string{"signals.session", "action.native_event", "action.control_point", "action.tool"},
+			UntrustedText: []string{"intent", "action.cwd", "action.input", "history[].summary", "signals.rule_observation", "memory"},
+		},
 		Session: contextMeta{
 			ID:            alert.Scope.RuntimeSessionID,
 			AgentProduct:  alert.Scope.AgentProduct,
@@ -697,10 +703,38 @@ func cloneMemoryCoverage(coverage memory.Coverage) memory.Coverage {
 }
 
 func coverageDocFromMemory(coverage memory.Coverage) coverageDoc {
+	total := int(coverage.EventsTotal)
+	selected := int(coverage.EventsSelected)
+	uncovered := total - selected
+	if uncovered < 0 {
+		uncovered = 0
+	}
+	promptState := "memory_projection"
+	for _, field := range coverage.MissingFields {
+		if field == "memory_content_redacted" {
+			promptState = "metadata_only"
+		}
+	}
 	return coverageDoc{
-		Missing:   append([]string{}, coverage.MissingFields...),
-		Truncated: len(coverage.TruncatedSections) > 0,
-		Events:    int(coverage.EventsSelected),
+		SchemaVersion:    "coverage-2",
+		Scope:            "session_memory",
+		Missing:          append([]string{}, coverage.MissingFields...),
+		Truncated:        len(coverage.TruncatedSections) > 0,
+		Events:           selected,
+		EventsTotal:      total,
+		EventsSelected:   selected,
+		EventsUncovered:  uncovered,
+		CoverageComplete: uncovered == 0,
+		ContentVisibility: map[string]string{
+			"user_prompt":     promptState,
+			"tool_input":      promptState,
+			"tool_result":     "digest_only",
+			"file_content":    "not_collected",
+			"mcp_description": "not_collected",
+			"assistant_text":  "not_collected",
+			"memory":          promptState,
+		},
+		TruncationReasons: append([]string{}, coverage.TruncatedSections...),
 	}
 }
 

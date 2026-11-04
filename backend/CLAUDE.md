@@ -91,3 +91,8 @@
 - `data_policy=metadata_only` 时记忆只保存结构/计数，不保存 prompt、命令、路径或 URL 内容；`redacted_excerpt` 才保存脱敏摘录。记忆表已接入保留清理，不能比源事件保留更久。
 - 会话对话读取按 `(organization, endpoint, agent_product, native_session_id)` 合并同原生会话的全部非 synthetic 内部片段（Hook/Mods 可能因身份字段不同被拆成多行），再按 `(observed_at, sequence, event_id)` 去重；`/sessions/{id}/conversation` 与 `/runtime/alerts/{id}/conversation` 共用此窗口。Mods 的 turn answer、session.append 消息和工具事件在 `conversation` 投影中补齐，正文仍受 `runtime:read_sensitive` 门控。
 - 同步 gRPC 研判和异步告警研判按组织读取 `profile_id`、`data_policy`、`max_events`、`max_input_tokens`、`shadow`；组织设置覆盖部署默认值。连续会话、告警和同步 gRPC 路径均优先使用有界会话记忆快照（同步路径按 native session 解析，当前事件仍来自请求，不伪造证据）；快照不可用时回退原事件窗口。
+- 上下文契约版本为 `runtime-context-3`，提示词为 `runtime-judge-004`。`signals.rule_match` 只放规则标识/枚举，`signals.rule_observation` 才放可能引用 prompt/工具输入的 reason/evidence；提示词必须把后者明确标为不可信，不能把规则 evidence 当 trusted metadata。
+- `context_coverage` 使用 `coverage-2`：`events_total`/`events_selected`/`events_uncovered`/`coverage_complete`、`prompt_history`、`content_visibility`、`truncation_reasons` 和模型 `model_missing_context`。coverage 必须由上下文构建器在写字段时记录，不能用“事件存在”推断“内容可见”；`tool_result` 正文当前不发送，只能声明为 `digest_only` 或 `absent`。
+- 新组织默认 `data_policy=redacted_excerpt`，支持多轮意图检测；已有组织行保持原值。`metadata_only` 必须在控制台明确提示“不发送提示正文，AI 无法判断多轮意图”。默认变更不自动改写已有组织配置。
+- 模型结论与执行语义分离：`verdict` 是分类，`recommended_action` 只是建议；后端派生 `effective_action`（allow/review/block）和 `enforceable`，Agent 只在 `effective_action=block && enforceable && !shadow` 时阻断，不能自行按 verdict/confidence 重新推断。`semantics_version=runtime-effective-1` 时按新语义执行，缺失时走旧 Agent 兼容分支。
+- `model_missing_context` 持久化在 `runtime_judgments.model_missing_context`；它只表达模型自报缺口，平台 `context_coverage` 是权威覆盖率。shadow 研判不产生实际阻断，告警必须显式展示影子标记；会话风险快路径只消费非 shadow 风险。

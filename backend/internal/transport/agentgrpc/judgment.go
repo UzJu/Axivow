@@ -71,7 +71,7 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 	alert := syntheticAlert(auth, req, events, currentEventID)
 	runner := s.judgments.ForOrganization(judgeCtx, auth.Installation.OrganizationID)
 	result := runner.Evaluate(judgeCtx, alert, events, currentEventID,
-		judgment.TriggerPolicyDecision, req.PolicyVersion, false)
+		judgment.TriggerPolicyDecision, req.PolicyVersion, runner.Config.Shadow)
 	// If the organization has memory enabled and the native session is already
 	// known, use the bounded snapshot instead of only the small Agent window.
 	// The current event is still taken verbatim from the request; projections
@@ -104,7 +104,7 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 				})
 				if buildErr == nil {
 					result = runner.EvaluateBundle(judgeCtx, alert, bundle, currentEventID,
-						judgment.TriggerPolicyDecision, req.PolicyVersion, false)
+						judgment.TriggerPolicyDecision, req.PolicyVersion, runner.Config.Shadow)
 				}
 			}
 		}
@@ -132,6 +132,10 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 		ModelProfile:      result.ModelProfile,
 		PromptVersion:     result.PromptVersion,
 		AlertId:           result.AlertID,
+		EffectiveAction:   result.EffectiveAction,
+		Enforceable:       result.Enforceable,
+		Shadow:            result.Shadow,
+		SemanticsVersion:  result.SemanticsVersion,
 	}
 	for _, item := range result.Evidence {
 		resp.Evidence = append(resp.Evidence, &agentv1.JudgeEvidence{EventId: item.EventID, Quote: item.Quote})

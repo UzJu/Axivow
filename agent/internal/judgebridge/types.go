@@ -143,7 +143,12 @@ type Response struct {
 	// AlertID is the AI alert created by this synchronous judgment. The helper
 	// echoes it on the policy-decision event so the backend can record the
 	// endpoint's actual execution result on the same alert.
-	AlertID string `json:"alert_id,omitempty"`
+	JudgmentID       string `json:"judgment_id,omitempty"`
+	AlertID          string `json:"alert_id,omitempty"`
+	EffectiveAction  string `json:"effective_action,omitempty"`
+	Enforceable      bool   `json:"enforceable"`
+	Shadow           bool   `json:"shadow"`
+	SemanticsVersion string `json:"semantics_version,omitempty"`
 }
 
 // Judge sends one request to the local daemon bridge.

@@ -34,7 +34,8 @@ const judgmentSelect = `SELECT id, organization_id, COALESCE(alert_id::text, '')
        categories, evidence, rationale, recommended_action, model_profile, model_name,
        model_revision, prompt_version, context_version, policy_version, context_hash,
        trigger_kind, shadow, cache_hit, input_tokens, output_tokens, latency_ms,
-       error_code, created_at, updated_at, COALESCE(context_coverage, '{}'::jsonb)
+       error_code, created_at, updated_at, COALESCE(context_coverage, '{}'::jsonb),
+       COALESCE(model_missing_context, '[]'::jsonb)
 FROM runtime_judgments`
 
 // enqueueJudgmentJob writes one outbox row inside the event ingest transaction.
@@ -176,10 +177,10 @@ INSERT INTO runtime_judgments
    recommended_action, model_profile, model_name, model_revision, prompt_version,
    context_version, policy_version, context_hash, trigger_kind, shadow, cache_hit,
    input_tokens, output_tokens, latency_ms, error_code, created_at, updated_at,
-   context_coverage)
+   context_coverage, model_missing_context)
 VALUES ($1, NULLIF($2, '')::uuid, $3, NULLIF($4, ''), NULLIF($5, '')::uuid, NULLIF($6, ''),
         NULLIF($7, ''), $8, NULLIF($9, ''), $10, $11, $12, $13, $14, $15, $16, $17, $18,
-        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
 ON CONFLICT DO NOTHING
 RETURNING id`,
 		j.OrganizationID, j.AlertID, j.EventID, j.SessionID, j.EndpointID, j.RuleID, j.ControlPoint,
@@ -187,7 +188,7 @@ RETURNING id`,
 		j.RecommendedAction, j.ModelProfile, j.ModelName, j.ModelRevision, j.PromptVersion,
 		j.ContextVersion, j.PolicyVersion, j.ContextHash, string(j.TriggerKind), j.Shadow, j.CacheHit,
 		j.InputTokens, j.OutputTokens, j.LatencyMS, j.ErrorCode, j.CreatedAt, j.UpdatedAt,
-		contextCoverageJSON(j.ContextCoverage)).Scan(&id)
+		contextCoverageJSON(j.ContextCoverage), missingContextJSON(j.MissingContext)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		existing, getErr := scanJudgment(tx.QueryRow(ctx, judgmentSelect+`
 WHERE organization_id = $1 AND event_id = $2
@@ -242,10 +243,10 @@ INSERT INTO runtime_judgments
    recommended_action, model_profile, model_name, model_revision, prompt_version,
    context_version, policy_version, context_hash, trigger_kind, shadow, cache_hit,
    input_tokens, output_tokens, latency_ms, error_code, created_at, updated_at,
-   context_coverage)
+   context_coverage, model_missing_context)
 VALUES ($1, NULLIF($2, '')::uuid, $3, NULLIF($4, ''), NULLIF($5, '')::uuid, NULLIF($6, ''),
         NULLIF($7, ''), $8, NULLIF($9, ''), $10, $11, $12, $13, $14, $15, $16, $17, $18,
-        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
 ON CONFLICT DO NOTHING
 RETURNING id`,
 		j.OrganizationID, j.AlertID, j.EventID, j.SessionID, j.EndpointID, j.RuleID, j.ControlPoint,
@@ -253,7 +254,7 @@ RETURNING id`,
 		j.RecommendedAction, j.ModelProfile, j.ModelName, j.ModelRevision, j.PromptVersion,
 		j.ContextVersion, j.PolicyVersion, j.ContextHash, string(j.TriggerKind), j.Shadow, j.CacheHit,
 		j.InputTokens, j.OutputTokens, j.LatencyMS, j.ErrorCode, j.CreatedAt, j.UpdatedAt,
-		contextCoverageJSON(j.ContextCoverage)).Scan(&id)
+		contextCoverageJSON(j.ContextCoverage), missingContextJSON(j.MissingContext)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		existing, getErr := scanJudgment(s.pool.QueryRow(ctx, judgmentSelect+`
 WHERE organization_id = $1 AND event_id = $2
@@ -285,6 +286,14 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 		slog.Warn("写入高风险会话记忆标记失败", "event_id", j.EventID, "error", err)
 	}
 	return j, nil
+}
+
+func missingContextJSON(values []string) json.RawMessage {
+	raw, err := json.Marshal(nonNilStrings(values))
+	if err != nil {
+		return json.RawMessage(`[]`)
+	}
+	return raw
 }
 
 func (s *Store) FailJob(ctx context.Context, job judgment.Job, code string) error {
@@ -421,7 +430,7 @@ type judgmentScanner interface {
 
 func scanJudgment(row judgmentScanner) (judgment.Judgment, error) {
 	var j judgment.Judgment
-	var categories, evidence, coverage []byte
+	var categories, evidence, coverage, missing []byte
 	var status, verdict, triggerKind string
 	if err := row.Scan(
 		&j.ID, &j.OrganizationID, &j.AlertID, &j.EventID, &j.SessionID, &j.EndpointID,
@@ -430,7 +439,7 @@ func scanJudgment(row judgmentScanner) (judgment.Judgment, error) {
 		&j.ModelName, &j.ModelRevision, &j.PromptVersion, &j.ContextVersion,
 		&j.PolicyVersion, &j.ContextHash, &triggerKind, &j.Shadow, &j.CacheHit,
 		&j.InputTokens, &j.OutputTokens, &j.LatencyMS, &j.ErrorCode, &j.CreatedAt, &j.UpdatedAt,
-		&coverage,
+		&coverage, &missing,
 	); err != nil {
 		return judgment.Judgment{}, err
 	}
@@ -439,6 +448,11 @@ func scanJudgment(row judgmentScanner) (judgment.Judgment, error) {
 	j.TriggerKind = judgment.TriggerKind(triggerKind)
 	if len(coverage) > 0 {
 		j.ContextCoverage = json.RawMessage(coverage)
+	}
+	if len(missing) > 0 {
+		if err := json.Unmarshal(missing, &j.MissingContext); err != nil {
+			return judgment.Judgment{}, fmt.Errorf("解析模型 missing_context: %w", err)
+		}
 	}
 	if err := json.Unmarshal(categories, &j.Categories); err != nil {
 		return judgment.Judgment{}, fmt.Errorf("解析研判分类: %w", err)

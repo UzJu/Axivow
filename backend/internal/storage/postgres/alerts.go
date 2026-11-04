@@ -89,11 +89,16 @@ DO UPDATE SET
   rule_severity = CASE WHEN EXCLUDED.rule_severity <> '' THEN EXCLUDED.rule_severity ELSE runtime_alerts.rule_severity END,
   category = CASE WHEN EXCLUDED.category <> '' THEN EXCLUDED.category ELSE runtime_alerts.category END,
   control_point = CASE WHEN EXCLUDED.control_point <> '' THEN EXCLUDED.control_point ELSE runtime_alerts.control_point END,
-  decision_action = EXCLUDED.decision_action,
+  decision_action = CASE
+    WHEN runtime_alerts.decision_action = 'denied' AND EXCLUDED.decision_action = 'would_block' THEN runtime_alerts.decision_action
+    ELSE EXCLUDED.decision_action END,
   rule_mode = CASE WHEN EXCLUDED.rule_mode <> '' THEN EXCLUDED.rule_mode ELSE runtime_alerts.rule_mode END,
-  reason = CASE WHEN EXCLUDED.reason <> '' THEN EXCLUDED.reason ELSE runtime_alerts.reason END,
+  reason = CASE WHEN runtime_alerts.reason = '' THEN EXCLUDED.reason ELSE runtime_alerts.reason END,
   evidence = CASE WHEN EXCLUDED.evidence <> '[]'::jsonb THEN EXCLUDED.evidence ELSE runtime_alerts.evidence END,
-  effect_status = CASE WHEN EXCLUDED.effect_status <> '' THEN EXCLUDED.effect_status ELSE runtime_alerts.effect_status END,
+  effect_status = CASE
+    WHEN runtime_alerts.effect_status = 'enforced' AND EXCLUDED.effect_status = 'not_applied' THEN runtime_alerts.effect_status
+    WHEN EXCLUDED.effect_status <> '' THEN EXCLUDED.effect_status
+    ELSE runtime_alerts.effect_status END,
   policy_version = EXCLUDED.policy_version,
   model_version = EXCLUDED.model_version,
   scope = EXCLUDED.scope,
@@ -103,7 +108,7 @@ DO UPDATE SET
     WHEN runtime_alerts.asset_id IS NULL AND EXCLUDED.asset_id IS NOT NULL THEN EXCLUDED.asset_link_source
     WHEN runtime_alerts.asset_link_source = '' THEN EXCLUDED.asset_link_source
     ELSE runtime_alerts.asset_link_source END,
-  detection_name = CASE WHEN EXCLUDED.detection_name <> '' THEN EXCLUDED.detection_name ELSE runtime_alerts.detection_name END,
+  detection_name = CASE WHEN runtime_alerts.detection_name = '' THEN EXCLUDED.detection_name ELSE runtime_alerts.detection_name END,
   updated_at = now()
 RETURNING id`
 

@@ -73,6 +73,7 @@ function alert(overrides: Partial<RuntimeAlert> = {}): RuntimeAlert {
     rule_id: 'rule-1',
     detection: {
       source: 'rule',
+      shadow: false,
       source_label: '规则命中',
       source_note: '确定性规则命中；AI 是否研判需查看 AI 研判列。',
       display_title: '执行危险命令',
@@ -771,6 +772,7 @@ describe('RuntimeAlertsPage AI-only detection basis', () => {
           effect_status: 'not_applied',
           detection: {
             source: 'ai',
+            shadow: false,
             source_label: 'AI 上下文命中',
             source_note: '模型基于会话上下文命中；没有规则命中，AI 结论不能单独表示已阻断。',
             display_title: 'AI 上下文：凭据窃取与外传',

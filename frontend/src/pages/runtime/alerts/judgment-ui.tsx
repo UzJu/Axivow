@@ -276,10 +276,13 @@ export function DetectionSourceTag({
     return <Tag color="default">—</Tag>;
   }
   return (
-    <Tooltip title={detection.source_note}>
-      <Tag color={detectionSourceColors[detection.source] ?? 'default'}>
-        {detection.source_label}
-      </Tag>
-    </Tooltip>
+    <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+      <Tooltip title={detection.source_note}>
+        <Tag color={detectionSourceColors[detection.source] ?? 'default'}>
+          {detection.source_label}
+        </Tag>
+      </Tooltip>
+      {detection.shadow ? <Tag color="gold">影子</Tag> : null}
+    </span>
   );
 }

@@ -785,3 +785,87 @@ func TestSessionRiskBlockCarriesAlertID(t *testing.T) {
 		t.Fatalf("session-risk decision = %+v", decision)
 	}
 }
+
+func TestJudgeSyncUsesBackendEffectiveAction(t *testing.T) {
+	cases := []struct {
+		name         string
+		response     judgebridge.Response
+		wantBlock    bool
+		wantDecision bool
+	}{
+		{
+			name: "enforceable block",
+			response: judgebridge.Response{
+				Verdict: "malicious", Confidence: 0.95, EffectiveAction: "block",
+				Enforceable: true, SemanticsVersion: "runtime-effective-1",
+				JudgmentID: "judgment-1", AlertID: "alert-1", Rationale: "credential theft",
+			},
+			wantBlock: true, wantDecision: true,
+		},
+		{
+			name: "shadow block is not enforceable",
+			response: judgebridge.Response{
+				Verdict: "malicious", Confidence: 0.95, EffectiveAction: "block",
+				Enforceable: false, Shadow: true, SemanticsVersion: "runtime-effective-1",
+				AlertID: "alert-1", Rationale: "credential theft",
+			},
+			wantBlock: false,
+		},
+		{
+			name: "review is not enforceable",
+			response: judgebridge.Response{
+				Verdict: "malicious", Confidence: 0.95, EffectiveAction: "review",
+				Enforceable: false, SemanticsVersion: "runtime-effective-1",
+				AlertID: "alert-1", Rationale: "needs review",
+			},
+			wantBlock: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			response := tc.response
+			srv, err := judgebridge.Start(judgebridge.Options{
+				Handler: func(context.Context, judgebridge.Request) (judgebridge.Response, error) {
+					return response, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer srv.Close()
+			home := t.TempDir()
+			if err := judgebridge.SaveState(judgebridge.StatePath(home), judgebridge.State{URL: srv.URL(), Capability: srv.Capability()}); err != nil {
+				t.Fatal(err)
+			}
+			policy := runtime.PolicyBundle{
+				Version: "p-1",
+				Runtime: runtime.Policy{Mode: runtime.ModeBlock, Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{
+					Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 1000, MinConfidence: 0.8,
+				}}},
+			}
+			spool := filepath.Join(t.TempDir(), "events.jsonl")
+			payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash"}`)
+			out := judgeSync(context.Background(), Options{Home: home, SpoolPath: spool}, "claude-code", payload, policy, "instance-1", judgeHistory{})
+			if got := len(out) > 0 && strings.Contains(string(out), "Axivow Security blocked"); got != tc.wantBlock {
+				t.Fatalf("block=%v want %v, out=%s", got, tc.wantBlock, out)
+			}
+			records, _, err := runtime.ReadEventRecords(spool, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, rec := range records {
+				if rec.NativeEventName == "AxivowPolicyDecision" {
+					found = true
+					if rec.Fields["effective_action"] != string(tc.response.EffectiveAction) ||
+						rec.Fields["semantics_version"] != tc.response.SemanticsVersion {
+						t.Fatalf("decision fields = %+v", rec.Fields)
+					}
+				}
+			}
+			if found != tc.wantDecision {
+				t.Fatalf("decision event found=%v want %v", found, tc.wantDecision)
+			}
+		})
+	}
+}

@@ -116,6 +116,7 @@ func buildAlertDetection(alert runtime.Alert, canReadJudgment bool) *runtime.Ale
 
 	detection := &runtime.AlertDetection{
 		Source:            source,
+		Shadow:            alert.Judgment != nil && alert.Judgment.Shadow,
 		SourceLabel:       sourceLabel,
 		SourceNote:        sourceNote,
 		RuleID:            ruleID,
