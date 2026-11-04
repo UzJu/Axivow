@@ -131,7 +131,7 @@ v1 保持可读（标 `v1`/legacy，不承诺跨重投去重）；新插件只�
 
 - canonical 只读视图：`tools/pre-execute → PreToolUse`、`tool/result → PostToolUse`（补 `tool_response`）、`user/message → UserPromptSubmit`（仅 `source_kind` 为空或 `user`）、`session/created → ModsAgentSpawn`（仅 `origin=subagent` 且有 parentSession）。`agent/pre-step` 不映射成用户意图，因为它混有历史工具文本。
 - 工具事实先支持有源码证据的 `bash(command)`、`read/write/edit(file_path)` 与 `str_replace_editor`；其余工具显式记录覆盖缺口，不复用不匹配的 Bash 规则。
-- 两个同步控制点尚未实机验证，`ruleexec.Options.RulesUnverified=true`：策略与内置规则的 deny/redact 一律降级为 would_block/would_redact。这是相对旧行为的**明确变更**：旧版本可能在 pending_review 下输出 deny。
+- 默认 `ruleexec.Options.RulesUnverified=true`：策略与内置规则的 deny/redact 一律降级为 would_block/would_redact。部署在目标 Harness 版本完成两个同步控制点的实机验证后，可通过 `integrations.deepseek_harness.trust_control_points: true` 显式启用真实拒绝；默认仍为 false。
 - 评估回执：v2 信封按 `(event_id, 输入摘要)` 持久记录首次决策、命中与覆盖。helper 已执行但响应丢失时，CLI 回退复用回执，不再累计预算/用量/污点；摘要不一致拒绝复用并记缺口，回执损坏记 `replay_unknown`。回执目录有 24h / 4096 条上限。
 - 会话状态文件的读改写使用跨进程锁（`rulepack-session.lock`），锁超时记覆盖缺口，不把“未更新”当成已检查。
 

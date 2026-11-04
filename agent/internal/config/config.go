@@ -61,6 +61,10 @@ type DeepSeekHarnessIntegrationConfig struct {
 	FailClosed bool `yaml:"fail_closed"`
 	// MaxObserveInflight bounds fallback CLI subprocesses for observations.
 	MaxObserveInflight int `yaml:"max_observe_inflight"`
+	// TrustControlPoints asserts that both synchronous control points were
+	// verified on the target Harness build, allowing policies and builtin rules
+	// to actually deny. Default false keeps them at would_block.
+	TrustControlPoints bool `yaml:"trust_control_points"`
 }
 
 // IsEnabled reports whether DeepSeek Harness bundle installation is enabled;

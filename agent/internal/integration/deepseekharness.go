@@ -24,6 +24,9 @@ type DeepSeekHarnessSettings struct {
 	HookTimeoutSeconds int
 	FailClosed         bool
 	MaxObserveInflight int
+	// TrustControlPoints marks the synchronous control points as verified on
+	// the target Harness build. Empty/false keeps rules at would_block.
+	TrustControlPoints bool
 	// StateDir is the per-user Axivow state directory that holds the runtime
 	// inventory cache (the event spool's directory). Empty falls back to
 	// <home>/.axivow.
@@ -49,10 +52,11 @@ func (h *DeepSeekHarness) Configure(settings DeepSeekHarnessSettings) {
 	defer h.mu.Unlock()
 	h.settings = settings
 	h.adapter.Configure(deepseekharness.Configuration{
-		Enabled:    settings.Enabled,
-		Home:       settings.Home,
-		Profile:    settings.Profile,
-		BinaryPath: settings.BinaryPath,
+		Enabled:       settings.Enabled,
+		Home:          settings.Home,
+		Profile:       settings.Profile,
+		BinaryPath:    settings.BinaryPath,
+		RulesVerified: settings.TrustControlPoints,
 	})
 }
 

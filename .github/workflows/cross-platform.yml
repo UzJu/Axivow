@@ -215,6 +215,7 @@ jobs:
               enabled: true
               home: "$DSH_W"
               profile: headless
+              trust_control_points: true
           YAML
           "$AGENT_BIN" install --config "$RUNNER_TEMP/agent.yaml" --agent deepseek-harness
           STATE_FILE="$(find "$STATE" -name 'deepseek-harness-*.json' 2>/dev/null | head -n1)"
@@ -325,6 +326,24 @@ jobs:
           test "$HASH_BEFORE" = "$HASH_AFTER"
           grep -q '"rule_id":"self-protection"' "$RUNNER_TEMP/axivow-state/events.jsonl"
 
+      - name: Verify policy denial with verified control points
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/axivow-state/policy.json" <<'JSON'
+          {"version":"ci-policy","mode":"block","products":["deepseek-harness"],"rules":[{"id":"ci-policy-deny","priority":1,"event":"tools/pre-execute","action":"deny"}]}
+          JSON
+          kill "$(cat "$RUNNER_TEMP/mock.pid")" 2>/dev/null || true
+          unset MOCK_TOOL_JSON MOCK_TOOL_NAME
+          node scripts/ci/mock-deepseek.mjs > "$RUNNER_TEMP/mock-policy.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/mock.pid"
+          sleep 1
+          mkdir -p "$RUNNER_TEMP/workspace-policy"
+          cd "$RUNNER_TEMP/workspace-policy"
+          bash "$GITHUB_WORKSPACE/scripts/ci/dsh.sh" --profile headless "policy deny" > "$RUNNER_TEMP/headless-policy.log" 2>&1 || true
+          test ! -f dsh-marker.txt
+          grep -q '"rule_id":"ci-policy-deny"' "$RUNNER_TEMP/axivow-state/events.jsonl"
+
       - name: Stop mock model
         if: always()
         shell: bash
@@ -353,6 +372,8 @@ jobs:
             ${{ runner.temp }}/headless-block.log
             ${{ runner.temp }}/mock.log
             ${{ runner.temp }}/mock-tool.log
+            ${{ runner.temp }}/mock-policy.log
+            ${{ runner.temp }}/headless-policy.log
             ${{ runner.temp }}/headless-tool-block.log
             ${{ runner.temp }}/axivow-state/events.jsonl
           if-no-files-found: warn

@@ -164,8 +164,12 @@ func (a *Adapter) Capabilities(home string) []adapter.Capability {
 		syncState := state
 		syncReason := reason
 		if state == adapter.CapabilitySupported {
-			syncState = adapter.CapabilityPendingReview
-			syncReason = "控制点已按上游源码契约接入，尚未在真实 Harness 运行时验证；策略只产出 would_block"
+			if a.RulesVerified() {
+				syncReason = "控制点已由部署显式声明在目标 Harness 版本完成实机验证；策略与内置规则可实际拒绝"
+			} else {
+				syncState = adapter.CapabilityPendingReview
+				syncReason = "控制点已按上游源码契约接入，尚未在真实 Harness 运行时验证；策略只产出 would_block"
+			}
 		}
 		caps = append(caps, adapter.Capability{
 			Name: "hook:sync:" + event, State: syncState, Actions: []string{"observe", "block"},
