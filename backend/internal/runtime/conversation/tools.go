@@ -144,6 +144,11 @@ func (b *itemBuilder) toolItem(record *toolRecord) Item {
 		}
 	}
 	id := "tool:" + record.toolID
+	// The event id keeps the item unique when Hook and Mods fragments report
+	// the same native tool id.
+	if record.startID != "" {
+		id += ":" + record.startID
+	}
 	if record.toolID == "" {
 		id = "tool:" + record.startID
 		if record.startID == "" {
