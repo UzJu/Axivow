@@ -121,6 +121,7 @@ S00 的镜像修复：`deployments/docker/Dockerfile.backend` 改为 `CGO_ENABLE
 
 ### S14 边界能力（有证据的不支持）
 
+- 新增 `trust_control_points` 显式开关：默认 false，策略/内置规则只产出 would_block；部署在目标 Harness 版本完成实机验证后设为 true，才允许真实拒绝。CI 已在 Linux 与 macOS 上用一条平台策略 deny 规则验证真实工具阻断。
 - `hook:redact` 仍是 `unsupported`：策略 redact 命中时只输出 `allow + would_action=redact`，决策与 spool 中都不出现改写值；参数在策略前已冻结。
 - 单 Session 取消已实现本地协议：CLI `control` → helper 受认证队列（64 条、60 秒过期、command_id 幂等）→ bundle 轮询 → 按 Session+run 精确 `agent.cancel()` → 等待 `whenIdle` 5 秒 → `AxivowControlResult`。能力状态为 `pending_review`（未实机验证）；旧 run 不命中新 run，共享 Host 不终止，后台 job 与外部 subagent 不在保证范围。
 - 沙箱：需要独立 Linux runner、Docker Engine + runsc 与固定 harness 镜像；本机无 Docker，未实现也未声明。
@@ -159,7 +160,8 @@ Linux（ubuntu-latest）全部步骤 success：
 4. 真实会话产生 `tool/call`→`tool/result`，工具写入 `dsh-marker.txt`；
 5. `fail_closed=true` 且 helper/CLI 均不可用时，`agent/pre-step` 拒绝，模型调用次数不变；
 6. 自保护命中时 `tools/pre-execute` 实际拒绝，bundle `package.json` 哈希不变，spool 出现 `rule_id=self-protection`；
-7. 卸载后状态文件与自有 bundle 清理。
+7. `trust_control_points=true` 时，平台策略 deny 在 `tools/pre-execute` 实际阻断工具，spool 出现 `rule_id=ci-policy-deny`；
+8. 卸载后状态文件与自有 bundle 清理。
 
 macOS 同一脚本在 `macos-15-intel` 上全部步骤 success。三平台均已完成真实 Harness 的安装、会话、拒绝与卸载验收。
 
