@@ -50,7 +50,7 @@ func e2eChain(t *testing.T, route routing.Route, upstream *httptest.Server) (htt
 	insp := pipeline.New(nil, 1<<20, "block", nil, nil, slog.Default())
 	insp.SetCompiled(e2eCompiled(t))
 	opts := Options{
-		InspectJSON: func(body []byte) ([]byte, bool, error) {
+		InspectJSON: func(_ context.Context, body []byte) ([]byte, bool, error) {
 			return insp.Compiled().RedactJSON(body)
 		},
 		SSEWrap: func(ctx context.Context, r routing.Route, body io.Reader) io.ReadCloser {

@@ -294,3 +294,16 @@ func (s *Store) PublishedPolicyBundle(ctx context.Context, orgID string) (string
 	}
 	return yamlText, version, true, nil
 }
+
+// PublishedSensitivePolicy returns the latest published sensitive-data policy
+// revision only; the gateway derives its detectors and rules from it.
+func (s *Store) PublishedSensitivePolicy(ctx context.Context, orgID string) (string, string, bool, error) {
+	rev, err := s.latestPublishedRevision(ctx, orgID, policy.CategorySensitiveData)
+	if err != nil {
+		return "", "", false, err
+	}
+	if !rev.OK {
+		return "", "", false, nil
+	}
+	return rev.YAML, publishedRevisionLabel(rev), true, nil
+}

@@ -150,7 +150,19 @@ func (c *Compiled) Redact(value string, hits []Hit) string {
 	for _, cr := range c.rules {
 		byID[cr.rule.ID] = cr
 	}
-	return redactString(value, hits, byID)
+	// Observe/alert rules must never modify the payload; only redact/block do.
+	active := make([]Hit, 0, len(hits))
+	for _, h := range hits {
+		cr, ok := byID[h.RuleID]
+		if !ok || cr.rule.Mode == "observe" {
+			continue
+		}
+		if cr.rule.Action != "redact" && cr.rule.Action != "block" {
+			continue
+		}
+		active = append(active, h)
+	}
+	return redactString(value, active, byID)
 }
 
 func (c *Compiled) Evaluate(fields []protocol.TextField, policyMode string) Decision {

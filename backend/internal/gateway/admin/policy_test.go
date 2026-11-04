@@ -12,7 +12,7 @@ func TestGatewayRulesMapActionsAndDirections(t *testing.T) {
 		{ID: "mask1", Detector: "pii.phone_cn", Action: "redact"},
 		{ID: "obs1", Detector: "pii.email", Action: "deny", Mode: "observe"},
 		{ID: "empty"},
-	})
+	}, "block")
 	if len(rules) != 6 {
 		t.Fatalf("want 6 rules, got %d", len(rules))
 	}

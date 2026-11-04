@@ -27,6 +27,8 @@ export type GatewayAudit = {
   protocol?: string;
   http_status?: number;
   latency_ms?: number;
+  ttft_ms?: number;
+  stream?: boolean;
   findings?: GatewayFindingSummary[];
 };
 
@@ -124,6 +126,14 @@ export type GatewaySeriesPoint = {
 };
 
 export type GatewayModelUsage = { model: string; requests: number; tokens: number };
+
+export async function publishPolicy(): Promise<{
+  revision: number;
+  version: string;
+  signature: string;
+}> {
+  return request('/api/v1/gateway/policy/publish', { method: 'POST' });
+}
 
 export async function getUsageSeries(params?: {
   from?: string;

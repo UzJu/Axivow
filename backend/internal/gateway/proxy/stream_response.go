@@ -22,7 +22,7 @@ type Options struct {
 	Credential func(ctx context.Context, providerID string) (header, value string, err error)
 	// InspectJSON rewrites a non-streaming JSON response. blocked fails the
 	// response closed (403) instead of forwarding model output unchecked.
-	InspectJSON func(body []byte) (out []byte, blocked bool, err error)
+	InspectJSON func(ctx context.Context, body []byte) (out []byte, blocked bool, err error)
 	// Strict buffers and rewrites the whole response for strict routes.
 	Strict    func([]byte) ([]byte, error)
 	StrictMax int64
