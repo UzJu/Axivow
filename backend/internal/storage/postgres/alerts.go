@@ -226,19 +226,25 @@ func recordAlert(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, 
 		// instead of inserting a second, rule-less alert.
 		_, err := tx.Exec(ctx, `
 UPDATE runtime_alerts
-SET decision_action = $3,
-    effect_status = $4,
+SET decision_action = CASE
+      WHEN decision_action = 'denied' AND $3 = 'would_block' THEN decision_action
+      ELSE $3 END,
+    effect_status = CASE
+      WHEN effect_status = 'enforced' AND $4 = 'not_applied' THEN effect_status
+      ELSE $4 END,
     policy_version = CASE WHEN $5 <> '' THEN $5 ELSE policy_version END,
-    last_seen = GREATEST(last_seen, $6),
+    last_seen = GREATEST(last_seen, LEAST($6, now())),
     evidence_event_ids = (
       SELECT COALESCE(jsonb_agg(DISTINCT elem), '[]'::jsonb)
       FROM jsonb_array_elements(evidence_event_ids || to_jsonb(ARRAY[$7]::text[])) AS elem
     ),
     updated_at = now()
 WHERE organization_id = $1 AND id = $2
-  AND COALESCE(scope->>'endpoint_id', '') = $8`,
+  AND status IN ('open', 'triaged', 'remediation_requested')
+  AND COALESCE(scope->>'endpoint_id', '') = $8
+  AND COALESCE(scope->>'agent_product', '') = $9`,
 			orgID, alert.ExecutionAlertID, alert.DecisionAction, alert.EffectStatus,
-			alert.PolicyVersion, alert.LastSeen, e.EventID, e.EndpointID)
+			alert.PolicyVersion, alert.LastSeen, e.EventID, e.EndpointID, e.AgentProduct)
 		if err != nil {
 			return runtime.Alert{}, false, err
 		}
