@@ -1729,6 +1729,50 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /runtime/alerts/{alertID}/conversation:
+    parameters:
+      - name: alertID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getAlertConversation
+      summary: Project the alert's runtime session into a conversation replay
+      tags: [runtime]
+      x-permission: runtime:read
+      description: |
+        Resolves the alert's internal `scope.runtime_session_id` and reuses the
+        session conversation projection. Item bodies require
+        `runtime:read_sensitive`; callers without it receive
+        `text_state=permission_denied` and `coverage=permission_denied` with
+        empty bodies and tool input/output. Pagination is turn-aligned:
+        `next_cursor` resumes after the last event included in this page, and
+        `has_more` reports whether another page (a turn cut or a truncated
+        window) is available. An alert without a correlated runtime session
+        returns 409 `session_not_correlated`; a correlated session that no
+        longer exists returns 404 instead of a fabricated empty page.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - name: limit
+          in: query
+          description: Maximum number of user turns in this page.
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Alert conversation page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AlertConversationPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The alert is not correlated to a runtime session
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /runtime/alerts/{alertID}/judgments:
     parameters:
       - name: alertID
@@ -4988,6 +5032,43 @@ components:
         truncated:
           type: boolean
           description: The event window or page byte budget was hit; the page may be incomplete.
+
+    AlertConversationPage:
+      type: object
+      description: Conversation context projected from the runtime session behind one alert.
+      required: [alert_id, session_id, items, has_more, coverage, body_access]
+      properties:
+        alert_id: { type: string, format: uuid }
+        session_id:
+          type: string
+          description: Backend internal runtime session id (`agent_sessions.id`) resolved from the alert scope.
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ConversationItem' }
+        next_cursor: { type: [string, 'null'] }
+        has_more:
+          type: boolean
+          description: Another page is available because a turn cut or a truncated window was reached.
+        coverage: { $ref: '#/components/schemas/ConversationCoverage' }
+        truncated:
+          type: boolean
+          description: The event window or page byte budget was hit; the page may be incomplete.
+        body_access:
+          type: string
+          enum: [full, permission_denied]
+          description: |
+            `full` only when the caller holds `runtime:read_sensitive`;
+            otherwise item bodies are withheld and coverage reports
+            `permission_denied`.
+        empty_state:
+          type: object
+          description: Present only when `items` is empty, so the console can render an explicit empty state.
+          required: [state, message]
+          properties:
+            state:
+              type: string
+              enum: [no_events, no_items, no_more_events]
+            message: { type: string }
 
     SessionTreeAgent:
       type: object
