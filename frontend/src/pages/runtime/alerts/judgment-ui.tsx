@@ -1,6 +1,6 @@
 import { Tag, Tooltip, Typography } from 'antd';
 import type { ReactNode } from 'react';
-import type { AlertJudgmentSummary } from '@/services/axivow/alerts';
+import type { AlertDetectionSource, AlertJudgmentSummary } from '@/services/axivow/alerts';
 import { formatAlertTime } from './model';
 
 /**
@@ -253,4 +253,64 @@ export function JudgmentTag({
     </span>
   );
   return <Tooltip title={judgmentTooltip(judgment)}>{content}</Tooltip>;
+}
+
+export type DetectionSourceMeta = {
+  key: AlertDetectionSource;
+  label: string;
+  color: string;
+  note: string;
+};
+
+/** 区分“确定性规则命中”和“AI 上下文研判命中”，不把 AI 建议当成规则结论。 */
+export function detectionSourceMeta(
+  source?: AlertDetectionSource,
+  hasRule = false,
+): DetectionSourceMeta {
+  const resolved = source ?? (hasRule ? 'rule' : 'unknown');
+  switch (resolved) {
+    case 'rule+ai':
+      return {
+        key: resolved,
+        label: '规则 + AI 上下文命中',
+        color: 'purple',
+        note: '规则和 AI 上下文研判都命中；AI 结论是建议，规则/策略执行结果才是权威。',
+      };
+    case 'ai':
+      return {
+        key: resolved,
+        label: 'AI 上下文命中',
+        color: 'purple',
+        note: '模型基于会话上下文命中；没有规则命中，AI 结论不能单独表示已阻断。',
+      };
+    case 'rule':
+      return {
+        key: resolved,
+        label: '规则命中',
+        color: 'blue',
+        note: '确定性规则命中；AI 是否研判需查看 AI 研判列。',
+      };
+    default:
+      return {
+        key: 'unknown',
+        label: '来源未上报',
+        color: 'default',
+        note: '后端未提供检测来源；不能推断为规则或 AI 命中。',
+      };
+  }
+}
+
+export function DetectionSourceTag({
+  source,
+  hasRule = false,
+}: {
+  source?: AlertDetectionSource;
+  hasRule?: boolean;
+}) {
+  const meta = detectionSourceMeta(source, hasRule);
+  return (
+    <Tooltip title={meta.note}>
+      <Tag color={meta.color}>{meta.label}</Tag>
+    </Tooltip>
+  );
 }

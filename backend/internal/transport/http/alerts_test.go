@@ -30,22 +30,23 @@ type alertJudgmentJSON struct {
 
 type alertListResponse struct {
 	Items []struct {
-		AlertID        string             `json:"alert_id"`
-		RuleID         string             `json:"rule_id"`
-		Severity       string             `json:"severity"`
-		RuleSeverity   string             `json:"rule_severity"`
-		Category       string             `json:"category"`
-		ControlPoint   string             `json:"control_point"`
-		DecisionAction string             `json:"decision_action"`
-		RuleMode       string             `json:"rule_mode"`
-		Reason         string             `json:"reason"`
-		Evidence       []string           `json:"evidence"`
-		Status         string             `json:"status"`
-		Count          int64              `json:"count"`
-		EvidenceIDs    []string           `json:"evidence_event_ids"`
-		EffectStatus   string             `json:"effect_status"`
-		Judgment       *alertJudgmentJSON `json:"judgment"`
-		Scope          struct {
+		AlertID         string             `json:"alert_id"`
+		RuleID          string             `json:"rule_id"`
+		DetectionSource string             `json:"detection_source"`
+		Severity        string             `json:"severity"`
+		RuleSeverity    string             `json:"rule_severity"`
+		Category        string             `json:"category"`
+		ControlPoint    string             `json:"control_point"`
+		DecisionAction  string             `json:"decision_action"`
+		RuleMode        string             `json:"rule_mode"`
+		Reason          string             `json:"reason"`
+		Evidence        []string           `json:"evidence"`
+		Status          string             `json:"status"`
+		Count           int64              `json:"count"`
+		EvidenceIDs     []string           `json:"evidence_event_ids"`
+		EffectStatus    string             `json:"effect_status"`
+		Judgment        *alertJudgmentJSON `json:"judgment"`
+		Scope           struct {
 			SessionID        string `json:"session_id"`
 			RuntimeSessionID string `json:"runtime_session_id"`
 		} `json:"scope"`
@@ -196,7 +197,8 @@ func TestRuntimeAlertsHTTPListAndTriage(t *testing.T) {
 	if page.Total != 2 || len(page.Items) != 2 || page.Limit != 50 || page.Offset != 0 {
 		t.Fatalf("列表形状错误: %+v", page)
 	}
-	if page.Items[0].RuleID != "rule-2" || page.Items[0].Severity != "low" {
+	if page.Items[0].RuleID != "rule-2" || page.Items[0].Severity != "low" ||
+		page.Items[0].DetectionSource != "rule" {
 		t.Fatalf("排序/严重度错误: %+v", page.Items[0])
 	}
 	if page.Items[1].Count != 2 || len(page.Items[1].EvidenceIDs) != 2 || page.Items[1].EffectStatus != "enforced" {
@@ -371,5 +373,32 @@ func TestAlertJudgmentVisibilityRequiresJudgmentPermission(t *testing.T) {
 	}
 	if raw, ok := triaged["judgment"]; ok && string(raw) != "null" {
 		t.Fatalf("无权限的分诊响应不应带研判摘要: %s", raw)
+	}
+}
+
+func TestAlertDetectionSourceDistinguishesRuleAndAI(t *testing.T) {
+	rule := runtime.Alert{RuleID: "rt.command.download_exec"}
+	ai := runtime.Alert{Judgment: &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "malicious"}}
+	both := runtime.Alert{RuleID: "rt.command.download_exec", Judgment: &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "suspicious"}}
+	failed := runtime.Alert{RuleID: "rt.command.download_exec", Judgment: &runtime.AlertJudgmentSummary{Status: "failed", Verdict: "undetermined"}}
+	benign := runtime.Alert{RuleID: "rt.command.download_exec", Judgment: &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "benign"}}
+
+	cases := []struct {
+		name string
+		item runtime.Alert
+		read bool
+		want string
+	}{
+		{"rule", rule, true, "rule"},
+		{"ai", ai, true, "ai"},
+		{"both", both, true, "rule+ai"},
+		{"failed-is-rule", failed, true, "rule"},
+		{"benign-is-rule", benign, true, "rule"},
+		{"viewer-cannot-infer-ai", both, false, "rule"},
+	}
+	for _, tc := range cases {
+		if got := alertDetectionSource(tc.item, tc.read); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
 	}
 }

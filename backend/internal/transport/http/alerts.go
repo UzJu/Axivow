@@ -45,12 +45,36 @@ func (s *server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	if page.Items == nil {
 		page.Items = []runtime.Alert{}
 	}
-	if !canReadJudgments(p) {
+	canRead := canReadJudgments(p)
+	if !canRead {
 		for i := range page.Items {
 			page.Items[i].Judgment = nil
 		}
 	}
+	for i := range page.Items {
+		page.Items[i].DetectionSource = alertDetectionSource(page.Items[i], canRead)
+	}
 	writeJSON(w, http.StatusOK, page)
+}
+
+// alertDetectionSource reports which detection layer produced this alert.
+// Rule hits are always available; AI is only reported when the caller may read
+// the judgment summary and the model actually returned a risk verdict.
+func alertDetectionSource(alert runtime.Alert, canReadJudgment bool) string {
+	ruleHit := strings.TrimSpace(alert.RuleID) != ""
+	aiHit := canReadJudgment && alert.Judgment != nil &&
+		alert.Judgment.Status == "succeeded" &&
+		(alert.Judgment.Verdict == "malicious" || alert.Judgment.Verdict == "suspicious")
+	switch {
+	case ruleHit && aiHit:
+		return "rule+ai"
+	case ruleHit:
+		return "rule"
+	case aiHit:
+		return "ai"
+	default:
+		return "unknown"
+	}
 }
 
 type alertTriageRequest struct {
@@ -96,9 +120,11 @@ func (s *server) handleTriageAlert(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !canReadJudgments(p) {
+	canRead := canReadJudgments(p)
+	if !canRead {
 		alert.Judgment = nil
 	}
+	alert.DetectionSource = alertDetectionSource(alert, canRead)
 	s.recordAudit(r, "runtime.alert.triage", "runtime_alert", alert.ID, "success", map[string]any{
 		"status":   alert.Status,
 		"severity": alert.Severity,
