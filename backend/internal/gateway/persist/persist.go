@@ -36,7 +36,9 @@ ON CONFLICT (id, started_at) DO NOTHING`,
 	return err
 }
 
-// PutContent stores redacted request/response bodies for a captured trace.
+// PutContent stores captured request/response bodies for a captured trace.
+// payload must already be encrypted (upstream.Seal); the Backend never writes
+// plaintext bodies to gateway_trace_content.
 func (p *Traces) PutContent(ctx context.Context, traceID string, at time.Time, payload []byte) error {
 	if at.IsZero() {
 		at = time.Now().UTC()
@@ -64,35 +66,32 @@ ORDER BY created_at DESC LIMIT 1`, traceID).Scan(&payload)
 	return payload, true, nil
 }
 
-func (p *Traces) Query(ctx context.Context, q trace.Query) ([]trace.Trace, error) {
-	limit := q.Limit
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
-	rows, err := p.pool.Query(ctx, `
-SELECT id, session_id, app_id, model, status, started_at, latency_ms, ttft_ms, input_tokens, output_tokens, spans, findings
-FROM gateway_traces
-WHERE started_at >= $1 AND started_at <= $2
-  AND ($3 = '' OR app_id = $3)
-  AND ($4 = '' OR model = $4)
-ORDER BY started_at DESC LIMIT $5 OFFSET $6`, q.From, q.To, q.AppID, q.Model, limit, max(q.Offset, 0))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []trace.Trace
-	for rows.Next() {
-		var t trace.Trace
-		var spans, findings []byte
-		if err := rows.Scan(&t.ID, &t.SessionID, &t.AppID, &t.Model, &t.Status, &t.StartedAt,
-			&t.LatencyMS, &t.TTFTMS, &t.InputTokens, &t.OutputTokens, &spans, &findings); err != nil {
-			return nil, err
+// PurgeContent deletes captured bodies older than before. Deletion runs in
+// bounded batches so an overdue backlog never holds one long transaction; the
+// caller (Backend API) repeats the job hourly. Returns rows deleted.
+func (p *Traces) PurgeContent(ctx context.Context, before time.Time) (int64, error) {
+	const batchSize = 2000
+	// Cap the work per run so one invocation cannot drown the database after a
+	// long outage; the next hourly run continues where this one stopped.
+	const maxBatches = 50
+	var total int64
+	for i := 0; i < maxBatches; i++ {
+		tag, err := p.pool.Exec(ctx, `
+DELETE FROM gateway_trace_content
+WHERE (trace_id, created_at) IN (
+    SELECT trace_id, created_at FROM gateway_trace_content
+    WHERE created_at < $1 ORDER BY created_at LIMIT $2
+)`, before, batchSize)
+		if err != nil {
+			return total, err
 		}
-		_ = json.Unmarshal(spans, &t.Spans)
-		_ = json.Unmarshal(findings, &t.Findings)
-		out = append(out, t)
+		n := tag.RowsAffected()
+		total += n
+		if n < batchSize {
+			break
+		}
 	}
-	return out, rows.Err()
+	return total, nil
 }
 
 // SeriesPoint is one hourly usage bucket.

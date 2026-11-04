@@ -56,6 +56,13 @@ audit:
   # - false：只写进程日志，控制台的请求记录为空。
   ingest: true
 trace:
+  # 正文捕获总开关。默认 false：只上报 trace 元数据，不保存请求/响应正文。
+  # 开启后按 captureSample 抽样（block/redact/alert 始终 100% 捕获），
+  # 正文在网关脱敏后上报，Backend 用 gateway.kek_file 信封加密后存储；
+  # Backend 未配置 KEK 时正文会被丢弃，不会明文落库。
+  captureEnabled: false
+  # 捕获正文的保留天数（与 Backend 的 gateway.trace_content_retention_days
+  # 保持一致，仅用于文档提示，实际清理由 Backend 执行）。
   contentRetentionDays: 7
   captureSample: "20%"
   rollupRetentionDays: 90

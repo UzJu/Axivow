@@ -113,7 +113,11 @@ func run() error {
 	})
 	go sink.Run(ctx)
 	inspector := pipeline.New(nil, cfg.Limits.MaxInspectBodyBytes, "block", sink, reg, log)
-	inspector.SetCaptureSample(cfg.Trace.CaptureSample)
+	if cfg.Trace.CaptureEnabled {
+		inspector.SetCaptureSample(cfg.Trace.CaptureSample)
+	} else {
+		log.Info("trace body capture disabled (trace.captureEnabled=false)")
+	}
 	eventSink := interface{ Write(events.Event) }(events.NewStore())
 	traceSink := interface{ Write(trace.Trace) }(trace.NewStore())
 	if cfg.Trace.Storage.Enabled {

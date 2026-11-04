@@ -208,8 +208,10 @@ export default function GatewayObservabilityPage() {
   const { styles: pageStyles } = useGatewayStyles();
   const [items, setItems] = useState<GatewayTrace[]>([]);
   const [hasMore, setHasMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [pagerNotice, setPagerNotice] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tab, setTab] = useState('overview');
   const [content, setContent] = useState<GatewayTraceContent | null>(null);
@@ -222,9 +224,12 @@ export default function GatewayObservabilityPage() {
   const [appliedApp, setAppliedApp] = useState('');
   const [appliedModel, setAppliedModel] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [page, setPage] = useState(1);
+  const [cursorStack, setCursorStack] = useState<string[]>([]);
   const [pageSize, setPageSize] = useState(50);
   const [reloadTick, setReloadTick] = useState(0);
+
+  const cursor = cursorStack[cursorStack.length - 1];
+  const page = cursorStack.length + 1;
 
   const rangeWindow = useMemo(() => {
     if (pinTime) {
@@ -257,12 +262,13 @@ export default function GatewayObservabilityPage() {
           app: appliedApp || undefined,
           model: appliedModel || undefined,
           limit: pageSize,
-          offset: (page - 1) * pageSize,
+          ...(cursor ? { cursor } : {}),
         });
         if (cancelled) return;
         const list = res.items ?? [];
         setItems(list);
-        setHasMore(Boolean(res.has_more));
+        setNextCursor(res.next_cursor ?? null);
+        setHasMore(Boolean(res.has_more) || Boolean(res.next_cursor));
         setSelectedId((prev) => {
           const found = prev
             ? list.find((item) => item.id === prev)
@@ -273,8 +279,18 @@ export default function GatewayObservabilityPage() {
         if (cancelled) return;
         setItems([]);
         setHasMore(false);
+        setNextCursor(null);
         setSelectedId(null);
-        setError(err instanceof Error ? err.message : 'trace 加载失败');
+        if (cursor) {
+          setCursorStack([]);
+          setPagerNotice(
+            `当前页游标已失效或加载失败（${
+              err instanceof Error ? err.message : '未知错误'
+            }），已回到第一页。`,
+          );
+        } else {
+          setError(err instanceof Error ? err.message : 'trace 加载失败');
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -283,7 +299,7 @@ export default function GatewayObservabilityPage() {
     return () => {
       cancelled = true;
     };
-  }, [rangeWindow, appliedApp, appliedModel, page, pageSize]);
+  }, [rangeWindow, appliedApp, appliedModel, cursor, pageSize]);
 
   const selected = useMemo(
     () => items.find((item) => item.id === selectedId) ?? null,
@@ -331,31 +347,48 @@ export default function GatewayObservabilityPage() {
     }));
   }, [filteredItems, statusFilter]);
 
+  const resetPaging = () => {
+    setCursorStack([]);
+    setPagerNotice('');
+  };
+
   const applyFilters = () => {
     setAppliedApp(appDraft.trim());
     setAppliedModel(modelDraft.trim());
-    setPage(1);
+    resetPaging();
     setReloadTick((tick) => tick + 1);
   };
 
   const refresh = () => {
+    setPagerNotice('');
     setReloadTick((tick) => tick + 1);
   };
 
   const changeRange = (value: RangeKey) => {
     setRange(value);
     setPinTime(null);
-    setPage(1);
+    resetPaging();
   };
 
   const changePinTime = (value: Dayjs | null) => {
     setPinTime(value);
-    setPage(1);
+    resetPaging();
   };
 
   const changePageSize = (value: number) => {
     setPageSize(value);
-    setPage(1);
+    resetPaging();
+  };
+
+  const goNextPage = () => {
+    if (!nextCursor || page >= MAX_PAGES) return;
+    setPagerNotice('');
+    setCursorStack((stack) => [...stack, nextCursor]);
+  };
+
+  const goPrevPage = () => {
+    setPagerNotice('');
+    setCursorStack((stack) => stack.slice(0, -1));
   };
 
   const selectTrace = (id: string) => {
@@ -413,6 +446,10 @@ export default function GatewayObservabilityPage() {
           description={error}
           action={<Button onClick={refresh}>重试</Button>}
         />
+      ) : null}
+
+      {pagerNotice ? (
+        <Alert type="warning" showIcon title={pagerNotice} />
       ) : null}
 
       <div className={styles.toolbar}>
@@ -566,8 +603,8 @@ export default function GatewayObservabilityPage() {
                 <Button
                   size="small"
                   aria-label="上一页"
-                  disabled={page <= 1}
-                  onClick={() => setPage((current) => current - 1)}
+                  disabled={page <= 1 || loading}
+                  onClick={goPrevPage}
                 >
                   ‹
                 </Button>
@@ -577,8 +614,8 @@ export default function GatewayObservabilityPage() {
                 <Button
                   size="small"
                   aria-label="下一页"
-                  disabled={!hasMore || pageCapReached}
-                  onClick={() => setPage((current) => current + 1)}
+                  disabled={!hasMore || !nextCursor || pageCapReached || loading}
+                  onClick={goNextPage}
                 >
                   ›
                 </Button>

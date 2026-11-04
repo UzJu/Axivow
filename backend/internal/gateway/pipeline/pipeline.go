@@ -35,6 +35,17 @@ type Inspector struct {
 	capture    string
 	log        *slog.Logger
 	seq        atomic.Uint64
+	// replaceFields applies redaction edits to the request body. Nil means
+	// protocol.ApplyFieldReplacements; tests may inject a failing variant.
+	// It is instance state so parallel inspectors never share behavior.
+	replaceFields func(body []byte, replacements map[string]string) ([]byte, error)
+}
+
+func (i *Inspector) applyReplacements(body []byte, replacements map[string]string) ([]byte, error) {
+	if i.replaceFields != nil {
+		return i.replaceFields(body, replacements)
+	}
+	return protocol.ApplyFieldReplacements(body, replacements)
 }
 
 func New(registry *protocol.Registry, maxInspect int64, mode string, sink *audit.Sink, reg *metrics.Registry, log *slog.Logger) *Inspector {
@@ -203,11 +214,15 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		if d.Action == "redact" && len(d.Redactions) > 0 {
-			out, err := protocol.ApplyFieldReplacements(prefix, d.Redactions)
+			out, err := i.applyReplacements(prefix, d.Redactions)
 			if err != nil {
 				i.log.Error("gateway redaction failed", "error", err)
 				forward()
-				i.record(r, audit.Event{Decision: "allow", Action: "redact_failed", AppID: appID, Model: rec.Model()}, start, sw.status)
+				i.record(r, audit.Event{
+					Decision: "allow", Action: "redact_failed",
+					Protocol: extractor.Name(), AppID: appID, Model: rec.Model(),
+					Findings: ev.Findings,
+				}, start, sw.status)
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(out))

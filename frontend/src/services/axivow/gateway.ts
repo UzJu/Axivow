@@ -171,8 +171,42 @@ export async function listTraces(params?: {
   model?: string;
   limit?: number;
   offset?: number;
-}): Promise<{ items: GatewayTrace[]; has_more?: boolean }> {
+  cursor?: string;
+}): Promise<{
+  items: GatewayTrace[];
+  next_cursor?: string | null;
+  has_more?: boolean;
+}> {
   return request('/api/v1/gateway/traces', { params });
+}
+
+export type GatewayUsageHealth = {
+  requests: number;
+  success_rate: number;
+  p50_ms: number;
+  p95_ms: number;
+  p99_ms: number;
+  latency: {
+    inspect_avg_ms: number;
+    upstream_avg_ms: number;
+    stream_avg_ms: number;
+  };
+  coverage: {
+    inspected: number;
+    unchecked: number;
+    parse_failed: number;
+    skipped_large: number;
+  };
+  pipeline: {
+    blocked: number;
+    errors: number;
+  };
+};
+
+export async function getUsageHealth(params?: {
+  from?: string;
+}): Promise<GatewayUsageHealth> {
+  return request('/api/v1/gateway/usage/health', { params });
 }
 
 export async function getUsage(): Promise<{
