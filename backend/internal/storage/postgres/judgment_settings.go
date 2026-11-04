@@ -50,6 +50,9 @@ func (s *Store) defaultJudgmentSettings() judgment.Settings {
 	if s.summaryMaxInputTokens > 0 {
 		item.SessionMemory.Summary.MaxInputTokens = s.summaryMaxInputTokens
 	}
+	if s.summaryIdleTimeout > 0 {
+		item.SessionMemory.Summary.IdleTimeoutSeconds = s.summaryIdleTimeout
+	}
 	return item
 }
 
@@ -72,7 +75,7 @@ SELECT enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
        session_memory_relevance_limit, session_memory_max_input_tokens,
        summary_enabled, summary_profile_id, summary_segment_events,
        summary_segment_bytes, summary_max_calls_per_session,
-       summary_max_input_tokens, updated_at
+       summary_max_input_tokens, summary_idle_timeout_seconds, updated_at
 FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(
 		&item.Enabled, &item.AsyncEnabled, &events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.ProfileID, &item.DataPolicy,
@@ -82,7 +85,7 @@ FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(
 		&item.SessionMemory.Summary.Enabled, &item.SessionMemory.Summary.ProfileID,
 		&item.SessionMemory.Summary.SegmentEvents, &item.SessionMemory.Summary.SegmentBytes,
 		&item.SessionMemory.Summary.MaxCallsPerSession, &item.SessionMemory.Summary.MaxInputTokens,
-		&item.UpdatedAt)
+		&item.SessionMemory.Summary.IdleTimeoutSeconds, &item.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s.defaultJudgmentSettings(), nil
 	}
@@ -108,9 +111,9 @@ INSERT INTO runtime_judgment_settings
    session_memory_relevance_limit, session_memory_max_input_tokens,
    summary_enabled, summary_profile_id, summary_segment_events,
    summary_segment_bytes, summary_max_calls_per_session,
-   summary_max_input_tokens, updated_at)
+   summary_max_input_tokens, summary_idle_timeout_seconds, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, now())
+        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, now())
 ON CONFLICT (organization_id) DO UPDATE SET
   enabled = EXCLUDED.enabled, async_enabled = EXCLUDED.async_enabled,
   events = EXCLUDED.events, timeout_ms = EXCLUDED.timeout_ms,
@@ -129,6 +132,7 @@ ON CONFLICT (organization_id) DO UPDATE SET
   summary_segment_bytes = EXCLUDED.summary_segment_bytes,
   summary_max_calls_per_session = EXCLUDED.summary_max_calls_per_session,
   summary_max_input_tokens = EXCLUDED.summary_max_input_tokens,
+  summary_idle_timeout_seconds = EXCLUDED.summary_idle_timeout_seconds,
   updated_at = now()
 RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
           risk_block_threshold, canary_percent, shadow, profile_id, data_policy,
@@ -137,7 +141,7 @@ RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mo
           session_memory_relevance_limit, session_memory_max_input_tokens,
           summary_enabled, summary_profile_id, summary_segment_events,
           summary_segment_bytes, summary_max_calls_per_session,
-          summary_max_input_tokens, updated_at`,
+          summary_max_input_tokens, summary_idle_timeout_seconds, updated_at`,
 		orgID, item.Enabled, item.AsyncEnabled, item.Events, item.TimeoutMS, item.MinConfidence, item.FailureMode,
 		item.RiskBlockThreshold, item.CanaryPercent, item.Shadow, item.ProfileID, item.DataPolicy,
 		item.MaxEvents, item.MaxInputTokens,
@@ -146,6 +150,7 @@ RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mo
 		item.SessionMemory.Summary.Enabled, item.SessionMemory.Summary.ProfileID,
 		item.SessionMemory.Summary.SegmentEvents, item.SessionMemory.Summary.SegmentBytes,
 		item.SessionMemory.Summary.MaxCallsPerSession, item.SessionMemory.Summary.MaxInputTokens,
+		item.SessionMemory.Summary.IdleTimeoutSeconds,
 	).Scan(
 		&item.Enabled, &item.AsyncEnabled, &item.Events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.ProfileID, &item.DataPolicy,
@@ -155,6 +160,6 @@ RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mo
 		&item.SessionMemory.Summary.Enabled, &item.SessionMemory.Summary.ProfileID,
 		&item.SessionMemory.Summary.SegmentEvents, &item.SessionMemory.Summary.SegmentBytes,
 		&item.SessionMemory.Summary.MaxCallsPerSession, &item.SessionMemory.Summary.MaxInputTokens,
-		&item.UpdatedAt)
+		&item.SessionMemory.Summary.IdleTimeoutSeconds, &item.UpdatedAt)
 	return item, err
 }

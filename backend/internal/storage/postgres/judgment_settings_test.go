@@ -1,0 +1,50 @@
+package postgres
+
+import (
+	"context"
+	"testing"
+
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
+)
+
+func TestJudgmentSettingsRoundTripIncludesMemoryControls(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-0000000000d1"
+	bootstrapOrg(ctx, t, store, orgID, "org-settings-roundtrip", "admin")
+
+	want := judgment.DefaultSettings()
+	want.AsyncEnabled = true
+	want.ProfileID = "profile-test"
+	want.DataPolicy = "redacted_excerpt"
+	want.MaxEvents = 60
+	want.MaxInputTokens = 9000
+	want.SessionMemory.Enabled = true
+	want.SessionMemory.RecentWindowEvents = 30
+	want.SessionMemory.RelevanceLimit = 25
+	want.SessionMemory.MaxInputTokens = 13000
+	want.SessionMemory.Summary.Enabled = true
+	want.SessionMemory.Summary.ProfileID = "summary-profile"
+	want.SessionMemory.Summary.SegmentEvents = 40
+	want.SessionMemory.Summary.SegmentBytes = 32768
+	want.SessionMemory.Summary.MaxCallsPerSession = 20
+	want.SessionMemory.Summary.MaxInputTokens = 11000
+	want.SessionMemory.Summary.IdleTimeoutSeconds = 600
+
+	saved, err := store.SaveJudgmentSettings(ctx, orgID, want)
+	if err != nil {
+		t.Fatalf("SaveJudgmentSettings: %v", err)
+	}
+	if saved.SessionMemory.Summary.IdleTimeoutSeconds != 600 {
+		t.Fatalf("idle timeout = %d", saved.SessionMemory.Summary.IdleTimeoutSeconds)
+	}
+	got, err := store.GetJudgmentSettings(ctx, orgID)
+	if err != nil {
+		t.Fatalf("GetJudgmentSettings: %v", err)
+	}
+	if got.ProfileID != want.ProfileID || got.DataPolicy != want.DataPolicy ||
+		got.MaxEvents != want.MaxEvents || got.MaxInputTokens != want.MaxInputTokens ||
+		got.SessionMemory != want.SessionMemory {
+		t.Fatalf("settings roundtrip mismatch:\n got=%+v\nwant=%+v", got.SessionMemory, want.SessionMemory)
+	}
+}

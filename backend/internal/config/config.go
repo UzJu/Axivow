@@ -112,6 +112,7 @@ type SessionMemorySummaryConfig struct {
 	SegmentBytes       int    `yaml:"segment_bytes"`
 	MaxCallsPerSession int    `yaml:"max_calls_per_session"`
 	MaxInputTokens     int    `yaml:"max_input_tokens"`
+	IdleTimeoutSeconds int    `yaml:"idle_timeout_seconds"`
 }
 
 // DLPConfig controls optional endpoint DLP behavior. CaptureOriginal makes the
@@ -285,6 +286,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens == 0 {
 		c.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens = 12000
+	}
+	if c.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds == 0 {
+		c.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds = 1800
 	}
 }
 
@@ -515,6 +519,9 @@ func (c Config) validate(path string) error {
 		}
 		if c.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens < 1000 || c.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens > 32000 {
 			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.max_input_tokens 必须在 1000 到 32000 之间", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds < 60 || c.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds > 86400 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.idle_timeout_seconds 必须在 60 到 86400 之间", path)
 		}
 	}
 	return nil

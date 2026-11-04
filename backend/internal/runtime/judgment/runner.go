@@ -22,9 +22,9 @@ type Config struct {
 	MaxEvents      int
 	MaxInputTokens int
 	Shadow         bool
-	// SessionMemoryEnabled routes continuous (alert-free) session jobs through
-	// the bounded session memory snapshot instead of the full SessionEvents
-	// window. Alert jobs keep the legacy event-window path.
+	// SessionMemoryEnabled routes both continuous and alert jobs through the
+	// bounded session memory snapshot instead of loading the full SessionEvents
+	// window. The snapshot still includes the triggering event and alert scope.
 	SessionMemoryEnabled bool
 	// RecentWindowEvents caps history projections from the memory snapshot.
 	RecentWindowEvents int
@@ -102,7 +102,7 @@ type sessionMemoryLimitReader interface {
 
 type sessionMemoryRelevantReader interface {
 	SessionMemoryRelevant(ctx context.Context, orgID, sessionID string, before time.Time, beforeSequence int64,
-		toolName, pathDir, urlHost, commandDigest string, limit int) ([]memory.Projection, error)
+		toolName, pathDir, urlHost, commandDigest, searchText string, limit int) ([]memory.Projection, error)
 }
 
 type sessionEventReader interface {
@@ -204,7 +204,7 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 		judgment.ControlPoint = alert.ControlPoint
 	}
 	judgment.EndpointID = alert.Scope.EndpointID
-	if r.Config.SessionMemoryEnabled && strings.TrimSpace(job.AlertID) == "" {
+	if r.Config.SessionMemoryEnabled {
 		// Continuous session jobs use the bounded memory snapshot. On any
 		// failure the job is recorded as context_unavailable; it never falls
 		// back to loading the full session window (that would silently restore
@@ -450,7 +450,8 @@ func (r *Runner) relevantMemory(ctx context.Context, reader sessionMemoryRelevan
 	}
 	return reader.SessionMemoryRelevant(ctx, job.OrganizationID, job.SessionID,
 		current.ObservedAt, current.Sequence,
-		projection.ToolName, projection.PathDir, projection.URLHost, projection.CommandDigest, limit)
+		projection.ToolName, projection.PathDir, projection.URLHost, projection.CommandDigest,
+		projection.Excerpt, limit)
 }
 
 // memoryContextOptions uses the dedicated session-memory token budget so the

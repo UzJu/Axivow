@@ -151,7 +151,7 @@ func newCursorEnvWith(t *testing.T, opts cursorEnvOptions) *cursorEnv {
 		stateDir:  stateDir,
 		config:    filepath.Join(dir, "agent.yaml"),
 		spool:     filepath.Join(stateDir, "events.jsonl"),
-		stateFile: filepath.Join(stateDir, "cursor-integration.json"),
+		stateFile: filepath.Join(home, ".axivow", "cursor-integration.json"),
 		hooksPath: filepath.Join(home, ".cursor", "hooks.json"),
 	}
 	// 刻意使用非默认的 timeout/fail_closed，验证 YAML 值真正写入 hooks.json。

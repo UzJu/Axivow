@@ -1351,3 +1351,60 @@ func TestRunnerSummaryReadFailureDoesNotBlock(t *testing.T) {
 		t.Fatalf("摘要读取失败不得标记 available: %+v", coverage)
 	}
 }
+
+// TestRunnerAlertPathUsesSessionMemory verifies alert jobs also use the bounded
+// snapshot when memory is enabled; the alert evidence event is still the current
+// event and the full SessionEvents window is never loaded.
+func TestRunnerAlertPathUsesSessionMemory(t *testing.T) {
+	base := time.Date(2026, 11, 2, 5, 0, 0, 0, time.UTC)
+	current := memoryTestEvent("e2", base.Add(time.Second), 2, "PreToolUse", map[string]any{
+		"tool_name": "Bash", "tool_input": map[string]any{"command": "echo alert"},
+	})
+	store := &fakeJudgmentStore{
+		job: Job{
+			ID: "job-alert", OrganizationID: "org-1", SessionID: "session-1",
+			AlertID: "alert-1", EventID: "e2", TriggerKind: TriggerPolicyDecision,
+			PolicyVersion: "v1", Shadow: true, Attempt: 1,
+		},
+		session: runtime.Session{
+			ID: "session-1", EndpointID: "endpoint-1", NativeSessionID: "native-1",
+			AgentProduct: "claude-code", AgentInstanceID: "claude-1", OSUserID: "501",
+		},
+		alerts: map[string]runtime.Alert{
+			"alert-1": {
+				ID: "alert-1", OrganizationID: "org-1", RuleID: "rule-1",
+				Scope: runtime.AlertScope{EndpointID: "endpoint-1", RuntimeSessionID: "session-1"},
+			},
+		},
+		eventsErr: errors.New("alert memory path must not read the full event window"),
+		current:   current,
+		snapshot: memory.Snapshot{
+			SessionID: "session-1", Status: memory.StatusReady,
+			Coverage: memory.Coverage{EventsTotal: 2, EventsSelected: 2, MissingFields: []string{}, TruncatedSections: []string{}},
+			Recent: []memory.Projection{
+				memoryProjectionFor("e1", base, 1, "prompt", "goal"),
+				memoryProjectionFor("e2", base.Add(time.Second), 2, "tool", "echo alert"),
+			},
+		},
+	}
+	model := &capturingModel{text: `{"verdict":"suspicious","risk_score":40,"confidence":0.7,"categories":["dangerous_command"],"evidence":[{"event_id":"e2","quote":"echo alert"}],"rationale":"告警工具调用风险","recommended_action":"review","missing_context":[]}`}
+	runner := &Runner{
+		Store: store, Models: func() (Model, error) { return model, nil },
+		Config: Config{
+			ProfileID: "test", DataPolicy: DataPolicyRedactedExcerpt,
+			MaxEvents: 10, MaxInputTokens: 8000,
+			SessionMemoryEnabled: true, RecentWindowEvents: 20,
+			SessionMemoryMaxInputTokens: 12000,
+		},
+	}
+	processed, err := runner.ProcessOne(context.Background())
+	if err != nil || !processed {
+		t.Fatalf("ProcessOne processed=%v err=%v", processed, err)
+	}
+	if store.sessionEventsCalls != 0 {
+		t.Fatalf("告警记忆路径不得调用 SessionEvents，调用次数=%d", store.sessionEventsCalls)
+	}
+	if len(store.saved) != 1 || store.saved[0].Status != StatusSucceeded {
+		t.Fatalf("saved=%+v", store.saved)
+	}
+}

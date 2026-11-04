@@ -36,9 +36,9 @@ func newSummaryTestStore(t *testing.T) *Store {
 		db.Close()
 		t.Fatalf("设置 goose dialect: %v", err)
 	}
-	if err := goose.UpTo(db, "../../../migrations", 51); err != nil {
+	if err := goose.UpTo(db, "../../../migrations", 52); err != nil {
 		db.Close()
-		t.Fatalf("迁移测试库到 51: %v", err)
+		t.Fatalf("迁移测试库到 52: %v", err)
 	}
 	db.Close()
 	store, err := New(ctx, testConfig())

@@ -80,6 +80,9 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 	if item.SessionMemory.Summary.MaxInputTokens == 0 {
 		item.SessionMemory.Summary.MaxInputTokens = 12000
 	}
+	if item.SessionMemory.Summary.IdleTimeoutSeconds == 0 {
+		item.SessionMemory.Summary.IdleTimeoutSeconds = 1800
+	}
 	if item.FailureMode == "" {
 		item.FailureMode = "observe"
 	}
@@ -97,7 +100,8 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		item.SessionMemory.Summary.SegmentEvents < 1 || item.SessionMemory.Summary.SegmentEvents > 200 ||
 		item.SessionMemory.Summary.SegmentBytes < 4096 || item.SessionMemory.Summary.SegmentBytes > 262144 ||
 		item.SessionMemory.Summary.MaxCallsPerSession < 1 || item.SessionMemory.Summary.MaxCallsPerSession > 500 ||
-		item.SessionMemory.Summary.MaxInputTokens < 1000 || item.SessionMemory.Summary.MaxInputTokens > 32000 {
+		item.SessionMemory.Summary.MaxInputTokens < 1000 || item.SessionMemory.Summary.MaxInputTokens > 32000 ||
+		item.SessionMemory.Summary.IdleTimeoutSeconds < 60 || item.SessionMemory.Summary.IdleTimeoutSeconds > 86400 {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "研判配置范围无效")
 		return
 	}

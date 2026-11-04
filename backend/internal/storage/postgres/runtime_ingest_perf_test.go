@@ -555,3 +555,58 @@ func TestIngestPerf100KBatched(t *testing.T) {
 	elapsed := time.Since(start)
 	t.Logf("optimized-100k total=%s accepted=%d throughput=%.0f events/s", elapsed.Round(time.Millisecond), total, float64(total)/elapsed.Seconds())
 }
+
+// TestIngestPerf500KBatched measures the 500K-event shape used by long
+// sessions: fifty 10K batches with session memory enabled, followed by a
+// bounded snapshot. It is opt-in because it writes 500K rows.
+func TestIngestPerf500KBatched(t *testing.T) {
+	if !*ingestPerf {
+		t.Skip("设置 -ingest-perf 运行性能测试")
+	}
+	store := newPerfStore(t)
+	ctx := context.Background()
+	orgID, endpointID := seedPerfOrg(t, store)
+	settings := judgment.DefaultSettings()
+	settings.DataPolicy = "redacted_excerpt"
+	settings.SessionMemory.Enabled = true
+	if _, err := store.SaveJudgmentSettings(ctx, orgID, settings); err != nil {
+		t.Fatalf("SaveJudgmentSettings: %v", err)
+	}
+
+	const (
+		batchSize = 10000
+		batches   = 50
+	)
+	start := time.Now()
+	total := 0
+	for batch := 0; batch < batches; batch++ {
+		events := buildPerfEvents(endpointID, batchSize, "sess-perf-500k")
+		for i := range events {
+			events[i].EventID = fmt.Sprintf("five-%03d-%06d", batch, i)
+			events[i].Sequence = int64(batch*batchSize + i + 1)
+			events[i].ObservedAt = events[i].ObservedAt.Add(time.Duration(batch*batchSize) * time.Second)
+		}
+		n, err := store.IngestEvents(ctx, orgID, events)
+		if err != nil || n != len(events) {
+			t.Fatalf("batch %d IngestEvents n=%d err=%v", batch, n, err)
+		}
+		total += n
+	}
+	elapsed := time.Since(start)
+	t.Logf("optimized-500k total=%s accepted=%d throughput=%.0f events/s", elapsed.Round(time.Millisecond), total, float64(total)/elapsed.Seconds())
+
+	if _, err := store.pool.Exec(ctx, `ANALYZE runtime_session_memory_events`); err != nil {
+		t.Fatalf("ANALYZE: %v", err)
+	}
+	session := memoryTestSession(t, store, ctx, orgID, "sess-perf-500k")
+	snapshotStart := time.Now()
+	if _, err := store.SessionMemorySnapshotLimit(ctx, orgID, session.ID, 200); err != nil {
+		t.Fatalf("SessionMemorySnapshotLimit: %v", err)
+	}
+	t.Logf("optimized-500k snapshot200=%s", time.Since(snapshotStart).Round(time.Millisecond))
+	warmStart := time.Now()
+	if _, err := store.SessionMemorySnapshotLimit(ctx, orgID, session.ID, 200); err != nil {
+		t.Fatalf("SessionMemorySnapshotLimit warm: %v", err)
+	}
+	t.Logf("optimized-500k snapshot200-warm=%s", time.Since(warmStart).Round(time.Millisecond))
+}
