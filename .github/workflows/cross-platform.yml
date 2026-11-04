@@ -34,6 +34,7 @@ jobs:
 
       - name: Install C toolchain (Windows / MSYS2 UCRT64)
         if: runner.os == 'Windows'
+        id: msys2
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -52,7 +53,7 @@ jobs:
           CGO_ENABLED: '1'
         run: |
           case "${{ runner.os }}" in
-            Windows) export CC="C:/msys64/ucrt64/bin/gcc.exe"; export PATH="/c/msys64/ucrt64/bin:$PATH"; export TMP="$(cygpath -w "$RUNNER_TEMP")"; export TEMP="$TMP" ;;
+            Windows) MSYS2="$(cygpath -m "${{ steps.msys2.outputs.msys2-location }}")"; export CC="$MSYS2/ucrt64/bin/gcc.exe"; export PATH="$(cygpath -u "$MSYS2")/ucrt64/bin:$PATH"; export TMP="$(cygpath -w "$RUNNER_TEMP")"; export TEMP="$TMP" ;;
             macOS) export CC=clang ;;
             *) export CC=gcc ;;
           esac
@@ -66,7 +67,7 @@ jobs:
           CGO_ENABLED: '1'
         run: |
           case "${{ runner.os }}" in
-            Windows) export CC="C:/msys64/ucrt64/bin/gcc.exe"; export PATH="/c/msys64/ucrt64/bin:$PATH"; export TMP="$(cygpath -w "$RUNNER_TEMP")"; export TEMP="$TMP" ;;
+            Windows) MSYS2="$(cygpath -m "${{ steps.msys2.outputs.msys2-location }}")"; export CC="$MSYS2/ucrt64/bin/gcc.exe"; export PATH="$(cygpath -u "$MSYS2")/ucrt64/bin:$PATH"; export TMP="$(cygpath -w "$RUNNER_TEMP")"; export TEMP="$TMP" ;;
             macOS) export CC=clang ;;
             *) export CC=gcc ;;
           esac
@@ -74,7 +75,7 @@ jobs:
           go vet ./backend/internal/dlp ./backend/internal/runtime ./backend/internal/transport/http ./backend/internal/storage/postgres
 
       - name: Plugin Node tests
-        run: node --test agent/plugins/deepseek-harness/test/inventory.test.mjs agent/plugins/deepseek-harness/test/plugin.test.mjs agent/plugins/deepseek-harness/test/session.test.mjs
+        run: node --test agent/plugins/deepseek-harness/test/inventory.test.mjs agent/plugins/deepseek-harness/test/control.test.mjs agent/plugins/deepseek-harness/test/plugin.test.mjs agent/plugins/deepseek-harness/test/session.test.mjs
 
       - name: Frontend install and typecheck
         working-directory: frontend
@@ -82,11 +83,11 @@ jobs:
           npm ci --no-audit --no-fund
           npx tsc --noEmit
 
-      - name: Frontend affected tests
+      - name: Frontend tests
         working-directory: frontend
         run: |
           npx playwright install chromium
-          npx vitest run src/pages/runtime/alerts/execution-evidence.test.ts src/components/SessionTrace/SessionObservability.test.tsx src/services/axivow/runtime.test.ts src/pages/runtime/sessions/use-session-refresh.test.ts
+          npx vitest run
 
   backend-db:
     name: backend-tests-linux
@@ -171,6 +172,7 @@ jobs:
             AGENT_BIN="$RUNNER_TEMP/axivow-agent"
           fi
           mkdir -p "$DSH_HOME"
+          export DSH_HOME
           echo "DSH_HOME=$DSH_HOME" >> "$GITHUB_ENV"
           echo "AGENT_BIN=$AGENT_BIN" >> "$GITHUB_ENV"
           # Shipped profiles initialize through the plugin command; --dump-config
