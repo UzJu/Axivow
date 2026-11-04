@@ -11,6 +11,7 @@
 | E | [真实 Agent 加载和执行 Skill](05-skill-harness.md) | C、D |
 | F | [会话语义、处置和运营闭环](06-runtime-analysis.md) | A、B |
 | G | [运行时防护能力：分级检测、同步拦截与无感体验](07-runtime-protection.md) | A、B、F；含威胁目录、上下文模型与精度治理 |
+| H | [运行时安全行业硬化开发方案](18-runtime-security-industry-hardening-plan.md) | A–G；OWASP/NIST/ISO 对标，含检测评测、执行身份、供应链记忆、治理审计 |
 
 建议首个里程碑完成 A1–A3、B1–B3、C1–C3；第二个完成模型检测与 Runner；第三个完成真实 Skill 运行和处置闭环。不得用“接口返回成功”替代实际控制效果验收。
 
