@@ -46,8 +46,10 @@ LEFT JOIN LATERAL (
     WHERE j.organization_id = runtime_alerts.organization_id
       AND (j.alert_id = runtime_alerts.id
            OR (j.alert_id IS NULL
-               AND COALESCE(runtime_alerts.scope->>'session_id', '') <> ''
-               AND j.session_id = runtime_alerts.scope->>'session_id'
+               AND (COALESCE(runtime_alerts.scope->>'session_id', '') <> ''
+                    OR COALESCE(runtime_alerts.scope->>'runtime_session_id', '') <> '')
+               AND (j.session_id = runtime_alerts.scope->>'session_id'
+                    OR j.session_id = runtime_alerts.scope->>'runtime_session_id')
                AND COALESCE(j.rule_id, '') = runtime_alerts.rule_id))
     ORDER BY j.created_at DESC, j.id DESC
     LIMIT 1

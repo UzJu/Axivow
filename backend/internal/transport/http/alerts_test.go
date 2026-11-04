@@ -402,3 +402,93 @@ func TestAlertDetectionSourceDistinguishesRuleAndAI(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeAlertsHTTPShowsStandaloneAIContextHit(t *testing.T) {
+	handler, store, _ := newTestServer(t)
+	ctx := context.Background()
+	orgID, endpointID := seedAlertTestData(t, store)
+	if n, err := store.IngestEvents(ctx, orgID, makeAlertEvents(t, endpointID)); err != nil || n != 3 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	var internalSessionID string
+	if err := store.Pool().QueryRow(ctx, `
+SELECT id::text FROM agent_sessions
+WHERE organization_id = $1 AND native_session_id = 'sess-http'
+ORDER BY started_at DESC LIMIT 1`, orgID).Scan(&internalSessionID); err != nil {
+		t.Fatalf("查询内部会话: %v", err)
+	}
+	saved, err := store.SaveDirect(ctx, judgment.Judgment{
+		OrganizationID: orgID, EventID: "ai-only-1", SessionID: internalSessionID,
+		EndpointID: endpointID, Status: judgment.StatusSucceeded,
+		Verdict: judgment.VerdictMalicious, RiskScore: 86, Confidence: 0.92,
+		RecommendedAction: "block", Categories: []string{"prompt_injection"},
+		Rationale:   "模型识别到会话正在读取凭证并外传",
+		TriggerKind: judgment.TriggerSessionEvent, ModelName: "test-model",
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("SaveDirect AI-only: %v", err)
+	}
+	if saved.AlertID == "" {
+		t.Fatal("AI-only 研判未生成独立告警")
+	}
+
+	adminCookie, _ := loginForTest(t, handler, "admin", "123456")
+	viewerCookie, _ := loginForTest(t, handler, "viewer", "123456")
+	getAlerts := func(cookie *http.Cookie) alertListResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/runtime/alerts?limit=100", nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET alerts status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var body alertListResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("解析告警列表: %v", err)
+		}
+		return body
+	}
+
+	adminPage := getAlerts(adminCookie)
+	adminIdx := -1
+	for i, item := range adminPage.Items {
+		if item.AlertID == saved.AlertID {
+			adminIdx = i
+			break
+		}
+	}
+	if adminIdx < 0 {
+		t.Fatalf("告警列表未展示 AI-only 告警 %s", saved.AlertID)
+	}
+	adminAI := adminPage.Items[adminIdx]
+	if adminAI.DetectionSource != "ai" || adminAI.RuleID != "" {
+		t.Fatalf("AI-only 告警来源错误: %+v", adminAI)
+	}
+	if adminAI.Judgment == nil || adminAI.Judgment.Verdict != "malicious" {
+		t.Fatalf("AI-only 告警应关联恶意研判: %+v", adminAI.Judgment)
+	}
+	if adminAI.Scope.RuntimeSessionID != internalSessionID {
+		t.Fatalf("AI-only 告警内部会话错误: %+v", adminAI.Scope)
+	}
+
+	viewerPage := getAlerts(viewerCookie)
+	viewerIdx := -1
+	for i, item := range viewerPage.Items {
+		if item.AlertID == saved.AlertID {
+			viewerIdx = i
+			break
+		}
+	}
+	if viewerIdx < 0 {
+		t.Fatalf("viewer 应能看到 AI-only 告警本身")
+	}
+	viewerAI := viewerPage.Items[viewerIdx]
+	if viewerAI.Judgment != nil {
+		t.Fatalf("无研判权限的 viewer 不应看到 AI 研判: %+v", viewerAI.Judgment)
+	}
+	if viewerAI.DetectionSource == "ai" || viewerAI.DetectionSource == "rule+ai" {
+		t.Fatalf("无研判权限的 viewer 不应推断 AI 命中: %q", viewerAI.DetectionSource)
+	}
+}

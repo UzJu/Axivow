@@ -183,7 +183,7 @@ export function ruleTitle(
   catalog?: ReadonlyMap<string, RuntimeAlertRuleInfo>,
 ): string {
   const id = ruleId?.trim();
-  if (!id) return '未上报';
+  if (!id) return '无规则命中';
   const title = catalog?.get(id)?.title?.trim();
   return title || id;
 }

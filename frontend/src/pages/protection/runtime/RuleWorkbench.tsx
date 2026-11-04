@@ -261,6 +261,52 @@ function judgmentTooltip(coverage?: JudgmentCoverage) {
   );
 }
 
+/** AI 来源的二元表达：不把覆盖统计当成命中结果。 */
+export function aiSourceMeta(coverage?: JudgmentCoverage): {
+  label: string;
+  color?: string;
+  note: string;
+} | null {
+  if (!coverage) return null;
+  switch (coverage.sync_status) {
+    case 'covered':
+      return {
+        label: 'AI 实时感知',
+        color: 'purple',
+        note: '该规则的控制点可在同步路径获得 AI 上下文研判；AI 结论仍不替代规则/策略决定。',
+      };
+    case 'shadow':
+      return {
+        label: 'AI 实时感知 · 影子',
+        color: 'gold',
+        note: 'AI 上下文研判已开启，但处于影子模式，只记录不阻断。',
+      };
+    case 'partial':
+      return {
+        label: 'AI 实时感知',
+        color: 'purple',
+        note: '仅部分产品/控制点支持同步 AI 上下文研判；未覆盖的产品不能视为已检查。',
+      };
+    case 'disabled':
+      return {
+        label: 'AI 未启用',
+        color: 'default',
+        note: '组织尚未启用 AI 上下文研判；规则检测仍独立生效。',
+      };
+    case 'uncovered':
+    case 'not_applicable':
+      return {
+        label: 'AI 不适用',
+        color: 'default',
+        note: '该规则没有可用的同步 AI 控制点；这不表示规则检测不存在。',
+      };
+    case 'unknown':
+      return null;
+    default:
+      return null;
+  }
+}
+
 type BuiltinRuleTableProps = {
   rules: BuiltinRule[];
   pagination: TablePaginationConfig;
@@ -361,16 +407,15 @@ export function BuiltinRuleTable({
             <Typography.Text type="secondary">不适用（未实现）</Typography.Text>
           );
         }
-        const coverage = rule.judgment_coverage;
-        const meta = coverage
-          ? judgmentStatusMeta[coverage.sync_status]
-          : judgmentStatusMeta.unknown;
+        const ai = aiSourceMeta(rule.judgment_coverage);
         return (
           <Space size={4} wrap>
-            <Tag color="blue">规则</Tag>
-            <Tooltip title={judgmentTooltip(coverage)}>
-              <Tag color={meta.color}>{meta.label}</Tag>
-            </Tooltip>
+            <Tag color="blue">规则检测</Tag>
+            {ai ? (
+              <Tooltip title={ai.note}>
+                <Tag color={ai.color}>{ai.label}</Tag>
+              </Tooltip>
+            ) : null}
           </Space>
         );
       },
