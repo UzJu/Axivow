@@ -5,8 +5,10 @@ package persist
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/events"
@@ -19,12 +21,47 @@ func NewTraces(pool *pgxpool.Pool) *Traces { return &Traces{pool: pool} }
 
 func (p *Traces) Write(ctx context.Context, t trace.Trace) error {
 	spans, _ := json.Marshal(t.Spans)
+	findings, _ := json.Marshal(t.Findings)
+	if string(spans) == "null" {
+		spans = []byte("[]")
+	}
+	if string(findings) == "null" {
+		findings = []byte("[]")
+	}
 	_, err := p.pool.Exec(ctx, `
-INSERT INTO gateway_traces (id, session_id, app_id, model, status, started_at, latency_ms, ttft_ms, input_tokens, output_tokens, spans)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+INSERT INTO gateway_traces (id, session_id, app_id, model, status, started_at, latency_ms, ttft_ms, input_tokens, output_tokens, spans, findings)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 ON CONFLICT (id, started_at) DO NOTHING`,
-		t.ID, t.SessionID, t.AppID, t.Model, t.Status, t.StartedAt, t.LatencyMS, t.TTFTMS, t.InputTokens, t.OutputTokens, spans)
+		t.ID, t.SessionID, t.AppID, t.Model, t.Status, t.StartedAt, t.LatencyMS, t.TTFTMS, t.InputTokens, t.OutputTokens, spans, findings)
 	return err
+}
+
+// PutContent stores redacted request/response bodies for a captured trace.
+func (p *Traces) PutContent(ctx context.Context, traceID string, at time.Time, payload []byte) error {
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	_, err := p.pool.Exec(ctx, `
+INSERT INTO gateway_trace_content (trace_id, created_at, content)
+VALUES ($1,$2,$3)
+ON CONFLICT (trace_id, created_at) DO UPDATE SET content = EXCLUDED.content`,
+		traceID, at, payload)
+	return err
+}
+
+// GetContent returns the captured content for a trace, if any.
+func (p *Traces) GetContent(ctx context.Context, traceID string) ([]byte, bool, error) {
+	var payload []byte
+	err := p.pool.QueryRow(ctx, `
+SELECT content FROM gateway_trace_content WHERE trace_id = $1
+ORDER BY created_at DESC LIMIT 1`, traceID).Scan(&payload)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return payload, true, nil
 }
 
 func (p *Traces) Query(ctx context.Context, q trace.Query) ([]trace.Trace, error) {
@@ -33,7 +70,7 @@ func (p *Traces) Query(ctx context.Context, q trace.Query) ([]trace.Trace, error
 		limit = 50
 	}
 	rows, err := p.pool.Query(ctx, `
-SELECT id, session_id, app_id, model, status, started_at, latency_ms, ttft_ms, input_tokens, output_tokens, spans
+SELECT id, session_id, app_id, model, status, started_at, latency_ms, ttft_ms, input_tokens, output_tokens, spans, findings
 FROM gateway_traces
 WHERE started_at >= $1 AND started_at <= $2
   AND ($3 = '' OR app_id = $3)
@@ -46,12 +83,13 @@ ORDER BY started_at DESC LIMIT $5 OFFSET $6`, q.From, q.To, q.AppID, q.Model, li
 	var out []trace.Trace
 	for rows.Next() {
 		var t trace.Trace
-		var spans []byte
+		var spans, findings []byte
 		if err := rows.Scan(&t.ID, &t.SessionID, &t.AppID, &t.Model, &t.Status, &t.StartedAt,
-			&t.LatencyMS, &t.TTFTMS, &t.InputTokens, &t.OutputTokens, &spans); err != nil {
+			&t.LatencyMS, &t.TTFTMS, &t.InputTokens, &t.OutputTokens, &spans, &findings); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(spans, &t.Spans)
+		_ = json.Unmarshal(findings, &t.Findings)
 		out = append(out, t)
 	}
 	return out, rows.Err()

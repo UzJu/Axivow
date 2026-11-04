@@ -12,7 +12,7 @@ vi.mock('antd-style', () => ({
   }),
 }));
 
-const api = vi.hoisted(() => ({ listTraces: vi.fn() }));
+const api = vi.hoisted(() => ({ listTraces: vi.fn(), getTraceContent: vi.fn() }));
 
 vi.mock('@umijs/max', () => ({
   history: { push: vi.fn(), replace: vi.fn() },
@@ -21,11 +21,15 @@ vi.mock('@umijs/max', () => ({
   request: vi.fn(),
   Link: ({ children }: { children: unknown }) => children,
 }));
-vi.mock('@/services/axivow/gateway', () => ({ listTraces: api.listTraces }));
+vi.mock('@/services/axivow/gateway', () => ({
+  listTraces: api.listTraces,
+  getTraceContent: api.getTraceContent,
+}));
 
 beforeEach(async () => {
   await page.viewport(1440, 1000);
   vi.clearAllMocks();
+  api.getTraceContent.mockResolvedValue(null);
   api.listTraces.mockResolvedValue({
     items: [
       {

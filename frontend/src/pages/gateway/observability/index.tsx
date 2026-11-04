@@ -22,7 +22,12 @@ import {
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useEffect, useMemo, useState } from 'react';
-import { type GatewayTrace, listTraces } from '@/services/axivow/gateway';
+import {
+  type GatewayTrace,
+  type GatewayTraceContent,
+  getTraceContent,
+  listTraces,
+} from '@/services/axivow/gateway';
 import {
   EmptyState,
   formatDuration,
@@ -199,6 +204,7 @@ function TraceOverview({ trace }: { trace: GatewayTrace }) {
 
 export default function GatewayObservabilityPage() {
   const { styles, cx } = useObservabilityStyles();
+  const { token } = theme.useToken();
   const { styles: pageStyles } = useGatewayStyles();
   const [items, setItems] = useState<GatewayTrace[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -206,6 +212,7 @@ export default function GatewayObservabilityPage() {
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tab, setTab] = useState('overview');
+  const [content, setContent] = useState<GatewayTraceContent | null>(null);
 
   const [range, setRange] = useState<RangeKey>('24h');
   const [pinTime, setPinTime] = useState<Dayjs | null>(null);
@@ -282,6 +289,20 @@ export default function GatewayObservabilityPage() {
     () => items.find((item) => item.id === selectedId) ?? null,
     [items, selectedId],
   );
+
+  useEffect(() => {
+    if (!selected) {
+      setContent(null);
+      return;
+    }
+    let alive = true;
+    void getTraceContent(selected.id).then((value) => {
+      if (alive) setContent(value);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [selected]);
 
   const query = search.trim().toLowerCase();
   const filteredItems = useMemo(() => {
@@ -614,32 +635,118 @@ export default function GatewayObservabilityPage() {
                     {
                       key: 'io',
                       label: '输入输出',
-                      children: (
-                        <EmptyState
-                          title="正文未捕获"
-                          description="后端 trace 接口未提供输入输出正文；正文捕获由 Gateway YAML 配置控制，开启后也仅展示脱敏内容。"
-                        />
-                      ),
+                      children:
+                        content && (content.request || content.response) ? (
+                          <Space orientation="vertical" size={12} style={{ width: '100%' }}>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              正文已捕获（脱敏后）· 读取需要 gateway:read · 原始值不落库
+                            </Typography.Text>
+                            {content.request ? (
+                              <div>
+                                <Typography.Text strong>请求</Typography.Text>
+                                <pre
+                                  style={{
+                                    margin: '6px 0 0',
+                                    padding: 12,
+                                    background: token.colorFillQuaternary,
+                                    borderRadius: token.borderRadius,
+                                    fontSize: 12,
+                                    lineHeight: '20px',
+                                    whiteSpace: 'pre-wrap',
+                                    wordBreak: 'break-all',
+                                  }}
+                                >
+                                  {content.request}
+                                </pre>
+                              </div>
+                            ) : null}
+                            {content.response ? (
+                              <div>
+                                <Typography.Text strong>响应</Typography.Text>
+                                <pre
+                                  style={{
+                                    margin: '6px 0 0',
+                                    padding: 12,
+                                    background: token.colorFillQuaternary,
+                                    borderRadius: token.borderRadius,
+                                    fontSize: 12,
+                                    lineHeight: '20px',
+                                    whiteSpace: 'pre-wrap',
+                                    wordBreak: 'break-all',
+                                  }}
+                                >
+                                  {content.response}
+                                </pre>
+                              </div>
+                            ) : null}
+                          </Space>
+                        ) : (
+                          <EmptyState
+                            title="正文未捕获"
+                            description="该 trace 未命中采样或正文捕获关闭；正文捕获由 Gateway YAML 的 trace.captureSample 控制，命中敏感决策的请求会 100% 捕获脱敏后的内容。"
+                          />
+                        ),
                     },
                     {
                       key: 'detect',
                       label: '检测与评分',
-                      children: (
-                        <>
-                          <EmptyState
-                            title="该 trace 未提供检测结果"
-                            description="后端 trace 数据未关联 findings 或风险评分；检测结论与执行结果请以请求记录中的安全决策为准。"
-                          />
-                          <div className={styles.center}>
-                            <Button
-                              type="link"
-                              onClick={() => history.push('/gateway/requests')}
-                            >
-                              前往请求记录
-                            </Button>
-                          </div>
-                        </>
-                      ),
+                      children:
+                        selected.findings && selected.findings.length > 0 ? (
+                          <Space orientation="vertical" size={12} style={{ width: '100%' }}>
+                            {selected.findings.map((finding) => (
+                              <div
+                                key={`${finding.rule_id}-${finding.field_path ?? ''}`}
+                                style={{
+                                  border: `1px solid ${token.colorSplit}`,
+                                  borderRadius: token.borderRadiusLG,
+                                  padding: '10px 12px',
+                                }}
+                              >
+                                <Space size={8}>
+                                  <span className={styles.mono}>{finding.rule_id}</span>
+                                  <Tag
+                                    color={
+                                      finding.action === 'block'
+                                        ? 'red'
+                                        : finding.action === 'redact'
+                                          ? 'blue'
+                                          : 'orange'
+                                    }
+                                  >
+                                    {finding.action}
+                                  </Tag>
+                                </Space>
+                                <div className={styles.muted} style={{ marginTop: 4 }}>
+                                  字段 {finding.field_path || '—'} · 命中 {finding.count} 处
+                                </div>
+                              </div>
+                            ))}
+                            <div>
+                              <Button
+                                type="link"
+                                style={{ padding: 0 }}
+                                onClick={() => history.push('/gateway/requests')}
+                              >
+                                在请求记录中查看安全决策
+                              </Button>
+                            </div>
+                          </Space>
+                        ) : (
+                          <>
+                            <EmptyState
+                              title="该 trace 未命中检测规则"
+                              description="trace 未关联 findings；检测结论与执行结果请以请求记录中的安全决策为准。"
+                            />
+                            <div className={styles.center}>
+                              <Button
+                                type="link"
+                                onClick={() => history.push('/gateway/requests')}
+                              >
+                                前往请求记录
+                              </Button>
+                            </div>
+                          </>
+                        ),
                     },
                     {
                       key: 'meta',

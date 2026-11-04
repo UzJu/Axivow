@@ -44,7 +44,16 @@ export type GatewayTrace = {
   input_tokens?: number;
   output_tokens?: number;
   spans?: { name: string; start_ms: number; duration_ms: number; status: string }[];
+  findings?: {
+    rule_id: string;
+    detector: string;
+    action: string;
+    field_path?: string;
+    count: number;
+  }[];
 };
+
+export type GatewayTraceContent = { request?: string; response?: string };
 
 export async function listKeys(): Promise<{ items: GatewayKey[] }> {
   return request('/api/v1/gateway/keys');
@@ -133,6 +142,14 @@ export async function publishPolicy(): Promise<{
   signature: string;
 }> {
   return request('/api/v1/gateway/policy/publish', { method: 'POST' });
+}
+
+export async function getTraceContent(id: string): Promise<GatewayTraceContent | null> {
+  try {
+    return await request(`/api/v1/gateway/traces/${encodeURIComponent(id)}/content`);
+  } catch {
+    return null;
+  }
 }
 
 export async function getUsageSeries(params?: {

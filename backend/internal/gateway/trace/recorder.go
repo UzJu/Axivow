@@ -22,6 +22,11 @@ type Recorder struct {
 	streaming   bool
 	sessionID   string
 	spans       []Span
+	findings    []Finding
+	capture     bool
+	decision    string
+	request     []byte
+	response    []byte
 }
 
 type recorderKey struct{}
@@ -76,6 +81,52 @@ func (r *Recorder) SetSession(id string) {
 	r.mu.Lock()
 	r.sessionID = id
 	r.mu.Unlock()
+}
+
+// SetFindings records the detection summary for this trace.
+func (r *Recorder) SetFindings(f []Finding) {
+	r.mu.Lock()
+	r.findings = f
+	r.mu.Unlock()
+}
+
+// SetCapture marks this trace for body capture.
+func (r *Recorder) SetCapture(v bool) {
+	r.mu.Lock()
+	r.capture = v
+	r.mu.Unlock()
+}
+
+// SetDecision stores the policy decision used to gate response capture.
+func (r *Recorder) SetDecision(d string) {
+	r.mu.Lock()
+	r.decision = d
+	r.mu.Unlock()
+}
+
+// SetRequestContent stores the redacted request body when capture is enabled.
+func (r *Recorder) SetRequestContent(b []byte) {
+	r.mu.Lock()
+	if r.capture {
+		r.request = append([]byte(nil), b...)
+	}
+	r.mu.Unlock()
+}
+
+// SetResponseContent stores the redacted response body when capture is enabled.
+func (r *Recorder) SetResponseContent(b []byte) {
+	r.mu.Lock()
+	if r.capture && (r.decision == "redact" || r.decision == "block") {
+		r.response = append([]byte(nil), b...)
+	}
+	r.mu.Unlock()
+}
+
+// CaptureEnabled reports whether bodies should be captured.
+func (r *Recorder) CaptureEnabled() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.capture
 }
 
 func (r *Recorder) Model() string {
@@ -134,7 +185,16 @@ func (r *Recorder) Trace(id, appID, status string, end time.Time) Trace {
 		InputTokens:  r.inTokens,
 		OutputTokens: r.outTokens,
 		Spans:        append([]Span(nil), r.spans...),
+		Findings:     append([]Finding(nil), r.findings...),
+		Content:      r.content(),
 	}
+}
+
+func (r *Recorder) content() *CapturedContent {
+	if !r.capture || (len(r.request) == 0 && len(r.response) == 0) {
+		return nil
+	}
+	return &CapturedContent{Request: r.request, Response: r.response}
 }
 
 // ObserveOpenAIEvent consumes one OpenAI SSE data payload without retaining it.

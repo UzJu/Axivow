@@ -32,6 +32,7 @@ type Inspector struct {
 	metrics    *metrics.Registry
 	events     interface{ Write(events.Event) }
 	traces     interface{ Write(trace.Trace) }
+	capture    string
 	log        *slog.Logger
 	seq        atomic.Uint64
 }
@@ -53,6 +54,9 @@ func (i *Inspector) Compiled() *inspect.Compiled { return i.compiled.Load() }
 func (i *Inspector) SetEvents(s interface{ Write(events.Event) }) { i.events = s }
 
 func (i *Inspector) SetTraceSink(s interface{ Write(trace.Trace) }) { i.traces = s }
+
+// SetCaptureSample configures body capture sampling (10%/20%/50%/100%/high_risk_only).
+func (i *Inspector) SetCaptureSample(sample string) { i.capture = sample }
 
 func (i *Inspector) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -95,11 +99,13 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		compiled := i.compiled.Load()
 		if compiled == nil || r.Body == nil || r.Body == http.NoBody {
 			model, proto := "", ""
+			var bodyPrefix []byte
 			if r.Body != nil && r.Body != http.NoBody {
 				ct := r.Header.Get("Content-Type")
 				if ct == "" || strings.HasPrefix(ct, "application/json") {
 					prefix, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 					r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(prefix), r.Body))
+					bodyPrefix = prefix
 					if len(prefix) <= 64<<10 {
 						model = requestModel(prefix)
 						rec.SetModel(model)
@@ -111,6 +117,12 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 				}
 			}
 			rec.AddSpan("inspect", time.Since(start), "ok")
+			if i.capture != "" && trace.ShouldCapture(reqID, i.capture, false) {
+				rec.SetCapture(true)
+				if len(bodyPrefix) > 0 {
+					rec.SetRequestContent(bodyPrefix)
+				}
+			}
 			forward()
 			i.record(r, audit.Event{Decision: "allow", Action: "no_rules", AppID: appID, Model: model, Protocol: proto}, start, sw.status)
 			return
@@ -165,10 +177,24 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 			}
 			i.events.Write(events.Event{TraceID: reqID, AppID: appID, Model: rec.Model(), Direction: "request", Categories: list, Decision: d.Action, ObservedAt: time.Now()})
 		}
+		traceFindings := make([]trace.Finding, 0, len(d.Findings))
 		for _, f := range d.Findings {
 			ev.Findings = append(ev.Findings, audit.FindingSummary{
 				RuleID: f.RuleID, Detector: f.Detector, FieldPath: f.FieldPath, Action: f.EffectiveAction, Count: 1,
 			})
+			traceFindings = append(traceFindings, trace.Finding{
+				RuleID: f.RuleID, Detector: f.Detector, Action: f.EffectiveAction, FieldPath: f.FieldPath, Count: 1,
+			})
+		}
+		rec.SetFindings(traceFindings)
+		rec.SetDecision(d.Action)
+		captured := false
+		if i.capture != "" {
+			force := d.Action != "allow" || len(d.Findings) > 0
+			if trace.ShouldCapture(reqID, i.capture, force) {
+				rec.SetCapture(true)
+				captured = true
+			}
 		}
 		if d.Action == "block" {
 			blocked = true
@@ -187,6 +213,13 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 			r.Body = io.NopCloser(bytes.NewReader(out))
 			r.ContentLength = int64(len(out))
 			r.Header.Set("Content-Length", strconv.Itoa(len(out)))
+			// Only the redacted body may be captured; observe/alert bodies
+			// would preserve raw sensitive values and are never stored.
+			if captured {
+				rec.SetRequestContent(out)
+			}
+		} else if captured && d.Action == "allow" && len(d.Findings) == 0 {
+			rec.SetRequestContent(prefix)
 		}
 		forward()
 		i.record(r, ev, start, sw.status)
