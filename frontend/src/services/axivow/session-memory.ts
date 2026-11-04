@@ -33,6 +33,29 @@ export type SessionMemoryRecent = {
   excerpt?: string;
 };
 
+export type SessionMemoryClaim = {
+  claim_id: string;
+  text: string;
+  evidence_event_ids: string[];
+};
+
+export type SessionMemorySummary = {
+  available: boolean;
+  version_id?: string;
+  version?: number;
+  kind?: string;
+  summary?: string;
+  claims: SessionMemoryClaim[];
+  from_sequence?: number;
+  to_sequence?: number;
+  source_hash?: string;
+  model_profile?: string;
+  model_name?: string;
+  prompt_version?: string;
+  degraded_reasons: string[];
+  created_at?: string;
+};
+
 export type SessionMemory = {
   session_id: string;
   status: string;
@@ -42,6 +65,8 @@ export type SessionMemory = {
   digest: Record<string, unknown>;
   /** 最近事件窗口，后端按最旧在前返回。 */
   recent: SessionMemoryRecent[];
+  /** P1 模型摘要；缺失或不可用不代表无风险。 */
+  summary?: SessionMemorySummary;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -116,6 +141,48 @@ function normalizeRecent(value: unknown): SessionMemoryRecent | null {
   };
 }
 
+function normalizeClaim(value: unknown): SessionMemoryClaim | null {
+  const record = asRecord(value);
+  if (!record) return null;
+  const claimID = asText(record.claim_id);
+  const text = asText(record.text);
+  if (!claimID || !text) return null;
+  return {
+    claim_id: claimID,
+    text,
+    evidence_event_ids: asTextList(record.evidence_event_ids),
+  };
+}
+
+function normalizeSummary(value: unknown): SessionMemorySummary | undefined {
+  const record = asRecord(value);
+  if (!record) return undefined;
+  const available = asBoolean(record.available);
+  if (available === null) return undefined;
+  return {
+    available,
+    version_id: asText(record.version_id),
+    version: asCount(record.version) ?? undefined,
+    kind: asText(record.kind),
+    summary: asText(record.summary),
+    claims: Array.isArray(record.claims)
+      ? record.claims
+          .map(normalizeClaim)
+          .filter((claim): claim is SessionMemoryClaim => claim !== null)
+      : [],
+    from_sequence:
+      typeof record.from_sequence === 'number' ? record.from_sequence : undefined,
+    to_sequence:
+      typeof record.to_sequence === 'number' ? record.to_sequence : undefined,
+    source_hash: asText(record.source_hash),
+    model_profile: asText(record.model_profile),
+    model_name: asText(record.model_name),
+    prompt_version: asText(record.prompt_version),
+    degraded_reasons: asTextList(record.degraded_reasons),
+    created_at: asText(record.created_at),
+  };
+}
+
 /**
  * 严格归一化会话记忆响应：只保留契约字段，缺失值标记为未上报（null 或空
  * 数组），不推导计数、不补造摘要。顶层不是对象时视为响应格式错误，由调用
@@ -150,6 +217,7 @@ export function normalizeSessionMemory(raw: unknown): SessionMemory {
           .map(normalizeRecent)
           .filter((item): item is SessionMemoryRecent => item !== null)
       : [],
+    summary: normalizeSummary(record.summary),
   };
 }
 

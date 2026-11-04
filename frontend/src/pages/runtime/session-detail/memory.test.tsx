@@ -120,6 +120,38 @@ function emptyMemory(): SessionMemory {
   });
 }
 
+function memoryWithSummary(): SessionMemory {
+  return memory({
+    coverage: {
+      ...memory().coverage,
+      summary_available: true,
+      summary_source: 'model',
+    },
+    summary: {
+      available: true,
+      version_id: 's-1#v3',
+      version: 3,
+      kind: 'segment',
+      summary: '模型摘要正文：会话只读取了 /repo 中的文件。',
+      claims: [
+        {
+          claim_id: 'c1',
+          text: '会话只读取了 /repo 中的文件。',
+          evidence_event_ids: ['evt-claim-1'],
+        },
+      ],
+      from_sequence: 1,
+      to_sequence: 12,
+      source_hash: 'sha256:claim',
+      model_profile: 'model-1',
+      model_name: 'deepseek-v4-flash',
+      prompt_version: 'session-summary-001',
+      degraded_reasons: [],
+      created_at: '2026-11-04T00:48:38Z',
+    },
+  });
+}
+
 async function renderMemory(canRead = true) {
   await render(
     <AntApp>
@@ -285,6 +317,43 @@ describe('SessionMemoryCard', () => {
       '/api/v1/runtime/sessions/s-1/memory',
       { method: 'GET' },
     );
+  });
+
+  it('展示模型摘要、claim 和事件证据，不把摘要当原始证据', async () => {
+    http.request.mockResolvedValue(memoryWithSummary());
+
+    await renderMemory();
+
+    await expect.element(page.getByText(/语义摘要/)).toBeVisible();
+    await expect.element(page.getByText('模型生成 · 不是原文')).toBeVisible();
+    await expect
+      .element(page.getByText('模型摘要正文：会话只读取了 /repo 中的文件。'))
+      .toBeVisible();
+    await expect.element(page.getByText('c1')).toBeVisible();
+    await expect.element(page.getByText('evt-claim-1')).toBeVisible();
+    await expect
+      .element(page.getByText(/恶意、阻断或外传结论必须回查/))
+      .toBeVisible();
+    expect(http.request).toHaveBeenCalledTimes(1);
+  });
+
+  it('后端声明摘要可用但未返回摘要时明确显示状态不一致', async () => {
+    http.request.mockResolvedValue(
+      memory({
+        coverage: {
+          ...memory().coverage,
+          summary_available: true,
+          summary_source: 'model',
+        },
+      }),
+    );
+
+    await renderMemory();
+
+    await expect.element(page.getByText('摘要状态不一致')).toBeVisible();
+    await expect
+      .element(page.getByText(/不能当作已完成语义研判/))
+      .toBeVisible();
   });
 
   it('来源事件已清理时明确警示不能作为处置依据', async () => {
