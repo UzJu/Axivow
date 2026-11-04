@@ -173,7 +173,7 @@ Windows 同一 job 全部步骤 success（含真实 Harness 安装、bundle 注�
 | `windows-latest` | success（run 41848060565，提交 9871314） | MSYS2 UCRT64 路径修复后：Agent 构建、DSH 单测/E2、Backend CGO 构建、插件 Node、前端类型检查与全量测试全部通过 |
 | `dsh-real-ubuntu-latest` | success（run 41853624832） | **Linux E3 全链路通过**：真实 Harness 0.2.2-alpha.2 安装、bundle 注册、配置合成、真实 headless 会话（mock Messages 模型触发 bash 工具并写标记）、fail_closed 在 `agent/pre-step` 拒绝、自保护在 `tools/pre-execute` 拒绝且 bundle 文件哈希不变、卸载清理 |
 | `dsh-real-windows-latest` | success（run 41855524368） | **Windows E3 全链路通过**：安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载 |
-| `dsh-real-macos-latest` | 排队中 | 独立 macOS job 两次在 runner 分配前被取消；已改在 macOS 矩阵 job 内执行同一脚本；2026-11-04T16:10Z 起 GitHub Actions 处于 `degraded_performance`，所有平台 job 排队未分配 runner |
+| `dsh-real-macos-latest` | 排队中 | 独立 macOS job 两次在 runner 分配前被取消；改在 macOS 矩阵 job 与最小 macOS-only job 内执行同一脚本，仍在 Actions 故障期间排队 15 分钟后被取消；已设置 Actions 恢复后自动重跑 |
 
 后续 run 41847101996 用于验证上述两处修复与真实 Harness mock 会话；本报告在它完成前不把它计为通过。
 
