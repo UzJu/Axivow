@@ -366,6 +366,20 @@ func (w *SessionMemoryWorker) resolveModel(profileID string) (Model, string, err
 	if model == nil {
 		return nil, "", errors.New("摘要模型不可用")
 	}
+	if strings.TrimSpace(profileID) == "" {
+		if viewer, ok := model.(interface {
+			View() modelprovider.ConfigurationView
+		}); ok {
+			view := viewer.View()
+			profileID = view.DefaultProfile
+			if profileID == "" && len(view.Profiles) == 1 {
+				profileID = view.Profiles[0].ID
+			}
+			if strings.TrimSpace(profileID) == "" {
+				return nil, "", errors.New("摘要模型未配置默认 Profile")
+			}
+		}
+	}
 	return model, profileID, nil
 }
 

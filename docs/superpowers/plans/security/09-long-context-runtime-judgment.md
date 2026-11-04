@@ -333,7 +333,9 @@ runtime_judgment:
 - 控制台 Playwright 联调通过：会话记忆卡片展示“语义摘要”、版本/模型/区间/source hash、摘要正文、claim 和证据事件按钮；点击证据事件可打开原始事件抽屉，并显示“事件内容来自不可信来源”警示。
 - 组织级配置联调（2026-11-04）：控制台运行时防护页展示同步/异步、模型与上下文、会话记忆、语义摘要参数；保存后 `runtime_judgment_settings` 立即更新，无需重启。会话详情新增摘要版本历史与“重建摘要”入口；点击重建返回 202 并生成 `manual|succeeded` 任务。
 - 验收后已恢复 VM Agent 到 `8080/9443`，停止临时 E2E 服务、删除临时配置并恢复本地组织设置为默认关闭。
-- 未做：VM 上的同步/异步真实研判结果、500K 次模型调用成本。
+- 2026-11-04 实机补充验证：VM Claude Code 会话 `e3c7d5da-7ae7-4cb6-a2dd-7821924037ec` 产生 9 条事件、3 条记忆投影、1 个关键 key；摘要 Worker 使用 `deepseek-v4-flash` 生成 131 字符摘要/2 条 claim，`/memory` 返回 `summary_available=true`、`summary_source=model`。告警会话 `58c513d8-94da-48f7-a0d8-956dd7e690ec` 产生 `policy_decision` 研判 `malicious/88`，其 `context_coverage` 为 `events_total/events_selected` 的记忆格式，确认告警路径使用会话记忆。Worker 空闲扫描在 15 分钟内成功处理 16 个 `idle` 摘要任务；对真实投影执行 `websearch_to_tsquery` 命中 `example.com`，确认 FTS 生效。
+- 验证中发现并修复：摘要 Worker 的 `profile_id` 为空时没有回退到唯一/默认模型 Profile，导致真实摘要报 `model_not_configured`；已按研判路径同样回退并加入回归测试。
+- 未做：VM 上的同步研判实际模型结果（helper/bridge 未触发同步判定）、500K 次模型调用成本。
 - 记忆快照的 `recent` 是查询时的最近 20 条投影，再过滤掉当前事件及之后的事件；当前事件若早于该窗口，history 可能为空，coverage 会标记 `memory_recent_filtered`，不会伪造历史。
 - Claude Code Mods 的 `ModsPromptSubmit` 只上报 `prompt_chars`、不带 prompt 原文：P0 仍会计数并投影，但会标记 `prompt_text_unavailable`，不会生成假的 `user_goal`。
 - 高风险研判（非 shadow、risk ≥ 70）会写入 `high_risk` 固定 key，只保存分数、结论与证据 event ID，不复制模型 rationale。

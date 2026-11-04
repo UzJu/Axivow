@@ -331,3 +331,25 @@ func TestSummaryWorkerDisabledDoesNotClaim(t *testing.T) {
 		t.Fatalf("禁用时不应处理任务: processed=%v err=%v", processed, err)
 	}
 }
+
+type profileAwareSummaryModel struct {
+	fakeSummaryModel
+	view modelprovider.ConfigurationView
+}
+
+func (m *profileAwareSummaryModel) View() modelprovider.ConfigurationView { return m.view }
+
+func TestSummaryWorkerResolvesOnlyProfileWhenUnset(t *testing.T) {
+	model := &profileAwareSummaryModel{view: modelprovider.ConfigurationView{
+		Profiles: []modelprovider.Profile{{ID: "only-profile", Model: "deepseek-v4-flash"}},
+	}}
+	worker := newSummaryTestWorker(&fakeSummaryStore{}, &model.fakeSummaryModel, SessionMemoryWorkerConfig{Enabled: true})
+	worker.models = func() (Model, error) { return model, nil }
+	_, profileID, err := worker.resolveModel("")
+	if err != nil {
+		t.Fatalf("resolveModel: %v", err)
+	}
+	if profileID != "only-profile" {
+		t.Fatalf("profileID = %q，期望 only-profile", profileID)
+	}
+}
