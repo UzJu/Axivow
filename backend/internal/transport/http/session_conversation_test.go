@@ -16,25 +16,36 @@ import (
 
 type fakeConversationRuntime struct {
 	runtime.Store
-	session   runtime.Session
-	events    []runtime.StoredEvent
-	titles    map[string]runtime.SessionTitle
-	sessions  []runtime.Session
-	tree      runtime.SessionTree
-	gotAfter  time.Time
-	gotSeq    int64
-	gotLimit  int
-	titleIDs  []string
-	titleOrgs []string
+	session         runtime.Session
+	events          []runtime.StoredEvent
+	eventsBySession map[string][]runtime.StoredEvent
+	siblings        []runtime.Session
+	siblingOrg      string
+	titles          map[string]runtime.SessionTitle
+	sessions        []runtime.Session
+	tree            runtime.SessionTree
+	gotAfter        time.Time
+	gotSeq          int64
+	gotLimit        int
+	titleIDs        []string
+	titleOrgs       []string
 }
 
 func (f *fakeConversationRuntime) GetAgentSession(_ context.Context, _, _ string) (runtime.Session, error) {
 	return f.session, nil
 }
 
-func (f *fakeConversationRuntime) SessionEventsAfter(_ context.Context, _, _ string, afterObservedAt time.Time, afterSequence int64, limit int) ([]runtime.StoredEvent, error) {
+func (f *fakeConversationRuntime) SessionEventsAfter(_ context.Context, _, sessionID string, afterObservedAt time.Time, afterSequence int64, limit int) ([]runtime.StoredEvent, error) {
 	f.gotAfter, f.gotSeq, f.gotLimit = afterObservedAt, afterSequence, limit
+	if f.eventsBySession != nil {
+		return f.eventsBySession[sessionID], nil
+	}
 	return f.events, nil
+}
+
+func (f *fakeConversationRuntime) SessionSiblings(_ context.Context, orgID, _ string) ([]runtime.Session, error) {
+	f.siblingOrg = orgID
+	return f.siblings, nil
 }
 
 func (f *fakeConversationRuntime) SessionTitles(_ context.Context, orgID string, sessionIDs []string) (map[string]runtime.SessionTitle, error) {
@@ -86,6 +97,56 @@ func TestSessionConversationProjectsBodiesForSensitiveRole(t *testing.T) {
 	}
 	if fake.gotLimit != conversation.MaxWindowEvents {
 		t.Fatalf("event window = %d, want %d", fake.gotLimit, conversation.MaxWindowEvents)
+	}
+}
+
+func TestSessionConversationMergesNativeSessionSiblings(t *testing.T) {
+	base := time.Date(2026, 11, 3, 22, 29, 0, 0, time.UTC)
+	fake := &fakeConversationRuntime{
+		session: runtime.Session{
+			ID: "s1", AgentProduct: "claude-code", NativeSessionID: "native-1", SessionIDSource: "native",
+		},
+		siblings: []runtime.Session{
+			{ID: "s1", AgentProduct: "claude-code", NativeSessionID: "native-1", SessionIDSource: "native"},
+			{ID: "s2", AgentProduct: "claude-code", NativeSessionID: "native-1", SessionIDSource: "native"},
+		},
+		eventsBySession: map[string][]runtime.StoredEvent{
+			"s1": {{
+				EventID: "e1", Sequence: 1, AgentProduct: "claude-code", NativeEventName: "UserPromptSubmit",
+				ObservedAt: base, Normalized: json.RawMessage(`{"prompt":"hook prompt","prompt_id":"p1"}`),
+			}},
+			"s2": {{
+				EventID: "e2", Sequence: 1, AgentProduct: "claude-code", NativeEventName: "ModsTurnComplete",
+				ObservedAt: base.Add(time.Minute), Normalized: json.RawMessage(`{"model":"sonnet"}`),
+				NativePayload: json.RawMessage(`{"payload":{"answer":"merged answer"}}`),
+			}},
+		},
+	}
+	s := &server{runtime: fake, logger: slog.Default()}
+	rec := httptest.NewRecorder()
+	s.handleGetSessionConversation(rec, conversationRequest(t, identity.RoleSecurityAnalyst, "s1", ""))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var page conversation.Result
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(page.Items) != 2 {
+		t.Fatalf("merged items = %d, want 2: %+v", len(page.Items), page.Items)
+	}
+	if page.Items[0].Kind != conversation.KindUserMessage || page.Items[0].EventIDs[0] != "e1" {
+		t.Fatalf("first fragment must render first: %+v", page.Items[0])
+	}
+	if page.Items[1].Kind != conversation.KindAssistantMessage || page.Items[1].Text != "merged answer" {
+		t.Fatalf("sibling fragment must contribute the answer: %+v", page.Items[1])
+	}
+	if page.SessionID != "s1" || len(page.SessionIDs) != 2 || page.MergedFragments != 1 {
+		t.Fatalf("merged session metadata = %+v", page)
+	}
+	if fake.siblingOrg != "org-1" {
+		t.Fatalf("sibling lookup must stay in the caller organization, got %q", fake.siblingOrg)
 	}
 }
 

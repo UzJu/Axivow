@@ -44,11 +44,18 @@ func (s *server) handleGetSessionConversation(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	events, err := s.runtime.SessionEventsAfter(
-		r.Context(), p.User.OrganizationID, sess.ID,
+	// One native session can be split into sibling internal sessions by the
+	// Hook and Mods bridges. Read all fragments and merge them so the page is
+	// not a slice of the conversation.
+	window, err := conversation.LoadWindow(
+		r.Context(), s.runtime, p.User.OrganizationID, sess,
 		afterObservedAt, afterSequence, conversation.MaxWindowEvents,
 	)
 	if err != nil {
+		if errors.Is(err, runtime.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "not_found", "会话不存在")
+			return
+		}
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话事件失败")
 		return
 	}
@@ -57,10 +64,12 @@ func (s *server) handleGetSessionConversation(w http.ResponseWriter, r *http.Req
 	result := conversation.Project(conversation.Options{
 		SessionID:  sess.ID,
 		Product:    sess.AgentProduct,
-		Events:     events,
+		Events:     window.Events,
 		Sensitive:  sensitive,
 		TurnLimit:  limit,
-		WindowFull: len(events) >= conversation.MaxWindowEvents,
+		WindowFull: window.WindowFull,
 	})
+	result.SessionIDs = window.SessionIDs
+	result.MergedFragments = window.MergedFragments
 	writeJSON(w, http.StatusOK, result)
 }

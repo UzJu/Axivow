@@ -18,13 +18,18 @@ type assistantGroup struct {
 	chunks      []deltaChunk
 	seenIndex   map[int]bool
 	finalText   string
-	stopped     bool
-	denied      bool
-	redacted    bool
-	truncated   bool
-	source      string
-	observedAt  time.Time
-	hasMessages bool
+	finalSource string
+	// finalPriority ranks the event family that supplied finalText so a Hook
+	// Stop body wins over a Mods answer for the same turn and equal bodies are
+	// not projected twice.
+	finalPriority int
+	stopped       bool
+	denied        bool
+	redacted      bool
+	truncated     bool
+	source        string
+	observedAt    time.Time
+	hasMessages   bool
 }
 
 type deltaChunk struct {
@@ -88,15 +93,12 @@ func (b *itemBuilder) assistantItems() []orderedItem {
 				group.stopped = true
 			}
 		case runtime.MessageRoleAssistantFinal:
-			// last_assistant_message is only rendered for sensitive callers, but
-			// its presence is metadata that tells every caller an assistant reply
+			// The final body may live in normalized fields (Hook Stop), the
+			// scrubbed native payload (classic Stop fallback) or a Mods answer.
+			// Its presence is metadata that tells every caller an assistant reply
 			// exists (so non-sensitive viewers see permission_denied, not blank).
-			finalField := stringField(p.fields, "last_assistant_message")
-			finalText := ""
-			if b.sensitive {
-				finalText = finalField
-			}
-			group := b.turnGroup(groups, turnGroups, p, finalField != "")
+			final := assistantFinal(p, b.sensitive)
+			group := b.turnGroup(groups, turnGroups, p, final.hasBody)
 			if group == nil {
 				continue
 			}
@@ -104,9 +106,17 @@ func (b *itemBuilder) assistantItems() []orderedItem {
 			if !b.sensitive {
 				group.denied = true
 			}
-			if finalText != "" {
-				group.finalText = finalText
-				group.source = SourceNormalized
+			if final.hasBody {
+				// Highest-priority family per turn wins; an identical body from
+				// the other family is a duplicate and contributes no second item.
+				if group.finalText == "" || final.priority > group.finalPriority {
+					group.finalText = final.text
+					group.finalSource = final.source
+					group.finalPriority = final.priority
+					if hasDLPMarker(p.fields) {
+						group.redacted = true
+					}
+				}
 			}
 			if group.observedAt.IsZero() {
 				group.observedAt = p.event.ObservedAt
@@ -169,8 +179,12 @@ func (b *itemBuilder) assistantItem(group *assistantGroup) Item {
 		parts = append(parts, chunk.text)
 	}
 	text := joinDelta(parts)
+	source := group.source
 	if group.finalText != "" {
 		text = group.finalText
+		if group.finalSource != "" {
+			source = group.finalSource
+		}
 	}
 	state := TextObserved
 	switch {
@@ -205,7 +219,7 @@ func (b *itemBuilder) assistantItem(group *assistantGroup) Item {
 		ObservedAt: group.observedAt,
 		Text:       text,
 		TextState:  state,
-		Source:     group.source,
+		Source:     source,
 		EventIDs:   uniqueStrings(group.eventIDs),
 		Attrs:      attrsOrNil(attrs),
 	}

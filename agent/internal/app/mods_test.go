@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/config"
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
@@ -32,6 +33,21 @@ func modsBody(t *testing.T, event, sessionID string, payload map[string]any) []b
 		"schema":    "axivow.claudecode.mods/v1",
 		"event":     event,
 		"sessionId": sessionID,
+		"payload":   payload,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func modsBodyWithIdentity(t *testing.T, event, sessionID string, identity, payload map[string]any) []byte {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"schema":    "axivow.claudecode.mods/v2",
+		"event":     event,
+		"sessionId": sessionID,
+		"identity":  identity,
 		"payload":   payload,
 	})
 	if err != nil {
@@ -345,6 +361,132 @@ func TestIngestModsInvalidEnvelopeRecordsCoverage(t *testing.T) {
 	}
 	if records[0].Raw != nil {
 		t.Fatalf("无法解析的原始载荷应丢弃: %s", records[0].Raw)
+	}
+}
+
+func TestIngestModsUsesEnvelopeIdentity(t *testing.T) {
+	a, spool := newModsTestApp(t)
+	home := t.TempDir()
+	a.ingestModsEvent("tool.call", modsBodyWithIdentity(t, "tool.call", "session-1",
+		map[string]any{"home": home, "os_user_id": "4242"},
+		map[string]any{"tool": "Bash"}))
+	records := readModsRecords(t, spool)
+	if len(records) != 1 {
+		t.Fatalf("事件数 = %d", len(records))
+	}
+	record := records[0]
+	if record.OSUserID != "4242" {
+		t.Fatalf("OS 用户应取自 Mods 信封，得到 %q（守护进程 uid 为 %q）", record.OSUserID, agentruntime.OSUserID())
+	}
+	if want := claudecode.ClaudeInstanceID(home); record.AgentInstanceID != want {
+		t.Fatalf("实例 ID = %q，期望 %q", record.AgentInstanceID, want)
+	}
+	if source := modsField(t, record, modsIdentitySourceField); source != modsIdentitySourceEnvelope {
+		t.Fatalf("身份来源 = %v", source)
+	}
+	if state := modsCoverageState(record, "mods_identity"); state != "" {
+		t.Fatalf("身份完整时不应记录缺口: %q", state)
+	}
+}
+
+func TestIngestModsIdentityMatchesHookPath(t *testing.T) {
+	a, spool := newModsTestApp(t)
+	// t.TempDir 属主是当前测试用户，与 Settings Hook 进程身份一致。
+	home := t.TempDir()
+	a.ingestModsEvent("tool.call", modsBodyWithIdentity(t, "tool.call", "session-1",
+		map[string]any{"home": home},
+		map[string]any{"tool": "Bash"}))
+	records := readModsRecords(t, spool)
+	if len(records) != 1 {
+		t.Fatalf("事件数 = %d", len(records))
+	}
+	record := records[0]
+	// Hook 路径用 adapter.InstanceID(home) 计算实例 ID；两条路径必须一致。
+	if want := claudecode.ClaudeInstanceID(home); record.AgentInstanceID != want {
+		t.Fatalf("Hook 与 Mods 实例 ID 不一致: got %q want %q", record.AgentInstanceID, want)
+	}
+	if runtime.GOOS == "windows" {
+		if record.OSUserID != "" {
+			t.Fatalf("Windows 无法从 home 推导 SID 时不得回退守护进程 SID: %q", record.OSUserID)
+		}
+		if state := modsCoverageState(record, "mods_identity.os_user_id"); state != agentruntime.CoverageNotObserved {
+			t.Fatalf("缺少 uid 时应记录缺口，得到 %q", state)
+		}
+		return
+	}
+	if want := agentruntime.OSUserID(); record.OSUserID != want {
+		t.Fatalf("Hook 与 Mods OS 用户不一致: got %q want %q", record.OSUserID, want)
+	}
+}
+
+func TestIngestModsLegacyEnvelopeUsesDaemonIdentityWithGap(t *testing.T) {
+	a, spool := newModsTestApp(t)
+	a.ingestModsEvent("tool.call", modsBody(t, "tool.call", "session-1", map[string]any{"tool": "Bash"}))
+	records := readModsRecords(t, spool)
+	if len(records) != 1 {
+		t.Fatalf("事件数 = %d", len(records))
+	}
+	record := records[0]
+	if want := agentruntime.OSUserID(); record.OSUserID != want {
+		t.Fatalf("旧版信封应保持守护进程 uid %q，得到 %q", want, record.OSUserID)
+	}
+	daemonHome, _ := os.UserHomeDir()
+	if want := claudecode.ClaudeInstanceID(daemonHome); record.AgentInstanceID != want {
+		t.Fatalf("旧版信封应保持守护进程实例 %q，得到 %q", want, record.AgentInstanceID)
+	}
+	if source := modsField(t, record, modsIdentitySourceField); source != modsIdentitySourceLegacy {
+		t.Fatalf("旧版信封必须标记 legacy，得到 %v", source)
+	}
+	if state := modsCoverageState(record, "mods_identity"); state != agentruntime.CoverageNotCollected {
+		t.Fatalf("旧版信封应记录身份缺口，得到 %q", state)
+	}
+}
+
+func TestIngestModsMissingIdentityDoesNotUseDaemonIdentity(t *testing.T) {
+	a, spool := newModsTestApp(t)
+	a.ingestModsEvent("tool.call", modsBodyWithIdentity(t, "tool.call", "session-1",
+		map[string]any{"home": nil, "os_user_id": nil},
+		map[string]any{"tool": "Bash"}))
+	records := readModsRecords(t, spool)
+	if len(records) != 1 {
+		t.Fatalf("事件数 = %d", len(records))
+	}
+	record := records[0]
+	if record.OSUserID != "" {
+		t.Fatalf("插件未观察到 uid 时不得回退守护进程 uid: %q", record.OSUserID)
+	}
+	if record.AgentInstanceID != "" {
+		t.Fatalf("缺少 home 时不得回退守护进程实例 ID: %q", record.AgentInstanceID)
+	}
+	if source := modsField(t, record, modsIdentitySourceField); source != modsIdentitySourceEnvelope {
+		t.Fatalf("显式 identity 块应按 envelope 来源处理，得到 %v", source)
+	}
+	if state := modsCoverageState(record, "mods_identity.home"); state != agentruntime.CoverageNotObserved {
+		t.Fatalf("缺少 home 的 coverage = %q，期望 not_observed", state)
+	}
+	if state := modsCoverageState(record, "mods_identity.os_user_id"); state != agentruntime.CoverageNotCollected {
+		t.Fatalf("无法推导 uid 的 coverage = %q，期望 not_collected", state)
+	}
+}
+
+func TestIngestModsInvalidIdentityRecordsGap(t *testing.T) {
+	a, spool := newModsTestApp(t)
+	a.ingestModsEvent("tool.call", modsBodyWithIdentity(t, "tool.call", "session-1",
+		map[string]any{"home": "relative/home", "os_user_id": "501 root"},
+		map[string]any{"tool": "Bash"}))
+	records := readModsRecords(t, spool)
+	if len(records) != 1 {
+		t.Fatalf("事件数 = %d", len(records))
+	}
+	record := records[0]
+	if record.OSUserID != "" || record.AgentInstanceID != "" {
+		t.Fatalf("非法身份不得进入事件记录: uid=%q instance=%q", record.OSUserID, record.AgentInstanceID)
+	}
+	if state := modsCoverageState(record, "mods_identity.home"); state != agentruntime.CoverageUnknown {
+		t.Fatalf("非法 home 的 coverage = %q，期望 unknown", state)
+	}
+	if state := modsCoverageState(record, "mods_identity.os_user_id"); state != agentruntime.CoverageUnknown {
+		t.Fatalf("非法 os_user_id 的 coverage = %q，期望 unknown", state)
 	}
 }
 

@@ -102,10 +102,17 @@ type Coverage struct {
 
 // Result is one conversation page.
 type Result struct {
-	SessionID  string   `json:"session_id"`
-	Items      []Item   `json:"items"`
-	NextCursor string   `json:"next_cursor"`
-	Coverage   Coverage `json:"coverage"`
+	SessionID string `json:"session_id"`
+	// SessionIDs lists every internal session fragment merged into this page.
+	// The requested session stays in SessionID for compatibility; a Hook and a
+	// Mods fragment of one native session appear here together.
+	SessionIDs []string `json:"session_ids"`
+	// MergedFragments is len(SessionIDs)-1: how many sibling fragments were
+	// merged beyond the requested session.
+	MergedFragments int      `json:"merged_fragments"`
+	Items           []Item   `json:"items"`
+	NextCursor      string   `json:"next_cursor"`
+	Coverage        Coverage `json:"coverage"`
 	// Truncated marks event-window or byte-budget truncation; the page is not a
 	// complete view of the requested turn range.
 	Truncated bool `json:"truncated,omitempty"`

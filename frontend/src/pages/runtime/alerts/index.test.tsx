@@ -22,6 +22,7 @@ const api = vi.hoisted(() => ({
   getSessionTrace: vi.fn(),
   getSessionEvent: vi.fn(),
   getSessionConversation: vi.fn(),
+  getAlertConversation: vi.fn(),
 }));
 
 const judgmentApi = vi.hoisted(() => ({
@@ -54,6 +55,7 @@ vi.mock('@/services/axivow/runtime', () => ({
   getSessionTrace: api.getSessionTrace,
   getSessionEvent: api.getSessionEvent,
   getSessionConversation: api.getSessionConversation,
+  getAlertConversation: api.getAlertConversation,
 }));
 vi.mock('@/components/SessionTrace/Conversation/AssistantMarkdown', () => ({
   default: ({ text }: { text: string }) => <div>{text}</div>,
@@ -205,10 +207,14 @@ beforeEach(async () => {
       tool_input: { command: 'example-command' },
     },
   });
-  api.getSessionConversation.mockResolvedValue({
+  api.getAlertConversation.mockResolvedValue({
+    alert_id: 'alert-1',
     session_id: 'runtime-s-1',
     items: [],
+    next_cursor: '',
+    has_more: false,
     coverage: { prompt: 'not_observed' },
+    body_access: 'full',
   });
   api.listAlertRuleCatalog.mockResolvedValue(catalog());
   api.listEndpoints.mockResolvedValue(endpoints);
@@ -289,8 +295,13 @@ describe('RuntimeAlertsPage', () => {
   });
 
   it('opens the alert conversation tab and renders session messages', async () => {
-    api.getSessionConversation.mockResolvedValue({
+    api.getAlertConversation.mockResolvedValue({
+      alert_id: 'alert-1',
       session_id: 'runtime-s-1',
+      next_cursor: '',
+      has_more: false,
+      coverage: { prompt: 'observed' },
+      body_access: 'full',
       items: [
         {
           id: 'user:evt-a',
@@ -315,10 +326,7 @@ describe('RuntimeAlertsPage', () => {
 
     await expect.element(page.getByText('请检查这个仓库')).toBeVisible();
     await expect.element(page.getByText('我会先查看目录结构')).toBeVisible();
-    expect(api.getSessionConversation).toHaveBeenCalledWith(
-      'runtime-s-1',
-      undefined,
-    );
+    expect(api.getAlertConversation).toHaveBeenCalledWith('alert-1', undefined);
   });
 
   it('renders critical severity and falls back to IDs when lookups fail', async () => {
