@@ -165,15 +165,24 @@ func assistantFinal(p parsedEvent, sensitive bool) finalProjection {
 		return out
 	}
 	out := finalProjection{source: SourceNormalized, priority: finalPriorityHook}
-	if text := stringField(p.fields, "last_assistant_message"); text != "" {
-		out.text, out.hasBody = text, true
-		return out
+	// Different products name the final assistant body differently. Prefer the
+	// Claude/Codex field, then the product-specific normalized field, then the
+	// scrubbed native payload. Only the final role reaches this function, so a
+	// generic `text`/`output` cannot accidentally read a tool result.
+	for _, key := range []string{"last_assistant_message", "response", "text", "task_result", "output"} {
+		if text := stringField(p.fields, key); text != "" {
+			out.text, out.hasBody = text, true
+			return out
+		}
 	}
 	if sensitive {
-		if value, ok := nestedField(p.payload, "last_assistant_message", 2); ok {
-			out.source = SourceNativePayload
-			if text := asText(value); text != "" {
-				out.text, out.hasBody = text, true
+		for _, key := range []string{"last_assistant_message", "response", "text", "task_result", "output"} {
+			if value, ok := nestedField(p.payload, key, 2); ok {
+				out.source = SourceNativePayload
+				if text := asText(value); text != "" {
+					out.text, out.hasBody = text, true
+					return out
+				}
 			}
 		}
 	}
