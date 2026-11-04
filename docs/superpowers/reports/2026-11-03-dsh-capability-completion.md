@@ -145,6 +145,24 @@ QEMU 11.1（便携解压，未安装系统服务）+ Alpine `vmlinuz-virt` 6.18.
 
 Go 的 darwin CGO 运行时强制引用 CoreFoundation/Security 与 libresolv。非 macOS 主机没有 SDK，因此本轮用空的 TBD 存根 + `-undefined,dynamic_lookup` 让链接器接受这些系统符号，产出 Mach-O。真实 macOS 上符号由系统框架提供；但**没有在 macOS 加载或运行**，不能据此声明 macOS 可用。正式验证应使用新增 CI 的 macOS runner 原生构建与测试。
 
+### 真实 Harness E3（GitHub 托管 runner，run 41853624832）
+
+`dsh-real-*` job 在隔离的 `DSH_HOME` 中安装 npm 发布的 `@deepseek-ai/dsh@0.2.2-alpha.2`，用 `dsh plugin` 初始化 headless profile，执行 `axivow-agent install`、配置合成检查、真实 headless 会话（本地 Messages mock 模型触发 `write` 工具）、`fail_closed` 预步拒绝、自保护工具门禁拒绝与卸载。
+
+Ubuntu 与 Windows 全部步骤 success；macOS 首次 job 在 runner 启动前被取消，已触发失败 job 重跑。
+
+Linux（ubuntu-latest）全部步骤 success：
+
+1. Harness 安装与版本探测；
+2. Axivow bundle 注册，state 与 bundle 文件完整；
+3. `dsh --dump-config` 合成结果包含 `axivow-security`；
+4. 真实会话产生 `tool/call`→`tool/result`，工具写入 `dsh-marker.txt`；
+5. `fail_closed=true` 且 helper/CLI 均不可用时，`agent/pre-step` 拒绝，模型调用次数不变；
+6. 自保护命中时 `tools/pre-execute` 实际拒绝，bundle `package.json` 哈希不变，spool 出现 `rule_id=self-protection`；
+7. 卸载后状态文件与自有 bundle 清理。
+
+Windows 同一 job 全部步骤 success（含真实 Harness 安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载）。macOS 的矩阵构建与测试已成功，E3 job 重跑结果待定。
+
 ### GitHub Actions 实测（run 41845949396，2026-11-04）
 
 | Job | 结果 | 内容 |
@@ -220,11 +238,13 @@ Go 的 darwin CGO 运行时强制引用 CoreFoundation/Security 与 libresolv。
 | Linux Backend 二进制加载 | 静态 musl 产物在 VM 内执行，走到配置错误退出（exit 2），无动态库/加载器错误 |
 | Backend macOS amd64/arm64 | 用 TBD 存根 + `-undefined dynamic_lookup` 交叉链接出 Mach-O（26.9/25.5 MB）；**未运行**，需 macOS 主机验证 |
 | macOS 测试二进制（arm64，CGO=0） | DSH adapter/discovery/ruleexec/helper 四包 `go test -c` 通过（Mach-O）；**未运行** |
-| 真实 DSH 三平台 | **未验证（E3）**；项目规则禁止在开发机安装/运行测试 Agent，当前无 VM 配置（`CLAUDE.local.md` 不存在） |
+| 真实 DSH Linux（E3） | **通过**：安装、bundle 注册、配置合成、真实会话、fail_closed 预步拒绝、自保护工具门禁、卸载 |
+| 真实 DSH Windows（E3） | **通过**：同上全部步骤（GitHub windows-latest） |
+| 真实 DSH macOS（E3） | 矩阵构建/测试通过；E3 job 在 runner 启动前被取消，已重跑，结果待定 |
 
 ## 5. 未完成与限度
 
-1. **E3 未做**：没有在 Windows/macOS/Linux 专用 VM 上安装真实 Harness、加载 bundle、执行工具、验证拒绝、取消、卸载。项目 `CLAUDE.md` 明确禁止在开发机安装/运行测试 Agent，且 `CLAUDE.local.md`（VM 连接信息）不存在；这是外部前置缺失，不是代码缺口。因此 `hook:sync:*` 仍为 `pending_review`，规则只 would_block。
+1. **E3 状态**：Linux 与 Windows 已在 GitHub 托管 runner（专用一次性 VM）完成真实 Harness 安装、bundle 注册、真实会话、fail_closed 预步拒绝、自保护工具门禁拒绝与卸载；macOS 的矩阵构建/测试通过，E3 job 重跑待定。规则级 `RulesUnverified` 仍保持：控制点能实际拒绝已被验证，但每条内置规则在真实 Harness 上的语义尚未逐条验收，因此策略/内置规则继续只产出 would_block。
 2. **S14 边界**：参数原地改写仍未实现（参数冻结，只记 would_redact）；单 Session 取消已实现本地协议并标记 `pending_review`，未在真实 Harness 验证；DSH Skill 沙箱未实现（需要独立 Linux runner + runsc）。
 3. **完整 MCP 来源**：未修改上游 `mcp-client`；工具来源未知保持 `unassigned`，不创建已确认 server/tool 关系。
 4. **Backend 平台证据**：Windows 本机全量测试通过；Linux 在 QEMU 内运行 DSH/后端核心包（579 项）并验证后端二进制加载；macOS 仅产出交叉链接的 Mach-O（TBD 存根 + dynamic lookup），未运行，需 macOS 主机或 CI runner。

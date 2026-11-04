@@ -2,6 +2,8 @@ name: DSH macOS E2E
 
 on:
   workflow_dispatch:
+  push:
+    branches: [dsh-capability-verification]
 
 permissions:
   contents: read
