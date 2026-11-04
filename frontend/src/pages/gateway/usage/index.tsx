@@ -1,4 +1,4 @@
-import { ReloadOutlined } from '@ant-design/icons';
+import { BarChartOutlined, ReloadOutlined } from '@ant-design/icons';
 import { Area } from '@ant-design/plots';
 import { Button, Col, Row, Select, Space, Spin, Tabs, Tag } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
@@ -50,6 +50,10 @@ function UsagePanel(props: {
       ? `${((props.usage.blocked / props.usage.requests) * 100).toFixed(2)}%`
       : '—';
   const maxTokens = props.models[0]?.tokens ?? 0;
+  const peak = props.series.reduce(
+    (max, point) => Math.max(max, point.requests),
+    0,
+  );
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
@@ -89,24 +93,40 @@ function UsagePanel(props: {
                 description="所选时间范围内没有经过网关的请求。"
               />
             ) : (
-              <Area
-                data={props.series}
-                xField="bucket"
-                yField="requests"
-                height={260}
-                axis={{
-                  x: {
-                    labelFormatter: (v: string) => v.slice(11, 16),
-                    labelAutoHide: true,
-                    tickCount: 8,
-                  },
-                  y: { labelFormatter: (v: number) => formatCount(v) },
-                }}
-                style={{
-                  fill: 'linear-gradient(-90deg, rgba(22,119,255,0.24) 0%, rgba(22,119,255,0.02) 100%)',
-                }}
-                line={{ style: { stroke: '#1677ff', lineWidth: 2 } }}
-              />
+              <>
+                <Area
+                  data={props.series}
+                  xField="bucket"
+                  yField="requests"
+                  height={260}
+                  axis={{
+                    x: {
+                      labelFormatter: (v: string) => v.slice(11, 16),
+                      labelAutoHide: true,
+                      tickCount: 8,
+                    },
+                    y: { labelFormatter: (v: number) => formatCount(v) },
+                  }}
+                  style={{
+                    fill: 'linear-gradient(-90deg, rgba(22,119,255,0.24) 0%, rgba(22,119,255,0.02) 100%)',
+                  }}
+                  line={{ style: { stroke: '#1677ff', lineWidth: 2 } }}
+                />
+                <div className={styles.legend}>
+                  <span>
+                    <i
+                      className={styles.legendDot}
+                      style={{ background: '#1677ff' }}
+                    />
+                    请求数
+                  </span>
+                  {peak > 0 ? (
+                    <span className={styles.legendMuted}>
+                      峰值 {formatCount(peak)} / 小时
+                    </span>
+                  ) : null}
+                </div>
+              </>
             )}
           </SectionCard>
         </Col>
@@ -338,10 +358,12 @@ export default function GatewayUsagePage() {
           <EmptyState
             title="Gateway 未接入，暂无数据"
             description="没有请求经过网关，因此没有用量、覆盖或流水线数据。"
+            icon={<BarChartOutlined />}
           />
         </SectionCard>
       ) : (
         <Tabs
+          size="small"
           items={[
             {
               key: 'usage',

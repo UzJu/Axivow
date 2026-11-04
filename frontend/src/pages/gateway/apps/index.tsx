@@ -1,25 +1,28 @@
-import { CopyOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  AppstoreOutlined,
+  CopyOutlined,
+  PlusOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
+import { request, useNavigate } from '@umijs/max';
 import {
   Alert,
   App,
   Button,
-  Col,
   Form,
   Input,
   InputNumber,
   Modal,
   Popconfirm,
-  Row,
   Space,
   Table,
   Tabs,
   Tag,
-  theme,
   Typography,
+  theme,
 } from 'antd';
-import { request, useNavigate } from '@umijs/max';
-import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   createKey,
   disableKey,
@@ -73,12 +76,13 @@ export default function GatewayAppsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [keysResult, usageResult, providersResult, routesResult] = await Promise.allSettled([
-        listKeys(),
-        getUsage(),
-        request<{ items: unknown[] }>('/api/v1/gateway/providers'),
-        request<{ items: unknown[] }>('/api/v1/gateway/routes'),
-      ]);
+      const [keysResult, usageResult, providersResult, routesResult] =
+        await Promise.allSettled([
+          listKeys(),
+          getUsage(),
+          request<{ items: unknown[] }>('/api/v1/gateway/providers'),
+          request<{ items: unknown[] }>('/api/v1/gateway/routes'),
+        ]);
       if (keysResult.status === 'fulfilled') {
         setItems(keysResult.value.items ?? []);
         setError('');
@@ -93,8 +97,13 @@ export default function GatewayAppsPage() {
       }
       setFlow({
         providers:
-          providersResult.status === 'fulfilled' ? (providersResult.value.items ?? []).length : 0,
-        routes: routesResult.status === 'fulfilled' ? (routesResult.value.items ?? []).length : 0,
+          providersResult.status === 'fulfilled'
+            ? (providersResult.value.items ?? []).length
+            : 0,
+        routes:
+          routesResult.status === 'fulfilled'
+            ? (routesResult.value.items ?? []).length
+            : 0,
       });
     } finally {
       setLoading(false);
@@ -117,7 +126,8 @@ export default function GatewayAppsPage() {
     if (!q) return items;
     return items.filter(
       (item) =>
-        item.key_id.toLowerCase().includes(q) || (item.app_id ?? '').toLowerCase().includes(q),
+        item.key_id.toLowerCase().includes(q) ||
+        (item.app_id ?? '').toLowerCase().includes(q),
     );
   }, [items, query]);
 
@@ -145,12 +155,13 @@ client = Anthropic(
 
   const codeStyle: CSSProperties = {
     margin: 0,
-    padding: 12,
+    padding: '12px 14px',
     background: token.colorFillQuaternary,
     border: `1px solid ${token.colorSplit}`,
     borderRadius: token.borderRadius,
+    color: token.colorText,
     fontFamily: token.fontFamilyCode,
-    fontSize: 12,
+    fontSize: 11.5,
     lineHeight: '20px',
     whiteSpace: 'pre',
     overflowX: 'auto',
@@ -205,7 +216,11 @@ client = Anthropic(
         title="应用与接入"
         description="通过 Gateway 接入 AI 应用，管理虚拟 Key、接入地址与上游凭证。"
         actions={
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => setOpen(true)}
+          >
             创建 Key
           </Button>
         }
@@ -241,16 +256,223 @@ client = Anthropic(
           title="还没有配置转发路由"
           description={
             <span>
-              创建 Key 只是第一步。还需要配置上游 Provider（真实模型服务地址与凭证）和路由，网关才知道把请求转发到哪里。
+              创建 Key 只是第一步。还需要配置上游
+              Provider（真实模型服务地址与凭证）和路由，网关才知道把请求转发到哪里。
             </span>
           }
           action={
-            <Button size="small" type="primary" onClick={() => navigate('/gateway/routes?action=add')}>
+            <Button
+              size="small"
+              type="primary"
+              onClick={() => navigate('/gateway/routes?action=add')}
+            >
               去配置
             </Button>
           }
         />
       ) : null}
+
+      <div className={styles.splitLayout}>
+        <SectionCard
+          title="应用与虚拟 Key"
+          description="Key 绑定租户与应用；创建后 secret 只显示一次。"
+          extra={
+            <Input
+              allowClear
+              prefix={<SearchOutlined />}
+              placeholder="搜索 Key ID 或应用"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              style={{ width: 220 }}
+            />
+          }
+        >
+          {error ? (
+            <Alert
+              type="error"
+              showIcon
+              title="加载虚拟 Key 失败"
+              description={error}
+              style={{ marginBottom: 16 }}
+            />
+          ) : null}
+          {!loading && items.length === 0 ? (
+            <EmptyState
+              title="尚未创建虚拟 Key"
+              description="创建后在此管理 Key；secret 只在创建时显示一次。"
+              icon={<AppstoreOutlined />}
+            />
+          ) : (
+            <Table<GatewayKey>
+              rowKey="key_id"
+              loading={loading}
+              size="medium"
+              dataSource={filtered}
+              scroll={{ x: 760 }}
+              pagination={{
+                pageSize: 20,
+                showSizeChanger: false,
+                showTotal: (total) => `共 ${total} 条`,
+              }}
+              locale={{ emptyText: items.length > 0 ? '没有匹配的 Key' : ' ' }}
+              columns={[
+                {
+                  title: '名称',
+                  dataIndex: 'key_id',
+                  width: 210,
+                  render: (v: string) => (
+                    <Typography.Text
+                      strong
+                      style={{ fontFamily: token.fontFamilyCode, fontSize: 13 }}
+                    >
+                      {v}
+                    </Typography.Text>
+                  ),
+                },
+                {
+                  title: '应用',
+                  dataIndex: 'app_id',
+                  width: 140,
+                  render: (v?: string) => v || '—',
+                },
+                {
+                  title: '允许模型',
+                  dataIndex: 'allowed_models',
+                  render: (v?: string[]) =>
+                    v?.length ? (
+                      <Space size={[4, 4]} wrap>
+                        {v.map((model) => (
+                          <Tag key={model}>{model}</Tag>
+                        ))}
+                      </Space>
+                    ) : (
+                      <Typography.Text type="secondary">全部</Typography.Text>
+                    ),
+                },
+                {
+                  title: '状态',
+                  dataIndex: 'disabled',
+                  width: 90,
+                  render: (v?: boolean) =>
+                    v ? (
+                      <Tag>已禁用</Tag>
+                    ) : (
+                      <Tag color="green">
+                        <span
+                          className={styles.tagDot}
+                          style={{ background: token.colorSuccess }}
+                        />
+                        启用
+                      </Tag>
+                    ),
+                },
+                {
+                  title: '过期时间',
+                  dataIndex: 'expires_at',
+                  width: 170,
+                  render: (v?: string) => formatExpiry(v),
+                },
+                {
+                  title: '操作',
+                  key: 'action',
+                  width: 80,
+                  render: (_, record) =>
+                    record.disabled ? (
+                      <Typography.Text type="secondary">—</Typography.Text>
+                    ) : (
+                      <Popconfirm
+                        title="禁用该 Key？"
+                        description="禁用后使用该 Key 的请求将被拒绝。"
+                        okText="禁用"
+                        cancelText="取消"
+                        okButtonProps={{ danger: true }}
+                        onConfirm={() => disable(record.key_id)}
+                      >
+                        <Button type="link" size="small" danger>
+                          禁用
+                        </Button>
+                      </Popconfirm>
+                    ),
+                },
+              ]}
+            />
+          )}
+        </SectionCard>
+
+        <SectionCard
+          title="接入信息"
+          description="把应用的 Base URL 指向网关即可，无需改 SDK。"
+        >
+          <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+            <div>
+              <Space.Compact style={{ width: '100%' }}>
+                <Input
+                  readOnly
+                  value={BASE_URL_PLACEHOLDER}
+                  aria-label="Gateway Base URL"
+                />
+                <Button
+                  icon={<CopyOutlined />}
+                  aria-label="复制 Base URL"
+                  onClick={() =>
+                    void copyText(
+                      BASE_URL_PLACEHOLDER,
+                      '已复制，请替换为实际部署地址',
+                    )
+                  }
+                />
+              </Space.Compact>
+              <Typography.Text
+                type="secondary"
+                style={{ display: 'block', fontSize: 12, marginTop: 6 }}
+              >
+                以上为占位地址，以实际部署地址为准。
+              </Typography.Text>
+            </div>
+
+            <Tabs
+              size="small"
+              items={[
+                {
+                  key: 'openai',
+                  label: 'OpenAI SDK',
+                  children: (
+                    <pre style={codeStyle}>
+                      <code>{snippets.openai}</code>
+                    </pre>
+                  ),
+                },
+                {
+                  key: 'anthropic',
+                  label: 'Anthropic SDK',
+                  children: (
+                    <pre style={codeStyle}>
+                      <code>{snippets.anthropic}</code>
+                    </pre>
+                  ),
+                },
+                {
+                  key: 'curl',
+                  label: 'cURL',
+                  children: (
+                    <pre style={codeStyle}>
+                      <code>{snippets.curl}</code>
+                    </pre>
+                  ),
+                },
+              ]}
+            />
+
+            <Typography.Text
+              type="secondary"
+              style={{ fontSize: 12, lineHeight: '20px' }}
+            >
+              接入步骤：① 创建 Key → ② 替换 Base URL → ③
+              在「请求记录」确认流量已到达网关。
+            </Typography.Text>
+          </Space>
+        </SectionCard>
+      </div>
 
       {!loading ? (
         <SectionCard
@@ -262,18 +484,24 @@ client = Anthropic(
               <Tag color={items.length > 0 ? 'green' : 'default'}>
                 {items.length > 0 ? '已完成' : '待完成'}
               </Tag>
-              <Typography.Text>① 创建虚拟 Key，替换应用里的 Base URL 与 api_key</Typography.Text>
+              <Typography.Text>
+                ① 创建虚拟 Key，替换应用里的 Base URL 与 api_key
+              </Typography.Text>
             </Space>
             <Space>
               <Tag color={flow.routes > 0 ? 'green' : 'default'}>
                 {flow.routes > 0 ? '已完成' : '待完成'}
               </Tag>
               <Typography.Text>
-                ② 配置上游 Provider（{flow.providers} 个）与路由（{flow.routes} 条），网关按 Host/Path
-                转发并注入上游凭证
+                ② 配置上游 Provider（{flow.providers} 个）与路由（{flow.routes}{' '}
+                条），网关按 Host/Path 转发并注入上游凭证
               </Typography.Text>
               {flow.routes === 0 ? (
-                <Button size="small" type="link" onClick={() => navigate('/gateway/routes?action=add')}>
+                <Button
+                  size="small"
+                  type="link"
+                  onClick={() => navigate('/gateway/routes?action=add')}
+                >
                   去配置
                 </Button>
               ) : null}
@@ -282,192 +510,13 @@ client = Anthropic(
               <Tag color={usage.requests > 0 ? 'green' : 'default'}>
                 {usage.requests > 0 ? '已产生流量' : '待验证'}
               </Tag>
-              <Typography.Text>③ 发送一次请求，在「请求记录」确认流量已到达网关</Typography.Text>
+              <Typography.Text>
+                ③ 发送一次请求，在「请求记录」确认流量已到达网关
+              </Typography.Text>
             </Space>
           </Space>
         </SectionCard>
       ) : null}
-
-      <Row gutter={[16, 16]}>
-        <Col xs={24} xl={18} style={{ minWidth: 0 }}>
-          <SectionCard
-            title="应用与虚拟 Key"
-            description="Key 绑定租户与应用；创建后 secret 只显示一次。"
-            extra={
-              <Input
-                allowClear
-                prefix={<SearchOutlined />}
-                placeholder="搜索 Key ID 或应用"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                style={{ width: 220 }}
-              />
-            }
-          >
-            {error ? (
-              <Alert
-                type="error"
-                showIcon
-                title="加载虚拟 Key 失败"
-                description={error}
-                style={{ marginBottom: 16 }}
-              />
-            ) : null}
-            {!loading && items.length === 0 ? (
-              <EmptyState
-                title="尚未创建虚拟 Key"
-                description="创建后在此管理 Key；secret 只在创建时显示一次。"
-              />
-            ) : (
-              <Table<GatewayKey>
-                rowKey="key_id"
-                loading={loading}
-                dataSource={filtered}
-                scroll={{ x: 760 }}
-                pagination={{
-                  pageSize: 10,
-                  showSizeChanger: false,
-                  showTotal: (total) => `共 ${total} 条`,
-                }}
-                locale={{ emptyText: items.length > 0 ? '没有匹配的 Key' : ' ' }}
-                columns={[
-                  {
-                    title: '名称',
-                    dataIndex: 'key_id',
-                    width: 210,
-                    render: (v: string) => (
-                      <Typography.Text
-                        strong
-                        style={{ fontFamily: token.fontFamilyCode, fontSize: 13 }}
-                      >
-                        {v}
-                      </Typography.Text>
-                    ),
-                  },
-                  {
-                    title: '应用',
-                    dataIndex: 'app_id',
-                    width: 140,
-                    render: (v?: string) => v || '—',
-                  },
-                  {
-                    title: '允许模型',
-                    dataIndex: 'allowed_models',
-                    render: (v?: string[]) =>
-                      v?.length ? (
-                        <Space size={[4, 4]} wrap>
-                          {v.map((model) => (
-                            <Tag key={model}>{model}</Tag>
-                          ))}
-                        </Space>
-                      ) : (
-                        <Typography.Text type="secondary">全部</Typography.Text>
-                      ),
-                  },
-                  {
-                    title: '状态',
-                    dataIndex: 'disabled',
-                    width: 90,
-                    render: (v?: boolean) =>
-                      v ? <Tag>已禁用</Tag> : <Tag color="green">启用</Tag>,
-                  },
-                  {
-                    title: '过期时间',
-                    dataIndex: 'expires_at',
-                    width: 170,
-                    render: (v?: string) => formatExpiry(v),
-                  },
-                  {
-                    title: '操作',
-                    key: 'action',
-                    width: 80,
-                    render: (_, record) =>
-                      record.disabled ? (
-                        <Typography.Text type="secondary">—</Typography.Text>
-                      ) : (
-                        <Popconfirm
-                          title="禁用该 Key？"
-                          description="禁用后使用该 Key 的请求将被拒绝。"
-                          okText="禁用"
-                          cancelText="取消"
-                          okButtonProps={{ danger: true }}
-                          onConfirm={() => disable(record.key_id)}
-                        >
-                          <Button type="link" size="small" danger>
-                            禁用
-                          </Button>
-                        </Popconfirm>
-                      ),
-                  },
-                ]}
-              />
-            )}
-          </SectionCard>
-        </Col>
-
-        <Col xs={24} xl={6} style={{ minWidth: 0 }}>
-          <SectionCard
-            title="接入信息"
-            description="把应用的 Base URL 指向网关即可，无需改 SDK。"
-          >
-            <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-              <div>
-                <Space.Compact style={{ width: '100%' }}>
-                  <Input readOnly value={BASE_URL_PLACEHOLDER} aria-label="Gateway Base URL" />
-                  <Button
-                    icon={<CopyOutlined />}
-                    aria-label="复制 Base URL"
-                    onClick={() => void copyText(BASE_URL_PLACEHOLDER, '已复制，请替换为实际部署地址')}
-                  />
-                </Space.Compact>
-                <Typography.Text
-                  type="secondary"
-                  style={{ display: 'block', fontSize: 12, marginTop: 6 }}
-                >
-                  以上为占位地址，以实际部署地址为准。
-                </Typography.Text>
-              </div>
-
-              <Tabs
-                size="small"
-                items={[
-                  {
-                    key: 'openai',
-                    label: 'OpenAI',
-                    children: (
-                      <pre style={codeStyle}>
-                        <code>{snippets.openai}</code>
-                      </pre>
-                    ),
-                  },
-                  {
-                    key: 'anthropic',
-                    label: 'Anthropic',
-                    children: (
-                      <pre style={codeStyle}>
-                        <code>{snippets.anthropic}</code>
-                      </pre>
-                    ),
-                  },
-                  {
-                    key: 'curl',
-                    label: 'cURL',
-                    children: (
-                      <pre style={codeStyle}>
-                        <code>{snippets.curl}</code>
-                      </pre>
-                    ),
-                  },
-                ]}
-              />
-
-              <Typography.Text type="secondary" style={{ fontSize: 12, lineHeight: '20px' }}>
-                接入步骤：① 创建 Key → ② 替换 Base URL → ③ 在「请求记录」确认流量已到达网关。
-              </Typography.Text>
-            </Space>
-          </SectionCard>
-        </Col>
-      </Row>
 
       <Modal
         title="创建虚拟 Key"
@@ -481,7 +530,9 @@ client = Anthropic(
           <Form.Item
             name="app_id"
             label="应用标识"
-            rules={[{ required: true, whitespace: true, message: '请填写应用标识' }]}
+            rules={[
+              { required: true, whitespace: true, message: '请填写应用标识' },
+            ]}
           >
             <Input placeholder="例如 support-bot" autoComplete="off" />
           </Form.Item>

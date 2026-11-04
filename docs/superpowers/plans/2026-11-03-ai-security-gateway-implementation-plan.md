@@ -25,10 +25,10 @@
 - **SDK 回放（2026-11-03）**：OpenAI Python SDK `3.42.1` 与 Anthropic SDK `2.4.0` 流式请求网关，SDK 重组文本为 `[[PII_PHONE_CN]]`，`finish_reason=stop`、`message_stop` 正常；上游分别收到注入的 `Authorization`/`x-api-key`，客户端密钥被剥离，请求正文已脱敏。脚本见 `test/load/gateway/sdk_replay.py`。
 - **真实上游验证（2026-11-04）**：网关以虚拟 Key 代理 DeepSeek Anthropic 兼容端点（`https://api.deepseek.com/anthropic`，`deepseek-v4-flash`），Anthropic Python SDK 流式与非流式调用均成功；请求侧脱敏使上游只收到占位符，响应侧脱敏把模型自行生成的手机号替换为 `[[PII_PHONE_CN]]`（新增非流式 JSON 检查路径）；上游凭证由网关注入、客户端密钥被剥离。测试密钥只存在于进程环境与加密存储，未写入仓库或日志。
 - **镜像验证（2026-11-04）**：修复 Dockerfile（Backend/Worker CGO、Gateway 静态，运行时 `base-debian12:nonroot`，模块代理可用 build-arg 覆盖），成功构建 `axivow/backend:1.0.0`（151MB）；distroless 容器内 `/livez`、`/readyz`、`--healthcheck`、Bundle 拉取与流式脱敏均通过。
-- **OpenAPI**：新增独立 `api/openapi/gateway.yaml` 覆盖控制台与服务端点；`api/openapi/axivow.yaml` 的合并由契约负责人单写。
+- **OpenAPI**：Gateway 控制台与服务端点已合并进 `api/openapi/axivow.yaml`（`/gateway/*`），不再维护独立契约文件。
 - **控制台真实链路（2026-11-04）**：用控制台配置 Provider（DeepSeek，凭证加密存储）、路由与虚拟 Key，发布 Bundle 后由网关转发真实流量；请求记录出现真实应用/Key/模型/延迟/TTFT/流式与 DLP 命中规则（`pii.phone-request`，observe 告警），可观测按 `metadata.user_id` 分会话展示 Token/TTFT/调用链，用量页显示真实统计；敏感数据事件写入 `runtime_events(source='gateway')`。同时修复：无规则时审计不上报、审计缺 Key/应用/模型、非流式响应不脱敏、observe 规则误改正文、`Accept-Encoding` 导致检查被跳过、Key 重启后丢失、事件 ingest 冲突键错误。
 - **测试补强（2026-11-04）**：新增 persist（真实 PostgreSQL，83.7%）、ingest 端点、block 响应、tool 参数脱敏、Accept-Encoding、observe 不改正文等测试；前端新增应用/路由/请求/可观测页面测试。Gateway 相关 Go 测试 100 个，前端 36 个测试文件 336 用例全部通过。
-- **仍未覆盖**：admin 的 PG 路径（31.2%）、server/pipeline 的故障注入、真实供应商下的 50M 请求/日容量与保留期实测、主 OpenAPI 文件合并。
+- **仍未覆盖**：admin 的 PG 路径（31.2%）、server/pipeline 的故障注入、真实供应商下的 50M 请求/日容量与保留期实测。
 - **验证口径**：600 rps、5,986 请求、0 错误、p99 0.97ms 是本机 mock 上游的单实例结果，不代表真实供应商网络下的生产容量。
 
 ---

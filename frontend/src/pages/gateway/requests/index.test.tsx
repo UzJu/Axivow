@@ -9,6 +9,7 @@ vi.mock('antd-style', () => ({
     theme: {},
   }),
 }));
+
 import { render } from 'vitest-browser-react';
 import GatewayRequestsPage from './index';
 
@@ -32,7 +33,13 @@ function row(overrides: Record<string, unknown> = {}) {
     ttft_ms: 380,
     stream: true,
     findings: [
-      { rule_id: 'pii.phone-request', detector: 'pii.phone', field_path: '$.messages[0].content', action: 'alert', count: 1 },
+      {
+        rule_id: 'pii.phone-request',
+        detector: 'pii.phone',
+        field_path: '$.messages[0].content',
+        action: 'alert',
+        count: 1,
+      },
     ],
     ...overrides,
   };

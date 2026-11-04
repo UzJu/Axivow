@@ -17,7 +17,7 @@ export const useUsageStyles = createStyles(({ token, css }) => ({
   bars: css`
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
     padding-top: 4px;
   `,
   barRow: css`
@@ -47,6 +47,24 @@ export const useUsageStyles = createStyles(({ token, css }) => ({
     height: 100%;
     border-radius: 999px;
     transition: width 0.3s ease;
+  `,
+  legend: css`
+    display: flex;
+    gap: 16px;
+    margin-top: 8px;
+    font-size: 12px;
+    color: ${token.colorTextSecondary};
+  `,
+  legendDot: css`
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 6px;
+    border-radius: 2px;
+    vertical-align: middle;
+  `,
+  legendMuted: css`
+    color: ${token.colorTextTertiary};
   `,
   barValue: css`
     font-size: 12px;

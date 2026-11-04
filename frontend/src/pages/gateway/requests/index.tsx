@@ -1,8 +1,9 @@
 import {
-  DownloadOutlined,
+  ProfileOutlined,
   ReloadOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
+import type { TableColumnsType } from 'antd';
 import {
   Alert,
   App,
@@ -15,21 +16,20 @@ import {
   Select,
   Table,
   Tag,
-  theme,
   Typography,
+  theme,
 } from 'antd';
-import type { TableColumnsType } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { listAudit, type GatewayAudit } from '@/services/axivow/gateway';
+import { type GatewayAudit, listAudit } from '@/services/axivow/gateway';
 import {
   DecisionTag,
   EmptyState,
+  formatDuration,
+  formatTime,
   PageHeader,
   SectionCard,
   StatusTag,
-  formatDuration,
-  formatTime,
   useGatewayStyles,
 } from '../shared';
 
@@ -42,6 +42,7 @@ type AuditFinding = {
   detector?: string;
   field_path?: string;
   action?: string;
+  count?: number;
 };
 
 // 后端 audit.Event 实际返回这些字段，共享类型尚未声明，这里按真实响应补充。
@@ -90,6 +91,23 @@ function findingLabels(findings?: AuditFinding[]): string[] {
     else if (finding.detector) labels.add(finding.detector);
   }
   return [...labels];
+}
+
+function findingActionColor(action?: string): string {
+  switch ((action || '').toLowerCase()) {
+    case 'block':
+    case 'blocked':
+      return 'red';
+    case 'redact':
+      return 'blue';
+    case 'alert':
+      return 'orange';
+    case 'allow':
+    case 'pass':
+      return 'green';
+    default:
+      return 'default';
+  }
 }
 
 function formatDateTime(value?: string): string {
@@ -230,7 +248,7 @@ export default function GatewayRequestsPage() {
       dataIndex: 'occurred_at',
       width: 100,
       render: (value?: string) => (
-        <span className={styles.mono}>{formatTime(value)}</span>
+        <span className={styles.num}>{formatTime(value)}</span>
       ),
     },
     {
@@ -279,7 +297,7 @@ export default function GatewayRequestsPage() {
       dataIndex: 'latency_ms',
       width: 100,
       render: (value?: number) => (
-        <span className={styles.mono}>{formatDuration(value)}</span>
+        <span className={styles.num}>{formatDuration(value)}</span>
       ),
     },
     {
@@ -287,7 +305,9 @@ export default function GatewayRequestsPage() {
       dataIndex: 'ttft_ms',
       width: 90,
       render: (value?: number) => (
-        <span className={styles.mono}>{value ? formatDuration(value) : '—'}</span>
+        <span className={styles.num}>
+          {value ? formatDuration(value) : '—'}
+        </span>
       ),
     },
     {
@@ -321,35 +341,17 @@ export default function GatewayRequestsPage() {
     },
   ];
 
-  const findingColumns: TableColumnsType<AuditFinding> = [
-    {
-      title: '规则 ID',
-      dataIndex: 'rule_id',
-      render: (value?: string) => value || '—',
-    },
-    {
-      title: '检测器',
-      dataIndex: 'detector',
-      render: (value?: string) => value || '—',
-    },
-    {
-      title: '字段路径',
-      dataIndex: 'field_path',
-      render: (value?: string) => value || '—',
-    },
-    {
-      title: '动作',
-      dataIndex: 'action',
-      render: (value?: string) => value || '—',
-    },
-  ];
-
   const emptyText = search.trim() ? (
-    <EmptyState title="没有匹配的请求" description="调整搜索关键词后重试。" />
+    <EmptyState
+      title="没有匹配的请求"
+      description="调整搜索关键词后重试。"
+      icon={<ProfileOutlined />}
+    />
   ) : (
     <EmptyState
       title="暂无请求记录"
       description="当前时间范围内没有经过 Gateway 的请求。"
+      icon={<ProfileOutlined />}
     />
   );
 
@@ -374,9 +376,7 @@ export default function GatewayRequestsPage() {
             >
               刷新
             </Button>
-            <Button icon={<DownloadOutlined />} onClick={exportJSON}>
-              导出
-            </Button>
+            <Button onClick={exportJSON}>导出</Button>
           </>
         }
       />
@@ -386,13 +386,13 @@ export default function GatewayRequestsPage() {
           value={timeRangeValue}
           placeholder={customRange ? '自定义时间范围' : undefined}
           options={PRESETS.map(({ value, label }) => ({ value, label }))}
-          style={{ width: 140 }}
+          style={{ width: 150 }}
           onChange={changeRange}
         />
         <Select
           value={decision}
           options={DECISION_OPTIONS}
-          style={{ width: 140 }}
+          style={{ width: 150 }}
           onChange={changeDecision}
         />
         <Input
@@ -434,8 +434,6 @@ export default function GatewayRequestsPage() {
         <span>{hasMore ? '还有更多' : '已到末尾'}</span>
         {truncatedNote ? <Tag color="orange">{truncatedNote}</Tag> : null}
         <span className={styles.spacer} />
-        <span>最多浏览前 200 页</span>
-        <span>|</span>
         <span>审计元数据按平台配置保留</span>
       </div>
 
@@ -454,29 +452,39 @@ export default function GatewayRequestsPage() {
             style: { cursor: 'pointer' },
           })}
         />
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            padding: '12px 16px',
-            borderTop: `1px solid ${token.colorSplit}`,
-          }}
-        >
+        <div className={styles.pager}>
+          <span className={styles.pagerTotal}>
+            已加载 {rows.length} 条 · 点击一行查看检测详情
+          </span>
           <Pagination
             current={page}
             pageSize={pageSize}
             total={page * pageSize + (hasMore && page < MAX_PAGE ? 1 : 0)}
             pageSizeOptions={[50, 100, 200]}
+            size="small"
             showSizeChanger
             showQuickJumper
-            showTotal={() => `第 ${page} 页`}
             onChange={changePage}
           />
+        </div>
+        <div className={styles.pagerNote}>
+          最多浏览前 200 页（10,000 条）；更早数据请缩小时间范围或按 event id
+          精确查询。
         </div>
       </SectionCard>
 
       <Drawer
-        title="请求详情"
+        title={
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 600 }}>请求详情</div>
+            <div
+              className={styles.mono}
+              style={{ color: token.colorTextTertiary, marginTop: 2 }}
+            >
+              {detail?.request_id || detail?.event_id || '—'}
+            </div>
+          </div>
+        }
         open={detail !== null}
         onClose={() => setDetail(null)}
         size={560}
@@ -484,77 +492,133 @@ export default function GatewayRequestsPage() {
       >
         {detail ? (
           <>
-            <Descriptions
-              column={1}
-              size="small"
-              bordered
-              items={[
-                {
-                  key: 'event_id',
-                  label: 'Event ID',
-                  children: (
-                    <span className={styles.mono}>{detail.event_id}</span>
-                  ),
-                },
-                {
-                  key: 'request_id',
-                  label: 'Request ID',
-                  children: detail.request_id ? (
-                    <span className={styles.mono}>{detail.request_id}</span>
-                  ) : (
-                    '—'
-                  ),
-                },
-                {
-                  key: 'occurred_at',
-                  label: '时间',
-                  children: formatDateTime(detail.occurred_at),
-                },
-                {
-                  key: 'decision',
-                  label: '决策',
-                  children: <DecisionTag decision={detail.decision} />,
-                },
-                {
-                  key: 'protocol',
-                  label: '协议',
-                  children: detail.protocol || '—',
-                },
-                {
-                  key: 'http_status',
-                  label: '状态码',
-                  children: (
-                    <StatusTag
-                      status={
-                        detail.http_status == null
-                          ? undefined
-                          : String(detail.http_status)
-                      }
-                    />
-                  ),
-                },
-                {
-                  key: 'latency',
-                  label: '延迟',
-                  children: formatDuration(detail.latency_ms),
-                },
-              ]}
-            />
-            <div style={{ marginTop: 20 }}>
-              <Typography.Text strong>命中规则</Typography.Text>
-              <div style={{ marginTop: 8 }}>
-                {detail.findings && detail.findings.length > 0 ? (
-                  <Table<AuditFinding>
-                    size="small"
-                    rowKey={(_, index) => String(index)}
-                    pagination={false}
-                    dataSource={detail.findings}
-                    columns={findingColumns}
-                  />
-                ) : (
-                  <Typography.Text type="secondary">无命中规则</Typography.Text>
-                )}
-              </div>
+            <div style={{ marginBottom: 22 }}>
+              <Typography.Text
+                strong
+                style={{ display: 'block', marginBottom: 10 }}
+              >
+                概览
+              </Typography.Text>
+              <Descriptions
+                column={1}
+                size="small"
+                colon={false}
+                styles={{
+                  label: { width: 132, color: token.colorTextTertiary },
+                }}
+                items={[
+                  { key: 'app', label: '应用', children: detail.app_id || '—' },
+                  {
+                    key: 'model',
+                    label: '模型',
+                    children: detail.model || '—',
+                  },
+                  {
+                    key: 'decision',
+                    label: '决策',
+                    children: <DecisionTag decision={detail.decision} />,
+                  },
+                  {
+                    key: 'findings',
+                    label: '命中规则',
+                    children: (
+                      <span className={styles.mono}>
+                        {findingLabels(detail.findings).join(', ') || '—'}
+                      </span>
+                    ),
+                  },
+                  {
+                    key: 'http_status',
+                    label: '状态码',
+                    children: (
+                      <StatusTag
+                        status={
+                          detail.http_status == null
+                            ? undefined
+                            : String(detail.http_status)
+                        }
+                      />
+                    ),
+                  },
+                  {
+                    key: 'latency',
+                    label: '总延迟 / TTFT',
+                    children: `${formatDuration(detail.latency_ms)} / ${formatDuration(detail.ttft_ms)}`,
+                  },
+                  {
+                    key: 'stream',
+                    label: '流式',
+                    children: detail.stream ? '是' : '否',
+                  },
+                  {
+                    key: 'protocol',
+                    label: '协议',
+                    children: detail.protocol || '—',
+                  },
+                  {
+                    key: 'occurred_at',
+                    label: '时间',
+                    children: formatDateTime(detail.occurred_at),
+                  },
+                ]}
+              />
+            </div>
+            <div style={{ marginBottom: 22 }}>
+              <Typography.Text
+                strong
+                style={{ display: 'block', marginBottom: 10 }}
+              >
+                检测详情
+              </Typography.Text>
+              {detail.findings && detail.findings.length > 0 ? (
+                detail.findings.map((finding) => (
+                  <div
+                    key={
+                      [
+                        finding.rule_id,
+                        finding.detector,
+                        finding.field_path,
+                        finding.action,
+                      ]
+                        .filter(Boolean)
+                        .join('|') || 'finding'
+                    }
+                    style={{
+                      border: `1px solid ${token.colorSplit}`,
+                      borderRadius: token.borderRadius,
+                      padding: '10px 12px',
+                      marginBottom: 8,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                      }}
+                    >
+                      <span className={styles.mono}>
+                        {finding.rule_id || finding.detector || '—'}
+                      </span>
+                      <Tag color={findingActionColor(finding.action)}>
+                        {finding.action || '—'}
+                      </Tag>
+                    </div>
+                    <div className={styles.muted} style={{ marginTop: 4 }}>
+                      {finding.field_path || '—'}
+                      {finding.count != null
+                        ? ` · 命中 ${finding.count} 处`
+                        : ''}
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <Typography.Text type="secondary">无命中规则</Typography.Text>
+              )}
+            </div>
+            <div className={styles.muted}>
+              请求与响应正文不在此处展示；检测证据仅保留规则、字段路径与动作。
             </div>
           </>
         ) : null}

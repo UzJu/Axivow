@@ -56,8 +56,18 @@ describe('GatewayObservabilityPage', () => {
         <GatewayObservabilityPage />
       </AntApp>,
     );
-    await expect.element(page.getByText('sess_demo · real-e2e · 1 条')).toBeVisible();
-    await expect.element(page.getByText('09:00:00 · deepseek-v4-flash', { exact: false }).first()).toBeVisible();
-    await expect.element(page.getByText('100 tok', { exact: false }).first()).toBeVisible();
+    await expect
+      .element(page.getByText('sess_demo · real-e2e · 1 条'))
+      .toBeVisible();
+    await expect
+      .element(
+        page
+          .getByText('09:00:00 · deepseek-v4-flash', { exact: false })
+          .first(),
+      )
+      .toBeVisible();
+    await expect
+      .element(page.getByText('100 tok', { exact: false }).first())
+      .toBeVisible();
   });
 });

@@ -20,7 +20,10 @@ export function formatTime(value?: string): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-export function decisionLabel(decision?: string): { text: string; color: string } {
+export function decisionLabel(decision?: string): {
+  text: string;
+  color: string;
+} {
   switch ((decision || '').toLowerCase()) {
     case 'allow':
     case 'pass':
