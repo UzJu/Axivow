@@ -26,6 +26,7 @@ const alertSelect = `SELECT id, organization_id, dedup_key, protection_id, rule_
        evidence_event_ids, effect_status, policy_version, model_version, scope,
        exception_id, triage_comment, created_at, updated_at,
        COALESCE(asset_id::text, ''), COALESCE(asset_version_id::text, ''), asset_link_source,
+       detection_name,
        j.judgment_id, j.judgment_status, j.judgment_verdict, j.judgment_risk_score,
        j.judgment_confidence, j.judgment_recommended_action, j.judgment_trigger_kind,
        j.judgment_error_code, j.judgment_shadow, j.judgment_created_at, j.judgment_stale
@@ -68,9 +69,10 @@ INSERT INTO runtime_alerts
   (organization_id, dedup_key, protection_id, rule_id, severity, rule_severity,
    category, control_point, decision_action, rule_mode, reason, evidence, status,
    count, first_seen, last_seen, evidence_event_ids, effect_status, policy_version,
-   model_version, scope, exception_id, asset_id, asset_version_id, asset_link_source)
+   model_version, scope, exception_id, asset_id, asset_version_id, asset_link_source,
+   detection_name)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-        $17, $18, $19, $20, $21, $22, $23, $24, $25)
+        $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
 ON CONFLICT (organization_id, dedup_key)
   WHERE status IN ('open', 'triaged', 'remediation_requested')
 DO UPDATE SET
@@ -101,6 +103,7 @@ DO UPDATE SET
     WHEN runtime_alerts.asset_id IS NULL AND EXCLUDED.asset_id IS NOT NULL THEN EXCLUDED.asset_link_source
     WHEN runtime_alerts.asset_link_source = '' THEN EXCLUDED.asset_link_source
     ELSE runtime_alerts.asset_link_source END,
+  detection_name = CASE WHEN EXCLUDED.detection_name <> '' THEN EXCLUDED.detection_name ELSE runtime_alerts.detection_name END,
   updated_at = now()
 RETURNING id`
 
@@ -120,6 +123,7 @@ func scanAlert(row rowScanner) (runtime.Alert, error) {
 		&evidenceIDs, &a.EffectStatus, &a.PolicyVersion, &a.ModelVersion, &scope,
 		&a.ExceptionID, &a.Comment, &a.CreatedAt, &a.UpdatedAt,
 		&a.AssetID, &a.AssetVersionID, &a.AssetLinkSource,
+		&a.DetectionName,
 		&judgmentID, &judgmentStatus, &judgmentVerdict, &judgmentRisk,
 		&judgmentConfidence, &judgmentAction, &judgmentTrigger,
 		&judgmentError, &judgmentShadow, &judgmentCreatedAt, &judgmentStale,
@@ -198,6 +202,7 @@ func alertArgs(orgID string, a runtime.Alert) ([]any, error) {
 		findingEvidenceJSON, string(a.Status), a.Count, a.FirstSeen, a.LastSeen,
 		evidenceJSON, a.EffectStatus, a.PolicyVersion, a.ModelVersion, scopeJSON,
 		a.ExceptionID, nullableID(a.AssetID), nullableID(a.AssetVersionID), a.AssetLinkSource,
+		a.DetectionName,
 	}, nil
 }
 

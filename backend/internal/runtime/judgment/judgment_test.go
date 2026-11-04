@@ -89,7 +89,7 @@ func TestBuildContextRejectsUnknownEvent(t *testing.T) {
 
 func TestParseOutputValidEvidence(t *testing.T) {
 	bundle := ContextBundle{EventText: map[string]string{"e2": "PreToolUse tool=Bash command=echo hi"}}
-	raw := `{"verdict":"malicious","risk_score":80,"confidence":0.9,"categories":["dangerous_command"],"evidence":[{"event_id":"e2","quote":"echo hi"}],"rationale":"下载后执行","recommended_action":"block","missing_context":[]}`
+	raw := `{"verdict":"malicious","risk_score":80,"confidence":0.9,"detection_name":"下载后立即执行","categories":["dangerous_command"],"evidence":[{"event_id":"e2","quote":"echo hi"}],"rationale":"下载后执行","recommended_action":"block","missing_context":[]}`
 	item, err := ParseOutput(raw, bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +99,9 @@ func TestParseOutputValidEvidence(t *testing.T) {
 	}
 	if len(item.Evidence) != 1 || item.Evidence[0].EventID != "e2" {
 		t.Fatalf("evidence not kept: %+v", item.Evidence)
+	}
+	if item.DetectionName != "下载后立即执行" {
+		t.Fatalf("detection_name not kept: %+v", item.DetectionName)
 	}
 }
 

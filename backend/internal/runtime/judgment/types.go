@@ -72,18 +72,22 @@ type Evidence struct {
 
 // Judgment is one immutable adjudication result.
 type Judgment struct {
-	ID                string     `json:"judgment_id"`
-	OrganizationID    string     `json:"-"`
-	AlertID           string     `json:"alert_id,omitempty"`
-	EventID           string     `json:"event_id"`
-	SessionID         string     `json:"session_id,omitempty"`
-	EndpointID        string     `json:"endpoint_id,omitempty"`
-	RuleID            string     `json:"rule_id,omitempty"`
-	ControlPoint      string     `json:"control_point,omitempty"`
-	Status            Status     `json:"status"`
-	Verdict           Verdict    `json:"verdict,omitempty"`
-	RiskScore         int        `json:"risk_score"`
-	Confidence        float64    `json:"confidence"`
+	ID             string  `json:"judgment_id"`
+	OrganizationID string  `json:"-"`
+	AlertID        string  `json:"alert_id,omitempty"`
+	EventID        string  `json:"event_id"`
+	SessionID      string  `json:"session_id,omitempty"`
+	EndpointID     string  `json:"endpoint_id,omitempty"`
+	RuleID         string  `json:"rule_id,omitempty"`
+	ControlPoint   string  `json:"control_point,omitempty"`
+	Status         Status  `json:"status"`
+	Verdict        Verdict `json:"verdict,omitempty"`
+	RiskScore      int     `json:"risk_score"`
+	Confidence     float64 `json:"confidence"`
+	// DetectionName is a short, model-generated Chinese name for this
+	// detection, shown as the alert title. It is not a verdict and does not
+	// replace the rationale or evidence.
+	DetectionName     string     `json:"detection_name,omitempty"`
 	Categories        []string   `json:"categories"`
 	Evidence          []Evidence `json:"evidence"`
 	Rationale         string     `json:"rationale,omitempty"`

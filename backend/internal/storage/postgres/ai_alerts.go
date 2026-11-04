@@ -86,6 +86,7 @@ WHERE organization_id = $1 AND id::text = $2`, j.OrganizationID, j.SessionID).Sc
 		DedupKey:         "ai|" + j.SessionID + "|" + category,
 		ProtectionID:     aiAlertProtectionID,
 		RuleID:           "",
+		DetectionName:    aiAlertName(j.DetectionName),
 		Severity:         severity,
 		RuleSeverity:     severity,
 		Category:         category,
@@ -116,6 +117,18 @@ WHERE organization_id = $1 AND id::text = $2`, j.OrganizationID, j.SessionID).Sc
 		return "", err
 	}
 	return id, nil
+}
+
+func aiAlertName(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	runes := []rune(value)
+	if len(runes) > 40 {
+		value = string(runes[:40])
+	}
+	return value
 }
 
 func aiAlertSeverity(score int) string {

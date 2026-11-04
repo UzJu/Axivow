@@ -67,12 +67,35 @@ export type AlertJudgmentSummary = {
 
 export type AlertDetectionSource = 'rule' | 'ai' | 'rule+ai' | 'unknown';
 
+/**
+ * 后端生成的检测依据展示字段。前端只渲染这些字符串，不再自行推断来源、
+ * 类别或命中理由，避免与后端判定漂移。
+ */
+export type RuntimeAlertDetection = {
+  source: AlertDetectionSource;
+  source_label: string;
+  source_note: string;
+  display_title: string;
+  basis_title: string;
+  name: string;
+  category?: string;
+  category_label?: string;
+  rule_id?: string;
+  rule_title?: string;
+  reason?: string;
+  hit_object: string;
+  evidence_label: string;
+  empty_evidence_note?: string;
+  reason_label: string;
+  explanation: string;
+};
+
 export type RuntimeAlert = {
   alert_id: string;
   protection_id: string;
   rule_id: string;
-  /** 后端派生：规则命中、AI 上下文命中或两者；缺失时按 rule_id 回退。 */
-  detection_source?: AlertDetectionSource;
+  /** 后端派生的检测来源、依据与解释；前端不重新推导。 */
+  detection?: RuntimeAlertDetection;
   /** 有效严重度：规则严重度与动作严重度取较高者；旧数据可能为空。 */
   severity: string;
   /** 规则自身严重度（critical|high|medium|low）；旧数据可能为空。 */

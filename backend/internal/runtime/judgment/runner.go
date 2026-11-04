@@ -360,6 +360,7 @@ func (r *Runner) evaluateBundle(ctx context.Context, judgment Judgment, bundle C
 	judgment.Verdict = parsed.Verdict
 	judgment.RiskScore = parsed.RiskScore
 	judgment.Confidence = parsed.Confidence
+	judgment.DetectionName = parsed.DetectionName
 	judgment.Categories = parsed.Categories
 	judgment.Evidence = parsed.Evidence
 	judgment.Rationale = parsed.Rationale

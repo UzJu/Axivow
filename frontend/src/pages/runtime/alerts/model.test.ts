@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   agentProductLabel,
   alertSession,
-  categoryLabel,
   conclusionMeta,
   detectionMethodMeta,
   effectMeta,
@@ -137,13 +136,6 @@ describe('rule context labels', () => {
     expect(agentProductLabel('workbuddy')).toBe('WorkBuddy');
     expect(agentProductLabel('custom-agent')).toBe('custom-agent');
     expect(agentProductLabel(undefined)).toBe('');
-  });
-
-  it('labels categories but never guesses missing values', () => {
-    expect(categoryLabel('command')).toBe('命令');
-    expect(categoryLabel('injection')).toBe('注入');
-    expect(categoryLabel('other-category')).toBe('other-category');
-    expect(categoryLabel(undefined)).toBe('未上报');
   });
 
   it('labels rule modes and detection methods', () => {
