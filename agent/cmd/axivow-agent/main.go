@@ -76,6 +76,9 @@ func main() {
 		case "helper":
 			runHelperCommand(os.Args[2:])
 			return
+		case "control":
+			runControlCommand(os.Args[2:])
+			return
 		case "purge":
 			runPurgeCommand(os.Args[2:])
 			return

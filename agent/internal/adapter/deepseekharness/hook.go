@@ -3,9 +3,14 @@ package deepseekharness
 import (
 	"encoding/json"
 	"io"
+	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 // HandleHook evaluates one bridge envelope. Observation events always record to
@@ -43,6 +48,17 @@ func handleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		recordPluginCoverageGap(spoolPath, event, effectiveInstance)
 		return nil
 	}
+	// Runtime inventory observations are internal facts, not policy events:
+	// they must never reach Decide or fabricate a Session.
+	if event.EventName == inventoryObservationEventName {
+		observation, parseErr := parseInventoryObservation(event)
+		if parseErr != nil {
+			recordCoverageGap(spoolPath, event.EventName, parseErr.Error(), effectiveInstance, event.EventID, event.NativeSchemaVersion())
+			return nil
+		}
+		recordInventoryObservation(spoolPath, effectiveInstance, event, observation)
+		return nil
+	}
 	if !enabled {
 		recordGapForEvent(spoolPath, event.EventName, "integrations.deepseek_harness.enabled=false", effectiveInstance, event)
 		return writeDisabledDecision(stdout, event.EventName)
@@ -50,10 +66,99 @@ func handleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 
 	normalized := normalize(event)
 	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
-	decision := runtime.Decide(p, normalized, dlp.Matches)
+	// 规则只能看到同一次 DLP 的输出视图，避免原文另送规则或日志。
+	normalized.Fields = dlp.Fields
+	stateDir := ""
+	if spoolPath != "" {
+		stateDir = filepath.Dir(spoolPath)
+	}
 
-	recordBridgeEvents(spoolPath, event, normalized, data, p, dlp, decision, decision, effectiveInstance)
+	decision, findings, ruleCoverage := evaluateWithReceipt(spoolPath, event, data, normalized, p, dlp, stateDir)
+	recordBridgeEvents(spoolPath, event, normalized, data, p, dlp, decision, decision, findings, ruleCoverage, effectiveInstance)
 	return writeDecision(stdout, event.EventName, decision)
+}
+
+// evaluateWithReceipt 让同一 v2 信封在 helper 与 CLI 回退之间只执行一次规则。
+// 首次评估写持久回执；重投复用首次决定与命中，不再读写规则状态，避免预算、
+// usage 与污点被重复累计。
+func evaluateWithReceipt(spoolPath string, event BridgeEvent, data []byte, normalized adapter.RuntimeEvent, p runtime.Policy, dlp runtime.DLPResult, stateDir string) (runtime.Decision, []rulepack.Finding, []runtime.FieldCoverage) {
+	dir := receiptDir(spoolPath)
+	digest := receiptDigest(data)
+	// 只有会读写会话状态或构成同步决策的事件需要回执。普通观察事件（tool/call、
+	// tool/result 等）保持原样，避免每个事件写一次回执文件。
+	receiptsUsable := event.BridgeV2() && event.EventID != "" && dir != "" && needsEvaluationReceipt(event.EventName)
+	var coverage []runtime.FieldCoverage
+	if receiptsUsable {
+		unlock, err := acquireReceiptLock(dir, event.EventID)
+		if err != nil {
+			receiptsUsable = false
+			coverage = append(coverage, runtime.FieldCoverage{
+				Path: "evaluation_receipt", State: runtime.CoverageNotObserved,
+				Reason: "回执锁不可用（" + err.Error() + "），重投可能重复执行规则",
+			})
+		} else {
+			defer unlock()
+			receipt, loadErr := loadReceipt(dir, event.EventID)
+			switch {
+			case loadErr != nil:
+				coverage = append(coverage, runtime.FieldCoverage{
+					Path: "evaluation_receipt", State: runtime.CoverageNotObserved,
+					Reason: "回执无法读取，重放是否已处理未知",
+				})
+			case receipt != nil && receipt.Digest == digest:
+				return receipt.Decision, receipt.Findings, append(coverage, receipt.Coverage...)
+			case receipt != nil:
+				// 同一事件 ID 配不同输入：拒绝复用，也不覆盖既有回执。
+				receiptsUsable = false
+				coverage = append(coverage, runtime.FieldCoverage{
+					Path: "evaluation_receipt", State: runtime.CoverageNotCollected,
+					Reason: "同 event_id 的输入摘要不一致，拒绝复用回执",
+				})
+			}
+		}
+	}
+
+	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+		Matches:   dlp.Matches,
+		SessionID: normalized.NativeSessionID,
+		StateDir:  stateDir,
+		// 两个同步控制点尚未在真实 Harness 运行时验证：策略与内置规则只产出
+		// observe/would_block，不声称已阻断。fail_closed 由插件独立生效。
+		RulesUnverified: true,
+		Now:             time.Now(),
+	})
+	coverage = ruleexec.AppendCoverage(coverage, rules.Coverage)
+	if receiptsUsable {
+		receipt := evaluationReceipt{
+			SchemaVersion: receiptSchemaVersion,
+			EventID:       event.EventID,
+			Digest:        digest,
+			PolicyVersion: p.Version,
+			Decision:      rules.Decision,
+			Findings:      rules.Findings,
+			Coverage:      rules.Coverage,
+			CreatedAt:     time.Now().UTC(),
+		}
+		if err := storeReceipt(dir, receipt); err != nil {
+			coverage = append(coverage, runtime.FieldCoverage{
+				Path: "evaluation_receipt", State: runtime.CoverageNotCollected,
+				Reason: "回执写入失败，重投可能重复执行规则",
+			})
+		}
+	}
+	return rules.Decision, rules.Findings, coverage
+}
+
+// needsEvaluationReceipt reports whether an event can change session state or
+// emit a synchronous decision. Pure observations do not need a receipt.
+func needsEvaluationReceipt(eventName string) bool {
+	switch eventName {
+	case "agent/pre-step", "tools/pre-execute",
+		"assistant/message", "session/created", "user/message":
+		return true
+	default:
+		return false
+	}
 }
 
 // eventInstanceID prefers the profile/home reported by the running bundle. The

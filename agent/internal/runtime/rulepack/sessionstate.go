@@ -52,8 +52,11 @@ type sessionState struct {
 	UsageCostUSD     float64          `json:"usage_cost_usd,omitempty"`
 	// UsageObserved 区分“已观察到 0 用量”和“从未采集到用量”；缺失数据不能
 	// 当作 0 用量通过预算检查。
-	UsageObserved bool    `json:"usage_observed,omitempty"`
-	EventTimes    []int64 `json:"event_times,omitempty"`
+	UsageObserved bool `json:"usage_observed,omitempty"`
+	// UsageMessageIDs 记录已累计用量的原生消息身份。同一条消息被重投时不能
+	// 重复计入预算；只保留有界窗口内的 ID，不保存正文。
+	UsageMessageIDs []string `json:"usage_message_ids,omitempty"`
+	EventTimes      []int64  `json:"event_times,omitempty"`
 }
 
 type sessionStateFile struct {
@@ -151,6 +154,31 @@ func (s *sessionStore) addUsage(sessionID string, tokens int64, costUSD float64,
 	state.UsageObserved = true
 	state.UsageTokens += tokens
 	state.UsageCostUSD += costUSD
+}
+
+// maxUsageMessageIDs 限制去重窗口；超出时淘汰最旧的已知消息身份。
+const maxUsageMessageIDs = 128
+
+// addUsageOnce 只在消息身份首次出现时累计用量，返回是否计入。调用方必须在
+// 消息身份缺失时记录覆盖缺口，而不是累计一个无法去重的数值。
+func (s *sessionStore) addUsageOnce(sessionID, messageID string, tokens int64, costUSD float64, now time.Time) bool {
+	if messageID == "" {
+		return false
+	}
+	state := s.ensure(sessionID, now)
+	for _, seen := range state.UsageMessageIDs {
+		if seen == messageID {
+			return false
+		}
+	}
+	state.UsageMessageIDs = append(state.UsageMessageIDs, messageID)
+	if len(state.UsageMessageIDs) > maxUsageMessageIDs {
+		state.UsageMessageIDs = state.UsageMessageIDs[len(state.UsageMessageIDs)-maxUsageMessageIDs:]
+	}
+	state.UsageObserved = true
+	state.UsageTokens += tokens
+	state.UsageCostUSD += costUSD
+	return true
 }
 
 // observeEvent 记录一次事件并返回最近 60 秒（含本次）的事件数。

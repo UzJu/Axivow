@@ -161,9 +161,14 @@ export function useSessionRefresh<T>(
     };
   }, [sessionId]);
 
-  const refresh = useCallback(() => {
-    void schedulerRef.current?.refresh('manual');
+  // trigger 由调用方区分手动刷新与 SSE 通知：隐藏页时 SSE 触发会被调度器
+  // 丢弃，手动刷新仍然执行。
+  const refreshWith = useCallback((trigger: RefreshTrigger) => {
+    void schedulerRef.current?.refresh(trigger);
   }, []);
+  // refresh 保持无参形状，可直接作为 antd 的 onClick；SSE 等内部触发使用
+  // refreshWith，避免把事件对象误当 trigger。
+  const refresh = useCallback(() => refreshWith('manual'), [refreshWith]);
 
-  return { data, error, loading, refresh };
+  return { data, error, loading, refresh, refreshWith };
 }

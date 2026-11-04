@@ -62,6 +62,7 @@ func EvaluateWithOptions(e adapter.RuntimeEvent, overrides []runtime.BuiltinRule
 	var store *sessionStore
 	stateReason := ""
 	stateLoaded := false
+	releaseLock := func() {}
 	loadState := func() (*sessionStore, string) {
 		if stateLoaded {
 			return store, stateReason
@@ -73,6 +74,14 @@ func EvaluateWithOptions(e adapter.RuntimeEvent, overrides []runtime.BuiltinRule
 		case opts.SessionID == "":
 			stateReason = "缺少 session_id，无法关联会话状态"
 		default:
+			// 跨进程互斥覆盖“读取-修改-写回”整段：helper 与 CLI 回退并发评估
+			// 同一事件时不能互相覆盖计数或污点。取锁失败记录缺口，不假装已更新。
+			unlock, err := acquireStateLock(opts.StateDir, stateLockTimeout)
+			if err != nil {
+				stateReason = "无法取得会话状态锁（" + err.Error() + "），污点与资源规则未完成检查"
+				return nil, stateReason
+			}
+			releaseLock = unlock
 			loaded, err := loadSessionStore(opts.StateDir)
 			if err != nil {
 				stateReason = "无法读取 " + sessionStateFileName + "，污点与资源规则未完成检查"
@@ -82,6 +91,11 @@ func EvaluateWithOptions(e adapter.RuntimeEvent, overrides []runtime.BuiltinRule
 		}
 		return store, stateReason
 	}
+	defer func() { releaseLock() }()
+
+	// 产品无关事实：usage 按消息身份去重累计，子会话只按显式 origin 记录委派。
+	// 两者共享本次评估的会话状态锁与写回边界。
+	recordRuntimeFacts(&facts, e, loadState, opts.SessionID, now)
 
 	// M5c：UserPromptSubmit 的只读/分析意图写入会话状态，供后续 PreToolUse
 	// 的 goal_drift 规则检查。关键词判定是启发式的，只记录时间，不保存 prompt

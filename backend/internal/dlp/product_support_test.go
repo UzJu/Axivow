@@ -45,7 +45,7 @@ func assertProductStatuses(t *testing.T, ruleID string, want map[string]string) 
 	}
 }
 
-// TestBuiltinRuleProductSupportMatrixShape 验证 20 条规则 × 10 个产品的完整矩阵：
+// TestBuiltinRuleProductSupportMatrixShape 验证 20 条规则 × 11 个产品的完整矩阵：
 // 产品顺序固定、状态合法、control_points 始终是数组、非 block 状态必须给出原因。
 func TestBuiltinRuleProductSupportMatrixShape(t *testing.T) {
 	rules := BuiltinRules()
@@ -198,6 +198,8 @@ func TestBuiltinRuleProductSupportExpectedStatuses(t *testing.T) {
 	// ModsAgentSpawn 只有 Claude 可观察。
 	assertProductStatuses(t, RuleSessionDelegation, productStatusMap(ProductSupportUnsupported, map[string]string{
 		"claude-code": ProductSupportObserve,
+		// DSH 的委派事实来自 session/created，尚未完成实机验证。
+		"deepseek-harness": ProductSupportUnknown,
 	}))
 
 	// usage 事件未实机验证：任何产品都不得 block（含 Claude）。
@@ -212,7 +214,7 @@ func TestBuiltinRuleProductSupportExpectedStatuses(t *testing.T) {
 	if got := download["codex"].Reason; got != "仅 hook 进程级验证，真实 codex exec 未完成" {
 		t.Fatalf("command 规则 Codex block reason = %q", got)
 	}
-	for _, product := range []string{"cursor", "kilocode", "cline", "hermes", "openclaw", "qoder", "qoder-cn", "workbuddy"} {
+	for _, product := range []string{"cursor", "kilocode", "cline", "hermes", "openclaw", "qoder", "qoder-cn", "workbuddy", "deepseek-harness"} {
 		entry := download[product]
 		if entry.Status != ProductSupportUnknown {
 			t.Fatalf("command 规则产品 %s 状态 = %q，期望 unknown（未实机验证）", product, entry.Status)

@@ -170,6 +170,56 @@ func (s *server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sensitive := identity.HasPermission(p.User.Role, identity.PermRuntimeReadSensitive)
+
+	// 游标优先级固定：浏览器重连的 Last-Event-ID > 显式 cursor > 旧 after/seq。
+	// 游标只表示“看到哪一条”；组织边界来自认证主体，token 里的 Session 必须
+	// 与请求一致，否则拒绝。
+	var after time.Time
+	var sequence int64
+	var storageID string
+	cursorSupplied := false
+	lastEventID := r.Header.Get("Last-Event-ID")
+	cursorToken := r.URL.Query().Get("cursor")
+	switch {
+	case lastEventID != "":
+		if isDigits(lastEventID) {
+			// 旧客户端把 sequence 当 SSE id：保留旧语义，仅在该序列之后续传。
+			if n, err := strconv.ParseInt(lastEventID, 10, 64); err == nil && n >= 0 {
+				sequence = n
+				cursorSupplied = true
+			}
+		} else if cursor, err := runtime.DecodeSessionCursor(lastEventID, sess.ID); err == nil {
+			after = cursor.Time()
+			sequence = cursor.Seq
+			storageID = cursor.ID
+			cursorSupplied = true
+		} else {
+			writeError(w, r, http.StatusBadRequest, "cursor_invalid", "Last-Event-ID 不是本会话的有效游标")
+			return
+		}
+	case cursorToken != "":
+		cursor, err := runtime.DecodeSessionCursor(cursorToken, sess.ID)
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, "cursor_invalid", "cursor 不是本会话的有效游标")
+			return
+		}
+		after = cursor.Time()
+		sequence = cursor.Seq
+		storageID = cursor.ID
+		cursorSupplied = true
+	default:
+		if raw := r.URL.Query().Get("after"); raw != "" {
+			if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+				after = t
+			}
+		}
+		if raw := r.URL.Query().Get("seq"); raw != "" {
+			if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+				sequence = n
+			}
+		}
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -177,16 +227,16 @@ func (s *server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, ": connected\n\n")
 	flusher.Flush()
 
-	var after time.Time
-	var sequence int64
-	if raw := r.URL.Query().Get("after"); raw != "" {
-		if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-			after = t
+	// 锚点被保留期清理后，增量续传会静默跳过缺口；显式要求客户端完整重查。
+	if cursorSupplied && storageID != "" {
+		exists, err := s.runtime.SessionCursorAnchorExists(r.Context(), p.User.OrganizationID, sess.ID, after, sequence, storageID)
+		if err != nil {
+			return
 		}
-	}
-	if raw := r.URL.Query().Get("seq"); raw != "" {
-		if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
-			sequence = n
+		if !exists {
+			fmt.Fprint(w, "event: cursor_expired\ndata: {}\n\n")
+			flusher.Flush()
+			return
 		}
 	}
 
@@ -199,7 +249,7 @@ func (s *server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
-		events, err := s.runtime.SessionEventsAfter(r.Context(), p.User.OrganizationID, sess.ID, after, sequence, 200)
+		events, err := s.runtime.SessionEventsAfterCursor(r.Context(), p.User.OrganizationID, sess.ID, after, sequence, storageID, 200)
 		if err != nil {
 			return
 		}
@@ -210,9 +260,14 @@ func (s *server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			fmt.Fprintf(w, "id: %d\nevent: runtime-event\ndata: %s\n\n", events[i].Sequence, data)
+			cursor, err := runtime.EncodeSessionCursor(sess.ID, events[i].ObservedAt, events[i].Sequence, events[i].StorageID)
+			if err != nil {
+				continue
+			}
+			fmt.Fprintf(w, "id: %s\nevent: runtime-event\ndata: %s\n\n", cursor, data)
 			after = events[i].ObservedAt
 			sequence = events[i].Sequence
+			storageID = events[i].StorageID
 		}
 		flusher.Flush()
 		if current.Status == runtime.SessionEnded && len(events) == 0 {
@@ -226,6 +281,19 @@ func (s *server) handleSessionStream(w http.ResponseWriter, r *http.Request) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// isDigits reports whether a legacy SSE id is a plain sequence number.
+func isDigits(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *server) handleListActions(w http.ResponseWriter, r *http.Request) {

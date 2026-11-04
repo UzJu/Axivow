@@ -105,6 +105,7 @@ var (
 		"agent/pre-step",
 		"tools/pre-execute",
 		"AxivowToolOutcome",
+		"AxivowControlResult",
 	}
 	deepseekHarnessSynchronousEvents = []string{"agent/pre-step", "tools/pre-execute"}
 

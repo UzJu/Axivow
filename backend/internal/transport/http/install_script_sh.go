@@ -10,6 +10,8 @@ const installScript = `#!/bin/sh
 # 说明：一次性注册码可由控制台一键命令作为 shell 参数传入（15 分钟、单次、
 #       单设备），无参数时回退为隐藏回显的交互输入；注册码不写入 URL、YAML
 #       或 Agent 自身日志，安装成功后立即失效。
+#       第二个参数是可选的受控用户安装配置（完整 agent.yaml）；非交互安装在
+#       没有该文件时不会开启任何可选产品集成。
 #       当前制品只做 SHA-256 校验，生产环境还需要发布签名验证。
 set -eu
 
@@ -19,6 +21,8 @@ AGENT_BASE='%[3]s'
 GRPC_ADDR='%[4]s'
 RELEASE_PUBLIC_KEY='%[5]s'
 INSTALL_DIR="${AXIVOW_INSTALL_DIR:-/opt/axivow}"
+# 第 2 个位置参数：受控用户安装配置路径（可选）。
+PRODUCT_CONFIG="${2:-}"
 
 say() { printf '%%s\n' "$*"; }
 die() { printf '错误：%%s\n' "$*" >&2; exit 1; }
@@ -254,6 +258,29 @@ resolve_user_home() {
   esac
 }
 
+# 逐产品核对安装结果。设备注册、服务启动与各产品集成分开报告：没有任何支持
+# 产品也代表端点注册成功，不能用 Claude 的 settings.json 充当全局成功条件。
+product_status_for_user() {
+  user_home="$1"
+  claude_state='未安装或未写入'
+  if grep -q 'AXIVOW_MANAGED_HOOK=1' "$user_home/.claude/settings.json" 2>/dev/null; then
+    claude_state='已写入 Hook'
+  fi
+  dsh_state='未启用或未安装'
+  # 每个 (home, profile) 一份状态文件；只有 mode=bundle 才是真正注册完成。
+  for state_file in "$user_home"/.axivow/deepseek-harness-*.json; do
+    [ -f "$state_file" ] || continue
+    if grep -q '"mode"[[:space:]]*:[[:space:]]*"bundle"' "$state_file" 2>/dev/null; then
+      dsh_state='已注册 bundle'
+    else
+      dsh_state='已写入但未完成注册'
+    fi
+    break
+  done
+  say "  - Claude Code：$claude_state"
+  say "  - DeepSeek Harness：$dsh_state"
+}
+
 install_hook_for_user() {
   # 插件以普通用户运行，必须读取该用户自己的 bridge 状态副本（0600），
   # 不能读取机器级共享目录中的 root-only state。
@@ -267,13 +294,28 @@ install_hook_for_user() {
     say "当前 CLI 未提供 --mods-state，使用默认的用户状态路径安装。"
     sudo -u "$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg" || install_rc=$?
   fi
-  # 未安装的 Codex/OpenClaw 等可选产品会让 install 返回非 0（逐产品错误已打印）；
-  # 只有 Claude Code Hook 确实没有写入 settings.json 时才视为整体失败。
-  if grep -q 'AXIVOW_MANAGED_HOOK=1' "$user_home/.claude/settings.json" 2>/dev/null; then
+  # 未安装的可选产品会让 install 返回非 0（逐产品错误已打印）。这不是设备
+  # 注册失败，也不是其他产品失败；逐产品结论由 product_status_for_user 给出。
+  product_status_for_user "$user_home"
+  return 0
+}
+
+# 解析 DeepSeek Harness profile：优先 desktop（桌面版实际使用），否则第一个
+# 已初始化的 profile。找不到返回空，表示维持未启用。
+detect_dsh_profile() {
+  profiles_root="$1/.dsh/profiles"
+  [ -d "$profiles_root" ] || return 0
+  if [ -f "$profiles_root/desktop/package.json" ]; then
+    printf '%%s' desktop
     return 0
   fi
-  [ "$install_rc" -ne 0 ] && return "$install_rc"
-  return 1
+  for candidate in "$profiles_root"/*; do
+    [ -d "$candidate" ] || continue
+    if [ -f "$candidate/package.json" ]; then
+      basename "$candidate"
+      return 0
+    fi
+  done
 }
 
 install_helper_for_user() {
@@ -333,7 +375,7 @@ UNIT
   esac
 }
 
-say "==> 为用户级 Claude Code 集成做准备"
+say "==> 为用户级 AI Agent 集成做准备（逐产品结果独立）"
 target_user="${SUDO_USER:-}"
 if [ -z "$target_user" ]; then
   say "未检测到 SUDO_USER，无法确定发起安装的真实用户。"
@@ -352,7 +394,39 @@ else
   user_cfg="$user_dir/agent.yaml"
   user_spool="$user_dir/events.jsonl"
   mkdir -p "$user_dir"
-  cat > "$user_cfg" <<YAML
+  dsh_profile="$(detect_dsh_profile "$user_home")"
+  dsh_enabled=false
+  if [ -n "$dsh_profile" ] && grep -q 'deepseek_harness' "$user_cfg" 2>/dev/null; then
+    if grep -Eq 'enabled[[:space:]]*:[[:space:]]*true' "$user_cfg"; then
+      dsh_enabled=true
+    fi
+  fi
+  # 受控安装配置优先：非交互场景必须显式提供完整用户 YAML，不能用环境变量
+  # 或管道 stdin 偷偷开启集成。
+  if [ -n "$PRODUCT_CONFIG" ]; then
+    [ -r "$PRODUCT_CONFIG" ] || die "安装配置不可读：$PRODUCT_CONFIG"
+    cp "$PRODUCT_CONFIG" "$user_cfg"
+    if grep -q 'deepseek_harness' "$user_cfg" && grep -Eq 'enabled[[:space:]]*:[[:space:]]*true' "$user_cfg"; then
+      dsh_enabled=true
+    fi
+  elif [ -f "$user_cfg" ]; then
+    # 重装/升级保留用户既有集成配置，绝不覆盖。
+    say "==> 保留既有用户配置 $user_cfg"
+  else
+    dsh_enabled=false
+    if [ -n "$dsh_profile" ]; then
+      if [ -r /dev/tty ]; then
+        printf '\n检测到 DeepSeek Harness profile「%%s」。是否为本用户接入 Axivow（显式 opt-in，默认否）？[y/N] ' "$dsh_profile" > /dev/tty
+        answer=''
+        read -r answer < /dev/tty || answer=''
+        case "$answer" in
+          y|Y|yes|YES) dsh_enabled=true ;;
+        esac
+      else
+        say "非交互安装：DeepSeek Harness 保持未启用。需要时提供受控安装配置作为第二个参数。"
+      fi
+    fi
+    cat > "$user_cfg" <<YAML
 backend:
   endpoint: "$AGENT_BASE"
   grpc_addr: "$GRPC_ADDR" # Hook 不建立 gRPC 连接，只读共享策略缓存
@@ -362,12 +436,22 @@ state:
   policy_cache_file: "$policy_cache"
   event_spool_file: "$user_spool"
 YAML
+    if [ "$dsh_enabled" = true ]; then
+      cat >> "$user_cfg" <<YAML
+integrations:
+  deepseek_harness:
+    enabled: true
+    profile: "$dsh_profile"
+YAML
+      say "==> 已写入 DeepSeek Harness 接入（profile=$dsh_profile）；HOME/CLI 由 Agent 按真实用户解析"
+    fi
+  fi
   if [ ! -e "$user_spool" ]; then : > "$user_spool"; fi
   chmod 0700 "$user_dir"
   chmod 0600 "$user_cfg" "$user_spool"
   chown -R "$target_user" "$user_dir"
   if command -v sudo >/dev/null 2>&1; then
-    install_hook_for_user || say "警告：为用户 $target_user 安装 Claude Code Hook 失败，请手动执行 install"
+    install_hook_for_user || say "警告：为用户 $target_user 安装产品集成失败，请手动执行 install"
     install_helper_for_user || say "警告：为用户 $target_user 注册登录 Helper 失败，请手动启动 helper"
   else
     say "警告：未找到 sudo，无法以 $target_user 身份安装 Hook。"
@@ -404,6 +488,8 @@ say "  - 服务状态：$( [ "$os" = darwin ] && echo 'launchctl print system/co
 say "  - 策略缓存由机器级服务写入：${policy_cache}（0644）；用户 Hook 只读取这份共享缓存。"
 say "  - 事件由各用户 Hook 写入 \$HOME/.axivow/events.jsonl（0600），服务按 $spool_glob 汇总。"
 say "  - 设备信息：控制台「资产与端点 → 端点」应出现本机，状态为 online"
+say "  - 可选产品（Claude Code / DeepSeek Harness 等）由 integrations.<product>.enabled 显式开启；未开启时只做只读发现。"
+say "  - DeepSeek Harness 需要先由 dsh 初始化 profile，再设置 integrations.deepseek_harness.enabled=true 与 profile。"
 say "  - 其他用户登录后需各自执行：$INSTALL_DIR/axivow-agent install --config ~/.axivow/agent.yaml"
 say "  - 卸载：sudo $INSTALL_DIR/axivow-agent purge --config /etc/axivow/agent.yaml；各用户另需执行 uninstall --config ~/.axivow/agent.yaml"
 say "注意：当前制品仅做 SHA-256 校验，生产环境需补充发布签名验证。"

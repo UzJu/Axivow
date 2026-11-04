@@ -1,6 +1,8 @@
 package main
 
 import (
+	"path/filepath"
+
 	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/integration"
 )
@@ -18,5 +20,6 @@ func applyDeepSeekHarnessSettings(registry *integration.Registry, cfg config.Con
 		HookTimeoutSeconds: dsh.HookTimeoutSeconds,
 		FailClosed:         dsh.FailClosed,
 		MaxObserveInflight: dsh.MaxObserveInflight,
+		StateDir:           filepath.Dir(cfg.EventSpoolPath()),
 	})
 }

@@ -20,7 +20,12 @@ export type SkillRuntimeInvocation = {
   last_invoked_at: string;
   /** 最近一次调用的原生 tool-use ID；未上报时为空。 */
   tool_use_id?: string;
+  /** 已确认加载（outcome=loaded）的调用次数。 */
   invocation_count: number;
+  /** 加载失败次数；失败不算作已加载。 */
+  failed_count: number;
+  /** 只观察到尝试、尚无结果的次数。 */
+  attempted_count: number;
   /** 与该会话关联的运行时告警总数。 */
   alert_count: number;
 };

@@ -79,8 +79,14 @@ type SensitiveEventPage struct {
 	Facets SensitiveEventFacets `json:"facets"`
 }
 
-// sensitiveNormalizedFields 是敏感投影时从 normalized_fields 中移除的字段。
-var sensitiveNormalizedFields = []string{"prompt", "tool_input", "tool_response"}
+// sensitiveNormalizedFields 是敏感投影时从 normalized_fields 中移除的正文
+// 字段。不同产品对同一语义使用不同别名：DSH 的助手输出是 output、工具结果是
+// tool_result，必须与 Claude 的 prompt/tool_input/tool_response 同等处理，
+// 否则新产品的正文会绕过 runtime:read_sensitive 边界。
+var sensitiveNormalizedFields = []string{
+	"prompt", "tool_input", "tool_response",
+	"output", "tool_result",
+}
 
 // ProjectEvents returns events with sensitive fields removed when sensitive=false.
 // sensitive=true 时保留 prompt/tool_input/tool_response，但无论哪种模式都会
@@ -105,7 +111,9 @@ func projectNormalizedFields(raw json.RawMessage) json.RawMessage {
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return raw
+		// 无法解析时不能把原值透传：保守返回空投影。事件身份、run、工具状态
+		// 等非正文证据在独立列中，不受影响。
+		return json.RawMessage(`{}`)
 	}
 	projected := make(map[string]json.RawMessage, len(fields))
 	for key, value := range fields {

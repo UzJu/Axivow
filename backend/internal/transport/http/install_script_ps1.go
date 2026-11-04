@@ -171,11 +171,35 @@ if ($serviceStarted) {
   }
 }
 
-# 用户级配置：Hook 只读共享策略缓存，事件写入该用户自己的 spool。
+# 解析 DeepSeek Harness profile：优先 desktop（桌面版实际使用），否则第一个
+# 已初始化的 profile。空值表示未安装或未初始化。
+function Get-AxivowDshProfile([string]$UserHome) {
+  $root = Join-Path $UserHome '.dsh\profiles'
+  if (-not (Test-Path -LiteralPath $root)) { return '' }
+  if (Test-Path -LiteralPath (Join-Path $root 'desktop\package.json')) { return 'desktop' }
+  $candidates = Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+    Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'package.json') } |
+    Sort-Object Name
+  if ($candidates) { return $candidates[0].Name }
+  return ''
+}
+
+# 用户级配置：Hook 只读共享策略缓存，事件写入该用户自己的 spool。既有配置
+# 永不覆盖；可选产品只在用户显式选择时写入 integrations 段。
 function New-AxivowUserConfig([string]$UserHome) {
   $dir = Join-Path $UserHome '.axivow'
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $path = Join-Path $dir 'agent.yaml'
+  if (Test-Path -LiteralPath $path) {
+    Write-Host "  保留既有用户配置 $path"
+    return $path
+  }
+  $dshProfile = Get-AxivowDshProfile $UserHome
+  $enableDsh = $false
+  if ($dshProfile -and $UserHome -eq $env:USERPROFILE -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+    $answer = Read-Host ("检测到 DeepSeek Harness profile「{0}」。是否为本用户接入 Axivow（显式 opt-in，默认否）？[y/N]" -f $dshProfile)
+    if ($answer -match '^(y|yes)$') { $enableDsh = $true }
+  }
   @"
 backend:
   endpoint: "$AgentBase"
@@ -186,16 +210,52 @@ state:
   policy_cache_file: '$PolicyCache'
   event_spool_file: '$dir\events.jsonl'
 "@ | Set-Content -Path $path -Encoding utf8
+  if ($enableDsh) {
+    @"
+integrations:
+  deepseek_harness:
+    enabled: true
+    profile: "$dshProfile"
+"@ | Add-Content -Path $path -Encoding utf8
+    Write-Host "  已写入 DeepSeek Harness 接入（profile=$dshProfile）"
+  } elseif ($dshProfile) {
+    Write-Host "  检测到 DeepSeek Harness profile「$dshProfile」，但未启用接入（默认 opt-in=false）"
+  }
   return $path
 }
 
-Write-Host '==> 为当前管理员安装用户级 Claude Code Hook'
+# 逐产品核对安装结果；设备注册成功不依赖任何产品集成是否写入。
+function Show-AxivowProductStatus([string]$UserHome) {
+  $claude = '未安装或未写入'
+  $settings = Join-Path $UserHome '.claude\settings.json'
+  if ((Test-Path -LiteralPath $settings) -and (Select-String -LiteralPath $settings -Pattern 'AXIVOW_MANAGED_HOOK=1' -Quiet)) {
+    $claude = '已写入 Hook'
+  }
+  $dsh = '未启用或未安装'
+  $dshStates = Get-ChildItem -Path (Join-Path $UserHome '.axivow') -Filter 'deepseek-harness-*.json' -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+  if ($dshStates) {
+    if (Select-String -LiteralPath $dshStates.FullName -Pattern '"mode"\s*:\s*"bundle"' -Quiet) {
+      $dsh = '已注册 bundle'
+    } else {
+      $dsh = '已写入但未完成注册'
+    }
+  }
+  Write-Host "  - Claude Code：$claude"
+  Write-Host "  - DeepSeek Harness：$dsh"
+}
+
+Write-Host '==> 为当前管理员安装用户级 AI Agent 集成（逐产品结果独立）'
 $currentConfig = New-AxivowUserConfig $env:USERPROFILE
 # Mods 插件以普通用户运行，必须读取该用户自己的 bridge 状态副本（0600）；
 # 机器级共享状态由服务写入且 ACL 收紧，插件不能用它。
 $currentModsState = Join-Path $env:USERPROFILE '.axivow\mods-bridge.json'
 & (Join-Path $InstallDir 'axivow-agent.exe') install --config $currentConfig --mods-state $currentModsState
-if ($LASTEXITCODE -ne 0) { throw '当前用户的 Claude Code Hook 安装失败' }
+if ($LASTEXITCODE -ne 0) {
+  # 可选产品未安装会让 install 返回非 0；这不是设备注册失败。
+  Write-Warning "部分产品集成未安装（install 退出码 $LASTEXITCODE）；逐产品结果如下"
+}
+Show-AxivowProductStatus $env:USERPROFILE
 
 Write-Host '==> 注册当前用户的登录 Helper'
 try {
@@ -228,6 +288,8 @@ Write-Host ''
 Write-Host '安装完成。'
 Write-Host "  - 策略缓存由机器级服务写入：$PolicyCache；用户 Hook 只读取这份共享缓存。"
 Write-Host '  - 事件由各用户 Hook 写入 C:\Users\<用户>\.axivow\events.jsonl（用户私有），服务按 C:\Users\*\.axivow\events.jsonl 汇总。'
+Write-Host '  - 可选产品（Claude Code / DeepSeek Harness 等）由 integrations.<product>.enabled 显式开启；未开启时只做只读发现。'
+Write-Host '  - DeepSeek Harness 需先由 dsh 初始化 profile，再设置 integrations.deepseek_harness.enabled=true 与 profile。'
 Write-Host '  - 其他用户需各自执行: axivow-agent.exe install --config "$env:USERPROFILE\.axivow\agent.yaml"'
 Write-Host ("  - 卸载: irm {0}/api/v1/install/uninstall-agent.ps1 | iex（会同时删除 AxivowAgentBoot 回退任务）" -f $Base)
 Write-Host '  - 当前制品仅做 SHA-256 校验，生产环境需补充发布签名验证。'

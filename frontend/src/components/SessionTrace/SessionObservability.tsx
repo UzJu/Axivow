@@ -7,8 +7,8 @@ import {
   listRuntimeEndpoints,
   openSessionStream,
   type RuntimeEndpoint,
-  type SessionTrace,
 } from '@/services/axivow/runtime';
+import { useSessionRefresh } from '@/pages/runtime/sessions/use-session-refresh';
 import SessionTraceWorkspace from './SessionTraceWorkspace';
 
 type Props = {
@@ -16,39 +16,34 @@ type Props = {
   showTerminalLink?: boolean;
 };
 
+const ENDPOINT_REFRESH_KEY = 'runtime-endpoints';
+
 export default function SessionObservability({
   sessionId,
   showTerminalLink = false,
 }: Props) {
-  const [trace, setTrace] = useState<SessionTrace | null>(null);
-  const [endpoints, setEndpoints] = useState<RuntimeEndpoint[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [alertTotal, setAlertTotal] = useState(0);
-
-  const load = useCallback(
-    async (silent = false) => {
-      if (!silent) setLoading(true);
-      try {
-        const [sessionTrace, endpointPage] = await Promise.all([
-          getSessionTrace(sessionId),
-          listRuntimeEndpoints(),
-        ]);
-        setTrace(sessionTrace);
-        setEndpoints(endpointPage.items ?? []);
-        setError(null);
-      } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : '加载会话失败');
-      } finally {
-        if (!silent) setLoading(false);
-      }
-    },
-    [sessionId],
+  // 详情页与列表/终端页共用同一个刷新调度器：串行请求、隐藏页暂停、失败保留
+  // 上一份成功画面、切换 Session 丢弃旧响应。端点元信息用独立键，不随每条
+  // SSE 通知重复拉取。
+  const {
+    data: trace,
+    error,
+    loading,
+    refresh,
+    refreshWith,
+  } = useSessionRefresh(sessionId, getSessionTrace);
+  const { data: endpointPage } = useSessionRefresh(
+    ENDPOINT_REFRESH_KEY,
+    () => listRuntimeEndpoints(),
   );
+  const [alertTotal, setAlertTotal] = useState(0);
+  // cursor_expired 后重新订阅：服务端游标锚点被清理时，旧连接不能继续增量。
+  const [streamEpoch, setStreamEpoch] = useState(0);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const endpoints: RuntimeEndpoint[] = useMemo(
+    () => endpointPage?.items ?? [],
+    [endpointPage],
+  );
 
   // 会话到告警的反向入口：只有原生 session_id 才与告警作用域可确认关联。
   useEffect(() => {
@@ -70,23 +65,26 @@ export default function SessionObservability({
     };
   }, [trace?.session.native_session_id]);
 
-  // Active sessions stream change notifications; each notification triggers a
-  // debounced metadata refetch so spans are re-derived server-side.
+  const status = trace?.session.status;
+  const subscribe = status === 'active' || status === 'resumed';
+
   useEffect(() => {
-    if (trace?.session.status !== 'active') return;
-    let timer: number | undefined;
-    const close = openSessionStream(sessionId, () => {
-      if (timer) return;
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        void load(true);
-      }, 800);
-    });
-    return () => {
-      close();
-      if (timer) window.clearTimeout(timer);
-    };
-  }, [sessionId, trace?.session.status, load]);
+    if (!subscribe) return;
+    // SSE 只负责提前触发；真正的读取仍然走串行调度器，避免并发 trace 请求。
+    const close = openSessionStream(
+      sessionId,
+      () => refreshWith('sse'),
+      () => {
+        // end 之后仍完整重查一次：结束时的迟到事件不会出现在流里。
+        refresh();
+      },
+      () => {
+        refresh();
+        setStreamEpoch((value) => value + 1);
+      },
+    );
+    return () => close();
+  }, [sessionId, subscribe, streamEpoch, refresh, refreshWith]);
 
   const endpoint = useMemo(
     () =>
@@ -104,12 +102,16 @@ export default function SessionObservability({
     [endpoint, trace],
   );
 
-  if (loading) {
+  const refreshAll = useCallback(() => {
+    refresh();
+  }, [refresh]);
+
+  if (loading && !trace) {
     return (
       <Spin size="large" style={{ display: 'block', margin: '80px auto' }} />
     );
   }
-  if (error) {
+  if (error && !trace) {
     return <Alert type="error" showIcon title={error} />;
   }
   if (!trace) {
@@ -137,7 +139,18 @@ export default function SessionObservability({
             <Tag color="red">相关告警 {alertTotal}</Tag>
           </Link>
         ) : null}
+        <Button size="small" onClick={refreshAll} loading={loading}>
+          刷新
+        </Button>
       </Space>
+      {error ? (
+        <Alert
+          type="warning"
+          showIcon
+          title="刷新失败，以下为上一次成功读取的结果"
+          description={error}
+        />
+      ) : null}
       <SessionTraceWorkspace
         trace={trace}
         endpoint={endpoint}

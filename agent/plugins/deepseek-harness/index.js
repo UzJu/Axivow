@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createControlController } from "./control.js";
+import { createInventoryObserver } from "./inventory.js";
 import { createSessionTracker } from "./session.js";
 
 // Axivow bridge for DeepSeek Harness. This plugin only projects Cordis events,
@@ -10,7 +12,7 @@ import { createSessionTracker } from "./session.js";
 // the returned decision. It never talks to the Backend network directly.
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const PLUGIN_VERSION = "0.2.0";
+const PLUGIN_VERSION = "0.2.1";
 const SCHEMA = "axivow.deepseek-harness.bridge/v2";
 const DEFAULT_TIMEOUT_MS = 5000;
 const DEFAULT_MAX_INFLIGHT = 16;
@@ -46,6 +48,7 @@ function loadJSON(path) {
 
 const bridge = loadJSON(join(HERE, "bridge.json")) ?? {};
 const sessions = createSessionTracker();
+const INVENTORY_EVENT = "AxivowInventoryObservation";
 const timeoutMs = Number(bridge.timeoutMs) > 0 ? Number(bridge.timeoutMs) : DEFAULT_TIMEOUT_MS;
 const maxInflight = Number(bridge.maxObserveInflight) > 0 ? Number(bridge.maxObserveInflight) : DEFAULT_MAX_INFLIGHT;
 const failClosed = bridge.failClosed === true;
@@ -62,6 +65,15 @@ const guardDecisions = new Map();
 // Calls whose gate decision carried a policy rule, keyed by call id, so
 // tools/result can record how the call actually settled.
 const ruleDecisions = new Map();
+// 本地控制：live Agent 按 Session+run 精确索引。旧 run 的命令不能取消恢复后
+// 的新 run；共享 Host 不在这里终止。
+const liveAgents = new Map();
+const CONTROL_POLL_MS = 1500;
+
+function agentKey(sessionId, runId) {
+  if (!sessionId || !runId) return "";
+  return sessionId + String.fromCharCode(0) + runId;
+}
 
 // The helper rewrites its URL after each restart, so its state is read per call.
 // Only a loopback URL is accepted: endpoint events must never be proxied to a
@@ -87,6 +99,23 @@ function isLoopbackURL(value) {
 
 function str(value) {
   return typeof value === "string" ? value : "";
+}
+
+// withTimeout resolves true when the promise settles within the budget.
+function withTimeout(promise, ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    Promise.resolve(promise).then(
+      () => {
+        clearTimeout(timer);
+        resolve(true);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(false);
+      },
+    );
+  });
 }
 
 function nullSafe(value) {
@@ -131,6 +160,22 @@ function execEvent(exec) {
   };
 }
 
+// skillNameFrom returns the structured skill name of a skill-tool call, or "".
+// Model text mentioning a skill name never produces an invocation fact.
+function skillNameFrom(exec) {
+  if (str(exec?.name).toLowerCase() !== "skill") return "";
+  let args = exec?.arguments;
+  if (typeof args === "string") {
+    try {
+      args = JSON.parse(args);
+    } catch {
+      return "";
+    }
+  }
+  if (!args || typeof args !== "object") return "";
+  return str(args.name);
+}
+
 function projectStep(payload) {
   const messages = Array.isArray(payload?.messages)
     ? payload.messages.map((message) => ({
@@ -139,7 +184,14 @@ function projectStep(payload) {
         source: nullSafe(message?.source),
       }))
     : [];
-  return { messages, turn: payload?.turn, step: payload?.step };
+  // pre-step 携带的 modelSelection 是进入模型前的选择事实；它只作为观察字段
+  // 上报，不能在未验证的控制点上声称已阻止模型请求。
+  return {
+    messages,
+    turn: payload?.turn,
+    step: payload?.step,
+    modelSelection: nullSafe(payload?.modelSelection),
+  };
 }
 
 // projectDurable flattens the durable event data so the Agent can map each
@@ -333,6 +385,67 @@ async function gate(eventName, event, ctx) {
   reportGap("helper_and_cli_unavailable", eventName);
   return { deny: false, reason: "", decision: null };
 }
+
+// sendInventory publishes one bounded inventory part through the same helper /
+// CLI fallback as observations. It carries no session identity: an inventory
+// snapshot must never create a fake Session or reach the policy engine.
+async function sendInventory(partText) {
+  let part;
+  try {
+    part = JSON.parse(partText);
+  } catch {
+    return;
+  }
+  const envelope = {
+    schema: SCHEMA,
+    event_id: randomUUID(),
+    event_name: INVENTORY_EVENT,
+    harness_version: str(bridge.harnessVersion),
+    plugin_version: PLUGIN_VERSION,
+    profile: str(bridge.profile),
+    received_at_ms: Date.now(),
+    event: part,
+    ctx: {
+      profile: str(bridge.profile),
+      harness_home: str(bridge.harnessHome),
+      runtime_id: str(part.runtime_id),
+    },
+  };
+  const text = JSON.stringify(envelope);
+  if (Buffer.byteLength(text) > MAX_ENVELOPE_BYTES) return;
+  const result = await postHelper(
+    "/v1/events/deepseek-harness",
+    JSON.stringify({ schema: SCHEMA, events: [envelope] }),
+    timeoutMs,
+  );
+  if (result.ok) return;
+  await runCli(INVENTORY_EVENT, text);
+}
+
+const inventory = bridge.inventoryEnabled === true
+  ? createInventoryObserver({ send: sendInventory, bridge })
+  : null;
+
+// 本地控制轮询只在显式启用时运行。命令按 Session+run 精确匹配；轮询失败
+// 不影响同步门禁。
+const control = bridge.controlEnabled === true
+  ? createControlController({
+      poll: async (since) => {
+        const helper = loadHelper();
+        if (!helper) return { commands: [], next: since };
+        const resp = await fetch(
+          helper.url + "/v1/control/deepseek-harness?since=" + since,
+          { headers: { "x-axivow-capability": helper.capability } },
+        );
+        if (!resp.ok) return { commands: [], next: since };
+        return resp.json();
+      },
+      report: (event, ctx) => {
+        observe("AxivowControlResult", event, bridgeContext(ctx), true);
+      },
+      liveAgents,
+    })
+  : null;
 
 function reportGap(reason, eventName) {
   // A delivery gap is endpoint-level evidence: it carries the runtime identity
@@ -601,16 +714,20 @@ export function apply(ctx) {
       const callId = str(exec?.callId);
       const context = bridgeContext(sessions.agentContext(exec?.agent));
       const decision = recall(ruleDecisions, decisionKey(context, callId));
-      if (!decision) return;
+      const skillName = skillNameFrom(exec);
+      // 结果事件只在两种情况下生成：命中策略的调用，或 skill 工具调用
+      // （把 attempted 升级为 loaded/failed）。普通工具不重复上报。
+      if (!decision && !skillName) return;
       observe(
         "AxivowToolOutcome",
         {
           call_id: callId,
           name: str(exec?.name),
           tool_status: result?.isError === true ? "error" : "ok",
-          action: decision.action,
-          would_action: decision.would_action,
-          rule_id: decision.rule_id,
+          action: decision?.action ?? "",
+          would_action: decision?.would_action ?? "",
+          rule_id: decision?.rule_id ?? "",
+          skill_name: skillName,
         },
         context,
         true,
@@ -622,9 +739,18 @@ export function apply(ctx) {
 
   ctx.on("session/created", (session) => {
     try {
+      if (inventory) inventory.setCwd(str(session?.header?.cwd));
       observe(
         "session/created",
-        { session_id: str(session?.id), cwd: str(session?.header?.cwd) },
+        {
+          session_id: str(session?.id),
+          cwd: str(session?.header?.cwd),
+          // 子会话事实只从 Session header 取：普通 fork 没有 origin，不能当
+          // 委派；缺 parentSession 时保持缺失，由 Agent 记录覆盖缺口。
+          origin: str(session?.header?.origin),
+          parent_session: str(session?.header?.parentSession),
+          delegation_depth: session?.header?.delegationDepth,
+        },
         bridgeContext(sessions.sessionCreated(session)),
         true,
       );
@@ -651,10 +777,19 @@ export function apply(ctx) {
   ctx.on("agent/created", (payload) => {
     try {
       const agent = agentFrom(payload);
+      const context = bridgeContext(sessions.agentCreated(agent));
+      if (bridge.controlEnabled === true && context?.session_id && context?.run_id) {
+        liveAgents.set(agentKey(context.session_id, context.run_id), {
+          agent,
+          sessionId: context.session_id,
+          runId: context.run_id,
+          at: Date.now(),
+        });
+      }
       observe(
         "agent/created",
         { session_id: str(agent?.session?.id), source: str(payload?.source) },
-        bridgeContext(sessions.agentCreated(agent)),
+        context,
         true,
       );
     } catch (error) {
@@ -665,10 +800,14 @@ export function apply(ctx) {
   ctx.on("agent/disposed", (payload) => {
     try {
       const agent = agentFrom(payload);
+      const context = bridgeContext(sessions.agentDisposed(agent));
+      if (context?.session_id && context?.run_id) {
+        liveAgents.delete(agentKey(context.session_id, context.run_id));
+      }
       observe(
         "agent/disposed",
         { session_id: str(agent?.session?.id) },
-        bridgeContext(sessions.agentDisposed(agent)),
+        context,
         true,
       );
     } catch (error) {
@@ -694,6 +833,10 @@ export function apply(ctx) {
 
   ctx.on("session/event", (session, event) => {
     try {
+      if (inventory) {
+        const cwd = str(session?.header?.cwd);
+        if (cwd) inventory.setCwd(cwd);
+      }
       const type = str(event?.type);
       if (!OBSERVED_SESSION_EVENTS.has(type)) return;
       observe(
@@ -706,4 +849,34 @@ export function apply(ctx) {
       warn(ctx, "Axivow session event bridge failed: " + String(error));
     }
   });
+
+  // 运行时目录观察：工具/技能服务就绪后以及发生 change 后合并触发。它只读
+  // 注册表并输出身份、来源与定义哈希，不执行工具、不加载 Skill 正文、不连接
+  // MCP server。没有服务或读取失败由 coverage 说明，不伪造空目录。
+  if (inventory) {
+    inventory.setRuntimeID(str(bridge.runtimeId));
+    const schedule = () => {
+      try {
+        inventory.schedule(ctx);
+      } catch (error) {
+        warn(ctx, "Axivow inventory schedule failed: " + String(error));
+      }
+    };
+    ctx.on("tools/change", schedule);
+    ctx.on("skills/change", schedule);
+    ctx.effect(() => () => inventory.dispose());
+    schedule();
+  }
+
+  // 本地控制轮询只在显式启用时运行。命令按 Session+run 精确匹配；轮询失败
+  // 不影响同步门禁。
+  if (control) {
+    const timer = setInterval(() => void control.pollOnce(), CONTROL_POLL_MS);
+    timer.unref?.();
+    ctx.effect(() => () => {
+      clearInterval(timer);
+      liveAgents.clear();
+    });
+    void control.pollOnce();
+  }
 }
