@@ -178,7 +178,7 @@ describe('rule context labels', () => {
     expect(ruleTitle('rule-1', catalog)).toBe('执行危险命令');
     expect(ruleTitle('missing-rule', catalog)).toBe('missing-rule');
     expect(ruleTitle('rule-1')).toBe('rule-1');
-    expect(ruleTitle(undefined, catalog)).toBe('无规则命中');
+    expect(ruleTitle(undefined, catalog)).toBe('—');
     expect(ruleDetection('rule-1', catalog)?.signals).toEqual(['危险命令']);
     expect(ruleDetection('missing-rule', catalog)).toBeUndefined();
   });

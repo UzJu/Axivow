@@ -129,6 +129,17 @@ export const alertCategoryLabels: Record<string, string> = {
   model: '模型',
   session: '会话',
   resource: '资源',
+  prompt_injection: '提示词注入',
+  credential_access: '凭据访问',
+  data_exfiltration: '数据外传',
+  command_execution: '命令执行',
+  privilege_escalation: '权限提升',
+  destructive_action: '破坏性操作',
+  tool_abuse: '工具滥用',
+  policy_bypass: '策略绕过',
+  persistence: '持久化',
+  lateral_movement: '横向移动',
+  supply_chain: '供应链',
 };
 
 export function categoryLabel(category?: string): string {
@@ -183,7 +194,7 @@ export function ruleTitle(
   catalog?: ReadonlyMap<string, RuntimeAlertRuleInfo>,
 ): string {
   const id = ruleId?.trim();
-  if (!id) return '无规则命中';
+  if (!id) return '—';
   const title = catalog?.get(id)?.title?.trim();
   return title || id;
 }

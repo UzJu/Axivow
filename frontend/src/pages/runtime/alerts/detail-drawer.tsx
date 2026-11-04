@@ -134,7 +134,13 @@ export default function AlertDetailDrawer({
   const severity = severityMeta(alert?.severity);
   const ruleSeverity = severityMeta(alert?.rule_severity);
   const ruleMode = ruleModeMeta(alert?.rule_mode);
-  const title = alert ? ruleTitle(alert.rule_id, ruleCatalog) : '';
+  const title = alert
+    ? alert.rule_id
+      ? ruleTitle(alert.rule_id, ruleCatalog)
+      : alert.detection_source === 'ai'
+        ? `AI 上下文：${categoryLabel(alert.category)}`
+        : categoryLabel(alert.category)
+    : '';
   const detection = ruleDetection(alert?.rule_id, ruleCatalog);
   const ruleSummary = alert
     ? ruleCatalog?.get(alert.rule_id)?.description

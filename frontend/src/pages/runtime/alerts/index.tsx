@@ -29,6 +29,7 @@ import {
   effectMeta,
   formatAlertTime,
   resultMeta,
+  categoryLabel,
   ruleTitle,
   scopeValue,
   severityMeta,
@@ -167,18 +168,6 @@ export default function RuntimeAlertsPage() {
     );
   };
 
-  const sourceColumn: ProColumns<RuntimeAlert> = {
-    title: '检测来源',
-    key: 'detection_source',
-    width: 190,
-    render: (_, record) => (
-      <DetectionSourceTag
-        source={record.detection_source}
-        hasRule={Boolean(record.rule_id)}
-      />
-    ),
-  };
-
   const judgmentColumn: ProColumns<RuntimeAlert> = {
     title: 'AI 研判',
     key: 'judgment',
@@ -201,17 +190,31 @@ export default function RuntimeAlertsPage() {
       },
     },
     {
-      title: '规则',
-      dataIndex: 'rule_id',
-      width: 240,
+      title: '检测依据',
+      key: 'detection_basis',
+      width: 320,
       render: (_, record) => {
-        const title = ruleTitle(record.rule_id, ruleCatalog);
+        const hasRule = Boolean(record.rule_id);
+        const title = hasRule ? ruleTitle(record.rule_id, ruleCatalog) : '';
+        const reason = record.reason?.trim() ?? '';
+        const basis = hasRule ? title : reason || categoryLabel(record.category);
         return (
           <div className="alert-rule-cell">
-            <span className="alert-rule-cell__title" title={title}>
-              {title}
+            <div className="alert-basis-cell__head">
+              <DetectionSourceTag
+                source={record.detection_source}
+                hasRule={hasRule}
+              />
+              {!hasRule && record.category ? (
+                <span className="alert-basis-cell__category">
+                  {categoryLabel(record.category)}
+                </span>
+              ) : null}
+            </div>
+            <span className="alert-rule-cell__title" title={basis}>
+              {basis}
             </span>
-            {record.rule_id && record.rule_id !== title ? (
+            {hasRule && record.rule_id !== title ? (
               <Typography.Text
                 code
                 type="secondary"
@@ -231,12 +234,19 @@ export default function RuntimeAlertsPage() {
       width: 220,
       render: (_, record) => {
         const evidence = record.evidence?.filter(Boolean) ?? [];
-        const text = evidence[0] || record.reason || '未上报';
+        const hasEvidence = evidence.length > 0;
+        const text = hasEvidence
+          ? evidence[0]
+          : record.rule_id
+            ? record.reason || '—'
+            : '会话上下文';
+        const tooltip = hasEvidence
+          ? evidence.join('\n')
+          : record.rule_id
+            ? record.reason
+            : '该告警依据会话上下文判定，没有单条工具证据。';
         return (
-          <Typography.Text
-            ellipsis={{ tooltip: evidence.join('\n') || record.reason }}
-            style={{ maxWidth: 210 }}
-          >
+          <Typography.Text ellipsis={{ tooltip }} style={{ maxWidth: 210 }}>
             {text}
           </Typography.Text>
         );
@@ -297,7 +307,6 @@ export default function RuntimeAlertsPage() {
         return effect.note ? <Tooltip title={effect.note}>{tag}</Tooltip> : tag;
       },
     },
-    sourceColumn,
     ...(canReadJudgment ? [judgmentColumn] : []),
     {
       title: '命中次数',
