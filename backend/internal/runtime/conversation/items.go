@@ -19,7 +19,14 @@ type itemBuilder struct {
 	sensitive bool
 }
 
-func (b *itemBuilder) build() ([]Item, bool) {
+// pageCut reports page-byte truncation and the event index of the first item
+// that did not fit. Project turns it into a cursor so the tail stays readable.
+type pageCut struct {
+	truncated     bool
+	firstExcluded int
+}
+
+func (b *itemBuilder) build() ([]Item, pageCut) {
 	var items []orderedItem
 	items = append(items, b.assistantItems()...)
 	items = append(items, b.toolItems()...)
@@ -28,19 +35,47 @@ func (b *itemBuilder) build() ([]Item, bool) {
 	items = append(items, b.userItems()...)
 
 	sort.SliceStable(items, func(i, j int) bool { return items[i].order < items[j].order })
+	indexByID := make(map[string]int, len(b.parsed))
+	for i := range b.parsed {
+		indexByID[b.parsed[i].event.EventID] = i
+	}
+	// maxEventIndex is the last event an item references. An aggregated item
+	// (for example a merged assistant reply) can span past its anchor, so a
+	// byte cut must not keep it partially: it moves to the next page whole.
+	maxEventIndex := func(item Item) int {
+		max := -1
+		for _, id := range item.EventIDs {
+			if index, ok := indexByID[id]; ok && index > max {
+				max = index
+			}
+		}
+		return max
+	}
+
 	page := make([]Item, 0, len(items))
+	cut := pageCut{firstExcluded: -1}
 	used := 0
-	truncated := false
 	for _, ordered := range items {
 		size := itemSize(ordered.item)
 		if used+size > MaxPageBytes {
-			truncated = true
+			cut.truncated = true
+			cut.firstExcluded = ordered.order
 			break
 		}
 		used += size
 		page = append(page, ordered.item)
 	}
-	return page, truncated
+	if cut.truncated {
+		kept := page[:0]
+		for _, item := range page {
+			if index := maxEventIndex(item); index >= cut.firstExcluded {
+				continue
+			}
+			kept = append(kept, item)
+		}
+		page = kept
+	}
+	return page, cut
 }
 
 func (b *itemBuilder) userItems() []orderedItem {
@@ -51,6 +86,15 @@ func (b *itemBuilder) userItems() []orderedItem {
 			continue
 		}
 		text, source, state := promptProjection(p, b.sensitive)
+		if p.modsAppend && b.sensitive {
+			// session.append keeps the message body only in the native payload.
+			if appendText := modsMessageText(p.payload); appendText != "" {
+				text, source, state = appendText, SourceNativePayload, TextObserved
+				if hasDLPMarker(p.fields) {
+					state = TextRedacted
+				}
+			}
+		}
 		if !b.sensitive {
 			text = ""
 			state = TextPermissionDenied
@@ -62,6 +106,9 @@ func (b *itemBuilder) userItems() []orderedItem {
 		attrs := map[string]any{}
 		if promptID := stringField(p.fields, "prompt_id"); promptID != "" {
 			attrs["prompt_id"] = promptID
+		}
+		if p.modsAppend {
+			attrs["native_event_name"] = p.event.NativeEventName
 		}
 		out = append(out, orderedItem{order: i, item: Item{
 			ID:         "user:" + p.event.EventID,
@@ -125,6 +172,11 @@ var systemEventNames = map[string]bool{
 	"Elicitation": true, "ElicitationResult": true, "StopFailure": true, "Interrupt": true,
 	"session.start": true, "session.end": true, "session.compact": true,
 	"agent.spawn": true, "session.usage": true,
+	// Mods events rendered as anchors when they are not projected as messages.
+	// session.append becomes a user/assistant message for sensitive callers;
+	// non-sensitive callers only see the anchor, never a guessed role.
+	"session.append": true,
+	"ModsToolCheck":  true,
 }
 
 func isSystemEvent(p parsedEvent) bool {
@@ -139,6 +191,11 @@ func (b *itemBuilder) systemItems() []orderedItem {
 	var out []orderedItem
 	for i := 0; i < b.end; i++ {
 		p := b.parsed[i]
+		if p.messageRole != "" {
+			// An event already projected as a user/assistant message must not
+			// appear twice as a system anchor.
+			continue
+		}
 		if !isSystemEvent(p) {
 			continue
 		}
@@ -146,6 +203,13 @@ func (b *itemBuilder) systemItems() []orderedItem {
 		for _, key := range []string{"reason", "source"} {
 			if value := fieldString(p, key); value != "" {
 				attrs[key] = value
+			}
+		}
+		if isModsToolEvent(p.event.NativeEventName) {
+			for _, key := range []string{"server", "tool"} {
+				if value := fieldString(p, key); value != "" {
+					attrs[key] = value
+				}
 			}
 		}
 		out = append(out, orderedItem{order: i, item: Item{

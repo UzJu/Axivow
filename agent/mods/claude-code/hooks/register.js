@@ -17,7 +17,10 @@ import { bridge } from './bridge.js';
 const PLUGIN_NAME = 'axivow-mods';
 const ADAPTER = 'claude-code';
 const MODULE = 'axivow-mods';
-const SCHEMA = 'axivow.claudecode.mods/v1';
+// v2 信封新增 identity 块（Claude Code 进程的 home 与尽力获取的 uid）。桥接
+// 仍接受没有 identity 的 v1 信封并按 legacy 处理，因此先发布 v2 不破坏旧
+// Agent 与旧安装。
+const SCHEMA = 'axivow.claudecode.mods/v2';
 const STATE_TTL_MS = 5 * 60 * 1000;
 const STATE_RETRY_MS = 30 * 1000;
 const THROTTLE_MS = 1000;
@@ -139,13 +142,16 @@ async function resolveSessionId($, event) {
   return null;
 }
 
-function buildEnvelope(event, sessionId, payload, extra, diagnostics) {
+function buildEnvelope(event, sessionId, payload, extra, diagnostics, identity) {
   const envelope = {
     schema: SCHEMA,
     adapter: ADAPTER,
     module: MODULE,
     event: event,
     sessionId: sessionId,
+    // identity 始终带上：全是 null 表示新插件尝试过但未观察到，桥接据此
+    // 记录覆盖缺口；没有该块的才是旧版信封，按 legacy 处理。
+    identity: identity,
     observedAt: new Date().toISOString(),
     payload: payload,
     diagnostics: diagnostics,
@@ -156,11 +162,11 @@ function buildEnvelope(event, sessionId, payload, extra, diagnostics) {
   return envelope;
 }
 
-function serializeEvent(event, sessionId, payload, extra) {
+function serializeEvent(event, sessionId, payload, extra, identity) {
   const diagnostics = takeDiagnostics();
-  let body = JSON.stringify(buildEnvelope(event, sessionId, payload, extra, diagnostics));
+  let body = JSON.stringify(buildEnvelope(event, sessionId, payload, extra, diagnostics, identity));
   if (body.length > MAX_BODY_CHARS) {
-    const truncated = buildEnvelope(event, sessionId, null, extra, diagnostics);
+    const truncated = buildEnvelope(event, sessionId, null, extra, diagnostics, identity);
     truncated.truncated = true;
     truncated.payloadChars = body.length;
     body = JSON.stringify(truncated);
@@ -203,6 +209,72 @@ async function readSessionId($) {
   return await pending;
 }
 
+// Mods 事件携带 Claude Code 进程身份。守护进程以 root/LocalSystem 运行，若
+// 桥接使用守护进程的 uid/home，同一 native session 的 Hook 与 Mods 事件会被
+// 拆成两个后端会话。插件只报告自己在进程内观察到的身份；取不到的值保持
+// null，由桥接记录覆盖缺口，绝不用守护进程身份冒充。
+const identityState = { promise: null };
+
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+function callApi(fn) {
+  selfCallDepth += 1;
+  let pending;
+  try {
+    pending = fn();
+  } finally {
+    selfCallDepth -= 1;
+  }
+  return pending;
+}
+
+// HOME/USERPROFILE 与 Go Hook 侧 os.UserHomeDir 的取值来源一致（Unix 读取
+// HOME，Windows 读取 USERPROFILE），保证同一 native session 的两条路径得到
+// 同一 home 与实例 ID。变量名必须是字面量：官方运行时按模块源码校验
+// $.env 读取的名称。
+async function readUserHome($) {
+  if (!($ && typeof $.env === 'object' && typeof $.env.get === 'function')) return null;
+  try {
+    const home = await callApi(() => $.env.get("HOME"));
+    if (isNonEmptyString(home)) return home.trim();
+  } catch {}
+  try {
+    const profile = await callApi(() => $.env.get("USERPROFILE"));
+    if (isNonEmptyString(profile)) return profile.trim();
+  } catch {}
+  return null;
+}
+
+// 官方 Mods API 没有 uid 接口。CLI 表面可用 $.process.run 以会话用户身份
+// 尽力取得真实 uid；Desktop/VS Code 表面没有 process API，此时返回 null，
+// 由桥接按 home 属主推导。失败只意味着缺少该字段，不是身份未知的替代品。
+async function readUserID($) {
+  if (!($ && typeof $.process === 'object' && $.process && typeof $.process.run === 'function')) {
+    return null;
+  }
+  try {
+    const result = await callApi(() => $.process.run(["id", "-u"], { timeoutMs: 3000 }));
+    if (result && result.exitCode === 0 && typeof result.stdout === 'string') {
+      const uid = result.stdout.trim();
+      if (/^\d{1,10}$/.test(uid)) return uid;
+    }
+  } catch {}
+  return null;
+}
+
+// 每个插件进程只采集一次：home/uid 在同一 Claude Code 进程内不会变化。
+function collectIdentity($) {
+  if (!identityState.promise) {
+    identityState.promise = (async () => ({
+      home: await readUserHome($),
+      os_user_id: await readUserID($),
+    }))();
+  }
+  return identityState.promise;
+}
+
 function shouldSkipApiEvent(next, event, payload) {
   if (selfCallDepth > 0) return true;
   if (next && next.origin && next.origin.plugin === PLUGIN_NAME) return true;
@@ -223,8 +295,9 @@ async function postToBridge($, event, payload, extra) {
   if (!isLoopbackUrl(bridgeState.url)) {
     throw new Error('bridge URL 不是 loopback，已拒绝发送: ' + bridgeState.url);
   }
+  const identity = await collectIdentity($);
   const sessionId = await resolveSessionId($, payload);
-  const body = serializeEvent(event, sessionId, payload, extra);
+  const body = serializeEvent(event, sessionId, payload, extra, identity);
   let lastError = new Error('bridge 请求未执行');
 
   for (let attempt = 0; attempt < 2; attempt += 1) {

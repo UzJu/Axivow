@@ -20,6 +20,10 @@ type parsedEvent struct {
 	fields      map[string]any
 	// payload is only populated for sensitive callers.
 	payload map[string]any
+	// modsAppend marks a Mods session.append event. Its user/assistant role and
+	// body only exist in the native payload, so the message role is resolved at
+	// parse time and appends never open a new paged turn.
+	modsAppend bool
 }
 
 func parseEvents(events []runtime.StoredEvent, profiles []runtime.TraceProfile, sensitive bool) []parsedEvent {
@@ -39,6 +43,7 @@ func parseEvents(events []runtime.StoredEvent, profiles []runtime.TraceProfile, 
 			parsed.messageRole = declared.MessageRole
 			parsed.endStatus = declared.EndStatus
 		}
+		applyModsSemantics(&parsed, sensitive)
 		out = append(out, parsed)
 	}
 	return out
@@ -296,6 +301,17 @@ func toolName(p parsedEvent) string {
 	if value, ok := directField(p.fields, "tool_name"); ok {
 		if text := asText(value); text != "" {
 			return text
+		}
+	}
+	if isModsToolEvent(p.event.NativeEventName) {
+		// Structured Mods tool events keep only the tool identity, not values.
+		if value, ok := directField(p.fields, "tool"); ok {
+			if text := asText(value); text != "" {
+				return text
+			}
+		}
+		if ref := stringField(p.fields, "tool_ref"); ref != "" {
+			return ref
 		}
 	}
 	if value, ok := nestedField(p.payload, "tool_name", 2); ok {

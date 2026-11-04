@@ -1,7 +1,6 @@
 package app
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -86,14 +85,19 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 	if parsed.SessionID != "" {
 		sessionID, source = parsed.SessionID, "native"
 	}
-	productID, productAdapterVersion, instanceID := "claude-code", adapterVersion, ""
+	productID, productAdapterVersion := "claude-code", adapterVersion
 	if ad, ok := a.claudeAdapter(); ok {
 		d := ad.Descriptor()
 		productID = string(d.ID)
 		productAdapterVersion = d.Version
-		home, _ := os.UserHomeDir()
-		instanceID = ad.InstanceID(home)
 	}
+	// Claude Code 的 Mods 插件以用户身份运行，守护进程以 root/LocalSystem
+	// 运行。身份必须取自插件在 Claude Code 进程内观察到的 home/uid，否则同一
+	// native session 的 Hook 与 Mods 事件会在后端被拆成不同 agent_session。
+	// 身份缺失时记录覆盖缺口，不用守护进程身份静默补齐。
+	osUserID, instanceID, identitySource, identityCoverage := a.modsIdentity(parsed)
+	coverage = appendModsCoverage(coverage, identityCoverage...)
+	dlp.Fields[modsIdentitySourceField] = identitySource
 	// M5c：委派链与模型用量先写入会话状态，再让规则在 ModsAgentSpawn 上
 	// 消费状态产生观察性 finding。Mods 路径不生成同步决策、不阻塞事件。
 	now := time.Now()
@@ -143,7 +147,7 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 		NativeSessionID: sessionID,
 		NativeToolID:    nativeToolID,
 		SessionSource:   source,
-		OSUserID:        agentruntime.OSUserID(),
+		OSUserID:        osUserID,
 		AgentInstanceID: instanceID,
 		Fields:          dlp.Fields,
 		Raw:             scrubbedRaw,

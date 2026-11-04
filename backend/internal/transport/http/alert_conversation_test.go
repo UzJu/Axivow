@@ -17,12 +17,15 @@ import (
 
 type fakeAlertConversationRuntime struct {
 	runtime.Store
-	alert      runtime.Alert
-	alertOrg   string
-	alertErr   error
-	session    runtime.Session
-	sessionErr error
-	events     []runtime.StoredEvent
+	alert           runtime.Alert
+	alertOrg        string
+	alertErr        error
+	session         runtime.Session
+	sessionErr      error
+	events          []runtime.StoredEvent
+	eventsBySession map[string][]runtime.StoredEvent
+	siblings        []runtime.Session
+	siblingOrg      string
 
 	gotSessionID string
 	gotAfter     time.Time
@@ -55,11 +58,20 @@ func (f *fakeAlertConversationRuntime) GetAgentSession(_ context.Context, _, ses
 }
 
 func (f *fakeAlertConversationRuntime) SessionEventsAfter(
-	_ context.Context, _, _ string, afterObservedAt time.Time, afterSequence int64, limit int,
+	_ context.Context, _, sessionID string, afterObservedAt time.Time, afterSequence int64, limit int,
 ) ([]runtime.StoredEvent, error) {
 	f.eventsCalled = true
+	f.gotSessionID = sessionID
 	f.gotAfter, f.gotSeq, f.gotLimit = afterObservedAt, afterSequence, limit
+	if f.eventsBySession != nil {
+		return f.eventsBySession[sessionID], nil
+	}
 	return f.events, nil
+}
+
+func (f *fakeAlertConversationRuntime) SessionSiblings(_ context.Context, orgID, _ string) ([]runtime.Session, error) {
+	f.siblingOrg = orgID
+	return f.siblings, nil
 }
 
 func alertConversationRequest(t *testing.T, orgID, role, alertID, query string) *http.Request {
@@ -73,15 +85,17 @@ func alertConversationRequest(t *testing.T, orgID, role, alertID, query string) 
 }
 
 type alertConversationJSON struct {
-	AlertID    string                `json:"alert_id"`
-	SessionID  string                `json:"session_id"`
-	Items      []conversation.Item   `json:"items"`
-	NextCursor string                `json:"next_cursor"`
-	HasMore    bool                  `json:"has_more"`
-	Coverage   conversation.Coverage `json:"coverage"`
-	Truncated  bool                  `json:"truncated"`
-	BodyAccess string                `json:"body_access"`
-	EmptyState *struct {
+	AlertID         string                `json:"alert_id"`
+	SessionID       string                `json:"session_id"`
+	SessionIDs      []string              `json:"session_ids"`
+	MergedFragments int                   `json:"merged_fragments"`
+	Items           []conversation.Item   `json:"items"`
+	NextCursor      string                `json:"next_cursor"`
+	HasMore         bool                  `json:"has_more"`
+	Coverage        conversation.Coverage `json:"coverage"`
+	Truncated       bool                  `json:"truncated"`
+	BodyAccess      string                `json:"body_access"`
+	EmptyState      *struct {
 		State   string `json:"state"`
 		Message string `json:"message"`
 	} `json:"empty_state"`
@@ -266,6 +280,49 @@ func TestAlertConversationTurnCutSetsNextCursorAndHasMore(t *testing.T) {
 	}
 	if fake.gotLimit != conversation.MaxWindowEvents {
 		t.Fatalf("event window = %d, want %d", fake.gotLimit, conversation.MaxWindowEvents)
+	}
+}
+
+func TestAlertConversationMergesNativeSessionSiblings(t *testing.T) {
+	base := time.Date(2026, 11, 3, 22, 29, 0, 0, time.UTC)
+	fake := &fakeAlertConversationRuntime{
+		alert:    runtime.Alert{ID: "a1", Scope: runtime.AlertScope{RuntimeSessionID: "s1"}},
+		alertOrg: "org-1",
+		session: runtime.Session{
+			ID: "s1", AgentProduct: "claude-code", NativeSessionID: "native-1", SessionIDSource: "native",
+		},
+		siblings: []runtime.Session{
+			{ID: "s1", AgentProduct: "claude-code", NativeSessionID: "native-1", SessionIDSource: "native"},
+			{ID: "s2", AgentProduct: "claude-code", NativeSessionID: "native-1", SessionIDSource: "native"},
+		},
+		eventsBySession: map[string][]runtime.StoredEvent{
+			"s1": {{
+				EventID: "e1", Sequence: 1, AgentProduct: "claude-code", NativeEventName: "UserPromptSubmit",
+				ObservedAt: base, Normalized: json.RawMessage(`{"prompt":"alert prompt","prompt_id":"p1"}`),
+			}},
+			"s2": {{
+				EventID: "e2", Sequence: 1, AgentProduct: "claude-code", NativeEventName: "ModsTurnComplete",
+				ObservedAt: base.Add(time.Minute), Normalized: json.RawMessage(`{}`),
+				NativePayload: json.RawMessage(`{"payload":{"answer":"alert answer"}}`),
+			}},
+		},
+	}
+	srv := &server{runtime: fake, logger: slog.Default()}
+	rec := httptest.NewRecorder()
+	srv.handleGetAlertConversation(rec, alertConversationRequest(t, "org-1", identity.RoleSecurityAnalyst, "a1", ""))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := decodeAlertConversation(t, rec)
+	if body.SessionID != "s1" || len(body.SessionIDs) != 2 || body.MergedFragments != 1 {
+		t.Fatalf("merged alert metadata = %+v", body)
+	}
+	if len(body.Items) != 2 || body.Items[1].Text != "alert answer" {
+		t.Fatalf("alert conversation must merge sibling fragments: %+v", body.Items)
+	}
+	if fake.siblingOrg != "org-1" {
+		t.Fatalf("sibling lookup must stay in the alert organization, got %q", fake.siblingOrg)
 	}
 }
 

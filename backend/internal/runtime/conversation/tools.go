@@ -7,22 +7,24 @@ import (
 )
 
 type toolRecord struct {
-	anchor     int
-	turnID     string
-	name       string
-	toolID     string
-	startID    string
-	endID      string
-	input      string
-	output     string
-	hasInput   bool
-	hasOutput  bool
-	status     string
-	truncated  bool
-	redacted   bool
-	denied     bool
-	closed     bool
-	observedAt time.Time
+	anchor        int
+	turnID        string
+	name          string
+	toolID        string
+	startID       string
+	endID         string
+	input         string
+	output        string
+	hasInput      bool
+	hasOutput     bool
+	status        string
+	truncated     bool
+	redacted      bool
+	denied        bool
+	closed        bool
+	modsEvent     bool
+	modsEventName string
+	observedAt    time.Time
 }
 
 func (b *itemBuilder) toolItems() []orderedItem {
@@ -51,6 +53,7 @@ func (b *itemBuilder) toolItems() []orderedItem {
 			record := &toolRecord{
 				anchor: i, turnID: b.turns[i], name: toolName(p), toolID: toolID(p),
 				startID: p.event.EventID, status: ToolUnpaired, denied: !b.sensitive,
+				modsEvent: isModsToolEvent(p.event.NativeEventName), modsEventName: p.event.NativeEventName,
 				observedAt: p.event.ObservedAt,
 			}
 			if b.sensitive {
@@ -85,7 +88,9 @@ func (b *itemBuilder) toolItems() []orderedItem {
 			if index < 0 {
 				record := &toolRecord{
 					anchor: i, turnID: b.turns[i], name: name, toolID: id, endID: p.event.EventID,
-					status: ToolUnpaired, denied: !b.sensitive, observedAt: p.event.ObservedAt,
+					status: ToolUnpaired, denied: !b.sensitive,
+					modsEvent: isModsToolEvent(p.event.NativeEventName), modsEventName: p.event.NativeEventName,
+					observedAt: p.event.ObservedAt,
 				}
 				if b.sensitive {
 					var cut bool
@@ -148,6 +153,9 @@ func (b *itemBuilder) toolItem(record *toolRecord) Item {
 	attrs := map[string]any{}
 	if record.toolID != "" {
 		attrs["tool_use_id"] = record.toolID
+	}
+	if record.modsEvent && record.modsEventName != "" {
+		attrs["native_event_name"] = record.modsEventName
 	}
 	return Item{
 		ID:         id,

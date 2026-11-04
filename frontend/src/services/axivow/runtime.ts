@@ -230,6 +230,36 @@ export type ConversationPage = {
   truncated?: boolean;
 };
 
+export type AlertConversationBodyAccess = 'full' | 'permission_denied';
+
+export type AlertConversationEmptyState = {
+  state: 'no_events' | 'no_items' | 'no_more_events' | string;
+  message: string;
+};
+
+/**
+ * GET /api/v1/runtime/alerts/{alertID}/conversation 的分页响应。
+ * 后端在无下一页时返回空串 next_cursor；`has_more` 与游标相互独立，
+ * 事件窗口截断时可能 `has_more=true` 但没有可续页游标。
+ */
+export type AlertConversationPage = {
+  alert_id: string;
+  session_id: string;
+  items: ConversationItem[];
+  next_cursor?: string | null;
+  has_more: boolean;
+  coverage: ConversationCoverage;
+  truncated?: boolean;
+  /** `permission_denied` 表示调用方缺少 runtime:read_sensitive，正文未返回。 */
+  body_access: AlertConversationBodyAccess;
+  /** 仅在 items 为空时返回，用于渲染明确的空状态。 */
+  empty_state?: AlertConversationEmptyState | null;
+  /** 同一原生会话被拆分的内部 runtime session UUID 列表。 */
+  session_ids?: string[];
+  /** 合并的内部会话片段数；兼容计数与片段 ID 列表两种形状。 */
+  merged_fragments?: number | string[] | null;
+};
+
 export type SessionTreeAgent = {
   agent_product: string;
   agent_instance_id: string;
@@ -301,6 +331,24 @@ export async function getSessionConversation(
 ) {
   return request<ConversationPage>(
     `/api/v1/sessions/${sessionId}/conversation`,
+    {
+      method: 'GET',
+      params: { cursor: cursor || undefined, limit },
+    },
+  );
+}
+
+/** 告警对话默认每页回合数；后端投影内部上限为 50。 */
+export const ALERT_CONVERSATION_PAGE_LIMIT = 20;
+
+/** 按告警读取其关联运行时会话的对话，不依赖产品原生 session ID。 */
+export async function getAlertConversation(
+  alertId: string,
+  cursor?: string,
+  limit = ALERT_CONVERSATION_PAGE_LIMIT,
+) {
+  return request<AlertConversationPage>(
+    `/api/v1/runtime/alerts/${encodeURIComponent(alertId)}/conversation`,
     {
       method: 'GET',
       params: { cursor: cursor || undefined, limit },

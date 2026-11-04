@@ -27,15 +27,19 @@ type alertConversationEmptyState struct {
 // reuses the session conversation projection and adds the alert link, explicit
 // pagination and empty-state information.
 type alertConversationResponse struct {
-	AlertID    string                       `json:"alert_id"`
-	SessionID  string                       `json:"session_id"`
-	Items      []conversation.Item          `json:"items"`
-	NextCursor string                       `json:"next_cursor"`
-	HasMore    bool                         `json:"has_more"`
-	Coverage   conversation.Coverage        `json:"coverage"`
-	Truncated  bool                         `json:"truncated,omitempty"`
-	BodyAccess string                       `json:"body_access"`
-	EmptyState *alertConversationEmptyState `json:"empty_state,omitempty"`
+	AlertID   string `json:"alert_id"`
+	SessionID string `json:"session_id"`
+	// SessionIDs lists every internal session fragment merged into this page;
+	// the alert keeps pointing at its own runtime session in SessionID.
+	SessionIDs      []string                     `json:"session_ids"`
+	MergedFragments int                          `json:"merged_fragments"`
+	Items           []conversation.Item          `json:"items"`
+	NextCursor      string                       `json:"next_cursor"`
+	HasMore         bool                         `json:"has_more"`
+	Coverage        conversation.Coverage        `json:"coverage"`
+	Truncated       bool                         `json:"truncated,omitempty"`
+	BodyAccess      string                       `json:"body_access"`
+	EmptyState      *alertConversationEmptyState `json:"empty_state,omitempty"`
 }
 
 // handleGetAlertConversation returns the conversation context behind one
@@ -90,11 +94,15 @@ func (s *server) handleGetAlertConversation(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	events, err := s.runtime.SessionEventsAfter(
-		r.Context(), p.User.OrganizationID, sess.ID,
+	window, err := conversation.LoadWindow(
+		r.Context(), s.runtime, p.User.OrganizationID, sess,
 		afterObservedAt, afterSequence, conversation.MaxWindowEvents,
 	)
 	if err != nil {
+		if errors.Is(err, runtime.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "not_found", "告警关联的会话不存在")
+			return
+		}
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询会话事件失败")
 		return
 	}
@@ -103,28 +111,30 @@ func (s *server) handleGetAlertConversation(w http.ResponseWriter, r *http.Reque
 	result := conversation.Project(conversation.Options{
 		SessionID:  sess.ID,
 		Product:    sess.AgentProduct,
-		Events:     events,
+		Events:     window.Events,
 		Sensitive:  sensitive,
 		TurnLimit:  limit,
-		WindowFull: len(events) >= conversation.MaxWindowEvents,
+		WindowFull: window.WindowFull,
 	})
 
 	resp := alertConversationResponse{
-		AlertID:    alert.ID,
-		SessionID:  sess.ID,
-		Items:      result.Items,
-		NextCursor: result.NextCursor,
-		HasMore:    result.NextCursor != "" || result.Truncated,
-		Coverage:   result.Coverage,
-		Truncated:  result.Truncated,
-		BodyAccess: alertConversationBodyFull,
+		AlertID:         alert.ID,
+		SessionID:       sess.ID,
+		SessionIDs:      window.SessionIDs,
+		MergedFragments: window.MergedFragments,
+		Items:           result.Items,
+		NextCursor:      result.NextCursor,
+		HasMore:         result.NextCursor != "" || result.Truncated,
+		Coverage:        result.Coverage,
+		Truncated:       result.Truncated,
+		BodyAccess:      alertConversationBodyFull,
 	}
 	if !sensitive {
 		resp.BodyAccess = alertConversationBodyPermissionDenied
 	}
 	if len(resp.Items) == 0 {
 		state, message := "no_events", "该告警关联的会话尚无可见事件"
-		if afterObservedAt.IsZero() && afterSequence == 0 && len(events) > 0 {
+		if afterObservedAt.IsZero() && afterSequence == 0 && len(window.Events) > 0 {
 			state, message = "no_items", "当前事件窗口没有可投影的对话条目"
 		} else if !afterObservedAt.IsZero() || afterSequence > 0 {
 			state, message = "no_more_events", "该游标之后没有更多可见事件"
