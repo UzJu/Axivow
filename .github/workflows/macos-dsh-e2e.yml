@@ -1,0 +1,46 @@
+name: macOS DSH E2E
+
+# Minimal macOS acceptance: DSH unit tests plus the real Harness install,
+# headless session, fail_closed and self-protection denial, and uninstall.
+on:
+  push:
+    branches: [dsh-capability-verification]
+    paths:
+      - '.github/workflows/macos-dsh-e2e.yml'
+      - 'scripts/ci/**'
+
+permissions:
+  contents: read
+
+jobs:
+  macos-dsh:
+    name: macos-dsh-e2e
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: DSH unit and integration tests
+        run: |
+          CGO_ENABLED=0 go test ./agent/internal/adapter/deepseekharness ./agent/internal/discovery/deepseekharness ./agent/internal/integration/ruleexec -count=1
+          CGO_ENABLED=0 go test ./agent/internal/integration -run TestDeepSeekHarness -count=1
+          CGO_ENABLED=0 go test ./test/integration -run TestDSH -count=1
+      - name: Real Harness E2E
+        run: bash scripts/ci/dsh-e2e-posix.sh
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dsh-e2e
+          path: |
+            ${{ runner.temp }}/headless.log
+            ${{ runner.temp }}/headless-block.log
+            ${{ runner.temp }}/headless-tool-block.log
+            ${{ runner.temp }}/axivow-state/events.jsonl
+          if-no-files-found: warn
