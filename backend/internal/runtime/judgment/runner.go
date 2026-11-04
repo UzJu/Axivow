@@ -10,6 +10,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 	"github.com/UzJu/Axivow/backend/internal/runtime/memory"
 )
 
@@ -40,6 +41,11 @@ type Config struct {
 	// SessionMemoryMaxInputTokens bounds the memory context packet. Zero means
 	// the assemble default (12000 tokens from configuration).
 	SessionMemoryMaxInputTokens int
+	// SemanticDetectionEnabled routes session jobs through the AI semantic
+	// full-chain detection engine instead of the legacy event-window verdict.
+	SemanticDetectionEnabled bool
+	// DetectionPlan controls fast/deep, gating, coverage and budgets.
+	DetectionPlan detection.Plan
 }
 
 // withSettings overlays organization-owned values on a deployment default.
@@ -72,6 +78,10 @@ func (c Config) withSettings(s Settings) Config {
 	}
 	if s.SessionMemory.MaxInputTokens > 0 {
 		c.SessionMemoryMaxInputTokens = s.SessionMemory.MaxInputTokens
+	}
+	c.SemanticDetectionEnabled = s.SemanticDetectionEnabled
+	if s.DetectionPlan.Mode != "" {
+		c.DetectionPlan = s.DetectionPlan
 	}
 	return c
 }
@@ -218,7 +228,16 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 		judgment.ControlPoint = alert.ControlPoint
 	}
 	judgment.EndpointID = alert.Scope.EndpointID
-	if r.Config.SessionMemoryEnabled {
+	if r.Config.SemanticDetectionEnabled {
+		evaluated, evalErr := r.evaluateDetection(ctx, job, alert)
+		if errors.Is(evalErr, errSessionTokenBudget) {
+			return r.saveSkipped(ctx, job, judgment, "session_token_budget", evalErr)
+		}
+		if evalErr != nil {
+			return r.saveFailure(ctx, job, judgment, "semantic_detection_failed", evalErr)
+		}
+		judgment = evaluated
+	} else if r.Config.SessionMemoryEnabled {
 		// Continuous session jobs use the bounded memory snapshot. On any
 		// failure the job is recorded as context_unavailable; it never falls
 		// back to loading the full session window (that would silently restore

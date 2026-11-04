@@ -113,14 +113,49 @@ WHERE e.organization_id = $2
 // continuousJudgmentEntry is one deferred shadow judgment job collected during
 // the ingest loop and written with a single multi-row statement.
 type continuousJudgmentEntry struct {
-	EventID   string
-	SessionID string
+	EventID     string
+	SessionID   string
+	TriggerKind string
+}
+
+func (e continuousJudgmentEntry) kind(fallback string) string {
+	if e.TriggerKind != "" {
+		return e.TriggerKind
+	}
+	return fallback
 }
 
 // insertContinuousJudgmentJobsBatch enqueues deferred session-event judgments.
 // The unique (organization_id, event_id, trigger_kind, policy_version) index is
 // still enforced, so re-ingesting the same event stays idempotent.
 func insertContinuousJudgmentJobsBatch(ctx context.Context, tx pgx.Tx, orgID string, entries []continuousJudgmentEntry, triggerKind string) error {
+	// Per-turn merge: one pending continuous job per session is enough because
+	// the analyzer reads the whole bounded session. Superseding older pending
+	// jobs cuts model calls during tool bursts without losing the latest event.
+	latest := make(map[string]continuousJudgmentEntry, len(entries))
+	order := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if _, ok := latest[entry.SessionID]; !ok {
+			order = append(order, entry.SessionID)
+		}
+		latest[entry.SessionID] = entry
+	}
+	entries = entries[:0]
+	for _, sessionID := range order {
+		entries = append(entries, latest[sessionID])
+	}
+	if len(entries) > 0 {
+		sessions := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			sessions = append(sessions, entry.SessionID)
+		}
+		if _, err := tx.Exec(ctx, `
+DELETE FROM runtime_judgment_jobs
+WHERE organization_id = $1 AND alert_id IS NULL AND status = 'pending'
+  AND session_id::text = ANY($2)`, orgID, sessions); err != nil {
+			return err
+		}
+	}
 	for start := 0; start < len(entries); start += judgmentJobChunkSize {
 		end := start + judgmentJobChunkSize
 		if end > len(entries) {
@@ -133,7 +168,7 @@ func insertContinuousJudgmentJobsBatch(ctx context.Context, tx pgx.Tx, orgID str
 		for i, entry := range chunk {
 			base := i*3 + 2
 			values = append(values, fmt.Sprintf("($1,NULL,$%d,$%d,$%d,'',true)", base, base+1, base+2))
-			args = append(args, entry.EventID, entry.SessionID, triggerKind)
+			args = append(args, entry.EventID, entry.SessionID, entry.kind(triggerKind))
 		}
 		query := `INSERT INTO runtime_judgment_jobs
   (organization_id, alert_id, event_id, session_id, trigger_kind, policy_version, shadow)

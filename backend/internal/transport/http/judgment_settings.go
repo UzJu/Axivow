@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
 
@@ -42,7 +43,7 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		writeError(w, r, http.StatusServiceUnavailable, "judgment_unavailable", "研判配置不可用")
 		return
 	}
-	var item judgment.Settings
+	item := judgment.DefaultSettings()
 	if err := decodeJSON(w, r, &item); err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
 		return
@@ -92,6 +93,9 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 	if item.FailureMode == "" {
 		item.FailureMode = "observe"
 	}
+	if item.DetectionPlan.Mode == "" {
+		item.DetectionPlan = detection.DefaultPlan()
+	}
 	if item.TimeoutMS < 100 || item.TimeoutMS > 180000 ||
 		item.MinConfidence < 0 || item.MinConfidence > 1 ||
 		item.RiskBlockThreshold < 0 || item.RiskBlockThreshold > 100 ||
@@ -108,7 +112,15 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		item.SessionMemory.Summary.SegmentBytes < 4096 || item.SessionMemory.Summary.SegmentBytes > 262144 ||
 		item.SessionMemory.Summary.MaxCallsPerSession < 1 || item.SessionMemory.Summary.MaxCallsPerSession > 500 ||
 		item.SessionMemory.Summary.MaxInputTokens < 1000 || item.SessionMemory.Summary.MaxInputTokens > 32000 ||
-		item.SessionMemory.Summary.IdleTimeoutSeconds < 60 || item.SessionMemory.Summary.IdleTimeoutSeconds > 86400 {
+		item.SessionMemory.Summary.IdleTimeoutSeconds < 60 || item.SessionMemory.Summary.IdleTimeoutSeconds > 86400 ||
+		(item.DetectionPlan.Mode != "shadow" && item.DetectionPlan.Mode != "primary") ||
+		item.DetectionPlan.MaxFindings < 1 || item.DetectionPlan.MaxFindings > 16 ||
+		item.DetectionPlan.FastMaxFacts < 1 || item.DetectionPlan.FastMaxFacts > 200 ||
+		item.DetectionPlan.DeepMaxFacts < 1 || item.DetectionPlan.DeepMaxFacts > 500 ||
+		item.DetectionPlan.MinConfidence < 0 || item.DetectionPlan.MinConfidence > 1 ||
+		item.DetectionPlan.MaxModelCallsPerTurn < 1 || item.DetectionPlan.MaxModelCallsPerTurn > 3 ||
+		item.DetectionPlan.MaxTokensPerSession < 1000 || item.DetectionPlan.MaxTokensPerSession > 10000000 ||
+		item.DetectionPlan.SamplingPercent < 0 || item.DetectionPlan.SamplingPercent > 100 {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "研判配置范围无效")
 		return
 	}
@@ -140,6 +152,8 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		"summary_enabled":        saved.SessionMemory.Summary.Enabled,
 		"context_profile":        saved.ContextProfile,
 		"content_sources":        saved.ContentSources,
+		"semantic_detection":     saved.SemanticDetectionEnabled,
+		"detection_mode":         saved.DetectionPlan.Mode,
 	})
 	writeJSON(w, http.StatusOK, saved)
 }

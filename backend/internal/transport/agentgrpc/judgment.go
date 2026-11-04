@@ -70,41 +70,51 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 	events = s.enrichJudgeWindow(ctx, auth, req, events)
 	alert := syntheticAlert(auth, req, events, currentEventID)
 	runner := s.judgments.ForOrganization(judgeCtx, auth.Installation.OrganizationID)
-	result := runner.Evaluate(judgeCtx, alert, events, currentEventID,
-		judgment.TriggerPolicyDecision, req.PolicyVersion, runner.Config.Shadow)
+	var result judgment.Judgment
+	usedSemantic := false
+	if semantic, ok := runner.EvaluateSemantic(judgeCtx, alert, events, currentEventID,
+		req.PolicyVersion, runner.Config.Shadow); ok {
+		result = semantic
+		usedSemantic = true
+	} else {
+		result = runner.Evaluate(judgeCtx, alert, events, currentEventID,
+			judgment.TriggerPolicyDecision, req.PolicyVersion, runner.Config.Shadow)
+	}
 	// If the organization has memory enabled and the native session is already
 	// known, use the bounded snapshot instead of only the small Agent window.
 	// The current event is still taken verbatim from the request; projections
 	// are never turned into synthetic evidence.
-	if reader, ok := s.runtime.(syncMemoryReader); ok {
-		current, nativeSession, osUserID, instanceID, product := currentJudgeContext(req, events, currentEventID)
-		if current.EventID != "" && nativeSession != "" {
-			snapshot, internalSessionID, memErr := reader.SessionMemorySnapshotByNative(judgeCtx,
-				auth.Installation.OrganizationID, auth.Installation.EndpointID,
-				osUserID, instanceID, product, nativeSession, runner.Config.RecentWindowEvents)
-			if memErr != nil && s.logger != nil {
-				s.logger.Warn("同步研判记忆不可用", "native_session", nativeSession, "error", memErr)
-			}
-			if memErr == nil {
-				if internalSessionID != "" {
-					// The request carries the product-native session. Persisted
-					// judgments and alerts use the internal agent_sessions id.
-					alert.Scope.RuntimeSessionID = internalSessionID
+	if !usedSemantic {
+		if reader, ok := s.runtime.(syncMemoryReader); ok {
+			current, nativeSession, osUserID, instanceID, product := currentJudgeContext(req, events, currentEventID)
+			if current.EventID != "" && nativeSession != "" {
+				snapshot, internalSessionID, memErr := reader.SessionMemorySnapshotByNative(judgeCtx,
+					auth.Installation.OrganizationID, auth.Installation.EndpointID,
+					osUserID, instanceID, product, nativeSession, runner.Config.RecentWindowEvents)
+				if memErr != nil && s.logger != nil {
+					s.logger.Warn("同步研判记忆不可用", "native_session", nativeSession, "error", memErr)
 				}
-				maxTokens := runner.Config.SessionMemoryMaxInputTokens
-				if maxTokens <= 0 {
-					maxTokens = runner.Config.MaxInputTokens
-				}
-				bundle, buildErr := judgment.BuildContextFromMemory(alert, current, snapshot, judgment.ContextOptions{
-					DataPolicy:         runner.Config.DataPolicy,
-					MaxEvents:          runner.Config.MaxEvents,
-					MaxInputTokens:     maxTokens,
-					RecentWindowEvents: runner.Config.RecentWindowEvents,
-					RelevanceLimit:     runner.Config.RelevanceLimit,
-				})
-				if buildErr == nil {
-					result = runner.EvaluateBundle(judgeCtx, alert, bundle, currentEventID,
-						judgment.TriggerPolicyDecision, req.PolicyVersion, runner.Config.Shadow)
+				if memErr == nil {
+					if internalSessionID != "" {
+						// The request carries the product-native session. Persisted
+						// judgments and alerts use the internal agent_sessions id.
+						alert.Scope.RuntimeSessionID = internalSessionID
+					}
+					maxTokens := runner.Config.SessionMemoryMaxInputTokens
+					if maxTokens <= 0 {
+						maxTokens = runner.Config.MaxInputTokens
+					}
+					bundle, buildErr := judgment.BuildContextFromMemory(alert, current, snapshot, judgment.ContextOptions{
+						DataPolicy:         runner.Config.DataPolicy,
+						MaxEvents:          runner.Config.MaxEvents,
+						MaxInputTokens:     maxTokens,
+						RecentWindowEvents: runner.Config.RecentWindowEvents,
+						RelevanceLimit:     runner.Config.RelevanceLimit,
+					})
+					if buildErr == nil {
+						result = runner.EvaluateBundle(judgeCtx, alert, bundle, currentEventID,
+							judgment.TriggerPolicyDecision, req.PolicyVersion, runner.Config.Shadow)
+					}
 				}
 			}
 		}

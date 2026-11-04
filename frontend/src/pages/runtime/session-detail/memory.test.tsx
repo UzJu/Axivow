@@ -312,11 +312,16 @@ describe('SessionMemoryCard', () => {
     await expect.element(page.getByText('PreToolUse')).toBeVisible();
     await expect.element(page.getByText('Bash')).toBeVisible();
 
-    expect(http.request).toHaveBeenCalledTimes(1);
     expect(http.request).toHaveBeenCalledWith(
       '/api/v1/runtime/sessions/s-1/memory',
       { method: 'GET' },
     );
+    // 会话详情同时加载家族级检测结论；记忆接口仍然只调用一次。
+    expect(
+      http.request.mock.calls.filter(
+        ([url]) => url === '/api/v1/runtime/sessions/s-1/memory',
+      ),
+    ).toHaveLength(1);
   });
 
   it('展示模型摘要、claim 和事件证据，不把摘要当原始证据', async () => {
@@ -477,10 +482,15 @@ describe('SessionMemoryCard', () => {
 
     await expect.element(page.getByText('会话记忆')).toBeVisible();
     await expect.element(page.getByText('12 / 42')).toBeVisible();
-    expect(http.request).toHaveBeenCalledTimes(1);
     expect(http.request).toHaveBeenCalledWith(
       '/api/v1/runtime/sessions/s-1/memory',
       { method: 'GET' },
     );
+    // 会话详情同时加载家族级检测结论；记忆接口仍然只调用一次。
+    expect(
+      http.request.mock.calls.filter(
+        ([url]) => url === '/api/v1/runtime/sessions/s-1/memory',
+      ),
+    ).toHaveLength(1);
   });
 });

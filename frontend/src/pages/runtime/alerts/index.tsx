@@ -21,6 +21,7 @@ import {
   listAlertRuleCatalog,
   listRuntimeAlerts,
 } from '@/services/axivow/alerts';
+import DetectionQualityCard from '../detection-quality';
 import AlertDetailDrawer from './detail-drawer';
 import { DetectionSourceTag, JudgmentTag } from './judgment-ui';
 import {
@@ -393,6 +394,7 @@ export default function RuntimeAlertsPage() {
           </strong>
         </div>
       </div>
+      <DetectionQualityCard />
       {error ? (
         <Alert
           type="error"

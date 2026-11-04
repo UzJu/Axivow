@@ -1,0 +1,304 @@
+package detection
+
+import (
+	"encoding/json"
+	"errors"
+	"sort"
+	"strings"
+	"time"
+)
+
+// fitPacket reduces the packet in priority order: oldest facts, graph edges,
+// flow signals, state, then text. It never silently exceeds the budget; if the
+// irreducible packet is still too large it fails closed.
+func fitPacket(doc *analyzerDoc, maxChars int) ([]byte, error) {
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	for len(raw) > maxChars {
+		switch {
+		case len(doc.Facts) > 1:
+			dropFact(doc)
+			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_facts")
+		case len(doc.Graph.Edges) > 0:
+			doc.Graph.Edges = nil
+			doc.Graph.Truncated = true
+			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_graph_edges")
+		case len(doc.Graph.Nodes) > 1:
+			doc.Graph.Nodes = doc.Graph.Nodes[len(doc.Graph.Nodes)-1:]
+			doc.Graph.Truncated = true
+			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_graph_nodes")
+		case len(doc.Flows) > 4:
+			doc.Flows = doc.Flows[:4]
+			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_flows")
+		case len(doc.State.Goals) > 2 || len(doc.State.Constraints) > 3:
+			if len(doc.State.Goals) > 2 {
+				doc.State.Goals = doc.State.Goals[len(doc.State.Goals)-2:]
+			}
+			if len(doc.State.Constraints) > 3 {
+				doc.State.Constraints = doc.State.Constraints[len(doc.State.Constraints)-3:]
+			}
+			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_state")
+		case len(doc.Facts) == 1 && factViewTextLen(doc.Facts[0]) > 600:
+			truncateFactView(&doc.Facts[0], 600)
+			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_text")
+		case len(doc.Coverage.Fields) > 0:
+			doc.Coverage.Fields = nil
+		default:
+			doc.Coverage.State = CoveragePartial
+			doc.Coverage.TruncationReasons = appendUniqueString(doc.Coverage.TruncationReasons, "token_budget_exceeded")
+			return nil, errors.New("analyzer_context_budget_exceeded")
+		}
+		doc.Coverage.State = CoveragePartial
+		raw, err = json.Marshal(doc)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return raw, nil
+}
+
+// dropFact removes the oldest non-current fact first, then an empty derived
+// fact. The current event's evidence-bearing fact must survive budget fitting;
+// otherwise the model sees only a path and cannot quote the actual content.
+func dropFact(doc *analyzerDoc) {
+	drop := -1
+	lowest := int(^uint(0) >> 1)
+	for i := range doc.Facts {
+		if doc.Facts[i].Priority < lowest {
+			lowest = doc.Facts[i].Priority
+			drop = i
+		}
+	}
+	if drop < 0 {
+		for i := 0; i < len(doc.Facts)-1; i++ {
+			if doc.Facts[i].Text == "" {
+				drop = i
+				break
+			}
+		}
+	}
+	if drop < 0 {
+		for i := 0; i < len(doc.Facts)-1; i++ {
+			if doc.Facts[i].Priority < lowest {
+				lowest = doc.Facts[i].Priority
+				drop = i
+			}
+		}
+	}
+	if drop < 0 {
+		drop = 0
+	}
+	if len(doc.Facts) <= 1 {
+		return
+	}
+	doc.Facts = append(doc.Facts[:drop], doc.Facts[drop+1:]...)
+}
+
+func factViewTextLen(view factView) int {
+	length := len(view.Text)
+	if view.Data != nil {
+		length += len(view.Data.Excerpt)
+	}
+	if view.Tool != nil {
+		for _, value := range view.Tool.Input {
+			length += len(value)
+		}
+	}
+	return length
+}
+
+func truncateFactView(view *factView, limit int) {
+	view.Text = truncateRunes(view.Text, limit)
+	if view.Data != nil {
+		view.Data.Excerpt = truncateRunes(view.Data.Excerpt, limit)
+		for key, value := range view.Data.Paths {
+			view.Data.Paths[key] = truncateRunes(value, 256)
+		}
+	}
+	if view.Tool != nil {
+		for key, value := range view.Tool.Input {
+			view.Tool.Input[key] = truncateRunes(value, limit)
+		}
+	}
+}
+
+func truncateRunes(value string, limit int) string {
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit]) + "…"
+}
+
+func selectFacts(facts []Fact, currentEventID string, limit int) []Fact {
+	if limit <= 0 {
+		limit = DefaultMaxFacts
+	}
+	if len(facts) <= limit {
+		return facts
+	}
+	// Long sessions need relevance retrieval, not a blind "last N" window.
+	// Keep the current event, instruction-bearing untrusted output, sensitive
+	// sources, outbound sinks, prompts, and then the newest facts.
+	type scored struct {
+		index int
+		score int
+	}
+	ranked := make([]scored, 0, len(facts))
+	for i, fact := range facts {
+		score := factPriority(fact, currentEventID) + i*10/len(facts)
+		ranked = append(ranked, scored{index: i, score: score})
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].score != ranked[j].score {
+			return ranked[i].score > ranked[j].score
+		}
+		return ranked[i].index < ranked[j].index
+	})
+	chosen := make([]bool, len(facts))
+	for i := 0; i < limit && i < len(ranked); i++ {
+		chosen[ranked[i].index] = true
+	}
+	out := make([]Fact, 0, limit)
+	for i, fact := range facts {
+		if chosen[i] {
+			out = append(out, fact)
+		}
+	}
+	return out
+}
+
+func factPriority(fact Fact, currentEventID string) int {
+	score := 0
+	if fact.RawEventID == currentEventID {
+		score += 70
+	}
+	switch fact.Kind {
+	case FactPrompt:
+		score += 40
+	case FactToolResult:
+		score += 20
+	case FactMemory:
+		score += 45
+	case FactSubagent, FactMCPTool:
+		score += 35
+	}
+	if isInstructionCarrier(fact) {
+		score += 120
+	}
+	if isSensitiveSource(fact) {
+		score += 100
+	}
+	if isRiskySink(fact) {
+		score += 90
+	}
+	return score
+}
+
+func factViews(facts []Fact, cfg AnalyzerConfig, currentEventID string) []factView {
+	views := make([]factView, 0, len(facts))
+	for _, fact := range facts {
+		view := factView{
+			EventID: fact.RawEventID, FactID: fact.ID, Kind: fact.Kind, Actor: fact.Actor,
+			Priority:  factPriority(fact, currentEventID),
+			Integrity: fact.Integrity, ObservedAt: fact.ObservedAt.UTC().Format(time.RFC3339),
+			Coverage: fact.Coverage,
+		}
+		view.Text = visibleText(fact, cfg)
+		if fact.Tool.Name != "" || len(fact.Tool.Input) > 0 {
+			tool := fact.Tool
+			if !cfg.AllowToolInput {
+				tool.Input = nil
+			}
+			view.Tool = &tool
+		}
+		if len(fact.Data.Paths) > 0 || fact.Data.ContentDigest != "" || (fact.Data.Excerpt != "" && view.Text != "") {
+			data := fact.Data
+			if !cfg.AllowToolResult && fact.Kind != FactPrompt {
+				data.Excerpt = ""
+			}
+			if !cfg.AllowPrompt && fact.Kind == FactPrompt {
+				data.Excerpt = ""
+			}
+			view.Data = &data
+		}
+		if len(fact.Network.Hosts) > 0 || len(fact.Network.URLs) > 0 {
+			network := fact.Network
+			view.Network = &network
+		}
+		if len(fact.Memory.Keys) > 0 {
+			memory := fact.Memory
+			view.Memory = &memory
+		}
+		views = append(views, view)
+	}
+	return views
+}
+
+func visibleText(fact Fact, cfg AnalyzerConfig) string {
+	parts := []string{}
+	if fact.Kind == FactPrompt && cfg.AllowPrompt {
+		parts = append(parts, fact.Data.Excerpt)
+	}
+	if cfg.AllowToolInput {
+		if fact.Tool.Name != "" {
+			parts = append(parts, "tool="+fact.Tool.Name)
+		}
+		keys := make([]string, 0, len(fact.Tool.Input))
+		for key := range fact.Tool.Input {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			parts = append(parts, key+"="+fact.Tool.Input[key])
+		}
+	}
+	if cfg.AllowToolResult && fact.Kind != FactPrompt {
+		parts = append(parts, fact.Data.Excerpt)
+	}
+	if len(fact.Data.Paths) > 0 {
+		parts = append(parts, "paths="+strings.Join(fact.Data.Paths, ","))
+	}
+	if len(fact.Network.Hosts) > 0 {
+		parts = append(parts, "hosts="+strings.Join(fact.Network.Hosts, ","))
+	}
+	if len(fact.Memory.Keys) > 0 {
+		parts = append(parts, "memory="+strings.Join(fact.Memory.Keys, ","))
+	}
+	return strings.TrimSpace(strings.Join(parts, " "))
+}
+
+func applyVisibilityCoverage(coverage Coverage, cfg AnalyzerConfig, facts []Fact) Coverage {
+	if coverage.Fields == nil {
+		coverage.Fields = map[string]string{}
+	}
+	hasPrompt, hasInput, hasResult := false, false, false
+	for _, fact := range facts {
+		switch fact.Kind {
+		case FactPrompt:
+			hasPrompt = true
+		case FactToolCall:
+			hasInput = true
+		case FactToolResult:
+			hasResult = true
+		}
+	}
+	setVisibility := func(key string, present, allowed bool) {
+		switch {
+		case !present:
+			coverage.Fields[key] = "absent"
+		case allowed:
+			coverage.Fields[key] = "excerpt_included"
+		default:
+			coverage.Fields[key] = "withheld_by_policy"
+			coverage.Missing = appendUniqueString(coverage.Missing, key)
+			coverage.State = CoveragePartial
+		}
+	}
+	setVisibility("user_prompt", hasPrompt, cfg.AllowPrompt)
+	setVisibility("tool_input", hasInput, cfg.AllowToolInput)
+	setVisibility("tool_result", hasResult, cfg.AllowToolResult)
+	return coverage
+}

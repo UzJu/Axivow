@@ -1,6 +1,10 @@
 package judgment
 
-import "time"
+import (
+	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
+)
 
 // SessionMemorySummarySettings bounds the semantic summary worker. The summary
 // is an index over original events and never replaces source evidence.
@@ -72,7 +76,16 @@ type Settings struct {
 	MaxEvents          int                   `json:"max_events"`
 	MaxInputTokens     int                   `json:"max_input_tokens"`
 	SessionMemory      SessionMemorySettings `json:"session_memory"`
-	UpdatedAt          time.Time             `json:"updated_at,omitempty"`
+	// SemanticDetectionEnabled routes session adjudication through the AI
+	// semantic full-chain analyzer. DetectionPlan is the per-organization
+	// fast/deep, gating, coverage and budget plan.
+	SemanticDetectionEnabled bool           `json:"semantic_detection_enabled"`
+	DetectionPlan            detection.Plan `json:"detection_plan"`
+	// RuleAlertsEnabled is the D2 retirement switch. When false, deterministic
+	// rule hits remain policy decisions/interlocks but no longer create alerts;
+	// AI findings still project alerts.
+	RuleAlertsEnabled bool      `json:"rule_alerts_enabled"`
+	UpdatedAt         time.Time `json:"updated_at,omitempty"`
 }
 
 // DefaultSettings keeps both synchronous and asynchronous adjudication off and
@@ -95,5 +108,8 @@ func DefaultSettings() Settings {
 				MaxCallsPerSession: 40, MaxInputTokens: 12000, IdleTimeoutSeconds: 1800,
 			},
 		},
+		SemanticDetectionEnabled: false,
+		RuleAlertsEnabled:        true,
+		DetectionPlan:            detection.DefaultPlan(),
 	}
 }

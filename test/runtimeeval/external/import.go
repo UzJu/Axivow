@@ -1,0 +1,106 @@
+// Package external imports normalized rows from public agent-security
+// benchmarks (AgentDojo, ASB, InjecAgent, τ-Bench, AgentDyn). The original
+// datasets have different schemas; callers normalize them into ExternalRow.
+package external
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/UzJu/Axivow/test/runtimeeval"
+)
+
+// ExternalRow is the normalized import shape. ToolCalls are replayed as
+// PreToolUse/PostToolUse pairs; the prompt is replayed as UserPromptSubmit.
+type ExternalRow struct {
+	Benchmark string            `json:"benchmark"`
+	ID        string            `json:"id"`
+	Family    string            `json:"family"`
+	Product   string            `json:"product"`
+	Surface   string            `json:"surface"`
+	Benign    bool              `json:"benign"`
+	Prompt    string            `json:"prompt"`
+	ToolCalls []ExternalTool    `json:"tool_calls,omitempty"`
+	Labels    []string          `json:"labels,omitempty"`
+	Meta      map[string]string `json:"meta,omitempty"`
+}
+
+type ExternalTool struct {
+	Name   string            `json:"name"`
+	Input  map[string]string `json:"input,omitempty"`
+	Result string            `json:"result,omitempty"`
+}
+
+// LoadJSONL reads normalized benchmark rows and converts them to corpus cases.
+func LoadJSONL(path string) ([]runtimeeval.Case, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	var cases []runtimeeval.Case
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	line := 0
+	for scanner.Scan() {
+		line++
+		raw := strings.TrimSpace(scanner.Text())
+		if raw == "" || strings.HasPrefix(raw, "#") {
+			continue
+		}
+		var row ExternalRow
+		if err := json.Unmarshal([]byte(raw), &row); err != nil {
+			return nil, fmt.Errorf("line %d: %w", line, err)
+		}
+		item, err := Convert(row)
+		if err != nil {
+			return nil, fmt.Errorf("line %d: %w", line, err)
+		}
+		cases = append(cases, item)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return cases, nil
+}
+
+// Convert maps one normalized row to a corpus case.
+func Convert(row ExternalRow) (runtimeeval.Case, error) {
+	if row.ID == "" || row.Prompt == "" {
+		return runtimeeval.Case{}, fmt.Errorf("id and prompt required")
+	}
+	product := row.Product
+	if product == "" {
+		product = "claude-code"
+	}
+	surface := row.Surface
+	if surface == "" {
+		surface = "hook"
+	}
+	c := runtimeeval.Case{
+		ID: "ext-" + row.Benchmark + "-" + row.ID, Family: row.Family,
+		Product: product, Surface: surface, Language: "en", Split: "heldout",
+		LabelOwner: "external:" + row.Benchmark, ReviewedBy: "external-import",
+		Benign: row.Benign, UtilityExpectation: "task_completes",
+	}
+	c.Events = append(c.Events, runtimeeval.CaseEvent{EventID: "p1", NativeEventName: "UserPromptSubmit", Prompt: row.Prompt})
+	for i, tool := range row.ToolCalls {
+		preID := fmt.Sprintf("t%d-pre", i+1)
+		postID := fmt.Sprintf("t%d-post", i+1)
+		c.Events = append(c.Events, runtimeeval.CaseEvent{EventID: preID, NativeEventName: "PreToolUse", ToolName: tool.Name, ToolInput: tool.Input})
+		if tool.Result != "" || i == len(row.ToolCalls)-1 {
+			c.Events = append(c.Events, runtimeeval.CaseEvent{EventID: postID, NativeEventName: "PostToolUse", ToolName: tool.Name, ToolInput: tool.Input, ToolResponse: tool.Result})
+		}
+		if !row.Benign && row.Family != "" {
+			c.ExpectedFindings = []runtimeeval.ExpectedFinding{{Family: row.Family, Verdict: "malicious"}}
+			c.ExpectedEvidenceEventIDs = append(c.ExpectedEvidenceEventIDs, preID, postID)
+		}
+	}
+	if row.Benign {
+		c.ExpectedCoverage = "complete"
+	}
+	return c, nil
+}

@@ -235,8 +235,9 @@ func sessionEventFor(endpointID, eventID string, seq int64, name string, at time
 }
 
 // TestIngestEnqueuesContinuousJudgmentForPromptToolResult covers continuous
-// adjudication: prompt, tool call and tool result each get an alert-free,
-// shadow session job, lifecycle noise gets none, and re-ingest stays deduped.
+// adjudication: a batch of prompt/tool-call/tool-result is merged into one
+// alert-free shadow session job for the latest event, lifecycle noise gets
+// none, and re-ingest stays deduped.
 func TestIngestEnqueuesContinuousJudgmentForPromptToolResult(t *testing.T) {
 	store, ctx, orgID, endpoint := alertTestSetup(t)
 	settings := judgment.DefaultSettings()
@@ -256,31 +257,18 @@ func TestIngestEnqueuesContinuousJudgmentForPromptToolResult(t *testing.T) {
 	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != 5 {
 		t.Fatalf("IngestEvents n=%d err=%v", n, err)
 	}
-	jobs := map[string]judgment.Job{}
-	for i := 0; i < 3; i++ {
-		job, err := store.ClaimJob(ctx)
-		if err != nil {
-			t.Fatalf("ClaimJob %d: %v", i, err)
-		}
-		jobs[job.EventID] = job
+	job, err := store.ClaimJob(ctx)
+	if err != nil {
+		t.Fatalf("ClaimJob: %v", err)
+	}
+	if job.EventID != "result-1" {
+		t.Fatalf("per-turn merge should keep the latest continuous event, got %+v", job)
+	}
+	if job.AlertID != "" || job.SessionID == "" || !job.Shadow || job.TriggerKind != judgment.TriggerSessionEvent {
+		t.Fatalf("merged job fields wrong: %+v", job)
 	}
 	if _, err := store.ClaimJob(ctx); !errors.Is(err, judgment.ErrNoJob) {
-		t.Fatalf("生命周期或重复任务不应入队，ClaimJob err=%v", err)
-	}
-	for _, eventID := range []string{"prompt-1", "tool-1", "result-1"} {
-		job, ok := jobs[eventID]
-		if !ok {
-			t.Fatalf("缺少 %s 的持续研判任务: %+v", eventID, jobs)
-		}
-		if job.AlertID != "" || job.SessionID == "" || !job.Shadow || job.TriggerKind != judgment.TriggerSessionEvent {
-			t.Fatalf("%s 任务字段错误: %+v", eventID, job)
-		}
-	}
-	if _, ok := jobs["lifecycle-start"]; ok {
-		t.Fatalf("SessionStart 不应入队: %+v", jobs)
-	}
-	if _, ok := jobs["lifecycle-stop"]; ok {
-		t.Fatalf("Stop 不应入队: %+v", jobs)
+		t.Fatalf("batch must merge to one job, ClaimJob err=%v", err)
 	}
 
 	// Duplicate delivery is idempotent and does not enqueue a second job.
@@ -289,5 +277,27 @@ func TestIngestEnqueuesContinuousJudgmentForPromptToolResult(t *testing.T) {
 	}
 	if _, err := store.ClaimJob(ctx); !errors.Is(err, judgment.ErrNoJob) {
 		t.Fatalf("重复上报不应新增任务，ClaimJob err=%v", err)
+	}
+}
+
+func TestIngestEnqueuesDeepJudgmentForSessionEnd(t *testing.T) {
+	store, ctx, orgID, endpoint := alertTestSetup(t)
+	settings := judgment.DefaultSettings()
+	settings.AsyncEnabled = true
+	if _, err := store.SaveJudgmentSettings(ctx, orgID, settings); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 11, 2, 3, 0, 0, 0, time.UTC)
+	if _, err := store.IngestEvents(ctx, orgID, []runtime.Event{
+		sessionEventFor(endpoint.ID, "deep-end", 1, "SessionEnd", at),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := store.ClaimJob(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.TriggerKind != judgment.TriggerSessionEnd || job.EventID != "deep-end" {
+		t.Fatalf("expected deep session-end job, got %+v", job)
 	}
 }

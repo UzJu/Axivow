@@ -529,3 +529,11 @@ AI 不适合承担“确定性硬保证”，例如自保护。
 - MITRE ATLAS: https://atlas.mitre.org/
 
 > 说明：论文结果是公开 benchmark 上的报告值，不代表在我们的产品、模型、数据分布上能达到同样效果；必须用自己的语料和自适应攻击复测。
+
+---
+
+## 11. 实现状态（2026-11-05）
+
+已落地：Canonical Facts、确定性 Session Graph、可重建 Semantic State、一次调用的多家族 Semantic Analyzer、证据逐字校验、Coverage/Confidence 融合门禁、Finding 持久化与人工处置、跨会话 campaign、质量聚合、规则告警退役开关、fast/deep 选择（SessionEnd 深分析）、L0/L1 语义污点、L2 token-shingle 回退、确定性 L3 与模型辅助反事实、metadata-only Critic（默认关闭）、行为基线 signal、`axivow-runtime-eval` 与 258 条内置语料。
+
+仍需生产验证/增强：L2 尚未接入 embedding provider；模型反事实和 Critic 只作为第二意见；同步 gRPC 已接入 fast semantic pass（失败时回退 legacy），fast pass 同时用于高频异步事件；外部 benchmark 仅有归一化导入器，需在合法数据上实际跑；全量 258 条语料的真实模型报告见 [`test/runtimeeval/reports/full-20261105.json`](../../test/runtimeeval/reports/full-20261105.json)：recall 100%、FPR 0%、evidence 100%、coverage 100%、errors 0；不把单次结果当作稳定准确率承诺。
