@@ -320,6 +320,15 @@ runtime_judgment:
 - 摘要 Worker：DeepSeek-v4-flash，50 条合成事件，成功生成 1 个 version、4 条 claim、334 字符摘要；耗时约 9s，输入/输出 token 约 2468/1536。claim 全部引用段内事件。
 - 500K 蒸馏上下文：直接构造 500K 投影，按 200 条窗口 + keys + relevance 组装；真实模型调用约 2.56s，成功返回 `succeeded/benign/risk=2`，2 条证据，输入/输出 token 约 8305/358。
 - 这两项验证的是“真实模型能消费 P1 摘要/500K 蒸馏上下文”，不是 500K 次逐事件模型调用；后者成本/延迟未验证。
+
+#### VM 端到端验收（2026-11-04）
+
+- 临时把 VM Agent 指向独立 E2E 端点 `8181/9444`，启动 memory+summary 开启的临时 Backend/Worker，`segment_events=5`，使用真实 DeepSeek Profile。
+- VM Claude Code 会话成功上报：会话 `9552e47c-bdba-4c57-911e-55289f0ce03d`，5 条事件、1 条 prompt 投影、2 个 key（user_goal/constraint）。
+- Summary Worker 真实调用生成 `runtime_session_memory_versions` version 1：`deepseek-v4-flash`、`session-summary-001`、107 字符摘要、1 条 claim，claim 引用段内事件 ID；source hash 正常。
+- `/memory` API 返回 200，`coverage.summary_available=true`、`summary_source=model`，并返回摘要与 claim。
+- 验收后已恢复 VM Agent 到 `8080/9443`，停止临时 E2E 服务并删除临时配置。
+- 未做：控制台摘要卡片展示、VM 上的同步/异步真实研判结果、500K 次模型调用成本。
 - 记忆快照的 `recent` 是查询时的最近 20 条投影，再过滤掉当前事件及之后的事件；当前事件若早于该窗口，history 可能为空，coverage 会标记 `memory_recent_filtered`，不会伪造历史。
 - Claude Code Mods 的 `ModsPromptSubmit` 只上报 `prompt_chars`、不带 prompt 原文：P0 仍会计数并投影，但会标记 `prompt_text_unavailable`，不会生成假的 `user_goal`。
 - 高风险研判（非 shadow、risk ≥ 70）会写入 `high_risk` 固定 key，只保存分数、结论与证据 event ID，不复制模型 rationale。

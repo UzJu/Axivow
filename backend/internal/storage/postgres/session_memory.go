@@ -355,6 +355,13 @@ SELECT 1 FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, ses
 			snapshot.Coverage.EventsPurged = true
 		}
 	}
+	if s.sessionSummaryEnabled && strings.EqualFold(s.sessionMemoryDataPolicy, "redacted_excerpt") {
+		if summary, err := s.SessionMemorySummary(ctx, orgID, sessionID); err == nil && summary.Available {
+			snapshot.Summary = &summary
+			snapshot.Coverage.SummaryAvailable = true
+			snapshot.Coverage.SummarySource = memory.SummarySourceModel
+		}
+	}
 	return snapshot, nil
 }
 
