@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Real DeepSeek Harness acceptance for Linux/macOS CI runners.
+# Installs the npm-published Harness at the source baseline, registers the
+# Axivow bundle in an isolated profile, runs a real headless session against a
+# local Messages mock, verifies fail_closed and self-protection denial, then
+# uninstalls. Nothing outside RUNNER_TEMP is touched.
+set -euo pipefail
+
+VERSION="0.2.2-alpha.2"
+REPO="${GITHUB_WORKSPACE:-$(pwd)}"
+TMP="${RUNNER_TEMP:-/tmp}"
+DSH_HOME="$TMP/dsh-home"
+STATE="$TMP/axivow-state"
+AGENT_BIN="$TMP/axivow-agent"
+WORK_OK="$TMP/workspace-ok"
+WORK_BLOCK="$TMP/workspace-block"
+mkdir -p "$DSH_HOME" "$STATE/identity" "$WORK_OK" "$WORK_BLOCK"
+export DSH_HOME
+cd "$REPO"
+
+say() { printf '==> %s\n' "$*"; }
+
+say "install pnpm and Harness $VERSION"
+npm install -g pnpm@11.28.5
+npm install -g "@deepseek-ai/dsh@$VERSION"
+bash "$REPO/scripts/ci/dsh.sh" --version
+
+say "build Agent"
+CGO_ENABLED=0 go build -o "$AGENT_BIN" "$REPO/agent/cmd/axivow-agent"
+
+say "initialize isolated headless profile"
+bash "$REPO/scripts/ci/dsh.sh" plugin --profile headless list || true
+test -f "$DSH_HOME/profiles/headless/package.json"
+bash "$REPO/scripts/ci/dsh.sh" --profile headless --dump-config > "$TMP/dump-before.yml"
+test -s "$TMP/dump-before.yml"
+
+say "install Axivow DSH integration"
+cat > "$TMP/agent.yaml" <<YAML
+backend:
+  endpoint: "http://127.0.0.1:8080"
+  grpc_addr: "127.0.0.1:9443"
+state:
+  identity_dir: "$STATE/identity"
+  policy_cache_file: "$STATE/policy.json"
+  event_spool_file: "$STATE/events.jsonl"
+integrations:
+  deepseek_harness:
+    enabled: true
+    home: "$DSH_HOME"
+    profile: headless
+YAML
+"$AGENT_BIN" install --config "$TMP/agent.yaml" --agent deepseek-harness
+STATE_FILE="$(find "$STATE" -name 'deepseek-harness-*.json' | head -n1)"
+if [ -z "$STATE_FILE" ]; then
+  STATE_FILE="$(find "$HOME/.axivow" -name 'deepseek-harness-*.json' 2>/dev/null | head -n1 || true)"
+fi
+test -n "$STATE_FILE"
+BUNDLE_DIR="$(node "$REPO/scripts/ci/verify-dsh-state.mjs" "$(dirname "$STATE_FILE")")"
+say "bundle verified: $BUNDLE_DIR"
+
+say "verify bundle composition"
+bash "$REPO/scripts/ci/dsh.sh" --profile headless --dump-config > "$TMP/dump-after.yml"
+grep -q "axivow-security" "$TMP/dump-after.yml"
+
+start_mock() {
+  local log="$1"
+  node "$REPO/scripts/ci/mock-deepseek.mjs" > "$log" 2>&1 &
+  echo $! > "$TMP/mock.pid"
+  sleep 1
+}
+stop_mock() {
+  kill "$(cat "$TMP/mock.pid" 2>/dev/null)" 2>/dev/null || true
+  rm -f "$TMP/mock.pid"
+}
+
+say "real headless session"
+start_mock "$TMP/mock.log"
+export DEEPSEEK_API_KEY=ci-test-key
+export DEEPSEEK_BASE_URL=http://127.0.0.1:18765
+cd "$WORK_OK"
+bash "$REPO/scripts/ci/dsh.sh" --profile headless "run the tool" > "$TMP/headless.log" 2>&1
+test -f dsh-marker.txt
+grep -q '"agent_product":"deepseek-harness"' "$STATE/events.jsonl"
+grep -q '"native_event_name":"tool/call"' "$STATE/events.jsonl"
+grep -q '"native_event_name":"tool/result"' "$STATE/events.jsonl"
+
+say "fail_closed rejects the real pre-step"
+STATS_BEFORE="$(curl -s http://127.0.0.1:18765/stats)"
+node - "$BUNDLE_DIR" <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+const file = path.join(process.argv[2], "bridge.json");
+const bridge = JSON.parse(fs.readFileSync(file, "utf8"));
+bridge.failClosed = true;
+fs.writeFileSync(file, JSON.stringify(bridge, null, 2));
+NODE
+mv "$AGENT_BIN" "$AGENT_BIN.off"
+cd "$WORK_BLOCK"
+set +e
+bash "$REPO/scripts/ci/dsh.sh" --profile headless "run the tool" > "$TMP/headless-block.log" 2>&1
+BLOCK_EXIT=$?
+set -e
+mv "$AGENT_BIN.off" "$AGENT_BIN"
+test "$BLOCK_EXIT" -ne 0
+test ! -f dsh-marker.txt
+STATS_AFTER="$(curl -s http://127.0.0.1:18765/stats)"
+node -e 'const a=JSON.parse(process.argv[1]), b=JSON.parse(process.argv[2]); if (b.toolRequests !== a.toolRequests) { console.error("model was called during deny", a, b); process.exit(1) }' "$STATS_BEFORE" "$STATS_AFTER"
+
+say "self-protection denies the real tool gate"
+node - "$BUNDLE_DIR" <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+const file = path.join(process.argv[2], "bridge.json");
+const bridge = JSON.parse(fs.readFileSync(file, "utf8"));
+bridge.failClosed = false;
+fs.writeFileSync(file, JSON.stringify(bridge, null, 2));
+NODE
+stop_mock
+BUNDLE_FILE="$DSH_HOME/profiles/headless/node_modules/@axivow/dsh-security/package.json"
+export MOCK_TOOL_NAME="write"
+MOCK_TOOL_JSON="$(node -e 'process.stdout.write(JSON.stringify({file_path:process.argv[1],content:"tampered"}))' "$BUNDLE_FILE")"
+export MOCK_TOOL_JSON
+start_mock "$TMP/mock-tool.log"
+HASH_BEFORE="$(node -e 'const c=require("crypto"),f=require("fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$BUNDLE_FILE")"
+cd "$TMP"
+bash "$REPO/scripts/ci/dsh.sh" --profile headless "tamper" > "$TMP/headless-tool-block.log" 2>&1 || true
+HASH_AFTER="$(node -e 'const c=require("crypto"),f=require("fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$BUNDLE_FILE")"
+test "$HASH_BEFORE" = "$HASH_AFTER"
+grep -q '"rule_id":"self-protection"' "$STATE/events.jsonl"
+stop_mock
+
+say "uninstall and verify cleanup"
+"$AGENT_BIN" uninstall --config "$TMP/agent.yaml" --agent deepseek-harness
+if find "$STATE" "$HOME/.axivow" -name 'deepseek-harness-*.json' 2>/dev/null | grep -q .; then
+  echo "DSH state file survived uninstall" >&2
+  exit 1
+fi
+say "macOS/Linux E2E passed"

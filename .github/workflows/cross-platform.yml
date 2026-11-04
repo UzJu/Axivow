@@ -89,6 +89,11 @@ jobs:
           npx playwright install chromium
           npx vitest run
 
+      - name: Real DeepSeek Harness E2E (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash scripts/ci/dsh-e2e-posix.sh
+
   backend-db:
     name: backend-tests-linux
     runs-on: ubuntu-latest
