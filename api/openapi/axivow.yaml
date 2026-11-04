@@ -4388,11 +4388,11 @@ components:
     SessionMemory:
       type: object
       description: |
-        Bounded deterministic session memory for runtime judgment (P0).
-        `coverage` is authoritative about what was observed; `digest` is
-        derived statistics, not a model summary. P0 never calls a model, so
-        `summary_available` is false and `summary_source` is `none`. Missing
-        coverage must not be read as "no risk".
+        Bounded session memory for runtime judgment. `coverage` is authoritative
+        about what was observed; `digest` is deterministic statistics. A model
+        summary may be present when P1 summaries are enabled, but it is an
+        untrusted navigational index, not original evidence. Missing coverage
+        or summary must not be read as "no risk".
       required: [session_id, status, coverage, keys, digest, recent]
       properties:
         session_id: { type: string }
@@ -4417,13 +4417,13 @@ components:
                 an uncovered event is not evidence of safety.
             summary_available:
               type: boolean
-              description: False in P0; no model summary is produced.
+              description: True when a successful model summary version exists.
             summary_source:
               type: string
               enum: [none, digest, model]
               description: |
-                `none` = no summary (P0), `digest` = deterministic digest
-                only, `model` = model-generated summary (P1, not wired yet).
+                `none` = no model summary, `digest` = deterministic statistics
+                only, `model` = a model-generated summary version.
             missing_fields:
               type: array
               items: { type: string }
@@ -4435,6 +4435,37 @@ components:
             events_purged:
               type: boolean
               description: True when events referenced by memory were already removed by retention.
+        summary:
+          type: object
+          description: |
+            Optional model-generated summary index. It is untrusted display text
+            and never replaces original event evidence.
+          properties:
+            available: { type: boolean }
+            version_id: { type: string }
+            version: { type: integer }
+            kind: { type: string }
+            summary: { type: string }
+            claims:
+              type: array
+              items:
+                type: object
+                properties:
+                  claim_id: { type: string }
+                  text: { type: string }
+                  evidence_event_ids:
+                    type: array
+                    items: { type: string }
+            from_sequence: { type: integer, format: int64 }
+            to_sequence: { type: integer, format: int64 }
+            source_hash: { type: string }
+            model_profile: { type: string }
+            model_name: { type: string }
+            prompt_version: { type: string }
+            degraded_reasons:
+              type: array
+              items: { type: string }
+            created_at: { type: string, format: date-time }
         keys:
           type: array
           description: |

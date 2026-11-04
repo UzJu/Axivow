@@ -41,6 +41,8 @@ const (
 	SummarySourceNone = "none"
 	// SummarySourceDigest 预留给只返回确定性摘要的模式。
 	SummarySourceDigest = "digest"
+	// SummarySourceModel marks a successful model-generated summary version.
+	SummarySourceModel = "model"
 
 	// PromptWindow 是约束提取使用的最早 prompt 条数。
 	PromptWindow = 10
@@ -138,20 +140,20 @@ type SummaryClaim struct {
 // SummarySnapshot 是模型语义摘要的领域视图。摘要只做索引，不替代原始事件；
 // Available=false 表示尚未生成任何成功版本，不能推断为“无风险”。
 type SummarySnapshot struct {
-	Available       bool
-	VersionID       string
-	Version         int
-	Kind            string
-	Summary         string
-	Claims          []SummaryClaim
-	FromSequence    int64
-	ToSequence      int64
-	SourceHash      string
-	ModelProfile    string
-	ModelName       string
-	PromptVersion   string
-	DegradedReasons []string
-	CreatedAt       time.Time
+	Available       bool           `json:"available"`
+	VersionID       string         `json:"version_id,omitempty"`
+	Version         int            `json:"version,omitempty"`
+	Kind            string         `json:"kind,omitempty"`
+	Summary         string         `json:"summary,omitempty"`
+	Claims          []SummaryClaim `json:"claims,omitempty"`
+	FromSequence    int64          `json:"from_sequence,omitempty"`
+	ToSequence      int64          `json:"to_sequence,omitempty"`
+	SourceHash      string         `json:"source_hash,omitempty"`
+	ModelProfile    string         `json:"model_profile,omitempty"`
+	ModelName       string         `json:"model_name,omitempty"`
+	PromptVersion   string         `json:"prompt_version,omitempty"`
+	DegradedReasons []string       `json:"degraded_reasons,omitempty"`
+	CreatedAt       time.Time      `json:"created_at,omitempty"`
 }
 
 // Snapshot 是 GET /runtime/sessions/{id}/memory 的响应模型。
