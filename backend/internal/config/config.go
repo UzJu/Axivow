@@ -130,9 +130,14 @@ type DLPConfig struct {
 type GatewayControl struct {
 	TokenFile string `yaml:"token_file"`
 	TokenPath string `yaml:"-"`
-	// KEKFile enables envelope encryption for provider credentials.
+	// KEKFile enables envelope encryption for provider credentials and
+	// captured gateway trace bodies. Without it, bodies are never persisted.
 	KEKFile string `yaml:"kek_file"`
 	KEKPath string `yaml:"-"`
+	// TraceContentRetentionDays bounds how long captured (redacted, encrypted)
+	// gateway trace bodies are kept. Zero means the default; the API purges
+	// expired rows hourly.
+	TraceContentRetentionDays int `yaml:"trace_content_retention_days"`
 }
 
 // PolicySigning points at the ed25519 key used to sign policy snapshots.
@@ -229,6 +234,13 @@ const (
 	maxAgentSweepSeconds            = 3600
 )
 
+// Gateway 捕获正文的默认保留期（计划假设 7 天）；范围限制为 1–365 天。
+const (
+	defaultGatewayTraceContentRetentionDays = 7
+	minGatewayTraceContentRetentionDays     = 1
+	maxGatewayTraceContentRetentionDays     = 365
+)
+
 // OfflineAfter 返回离线判定阈值。
 func (a Agent) OfflineAfter() time.Duration {
 	return time.Duration(a.OfflineAfterSeconds) * time.Second
@@ -289,6 +301,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds == 0 {
 		c.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds = 1800
+	}
+	if c.Gateway.TraceContentRetentionDays == 0 {
+		c.Gateway.TraceContentRetentionDays = defaultGatewayTraceContentRetentionDays
 	}
 }
 
@@ -470,6 +485,11 @@ func (c Config) validate(path string) error {
 	}
 	if c.GRPCTLS.Enabled && (c.GRPCTLS.CertFile == "" || c.GRPCTLS.KeyFile == "") {
 		return fmt.Errorf("配置文件 %q 启用 grpc_tls 时必须提供 cert_file/key_file", path)
+	}
+	if c.Gateway.TraceContentRetentionDays < minGatewayTraceContentRetentionDays ||
+		c.Gateway.TraceContentRetentionDays > maxGatewayTraceContentRetentionDays {
+		return fmt.Errorf("配置文件 %q 的 gateway.trace_content_retention_days 必须在 %d 到 %d 之间",
+			path, minGatewayTraceContentRetentionDays, maxGatewayTraceContentRetentionDays)
 	}
 	if c.RuntimeJudgment.Enabled {
 		switch c.RuntimeJudgment.DataPolicy {

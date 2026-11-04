@@ -22,8 +22,11 @@ func (f *fakeTraceStore) Write(_ context.Context, t trace.Trace) error {
 	f.written = append(f.written, t)
 	return nil
 }
-func (f *fakeTraceStore) Query(context.Context, trace.Query) ([]trace.Trace, error) {
-	return nil, nil
+func (f *fakeTraceStore) Query(context.Context, trace.Query) (trace.Page, error) {
+	return trace.Page{}, nil
+}
+func (f *fakeTraceStore) Health(context.Context, time.Time) (persist.Health, error) {
+	return persist.Health{}, nil
 }
 func (f *fakeTraceStore) Series(context.Context, time.Time) ([]persist.SeriesPoint, error) {
 	return nil, nil
@@ -155,6 +158,7 @@ func TestIngestStoresCapturedContent(t *testing.T) {
 	s.SetTraces(&fakeTraceStore{})
 	content := &fakeContentStore{}
 	s.SetContentStore(content)
+	s.SetKEK([]byte("0123456789abcdef0123456789abcdef"))
 	h := s.Handler(edSigner{})
 
 	rec := ingestRequest(t, h, "/api/v1/gateway/ingest/traces", "ctl",
@@ -165,6 +169,10 @@ func TestIngestStoresCapturedContent(t *testing.T) {
 	if content.stored != "t1" || len(content.payload) == 0 {
 		t.Fatalf("content not stored: %q %s", content.stored, content.payload)
 	}
+	// Stored bytes must be the sealed envelope, never the plaintext JSON.
+	if strings.Contains(string(content.payload), "hello") || strings.Contains(string(content.payload), `"request"`) {
+		t.Fatalf("content stored in plaintext: %s", content.payload)
+	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/traces/t1/content", nil)
 	got := httptest.NewRecorder()
@@ -172,10 +180,44 @@ func TestIngestStoresCapturedContent(t *testing.T) {
 	if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "hello") {
 		t.Fatalf("content endpoint = %d %s", got.Code, got.Body.String())
 	}
+	// Body reads are audited with the trace id, never the content.
+	audits := s.QueryAudit("", time.Time{}, time.Time{}, 10)
+	if len(audits) != 1 || audits[0].Action != "trace_content_read" || audits[0].RequestID != "t1" {
+		t.Fatalf("content read audit = %+v", audits)
+	}
+	for _, ev := range audits {
+		if strings.Contains(ev.RequestID, "hello") {
+			t.Fatal("audit leaked content")
+		}
+	}
 
 	missing := httptest.NewRecorder()
 	h.ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/api/v1/gateway/traces/missing/content", nil))
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("missing content = %d", missing.Code)
+	}
+}
+
+func TestIngestDropsContentWithoutKEK(t *testing.T) {
+	s := New(nil)
+	s.SetControlToken([]byte("ctl"))
+	s.SetTraces(&fakeTraceStore{})
+	content := &fakeContentStore{}
+	s.SetContentStore(content)
+	h := s.Handler(edSigner{})
+
+	rec := ingestRequest(t, h, "/api/v1/gateway/ingest/traces", "ctl",
+		`{"items":[{"id":"t1","started_at":"2026-11-04T00:00:00Z","content":{"request":"aGVsbG8="}}]}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("metadata ingest must still succeed, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if content.stored != "" || len(content.payload) != 0 {
+		t.Fatalf("plaintext content must not be stored: %q %s", content.stored, content.payload)
+	}
+
+	got := httptest.NewRecorder()
+	h.ServeHTTP(got, httptest.NewRequest(http.MethodGet, "/api/v1/gateway/traces/t1/content", nil))
+	if got.Code != http.StatusServiceUnavailable {
+		t.Fatalf("content read without KEK = %d %s", got.Code, got.Body.String())
 	}
 }

@@ -62,8 +62,21 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if c.Trace.CaptureSample != "20%" {
 		t.Fatalf("capture sample = %s", c.Trace.CaptureSample)
 	}
+	if c.Trace.CaptureEnabled {
+		t.Fatal("captureEnabled 默认必须为 false")
+	}
 	if c.ControlPlane.PollInterval.Std() != 15*time.Second {
 		t.Fatalf("poll interval = %s", c.ControlPlane.PollInterval.Std())
+	}
+}
+
+func TestLoadParsesCaptureEnabled(t *testing.T) {
+	c, err := Load(writeTemp(t, validYAML+"trace:\n  captureEnabled: true\n  captureSample: \"50%\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Trace.CaptureEnabled || c.Trace.CaptureSample != "50%" {
+		t.Fatalf("trace capture = %+v", c.Trace)
 	}
 }
 

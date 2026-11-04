@@ -143,6 +143,11 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	gwTraces := persist.NewTraces(store.Pool())
 	gwStore.SetTraces(gwTraces)
 	gwStore.SetContentStore(gwTraces)
+	// Captured gateway bodies are encrypted at rest and expire on a fixed
+	// schedule; the purge job runs for the lifetime of the API process.
+	purgeCtx, stopPurge := context.WithCancel(ctx)
+	defer stopPurge()
+	go runContentPurger(purgeCtx, logger, gwTraces, time.Duration(cfg.Gateway.TraceContentRetentionDays)*24*time.Hour)
 	gwStore.SetEventWriter(persist.NewEvents(store.Pool()))
 	gwStore.SetCredentialStore(gwPG)
 	if err := gwStore.LoadKeys(ctx); err != nil {
@@ -377,6 +382,48 @@ func runOfflineSweeper(ctx context.Context, logger *slog.Logger, store offlineSw
 			return
 		case <-ticker.C:
 			sweep()
+		}
+	}
+}
+
+// contentPurger is the trace-content retention capability needed by the API
+// process, kept as an interface so it can be faked in tests.
+type contentPurger interface {
+	PurgeContent(ctx context.Context, before time.Time) (int64, error)
+}
+
+// runContentPurger deletes expired gateway trace bodies once at startup and
+// then hourly. The retention comes from gateway.trace_content_retention_days;
+// ctx cancellation stops the loop.
+func runContentPurger(ctx context.Context, logger *slog.Logger, purger contentPurger, retention time.Duration) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if retention <= 0 {
+		retention = 7 * 24 * time.Hour
+	}
+	purge := func() {
+		n, err := purger.PurgeContent(ctx, time.Now().UTC().Add(-retention))
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("Gateway trace content 清理失败", "error", err)
+			}
+			return
+		}
+		if n > 0 {
+			logger.Info("Gateway trace content 已清理",
+				"rows", n, "retention", retention.String())
+		}
+	}
+	purge()
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			purge()
 		}
 	}
 }

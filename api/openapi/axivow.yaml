@@ -3232,7 +3232,12 @@ paths:
         - $ref: '#/components/parameters/LimitParam'
         - name: offset
           in: query
+          description: 兼容参数；cursor 存在时忽略
           schema: { type: integer, minimum: 0, default: 0 }
+        - name: cursor
+          in: query
+          description: keyset 游标（base64url），来自上一页 next_cursor
+          schema: { type: string }
       responses:
         '200':
           description: Trace 列表
@@ -3245,6 +3250,7 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/GatewayTrace' }
                   has_more: { type: boolean }
+                  next_cursor: { type: string }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
   /gateway/usage:
@@ -3324,6 +3330,32 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/GatewayModelUsage' }
+        '400':
+          description: 非法 cursor（invalid_cursor）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/usage/health:
+    get:
+      operationId: getGatewayUsageHealth
+      tags: [gateway]
+      summary: 延迟分位、检测覆盖与流水线指标（由 trace 推导）
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: 健康与覆盖指标
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GatewayUsageHealth' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
   /gateway/credentials/{providerID}:
@@ -6770,6 +6802,32 @@ components:
         model: { type: string }
         requests: { type: integer }
         tokens: { type: integer }
+    GatewayUsageHealth:
+      type: object
+      properties:
+        requests: { type: integer }
+        success_rate: { type: number, description: 0–1 比例 }
+        p50_ms: { type: number }
+        p95_ms: { type: number }
+        p99_ms: { type: number }
+        latency:
+          type: object
+          properties:
+            inspect_avg_ms: { type: number }
+            upstream_avg_ms: { type: number }
+            stream_avg_ms: { type: number }
+        coverage:
+          type: object
+          properties:
+            inspected: { type: integer }
+            unchecked: { type: integer }
+            parse_failed: { type: integer }
+            skipped_large: { type: integer }
+        pipeline:
+          type: object
+          properties:
+            blocked: { type: integer }
+            errors: { type: integer }
 
 security:
   - sessionCookie: []

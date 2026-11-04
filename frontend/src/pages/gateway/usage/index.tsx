@@ -5,7 +5,9 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   type GatewayModelUsage,
   type GatewaySeriesPoint,
+  type GatewayUsageHealth,
   getUsage,
+  getUsageHealth,
   getUsageModels,
   getUsageSeries,
 } from '@/services/axivow/gateway';
@@ -180,82 +182,158 @@ function UsagePanel(props: {
   );
 }
 
-function HealthPanel(props: { usage: Usage }) {
+function formatRate(value?: number): string {
+  if (value == null || Number.isNaN(value)) return '—';
+  const percent = value <= 1 ? value * 100 : value;
+  return `${percent.toFixed(2)}%`;
+}
+
+function formatShare(part: number, total: number): string {
+  if (!total || part == null || Number.isNaN(part)) return '—';
+  return `${((part / total) * 100).toFixed(2)}%`;
+}
+
+function HealthPanel(props: { health: GatewayUsageHealth | null }) {
   const { styles } = useUsageStyles();
-  const coverageRows: { label: string; reason: string }[] = [
-    { label: '请求检测覆盖', reason: '后端未提供请求检测覆盖统计接口' },
-    { label: '响应检测覆盖', reason: '后端未提供响应检测覆盖统计接口' },
+  const { styles: gw } = useGatewayStyles();
+  const health = props.health;
+
+  if (!health || health.requests === 0) {
+    return (
+      <SectionCard>
+        <EmptyState
+          title="暂无健康数据"
+          description="所选时间范围内没有可用的延迟、覆盖或流水线统计；后端返回空数据时不做估算填充。"
+        />
+      </SectionCard>
+    );
+  }
+
+  const coverageRows = [
     {
-      label: '未检查项（多模态 / 超限 / WebSocket / 解析失败）',
-      reason: '网关未上报未检查原因明细',
+      label: '已检查（inspected）',
+      value: health.coverage.inspected,
+      share: formatShare(health.coverage.inspected, health.requests),
     },
-    { label: '策略版本', reason: '后端未提供策略版本与加载状态' },
-    { label: '配置新鲜度', reason: '后端未提供配置同步时间' },
+    {
+      label: '未检查（unchecked）',
+      value: health.coverage.unchecked,
+      share: formatShare(health.coverage.unchecked, health.requests),
+    },
+    {
+      label: '解析失败事件（parse_failed）',
+      value: health.coverage.parse_failed,
+      share: '',
+    },
+    {
+      label: '超限跳过事件（skipped_large）',
+      value: health.coverage.skipped_large,
+      share: '',
+    },
+  ];
+  const pipelineRows = [
+    { label: '策略阻断（blocked）', value: health.pipeline.blocked },
+    { label: '上游 5xx（errors）', value: health.pipeline.errors },
   ];
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+      <div className={gw.statGrid}>
+        <StatCard
+          label="请求成功率"
+          value={formatRate(health.success_rate)}
+          foot={`2xx/3xx 占比 · ${formatCount(health.requests)} 请求`}
+        />
+        <StatCard
+          label="P50 延迟"
+          value={formatDuration(health.p50_ms)}
+          foot="基于 trace spans 推导"
+        />
+        <StatCard
+          label="P95 延迟"
+          value={formatDuration(health.p95_ms)}
+          foot="基于 trace spans 推导"
+        />
+        <StatCard
+          label="P99 延迟"
+          value={formatDuration(health.p99_ms)}
+          foot="基于 trace spans 推导"
+        />
+      </div>
+
       <SectionCard
-        title="延迟"
-        description="平均 TTFT 来自网关的 24 小时聚合；分位延迟尚未采集。"
+        title="延迟分解"
+        description="检测、上游首包与流式生成的平均耗时。"
       >
         <Row gutter={[16, 16]}>
           <Col xs={24} md={8}>
             <StatCard
-              label="平均 TTFT（仅流式）"
-              value={formatDuration(props.usage.ttft_ms)}
-              foot="最近 24 小时聚合"
+              label="检测平均耗时（inspect）"
+              value={formatDuration(health.latency.inspect_avg_ms)}
+              foot="inspect span 平均"
             />
           </Col>
-          <Col xs={12} md={8}>
+          <Col xs={24} md={8}>
             <StatCard
-              label="P50 延迟"
-              value="—"
-              foot={
-                <>
-                  <Tag>未采集</Tag>后端未提供延迟分位接口
-                </>
-              }
+              label="上游平均耗时（upstream）"
+              value={formatDuration(health.latency.upstream_avg_ms)}
+              foot="upstream span 平均"
             />
           </Col>
-          <Col xs={12} md={8}>
+          <Col xs={24} md={8}>
             <StatCard
-              label="P95 / P99 延迟"
-              value="—"
-              foot={
-                <>
-                  <Tag>未采集</Tag>后端未提供延迟分位接口
-                </>
-              }
+              label="流式生成平均耗时（stream）"
+              value={formatDuration(health.latency.stream_avg_ms)}
+              foot="stream span 平均"
             />
           </Col>
         </Row>
         <div className={styles.note}>
-          P50 / P95 延迟分解未采集：当前接口只返回平均
-          TTFT，未区分网关开销、上游首包与流式生成。
+          延迟分位与耗时分解基于 trace spans 推导，非精确分解；缺少对应 span
+          的请求不计入该项平均值。
         </div>
       </SectionCard>
 
       <SectionCard
         title="检测覆盖"
-        description="已检查、跳过与未检查必须分开计数；后端尚未提供覆盖接口，以下指标均未采集。"
-        extra={<Tag color="orange">未检查不等于安全</Tag>}
+        description="已检查、未检查与未检查原因分开计数；未检查不等于安全。"
+        extra={<Tag color="orange">以是否包含 inspect span 推导</Tag>}
       >
         {coverageRows.map((row) => (
           <div key={row.label} className={styles.healthRow}>
             <span className={styles.healthLabel}>{row.label}</span>
             <span className={styles.healthValue}>
-              <span className={styles.muted}>{row.reason}</span>
-              <Tag>未采集</Tag>
+              {formatCount(row.value)}
+              <span className={styles.muted}>{row.share}</span>
             </span>
           </div>
         ))}
+        <div className={styles.note}>
+          覆盖统计以 trace 是否包含 inspect span
+          推导；parse_failed / skipped_large 来自网关审计事件计数，与 trace
+          覆盖口径不同，不能直接相加。
+        </div>
       </SectionCard>
 
-      <SectionCard title="流水线健康" description="审计、检测与配置同步。">
+      <SectionCard title="流水线" description="策略阻断与上游错误计数。">
+        {pipelineRows.map((row) => (
+          <div key={row.label} className={styles.healthRow}>
+            <span className={styles.healthLabel}>{row.label}</span>
+            <span className={styles.healthValue}>
+              {formatCount(row.value)}
+            </span>
+          </div>
+        ))}
+        <div className={styles.note}>
+          blocked 为状态为 blocked 的请求数；errors
+          为上游 5xx 响应数，口径以后端统计为准。
+        </div>
+      </SectionCard>
+
+      <SectionCard title="成本与风险评分" description="暂无可信数据源。">
         <EmptyState
-          title="未提供健康检查接口"
-          description="后端尚未暴露审计队列、检测超时、熔断与配置同步状态接口，因此不展示健康曲线。"
+          title="暂无成本与风险评分数据"
+          description="后端未提供成本或风险评分数据源；这里不做估算、推断或示例填充。"
         />
       </SectionCard>
     </Space>
@@ -272,6 +350,7 @@ export default function GatewayUsagePage() {
   const [usage, setUsage] = useState<Usage>(EMPTY_USAGE);
   const [series, setSeries] = useState<GatewaySeriesPoint[]>([]);
   const [models, setModels] = useState<GatewayModelUsage[]>([]);
+  const [health, setHealth] = useState<GatewayUsageHealth | null>(null);
 
   const from = useMemo(
     () => new Date(Date.now() - RANGE_HOURS[range] * 3_600_000).toISOString(),
@@ -285,8 +364,9 @@ export default function GatewayUsagePage() {
       getUsage(),
       getUsageSeries({ from }),
       getUsageModels({ from }),
+      getUsageHealth({ from }),
     ])
-      .then(([u, s, m]) => {
+      .then(([u, s, m, h]) => {
         if (!alive) return;
         setUsage(
           u.status === 'fulfilled'
@@ -310,6 +390,7 @@ export default function GatewayUsagePage() {
             ? [...(m.value.items ?? [])].sort((a, b) => b.tokens - a.tokens)
             : [],
         );
+        setHealth(h.status === 'fulfilled' ? h.value : null);
       })
       .finally(() => {
         if (!alive) return;
@@ -321,7 +402,10 @@ export default function GatewayUsagePage() {
     };
   }, [from, reload]);
 
-  const notConnected = usage.requests === 0 && series.length === 0;
+  const notConnected =
+    usage.requests === 0 &&
+    series.length === 0 &&
+    (health?.requests ?? 0) === 0;
 
   return (
     <div className={gw.page}>
@@ -375,7 +459,7 @@ export default function GatewayUsagePage() {
             {
               key: 'health',
               label: '健康与覆盖',
-              children: <HealthPanel usage={usage} />,
+              children: <HealthPanel health={health} />,
             },
           ]}
         />

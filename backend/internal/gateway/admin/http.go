@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -192,8 +193,18 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			}
 			if s.content != nil && t.Content != nil && (len(t.Content.Request) > 0 || len(t.Content.Response) > 0) {
 				payload, err := json.Marshal(t.Content)
-				if err == nil {
-					if err := s.content.PutContent(r.Context(), t.ID, t.StartedAt, payload); err != nil {
+				switch {
+				case err != nil:
+					slog.Warn("gateway trace content marshal failed", "trace_id", t.ID, "error", err)
+				case len(s.kek) != 32:
+					// Fail closed: never write plaintext bodies when the KEK is
+					// not configured. Trace metadata is still stored.
+					slog.Warn("gateway trace content dropped: kek not configured", "trace_id", t.ID)
+				default:
+					sealed, err := upstream.Seal(s.kek, payload)
+					if err != nil {
+						slog.Warn("gateway trace content seal failed", "trace_id", t.ID, "error", err)
+					} else if err := s.content.PutContent(r.Context(), t.ID, t.StartedAt, sealed); err != nil {
 						slog.Warn("gateway trace content store failed", "trace_id", t.ID, "error", err)
 					}
 				}
@@ -384,40 +395,35 @@ func (s *Store) Handler(sig Signer) http.Handler {
 	})
 	mux.HandleFunc("/api/v1/gateway/traces", func(w http.ResponseWriter, r *http.Request) {
 		if s.traces == nil {
-			writeJSON(w, 200, map[string]any{"items": []any{}})
+			writeJSON(w, 200, trace.Page{Items: []trace.Trace{}})
 			return
 		}
 		q := trace.Query{
-			From:  parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour)),
-			To:    parseTimeOr(r.URL.Query().Get("to"), time.Now()),
-			AppID: r.URL.Query().Get("app"),
-			Model: r.URL.Query().Get("model"),
+			From:   parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour)),
+			To:     parseTimeOr(r.URL.Query().Get("to"), time.Now()),
+			AppID:  r.URL.Query().Get("app"),
+			Model:  r.URL.Query().Get("model"),
+			Cursor: r.URL.Query().Get("cursor"),
 		}
 		q.Limit, _ = strconv.Atoi(r.URL.Query().Get("limit"))
+		// Offset is kept for compatibility; the store prefers Cursor when set.
 		q.Offset, _ = strconv.Atoi(r.URL.Query().Get("offset"))
 		if q.Offset < 0 {
 			q.Offset = 0
 		}
-		// Fetch one extra row to report has_more without a count(*) over 50M/day.
-		// An unspecified limit stays 0 so the store applies its default.
-		want := q.Limit
-		if want > 0 {
-			q.Limit++
+		page, err := s.traces.Query(r.Context(), q)
+		if errors.Is(err, trace.ErrInvalidCursor) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_cursor"})
+			return
 		}
-		items, err := s.traces.Query(r.Context(), q)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
-		hasMore := false
-		if want > 0 && len(items) > want {
-			items = items[:want]
-			hasMore = true
+		if page.Items == nil {
+			page.Items = []trace.Trace{}
 		}
-		if items == nil {
-			items = []trace.Trace{}
-		}
-		writeJSON(w, 200, map[string]any{"items": items, "has_more": hasMore})
+		writeJSON(w, 200, page)
 	})
 	mux.HandleFunc("/api/v1/gateway/traces/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -434,7 +440,11 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "content_store_disabled"})
 			return
 		}
-		payload, ok, err := s.content.GetContent(r.Context(), id)
+		if len(s.kek) != 32 {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "kek_not_configured"})
+			return
+		}
+		sealed, ok, err := s.content.GetContent(r.Context(), id)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read_failed"})
 			return
@@ -443,11 +453,25 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "content_not_captured"})
 			return
 		}
+		payload, err := upstream.Open(s.kek, sealed)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "content_unreadable"})
+			return
+		}
 		var captured trace.CapturedContent
 		if err := json.Unmarshal(payload, &captured); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "invalid_content"})
 			return
 		}
+		// Reading captured bodies is a sensitive action: audit every successful
+		// read with the trace id, never the body.
+		s.recordAuditEvent(r.Context(), audit.Event{
+			EventID:    fmt.Sprintf("trace-content-read-%s-%d", id, time.Now().UnixNano()),
+			OccurredAt: time.Now().UTC(),
+			Decision:   "allow",
+			Action:     "trace_content_read",
+			RequestID:  id,
+		})
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]string{
 			"request":  string(captured.Request),
@@ -466,6 +490,21 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			return
 		}
 		writeJSON(w, 200, u)
+	})
+	mux.HandleFunc("/api/v1/gateway/usage/health", func(w http.ResponseWriter, r *http.Request) {
+		// Derived health metrics, not a measured detection-coverage audit; the
+		// console labels the coverage block accordingly. See persist.Health.
+		if s.traces == nil {
+			writeJSON(w, 200, persist.Health{})
+			return
+		}
+		since := parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour))
+		h, err := s.traces.Health(r.Context(), since)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, h)
 	})
 	mux.HandleFunc("/api/v1/gateway/usage/series", func(w http.ResponseWriter, r *http.Request) {
 		if s.traces == nil {

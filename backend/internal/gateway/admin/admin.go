@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -67,7 +68,8 @@ func (s *Store) SetPG(p *PG) { s.pg = p }
 // TraceStore queries persisted traces for the observability and usage views.
 type TraceStore interface {
 	Write(ctx context.Context, t trace.Trace) error
-	Query(ctx context.Context, q trace.Query) ([]trace.Trace, error)
+	Query(ctx context.Context, q trace.Query) (trace.Page, error)
+	Health(ctx context.Context, from time.Time) (persist.Health, error)
 	Series(ctx context.Context, from time.Time) ([]persist.SeriesPoint, error)
 	Models(ctx context.Context, from time.Time) ([]persist.ModelUsage, error)
 }
@@ -77,7 +79,7 @@ type EventWriter interface {
 	WriteRuntime(ctx context.Context, orgID string, ev events.Event) error
 }
 
-// ContentStore stores redacted bodies for captured traces.
+// ContentStore stores sealed (encrypted) redacted bodies for captured traces.
 type ContentStore interface {
 	PutContent(ctx context.Context, traceID string, at time.Time, payload []byte) error
 	GetContent(ctx context.Context, traceID string) ([]byte, bool, error)
@@ -291,6 +293,18 @@ func (s *Store) RecordAudit(ev audit.Event) {
 	s.mu.Lock()
 	s.audit = append(s.audit, ev)
 	s.mu.Unlock()
+}
+
+// recordAuditEvent persists an audit event through PostgreSQL, falling back to
+// the in-memory ring when the adapter is absent (unit tests).
+func (s *Store) recordAuditEvent(ctx context.Context, ev audit.Event) {
+	if s.pg != nil {
+		if err := s.pg.RecordAudit(ctx, ev); err != nil {
+			slog.Warn("gateway audit write failed", "action", ev.Action, "error", err)
+		}
+		return
+	}
+	s.RecordAudit(ev)
 }
 
 func (s *Store) QueryAudit(decision string, from, to time.Time, limit int) []audit.Event {

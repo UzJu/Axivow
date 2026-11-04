@@ -23,6 +23,11 @@ type Server struct {
 	log     *slog.Logger
 	ready   atomic.Bool
 	tls     *TLSReloader
+	// shutdown and serve default to the http.Server methods. They are
+	// unexported instance seams so tests can exercise failure branches;
+	// production calls New and never sets them.
+	shutdown func(context.Context) error
+	serve    func(*http.Server, net.Listener) error
 }
 
 func New(cfg config.Config, handler http.Handler, log *slog.Logger) *Server {
@@ -79,15 +84,23 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	errCh := make(chan error, 1)
+	serve := s.serve
+	if serve == nil {
+		serve = func(srv *http.Server, ln net.Listener) error { return srv.Serve(ln) }
+	}
 	go func() {
-		errCh <- srv.Serve(ln)
+		errCh <- serve(srv, ln)
 	}()
 
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
+		shutdown := s.shutdown
+		if shutdown == nil {
+			shutdown = srv.Shutdown
+		}
+		if err := shutdown(shutdownCtx); err != nil {
 			s.log.Error("gateway shutdown", "error", err)
 			return err
 		}

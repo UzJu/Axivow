@@ -63,8 +63,12 @@ gateway:
   # 未配置或文件不存在时 /api/v1/gateway/bundles 禁用，网关无法获得路由与策略。
   token_file: "secrets/gateway-control-token"
   # Provider 凭证信封加密的 KEK（32 字节：原始、hex 或 base64），权限 0600。
-  # 未配置时 Provider 凭证管理不可用，Bundle 中的 credentialRef 无法注入。
+  # 未配置时 Provider 凭证管理不可用，Bundle 中的 credentialRef 无法注入；
+  # 同时 Gateway 捕获的正文不会落库（Fail closed，绝不写明文）。
   kek_file: "secrets/gateway-kek"
+  # Gateway 捕获正文（已脱敏、信封加密）的保留天数，1–365，默认 7。
+  # Backend 启动时清理一次，之后每小时清理过期正文。
+  trace_content_retention_days: 7
 
 dlp:
   # 高风险：开启后 Agent 会把每个命中分类的首个原文样本（最多 512 字节）

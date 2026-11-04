@@ -90,10 +90,14 @@ type Audit struct {
 }
 
 type Trace struct {
-	ContentRetentionDays int          `yaml:"contentRetentionDays"`
-	CaptureSample        string       `yaml:"captureSample"`
-	RollupRetentionDays  int          `yaml:"rollupRetentionDays"`
-	Storage              TraceStorage `yaml:"storage"`
+	ContentRetentionDays int `yaml:"contentRetentionDays"`
+	// CaptureEnabled is the master switch for storing redacted request/response
+	// bodies. When false, traces carry metadata only regardless of
+	// CaptureSample. Default false: body capture must be opted into.
+	CaptureEnabled      bool         `yaml:"captureEnabled"`
+	CaptureSample       string       `yaml:"captureSample"`
+	RollupRetentionDays int          `yaml:"rollupRetentionDays"`
+	Storage             TraceStorage `yaml:"storage"`
 }
 
 // TraceStorage enables shipping traces and DLP findings to the Backend ingest

@@ -2,6 +2,9 @@
 package trace
 
 import (
+	"encoding/base64"
+	"errors"
+	"strings"
 	"sync"
 	"time"
 )
@@ -52,7 +55,47 @@ type Query struct {
 	AppID    string
 	Model    string
 	Limit    int
-	Offset   int
+	// Offset is the legacy page offset. The HTTP handler prefers Cursor when
+	// both are provided; cursors avoid deep OFFSET scans on partitioned tables.
+	Offset int
+	// Cursor is an opaque keyset position returned as Page.NextCursor.
+	Cursor string
+}
+
+// Page is one keyset-paginated result page.
+type Page struct {
+	Items      []Trace `json:"items"`
+	NextCursor string  `json:"next_cursor"`
+	HasMore    bool    `json:"has_more"`
+}
+
+// ErrInvalidCursor reports a malformed or undecodable pagination cursor.
+var ErrInvalidCursor = errors.New("invalid cursor")
+
+const cursorSeparator = "|"
+
+// EncodeCursor serializes a keyset position (newest-first on started_at, id).
+// The encoding is opaque to clients; base64url keeps it header/query safe.
+func EncodeCursor(startedAt time.Time, id string) string {
+	raw := startedAt.UTC().Format(time.RFC3339Nano) + cursorSeparator + id
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+// DecodeCursor parses a cursor produced by EncodeCursor.
+func DecodeCursor(cursor string) (time.Time, string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return time.Time{}, "", ErrInvalidCursor
+	}
+	at, id, ok := strings.Cut(string(raw), cursorSeparator)
+	if !ok || id == "" {
+		return time.Time{}, "", ErrInvalidCursor
+	}
+	startedAt, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil {
+		return time.Time{}, "", ErrInvalidCursor
+	}
+	return startedAt.UTC(), id, nil
 }
 
 type Store struct {

@@ -50,6 +50,10 @@ func newTestPool(t *testing.T) *pgxpool.Pool {
 		`CREATE TABLE gwtest.gateway_trace_content (
 			trace_id text NOT NULL, created_at timestamptz NOT NULL, content bytea NOT NULL,
 			PRIMARY KEY (trace_id, created_at))`,
+		`DROP TABLE IF EXISTS gwtest.gateway_audit`,
+		`CREATE TABLE gwtest.gateway_audit (
+			event_id text PRIMARY KEY, occurred_at timestamptz NOT NULL DEFAULT now(),
+			decision text NOT NULL, payload jsonb NOT NULL)`,
 		`DROP TABLE IF EXISTS gwtest.runtime_events`,
 		`CREATE TABLE gwtest.runtime_events (
 			organization_id text NOT NULL, installation_id text NOT NULL, endpoint_id text,
@@ -89,17 +93,27 @@ func TestTracesWriteQueryAndAggregates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].ID != "t3" || got[1].ID != "t2" {
+	if len(got.Items) != 2 || got.Items[0].ID != "t3" || got.Items[1].ID != "t2" {
 		t.Fatalf("newest-first limit failed: %+v", got)
+	}
+	if !got.HasMore || got.NextCursor == "" {
+		t.Fatalf("first page should carry a cursor: %+v", got)
+	}
+	next, err := store.Query(ctx, trace.Query{From: now.Add(-3 * time.Hour), To: now.Add(time.Minute), Limit: 2, Cursor: got.NextCursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next.Items) != 1 || next.Items[0].ID != "t1" || next.HasMore {
+		t.Fatalf("cursor page = %+v", next)
 	}
 
 	filtered, err := store.Query(ctx, trace.Query{From: now.Add(-3 * time.Hour), To: now.Add(time.Minute), AppID: "app-a", Limit: 10})
-	if err != nil || len(filtered) != 2 {
+	if err != nil || len(filtered.Items) != 2 {
 		t.Fatalf("app filter: %v %+v", err, filtered)
 	}
 
 	offset, err := store.Query(ctx, trace.Query{From: now.Add(-3 * time.Hour), To: now.Add(time.Minute), Limit: 10, Offset: 1})
-	if err != nil || len(offset) != 2 || offset[0].ID != "t2" {
+	if err != nil || len(offset.Items) != 2 || offset.Items[0].ID != "t2" {
 		t.Fatalf("offset: %v %+v", err, offset)
 	}
 
