@@ -308,7 +308,6 @@ client = Anthropic(
               loading={loading}
               size="medium"
               dataSource={filtered}
-              scroll={{ x: 760 }}
               pagination={{
                 pageSize: 20,
                 showSizeChanger: false,
@@ -338,6 +337,7 @@ client = Anthropic(
                 {
                   title: '允许模型',
                   dataIndex: 'allowed_models',
+                  width: 150,
                   render: (v?: string[]) =>
                     v?.length ? (
                       <Space size={[4, 4]} wrap>
