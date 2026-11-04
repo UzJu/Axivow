@@ -552,4 +552,24 @@ ORDER BY started_at DESC LIMIT 1`, orgID).Scan(&internalSessionID); err != nil {
 	if viewerAI.Detection.CategoryLabel != "" || viewerAI.Detection.Reason != "" {
 		t.Fatalf("无研判权限的 viewer 不应看到 AI 类别或理由: %+v", viewerAI.Detection)
 	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/runtime/alerts/"+saved.AlertID+"/detections", nil)
+	req.AddCookie(adminCookie)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("检测历史 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var history struct {
+		Items []struct {
+			DetectionName string `json:"detection_name"`
+			Shadow        bool   `json:"shadow"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &history); err != nil {
+		t.Fatalf("解析检测历史: %v", err)
+	}
+	if len(history.Items) != 1 || history.Items[0].DetectionName != "凭据窃取与外传" || history.Items[0].Shadow {
+		t.Fatalf("检测历史 = %+v", history.Items)
+	}
 }

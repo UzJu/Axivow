@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
@@ -21,6 +22,7 @@ const aiAlertProtectionID = "runtime.ai-context"
 
 type aiAlertQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }
 
 // upsertAIAlert turns a risk-bearing continuous judgment into a persistent,
@@ -84,29 +86,38 @@ WHERE organization_id = $1 AND id::text = $2`, j.OrganizationID, j.SessionID).Sc
 	if modelVersion == "" {
 		modelVersion = j.ModelProfile
 	}
+	name := aiAlertName(j.DetectionName)
+	key := aiAlertDedupKey(j.SessionID, category, j.Categories, j.ControlPoint)
 	alert := runtime.Alert{
-		OrganizationID:   j.OrganizationID,
-		DedupKey:         aiAlertDedupKey(j.SessionID, category, j.Categories, j.ControlPoint),
-		ProtectionID:     aiAlertProtectionID,
-		RuleID:           "",
-		DetectionName:    aiAlertName(j.DetectionName),
-		Severity:         severity,
-		RuleSeverity:     severity,
-		Category:         category,
-		ControlPoint:     j.ControlPoint,
-		DecisionAction:   "would_block",
-		RuleMode:         "ai",
-		Reason:           reason,
-		Evidence:         []string{},
-		Status:           runtime.AlertOpen,
-		Count:            1,
-		FirstSeen:        j.CreatedAt,
-		LastSeen:         now,
-		EvidenceEventIDs: evidenceIDs,
-		EffectStatus:     "not_applied",
-		PolicyVersion:    j.PolicyVersion,
-		ModelVersion:     modelVersion,
-		Scope:            scope,
+		OrganizationID:      j.OrganizationID,
+		DedupKey:            key,
+		ProtectionID:        aiAlertProtectionID,
+		RuleID:              "",
+		DetectionName:       name,
+		AggregationVersion:  2,
+		DetectionKey:        key,
+		Shadow:              j.Shadow,
+		PeakSeverity:        severity,
+		FirstDetectionName:  name,
+		LatestDetectionName: name,
+		LatestJudgmentID:    j.ID,
+		Severity:            severity,
+		RuleSeverity:        severity,
+		Category:            category,
+		ControlPoint:        j.ControlPoint,
+		DecisionAction:      "would_block",
+		RuleMode:            "ai",
+		Reason:              reason,
+		Evidence:            []string{},
+		Status:              runtime.AlertOpen,
+		Count:               1,
+		FirstSeen:           j.CreatedAt,
+		LastSeen:            now,
+		EvidenceEventIDs:    evidenceIDs,
+		EffectStatus:        "not_applied",
+		PolicyVersion:       j.PolicyVersion,
+		ModelVersion:        modelVersion,
+		Scope:               scope,
 	}
 	if alert.FirstSeen.IsZero() {
 		alert.FirstSeen = now
@@ -117,6 +128,13 @@ WHERE organization_id = $1 AND id::text = $2`, j.OrganizationID, j.SessionID).Sc
 	}
 	var id string
 	if err := q.QueryRow(ctx, alertUpsertSQL, args...).Scan(&id); err != nil {
+		return "", err
+	}
+	if _, err := q.Exec(ctx, `
+INSERT INTO runtime_alert_detections
+  (organization_id, alert_id, judgment_id, detection_name, category, severity, shadow, reason, created_at)
+VALUES ($1, $2, NULLIF($3, '')::uuid, $4, $5, $6, $7, $8, $9)`,
+		j.OrganizationID, id, j.ID, name, category, severity, j.Shadow, reason, now); err != nil {
 		return "", err
 	}
 	return id, nil

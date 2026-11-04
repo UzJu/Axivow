@@ -26,6 +26,17 @@ export type SessionMemorySettings = {
   summary: SessionMemorySummarySettings;
 };
 
+export type ContentSourceMode = 'off' | 'keys_only' | 'digest' | 'bounded' | 'claims_only';
+
+export type ContentSources = {
+  user_prompt: ContentSourceMode;
+  tool_input: ContentSourceMode;
+  tool_result: ContentSourceMode;
+  memory_excerpt: ContentSourceMode;
+  memory_summary: ContentSourceMode;
+  rule_observation: ContentSourceMode;
+};
+
 export type RuntimeJudgmentSettings = {
   /** 同步兜底研判：规则未给出决策时才调用模型。 */
   enabled: boolean;
@@ -42,6 +53,8 @@ export type RuntimeJudgmentSettings = {
   profile_id: string;
   /** metadata_only 不发送正文；redacted_excerpt 才发送脱敏摘录。 */
   data_policy: RuntimeDataPolicy;
+  context_profile: 'minimal' | 'balanced' | 'extended';
+  content_sources: ContentSources;
   max_events: number;
   max_input_tokens: number;
   session_memory: SessionMemorySettings;
@@ -84,6 +97,15 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
   shadow: false,
   profile_id: '',
   data_policy: 'redacted_excerpt',
+  context_profile: 'balanced',
+  content_sources: {
+    user_prompt: 'bounded',
+    tool_input: 'bounded',
+    tool_result: 'bounded',
+    memory_excerpt: 'bounded',
+    memory_summary: 'claims_only',
+    rule_observation: 'bounded',
+  },
   max_events: 40,
   max_input_tokens: 8000,
   session_memory: {
@@ -118,6 +140,11 @@ export function normalizeJudgmentSettings(
     events: value?.events?.length
       ? [...value.events]
       : [...defaultJudgmentSettings.events],
+    context_profile: value?.context_profile ?? defaultJudgmentSettings.context_profile,
+    content_sources: {
+      ...defaultJudgmentSettings.content_sources,
+      ...value?.content_sources,
+    },
     session_memory: {
       ...defaultJudgmentSettings.session_memory,
       ...memory,

@@ -116,7 +116,8 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 	if opts.DataPolicy == DataPolicyLocalOnly {
 		return ContextBundle{}, fmt.Errorf("local_only data policy has no local model provider")
 	}
-	contentAllowed := opts.DataPolicy != DataPolicyMetadataOnly
+	sources := effectiveSources(opts)
+	contentAllowed := sources.MemoryExcerpt == "bounded"
 
 	recent, filtered, capped := boundedHistory(snapshot.Recent, current, opts.RecentWindowEvents)
 
@@ -312,8 +313,8 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 	})
 	coverage.EventsSelected = int64(len(selectedIDs))
 
-	action := actionFromEvent(current, alert, opts.DataPolicy)
-	appendEventText(eventText, current.EventID, actionText(current, opts.DataPolicy))
+	action := actionFromEvent(current, alert, sources)
+	appendEventText(eventText, current.EventID, actionText(current, sources))
 
 	signals := signalsDoc{
 		Session: sessionDoc{

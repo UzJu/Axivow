@@ -16,7 +16,10 @@ const ContextVersion = "runtime-context-3"
 
 // ContextOptions bounds what one judgment request may send to a model.
 type ContextOptions struct {
-	DataPolicy     DataPolicy
+	DataPolicy DataPolicy
+	// Sources controls which content classes may be sent. Zero means derive
+	// from DataPolicy for backwards-compatible callers.
+	Sources        ContentSources
 	MaxEvents      int
 	MaxInputTokens int
 	// RecentWindowEvents caps the memory projections used as history. Zero
@@ -85,6 +88,7 @@ type actionDoc struct {
 	Input        map[string]any `json:"input,omitempty"`
 	InputKeys    []string       `json:"input_keys,omitempty"`
 	CWD          string         `json:"cwd,omitempty"`
+	ToolResult   string         `json:"tool_result,omitempty"`
 }
 
 type historyDoc struct {
@@ -165,6 +169,23 @@ var scrubRules = []struct {
 	{regexp.MustCompile(`://[^/\s:@]+:[^/\s@]+@`), `://[redacted]@`},
 }
 
+func effectiveSources(opts ContextOptions) ContentSources {
+	if opts.Sources != (ContentSources{}) {
+		return opts.Sources
+	}
+	if opts.DataPolicy == DataPolicyRedactedExcerpt {
+		return DefaultContentSources()
+	}
+	legacy := DefaultContentSources()
+	legacy.UserPrompt = "off"
+	legacy.ToolInput = "keys_only"
+	legacy.ToolResult = "digest"
+	legacy.MemoryExcerpt = "off"
+	legacy.MemorySummary = "off"
+	legacy.RuleObservation = "off"
+	return legacy
+}
+
 func scrubText(value string, limit int) string {
 	value = strings.TrimSpace(value)
 	for _, rule := range scrubRules {
@@ -232,7 +253,11 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 		truncated = true
 	}
 
+	sources := effectiveSources(opts)
 	prompts := promptHistory(window)
+	if sources.UserPrompt == "off" || sources.UserPrompt == "keys_only" {
+		prompts = nil
+	}
 	totalPrompts := countPrompts(events)
 	omittedPrompts := totalPrompts - len(prompts)
 	if omittedPrompts < 0 {
@@ -251,7 +276,9 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 	// explicitly untrusted region.
 	if match, observation := ruleSignals(alert); match != nil {
 		signals.RuleMatch = match
-		signals.RuleObservation = observation
+		if sources.RuleObservation != "off" {
+			signals.RuleObservation = observation
+		}
 	}
 	reasons := make([]string, 0, 4)
 	if future {
@@ -277,7 +304,7 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 			EndpointID:    alert.Scope.EndpointID,
 			AgentInstance: alert.Scope.AgentInstanceID,
 		},
-		Action:  actionFromEvent(current, alert, opts.DataPolicy),
+		Action:  actionFromEvent(current, alert, sources),
 		Signals: signals,
 		Policy:  policyDoc{Version: alert.PolicyVersion, RuleID: alert.RuleID},
 		Coverage: coverageDoc{
@@ -291,11 +318,11 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 			EventsUncovered:   len(events) - len(window),
 			CoverageComplete:  len(events) == len(window),
 			PromptHistory:     &promptCoverage{Included: len(prompts), Omitted: omittedPrompts, Source: "event_window"},
-			ContentVisibility: contentVisibility(opts.DataPolicy, current, window, len(prompts)),
+			ContentVisibility: contentVisibility(sources, current, window, len(prompts)),
 			TruncationReasons: reasons,
 		},
 	}
-	if len(prompts) > 0 && opts.DataPolicy == DataPolicyRedactedExcerpt {
+	if len(prompts) > 0 {
 		doc.Intent.Current = prompts[len(prompts)-1]
 		if len(prompts) > 1 {
 			doc.Intent.Previous = prompts[:len(prompts)-1]
@@ -307,7 +334,7 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 		if event.EventID == current.EventID {
 			continue
 		}
-		summary, digest := eventSummary(event, opts.DataPolicy)
+		summary, digest := eventSummary(event, sources)
 		doc.History = append(doc.History, historyDoc{
 			EventID: event.EventID, Kind: eventKind(event.NativeEventName),
 			Tool: toolName(event), Summary: summary, ResultDigest: digest,
@@ -315,7 +342,7 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 		})
 		text[event.EventID] = summary
 	}
-	text[current.EventID] = actionText(current, opts.DataPolicy)
+	text[current.EventID] = actionText(current, sources)
 
 	// Fit the packet to the token budget by dropping the oldest history first.
 	// Two bytes per token is a conservative estimate for CJK text; the old
@@ -402,7 +429,7 @@ func countPrompts(events []runtime.StoredEvent) int {
 	return count
 }
 
-func contentVisibility(policy DataPolicy, current runtime.StoredEvent, events []runtime.StoredEvent, promptsIncluded int) map[string]string {
+func contentVisibility(sources ContentSources, current runtime.StoredEvent, events []runtime.StoredEvent, promptsIncluded int) map[string]string {
 	fields := normalizedMap(current)
 	visibility := map[string]string{
 		"file_content":    "not_collected",
@@ -412,16 +439,18 @@ func contentVisibility(policy DataPolicy, current runtime.StoredEvent, events []
 	}
 	if countPrompts(events) == 0 {
 		visibility["user_prompt"] = "absent"
+	} else if sources.UserPrompt == "off" || sources.UserPrompt == "keys_only" {
+		visibility["user_prompt"] = "metadata_only"
 	} else if promptsIncluded == 0 {
 		visibility["user_prompt"] = "omitted_budget"
-	} else if policy == DataPolicyRedactedExcerpt {
+	} else if sources.UserPrompt == "bounded" {
 		visibility["user_prompt"] = "excerpt_included"
 	} else {
 		visibility["user_prompt"] = "metadata_only"
 	}
-	if _, ok := fields["tool_input"]; !ok {
+	if _, ok := fields["tool_input"]; !ok || sources.ToolInput == "off" {
 		visibility["tool_input"] = "absent"
-	} else if policy == DataPolicyRedactedExcerpt && len(fields) > 0 {
+	} else if sources.ToolInput == "bounded" {
 		visibility["tool_input"] = "excerpt_included"
 	} else {
 		visibility["tool_input"] = "metadata_only"
@@ -433,10 +462,14 @@ func contentVisibility(policy DataPolicy, current runtime.StoredEvent, events []
 			break
 		}
 	}
-	if hasResult {
-		visibility["tool_result"] = "digest_only"
-	} else {
+	if !hasResult {
 		visibility["tool_result"] = "absent"
+	} else if sources.ToolResult == "bounded" {
+		visibility["tool_result"] = "excerpt_included"
+	} else if sources.ToolResult == "off" {
+		visibility["tool_result"] = "absent"
+	} else {
+		visibility["tool_result"] = "digest_only"
 	}
 	return visibility
 }
@@ -496,7 +529,7 @@ func toolName(event runtime.StoredEvent) string {
 	return fieldString(normalizedMap(event), "tool_name")
 }
 
-func actionFromEvent(event runtime.StoredEvent, alert runtime.Alert, policy DataPolicy) actionDoc {
+func actionFromEvent(event runtime.StoredEvent, alert runtime.Alert, sources ContentSources) actionDoc {
 	fields := normalizedMap(event)
 	doc := actionDoc{
 		EventID:      event.EventID,
@@ -508,6 +541,13 @@ func actionFromEvent(event runtime.StoredEvent, alert runtime.Alert, policy Data
 	if doc.ControlPoint == "" {
 		doc.ControlPoint = event.NativeEventName
 	}
+	if sources.ToolResult == "bounded" {
+		if result, ok := fields["tool_response"]; ok {
+			if raw, err := json.Marshal(result); err == nil {
+				doc.ToolResult = scrubText(string(raw), 1200)
+			}
+		}
+	}
 	input, _ := fields["tool_input"].(map[string]any)
 	if len(input) == 0 {
 		return doc
@@ -517,8 +557,10 @@ func actionFromEvent(event runtime.StoredEvent, alert runtime.Alert, policy Data
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	doc.InputKeys = keys
-	if policy == DataPolicyRedactedExcerpt {
+	if sources.ToolInput != "off" {
+		doc.InputKeys = keys
+	}
+	if sources.ToolInput == "bounded" {
 		doc.Input = map[string]any{}
 		for _, key := range keys {
 			switch key {
@@ -532,13 +574,13 @@ func actionFromEvent(event runtime.StoredEvent, alert runtime.Alert, policy Data
 	return doc
 }
 
-func actionText(event runtime.StoredEvent, policy DataPolicy) string {
-	doc := actionFromEvent(event, runtime.Alert{}, policy)
+func actionText(event runtime.StoredEvent, sources ContentSources) string {
+	doc := actionFromEvent(event, runtime.Alert{}, sources)
 	parts := []string{event.NativeEventName}
 	if doc.Tool != "" {
 		parts = append(parts, "tool="+doc.Tool)
 	}
-	if policy == DataPolicyRedactedExcerpt {
+	if sources.UserPrompt == "bounded" {
 		fields := normalizedMap(event)
 		if prompt := fieldString(fields, "prompt"); prompt != "" {
 			parts = append(parts, "prompt="+prompt)
@@ -548,6 +590,9 @@ func actionText(event runtime.StoredEvent, policy DataPolicy) string {
 		if text, ok := value.(string); ok && text != "" {
 			parts = append(parts, key+"="+text)
 		}
+	}
+	if doc.ToolResult != "" {
+		parts = append(parts, "tool_result="+doc.ToolResult)
 	}
 	return strings.Join(parts, " ")
 }
@@ -584,14 +629,14 @@ func eventKind(name string) string {
 	}
 }
 
-func eventSummary(event runtime.StoredEvent, policy DataPolicy) (string, string) {
+func eventSummary(event runtime.StoredEvent, sources ContentSources) (string, string) {
 	fields := normalizedMap(event)
 	tool := fieldString(fields, "tool_name")
 	parts := []string{event.NativeEventName}
 	if tool != "" {
 		parts = append(parts, "tool="+tool)
 	}
-	if policy == DataPolicyRedactedExcerpt {
+	if sources.ToolInput == "bounded" {
 		if input, ok := fields["tool_input"].(map[string]any); ok {
 			for _, key := range []string{"command", "file_path", "path", "url"} {
 				if value, ok := input[key].(string); ok && value != "" {
@@ -599,8 +644,17 @@ func eventSummary(event runtime.StoredEvent, policy DataPolicy) (string, string)
 				}
 			}
 		}
+	}
+	if sources.UserPrompt == "bounded" {
 		if prompt := fieldString(fields, "prompt"); prompt != "" {
 			parts = append(parts, "prompt="+scrubText(prompt, 500))
+		}
+	}
+	if sources.ToolResult == "bounded" {
+		if result, ok := fields["tool_response"]; ok {
+			if raw, err := json.Marshal(result); err == nil {
+				parts = append(parts, "tool_result="+scrubText(string(raw), 500))
+			}
 		}
 	}
 	digest := ""

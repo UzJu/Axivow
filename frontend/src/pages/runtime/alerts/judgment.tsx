@@ -22,6 +22,7 @@ import {
   runAlertJudgment,
   submitJudgmentFeedback,
 } from '@/services/axivow/judgments';
+import CoveragePanel from './coverage-panel';
 import { JudgmentTag, judgmentDisplay } from './judgment-ui';
 import { formatAlertTime } from './model';
 
@@ -470,6 +471,14 @@ export default function AlertJudgment({
           <section className="alert-case__section">
             <div className="alert-case__section-title">
               <span className="alert-case__step">03</span>
+              <h3>上下文覆盖</h3>
+            </div>
+            <CoveragePanel judgment={latest} />
+          </section>
+
+          <section className="alert-case__section">
+            <div className="alert-case__section-title">
+              <span className="alert-case__step">04</span>
               <h3>人工确认</h3>
             </div>
             {!evaluated ? (

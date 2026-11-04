@@ -131,3 +131,14 @@ go run ./test/longjudge/cmd/longjudge-eval \
 - **coverage 是事件成员关系**：不衡量语义等价、摘要质量或“模型是否真正理解”。
 - **基准数字受机器和 Go 版本影响**；请以本机复测为准。
 - 未覆盖真实 Agent 安装、Hook/Mods、VM、gRPC 或实际阻断执行；这些仍属于专用 VM 端到端测试。
+
+## 真实模型评测（可选，不阻塞 CI）
+
+真实模型评测入口在 `backend/cmd/longjudge-eval-live`，只读取显式 `--config` 指定的后端 YAML，不读取环境变量，不写数据库：
+
+```bash
+go run ./backend/cmd/longjudge-eval-live \
+  -config configs/backend.yaml -profile long -max-checkpoints 1 -format markdown
+```
+
+它把夹具事件转换成生产 `runtime.StoredEvent`，使用生产 `BuildContext` 与 `SystemPrompt` 调用真实模型，再通过生产 `ParseOutput` 校验证据。输出是 checkpoint 的 expected/actual verdict、风险分、置信度、证据数量和是否匹配。该命令会产生真实模型费用，不应加入 required CI。

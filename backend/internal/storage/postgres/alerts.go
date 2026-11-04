@@ -26,7 +26,8 @@ const alertSelect = `SELECT id, organization_id, dedup_key, protection_id, rule_
        evidence_event_ids, effect_status, policy_version, model_version, scope,
        exception_id, triage_comment, created_at, updated_at,
        COALESCE(asset_id::text, ''), COALESCE(asset_version_id::text, ''), asset_link_source,
-       detection_name,
+       detection_name, aggregation_version, detection_key, shadow, peak_severity,
+       first_detection_name, latest_detection_name, COALESCE(latest_judgment_id::text, ''),
        j.judgment_id, j.judgment_status, j.judgment_verdict, j.judgment_risk_score,
        j.judgment_confidence, j.judgment_recommended_action, j.judgment_trigger_kind,
        j.judgment_error_code, j.judgment_shadow, j.judgment_created_at, j.judgment_stale
@@ -45,13 +46,15 @@ LEFT JOIN LATERAL (
            (j.created_at < runtime_alerts.last_seen) AS judgment_stale
     FROM runtime_judgments j
     WHERE j.organization_id = runtime_alerts.organization_id
-      AND (j.alert_id = runtime_alerts.id
-           OR (j.alert_id IS NULL
-               AND (COALESCE(runtime_alerts.scope->>'session_id', '') <> ''
-                    OR COALESCE(runtime_alerts.scope->>'runtime_session_id', '') <> '')
-               AND (j.session_id = runtime_alerts.scope->>'session_id'
-                    OR j.session_id = runtime_alerts.scope->>'runtime_session_id')
-               AND COALESCE(j.rule_id, '') = runtime_alerts.rule_id))
+      AND (j.id = runtime_alerts.latest_judgment_id
+           OR (runtime_alerts.aggregation_version < 2
+               AND (j.alert_id = runtime_alerts.id
+                    OR (j.alert_id IS NULL
+                        AND (COALESCE(runtime_alerts.scope->>'session_id', '') <> ''
+                             OR COALESCE(runtime_alerts.scope->>'runtime_session_id', '') <> '')
+                        AND (j.session_id = runtime_alerts.scope->>'session_id'
+                             OR j.session_id = runtime_alerts.scope->>'runtime_session_id')
+                        AND COALESCE(j.rule_id, '') = runtime_alerts.rule_id))))
     ORDER BY j.created_at DESC, j.id DESC
     LIMIT 1
 ) j ON true`
@@ -70,9 +73,11 @@ INSERT INTO runtime_alerts
    category, control_point, decision_action, rule_mode, reason, evidence, status,
    count, first_seen, last_seen, evidence_event_ids, effect_status, policy_version,
    model_version, scope, exception_id, asset_id, asset_version_id, asset_link_source,
-   detection_name)
+   detection_name, aggregation_version, detection_key, shadow, peak_severity,
+   first_detection_name, latest_detection_name, latest_judgment_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-        $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
+        $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
+        $31, $32, NULLIF($33, '')::uuid)
 ON CONFLICT (organization_id, dedup_key)
   WHERE status IN ('open', 'triaged', 'remediation_requested')
 DO UPDATE SET
@@ -85,7 +90,9 @@ DO UPDATE SET
   ),
   protection_id = EXCLUDED.protection_id,
   rule_id = EXCLUDED.rule_id,
-  severity = CASE WHEN EXCLUDED.rule_severity <> '' THEN EXCLUDED.severity ELSE runtime_alerts.severity END,
+  severity = CASE
+    WHEN axivow_severity_rank(EXCLUDED.severity) > axivow_severity_rank(runtime_alerts.severity) THEN EXCLUDED.severity
+    ELSE runtime_alerts.severity END,
   rule_severity = CASE WHEN EXCLUDED.rule_severity <> '' THEN EXCLUDED.rule_severity ELSE runtime_alerts.rule_severity END,
   category = CASE WHEN EXCLUDED.category <> '' THEN EXCLUDED.category ELSE runtime_alerts.category END,
   control_point = CASE WHEN EXCLUDED.control_point <> '' THEN EXCLUDED.control_point ELSE runtime_alerts.control_point END,
@@ -109,6 +116,15 @@ DO UPDATE SET
     WHEN runtime_alerts.asset_link_source = '' THEN EXCLUDED.asset_link_source
     ELSE runtime_alerts.asset_link_source END,
   detection_name = CASE WHEN runtime_alerts.detection_name = '' THEN EXCLUDED.detection_name ELSE runtime_alerts.detection_name END,
+  aggregation_version = GREATEST(runtime_alerts.aggregation_version, EXCLUDED.aggregation_version),
+  detection_key = CASE WHEN EXCLUDED.detection_key <> '' THEN EXCLUDED.detection_key ELSE runtime_alerts.detection_key END,
+  shadow = runtime_alerts.shadow AND EXCLUDED.shadow,
+  peak_severity = CASE
+    WHEN axivow_severity_rank(EXCLUDED.peak_severity) > axivow_severity_rank(runtime_alerts.peak_severity) THEN EXCLUDED.peak_severity
+    ELSE runtime_alerts.peak_severity END,
+  first_detection_name = CASE WHEN runtime_alerts.first_detection_name = '' THEN EXCLUDED.first_detection_name ELSE runtime_alerts.first_detection_name END,
+  latest_detection_name = CASE WHEN EXCLUDED.latest_detection_name <> '' THEN EXCLUDED.latest_detection_name ELSE runtime_alerts.latest_detection_name END,
+  latest_judgment_id = COALESCE(EXCLUDED.latest_judgment_id, runtime_alerts.latest_judgment_id),
   updated_at = now()
 RETURNING id`
 
@@ -128,7 +144,8 @@ func scanAlert(row rowScanner) (runtime.Alert, error) {
 		&evidenceIDs, &a.EffectStatus, &a.PolicyVersion, &a.ModelVersion, &scope,
 		&a.ExceptionID, &a.Comment, &a.CreatedAt, &a.UpdatedAt,
 		&a.AssetID, &a.AssetVersionID, &a.AssetLinkSource,
-		&a.DetectionName,
+		&a.DetectionName, &a.AggregationVersion, &a.DetectionKey, &a.Shadow, &a.PeakSeverity,
+		&a.FirstDetectionName, &a.LatestDetectionName, &a.LatestJudgmentID,
 		&judgmentID, &judgmentStatus, &judgmentVerdict, &judgmentRisk,
 		&judgmentConfidence, &judgmentAction, &judgmentTrigger,
 		&judgmentError, &judgmentShadow, &judgmentCreatedAt, &judgmentStale,
@@ -207,7 +224,8 @@ func alertArgs(orgID string, a runtime.Alert) ([]any, error) {
 		findingEvidenceJSON, string(a.Status), a.Count, a.FirstSeen, a.LastSeen,
 		evidenceJSON, a.EffectStatus, a.PolicyVersion, a.ModelVersion, scopeJSON,
 		a.ExceptionID, nullableID(a.AssetID), nullableID(a.AssetVersionID), a.AssetLinkSource,
-		a.DetectionName,
+		a.DetectionName, a.AggregationVersion, a.DetectionKey, a.Shadow, a.PeakSeverity,
+		a.FirstDetectionName, a.LatestDetectionName, a.LatestJudgmentID,
 	}, nil
 }
 

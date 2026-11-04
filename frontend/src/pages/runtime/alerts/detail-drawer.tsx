@@ -27,6 +27,7 @@ import type {
 } from '@/services/axivow/alerts';
 import { triageRuntimeAlert } from '@/services/axivow/alerts';
 import AlertConversation from './alert-conversation';
+import AlertDetections from './alert-detections';
 import AlertInvestigation from './investigation';
 import AlertJudgment from './judgment';
 import { DetectionSourceTag, JudgmentTag } from './judgment-ui';
@@ -265,6 +266,13 @@ export default function AlertDetailDrawer({
                 label: '会话对话',
                 children: (
                   <AlertConversation key={alert.alert_id} alert={alert} />
+                ),
+              },
+              {
+                key: 'detections',
+                label: '检测历史',
+                children: (
+                  <AlertDetections key={alert.alert_id} alert={alert} />
                 ),
               },
               ...(canReadJudgment

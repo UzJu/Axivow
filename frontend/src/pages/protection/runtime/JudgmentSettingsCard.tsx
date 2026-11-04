@@ -251,11 +251,64 @@ export default function JudgmentSettingsCard({
               ]}
             />
           </Form.Item>
+          <Form.Item
+            name="context_profile"
+            label="上下文档位"
+            tooltip="minimal 只发结构；balanced 发脱敏摘要；extended 允许更长摘录"
+          >
+            <Select
+              options={[
+                { label: 'minimal（仅结构）', value: 'minimal' },
+                { label: 'balanced（推荐）', value: 'balanced' },
+                { label: 'extended（更长摘录）', value: 'extended' },
+              ]}
+            />
+          </Form.Item>
           <Form.Item name="max_events" label="最大事件数">
             <InputNumber min={1} max={200} />
           </Form.Item>
           <Form.Item name="max_input_tokens" label="研判输入上限 (tokens)">
             <InputNumber min={1000} max={32000} step={1000} />
+          </Form.Item>
+        </Space>
+        <Divider orientation="horizontal" plain>
+          内容来源
+        </Divider>
+        <Space wrap size="large" align="start">
+          {[
+            ['user_prompt', '用户提示'],
+            ['tool_input', '工具输入'],
+            ['tool_result', '工具输出'],
+            ['memory_excerpt', '会话记忆'],
+            ['rule_observation', '规则观察文本'],
+          ].map(([name, label]) => (
+            <Form.Item
+              key={name}
+              name={['content_sources', name]}
+              label={label}
+            >
+              <Select
+                style={{ width: 150 }}
+                options={[
+                  { label: '不发送', value: 'off' },
+                  { label: '仅摘要', value: 'digest' },
+                  { label: '脱敏摘录', value: 'bounded' },
+                ]}
+              />
+            </Form.Item>
+          ))}
+          <Form.Item
+            name={['content_sources', 'memory_summary']}
+            label="记忆摘要"
+          >
+            <Select
+              style={{ width: 150 }}
+              options={[
+                { label: '不发送', value: 'off' },
+                { label: '仅结论', value: 'claims_only' },
+                { label: '摘要正文', value: 'bounded' },
+              ]}
+            />
           </Form.Item>
         </Space>
 

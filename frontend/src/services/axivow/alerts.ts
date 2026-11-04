@@ -273,3 +273,24 @@ export async function triageRuntimeAlert(
     },
   );
 }
+
+export type RuntimeAlertDetectionEvent = {
+  detection_id: string;
+  alert_id: string;
+  judgment_id?: string;
+  detection_name?: string;
+  category?: string;
+  category_label?: string;
+  severity?: string;
+  shadow: boolean;
+  reason?: string;
+  created_at: string;
+};
+
+/** GET /api/v1/runtime/alerts/{alertID}/detections：不可变的检测历史。 */
+export async function listAlertDetections(alertId: string) {
+  return request<{ items: RuntimeAlertDetectionEvent[] }>(
+    `/api/v1/runtime/alerts/${encodeURIComponent(alertId)}/detections`,
+    { method: 'GET' },
+  );
+}

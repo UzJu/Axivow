@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
   listRuntimeAlerts: vi.fn(),
   triageRuntimeAlert: vi.fn(),
   listAlertRuleCatalog: vi.fn(),
+  listAlertDetections: vi.fn(),
   listEndpoints: vi.fn(),
   getSessionTrace: vi.fn(),
   getSessionEvent: vi.fn(),
@@ -198,6 +199,7 @@ beforeEach(async () => {
   await page.viewport(1440, 1000);
   vi.clearAllMocks();
   state.permissions = ['runtime:read', 'runtime:triage'];
+  api.listAlertDetections.mockResolvedValue({ items: [] });
   api.listRuntimeAlerts.mockResolvedValue({
     items: [alert()],
     total: 1,

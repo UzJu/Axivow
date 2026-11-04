@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/jackc/pgx/v5"
@@ -67,9 +68,11 @@ func (s *Store) judgmentSettingsTx(ctx context.Context, tx pgx.Tx, orgID string)
 func (s *Store) judgmentSettings(ctx context.Context, q judgmentSettingsQuerier, orgID string) (judgment.Settings, error) {
 	item := s.defaultJudgmentSettings()
 	var events []string
+	var sourcesJSON []byte
 	err := q.QueryRow(ctx, `
 SELECT enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
        risk_block_threshold, canary_percent, shadow, profile_id, data_policy,
+       context_profile, content_sources,
        max_events, max_input_tokens,
        session_memory_enabled, session_memory_recent_window_events,
        session_memory_relevance_limit, session_memory_max_input_tokens,
@@ -79,6 +82,7 @@ SELECT enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
 FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(
 		&item.Enabled, &item.AsyncEnabled, &events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.ProfileID, &item.DataPolicy,
+		&item.ContextProfile, &sourcesJSON,
 		&item.MaxEvents, &item.MaxInputTokens,
 		&item.SessionMemory.Enabled, &item.SessionMemory.RecentWindowEvents,
 		&item.SessionMemory.RelevanceLimit, &item.SessionMemory.MaxInputTokens,
@@ -95,6 +99,17 @@ FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(
 	if events != nil {
 		item.Events = events
 	}
+	if len(sourcesJSON) > 0 {
+		if err := json.Unmarshal(sourcesJSON, &item.ContentSources); err != nil {
+			return judgment.Settings{}, err
+		}
+	}
+	if item.ContextProfile == "" {
+		item.ContextProfile = "balanced"
+	}
+	if item.ContentSources == (judgment.ContentSources{}) {
+		item.ContentSources = judgment.DefaultContentSources()
+	}
 	return item, nil
 }
 
@@ -102,7 +117,11 @@ func (s *Store) SaveJudgmentSettings(ctx context.Context, orgID string, item jud
 	if item.Events == nil {
 		item.Events = []string{}
 	}
-	err := s.pool.QueryRow(ctx, `
+	sourcesJSON, err := json.Marshal(item.ContentSources)
+	if err != nil {
+		return judgment.Settings{}, err
+	}
+	err = s.pool.QueryRow(ctx, `
 INSERT INTO runtime_judgment_settings
   (organization_id, enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
    risk_block_threshold, canary_percent, shadow, profile_id, data_policy,
@@ -111,9 +130,10 @@ INSERT INTO runtime_judgment_settings
    session_memory_relevance_limit, session_memory_max_input_tokens,
    summary_enabled, summary_profile_id, summary_segment_events,
    summary_segment_bytes, summary_max_calls_per_session,
-   summary_max_input_tokens, summary_idle_timeout_seconds, updated_at)
+   summary_max_input_tokens, summary_idle_timeout_seconds, updated_at,
+   context_profile, content_sources)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, now())
+        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, now(), $26, $27)
 ON CONFLICT (organization_id) DO UPDATE SET
   enabled = EXCLUDED.enabled, async_enabled = EXCLUDED.async_enabled,
   events = EXCLUDED.events, timeout_ms = EXCLUDED.timeout_ms,
@@ -133,9 +153,12 @@ ON CONFLICT (organization_id) DO UPDATE SET
   summary_max_calls_per_session = EXCLUDED.summary_max_calls_per_session,
   summary_max_input_tokens = EXCLUDED.summary_max_input_tokens,
   summary_idle_timeout_seconds = EXCLUDED.summary_idle_timeout_seconds,
+  context_profile = EXCLUDED.context_profile,
+  content_sources = EXCLUDED.content_sources,
   updated_at = now()
 RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
           risk_block_threshold, canary_percent, shadow, profile_id, data_policy,
+          context_profile, content_sources,
           max_events, max_input_tokens,
           session_memory_enabled, session_memory_recent_window_events,
           session_memory_relevance_limit, session_memory_max_input_tokens,
@@ -151,9 +174,11 @@ RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mo
 		item.SessionMemory.Summary.SegmentEvents, item.SessionMemory.Summary.SegmentBytes,
 		item.SessionMemory.Summary.MaxCallsPerSession, item.SessionMemory.Summary.MaxInputTokens,
 		item.SessionMemory.Summary.IdleTimeoutSeconds,
+		item.ContextProfile, sourcesJSON,
 	).Scan(
 		&item.Enabled, &item.AsyncEnabled, &item.Events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.ProfileID, &item.DataPolicy,
+		&item.ContextProfile, &sourcesJSON,
 		&item.MaxEvents, &item.MaxInputTokens,
 		&item.SessionMemory.Enabled, &item.SessionMemory.RecentWindowEvents,
 		&item.SessionMemory.RelevanceLimit, &item.SessionMemory.MaxInputTokens,

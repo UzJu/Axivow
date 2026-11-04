@@ -96,3 +96,5 @@
 - 新组织默认 `data_policy=redacted_excerpt`，支持多轮意图检测；已有组织行保持原值。`metadata_only` 必须在控制台明确提示“不发送提示正文，AI 无法判断多轮意图”。默认变更不自动改写已有组织配置。
 - 模型结论与执行语义分离：`verdict` 是分类，`recommended_action` 只是建议；后端派生 `effective_action`（allow/review/block）和 `enforceable`，Agent 只在 `effective_action=block && enforceable && !shadow` 时阻断，不能自行按 verdict/confidence 重新推断。`semantics_version=runtime-effective-1` 时按新语义执行，缺失时走旧 Agent 兼容分支。
 - `model_missing_context` 持久化在 `runtime_judgments.model_missing_context`；它只表达模型自报缺口，平台 `context_coverage` 是权威覆盖率。shadow 研判不产生实际阻断，告警必须显式展示影子标记；会话风险快路径只消费非 shadow 风险。
+- AI 告警使用 `aggregation_version=2`：`runtime_alerts` 保存首次/最新检测名称、峰值严重度、shadow 和 `latest_judgment_id`；每次命中写入不可变 `runtime_alert_detections`。告警 upsert 不允许把已执行状态、严重度或首次理由降级。`GET /api/v1/runtime/alerts/{alertID}/detections` 返回检测实例历史。
+- `runtime_judgment_settings` 支持 `context_profile`（minimal/balanced/extended）和 `content_sources`（user_prompt/tool_input/tool_result/memory_excerpt/memory_summary/rule_observation）；`bounded` 才发送脱敏正文，`keys_only`/`digest`/`off` 不发送正文。context builder 必须按这些值写 `content_visibility`，不能用 data_policy 推断。
