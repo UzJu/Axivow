@@ -9,6 +9,7 @@ vi.mock('antd-style', () => ({
     theme: {},
   }),
 }));
+
 import { render } from 'vitest-browser-react';
 import GatewayAppsPage from './index';
 
@@ -37,9 +38,21 @@ beforeEach(async () => {
   await page.viewport(1440, 1000);
   vi.clearAllMocks();
   api.listKeys.mockResolvedValue({
-    items: [{ key_id: 'k1', app_id: 'real-e2e', allowed_models: ['gpt-5'], disabled: false }],
+    items: [
+      {
+        key_id: 'k1',
+        app_id: 'real-e2e',
+        allowed_models: ['gpt-5'],
+        disabled: false,
+      },
+    ],
   });
-  api.getUsage.mockResolvedValue({ requests: 12, tokens: 340, ttft_ms: 200, blocked: 1 });
+  api.getUsage.mockResolvedValue({
+    requests: 12,
+    tokens: 340,
+    ttft_ms: 200,
+    blocked: 1,
+  });
   api.request.mockImplementation((url: string) =>
     Promise.resolve({ items: url.includes('providers') ? [] : [] }),
   );
@@ -57,6 +70,8 @@ describe('GatewayAppsPage', () => {
     await expect.element(page.getByText('k1')).toBeVisible();
     await expect.element(page.getByText('还没有配置转发路由')).toBeVisible();
     await expect.element(page.getByText('接入流程')).toBeVisible();
-    await expect.element(page.getByText('0 条', { exact: false })).toBeVisible();
+    await expect
+      .element(page.getByText('0 条', { exact: false }))
+      .toBeVisible();
   });
 });

@@ -1,13 +1,13 @@
-import { PlusOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, PlusOutlined } from '@ant-design/icons';
 import { Link, request, useNavigate, useSearchParams } from '@umijs/max';
 import {
   Alert,
+  Input as AntInput,
   App,
   Button,
-  Form,
   Divider,
+  Form,
   Input,
-  Input as AntInput,
   Modal,
   Popconfirm,
   Select,
@@ -183,7 +183,9 @@ export default function GatewayRoutesPage() {
       return;
     }
     try {
-      await replaceProviders(providers.filter((item) => item.id !== provider.id));
+      await replaceProviders(
+        providers.filter((item) => item.id !== provider.id),
+      );
       message.success('Provider 已删除');
       await loadProviders();
     } catch (err) {
@@ -195,7 +197,9 @@ export default function GatewayRoutesPage() {
     setPublishing(true);
     try {
       const res = await publishPolicy();
-      message.success(`策略已发布：版本 ${res.version}，Gateway 将在下次轮询时生效`);
+      message.success(
+        `策略已发布：版本 ${res.version}，Gateway 将在下次轮询时生效`,
+      );
     } catch (err) {
       message.error(err instanceof Error ? err.message : '发布失败');
     } finally {
@@ -216,7 +220,10 @@ export default function GatewayRoutesPage() {
 
   const openOnboarding = () => {
     onboardForm.resetFields();
-    onboardForm.setFieldsValue({ protocol: 'openai', streaming_profile: 'experience' });
+    onboardForm.setFieldsValue({
+      protocol: 'openai',
+      streaming_profile: 'experience',
+    });
     setOnboardOpen(true);
   };
 
@@ -346,12 +353,16 @@ export default function GatewayRoutesPage() {
             <Link to="/governance/policies">
               <Button>编辑检测规则</Button>
             </Link>
-            <Button onClick={openCreateRoute}>新增路由</Button>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={openCreateRoute}
+            >
+              新增路由
+            </Button>
+            <Button onClick={openOnboarding}>接入模型</Button>
             <Button loading={publishing} onClick={() => void publish()}>
               发布到网关
-            </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={openOnboarding}>
-              接入模型
             </Button>
           </>
         }
@@ -383,6 +394,7 @@ export default function GatewayRoutesPage() {
             `${(route.hosts ?? []).join(',')}|${(route.paths ?? []).join(',')}|${route.provider}`
           }
           loading={loadingRoutes}
+          size="medium"
           dataSource={routes}
           pagination={false}
           locale={{
@@ -390,6 +402,7 @@ export default function GatewayRoutesPage() {
               <EmptyState
                 title="尚未配置路由"
                 description="新增路由后，命中 Host + Path 的请求才会被转发。"
+                icon={<ApartmentOutlined />}
               />
             ),
           }}
@@ -457,33 +470,32 @@ export default function GatewayRoutesPage() {
               width: 72,
               render: (_: unknown, route: RouteItem) => (
                 <>
-                <Button
-                  type="link"
-                  size="small"
-                  style={{ padding: 0 }}
-                  onClick={() => openEditRoute(route)}
-                >
-                  编辑
-                </Button>
-                <Popconfirm
-                  title="删除该路由？"
-                  okText="删除"
-                  cancelText="取消"
-                  onConfirm={() => void deleteRoute(route)}
-                >
-                  <Button type="link" size="small" danger>
-                    删除
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ padding: 0 }}
+                    onClick={() => openEditRoute(route)}
+                  >
+                    编辑
                   </Button>
-                </Popconfirm>
+                  <Popconfirm
+                    title="删除该路由？"
+                    okText="删除"
+                    cancelText="取消"
+                    onConfirm={() => void deleteRoute(route)}
+                  >
+                    <Button type="link" size="small" danger>
+                      删除
+                    </Button>
+                  </Popconfirm>
                 </>
               ),
             },
           ]}
         />
         <div className={styles.note}>
-          strict 模式会缓冲完整响应，首 token
-          延迟等于整段生成时间；并发与缓冲的默认上限见 Gateway
-          配置，超过上限的请求会被拒绝，不会降级为流式。
+          严格模式的并发与缓冲上限由 Gateway
+          配置决定；超过上限时请求会被拒绝，不会降级为流式。
         </div>
       </SectionCard>
 
@@ -568,13 +580,17 @@ export default function GatewayRoutesPage() {
         destroyOnHidden
       >
         <Form form={onboardForm} layout="vertical" requiredMark={false}>
-          <Divider plain>
-            上游 Provider
-          </Divider>
+          <Divider plain>上游 Provider</Divider>
           <Form.Item
             name="provider_id"
             label="Provider ID"
-            rules={[{ required: true, whitespace: true, message: '请填写 Provider ID' }]}
+            rules={[
+              {
+                required: true,
+                whitespace: true,
+                message: '请填写 Provider ID',
+              },
+            ]}
             extra="例如 openai、anthropic、azure-prod；创建后用于路由引用"
           >
             <Input placeholder="openai" autoComplete="off" />
@@ -602,12 +618,13 @@ export default function GatewayRoutesPage() {
             label="上游凭证（可选）"
             extra="填写后立即加密存储，网关转发时注入并剥离客户端密钥；留空则透传客户端凭证"
           >
-            <AntInput.Password placeholder="sk-..." autoComplete="new-password" />
+            <AntInput.Password
+              placeholder="sk-..."
+              autoComplete="new-password"
+            />
           </Form.Item>
 
-          <Divider plain>
-            路由规则
-          </Divider>
+          <Divider plain>路由规则</Divider>
           <Form.Item
             name="hosts"
             label="Hosts（逗号分隔）"
@@ -627,7 +644,11 @@ export default function GatewayRoutesPage() {
           <Form.Item name="protocol" label="协议" rules={[{ required: true }]}>
             <Select options={PROTOCOL_OPTIONS} />
           </Form.Item>
-          <Form.Item name="streaming_profile" label="流式策略" rules={[{ required: true }]}>
+          <Form.Item
+            name="streaming_profile"
+            label="流式策略"
+            rules={[{ required: true }]}
+          >
             <Select options={STREAMING_OPTIONS} />
           </Form.Item>
         </Form>

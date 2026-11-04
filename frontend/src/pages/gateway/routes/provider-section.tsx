@@ -1,7 +1,18 @@
-import { PlusOutlined } from '@ant-design/icons';
-import { App, Button, Form, Input, Modal, Popconfirm, Spin, Tag, Typography } from 'antd';
+import { CloudServerOutlined, PlusOutlined } from '@ant-design/icons';
+import {
+  App,
+  Button,
+  Form,
+  Input,
+  Modal,
+  Popconfirm,
+  Spin,
+  Tag,
+  Typography,
+  theme,
+} from 'antd';
 import { useState } from 'react';
-import { EmptyState } from '@/pages/gateway/shared';
+import { EmptyState, useGatewayStyles } from '@/pages/gateway/shared';
 import {
   type GatewayProvider,
   listProviders,
@@ -47,9 +58,19 @@ function providerInitials(id: string): string {
 }
 
 function CredentialTag(props: { state?: CredentialState }) {
+  const { token } = theme.useToken();
+  const { styles } = useGatewayStyles();
   switch (props.state) {
     case 'configured':
-      return <Tag color="green">已配置凭证</Tag>;
+      return (
+        <Tag color="green">
+          <span
+            className={styles.tagDot}
+            style={{ background: token.colorSuccess }}
+          />
+          已配置凭证
+        </Tag>
+      );
     case 'missing':
       return <Tag>未配置凭证</Tag>;
     case 'unknown':
@@ -201,6 +222,7 @@ export function ProviderSection(props: {
             <EmptyState
               title="尚未配置 Provider"
               description="新增 Provider 后，路由才能绑定上游地址。"
+              icon={<CloudServerOutlined />}
             />
           )}
         </div>

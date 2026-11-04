@@ -29,29 +29,52 @@ export const useObservabilityStyles = createStyles(({ token, css }) => ({
   spacer: css`
     flex: 1;
   `,
+  traceLayout: css`
+    display: grid;
+    gap: 16px;
+    grid-template-columns: 400px minmax(0, 1fr);
+    align-items: start;
+    @media (max-width: 1200px) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  `,
+  traceListHead: css`
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 12px 16px;
+    border-bottom: 1px solid ${token.colorSplit};
+    color: ${token.colorTextTertiary};
+    font-size: 12px;
+  `,
   listBody: css`
     min-height: 280px;
   `,
   sessionLabel: css`
-    margin: 12px 0 4px;
-    padding: 0 2px;
-    font-family: ${token.fontFamilyCode};
-    font-size: 12px;
+    padding: 8px 16px;
+    border-bottom: 1px solid ${token.colorSplit};
+    background: ${token.colorFillQuaternary};
     color: ${token.colorTextTertiary};
+    font-family: ${token.fontFamilyCode};
+    font-size: 11.5px;
+    line-height: 18px;
   `,
   traceRow: css`
-    padding: 10px 12px;
-    border: 1px solid transparent;
-    border-radius: ${token.borderRadius}px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px 16px;
+    border-bottom: 1px solid ${token.colorSplit};
     cursor: pointer;
     transition: background-color 0.15s ease;
     &:hover {
-      background: ${token.colorFillTertiary};
+      background: ${token.colorFillQuaternary};
     }
   `,
   traceRowActive: css`
     background: ${token.colorPrimaryBg};
-    border-color: ${token.colorPrimaryBorder};
+    box-shadow: inset 2px 0 0 ${token.colorPrimary};
     &:hover {
       background: ${token.colorPrimaryBg};
     }
@@ -69,26 +92,32 @@ export const useObservabilityStyles = createStyles(({ token, css }) => ({
   `,
   traceRowMeta: css`
     display: flex;
-    gap: 14px;
-    margin-top: 4px;
-    font-size: 12px;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
     color: ${token.colorTextTertiary};
     font-variant-numeric: tabular-nums;
   `,
   pager: css`
     display: flex;
     align-items: center;
-    justify-content: flex-end;
     gap: 8px;
     flex-wrap: wrap;
-    margin-top: 12px;
-    padding-top: 12px;
+    margin-top: 0;
+    padding: 12px 16px;
     border-top: 1px solid ${token.colorSplit};
   `,
+  pagerTotal: css`
+    margin-right: auto;
+    color: ${token.colorTextTertiary};
+    font-size: 11.5px;
+    white-space: nowrap;
+  `,
   pagerNote: css`
-    margin-top: 6px;
-    font-size: 12px;
-    color: ${token.colorTextQuaternary};
+    padding: 0 16px 12px;
+    font-size: 11.5px;
+    color: ${token.colorTextTertiary};
+    line-height: 18px;
   `,
   muted: css`
     font-size: 12px;
@@ -157,7 +186,7 @@ export const useObservabilityStyles = createStyles(({ token, css }) => ({
     font-size: 12px;
   `,
   wfName: css`
-    width: 84px;
+    width: 88px;
     flex: none;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -167,7 +196,7 @@ export const useObservabilityStyles = createStyles(({ token, css }) => ({
   wfTrack: css`
     position: relative;
     flex: 1;
-    height: 10px;
+    height: 18px;
     overflow: hidden;
     background: ${token.colorFillQuaternary};
     border-radius: ${token.borderRadiusSM}px;

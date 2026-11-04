@@ -74,7 +74,7 @@ export const useGatewayStyles = createStyles(({ token, css }) => ({
     border-radius: ${token.borderRadiusLG}px;
   `,
   cardBody: css`
-    padding: 20px 24px;
+    padding: 24px;
   `,
   cardHead: css`
     display: flex;
@@ -92,6 +92,73 @@ export const useGatewayStyles = createStyles(({ token, css }) => ({
     color: ${token.colorTextTertiary};
     font-size: 12.5px;
     margin-top: 2px;
+  `,
+  splitLayout: css`
+    display: grid;
+    gap: 16px;
+    grid-template-columns: minmax(0, 1fr) 380px;
+    align-items: start;
+    @media (max-width: 1200px) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  `,
+  tagDot: css`
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    border-radius: 50%;
+    vertical-align: middle;
+  `,
+  num: css`
+    font-variant-numeric: tabular-nums;
+  `,
+  empty: css`
+    padding: 56px 20px;
+    text-align: center;
+  `,
+  emptyArt: css`
+    display: grid;
+    place-items: center;
+    width: 64px;
+    height: 64px;
+    margin: 0 auto 14px;
+    color: ${token.colorTextQuaternary};
+    background: ${token.colorFillQuaternary};
+    border: 1px solid ${token.colorSplit};
+    border-radius: 16px;
+    font-size: 26px;
+  `,
+  emptyTitle: css`
+    margin: 0 0 4px;
+    color: ${token.colorText};
+    font-size: 15px;
+    font-weight: 500;
+    line-height: 24px;
+  `,
+  emptyDesc: css`
+    margin: 0;
+    color: ${token.colorTextTertiary};
+    font-size: 13px;
+  `,
+  pager: css`
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    border-top: 1px solid ${token.colorSplit};
+  `,
+  pagerTotal: css`
+    margin-right: auto;
+    color: ${token.colorTextTertiary};
+    font-size: 12px;
+  `,
+  pagerNote: css`
+    padding: 0 16px 12px;
+    color: ${token.colorTextTertiary};
+    font-size: 11.5px;
+    line-height: 18px;
   `,
   mono: css`
     font-family: ${token.fontFamilyCode};

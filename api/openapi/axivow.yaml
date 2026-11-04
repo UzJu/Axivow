@@ -14,11 +14,16 @@ info:
       Bearer token, or with a one-time enrollment code for enrollment itself;
       never a web cookie. The token is returned exactly once and the server
       stores only its SHA-256.
+    - Gateway service traffic (`/gateway/bundles`, `/gateway/internal/credentials/*`
+      and `/gateway/ingest/*`) authenticates with the gateway service Bearer
+      token, never a web session.
     - Permissions are server-enforced and scoped to the deployment
       Organization; `x-permission` records the code a route requires.
 
-    First-stage scope: single self-hosted Organization, Claude Code adapter only.
-    The AI Security Gateway is NOT part of this release.
+    First-stage scope: single self-hosted Organization, Claude Code adapter
+    only. The AI Security Gateway control plane (`/gateway/*`) and gateway
+    ingest reporting are part of this release; the gateway data plane runs as a
+    separate optional process.
   license:
     name: UNLICENSED
     url: https://spdx.org/licenses/UNLICENSED.html
@@ -53,6 +58,8 @@ tags:
     description: Kill switch and recovery control actions.
   - name: audit
     description: Audit records across the control plane.
+  - name: gateway
+    description: AI 安全网关控制面（Key、路由、Provider、凭证、策略 Bundle）与网关进程上报（Bundle、凭证、Trace、DLP 事件、审计）。
 paths:
   /health:
     get:
@@ -2940,6 +2947,586 @@ paths:
                         id: { type: string }
                         name: { type: string }
 
+  # ------------------------------------------------------------------ gateway
+  /gateway/keys:
+    get:
+      operationId: listGatewayKeys
+      tags: [gateway]
+      summary: 列出虚拟 Key（不含 secret）
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Key 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayKey' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createGatewayKey
+      tags: [gateway]
+      summary: 创建虚拟 Key；secret 只在响应中出现一次
+      x-permission: gateway:write
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [app_id]
+              properties:
+                tenant_id: { type: string }
+                app_id: { type: string }
+                models:
+                  type: array
+                  items: { type: string }
+                ttl_seconds: { type: integer, minimum: 0 }
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key, secret]
+                properties:
+                  key: { $ref: '#/components/schemas/GatewayKey' }
+                  secret:
+                    type: string
+                    description: 一次性明文 `axg_<keyID>_<secret>`，服务端只存 HMAC。
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/keys/{keyID}/disable:
+    post:
+      operationId: disableGatewayKey
+      tags: [gateway]
+      summary: 禁用虚拟 Key
+      x-permission: gateway:write
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: keyID
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204': { description: 已禁用 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /gateway/routes:
+    get:
+      operationId: listGatewayRoutes
+      tags: [gateway]
+      summary: 当前路由表
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: 路由
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayRoute' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: replaceGatewayRoutes
+      tags: [gateway]
+      summary: 替换路由表并持久化
+      x-permission: gateway:write
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/GatewayRoute' }
+      responses:
+        '200':
+          description: 已保存并返回当前路由表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayRoute' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/providers:
+    get:
+      operationId: listGatewayProviders
+      tags: [gateway]
+      summary: 上游 Provider 列表
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Provider
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayProvider' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: replaceGatewayProviders
+      tags: [gateway]
+      summary: 替换 Provider 表并持久化
+      x-permission: gateway:write
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/GatewayProvider' }
+      responses:
+        '200':
+          description: 已保存并返回当前 Provider 表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayProvider' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/policy/publish:
+    post:
+      operationId: publishGatewayPolicy
+      tags: [gateway]
+      summary: 生成并签名新的 Bundle revision
+      x-permission: gateway:write
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '201':
+          description: 发布成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revision: { type: integer }
+                  version: { type: string }
+                  signature: { type: string, contentEncoding: base64 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/audit:
+    get:
+      operationId: listGatewayAudit
+      tags: [gateway]
+      summary: 请求审计
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: decision
+          in: query
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - $ref: '#/components/parameters/LimitParam'
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: 审计条目
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayAuditEvent' }
+                  has_more: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/traces:
+    get:
+      operationId: listGatewayTraces
+      tags: [gateway]
+      summary: 最近 trace（默认 24 小时）
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: app
+          in: query
+          schema: { type: string }
+        - name: model
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/LimitParam'
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Trace 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayTrace' }
+                  has_more: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/usage:
+    get:
+      operationId: getGatewayUsage
+      tags: [gateway]
+      summary: 用量聚合（默认最近 24 小时）
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: 用量
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  requests: { type: integer }
+                  tokens: { type: integer }
+                  ttft_ms: { type: integer }
+                  blocked: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/usage/series:
+    get:
+      operationId: getGatewayUsageSeries
+      tags: [gateway]
+      summary: 按小时聚合的请求、拦截与 token 用量
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: 小时桶列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayUsageSeriesPoint' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/usage/models:
+    get:
+      operationId: getGatewayUsageModels
+      tags: [gateway]
+      summary: 按模型聚合的请求与 token 用量
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: 模型用量列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayModelUsage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/credentials/{providerID}:
+    get:
+      operationId: getGatewayCredentialStatus
+      tags: [gateway]
+      summary: 查询 Provider 是否已配置凭证（不返回明文）
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: providerID
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 配置状态
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [configured]
+                properties:
+                  configured: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { description: 未配置凭证存储 }
+    put:
+      operationId: putGatewayCredential
+      tags: [gateway]
+      summary: 写入 Provider 凭证（KEK 信封加密）
+      x-permission: gateway:write
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: providerID
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [credential]
+              properties:
+                credential:
+                  type: string
+                  description: 上游 Provider 密钥明文，服务端立即加密，不落日志。
+      responses:
+        '204': { description: 已保存 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { description: 未配置 KEK 或凭证存储 }
+  /gateway/bundles:
+    get:
+      operationId: getGatewayBundle
+      tags: [gateway]
+      summary: 拉取最新签名 Bundle（服务令牌）
+      security:
+        - gatewayBearer: []
+      responses:
+        '200':
+          description: Bundle YAML
+          headers:
+            ETag: { schema: { type: string } }
+            X-Axivow-Signature:
+              schema: { type: string, contentEncoding: base64 }
+          content:
+            application/x-yaml:
+              schema: { type: string }
+        '304': { description: 未变更（If-None-Match 命中） }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: 尚未发布 Bundle }
+  /gateway/internal/credentials/{providerID}:
+    get:
+      operationId: getGatewayCredential
+      tags: [gateway]
+      summary: 网关读取 Provider 凭证明文（服务令牌）
+      security:
+        - gatewayBearer: []
+      parameters:
+        - name: providerID
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 凭证
+          headers:
+            Cache-Control: { schema: { type: string, example: "no-store" } }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  credential: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { description: 未配置凭证明文存储 }
+  /gateway/ingest/traces:
+    post:
+      operationId: ingestGatewayTraces
+      tags: [gateway]
+      summary: 批量上报 trace（最多 1000 条）
+      security:
+        - gatewayBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 1000
+                  items: { $ref: '#/components/schemas/GatewayTrace' }
+      responses:
+        '202':
+          description: 已接收
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: 超过单批 1000 条上限 }
+        '503': { description: 未配置 trace 存储 }
+  /gateway/ingest/events:
+    post:
+      operationId: ingestGatewayEvents
+      tags: [gateway]
+      summary: 批量上报 DLP 发现，写入敏感数据事件（最多 1000 条）
+      security:
+        - gatewayBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 1000
+                  items: { $ref: '#/components/schemas/GatewayFinding' }
+      responses:
+        '202':
+          description: 已接收
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: 超过单批 1000 条上限 }
+        '503': { description: 未配置事件写入存储 }
+  /gateway/ingest/audit:
+    post:
+      operationId: ingestGatewayAudit
+      tags: [gateway]
+      summary: 批量上报请求审计（最多 1000 条）
+      security:
+        - gatewayBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 1000
+                  items: { $ref: '#/components/schemas/GatewayAuditEvent' }
+      responses:
+        '202':
+          description: 已接收
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: 超过单批 1000 条上限 }
+        '503': { description: 未配置审计存储 }
+
 components:
   securitySchemes:
     sessionCookie:
@@ -2962,6 +3549,13 @@ components:
         the server stores only its SHA-256. Sent as
         `Authorization: Bearer <agent_token>` on every Agent request and in gRPC
         stream metadata.
+    gatewayBearer:
+      type: http
+      scheme: bearer
+      description: >-
+        Gateway service token from Backend `gateway.token_file`, sent as
+        `Authorization: Bearer <token>`. Used only for Bundle download, Provider
+        credential retrieval and ingest endpoints.
 
   parameters:
     CursorParam:
@@ -6029,6 +6623,137 @@ components:
             requested: { type: integer }
             unavailable: { type: integer }
             failed: { type: integer }
+
+    GatewayKey:
+      type: object
+      properties:
+        key_id: { type: string }
+        tenant_id: { type: string }
+        app_id: { type: string }
+        allowed_models:
+          type: array
+          items: { type: string }
+        disabled: { type: boolean }
+        expires_at: { type: string, format: date-time }
+    GatewayRoute:
+      type: object
+      required: [hosts, paths, provider]
+      properties:
+        hosts:
+          type: array
+          minItems: 1
+          items: { type: string }
+        paths:
+          type: array
+          minItems: 1
+          items: { type: string }
+        protocol:
+          type: string
+          enum: [openai, anthropic, openai-responses]
+        provider: { type: string }
+        streaming_profile:
+          type: string
+          enum: [experience, strict]
+    GatewayProvider:
+      type: object
+      required: [id, base_url]
+      properties:
+        id: { type: string }
+        base_url: { type: string, format: uri }
+        auth_header:
+          type: string
+          description: 注入凭证使用的头，默认 Authorization（Bearer）。
+        credential_ref:
+          type: string
+          description: 凭证 ID；配置后网关注入上游凭证并剥离客户端密钥。
+    GatewayFindingSummary:
+      type: object
+      properties:
+        rule_id: { type: string }
+        detector: { type: string }
+        field_path: { type: string }
+        action: { type: string }
+        count: { type: integer }
+    GatewayAuditEvent:
+      type: object
+      required: [event_id, occurred_at]
+      properties:
+        event_id: { type: string }
+        occurred_at: { type: string, format: date-time }
+        tenant_id: { type: string }
+        app_id: { type: string }
+        key_id: { type: string }
+        request_id: { type: string }
+        route_id: { type: string }
+        protocol: { type: string }
+        provider: { type: string }
+        model: { type: string }
+        decision: { type: string }
+        matched_rule_ids:
+          type: array
+          items: { type: string }
+        action: { type: string }
+        http_status: { type: integer }
+        latency_ms: { type: integer }
+        ttft_ms: { type: integer }
+        stream: { type: boolean }
+        findings:
+          type: array
+          items: { $ref: '#/components/schemas/GatewayFindingSummary' }
+    GatewayTrace:
+      type: object
+      required: [id, started_at]
+      properties:
+        id: { type: string }
+        session_id: { type: string }
+        app_id: { type: string }
+        model: { type: string }
+        status: { type: string, description: HTTP 状态或 `blocked`。 }
+        started_at: { type: string, format: date-time }
+        latency_ms: { type: integer }
+        ttft_ms: { type: integer }
+        input_tokens: { type: integer }
+        output_tokens: { type: integer }
+        spans:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              start_ms: { type: integer }
+              duration_ms: { type: integer }
+              status: { type: string }
+    GatewayFinding:
+      type: object
+      required: [trace_id, direction, decision]
+      properties:
+        trace_id: { type: string }
+        direction:
+          type: string
+          enum: [request, response]
+        app_id: { type: string }
+        model: { type: string }
+        categories:
+          type: array
+          items: { type: string }
+        decision: { type: string }
+        observed_at: { type: string, format: date-time }
+    GatewayUsageSeriesPoint:
+      type: object
+      required: [bucket, requests, blocked, tokens, ttft_ms]
+      properties:
+        bucket: { type: string, format: date-time }
+        requests: { type: integer }
+        blocked: { type: integer }
+        tokens: { type: integer }
+        ttft_ms: { type: integer }
+    GatewayModelUsage:
+      type: object
+      required: [model, requests, tokens]
+      properties:
+        model: { type: string }
+        requests: { type: integer }
+        tokens: { type: integer }
 
 security:
   - sessionCookie: []

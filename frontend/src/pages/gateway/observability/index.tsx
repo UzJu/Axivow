@@ -1,13 +1,15 @@
-import { ReloadOutlined } from '@ant-design/icons';
+import {
+  LineChartOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
 import { history } from '@umijs/max';
 import {
   Alert,
   Button,
-  Col,
   DatePicker,
   Descriptions,
   Input,
-  Row,
   Select,
   Space,
   Spin,
@@ -20,14 +22,14 @@ import {
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useEffect, useMemo, useState } from 'react';
-import { listTraces, type GatewayTrace } from '@/services/axivow/gateway';
+import { type GatewayTrace, listTraces } from '@/services/axivow/gateway';
 import {
   EmptyState,
+  formatDuration,
+  formatTime,
   PageHeader,
   SectionCard,
   StatusTag,
-  formatDuration,
-  formatTime,
   useGatewayStyles,
 } from '../shared';
 import { useObservabilityStyles } from './styles';
@@ -89,21 +91,25 @@ function formatTokens(value?: number): string {
 }
 
 function groupApps(traces: GatewayTrace[]): string {
-  const apps = [...new Set(traces.map((trace) => trace.app_id).filter(Boolean))];
+  const apps = [
+    ...new Set(traces.map((trace) => trace.app_id).filter(Boolean)),
+  ];
   return apps.length > 0 ? apps.join(' / ') : '—';
+}
+
+function spanColor(name: string, index: number, fallback: string): string {
+  const value = name.toLowerCase();
+  if (/detect|inspect|检测|评分/.test(value)) return '#722ed1';
+  if (/upstream|首包/.test(value)) return '#13c2c2';
+  if (/stream|生成|转发/.test(value)) return '#91caff';
+  if (/gateway|网关|认证|策略|接收/.test(value)) return '#8c8c8c';
+  return index % 2 === 0 ? fallback : '#13c2c2';
 }
 
 function TraceOverview({ trace }: { trace: GatewayTrace }) {
   const { styles } = useObservabilityStyles();
   const { token } = theme.useToken();
   const spans = trace.spans ?? [];
-  const palette = [
-    token.colorPrimary,
-    token.colorWarning,
-    token.colorSuccess,
-    token.colorInfo,
-    token.colorError,
-  ];
   const spanEnd = spans.reduce(
     (max, span) => Math.max(max, span.start_ms + span.duration_ms),
     0,
@@ -146,7 +152,11 @@ function TraceOverview({ trace }: { trace: GatewayTrace }) {
                     style={{
                       left: `${left}%`,
                       width: `${width}%`,
-                      background: palette[index % palette.length],
+                      background: spanColor(
+                        span.name,
+                        index,
+                        token.colorPrimary,
+                      ),
                     }}
                   />
                 </div>
@@ -176,7 +186,11 @@ function TraceOverview({ trace }: { trace: GatewayTrace }) {
             label: '总 tokens',
             children: formatTokens(totalTokens(trace)),
           },
-          { key: 'ttft', label: 'TTFT', children: formatDuration(trace.ttft_ms) },
+          {
+            key: 'ttft',
+            label: 'TTFT',
+            children: formatDuration(trace.ttft_ms),
+          },
         ]}
       />
     </div>
@@ -195,6 +209,7 @@ export default function GatewayObservabilityPage() {
 
   const [range, setRange] = useState<RangeKey>('24h');
   const [pinTime, setPinTime] = useState<Dayjs | null>(null);
+  const [search, setSearch] = useState('');
   const [appDraft, setAppDraft] = useState('');
   const [modelDraft, setModelDraft] = useState('');
   const [appliedApp, setAppliedApp] = useState('');
@@ -215,7 +230,11 @@ export default function GatewayObservabilityPage() {
     const hours = range === '1h' ? 1 : range === '24h' ? 24 : 24 * 7;
     const to = dayjs();
     const label =
-      range === '1h' ? '最近 1 小时' : range === '24h' ? '最近 24 小时' : '最近 7 天';
+      range === '1h'
+        ? '最近 1 小时'
+        : range === '24h'
+          ? '最近 24 小时'
+          : '最近 7 天';
     return { from: to.subtract(hours, 'hour'), to, label };
   }, [range, pinTime, reloadTick]);
 
@@ -238,7 +257,9 @@ export default function GatewayObservabilityPage() {
         setItems(list);
         setHasMore(Boolean(res.has_more));
         setSelectedId((prev) => {
-          const found = prev ? list.find((item) => item.id === prev) : undefined;
+          const found = prev
+            ? list.find((item) => item.id === prev)
+            : undefined;
           return found?.id ?? list[0]?.id ?? null;
         });
       } catch (err) {
@@ -262,9 +283,19 @@ export default function GatewayObservabilityPage() {
     [items, selectedId],
   );
 
+  const query = search.trim().toLowerCase();
+  const filteredItems = useMemo(() => {
+    if (!query) return items;
+    return items.filter((trace) =>
+      [trace.id, trace.session_id, trace.app_id].some((value) =>
+        (value ?? '').toLowerCase().includes(query),
+      ),
+    );
+  }, [items, query]);
+
   const groups = useMemo(() => {
     const map = new Map<string, GatewayTrace[]>();
-    for (const trace of items) {
+    for (const trace of filteredItems) {
       if (!matchStatus(trace.status, statusFilter)) continue;
       const key = trace.session_id || '';
       const list = map.get(key) ?? [];
@@ -277,7 +308,7 @@ export default function GatewayObservabilityPage() {
       traces,
       apps: groupApps(traces),
     }));
-  }, [items, statusFilter]);
+  }, [filteredItems, statusFilter]);
 
   const applyFilters = () => {
     setAppliedApp(appDraft.trim());
@@ -365,6 +396,14 @@ export default function GatewayObservabilityPage() {
 
       <div className={styles.toolbar}>
         <Input
+          allowClear
+          prefix={<SearchOutlined />}
+          placeholder="搜索 trace / 会话 / 应用"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          style={{ width: 240 }}
+        />
+        <Input
           placeholder="应用（回车查询）"
           value={appDraft}
           allowClear
@@ -411,15 +450,23 @@ export default function GatewayObservabilityPage() {
         <span>查询 {rangeWindow.label}</span>
         <span className={styles.sep}>|</span>
         <span>已加载 {items.length} 条</span>
+        {query ? (
+          <>
+            <span className={styles.sep}>|</span>
+            <span>筛选后 {filteredItems.length} 条</span>
+          </>
+        ) : null}
         <span className={styles.sep}>|</span>
         <span>{hasMore ? '还有更多结果' : '已到末尾'}</span>
         {hasMore ? (
           <Tag color="orange">
-            {pageCapReached ? '已到 200 页上限' : '结果未加载完，请翻页或缩小范围'}
+            {pageCapReached
+              ? '已到 200 页上限'
+              : '结果未加载完，请翻页或缩小范围'}
           </Tag>
         ) : null}
         <span className={styles.spacer} />
-        <span>最多 200 页</span>
+        <span>正文捕获与保留策略由 Gateway 配置控制</span>
       </div>
 
       {noTrace ? (
@@ -427,245 +474,250 @@ export default function GatewayObservabilityPage() {
           <EmptyState
             title="暂无 trace"
             description="Gateway 未接入，或 trace 存储未开启；这里只显示真实经过网关的请求，不用示例数据填充。"
+            icon={<LineChartOutlined />}
           />
         </SectionCard>
       ) : (
-        <Row gutter={[16, 16]}>
-          <Col style={{ flex: '1 1 560px', minWidth: 0 }}>
-            <SectionCard
-              title="按会话分组"
-              extra={<span className={styles.muted}>最近优先</span>}
-            >
-              <Spin spinning={loading}>
-                <div className={styles.listBody}>
-                    {groups.length === 0 ? (
-                      <EmptyState
-                        title={error ? 'trace 加载失败' : '当前筛选下没有 trace'}
-                        description={
-                          error
-                            ? '请稍后重试或检查 Gateway 服务状态。'
-                            : '调整状态筛选或时间范围后重试。'
-                        }
-                      />
-                    ) : (
-                      groups.map((group) => (
-                        <div key={group.key || '__ungrouped__'}>
-                          <div className={styles.sessionLabel}>
-                            {group.label} · {group.apps} · {group.traces.length} 条
-                          </div>
-                          {group.traces.map((trace) => (
-                            <div
-                              key={trace.id}
-                              className={cx(
-                                styles.traceRow,
-                                selected?.id === trace.id && styles.traceRowActive,
-                              )}
-                              onClick={() => selectTrace(trace.id)}
-                            >
-                              <div className={styles.traceRowTop}>
-                                <span className={styles.traceRowTitle}>
-                                  {formatTime(trace.started_at)} ·{' '}
-                                  {trace.model || '未知模型'}
-                                </span>
-                                <TraceStatusTag status={trace.status} />
-                              </div>
-                              <div className={styles.traceRowMeta}>
-                                <span>{formatDuration(trace.latency_ms)}</span>
-                                <span>{formatTokens(totalTokens(trace))} tok</span>
-                                <span>TTFT {formatDuration(trace.ttft_ms)}</span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                  <div className={styles.pager}>
-                    <Select
-                      size="small"
-                      value={pageSize}
-                      onChange={changePageSize}
-                      style={{ width: 92 }}
-                      options={PAGE_SIZES.map((size) => ({
-                        value: size,
-                        label: `${size} / 页`,
-                      }))}
-                    />
-                    <Button
-                      size="small"
-                      disabled={page <= 1}
-                      onClick={() => setPage((current) => current - 1)}
-                    >
-                      上一页
-                    </Button>
-                    <span className={styles.muted}>
-                      第 {page} / {MAX_PAGES} 页
-                    </span>
-                    <Button
-                      size="small"
-                      disabled={!hasMore || pageCapReached}
-                      onClick={() => setPage((current) => current + 1)}
-                    >
-                      下一页
-                    </Button>
-                  </div>
-                  <div className={styles.pagerNote}>
-                    最多浏览前 200 页；更早数据请用上方「定位时间」或缩小时间范围。
-                  </div>
-                </Spin>
-            </SectionCard>
-          </Col>
-
-          <Col style={{ flex: '0 0 480px', minWidth: 0 }}>
-            <SectionCard>
-              {selected ? (
-                <>
-                  <div className={styles.detailHead}>
-                    <div className={styles.detailHeadMain}>
-                      <Space size={8} wrap>
-                        <span className={styles.traceId}>{selected.id}</span>
-                        <TraceStatusTag status={selected.status} />
-                      </Space>
-                      <div className={styles.detailMeta}>
-                        <span>{selected.app_id || '—'}</span>
-                        <span>·</span>
-                        <span>{selected.model || '—'}</span>
-                        <span>·</span>
-                        <span className={styles.mono}>
-                          {selected.session_id || '未分组会话'}
-                        </span>
-                        <span>·</span>
-                        <span>{formatTime(selected.started_at)}</span>
-                      </div>
-                    </div>
-                    <div className={styles.detailStats}>
-                      <div>
-                        <span className={styles.latency}>
-                          {formatDuration(selected.latency_ms)}
-                        </span>{' '}
-                        总延迟
-                      </div>
-                      <div>{formatTokens(totalTokens(selected))} tokens</div>
-                    </div>
-                  </div>
-                  <Tabs
-                    size="small"
-                    activeKey={tab}
-                    onChange={setTab}
-                    items={[
-                      {
-                        key: 'overview',
-                        label: '概览',
-                        children: <TraceOverview trace={selected} />,
-                      },
-                      {
-                        key: 'io',
-                        label: '输入输出',
-                        children: (
-                          <EmptyState
-                            title="正文未捕获"
-                            description="后端 trace 接口未提供输入输出正文；正文捕获由 Gateway YAML 配置控制，开启后也仅展示脱敏内容。"
-                          />
-                        ),
-                      },
-                      {
-                        key: 'detect',
-                        label: '检测与评分',
-                        children: (
-                          <>
-                            <EmptyState
-                              title="该 trace 未提供检测结果"
-                              description="后端 trace 数据未关联 findings 或风险评分；检测结论与执行结果请以请求记录中的安全决策为准。"
-                            />
-                            <div className={styles.center}>
-                              <Button
-                                type="link"
-                                onClick={() => history.push('/gateway/requests')}
-                              >
-                                前往请求记录
-                              </Button>
-                            </div>
-                          </>
-                        ),
-                      },
-                      {
-                        key: 'meta',
-                        label: '元数据',
-                        children: (
-                          <Descriptions
-                            size="small"
-                            bordered
-                            column={1}
-                            items={[
-                              {
-                                key: 'id',
-                                label: 'trace id',
-                                children: (
-                                  <span className={styles.mono}>
-                                    {selected.id}
-                                  </span>
-                                ),
-                              },
-                              {
-                                key: 'session',
-                                label: 'session',
-                                children: (
-                                  <span className={styles.mono}>
-                                    {selected.session_id || '未分组会话'}
-                                  </span>
-                                ),
-                              },
-                              {
-                                key: 'app',
-                                label: '应用',
-                                children: selected.app_id || '—',
-                              },
-                              {
-                                key: 'model',
-                                label: '模型',
-                                children: selected.model || '—',
-                              },
-                              {
-                                key: 'status',
-                                label: '状态',
-                                children: (
-                                  <TraceStatusTag status={selected.status} />
-                                ),
-                              },
-                              {
-                                key: 'started',
-                                label: 'started_at',
-                                children: (
-                                  <span className={styles.mono}>
-                                    {selected.started_at}
-                                  </span>
-                                ),
-                              },
-                              {
-                                key: 'latency',
-                                label: '总延迟',
-                                children: formatDuration(selected.latency_ms),
-                              },
-                              {
-                                key: 'ttft',
-                                label: 'TTFT',
-                                children: formatDuration(selected.ttft_ms),
-                              },
-                            ]}
-                          />
-                        ),
-                      },
-                    ]}
+        <div className={styles.traceLayout}>
+          <SectionCard noPadding>
+            <div className={styles.traceListHead}>
+              <span>按会话分组</span>
+              <span>最近优先</span>
+            </div>
+            <Spin spinning={loading}>
+              <div className={styles.listBody}>
+                {groups.length === 0 ? (
+                  <EmptyState
+                    title={error ? 'trace 加载失败' : '当前筛选下没有 trace'}
+                    description={
+                      error
+                        ? '请稍后重试或检查 Gateway 服务状态。'
+                        : '调整状态筛选或时间范围后重试。'
+                    }
                   />
-                </>
-              ) : (
-                <div className={styles.detailEmpty}>
-                  选择左侧 trace 查看调用链、Token 与元数据。
+                ) : (
+                  groups.map((group) => (
+                    <div key={group.key || '__ungrouped__'}>
+                      <div className={styles.sessionLabel}>
+                        {group.label} · {group.apps} · {group.traces.length} 条
+                      </div>
+                      {group.traces.map((trace) => (
+                        <div
+                          key={trace.id}
+                          className={cx(
+                            styles.traceRow,
+                            selected?.id === trace.id && styles.traceRowActive,
+                          )}
+                          onClick={() => selectTrace(trace.id)}
+                        >
+                          <div className={styles.traceRowTop}>
+                            <span className={styles.traceRowTitle}>
+                              {formatTime(trace.started_at)} ·{' '}
+                              {trace.model || '未知模型'}
+                            </span>
+                            <TraceStatusTag status={trace.status} />
+                          </div>
+                          <div className={styles.traceRowMeta}>
+                            <span>{formatDuration(trace.latency_ms)}</span>
+                            <span>{formatTokens(totalTokens(trace))} tok</span>
+                            <span>TTFT {formatDuration(trace.ttft_ms)}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className={styles.pager}>
+                <span className={styles.pagerTotal}>
+                  已加载 {items.length} 条
+                </span>
+                <Select
+                  size="small"
+                  value={pageSize}
+                  onChange={changePageSize}
+                  style={{ width: 92 }}
+                  options={PAGE_SIZES.map((size) => ({
+                    value: size,
+                    label: `${size} / 页`,
+                  }))}
+                />
+                <Button
+                  size="small"
+                  aria-label="上一页"
+                  disabled={page <= 1}
+                  onClick={() => setPage((current) => current - 1)}
+                >
+                  ‹
+                </Button>
+                <span className={styles.muted}>
+                  第 {page} / {MAX_PAGES} 页
+                </span>
+                <Button
+                  size="small"
+                  aria-label="下一页"
+                  disabled={!hasMore || pageCapReached}
+                  onClick={() => setPage((current) => current + 1)}
+                >
+                  ›
+                </Button>
+              </div>
+              <div className={styles.pagerNote}>
+                最多浏览前 200 页；更早数据请用上方「定位时间」或缩小时间范围。
+              </div>
+            </Spin>
+          </SectionCard>
+
+          <SectionCard>
+            {selected ? (
+              <>
+                <div className={styles.detailHead}>
+                  <div className={styles.detailHeadMain}>
+                    <Space size={8} wrap>
+                      <span className={styles.traceId}>{selected.id}</span>
+                      <TraceStatusTag status={selected.status} />
+                    </Space>
+                    <div className={styles.detailMeta}>
+                      <span>{selected.app_id || '—'}</span>
+                      <span>·</span>
+                      <span>{selected.model || '—'}</span>
+                      <span>·</span>
+                      <span className={styles.mono}>
+                        {selected.session_id || '未分组会话'}
+                      </span>
+                      <span>·</span>
+                      <span>{formatTime(selected.started_at)}</span>
+                    </div>
+                  </div>
+                  <div className={styles.detailStats}>
+                    <div>
+                      <span className={styles.latency}>
+                        {formatDuration(selected.latency_ms)}
+                      </span>{' '}
+                      总延迟
+                    </div>
+                    <div>{formatTokens(totalTokens(selected))} tokens</div>
+                    <div>TTFT {formatDuration(selected.ttft_ms)}</div>
+                  </div>
                 </div>
-              )}
-            </SectionCard>
-          </Col>
-        </Row>
+                <Tabs
+                  size="small"
+                  tabBarGutter={20}
+                  activeKey={tab}
+                  onChange={setTab}
+                  items={[
+                    {
+                      key: 'overview',
+                      label: '概览',
+                      children: <TraceOverview trace={selected} />,
+                    },
+                    {
+                      key: 'io',
+                      label: '输入输出',
+                      children: (
+                        <EmptyState
+                          title="正文未捕获"
+                          description="后端 trace 接口未提供输入输出正文；正文捕获由 Gateway YAML 配置控制，开启后也仅展示脱敏内容。"
+                        />
+                      ),
+                    },
+                    {
+                      key: 'detect',
+                      label: '检测与评分',
+                      children: (
+                        <>
+                          <EmptyState
+                            title="该 trace 未提供检测结果"
+                            description="后端 trace 数据未关联 findings 或风险评分；检测结论与执行结果请以请求记录中的安全决策为准。"
+                          />
+                          <div className={styles.center}>
+                            <Button
+                              type="link"
+                              onClick={() => history.push('/gateway/requests')}
+                            >
+                              前往请求记录
+                            </Button>
+                          </div>
+                        </>
+                      ),
+                    },
+                    {
+                      key: 'meta',
+                      label: '元数据',
+                      children: (
+                        <Descriptions
+                          size="small"
+                          bordered
+                          column={1}
+                          items={[
+                            {
+                              key: 'id',
+                              label: 'trace id',
+                              children: (
+                                <span className={styles.mono}>
+                                  {selected.id}
+                                </span>
+                              ),
+                            },
+                            {
+                              key: 'session',
+                              label: 'session',
+                              children: (
+                                <span className={styles.mono}>
+                                  {selected.session_id || '未分组会话'}
+                                </span>
+                              ),
+                            },
+                            {
+                              key: 'app',
+                              label: '应用',
+                              children: selected.app_id || '—',
+                            },
+                            {
+                              key: 'model',
+                              label: '模型',
+                              children: selected.model || '—',
+                            },
+                            {
+                              key: 'status',
+                              label: '状态',
+                              children: (
+                                <TraceStatusTag status={selected.status} />
+                              ),
+                            },
+                            {
+                              key: 'started',
+                              label: 'started_at',
+                              children: (
+                                <span className={styles.mono}>
+                                  {selected.started_at}
+                                </span>
+                              ),
+                            },
+                            {
+                              key: 'latency',
+                              label: '总延迟',
+                              children: formatDuration(selected.latency_ms),
+                            },
+                            {
+                              key: 'ttft',
+                              label: 'TTFT',
+                              children: formatDuration(selected.ttft_ms),
+                            },
+                          ]}
+                        />
+                      ),
+                    },
+                  ]}
+                />
+              </>
+            ) : (
+              <div className={styles.detailEmpty}>
+                选择左侧 trace 查看调用链、Token 与元数据。
+              </div>
+            )}
+          </SectionCard>
+        </div>
       )}
     </div>
   );

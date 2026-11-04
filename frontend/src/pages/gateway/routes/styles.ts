@@ -25,9 +25,9 @@ export const useRoutesStyles = createStyles(({ token, css }) => ({
   providerCard: css`
     display: flex;
     align-items: flex-start;
-    gap: 12px;
+    gap: 14px;
     min-width: 0;
-    padding: 16px 18px;
+    padding: 18px 20px;
     background: ${token.colorBgContainer};
     border: 1px solid ${token.colorSplit};
     border-radius: ${token.borderRadiusLG}px;
@@ -100,8 +100,6 @@ export const useRoutesStyles = createStyles(({ token, css }) => ({
   `,
   note: css`
     margin-top: 12px;
-    padding-top: 12px;
-    border-top: 1px solid ${token.colorSplit};
     color: ${token.colorTextTertiary};
     font-size: 12px;
     line-height: 20px;

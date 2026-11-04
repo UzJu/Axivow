@@ -55,7 +55,11 @@ describe('GatewayRoutesPage', () => {
         <GatewayRoutesPage />
       </AntApp>,
     );
-    await expect.element(page.getByRole('heading', { name: '尚未配置 Provider' })).toBeVisible();
-    await expect.element(page.getByRole('heading', { name: '尚未配置路由' })).toBeVisible();
+    await expect
+      .element(page.getByRole('heading', { name: '尚未配置 Provider' }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole('heading', { name: '尚未配置路由' }))
+      .toBeVisible();
   });
 });
