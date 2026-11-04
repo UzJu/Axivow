@@ -19,15 +19,15 @@ import (
 // savepoint and bulk statements. The previous per-event savepoint approach was
 // superlinear inside one ingestion transaction and dominated long-session
 // ingestion.
-func (s *Store) recordSessionMemoryBatch(ctx context.Context, tx pgx.Tx, orgID, sessionID string, events []runtime.Event) {
-	if !s.sessionMemoryEnabled || len(events) == 0 {
+func (s *Store) recordSessionMemoryBatch(ctx context.Context, tx pgx.Tx, orgID, sessionID string, events []runtime.Event, dataPolicy string) {
+	if len(events) == 0 {
 		return
 	}
 	if _, err := tx.Exec(ctx, "SAVEPOINT session_memory_batch"); err != nil {
 		slog.Warn("创建会话记忆批保存点失败", "session_id", sessionID, "error", err)
 		return
 	}
-	if err := s.writeSessionMemoryBatch(ctx, tx, orgID, sessionID, events); err != nil {
+	if err := s.writeSessionMemoryBatch(ctx, tx, orgID, sessionID, events, dataPolicy); err != nil {
 		if _, rbErr := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT session_memory_batch"); rbErr != nil {
 			slog.Warn("回滚会话记忆批保存点失败", "session_id", sessionID, "error", rbErr)
 		}
@@ -40,8 +40,8 @@ func (s *Store) recordSessionMemoryBatch(ctx context.Context, tx pgx.Tx, orgID, 
 	}
 }
 
-func (s *Store) writeSessionMemoryBatch(ctx context.Context, tx pgx.Tx, orgID, sessionID string, events []runtime.Event) error {
-	contentAllowed := strings.EqualFold(s.sessionMemoryDataPolicy, "redacted_excerpt")
+func (s *Store) writeSessionMemoryBatch(ctx context.Context, tx pgx.Tx, orgID, sessionID string, events []runtime.Event, dataPolicy string) error {
+	contentAllowed := strings.EqualFold(dataPolicy, "redacted_excerpt")
 	var (
 		existingTotal, existingCovered int64
 		existingStatus, existingError  string

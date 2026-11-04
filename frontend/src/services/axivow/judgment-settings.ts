@@ -2,6 +2,27 @@ import { request } from '@umijs/max';
 import { mutationHeaders } from './mutations';
 
 export type JudgmentFailureMode = 'observe' | 'closed';
+export type RuntimeDataPolicy = 'metadata_only' | 'redacted_excerpt';
+
+export type SessionMemorySummarySettings = {
+  /** 语义摘要由 Worker 异步生成；需要先启用会话记忆。 */
+  enabled: boolean;
+  /** 留空使用系统默认模型或部署配置。 */
+  profile_id: string;
+  segment_events: number;
+  segment_bytes: number;
+  max_calls_per_session: number;
+  max_input_tokens: number;
+};
+
+export type SessionMemorySettings = {
+  /** 会话记忆快照：关闭后不采集、不读取，也不提供 /memory API。 */
+  enabled: boolean;
+  recent_window_events: number;
+  relevance_limit: number;
+  max_input_tokens: number;
+  summary: SessionMemorySummarySettings;
+};
 
 export type RuntimeJudgmentSettings = {
   /** 同步兜底研判：规则未给出决策时才调用模型。 */
@@ -15,6 +36,13 @@ export type RuntimeJudgmentSettings = {
   risk_block_threshold: number;
   canary_percent: number;
   shadow: boolean;
+  /** 留空使用系统默认模型 Profile。 */
+  profile_id: string;
+  /** metadata_only 不发送正文；redacted_excerpt 才发送脱敏摘录。 */
+  data_policy: RuntimeDataPolicy;
+  max_events: number;
+  max_input_tokens: number;
+  session_memory: SessionMemorySettings;
   updated_at?: string;
 };
 
@@ -52,23 +80,68 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
   risk_block_threshold: 0,
   canary_percent: 100,
   shadow: false,
+  profile_id: '',
+  data_policy: 'metadata_only',
+  max_events: 40,
+  max_input_tokens: 8000,
+  session_memory: {
+    enabled: false,
+    recent_window_events: 20,
+    relevance_limit: 20,
+    max_input_tokens: 12000,
+    summary: {
+      enabled: false,
+      profile_id: '',
+      segment_events: 50,
+      segment_bytes: 65536,
+      max_calls_per_session: 40,
+      max_input_tokens: 12000,
+    },
+  },
 };
+
+/**
+ * 兼容旧服务端：新增字段缺失时使用默认值，但不会把未知值猜成启用。
+ * 会话记忆与摘要必须整体合并，避免只返回部分嵌套对象时 Form 出现 undefined。
+ */
+export function normalizeJudgmentSettings(
+  value: Partial<RuntimeJudgmentSettings> | null | undefined,
+): RuntimeJudgmentSettings {
+  const memory = value?.session_memory;
+  const summary = memory?.summary;
+  return {
+    ...defaultJudgmentSettings,
+    ...value,
+    events: value?.events?.length
+      ? [...value.events]
+      : [...defaultJudgmentSettings.events],
+    session_memory: {
+      ...defaultJudgmentSettings.session_memory,
+      ...memory,
+      summary: {
+        ...defaultJudgmentSettings.session_memory.summary,
+        ...summary,
+      },
+    },
+  };
+}
 
 export function getJudgmentSettings() {
   return request<RuntimeJudgmentSettings>('/api/v1/runtime/judgment-settings', {
     method: 'GET',
-  });
+  }).then(normalizeJudgmentSettings);
 }
 
 export async function saveJudgmentSettings(
   value: RuntimeJudgmentSettings,
 ): Promise<RuntimeJudgmentSettings> {
-  return request<RuntimeJudgmentSettings>(
+  const saved = await request<RuntimeJudgmentSettings>(
     '/api/v1/runtime/judgment-settings',
     {
       method: 'PUT',
       headers: await mutationHeaders(),
-      data: value,
+      data: normalizeJudgmentSettings(value),
     },
   );
+  return normalizeJudgmentSettings(saved);
 }

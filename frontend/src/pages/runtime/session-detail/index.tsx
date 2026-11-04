@@ -9,6 +9,7 @@ export default function SessionTracePage() {
   const { initialState } = useModel('@@initialState');
   const permissions = initialState?.currentUser?.permissions ?? [];
   const canReadJudgment = permissions.includes('runtime:judgment_read');
+  const canRunJudgment = permissions.includes('runtime:judgment_run');
 
   if (!id) {
     return <Alert type="warning" showIcon title="缺少会话 ID" />;
@@ -17,7 +18,11 @@ export default function SessionTracePage() {
     <Flex vertical gap="middle">
       <SessionObservability sessionId={id} showTerminalLink />
       <SessionAiRisk sessionId={id} canRead={canReadJudgment} />
-      <SessionMemoryCard sessionId={id} canRead={canReadJudgment} />
+      <SessionMemoryCard
+        sessionId={id}
+        canRead={canReadJudgment}
+        canRebuild={canRunJudgment}
+      />
     </Flex>
   );
 }

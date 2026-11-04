@@ -1,6 +1,7 @@
 import { DatabaseOutlined, ReloadOutlined } from '@ant-design/icons';
 import {
   Alert,
+  App,
   Button,
   Card,
   Descriptions,
@@ -25,10 +26,13 @@ import { formatAlertTime } from '@/pages/runtime/alerts/model';
 import { getSessionEvent, type TraceEvent } from '@/services/axivow/runtime';
 import {
   getSessionMemory,
+  listSessionMemoryVersions,
+  rebuildSessionMemory,
   type SessionMemory,
   type SessionMemoryCoverage,
   type SessionMemoryKey,
   type SessionMemoryRecent,
+  type SessionMemorySummary,
 } from '@/services/axivow/session-memory';
 import SessionMemorySummaryView from './summary';
 
@@ -299,10 +303,14 @@ function CoverageView({
 export default function SessionMemoryCard({
   sessionId,
   canRead,
+  canRebuild = false,
 }: {
   sessionId: string;
   canRead: boolean;
+  /** runtime:judgment_run；只控制手动重建按钮，读取权限仍独立。 */
+  canRebuild?: boolean;
 }) {
+  const { message } = App.useApp();
   const [data, setData] = useState<SessionMemory | null>(null);
   const [failure, setFailure] = useState<LoadFailure | null>(null);
   const [loading, setLoading] = useState(canRead);
@@ -310,6 +318,9 @@ export default function SessionMemoryCard({
   const [eventDetail, setEventDetail] = useState<TraceEvent | null>(null);
   const [eventError, setEventError] = useState<string | null>(null);
   const [eventLoading, setEventLoading] = useState(false);
+  const [versions, setVersions] = useState<SessionMemorySummary[]>([]);
+  const [versionsError, setVersionsError] = useState('');
+  const [rebuilding, setRebuilding] = useState(false);
 
   const requestSeq = useRef(0);
   const aliveRef = useRef(true);
@@ -353,6 +364,52 @@ export default function SessionMemoryCard({
       requestSeq.current += 1;
     };
   }, [canRead, load, sessionId]);
+
+  useEffect(() => {
+    if (
+      !canRead ||
+      data?.session_id !== sessionId ||
+      !data?.summary?.available
+    ) {
+      setVersions([]);
+      setVersionsError('');
+      return;
+    }
+    let active = true;
+    listSessionMemoryVersions(sessionId)
+      .then((result) => {
+        if (active) {
+          setVersions(result.items);
+          setVersionsError('');
+        }
+      })
+      .catch((cause) => {
+        if (active) {
+          setVersions([]);
+          setVersionsError(eventErrorText(cause));
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [canRead, data?.session_id, data?.summary?.version_id, sessionId]);
+
+  const rebuild = async () => {
+    setRebuilding(true);
+    try {
+      const result = await rebuildSessionMemory(sessionId);
+      message.success(
+        result.target_sequence > 0
+          ? `摘要重建已入队（目标事件 ${result.target_sequence}）`
+          : '摘要重建已入队',
+      );
+      await load();
+    } catch (cause) {
+      message.error(eventErrorText(cause));
+    } finally {
+      setRebuilding(false);
+    }
+  };
 
   // 原始事件只在用户点击关键事件后按需读取，不属于列表加载的 N+1 请求。
   useEffect(() => {
@@ -534,6 +591,81 @@ export default function SessionMemoryCard({
               coverage={data.coverage}
               onOpenEvent={setEventId}
             />
+            {data.summary?.available ? (
+              <div>
+                <Typography.Title level={5} style={{ marginTop: 0 }}>
+                  摘要版本历史（{versions.length}）
+                </Typography.Title>
+                {versionsError ? (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    title="读取摘要版本历史失败"
+                    description={versionsError}
+                  />
+                ) : versions.length ? (
+                  <Table
+                    size="small"
+                    rowKey={(row) => row.version_id ?? String(row.version)}
+                    dataSource={versions}
+                    pagination={false}
+                    tableLayout="fixed"
+                    scroll={{ x: 720 }}
+                    columns={[
+                      {
+                        title: '版本',
+                        dataIndex: 'version',
+                        width: 80,
+                        render: (value?: number) =>
+                          value ? `v${value}` : '未上报',
+                      },
+                      {
+                        title: '事件区间',
+                        key: 'sequence',
+                        width: 140,
+                        render: (_, row) =>
+                          row.from_sequence !== undefined &&
+                          row.to_sequence !== undefined
+                            ? `${row.from_sequence}–${row.to_sequence}`
+                            : '未上报',
+                      },
+                      {
+                        title: '模型',
+                        key: 'model',
+                        width: 170,
+                        render: (_, row) =>
+                          row.model_name || row.model_profile || '未上报',
+                      },
+                      {
+                        title: 'Claims',
+                        dataIndex: 'claims',
+                        width: 90,
+                        render: (value?: unknown[]) => value?.length ?? 0,
+                      },
+                      {
+                        title: '生成时间',
+                        dataIndex: 'created_at',
+                        width: 170,
+                        render: (value?: string) => formatAlertTime(value),
+                      },
+                    ]}
+                    expandable={{
+                      expandedRowRender: (row) => (
+                        <Typography.Paragraph
+                          style={{ margin: 0, whiteSpace: 'pre-wrap' }}
+                        >
+                          {row.summary || '后端未返回摘要正文。'}
+                        </Typography.Paragraph>
+                      ),
+                    }}
+                  />
+                ) : (
+                  <Typography.Text type="secondary">
+                    尚无历史版本。
+                  </Typography.Text>
+                )}
+              </div>
+            ) : null}
             <div>
               <Typography.Title level={5} style={{ marginTop: 0 }}>
                 关键事件（{data.keys.length}）
@@ -627,6 +759,18 @@ export default function SessionMemoryCard({
             派生视图，不是原始证据
           </Typography.Text>
         </Space>
+      }
+      extra={
+        canRebuild ? (
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={rebuilding}
+            onClick={() => void rebuild()}
+          >
+            重建摘要
+          </Button>
+        ) : null
       }
     >
       {body}

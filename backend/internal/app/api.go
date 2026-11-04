@@ -74,11 +74,24 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		return err
 	}
 	defer store.Close()
+	store.ConfigureJudgmentDefaults(
+		cfg.RuntimeJudgment.ProfileID,
+		cfg.RuntimeJudgment.DataPolicy,
+		cfg.RuntimeJudgment.MaxEvents,
+		cfg.RuntimeJudgment.MaxInputTokens,
+	)
 	store.ConfigureSessionMemory(
 		cfg.RuntimeJudgment.SessionMemory.Enabled,
 		cfg.RuntimeJudgment.DataPolicy,
 	)
 	store.ConfigureSessionMemorySummary(cfg.RuntimeJudgment.SessionMemory.Summary.Enabled)
+	store.ConfigureSessionMemorySummaryDefaults(
+		cfg.RuntimeJudgment.SessionMemory.Summary.ProfileID,
+		cfg.RuntimeJudgment.SessionMemory.Summary.SegmentEvents,
+		cfg.RuntimeJudgment.SessionMemory.Summary.SegmentBytes,
+		cfg.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession,
+		cfg.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens,
+	)
 
 	if err := ensureBootstrapped(ctx, store, logger); err != nil {
 		return fmt.Errorf("初始化组织与管理员失败: %w", err)
@@ -422,11 +435,24 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		return err
 	}
 	defer store.Close()
+	store.ConfigureJudgmentDefaults(
+		cfg.RuntimeJudgment.ProfileID,
+		cfg.RuntimeJudgment.DataPolicy,
+		cfg.RuntimeJudgment.MaxEvents,
+		cfg.RuntimeJudgment.MaxInputTokens,
+	)
 	store.ConfigureSessionMemory(
 		cfg.RuntimeJudgment.SessionMemory.Enabled,
 		cfg.RuntimeJudgment.DataPolicy,
 	)
 	store.ConfigureSessionMemorySummary(cfg.RuntimeJudgment.SessionMemory.Summary.Enabled)
+	store.ConfigureSessionMemorySummaryDefaults(
+		cfg.RuntimeJudgment.SessionMemory.Summary.ProfileID,
+		cfg.RuntimeJudgment.SessionMemory.Summary.SegmentEvents,
+		cfg.RuntimeJudgment.SessionMemory.Summary.SegmentBytes,
+		cfg.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession,
+		cfg.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens,
+	)
 	models, err := modelprovider.NewManager(cfg.ModelsPath, cfg.Models)
 	if err != nil {
 		return err
@@ -444,43 +470,42 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 			logger.Error("运行时数据清理 Worker 退出", "error", err)
 		}
 	}()
-	if cfg.RuntimeJudgment.Enabled {
-		judgmentWorker := jobs.NewJudgmentWorker(logger, store, func() (judgment.Model, error) {
-			return models.Current()
-		}, judgment.Config{
-			ProfileID:                   cfg.RuntimeJudgment.ProfileID,
-			DataPolicy:                  judgment.DataPolicy(cfg.RuntimeJudgment.DataPolicy),
-			MaxEvents:                   cfg.RuntimeJudgment.MaxEvents,
-			MaxInputTokens:              cfg.RuntimeJudgment.MaxInputTokens,
-			Shadow:                      cfg.RuntimeJudgment.Shadow,
-			SessionMemoryEnabled:        cfg.RuntimeJudgment.SessionMemory.Enabled,
-			RecentWindowEvents:          cfg.RuntimeJudgment.SessionMemory.RecentWindowEvents,
-			RelevanceLimit:              cfg.RuntimeJudgment.SessionMemory.RelevanceLimit,
-			SessionMemoryMaxInputTokens: cfg.RuntimeJudgment.SessionMemory.MaxInputTokens,
-		}, time.Duration(cfg.RuntimeJudgment.IntervalSeconds)*time.Second)
-		go func() {
-			if err := judgmentWorker.Run(ctx); err != nil && ctx.Err() == nil {
-				logger.Error("研判 Worker 退出", "error", err)
-			}
-		}()
-	}
-	if cfg.RuntimeJudgment.SessionMemory.Summary.Enabled {
-		summaryWorker := jobs.NewSessionMemoryWorker(logger, store,
-			func() (jobs.Model, error) { return models.Current() },
-			jobs.SessionMemoryWorkerConfig{
-				Enabled:            true,
-				ProfileID:          cfg.RuntimeJudgment.SessionMemory.Summary.ProfileID,
-				SegmentEvents:      cfg.RuntimeJudgment.SessionMemory.Summary.SegmentEvents,
-				SegmentBytes:       cfg.RuntimeJudgment.SessionMemory.Summary.SegmentBytes,
-				MaxCallsPerSession: cfg.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession,
-				MaxInputTokens:     cfg.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens,
-			}, 10*time.Second)
-		go func() {
-			if err := summaryWorker.Run(ctx); err != nil && ctx.Err() == nil {
-				logger.Error("会话摘要 Worker 退出", "error", err)
-			}
-		}()
-	}
+	// Workers start regardless of the YAML feature flags. They only claim jobs
+	// for organizations whose saved settings enable them, so the console is the
+	// control plane and no restart is needed after a toggle.
+	judgmentWorker := jobs.NewJudgmentWorker(logger, store, func() (judgment.Model, error) {
+		return models.Current()
+	}, judgment.Config{
+		ProfileID:                   cfg.RuntimeJudgment.ProfileID,
+		DataPolicy:                  judgment.DataPolicy(cfg.RuntimeJudgment.DataPolicy),
+		MaxEvents:                   cfg.RuntimeJudgment.MaxEvents,
+		MaxInputTokens:              cfg.RuntimeJudgment.MaxInputTokens,
+		Shadow:                      cfg.RuntimeJudgment.Shadow,
+		SessionMemoryEnabled:        cfg.RuntimeJudgment.SessionMemory.Enabled,
+		RecentWindowEvents:          cfg.RuntimeJudgment.SessionMemory.RecentWindowEvents,
+		RelevanceLimit:              cfg.RuntimeJudgment.SessionMemory.RelevanceLimit,
+		SessionMemoryMaxInputTokens: cfg.RuntimeJudgment.SessionMemory.MaxInputTokens,
+	}, time.Duration(cfg.RuntimeJudgment.IntervalSeconds)*time.Second)
+	go func() {
+		if err := judgmentWorker.Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("研判 Worker 退出", "error", err)
+		}
+	}()
+	summaryWorker := jobs.NewSessionMemoryWorker(logger, store,
+		func() (jobs.Model, error) { return models.Current() },
+		jobs.SessionMemoryWorkerConfig{
+			Enabled:            true,
+			ProfileID:          cfg.RuntimeJudgment.SessionMemory.Summary.ProfileID,
+			SegmentEvents:      cfg.RuntimeJudgment.SessionMemory.Summary.SegmentEvents,
+			SegmentBytes:       cfg.RuntimeJudgment.SessionMemory.Summary.SegmentBytes,
+			MaxCallsPerSession: cfg.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession,
+			MaxInputTokens:     cfg.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens,
+		}, 10*time.Second)
+	go func() {
+		if err := summaryWorker.Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("会话摘要 Worker 退出", "error", err)
+		}
+	}()
 	return worker.Run(ctx)
 }
 

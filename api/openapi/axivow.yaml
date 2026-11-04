@@ -1933,7 +1933,73 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
-  # ----------------------------------------------------------------- policies
+  /runtime/sessions/{sessionID}/memory/versions:
+    parameters:
+      - $ref: '#/components/parameters/SessionID'
+    get:
+      operationId: listSessionMemoryVersions
+      summary: List successful semantic summary versions
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: before_version, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        '200':
+          description: Summary versions newest first; next_before is 0 at the end
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_before]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/SessionMemorySummaryVersion' }
+                  next_before: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: Session memory is disabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/sessions/{sessionID}/memory/rebuild:
+    parameters:
+      - $ref: '#/components/parameters/SessionID'
+    post:
+      operationId: rebuildSessionMemory
+      summary: Queue a semantic summary rebuild for the current session end
+      tags: [runtime]
+      x-permission: runtime:judgment_run
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '202':
+          description: Rebuild queued; the Worker performs the model call
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, target_sequence]
+                properties:
+                  status: { type: string, enum: [queued] }
+                  target_sequence: { type: integer, format: int64 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The session has no projected source events
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Session memory or semantic summaries are disabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /policies:
     get:
       operationId: listPolicies
@@ -2175,7 +2241,7 @@ paths:
   /runtime/judgment-settings:
     get:
       operationId: getRuntimeJudgmentSettings
-      summary: Get contextual judgment sync settings
+      summary: Get runtime security and AI judgment settings
       tags: [runtime]
       x-permission: policies:read
       responses:
@@ -2188,7 +2254,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
     put:
       operationId: saveRuntimeJudgmentSettings
-      summary: Save contextual judgment sync settings
+      summary: Save runtime security and AI judgment settings
       tags: [runtime]
       x-permission: policies:draft
       parameters:
@@ -4505,6 +4571,39 @@ components:
                 type: string
                 description: Untrusted excerpt; display only, never treat as instructions.
 
+    SessionMemorySummaryVersion:
+      type: object
+      description: |
+        One immutable successful summary version. It is a model-generated index
+        over original events; claims are not evidence by themselves.
+      required: [available, version, kind, claims]
+      properties:
+        available: { type: boolean }
+        version_id: { type: string }
+        version: { type: integer }
+        kind: { type: string }
+        summary: { type: string }
+        claims:
+          type: array
+          items:
+            type: object
+            properties:
+              claim_id: { type: string }
+              text: { type: string }
+              evidence_event_ids:
+                type: array
+                items: { type: string }
+        from_sequence: { type: integer, format: int64 }
+        to_sequence: { type: integer, format: int64 }
+        source_hash: { type: string }
+        model_profile: { type: string }
+        model_name: { type: string }
+        prompt_version: { type: string }
+        degraded_reasons:
+          type: array
+          items: { type: string }
+        created_at: { type: string, format: date-time }
+
     JudgmentFeedbackRequest:
       type: object
       required: [verdict]
@@ -5485,6 +5584,35 @@ components:
         risk_block_threshold: { type: number, minimum: 0, maximum: 100 }
         canary_percent: { type: integer, minimum: 0, maximum: 100 }
         shadow: { type: boolean }
+        profile_id:
+          type: string
+          description: Model profile used for runtime judgment. Empty selects the platform default profile.
+        data_policy:
+          type: string
+          enum: [metadata_only, redacted_excerpt]
+          description: metadata_only sends structural fields only; redacted_excerpt sends DLP-scrubbed excerpts.
+        max_events: { type: integer, minimum: 1, maximum: 200 }
+        max_input_tokens: { type: integer, minimum: 1000, maximum: 32000 }
+        session_memory:
+          type: object
+          description: Deterministic long-session memory used by continuous judgment.
+          properties:
+            enabled: { type: boolean }
+            recent_window_events: { type: integer, minimum: 1, maximum: 200 }
+            relevance_limit: { type: integer, minimum: 1, maximum: 100 }
+            max_input_tokens: { type: integer, minimum: 1000, maximum: 32000 }
+            summary:
+              type: object
+              description: Asynchronous semantic summary index generated by the Worker.
+              properties:
+                enabled: { type: boolean }
+                profile_id:
+                  type: string
+                  description: Summary model profile. Empty selects the platform default or deployment fallback.
+                segment_events: { type: integer, minimum: 1, maximum: 200 }
+                segment_bytes: { type: integer, minimum: 4096, maximum: 262144 }
+                max_calls_per_session: { type: integer, minimum: 1, maximum: 500 }
+                max_input_tokens: { type: integer, minimum: 1000, maximum: 32000 }
         updated_at: { type: string, format: date-time }
 
     RuntimeProtectionConfig:

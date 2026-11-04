@@ -694,7 +694,7 @@ describe('RuntimeProtectionPage', () => {
     await renderPage();
 
     await expect
-      .element(page.getByText('读取 AI 研判同步配置失败'))
+      .element(page.getByText('读取运行时安全配置失败'))
       .toBeVisible();
     await expect
       .element(page.getByText(/runtime:judgment_read 权限不足/))

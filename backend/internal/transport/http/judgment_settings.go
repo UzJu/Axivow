@@ -48,12 +48,61 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	item.Events = normalizeJudgmentEvents(item.Events)
+	item.ProfileID = strings.TrimSpace(item.ProfileID)
+	item.SessionMemory.Summary.ProfileID = strings.TrimSpace(item.SessionMemory.Summary.ProfileID)
+	if item.DataPolicy == "" {
+		item.DataPolicy = "metadata_only"
+	}
+	if item.MaxEvents == 0 {
+		item.MaxEvents = 40
+	}
+	if item.MaxInputTokens == 0 {
+		item.MaxInputTokens = 8000
+	}
+	if item.SessionMemory.RecentWindowEvents == 0 {
+		item.SessionMemory.RecentWindowEvents = 20
+	}
+	if item.SessionMemory.RelevanceLimit == 0 {
+		item.SessionMemory.RelevanceLimit = 20
+	}
+	if item.SessionMemory.MaxInputTokens == 0 {
+		item.SessionMemory.MaxInputTokens = 12000
+	}
+	if item.SessionMemory.Summary.SegmentEvents == 0 {
+		item.SessionMemory.Summary.SegmentEvents = 50
+	}
+	if item.SessionMemory.Summary.SegmentBytes == 0 {
+		item.SessionMemory.Summary.SegmentBytes = 65536
+	}
+	if item.SessionMemory.Summary.MaxCallsPerSession == 0 {
+		item.SessionMemory.Summary.MaxCallsPerSession = 40
+	}
+	if item.SessionMemory.Summary.MaxInputTokens == 0 {
+		item.SessionMemory.Summary.MaxInputTokens = 12000
+	}
+	if item.FailureMode == "" {
+		item.FailureMode = "observe"
+	}
 	if item.TimeoutMS < 100 || item.TimeoutMS > 180000 ||
 		item.MinConfidence < 0 || item.MinConfidence > 1 ||
 		item.RiskBlockThreshold < 0 || item.RiskBlockThreshold > 100 ||
 		item.CanaryPercent < 0 || item.CanaryPercent > 100 ||
-		(item.FailureMode != "observe" && item.FailureMode != "closed") {
+		(item.FailureMode != "observe" && item.FailureMode != "closed") ||
+		(item.DataPolicy != "metadata_only" && item.DataPolicy != "redacted_excerpt") ||
+		item.MaxEvents < 1 || item.MaxEvents > 200 ||
+		item.MaxInputTokens < 1000 || item.MaxInputTokens > 32000 ||
+		item.SessionMemory.RecentWindowEvents < 1 || item.SessionMemory.RecentWindowEvents > 200 ||
+		item.SessionMemory.RelevanceLimit < 1 || item.SessionMemory.RelevanceLimit > 100 ||
+		item.SessionMemory.MaxInputTokens < 1000 || item.SessionMemory.MaxInputTokens > 32000 ||
+		item.SessionMemory.Summary.SegmentEvents < 1 || item.SessionMemory.Summary.SegmentEvents > 200 ||
+		item.SessionMemory.Summary.SegmentBytes < 4096 || item.SessionMemory.Summary.SegmentBytes > 262144 ||
+		item.SessionMemory.Summary.MaxCallsPerSession < 1 || item.SessionMemory.Summary.MaxCallsPerSession > 500 ||
+		item.SessionMemory.Summary.MaxInputTokens < 1000 || item.SessionMemory.Summary.MaxInputTokens > 32000 {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "研判配置范围无效")
+		return
+	}
+	if item.SessionMemory.Summary.Enabled && !item.SessionMemory.Enabled {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "启用语义摘要前必须先启用会话记忆")
 		return
 	}
 	saved, err := store.SaveJudgmentSettings(r.Context(), p.User.OrganizationID, item)
@@ -64,6 +113,8 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 	s.recordAudit(r, "runtime.judgment.settings.save", "runtime_judgment_settings", p.User.OrganizationID, "success", map[string]any{
 		"enabled": saved.Enabled, "async_enabled": saved.AsyncEnabled,
 		"timeout_ms": saved.TimeoutMS, "shadow": saved.Shadow,
+		"session_memory_enabled": saved.SessionMemory.Enabled,
+		"summary_enabled":        saved.SessionMemory.Summary.Enabled,
 	})
 	writeJSON(w, http.StatusOK, saved)
 }

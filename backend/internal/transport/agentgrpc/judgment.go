@@ -58,9 +58,10 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 	}
 	events = s.enrichJudgeWindow(ctx, auth, req, events)
 	alert := syntheticAlert(auth, req, events, currentEventID)
-	result := s.judgments.Evaluate(judgeCtx, alert, events, currentEventID,
+	runner := s.judgments.ForOrganization(judgeCtx, auth.Installation.OrganizationID)
+	result := runner.Evaluate(judgeCtx, alert, events, currentEventID,
 		judgment.TriggerPolicyDecision, req.PolicyVersion, false)
-	if saved, saveErr := s.judgments.Store.SaveDirect(judgeCtx, result); saveErr == nil {
+	if saved, saveErr := runner.Store.SaveDirect(judgeCtx, result); saveErr == nil {
 		result = saved
 	}
 	resp := &agentv1.JudgeRuntimeEventResponse{

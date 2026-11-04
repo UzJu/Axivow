@@ -38,6 +38,17 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 	if err != nil {
 		return 0, err
 	}
+	// Organization settings are read once per batch so memory, summary and
+	// content policy changes take effect without restarting API or Worker.
+	settings, err := s.judgmentSettingsTx(ctx, tx, orgID)
+	if err != nil {
+		return 0, err
+	}
+	memoryEnabled := settings.SessionMemory.Enabled
+	// Summaries contain excerpts; metadata_only must not enqueue a model call
+	// that would receive content or produce an empty index.
+	summaryEnabled := settings.SessionMemory.Summary.Enabled &&
+		strings.EqualFold(settings.DataPolicy, "redacted_excerpt")
 
 	// Events are inserted in chunks with one multi-row statement each. Asset
 	// links are resolved in input order first; links resolved earlier in the
@@ -144,7 +155,7 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 			if err := s.recordIngestDerivationsCollect(ctx, tx, orgID, e, sessionID, judgmentEnabled, &continuousJobs); err != nil {
 				return 0, err
 			}
-			if s.sessionMemoryEnabled {
+			if memoryEnabled {
 				memoryEventsBySession[sessionID] = append(memoryEventsBySession[sessionID], e)
 			}
 		}
@@ -157,8 +168,8 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 	}
 
 	for sessionID, events := range memoryEventsBySession {
-		s.recordSessionMemoryBatch(ctx, tx, orgID, sessionID, events)
-		if s.sessionSummaryEnabled && len(events) > 0 {
+		s.recordSessionMemoryBatch(ctx, tx, orgID, sessionID, events, settings.DataPolicy)
+		if summaryEnabled && len(events) > 0 {
 			s.enqueueSummaryJobBestEffort(ctx, tx, orgID, sessionID, events[len(events)-1])
 		}
 	}

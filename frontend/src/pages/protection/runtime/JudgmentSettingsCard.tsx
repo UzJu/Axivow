@@ -4,7 +4,9 @@ import {
   App,
   Button,
   Card,
+  Divider,
   Form,
+  Input,
   InputNumber,
   Select,
   Space,
@@ -43,6 +45,10 @@ export default function JudgmentSettingsCard({
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [updatedAt, setUpdatedAt] = useState<string | undefined>();
+  const sessionMemory = Form.useWatch('session_memory', form);
+  const dataPolicy = Form.useWatch('data_policy', form);
+  const memoryEnabled = Boolean(sessionMemory?.enabled);
+  const summaryAllowed = memoryEnabled && dataPolicy === 'redacted_excerpt';
 
   const load = useCallback(() => {
     setLoading(true);
@@ -57,7 +63,7 @@ export default function JudgmentSettingsCard({
         setLoadError(
           err instanceof Error && err.message
             ? err.message
-            : '读取 AI 研判同步配置失败',
+            : '读取运行时安全配置失败',
         );
       })
       .finally(() => setLoading(false));
@@ -70,6 +76,11 @@ export default function JudgmentSettingsCard({
   const save = async () => {
     if (loadError) return;
     const value = await form.validateFields();
+    // 摘要依赖记忆投影和脱敏摘录；关闭任一项时同时关闭摘要，避免保存一个
+    // 无法执行或只能摘要空内容的组合。
+    if (!summaryAllowed) {
+      value.session_memory.summary.enabled = false;
+    }
     setSaving(true);
     try {
       const saved = await saveJudgmentSettings({
@@ -78,10 +89,11 @@ export default function JudgmentSettingsCard({
         // 产品能力和同步点决定是否实际调用。
         events: [...ALL_JUDGMENT_EVENTS],
       });
+      form.setFieldsValue(saved);
       setUpdatedAt(saved?.updated_at ?? updatedAt);
-      message.success('AI 研判配置已保存；同步设置随策略下发，异步设置立即生效');
+      message.success('运行时安全配置已保存，后续事件与研判立即按新配置执行');
     } catch {
-      message.error('保存 AI 研判同步配置失败');
+      message.error('保存运行时安全配置失败');
     } finally {
       setSaving(false);
     }
@@ -95,7 +107,7 @@ export default function JudgmentSettingsCard({
       title={
         <Space>
           <SafetyCertificateOutlined aria-hidden="true" />
-          AI 研判设置
+          运行时安全与 AI 研判
         </Space>
       }
       extra={
@@ -116,7 +128,7 @@ export default function JudgmentSettingsCard({
         <Alert
           type="error"
           showIcon
-          title="读取 AI 研判同步配置失败"
+          title="读取运行时安全配置失败"
           description={`${loadError}。当前未加载真实配置，保存已禁用；请重试。`}
           action={
             <Button size="small" onClick={load}>
@@ -132,8 +144,11 @@ export default function JudgmentSettingsCard({
         Hook，不需要逐项选择。
       </Typography.Paragraph>
       {asyncAvailable === false ? (
-        <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-          服务端未启用异步研判 Worker，异步开关当前不可用。
+        <Typography.Text
+          type="secondary"
+          style={{ display: 'block', marginBottom: 12 }}
+        >
+          服务端异步研判 Worker 不可用，异步开关当前不可编辑。
         </Typography.Text>
       ) : null}
       <Typography.Text type="secondary" className="runtime-protection__hint">
@@ -198,6 +213,141 @@ export default function JudgmentSettingsCard({
             tooltip="0/100 表示全部"
           >
             <InputNumber min={0} max={100} />
+          </Form.Item>
+        </Space>
+
+        <Divider orientation="horizontal" plain>
+          模型与上下文
+        </Divider>
+        <Space wrap size="large" align="start">
+          <Form.Item
+            name="profile_id"
+            label="研判模型 Profile"
+            tooltip="留空使用系统默认模型"
+          >
+            <Input allowClear placeholder="留空使用系统默认模型" />
+          </Form.Item>
+          <Form.Item
+            name="data_policy"
+            label="内容采集策略"
+            tooltip="metadata_only 只发送结构字段；redacted_excerpt 才发送脱敏摘录"
+          >
+            <Select
+              options={[
+                { label: '仅元数据（metadata_only）', value: 'metadata_only' },
+                {
+                  label: '脱敏摘录（redacted_excerpt）',
+                  value: 'redacted_excerpt',
+                },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item name="max_events" label="最大事件数">
+            <InputNumber min={1} max={200} />
+          </Form.Item>
+          <Form.Item name="max_input_tokens" label="研判输入上限 (tokens)">
+            <InputNumber min={1000} max={32000} step={1000} />
+          </Form.Item>
+        </Space>
+
+        <Divider orientation="horizontal" plain>
+          会话记忆
+        </Divider>
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          title="会话记忆只用于长会话上下文"
+          description="关闭后不采集记忆，也不提供会话记忆 API；已采集的派生数据按保留策略清理。"
+        />
+        <Space wrap size="large" align="start">
+          <Form.Item
+            name={['session_memory', 'enabled']}
+            label="启用会话记忆"
+            valuePropName="checked"
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item
+            name={['session_memory', 'recent_window_events']}
+            label="最近窗口事件数"
+          >
+            <InputNumber min={1} max={200} />
+          </Form.Item>
+          <Form.Item
+            name={['session_memory', 'relevance_limit']}
+            label="相关性事件上限"
+          >
+            <InputNumber min={1} max={100} />
+          </Form.Item>
+          <Form.Item
+            name={['session_memory', 'max_input_tokens']}
+            label="记忆上下文上限 (tokens)"
+          >
+            <InputNumber min={1000} max={32000} step={1000} />
+          </Form.Item>
+        </Space>
+
+        <Divider orientation="horizontal" plain>
+          语义摘要
+        </Divider>
+        <Alert
+          type={summaryAllowed ? 'info' : 'warning'}
+          showIcon
+          style={{ marginBottom: 12 }}
+          title={
+            summaryAllowed
+              ? '摘要只作为索引'
+              : memoryEnabled
+                ? '先启用脱敏摘录'
+                : '先启用会话记忆'
+          }
+          description={
+            summaryAllowed
+              ? '摘要由 Worker 异步生成，claim 必须回查原始事件；摘要不能单独触发恶意或阻断结论。'
+              : memoryEnabled
+                ? '内容采集策略为 metadata_only 时不生成语义摘要；保存时会自动关闭摘要。'
+                : '未启用会话记忆时不能生成语义摘要；保存时会自动关闭摘要。'
+          }
+        />
+        <Space wrap size="large" align="start">
+          <Form.Item
+            name={['session_memory', 'summary', 'enabled']}
+            label="启用语义摘要"
+            valuePropName="checked"
+          >
+            <Switch disabled={!summaryAllowed} />
+          </Form.Item>
+          <Form.Item
+            name={['session_memory', 'summary', 'profile_id']}
+            label="摘要模型 Profile"
+            tooltip="留空使用系统默认模型或部署配置"
+          >
+            <Input allowClear placeholder="留空使用默认模型" />
+          </Form.Item>
+          <Form.Item
+            name={['session_memory', 'summary', 'segment_events']}
+            label="分段事件数"
+          >
+            <InputNumber min={1} max={200} />
+          </Form.Item>
+          <Form.Item
+            name={['session_memory', 'summary', 'segment_bytes']}
+            label="分段字节上限"
+          >
+            <InputNumber min={4096} max={262144} step={4096} />
+          </Form.Item>
+          <Form.Item
+            name={['session_memory', 'summary', 'max_calls_per_session']}
+            label="每会话调用上限"
+          >
+            <InputNumber min={1} max={500} />
+          </Form.Item>
+          <Form.Item
+            name={['session_memory', 'summary', 'max_input_tokens']}
+            label="摘要输入上限 (tokens)"
+          >
+            <InputNumber min={1000} max={32000} step={1000} />
           </Form.Item>
         </Space>
       </Form>

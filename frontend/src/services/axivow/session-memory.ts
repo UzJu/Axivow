@@ -1,4 +1,5 @@
 import { request } from '@umijs/max';
+import { mutationHeaders } from './mutations';
 
 /** 会话记忆状态由后端定义（ready / partial / degraded 等），未知值原样保留。 */
 export type SessionMemorySummarySource = 'none' | 'digest' | 'model';
@@ -233,4 +234,55 @@ export async function getSessionMemory(
     { method: 'GET' },
   );
   return normalizeSessionMemory(data);
+}
+
+export type SessionMemoryVersionsPage = {
+  items: SessionMemorySummary[];
+  next_before: number;
+};
+
+/** 摘要版本历史；before_version=0 从最新一页开始。 */
+export async function listSessionMemoryVersions(
+  sessionID: string,
+  beforeVersion = 0,
+  limit = 20,
+): Promise<SessionMemoryVersionsPage> {
+  const query = new URLSearchParams({
+    limit: String(limit),
+    before_version: String(beforeVersion),
+  });
+  const data = await request<unknown>(
+    `/api/v1/runtime/sessions/${encodeURIComponent(sessionID)}/memory/versions?${query}`,
+    { method: 'GET' },
+  );
+  const record = asRecord(data);
+  if (!record) throw new Error('摘要版本响应格式无效');
+  const items = Array.isArray(record.items)
+    ? record.items
+        .map(normalizeSummary)
+        .filter((item): item is SessionMemorySummary => item !== null)
+    : [];
+  return {
+    items,
+    next_before: asCount(record.next_before) ?? 0,
+  };
+}
+
+/** 手动重建摘要只入队，不在此请求中调用模型。 */
+export async function rebuildSessionMemory(
+  sessionID: string,
+): Promise<{ status: string; target_sequence: number }> {
+  const data = await request<unknown>(
+    `/api/v1/runtime/sessions/${encodeURIComponent(sessionID)}/memory/rebuild`,
+    {
+      method: 'POST',
+      headers: await mutationHeaders(),
+    },
+  );
+  const record = asRecord(data);
+  if (!record) throw new Error('摘要重建响应格式无效');
+  return {
+    status: asText(record.status) ?? '',
+    target_sequence: asCount(record.target_sequence) ?? 0,
+  };
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,7 +34,7 @@ func summaryVersionID(sessionID string, version int) string {
 	return sessionID + "#v" + strconv.Itoa(version)
 }
 
-func scanSummaryVersion(sessionID string, row pgx.Row) (memory.SummarySnapshot, bool, error) {
+func scanSummaryVersion(sessionID string, row interface{ Scan(...any) error }) (memory.SummarySnapshot, bool, error) {
 	var (
 		version                                            int
 		kind, summary                                      string
@@ -78,14 +79,97 @@ func scanSummaryVersion(sessionID string, row pgx.Row) (memory.SummarySnapshot, 
 	}, true, nil
 }
 
+// SessionMemoryVersions returns successful summary versions newest first.
+// beforeVersion is exclusive (0 starts at the latest); nextBefore is 0 when no
+// older page exists.
+func (s *Store) SessionMemoryVersions(ctx context.Context, orgID, sessionID string, limit, beforeVersion int) ([]memory.SummarySnapshot, int, error) {
+	settings, err := s.GetJudgmentSettings(ctx, orgID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !settings.SessionMemory.Enabled {
+		return nil, 0, memory.ErrDisabled
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	var exists int
+	if err := s.pool.QueryRow(ctx, `
+SELECT 1 FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, sessionID).Scan(&exists); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, 0, runtime.ErrNotFound
+		}
+		return nil, 0, err
+	}
+	rows, err := s.pool.Query(ctx, summaryVersionSelect+`
+  AND ($3 = 0 OR version < $3)
+ORDER BY version DESC LIMIT $4`, orgID, sessionID, beforeVersion, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	items := make([]memory.SummarySnapshot, 0, limit)
+	for rows.Next() {
+		item, ok, err := scanSummaryVersion(sessionID, rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		if ok {
+			items = append(items, item)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	next := 0
+	if len(items) == limit {
+		next = items[len(items)-1].Version
+	}
+	return items, next, nil
+}
+
+// EnqueueSessionMemoryRebuild submits a manual summary target for the current
+// end of the session. It returns target=0 when the session has no projected
+// source events; no model call is made here.
+func (s *Store) EnqueueSessionMemoryRebuild(ctx context.Context, orgID, sessionID string) (int64, error) {
+	settings, err := s.GetJudgmentSettings(ctx, orgID)
+	if err != nil {
+		return 0, err
+	}
+	if !settings.SessionMemory.Enabled || !settings.SessionMemory.Summary.Enabled ||
+		!strings.EqualFold(settings.DataPolicy, "redacted_excerpt") {
+		return 0, memory.ErrDisabled
+	}
+	var target int64
+	var observed *time.Time
+	err = s.pool.QueryRow(ctx, `
+SELECT COALESCE(MAX(sequence), 0), MAX(observed_at)
+FROM runtime_events
+WHERE organization_id = $1 AND session_id = $2`, orgID, sessionID).Scan(&target, &observed)
+	if err != nil {
+		return 0, err
+	}
+	if target <= 0 {
+		return 0, nil
+	}
+	if err := s.EnqueueSummaryJob(ctx, orgID, sessionID, "manual", target, observed); err != nil {
+		return 0, err
+	}
+	return target, nil
+}
+
 // SessionMemorySummary 返回最新的成功摘要版本。启用但尚无成功版本时返回
 // Available=false，不伪造空摘要；会话不存在或跨组织时返回 runtime.ErrNotFound。
 func (s *Store) SessionMemorySummary(ctx context.Context, orgID, sessionID string) (memory.SummarySnapshot, error) {
-	if !s.sessionMemoryEnabled {
+	settings, err := s.GetJudgmentSettings(ctx, orgID)
+	if err != nil {
+		return memory.SummarySnapshot{}, err
+	}
+	if !settings.SessionMemory.Enabled {
 		return memory.SummarySnapshot{}, memory.ErrDisabled
 	}
 	var exists int
-	err := s.pool.QueryRow(ctx, `
+	err = s.pool.QueryRow(ctx, `
 SELECT 1 FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, sessionID).Scan(&exists)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return memory.SummarySnapshot{}, runtime.ErrNotFound
@@ -118,7 +202,11 @@ ORDER BY version DESC LIMIT 1`,
 // 同一 source_hash 已存在时直接返回既有版本。待保存分段未超过当前水位时返回
 // memory.ErrSummaryStale，调用方不得回退或重写历史版本。
 func (s *Store) SaveSummaryVersion(ctx context.Context, version memory.SummaryVersion) (memory.SummarySnapshot, error) {
-	if !s.sessionMemoryEnabled {
+	settings, err := s.GetJudgmentSettings(ctx, version.OrganizationID)
+	if err != nil {
+		return memory.SummarySnapshot{}, err
+	}
+	if !settings.SessionMemory.Enabled {
 		return memory.SummarySnapshot{}, memory.ErrDisabled
 	}
 	if version.Kind == "" {

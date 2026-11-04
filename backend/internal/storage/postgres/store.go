@@ -46,12 +46,30 @@ func (c Config) DSN() string {
 // Store implements identity.Store and inventory.Store over pgx.
 type Store struct {
 	pool *pgxpool.Pool
-	// Session memory settings are applied once at process startup before
-	// serving requests. They gate collection as well as judgment use so a
-	// disabled deployment neither writes nor exposes memory content.
+	// Deployment defaults are used only when an organization has not saved its
+	// own runtime settings. Console saves create the organization row and make
+	// the deployment values irrelevant for that organization.
 	sessionMemoryEnabled    bool
 	sessionMemoryDataPolicy string
 	sessionSummaryEnabled   bool
+	judgmentProfileID       string
+	judgmentDataPolicy      string
+	judgmentMaxEvents       int
+	judgmentMaxInputTokens  int
+	summaryProfileID        string
+	summarySegmentEvents    int
+	summarySegmentBytes     int
+	summaryMaxCalls         int
+	summaryMaxInputTokens   int
+}
+
+// ConfigureJudgmentDefaults sets the deployment fallback for organizations
+// without a saved runtime settings row. It must run before serving requests.
+func (s *Store) ConfigureJudgmentDefaults(profileID, dataPolicy string, maxEvents, maxInputTokens int) {
+	s.judgmentProfileID = profileID
+	s.judgmentDataPolicy = dataPolicy
+	s.judgmentMaxEvents = maxEvents
+	s.judgmentMaxInputTokens = maxInputTokens
 }
 
 // ConfigureSessionMemory applies the deployment-level memory switch and data
@@ -61,13 +79,24 @@ func (s *Store) ConfigureSessionMemory(enabled bool, dataPolicy string) {
 	s.sessionMemoryDataPolicy = dataPolicy
 }
 
-// SessionMemoryEnabled reports whether collection is enabled for this store.
+// SessionMemoryEnabled reports the deployment fallback, not an enabled
+// organization. Callers that need effective behavior read organization settings.
 func (s *Store) SessionMemoryEnabled() bool { return s.sessionMemoryEnabled }
 
-// ConfigureSessionMemorySummary enables enqueueing P1 summary jobs during
-// ingestion. The summary Worker itself is a separate process component.
+// ConfigureSessionMemorySummary configures the deployment fallback for summary
+// enqueueing. The summary Worker itself is a separate process component.
 func (s *Store) ConfigureSessionMemorySummary(enabled bool) {
 	s.sessionSummaryEnabled = enabled
+}
+
+// ConfigureSessionMemorySummaryDefaults sets the deployment fallback summary
+// budget used when an organization has no saved settings row.
+func (s *Store) ConfigureSessionMemorySummaryDefaults(profileID string, segmentEvents, segmentBytes, maxCalls, maxInputTokens int) {
+	s.summaryProfileID = profileID
+	s.summarySegmentEvents = segmentEvents
+	s.summarySegmentBytes = segmentBytes
+	s.summaryMaxCalls = maxCalls
+	s.summaryMaxInputTokens = maxInputTokens
 }
 
 // New opens a connection pool and verifies connectivity.
