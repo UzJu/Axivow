@@ -327,6 +327,7 @@ runtime_judgment:
 - VM Claude Code 会话成功上报：会话 `9552e47c-bdba-4c57-911e-55289f0ce03d`，5 条事件、1 条 prompt 投影、2 个 key（user_goal/constraint）。
 - Summary Worker 真实调用生成 `runtime_session_memory_versions` version 1：`deepseek-v4-flash`、`session-summary-001`、107 字符摘要、1 条 claim，claim 引用段内事件 ID；source hash 正常。
 - `/memory` API 返回 200，`coverage.summary_available=true`、`summary_source=model`，并返回摘要与 claim。
+- 控制台 Playwright 联调通过：会话记忆卡片展示“语义摘要”、版本/模型/区间/source hash、摘要正文、claim 和证据事件按钮；点击证据事件可打开原始事件抽屉，并显示“事件内容来自不可信来源”警示。
 - 验收后已恢复 VM Agent 到 `8080/9443`，停止临时 E2E 服务并删除临时配置。
 - 未做：控制台摘要卡片展示、VM 上的同步/异步真实研判结果、500K 次模型调用成本。
 - 记忆快照的 `recent` 是查询时的最近 20 条投影，再过滤掉当前事件及之后的事件；当前事件若早于该窗口，history 可能为空，coverage 会标记 `memory_recent_filtered`，不会伪造历史。
