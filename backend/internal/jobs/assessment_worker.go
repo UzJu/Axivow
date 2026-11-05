@@ -89,20 +89,33 @@ func (w *AssessmentWorker) ProcessOne(ctx context.Context) (bool, error) {
 			}
 		}()
 	}
-	findings, finalState, details, err := w.evaluate(taskCtx, run)
+	findings, finalState, details, sandboxTask, err := w.evaluate(taskCtx, run)
 	if err != nil {
 		finalState = assessment.RunFailed
+		sandboxTask = nil
 		details["error"] = "assessment_execution_failed"
 	}
 	// Persist under a fresh bounded context so cancellation/timeout still records
 	// the terminal outcome; stale attempts are fenced by the database.
 	finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer finishCancel()
-	if store, ok := w.store.(AssessmentCompletionStore); ok {
+	if store, ok := w.store.(assessment.FastStageStore); ok {
+		// findings、阶段状态与 sandbox_tasks 任务必须同事务提交，避免崩溃后
+		// 留下等待沙箱却没有任务的 run。
+		if err := store.CompleteFastStage(finishCtx, run, findings, finalState, details, sandboxTask); err != nil {
+			return true, err
+		}
+	} else if store, ok := w.store.(AssessmentCompletionStore); ok {
+		if sandboxTask != nil {
+			w.logger.Warn("存储不支持快速阶段，沙箱任务未创建", "run", run.ID)
+		}
 		if err := store.CompleteAssessment(finishCtx, run, findings, finalState, details); err != nil {
 			return true, err
 		}
 	} else {
+		if sandboxTask != nil {
+			w.logger.Warn("存储不支持快速阶段，沙箱任务未创建", "run", run.ID)
+		}
 		if err := w.store.InsertFindings(finishCtx, run.ID, findings); err != nil {
 			return true, err
 		}
@@ -115,7 +128,7 @@ func (w *AssessmentWorker) ProcessOne(ctx context.Context) (bool, error) {
 }
 
 func (w *AssessmentWorker) execute(ctx context.Context, run assessment.Run) (assessment.RunState, error) {
-	findings, state, _, err := w.evaluate(ctx, run)
+	findings, state, _, _, err := w.evaluate(ctx, run)
 	if err != nil {
 		return "", err
 	}

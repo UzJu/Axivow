@@ -75,7 +75,8 @@ func TestWorkerStaticFindingsAndIncompleteCoverage(t *testing.T) {
 func TestWorkerAIUnavailableNeverCompletesClean(t *testing.T) {
 	store := &assessmentMemoryStore{archive: workerArchive(t, "normal skill")}
 	state, err := NewAssessmentWorker(nil, store, 0).execute(context.Background(), assessment.Run{ID: "run", OrganizationID: "org", Detectors: []string{"static", "ai"}})
-	if err != nil || state != assessment.RunInconclusive {
+	// 静态阶段完成、AI 未配置：有可用结果但存在未覆盖范围，按 spec 4.5 为 partial。
+	if err != nil || state != assessment.RunPartial {
 		t.Fatalf("AI unavailable: %s %v", state, err)
 	}
 }
