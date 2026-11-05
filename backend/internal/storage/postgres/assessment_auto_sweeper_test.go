@@ -1,0 +1,310 @@
+package postgres
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/assessment"
+)
+
+// newSweepFixture 创建带 Skill 内容与版本的组织，供自动评估扫描的 DB 用例使用。
+func newSweepFixture(t *testing.T) (*Store, context.Context, string, string) {
+	t.Helper()
+	store := newTestStore(t)
+	ctx := context.Background()
+	org := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, org, "sweeper", "admin")
+	var asset, version string
+	if err := store.pool.QueryRow(ctx, `
+INSERT INTO assets(organization_id,asset_type,name) VALUES($1,'skill','sweeper') RETURNING id`, org).Scan(&asset); err != nil {
+		t.Fatalf("插入资产: %v", err)
+	}
+	if err := store.pool.QueryRow(ctx, `
+INSERT INTO asset_versions(organization_id,asset_id,version,content_hash,content_state)
+VALUES($1,$2,'v1','h1','uploaded') RETURNING id`, org, asset).Scan(&version); err != nil {
+		t.Fatalf("插入版本: %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+INSERT INTO skill_contents(organization_id,sha256,asset_version_id,archive,byte_size)
+VALUES($1,'h1',$2,$3,1)`, org, version, []byte("archive")); err != nil {
+		t.Fatalf("插入 Skill 内容: %v", err)
+	}
+	return store, ctx, org, version
+}
+
+func insertSweepRun(t *testing.T, store *Store, org, version, hash, origin, state, details string, attempt int, completedAt *time.Time) string {
+	t.Helper()
+	var id string
+	if err := store.pool.QueryRow(context.Background(), `
+INSERT INTO assessment_runs
+  (organization_id, asset_version_id, request_hash, state, detectors, execution_details, origin, policy_revision, attempt, completed_at)
+VALUES ($1,$2,$3,$4,'["ai"]'::jsonb,$5::jsonb,$6,'policy-1',$7,$8)
+RETURNING id`, org, version, hash, state, details, origin, attempt, completedAt).Scan(&id); err != nil {
+		t.Fatalf("插入 run: %v", err)
+	}
+	return id
+}
+
+func ptrTime(value time.Time) *time.Time { return &value }
+
+func TestSweeperRetryTransientAutoRunsSelectsOnlyTransientFailures(t *testing.T) {
+	store, ctx, org, version := newSweepFixture(t)
+	old := ptrTime(time.Now().Add(-time.Hour))
+	recent := ptrTime(time.Now().Add(-5 * time.Minute))
+
+	ids := map[string]string{
+		"worker":      insertSweepRun(t, store, org, version, "r-worker", "auto", "failed", `{"error":"assessment_execution_failed"}`, 1, old),
+		"unavailable": insertSweepRun(t, store, org, version, "r-unavailable", "backfill", "inconclusive", `{"stage_states":{"ai":"unavailable"}}`, 1, old),
+		"timeout":     insertSweepRun(t, store, org, version, "r-timeout", "auto", "inconclusive", `{"ai":"model_timeout","stage_states":{"ai":"timeout"}}`, 1, old),
+		"config":      insertSweepRun(t, store, org, version, "r-config", "auto", "inconclusive", `{"ai":"configuration_changed_recreate_assessment","stage_states":{"ai":"config_changed"}}`, 1, old),
+		"evidence":    insertSweepRun(t, store, org, version, "r-evidence", "auto", "failed", `{"ai":"evidence_incomplete","stage_states":{"ai":"inconclusive"}}`, 1, old),
+		"exhausted":   insertSweepRun(t, store, org, version, "r-exhausted", "auto", "inconclusive", `{"stage_states":{"ai":"unavailable"}}`, 3, old),
+		"recent":      insertSweepRun(t, store, org, version, "r-recent", "auto", "inconclusive", `{"stage_states":{"ai":"unavailable"}}`, 1, recent),
+		"manual":      insertSweepRun(t, store, org, version, "r-manual", "manual", "inconclusive", `{"stage_states":{"ai":"unavailable"}}`, 1, old),
+		"completed":   insertSweepRun(t, store, org, version, "r-completed", "auto", "completed", `{"stage_states":{"ai":"unavailable"}}`, 1, old),
+	}
+
+	n, err := store.RetryTransientAutoRuns(ctx, org, time.Now().Add(-30*time.Minute))
+	if err != nil {
+		t.Fatalf("RetryTransientAutoRuns: %v", err)
+	}
+	if n != 3 {
+		t.Fatalf("reset=%d want 3", n)
+	}
+	for _, key := range []string{"worker", "unavailable", "timeout"} {
+		run, err := store.GetRun(ctx, org, ids[key])
+		if err != nil {
+			t.Fatalf("GetRun %s: %v", key, err)
+		}
+		if run.State != assessment.RunQueued || run.CompletedAt != nil {
+			t.Fatalf("%s not requeued: state=%s completed=%v", key, run.State, run.CompletedAt)
+		}
+	}
+	for _, key := range []string{"config", "evidence", "exhausted", "recent", "manual", "completed"} {
+		run, err := store.GetRun(ctx, org, ids[key])
+		if err != nil {
+			t.Fatalf("GetRun %s: %v", key, err)
+		}
+		if run.State == assessment.RunQueued {
+			t.Fatalf("%s must not be retried", key)
+		}
+	}
+}
+
+func TestSweeperListSandboxAppendCandidatesFiltersStagesAndTasks(t *testing.T) {
+	store, ctx, org, version := newSweepFixture(t)
+	completed := ptrTime(time.Now())
+	const sandboxRevision = "sandbox-current"
+
+	noStage := insertSweepRun(t, store, org, version, "r-no-stage", "auto", "completed",
+		`{"stage_states":{"static":"completed","ai":"completed"}}`, 1, completed)
+	deferred := insertSweepRun(t, store, org, version, "r-deferred", "auto", "partial",
+		`{"stage_states":{"static":"completed","sandbox":"deferred"}}`, 1, completed)
+	notTriggered := insertSweepRun(t, store, org, version, "r-not-triggered", "auto", "completed",
+		`{"stage_states":{"static":"completed","sandbox":"not_triggered"}}`, 1, completed)
+	withCurrentTask := insertSweepRun(t, store, org, version, "r-current-task", "auto", "completed",
+		`{"stage_states":{"static":"completed"}}`, 1, completed)
+	oldTask := insertSweepRun(t, store, org, version, "r-old-task", "auto", "completed",
+		`{"stage_states":{"static":"completed"}}`, 1, completed)
+	pending := insertSweepRun(t, store, org, version, "r-pending", "auto", "sandbox_pending",
+		`{"stage_states":{"static":"completed","sandbox":"pending"}}`, 1, nil)
+
+	if _, err := store.pool.Exec(ctx, `
+INSERT INTO sandbox_tasks(organization_id,assessment_run_id,content_hash,policy_revision,origin)
+VALUES($1,$2,'h1',$3,'auto')`, org, withCurrentTask, sandboxRevision); err != nil {
+		t.Fatalf("插入当前策略任务: %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+INSERT INTO sandbox_tasks(organization_id,assessment_run_id,content_hash,policy_revision,origin)
+VALUES($1,$2,'h1','sandbox-old','auto')`, org, oldTask); err != nil {
+		t.Fatalf("插入旧策略任务: %v", err)
+	}
+
+	// 保留期已过的内容版本不进入补建候选。
+	var expiredVersion string
+	if err := store.pool.QueryRow(ctx, `
+INSERT INTO asset_versions(organization_id,asset_id,version,content_hash,content_state)
+SELECT $1, asset_id, 'v-expired', 'h2', 'uploaded' FROM asset_versions WHERE id=$2
+RETURNING id`, org, version).Scan(&expiredVersion); err != nil {
+		t.Fatalf("插入过期版本: %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+INSERT INTO skill_contents(organization_id,sha256,asset_version_id,archive,byte_size,retention_until)
+VALUES($1,'h2',$2,$3,1,now()-interval '1 hour')`, org, expiredVersion, []byte("archive")); err != nil {
+		t.Fatalf("插入过期内容: %v", err)
+	}
+	insertSweepRun(t, store, org, expiredVersion, "r-expired", "auto", "completed",
+		`{"stage_states":{"static":"completed"}}`, 1, completed)
+
+	runs, err := store.ListSandboxAppendCandidates(ctx, org, sandboxRevision, 50)
+	if err != nil {
+		t.Fatalf("ListSandboxAppendCandidates: %v", err)
+	}
+	got := map[string]bool{}
+	for _, run := range runs {
+		got[run.ID] = true
+	}
+	want := map[string]string{"no-stage": noStage, "deferred": deferred, "old-task": oldTask}
+	for name, id := range want {
+		if !got[id] {
+			t.Fatalf("missing candidate %s (%s)", name, id)
+		}
+	}
+	for name, id := range map[string]string{"not-triggered": notTriggered, "current-task": withCurrentTask, "pending": pending} {
+		if got[id] {
+			t.Fatalf("%s must not be a candidate", name)
+		}
+	}
+	if len(runs) != 3 {
+		t.Fatalf("candidates=%d want 3 (%+v)", len(runs), got)
+	}
+}
+
+func TestSweeperAppendSandboxTaskResetsRunAndCancelsStaleTasks(t *testing.T) {
+	store, ctx, org, version := newSweepFixture(t)
+	runID := insertSweepRun(t, store, org, version, "r-append", "auto", "completed",
+		`{"stage_states":{"static":"completed"}}`, 1, ptrTime(time.Now()))
+	var oldTaskID string
+	if err := store.pool.QueryRow(ctx, `
+INSERT INTO sandbox_tasks(organization_id,assessment_run_id,content_hash,policy_revision,origin,state)
+VALUES($1,$2,'h1','sandbox-old','auto','queued') RETURNING id`, org, runID).Scan(&oldTaskID); err != nil {
+		t.Fatalf("插入旧任务: %v", err)
+	}
+
+	spec := assessment.SandboxTaskSpec{
+		OrganizationID: org, AssessmentRunID: runID, ContentHash: "h1",
+		PolicyRevision: "sandbox-new", TriggerMode: "all", Origin: "backfill", Priority: 1,
+	}
+	created, err := store.AppendSandboxTask(ctx, spec)
+	if err != nil || !created {
+		t.Fatalf("AppendSandboxTask created=%v err=%v", created, err)
+	}
+	run, err := store.GetRun(ctx, org, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.State != assessment.RunSandboxPending || run.CompletedAt != nil {
+		t.Fatalf("run=%s completed=%v", run.State, run.CompletedAt)
+	}
+	var oldState string
+	if err := store.pool.QueryRow(ctx, `SELECT state FROM sandbox_tasks WHERE id=$1`, oldTaskID).Scan(&oldState); err != nil {
+		t.Fatal(err)
+	}
+	if oldState != "cancelled" {
+		t.Fatalf("stale task state=%s", oldState)
+	}
+	var priority int
+	var origin string
+	if err := store.pool.QueryRow(ctx, `
+SELECT priority,origin FROM sandbox_tasks WHERE assessment_run_id=$1 AND policy_revision='sandbox-new'`, runID).Scan(&priority, &origin); err != nil {
+		t.Fatalf("读取新任务: %v", err)
+	}
+	if priority != 1 || origin != "backfill" {
+		t.Fatalf("priority=%d origin=%s", priority, origin)
+	}
+	// 再次补建：CAS 未命中，不重复推进。
+	if created, err := store.AppendSandboxTask(ctx, spec); err != nil || created {
+		t.Fatalf("second append created=%v err=%v", created, err)
+	}
+}
+
+func TestSweeperMarkSandboxStageRecordsStateWithoutTask(t *testing.T) {
+	store, ctx, org, version := newSweepFixture(t)
+	runID := insertSweepRun(t, store, org, version, "r-mark", "auto", "completed",
+		`{"stage_states":{"static":"completed"}}`, 1, ptrTime(time.Now()))
+
+	ok, err := store.MarkSandboxStage(ctx, org, runID, "sandbox-new", "deferred")
+	if err != nil || !ok {
+		t.Fatalf("MarkSandboxStage ok=%v err=%v", ok, err)
+	}
+	run, err := store.GetRun(ctx, org, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stageStates, _ := run.ExecutionDetails["stage_states"].(map[string]any)
+	if stageStates["sandbox"] != "deferred" {
+		t.Fatalf("stage_states=%+v", run.ExecutionDetails)
+	}
+	// deferred 是覆盖缺口：终态从 completed 降为 partial。
+	if run.CompletedAt == nil || run.State != assessment.RunPartial {
+		t.Fatalf("deferred gap must make run partial: state=%s completed=%v", run.State, run.CompletedAt)
+	}
+	var tasks int
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM sandbox_tasks WHERE assessment_run_id=$1`, runID).Scan(&tasks); err != nil || tasks != 0 {
+		t.Fatalf("tasks=%d err=%v", tasks, err)
+	}
+
+	// not_triggered 不构成缺口：其余阶段均完成时回到 completed。
+	if ok, err := store.MarkSandboxStage(ctx, org, runID, "sandbox-new", "not_triggered"); err != nil || !ok {
+		t.Fatalf("MarkSandboxStage not_triggered ok=%v err=%v", ok, err)
+	}
+	run, err = store.GetRun(ctx, org, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.State != assessment.RunCompleted {
+		t.Fatalf("not_triggered run state=%s want completed", run.State)
+	}
+
+	pending := insertSweepRun(t, store, org, version, "r-mark-pending", "auto", "sandbox_pending",
+		`{"stage_states":{"static":"completed","sandbox":"pending"}}`, 1, nil)
+	if ok, err := store.MarkSandboxStage(ctx, org, pending, "sandbox-new", "deferred"); err != nil || ok {
+		t.Fatalf("non-terminal run marked: ok=%v err=%v", ok, err)
+	}
+
+	// execution_details 没有 stage_states 时也要能写入沙箱阶段。
+	bare := insertSweepRun(t, store, org, version, "r-mark-bare", "auto", "inconclusive", `{}`, 1, ptrTime(time.Now()))
+	if ok, err := store.MarkSandboxStage(ctx, org, bare, "sandbox-new", "deferred"); err != nil || !ok {
+		t.Fatalf("bare run mark ok=%v err=%v", ok, err)
+	}
+	bareRun, err := store.GetRun(ctx, org, bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bareStates, _ := bareRun.ExecutionDetails["stage_states"].(map[string]any)
+	if bareStates["sandbox"] != "deferred" || bareRun.State != assessment.RunInconclusive {
+		t.Fatalf("bare run details=%+v state=%s", bareRun.ExecutionDetails, bareRun.State)
+	}
+}
+
+func TestSweeperCancelNonManualSandboxTasksFinalizesRuns(t *testing.T) {
+	store, ctx, org, version := newSweepFixture(t)
+	autoRun := insertSweepRun(t, store, org, version, "r-auto", "auto", "sandbox_pending",
+		`{"stage_states":{"static":"completed","sandbox":"pending"}}`, 1, nil)
+	manualRun := insertSweepRun(t, store, org, version, "r-manual", "manual", "sandbox_pending",
+		`{"stage_states":{"static":"completed","sandbox":"pending"}}`, 1, nil)
+	var autoTask, manualTask string
+	if err := store.pool.QueryRow(ctx, `
+INSERT INTO sandbox_tasks(organization_id,assessment_run_id,content_hash,policy_revision,origin,state)
+VALUES($1,$2,'h1','sandbox-1','auto','queued') RETURNING id`, org, autoRun).Scan(&autoTask); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.pool.QueryRow(ctx, `
+INSERT INTO sandbox_tasks(organization_id,assessment_run_id,content_hash,policy_revision,origin,state)
+VALUES($1,$2,'h1','sandbox-1','manual','queued') RETURNING id`, org, manualRun).Scan(&manualTask); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := store.CancelNonManualSandboxTasks(ctx, org)
+	if err != nil || n != 1 {
+		t.Fatalf("cancelled=%d err=%v", n, err)
+	}
+	autoState, _ := store.RunState(ctx, org, autoRun)
+	if autoState != assessment.RunCompleted {
+		t.Fatalf("auto run state=%s want completed", autoState)
+	}
+	var autoTaskState, manualTaskState string
+	if err := store.pool.QueryRow(ctx, `SELECT state FROM sandbox_tasks WHERE id=$1`, autoTask).Scan(&autoTaskState); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.pool.QueryRow(ctx, `SELECT state FROM sandbox_tasks WHERE id=$1`, manualTask).Scan(&manualTaskState); err != nil {
+		t.Fatal(err)
+	}
+	if autoTaskState != "cancelled" || manualTaskState != "queued" {
+		t.Fatalf("auto=%s manual=%s", autoTaskState, manualTaskState)
+	}
+	if manualState, _ := store.RunState(ctx, org, manualRun); manualState != assessment.RunSandboxPending {
+		t.Fatalf("manual run state=%s", manualState)
+	}
+}

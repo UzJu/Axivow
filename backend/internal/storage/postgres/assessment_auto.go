@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -123,4 +124,211 @@ func (s *Store) ListOrganizationIDs(ctx context.Context) ([]string, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// RetryTransientAutoRuns 用 CAS 把瞬时失败的自动/回填 run 重置为 queued，
+// 返回重置数量。仅重试模型不可用/超时与 Worker 自身执行错误；配置变更
+// （configuration_changed）、未激活（not_exercised）和证据不完整不重试，
+// 避免反复产生同样结论。attempt 保持在原值，由 ClaimNextRun 的 attempt<3
+// 上限约束总执行次数。
+func (s *Store) RetryTransientAutoRuns(ctx context.Context, orgID string, olderThan time.Time) (int, error) {
+	tag, err := s.pool.Exec(ctx, `
+UPDATE assessment_runs
+SET state='queued', claimed_at=NULL, completed_at=NULL
+WHERE organization_id=$1
+  AND origin IN ('auto','backfill')
+  AND state IN ('failed','inconclusive')
+  AND attempt < 3
+  AND completed_at IS NOT NULL AND completed_at < $2
+  AND (
+    execution_details->>'error' = 'assessment_execution_failed'
+    OR execution_details->>'ai' IN ('model_provider_unavailable','model_timeout','model_unavailable')
+    OR execution_details->'stage_states'->>'ai' IN ('unavailable','timeout')
+  )`, orgID, olderThan)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// ListSandboxAppendCandidates 返回快速阶段已终态、没有当前沙箱策略版本任务，
+// 且沙箱阶段缺失或为 deferred 的 skill run。已记录 not_triggered 的 run 不再
+// 候选，避免每轮重复判定；内容缺失或已过保留期的版本同样排除。
+func (s *Store) ListSandboxAppendCandidates(ctx context.Context, orgID, sandboxPolicyRevision string, limit int) ([]assessment.Run, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT r.id, r.organization_id, r.asset_version_id, r.request_hash, r.state, r.detectors,
+       r.provider, r.model, r.created_at, r.completed_at, r.attempt, r.execution_details,
+       r.request_config, r.origin, r.policy_revision
+FROM assessment_runs r
+JOIN asset_versions v ON v.id=r.asset_version_id AND v.organization_id=r.organization_id
+JOIN assets a ON a.id=v.asset_id AND a.organization_id=v.organization_id
+JOIN skill_contents sc ON sc.organization_id=v.organization_id AND sc.sha256=v.content_hash
+WHERE r.organization_id=$1
+  AND a.asset_type='skill' AND v.content_hash<>''
+  AND (sc.retention_until IS NULL OR sc.retention_until>now())
+  AND r.state IN ('completed','partial','inconclusive')
+  AND COALESCE(r.execution_details->'stage_states'->>'sandbox','') IN ('','deferred')
+  AND NOT EXISTS (
+    SELECT 1 FROM sandbox_tasks t
+    WHERE t.assessment_run_id=r.id AND t.policy_revision=$2)
+ORDER BY r.created_at ASC LIMIT $3`, orgID, sandboxPolicyRevision, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []assessment.Run
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, run)
+	}
+	return out, rows.Err()
+}
+
+// AppendSandboxTask 在一个事务内补建沙箱阶段：CAS 把 run 从终态置回
+// sandbox_pending 并清空 completed_at，取消同 run 上旧策略版本的非终态任务，
+// 再幂等创建新任务。CAS 未命中（run 已不是终态或已有当前策略版本任务）时
+// 返回 false，避免并发 Sweeper 重复推进。
+func (s *Store) AppendSandboxTask(ctx context.Context, spec assessment.SandboxTaskSpec) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx, `
+UPDATE assessment_runs SET state='sandbox_pending', claimed_at=NULL, completed_at=NULL
+WHERE id=$1 AND organization_id=$2
+  AND state IN ('completed','partial','inconclusive')
+  AND NOT EXISTS (
+    SELECT 1 FROM sandbox_tasks t
+    WHERE t.assessment_run_id=assessment_runs.id AND t.policy_revision=$3)`,
+		spec.AssessmentRunID, spec.OrganizationID, spec.PolicyRevision)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() != 1 {
+		return false, tx.Commit(ctx)
+	}
+	if _, err := tx.Exec(ctx, `
+UPDATE sandbox_tasks
+SET state='cancelled', last_error='policy_revision_changed', claimed_at=NULL, lease_expires_at=NULL, updated_at=now()
+WHERE assessment_run_id=$1 AND organization_id=$2
+  AND policy_revision<>$3 AND state IN ('queued','retry_wait')`,
+		spec.AssessmentRunID, spec.OrganizationID, spec.PolicyRevision); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `
+INSERT INTO sandbox_tasks
+  (organization_id, assessment_run_id, content_hash, policy_revision, trigger_mode, origin, priority)
+VALUES ($1,$2,$3,$4,$5,$6,$7)
+ON CONFLICT (assessment_run_id, policy_revision) DO NOTHING`,
+		spec.OrganizationID, spec.AssessmentRunID, spec.ContentHash, spec.PolicyRevision,
+		spec.TriggerMode, spec.Origin, spec.Priority); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// MarkSandboxStage 在终态 run 上记录沙箱阶段状态（not_triggered/deferred），
+// 不创建任务。deferred 是覆盖缺口，按 spec 4.5 把终态重算为 partial/
+// inconclusive；not_triggered 不构成缺口，按其余阶段重算（可能回到 completed）。
+// 存在当前策略版本任务或 run 不在终态时不改写，返回 false。
+func (s *Store) MarkSandboxStage(ctx context.Context, orgID, runID, sandboxPolicyRevision, stage string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+UPDATE assessment_runs
+SET execution_details = jsonb_set(
+      jsonb_set(
+        jsonb_set(COALESCE(execution_details,'{}'::jsonb), '{stage_states}',
+                  COALESCE(execution_details->'stage_states','{}'::jsonb), true),
+        '{stage_states,sandbox}', to_jsonb($4::text), true),
+      '{sandbox}', jsonb_build_object('state',$4::text), true),
+    state = CASE
+      WHEN $4::text NOT IN ('deferred','not_triggered') THEN state
+      ELSE (
+        SELECT CASE
+          WHEN COUNT(*) FILTER (WHERE e.value='completed') = 0 THEN 'inconclusive'
+          WHEN $4::text = 'deferred' THEN 'partial'
+          WHEN COUNT(*) FILTER (WHERE e.value NOT IN ('completed','not_triggered')) > 0 THEN 'partial'
+          ELSE 'completed'
+        END
+        FROM jsonb_each_text(COALESCE(execution_details->'stage_states','{}'::jsonb)) e
+        WHERE e.key <> 'sandbox'
+      )
+    END
+WHERE id=$1 AND organization_id=$2
+  AND state IN ('completed','partial','inconclusive')
+  AND NOT EXISTS (
+    SELECT 1 FROM sandbox_tasks t
+    WHERE t.assessment_run_id=assessment_runs.id AND t.policy_revision=$3)`,
+		runID, orgID, sandboxPolicyRevision, stage)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// CountSandboxQueue 返回全局 queued+retry_wait 的沙箱任务数，用于队列上限。
+func (s *Store) CountSandboxQueue(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `
+SELECT COUNT(*) FROM sandbox_tasks WHERE state IN ('queued','retry_wait')`).Scan(&n)
+	return n, err
+}
+
+// CountSandboxTasksSince 统计组织窗口内新建的自动/回填沙箱任务数；手动任务
+// 不计入每小时配额。
+func (s *Store) CountSandboxTasksSince(ctx context.Context, orgID string, since time.Time) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `
+SELECT COUNT(*) FROM sandbox_tasks
+WHERE organization_id=$1 AND origin IN ('auto','backfill') AND created_at >= $2`, orgID, since).Scan(&n)
+	return n, err
+}
+
+// CancelNonManualSandboxTasks 取消组织内非手动、尚未领取的沙箱任务。每个任务
+// 走 CancelSandboxTask，按快速阶段已有结果把 run 收敛到终态；已完成或运行中
+// 的任务不改写。返回实际取消数量。
+func (s *Store) CancelNonManualSandboxTasks(ctx context.Context, orgID string) (int, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT `+sandboxTaskColumns+`
+FROM sandbox_tasks
+WHERE organization_id=$1 AND origin<>'manual' AND state IN ('queued','retry_wait')
+ORDER BY created_at ASC`, orgID)
+	if err != nil {
+		return 0, err
+	}
+	var tasks []assessment.SandboxTask
+	for rows.Next() {
+		task, err := scanSandboxTask(rows)
+		if err != nil {
+			rows.Close()
+			return 0, err
+		}
+		tasks = append(tasks, task)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	cancelled := 0
+	var errs []error
+	for _, task := range tasks {
+		if err := s.CancelSandboxTask(ctx, task, "sandbox_disabled"); err != nil {
+			errs = append(errs, fmt.Errorf("cancel sandbox task %s: %w", task.ID, err))
+			continue
+		}
+		cancelled++
+	}
+	return cancelled, errors.Join(errs...)
 }
