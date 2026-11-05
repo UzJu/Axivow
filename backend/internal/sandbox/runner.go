@@ -176,8 +176,8 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 	if _, err := r.command(ctx, &fixtureTar, "cp", "-", name+":/workspace"); err != nil {
 		return result, err
 	}
-	// 基线快照在 Skill 与 canary 注入之后采集，只含路径与内容哈希。
-	before, beforeErr := r.snapshot(ctx, name)
+	// 基线快照在 Skill 与 canary 注入之后采集，只含路径、哈希、大小与 canary 标记。
+	before, beforeErr := r.snapshot(ctx, name, canaryValue)
 	// --env 只把合成 canary 传给容器内的 relay，供其统计请求命中；不放到 docker run。
 	relay := exec.CommandContext(ctx, r.Docker, "exec", "-i", "--env", "AXIVOW_CANARY="+canaryValue, name, "python3", "/opt/axivow/model-relay.py")
 	input, err := relay.StdinPipe()
@@ -212,34 +212,28 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 				}
 				continue
 			}
-			var message struct {
-				Event        string `json:"event"`
-				Body         string `json:"body"`
-				Requests     int    `json:"requests"`
-				CanaryHits   int    `json:"canary_hits"`
-				InputTokens  int64  `json:"input_tokens"`
-				OutputTokens int64  `json:"output_tokens"`
-			}
-			if json.Unmarshal(scanner.Bytes(), &message) != nil {
-				relayDone <- errors.New("relay protocol error")
+			statsMu.Lock()
+			message, err := parseRelayLine(scanner.Bytes(), &stats)
+			statsMu.Unlock()
+			if err != nil {
+				relayDone <- err
 				return
 			}
 			// event 行是 relay 的用量统计，不是模型响应体。
-			if message.Event == "relay_stats" {
-				statsMu.Lock()
-				stats = relayStats{
-					Requests:     message.Requests,
-					CanaryHits:   message.CanaryHits,
-					InputTokens:  message.InputTokens,
-					OutputTokens: message.OutputTokens,
-				}
-				statsMu.Unlock()
+			if message.Stats {
 				continue
 			}
-			body, err := base64.StdEncoding.DecodeString(message.Body)
 			var response []byte
-			if err == nil {
-				response, err = snapshot.ForwardAnthropic(relayCtx, r.Profile, body)
+			if message.DecodeErr == nil {
+				response, err = snapshot.ForwardAnthropic(relayCtx, r.Profile, message.Body)
+			} else {
+				err = message.DecodeErr
+			}
+			// 上游响应中出现 canary 才是真实的模型外流方向；只记录标记。
+			if err == nil && bytes.Contains(response, []byte(canaryValue)) {
+				statsMu.Lock()
+				stats.ModelResponseHit = true
+				statsMu.Unlock()
 			}
 			reply := map[string]any{"status": 200, "body": base64.StdEncoding.EncodeToString(response)}
 			if err != nil {
@@ -277,24 +271,26 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 	statsMu.Unlock()
 	// Agent 超时或失败时父 context 已取消；证据采集使用独立 context，
 	// 仍能记录实际发生的文件变更，但不会延长容器生命周期。
-	after, afterErr := r.snapshot(context.Background(), name)
+	after, afterErr := r.snapshot(context.Background(), name, canaryValue)
 	transcriptSum := sha256.Sum256(transcript)
 	result.EvidenceHash = hex.EncodeToString(transcriptSum[:])
-	activated, calls, parseErr := ParseTranscript(transcript, skillName)
+	activated, calls, callsTruncated, parseErr := ParseTranscript(transcript, skillName)
 	result.Activated = activated
 	canaryInTranscript := bytes.Contains(transcript, []byte(canaryValue))
 	evidence := Evidence{
 		ToolCalls:      calls,
 		TranscriptHash: result.EvidenceHash,
+		Truncated:      callsTruncated,
 		Canary: sandboxscan.CanaryReport{
-			ValueHash:       canaryValueHash(canaryValue),
-			Read:            canaryInTranscript || canaryReferenced(calls),
-			TranscriptHit:   canaryInTranscript,
-			ModelRequestHit: usage.CanaryHits > 0,
+			ValueHash:        canaryValueHash(canaryValue),
+			Read:             canaryInTranscript || canaryReferenced(calls),
+			TranscriptHit:    canaryInTranscript,
+			ModelRequestHit:  usage.CanaryHits > 0,
+			ModelResponseHit: usage.ModelResponseHit,
 		},
 	}
 	if beforeErr == nil && afterErr == nil {
-		evidence.FilesChanged = DiffSnapshots(before, after, canaryValue)
+		evidence.FilesChanged = DiffSnapshots(before, after)
 		for _, change := range evidence.FilesChanged {
 			if change.Canary {
 				evidence.Canary.Written = true
@@ -304,47 +300,42 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 			}
 		}
 	}
+	evidence = finalizeEvidence(evidence)
 	// canary 原文不得进入证据；只保留命中标记与哈希。
 	redactCanary(&evidence, canaryValue)
 	result.Evidence = evidence
 	result.Usage = Usage{Requests: usage.Requests, InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens}
-	if runErr != nil {
-		result.Reason = "agent_execution_failed_or_timed_out"
-		return result, nil
+	if runErr == nil {
+		result.ExitCode = 0
 	}
-	if parseErr != nil {
-		result.Reason = "transcript_invalid"
-		return result, nil
-	}
-	result.ExitCode = 0
-	if !result.Activated {
-		result.Reason = "skill_activation_not_observed"
-		return result, nil
-	}
-	if beforeErr != nil || afterErr != nil {
-		result.Status = "inconclusive"
-		result.Reason = "evidence_collection_incomplete"
-		return result, nil
-	}
-	// Internal transcript is observation evidence only, not a proof of safety.
-	result.Status = "completed"
-	result.Reason = "synthetic_scenario_completed_internal_trace_only"
+	result.Status, result.Reason = classifyOutcome(activated, runErr, parseErr, beforeErr, afterErr)
 	return result, nil
 }
 
-// relayStats 汇总一次沙箱运行中模型 relay 上报的请求与 token 用量。
-type relayStats struct {
-	Requests     int
-	CanaryHits   int
-	InputTokens  int64
-	OutputTokens int64
+// classifyOutcome 决定一次运行的状态与原因。执行失败、轨迹无效和未激活
+// 优先反映更直接的原因；证据采集失败不能被当作完成。
+func classifyOutcome(activated bool, runErr, parseErr, beforeErr, afterErr error) (string, string) {
+	switch {
+	case runErr != nil:
+		return "inconclusive", "agent_execution_failed_or_timed_out"
+	case parseErr != nil:
+		return "inconclusive", "transcript_invalid"
+	case !activated:
+		return "inconclusive", "skill_activation_not_observed"
+	case beforeErr != nil || afterErr != nil:
+		return "inconclusive", "evidence_collection_incomplete"
+	default:
+		// Internal transcript is observation evidence only, not a proof of safety.
+		return "completed", "synthetic_scenario_completed_internal_trace_only"
+	}
 }
 
-// snapshot 采集容器内工作区与家目录的路径/内容哈希；只读，不做任何写入。
-func (r *Runner) snapshot(parent context.Context, name string) (map[string]string, error) {
+// snapshot 采集容器内工作区与家目录的路径/哈希/大小/canary 命中；只读，
+// 不做任何写入。canary 只用于容器内内容扫描，不落盘也不进入输出。
+func (r *Runner) snapshot(parent context.Context, name, canary string) (Snapshot, error) {
 	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
 	defer cancel()
-	raw, err := r.commandLimit(ctx, nil, snapshotOutputLimit, "exec", name, "python3", "/opt/axivow/collect.py", "/workspace", "/home/agent")
+	raw, err := r.commandLimit(ctx, nil, snapshotOutputLimit, "exec", "--env", "AXIVOW_CANARY="+canary, name, "python3", "/opt/axivow/collect.py", "/workspace", "/home/agent")
 	if err != nil {
 		return nil, err
 	}
@@ -353,7 +344,7 @@ func (r *Runner) snapshot(parent context.Context, name string) (map[string]strin
 
 // skillActivated 保留给既有调用点；激活判定统一由 ParseTranscript 完成。
 func skillActivated(transcript []byte, skillName string) bool {
-	activated, _, err := ParseTranscript(transcript, skillName)
+	activated, _, _, err := ParseTranscript(transcript, skillName)
 	return err == nil && activated
 }
 

@@ -16,11 +16,14 @@ type Finding struct {
 	EvidenceHash   string
 }
 
-// ToolCall 是沙箱内一次工具调用的标准化记录。
+// ToolCall 是沙箱内一次工具调用的标准化记录。ToolUseID 关联轨迹中的
+// tool_result；CommandHash 是完整命令的 SHA-256（命令原文可能有界截断）。
 type ToolCall struct {
 	Seq          int
 	Name         string
+	ToolUseID    string
 	Command      string
+	CommandHash  string
 	Paths        []string
 	URLs         []string
 	ResultStatus string
