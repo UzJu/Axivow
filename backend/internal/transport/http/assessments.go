@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/assessment"
+	"github.com/UzJu/Axivow/backend/internal/sandbox"
 )
 
 type assessmentCreateRequest struct {
@@ -75,6 +76,10 @@ func (s *server) handleCreateAssessment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	snapshot := assessment.RequestConfig{}
+	if req.Sandbox {
+		// 沙箱策略修订在提交时绑定，Worker 不依赖部署配置。
+		snapshot.SandboxPolicyRevision = sandbox.PolicyRevision(sandbox.EvalRevisionValue(s.sandboxEvalRevision))
+	}
 	if req.AI {
 		snapshot.PromptRevision = assessment.SemanticPromptVersion
 		models := s.models
@@ -108,8 +113,10 @@ func (s *server) handleCreateAssessment(w http.ResponseWriter, r *http.Request) 
 	canonical := req.IdempotencyKey + "|" + assessment.StaticDetectorVersion + "|" + assessment.SemanticDetectorVersion + "|" + string(snapshotJSON) + "|" + req.AssetVersionID + "|" + strings.Join(detectors, ",") + "|" + strings.Join(templates, ",")
 	sum := sha256.Sum256([]byte(canonical))
 	requestHash := hex.EncodeToString(sum[:])
+	// 快速阶段策略修订绑定所选检测器版本与模型配置，供自动回填去重使用。
+	policyRevision := assessment.PolicyRevisionFor(detectors, snapshot.ModelDigest, snapshot.ModelProfile)
 
-	run, err := s.assessments.CreateRun(r.Context(), p.User.OrganizationID, req.AssetVersionID, requestHash, detectors, snapshot)
+	run, err := s.assessments.CreateRunWithMeta(r.Context(), p.User.OrganizationID, req.AssetVersionID, requestHash, policyRevision, detectors, snapshot)
 	if err != nil {
 		if errors.Is(err, assessment.ErrNotFound) {
 			writeError(w, r, http.StatusNotFound, "not_found", "Skill 版本不存在")

@@ -194,6 +194,9 @@ var ErrNotFound = errors.New("assessment: not found")
 // Store is the persistence port for assessment runs and findings.
 type Store interface {
 	CreateRun(ctx context.Context, orgID, assetVersionID, requestHash string, detectors []string, config ...RequestConfig) (Run, error)
+	// CreateRunWithMeta 创建人工提交的 run 并绑定快速阶段策略修订版本，
+	// 使自动回填去重能识别人工已评估的版本。
+	CreateRunWithMeta(ctx context.Context, orgID, assetVersionID, requestHash, policyRevision string, detectors []string, config RequestConfig) (Run, error)
 	GetRun(ctx context.Context, orgID, runID string) (Run, error)
 	ListRuns(ctx context.Context, orgID, cursor string, limit int) ([]Run, string, error)
 	ListFindings(ctx context.Context, orgID, cursor string, limit int, filter FindingFilter) ([]Finding, string, error)

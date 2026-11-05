@@ -18,6 +18,7 @@ import (
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/approval"
+	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/audit"
 	"github.com/UzJu/Axivow/backend/internal/config"
 	"github.com/UzJu/Axivow/backend/internal/identity"
@@ -254,6 +255,14 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	// synchronous AuthorizeRuntimeAction RPC. Audit writing is deferred to P3.3.
 	toolGrantService := toolgrant.NewService(store)
 
+	// 上传触发的自动评估在每次请求时用当前模型配置构建策略；每小时上限
+	// 由后续 assessment_auto 配置装配提供，当前不限制。
+	autoEnqueuer := assessment.NewAutoRunEnqueuer(store, assessment.AutoPolicy{
+		Detectors:       []string{"ai"},
+		SemanticVersion: assessment.SemanticDetectorVersion,
+		PromptVersion:   assessment.SemanticPromptVersion,
+	}, assessment.AutoEnqueuerConfig{}, logger)
+
 	handler := httptransport.NewRouter(httptransport.Options{
 		GatewayAdmin:               gatewayAdmin,
 		SandboxConfigured:          cfg.Sandbox.URL != "",
@@ -270,6 +279,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		Runtime:                    store,
 		Judgments:                  store,
 		Assessments:                store,
+		AutoEnqueuer:               autoEnqueuer,
 		Ledger:                     store,
 		AuditIntegrity:             integrityMonitor,
 		AuditExportDir:             cfg.Audit.ExportDirPath,
@@ -281,13 +291,14 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		AgentReleasesPublicKeyPath: cfg.AgentReleases.PublicKeyPath,
 		PolicySigner:               signer,
 		// 管理与 Agent API 共用同一监听，安装器不再需要独立的 Agent 端口。
-		InstallerAgentPort: 0,
-		InstallerGRPCPort:  portOf(cfg.GRPCAddr),
-		LoginMaxFailures:   cfg.Auth.LoginMaxFailures,
-		LoginFailureWindow: cfg.Auth.LoginFailureWindow.D(),
-		LoginLockDuration:  cfg.Auth.LoginLockDuration.D(),
-		TLSEnabled:         cfg.Session.CookiesSecure,
-		CaptureOriginal:    cfg.DLP.CaptureOriginal,
+		InstallerAgentPort:  0,
+		InstallerGRPCPort:   portOf(cfg.GRPCAddr),
+		LoginMaxFailures:    cfg.Auth.LoginMaxFailures,
+		LoginFailureWindow:  cfg.Auth.LoginFailureWindow.D(),
+		LoginLockDuration:   cfg.Auth.LoginLockDuration.D(),
+		TLSEnabled:          cfg.Session.CookiesSecure,
+		CaptureOriginal:     cfg.DLP.CaptureOriginal,
+		SandboxEvalRevision: cfg.Sandbox.EffectiveEvalRevision(),
 	})
 
 	// Single HTTP listener: management API, agent enrollment and Skill upload

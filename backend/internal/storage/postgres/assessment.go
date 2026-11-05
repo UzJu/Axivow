@@ -12,13 +12,19 @@ import (
 )
 
 func (s *Store) CreateRun(ctx context.Context, orgID, assetVersionID, requestHash string, detectors []string, snapshot ...assessment.RequestConfig) (assessment.Run, error) {
-	detJSON, err := json.Marshal(detectors)
-	if err != nil {
-		return assessment.Run{}, err
-	}
 	var requestConfig assessment.RequestConfig
 	if len(snapshot) > 0 {
 		requestConfig = snapshot[0]
+	}
+	return s.CreateRunWithMeta(ctx, orgID, assetVersionID, requestHash, "", detectors, requestConfig)
+}
+
+// CreateRunWithMeta 创建人工提交的 run，并绑定快速阶段策略修订版本与请求
+// 配置。policyRevision 为空时保持旧行为，仅由人工提交路径写入非空值。
+func (s *Store) CreateRunWithMeta(ctx context.Context, orgID, assetVersionID, requestHash, policyRevision string, detectors []string, requestConfig assessment.RequestConfig) (assessment.Run, error) {
+	detJSON, err := json.Marshal(detectors)
+	if err != nil {
+		return assessment.Run{}, err
 	}
 	configJSON, err := json.Marshal(requestConfig)
 	if err != nil {
@@ -26,13 +32,13 @@ func (s *Store) CreateRun(ctx context.Context, orgID, assetVersionID, requestHas
 	}
 	var id string
 	err = s.pool.QueryRow(ctx, `
-INSERT INTO assessment_runs (organization_id, asset_version_id, request_hash, detectors,request_config)
-SELECT $1, v.id, $3, $4,$5 FROM asset_versions v
+INSERT INTO assessment_runs (organization_id, asset_version_id, request_hash, detectors, request_config, origin, policy_revision)
+SELECT $1, v.id, $3, $4, $5, 'manual', $6 FROM asset_versions v
 JOIN assets a ON a.id = v.asset_id AND a.organization_id = v.organization_id
 WHERE v.id = $2 AND v.organization_id = $1 AND a.asset_type = 'skill'
 ON CONFLICT (asset_version_id, request_hash) DO UPDATE SET request_hash = EXCLUDED.request_hash
 RETURNING id`,
-		orgID, assetVersionID, requestHash, detJSON, configJSON).Scan(&id)
+		orgID, assetVersionID, requestHash, detJSON, configJSON, policyRevision).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return assessment.Run{}, assessment.ErrNotFound
 	}

@@ -19,7 +19,26 @@ type ClientConfig struct {
 	CAFile   string `yaml:"ca_file"`
 	CertFile string `yaml:"cert_file"`
 	KeyFile  string `yaml:"key_file"`
+	// EvalRevision 由运维在模型/镜像升级时递增，参与沙箱策略修订版本。
+	EvalRevision string `yaml:"eval_revision"`
 }
+
+// DefaultEvalRevision 是未配置 eval_revision 时使用的策略修订输入。
+const DefaultEvalRevision = "1"
+
+// EvalRevisionValue 返回非空配置值；未配置时回退到默认 "1"。
+func EvalRevisionValue(revision string) string {
+	if revision == "" {
+		return DefaultEvalRevision
+	}
+	return revision
+}
+
+// EffectiveEvalRevision returns the configured eval revision or the default.
+func (c ClientConfig) EffectiveEvalRevision() string {
+	return EvalRevisionValue(c.EvalRevision)
+}
+
 type Request struct {
 	TaskID      string `json:"task_id"`
 	ContentHash string `json:"content_hash"`

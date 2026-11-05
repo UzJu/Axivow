@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
@@ -246,6 +248,7 @@ func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if exists {
+		s.enqueueAutoAssessments(r.Context(), inst.OrganizationID, sha)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -269,7 +272,85 @@ func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "上传失败")
 		return
 	}
+	s.enqueueAutoAssessments(r.Context(), inst.OrganizationID, sha)
 	w.WriteHeader(http.StatusCreated)
+}
+
+// skillContentIndex 是按内容哈希反查资产版本的可选端口；实现方必须按组织
+// 作用域查询。未实现时上传保持成功，仅跳过自动评估触发。
+type skillContentIndex interface {
+	ListAssetVersionIDsByHash(ctx context.Context, orgID, contentHash string) ([]string, error)
+}
+
+// enqueueAutoAssessments 在上传成功后为同一内容的全部资产版本创建自动评估
+// 任务。任何失败只记录日志，绝不影响上传响应；模型不可用时不回退静态。
+func (s *server) enqueueAutoAssessments(ctx context.Context, orgID, sha string) {
+	if s.autoEnqueuer == nil {
+		return
+	}
+	index, ok := s.assets.(skillContentIndex)
+	if !ok {
+		return
+	}
+	policy, available := s.autoAssessmentPolicy()
+	if !available {
+		s.warnAuto("自动评估跳过：模型不可用", "org", orgID, "sha256", sha)
+		return
+	}
+	versions, err := index.ListAssetVersionIDsByHash(ctx, orgID, sha)
+	if err != nil {
+		s.warnAuto("自动评估查询版本失败", "org", orgID, "sha256", sha, "error", err)
+		return
+	}
+	if len(versions) == 0 {
+		return
+	}
+	if policyEnqueuer, ok := s.autoEnqueuer.(assessment.PolicyEnqueuer); ok {
+		err = policyEnqueuer.EnqueueWithPolicy(ctx, orgID, versions, "auto", policy)
+	} else {
+		err = s.autoEnqueuer.Enqueue(ctx, orgID, versions, "auto")
+	}
+	if err != nil {
+		s.warnAuto("自动评估入队失败", "org", orgID, "sha256", sha, "error", err)
+	}
+}
+
+// autoAssessmentPolicy 从当前模型配置构建自动评估策略。模型配置通过
+// models_file 热更新，因此每次触发都读取当前视图而不是启动时快照。
+func (s *server) autoAssessmentPolicy() (assessment.AutoPolicy, bool) {
+	policy := assessment.AutoPolicy{
+		Detectors:       []string{"ai"},
+		SemanticVersion: assessment.SemanticDetectorVersion,
+		PromptVersion:   assessment.SemanticPromptVersion,
+	}
+	models := s.models
+	if s.modelManager != nil {
+		current, err := s.modelManager.Current()
+		if err != nil {
+			return policy, false
+		}
+		models = current
+	}
+	if models == nil {
+		return policy, false
+	}
+	view := models.View()
+	if view.DefaultProfile == "" {
+		return policy, false
+	}
+	profile, err := models.ResolveProfile("")
+	if err != nil {
+		return policy, false
+	}
+	policy.ModelDigest = view.ConfigurationHash
+	policy.ModelProfile = profile.ID
+	return policy, true
+}
+
+func (s *server) warnAuto(msg string, args ...any) {
+	if s.logger != nil {
+		s.logger.Warn(msg, args...)
+	}
 }
 
 // agentInstallation resolves `Authorization: Bearer <agent_token>` to a live
