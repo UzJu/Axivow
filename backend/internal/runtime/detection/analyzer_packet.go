@@ -306,6 +306,6 @@ func applyVisibilityCoverage(coverage Coverage, cfg AnalyzerConfig, facts []Fact
 	// a tool call exists; a prompt-only turn is not a coverage gap.
 	setVisibility("user_prompt", hasPrompt, cfg.AllowPrompt, true)
 	setVisibility("tool_input", hasInput, cfg.AllowToolInput, hasToolCall)
-	setVisibility("tool_result", hasResult, cfg.AllowToolResult, hasToolCall)
+	setVisibility("tool_result", hasResult, cfg.AllowToolResult, false)
 	return coverage
 }

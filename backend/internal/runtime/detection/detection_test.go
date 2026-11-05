@@ -317,7 +317,10 @@ func containsString(values []string, target string) bool {
 func TestCoverageMarksAbsentPromptAndToolResult(t *testing.T) {
 	facts := []Fact{{ID: "f1", Kind: FactToolCall, Tool: ToolFact{Name: "Bash"}, RawEventID: "e1"}}
 	coverage := applyVisibilityCoverage(Coverage{State: CoverageComplete, Fields: map[string]string{}}, DefaultAnalyzerConfig(), facts)
-	if coverage.State != CoveragePartial || !containsString(coverage.Missing, "user_prompt") || !containsString(coverage.Missing, "tool_result") {
+	if coverage.State != CoveragePartial || !containsString(coverage.Missing, "user_prompt") {
 		t.Fatalf("coverage did not declare decisive gaps: %+v", coverage)
+	}
+	if containsString(coverage.Missing, "tool_result") {
+		t.Fatalf("absence of a not-yet-executed tool result is not a gap: %+v", coverage)
 	}
 }
