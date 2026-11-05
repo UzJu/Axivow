@@ -29,12 +29,15 @@ type Options struct {
 }
 
 // OpenAISSERewriter redacts delta.content while preserving every other field.
+// When the compiled rules cannot modify responses (nil, alert, or observe-only)
+// the stream is not rewritten: with an observer it is framed and reported,
+// without one it is passed through untouched.
 func OpenAISSERewriter(r io.Reader, c *inspect.Compiled, maxEvent int, observe ...func([]byte)) io.ReadCloser {
 	var obs func([]byte)
 	if len(observe) > 0 {
 		obs = observe[0]
 	}
-	if c == nil {
+	if !c.HasRedaction("response") {
 		if obs == nil {
 			return io.NopCloser(r)
 		}
@@ -145,12 +148,22 @@ func (s *sseRewriter) handle(ev stream.Event) {
 			} `json:"function"`
 		}
 		if json.Unmarshal(rawTC, &tcs) == nil && len(tcs) > 0 {
+			changed := false
 			for i := range tcs {
 				if tcs[i].Function.Arguments == "" {
 					continue
 				}
 				args := tcs[i].Function.Arguments
-				tcs[i].Function.Arguments = s.c.Redact(args, s.c.ScanText(args, "response"))
+				out := s.c.Redact(args, s.c.ScanText(args, "response"))
+				if out != args {
+					tcs[i].Function.Arguments = out
+					changed = true
+				}
+			}
+			if !changed {
+				// Nothing matched: forward the upstream bytes untouched.
+				s.writeRaw(ev)
+				return
 			}
 			if b, err := json.Marshal(tcs); err == nil {
 				delta["tool_calls"] = b
@@ -180,6 +193,12 @@ func (s *sseRewriter) handle(ev stream.Event) {
 		return
 	}
 	out := s.det.Feed(content)
+	if out == content {
+		// No redaction and no held-back tail: keep the original event bytes so
+		// newlines, key order and spacing stay exactly as upstream sent them.
+		s.writeRaw(ev)
+		return
+	}
 	delta["content"] = json.RawMessage(quote(out))
 	d, err := json.Marshal(delta)
 	if err != nil {

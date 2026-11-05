@@ -167,10 +167,16 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 		},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		route, ok := router.Match(r.Host, r.URL.Path)
+		// routing.Middleware resolves the route before auth so per-route auth
+		// modes apply; reuse it instead of matching a second time. The fallback
+		// keeps the handler usable on its own (tests, direct embedding).
+		route, ok := routing.FromContext(r.Context())
 		if !ok {
-			writeError(w, http.StatusNotFound, "no_route")
-			return
+			route, ok = router.Match(r.Host, r.URL.Path)
+			if !ok {
+				writeError(w, http.StatusNotFound, "no_route")
+				return
+			}
 		}
 		target, ok := resolve(route.Provider)
 		if !ok {

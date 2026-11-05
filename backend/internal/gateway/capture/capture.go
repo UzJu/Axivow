@@ -33,13 +33,37 @@ type Sink interface {
 	Write(ctx context.Context, p Payload) error
 }
 
-// AsyncSink queues payloads so capture never blocks the request path.
+// BatchSink persists captured payloads in one call, cutting per-request POSTs
+// down to one per batch.
+type BatchSink interface {
+	WriteBatch(ctx context.Context, items []Payload) error
+}
+
+// QueuePressure is implemented by sinks with a bounded queue. The middleware
+// checks it before building large payload strings so a full queue drops early
+// instead of wasting a 1–2MiB allocation per request.
+type QueuePressure interface {
+	Full() bool
+	Drop()
+}
+
+// AsyncSink queues payloads so capture never blocks the request path. Run
+// aggregates queued payloads into batches of up to batchSize, flushing at
+// batchSize or every flushInterval, whichever comes first.
 type AsyncSink struct {
 	w       Sink
 	ch      chan Payload
 	log     *slog.Logger
 	dropped atomic.Uint64
 }
+
+const (
+	captureBatchSize     = 50
+	captureFlushInterval = 200 * time.Millisecond
+	// captureBatchBytes flushes early so one batch stays well below the
+	// Backend's 32MiB ingest body limit even with JSON escaping overhead.
+	captureBatchBytes = 8 << 20
+)
 
 func NewAsyncSink(w Sink, queue int, log *slog.Logger) *AsyncSink {
 	if queue <= 0 {
@@ -63,20 +87,70 @@ func (s *AsyncSink) Write(_ context.Context, p Payload) error {
 
 func (s *AsyncSink) Dropped() uint64 { return s.dropped.Load() }
 
+// Len returns the current number of queued payloads.
+func (s *AsyncSink) Len() int { return len(s.ch) }
+
+// Cap returns the queue capacity.
+func (s *AsyncSink) Cap() int { return cap(s.ch) }
+
+// Full reports whether the queue currently has no free slot. It is advisory:
+// Write still re-checks after the payload is built.
+func (s *AsyncSink) Full() bool { return len(s.ch) >= cap(s.ch) }
+
+// Drop counts a payload discarded before it was built because the queue was
+// full, keeping dropped totals accurate without allocating the payload.
+func (s *AsyncSink) Drop() { s.dropped.Add(1) }
+
+// Run persists queued payloads until ctx is cancelled, then flushes the rest.
 func (s *AsyncSink) Run(ctx context.Context) {
+	ticker := time.NewTicker(captureFlushInterval)
+	defer ticker.Stop()
+	buf := make([]Payload, 0, captureBatchSize)
+	bufBytes := 0
+	flush := func() {
+		if len(buf) == 0 {
+			return
+		}
+		batch := buf
+		buf = make([]Payload, 0, captureBatchSize)
+		bufBytes = 0
+		if bw, ok := s.w.(BatchSink); ok {
+			if err := bw.WriteBatch(context.Background(), batch); err != nil {
+				s.log.Warn("request capture batch persist failed", "count", len(batch), "error", err)
+			}
+			return
+		}
+		for _, p := range batch {
+			s.persist(p)
+		}
+	}
+	appendPayload := func(p Payload) {
+		size := len(p.Request) + len(p.Response)
+		if len(buf) > 0 && bufBytes+size > captureBatchBytes {
+			flush()
+		}
+		buf = append(buf, p)
+		bufBytes += size
+		if len(buf) >= captureBatchSize || bufBytes >= captureBatchBytes {
+			flush()
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			for {
 				select {
 				case p := <-s.ch:
-					s.persist(p)
+					appendPayload(p)
 				default:
+					flush()
 					return
 				}
 			}
 		case p := <-s.ch:
-			s.persist(p)
+			appendPayload(p)
+		case <-ticker.C:
+			flush()
 		}
 	}
 }
@@ -188,10 +262,21 @@ func (c *captureReader) Read(p []byte) (int, error) {
 func (c *captureReader) Close() error { return c.r.Close() }
 
 // Middleware records every request (including auth/quota rejections) and emits
-// a fallback audit event when the pipeline did not record one.
+// a fallback audit event when the pipeline did not record one. Both directions
+// share the same capture limit; see MiddlewareWithLimits for per-direction
+// limits.
 func Middleware(sink Sink, max int64, emit func(audit.Event) bool, log *slog.Logger) func(http.Handler) http.Handler {
-	if max <= 0 {
-		max = 1 << 20
+	return MiddlewareWithLimits(sink, max, max, emit, log)
+}
+
+// MiddlewareWithLimits records every request and response with independent
+// per-direction capture limits. A non-positive limit falls back to 1MiB.
+func MiddlewareWithLimits(sink Sink, requestMax, responseMax int64, emit func(audit.Event) bool, log *slog.Logger) func(http.Handler) http.Handler {
+	if requestMax <= 0 {
+		requestMax = 1 << 20
+	}
+	if responseMax <= 0 {
+		responseMax = 1 << 20
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -209,19 +294,28 @@ func Middleware(sink Sink, max int64, emit func(audit.Event) bool, log *slog.Log
 			reqBuf := &bytes.Buffer{}
 			truncated := false
 			if r.Body != nil {
-				r.Body = &captureReader{r: r.Body, buf: reqBuf, remaining: max, truncated: &truncated}
+				r.Body = &captureReader{r: r.Body, buf: reqBuf, remaining: requestMax, truncated: &truncated}
 			}
-			sw := &statusWriter{ResponseWriter: w, status: 0, remaining: max, truncated: &truncated}
+			sw := &statusWriter{ResponseWriter: w, status: 0, remaining: responseMax, truncated: &truncated}
 			next.ServeHTTP(sw, r)
 
 			if sink != nil {
-				resp := responseHead(sw.status, sw.header) + sw.buf.String()
-				req := reqHead + reqBuf.String()
-				if err := sink.Write(context.Background(), Payload{
-					RequestID: reqID, Request: req, Response: resp,
-					Truncated: truncated, CapturedAt: start,
-				}); err != nil && log != nil {
-					log.Warn("request capture dropped", "request_id", reqID, "error", err)
+				if qp, ok := sink.(QueuePressure); ok && qp.Full() {
+					// Do not build multi-megabyte payload strings the queue
+					// would reject immediately.
+					qp.Drop()
+					if log != nil {
+						log.Warn("request capture dropped", "request_id", reqID, "error", "queue full")
+					}
+				} else {
+					resp := responseHead(sw.status, sw.header) + sw.buf.String()
+					req := reqHead + reqBuf.String()
+					if err := sink.Write(context.Background(), Payload{
+						RequestID: reqID, Request: req, Response: resp,
+						Truncated: truncated, CapturedAt: start,
+					}); err != nil && log != nil {
+						log.Warn("request capture dropped", "request_id", reqID, "error", err)
+					}
 				}
 			}
 			if !wasAudited(r.Context()) && emit != nil {

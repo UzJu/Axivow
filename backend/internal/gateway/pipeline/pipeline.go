@@ -110,6 +110,11 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		forward := func() { next.ServeHTTP(sw, r) }
 
 		compiled := i.compiled.Load()
+		// Alert/observe-only response rules cannot rewrite the stream, so the
+		// response is scanned once after it finishes instead of per token.
+		if compiled != nil && compiled.HasResponseRules("response") && !compiled.HasRedaction("response") {
+			rec.SetResponseScan(true)
+		}
 		if compiled == nil || r.Body == nil || r.Body == http.NoBody {
 			model, proto := "", ""
 			var bodyPrefix []byte
@@ -337,6 +342,7 @@ func (i *Inspector) record(r *http.Request, ev audit.Event, start time.Time, sta
 	if rec, ok := trace.RecorderFromContext(r.Context()); ok {
 		ev.TTFTMS = int64(rec.TTFT())
 		ev.Stream = rec.Streaming()
+		i.collectResponseFindings(rec, &ev)
 	}
 	if i.sink != nil {
 		if !i.sink.Emit(ev) && i.metrics != nil {
@@ -356,4 +362,132 @@ func writeError(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": code, "code": code}})
+}
+
+const (
+	// responseFieldPath labels findings produced by the end-of-response text
+	// scan; it has no JSON path because the value is the concatenated model
+	// output.
+	responseFieldPath = "$response"
+	// maxResponseFindings bounds aggregated response findings per request.
+	maxResponseFindings = 100
+	// responseTruncatedRuleID/action mark a response scan that only covered the
+	// first trace.MaxResponseScanBytes of model output. It is recorded as a
+	// finding instead of silently reporting full coverage.
+	responseTruncatedRuleID = "gateway.response_scan_truncated"
+	responseTruncatedAction = "truncated"
+)
+
+var actionRank = map[string]int{
+	"allow":        0,
+	"alert":        1,
+	"would_redact": 2,
+	"redact":       3,
+	"would_block":  4,
+	"block":        5,
+}
+
+// collectResponseFindings finishes the deferred response inspection: it scans
+// the accumulated stream text exactly once, then appends the response findings
+// to the audit event and emits a response-direction sensitivity event. It
+// never touches the request-direction decision semantics.
+func (i *Inspector) collectResponseFindings(rec *trace.Recorder, ev *audit.Event) {
+	if rec.ResponseScanEnabled() && rec.MarkResponseScanned() {
+		text, truncated := rec.ResponseText()
+		if c := i.compiled.Load(); c != nil && text != "" {
+			rec.AddResponseFindings(aggregateResponseHits(c, text))
+		}
+		if truncated {
+			rec.AddResponseFindings([]trace.Finding{{
+				RuleID:    responseTruncatedRuleID,
+				Action:    responseTruncatedAction,
+				FieldPath: responseFieldPath,
+				Count:     1,
+			}})
+		}
+	}
+	findings := rec.ResponseFindings()
+	if len(findings) == 0 {
+		return
+	}
+	for _, f := range findings {
+		ev.Findings = append(ev.Findings, audit.FindingSummary{
+			RuleID: f.RuleID, Detector: f.Detector, FieldPath: f.FieldPath, Action: f.Action, Count: f.Count,
+		})
+	}
+	if i.events == nil {
+		return
+	}
+	categories := make([]string, 0, len(findings))
+	seen := map[string]bool{}
+	for _, f := range findings {
+		if f.Detector == "" || seen[f.Detector] {
+			continue
+		}
+		seen[f.Detector] = true
+		categories = append(categories, f.Detector)
+	}
+	model := ev.Model
+	if model == "" {
+		model = rec.Model()
+	}
+	i.events.Write(events.Event{
+		TraceID:    ev.EventID,
+		AppID:      ev.AppID,
+		Model:      model,
+		Direction:  "response",
+		Categories: categories,
+		Decision:   responseDecision(findings),
+		ObservedAt: time.Now(),
+	})
+}
+
+// aggregateResponseHits groups hits by rule into trace findings (count per
+// rule), bounded by maxResponseFindings distinct findings.
+func aggregateResponseHits(c *inspect.Compiled, text string) []trace.Finding {
+	hits := c.ScanText(text, "response")
+	if len(hits) == 0 {
+		return nil
+	}
+	type key struct {
+		rule, detector, action string
+	}
+	counts := map[key]int{}
+	order := make([]key, 0, len(hits))
+	for _, h := range hits {
+		k := key{rule: h.RuleID, detector: h.Detector, action: c.EffectiveAction(h.RuleID)}
+		if _, ok := counts[k]; !ok {
+			if len(order) >= maxResponseFindings {
+				continue
+			}
+			order = append(order, k)
+		}
+		counts[k]++
+	}
+	out := make([]trace.Finding, 0, len(order))
+	for _, k := range order {
+		out = append(out, trace.Finding{
+			RuleID:    k.rule,
+			Detector:  k.detector,
+			Action:    k.action,
+			FieldPath: responseFieldPath,
+			Count:     counts[k],
+		})
+	}
+	return out
+}
+
+// responseDecision returns the highest effective action among response
+// findings; a truncation-only result is reported as "truncated".
+func responseDecision(findings []trace.Finding) string {
+	decision, rank := "", 0
+	for _, f := range findings {
+		if r := actionRank[f.Action]; r > rank {
+			decision, rank = f.Action, r
+		}
+	}
+	if decision == "" {
+		return responseTruncatedAction
+	}
+	return decision
 }

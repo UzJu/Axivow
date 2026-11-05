@@ -84,6 +84,53 @@ func BenchmarkFramerParse(b *testing.B) {
 	}
 }
 
+// realBundleCompiled 用内置 33 个 detector 构造 response 方向规则集，模拟真实
+// 签名 Bundle。
+func realBundleCompiled(b *testing.B) *inspect.Compiled {
+	b.Helper()
+	dets := dlp.BuiltinDetectors()
+	rules := make([]inspect.Rule, 0, len(dets))
+	for i, d := range dets {
+		rules = append(rules, inspect.Rule{
+			ID:        fmt.Sprintf("bundle-rule-%02d", i),
+			Detector:  d.Category,
+			Direction: "response",
+			Action:    "redact",
+		})
+	}
+	c, err := inspect.Compile(dets, rules)
+	if err != nil {
+		b.Fatal(err)
+	}
+	return c
+}
+
+// BenchmarkDetectorFeedRealBundle 用真实 33 条规则度量流式 Detector 的开销。
+func BenchmarkDetectorFeedRealBundle(b *testing.B) {
+	c := realBundleCompiled(b)
+	for _, size := range []int{4 << 10, 20 << 10} {
+		chunks := benchChunks(benchmarkFeedText(size), 128)
+		total := 0
+		for _, chunk := range chunks {
+			total += len(chunk)
+		}
+		b.Run(fmt.Sprintf("size=%dB", size), func(b *testing.B) {
+			b.SetBytes(int64(total))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				d := NewStreamDetector(c)
+				var out strings.Builder
+				for _, chunk := range chunks {
+					out.WriteString(d.Feed(chunk))
+				}
+				out.WriteString(d.Flush())
+				feedSink = out.String()
+			}
+		})
+	}
+}
+
 func BenchmarkDetectorFeed(b *testing.B) {
 	c := benchCompiled(b)
 	for _, size := range []int{1 << 10, 10 << 10} {

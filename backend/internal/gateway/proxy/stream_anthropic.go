@@ -9,13 +9,16 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/stream"
 )
 
-// AnthropicSSERewriter redacts content_block_delta.text_delta events.
+// AnthropicSSERewriter redacts content_block_delta.text_delta events. When the
+// compiled rules cannot modify responses (nil, alert, or observe-only) the
+// stream is not rewritten: with an observer it is framed and reported, without
+// one it is passed through untouched.
 func AnthropicSSERewriter(r io.Reader, c *inspect.Compiled, maxEvent int, observe ...func([]byte)) io.ReadCloser {
 	var obs func([]byte)
 	if len(observe) > 0 {
 		obs = observe[0]
 	}
-	if c == nil {
+	if !c.HasRedaction("response") {
 		if obs == nil {
 			return io.NopCloser(r)
 		}
@@ -89,6 +92,12 @@ func (s *anthropicRewriter) handle(ev stream.Event) {
 		return
 	}
 	out := s.det.Feed(text)
+	if out == text {
+		// Nothing redacted and no held-back tail: forward the original event
+		// bytes so framing, key order and spacing stay unchanged.
+		s.writeRaw(ev)
+		return
+	}
 	delta["text"] = json.RawMessage(quote(out))
 	d, err := json.Marshal(delta)
 	if err != nil {

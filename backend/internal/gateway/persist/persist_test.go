@@ -206,3 +206,167 @@ func TestRequestLogRoundTrip(t *testing.T) {
 		t.Fatalf("get = %q %v %v", got, ok, err)
 	}
 }
+
+func TestRequestLogBatchUpsert(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	store := NewRequestLogs(pool)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	entries := []RequestLogEntry{
+		{RequestID: "batch-1", CapturedAt: now, Sealed: []byte("one")},
+		{RequestID: "batch-2", Sealed: []byte("two")},
+	}
+	if err := store.PutBatch(ctx, entries); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"batch-1": "one", "batch-2": "two"} {
+		got, ok, err := store.Get(ctx, id)
+		if err != nil || !ok || string(got) != want {
+			t.Fatalf("get %s = %q ok=%v err=%v", id, got, ok, err)
+		}
+	}
+	// Re-sending an overlapping batch must upsert in place, not duplicate.
+	if err := store.PutBatch(ctx, []RequestLogEntry{
+		{RequestID: "batch-1", CapturedAt: now, Sealed: []byte("one-updated")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := store.Get(ctx, "batch-1")
+	if err != nil || !ok || string(got) != "one-updated" {
+		t.Fatalf("upsert = %q ok=%v err=%v", got, ok, err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM gateway_request_logs WHERE request_id LIKE 'batch-%'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("row count = %d", count)
+	}
+	if err := store.PutBatch(ctx, nil); err != nil {
+		t.Fatalf("empty batch = %v", err)
+	}
+}
+
+func TestTracesWriteBatch(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	store := NewTraces(pool)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	batch := []trace.Trace{
+		{ID: "b1", AppID: "app-a", Model: "gpt", Status: "200", StartedAt: now, LatencyMS: 10,
+			Spans: []trace.Span{{Name: "upstream", DurationMS: 8, Status: "ok"}}},
+		{ID: "b2", AppID: "app-b", Model: "claude", Status: "blocked", StartedAt: now.Add(time.Second)},
+		{ID: "b3", AppID: "app-a", Model: "gpt", Status: "200", StartedAt: now.Add(2 * time.Second),
+			Findings: []trace.Finding{{RuleID: "r1", Detector: "dlp", Action: "redact", Count: 1}}},
+	}
+	if err := store.WriteBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM gateway_traces`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 3 {
+		t.Fatalf("row count = %d", count)
+	}
+	// nil spans/findings must be stored as empty arrays, not JSON null.
+	var spans, findings []byte
+	if err := pool.QueryRow(ctx, `SELECT spans, findings FROM gateway_traces WHERE id = 'b2'`).Scan(&spans, &findings); err != nil {
+		t.Fatal(err)
+	}
+	if string(spans) != "[]" || string(findings) != "[]" {
+		t.Fatalf("nil slices stored as %s / %s", spans, findings)
+	}
+	var model string
+	if err := pool.QueryRow(ctx, `SELECT model FROM gateway_traces WHERE id = 'b1'`).Scan(&model); err != nil || model != "gpt" {
+		t.Fatalf("b1 model = %q err=%v", model, err)
+	}
+
+	// Re-sending the same batch is idempotent.
+	if err := store.WriteBatch(ctx, batch); err != nil {
+		t.Fatalf("duplicate batch = %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM gateway_traces`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 3 {
+		t.Fatalf("row count after resend = %d", count)
+	}
+	if err := store.WriteBatch(ctx, nil); err != nil {
+		t.Fatalf("empty batch = %v", err)
+	}
+}
+
+func TestTracesWriteBatchConflictDoesNotDropOthers(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	store := NewTraces(pool)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	if err := store.Write(ctx, trace.Trace{ID: "c1", Model: "original", StartedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteBatch(ctx, []trace.Trace{
+		{ID: "c1", Model: "changed", StartedAt: now}, // conflicts with the existing row
+		{ID: "c2", Model: "new", StartedAt: now},
+	}); err != nil {
+		t.Fatalf("conflict inside batch must not fail the batch: %v", err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM gateway_traces`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("row count = %d", count)
+	}
+	var model string
+	if err := pool.QueryRow(ctx, `SELECT model FROM gateway_traces WHERE id = 'c1'`).Scan(&model); err != nil || model != "original" {
+		t.Fatalf("conflicting row must keep its stored value, got %q err=%v", model, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT model FROM gateway_traces WHERE id = 'c2'`).Scan(&model); err != nil || model != "new" {
+		t.Fatalf("non-conflicting row = %q err=%v", model, err)
+	}
+}
+
+func TestTraceContentPutBatch(t *testing.T) {
+	pool := newTestPool(t)
+	ctx := context.Background()
+	store := NewTraces(pool)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	entries := []TraceContentEntry{
+		{TraceID: "tc1", At: now, Payload: []byte("sealed-one")},
+		{TraceID: "tc2", Payload: []byte("sealed-two")}, // zero At defaults to now
+	}
+	if err := store.PutContentBatch(ctx, entries); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"tc1": "sealed-one", "tc2": "sealed-two"} {
+		got, ok, err := store.GetContent(ctx, id)
+		if err != nil || !ok || string(got) != want {
+			t.Fatalf("get %s = %q ok=%v err=%v", id, got, ok, err)
+		}
+	}
+	// Re-sending an overlapping batch must upsert in place, not duplicate.
+	if err := store.PutContentBatch(ctx, []TraceContentEntry{
+		{TraceID: "tc1", At: now, Payload: []byte("sealed-one-updated")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := store.GetContent(ctx, "tc1")
+	if err != nil || !ok || string(got) != "sealed-one-updated" {
+		t.Fatalf("upsert = %q ok=%v err=%v", got, ok, err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM gateway_trace_content`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("row count = %d", count)
+	}
+	if err := store.PutContentBatch(ctx, nil); err != nil {
+		t.Fatalf("empty batch = %v", err)
+	}
+}

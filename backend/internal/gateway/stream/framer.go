@@ -22,6 +22,10 @@ type Event struct {
 type Framer struct {
 	br  *bufio.Reader
 	max int
+	// pending holds bytes already consumed from br that belong to a later line.
+	// readLine only fills it when a line ends before the end of a buffered
+	// chunk (bare CR followed by more bytes, or an over-long line cut).
+	pending []byte
 }
 
 func NewFramer(r io.Reader, maxEventBytes int) *Framer {
@@ -52,8 +56,11 @@ func (f *Framer) Next() (Event, error) {
 	for {
 		line, err := f.readLine()
 		if len(line) > 0 {
+			start := raw.Len()
 			raw.Write(line)
-			line = bytes.TrimRight(line, "\r\n")
+			// Parse the copy inside raw so data-field slices stay valid even
+			// when a later readLine refills the underlying bufio buffer.
+			line = bytes.TrimRight(raw.Bytes()[start:], "\r\n")
 			if len(line) == 0 {
 				if ev, ok := dispatch(); ok {
 					return ev, nil
@@ -98,30 +105,90 @@ func (f *Framer) Next() (Event, error) {
 }
 
 // readLine reads through a line terminator, supporting LF, CRLF and bare CR.
+// The returned slice includes the terminator exactly as it appeared upstream
+// (so Framer keeps Event.Raw byte-identical) and is only valid until the next
+// call. Lines longer than max are cut after max+1 bytes without a terminator,
+// leaving the remainder buffered for resync.
 func (f *Framer) readLine() ([]byte, error) {
-	var buf []byte
+	var line []byte // set once the line spans more than one buffered chunk
 	for {
-		b, err := f.br.ReadByte()
-		if err != nil {
-			return buf, err
+		var (
+			chunk []byte
+			err   error
+			owned bool // chunk comes from f.pending and may be sliced in place
+		)
+		if len(f.pending) > 0 {
+			chunk, f.pending = f.pending, nil
+			owned = true
+		} else {
+			chunk, err = f.br.ReadSlice('\n')
 		}
-		buf = append(buf, b)
-		if b == '\n' {
-			return buf, nil
+
+		nl := -1
+		if !owned && err == nil {
+			// ReadSlice includes the delimiter, so the chunk ends with '\n'.
+			nl = len(chunk) - 1
+		} else {
+			nl = bytes.IndexByte(chunk, '\n')
 		}
-		if b == '\r' {
-			next, err := f.br.Peek(1)
-			if err == nil && len(next) == 1 && next[0] == '\n' {
-				buf = append(buf, '\n')
-				_, _ = f.br.ReadByte()
-				return buf, nil
+		cr := bytes.IndexByte(chunk, '\r')
+
+		if cr >= 0 && (nl < 0 || cr < nl) {
+			end := cr + 1
+			if nl == end {
+				end++ // CRLF
+			} else if nl < 0 && cr == len(chunk)-1 && (owned || err == bufio.ErrBufferFull) {
+				// The CR sits at the end of the buffered window; check whether
+				// the next byte is LF. Copy first: ReadByte may refill buffer.
+				out := append(line, chunk[:end]...)
+				if b, rerr := f.br.ReadByte(); rerr == nil {
+					if b == '\n' {
+						out = append(out, '\n')
+					} else {
+						f.pending = []byte{b}
+					}
+				}
+				return out, nil
 			}
-			return buf, nil
+			if rest := chunk[end:]; len(rest) > 0 {
+				if owned {
+					f.pending = rest
+				} else {
+					f.pending = append([]byte(nil), rest...)
+				}
+			}
+			return appendLine(line, chunk[:end]), nil
 		}
-		if len(buf) > f.max {
-			return buf, nil
+		if nl >= 0 {
+			if rest := chunk[nl+1:]; len(rest) > 0 {
+				if owned {
+					f.pending = rest
+				} else {
+					f.pending = append([]byte(nil), rest...)
+				}
+			}
+			return appendLine(line, chunk[:nl+1]), nil
+		}
+
+		// No terminator in this chunk: keep reading. The chunk aliases the
+		// bufio buffer, so it must be copied before the next read.
+		line = append(line, chunk...)
+		if len(line) > f.max {
+			out := line[:f.max+1]
+			f.pending = append([]byte(nil), line[f.max+1:]...)
+			return out, nil
+		}
+		if !owned && err != bufio.ErrBufferFull {
+			return line, err
 		}
 	}
+}
+
+func appendLine(line, chunk []byte) []byte {
+	if line == nil {
+		return chunk
+	}
+	return append(line, chunk...)
 }
 
 func (f *Framer) resync() {

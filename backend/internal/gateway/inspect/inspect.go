@@ -45,14 +45,19 @@ type Decision struct {
 }
 
 type compiledRule struct {
-	rule      Rule
-	re        *regexp.Regexp
-	validator string
-	prefix    string
+	rule         Rule
+	re           *regexp.Regexp
+	validator    string
+	required     string // 每次匹配都必然包含的字面量；空表示不做预过滤
+	requiredFold bool   // required 是否按 (?i) 大小写不敏感比较
+	requiredNorm string // requiredFold 时 required 的折叠归一化形式
+	maxLen       int    // 单次匹配最大字节长度上界，供流式 holdback 使用
 }
 
 type Compiled struct {
-	rules []compiledRule
+	rules       []compiledRule
+	byID        map[string]compiledRule
+	byDirection map[string][]compiledRule
 }
 
 func Compile(detectors []dlp.Detector, rules []Rule) (*Compiled, error) {
@@ -92,23 +97,47 @@ func Compile(detectors []dlp.Detector, rules []Rule) (*Compiled, error) {
 		if r.Mode != "" && r.Mode != "observe" && r.Mode != "block" {
 			return nil, fmt.Errorf("规则 %s 的 mode %q 无效", r.ID, r.Mode)
 		}
-		prefix, _ := re.LiteralPrefix()
-		c.rules = append(c.rules, compiledRule{rule: r, re: re, validator: d.Validator, prefix: prefix})
+		lit, hasRequired, maxLen := analyzePattern(d.Pattern)
+		cr := compiledRule{rule: r, re: re, validator: d.Validator, maxLen: maxLen}
+		if hasRequired {
+			cr.required = lit.lit
+			cr.requiredFold = lit.fold
+			if lit.fold {
+				cr.requiredNorm = foldNormalize(lit.lit)
+			}
+		}
+		c.rules = append(c.rules, cr)
+	}
+	c.byID = make(map[string]compiledRule, len(c.rules))
+	c.byDirection = make(map[string][]compiledRule, 2)
+	for _, cr := range c.rules {
+		c.byID[cr.rule.ID] = cr
+		dir := cr.rule.Direction
+		if dir == "" {
+			dir = "request"
+		}
+		c.byDirection[dir] = append(c.byDirection[dir], cr)
 	}
 	return c, nil
 }
 
 func (c *Compiled) Scan(field protocol.TextField, direction string) []Hit {
+	return c.scan(field, direction, true)
+}
+
+// scan 是 Scan 的实现；prefilter 参数供测试对比开启/关闭预过滤时的命中集合，
+// 生产路径始终开启。
+func (c *Compiled) scan(field protocol.TextField, direction string, prefilter bool) []Hit {
+	if c == nil {
+		return nil
+	}
 	var hits []Hit
-	for _, cr := range c.rules {
-		dir := cr.rule.Direction
-		if dir == "" {
-			dir = "request"
-		}
-		if direction != "" && dir != direction {
-			continue
-		}
-		if cr.prefix != "" && !strings.Contains(field.Value, cr.prefix) {
+	var folded string
+	foldedReady := false
+	rules := c.rulesFor(direction)
+	for i := range rules {
+		cr := &rules[i]
+		if prefilter && !literalMayMatch(cr, field.Value, &folded, &foldedReady) {
 			continue
 		}
 		for _, loc := range cr.re.FindAllStringIndex(field.Value, -1) {
@@ -127,16 +156,56 @@ func (c *Compiled) Scan(field protocol.TextField, direction string) []Hit {
 	return hits
 }
 
-// MaxLen returns an upper bound for streaming holdback. It overestimates for
-// quantified patterns, which is safe (larger holdback).
+// rulesFor 返回指定方向的规则；空方向沿用 Scan 的语义，表示全部规则。
+func (c *Compiled) rulesFor(direction string) []compiledRule {
+	if direction == "" {
+		return c.rules
+	}
+	return c.byDirection[direction]
+}
+
+// MaxLen returns an upper bound for streaming holdback, computed from the
+// regex structure. 无界量词与超过 maxHoldbackLen 的有限模式按 maxHoldbackLen
+// 计（见 prefilter.go）。
 func (c *Compiled) MaxLen() int {
+	if c == nil {
+		return 0
+	}
 	max := 0
-	for _, cr := range c.rules {
-		if n := len(cr.re.String()); n > max {
-			max = n
+	for i := range c.rules {
+		if c.rules[i].maxLen > max {
+			max = c.rules[i].maxLen
 		}
 	}
 	return max
+}
+
+// HasRedaction reports whether the given direction has any rule that may
+// modify the payload: action is redact or block and mode is not observe.
+// 空方向表示全部规则（与 Scan 一致）；nil Compiled 返回 false。
+func (c *Compiled) HasRedaction(direction string) bool {
+	if c == nil {
+		return false
+	}
+	for _, cr := range c.rulesFor(direction) {
+		if cr.rule.Mode == "observe" {
+			continue
+		}
+		if cr.rule.Action == "redact" || cr.rule.Action == "block" {
+			return true
+		}
+	}
+	return false
+}
+
+// HasResponseRules reports whether the given direction has any rule at all,
+// regardless of action or mode (alert/observe/redact/block 均计入)。
+// 空方向表示任意方向；nil Compiled 返回 false。
+func (c *Compiled) HasResponseRules(direction string) bool {
+	if c == nil {
+		return false
+	}
+	return len(c.rulesFor(direction)) > 0
 }
 
 // ScanText scans a plain string, used by the streaming detector.
@@ -146,14 +215,13 @@ func (c *Compiled) ScanText(text, direction string) []Hit {
 
 // Redact replaces the given hits in value with each rule's replacement.
 func (c *Compiled) Redact(value string, hits []Hit) string {
-	byID := make(map[string]compiledRule, len(c.rules))
-	for _, cr := range c.rules {
-		byID[cr.rule.ID] = cr
+	if c == nil || len(hits) == 0 {
+		return value
 	}
 	// Observe/alert rules must never modify the payload; only redact/block do.
 	active := make([]Hit, 0, len(hits))
 	for _, h := range hits {
-		cr, ok := byID[h.RuleID]
+		cr, ok := c.byID[h.RuleID]
 		if !ok || cr.rule.Mode == "observe" {
 			continue
 		}
@@ -162,14 +230,11 @@ func (c *Compiled) Redact(value string, hits []Hit) string {
 		}
 		active = append(active, h)
 	}
-	return redactString(value, active, byID)
+	return redactString(value, active, c.byID)
 }
 
 func (c *Compiled) Evaluate(fields []protocol.TextField, policyMode string) Decision {
-	byID := make(map[string]compiledRule, len(c.rules))
-	for _, cr := range c.rules {
-		byID[cr.rule.ID] = cr
-	}
+	byID := c.byID
 	d := Decision{Action: "allow", Redactions: map[string]string{}}
 	for _, f := range fields {
 		hits := c.Scan(f, "request")
@@ -198,7 +263,7 @@ func (c *Compiled) Evaluate(fields []protocol.TextField, policyMode string) Deci
 			})
 		}
 		if policyMode != "observe" {
-			switch redactAction(c, hits) {
+			switch c.redactAction(hits) {
 			case "block":
 				d.Action = "block"
 				return d
@@ -215,17 +280,16 @@ func (c *Compiled) Evaluate(fields []protocol.TextField, policyMode string) Deci
 	return d
 }
 
-func redactAction(c *Compiled, hits []Hit) string {
+func (c *Compiled) redactAction(hits []Hit) string {
 	action := ""
 	rank := map[string]int{"": 0, "alert": 1, "redact": 2, "block": 3}
 	for _, h := range hits {
-		for _, cr := range c.rules {
-			if cr.rule.ID != h.RuleID {
-				continue
-			}
-			if rank[cr.rule.Action] > rank[action] {
-				action = cr.rule.Action
-			}
+		cr, ok := c.byID[h.RuleID]
+		if !ok {
+			continue
+		}
+		if rank[cr.rule.Action] > rank[action] {
+			action = cr.rule.Action
 		}
 	}
 	return action

@@ -31,6 +31,20 @@ func (h *HTTPSink) Write(ctx context.Context, p Payload) error {
 	if err != nil {
 		return err
 	}
+	return h.post(ctx, body)
+}
+
+// WriteBatch posts up to a full batch in one request. The Backend accepts both
+// the legacy single-object body and the batched {"items":[...]} envelope.
+func (h *HTTPSink) WriteBatch(ctx context.Context, items []Payload) error {
+	body, err := json.Marshal(map[string]any{"items": items})
+	if err != nil {
+		return err
+	}
+	return h.post(ctx, body)
+}
+
+func (h *HTTPSink) post(ctx context.Context, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url, bytes.NewReader(body))
 	if err != nil {
 		return err

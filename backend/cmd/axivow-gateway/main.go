@@ -121,6 +121,8 @@ func run() error {
 	}
 	eventSink := interface{ Write(events.Event) }(events.NewStore())
 	traceSink := interface{ Write(trace.Trace) }(trace.NewStore())
+	var eventDropper interface{ Dropped() uint64 }
+	var traceDropper interface{ Dropped() uint64 }
 	if cfg.Trace.Storage.Enabled {
 		if controlToken == "" {
 			return errors.New("trace.storage.enabled 需要可读的 controlPlane.tokenFile")
@@ -130,6 +132,7 @@ func run() error {
 		go es.Run(ctx)
 		go ts.Run(ctx)
 		eventSink, traceSink = es, ts
+		eventDropper, traceDropper = es, ts
 		log.Info("gateway trace ingest enabled", "control_plane", cfg.ControlPlane.BaseURL)
 	}
 	inspector.SetEvents(eventSink)
@@ -212,8 +215,38 @@ func run() error {
 	if cfg.Audit.CaptureBodies && controlToken != "" {
 		captureSink = capture.NewAsyncSink(capture.NewHTTPSink(cfg.ControlPlane.BaseURL, controlToken), 2000, log)
 		go captureSink.Run(ctx)
-		log.Info("request body capture enabled", "max_bytes", cfg.Audit.MaxCaptureBytes)
+		log.Info("request body capture enabled",
+			"request_max_bytes", cfg.Audit.RequestCaptureLimit(),
+			"response_max_bytes", cfg.Audit.ResponseCaptureLimit())
 	}
+
+	// Queue sinks own their drop counters; mirror them into /metrics once a
+	// second so saturation is visible without blocking the request path.
+	go func() {
+		sample := func() {
+			reg.SetQueueDropped(metrics.QueueAudit, sink.Dropped())
+			if eventDropper != nil {
+				reg.SetQueueDropped(metrics.QueueEvents, eventDropper.Dropped())
+			}
+			if traceDropper != nil {
+				reg.SetQueueDropped(metrics.QueueTrace, traceDropper.Dropped())
+			}
+			if captureSink != nil {
+				reg.SetQueueDropped(metrics.QueueCapture, captureSink.Dropped())
+			}
+		}
+		sample()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				sample()
+			}
+		}
+	}()
 
 	srv := server.New(cfg, buildHandler(cfg, dr, loader, reg, inspector, verifier, credential, sink, captureSink), log)
 	srv.SetReady(dr.cur.Load() != nil && !loader.Stale(time.Now()))
@@ -297,10 +330,29 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 
 	if inspector != nil {
 		opts.InspectJSON = func(ctx context.Context, body []byte) ([]byte, bool, error) {
-			if rec, ok := trace.RecorderFromContext(ctx); ok {
+			rec, _ := trace.RecorderFromContext(ctx)
+			c := inspector.Compiled()
+			if c == nil || !c.HasResponseRules("response") {
+				if rec != nil {
+					rec.ObserveJSON(body)
+				}
+				return body, false, nil
+			}
+			if rec != nil {
 				rec.ObserveJSON(body)
 			}
-			return inspector.Compiled().RedactJSON(body)
+			out, blocked, findings, err := c.RedactJSON(body)
+			if rec != nil && len(findings) > 0 {
+				fs := make([]trace.Finding, 0, len(findings))
+				for _, f := range findings {
+					fs = append(fs, trace.Finding{
+						RuleID: f.RuleID, Detector: f.Detector, Action: f.EffectiveAction,
+						FieldPath: f.FieldPath, Count: 1,
+					})
+				}
+				rec.AddResponseFindings(fs)
+			}
+			return out, blocked, err
 		}
 		opts.SSEWrap = func(ctx context.Context, route routing.Route, r io.Reader) io.ReadCloser {
 			c := inspector.Compiled()
@@ -339,7 +391,13 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 	// can skip virtual-key verification.
 	gateway = routing.Middleware(dr, gateway)
 	if captureSink != nil {
-		gateway = capture.Middleware(captureSink, cfg.Audit.MaxCaptureBytes, auditSink.Emit, slog.Default())(gateway)
+		gateway = capture.MiddlewareWithLimits(
+			captureSink,
+			cfg.Audit.RequestCaptureLimit(),
+			cfg.Audit.ResponseCaptureLimit(),
+			auditSink.Emit,
+			slog.Default(),
+		)(gateway)
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", reg.Handler())

@@ -199,3 +199,154 @@ func TestPassthroughRouteKeepsClientCredential(t *testing.T) {
 		t.Fatalf("client header not preserved: %q", gotAuth)
 	}
 }
+
+// countingMatcher counts Match calls so tests can assert the handler reuses
+// a route already placed in the request context by routing.Middleware.
+type countingMatcher struct {
+	route routing.Route
+	ok    bool
+	calls int
+}
+
+func (m *countingMatcher) Match(host, path string) (routing.Route, bool) {
+	m.calls++
+	return m.route, m.ok
+}
+
+func TestHandlerReusesContextRoute(t *testing.T) {
+	var gotPath string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.WriteHeader(200)
+		_, _ = io.WriteString(w, "body")
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+
+	route := routing.Route{
+		Hosts: []string{"gw.local"}, Paths: []string{"/v1"}, Provider: "p",
+		StreamingProfile: "strict",
+	}
+	// ok=false proves the route comes from the context, not from Match.
+	m := &countingMatcher{ok: false}
+	strictCalled := false
+	opts := Options{Strict: func(body []byte) ([]byte, error) {
+		strictCalled = true
+		return append(body, '!'), nil
+	}}
+	h := HandlerWithOptions(m, func(string) (*url.URL, bool) { return u, true }, NewTransport(config.Timeouts{}, config.Limits{}), opts)
+
+	req := httptest.NewRequest(http.MethodPost, "http://gw.local/v1/chat", nil)
+	req = req.WithContext(routing.WithRoute(req.Context(), route))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if m.calls != 0 {
+		t.Fatalf("router.Match called %d times, want 0 when the route is in context", m.calls)
+	}
+	if gotPath != "/v1/chat" {
+		t.Fatalf("upstream path = %q", gotPath)
+	}
+	// ModifyResponse reads routeKey, so a strict rewrite proves the handler
+	// republished the reused route in the request context.
+	if !strictCalled || rec.Body.String() != "body!" {
+		t.Fatalf("strict profile not applied from context route: called=%v body=%q", strictCalled, rec.Body.String())
+	}
+}
+
+func TestHandlerFallsBackToMatcherWithoutContextRoute(t *testing.T) {
+	var hit bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = true
+		w.WriteHeader(200)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+
+	m := &countingMatcher{ok: true, route: routing.Route{
+		Hosts: []string{"gw.local"}, Paths: []string{"/v1"}, Provider: "p",
+	}}
+	h := Handler(m, func(string) (*url.URL, bool) { return u, true }, NewTransport(config.Timeouts{}, config.Limits{}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://gw.local/v1/chat", nil))
+
+	if m.calls != 1 {
+		t.Fatalf("router.Match called %d times, want 1 fallback", m.calls)
+	}
+	if rec.Code != http.StatusOK || !hit {
+		t.Fatalf("fallback route not forwarded: code=%d hit=%v", rec.Code, hit)
+	}
+}
+
+func TestContextPassthroughRouteStillSkipsCredential(t *testing.T) {
+	var gotAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(200)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+
+	route := routing.Route{
+		Hosts: []string{"gw.local"}, Paths: []string{"/v1"}, Provider: "p",
+		AuthMode: routing.AuthModePassthrough,
+	}
+	m := &countingMatcher{ok: false}
+	called := false
+	opts := Options{Credential: func(context.Context, string) (string, string, error) {
+		called = true
+		return "Authorization", "provider-secret", nil
+	}}
+	h := HandlerWithOptions(m, func(string) (*url.URL, bool) { return u, true }, NewTransport(config.Timeouts{}, config.Limits{}), opts)
+
+	req := httptest.NewRequest(http.MethodPost, "http://gw.local/v1/chat", nil)
+	req.Header.Set("Authorization", "Bearer client-key")
+	req = req.WithContext(routing.WithRoute(req.Context(), route))
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	if m.calls != 0 || called {
+		t.Fatalf("match=%d credential=%v, want both false/0", m.calls, called)
+	}
+	if gotAuth != "Bearer client-key" {
+		t.Fatalf("client credential not preserved: %q", gotAuth)
+	}
+}
+
+// TestHandlerObserveOnlyStreamIsByteIdentical drives the real proxy chain with
+// observe-only rules: the client must receive the upstream SSE bytes verbatim
+// while the observer still sees every event.
+func TestHandlerObserveOnlyStreamIsByteIdentical(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, openAIStreamFixture)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	rt, err := routing.New([]routing.Route{{
+		Hosts: []string{"gw.local"}, Paths: []string{"/v1/chat/completions"}, Provider: "p", Protocol: "openai",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := observeOnlyCompiled(t)
+	observed := 0
+	opts := Options{SSEWrap: func(_ context.Context, _ routing.Route, body io.Reader) io.ReadCloser {
+		return OpenAISSERewriter(body, c, 1<<20, func([]byte) { observed++ })
+	}}
+	h := HandlerWithOptions(rt, func(string) (*url.URL, bool) { return u, true }, NewTransport(config.Timeouts{}, config.Limits{}), opts)
+
+	req := httptest.NewRequest(http.MethodPost, "http://gw.local/v1/chat/completions", strings.NewReader(`{"model":"gpt","stream":true}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != openAIStreamFixture {
+		t.Fatalf("client bytes differ from upstream:\ngot  %q\nwant %q", rec.Body.String(), openAIStreamFixture)
+	}
+	if observed != 2 {
+		t.Fatalf("observer saw %d JSON events, want 2", observed)
+	}
+}

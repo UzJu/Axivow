@@ -29,8 +29,11 @@ const (
 
 type compiledRoute struct {
 	route Route
-	hosts []hostMatcher
 	paths []string
+	// order is the route's position in the configuration. It only breaks ties
+	// between equal-length paths so matching keeps the original "earliest
+	// configured route wins" behavior across exact and wildcard hosts.
+	order int
 }
 
 type hostMatcher struct {
@@ -39,26 +42,38 @@ type hostMatcher struct {
 	wildcard bool
 }
 
+type wildcardRoute struct {
+	cr      *compiledRoute
+	matcher hostMatcher
+}
+
+// Router indexes routes for host lookup: exact hosts in a map, wildcard hosts
+// in a list scanned only after the exact index misses.
 type Router struct {
-	routes []compiledRoute
+	exact     map[string][]*compiledRoute
+	wildcards []wildcardRoute
 }
 
 func New(routes []Route) (*Router, error) {
-	r := &Router{}
-	for _, route := range routes {
+	r := &Router{exact: make(map[string][]*compiledRoute)}
+	for i, route := range routes {
 		if len(route.Hosts) == 0 || len(route.Paths) == 0 {
 			return nil, fmt.Errorf("route 必须同时配置 hosts 和 paths")
 		}
 		if route.AuthMode != "" && route.AuthMode != AuthModeVirtual && route.AuthMode != AuthModePassthrough {
 			return nil, fmt.Errorf("route authMode 必须是 virtual 或 passthrough: %s", route.AuthMode)
 		}
-		cr := compiledRoute{route: route}
+		cr := &compiledRoute{route: route, order: i}
 		for _, h := range route.Hosts {
 			m, err := compileHost(h)
 			if err != nil {
 				return nil, err
 			}
-			cr.hosts = append(cr.hosts, m)
+			if m.wildcard {
+				r.wildcards = append(r.wildcards, wildcardRoute{cr: cr, matcher: m})
+			} else {
+				r.exact[m.exact] = append(r.exact[m.exact], cr)
+			}
 		}
 		for _, p := range route.Paths {
 			if !strings.HasPrefix(p, "/") {
@@ -66,7 +81,6 @@ func New(routes []Route) (*Router, error) {
 			}
 			cr.paths = append(cr.paths, strings.TrimSuffix(p, "/"))
 		}
-		r.routes = append(r.routes, cr)
 	}
 	return r, nil
 }
@@ -91,8 +105,10 @@ func compileHost(host string) (hostMatcher, error) {
 
 func normalizeHost(host string) string {
 	host = strings.TrimSpace(strings.ToLower(host))
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
+	if strings.IndexByte(host, ':') >= 0 {
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
 	}
 	return strings.TrimSuffix(host, ".")
 }
@@ -104,33 +120,41 @@ func (m hostMatcher) match(host string) bool {
 	return host == m.exact
 }
 
-// Match returns the longest matching path route.
+// Match returns the longest matching path route. Exact-host candidates are
+// looked up directly; wildcard hosts are scanned afterwards. Equal-length
+// paths keep the earliest-configured route, matching the previous linear scan.
 func (r *Router) Match(host, path string) (Route, bool) {
 	if r == nil {
 		return Route{}, false
 	}
 	host = normalizeHost(host)
-	var best Route
-	bestLen := -1
-	for _, cr := range r.routes {
-		hostOK := false
-		for _, m := range cr.hosts {
-			if m.match(host) {
-				hostOK = true
-				break
-			}
-		}
-		if !hostOK {
-			continue
-		}
+	var (
+		best    *compiledRoute
+		bestLen = -1
+	)
+	consider := func(cr *compiledRoute) {
 		for _, p := range cr.paths {
-			if pathMatch(p, path) && len(p) > bestLen {
-				best = cr.route
+			if !pathMatch(p, path) {
+				continue
+			}
+			if len(p) > bestLen || (best != nil && len(p) == bestLen && cr.order < best.order) {
+				best = cr
 				bestLen = len(p)
 			}
 		}
 	}
-	return best, bestLen >= 0
+	for _, cr := range r.exact[host] {
+		consider(cr)
+	}
+	for _, wr := range r.wildcards {
+		if wr.matcher.match(host) {
+			consider(wr.cr)
+		}
+	}
+	if best == nil {
+		return Route{}, false
+	}
+	return best.route, true
 }
 
 func pathMatch(prefix, path string) bool {
