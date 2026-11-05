@@ -228,8 +228,18 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 		judgment.ControlPoint = alert.ControlPoint
 	}
 	judgment.EndpointID = alert.Scope.EndpointID
+	nativeSessionID := strings.TrimSpace(alert.Scope.SessionID)
+	if nativeSessionID == "" {
+		// Fall back to the internal id only when the native session is absent;
+		// it still keeps one session in one arm across events.
+		nativeSessionID = strings.TrimSpace(job.SessionID)
+	}
+	rollout := r.ResolveSessionRollout(ctx, job.OrganizationID, detection.RolloutScope{
+		AgentProduct: alert.Scope.AgentProduct,
+		EndpointID:   alert.Scope.EndpointID,
+	}, nativeSessionID)
 	if r.Config.SemanticDetectionEnabled {
-		evaluated, evalErr := r.evaluateDetection(ctx, job, alert)
+		evaluated, evalErr := r.evaluateDetection(ctx, job, alert, rollout)
 		if errors.Is(evalErr, errSessionTokenBudget) {
 			return r.saveSkipped(ctx, job, judgment, "session_token_budget", evalErr)
 		}
@@ -250,12 +260,14 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 			return r.saveFailure(ctx, job, judgment, "context_unavailable", err)
 		}
 		judgment = evaluated
+		ApplyRolloutDecision(&judgment, rollout)
 	} else {
 		events, err := r.Store.SessionEvents(ctx, job.OrganizationID, job.SessionID)
 		if err != nil {
 			return r.saveFailure(ctx, job, judgment, "context_unavailable", err)
 		}
 		judgment = r.Evaluate(ctx, alert, events, job.EventID, job.TriggerKind, job.PolicyVersion, job.Shadow || r.Config.Shadow)
+		ApplyRolloutDecision(&judgment, rollout)
 	}
 	if err := r.Store.SaveJudgment(ctx, job, judgment); err != nil {
 		// Do not leave the claimed job in running forever after a persistence

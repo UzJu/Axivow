@@ -11,6 +11,7 @@ import (
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 	"github.com/UzJu/Axivow/backend/internal/runtime/memory"
 )
@@ -25,6 +26,14 @@ const (
 // the judge keeps the Agent-provided event window.
 type syncMemoryReader interface {
 	SessionMemorySnapshotByNative(ctx context.Context, orgID, endpointID, osUserID, agentInstanceID, product, nativeSessionID string, limit int) (memory.Snapshot, string, error)
+}
+
+// nativeSessionResolver is the optional store capability that maps a
+// product-native session to exactly one internal agent_sessions id. Resolution
+// is always organization-scoped; an empty result means "not uniquely
+// resolvable" and must never be replaced by the native id.
+type nativeSessionResolver interface {
+	ResolveNativeSession(ctx context.Context, orgID, endpointID, osUserID, agentInstanceID, product, nativeSessionID string) (string, error)
 }
 
 // JudgeRuntimeEvent evaluates one bounded event window synchronously. The
@@ -69,6 +78,11 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 	}
 	events = s.enrichJudgeWindow(ctx, auth, req, events)
 	alert := syntheticAlert(auth, req, events, currentEventID)
+	// The request carries the product-native session. Persisted judgments and
+	// alerts use the internal agent_sessions id, so resolve it before the
+	// semantic pass and before persistence. A failed resolution leaves the
+	// runtime id empty instead of guessing.
+	alert = s.resolveAlertSession(judgeCtx, auth, alert)
 	runner := s.judgments.ForOrganization(judgeCtx, auth.Installation.OrganizationID)
 	var result judgment.Judgment
 	usedSemantic := false
@@ -119,15 +133,41 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 			}
 		}
 	}
+	// Apply the runtime experiment arm after every evaluation path (semantic,
+	// memory or legacy) so attribution and alert projection are consistent. A
+	// control arm deliberately leaves the alert id empty; the reason is
+	// returned to the Agent as a non-error marker.
+	if result.Arm == "" {
+		nativeSessionID := strings.TrimSpace(alert.Scope.SessionID)
+		if nativeSessionID == "" {
+			nativeSessionID = strings.TrimSpace(alert.Scope.RuntimeSessionID)
+		}
+		decision := runner.ResolveSessionRollout(judgeCtx, auth.Installation.OrganizationID, detection.RolloutScope{
+			AgentProduct: alert.Scope.AgentProduct,
+			EndpointID:   alert.Scope.EndpointID,
+		}, nativeSessionID)
+		judgment.ApplyRolloutDecision(&result, decision)
+	}
 	// Persist after the model deadline with a short detached budget: a model
 	// that returns near its deadline must not lose the judgment row.
 	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(judgeCtx), 5*time.Second)
 	saved, saveErr := runner.Store.SaveDirect(saveCtx, result)
 	saveCancel()
+	suppressedReason := result.AlertSuppressedReason
 	if saveErr == nil {
 		result = saved
+		if result.AlertID == "" && result.AlertSuppressedReason == "" {
+			// The reason is derived, not persisted; keep it for the response.
+			result.AlertSuppressedReason = suppressedReason
+		}
 	} else if s.logger != nil {
 		s.logger.Warn("保存同步研判失败", "event_id", result.EventID, "session_id", result.SessionID, "error", saveErr)
+	}
+	errorCode := result.ErrorCode
+	if errorCode == "" && result.AlertID == "" && result.AlertSuppressedReason != "" {
+		// No dedicated proto field exists yet; error_code carries the explicit
+		// suppression reason (control_no_alert / alert_projection_off / ...).
+		errorCode = result.AlertSuppressedReason
 	}
 	resp := &agentv1.JudgeRuntimeEventResponse{
 		JudgmentId:        result.ID,
@@ -137,7 +177,7 @@ func (s *Server) JudgeRuntimeEvent(ctx context.Context, req *agentv1.JudgeRuntim
 		Categories:        result.Categories,
 		Rationale:         result.Rationale,
 		RecommendedAction: result.RecommendedAction,
-		ErrorCode:         result.ErrorCode,
+		ErrorCode:         errorCode,
 		LatencyMs:         result.LatencyMS,
 		ModelProfile:      result.ModelProfile,
 		PromptVersion:     result.PromptVersion,
@@ -249,8 +289,7 @@ func currentJudgeContext(req *agentv1.JudgeRuntimeEventRequest, events []runtime
 }
 
 func syntheticAlert(auth authContext, req *agentv1.JudgeRuntimeEventRequest, events []runtime.StoredEvent, currentEventID string) runtime.Alert {
-	sessionID := ""
-	product := ""
+	nativeSessionID, osUserID, instanceID, product := "", "", "", ""
 	for _, event := range events {
 		if product == "" {
 			product = event.AgentProduct
@@ -258,9 +297,14 @@ func syntheticAlert(auth authContext, req *agentv1.JudgeRuntimeEventRequest, eve
 	}
 	for _, event := range req.Events {
 		if event != nil && event.EventId == currentEventID {
-			sessionID = event.NativeSessionId
-			if sessionID == "" {
-				sessionID = event.SessionId
+			nativeSessionID = event.NativeSessionId
+			if nativeSessionID == "" {
+				nativeSessionID = event.SessionId
+			}
+			osUserID = event.OsUserId
+			instanceID = event.AgentInstanceId
+			if event.AgentProduct != "" {
+				product = event.AgentProduct
 			}
 			break
 		}
@@ -270,9 +314,65 @@ func syntheticAlert(auth authContext, req *agentv1.JudgeRuntimeEventRequest, eve
 		ControlPoint:   req.ControlPoint,
 		DecisionAction: "would_block",
 		Scope: runtime.AlertScope{
-			EndpointID:       auth.Installation.EndpointID,
-			RuntimeSessionID: sessionID,
-			AgentProduct:     product,
+			EndpointID: auth.Installation.EndpointID,
+			// SessionID keeps the product-native id: it is the context
+			// correlation key and must never be lost. RuntimeSessionID stays
+			// empty until the native id resolves to an internal session.
+			SessionID:       nativeSessionID,
+			AgentProduct:    product,
+			AgentInstanceID: instanceID,
+			OSUserID:        osUserID,
 		},
 	}
+}
+
+// resolveAlertSession maps the product-native session carried in
+// alert.Scope.SessionID to the internal agent_sessions id. The alert id (and
+// therefore the Agent's execution write-back) requires that internal id, so a
+// native id must never be written to Scope.RuntimeSessionID. Resolution is
+// organization-scoped; when the session is missing or ambiguous the runtime id
+// stays empty and the skip reason is logged explicitly.
+func (s *Server) resolveAlertSession(ctx context.Context, auth authContext, alert runtime.Alert) runtime.Alert {
+	nativeSessionID := strings.TrimSpace(alert.Scope.SessionID)
+	if nativeSessionID == "" {
+		return alert
+	}
+	resolver, ok := s.runtime.(nativeSessionResolver)
+	if !ok {
+		s.logNoAlertReason(alert, "native_session_resolver_unavailable", nil)
+		return alert
+	}
+	internal, err := resolver.ResolveNativeSession(ctx,
+		auth.Installation.OrganizationID, auth.Installation.EndpointID,
+		alert.Scope.OSUserID, alert.Scope.AgentInstanceID, alert.Scope.AgentProduct,
+		nativeSessionID)
+	if err != nil {
+		s.logNoAlertReason(alert, "native_session_unresolved", err)
+		return alert
+	}
+	if strings.TrimSpace(internal) == "" {
+		s.logNoAlertReason(alert, "native_session_unresolved", nil)
+		return alert
+	}
+	alert.Scope.RuntimeSessionID = internal
+	return alert
+}
+
+// logNoAlertReason records why a synchronous judgment cannot create an AI
+// alert. The native session is kept as a diagnostic field; sensitive payloads
+// never reach this log.
+func (s *Server) logNoAlertReason(alert runtime.Alert, reason string, err error) {
+	if s.logger == nil {
+		return
+	}
+	attrs := []any{
+		"no_alert_reason", reason,
+		"endpoint_id", alert.Scope.EndpointID,
+		"agent_product", alert.Scope.AgentProduct,
+		"native_session_id", alert.Scope.SessionID,
+	}
+	if err != nil {
+		attrs = append(attrs, "error", err)
+	}
+	s.logger.Warn("同步研判会话未解析到内部 ID，不生成 AI 告警", attrs...)
 }

@@ -1,5 +1,6 @@
 import { useModel } from '@umijs/max';
 import DetectionQualityCard from '@/pages/runtime/detection-quality';
+import DetectionRolloutCard from '@/pages/runtime/detection-rollout';
 import JudgmentSettingsCard from './JudgmentSettingsCard';
 import './style.less';
 
@@ -20,6 +21,7 @@ export default function RuntimeProtectionPage() {
           <p>配置 AI 语义检测、同步兜底与告警研判，并查看检测质量。</p>
         </div>
       </header>
+      <DetectionRolloutCard canEdit={canEdit} />
       <DetectionQualityCard />
       <JudgmentSettingsCard canEdit={canEdit} />
     </div>

@@ -17,10 +17,12 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/config"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/jobs"
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
@@ -164,7 +166,9 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	} else {
 		logger.Warn("gateway.kek_file 未配置，Provider 凭证功能不可用")
 	}
+	organizationID := ""
 	if org, err := store.GetOrganization(ctx); err == nil {
+		organizationID = org.ID
 		gwStore.SetOrganizationID(org.ID)
 	} else {
 		logger.Warn("读取组织失败，Gateway 事件 ingest 不可用", "error", err)
@@ -220,6 +224,13 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	// so the verification key is stable across Backend restarts.
 	gatewayAdmin := gwStore.Handler(signer)
 
+	// Runtime control actions: one approval registry is shared by the approval
+	// API and the action intent gate so a grant is always bound to the same
+	// organization scope.
+	approvalService := approval.NewService(store)
+	authorizationEvaluator := newAuthorizationEvaluator(organizationID, store, store)
+	actionService := runtime.NewActionService(store, authorizationEvaluator, approvalService)
+
 	handler := httptransport.NewRouter(httptransport.Options{
 		GatewayAdmin:               gatewayAdmin,
 		SandboxConfigured:          cfg.Sandbox.URL != "",
@@ -230,9 +241,12 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		Assets:                     store,
 		ModelUsage:                 store,
 		Policies:                   store,
+		Approvals:                  approvalService,
+		Actions:                    actionService,
 		Runtime:                    store,
 		Judgments:                  store,
 		Assessments:                store,
+		Ledger:                     store,
 		SessionIdle:                cfg.Session.IdleTimeout.D(),
 		SessionAbsolute:            cfg.Session.AbsoluteTimeout.D(),
 		EnrollmentTTL:              cfg.Enrollment.TokenTTL.D(),
@@ -265,7 +279,10 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		agentgrpc.WithAgentReleasesDir(cfg.AgentReleases.DirPath),
 		agentgrpc.WithCommandTTL(cfg.Agent.CommandTTL.D()),
 		agentgrpc.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()),
-		agentgrpc.WithJudgmentRunner(judgeRunner))
+		agentgrpc.WithJudgmentRunner(judgeRunner),
+		// Same approval service as the HTTP approval API, so grants validated at
+		// delivery time always reference the registry an approver wrote to.
+		agentgrpc.WithApprovals(approvalService))
 	grpcOpts := []grpc.ServerOption{
 		// 先恢复 panic，再做认证：任何 handler 的崩溃都只结束这一条流，
 		// 不能带走整个 Backend 进程。
@@ -518,6 +535,13 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 	go func() {
 		if err := jobs.NewRetentionWorker(logger, store, time.Hour).Run(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("运行时数据清理 Worker 退出", "error", err)
+		}
+	}()
+	// 动作过期与保留清理同生命周期：离线未下发的动作到点收敛为 expired，
+	// 已下发/执行中的动作仍由 Agent 回执驱动。
+	go func() {
+		if err := jobs.NewActionExpiryWorker(logger, store, 30*time.Second).Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("动作过期 Worker 退出", "error", err)
 		}
 	}()
 	// Workers start regardless of the YAML feature flags. They only claim jobs

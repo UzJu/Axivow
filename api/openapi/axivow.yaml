@@ -54,6 +54,8 @@ tags:
     description: Manageable sensitive data detectors, rules and DLP events.
   - name: actions
     description: Kill switch and recovery control actions.
+  - name: approvals
+    description: 高风险动作审批申请、审批决定与授权撤销。
   - name: audit
     description: Audit records across the control plane.
   - name: gateway
@@ -1951,6 +1953,18 @@ paths:
         - name: days
           in: query
           schema: { type: integer, minimum: 1, maximum: 365, default: 30 }
+        - name: arm
+          in: query
+          description: 按实验 arm 过滤（control/shadow/canary/primary）。
+          schema: { $ref: '#/components/schemas/DetectionRolloutArm' }
+        - name: experiment
+          in: query
+          description: 按 experiment_id 过滤。
+          schema: { type: string }
+        - name: product
+          in: query
+          description: 按 agent product 过滤，例如 claude-code、codex。
+          schema: { type: string }
       responses:
         '200':
           description: Detection quality report
@@ -1972,6 +1986,70 @@ paths:
                     items: { $ref: '#/components/schemas/DetectionQualityBucket' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  /runtime/detection-rollouts:
+    get:
+      operationId: listDetectionRollouts
+      summary: List runtime detection rollout experiments
+      tags: [runtime]
+      x-permission: policies:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: experiment_id
+          in: query
+          schema: { type: string }
+        - name: arm
+          in: query
+          schema: { $ref: '#/components/schemas/DetectionRolloutArm' }
+        - name: enabled
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Page of detection rollouts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetectionRolloutList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createDetectionRollout
+      summary: Create or update a detection rollout experiment
+      description: |
+        Rollouts assign a stable bucket (`sha256(org + native_session_id +
+        experiment_id)`) to an arm. `control_no_alert` records findings without
+        alerting or enforcement; `shadow` may alert with `shadow=true` but
+        never blocks; `canary` enforces only for the configured percentage;
+        `primary` alerts and enforces. Lowering an arm is the first rollback
+        step and takes effect for subsequent judgments; already produced
+        findings keep their original `experiment_id`/`arm`.
+      tags: [runtime]
+      x-permission: policies:draft
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DetectionRolloutCreate'
+      responses:
+        '201':
+          description: Created or updated rollout
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetectionRollout'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Conflicting experiment scope or invalid percentage transition
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /runtime/detection-feedback-candidates:
     get:
@@ -2702,15 +2780,75 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /actions/{actionID}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/ActionID'
+    post:
+      operationId: cancelAction
+      summary: Cancel a non-terminal control action
+      description: |
+        Only non-terminal intents can be cancelled. Cancelling stops future
+        dispatch; a command already acknowledged by the Agent is not recalled,
+        and its eventual result is still recorded. Cancellation is an audited
+        state transition, not a guarantee that the endpoint was not affected.
+      tags: [actions]
+      x-permission: actions:cancel
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActionCancelRequest'
+      responses:
+        '200':
+          description: Cancelled intent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ControlActionIntent'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The action is already terminal or already executing
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /actions:
     get:
       operationId: listActions
       summary: List control actions
       tags: [actions]
-      x-permission: actions:issue
+      x-permission: actions:read
       parameters:
         - $ref: '#/components/parameters/CursorParam'
         - $ref: '#/components/parameters/LimitParam'
+        - name: status
+          in: query
+          description: 按动作状态过滤，可重复传入。
+          schema:
+            type: array
+            items: { $ref: '#/components/schemas/ActionStatus' }
+        - name: type
+          in: query
+          description: 按动作类型过滤。
+          schema: { type: string }
+        - name: target_type
+          in: query
+          schema: { type: string }
+        - name: target_id
+          in: query
+          schema: { type: string }
+        - name: approval_request_id
+          in: query
+          schema: { type: string }
+        - name: command_id
+          in: query
+          schema: { type: string }
       responses:
         '200':
           description: Page of actions
@@ -2720,6 +2858,236 @@ paths:
                 $ref: '#/components/schemas/ActionList'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createActionIntent
+      summary: Create an immutable control action intent
+      description: |
+        Creates a control action intent. When the action requires approval the
+        server returns `409` with code `approval_required` and the created
+        `request_id` in `details`; the intent stays in `pending_approval` until
+        a grant is issued. Intent parameters and target are immutable; changed
+        parameters require a new intent. An accepted intent being queued is not
+        an execution result.
+      tags: [actions]
+      x-permission: actions:issue
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ControlActionIntentCreate'
+      responses:
+        '202':
+          description: Intent accepted (not yet executed)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ControlActionIntent'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: >
+            `approval_required` when a grant is needed, `idempotency_conflict`
+            when the same idempotency key carries different immutable fields,
+            or `capability_unsupported` when the endpoint cannot perform it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  # ---------------------------------------------------------------- approvals
+  /approval-requests:
+    get:
+      operationId: listApprovalRequests
+      summary: List approval requests (approval inbox)
+      description: |
+        Organization-scoped approval inbox. Requesters see their own requests;
+        approvers see requests they are eligible to decide. Approving your own
+        request is never allowed.
+      tags: [approvals]
+      x-permission: approvals:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/ApprovalRequestStatus' }
+        - name: action
+          in: query
+          schema: { type: string }
+        - name: target_type
+          in: query
+          schema: { type: string }
+        - name: target_id
+          in: query
+          schema: { type: string }
+        - name: requested_by
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Page of approval requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalRequestList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createApprovalRequest
+      summary: Request approval for a high-risk action
+      description: |
+        Creates a pending approval request bound to the action parameters and
+        `params_hash`. Changing the target or parameters invalidates the
+        request and requires a new one. A request is not an execution result.
+      tags: [approvals]
+      x-permission: actions:issue
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalRequestCreate'
+      responses:
+        '201':
+          description: Pending approval request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalRequest'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: A pending request already exists for the same params_hash
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /approval-requests/{request_id}/approve:
+    parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: approveApprovalRequest
+      summary: Approve a pending request and issue a single-use grant
+      description: |
+        The requester cannot approve their own request. The resulting grant is
+        bound to `params_hash`, expires after the requested TTL (default 15
+        minutes) and is consumed once. Approval is not execution: the action
+        still passes capability and delivery gates.
+      tags: [approvals]
+      x-permission: approvals:grant
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalDecisionRequest'
+      responses:
+        '200':
+          description: Approved request with its grant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalRequest'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Self-approval, missing role or organization mismatch
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Request is no longer pending or has expired
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /approval-requests/{request_id}/deny:
+    parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: denyApprovalRequest
+      summary: Deny a pending approval request
+      tags: [approvals]
+      x-permission: approvals:grant
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalDecisionRequest'
+      responses:
+        '200':
+          description: Denied request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalRequest'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Request is no longer pending or has expired
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /approval-grants/{grant_id}/revoke:
+    parameters:
+      - name: grant_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: revokeApprovalGrant
+      summary: Revoke a grant before it is consumed
+      description: >
+        Revoking prevents future dispatch that depends on this grant. A command
+        already issued with this approval remains in the audit ledger and is
+        not recalled.
+      tags: [approvals]
+      x-permission: approvals:revoke
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalRevokeRequest'
+      responses:
+        '200':
+          description: Revoked grant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalGrant'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Grant was already consumed, revoked or expired
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   # -------------------------------------------------------------------- audit
   /audit:
@@ -2742,6 +3110,26 @@ paths:
         - name: target_type
           in: query
           description: 按目标类型过滤。
+          schema: { type: string }
+        - name: target_id
+          in: query
+          description: 按目标 ID 过滤。
+          schema: { type: string }
+        - name: request_id
+          in: query
+          description: 按发起请求 ID 过滤。
+          schema: { type: string }
+        - name: command_id
+          in: query
+          description: 按下发的 Agent 命令 ID 过滤。
+          schema: { type: string }
+        - name: approval_id
+          in: query
+          description: 按审批授权 ID 过滤。
+          schema: { type: string }
+        - name: chain_id
+          in: query
+          description: 按审计链 ID 过滤。
           schema: { type: string }
         - name: outcome
           in: query
@@ -2766,6 +3154,166 @@ paths:
                 $ref: '#/components/schemas/AuditList'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  /audit/events:
+    get:
+      operationId: listAuditEvents
+      summary: List append-only audit ledger events ordered by seq
+      description: |
+        Returns one organization's append-only ledger entries ordered by seq
+        ascending. The cursor is the seq of the last returned entry; the next
+        page starts strictly after it. chain_head reports the current append
+        cursor so the console can show freshness. Legacy /audit listings remain
+        available and are not affected by this endpoint.
+      tags: [audit]
+      x-permission: audit:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: action
+          in: query
+          description: 按动作过滤；可传完整动作或点分域前缀（如 endpoint 匹配 endpoint.disable）。
+          schema: { type: string }
+        - name: target_type
+          in: query
+          schema: { type: string }
+        - name: target_id
+          in: query
+          schema: { type: string }
+        - name: request_id
+          in: query
+          schema: { type: string }
+        - name: command_id
+          in: query
+          schema: { type: string }
+        - name: approval_id
+          in: query
+          schema: { type: string }
+        - name: chain_id
+          in: query
+          schema: { type: string }
+        - name: outcome
+          in: query
+          schema:
+            $ref: '#/components/schemas/AuditOutcome'
+        - name: since
+          in: query
+          description: 发生时间下限（含），RFC 3339。
+          schema: { type: string, format: date-time }
+        - name: until
+          in: query
+          description: 发生时间上限（不含），RFC 3339，必须晚于 since。
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: Page of ledger events plus the current chain head
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLedgerList'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /audit/verify:
+    get:
+      operationId: verifyAuditChain
+      summary: Verify audit hash-chain integrity for a range or time window
+      description: |
+        Recomputes the hash chain for the selected organization scope and
+        range. A valid result only proves internal consistency: a database
+        superuser can still rewrite the chain, so external signed anchors or
+        WORM exports are required for tamper evidence. Verification reads are
+        themselves audited.
+      tags: [audit]
+      x-permission: audit:verify
+      parameters:
+        - name: chain_id
+          in: query
+          description: 链 ID；留空时校验默认组织链。
+          schema: { type: string }
+        - name: from_seq
+          in: query
+          description: 起始序号（含）。
+          schema: { type: integer, minimum: 1 }
+        - name: to_seq
+          in: query
+          description: 结束序号（含）；必须大于等于 from_seq。
+          schema: { type: integer, minimum: 1 }
+        - name: since
+          in: query
+          schema: { type: string, format: date-time }
+        - name: until
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: Chain verification result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditVerifyResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /audit/export:
+    post:
+      operationId: createAuditExport
+      summary: Export a bounded audit ledger range as JSONL
+      description: |
+        Performs a synchronous, bounded export of the selected ledger range and
+        returns it as an NDJSON attachment. One response carries at most 10000
+        entries; a wider range returns 413 and must be narrowed. Each line is a
+        ledger entry with seq, prev_hash and hash so the chain can be verified
+        offline. The response headers carry the record count and the SHA-256 of
+        the exact bytes. The export is recorded in audit_export_jobs with status
+        completed, the artifact digest and the record count; audit content is
+        never written to logs. Asynchronous staging, signatures and WORM targets
+        are deferred to P3.3.
+      tags: [audit]
+      x-permission: audit:export
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuditExportRequest'
+      responses:
+        '200':
+          description: Bounded JSONL export
+          headers:
+            Content-Disposition:
+              description: attachment; filename="axivow-audit-<timestamp>.jsonl"
+              schema: { type: string }
+            X-Audit-Export-Count:
+              description: Number of exported ledger entries.
+              schema: { type: integer }
+            X-Audit-Export-SHA256:
+              description: SHA-256 of the response body bytes, lowercase hex.
+              schema: { type: string }
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+                description: One JSON-encoded audit ledger entry per line.
+        '202':
+          description: Reserved for asynchronous export jobs (P3.3); not returned by the current synchronous implementation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditExportJob'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413':
+          description: Export range exceeds the 10000-entry synchronous limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /system/model-configuration:
     put:
@@ -5085,6 +5633,14 @@ components:
             - type: 'null'
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+        experiment_id:
+          type: string
+          description: Rollout experiment that produced this alert; empty for non-experimental alerts.
+        arm:
+          description: Rollout arm; absent or null for non-experimental alerts.
+          oneOf:
+            - $ref: '#/components/schemas/DetectionRolloutArm'
+            - type: 'null'
 
     AlertJudgmentSummary:
       type: object
@@ -5147,6 +5703,85 @@ components:
         avg_risk_score: { type: number }
         avg_confidence: { type: number }
 
+    DetectionRolloutArm:
+      type: string
+      description: |
+        Rollout arm. control_no_alert records findings but never alerts or
+        enforces; shadow may alert with shadow=true but never blocks; canary
+        enforces only for its percentage; primary alerts and enforces.
+      enum: [control_no_alert, shadow, canary, primary]
+
+    DetectionRolloutScopeKind:
+      type: string
+      enum: [organization, agent_product, surface, endpoint, device_group, session_bucket]
+
+    DetectionRolloutAlertProjection:
+      type: string
+      enum: [off, count_only, on]
+
+    DetectionRollout:
+      type: object
+      required: [id, experiment_id, scope_kind, arm, percentage, alert_projection, enabled, created_by, created_at]
+      properties:
+        id: { type: string }
+        organization_id: { type: string }
+        experiment_id: { type: string }
+        scope_kind:
+          $ref: '#/components/schemas/DetectionRolloutScopeKind'
+        scope_value: { type: string }
+        arm: { $ref: '#/components/schemas/DetectionRolloutArm' }
+        percentage:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: 仅 canary 使用；分桶键为 sha256(org+native_session_id+experiment_id)。
+        operating_point: { type: string }
+        plan_overrides:
+          type: object
+          additionalProperties: true
+          description: 实验级检测计划覆盖；执行仍受 action 状态机与能力门禁约束。
+        alert_projection:
+          $ref: '#/components/schemas/DetectionRolloutAlertProjection'
+        enabled: { type: boolean }
+        effective_from: { type: string, format: date-time }
+        effective_to: { type: string, format: date-time }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    DetectionRolloutCreate:
+      type: object
+      required: [experiment_id, scope_kind, arm, alert_projection]
+      properties:
+        experiment_id: { type: string, maxLength: 200 }
+        scope_kind:
+          $ref: '#/components/schemas/DetectionRolloutScopeKind'
+        scope_value: { type: string, maxLength: 500 }
+        arm: { $ref: '#/components/schemas/DetectionRolloutArm' }
+        percentage:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+        operating_point: { type: string }
+        plan_overrides:
+          type: object
+          additionalProperties: true
+        alert_projection:
+          $ref: '#/components/schemas/DetectionRolloutAlertProjection'
+        enabled: { type: boolean, default: true }
+        effective_from: { type: string, format: date-time }
+        effective_to: { type: string, format: date-time }
+
+    DetectionRolloutList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/DetectionRollout' }
+        next_cursor: { type: [string, 'null'] }
+
     DetectionCampaign:
       type: object
       required: [campaign_id, family, dedup_key, session_count, finding_count, risk_score]
@@ -5200,6 +5835,14 @@ components:
         version: { type: integer }
         first_seen: { type: string, format: date-time }
         last_seen: { type: string, format: date-time }
+        experiment_id:
+          type: string
+          description: Rollout experiment that produced this finding; empty for non-experimental findings.
+        arm:
+          description: Rollout arm; absent or null for non-experimental findings.
+          oneOf:
+            - $ref: '#/components/schemas/DetectionRolloutArm'
+            - type: 'null'
 
     RuntimeJudgment:
       type: object
@@ -5285,6 +5928,14 @@ components:
         error_code: { type: string }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+        experiment_id:
+          type: string
+          description: Rollout experiment active when this judgment was produced; empty outside an experiment.
+        arm:
+          description: Rollout arm; absent or null outside an experiment.
+          oneOf:
+            - $ref: '#/components/schemas/DetectionRolloutArm'
+            - type: 'null'
 
     RuntimeJudgmentList:
       type: object
@@ -6348,7 +6999,20 @@ components:
     # ------------------------------------------------------------------ actions
     ActionStatus:
       type: string
-      enum: [requested, authorized, sent, acknowledged, executing, succeeded, failed, unsupported, recovered]
+      description: |
+        Control action lifecycle. `authorized` is the approved state and `sent`
+        is the dispatched state in the plan vocabulary; new values are appended
+        for states that had no legacy synonym. Terminal states never regress
+        because of a late ACK.
+      enum: [requested, authorized, sent, acknowledged, executing, succeeded, failed, unsupported, recovered, pending_approval, partial, expired, recovery_requested, recovering, verified, cancelled]
+
+    ControlActionState:
+      type: string
+      description: |
+        Canonical control-action state machine vocabulary (plan 4.3). Independent
+        from the legacy `ActionStatus` enum; the API may expose both during
+        migration.
+      enum: [requested, pending_approval, approved, dispatched, acknowledged, executing, succeeded, partial, failed, unsupported, expired, recovery_requested, recovering, recovered, verified, denied, cancelled]
 
     Action:
       type: object
@@ -6357,7 +7021,7 @@ components:
         id: { type: string }
         type:
           type: string
-          enum: [kill_switch, uninstall, recover, scan, upgrade, skill_quarantine, skill_delete, skill_restore]
+          enum: [kill_switch, uninstall, recover, scan, upgrade, skill_quarantine, skill_delete, skill_restore, kill_session, kill_agent]
         target_type:
           type: string
           enum: [endpoint, agent, session]
@@ -6371,6 +7035,162 @@ components:
           description: Scrubbed action parameters bound into the signed command.
         created_at: { type: string, format: date-time }
         completed_at: { type: string, format: date-time }
+        # Additive lifecycle fields (plan 4.3/6.2). Absent on legacy actions.
+        organization_id: { type: string }
+        product: { type: string }
+        command_id: { type: string }
+        approval_request_id: { type: string }
+        approval_grant_id: { type: string }
+        required_capability: { type: string }
+        params_hash: { type: string }
+        parent_batch_id: { type: string }
+        delivered_status: { $ref: '#/components/schemas/DeliveredStatus' }
+        effect_status: { $ref: '#/components/schemas/EffectStatus' }
+        issued_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+
+    ControlActionIntent:
+      type: object
+      description: |
+        Immutable control action intent with its derived lifecycle state.
+        Parameters and target never change after creation; a changed parameter
+        requires a new intent. `succeeded` is only an Agent report; `verified`
+        requires independent evidence.
+      required: [id, action, target_type, target_id, state, created_by, created_at]
+      properties:
+        id: { type: string }
+        organization_id: { type: string }
+        action: { type: string }
+        action_version: { type: string }
+        target_type: { type: string, enum: [endpoint, agent, session] }
+        target_id: { type: string }
+        product: { type: string }
+        installation_id: { type: string }
+        reason: { type: string }
+        reason_code: { type: string }
+        parameters:
+          type: object
+          additionalProperties: true
+          description: Scrubbed action parameters bound into params_hash.
+        params_hash: { type: string }
+        intent_hash: { type: string }
+        required_capability: { type: string }
+        state: { $ref: '#/components/schemas/ControlActionState' }
+        approval_request_id: { type: string }
+        approval_grant_id: { type: string }
+        command_id: { type: string }
+        parent_batch_id: { type: string }
+        idempotency_key: { type: string }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+        issued_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        acknowledged_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+        delivered_status: { $ref: '#/components/schemas/DeliveredStatus' }
+        effect_status: { $ref: '#/components/schemas/EffectStatus' }
+        partial: { type: boolean }
+        unsupported_reason: { type: string }
+        evidence:
+          type: array
+          items: { $ref: '#/components/schemas/ActionEvidence' }
+        events:
+          type: array
+          description: Bounded event timeline, newest last.
+          items: { $ref: '#/components/schemas/ActionEvent' }
+
+    ControlActionIntentCreate:
+      type: object
+      required: [action, target_type, target_id, reason, idempotency_key]
+      properties:
+        action:
+          type: string
+          enum: [kill_switch, uninstall, recover, scan, skill_quarantine, skill_delete, skill_restore, kill_session, kill_agent]
+        target_type:
+          type: string
+          enum: [endpoint, agent, session]
+        target_id: { type: string }
+        product: { type: string }
+        reason: { type: string, maxLength: 2000 }
+        reason_code: { type: string, maxLength: 200 }
+        parameters:
+          type: object
+          additionalProperties: true
+          description: Scrubbed, action-specific parameters; hashed into params_hash.
+        required_capability: { type: string }
+        idempotency_key: { type: string }
+        expires_in_seconds:
+          type: integer
+          minimum: 30
+          maximum: 86400
+          description: Requested intent validity window.
+        break_glass:
+          type: boolean
+          description: Explicit emergency flag; requires a reason and mandatory post-review.
+
+    ActionCancelRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, maxLength: 2000 }
+        idempotency_key: { type: string }
+
+    ActionEvidence:
+      type: object
+      description: Scrubbed structured proof of execution. Never file contents or secrets.
+      properties:
+        evidence_type: { type: string }
+        observed_at: { type: string, format: date-time }
+        evidence_hash: { type: string }
+        subject_type: { type: string }
+        subject_id: { type: string }
+        details:
+          type: object
+          additionalProperties: true
+        verified: { type: boolean }
+        verification_source: { type: string }
+
+    DeliveredStatus:
+      type: string
+      description: Whether the command reached the executing product surface.
+      enum: [unspecified, delivered, not_delivered, partial, unknown]
+
+    EffectStatus:
+      type: string
+      description: |
+        Observed effect. `executed_unverified` is an Agent claim without
+        independent evidence and must not be presented as success.
+      enum: [unspecified, executed_unverified, verified, partial, not_applied, unknown]
+
+    ActionEvent:
+      type: object
+      description: Append-only control-action timeline entry.
+      required: [id, action_id, seq, state, occurred_at]
+      properties:
+        id: { type: string }
+        action_id: { type: string }
+        seq: { type: integer, format: int64 }
+        state: { $ref: '#/components/schemas/ControlActionState' }
+        outcome: { type: string }
+        source:
+          type: string
+          enum: [http, agent_grpc, worker, system]
+        actor_type: { type: string, enum: [user, agent, system] }
+        actor_id: { type: string }
+        reason_code: { type: string }
+        reason: { type: string }
+        command_id: { type: string }
+        approval_id: { type: string }
+        delivered_status: { $ref: '#/components/schemas/DeliveredStatus' }
+        effect_status: { $ref: '#/components/schemas/EffectStatus' }
+        partial: { type: boolean }
+        unsupported_reason: { type: string }
+        evidence:
+          type: array
+          items: { $ref: '#/components/schemas/ActionEvidence' }
+        occurred_at: { type: string, format: date-time }
+        prev_hash: { type: string }
+        hash: { type: string }
 
     SkillDispositionRequest:
       type: object
@@ -6413,7 +7233,122 @@ components:
         reason: { type: string }
         idempotency_key: { type: string }
 
+    # ---------------------------------------------------------------- approvals
+    ApprovalRequestStatus:
+      type: string
+      enum: [pending, approved, denied, expired, revoked]
+
+    ApprovalRequest:
+      type: object
+      required: [id, action, target_type, target_id, params_hash, requested_by, required_approvals, status, expires_at, created_at]
+      properties:
+        id: { type: string }
+        organization_id: { type: string }
+        action: { type: string }
+        action_version: { type: string }
+        target_type: { type: string, enum: [endpoint, agent, session] }
+        target_id: { type: string }
+        product: { type: string }
+        parameters:
+          type: object
+          additionalProperties: true
+          description: Scrubbed parameters covered by params_hash.
+        params_hash: { type: string }
+        intent_hash: { type: string }
+        requested_by: { type: string }
+        required_approvals: { type: integer, minimum: 1 }
+        approver_role: { type: string }
+        status: { $ref: '#/components/schemas/ApprovalRequestStatus' }
+        break_glass: { type: boolean }
+        reason: { type: string }
+        decision_reason: { type: string }
+        decided_by:
+          type: array
+          items: { type: string }
+        grants:
+          type: array
+          items: { $ref: '#/components/schemas/ApprovalGrant' }
+        expires_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        decided_at: { type: string, format: date-time }
+
+    ApprovalRequestCreate:
+      type: object
+      required: [action, target_type, target_id, params_hash, reason]
+      properties:
+        action: { type: string }
+        action_version: { type: string }
+        target_type: { type: string, enum: [endpoint, agent, session] }
+        target_id: { type: string }
+        product: { type: string }
+        parameters:
+          type: object
+          additionalProperties: true
+        params_hash:
+          type: string
+          description: SHA-256 of canonical JSON parameters; must match the intent.
+        intent_hash: { type: string }
+        required_approvals: { type: integer, minimum: 1, maximum: 5 }
+        approver_role: { type: string }
+        reason: { type: string, maxLength: 2000 }
+        break_glass: { type: boolean }
+        expires_in_seconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          description: Request validity window.
+
+    ApprovalRequestList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ApprovalRequest' }
+        next_cursor: { type: [string, 'null'] }
+
+    ApprovalDecisionRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, maxLength: 2000 }
+        ttl_seconds:
+          type: integer
+          minimum: 60
+          maximum: 3600
+          default: 900
+          description: Grant time-to-live; the grant is single-use.
+
+    ApprovalRevokeRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, maxLength: 2000 }
+
+    ApprovalGrant:
+      type: object
+      required: [id, request_id, params_hash, granted_at, expires_at]
+      properties:
+        id: { type: string }
+        request_id: { type: string }
+        organization_id: { type: string }
+        action: { type: string }
+        params_hash: { type: string }
+        approved_by: { type: string }
+        granted_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        consumed_at: { type: string, format: date-time }
+        consumed_by_command_id: { type: string }
+        revoked_at: { type: string, format: date-time }
+        revoked_by: { type: string }
+        revoke_reason: { type: string }
+
     # -------------------------------------------------------------------- audit
+    AuditOutcome:
+      type: string
+      description: Append-only audit ledger outcome vocabulary (plan 4.4).
+      enum: [requested, approved, dispatched, acknowledged, executing, succeeded, partial, failed, unsupported, expired, denied, recovered, verified]
+
     AuditRecord:
       type: object
       required: [id, action, created_at]
@@ -6422,7 +7357,7 @@ components:
         actor_id: { type: string }
         actor_type:
           type: string
-          enum: [user, agent]
+          enum: [user, agent, system]
         actor_name:
           type: string
           description: 操作人当前显示名；账号已删除或非用户主体时为空。
@@ -6439,6 +7374,117 @@ components:
           additionalProperties: true
           description: Scrubbed change diff; never secrets or Skill content.
         created_at: { type: string, format: date-time }
+        # Additive audit-ledger fields (plan 4.4). Absent on legacy records.
+        organization_id: { type: string }
+        seq: { type: integer, format: int64 }
+        occurred_at: { type: string, format: date-time }
+        recorded_at: { type: string, format: date-time }
+        source:
+          type: string
+          enum: [http, agent_grpc, worker, system, backfill]
+        actor_snapshot:
+          type: object
+          additionalProperties: true
+          description: Point-in-time actor snapshot; historical truth, never re-resolved.
+        on_behalf_of: { type: string }
+        action_version: { type: string }
+        target_snapshot:
+          type: object
+          additionalProperties: true
+        outcome: { $ref: '#/components/schemas/AuditOutcome' }
+        reason_code: { type: string }
+        reason: { type: string }
+        trace_id: { type: string }
+        command_id: { type: string }
+        approval_id: { type: string }
+        payload:
+          type: object
+          additionalProperties: true
+          description: Whitelisted, redacted payload; never secrets or raw content.
+        redaction_version: { type: string }
+        chain_id: { type: string }
+        prev_hash: { type: string }
+        hash: { type: string }
+        signature: { type: string }
+        key_id: { type: string }
+
+    AuditVerifyResult:
+      type: object
+      required: [chain_id, valid, checked, verified_at]
+      properties:
+        chain_id: { type: string }
+        organization_id: { type: string }
+        from_seq: { type: integer, format: int64 }
+        to_seq: { type: integer, format: int64 }
+        head_seq: { type: integer, format: int64 }
+        head_hash: { type: string }
+        checked: { type: integer, format: int64 }
+        valid: { type: boolean }
+        broken_at_seq: { type: integer, format: int64 }
+        break_reason: { type: string }
+        signature_verified: { type: boolean }
+        key_id: { type: string }
+        verified_at: { type: string, format: date-time }
+        # Ledger verification fields (P3.2). valid mirrors ok.
+        ok: { type: boolean }
+        first_seq: { type: integer, format: int64 }
+        last_seq: { type: integer, format: int64 }
+        failure_seq: { type: integer, format: int64 }
+        reason:
+          type: string
+          description: 首个失败原因（seq_gap/prev_hash_mismatch/hash_mismatch/canonical_invalid/missing_predecessor）。
+        note:
+          type: string
+          description: 提示仅内部一致性可证，外部篡改发现依赖 WORM/签名锚定。
+
+    AuditExportRequest:
+      type: object
+      required: [format]
+      properties:
+        format:
+          type: string
+          enum: [jsonl]
+          default: jsonl
+        chain_id: { type: string }
+        from_seq: { type: integer, format: int64, minimum: 1 }
+        to_seq: { type: integer, format: int64, minimum: 1 }
+        since: { type: string, format: date-time }
+        until: { type: string, format: date-time }
+        action: { type: string }
+        target_type: { type: string }
+        target_id: { type: string }
+        request_id: { type: string }
+        command_id: { type: string }
+        approval_id: { type: string }
+        outcome: { $ref: '#/components/schemas/AuditOutcome' }
+
+    AuditExportJob:
+      type: object
+      required: [id, status, format, created_at]
+      properties:
+        id: { type: string }
+        status:
+          type: string
+          description: Current implementation writes completed for synchronous exports; queued/running/expired are reserved for P3.3 asynchronous exports.
+          enum: [pending, queued, running, completed, succeeded, failed, expired]
+        format: { type: string, enum: [jsonl] }
+        chain_id: { type: string }
+        from_seq: { type: integer, format: int64 }
+        to_seq: { type: integer, format: int64 }
+        record_count: { type: integer, format: int64 }
+        size_bytes: { type: integer, format: int64 }
+        head_hash: { type: string }
+        key_id: { type: string }
+        signature: { type: string }
+        download_url:
+          type: string
+          description: 短期有效的下载地址；仅 succeeded 时返回。
+        error: { type: string }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
 
     AuditList:
       type: object
@@ -6480,6 +7526,32 @@ components:
             requested: { type: integer }
             unavailable: { type: integer }
             failed: { type: integer }
+
+    AuditLedgerList:
+      type: object
+      required: [items, chain_head]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AuditRecord' }
+        next_cursor:
+          type: [string, 'null']
+          description: 下一页游标，值为本页最后一条事件的 seq；为空表示已到最新一条。
+        chain_head:
+          $ref: '#/components/schemas/AuditChainHead'
+
+    AuditChainHead:
+      type: object
+      required: [next_seq, last_hash, updated_at]
+      properties:
+        next_seq:
+          type: integer
+          format: int64
+          description: 下一次 append 将使用的 seq。
+        last_hash:
+          type: string
+          description: 最新一条事件的 hash；链为空时为空串。
+        updated_at: { type: string, format: date-time }
 
     GatewayKey:
       type: object

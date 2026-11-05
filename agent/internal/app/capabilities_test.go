@@ -1,12 +1,175 @@
 package app
 
 import (
+	"log/slog"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/config"
+	"github.com/UzJu/Axivow/agent/internal/integration"
+	"github.com/UzJu/Axivow/agent/internal/platform"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
+
+// coreCapabilityNames are the Agent core actions the Control Plane gates
+// endpoint actions on (P1.7 requiredCapabilityFor).
+var coreCapabilityNames = []string{
+	"agent:uninstall",
+	"agent:scan",
+	"skill:quarantine",
+	"skill:delete",
+	"skill:restore",
+	"agent:upgrade",
+}
+
+func capabilitiesByName(caps []adapter.Capability) map[string]adapter.Capability {
+	byName := make(map[string]adapter.Capability, len(caps))
+	for _, capability := range caps {
+		byName[capability.Name] = capability
+	}
+	return byName
+}
+
+func TestCoreActionCapabilitiesReportImplementedActions(t *testing.T) {
+	caps := coreActionCapabilities("darwin", coreCapabilityFacts{
+		AgentVersion:       "1.2.3",
+		ScanReady:          true,
+		SkillRoots:         true,
+		EndpointConfigured: true,
+	})
+	byName := capabilitiesByName(caps)
+	for _, name := range coreCapabilityNames {
+		capability, ok := byName[name]
+		if !ok {
+			t.Fatalf("核心能力缺少 %s：%+v", name, caps)
+		}
+		if capability.State != adapter.CapabilitySupported {
+			t.Fatalf("%s 状态 = %s（%s），期望 supported", name, capability.State, capability.Reason)
+		}
+		if capability.ProductVersion != "1.2.3" {
+			t.Fatalf("%s 版本 = %q，期望 Agent 版本", name, capability.ProductVersion)
+		}
+		if capability.Surface != coreCapabilitySurface {
+			t.Fatalf("%s surface = %q，期望 %q", name, capability.Surface, coreCapabilitySurface)
+		}
+		if !strings.Contains(capability.Reason, "darwin") {
+			t.Fatalf("%s reason 未包含平台信息：%q", name, capability.Reason)
+		}
+	}
+	if _, ok := byName["os:process:kill"]; ok {
+		t.Fatal("不得上报未实现的 os:process:kill")
+	}
+	if _, ok := byName["kill:session"]; ok {
+		t.Fatal("核心能力不得覆盖 adapter 的 kill:session")
+	}
+}
+
+func TestCoreActionCapabilitiesDoNotOverclaim(t *testing.T) {
+	caps := coreActionCapabilities("darwin", coreCapabilityFacts{
+		AgentVersion: "1.2.3",
+		// 扫描通道未初始化、没有可用 Skill 根目录、未配置升级下载地址。
+		ScanReady:          false,
+		SkillRoots:         false,
+		EndpointConfigured: false,
+	})
+	byName := capabilitiesByName(caps)
+	for name, want := range map[string]adapter.CapabilityState{
+		"agent:scan":       adapter.CapabilityUnsupported,
+		"skill:quarantine": adapter.CapabilityUnknown,
+		"skill:delete":     adapter.CapabilityUnknown,
+		"skill:restore":    adapter.CapabilityUnknown,
+		"agent:upgrade":    adapter.CapabilityUnknown,
+		"agent:uninstall":  adapter.CapabilitySupported,
+	} {
+		if got := byName[name].State; got != want {
+			t.Fatalf("%s 状态 = %s（%s），期望 %s", name, got, byName[name].Reason, want)
+		}
+	}
+}
+
+func TestCoreActionCapabilitiesUnknownPlatformStaysUnknown(t *testing.T) {
+	caps := coreActionCapabilities("plan9", coreCapabilityFacts{
+		AgentVersion:       "1.2.3",
+		ScanReady:          true,
+		SkillRoots:         true,
+		EndpointConfigured: true,
+	})
+	for _, capability := range caps {
+		if capability.State != adapter.CapabilityUnknown {
+			t.Fatalf("%s 在未知平台被标为 %s（%s），不能冒充 supported", capability.Name, capability.State, capability.Reason)
+		}
+	}
+}
+
+func TestCoreCapabilitiesFollowPlatformProcessEnumerateMatrix(t *testing.T) {
+	a := &App{logger: slog.Default(), version: "1.2.3", config: config.Config{}}
+	caps := capabilitiesByName(a.coreCapabilities())
+
+	probe, ok := caps[platform.CapabilityProcessEnumerate]
+	if !ok {
+		t.Fatalf("核心能力缺少 %s：%+v", platform.CapabilityProcessEnumerate, caps)
+	}
+	if probe.Surface != coreProbeSurface {
+		t.Fatalf("os 探针 surface = %q，期望 %q", probe.Surface, coreProbeSurface)
+	}
+	want := adapter.CapabilityUnknown
+	for _, declared := range platform.CapabilitiesForOS(goruntime.GOOS) {
+		if declared.Name == platform.CapabilityProcessEnumerate && declared.State == platform.StateSupported {
+			want = adapter.CapabilitySupported
+		}
+	}
+	if probe.State != want {
+		t.Fatalf("os:process:enumerate 状态 = %s，与平台矩阵不一致（期望 %s）", probe.State, want)
+	}
+	if _, ok := caps["os:process:kill"]; ok {
+		t.Fatal("不得上报未实现的 os:process:kill")
+	}
+}
+
+func TestAggregateCapabilitiesKeepsAdapterCapabilities(t *testing.T) {
+	registry := integration.NewRegistry()
+	if err := registry.Register(productStubAdapter{id: "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{
+		logger:   slog.Default(),
+		version:  "1.2.3",
+		config:   config.Config{},
+		adapters: registry,
+	}
+	caps := a.aggregateCapabilities(t.TempDir())
+
+	adapterCaps := map[string]*agentv1.AgentCapability{}
+	coreCaps := map[string]*agentv1.AgentCapability{}
+	for _, capability := range caps {
+		if capability.AgentProduct == coreCapabilityProductID {
+			coreCaps[capability.Capability] = capability
+			continue
+		}
+		if capability.AgentProduct == "alpha" {
+			adapterCaps[capability.Capability] = capability
+		}
+	}
+	if adapterCaps["alpha.cap"] == nil {
+		t.Fatalf("adapter 能力被核心上报覆盖：%+v", caps)
+	}
+	wantCore := append(append([]string{}, coreCapabilityNames...), platform.CapabilityProcessEnumerate)
+	for _, name := range wantCore {
+		if coreCaps[name] == nil {
+			t.Fatalf("核心能力缺少 %s：%+v", name, coreCaps)
+		}
+	}
+	if coreCaps["kill:session"] != nil {
+		t.Fatal("核心上报不得覆盖 adapter 的 kill:session")
+	}
+	for name, capability := range coreCaps {
+		if capability.AdapterVersion != "" {
+			t.Fatalf("核心能力 %s 不应携带 adapter 版本，得到 %q", name, capability.AdapterVersion)
+		}
+	}
+}
 
 func TestToProtoCapabilitiesMapsPendingReviewToUnknown(t *testing.T) {
 	caps := toProtoCapabilities("cursor", "0.1.0", []adapter.Capability{{

@@ -34,6 +34,13 @@ type DeepSeekHarness struct {
 	settings DeepSeekHarnessSettings
 }
 
+// Compile-time proof that the DeepSeek Harness wrapper implements the
+// product-neutral synchronous hook seam. Without this assertion a policy-type
+// drift in the adapter silently makes HookHandlerFor return false while the
+// build still succeeds: the helper answers 501, the CLI exits 1, the adapter
+// never runs, and plugins configured with fail_closed deny every gate event.
+var _ HookHandler = (*DeepSeekHarness)(nil)
+
 func NewDeepSeekHarness() *DeepSeekHarness {
 	return &DeepSeekHarness{adapter: deepseekharness.New()}
 }
@@ -149,7 +156,7 @@ func (h *DeepSeekHarness) Uninstall(opts UninstallOptions) error {
 // HandleHook evaluates one bridge envelope inside the helper or hook process.
 // The adapter method honours the enabled switch, so a loaded bundle cannot keep
 // enforcing after the integration is turned off.
-func (h *DeepSeekHarness) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+func (h *DeepSeekHarness) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
 	return h.adapter.HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }
 

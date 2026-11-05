@@ -116,6 +116,32 @@ func TestClineDecisionLabels(t *testing.T) {
 	}
 }
 
+func TestHermesDecisionLabelsUseEmittedDeny(t *testing.T) {
+	// Hermes shell hook 不向进程回执决策是否生效；stdout block 只能记“已写出”，
+	// 不能被记成 enforced 或 not_applied。
+	cases := []struct {
+		name       string
+		d          Decision
+		wantAction string
+		wantStatus string
+	}{
+		{"deny", Decision{Action: ActionDeny}, "denied", "emitted_deny"},
+		{"would block", Decision{WouldAction: ActionDeny}, "would_block", "not_applied"},
+		{"无动作", Decision{}, "detected", "not_applied"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			action, status := DecisionLabelsFor("hermes", tc.d)
+			if action != tc.wantAction || status != tc.wantStatus {
+				t.Fatalf("得到 (%q, %q)，期望 (%q, %q)", action, status, tc.wantAction, tc.wantStatus)
+			}
+			if status == "enforced" {
+				t.Fatal("Hermes 不得声称 enforced")
+			}
+		})
+	}
+}
+
 func TestDecisionLabelsForUnknownProductDoesNotClaimEnforcement(t *testing.T) {
 	for _, d := range []Decision{{Action: ActionDeny}} {
 		action, status := DecisionLabelsFor("unknown-product", d)

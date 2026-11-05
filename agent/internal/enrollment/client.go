@@ -21,6 +21,7 @@ type EnrollRequest struct {
 type enrollResponse struct {
 	EndpointID      string `json:"endpoint_id"`
 	InstallationID  string `json:"installation_id"`
+	OrganizationID  string `json:"organization_id"`
 	AgentToken      string `json:"agent_token"`
 	PolicyPublicKey string `json:"policy_public_key"`
 }
@@ -66,6 +67,7 @@ func Enroll(ctx context.Context, client *http.Client, baseURL, code string, req 
 	return Identity{
 		EndpointID:         er.EndpointID,
 		InstallationID:     er.InstallationID,
+		OrganizationID:     er.OrganizationID,
 		AgentToken:         er.AgentToken,
 		PolicyPublicKeyPEM: []byte(er.PolicyPublicKey),
 	}, nil

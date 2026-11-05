@@ -13,6 +13,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"github.com/UzJu/Axivow/agent/internal/platform"
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
+	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
 
 // productStubAdapter returns one deterministic asset and capability per product.
@@ -98,12 +99,16 @@ func TestAggregateCapabilitiesUsesPerAdapterVersion(t *testing.T) {
 	}
 	a := &App{logger: slog.Default(), config: config.Config{}, adapters: registry}
 	caps := a.aggregateCapabilities(t.TempDir())
-	if len(caps) != 2 {
-		t.Fatalf("能力数 = %d，期望 2", len(caps))
-	}
 	byProduct := map[string]string{}
 	for _, capability := range caps {
+		// 核心动作按 axivow-agent 上报，不属于产品 adapter。
+		if capability.AgentProduct == coreCapabilityProductID {
+			continue
+		}
 		byProduct[capability.AgentProduct] = capability.AdapterVersion
+	}
+	if len(byProduct) != 2 {
+		t.Fatalf("产品能力数 = %d，期望 2", len(byProduct))
 	}
 	if byProduct["alpha"] != "v-alpha" || byProduct["beta"] != "v-beta" {
 		t.Fatalf("能力聚合版本错误: %v", byProduct)
@@ -135,8 +140,15 @@ func TestAggregateCapabilitiesPassesIntegrationSettings(t *testing.T) {
 		adapters: registry,
 	}
 	caps := a.aggregateCapabilities(t.TempDir())
-	if len(caps) != 1 || caps[0].Capability != "hermes.cap" {
-		t.Fatalf("能力聚合结果错误: %+v", caps)
+	var found *agentv1.AgentCapability
+	for _, capability := range caps {
+		if capability.AgentProduct == "hermes" && capability.Capability == "hermes.cap" {
+			found = capability
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("能力聚合结果缺少 hermes.cap: %+v", caps)
 	}
 	want := integration.HookSettings{Enabled: false, TimeoutSeconds: 12, FailClosed: true}
 	if stub.settings != want {

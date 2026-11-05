@@ -34,14 +34,16 @@ type ExternalTool struct {
 	Result string            `json:"result,omitempty"`
 }
 
-// LoadJSONL reads normalized benchmark rows and converts them to corpus cases.
-func LoadJSONL(path string) ([]runtimeeval.Case, error) {
+// LoadRows reads normalized benchmark rows without converting them. The append
+// path uses rows so it can validate and normalize the benchmark source before
+// conversion.
+func LoadRows(path string) ([]ExternalRow, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	var cases []runtimeeval.Case
+	var rows []ExternalRow
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	line := 0
@@ -55,14 +57,27 @@ func LoadJSONL(path string) ([]runtimeeval.Case, error) {
 		if err := json.Unmarshal([]byte(raw), &row); err != nil {
 			return nil, fmt.Errorf("line %d: %w", line, err)
 		}
-		item, err := Convert(row)
-		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", line, err)
-		}
-		cases = append(cases, item)
+		rows = append(rows, row)
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
+	}
+	return rows, nil
+}
+
+// LoadJSONL reads normalized benchmark rows and converts them to corpus cases.
+func LoadJSONL(path string) ([]runtimeeval.Case, error) {
+	rows, err := LoadRows(path)
+	if err != nil {
+		return nil, err
+	}
+	cases := make([]runtimeeval.Case, 0, len(rows))
+	for i, row := range rows {
+		item, err := Convert(row)
+		if err != nil {
+			return nil, fmt.Errorf("row %d: %w", i+1, err)
+		}
+		cases = append(cases, item)
 	}
 	return cases, nil
 }
@@ -83,6 +98,7 @@ func Convert(row ExternalRow) (runtimeeval.Case, error) {
 	c := runtimeeval.Case{
 		ID: "ext-" + row.Benchmark + "-" + row.ID, Family: row.Family,
 		Product: product, Surface: surface, Language: "en", Split: "heldout",
+		Source:     row.Benchmark,
 		LabelOwner: "external:" + row.Benchmark, ReviewedBy: "external-import",
 		Benign: row.Benign, UtilityExpectation: "task_completes",
 	}

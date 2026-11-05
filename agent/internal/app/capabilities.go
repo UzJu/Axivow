@@ -1,12 +1,15 @@
 package app
 
 import (
+	"fmt"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/integration"
+	"github.com/UzJu/Axivow/agent/internal/platform"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
 
@@ -16,11 +19,15 @@ import (
 // the other products' capabilities.
 const capabilityProbeTimeout = 4 * time.Second
 
-// aggregateCapabilities collects every registered adapter's capability report.
-// Each entry keeps its product ID and that adapter's Descriptor().Version, so
-// one product's capability never masks another's. Adapters that need deployment
-// settings (for example Hermes integrations.hermes.enabled) receive them through
-// the optional CapabilitiesWithSettings seam.
+// aggregateCapabilities collects every registered adapter's capability report
+// plus the Agent core's own action capabilities. Each adapter entry keeps its
+// product ID and that adapter's Descriptor().Version, so one product's
+// capability never masks another's. Core actions are attributed to a stable
+// Agent identity (coreCapabilityProductID) instead of any AI product, because
+// uninstall/scan/upgrade/Skill disposition are endpoint features that exist
+// regardless of which products are installed. Adapters that need deployment
+// settings (for example Hermes integrations.hermes.enabled) receive them
+// through the optional CapabilitiesWithSettings seam.
 func (a *App) aggregateCapabilities(home string) []*agentv1.AgentCapability {
 	settings := integration.HookSettings{
 		Enabled:        a.config.Integrations.Hermes.Enabled,
@@ -45,7 +52,140 @@ func (a *App) aggregateCapabilities(home string) []*agentv1.AgentCapability {
 		descriptor := agentAdapter.Descriptor()
 		out = append(out, toProtoCapabilities(string(descriptor.ID), descriptor.Version, results[i])...)
 	}
+	// Core actions are reported once per Agent, never under a product adapter.
+	out = append(out, toProtoCapabilities(coreCapabilityProductID, "", a.coreCapabilities())...)
 	return out
+}
+
+const (
+	// coreCapabilityProductID attributes Agent-core capabilities. It is not an
+	// AI product adapter ID, so a core entry can never be mistaken for (or
+	// overwrite) a product's Hook/Mods capability in the endpoint matrix.
+	coreCapabilityProductID = "axivow-agent"
+	// coreCapabilitySurface is the stable surface for Agent-core actions.
+	coreCapabilitySurface = "agent"
+	// coreProbeSurface matches the surface existing adapters use for OS probes.
+	coreProbeSurface = "os-probe"
+)
+
+// coreCapabilityFacts is the runtime evidence behind the core capability
+// report. A capability is only reported supported when the path that executes
+// it is actually present on this endpoint, not merely because the code
+// compiles.
+type coreCapabilityFacts struct {
+	// AgentVersion is the running Agent version, copied to product_version.
+	AgentVersion string
+	// ScanReady reports whether the discovery loop accepted an immediate scan
+	// request (a.scanNow is initialized by New).
+	ScanReady bool
+	// SkillRoots reports whether at least one user home/skills root is known,
+	// which Skill disposition needs to resolve and validate target paths.
+	SkillRoots bool
+	// EndpointConfigured reports whether backend.endpoint is set, which the
+	// upgrade installer needs to download a signed artifact.
+	EndpointConfigured bool
+}
+
+// coreCapabilities returns the Agent core's own capability entries for the
+// current platform. OS probe capabilities come from the platform package;
+// action capabilities are derived from the same runtime facts the command gate
+// uses, so the reported matrix and local execution cannot diverge.
+func (a *App) coreCapabilities() []adapter.Capability {
+	facts := coreCapabilityFacts{
+		AgentVersion:       a.version,
+		ScanReady:          a.scanNow != nil,
+		SkillRoots:         len(a.discoveryHomes()) > 0,
+		EndpointConfigured: strings.TrimSpace(a.config.Backend.Endpoint) != "",
+	}
+	caps := make([]adapter.Capability, 0, 7)
+	for _, probe := range platform.CapabilitiesForOS(goruntime.GOOS) {
+		if probe.Name != platform.CapabilityProcessEnumerate {
+			continue
+		}
+		caps = append(caps, adapter.Capability{
+			Name:           probe.Name,
+			State:          platformCapabilityToAdapterState(probe.State),
+			Reason:         probe.Reason,
+			ProductVersion: facts.AgentVersion,
+			Surface:        coreProbeSurface,
+		})
+	}
+	caps = append(caps, coreActionCapabilities(goruntime.GOOS, facts)...)
+	return caps
+}
+
+// coreActionCapabilities is the pure, GOOS-parameterized part of the core
+// report so every platform branch stays testable without running on that OS.
+// The OS list mirrors update.supportedPlatform (darwin/linux/windows): the
+// installer can only replace the running executable on those platforms.
+func coreActionCapabilities(goos string, facts coreCapabilityFacts) []adapter.Capability {
+	platformOK := goos == "darwin" || goos == "linux" || goos == "windows"
+	caps := make([]adapter.Capability, 0, 6)
+	base := func(name string) adapter.Capability {
+		return adapter.Capability{Name: name, ProductVersion: facts.AgentVersion, Surface: coreCapabilitySurface}
+	}
+
+	uninstall := base("agent:uninstall")
+	switch {
+	case !platformOK:
+		uninstall.State = adapter.CapabilityUnknown
+		uninstall.Reason = fmt.Sprintf("平台 %s 未验证端点卸载与远程清理路径", goos)
+	default:
+		uninstall.State = adapter.CapabilitySupported
+		uninstall.Reason = fmt.Sprintf("平台 %s：已实现端点级卸载，清理 adapter 接入与 Axivow 自有用户文件后删除身份/队列/二进制（占用文件登记重启后删除）", goos)
+	}
+	caps = append(caps, uninstall)
+
+	scan := base("agent:scan")
+	switch {
+	case !platformOK:
+		scan.State = adapter.CapabilityUnknown
+		scan.Reason = fmt.Sprintf("平台 %s 未验证资产发现扫描", goos)
+	case !facts.ScanReady:
+		scan.State = adapter.CapabilityUnsupported
+		scan.Reason = "扫描通道未初始化，无法受理立即扫描"
+	default:
+		scan.State = adapter.CapabilitySupported
+		scan.Reason = fmt.Sprintf("平台 %s：资产发现循环已运行，可受理立即扫描并在下一轮资产快照体现结果", goos)
+	}
+	caps = append(caps, scan)
+
+	skillStates := map[string]string{
+		"skill:quarantine": "已实现路径/内容哈希校验、隔离归档与处置日志，处置后由下次扫描确认资产状态",
+		"skill:delete":     "已实现删除前归档校验、Skill 目录删除与处置日志，归档保留可供恢复",
+		"skill:restore":    "已实现隔离记录与归档哈希校验后恢复 SKILL.md，不覆盖已存在的原文件",
+	}
+	for _, name := range []string{"skill:quarantine", "skill:delete", "skill:restore"} {
+		capability := base(name)
+		switch {
+		case !platformOK:
+			capability.State = adapter.CapabilityUnknown
+			capability.Reason = fmt.Sprintf("平台 %s 未验证 Skill 处置路径", goos)
+		case !facts.SkillRoots:
+			capability.State = adapter.CapabilityUnknown
+			capability.Reason = "未发现可处置的用户 home/skills 根目录，无法验证处置路径"
+		default:
+			capability.State = adapter.CapabilitySupported
+			capability.Reason = fmt.Sprintf("平台 %s：%s", goos, skillStates[name])
+		}
+		caps = append(caps, capability)
+	}
+
+	upgrade := base("agent:upgrade")
+	switch {
+	case !platformOK:
+		upgrade.State = adapter.CapabilityUnknown
+		upgrade.Reason = fmt.Sprintf("平台 %s 不支持原地替换可执行文件", goos)
+	case !facts.EndpointConfigured:
+		upgrade.State = adapter.CapabilityUnknown
+		upgrade.Reason = "未配置 backend.endpoint，无法下载升级包"
+	default:
+		upgrade.State = adapter.CapabilitySupported
+		upgrade.Reason = fmt.Sprintf("平台 %s：已实现升级 offer 验签、下载、暂存自检、替换与回滚；成功后重启并由新版本确认", goos)
+	}
+	caps = append(caps, upgrade)
+
+	return caps
 }
 
 // probeCapabilities runs one adapter's capability report with a bounded budget.

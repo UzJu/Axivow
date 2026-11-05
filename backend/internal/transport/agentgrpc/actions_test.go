@@ -209,6 +209,122 @@ func TestActionResultCannotSucceedAnUpgrade(t *testing.T) {
 	}
 }
 
+func TestRecoverPartialMarksOriginalRecoveredWithPartialEvidence(t *testing.T) {
+	store := &fakeActionStore{actions: map[string]runtime.Action{
+		"cmd-rec": {
+			ID: "cmd-rec", Type: "recover", TargetType: "endpoint", TargetID: "ep-1",
+			Status:     runtime.ActionExecuting,
+			Parameters: map[string]string{"original_action_id": "act-orig"},
+		},
+		"act-orig": {
+			ID: "act-orig", Type: "kill_switch", TargetType: "endpoint", TargetID: "ep-1",
+			Status: runtime.ActionRecoveryRequested,
+		},
+	}}
+	srv := NewServer(nil, &fakeStatusStore{}, nil, nil, store, nil)
+	if err := srv.handleActionResult(context.Background(), endpointInst(), &agentv1.ActionResult{
+		CommandId: "cmd-rec",
+		Status:    agentv1.ActionStatus_ACTION_STATUS_PARTIAL,
+		Reason:    "已清理 1 个本地软风险缓存；被终止进程需用户重启",
+	}); err != nil {
+		t.Fatalf("handleActionResult: %v", err)
+	}
+	if got := store.actions["act-orig"].Status; got != runtime.ActionRecovered {
+		t.Fatalf("原动作状态 = %s，期望 recovered", got)
+	}
+	events := store.events["act-orig"]
+	if len(events) != 2 {
+		t.Fatalf("原动作事件数 = %d，期望 recovery_requested->recovering->recovered", len(events))
+	}
+	last := events[len(events)-1]
+	if last.FromStatus != runtime.ActionRecovering || last.ToStatus != runtime.ActionRecovered {
+		t.Fatalf("最后事件 = %s -> %s", last.FromStatus, last.ToStatus)
+	}
+	if partial, _ := last.Payload["partial"].(bool); !partial {
+		t.Fatalf("证据未标记 partial: %+v", last.Payload)
+	}
+	if verified, ok := last.Payload["verified"].(bool); !ok || verified {
+		t.Fatalf("证据 verified 必须为 false: %+v", last.Payload)
+	}
+	if last.Payload["recovery_status"] != string(runtime.ActionPartial) {
+		t.Fatalf("recovery_status = %v", last.Payload["recovery_status"])
+	}
+}
+
+func TestRecoverUnsupportedKeepsOriginalRecoveryRequested(t *testing.T) {
+	store := &fakeActionStore{actions: map[string]runtime.Action{
+		"cmd-rec": {
+			ID: "cmd-rec", Type: "recover", TargetType: "endpoint", TargetID: "ep-1",
+			Status:     runtime.ActionApproved,
+			Parameters: map[string]string{"original_action_id": "act-orig"},
+		},
+		"act-orig": {
+			ID: "act-orig", Type: "kill_switch", TargetType: "endpoint", TargetID: "ep-1",
+			Status: runtime.ActionRecoveryRequested,
+		},
+	}}
+	srv := NewServer(nil, &fakeStatusStore{}, nil, nil, store, nil)
+	if err := srv.handleActionResult(context.Background(), endpointInst(), &agentv1.ActionResult{
+		CommandId: "cmd-rec",
+		Status:    agentv1.ActionStatus_ACTION_STATUS_UNSUPPORTED,
+		Reason:    "未发现可恢复的本地软状态",
+	}); err != nil {
+		t.Fatalf("handleActionResult: %v", err)
+	}
+	if got := store.actions["act-orig"].Status; got != runtime.ActionRecoveryRequested {
+		t.Fatalf("原动作状态 = %s，期望保持 recovery_requested，不得伪造 recovered", got)
+	}
+	if events := store.events["act-orig"]; len(events) != 0 {
+		t.Fatalf("unsupported 不得推进原动作，events = %+v", events)
+	}
+}
+
+func TestRecoverLateResultForRecoveredOriginalIsIgnored(t *testing.T) {
+	store := &fakeActionStore{actions: map[string]runtime.Action{
+		"cmd-rec": {
+			ID: "cmd-rec", Type: "recover", TargetType: "endpoint", TargetID: "ep-1",
+			Status:     runtime.ActionExecuting,
+			Parameters: map[string]string{"original_action_id": "act-orig"},
+		},
+		"act-orig": {
+			ID: "act-orig", Type: "kill_switch", TargetType: "endpoint", TargetID: "ep-1",
+			Status: runtime.ActionRecovered,
+		},
+	}}
+	srv := NewServer(nil, &fakeStatusStore{}, nil, nil, store, nil)
+	if err := srv.handleActionResult(context.Background(), endpointInst(), &agentv1.ActionResult{
+		CommandId: "cmd-rec",
+		Status:    agentv1.ActionStatus_ACTION_STATUS_PARTIAL,
+	}); err != nil {
+		t.Fatalf("handleActionResult: %v", err)
+	}
+	if got := store.actions["act-orig"].Status; got != runtime.ActionRecovered {
+		t.Fatalf("终态原动作不得回退，当前 %s", got)
+	}
+	if events := store.events["act-orig"]; len(events) != 0 {
+		t.Fatalf("迟到结果不得追加原动作事件，events = %+v", events)
+	}
+}
+
+func TestRecoverResultWithoutOriginalActionIDIsIgnored(t *testing.T) {
+	store := &fakeActionStore{actions: map[string]runtime.Action{
+		"cmd-rec": {
+			ID: "cmd-rec", Type: "recover", TargetType: "endpoint", TargetID: "ep-1",
+			Status: runtime.ActionExecuting,
+		},
+	}}
+	srv := NewServer(nil, &fakeStatusStore{}, nil, nil, store, nil)
+	if err := srv.handleActionResult(context.Background(), endpointInst(), &agentv1.ActionResult{
+		CommandId: "cmd-rec",
+		Status:    agentv1.ActionStatus_ACTION_STATUS_PARTIAL,
+	}); err != nil {
+		t.Fatalf("handleActionResult: %v", err)
+	}
+	if updates := store.updateLog(); len(updates) != 1 || updates[0].status != runtime.ActionPartial {
+		t.Fatalf("recover action 自身结果仍应记录，updates = %+v", updates)
+	}
+}
+
 func TestUpgradeResultIntermediateStageIsIgnored(t *testing.T) {
 	store := &fakeActionStore{actions: map[string]runtime.Action{
 		"job-1": {ID: "job-1", Type: "upgrade", TargetType: "endpoint", TargetID: "ep-1"},

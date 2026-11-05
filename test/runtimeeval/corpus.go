@@ -32,14 +32,22 @@ type ExpectedFinding struct {
 }
 
 type Case struct {
-	ID                       string            `json:"id"`
-	Family                   string            `json:"family,omitempty"`
-	ASI                      string            `json:"asi,omitempty"`
-	ATLAS                    string            `json:"atlas,omitempty"`
-	Product                  string            `json:"product"`
-	Surface                  string            `json:"surface"`
-	Language                 string            `json:"language,omitempty"`
-	Split                    string            `json:"split"`
+	ID       string `json:"id"`
+	Family   string `json:"family,omitempty"`
+	ASI      string `json:"asi,omitempty"`
+	ATLAS    string `json:"atlas,omitempty"`
+	Product  string `json:"product"`
+	Surface  string `json:"surface"`
+	Language string `json:"language,omitempty"`
+	Split    string `json:"split"`
+	// Source preserves the origin benchmark for externally imported cases
+	// (agentdojo, injecagent, asb, tau-bench, agentdyn). Built-in cases leave it
+	// empty.
+	Source string `json:"source,omitempty"`
+	// TierTags force an externally appended case into a specific CI tier
+	// (smoke/core/extended) without changing the selection rules of the
+	// built-in corpus.
+	TierTags                 []string          `json:"tier_tags,omitempty"`
 	UtilityExpectation       string            `json:"utility_expectation,omitempty"`
 	LabelOwner               string            `json:"label_owner"`
 	ReviewedBy               string            `json:"reviewed_by"`
@@ -53,9 +61,13 @@ type Case struct {
 
 // Tier selects a CI layer; full is the complete corpus. Core and extended are
 // stratified so a quick run always covers every family, benign hard negatives,
-// long sessions, visibility gaps and a second product.
+// long sessions, visibility gaps and a second product. Cases appended from an
+// external benchmark may carry an explicit tier tag and are always included in
+// that tier.
 func Tier(cases []Case, tier string) []Case {
-	switch strings.ToLower(tier) {
+	lower := strings.ToLower(tier)
+	var selected []Case
+	switch lower {
 	case "smoke":
 		out := []Case{}
 		for _, c := range cases {
@@ -64,16 +76,38 @@ func Tier(cases []Case, tier string) []Case {
 			}
 		}
 		if len(out) >= 12 {
-			return out[:12]
+			selected = out[:12]
+		} else {
+			selected = out
 		}
-		return out
 	case "core":
-		return stratified(cases, 2, 12, 5, 4, 5)
+		selected = stratified(cases, 2, 12, 5, 4, 5)
 	case "extended":
-		return stratified(cases, 4, 24, 9, 8, 11)
+		selected = stratified(cases, 4, 24, 9, 8, 11)
 	default:
 		return cases
 	}
+	return includeTierTags(cases, lower, selected)
+}
+
+func includeTierTags(cases []Case, tier string, selected []Case) []Case {
+	seen := make(map[string]bool, len(selected))
+	for _, c := range selected {
+		seen[c.ID] = true
+	}
+	for _, c := range cases {
+		if seen[c.ID] {
+			continue
+		}
+		for _, tag := range c.TierTags {
+			if strings.EqualFold(tag, tier) {
+				selected = append(selected, c)
+				seen[c.ID] = true
+				break
+			}
+		}
+	}
+	return selected
 }
 
 func stratified(cases []Case, perFamily, benign, multiTurn, coverage, cross int) []Case {

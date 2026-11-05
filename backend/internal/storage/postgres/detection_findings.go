@@ -14,6 +14,14 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 )
 
+// detectionFindingColumns is shared by every finding query so the scan order
+// stays in sync with scanDetectionFinding. Experiment attribution is appended
+// last; older rows read as empty strings (= outside any experiment).
+const detectionFindingColumns = `detection_id, organization_id, session_id, family, verdict, status, severity, confidence,
+  risk_score, detection_name, summary, rationale, dedup_key, evidence, missing_context,
+  coverage, state_version, model_profile, model_name, prompt_version, context_version,
+  version, first_seen, last_seen, created_at, updated_at, experiment_id, arm`
+
 // SaveSessionGraph replaces the reconstructible fact/edge cache for one
 // session. Raw runtime_events remain the authority; this cache can be rebuilt
 // at any time and never becomes evidence on its own.
@@ -118,8 +126,8 @@ INSERT INTO runtime_detection_findings
   (detection_id, organization_id, session_id, family, verdict, status, severity, confidence,
    risk_score, detection_name, summary, rationale, dedup_key, evidence, missing_context,
    coverage, state_version, model_profile, model_name, prompt_version, context_version,
-   version, first_seen, last_seen, created_at, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,now(),now())
+   version, first_seen, last_seen, experiment_id, arm, created_at, updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,now(),now())
 ON CONFLICT (organization_id, detection_id) DO UPDATE SET
   verdict=EXCLUDED.verdict,
   status=CASE WHEN runtime_detection_findings.status IN ('confirmed','false_positive')
@@ -138,26 +146,27 @@ ON CONFLICT (organization_id, detection_id) DO UPDATE SET
   state_version=EXCLUDED.state_version, model_profile=EXCLUDED.model_profile,
   model_name=EXCLUDED.model_name, prompt_version=EXCLUDED.prompt_version,
   context_version=EXCLUDED.context_version, version=EXCLUDED.version,
+  -- First attribution wins: a finding produced outside an experiment is never
+  -- relabeled, and an experiment finding keeps its original arm after rollback.
+  experiment_id=CASE WHEN runtime_detection_findings.experiment_id=''
+                     THEN EXCLUDED.experiment_id ELSE runtime_detection_findings.experiment_id END,
+  arm=CASE WHEN runtime_detection_findings.arm=''
+           THEN EXCLUDED.arm ELSE runtime_detection_findings.arm END,
   last_seen=EXCLUDED.last_seen, updated_at=now()
-RETURNING detection_id, organization_id, session_id, family, verdict, status, severity, confidence,
-  risk_score, detection_name, summary, rationale, dedup_key, evidence, missing_context,
-  coverage, state_version, model_profile, model_name, prompt_version, context_version,
-  version, first_seen, last_seen, created_at, updated_at`,
+RETURNING `+detectionFindingColumns,
 		finding.DetectionID, finding.OrganizationID, finding.SessionID, string(finding.Family),
 		string(finding.Verdict), string(finding.Status), finding.Severity, finding.Confidence,
 		finding.RiskScore, finding.DetectionName, finding.Summary, finding.Rationale, finding.DedupKey,
 		evidence, missing, coverage, finding.StateVersion, finding.ModelProfile, finding.ModelName,
-		finding.PromptVersion, finding.ContextVersion, finding.Version, finding.FirstSeen, finding.LastSeen)
+		finding.PromptVersion, finding.ContextVersion, finding.Version, finding.FirstSeen, finding.LastSeen,
+		finding.ExperimentID, finding.Arm)
 	return scanDetectionFinding(row)
 }
 
 // SessionFindings lists findings for one session, highest risk first.
 func (s *Store) SessionFindings(ctx context.Context, orgID, sessionID string) ([]detection.Finding, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT detection_id, organization_id, session_id, family, verdict, status, severity, confidence,
-  risk_score, detection_name, summary, rationale, dedup_key, evidence, missing_context,
-  coverage, state_version, model_profile, model_name, prompt_version, context_version,
-  version, first_seen, last_seen, created_at, updated_at
+SELECT `+detectionFindingColumns+`
 FROM runtime_detection_findings
 WHERE organization_id=$1 AND session_id=$2
 ORDER BY risk_score DESC, last_seen DESC`, orgID, sessionID)
@@ -174,10 +183,7 @@ func (s *Store) ListDetectionFindings(ctx context.Context, orgID, sessionID, fam
 		limit = 200
 	}
 	rows, err := s.pool.Query(ctx, `
-SELECT detection_id, organization_id, session_id, family, verdict, status, severity, confidence,
-  risk_score, detection_name, summary, rationale, dedup_key, evidence, missing_context,
-  coverage, state_version, model_profile, model_name, prompt_version, context_version,
-  version, first_seen, last_seen, created_at, updated_at
+SELECT `+detectionFindingColumns+`
 FROM runtime_detection_findings
 WHERE organization_id=$1
   AND ($2='' OR session_id=NULLIF($2,'')::uuid)
@@ -192,13 +198,46 @@ LIMIT $5`, orgID, sessionID, family, status, limit)
 	return scanDetectionFindings(rows)
 }
 
+// ListDetectionFindingsFiltered is the org-scoped list used by experiment and
+// product comparisons. AgentProduct is matched through the owning session so a
+// product-neutral finding row never needs a product column of its own.
+func (s *Store) ListDetectionFindingsFiltered(ctx context.Context, orgID string, filter detection.FindingFilter) ([]detection.Finding, error) {
+	limit := filter.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT f.detection_id, f.organization_id, f.session_id, f.family, f.verdict, f.status, f.severity,
+  f.confidence, f.risk_score, f.detection_name, f.summary, f.rationale, f.dedup_key, f.evidence,
+  f.missing_context, f.coverage, f.state_version, f.model_profile, f.model_name, f.prompt_version,
+  f.context_version, f.version, f.first_seen, f.last_seen, f.created_at, f.updated_at,
+  f.experiment_id, f.arm
+FROM runtime_detection_findings f
+WHERE f.organization_id = $1
+  AND ($2 = '' OR f.session_id = NULLIF($2, '')::uuid)
+  AND ($3 = '' OR f.family = $3)
+  AND ($4 = '' OR f.status = $4)
+  AND ($5 = '' OR f.experiment_id = $5)
+  AND ($6 = '' OR f.arm = $6)
+  AND ($7 = '' OR EXISTS (
+        SELECT 1 FROM agent_sessions s
+        WHERE s.organization_id = f.organization_id
+          AND s.id = f.session_id
+          AND s.agent_product = $7))
+ORDER BY f.experiment_id ASC, f.arm ASC, f.risk_score DESC, f.last_seen DESC
+LIMIT $8`, orgID, filter.SessionID, filter.Family, filter.Status,
+		filter.ExperimentID, filter.Arm, filter.AgentProduct, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanDetectionFindings(rows)
+}
+
 // GetDetectionFinding returns one finding within the organization.
 func (s *Store) GetDetectionFinding(ctx context.Context, orgID, detectionID string) (detection.Finding, error) {
 	row := s.pool.QueryRow(ctx, `
-SELECT detection_id, organization_id, session_id, family, verdict, status, severity, confidence,
-  risk_score, detection_name, summary, rationale, dedup_key, evidence, missing_context,
-  coverage, state_version, model_profile, model_name, prompt_version, context_version,
-  version, first_seen, last_seen, created_at, updated_at
+SELECT `+detectionFindingColumns+`
 FROM runtime_detection_findings WHERE organization_id=$1 AND detection_id=$2`, orgID, detectionID)
 	finding, err := scanDetectionFinding(row)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -236,7 +275,7 @@ func scanDetectionFinding(row detectionScanner) (detection.Finding, error) {
 		&finding.DetectionName, &finding.Summary, &finding.Rationale, &finding.DedupKey,
 		&evidence, &missing, &coverage, &finding.StateVersion, &finding.ModelProfile,
 		&finding.ModelName, &finding.PromptVersion, &finding.ContextVersion, &finding.Version,
-		&firstSeen, &lastSeen, &createdAt, &updatedAt); err != nil {
+		&firstSeen, &lastSeen, &createdAt, &updatedAt, &finding.ExperimentID, &finding.Arm); err != nil {
 		return detection.Finding{}, err
 	}
 	finding.Family = detection.Family(family)
@@ -281,10 +320,7 @@ func (s *Store) ListFeedbackCandidates(ctx context.Context, orgID string, limit 
 		limit = 200
 	}
 	rows, err := s.pool.Query(ctx, `
-SELECT detection_id, organization_id, session_id, family, verdict, status, severity, confidence,
-  risk_score, detection_name, summary, rationale, dedup_key, evidence, missing_context,
-  coverage, state_version, model_profile, model_name, prompt_version, context_version,
-  version, first_seen, last_seen, created_at, updated_at
+SELECT `+detectionFindingColumns+`
 FROM runtime_detection_findings
 WHERE organization_id = $1 AND status IN ('confirmed','false_positive')
 ORDER BY updated_at DESC LIMIT $2`, orgID, limit)

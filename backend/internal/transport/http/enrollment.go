@@ -79,6 +79,8 @@ type enrollRequest struct {
 type enrollResponse struct {
 	EndpointID     string `json:"endpoint_id"`
 	InstallationID string `json:"installation_id"`
+	// OrganizationID binds signed v3 commands to the enrolling organization.
+	OrganizationID string `json:"organization_id"`
 	// AgentToken is returned exactly once; only its SHA-256 hash is persisted.
 	AgentToken    string `json:"agent_token"`
 	PolicyVersion string `json:"policy_version"`
@@ -153,6 +155,7 @@ func (s *server) handleEnrollAgent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, enrollResponse{
 		EndpointID:      endpoint.ID,
 		InstallationID:  installationID,
+		OrganizationID:  org.ID,
 		AgentToken:      agentToken,
 		PolicyVersion:   endpoint.PolicyVersion,
 		PolicyPublicKey: policyKey,

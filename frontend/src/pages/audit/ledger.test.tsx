@@ -1,0 +1,155 @@
+import { App as AntApp } from 'antd';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import { render } from 'vitest-browser-react';
+import type { AuditLedgerEntry } from '@/services/axivow/audit';
+import AuditLedgerView from './ledger';
+
+const state = vi.hoisted(() => ({
+  permissions: ['audit:read', 'audit:verify', 'audit:export'] as string[],
+}));
+
+const api = vi.hoisted(() => ({
+  listAuditEvents: vi.fn(),
+  verifyAuditChain: vi.fn(),
+  exportAudit: vi.fn(),
+}));
+
+vi.mock('@umijs/max', () => ({
+  useModel: () => ({
+    initialState: { currentUser: { permissions: state.permissions } },
+  }),
+}));
+
+vi.mock('@/services/axivow/audit', () => api);
+
+function entry(overrides: Partial<AuditLedgerEntry> = {}): AuditLedgerEntry {
+  return {
+    id: 'e1',
+    seq: 1,
+    occurred_at: '2026-11-03T12:00:00Z',
+    recorded_at: '2026-11-03T12:00:01Z',
+    source: 'http',
+    actor_type: 'user',
+    actor_id: 'u1',
+    action: 'endpoint.disable',
+    target_type: 'endpoint',
+    target_id: 'endpoint-1',
+    outcome: 'succeeded',
+    hash: '0123456789abcdef',
+    prev_hash: '',
+    chain_id: 'default',
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.listAuditEvents.mockResolvedValue({
+    items: [entry()],
+    next_cursor: null,
+    chain_head: {
+      next_seq: 2,
+      last_hash: '0123456789abcdef',
+      updated_at: '2026-11-03T12:00:01Z',
+    },
+  });
+  api.verifyAuditChain.mockResolvedValue({
+    ok: true,
+    valid: true,
+    checked: 1,
+    first_seq: 1,
+    last_seq: 1,
+    chain_id: 'default',
+    head_seq: 1,
+    head_hash: '0123456789abcdef',
+    verified_at: '2026-11-03T12:05:00Z',
+    note: '仅证明链内一致性。',
+  });
+  api.exportAudit.mockResolvedValue(
+    new Blob(['{"seq":1}\n'], { type: 'application/x-ndjson' }),
+  );
+});
+
+describe('AuditLedgerView', () => {
+  it('renders ledger entries and the chain head', async () => {
+    render(
+      <AntApp>
+        <AuditLedgerView />
+      </AntApp>,
+    );
+
+    await expect.element(page.getByText('endpoint.disable')).toBeVisible();
+    await expect.element(page.getByText('#1')).toBeVisible();
+    await expect.element(page.getByText('已成功')).toBeVisible();
+    expect(api.listAuditEvents).toHaveBeenCalledWith(
+      expect.objectContaining({ limit: 30 }),
+    );
+  });
+
+  it('runs chain verification and shows the checked range', async () => {
+    render(
+      <AntApp>
+        <AuditLedgerView />
+      </AntApp>,
+    );
+
+    await page.getByRole('button', { name: /链校验/ }).click();
+
+    await expect.element(page.getByText('链校验通过')).toBeVisible();
+    await expect.element(page.getByText(/已校验 1 条/)).toBeVisible();
+    expect(api.verifyAuditChain).toHaveBeenCalledTimes(1);
+  });
+
+  it('exports JSONL through a blob download', async () => {
+    const createObjectURL = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:audit');
+    const revokeObjectURL = vi
+      .spyOn(URL, 'revokeObjectURL')
+      .mockImplementation(() => {});
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    render(
+      <AntApp>
+        <AuditLedgerView />
+      </AntApp>,
+    );
+
+    await page.getByRole('button', { name: /导出 JSONL/ }).click();
+
+    await expect
+      .element(page.getByText('审计账本 JSONL 已开始下载'))
+      .toBeVisible();
+    expect(api.exportAudit).toHaveBeenCalledTimes(1);
+    const filter = api.exportAudit.mock.calls[0][0] as Record<string, unknown>;
+    expect(filter.action).toBeUndefined();
+    expect(filter.outcome).toBeUndefined();
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(click).toHaveBeenCalledTimes(1);
+
+    createObjectURL.mockRestore();
+    revokeObjectURL.mockRestore();
+    click.mockRestore();
+  });
+
+  it('hides verify and export when the role lacks the permissions', async () => {
+    state.permissions = ['audit:read'];
+    render(
+      <AntApp>
+        <AuditLedgerView />
+      </AntApp>,
+    );
+
+    await expect.element(page.getByText('#1')).toBeVisible();
+    expect(
+      page.getByRole('button', { name: /链校验/ }).elements(),
+    ).toHaveLength(0);
+    expect(
+      page.getByRole('button', { name: /导出 JSONL/ }).elements(),
+    ).toHaveLength(0);
+    state.permissions = ['audit:read', 'audit:verify', 'audit:export'];
+  });
+});

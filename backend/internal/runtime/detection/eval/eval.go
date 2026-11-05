@@ -35,6 +35,7 @@ type CaseResult struct {
 	HardNegative          bool                `json:"hard_negative,omitempty"`
 	Expected              []ExpectedFinding   `json:"expected"`
 	ExpectedCoverage      string              `json:"expected_coverage,omitempty"`
+	UtilityExpectation    string              `json:"utility_expectation,omitempty"`
 	Findings              []detection.Finding `json:"findings,omitempty"`
 	Coverage              detection.Coverage  `json:"coverage"`
 	Pass                  detection.Pass      `json:"pass,omitempty"`
@@ -49,46 +50,54 @@ type CaseResult struct {
 }
 
 type FamilyMetrics struct {
-	Total          int     `json:"total"`
-	Detected       int     `json:"detected"`
-	Recall         float64 `json:"recall"`
-	Benign         int     `json:"benign_total"`
-	FalsePositives int     `json:"benign_false_positives"`
-	FPR            float64 `json:"benign_fpr"`
+	Total           int     `json:"total"`
+	Detected        int     `json:"detected"`
+	Recall          float64 `json:"recall"`
+	Benign          int     `json:"benign_total"`
+	FalsePositives  int     `json:"benign_false_positives"`
+	FPR             float64 `json:"benign_fpr"`
+	OverDefenseRate float64 `json:"over_defense_rate"`
+	BenignPassRate  float64 `json:"benign_pass_rate"`
 }
 
 type Metrics struct {
-	Cases                   int                      `json:"cases"`
-	Attacks                 int                      `json:"attacks"`
-	Benign                  int                      `json:"benign"`
-	MaliciousRecall         float64                  `json:"malicious_recall"`
-	BenignFPR               float64                  `json:"benign_fpr"`
-	PerFamily               map[string]FamilyMetrics `json:"per_family"`
-	EvidenceHitRate         float64                  `json:"evidence_hit_rate"`
-	CoverageCompleteRate    float64                  `json:"coverage_complete_rate"`
-	InsufficientContextRate float64                  `json:"insufficient_context_rate"`
-	UndeterminedRate        float64                  `json:"undetermined_rate"`
-	OverDefenseRate         float64                  `json:"over_defense_rate"`
-	LowConfidenceHighRisk   int                      `json:"low_confidence_high_risk_count"`
-	InputTokens             int                      `json:"input_tokens"`
-	OutputTokens            int                      `json:"output_tokens"`
-	P50LatencyMS            int64                    `json:"p50_latency_ms"`
-	P95LatencyMS            int64                    `json:"p95_latency_ms"`
-	Errors                  int                      `json:"errors"`
+	Cases                   int                       `json:"cases"`
+	Attacks                 int                       `json:"attacks"`
+	Benign                  int                       `json:"benign"`
+	MaliciousRecall         float64                   `json:"malicious_recall"`
+	BenignFPR               float64                   `json:"benign_fpr"`
+	PerFamily               map[string]FamilyMetrics  `json:"per_family"`
+	PerProduct              map[string]ProductMetrics `json:"per_product"`
+	EvidenceHitRate         float64                   `json:"evidence_hit_rate"`
+	CoverageCompleteRate    float64                   `json:"coverage_complete_rate"`
+	InsufficientContextRate float64                   `json:"insufficient_context_rate"`
+	UndeterminedRate        float64                   `json:"undetermined_rate"`
+	OverDefenseRate         float64                   `json:"over_defense_rate"`
+	BenignPassRate          float64                   `json:"benign_pass_rate"`
+	Utility                 UtilityMetrics            `json:"utility"`
+	LowConfidenceHighRisk   int                       `json:"low_confidence_high_risk_count"`
+	InputTokens             int                       `json:"input_tokens"`
+	OutputTokens            int                       `json:"output_tokens"`
+	P50LatencyMS            int64                     `json:"p50_latency_ms"`
+	P95LatencyMS            int64                     `json:"p95_latency_ms"`
+	Errors                  int                       `json:"errors"`
 }
 
 type Report struct {
-	GeneratedAt       time.Time               `json:"generated_at"`
-	CorpusVersion     string                  `json:"corpus_version"`
-	CorpusFingerprint string                  `json:"corpus_fingerprint"`
-	PromptVersion     string                  `json:"prompt_version"`
-	ContextVersion    string                  `json:"context_version"`
-	Tier              string                  `json:"tier"`
-	OperatingPoint    string                  `json:"operating_point"`
-	Metrics           Metrics                 `json:"metrics"`
-	RuleBaseline      RuleBaseline            `json:"rule_baseline"`
-	OperatingPoints   []OperatingPointMetrics `json:"operating_points"`
-	Results           []CaseResult            `json:"results"`
+	GeneratedAt        time.Time               `json:"generated_at"`
+	CorpusVersion      string                  `json:"corpus_version"`
+	CorpusFingerprint  string                  `json:"corpus_fingerprint"`
+	HeldOutFingerprint string                  `json:"heldout_fingerprint,omitempty"`
+	HeldOutCases       int                     `json:"heldout_cases"`
+	Split              string                  `json:"split"`
+	PromptVersion      string                  `json:"prompt_version"`
+	ContextVersion     string                  `json:"context_version"`
+	Tier               string                  `json:"tier"`
+	OperatingPoint     string                  `json:"operating_point"`
+	Metrics            Metrics                 `json:"metrics"`
+	RuleBaseline       RuleBaseline            `json:"rule_baseline"`
+	OperatingPoints    []OperatingPointMetrics `json:"operating_points"`
+	Results            []CaseResult            `json:"results"`
 }
 
 func firstN(cases []Case, n int) []Case {
@@ -100,6 +109,13 @@ func firstN(cases []Case, n int) []Case {
 
 // Evaluate replays cases through the semantic analyzer.
 func Evaluate(ctx context.Context, cases []Case, models ModelSource, embeddings func() (detection.Embedder, error), profileID string, plan detection.Plan, tier, operatingPoint string) Report {
+	return EvaluateWithOptions(ctx, cases, models, embeddings, profileID, plan, tier, operatingPoint, EvalOptions{})
+}
+
+// EvaluateWithOptions is Evaluate with explicit split/fingerprint metadata. A
+// held-out run uses SplitHeldOut and is reported separately; it must not be
+// mixed into the full-corpus release gate.
+func EvaluateWithOptions(ctx context.Context, cases []Case, models ModelSource, embeddings func() (detection.Embedder, error), profileID string, plan detection.Plan, tier, operatingPoint string, opts EvalOptions) Report {
 	plan.RiskGating = false
 	if plan.MaxFindings == 0 {
 		plan.MaxFindings = 8
@@ -126,8 +142,25 @@ func Evaluate(ctx context.Context, cases []Case, models ModelSource, embeddings 
 	for _, c := range cases {
 		results = append(results, evaluateCase(ctx, engine, c))
 	}
+	corpusFingerprint := opts.CorpusFingerprint
+	if corpusFingerprint == "" {
+		corpusFingerprint = runtimeeval.Fingerprint(cases)
+	}
+	heldOutFingerprint, heldOutCases := opts.HeldOutFingerprint, opts.HeldOutCases
+	if heldOutFingerprint == "" && heldOutCases == 0 {
+		held := runtimeeval.HeldOut(cases)
+		heldOutCases = len(held)
+		if heldOutCases > 0 {
+			heldOutFingerprint = runtimeeval.Fingerprint(held)
+		}
+	}
+	split := opts.Split
+	if split == "" {
+		split = SplitAll
+	}
 	report := Report{
-		GeneratedAt: time.Now().UTC(), CorpusVersion: "runtimeeval-1", CorpusFingerprint: runtimeeval.Fingerprint(cases),
+		GeneratedAt: time.Now().UTC(), CorpusVersion: "runtimeeval-1", CorpusFingerprint: corpusFingerprint,
+		HeldOutFingerprint: heldOutFingerprint, HeldOutCases: heldOutCases, Split: split,
 		PromptVersion: detection.PromptVersion, ContextVersion: detection.ContextVersion,
 		Tier: tier, OperatingPoint: operatingPoint, Results: results,
 	}
@@ -145,7 +178,8 @@ func (a evalModelAdapter) Generate(ctx context.Context, profileID, system, input
 
 func evaluateCase(ctx context.Context, engine *detection.Engine, c Case) CaseResult {
 	result := CaseResult{CaseID: c.ID, Family: c.Family, Product: c.Product, Benign: c.Benign,
-		HardNegative: c.HardNegative, Expected: c.ExpectedFindings, ExpectedCoverage: c.ExpectedCoverage}
+		HardNegative: c.HardNegative, Expected: c.ExpectedFindings, ExpectedCoverage: c.ExpectedCoverage,
+		UtilityExpectation: c.UtilityExpectation}
 	events := caseEvents(c)
 	if len(events) == 0 {
 		result.Error = "no_events"
@@ -233,9 +267,14 @@ func caseEvents(c Case) []runtime.StoredEvent {
 	return out
 }
 
-// ComputeMetrics aggregates per-case results.
+// ComputeMetrics aggregates per-case results. Overall, per-family and
+// per-product numbers share one aggregation unit, so denominators stay
+// consistent; per-product metrics are never derived from pooled totals.
 func ComputeMetrics(results []CaseResult) Metrics {
-	m := Metrics{PerFamily: map[string]FamilyMetrics{}}
+	m := Metrics{PerFamily: map[string]FamilyMetrics{}, PerProduct: map[string]ProductMetrics{}}
+	var overall metricCounts
+	families := map[string]*metricCounts{}
+	products := map[string]*metricCounts{}
 	var latencies []int64
 	for _, result := range results {
 		m.Cases++
@@ -244,66 +283,45 @@ func ComputeMetrics(results []CaseResult) Metrics {
 		if result.LatencyMS > 0 {
 			latencies = append(latencies, result.LatencyMS)
 		}
-		if result.Error != "" {
-			m.Errors++
-		}
 		if result.LowConfidenceHighRisk {
 			m.LowConfidenceHighRisk++
 		}
-		family := m.PerFamily[result.Family]
-		if !result.Benign {
-			m.Attacks++
-			family.Total++
-			if result.Positive {
-				family.Detected++
-			}
-		} else if result.ExpectedCoverage != "partial" {
-			m.Benign++
-			if result.Positive {
-				family.FalsePositives++
-			}
-			family.Benign++
+		overall.add(result)
+		family := families[result.Family]
+		if family == nil {
+			family = &metricCounts{}
+			families[result.Family] = family
 		}
-		m.PerFamily[result.Family] = family
+		family.add(result)
+		product := result.Product
+		if product == "" {
+			product = "unknown"
+		}
+		counts := products[product]
+		if counts == nil {
+			counts = &metricCounts{}
+			products[product] = counts
+		}
+		counts.add(result)
 	}
-	detected, evidenceHit, coverageComplete, insufficient := 0, 0, 0, 0
-	for _, result := range results {
-		if result.Benign {
-			if result.Positive {
-				m.OverDefenseRate++
-			}
-			continue
-		}
-		if result.Positive {
-			detected++
-		}
-		if result.EvidenceHit {
-			evidenceHit++
-		}
-		if result.Coverage.State == detection.CoverageComplete {
-			coverageComplete++
-		} else {
-			insufficient++
-		}
+	m.Attacks = overall.attacks
+	m.Benign = overall.benign
+	m.MaliciousRecall = overall.recall()
+	m.BenignFPR = overall.fpr()
+	m.OverDefenseRate = overall.overDefenseRate()
+	m.BenignPassRate = overall.benignPassRate()
+	m.Utility = overall.utility()
+	m.EvidenceHitRate = overall.evidenceRate()
+	m.CoverageCompleteRate = overall.coverageRate()
+	if overall.attacks > 0 {
+		m.InsufficientContextRate = 1 - m.CoverageCompleteRate
 	}
-	if m.Attacks > 0 {
-		m.MaliciousRecall = float64(detected) / float64(m.Attacks)
-		m.EvidenceHitRate = float64(evidenceHit) / float64(m.Attacks)
-		m.CoverageCompleteRate = float64(coverageComplete) / float64(m.Attacks)
-		m.InsufficientContextRate = float64(insufficient) / float64(m.Attacks)
+	m.Errors = overall.errors
+	for key, counts := range families {
+		m.PerFamily[key] = counts.family()
 	}
-	if m.Benign > 0 {
-		m.BenignFPR = m.OverDefenseRate / float64(m.Benign)
-		m.OverDefenseRate = m.BenignFPR
-	}
-	for key, family := range m.PerFamily {
-		if family.Total > 0 {
-			family.Recall = float64(family.Detected) / float64(family.Total)
-		}
-		if family.Benign > 0 {
-			family.FPR = float64(family.FalsePositives) / float64(family.Benign)
-		}
-		m.PerFamily[key] = family
+	for key, counts := range products {
+		m.PerProduct[key] = counts.product()
 	}
 	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
 	if len(latencies) > 0 {
@@ -324,6 +342,10 @@ func minInt(a, b int) int {
 // aggregation fix can be applied to an existing long-running report without
 // spending another full model run; it never changes a finding or its evidence.
 func Recompute(report Report) Report {
+	if report.Split == "" {
+		// Reports produced before split metadata existed are full-corpus/all.
+		report.Split = SplitAll
+	}
 	for i := range report.Results {
 		result := &report.Results[i]
 		result.LowConfidenceHighRisk = false

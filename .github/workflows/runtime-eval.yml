@@ -1,0 +1,233 @@
+name: runtime-eval
+
+# 运行时检测评测分层门禁（P4.5）：
+#   unit        每次 push/PR 跑确定性单测，不调用模型、不依赖数据库；
+#   eval-smoke  PR/手动触发，需要模型 Secrets；缺失时明确 SKIP，不失败、不伪造通过；
+#   eval-heldout 手动触发，只跑 held-out 划分，仅报告；
+#   eval-full   手动触发，full 语料 + repeat 方差 + 发布门禁，失败仍上传报告。
+#
+# 门禁脚本：scripts/runtime-eval-gate.sh
+# 模型配置由 GitHub Secrets 物化为一次性 YAML 与 0600 Secret 文件，密钥不回显。
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/cmd/axivow-runtime-eval/**"
+      - "backend/internal/runtime/detection/**"
+      - "backend/internal/runtime/judgment/**"
+      - "backend/internal/modelprovider/**"
+      - "test/runtimeeval/**"
+      - "scripts/runtime-eval-gate.sh"
+      - ".github/workflows/runtime-eval.yml"
+  pull_request:
+    paths:
+      - "backend/cmd/axivow-runtime-eval/**"
+      - "backend/internal/runtime/detection/**"
+      - "backend/internal/runtime/judgment/**"
+      - "backend/internal/modelprovider/**"
+      - "test/runtimeeval/**"
+      - "scripts/runtime-eval-gate.sh"
+      - ".github/workflows/runtime-eval.yml"
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: "eval-full 使用的语料分层"
+        type: choice
+        options:
+          - full
+          - extended
+          - core
+          - smoke
+        default: full
+      repeat:
+        description: "eval-full 重复次数（1-10，用于 repeat 方差）"
+        type: string
+        default: "3"
+      heldout:
+        description: "同时运行 held-out 诊断任务（仅报告，不参与门禁）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-eval-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  unit:
+    name: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.10"
+          cache: true
+      - name: Runtime eval and detection unit tests
+        run: >-
+          go test -count=1
+          ./test/runtimeeval/...
+          ./backend/internal/runtime/detection/...
+          ./backend/internal/runtime/judgment/...
+      - name: Build evaluator
+        run: go build ./backend/cmd/axivow-runtime-eval
+
+  eval-smoke:
+    name: eval-smoke
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # 仅传给 --prepare-config 生成本次运行的临时 YAML；不写入任何提交文件。
+      AXIVOW_EVAL_BASE_URL: ${{ secrets.AXIVOW_EVAL_BASE_URL }}
+      AXIVOW_EVAL_API_KEY: ${{ secrets.AXIVOW_EVAL_API_KEY }}
+      AXIVOW_EVAL_MODEL: ${{ secrets.AXIVOW_EVAL_MODEL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.10"
+          cache: true
+      - name: Check eval model secrets
+        id: secrets
+        run: |
+          missing=""
+          [ -n "${AXIVOW_EVAL_BASE_URL:-}" ] || missing="$missing AXIVOW_EVAL_BASE_URL"
+          [ -n "${AXIVOW_EVAL_API_KEY:-}" ] || missing="$missing AXIVOW_EVAL_API_KEY"
+          [ -n "${AXIVOW_EVAL_MODEL:-}" ] || missing="$missing AXIVOW_EVAL_MODEL"
+          if [ -z "$missing" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=runtime-eval smoke skipped::缺少模型 Secrets:${missing}；smoke 评测已 SKIP，未执行、也不代表通过。"
+            {
+              echo "### Runtime eval smoke: SKIPPED"
+              echo ""
+              echo "缺少模型 Secrets: \`${missing# }\`。本次 smoke 评测未执行，不代表通过。"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Prepare temporary model config
+        if: steps.secrets.outputs.configured == 'true'
+        run: bash scripts/runtime-eval-gate.sh --prepare-config .runtime-eval/config
+      - name: Run smoke eval
+        if: steps.secrets.outputs.configured == 'true'
+        env:
+          REPORT: test/runtimeeval/reports/smoke-ci-${{ github.run_id }}-${{ github.run_attempt }}.json
+        run: >-
+          bash scripts/runtime-eval-gate.sh
+          --tier smoke
+          --repeat 1
+          --config .runtime-eval/config/backend.yaml
+          --report "$REPORT"
+      - name: Upload smoke report
+        if: always() && steps.secrets.outputs.configured == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-eval-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test/runtimeeval/reports/smoke-ci-${{ github.run_id }}-${{ github.run_attempt }}.json
+            test/runtimeeval/reports/smoke-ci-${{ github.run_id }}-${{ github.run_attempt }}.gate.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  eval-heldout:
+    name: eval-heldout
+    if: github.event_name == 'workflow_dispatch' && inputs.heldout == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      AXIVOW_EVAL_BASE_URL: ${{ secrets.AXIVOW_EVAL_BASE_URL }}
+      AXIVOW_EVAL_API_KEY: ${{ secrets.AXIVOW_EVAL_API_KEY }}
+      AXIVOW_EVAL_MODEL: ${{ secrets.AXIVOW_EVAL_MODEL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.10"
+          cache: true
+      - name: Require eval model secrets
+        run: |
+          missing=""
+          [ -n "${AXIVOW_EVAL_BASE_URL:-}" ] || missing="$missing AXIVOW_EVAL_BASE_URL"
+          [ -n "${AXIVOW_EVAL_API_KEY:-}" ] || missing="$missing AXIVOW_EVAL_API_KEY"
+          [ -n "${AXIVOW_EVAL_MODEL:-}" ] || missing="$missing AXIVOW_EVAL_MODEL"
+          if [ -n "$missing" ]; then
+            echo "::error title=runtime-eval heldout::缺少模型 Secrets:${missing}；手动触发的 held-out 诊断需要模型配置。"
+            exit 1
+          fi
+      - name: Prepare temporary model config
+        run: bash scripts/runtime-eval-gate.sh --prepare-config .runtime-eval/config
+      - name: Run held-out diagnostic eval
+        env:
+          REPORT: test/runtimeeval/reports/heldout-ci-${{ github.run_id }}-${{ github.run_attempt }}.json
+        run: >-
+          bash scripts/runtime-eval-gate.sh
+          --tier full
+          --repeat 1
+          --heldout
+          --config .runtime-eval/config/backend.yaml
+          --report "$REPORT"
+      - name: Upload held-out report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-eval-heldout-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test/runtimeeval/reports/heldout-ci-${{ github.run_id }}-${{ github.run_attempt }}.json
+            test/runtimeeval/reports/heldout-ci-${{ github.run_id }}-${{ github.run_attempt }}.gate.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  eval-full:
+    name: eval-full
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      AXIVOW_EVAL_BASE_URL: ${{ secrets.AXIVOW_EVAL_BASE_URL }}
+      AXIVOW_EVAL_API_KEY: ${{ secrets.AXIVOW_EVAL_API_KEY }}
+      AXIVOW_EVAL_MODEL: ${{ secrets.AXIVOW_EVAL_MODEL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.10"
+          cache: true
+      - name: Require eval model secrets
+        run: |
+          missing=""
+          [ -n "${AXIVOW_EVAL_BASE_URL:-}" ] || missing="$missing AXIVOW_EVAL_BASE_URL"
+          [ -n "${AXIVOW_EVAL_API_KEY:-}" ] || missing="$missing AXIVOW_EVAL_API_KEY"
+          [ -n "${AXIVOW_EVAL_MODEL:-}" ] || missing="$missing AXIVOW_EVAL_MODEL"
+          if [ -n "$missing" ]; then
+            echo "::error title=runtime-eval full::缺少模型 Secrets:${missing}；发布门禁不能在无模型配置时运行。"
+            exit 1
+          fi
+      - name: Prepare temporary model config
+        run: bash scripts/runtime-eval-gate.sh --prepare-config .runtime-eval/config
+      - name: Run full eval gate
+        env:
+          TIER: ${{ inputs.tier }}
+          REPEAT: ${{ inputs.repeat }}
+          REPORT: test/runtimeeval/reports/full-ci-${{ github.run_id }}-${{ github.run_attempt }}.json
+        run: >-
+          bash scripts/runtime-eval-gate.sh
+          --tier "${TIER:-full}"
+          --repeat "${REPEAT:-3}"
+          --config .runtime-eval/config/backend.yaml
+          --report "$REPORT"
+      - name: Upload full report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-eval-full-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            test/runtimeeval/reports/full-ci-${{ github.run_id }}-${{ github.run_attempt }}.json
+            test/runtimeeval/reports/full-ci-${{ github.run_id }}-${{ github.run_attempt }}.gate.json
+          if-no-files-found: ignore
+          retention-days: 30

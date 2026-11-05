@@ -26,6 +26,12 @@ func mapActionResultStatus(s agentv1.ActionStatus) (runtime.ActionStatus, bool) 
 		return runtime.ActionUnsupported, true
 	case agentv1.ActionStatus_ACTION_STATUS_RECOVERED:
 		return runtime.ActionRecovered, true
+	case agentv1.ActionStatus_ACTION_STATUS_PARTIAL:
+		return runtime.ActionPartial, true
+	case agentv1.ActionStatus_ACTION_STATUS_EXPIRED:
+		return runtime.ActionExpired, true
+	case agentv1.ActionStatus_ACTION_STATUS_VERIFIED:
+		return runtime.ActionVerified, true
 	default:
 		return "", false
 	}
@@ -49,8 +55,14 @@ func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentIns
 	if err != nil {
 		return err
 	}
-	// An Agent may only report on actions assigned to its own endpoint.
-	if action.TargetType != "endpoint" || action.TargetID != inst.EndpointID {
+	// An Agent may only report on actions assigned to its own endpoint. Session
+	// and agent targets are resolved to their owning endpoint; a native agent
+	// instance is only accepted when delivery recorded its installation binding.
+	assigned, err := s.actionAssignedToEndpoint(ctx, inst, action)
+	if err != nil {
+		return err
+	}
+	if !assigned {
 		return nil
 	}
 	// Upgrades report through UpgradeResult; an ActionResult is not a valid
@@ -58,8 +70,32 @@ func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentIns
 	if action.Type == "upgrade" {
 		return nil
 	}
+	// An Agent acknowledgement proves the command reached the endpoint even if
+	// the delivery loop has not yet committed MarkActionDelivered. Record that
+	// delivery evidence first so the strict lifecycle can accept the result
+	// without weakening requested/approved -> acknowledged.
+	if requiresDeliveredBeforeResult(status) && action.Status != "" &&
+		runtime.CanTransition(action.Status, runtime.ActionDispatched) &&
+		!runtime.ActionStatusEquivalent(action.Status, runtime.ActionDispatched) {
+		action, err = s.runtime.TransitionAction(ctx, inst.OrganizationID, action.ID,
+			action.Status, runtime.ActionDispatched, "agent_grpc", inst.InstallationID,
+			"delivery_observed", nil)
+		if err != nil {
+			return err
+		}
+	}
+	// A late result for a terminal action, or a result for an action that was
+	// never delivered, is not evidence of a new outcome. Ignore it instead of
+	// failing the stream; the immutable action timeline is unchanged. An empty
+	// status is a fake/legacy row and is left to the store's compatibility path.
+	if action.Status != "" && !runtime.CanTransitionAction(action.Type, action.Status, status) {
+		return nil
+	}
 	if _, err := s.runtime.UpdateActionStatus(ctx, inst.OrganizationID, action.ID, status, result.Reason); err != nil {
 		return err
+	}
+	if action.Type == "recover" {
+		return s.applyRecoverResult(ctx, inst, action, result, status)
 	}
 	if action.Type != "uninstall" || s.inventory == nil {
 		return nil
@@ -79,6 +115,139 @@ func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentIns
 	default:
 		// acknowledged/executing/unsupported keep the current endpoint state.
 		return nil
+	}
+}
+
+// applyRecoverResult propagates a recover command outcome onto the original
+// action. The original only leaves recovery_requested on an Agent-confirmed
+// success/partial; a failed/unsupported recover keeps it at recovery_requested
+// and never fabricates recovered. Late results for an original action that has
+// already left recovery_requested are ignored.
+func (s *Server) applyRecoverResult(ctx context.Context, inst inventory.AgentInstallation, recoverAction runtime.Action, result *agentv1.ActionResult, status runtime.ActionStatus) error {
+	originalID := strings.TrimSpace(recoverAction.Parameters["original_action_id"])
+	if originalID == "" {
+		return nil
+	}
+	original, err := s.runtime.GetAction(ctx, inst.OrganizationID, originalID)
+	if errors.Is(err, runtime.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if runtime.CanonicalActionStatus(original.Status) != runtime.ActionRecoveryRequested {
+		if s.logger != nil {
+			s.logger.Warn("忽略迟到的恢复结果：原动作已不在 recovery_requested",
+				"original_action_id", originalID,
+				"original_status", original.Status,
+				"recover_action_id", recoverAction.ID,
+				"status", status)
+		}
+		return nil
+	}
+	reason := strings.TrimSpace(result.Reason)
+	switch status {
+	case runtime.ActionSucceeded, runtime.ActionPartial, runtime.ActionRecovered:
+		if _, err := s.runtime.TransitionAction(ctx, inst.OrganizationID, originalID,
+			runtime.ActionRecoveryRequested, runtime.ActionRecovering, "agent_grpc", inst.InstallationID,
+			"recovery_started", nil); err != nil {
+			if errors.Is(err, runtime.ErrActionStateConflict) || errors.Is(err, runtime.ErrInvalidActionTransition) {
+				if s.logger != nil {
+					s.logger.Warn("忽略非法的原动作恢复起始转换", "original_action_id", originalID, "error", err)
+				}
+				return nil
+			}
+			return err
+		}
+		if reason == "" {
+			reason = "Agent 报告恢复完成"
+		}
+		evidence := map[string]any{
+			"recover_action_id": recoverAction.ID,
+			"recovery_status":   string(status),
+			"partial":           status == runtime.ActionPartial,
+			"verified":          false,
+		}
+		if _, err := s.runtime.TransitionAction(ctx, inst.OrganizationID, originalID,
+			runtime.ActionRecovering, runtime.ActionRecovered, "agent_grpc", inst.InstallationID,
+			reason, evidence); err != nil {
+			if errors.Is(err, runtime.ErrActionStateConflict) || errors.Is(err, runtime.ErrInvalidActionTransition) {
+				if s.logger != nil {
+					s.logger.Warn("忽略非法的原动作恢复完成转换", "original_action_id", originalID, "error", err)
+				}
+				return nil
+			}
+			return err
+		}
+		return nil
+	case runtime.ActionFailed, runtime.ActionUnsupported:
+		// The original stays at recovery_requested; the recover action's own
+		// failed/unsupported status and reason record why. The state machine has
+		// no "recovery failed" edge, so nothing is written to the original.
+		if s.logger != nil {
+			s.logger.Warn("恢复命令未成功，原动作保持 recovery_requested",
+				"original_action_id", originalID,
+				"recover_action_id", recoverAction.ID,
+				"status", status,
+				"reason", reason)
+		}
+		return nil
+	default:
+		// Intermediate reports (acknowledged/executing) are delivery evidence,
+		// not recovery evidence.
+		return nil
+	}
+}
+
+// actionAssignedToEndpoint reports whether an action belongs to the reporting
+// Agent's endpoint. endpoint targets match directly; session targets resolve
+// through the session row; agent targets match the installation ID or the
+// installation binding recorded at delivery time.
+func (s *Server) actionAssignedToEndpoint(ctx context.Context, inst inventory.AgentInstallation, action runtime.Action) (bool, error) {
+	switch action.TargetType {
+	case "endpoint":
+		return action.TargetID == inst.EndpointID, nil
+	case "session":
+		session, err := s.runtime.GetAgentSession(ctx, inst.OrganizationID, action.TargetID)
+		if errors.Is(err, runtime.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return session.EndpointID == inst.EndpointID, nil
+	case "agent":
+		if action.TargetID == inst.InstallationID ||
+			action.Parameters["agent_installation_id"] == inst.InstallationID {
+			return true, nil
+		}
+		if s.inventory == nil {
+			return false, nil
+		}
+		other, err := s.inventory.GetAgentInstallation(ctx, action.TargetID)
+		if err != nil {
+			// A native agent instance ID does not resolve through the
+			// installation table; without the delivery binding it is not proof
+			// that this endpoint owns the target.
+			return false, nil
+		}
+		return other.InstallationID == inst.InstallationID && other.EndpointID == inst.EndpointID, nil
+	default:
+		return false, nil
+	}
+}
+
+// requiresDeliveredBeforeResult reports whether an Agent result is evidence
+// that the command was already delivered. A direct failed/unsupported report
+// can be a pre-delivery validation failure and is allowed from requested or
+// approved; every other result must follow the dispatched state.
+func requiresDeliveredBeforeResult(status runtime.ActionStatus) bool {
+	switch status {
+	case runtime.ActionAcknowledged, runtime.ActionExecuting, runtime.ActionSucceeded,
+		runtime.ActionPartial, runtime.ActionVerified, runtime.ActionRecovered:
+		return true
+	default:
+		return false
 	}
 }
 

@@ -292,14 +292,26 @@ ORDER BY o.endpoint_id, o.os_user_id, o.agent_product, o.agent_instance_id, o.rn
 
 func scanAction(row rowScanner) (runtime.Action, error) {
 	var a runtime.Action
-	var params []byte
-	err := row.Scan(&a.ID, &a.OrganizationID, &a.Type, &a.TargetType, &a.TargetID, &a.Status, &a.Reason, &a.IdempotencyKey, &params, &a.CreatedAt, &a.CompletedAt)
+	var params, evidence []byte
+	err := row.Scan(&a.ID, &a.OrganizationID, &a.Type, &a.TargetType, &a.TargetID, &a.Status,
+		&a.Reason, &a.IdempotencyKey, &params, &a.CreatedAt, &a.CompletedAt,
+		&a.IntentHash, &a.ExpiresAt, &a.ApprovalRequestID, &a.ApprovalGrantID,
+		&a.RequiredCapability, &a.DeliveredAt, &evidence, &a.ParentBatchID,
+		&a.StateVersion, &a.CreatedByActorType, &a.CreatedByActorID, &a.UpdatedAt)
 	if err != nil {
 		return a, err
 	}
 	if len(params) > 0 {
 		if err := json.Unmarshal(params, &a.Parameters); err != nil {
 			return a, err
+		}
+	}
+	if len(evidence) > 0 {
+		if err := json.Unmarshal(evidence, &a.ResultEvidence); err != nil {
+			return a, err
+		}
+		if len(a.ResultEvidence) == 0 {
+			a.ResultEvidence = nil
 		}
 	}
 	return a, nil
@@ -576,16 +588,50 @@ ORDER BY observed_at ASC`, orgID, sessionID)
 	return out, rows.Err()
 }
 
+// CreateAction 在单个事务内写入动作与对应的审计链事件：INSERT 成功后追加
+// action.<type> 审计 Entry，任一审计写入失败都会回滚动作创建（fail-closed）。
+// 审计 source/actor 由 CreatedByActorType/ID 决定，缺省按 system 记录。
 func (s *Store) CreateAction(ctx context.Context, orgID string, a runtime.Action) (runtime.Action, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return runtime.Action{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	var id string
-	err := s.pool.QueryRow(ctx, `
-INSERT INTO control_actions (organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id`, orgID, a.Type, a.TargetType, a.TargetID, string(a.Status), a.Reason, a.IdempotencyKey, actionParameters(a.Parameters)).Scan(&id)
+	err = tx.QueryRow(ctx, `
+INSERT INTO control_actions
+  (organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters,
+   intent_hash, expires_at, approval_request_id, approval_grant_id, required_capability,
+   created_by_actor_type, created_by_actor_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+RETURNING id`, orgID, a.Type, a.TargetType, a.TargetID, string(runtime.CanonicalActionStatus(a.Status)),
+		a.Reason, a.IdempotencyKey, actionParameters(a.Parameters), a.IntentHash, a.ExpiresAt,
+		nullableID(a.ApprovalRequestID), nullableID(a.ApprovalGrantID), a.RequiredCapability,
+		a.CreatedByActorType, a.CreatedByActorID).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return runtime.Action{}, fmt.Errorf("重复的幂等键: %s", a.IdempotencyKey)
 		}
+		return runtime.Action{}, err
+	}
+	if err := s.appendActionCreateAuditTx(ctx, tx, orgID, actionCreateAudit{
+		ActionType:         a.Type,
+		TargetType:         a.TargetType,
+		TargetID:           a.TargetID,
+		ActionID:           id,
+		Status:             string(runtime.CanonicalActionStatus(a.Status)),
+		Reason:             a.Reason,
+		RequiredCapability: a.RequiredCapability,
+		IntentHash:         a.IntentHash,
+		ApprovalRequestID:  a.ApprovalRequestID,
+		ApprovalGrantID:    a.ApprovalGrantID,
+		ActorType:          a.CreatedByActorType,
+		ActorID:            a.CreatedByActorID,
+	}); err != nil {
+		return runtime.Action{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return runtime.Action{}, err
 	}
 	return s.GetAction(ctx, orgID, id)
@@ -593,7 +639,7 @@ RETURNING id`, orgID, a.Type, a.TargetType, a.TargetID, string(a.Status), a.Reas
 
 func (s *Store) GetAction(ctx context.Context, orgID, actionID string) (runtime.Action, error) {
 	a, err := scanAction(s.pool.QueryRow(ctx, `
-SELECT id, organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters, created_at, completed_at
+SELECT `+actionColumns+`
 FROM control_actions WHERE organization_id = $1 AND id = $2`, orgID, actionID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return runtime.Action{}, runtime.ErrNotFound
@@ -605,7 +651,7 @@ func (s *Store) ListActions(ctx context.Context, orgID, cursor string, limit int
 	if limit <= 0 {
 		limit = 50
 	}
-	q := `SELECT id, organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters, created_at, completed_at
+	q := `SELECT ` + actionColumns + `
 FROM control_actions WHERE organization_id = $1`
 	args := []any{orgID}
 	if cursor != "" {
@@ -639,30 +685,53 @@ FROM control_actions WHERE organization_id = $1`
 	return out, next, nil
 }
 
+// UpdateActionStatus keeps the legacy per-report API but routes it through the
+// state machine: the current status is loaded first and the transition is
+// applied transactionally. It never performs an unconditional UPDATE.
 func (s *Store) UpdateActionStatus(ctx context.Context, orgID, actionID string, status runtime.ActionStatus, reason string) (runtime.Action, error) {
-	terminal := status == runtime.ActionSucceeded || status == runtime.ActionFailed ||
-		status == runtime.ActionUnsupported || status == runtime.ActionRecovered ||
-		status == runtime.ActionRolledBack || status == runtime.ActionExpired
-	tag, err := s.pool.Exec(ctx, `
-UPDATE control_actions SET status = $1, reason = $2, completed_at = CASE WHEN $3 THEN now() ELSE completed_at END
-WHERE organization_id = $4 AND id = $5`,
-		string(status), reason, terminal, orgID, actionID)
+	current, err := s.GetAction(ctx, orgID, actionID)
 	if err != nil {
 		return runtime.Action{}, err
 	}
-	if tag.RowsAffected() == 0 {
-		return runtime.Action{}, runtime.ErrNotFound
-	}
-	return s.GetAction(ctx, orgID, actionID)
+	return s.TransitionAction(ctx, orgID, actionID, current.Status, status, "system", "", reason, nil)
 }
 
 func (s *Store) PendingActionsForEndpoint(ctx context.Context, orgID, endpointID string) ([]runtime.Action, error) {
+	// Only dispatchable states are delivered. pending_approval must stay queued
+	// until an approval grant moves it to approved.
+	//
+	// The action target is resolved against this endpoint without trusting the
+	// row's own claim: endpoint targets match the endpoint id, session targets
+	// must resolve to a session owned by this endpoint, and agent targets must
+	// resolve to an installation of this endpoint (either the target id itself or
+	// the installation resolved at creation time). Every branch is
+	// organization-scoped so another organization's session/agent target can
+	// never be delivered here.
 	rows, err := s.pool.Query(ctx, `
-SELECT id, organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters, created_at, completed_at
-FROM control_actions
-WHERE organization_id = $1 AND target_type = 'endpoint' AND target_id = $2
-  AND status IN ('requested', 'authorized')
-ORDER BY created_at ASC`, orgID, endpointID)
+SELECT `+actionColumns+`
+FROM control_actions a
+WHERE a.organization_id = $1
+  AND a.status IN ('requested', 'authorized', 'approved')
+  AND (
+    (a.target_type = 'endpoint' AND a.target_id = $2)
+    OR (a.target_type = 'session' AND EXISTS (
+        SELECT 1 FROM agent_sessions s
+        WHERE s.organization_id = $1
+          AND s.id::text = a.target_id
+          AND s.endpoint_id::text = $2))
+    OR (a.target_type = 'agent' AND EXISTS (
+        SELECT 1 FROM agent_installations i
+        WHERE i.organization_id = $1
+          AND i.endpoint_id::text = $2
+          AND (
+            i.installation_id = a.target_id
+            OR (
+              COALESCE(a.parameters->>'agent_installation_id', '') <> ''
+              AND i.installation_id = a.parameters->>'agent_installation_id'
+            )
+          )))
+  )
+ORDER BY a.created_at ASC`, orgID, endpointID)
 	if err != nil {
 		return nil, err
 	}
@@ -678,11 +747,286 @@ ORDER BY created_at ASC`, orgID, endpointID)
 	return out, rows.Err()
 }
 
+// ResolveActionTarget resolves an endpoint/session/agent target to its owning
+// endpoint. All lookups are organization-scoped; missing or cross-organization
+// targets return runtime.ErrNotFound.
+func (s *Store) ResolveActionTarget(ctx context.Context, orgID, targetType, targetID string) (runtime.ActionTarget, error) {
+	switch targetType {
+	case runtime.TargetTypeEndpoint:
+		var id string
+		err := s.pool.QueryRow(ctx, `
+SELECT id::text FROM endpoints WHERE organization_id = $1 AND id::text = $2`, orgID, targetID).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return runtime.ActionTarget{}, runtime.ErrNotFound
+		}
+		if err != nil {
+			return runtime.ActionTarget{}, err
+		}
+		return runtime.ActionTarget{TargetType: runtime.TargetTypeEndpoint, TargetID: id, EndpointID: id}, nil
+	case runtime.TargetTypeSession:
+		session, err := s.GetAgentSession(ctx, orgID, targetID)
+		if err != nil {
+			return runtime.ActionTarget{}, err
+		}
+		return runtime.ActionTarget{
+			TargetType:      runtime.TargetTypeSession,
+			TargetID:        session.ID,
+			EndpointID:      session.EndpointID,
+			AgentProduct:    session.AgentProduct,
+			NativeSessionID: session.NativeSessionID,
+		}, nil
+	case runtime.TargetTypeAgent:
+		var installationID, endpointID string
+		err := s.pool.QueryRow(ctx, `
+SELECT installation_id, endpoint_id::text
+FROM agent_installations
+WHERE organization_id = $1 AND installation_id = $2
+LIMIT 1`, orgID, targetID).Scan(&installationID, &endpointID)
+		if err == nil {
+			return runtime.ActionTarget{
+				TargetType:     runtime.TargetTypeAgent,
+				TargetID:       targetID,
+				EndpointID:     endpointID,
+				InstallationID: installationID,
+			}, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return runtime.ActionTarget{}, err
+		}
+		// The caller may target a product-native agent instance instead of an
+		// installation id. Resolve its endpoint from the most recent session and
+		// attach the endpoint's current installation for authorization.
+		var product string
+		err = s.pool.QueryRow(ctx, `
+SELECT endpoint_id::text, agent_product
+FROM agent_sessions
+WHERE organization_id = $1 AND agent_instance_id = $2
+ORDER BY last_event_at DESC NULLS LAST, id DESC
+LIMIT 1`, orgID, targetID).Scan(&endpointID, &product)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return runtime.ActionTarget{}, runtime.ErrNotFound
+		}
+		if err != nil {
+			return runtime.ActionTarget{}, err
+		}
+		resolved := runtime.ActionTarget{
+			TargetType:   runtime.TargetTypeAgent,
+			TargetID:     targetID,
+			EndpointID:   endpointID,
+			AgentProduct: product,
+		}
+		// An endpoint without a live installation can still be the target of an
+		// agent process action; authorization then falls back to the supplied id.
+		if err := s.pool.QueryRow(ctx, `
+SELECT installation_id FROM agent_installations
+WHERE organization_id = $1 AND endpoint_id::text = $2
+ORDER BY created_at DESC LIMIT 1`, orgID, endpointID).Scan(&resolved.InstallationID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return runtime.ActionTarget{}, err
+		}
+		return resolved, nil
+	default:
+		return runtime.ActionTarget{}, runtime.ErrNotFound
+	}
+}
+
+// ListActionTargets expands endpoint_group/device_group membership into the
+// organization's endpoints. Both target types refer to the same device group
+// table; an unknown group returns runtime.ErrNotFound and an empty group returns
+// an empty slice (the service rejects it explicitly).
+func (s *Store) ListActionTargets(ctx context.Context, orgID, targetType, targetID string) ([]runtime.ActionTarget, error) {
+	if targetType != runtime.TargetTypeEndpointGroup && targetType != runtime.TargetTypeDeviceGroup {
+		return nil, runtime.ErrNotFound
+	}
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `
+SELECT EXISTS (SELECT 1 FROM endpoint_groups WHERE organization_id = $1 AND id::text = $2)`,
+		orgID, targetID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, runtime.ErrNotFound
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT e.id::text
+FROM endpoint_groups g
+JOIN endpoints e ON e.group_id = g.id
+WHERE g.organization_id = $1 AND g.id::text = $2
+ORDER BY e.id`, orgID, targetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	targets := make([]runtime.ActionTarget, 0, 8)
+	for rows.Next() {
+		var endpointID string
+		if err := rows.Scan(&endpointID); err != nil {
+			return nil, err
+		}
+		targets = append(targets, runtime.ActionTarget{
+			TargetType: runtime.TargetTypeEndpoint,
+			TargetID:   endpointID,
+			EndpointID: endpointID,
+		})
+	}
+	return targets, rows.Err()
+}
+
+// CreateActionBatch writes the parent batch and every child action in one
+// transaction. Children carry parent_batch_id and get their own idempotency
+// key, approval request and state timeline. A duplicate child key aborts the
+// whole transaction so a retried batch can never create a second batch row or
+// a partial set of children.
+func (s *Store) CreateActionBatch(ctx context.Context, orgID string, batch runtime.ActionBatch, actions []runtime.Action) (runtime.ActionBatch, []runtime.Action, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return runtime.ActionBatch{}, nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := tx.QueryRow(ctx, `
+INSERT INTO control_action_batches
+  (organization_id, action_type, target_type, target_count, status, created_by)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id::text, created_at`,
+		orgID, batch.ActionType, batch.TargetType, batch.TargetCount, batch.Status, batch.CreatedBy,
+	).Scan(&batch.ID, &batch.CreatedAt); err != nil {
+		return runtime.ActionBatch{}, nil, err
+	}
+	batch.OrganizationID = orgID
+
+	ids := make([]string, 0, len(actions))
+	for _, action := range actions {
+		var id string
+		err := tx.QueryRow(ctx, `
+INSERT INTO control_actions
+  (organization_id, type, target_type, target_id, status, reason, idempotency_key, parameters,
+   intent_hash, expires_at, approval_request_id, approval_grant_id, required_capability,
+   created_by_actor_type, created_by_actor_id, parent_batch_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+RETURNING id::text`,
+			orgID, action.Type, action.TargetType, action.TargetID,
+			string(runtime.CanonicalActionStatus(action.Status)), action.Reason,
+			action.IdempotencyKey, actionParameters(action.Parameters), action.IntentHash,
+			action.ExpiresAt, nullableID(action.ApprovalRequestID), nullableID(action.ApprovalGrantID),
+			action.RequiredCapability, action.CreatedByActorType, action.CreatedByActorID,
+			batch.ID,
+		).Scan(&id)
+		if err != nil {
+			if isUniqueViolation(err) {
+				return runtime.ActionBatch{}, nil, fmt.Errorf("重复的幂等键: %s", action.IdempotencyKey)
+			}
+			return runtime.ActionBatch{}, nil, err
+		}
+		if err := s.appendActionCreateAuditTx(ctx, tx, orgID, actionCreateAudit{
+			ActionType:         action.Type,
+			TargetType:         action.TargetType,
+			TargetID:           action.TargetID,
+			ActionID:           id,
+			Status:             string(runtime.CanonicalActionStatus(action.Status)),
+			Reason:             action.Reason,
+			RequiredCapability: action.RequiredCapability,
+			IntentHash:         action.IntentHash,
+			ApprovalRequestID:  action.ApprovalRequestID,
+			ApprovalGrantID:    action.ApprovalGrantID,
+			ActorType:          action.CreatedByActorType,
+			ActorID:            action.CreatedByActorID,
+		}); err != nil {
+			return runtime.ActionBatch{}, nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return runtime.ActionBatch{}, nil, err
+	}
+
+	created := make([]runtime.Action, 0, len(ids))
+	for _, id := range ids {
+		action, err := s.GetAction(ctx, orgID, id)
+		if err != nil {
+			return runtime.ActionBatch{}, nil, err
+		}
+		created = append(created, action)
+	}
+	return batch, created, nil
+}
+
+// RemainingBatchActions counts sibling actions of a batch that have not been
+// sent yet and may still need to validate the shared approval grant. Siblings
+// already dispatched (or terminal/withheld) no longer need it; the last action
+// leaving the queue consumes the grant.
+func (s *Store) RemainingBatchActions(ctx context.Context, orgID, batchID, excludeActionID string) (int, error) {
+	var count int
+	err := s.pool.QueryRow(ctx, `
+SELECT COUNT(*)
+FROM control_actions
+WHERE organization_id = $1
+  AND parent_batch_id::text = $2
+  AND id::text <> $3
+  AND status IN ('requested', 'authorized', 'approved')`,
+		orgID, batchID, excludeActionID).Scan(&count)
+	return count, err
+}
+
+// MarkActionDelivered performs a compare-and-set from a dispatchable state to
+// dispatched. Legacy rows already in "sent"/"dispatched" or any terminal state
+// are left untouched (idempotent no-op).
 func (s *Store) MarkActionDelivered(ctx context.Context, orgID, actionID string) error {
-	_, err := s.pool.Exec(ctx, `
-UPDATE control_actions SET status = 'sent'
-WHERE organization_id = $1 AND id = $2 AND status IN ('requested', 'authorized')`, orgID, actionID)
-	return err
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var targetType, targetID, approvalID, status string
+	var stateVersion int64
+	err = tx.QueryRow(ctx, `
+SELECT target_type, target_id, COALESCE(approval_grant_id::text, ''), status, state_version
+FROM control_actions
+WHERE organization_id = $1 AND id = $2
+FOR UPDATE`, orgID, actionID).Scan(&targetType, &targetID, &approvalID, &status, &stateVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return runtime.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status != string(runtime.ActionRequested) && status != string(runtime.ActionApproved) &&
+		status != string(runtime.ActionAuthorized) {
+		// Already dispatched/terminal: delivery marking is idempotent.
+		return tx.Commit(ctx)
+	}
+	newVersion := stateVersion + 1
+	if _, err := tx.Exec(ctx, `
+UPDATE control_actions
+SET status = 'dispatched',
+    delivered_at = COALESCE(delivered_at, now()),
+    state_version = $3,
+    updated_at = now()
+WHERE organization_id = $1 AND id = $2
+  AND status IN ('requested', 'approved', 'authorized')`, orgID, actionID, newVersion); err != nil {
+		return err
+	}
+	var seq int64
+	if err := tx.QueryRow(ctx, `
+SELECT COALESCE(MAX(seq), 0) + 1 FROM control_action_events WHERE action_id = $1`, actionID).Scan(&seq); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+INSERT INTO control_action_events
+  (organization_id, action_id, seq, event_type, from_status, to_status, actor_type, actor_id, reason, payload)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		orgID, actionID, seq, runtime.ActionEventStatusTransition, status,
+		string(runtime.ActionDispatched), "system", "", "delivered", "{}"); err != nil {
+		return err
+	}
+	if err := s.appendActionTransitionAuditTx(ctx, tx, orgID, actionTransitionAudit{
+		TargetType: targetType, TargetID: targetID, ActionID: actionID, ApprovalID: approvalID,
+		Source: "system", ActorType: "system", Reason: "delivered",
+		FromStatus: status, ToStatus: string(runtime.ActionDispatched), StateVersion: newVersion,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // actionParameters serializes scrubbed command parameters. Nil is stored as an

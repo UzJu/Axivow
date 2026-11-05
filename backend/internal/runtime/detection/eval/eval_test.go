@@ -49,6 +49,24 @@ func TestGateOnlyAppliesToFullTier(t *testing.T) {
 	}
 }
 
+func TestGateSmallTierSkipsMinCasesButChecksRuntimeErrors(t *testing.T) {
+	gate := DefaultGate()
+	gate.RequireFullCorpus = false
+	report := Report{Tier: "smoke", Metrics: Metrics{Cases: 12}}
+	if errs := Check(report, gate); len(errs) != 0 {
+		t.Fatalf("small tier must not apply MinCases: %v", errs)
+	}
+	report.Metrics.Errors = 1
+	if errs := Check(report, gate); len(errs) == 0 {
+		t.Fatal("small tier must fail when cases could not run")
+	}
+	report.Metrics.Errors = 0
+	report.Metrics.LowConfidenceHighRisk = 1
+	if errs := Check(report, gate); len(errs) == 0 {
+		t.Fatal("small tier must fail on fusion invariant violation")
+	}
+}
+
 func TestRuleBaselineProducesComparison(t *testing.T) {
 	corpus := runtimeeval.BuiltinCorpus()
 	baseline := ComputeRuleBaseline(corpus.Cases)

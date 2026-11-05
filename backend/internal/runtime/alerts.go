@@ -125,8 +125,13 @@ type Alert struct {
 	DetectionName string `json:"detection_name,omitempty"`
 	// AggregationVersion 2 separates alerts from detection instances. Version 1
 	// is retained for historical rows only.
-	AggregationVersion  int    `json:"aggregation_version,omitempty"`
-	DetectionKey        string `json:"detection_key,omitempty"`
+	AggregationVersion int    `json:"aggregation_version,omitempty"`
+	DetectionKey       string `json:"detection_key,omitempty"`
+	// ExperimentID and Arm attribute the alert to a runtime detection rollout.
+	// Both are empty for alerts outside any experiment; experiment alerts use a
+	// distinct dedup key so they never merge with non-experiment history.
+	ExperimentID        string `json:"experiment_id,omitempty"`
+	Arm                 string `json:"arm,omitempty"`
 	Shadow              bool   `json:"shadow"`
 	PeakSeverity        string `json:"peak_severity,omitempty"`
 	FirstDetectionName  string `json:"first_detection_name,omitempty"`
@@ -190,6 +195,12 @@ type AlertFilter struct {
 	EndpointID   string
 	SessionID    string
 	ProtectionID string
+	// ExperimentID and Arm narrow alerts to one rollout attribution. Empty
+	// values mean "all" and include non-experiment alerts.
+	ExperimentID string
+	Arm          string
+	// AgentProduct matches the alert scope's agent product.
+	AgentProduct string
 	Limit        int
 	Offset       int
 }

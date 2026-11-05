@@ -47,6 +47,19 @@ func (s *Server) handleUpgradeResult(ctx context.Context, inst inventory.AgentIn
 	if action.Type != "upgrade" || action.TargetType != "endpoint" || action.TargetID != inst.EndpointID {
 		return nil
 	}
+	// A final SUCCEEDED/ROLLED_BACK report proves the offer reached the Agent;
+	// record delivery first so the upgrade-specific final transition is
+	// grounded in a dispatched state rather than skipping lifecycle evidence.
+	if (status == runtime.ActionSucceeded || status == runtime.ActionRolledBack) &&
+		runtime.CanTransition(action.Status, runtime.ActionDispatched) &&
+		!runtime.ActionStatusEquivalent(action.Status, runtime.ActionDispatched) {
+		action, err = s.runtime.TransitionAction(ctx, inst.OrganizationID, action.ID,
+			action.Status, runtime.ActionDispatched, "agent_grpc", inst.InstallationID,
+			"upgrade_result_observed", nil)
+		if err != nil {
+			return err
+		}
+	}
 	_, err = s.runtime.UpdateActionStatus(ctx, inst.OrganizationID, action.ID, status, result.Reason)
 	return err
 }

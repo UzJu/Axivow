@@ -16,12 +16,14 @@ import (
 const (
 	AgentTokenFile     = "agent_token"
 	InstallationIDFile = "installation.id"
+	OrganizationIDFile = "organization.id"
 )
 
 // Identity 是已注册设备的身份材料。
 type Identity struct {
 	EndpointID         string
 	InstallationID     string
+	OrganizationID     string
 	AgentToken         string
 	PolicyPublicKeyPEM []byte
 }
@@ -62,6 +64,11 @@ func StoreIdentity(dir string, id Identity) error {
 	if err := writeFileAtomic(filepath.Join(dir, InstallationIDFile), []byte(id.InstallationID), 0o600); err != nil {
 		return err
 	}
+	if id.OrganizationID != "" {
+		if err := writeFileAtomic(filepath.Join(dir, OrganizationIDFile), []byte(id.OrganizationID), 0o600); err != nil {
+			return err
+		}
+	}
 	if len(id.PolicyPublicKeyPEM) > 0 {
 		if err := writeFileAtomic(filepath.Join(dir, "policy_public_key.pem"), id.PolicyPublicKeyPEM, 0o600); err != nil {
 			return err
@@ -87,6 +94,9 @@ func LoadIdentity(dir string) (Identity, error) {
 	id := Identity{
 		InstallationID: strings.TrimSpace(string(installationData)),
 		AgentToken:     strings.TrimSpace(string(tokenData)),
+	}
+	if orgData, err := os.ReadFile(filepath.Join(dir, OrganizationIDFile)); err == nil {
+		id.OrganizationID = strings.TrimSpace(string(orgData))
 	}
 	if id.InstallationID == "" {
 		return Identity{}, errors.New("installation.id 为空")

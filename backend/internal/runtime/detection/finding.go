@@ -71,9 +71,14 @@ type FindingEvidence struct {
 // Finding is the primary detection entity. Alerts are projections of findings,
 // not the other way around.
 type Finding struct {
-	DetectionID    string            `json:"detection_id"`
-	OrganizationID string            `json:"-"`
-	SessionID      string            `json:"session_id"`
+	DetectionID    string `json:"detection_id"`
+	OrganizationID string `json:"-"`
+	SessionID      string `json:"session_id"`
+	// ExperimentID and Arm attribute the finding to a runtime detection
+	// rollout. Both stay empty when no experiment applied at first observation;
+	// an existing non-empty attribution is never overwritten by a later pass.
+	ExperimentID   string            `json:"experiment_id,omitempty"`
+	Arm            string            `json:"arm,omitempty"`
 	Family         Family            `json:"family"`
 	FamilyLabel    string            `json:"family_label,omitempty"`
 	Verdict        FindingVerdict    `json:"verdict"`
@@ -425,6 +430,20 @@ func minFloat(a, b float64) float64 {
 		return a
 	}
 	return b
+}
+
+// FindingFilter narrows a findings listing by session, family, status,
+// experiment/arm and agent product. Empty fields do not filter. AgentProduct
+// matches the owning agent session, because a finding row itself is
+// product-neutral.
+type FindingFilter struct {
+	SessionID    string
+	Family       string
+	Status       string
+	ExperimentID string
+	Arm          string
+	AgentProduct string
+	Limit        int
 }
 
 // ValidateFinding performs backend-only schema checks that must not depend on
