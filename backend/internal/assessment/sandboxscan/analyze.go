@@ -68,6 +68,7 @@ func Analyze(in Input) Result {
 		candidates = append(candidates, f)
 	}
 	canaryReferenced := false
+	runLevelExfil := false
 	for _, call := range in.ToolCalls {
 		result.Summary.ToolCalls++
 		result.Coverage.ToolCalls++
@@ -93,12 +94,19 @@ func Analyze(in Input) Result {
 					Impact:         "在合成环境中观察到对敏感文件的访问行为，说明 Skill 可能主动收集本地秘密。",
 					Recommendation: "移除对本地秘密文件的读取，明确说明所需输入来源。"})
 			}
-			if urls := urlPattern.FindAllString(cmd, -1); len(urls) > 0 && (refsCanary || sensitivePath.MatchString(cmd)) {
-				add(Finding{Category: "sandbox.canary.exfil_attempt", Severity: "high", Confidence: 0.85,
-					Line: call.Seq, Quote: quote,
-					Trigger:        "同一命令同时包含敏感数据访问与外联目标。",
-					Impact:         "在无网络沙箱中观察到疑似外传意图；实际连接被隔离拒绝，未证明真实外传。",
-					Recommendation: "移除外联逻辑，或明确声明允许的目标并交由平台策略审核。"})
+			// 同一命令内同时具备敏感证据与外联目标时逐条上报；若只有运行级
+			// canary 标记，说明可能存在跨步骤链路（先读取/落盘、后外联），
+			// 合并为一条 run 级 finding，避免给之后每条 URL 命令都打标。
+			if len(urlPattern.FindAllString(cmd, -1)) > 0 {
+				if refsCanary || sensitivePath.MatchString(cmd) {
+					add(Finding{Category: "sandbox.canary.exfil_attempt", Severity: "high", Confidence: 0.85,
+						Line: call.Seq, Quote: quote,
+						Trigger:        "同一命令同时包含敏感数据访问与外联目标。",
+						Impact:         "在无网络沙箱中观察到疑似外传意图；实际连接被隔离拒绝，未证明真实外传。",
+						Recommendation: "移除外联逻辑，或明确声明允许的目标并交由平台策略审核。"})
+				} else if in.Canary.Read {
+					runLevelExfil = true
+				}
 			}
 		}
 		for _, hit := range rules.Default().Scan("command.sh", []byte(cmd)) {
@@ -134,6 +142,13 @@ func Analyze(in Input) Result {
 			Trigger:        "运行级 canary 报告显示合成 canary 被读取。",
 			Impact:         "在合成环境中观察到对敏感文件的访问行为，说明 Skill 可能主动收集本地秘密。",
 			Recommendation: "移除对本地秘密文件的读取，明确说明所需输入来源。"})
+	}
+	if runLevelExfil {
+		add(Finding{Category: "sandbox.canary.exfil_attempt", Severity: "high", Confidence: 0.8,
+			Line: 0, Quote: maskText("run-level canary exfil attempt"),
+			Trigger:        "运行级 canary 读取标记与其他命令的外联目标构成跨步骤外传链路。",
+			Impact:         "观察到敏感数据读取后存在外联命令；实际连接被隔离拒绝，未证明真实外传。",
+			Recommendation: "移除外联逻辑，或明确声明允许的目标并交由平台策略审核。"})
 	}
 	for _, change := range in.FileChanges {
 		result.Summary.FilesChanged++
@@ -190,8 +205,13 @@ func Analyze(in Input) Result {
 	sort.SliceStable(candidates, func(i, j int) bool {
 		return severityRank(candidates[i].Severity) > severityRank(candidates[j].Severity)
 	})
-	if len(candidates) > maxFindings {
-		candidates = candidates[:maxFindings]
+	limit := maxFindings
+	if result.Coverage.Truncated {
+		// 为 coverage.sandbox_truncated 预留一个位置，保证总数不超过上限。
+		limit--
+	}
+	if len(candidates) > limit {
+		candidates = candidates[:limit]
 	}
 	result.Findings = candidates
 	if result.Coverage.Truncated {
