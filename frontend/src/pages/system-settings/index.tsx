@@ -12,6 +12,7 @@ import {
   Tag,
 } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
+import AssessmentSettings from './assessment-settings';
 import {
   catalogOf,
   providerLabel,
@@ -488,6 +489,11 @@ export default function SystemSettingsPage() {
                 />
               </>
             ),
+          },
+          {
+            key: 'assessment',
+            label: '技能评估',
+            children: <AssessmentSettings />,
           },
         ]}
       />
