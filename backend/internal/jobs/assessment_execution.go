@@ -186,30 +186,10 @@ func (w *AssessmentWorker) evaluate(ctx context.Context, run assessment.Run) ([]
 
 // fastStageState 按 spec 4.5 聚合快速阶段：只有实际完成的检测器计入
 // completed，not_triggered 不参与完整性判定；没有 completed 时为 inconclusive，
-// 存在未完成阶段时为 partial。沙箱阶段由快速阶段单独置为 sandbox_pending。
+// 存在未完成阶段时为 partial。沙箱阶段由快速阶段单独置为 sandbox_pending，
+// 这里传入空沙箱状态，与沙箱完成路径共用同一聚合语义。
 func fastStageState(stageStates map[string]string) assessment.RunState {
-	completed := 0
-	incomplete := false
-	for stage, state := range stageStates {
-		if stage == "sandbox" {
-			continue
-		}
-		switch state {
-		case "completed":
-			completed++
-		case "not_triggered":
-			// 按策略不执行，不构成覆盖缺口。
-		default:
-			incomplete = true
-		}
-	}
-	if completed == 0 {
-		return assessment.RunInconclusive
-	}
-	if incomplete {
-		return assessment.RunPartial
-	}
-	return assessment.RunCompleted
+	return assessment.FinalRunState(stageStates, "")
 }
 
 // truncateRunes 截断错误摘要，避免把超长上游错误写入执行详情。
