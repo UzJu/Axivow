@@ -25,7 +25,13 @@ export type SandboxQueue = {
 
 export type SkillAssessmentSettingsEnvelope = {
   settings: SkillAssessmentSettings;
-  sandbox: { configured: boolean; queue?: SandboxQueue };
+  sandbox: {
+    configured: boolean;
+    /** 队列统计失败时后端省略 queue 并置 true；设置本身仍可正常读写。 */
+    queue_error?: boolean;
+    /** 部署级沙箱队列（自托管单组织，不按租户拆分）。 */
+    queue?: SandboxQueue;
+  };
 };
 
 export type SkillAssessmentSettingsInput = Pick<

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -108,6 +109,7 @@ type assessmentSettingsEnvelope struct {
 	Settings map[string]any `json:"settings"`
 	Sandbox  struct {
 		Configured bool `json:"configured"`
+		QueueError bool `json:"queue_error"`
 		Queue      *struct {
 			Queued              int   `json:"queued"`
 			Running             int   `json:"running"`
@@ -117,6 +119,25 @@ type assessmentSettingsEnvelope struct {
 			OldestQueuedSeconds int64 `json:"oldest_queued_seconds"`
 		} `json:"queue"`
 	} `json:"sandbox"`
+}
+
+// failingQueueStore 实现设置读写但不实现队列统计成功路径，用于验证辅助指标
+// 失败时设置读取仍返回 200 并显式标记 queue_error。
+type failingQueueStore struct {
+	assessment.Store
+	settings assessment.SkillAssessmentSettings
+}
+
+func (f failingQueueStore) GetSkillAssessmentSettings(context.Context, string) (assessment.SkillAssessmentSettings, error) {
+	return f.settings, nil
+}
+
+func (f failingQueueStore) SaveSkillAssessmentSettings(context.Context, string, assessment.SkillAssessmentSettings, string) (assessment.SkillAssessmentSettings, error) {
+	return f.settings, nil
+}
+
+func (f failingQueueStore) SandboxQueueStats(context.Context) (assessment.SandboxQueueStats, error) {
+	return assessment.SandboxQueueStats{}, errors.New("queue stats unavailable")
 }
 
 func decodeAssessmentSettings(t *testing.T, rec *httptest.ResponseRecorder) assessmentSettingsEnvelope {
@@ -300,6 +321,31 @@ VALUES($1,$2,$3,$4,$5::jsonb) RETURNING id`,
 	}
 	if queue.OldestQueuedSeconds < 0 {
 		t.Fatalf("oldest_queued_seconds 不应为负: %+v", queue)
+	}
+}
+
+func TestSkillAssessmentSettingsQueueFailureDegrades(t *testing.T) {
+	s := &server{assessments: failingQueueStore{settings: assessment.SkillAssessmentSettings{
+		AutoEnabled: true, SandboxTrigger: "all", SandboxMinSeverity: "medium", Source: "yaml",
+	}}}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/skill-assessment-settings", nil)
+	req = req.WithContext(withPrincipal(req.Context(), principal{
+		User: identity.User{ID: "u1", OrganizationID: assessmentSettingsOrgID},
+	}))
+	rec := httptest.NewRecorder()
+	s.handleGetSkillAssessmentSettings(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("队列统计失败不应阻断设置读取: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	env := decodeAssessmentSettings(t, rec)
+	if !env.Sandbox.QueueError {
+		t.Fatalf("队列统计失败应标记 queue_error: %s", rec.Body.String())
+	}
+	if env.Sandbox.Queue != nil {
+		t.Fatalf("队列统计失败不应返回零值 queue: %s", rec.Body.String())
+	}
+	if env.Settings["source"] != "yaml" || env.Settings["auto_enabled"] != true {
+		t.Fatalf("设置内容丢失: %v", env.Settings)
 	}
 }
 

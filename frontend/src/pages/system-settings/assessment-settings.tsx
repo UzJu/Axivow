@@ -265,6 +265,13 @@ export default function AssessmentSettings() {
                 <div style={{ marginTop: 12 }}>
                   <QueueSummary queue={data.sandbox.queue} />
                 </div>
+              ) : data?.sandbox.queue_error ? (
+                <Alert
+                  type="warning"
+                  showIcon
+                  title="队列统计暂不可用，不影响设置读写。"
+                  style={{ marginTop: 8 }}
+                />
               ) : (
                 <p style={{ margin: '8px 0 0' }}>队列统计暂不可用。</p>
               )}
