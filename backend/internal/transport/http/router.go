@@ -314,6 +314,10 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/findings/{id}/trace", s.wrap(s.handleGetFindingTrace, identity.PermFindingsRead))
 	mux.Handle("PATCH /api/v1/findings/{id}", s.wrap(s.handleTriageFinding, identity.PermFindingsTriage))
 
+	// Organization-level automatic and sandbox assessment settings.
+	mux.Handle("GET /api/v1/skill-assessment-settings", s.wrap(s.handleGetSkillAssessmentSettings, identity.PermFindingsRead))
+	mux.Handle("PUT /api/v1/skill-assessment-settings", s.wrap(s.handleSaveSkillAssessmentSettings, identity.PermAssessmentsRun))
+
 	return mux
 }
 
