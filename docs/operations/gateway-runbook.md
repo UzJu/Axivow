@@ -61,9 +61,10 @@ BENCHTIME=100ms scripts/ci/gateway-bench.sh
 - 基线必须来自目标部署环境，记录主机、CPU、Go 版本与命令行；不要混用不同机器的数据。
 - 回归阈值按 M0b 实测基线与部署目标确定，脚本不硬编码百分比阈值；出现明显劣化时再结合 `benchstat` 的 p 值人工判断是否阻断发布。
 - 环境变量：`OUT_DIR`（输出目录）、`BENCH_COUNT`（重复次数，默认 5）、`BENCHTIME`（单次时长）、`PKG`（测试包）。
-- 1 小时每夜 soak 尚未纳入自动化。当前可在专用环境执行短时检查：
-  `go test ./backend/internal/gateway/proxy/ -run TestSoakProxy -v`
-  正式 soak 需另行监控 goroutine/RSS/fd 回落并记录结果，不能复用短测数字冒充。
+- 1 小时每夜 soak 尚未纳入自动化；可用 `scripts/ci/gateway-soak.sh <url> <key> 1h 600` 手动执行，脚本每 30 秒采样 RSS/fd。
+- **2026-11-05 实测（本机 macOS arm64，独立网关实例 + mock 上游）**：600 rps × 3600s，请求 **2,114,070**、错误 **0**；p50 **0.51ms**、p95 **1.22ms**、p99 **2.70ms**；TTFT p50 **0.38ms**、p99 **2.39ms**；RSS 起始 16.9MB → 结束 33.5MB（峰值 34.3MB），fd 12 → 37（峰值 47），无持续增长。
+- 该结果验证的是单实例在目标速率下的稳定性；mock 上游不含真实供应商网络延迟，600 rps 是 50M/日（≈579 rps）的近似，不等于生产供应商容量承诺。
+- 首轮 soak 曾暴露内存兜底 store 无上限（6 分钟 RSS 430MB），已改为有界（各保留 2000 条）；上述为修复后的结果。
 
 ## 证书轮换
 
