@@ -34,6 +34,7 @@
 - **双接入模式与 Key 分组（2026-11-04）**：路由新增 `authMode: virtual | passthrough`；virtual 校验 Axivow 虚拟 Key 并注入 Provider 凭证，passthrough 保留客户端原始 Header、不注入/不剥离凭证（供已有企业网关接入）。虚拟 Key 增加 `name`/`group` 分类分组并随 Bundle 下发；`allowedModels` 白名单在数据面强制（403 `model_not_allowed`）。应用页重构为「虚拟 Key 接入 / 透传接入」两视图，接入信息明确为 Axivow 网关地址而非模型供应商地址。
 - **收尾验证（2026-11-05）**：保留期脚本 `test/integration/gateway_retention_test.sh` 在真实 PostgreSQL 上全部 PASS（幂等建分区、跨天落分区、DROP 过期分区后当日保留、默认分区兜底）并已提交；passthrough 路由真实链路验证通过（不带 Axivow Key、携带客户端 Authorization 的请求经网关转发到 mock 上游返回 200，鉴权被正确跳过）；重新构建 `axivow/backend:1.0.0`（153MB）并在 distroless 容器内验证 `/livez`、`/readyz`、`--healthcheck` 与 Bundle 拉取；`docker compose config` 通过。1 小时 600 rps soak 已重新启动，结果待记录。
 - **1 小时 soak 结果（2026-11-05）**：600 rps × 3600s，请求 2,114,070、错误 0，p50 0.51ms / p95 1.22ms / p99 2.70ms，TTFT p99 2.39ms；RSS 峰值 34.3MB、fd 峰值 47，无持续增长。首轮暴露并修复了内存兜底 store 无上限（6 分钟 430MB → 修复后稳定 ~33MB）。结果为 mock 上游的单实例稳定性验证，不等于真实供应商 50M/日容量承诺。
+- **真实供应商网络实测（2026-11-05）**：控制台创建 DeepSeek Provider/路由/虚拟 Key，经签名 Bundle 由网关注入凭证转发到 `https://api.deepseek.com/anthropic`（`deepseek-v4-flash`）。修复 `loadgen` 只统计传输错误的问题（非 2xx 计错误，输出状态码分布与首个错误体）后：8 rps × 60s → 479 请求全部 200、0 错误、p50 835ms / p95 1.19s / p99 1.33s；20 rps × 15s → 299 请求全部 200、p50 852ms。流式请求 SSE 事件完整（`message_start` → `content_block_*` → `message_delta` → `message_stop`）。受 600 rpm 配额与真实费用限制，未验证 579 rps 的 50M/日真实供应商容量。
 - **仍未覆盖**：真实供应商网络下的 50M 请求/日容量与成本；风险评分仍无数据源；原型平台壳与部分数据字段差异保留。
 - **验证口径**：600 rps、5,986 请求、0 错误、p99 0.97ms 是本机 mock 上游的单实例结果，不代表真实供应商网络下的生产容量。
 
