@@ -2,6 +2,7 @@ package httptransport
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/audit"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
@@ -106,6 +108,14 @@ type assessmentSettingsEnvelope struct {
 	Settings map[string]any `json:"settings"`
 	Sandbox  struct {
 		Configured bool `json:"configured"`
+		Queue      *struct {
+			Queued              int   `json:"queued"`
+			Running             int   `json:"running"`
+			RetryWait           int   `json:"retry_wait"`
+			Failed              int   `json:"failed"`
+			Deferred            int   `json:"deferred"`
+			OldestQueuedSeconds int64 `json:"oldest_queued_seconds"`
+		} `json:"queue"`
 	} `json:"sandbox"`
 }
 
@@ -229,6 +239,67 @@ func TestSkillAssessmentSettingsValidationAndSandboxGate(t *testing.T) {
 		`{"auto_enabled":true,"sandbox_enabled":true,"sandbox_trigger":"all","sandbox_min_severity":"medium"}`, cookie, csrf)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("已配置 Runner status=%d body=%s，期望 200", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSkillAssessmentSettingsSandboxQueueStats(t *testing.T) {
+	handler, store, cfg := newTestServer(t)
+	ctx := context.Background()
+	db, err := sql.Open("pgx", cfg.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	org, err := store.GetOrganization(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newAssessmentSettingsUser(t, store, "settings-admin", identity.RolePlatformAdmin)
+	cookie, _ := loginAssessmentSettingsUser(t, handler, "settings-admin")
+
+	var asset, version string
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO assets(organization_id,asset_type,name) VALUES($1,'skill','queue-stats') RETURNING id`, org.ID).Scan(&asset); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO asset_versions(organization_id,asset_id,version,content_hash) VALUES($1,$2,'v1','hash-queue-stats') RETURNING id`, org.ID, asset).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	insertRun := func(hash, state, details string) string {
+		t.Helper()
+		var id string
+		if err := db.QueryRowContext(ctx, `
+INSERT INTO assessment_runs(organization_id,asset_version_id,request_hash,state,execution_details)
+VALUES($1,$2,$3,$4,$5::jsonb) RETURNING id`,
+			org.ID, version, hash, state, details).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	queuedRun := insertRun("queue-stats-queued", "sandbox_pending", `{}`)
+	// deferred run 因队列上限推迟补建，不应同时存在排队任务。
+	insertRun("queue-stats-deferred", "partial", `{"stage_states":{"sandbox":"deferred"}}`)
+	if _, err := store.CreateSandboxTask(ctx, assessment.SandboxTaskSpec{
+		OrganizationID: org.ID, AssessmentRunID: queuedRun, ContentHash: "hash-queue-stats",
+		PolicyRevision: "1", TriggerMode: "all", Origin: "auto",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	env := decodeAssessmentSettings(t, doAssessmentSettingsRequest(t, handler, http.MethodGet, "", cookie, ""))
+	if env.Sandbox.Queue == nil {
+		t.Fatalf("sandbox.queue 缺失: %+v", env.Sandbox)
+	}
+	queue := env.Sandbox.Queue
+	if queue.Queued != 1 || queue.Deferred != 1 {
+		t.Fatalf("queue 计数错误: %+v", queue)
+	}
+	if queue.Running != 0 || queue.RetryWait != 0 || queue.Failed != 0 {
+		t.Fatalf("非预期队列状态: %+v", queue)
+	}
+	if queue.OldestQueuedSeconds < 0 {
+		t.Fatalf("oldest_queued_seconds 不应为负: %+v", queue)
 	}
 }
 

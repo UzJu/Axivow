@@ -33,6 +33,18 @@ type SandboxEvidence struct {
 	CreatedAt         time.Time       `json:"created_at"`
 }
 
+// SandboxQueueStats 是部署级沙箱队列快照，供控制台展示 Runner 积压。计数跨
+// 组织（Worker 全局领取任务）；Deferred 统计因队列上限而推迟、等待下一轮补建
+// 的 run 数，OldestQueuedSeconds 为最老 queued 任务的等待时长。
+type SandboxQueueStats struct {
+	Queued              int   `json:"queued"`
+	Running             int   `json:"running"`
+	RetryWait           int   `json:"retry_wait"`
+	Failed              int   `json:"failed"`
+	Deferred            int   `json:"deferred"`
+	OldestQueuedSeconds int64 `json:"oldest_queued_seconds"`
+}
+
 // FinalRunState 按 spec 4.5 聚合阶段状态得到 run 终态。stageStates 可以包含
 // sandbox 键（快速阶段写入的 pending），但沙箱阶段结果只由 sandboxState 决定：
 // 空字符串表示沙箱按部署策略未执行（开关关闭），与 not_triggered 一样不参与

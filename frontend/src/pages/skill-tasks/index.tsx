@@ -24,6 +24,7 @@ import {
   Select,
   Switch,
   Table,
+  Tag,
   Tooltip,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
@@ -106,6 +107,15 @@ const DETECTOR_META: Record<
     icon: <ThunderboltOutlined />,
     className: styles.chipSandbox,
   },
+};
+
+const ORIGIN_META: Record<
+  string,
+  { label: string; hint: string; color?: string }
+> = {
+  manual: { label: '手动', hint: '人工提交的检测任务' },
+  auto: { label: '自动', hint: '自动检测策略创建的检测任务', color: 'blue' },
+  backfill: { label: '回填', hint: '存量 Skill 回填创建的检测任务', color: 'purple' },
 };
 
 const DISPOSITION_DOT: Record<string, string> = {
@@ -191,6 +201,16 @@ function SkillCell({ task }: { task: SkillTask }) {
                   content_hash: task.content_hash,
                 })}
               </span>
+            </Tooltip>
+          )}
+          {task.origin && (
+            <Tooltip title={ORIGIN_META[task.origin]?.hint ?? task.origin}>
+              <Tag
+                color={ORIGIN_META[task.origin]?.color}
+                style={{ marginInlineEnd: 0 }}
+              >
+                {ORIGIN_META[task.origin]?.label ?? task.origin}
+              </Tag>
             </Tooltip>
           )}
           {(() => {

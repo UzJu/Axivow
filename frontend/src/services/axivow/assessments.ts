@@ -1,12 +1,16 @@
 import { request } from '@umijs/max';
 import type { ControlAction, Finding } from '@/services/ant-design-pro/api';
 import { mutationHeaders } from '@/services/axivow/mutations';
+export type RunOrigin = 'manual' | 'auto' | 'backfill';
 export type Run = {
   id: string;
   state: string;
   asset_version_id: string;
   detectors: string[];
   attempt: number;
+  /** manual：人工提交；auto：自动检测；backfill：存量回填。 */
+  origin?: RunOrigin;
+  policy_revision?: string;
   created_at: string;
   completed_at?: string;
   execution_details?: Record<string, unknown>;
@@ -195,6 +199,97 @@ export const getSkillStructure = (id: string) =>
   request<SkillStructure>(
     `/api/v1/skill-assessments/${encodeURIComponent(id)}/structure`,
     { skipErrorHandler: true },
+  );
+
+/** 沙箱 Runner 上报的覆盖范围（后端 sandboxscan.Coverage 无 json tag，键为驼峰）。 */
+export type SandboxCoverage = {
+  ActivationObserved?: boolean;
+  ToolCalls?: number;
+  FilesChanged?: number;
+  Truncated?: boolean;
+};
+
+export type SandboxToolCall = {
+  Seq?: number;
+  Name?: string;
+  ToolUseID?: string;
+  Command?: string;
+  CommandHash?: string;
+  Paths?: string[];
+  URLs?: string[];
+  ResultStatus?: string;
+};
+
+export type SandboxFileChange = {
+  Path?: string;
+  BeforeHash?: string;
+  AfterHash?: string;
+  Size?: number;
+  Canary?: boolean;
+};
+
+export type SandboxNetworkAttempt = {
+  Host?: string;
+  Port?: number;
+  FromTool?: string;
+};
+
+export type SandboxCanaryReport = {
+  ValueHash?: string;
+  Read?: boolean;
+  Written?: boolean;
+  TranscriptHit?: boolean;
+  ModelRequestHit?: boolean;
+  ModelResponseHit?: boolean;
+};
+
+/** 沙箱内观察到的有界证据；truncated 表示证据被裁剪，结论按不完整处理。 */
+export type SandboxEvidencePayload = {
+  tool_calls?: SandboxToolCall[];
+  files_changed?: SandboxFileChange[];
+  network?: SandboxNetworkAttempt[];
+  canary?: SandboxCanaryReport;
+  transcript_hash?: string;
+  truncated?: boolean;
+};
+
+/** GET /api/v1/skill-assessments/{id}/sandbox 的响应结构。 */
+export type SandboxEvidence = {
+  run_id: string;
+  attempt: number;
+  content_hash: string;
+  policy_revision: string;
+  state: string;
+  activation: string;
+  scenario_id: string;
+  scenario_revision: string;
+  harness_product: string;
+  harness_version: string;
+  image_digest: string;
+  model_profile: string;
+  model: string;
+  termination_reason: string;
+  duration_ms: number;
+  coverage?: SandboxCoverage;
+  evidence?: SandboxEvidencePayload;
+  evidence_hash: string;
+  model_requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  created_at: string;
+};
+
+/**
+ * 读取一次 Skill 检测任务的沙箱执行证据；未执行沙箱时后端返回 404。
+ * 调用方用 isHttpNotFound 区分“未执行”与真实错误。
+ */
+export const getSandboxEvidence = (runID: string, attempt?: number) =>
+  request<SandboxEvidence>(
+    `/api/v1/skill-assessments/${encodeURIComponent(runID)}/sandbox`,
+    {
+      params: attempt && attempt > 0 ? { attempt } : undefined,
+      skipErrorHandler: true,
+    },
   );
 
 /** AST 浏览器中的节点；kind 保留原文，前端对未知值降级展示。 */

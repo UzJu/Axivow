@@ -13,6 +13,7 @@ import { productName } from '@/components/AIInventory/model';
 import AssessmentCreateDrawer, {
   skillName,
 } from '@/components/AssessmentCreateDrawer';
+import SandboxEvidencePanel from '@/components/SandboxEvidence';
 import Dispositions from '@/pages/skill-tasks/dispositions';
 import useTask from '@/pages/skill-tasks/use-task';
 import type { Finding } from '@/services/ant-design-pro/api';
@@ -208,6 +209,10 @@ export default function SkillTaskDetail() {
                       <AffectedEndpoints task={task} />
                       <RuntimeInvocations assetId={task.asset_id} />
                       <Coverage run={task} />
+                      <SandboxEvidencePanel
+                        assessmentId={task.id}
+                        findings={data.findings}
+                      />
                     </aside>
                   </div>
                 ),

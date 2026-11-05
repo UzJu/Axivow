@@ -16,6 +16,12 @@ type skillAssessmentSettingsStore interface {
 	SaveSkillAssessmentSettings(ctx context.Context, orgID string, item assessment.SkillAssessmentSettings, actorID string) (assessment.SkillAssessmentSettings, error)
 }
 
+// sandboxQueueStatsStore is an optional deployment-level queue metric used by
+// the console to show Runner backlog. Stores without it simply omit "queue".
+type sandboxQueueStatsStore interface {
+	SandboxQueueStats(ctx context.Context) (assessment.SandboxQueueStats, error)
+}
+
 // skillAssessmentSettingsJSON is the wire shape. UpdatedAt is a pointer so an
 // organization without a saved row omits updated_at instead of sending the
 // zero timestamp of the YAML defaults.
@@ -65,9 +71,18 @@ func (s *server) handleGetSkillAssessmentSettings(w http.ResponseWriter, r *http
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "读取评估设置失败")
 		return
 	}
+	sandbox := map[string]any{"configured": s.sandboxConfigured}
+	if queueStore, ok := s.assessments.(sandboxQueueStatsStore); ok {
+		stats, err := queueStore.SandboxQueueStats(r.Context())
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, "internal_error", "读取沙箱队列失败")
+			return
+		}
+		sandbox["queue"] = stats
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings": newSkillAssessmentSettingsJSON(item),
-		"sandbox":  map[string]any{"configured": s.sandboxConfigured},
+		"sandbox":  sandbox,
 	})
 }
 
