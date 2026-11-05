@@ -11,12 +11,15 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 )
 
-// ListAssetVersionIDsByHash 返回组织中内容哈希匹配的版本，最新优先。
-// 一个哈希可能对应多个版本（同一内容被不同 skill 复用）。
+// ListAssetVersionIDsByHash 返回组织中内容哈希匹配的 skill 版本，最新优先。
+// 一个哈希可能对应多个版本（同一内容被不同 skill 复用）；非 skill 版本不参与
+// 自动评估。
 func (s *Store) ListAssetVersionIDsByHash(ctx context.Context, orgID, contentHash string) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT id FROM asset_versions
-WHERE organization_id=$1 AND content_hash=$2 ORDER BY created_at DESC`, orgID, contentHash)
+SELECT v.id FROM asset_versions v
+JOIN assets a ON a.id=v.asset_id AND a.organization_id=v.organization_id
+WHERE v.organization_id=$1 AND v.content_hash=$2 AND a.asset_type='skill'
+ORDER BY v.created_at DESC`, orgID, contentHash)
 	if err != nil {
 		return nil, err
 	}

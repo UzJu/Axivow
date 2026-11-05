@@ -156,7 +156,7 @@ func TestAutoRunEnqueuerRespectsHourlyCap(t *testing.T) {
 
 func TestAutoRunEnqueuerCreatesIdempotentAutoRuns(t *testing.T) {
 	store := &fakeAutoStore{}
-	policy := AutoPolicy{Detectors: []string{"ai"}, SemanticVersion: "semantic-1", PromptVersion: "p1", ModelDigest: "m1", ModelProfile: "prof1"}
+	policy := AutoPolicy{Detectors: []string{"ai"}, SemanticVersion: "semantic-1", PromptVersion: "p1", ModelDigest: "m1", ModelRevision: "r1", ModelProfile: "prof1"}
 	cfg := RequestConfig{SandboxPolicyRevision: "sandbox-1"}
 	enqueuer := NewAutoRunEnqueuer(store, policy, AutoEnqueuerConfig{MaxRunsPerHour: 10, RequestConfig: cfg}, nil)
 	if err := enqueuer.Enqueue(context.Background(), "org-1", []string{"v1", "v2"}, "auto"); err != nil {
@@ -177,9 +177,24 @@ func TestAutoRunEnqueuerCreatesIdempotentAutoRuns(t *testing.T) {
 		if got.requestHash != AutoRequestHash(revision, wantVersion, policy.Detectors) {
 			t.Fatalf("request hash = %q", got.requestHash)
 		}
-		if len(got.detectors) != 1 || got.detectors[0] != "ai" || got.config.SandboxPolicyRevision != "sandbox-1" {
-			t.Fatalf("detectors/config = %+v / %+v", got.detectors, got.config)
+		if len(got.detectors) != 1 || got.detectors[0] != "ai" {
+			t.Fatalf("detectors = %+v", got.detectors)
 		}
+		// 自动 run 必须在创建时绑定模型配置，AI 阶段才能执行；调用方提供的
+		// 沙箱策略修订必须保留。
+		if got.config.ModelDigest != "m1" || got.config.ModelRevision != "r1" || got.config.ModelProfile != "prof1" || got.config.PromptRevision != "p1" {
+			t.Fatalf("auto run config = %+v", got.config)
+		}
+		if got.config.SandboxPolicyRevision != "sandbox-1" {
+			t.Fatalf("caller request config dropped: %+v", got.config)
+		}
+	}
+}
+
+func TestAutoRunEnqueuerNilReceiverIsNoop(t *testing.T) {
+	var enqueuer *AutoRunEnqueuer
+	if err := enqueuer.Enqueue(context.Background(), "org-1", []string{"v1"}, "auto"); err != nil {
+		t.Fatalf("nil enqueuer must be a no-op: %v", err)
 	}
 }
 

@@ -7,6 +7,34 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 )
 
+func TestListAssetVersionIDsByHashReturnsOnlySkillVersions(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	org := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, org, "hash-skill", "admin")
+	var skillAsset, mcpAsset, skillVersion, mcpVersion string
+	if err := store.pool.QueryRow(ctx, `INSERT INTO assets(organization_id,asset_type,name) VALUES($1,'skill','hash-skill') RETURNING id`, org).Scan(&skillAsset); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.pool.QueryRow(ctx, `INSERT INTO assets(organization_id,asset_type,name) VALUES($1,'mcp','hash-mcp') RETURNING id`, org).Scan(&mcpAsset); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.pool.QueryRow(ctx, `INSERT INTO asset_versions(organization_id,asset_id,version,content_hash,content_state) VALUES($1,$2,'v1','shared-hash','uploaded') RETURNING id`, org, skillAsset).Scan(&skillVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.pool.QueryRow(ctx, `INSERT INTO asset_versions(organization_id,asset_id,version,content_hash,content_state) VALUES($1,$2,'v1','shared-hash','uploaded') RETURNING id`, org, mcpAsset).Scan(&mcpVersion); err != nil {
+		t.Fatal(err)
+	}
+
+	ids, err := store.ListAssetVersionIDsByHash(ctx, org, "shared-hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 || ids[0] != skillVersion {
+		t.Fatalf("ids = %v, want only skill version %s (mcp %s excluded)", ids, skillVersion, mcpVersion)
+	}
+}
+
 func TestCreateRunWithMetaPersistsPolicyRevisionAndSandboxBinding(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()

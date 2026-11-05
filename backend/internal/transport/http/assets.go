@@ -288,6 +288,20 @@ func (s *server) enqueueAutoAssessments(ctx context.Context, orgID, sha string) 
 	if s.autoEnqueuer == nil {
 		return
 	}
+	settingsStore := s.skillAssessmentSettings()
+	if settingsStore == nil {
+		s.warnAuto("自动评估跳过：评估设置不可用", "org", orgID)
+		return
+	}
+	settings, err := settingsStore.GetSkillAssessmentSettings(ctx, orgID)
+	if err != nil {
+		s.warnAuto("自动评估跳过：读取评估设置失败", "org", orgID, "error", err)
+		return
+	}
+	if !settings.AutoEnabled {
+		s.warnAuto("自动评估跳过：组织已关闭自动评估", "org", orgID)
+		return
+	}
 	index, ok := s.assets.(skillContentIndex)
 	if !ok {
 		return
@@ -343,6 +357,7 @@ func (s *server) autoAssessmentPolicy() (assessment.AutoPolicy, bool) {
 		return policy, false
 	}
 	policy.ModelDigest = view.ConfigurationHash
+	policy.ModelRevision = view.Revision
 	policy.ModelProfile = profile.ID
 	return policy, true
 }

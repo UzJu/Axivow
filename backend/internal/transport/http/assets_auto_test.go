@@ -62,6 +62,22 @@ type autoEnqueueCall struct {
 	usePolicy  bool
 }
 
+// autoSettingsStore supplies the organization auto-assessment switch. It
+// embeds assessment.Store so only the settings capability is exercised.
+type autoSettingsStore struct {
+	assessment.Store
+	settings assessment.SkillAssessmentSettings
+	err      error
+}
+
+func (s *autoSettingsStore) GetSkillAssessmentSettings(_ context.Context, _ string) (assessment.SkillAssessmentSettings, error) {
+	return s.settings, s.err
+}
+
+func (s *autoSettingsStore) SaveSkillAssessmentSettings(_ context.Context, _ string, item assessment.SkillAssessmentSettings, _ string) (assessment.SkillAssessmentSettings, error) {
+	return item, nil
+}
+
 // recordingAutoEnqueuer implements both the base and policy-aware contracts so
 // tests can assert the policy derived from the current model configuration.
 type recordingAutoEnqueuer struct {
@@ -133,22 +149,25 @@ func uploadRequest(t *testing.T, archive []byte) *http.Request {
 	return req
 }
 
-func uploadTestRouter(assets *uploadAssetStore, enqueuer assessment.AutoEnqueuer, models *modelprovider.Service) http.Handler {
+func uploadTestRouter(assets *uploadAssetStore, enqueuer assessment.AutoEnqueuer, models *modelprovider.Service, settings assessment.SkillAssessmentSettings) http.Handler {
 	return NewRouter(Options{
 		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Inventory:           &uploadTokenStore{inst: inventory.AgentInstallation{OrganizationID: "org-1"}},
 		Assets:              assets,
 		Models:              models,
+		Assessments:         &autoSettingsStore{settings: settings},
 		AutoEnqueuer:        enqueuer,
 		SkillUploadMaxBytes: 50 << 20,
 	})
 }
 
+var autoAssessmentEnabled = assessment.SkillAssessmentSettings{AutoEnabled: true}
+
 func TestUploadSkillContentEnqueuesExistingVersions(t *testing.T) {
 	archive := skillArchive(t)
 	assets := &uploadAssetStore{versions: []string{"v1", "v2"}}
 	enqueuer := &recordingAutoEnqueuer{}
-	handler := uploadTestRouter(assets, enqueuer, uploadTestModels(t))
+	handler := uploadTestRouter(assets, enqueuer, uploadTestModels(t), autoAssessmentEnabled)
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, uploadRequest(t, archive))
@@ -168,6 +187,9 @@ func TestUploadSkillContentEnqueuesExistingVersions(t *testing.T) {
 	if call.policy.ModelDigest == "" || call.policy.ModelProfile != "general" {
 		t.Fatalf("policy model binding = %+v", call.policy)
 	}
+	if call.policy.ModelRevision != "r1" {
+		t.Fatalf("policy model revision = %q, want r1", call.policy.ModelRevision)
+	}
 	if call.policy.SemanticVersion != assessment.SemanticDetectorVersion || call.policy.PromptVersion != assessment.SemanticPromptVersion {
 		t.Fatalf("policy versions = %+v", call.policy)
 	}
@@ -180,7 +202,7 @@ func TestUploadSkillContentExistingContentStillEnqueues(t *testing.T) {
 	archive := skillArchive(t)
 	assets := &uploadAssetStore{exists: true, versions: []string{"v1"}}
 	enqueuer := &recordingAutoEnqueuer{}
-	handler := uploadTestRouter(assets, enqueuer, uploadTestModels(t))
+	handler := uploadTestRouter(assets, enqueuer, uploadTestModels(t), autoAssessmentEnabled)
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, uploadRequest(t, archive))
@@ -195,11 +217,50 @@ func TestUploadSkillContentExistingContentStillEnqueues(t *testing.T) {
 	}
 }
 
+func TestUploadSkillContentSkipsAutoWhenDisabled(t *testing.T) {
+	archive := skillArchive(t)
+	assets := &uploadAssetStore{versions: []string{"v1"}}
+	enqueuer := &recordingAutoEnqueuer{}
+	handler := uploadTestRouter(assets, enqueuer, uploadTestModels(t), assessment.SkillAssessmentSettings{AutoEnabled: false})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, uploadRequest(t, archive))
+	if rec.Code != http.StatusCreated || !assets.stored {
+		t.Fatalf("upload status=%d stored=%v", rec.Code, assets.stored)
+	}
+	if len(enqueuer.calls) != 0 {
+		t.Fatalf("auto_enabled=false must not enqueue: %+v", enqueuer.calls)
+	}
+}
+
+func TestUploadSkillContentSkipsAutoWhenSettingsUnavailable(t *testing.T) {
+	archive := skillArchive(t)
+	assets := &uploadAssetStore{versions: []string{"v1"}}
+	enqueuer := &recordingAutoEnqueuer{}
+	handler := NewRouter(Options{
+		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Inventory:           &uploadTokenStore{inst: inventory.AgentInstallation{OrganizationID: "org-1"}},
+		Assets:              assets,
+		Models:              uploadTestModels(t),
+		AutoEnqueuer:        enqueuer,
+		SkillUploadMaxBytes: 50 << 20,
+	})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, uploadRequest(t, archive))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(enqueuer.calls) != 0 {
+		t.Fatalf("unreadable settings must not enqueue: %+v", enqueuer.calls)
+	}
+}
+
 func TestUploadSkillContentSkipsAutoWhenModelUnavailable(t *testing.T) {
 	archive := skillArchive(t)
 	assets := &uploadAssetStore{versions: []string{"v1"}}
 	enqueuer := &recordingAutoEnqueuer{}
-	handler := uploadTestRouter(assets, enqueuer, nil)
+	handler := uploadTestRouter(assets, enqueuer, nil, autoAssessmentEnabled)
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, uploadRequest(t, archive))
@@ -215,7 +276,7 @@ func TestUploadSkillContentIgnoresEnqueueFailure(t *testing.T) {
 	archive := skillArchive(t)
 	assets := &uploadAssetStore{versions: []string{"v1"}}
 	enqueuer := &recordingAutoEnqueuer{err: errors.New("queue down")}
-	handler := uploadTestRouter(assets, enqueuer, uploadTestModels(t))
+	handler := uploadTestRouter(assets, enqueuer, uploadTestModels(t), autoAssessmentEnabled)
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, uploadRequest(t, archive))
