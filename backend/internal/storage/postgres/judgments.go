@@ -35,7 +35,8 @@ const judgmentSelect = `SELECT id, organization_id, COALESCE(alert_id::text, '')
        model_revision, prompt_version, context_version, policy_version, context_hash,
        trigger_kind, shadow, cache_hit, input_tokens, output_tokens, latency_ms,
        error_code, created_at, updated_at, COALESCE(context_coverage, '{}'::jsonb),
-       COALESCE(model_missing_context, '[]'::jsonb), COALESCE(detection_name, '')
+       COALESCE(model_missing_context, '[]'::jsonb), COALESCE(detection_name, ''),
+       experiment_id, arm
 FROM runtime_judgments`
 
 // continuousJudgmentEvents lists the prompt, tool-call and tool-result events
@@ -172,10 +173,10 @@ INSERT INTO runtime_judgments
    recommended_action, model_profile, model_name, model_revision, prompt_version,
    context_version, policy_version, context_hash, trigger_kind, shadow, cache_hit,
    input_tokens, output_tokens, latency_ms, error_code, created_at, updated_at,
-   context_coverage, model_missing_context, detection_name)
+   context_coverage, model_missing_context, detection_name, experiment_id, arm)
 VALUES ($1, NULLIF($2, '')::uuid, $3, NULLIF($4, ''), NULLIF($5, '')::uuid, NULLIF($6, ''),
         NULLIF($7, ''), $8, NULLIF($9, ''), $10, $11, $12, $13, $14, $15, $16, $17, $18,
-        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)
+        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36)
 ON CONFLICT DO NOTHING
 RETURNING id`,
 		j.OrganizationID, j.AlertID, j.EventID, j.SessionID, j.EndpointID, j.RuleID, j.ControlPoint,
@@ -183,7 +184,8 @@ RETURNING id`,
 		j.RecommendedAction, j.ModelProfile, j.ModelName, j.ModelRevision, j.PromptVersion,
 		j.ContextVersion, j.PolicyVersion, j.ContextHash, string(j.TriggerKind), j.Shadow, j.CacheHit,
 		j.InputTokens, j.OutputTokens, j.LatencyMS, j.ErrorCode, j.CreatedAt, j.UpdatedAt,
-		contextCoverageJSON(j.ContextCoverage), missingContextJSON(j.MissingContext), j.DetectionName).Scan(&id)
+		contextCoverageJSON(j.ContextCoverage), missingContextJSON(j.MissingContext), j.DetectionName,
+		j.ExperimentID, j.Arm).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		existing, getErr := scanJudgment(tx.QueryRow(ctx, judgmentSelect+`
 WHERE organization_id = $1 AND event_id = $2
@@ -222,6 +224,14 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 // the same unique key as the worker, so a later async retry joins the same
 // result instead of duplicating it.
 func (s *Store) SaveDirect(ctx context.Context, j judgment.Judgment) (judgment.Judgment, error) {
+	// A synchronous caller may still carry the product-native session. Persist
+	// the internal agent_sessions id when it resolves deterministically; keep
+	// the original value otherwise so no cross-tenant association is invented.
+	if sessionID, err := s.canonicalJudgmentSession(ctx, s.pool, j.OrganizationID, j.SessionID, j.EndpointID); err != nil {
+		return judgment.Judgment{}, err
+	} else if sessionID != "" {
+		j.SessionID = sessionID
+	}
 	categories, err := json.Marshal(nonNilStrings(j.Categories))
 	if err != nil {
 		return judgment.Judgment{}, err
@@ -238,10 +248,10 @@ INSERT INTO runtime_judgments
    recommended_action, model_profile, model_name, model_revision, prompt_version,
    context_version, policy_version, context_hash, trigger_kind, shadow, cache_hit,
    input_tokens, output_tokens, latency_ms, error_code, created_at, updated_at,
-   context_coverage, model_missing_context, detection_name)
+   context_coverage, model_missing_context, detection_name, experiment_id, arm)
 VALUES ($1, NULLIF($2, '')::uuid, $3, NULLIF($4, ''), NULLIF($5, '')::uuid, NULLIF($6, ''),
         NULLIF($7, ''), $8, NULLIF($9, ''), $10, $11, $12, $13, $14, $15, $16, $17, $18,
-        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)
+        $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36)
 ON CONFLICT DO NOTHING
 RETURNING id`,
 		j.OrganizationID, j.AlertID, j.EventID, j.SessionID, j.EndpointID, j.RuleID, j.ControlPoint,
@@ -249,7 +259,8 @@ RETURNING id`,
 		j.RecommendedAction, j.ModelProfile, j.ModelName, j.ModelRevision, j.PromptVersion,
 		j.ContextVersion, j.PolicyVersion, j.ContextHash, string(j.TriggerKind), j.Shadow, j.CacheHit,
 		j.InputTokens, j.OutputTokens, j.LatencyMS, j.ErrorCode, j.CreatedAt, j.UpdatedAt,
-		contextCoverageJSON(j.ContextCoverage), missingContextJSON(j.MissingContext), j.DetectionName).Scan(&id)
+		contextCoverageJSON(j.ContextCoverage), missingContextJSON(j.MissingContext), j.DetectionName,
+		j.ExperimentID, j.Arm).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		existing, getErr := scanJudgment(s.pool.QueryRow(ctx, judgmentSelect+`
 WHERE organization_id = $1 AND event_id = $2
@@ -259,6 +270,17 @@ WHERE organization_id = $1 AND event_id = $2
 LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion))
 		if getErr != nil {
 			return judgment.Judgment{}, getErr
+		}
+		// Rows written before the native-session fix can carry an empty alert
+		// id. Heal them once so a repeated synchronous judgment still returns
+		// the alert id to the Agent; after that the alert id is non-empty and
+		// this path does not upsert again.
+		if existing.AlertID == "" {
+			if healed, healErr := s.healDirectJudgmentAlert(ctx, existing); healErr != nil {
+				return judgment.Judgment{}, healErr
+			} else {
+				existing = healed
+			}
 		}
 		if err := s.upsertHighRiskMarker(ctx, s.pool, j); err != nil {
 			slog.Warn("写入高风险会话记忆标记失败", "event_id", j.EventID, "error", err)
@@ -280,6 +302,25 @@ LIMIT 1`, j.OrganizationID, j.EventID, j.RuleID, j.ModelProfile, j.PromptVersion
 	if err := s.upsertHighRiskMarker(ctx, s.pool, j); err != nil {
 		slog.Warn("写入高风险会话记忆标记失败", "event_id", j.EventID, "error", err)
 	}
+	return j, nil
+}
+
+// healDirectJudgmentAlert attaches the matching AI alert to a judgment row
+// that already exists without one. It is used only on the idempotent conflict
+// path: the first save already created the alert, and later repeats must return
+// the same alert id instead of leaving the Agent without an execution target.
+func (s *Store) healDirectJudgmentAlert(ctx context.Context, j judgment.Judgment) (judgment.Judgment, error) {
+	alertID, err := s.upsertAIAlert(ctx, s.pool, j)
+	if err != nil {
+		return judgment.Judgment{}, err
+	}
+	if alertID == "" {
+		return j, nil
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE runtime_judgments SET alert_id = $2 WHERE id = $1`, j.ID, alertID); err != nil {
+		return judgment.Judgment{}, err
+	}
+	j.AlertID = alertID
 	return j, nil
 }
 
@@ -432,7 +473,7 @@ func scanJudgment(row judgmentScanner) (judgment.Judgment, error) {
 		&j.ModelName, &j.ModelRevision, &j.PromptVersion, &j.ContextVersion,
 		&j.PolicyVersion, &j.ContextHash, &triggerKind, &j.Shadow, &j.CacheHit,
 		&j.InputTokens, &j.OutputTokens, &j.LatencyMS, &j.ErrorCode, &j.CreatedAt, &j.UpdatedAt,
-		&coverage, &missing, &j.DetectionName,
+		&coverage, &missing, &j.DetectionName, &j.ExperimentID, &j.Arm,
 	); err != nil {
 		return judgment.Judgment{}, err
 	}

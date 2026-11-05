@@ -1,7 +1,6 @@
 package helper
 
 import (
-	"encoding/json"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -9,6 +8,10 @@ import (
 )
 
 const sessionRiskDecisionReason = "session risk score exceeds threshold"
+
+// noAlertReasonSyncJudgment 标记一次同步拒绝没有可回写的 AI 告警 ID。控制面可以
+// 据此统计“拒绝有证据/无告警”的比例，而不是把空 alert_id 静默丢弃。
+const noAlertReasonSyncJudgment = "sync_judgment_without_alert"
 
 // recordSessionRiskDecision appends the missing policy-decision event for a
 // helper-side session-risk deny. The adapter's deterministic output only covers
@@ -18,15 +21,12 @@ func recordSessionRiskDecision(opts Options, product adapter.ProductID, payload 
 	if opts.SpoolPath == "" {
 		return
 	}
-	var event map[string]any
-	if json.Unmarshal(payload, &event) != nil {
+	envelope, _ := normalizePayload(payload)
+	if envelope.CoverageGap != "" {
+		recordEnvelopeCoverageGap(opts, string(product), instanceID, envelope)
 		return
 	}
-	eventName, _ := event["hook_event_name"].(string)
-	if eventName == "" {
-		return
-	}
-	sessionID := sessionIDFor(product, event)
+	eventName := envelope.EventName
 	targetID := hashPayload(payload)
 	now := time.Now().UTC()
 	action, execStatus := runtime.DecisionLabelsFor(string(product), runtime.Decision{Action: runtime.ActionDeny})
@@ -40,13 +40,17 @@ func recordSessionRiskDecision(opts Options, product adapter.ProductID, payload 
 		"execution_status": execStatus,
 		"target_event_id":  targetID,
 	}
+	if alertID == "" {
+		// 会话风险缓存可能没有关联告警；仍然记录实际执行结果，并标明原因。
+		fields["no_alert_reason"] = noAlertReasonSyncJudgment
+	}
 	_ = runtime.AppendEventRecord(opts.SpoolPath, runtime.EventRecord{
 		EventID:         hashPayload(append(append([]byte(nil), payload...), byte(now.UnixNano()))),
 		NativeEventName: "AxivowPolicyDecision",
 		AgentProduct:    string(product),
 		Surface:         runtime.DetectSurfaceFor(string(product)),
-		NativeSessionID: sessionID,
-		SessionSource:   "payload.session_id",
+		NativeSessionID: envelope.SessionID,
+		SessionSource:   envelope.SessionSource,
 		OSUserID:        runtime.OSUserID(),
 		AgentInstanceID: instanceID,
 		Fields:          fields,
@@ -58,18 +62,19 @@ func recordSessionRiskDecision(opts Options, product adapter.ProductID, payload 
 // contextual block. The AI alert already exists on the control plane; alert_id
 // lets ingestion write the endpoint's actual execution result back to that
 // alert instead of creating a second, rule-less alert.
+//
+// 没有 alert_id 时不再静默丢弃：仍然写出决策（alert_id 为空），附
+// no_alert_reason 并记录覆盖缺口，便于后端统计“拒绝无告警证据”。
 func recordContextualDecision(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID, alertID, judgmentID, effectiveAction, semanticsVersion string, shadow bool, reason string) {
-	if opts.SpoolPath == "" || alertID == "" {
+	if opts.SpoolPath == "" {
 		return
 	}
-	var event map[string]any
-	if json.Unmarshal(payload, &event) != nil {
+	envelope, _ := normalizePayload(payload)
+	if envelope.CoverageGap != "" {
+		recordEnvelopeCoverageGap(opts, string(product), instanceID, envelope)
 		return
 	}
-	eventName, _ := event["hook_event_name"].(string)
-	if eventName == "" {
-		return
-	}
+	eventName := envelope.EventName
 	action, execStatus := runtime.DecisionLabelsFor(string(product), runtime.Decision{Action: runtime.ActionDeny})
 	now := time.Now().UTC()
 	fields := map[string]any{
@@ -86,13 +91,18 @@ func recordContextualDecision(opts Options, product adapter.ProductID, payload [
 		"execution_status":  execStatus,
 		"target_event_id":   hashPayload(payload),
 	}
+	if alertID == "" {
+		fields["no_alert_reason"] = noAlertReasonSyncJudgment
+		_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, noAlertReasonSyncJudgment,
+			"同步研判拒绝未返回 alert_id，端点执行结果无法回写原 AI 告警")
+	}
 	_ = runtime.AppendEventRecord(opts.SpoolPath, runtime.EventRecord{
 		EventID:         hashPayload(append(append([]byte(nil), payload...), []byte(now.Format(time.RFC3339Nano))...)),
 		NativeEventName: "AxivowPolicyDecision",
 		AgentProduct:    string(product),
 		Surface:         runtime.DetectSurfaceFor(string(product)),
-		NativeSessionID: sessionIDFor(product, event),
-		SessionSource:   "payload.session_id",
+		NativeSessionID: envelope.SessionID,
+		SessionSource:   envelope.SessionSource,
 		OSUserID:        runtime.OSUserID(),
 		AgentInstanceID: instanceID,
 		Fields:          fields,

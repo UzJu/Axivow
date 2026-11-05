@@ -40,9 +40,17 @@ const (
 	PermPoliciesRollback       = "policies:rollback"
 
 	PermActionsIssue   = "actions:issue"
+	PermActionsRead    = "actions:read"
+	PermActionsCancel  = "actions:cancel"
 	PermActionsRecover = "actions:recover"
 
-	PermAuditRead = "audit:read"
+	PermApprovalsRead   = "approvals:read"
+	PermApprovalsGrant  = "approvals:grant"
+	PermApprovalsRevoke = "approvals:revoke"
+
+	PermAuditRead   = "audit:read"
+	PermAuditVerify = "audit:verify"
+	PermAuditExport = "audit:export"
 
 	// Gateway 控制面：读取应用于 trace/审计，写入用于 Key、路由与发布。
 	PermGatewayRead  = "gateway:read"
@@ -69,8 +77,9 @@ var allPermissions = []string{
 	PermFindingsRead, PermFindingsTriage,
 	PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermRuntimeJudgmentRead, PermRuntimeJudgmentRun, PermDlpReveal,
 	PermPoliciesRead, PermPoliciesDraft, PermPoliciesPublishObserve, PermPoliciesPublishBlock, PermPoliciesRollback,
-	PermActionsIssue, PermActionsRecover,
-	PermAuditRead,
+	PermActionsIssue, PermActionsRead, PermActionsCancel, PermActionsRecover,
+	PermApprovalsRead, PermApprovalsGrant, PermApprovalsRevoke,
+	PermAuditRead, PermAuditVerify, PermAuditExport,
 	PermGatewayRead, PermGatewayWrite,
 }
 
@@ -86,8 +95,9 @@ var BuiltinRoles = map[string][]string{
 		PermFindingsRead, PermFindingsTriage,
 		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermRuntimeJudgmentRead, PermRuntimeJudgmentRun,
 		PermPoliciesRead, PermPoliciesDraft, PermPoliciesPublishObserve, PermPoliciesPublishBlock, PermPoliciesRollback,
-		PermActionsIssue, PermActionsRecover,
-		PermAuditRead,
+		PermActionsIssue, PermActionsRead, PermActionsCancel, PermActionsRecover,
+		PermApprovalsRead, PermApprovalsGrant, PermApprovalsRevoke,
+		PermAuditRead, PermAuditVerify, PermAuditExport,
 		PermGatewayRead, PermGatewayWrite,
 	},
 	RoleSecurityAnalyst: {
@@ -96,6 +106,7 @@ var BuiltinRoles = map[string][]string{
 		PermFindingsRead, PermFindingsTriage,
 		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermRuntimeJudgmentRead, PermRuntimeJudgmentRun,
 		PermPoliciesRead,
+		PermActionsRead, PermApprovalsRead,
 		PermAuditRead,
 		PermGatewayRead,
 	},
@@ -103,6 +114,7 @@ var BuiltinRoles = map[string][]string{
 		PermEndpointsRead, PermEndpointsEnroll, PermEndpointsUpdate, PermEndpointsRevoke,
 		PermAssetsRead,
 		PermFindingsRead,
+		PermActionsRead,
 		PermAuditRead,
 	},
 	RoleViewer: {

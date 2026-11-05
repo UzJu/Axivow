@@ -18,6 +18,7 @@ type fakeActionStore struct {
 	mu        sync.Mutex
 	pending   []runtime.Action
 	actions   map[string]runtime.Action
+	events    map[string][]runtime.ActionEvent
 	delivered []string
 	updates   []actionUpdate
 	pushErr   error
@@ -81,6 +82,52 @@ func (f *fakeActionStore) UpdateActionStatus(_ context.Context, _, actionID stri
 	a.Reason = reason
 	f.actions[actionID] = a
 	return a, nil
+}
+
+// TransitionAction mirrors the real store's whitelist semantics for tests that
+// exercise the state machine through the fake.
+func (f *fakeActionStore) TransitionAction(_ context.Context, _, actionID string, from, to runtime.ActionStatus, actorType, actorID, reason string, evidence map[string]any) (runtime.Action, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.actions[actionID]
+	if !ok {
+		return runtime.Action{}, runtime.ErrNotFound
+	}
+	if !runtime.ActionStatusEquivalent(from, a.Status) {
+		return runtime.Action{}, runtime.ErrActionStateConflict
+	}
+	if runtime.ActionStatusEquivalent(from, to) {
+		return a, nil
+	}
+	if err := runtime.ValidateTransition(a.Status, to); err != nil {
+		return runtime.Action{}, err
+	}
+	canonical := runtime.CanonicalActionStatus(to)
+	a.Status = canonical
+	a.Reason = reason
+	a.StateVersion++
+	f.actions[actionID] = a
+	if f.events == nil {
+		f.events = make(map[string][]runtime.ActionEvent)
+	}
+	f.events[actionID] = append(f.events[actionID], runtime.ActionEvent{
+		ActionID:   actionID,
+		Seq:        int64(len(f.events[actionID]) + 1),
+		EventType:  runtime.ActionEventStatusTransition,
+		FromStatus: runtime.CanonicalActionStatus(from),
+		ToStatus:   canonical,
+		ActorType:  actorType,
+		ActorID:    actorID,
+		Reason:     reason,
+		Payload:    evidence,
+	})
+	return a, nil
+}
+
+func (f *fakeActionStore) ListActionEvents(_ context.Context, _, actionID string) ([]runtime.ActionEvent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]runtime.ActionEvent(nil), f.events[actionID]...), nil
 }
 
 func (f *fakeActionStore) deliveredIDs() []string {

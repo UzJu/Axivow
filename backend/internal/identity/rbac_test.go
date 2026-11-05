@@ -56,3 +56,63 @@ func TestRBACMatrix(t *testing.T) {
 		t.Fatalf("platform_admin 应拥有全部 %d 项权限，实际 %d", len(AllPermissions()), len(perms))
 	}
 }
+
+func TestRBACActionApprovalAuditPermissions(t *testing.T) {
+	allNew := []string{
+		PermActionsRead, PermActionsCancel, PermApprovalsRead, PermApprovalsGrant,
+		PermApprovalsRevoke, PermAuditVerify, PermAuditExport,
+	}
+	cases := []struct {
+		role    string
+		allowed []string
+		denied  []string
+	}{
+		{
+			role:    RolePlatformAdmin,
+			allowed: allNew,
+		},
+		{
+			role: RoleSecurityAdmin,
+			allowed: []string{
+				PermActionsIssue, PermActionsRead, PermActionsCancel, PermActionsRecover,
+				PermApprovalsRead, PermApprovalsGrant, PermApprovalsRevoke,
+				PermAuditRead, PermAuditVerify, PermAuditExport,
+			},
+		},
+		{
+			role:    RoleSecurityAnalyst,
+			allowed: []string{PermActionsRead, PermApprovalsRead, PermAuditRead},
+			denied: []string{
+				PermActionsIssue, PermActionsCancel, PermActionsRecover,
+				PermApprovalsGrant, PermApprovalsRevoke, PermAuditVerify, PermAuditExport,
+			},
+		},
+		{
+			role:    RoleEndpointAdmin,
+			allowed: []string{PermActionsRead, PermAuditRead},
+			denied: []string{
+				PermActionsCancel, PermActionsRecover, PermApprovalsRead,
+				PermApprovalsGrant, PermApprovalsRevoke, PermAuditVerify, PermAuditExport,
+			},
+		},
+		{
+			role:   RoleViewer,
+			denied: []string{PermActionsRead, PermApprovalsRead, PermAuditVerify, PermAuditExport},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.role, func(t *testing.T) {
+			for _, perm := range c.allowed {
+				if !HasPermission(c.role, perm) {
+					t.Errorf("角色 %s 应允许 %s", c.role, perm)
+				}
+			}
+			for _, perm := range c.denied {
+				if HasPermission(c.role, perm) {
+					t.Errorf("角色 %s 不应允许 %s", c.role, perm)
+				}
+			}
+		})
+	}
+}

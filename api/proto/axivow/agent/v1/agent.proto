@@ -347,8 +347,72 @@ message ActionResult {
   string reason = 4;
   int64 completed_at_unix_nano = 5;
   // Structured execution evidence (quarantine path, hash match, post-scan id).
-  // Never contains file contents or secrets.
+  // Never contains file contents or secrets. Kept for v1/v2 Agents; newer
+  // Agents report the same information in evidence and should leave this empty
+  // when evidence is populated.
   google.protobuf.Struct details = 6;
+  // Structured evidence separating delivery from effect. Absence of evidence
+  // must be reported as UNKNOWN, never as success.
+  ActionEvidence evidence = 7;
+  // True when only some targets/processes of a multi-target command were
+  // affected. A partial result is never reported as SUCCEEDED.
+  bool partial = 8;
+  // Whether the command reached the executing product surface.
+  DeliveredStatus delivered_status = 9;
+  // What the command actually changed, as observed. Effect is verified only
+  // when independent evidence exists; otherwise EXECUTED_UNVERIFIED.
+  EffectStatus effect_status = 10;
+  // Human-readable reason the action is unsupported on this endpoint/product,
+  // for example a missing capability or a product seam that cannot be
+  // controlled. Required when status is UNSUPPORTED.
+  string unsupported_reason = 11;
+}
+
+// ActionEvidence is scrubbed, structured proof of execution. It never carries
+// file contents, credentials or raw command output.
+message ActionEvidence {
+  // Evidence kind, e.g. "process_signal", "file_rename", "session_kill",
+  // "post_scan", "journal_replay", "none".
+  string evidence_type = 1;
+  int64 observed_at_unix_nano = 2;
+  // SHA-256 over the canonical evidence document, so the Backend can store a
+  // stable reference without retaining the whole payload.
+  string evidence_hash = 3;
+  // Subject the evidence applies to, e.g. "process", "session", "file",
+  // "endpoint", "skill".
+  string subject_type = 4;
+  string subject_id = 5;
+  // Action-specific scrubbed details (quarantine path, pid, exit code, hash
+  // match). Never secrets or file contents.
+  google.protobuf.Struct details = 6;
+  // True only when an independent post-check verified the effect; the Agent's
+  // own report alone is not verification.
+  bool verified = 7;
+  // How verification was performed, e.g. "post_scan", "hash_match",
+  // "process_gone", "none".
+  string verification_source = 8;
+}
+
+// DeliveredStatus records whether a ControlCommand reached the product seam
+// that would execute it. It is independent from EffectStatus.
+enum DeliveredStatus {
+  DELIVERED_STATUS_UNSPECIFIED = 0;
+  DELIVERED_STATUS_DELIVERED = 1;
+  DELIVERED_STATUS_NOT_DELIVERED = 2;
+  DELIVERED_STATUS_PARTIAL = 3;
+  DELIVERED_STATUS_UNKNOWN = 4;
+}
+
+// EffectStatus records what changed after delivery. Only VERIFIED means an
+// independent post-check confirmed the effect; EXECUTED_UNVERIFIED is an
+// Agent claim without evidence and must not be shown as success.
+enum EffectStatus {
+  EFFECT_STATUS_UNSPECIFIED = 0;
+  EFFECT_STATUS_EXECUTED_UNVERIFIED = 1;
+  EFFECT_STATUS_VERIFIED = 2;
+  EFFECT_STATUS_PARTIAL = 3;
+  EFFECT_STATUS_NOT_APPLIED = 4;
+  EFFECT_STATUS_UNKNOWN = 5;
 }
 
 enum ActionStatus {
@@ -359,6 +423,12 @@ enum ActionStatus {
   ACTION_STATUS_FAILED = 4;
   ACTION_STATUS_UNSUPPORTED = 5;
   ACTION_STATUS_RECOVERED = 6;
+  // Only part of a multi-target/multi-process command succeeded.
+  ACTION_STATUS_PARTIAL = 7;
+  // The command expired before the Agent executed it; distinct from FAILED.
+  ACTION_STATUS_EXPIRED = 8;
+  // Independent post-check evidence exists, not just an Agent claim.
+  ACTION_STATUS_VERIFIED = 9;
 }
 
 // UpgradeResult reports the stage and outcome of an offered upgrade. The
@@ -457,6 +527,11 @@ message UpgradeOffer {
 // verifies the Ed25519 signature with the platform key delivered at enrollment
 // before executing anything. An unsupported action reports UNSUPPORTED, never
 // success.
+//
+// Field numbers 1-8 are frozen. Fields 9-17 are the additive v3 additions; a v3
+// command is authenticated over EVERY field below plus the canonicalized
+// parameters, so target, scope, validity window, approval binding and required
+// capability cannot be swapped independently (see signature).
 message ControlCommand {
   string command_id = 1;
   ControlAction action = 2;
@@ -471,7 +546,43 @@ message ControlCommand {
   // Commands with parameters use v2, appending sorted key=value lines so the
   // target path and content hash cannot be swapped independently:
   // axivow-command-v2\n<id>\n<action>\n<target_type>\n<target_id>\n<expires>\n<reason>\n<k=v>...
+  //
+  // v3 (used whenever any field 9-17 is set) signs:
+  // axivow-command-v3\n<organization_id>\n<installation_id>\n<command_id>\n
+  // <action>\n<target_type>\n<target_id>\n<product>\n<issued_at>\n<expires_at>\n
+  // <nonce>\n<approval_id>\n<params_hash>\n<required_capability>\n<key_id>\n
+  // <reason>\n<canonical-json(parameters)>
+  // where canonical JSON sorts object keys, uses no insignificant whitespace,
+  // and is byte-stable. The Agent MUST reject a command whose params_hash does
+  // not match the received parameters, and MUST reject a replayed
+  // (command_id, nonce) pair.
   bytes signature = 8;
+
+  // v3 additive fields.
+  // Organization the command is issued for; the Agent must not act on a
+  // command scoped to a different organization than its enrollment.
+  string organization_id = 9;
+  // Target installation; empty means any installation matching target_id.
+  string installation_id = 10;
+  // Agent product the command is for (e.g. "claude-code", "codex"). Empty
+  // means the command applies to whichever product the target resolves to.
+  string product = 11;
+  // Issuance time; used with expires_at for freshness checks.
+  int64 issued_at_unix_nano = 12;
+  // Single-use random value bound into the signature; the Agent persists
+  // (command_id, nonce) in its command journal and rejects duplicates.
+  string nonce = 13;
+  // Approval grant that authorized this command, when the action requires
+  // approval. Empty only for actions that do not require one.
+  string approval_id = 14;
+  // SHA-256 of canonical JSON of parameters. Binds exactly what was approved.
+  string params_hash = 15;
+  // Capability the Agent must report as supported before executing, e.g.
+  // "os:process:kill" or "hook:kill:session".
+  string required_capability = 16;
+  // Identifier of the platform signing key used for signature. The Agent
+  // resolves it against its pinned key set; unknown key_id is rejected.
+  string key_id = 17;
 }
 
 enum ControlAction {
@@ -491,6 +602,12 @@ enum ControlAction {
   CONTROL_ACTION_SKILL_DELETE = 6;
   // Restore a previously quarantined Skill from its command journal.
   CONTROL_ACTION_SKILL_RESTORE = 7;
+  // Terminate one Agent session without affecting the rest of the product or
+  // endpoint. The Agent reports PARTIAL when only some session processes die.
+  CONTROL_ACTION_KILL_SESSION = 8;
+  // Terminate all processes of one Agent product/agent instance on the
+  // endpoint. Never uninstalls or deletes assets.
+  CONTROL_ACTION_KILL_AGENT = 9;
 }
 
 enum ControlTargetType {

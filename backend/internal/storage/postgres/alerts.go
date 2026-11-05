@@ -31,7 +31,8 @@ const alertSelect = `SELECT id, organization_id, dedup_key, protection_id,
        first_detection_name, latest_detection_name, COALESCE(latest_judgment_id::text, ''),
        j.judgment_id, j.judgment_status, j.judgment_verdict, j.judgment_risk_score,
        j.judgment_confidence, j.judgment_recommended_action, j.judgment_trigger_kind,
-       j.judgment_error_code, j.judgment_shadow, j.judgment_created_at, j.judgment_stale
+       j.judgment_error_code, j.judgment_shadow, j.judgment_created_at, j.judgment_stale,
+       experiment_id, arm
 FROM runtime_alerts
 LEFT JOIN LATERAL (
     SELECT j.id::text AS judgment_id,
@@ -74,10 +75,11 @@ INSERT INTO runtime_alerts
    count, first_seen, last_seen, evidence_event_ids, effect_status, policy_version,
    model_version, scope, exception_id, asset_id, asset_version_id, asset_link_source,
    detection_name, aggregation_version, detection_key, shadow, peak_severity,
-   first_detection_name, latest_detection_name, latest_judgment_id)
+   first_detection_name, latest_detection_name, latest_judgment_id,
+   experiment_id, arm)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
         $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27,
-        $28, $29, NULLIF($30, '')::uuid)
+        $28, $29, NULLIF($30, '')::uuid, $31, $32)
 ON CONFLICT (organization_id, dedup_key)
   WHERE status IN ('open', 'triaged', 'remediation_requested')
 DO UPDATE SET
@@ -122,6 +124,10 @@ DO UPDATE SET
   first_detection_name = CASE WHEN runtime_alerts.first_detection_name = '' THEN EXCLUDED.first_detection_name ELSE runtime_alerts.first_detection_name END,
   latest_detection_name = CASE WHEN EXCLUDED.latest_detection_name <> '' THEN EXCLUDED.latest_detection_name ELSE runtime_alerts.latest_detection_name END,
   latest_judgment_id = COALESCE(EXCLUDED.latest_judgment_id, runtime_alerts.latest_judgment_id),
+  -- Experiment alerts use a distinct dedup key, so a conflict always shares the
+  -- same attribution; writing it again keeps the row self-describing.
+  experiment_id = EXCLUDED.experiment_id,
+  arm = EXCLUDED.arm,
   updated_at = now()
 RETURNING id`
 
@@ -146,6 +152,7 @@ func scanAlert(row rowScanner) (runtime.Alert, error) {
 		&judgmentID, &judgmentStatus, &judgmentVerdict, &judgmentRisk,
 		&judgmentConfidence, &judgmentAction, &judgmentTrigger,
 		&judgmentError, &judgmentShadow, &judgmentCreatedAt, &judgmentStale,
+		&a.ExperimentID, &a.Arm,
 	); err != nil {
 		return runtime.Alert{}, err
 	}
@@ -223,6 +230,7 @@ func alertArgs(orgID string, a runtime.Alert) ([]any, error) {
 		a.ExceptionID, nullableID(a.AssetID), nullableID(a.AssetVersionID), a.AssetLinkSource,
 		a.DetectionName, a.AggregationVersion, a.DetectionKey, a.Shadow, a.PeakSeverity,
 		a.FirstDetectionName, a.LatestDetectionName, a.LatestJudgmentID,
+		a.ExperimentID, a.Arm,
 	}, nil
 }
 
@@ -338,6 +346,18 @@ func (s *Store) ListAlerts(ctx context.Context, orgID string, filter runtime.Ale
 		// Callers may pass either the adapter-native session id or the Backend's
 		// internal agent_sessions id; both must reach the same alert.
 		where += fmt.Sprintf(` AND (scope->>'session_id' = $%d OR scope->>'runtime_session_id' = $%d)`, len(args), len(args))
+	}
+	if filter.ExperimentID != "" {
+		args = append(args, filter.ExperimentID)
+		where += fmt.Sprintf(` AND experiment_id = $%d`, len(args))
+	}
+	if filter.Arm != "" {
+		args = append(args, filter.Arm)
+		where += fmt.Sprintf(` AND arm = $%d`, len(args))
+	}
+	if filter.AgentProduct != "" {
+		args = append(args, filter.AgentProduct)
+		where += fmt.Sprintf(` AND scope->>'agent_product' = $%d`, len(args))
 	}
 
 	page := runtime.AlertPage{Items: []runtime.Alert{}, Limit: limit, Offset: offset}

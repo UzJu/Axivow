@@ -3,7 +3,9 @@ package identity
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -109,3 +111,13 @@ func (s *PolicySigner) Sign(data []byte) []byte {
 
 // PublicKeyPEM exposes the verification key for enrollment responses.
 func (s *PolicySigner) PublicKeyPEM() []byte { return s.pubPEM }
+
+// KeyID returns a stable fingerprint of the signing public key. It is the
+// lowercase hex SHA-256 over the raw Ed25519 public key bytes, so the Agent can
+// compute the same value from the pinned key and reject a command whose key_id
+// does not match.
+func (s *PolicySigner) KeyID() string {
+	pub := s.key.Public().(ed25519.PublicKey)
+	sum := sha256.Sum256(pub)
+	return hex.EncodeToString(sum[:])
+}

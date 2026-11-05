@@ -228,3 +228,72 @@
   font-size: 13px;
   color: var(--acc-slate);
 }
+
+/* ------------------------------------------------------- ledger events */
+.audit-ledger-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 18px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  font-size: 12px;
+  color: var(--acc-slate);
+  background: var(--acc-surface);
+  border: 1px solid var(--acc-rule);
+  border-radius: 10px;
+}
+.audit-ledger-meta strong {
+  color: var(--acc-ink);
+  font-variant-numeric: tabular-nums;
+}
+.audit-ledger-meta code {
+  font-family: var(--acc-mono);
+  font-size: 11px;
+  color: var(--acc-slate);
+}
+.audit-ledger-meta .ant-btn {
+  margin-left: auto;
+}
+.audit-ledger-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.audit-ledger-hash {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.3;
+}
+.audit-ledger-hash code {
+  font-family: var(--acc-mono);
+  font-size: 11px;
+  color: var(--acc-ink);
+}
+.audit-ledger-hash small {
+  font-family: var(--acc-mono);
+  font-size: 10px;
+  color: var(--acc-muted);
+}
+.audit-ledger-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0;
+}
+.audit-ledger-detail pre {
+  max-height: 260px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  font-family: var(--acc-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--acc-ink);
+  background: var(--acc-canvas);
+  border: 1px solid var(--acc-rule-soft);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

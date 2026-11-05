@@ -1,13 +1,25 @@
 import { ReloadOutlined } from '@ant-design/icons';
-import { Alert, App as AntApp, Button, DatePicker, Segmented, Select, Table } from 'antd';
+import {
+  Alert,
+  App as AntApp,
+  Button,
+  DatePicker,
+  Segmented,
+  Select,
+  Table,
+} from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
+import dayjs from 'dayjs';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessSummary, UserGlyph } from '@/components/AccessControl';
 import '@/components/AccessControl/style.less';
+import type {
+  AuditOutcome,
+  AuditRecord,
+  AuditSummary,
+} from '@/services/axivow/audit';
 import { listAudit } from '@/services/axivow/audit';
-import type { AuditOutcome, AuditRecord, AuditSummary } from '@/services/axivow/audit';
 import {
   actionCategories,
   actionMeta,
@@ -20,6 +32,7 @@ import {
   shortId,
 } from './catalog';
 import AuditDetail from './detail';
+import AuditLedgerView from './ledger';
 import './style.less';
 
 const PAGE_SIZE = 30;
@@ -61,6 +74,7 @@ export default function AuditPage() {
   const { message } = AntApp.useApp();
 
   const [rows, setRows] = useState<AuditRecord[]>([]);
+  const [view, setView] = useState<'records' | 'ledger'>('records');
   const [summary, setSummary] = useState<AuditSummary>();
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -198,7 +212,9 @@ export default function AuditPage() {
               <strong>{meta.label}</strong>
               <small>
                 {describeTarget(record.target_type)}
-                {record.target_id ? <code>{shortId(record.target_id)}</code> : null}
+                {record.target_id ? (
+                  <code>{shortId(record.target_id)}</code>
+                ) : null}
               </small>
             </span>
           </div>
@@ -216,7 +232,9 @@ export default function AuditPage() {
           <span className={`audit-outcome is-${meta.tone}`} title={meta.blurb}>
             <i aria-hidden="true" />
             {meta.label}
-            {key === 'failed' ? <small>{describeResult(record.result)}</small> : null}
+            {key === 'failed' ? (
+              <small>{describeResult(record.result)}</small>
+            ) : null}
           </span>
         );
       },
@@ -268,144 +286,174 @@ export default function AuditPage() {
           </p>
         </div>
         <div className="access-head-actions">
-          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
-            刷新
-          </Button>
+          <Segmented
+            value={view}
+            onChange={(value) => setView(value as 'records' | 'ledger')}
+            options={[
+              { label: '操作台账', value: 'records' },
+              { label: '账本事件', value: 'ledger' },
+            ]}
+          />
+          {view === 'records' ? (
+            <Button
+              icon={<ReloadOutlined />}
+              loading={loading}
+              onClick={() => void load()}
+            >
+              刷新
+            </Button>
+          ) : null}
         </div>
       </header>
 
-      <section className="audit-overview" aria-label="审计概要">
-        <AccessSummary
-          items={[
-            { label: '操作总数', value: summary?.total ?? '—', note: rangeLabel },
-            { label: '操作人', value: summary?.actors.length ?? '—' },
-            { label: '成功', value: summary?.outcomes?.success ?? '—' },
-            {
-              label: '需关注',
-              value: attentionCount ?? '—',
-              note: '已发起 / 无样本 / 失败',
-            },
-          ]}
-        />
-        <div className="audit-actors">
-          <span className="audit-actors__label">操作人</span>
-          <button
-            type="button"
-            className={`audit-actor-chip ${actorId ? '' : 'is-selected'}`}
-            aria-pressed={!actorId}
-            onClick={() => setActorId(undefined)}
-          >
-            全部操作人
-            <em>{summary?.total ?? 0}</em>
-          </button>
-          {summary?.actors.map((actor) => (
-            <button
-              key={actor.actor_id}
-              type="button"
-              className={`audit-actor-chip ${actorId === actor.actor_id ? 'is-selected' : ''}`}
-              aria-pressed={actorId === actor.actor_id}
-              title={`${actorLabel(actor)} · ${actor.count} 次操作`}
-              onClick={() => setActorId(actorId === actor.actor_id ? undefined : actor.actor_id)}
-            >
-              <UserGlyph seed={actor.actor_id} size={20} />
-              <span>{actorLabel(actor)}</span>
-              <em>{actor.count}</em>
-            </button>
-          ))}
-          {!summary && loading ? (
-            <span className="audit-actors__hint">正在汇总操作人…</span>
+      {view === 'records' ? (
+        <>
+          <section className="audit-overview" aria-label="审计概要">
+            <AccessSummary
+              items={[
+                {
+                  label: '操作总数',
+                  value: summary?.total ?? '—',
+                  note: rangeLabel,
+                },
+                { label: '操作人', value: summary?.actors.length ?? '—' },
+                { label: '成功', value: summary?.outcomes?.success ?? '—' },
+                {
+                  label: '需关注',
+                  value: attentionCount ?? '—',
+                  note: '已发起 / 无样本 / 失败',
+                },
+              ]}
+            />
+            <div className="audit-actors">
+              <span className="audit-actors__label">操作人</span>
+              <button
+                type="button"
+                className={`audit-actor-chip ${actorId ? '' : 'is-selected'}`}
+                aria-pressed={!actorId}
+                onClick={() => setActorId(undefined)}
+              >
+                全部操作人
+                <em>{summary?.total ?? 0}</em>
+              </button>
+              {summary?.actors.map((actor) => (
+                <button
+                  key={actor.actor_id}
+                  type="button"
+                  className={`audit-actor-chip ${actorId === actor.actor_id ? 'is-selected' : ''}`}
+                  aria-pressed={actorId === actor.actor_id}
+                  title={`${actorLabel(actor)} · ${actor.count} 次操作`}
+                  onClick={() =>
+                    setActorId(
+                      actorId === actor.actor_id ? undefined : actor.actor_id,
+                    )
+                  }
+                >
+                  <UserGlyph seed={actor.actor_id} size={20} />
+                  <span>{actorLabel(actor)}</span>
+                  <em>{actor.count}</em>
+                </button>
+              ))}
+              {!summary && loading ? (
+                <span className="audit-actors__hint">正在汇总操作人…</span>
+              ) : null}
+            </div>
+          </section>
+
+          {error ? (
+            <Alert
+              type="error"
+              showIcon
+              title="审计记录加载失败"
+              description={error}
+              style={{ marginBottom: 16 }}
+              action={
+                <Button size="small" onClick={() => void load()}>
+                  重试
+                </Button>
+              }
+            />
           ) : null}
-        </div>
-      </section>
 
-      {error ? (
-        <Alert
-          type="error"
-          showIcon
-          title="审计记录加载失败"
-          description={error}
-          style={{ marginBottom: 16 }}
-          action={
-            <Button size="small" onClick={() => void load()}>
-              重试
-            </Button>
-          }
-        />
-      ) : null}
+          <div className="access-toolbar">
+            <Select
+              allowClear
+              showSearch={{ optionFilterProp: 'label' }}
+              placeholder="全部操作类型"
+              aria-label="按操作类型筛选"
+              style={{ width: 220 }}
+              value={action}
+              onChange={(value) => setAction(value)}
+              options={actionOptions}
+            />
+            <Segmented
+              value={outcome ?? 'all'}
+              onChange={(value) =>
+                setOutcome(
+                  value === 'all' ? undefined : (value as AuditOutcome),
+                )
+              }
+              options={outcomeOptions}
+            />
+            <DatePicker.RangePicker
+              showTime={{ format: 'HH:mm' }}
+              format="YYYY-MM-DD HH:mm"
+              presets={rangePresets}
+              allowClear
+              placeholder={['开始时间', '结束时间']}
+              aria-label="按时间范围筛选"
+              style={{ width: 340 }}
+              value={range}
+              onChange={(dates) => {
+                if (!dates?.[0] || !dates?.[1]) {
+                  setRange(null);
+                  return;
+                }
+                setRange([dates[0], dates[1]]);
+              }}
+            />
+            {hasFilters ? (
+              <Button type="link" onClick={resetFilters}>
+                清除筛选
+              </Button>
+            ) : null}
+          </div>
 
-      <div className="access-toolbar">
-        <Select
-          allowClear
-          showSearch={{ optionFilterProp: 'label' }}
-          placeholder="全部操作类型"
-          aria-label="按操作类型筛选"
-          style={{ width: 220 }}
-          value={action}
-          onChange={(value) => setAction(value)}
-          options={actionOptions}
-        />
-        <Segmented
-          value={outcome ?? 'all'}
-          onChange={(value) =>
-            setOutcome(value === 'all' ? undefined : (value as AuditOutcome))
-          }
-          options={outcomeOptions}
-        />
-        <DatePicker.RangePicker
-          showTime={{ format: 'HH:mm' }}
-          format="YYYY-MM-DD HH:mm"
-          presets={rangePresets}
-          allowClear
-          placeholder={['开始时间', '结束时间']}
-          aria-label="按时间范围筛选"
-          style={{ width: 340 }}
-          value={range}
-          onChange={(dates) => {
-            if (!dates?.[0] || !dates?.[1]) {
-              setRange(null);
-              return;
-            }
-            setRange([dates[0], dates[1]]);
-          }}
-        />
-        {hasFilters ? (
-          <Button type="link" onClick={resetFilters}>
-            清除筛选
-          </Button>
-        ) : null}
-      </div>
+          <div className="access-card">
+            <Table<AuditRecord>
+              className="access-table audit-table"
+              rowKey="id"
+              size="medium"
+              columns={columns}
+              dataSource={rows}
+              loading={loading}
+              pagination={false}
+              locale={{ emptyText }}
+              scroll={{ x: 980 }}
+              onRow={(record) => ({
+                onClick: () => setActive(record),
+                style: { cursor: 'pointer' },
+              })}
+            />
+          </div>
 
-      <div className="access-card">
-        <Table<AuditRecord>
-          className="access-table audit-table"
-          rowKey="id"
-          size="medium"
-          columns={columns}
-          dataSource={rows}
-          loading={loading}
-          pagination={false}
-          locale={{ emptyText }}
-          scroll={{ x: 980 }}
-          onRow={(record) => ({
-            onClick: () => setActive(record),
-            style: { cursor: 'pointer' },
-          })}
-        />
-      </div>
+          <div className="audit-foot">
+            <span>
+              已加载 {rows.length} 条
+              {nextCursor ? '，还有更早的记录' : '，已到最早记录'}
+            </span>
+            {nextCursor ? (
+              <Button loading={loadingMore} onClick={() => void loadMore()}>
+                加载更早记录
+              </Button>
+            ) : null}
+          </div>
 
-      <div className="audit-foot">
-        <span>
-          已加载 {rows.length} 条
-          {nextCursor ? '，还有更早的记录' : '，已到最早记录'}
-        </span>
-        {nextCursor ? (
-          <Button loading={loadingMore} onClick={() => void loadMore()}>
-            加载更早记录
-          </Button>
-        ) : null}
-      </div>
-
-      <AuditDetail record={active} onClose={() => setActive(undefined)} />
+          <AuditDetail record={active} onClose={() => setActive(undefined)} />
+        </>
+      ) : (
+        <AuditLedgerView />
+      )}
     </div>
   );
 }

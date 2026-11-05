@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
@@ -260,59 +261,101 @@ func (s *server) handleListActions(w http.ResponseWriter, r *http.Request) {
 }
 
 type killSwitchRequest struct {
-	TargetType     string `json:"target_type"`
-	TargetID       string `json:"target_id"`
-	Reason         string `json:"reason"`
-	IdempotencyKey string `json:"idempotency_key"`
+	TargetType     string            `json:"target_type"`
+	TargetID       string            `json:"target_id"`
+	Product        string            `json:"product"`
+	Parameters     map[string]string `json:"parameters"`
+	Reason         string            `json:"reason"`
+	IdempotencyKey string            `json:"idempotency_key"`
 }
 
+type killSwitchBatchResponse struct {
+	Batch           runtime.ActionBatch  `json:"batch"`
+	Actions         []runtime.Action     `json:"actions"`
+	ApprovalRequest *approvalRequestJSON `json:"approval_request,omitempty"`
+	PendingApproval bool                 `json:"pending_approval"`
+}
+
+func isBatchKillTarget(targetType string) bool {
+	switch targetType {
+	case runtime.TargetTypeEndpointGroup, runtime.TargetTypeDeviceGroup:
+		return true
+	default:
+		return false
+	}
+}
+
+// handleIssueKillSwitch 走 ActionService 的目标解析/授权/审批链路。单目标
+// （endpoint/session/agent）返回一个 action；组目标展开为批次与逐端点子
+// action。权限与审计保持既有 actions:issue / action.kill_switch 语义。
 func (s *server) handleIssueKillSwitch(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	var req killSwitchRequest
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
+	if s.actions == nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "动作服务不可用")
 		return
 	}
+	var req killSwitchRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON 或包含未知字段")
+		return
+	}
+	req.TargetType = strings.TrimSpace(req.TargetType)
+	req.TargetID = strings.TrimSpace(req.TargetID)
+	req.IdempotencyKey = strings.TrimSpace(req.IdempotencyKey)
 	if req.TargetType == "" || req.TargetID == "" || req.IdempotencyKey == "" {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "缺少必填字段")
 		return
 	}
-	action, err := s.runtime.CreateAction(r.Context(), p.User.OrganizationID, runtime.Action{
+	switch req.TargetType {
+	case runtime.TargetTypeEndpoint, runtime.TargetTypeSession, runtime.TargetTypeAgent,
+		runtime.TargetTypeEndpointGroup, runtime.TargetTypeDeviceGroup:
+	default:
+		writeError(w, r, http.StatusBadRequest, "invalid_target_type",
+			"target_type 需要为 endpoint、session、agent、endpoint_group 或 device_group")
+		return
+	}
+	params := make(map[string]string, len(req.Parameters)+1)
+	for key, value := range req.Parameters {
+		params[key] = value
+	}
+	if product := strings.TrimSpace(req.Product); product != "" {
+		params["product"] = product
+	}
+	intent := runtime.ActionIntent{
 		Type:           "kill_switch",
 		TargetType:     req.TargetType,
 		TargetID:       req.TargetID,
-		Status:         runtime.ActionRequested,
+		Parameters:     params,
 		Reason:         req.Reason,
 		IdempotencyKey: req.IdempotencyKey,
-	})
-	if err != nil {
-		writeError(w, r, http.StatusConflict, "duplicate_action", err.Error())
-		return
+		RequestedBy:    p.User.ID,
 	}
-	writeJSON(w, http.StatusAccepted, action)
-	s.recordAudit(r, "action.kill_switch", req.TargetType, req.TargetID, "requested", nil)
-}
-
-type recoverRequest struct {
-	Reason         string `json:"reason"`
-	IdempotencyKey string `json:"idempotency_key"`
-}
-
-func (s *server) handleRecoverAction(w http.ResponseWriter, r *http.Request) {
-	p, _ := principalFrom(r.Context())
-	var req recoverRequest
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "请求体不是有效 JSON")
-		return
-	}
-	action, err := s.runtime.UpdateActionStatus(r.Context(), p.User.OrganizationID, r.PathValue("id"), runtime.ActionRecovered, req.Reason)
-	if err != nil {
-		if errors.Is(err, runtime.ErrNotFound) {
-			writeError(w, r, http.StatusNotFound, "not_found", "操作不存在")
+	if isBatchKillTarget(req.TargetType) {
+		result, err := s.actions.CreateBatch(r.Context(), authorizationPrincipal(p), intent)
+		if err != nil {
+			s.writeActionError(w, r, err)
 			return
 		}
-		writeError(w, r, http.StatusInternalServerError, "internal_error", "记录恢复失败")
+		out := killSwitchBatchResponse{
+			Batch:           result.Batch,
+			Actions:         result.Actions,
+			PendingApproval: result.PendingApproval,
+		}
+		if result.ApprovalRequest != nil {
+			request := approvalRequestResponse(*result.ApprovalRequest)
+			out.ApprovalRequest = &request
+		}
+		writeJSON(w, http.StatusAccepted, out)
+		s.recordAudit(r, "action.kill_switch", req.TargetType, req.TargetID, "requested", nil)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, action)
+	result, err := s.actions.Create(r.Context(), authorizationPrincipal(p), intent)
+	if err != nil {
+		s.writeActionError(w, r, err)
+		return
+	}
+	// Single-target responses keep the frozen Action schema shape; the linked
+	// approval request is visible through approval_request_id.
+	writeJSON(w, http.StatusAccepted, result.Action)
+	s.recordAudit(r, "action.kill_switch", req.TargetType, req.TargetID, "requested", nil)
 }

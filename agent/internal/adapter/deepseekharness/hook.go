@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -12,19 +13,37 @@ import (
 // the spool; only agent/pre-step and tools/pre-execute can emit a denial.
 // Malformed input becomes a coverage gap and is never treated as a safe
 // observation.
-func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, instanceID string) error {
-	return handleHook(stdin, stdout, p, spoolPath, instanceID, true)
+//
+// source is the product-neutral policy snapshot the helper and the CLI fallback
+// both pass. Accepting runtime.PolicySource keeps DeepSeek on the same seam as
+// every other adapter; legacy runtime.Policy snapshots still work through
+// Policy.AsPolicyBundle.
+func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, instanceID string) error {
+	return handleHook(stdin, stdout, source, spoolPath, instanceID, true, synchronousDecision)
 }
 
 // HandleHook evaluates one envelope with the deployment's enabled switch. A
 // disabled integration keeps discovery but returns an explicit allow, so the
 // plugin does not fall into its fail_closed branch merely because the
 // integration was switched off.
-func (a *Adapter) HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, instanceID string) error {
-	return handleHook(stdin, stdout, p, spoolPath, instanceID, a.Enabled())
+func (a *Adapter) HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, instanceID string) error {
+	return handleHook(stdin, stdout, source, spoolPath, instanceID, a.Enabled(), synchronousDecision)
 }
 
-func handleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, instanceID string, enabled bool) error {
+// hookEvaluator is the synchronous decision seam. Tests inject a deny-capable
+// evaluator so the deny output is exercised end to end without inventing a
+// DeepSeek self-protection mapping (there is none yet; an unknown product must
+// not be guessed at).
+type hookEvaluator func(adapter.RuntimeEvent) (runtime.Decision, bool)
+
+// synchronousDecision is the production evaluator: always-on self-protection,
+// independent of the downloaded policy mode. Contextual AI judgment is applied
+// by the per-user helper after this handler returns.
+func synchronousDecision(e adapter.RuntimeEvent) (runtime.Decision, bool) {
+	return runtime.SynchronousDecision(e, false)
+}
+
+func handleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, instanceID string, enabled bool, decide hookEvaluator) error {
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookBytes+1))
 	if err != nil {
 		return err
@@ -48,14 +67,17 @@ func handleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		return writeDisabledDecision(stdout, event.EventName)
 	}
 
+	policy := source.AsPolicyBundle()
 	normalized := normalize(event)
-	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
+	// DLP detectors live in the sensitive section; a legacy single-section
+	// snapshot is wrapped into the same shape by AsPolicyBundle.
+	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), productID, normalized.Fields)
 	// Local detection rules are removed. Only always-on self-protection can
 	// produce a deterministic decision; contextual judgment is applied by the
 	// per-user helper when the product is wired to it.
-	decision, _ := runtime.SynchronousDecision(normalized, false)
+	decision, _ := decide(normalized)
 
-	recordBridgeEvents(spoolPath, event, normalized, data, p, dlp, decision, effectiveInstance)
+	recordBridgeEvents(spoolPath, event, normalized, data, policy.Sensitive, dlp, decision, effectiveInstance)
 	return writeDecision(stdout, event.EventName, decision)
 }
 

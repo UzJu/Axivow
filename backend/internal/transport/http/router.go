@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/assessment"
+	"github.com/UzJu/Axivow/backend/internal/audit"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
@@ -27,9 +29,12 @@ type Options struct {
 	Assets                     inventory.AssetStore
 	ModelUsage                 inventory.ModelUsageStore
 	Policies                   policy.Store
+	Approvals                  approval.Service
+	Actions                    *runtime.ActionService
 	Runtime                    runtime.Store
 	Judgments                  judgment.Store
 	Assessments                assessment.Store
+	Ledger                     audit.LedgerStore
 	SessionIdle                time.Duration
 	SessionAbsolute            time.Duration
 	EnrollmentTTL              time.Duration
@@ -60,9 +65,12 @@ type server struct {
 	assets                     inventory.AssetStore
 	modelUsage                 inventory.ModelUsageStore
 	policies                   policy.Store
+	approvals                  approval.Service
+	actions                    *runtime.ActionService
 	runtime                    runtime.Store
 	judgments                  judgment.Store
 	assessments                assessment.Store
+	ledger                     audit.LedgerStore
 	sessionIdle                time.Duration
 	sessionAbsolute            time.Duration
 	enrollmentTTL              time.Duration
@@ -93,9 +101,12 @@ func NewRouter(opts Options) http.Handler {
 		assets:                     opts.Assets,
 		modelUsage:                 opts.ModelUsage,
 		policies:                   opts.Policies,
+		approvals:                  opts.Approvals,
+		actions:                    opts.Actions,
 		runtime:                    opts.Runtime,
 		judgments:                  opts.Judgments,
 		assessments:                opts.Assessments,
+		ledger:                     opts.Ledger,
 		sessionIdle:                opts.SessionIdle,
 		sessionAbsolute:            opts.SessionAbsolute,
 		enrollmentTTL:              opts.EnrollmentTTL,
@@ -227,7 +238,9 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/related-skills", s.wrap(s.handleAlertRelatedSkills, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/conversation", s.wrap(s.handleGetAlertConversation, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/detections", s.wrap(s.handleListAlertDetections, identity.PermRuntimeRead))
-	mux.Handle("GET /api/v1/runtime/detection-quality", s.wrap(s.handleDetectionQuality, identity.PermRuntimeJudgmentRead))
+	mux.Handle("GET /api/v1/runtime/detection-quality", s.wrap(s.handleDetectionQualityByArm, identity.PermRuntimeJudgmentRead))
+	mux.Handle("GET /api/v1/runtime/detection-rollouts", s.wrap(s.handleListDetectionRollouts, identity.PermPoliciesRead))
+	mux.Handle("POST /api/v1/runtime/detection-rollouts", s.wrap(s.handleCreateDetectionRollout, identity.PermPoliciesDraft))
 	mux.Handle("GET /api/v1/runtime/detection-campaigns", s.wrap(s.handleListDetectionCampaigns, identity.PermRuntimeJudgmentRead))
 	mux.Handle("GET /api/v1/runtime/detection-feedback-candidates", s.wrap(s.handleDetectionFeedbackCandidates, identity.PermRuntimeJudgmentRead))
 	mux.Handle("GET /api/v1/runtime/detection-findings", s.wrap(s.handleListDetectionFindings, identity.PermRuntimeJudgmentRead))
@@ -251,7 +264,17 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/sessions/{id}/conversation", s.wrap(s.handleGetSessionConversation, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/events/{eventID}", s.wrap(s.handleGetSessionEvent, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/stream", s.wrap(s.handleSessionStream, identity.PermRuntimeRead))
-	mux.Handle("GET /api/v1/actions", s.wrap(s.handleListActions, identity.PermActionsIssue))
+	// Control action intents: authorization + approval gate before any runnable
+	// action exists. When the action service is not wired (older embeddings) the
+	// legacy read/create routes stay available.
+	if opts.Actions != nil {
+		mux.Handle("GET /api/v1/actions", s.wrap(s.handleActionList, identity.PermActionsRead))
+		mux.Handle("POST /api/v1/actions", s.wrap(s.handleActionCreate, identity.PermActionsIssue))
+		mux.Handle("GET /api/v1/actions/{id}", s.wrap(s.handleActionGet, identity.PermActionsRead))
+		mux.Handle("POST /api/v1/actions/{id}/cancel", s.wrap(s.handleActionCancel, identity.PermActionsCancel))
+	} else {
+		mux.Handle("GET /api/v1/actions", s.wrap(s.handleListActions, identity.PermActionsIssue))
+	}
 	mux.Handle("POST /api/v1/actions/kill-switch", s.wrap(s.handleIssueKillSwitch, identity.PermActionsIssue))
 	mux.Handle("POST /api/v1/actions/{id}/recover", s.wrap(s.handleRecoverAction, identity.PermActionsRecover))
 	mux.Handle("POST /api/v1/actions/skill-disposition", s.wrap(s.handleSkillDisposition, identity.PermActionsIssue))
@@ -260,6 +283,20 @@ func NewRouter(opts Options) http.Handler {
 
 	// Audit.
 	mux.Handle("GET /api/v1/audit", s.wrap(s.handleListAudit, identity.PermAuditRead))
+	// Append-only ledger: seq-paged events, range verification and a bounded
+	// synchronous JSONL export. The legacy audit_records listing stays above.
+	mux.Handle("GET /api/v1/audit/events", s.wrap(s.handleListAuditEvents, identity.PermAuditRead))
+	mux.Handle("GET /api/v1/audit/verify", s.wrap(s.handleVerifyAudit, identity.PermAuditVerify))
+	mux.Handle("POST /api/v1/audit/export", s.wrap(s.handleExportAudit, identity.PermAuditExport))
+
+	// Approval registry: request, approve/deny and revoke short-lived grants.
+	if opts.Approvals != nil {
+		mux.Handle("GET /api/v1/approval-requests", s.wrap(s.handleListApprovalRequests, identity.PermApprovalsRead))
+		mux.Handle("POST /api/v1/approval-requests", s.wrap(s.handleCreateApprovalRequest, identity.PermActionsIssue))
+		mux.Handle("POST /api/v1/approval-requests/{id}/approve", s.wrap(s.handleApproveApprovalRequest, identity.PermApprovalsGrant))
+		mux.Handle("POST /api/v1/approval-requests/{id}/deny", s.wrap(s.handleDenyApprovalRequest, identity.PermApprovalsGrant))
+		mux.Handle("POST /api/v1/approval-grants/{id}/revoke", s.wrap(s.handleRevokeApprovalGrant, identity.PermApprovalsRevoke))
+	}
 
 	// Assessments and findings.
 	mux.Handle("GET /api/v1/skill-assessments", s.wrap(s.handleSkillTasks, identity.PermFindingsRead))

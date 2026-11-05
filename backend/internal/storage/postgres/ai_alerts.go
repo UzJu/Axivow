@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -21,7 +23,179 @@ const aiAlertProtectionID = "runtime.ai-context"
 
 type aiAlertQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
+	Query(context.Context, string, ...any) (pgx.Rows, error)
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+// errNativeSessionAmbiguous marks a native session that maps to more than one
+// equally-ranked internal row. Callers must leave the runtime session id empty
+// instead of picking one arbitrarily.
+var errNativeSessionAmbiguous = errors.New("native_session_ambiguous")
+
+// aiAlertSessionScope is the internal session projection used to build an AI
+// alert scope.
+type aiAlertSessionScope struct {
+	EndpointID      string
+	NativeSessionID string
+	AgentProduct    string
+	AgentInstanceID string
+	OSUserID        string
+}
+
+// alertScopeForSession loads the internal session fields needed to build an AI
+// alert scope. found=false means the id is not an internal session in orgID.
+func (s *Store) alertScopeForSession(ctx context.Context, q aiAlertQuerier, orgID, sessionID string) (aiAlertSessionScope, bool, error) {
+	var scope aiAlertSessionScope
+	err := q.QueryRow(ctx, `
+SELECT endpoint_id, COALESCE(native_session_id, ''), agent_product,
+       agent_instance_id, os_user_id
+FROM agent_sessions
+WHERE organization_id = $1 AND id::text = $2`, orgID, sessionID).Scan(
+		&scope.EndpointID, &scope.NativeSessionID, &scope.AgentProduct,
+		&scope.AgentInstanceID, &scope.OSUserID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return aiAlertSessionScope{}, false, nil
+	}
+	if err != nil {
+		return aiAlertSessionScope{}, false, err
+	}
+	return scope, true, nil
+}
+
+// ResolveNativeSession maps a product-native session to exactly one internal
+// agent_sessions id. Organization scope is mandatory. endpointID and
+// agentProduct are hard filters when provided; osUserID, agentInstanceID,
+// product and last_event_at order the remaining rows. Two rows with the same
+// rank are ambiguous and return errNativeSessionAmbiguous; callers must not
+// guess.
+func (s *Store) ResolveNativeSession(ctx context.Context, orgID, endpointID, osUserID, agentInstanceID, product, nativeSessionID string) (string, error) {
+	return s.resolveNativeSession(ctx, s.pool, orgID, endpointID, osUserID, agentInstanceID, product, nativeSessionID)
+}
+
+func (s *Store) resolveNativeSession(ctx context.Context, q aiAlertQuerier, orgID, endpointID, osUserID, agentInstanceID, product, nativeSessionID string) (string, error) {
+	nativeSessionID = strings.TrimSpace(nativeSessionID)
+	if strings.TrimSpace(orgID) == "" || nativeSessionID == "" {
+		return "", nil
+	}
+	endpointID = strings.TrimSpace(endpointID)
+	if endpointID != "" && !looksLikeInternalUUID(endpointID) {
+		// A malformed endpoint scope must never widen the search to other
+		// endpoints of the organization.
+		return "", nil
+	}
+	rows, err := q.Query(ctx, `
+WITH ranked AS (
+  SELECT id::text AS id,
+         COALESCE(endpoint_id = NULLIF($2, '')::uuid, false) AS endpoint_match,
+         COALESCE(agent_product = NULLIF($4, ''), false) AS product_match,
+         COALESCE(os_user_id = NULLIF($5, ''), false) AS os_user_match,
+         COALESCE(agent_instance_id = NULLIF($6, ''), false) AS instance_match,
+         COALESCE(last_event_at, 'epoch'::timestamptz) AS last_event_at
+  FROM agent_sessions
+  WHERE organization_id = $1
+    AND native_session_id = $3
+    AND ($2 = '' OR endpoint_id = NULLIF($2, '')::uuid)
+    AND ($4 = '' OR agent_product = NULLIF($4, ''))
+)
+SELECT id, endpoint_match, product_match, os_user_match, instance_match, last_event_at
+FROM ranked
+ORDER BY endpoint_match DESC, product_match DESC, os_user_match DESC,
+         instance_match DESC, last_event_at DESC, id
+LIMIT 2`, orgID, endpointID, nativeSessionID, strings.TrimSpace(product),
+		strings.TrimSpace(osUserID), strings.TrimSpace(agentInstanceID))
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+
+	type candidate struct {
+		id            string
+		endpointMatch bool
+		productMatch  bool
+		osUserMatch   bool
+		instanceMatch bool
+		lastEventAt   time.Time
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.id, &c.endpointMatch, &c.productMatch,
+			&c.osUserMatch, &c.instanceMatch, &c.lastEventAt); err != nil {
+			return "", err
+		}
+		candidates = append(candidates, c)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	if len(candidates) > 1 {
+		a, b := candidates[0], candidates[1]
+		if a.endpointMatch == b.endpointMatch && a.productMatch == b.productMatch &&
+			a.osUserMatch == b.osUserMatch && a.instanceMatch == b.instanceMatch &&
+			a.lastEventAt.Equal(b.lastEventAt) {
+			return "", errNativeSessionAmbiguous
+		}
+	}
+	return candidates[0].id, nil
+}
+
+// canonicalJudgmentSession returns the internal session id to persist for a
+// judgment. An internal id already visible in orgID is returned unchanged. A
+// non-internal (native) id is resolved deterministically; when it cannot be
+// resolved the caller keeps its original value and no alert is created.
+func (s *Store) canonicalJudgmentSession(ctx context.Context, q aiAlertQuerier, orgID, sessionID, endpointID string) (string, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", nil
+	}
+	var exists bool
+	if err := q.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM agent_sessions WHERE organization_id = $1 AND id::text = $2
+)`, orgID, sessionID).Scan(&exists); err != nil {
+		return "", err
+	}
+	if exists {
+		return sessionID, nil
+	}
+	// An internal-shaped id that is not visible in this organization is never
+	// reinterpreted as a native session: that would cross tenant scope.
+	if looksLikeInternalUUID(sessionID) {
+		return "", nil
+	}
+	resolved, err := s.resolveNativeSession(ctx, q, orgID, endpointID, "", "", "", sessionID)
+	if errors.Is(err, errNativeSessionAmbiguous) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
+// looksLikeInternalUUID accepts the canonical 8-4-4-4-12 hex form without
+// pulling in an extra dependency. It only decides whether an id claims to be
+// an internal agent_sessions id; existence is verified by a query.
+func looksLikeInternalUUID(value string) bool {
+	if len(value) != 36 {
+		return false
+	}
+	for i, r := range value {
+		switch i {
+		case 8, 13, 18, 23:
+			if r != '-' {
+				return false
+			}
+		default:
+			if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // upsertAIAlert turns a risk-bearing continuous judgment into a persistent,
@@ -30,7 +204,8 @@ type aiAlertQuerier interface {
 // policy-decision execution evidence. Shadow judgments still produce an alert
 // (the judgment carries the shadow flag); they never claim an actual block.
 func (s *Store) upsertAIAlert(ctx context.Context, q aiAlertQuerier, j judgment.Judgment) (string, error) {
-	if strings.TrimSpace(j.AlertID) != "" || strings.TrimSpace(j.SessionID) == "" {
+	sessionID := strings.TrimSpace(j.SessionID)
+	if strings.TrimSpace(j.AlertID) != "" || sessionID == "" {
 		return "", nil
 	}
 	if strings.TrimSpace(j.RuleID) != "" || j.Status != judgment.StatusSucceeded {
@@ -39,25 +214,59 @@ func (s *Store) upsertAIAlert(ctx context.Context, q aiAlertQuerier, j judgment.
 	if j.Verdict != judgment.VerdictMalicious && j.Verdict != judgment.VerdictSuspicious {
 		return "", nil
 	}
-	var scope runtime.AlertScope
-	var nativeSession, product, instance, osUser string
-	err := q.QueryRow(ctx, `
-SELECT endpoint_id, COALESCE(native_session_id, ''), agent_product,
-       agent_instance_id, os_user_id
-FROM agent_sessions
-WHERE organization_id = $1 AND id::text = $2`, j.OrganizationID, j.SessionID).Scan(
-		&scope.EndpointID, &nativeSession, &product, &instance, &osUser)
+	// Experiment projection: control never alerts; shadow is count-only unless
+	// explicitly off; canary/primary follow the projection gate. The judgment
+	// row and findings are still persisted with their arm.
+	if reason := judgment.AlertSuppressedReason(j); reason != "" {
+		slog.Warn("AI 告警按实验投影抑制",
+			"no_alert_reason", reason,
+			"organization_id", j.OrganizationID,
+			"experiment_id", j.ExperimentID,
+			"arm", j.Arm)
+		return "", nil
+	}
+	loaded, found, err := s.alertScopeForSession(ctx, q, j.OrganizationID, sessionID)
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			return "", nil
-		}
 		return "", err
 	}
-	scope.SessionID = nativeSession
-	scope.RuntimeSessionID = j.SessionID
-	scope.AgentProduct = product
-	scope.AgentInstanceID = instance
-	scope.OSUserID = osUser
+	if !found && !looksLikeInternalUUID(sessionID) {
+		// Second fallback: older callers may still carry the product-native
+		// session. Resolve it inside the same organization; never guess among
+		// multiple equally-ranked rows.
+		resolved, resolveErr := s.resolveNativeSession(ctx, q, j.OrganizationID, j.EndpointID, "", "", "", sessionID)
+		switch {
+		case errors.Is(resolveErr, errNativeSessionAmbiguous):
+			slog.Warn("AI 告警跳过：原生会话匹配到多个内部会话",
+				"no_alert_reason", "native_session_ambiguous",
+				"organization_id", j.OrganizationID, "endpoint_id", j.EndpointID)
+			return "", nil
+		case resolveErr != nil:
+			return "", resolveErr
+		case resolved == "":
+			slog.Warn("AI 告警跳过：原生会话未解析到内部 ID",
+				"no_alert_reason", "native_session_unresolved",
+				"organization_id", j.OrganizationID, "endpoint_id", j.EndpointID)
+			return "", nil
+		default:
+			sessionID = resolved
+			j.SessionID = resolved
+			loaded, found, err = s.alertScopeForSession(ctx, q, j.OrganizationID, sessionID)
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	if !found {
+		return "", nil
+	}
+	scope := runtime.AlertScope{
+		EndpointID:       loaded.EndpointID,
+		SessionID:        loaded.NativeSessionID,
+		RuntimeSessionID: sessionID,
+		AgentProduct:     loaded.AgentProduct,
+		AgentInstanceID:  loaded.AgentInstanceID,
+		OSUserID:         loaded.OSUserID,
+	}
 
 	severity := aiAlertSeverity(j)
 	category := "ai.context"
@@ -86,7 +295,7 @@ WHERE organization_id = $1 AND id::text = $2`, j.OrganizationID, j.SessionID).Sc
 		modelVersion = j.ModelProfile
 	}
 	name := aiAlertName(j.DetectionName)
-	key := aiAlertDedupKey(j.SessionID, category, j.Categories, j.ControlPoint)
+	key := aiAlertDedupKey(j.SessionID, category, j.Categories, j.ControlPoint, j.ExperimentID, j.Arm)
 	alert := runtime.Alert{
 		OrganizationID:      j.OrganizationID,
 		DedupKey:            key,
@@ -94,6 +303,8 @@ WHERE organization_id = $1 AND id::text = $2`, j.OrganizationID, j.SessionID).Sc
 		DetectionName:       name,
 		AggregationVersion:  2,
 		DetectionKey:        key,
+		ExperimentID:        j.ExperimentID,
+		Arm:                 j.Arm,
 		Shadow:              j.Shadow,
 		PeakSeverity:        severity,
 		FirstDetectionName:  name,
@@ -184,10 +395,17 @@ func severityRankAI(severity string) int {
 	}
 }
 
-func aiAlertDedupKey(sessionID, primaryCategory string, categories []string, controlPoint string) string {
+// aiAlertDedupKey keeps experiment alerts in their own aggregation lane. An
+// experiment alert must never merge into a non-experiment alert (or another
+// arm's alert), because that would make historical counts and severity
+// unattributable. Non-experiment keys are unchanged for compatibility.
+func aiAlertDedupKey(sessionID, primaryCategory string, categories []string, controlPoint, experimentID, arm string) string {
 	sorted := append([]string(nil), categories...)
 	sort.Strings(sorted)
 	sum := sha256.Sum256([]byte(strings.Join(sorted, ",")))
 	key := "ai|v2|" + sessionID + "|" + primaryCategory + "|" + controlPoint
+	if experimentID = strings.TrimSpace(experimentID); experimentID != "" {
+		key += "|exp:" + experimentID + "|arm:" + strings.TrimSpace(arm)
+	}
 	return key + "|" + hex.EncodeToString(sum[:4])
 }

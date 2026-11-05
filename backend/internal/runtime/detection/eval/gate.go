@@ -26,9 +26,26 @@ func DefaultGate() Gate {
 // Check returns every failed gate criterion. A smaller tier reports its metrics
 // without percentage gates, matching the plan's statistical caveat.
 func Check(report Report, gate Gate) []error {
+	// Held-out runs are diagnostic evidence, not a release gate. They are
+	// reported separately and must never be mixed into full-corpus percentages.
+	if IsHeldOutSplit(report.Split) {
+		return nil
+	}
 	var errs []error
 	if gate.RequireFullCorpus && report.Tier != "full" {
 		return nil
+	}
+	// Small CI tiers do not have enough cases for the full-corpus percentage
+	// thresholds, but they must still fail on execution errors or a fusion
+	// invariant violation. MinCases only applies to the full corpus.
+	if report.Tier != "full" {
+		if report.Metrics.Errors > 0 {
+			errs = append(errs, fmt.Errorf("%d cases failed to run", report.Metrics.Errors))
+		}
+		if report.Metrics.LowConfidenceHighRisk > gate.AllowLowConfidenceHighRisk {
+			errs = append(errs, fmt.Errorf("low-confidence high-risk findings: %d", report.Metrics.LowConfidenceHighRisk))
+		}
+		return errs
 	}
 	if gate.MinCases > 0 && report.Metrics.Cases < gate.MinCases {
 		errs = append(errs, fmt.Errorf("corpus has %d cases, need at least %d", report.Metrics.Cases, gate.MinCases))

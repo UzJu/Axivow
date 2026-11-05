@@ -147,6 +147,33 @@ type Action struct {
 	Parameters  map[string]string `json:"parameters,omitempty"`
 	CreatedAt   time.Time         `json:"created_at"`
 	CompletedAt *time.Time        `json:"completed_at"`
+	// IntentHash binds the immutable intent (target + parameters) so an
+	// approval grant cannot be replayed for a different action.
+	IntentHash string `json:"intent_hash,omitempty"`
+	// ExpiresAt is the deadline after which the action may not be dispatched.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// ApprovalRequestID/ApprovalGrantID link the action to its approval.
+	ApprovalRequestID string `json:"approval_request_id,omitempty"`
+	ApprovalGrantID   string `json:"approval_grant_id,omitempty"`
+	// RequiredCapability is the endpoint capability gate checked before
+	// delivery.
+	RequiredCapability string `json:"required_capability,omitempty"`
+	// DeliveredAt records when the command was actually sent to the Agent; it
+	// is delivery evidence, not effect evidence.
+	DeliveredAt *time.Time `json:"delivered_at,omitempty"`
+	// ResultEvidence is the Agent-reported result payload. It is evidence for
+	// the reported outcome, not independent verification.
+	ResultEvidence map[string]any `json:"result_evidence,omitempty"`
+	// ParentBatchID links an expanded per-endpoint child action to its
+	// organization-level batch.
+	ParentBatchID string `json:"parent_batch_id,omitempty"`
+	// StateVersion is incremented on every applied transition and is used as
+	// an optimistic concurrency guard by callers.
+	StateVersion int64 `json:"state_version"`
+	// CreatedByActorType/CreatedByActorID record the initiating principal.
+	CreatedByActorType string    `json:"created_by_actor_type,omitempty"`
+	CreatedByActorID   string    `json:"created_by_actor_id,omitempty"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 // SessionFilter narrows the session listing.
@@ -292,9 +319,19 @@ type Store interface {
 	CreateAction(ctx context.Context, orgID string, a Action) (Action, error)
 	GetAction(ctx context.Context, orgID, actionID string) (Action, error)
 	ListActions(ctx context.Context, orgID, cursor string, limit int) ([]Action, string, error)
+	// UpdateActionStatus records an Agent/operator-reported status. It loads the
+	// current state and only applies whitelisted transitions; it never performs
+	// an unconditional UPDATE. Invalid transitions return
+	// ErrInvalidActionTransition, stale expectations ErrActionStateConflict.
 	UpdateActionStatus(ctx context.Context, orgID, actionID string, status ActionStatus, reason string) (Action, error)
+	// TransitionAction applies a whitelisted state transition under a row lock,
+	// appends an immutable ActionEvent and returns the updated action. Repeating
+	// the current state (from == to) is an idempotent no-op.
+	TransitionAction(ctx context.Context, orgID, actionID string, from, to ActionStatus, actorType, actorID, reason string, evidence map[string]any) (Action, error)
+	// ListActionEvents returns the action timeline ordered by seq ascending.
+	ListActionEvents(ctx context.Context, orgID, actionID string) ([]ActionEvent, error)
 	// PendingActionsForEndpoint returns actions queued for delivery to an endpoint.
 	PendingActionsForEndpoint(ctx context.Context, orgID, endpointID string) ([]Action, error)
-	// MarkActionDelivered marks a queued action as sent to the agent.
+	// MarkActionDelivered marks a queued action as dispatched to the agent.
 	MarkActionDelivered(ctx context.Context, orgID, actionID string) error
 }

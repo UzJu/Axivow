@@ -112,13 +112,26 @@ type Judgment struct {
 	ContextCoverage json.RawMessage `json:"context_coverage,omitempty"`
 	TriggerKind     TriggerKind     `json:"trigger_kind"`
 	Shadow          bool            `json:"shadow"`
-	CacheHit        bool            `json:"cache_hit"`
-	InputTokens     int             `json:"input_tokens"`
-	OutputTokens    int             `json:"output_tokens"`
-	LatencyMS       int64           `json:"latency_ms"`
-	ErrorCode       string          `json:"error_code,omitempty"`
-	CreatedAt       time.Time       `json:"created_at"`
-	UpdatedAt       time.Time       `json:"updated_at"`
+	// ExperimentID and Arm attribute this judgment to a runtime detection
+	// rollout. Both are empty when no experiment applied.
+	ExperimentID string `json:"experiment_id,omitempty"`
+	Arm          string `json:"arm,omitempty"`
+	// AlertProjection is the resolved projection used for the alert decision.
+	// It is not persisted separately; it is derived again on replay.
+	AlertProjection string `json:"alert_projection,omitempty"`
+	// WouldBlock is the rollout's would-block marker. For shadow it is only a
+	// marker and never an executable block.
+	WouldBlock bool `json:"would_block,omitempty"`
+	// AlertSuppressedReason explains why no alert was projected (for example
+	// control_no_alert or alert_projection_off). It is not an execution error.
+	AlertSuppressedReason string    `json:"alert_suppressed_reason,omitempty"`
+	CacheHit              bool      `json:"cache_hit"`
+	InputTokens           int       `json:"input_tokens"`
+	OutputTokens          int       `json:"output_tokens"`
+	LatencyMS             int64     `json:"latency_ms"`
+	ErrorCode             string    `json:"error_code,omitempty"`
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 
 // Job is one outbox row claimed by the judgment worker.

@@ -161,6 +161,14 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 		http.Error(w, "产品 "+string(ad.Descriptor().ID)+" 未提供同步 Hook 处理", http.StatusNotImplemented)
 		return
 	}
+	// 产品的权威来源是请求头/路径；未显式指定时使用实际处理该请求的 adapter。
+	envelope, _ := normalizePayload(body)
+	if product == "" {
+		product = ad.Descriptor().ID
+	}
+	if product == "" && envelope.Product != "" {
+		product = adapter.ProductID(envelope.Product)
+	}
 	instanceID := ad.InstanceID(opts.Home)
 	// Snapshot the spool before the handler appends the current event so the
 	// judgment request does not carry it twice.
@@ -170,6 +178,9 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// 事件名缺失/信封不可解析时只记录一次覆盖缺口；后续 session risk 与同步
+	// 研判会看到同一个 CoverageGap 并直接拒绝，不重复写入。
+	recordEnvelopeCoverageGap(opts, string(product), instanceID, envelope)
 	// Backend-published session risk is a local fast path: it can block the
 	// next synchronous action even when the synchronous model is disabled or
 	// slow. The adapter's deterministic output is authoritative when it already
@@ -217,14 +228,16 @@ func sessionRiskBlock(opts Options, product adapter.ProductID, payload []byte, p
 	if err := json.Unmarshal(payload, &event); err != nil {
 		return nil, ""
 	}
-	eventName, _ := event["hook_event_name"].(string)
-	if !runtime.IsSynchronousEvent(string(product), eventName) {
+	envelope := NormalizeEnvelope(event)
+	if envelope.CoverageGap != "" {
+		// 入口已记录覆盖缺口；缺少事件名时不能把本次请求当成已知同步控制点。
 		return nil, ""
 	}
-	if len(sync.Events) > 0 && !judgeEventAllowed(sync.Events, eventName) {
+	if allowed, _ := judgeEventAllowed(product, sync.Events, envelope.EventName); !allowed {
 		return nil, ""
 	}
-	sessionID := sessionIDFor(product, event)
+	eventName := envelope.EventName
+	sessionID := envelope.SessionID
 	score, alertID, checked := backendSessionRiskScore(opts.PolicyPath, sessionID)
 	if !checked {
 		_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, sessionRiskGapReason,
@@ -242,11 +255,6 @@ func sessionRiskBlock(opts Options, product adapter.ProductID, payload []byte, p
 // The request carries the current (not yet persisted) event plus the session's
 // recent scrubbed local events so the model sees the action in context.
 func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID string, history judgeHistory) []byte {
-	switch product {
-	case "claude-code", "codex", "cursor", "kilocode", "qoder", "qoder-cn", "workbuddy", "hermes", "cline", "openclaw":
-	default:
-		return nil
-	}
 	if policy.Runtime.Judgment == nil {
 		return nil
 	}
@@ -258,18 +266,32 @@ func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, pay
 	if err := json.Unmarshal(payload, &event); err != nil {
 		return nil
 	}
-	eventName, _ := event["hook_event_name"].(string)
-	if !judgeEventAllowed(sync.Events, eventName) {
+	// 事件名按产品信封归一化（hook_event_name/event_name/event/hookName）。
+	// 缺少事件名时入口已记录覆盖缺口，这里只拒绝，不猜测控制点。
+	envelope := NormalizeEnvelope(event)
+	if envelope.CoverageGap != "" {
 		return nil
 	}
 	// Auto-enabling all hook events must not turn observe-only events into
 	// synchronous model calls. Only product-verified synchronous control
 	// points can run the sync fallback; others are still covered by the alert
-	// path.
-	if !runtime.IsSynchronousEvent(string(product), eventName) {
+	// path. 事件目录未知或事件未注册时显式拒绝并记录覆盖缺口，绝不默认放行。
+	allowed, gapReason := judgeEventAllowed(product, sync.Events, envelope.EventName)
+	if gapReason != "" {
+		_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, gapReason,
+			"同步事件目录无法确认该事件为可拦截控制点，已跳过 AI 研判")
+	}
+	if !allowed {
 		return nil
 	}
-	sessionID := sessionIDFor(product, event)
+	// 该产品尚未接入同步 AI 研判时明确记录缺口；不把“未研判”当作安全通过。
+	if !syncJudgmentProductSupported(product) {
+		_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, syncJudgmentGapProductUnsupported,
+			"该产品的同步控制点尚未接入 AI 研判，本次仅执行确定性规则")
+		return nil
+	}
+	eventName := envelope.EventName
+	sessionID := envelope.SessionID
 	if sync.CanaryPercent > 0 && sync.CanaryPercent < 100 {
 		digest := sha256.Sum256(payload)
 		if int(digest[0])%100 >= sync.CanaryPercent {
@@ -690,23 +712,9 @@ func backendSessionRiskScore(policyPath, sessionID string) (float64, string, boo
 	return float64(entry.RiskScore), entry.AlertID, true
 }
 
-func sessionIDFor(product adapter.ProductID, event map[string]any) string {
-	if value := stringValue(event["session_id"]); value != "" {
-		return value
-	}
-	switch product {
-	case "cline":
-		return stringValue(event["taskId"])
-	case "cursor":
-		return stringValue(event["conversation_id"])
-	case "openclaw":
-		if value := stringValue(event["session_id"]); value != "" {
-			return value
-		}
-		return stringValue(event["run_id"])
-	default:
-		return ""
-	}
+// sessionIDFor 返回归一化后的原生会话 ID（顶层与桥接嵌套字段）。
+func sessionIDFor(event map[string]any) string {
+	return NormalizeEnvelope(event).SessionID
 }
 
 func judgeDenyFor(product adapter.ProductID, eventName, reason string) []byte {
@@ -729,6 +737,20 @@ func judgeDenyFor(product adapter.ProductID, eventName, reason string) []byte {
 		return cline.JudgeDeny(eventName, reason)
 	case "openclaw":
 		return openclaw.JudgeDeny(eventName, reason)
+	case "deepseek-harness":
+		// DeepSeek Harness 只接受两个同步控制点的类型化决策；输出形状与
+		// adapter/deepseekharness 的 hookResponse 一致（该 adapter 未导出
+		// JudgeDeny）。非同步事件不输出决策。
+		switch eventName {
+		case "agent/pre-step", "tools/pre-execute":
+			data, err := json.Marshal(map[string]string{"action": "deny", "reason": reason})
+			if err != nil {
+				return nil
+			}
+			return append(data, '\n')
+		default:
+			return nil
+		}
 	default:
 		return nil
 	}
@@ -741,24 +763,61 @@ func syncMinConfidence(value float64) float64 {
 	return value
 }
 
-func judgeEventAllowed(events []string, eventName string) bool {
+const (
+	// syncJudgmentGapUnknownProduct 表示信封/路由给出的产品没有事件目录。
+	syncJudgmentGapUnknownProduct = "sync_catalog_unknown_product"
+	// syncJudgmentGapUnknownEvent 表示事件名不在该产品已注册的事件目录中。
+	syncJudgmentGapUnknownEvent = "sync_catalog_unknown_event"
+	// syncJudgmentGapProductUnsupported 表示事件是已验证的同步控制点，但该
+	// 产品尚未接入同步 AI 研判。
+	syncJudgmentGapProductUnsupported = "sync_judgment_product_unsupported"
+)
+
+// judgeEventAllowed 判断 (product, eventName) 是否允许执行同步 AI 研判。
+// 返回第二个值非空表示目录无法确认该事件，调用方应记录覆盖缺口。
+//
+// 未配置 sync.Events 时不再使用 Claude 事件名白名单，而是按产品查询 runtime
+// 的同步事件目录：只有已验证的同步控制点才允许调用模型。已注册但只观察的
+// 事件不产生缺口，因为它们本来就不应进入同步研判。
+func judgeEventAllowed(product adapter.ProductID, configured []string, eventName string) (bool, string) {
 	if eventName == "" {
+		return false, coverageGapEventNameMissing
+	}
+	registered := runtime.RegisteredEventsFor(string(product))
+	if registered == nil {
+		return false, syncJudgmentGapUnknownProduct
+	}
+	known := false
+	for _, name := range registered {
+		if name == eventName {
+			known = true
+			break
+		}
+	}
+	if !known {
+		return false, syncJudgmentGapUnknownEvent
+	}
+	if !runtime.IsSynchronousEvent(string(product), eventName) {
+		return false, ""
+	}
+	for _, allowed := range configured {
+		if allowed == eventName {
+			return true, ""
+		}
+	}
+	return len(configured) == 0, ""
+}
+
+// syncJudgmentProductSupported 列出已接入同步 AI 研判的产品。事件目录存在
+// 不代表该产品的 helper 同步链路已验证；能力仍由各 adapter 的 capabilities
+// 报告（DeepSeek Harness 保持 pending_review，不声称已实机阻断）。
+func syncJudgmentProductSupported(product adapter.ProductID) bool {
+	switch product {
+	case "claude-code", "codex", "cursor", "kilocode", "qoder", "qoder-cn", "workbuddy", "hermes", "cline", "openclaw", "deepseek-harness":
+		return true
+	default:
 		return false
 	}
-	if len(events) == 0 {
-		switch eventName {
-		case "PreToolUse", "PermissionRequest", "UserPromptSubmit":
-			return true
-		default:
-			return false
-		}
-	}
-	for _, allowed := range events {
-		if allowed == eventName {
-			return true
-		}
-	}
-	return false
 }
 
 func hashPayload(payload []byte) string {

@@ -24,7 +24,7 @@ func TestEnrollSendsCodeInHeaderOnly(t *testing.T) {
 		_, _ = r.Body.Read(receivedBody)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"endpoint_id":"ep-1","installation_id":"inst-1","agent_token":"tok-1"}`))
+		_, _ = w.Write([]byte(`{"endpoint_id":"ep-1","installation_id":"inst-1","organization_id":"org-1","agent_token":"tok-1"}`))
 	}))
 	defer srv.Close()
 
@@ -34,7 +34,8 @@ func TestEnrollSendsCodeInHeaderOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if identity.EndpointID != "ep-1" || identity.InstallationID != "inst-1" || identity.AgentToken != "tok-1" {
+	if identity.EndpointID != "ep-1" || identity.InstallationID != "inst-1" ||
+		identity.OrganizationID != "org-1" || identity.AgentToken != "tok-1" {
 		t.Fatalf("身份不完整：%+v", identity)
 	}
 	if receivedCode != code {
@@ -59,10 +60,10 @@ func TestStoreIdentityPermissions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := StoreIdentity(dir, Identity{EndpointID: "ep-1", InstallationID: "inst-1", AgentToken: "tok-1"}); err != nil {
+	if err := StoreIdentity(dir, Identity{EndpointID: "ep-1", InstallationID: "inst-1", OrganizationID: "org-1", AgentToken: "tok-1"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{AgentTokenFile, InstallationIDFile} {
+	for _, name := range []string{AgentTokenFile, InstallationIDFile, OrganizationIDFile} {
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatalf("缺少 %s：%v", name, err)
@@ -77,6 +78,13 @@ func TestStoreIdentityPermissions(t *testing.T) {
 	}
 	if string(token) != "tok-1" {
 		t.Fatalf("agent_token 内容错误：%q", token)
+	}
+	loaded, err := LoadIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.OrganizationID != "org-1" {
+		t.Fatalf("organization.id 未加载：%q", loaded.OrganizationID)
 	}
 	for _, legacy := range []string{"client.pem", "private.pem", "ca.pem"} {
 		if _, err := os.Stat(filepath.Join(dir, legacy)); !os.IsNotExist(err) {

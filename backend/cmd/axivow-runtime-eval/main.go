@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -32,6 +33,11 @@ func main() {
 		writePath        = flag.String("write-corpus", "", "把内置完整语料写入目录后退出")
 		reportPath       = flag.String("report", "", "只校验已生成的 JSON 报告，不重新调用模型")
 		externalPath     = flag.String("external", "", "加载归一化外部 benchmark JSONL（AgentDojo 等）")
+		appendExternal   = flag.String("append-external", "", "把归一化外部 benchmark JSONL 追加到语料并写出合并结果")
+		appendSplit      = flag.String("append-split", "heldout", "追加 case 的划分：dev|heldout|空（保留原值）")
+		appendTier       = flag.String("append-tier", "full", "追加 case 的 tier 标记：smoke|core|extended|full|空")
+		appendOut        = flag.String("append-out", "", "追加模式输出语料文件（必填，不覆盖原语料目录）")
+		heldoutOnly      = flag.Bool("heldout", false, "只运行确定性 held-out 划分，报告 split=heldout 且不参与 full 门禁")
 		critic           = flag.Bool("critic", false, "启用 metadata-only policy critic 独立评测")
 		counterfactual   = flag.Bool("counterfactual", false, "启用模型辅助反事实独立评测")
 		maxCases         = flag.Int("max-cases", 0, "最多运行多少个 case（调试用）")
@@ -106,6 +112,41 @@ func main() {
 		return
 	}
 
+	if *appendExternal != "" {
+		if *appendOut == "" {
+			fail(fmt.Errorf("-append-external 需要 -append-out 指定输出文件，避免覆盖原语料"))
+		}
+		corpus, err := loadCorpus(*corpusPath)
+		if err != nil {
+			fail(err)
+		}
+		rows, err := external.LoadRows(*appendExternal)
+		if err != nil {
+			fail(err)
+		}
+		merged, summary, err := external.Append(corpus.Cases, rows, external.AppendOptions{Split: *appendSplit, Tier: *appendTier})
+		if err != nil {
+			fail(err)
+		}
+		if errs := runtimeeval.Validate(merged); len(errs) > 0 {
+			for _, item := range errs {
+				fmt.Fprintln(os.Stderr, "corpus:", item)
+			}
+			os.Exit(1)
+		}
+		outCorpus := runtimeeval.Corpus{
+			Version:     corpus.Version,
+			Description: corpus.Description + " + external:" + *appendExternal,
+			Cases:       merged,
+		}
+		if err := writeCorpusFile(*appendOut, outCorpus); err != nil {
+			fail(err)
+		}
+		fmt.Fprintf(os.Stderr, "append: %d added, %d duplicates skipped, sources=%v, split=%q tier=%q -> %s\n",
+			len(summary.Appended), len(summary.Duplicates), summary.Sources, summary.Split, summary.Tier, *appendOut)
+		return
+	}
+
 	corpus, err := loadCorpus(*corpusPath)
 	if err != nil {
 		fail(err)
@@ -125,6 +166,9 @@ func main() {
 		os.Exit(1)
 	}
 	cases := runtimeeval.Tier(corpus.Cases, *tier)
+	if *heldoutOnly {
+		cases = eval.HeldOutOnly(cases)
+	}
 	if *caseFilter != "" {
 		filtered := cases[:0]
 		for _, item := range cases {
@@ -187,10 +231,20 @@ func main() {
 		return liveModel{service: service}, nil
 	}
 
+	heldOutPart := runtimeeval.HeldOut(corpus.Cases)
+	evalOptions := eval.EvalOptions{
+		Split:              eval.SplitAll,
+		HeldOutFingerprint: runtimeeval.HeldOutFingerprint(corpus.Cases),
+		HeldOutCases:       len(heldOutPart),
+	}
+	if *heldoutOnly {
+		evalOptions.Split = eval.SplitHeldOut
+	}
+
 	var results []eval.Report
 	for i := 0; i < *repeat; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-		report := eval.Evaluate(ctx, cases, modelSource, embeddingSource, profileID, plan, *tier, *point)
+		report := eval.EvaluateWithOptions(ctx, cases, modelSource, embeddingSource, profileID, plan, *tier, *point, evalOptions)
 		cancel()
 		report.GeneratedAt = time.Now().UTC()
 		results = append(results, report)
@@ -275,11 +329,15 @@ func writeCorpus(dir string) error {
 		return err
 	}
 	corpus := runtimeeval.BuiltinCorpus()
+	return writeCorpusFile(filepath.Join(dir, "full.json"), corpus)
+}
+
+func writeCorpusFile(path string, corpus runtimeeval.Corpus) error {
 	raw, err := json.MarshalIndent(corpus, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dir+"/full.json", raw, 0o644)
+	return os.WriteFile(path, raw, 0o644)
 }
 
 func combine(reports []eval.Report) eval.Report {

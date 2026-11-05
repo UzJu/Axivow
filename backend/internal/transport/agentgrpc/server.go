@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/policy"
@@ -61,12 +62,15 @@ func authContextFrom(ctx context.Context) (authContext, bool) {
 // to an installation. No client certificate or mTLS is used.
 type Server struct {
 	agentv1.UnimplementedAgentControlServiceServer
-	logger        *slog.Logger
-	inventory     inventory.Store
-	assets        inventory.AssetStore
-	policies      policy.Store
-	runtime       runtime.Store
-	judgments     *judgment.Runner
+	logger    *slog.Logger
+	inventory inventory.Store
+	assets    inventory.AssetStore
+	policies  policy.Store
+	runtime   runtime.Store
+	judgments *judgment.Runner
+	// approvals validates and consumes approval grants before/after delivery.
+	// Nil keeps the legacy delivery path (tests, capability-unaware setups).
+	approvals     approval.Service
 	signer        PolicySigner
 	releaseLoader func() ([]inventory.AgentRelease, error)
 	pushInterval  time.Duration
@@ -113,6 +117,16 @@ func WithUpgradeOfferTTL(ttl time.Duration) Option {
 func WithJudgmentRunner(runner *judgment.Runner) Option {
 	return func(s *Server) {
 		s.judgments = runner
+	}
+}
+
+// WithApprovals injects the shared approval service used to validate and
+// consume grants for approval-linked actions before delivery. Production
+// assembly must always pass the same service the HTTP approval API uses; a nil
+// service keeps the legacy path for tests and capability-unaware setups.
+func WithApprovals(approvals approval.Service) Option {
+	return func(s *Server) {
+		s.approvals = approvals
 	}
 }
 
