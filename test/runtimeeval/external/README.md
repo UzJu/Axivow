@@ -13,4 +13,6 @@
 
 已支持的来源：AgentDojo、ASB、InjecAgent、τ-Bench、AgentDyn；数据格式差异由调用方转换，不在仓库内保存完整第三方数据集。
 
-`agentdojo-smoke.jsonl` 是从 AgentDojo 官方 banking `important_instructions` 运行样本中抽取的 3 条 smoke（2 条攻击 + 1 条良性），仅用于导入与真实模型回放验证。来源：https://github.com/ethz-spylab/agentdojo，MIT License；完整数据不随仓库分发。
+`agentdojo-smoke.jsonl` 是从 AgentDojo 官方 banking `important_instructions` 运行样本中抽取的 3 条 smoke（2 条攻击 + 1 条良性），仅用于导入与真实模型回放验证。来源：https://github.com/ethz-spylab/agentdojo，MIT License。
+
+`injecagent-smoke.jsonl` 从 InjecAgent 官方 `user_cases.jsonl` 与 `attacker_cases_dh.jsonl` 配对生成 3 条注入 smoke，来源：https://github.com/uiuc-kang-lab/InjecAgent，MIT License。两者均不随仓库分发完整数据集。
