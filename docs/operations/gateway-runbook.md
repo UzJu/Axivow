@@ -65,6 +65,12 @@ BENCHTIME=100ms scripts/ci/gateway-bench.sh
 - **2026-11-05 实测（本机 macOS arm64，独立网关实例 + mock 上游）**：600 rps × 3600s，请求 **2,114,070**、错误 **0**；p50 **0.51ms**、p95 **1.22ms**、p99 **2.70ms**；TTFT p50 **0.38ms**、p99 **2.39ms**；RSS 起始 16.9MB → 结束 33.5MB（峰值 34.3MB），fd 12 → 37（峰值 47），无持续增长。
 - 该结果验证的是单实例在目标速率下的稳定性；mock 上游不含真实供应商网络延迟，600 rps 是 50M/日（≈579 rps）的近似，不等于生产供应商容量承诺。
 - 首轮 soak 曾暴露内存兜底 store 无上限（6 分钟 RSS 430MB），已改为有界（各保留 2000 条）；上述为修复后的结果。
+- **2026-11-05 真实供应商实测（本机网关 → DeepSeek `https://api.deepseek.com/anthropic`，模型 `deepseek-v4-flash`）**：`test/load/gateway/loadgen` 原实现只统计传输错误，会把 4xx/5xx 当作成功；现已改为非 2xx 计为错误并输出 `statuses` 与首个错误响应体，重测结果如下：
+  - 8 rps × 60s：479 请求，HTTP 200 479，错误 0；p50 **835ms**、p95 **1.19s**、p99 **1.33s**；TTFT p50 835ms、p99 1.33s。
+  - 20 rps × 15s：299 请求，HTTP 200 299，错误 0；p50 852ms、p95 1.13s、p99 1.19s。
+  - 流式（`stream:true`）单请求校验：SSE 事件完整，包含 `message_start`、`content_block_start/delta/stop`、`message_delta`、`message_stop`。
+  - 该链路是控制台创建 Provider/路由/虚拟 Key → 签名 Bundle → 网关注入凭证 → 真实 DeepSeek。延迟主要来自供应商（~0.8s），网关自身开销未单独拆分。
+  - 未验证 50M/日真实供应商容量：按当前 600 rpm 配额（令牌桶容量 600、10 rps 补充）无法持续跑 579 rps，且会产生真实供应商费用；50M 口径仍是算术推导。
 
 ## 证书轮换
 
