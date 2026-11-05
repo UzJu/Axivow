@@ -69,6 +69,21 @@ flowchart LR
 - 所有默认时间、限额及重试参数由严格 YAML 提供有界配置，不散落硬编码。全局架构规则冲突时遵循根目录 `CLAUDE.md`。
 - 配置值、会话期限、事件队列/spool 上限、资产扫描周期、上传限制及重试均由各服务 YAML 明确提供范围校验。
 
+## Skill 评估沙箱实现状态
+
+截至 2026-11-06，Skill 评估的快速阶段、自动检测与沙箱队列已实现：
+
+- 快速阶段把 static/AI 与 sandbox 拆开：快速阶段不执行不可信内容，需要动态验证时只创建 `sandbox_tasks` 并把 run 置为 `sandbox_pending`。
+- 自动评估由 `assessment_auto` 部署配置与组织级 `skill_assessment_settings` 共同控制；上传触发 `origin=auto`，存量回填 `origin=backfill`，Sweeper 负责瞬时失败重试、沙箱补建和 `deferred` 重试。默认只启用 AI；模型不可用时整轮跳过，不回退静态。
+- 沙箱队列使用 `sandbox_tasks`（`queued`/`retry_wait`/`running`/`completed`/`failed`/`cancelled`、15 分钟租约、attempt 栅栏、指数退避与 `eval_revision` 重扫）。`SandboxWorker` 并行领取任务，执行前重新读取组织设置并确认 run 仍等待沙箱。
+- 证据写入 `sandbox_runs`，由 `GET /api/v1/skill-assessments/{id}/sandbox`（`findings:read`）读取；控制台展示阶段状态、覆盖缺口与沙箱证据。自动创建、沙箱入队和取消写审计，使用 system 或 Agent 安装身份。
+- 终态按覆盖缺口聚合为 `partial`/`inconclusive`，不把未执行、未激活或超时表述为安全通过。
+
+尚未完成（不得表述为已验收）：
+
+- gVisor `runsc` 专用 VM 验收未在本仓库验证流程中执行。镜像 digest + runsc、无网络/无宿主机挂载、并发槽位与 429 busy、租约恢复、canary 读取/写入/模型 sink、取消清理等检查必须在专用 Linux 节点执行；步骤和命令见 [`docs/operations/sandbox-runner.md`](../operations/sandbox-runner.md)。
+- 仅完成单元测试与代码级验证；`runsc` 隔离、内核兼容性和逃逸测试仍待 VM 证据。
+
 ## 外部技术参考
 
 - Claude Code: [Settings](https://code.claude.com/docs/en/settings)、[Hooks](https://code.claude.com/docs/en/hooks)、[MCP](https://code.claude.com/docs/en/mcp)、[Skills](https://code.claude.com/docs/en/skills)、[Plugins](https://code.claude.com/docs/en/plugins)、[Mods](https://code.claude.com/docs/en/plugins/mods/overview)。

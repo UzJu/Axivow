@@ -60,6 +60,7 @@ type SandboxWorker struct {
 	logger      *slog.Logger
 	store       SandboxTaskStore
 	runner      sandbox.Evaluator
+	audit       assessment.AuditWriter
 	concurrency int
 	interval    time.Duration
 	backoff     []time.Duration
@@ -109,6 +110,14 @@ func (w *SandboxWorker) WithMaxAttempts(n int) *SandboxWorker {
 // once before it is recorded as a coverage gap.
 func (w *SandboxWorker) WithRetryNotExercised(enabled bool) *SandboxWorker {
 	w.retryNotExercised = enabled
+	return w
+}
+
+// WithAudit enables best-effort assessment.sandbox.cancel audit entries when a
+// queued task is withdrawn (platform switch, run cancellation). A nil writer
+// keeps audit disabled.
+func (w *SandboxWorker) WithAudit(audit assessment.AuditWriter) *SandboxWorker {
+	w.audit = audit
 	return w
 }
 
@@ -334,7 +343,10 @@ func (w *SandboxWorker) cancel(ctx context.Context, task assessment.SandboxTask,
 	defer cancel()
 	if err := w.store.CancelSandboxTask(writeCtx, task, reason); err != nil {
 		w.logger.Warn("取消沙箱任务失败", "task", task.ID, "error", err)
+		return
 	}
+	assessment.WriteSandboxCancelAudit(writeCtx, w.logger, w.audit, task.OrganizationID,
+		assessment.SystemAuditActor, task.ID, task.AssessmentRunID, reason)
 }
 
 // nextBackoff 返回第 failures 次失败后的重试时间，指数退避并叠加 ±20% 抖动。

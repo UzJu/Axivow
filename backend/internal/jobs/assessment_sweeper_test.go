@@ -6,8 +6,21 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/assessment"
+	"github.com/UzJu/Axivow/backend/internal/audit"
 	"github.com/UzJu/Axivow/backend/internal/sandbox"
 )
+
+// fakeAuditWriter captures background assessment audit entries.
+type fakeAuditWriter struct {
+	records []audit.Record
+	orgs    []string
+}
+
+func (f *fakeAuditWriter) AppendAudit(_ context.Context, orgID string, rec audit.Record) error {
+	f.orgs = append(f.orgs, orgID)
+	f.records = append(f.records, rec)
+	return nil
+}
 
 type createdBackfill struct {
 	orgID          string
@@ -48,7 +61,7 @@ type fakeSweepStore struct {
 	queue                 int
 	sandboxSinceCount     int
 	cancelSandboxCalls    int
-	cancelSandboxReturn   int
+	cancelSandboxReturn   []assessment.SandboxTask
 }
 
 func (f *fakeSweepStore) GetSkillAssessmentSettings(context.Context, string) (assessment.SkillAssessmentSettings, error) {
@@ -71,12 +84,12 @@ func (f *fakeSweepStore) CountAutoRunsSince(context.Context, string, time.Time) 
 	return f.autoRunCount, nil
 }
 
-func (f *fakeSweepStore) CreateAutoRun(_ context.Context, orgID, versionID, requestHash, policyRevision, origin string, detectors []string, cfg assessment.RequestConfig) (assessment.Run, error) {
+func (f *fakeSweepStore) CreateAutoRun(_ context.Context, orgID, versionID, requestHash, policyRevision, origin string, detectors []string, cfg assessment.RequestConfig) (assessment.Run, bool, error) {
 	f.created = append(f.created, createdBackfill{
 		orgID: orgID, versionID: versionID, requestHash: requestHash,
 		policyRevision: policyRevision, origin: origin, detectors: detectors, cfg: cfg,
 	})
-	return assessment.Run{}, nil
+	return assessment.Run{ID: "run-" + versionID, OrganizationID: orgID}, true, nil
 }
 
 func (f *fakeSweepStore) RetryTransientAutoRuns(_ context.Context, _ string, olderThan time.Time) (int, error) {
@@ -120,7 +133,7 @@ func (f *fakeSweepStore) CountSandboxTasksSince(context.Context, string, time.Ti
 	return f.sandboxSinceCount, nil
 }
 
-func (f *fakeSweepStore) CancelNonManualSandboxTasks(context.Context, string) (int, error) {
+func (f *fakeSweepStore) CancelNonManualSandboxTasks(context.Context, string) ([]assessment.SandboxTask, error) {
 	f.cancelSandboxCalls++
 	return f.cancelSandboxReturn, nil
 }
@@ -199,10 +212,12 @@ func TestSweeperCreatesBackfillRunsForCandidates(t *testing.T) {
 		candidates: []string{"v1", "v2"},
 	}
 	policy := testSweepPolicy()
+	writer := &fakeAuditWriter{}
 	sweepOnceWith(t, store, SweeperConfig{
 		BatchLimit:    10,
 		Policy:        policy,
 		RequestConfig: assessment.RequestConfig{SandboxPolicyRevision: "sandbox-pol"},
+		Audit:         writer,
 	})
 	if len(store.created) != 2 {
 		t.Fatalf("created=%d want 2", len(store.created))
@@ -224,6 +239,17 @@ func TestSweeperCreatesBackfillRunsForCandidates(t *testing.T) {
 		}
 		if item.cfg.SandboxPolicyRevision != "sandbox-pol" {
 			t.Fatalf("caller request config fields must be preserved: %+v", item.cfg)
+		}
+	}
+	if len(writer.records) != 2 {
+		t.Fatalf("audit records=%d want 2", len(writer.records))
+	}
+	for i, rec := range writer.records {
+		if rec.Action != "assessment.create.auto" || rec.ActorType != "system" || rec.ActorID != "system" {
+			t.Fatalf("audit[%d] = %+v", i, rec)
+		}
+		if rec.Diff["origin"] != "backfill" || rec.Diff["reason"] != "sweep" {
+			t.Fatalf("audit[%d] diff = %+v", i, rec.Diff)
 		}
 	}
 }
@@ -317,14 +343,26 @@ func TestSweeperSandboxAllTriggerAppendsEveryCandidate(t *testing.T) {
 			testSweepRun("r2", "v2", map[string]string{"sandbox": "deferred"}),
 		},
 	}
+	writer := &fakeAuditWriter{}
 	sweepOnceWith(t, store, SweeperConfig{
-		BatchLimit: 10, SandboxEvalRevision: "1", Policy: testSweepPolicy(),
+		BatchLimit: 10, SandboxEvalRevision: "1", Policy: testSweepPolicy(), Audit: writer,
 	})
 	if len(store.appended) != 2 {
 		t.Fatalf("appended=%d want 2", len(store.appended))
 	}
 	if len(store.stages) != 0 {
 		t.Fatalf("stages=%+v", store.stages)
+	}
+	if len(writer.records) != 2 {
+		t.Fatalf("audit records=%d want 2", len(writer.records))
+	}
+	for i, rec := range writer.records {
+		if rec.Action != "assessment.sandbox.enqueue" || rec.ActorType != "system" {
+			t.Fatalf("audit[%d] = %+v", i, rec)
+		}
+		if rec.Diff["origin"] != "backfill" || rec.Diff["trigger_mode"] != "all" || rec.Diff["policy_revision"] == "" {
+			t.Fatalf("audit[%d] diff = %+v", i, rec.Diff)
+		}
 	}
 }
 
@@ -374,15 +412,27 @@ func TestSweeperSandboxSkipsAppendWhenHourlyCapped(t *testing.T) {
 
 func TestSweeperSandboxDisabledCancelsNonManualTasks(t *testing.T) {
 	store := &fakeSweepStore{
-		settings: assessment.SkillAssessmentSettings{AutoEnabled: false, SandboxEnabled: false},
+		settings:            assessment.SkillAssessmentSettings{AutoEnabled: false, SandboxEnabled: false},
+		cancelSandboxReturn: []assessment.SandboxTask{{ID: "t1", OrganizationID: "o1", AssessmentRunID: "r1"}},
 	}
-	sweepOnceWith(t, store, SweeperConfig{BatchLimit: 10, Policy: testSweepPolicy()})
+	writer := &fakeAuditWriter{}
+	sweepOnceWith(t, store, SweeperConfig{BatchLimit: 10, Policy: testSweepPolicy(), Audit: writer})
 	if store.cancelSandboxCalls != 1 {
 		t.Fatalf("cancel calls=%d", store.cancelSandboxCalls)
 	}
 	if store.sandboxCandidateCalls != 0 || len(store.appended) != 0 {
 		t.Fatalf("disabled sandbox must not append: candidates=%d appended=%d",
 			store.sandboxCandidateCalls, len(store.appended))
+	}
+	if len(writer.records) != 1 {
+		t.Fatalf("audit records=%d want 1", len(writer.records))
+	}
+	rec := writer.records[0]
+	if rec.Action != "assessment.sandbox.cancel" || rec.TargetType != "sandbox_task" || rec.TargetID != "t1" {
+		t.Fatalf("cancel audit = %+v", rec)
+	}
+	if rec.Diff["reason"] != "sandbox_disabled" || rec.Diff["assessment_run_id"] != "r1" {
+		t.Fatalf("cancel diff = %+v", rec.Diff)
 	}
 }
 
@@ -403,11 +453,13 @@ func TestSweeperReloadsPolicyFromProviderEachSweep(t *testing.T) {
 		settings:   assessment.SkillAssessmentSettings{AutoEnabled: true},
 		candidates: []string{"v1"},
 	}
-	revisions := []string{"revision-1", "revision-2"}
+	// ModelDigest 参与 AutoPolicy.Revision；ModelRevision 不参与。用 digest
+	// 变化才能证明热更新后的新策略修订真正生效，而不是断言恒真的旧值。
+	digests := []string{"digest-1", "digest-2"}
 	call := 0
 	provider := func() (assessment.AutoPolicy, int64) {
 		policy := testSweepPolicy()
-		policy.ModelRevision = revisions[call]
+		policy.ModelDigest = digests[call]
 		call++
 		return policy, 0
 	}
@@ -423,12 +475,15 @@ func TestSweeperReloadsPolicyFromProviderEachSweep(t *testing.T) {
 	if len(store.created) != 2 {
 		t.Fatalf("created=%d want 2", len(store.created))
 	}
-	for i, revision := range revisions {
+	for i, digest := range digests {
 		policy := testSweepPolicy()
-		policy.ModelRevision = revision
+		policy.ModelDigest = digest
 		if got := store.created[i].policyRevision; got != policy.Revision() {
 			t.Fatalf("sweep %d policy revision=%q want %q (hot reload)", i, got, policy.Revision())
 		}
+	}
+	if store.created[0].policyRevision == store.created[1].policyRevision {
+		t.Fatal("hot-reloaded model digest must change the policy revision")
 	}
 }
 

@@ -390,9 +390,12 @@ VALUES($1,$2,'h1','sandbox-1','manual','queued') RETURNING id`, org, manualRun).
 		t.Fatal(err)
 	}
 
-	n, err := store.CancelNonManualSandboxTasks(ctx, org)
-	if err != nil || n != 1 {
-		t.Fatalf("cancelled=%d err=%v", n, err)
+	cancelled, err := store.CancelNonManualSandboxTasks(ctx, org)
+	if err != nil || len(cancelled) != 1 {
+		t.Fatalf("cancelled=%d err=%v", len(cancelled), err)
+	}
+	if cancelled[0].ID != autoTask {
+		t.Fatalf("cancelled task=%s want %s", cancelled[0].ID, autoTask)
 	}
 	autoState, _ := store.RunState(ctx, org, autoRun)
 	if autoState != assessment.RunCompleted {

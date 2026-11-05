@@ -93,9 +93,16 @@ type PolicyEnqueuer interface {
 	EnqueueWithPolicy(ctx context.Context, orgID string, versionIDs []string, origin string, policy AutoPolicy) error
 }
 
+// PolicyActorEnqueuer 是带审计主体的入队实现。上传触发没有浏览器 principal，
+// 因此用 Agent 安装身份记录 assessment.create.auto，而不是冒用系统或真实用户。
+type PolicyActorEnqueuer interface {
+	EnqueueWithPolicyAs(ctx context.Context, orgID string, versionIDs []string, origin string, policy AutoPolicy, actor AuditActor) error
+}
+
 // AutoRunStore 是自动入队所需的存储端口；所有查询都按组织作用域。
+// CreateAutoRun 返回是否新建了 run，重复上传复用已有 run 时 created=false。
 type AutoRunStore interface {
-	CreateAutoRun(ctx context.Context, orgID, versionID, requestHash, policyRevision, origin string, detectors []string, cfg RequestConfig) (Run, error)
+	CreateAutoRun(ctx context.Context, orgID, versionID, requestHash, policyRevision, origin string, detectors []string, cfg RequestConfig) (Run, bool, error)
 	CountAutoRunsSince(ctx context.Context, orgID string, since time.Time) (int, error)
 }
 
@@ -114,6 +121,7 @@ type AutoRunEnqueuer struct {
 	policy AutoPolicy
 	cfg    AutoEnqueuerConfig
 	logger *slog.Logger
+	audit  AuditWriter
 	now    func() time.Time
 }
 
@@ -126,6 +134,16 @@ func NewAutoRunEnqueuer(store AutoRunStore, policy AutoPolicy, cfg AutoEnqueuerC
 	return &AutoRunEnqueuer{store: store, policy: policy, cfg: cfg, logger: logger, now: time.Now}
 }
 
+// WithAudit sets the best-effort audit writer for automatically created runs.
+// A nil writer keeps audit disabled (tests and read-only assemblies).
+func (e *AutoRunEnqueuer) WithAudit(writer AuditWriter) *AutoRunEnqueuer {
+	if e == nil {
+		return e
+	}
+	e.audit = writer
+	return e
+}
+
 // Enqueue uses the policy the enqueuer was constructed with.
 func (e *AutoRunEnqueuer) Enqueue(ctx context.Context, orgID string, versionIDs []string, origin string) error {
 	if e == nil {
@@ -134,9 +152,15 @@ func (e *AutoRunEnqueuer) Enqueue(ctx context.Context, orgID string, versionIDs 
 	return e.EnqueueWithPolicy(ctx, orgID, versionIDs, origin, e.policy)
 }
 
-// EnqueueWithPolicy creates one auto run per version. AI 已启用但模型绑定不可
-// 用时不创建任何 run（不回退静态）；达到每小时上限时同样跳过。
+// EnqueueWithPolicy creates auto runs for a system-triggered caller.
 func (e *AutoRunEnqueuer) EnqueueWithPolicy(ctx context.Context, orgID string, versionIDs []string, origin string, policy AutoPolicy) error {
+	return e.EnqueueWithPolicyAs(ctx, orgID, versionIDs, origin, policy, SystemAuditActor)
+}
+
+// EnqueueWithPolicyAs creates one auto run per version. AI 已启用但模型绑定不可
+// 用时不创建任何 run（不回退静态）；达到每小时上限时同样跳过。actor 只用于
+// 审计，不参与授权决定。
+func (e *AutoRunEnqueuer) EnqueueWithPolicyAs(ctx context.Context, orgID string, versionIDs []string, origin string, policy AutoPolicy, actor AuditActor) error {
 	if e == nil || e.store == nil || len(versionIDs) == 0 {
 		return nil
 	}
@@ -163,8 +187,13 @@ func (e *AutoRunEnqueuer) EnqueueWithPolicy(ctx context.Context, orgID string, v
 	var errs []error
 	for _, versionID := range versionIDs {
 		hash := AutoRequestHash(revision, versionID, policy.Detectors)
-		if _, err := e.store.CreateAutoRun(ctx, orgID, versionID, hash, revision, origin, policy.Detectors, cfg); err != nil {
+		run, created, err := e.store.CreateAutoRun(ctx, orgID, versionID, hash, revision, origin, policy.Detectors, cfg)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("assessment: auto run for version %s: %w", versionID, err))
+			continue
+		}
+		if created {
+			WriteAutoCreateAudit(ctx, e.logger, e.audit, orgID, actor, run.ID, origin, revision, "upload", policy.Detectors)
 		}
 	}
 	return errors.Join(errs...)

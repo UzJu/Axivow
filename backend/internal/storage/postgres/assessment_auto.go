@@ -37,17 +37,19 @@ ORDER BY v.created_at DESC`, orgID, contentHash)
 }
 
 // CreateAutoRun 为自动评估创建 run；同一版本与请求哈希幂等复用已有 run。
-// 只允许组织内 skill 资产版本入队。
-func (s *Store) CreateAutoRun(ctx context.Context, orgID, versionID, requestHash, policyRevision, origin string, detectors []string, cfg assessment.RequestConfig) (assessment.Run, error) {
+// 只允许组织内 skill 资产版本入队。返回的 created 标识本次调用是否真正插入
+// 了新行，调用方据此避免对幂等复用重复写审计。
+func (s *Store) CreateAutoRun(ctx context.Context, orgID, versionID, requestHash, policyRevision, origin string, detectors []string, cfg assessment.RequestConfig) (assessment.Run, bool, error) {
 	detJSON, err := json.Marshal(detectors)
 	if err != nil {
-		return assessment.Run{}, err
+		return assessment.Run{}, false, err
 	}
 	cfgJSON, err := json.Marshal(cfg)
 	if err != nil {
-		return assessment.Run{}, err
+		return assessment.Run{}, false, err
 	}
 	var id string
+	created := true
 	err = s.pool.QueryRow(ctx, `
 INSERT INTO assessment_runs
   (organization_id, asset_version_id, request_hash, detectors, request_config, origin, policy_revision)
@@ -55,15 +57,26 @@ SELECT $1, v.id, $3, $4, $5, $6, $7
 FROM asset_versions v
 JOIN assets a ON a.id=v.asset_id AND a.organization_id=v.organization_id
 WHERE v.id=$2 AND v.organization_id=$1 AND a.asset_type='skill'
-ON CONFLICT (asset_version_id, request_hash) DO UPDATE SET request_hash=EXCLUDED.request_hash
+ON CONFLICT (asset_version_id, request_hash) DO NOTHING
 RETURNING id`, orgID, versionID, requestHash, detJSON, cfgJSON, origin, policyRevision).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return assessment.Run{}, assessment.ErrNotFound
+		// 冲突复用或版本不存在：先按幂等键查回已有 run，查不到才是 404。
+		created = false
+		err = s.pool.QueryRow(ctx, `
+SELECT id FROM assessment_runs
+WHERE organization_id=$1 AND asset_version_id=$2 AND request_hash=$3`, orgID, versionID, requestHash).Scan(&id)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return assessment.Run{}, false, assessment.ErrNotFound
 	}
 	if err != nil {
-		return assessment.Run{}, err
+		return assessment.Run{}, false, err
 	}
-	return s.GetRun(ctx, orgID, id)
+	run, err := s.GetRun(ctx, orgID, id)
+	if err != nil {
+		return assessment.Run{}, false, err
+	}
+	return run, created, nil
 }
 
 // CountAutoRunsSince 统计窗口内自动/回填创建的 run 数量，用于每小时限流。
@@ -310,39 +323,49 @@ WHERE organization_id=$1 AND origin IN ('auto','backfill') AND created_at >= $2`
 
 // CancelNonManualSandboxTasks 取消组织内非手动、尚未领取的沙箱任务。每个任务
 // 走 CancelSandboxTask，按快速阶段已有结果把 run 收敛到终态；已完成或运行中
-// 的任务不改写。返回实际取消数量。
-func (s *Store) CancelNonManualSandboxTasks(ctx context.Context, orgID string) (int, error) {
+// 的任务不改写。返回实际取消的任务，供调用方逐条写审计。
+func (s *Store) CancelNonManualSandboxTasks(ctx context.Context, orgID string) ([]assessment.SandboxTask, error) {
 	rows, err := s.pool.Query(ctx, `
 SELECT `+sandboxTaskColumns+`
 FROM sandbox_tasks
 WHERE organization_id=$1 AND origin<>'manual' AND state IN ('queued','retry_wait')
 ORDER BY created_at ASC`, orgID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	var tasks []assessment.SandboxTask
 	for rows.Next() {
 		task, err := scanSandboxTask(rows)
 		if err != nil {
 			rows.Close()
-			return 0, err
+			return nil, err
 		}
 		tasks = append(tasks, task)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return 0, err
+		return nil, err
 	}
 	rows.Close()
 
-	cancelled := 0
+	cancelled := make([]assessment.SandboxTask, 0, len(tasks))
 	var errs []error
 	for _, task := range tasks {
 		if err := s.CancelSandboxTask(ctx, task, "sandbox_disabled"); err != nil {
 			errs = append(errs, fmt.Errorf("cancel sandbox task %s: %w", task.ID, err))
 			continue
 		}
-		cancelled++
+		// 并发 Worker 可能在查询后领取了任务，finalize 对过期 attempt 幂等返回 nil；
+		// 只有状态确实变为 cancelled 才计入结果，避免写虚假取消审计。
+		var state string
+		if err := s.pool.QueryRow(ctx, `
+SELECT state FROM sandbox_tasks WHERE id=$1 AND organization_id=$2`, task.ID, orgID).Scan(&state); err != nil {
+			errs = append(errs, fmt.Errorf("read cancelled sandbox task %s: %w", task.ID, err))
+			continue
+		}
+		if state == "cancelled" {
+			cancelled = append(cancelled, task)
+		}
 	}
 	return cancelled, errors.Join(errs...)
 }

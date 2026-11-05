@@ -263,7 +263,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	autoEnqueuer := assessment.NewAutoRunEnqueuer(store, wiring.Policy, assessment.AutoEnqueuerConfig{
 		MaxRunsPerHour: cfg.AssessmentAuto.MaxRunsPerHour,
 		RequestConfig:  wiring.RequestConfig,
-	}, logger)
+	}, logger).WithAudit(store)
 
 	handler := httptransport.NewRouter(httptransport.Options{
 		GatewayAdmin:               gatewayAdmin,
@@ -594,7 +594,8 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 	store.ConfigureAssessmentLease(taskTimeout + 5*time.Minute)
 	worker := jobs.NewAssessmentWorker(logger, store, 3*time.Second).
 		WithModels(models.WithLedger(store).Current).
-		WithTimeout(taskTimeout)
+		WithTimeout(taskTimeout).
+		WithAudit(store)
 	// runner 同时供快速阶段的沙箱任务入队与队列 Worker 使用；Runner 未配置时
 	// 沙箱 Worker 不启动，手动/自动沙箱任务保持排队。
 	var runner sandbox.Evaluator
@@ -625,7 +626,8 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		// 自动任务由 Worker 在领取时读取组织设置确认是否仍启用。
 		sandboxWorker := jobs.NewSandboxWorker(logger, store, runner, cfg.AssessmentAuto.Sandbox.Concurrency).
 			WithMaxAttempts(cfg.AssessmentAuto.Sandbox.MaxAttempts).
-			WithRetryNotExercised(cfg.AssessmentAuto.Sandbox.RetryNotExercised)
+			WithRetryNotExercised(cfg.AssessmentAuto.Sandbox.RetryNotExercised).
+			WithAudit(store)
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -651,6 +653,7 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		SandboxEvalRevision:   cfg.Sandbox.EffectiveEvalRevision(),
 		SandboxQueueLimit:     cfg.AssessmentAuto.Sandbox.QueueLimit,
 		SandboxMaxRunsPerHour: cfg.AssessmentAuto.Sandbox.MaxRunsPerHour,
+		Audit:                 store,
 	})
 	workers.Add(1)
 	go func() {

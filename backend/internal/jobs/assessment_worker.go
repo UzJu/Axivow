@@ -20,6 +20,7 @@ type AssessmentWorker struct {
 	store    assessment.WorkerStore
 	models   ModelSnapshot
 	sandbox  sandbox.Evaluator
+	audit    assessment.AuditWriter
 	interval time.Duration
 	// timeout 是单次快速阶段执行的上限；大 Skill 的多块 AI 调用可能持续
 	// 数十分钟，由部署配置传入，默认 12 分钟。
@@ -114,6 +115,11 @@ func (w *AssessmentWorker) ProcessOne(ctx context.Context) (bool, error) {
 		if err := store.CompleteFastStage(finishCtx, run, findings, finalState, details, sandboxTask); err != nil {
 			return true, err
 		}
+		if sandboxTask != nil {
+			assessment.WriteSandboxEnqueueAudit(finishCtx, w.logger, w.audit, run.OrganizationID,
+				assessment.SystemAuditActor, run.ID, sandboxTask.Origin, sandboxTask.TriggerMode,
+				sandboxTask.PolicyRevision, "fast_stage")
+		}
 	} else if store, ok := w.store.(AssessmentCompletionStore); ok {
 		if sandboxTask != nil {
 			w.logger.Warn("存储不支持快速阶段，沙箱任务未创建", "run", run.ID)
@@ -148,6 +154,13 @@ func (w *AssessmentWorker) execute(ctx context.Context, run assessment.Run) (ass
 }
 func (w *AssessmentWorker) WithSandbox(e sandbox.Evaluator) *AssessmentWorker {
 	w.sandbox = e
+	return w
+}
+
+// WithAudit enables best-effort audit writes for sandbox tasks enqueued by the
+// fast stage. A nil writer keeps audit disabled.
+func (w *AssessmentWorker) WithAudit(audit assessment.AuditWriter) *AssessmentWorker {
+	w.audit = audit
 	return w
 }
 

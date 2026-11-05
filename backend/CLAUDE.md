@@ -80,6 +80,20 @@
 
 模型目录是系统级共享能力，管理入口 `/system/settings`，规范 API 为 `/api/v1/system/model-configuration`。`default_profile` 替代开发中的 Skill 专属字段，各业务复用通用 Generate/ResolveProfile 接口。控制台使用结构化供应商/模型表单；API Key write-only 保存到 0600 Secret 文件，YAML 仍只保存引用。`models_file` 配置支持 API/Worker 自动读取新 revision。以上规则优先于前文初版仅只读/测试接口的状态描述。
 
+## Skill 沙箱与自动评估
+
+- 配置段 `assessment_auto`（YAML 严格校验，未知字段直接启动失败）控制部署默认值与容量参数：`enabled`（默认 `true`）、`detectors`（默认 `[ai]`，仅允许 `ai`/`static` 且不可重复）、`model_profile`、`sweep_interval_seconds`（默认 60，30–3600）、`batch_limit`（50，1–500）、`max_runs_per_hour_per_org`（120，1–10000）、`retry_backoff_seconds`（900，60–86400）、`concurrency`（2，1–8）、`task_timeout_seconds`（2700，300–3600）以及 `sandbox` 子段。显式零值不会被默认值静默替换，而是作为越界值在启动时被拒绝。
+- `assessment_auto.sandbox`：`enabled`（默认 `false`）、`trigger`（`all` 或 `risk_findings`，默认 `all`）、`min_severity`（默认 `medium`，仅 `risk_findings` 生效）、`concurrency`（2，1–8）、`queue_limit`（500，1–10000）、`max_runs_per_hour_per_org`（20，1–1000）、`max_attempts`（3，1–5）、`retry_not_exercised`（默认 `true`）。`sandbox.enabled=true` 时顶层 `sandbox.url` 必须已配置，否则启动校验失败。
+- `enabled`、`sandbox.enabled`、`sandbox.trigger`、`sandbox.min_severity` 只是部署默认值。组织在 `skill_assessment_settings` 保存后，`GET/PUT /api/v1/skill-assessment-settings` 以数据库为准；`source=yaml` 表示组织尚未保存。`concurrency`、`queue_limit`、`max_runs_per_hour_per_org`、`max_attempts`、`task_timeout_seconds` 是部署级容量参数，组织不能覆盖。开启沙箱但 Runner 未配置时 PUT 返回 409 `sandbox_unavailable`；GET 的队列统计失败只省略 `queue` 并置 `queue_error`，不阻断设置读写。
+- 自动评估默认只跑 AI：`detectors=[ai]` 且模型配置不可用时整轮跳过，不回退静态检测、不静默缩减检测器集合；只有显式配置 `static` 才执行静态阶段。上传触发（`origin=auto`）在每次请求重新读取模型视图，Sweeper（`origin=backfill`）每轮通过 `PolicyProvider` 读取当前模型视图，模型配置热更新后无需重启。
+- Sweeper 按 `sweep_interval_seconds` 扫描全部组织：先处理沙箱开关（与 `auto_enabled` 独立），再做模型日额度预检、瞬时失败重试、存量回填和沙箱补建。`auto_enabled=false` 只停止新建快速阶段任务，不阻止关闭沙箱时取消已排队任务。自动任务按“版本 + 策略修订 + 检测器”的请求哈希幂等去重；`policy_revision` 绑定已启用检测器版本与模型 digest/profile。
+- 沙箱队列在 `sandbox_tasks`：状态为 `queued`、`retry_wait`、`running`、`completed`、`failed`、`cancelled`；唯一键 `(assessment_run_id, policy_revision)`。Worker 用 `FOR UPDATE SKIP LOCKED` 按 `priority, available_at, created_at` 全局领取，领取时 `attempt+1` 并写入 15 分钟租约；过期租约的 `running` 任务可被重新领取，旧 attempt 的回写被栅栏拒绝。失败退避为 30 秒 / 2 分钟 / 10 分钟（±20% 抖动），Runner 返回 429 时 5 秒后快速重试且不累计失败，空闲轮询 2 秒；真实失败达到 `max_attempts` 后任务 `failed`，`retry_not_exercised` 控制未观察到激活时是否自动重试一次（总执行次数上限 2）。
+- 沙箱策略修订由 `sandbox.eval_revision`（默认 `"1"`，允许 `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`）与场景/检测器版本共同派生。升级 Runner 镜像、Harness、场景或影响观测语义的采集脚本（包括 `collect.py`）时必须显式递增 `eval_revision`；否则已完成快速阶段的 run 不会按新策略重扫。递增后 Sweeper 会把最近沙箱任务绑定旧修订的终态 run 重新置为 `sandbox_pending` 并补建任务，旧修订的非终态任务同时取消。
+- `task_timeout_seconds` 是快速阶段单次执行预算（默认 45 分钟，覆盖大 Skill 多块 AI 调用），装配层把快速阶段领取租约设为 `timeout + 5 分钟`，避免长任务被其他 Worker 重复领取。沙箱租约是独立的固定 15 分钟：Runner 容器执行超时 5 分钟、Backend 客户端超时 7 分钟，均小于租约；不要用提高 `task_timeout_seconds` 的方式延长沙箱执行。
+- 沙箱证据写入 `sandbox_runs`（按 `assessment_run_id + policy_revision + attempt` 唯一），`GET /api/v1/skill-assessments/{id}/sandbox?attempt=N`（`findings:read`）返回最新或指定 attempt 的 `SandboxEvidence`；没有证据返回 404 `sandbox_not_run`，读取写审计 `assessment.sandbox_evidence.read`。证据只读、不含 Skill 原文，`coverage`/`evidence` 为 Runner 原始 JSON，由读取方按 harness 版本解释。当前没有独立的 `sandbox_runs` 保留清理任务：证据随评估任务/组织删除级联清理，Skill 内容到期不会单独删除证据；需要缩短保留期时应先补清理策略，不能假设证据已自动过期。
+- 审计（best-effort，失败只记日志，不影响评估或上传）：自动/回填 run 真正新建时写 `assessment.create.auto`（字段 `origin`、`policy_revision`、`detectors`、`reason`），幂等复用不重复写；Worker/Sweeper 使用 `ActorType="system"`、`ActorID="system"`，上传触发的自动 run 使用安装身份 `ActorType="agent"`、`ActorID=<installation_id>`。沙箱任务创建写 `assessment.sandbox.enqueue`，平台开关关闭、run 取消或 run 不再等待沙箱时写 `assessment.sandbox.cancel`。审计 diff 只含标识、版本和队列原因，禁止写入 Skill 内容或证据正文。
+- 终态聚合：所有实际执行阶段 `completed` → `completed`；没有任何阶段 `completed` → `inconclusive`；至少一个 `completed` 且存在覆盖缺口（AI 不可用/超时/证据不完整、沙箱未激活/超时/失败/unsupported、队列 `deferred`）→ `partial`。`not_triggered` 和开关关闭的空沙箱状态不构成缺口。`partial`/`inconclusive` 不是安全通过，控制台必须展示覆盖缺口；零沙箱发现也不等于 Skill 安全。
+
 ## 运行时研判与会话记忆
 
 - `runtime_judgment` 是部署默认值；组织级配置保存在 `runtime_judgment_settings`，由控制台 `GET/PUT /api/v1/runtime/judgment-settings` 管理并在每次摄入/研判/摘要任务中读取。YAML 仅在组织没有保存行时提供默认值；修改控制台开关无需重启 API/Worker。

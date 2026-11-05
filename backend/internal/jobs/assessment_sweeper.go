@@ -39,6 +39,8 @@ type SweeperConfig struct {
 	// SandboxMaxRunsPerHour 是每个组织每小时新建自动/回填沙箱任务的上限，
 	// 与快速阶段配额分开统计；<=0 表示不限。
 	SandboxMaxRunsPerHour int
+	// Audit 记录自动入队、沙箱补建与开关取消；nil 时跳过审计（测试）。
+	Audit assessment.AuditWriter
 }
 
 // SweepStore 是 AssessmentSweeper 消费的持久化端口。所有方法都按组织隔离；
@@ -48,7 +50,7 @@ type SweepStore interface {
 	ListOrganizationIDs(ctx context.Context) ([]string, error)
 	ListAutoAssessmentCandidates(ctx context.Context, orgID, policyRevision string, limit int) ([]string, error)
 	CountAutoRunsSince(ctx context.Context, orgID string, since time.Time) (int, error)
-	CreateAutoRun(ctx context.Context, orgID, versionID, requestHash, policyRevision, origin string, detectors []string, cfg assessment.RequestConfig) (assessment.Run, error)
+	CreateAutoRun(ctx context.Context, orgID, versionID, requestHash, policyRevision, origin string, detectors []string, cfg assessment.RequestConfig) (assessment.Run, bool, error)
 	// RetryTransientAutoRuns 用 CAS 把瞬时失败的自动/回填 run 重置为 queued，
 	// 返回重置数量。configuration_changed、not_exercised 和证据不完整不重置。
 	RetryTransientAutoRuns(ctx context.Context, orgID string, olderThan time.Time) (int, error)
@@ -67,7 +69,7 @@ type SweepStore interface {
 	MarkSandboxStage(ctx context.Context, orgID, runID, sandboxPolicyRevision, stage string) (bool, error)
 	CountSandboxQueue(ctx context.Context) (int, error)
 	CountSandboxTasksSince(ctx context.Context, orgID string, since time.Time) (int, error)
-	CancelNonManualSandboxTasks(ctx context.Context, orgID string) (int, error)
+	CancelNonManualSandboxTasks(ctx context.Context, orgID string) ([]assessment.SandboxTask, error)
 }
 
 // AssessmentSweeper 周期扫描存量 Skill 版本，补齐缺失的自动评估、重试瞬时
@@ -178,8 +180,14 @@ func (s *AssessmentSweeper) sweepAuto(ctx context.Context, orgID string) {
 			return
 		}
 		hash := assessment.AutoRequestHash(revision, versionID, policy.Detectors)
-		if _, err := s.store.CreateAutoRun(ctx, orgID, versionID, hash, revision, "backfill", policy.Detectors, cfg); err != nil {
+		run, created, err := s.store.CreateAutoRun(ctx, orgID, versionID, hash, revision, "backfill", policy.Detectors, cfg)
+		if err != nil {
 			s.logger.Warn("自动回填创建任务失败", "org", orgID, "version", versionID, "error", err)
+			continue
+		}
+		if created {
+			assessment.WriteAutoCreateAudit(ctx, s.logger, s.cfg.Audit, orgID, assessment.SystemAuditActor,
+				run.ID, "backfill", revision, "sweep", policy.Detectors)
 		}
 	}
 }
@@ -271,13 +279,16 @@ func (s *AssessmentSweeper) requestConfig(policy assessment.AutoPolicy) assessme
 // 把对应 run 收敛到现有阶段的终态；开关开启时为终态 run 追加动态阶段。
 func (s *AssessmentSweeper) sweepSandbox(ctx context.Context, orgID string, settings assessment.SkillAssessmentSettings) {
 	if !settings.SandboxEnabled {
-		n, err := s.store.CancelNonManualSandboxTasks(ctx, orgID)
+		cancelled, err := s.store.CancelNonManualSandboxTasks(ctx, orgID)
 		if err != nil {
 			s.logger.Warn("取消非手动沙箱任务失败", "org", orgID, "error", err)
-			return
 		}
-		if n > 0 {
-			s.logger.Info("已取消非手动沙箱任务", "org", orgID, "count", n)
+		for _, task := range cancelled {
+			assessment.WriteSandboxCancelAudit(ctx, s.logger, s.cfg.Audit, task.OrganizationID,
+				assessment.SystemAuditActor, task.ID, task.AssessmentRunID, "sandbox_disabled")
+		}
+		if len(cancelled) > 0 {
+			s.logger.Info("已取消非手动沙箱任务", "org", orgID, "count", len(cancelled))
 		}
 		return
 	}
@@ -370,6 +381,10 @@ func (s *AssessmentSweeper) appendSandbox(ctx context.Context, orgID string, run
 	if err != nil {
 		s.logger.Warn("补建沙箱任务失败", "run", run.ID, "error", err)
 		return false
+	}
+	if created {
+		assessment.WriteSandboxEnqueueAudit(ctx, s.logger, s.cfg.Audit, orgID, assessment.SystemAuditActor,
+			run.ID, "backfill", settings.SandboxTrigger, policyRevision, "sweep")
 	}
 	return created
 }
