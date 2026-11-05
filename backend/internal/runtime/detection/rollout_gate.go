@@ -310,6 +310,10 @@ func rolloutGateArm(arm Arm, quality RolloutGateArmQuality, thresholds RolloutGa
 	switch arm {
 	case ArmControlNoAlert:
 		result.CanPromote = false
+		// The arm-level flag describes whether this arm has observed findings.
+		// Control is never promotable, but reporting insufficient_data=true when
+		// findings exist misleads the console.
+		result.InsufficientData = quality.Findings == 0
 		result.Reasons = append(result.Reasons, "control_arm_is_baseline")
 		if quality.Alerts > 0 {
 			result.Reasons = gateAppendUnique(result.Reasons, "control_alerts_nonzero")
@@ -317,6 +321,7 @@ func rolloutGateArm(arm Arm, quality RolloutGateArmQuality, thresholds RolloutGa
 		return result
 	case ArmPrimary:
 		result.CanPromote = false
+		result.InsufficientData = quality.Findings == 0
 		result.Reasons = append(result.Reasons, "already_primary")
 		return result
 	case ArmShadow, ArmCanary:

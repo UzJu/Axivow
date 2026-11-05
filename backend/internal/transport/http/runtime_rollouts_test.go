@@ -178,6 +178,66 @@ func TestCreateDetectionRolloutRecordsCreatorAndNormalizesScope(t *testing.T) {
 	}
 }
 
+func TestCreateDetectionRolloutBucketRangeDefaultsAndPersists(t *testing.T) {
+	cases := []struct {
+		name      string
+		extra     string
+		wantStart int
+		wantEnd   int
+	}{
+		{"default full range", ``, 0, 99},
+		{"explicit range", `,"bucket_start":25,"bucket_end":49`, 25, 49},
+		{"start only", `,"bucket_start":70`, 70, 99},
+		{"end only", `,"bucket_end":24`, 0, 24},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeDetectionRolloutStore{}
+			srv := &server{runtime: store}
+			body := `{"experiment_id":"exp-1","scope_kind":"organization","arm":"shadow",` +
+				`"alert_projection":"count_only","enabled":true` + tc.extra + `}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/runtime/detection-rollouts", strings.NewReader(body))
+			req = rolloutTestPrincipal(req, identity.RolePlatformAdmin)
+			rec := httptest.NewRecorder()
+			srv.handleCreateDetectionRollout(rec, req)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			if len(store.upserted) != 1 {
+				t.Fatalf("upsert 次数=%d", len(store.upserted))
+			}
+			saved := store.upserted[0]
+			if saved.BucketStart != tc.wantStart || saved.BucketEnd != tc.wantEnd {
+				t.Fatalf("bucket range = [%d,%d]，期望 [%d,%d]",
+					saved.BucketStart, saved.BucketEnd, tc.wantStart, tc.wantEnd)
+			}
+		})
+	}
+}
+
+func TestCreateDetectionRolloutMapsBucketOverlapToConflict(t *testing.T) {
+	store := &fakeDetectionRolloutStore{upsertErr: detection.ErrRolloutBucketOverlap}
+	srv := &server{runtime: store}
+	body := `{"experiment_id":"exp-1","scope_kind":"organization","arm":"shadow",` +
+		`"alert_projection":"count_only","bucket_start":0,"bucket_end":49}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/runtime/detection-rollouts", strings.NewReader(body))
+	req = rolloutTestPrincipal(req, identity.RolePlatformAdmin)
+	rec := httptest.NewRecorder()
+	srv.handleCreateDetectionRollout(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status=%d body=%s，期望 409", rec.Code, rec.Body.String())
+	}
+	var bodyResp struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &bodyResp); err != nil {
+		t.Fatalf("解析错误响应: %v", err)
+	}
+	if bodyResp.Code != "rollout_bucket_overlap" {
+		t.Fatalf("error code = %q，期望 rollout_bucket_overlap", bodyResp.Code)
+	}
+}
+
 func TestCreateDetectionRolloutRejectsInvalidInput(t *testing.T) {
 	cases := []struct {
 		name string
@@ -193,6 +253,9 @@ func TestCreateDetectionRolloutRejectsInvalidInput(t *testing.T) {
 		{"invalid window", `{"experiment_id":"exp","scope_kind":"organization","arm":"shadow","alert_projection":"off",` +
 			`"effective_from":"2026-11-05T10:00:00Z","effective_to":"2026-11-05T09:00:00Z"}`},
 		{"invalid session bucket", `{"experiment_id":"exp","scope_kind":"session_bucket","scope_value":"100","arm":"shadow","alert_projection":"off"}`},
+		{"bucket start out of range", `{"experiment_id":"exp","scope_kind":"organization","arm":"shadow","alert_projection":"off","bucket_start":100}`},
+		{"bucket end out of range", `{"experiment_id":"exp","scope_kind":"organization","arm":"shadow","alert_projection":"off","bucket_end":-1}`},
+		{"bucket start after end", `{"experiment_id":"exp","scope_kind":"organization","arm":"shadow","alert_projection":"off","bucket_start":60,"bucket_end":40}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

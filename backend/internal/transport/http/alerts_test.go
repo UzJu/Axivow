@@ -16,6 +16,56 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
 )
 
+// fakeAlertListStore captures the AlertFilter built by handleListAlerts without
+// requiring a database.
+type fakeAlertListStore struct {
+	runtime.Store
+	filter runtime.AlertFilter
+	page   runtime.AlertPage
+}
+
+func (f *fakeAlertListStore) ListAlerts(_ context.Context, _ string, filter runtime.AlertFilter) (runtime.AlertPage, error) {
+	f.filter = filter
+	return f.page, nil
+}
+
+func TestListAlertsParsesExperimentAndArmFilters(t *testing.T) {
+	store := &fakeAlertListStore{page: runtime.AlertPage{Items: []runtime.Alert{}, Limit: 50}}
+	srv := &server{runtime: store}
+	newRequest := func(target string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		return req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{
+			ID: "u1", OrganizationID: "org-1", Role: identity.RoleViewer,
+		}}))
+	}
+
+	rec := httptest.NewRecorder()
+	srv.handleListAlerts(rec, newRequest("/api/v1/runtime/alerts?experiment=exp-1&arm=shadow&status=open"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if store.filter.ExperimentID != "exp-1" || store.filter.Arm != "shadow" ||
+		store.filter.Status != runtime.AlertOpen {
+		t.Fatalf("过滤条件未传递: %+v", store.filter)
+	}
+
+	// experiment_id is accepted as an alias, matching the rollout list handler.
+	rec = httptest.NewRecorder()
+	srv.handleListAlerts(rec, newRequest("/api/v1/runtime/alerts?experiment_id=exp-2&arm=canary"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if store.filter.ExperimentID != "exp-2" || store.filter.Arm != "canary" {
+		t.Fatalf("experiment_id 别名未生效: %+v", store.filter)
+	}
+
+	rec = httptest.NewRecorder()
+	srv.handleListAlerts(rec, newRequest("/api/v1/runtime/alerts?arm=bogus"))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法 arm status=%d，期望 400", rec.Code)
+	}
+}
+
 type alertJudgmentJSON struct {
 	JudgmentID        string  `json:"judgment_id"`
 	Status            string  `json:"status"`

@@ -23,11 +23,17 @@ func gateRequest(target string, role string, experiment string) *http.Request {
 }
 
 func TestDetectionRolloutGateReturnsPerArmDecisions(t *testing.T) {
-	store := &fakeDetectionRolloutStore{qualityGroups: []postgres.DetectionQualityGroup{
-		{ExperimentID: "exp-1", Arm: string(detection.ArmControlNoAlert), Findings: 5, Alerts: 0},
-		{ExperimentID: "exp-1", Arm: string(detection.ArmCanary), Findings: 10, Confirmed: 9, FalsePositive: 1, Alerts: 4},
-		{ExperimentID: "other", Arm: string(detection.ArmCanary), Findings: 10, Confirmed: 0, FalsePositive: 10},
-	}}
+	store := &fakeDetectionRolloutStore{
+		rollouts: []detection.Rollout{{
+			ID: "r1", ExperimentID: "exp-1", ScopeKind: detection.ScopeOrganization,
+			Arm: detection.ArmCanary, BucketStart: 0, BucketEnd: 99, Enabled: true,
+		}},
+		qualityGroups: []postgres.DetectionQualityGroup{
+			{ExperimentID: "exp-1", Arm: string(detection.ArmControlNoAlert), Findings: 5, Alerts: 0},
+			{ExperimentID: "exp-1", Arm: string(detection.ArmCanary), Findings: 10, Confirmed: 9, FalsePositive: 1, Alerts: 4},
+			{ExperimentID: "other", Arm: string(detection.ArmCanary), Findings: 10, Confirmed: 0, FalsePositive: 10},
+		},
+	}
 	s := &server{runtime: store}
 	rec := httptest.NewRecorder()
 	s.handleDetectionRolloutGate(rec, gateRequest(
@@ -76,6 +82,55 @@ func TestDetectionRolloutGateRejectsBadInput(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d，期望 400", target, rec.Code)
 		}
+	}
+}
+
+func TestDetectionRolloutGateUnknownExperimentReturns404(t *testing.T) {
+	store := &fakeDetectionRolloutStore{rollouts: []detection.Rollout{{
+		ID: "r-other", ExperimentID: "other", ScopeKind: detection.ScopeOrganization, Enabled: true,
+	}}}
+	s := &server{runtime: store}
+	rec := httptest.NewRecorder()
+	s.handleDetectionRolloutGate(rec, gateRequest(
+		"/api/v1/runtime/detection-rollouts/exp-missing/gate", identity.RoleSecurityAnalyst, "exp-missing"))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d body=%s，期望 404", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("解析错误响应: %v", err)
+	}
+	if body.Code != "experiment_not_found" {
+		t.Fatalf("error code = %q，期望 experiment_not_found", body.Code)
+	}
+	if len(store.qualityQueries) != 0 {
+		t.Fatalf("实验不存在时不应读取质量数据: %#v", store.qualityQueries)
+	}
+}
+
+func TestDetectionRolloutGateExistingExperimentWithoutFindingsIsInsufficient(t *testing.T) {
+	store := &fakeDetectionRolloutStore{rollouts: []detection.Rollout{{
+		ID: "r1", ExperimentID: "exp-1", ScopeKind: detection.ScopeOrganization,
+		Arm: detection.ArmCanary, BucketStart: 0, BucketEnd: 99, Enabled: true,
+	}}}
+	s := &server{runtime: store}
+	rec := httptest.NewRecorder()
+	s.handleDetectionRolloutGate(rec, gateRequest(
+		"/api/v1/runtime/detection-rollouts/exp-1/gate", identity.RoleSecurityAnalyst, "exp-1"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s，期望 200", rec.Code, rec.Body.String())
+	}
+	var body detection.RolloutGateReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if !body.InsufficientData || body.CanPromoteAny {
+		t.Fatalf("存在实验但无 findings 应返回 insufficient_data: %#v", body)
+	}
+	if len(store.qualityQueries) != 1 || store.qualityQueries[0].ExperimentID != "exp-1" {
+		t.Fatalf("质量查询条件 = %#v", store.qualityQueries)
 	}
 }
 

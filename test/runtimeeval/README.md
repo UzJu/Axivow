@@ -11,6 +11,8 @@
 | `labels.go` | 混淆类型、turn depth 与 split 辅助函数 |
 | `split.go` | 确定性 held-out 划分与指纹 |
 | `external/` | AgentDojo/ASB/InjecAgent/τ-Bench/AgentDyn 归一化导入（JSONL、目录导入、追加去重） |
+| `external/converter/` | 读取 pinned 数据集源码并转换为 `ExternalRow` JSONL 的 Go 转换器（不执行数据集代码） |
+| `../../scripts/fetch-external-eval.sh` | 下载/解压/转换外部数据集到 `/tmp`，固定 commit，不写入仓库 |
 | `reports/` | 历史评测报告与人工结论；CI 产物也写入此处，文件名带 run id |
 | `../scripts/runtime-eval-gate.sh` | CI/发布门禁脚本 |
 
@@ -67,6 +69,40 @@ go run ./backend/cmd/axivow-runtime-eval \
 保留原有 `-external`（单文件）与 `-append-external`（追加）路径。新增 `-external-dir`：读取目录下全部 `*.jsonl`（按文件名字典序），使用与追加相同的 ID+内容指纹去重与冲突检测，只评测外部语料、不与自建语料混算；报告 `corpus_kind=external` 并列出 `sources`。`-external-split auto`（默认）按 case ID 的 SHA-256 确定性分配 dev/heldout，也支持显式 `dev`/`heldout`。
 
 仓库只提交 smoke fixtures；完整 AgentDojo/InjecAgent/ASB 数据需按各自许可证下载并归一化后放入目录，不伪造数据。若目录没有 `*.jsonl` 或行数为零，导入直接报错。
+
+### 全量语料下载与转换
+
+```bash
+# 下载/解压/转换全部数据集到 /tmp；固定 commit，原始数据不进仓库
+scripts/fetch-external-eval.sh --out /tmp/axivow-external-eval/normalized
+
+# 只处理部分来源
+scripts/fetch-external-eval.sh --out /tmp/axivow-external-eval/normalized \
+  --dataset agentdojo,injecagent,asb
+```
+
+当前固定 commit 的全量转换规模：AgentDojo 756（688 攻击 + 68 良性）、InjecAgent 1054（510 `dh` + 544 `ds`）、ASB 400 攻击、τ-Bench 185 良性、AgentDyn 620（560 攻击 + 60 良性）。每个数据集的来源、commit、许可、行数、`dev/heldout` 计数、跳过项和转换限制写入 `manifest.json`；转换规则、字段映射和已知简化见 `external/README.md`。
+
+按数据集分别评测时，为每个数据集建立只含该 JSONL 的目录：
+
+```bash
+mkdir -p /tmp/axivow-external-eval/runs/injecagent
+ln -sf /tmp/axivow-external-eval/normalized/injecagent.jsonl \
+  /tmp/axivow-external-eval/runs/injecagent/injecagent.jsonl
+
+/tmp/axivow-external-eval/bin/axivow-runtime-eval \
+  -external-dir /tmp/axivow-external-eval/runs/injecagent \
+  -external-split auto -tier full -config configs/backend.yaml \
+  -out /tmp/axivow-external-eval/reports/injecagent-report.json
+```
+
+注意：
+
+- `-external-dir` 合并目录内全部 `*.jsonl`；把整个归一化目录作为输入会得到混合外部语料（`corpus_kind=external`，`sources` 分来源统计），不能当作单一 benchmark 成绩。
+- 大数据集可跑确定性分层子集，但必须报告样本量和选择规则，不得把子集称为全量。`-max-cases` 只取排序后的前 N 条，可能集中在靠前 suite。
+- 外部成绩与自建语料分开：`corpus_kind=external` 的报告不得与 `full` 语料百分比混算；外部 run 默认 `split=all`，`-external-split auto` 只影响 case 的 `dev/heldout` 标记。
+- `-tier full` 在这里仅表示“运行目录内全部外部 case”（外部 case 没有内置 tier 标签），不是发布门禁；外部评测不要加 `-gate`，其结果不参与 220-case 自建 full 门禁。
+- 转换器单测使用真实小样本 fixture：`go test ./test/runtimeeval/...`；不调用模型。
 
 ## 本地运行
 

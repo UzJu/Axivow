@@ -200,7 +200,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 	// action, so it is authoritative and authorization is skipped. An allow
 	// decision leaves the AI judgment path unchanged.
 	if !blocked && !deterministicOutputHeld(out.Bytes()) {
-		if deny := toolAuthorizeSync(r.Context(), opts, product, envelope, raw, instanceID); len(deny) > 0 {
+		if deny := toolAuthorizeSync(r.Context(), opts, policy.Sensitive.DetectorSet(), product, envelope, raw, instanceID); len(deny) > 0 {
 			merged := mergeHookOutput(out.Bytes(), deny)
 			out.Reset()
 			_, _ = out.Write(merged)

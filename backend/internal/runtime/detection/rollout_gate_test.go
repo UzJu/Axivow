@@ -201,3 +201,35 @@ func TestRolloutGateMetricNotesCopy(t *testing.T) {
 		t.Fatalf("metric notes 必须返回副本")
 	}
 }
+
+// TestEvaluateRolloutGateArmInsufficientDataFollowsFindings verifies the
+// arm-level flag: control/primary with findings are not "insufficient", while
+// an arm without findings is. The top-level flag and can_promote stay driven by
+// shadow/canary data.
+func TestEvaluateRolloutGateArmInsufficientDataFollowsFindings(t *testing.T) {
+	evaluation := EvaluateRolloutGate([]RolloutGateArmQuality{
+		{Arm: string(ArmControlNoAlert), Findings: 4, Alerts: 0, ErrorsKnown: true},
+		{Arm: string(ArmPrimary), Findings: 3, Alerts: 2, ErrorsKnown: true},
+	}, RolloutGatePolicy{})
+	control := gateArm(t, evaluation, ArmControlNoAlert)
+	if control.InsufficientData {
+		t.Fatalf("control 有 findings 时 arm 级 insufficient_data 必须为 false: %#v", control)
+	}
+	primary := gateArm(t, evaluation, ArmPrimary)
+	if primary.InsufficientData {
+		t.Fatalf("primary 有 findings 时 arm 级 insufficient_data 必须为 false: %#v", primary)
+	}
+	// No shadow/canary rows means the experiment still has no promotion data.
+	if !evaluation.InsufficientData {
+		t.Fatalf("顶层 insufficient_data 不应因 control/primary 有 findings 而变为 false: %#v", evaluation)
+	}
+
+	evaluation = EvaluateRolloutGate([]RolloutGateArmQuality{
+		{Arm: string(ArmControlNoAlert), Findings: 0, Alerts: 0, ErrorsKnown: true},
+		{Arm: string(ArmPrimary), Findings: 0, Alerts: 0, ErrorsKnown: true},
+	}, RolloutGatePolicy{})
+	if !gateArm(t, evaluation, ArmControlNoAlert).InsufficientData ||
+		!gateArm(t, evaluation, ArmPrimary).InsufficientData {
+		t.Fatalf("无 findings 时 control/primary 应标记 insufficient_data: %#v", evaluation.Arms)
+	}
+}
