@@ -248,7 +248,7 @@ func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if exists {
-		s.enqueueAutoAssessments(r.Context(), inst.OrganizationID, sha)
+		s.enqueueAutoAssessments(r.Context(), inst.OrganizationID, sha, agentAuditActor(inst))
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -272,7 +272,7 @@ func (s *server) handleUploadSkillContent(w http.ResponseWriter, r *http.Request
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "上传失败")
 		return
 	}
-	s.enqueueAutoAssessments(r.Context(), inst.OrganizationID, sha)
+	s.enqueueAutoAssessments(r.Context(), inst.OrganizationID, sha, agentAuditActor(inst))
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -282,9 +282,16 @@ type skillContentIndex interface {
 	ListAssetVersionIDsByHash(ctx context.Context, orgID, contentHash string) ([]string, error)
 }
 
+// agentAuditActor records upload-triggered auto runs under the Agent
+// installation. The upload endpoint has no browser principal, so the system
+// actor would hide which endpoint caused the run.
+func agentAuditActor(inst inventory.AgentInstallation) assessment.AuditActor {
+	return assessment.AuditActor{Type: "agent", ID: inst.InstallationID}
+}
+
 // enqueueAutoAssessments 在上传成功后为同一内容的全部资产版本创建自动评估
 // 任务。任何失败只记录日志，绝不影响上传响应；模型不可用时不回退静态。
-func (s *server) enqueueAutoAssessments(ctx context.Context, orgID, sha string) {
+func (s *server) enqueueAutoAssessments(ctx context.Context, orgID, sha string, actor assessment.AuditActor) {
 	if s.autoEnqueuer == nil {
 		return
 	}
@@ -319,7 +326,9 @@ func (s *server) enqueueAutoAssessments(ctx context.Context, orgID, sha string) 
 	if len(versions) == 0 {
 		return
 	}
-	if policyEnqueuer, ok := s.autoEnqueuer.(assessment.PolicyEnqueuer); ok {
+	if actorEnqueuer, ok := s.autoEnqueuer.(assessment.PolicyActorEnqueuer); ok {
+		err = actorEnqueuer.EnqueueWithPolicyAs(ctx, orgID, versions, "auto", policy, actor)
+	} else if policyEnqueuer, ok := s.autoEnqueuer.(assessment.PolicyEnqueuer); ok {
 		err = policyEnqueuer.EnqueueWithPolicy(ctx, orgID, versions, "auto", policy)
 	} else {
 		err = s.autoEnqueuer.Enqueue(ctx, orgID, versions, "auto")

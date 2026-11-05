@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/audit"
 )
 
 // fakeAutoStore records auto-run creation and returns caller-controlled counts.
@@ -13,7 +15,22 @@ type fakeAutoStore struct {
 	count     int
 	countErr  error
 	createErr error
+	reuse     bool
 	countCall []time.Time
+}
+
+// fakeAuditWriter records audit entries so tests can assert actions, actors and
+// the fields that must never contain Skill content.
+type fakeAuditWriter struct {
+	records []audit.Record
+	orgs    []string
+	err     error
+}
+
+func (f *fakeAuditWriter) AppendAudit(_ context.Context, orgID string, rec audit.Record) error {
+	f.orgs = append(f.orgs, orgID)
+	f.records = append(f.records, rec)
+	return f.err
 }
 
 type autoRunCreate struct {
@@ -26,16 +43,16 @@ type autoRunCreate struct {
 	config         RequestConfig
 }
 
-func (f *fakeAutoStore) CreateAutoRun(_ context.Context, orgID, versionID, requestHash, policyRevision, origin string, detectors []string, cfg RequestConfig) (Run, error) {
+func (f *fakeAutoStore) CreateAutoRun(_ context.Context, orgID, versionID, requestHash, policyRevision, origin string, detectors []string, cfg RequestConfig) (Run, bool, error) {
 	f.created = append(f.created, autoRunCreate{
 		orgID: orgID, versionID: versionID, requestHash: requestHash,
 		policyRevision: policyRevision, origin: origin,
 		detectors: append([]string(nil), detectors...), config: cfg,
 	})
 	if f.createErr != nil {
-		return Run{}, f.createErr
+		return Run{}, false, f.createErr
 	}
-	return Run{ID: "run-" + versionID}, nil
+	return Run{ID: "run-" + versionID}, !f.reuse, nil
 }
 
 func (f *fakeAutoStore) CountAutoRunsSince(_ context.Context, _ string, since time.Time) (int, error) {
@@ -216,5 +233,58 @@ func TestAutoRunEnqueuerSkipsEmptyVersionList(t *testing.T) {
 	}
 	if len(store.created) != 0 || len(store.countCall) != 0 {
 		t.Fatalf("empty list must not touch the store: %+v / %+v", store.created, store.countCall)
+	}
+}
+
+func TestAutoRunEnqueuerAuditsCreatedRunWithCallerActor(t *testing.T) {
+	store := &fakeAutoStore{}
+	writer := &fakeAuditWriter{}
+	policy := AutoPolicy{Detectors: []string{"ai"}, SemanticVersion: "semantic-1", PromptVersion: "p1", ModelDigest: "m1", ModelProfile: "prof1"}
+	enqueuer := NewAutoRunEnqueuer(store, policy, AutoEnqueuerConfig{}, nil).WithAudit(writer)
+	actor := AuditActor{Type: "agent", ID: "install-1"}
+
+	if err := enqueuer.EnqueueWithPolicyAs(context.Background(), "org-1", []string{"v1"}, "auto", policy, actor); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if len(writer.records) != 1 {
+		t.Fatalf("audit records=%d want 1", len(writer.records))
+	}
+	rec := writer.records[0]
+	if rec.Action != "assessment.create.auto" || rec.ActorType != "agent" || rec.ActorID != "install-1" {
+		t.Fatalf("audit record = %+v", rec)
+	}
+	if writer.orgs[0] != "org-1" || rec.TargetType != "assessment" || rec.TargetID != "run-v1" {
+		t.Fatalf("audit target = %+v org=%q", rec, writer.orgs[0])
+	}
+	if rec.Diff["origin"] != "auto" || rec.Diff["policy_revision"] != policy.Revision() {
+		t.Fatalf("audit diff = %+v", rec.Diff)
+	}
+}
+
+func TestAutoRunEnqueuerDoesNotAuditReusedRun(t *testing.T) {
+	store := &fakeAutoStore{reuse: true}
+	writer := &fakeAuditWriter{}
+	policy := AutoPolicy{Detectors: []string{"ai"}, SemanticVersion: "semantic-1", PromptVersion: "p1", ModelDigest: "m1", ModelProfile: "prof1"}
+	enqueuer := NewAutoRunEnqueuer(store, policy, AutoEnqueuerConfig{}, nil).WithAudit(writer)
+
+	if err := enqueuer.Enqueue(context.Background(), "org-1", []string{"v1"}, "auto"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if len(writer.records) != 0 {
+		t.Fatalf("idempotent reuse must not emit create.auto: %+v", writer.records)
+	}
+}
+
+func TestAutoRunEnqueuerAuditFailureDoesNotFailUpload(t *testing.T) {
+	store := &fakeAutoStore{}
+	writer := &fakeAuditWriter{err: errors.New("audit down")}
+	policy := AutoPolicy{Detectors: []string{"ai"}, SemanticVersion: "semantic-1", PromptVersion: "p1", ModelDigest: "m1", ModelProfile: "prof1"}
+	enqueuer := NewAutoRunEnqueuer(store, policy, AutoEnqueuerConfig{}, nil).WithAudit(writer)
+
+	if err := enqueuer.Enqueue(context.Background(), "org-1", []string{"v1"}, "auto"); err != nil {
+		t.Fatalf("audit failure must stay best-effort: %v", err)
+	}
+	if len(writer.records) != 1 {
+		t.Fatalf("audit attempted=%d want 1", len(writer.records))
 	}
 }

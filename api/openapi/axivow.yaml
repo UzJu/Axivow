@@ -4054,6 +4054,76 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { description: 任务或文件不存在 }
         '422': { description: 不支持的语言或语法解析失败 }
+  /skill-assessments/{id}/sandbox:
+    get:
+      operationId: getSkillSandboxEvidence
+      tags: [assessments]
+      summary: 沙箱执行证据
+      description: >-
+        返回评估任务最近一次（或指定 attempt）的沙箱执行证据摘要。coverage/evidence
+        为 Runner 上报的原始 JSON，由读取方按 harness 版本解释；证据只读，读取写入审计
+        assessment.sandbox_evidence.read。没有沙箱证据时返回 404 sandbox_not_run。
+      x-permission: findings:read
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - in: query
+          name: attempt
+          schema: { type: integer, minimum: 1 }
+          description: 指定执行尝试；省略返回最新一次
+      responses:
+        '200':
+          description: 沙箱证据
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxEvidence' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: 任务不存在或没有沙箱证据 }
+        '503': { description: 沙箱证据存储未配置 }
+  /skill-assessment-settings:
+    get:
+      operationId: getSkillAssessmentSettings
+      tags: [assessments]
+      summary: 技能评估自动与沙箱设置
+      description: >-
+        返回组织生效的自动评估/沙箱开关、来源（yaml 部署默认或 organization 组织覆盖）
+        与 Runner readiness。queue 为部署级队列快照；统计失败时省略 queue 并置
+        queue_error=true，设置本身仍可正常读取。
+      x-permission: findings:read
+      responses:
+        '200':
+          description: 生效设置与 Runner 状态
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SkillAssessmentSettingsEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { description: 评估设置存储未配置 }
+    put:
+      operationId: saveSkillAssessmentSettings
+      tags: [assessments]
+      summary: 保存技能评估设置
+      description: >-
+        保存组织级覆盖；省略的字段保留当前生效值。source 与 updated_at 由服务端维护，
+        客户端值被忽略。开启沙箱但 Runner 未配置时返回 409 sandbox_unavailable。
+        修改后自动评估最迟在下一轮 sweep（默认 60 秒）生效。
+      x-permission: assessments:run
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SkillAssessmentSettingsInput' }
+      responses:
+        '200':
+          description: 保存后的组织设置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SkillAssessmentSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: Runner 未配置，不能启用沙箱（sandbox_unavailable） }
+        '503': { description: 评估设置存储未配置 }
   /assessment-assignees:
     get:
       operationId: listAssessmentAssignees
@@ -4891,6 +4961,87 @@ components:
                 type: { type: string }
                 status: { type: string }
                 created_at: { type: [string, 'null'], format: date-time }
+    SkillAssessmentSettings:
+      type: object
+      required: [auto_enabled, sandbox_enabled, sandbox_trigger, sandbox_min_severity, source]
+      properties:
+        auto_enabled: { type: boolean, description: 是否自动为 Skill 版本创建评估任务 }
+        sandbox_enabled: { type: boolean, description: 是否为已完成快速阶段的任务补建沙箱执行 }
+        sandbox_trigger:
+          type: string
+          enum: [all, risk_findings]
+          description: all 全量补建；risk_findings 仅对达到 sandbox_min_severity 的 run 补建
+        sandbox_min_severity: { $ref: '#/components/schemas/Severity' }
+        source:
+          type: string
+          enum: [yaml, organization]
+          description: yaml 表示使用部署默认值（组织未保存）；organization 表示数据库覆盖
+        updated_at: { type: string, format: date-time }
+    SkillAssessmentSettingsInput:
+      type: object
+      description: 省略字段保留当前生效值；source/updated_at 由服务端维护，不接受客户端覆盖。
+      properties:
+        auto_enabled: { type: boolean }
+        sandbox_enabled: { type: boolean }
+        sandbox_trigger: { type: string, enum: [all, risk_findings] }
+        sandbox_min_severity: { $ref: '#/components/schemas/Severity' }
+    SandboxQueue:
+      type: object
+      description: 部署级沙箱队列快照；Worker 全局领取任务，计数不按组织拆分。
+      required: [queued, running, retry_wait, failed, deferred, oldest_queued_seconds]
+      properties:
+        queued: { type: integer, description: 等待领取的 queued 任务 }
+        running: { type: integer, description: 已领取且租约未过期的 running 任务 }
+        retry_wait: { type: integer, description: 失败退避后等待重试的任务 }
+        failed: { type: integer, description: 累计失败任务（含历史） }
+        deferred: { type: integer, description: 因队列上限推迟、等待下一轮补建的 run }
+        oldest_queued_seconds: { type: integer, description: 最老 queued 任务的等待秒数 }
+    SandboxReadiness:
+      type: object
+      required: [configured]
+      properties:
+        configured: { type: boolean, description: 部署是否配置了 sandbox.url；false 时不能启用沙箱 }
+        queue: { $ref: '#/components/schemas/SandboxQueue' }
+        queue_error:
+          type: boolean
+          description: 队列统计查询失败；此时省略 queue，设置仍可读写
+    SkillAssessmentSettingsEnvelope:
+      type: object
+      required: [settings, sandbox]
+      properties:
+        settings: { $ref: '#/components/schemas/SkillAssessmentSettings' }
+        sandbox: { $ref: '#/components/schemas/SandboxReadiness' }
+    SandboxEvidence:
+      type: object
+      description: >-
+        一次沙箱执行尝试的持久化证据摘要。coverage/evidence 是 Runner 上报的原始 JSON，
+        由读取方按 harness_product/harness_version 解释；证据不含 Skill 原文。
+      required: [run_id, attempt, content_hash, policy_revision, state, activation, created_at]
+      properties:
+        run_id: { type: string, description: 评估任务 ID（assessment_run_id） }
+        attempt: { type: integer, description: 执行尝试序号，从 1 递增 }
+        content_hash: { type: string, description: 绑定的不可变 Skill 内容哈希 }
+        policy_revision: { type: string, description: 沙箱策略修订（由 eval_revision 派生） }
+        state:
+          type: string
+          description: Runner 观测状态：completed、not_exercised、timed_out、failed、unsupported
+        activation: { type: string, description: 是否观察到 Skill 激活：activated、not_activated、unknown }
+        scenario_id: { type: string }
+        scenario_revision: { type: string }
+        harness_product: { type: string }
+        harness_version: { type: string }
+        image_digest: { type: string, description: Runner 锁定的镜像 digest }
+        model_profile: { type: string }
+        model: { type: string }
+        termination_reason: { type: string }
+        duration_ms: { type: integer }
+        coverage: { type: object, additionalProperties: true, description: 采集覆盖与缺口 }
+        evidence: { type: object, additionalProperties: true, description: 有界轨迹证据；URL 已脱敏 }
+        evidence_hash: { type: string }
+        model_requests: { type: integer }
+        input_tokens: { type: integer }
+        output_tokens: { type: integer }
+        created_at: { type: string, format: date-time }
     FindingDisposition:
       type: object
       properties:
@@ -5780,7 +5931,13 @@ components:
       required: [id, asset_version_id, state, detectors, created_at]
       properties:
         attempt: { type: integer }
-        execution_details: { type: object, additionalProperties: true }
+        execution_details:
+          type: object
+          additionalProperties: true
+          description: >-
+            执行详情。stage_states 记录各阶段状态（static/ai/sandbox），sandbox 可为
+            pending、completed、not_exercised、timed_out、failed、unsupported、
+            not_triggered 或 deferred；deferred 表示因队列上限等待补建，属覆盖缺口。
         request_config:
           type: object
           properties:
@@ -5788,6 +5945,7 @@ components:
             model_profile: { type: string }
             model_digest: { type: string }
             prompt_revision: { type: string }
+            sandbox_policy_revision: { type: string }
 
         id: { type: string }
         asset_version_id: { type: string }
@@ -5805,9 +5963,19 @@ components:
             - inconclusive
             - failed
             - cancelled
+          description: >-
+            partial 表示至少一个检测器完成且存在覆盖缺口（AI 不可用、沙箱未执行/未激活
+            /超时/失败、deferred 等），不是“安全通过”；inconclusive 表示没有任何
+            检测器给出可判断结论。
         detectors:
           type: array
           items: { type: string, enum: [static, ai, sandbox] }
+        origin:
+          type: string
+          description: 任务来源：manual（人工提交）、auto（内容上传触发）或 backfill（存量回填）。
+        policy_revision:
+          type: string
+          description: 创建时绑定的快速阶段策略修订；自动/回填去重使用。
         provider: { type: string }
         model: { type: string }
         created_at: { type: string, format: date-time }

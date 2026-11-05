@@ -333,7 +333,8 @@ func TestSandboxWorkerSandboxDisabledFinalizesWithoutRunner(t *testing.T) {
 	store := newFakeSandboxStore()
 	store.settings.SandboxEnabled = false
 	runner := &fakeSandboxRunner{}
-	worker := newSandboxWorkerForTest(store, runner)
+	writer := &fakeAuditWriter{}
+	worker := newSandboxWorkerForTest(store, runner).WithAudit(writer)
 	worker.processOne(context.Background())
 	if runner.calls != 0 {
 		t.Fatal("runner must not be called when sandbox is disabled")
@@ -343,6 +344,14 @@ func TestSandboxWorkerSandboxDisabledFinalizesWithoutRunner(t *testing.T) {
 	}
 	if len(store.finished) != 0 || len(store.skipped) != 0 {
 		t.Fatal("disabled switch must cancel and finalize, not skip or finish")
+	}
+	if len(writer.records) != 1 {
+		t.Fatalf("audit records=%d want 1", len(writer.records))
+	}
+	rec := writer.records[0]
+	if rec.Action != "assessment.sandbox.cancel" || rec.ActorType != "system" ||
+		rec.TargetID != "t1" || rec.Diff["assessment_run_id"] != "r1" || rec.Diff["reason"] != "sandbox_disabled" {
+		t.Fatalf("cancel audit = %+v", rec)
 	}
 }
 

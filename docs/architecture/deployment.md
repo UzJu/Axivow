@@ -68,6 +68,33 @@ API、Worker、Gateway、Migrator 来自同一 Backend 源码和 OCI 镜像，�
 
 Skill、Agent 及其依赖都视为不可信。生产评测运行在专用 Linux runner 主机的 Docker Engine `runsc` runtime 中；每任务隔离、默认无网络、无宿主机敏感挂载、有限资源、任务后销毁。Runner 的 Docker Engine 控制权属于隔离节点的高权限边界，不得把 `/var/run/docker.sock` 暴露给 API、Worker、Gateway 或一般业务容器。普通 `runc` 容器不作为不可信代码沙箱。需在不同 Linux 内核/发行版上执行兼容性与逃逸测试后，才可对沙箱能力作生产承诺。
 
+## Skill 沙箱 Runner 容量与升级
+
+Runner 是独立入口 `backend/cmd/axivow-sandbox-runner`，只支持专用 Linux 节点。其 YAML 配置包含 `listen`、`cert_file`、`key_file`、`client_ca_file`、`docker`、`image`、`models_file`、`model_profile`；`image` 必须是带 `@sha256` 的固定 digest，Runner 不接受可漂移标签，也不提供 runc 回退。Runner 以 mTLS（`client_ca_file` 校验 Backend 客户端证书）暴露 `GET /healthz` 与 `POST /evaluate`；`/healthz` 仅在 Docker 报告可用 runtime 时返回 `{"status":"ready"}`，否则 503。禁止把 Docker Socket 挂给 API/Worker。
+
+容量公式：
+
+```text
+Runner 总槽位数 = Runner 进程数 × 每进程执行槽位（当前实现为 1）
+assessment_auto.sandbox.concurrency ≤ Runner 总槽位数
+```
+
+每个 Runner 进程当前只允许一个容器执行；单容器限制为 `--cpus=1`、`--memory=512m`、`--pids-limit=128`、`--runtime=runsc`、`--network=none`、只读根文件系统、`--cap-drop=ALL`、`no-new-privileges`，容器执行窗口 5 分钟、Backend 客户端超时 7 分钟。槽位已满时 Runner 立即返回 429；Backend 视为 `busy`，5 秒后重试且不累计失败。把 `assessment_auto.sandbox.concurrency` 配置得高于总槽位不会提高吞吐，只会产生 429 重试。
+
+容器内 `AXIVOW_CANARY` 是 Runner 每次 `docker exec` 注入的合成观测参数，由任务哈希派生，仅用于读取/写入/模型 sink 的 canary 证据；它不是 Axivow 服务配置，不从宿主机环境读取，也不允许运维通过 YAML 或环境变量设置。Harness/Relay 所需的其它运行时变量同样封装在 Runner 内部。
+
+Runner 镜像在构建时把 `collect.py` 与 `model-relay.py` 复制进镜像，基础镜像 digest 与 `CLAUDE_CODE_VERSION` 必须显式固定。修改 `collect.py`、`model-relay.py`、场景或 Harness 后必须重建镜像、重新固定 digest，并在 Backend `sandbox.eval_revision` 显式递增；否则已完成快速阶段的 run 不会按新观测语义重扫。升级流程见 [`docs/operations/sandbox-runner.md`](../operations/sandbox-runner.md)。
+
+沙箱持久化使用迁移 `00074_skill_sandbox_auto.sql` 中的表：
+
+| 表 | 用途 |
+| --- | --- |
+| `skill_assessment_settings` | 组织级自动/沙箱开关、触发模式与最低严重度；无行时使用 YAML 默认值 |
+| `sandbox_tasks` | 沙箱队列；`state` 为 `queued`/`retry_wait`/`running`/`completed`/`failed`/`cancelled`，唯一键 `(assessment_run_id, policy_revision)`，含 attempt、failures、available_at 与 15 分钟租约 |
+| `sandbox_runs` | 每次执行尝试的证据摘要，唯一键 `(assessment_run_id, policy_revision, attempt)`；由 `/api/v1/skill-assessments/{id}/sandbox` 读取 |
+
+`assessment_runs` 同时扩展 `origin`（manual/auto/backfill）与 `policy_revision`。当 `assessment_auto.sandbox.enabled=true` 或组织开启沙箱时，Backend 启动校验要求顶层 `sandbox.url` 与证书文件已配置；Runner 运行期不可达由队列熔断/重试表达，不阻止 Backend 启动。
+
 ## 决策依据
 
 - Docker Compose v2 使用 Compose Specification 描述服务、网络、卷和秘密；其单机部署定位符合 Axivow 首个自托管拓扑：[Compose Specification](https://docs.docker.com/reference/compose-file/)、[生产使用 Compose](https://docs.docker.com/compose/how-tos/production/)。
