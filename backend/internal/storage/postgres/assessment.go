@@ -45,7 +45,7 @@ RETURNING id`,
 func scanRun(row rowScanner) (assessment.Run, error) {
 	var r assessment.Run
 	var detectors, details, requestConfig []byte
-	err := row.Scan(&r.ID, &r.OrganizationID, &r.AssetVersionID, &r.RequestHash, &r.State, &detectors, &r.Provider, &r.Model, &r.CreatedAt, &r.CompletedAt, &r.Attempt, &details, &requestConfig)
+	err := row.Scan(&r.ID, &r.OrganizationID, &r.AssetVersionID, &r.RequestHash, &r.State, &detectors, &r.Provider, &r.Model, &r.CreatedAt, &r.CompletedAt, &r.Attempt, &details, &requestConfig, &r.Origin, &r.PolicyRevision)
 	if err != nil {
 		return r, err
 	}
@@ -61,7 +61,7 @@ func scanRun(row rowScanner) (assessment.Run, error) {
 
 func (s *Store) GetRun(ctx context.Context, orgID, runID string) (assessment.Run, error) {
 	r, err := scanRun(s.pool.QueryRow(ctx, `
-SELECT id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at, attempt, execution_details,request_config
+SELECT id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at, attempt, execution_details,request_config,origin,policy_revision
 FROM assessment_runs WHERE organization_id = $1 AND id = $2`, orgID, runID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return assessment.Run{}, assessment.ErrNotFound
@@ -232,7 +232,7 @@ WHERE id = (
   LIMIT 1
   FOR UPDATE SKIP LOCKED
 )
-RETURNING id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at, attempt, execution_details,request_config`))
+RETURNING id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at, attempt, execution_details,request_config,origin,policy_revision`))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return assessment.Run{}, assessment.ErrNotFound
 	}
@@ -359,7 +359,7 @@ func (s *Store) ListRuns(ctx context.Context, orgID, cursor string, limit int) (
 		limit = 50
 	}
 	args := []any{orgID}
-	q := `SELECT id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at, attempt, execution_details,request_config
+	q := `SELECT id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at, attempt, execution_details,request_config,origin,policy_revision
 FROM assessment_runs WHERE organization_id = $1`
 	if cursor != "" {
 		args = append(args, cursor)

@@ -8,7 +8,7 @@ import (
 )
 
 func (s *Store) ListAssetAssessmentRuns(ctx context.Context, org, asset string) ([]assessment.Run, error) {
-	rows, err := s.pool.Query(ctx, `SELECT r.id,r.organization_id,r.asset_version_id,r.request_hash,r.state,r.detectors,r.provider,r.model,r.created_at,r.completed_at,r.attempt,r.execution_details,r.request_config FROM assessment_runs r JOIN asset_versions v ON v.id=r.asset_version_id AND v.organization_id=r.organization_id WHERE r.organization_id=$1 AND v.asset_id=$2 ORDER BY r.created_at DESC,r.id DESC LIMIT 30`, org, asset)
+	rows, err := s.pool.Query(ctx, `SELECT r.id,r.organization_id,r.asset_version_id,r.request_hash,r.state,r.detectors,r.provider,r.model,r.created_at,r.completed_at,r.attempt,r.execution_details,r.request_config,r.origin,r.policy_revision FROM assessment_runs r JOIN asset_versions v ON v.id=r.asset_version_id AND v.organization_id=r.organization_id WHERE r.organization_id=$1 AND v.asset_id=$2 ORDER BY r.created_at DESC,r.id DESC LIMIT 30`, org, asset)
 	if err != nil {
 		return nil, err
 	}

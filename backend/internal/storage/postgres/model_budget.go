@@ -25,3 +25,13 @@ func (s *Store) ReleaseModelTokens(ctx context.Context, profile, day string, tok
 	_, err := s.pool.Exec(ctx, `UPDATE model_daily_usage SET reserved_tokens=GREATEST(0,reserved_tokens-$2) WHERE profile_id=$1 AND usage_day=$3::date`, profile, tokens, day)
 	return err
 }
+
+// ModelTokensUsed 返回某模型 Profile 在指定日期已预留的 token 总量，用于
+// 自动评估扫描的每日预算预检。
+func (s *Store) ModelTokensUsed(ctx context.Context, profile, day string) (int64, error) {
+	var used int64
+	err := s.pool.QueryRow(ctx, `
+SELECT COALESCE((SELECT reserved_tokens FROM model_daily_usage
+WHERE profile_id=$1 AND usage_day=$2::date),0)`, profile, day).Scan(&used)
+	return used, err
+}
