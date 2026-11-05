@@ -23,11 +23,18 @@ type Store struct {
 
 func NewStore() *Store { return &Store{} }
 
+// maxStoreSize bounds the in-memory fallback so a deployment without ingest
+// cannot grow without limit.
+const maxStoreSize = 2000
+
 func (s *Store) Write(ev Event) {
 	if ev.ObservedAt.IsZero() {
 		ev.ObservedAt = time.Now()
 	}
 	s.mu.Lock()
+	if len(s.events) >= maxStoreSize {
+		s.events = s.events[1:]
+	}
 	s.events = append(s.events, ev)
 	s.mu.Unlock()
 }

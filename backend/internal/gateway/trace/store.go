@@ -98,6 +98,10 @@ func DecodeCursor(cursor string) (time.Time, string, error) {
 	return startedAt.UTC(), id, nil
 }
 
+// maxStoreSize bounds the in-memory fallback so a deployment without
+// trace.storage cannot grow without limit.
+const maxStoreSize = 2000
+
 type Store struct {
 	mu     sync.RWMutex
 	traces []Trace
@@ -109,6 +113,10 @@ func NewStore() *Store { return &Store{byID: map[string]Trace{}} }
 func (s *Store) Write(t Trace) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.traces) >= maxStoreSize {
+		delete(s.byID, s.traces[0].ID)
+		s.traces = s.traces[1:]
+	}
 	s.traces = append(s.traces, t)
 	s.byID[t.ID] = t
 }
