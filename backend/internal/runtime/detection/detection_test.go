@@ -304,3 +304,20 @@ func TestFeatureHashedEmbeddingSemanticSimilarity(t *testing.T) {
 		t.Fatalf("unexpected similarity for unrelated text: %.3f", similarity)
 	}
 }
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCoverageMarksAbsentPromptAndToolResult(t *testing.T) {
+	facts := []Fact{{ID: "f1", Kind: FactToolCall, Tool: ToolFact{Name: "Bash"}, RawEventID: "e1"}}
+	coverage := applyVisibilityCoverage(Coverage{State: CoverageComplete, Fields: map[string]string{}}, DefaultAnalyzerConfig(), facts)
+	if coverage.State != CoveragePartial || !containsString(coverage.Missing, "user_prompt") || !containsString(coverage.Missing, "tool_result") {
+		t.Fatalf("coverage did not declare decisive gaps: %+v", coverage)
+	}
+}

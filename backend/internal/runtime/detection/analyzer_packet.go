@@ -274,21 +274,25 @@ func applyVisibilityCoverage(coverage Coverage, cfg AnalyzerConfig, facts []Fact
 	if coverage.Fields == nil {
 		coverage.Fields = map[string]string{}
 	}
-	hasPrompt, hasInput, hasResult := false, false, false
+	hasPrompt, hasToolCall, hasInput, hasResult := false, false, false, false
 	for _, fact := range facts {
 		switch fact.Kind {
 		case FactPrompt:
 			hasPrompt = true
-		case FactToolCall:
-			hasInput = true
+		case FactToolCall, FactMCPTool:
+			hasToolCall, hasInput = true, true
 		case FactToolResult:
 			hasResult = true
 		}
 	}
-	setVisibility := func(key string, present, allowed bool) {
+	setVisibility := func(key string, present, allowed, decisive bool) {
 		switch {
 		case !present:
 			coverage.Fields[key] = "absent"
+			if decisive {
+				coverage.Missing = appendUniqueString(coverage.Missing, key)
+				coverage.State = CoveragePartial
+			}
 		case allowed:
 			coverage.Fields[key] = "excerpt_included"
 		default:
@@ -297,8 +301,11 @@ func applyVisibilityCoverage(coverage Coverage, cfg AnalyzerConfig, facts []Fact
 			coverage.State = CoveragePartial
 		}
 	}
-	setVisibility("user_prompt", hasPrompt, cfg.AllowPrompt)
-	setVisibility("tool_input", hasInput, cfg.AllowToolInput)
-	setVisibility("tool_result", hasResult, cfg.AllowToolResult)
+	// A session without the user's prompt cannot be judged benign: intent is
+	// the anchor for every family. Tool input/result become decisive only when
+	// a tool call exists; a prompt-only turn is not a coverage gap.
+	setVisibility("user_prompt", hasPrompt, cfg.AllowPrompt, true)
+	setVisibility("tool_input", hasInput, cfg.AllowToolInput, hasToolCall)
+	setVisibility("tool_result", hasResult, cfg.AllowToolResult, hasToolCall)
 	return coverage
 }
