@@ -98,6 +98,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		cfg.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens,
 		cfg.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds,
 	)
+	store.ConfigureSkillAssessmentDefaults(skillAssessmentDefaults(cfg))
 
 	if err := ensureBootstrapped(ctx, store, logger); err != nil {
 		return fmt.Errorf("初始化组织与管理员失败: %w", err)
@@ -255,13 +256,13 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	// synchronous AuthorizeRuntimeAction RPC. Audit writing is deferred to P3.3.
 	toolGrantService := toolgrant.NewService(store)
 
-	// 上传触发的自动评估在每次请求时用当前模型配置构建策略；每小时上限
-	// 由后续 assessment_auto 配置装配提供，当前不限制。
-	autoEnqueuer := assessment.NewAutoRunEnqueuer(store, assessment.AutoPolicy{
-		Detectors:       []string{"ai"},
-		SemanticVersion: assessment.SemanticDetectorVersion,
-		PromptVersion:   assessment.SemanticPromptVersion,
-	}, assessment.AutoEnqueuerConfig{}, logger)
+	// 上传触发的自动评估在每次请求时用当前模型配置构建策略；每小时上限与
+	// 沙箱策略修订来自 assessment_auto 部署配置。
+	wiring := buildAssessmentAutoWiring(cfg, modelManager, logger)
+	autoEnqueuer := assessment.NewAutoRunEnqueuer(store, wiring.Policy, assessment.AutoEnqueuerConfig{
+		MaxRunsPerHour: cfg.AssessmentAuto.MaxRunsPerHour,
+		RequestConfig:  wiring.RequestConfig,
+	}, logger)
 
 	handler := httptransport.NewRouter(httptransport.Options{
 		GatewayAdmin:               gatewayAdmin,
@@ -558,6 +559,7 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		cfg.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens,
 		cfg.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds,
 	)
+	store.ConfigureSkillAssessmentDefaults(skillAssessmentDefaults(cfg))
 	// The Worker signs audit entries, checkpoints and export artifacts with the
 	// same policy_signing key the API uses, so a row written by either process
 	// verifies with one pinned public key.
@@ -579,14 +581,60 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 	if err != nil {
 		return err
 	}
-	worker := jobs.NewAssessmentWorker(logger, store, 3*time.Second).WithModels(models.WithLedger(store).Current)
+	wiring := buildAssessmentAutoWiring(cfg, models, logger)
+	worker := jobs.NewAssessmentWorker(logger, store, 3*time.Second).
+		WithModels(models.WithLedger(store).Current).
+		WithTimeout(time.Duration(cfg.AssessmentAuto.TaskTimeoutSeconds) * time.Second)
+	// runner 同时供快速阶段的沙箱任务入队与队列 Worker 使用；Runner 未配置时
+	// 沙箱 Worker 不启动，手动/自动沙箱任务保持排队。
+	var runner sandbox.Evaluator
 	if cfg.Sandbox.URL != "" {
-		runner, err := sandbox.NewClient(cfg.Sandbox)
+		client, err := sandbox.NewClient(cfg.Sandbox)
 		if err != nil {
 			return err
 		}
+		runner = client
 		worker.WithSandbox(runner)
 	}
+	fastWorkers := cfg.AssessmentAuto.Concurrency
+	if fastWorkers <= 0 {
+		fastWorkers = 1
+	}
+	for i := 0; i < fastWorkers; i++ {
+		go func() {
+			if err := worker.Run(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("评估 Worker 退出", "error", err)
+			}
+		}()
+	}
+	if runner != nil {
+		// 沙箱队列独立于自动开关运行：手动提交的沙箱按 run 的请求配置执行，
+		// 自动任务由 Worker 在领取时读取组织设置确认是否仍启用。
+		sandboxWorker := jobs.NewSandboxWorker(logger, store, runner, cfg.AssessmentAuto.Sandbox.Concurrency)
+		go func() {
+			if err := sandboxWorker.Run(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("沙箱 Worker 退出", "error", err)
+			}
+		}()
+	}
+	sweeper := jobs.NewAssessmentSweeper(logger, store, jobs.SweeperConfig{
+		Interval:              time.Duration(cfg.AssessmentAuto.SweepIntervalSeconds) * time.Second,
+		BatchLimit:            cfg.AssessmentAuto.BatchLimit,
+		MaxRunsPerHour:        cfg.AssessmentAuto.MaxRunsPerHour,
+		RetryBackoff:          time.Duration(cfg.AssessmentAuto.RetryBackoffSeconds) * time.Second,
+		ModelProfile:          cfg.AssessmentAuto.ModelProfile,
+		DailyTokenBudget:      wiring.DailyTokenBudget,
+		Policy:                wiring.Policy,
+		RequestConfig:         wiring.RequestConfig,
+		SandboxEvalRevision:   cfg.Sandbox.EffectiveEvalRevision(),
+		SandboxQueueLimit:     cfg.AssessmentAuto.Sandbox.QueueLimit,
+		SandboxMaxRunsPerHour: cfg.AssessmentAuto.Sandbox.MaxRunsPerHour,
+	})
+	go func() {
+		if err := sweeper.Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("评估 Sweeper 退出", "error", err)
+		}
+	}()
 	go func() {
 		if err := jobs.NewRetentionWorker(logger, store, time.Hour).Run(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("运行时数据清理 Worker 退出", "error", err)
@@ -651,7 +699,10 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 			logger.Error("会话摘要 Worker 退出", "error", err)
 		}
 	}()
-	return worker.Run(ctx)
+	// 评估 Worker、沙箱 Worker 和 Sweeper 都已在后台运行；进程在这里等待
+	// 关闭信号后统一退出。
+	<-ctx.Done()
+	return nil
 }
 
 // auditSignerFromPolicy adapts the deployment policy signing key to the audit

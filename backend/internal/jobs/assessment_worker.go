@@ -21,7 +21,12 @@ type AssessmentWorker struct {
 	models   ModelSnapshot
 	sandbox  sandbox.Evaluator
 	interval time.Duration
+	// timeout 是单次快速阶段执行的上限；大 Skill 的多块 AI 调用可能持续
+	// 数十分钟，由部署配置传入，默认 12 分钟。
+	timeout time.Duration
 }
+
+const defaultAssessmentWorkerTimeout = 12 * time.Minute
 
 func NewAssessmentWorker(logger *slog.Logger, store assessment.WorkerStore, interval time.Duration) *AssessmentWorker {
 	if logger == nil {
@@ -30,7 +35,7 @@ func NewAssessmentWorker(logger *slog.Logger, store assessment.WorkerStore, inte
 	if interval <= 0 {
 		interval = 3 * time.Second
 	}
-	return &AssessmentWorker{logger: logger, store: store, interval: interval}
+	return &AssessmentWorker{logger: logger, store: store, interval: interval, timeout: defaultAssessmentWorkerTimeout}
 }
 
 // Run processes runs until ctx is cancelled.
@@ -67,7 +72,7 @@ func (w *AssessmentWorker) ProcessOne(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
-	taskCtx, cancel := context.WithTimeout(ctx, 12*time.Minute)
+	taskCtx, cancel := context.WithTimeout(ctx, w.timeout)
 	defer cancel()
 	if store, ok := w.store.(interface {
 		AssessmentCancelled(context.Context, string, string, int) (bool, error)
@@ -139,5 +144,13 @@ func (w *AssessmentWorker) execute(ctx context.Context, run assessment.Run) (ass
 }
 func (w *AssessmentWorker) WithSandbox(e sandbox.Evaluator) *AssessmentWorker {
 	w.sandbox = e
+	return w
+}
+
+// WithTimeout sets the per-run execution budget. Values <= 0 keep the default.
+func (w *AssessmentWorker) WithTimeout(timeout time.Duration) *AssessmentWorker {
+	if timeout > 0 {
+		w.timeout = timeout
+	}
 	return w
 }

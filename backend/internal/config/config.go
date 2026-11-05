@@ -75,6 +75,9 @@ type Config struct {
 	// Audit controls the audit ledger export artifacts, retention and a
 	// deployment-wide legal hold.
 	Audit AuditConfig `yaml:"audit"`
+	// AssessmentAuto controls Skill 自动评估、沙箱补建与相关容量参数。
+	// enabled 与 sandbox 的触发设置只是组织未保存时的部署默认值。
+	AssessmentAuto AssessmentAutoConfig `yaml:"assessment_auto"`
 }
 
 // AuditConfig controls audit ledger operations. ExportDir enables asynchronous
@@ -324,6 +327,7 @@ func (c *Config) applyDefaults() {
 	if c.Gateway.TraceContentRetentionDays == 0 {
 		c.Gateway.TraceContentRetentionDays = defaultGatewayTraceContentRetentionDays
 	}
+	c.applyAssessmentAutoDefaults()
 }
 
 // Load reads and strictly validates the YAML config at path, then loads the
@@ -572,6 +576,9 @@ func (c Config) validate(path string) error {
 		if c.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds < 60 || c.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds > 86400 {
 			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.idle_timeout_seconds 必须在 60 到 86400 之间", path)
 		}
+	}
+	if err := c.validateAssessmentAuto(); err != nil {
+		return fmt.Errorf("配置文件 %q: %w", path, err)
 	}
 	return nil
 }

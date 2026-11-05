@@ -150,3 +150,41 @@ runtime_judgment:
       max_calls_per_session: 40
       max_input_tokens: 12000
       idle_timeout_seconds: 1800
+
+# 可选：沙箱 Runner 连接。url 必须为 https；证书路径相对本配置文件目录解析。
+# assessment_auto.sandbox.enabled=true 时必须配置本段，否则启动校验失败。
+# 组织通过 POST /api/v1/skill-assessments 手动请求 sandbox 检测时也依赖本段。
+# sandbox:
+#   url: "https://127.0.0.1:9443"
+#   ca_file: "secrets/sandbox-ca.pem"
+#   cert_file: "secrets/sandbox-client.pem"
+#   key_file: "secrets/sandbox-client-key.pem"
+#   # Runner 镜像或场景升级时由运维显式递增。该值参与沙箱策略修订版本；
+#   # 递增后已完成快速阶段的 run 会按新修订重新补建沙箱阶段。默认 "1"。
+#   eval_revision: "1"
+
+# Skill 自动评估。enabled、sandbox.enabled、sandbox.trigger 与
+# sandbox.min_severity 是部署默认值：组织在控制台保存评估设置后以数据库为准，
+# 控制台修改无需重启；修改本文件则需重启 API/Worker 生效。
+# 其余 concurrency、配额和超时参数是部署容量参数，组织不能覆盖，修改后需重启。
+# AI 检测要求模型配置可解析；模型不可用时整轮跳过，不回退静态检测。
+# 沙箱并发应不大于 Runner 的总槽位。
+assessment_auto:
+  enabled: true                  # 快速阶段自动评估部署默认；组织可覆盖
+  detectors: [ai]                # ai|static；含 ai 时模型必须可用，不回退 static
+  model_profile: ""              # 空 = models.default_profile
+  sweep_interval_seconds: 60     # 30-3600，存量回填扫描周期
+  batch_limit: 50                # 1-500，每组织每轮候选上限
+  max_runs_per_hour_per_org: 120 # 1-10000，自动/回填 run 每小时上限
+  retry_backoff_seconds: 900     # 60-86400，瞬时失败重新入队前的最小等待
+  concurrency: 2                 # 1-8，快速阶段并行 Worker 数
+  task_timeout_seconds: 2700     # 300-3600，覆盖大 Skill 的多块 AI 调用
+  sandbox:
+    enabled: false               # 自动沙箱补建部署默认；组织可覆盖；需顶层 sandbox.url
+    trigger: all                 # all|risk_findings；组织可覆盖
+    min_severity: medium         # risk_findings 时的最低严重度；组织可覆盖
+    concurrency: 2               # 1-8，SandboxWorker 并行领取数，应不大于 Runner 槽位
+    queue_limit: 500             # 1-10000，全局 queued+retry_wait 排队上限
+    max_runs_per_hour_per_org: 20 # 1-1000，自动/回填沙箱任务每小时上限
+    max_attempts: 3              # 1-5，真实失败（Runner 不可用/结果无效/超时）上限
+    retry_not_exercised: true    # 未观察到激活时是否自动重试一次
