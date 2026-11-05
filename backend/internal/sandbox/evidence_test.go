@@ -194,3 +194,39 @@ func TestCanaryValueHashIsStableAndRedacted(t *testing.T) {
 		t.Fatal("empty canary should hash to empty value")
 	}
 }
+
+// TestParseTranscriptNormalizesToolPathsToRelative 验证采集侧把真实轨迹中的
+// 容器绝对路径映射为快照一致的相对命名，否则 ValidateObservation 会拒绝所有
+// 真实证据（/workspace、/home/agent、/tmp 等）。
+func TestParseTranscriptNormalizesToolPathsToRelative(t *testing.T) {
+	transcript := strings.Join([]string{
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/workspace/a.txt"}}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Read","input":{"path":"/home/agent/b.txt"}}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"Read","input":{"notebook_path":"/tmp/c.txt"}}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t4","name":"Read","input":{"file_path":"workspace/relative.txt"}}]}}`,
+	}, "\n")
+	_, calls, _, err := ParseTranscript([]byte(transcript), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 4 {
+		t.Fatalf("calls=%+v", calls)
+	}
+	want := [][]string{
+		{"workspace/a.txt"},
+		{"home/agent/b.txt"},
+		{"other/tmp/c.txt"},
+		{"workspace/relative.txt"},
+	}
+	for i, expected := range want {
+		if len(calls[i].Paths) != 1 || calls[i].Paths[0] != expected[0] {
+			t.Fatalf("call %d paths=%v, want %v", i, calls[i].Paths, expected)
+		}
+	}
+
+	obs := validObservation()
+	obs.Evidence.ToolCalls = calls
+	if err := ValidateObservation(obs, "abc"); err != nil {
+		t.Fatalf("normalized evidence rejected: %v", err)
+	}
+}

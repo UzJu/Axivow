@@ -132,7 +132,7 @@ func ParseTranscript(transcript []byte, skillName string) (bool, []sandboxscan.T
 			}
 			for _, key := range []string{"file_path", "path", "notebook_path"} {
 				if value := strings.TrimSpace(stringValue(input, key)); value != "" && len(call.Paths) < maxToolCallPaths {
-					call.Paths = append(call.Paths, truncateUTF8(value, maxToolPathBytes))
+					call.Paths = append(call.Paths, truncateUTF8(normalizeEvidencePath(value), maxToolPathBytes))
 				}
 			}
 			// URL 只保留 scheme 与 host，去掉 userinfo、路径、查询和片段。
@@ -196,6 +196,16 @@ func normalizeSnapshotPath(p string) string {
 	default:
 		return unknownSnapshotPathPrefix + strings.TrimPrefix(p, "/")
 	}
+}
+
+// normalizeEvidencePath 在采集侧把工具调用中的容器绝对路径映射为与快照一致
+// 的相对命名，使证据通过 ValidateObservation 的位置校验（只接受相对路径）。
+// 已经是相对路径的输入保持不变，避免重复加前缀。
+func normalizeEvidencePath(p string) string {
+	if strings.HasPrefix(p, "/") {
+		return normalizeSnapshotPath(p)
+	}
+	return p
 }
 
 // DiffSnapshots 比较两次快照，输出新增、修改与删除（删除项 AfterHash 为空）。
