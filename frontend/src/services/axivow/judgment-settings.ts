@@ -130,7 +130,6 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
   max_events: 40,
   max_input_tokens: 8000,
   semantic_detection_enabled: false,
-  rule_alerts_enabled: true,
   detection_plan: {
     mode: 'shadow',
     fast_enabled: true,
