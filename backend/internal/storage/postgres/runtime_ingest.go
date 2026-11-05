@@ -152,7 +152,7 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 				return 0, err
 			}
 			s.recordDecision(ctx, tx, orgID, &sessionID, e)
-			if err := s.recordIngestDerivationsCollect(ctx, tx, orgID, e, sessionID, judgmentEnabled, settings.RuleAlertsEnabled, &continuousJobs); err != nil {
+			if err := s.recordIngestDerivationsCollect(ctx, tx, orgID, e, sessionID, judgmentEnabled, !settings.SemanticDetectionEnabled, &continuousJobs); err != nil {
 				return 0, err
 			}
 			if memoryEnabled {
@@ -277,7 +277,7 @@ func (s *Store) recordIngestDerivations(ctx context.Context, tx pgx.Tx, orgID st
 	if err != nil {
 		return err
 	}
-	return s.recordIngestDerivationsCollect(ctx, tx, orgID, e, runtimeSessionID, judgmentEnabled, settings.RuleAlertsEnabled, nil)
+	return s.recordIngestDerivationsCollect(ctx, tx, orgID, e, runtimeSessionID, judgmentEnabled, !settings.SemanticDetectionEnabled, nil)
 }
 
 // recordIngestDerivationsCollect optionally defers continuous session-event

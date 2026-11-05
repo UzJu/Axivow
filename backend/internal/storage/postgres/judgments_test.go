@@ -301,3 +301,30 @@ func TestIngestEnqueuesDeepJudgmentForSessionEnd(t *testing.T) {
 		t.Fatalf("expected deep session-end job, got %+v", job)
 	}
 }
+
+func TestSemanticDetectionHardDisablesRuleAlerts(t *testing.T) {
+	store, ctx, orgID, endpoint := alertTestSetup(t)
+	settings := judgment.DefaultSettings()
+	settings.AsyncEnabled = true
+	settings.SemanticDetectionEnabled = true
+	settings.DetectionPlan.Mode = "primary"
+	if _, err := store.SaveJudgmentSettings(ctx, orgID, settings); err != nil {
+		t.Fatalf("SaveJudgmentSettings: %v", err)
+	}
+	at := time.Date(2026, 11, 2, 4, 0, 0, 0, time.UTC)
+	target := sessionEventFor(endpoint.ID, "rule-off-target", 1, "PreToolUse", at)
+	decision := decisionEventFor(endpoint.ID, "rule-off-decision", 2, "would_block", "rule-1", at, "rule-off-target")
+	if _, err := store.IngestEvents(ctx, orgID, []runtime.Event{target, decision}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := store.ClaimJob(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.TriggerKind != judgment.TriggerSessionEvent || job.AlertID != "" {
+		t.Fatalf("semantic detection must not create rule alert/job: %+v", job)
+	}
+	if _, err := store.ClaimJob(ctx); !errors.Is(err, judgment.ErrNoJob) {
+		t.Fatalf("unexpected second job: %v", err)
+	}
+}
