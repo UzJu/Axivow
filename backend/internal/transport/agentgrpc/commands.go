@@ -88,8 +88,14 @@ func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentIns
 	// never delivered, is not evidence of a new outcome. Ignore it instead of
 	// failing the stream; the immutable action timeline is unchanged. An empty
 	// status is a fake/legacy row and is left to the store's compatibility path.
-	if action.Status != "" && !runtime.CanTransitionAction(action.Type, action.Status, status) {
-		return nil
+	if action.Status != "" {
+		action, err = s.advanceToFinalResult(ctx, inst, action, status)
+		if err != nil {
+			return err
+		}
+		if !runtime.CanTransitionAction(action.Type, action.Status, status) {
+			return nil
+		}
 	}
 	if _, err := s.runtime.UpdateActionStatus(ctx, inst.OrganizationID, action.ID, status, result.Reason); err != nil {
 		return err
@@ -197,6 +203,41 @@ func (s *Server) applyRecoverResult(ctx context.Context, inst inventory.AgentIns
 		// not recovery evidence.
 		return nil
 	}
+}
+
+// advanceToFinalResult records the lifecycle stages implied by an Agent's final
+// result. The Agent reports one final ActionResult rather than separate
+// acknowledged/executing frames; each inferred stage is written with the
+// agent_grpc actor and an explicit reason so the timeline stays auditable and
+// the strict transition table is preserved.
+func (s *Server) advanceToFinalResult(ctx context.Context, inst inventory.AgentInstallation, action runtime.Action, target runtime.ActionStatus) (runtime.Action, error) {
+	if action.Status == "" {
+		return action, nil
+	}
+	var path []runtime.ActionStatus
+	switch runtime.CanonicalActionStatus(target) {
+	case runtime.ActionSucceeded:
+		path = []runtime.ActionStatus{runtime.ActionAcknowledged, runtime.ActionExecuting, runtime.ActionSucceeded}
+	case runtime.ActionVerified:
+		path = []runtime.ActionStatus{runtime.ActionAcknowledged, runtime.ActionExecuting, runtime.ActionSucceeded, runtime.ActionVerified}
+	default:
+		return action, nil
+	}
+	for _, next := range path {
+		if runtime.ActionStatusEquivalent(action.Status, next) {
+			continue
+		}
+		if !runtime.CanTransitionAction(action.Type, action.Status, next) {
+			return action, nil
+		}
+		updated, err := s.runtime.TransitionAction(ctx, inst.OrganizationID, action.ID,
+			action.Status, next, "agent_grpc", inst.InstallationID, "agent_final_result", nil)
+		if err != nil {
+			return action, err
+		}
+		action = updated
+	}
+	return action, nil
 }
 
 // actionAssignedToEndpoint reports whether an action belongs to the reporting
