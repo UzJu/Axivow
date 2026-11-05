@@ -99,6 +99,6 @@ func (*Codex) Uninstall(opts UninstallOptions) error {
 	return errors.Join(errs...)
 }
 
-func (*Codex) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+func (*Codex) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
 	return codex.HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }

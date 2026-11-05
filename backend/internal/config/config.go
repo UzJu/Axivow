@@ -57,16 +57,62 @@ type Config struct {
 	// GRPCTLS optionally serves the Agent control stream over server TLS. It
 	// is separate from the HTTP listener so a deployment can terminate browser
 	// TLS at NGINX while still encrypting Agent gRPC traffic.
-	GRPCTLS       TLS           `yaml:"grpc_tls"`
-	Database      Database      `yaml:"database"`
-	Session       Session       `yaml:"session"`
-	Auth          Auth          `yaml:"auth"`
-	Enrollment    Enrollment    `yaml:"enrollment"`
-	Assets        Assets        `yaml:"assets"`
-	Agent         Agent         `yaml:"agent"`
-	AgentReleases AgentReleases `yaml:"agent_releases"`
-	PolicySigning PolicySigning `yaml:"policy_signing"`
-	DLP           DLPConfig     `yaml:"dlp"`
+	GRPCTLS       TLS            `yaml:"grpc_tls"`
+	Database      Database       `yaml:"database"`
+	Session       Session        `yaml:"session"`
+	Auth          Auth           `yaml:"auth"`
+	Enrollment    Enrollment     `yaml:"enrollment"`
+	Assets        Assets         `yaml:"assets"`
+	Agent         Agent          `yaml:"agent"`
+	AgentReleases AgentReleases  `yaml:"agent_releases"`
+	PolicySigning PolicySigning  `yaml:"policy_signing"`
+	Gateway       GatewayControl `yaml:"gateway"`
+	DLP           DLPConfig      `yaml:"dlp"`
+	// RuntimeJudgment controls asynchronous contextual adjudication. It reuses
+	// the platform model configuration; ProfileID empty means the configured
+	// default profile (for example an existing DeepSeek-v4-flash profile).
+	RuntimeJudgment JudgmentConfig `yaml:"runtime_judgment"`
+}
+
+// JudgmentConfig bounds one runtime adjudication request. It is optional and
+// disabled by default; no model names are hardcoded here.
+type JudgmentConfig struct {
+	Enabled         bool   `yaml:"enabled"`
+	ProfileID       string `yaml:"profile_id"`
+	DataPolicy      string `yaml:"data_policy"`
+	MaxEvents       int    `yaml:"max_events"`
+	MaxInputTokens  int    `yaml:"max_input_tokens"`
+	IntervalSeconds int    `yaml:"interval_seconds"`
+	Shadow          bool   `yaml:"shadow"`
+	// SessionMemory routes continuous session adjudication through the bounded
+	// session memory snapshot. Disabled by default; enable after shadow
+	// validation. Alert adjudication keeps the event-window path.
+	SessionMemory SessionMemoryConfig `yaml:"session_memory"`
+}
+
+// SessionMemoryConfig bounds the memory context used by continuous session
+// adjudication. It has its own token budget so enabling it does not change the
+// alert-path context size.
+type SessionMemoryConfig struct {
+	Enabled            bool `yaml:"enabled"`
+	RecentWindowEvents int  `yaml:"recent_window_events"`
+	RelevanceLimit     int  `yaml:"relevance_limit"`
+	MaxInputTokens     int  `yaml:"max_input_tokens"`
+	// Summary controls the P1 semantic summary layer. It is generated only by
+	// the Worker from bounded raw projections and never replaces source events.
+	Summary SessionMemorySummaryConfig `yaml:"summary"`
+}
+
+// SessionMemorySummaryConfig bounds one semantic summary call. The summary is
+// an index over original evidence; disabled by default.
+type SessionMemorySummaryConfig struct {
+	Enabled            bool   `yaml:"enabled"`
+	ProfileID          string `yaml:"profile_id"`
+	SegmentEvents      int    `yaml:"segment_events"`
+	SegmentBytes       int    `yaml:"segment_bytes"`
+	MaxCallsPerSession int    `yaml:"max_calls_per_session"`
+	MaxInputTokens     int    `yaml:"max_input_tokens"`
+	IdleTimeoutSeconds int    `yaml:"idle_timeout_seconds"`
 }
 
 // DLPConfig controls optional endpoint DLP behavior. CaptureOriginal makes the
@@ -76,6 +122,22 @@ type Config struct {
 // endpoint" guarantee.
 type DLPConfig struct {
 	CaptureOriginal bool `yaml:"capture_original"`
+}
+
+// GatewayControl configures the AI Security Gateway control plane. The gateway
+// fetches signed bundles from /api/v1/gateway/bundles with this bearer token.
+// Empty TokenFile disables the bundle endpoint.
+type GatewayControl struct {
+	TokenFile string `yaml:"token_file"`
+	TokenPath string `yaml:"-"`
+	// KEKFile enables envelope encryption for provider credentials and
+	// captured gateway trace bodies. Without it, bodies are never persisted.
+	KEKFile string `yaml:"kek_file"`
+	KEKPath string `yaml:"-"`
+	// TraceContentRetentionDays bounds how long captured (redacted, encrypted)
+	// gateway trace bodies are kept. Zero means the default; the API purges
+	// expired rows hourly.
+	TraceContentRetentionDays int `yaml:"trace_content_retention_days"`
 }
 
 // PolicySigning points at the ed25519 key used to sign policy snapshots.
@@ -172,6 +234,13 @@ const (
 	maxAgentSweepSeconds            = 3600
 )
 
+// Gateway 捕获正文的默认保留期（计划假设 7 天）；范围限制为 1–365 天。
+const (
+	defaultGatewayTraceContentRetentionDays = 7
+	minGatewayTraceContentRetentionDays     = 1
+	maxGatewayTraceContentRetentionDays     = 365
+)
+
 // OfflineAfter 返回离线判定阈值。
 func (a Agent) OfflineAfter() time.Duration {
 	return time.Duration(a.OfflineAfterSeconds) * time.Second
@@ -196,6 +265,45 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Agent.UpgradeOfferTTL.D() == 0 {
 		c.Agent.UpgradeOfferTTL = Duration(defaultAgentUpgradeOfferTTL)
+	}
+	if c.RuntimeJudgment.DataPolicy == "" {
+		c.RuntimeJudgment.DataPolicy = "metadata_only"
+	}
+	if c.RuntimeJudgment.MaxEvents == 0 {
+		c.RuntimeJudgment.MaxEvents = 40
+	}
+	if c.RuntimeJudgment.MaxInputTokens == 0 {
+		c.RuntimeJudgment.MaxInputTokens = 8000
+	}
+	if c.RuntimeJudgment.IntervalSeconds == 0 {
+		c.RuntimeJudgment.IntervalSeconds = 5
+	}
+	if c.RuntimeJudgment.SessionMemory.RecentWindowEvents == 0 {
+		c.RuntimeJudgment.SessionMemory.RecentWindowEvents = 20
+	}
+	if c.RuntimeJudgment.SessionMemory.RelevanceLimit == 0 {
+		c.RuntimeJudgment.SessionMemory.RelevanceLimit = 20
+	}
+	if c.RuntimeJudgment.SessionMemory.MaxInputTokens == 0 {
+		c.RuntimeJudgment.SessionMemory.MaxInputTokens = 12000
+	}
+	if c.RuntimeJudgment.SessionMemory.Summary.SegmentEvents == 0 {
+		c.RuntimeJudgment.SessionMemory.Summary.SegmentEvents = 50
+	}
+	if c.RuntimeJudgment.SessionMemory.Summary.SegmentBytes == 0 {
+		c.RuntimeJudgment.SessionMemory.Summary.SegmentBytes = 65536
+	}
+	if c.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession == 0 {
+		c.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession = 40
+	}
+	if c.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens == 0 {
+		c.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens = 12000
+	}
+	if c.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds == 0 {
+		c.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds = 1800
+	}
+	if c.Gateway.TraceContentRetentionDays == 0 {
+		c.Gateway.TraceContentRetentionDays = defaultGatewayTraceContentRetentionDays
 	}
 }
 
@@ -250,6 +358,20 @@ func Load(path string) (Config, error) {
 		policyKey = filepath.Join(filepath.Dir(path), policyKey)
 	}
 	cfg.PolicySigning.KeyPath = filepath.Clean(policyKey)
+	if cfg.Gateway.TokenFile != "" {
+		tokenPath := cfg.Gateway.TokenFile
+		if !filepath.IsAbs(tokenPath) {
+			tokenPath = filepath.Join(filepath.Dir(path), tokenPath)
+		}
+		cfg.Gateway.TokenPath = filepath.Clean(tokenPath)
+	}
+	if cfg.Gateway.KEKFile != "" {
+		kekPath := cfg.Gateway.KEKFile
+		if !filepath.IsAbs(kekPath) {
+			kekPath = filepath.Join(filepath.Dir(path), kekPath)
+		}
+		cfg.Gateway.KEKPath = filepath.Clean(kekPath)
+	}
 	if cfg.AgentReleases.Dir != "" {
 		relDir := cfg.AgentReleases.Dir
 		if !filepath.IsAbs(relDir) {
@@ -363,6 +485,64 @@ func (c Config) validate(path string) error {
 	}
 	if c.GRPCTLS.Enabled && (c.GRPCTLS.CertFile == "" || c.GRPCTLS.KeyFile == "") {
 		return fmt.Errorf("配置文件 %q 启用 grpc_tls 时必须提供 cert_file/key_file", path)
+	}
+	if c.Gateway.TraceContentRetentionDays < minGatewayTraceContentRetentionDays ||
+		c.Gateway.TraceContentRetentionDays > maxGatewayTraceContentRetentionDays {
+		return fmt.Errorf("配置文件 %q 的 gateway.trace_content_retention_days 必须在 %d 到 %d 之间",
+			path, minGatewayTraceContentRetentionDays, maxGatewayTraceContentRetentionDays)
+	}
+	if c.RuntimeJudgment.Enabled {
+		switch c.RuntimeJudgment.DataPolicy {
+		case "metadata_only", "redacted_excerpt", "local_only":
+		default:
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.data_policy 必须是 metadata_only、redacted_excerpt 或 local_only", path)
+		}
+		if c.RuntimeJudgment.MaxEvents < 1 || c.RuntimeJudgment.MaxEvents > 200 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.max_events 必须在 1 到 200 之间", path)
+		}
+		if c.RuntimeJudgment.MaxInputTokens < 1000 || c.RuntimeJudgment.MaxInputTokens > 32000 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.max_input_tokens 必须在 1000 到 32000 之间", path)
+		}
+		if c.RuntimeJudgment.IntervalSeconds < 1 || c.RuntimeJudgment.IntervalSeconds > 3600 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.interval_seconds 必须在 1 到 3600 之间", path)
+		}
+	}
+	if c.RuntimeJudgment.SessionMemory.Enabled {
+		if !c.RuntimeJudgment.Enabled {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.enabled 需要 runtime_judgment.enabled=true", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.RecentWindowEvents < 1 || c.RuntimeJudgment.SessionMemory.RecentWindowEvents > 200 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.recent_window_events 必须在 1 到 200 之间", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.RelevanceLimit < 1 || c.RuntimeJudgment.SessionMemory.RelevanceLimit > 100 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.relevance_limit 必须在 1 到 100 之间", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.MaxInputTokens < 1000 || c.RuntimeJudgment.SessionMemory.MaxInputTokens > 32000 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.max_input_tokens 必须在 1000 到 32000 之间", path)
+		}
+	}
+	if c.RuntimeJudgment.SessionMemory.Summary.Enabled {
+		if !c.RuntimeJudgment.Enabled {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.enabled 需要 runtime_judgment.enabled=true", path)
+		}
+		if !c.RuntimeJudgment.SessionMemory.Enabled {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.enabled 需要 runtime_judgment.session_memory.enabled=true", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.Summary.SegmentEvents < 1 || c.RuntimeJudgment.SessionMemory.Summary.SegmentEvents > 200 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.segment_events 必须在 1 到 200 之间", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.Summary.SegmentBytes < 4096 || c.RuntimeJudgment.SessionMemory.Summary.SegmentBytes > 262144 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.segment_bytes 必须在 4096 到 262144 之间", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession < 1 || c.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession > 500 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.max_calls_per_session 必须在 1 到 500 之间", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens < 1000 || c.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens > 32000 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.max_input_tokens 必须在 1000 到 32000 之间", path)
+		}
+		if c.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds < 60 || c.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds > 86400 {
+			return fmt.Errorf("配置文件 %q 的 runtime_judgment.session_memory.summary.idle_timeout_seconds 必须在 60 到 86400 之间", path)
+		}
 	}
 	return nil
 }

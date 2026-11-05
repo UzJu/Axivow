@@ -389,3 +389,15 @@ OpenClaw 只有两套 hook 系统：
 
 仍未覆盖：`message_received`、`message_sent`、`before_compaction`、`after_compaction`、`subagent_spawned` 的实机触发；incognito 会话；Windows/Linux 实机。
 
+
+## 15. 逐规则阻断验证状态（2026-11-03）
+
+OpenClaw 的 `before_tool_call` 是同步控制点，但内置规则按逐规则白名单决定是否允许实际 deny；未列入白名单的规则即使策略为 block，也只记录 `would_block`。
+
+当前 macOS VM 已验证：
+
+| 规则 | 控制点 | 结果 |
+| --- | --- | --- |
+| `rt.command.download_exec` | `before_tool_call` | `denied` / `emitted_block`，工具调用失败，agent 收到品牌化 `Axivow Security blocked` 原因 |
+
+白名单实现位于 `agent/internal/adapter/openclaw/hook.go` 的 `VerifiedBlockRules`。新增规则前必须在真实 OpenClaw 版本完成同样的端到端阻断验证。`before_tool_call` 目前不携带 cwd/workspace 事实；依赖工作区边界的规则（如 `rt.command.recursive_delete`）不得据此声明确认检查或阻断。

@@ -1,0 +1,1388 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Gateway · Axivow 控制台原型</title>
+<style>
+  :root{
+    --primary:#1677ff; --primary-hover:#4096ff; --primary-active:#0958d9; --primary-bg:#e6f4ff;
+    --success:#52c41a; --success-bg:#f6ffed; --success-border:#b7eb8f;
+    --warning:#faad14; --warning-bg:#fffbe6; --warning-border:#ffe58f;
+    --error:#ff4d4f; --error-bg:#fff2f0; --error-border:#ffccc7;
+    --text:rgba(0,0,0,.88); --text-2:rgba(0,0,0,.65); --text-3:rgba(0,0,0,.45); --text-4:rgba(0,0,0,.25);
+    --border:#d9d9d9; --split:#f0f0f0; --bg-layout:#f5f5f5; --bg:#fff; --bg-container:#fafafa;
+    --radius:6px; --radius-lg:8px; --radius-sm:4px;
+    --shadow:0 6px 16px rgba(0,0,0,.08),0 3px 6px -4px rgba(0,0,0,.12),0 9px 28px 8px rgba(0,0,0,.05);
+    --font:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,'Noto Sans','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;
+    --mono:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,Courier,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;font-family:var(--font);font-size:14px;line-height:22px;color:var(--text);background:var(--bg-layout);-webkit-font-smoothing:antialiased}
+  a{color:var(--primary);text-decoration:none}
+  a:hover{color:var(--primary-hover)}
+  button{font-family:inherit}
+  .icon{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+  /* ---------- shell ---------- */
+  .app{display:flex;min-height:100vh;min-width:1180px}
+  .sider{width:216px;flex:none;background:var(--bg);border-right:1px solid var(--split);display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+  .logo{display:flex;align-items:center;gap:10px;height:56px;padding:0 20px;border-bottom:1px solid var(--split)}
+  .logo-mark{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#1677ff,#69b1ff);display:grid;place-items:center;color:#fff;font-weight:600;font-size:14px}
+  .logo-name{font-weight:600;font-size:15px;letter-spacing:.2px}
+  .menu{padding:8px 0;overflow:auto;flex:1}
+  .menu-item{display:flex;align-items:center;gap:10px;height:40px;margin:2px 8px;padding:0 12px;border-radius:var(--radius-lg);color:var(--text-2);cursor:default;font-size:14px}
+  .menu-item:hover{background:var(--bg-container)}
+  .menu-item.active{background:var(--primary-bg);color:var(--primary);font-weight:500}
+  .menu-group{margin-top:8px}
+  .menu-sub{display:flex;flex-direction:column;margin:2px 8px 6px 34px}
+  .menu-sub-item{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border-radius:var(--radius);color:var(--text-2);cursor:pointer;font-size:13.5px}
+  .menu-sub-item:hover{background:var(--bg-container);color:var(--text)}
+  .menu-sub-item.active{background:var(--primary-bg);color:var(--primary);font-weight:500}
+  .sider-foot{padding:12px 20px;border-top:1px solid var(--split);color:var(--text-3);font-size:12px}
+
+  .main{flex:1;min-width:0;display:flex;flex-direction:column}
+  .header{height:56px;flex:none;background:var(--bg);border-bottom:1px solid var(--split);display:flex;align-items:center;justify-content:space-between;padding:0 24px;position:sticky;top:0;z-index:20}
+  .crumb{display:flex;align-items:center;gap:8px;color:var(--text-3);font-size:14px}
+  .crumb b{color:var(--text);font-weight:500}
+  .header-right{display:flex;align-items:center;gap:12px}
+  .proto-note{display:flex;align-items:center;gap:6px;color:var(--text-3);font-size:12px;padding:2px 8px;border:1px dashed var(--border);border-radius:var(--radius-sm)}
+  .segmented{display:inline-flex;background:rgba(0,0,0,.04);border-radius:var(--radius);padding:2px}
+  .segmented button{border:0;background:transparent;height:26px;padding:0 10px;border-radius:var(--radius-sm);color:var(--text-2);font-size:12.5px;cursor:pointer}
+  .segmented button.on{background:var(--bg);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.08);font-weight:500}
+  .avatar{width:30px;height:30px;border-radius:50%;background:#e6f4ff;color:var(--primary);display:grid;place-items:center;font-weight:600;font-size:13px}
+
+  .content{padding:24px;max-width:1560px;width:100%;margin:0 auto}
+  .page{display:none}
+  .page.active{display:block}
+  .page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:20px}
+  .page-head h1{margin:0 0 4px;font-size:20px;line-height:28px;font-weight:600}
+  .page-head p{margin:0;color:var(--text-2);font-size:14px}
+  .page-actions{display:flex;gap:8px;flex:none}
+
+  /* ---------- primitives ---------- */
+  .btn{height:32px;padding:0 15px;border-radius:var(--radius);border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:all .2s}
+  .btn:hover{color:var(--primary);border-color:var(--primary)}
+  .btn-primary{background:var(--primary);border-color:var(--primary);color:#fff}
+  .btn-primary:hover{background:var(--primary-hover);border-color:var(--primary-hover);color:#fff}
+  .btn-text{border:0;background:transparent;color:var(--primary);padding:0 4px}
+  .btn-text:hover{color:var(--primary-hover)}
+  .btn-danger{border:0;background:transparent;color:var(--error);padding:0 4px}
+  .btn-sm{height:24px;padding:0 8px;font-size:12px}
+  .link{color:var(--primary);cursor:pointer}
+  .link:hover{color:var(--primary-hover)}
+
+  .card{background:var(--bg);border:1px solid var(--split);border-radius:var(--radius-lg);padding:24px}
+  .card-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;gap:12px}
+  .card-title{font-size:16px;font-weight:600;line-height:24px}
+  .card-desc{color:var(--text-3);font-size:12.5px;margin-top:2px}
+  .grid{display:grid;gap:16px}
+  .grid-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .grid-5{grid-template-columns:repeat(5,minmax(0,1fr))}
+  .grid-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid-main{grid-template-columns:minmax(0,1fr) 380px}
+
+  .stat{background:var(--bg);border:1px solid var(--split);border-radius:var(--radius-lg);padding:18px 20px}
+  .stat-label{color:var(--text-2);font-size:13px;display:flex;align-items:center;gap:6px}
+  .stat-value{font-size:26px;line-height:34px;font-weight:600;margin-top:6px;font-variant-numeric:tabular-nums}
+  .stat-foot{margin-top:4px;color:var(--text-3);font-size:12px}
+  .trend-up{color:var(--success)} .trend-down{color:var(--error)}
+
+  .tag{display:inline-flex;align-items:center;height:22px;padding:0 7px;border-radius:var(--radius-sm);font-size:12px;line-height:20px;border:1px solid transparent;white-space:nowrap}
+  .tag-blue{background:var(--primary-bg);color:#0958d9;border-color:#91caff}
+  .tag-green{background:var(--success-bg);color:#389e0d;border-color:var(--success-border)}
+  .tag-orange{background:var(--warning-bg);color:#d46b08;border-color:var(--warning-border)}
+  .tag-red{background:var(--error-bg);color:#cf1322;border-color:var(--error-border)}
+  .tag-grey{background:var(--bg-container);color:var(--text-2);border-color:var(--split)}
+  .tag-purple{background:#f9f0ff;color:#531dab;border-color:#d3adf7}
+  .dot{width:6px;height:6px;border-radius:50%;display:inline-block;margin-right:6px}
+
+  .alert{display:flex;gap:10px;padding:10px 12px;border-radius:var(--radius-lg);border:1px solid transparent;margin-bottom:16px;align-items:flex-start}
+  .alert .icon{margin-top:3px}
+  .alert-title{font-weight:500;margin-bottom:2px}
+  .alert-body{font-size:13px;color:var(--text-2)}
+  .alert-warning{background:var(--warning-bg);border-color:var(--warning-border)}
+  .alert-info{background:var(--primary-bg);border-color:#91caff}
+  .alert-error{background:var(--error-bg);border-color:var(--error-border)}
+  .alert-success{background:var(--success-bg);border-color:var(--success-border)}
+
+  .toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+  .query-note{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--bg-container);border:1px solid var(--split);border-radius:var(--radius);padding:8px 12px;margin-bottom:12px;font-size:12px;color:var(--text-2)}
+  .query-note .sep{color:var(--text-4)}
+  .pager{display:flex;align-items:center;gap:8px;padding:12px 16px;border-top:1px solid var(--split);font-size:12px;color:var(--text-3);flex-wrap:wrap}
+  .pager-total{margin-right:auto}
+  .select-sm{height:26px;padding:0 8px;font-size:12px;min-width:0}
+  .pager-btn{width:26px;height:26px;border:1px solid var(--border);background:var(--bg);border-radius:var(--radius-sm);color:var(--text-2);cursor:pointer;display:grid;place-items:center;font-size:14px;line-height:1}
+  .pager-btn:disabled{color:var(--text-4);cursor:not-allowed}
+  .pager-page{min-width:64px;text-align:center;color:var(--text-2)}
+  .pager-nums{display:flex;gap:4px;align-items:center}
+  .pager-num{min-width:26px;height:26px;border-radius:var(--radius-sm);display:grid;place-items:center;cursor:pointer;color:var(--text-2)}
+  .pager-num.active{background:var(--primary);color:#fff}
+  .pager-note{padding:0 16px 12px;font-size:11.5px;color:var(--text-3);line-height:18px}
+  .pager-compact{padding:10px 12px;gap:6px;flex-wrap:nowrap}
+  .pager-compact .pager-total{font-size:11.5px;margin-right:auto;white-space:nowrap}
+  .pager-compact .select-sm{width:72px}
+  .pager-compact .pager-input{width:42px;min-width:42px;text-align:center;padding:0 4px;height:26px}
+  .pager-compact .pager-page{min-width:auto;white-space:nowrap}
+  .input,.select{height:32px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);padding:4px 11px;font-size:14px;color:var(--text);outline:none;min-width:150px}
+  .input::placeholder{color:var(--text-4)}
+  .input:focus,.select:focus{border-color:var(--primary);box-shadow:0 0 0 2px rgba(22,119,255,.12)}
+  .search{display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:var(--radius);height:32px;padding:0 10px;background:var(--bg);min-width:220px}
+  .search input{border:0;outline:0;flex:1;font-size:14px;background:transparent}
+  .spacer{flex:1}
+
+  table.tbl{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}
+  .tbl th{background:var(--bg-container);color:var(--text);font-weight:600;text-align:left;padding:12px 16px;border-bottom:1px solid var(--split);white-space:nowrap}
+  .tbl th:first-child{border-top-left-radius:var(--radius-lg)}
+  .tbl th:last-child{border-top-right-radius:var(--radius-lg)}
+  .tbl td{padding:13px 16px;border-bottom:1px solid var(--split);vertical-align:middle;color:var(--text)}
+  .tbl tbody tr:hover td{background:#fafafa}
+  .tbl tbody tr{cursor:pointer}
+  .tbl .muted{color:var(--text-3)}
+  .tbl .mono{font-family:var(--mono);font-size:12.5px}
+  .tbl .num{font-variant-numeric:tabular-nums}
+
+  .empty{padding:56px 20px;text-align:center;color:var(--text-3)}
+  .empty-art{width:64px;height:64px;border-radius:16px;background:var(--bg-container);border:1px solid var(--split);display:grid;place-items:center;margin:0 auto 14px;color:var(--text-4)}
+  .empty h3{margin:0 0 4px;font-size:15px;color:var(--text);font-weight:500}
+  .empty p{margin:0;font-size:13px}
+
+  .code{background:var(--bg-container);border:1px solid var(--split);border-radius:var(--radius);padding:12px 14px;font-family:var(--mono);font-size:11.5px;line-height:20px;white-space:pre;overflow-x:auto;scrollbar-width:thin;color:#1f1f1f}
+  .tabs{display:flex;gap:18px;border-bottom:1px solid var(--split);margin-bottom:12px}
+  .tab{padding:8px 0;font-size:13px;color:var(--text-2);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+  .tab.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:500}
+  .copy-row{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+  .copy-row .input{flex:1;font-family:var(--mono);font-size:12px;min-width:0}
+  .copy-done{color:var(--success);font-size:12px}
+
+  .provider{display:flex;gap:14px;align-items:flex-start;padding:18px 20px;background:var(--bg);border:1px solid var(--split);border-radius:var(--radius-lg)}
+  .provider-logo{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;font-weight:600;font-size:14px;color:#fff;flex:none}
+  .provider-name{font-weight:600;font-size:14px}
+  .provider-meta{color:var(--text-3);font-size:12px;margin-top:2px;word-break:break-all}
+  .provider-stats{display:flex;gap:16px;margin-top:10px;font-size:12px;color:var(--text-2)}
+  .provider-stats b{font-size:13px;color:var(--text);font-weight:600}
+
+  .profile-cell{display:flex;align-items:center;gap:8px}
+  .profile-note{color:var(--text-3);font-size:12px;margin-top:4px}
+
+  .chart{width:100%;height:180px;display:block}
+  .legend{display:flex;gap:16px;font-size:12px;color:var(--text-2);margin-top:8px}
+  .legend i{width:8px;height:8px;border-radius:2px;display:inline-block;margin-right:6px}
+
+  .bars{display:flex;flex-direction:column;gap:12px;margin-top:4px}
+  .bar-row{display:grid;grid-template-columns:150px 1fr 72px;gap:12px;align-items:center;font-size:12px}
+  .bar-track{height:8px;background:var(--bg-container);border-radius:999px;overflow:hidden}
+  .bar-fill{height:100%;border-radius:999px;background:var(--primary)}
+  .bar-val{text-align:right;color:var(--text-2);font-variant-numeric:tabular-nums}
+
+  .decomp{display:flex;flex-direction:column;gap:14px}
+  .decomp-row{display:grid;grid-template-columns:42px 1fr 64px;gap:12px;align-items:center;font-size:12px;color:var(--text-2)}
+  .decomp-row b{color:var(--text);font-weight:600}
+  .stack{display:flex;height:24px;border-radius:var(--radius-sm);overflow:hidden;background:var(--bg-container)}
+  .stack span{height:100%}
+  .legend-inline{display:flex;gap:16px;font-size:12px;color:var(--text-2);margin-top:12px;flex-wrap:wrap}
+  .legend-inline i{width:8px;height:8px;border-radius:2px;display:inline-block;margin-right:6px}
+  .coverage-bar{display:flex;height:28px;border-radius:var(--radius-sm);overflow:hidden;margin:8px 0 10px}
+  .coverage-bar span{height:100%}
+  .gap-note{font-size:12px;color:var(--text-3);margin-top:12px;line-height:20px}
+
+  .kv{display:grid;grid-template-columns:132px 1fr;gap:10px 16px;font-size:13px}
+  .kv dt{color:var(--text-3)}
+  .kv dd{margin:0;color:var(--text)}
+  .health-row{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--split);font-size:13px}
+  .health-row:last-child{border-bottom:0}
+  .health-label{color:var(--text-2)}
+
+  /* ---------- trace observability ---------- */
+  .trace-layout{display:grid;grid-template-columns:400px minmax(0,1fr);gap:16px;align-items:start}
+  .trace-list{padding:0;overflow:hidden}
+  .trace-list-head{padding:12px 16px;border-bottom:1px solid var(--split);display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--text-3)}
+  .session-label{padding:8px 16px;background:var(--bg-container);color:var(--text-3);font-size:11.5px;font-family:var(--mono);border-bottom:1px solid var(--split)}
+  .trace-row{padding:12px 16px;border-bottom:1px solid var(--split);cursor:pointer;display:flex;flex-direction:column;gap:4px}
+  .trace-row:hover{background:#fafafa}
+  .trace-row.active{background:var(--primary-bg);box-shadow:inset 2px 0 0 var(--primary)}
+  .trace-row-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .trace-row-title{font-weight:500;font-size:13px}
+  .trace-row-meta{display:flex;gap:10px;color:var(--text-3);font-size:11.5px;flex-wrap:wrap}
+  .trace-detail{padding:0;overflow:hidden}
+  .trace-detail-head{padding:16px 20px;border-bottom:1px solid var(--split);display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+  .trace-tabs{display:flex;gap:20px;border-bottom:1px solid var(--split);padding:0 20px}
+  .trace-panel{display:none;padding:20px}
+  .trace-panel.active{display:block}
+  .wf-row{display:grid;grid-template-columns:88px minmax(0,1fr) 56px;gap:10px;align-items:center;font-size:12px;margin-bottom:8px}
+  .wf-track{position:relative;height:18px;background:var(--bg-container);border-radius:var(--radius-sm)}
+  .wf-bar{position:absolute;top:0;height:18px;border-radius:var(--radius-sm);background:#1677ff;min-width:2px}
+  .wf-bar.detect{background:#722ed1}
+  .wf-bar.upstream{background:#13c2c2}
+  .wf-bar.stream{background:#91caff}
+  .wf-bar.gw{background:#8c8c8c;min-width:2px}
+  .wf-time{text-align:right;color:var(--text-3);font-variant-numeric:tabular-nums}
+  .chat{border:1px solid var(--split);border-radius:var(--radius);padding:12px 14px;margin-bottom:10px}
+  .chat-role{font-size:11.5px;color:var(--text-3);margin-bottom:4px;display:flex;justify-content:space-between;gap:8px}
+  .chat-body{font-size:13px;line-height:21px;white-space:pre-wrap;word-break:break-word}
+  .chat.user{background:#fafafa}
+  .chat.assistant{background:var(--primary-bg);border-color:#91caff}
+  .score-row{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--split);font-size:13px;gap:12px}
+  .score-row:last-child{border-bottom:0}
+  .capture-toggle{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--text-2)}
+  .switch{width:36px;height:20px;border-radius:999px;background:rgba(0,0,0,.25);position:relative;cursor:pointer;transition:background .2s;flex:none}
+  .switch.on{background:var(--primary)}
+  .switch::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .2s}
+  .switch.on::after{left:18px}
+  .usage-panel{display:block}
+
+  /* ---------- modal / drawer ---------- */
+  .mask{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;z-index:100;align-items:flex-start;justify-content:center;padding-top:80px}
+  .mask.open{display:flex}
+  .modal{width:520px;background:var(--bg);border-radius:var(--radius-lg);box-shadow:var(--shadow);overflow:hidden}
+  .modal-head{display:flex;align-items:center;justify-content:space-between;padding:18px 24px 10px}
+  .modal-title{font-size:16px;font-weight:600}
+  .modal-body{padding:6px 24px 18px}
+  .modal-foot{display:flex;justify-content:flex-end;gap:8px;padding:14px 24px;border-top:1px solid var(--split)}
+  .form-item{margin-bottom:14px}
+  .form-label{display:block;font-size:13px;margin-bottom:6px;color:var(--text)}
+  .form-label .req{color:var(--error);margin-right:2px}
+  .form-help{font-size:12px;color:var(--text-3);margin-top:4px}
+  .form-item .input,.form-item .select{width:100%}
+  .secret-box{display:flex;gap:8px;align-items:center;background:var(--success-bg);border:1px solid var(--success-border);border-radius:var(--radius);padding:10px 12px;font-family:var(--mono);font-size:12.5px;word-break:break-all;margin:10px 0}
+
+  .drawer-mask{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;z-index:110;justify-content:flex-end}
+  .drawer-mask.open{display:flex}
+  .drawer{width:520px;height:100%;background:var(--bg);box-shadow:var(--shadow);display:flex;flex-direction:column}
+  .drawer-head{display:flex;align-items:flex-start;justify-content:space-between;padding:20px 24px 14px;border-bottom:1px solid var(--split)}
+  .drawer-title{font-size:16px;font-weight:600}
+  .drawer-sub{font-size:12px;color:var(--text-3);margin-top:2px;font-family:var(--mono)}
+  .drawer-body{padding:20px 24px;overflow:auto;flex:1}
+  .drawer-section{margin-bottom:22px}
+  .drawer-section h4{margin:0 0 10px;font-size:13px;color:var(--text-2);font-weight:600}
+  .finding{border:1px solid var(--split);border-radius:var(--radius);padding:10px 12px;margin-bottom:8px}
+  .finding-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .finding-rule{font-family:var(--mono);font-size:12px}
+  .finding-meta{font-size:12px;color:var(--text-3);margin-top:4px;word-break:break-all}
+  .close-x{border:0;background:transparent;color:var(--text-3);cursor:pointer;font-size:18px;line-height:1;padding:4px}
+
+  /* ---------- states ---------- */
+  .only-undeployed,.only-degraded{display:none}
+  body[data-state="undeployed"] .only-undeployed{display:flex}
+  body[data-state="undeployed"] .live-only{display:none!important}
+  body[data-state="degraded"] .only-degraded{display:flex}
+  body[data-state="degraded"] .healthy-only{display:none!important}
+  .mono{font-family:var(--mono)}
+
+  @media (max-width:1320px){
+    .grid-4,.grid-5{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .grid-main{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body data-state="normal">
+
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M17.5 19a4.5 4.5 0 0 0 .5-8.97A6 6 0 0 0 6.2 9.2 4 4 0 0 0 7 17h10.5Z"/></symbol>
+  <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-bom" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></symbol>
+  <symbol id="i-runtime" viewBox="0 0 24 24"><path d="M3 12h4l2-7 4 14 2-7h6"/></symbol>
+  <symbol id="i-detect" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-protect" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-system" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4v-.2a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.6-1H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.6v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></symbol>
+  <symbol id="i-apps" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><circle cx="17" cy="17" r="4"/></symbol>
+  <symbol id="i-routes" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v3A3.5 3.5 0 0 0 9.5 15H15a3 3 0 0 1 3 3"/></symbol>
+  <symbol id="i-requests" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
+  <symbol id="i-usage" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-.9.7-1.5 1.2-1.5 2.5"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17.5h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5h.01"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="sider">
+    <div class="logo">
+      <div class="logo-mark">A</div>
+      <div class="logo-name">Axivow</div>
+    </div>
+    <nav class="menu">
+      <div class="menu-item"><svg class="icon"><use href="#i-overview"/></svg>安全概览</div>
+      <div class="menu-item"><svg class="icon"><use href="#i-bom"/></svg>AI BOM</div>
+      <div class="menu-item"><svg class="icon"><use href="#i-runtime"/></svg>运行时安全</div>
+      <div class="menu-item"><svg class="icon"><use href="#i-detect"/></svg>安全检测</div>
+      <div class="menu-item"><svg class="icon"><use href="#i-protect"/></svg>安全防护</div>
+      <div class="menu-item"><svg class="icon"><use href="#i-system"/></svg>系统管理</div>
+      <div class="menu-group">
+        <div class="menu-item active"><svg class="icon"><use href="#i-cloud"/></svg>AI Gateway</div>
+        <div class="menu-sub">
+          <div class="menu-sub-item active" data-page="apps">应用与接入</div>
+          <div class="menu-sub-item" data-page="routes">模型与路由</div>
+          <div class="menu-sub-item" data-page="requests">请求记录</div>
+          <div class="menu-sub-item" data-page="observability">可观测</div>
+          <div class="menu-sub-item" data-page="usage">用量与健康</div>
+        </div>
+      </div>
+    </nav>
+    <div class="sider-foot">原型 v1 · 仅用于评审</div>
+  </aside>
+
+  <div class="main">
+    <header class="header">
+      <div class="crumb">AI Gateway <span>/</span> <b id="crumb">应用与接入</b></div>
+      <div class="header-right">
+        <span class="proto-note">预览状态</span>
+        <div class="segmented" id="stateSwitch">
+          <button data-state="undeployed">未部署</button>
+          <button data-state="normal" class="on">正常</button>
+          <button data-state="degraded">降级</button>
+        </div>
+        <button class="btn-text" aria-label="帮助"><svg class="icon"><use href="#i-help"/></svg></button>
+        <button class="btn-text" aria-label="通知"><svg class="icon"><use href="#i-bell"/></svg></button>
+        <div class="avatar">A</div>
+      </div>
+    </header>
+
+    <main class="content">
+
+      <!-- ================= 应用与接入 ================= -->
+      <section class="page active" id="page-apps">
+        <div class="page-head">
+          <div>
+            <h1>应用与接入</h1>
+            <p>通过 Gateway 接入 AI 应用，管理虚拟 Key、接入地址与上游凭证。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn">查看部署文档</button>
+            <button class="btn btn-primary" id="openCreateKey"><svg class="icon"><use href="#i-plus"/></svg>创建 Key</button>
+          </div>
+        </div>
+
+        <div class="alert alert-warning only-undeployed">
+          <svg class="icon" style="color:#d46b08"><use href="#i-warn"/></svg>
+          <div>
+            <div class="alert-title">Gateway 尚未部署</div>
+            <div class="alert-body">以下接入信息可以复制，但当前没有流量经过网关，所有统计为空。部署 Gateway 后请求记录与用量才会出现。</div>
+          </div>
+        </div>
+        <div class="alert alert-warning only-degraded">
+          <svg class="icon" style="color:#d46b08"><use href="#i-warn"/></svg>
+          <div>
+            <div class="alert-title">策略已过期 42 秒，正在使用 last-known-good</div>
+            <div class="alert-body">控制面连接异常。网关继续按上一版策略转发；新的策略变更在下一次拉取成功前不会生效。</div>
+          </div>
+        </div>
+
+        <div class="grid grid-4" style="margin-bottom:16px">
+          <div class="stat">
+            <div class="stat-label">接入应用</div>
+            <div class="stat-value" data-live="3" data-empty="0">3</div>
+            <div class="stat-foot">已创建虚拟 Key 的应用</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">启用 Key</div>
+            <div class="stat-value" data-live="5" data-empty="0">5</div>
+            <div class="stat-foot live-only">1 个已禁用</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">今日请求</div>
+            <div class="stat-value" data-live="50M" data-empty="0">50M</div>
+            <div class="stat-foot live-only"><span class="trend-up">+8.2%</span> 较昨日</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">今日阻断</div>
+            <div class="stat-value" data-live="150,000" data-empty="0">150,000</div>
+            <div class="stat-foot live-only">凭证外发 54,000 · 敏感数据 96,000</div>
+          </div>
+        </div>
+
+        <div class="grid grid-main">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">应用与虚拟 Key</div>
+                <div class="card-desc">Key 绑定租户与应用；创建后 secret 只显示一次。</div>
+              </div>
+              <div class="search"><svg class="icon" style="color:var(--text-3)"><use href="#i-search"/></svg><input placeholder="搜索名称或应用"></div>
+            </div>
+            <div class="live-only">
+              <table class="tbl">
+                <thead><tr><th>名称</th><th>应用</th><th>允许模型</th><th>状态</th><th>最近使用</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td><b>prod-assistant</b><div class="muted mono">axg_k7f2_…9c1e</div></td>
+                    <td>智能客服</td>
+                    <td><span class="tag tag-grey">gpt-5</span> <span class="tag tag-grey">claude-sonnet-4-5</span></td>
+                    <td><span class="tag tag-green"><span class="dot" style="background:#52c41a"></span>启用</span></td>
+                    <td class="muted">2 分钟前</td>
+                    <td><a class="btn-danger">禁用</a></td>
+                  </tr>
+                  <tr>
+                    <td><b>risk-copilot</b><div class="muted mono">axg_m3p9_…7a2d</div></td>
+                    <td>风控助手</td>
+                    <td><span class="tag tag-grey">gpt-5</span></td>
+                    <td><span class="tag tag-green"><span class="dot" style="background:#52c41a"></span>启用</span></td>
+                    <td class="muted">1 小时前</td>
+                    <td><a class="btn-danger">禁用</a></td>
+                  </tr>
+                  <tr>
+                    <td><b>legacy-batch</b><div class="muted mono">axg_b8q1_…4f0a</div></td>
+                    <td>离线批处理</td>
+                    <td><span class="tag tag-grey">gpt-4o-mini</span></td>
+                    <td><span class="tag tag-grey">已禁用</span></td>
+                    <td class="muted">3 天前</td>
+                    <td><a class="btn-text">启用</a></td>
+                  </tr>
+                </tbody>
+              </table>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;color:var(--text-3);font-size:12px">
+                <span>共 3 条</span>
+                <span>20 条 / 页</span>
+              </div>
+            </div>
+            <div class="only-undeployed">
+              <div class="empty">
+                <div class="empty-art"><svg class="icon" style="width:26px;height:26px"><use href="#i-apps"/></svg></div>
+                <h3>Gateway 尚未部署</h3>
+                <p>部署后这里会显示应用与虚拟 Key；现在创建 Key 不会产生流量。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">接入信息</div>
+                <div class="card-desc">把应用的 Base URL 指向网关即可，无需改 SDK。</div>
+              </div>
+            </div>
+            <div class="copy-row">
+              <input class="input" id="baseURL" value="https://gateway.axivow.local:8443" readonly>
+              <button class="btn btn-sm" data-copy="https://gateway.axivow.local:8443"><svg class="icon"><use href="#i-copy"/></svg></button>
+            </div>
+            <div class="tabs" data-tabs="snippet">
+              <div class="tab active" data-tab="openai">OpenAI SDK</div>
+              <div class="tab" data-tab="anthropic">Anthropic SDK</div>
+              <div class="tab" data-tab="curl">cURL</div>
+            </div>
+            <div class="code" data-panel="openai">from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://gateway.axivow.local:8443/v1",
+    api_key="axg_k7f2_••••••••",
+)</div>
+            <div class="code" data-panel="anthropic" style="display:none">from anthropic import Anthropic
+
+client = Anthropic(
+    base_url="https://gateway.axivow.local:8443",
+    api_key="axg_k7f2_••••••••",
+)</div>
+            <div class="code" data-panel="curl" style="display:none">curl https://gateway.axivow.local:8443/v1/chat/completions \
+  -H "Authorization: Bearer axg_k7f2_••••••••" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-5","messages":[{"role":"user","content":"hi"}]}'</div>
+            <div style="margin-top:16px;color:var(--text-3);font-size:12px;line-height:20px">
+              接入步骤：① 创建 Key → ② 替换 Base URL → ③ 在「请求记录」确认流量已到达网关。
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= 模型与路由 ================= -->
+      <section class="page" id="page-routes">
+        <div class="page-head">
+          <div>
+            <h1>模型与路由</h1>
+            <p>管理上游 Provider、路由规则与流式检测策略。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn">编辑检测规则</button>
+            <button class="btn btn-primary"><svg class="icon"><use href="#i-plus"/></svg>新增路由</button>
+          </div>
+        </div>
+
+        <div class="grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:16px">
+          <div class="provider">
+            <div class="provider-logo" style="background:#10a37f">O</div>
+            <div style="min-width:0">
+              <div class="provider-name">OpenAI</div>
+              <div class="provider-meta">https://api.openai.com</div>
+              <div class="provider-stats"><span><b>8,420</b> 今日请求</span><span><b>0.4%</b> 错误率</span></div>
+              <div style="margin-top:8px"><span class="tag tag-green">正常</span> <span class="tag tag-grey mono">openai-prod</span></div>
+            </div>
+          </div>
+          <div class="provider">
+            <div class="provider-logo" style="background:#d97757">A</div>
+            <div style="min-width:0">
+              <div class="provider-name">Anthropic</div>
+              <div class="provider-meta">https://api.anthropic.com</div>
+              <div class="provider-stats"><span><b>3,180</b> 今日请求</span><span><b>0.8%</b> 错误率</span></div>
+              <div style="margin-top:8px"><span class="tag tag-green">正常</span> <span class="tag tag-grey mono">anthropic-prod</span></div>
+            </div>
+          </div>
+          <div class="provider">
+            <div class="provider-logo" style="background:#0078d4">Az</div>
+            <div style="min-width:0">
+              <div class="provider-name">Azure OpenAI</div>
+              <div class="provider-meta">https://corp.openai.azure.com</div>
+              <div class="provider-stats"><span><b>880</b> 今日请求</span><span><b>0.0%</b> 错误率</span></div>
+              <div style="margin-top:8px"><span class="tag tag-orange">凭据 14 天后过期</span> <span class="tag tag-grey mono">azure-prod</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">路由</div>
+              <div class="card-desc">按 Host + Path 匹配；未命中的请求不会转发。strict 会缓冲完整响应，首 token 延迟等于整段生成时间。</div>
+            </div>
+          </div>
+          <table class="tbl">
+            <thead><tr><th>Host / Path</th><th>协议</th><th>Provider</th><th>流式策略</th><th>限流</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><b class="mono">api.openai.com</b><div class="muted mono">/v1/chat/completions</div></td>
+                <td><span class="tag tag-grey">openai</span></td>
+                <td>OpenAI</td>
+                <td><span class="tag tag-blue">experience</span></td>
+                <td class="num">600 RPM</td>
+                <td><span class="tag tag-green">启用</span></td>
+                <td><a class="btn-text">编辑</a></td>
+              </tr>
+              <tr>
+                <td><b class="mono">api.openai.com</b><div class="muted mono">/v1/responses</div></td>
+                <td><span class="tag tag-grey">openai</span></td>
+                <td>OpenAI</td>
+                <td><span class="tag tag-blue">experience</span></td>
+                <td class="num">300 RPM</td>
+                <td><span class="tag tag-green">启用</span></td>
+                <td><a class="btn-text">编辑</a></td>
+              </tr>
+              <tr>
+                <td><b class="mono">api.anthropic.com</b><div class="muted mono">/v1/messages</div></td>
+                <td><span class="tag tag-grey">anthropic</span></td>
+                <td>Anthropic</td>
+                <td><span class="tag tag-orange">strict · 全缓冲</span></td>
+                <td class="num">300 RPM</td>
+                <td><span class="tag tag-green">启用</span></td>
+                <td><a class="btn-text">编辑</a></td>
+              </tr>
+              <tr>
+                <td><b class="mono">api.internal.corp</b><div class="muted mono">/v1/messages</div></td>
+                <td><span class="tag tag-grey">anthropic</span></td>
+                <td>Anthropic</td>
+                <td><span class="tag tag-orange">strict · 全缓冲</span></td>
+                <td class="num">120 RPM</td>
+                <td><span class="tag tag-green">启用</span></td>
+                <td><a class="btn-text">编辑</a></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="profile-note">严格模式单实例并发上限 32、缓冲上限 8 MiB；超过上限时请求会被拒绝，不会降级为流式。</div>
+        </div>
+      </section>
+
+      <!-- ================= 请求记录 ================= -->
+      <section class="page" id="page-requests">
+        <div class="page-head">
+          <div>
+            <h1>请求记录</h1>
+            <p>只记录实际经过 Gateway 的请求与安全决策；不包含端点 Agent 的本地观测。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn"><svg class="icon"><use href="#i-refresh"/></svg>刷新</button>
+            <button class="btn">导出</button>
+          </div>
+        </div>
+
+        <div class="toolbar live-only">
+          <select class="select"><option>最近 24 小时</option><option>最近 7 天</option></select>
+          <select class="select"><option>全部决策</option><option>放行</option><option>脱敏</option><option>告警</option><option>阻断</option><option>仅记录</option></select>
+          <select class="select"><option>全部应用</option><option>智能客服</option><option>风控助手</option><option>离线批处理</option></select>
+          <div class="search"><svg class="icon" style="color:var(--text-3)"><use href="#i-search"/></svg><input placeholder="搜索 request id / 规则"></div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span style="font-size:12px;color:var(--text-3)">定位时间</span>
+            <input class="input" type="datetime-local" value="2026-11-03T14:00" style="width:190px;font-size:12px">
+          </div>
+        </div>
+
+        <div class="query-note live-only">
+          <span>查询 24h</span><span class="sep">|</span>
+          <span>命中 50,000,000 条</span><span class="sep">|</span>
+          <span>按时间倒序返回最近 50 条</span>
+          <span class="tag tag-orange">结果已截断，请缩小范围或增加筛选</span>
+          <span class="spacer"></span>
+          <span>审计元数据保留 90 天</span>
+        </div>
+
+        <div class="card live-only" style="padding:0;overflow:hidden">
+          <table class="tbl" id="requestTable">
+            <thead><tr><th>时间</th><th>应用 / Key</th><th>模型</th><th>决策</th><th>命中规则</th><th>状态码</th><th>总延迟</th><th>TTFT</th><th>流式</th></tr></thead>
+            <tbody>
+              <tr data-req data-id="req_01J9Z7K2M4" data-app="risk-copilot" data-model="gpt-5" data-provider="OpenAI" data-decision="脱敏" data-rule="pii.phone_cn" data-status="200" data-latency="1.24s" data-ttft="0.38s" data-stream="是">
+                <td class="num">14:32:08</td>
+                <td><b>risk-copilot</b><div class="muted mono">axg_m3p9_…7a2d</div></td>
+                <td>gpt-5</td>
+                <td><span class="tag tag-blue">脱敏</span></td>
+                <td class="mono">pii.phone_cn</td>
+                <td><span class="tag tag-green">200</span></td>
+                <td class="num">1.24s</td>
+                <td class="num">0.38s</td>
+                <td>是</td>
+              </tr>
+              <tr data-req data-id="req_01J9Z7JX8P" data-app="prod-assistant" data-model="claude-sonnet-4-5" data-provider="Anthropic" data-decision="放行" data-rule="—" data-status="200" data-latency="2.06s" data-ttft="0.52s" data-stream="是">
+                <td class="num">14:31:52</td>
+                <td><b>prod-assistant</b><div class="muted mono">axg_k7f2_…9c1e</div></td>
+                <td>claude-sonnet-4-5</td>
+                <td><span class="tag tag-green">放行</span></td>
+                <td class="muted">—</td>
+                <td><span class="tag tag-green">200</span></td>
+                <td class="num">2.06s</td>
+                <td class="num">0.52s</td>
+                <td>是</td>
+              </tr>
+              <tr data-req data-id="req_01J9Z7H4T2" data-app="prod-assistant" data-model="gpt-5" data-provider="OpenAI" data-decision="阻断" data-rule="secret.aws_access_key" data-status="403" data-latency="0.02s" data-ttft="—" data-stream="否">
+                <td class="num">14:31:40</td>
+                <td><b>prod-assistant</b><div class="muted mono">axg_k7f2_…9c1e</div></td>
+                <td>gpt-5</td>
+                <td><span class="tag tag-red">阻断</span></td>
+                <td class="mono">secret.aws_access_key</td>
+                <td><span class="tag tag-red">403</span></td>
+                <td class="num">0.02s</td>
+                <td class="muted">—</td>
+                <td>否</td>
+              </tr>
+              <tr data-req data-id="req_01J9Z7FQ0R" data-app="risk-copilot" data-model="gpt-5" data-provider="OpenAI" data-decision="仅记录" data-rule="pii.id_card_cn" data-status="200" data-latency="1.88s" data-ttft="0.61s" data-stream="是">
+                <td class="num">14:30:11</td>
+                <td><b>risk-copilot</b><div class="muted mono">axg_m3p9_…7a2d</div></td>
+                <td>gpt-5</td>
+                <td><span class="tag tag-grey">仅记录</span></td>
+                <td class="mono">pii.id_card_cn</td>
+                <td><span class="tag tag-green">200</span></td>
+                <td class="num">1.88s</td>
+                <td class="num">0.61s</td>
+                <td>是</td>
+              </tr>
+              <tr data-req data-id="req_01J9Z7E6N8" data-app="legacy-batch" data-model="gpt-4o-mini" data-provider="OpenAI" data-decision="告警" data-rule="internal.domain" data-status="200" data-latency="0.94s" data-ttft="—" data-stream="否">
+                <td class="num">14:29:03</td>
+                <td><b>legacy-batch</b><div class="muted mono">axg_b8q1_…4f0a</div></td>
+                <td>gpt-4o-mini</td>
+                <td><span class="tag tag-orange">告警</span></td>
+                <td class="mono">internal.domain</td>
+                <td><span class="tag tag-green">200</span></td>
+                <td class="num">0.94s</td>
+                <td class="muted">—</td>
+                <td>否</td>
+              </tr>
+              <tr data-req data-id="req_01J9Z7D2K5" data-app="prod-assistant" data-model="claude-sonnet-4-5" data-provider="Anthropic" data-decision="脱敏" data-rule="pii.email" data-status="200" data-latency="1.12s" data-ttft="0.44s" data-stream="是">
+                <td class="num">14:28:47</td>
+                <td><b>prod-assistant</b><div class="muted mono">axg_k7f2_…9c1e</div></td>
+                <td>claude-sonnet-4-5</td>
+                <td><span class="tag tag-blue">脱敏</span></td>
+                <td class="mono">pii.email</td>
+                <td><span class="tag tag-green">200</span></td>
+                <td class="num">1.12s</td>
+                <td class="num">0.44s</td>
+                <td>是</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="pager">
+            <span class="pager-total">共 50,000,000 条 · 点击一行查看检测详情</span>
+            <select class="select select-sm"><option>50 条/页</option><option>100 条/页</option><option>200 条/页</option></select>
+            <div class="pager-nums">
+              <button class="pager-btn" disabled aria-label="上一页">‹</button>
+              <span class="pager-num active">1</span><span class="pager-num">2</span><span class="pager-num">3</span><span class="pager-num">4</span><span class="pager-num">5</span><span>…</span><span class="pager-num">200</span>
+              <button class="pager-btn" aria-label="下一页">›</button>
+            </div>
+            <span>跳至</span><input class="input select-sm" style="width:56px;min-width:56px;text-align:center" value="1"><span>页</span>
+          </div>
+          <div class="pager-note">最多浏览前 200 页（10,000 条）；更早数据请缩小时间范围或按 trace id 精确查询。</div>
+        </div>
+
+        <div class="only-undeployed">
+          <div class="card">
+            <div class="empty">
+              <div class="empty-art"><svg class="icon" style="width:26px;height:26px"><use href="#i-requests"/></svg></div>
+              <h3>Gateway 尚未部署</h3>
+              <p>没有任何请求经过网关。这里的记录只来自真实流量，不会用示例数据填充。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= 可观测 ================= -->
+      <section class="page" id="page-observability">
+        <div class="page-head">
+          <div>
+            <h1>可观测</h1>
+            <p>按请求追踪模型调用：输入输出、Token、延迟、检测结果与风险评分。正文捕获默认关闭，按租户/路由配置。</p>
+          </div>
+          <div class="page-actions">
+            <div class="capture-toggle">
+              <span>正文捕获</span>
+              <span class="switch on" id="captureSwitch" role="switch" aria-checked="true" title="按租户/路由开启，脱敏后存储"></span>
+            </div>
+            <select class="select select-sm" id="sampleRate" style="width:104px" title="正文捕获采样策略">
+              <option>采样 20%</option><option>采样 10%</option><option>采样 50%</option><option>采样 100%</option><option>仅高风险</option>
+            </select>
+            <select class="select"><option>最近 24 小时</option><option>最近 1 小时</option><option>最近 7 天（原始）</option><option>最近 30 天（仅聚合）</option></select>
+            <button class="btn"><svg class="icon"><use href="#i-refresh"/></svg>刷新</button>
+          </div>
+        </div>
+
+        <div class="alert alert-warning only-degraded">
+          <svg class="icon" style="color:#d46b08"><use href="#i-warn"/></svg>
+          <div>
+            <div class="alert-title">配置已过期 42 秒</div>
+            <div class="alert-body">trace 仍会记录，但策略版本与检测结果可能来自 last-known-good。</div>
+          </div>
+        </div>
+
+        <div class="toolbar live-only">
+          <div class="search"><svg class="icon" style="color:var(--text-3)"><use href="#i-search"/></svg><input placeholder="搜索 trace / 会话 / 用户"></div>
+          <select class="select"><option>全部应用</option><option>智能客服</option><option>风控助手</option></select>
+          <select class="select"><option>全部模型</option><option>gpt-5</option><option>claude-sonnet-4-5</option></select>
+          <select class="select"><option>全部状态</option><option>成功</option><option>阻断</option><option>错误</option></select>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span style="font-size:12px;color:var(--text-3)">定位时间</span>
+            <input class="input" type="datetime-local" value="2026-11-03T14:00" style="width:190px;font-size:12px">
+          </div>
+        </div>
+
+        <div class="query-note live-only">
+          <span>查询 24h</span><span class="sep">|</span>
+          <span>命中 50,000,000 条</span><span class="sep">|</span>
+          <span>按时间倒序返回最近 50 条</span>
+          <span class="tag tag-orange">结果已截断，请缩小范围或增加筛选</span>
+          <span class="spacer"></span>
+          <span>正文捕获采样 20% · 高风险 100% · 原始 trace 保留 7 天</span>
+        </div>
+
+        <div class="trace-layout live-only">
+          <div class="card trace-list">
+            <div class="trace-list-head"><span>按会话分组</span><span>最近优先</span></div>
+
+            <div class="session-label">sess_7K2M · risk-copilot · 3 条</div>
+            <div class="trace-row active" data-trace data-id="trace_01J9Z7K2M4" data-session="sess_7K2M" data-model="gpt-5" data-app="risk-copilot" data-status="200" data-latency="1.24s" data-tokens="812" data-cost="$0.0084">
+              <div class="trace-row-top"><span class="trace-row-title">14:32:08 · gpt-5</span><span class="tag tag-blue">脱敏</span></div>
+              <div class="trace-row-meta"><span>1.24s</span><span>812 tok</span><span>200</span><span>流式</span></div>
+            </div>
+            <div class="trace-row" data-trace data-id="trace_01J9Z7JX8P" data-session="sess_7K2M" data-model="claude-sonnet-4-5" data-app="risk-copilot" data-status="200" data-latency="2.06s" data-tokens="1,204" data-cost="$0.0121">
+              <div class="trace-row-top"><span class="trace-row-title">14:31:52 · claude-sonnet-4-5</span><span class="tag tag-green">放行</span></div>
+              <div class="trace-row-meta"><span>2.06s</span><span>1,204 tok</span><span>200</span><span>流式</span></div>
+            </div>
+            <div class="trace-row" data-trace data-id="trace_01J9Z7H4T2" data-session="sess_7K2M" data-model="gpt-5" data-app="risk-copilot" data-status="403" data-latency="0.02s" data-tokens="—" data-cost="—">
+              <div class="trace-row-top"><span class="trace-row-title">14:31:40 · gpt-5</span><span class="tag tag-red">阻断</span></div>
+              <div class="trace-row-meta"><span>0.02s</span><span>— tok</span><span>403</span><span>未转发</span></div>
+            </div>
+
+            <div class="session-label">sess_3P9Q · prod-assistant · 2 条</div>
+            <div class="trace-row" data-trace data-id="trace_01J9Z7FQ0R" data-session="sess_3P9Q" data-model="gpt-5" data-app="prod-assistant" data-status="200" data-latency="1.88s" data-tokens="990" data-cost="$0.0102">
+              <div class="trace-row-top"><span class="trace-row-title">14:30:11 · gpt-5</span><span class="tag tag-grey">仅记录</span></div>
+              <div class="trace-row-meta"><span>1.88s</span><span>990 tok</span><span>200</span><span>流式</span></div>
+            </div>
+            <div class="trace-row" data-trace data-id="trace_01J9Z7D2K5" data-session="sess_3P9Q" data-model="claude-sonnet-4-5" data-app="prod-assistant" data-status="200" data-latency="1.12s" data-tokens="640" data-cost="$0.0068">
+              <div class="trace-row-top"><span class="trace-row-title">14:28:47 · claude-sonnet-4-5</span><span class="tag tag-blue">脱敏</span></div>
+              <div class="trace-row-meta"><span>1.12s</span><span>640 tok</span><span>200</span><span>流式</span></div>
+            </div>
+            <div class="pager pager-compact">
+              <span class="pager-total">50,000,000 条</span>
+              <select class="select select-sm"><option>50/页</option><option>100/页</option><option>200/页</option></select>
+              <button class="pager-btn" disabled aria-label="上一页">‹</button>
+              <input class="input pager-input" value="1" aria-label="页码">
+              <span class="pager-page">/ 200</span>
+              <button class="pager-btn" aria-label="下一页">›</button>
+            </div>
+            <div class="pager-note">最多浏览前 200 页（10,000 条）；更早数据请用上方「定位时间」或缩小时间范围。</div>
+          </div>
+
+          <div class="card trace-detail">
+            <div class="trace-detail-head">
+              <div style="min-width:0">
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <span class="trace-row-title mono" id="traceId">trace_01J9Z7K2M4</span>
+                  <span class="tag tag-green" id="traceStatus">200</span>
+                  <span class="tag tag-blue">流式</span>
+                  <span class="tag tag-blue">脱敏</span>
+                </div>
+                <div class="trace-row-meta" style="margin-top:6px">
+                  <span id="traceApp">risk-copilot</span><span>·</span><span id="traceModel">gpt-5</span><span>·</span><span class="mono" id="traceSession">sess_7K2M</span><span>·</span><span>14:32:08</span>
+                </div>
+              </div>
+              <div style="text-align:right;font-size:12px;color:var(--text-3);flex:none">
+                <div><b style="font-size:20px;color:var(--text)" id="traceLatency">1.24s</b> 总延迟</div>
+                <div><span id="traceTokens">812</span> tokens · <span id="traceCost">$0.0084</span></div>
+              </div>
+            </div>
+
+            <div class="trace-tabs">
+              <div class="tab active" data-trace-tab="overview">概览</div>
+              <div class="tab" data-trace-tab="io">输入输出</div>
+              <div class="tab" data-trace-tab="detect">检测与评分</div>
+              <div class="tab" data-trace-tab="meta">元数据</div>
+            </div>
+
+            <div class="trace-panel active" data-trace-panel="overview">
+              <h4 style="margin:0 0 12px;font-size:13px;color:var(--text-2);font-weight:600">调用链</h4>
+              <div class="wf-row"><span>网关接收</span><div class="wf-track"><div class="wf-bar gw" style="left:0%;width:0.2%"></div></div><span class="wf-time">2ms</span></div>
+              <div class="wf-row"><span>认证</span><div class="wf-track"><div class="wf-bar gw" style="left:0.16%;width:0.1%"></div></div><span class="wf-time">1ms</span></div>
+              <div class="wf-row"><span>策略匹配</span><div class="wf-track"><div class="wf-bar gw" style="left:0.24%;width:0.1%"></div></div><span class="wf-time">1ms</span></div>
+              <div class="wf-row"><span>请求检测</span><div class="wf-track"><div class="wf-bar detect" style="left:0.32%;width:0.96%"></div></div><span class="wf-time">12ms</span></div>
+              <div class="wf-row"><span>上游首包</span><div class="wf-track"><div class="wf-bar upstream" style="left:1.29%;width:30.5%"></div></div><span class="wf-time">380ms</span></div>
+              <div class="wf-row"><span>流式生成</span><div class="wf-track"><div class="wf-bar stream" style="left:31.8%;width:67.5%"></div></div><span class="wf-time">840ms</span></div>
+              <div class="wf-row"><span>响应检测</span><div class="wf-track"><div class="wf-bar detect" style="left:99.4%;width:0.6%"></div></div><span class="wf-time">8ms</span></div>
+
+              <div class="grid grid-2" style="margin-top:18px">
+                <dl class="kv">
+                  <dt>模型</dt><dd class="mono">gpt-5</dd>
+                  <dt>输入 / 输出 tokens</dt><dd>412 / 400</dd>
+                  <dt>总 tokens</dt><dd>812</dd>
+                  <dt>成本</dt><dd>$0.0084</dd>
+                </dl>
+                <dl class="kv">
+                  <dt>TTFT</dt><dd>0.38s</dd>
+                  <dt>结束原因</dt><dd class="mono">stop</dd>
+                  <dt>是否流式</dt><dd>是</dd>
+                  <dt>缓存命中</dt><dd>否</dd>
+                </dl>
+              </div>
+            </div>
+
+            <div class="trace-panel" data-trace-panel="io">
+              <div class="capture-on">
+                <div style="font-size:12px;color:var(--text-3);margin-bottom:10px">正文已捕获（脱敏后）· 保留 7 天 · 读取需要 <span class="mono">gateway:trace:read</span> · 原文不落库</div>
+                <div class="chat"><div class="chat-role"><span>system</span><span>缓存提示</span></div><div class="chat-body">你是风控助手，只回答与账户风险有关的问题。</div></div>
+                <div class="chat user"><div class="chat-role"><span>user</span><span>1 处脱敏</span></div><div class="chat-body">帮我查一下这个客户的手机号 [[PHONE_a1b2c3]] 最近的交易。</div></div>
+                <div class="chat assistant"><div class="chat-role"><span>assistant</span><span>gpt-5 · 400 tokens</span></div><div class="chat-body">该客户近 30 天共有 3 笔交易，其中 1 笔金额超过阈值，建议人工复核。</div></div>
+                <div style="margin-top:10px"><a class="btn-text">查看原始 JSON</a></div>
+              </div>
+              <div class="capture-off" style="display:none">
+                <div class="empty">
+                  <div class="empty-art"><svg class="icon" style="width:26px;height:26px"><use href="#i-requests"/></svg></div>
+                  <h3>正文未捕获</h3>
+                  <p>该租户或路由关闭了正文捕获。trace、Token 与检测结果仍然记录，但看不到输入输出内容。</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="trace-panel" data-trace-panel="detect">
+              <div class="finding">
+                <div class="finding-top"><span class="finding-rule">pii.phone_cn</span><span class="tag tag-blue">redact</span></div>
+                <div class="finding-meta">字段 $.messages[1].content · 证据 138****8000 · 命中 1 处</div>
+              </div>
+              <div class="score-row"><span class="health-label">风险评分</span><span><b>12</b> / 100 · 低</span></div>
+              <div class="score-row"><span class="health-label">DLP 命中</span><span>1 处 · 已脱敏</span></div>
+              <div class="score-row"><span class="health-label">请求覆盖</span><span class="tag tag-green">已检查</span></div>
+              <div class="score-row"><span class="health-label">响应覆盖</span><span class="tag tag-green">已检查</span></div>
+              <div class="score-row"><span class="health-label">未检查项</span><span>图片 1 项</span></div>
+              <div class="score-row"><span class="health-label">敏感数据事件</span><span><a class="btn-text">已同步 · 查看事件</a></span></div>
+              <div class="score-row"><span class="health-label">策略版本</span><span class="mono">17</span></div>
+              <div style="margin-top:12px"><a class="btn-text">在请求记录中查看安全决策</a></div>
+            </div>
+
+            <div class="trace-panel" data-trace-panel="meta">
+              <dl class="kv">
+                <dt>trace id</dt><dd class="mono">trace_01J9Z7K2M4</dd>
+                <dt>session</dt><dd class="mono">sess_7K2M</dd>
+                <dt>request id</dt><dd class="mono">req_01J9Z7K2M4</dd>
+                <dt>应用 / Key</dt><dd>risk-copilot · axg_m3p9_…7a2d</dd>
+                <dt>Provider / 路由</dt><dd>OpenAI · /v1/chat/completions</dd>
+                <dt>配置版本</dt><dd class="mono">17</dd>
+                <dt>策略版本</dt><dd class="mono">17</dd>
+                <dt>客户端 IP</dt><dd class="mono">sha256:9f2c…</dd>
+                <dt>User-Agent</dt><dd>openai-python/1.54.0</dd>
+                <dt>覆盖</dt><dd>请求已检查 · 响应已检查 · 图片 1 项未检查</dd>
+              </dl>
+              <div style="font-size:12px;color:var(--text-3);margin-top:14px">正文捕获关闭时，本页仍保留元数据与检测结果。</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="only-undeployed">
+          <div class="card">
+            <div class="empty">
+              <div class="empty-art"><svg class="icon" style="width:26px;height:26px"><use href="#i-usage"/></svg></div>
+              <h3>Gateway 尚未接入</h3>
+              <p>没有请求经过网关，因此没有 trace。端点 Agent 的会话观测不受影响，可在运行时安全中查看。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= 用量与健康 ================= -->
+      <section class="page" id="page-usage">
+        <div class="page-head">
+          <div>
+            <h1>用量与健康</h1>
+            <p>请求量、Token 与成本，以及延迟、检测覆盖和流水线健康。</p>
+          </div>
+          <div class="page-actions">
+            <select class="select"><option>最近 24 小时</option><option>最近 1 小时</option><option>最近 7 天</option><option>最近 30 天</option></select>
+            <button class="btn"><svg class="icon"><use href="#i-refresh"/></svg>刷新</button>
+          </div>
+        </div>
+
+        <div class="alert alert-warning only-degraded">
+          <svg class="icon" style="color:#d46b08"><use href="#i-warn"/></svg>
+          <div>
+            <div class="alert-title">策略已过期 42 秒，正在使用 last-known-good</div>
+            <div class="alert-body">用量继续累计；覆盖率与配置版本来自最后一次成功拉取。</div>
+          </div>
+        </div>
+
+        <div class="tabs" data-usage-tabs>
+          <div class="tab active" data-usage-tab="usage">用量</div>
+          <div class="tab" data-usage-tab="health">健康与覆盖</div>
+        </div>
+
+        <div data-usage-scope>
+          <div class="usage-panel" data-usage-panel="usage">
+            <div class="grid grid-4" style="margin-bottom:16px">
+              <div class="stat">
+                <div class="stat-label">请求数（24h）</div>
+                <div class="stat-value" data-live="50M" data-empty="0">50M</div>
+                <div class="stat-foot live-only"><span class="trend-up">+8.2%</span> 较昨日</div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">Token 用量</div>
+                <div class="stat-value" data-live="6.31B" data-empty="0">6.31B</div>
+                <div class="stat-foot live-only"><span class="tag tag-grey" style="height:18px">estimated 18%</span></div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">平均 TTFT</div>
+                <div class="stat-value" data-live="0.46s" data-empty="—">0.46s</div>
+                <div class="stat-foot live-only">P95 0.92s · 仅统计流式</div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">阻断率</div>
+                <div class="stat-value" data-live="0.30%" data-empty="—">0.30%</div>
+                <div class="stat-foot live-only">150,000 次 / 50M 请求</div>
+              </div>
+            </div>
+
+            <div class="grid grid-2">
+              <div class="card">
+                <div class="card-head">
+                  <div><div class="card-title">请求量</div><div class="card-desc">按小时聚合，仅统计经过网关的请求。</div></div>
+                  <span class="tag tag-blue">全部应用</span>
+                </div>
+                <div class="live-only">
+                  <svg class="chart" viewBox="0 0 640 180" preserveAspectRatio="none" aria-label="24 小时请求量">
+                    <defs>
+                      <linearGradient id="area" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#1677ff" stop-opacity=".22"/>
+                        <stop offset="100%" stop-color="#1677ff" stop-opacity="0"/>
+                      </linearGradient>
+                    </defs>
+                    <g stroke="#f0f0f0" stroke-width="1">
+                      <line x1="0" y1="30" x2="640" y2="30"/><line x1="0" y1="80" x2="640" y2="80"/><line x1="0" y1="130" x2="640" y2="130"/>
+                    </g>
+                    <path d="M0,150 L40,142 L80,136 L120,120 L160,126 L200,104 L240,92 L280,98 L320,76 L360,66 L400,72 L440,58 L480,50 L520,62 L560,44 L600,38 L640,46 L640,170 L0,170 Z" fill="url(#area)"/>
+                    <path d="M0,150 L40,142 L80,136 L120,120 L160,126 L200,104 L240,92 L280,98 L320,76 L360,66 L400,72 L440,58 L480,50 L520,62 L560,44 L600,38 L640,46" fill="none" stroke="#1677ff" stroke-width="2"/>
+                    <g fill="rgba(0,0,0,.45)" font-size="10" font-family="var(--font)">
+                      <text x="0" y="178">00:00</text><text x="200" y="178">08:00</text><text x="400" y="178">16:00</text><text x="600" y="178">24:00</text>
+                    </g>
+                  </svg>
+                  <div class="legend"><span><i style="background:#1677ff"></i>请求数</span><span style="color:var(--text-3)">峰值 3.2M / 小时</span></div>
+                </div>
+                <div class="only-undeployed" style="padding:32px 0;text-align:center;color:var(--text-3)">Gateway 未接入，暂无数据</div>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <div><div class="card-title">按模型分布</div><div class="card-desc">Token 用量；estimated 表示未拿到上游 usage。</div></div>
+                </div>
+                <div class="live-only bars">
+                  <div class="bar-row"><span>gpt-5</span><div class="bar-track"><div class="bar-fill" style="width:82%"></div></div><span class="bar-val">3.02B</span></div>
+                  <div class="bar-row"><span>claude-sonnet-4-5</span><div class="bar-track"><div class="bar-fill" style="width:56%;background:#722ed1"></div></div><span class="bar-val">1.99B</span></div>
+                  <div class="bar-row"><span>gpt-4o-mini</span><div class="bar-track"><div class="bar-fill" style="width:28%;background:#13c2c2"></div></div><span class="bar-val">0.97B</span></div>
+                  <div class="bar-row"><span>text-embedding-3-small</span><div class="bar-track"><div class="bar-fill" style="width:9%;background:#faad14"></div></div><span class="bar-val">0.33B</span></div>
+                </div>
+                <div class="only-undeployed" style="padding:32px 0;text-align:center;color:var(--text-3)">Gateway 未接入，暂无数据</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="usage-panel" data-usage-panel="health" style="display:none">
+            <div class="grid grid-4" style="margin-bottom:16px">
+              <div class="stat">
+                <div class="stat-label">请求成功率</div>
+                <div class="stat-value" data-live="99.70%" data-empty="—">99.70%</div>
+                <div class="stat-foot live-only">失败 150,000 / 50M</div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">网关额外延迟</div>
+                <div class="stat-value" data-live="3.2 ms" data-empty="—">3.2 ms</div>
+                <div class="stat-foot live-only">P95 · P99 6.8ms</div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">检测覆盖率</div>
+                <div class="stat-value" data-live="96.4%" data-empty="—">96.4%</div>
+                <div class="stat-foot live-only">未检查 3.6%</div>
+              </div>
+              <div class="stat">
+                <div class="stat-label">配置新鲜度</div>
+                <div class="stat-value" data-live="17 s" data-empty="—">17 s</div>
+                <div class="stat-foot live-only">版本 17 · 无加载失败</div>
+              </div>
+            </div>
+
+            <div class="grid grid-2" style="margin-bottom:16px">
+              <div class="card">
+                <div class="card-head">
+                  <div><div class="card-title">延迟分解</div><div class="card-desc">网关开销与上游生成分开统计，避免把模型延迟算到网关头上。</div></div>
+                </div>
+                <div class="decomp">
+                  <div class="decomp-row">
+                    <span>P50</span>
+                    <div class="stack"><span style="width:0.2%;min-width:3px;background:#1677ff"></span><span style="width:33.3%;background:#13c2c2"></span><span style="width:66.5%;background:#d9d9d9"></span></div>
+                    <span>0.96s</span>
+                  </div>
+                  <div class="decomp-row">
+                    <span>P95</span>
+                    <div class="stack"><span style="width:0.13%;min-width:3px;background:#1677ff"></span><span style="width:25.6%;background:#13c2c2"></span><span style="width:74.27%;background:#d9d9d9"></span></div>
+                    <span>2.42s</span>
+                  </div>
+                  <div class="decomp-row">
+                    <span>P99</span>
+                    <div class="stack"><span style="width:0.15%;min-width:3px;background:#1677ff"></span><span style="width:24.4%;background:#13c2c2"></span><span style="width:75.45%;background:#d9d9d9"></span></div>
+                    <span>4.51s</span>
+                  </div>
+                </div>
+                <div class="legend-inline"><span><i style="background:#1677ff"></i>网关（1.8–6.8ms）</span><span><i style="background:#13c2c2"></i>上游首包</span><span><i style="background:#d9d9d9"></i>流式生成</span></div>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <div><div class="card-title">网关额外延迟</div><div class="card-desc">检测开启后的 P95 开销，按小时聚合。</div></div>
+                  <span class="tag tag-green">目标 ≤ 5ms</span>
+                </div>
+                <svg class="chart" viewBox="0 0 640 180" preserveAspectRatio="none" aria-label="网关额外延迟趋势">
+                  <g stroke="#f0f0f0" stroke-width="1"><line x1="0" y1="80" x2="640" y2="80"/><line x1="0" y1="160" x2="640" y2="160"/></g>
+                  <path d="M0,108.8 L40,99.2 L80,110.4 L120,92.8 L160,102.4 L200,113.6 L240,105.6 L280,83.2 L320,76.8 L360,97.6 L400,107.2 L440,94.4 L480,100.8 L520,112 L560,89.6 L600,78.4 L640,96 L640,160 L0,160 Z" fill="rgba(22,119,255,.12)"/>
+                  <path d="M0,108.8 L40,99.2 L80,110.4 L120,92.8 L160,102.4 L200,113.6 L240,105.6 L280,83.2 L320,76.8 L360,97.6 L400,107.2 L440,94.4 L480,100.8 L520,112 L560,89.6 L600,78.4 L640,96" fill="none" stroke="#1677ff" stroke-width="2"/>
+                  <g fill="rgba(0,0,0,.45)" font-size="10">
+                    <text x="0" y="76">10ms</text><text x="0" y="156">0ms</text>
+                    <text x="0" y="178">00:00</text><text x="600" y="178">24:00</text>
+                  </g>
+                </svg>
+              </div>
+            </div>
+
+            <div class="card" style="margin-bottom:16px">
+              <div class="card-head">
+                <div><div class="card-title">检测覆盖</div><div class="card-desc">已检查、跳过与未检查必须分开计数；未检查不等于安全。</div></div>
+                <span class="tag tag-orange">未检查 3.6%</span>
+              </div>
+              <div class="coverage-bar">
+                <span style="width:96.34%;background:#52c41a"></span>
+                <span style="width:2.10%;background:#faad14"></span>
+                <span style="width:1.20%;background:#fa8c16"></span>
+                <span style="width:0.36%;background:#d9d9d9"></span>
+              </div>
+              <div class="legend-inline">
+                <span><i style="background:#52c41a"></i>已检查 48,170,000</span>
+                <span><i style="background:#faad14"></i>多模态跳过 1,050,000</span>
+                <span><i style="background:#fa8c16"></i>超过检测上限 600,000</span>
+                <span><i style="background:#d9d9d9"></i>WebSocket / 解析失败 180,000</span>
+              </div>
+              <table class="tbl" style="margin-top:16px">
+                <thead><tr><th>原因</th><th>请求数</th><th>占比</th><th>影响路由</th><th>最近出现</th><th>处理建议</th></tr></thead>
+                <tbody>
+                  <tr><td>多模态内容未检查</td><td class="num">1,050,000</td><td class="num">2.10%</td><td class="mono">/v1/messages · /v1/chat</td><td class="muted">2 分钟前</td><td class="muted">需 OCR/视觉能力，当前标记未检查</td></tr>
+                  <tr><td>请求体超过检测上限</td><td class="num">600,000</td><td class="num">1.20%</td><td class="mono">/v1/responses</td><td class="muted">18 分钟前</td><td class="muted">提高上限或改为采样检测</td></tr>
+                  <tr><td>WebSocket 未检查</td><td class="num">150,000</td><td class="num">0.30%</td><td class="mono">realtime 路由</td><td class="muted">1 小时前</td><td class="muted">仅允许/拒绝，不做内容检测</td></tr>
+                  <tr><td>响应解析失败</td><td class="num">30,000</td><td class="num">0.06%</td><td class="mono">/v1/chat</td><td class="muted">3 小时前</td><td class="muted">检查上游协议变更</td></tr>
+                </tbody>
+              </table>
+              <div class="gap-note">覆盖缺口来自网关自身解析与能力边界，不包含端点 Agent 上报的采集缺口。</div>
+            </div>
+
+            <div class="grid grid-2">
+              <div class="card">
+                <div class="card-head"><div><div class="card-title">流水线健康</div><div class="card-desc">审计、检测与配置同步。</div></div><span class="tag tag-green healthy-only">正常</span><span class="tag tag-orange only-degraded">策略已过期</span></div>
+                <div class="health-row"><span class="health-label">审计队列</span><span>3% · 丢弃 0 · 12.4k EPS</span></div>
+                <div class="health-row"><span class="health-label">检测超时率</span><span>0.02%</span></div>
+                <div class="health-row"><span class="health-label">检测熔断</span><span>0</span></div>
+                <div class="health-row"><span class="health-label">上游熔断</span><span>0 个上游</span></div>
+                <div class="health-row"><span class="health-label">bundle 加载</span><span class="healthy-only">17 秒前 · 失败 0</span><span class="only-degraded" style="color:#d46b08">已过期 42 秒</span></div>
+                <div class="health-row"><span class="health-label">配置版本</span><span class="mono">17</span></div>
+              </div>
+
+              <div class="card">
+                <div class="card-head"><div><div class="card-title">最近异常</div><div class="card-desc">只保留最近 24 小时内需要关注的项。</div></div><a class="btn-text">查看请求记录</a></div>
+                <table class="tbl">
+                  <thead><tr><th>时间</th><th>路由</th><th>类型</th><th>次数</th><th>状态</th></tr></thead>
+                  <tbody>
+                    <tr><td class="num">14:28</td><td class="mono">/v1/chat</td><td>上游 429</td><td class="num">16,800</td><td><span class="tag tag-green">已恢复</span></td></tr>
+                    <tr><td class="num">13:55</td><td class="mono">/v1/messages</td><td>检测超时</td><td class="num">4,500</td><td><span class="tag tag-orange">观察中</span></td></tr>
+                    <tr><td class="num">11:20</td><td class="mono">Azure 路由</td><td>凭据 14 天后过期</td><td class="num">—</td><td><span class="tag tag-orange">待处理</span></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="only-undeployed">
+          <div class="card">
+            <div class="empty">
+              <div class="empty-art"><svg class="icon" style="width:26px;height:26px"><use href="#i-usage"/></svg></div>
+              <h3>Gateway 尚未接入</h3>
+              <p>没有流量经过网关，因此没有用量、覆盖或流水线数据。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<!-- 创建 Key -->
+<div class="mask" id="keyModal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="keyModalTitle">
+    <div class="modal-head">
+      <div class="modal-title" id="keyModalTitle">创建虚拟 Key</div>
+      <button class="close-x" data-close="keyModal" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body" id="keyForm">
+      <div class="form-item">
+        <label class="form-label"><span class="req">*</span>名称</label>
+        <input class="input" placeholder="例如 prod-assistant">
+        <div class="form-help">用于在请求记录中区分调用方。</div>
+      </div>
+      <div class="form-item">
+        <label class="form-label"><span class="req">*</span>应用</label>
+        <select class="select"><option>智能客服</option><option>风控助手</option><option>离线批处理</option></select>
+      </div>
+      <div class="form-item">
+        <label class="form-label">允许模型</label>
+        <select class="select"><option>全部允许模型</option><option>gpt-5</option><option>claude-sonnet-4-5</option></select>
+        <div class="form-help">留空表示继承应用的模型策略。</div>
+      </div>
+      <div class="form-item">
+        <label class="form-label">过期时间</label>
+        <select class="select"><option>永不过期</option><option>30 天</option><option>90 天</option></select>
+      </div>
+    </div>
+    <div class="modal-body" id="keySecret" style="display:none">
+      <div class="alert alert-success" style="margin-bottom:12px">
+        <svg class="icon" style="color:#389e0d"><use href="#i-info"/></svg>
+        <div><div class="alert-title">Key 创建成功</div><div class="alert-body">复制并保存到安全位置。关闭后无法再次查看完整 secret。</div></div>
+      </div>
+      <div class="secret-box"><span style="flex:1">axg_k7f2_xT9mQ2vL8pR4sN6wZ1cB3dF5hJ0a</span><button class="btn btn-sm" data-copy="axg_k7f2_xT9mQ2vL8pR4sN6wZ1cB3dF5hJ0a">复制</button></div>
+      <div style="font-size:12px;color:var(--text-3)">接入地址：https://gateway.axivow.local:8443</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" data-close="keyModal" id="cancelKey">取消</button>
+      <button class="btn btn-primary" id="confirmKey">创建</button>
+    </div>
+  </div>
+</div>
+
+<!-- 请求详情 -->
+<div class="drawer-mask" id="reqDrawer">
+  <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <div class="drawer-head">
+      <div>
+        <div class="drawer-title" id="drawerTitle">请求详情</div>
+        <div class="drawer-sub" id="drawerId">req_…</div>
+      </div>
+      <button class="close-x" data-close="reqDrawer" aria-label="关闭">×</button>
+    </div>
+    <div class="drawer-body">
+      <div class="drawer-section">
+        <h4>概览</h4>
+        <dl class="kv">
+          <dt>应用</dt><dd id="dApp">—</dd>
+          <dt>模型 / Provider</dt><dd id="dModel">—</dd>
+          <dt>决策</dt><dd id="dDecision">—</dd>
+          <dt>命中规则</dt><dd class="mono" id="dRule">—</dd>
+          <dt>状态码</dt><dd id="dStatus">—</dd>
+          <dt>总延迟 / TTFT</dt><dd id="dLatency">—</dd>
+          <dt>流式</dt><dd id="dStream">—</dd>
+        </dl>
+      </div>
+      <div class="drawer-section">
+        <h4>检测详情</h4>
+        <div class="finding" id="findingBlock">
+          <div class="finding-top"><span class="finding-rule" id="fRule">pii.phone_cn</span><span class="tag tag-blue" id="fAction">redact</span></div>
+          <div class="finding-meta" id="fMeta">字段 $.messages[2].content · 证据 138****8000 · 命中 1 处</div>
+        </div>
+        <div class="finding">
+          <div class="finding-top"><span class="finding-rule">coverage</span><span class="tag tag-grey">已检查</span></div>
+          <div class="finding-meta">请求：已检查 · 响应：已检查 · 图片 1 项未检查</div>
+        </div>
+      </div>
+      <div class="drawer-section">
+        <h4>延迟分解</h4>
+        <dl class="kv">
+          <dt>网关接收</dt><dd>0.004s</dd>
+          <dt>检测</dt><dd>0.012s</dd>
+          <dt>上游首包</dt><dd>0.36s</dd>
+          <dt>流式转发</dt><dd>0.86s</dd>
+        </dl>
+      </div>
+      <div style="font-size:12px;color:var(--text-3);line-height:20px">
+        记录中不保存请求与响应正文；证据只保留掩码值。
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const pages = {apps:'应用与接入',routes:'模型与路由',requests:'请求记录',observability:'可观测',usage:'用量与健康'};
+
+  document.querySelectorAll('.menu-sub-item').forEach(el=>{
+    el.addEventListener('click',()=>{
+      const page = el.dataset.page;
+      document.querySelectorAll('.menu-sub-item').forEach(x=>x.classList.toggle('active',x===el));
+      document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id==='page-'+page));
+      document.getElementById('crumb').textContent = pages[page];
+      window.scrollTo({top:0});
+    });
+  });
+
+  document.querySelectorAll('#stateSwitch button').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      document.querySelectorAll('#stateSwitch button').forEach(b=>b.classList.toggle('on',b===btn));
+      const state = btn.dataset.state;
+      document.body.dataset.state = state;
+      document.querySelectorAll('.stat-value[data-live]').forEach(el=>{
+        el.textContent = state==='undeployed' ? el.dataset.empty : el.dataset.live;
+      });
+    });
+  });
+
+  // tabs
+  document.querySelectorAll('[data-tabs]').forEach(group=>{
+    const key = group.dataset.tabs;
+    group.querySelectorAll('.tab').forEach(tab=>{
+      tab.addEventListener('click',()=>{
+        group.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t===tab));
+        document.querySelectorAll('[data-panel]').forEach(p=>{
+          p.style.display = p.dataset.panel===tab.dataset.tab ? '' : 'none';
+        });
+      });
+    });
+  });
+
+  // copy
+  document.querySelectorAll('[data-copy]').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      const text = btn.dataset.copy;
+      if(navigator.clipboard) navigator.clipboard.writeText(text).catch(()=>{});
+      const old = btn.textContent;
+      btn.textContent = '已复制';
+      btn.disabled = true;
+      setTimeout(()=>{btn.textContent = old;btn.disabled=false;},1200);
+    });
+  });
+
+  // usage tabs
+  const usageTabs = document.querySelectorAll('[data-usage-tabs] .tab');
+  usageTabs.forEach(tab=>{
+    tab.addEventListener('click',()=>{
+      usageTabs.forEach(t=>t.classList.toggle('active',t===tab));
+      document.querySelectorAll('[data-usage-panel]').forEach(p=>{
+        p.style.display = p.dataset.usagePanel===tab.dataset.usageTab ? '' : 'none';
+      });
+    });
+  });
+
+  // trace tabs
+  document.querySelectorAll('.trace-tabs').forEach(group=>{
+    group.querySelectorAll('.tab').forEach(tab=>{
+      tab.addEventListener('click',()=>{
+        group.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t===tab));
+        const detail = group.closest('.trace-detail');
+        detail.querySelectorAll('.trace-panel').forEach(p=>{
+          p.classList.toggle('active', p.dataset.tracePanel===tab.dataset.traceTab);
+        });
+      });
+    });
+  });
+
+  // trace selection
+  document.querySelectorAll('[data-trace]').forEach(row=>{
+    row.addEventListener('click',()=>{
+      document.querySelectorAll('[data-trace]').forEach(r=>r.classList.toggle('active',r===row));
+      const d=row.dataset;
+      document.getElementById('traceId').textContent=d.id;
+      document.getElementById('traceSession').textContent=d.session;
+      document.getElementById('traceApp').textContent=d.app;
+      document.getElementById('traceModel').textContent=d.model;
+      document.getElementById('traceLatency').textContent=d.latency;
+      document.getElementById('traceTokens').textContent=d.tokens;
+      document.getElementById('traceCost').textContent=d.cost;
+      const st=document.getElementById('traceStatus');
+      st.textContent=d.status;
+      st.className='tag '+(d.status==='200'?'tag-green':d.status==='403'?'tag-red':'tag-orange');
+    });
+  });
+
+  // capture switch
+  const capSwitch=document.getElementById('captureSwitch');
+  capSwitch.addEventListener('click',()=>{
+    const on=!capSwitch.classList.contains('on');
+    capSwitch.classList.toggle('on',on);
+    capSwitch.setAttribute('aria-checked',String(on));
+    document.getElementById('sampleRate').disabled=!on;
+    document.querySelectorAll('.capture-on').forEach(e=>e.style.display=on?'':'none');
+    document.querySelectorAll('.capture-off').forEach(e=>e.style.display=on?'none':'');
+  });
+
+  // modal
+  const keyModal = document.getElementById('keyModal');
+  const keyForm = document.getElementById('keyForm');
+  const keySecret = document.getElementById('keySecret');
+  const confirmKey = document.getElementById('confirmKey');
+  function openKey(){
+    keyForm.style.display=''; keySecret.style.display='none'; confirmKey.textContent='创建';
+    document.getElementById('cancelKey').style.display='';
+    keyModal.classList.add('open');
+  }
+  function closeKey(){ keyModal.classList.remove('open'); }
+  document.getElementById('openCreateKey').addEventListener('click',openKey);
+  document.querySelectorAll('[data-close="keyModal"]').forEach(b=>b.addEventListener('click',closeKey));
+  keyModal.addEventListener('click',e=>{ if(e.target===keyModal) closeKey(); });
+  confirmKey.addEventListener('click',()=>{
+    if(keySecret.style.display==='none'){
+      keyForm.style.display='none'; keySecret.style.display=''; confirmKey.textContent='完成';
+      document.getElementById('cancelKey').style.display='none';
+    } else { closeKey(); }
+  });
+
+  // drawer
+  const drawer = document.getElementById('reqDrawer');
+  document.querySelectorAll('[data-req]').forEach(row=>{
+    row.addEventListener('click',()=>{
+      const d = row.dataset;
+      document.getElementById('drawerId').textContent = d.id;
+      document.getElementById('dApp').textContent = d.app;
+      document.getElementById('dModel').textContent = d.model+' / '+d.provider;
+      document.getElementById('dDecision').innerHTML = '<span class="tag '+(d.decision==='阻断'?'tag-red':d.decision==='脱敏'?'tag-blue':d.decision==='告警'?'tag-orange':d.decision==='仅记录'?'tag-grey':'tag-green')+'">'+d.decision+'</span>';
+      document.getElementById('dRule').textContent = d.rule;
+      document.getElementById('dStatus').textContent = d.status;
+      document.getElementById('dLatency').textContent = d.latency+' / '+d.ttft;
+      document.getElementById('dStream').textContent = d.stream;
+      const hasRule = d.rule && d.rule !== '—';
+      document.getElementById('findingBlock').style.display = hasRule ? '' : 'none';
+      document.getElementById('fRule').textContent = d.rule;
+      const act = document.getElementById('fAction');
+      const map = {'阻断':['block','tag-red'],'脱敏':['redact','tag-blue'],'告警':['alert','tag-orange'],'仅记录':['would_redact','tag-grey']};
+      const [label,cls] = map[d.decision] || ['allow','tag-green'];
+      act.textContent = label; act.className = 'tag '+cls;
+      document.getElementById('fMeta').textContent = '字段与命中位置由后端返回 · 证据仅保留掩码值 · 命中 1 处';
+      drawer.classList.add('open');
+    });
+  });
+  document.querySelectorAll('[data-close="reqDrawer"]').forEach(b=>b.addEventListener('click',()=>drawer.classList.remove('open')));
+  drawer.addEventListener('click',e=>{ if(e.target===drawer) drawer.classList.remove('open'); });
+  document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ closeKey(); drawer.classList.remove('open'); } });
+</script>
+</body>
+</html>

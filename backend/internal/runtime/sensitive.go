@@ -41,6 +41,13 @@ type SensitiveEvent struct {
 	Scrubbed        bool                 `json:"scrubbed"`
 	Applied         bool                 `json:"applied"`
 	ObservedAt      time.Time            `json:"observed_at"`
+	// Read-only asset linkage projection. AssetID empty means unknown; the
+	// tool fields only expose the tool name and the Skill name, never other
+	// tool_input content.
+	AssetID        string `json:"asset_id"`
+	AssetVersionID string `json:"asset_version_id"`
+	ToolName       string `json:"tool_name"`
+	ToolInputSkill string `json:"tool_input_skill"`
 }
 
 // SensitiveEventFilter 过滤敏感事件列表。Category 匹配 `_axivow_dlp.categories`
@@ -80,11 +87,11 @@ type SensitiveEventPage struct {
 }
 
 // sensitiveNormalizedFields 是敏感投影时从 normalized_fields 中移除的正文
-// 字段。不同产品对同一语义使用不同别名：DSH 的助手输出是 output、工具结果是
-// tool_result，必须与 Claude 的 prompt/tool_input/tool_response 同等处理，
-// 否则新产品的正文会绕过 runtime:read_sensitive 边界。
+// 字段。text_delta 是 Agent 上报的助手正文分片；DSH 的 output/tool_result
+// 与 Claude 的 prompt/tool_input/tool_response 是同一语义的不同别名，必须
+// 同等保护，否则新产品正文会绕过 runtime:read_sensitive 边界。
 var sensitiveNormalizedFields = []string{
-	"prompt", "tool_input", "tool_response",
+	"prompt", "tool_input", "tool_response", "text_delta",
 	"output", "tool_result",
 }
 

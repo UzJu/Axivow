@@ -28,9 +28,6 @@ type SessionCursor struct {
 	ID      string `json:"i"` // runtime_events.id
 }
 
-// ErrInvalidCursor reports a malformed, foreign-session or out-of-range cursor.
-var ErrInvalidCursor = errors.New("无效的会话游标")
-
 // ErrCursorExpired reports a well-formed cursor whose anchor row no longer
 // exists (retention cleanup). Callers must fall back to a full re-query instead
 // of silently continuing.

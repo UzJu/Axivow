@@ -75,6 +75,14 @@ type Store interface {
 	PublishRevision(ctx context.Context, orgID, policyID string, revision int, mode Mode) (Policy, error)
 	Rollback(ctx context.Context, orgID, policyID string, toRevision int) (Revision, error)
 	// PublishedPolicy returns the most recently published policy revision for
-	// the organization, used for agent distribution.
+	// the organization, used for agent distribution. It is kept for
+	// compatibility; new agent distribution uses PublishedPolicyBundle.
 	PublishedPolicy(ctx context.Context, orgID string) (yamlText, version string, ok bool, err error)
+	// PublishedPolicyBundle returns a RuntimePolicyBundle YAML whose runtime
+	// and sensitive sections come from the latest published revision of the
+	// runtime and sensitive_data categories respectively. A category without a
+	// published revision contributes its default section. The bundle version
+	// changes when either category publishes. ok is false only when neither
+	// category has a published revision.
+	PublishedPolicyBundle(ctx context.Context, orgID string) (yamlText, version string, ok bool, err error)
 }

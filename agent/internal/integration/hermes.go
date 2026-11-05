@@ -39,7 +39,7 @@ func (*Hermes) CapabilitiesWithSettings(home string, settings HookSettings) []ad
 
 // HandleHook reads one Hermes shell hook event from stdin and writes the
 // decision to stdout, recording scrubbed events to the local spool.
-func (*Hermes) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+func (*Hermes) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
 	return hermes.HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }
 

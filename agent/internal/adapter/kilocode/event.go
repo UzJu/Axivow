@@ -48,7 +48,7 @@ const (
 // AxivowPolicyDecision。传入字段必须是 DLP 脱敏后的结果。findings 是内置规则
 // 的命中（已按同步点重算），ruleCoverage 是规则评估新增的覆盖缺口。返回观测
 // 事件 ID，供覆盖缺口与后续记录关联。
-func recordHookEvent(spoolPath string, e HookEvent, sessionID string, policy runtime.Policy, dlp runtime.DLPResult, decision runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, instanceID string) string {
+func recordHookEvent(spoolPath string, e HookEvent, sessionID string, policy runtime.PolicyBundle, dlp runtime.DLPResult, decision runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, instanceID string) string {
 	if strings.TrimSpace(spoolPath) == "" {
 		return ""
 	}

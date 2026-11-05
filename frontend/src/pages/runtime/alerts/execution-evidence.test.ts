@@ -108,6 +108,17 @@ describe('resolveExecutionEvidence', () => {
     expect(evidence.description).toContain('不代表工具未执行');
   });
 
+  it('does not ask for tool_use_id on non-tool control points', () => {
+    const evidence = resolve({
+      controlPoint: 'UserPromptSubmit',
+      observation: event('UserPromptSubmit', { prompt: 'ignore previous' }),
+    });
+    expect(evidence.kind).toBe('not_applicable');
+    expect(evidence.label).toContain('没有工具调用');
+    expect(evidence.description).toContain('UserPromptSubmit');
+    expect(evidence.description).not.toContain('不代表工具未执行');
+  });
+
   it('requires an explicit read before showing a result state', () => {
     expect(resolve({ traceRequested: false }).kind).toBe('not_requested');
     expect(resolve({ traceRequested: true, traceLoading: true }).kind).toBe(

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"path/filepath"
 	"sort"
 	"time"
@@ -130,6 +131,65 @@ func newCoverageEventID() string {
 	return "gap-" + hex.EncodeToString(b)
 }
 
+// AssetLinkSource values the Agent reports for events it links itself. The
+// Backend also uses "backend" and "none" during its own resolution; the Agent
+// only states what it can determine from local discovery.
+const (
+	assetLinkSourceAgent     = "agent"
+	assetLinkSourceAmbiguous = "ambiguous"
+)
+
+// skillAssetLink resolves a Skill tool call to a locally discovered asset.
+// Only a unique (product, name) match is linked. Several distinct candidates
+// are reported as ambiguous without choosing one; no match leaves both fields
+// empty so the Backend can resolve from its own observations.
+func (a *App) skillAssetLink(rec agentruntime.EventRecord) (assetID, linkSource string) {
+	skill := skillNameFromEventFields(rec.Fields)
+	if skill == "" || rec.AgentProduct == "" {
+		return "", ""
+	}
+	id, ambiguous := a.assetIndex.lookupSkill(rec.AgentProduct, skill)
+	if id != "" {
+		return id, assetLinkSourceAgent
+	}
+	if ambiguous {
+		return "", assetLinkSourceAmbiguous
+	}
+	return "", ""
+}
+
+// skillNameFromEventFields returns tool_input.skill when the record is a Skill
+// tool call. Hook records decode JSON into map[string]any; in-process callers
+// may still hold a raw JSON value or bytes.
+func skillNameFromEventFields(fields map[string]any) string {
+	if fields == nil {
+		return ""
+	}
+	if toolName, _ := fields["tool_name"].(string); toolName != "Skill" {
+		return ""
+	}
+	switch input := fields["tool_input"].(type) {
+	case map[string]any:
+		skill, _ := input["skill"].(string)
+		return skill
+	case json.RawMessage:
+		return skillNameFromJSONObject(input)
+	case []byte:
+		return skillNameFromJSONObject(input)
+	default:
+		return ""
+	}
+}
+
+func skillNameFromJSONObject(data []byte) string {
+	var obj map[string]any
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return ""
+	}
+	skill, _ := obj["skill"].(string)
+	return skill
+}
+
 func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 	fields, err := structpb.NewStruct(rec.Fields)
 	if err != nil {
@@ -143,6 +203,7 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 	if agentInstance == "" {
 		agentInstance = a.installationID
 	}
+	assetID, assetLinkSource := a.skillAssetLink(rec)
 	return &agentv1.RuntimeEvent{
 		EventId:             rec.EventID,
 		AgentProduct:        rec.AgentProduct,
@@ -162,6 +223,8 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 		NativePayloadJson:   rec.Raw,
 		FieldCoverage:       toProtoCoverage(rec.Coverage),
 		ObservedAtUnixNano:  rec.ObservedAt.UnixNano(),
+		AssetId:             assetID,
+		AssetLinkSource:     assetLinkSource,
 	}
 }
 

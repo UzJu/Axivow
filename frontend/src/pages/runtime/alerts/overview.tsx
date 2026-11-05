@@ -6,9 +6,10 @@ import {
   SearchOutlined,
 } from '@ant-design/icons';
 import { Link, useModel } from '@umijs/max';
-import { Alert, Button, Tag, Typography } from 'antd';
+import { Alert, Button, Space, Tag, Typography, theme } from 'antd';
 import { useEffect, useState } from 'react';
 import type { RuntimeAlert } from '@/services/axivow/alerts';
+import { getRuntimeJudgment } from '@/services/axivow/judgments';
 import type { SessionTrace, TraceEvent } from '@/services/axivow/runtime';
 import { getSessionEvent, getSessionTrace } from '@/services/axivow/runtime';
 import {
@@ -16,6 +17,7 @@ import {
   matchedViaLabel,
   resolveExecutionEvidence,
 } from './execution-evidence';
+import { JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
   conclusionMeta,
@@ -36,15 +38,25 @@ export default function AlertOverview({
   alert,
   title,
   endpoint,
+  canReadJudgment,
+  canRunJudgment,
+  onOpenJudgment,
+  onRunJudgment,
   onInvestigate,
   onTriage,
 }: {
   alert: RuntimeAlert;
   title: string;
   endpoint: string;
+  /** 缺少 runtime:judgment_read 时整个摘要块不渲染。 */
+  canReadJudgment: boolean;
+  canRunJudgment: boolean;
+  onOpenJudgment: () => void;
+  onRunJudgment: () => void;
   onInvestigate: () => void;
   onTriage: () => void;
 }) {
+  const { token } = theme.useToken();
   const { initialState } = useModel('@@initialState');
   const canReadSensitive =
     initialState?.currentUser?.permissions?.includes(
@@ -59,6 +71,34 @@ export default function AlertOverview({
   const [loading, setLoading] = useState(Boolean(sessionId));
   const [failed, setFailed] = useState(0);
   const [retry, setRetry] = useState(0);
+  const [judgmentRationale, setJudgmentRationale] = useState('');
+  const [judgmentRationaleLoading, setJudgmentRationaleLoading] =
+    useState(false);
+  const [judgmentRationaleFailed, setJudgmentRationaleFailed] = useState(false);
+  const judgmentId = alert.judgment?.judgment_id;
+  // 列表摘要按契约不含 rationale；详情抽屉只对当前告警补一次完整研判请求，
+  // 不构成列表 N+1。
+  useEffect(() => {
+    let cancelled = false;
+    setJudgmentRationale('');
+    setJudgmentRationaleFailed(false);
+    setJudgmentRationaleLoading(false);
+    if (!canReadJudgment || !judgmentId) return;
+    setJudgmentRationaleLoading(true);
+    getRuntimeJudgment(judgmentId)
+      .then((value) => {
+        if (!cancelled) setJudgmentRationale(value.rationale?.trim() ?? '');
+      })
+      .catch(() => {
+        if (!cancelled) setJudgmentRationaleFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setJudgmentRationaleLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canReadJudgment, judgmentId]);
   // Aggregated alerts may contain many references. Bound preview requests;
   // the investigation view remains the entry to the complete session window.
   const ids = [...new Set(alert.evidence_event_ids ?? [])].slice(0, 6);
@@ -147,20 +187,26 @@ export default function AlertOverview({
     traceLoading,
     traceFailed,
     canReadSensitive,
+    controlPoint: alert.control_point,
   });
   const resultEvent = evidence.resultEvent;
   const resultFields = resultEvent?.normalized_fields ?? {};
   const resultText = evidence.resultText;
   const canLoadResult = Boolean(sessionId && evidence.toolUseId);
+  const isPromptEvent = alert.control_point === 'UserPromptSubmit';
+  const resultSectionTitle =
+    evidence.kind === 'not_applicable'
+      ? isPromptEvent
+        ? '输入拦截结果'
+        : '控制点结果'
+      : '实际执行结果';
   const duration = resultFields.duration_ms;
   const conclusion = conclusionMeta(alert);
   const observe =
     alert.decision_action === 'would_block' ||
     alert.decision_action === 'would_redact';
-  const recursiveDelete = alert.rule_id === 'rt.command.recursive_delete';
-  const why = recursiveDelete
-    ? '递归删除可能同时移除目标目录及其子目录。此规则检查根目录、用户目录、工作区根或工作区外的删除目标；具体命中对象以下方上报证据为准。'
-    : `该操作触发了「${title}」规则。请结合命中证据核对操作对象与授权范围。`;
+  const detection = alert.detection;
+  const why = detection?.explanation ?? '后端未提供检测依据；请结合会话记录核对命中原因。';
   const next = observe
     ? '先核查操作是否已执行、目标是否受影响；确认不是正常业务操作后，再评估将规则切换为拦截模式。'
     : alert.effect_status === 'enforced'
@@ -169,9 +215,85 @@ export default function AlertOverview({
 
   return (
     <div className="alert-case">
+      {canReadJudgment ? (
+        <section
+          className="alert-case__judgment"
+          style={{
+            border: `1px solid ${token.colorBorderSecondary}`,
+            borderRadius: token.borderRadiusLG,
+            background: token.colorFillQuaternary,
+            padding: 16,
+            marginBottom: 16,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div className="alert-case__eyebrow" style={{ margin: 0 }}>
+              <SafetyCertificateOutlined /> AI 研判{' '}
+              <span>建议，不是策略决定</span>
+            </div>
+            <Space wrap>
+              <Button size="small" onClick={onOpenJudgment}>
+                查看 AI 研判详情
+              </Button>
+              {!alert.judgment && canRunJudgment ? (
+                <Button size="small" type="primary" onClick={onRunJudgment}>
+                  发起 AI 研判
+                </Button>
+              ) : null}
+            </Space>
+          </div>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 12,
+              flexWrap: 'wrap',
+              marginTop: 8,
+            }}
+          >
+            <JudgmentTag judgment={alert.judgment} />
+            <Typography.Text type="secondary">
+              研判时间：
+              {alert.judgment
+                ? formatAlertTime(alert.judgment.created_at)
+                : '尚未研判'}
+            </Typography.Text>
+          </div>
+          {judgmentRationale ? (
+            <p style={{ margin: '8px 0 0' }}>{judgmentRationale}</p>
+          ) : (
+            <p style={{ margin: '8px 0 0' }}>
+              {!alert.judgment
+                ? '该告警尚未生成 AI 研判；未研判不代表没有风险。'
+                : judgmentRationaleLoading
+                  ? '正在读取理由摘要…'
+                  : judgmentRationaleFailed
+                    ? '理由摘要读取失败；请查看 AI 研判详情。'
+                    : '未提供理由摘要；请查看 AI 研判详情。'}
+            </p>
+          )}
+          {alert.judgment?.stale ? (
+            <Alert
+              type="warning"
+              showIcon
+              title="研判早于最近一次命中"
+              description="该结论可能已过期，请结合最近证据复核或重新研判。"
+              style={{ marginTop: 8 }}
+            />
+          ) : null}
+        </section>
+      ) : null}
       <div className="alert-case__lead">
         <div className="alert-case__eyebrow">
-          <SafetyCertificateOutlined /> 事件研判{' '}
+          <SafetyCertificateOutlined /> 告警概览{' '}
           <span>{formatAlertTime(alert.last_seen)}</span>
         </div>
         <h2>
@@ -199,7 +321,7 @@ export default function AlertOverview({
             <div className="alert-case__section-title">
               <span className="alert-case__step">01</span>
               <h3>它尝试做什么</h3>
-              <Tag>{tool || '工具未上报'}</Tag>
+              <Tag>{tool || (isPromptEvent ? '用户输入' : '工具未上报')}</Tag>
             </div>
             <div className="alert-case__code">
               <div className="alert-case__code-header">
@@ -266,12 +388,17 @@ export default function AlertOverview({
           <section className="alert-case__section">
             <div className="alert-case__section-title">
               <span className="alert-case__step">02</span>
-              <h3>实际执行结果</h3>
+              <h3>{resultSectionTitle}</h3>
               <Tag color={evidenceTagColor(evidence.tone)}>
                 {evidence.label}
               </Tag>
             </div>
-            {evidence.kind === 'not_requested' && canLoadResult ? (
+            {evidence.kind === 'not_applicable' ? (
+              <div className="alert-case__missing">
+                <strong>{evidence.label}</strong>
+                <p>{evidence.description}</p>
+              </div>
+            ) : evidence.kind === 'not_requested' && canLoadResult ? (
               <div className="alert-case__missing">
                 <strong>尚未读取工具返回</strong>
                 <p>{evidence.description}</p>
@@ -332,18 +459,20 @@ export default function AlertOverview({
                 ) : null}
               </div>
             )}
-            <div className="alert-case__context">
-              <DesktopOutlined />
-              <span>关联方式</span>
-              <code>
-                {evidence.toolUseId
-                  ? `tool_use_id=${evidence.toolUseId}`
-                  : '未提供 tool_use_id'}
-                {evidence.matchedVia
-                  ? ` · 匹配字段 ${matchedViaLabel(evidence.matchedVia)}`
-                  : ''}
-              </code>
-            </div>
+            {evidence.kind !== 'not_applicable' ? (
+              <div className="alert-case__context">
+                <DesktopOutlined />
+                <span>关联方式</span>
+                <code>
+                  {evidence.toolUseId
+                    ? `tool_use_id=${evidence.toolUseId}`
+                    : '未提供 tool_use_id'}
+                  {evidence.matchedVia
+                    ? ` · 匹配字段 ${matchedViaLabel(evidence.matchedVia)}`
+                    : ''}
+                </code>
+              </div>
+            ) : null}
             {resultEvent ? (
               <div className="alert-case__source">
                 结果来源：{resultEvent.event_id} ·{' '}
@@ -358,7 +487,7 @@ export default function AlertOverview({
             </div>
             <p className="alert-case__explanation">{why}</p>
             <div className="alert-case__evidence-label">
-              检测器上报的命中证据
+              {detection?.evidence_label ?? '命中证据'}
             </div>
             {alert.evidence?.length ? (
               <ul className="alert-case__evidence">
@@ -370,12 +499,13 @@ export default function AlertOverview({
               </ul>
             ) : (
               <p className="alert-case__source">
-                未上报证据片段，无法确认具体命中对象。
+                {detection?.empty_evidence_note ??
+                  '未上报证据片段，无法确认具体命中对象。'}
               </p>
             )}
             {alert.reason && (
               <details className="alert-case__reason">
-                <summary>查看检测器原始判定</summary>
+                <summary>{detection?.reason_label ?? '查看原始判定'}</summary>
                 <p>{alert.reason}</p>
               </details>
             )}

@@ -11,6 +11,9 @@ import (
 // ErrNotFound is returned when a session or action does not exist in scope.
 var ErrNotFound = errors.New("runtime: not found")
 
+// ErrInvalidCursor 表示分页游标无法解析：格式非法，或引用的行已不存在。
+var ErrInvalidCursor = errors.New("runtime: invalid cursor")
+
 // SessionStatus is the lifecycle state of an agent session.
 type SessionStatus string
 
@@ -39,6 +42,20 @@ type Session struct {
 	StartedAt       time.Time     `json:"started_at"`
 	EndedAt         *time.Time    `json:"ended_at"`
 	LastEventAt     *time.Time    `json:"last_event_at"`
+	// RiskScore is derived from contextual judgments: the highest malicious or
+	// suspicious risk score observed in this session, or 0 when none exists.
+	RiskScore int `json:"risk_score"`
+	// Title is a query-time projection of the first prompt event, not a stored
+	// column: it follows the event retention window instead of outliving it.
+	Title string `json:"title,omitempty"`
+	// FirstPromptAt is when the first prompt event was observed.
+	FirstPromptAt *time.Time `json:"first_prompt_at,omitempty"`
+}
+
+// SessionTitle is the first-prompt projection attached to a session listing.
+type SessionTitle struct {
+	Text     string    `json:"title"`
+	PromptAt time.Time `json:"first_prompt_at"`
 }
 
 // SessionTree is the terminal -> OS user -> agent instance -> session view.
@@ -134,9 +151,14 @@ type Action struct {
 
 // SessionFilter narrows the session listing.
 type SessionFilter struct {
-	EndpointID   string
-	AgentProduct string
-	Status       SessionStatus
+	EndpointID      string
+	AgentProduct    string
+	Status          SessionStatus
+	OSUserID        string
+	AgentInstanceID string
+	// OrderRecent 按 COALESCE(last_event_at, started_at) DESC, id DESC 排序，
+	// 游标为上一页最后一个会话 id；为 false 时保持 id ASC 游标语义。
+	OrderRecent bool
 }
 
 // Event 是待摄入的运行时事件（幂等键 installation_id + event_id）。
@@ -168,7 +190,25 @@ type Event struct {
 	// FieldCoverage 是逐字段可观察性声明的 JSON 数组
 	// （[{"field_path","state","reason"}]）；nil 表示来源未上报。
 	FieldCoverage []byte
+	// Asset linkage. The Agent may report AssetID only when it resolved the
+	// event to exactly one discovered asset; the Backend validates organization
+	// membership and may resolve the link from endpoint observations instead.
+	AssetID        string
+	AssetVersionID string
+	// AssetLinkSource is set by the Backend after resolution; values are
+	// AssetLinkSourceAgent/Backend/Ambiguous/None.
+	AssetLinkSource string
 }
+
+// Asset link sources recorded on runtime events and alerts. Empty means the row
+// predates asset linkage (or resolution was skipped) and must be read as
+// unknown, never as "this asset had no runtime evidence".
+const (
+	AssetLinkSourceAgent     = "agent"
+	AssetLinkSourceBackend   = "backend"
+	AssetLinkSourceAmbiguous = "ambiguous"
+	AssetLinkSourceNone      = "none"
+)
 
 // StoredEvent is a persisted runtime event returned for trace views.
 type StoredEvent struct {
@@ -191,6 +231,11 @@ type StoredEvent struct {
 	NativeAgentID       string          `json:"native_agent_id,omitempty"`
 	// FieldCoverage 是逐字段可观察性声明；缺失不等于"已检查"。
 	FieldCoverage json.RawMessage `json:"field_coverage,omitempty"`
+	// AssetID/AssetVersionID/AssetLinkSource expose the stored linkage; empty
+	// AssetID means unknown, not "no asset".
+	AssetID         string `json:"asset_id,omitempty"`
+	AssetVersionID  string `json:"asset_version_id,omitempty"`
+	AssetLinkSource string `json:"asset_link_source,omitempty"`
 }
 
 // Decision is a persisted policy decision returned for trace views.
@@ -229,6 +274,8 @@ type Store interface {
 	// SessionCursorAnchorExists 验证游标锚点仍在保留期内。锚点被清理后调用方
 	// 必须让客户端完整重查，而不是把它当成“没有新事件”。
 	SessionCursorAnchorExists(ctx context.Context, orgID, sessionID string, afterObservedAt time.Time, afterSequence int64, afterID string) (bool, error)
+	// SessionTitles 返回当前页会话的首条 prompt 摘要（查询时投影，不落库）。
+	SessionTitles(ctx context.Context, orgID string, sessionIDs []string) (map[string]SessionTitle, error)
 	// EndpointEvents 返回某端点最近的事件，可按原生事件名过滤（最新在前）。
 	EndpointEvents(ctx context.Context, orgID, endpointID, nativeEventName string, limit int) ([]StoredEvent, error)
 	// SessionRuns 返回某 Session 的 run 边界（启动/恢复/fork 等）。

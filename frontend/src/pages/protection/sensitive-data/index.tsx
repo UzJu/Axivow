@@ -33,10 +33,10 @@ import type {
   SensitiveRule,
 } from '@/services/ant-design-pro/api';
 import {
-  getSensitiveProtection,
-  publishSensitiveProtection,
-  saveSensitiveProtection,
-} from '@/services/ant-design-pro/api';
+  getSensitiveProtectionConfig,
+  publishSensitiveProtectionConfig,
+  saveSensitiveProtectionConfig,
+} from '@/services/axivow/sensitive-protection';
 import { severityOf, severityTone } from '@/utils/sensitive-severity';
 import DetectorModal from './detector-modal';
 import RuleModal from './rule-modal';
@@ -133,6 +133,7 @@ export default function SensitiveProtectionPage() {
   const [detectors, setDetectors] = useState<SensitiveDetector[]>([]);
   const [rules, setRules] = useState<SensitiveRule[]>([]);
   const [mode, setMode] = useState<'observe' | 'block'>('observe');
+  const [captureOriginal, setCaptureOriginal] = useState(false);
   const [policyStatus, setPolicyStatus] = useState('draft');
   const [revision, setRevision] = useState(0);
   const [policyId, setPolicyId] = useState('');
@@ -155,10 +156,11 @@ export default function SensitiveProtectionPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await getSensitiveProtection();
+      const data = await getSensitiveProtectionConfig();
       setDetectors(data.detectors ?? []);
       setRules(data.rules ?? []);
       setMode(data.mode === 'block' ? 'block' : 'observe');
+      setCaptureOriginal(data.capture_original === true);
       setPolicyStatus(data.status || 'draft');
       setRevision(data.current_revision ?? 0);
       setPolicyId(data.policy_id ?? '');
@@ -214,10 +216,11 @@ export default function SensitiveProtectionPage() {
   );
 
   const persist = async (targetMode: 'observe' | 'block') => {
-    const result = await saveSensitiveProtection({
+    const result = await saveSensitiveProtectionConfig({
       mode: targetMode,
       detectors,
       rules,
+      capture_original: captureOriginal,
     });
     setPolicyId(result.policy_id);
     setRevision(result.revision);
@@ -244,7 +247,7 @@ export default function SensitiveProtectionPage() {
     setBusy(true);
     try {
       await persist(targetMode);
-      const policy = await publishSensitiveProtection(targetMode);
+      const policy = await publishSensitiveProtectionConfig(targetMode);
       setPolicyStatus(policy.status);
       await load();
       message.success(
@@ -467,6 +470,34 @@ export default function SensitiveProtectionPage() {
                 {mode === 'block' ? <CheckCircleFilled /> : null}
               </span>
             </button>
+          </div>
+          <div
+            style={{
+              display: 'flex',
+              gap: 16,
+              alignItems: 'flex-start',
+              justifyContent: 'space-between',
+              marginTop: 16,
+              paddingTop: 16,
+              borderTop: '1px solid rgba(5, 5, 5, 0.08)',
+            }}
+          >
+            <div>
+              <strong>采集命中原文样本</strong>
+              <p style={{ margin: '4px 0 0', opacity: 0.72 }}>
+                命中敏感字段时最多采集 512 字节原文，仅用于安全调查。原文会以明文写入事件存储；
+                保存并发布后 Agent 才会收到该开关。
+              </p>
+            </div>
+            <Switch
+              aria-label="采集命中原文样本"
+              checked={captureOriginal}
+              disabled={!canDraft}
+              onChange={(checked) => {
+                setCaptureOriginal(checked);
+                setDirty(true);
+              }}
+            />
           </div>
           {!canDraft ? (
             <p className="sp-hint">

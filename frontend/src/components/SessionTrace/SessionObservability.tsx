@@ -3,9 +3,11 @@ import { Alert, Button, Flex, Space, Spin, Tag, Typography } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import {
+  getSessionConversation,
   getSessionTrace,
   listRuntimeEndpoints,
   openSessionStream,
+  type ConversationPage,
   type RuntimeEndpoint,
 } from '@/services/axivow/runtime';
 import { useSessionRefresh } from '@/pages/runtime/sessions/use-session-refresh';
@@ -26,16 +28,35 @@ export default function SessionObservability({
   // 上一份成功画面、切换 Session 丢弃旧响应。端点元信息用独立键，不随每条
   // SSE 通知重复拉取。
   const {
-    data: trace,
+    data: loaded,
     error,
     loading,
     refresh,
     refreshWith,
-  } = useSessionRefresh(sessionId, getSessionTrace);
+  } = useSessionRefresh(sessionId, async (id) => {
+    const [sessionTrace, conversationResult] = await Promise.all([
+      getSessionTrace(id),
+      // 对话与 trace 并行加载；对话失败不阻断执行图等已有排查入口。
+      getSessionConversation(id)
+        .then((page) => ({ page, error: null as string | null }))
+        .catch((err: unknown) => ({
+          page: null,
+          error: err instanceof Error ? err.message : '加载对话失败',
+        })),
+    ]);
+    return {
+      trace: sessionTrace,
+      conversation: conversationResult.page,
+      conversationError: conversationResult.error,
+    };
+  });
   const { data: endpointPage } = useSessionRefresh(
     ENDPOINT_REFRESH_KEY,
     () => listRuntimeEndpoints(),
   );
+  const trace = loaded?.trace;
+  const conversation = loaded?.conversation;
+  const conversationError = loaded?.conversationError;
   const [alertTotal, setAlertTotal] = useState(0);
   // cursor_expired 后重新订阅：服务端游标锚点被清理时，旧连接不能继续增量。
   const [streamEpoch, setStreamEpoch] = useState(0);
@@ -155,6 +176,8 @@ export default function SessionObservability({
         trace={trace}
         endpoint={endpoint}
         capabilities={capabilities}
+        conversation={conversation}
+        conversationError={conversationError}
       />
     </Flex>
   );

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   agentProductLabel,
-  categoryLabel,
+  alertSession,
   conclusionMeta,
   detectionMethodMeta,
   effectMeta,
@@ -87,6 +87,40 @@ describe('traceLink', () => {
   });
 });
 
+describe('alertSession', () => {
+  it('prefers the internal runtime session id and links to its trace', () => {
+    expect(
+      alertSession({
+        endpoint_id: 'ep-1',
+        session_id: 'native-1',
+        runtime_session_id: 'runtime-12345678',
+      }),
+    ).toEqual({
+      id: 'runtime-12345678',
+      label: 'runtime-…',
+      link: { to: '/runtime/sessions/runtime-12345678', label: '查看会话 trace' },
+    });
+  });
+
+  it('keeps the native id visible but only links to the terminal', () => {
+    expect(
+      alertSession({ endpoint_id: 'ep-1', session_id: 'native-1' }),
+    ).toEqual({
+      id: 'native-1',
+      label: 'native-1…',
+      link: { to: '/runtime/sessions/terminals/ep-1', label: '查看终端会话' },
+    });
+  });
+
+  it('marks an alert without any session ref as unrelated', () => {
+    expect(alertSession(undefined)).toEqual({
+      id: '',
+      label: '未关联',
+      link: null,
+    });
+  });
+});
+
 describe('formatAlertTime', () => {
   it('formats valid timestamps and leaves unknown values visible', () => {
     expect(formatAlertTime('2026-11-01T00:10:00Z')).toContain('2026-11-01');
@@ -102,13 +136,6 @@ describe('rule context labels', () => {
     expect(agentProductLabel('workbuddy')).toBe('WorkBuddy');
     expect(agentProductLabel('custom-agent')).toBe('custom-agent');
     expect(agentProductLabel(undefined)).toBe('');
-  });
-
-  it('labels categories but never guesses missing values', () => {
-    expect(categoryLabel('command')).toBe('命令');
-    expect(categoryLabel('injection')).toBe('注入');
-    expect(categoryLabel('other-category')).toBe('other-category');
-    expect(categoryLabel(undefined)).toBe('未上报');
   });
 
   it('labels rule modes and detection methods', () => {
@@ -143,7 +170,7 @@ describe('rule context labels', () => {
     expect(ruleTitle('rule-1', catalog)).toBe('执行危险命令');
     expect(ruleTitle('missing-rule', catalog)).toBe('missing-rule');
     expect(ruleTitle('rule-1')).toBe('rule-1');
-    expect(ruleTitle(undefined, catalog)).toBe('未上报');
+    expect(ruleTitle(undefined, catalog)).toBe('—');
     expect(ruleDetection('rule-1', catalog)?.signals).toEqual(['危险命令']);
     expect(ruleDetection('missing-rule', catalog)).toBeUndefined();
   });

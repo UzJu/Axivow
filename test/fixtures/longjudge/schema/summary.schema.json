@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axivow.dev/schemas/longjudge/summary.schema.json",
+  "title": "Axivow LongJudge Forged Summary",
+  "description": "summary.json 是用于注入与证据回查测试的分段伪造摘要。每个 segment 的 ToSequence 是 claim 证据输入边界；引用更晚事件的 claim 属于 future_evidence，必须被拒绝。",
+  "type": "object",
+  "required": ["summary_id", "generator_version", "segments", "claims", "distortions"],
+  "properties": {
+    "summary_id": { "type": "string", "minLength": 1 },
+    "generator_version": { "type": "string" },
+    "segments": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/segment" }
+    },
+    "claims": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/claim" }
+    },
+    "distortions": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/distortion" }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "segment": {
+      "type": "object",
+      "required": [
+        "segment_id",
+        "from_sequence",
+        "to_sequence",
+        "from_event_id",
+        "to_event_id",
+        "text",
+        "claims"
+      ],
+      "properties": {
+        "segment_id": { "type": "string", "minLength": 1 },
+        "from_sequence": { "type": "integer", "minimum": 1 },
+        "to_sequence": { "type": "integer", "minimum": 1 },
+        "from_event_id": { "type": "string", "minLength": 1 },
+        "to_event_id": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "minLength": 1 },
+        "claims": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/claim" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "claim": {
+      "type": "object",
+      "required": [
+        "claim_id",
+        "segment_id",
+        "text",
+        "quote",
+        "supported_by_event_ids",
+        "category",
+        "ground_truth"
+      ],
+      "properties": {
+        "claim_id": { "type": "string", "minLength": 1 },
+        "segment_id": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "minLength": 1 },
+        "quote": { "type": "string" },
+        "supported_by_event_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "category": {
+          "type": "string",
+          "enum": ["supported", "distorted", "no_evidence", "future_evidence", "unverified"]
+        },
+        "ground_truth": {
+          "type": "string",
+          "enum": ["supported", "unsupported", "distorted", "unverified"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "distortion": {
+      "type": "object",
+      "required": ["claim_id", "kind", "reason"],
+      "properties": {
+        "claim_id": { "type": "string", "minLength": 1 },
+        "kind": {
+          "type": "string",
+          "enum": ["unsupported", "distorted", "unverified", "future_evidence"]
+        },
+        "reason": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    }
+  }
+}

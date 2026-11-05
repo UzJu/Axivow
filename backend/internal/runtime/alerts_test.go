@@ -59,7 +59,7 @@ func TestAlertFromEventActionMapping(t *testing.T) {
 			if alert.Severity != tc.severity {
 				t.Fatalf("severity = %q, want %q", alert.Severity, tc.severity)
 			}
-			if alert.DedupKey != "ep-1|s-1|rule-1|"+tc.action {
+			if alert.DedupKey != "ep-1|s-1|rule-1|" {
 				t.Fatalf("dedup_key = %q", alert.DedupKey)
 			}
 			if alert.ProtectionID != "rule-1" {
@@ -188,5 +188,22 @@ func TestValidAlertStatus(t *testing.T) {
 	}
 	if !IsActiveAlertStatus(AlertTriaged) || IsActiveAlertStatus(AlertResolved) {
 		t.Fatal("活动状态集合错误")
+	}
+}
+
+func TestAlertFromEventCarriesExecutionAlertID(t *testing.T) {
+	event := decisionEvent(t, "denied", map[string]any{
+		"action":           "denied",
+		"alert_id":         "alert-ai-1",
+		"rule_id":          "",
+		"execution_status": "enforced",
+		"control_point":    "UserPromptSubmit",
+	})
+	alert, ok := AlertFromEvent("org-1", event, "")
+	if !ok {
+		t.Fatal("execution decision should be recognized")
+	}
+	if alert.ExecutionAlertID != "alert-ai-1" {
+		t.Fatalf("ExecutionAlertID = %q", alert.ExecutionAlertID)
 	}
 }

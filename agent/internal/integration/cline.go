@@ -70,7 +70,7 @@ func (*Cline) Uninstall(opts UninstallOptions) error {
 // HandleHook forwards one Cline file-based hook invocation to the adapter. This
 // forwarding is what makes integration.Cline satisfy HookHandler; without it the
 // hook command and local helper report "未提供同步 Hook 处理".
-func (*Cline) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+func (*Cline) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
 	return cline.HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }
 

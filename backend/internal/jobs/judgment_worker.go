@@ -1,0 +1,59 @@
+package jobs
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
+)
+
+// JudgmentWorker consumes the runtime judgment outbox. It is intentionally
+// separate from AssessmentWorker so a slow model cannot delay Skill scans.
+type JudgmentWorker struct {
+	logger   *slog.Logger
+	runner   *judgment.Runner
+	interval time.Duration
+}
+
+func NewJudgmentWorker(logger *slog.Logger, store judgment.Store, models judgment.ModelSource, cfg judgment.Config, interval time.Duration) *JudgmentWorker {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	return &JudgmentWorker{
+		logger:   logger,
+		runner:   &judgment.Runner{Store: store, Models: models, Config: cfg, Logger: logger},
+		interval: interval,
+	}
+}
+
+// Run processes pending judgments until ctx is cancelled.
+func (w *JudgmentWorker) Run(ctx context.Context) error {
+	ticker := time.NewTicker(w.interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			for {
+				processed, err := w.ProcessOne(ctx)
+				if err != nil {
+					w.logger.Warn("研判任务循环失败", "error", err)
+					break
+				}
+				if !processed {
+					break
+				}
+			}
+		}
+	}
+}
+
+// ProcessOne claims and executes at most one queued judgment.
+func (w *JudgmentWorker) ProcessOne(ctx context.Context) (bool, error) {
+	return w.runner.ProcessOne(ctx)
+}

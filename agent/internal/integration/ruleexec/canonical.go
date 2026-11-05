@@ -135,10 +135,12 @@ func canonicalKilo(e adapter.RuntimeEvent) adapter.RuntimeEvent {
 		out.NativeEventName = "UserPromptSubmit"
 	case "command.execute.before":
 		// command.execute.before 只观察；映射后仍由同步点重算保持 would_block。
-		// command 是模板名，arguments 才是实际参数，两者拼接后交给命令规则。
+		// command 是模板名而不是可执行命令，arguments 才是实际传入的文本；
+		// 把模板名拼进命令会让命令规则把整段当成一个未知程序，漏掉其中的
+		// curl|bash 等危险片段。因此优先用 arguments，缺失时退回 command。
 		command := stringField(e.Fields, "command")
 		if text, ok := e.Fields["arguments"].(string); ok && strings.TrimSpace(text) != "" {
-			command = strings.TrimSpace(command + " " + text)
+			command = strings.TrimSpace(text)
 		}
 		if strings.TrimSpace(command) == "" {
 			return out
@@ -245,6 +247,14 @@ func canonicalizeHermesTool(fields map[string]any) {
 // canonicalOpenClaw 映射 OpenClaw typed hook 的工具/事件形状。
 func canonicalOpenClaw(e adapter.RuntimeEvent) adapter.RuntimeEvent {
 	out := cloneEvent(e)
+	// OpenClaw 的 before_tool_call 没有顶层 cwd；插件从同会话的
+	// before_agent_run/llm_input 缓存 workspaceDir 后写入该字段。规则事实
+	// 统一使用 cwd。
+	if _, ok := out.Fields["cwd"]; !ok {
+		if workspace, ok := out.Fields["workspace_dir"].(string); ok && workspace != "" {
+			out.Fields["cwd"] = workspace
+		}
+	}
 	switch e.NativeEventName {
 	case "before_tool_call":
 		out.NativeEventName = "PreToolUse"
@@ -376,12 +386,17 @@ func canonicalCoverage(e adapter.RuntimeEvent) []runtime.FieldCoverage {
 }
 
 // reconcileFindings 把 rulepack 在映射视图上得到的命中改写回原始事件：
-// control point 使用原生事件名，deny 是否成立按原始产品/事件重新判定。
-func reconcileFindings(e adapter.RuntimeEvent, res rulepack.Result, blockable bool) rulepack.Result {
-	canBlock := blockable && runtime.IsSynchronousEvent(string(e.Product), e.NativeEventName)
+// control point 使用原生事件名，deny 是否成立按原始产品/事件和逐规则验证
+// 状态重新判定。
+func reconcileFindings(e adapter.RuntimeEvent, res rulepack.Result, blockable bool, verifiedRules map[string]bool, unverified bool) rulepack.Result {
+	syncPoint := runtime.IsSynchronousEvent(string(e.Product), e.NativeEventName)
 	for i := range res.Findings {
 		finding := &res.Findings[i]
 		finding.ControlPoint = e.NativeEventName
+		canBlock := blockable && syncPoint
+		if canBlock && unverified {
+			canBlock = verifiedRules[finding.RuleID]
+		}
 		switch {
 		case finding.Action == runtime.ActionDeny && !canBlock:
 			finding.Action = ""
@@ -428,7 +443,7 @@ func decisionFromFindings(findings []rulepack.Finding) runtime.Decision {
 	top := blocking[0]
 	reason := "builtin rule matched in observe mode; recorded as would_block: " + top.RuleID
 	if top.Mode == runtime.ModeBlock {
-		reason = "synchronous blocking is not supported at this control point; recorded as would_block: " + top.RuleID
+		reason = "blocking is not verified for this product/control point; recorded as would_block: " + top.RuleID
 	}
 	return runtime.Decision{
 		Action:      runtime.ActionAllow,

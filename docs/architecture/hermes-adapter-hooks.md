@@ -437,3 +437,15 @@ Task 9（Backend：DLP 事件目录、按产品的会话结束、显示名、pro
 - 随包文档：`website/docs/user-guide/features/hooks.md`（shell hooks 契约依据；公开文档站主要描述 plugin hooks，不作为本契约来源）
 - [Agent 分发与 hooks 设计](agent-distribution-and-hooks.md) §6
 - [Codex hook adapter 契约](codex-adapter-hooks.md)（同类文档结构参考）
+
+## 13. 逐规则阻断验证状态（2026-11-03）
+
+Hermes 的 `pre_tool_call` 是同步控制点，但内置规则按逐规则白名单决定是否允许实际 deny；未列入白名单的规则即使策略为 block，也只记录 `would_block`。
+
+当前 macOS VM 已验证：
+
+| 规则 | 控制点 | 结果 |
+| --- | --- | --- |
+| `rt.command.recursive_delete` | `pre_tool_call` | `denied` / `emitted_deny`，命令未执行，Hermes 返回 `Axivow Security blocked` |
+
+白名单实现位于 `agent/internal/adapter/hermes/hook.go` 的 `VerifiedBlockRules`。新增规则前必须在真实 Hermes 版本/表面完成同样的端到端阻断验证，不能用 observe 结果替代。

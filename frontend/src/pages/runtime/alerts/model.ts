@@ -119,23 +119,6 @@ export function severityMeta(severity?: string): AlertMeta {
   return alertSeverityMeta[severity] ?? { label: severity, color: 'default' };
 }
 
-/** 命中类别；未知值原样保留，缺失一律“未上报”，不推断。 */
-export const alertCategoryLabels: Record<string, string> = {
-  command: '命令',
-  path: '路径',
-  egress: '出口',
-  injection: '注入',
-  mcp: 'MCP',
-  model: '模型',
-  session: '会话',
-  resource: '资源',
-};
-
-export function categoryLabel(category?: string): string {
-  if (!category) return '未上报';
-  return alertCategoryLabels[category] ?? category;
-}
-
 /** AI Agent 产品名可读映射；未知产品保留原值，缺失返回空串由调用方补“未提供”。 */
 export const alertProductLabels: Record<string, string> = {
   'claude-code': 'Claude Code',
@@ -183,7 +166,7 @@ export function ruleTitle(
   catalog?: ReadonlyMap<string, RuntimeAlertRuleInfo>,
 ): string {
   const id = ruleId?.trim();
-  if (!id) return '未上报';
+  if (!id) return '—';
   const title = catalog?.get(id)?.title?.trim();
   return title || id;
 }
@@ -340,6 +323,24 @@ export function traceLink(scope?: RuntimeAlertScope) {
     };
   }
   return null;
+}
+
+/**
+ * 告警列表里的会话标识：优先内部 Session UUID（与 trace 路由一致），没有时
+ * 退回原生 session_id。两者都缺失表示事件未能关联到会话，不能当作已关联。
+ */
+export function alertSession(scope?: RuntimeAlertScope) {
+  const runtimeSessionId = scopeValue(scope, 'runtime_session_id');
+  const nativeSessionId = scopeValue(scope, 'session_id');
+  const id = runtimeSessionId || nativeSessionId;
+  if (!id) {
+    return { id: '', label: '未关联', link: null };
+  }
+  return {
+    id,
+    label: `${id.slice(0, 8)}…`,
+    link: traceLink(scope),
+  };
 }
 
 export function triageStatusOptions() {

@@ -392,7 +392,7 @@ func firstString(values ...any) string {
 // recordBridgeEvents appends the scrubbed observation and, when a rule fired,
 // the policy decision. Raw payloads are scrubbed before storage; unparsable
 // payloads are dropped rather than stored unchecked.
-func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.RuntimeEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, emitted, original runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, instanceID string) {
+func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.RuntimeEvent, raw []byte, p runtime.PolicyBundle, dlp runtime.DLPResult, emitted, original runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, instanceID string) {
 	observedAt, timeGap := observedTimeOf(event)
 	fields := make(map[string]any, len(dlp.Fields)+1)
 	for key, value := range dlp.Fields {
@@ -402,7 +402,7 @@ func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.
 		fields[dlpMetadataField] = metadata
 	}
 	coverage := ruleexec.AppendCoverage(append([]runtime.FieldCoverage{}, dlp.Coverage...), ruleCoverage)
-	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), raw)
+	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.Sensitive.DetectorSet(), raw)
 	if !ok {
 		scrubbedRaw = nil
 		coverage = append(coverage, runtime.FieldCoverage{

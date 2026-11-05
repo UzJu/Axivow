@@ -27,6 +27,8 @@ const (
 	PermRuntimeRead          = "runtime:read"
 	PermRuntimeReadSensitive = "runtime:read_sensitive"
 	PermRuntimeTriage        = "runtime:triage"
+	PermRuntimeJudgmentRead  = "runtime:judgment_read"
+	PermRuntimeJudgmentRun   = "runtime:judgment_run"
 	// PermDlpReveal 允许查看敏感数据事件中被捕获的原文样本；每次查看都会
 	// 写入审计。首版只授予 platform_admin。
 	PermDlpReveal = "dlp:reveal"
@@ -41,6 +43,10 @@ const (
 	PermActionsRecover = "actions:recover"
 
 	PermAuditRead = "audit:read"
+
+	// Gateway 控制面：读取应用于 trace/审计，写入用于 Key、路由与发布。
+	PermGatewayRead  = "gateway:read"
+	PermGatewayWrite = "gateway:write"
 )
 
 // Built-in role names. Phase 1 binds each user to exactly one role.
@@ -61,10 +67,11 @@ var allPermissions = []string{
 	PermAssetsRead, PermAssetsContentRead, PermAssetsApprove,
 	PermAssessmentsRun,
 	PermFindingsRead, PermFindingsTriage,
-	PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermDlpReveal,
+	PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermRuntimeJudgmentRead, PermRuntimeJudgmentRun, PermDlpReveal,
 	PermPoliciesRead, PermPoliciesDraft, PermPoliciesPublishObserve, PermPoliciesPublishBlock, PermPoliciesRollback,
 	PermActionsIssue, PermActionsRecover,
 	PermAuditRead,
+	PermGatewayRead, PermGatewayWrite,
 }
 
 // BuiltinRoles maps each role name to its permission set. Absence of a
@@ -77,18 +84,20 @@ var BuiltinRoles = map[string][]string{
 		PermAssetsRead, PermAssetsContentRead, PermAssetsApprove,
 		PermAssessmentsRun,
 		PermFindingsRead, PermFindingsTriage,
-		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage,
+		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermRuntimeJudgmentRead, PermRuntimeJudgmentRun,
 		PermPoliciesRead, PermPoliciesDraft, PermPoliciesPublishObserve, PermPoliciesPublishBlock, PermPoliciesRollback,
 		PermActionsIssue, PermActionsRecover,
 		PermAuditRead,
+		PermGatewayRead, PermGatewayWrite,
 	},
 	RoleSecurityAnalyst: {
 		PermEndpointsRead,
 		PermAssetsRead, PermAssetsContentRead,
 		PermFindingsRead, PermFindingsTriage,
-		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage,
+		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermRuntimeJudgmentRead, PermRuntimeJudgmentRun,
 		PermPoliciesRead,
 		PermAuditRead,
+		PermGatewayRead,
 	},
 	RoleEndpointAdmin: {
 		PermEndpointsRead, PermEndpointsEnroll, PermEndpointsUpdate, PermEndpointsRevoke,

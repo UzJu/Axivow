@@ -17,7 +17,7 @@ import (
 // the spool; only agent/pre-step and tools/pre-execute can emit a denial.
 // Malformed input becomes a coverage gap and is never treated as a safe
 // observation.
-func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, instanceID string) error {
+func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.PolicySource, spoolPath, instanceID string) error {
 	// The package-level entry keeps the conservative default: control points are
 	// only treated as verified through explicit Adapter configuration.
 	return handleHook(stdin, stdout, p, spoolPath, instanceID, true, false)
@@ -27,11 +27,11 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 // disabled integration keeps discovery but returns an explicit allow, so the
 // plugin does not fall into its fail_closed branch merely because the
 // integration was switched off.
-func (a *Adapter) HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, instanceID string) error {
+func (a *Adapter) HandleHook(stdin io.Reader, stdout io.Writer, p runtime.PolicySource, spoolPath, instanceID string) error {
 	return handleHook(stdin, stdout, p, spoolPath, instanceID, a.Enabled(), a.RulesVerified())
 }
 
-func handleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, instanceID string, enabled, rulesVerified bool) error {
+func handleHook(stdin io.Reader, stdout io.Writer, p runtime.PolicySource, spoolPath, instanceID string, enabled, rulesVerified bool) error {
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookBytes+1))
 	if err != nil {
 		return err
@@ -67,7 +67,8 @@ func handleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	}
 
 	normalized := normalize(event)
-	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
+	bundle := p.AsPolicyBundle()
+	dlp := runtime.ScrubFieldsWithFor(bundle.Sensitive.DetectorSet(), productID, normalized.Fields)
 	// 规则只能看到同一次 DLP 的输出视图，避免原文另送规则或日志。
 	normalized.Fields = dlp.Fields
 	stateDir := ""
@@ -75,15 +76,15 @@ func handleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 		stateDir = filepath.Dir(spoolPath)
 	}
 
-	decision, findings, ruleCoverage := evaluateWithReceipt(spoolPath, event, data, normalized, p, dlp, stateDir, rulesVerified)
-	recordBridgeEvents(spoolPath, event, normalized, data, p, dlp, decision, decision, findings, ruleCoverage, effectiveInstance)
+	decision, findings, ruleCoverage := evaluateWithReceipt(spoolPath, event, data, normalized, bundle, dlp, stateDir, rulesVerified)
+	recordBridgeEvents(spoolPath, event, normalized, data, bundle, dlp, decision, decision, findings, ruleCoverage, effectiveInstance)
 	return writeDecision(stdout, event.EventName, decision)
 }
 
 // evaluateWithReceipt 让同一 v2 信封在 helper 与 CLI 回退之间只执行一次规则。
 // 首次评估写持久回执；重投复用首次决定与命中，不再读写规则状态，避免预算、
 // usage 与污点被重复累计。
-func evaluateWithReceipt(spoolPath string, event BridgeEvent, data []byte, normalized adapter.RuntimeEvent, p runtime.Policy, dlp runtime.DLPResult, stateDir string, rulesVerified bool) (runtime.Decision, []rulepack.Finding, []runtime.FieldCoverage) {
+func evaluateWithReceipt(spoolPath string, event BridgeEvent, data []byte, normalized adapter.RuntimeEvent, p runtime.PolicyBundle, dlp runtime.DLPResult, stateDir string, rulesVerified bool) (runtime.Decision, []rulepack.Finding, []runtime.FieldCoverage) {
 	dir := receiptDir(spoolPath)
 	digest := receiptDigest(data)
 	// 只有会读写会话状态或构成同步决策的事件需要回执。普通观察事件（tool/call、

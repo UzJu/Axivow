@@ -21,7 +21,7 @@ const (
 // the policy decision. Raw payloads are scrubbed before storage; unparsable
 // payloads are dropped. findings/ruleCoverage come from the shared ruleexec
 // evaluation and are recorded alongside the decision.
-func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.RuntimeEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, emitted, original runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, instanceID string) {
+func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.RuntimeEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, emitted, original runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, instanceID string) {
 	now := time.Now().UTC()
 	fields := make(map[string]any, len(dlp.Fields)+1)
 	for key, value := range dlp.Fields {
@@ -31,7 +31,7 @@ func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.
 		fields[dlpMetadataField] = metadata
 	}
 	coverage := ruleexec.AppendCoverage(append([]runtime.FieldCoverage{}, dlp.Coverage...), ruleCoverage)
-	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), raw)
+	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), raw)
 	if !ok {
 		scrubbedRaw = nil
 		coverage = append(coverage, runtime.FieldCoverage{
@@ -67,7 +67,7 @@ func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.
 	decisionFields := map[string]any{
 		"action":           action,
 		"rule_id":          original.RuleID,
-		"policy_version":   p.Version,
+		"policy_version":   policy.Version,
 		"control_point":    event.EventName,
 		"reason":           emitted.Reason,
 		"execution_status": execStatus,

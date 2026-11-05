@@ -607,3 +607,28 @@ func TestOnlyClaudeAndCodexBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluateVerifiedBlockRulesArePerRule(t *testing.T) {
+	e := productEvent("hermes", "pre_tool_call", map[string]any{
+		"tool_name":  "terminal",
+		"tool_input": map[string]any{"command": "rm -rf /tmp/axivow-outside"},
+		"cwd":        "/work/project",
+	})
+	p := builtinBlock(rulepack.RuleRecursiveDelete, nil)
+
+	verified := Evaluate(e, p, Options{
+		RulesUnverified:    true,
+		VerifiedBlockRules: map[string]bool{rulepack.RuleRecursiveDelete: true},
+	})
+	if verified.Decision.Action != runtime.ActionDeny || verified.Decision.RuleID != rulepack.RuleRecursiveDelete {
+		t.Fatalf("已验证规则应实际 deny: %+v", verified.Decision)
+	}
+
+	unverified := Evaluate(e, p, Options{
+		RulesUnverified:    true,
+		VerifiedBlockRules: map[string]bool{rulepack.RuleDownloadExec: true},
+	})
+	if unverified.Decision.Action != runtime.ActionAllow || unverified.Decision.WouldAction != runtime.ActionDeny {
+		t.Fatalf("未列入白名单的规则只能 would_block: %+v", unverified.Decision)
+	}
+}

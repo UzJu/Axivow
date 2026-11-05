@@ -26,17 +26,19 @@ import type {
   RuntimeAlertStatus,
 } from '@/services/axivow/alerts';
 import { triageRuntimeAlert } from '@/services/axivow/alerts';
+import AlertConversation from './alert-conversation';
+import AlertDetections from './alert-detections';
 import AlertInvestigation from './investigation';
+import AlertJudgment from './judgment';
+import { DetectionSourceTag, JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
-  categoryLabel,
   conclusionMeta,
   detectionMethodMeta,
   effectMeta,
   formatAlertTime,
   ruleDetection,
   ruleModeMeta,
-  ruleTitle,
   scopeValue,
   severityMeta,
   statusMeta,
@@ -79,6 +81,8 @@ function itemList(items: string[], className: string, mono: boolean) {
 export default function AlertDetailDrawer({
   alert,
   canTriage,
+  canRunJudgment,
+  canReadJudgment,
   ruleCatalog,
   endpointNames,
   onClose,
@@ -86,6 +90,9 @@ export default function AlertDetailDrawer({
 }: {
   alert: RuntimeAlert | null;
   canTriage: boolean;
+  canRunJudgment: boolean;
+  /** 缺少 runtime:judgment_read 时不渲染 AI 研判列/摘要/Tab。 */
+  canReadJudgment: boolean;
   /** builtin_rules 目录（规则标题与检测逻辑）；不可用时为空映射。 */
   ruleCatalog?: ReadonlyMap<string, RuntimeAlertRuleInfo>;
   /** endpoint_id → hostname；加载失败时为空映射，页面回退展示 ID。 */
@@ -97,9 +104,17 @@ export default function AlertDetailDrawer({
   const [form] = Form.useForm<TriageValues>();
   const [expanded, setExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState('overview');
+  const [judgmentRun, setJudgmentRun] = useState<{
+    alertId?: string;
+    nonce: number;
+  }>({ nonce: 0 });
+  // 只有仍然属于当前告警的触发才生效，避免切换告警后误触发新告警的研判。
+  const judgmentRunNonce =
+    judgmentRun.alertId === alert?.alert_id ? judgmentRun.nonce : 0;
   useEffect(() => {
     setExpanded(false);
     setActiveTab('overview');
+    setJudgmentRun({ alertId: alert?.alert_id, nonce: 0 });
   }, [alert?.alert_id]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -118,7 +133,7 @@ export default function AlertDetailDrawer({
   const severity = severityMeta(alert?.severity);
   const ruleSeverity = severityMeta(alert?.rule_severity);
   const ruleMode = ruleModeMeta(alert?.rule_mode);
-  const title = alert ? ruleTitle(alert.rule_id, ruleCatalog) : '';
+  const title = alert?.detection?.display_title ?? '';
   const detection = ruleDetection(alert?.rule_id, ruleCatalog);
   const ruleSummary = alert
     ? ruleCatalog?.get(alert.rule_id)?.description
@@ -158,6 +173,15 @@ export default function AlertDetailDrawer({
     }
   };
 
+  const startJudgment = () => {
+    setActiveTab('judgment');
+    // 概要块的“发起 AI 研判”切换到 Tab 并触发一次轮询；已挂载时不重复触发。
+    setJudgmentRun((prev) => ({
+      alertId: alert?.alert_id,
+      nonce: prev.alertId === alert?.alert_id ? prev.nonce + 1 : 1,
+    }));
+  };
+
   return (
     <Drawer
       open={Boolean(alert)}
@@ -193,6 +217,14 @@ export default function AlertDetailDrawer({
               <span>{title}</span>
               <Tag color={severity.color}>{severity.label}</Tag>
               <Tag color={status.color}>{status.label}</Tag>
+              <DetectionSourceTag detection={alert.detection} />
+              {canReadJudgment ? (
+                <JudgmentTag
+                  judgment={alert.judgment}
+                  showScore={false}
+                  showFlags={false}
+                />
+              ) : null}
             </div>
             {alert.rule_id ? (
               <Typography.Text code className="alert-drawer__rule-id">
@@ -213,18 +245,54 @@ export default function AlertDetailDrawer({
             items={[
               {
                 key: 'overview',
-                label: '事件研判',
+                label: '告警概览',
                 children: (
                   <AlertOverview
                     key={alert.alert_id}
                     alert={alert}
                     title={title}
                     endpoint={endpointHostname || endpointId}
+                    canReadJudgment={canReadJudgment}
+                    canRunJudgment={canRunJudgment}
+                    onOpenJudgment={() => setActiveTab('judgment')}
+                    onRunJudgment={startJudgment}
                     onInvestigate={() => setActiveTab('investigation')}
                     onTriage={() => setActiveTab('triage')}
                   />
                 ),
               },
+              {
+                key: 'conversation',
+                label: '会话对话',
+                children: (
+                  <AlertConversation key={alert.alert_id} alert={alert} />
+                ),
+              },
+              {
+                key: 'detections',
+                label: '检测历史',
+                children: (
+                  <AlertDetections key={alert.alert_id} alert={alert} />
+                ),
+              },
+              ...(canReadJudgment
+                ? [
+                    {
+                      key: 'judgment',
+                      label: 'AI 研判',
+                      children: (
+                        <AlertJudgment
+                          key={alert.alert_id}
+                          alert={alert}
+                          canRead={canReadJudgment}
+                          canRun={canRunJudgment}
+                          canTriage={canTriage}
+                          runNonce={judgmentRunNonce}
+                        />
+                      ),
+                    },
+                  ]
+                : []),
               {
                 key: 'technical',
                 label: '证据与字段',
@@ -290,7 +358,7 @@ export default function AlertDetailDrawer({
                           {
                             key: 'category',
                             label: '类别',
-                            children: categoryLabel(alert.category),
+                            children: alert.detection?.category_label || '—',
                           },
                           {
                             key: 'control-point',

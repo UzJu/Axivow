@@ -5,31 +5,79 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
 
+// alertSelect reads one alert row plus its newest judgment. The lateral join
+// matches a judgment either by its direct alert link (asynchronous worker
+// result) or, for synchronous judgments without an alert id, by the alert's
+// native session id and rule id. Only the latest match is attached.
+//
+// The alert table stays unqualified and the lateral columns carry a
+// judgment_ prefix so the WHERE/ORDER BY fragments appended by GetAlert and
+// ListAlerts remain unambiguous.
 const alertSelect = `SELECT id, organization_id, dedup_key, protection_id, rule_id,
        severity, rule_severity, category, control_point, decision_action,
        rule_mode, reason, evidence, status, assignee_id, count, first_seen, last_seen,
        evidence_event_ids, effect_status, policy_version, model_version, scope,
-       exception_id, triage_comment, created_at, updated_at
-FROM runtime_alerts`
+       exception_id, triage_comment, created_at, updated_at,
+       COALESCE(asset_id::text, ''), COALESCE(asset_version_id::text, ''), asset_link_source,
+       detection_name, aggregation_version, detection_key, shadow, peak_severity,
+       first_detection_name, latest_detection_name, COALESCE(latest_judgment_id::text, ''),
+       j.judgment_id, j.judgment_status, j.judgment_verdict, j.judgment_risk_score,
+       j.judgment_confidence, j.judgment_recommended_action, j.judgment_trigger_kind,
+       j.judgment_error_code, j.judgment_shadow, j.judgment_created_at, j.judgment_stale
+FROM runtime_alerts
+LEFT JOIN LATERAL (
+    SELECT j.id::text AS judgment_id,
+           j.status AS judgment_status,
+           COALESCE(j.verdict, '') AS judgment_verdict,
+           j.risk_score AS judgment_risk_score,
+           j.confidence AS judgment_confidence,
+           j.recommended_action AS judgment_recommended_action,
+           j.trigger_kind AS judgment_trigger_kind,
+           j.error_code AS judgment_error_code,
+           j.shadow AS judgment_shadow,
+           j.created_at AS judgment_created_at,
+           (j.created_at < runtime_alerts.last_seen) AS judgment_stale
+    FROM runtime_judgments j
+    WHERE j.organization_id = runtime_alerts.organization_id
+      AND (j.id = runtime_alerts.latest_judgment_id
+           OR (runtime_alerts.aggregation_version < 2
+               AND (j.alert_id = runtime_alerts.id
+                    OR (j.alert_id IS NULL
+                        AND (COALESCE(runtime_alerts.scope->>'session_id', '') <> ''
+                             OR COALESCE(runtime_alerts.scope->>'runtime_session_id', '') <> '')
+                        AND (j.session_id = runtime_alerts.scope->>'session_id'
+                             OR j.session_id = runtime_alerts.scope->>'runtime_session_id')
+                        AND COALESCE(j.rule_id, '') = runtime_alerts.rule_id))))
+    ORDER BY j.created_at DESC, j.id DESC
+    LIMIT 1
+) j ON true`
 
 // alertUpsertSQL aggregates repeated hits on one active dedup key. The
 // partial-index predicate must stay identical to migration 00024 so PostgreSQL
 // can infer the conflict target. Closed alerts keep their history; a later hit
 // inserts a fresh active row instead of reviving them.
+//
+// Asset linkage from later hits only fills empty columns: an alert that already
+// carries a direct (agent/backend) link is never repointed by an inferred or
+// ambiguous later hit.
 const alertUpsertSQL = `
 INSERT INTO runtime_alerts
   (organization_id, dedup_key, protection_id, rule_id, severity, rule_severity,
    category, control_point, decision_action, rule_mode, reason, evidence, status,
    count, first_seen, last_seen, evidence_event_ids, effect_status, policy_version,
-   model_version, scope, exception_id)
+   model_version, scope, exception_id, asset_id, asset_version_id, asset_link_source,
+   detection_name, aggregation_version, detection_key, shadow, peak_severity,
+   first_detection_name, latest_detection_name, latest_judgment_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-        $17, $18, $19, $20, $21, $22)
+        $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
+        $31, $32, NULLIF($33, '')::uuid)
 ON CONFLICT (organization_id, dedup_key)
   WHERE status IN ('open', 'triaged', 'remediation_requested')
 DO UPDATE SET
@@ -42,24 +90,52 @@ DO UPDATE SET
   ),
   protection_id = EXCLUDED.protection_id,
   rule_id = EXCLUDED.rule_id,
-  severity = CASE WHEN EXCLUDED.rule_severity <> '' THEN EXCLUDED.severity ELSE runtime_alerts.severity END,
+  severity = CASE
+    WHEN axivow_severity_rank(EXCLUDED.severity) > axivow_severity_rank(runtime_alerts.severity) THEN EXCLUDED.severity
+    ELSE runtime_alerts.severity END,
   rule_severity = CASE WHEN EXCLUDED.rule_severity <> '' THEN EXCLUDED.rule_severity ELSE runtime_alerts.rule_severity END,
   category = CASE WHEN EXCLUDED.category <> '' THEN EXCLUDED.category ELSE runtime_alerts.category END,
   control_point = CASE WHEN EXCLUDED.control_point <> '' THEN EXCLUDED.control_point ELSE runtime_alerts.control_point END,
-  decision_action = EXCLUDED.decision_action,
+  decision_action = CASE
+    WHEN runtime_alerts.decision_action = 'denied' AND EXCLUDED.decision_action = 'would_block' THEN runtime_alerts.decision_action
+    ELSE EXCLUDED.decision_action END,
   rule_mode = CASE WHEN EXCLUDED.rule_mode <> '' THEN EXCLUDED.rule_mode ELSE runtime_alerts.rule_mode END,
-  reason = CASE WHEN EXCLUDED.reason <> '' THEN EXCLUDED.reason ELSE runtime_alerts.reason END,
+  reason = CASE WHEN runtime_alerts.reason = '' THEN EXCLUDED.reason ELSE runtime_alerts.reason END,
   evidence = CASE WHEN EXCLUDED.evidence <> '[]'::jsonb THEN EXCLUDED.evidence ELSE runtime_alerts.evidence END,
-  effect_status = CASE WHEN EXCLUDED.effect_status <> '' THEN EXCLUDED.effect_status ELSE runtime_alerts.effect_status END,
+  effect_status = CASE
+    WHEN runtime_alerts.effect_status = 'enforced' AND EXCLUDED.effect_status = 'not_applied' THEN runtime_alerts.effect_status
+    WHEN EXCLUDED.effect_status <> '' THEN EXCLUDED.effect_status
+    ELSE runtime_alerts.effect_status END,
   policy_version = EXCLUDED.policy_version,
   model_version = EXCLUDED.model_version,
   scope = EXCLUDED.scope,
+  asset_id = COALESCE(runtime_alerts.asset_id, EXCLUDED.asset_id),
+  asset_version_id = COALESCE(runtime_alerts.asset_version_id, EXCLUDED.asset_version_id),
+  asset_link_source = CASE
+    WHEN runtime_alerts.asset_id IS NULL AND EXCLUDED.asset_id IS NOT NULL THEN EXCLUDED.asset_link_source
+    WHEN runtime_alerts.asset_link_source = '' THEN EXCLUDED.asset_link_source
+    ELSE runtime_alerts.asset_link_source END,
+  detection_name = CASE WHEN runtime_alerts.detection_name = '' THEN EXCLUDED.detection_name ELSE runtime_alerts.detection_name END,
+  aggregation_version = GREATEST(runtime_alerts.aggregation_version, EXCLUDED.aggregation_version),
+  detection_key = CASE WHEN EXCLUDED.detection_key <> '' THEN EXCLUDED.detection_key ELSE runtime_alerts.detection_key END,
+  shadow = runtime_alerts.shadow AND EXCLUDED.shadow,
+  peak_severity = CASE
+    WHEN axivow_severity_rank(EXCLUDED.peak_severity) > axivow_severity_rank(runtime_alerts.peak_severity) THEN EXCLUDED.peak_severity
+    ELSE runtime_alerts.peak_severity END,
+  first_detection_name = CASE WHEN runtime_alerts.first_detection_name = '' THEN EXCLUDED.first_detection_name ELSE runtime_alerts.first_detection_name END,
+  latest_detection_name = CASE WHEN EXCLUDED.latest_detection_name <> '' THEN EXCLUDED.latest_detection_name ELSE runtime_alerts.latest_detection_name END,
+  latest_judgment_id = COALESCE(EXCLUDED.latest_judgment_id, runtime_alerts.latest_judgment_id),
   updated_at = now()
 RETURNING id`
 
 func scanAlert(row rowScanner) (runtime.Alert, error) {
 	var a runtime.Alert
 	var evidenceIDs, evidence, scope []byte
+	var judgmentID, judgmentStatus, judgmentVerdict, judgmentAction, judgmentTrigger, judgmentError *string
+	var judgmentRisk *int
+	var judgmentConfidence *float64
+	var judgmentShadow, judgmentStale *bool
+	var judgmentCreatedAt *time.Time
 	if err := row.Scan(
 		&a.ID, &a.OrganizationID, &a.DedupKey, &a.ProtectionID, &a.RuleID,
 		&a.Severity, &a.RuleSeverity, &a.Category, &a.ControlPoint,
@@ -67,8 +143,29 @@ func scanAlert(row rowScanner) (runtime.Alert, error) {
 		&a.Status, &a.AssigneeID, &a.Count, &a.FirstSeen, &a.LastSeen,
 		&evidenceIDs, &a.EffectStatus, &a.PolicyVersion, &a.ModelVersion, &scope,
 		&a.ExceptionID, &a.Comment, &a.CreatedAt, &a.UpdatedAt,
+		&a.AssetID, &a.AssetVersionID, &a.AssetLinkSource,
+		&a.DetectionName, &a.AggregationVersion, &a.DetectionKey, &a.Shadow, &a.PeakSeverity,
+		&a.FirstDetectionName, &a.LatestDetectionName, &a.LatestJudgmentID,
+		&judgmentID, &judgmentStatus, &judgmentVerdict, &judgmentRisk,
+		&judgmentConfidence, &judgmentAction, &judgmentTrigger,
+		&judgmentError, &judgmentShadow, &judgmentCreatedAt, &judgmentStale,
 	); err != nil {
 		return runtime.Alert{}, err
+	}
+	if judgmentID != nil && judgmentStatus != nil && judgmentCreatedAt != nil {
+		a.Judgment = &runtime.AlertJudgmentSummary{
+			ID:                *judgmentID,
+			Status:            *judgmentStatus,
+			Verdict:           stringOrEmpty(judgmentVerdict),
+			RiskScore:         intOrZero(judgmentRisk),
+			Confidence:        floatOrZero(judgmentConfidence),
+			RecommendedAction: stringOrEmpty(judgmentAction),
+			TriggerKind:       stringOrEmpty(judgmentTrigger),
+			ErrorCode:         stringOrEmpty(judgmentError),
+			Shadow:            judgmentShadow != nil && *judgmentShadow,
+			CreatedAt:         *judgmentCreatedAt,
+			Stale:             judgmentStale != nil && *judgmentStale,
+		}
 	}
 	a.EvidenceEventIDs = []string{}
 	if len(evidenceIDs) > 0 {
@@ -126,24 +223,59 @@ func alertArgs(orgID string, a runtime.Alert) ([]any, error) {
 		a.Category, a.ControlPoint, a.DecisionAction, a.RuleMode, a.Reason,
 		findingEvidenceJSON, string(a.Status), a.Count, a.FirstSeen, a.LastSeen,
 		evidenceJSON, a.EffectStatus, a.PolicyVersion, a.ModelVersion, scopeJSON,
-		a.ExceptionID,
+		a.ExceptionID, nullableID(a.AssetID), nullableID(a.AssetVersionID), a.AssetLinkSource,
+		a.DetectionName, a.AggregationVersion, a.DetectionKey, a.Shadow, a.PeakSeverity,
+		a.FirstDetectionName, a.LatestDetectionName, a.LatestJudgmentID,
 	}, nil
 }
 
 // recordAlert upserts one derived alert inside the caller's ingest transaction.
 // runtimeSessionID is the internal agent_sessions id for the event, or "" when
-// the event was not correlated to a session.
-func recordAlert(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string) error {
+// the event was not correlated to a session. It returns the persisted alert
+// (with its id) and ok=false when the event is not an alerting decision.
+func recordAlert(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string) (runtime.Alert, bool, error) {
 	alert, ok := runtime.AlertFromEvent(orgID, e, runtimeSessionID)
 	if !ok {
-		return nil
+		return runtime.Alert{}, false, nil
+	}
+	if alert.ExecutionAlertID != "" {
+		// A synchronous contextual block reports the endpoint's real execution
+		// result for an alert created by the same judgment. Update that alert
+		// instead of inserting a second, rule-less alert.
+		_, err := tx.Exec(ctx, `
+UPDATE runtime_alerts
+SET decision_action = CASE
+      WHEN decision_action = 'denied' AND $3 = 'would_block' THEN decision_action
+      ELSE $3 END,
+    effect_status = CASE
+      WHEN effect_status = 'enforced' AND $4 = 'not_applied' THEN effect_status
+      ELSE $4 END,
+    policy_version = CASE WHEN $5 <> '' THEN $5 ELSE policy_version END,
+    last_seen = GREATEST(last_seen, LEAST($6, now())),
+    evidence_event_ids = (
+      SELECT COALESCE(jsonb_agg(DISTINCT elem), '[]'::jsonb)
+      FROM jsonb_array_elements(evidence_event_ids || to_jsonb(ARRAY[$7]::text[])) AS elem
+    ),
+    updated_at = now()
+WHERE organization_id = $1 AND id = $2
+  AND status IN ('open', 'triaged', 'remediation_requested')
+  AND COALESCE(scope->>'endpoint_id', '') = $8
+  AND COALESCE(scope->>'agent_product', '') = $9`,
+			orgID, alert.ExecutionAlertID, alert.DecisionAction, alert.EffectStatus,
+			alert.PolicyVersion, alert.LastSeen, e.EventID, e.EndpointID, e.AgentProduct)
+		if err != nil {
+			return runtime.Alert{}, false, err
+		}
+		return runtime.Alert{ID: alert.ExecutionAlertID}, false, nil
 	}
 	args, err := alertArgs(orgID, alert)
 	if err != nil {
-		return err
+		return runtime.Alert{}, false, err
 	}
-	_, err = tx.Exec(ctx, alertUpsertSQL, args...)
-	return err
+	if err := tx.QueryRow(ctx, alertUpsertSQL, args...).Scan(&alert.ID); err != nil {
+		return runtime.Alert{}, false, err
+	}
+	return alert, true, nil
 }
 
 func (s *Store) UpsertAlert(ctx context.Context, orgID string, a runtime.Alert) (runtime.Alert, error) {
@@ -200,7 +332,9 @@ func (s *Store) ListAlerts(ctx context.Context, orgID string, filter runtime.Ale
 	}
 	if filter.SessionID != "" {
 		args = append(args, filter.SessionID)
-		where += fmt.Sprintf(` AND scope->>'session_id' = $%d`, len(args))
+		// Callers may pass either the adapter-native session id or the Backend's
+		// internal agent_sessions id; both must reach the same alert.
+		where += fmt.Sprintf(` AND (scope->>'session_id' = $%d OR scope->>'runtime_session_id' = $%d)`, len(args), len(args))
 	}
 
 	page := runtime.AlertPage{Items: []runtime.Alert{}, Limit: limit, Offset: offset}
@@ -302,4 +436,25 @@ func isInvalidUUID(err error) bool {
 		return pgErr.SQLState() == "22P02"
 	}
 	return false
+}
+
+func stringOrEmpty(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+func intOrZero(value *int) int {
+	if value == nil {
+		return 0
+	}
+	return *value
+}
+
+func floatOrZero(value *float64) float64 {
+	if value == nil {
+		return 0
+	}
+	return *value
 }

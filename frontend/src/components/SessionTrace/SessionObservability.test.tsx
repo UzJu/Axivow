@@ -6,6 +6,7 @@ import type { SessionTrace } from '@/services/axivow/runtime';
 
 const api = vi.hoisted(() => ({
   getSessionTrace: vi.fn(),
+  getSessionConversation: vi.fn(),
   listRuntimeEndpoints: vi.fn(),
   openSessionStream: vi.fn(),
 }));
@@ -59,6 +60,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.listRuntimeEndpoints.mockResolvedValue({ items: [], next: '' });
   api.getSessionTrace.mockResolvedValue(traceWith('active'));
+  api.getSessionConversation.mockResolvedValue({ messages: [], next_cursor: '' });
   api.openSessionStream.mockReturnValue(() => {});
 });
 

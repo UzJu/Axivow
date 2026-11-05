@@ -2,16 +2,27 @@ package rulepack
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
-// outboundCommandRE 识别 Bash 中的外发工具（curl/wget）。只做静态匹配，
-// 不解析参数，也不访问网络。
-var outboundCommandRE = regexp.MustCompile(`(?i)\b(?:curl|wget)\b`)
+// outboundCommand 判断 Bash 命令中是否实际调用了外发命令（curl/wget）。按
+// 命令词判定，`echo "use curl later"` 这样的文本提及不算外发。
+func outboundCommand(command string) bool {
+	for _, segment := range shellWrappedSegments(command) {
+		start := commandStart(segment)
+		if start < 0 || start >= len(segment) {
+			continue
+		}
+		switch strings.ToLower(baseName(strings.Trim(segment[start], `"'`))) {
+		case "curl", "wget":
+			return true
+		}
+	}
+	return false
+}
 
 // detectSessionTaint 在会话内追踪敏感读取与不可信内容导入：
 //   - PreToolUse 的敏感读取标记 secret_access_at；
@@ -85,14 +96,14 @@ func untrustedSource(tool string) bool {
 	return tool == "webfetch" || strings.HasPrefix(tool, "mcp__")
 }
 
-// outboundAction 判断 PreToolUse 是否是外发动作：WebFetch，或 Bash 中的
-// curl/wget。Bash 判断只看命令文本，不执行命令。
+// outboundAction 判断 PreToolUse 是否是外发动作：WebFetch，或 Bash 中实际
+// 调用的 curl/wget。Bash 判断只看命令词，不执行命令。
 func outboundAction(f *facts) bool {
 	switch f.tool {
 	case "webfetch":
 		return true
 	case "bash":
-		return outboundCommandRE.MatchString(f.command)
+		return outboundCommand(f.command)
 	default:
 		return false
 	}

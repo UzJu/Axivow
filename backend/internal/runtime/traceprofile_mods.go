@@ -18,6 +18,9 @@ func claudeModsProfile() TraceProfile {
 		"session.compact", "session.append", "session.attach", "session.detach", "session.measure",
 		"prompt.submit", "prompt.fill", "prompt.suggest", "prompt.edit",
 		"prompt.context", "prompt.section", "prompt.attachment",
+		// Agent 已把 prompt.submit 规范化为 ModsPromptSubmit 上报；同时登记
+		// 存量事件名，避免历史会话在回放/执行图中消失。
+		"ModsPromptSubmit",
 	}
 	events := append([]ProfileEvent{}, intervals...)
 	for _, name := range names {
@@ -26,6 +29,13 @@ func claudeModsProfile() TraceProfile {
 			Role:     RolePoint,
 			NodeKind: nodeKindEvent,
 		})
+	}
+	// Mods 只保留 prompt 元数据；正文仍需从已脱敏的 native_payload 投影，
+	// 因此这里声明用户消息角色，由对话投影决定正文可见性。
+	for i := range events {
+		if events[i].Name == "prompt.submit" || events[i].Name == "ModsPromptSubmit" {
+			events[i].MessageRole = MessageRoleUser
+		}
 	}
 	return TraceProfile{
 		ID:             "claude-code-mods",

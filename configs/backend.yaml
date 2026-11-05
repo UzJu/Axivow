@@ -54,13 +54,28 @@ agent_releases:
   # public_key_file: "secrets/release-public.pem"
 policy_signing:
   # 平台策略快照签名密钥（ed25519，首次启动生成，权限 0600）。
+  # AI Security Gateway 校验 Bundle 使用同一公钥（与 Agent 策略公钥一致）。
   key_file: "secrets/policy-signing-key.pem"
+
+gateway:
+  # Gateway 拉取签名 Bundle 的 Bearer 令牌 Secret 文件（0600）。
+  # 与网关配置 controlPlane.tokenFile 指向的文件内容保持一致。
+  # 未配置或文件不存在时 /api/v1/gateway/bundles 禁用，网关无法获得路由与策略。
+  token_file: "secrets/gateway-control-token"
+  # Provider 凭证信封加密的 KEK（32 字节：原始、hex 或 base64），权限 0600。
+  # 未配置时 Provider 凭证管理不可用，Bundle 中的 credentialRef 无法注入；
+  # 同时 Gateway 捕获的正文不会落库（Fail closed，绝不写明文）。
+  kek_file: "secrets/gateway-kek"
+  # Gateway 捕获正文（已脱敏、信封加密）的保留天数，1–365，默认 7。
+  # Backend 启动时清理一次，之后每小时清理过期正文。
+  trace_content_retention_days: 7
 
 dlp:
   # 高风险：开启后 Agent 会把每个命中分类的首个原文样本（最多 512 字节）
   # 随事件上报，控制台凭 dlp:reveal 权限可查看。原文会以明文写入事件存储，
   # 生产环境请确认数据库访问控制、备份加密与审计要求后再开启。
-  # 修改后需要重新保存/发布敏感信息防护策略，Agent 才会收到 captureOriginal。
+  # 页面“敏感信息防护 → 采集命中原文样本”可覆盖；修改后保存并发布策略，
+  # Agent 才会收到 captureOriginal。此处仅作为首次保存/未创建策略时的默认值。
   capture_original: true
 
 # 可选的全局 AI 模型配置：省略时静态检测正常工作，AI 功能仍为 not_configured。
@@ -86,3 +101,38 @@ dlp:
 
 # 独立模型文件支持控制台原子保存，API/Worker 自动读取最新版本。
 models_file: "models.yaml"
+
+# 运行时上下文语义研判：以下值是部署默认值，只用于组织尚未在控制台保存
+# 配置的情况。控制台“运行时防护 → 运行时安全与 AI 研判”保存后，同步/异步
+# 研判、会话记忆和摘要 Worker 均按组织配置执行，无需重启。
+runtime_judgment:
+  enabled: true
+  profile_id: ""              # 空 = 使用 models.default_profile
+  data_policy: "redacted_excerpt" # metadata_only | redacted_excerpt | local_only
+  max_events: 40
+  max_input_tokens: 8000
+  interval_seconds: 5
+  shadow: true                # 只写研判结果，不修改告警状态/级别
+  # 会话记忆接入（P0 默认关闭）：启用后连续会话研判从有界会话记忆快照构建上下文，
+  # 不再全量读取 SessionEvents；固定 key（user_goal/constraint）始终注入。
+  # 先以 shadow 模式验证覆盖与结论，再开启。取值范围：recent 1-200、
+  # relevance 1-100、tokens 1000-32000；启用后才校验。
+  session_memory:
+    enabled: false
+    recent_window_events: 20
+    relevance_limit: 20
+    max_input_tokens: 12000
+    # P1 语义摘要（默认关闭）：仅 Worker 对 summary_through_sequence 之后的有界
+    # 投影调用模型生成可验证摘要；摘要只做索引，不替代原始事件，也不把上一版
+    # 摘要当输入。需要 models 配置；失败只影响摘要层，不阻塞事件摄入与研判。
+    # 取值范围：segment_events 1-200、segment_bytes 4096-262144、
+    # max_calls_per_session 1-500、max_input_tokens 1000-32000、
+    # idle_timeout_seconds 60-86400；启用后才校验。
+    summary:
+      enabled: false
+      profile_id: ""             # 空 = 使用 models.default_profile
+      segment_events: 50
+      segment_bytes: 65536
+      max_calls_per_session: 40
+      max_input_tokens: 12000
+      idle_timeout_seconds: 1800

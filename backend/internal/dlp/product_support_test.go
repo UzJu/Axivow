@@ -185,9 +185,11 @@ func TestBuiltinRuleProductSupportExpectedStatuses(t *testing.T) {
 		assertProductStatuses(t, ruleID, claudeAndCodexBlock)
 	}
 
-	// goal_drift 依赖 Claude 意图事实，只有 Claude 可 block。
+	// goal_drift 依赖意图事实：Claude Code 端到端验证，Codex 仅 Hook 进程级验证；
+	// 其他产品不得 block。
 	assertProductStatuses(t, RuleSessionGoalDrift, productStatusMap(ProductSupportUnknown, map[string]string{
 		"claude-code": ProductSupportBlock,
+		"codex":       ProductSupportBlock,
 	}))
 
 	// PreModelSwitch 只有 Claude 可见且不是已验证同步点。
@@ -226,11 +228,22 @@ func TestBuiltinRuleProductSupportExpectedStatuses(t *testing.T) {
 
 	goalRule, _ := BuiltinRuleByID(RuleSessionGoalDrift)
 	goal := productSupportIndex(t, goalRule)
-	if got := goal["codex"].Status; got != ProductSupportUnknown {
-		t.Fatalf("goal_drift Codex 状态 = %q，期望 unknown", got)
+	if got := goal["claude-code"].Status; got != ProductSupportBlock {
+		t.Fatalf("goal_drift Claude Code 状态 = %q，期望 block", got)
 	}
-	if got := goal["codex"].Reason; !strings.Contains(got, "规则依赖 Claude Code 意图事实") {
-		t.Fatalf("goal_drift Codex reason 未注明事实依赖: %q", got)
+	if got := goal["claude-code"].Reason; got != "" {
+		t.Fatalf("goal_drift Claude Code block reason = %q，期望空（端到端已验证）", got)
+	}
+	if got := goal["codex"].Status; got != ProductSupportBlock {
+		t.Fatalf("goal_drift Codex 状态 = %q，期望 block（hook 路径实际可 deny）", got)
+	}
+	if got := goal["codex"].Reason; got != "仅 hook 进程级验证，真实 codex exec 未完成" {
+		t.Fatalf("goal_drift Codex block reason = %q，期望注明 hook 级限制", got)
+	}
+	for _, product := range []string{"cursor", "kilocode", "cline", "hermes", "openclaw", "qoder", "qoder-cn", "workbuddy"} {
+		if got := goal[product].Status; got != ProductSupportUnknown {
+			t.Fatalf("goal_drift 产品 %s 状态 = %q，期望 unknown（不得因 Codex 修正而误标 block）", product, got)
+		}
 	}
 
 	usageRule, _ := BuiltinRuleByID(RuleModelUsageBudget)
@@ -255,6 +268,41 @@ func TestBuiltinRuleProductSupportExpectedStatuses(t *testing.T) {
 	}
 	if got := goal["claude-code"].ControlPoints; !slices.Equal(got, []string{"PreToolUse", "UserPromptSubmit"}) {
 		t.Fatalf("goal_drift Claude control_points = %v，期望 [PreToolUse UserPromptSubmit]", got)
+	}
+}
+
+// TestBlockValidationMatchesProductSupport 验证 block 配置校验与能力矩阵一致：
+// 只有至少一个产品达到 block 的规则才能配置 block。usage_budget 的矩阵全为
+// unknown，Backend 必须拒绝其 block，避免用户配置一个展示为不可用的阻断模式。
+func TestBlockValidationMatchesProductSupport(t *testing.T) {
+	usage, ok := BuiltinRuleByID(RuleModelUsageBudget)
+	if !ok {
+		t.Fatal("缺少 usage_budget 规则")
+	}
+	if ruleHasBlockVerifiedProduct(usage) {
+		t.Fatal("usage_budget 的矩阵中不应存在 block 产品")
+	}
+	if err := validateBuiltinRuleBlock(usage, nil); err == nil {
+		t.Fatal("usage_budget 的 block 应被拒绝")
+	}
+
+	goal, ok := BuiltinRuleByID(RuleSessionGoalDrift)
+	if !ok {
+		t.Fatal("缺少 goal_drift 规则")
+	}
+	if !ruleHasBlockVerifiedProduct(goal) {
+		t.Fatal("goal_drift 至少应在 Claude Code/Codex 上可 block")
+	}
+	if err := validateBuiltinRuleBlock(goal, nil); err != nil {
+		t.Fatalf("goal_drift 的 block 应被接受: %v", err)
+	}
+
+	delegation, ok := BuiltinRuleByID(RuleSessionDelegation)
+	if !ok {
+		t.Fatal("缺少 delegation 规则")
+	}
+	if ruleHasBlockVerifiedProduct(delegation) {
+		t.Fatal("delegation 的矩阵中不应存在 block 产品")
 	}
 }
 
@@ -325,17 +373,27 @@ func TestOpenAPIProductSupportContract(t *testing.T) {
 		t.Fatalf("BuiltinRuleState.product_support items = %v", got)
 	}
 
-	config := openAPIMap(t, schemas["SensitiveProtectionConfig"])
+	config := openAPIMap(t, schemas["RuntimeProtectionConfig"])
 	if got := openAPIMap(t, openAPIMap(t, openAPIMap(t, config["properties"])["builtin_rules"])["items"])["$ref"]; got != "#/components/schemas/BuiltinRuleState" {
-		t.Fatalf("SensitiveProtectionConfig.builtin_rules items = %v", got)
+		t.Fatalf("RuntimeProtectionConfig.builtin_rules items = %v", got)
 	}
 
-	save := openAPIMap(t, schemas["SensitiveProtectionSaveResponse"])
+	save := openAPIMap(t, schemas["RuntimeProtectionSaveResponse"])
 	if !slices.Contains(openAPIStrings(t, save["required"]), "builtin_rules") {
-		t.Fatal("SensitiveProtectionSaveResponse required 缺少 builtin_rules")
+		t.Fatal("RuntimeProtectionSaveResponse required 缺少 builtin_rules")
 	}
 	if got := openAPIMap(t, openAPIMap(t, openAPIMap(t, save["properties"])["builtin_rules"])["items"])["$ref"]; got != "#/components/schemas/BuiltinRuleState" {
-		t.Fatalf("SensitiveProtectionSaveResponse.builtin_rules items = %v", got)
+		t.Fatalf("RuntimeProtectionSaveResponse.builtin_rules items = %v", got)
+	}
+
+	// 敏感信息防护不再拥有内置运行时规则；契约必须显式排除。
+	sensitiveConfig := openAPIMap(t, schemas["SensitiveProtectionConfig"])
+	if _, exists := openAPIMap(t, sensitiveConfig["properties"])["builtin_rules"]; exists {
+		t.Fatal("SensitiveProtectionConfig 不应再包含 builtin_rules")
+	}
+	sensitiveSave := openAPIMap(t, schemas["SensitiveProtectionSaveResponse"])
+	if _, exists := openAPIMap(t, sensitiveSave["properties"])["builtin_rules"]; exists {
+		t.Fatal("SensitiveProtectionSaveResponse 不应再包含 builtin_rules")
 	}
 }
 

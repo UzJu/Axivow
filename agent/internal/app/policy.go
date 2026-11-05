@@ -18,15 +18,14 @@ func (a *App) applyPolicy(version string, expiresAtUnixNano int64, policyYAML, s
 	if err := agentruntime.VerifyPolicy(pubPEM, version, expiresAtUnixNano, policyYAML, signature); err != nil {
 		return err
 	}
-	policy, err := agentruntime.ParsePolicyYAML(policyYAML, version)
+	bundle, err := agentruntime.ParsePolicyBundle(policyYAML, version, expiresAtUnixNano)
 	if err != nil {
 		return err
 	}
-	policy.ExpiresAtUnixNano = expiresAtUnixNano
-	if err := agentruntime.SavePolicy(a.config.PolicyCachePath(), policy); err != nil {
+	if err := agentruntime.SavePolicyBundle(a.config.PolicyCachePath(), bundle); err != nil {
 		return err
 	}
-	a.cacheDetectors(policy)
+	a.cacheDetectors(bundle)
 	if a.client != nil {
 		a.client.SetPolicyVersion(version)
 	}

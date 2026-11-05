@@ -1,13 +1,23 @@
 package httptransport
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
+
+// canReadJudgments reports whether the caller may see AI judgment summaries
+// attached to alerts. Reading alerts does not imply reading judgment
+// conclusions, so callers without runtime:judgment_read get alerts with the
+// judgment field stripped.
+func canReadJudgments(p principal) bool {
+	return identity.HasPermission(p.User.Role, identity.PermRuntimeJudgmentRead)
+}
 
 // handleListAlerts returns the organization-scoped alert list ordered by
 // last_seen (newest first). It deliberately exposes evidence references only,
@@ -35,6 +45,15 @@ func (s *server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	}
 	if page.Items == nil {
 		page.Items = []runtime.Alert{}
+	}
+	canRead := canReadJudgments(p)
+	if !canRead {
+		for i := range page.Items {
+			page.Items[i].Judgment = nil
+		}
+	}
+	for i := range page.Items {
+		attachAlertDetection(&page.Items[i], canRead)
 	}
 	writeJSON(w, http.StatusOK, page)
 }
@@ -82,6 +101,11 @@ func (s *server) handleTriageAlert(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	canRead := canReadJudgments(p)
+	if !canRead {
+		alert.Judgment = nil
+	}
+	attachAlertDetection(&alert, canRead)
 	s.recordAudit(r, "runtime.alert.triage", "runtime_alert", alert.ID, "success", map[string]any{
 		"status":   alert.Status,
 		"severity": alert.Severity,
@@ -101,4 +125,32 @@ func parseOffset(r *http.Request) int {
 		return 0
 	}
 	return n
+}
+
+type alertDetectionStore interface {
+	ListAlertDetections(context.Context, string, string, int) ([]runtime.AlertDetectionEvent, error)
+}
+
+// handleListAlertDetections returns the immutable detection instances for one
+// alert. Alert triage state is shared; detection history is not overwritten by
+// later judgments.
+func (s *server) handleListAlertDetections(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	store, ok := s.runtime.(alertDetectionStore)
+	if !ok {
+		writeError(w, r, http.StatusServiceUnavailable, "detections_unavailable", "检测历史服务未启用")
+		return
+	}
+	items, err := store.ListAlertDetections(r.Context(), p.User.OrganizationID, r.PathValue("alertID"), 100)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询检测历史失败")
+		return
+	}
+	if items == nil {
+		items = []runtime.AlertDetectionEvent{}
+	}
+	for i := range items {
+		items[i].CategoryLabel = alertCategoryLabel(items[i].Category)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

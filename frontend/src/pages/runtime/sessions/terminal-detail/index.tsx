@@ -4,7 +4,6 @@ import {
   Breadcrumb,
   Button,
   Card,
-  Collapse,
   Descriptions,
   Empty,
   Flex,
@@ -15,16 +14,28 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ProductTag } from '@/components/AIInventory';
 import SessionObservability from '@/components/SessionTrace/SessionObservability';
 import {
   getSessionTree,
   listRuntimeEndpoints,
+  listRuntimeSessions,
   type RuntimeEndpoint,
   type SessionTreeResponse,
 } from '@/services/axivow/runtime';
-import { fromApiSessionTree } from '../model';
+import {
+  agentSessionKey,
+  canLoadMoreSessions,
+  fromApiSessionTree,
+  mergeLoadedSessions,
+  mergeSessionPages,
+  sessionPageCursor,
+  sessionTitle,
+  type AgentNode,
+  type LoadedSessionMap,
+  type UserNode,
+} from '../model';
 import { useSessionRefresh } from '../use-session-refresh';
 import '../workspace.less';
 
@@ -53,12 +64,24 @@ function agentVersionLabel(value?: string) {
   return version;
 }
 
+type AgentPagingState = {
+  loading: boolean;
+  error?: string;
+  exhausted?: boolean;
+};
+
 export default function TerminalSessionsPage() {
   const { endpointId } = useParams<{ endpointId: string }>();
   const [searchParams] = useSearchParams();
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('all');
   const [expandedAgents, setExpandedAgents] = useState<Set<string>>(new Set());
+  // 树接口只返回最近 N 个会话；按实例累计继续拉取的更早会话。
+  const [extraSessions, setExtraSessions] = useState<LoadedSessionMap>({});
+  const [agentPaging, setAgentPaging] = useState<
+    Record<string, AgentPagingState>
+  >({});
+  const inFlightAgents = useRef<Set<string>>(new Set());
 
   // 端点元信息只加载一次，不随会话刷新重复请求。
   const [endpoints, setEndpoints] = useState<RuntimeEndpoint[]>([]);
@@ -89,8 +112,14 @@ export default function TerminalSessionsPage() {
   const apiTree: SessionTreeResponse | null = data?.apiTree ?? null;
 
   const tree = useMemo(
-    () => (apiTree ? fromApiSessionTree(apiTree, endpoints) : null),
-    [apiTree, endpoints],
+    () =>
+      apiTree
+        ? mergeLoadedSessions(
+            fromApiSessionTree(apiTree, endpoints),
+            extraSessions,
+          )
+        : null,
+    [apiTree, endpoints, extraSessions],
   );
   const terminal = useMemo(
     () => tree?.terminals.find((item) => item.endpointId === endpointId),
@@ -137,6 +166,64 @@ export default function TerminalSessionsPage() {
     );
   };
 
+  // 以当前列表最旧的会话 id 作为游标，按最近活动继续向更早分页。
+  const loadMoreSessions = useCallback(
+    async (terminalId: string, user: UserNode, agent: AgentNode) => {
+      const key = agentSessionKey(
+        terminalId,
+        user.osUserId,
+        agent.product,
+        agent.instanceId,
+      );
+      if (agentPaging[key]?.loading || inFlightAgents.current.has(key)) return;
+      const cursor = sessionPageCursor(agent.sessions);
+      if (!cursor) return;
+
+      inFlightAgents.current.add(key);
+      setAgentPaging((previous) => ({
+        ...previous,
+        [key]: { loading: true },
+      }));
+      try {
+        const page = await listRuntimeSessions({
+          endpoint_id: terminalId,
+          agent_product: agent.product,
+          os_user_id: user.osUserId,
+          agent_instance_id: agent.instanceId,
+          order: 'recent',
+          cursor,
+          limit: 20,
+        });
+        const items = page.items ?? [];
+        const loadedCount = mergeSessionPages(agent.sessions, items).length;
+        setExtraSessions((previous) => ({
+          ...previous,
+          [key]: mergeSessionPages(previous[key] ?? [], items),
+        }));
+        setAgentPaging((previous) => ({
+          ...previous,
+          [key]: {
+            loading: false,
+            // 空页或没有新增会话时停止请求，避免游标不再前进时反复拉取。
+            exhausted:
+              items.length === 0 || loadedCount === agent.sessions.length,
+          },
+        }));
+      } catch (err: unknown) {
+        setAgentPaging((previous) => ({
+          ...previous,
+          [key]: {
+            loading: false,
+            error: err instanceof Error ? err.message : '加载更多会话失败',
+          },
+        }));
+      } finally {
+        inFlightAgents.current.delete(key);
+      }
+    },
+    [agentPaging],
+  );
+
   const sessionGroups = useMemo(() => {
     const query = search.trim().toLowerCase();
     return (terminal?.users ?? [])
@@ -149,7 +236,13 @@ export default function TerminalSessionsPage() {
               .filter(
                 (session) =>
                   (status === 'all' || session.status === status) &&
-                  [session.id, agent.product, agent.instanceId, user.osUserId]
+                  [
+                    session.id,
+                    session.title,
+                    agent.product,
+                    agent.instanceId,
+                    user.osUserId,
+                  ]
                     .join(' ')
                     .toLowerCase()
                     .includes(query),
@@ -242,93 +335,84 @@ export default function TerminalSessionsPage() {
         </Typography.Text>
       </Space>
 
-      <Collapse
-        items={[
-          {
-            key: 'terminal',
-            label: (
-              <Space wrap>
-                <Typography.Text strong>终端概况</Typography.Text>
-                <Typography.Text type="secondary">
-                  {terminal.users.reduce(
-                    (count, user) => count + user.agents.length,
-                    0,
-                  )}{' '}
-                  个 Agent 实例 · {terminal.sessionCount} 个会话
-                </Typography.Text>
-                <Tag color="processing">{terminal.activeCount} 进行中</Tag>
-                {terminal.riskCount > 0 && (
-                  <Tag color="warning">{terminal.riskCount} 个风险</Tag>
-                )}
-              </Space>
-            ),
-            children: (
-              <Descriptions
-                size="small"
-                column={{ xs: 1, sm: 2, xl: 4 }}
-                items={[
-                  {
-                    key: 'os',
-                    label: '系统',
-                    children: endpoint
-                      ? `${endpoint.os} · ${endpoint.architecture}`
-                      : '—',
-                  },
-                  {
-                    key: 'agent',
-                    label: 'Axivow Agent',
-                    children: agentVersionLabel(endpoint?.agent_version),
-                  },
-                  {
-                    key: 'seen',
-                    label: '最近在线',
-                    children: timeLabel(
-                      endpoint?.last_seen_at ?? endpoint?.last_heartbeat_at,
-                    ),
-                  },
-                  {
-                    key: 'sessions',
-                    label: '会话',
-                    children: `${terminal.sessionCount}（${terminal.activeCount} 进行中）`,
-                  },
-                  {
-                    key: 'risk',
-                    label: '运行时风险',
-                    children: (
-                      <Space size={4}>
-                        <Tag
-                          color={terminal.riskCount > 0 ? 'orange' : 'default'}
-                        >
-                          {terminal.riskCount}
-                        </Tag>
-                        {terminal.blockedCount > 0 ? (
-                          <Tag color="red">阻断 {terminal.blockedCount}</Tag>
-                        ) : null}
-                      </Space>
-                    ),
-                  },
-                  {
-                    key: 'gap',
-                    label: '采集缺口',
-                    children: (
-                      <Tag
-                        color={
-                          terminal.coverageGapCount > 0 ? 'gold' : 'default'
-                        }
-                      >
-                        {terminal.coverageGapCount}
-                      </Tag>
-                    ),
-                  },
-                ]}
-              />
-            ),
-          },
-        ]}
-      />
+      <Card
+        size="small"
+        title={
+          <Space wrap>
+            <Typography.Text strong>终端概况</Typography.Text>
+            <Typography.Text type="secondary">
+              {terminal.users.reduce(
+                (count, user) => count + user.agents.length,
+                0,
+              )}{' '}
+              个 Agent 实例 · {terminal.sessionCount} 个会话
+            </Typography.Text>
+            <Tag color="processing">{terminal.activeCount} 进行中</Tag>
+            {terminal.riskCount > 0 && (
+              <Tag color="warning">{terminal.riskCount} 个风险</Tag>
+            )}
+          </Space>
+        }
+        styles={{ body: { paddingTop: 12 } }}
+      >
+        <Descriptions
+          size="small"
+          column={{ xs: 1, sm: 2, xl: 4 }}
+          items={[
+            {
+              key: 'os',
+              label: '系统',
+              children: endpoint
+                ? `${endpoint.os} · ${endpoint.architecture}`
+                : '—',
+            },
+            {
+              key: 'agent',
+              label: 'Axivow Agent',
+              children: agentVersionLabel(endpoint?.agent_version),
+            },
+            {
+              key: 'seen',
+              label: '最近在线',
+              children: timeLabel(
+                endpoint?.last_seen_at ?? endpoint?.last_heartbeat_at,
+              ),
+            },
+            {
+              key: 'sessions',
+              label: '会话',
+              children: `${terminal.sessionCount}（${terminal.activeCount} 进行中）`,
+            },
+            {
+              key: 'risk',
+              label: '运行时风险',
+              children: (
+                <Space size={4}>
+                  <Tag color={terminal.riskCount > 0 ? 'orange' : 'default'}>
+                    {terminal.riskCount}
+                  </Tag>
+                  {terminal.blockedCount > 0 ? (
+                    <Tag color="red">阻断 {terminal.blockedCount}</Tag>
+                  ) : null}
+                </Space>
+              ),
+            },
+            {
+              key: 'gap',
+              label: '采集缺口',
+              children: (
+                <Tag color={terminal.coverageGapCount > 0 ? 'gold' : 'default'}>
+                  {terminal.coverageGapCount}
+                </Tag>
+              ),
+            },
+          ]}
+        />
+      </Card>
 
       <div className="session-layout">
         <Card
+          className="session-sidebar"
           size="small"
           title="Agent 与会话"
           extra={
@@ -403,6 +487,19 @@ export default function TerminalSessionsPage() {
                       const visibleSessions = expanded
                         ? agentSessions
                         : agentSessions.slice(0, 8);
+                      const loadKey = agentSessionKey(
+                        terminal.endpointId,
+                        user.osUserId,
+                        agent.product,
+                        agent.instanceId,
+                      );
+                      const paging = agentPaging[loadKey];
+                      const loadedCount = agent.sessions.length;
+                      const showLoadMore = canLoadMoreSessions(
+                        loadedCount,
+                        agent.sessionCount,
+                        paging?.exhausted,
+                      );
                       return (
                         <div key={agent.key} className="session-list__agent">
                           <div className="session-list__agent-head">
@@ -439,6 +536,9 @@ export default function TerminalSessionsPage() {
                               const active =
                                 session.status === 'active' ||
                                 session.status === 'resumed';
+                              const title = sessionTitle(session);
+                              const lastActivity =
+                                session.last_event_at ?? session.started_at;
                               return (
                                 <button
                                   key={session.id}
@@ -449,15 +549,13 @@ export default function TerminalSessionsPage() {
                                       : ''
                                   }`}
                                   aria-pressed={selected?.id === session.id}
-                                  title={`${
+                                  title={`${title ? `${title}\n` : ''}${
                                     session.status === 'resumed'
                                       ? '已恢复 · 未观测到结束'
                                       : active
                                         ? '进行中 · 未观测到结束'
                                         : '已结束'
-                                  } · ${session.id}\n${timeLabel(
-                                    session.last_event_at ?? session.started_at,
-                                  )}`}
+                                  } · ${session.id}\n${timeLabel(lastActivity)}`}
                                   onClick={() => selectSession(session.id)}
                                 >
                                   <span
@@ -465,19 +563,74 @@ export default function TerminalSessionsPage() {
                                       active ? ' is-active' : ''
                                     }`}
                                   />
-                                  <span className="session-list__time">
-                                    {compactTime(
-                                      session.last_event_at ??
-                                        session.started_at,
-                                    )}
-                                  </span>
-                                  <span className="session-list__id">
-                                    {shortId(session.id)}
-                                  </span>
+                                  {title ? (
+                                    <span className="session-list__body">
+                                      <span
+                                        className="session-list__title"
+                                        title={title}
+                                      >
+                                        {title}
+                                      </span>
+                                      <span className="session-list__meta">
+                                        {compactTime(lastActivity)} ·{' '}
+                                        {shortId(session.id)}
+                                      </span>
+                                    </span>
+                                  ) : (
+                                    <>
+                                      <span className="session-list__time">
+                                        {compactTime(lastActivity)}
+                                      </span>
+                                      <span className="session-list__id">
+                                        {shortId(session.id)}
+                                      </span>
+                                    </>
+                                  )}
                                 </button>
                               );
                             })}
                           </div>
+                          {showLoadMore || paging?.error ? (
+                            <Flex
+                              align="center"
+                              gap={8}
+                              wrap
+                              style={{ padding: '2px 6px' }}
+                            >
+                              {showLoadMore ? (
+                                <Button
+                                  size="small"
+                                  type="dashed"
+                                  loading={paging?.loading}
+                                  onClick={() =>
+                                    void loadMoreSessions(
+                                      terminal.endpointId,
+                                      user,
+                                      agent,
+                                    )
+                                  }
+                                >
+                                  加载更多会话
+                                </Button>
+                              ) : null}
+                              {loadedCount < agent.sessionCount ? (
+                                <Typography.Text
+                                  type="secondary"
+                                  style={{ fontSize: 12 }}
+                                >
+                                  已加载 {loadedCount} / {agent.sessionCount}
+                                </Typography.Text>
+                              ) : null}
+                              {paging?.error ? (
+                                <Typography.Text
+                                  type="danger"
+                                  style={{ fontSize: 12 }}
+                                >
+                                  {paging.error}
+                                </Typography.Text>
+                              ) : null}
+                            </Flex>
+                          ) : null}
                         </div>
                       );
                     })}

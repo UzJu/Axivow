@@ -166,7 +166,7 @@ func (h *DeepSeekHarness) Uninstall(opts UninstallOptions) error {
 // HandleHook evaluates one bridge envelope inside the helper or hook process.
 // The adapter method honours the enabled switch, so a loaded bundle cannot keep
 // enforcing after the integration is turned off.
-func (h *DeepSeekHarness) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+func (h *DeepSeekHarness) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
 	return h.adapter.HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }
 
