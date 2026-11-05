@@ -27,6 +27,9 @@ const (
 	sandboxBusyRetryDelay = 5 * time.Second
 	// sandboxPollInterval 是空闲时重新领取任务的间隔。
 	sandboxPollInterval = 2 * time.Second
+	// sandboxWriteTimeout 是租约释放、失败收敛和结果回写等清理写入的上限；
+	// 这些写入使用脱离取消的 context，进程关闭时也能完成。
+	sandboxWriteTimeout = 10 * time.Second
 )
 
 // SandboxTaskStore 是 SandboxWorker 消费的持久化端口。所有方法都按任务的
@@ -46,6 +49,8 @@ type SandboxTaskStore interface {
 	RunMaxSeverity(ctx context.Context, orgID, runID string) (assessment.Severity, error)
 	// RunStageStates 返回快速阶段写入 execution_details 的阶段状态。
 	RunStageStates(ctx context.Context, orgID, runID string) (map[string]string, error)
+	// RunState 返回 run 当前状态，用于在执行不可信内容前确认 run 仍在等待沙箱。
+	RunState(ctx context.Context, orgID, runID string) (assessment.RunState, error)
 }
 
 // SandboxWorker 并行消费沙箱任务队列。执行前重新读取组织设置，确保关闭沙箱
@@ -113,7 +118,9 @@ func (w *SandboxWorker) loop(ctx context.Context) {
 }
 
 // processOne 领取并执行至多一个任务。任务领取、设置读取和结果回写都用
-// 数据库租约/attempt 栅栏保护，因此多个 Worker 并行安全。
+// 数据库租约/attempt 栅栏保护，因此多个 Worker 并行安全。所有状态写操作使用
+// 脱离取消的写上下文，进程关闭或任务 ctx 取消时也能释放租约、收敛终态，
+// 不会把任务锁死在 running。
 func (w *SandboxWorker) processOne(ctx context.Context) {
 	task, err := w.store.ClaimSandboxTask(ctx)
 	if errors.Is(err, assessment.ErrNotFound) {
@@ -123,27 +130,37 @@ func (w *SandboxWorker) processOne(ctx context.Context) {
 		w.logger.Warn("领取沙箱任务失败", "error", err)
 		return
 	}
+	writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), sandboxWriteTimeout)
+	defer cancelWrite()
+
+	if w.runner == nil {
+		// Runner 未配置时不执行任务，显式失败而不是无限重试。
+		w.failTask(writeCtx, task, "runner_not_configured")
+		return
+	}
 
 	settings, err := w.store.GetSkillAssessmentSettings(ctx, task.OrganizationID)
 	if err != nil {
 		w.logger.Warn("读取沙箱设置失败", "task", task.ID, "error", err)
-		w.release(ctx, task, task.Failures+1, "settings_unavailable")
+		w.handleFailure(writeCtx, task, "settings_unavailable")
 		return
 	}
-	if !settings.SandboxEnabled {
+	// 手动提交的 sandbox:true 不受组织自动开关影响；自动任务必须尊重开关。
+	manual := task.Origin == "manual"
+	if !manual && !settings.SandboxEnabled {
 		// 开关关闭：不执行 Runner，按快速阶段已有结果把 run 收敛到终态，
 		// 避免 run 永久停在 sandbox_pending。
-		w.cancel(ctx, task, "sandbox_disabled")
+		w.cancel(writeCtx, task, "sandbox_disabled")
 		return
 	}
 	triggered, err := w.sandboxTriggered(ctx, task, settings)
 	if err != nil {
 		w.logger.Warn("读取沙箱触发条件失败", "task", task.ID, "error", err)
-		w.release(ctx, task, task.Failures+1, "risk_check_failed")
+		w.handleFailure(writeCtx, task, "risk_check_failed")
 		return
 	}
 	if !triggered {
-		if err := w.store.SkipSandboxTask(ctx, task, "sandbox_not_triggered"); err != nil {
+		if err := w.store.SkipSandboxTask(writeCtx, task, "sandbox_not_triggered"); err != nil {
 			w.logger.Warn("记录未触发沙箱阶段失败", "task", task.ID, "error", err)
 		}
 		return
@@ -152,7 +169,22 @@ func (w *SandboxWorker) processOne(ctx context.Context) {
 	archive, err := w.store.SkillArchiveByHash(ctx, task.OrganizationID, task.ContentHash)
 	if err != nil {
 		w.logger.Warn("读取 Skill 归档失败", "task", task.ID, "error", err)
-		w.release(ctx, task, task.Failures+1, "content_unavailable")
+		w.handleFailure(writeCtx, task, "content_unavailable")
+		return
+	}
+	// 执行不可信内容前确认 run 仍在等待本次沙箱执行；已取消/终态的 run
+	// 不启动 Runner。
+	runState, err := w.store.RunState(ctx, task.OrganizationID, task.AssessmentRunID)
+	if errors.Is(err, assessment.ErrNotFound) {
+		w.cancel(writeCtx, task, "run_not_found")
+		return
+	}
+	if err != nil {
+		w.handleFailure(writeCtx, task, "run_state_unavailable")
+		return
+	}
+	if runState != assessment.RunSandboxRunning {
+		w.cancel(writeCtx, task, "run_not_running")
 		return
 	}
 
@@ -161,10 +193,10 @@ func (w *SandboxWorker) processOne(ctx context.Context) {
 	case errors.Is(err, sandbox.ErrBusy):
 		// Runner 忙不是执行失败：不增加 failures，短暂退避后重新领取。
 		availableAt := w.now().Add(sandboxBusyRetryDelay)
-		w.releaseAt(ctx, task, task.Failures, availableAt, "runner_busy")
+		w.releaseAt(writeCtx, task, task.Failures, availableAt, "runner_busy")
 		return
 	case err != nil:
-		w.handleRunnerFailure(ctx, task, "runner_unavailable")
+		w.handleFailure(writeCtx, task, "runner_unavailable")
 		return
 	}
 
@@ -173,12 +205,14 @@ func (w *SandboxWorker) processOne(ctx context.Context) {
 	case "not_exercised":
 		// 默认重试一次；第二次仍未观察到激活才记录覆盖缺口并终态。
 		if task.Attempt < sandboxNotExercisedAttempts {
-			w.releaseAt(ctx, task, task.Failures, w.now(), "not_exercised_retry")
+			w.releaseAt(writeCtx, task, task.Failures, w.now(), "not_exercised_retry")
 			return
 		}
 	case "timed_out", "failed":
+		// 超时/失败按普通失败退避，达到上限后仍用真实观测写证据并收敛终态，
+		// 聚合结果由 FinalRunState 决定（partial/inconclusive），不是 run failed。
 		if task.Failures+1 < w.maxAttempts {
-			w.release(ctx, task, task.Failures+1, "sandbox_"+stage)
+			w.release(writeCtx, task, task.Failures+1, "sandbox_"+stage)
 			return
 		}
 	}
@@ -188,17 +222,25 @@ func (w *SandboxWorker) processOne(ctx context.Context) {
 		"sandbox":      sandboxSummary(obs),
 		"stage_states": map[string]string{"sandbox": stage},
 	}
-	if err := w.store.FinishSandboxTask(ctx, task, obs, findings, stage, details); err != nil {
+	if err := w.store.FinishSandboxTask(writeCtx, task, obs, findings, stage, details); err != nil {
 		w.logger.Warn("回写沙箱结果失败", "task", task.ID, "error", err)
+		// 回写失败不能把任务留在 running：计入一次失败并按退避重新排队，
+		// 租约过期后也可被重新领取。
+		w.handleFailure(writeCtx, task, "finish_failed")
 		return
 	}
 	w.logger.Info("沙箱任务完成", "task", task.ID, "run", task.AssessmentRunID, "state", stage)
 }
 
-// sandboxTriggered 在执行前按组织设置判定是否应进入沙箱。risk_findings 模式
-// 只要快速阶段不完整就按“有风险”执行，避免 AI 不可用时漏掉动态验证。
+// sandboxTriggered 在执行前判定是否应进入沙箱。自动任务以组织设置为准；
+// 手动任务使用任务自身记录的 TriggerMode（空值视为 all），不受自动开关影响。
+// risk_findings 模式下快速阶段不完整时按“有风险”执行，避免 AI 不可用漏掉动态验证。
 func (w *SandboxWorker) sandboxTriggered(ctx context.Context, task assessment.SandboxTask, settings assessment.SkillAssessmentSettings) (bool, error) {
-	if settings.SandboxTrigger != "risk_findings" {
+	trigger := settings.SandboxTrigger
+	if task.Origin == "manual" && task.TriggerMode != "" {
+		trigger = task.TriggerMode
+	}
+	if trigger != "risk_findings" {
 		return true, nil
 	}
 	severity, err := w.store.RunMaxSeverity(ctx, task.OrganizationID, task.AssessmentRunID)
@@ -215,17 +257,21 @@ func (w *SandboxWorker) sandboxTriggered(ctx context.Context, task assessment.Sa
 	return true, nil
 }
 
-// handleRunnerFailure 记录一次真实失败；达到上限时把任务置 failed 并按现有
-// 阶段状态重算 run 终态。
-func (w *SandboxWorker) handleRunnerFailure(ctx context.Context, task assessment.SandboxTask, reason string) {
+// handleFailure 记录一次真实失败（Runner 失败、预执行读取失败或回写失败）；
+// 达到上限时把任务置 failed 并按现有阶段状态重算 run 终态。
+func (w *SandboxWorker) handleFailure(ctx context.Context, task assessment.SandboxTask, reason string) {
 	failures := task.Failures + 1
 	if failures >= w.maxAttempts {
-		if err := w.store.FailSandboxTask(ctx, task, reason); err != nil {
-			w.logger.Warn("标记沙箱任务失败失败", "task", task.ID, "error", err)
-		}
+		w.failTask(ctx, task, reason)
 		return
 	}
 	w.release(ctx, task, failures, reason)
+}
+
+func (w *SandboxWorker) failTask(ctx context.Context, task assessment.SandboxTask, reason string) {
+	if err := w.store.FailSandboxTask(ctx, task, reason); err != nil {
+		w.logger.Warn("标记沙箱任务失败失败", "task", task.ID, "error", err)
+	}
 }
 
 func (w *SandboxWorker) release(ctx context.Context, task assessment.SandboxTask, failures int, reason string) {

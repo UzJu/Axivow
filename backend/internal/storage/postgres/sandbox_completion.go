@@ -106,7 +106,7 @@ WHERE id=$3 AND organization_id=$4`, final, encoded, task.AssessmentRunID, task.
 		return err
 	}
 	if _, err := tx.Exec(ctx, `
-UPDATE sandbox_tasks SET state='completed', last_error='', lease_expires_at=NULL, updated_at=now()
+UPDATE sandbox_tasks SET state='completed', last_error='', claimed_at=NULL, lease_expires_at=NULL, updated_at=now()
 WHERE id=$1 AND organization_id=$2 AND attempt=$3`, task.ID, task.OrganizationID, task.Attempt); err != nil {
 		return err
 	}
@@ -125,7 +125,7 @@ func (s *Store) FailSandboxTask(ctx context.Context, task assessment.SandboxTask
 		return err
 	}
 	if _, err := tx.Exec(ctx, `
-UPDATE sandbox_tasks SET state='failed', last_error=$4, lease_expires_at=NULL, updated_at=now()
+UPDATE sandbox_tasks SET state='failed', last_error=$4, claimed_at=NULL, lease_expires_at=NULL, updated_at=now()
 WHERE id=$1 AND organization_id=$2 AND attempt=$3`, task.ID, task.OrganizationID, task.Attempt, reason); err != nil {
 		return err
 	}
@@ -143,17 +143,27 @@ func (s *Store) SkipSandboxTask(ctx context.Context, task assessment.SandboxTask
 
 // finalizeSandboxTask 取消任务并把 run 从 sandbox_pending/sandbox_running
 // 收敛到终态。sandboxStage 为空表示开关关闭、不记录沙箱阶段。
+//
+// 栅栏：running 任务必须匹配本次领取的 attempt，防止旧执行取消新 attempt；
+// queued/retry_wait 任务没有活跃 attempt，仍允许取消（开关关闭时需要收敛
+// 尚未领取的自动任务）。任务更新未命中时视为过期调用，不改写 run。
 func (s *Store) finalizeSandboxTask(ctx context.Context, task assessment.SandboxTask, sandboxStage, reason string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `
-UPDATE sandbox_tasks SET state='cancelled', last_error=$3, updated_at=now()
-WHERE id=$1 AND organization_id=$2 AND state NOT IN ('completed','failed','cancelled')`,
-		task.ID, task.OrganizationID, reason); err != nil {
+	tag, err := tx.Exec(ctx, `
+UPDATE sandbox_tasks SET state='cancelled', last_error=$3, claimed_at=NULL, lease_expires_at=NULL, updated_at=now()
+WHERE id=$1 AND organization_id=$2
+  AND ((state='running' AND attempt=$4) OR state IN ('queued','retry_wait'))`,
+		task.ID, task.OrganizationID, reason, task.Attempt)
+	if err != nil {
 		return err
+	}
+	if tag.RowsAffected() == 0 {
+		// 过期 attempt 或任务已是终态：不收敛 run，避免取消正在执行的新 attempt。
+		return tx.Commit(ctx)
 	}
 	if err := finalizeSandboxRunTx(ctx, tx, task, sandboxStage, nil); err != nil {
 		return err
@@ -184,7 +194,7 @@ WHERE id=$3 AND organization_id=$4`, final, encoded, task.AssessmentRunID, task.
 
 func finishCancelledSandboxTaskTx(ctx context.Context, tx pgx.Tx, task assessment.SandboxTask, reason string) error {
 	if _, err := tx.Exec(ctx, `
-UPDATE sandbox_tasks SET state='cancelled', last_error=$4, lease_expires_at=NULL, updated_at=now()
+UPDATE sandbox_tasks SET state='cancelled', last_error=$4, claimed_at=NULL, lease_expires_at=NULL, updated_at=now()
 WHERE id=$1 AND organization_id=$2 AND attempt=$3`, task.ID, task.OrganizationID, task.Attempt, reason); err != nil {
 		return err
 	}

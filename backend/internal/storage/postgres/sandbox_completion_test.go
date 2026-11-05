@@ -242,6 +242,92 @@ func TestSkipSandboxTaskRecordsNotTriggered(t *testing.T) {
 	}
 }
 
+func TestSandboxTaskCrashRecoveryReclaimsExpiredLease(t *testing.T) {
+	fx := newSandboxCompletionFixture(t)
+	ctx := context.Background()
+	old := fx.task
+	if _, err := fx.store.pool.Exec(ctx, `UPDATE sandbox_tasks SET lease_expires_at=now()-interval '1 minute' WHERE id=$1`, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed, err := fx.store.ClaimSandboxTask(ctx)
+	if err != nil {
+		t.Fatalf("expired lease must be reclaimable: %v", err)
+	}
+	if reclaimed.ID != old.ID || reclaimed.Attempt != old.Attempt+1 {
+		t.Fatalf("reclaimed = %+v, want same task with attempt %d", reclaimed, old.Attempt+1)
+	}
+	var runState string
+	if err := fx.store.pool.QueryRow(ctx, `SELECT state FROM assessment_runs WHERE id=$1 AND organization_id=$2`, fx.runID, fx.org).Scan(&runState); err != nil {
+		t.Fatal(err)
+	}
+	if runState != "sandbox_running" {
+		t.Fatalf("run state = %q, want sandbox_running during reclaim", runState)
+	}
+
+	// 旧 attempt 的结果必须被栅栏拒绝，不能覆盖新 attempt。
+	if err := fx.store.FinishSandboxTask(ctx, old, sandboxObservation(), nil, "completed", map[string]any{
+		"stage_states": map[string]string{"sandbox": "completed"},
+	}); err == nil {
+		t.Fatal("stale attempt must not finish the task")
+	}
+	var taskState string
+	var attempt int
+	if err := fx.store.pool.QueryRow(ctx, `SELECT state, attempt FROM sandbox_tasks WHERE id=$1`, old.ID).Scan(&taskState, &attempt); err != nil {
+		t.Fatal(err)
+	}
+	if taskState != "running" || attempt != reclaimed.Attempt {
+		t.Fatalf("task state=%q attempt=%d, want running attempt %d", taskState, attempt, reclaimed.Attempt)
+	}
+
+	if err := fx.store.FinishSandboxTask(ctx, reclaimed, sandboxObservation(), nil, "completed", map[string]any{
+		"stage_states": map[string]string{"sandbox": "completed"},
+	}); err != nil {
+		t.Fatalf("reclaimed attempt must be able to finish: %v", err)
+	}
+	if err := fx.store.pool.QueryRow(ctx, `SELECT state FROM assessment_runs WHERE id=$1 AND organization_id=$2`, fx.runID, fx.org).Scan(&runState); err != nil {
+		t.Fatal(err)
+	}
+	if runState != "completed" {
+		t.Fatalf("run state = %q, want completed", runState)
+	}
+}
+
+func TestCancelSandboxTaskStaleAttemptDoesNotFinalizeRun(t *testing.T) {
+	fx := newSandboxCompletionFixture(t)
+	ctx := context.Background()
+	old := fx.task
+	if _, err := fx.store.pool.Exec(ctx, `UPDATE sandbox_tasks SET lease_expires_at=now()-interval '1 minute' WHERE id=$1`, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed, err := fx.store.ClaimSandboxTask(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.store.CancelSandboxTask(ctx, old, "stale_cancel"); err != nil {
+		t.Fatal(err)
+	}
+	var runState, taskState string
+	var attempt int
+	if err := fx.store.pool.QueryRow(ctx, `SELECT state FROM assessment_runs WHERE id=$1 AND organization_id=$2`, fx.runID, fx.org).Scan(&runState); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.store.pool.QueryRow(ctx, `SELECT state, attempt FROM sandbox_tasks WHERE id=$1`, old.ID).Scan(&taskState, &attempt); err != nil {
+		t.Fatal(err)
+	}
+	if runState != "sandbox_running" || taskState != "running" || attempt != reclaimed.Attempt {
+		t.Fatalf("stale cancel must be a no-op: run=%q task=%q attempt=%d", runState, taskState, attempt)
+	}
+	if err := fx.store.CancelSandboxTask(ctx, reclaimed, "sandbox_disabled"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.store.pool.QueryRow(ctx, `SELECT state FROM assessment_runs WHERE id=$1 AND organization_id=$2`, fx.runID, fx.org).Scan(&runState); err != nil {
+		t.Fatal(err)
+	}
+	if runState != "completed" {
+		t.Fatalf("run state = %q, want finalized completed", runState)
+	}
+}
+
 func TestRunMaxSeverityAndStageStatesAreTenantScoped(t *testing.T) {
 	fx := newSandboxCompletionFixture(t)
 	ctx := context.Background()
