@@ -24,14 +24,11 @@ type Provider struct {
 	Protocol   string `yaml:"protocol" json:"protocol"`
 	BaseURL    string `yaml:"base_url" json:"base_url"`
 	SecretFile string `yaml:"secret_file" json:"secret_file"`
-	// CAFile optionally pins a private CA for self-hosted model endpoints.
-	CAFile string `yaml:"ca_file,omitempty" json:"ca_file,omitempty"`
 	// MaxTokensField selects the output-cap request field for OpenAI-compatible
 	// providers: max_tokens (broad compatibility, default) or
 	// max_completion_tokens (newer OpenAI reasoning models).
 	MaxTokensField string `yaml:"max_tokens_field,omitempty" json:"max_tokens_field,omitempty"`
 	Secret         string `yaml:"-" json:"-"`
-	CAPEM          []byte `yaml:"-" json:"-"`
 	// Private models require deployment approval of precise IP ranges. Link-local,
 	// multicast, unspecified and metadata ranges are never implicitly enabled.
 	AllowedPrivateCIDRs []string `yaml:"allowed_private_cidrs" json:"allowed_private_cidrs,omitempty"`
