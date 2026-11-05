@@ -112,10 +112,11 @@ func (w *AssessmentWorker) ProcessOne(ctx context.Context) (bool, error) {
 	if store, ok := w.store.(assessment.FastStageStore); ok {
 		// findings、阶段状态与 sandbox_tasks 任务必须同事务提交，避免崩溃后
 		// 留下等待沙箱却没有任务的 run。
-		if err := store.CompleteFastStage(finishCtx, run, findings, finalState, details, sandboxTask); err != nil {
+		created, err := store.CompleteFastStage(finishCtx, run, findings, finalState, details, sandboxTask)
+		if err != nil {
 			return true, err
 		}
-		if sandboxTask != nil {
+		if created && sandboxTask != nil {
 			assessment.WriteSandboxEnqueueAudit(finishCtx, w.logger, w.audit, run.OrganizationID,
 				assessment.SystemAuditActor, run.ID, sandboxTask.Origin, sandboxTask.TriggerMode,
 				sandboxTask.PolicyRevision, "fast_stage")

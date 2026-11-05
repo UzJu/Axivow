@@ -1,0 +1,15 @@
+# Axivow Sandbox Runner 配置示例（仅专用 Linux 节点；不含密钥原文）
+# 仅通过 --config 指定；禁止环境变量覆盖。未知字段会导致启动失败。
+# 路径相对本配置文件目录解析；生产部署使用绝对路径或只读挂载。
+listen: "0.0.0.0:9443"
+cert_file: "secrets/sandbox-runner.pem"
+key_file: "secrets/sandbox-runner-key.pem"
+client_ca_file: "secrets/sandbox-client-ca.pem"
+docker: "/usr/bin/docker"
+# 必须是 repo@sha256:<64 hex> 的固定 digest；禁止 latest 或可漂移标签。
+image: "registry.example/axivow/sandbox-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+models_file: "models.yaml"
+model_profile: "default"
+# 1-8；省略或 0 使用默认 2。启动时用 docker info 校验节点至少提供
+# concurrency × 1 CPU 与 concurrency × 512 MiB。
+concurrency: 2

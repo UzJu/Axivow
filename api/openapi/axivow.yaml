@@ -4068,8 +4068,8 @@ paths:
         - { in: path, name: id, required: true, schema: { type: string } }
         - in: query
           name: attempt
-          schema: { type: integer, minimum: 1 }
-          description: 指定执行尝试；省略返回最新一次
+          schema: { type: integer }
+          description: 指定执行尝试；仅在大于 0 时按 attempt 过滤，省略、非数字或非正数返回最新一次
       responses:
         '200':
           description: 沙箱证据
@@ -4087,12 +4087,12 @@ paths:
       summary: 技能评估自动与沙箱设置
       description: >-
         返回组织生效的自动评估/沙箱开关、来源（yaml 部署默认或 organization 组织覆盖）
-        与 Runner readiness。queue 为部署级队列快照；统计失败时省略 queue 并置
-        queue_error=true，设置本身仍可正常读取。
+        与 sandbox.configured（仅表示 sandbox.url 已配置，不代表 Runner 可达）。
+        queue 为部署级队列快照；统计失败时省略 queue 并置 queue_error=true，设置本身仍可正常读取。
       x-permission: findings:read
       responses:
         '200':
-          description: 生效设置与 Runner 状态
+          description: 生效设置与沙箱配置状态
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SkillAssessmentSettingsEnvelope' }
@@ -5000,7 +5000,7 @@ components:
       type: object
       required: [configured]
       properties:
-        configured: { type: boolean, description: 部署是否配置了 sandbox.url；false 时不能启用沙箱 }
+        configured: { type: boolean, description: 部署是否配置了 sandbox.url（Runner URL 已配置），不代表 Runner 当前可达或可用；false 时不能启用沙箱 }
         queue: { $ref: '#/components/schemas/SandboxQueue' }
         queue_error:
           type: boolean

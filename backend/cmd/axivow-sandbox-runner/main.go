@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -31,6 +32,8 @@ type configuration struct {
 	Image        string `yaml:"image"`
 	ModelsFile   string `yaml:"models_file"`
 	ModelProfile string `yaml:"model_profile"`
+	// Concurrency 是同一 Runner 进程允许并行执行的容器数；0 使用默认值 2。
+	Concurrency int `yaml:"concurrency"`
 }
 
 func run(ctx context.Context, path string) error {
@@ -77,12 +80,22 @@ func run(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	runner, err := sandbox.NewRunner(c.Docker, c.Image, c.ModelProfile, models)
+	concurrency := c.Concurrency
+	if concurrency == 0 {
+		concurrency = sandbox.DefaultConcurrency
+	}
+	if concurrency < 1 || concurrency > sandbox.MaxConcurrency {
+		return fmt.Errorf("Runner concurrency 必须在 1 到 %d 之间，实际 %d", sandbox.MaxConcurrency, concurrency)
+	}
+	runner, err := sandbox.NewRunner(c.Docker, c.Image, c.ModelProfile, models, concurrency)
 	if err != nil {
 		return err
 	}
 	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	if err := runner.ValidateCapacity(startup); err != nil {
+		return err
+	}
 	if err := runner.Cleanup(startup); err != nil {
 		return errors.New("Runner 容器对账失败")
 	}

@@ -74,13 +74,17 @@ func TestAssessmentFastStageCreatesSandboxTaskAndKeepsRunPending(t *testing.T) {
 		ContentHash: "h1", Category: "test", Severity: assessment.SeverityLow,
 		Detector: "static", DetectorVersion: "static-test",
 	}
-	if err := store.CompleteFastStage(ctx, claimed, []assessment.Finding{finding}, assessment.RunSandboxPending,
+	created, err := store.CompleteFastStage(ctx, claimed, []assessment.Finding{finding}, assessment.RunSandboxPending,
 		map[string]any{"stage_states": map[string]string{"static": "completed", "sandbox": "pending"}},
 		&assessment.SandboxTaskSpec{
 			OrganizationID: org, AssessmentRunID: run.ID, ContentHash: "h1",
 			PolicyRevision: "p1", TriggerMode: "all", Origin: "auto",
-		}); err != nil {
+		})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !created {
+		t.Fatal("sandbox task insert must report created")
 	}
 	current, err := store.GetRun(ctx, org, run.ID)
 	if err != nil || current.State != assessment.RunSandboxPending {
@@ -114,7 +118,7 @@ func TestAssessmentFastStageCreatesSandboxTaskAndKeepsRunPending(t *testing.T) {
 	if err != nil || terminal.ID != terminalRun.ID {
 		t.Fatalf("terminal claim=%+v err=%v", terminal, err)
 	}
-	if err := store.CompleteFastStage(ctx, terminal, nil, assessment.RunCompleted, map[string]any{"stage_states": map[string]string{"static": "completed"}}, nil); err != nil {
+	if _, err := store.CompleteFastStage(ctx, terminal, nil, assessment.RunCompleted, map[string]any{"stage_states": map[string]string{"static": "completed"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	done, err := store.GetRun(ctx, org, terminalRun.ID)

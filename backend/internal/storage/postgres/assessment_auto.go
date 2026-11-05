@@ -250,19 +250,21 @@ WHERE assessment_run_id=$1 AND organization_id=$2
 		spec.AssessmentRunID, spec.OrganizationID, spec.PolicyRevision); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, `
+	inserted, err := tx.Exec(ctx, `
 INSERT INTO sandbox_tasks
   (organization_id, assessment_run_id, content_hash, policy_revision, trigger_mode, origin, priority)
 VALUES ($1,$2,$3,$4,$5,$6,$7)
 ON CONFLICT (assessment_run_id, policy_revision) DO NOTHING`,
 		spec.OrganizationID, spec.AssessmentRunID, spec.ContentHash, spec.PolicyRevision,
-		spec.TriggerMode, spec.Origin, spec.Priority); err != nil {
+		spec.TriggerMode, spec.Origin, spec.Priority)
+	if err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	return true, nil
+	// 只有真正插入队列行才算“新建任务”；幂等冲突不应触发 enqueue 审计。
+	return inserted.RowsAffected() == 1, nil
 }
 
 // MarkSandboxStage 在终态 run 上记录沙箱阶段状态（not_triggered/deferred），

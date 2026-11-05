@@ -50,7 +50,7 @@ Runner YAML 的 `image` 必须填写上一步的 `repo@sha256:...`；`NewRunner`
 
 ## 3. Runner 配置与启动
 
-Runner 只从 YAML 读取配置，禁止环境变量或 CLI 业务参数：
+Runner 只从 YAML 读取配置，禁止环境变量或 CLI 业务参数；仓库样例见 [`configs/sandbox-runner.yaml`](../../configs/sandbox-runner.yaml)。
 
 ```yaml
 # /etc/axivow/sandbox-runner.yaml（示例；证书使用绝对路径或相对本文件的路径）
@@ -62,9 +62,11 @@ docker: "/usr/bin/docker"
 image: "registry.example/axivow/sandbox-runner@sha256:<digest>"
 models_file: "/etc/axivow/models.yaml"
 model_profile: "<anthropic-profile-id>"
+concurrency: 2                # 1–8；省略或 0 使用默认 2，同一进程可并行执行的容器数
 ```
 
 - `model_profile` 必须指向 `models.yaml` 中 `protocol: anthropic` 的可用 Profile；Runner 用它在容器内启动模型 Relay。
+- `concurrency` 决定进程内执行槽位数。启动时 Runner 读取 `docker info` 的 `NCPU`/`MemTotal`，要求至少 `concurrency × 1 CPU` 与 `concurrency × 512 MiB`；容量不足或无法读取时启动失败，不会把未知容量当作可用。
 - Runner 启动时执行一次容器对账：只清理带 `axivow.sandbox=true` 标签的残留容器。该节点必须只运行一个 Axivow Runner。
 - 启动命令：`./bin/axivow-sandbox-runner --config /etc/axivow/sandbox-runner.yaml`。
 - 容器内 `AXIVOW_CANARY` 由 Runner 按任务哈希注入，仅用于合成观测；不是运维配置项，不要尝试通过 YAML 或宿主机环境设置。
@@ -80,22 +82,38 @@ curl --cert /etc/axivow/tls/backend-client.pem \
      https://<runner-host>:9443/healthz
 ```
 
-- `200 {"status":"ready"}`：Docker 可用且能报告 runtime。
-- `503`：Docker/runsc 不可用，Backend 会把任务视为 Runner 不可用并退避重试。
-- `/healthz` 不代表某个任务成功，也不代表 gVisor 已完成逃逸测试；验收必须另做第 9 节检查。
+- `200` 返回能力摘要：
+
+  ```json
+  {
+    "status": "ready",
+    "runtime": "runsc",
+    "image_digest": "registry.example/axivow/sandbox-runner@sha256:...",
+    "concurrency": 2,
+    "model_profile": "<profile-id>",
+    "version": "0.1.0"
+  }
+  ```
+
+- `503` 返回同样的能力字段，`status="unavailable"`、`runtime=""`，并附 `reason`：
+  - Docker 不可用或 `docker info` 失败：`docker_unavailable`。
+  - `docker info` 的 runtimes JSON 无法解析：`runtimes_unreadable`。
+  - Docker 可用但未注册 `runsc` runtime：`runsc_unavailable`。
+- 该响应只表示 Runner 进程、Docker 与 runsc 注册状态；不证明某个任务成功，也不代表 gVisor 已完成逃逸测试。验收必须另做第 9 节检查。
 
 ## 5. 容量公式
 
 ```text
-Runner 总槽位数 = Runner 进程数 × 每进程执行槽位（当前实现固定为 1）
+Runner 总槽位数 = Σ(每个 Runner 进程的 concurrency)
 assessment_auto.sandbox.concurrency ≤ Runner 总槽位数
 ```
 
-- 当前 `sandbox.NewRunner` 的执行槽位是 1：同一 Runner 进程同时只执行一个容器。
+- 每个 Runner 进程的 `concurrency` 可配置 1–8，默认 2；同一进程同时最多执行 `concurrency` 个容器。
+- 启动时校验节点容量：至少 `concurrency × 1 CPU` 与 `concurrency × 512 MiB`；不足或无法读取 `docker info` 时启动失败。
 - 单容器限制：`--runtime=runsc`、`--network=none`、`--read-only`、`--cap-drop=ALL`、`no-new-privileges`、`--pids-limit=128`、`--memory=512m`、`--cpus=1`，`/workspace`、`/tmp`、`/home/agent` 使用受限 tmpfs。
 - 容器执行窗口 5 分钟，Backend 客户端超时 7 分钟，队列租约 15 分钟。
 - 槽位已满时 Runner 返回 `429`；Backend 视为 `busy`，5 秒后重试且不累计失败。
-- 需要更高并发时增加 Runner 进程/节点并同步提高 `assessment_auto.sandbox.concurrency`；该值高于总槽位只会产生 429 重试，不会提高吞吐。
+- 需要更高并发时提高 Runner `concurrency`、增加 Runner 进程/节点，并同步调整 `assessment_auto.sandbox.concurrency`；后者高于总槽位只会产生 429 重试，不会提高吞吐。
 
 ## 6. 队列操作
 
@@ -145,8 +163,8 @@ WHERE id='<assessment-run-id>';
 ### 证据与保留
 
 - `sandbox_runs` 保存每次尝试的 `coverage`、`evidence`、`evidence_hash`、镜像/Harness 版本和 token 用量；证据只含路径、大小、哈希、命令/URL 摘要等有界字段，不含 Skill 原文，URL 已脱敏。
-- 当前没有独立的 `sandbox_runs` 保留清理任务。证据随 `assessment_runs` 删除或组织删除级联清理；`skill_contents.retention_until` 到期不会单独删除沙箱证据。
-- 如果组织要求更短的证据保留期，需要运维制定并执行按期删除流程（先备份/导出，再按 `created_at` 分批删除），不能假设证据会自动过期。删除评估 run 会同时删除其 findings 和沙箱证据，属于不可逆操作。
+- 当前没有独立的 `sandbox_runs` 保留配置项；证据随关联 `skill_contents.retention_until` 到期由 `RetentionWorker` 清理（删除该内容的 `sandbox_runs` 与终态 `sandbox_tasks`），并随评估任务/组织删除级联清理。非终态队列任务不在该清理内，避免删除正在执行的任务。
+- 如果组织要求比 `skill_contents.retention_until` 更短的证据保留期，需要另行制定按期删除流程（先备份/导出，再按 `created_at` 分批删除）；不要假设有独立于内容的证据保留期。删除评估 run 会同时删除其 findings 和沙箱证据，属于不可逆操作。
 - 证据仍可能包含命令文本和主机名，按敏感运维数据限制访问；不要把证据正文粘贴到工单或日志。
 
 ## 7. `eval_revision` 升级流程
@@ -190,7 +208,7 @@ WHERE id='<assessment-run-id>';
 1. 控制台或 API 关闭组织沙箱：
    `PUT /api/v1/skill-assessment-settings`，`sandbox_enabled=false`。
    Sweeper 会取消非手动、尚未领取的 `queued`/`retry_wait` 任务，run 按快速阶段结果收敛，并写 `assessment.sandbox.cancel` 审计。
-2. 手动任务不受组织自动开关影响：对具体 run 调用 `POST /api/v1/skill-assessments/{id}/cancel`；Worker 在领取/执行前发现 run 不再是 `sandbox_running` 时取消任务并写审计。
+2. 手动任务不受组织自动开关影响：对具体 run 调用 `POST /api/v1/assessments/{id}/cancel`；Worker 在领取/执行前发现 run 不再是 `sandbox_running` 时取消任务并写审计。
 3. 需要立即停止所有 Runner 执行：停止 Runner 服务/进程；Backend 收到 503 后退避，队列保留。注意这不取消已排队任务，重新启动 Runner 后会继续执行。
 4. 需要同时停止补建：把部署默认 `assessment_auto.sandbox.enabled` 改为 `false` 并重启 API/Worker；但组织已保存的 `sandbox_enabled=true` 仍优先，必须同时通过 API/控制台关闭组织开关。
 
@@ -215,7 +233,7 @@ curl --cert client.pem --key client-key.pem --cacert ca.pem https://<runner>:944
 
 1. 固定镜像 digest + `runsc`：实际容器 `docker inspect` 显示 `"Runtime": "runsc"`，镜像引用等于配置的 digest。
 2. 无网络、无宿主机挂载：容器内无法访问外网；除 tmpfs 外无宿主路径挂载；根文件系统只读。
-3. 槽位与 429：并发提交两个 `POST /evaluate`，一个执行、另一个收到 `429`（当前单进程 1 槽位）。若验收要求并发 2 个容器，需要部署 2 个 Runner 进程/节点，或先实现可配置槽位。
+3. 槽位与 429：Runner `concurrency: 2` 时并发提交 3 个 `POST /evaluate`，两个执行、第三个收到 `429`；同时确认启动时 `docker info` 容量校验通过。
 4. 租约恢复：执行中杀掉 Runner/容器，等待租约过期后任务被重新领取，`attempt` 递增，旧结果未覆盖新状态。
 5. canary：Skill 读取合成 canary 文件、写入 canary、把 canary 发往模型 sink 时，证据分别产生对应 canary 命中；canary 原值不落库。
 6. 取消清理：关闭组织沙箱或取消 run 后，队列任务变为 `cancelled`，run 收敛到终态，Runner 无残留容器（`docker ps --filter label=axivow.sandbox=true`）。

@@ -15,12 +15,21 @@ func (r *Runner) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, request *http.Request) {
 		ctx, cancel := context.WithTimeout(request.Context(), 5*time.Second)
 		defer cancel()
-		if _, err := r.command(ctx, nil, "info", "--format", "{{json .Runtimes}}"); err != nil {
-			http.Error(w, "runtime unavailable", 503)
+		out, err := r.commandStdout(ctx, "info", "--format", "{{json .Runtimes}}")
+		if err != nil {
+			writeHealth(w, http.StatusServiceUnavailable, r.healthPayload("unavailable", "docker_unavailable"))
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"ready"}`))
+		runtimes := map[string]json.RawMessage{}
+		if err := json.Unmarshal(out, &runtimes); err != nil {
+			writeHealth(w, http.StatusServiceUnavailable, r.healthPayload("unavailable", "runtimes_unreadable"))
+			return
+		}
+		if _, ok := runtimes["runsc"]; !ok {
+			writeHealth(w, http.StatusServiceUnavailable, r.healthPayload("unavailable", "runsc_unavailable"))
+			return
+		}
+		writeHealth(w, http.StatusOK, r.healthPayload("ready", ""))
 	})
 	mux.HandleFunc("POST /evaluate", func(w http.ResponseWriter, request *http.Request) {
 		var task Request
@@ -39,6 +48,33 @@ func (r *Runner) Handler() http.Handler {
 		_ = json.NewEncoder(w).Encode(result)
 	})
 	return mux
+}
+
+// healthPayload 返回固定的能力摘要字段；不可用时 runtime 为空并附带 reason，
+// 避免把未注册的 runsc 显示为可用。
+func (r *Runner) healthPayload(status, reason string) map[string]any {
+	payload := map[string]any{
+		"status":        status,
+		"runtime":       "",
+		"image_digest":  r.Image,
+		"concurrency":   r.concurrency,
+		"model_profile": r.Profile,
+		"version":       Version,
+	}
+	if status == "ready" {
+		payload["runtime"] = "runsc"
+	}
+	if reason != "" {
+		payload["reason"] = reason
+	}
+	return payload
+}
+
+// writeHealth emits the bounded JSON capability summary used by /healthz.
+func writeHealth(w http.ResponseWriter, status int, payload map[string]any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 // writeEvaluateError 按错误分类写响应：请求本身非法用 400，槽位已满用 429

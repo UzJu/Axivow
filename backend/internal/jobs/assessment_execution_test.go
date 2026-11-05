@@ -39,12 +39,12 @@ func (f *fakeFastStore) InsertFindings(context.Context, string, []assessment.Fin
 func (f *fakeFastStore) UpdateRunState(context.Context, string, assessment.RunState) error {
 	return nil
 }
-func (f *fakeFastStore) CompleteFastStage(_ context.Context, _ assessment.Run, findings []assessment.Finding, state assessment.RunState, details map[string]any, task *assessment.SandboxTaskSpec) error {
+func (f *fakeFastStore) CompleteFastStage(_ context.Context, _ assessment.Run, findings []assessment.Finding, state assessment.RunState, details map[string]any, task *assessment.SandboxTaskSpec) (bool, error) {
 	f.task = task
 	f.final = state
 	f.details = details
 	f.saved = findings
-	return nil
+	return task != nil, nil
 }
 
 type failEvaluator struct{ t *testing.T }
