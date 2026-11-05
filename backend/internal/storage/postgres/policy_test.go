@@ -185,7 +185,7 @@ func TestPublishedPolicyBundle(t *testing.T) {
 	if bundle.Runtime.Mode != dlp.ModeObserve || bundle.Sensitive.Mode != dlp.ModeBlock {
 		t.Fatalf("runtime/sensitive mode = %q/%q，期望 observe/block", bundle.Runtime.Mode, bundle.Sensitive.Mode)
 	}
-	if len(bundle.Sensitive.Detectors) != 1 || len(bundle.Sensitive.Rules) != 1 || !bundle.Sensitive.CaptureOriginal {
+	if len(bundle.Sensitive.Detectors) != 1 || len(bundle.Sensitive.Rules) != 0 || !bundle.Sensitive.CaptureOriginal {
 		t.Fatalf("sensitive section = %+v", bundle.Sensitive)
 	}
 

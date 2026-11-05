@@ -66,9 +66,20 @@ func dropFact(doc *analyzerDoc) {
 	drop := -1
 	lowest := int(^uint(0) >> 1)
 	for i := range doc.Facts {
+		if protectedFactView(doc.Facts[i]) {
+			continue
+		}
 		if doc.Facts[i].Priority < lowest {
 			lowest = doc.Facts[i].Priority
 			drop = i
+		}
+	}
+	if drop < 0 {
+		for i := range doc.Facts {
+			if doc.Facts[i].Priority < lowest {
+				lowest = doc.Facts[i].Priority
+				drop = i
+			}
 		}
 	}
 	if drop < 0 {
@@ -94,6 +105,14 @@ func dropFact(doc *analyzerDoc) {
 		return
 	}
 	doc.Facts = append(doc.Facts[:drop], doc.Facts[drop+1:]...)
+}
+
+func protectedFactView(view factView) bool {
+	text := view.Text
+	if text == "" && view.Data != nil {
+		text = view.Data.Excerpt
+	}
+	return instructionCarrierPattern.MatchString(text)
 }
 
 func factViewTextLen(view factView) int {

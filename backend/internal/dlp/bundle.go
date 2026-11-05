@@ -110,7 +110,6 @@ type bundleSensitiveDoc struct {
 	Mode            string         `yaml:"mode"`
 	Scope           bundleScopeDoc `yaml:"scope"`
 	Detectors       []Detector     `yaml:"detectors"`
-	Rules           []renderedRule `yaml:"rules"`
 	CaptureOriginal bool           `yaml:"captureOriginal"`
 }
 
@@ -179,7 +178,6 @@ func RenderPolicyBundle(runtime RuntimeSection, sensitive SensitiveSection) (str
 		Mode:            sensitive.Mode,
 		Scope:           bundleScopeDoc{Products: scopeProducts(sensitive.Products)},
 		Detectors:       sortedDetectors,
-		Rules:           renderRules(sensitive.Rules),
 		CaptureOriginal: sensitive.CaptureOriginal,
 	}
 
@@ -283,15 +281,35 @@ func BuildPolicyBundleFromPublishedWithJudgment(runtimeVersion, runtimeYAML stri
 // runtime section。运行时策略只接受 mode/scope/judgment；旧的 detectors、
 // rules 或 builtinRules 字段会被明确拒绝。
 func RuntimeSectionFromPolicyYAML(version, yamlText string) (RuntimeSection, error) {
-	mode, products, judgment, err := ParseRuntimePolicyConfig(yamlText)
-	if err != nil {
-		return RuntimeSection{}, err
+	// Legacy runtime policies may still carry detectors/rules from before the
+	// rule retirement. They are read-only here and are deliberately NOT copied
+	// into the bundle; new writes are still rejected by ParseRuntimePolicyConfig.
+	var doc struct {
+		APIVersion string `yaml:"apiVersion"`
+		Kind       string `yaml:"kind"`
+		Spec       struct {
+			Mode     string           `yaml:"mode"`
+			Scope    bundleScopeDoc   `yaml:"scope"`
+			Judgment *JudgmentSection `yaml:"judgment"`
+		} `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
+		return RuntimeSection{}, fmt.Errorf("解析策略 YAML: %w", err)
+	}
+	if doc.APIVersion != PolicyAPIVersion {
+		return RuntimeSection{}, fmt.Errorf("apiVersion 必须是 %s", PolicyAPIVersion)
+	}
+	if doc.Kind != PolicyKind {
+		return RuntimeSection{}, fmt.Errorf("kind 必须是 %s", PolicyKind)
+	}
+	if doc.Spec.Mode != ModeObserve && doc.Spec.Mode != ModeBlock {
+		return RuntimeSection{}, fmt.Errorf("runtime.mode 必须是 observe 或 block")
 	}
 	return RuntimeSection{
 		Version:  bundleSectionVersion(version),
-		Mode:     mode,
-		Products: products,
-		Judgment: judgment,
+		Mode:     doc.Spec.Mode,
+		Products: doc.Spec.Scope.Products,
+		Judgment: doc.Spec.Judgment,
 	}, nil
 }
 
