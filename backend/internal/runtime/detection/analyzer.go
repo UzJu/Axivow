@@ -199,6 +199,9 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 	for attempt := 0; attempt < 2; attempt++ {
 		result, err = model.Generate(ctx, a.Config.ProfileID, analyzerSystemPrompt(), string(raw))
 		if err != nil {
+			if attempt == 0 && (strings.Contains(err.Error(), "invalid output") || strings.Contains(err.Error(), "truncated")) {
+				continue
+			}
 			return AnalyzeResult{}, fmt.Errorf("model_generate: %w", err)
 		}
 		totalInput += result.InputTokens

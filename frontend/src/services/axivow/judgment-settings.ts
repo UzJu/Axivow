@@ -79,8 +79,6 @@ export type RuntimeJudgmentSettings = {
   /** AI 语义全链路检测：家族级 findings、覆盖率门禁与 fast/deep。 */
   semantic_detection_enabled: boolean;
   detection_plan: DetectionPlan;
-  /** D2 规则退役开关：关闭后规则仍记录策略决定，但不再创建规则告警。 */
-  rule_alerts_enabled: boolean;
   updated_at?: string;
 };
 
