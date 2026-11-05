@@ -377,14 +377,6 @@ export default function JudgmentSettingsCard({
           >
             <InputNumber min={1} max={16} />
           </Form.Item>
-          <Form.Item
-            name="rule_alerts_enabled"
-            label="保留规则告警"
-            valuePropName="checked"
-            tooltip="关闭后规则仍作为策略决定/联锁运行，但不再创建规则告警；AI findings 仍会投影告警"
-          >
-            <Switch />
-          </Form.Item>
         </Space>
         <Space wrap size="large" align="start">
           <Form.Item
