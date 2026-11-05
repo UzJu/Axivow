@@ -40,9 +40,12 @@ type Profile struct {
 	ID               string `yaml:"id" json:"id"`
 	Provider         string `yaml:"provider" json:"provider"`
 	Model            string `yaml:"model" json:"model"`
-	TimeoutSeconds   int    `yaml:"timeout_seconds" json:"timeout_seconds"`
-	MaxOutputTokens  int    `yaml:"max_output_tokens" json:"max_output_tokens"`
-	MaxConcurrency   int    `yaml:"max_concurrency" json:"max_concurrency"`
+	// Kind is "text" (default) or "embedding". Embedding profiles use the
+	// OpenAI-compatible /embeddings route and may omit max_output_tokens.
+	Kind            string `yaml:"kind,omitempty" json:"kind,omitempty"`
+	TimeoutSeconds  int    `yaml:"timeout_seconds" json:"timeout_seconds"`
+	MaxOutputTokens int    `yaml:"max_output_tokens" json:"max_output_tokens"`
+	MaxConcurrency  int    `yaml:"max_concurrency" json:"max_concurrency"`
 }
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
@@ -100,12 +103,29 @@ func (c Config) Validate() error {
 		if p.DailyTokenBudget < 0 {
 			return errors.New("模型每日 token 预算不能为负数")
 		}
-		if strings.TrimSpace(p.Model) == "" || len(p.Model) > 256 || p.TimeoutSeconds < 1 || p.TimeoutSeconds > 120 || p.MaxOutputTokens < 1 || p.MaxOutputTokens > 16384 || p.MaxConcurrency < 1 || p.MaxConcurrency > 32 {
+		kind := p.Kind
+		if kind == "" {
+			kind = "text"
+		}
+		if kind != "text" && kind != "embedding" {
+			return errors.New("模型 Profile kind 必须是 text 或 embedding")
+		}
+		if kind == "text" && p.MaxOutputTokens < 1 {
+			return errors.New("文本模型 Profile 必须设置 max_output_tokens")
+		}
+		if strings.TrimSpace(p.Model) == "" || len(p.Model) > 256 || p.TimeoutSeconds < 1 || p.TimeoutSeconds > 120 || p.MaxOutputTokens < 0 || p.MaxOutputTokens > 16384 || p.MaxConcurrency < 1 || p.MaxConcurrency > 32 {
 			return errors.New("模型 Profile 的模型、超时、输出或并发限制无效")
 		}
 	}
-	if c.DefaultProfile != "" && !profiles[c.DefaultProfile] {
-		return errors.New("default_profile 引用不存在")
+	if c.DefaultProfile != "" {
+		for _, p := range c.Profiles {
+			if p.ID == c.DefaultProfile && p.Kind == "embedding" {
+				return errors.New("default_profile 不能是 embedding Profile")
+			}
+		}
+		if !profiles[c.DefaultProfile] {
+			return errors.New("default_profile 引用不存在")
+		}
 	}
 	return nil
 }

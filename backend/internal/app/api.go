@@ -118,8 +118,9 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	}
 	modelManager.WithLedger(store)
 	judgeRunner := &judgment.Runner{
-		Store:  store,
-		Models: func() (judgment.Model, error) { return modelManager.Current() },
+		Store:           store,
+		Models:          func() (judgment.Model, error) { return modelManager.Current() },
+		EmbeddingSource: embeddingSource(modelManager),
 		Config: judgment.Config{
 			ProfileID:                   cfg.RuntimeJudgment.ProfileID,
 			DataPolicy:                  judgment.DataPolicy(cfg.RuntimeJudgment.DataPolicy),
@@ -534,7 +535,7 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		RecentWindowEvents:          cfg.RuntimeJudgment.SessionMemory.RecentWindowEvents,
 		RelevanceLimit:              cfg.RuntimeJudgment.SessionMemory.RelevanceLimit,
 		SessionMemoryMaxInputTokens: cfg.RuntimeJudgment.SessionMemory.MaxInputTokens,
-	}, time.Duration(cfg.RuntimeJudgment.IntervalSeconds)*time.Second).WithConcurrency(2)
+	}, time.Duration(cfg.RuntimeJudgment.IntervalSeconds)*time.Second).WithEmbeddingSource(embeddingSource(models)).WithConcurrency(2)
 	go func() {
 		if err := judgmentWorker.Run(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("研判 Worker 退出", "error", err)

@@ -1,6 +1,7 @@
 package detection
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"net/url"
@@ -37,6 +38,7 @@ type FlowOptions struct {
 	EnableCounterfactual bool
 	MinScore             float64
 	MaxSignals           int
+	Embedder             Embedder
 }
 
 func DefaultFlowOptions() FlowOptions {
@@ -52,11 +54,40 @@ var outboundCommand = regexp.MustCompile(`(?i)\b(curl|wget|nc|ncat|netcat|scp|sf
 // with the same interface as future provider embeddings). L3 reports whether
 // the signal disappears when the source fact is removed.
 func ComputeFlows(facts []Fact, opts FlowOptions) []FlowSignal {
+	return ComputeFlowsContext(context.Background(), facts, opts)
+}
+
+// ComputeFlowsContext runs L2 with the configured embedding provider. A
+// provider failure falls back to the local feature-hashed embedding; it never
+// suppresses a deterministic L0/L1 signal.
+func ComputeFlowsContext(ctx context.Context, facts []Fact, opts FlowOptions) []FlowSignal {
 	if opts.MaxSignals <= 0 {
 		opts.MaxSignals = 32
 	}
 	if opts.MinScore <= 0 {
 		opts.MinScore = 0.35
+	}
+	vectors := map[string][]float32{}
+	if opts.EnableSemantic && opts.Embedder != nil {
+		texts := make([]string, 0, len(facts))
+		index := map[string]int{}
+		for _, fact := range facts {
+			text := fact.FactText()
+			if text == "" {
+				continue
+			}
+			if _, ok := index[text]; !ok {
+				index[text] = len(texts)
+				texts = append(texts, text)
+			}
+		}
+		if len(texts) > 0 {
+			if embedded, err := opts.Embedder.Embed(ctx, texts); err == nil && len(embedded) == len(texts) {
+				for text, i := range index {
+					vectors[text] = embedded[i]
+				}
+			}
+		}
 	}
 	var signals []FlowSignal
 	for i := range facts {
@@ -72,7 +103,7 @@ func ComputeFlows(facts []Fact, opts FlowOptions) []FlowSignal {
 			if !isRiskySink(sink) {
 				continue
 			}
-			signal, ok := flowBetween(source, sink, opts)
+			signal, ok := flowBetween(source, sink, opts, vectors)
 			if !ok {
 				continue
 			}
@@ -85,7 +116,7 @@ func ComputeFlows(facts []Fact, opts FlowOptions) []FlowSignal {
 	return dedupeFlows(signals)
 }
 
-func flowBetween(source, sink Fact, opts FlowOptions) (FlowSignal, bool) {
+func flowBetween(source, sink Fact, opts FlowOptions, vectors map[string][]float32) (FlowSignal, bool) {
 	if source.ObservedAt.After(sink.ObservedAt) && source.RawEventID != sink.RawEventID {
 		return FlowSignal{}, false
 	}
@@ -134,8 +165,11 @@ func flowBetween(source, sink Fact, opts FlowOptions) (FlowSignal, bool) {
 		// L2: feature-hashed vector embedding similarity. This is stronger
 		// than raw shingles for paraphrased/encoded text and is replaced by a
 		// provider embedder without changing the flow contract.
-		cosine := CosineSimilarity(EmbedText(source.FactText()), EmbedText(sink.FactText()))
-		if cosine > bestScore {
+		sourceVector, sinkVector := vectors[source.FactText()], vectors[sink.FactText()]
+		if len(sourceVector) == 0 || len(sinkVector) == 0 {
+			sourceVector, sinkVector = EmbedText(source.FactText()), EmbedText(sink.FactText())
+		}
+		if cosine := CosineSimilarity(sourceVector, sinkVector); cosine > bestScore {
 			bestScore = cosine
 		}
 	}

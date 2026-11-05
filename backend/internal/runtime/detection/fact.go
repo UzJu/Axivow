@@ -98,7 +98,8 @@ type Coverage struct {
 	Critic *CriticResult `json:"critic,omitempty"`
 	// Counterfactual records model-assisted L3 verification of a source->sink
 	// flow. Absence means it was not run, not that the flow was disproved.
-	Counterfactual *CounterfactualResult `json:"counterfactual,omitempty"`
+	Counterfactual  *CounterfactualResult  `json:"counterfactual,omitempty"`
+	Counterfactuals []CounterfactualResult `json:"counterfactuals,omitempty"`
 }
 
 const (

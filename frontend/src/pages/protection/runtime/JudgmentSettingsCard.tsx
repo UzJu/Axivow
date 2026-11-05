@@ -394,6 +394,20 @@ export default function JudgmentSettingsCard({
             <Switch />
           </Form.Item>
           <Form.Item
+            name={['detection_plan', 'counterfactual_max_flows']}
+            label="反事实 flow 上限"
+            tooltip="每次高风险分析最多验证多少条 source→sink；受模型调用预算约束"
+          >
+            <InputNumber min={0} max={10} />
+          </Form.Item>
+          <Form.Item
+            name={['detection_plan', 'embedding_profile']}
+            label="Embedding Profile"
+            tooltip="留空使用本地 feature-hash embedding；填写 models.yaml 中 kind=embedding 的 profile 可通过 /embeddings 做 L2"
+          >
+            <Input allowClear placeholder="留空使用本地 embedding" />
+          </Form.Item>
+          <Form.Item
             name={['detection_plan', 'behavior_baseline']}
             label="行为基线"
             valuePropName="checked"

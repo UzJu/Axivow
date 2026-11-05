@@ -27,6 +27,13 @@ func (w *JudgmentWorker) WithConcurrency(n int) *JudgmentWorker {
 	return w
 }
 
+// WithEmbeddingSource attaches the provider-backed L2 embedder. A nil source
+// keeps the deterministic local embedding fallback.
+func (w *JudgmentWorker) WithEmbeddingSource(source judgment.EmbeddingSource) *JudgmentWorker {
+	w.runner.EmbeddingSource = source
+	return w
+}
+
 func NewJudgmentWorker(logger *slog.Logger, store judgment.Store, models judgment.ModelSource, cfg judgment.Config, interval time.Duration) *JudgmentWorker {
 	if logger == nil {
 		logger = slog.Default()

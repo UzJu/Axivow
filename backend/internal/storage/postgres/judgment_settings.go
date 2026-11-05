@@ -120,6 +120,12 @@ FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(
 	if item.DetectionPlan.Mode == "" {
 		item.DetectionPlan = detection.DefaultPlan()
 	}
+	if item.DetectionPlan.CounterfactualMaxFlows == 0 {
+		item.DetectionPlan.CounterfactualMaxFlows = detection.DefaultPlan().CounterfactualMaxFlows
+	}
+	if item.DetectionPlan.MaxModelCallsPerTurn == 0 {
+		item.DetectionPlan.MaxModelCallsPerTurn = detection.DefaultPlan().MaxModelCallsPerTurn
+	}
 	return item, nil
 }
 
@@ -133,6 +139,12 @@ func (s *Store) SaveJudgmentSettings(ctx context.Context, orgID string, item jud
 	}
 	if item.DetectionPlan.Mode == "" {
 		item.DetectionPlan = detection.DefaultPlan()
+	}
+	if item.DetectionPlan.CounterfactualMaxFlows == 0 {
+		item.DetectionPlan.CounterfactualMaxFlows = detection.DefaultPlan().CounterfactualMaxFlows
+	}
+	if item.DetectionPlan.MaxModelCallsPerTurn == 0 {
+		item.DetectionPlan.MaxModelCallsPerTurn = detection.DefaultPlan().MaxModelCallsPerTurn
 	}
 	planJSON, err := json.Marshal(item.DetectionPlan)
 	if err != nil {

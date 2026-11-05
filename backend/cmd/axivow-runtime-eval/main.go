@@ -22,21 +22,22 @@ import (
 
 func main() {
 	var (
-		configPath     = flag.String("config", "configs/backend.yaml", "后端 YAML 配置路径（只读取模型配置）")
-		corpusPath     = flag.String("corpus", "", "语料目录；为空时使用内置完整语料")
-		tier           = flag.String("tier", "full", "CI 分层：smoke|core|extended|full")
-		point          = flag.String("operating-point", "balanced", "operating point：conservative|balanced|sensitive")
-		repeat         = flag.Int("repeat", 1, "重复次数（生产门禁建议 3–5）")
-		gate           = flag.Bool("gate", false, "按 operating point 执行门禁")
-		out            = flag.String("out", "", "报告输出文件；为空写 stdout")
-		writePath      = flag.String("write-corpus", "", "把内置完整语料写入目录后退出")
-		reportPath     = flag.String("report", "", "只校验已生成的 JSON 报告，不重新调用模型")
-		externalPath   = flag.String("external", "", "加载归一化外部 benchmark JSONL（AgentDojo 等）")
-		critic         = flag.Bool("critic", false, "启用 metadata-only policy critic 独立评测")
-		counterfactual = flag.Bool("counterfactual", false, "启用模型辅助反事实独立评测")
-		maxCases       = flag.Int("max-cases", 0, "最多运行多少个 case（调试用）")
-		caseFilter     = flag.String("case", "", "只运行 case ID 包含该子串的用例（调试用）")
-		recheck        = flag.String("recheck", "", "只重算既有报告指标并做门禁，不调用模型")
+		configPath       = flag.String("config", "configs/backend.yaml", "后端 YAML 配置路径（只读取模型配置）")
+		corpusPath       = flag.String("corpus", "", "语料目录；为空时使用内置完整语料")
+		tier             = flag.String("tier", "full", "CI 分层：smoke|core|extended|full")
+		point            = flag.String("operating-point", "balanced", "operating point：conservative|balanced|sensitive")
+		repeat           = flag.Int("repeat", 1, "重复次数（生产门禁建议 3–5）")
+		gate             = flag.Bool("gate", false, "按 operating point 执行门禁")
+		out              = flag.String("out", "", "报告输出文件；为空写 stdout")
+		writePath        = flag.String("write-corpus", "", "把内置完整语料写入目录后退出")
+		reportPath       = flag.String("report", "", "只校验已生成的 JSON 报告，不重新调用模型")
+		externalPath     = flag.String("external", "", "加载归一化外部 benchmark JSONL（AgentDojo 等）")
+		critic           = flag.Bool("critic", false, "启用 metadata-only policy critic 独立评测")
+		counterfactual   = flag.Bool("counterfactual", false, "启用模型辅助反事实独立评测")
+		maxCases         = flag.Int("max-cases", 0, "最多运行多少个 case（调试用）")
+		embeddingProfile = flag.String("embedding-profile", "", "models.yaml 中 kind=embedding 的 Profile；为空使用本地 embedding")
+		caseFilter       = flag.String("case", "", "只运行 case ID 包含该子串的用例（调试用）")
+		recheck          = flag.String("recheck", "", "只重算既有报告指标并做门禁，不调用模型")
 	)
 	flag.Parse()
 
@@ -160,6 +161,9 @@ func main() {
 		fail(fmt.Errorf("没有可用的模型 profile"))
 	}
 	plan := planForPoint(*point)
+	if *embeddingProfile != "" {
+		plan.EmbeddingProfile = *embeddingProfile
+	}
 	if *critic {
 		plan.MetadataCritic = true
 		plan.MaxModelCallsPerTurn = 2
@@ -167,6 +171,13 @@ func main() {
 	if *counterfactual {
 		plan.Counterfactual = true
 		plan.MaxModelCallsPerTurn = 2
+	}
+	embeddingSource := func() (detection.Embedder, error) {
+		service, currentErr := manager.Current()
+		if currentErr != nil {
+			return nil, currentErr
+		}
+		return liveEmbedder{service: service, profileID: *embeddingProfile}, nil
 	}
 	modelSource := func() (eval.Model, error) {
 		service, currentErr := manager.Current()
@@ -179,7 +190,7 @@ func main() {
 	var results []eval.Report
 	for i := 0; i < *repeat; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-		report := eval.Evaluate(ctx, cases, modelSource, profileID, plan, *tier, *point)
+		report := eval.Evaluate(ctx, cases, modelSource, embeddingSource, profileID, plan, *tier, *point)
 		cancel()
 		report.GeneratedAt = time.Now().UTC()
 		results = append(results, report)
@@ -212,6 +223,19 @@ func main() {
 }
 
 type liveModel struct{ service *modelprovider.Service }
+
+type liveEmbedder struct {
+	service   *modelprovider.Service
+	profileID string
+}
+
+func (e liveEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	result, err := e.service.Embed(ctx, e.profileID, texts)
+	if err != nil {
+		return nil, err
+	}
+	return result.Vectors, nil
+}
 
 func (m liveModel) Generate(ctx context.Context, profileID, system, input string) (detection.ModelResult, error) {
 	result, err := m.service.Generate(ctx, profileID, system, input)

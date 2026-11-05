@@ -54,9 +54,10 @@ func DefaultAnalyzerConfig() AnalyzerConfig {
 // returns family-scoped findings. It never executes tools and never trusts the
 // context as instructions.
 type Analyzer struct {
-	Models ModelSource
-	Config AnalyzerConfig
-	Logger *slog.Logger
+	Models   ModelSource
+	Config   AnalyzerConfig
+	Embedder Embedder
+	Logger   *slog.Logger
 }
 
 // AnalyzeResult is the validated semantic result plus usage metadata.
@@ -143,7 +144,8 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 	flowOpts := DefaultFlowOptions()
 	flowOpts.EnableSemantic = plan.SemanticTaint
 	flowOpts.EnableCounterfactual = plan.Counterfactual
-	flows := ComputeFlows(facts, flowOpts)
+	flowOpts.Embedder = a.Embedder
+	flows := ComputeFlowsContext(ctx, facts, flowOpts)
 	state := DeriveState(sessionID, allFacts, flows)
 	currentFactID := ""
 	for _, fact := range facts {

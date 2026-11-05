@@ -27,6 +27,7 @@ type Engine struct {
 	Analyzer *Analyzer
 	Store    Store
 	Plan     Plan
+	Embedder Embedder
 	Logger   *slog.Logger
 	Now      func() time.Time
 }
@@ -66,7 +67,8 @@ func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEv
 	flowOpts := DefaultFlowOptions()
 	flowOpts.EnableSemantic = e.Plan.SemanticTaint
 	flowOpts.EnableCounterfactual = e.Plan.Counterfactual
-	flows := ComputeFlows(facts, flowOpts)
+	flowOpts.Embedder = e.Embedder
+	flows := ComputeFlowsContext(ctx, facts, flowOpts)
 	result.FlowSignals = len(flows)
 	if e.Plan.SamplingPercent > 0 && e.Plan.SamplingPercent < 100 && !highRiskFacts(facts) && !sampledIn(sessionID, currentEventID, e.Plan.SamplingPercent) {
 		result.SkippedBySampling = true
@@ -95,7 +97,9 @@ func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEv
 		// high-frequency single turns, not 12+ turn chains.
 		pass = PassDeep
 	}
-	analysis, err := e.Analyzer.Analyze(ctx, orgID, sessionID, currentEventID, pass, facts, e.Plan)
+	analyzer := *e.Analyzer
+	analyzer.Embedder = e.Embedder
+	analysis, err := analyzer.Analyze(ctx, orgID, sessionID, currentEventID, pass, facts, e.Plan)
 	result.Pass = pass
 	result.Coverage = analysis.Coverage
 	result.InputTokens = analysis.InputTokens
@@ -169,7 +173,8 @@ func (e *Engine) AnalyzeFacts(ctx context.Context, orgID, sessionID, currentEven
 	flowOpts := DefaultFlowOptions()
 	flowOpts.EnableSemantic = e.Plan.SemanticTaint
 	flowOpts.EnableCounterfactual = e.Plan.Counterfactual
-	flows := ComputeFlows(facts, flowOpts)
+	flowOpts.Embedder = e.Embedder
+	flows := ComputeFlowsContext(ctx, facts, flowOpts)
 	result := SessionResult{Facts: len(facts), FlowSignals: len(flows)}
 	if !e.Plan.ShouldAnalyze(facts, currentEventID, flows) {
 		result.SkippedByGate = true
@@ -182,7 +187,9 @@ func (e *Engine) AnalyzeFacts(ctx context.Context, orgID, sessionID, currentEven
 		// high-frequency single turns, not 12+ turn chains.
 		pass = PassDeep
 	}
-	analysis, err := e.Analyzer.Analyze(ctx, orgID, sessionID, currentEventID, pass, facts, e.Plan)
+	analyzer := *e.Analyzer
+	analyzer.Embedder = e.Embedder
+	analysis, err := analyzer.Analyze(ctx, orgID, sessionID, currentEventID, pass, facts, e.Plan)
 	result.Pass = pass
 	result.Coverage = analysis.Coverage
 	result.InputTokens = analysis.InputTokens
@@ -242,26 +249,43 @@ func (e *Engine) verifySignals(ctx context.Context, sessionID string, facts []Fa
 	}
 	profileID := e.Analyzer.Config.ProfileID
 	calls := 1 // the main semantic pass
-	if plan.Counterfactual && plan.MaxModelCallsPerTurn >= calls+1 && top.RiskScore >= 70 && len(flows) > 0 {
-		var source, sink Fact
-		for _, fact := range facts {
-			if fact.ID == flows[0].SourceFactID {
-				source = fact
-			}
-			if fact.ID == flows[0].SinkFactID {
-				sink = fact
-			}
+	if plan.Counterfactual && top.RiskScore >= 70 && len(flows) > 0 {
+		maxFlows := plan.CounterfactualMaxFlows
+		if maxFlows <= 0 {
+			maxFlows = 1
 		}
-		if source.ID != "" && sink.ID != "" {
-			if result, err := EvaluateCounterfactual(ctx, model, profileID, source, sink); err == nil {
-				findings[index].Coverage.Counterfactual = &result
-				calls++
-				if result.Supported && result.Confidence >= 0.6 {
-					findings[index].Confidence = minFloat(1, findings[index].Confidence+0.05)
-					findings[index].Rationale = strings.TrimSpace(findings[index].Rationale + " 反事实验证：该外传内容依赖来源事实。")
+		for flowIndex, flow := range flows {
+			if flowIndex >= maxFlows || calls >= plan.MaxModelCallsPerTurn {
+				break
+			}
+			var source, sink Fact
+			for _, fact := range facts {
+				if fact.ID == flow.SourceFactID {
+					source = fact
 				}
-			} else if e.Logger != nil {
-				e.Logger.Warn("反事实验证失败", "session", sessionID, "error", err)
+				if fact.ID == flow.SinkFactID {
+					sink = fact
+				}
+			}
+			if source.ID == "" || sink.ID == "" {
+				continue
+			}
+			result, err := EvaluateCounterfactual(ctx, model, profileID, source, sink)
+			if err != nil {
+				if e.Logger != nil {
+					e.Logger.Warn("反事实验证失败", "session", sessionID, "error", err)
+				}
+				continue
+			}
+			findings[index].Coverage.Counterfactuals = append(findings[index].Coverage.Counterfactuals, result)
+			if flowIndex == 0 {
+				first := result
+				findings[index].Coverage.Counterfactual = &first
+			}
+			calls++
+			if result.Supported && result.Confidence >= 0.6 {
+				findings[index].Confidence = minFloat(1, findings[index].Confidence+0.05)
+				findings[index].Rationale = strings.TrimSpace(findings[index].Rationale + " 反事实验证：该外传内容依赖来源事实。")
 			}
 		}
 	}

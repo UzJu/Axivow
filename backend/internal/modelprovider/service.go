@@ -118,7 +118,7 @@ func (s *Service) Generate(ctx context.Context, profileID, system, input string)
 		profileID = s.config.DefaultProfile
 	}
 	p := s.profiles[profileID]
-	if p == nil {
+	if p == nil || p.profile.Kind == "embedding" {
 		return Result{}, ErrNotConfigured
 	}
 	if len(system)+len(input) > 128<<10 {

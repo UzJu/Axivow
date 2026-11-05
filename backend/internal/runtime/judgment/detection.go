@@ -22,6 +22,31 @@ func planBudget(plan detection.Plan) int {
 
 // detectionModelAdapter lets the detection package use the same model source
 // as judgment without importing modelprovider into the analyzer.
+// EmbeddingModel is the provider-backed L2 surface. *modelprovider.Service
+// implements it; tests may provide a deterministic fake.
+type EmbeddingModel interface {
+	Embed(ctx context.Context, profileID string, texts []string) ([][]float32, error)
+}
+
+// EmbeddingSource resolves the current embedding provider on each analysis.
+type EmbeddingSource func() (EmbeddingModel, error)
+
+type detectionEmbedderAdapter struct {
+	source    EmbeddingSource
+	profileID string
+}
+
+func (a detectionEmbedderAdapter) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	if a.source == nil || a.profileID == "" {
+		return nil, fmt.Errorf("embedding_source_missing")
+	}
+	model, err := a.source()
+	if err != nil {
+		return nil, err
+	}
+	return model.Embed(ctx, a.profileID, texts)
+}
+
 type detectionModelAdapter struct {
 	source ModelSource
 }
@@ -85,6 +110,10 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 	if r.Config.MaxInputTokens > 0 {
 		analyzerConfig.MaxInputTokens = r.Config.MaxInputTokens
 	}
+	var embedder detection.Embedder
+	if plan.EmbeddingProfile != "" && r.EmbeddingSource != nil {
+		embedder = detectionEmbedderAdapter{source: r.EmbeddingSource, profileID: plan.EmbeddingProfile}
+	}
 	engine := &detection.Engine{
 		Analyzer: &detection.Analyzer{
 			Models: func() (detection.Model, error) {
@@ -93,7 +122,7 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 			Config: analyzerConfig,
 			Logger: r.Logger,
 		},
-		Store: detectionStore, Plan: plan, Logger: r.Logger, Now: r.Now,
+		Store: detectionStore, Plan: plan, Embedder: embedder, Logger: r.Logger, Now: r.Now,
 	}
 	result, err := engine.AnalyzeSession(ctx, job.OrganizationID, job.SessionID, job.EventID, events, string(job.TriggerKind))
 	if err != nil {

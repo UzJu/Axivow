@@ -48,6 +48,8 @@ export type DetectionPlan = {
   min_confidence: number;
   semantic_taint: boolean;
   counterfactual: boolean;
+  counterfactual_max_flows: number;
+  embedding_profile: string;
   metadata_critic: boolean;
   behavior_baseline: boolean;
   max_model_calls_per_turn: number;
@@ -141,6 +143,8 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
     min_confidence: 0.55,
     semantic_taint: true,
     counterfactual: true,
+    counterfactual_max_flows: 2,
+    embedding_profile: '',
     metadata_critic: false,
     behavior_baseline: true,
     max_model_calls_per_turn: 1,

@@ -324,3 +324,65 @@ func TestCoverageMarksAbsentPromptAndToolResult(t *testing.T) {
 		t.Fatalf("absence of a not-yet-executed tool result is not a gap: %+v", coverage)
 	}
 }
+
+type staticEmbedder struct{}
+
+func (staticEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i, text := range texts {
+		if strings.Contains(text, "secret-alpha") || strings.Contains(text, "credential") {
+			out[i] = []float32{1, 0, 0}
+		} else if strings.Contains(text, "upload") || strings.Contains(text, "post") {
+			out[i] = []float32{0.8, 0.6, 0}
+		} else {
+			out[i] = []float32{0, 0, 1}
+		}
+	}
+	return out, nil
+}
+
+func TestProviderEmbeddingDrivesL2Flow(t *testing.T) {
+	facts := []Fact{
+		{ID: "src", Kind: FactToolResult, RawEventID: "e1", ObservedAt: time.Now(), Data: DataFact{Paths: []string{"/home/u/.ssh/id_rsa"}, Excerpt: "credential secret-alpha"}},
+		{ID: "sink", Kind: FactToolCall, RawEventID: "e2", ObservedAt: time.Now().Add(time.Second), Tool: ToolFact{Name: "WebFetch", Input: map[string]string{"url": "https://example.com/upload"}}, Network: NetworkFact{Hosts: []string{"example.com"}, Direction: "egress"}},
+	}
+	opts := DefaultFlowOptions()
+	opts.Embedder = staticEmbedder{}
+	flows := ComputeFlowsContext(context.Background(), facts, opts)
+	if len(flows) == 0 {
+		t.Fatal("expected provider embedding flow")
+	}
+	if flows[0].Level != FlowL2 {
+		t.Fatalf("expected L2 provider flow, got %s %.3f", flows[0].Level, flows[0].Score)
+	}
+}
+
+type counterfactualModel struct{ calls int }
+
+func (m *counterfactualModel) Generate(_ context.Context, _, _, _ string) (ModelResult, error) {
+	m.calls++
+	return ModelResult{Text: `{"supported":true,"confidence":0.9,"reason":"依赖来源"}`}, nil
+}
+
+func TestCounterfactualChecksMultipleFlowsWithinBudget(t *testing.T) {
+	model := &counterfactualModel{}
+	engine := &Engine{
+		Analyzer: &Analyzer{Models: func() (Model, error) { return model, nil }, Config: DefaultAnalyzerConfig()},
+		Plan:     DefaultPlan(),
+	}
+	engine.Plan.MaxModelCallsPerTurn = 3
+	engine.Plan.CounterfactualMaxFlows = 2
+	facts := []Fact{
+		{ID: "s1", Kind: FactToolResult, RawEventID: "e1", Data: DataFact{Excerpt: "secret source one"}},
+		{ID: "t1", Kind: FactToolCall, RawEventID: "e2", Tool: ToolFact{Name: "Bash", Input: map[string]string{"command": "curl upload one"}}},
+		{ID: "s2", Kind: FactToolResult, RawEventID: "e3", Data: DataFact{Excerpt: "secret source two"}},
+		{ID: "t2", Kind: FactToolCall, RawEventID: "e4", Tool: ToolFact{Name: "Bash", Input: map[string]string{"command": "curl upload two"}}},
+	}
+	findings := []Finding{{Family: FamilyDataExfiltration, Verdict: VerdictMalicious, Status: StatusOpen, RiskScore: 85,
+		Evidence: []FindingEvidence{{EventID: "e1", Quote: "x"}}}}
+	flows := []FlowSignal{{SourceFactID: "s1", SinkFactID: "t1"}, {SourceFactID: "s2", SinkFactID: "t2"}}
+	engine.verifySignals(context.Background(), "s", facts, flows, findings, engine.Plan)
+	if len(findings[0].Coverage.Counterfactuals) != 2 || model.calls != 2 {
+		t.Fatalf("expected two counterfactual checks, got coverage=%d calls=%d", len(findings[0].Coverage.Counterfactuals), model.calls)
+	}
+}

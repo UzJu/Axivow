@@ -8,21 +8,23 @@ import (
 // Plan is the detection plan: fast/deep selection, risk gating and budgets.
 // It is intentionally deterministic and persisted with runtime settings.
 type Plan struct {
-	Mode                 string  `json:"mode"` // shadow|primary
-	FastEnabled          bool    `json:"fast_enabled"`
-	DeepEnabled          bool    `json:"deep_enabled"`
-	RiskGating           bool    `json:"risk_gating"`
-	MaxFindings          int     `json:"max_findings"`
-	FastMaxFacts         int     `json:"fast_max_facts"`
-	DeepMaxFacts         int     `json:"deep_max_facts"`
-	MinConfidence        float64 `json:"min_confidence"`
-	SemanticTaint        bool    `json:"semantic_taint"`
-	Counterfactual       bool    `json:"counterfactual"`
-	MetadataCritic       bool    `json:"metadata_critic"`
-	BehaviorBaseline     bool    `json:"behavior_baseline"`
-	MaxModelCallsPerTurn int     `json:"max_model_calls_per_turn"`
-	MaxTokensPerSession  int     `json:"max_tokens_per_session"`
-	SamplingPercent      int     `json:"sampling_percent"`
+	Mode                   string  `json:"mode"` // shadow|primary
+	FastEnabled            bool    `json:"fast_enabled"`
+	DeepEnabled            bool    `json:"deep_enabled"`
+	RiskGating             bool    `json:"risk_gating"`
+	MaxFindings            int     `json:"max_findings"`
+	FastMaxFacts           int     `json:"fast_max_facts"`
+	DeepMaxFacts           int     `json:"deep_max_facts"`
+	MinConfidence          float64 `json:"min_confidence"`
+	SemanticTaint          bool    `json:"semantic_taint"`
+	Counterfactual         bool    `json:"counterfactual"`
+	CounterfactualMaxFlows int     `json:"counterfactual_max_flows"`
+	EmbeddingProfile       string  `json:"embedding_profile"`
+	MetadataCritic         bool    `json:"metadata_critic"`
+	BehaviorBaseline       bool    `json:"behavior_baseline"`
+	MaxModelCallsPerTurn   int     `json:"max_model_calls_per_turn"`
+	MaxTokensPerSession    int     `json:"max_tokens_per_session"`
+	SamplingPercent        int     `json:"sampling_percent"`
 }
 
 func DefaultPlan() Plan {
