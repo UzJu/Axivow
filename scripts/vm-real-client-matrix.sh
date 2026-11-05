@@ -92,6 +92,7 @@ CODEX_BLOCK_SENTINEL="not_checked"
 CODEX_BLOCK_OUTPUT="not_checked"
 CODEX_HOOK_DENY="not_checked"
 CODEX_AUTH_CONFIG="not_checked"
+CODEX_AUTH_JSON="not_checked"
 CURSOR_VERSION="not_checked"
 WORKBUDDY_VERSION="not_checked"
 QODER_VERSION="not_checked"
@@ -235,6 +236,10 @@ cleanup() {
       ssh_run "for name in helper run; do f='$REMOTE_DIR/'\"\$name\".pid; if [ -f \"\$f\" ]; then pid=\$(cat \"\$f\"); if [ -n \"\$pid\" ] && ps -p \"\$pid\" -o command= 2>/dev/null | grep -q axivow-agent; then kill \"\$pid\" 2>/dev/null || true; fi; fi; done" >/dev/null 2>&1
       sleep 1
       ssh_run "for name in helper run; do f='$REMOTE_DIR/'\"\$name\".pid; if [ -f \"\$f\" ]; then pid=\$(cat \"\$f\"); if [ -n \"\$pid\" ] && ps -p \"\$pid\" -o command= 2>/dev/null | grep -q axivow-agent; then kill -9 \"\$pid\" 2>/dev/null || true; fi; fi; done" >/dev/null 2>&1
+      # 只结束仍持有本次唯一临时目录文件的客户端子进程（例如 Hermes 的后台
+      # gateway），不触碰使用真实用户 HOME 的进程。
+      ssh_run "D='$REMOTE_DIR'; pids=\$(lsof -t +D \"\$D\" 2>/dev/null | sort -u); for pid in \$pids; do cmd=\$(ps -p \$pid -o command= 2>/dev/null); case \"\$cmd\" in *hermes*|*openclaw*|*kilo*|*qoder*|*axivow-agent*) kill \$pid 2>/dev/null || true;; esac; done" >/dev/null 2>&1 || true
+      sleep 1
       if [[ "$KEEP" -eq 0 ]]; then
         ssh_run "rm -rf '$REMOTE_DIR'" >/dev/null 2>&1
       else
@@ -917,6 +922,7 @@ CODEX_BLOCK_SENTINEL="not_checked"
 CODEX_BLOCK_OUTPUT="not_checked"
 CODEX_HOOK_DENY="not_checked"
 CODEX_AUTH_CONFIG="not_checked"
+CODEX_AUTH_JSON="not_checked"
 
 if [[ "$SKIP_CODEX" -eq 0 ]]; then
   CODEX_VERSION="$(ssh_run "PATH='$REMOTE_REAL_HOME/.local/bin':\$PATH '$REMOTE_CODEX_BIN' --version 2>&1 | tail -n 1" || true)"
@@ -928,9 +934,12 @@ if [[ "$SKIP_CODEX" -eq 0 ]]; then
       if [ -f '$REMOTE_REAL_HOME/.codex/'\$f ]; then cp '$REMOTE_REAL_HOME/.codex/'\$f '$REMOTE_CODEX_HOME/.codex/'\$f && chmod 600 '$REMOTE_CODEX_HOME/.codex/'\$f; fi; \
     done; \
     cp '$REMOTE_DIR/hooks.codex.json' '$REMOTE_CODEX_HOME/.codex/hooks.json'; \
-    if [ -f '$REMOTE_CODEX_HOME/.codex/config.toml' ]; then echo yes; else echo no; fi > '$REMOTE_DIR/logs/codex-auth-config'" >/dev/null 2>&1 || true
+    if [ -f '$REMOTE_CODEX_HOME/.codex/config.toml' ]; then echo yes; else echo no; fi > '$REMOTE_DIR/logs/codex-auth-config'; \
+    if [ -f '$REMOTE_CODEX_HOME/.codex/auth.json' ]; then echo yes; else echo no; fi > '$REMOTE_DIR/logs/codex-auth-json'" >/dev/null 2>&1 || true
   scp_run "$VM_HOST:$REMOTE_DIR/logs/codex-auth-config" "$STAGE_DIR/codex-auth-config" >/dev/null 2>&1 || printf 'no\n' > "$STAGE_DIR/codex-auth-config"
+  scp_run "$VM_HOST:$REMOTE_DIR/logs/codex-auth-json" "$STAGE_DIR/codex-auth-json" >/dev/null 2>&1 || printf 'no\n' > "$STAGE_DIR/codex-auth-json"
   CODEX_AUTH_CONFIG="$(read_trim "$STAGE_DIR/codex-auth-config")"
+  CODEX_AUTH_JSON="$(read_trim "$STAGE_DIR/codex-auth-json")"
   if [[ "$CODEX_AUTH_CONFIG" != "yes" ]]; then
     CODEX_STATUS="unverified"
     CODEX_REASON="codex_provider_config_missing_in_real_home"
@@ -988,7 +997,7 @@ if [[ "$SKIP_CODEX" -eq 0 ]]; then
 fi
 
 python3 - "$STAGE_DIR/results/codex.json" "$STAGE_DIR" "$CODEX_STATUS" "$CODEX_REASON" "$CODEX_VERSION" \
-  "$REMOTE_CODEX_BIN" "$REMOTE_CODEX_HOME" "$CODEX_AUTH_CONFIG" "$CODEX_ALLOW_GRANT" "$CODEX_DENY_GRANT" \
+  "$REMOTE_CODEX_BIN" "$REMOTE_CODEX_HOME" "$CODEX_AUTH_CONFIG" "$CODEX_AUTH_JSON" "$CODEX_ALLOW_GRANT" "$CODEX_DENY_GRANT" \
   "$CODEX_BASE_EXIT" "$CODEX_BASE_SENTINEL" "$CODEX_BLOCK_EXIT" "$CODEX_BLOCK_SENTINEL" \
   "$CODEX_BLOCK_OUTPUT" "$CODEX_HOOK_DENY" "$CODEX_BASELINE_SENTINEL" "$CODEX_BLOCKED_SENTINEL" <<'PY'
 import json
@@ -1013,7 +1022,7 @@ def tail(stage, name, limit=3000):
     return data[-limit:]
 
 
-(path, stage, status, reason, version, binary, home, auth_config, allow_grant, deny_grant,
+(path, stage, status, reason, version, binary, home, auth_config, auth_json, allow_grant, deny_grant,
  base_exit, base_sentinel, block_exit, block_sentinel, block_output, hook_deny,
  base_path, block_path) = sys.argv[1:]
 result = {
@@ -1022,7 +1031,7 @@ result = {
     "client_version": version,
     "binary": binary,
     "install_method": "preinstalled_standalone_on_vm",
-    "auth": {"provider_config_present": auth_config == "yes", "auth_json_copied": "checked_on_vm_not_recorded"},
+    "auth": {"provider_config_present": auth_config == "yes", "auth_json_present": auth_json == "yes"},
     "hook": {
         "config_path": home + "/.codex/hooks.json",
         "format": "codex-hooks-json",
