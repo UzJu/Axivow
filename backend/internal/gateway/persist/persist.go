@@ -19,21 +19,67 @@ type Traces struct{ pool *pgxpool.Pool }
 
 func NewTraces(pool *pgxpool.Pool) *Traces { return &Traces{pool: pool} }
 
-func (p *Traces) Write(ctx context.Context, t trace.Trace) error {
-	spans, _ := json.Marshal(t.Spans)
-	findings, _ := json.Marshal(t.Findings)
+const insertTraceSQL = `
+INSERT INTO gateway_traces (id, session_id, app_id, model, status, started_at, latency_ms, ttft_ms, input_tokens, output_tokens, spans, findings)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+ON CONFLICT (id, started_at) DO NOTHING`
+
+// traceJSON encodes spans/findings for the NOT NULL jsonb columns, normalizing
+// nil slices to empty arrays.
+func traceJSON(t trace.Trace) (spans, findings []byte) {
+	spans, _ = json.Marshal(t.Spans)
+	findings, _ = json.Marshal(t.Findings)
 	if string(spans) == "null" {
 		spans = []byte("[]")
 	}
 	if string(findings) == "null" {
 		findings = []byte("[]")
 	}
-	_, err := p.pool.Exec(ctx, `
-INSERT INTO gateway_traces (id, session_id, app_id, model, status, started_at, latency_ms, ttft_ms, input_tokens, output_tokens, spans, findings)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-ON CONFLICT (id, started_at) DO NOTHING`,
+	return spans, findings
+}
+
+func (p *Traces) Write(ctx context.Context, t trace.Trace) error {
+	spans, findings := traceJSON(t)
+	_, err := p.pool.Exec(ctx, insertTraceSQL,
 		t.ID, t.SessionID, t.AppID, t.Model, t.Status, t.StartedAt, t.LatencyMS, t.TTFTMS, t.InputTokens, t.OutputTokens, spans, findings)
 	return err
+}
+
+// WriteBatch inserts many trace rows in one round trip. Duplicate
+// (id, started_at) pairs are ignored, so callers may retry a whole batch; a
+// conflict in one row does not affect the others. Any failed statement is
+// reported.
+func (p *Traces) WriteBatch(ctx context.Context, batch []trace.Trace) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	b := &pgx.Batch{}
+	for _, t := range batch {
+		spans, findings := traceJSON(t)
+		b.Queue(insertTraceSQL,
+			t.ID, t.SessionID, t.AppID, t.Model, t.Status, t.StartedAt, t.LatencyMS, t.TTFTMS, t.InputTokens, t.OutputTokens, spans, findings)
+	}
+	return runBatch(ctx, p.pool, b, len(batch))
+}
+
+const upsertTraceContentSQL = `
+INSERT INTO gateway_trace_content (trace_id, created_at, content)
+VALUES ($1,$2,$3)
+ON CONFLICT (trace_id, created_at) DO UPDATE SET content = EXCLUDED.content`
+
+// runBatch sends b and drains all results, returning the first error observed.
+func runBatch(ctx context.Context, pool *pgxpool.Pool, b *pgx.Batch, n int) error {
+	results := pool.SendBatch(ctx, b)
+	var firstErr error
+	for i := 0; i < n; i++ {
+		if _, err := results.Exec(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if err := results.Close(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
 }
 
 // PutContent stores captured request/response bodies for a captured trace.
@@ -43,12 +89,33 @@ func (p *Traces) PutContent(ctx context.Context, traceID string, at time.Time, p
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
-	_, err := p.pool.Exec(ctx, `
-INSERT INTO gateway_trace_content (trace_id, created_at, content)
-VALUES ($1,$2,$3)
-ON CONFLICT (trace_id, created_at) DO UPDATE SET content = EXCLUDED.content`,
-		traceID, at, payload)
+	_, err := p.pool.Exec(ctx, upsertTraceContentSQL, traceID, at, payload)
 	return err
+}
+
+// TraceContentEntry is one sealed captured body queued for a batch upsert.
+type TraceContentEntry struct {
+	TraceID string
+	At      time.Time
+	Payload []byte
+}
+
+// PutContentBatch stores many sealed captured bodies in one round trip.
+// Upserts are idempotent, so callers may retry a whole failed batch.
+func (p *Traces) PutContentBatch(ctx context.Context, entries []TraceContentEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	b := &pgx.Batch{}
+	now := time.Now().UTC()
+	for _, e := range entries {
+		at := e.At
+		if at.IsZero() {
+			at = now
+		}
+		b.Queue(upsertTraceContentSQL, e.TraceID, at, e.Payload)
+	}
+	return runBatch(ctx, p.pool, b, len(entries))
 }
 
 // GetContent returns the captured content for a trace, if any.

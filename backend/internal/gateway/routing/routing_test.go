@@ -52,3 +52,161 @@ func TestAuthModeValidation(t *testing.T) {
 		t.Fatalf("default mode = %+v", route)
 	}
 }
+
+func TestMatchLongestPathAcrossRoutes(t *testing.T) {
+	r, err := New([]Route{
+		{Hosts: []string{"*.example.com"}, Paths: []string{"/v1"}, Provider: "wild-short"},
+		{Hosts: []string{"api.example.com"}, Paths: []string{"/v1/chat", "/v1/chat/completions"}, Provider: "exact-long"},
+		{Hosts: []string{"api.example.com"}, Paths: []string{"/v1/chat/completions/stream"}, Provider: "longest"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ path, provider string }{
+		{"/v1", "wild-short"},
+		{"/v1/models", "wild-short"},
+		{"/v1/chat", "exact-long"},
+		{"/v1/chat/completions", "exact-long"},
+		{"/v1/chat/completions/stream", "longest"},
+		{"/v1/chat/completions/stream/extra", "longest"},
+	}
+	for _, c := range cases {
+		got, ok := r.Match("api.example.com", c.path)
+		if !ok || got.Provider != c.provider {
+			t.Errorf("%s: got (%v,%v), want %s", c.path, got.Provider, ok, c.provider)
+		}
+	}
+}
+
+// TestMatchTieKeepsConfiguredOrder pins the pre-index behavior: on equal path
+// lengths the earliest configured route wins, even when that route was found
+// through a wildcard host while a later route uses the exact host.
+func TestMatchTieKeepsConfiguredOrder(t *testing.T) {
+	wildFirst, err := New([]Route{
+		{Hosts: []string{"*.example.com"}, Paths: []string{"/v1"}, Provider: "wild"},
+		{Hosts: []string{"api.example.com"}, Paths: []string{"/v1"}, Provider: "exact"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := wildFirst.Match("api.example.com", "/v1"); !ok || got.Provider != "wild" {
+		t.Fatalf("wildcard configured first must win ties: %+v", got)
+	}
+
+	exactFirst, err := New([]Route{
+		{Hosts: []string{"api.example.com"}, Paths: []string{"/v1"}, Provider: "exact"},
+		{Hosts: []string{"*.example.com"}, Paths: []string{"/v1"}, Provider: "wild"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := exactFirst.Match("api.example.com", "/v1"); !ok || got.Provider != "exact" {
+		t.Fatalf("exact route configured first must win ties: %+v", got)
+	}
+}
+
+func TestMatchHostNormalization(t *testing.T) {
+	r, err := New([]Route{
+		{Hosts: []string{" API.Example.COM:443 ", "multi.example.com"}, Paths: []string{"/v1"}, Provider: "p"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{
+		"api.example.com",
+		"API.EXAMPLE.COM",
+		"api.example.com:8443",
+		"api.example.com.",
+		" multi.example.com ",
+	} {
+		if got, ok := r.Match(host, "/v1"); !ok || got.Provider != "p" {
+			t.Errorf("host %q did not match: %+v", host, got)
+		}
+	}
+	if _, ok := r.Match("api.example.com", "/v2"); ok {
+		t.Error("unexpected path match")
+	}
+}
+
+func TestMatchWildcardBoundaries(t *testing.T) {
+	r, err := New([]Route{
+		{Hosts: []string{"*.example.com"}, Paths: []string{"/v1"}, Provider: "wild"},
+		{Hosts: []string{"exact.example.com", "*.other.com"}, Paths: []string{"/v1/multi"}, Provider: "multi"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		host, path, provider string
+		ok                   bool
+	}{
+		{"llm.example.com", "/v1", "wild", true},
+		{"a.b.example.com", "/v1", "wild", true},
+		{"example.com", "/v1", "", false},
+		{"badexample.com", "/v1", "", false},
+		{"exact.example.com", "/v1/multi", "multi", true},
+		{"svc.other.com", "/v1/multi", "multi", true},
+		{"other.com", "/v1/multi", "", false},
+	}
+	for _, c := range cases {
+		got, ok := r.Match(c.host, c.path)
+		if ok != c.ok || (ok && got.Provider != c.provider) {
+			t.Errorf("%s %s: got (%v,%v), want (%v,%s)", c.host, c.path, got.Provider, ok, c.ok, c.provider)
+		}
+	}
+}
+
+func TestMatchPathBoundaries(t *testing.T) {
+	r, err := New([]Route{
+		{Hosts: []string{"gw.local"}, Paths: []string{"/v1/", "/chat"}, Provider: "p"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		path string
+		ok   bool
+	}{
+		{"/v1", true},
+		{"/v1/", true},
+		{"/v1/models", true},
+		{"/v1x", false},
+		{"/chat", true},
+		{"/chatroom", false},
+	}
+	for _, c := range cases {
+		if _, ok := r.Match("gw.local", c.path); ok != c.ok {
+			t.Errorf("%s: match=%v want %v", c.path, ok, c.ok)
+		}
+	}
+}
+
+func TestMatchPreservesRouteFields(t *testing.T) {
+	in := Route{
+		Hosts:            []string{"gw.local"},
+		Paths:            []string{"/v1"},
+		Protocol:         "anthropic",
+		Provider:         "prov",
+		StreamingProfile: "profile-a",
+		AuthMode:         AuthModePassthrough,
+	}
+	r, err := New([]Route{in})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := r.Match("gw.local", "/v1/messages")
+	if !ok {
+		t.Fatal("expected match")
+	}
+	if got.Protocol != in.Protocol || got.Provider != in.Provider ||
+		got.StreamingProfile != in.StreamingProfile || got.EffectiveAuthMode() != AuthModePassthrough {
+		t.Fatalf("route fields changed: %+v", got)
+	}
+}
+
+func TestMatchNilRouter(t *testing.T) {
+	var r *Router
+	if _, ok := r.Match("gw.local", "/v1"); ok {
+		t.Fatal("nil router must not match")
+	}
+}

@@ -26,6 +26,45 @@ ON CONFLICT (request_id) DO UPDATE SET content = EXCLUDED.content, captured_at =
 	return err
 }
 
+// RequestLogEntry is one sealed request log queued for a batch upsert.
+type RequestLogEntry struct {
+	RequestID  string
+	CapturedAt time.Time
+	Sealed     []byte
+}
+
+// PutBatch upserts many sealed request logs in one round trip. Upserts are
+// idempotent, so callers may retry a whole failed batch.
+func (p *RequestLogs) PutBatch(ctx context.Context, entries []RequestLogEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	b := &pgx.Batch{}
+	now := time.Now().UTC()
+	for _, e := range entries {
+		at := e.CapturedAt
+		if at.IsZero() {
+			at = now
+		}
+		b.Queue(`
+INSERT INTO gateway_request_logs (request_id, captured_at, content)
+VALUES ($1,$2,$3)
+ON CONFLICT (request_id) DO UPDATE SET content = EXCLUDED.content, captured_at = EXCLUDED.captured_at`,
+			e.RequestID, at, e.Sealed)
+	}
+	results := p.pool.SendBatch(ctx, b)
+	var firstErr error
+	for range entries {
+		if _, err := results.Exec(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if err := results.Close(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
+}
+
 func (p *RequestLogs) Get(ctx context.Context, requestID string) ([]byte, bool, error) {
 	var payload []byte
 	err := p.pool.QueryRow(ctx,

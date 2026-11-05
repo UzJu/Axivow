@@ -51,7 +51,8 @@ func e2eChain(t *testing.T, route routing.Route, upstream *httptest.Server) (htt
 	insp.SetCompiled(e2eCompiled(t))
 	opts := Options{
 		InspectJSON: func(_ context.Context, body []byte) ([]byte, bool, error) {
-			return insp.Compiled().RedactJSON(body)
+			out, blocked, _, err := insp.Compiled().RedactJSON(body)
+			return out, blocked, err
 		},
 		SSEWrap: func(ctx context.Context, r routing.Route, body io.Reader) io.ReadCloser {
 			rec, _ := trace.RecorderFromContext(ctx)

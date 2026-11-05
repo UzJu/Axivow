@@ -60,6 +60,12 @@ audit:
   # 读取需要 gateway:read 并写入审计。关闭时页面只显示元数据。
   captureBodies: true
   maxCaptureBytes: 1048576
+  # 可选：按方向分别限制原样捕获的字节数，0 表示继承 maxCaptureBytes。
+  # 允许范围 0–16777216（16MiB）。长流式响应或大 body 场景可单独下调
+  # 响应上限，降低网关内存占用与上报负载。捕获超过上限时 truncated=true，
+  # 请求仍正常转发。
+  maxCaptureRequestBytes: 0
+  maxCaptureResponseBytes: 0
 trace:
   # 正文捕获总开关。默认 false：只上报 trace 元数据，不保存请求/响应正文。
   # 开启后按 captureSample 抽样（block/redact/alert 始终 100% 捕获），

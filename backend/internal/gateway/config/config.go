@@ -90,8 +90,31 @@ type Audit struct {
 	// CaptureBodies records the raw request/response of every proxied request
 	// (encrypted at rest by the Backend, access audited).
 	CaptureBodies bool `yaml:"captureBodies"`
-	// MaxCaptureBytes bounds each captured body.
+	// MaxCaptureBytes bounds each captured body (both directions).
 	MaxCaptureBytes int64 `yaml:"maxCaptureBytes"`
+	// MaxCaptureRequestBytes / MaxCaptureResponseBytes bound each direction
+	// independently. 0 inherits MaxCaptureBytes.
+	MaxCaptureRequestBytes  int64 `yaml:"maxCaptureRequestBytes"`
+	MaxCaptureResponseBytes int64 `yaml:"maxCaptureResponseBytes"`
+}
+
+// MaxCaptureLimitBytes is the largest accepted per-direction capture limit.
+const MaxCaptureLimitBytes int64 = 16 << 20
+
+// RequestCaptureLimit returns the effective request-direction capture limit.
+func (a Audit) RequestCaptureLimit() int64 {
+	if a.MaxCaptureRequestBytes > 0 {
+		return a.MaxCaptureRequestBytes
+	}
+	return a.MaxCaptureBytes
+}
+
+// ResponseCaptureLimit returns the effective response-direction capture limit.
+func (a Audit) ResponseCaptureLimit() int64 {
+	if a.MaxCaptureResponseBytes > 0 {
+		return a.MaxCaptureResponseBytes
+	}
+	return a.MaxCaptureBytes
 }
 
 type Trace struct {
@@ -232,8 +255,14 @@ func (c Config) Validate() error {
 	if c.Limits.MaxInspectBodyBytes > c.Limits.MaxRequestBodyBytes {
 		return errors.New("maxInspectBodyBytes 不能大于 maxRequestBodyBytes")
 	}
-	if c.Audit.MaxCaptureBytes < 0 {
-		return errors.New("audit.maxCaptureBytes 不能为负数")
+	if c.Audit.MaxCaptureBytes < 0 || c.Audit.MaxCaptureBytes > MaxCaptureLimitBytes {
+		return fmt.Errorf("audit.maxCaptureBytes 必须在 0 到 %d 之间", MaxCaptureLimitBytes)
+	}
+	if c.Audit.MaxCaptureRequestBytes < 0 || c.Audit.MaxCaptureRequestBytes > MaxCaptureLimitBytes {
+		return fmt.Errorf("audit.maxCaptureRequestBytes 必须在 0 到 %d 之间（0 表示继承 maxCaptureBytes）", MaxCaptureLimitBytes)
+	}
+	if c.Audit.MaxCaptureResponseBytes < 0 || c.Audit.MaxCaptureResponseBytes > MaxCaptureLimitBytes {
+		return fmt.Errorf("audit.maxCaptureResponseBytes 必须在 0 到 %d 之间（0 表示继承 maxCaptureBytes）", MaxCaptureLimitBytes)
 	}
 	if c.Limits.DefaultKeyRPM < 0 || c.Limits.DefaultKeyTPM < 0 {
 		return errors.New("defaultKeyRpm/defaultKeyTpm 不能为负数")

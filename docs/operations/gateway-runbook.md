@@ -72,6 +72,22 @@ BENCHTIME=100ms scripts/ci/gateway-bench.sh
   - 该链路是控制台创建 Provider/路由/虚拟 Key → 签名 Bundle → 网关注入凭证 → 真实 DeepSeek。延迟主要来自供应商（~0.8s），网关自身开销未单独拆分。
   - 未验证 50M/日真实供应商容量：按当前 600 rpm 配额（令牌桶容量 600、10 rps 补充）无法持续跑 579 rps，且会产生真实供应商费用；50M 口径仍是算术推导。
 
+### 性能修复与批量上报（2026-11-05）
+
+- **DLP 预过滤**：`inspect.Compiled` 用 `regexp/syntax` 提取“每次匹配必然包含”的字面量，文本不含该字面量时跳过规则；内置 66 条规则中 52 条获得预过滤。真实 33 条 request 规则扫描：4KB 3.24ms → **1.66ms**，20KB 16.62ms → **8.56ms**。规则查找表与按方向索引在编译期缓存，`Redact`/`Evaluate` 不再每次重建 map。
+- **流式检测**：`Detector.Feed` 每个 delta 只做一次全量扫描并复用 hits；`MaxLen` 改为语法树上界，修复 `\d{16}` 等量词被低估导致的跨块漏检。含无界模式时 holdback 上限为 4096 字节，这是明确的安全上限；代价是 20KB 流式文本在存在 redact/block 规则时逐 delta 扫描成本较高，当前 Bundle 全为 alert/observe，走“结束后一次扫描”路径。
+- **SSE 重写**：无有效 redact/block 响应规则时不再逐事件 JSON 解析/重写，直接观察或透传；有规则时未命中的事件原样回写。observe-only 场景基准从 334–398µs 降到 **100–108µs**，分配减少约 91%；纯透传从 372–418µs 降到 **77–81µs**。
+- **SSE 帧解析**：改为 `bufio.ReadSlice` 批量读取，100 事件从约 70µs 降到 **22µs**；事件字节与换行符保持原样。
+- **路由匹配**：精确 host 索引 + 通配列表，1000 条路由从约 6µs 降到约 **70ns**；proxy 复用 routing 中间件已匹配的路由，不再二次匹配。
+- **响应侧 findings**：非流式 JSON 的 alert/observe 命中现在写入 trace、audit 与 `runtime_events(direction=response)`；流式在无 redact 规则时累积响应文本（上限 1MiB）并在结束后扫描一次，同一规则按 count 聚合；超过上限写入 `gateway.response_scan_truncated` 覆盖缺口标记。有 redact/block 规则的流式路径仍逐事件脱敏，该路径的 alert/observe findings 暂不收集。
+- **请求记录批量上报**：网关按最多 50 条 / 200ms / 8MiB 聚合，Backend 同一端点兼容单条与 `{"items":[...]}`（最多 100 条、整包 ≤32MiB、单条 request+response ≤32MiB），用 `pgx.Batch` 一次往返写入。本机 600 rps × 10s 实测 5,970/5,971 条落库、0 丢弃。
+- **捕获内存**：新增 `audit.maxCaptureRequestBytes` / `maxCaptureResponseBytes`（0 继承 `maxCaptureBytes`，上限 16MiB）；队列满时先判断容量，不再构造 1–2MiB 字符串后丢弃。
+- **trace 批量写入**：Backend trace ingest 改为一次 `WriteBatch` + 一次 `PutContentBatch`，保留逐条回退。
+- **凭证缓存**：按 provider 的 singleflight，TTL 到期瞬间并发请求只回源一次。
+- **队列丢弃指标**：`/metrics` 新增 `gateway_queue_dropped_total{queue="audit|trace|events|capture"}`，每秒从各 sink 采样；队列满不再只靠日志发现。
+- 端到端对照（4KB 请求、真实 DeepSeek、8 rps）：网关 CPU 约 **4.93ms/请求 → 3.32ms/请求**；仍主要花在 33 条 DLP 规则扫描与上游 TLS/JSON 处理上。该数字来自不同进程运行，仅作趋势参考。
+
+
 ## 证书轮换
 
 替换证书与私钥文件后调用 `TLSReloader.Reload`（当前版本在下次启动时生效；热更新入口见 `server/tls.go`）。

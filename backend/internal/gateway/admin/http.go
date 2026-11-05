@@ -25,6 +25,45 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/upstream"
 )
 
+// Request-log ingest limits. The batch envelope may carry up to
+// maxRequestLogItems entries within maxRequestLogBodyBytes; each entry's
+// plaintext request+response body stays capped at maxRequestLogItemBytes,
+// matching the largest combined per-direction capture limits the gateway
+// configuration allows (16 MiB request + 16 MiB response).
+const (
+	maxRequestLogBodyBytes = 32 << 20
+	maxRequestLogItemBytes = 32 << 20
+	maxRequestLogItems     = 100
+)
+
+// requestLogItem is one captured request/response pair in either the legacy
+// single-object ingest body or a batched {"items":[...]} envelope.
+type requestLogItem struct {
+	RequestID  string    `json:"request_id"`
+	Request    string    `json:"request"`
+	Response   string    `json:"response"`
+	Truncated  bool      `json:"truncated"`
+	CapturedAt time.Time `json:"captured_at"`
+}
+
+// requestLogBatchStore is implemented by stores that upsert a batch in one
+// round trip. Stores without it fall back to per-item Put.
+type requestLogBatchStore interface {
+	PutBatch(ctx context.Context, entries []persist.RequestLogEntry) error
+}
+
+// traceBatchStore is implemented by trace stores that insert a whole ingest
+// batch in one round trip. Stores without it fall back to per-item Write.
+type traceBatchStore interface {
+	WriteBatch(ctx context.Context, traces []trace.Trace) error
+}
+
+// contentBatchStore is implemented by content stores that upsert a batch in
+// one round trip. Stores without it fall back to per-item PutContent.
+type contentBatchStore interface {
+	PutContentBatch(ctx context.Context, entries []persist.TraceContentEntry) error
+}
+
 // Handler exposes the control-plane domain over HTTP. Authentication/RBAC is
 // expected to be enforced by the embedding Backend router.
 func (s *Store) Handler(sig Signer) http.Handler {
@@ -188,26 +227,55 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "too_many_items"})
 			return
 		}
-		for _, t := range body.Items {
-			if err := s.traces.Write(r.Context(), t); err != nil {
+		// Persist all trace metadata in one round trip; the batch stays within
+		// the per-request item cap so a large batch cannot stall the ingest.
+		if bs, ok := s.traces.(traceBatchStore); ok {
+			if err := bs.WriteBatch(r.Context(), body.Items); err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
 				return
 			}
-			if s.content != nil && t.Content != nil && (len(t.Content.Request) > 0 || len(t.Content.Response) > 0) {
-				payload, err := json.Marshal(t.Content)
-				switch {
-				case err != nil:
-					slog.Warn("gateway trace content marshal failed", "trace_id", t.ID, "error", err)
-				case len(s.kek) != 32:
-					// Fail closed: never write plaintext bodies when the KEK is
-					// not configured. Trace metadata is still stored.
-					slog.Warn("gateway trace content dropped: kek not configured", "trace_id", t.ID)
-				default:
-					sealed, err := upstream.Seal(s.kek, payload)
-					if err != nil {
-						slog.Warn("gateway trace content seal failed", "trace_id", t.ID, "error", err)
-					} else if err := s.content.PutContent(r.Context(), t.ID, t.StartedAt, sealed); err != nil {
-						slog.Warn("gateway trace content store failed", "trace_id", t.ID, "error", err)
+		} else {
+			for _, t := range body.Items {
+				if err := s.traces.Write(r.Context(), t); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
+					return
+				}
+			}
+		}
+		var contentEntries []persist.TraceContentEntry
+		for _, t := range body.Items {
+			if s.content == nil || t.Content == nil || (len(t.Content.Request) == 0 && len(t.Content.Response) == 0) {
+				continue
+			}
+			payload, err := json.Marshal(t.Content)
+			switch {
+			case err != nil:
+				slog.Warn("gateway trace content marshal failed", "trace_id", t.ID, "error", err)
+				continue
+			case len(s.kek) != 32:
+				// Fail closed: never write plaintext bodies when the KEK is
+				// not configured. Trace metadata is still stored.
+				slog.Warn("gateway trace content dropped: kek not configured", "trace_id", t.ID)
+				continue
+			}
+			sealed, err := upstream.Seal(s.kek, payload)
+			if err != nil {
+				slog.Warn("gateway trace content seal failed", "trace_id", t.ID, "error", err)
+				continue
+			}
+			contentEntries = append(contentEntries, persist.TraceContentEntry{
+				TraceID: t.ID, At: t.StartedAt, Payload: sealed,
+			})
+		}
+		if len(contentEntries) > 0 {
+			if bs, ok := s.content.(contentBatchStore); ok {
+				if err := bs.PutContentBatch(r.Context(), contentEntries); err != nil {
+					slog.Warn("gateway trace content batch store failed", "count", len(contentEntries), "error", err)
+				}
+			} else {
+				for _, e := range contentEntries {
+					if err := s.content.PutContent(r.Context(), e.TraceID, e.At, e.Payload); err != nil {
+						slog.Warn("gateway trace content store failed", "trace_id", e.TraceID, "error", err)
 					}
 				}
 			}
@@ -228,33 +296,78 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			return
 		}
 		var body struct {
-			RequestID  string    `json:"request_id"`
-			Request    string    `json:"request"`
-			Response   string    `json:"response"`
-			Truncated  bool      `json:"truncated"`
-			CapturedAt time.Time `json:"captured_at"`
+			RequestID  string           `json:"request_id"`
+			Request    string           `json:"request"`
+			Response   string           `json:"response"`
+			Truncated  bool             `json:"truncated"`
+			CapturedAt time.Time        `json:"captured_at"`
+			Items      []requestLogItem `json:"items"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&body); err != nil || body.RequestID == "" {
+		data, err := io.ReadAll(io.LimitReader(r.Body, maxRequestLogBodyBytes+1))
+		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
 			return
 		}
-		payload, err := json.Marshal(map[string]any{
-			"request": body.Request, "response": body.Response, "truncated": body.Truncated,
-		})
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "encode_failed"})
+		if len(data) > maxRequestLogBodyBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "body_too_large"})
 			return
 		}
-		sealed, err := upstream.Seal(s.kek, payload)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "seal_failed"})
+		if err := json.Unmarshal(data, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
 			return
 		}
-		if err := s.requestLogs.Put(r.Context(), body.RequestID, body.CapturedAt, sealed); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
+		items := body.Items
+		if items == nil {
+			// Legacy single-object body.
+			items = []requestLogItem{{
+				RequestID: body.RequestID, Request: body.Request, Response: body.Response,
+				Truncated: body.Truncated, CapturedAt: body.CapturedAt,
+			}}
+		}
+		if len(items) > maxRequestLogItems {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "too_many_items"})
 			return
 		}
-		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": 1})
+		entries := make([]persist.RequestLogEntry, 0, len(items))
+		for _, item := range items {
+			if item.RequestID == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+				return
+			}
+			if len(item.Request)+len(item.Response) > maxRequestLogItemBytes {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "item_too_large"})
+				return
+			}
+			payload, err := json.Marshal(map[string]any{
+				"request": item.Request, "response": item.Response, "truncated": item.Truncated,
+			})
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "encode_failed"})
+				return
+			}
+			sealed, err := upstream.Seal(s.kek, payload)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "seal_failed"})
+				return
+			}
+			entries = append(entries, persist.RequestLogEntry{
+				RequestID: item.RequestID, CapturedAt: item.CapturedAt, Sealed: sealed,
+			})
+		}
+		if bs, ok := s.requestLogs.(requestLogBatchStore); ok {
+			if err := bs.PutBatch(r.Context(), entries); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
+				return
+			}
+		} else {
+			for _, e := range entries {
+				if err := s.requestLogs.Put(r.Context(), e.RequestID, e.CapturedAt, e.Sealed); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
+					return
+				}
+			}
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": len(entries)})
 	})
 	mux.HandleFunc("/api/v1/gateway/request-logs/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

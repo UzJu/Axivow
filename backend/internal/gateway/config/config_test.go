@@ -131,3 +131,52 @@ trace:
 		t.Fatal("want negative queueSize error")
 	}
 }
+
+func TestLoadParsesCaptureDirectionLimits(t *testing.T) {
+	c, err := Load(writeTemp(t, validYAML+`
+audit:
+  maxCaptureBytes: 4096
+  maxCaptureRequestBytes: 1024
+  maxCaptureResponseBytes: 2048
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Audit.MaxCaptureRequestBytes != 1024 || c.Audit.MaxCaptureResponseBytes != 2048 {
+		t.Fatalf("capture limits = %+v", c.Audit)
+	}
+	if c.Audit.RequestCaptureLimit() != 1024 || c.Audit.ResponseCaptureLimit() != 2048 {
+		t.Fatalf("effective limits = %d/%d", c.Audit.RequestCaptureLimit(), c.Audit.ResponseCaptureLimit())
+	}
+}
+
+func TestLoadCaptureLimitsInheritMaxCaptureBytes(t *testing.T) {
+	c, err := Load(writeTemp(t, validYAML+`
+audit:
+  maxCaptureBytes: 8192
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Audit.RequestCaptureLimit() != 8192 || c.Audit.ResponseCaptureLimit() != 8192 {
+		t.Fatalf("inherited limits = %d/%d", c.Audit.RequestCaptureLimit(), c.Audit.ResponseCaptureLimit())
+	}
+}
+
+func TestLoadRejectsInvalidCaptureLimits(t *testing.T) {
+	cases := map[string]string{
+		"maxCaptureBytes":         "  maxCaptureBytes: -1\n",
+		"request_negative":        "  maxCaptureRequestBytes: -1\n",
+		"response_negative":       "  maxCaptureResponseBytes: -1\n",
+		"maxCaptureBytes_too_big": "  maxCaptureBytes: 16777217\n",
+		"request_too_big":         "  maxCaptureRequestBytes: 16777217\n",
+		"response_too_big":        "  maxCaptureResponseBytes: 16777217\n",
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(writeTemp(t, validYAML+"audit:\n"+body)); err == nil {
+				t.Fatal("want validation error")
+			}
+		})
+	}
+}

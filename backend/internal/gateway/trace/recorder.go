@@ -5,7 +5,13 @@ import (
 	"encoding/json"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
+
+// MaxResponseScanBytes bounds the model output text a Recorder accumulates for
+// the end-of-request response scan. Streaming deltas beyond it are dropped and
+// the scan is marked truncated instead of being presented as complete.
+const MaxResponseScanBytes = 1 << 20
 
 // Recorder accumulates per-request telemetry (model, token usage, TTFT and
 // stage spans) while the response streams. The pipeline stores it in the
@@ -27,6 +33,14 @@ type Recorder struct {
 	decision    string
 	request     []byte
 	response    []byte
+	// Response scanning is enabled by the pipeline only when response rules
+	// exist but none of them may modify the payload. Text is then accumulated
+	// from stream deltas and scanned once after the request finishes.
+	responseScan      bool
+	responseScanned   bool
+	responseText      []byte
+	responseTruncated bool
+	responseFindings  []Finding
 }
 
 type recorderKey struct{}
@@ -88,6 +102,92 @@ func (r *Recorder) SetFindings(f []Finding) {
 	r.mu.Lock()
 	r.findings = f
 	r.mu.Unlock()
+}
+
+// SetResponseScan enables accumulation of model output text for a single
+// end-of-request response scan. It is set by the pipeline only when response
+// rules exist but none of them can modify the payload.
+func (r *Recorder) SetResponseScan(v bool) {
+	r.mu.Lock()
+	r.responseScan = v
+	r.mu.Unlock()
+}
+
+// ResponseScanEnabled reports whether response text is being accumulated.
+func (r *Recorder) ResponseScanEnabled() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.responseScan
+}
+
+// MarkResponseScanned records that the response scan ran. It returns true only
+// for the first call so concurrent or repeated record paths cannot scan twice.
+func (r *Recorder) MarkResponseScanned() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.responseScanned {
+		return false
+	}
+	r.responseScanned = true
+	return true
+}
+
+// AddResponseFindings appends response-direction findings without overwriting
+// the request-direction findings stored by SetFindings.
+func (r *Recorder) AddResponseFindings(f []Finding) {
+	if len(f) == 0 {
+		return
+	}
+	r.mu.Lock()
+	r.responseFindings = append(r.responseFindings, f...)
+	r.mu.Unlock()
+}
+
+// ResponseFindings returns a copy of the accumulated response findings.
+func (r *Recorder) ResponseFindings() []Finding {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]Finding(nil), r.responseFindings...)
+}
+
+// ResponseText returns the accumulated model output text and whether it was
+// truncated at MaxResponseScanBytes.
+func (r *Recorder) ResponseText() (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return string(r.responseText), r.responseTruncated
+}
+
+// appendResponseText accumulates model output. It is a no-op unless response
+// scanning is enabled, so disabled paths pay only a boolean check.
+func (r *Recorder) appendResponseText(s string) {
+	if s == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.responseScan || r.responseTruncated {
+		return
+	}
+	remaining := MaxResponseScanBytes - len(r.responseText)
+	if len(s) > remaining {
+		r.responseText = append(r.responseText, s[:runeBoundary(s, remaining)]...)
+		r.responseTruncated = true
+		return
+	}
+	r.responseText = append(r.responseText, s...)
+}
+
+// runeBoundary clamps n to a UTF-8 rune boundary so a truncated buffer never
+// ends mid-rune.
+func runeBoundary(s string, n int) int {
+	if n >= len(s) {
+		return len(s)
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return n
 }
 
 // SetCapture marks this trace for body capture.
@@ -173,6 +273,9 @@ func (r *Recorder) AddSpan(name string, duration time.Duration, status string) {
 func (r *Recorder) Trace(id, appID, status string, end time.Time) Trace {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	findings := make([]Finding, 0, len(r.findings)+len(r.responseFindings))
+	findings = append(findings, r.findings...)
+	findings = append(findings, r.responseFindings...)
 	return Trace{
 		ID:           id,
 		SessionID:    r.sessionID,
@@ -185,7 +288,7 @@ func (r *Recorder) Trace(id, appID, status string, end time.Time) Trace {
 		InputTokens:  r.inTokens,
 		OutputTokens: r.outTokens,
 		Spans:        append([]Span(nil), r.spans...),
-		Findings:     append([]Finding(nil), r.findings...),
+		Findings:     findings,
 		Content:      r.content(),
 	}
 }
@@ -220,6 +323,7 @@ func (r *Recorder) ObserveOpenAIEvent(data []byte) {
 	r.SetModel(ev.Model)
 	if len(ev.Choices) > 0 && ev.Choices[0].Delta.Content != "" {
 		r.MarkOutput()
+		r.appendResponseText(ev.Choices[0].Delta.Content)
 	}
 	if ev.Usage.PromptTokens > 0 || ev.Usage.CompletionTokens > 0 {
 		r.SetUsage(ev.Usage.PromptTokens, ev.Usage.CompletionTokens)
@@ -272,8 +376,12 @@ func (r *Recorder) ObserveAnthropicEvent(data []byte) {
 		r.SetModel(ev.Message.Model)
 		r.SetUsage(ev.Message.Usage.InputTokens, 0)
 	case "content_block_delta":
+		// Only text_delta carries the visible answer; thinking_delta uses a
+		// separate "thinking" field and is not part of the response redaction
+		// path (AnthropicSSERewriter only rewrites text_delta).
 		if ev.Delta.Text != "" {
 			r.MarkOutput()
+			r.appendResponseText(ev.Delta.Text)
 		}
 	case "message_delta":
 		r.SetUsage(0, ev.Usage.OutputTokens)
