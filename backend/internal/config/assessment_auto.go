@@ -21,6 +21,49 @@ type AssessmentAutoConfig struct {
 	Concurrency          int                     `yaml:"concurrency"`
 	TaskTimeoutSeconds   int                     `yaml:"task_timeout_seconds"`
 	Sandbox              AssessmentSandboxConfig `yaml:"sandbox"`
+
+	// present 记录 YAML 中显式出现的字段。默认值只填充未出现的字段，显式的
+	// 零值（detectors: []、concurrency: 0）保留下来交给校验拒绝，而不是被
+	// 静默替换成默认值。
+	present map[string]bool
+}
+
+// assessmentAutoYAMLKeys 是 assessment_auto 允许的顶层字段。自定义
+// UnmarshalYAML 会绕过外层 KnownFields，因此这里显式拒绝未知字段。
+var assessmentAutoYAMLKeys = map[string]bool{
+	"enabled":                   true,
+	"detectors":                 true,
+	"model_profile":             true,
+	"sweep_interval_seconds":    true,
+	"batch_limit":               true,
+	"max_runs_per_hour_per_org": true,
+	"retry_backoff_seconds":     true,
+	"concurrency":               true,
+	"task_timeout_seconds":      true,
+	"sandbox":                   true,
+}
+
+// UnmarshalYAML 严格解码 assessment_auto 并记录字段是否显式出现。
+func (a *AssessmentAutoConfig) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.MappingNode {
+		return fmt.Errorf("assessment_auto 必须是映射")
+	}
+	present := make(map[string]bool, len(value.Content)/2)
+	for i := 0; i < len(value.Content); i += 2 {
+		key := value.Content[i].Value
+		if !assessmentAutoYAMLKeys[key] {
+			return fmt.Errorf("assessment_auto 未知字段 %q", key)
+		}
+		present[key] = true
+	}
+	type plain AssessmentAutoConfig
+	var decoded plain
+	if err := value.Decode(&decoded); err != nil {
+		return err
+	}
+	*a = AssessmentAutoConfig(decoded)
+	a.present = present
+	return nil
 }
 
 // AssessmentSandboxConfig 只控制自动沙箱补建与队列容量；Runner 连接参数仍由
@@ -35,9 +78,9 @@ type AssessmentSandboxConfig struct {
 	MaxAttempts       int    `yaml:"max_attempts"`
 	RetryNotExercised bool   `yaml:"retry_not_exercised"`
 
-	// retryConfigured 记录 YAML 是否显式给出 retry_not_exercised，使默认值
-	// true 不会覆盖部署显式写入的 false。
-	retryConfigured bool
+	// present 记录 YAML 中显式出现的字段，使默认值不会覆盖显式零值或
+	// retry_not_exercised=false。
+	present map[string]bool
 }
 
 // sandboxYAMLKeys 是 assessment_auto.sandbox 允许的字段。自定义 UnmarshalYAML
@@ -53,30 +96,27 @@ var sandboxYAMLKeys = map[string]bool{
 	"retry_not_exercised":       true,
 }
 
-// UnmarshalYAML 在严格解码的同时记录 retry_not_exercised 是否出现，因为
-// bool 的零值与“未配置”在结构体上无法区分。
+// UnmarshalYAML 在严格解码的同时记录字段是否出现，因为 bool 的零值与
+// “未配置”在结构体上无法区分，显式零值也不能被默认值覆盖。
 func (s *AssessmentSandboxConfig) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind != yaml.MappingNode {
 		return fmt.Errorf("assessment_auto.sandbox 必须是映射")
 	}
+	present := make(map[string]bool, len(value.Content)/2)
 	for i := 0; i < len(value.Content); i += 2 {
-		if key := value.Content[i].Value; !sandboxYAMLKeys[key] {
+		key := value.Content[i].Value
+		if !sandboxYAMLKeys[key] {
 			return fmt.Errorf("assessment_auto.sandbox 未知字段 %q", key)
 		}
+		present[key] = true
 	}
 	type plain AssessmentSandboxConfig
 	var decoded plain
 	if err := value.Decode(&decoded); err != nil {
 		return err
 	}
-	var probe struct {
-		RetryNotExercised *bool `yaml:"retry_not_exercised"`
-	}
-	if err := value.Decode(&probe); err != nil {
-		return err
-	}
 	*s = AssessmentSandboxConfig(decoded)
-	s.retryConfigured = probe.RetryNotExercised != nil
+	s.present = present
 	return nil
 }
 
@@ -130,50 +170,52 @@ var evalRevisionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`
 
 func (c *Config) applyAssessmentAutoDefaults() {
 	auto := &c.AssessmentAuto
-	if len(auto.Detectors) == 0 {
+	if !auto.present["enabled"] {
+		auto.Enabled = true
+	}
+	if !auto.present["detectors"] {
 		auto.Detectors = []string{"ai"}
 	}
-	if auto.SweepIntervalSeconds == 0 {
+	if auto.SweepIntervalSeconds == 0 && !auto.present["sweep_interval_seconds"] {
 		auto.SweepIntervalSeconds = defaultAssessmentAutoSweepIntervalSeconds
 	}
-	if auto.BatchLimit == 0 {
+	if auto.BatchLimit == 0 && !auto.present["batch_limit"] {
 		auto.BatchLimit = defaultAssessmentAutoBatchLimit
 	}
-	if auto.MaxRunsPerHour == 0 {
+	if auto.MaxRunsPerHour == 0 && !auto.present["max_runs_per_hour_per_org"] {
 		auto.MaxRunsPerHour = defaultAssessmentAutoMaxRunsPerHour
 	}
-	if auto.RetryBackoffSeconds == 0 {
+	if auto.RetryBackoffSeconds == 0 && !auto.present["retry_backoff_seconds"] {
 		auto.RetryBackoffSeconds = defaultAssessmentAutoRetryBackoffSeconds
 	}
-	if auto.Concurrency == 0 {
+	if auto.Concurrency == 0 && !auto.present["concurrency"] {
 		auto.Concurrency = defaultAssessmentAutoConcurrency
 	}
-	if auto.TaskTimeoutSeconds == 0 {
+	if auto.TaskTimeoutSeconds == 0 && !auto.present["task_timeout_seconds"] {
 		auto.TaskTimeoutSeconds = defaultAssessmentAutoTaskTimeoutSeconds
 	}
 
 	sandbox := &auto.Sandbox
-	if sandbox.Trigger == "" {
+	if sandbox.Trigger == "" && !sandbox.present["trigger"] {
 		sandbox.Trigger = defaultAssessmentSandboxTrigger
 	}
-	if sandbox.MinSeverity == "" {
+	if sandbox.MinSeverity == "" && !sandbox.present["min_severity"] {
 		sandbox.MinSeverity = defaultAssessmentSandboxMinSeverity
 	}
-	if sandbox.Concurrency == 0 {
+	if sandbox.Concurrency == 0 && !sandbox.present["concurrency"] {
 		sandbox.Concurrency = defaultAssessmentSandboxConcurrency
 	}
-	if sandbox.QueueLimit == 0 {
+	if sandbox.QueueLimit == 0 && !sandbox.present["queue_limit"] {
 		sandbox.QueueLimit = defaultAssessmentSandboxQueueLimit
 	}
-	if sandbox.MaxRunsPerHour == 0 {
+	if sandbox.MaxRunsPerHour == 0 && !sandbox.present["max_runs_per_hour_per_org"] {
 		sandbox.MaxRunsPerHour = defaultAssessmentSandboxMaxRunsPerHour
 	}
-	if sandbox.MaxAttempts == 0 {
+	if sandbox.MaxAttempts == 0 && !sandbox.present["max_attempts"] {
 		sandbox.MaxAttempts = defaultAssessmentSandboxMaxAttempts
 	}
-	// retry_not_exercised 默认 true；仅当 YAML 未显式给出时填充，保留
-	// 部署显式写入的 false。
-	if !sandbox.retryConfigured {
+	// retry_not_exercised 默认 true；仅在 YAML 未显式给出时填充。
+	if !sandbox.present["retry_not_exercised"] {
 		sandbox.RetryNotExercised = true
 	}
 

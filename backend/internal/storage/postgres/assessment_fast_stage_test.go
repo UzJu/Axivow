@@ -4,9 +4,50 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 )
+
+// TestClaimNextRunRespectsConfiguredLease 验证快速阶段的领取窗口可覆盖默认的
+// 15 分钟：长 AI 任务在配置窗口内不会被第二个 Worker 重复领取。
+func TestClaimNextRunRespectsConfiguredLease(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	org := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, org, "lease", "admin")
+	var asset, version string
+	if err := store.pool.QueryRow(ctx, `INSERT INTO assets(organization_id,asset_type,name) VALUES($1,'skill','lease') RETURNING id`, org).Scan(&asset); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.pool.QueryRow(ctx, `INSERT INTO asset_versions(organization_id,asset_id,version,content_hash,content_state) VALUES($1,$2,'v1','h1','uploaded') RETURNING id`, org, asset).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	run, err := store.CreateRun(ctx, org, version, "request", []string{"ai"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store.ConfigureAssessmentLease(50 * time.Minute)
+	claimed, err := store.ClaimNextRun(ctx)
+	if err != nil || claimed.ID != run.ID || claimed.Attempt != 1 {
+		t.Fatalf("claim=%+v err=%v", claimed, err)
+	}
+	// 20 分钟超过默认 15 分钟窗口，但仍在配置的 50 分钟窗口内。
+	if _, err := store.pool.Exec(ctx, `UPDATE assessment_runs SET claimed_at=now()-interval '20 minutes' WHERE id=$1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClaimNextRun(ctx); !errors.Is(err, assessment.ErrNotFound) {
+		t.Fatalf("run within configured lease must not be re-claimed: %v", err)
+	}
+
+	// 窗口缩短后同一 run 可以恢复，attempt 递增。
+	store.ConfigureAssessmentLease(10 * time.Minute)
+	again, err := store.ClaimNextRun(ctx)
+	if err != nil || again.ID != run.ID || again.Attempt != 2 {
+		t.Fatalf("reclaim after window expiry=%+v err=%v", again, err)
+	}
+}
 
 func TestAssessmentFastStageCreatesSandboxTaskAndKeepsRunPending(t *testing.T) {
 	store := newTestStore(t)

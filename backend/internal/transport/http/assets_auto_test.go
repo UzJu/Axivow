@@ -110,6 +110,9 @@ func uploadTestModels(t *testing.T) *modelprovider.Service {
 		Profiles: []modelprovider.Profile{{
 			ID: "general", Name: "Shared model", Provider: "enterprise", Model: "remote-model",
 			TimeoutSeconds: 30, MaxOutputTokens: 2048, MaxConcurrency: 2,
+		}, {
+			ID: "strict", Name: "Strict review", Provider: "enterprise", Model: "strict-model",
+			TimeoutSeconds: 30, MaxOutputTokens: 1024, MaxConcurrency: 1,
 		}},
 	})
 	if err != nil {
@@ -285,5 +288,77 @@ func TestUploadSkillContentIgnoresEnqueueFailure(t *testing.T) {
 	}
 	if len(enqueuer.calls) != 1 {
 		t.Fatalf("enqueue attempts = %d, want 1", len(enqueuer.calls))
+	}
+}
+
+// uploadTestRouterWithOptions builds the router with deployment auto-assessment
+// settings injected, mirroring app.RunAPI.
+func uploadTestRouterWithOptions(assets *uploadAssetStore, enqueuer assessment.AutoEnqueuer, models *modelprovider.Service, settings assessment.SkillAssessmentSettings, mutate func(*Options)) http.Handler {
+	opts := Options{
+		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Inventory:           &uploadTokenStore{inst: inventory.AgentInstallation{OrganizationID: "org-1"}},
+		Assets:              assets,
+		Models:              models,
+		Assessments:         &autoSettingsStore{settings: settings},
+		AutoEnqueuer:        enqueuer,
+		SkillUploadMaxBytes: 50 << 20,
+	}
+	if mutate != nil {
+		mutate(&opts)
+	}
+	return NewRouter(opts)
+}
+
+func TestUploadSkillContentStaticOnlyEnqueuesWithoutModel(t *testing.T) {
+	archive := skillArchive(t)
+	assets := &uploadAssetStore{versions: []string{"v1"}}
+	enqueuer := &recordingAutoEnqueuer{}
+	handler := uploadTestRouterWithOptions(assets, enqueuer, nil, autoAssessmentEnabled, func(o *Options) {
+		o.AutoDetectors = []string{"static"}
+	})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, uploadRequest(t, archive))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(enqueuer.calls) != 1 || !enqueuer.calls[0].usePolicy {
+		t.Fatalf("static-only auto assessment must enqueue without a model: %+v", enqueuer.calls)
+	}
+	call := enqueuer.calls[0]
+	if len(call.policy.Detectors) != 1 || call.policy.Detectors[0] != "static" {
+		t.Fatalf("policy detectors = %v, want [static]", call.policy.Detectors)
+	}
+	if call.policy.ModelDigest != "" || call.policy.ModelProfile != "" {
+		t.Fatalf("static-only policy must not bind a model: %+v", call.policy)
+	}
+	if !call.policy.ModelAvailable() {
+		t.Fatal("static-only policy must be runnable without a model")
+	}
+}
+
+func TestUploadSkillContentUsesConfiguredAutoModelProfile(t *testing.T) {
+	archive := skillArchive(t)
+	assets := &uploadAssetStore{versions: []string{"v1"}}
+	enqueuer := &recordingAutoEnqueuer{}
+	handler := uploadTestRouterWithOptions(assets, enqueuer, uploadTestModels(t), autoAssessmentEnabled, func(o *Options) {
+		o.AutoDetectors = []string{"ai"}
+		o.AutoModelProfile = "strict"
+	})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, uploadRequest(t, archive))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(enqueuer.calls) != 1 {
+		t.Fatalf("enqueue calls = %d, want 1", len(enqueuer.calls))
+	}
+	call := enqueuer.calls[0]
+	if call.policy.ModelProfile != "strict" {
+		t.Fatalf("policy model profile = %q, want strict", call.policy.ModelProfile)
+	}
+	if call.policy.ModelDigest == "" {
+		t.Fatal("AI policy must bind the configuration hash")
 	}
 }

@@ -28,6 +28,10 @@ type AssessmentWorker struct {
 
 const defaultAssessmentWorkerTimeout = 12 * time.Minute
 
+// DefaultAssessmentTimeout 是部署未配置 task_timeout_seconds 时的单次执行预算。
+// 装配层用它推导快速阶段领取窗口（租约必须不小于执行超时）。
+const DefaultAssessmentTimeout = defaultAssessmentWorkerTimeout
+
 func NewAssessmentWorker(logger *slog.Logger, store assessment.WorkerStore, interval time.Duration) *AssessmentWorker {
 	if logger == nil {
 		logger = slog.Default()

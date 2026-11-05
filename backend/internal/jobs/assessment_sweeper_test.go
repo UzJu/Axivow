@@ -397,3 +397,62 @@ func TestSweeperRunStopsOnContextCancellation(t *testing.T) {
 		t.Fatalf("run returned %v", err)
 	}
 }
+
+func TestSweeperReloadsPolicyFromProviderEachSweep(t *testing.T) {
+	store := &fakeSweepStore{
+		settings:   assessment.SkillAssessmentSettings{AutoEnabled: true},
+		candidates: []string{"v1"},
+	}
+	revisions := []string{"revision-1", "revision-2"}
+	call := 0
+	provider := func() (assessment.AutoPolicy, int64) {
+		policy := testSweepPolicy()
+		policy.ModelRevision = revisions[call]
+		call++
+		return policy, 0
+	}
+	sweeper := NewAssessmentSweeper(nil, store, SweeperConfig{BatchLimit: 10, PolicyProvider: provider})
+
+	sweeper.sweepOnce(context.Background())
+	store.candidates = []string{"v2"}
+	sweeper.sweepOnce(context.Background())
+
+	if call != 2 {
+		t.Fatalf("provider calls=%d want 2", call)
+	}
+	if len(store.created) != 2 {
+		t.Fatalf("created=%d want 2", len(store.created))
+	}
+	for i, revision := range revisions {
+		policy := testSweepPolicy()
+		policy.ModelRevision = revision
+		if got := store.created[i].policyRevision; got != policy.Revision() {
+			t.Fatalf("sweep %d policy revision=%q want %q (hot reload)", i, got, policy.Revision())
+		}
+	}
+}
+
+func TestSweeperProviderModelRecoversAfterStartupUnavailable(t *testing.T) {
+	store := &fakeSweepStore{
+		settings:   assessment.SkillAssessmentSettings{AutoEnabled: true},
+		candidates: []string{"v1"},
+	}
+	call := 0
+	provider := func() (assessment.AutoPolicy, int64) {
+		call++
+		if call == 1 {
+			return versionlessModelPolicy(), 0 // 启动时模型不可用
+		}
+		return testSweepPolicy(), 0
+	}
+	sweeper := NewAssessmentSweeper(nil, store, SweeperConfig{BatchLimit: 10, PolicyProvider: provider})
+
+	sweeper.sweepOnce(context.Background())
+	if len(store.created) != 0 || store.candidateCalls != 0 {
+		t.Fatalf("unavailable model must skip: created=%d candidates=%d", len(store.created), store.candidateCalls)
+	}
+	sweeper.sweepOnce(context.Background())
+	if len(store.created) != 1 {
+		t.Fatalf("model recovery must resume auto runs: created=%d", len(store.created))
+	}
+}

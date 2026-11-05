@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -300,6 +301,8 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		TLSEnabled:          cfg.Session.CookiesSecure,
 		CaptureOriginal:     cfg.DLP.CaptureOriginal,
 		SandboxEvalRevision: cfg.Sandbox.EffectiveEvalRevision(),
+		AutoDetectors:       cfg.AssessmentAuto.Detectors,
+		AutoModelProfile:    cfg.AssessmentAuto.ModelProfile,
 	})
 
 	// Single HTTP listener: management API, agent enrollment and Skill upload
@@ -582,9 +585,16 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		return err
 	}
 	wiring := buildAssessmentAutoWiring(cfg, models, logger)
+	taskTimeout := time.Duration(cfg.AssessmentAuto.TaskTimeoutSeconds) * time.Second
+	if taskTimeout <= 0 {
+		taskTimeout = jobs.DefaultAssessmentTimeout
+	}
+	// 快速阶段领取窗口必须覆盖单次执行超时；否则长 AI 任务会被其他 Worker
+	// 重复领取，首个执行的完成写入被 attempt 栅栏拒绝，最终 attempts_exhausted。
+	store.ConfigureAssessmentLease(taskTimeout + 5*time.Minute)
 	worker := jobs.NewAssessmentWorker(logger, store, 3*time.Second).
 		WithModels(models.WithLedger(store).Current).
-		WithTimeout(time.Duration(cfg.AssessmentAuto.TaskTimeoutSeconds) * time.Second)
+		WithTimeout(taskTimeout)
 	// runner 同时供快速阶段的沙箱任务入队与队列 Worker 使用；Runner 未配置时
 	// 沙箱 Worker 不启动，手动/自动沙箱任务保持排队。
 	var runner sandbox.Evaluator
@@ -596,12 +606,15 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		runner = client
 		worker.WithSandbox(runner)
 	}
+	var workers sync.WaitGroup
 	fastWorkers := cfg.AssessmentAuto.Concurrency
 	if fastWorkers <= 0 {
 		fastWorkers = 1
 	}
 	for i := 0; i < fastWorkers; i++ {
+		workers.Add(1)
 		go func() {
+			defer workers.Done()
 			if err := worker.Run(ctx); err != nil && ctx.Err() == nil {
 				logger.Error("评估 Worker 退出", "error", err)
 			}
@@ -610,12 +623,22 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 	if runner != nil {
 		// 沙箱队列独立于自动开关运行：手动提交的沙箱按 run 的请求配置执行，
 		// 自动任务由 Worker 在领取时读取组织设置确认是否仍启用。
-		sandboxWorker := jobs.NewSandboxWorker(logger, store, runner, cfg.AssessmentAuto.Sandbox.Concurrency)
+		sandboxWorker := jobs.NewSandboxWorker(logger, store, runner, cfg.AssessmentAuto.Sandbox.Concurrency).
+			WithMaxAttempts(cfg.AssessmentAuto.Sandbox.MaxAttempts).
+			WithRetryNotExercised(cfg.AssessmentAuto.Sandbox.RetryNotExercised)
+		workers.Add(1)
 		go func() {
+			defer workers.Done()
 			if err := sandboxWorker.Run(ctx); err != nil && ctx.Err() == nil {
 				logger.Error("沙箱 Worker 退出", "error", err)
 			}
 		}()
+	}
+	// 模型配置通过 models_file 热更新；每轮 sweep 重新构造策略，避免启动时
+	// 模型不可用永久禁用 AI 自动评估。沙箱修订保持部署静态值。
+	policyProvider := func() (assessment.AutoPolicy, int64) {
+		current := buildAssessmentAutoWiring(cfg, models, slog.New(slog.DiscardHandler))
+		return current.Policy, current.DailyTokenBudget
 	}
 	sweeper := jobs.NewAssessmentSweeper(logger, store, jobs.SweeperConfig{
 		Interval:              time.Duration(cfg.AssessmentAuto.SweepIntervalSeconds) * time.Second,
@@ -623,14 +646,15 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		MaxRunsPerHour:        cfg.AssessmentAuto.MaxRunsPerHour,
 		RetryBackoff:          time.Duration(cfg.AssessmentAuto.RetryBackoffSeconds) * time.Second,
 		ModelProfile:          cfg.AssessmentAuto.ModelProfile,
-		DailyTokenBudget:      wiring.DailyTokenBudget,
-		Policy:                wiring.Policy,
+		PolicyProvider:        policyProvider,
 		RequestConfig:         wiring.RequestConfig,
 		SandboxEvalRevision:   cfg.Sandbox.EffectiveEvalRevision(),
 		SandboxQueueLimit:     cfg.AssessmentAuto.Sandbox.QueueLimit,
 		SandboxMaxRunsPerHour: cfg.AssessmentAuto.Sandbox.MaxRunsPerHour,
 	})
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		if err := sweeper.Run(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("评估 Sweeper 退出", "error", err)
 		}
@@ -699,9 +723,10 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 			logger.Error("会话摘要 Worker 退出", "error", err)
 		}
 	}()
-	// 评估 Worker、沙箱 Worker 和 Sweeper 都已在后台运行；进程在这里等待
-	// 关闭信号后统一退出。
+	// 评估 Worker、沙箱 Worker 和 Sweeper 都已在后台运行；收到关闭信号后等待
+	// 在途执行完成（各自会以脱离取消的短上下文回写终态）再退出进程。
 	<-ctx.Done()
+	workers.Wait()
 	return nil
 }
 
