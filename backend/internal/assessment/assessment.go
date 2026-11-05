@@ -54,6 +54,9 @@ type RequestConfig struct {
 	ModelRevision  string `json:"model_revision,omitempty"`
 	ModelProfile   string `json:"model_profile,omitempty"`
 	PromptRevision string `json:"prompt_revision,omitempty"`
+	// SandboxPolicyRevision 在提交/自动入队时绑定，沙箱 Worker 直接使用，
+	// 不让 Worker 依赖部署配置。
+	SandboxPolicyRevision string `json:"sandbox_policy_revision,omitempty"`
 }
 
 type Run struct {
@@ -69,6 +72,8 @@ type Run struct {
 	Detectors        []string       `json:"detectors"`
 	Provider         string         `json:"provider"`
 	Model            string         `json:"model"`
+	Origin           string         `json:"origin"`
+	PolicyRevision   string         `json:"policy_revision"`
 	CreatedAt        time.Time      `json:"created_at"`
 	CompletedAt      *time.Time     `json:"completed_at"`
 }

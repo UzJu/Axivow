@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pressly/goose/v3"
 
+	"github.com/UzJu/Axivow/backend/internal/assessment"
+
 	_ "github.com/jackc/pgx/v5/stdlib" // 注册 database/sql 驱动供 goose 迁移使用
 )
 
@@ -62,6 +64,9 @@ type Store struct {
 	summaryMaxCalls         int
 	summaryMaxInputTokens   int
 	summaryIdleTimeout      int
+
+	// skillAssessmentDefaults 是组织未保存评估设置时的部署默认值。
+	skillAssessmentDefaults assessment.SkillAssessmentSettings
 }
 
 // ConfigureJudgmentDefaults sets the deployment fallback for organizations
@@ -111,7 +116,10 @@ func New(ctx context.Context, cfg Config) (*Store, error) {
 		pool.Close()
 		return nil, fmt.Errorf("连接 PostgreSQL: %w", err)
 	}
-	return &Store{pool: pool}, nil
+	return &Store{
+		pool:                    pool,
+		skillAssessmentDefaults: assessment.DefaultSkillAssessmentSettings(),
+	}, nil
 }
 
 // Close releases the pool.
