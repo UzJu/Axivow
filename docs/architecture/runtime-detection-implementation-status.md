@@ -53,7 +53,7 @@ runtime_events
 - `detection_plan.mode=shadow|primary`
 - `detection_plan.{fast_enabled,deep_enabled,risk_gating,semantic_taint,counterfactual,behavior_baseline,metadata_critic}`
 - `detection_plan.{fast_max_facts,deep_max_facts,min_confidence,max_findings,max_tokens_per_session,sampling_percent}`
-- `rule_alerts_enabled=false` 为 D2 规则告警退役开关
+- 启用语义检测后规则告警被强制关闭（`rule_alerts_enabled` 仅保留给未启用语义检测的迁移期组织）；规则仍需记录策略决定/执行联锁，并作为离线 benchmark
 - 同步旧路径由 `enabled` 控制；只做异步检测时保持 `enabled=false`，避免旧单 verdict 同步路径与语义检测同时影响执行
 
 ## 3. 真实测试证据
