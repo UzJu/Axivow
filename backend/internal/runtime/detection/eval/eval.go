@@ -126,6 +126,8 @@ func Evaluate(ctx context.Context, cases []Case, models ModelSource, profileID s
 		Tier: tier, OperatingPoint: operatingPoint, Results: results,
 	}
 	report.Metrics = ComputeMetrics(results)
+	report.RuleBaseline = ComputeRuleBaseline(cases)
+	report.OperatingPoints = ComputeOperatingPoints(results)
 	return report
 }
 
