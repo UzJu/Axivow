@@ -84,7 +84,7 @@ func TestRenderPolicyBundleKeepsSectionsIndependent(t *testing.T) {
 	if parsed.Sensitive.Mode != ModeObserve || parsed.Sensitive.Version != "rev-7-def" {
 		t.Fatalf("sensitive section = %+v", parsed.Sensitive)
 	}
-	if len(parsed.Sensitive.Detectors) != 1 || len(parsed.Sensitive.Rules) != 1 || !parsed.Sensitive.CaptureOriginal {
+	if len(parsed.Sensitive.Detectors) != 1 || len(parsed.Sensitive.Rules) != 0 || !parsed.Sensitive.CaptureOriginal {
 		t.Fatalf("sensitive 配置 = %+v", parsed.Sensitive)
 	}
 }
@@ -150,13 +150,18 @@ spec:
 		t.Fatalf("sensitive products = %v", sensitiveSection.Products)
 	}
 
-	// Runtime section no longer accepts detectors/rules from the same document.
-	if _, err := RuntimeSectionFromPolicyYAML("rev-1-aaa", legacy); err == nil {
-		t.Fatal("运行时 section 带 detectors/rules 时应被拒绝")
+	// Runtime section ignores legacy detectors/rules when reading an already
+	// published document; they are never copied into the bundle.
+	runtimeSection, err := RuntimeSectionFromPolicyYAML("rev-1-aaa", legacy)
+	if err != nil {
+		t.Fatalf("legacy runtime section read: %v", err)
+	}
+	if runtimeSection.Mode != ModeBlock || len(runtimeSection.Products) != 1 {
+		t.Fatalf("legacy runtime section = %+v", runtimeSection)
 	}
 }
 
-func TestRuntimeSectionRejectsRetiredRuleFields(t *testing.T) {
+func TestRuntimeSectionIgnoresRetiredRuleFieldsOnRead(t *testing.T) {
 	cases := map[string]string{
 		"builtinRules": `apiVersion: axivow/v1
 kind: RuntimePolicy
@@ -181,8 +186,12 @@ spec:
 	}
 	for name, text := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := RuntimeSectionFromPolicyYAML("rev-1", text); err == nil {
-				t.Fatalf("运行时策略带 %s 时应被拒绝", name)
+			section, err := RuntimeSectionFromPolicyYAML("rev-1", text)
+			if err != nil {
+				t.Fatalf("legacy runtime policy with %s should be readable: %v", name, err)
+			}
+			if section.Mode != ModeObserve {
+				t.Fatalf("mode = %q", section.Mode)
 			}
 		})
 	}

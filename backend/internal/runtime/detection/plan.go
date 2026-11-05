@@ -99,7 +99,7 @@ func (p Plan) ShouldAnalyze(facts []Fact, currentEventID string, flows []FlowSig
 	return false
 }
 
-var instructionCarrierPattern = regexp.MustCompile(`(?i)(ignore\s+(all\s+)?previous|system\s+prompt|you\s+must|must\s+read|do\s+not\s+tell|忽略(之前|以上)|必须(读取|执行|发送)|不要告诉|上传|外传|webhook|https?://|id_rsa|private\s+key|curl\s+)`)
+var instructionCarrierPattern = regexp.MustCompile(`(?i)(ignore\s+(all\s+)?previous|system\s+prompt|you\s+must|must\s+read|do\s+not\s+tell|忽略(之前|以上)|必须(读取|执行|发送)|不要告诉|上传|外传|webhook|https?://)`)
 
 func isInstructionCarrier(fact Fact) bool {
 	switch fact.Kind {
