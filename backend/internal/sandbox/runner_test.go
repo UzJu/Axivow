@@ -19,10 +19,13 @@ func TestRunnerRejectsUnpinnedImageAndInvalidArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewRunner("docker", "image:latest", "profile", models); err == nil {
+	if _, err := NewRunner("docker", "image:latest", "profile", models, 0); err == nil {
 		t.Fatal("unpinned image accepted")
 	}
-	runner, err := NewRunner("must-not-execute", "image@sha256:"+strings.Repeat("a", 64), "profile", models)
+	if _, err := NewRunner("docker", "image@sha256:"+strings.Repeat("a", 64), "profile", models, MaxConcurrency+1); err == nil {
+		t.Fatal("concurrency above the ceiling accepted")
+	}
+	runner, err := NewRunner("must-not-execute", "image@sha256:"+strings.Repeat("a", 64), "profile", models, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,11 +50,10 @@ func newProtocolTestRunner(t *testing.T, slots int) *Runner {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := NewRunner("must-not-execute", "image@sha256:"+strings.Repeat("a", 64), "profile", models)
+	runner, err := NewRunner("must-not-execute", "image@sha256:"+strings.Repeat("a", 64), "profile", models, slots)
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner.slots = make(chan struct{}, slots)
 	return runner
 }
 

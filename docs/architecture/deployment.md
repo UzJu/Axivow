@@ -70,16 +70,16 @@ Skill、Agent 及其依赖都视为不可信。生产评测运行在专用 Linux
 
 ## Skill 沙箱 Runner 容量与升级
 
-Runner 是独立入口 `backend/cmd/axivow-sandbox-runner`，只支持专用 Linux 节点。其 YAML 配置包含 `listen`、`cert_file`、`key_file`、`client_ca_file`、`docker`、`image`、`models_file`、`model_profile`；`image` 必须是带 `@sha256` 的固定 digest，Runner 不接受可漂移标签，也不提供 runc 回退。Runner 以 mTLS（`client_ca_file` 校验 Backend 客户端证书）暴露 `GET /healthz` 与 `POST /evaluate`；`/healthz` 仅在 Docker 报告可用 runtime 时返回 `{"status":"ready"}`，否则 503。禁止把 Docker Socket 挂给 API/Worker。
+Runner 是独立入口 `backend/cmd/axivow-sandbox-runner`，只支持专用 Linux 节点。其 YAML 配置包含 `listen`、`cert_file`、`key_file`、`client_ca_file`、`docker`、`image`、`models_file`、`model_profile`、`concurrency`（1–8，默认 2）；`image` 必须是带 `@sha256` 的固定 digest，Runner 不接受可漂移标签，也不提供 runc 回退。Runner 以 mTLS（`client_ca_file` 校验 Backend 客户端证书）暴露 `GET /healthz` 与 `POST /evaluate`。`/healthz` 成功返回 `{status, runtime, image_digest, concurrency, model_profile, version}`；Docker 不可用、runtimes 无法解析或 `runsc` 未注册时返回 503 与 `reason`。该响应只覆盖 Runner/Docker/runsc 注册状态，不代表 Runner 可达性或任务成功。禁止把 Docker Socket 挂给 API/Worker。
 
 容量公式：
 
 ```text
-Runner 总槽位数 = Runner 进程数 × 每进程执行槽位（当前实现为 1）
+Runner 总槽位数 = Σ(每个 Runner 进程的 concurrency)
 assessment_auto.sandbox.concurrency ≤ Runner 总槽位数
 ```
 
-每个 Runner 进程当前只允许一个容器执行；单容器限制为 `--cpus=1`、`--memory=512m`、`--pids-limit=128`、`--runtime=runsc`、`--network=none`、只读根文件系统、`--cap-drop=ALL`、`no-new-privileges`，容器执行窗口 5 分钟、Backend 客户端超时 7 分钟。槽位已满时 Runner 立即返回 429；Backend 视为 `busy`，5 秒后重试且不累计失败。把 `assessment_auto.sandbox.concurrency` 配置得高于总槽位不会提高吞吐，只会产生 429 重试。
+每个 Runner 进程的 `concurrency` 可配置 1–8（默认 2），启动时用 `docker info` 校验节点至少提供 `concurrency × 1 CPU` 与 `concurrency × 512 MiB`，不足或无法读取时启动失败。单容器限制为 `--cpus=1`、`--memory=512m`、`--pids-limit=128`、`--runtime=runsc`、`--network=none`、只读根文件系统、`--cap-drop=ALL`、`no-new-privileges`，容器执行窗口 5 分钟、Backend 客户端超时 7 分钟。槽位已满时 Runner 立即返回 429；Backend 视为 `busy`，5 秒后重试且不累计失败。把 `assessment_auto.sandbox.concurrency` 配置得高于总槽位不会提高吞吐，只会产生 429 重试。
 
 容器内 `AXIVOW_CANARY` 是 Runner 每次 `docker exec` 注入的合成观测参数，由任务哈希派生，仅用于读取/写入/模型 sink 的 canary 证据；它不是 Axivow 服务配置，不从宿主机环境读取，也不允许运维通过 YAML 或环境变量设置。Harness/Relay 所需的其它运行时变量同样封装在 Runner 内部。
 
@@ -91,9 +91,9 @@ Runner 镜像在构建时把 `collect.py` 与 `model-relay.py` 复制进镜像�
 | --- | --- |
 | `skill_assessment_settings` | 组织级自动/沙箱开关、触发模式与最低严重度；无行时使用 YAML 默认值 |
 | `sandbox_tasks` | 沙箱队列；`state` 为 `queued`/`retry_wait`/`running`/`completed`/`failed`/`cancelled`，唯一键 `(assessment_run_id, policy_revision)`，含 attempt、failures、available_at 与 15 分钟租约 |
-| `sandbox_runs` | 每次执行尝试的证据摘要，唯一键 `(assessment_run_id, policy_revision, attempt)`；由 `/api/v1/skill-assessments/{id}/sandbox` 读取 |
+| `sandbox_runs` | 每次执行尝试的证据摘要，唯一键 `(assessment_run_id, policy_revision, attempt)`；由 `/api/v1/skill-assessments/{id}/sandbox` 读取，随 `skill_contents.retention_until` 到期由 `RetentionWorker` 清理 |
 
-`assessment_runs` 同时扩展 `origin`（manual/auto/backfill）与 `policy_revision`。当 `assessment_auto.sandbox.enabled=true` 或组织开启沙箱时，Backend 启动校验要求顶层 `sandbox.url` 与证书文件已配置；Runner 运行期不可达由队列熔断/重试表达，不阻止 Backend 启动。
+`assessment_runs` 同时扩展 `origin`（manual/auto/backfill）与 `policy_revision`。启动配置校验只在 YAML 默认 `assessment_auto.sandbox.enabled=true` 时要求顶层 `sandbox.url` 非空；证书由 Worker 构造 `sandbox.NewClient` 时读取，读取失败会使 Worker 启动失败。组织保存的沙箱开关由 `PUT /skill-assessment-settings` 校验，并由 SandboxWorker 在领取任务时重新读取；`sandbox.configured` 只表示 `sandbox.url` 已配置，不代表 Runner 可达或证书有效。Runner 运行期不可达没有全局队列熔断，每个任务按 30 秒 / 2 分钟 / 10 分钟退避重试，达到 `max_attempts` 后任务失败并按已有阶段聚合终态，不阻止 Backend 启动。
 
 ## 决策依据
 

@@ -229,5 +229,7 @@ type WorkerStore interface {
 // Implementations must keep the run in sandbox_pending without a completion
 // time until the sandbox stage finishes.
 type FastStageStore interface {
-	CompleteFastStage(ctx context.Context, run Run, findings []Finding, state RunState, details map[string]any, task *SandboxTaskSpec) error
+	// CompleteFastStage 返回是否真正创建了 sandbox_tasks 行，供调用方只在
+	// 实际入队时写审计。
+	CompleteFastStage(ctx context.Context, run Run, findings []Finding, state RunState, details map[string]any, task *SandboxTaskSpec) (bool, error)
 }
