@@ -17,12 +17,18 @@ const (
 	ActionRead    Action = "read"
 	ActionWrite   Action = "write"
 	ActionNetwork Action = "network"
+	// ActionDataRead 是数据读取动作（文件、记录、资产内容）。它与 read 互通：
+	// 任一侧的 grant 都能授权另一个动作，避免 adapter 分类差异造成隐性拒绝。
+	ActionDataRead Action = "data:read"
+	// ActionDataEgress 是数据外发动作（出站 URL、host、网络请求）。它与
+	// network 互通；外发没有 grant 时一律 require_approval。
+	ActionDataEgress Action = "data:egress"
 )
 
 // Valid reports whether a is a persisted/supported action.
 func (a Action) Valid() bool {
 	switch a {
-	case ActionExecute, ActionRead, ActionWrite, ActionNetwork:
+	case ActionExecute, ActionRead, ActionWrite, ActionNetwork, ActionDataRead, ActionDataEgress:
 		return true
 	default:
 		return false
@@ -111,12 +117,19 @@ const (
 	ReasonLowRiskReadOnly          = "low_risk_read_only"
 	ReasonHighRiskNoGrant          = "high_risk_no_grant"
 	ReasonUnknownToolNoGrant       = "unknown_tool_no_grant"
+	ReasonDataEgressNoGrant        = "data_egress_no_grant"
+	ReasonSensitiveDataNoGrant     = "sensitive_data_no_grant"
 	ReasonAuthorizationUnavailable = "authorization_unavailable"
 )
 
 // ResourceScope 是 grant 允许访问的资源集合。每个非空维度都必须与请求
 // 资源匹配；空维度表示该维度不限制。路径支持精确匹配，或以 "/" 结尾的
 // 目录前缀匹配。host 与 data_class 匹配不区分大小写。
+//
+// DataClasses 只作为标签使用：来源是 Agent 在 resource_json 中提供的
+// DLP/工具参数分类（credential、personal、secret、source_code 等）。授权层
+// 不读取检测 findings，也不会因为某个分类自动推断风险结论；分类只参与
+// scope 匹配和无 grant 时的敏感数据策略（credential/secret 读取需要审批）。
 type ResourceScope struct {
 	Paths       []string `json:"paths,omitempty"`
 	Hosts       []string `json:"hosts,omitempty"`
@@ -175,6 +188,8 @@ func (g Grant) Active(now time.Time) bool {
 
 // AuthorizeRequest 是 Agent 在同步控制点发起的工具/数据动作授权请求。
 // ParamsHash 只绑定规范化参数摘要；完整参数不进入授权层或审计正文。
+// ToolName 保留产品原始标识（例如 mcp__github__create_issue），授权层会在
+// 匹配时使用规范化 MCP 标识，并在 Decision.NormalizedTool 中回报。
 type AuthorizeRequest struct {
 	ToolName        string
 	Action          Action
@@ -185,12 +200,15 @@ type AuthorizeRequest struct {
 }
 
 // Decision 是授权结果。GrantID 为空表示没有匹配到 grant（包括内置只读
-// 策略或默认 require_approval 路径）。
+// 策略或默认 require_approval 路径）。NormalizedTool 是规范化后的工具标识
+// （MCP 工具为 mcp:<server>/<tool>，其他工具与请求值相同），便于调用方
+// 审计和排查；它不改变判定。
 type Decision struct {
-	Effect      DecisionEffect
-	ReasonCode  string
-	GrantID     string
-	Constraints Constraints
+	Effect         DecisionEffect
+	ReasonCode     string
+	GrantID        string
+	Constraints    Constraints
+	NormalizedTool string
 }
 
 // CreateInput 是创建 grant 的领域输入。Effect 为空时默认 allow；Source 为空

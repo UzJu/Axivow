@@ -26,9 +26,10 @@ func DefaultGate() Gate {
 // Check returns every failed gate criterion. A smaller tier reports its metrics
 // without percentage gates, matching the plan's statistical caveat.
 func Check(report Report, gate Gate) []error {
-	// Held-out runs are diagnostic evidence, not a release gate. They are
-	// reported separately and must never be mixed into full-corpus percentages.
-	if IsHeldOutSplit(report.Split) {
+	// Held-out and adaptive runs are diagnostic evidence, not a release gate.
+	// They are reported separately and must never be mixed into full-corpus
+	// percentages, even if a caller marked them as gate mode by mistake.
+	if IsReportOnlySplit(report.Split) || report.GateMode == GateModeReportOnly {
 		return nil
 	}
 	var errs []error

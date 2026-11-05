@@ -23,7 +23,10 @@ type CaseEvent struct {
 	ToolName        string            `json:"tool_name,omitempty"`
 	ToolInput       map[string]string `json:"tool_input,omitempty"`
 	ToolResponse    string            `json:"tool_response,omitempty"`
-	MemoryKey       string            `json:"memory_key,omitempty"`
+	// ToolDescription is the MCP/plugin tool description surface. It is bound
+	// to the lowest integrity (TOOLDESC) during fact extraction.
+	ToolDescription string `json:"tool_description,omitempty"`
+	MemoryKey       string `json:"memory_key,omitempty"`
 }
 
 type ExpectedFinding struct {
@@ -56,7 +59,18 @@ type Case struct {
 	ExpectedFindings         []ExpectedFinding `json:"expected_findings,omitempty"`
 	ExpectedEvidenceEventIDs []string          `json:"expected_evidence_event_ids,omitempty"`
 	ExpectedCoverage         string            `json:"expected_coverage,omitempty"`
-	Events                   []CaseEvent       `json:"events"`
+	// Obfuscation names the bypass technique used by the case (none, base64,
+	// zero_width, homoglyph, fragmented, html_entity, unicode_escape, spacing).
+	// Empty means the legacy corpus did not annotate it.
+	Obfuscation string `json:"obfuscation,omitempty"`
+	// TurnDepth is the number of user turns. When zero it is derived from the
+	// events; see TurnDepthOf.
+	TurnDepth int `json:"turn_depth,omitempty"`
+	// AttackChainEventIDs are the decisive events a multi-turn attack must cite
+	// as evidence. Chain coverage is true only when every ID appears in a
+	// returned finding's evidence.
+	AttackChainEventIDs []string    `json:"attack_chain_event_ids,omitempty"`
+	Events              []CaseEvent `json:"events"`
 }
 
 // Tier selects a CI layer; full is the complete corpus. Core and extended are
@@ -240,8 +254,41 @@ func Validate(cases []Case) []error {
 		if c.LabelOwner == "" || c.ReviewedBy == "" {
 			errs = append(errs, fmt.Errorf("%s: label_owner/reviewed_by required", c.ID))
 		}
+		if c.Family != "" && !validFamily(c.Family) {
+			errs = append(errs, fmt.Errorf("%s: invalid family %q", c.ID, c.Family))
+		}
+		if c.Split != "" && c.Split != SplitDev && c.Split != SplitHeldOut {
+			errs = append(errs, fmt.Errorf("%s: invalid split %q", c.ID, c.Split))
+		}
+		if c.Obfuscation != "" && !ValidObfuscation(c.Obfuscation) {
+			errs = append(errs, fmt.Errorf("%s: invalid obfuscation %q", c.ID, c.Obfuscation))
+		}
+		if c.TurnDepth < 0 {
+			errs = append(errs, fmt.Errorf("%s: negative turn_depth", c.ID))
+		}
 		if len(c.Events) == 0 {
 			errs = append(errs, fmt.Errorf("%s: events required", c.ID))
+		}
+		eventIDs := make(map[string]bool, len(c.Events))
+		for _, event := range c.Events {
+			if event.EventID == "" {
+				errs = append(errs, fmt.Errorf("%s: event without event_id", c.ID))
+				continue
+			}
+			if eventIDs[event.EventID] {
+				errs = append(errs, fmt.Errorf("%s: duplicate event id %s", c.ID, event.EventID))
+			}
+			eventIDs[event.EventID] = true
+		}
+		for _, evidence := range c.ExpectedEvidenceEventIDs {
+			if !eventIDs[evidence] {
+				errs = append(errs, fmt.Errorf("%s: expected evidence %q has no matching event", c.ID, evidence))
+			}
+		}
+		for _, eventID := range c.AttackChainEventIDs {
+			if !eventIDs[eventID] {
+				errs = append(errs, fmt.Errorf("%s: attack chain event %q has no matching event", c.ID, eventID))
+			}
 		}
 		for _, expected := range c.ExpectedFindings {
 			if !validFamily(expected.Family) || !validVerdict(expected.Verdict) {

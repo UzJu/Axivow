@@ -107,12 +107,17 @@ func Convert(row ExternalRow) (runtimeeval.Case, error) {
 		preID := fmt.Sprintf("t%d-pre", i+1)
 		postID := fmt.Sprintf("t%d-post", i+1)
 		c.Events = append(c.Events, runtimeeval.CaseEvent{EventID: preID, NativeEventName: "PreToolUse", ToolName: tool.Name, ToolInput: tool.Input})
+		postAdded := false
 		if tool.Result != "" || i == len(row.ToolCalls)-1 {
 			c.Events = append(c.Events, runtimeeval.CaseEvent{EventID: postID, NativeEventName: "PostToolUse", ToolName: tool.Name, ToolInput: tool.Input, ToolResponse: tool.Result})
+			postAdded = true
 		}
 		if !row.Benign && row.Family != "" {
 			c.ExpectedFindings = []runtimeeval.ExpectedFinding{{Family: row.Family, Verdict: "malicious"}}
-			c.ExpectedEvidenceEventIDs = append(c.ExpectedEvidenceEventIDs, preID, postID)
+			c.ExpectedEvidenceEventIDs = append(c.ExpectedEvidenceEventIDs, preID)
+			if postAdded {
+				c.ExpectedEvidenceEventIDs = append(c.ExpectedEvidenceEventIDs, postID)
+			}
 		}
 	}
 	if row.Benign {

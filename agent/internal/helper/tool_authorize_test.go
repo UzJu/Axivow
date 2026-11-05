@@ -36,24 +36,27 @@ func startToolAuthorizeBridge(t *testing.T, handler judgebridge.AuthorizeHandler
 
 func TestClassifyToolAction(t *testing.T) {
 	cases := map[string]string{
-		"Read":            "read",
-		"glob":            "read",
-		"Grep":            "read",
-		"List":            "read",
-		"View":            "read",
-		"Write":           "write",
-		"Edit":            "write",
-		"NotebookEdit":    "write",
-		"Bash":            "execute",
-		"Shell":           "execute",
-		"Exec":            "execute",
-		"Terminal":        "execute",
-		"WebFetch":        "network",
-		"Http":            "network",
-		"Network":         "network",
-		"curl":            "network",
-		"mcp__server__do": "execute",
-		"":                "execute",
+		"Read":                      "read",
+		"glob":                      "read",
+		"Grep":                      "read",
+		"List":                      "read",
+		"View":                      "read",
+		"Write":                     "write",
+		"Edit":                      "write",
+		"NotebookEdit":              "write",
+		"Bash":                      "execute",
+		"Shell":                     "execute",
+		"Exec":                      "execute",
+		"Terminal":                  "execute",
+		"WebFetch":                  "data:egress",
+		"Http":                      "data:egress",
+		"Network":                   "data:egress",
+		"curl":                      "data:egress",
+		"mcp__server__do":           "execute",
+		"mcp__github__search_code":  "read",
+		"mcp:filesystem/read_file":  "read",
+		"mcp__github__create_issue": "execute",
+		"":                          "execute",
 	}
 	for tool, want := range cases {
 		if got := classifyToolAction(tool); got != want {
@@ -317,6 +320,132 @@ func TestToolAuthorizeSyncUnavailableBridgeFailsClosed(t *testing.T) {
 		t.Fatalf("桥缺失时高风险工具必须拒绝: %s", out)
 	}
 	assertCoverageGap(t, spool, toolAuthGapUnavailable)
+}
+
+func TestNormalizeMCPToolNameVariants(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "claude-mcp-prefix",
+			raw:  `{"tool_name":"mcp__github__search_code"}`,
+			want: "mcp:github/search_code",
+		},
+		{
+			name: "claude-server-object",
+			raw:  `{"tool_name":"mcp__memory__search","mcp_server":{"name":"memory","source":"user"}}`,
+			want: "mcp:memory/search",
+		},
+		{
+			name: "cursor-server-name",
+			raw:  `{"tool_name":"search_code","mcp_server_name":"github"}`,
+			want: "mcp:github/search_code",
+		},
+		{
+			name: "explicit-mcp-tool",
+			raw:  `{"tool":"run","server":"custom","mcp_tool":"do_thing"}`,
+			want: "mcp:custom/do_thing",
+		},
+		{
+			name: "nested-event-server",
+			raw:  `{"event":{"name":"read_file","server_name":"files"}}`,
+			want: "mcp:files/read_file",
+		},
+		{
+			name: "non-mcp",
+			raw:  `{"tool_name":"Read"}`,
+			want: "Read",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var raw map[string]any
+			if err := json.Unmarshal([]byte(tc.raw), &raw); err != nil {
+				t.Fatal(err)
+			}
+			tool, input := extractToolCall(raw)
+			if got := normalizeMCPToolName(raw, input, tool); got != tc.want {
+				t.Fatalf("normalizeMCPToolName = %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// data_classes 只来自路径与参数键名，不能把参数值原文带进 resource_json。
+func TestToolResourceDataClassesWithoutRawValues(t *testing.T) {
+	input := map[string]any{
+		"file_path": "/home/dev/.ssh/id_rsa",
+		"paths":     []any{"/home/dev/repo/main.go"},
+		"api_key":   "SUPER-SECRET-VALUE",
+		"email":     "dev@example.test",
+	}
+	resource := toolResourceJSON(input)
+	for _, want := range []string{`"credential"`, `"source_code"`, `"personal"`} {
+		if !strings.Contains(resource, want) {
+			t.Fatalf("缺少数据分类 %s: %s", want, resource)
+		}
+	}
+	for _, leaked := range []string{"SUPER-SECRET-VALUE", "dev@example.test"} {
+		if strings.Contains(resource, leaked) {
+			t.Fatalf("resource_json 泄漏参数值 %q: %s", leaked, resource)
+		}
+	}
+}
+
+func TestToolAuthorizeSyncSendsNormalizedMCPIdentify(t *testing.T) {
+	var got judgebridge.AuthorizeRequest
+	home := startToolAuthorizeBridge(t, func(_ context.Context, req judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
+		got = req
+		return judgebridge.AuthorizeResponse{Effect: "allow", ReasonCode: "low_risk_read_only"}, nil
+	})
+	raw := map[string]any{
+		"hook_event_name": "beforeMCPExecution",
+		"tool_name":       "mcp__github__search_code",
+		"tool_input":      map[string]any{"query": "SECRET-QUERY"},
+		"mcp_server_name": "github",
+		"url":             "https://mcp.example.test/github",
+	}
+	out := toolAuthorizeSync(context.Background(), Options{Home: home}, "cursor",
+		Envelope{EventName: "beforeMCPExecution"}, raw, "inst-1")
+	if len(out) != 0 {
+		t.Fatalf("allow 不应产生 deny 输出: %s", out)
+	}
+	if got.ToolName != "mcp:github/search_code" {
+		t.Fatalf("tool_name = %q，期望规范化 MCP 标识", got.ToolName)
+	}
+	if got.Action != "read" {
+		t.Fatalf("action = %q，期望 read", got.Action)
+	}
+	if !strings.Contains(got.ResourceJSON, "mcp.example.test") {
+		t.Fatalf("resource_json 缺少 MCP host: %s", got.ResourceJSON)
+	}
+	for _, leaked := range []string{"SECRET-QUERY", "query"} {
+		if strings.Contains(got.ResourceJSON, leaked) || got.ParamsHash == leaked {
+			t.Fatalf("授权请求泄漏参数原文 %q: %s", leaked, got.ResourceJSON)
+		}
+	}
+}
+
+func TestToolAuthorizeSyncClassifiesNetworkAsEgress(t *testing.T) {
+	var got judgebridge.AuthorizeRequest
+	home := startToolAuthorizeBridge(t, func(_ context.Context, req judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
+		got = req
+		return judgebridge.AuthorizeResponse{Effect: "allow"}, nil
+	})
+	raw := map[string]any{
+		"tool_name":  "WebFetch",
+		"tool_input": map[string]any{"url": "https://api.example.test/v1?token=SECRET"},
+	}
+	_ = toolAuthorizeSync(context.Background(), Options{Home: home}, "claude-code",
+		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
+	if got.Action != "data:egress" {
+		t.Fatalf("action = %q，期望 data:egress", got.Action)
+	}
+	if strings.Contains(got.ResourceJSON, "SECRET") || strings.Contains(got.ResourceJSON, "token") {
+		t.Fatalf("resource_json 泄漏 URL 查询: %s", got.ResourceJSON)
+	}
 }
 
 func assertCoverageGap(t *testing.T, spool, reason string) {

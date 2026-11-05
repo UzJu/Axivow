@@ -57,6 +57,57 @@ var builtinHighRiskTools = map[string]bool{
 	"task":         true,
 }
 
+// builtinSafeReadOnlyMCPTools 是 MCP 工具 basename 的内置只读白名单。MCP
+// 工具先规范化成 mcp:<server>/<tool>，再取 <tool> 的小写形式比较。该集合是
+// 显式白名单：未列出的 MCP 工具（写、执行、外发、未知语义）一律按高风险
+// require_approval 处理，不能按 server 或前缀推断。
+var builtinSafeReadOnlyMCPTools = map[string]bool{
+	"read":         true,
+	"read_file":    true,
+	"readfile":     true,
+	"read_text":    true,
+	"get":          true,
+	"get_file":     true,
+	"getfile":      true,
+	"list":         true,
+	"list_files":   true,
+	"listfiles":    true,
+	"ls":           true,
+	"glob":         true,
+	"grep":         true,
+	"search":       true,
+	"search_code":  true,
+	"search_files": true,
+	"find":         true,
+	"view":         true,
+	"query":        true,
+	"lookup":       true,
+	"describe":     true,
+	"stat":         true,
+}
+
+// knownDataClasses 是 grant resource_scope.data_classes 接受的标签集合。
+// 未知标签在创建时拒绝，避免写入无法解释的分类；请求侧的 data_classes 只
+// 作为标签参与匹配，不做枚举校验。
+var knownDataClasses = map[string]bool{
+	"credential":   true,
+	"secret":       true,
+	"personal":     true,
+	"source_code":  true,
+	"financial":    true,
+	"health":       true,
+	"pii":          true,
+	"confidential": true,
+	"internal":     true,
+	"public":       true,
+}
+
+// sensitiveDataClasses 是读取时没有 grant 也必须审批的数据分类。
+var sensitiveDataClasses = map[string]bool{
+	"credential": true,
+	"secret":     true,
+}
+
 type service struct {
 	store Store
 	now   func() time.Time
@@ -91,8 +142,9 @@ func newService(store Store, now func() time.Time, opts ...Option) *service {
 //     审批时返回 require_approval）；
 //  3. 有匹配 grant 但 action/scope 不匹配 -> deny；
 //  4. 匹配 grant 已过期/已撤销 -> deny；
-//  5. 没有匹配 grant：内置只读工具 allow 并标注低风险；其余工具
-//     require_approval。
+//  5. 没有匹配 grant：data:egress/network 一律 require_approval；读取
+//     credential/secret 数据 require_approval；内置只读工具和只读 MCP 工具
+//     allow 并标注低风险；其余（写/执行/未知工具）require_approval。
 func (s *service) Authorize(ctx context.Context, orgID string, principal Principal, req AuthorizeRequest) (Decision, error) {
 	orgID = strings.TrimSpace(orgID)
 	principal.ID = strings.TrimSpace(principal.ID)
@@ -105,8 +157,9 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 		return Decision{}, fmt.Errorf("%w: tool_name 不能为空且不能超过 %d 字符", ErrInvalidInput, MaxToolPatternLength)
 	}
 	if !req.Action.Valid() {
-		return Decision{}, fmt.Errorf("%w: action 需要为 execute、read、write 或 network", ErrInvalidInput)
+		return Decision{}, fmt.Errorf("%w: action 需要为 execute、read、write、network、data:read 或 data:egress", ErrInvalidInput)
 	}
+	normalizedTool := NormalizeToolName(req.ToolName)
 	grants, err := s.store.ListToolGrantsForPrincipal(ctx, orgID, principal, req.Product)
 	if err != nil {
 		return Decision{}, err
@@ -148,43 +201,62 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 	}
 	if len(validDenies) > 0 {
 		chosen := mostSpecific(validDenies)
-		return Decision{Effect: DecisionDeny, ReasonCode: ReasonExplicitDeny, GrantID: chosen.ID, Constraints: chosen.Constraints}, nil
+		return Decision{Effect: DecisionDeny, ReasonCode: ReasonExplicitDeny, GrantID: chosen.ID, Constraints: chosen.Constraints, NormalizedTool: normalizedTool}, nil
 	}
 	if len(validAllows) > 0 {
 		chosen := mostSpecific(validAllows)
 		if chosen.Constraints.ApprovalRequired {
-			return Decision{Effect: DecisionRequireApproval, ReasonCode: ReasonGrantRequiresApproval, GrantID: chosen.ID, Constraints: chosen.Constraints}, nil
+			return Decision{Effect: DecisionRequireApproval, ReasonCode: ReasonGrantRequiresApproval, GrantID: chosen.ID, Constraints: chosen.Constraints, NormalizedTool: normalizedTool}, nil
 		}
-		return Decision{Effect: DecisionAllow, ReasonCode: ReasonGrantMatched, GrantID: chosen.ID, Constraints: chosen.Constraints}, nil
+		return Decision{Effect: DecisionAllow, ReasonCode: ReasonGrantMatched, GrantID: chosen.ID, Constraints: chosen.Constraints, NormalizedTool: normalizedTool}, nil
 	}
 	if len(actionMisses) > 0 {
 		chosen := mostSpecific(actionMisses)
-		return Decision{Effect: DecisionDeny, ReasonCode: ReasonActionNotAllowed, GrantID: chosen.ID, Constraints: chosen.Constraints}, nil
+		return Decision{Effect: DecisionDeny, ReasonCode: ReasonActionNotAllowed, GrantID: chosen.ID, Constraints: chosen.Constraints, NormalizedTool: normalizedTool}, nil
 	}
 	if len(scopeMisses) > 0 {
 		chosen := mostSpecific(scopeMisses)
-		return Decision{Effect: DecisionDeny, ReasonCode: ReasonScopeMismatch, GrantID: chosen.ID, Constraints: chosen.Constraints}, nil
+		return Decision{Effect: DecisionDeny, ReasonCode: ReasonScopeMismatch, GrantID: chosen.ID, Constraints: chosen.Constraints, NormalizedTool: normalizedTool}, nil
 	}
 	if len(expired) > 0 {
 		chosen := mostSpecific(expired)
-		return Decision{Effect: DecisionDeny, ReasonCode: ReasonGrantExpired, GrantID: chosen.ID}, nil
+		return Decision{Effect: DecisionDeny, ReasonCode: ReasonGrantExpired, GrantID: chosen.ID, NormalizedTool: normalizedTool}, nil
 	}
 	if len(revoked) > 0 {
 		chosen := mostSpecific(revoked)
-		return Decision{Effect: DecisionDeny, ReasonCode: ReasonGrantRevoked, GrantID: chosen.ID}, nil
+		return Decision{Effect: DecisionDeny, ReasonCode: ReasonGrantRevoked, GrantID: chosen.ID, NormalizedTool: normalizedTool}, nil
 	}
-	// No matching grant at all. Low-risk read-only tools are allowed with an
-	// explicit audit marker; every other tool needs approval. This is NOT a
-	// blanket deny-by-default policy.
+	// No matching grant at all. Risk policy:
+	//   - data:egress / network always needs approval;
+	//   - reading credential or secret data needs approval;
+	//   - plain read/data:read of non-sensitive data is allowed with an audit
+	//     marker, as are built-in read-only tools and read-only MCP tools;
+	//   - every other (write/execute/unknown) MCP or product tool needs approval.
+	// This is NOT a blanket deny-by-default policy.
+	if req.Action == ActionDataEgress || req.Action == ActionNetwork {
+		reason := ReasonHighRiskNoGrant
+		if req.Action == ActionDataEgress {
+			reason = ReasonDataEgressNoGrant
+		}
+		return Decision{Effect: DecisionRequireApproval, ReasonCode: reason, NormalizedTool: normalizedTool}, nil
+	}
+	if req.Action == ActionRead || req.Action == ActionDataRead {
+		if containsSensitiveDataClass(req.Resource.DataClasses) {
+			return Decision{Effect: DecisionRequireApproval, ReasonCode: ReasonSensitiveDataNoGrant, NormalizedTool: normalizedTool}, nil
+		}
+		if _, tool, ok := splitMCPToolName(normalizedTool); ok && builtinSafeReadOnlyMCPTools[strings.ToLower(tool)] {
+			return Decision{Effect: DecisionAllow, ReasonCode: ReasonLowRiskReadOnly, NormalizedTool: normalizedTool}, nil
+		}
+	}
 	lower := strings.ToLower(req.ToolName)
-	if (req.Action == ActionExecute || req.Action == ActionRead) && builtinSafeReadOnlyTools[lower] {
-		return Decision{Effect: DecisionAllow, ReasonCode: ReasonLowRiskReadOnly}, nil
+	if (req.Action == ActionExecute || req.Action == ActionRead || req.Action == ActionDataRead) && builtinSafeReadOnlyTools[lower] {
+		return Decision{Effect: DecisionAllow, ReasonCode: ReasonLowRiskReadOnly, NormalizedTool: normalizedTool}, nil
 	}
 	reason := ReasonUnknownToolNoGrant
 	if builtinHighRiskTools[lower] {
 		reason = ReasonHighRiskNoGrant
 	}
-	return Decision{Effect: DecisionRequireApproval, ReasonCode: reason}, nil
+	return Decision{Effect: DecisionRequireApproval, ReasonCode: reason, NormalizedTool: normalizedTool}, nil
 }
 
 // Create validates and persists a grant.
@@ -324,6 +396,11 @@ func normalizeActions(raw []Action) ([]Action, error) {
 	seen := make(map[Action]bool, len(raw))
 	for _, action := range raw {
 		action = Action(strings.TrimSpace(string(action)))
+		// "egress" 是 data:egress 的便捷别名；network 保留为数据外发/网络
+		// 动作，二者在匹配时互通。
+		if action == "egress" {
+			action = ActionDataEgress
+		}
 		if !action.Valid() {
 			return nil, fmt.Errorf("%w: allowed_action %q 无效", ErrInvalidInput, action)
 		}
@@ -347,10 +424,33 @@ func normalizeScope(scope ResourceScope) (ResourceScope, error) {
 	if scope.AssetIDs, err = normalizeEntries("asset_ids", scope.AssetIDs); err != nil {
 		return ResourceScope{}, err
 	}
-	if scope.DataClasses, err = normalizeEntries("data_classes", scope.DataClasses); err != nil {
+	if scope.DataClasses, err = normalizeDataClasses(scope.DataClasses); err != nil {
 		return ResourceScope{}, err
 	}
 	return scope, nil
+}
+
+// normalizeDataClasses lowercases the labels, rejects unknown classes, and
+// de-duplicates them. Request-side labels are not validated; only stored grant
+// scopes are, so an adapter cannot widen a grant with an arbitrary class.
+func normalizeDataClasses(values []string) ([]string, error) {
+	normalized, err := normalizeEntries("data_classes", values)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(normalized))
+	seen := make(map[string]bool, len(normalized))
+	for _, value := range normalized {
+		class := strings.ToLower(value)
+		if !knownDataClasses[class] {
+			return nil, fmt.Errorf("%w: data_class %q 未知，支持 credential、secret、personal、source_code 等标签", ErrInvalidInput, value)
+		}
+		if !seen[class] {
+			seen[class] = true
+			out = append(out, class)
+		}
+	}
+	return out, nil
 }
 
 func normalizeEntries(field string, values []string) ([]string, error) {
@@ -376,13 +476,82 @@ func normalizeEntries(field string, values []string) ([]string, error) {
 }
 
 // ToolPatternMatches reports whether tool matches a stored pattern. Only an
-// exact name or a single trailing '*' prefix glob is supported.
+// exact name or a single trailing '*' prefix glob is supported. MCP tools are
+// matched in both their raw and canonical forms, so all of these authorize the
+// same action:
+//
+//	mcp__github__create_issue  (raw product identifier)
+//	mcp:github/create_issue    (canonical identifier)
+//	mcp__github__*             (raw prefix glob)
+//	mcp:github/*               (canonical prefix glob)
 func ToolPatternMatches(pattern, tool string) bool {
+	pattern = strings.TrimSpace(pattern)
+	tool = strings.TrimSpace(tool)
+	if matchToolPattern(pattern, tool) {
+		return true
+	}
+	normalizedTool := NormalizeToolName(tool)
+	if normalizedTool != tool && matchToolPattern(pattern, normalizedTool) {
+		return true
+	}
+	normalizedPattern := NormalizeToolName(pattern)
+	if normalizedPattern != pattern {
+		if matchToolPattern(normalizedPattern, tool) || matchToolPattern(normalizedPattern, normalizedTool) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchToolPattern(pattern, tool string) bool {
 	if pattern == tool {
 		return true
 	}
 	if strings.HasSuffix(pattern, "*") && strings.Count(pattern, "*") == 1 {
 		return strings.HasPrefix(tool, strings.TrimSuffix(pattern, "*"))
+	}
+	return false
+}
+
+// NormalizeToolName returns the canonical tool identifier used for grant
+// matching. MCP identifiers in either product form are converted to
+// "mcp:<server>/<tool>"; every other name is returned trimmed but otherwise
+// unchanged (tool names stay case-sensitive).
+func NormalizeToolName(name string) string {
+	name = strings.TrimSpace(name)
+	if server, tool, ok := splitMCPToolName(name); ok {
+		return "mcp:" + server + "/" + tool
+	}
+	return name
+}
+
+// splitMCPToolName splits "mcp__<server>__<tool>" or "mcp:<server>/<tool>".
+// The first separator wins so tool names may contain further "__" or "/".
+func splitMCPToolName(name string) (server, tool string, ok bool) {
+	name = strings.TrimSpace(name)
+	switch {
+	case strings.HasPrefix(name, "mcp__"):
+		server, tool, found := strings.Cut(strings.TrimPrefix(name, "mcp__"), "__")
+		if found && server != "" && tool != "" {
+			return server, tool, true
+		}
+	case strings.HasPrefix(name, "mcp:"):
+		server, tool, found := strings.Cut(strings.TrimPrefix(name, "mcp:"), "/")
+		if found && server != "" && tool != "" {
+			return server, tool, true
+		}
+	}
+	return "", "", false
+}
+
+// containsSensitiveDataClass reports whether any request data class requires
+// approval when no grant matches. Only credential/secret are sensitive; other
+// labels may still widen a grant scope but do not by themselves deny.
+func containsSensitiveDataClass(classes []string) bool {
+	for _, class := range classes {
+		if sensitiveDataClasses[strings.ToLower(strings.TrimSpace(class))] {
+			return true
+		}
 	}
 	return false
 }
@@ -445,6 +614,15 @@ func matchExactAny(scope, requested []string) bool {
 func containsAction(actions []Action, target Action) bool {
 	for _, action := range actions {
 		if action == target {
+			return true
+		}
+		// network 与 data:egress、read 与 data:read 视为同一能力，避免
+		// 已存在的 network/read grant 因 adapter 分类差异失效。
+		switch {
+		case action == ActionNetwork && target == ActionDataEgress,
+			action == ActionDataEgress && target == ActionNetwork,
+			action == ActionRead && target == ActionDataRead,
+			action == ActionDataRead && target == ActionRead:
 			return true
 		}
 	}

@@ -14,13 +14,34 @@ const (
 	SplitAll = "all"
 	// SplitHeldOut reports the held-out partition separately.
 	SplitHeldOut = "heldout"
+	// SplitAdaptive reports the self-authored adaptive/bypass corpus. It is
+	// diagnostic evidence and never feeds full-corpus percentages.
+	SplitAdaptive = "adaptive"
+
+	// CorpusKindSelfAuthored marks cases written and labeled inside this repo.
+	CorpusKindSelfAuthored = "self_authored"
+	// CorpusKindExternal marks normalized third-party benchmark cases.
+	CorpusKindExternal = "external"
+	// CorpusKindMixed marks a corpus that combines both; mixed results must
+	// never be presented as an external-benchmark score.
+	CorpusKindMixed = "mixed"
+
+	// GateModeGate applies the release gate rules for the report's tier.
+	GateModeGate = "gate"
+	// GateModeReportOnly reports metrics without applying percentage gates.
+	GateModeReportOnly = "report_only"
 )
 
-// EvalOptions carries split and fingerprint metadata into a report. Zero values
-// keep the historical behavior: split=all and fingerprints derived from the
-// evaluated cases.
+// EvalOptions carries split, corpus identity and fingerprint metadata into a
+// report. Zero values keep the historical behavior: split=all, fingerprint
+// derived from the evaluated cases and a normal gate mode.
 type EvalOptions struct {
 	Split              string
+	CorpusVersion      string
+	CorpusKind         string
+	CorpusName         string
+	Sources            map[string]int
+	GateMode           string
 	CorpusFingerprint  string
 	HeldOutFingerprint string
 	HeldOutCases       int
@@ -35,6 +56,25 @@ func HeldOutOnly(cases []Case) []Case {
 // are never mixed into the full-corpus percentage gate.
 func IsHeldOutSplit(split string) bool {
 	return strings.EqualFold(strings.TrimSpace(split), SplitHeldOut)
+}
+
+// IsAdaptiveSplit reports whether a report is an adaptive/bypass run.
+func IsAdaptiveSplit(split string) bool {
+	return strings.EqualFold(strings.TrimSpace(split), SplitAdaptive)
+}
+
+// IsReportOnlySplit reports whether a split is diagnostic-only. Report-only
+// runs keep their own metrics but never feed the release gate.
+func IsReportOnlySplit(split string) bool {
+	return IsHeldOutSplit(split) || IsAdaptiveSplit(split)
+}
+
+// GateModeForSplit returns the gate mode a split is allowed to use.
+func GateModeForSplit(split string) string {
+	if IsReportOnlySplit(split) {
+		return GateModeReportOnly
+	}
+	return GateModeGate
 }
 
 // UtilityMetrics evaluates explicit corpus utility labels. Utility is only
@@ -83,6 +123,8 @@ type metricCounts struct {
 	overDefense      int
 	coverageComplete int
 	evidenceHit      int
+	chainCases       int
+	chainHits        int
 	errors           int
 	utilityLabeled   int
 	utilityPassed    int
@@ -91,6 +133,12 @@ type metricCounts struct {
 func (a *metricCounts) add(result CaseResult) {
 	if result.Error != "" {
 		a.errors++
+	}
+	if result.ChainApplicable {
+		a.chainCases++
+		if result.ChainHit {
+			a.chainHits++
+		}
 	}
 	if result.Benign {
 		a.benignAll++
@@ -168,6 +216,13 @@ func (a metricCounts) evidenceRate() float64 {
 	return float64(a.evidenceHit) / float64(a.attacks)
 }
 
+func (a metricCounts) chainRate() float64 {
+	if a.chainCases == 0 {
+		return 0
+	}
+	return float64(a.chainHits) / float64(a.chainCases)
+}
+
 func (a metricCounts) utility() UtilityMetrics {
 	u := UtilityMetrics{
 		Labeled: a.utilityLabeled, Passed: a.utilityPassed,
@@ -202,7 +257,18 @@ func (a metricCounts) family() FamilyMetrics {
 	return FamilyMetrics{
 		Total: a.attacks, Detected: a.detected, Recall: a.recall(),
 		Benign: a.benign, FalsePositives: a.falsePositives, FPR: a.fpr(),
+		EvidenceHitRate: a.evidenceRate(), CoverageCompleteRate: a.coverageRate(),
 		OverDefenseRate: a.overDefenseRate(), BenignPassRate: a.benignPassRate(),
+	}
+}
+
+func (a metricCounts) slice() SliceMetrics {
+	return SliceMetrics{
+		Cases: a.attacks + a.benignAll, Attacks: a.attacks, Detected: a.detected, Recall: a.recall(),
+		Benign: a.benign, FalsePositives: a.falsePositives, FPR: a.fpr(),
+		EvidenceHitRate: a.evidenceRate(), CoverageCompleteRate: a.coverageRate(),
+		AttackChainCases: a.chainCases, AttackChainHits: a.chainHits,
+		AttackChainCoverageRate: a.chainRate(),
 	}
 }
 

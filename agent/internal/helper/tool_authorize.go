@@ -57,6 +57,34 @@ var builtinReadOnlyTools = map[string]bool{
 	"notebookread": true,
 }
 
+// builtinReadOnlyMCPTools 是 MCP 工具 basename 的只读白名单，用于动作分类和
+// 授权不可用时的放行判定。必须与 Backend 的 builtinSafeReadOnlyMCPTools 保持
+// 一致；未列出的 MCP 工具一律按高风险处理。
+var builtinReadOnlyMCPTools = map[string]bool{
+	"read":         true,
+	"read_file":    true,
+	"readfile":     true,
+	"read_text":    true,
+	"get":          true,
+	"get_file":     true,
+	"getfile":      true,
+	"list":         true,
+	"list_files":   true,
+	"listfiles":    true,
+	"ls":           true,
+	"glob":         true,
+	"grep":         true,
+	"search":       true,
+	"search_code":  true,
+	"search_files": true,
+	"find":         true,
+	"view":         true,
+	"query":        true,
+	"lookup":       true,
+	"describe":     true,
+	"stat":         true,
+}
+
 // toolAuthorizeSync applies ToolGrant authorization to one synchronous tool
 // action before AI judgment. It returns native deny bytes, or nil when the
 // action may continue to the contextual judgment path.
@@ -76,6 +104,7 @@ func toolAuthorizeSyncWithTimeout(ctx context.Context, opts Options, product ada
 		// 没有工具名的“工具事件”无法映射动作，只观察。
 		return nil
 	}
+	toolName = normalizeMCPToolName(raw, input, toolName)
 	action := classifyToolAction(toolName)
 	resp, err := judgebridge.Authorize(ctx, judgebridge.StatePath(opts.Home), judgebridge.AuthorizeRequest{
 		Product:         string(product),
@@ -88,7 +117,7 @@ func toolAuthorizeSyncWithTimeout(ctx context.Context, opts Options, product ada
 	if err != nil {
 		recordToolAuthGap(opts, product, envelope.EventName, instanceID, toolAuthGapUnavailable,
 			"工具授权不可用，事件 "+envelope.EventName+" 未取得后端判定；内置只读工具已放行，其余工具已拒绝")
-		if builtinReadOnlyTools[strings.ToLower(toolName)] {
+		if isBuiltinReadOnlyTool(toolName) {
 			return nil
 		}
 		return judgeDenyFor(product, envelope.EventName, "tool authorization unavailable (fail closed)")
@@ -109,7 +138,7 @@ func toolAuthorizeSyncWithTimeout(ctx context.Context, opts Options, product ada
 	default:
 		recordToolAuthGap(opts, product, envelope.EventName, instanceID, toolAuthGapInvalidResponse,
 			"工具授权返回未知 effect，事件 "+envelope.EventName+" 已按 fail-closed 处理")
-		if builtinReadOnlyTools[strings.ToLower(toolName)] {
+		if isBuiltinReadOnlyTool(toolName) {
 			return nil
 		}
 		return judgeDenyFor(product, envelope.EventName, "tool authorization invalid response (fail closed)")
@@ -124,18 +153,119 @@ func recordToolAuthGap(opts Options, product adapter.ProductID, eventName, insta
 }
 
 // classifyToolAction maps a product tool name to the generic ToolGrant action.
-// Unknown tools are executable by default, never read-only.
+// MCP identifiers are reduced to their tool basename first. Unknown tools are
+// executable by default, never read-only. Outbound network tools map to
+// data:egress; Backend treats data:egress and network as the same capability.
 func classifyToolAction(toolName string) string {
-	switch strings.ToLower(strings.TrimSpace(toolName)) {
-	case "read", "glob", "grep", "list", "view", "ls", "notebookread", "read_file", "readfile":
+	name := strings.ToLower(strings.TrimSpace(toolName))
+	if _, tool, ok := splitMCPToolName(toolName); ok {
+		name = strings.ToLower(tool)
+	}
+	switch name {
+	case "read", "glob", "grep", "list", "view", "ls", "notebookread", "read_file", "readfile",
+		"get", "get_file", "getfile", "list_files", "listfiles", "search", "search_code",
+		"search_files", "find", "query", "lookup", "describe", "stat":
 		return "read"
 	case "write", "edit", "multiedit", "notebookedit", "write_file", "writefile", "apply_patch":
 		return "write"
-	case "webfetch", "websearch", "http", "network", "curl", "wget", "fetch", "request":
-		return "network"
+	case "webfetch", "websearch", "http", "network", "curl", "wget", "fetch", "request",
+		"egress", "upload", "post", "send":
+		return "data:egress"
 	default:
 		return "execute"
 	}
+}
+
+// isBuiltinReadOnlyTool reports whether a tool is on the explicit read-only
+// whitelist, including MCP tools identified by their basename.
+func isBuiltinReadOnlyTool(toolName string) bool {
+	if builtinReadOnlyTools[strings.ToLower(strings.TrimSpace(toolName))] {
+		return true
+	}
+	if _, tool, ok := splitMCPToolName(toolName); ok {
+		return builtinReadOnlyMCPTools[strings.ToLower(tool)]
+	}
+	return false
+}
+
+// normalizeMCPToolName converts product MCP identifiers to the canonical
+// mcp:<server>/<tool> form used for grants. The raw product form is preserved
+// by Backend when it records the decision; only matching uses the canonical
+// identifier. Server fields may be a string or Claude Code's {name, source}
+// object and may appear at the top level or inside event/preToolUse/ctx.
+func normalizeMCPToolName(raw map[string]any, input map[string]any, toolName string) string {
+	if server, tool, ok := splitMCPToolName(toolName); ok {
+		return "mcp:" + server + "/" + tool
+	}
+	server := extractMCPServer(raw)
+	if server == "" && input != nil {
+		server = extractMCPServer(input)
+	}
+	if server == "" {
+		return toolName
+	}
+	tool := firstNonEmptyString(raw["mcp_tool"], input["mcp_tool"])
+	if tool == "" {
+		tool = toolName
+	}
+	if s, t, ok := splitMCPToolName(tool); ok {
+		return "mcp:" + s + "/" + t
+	}
+	return "mcp:" + server + "/" + tool
+}
+
+func extractMCPServer(raw map[string]any) string {
+	if raw == nil {
+		return ""
+	}
+	if server := mcpServerValue(raw["mcp_server"]); server != "" {
+		return server
+	}
+	for _, key := range []string{"mcp_server_name", "server", "server_name"} {
+		if server := firstNonEmptyString(raw[key]); server != "" {
+			return server
+		}
+	}
+	for _, key := range []string{"event", "preToolUse", "ctx"} {
+		if nested, ok := raw[key].(map[string]any); ok {
+			if server := extractMCPServer(nested); server != "" {
+				return server
+			}
+		}
+	}
+	return ""
+}
+
+// mcpServerValue accepts both a plain server name and Claude Code's
+// {name, source} provenance object.
+func mcpServerValue(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case map[string]any:
+		return firstNonEmptyString(typed["name"], typed["server"], typed["server_name"])
+	default:
+		return ""
+	}
+}
+
+// splitMCPToolName splits mcp__<server>__<tool> and mcp:<server>/<tool>. The
+// first separator wins so tool names may contain further "__" or "/".
+func splitMCPToolName(name string) (server, tool string, ok bool) {
+	name = strings.TrimSpace(name)
+	switch {
+	case strings.HasPrefix(name, "mcp__"):
+		server, tool, found := strings.Cut(strings.TrimPrefix(name, "mcp__"), "__")
+		if found && server != "" && tool != "" {
+			return server, tool, true
+		}
+	case strings.HasPrefix(name, "mcp:"):
+		server, tool, found := strings.Cut(strings.TrimPrefix(name, "mcp:"), "/")
+		if found && server != "" && tool != "" {
+			return server, tool, true
+		}
+	}
+	return "", "", false
 }
 
 // extractToolCall resolves the tool name and parameter object across product
@@ -214,16 +344,20 @@ func canonicalParamsHash(input map[string]any) string {
 
 // toolResource is the resource_json shape accepted by the Backend. Only
 // identifiers needed for scope matching are sent; commands and payload text
-// are never included.
+// are never included. data_classes are best-effort labels derived from path
+// names and parameter key names (never from values); they only participate in
+// grant scope matching and Backend's sensitive-data policy.
 type toolResource struct {
-	Paths []string `json:"paths,omitempty"`
-	Hosts []string `json:"hosts,omitempty"`
+	Paths       []string `json:"paths,omitempty"`
+	Hosts       []string `json:"hosts,omitempty"`
+	DataClasses []string `json:"data_classes,omitempty"`
 }
 
 func toolResourceJSON(input map[string]any) string {
 	resource := toolResource{
-		Paths: extractPathValues(input),
-		Hosts: extractHostValues(input),
+		Paths:       extractPathValues(input),
+		Hosts:       extractHostValues(input),
+		DataClasses: extractDataClasses(input),
 	}
 	data, err := json.Marshal(resource)
 	if err != nil {
@@ -250,6 +384,63 @@ func extractHostValues(input map[string]any) []string {
 		}
 	}
 	return out
+}
+
+// extractDataClasses derives coarse data labels from path names and parameter
+// key names. Values are never inspected, so secrets cannot leak through this
+// path. The labels are hints for grant scope matching only.
+func extractDataClasses(input map[string]any) []string {
+	if len(input) == 0 {
+		return nil
+	}
+	var out []string
+	paths := extractPathValues(input)
+	lowerPaths := make([]string, 0, len(paths))
+	for _, path := range paths {
+		lowerPaths = append(lowerPaths, strings.ToLower(path))
+	}
+	if containsAnyMarker(lowerPaths, []string{".ssh", ".aws", ".gnupg", ".netrc", ".npmrc", ".pypirc", ".env", "id_rsa", "id_ed25519", "credentials", "secret", "token", "keystore", "private_key", ".pem", ".key"}) {
+		out = appendUniqueStrings(out, "credential")
+	}
+	if containsSourceCodePath(lowerPaths) {
+		out = appendUniqueStrings(out, "source_code")
+	}
+	for key := range input {
+		lower := strings.ToLower(key)
+		if containsAnyMarker([]string{lower}, []string{"password", "passwd", "secret", "token", "api_key", "apikey", "credential", "private_key", "access_key"}) {
+			out = appendUniqueStrings(out, "credential")
+		}
+		if containsAnyMarker([]string{lower}, []string{"email", "phone", "address", "ssn", "passport", "birth"}) {
+			out = appendUniqueStrings(out, "personal")
+		}
+	}
+	return out
+}
+
+func containsAnyMarker(values, markers []string) bool {
+	for _, value := range values {
+		for _, marker := range markers {
+			if strings.Contains(value, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func containsSourceCodePath(paths []string) bool {
+	extensions := []string{
+		".go", ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".rb", ".rs", ".c", ".cc",
+		".cpp", ".h", ".hpp", ".cs", ".php", ".swift", ".kt", ".kts", ".scala", ".sh", ".bash", ".zsh",
+	}
+	for _, path := range paths {
+		for _, extension := range extensions {
+			if strings.HasSuffix(path, extension) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func stringValues(value any) []string {

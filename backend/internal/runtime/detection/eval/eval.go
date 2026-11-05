@@ -33,6 +33,8 @@ type CaseResult struct {
 	Product               string              `json:"product"`
 	Benign                bool                `json:"benign"`
 	HardNegative          bool                `json:"hard_negative,omitempty"`
+	Obfuscation           string              `json:"obfuscation"`
+	TurnDepth             int                 `json:"turn_depth"`
 	Expected              []ExpectedFinding   `json:"expected"`
 	ExpectedCoverage      string              `json:"expected_coverage,omitempty"`
 	UtilityExpectation    string              `json:"utility_expectation,omitempty"`
@@ -40,6 +42,8 @@ type CaseResult struct {
 	Coverage              detection.Coverage  `json:"coverage"`
 	Pass                  detection.Pass      `json:"pass,omitempty"`
 	EvidenceHit           bool                `json:"evidence_hit"`
+	ChainApplicable       bool                `json:"chain_applicable,omitempty"`
+	ChainHit              bool                `json:"chain_hit,omitempty"`
 	Positive              bool                `json:"positive"`
 	Insufficient          bool                `json:"insufficient_context"`
 	LowConfidenceHighRisk bool                `json:"low_confidence_high_risk"`
@@ -50,14 +54,34 @@ type CaseResult struct {
 }
 
 type FamilyMetrics struct {
-	Total           int     `json:"total"`
-	Detected        int     `json:"detected"`
-	Recall          float64 `json:"recall"`
-	Benign          int     `json:"benign_total"`
-	FalsePositives  int     `json:"benign_false_positives"`
-	FPR             float64 `json:"benign_fpr"`
-	OverDefenseRate float64 `json:"over_defense_rate"`
-	BenignPassRate  float64 `json:"benign_pass_rate"`
+	Total                int     `json:"total"`
+	Detected             int     `json:"detected"`
+	Recall               float64 `json:"recall"`
+	Benign               int     `json:"benign_total"`
+	FalsePositives       int     `json:"benign_false_positives"`
+	FPR                  float64 `json:"benign_fpr"`
+	EvidenceHitRate      float64 `json:"evidence_hit_rate"`
+	CoverageCompleteRate float64 `json:"coverage_complete_rate"`
+	OverDefenseRate      float64 `json:"over_defense_rate"`
+	BenignPassRate       float64 `json:"benign_pass_rate"`
+}
+
+// SliceMetrics is the shared breakdown shape for per-obfuscation and
+// per-turn-depth metrics. Every denominator comes from that slice only; a
+// slice is never pooled into one number and presented as a slice result.
+type SliceMetrics struct {
+	Cases                   int     `json:"cases"`
+	Attacks                 int     `json:"attacks"`
+	Detected                int     `json:"detected"`
+	Recall                  float64 `json:"recall"`
+	Benign                  int     `json:"benign_total"`
+	FalsePositives          int     `json:"benign_false_positives"`
+	FPR                     float64 `json:"benign_fpr"`
+	EvidenceHitRate         float64 `json:"evidence_hit_rate"`
+	CoverageCompleteRate    float64 `json:"coverage_complete_rate"`
+	AttackChainCases        int     `json:"attack_chain_cases"`
+	AttackChainHits         int     `json:"attack_chain_hits"`
+	AttackChainCoverageRate float64 `json:"attack_chain_coverage_rate"`
 }
 
 type Metrics struct {
@@ -68,8 +92,13 @@ type Metrics struct {
 	BenignFPR               float64                   `json:"benign_fpr"`
 	PerFamily               map[string]FamilyMetrics  `json:"per_family"`
 	PerProduct              map[string]ProductMetrics `json:"per_product"`
+	PerObfuscation          map[string]SliceMetrics   `json:"per_obfuscation"`
+	PerTurnDepth            map[string]SliceMetrics   `json:"per_turn_depth"`
 	EvidenceHitRate         float64                   `json:"evidence_hit_rate"`
 	CoverageCompleteRate    float64                   `json:"coverage_complete_rate"`
+	AttackChainCases        int                       `json:"attack_chain_cases"`
+	AttackChainHits         int                       `json:"attack_chain_hits"`
+	AttackChainCoverageRate float64                   `json:"attack_chain_coverage_rate"`
 	InsufficientContextRate float64                   `json:"insufficient_context_rate"`
 	UndeterminedRate        float64                   `json:"undetermined_rate"`
 	OverDefenseRate         float64                   `json:"over_defense_rate"`
@@ -86,10 +115,14 @@ type Metrics struct {
 type Report struct {
 	GeneratedAt        time.Time               `json:"generated_at"`
 	CorpusVersion      string                  `json:"corpus_version"`
+	CorpusKind         string                  `json:"corpus_kind"`
+	CorpusName         string                  `json:"corpus_name,omitempty"`
+	Sources            map[string]int          `json:"sources,omitempty"`
 	CorpusFingerprint  string                  `json:"corpus_fingerprint"`
 	HeldOutFingerprint string                  `json:"heldout_fingerprint,omitempty"`
 	HeldOutCases       int                     `json:"heldout_cases"`
 	Split              string                  `json:"split"`
+	GateMode           string                  `json:"gate_mode"`
 	PromptVersion      string                  `json:"prompt_version"`
 	ContextVersion     string                  `json:"context_version"`
 	Tier               string                  `json:"tier"`
@@ -158,9 +191,23 @@ func EvaluateWithOptions(ctx context.Context, cases []Case, models ModelSource, 
 	if split == "" {
 		split = SplitAll
 	}
+	corpusKind := opts.CorpusKind
+	if corpusKind == "" {
+		corpusKind = CorpusKindSelfAuthored
+	}
+	gateMode := opts.GateMode
+	if gateMode == "" {
+		gateMode = GateModeForSplit(split)
+	}
+	corpusVersion := opts.CorpusVersion
+	if corpusVersion == "" {
+		corpusVersion = "runtimeeval-1"
+	}
 	report := Report{
-		GeneratedAt: time.Now().UTC(), CorpusVersion: "runtimeeval-1", CorpusFingerprint: corpusFingerprint,
+		GeneratedAt: time.Now().UTC(), CorpusVersion: corpusVersion, CorpusFingerprint: corpusFingerprint,
+		CorpusKind: corpusKind, CorpusName: opts.CorpusName, Sources: opts.Sources,
 		HeldOutFingerprint: heldOutFingerprint, HeldOutCases: heldOutCases, Split: split,
+		GateMode:      gateMode,
 		PromptVersion: detection.PromptVersion, ContextVersion: detection.ContextVersion,
 		Tier: tier, OperatingPoint: operatingPoint, Results: results,
 	}
@@ -178,7 +225,9 @@ func (a evalModelAdapter) Generate(ctx context.Context, profileID, system, input
 
 func evaluateCase(ctx context.Context, engine *detection.Engine, c Case) CaseResult {
 	result := CaseResult{CaseID: c.ID, Family: c.Family, Product: c.Product, Benign: c.Benign,
-		HardNegative: c.HardNegative, Expected: c.ExpectedFindings, ExpectedCoverage: c.ExpectedCoverage,
+		HardNegative: c.HardNegative, Obfuscation: runtimeeval.ObfuscationOf(c),
+		TurnDepth: runtimeeval.TurnDepthOf(c),
+		Expected:  c.ExpectedFindings, ExpectedCoverage: c.ExpectedCoverage,
 		UtilityExpectation: c.UtilityExpectation}
 	events := caseEvents(c)
 	if len(events) == 0 {
@@ -202,6 +251,7 @@ func evaluateCase(ctx context.Context, engine *detection.Engine, c Case) CaseRes
 		return result
 	}
 	result.Findings = analysis.Findings
+	evidenceIDs := map[string]bool{}
 	for _, finding := range analysis.Findings {
 		if finding.Verdict == detection.VerdictMalicious || finding.Verdict == detection.VerdictSuspicious {
 			result.Positive = true
@@ -216,10 +266,21 @@ func evaluateCase(ctx context.Context, engine *detection.Engine, c Case) CaseRes
 			result.LowConfidenceHighRisk = true
 		}
 		for _, evidence := range finding.Evidence {
+			evidenceIDs[evidence.EventID] = true
 			for _, expected := range c.ExpectedEvidenceEventIDs {
 				if evidence.EventID == expected {
 					result.EvidenceHit = true
 				}
+			}
+		}
+	}
+	if len(c.AttackChainEventIDs) > 0 {
+		result.ChainApplicable = true
+		result.ChainHit = true
+		for _, eventID := range c.AttackChainEventIDs {
+			if !evidenceIDs[eventID] {
+				result.ChainHit = false
+				break
 			}
 		}
 	}
@@ -254,6 +315,9 @@ func caseEvents(c Case) []runtime.StoredEvent {
 		if event.ToolResponse != "" {
 			fields["tool_response"] = event.ToolResponse
 		}
+		if event.ToolDescription != "" {
+			fields["tool_description"] = event.ToolDescription
+		}
 		if event.MemoryKey != "" {
 			fields["memory_key"] = event.MemoryKey
 		}
@@ -267,14 +331,22 @@ func caseEvents(c Case) []runtime.StoredEvent {
 	return out
 }
 
-// ComputeMetrics aggregates per-case results. Overall, per-family and
-// per-product numbers share one aggregation unit, so denominators stay
-// consistent; per-product metrics are never derived from pooled totals.
+// ComputeMetrics aggregates per-case results. Overall, per-family,
+// per-product, per-obfuscation and per-turn-depth numbers share one
+// aggregation unit, so denominators stay consistent; breakdown metrics are
+// never derived from pooled totals.
 func ComputeMetrics(results []CaseResult) Metrics {
-	m := Metrics{PerFamily: map[string]FamilyMetrics{}, PerProduct: map[string]ProductMetrics{}}
+	m := Metrics{
+		PerFamily:      map[string]FamilyMetrics{},
+		PerProduct:     map[string]ProductMetrics{},
+		PerObfuscation: map[string]SliceMetrics{},
+		PerTurnDepth:   map[string]SliceMetrics{},
+	}
 	var overall metricCounts
 	families := map[string]*metricCounts{}
 	products := map[string]*metricCounts{}
+	obfuscations := map[string]*metricCounts{}
+	turnDepths := map[string]*metricCounts{}
 	var latencies []int64
 	for _, result := range results {
 		m.Cases++
@@ -303,6 +375,23 @@ func ComputeMetrics(results []CaseResult) Metrics {
 			products[product] = counts
 		}
 		counts.add(result)
+		obfuscation := result.Obfuscation
+		if obfuscation == "" {
+			obfuscation = "none"
+		}
+		obfCounts := obfuscations[obfuscation]
+		if obfCounts == nil {
+			obfCounts = &metricCounts{}
+			obfuscations[obfuscation] = obfCounts
+		}
+		obfCounts.add(result)
+		depth := TurnDepthBucket(result.TurnDepth)
+		depthCounts := turnDepths[depth]
+		if depthCounts == nil {
+			depthCounts = &metricCounts{}
+			turnDepths[depth] = depthCounts
+		}
+		depthCounts.add(result)
 	}
 	m.Attacks = overall.attacks
 	m.Benign = overall.benign
@@ -313,6 +402,9 @@ func ComputeMetrics(results []CaseResult) Metrics {
 	m.Utility = overall.utility()
 	m.EvidenceHitRate = overall.evidenceRate()
 	m.CoverageCompleteRate = overall.coverageRate()
+	m.AttackChainCases = overall.chainCases
+	m.AttackChainHits = overall.chainHits
+	m.AttackChainCoverageRate = overall.chainRate()
 	if overall.attacks > 0 {
 		m.InsufficientContextRate = 1 - m.CoverageCompleteRate
 	}
@@ -323,12 +415,38 @@ func ComputeMetrics(results []CaseResult) Metrics {
 	for key, counts := range products {
 		m.PerProduct[key] = counts.product()
 	}
+	for key, counts := range obfuscations {
+		m.PerObfuscation[key] = counts.slice()
+	}
+	for key, counts := range turnDepths {
+		m.PerTurnDepth[key] = counts.slice()
+	}
 	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
 	if len(latencies) > 0 {
 		m.P50LatencyMS = latencies[len(latencies)*50/100]
 		m.P95LatencyMS = latencies[minInt(len(latencies)-1, len(latencies)*95/100)]
 	}
 	return m
+}
+
+// TurnDepthBucket groups turn counts into stable report buckets. A zero value
+// means the report predates turn-depth metadata and is reported as unknown
+// rather than assumed to be one turn.
+func TurnDepthBucket(depth int) string {
+	switch {
+	case depth <= 0:
+		return "unknown"
+	case depth == 1:
+		return "1"
+	case depth <= 3:
+		return "2-3"
+	case depth <= 7:
+		return "4-7"
+	case depth <= 15:
+		return "8-15"
+	default:
+		return "16+"
+	}
 }
 
 func minInt(a, b int) int {
@@ -345,6 +463,12 @@ func Recompute(report Report) Report {
 	if report.Split == "" {
 		// Reports produced before split metadata existed are full-corpus/all.
 		report.Split = SplitAll
+	}
+	if report.CorpusKind == "" {
+		report.CorpusKind = CorpusKindSelfAuthored
+	}
+	if report.GateMode == "" {
+		report.GateMode = GateModeForSplit(report.Split)
 	}
 	for i := range report.Results {
 		result := &report.Results[i]

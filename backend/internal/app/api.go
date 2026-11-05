@@ -120,6 +120,14 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		return fmt.Errorf("加载审计签名器: %w", err)
 	}
 	store.SetAuditSigner(auditSigner)
+	// 审计链完整性巡检与 API 同进程运行：GET /api/v1/audit/integrity 读取的是
+	// 同一份内存状态。状态不落库，进程重启后从 unknown 开始，不伪造历史。
+	integrityMonitor := audit.NewIntegrityMonitor()
+	go func() {
+		if err := jobs.NewAuditIntegrityWorker(logger, store, integrityMonitor, 5*time.Minute).Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("审计完整性巡检 Worker 退出", "error", err)
+		}
+	}()
 	if cfg.Audit.ExportDirPath != "" {
 		if err := os.MkdirAll(cfg.Audit.ExportDirPath, 0o700); err != nil {
 			return fmt.Errorf("创建 audit.export_dir: %w", err)
@@ -263,6 +271,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		Judgments:                  store,
 		Assessments:                store,
 		Ledger:                     store,
+		AuditIntegrity:             integrityMonitor,
 		AuditExportDir:             cfg.Audit.ExportDirPath,
 		SessionIdle:                cfg.Session.IdleTimeout.D(),
 		SessionAbsolute:            cfg.Session.AbsoluteTimeout.D(),

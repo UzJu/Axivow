@@ -373,4 +373,136 @@ func TestCreateValidationAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestAuthorizeMCPNormalizationMatch(t *testing.T) {
+	store := newFakeStore()
+	svc := testService(store)
+	canonical := mustCreate(t, svc, CreateInput{
+		Principal:      agentPrincipal(),
+		Product:        "claude-code",
+		ToolPattern:    "mcp:github/create_issue",
+		AllowedActions: []Action{ActionExecute},
+	})
+	raw := authorize(t, svc, AuthorizeRequest{ToolName: "mcp__github__create_issue", Action: ActionExecute, Product: "claude-code"})
+	if raw.Effect != DecisionAllow || raw.GrantID != canonical.ID {
+		t.Fatalf("canonical grant 应匹配原始 mcp__ 标识: %#v", raw)
+	}
+	if raw.NormalizedTool != "mcp:github/create_issue" {
+		t.Fatalf("NormalizedTool = %q", raw.NormalizedTool)
+	}
+
+	rawGlob := mustCreate(t, svc, CreateInput{
+		Principal:      agentPrincipal(),
+		Product:        "claude-code2",
+		ToolPattern:    "mcp__filesystem__*",
+		AllowedActions: []Action{ActionRead},
+	})
+	canonicalReq := authorize(t, svc, AuthorizeRequest{ToolName: "mcp:filesystem/read_file", Action: ActionRead, Product: "claude-code2"})
+	if canonicalReq.Effect != DecisionAllow || canonicalReq.GrantID != rawGlob.ID {
+		t.Fatalf("原始 glob grant 应匹配规范化标识: %#v", canonicalReq)
+	}
+
+	canonicalGlob := mustCreate(t, svc, CreateInput{
+		Principal:      agentPrincipal(),
+		Product:        "claude-code3",
+		ToolPattern:    "mcp:gitlab/*",
+		AllowedActions: []Action{ActionExecute},
+	})
+	decision := authorize(t, svc, AuthorizeRequest{ToolName: "mcp__gitlab__merge_request", Action: ActionExecute, Product: "claude-code3"})
+	if decision.Effect != DecisionAllow || decision.GrantID != canonicalGlob.ID {
+		t.Fatalf("规范化 glob grant 匹配失败: %#v", decision)
+	}
+}
+
+func TestAuthorizeDataEgressNoGrantRequiresApproval(t *testing.T) {
+	svc := testService(newFakeStore())
+	for _, action := range []Action{ActionDataEgress, ActionNetwork} {
+		decision := authorize(t, svc, AuthorizeRequest{ToolName: "WebFetch", Action: action, Product: "claude-code"})
+		if decision.Effect != DecisionRequireApproval {
+			t.Fatalf("action %s = %#v，期望 require_approval", action, decision)
+		}
+	}
+	egress := authorize(t, svc, AuthorizeRequest{ToolName: "mcp__http__post", Action: ActionDataEgress, Product: "claude-code"})
+	if egress.Effect != DecisionRequireApproval || egress.ReasonCode != ReasonDataEgressNoGrant {
+		t.Fatalf("data:egress = %#v", egress)
+	}
+}
+
+func TestAuthorizeDataReadRiskPolicy(t *testing.T) {
+	svc := testService(newFakeStore())
+	public := authorize(t, svc, AuthorizeRequest{
+		ToolName: "mcp__filesystem__read_file", Action: ActionDataRead, Product: "claude-code",
+		Resource: Resource{DataClasses: []string{"public"}},
+	})
+	if public.Effect != DecisionAllow || public.ReasonCode != ReasonLowRiskReadOnly {
+		t.Fatalf("public data:read = %#v", public)
+	}
+	for _, class := range []string{"credential", "SECRET"} {
+		decision := authorize(t, svc, AuthorizeRequest{
+			ToolName: "read", Action: ActionDataRead, Product: "claude-code",
+			Resource: Resource{DataClasses: []string{class}},
+		})
+		if decision.Effect != DecisionRequireApproval || decision.ReasonCode != ReasonSensitiveDataNoGrant {
+			t.Fatalf("敏感分类 %q = %#v", class, decision)
+		}
+	}
+}
+
+func TestAuthorizeMCPWithoutGrantRiskPolicy(t *testing.T) {
+	svc := testService(newFakeStore())
+	readOnly := authorize(t, svc, AuthorizeRequest{ToolName: "mcp__github__search_code", Action: ActionRead, Product: "claude-code"})
+	if readOnly.Effect != DecisionAllow || readOnly.ReasonCode != ReasonLowRiskReadOnly {
+		t.Fatalf("只读 MCP 工具 = %#v", readOnly)
+	}
+	highRisk := authorize(t, svc, AuthorizeRequest{ToolName: "mcp__github__create_issue", Action: ActionExecute, Product: "claude-code"})
+	if highRisk.Effect != DecisionRequireApproval || highRisk.ReasonCode != ReasonUnknownToolNoGrant {
+		t.Fatalf("未知 MCP 工具 = %#v", highRisk)
+	}
+	writeAction := authorize(t, svc, AuthorizeRequest{ToolName: "mcp__github__search_code", Action: ActionWrite, Product: "claude-code"})
+	if writeAction.Effect != DecisionRequireApproval {
+		t.Fatalf("只读 MCP 工具上的写动作 = %#v", writeAction)
+	}
+}
+
+func TestCreateDataClassesAndActionAliases(t *testing.T) {
+	svc := testService(newFakeStore())
+	grant := mustCreate(t, svc, CreateInput{
+		Principal:      agentPrincipal(),
+		Product:        "claude-code",
+		ToolPattern:    "mcp__http__*",
+		AllowedActions: []Action{ActionNetwork, ActionDataEgress, "egress"},
+		ResourceScope: ResourceScope{
+			DataClasses: []string{"CREDENTIAL", "source_code", "credential"},
+		},
+	})
+	if len(grant.AllowedActions) != 2 {
+		t.Fatalf("egress 别名未去重: %#v", grant.AllowedActions)
+	}
+	for _, action := range grant.AllowedActions {
+		if action != ActionNetwork && action != ActionDataEgress {
+			t.Fatalf("allowed_actions = %#v", grant.AllowedActions)
+		}
+	}
+	if !reflect.DeepEqual(grant.ResourceScope.DataClasses, []string{"credential", "source_code"}) {
+		t.Fatalf("data_classes = %#v", grant.ResourceScope.DataClasses)
+	}
+	if _, err := svc.Create(context.Background(), testOrg, "admin", CreateInput{
+		Principal:      agentPrincipal(),
+		Product:        "claude-code",
+		ToolPattern:    "mcp__http__*",
+		AllowedActions: []Action{ActionDataEgress},
+		ResourceScope:  ResourceScope{DataClasses: []string{"bogus_class"}},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("未知 data_class err = %v，期望 ErrInvalidInput", err)
+	}
+
+	// network grant 应能授权 data:egress 请求，反之亦然。
+	decision := authorize(t, svc, AuthorizeRequest{
+		ToolName: "mcp__http__post", Action: ActionDataEgress, Product: "claude-code",
+		Resource: Resource{DataClasses: []string{"credential"}},
+	})
+	if decision.Effect != DecisionAllow || decision.GrantID != grant.ID {
+		t.Fatalf("network grant 未授权 data:egress: %#v", decision)
+	}
+}
+
 func ptrTime(t time.Time) *time.Time { return &t }
