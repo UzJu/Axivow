@@ -224,7 +224,6 @@ func (r *Runner) processClaimedWithSettings(ctx context.Context, job Job) (bool,
 		if err != nil {
 			return r.saveFailure(ctx, job, judgment, "alert_unavailable", err)
 		}
-		judgment.RuleID = alert.RuleID
 		judgment.ControlPoint = alert.ControlPoint
 	}
 	judgment.EndpointID = alert.Scope.EndpointID
@@ -335,7 +334,6 @@ func (r *Runner) baseJudgment(alert runtime.Alert, eventID string, trigger Trigg
 		EventID:        eventID,
 		SessionID:      alert.Scope.RuntimeSessionID,
 		EndpointID:     alert.Scope.EndpointID,
-		RuleID:         alert.RuleID,
 		ControlPoint:   alert.ControlPoint,
 		TriggerKind:    trigger,
 		PolicyVersion:  policyVersion,

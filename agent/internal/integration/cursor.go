@@ -20,12 +20,11 @@ import (
 // CursorSettings mirrors the Agent YAML integrations.cursor block. It is kept
 // out of InstallOptions so product settings never leak into the generic seam.
 type CursorSettings struct {
-	Enabled                 bool
-	Scope                   string // both | project | user
-	ProjectRoots            []string
-	TimeoutSeconds          int
-	FailClosed              bool
-	RedactAllowUpdatedInput bool
+	Enabled        bool
+	Scope          string // both | project | user
+	ProjectRoots   []string
+	TimeoutSeconds int
+	FailClosed     bool
 	// StatePath is the Axivow-owned integration marker. HookGate reads the
 	// installed product_version from it instead of probing cursor-agent on the
 	// synchronous path.
@@ -40,10 +39,9 @@ type CursorSettings struct {
 // without explicit configuration (tests, offline callers).
 func DefaultCursorSettings() CursorSettings {
 	return CursorSettings{
-		Enabled:                 true,
-		Scope:                   "both",
-		TimeoutSeconds:          10,
-		RedactAllowUpdatedInput: true,
+		Enabled:        true,
+		Scope:          "both",
+		TimeoutSeconds: 10,
 	}
 }
 
@@ -359,9 +357,8 @@ func (c *Cursor) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Po
 		return nil
 	}
 	return cursor.HandleHookWithOptions(stdin, stdout, policy, spoolPath, instanceID, cursor.RuntimeOptions{
-		RedactAllowUpdatedInput: settings.RedactAllowUpdatedInput,
-		StatePath:               settings.StatePath,
-		EvidencePath:            settings.EvidencePath,
+		StatePath:    settings.StatePath,
+		EvidencePath: settings.EvidencePath,
 	})
 }
 

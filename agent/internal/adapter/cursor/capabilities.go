@@ -255,9 +255,6 @@ func eventCapabilities(version, versionReason string) []adapter.Capability {
 		if gateState == adapter.CapabilitySupported {
 			capability.State = adapter.CapabilitySupported
 			capability.Actions = []string{"observe", "block"}
-			if event == eventPreToolUse {
-				capability.Actions = append(capability.Actions, "redact")
-			}
 		} else {
 			capability.State = gateState
 			capability.Reason = gateReason

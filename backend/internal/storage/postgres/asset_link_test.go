@@ -238,30 +238,6 @@ func decisionForTarget(endpointID, eventID string, sequence int64, targetEventID
 	}
 }
 
-// TestAlertInheritsAssetLinkFromTargetEvent verifies alerts inherit the target
-// observation's asset and keep it on later hits.
-func TestAlertInheritsAssetLinkFromTargetEvent(t *testing.T) {
-	store, ctx, orgID, endpoint := alertTestSetup(t)
-	assetID := seedObservedSkill(t, store, orgID, endpoint.ID, "", "demo-skill", "claude-code", "/skills/demo")
-	t0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	skill := skillPreToolUseEvent(t, endpoint.ID, "sess-alert", "e1", "tool-1", "demo-skill", "claude-code", 1, t0)
-	decision := decisionForTarget(endpoint.ID, "e2", 2, "e1", "sess-alert", t0.Add(time.Second))
-	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{skill, decision}); err != nil || n != 2 {
-		t.Fatalf("IngestEvents n=%d err=%v", n, err)
-	}
-	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
-	if err != nil || len(page.Items) != 1 {
-		t.Fatalf("ListAlerts len=%d err=%v", len(page.Items), err)
-	}
-	alert := page.Items[0]
-	if alert.AssetID != assetID || alert.AssetLinkSource != runtime.AssetLinkSourceBackend {
-		t.Fatalf("告警资产关联 = (%q,%q)，期望 (%q,backend)", alert.AssetID, alert.AssetLinkSource, assetID)
-	}
-	if alert.AssetVersionID == "" {
-		t.Fatal("告警应继承唯一版本")
-	}
-}
-
 func dlpPromptEvent(endpointID, sessionID, eventID string, sequence int64, at time.Time, extra map[string]any) runtime.Event {
 	fields := map[string]any{}
 	for key, value := range extra {
@@ -296,6 +272,20 @@ func TestInferredAssetRisksFromSession(t *testing.T) {
 	dlp := dlpPromptEvent(endpoint.ID, "sess-infer", "e3", 3, t0.Add(2*time.Minute), nil)
 	if _, err := store.IngestEvents(ctx, orgID, []runtime.Event{skill, unlinked, dlp}); err != nil {
 		t.Fatalf("IngestEvents: %v", err)
+	}
+	// AI alerts carry no direct asset link; attribution comes from the session.
+	alert, err := store.UpsertAlert(ctx, orgID, runtime.Alert{
+		DedupKey: endpoint.ID + "|sess-infer|ai|prompt_injection", ProtectionID: "runtime.ai-context",
+		Severity: "high", Status: runtime.AlertOpen,
+		FirstSeen: t0.Add(2 * time.Minute), LastSeen: t0.Add(2 * time.Minute),
+		EvidenceEventIDs: []string{"e3"},
+		Scope:            runtime.AlertScope{EndpointID: endpoint.ID, SessionID: "sess-infer"},
+	})
+	if err != nil {
+		t.Fatalf("UpsertAlert: %v", err)
+	}
+	if alert.AssetID != "" {
+		t.Fatalf("直接创建的 AI 告警不应已有资产关联: %+v", alert)
 	}
 	risks, err := store.ListInferredAssetRisks(ctx, orgID, []string{assetID})
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,9 +21,9 @@ import (
 // The alert table stays unqualified and the lateral columns carry a
 // judgment_ prefix so the WHERE/ORDER BY fragments appended by GetAlert and
 // ListAlerts remain unambiguous.
-const alertSelect = `SELECT id, organization_id, dedup_key, protection_id, rule_id,
-       severity, rule_severity, category, control_point, decision_action,
-       rule_mode, reason, evidence, status, assignee_id, count, first_seen, last_seen,
+const alertSelect = `SELECT id, organization_id, dedup_key, protection_id,
+       severity, category, control_point, decision_action,
+       reason, evidence, status, assignee_id, count, first_seen, last_seen,
        evidence_event_ids, effect_status, policy_version, model_version, scope,
        exception_id, triage_comment, created_at, updated_at,
        COALESCE(asset_id::text, ''), COALESCE(asset_version_id::text, ''), asset_link_source,
@@ -53,8 +54,7 @@ LEFT JOIN LATERAL (
                         AND (COALESCE(runtime_alerts.scope->>'session_id', '') <> ''
                              OR COALESCE(runtime_alerts.scope->>'runtime_session_id', '') <> '')
                         AND (j.session_id = runtime_alerts.scope->>'session_id'
-                             OR j.session_id = runtime_alerts.scope->>'runtime_session_id')
-                        AND COALESCE(j.rule_id, '') = runtime_alerts.rule_id))))
+                             OR j.session_id = runtime_alerts.scope->>'runtime_session_id')))))
     ORDER BY j.created_at DESC, j.id DESC
     LIMIT 1
 ) j ON true`
@@ -69,15 +69,15 @@ LEFT JOIN LATERAL (
 // ambiguous later hit.
 const alertUpsertSQL = `
 INSERT INTO runtime_alerts
-  (organization_id, dedup_key, protection_id, rule_id, severity, rule_severity,
-   category, control_point, decision_action, rule_mode, reason, evidence, status,
+  (organization_id, dedup_key, protection_id, severity,
+   category, control_point, decision_action, reason, evidence, status,
    count, first_seen, last_seen, evidence_event_ids, effect_status, policy_version,
    model_version, scope, exception_id, asset_id, asset_version_id, asset_link_source,
    detection_name, aggregation_version, detection_key, shadow, peak_severity,
    first_detection_name, latest_detection_name, latest_judgment_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-        $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
-        $31, $32, NULLIF($33, '')::uuid)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27,
+        $28, $29, NULLIF($30, '')::uuid)
 ON CONFLICT (organization_id, dedup_key)
   WHERE status IN ('open', 'triaged', 'remediation_requested')
 DO UPDATE SET
@@ -89,17 +89,14 @@ DO UPDATE SET
     FROM jsonb_array_elements(runtime_alerts.evidence_event_ids || EXCLUDED.evidence_event_ids) AS elem
   ),
   protection_id = EXCLUDED.protection_id,
-  rule_id = EXCLUDED.rule_id,
   severity = CASE
     WHEN axivow_severity_rank(EXCLUDED.severity) > axivow_severity_rank(runtime_alerts.severity) THEN EXCLUDED.severity
     ELSE runtime_alerts.severity END,
-  rule_severity = CASE WHEN EXCLUDED.rule_severity <> '' THEN EXCLUDED.rule_severity ELSE runtime_alerts.rule_severity END,
   category = CASE WHEN EXCLUDED.category <> '' THEN EXCLUDED.category ELSE runtime_alerts.category END,
   control_point = CASE WHEN EXCLUDED.control_point <> '' THEN EXCLUDED.control_point ELSE runtime_alerts.control_point END,
   decision_action = CASE
     WHEN runtime_alerts.decision_action = 'denied' AND EXCLUDED.decision_action = 'would_block' THEN runtime_alerts.decision_action
     ELSE EXCLUDED.decision_action END,
-  rule_mode = CASE WHEN EXCLUDED.rule_mode <> '' THEN EXCLUDED.rule_mode ELSE runtime_alerts.rule_mode END,
   reason = CASE WHEN runtime_alerts.reason = '' THEN EXCLUDED.reason ELSE runtime_alerts.reason END,
   evidence = CASE WHEN EXCLUDED.evidence <> '[]'::jsonb THEN EXCLUDED.evidence ELSE runtime_alerts.evidence END,
   effect_status = CASE
@@ -137,9 +134,9 @@ func scanAlert(row rowScanner) (runtime.Alert, error) {
 	var judgmentShadow, judgmentStale *bool
 	var judgmentCreatedAt *time.Time
 	if err := row.Scan(
-		&a.ID, &a.OrganizationID, &a.DedupKey, &a.ProtectionID, &a.RuleID,
-		&a.Severity, &a.RuleSeverity, &a.Category, &a.ControlPoint,
-		&a.DecisionAction, &a.RuleMode, &a.Reason, &evidence,
+		&a.ID, &a.OrganizationID, &a.DedupKey, &a.ProtectionID,
+		&a.Severity, &a.Category, &a.ControlPoint,
+		&a.DecisionAction, &a.Reason, &evidence,
 		&a.Status, &a.AssigneeID, &a.Count, &a.FirstSeen, &a.LastSeen,
 		&evidenceIDs, &a.EffectStatus, &a.PolicyVersion, &a.ModelVersion, &scope,
 		&a.ExceptionID, &a.Comment, &a.CreatedAt, &a.UpdatedAt,
@@ -219,8 +216,8 @@ func alertArgs(orgID string, a runtime.Alert) ([]any, error) {
 		return nil, err
 	}
 	return []any{
-		orgID, a.DedupKey, a.ProtectionID, a.RuleID, a.Severity, a.RuleSeverity,
-		a.Category, a.ControlPoint, a.DecisionAction, a.RuleMode, a.Reason,
+		orgID, a.DedupKey, a.ProtectionID, a.Severity,
+		a.Category, a.ControlPoint, a.DecisionAction, a.Reason,
 		findingEvidenceJSON, string(a.Status), a.Count, a.FirstSeen, a.LastSeen,
 		evidenceJSON, a.EffectStatus, a.PolicyVersion, a.ModelVersion, scopeJSON,
 		a.ExceptionID, nullableID(a.AssetID), nullableID(a.AssetVersionID), a.AssetLinkSource,
@@ -229,20 +226,38 @@ func alertArgs(orgID string, a runtime.Alert) ([]any, error) {
 	}, nil
 }
 
-// recordAlert upserts one derived alert inside the caller's ingest transaction.
-// runtimeSessionID is the internal agent_sessions id for the event, or "" when
-// the event was not correlated to a session. It returns the persisted alert
-// (with its id) and ok=false when the event is not an alerting decision.
-func recordAlert(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string) (runtime.Alert, bool, error) {
-	alert, ok := runtime.AlertFromEvent(orgID, e, runtimeSessionID)
-	if !ok {
-		return runtime.Alert{}, false, nil
+// alertExecutionPayload is the bounded projection of a policy-decision event
+// that reports the endpoint's actual execution result for an existing AI
+// alert. Rule hits no longer create alerts; the decision event only records
+// execution evidence on an alert that already exists.
+type alertExecutionPayload struct {
+	AlertID         string `json:"alert_id"`
+	Action          string `json:"action"`
+	ExecutionStatus string `json:"execution_status"`
+	PolicyVersion   string `json:"policy_version"`
+}
+
+// recordAlertExecution updates an existing AI alert in place with the actual
+// execution result reported by the endpoint. It never creates an alert. The
+// action gate keeps detected/unknown decisions out of the alert lifecycle.
+func recordAlertExecution(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event) error {
+	if e.NativeEventName != decisionEventName || len(e.NormalizedJSON) == 0 {
+		return nil
 	}
-	if alert.ExecutionAlertID != "" {
-		// A synchronous contextual block reports the endpoint's real execution
-		// result for an alert created by the same judgment. Update that alert
-		// instead of inserting a second, rule-less alert.
-		_, err := tx.Exec(ctx, `
+	var d alertExecutionPayload
+	if err := json.Unmarshal(e.NormalizedJSON, &d); err != nil || strings.TrimSpace(d.AlertID) == "" {
+		return nil
+	}
+	switch d.Action {
+	case "denied", "redacted", "would_block", "would_redact":
+	default:
+		return nil
+	}
+	seen := e.ObservedAt
+	if seen.IsZero() {
+		seen = time.Now().UTC()
+	}
+	_, err := tx.Exec(ctx, `
 UPDATE runtime_alerts
 SET decision_action = CASE
       WHEN decision_action = 'denied' AND $3 = 'would_block' THEN decision_action
@@ -261,21 +276,9 @@ WHERE organization_id = $1 AND id = $2
   AND status IN ('open', 'triaged', 'remediation_requested')
   AND COALESCE(scope->>'endpoint_id', '') = $8
   AND COALESCE(scope->>'agent_product', '') = $9`,
-			orgID, alert.ExecutionAlertID, alert.DecisionAction, alert.EffectStatus,
-			alert.PolicyVersion, alert.LastSeen, e.EventID, e.EndpointID, e.AgentProduct)
-		if err != nil {
-			return runtime.Alert{}, false, err
-		}
-		return runtime.Alert{ID: alert.ExecutionAlertID}, false, nil
-	}
-	args, err := alertArgs(orgID, alert)
-	if err != nil {
-		return runtime.Alert{}, false, err
-	}
-	if err := tx.QueryRow(ctx, alertUpsertSQL, args...).Scan(&alert.ID); err != nil {
-		return runtime.Alert{}, false, err
-	}
-	return alert, true, nil
+		orgID, strings.TrimSpace(d.AlertID), d.Action, d.ExecutionStatus,
+		d.PolicyVersion, seen, e.EventID, e.EndpointID, e.AgentProduct)
+	return err
 }
 
 func (s *Store) UpsertAlert(ctx context.Context, orgID string, a runtime.Alert) (runtime.Alert, error) {

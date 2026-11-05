@@ -181,7 +181,7 @@ const DEFAULT_TOOL_START = ['PreToolUse'];
 
 /**
  * 解析告警关联工具执行的证据。只使用已观测事件与 Trace Profile 声明；
- * 不根据策略动作、规则命中或缺失事件推断执行结果。
+ * 不根据策略动作、检测命中或缺失事件推断执行结果。
  */
 export function resolveExecutionEvidence({
   observation,

@@ -59,8 +59,8 @@ func TestSaveDirectCreatesAIOnlyAlert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAlerts: %v", err)
 	}
-	if page.Total != 2 {
-		t.Fatalf("total=%d，期望规则告警与 AI 告警各 1 条: %+v", page.Total, page.Items)
+	if page.Total != 1 {
+		t.Fatalf("total=%d，期望仅有 AI 告警 1 条: %+v", page.Total, page.Items)
 	}
 	var aiAlert runtime.Alert
 	for _, alert := range page.Items {
@@ -71,7 +71,7 @@ func TestSaveDirectCreatesAIOnlyAlert(t *testing.T) {
 	if aiAlert.ID == "" {
 		t.Fatalf("未找到 AI 告警 %s: %+v", first.AlertID, page.Items)
 	}
-	if aiAlert.ProtectionID != aiAlertProtectionID || aiAlert.RuleID != "" {
+	if aiAlert.ProtectionID != aiAlertProtectionID {
 		t.Fatalf("AI 告警来源字段错误: %+v", aiAlert)
 	}
 	if aiAlert.DetectionName != "凭据窃取与外传" {
@@ -104,7 +104,7 @@ func TestSaveDirectCreatesAIOnlyAlert(t *testing.T) {
 		t.Fatalf("重复 AI 命中应聚合到同一告警: first=%s second=%s", first.AlertID, second.AlertID)
 	}
 	page, err = store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
-	if err != nil || page.Total != 2 {
+	if err != nil || page.Total != 1 {
 		t.Fatalf("聚合后 total=%d err=%v", page.Total, err)
 	}
 	for _, alert := range page.Items {
@@ -148,7 +148,7 @@ func TestSaveDirectCreatesAIOnlyAlert(t *testing.T) {
 		t.Fatalf("IngestEvents execution n=%d err=%v", n, err)
 	}
 	page, err = store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
-	if err != nil || page.Total != 2 {
+	if err != nil || page.Total != 1 {
 		t.Fatalf("执行回写后 total=%d err=%v，不应新增告警", page.Total, err)
 	}
 	for _, alert := range page.Items {

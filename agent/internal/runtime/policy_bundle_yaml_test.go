@@ -5,8 +5,6 @@ import (
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/runtime"
-	// 注册内置规则校验器；bundle 解析必须能校验 runtime section 的 builtinRules。
-	_ "github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 const bundlePolicyYAML = `apiVersion: axivow/v1
@@ -19,10 +17,15 @@ spec:
     mode: block
     scope:
       products: [claude-code]
-    builtinRules:
-      - id: rt.command.download_exec
-        enabled: false
-        mode: ""
+    judgment:
+      sync:
+        enabled: true
+        events: [PreToolUse]
+        timeout_ms: 30000
+        min_confidence: 0.8
+        failure_mode: open
+        risk_block_threshold: 70
+        canary_percent: 100
   sensitive:
     version: rev-7-def
     mode: observe
@@ -33,11 +36,6 @@ spec:
         pattern: '[a-z]+@[a-z]+\.[a-z]+'
         validator: none
         enabled: true
-    rules:
-      - id: rule-1
-        priority: 100
-        when: {event: UserPromptSubmit, field: prompt, detector: pii.email}
-        then: {action: deny}
     captureOriginal: true
 `
 
@@ -52,10 +50,10 @@ func TestParsePolicyBundleSections(t *testing.T) {
 	if bundle.Runtime.Mode != runtime.ModeBlock || bundle.Runtime.Version != "rev-3-abc" {
 		t.Fatalf("runtime section 错误: %+v", bundle.Runtime)
 	}
-	if len(bundle.Runtime.BuiltinRules) != 1 || bundle.Runtime.BuiltinRules[0].ID != "rt.command.download_exec" {
-		t.Fatalf("runtime builtinRules 错误: %+v", bundle.Runtime.BuiltinRules)
+	if bundle.Runtime.Judgment == nil || !bundle.Runtime.Judgment.Sync.Enabled {
+		t.Fatalf("runtime judgment 错误: %+v", bundle.Runtime.Judgment)
 	}
-	if len(bundle.Runtime.Detectors) != 0 || len(bundle.Runtime.Rules) != 0 {
+	if len(bundle.Runtime.Detectors) != 0 {
 		t.Fatalf("runtime 不应携带 DLP 字段: %+v", bundle.Runtime)
 	}
 	if bundle.Sensitive.Mode != runtime.ModeObserve || bundle.Sensitive.Version != "rev-7-def" {
@@ -64,22 +62,16 @@ func TestParsePolicyBundleSections(t *testing.T) {
 	if len(bundle.Sensitive.Detectors) != 1 || bundle.Sensitive.Detectors[0].Category != "pii.email" {
 		t.Fatalf("sensitive detectors 错误: %+v", bundle.Sensitive.Detectors)
 	}
-	if len(bundle.Sensitive.Rules) != 1 || bundle.Sensitive.Rules[0].ID != "rule-1" {
-		t.Fatalf("sensitive rules 错误: %+v", bundle.Sensitive.Rules)
-	}
 	if !bundle.Sensitive.CaptureOriginal {
 		t.Fatal("sensitive captureOriginal 应为 true")
 	}
-	if len(bundle.Sensitive.BuiltinRules) != 0 {
-		t.Fatalf("sensitive 不应携带 builtinRules: %+v", bundle.Sensitive.BuiltinRules)
+	if bundle.Sensitive.Judgment != nil {
+		t.Fatalf("sensitive 不应携带 judgment: %+v", bundle.Sensitive.Judgment)
 	}
 	// 快照过期时间应用到两个 section。
 	if bundle.Runtime.ExpiresAtUnixNano != 123456789 || bundle.Sensitive.ExpiresAtUnixNano != 123456789 {
 		t.Fatalf("section 过期时间错误: runtime=%d sensitive=%d",
 			bundle.Runtime.ExpiresAtUnixNano, bundle.Sensitive.ExpiresAtUnixNano)
-	}
-	if bundle.BuiltinModeFallback() != runtime.ModeBlock {
-		t.Fatalf("新 bundle 的内置规则 fallback 应为 runtime.mode，得到 %q", bundle.BuiltinModeFallback())
 	}
 }
 
@@ -93,18 +85,10 @@ spec:
   scope:
     products: [claude-code]
   failureMode: closed
-  builtinRules:
-    - id: rt.command.download_exec
-      mode: block
   detectors:
     - category: pii.email
       pattern: '[a-z]+@[a-z]+\.[a-z]+'
       validator: none
-  rules:
-    - id: rule-1
-      priority: 100
-      when: {event: UserPromptSubmit, field: prompt, detector: pii.email}
-      then: {action: deny}
   captureOriginal: true
 `
 	bundle, err := runtime.ParsePolicyBundle([]byte(legacy), "rev-old")
@@ -122,14 +106,11 @@ spec:
 		t.Fatalf("旧快照两个 section 应共享 scope: runtime=%v sensitive=%v",
 			bundle.Runtime.Products, bundle.Sensitive.Products)
 	}
-	if len(bundle.Runtime.BuiltinRules) != 1 || len(bundle.Sensitive.Rules) != 1 {
-		t.Fatalf("旧快照字段拆分错误: runtime=%+v sensitive=%+v", bundle.Runtime, bundle.Sensitive)
+	if len(bundle.Sensitive.Detectors) != 1 || !bundle.Sensitive.CaptureOriginal {
+		t.Fatalf("旧快照 detectors/captureOriginal 拆分错误: %+v", bundle.Sensitive)
 	}
 	if bundle.Runtime.FailureMode != runtime.FailureModeClosed || bundle.Sensitive.FailureMode != runtime.FailureModeClosed {
 		t.Fatalf("failureMode 应复制到两个 section")
-	}
-	if bundle.BuiltinModeFallback() != "" {
-		t.Fatalf("旧快照不得把共享 mode 作为内置规则 fallback，得到 %q", bundle.BuiltinModeFallback())
 	}
 }
 
@@ -157,6 +138,25 @@ spec:
   sensitive:
     mode: observe
 `,
+		"runtime builtinRules 已移除": `apiVersion: axivow/v1
+kind: RuntimePolicyBundle
+spec:
+  runtime:
+    mode: observe
+    builtinRules:
+      - id: rt.command.download_exec
+  sensitive:
+    mode: observe
+`,
+		"sensitive rules 已移除": `apiVersion: axivow/v1
+kind: RuntimePolicyBundle
+spec:
+  runtime: {mode: observe}
+  sensitive:
+    mode: observe
+    rules:
+      - id: r1
+`,
 		"runtime mode 非法": `apiVersion: axivow/v1
 kind: RuntimePolicyBundle
 spec:
@@ -168,22 +168,6 @@ kind: RuntimePolicyBundle
 spec:
   runtime: {mode: observe}
   sensitive: {}
-`,
-		"sensitive 引用未知 detector": `apiVersion: axivow/v1
-kind: RuntimePolicyBundle
-spec:
-  runtime: {mode: observe}
-  sensitive:
-    mode: observe
-    detectors:
-      - category: pii.email
-        pattern: '[a-z]+@[a-z]+\.[a-z]+'
-        validator: none
-    rules:
-      - id: r1
-        priority: 1
-        when: {event: UserPromptSubmit, detector: pii.unknown}
-        then: {action: redact, replacement: x}
 `,
 	}
 	for name, text := range cases {

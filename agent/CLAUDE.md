@@ -7,7 +7,7 @@
 - Agent 运行配置只从显式指定的 YAML 文件加载；禁止 `os.Getenv`、`os.LookupEnv`、环境变量覆盖、dotenv 和 `${VAR}` 插值。CLI flag 仅用于指定配置文件路径或执行一次性操作。
 - Endpoint Agent 是 macOS/Windows/Linux 原生程序，不放入 Control Plane Docker Compose。容器部署仅用于平台服务和隔离评测 runner；Agent 发布/安装边界见 [`docs/architecture/deployment.md`](../docs/architecture/deployment.md)。
 - 新增 Agent 配置必须同时更新 YAML schema/Go 类型、`configs/agent.yaml`、严格字段及范围校验、安装/升级/卸载行为和本文档；不要在 Agent 内硬编码可部署配置。
-- 产品 Hook 安装参数放在 `integrations.<product>`：Cursor 使用 `enabled`、`scope`（both/project/user）、`project_roots`、`hook_timeout_seconds`（1–120）、`fail_closed`、`redact_allow_updated_input`。`project_roots` 为空时继承 `discovery.workspace_roots`；`enabled=false` 或客户端版本低于 3.0.0 时不写任何 hooks 文件，Hook 子命令退出 0。安装器只增量管理带 `--managed-by axivow` 的条目，不覆盖用户条目与未知字段。
+- 产品 Hook 安装参数放在 `integrations.<product>`：Cursor 使用 `enabled`、`scope`（both/project/user）、`project_roots`、`hook_timeout_seconds`（1–120）、`fail_closed`。`project_roots` 为空时继承 `discovery.workspace_roots`；`enabled=false` 或客户端版本低于 3.0.0 时不写任何 hooks 文件，Hook 子命令退出 0。安装器只增量管理带 `--managed-by axivow` 的条目，不覆盖用户条目与未知字段。
 - Secret 只允许通过 YAML 引用权限受限文件或受控凭证存储，不得写入 YAML 示例或普通日志。
 - Agent 开发者只拥有 `agent/` 内分配给自己的文件；涉及根级文件、`go.mod`、`api/`、共享配置时先与集成/契约负责人确认文件所有权及协议，再动手修改。
 - 多 Agent 并行时每个 Agent 只写被明确分配且不重叠的文件集合，不改其他负责人的工作区文件；协作细则见 [`docs/architecture/development-workflow.md`](../docs/architecture/development-workflow.md)。

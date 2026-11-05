@@ -61,8 +61,6 @@ integrations:
     hook_timeout_seconds: 10
     # true 时崩溃、超时或无输出也会阻断；存在锁死 IDE 的风险，默认 false。
     fail_closed: false
-    # false 时 preToolUse 脱敏不得输出 allow+updated_input，只能降级为 deny。
-    redact_allow_updated_input: true
   # 各 AI 产品接入安装开关。uninstall 不受 enabled 影响，始终清理自有条目。
   codex:
     # 为 false 时跳过 Codex hooks.json 安装（已有安装不会被自动移除）。

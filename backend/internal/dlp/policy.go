@@ -398,13 +398,6 @@ type renderedScope struct {
 	Products []string `yaml:"products"`
 }
 
-type renderedBuiltinRule struct {
-	ID      string         `yaml:"id"`
-	Enabled *bool          `yaml:"enabled,omitempty"`
-	Mode    string         `yaml:"mode,omitempty"`
-	Params  map[string]any `yaml:"params,omitempty"`
-}
-
 type renderedPolicy struct {
 	APIVersion string `yaml:"apiVersion"`
 	Kind       string `yaml:"kind"`
@@ -412,13 +405,12 @@ type renderedPolicy struct {
 		Name string `yaml:"name"`
 	} `yaml:"metadata"`
 	Spec struct {
-		Mode            string                `yaml:"mode"`
-		Scope           *renderedScope        `yaml:"scope,omitempty"`
-		FailureMode     string                `yaml:"failureMode"`
-		CaptureOriginal bool                  `yaml:"captureOriginal,omitempty"`
-		Detectors       []Detector            `yaml:"detectors"`
-		Rules           []renderedRule        `yaml:"rules"`
-		BuiltinRules    []renderedBuiltinRule `yaml:"builtinRules,omitempty"`
+		Mode            string         `yaml:"mode"`
+		Scope           *renderedScope `yaml:"scope,omitempty"`
+		FailureMode     string         `yaml:"failureMode"`
+		CaptureOriginal bool           `yaml:"captureOriginal,omitempty"`
+		Detectors       []Detector     `yaml:"detectors"`
+		Rules           []renderedRule `yaml:"rules"`
 	} `yaml:"spec"`
 }
 
@@ -428,16 +420,9 @@ func RenderPolicyYAML(name, mode string, products []string, detectors []Detector
 	return RenderPolicyYAMLWithCapture(name, mode, products, detectors, rules, false)
 }
 
-// RenderPolicyYAMLWithCapture 与 RenderPolicyYAML 相同，并声明是否让 Agent
-// 保存并上报命中原文样本。不写入内置规则覆盖（沿用默认值）。
+// RenderPolicyYAMLWithCapture 生成规范化策略 YAML，并声明是否让 Agent 保存并
+// 上报命中原文样本。运行时内置规则已退役，策略不再渲染任何规则目录字段。
 func RenderPolicyYAMLWithCapture(name, mode string, products []string, detectors []Detector, rules []Rule, captureOriginal bool) (string, error) {
-	return RenderPolicyYAMLWithBuiltins(name, mode, products, detectors, rules, nil, captureOriginal)
-}
-
-// RenderPolicyYAMLWithBuiltins 生成规范化策略 YAML，并写入内置规则覆盖。
-// 与默认值等价的覆盖会被规范化丢弃；未知 ID、非法 mode、未实现规则的启用
-// 或 block 会直接返回错误。
-func RenderPolicyYAMLWithBuiltins(name, mode string, products []string, detectors []Detector, rules []Rule, builtinRules []BuiltinRuleOverride, captureOriginal bool) (string, error) {
 	if mode != ModeObserve && mode != ModeBlock {
 		return "", errors.New("mode 必须是 observe 或 block")
 	}
@@ -446,10 +431,6 @@ func RenderPolicyYAMLWithBuiltins(name, mode string, products []string, detector
 	}
 	products = normalizeProducts(products)
 	if err := ValidateConfig(mode, products, detectors, rules); err != nil {
-		return "", err
-	}
-	normalizedBuiltinRules, err := NormalizeBuiltinRuleOverrides(builtinRules)
-	if err != nil {
 		return "", err
 	}
 
@@ -480,17 +461,6 @@ func RenderPolicyYAMLWithBuiltins(name, mode string, products []string, detector
 		rr.Then.Mode = r.Mode
 		rr.Then.Replacement = r.Replacement
 		doc.Spec.Rules = append(doc.Spec.Rules, rr)
-	}
-	if len(normalizedBuiltinRules) > 0 {
-		doc.Spec.BuiltinRules = make([]renderedBuiltinRule, 0, len(normalizedBuiltinRules))
-		for _, override := range normalizedBuiltinRules {
-			doc.Spec.BuiltinRules = append(doc.Spec.BuiltinRules, renderedBuiltinRule{
-				ID:      override.ID,
-				Enabled: override.Enabled,
-				Mode:    override.Mode,
-				Params:  override.Params,
-			})
-		}
 	}
 
 	var buf bytes.Buffer
@@ -528,42 +498,33 @@ type parsedPolicy struct {
 				Replacement string `yaml:"replacement"`
 			} `yaml:"then"`
 		} `yaml:"rules"`
-		BuiltinRules []struct {
-			ID      string         `yaml:"id"`
-			Enabled *bool          `yaml:"enabled"`
-			Mode    string         `yaml:"mode"`
-			Params  map[string]any `yaml:"params"`
-		} `yaml:"builtinRules"`
+		// BuiltinRules 已从策略模型移除；保留 Node 只用于明确拒绝旧 YAML，
+		// 不得静默忽略。
+		BuiltinRules yaml.Node `yaml:"builtinRules"`
 	} `yaml:"spec"`
 }
 
 // ParsePolicyConfig 还原已存储的敏感数据防护策略，供 GET 与回滚校验使用。
-// 内置规则覆盖会被完整校验，但不返回；需要读取覆盖时使用
-// ParsePolicyConfigWithBuiltins。旧策略没有 builtinRules 时返回空覆盖。
+// 旧 YAML 中的 spec.builtinRules 已退役，带该字段时返回错误而不是静默忽略。
 func ParsePolicyConfig(yamlText string) (mode string, products []string, detectors []Detector, rules []Rule, err error) {
-	mode, products, detectors, rules, _, err = ParsePolicyConfigWithBuiltins(yamlText)
-	return mode, products, detectors, rules, err
-}
-
-// ParsePolicyConfigWithBuiltins 与 ParsePolicyConfig 相同，并返回
-// spec.builtinRules 覆盖。未知规则 ID、重复覆盖、非法 mode、未实现规则的
-// 启用或 block 都会使解析失败。
-func ParsePolicyConfigWithBuiltins(yamlText string) (mode string, products []string, detectors []Detector, rules []Rule, builtinRules []BuiltinRuleOverride, err error) {
 	var doc parsedPolicy
 	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
-		return "", nil, nil, nil, nil, fmt.Errorf("解析策略 YAML: %w", err)
+		return "", nil, nil, nil, fmt.Errorf("解析策略 YAML: %w", err)
 	}
 	if doc.APIVersion != PolicyAPIVersion {
-		return "", nil, nil, nil, nil, fmt.Errorf("apiVersion 必须是 %s", PolicyAPIVersion)
+		return "", nil, nil, nil, fmt.Errorf("apiVersion 必须是 %s", PolicyAPIVersion)
 	}
 	if doc.Kind != PolicyKind {
-		return "", nil, nil, nil, nil, fmt.Errorf("kind 必须是 %s", PolicyKind)
+		return "", nil, nil, nil, fmt.Errorf("kind 必须是 %s", PolicyKind)
+	}
+	if doc.Spec.BuiltinRules.Kind != 0 {
+		return "", nil, nil, nil, errors.New("spec.builtinRules 已退役，策略不再接受内置规则覆盖")
 	}
 	rules = make([]Rule, 0, len(doc.Spec.Rules))
 	for _, r := range doc.Spec.Rules {
 		// 旧策略没有规则级 mode，解析为空表示继承 spec.mode。
 		if !validRuleMode(r.Then.Mode) {
-			return "", nil, nil, nil, nil, fmt.Errorf("规则 %s 的 mode %q 无效（只允许 observe、block 或留空继承全局）", r.ID, r.Then.Mode)
+			return "", nil, nil, nil, fmt.Errorf("规则 %s 的 mode %q 无效（只允许 observe、block 或留空继承全局）", r.ID, r.Then.Mode)
 		}
 		rules = append(rules, Rule{
 			ID:          r.ID,
@@ -576,28 +537,46 @@ func ParsePolicyConfigWithBuiltins(yamlText string) (mode string, products []str
 			Replacement: r.Then.Replacement,
 		})
 	}
-	builtinRules = make([]BuiltinRuleOverride, 0, len(doc.Spec.BuiltinRules))
-	for _, override := range doc.Spec.BuiltinRules {
-		builtinRules = append(builtinRules, BuiltinRuleOverride{
-			ID:      override.ID,
-			Enabled: override.Enabled,
-			Mode:    override.Mode,
-			Params:  override.Params,
-		})
-	}
-	// 校验并按规则 schema 规范化 params（未知键、类型、范围与 block 前置
-	// 条件都会在这里拒绝）。规范化后的 params 与渲染器输出一致。
-	builtinRules, err = canonicalizeBuiltinRuleOverrides(builtinRules)
-	if err != nil {
-		return "", nil, nil, nil, nil, err
-	}
-	if len(builtinRules) == 0 {
-		builtinRules = nil
-	}
 	if doc.Spec.Detectors == nil {
 		detectors = []Detector{}
 	} else {
 		detectors = doc.Spec.Detectors
 	}
-	return doc.Spec.Mode, doc.Spec.Scope.Products, detectors, rules, builtinRules, nil
+	return doc.Spec.Mode, doc.Spec.Scope.Products, detectors, rules, nil
+}
+
+// ParseRuntimePolicyConfig 只接受运行时策略的 mode/scope/judgment。旧的
+// detectors、rules 与 builtinRules 字段属于规则/DLP 配置，已从运行时策略
+// 移除；只要出现这些字段就明确拒绝。
+func ParseRuntimePolicyConfig(yamlText string) (mode string, products []string, judgment *JudgmentSection, err error) {
+	var doc struct {
+		APIVersion string `yaml:"apiVersion"`
+		Kind       string `yaml:"kind"`
+		Spec       struct {
+			Mode         string           `yaml:"mode"`
+			Scope        bundleScopeDoc   `yaml:"scope"`
+			Detectors    yaml.Node        `yaml:"detectors"`
+			Rules        yaml.Node        `yaml:"rules"`
+			BuiltinRules yaml.Node        `yaml:"builtinRules"`
+			Judgment     *JudgmentSection `yaml:"judgment"`
+		} `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
+		return "", nil, nil, fmt.Errorf("解析策略 YAML: %w", err)
+	}
+	if doc.APIVersion != PolicyAPIVersion {
+		return "", nil, nil, fmt.Errorf("apiVersion 必须是 %s", PolicyAPIVersion)
+	}
+	if doc.Kind != PolicyKind {
+		return "", nil, nil, fmt.Errorf("kind 必须是 %s", PolicyKind)
+	}
+	switch {
+	case doc.Spec.Detectors.Kind != 0:
+		return "", nil, nil, errors.New("运行时策略不再接受 spec.detectors")
+	case doc.Spec.Rules.Kind != 0:
+		return "", nil, nil, errors.New("运行时策略不再接受 spec.rules")
+	case doc.Spec.BuiltinRules.Kind != 0:
+		return "", nil, nil, errors.New("运行时策略不再接受 spec.builtinRules")
+	}
+	return doc.Spec.Mode, doc.Spec.Scope.Products, doc.Spec.Judgment, nil
 }

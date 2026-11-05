@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   formatAlertTime,
   resultMeta,
-  ruleTitle,
   severityMeta,
   statusMeta,
 } from '@/pages/runtime/alerts/model';
@@ -13,14 +12,8 @@ import {
   findingStateLabels,
 } from '@/pages/skills/detail/presentation';
 import type { Finding } from '@/services/ant-design-pro/api';
-import type {
-  RuntimeAlert,
-  RuntimeAlertRuleInfo,
-} from '@/services/axivow/alerts';
-import {
-  listAlertRuleCatalog,
-  listRuntimeAlerts,
-} from '@/services/axivow/alerts';
+import type { RuntimeAlert } from '@/services/axivow/alerts';
+import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import type { EndpointAsset } from './service';
 import { listEndpointFindings } from './service';
 
@@ -58,9 +51,6 @@ export default function EndpointRiskPanel({
   const [alerts, setAlerts] = useState<RuntimeAlert[]>([]);
   const [alertTotal, setAlertTotal] = useState(0);
   const [findingsTruncated, setFindingsTruncated] = useState(false);
-  const [ruleCatalog, setRuleCatalog] = useState<
-    ReadonlyMap<string, RuntimeAlertRuleInfo>
-  >(new Map());
   const [loading, setLoading] = useState(true);
   const [errors, setErrors] = useState<string[]>([]);
   const [retry, setRetry] = useState(0);
@@ -80,8 +70,7 @@ export default function EndpointRiskPanel({
       canRuntime
         ? listRuntimeAlerts({ endpoint_id: endpointId, limit: 20, offset: 0 })
         : Promise.resolve(undefined),
-      canRuntime ? listAlertRuleCatalog() : Promise.resolve([]),
-    ]).then(([findingResult, alertResult, catalogResult]) => {
+    ]).then(([findingResult, alertResult]) => {
       if (cancelled) return;
       const failures: string[] = [];
       if (findingResult.status === 'fulfilled') {
@@ -92,11 +81,6 @@ export default function EndpointRiskPanel({
         setAlerts(alertResult.value?.items ?? []);
         setAlertTotal(alertResult.value?.total ?? 0);
       } else if (canRuntime) failures.push('运行时告警加载失败');
-      if (catalogResult.status === 'fulfilled') {
-        setRuleCatalog(
-          new Map((catalogResult.value ?? []).map((rule) => [rule.id, rule])),
-        );
-      }
       setErrors(failures);
       setLoading(false);
     });
@@ -293,11 +277,9 @@ export default function EndpointRiskPanel({
                 },
               },
               {
-                title: '规则',
-                dataIndex: 'rule_id',
-                render: (value: string) => (
-                  <span title={value}>{ruleTitle(value, ruleCatalog)}</span>
-                ),
+                title: '检测依据',
+                key: 'basis',
+                render: (_, alert) => alert.detection?.basis_title || '—',
               },
               {
                 title: '结论',

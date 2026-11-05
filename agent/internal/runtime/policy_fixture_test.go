@@ -66,33 +66,12 @@ spec:
       validator: none
       enabled: true
       builtin: true
-  rules:
-    - id: block-prompt-emails
-      priority: 100
-      when:
-        event: UserPromptSubmit
-        field: prompt
-        detector: pii.email
-      then:
-        action: deny
-    - id: redact-tool-input-keys
-      priority: 200
-      when:
-        event: PreToolUse
-        field: tool_input
-        detector: secret.api_key
-      then:
-        action: redact
-        replacement: '[已脱敏]'
 `
 
 func TestParseBackendRenderedPolicy(t *testing.T) {
 	p, err := ParsePolicyYAML([]byte(policyFixtureFromBackend), "rev-1-test")
 	if err != nil {
 		t.Fatalf("Agent 必须接受后端渲染的策略: %v", err)
-	}
-	if len(p.Rules) != 2 {
-		t.Fatalf("规则数量不符: %d", len(p.Rules))
 	}
 	set := p.DetectorSet()
 	found := false
@@ -105,10 +84,14 @@ func TestParseBackendRenderedPolicy(t *testing.T) {
 		t.Fatalf("后端下发的自定义分类未生效: %v", set.Categories())
 	}
 	result := ScrubFieldsWith(set, map[string]any{"prompt": "联系 EMP-000123 或 user@example.com"})
-	if !result.Matches["custom.employee_id"] {
+	hit := map[string]bool{}
+	for _, d := range result.Detections {
+		hit[d.Category] = true
+	}
+	if !hit["custom.employee_id"] {
 		t.Fatalf("自定义分类应命中: %+v", result.Detections)
 	}
-	if !result.Matches["pii.email"] {
+	if !hit["pii.email"] {
 		t.Fatalf("内置分类应命中: %+v", result.Detections)
 	}
 }

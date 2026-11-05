@@ -5,8 +5,6 @@
   color: var(--ant-color-text, #202939);
 }
 
-.runtime-protection__loading { min-height: 200px; }
-
 .runtime-protection__header {
   display: flex;
   align-items: flex-start;
@@ -18,77 +16,4 @@
 .runtime-protection__heading h1 { margin: 0; font-size: 25px; line-height: 1.4; font-weight: 600; }
 .runtime-protection__heading p { margin: 6px 0 0; color: var(--ant-color-text-secondary, #657186); font-size: 13px; }
 
-.runtime-protection__policy,
-.runtime-protection__workbench {
-  background: var(--ant-color-bg-container, #fff);
-  border: 1px solid var(--ant-color-border-secondary, #e8ecf2);
-  border-radius: var(--ant-border-radius-lg, 10px);
-}
-
-.runtime-protection__policy-heading,
-.runtime-protection__workbench-heading {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.runtime-protection__policy-heading { padding: 18px 20px 0; color: var(--ant-color-primary, #315ce8); }
-.runtime-protection__policy-heading h2,
-.runtime-protection__workbench-heading h2 { margin: 0; font-size: 16px; color: var(--ant-color-text, #202939); font-weight: 600; }
-.runtime-protection__statusline { padding: 14px 20px 18px; }
-.runtime-protection__stats { margin: 0; min-width: 0; border: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 18px 0; border-top: 1px solid var(--ant-color-border-secondary, #e8ecf2); }
-.runtime-protection__stat { display: flex; flex-direction: column; gap: 6px; padding: 0 20px; border-right: 1px solid var(--ant-color-border-secondary, #e8ecf2); }
-.runtime-protection__stat:last-child { border: 0; }
-.runtime-protection__stat span { color: var(--ant-color-text-secondary, #657186); font-size: 12px; }
-.runtime-protection__stat strong { font-size: 26px; line-height: 1.2; font-weight: 600; font-variant-numeric: tabular-nums; }
-.runtime-protection__workbench { padding: 18px 20px 8px; min-width: 0; }
-.runtime-protection__workbench-heading { justify-content: space-between; margin-bottom: 8px; }
-.runtime-protection__workbench-heading > span { font-size: 12px; }
-.runtime-protection__locked { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 11px 14px; border-radius: 6px; background: var(--ant-color-fill-quaternary, #f5f7fa); font-size: 12px; }
-.runtime-protection__locked strong { font-weight: 500; }
-.runtime-protection__risk-domains { padding: 4px 0; }
-.runtime-protection__filters { margin-bottom: 4px; }
-.runtime-protection__table { min-width: 0; }
-.runtime-protection__rule-name { min-width: 0; }
-.runtime-protection__rule-link { padding: 0; height: auto; max-width: 100%; white-space: normal; text-align: left; justify-content: flex-start; color: var(--ant-color-text, #202939); font-weight: 500; }
-.runtime-protection__rule-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; color: var(--ant-color-text-secondary, #657186); font-size: 12px; }
-.runtime-protection__rule-meta code { font-size: 12px; overflow-wrap: anywhere; }
-.runtime-protection__rule-description { color: var(--ant-color-text-secondary, #657186); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 .runtime-protection__hint { display: block; font-size: 12px; line-height: 1.6; }
-.runtime-protection__param-label { margin-bottom: 6px; font-weight: 500; }
-.runtime-protection__param-errors { margin: 0; padding-left: 18px; }
-.runtime-protection__confirm-list { margin: 0; padding-left: 18px; }
-
-.runtime-protection__drawer-title { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
-.runtime-protection__drawer-title h2 { font-size: 20px; line-height: 1.5; margin: 0; font-weight: 600; }
-.runtime-protection__drawer-title > span { font-size: 12px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
-.runtime-protection__detail-summary { padding: 16px; background: var(--ant-color-fill-quaternary, #f5f7fa); border-radius: 8px; margin-bottom: 4px; }
-.runtime-protection__detail-section { margin-top: 20px; }
-.runtime-protection__detail-section h3 { margin: 0 0 9px; font-size: 14px; font-weight: 600; }
-.runtime-protection__detail-section p { font-size: 13px; line-height: 1.8; color: var(--ant-color-text-secondary, #657186); margin: 0; overflow-wrap: anywhere; }
-.runtime-protection__detail-list { margin: 4px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }
-.runtime-protection__detail-list li + li { margin-top: 8px; }
-.runtime-protection__attack-methods { display: grid; gap: 14px; padding-left: 22px; margin: 8px 0 0; font-size: 13px; }
-.runtime-protection__attack-methods li { padding-left: 4px; }
-.runtime-protection__attack-methods li::marker { color: var(--ant-color-primary, #315ce8); }
-.runtime-protection__attack-methods strong { display: block; margin-bottom: 4px; font-weight: 500; }
-.runtime-protection__example { margin: 0 0 10px; padding: 12px 14px; background: var(--ant-color-fill-quaternary, #f5f7fa); border: 1px solid var(--ant-color-border-secondary, #e8ecf2); border-radius: 6px; }
-.runtime-protection__example figcaption { color: var(--ant-color-text-secondary, #657186); font-size: 12px; margin-bottom: 6px; }
-.runtime-protection__example pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.7; }
-.runtime-protection__product-table { overflow-x: auto; }
-.runtime-protection__product-table table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
-.runtime-protection__product-table th { background: var(--ant-color-fill-quaternary, #f5f7fa); color: var(--ant-color-text-secondary, #657186); font-size: 12px; font-weight: 400; padding: 10px 8px; }
-.runtime-protection__product-table td { padding: 14px 8px; border-bottom: 1px solid var(--ant-color-border-secondary, #e8ecf2); vertical-align: top; }
-.runtime-protection__product-table td:first-child { white-space: nowrap; }
-.runtime-protection__product-table code { overflow-wrap: anywhere; font-size: 12px; }
-.runtime-protection__product-reason { margin: 6px 0 0; color: var(--ant-color-text-secondary, #657186); font-size: 12px; line-height: 1.7; }
-
-@media (max-width: 767px) {
-  .runtime-protection__workbench { padding: 14px 12px 6px; }
-  .runtime-protection__policy-heading { padding: 16px 14px 0; }
-  .runtime-protection__statusline { padding: 14px; }
-  .runtime-protection__stat { padding: 0 12px; }
-  .runtime-protection__stat strong { font-size: 23px; }
-  .runtime-protection__drawer-title h2 { font-size: 18px; }
-  .runtime-protection__product-table td { padding: 12px 4px; }
-}

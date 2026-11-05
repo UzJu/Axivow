@@ -9,6 +9,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
 
 func decisionEventFor(endpointID, eventID string, seq int64, action, ruleID string, at time.Time, target string) runtime.Event {
@@ -52,20 +53,18 @@ func alertTestSetup(t *testing.T) (*Store, context.Context, string, inventory.En
 	return store, ctx, orgID, endpoint
 }
 
-func TestRuntimeAlertsIngestAggregationAndFilters(t *testing.T) {
+// TestRuntimeAlertsIngestKeepsPolicyDecisionsOnly verifies rule hits no longer
+// create alerts: decision events stay as policy decisions and execution
+// evidence, but runtime_alerts is untouched.
+func TestRuntimeAlertsIngestKeepsPolicyDecisionsOnly(t *testing.T) {
 	store, ctx, orgID, endpoint := alertTestSetup(t)
 	t0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	events := []runtime.Event{
 		decisionEventFor(endpoint.ID, "e1", 1, "denied", "rule-1", t0, "target-1"),
 		decisionEventFor(endpoint.ID, "e2", 2, "denied", "rule-1", t0.Add(time.Minute), "target-2"),
-		// 重复的 target 不应在证据中重复出现。
-		decisionEventFor(endpoint.ID, "e3", 3, "denied", "rule-1", t0.Add(2*time.Minute), "target-1"),
-		// detected 不生成告警。
-		decisionEventFor(endpoint.ID, "e4", 4, "detected", "rule-1", t0.Add(3*time.Minute), "target-3"),
-		// 影子动作生成低危告警，并按自己的 dedup key 聚合。
-		decisionEventFor(endpoint.ID, "e5", 5, "would_block", "rule-2", t0.Add(4*time.Minute), ""),
+		decisionEventFor(endpoint.ID, "e3", 3, "would_block", "rule-2", t0.Add(2*time.Minute), ""),
 	}
-	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != 5 {
+	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != 3 {
 		t.Fatalf("IngestEvents n=%d err=%v", n, err)
 	}
 
@@ -73,62 +72,63 @@ func TestRuntimeAlertsIngestAggregationAndFilters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAlerts: %v", err)
 	}
-	if page.Total != 2 || len(page.Items) != 2 {
-		t.Fatalf("total=%d items=%d，期望 2", page.Total, len(page.Items))
-	}
-	if page.Limit != 50 || page.Offset != 0 {
-		t.Fatalf("分页默认值错误: %+v", page)
-	}
-	// last_seen 倒序：rule-2 的最后命中更晚。
-	if page.Items[0].RuleID != "rule-2" || page.Items[1].RuleID != "rule-1" {
-		t.Fatalf("排序错误: %s, %s", page.Items[0].RuleID, page.Items[1].RuleID)
+	if page.Total != 0 || len(page.Items) != 0 {
+		t.Fatalf("规则决定不得创建告警: %+v", page)
 	}
 
-	var high runtime.Alert
-	for _, a := range page.Items {
-		if a.RuleID == "rule-1" {
-			high = a
-		}
-	}
-	if high.Severity != "high" || high.Status != runtime.AlertOpen || high.Count != 3 {
-		t.Fatalf("rule-1 聚合错误: %+v", high)
-	}
-	if high.ProtectionID != "rule-1" || high.EffectStatus != "enforced" || high.PolicyVersion != "p-1" {
-		t.Fatalf("字段映射错误: %+v", high)
-	}
-	if !high.FirstSeen.Equal(t0) || !high.LastSeen.Equal(t0.Add(2*time.Minute)) {
-		t.Fatalf("first_seen/last_seen = %v/%v", high.FirstSeen, high.LastSeen)
-	}
-	if len(high.EvidenceEventIDs) != 5 {
-		t.Fatalf("evidence_event_ids = %v，期望 5 个去重后的 id", high.EvidenceEventIDs)
-	}
-	seenTarget := 0
-	for _, id := range high.EvidenceEventIDs {
-		if id == "target-1" {
-			seenTarget++
-		}
-	}
-	if seenTarget != 1 {
-		t.Fatalf("target-1 在证据中出现 %d 次，期望去重为 1", seenTarget)
-	}
-	if high.Scope.EndpointID != endpoint.ID || high.Scope.SessionID != "sess-alerts" {
-		t.Fatalf("scope = %+v", high.Scope)
-	}
 	sessions, _, err := store.ListSessions(ctx, orgID, "", 10, runtime.SessionFilter{})
 	if err != nil || len(sessions) != 1 {
 		t.Fatalf("ListSessions err=%v len=%d", err, len(sessions))
 	}
-	if high.Scope.RuntimeSessionID != sessions[0].ID {
-		t.Fatalf("scope.runtime_session_id = %q，期望内部会话 %q", high.Scope.RuntimeSessionID, sessions[0].ID)
+	decisions, err := store.SessionDecisions(ctx, orgID, sessions[0].ID)
+	if err != nil || len(decisions) != 3 {
+		t.Fatalf("策略决定审计记录 len=%d err=%v，期望 3", len(decisions), err)
+	}
+	if _, err := store.ClaimJob(ctx); !errors.Is(err, judgment.ErrNoJob) {
+		t.Fatalf("规则决定不应入队研判任务: %v", err)
+	}
+}
+
+// TestRuntimeAlertListingFilters covers list filters for alerts created by the
+// AI path (direct upsert), independent of rule alert derivation.
+func TestRuntimeAlertListingFilters(t *testing.T) {
+	store, ctx, orgID, endpoint := alertTestSetup(t)
+	t0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	first := runtime.Alert{
+		DedupKey: endpoint.ID + "|sess|ai-high|PreToolUse", ProtectionID: "ai-high",
+		Severity: "high", Status: runtime.AlertOpen,
+		FirstSeen: t0, LastSeen: t0, EvidenceEventIDs: []string{"a"},
+		EffectStatus: "enforced", PolicyVersion: "p-1",
+		Scope: runtime.AlertScope{EndpointID: endpoint.ID, SessionID: "sess-alerts"},
+	}
+	if _, err := store.UpsertAlert(ctx, orgID, first); err != nil {
+		t.Fatalf("UpsertAlert first: %v", err)
+	}
+	first.LastSeen = t0.Add(time.Minute)
+	first.EvidenceEventIDs = []string{"a", "b"}
+	if got, err := store.UpsertAlert(ctx, orgID, first); err != nil || got.Count != 2 {
+		t.Fatalf("UpsertAlert aggregate count=%d err=%v", got.Count, err)
+	}
+	second := runtime.Alert{
+		DedupKey: endpoint.ID + "|sess|ai-low|PreToolUse", ProtectionID: "ai-low",
+		Severity: "low", Status: runtime.AlertOpen,
+		FirstSeen: t0.Add(2 * time.Minute), LastSeen: t0.Add(2 * time.Minute),
+		EvidenceEventIDs: []string{"c"},
+		Scope:            runtime.AlertScope{EndpointID: endpoint.ID, SessionID: "sess-alerts"},
+	}
+	if _, err := store.UpsertAlert(ctx, orgID, second); err != nil {
+		t.Fatalf("UpsertAlert second: %v", err)
 	}
 
-	// 重复上报同一事件不重复计数。
-	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{events[0]}); err != nil || n != 0 {
-		t.Fatalf("重复事件 n=%d err=%v", n, err)
+	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
+	if err != nil {
+		t.Fatalf("ListAlerts: %v", err)
 	}
-	got, err := store.GetAlert(ctx, orgID, high.ID)
-	if err != nil || got.Count != 3 {
-		t.Fatalf("重复事件后 count=%d err=%v", got.Count, err)
+	if page.Total != 2 || page.Limit != 50 || page.Offset != 0 {
+		t.Fatalf("分页默认值错误: %+v", page)
+	}
+	if page.Items[0].ProtectionID != "ai-low" || page.Items[1].ProtectionID != "ai-high" || page.Items[1].Count != 2 {
+		t.Fatalf("排序/聚合错误: %+v", page.Items)
 	}
 
 	cases := []struct {
@@ -139,10 +139,9 @@ func TestRuntimeAlertsIngestAggregationAndFilters(t *testing.T) {
 		{name: "severity", filter: runtime.AlertFilter{Severity: "high"}, total: 1},
 		{name: "status", filter: runtime.AlertFilter{Status: runtime.AlertOpen}, total: 2},
 		{name: "closed status", filter: runtime.AlertFilter{Status: runtime.AlertResolved}, total: 0},
-		{name: "protection", filter: runtime.AlertFilter{ProtectionID: "rule-2"}, total: 1},
+		{name: "protection", filter: runtime.AlertFilter{ProtectionID: "ai-low"}, total: 1},
 		{name: "endpoint", filter: runtime.AlertFilter{EndpointID: endpoint.ID}, total: 2},
 		{name: "session", filter: runtime.AlertFilter{SessionID: "sess-alerts"}, total: 2},
-		{name: "internal session", filter: runtime.AlertFilter{SessionID: sessions[0].ID}, total: 2},
 		{name: "unknown session", filter: runtime.AlertFilter{SessionID: "sess-other"}, total: 0},
 		{name: "limit and offset", filter: runtime.AlertFilter{Limit: 1, Offset: 1}, total: 2},
 	}
@@ -165,13 +164,20 @@ func TestRuntimeAlertsIngestAggregationAndFilters(t *testing.T) {
 func TestRuntimeAlertTriageLifecycleAndIsolation(t *testing.T) {
 	store, ctx, orgID, endpoint := alertTestSetup(t)
 	t0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	mustIngest := func(events ...runtime.Event) {
+	upsert := func(endpointID, eventID string, at time.Time, protectionID string) runtime.Alert {
 		t.Helper()
-		if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != len(events) {
-			t.Fatalf("IngestEvents n=%d err=%v", n, err)
+		alert, err := store.UpsertAlert(ctx, orgID, runtime.Alert{
+			DedupKey: endpointID + "|sess-alerts|" + protectionID + "|PreToolUse", ProtectionID: protectionID,
+			Severity: "high", Status: runtime.AlertOpen,
+			FirstSeen: at, LastSeen: at, EvidenceEventIDs: []string{eventID},
+			Scope: runtime.AlertScope{EndpointID: endpointID, SessionID: "sess-alerts"},
+		})
+		if err != nil {
+			t.Fatalf("UpsertAlert: %v", err)
 		}
+		return alert
 	}
-	mustIngest(decisionEventFor(endpoint.ID, "e1", 1, "denied", "rule-1", t0, "target-1"))
+	upsert(endpoint.ID, "e1", t0, "rule-1")
 	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
 	if err != nil || len(page.Items) != 1 {
 		t.Fatalf("ListAlerts err=%v items=%d", err, len(page.Items))
@@ -210,7 +216,7 @@ func TestRuntimeAlertTriageLifecycleAndIsolation(t *testing.T) {
 	if _, err := store.TriageAlert(ctx, orgID, alert.ID, runtime.AlertTriage{Status: runtime.AlertResolved}); err != nil {
 		t.Fatalf("关闭告警: %v", err)
 	}
-	mustIngest(decisionEventFor(endpoint.ID, "e2", 2, "denied", "rule-1", t0.Add(time.Minute), "target-2"))
+	upsert(endpoint.ID, "e2", t0.Add(time.Minute), "rule-1")
 	page, err = store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
 	if err != nil || page.Total != 2 {
 		t.Fatalf("重新命中后 total=%d err=%v，期望 2", page.Total, err)
@@ -239,13 +245,17 @@ func TestRuntimeAlertTriageLifecycleAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateEndpoint(other): %v", err)
 	}
-	otherEvent := decisionEventFor(otherEndpoint.ID, "other-1", 1, "denied", "rule-9", t0, "")
-	otherEvent.InstallationID = "inst-other"
-	if n, err := store.IngestEvents(ctx, otherOrgID, []runtime.Event{otherEvent}); err != nil || n != 1 {
-		t.Fatalf("other IngestEvents n=%d err=%v", n, err)
+	otherAlert, err := store.UpsertAlert(ctx, otherOrgID, runtime.Alert{
+		DedupKey: otherEndpoint.ID + "|sess-other|ai|PreToolUse", ProtectionID: "runtime.ai-context",
+		Severity: "high", Status: runtime.AlertOpen,
+		FirstSeen: t0, LastSeen: t0, EvidenceEventIDs: []string{"other-1"},
+		Scope: runtime.AlertScope{EndpointID: otherEndpoint.ID, SessionID: "sess-other"},
+	})
+	if err != nil {
+		t.Fatalf("UpsertAlert(other): %v", err)
 	}
 	otherPage, err := store.ListAlerts(ctx, otherOrgID, runtime.AlertFilter{})
-	if err != nil || otherPage.Total != 1 || otherPage.Items[0].RuleID != "rule-9" {
+	if err != nil || otherPage.Total != 1 || otherPage.Items[0].ID != otherAlert.ID {
 		t.Fatalf("other ListAlerts total=%d err=%v", otherPage.Total, err)
 	}
 	if _, err := store.GetAlert(ctx, otherOrgID, alert.ID); !errors.Is(err, runtime.ErrNotFound) {
@@ -260,9 +270,8 @@ func TestUpsertAlertAccumulatesActiveKey(t *testing.T) {
 	store, ctx, orgID, endpoint := alertTestSetup(t)
 	t0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	alert := runtime.Alert{
-		DedupKey:         endpoint.ID + "|sess|rule-1|denied",
-		ProtectionID:     "rule-1",
-		RuleID:           "rule-1",
+		DedupKey:         endpoint.ID + "|sess|ai|denied",
+		ProtectionID:     "runtime.ai-context",
 		Severity:         "high",
 		Status:           runtime.AlertOpen,
 		FirstSeen:        t0,
@@ -305,11 +314,25 @@ func TestAlertInvestigationReferencesRoundTrip(t *testing.T) {
 	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{observation, decision}); err != nil || n != 2 {
 		t.Fatalf("ingest n=%d err=%v", n, err)
 	}
-	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{EndpointID: endpoint.ID})
-	if err != nil || len(page.Items) != 1 {
-		t.Fatalf("alerts=%+v err=%v", page, err)
+	sessions, _, err := store.ListSessions(ctx, orgID, "", 10, runtime.SessionFilter{})
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("ListSessions err=%v len=%d", err, len(sessions))
 	}
-	alert := page.Items[0]
+	alert, err := store.UpsertAlert(ctx, orgID, runtime.Alert{
+		DedupKey:     endpoint.ID + "|" + decision.NativeSessionID + "|ai-context|PreToolUse",
+		ProtectionID: "runtime.ai-context",
+		Severity:     "high", Status: runtime.AlertOpen, FirstSeen: at, LastSeen: at,
+		EvidenceEventIDs: []string{decision.EventID, observation.EventID},
+		EffectStatus:     "not_applied",
+		Scope: runtime.AlertScope{
+			EndpointID:       endpoint.ID,
+			SessionID:        decision.NativeSessionID,
+			RuntimeSessionID: sessions[0].ID,
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertAlert: %v", err)
+	}
 	if alert.Scope.RuntimeSessionID == "" || alert.Scope.SessionID != decision.NativeSessionID || alert.Severity != "high" || alert.EffectStatus != "not_applied" {
 		t.Fatalf("incorrect alert projection: %+v", alert)
 	}

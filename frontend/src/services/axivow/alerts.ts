@@ -6,9 +6,8 @@ import { mutationHeaders } from '@/services/axivow/mutations';
  * 告警是“需要人处理的检测”按去重键聚合后的对象；effect_status 只描述端点
  * 回报的执行效果，未回报或仅写出时不得当作已拦截。
  *
- * 规则上下文字段（rule_severity/category/control_point/decision_action/rule_mode/
- * reason/evidence）由 M3 策略决定补充；旧数据可能为空，页面必须显示“未上报”，
- * 不得推断。
+ * 告警由 AI 检测产生；检测来源、依据与解释由后端在 detection 字段中给出，
+ * 旧数据可能缺失，页面必须显示“未上报”，不得推断。
  */
 export const RUNTIME_ALERT_STATUSES = [
   'open',
@@ -65,7 +64,7 @@ export type AlertJudgmentSummary = {
   stale: boolean;
 };
 
-export type AlertDetectionSource = 'rule' | 'ai' | 'rule+ai' | 'unknown';
+export type AlertDetectionSource = 'ai' | 'unknown';
 
 /**
  * 后端生成的检测依据展示字段。前端只渲染这些字符串，不再自行推断来源、
@@ -81,8 +80,6 @@ export type RuntimeAlertDetection = {
   name: string;
   category?: string;
   category_label?: string;
-  rule_id?: string;
-  rule_title?: string;
   reason?: string;
   hit_object: string;
   evidence_label: string;
@@ -93,22 +90,14 @@ export type RuntimeAlertDetection = {
 
 export type RuntimeAlert = {
   alert_id: string;
-  protection_id: string;
-  rule_id: string;
   /** 后端派生的检测来源、依据与解释；前端不重新推导。 */
   detection?: RuntimeAlertDetection;
-  /** 有效严重度：规则严重度与动作严重度取较高者；旧数据可能为空。 */
+  /** 有效严重度；旧数据可能为空。 */
   severity: string;
-  /** 规则自身严重度（critical|high|medium|low）；旧数据可能为空。 */
-  rule_severity?: string;
-  /** 命中类别，如 command/path/injection；旧数据可能为空。 */
-  category?: string;
   /** 命中控制点，如 PreToolUse/UserPromptSubmit；旧数据可能为空。 */
   control_point?: string;
   /** 策略动作：denied|redacted|would_block|would_redact；旧数据可能为空。 */
   decision_action?: string;
-  /** 规则执行模式：observe|block；旧数据可能为空。 */
-  rule_mode?: string;
   /** 已脱敏的命中原因；旧数据可能为空。 */
   reason?: string;
   /** 已脱敏的有界证据片段；旧数据可能为空数组。 */
@@ -147,7 +136,6 @@ export type RuntimeAlertQuery = {
   severity?: string;
   endpoint_id?: string;
   session_id?: string;
-  protection_id?: string;
   limit?: number;
   offset?: number;
 };
@@ -158,81 +146,6 @@ export type RuntimeAlertTriage = {
   comment?: string;
 };
 
-/** 规则检测逻辑（GET /sensitive-protection 的 builtin_rules[].detection）。 */
-export type RuntimeAlertRuleDetection = {
-  method: 'deterministic' | 'heuristic';
-  signals: string[];
-  limitations: string[];
-};
-
-/** 告警页展示所需的规则目录子集；目录不可用时整段缺失，由页面回退。 */
-export type RuntimeAlertRuleInfo = {
-  id: string;
-  title: string;
-  description?: string;
-  category: string;
-  severity: string;
-  detection?: RuntimeAlertRuleDetection;
-};
-
-function stringList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === 'string');
-}
-
-function normalizeRuleDetection(
-  value: unknown,
-): RuntimeAlertRuleDetection | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const raw = value as Record<string, unknown>;
-  if (raw.method !== 'deterministic' && raw.method !== 'heuristic') {
-    return undefined;
-  }
-  return {
-    method: raw.method,
-    signals: stringList(raw.signals),
-    limitations: stringList(raw.limitations),
-  };
-}
-
-/**
- * GET /api/v1/runtime-protection 的 builtin_rules 映射为告警页规则目录。
- *
- * 运行时内置规则只在 /runtime-protection 返回；/sensitive-protection 不再
- * 提供 builtin_rules。旧后端字段（title/category/severity/detection 缺失）
- * 仍按原规则回退，不吞请求错误，由调用方回退到 rule_id。
- */
-export async function listAlertRuleCatalog(): Promise<RuntimeAlertRuleInfo[]> {
-  const data = (await request<unknown>('/api/v1/runtime-protection', {
-    method: 'GET',
-  })) as unknown as {
-    builtin_rules?: unknown;
-  };
-  if (!Array.isArray(data?.builtin_rules)) return [];
-  const rules: RuntimeAlertRuleInfo[] = [];
-  for (const entry of data.builtin_rules) {
-    if (!entry || typeof entry !== 'object') continue;
-    const raw = entry as Record<string, unknown>;
-    if (typeof raw.id !== 'string' || !raw.id) continue;
-    const detection = normalizeRuleDetection(raw.detection);
-    rules.push({
-      id: raw.id,
-      title:
-        typeof raw.title === 'string' && raw.title.trim()
-          ? raw.title
-          : raw.id,
-      description:
-        typeof raw.description === 'string' && raw.description.trim()
-          ? raw.description
-          : undefined,
-      category: typeof raw.category === 'string' ? raw.category : '',
-      severity: typeof raw.severity === 'string' ? raw.severity : '',
-      ...(detection ? { detection } : {}),
-    });
-  }
-  return rules;
-}
-
 function buildQuery(params?: RuntimeAlertQuery) {
   const query = new URLSearchParams();
   for (const key of [
@@ -240,7 +153,6 @@ function buildQuery(params?: RuntimeAlertQuery) {
     'severity',
     'endpoint_id',
     'session_id',
-    'protection_id',
   ] as const) {
     const value = params?.[key];
     if (value) query.set(key, String(value));

@@ -24,9 +24,9 @@ func testEvent(id, name string, fields map[string]any) runtime.StoredEvent {
 
 func testAlert() runtime.Alert {
 	return runtime.Alert{
-		ID: "alert-1", RuleID: "rt.command.download_exec", Category: "command",
+		ID: "alert-1", Category: "command",
 		Severity: "high", ControlPoint: "PreToolUse", DecisionAction: "would_block",
-		RuleMode: "block", PolicyVersion: "p-1", Reason: "downloaded script",
+		PolicyVersion: "p-1", Reason: "downloaded script",
 		Evidence: []string{"command=curl ..."}, EvidenceEventIDs: []string{"e2"},
 		Scope: runtime.AlertScope{EndpointID: "endpoint-1", RuntimeSessionID: "session-1", AgentProduct: "claude-code"},
 	}
@@ -1376,7 +1376,7 @@ func TestRunnerAlertPathUsesSessionMemory(t *testing.T) {
 		},
 		alerts: map[string]runtime.Alert{
 			"alert-1": {
-				ID: "alert-1", OrganizationID: "org-1", RuleID: "rule-1",
+				ID: "alert-1", OrganizationID: "org-1",
 				Scope: runtime.AlertScope{EndpointID: "endpoint-1", RuntimeSessionID: "session-1"},
 			},
 		},

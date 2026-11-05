@@ -14,7 +14,7 @@ import (
 // judgment.Store lets stores that only know the alert link keep compiling;
 // callers fall back to ListByAlert.
 type alertJudgmentLister interface {
-	ListForAlert(ctx context.Context, orgID, alertID, sessionID, ruleID string, limit int) ([]judgment.Judgment, error)
+	ListForAlert(ctx context.Context, orgID, alertID, sessionID string, limit int) ([]judgment.Judgment, error)
 }
 
 // sessionJudgmentLister is the optional session risk view capability.
@@ -77,7 +77,7 @@ func (s *server) handleListAlertJudgments(w http.ResponseWriter, r *http.Request
 	var items []judgment.Judgment
 	if lister, ok := s.judgments.(alertJudgmentLister); ok {
 		items, err = lister.ListForAlert(r.Context(), p.User.OrganizationID, alert.ID,
-			alert.Scope.SessionID, alert.RuleID, limit)
+			alert.Scope.SessionID, limit)
 	} else {
 		items, err = s.judgments.ListByAlert(r.Context(), p.User.OrganizationID, alert.ID, limit)
 	}
@@ -143,7 +143,6 @@ func (s *server) handleRunAlertJudgment(w http.ResponseWriter, r *http.Request) 
 	}
 	s.recordAudit(r, "runtime.judge.run", "runtime_alert", alert.ID, "queued", map[string]any{
 		"event_id": eventID,
-		"rule_id":  alert.RuleID,
 	})
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued"})
 }

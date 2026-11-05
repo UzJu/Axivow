@@ -14,13 +14,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"reflect"
 	"strings"
-	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
-	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -39,27 +36,8 @@ const (
 )
 
 const (
-	toolBash       = "Bash"
-	toolPowerShell = "PowerShell"
-)
-
-// permission_mode 中允许 redact 自动改写输入的取值；兼容 camelCase 与
-// snake_case 两种写法，其他值或缺失一律按“需要审批”降级为 deny。
-var autoRewriteModes = map[string]bool{
-	"acceptEdits":        true,
-	"bypassPermissions":  true,
-	"accept_edits":       true,
-	"bypass_permissions": true,
-}
-
-const (
-	reasonRedactNeedsApproval = "脱敏决策需要用户审批，无法自动改写工具输入"
-	reasonRedactMissingTool   = "无法安全改写工具输入：缺少 tool_name"
-	reasonRedactBashCommand   = "无法安全改写工具输入：Bash/PowerShell 的 command 缺失或不是字符串"
-	reasonRedactNonObject     = "无法安全改写工具输入：其他工具的 tool_input 必须是 JSON 对象"
-	reasonRedactSerialize     = "无法安全改写工具输入：脱敏后的 tool_input 无法序列化"
-	reasonDenyFallback        = "策略拒绝，无附加原因"
-	reasonPromptFallback      = "策略阻止，无附加原因"
+	reasonDenyFallback   = "策略拒绝，无附加原因"
+	reasonPromptFallback = "策略阻止，无附加原因"
 )
 
 // HookEvent 是 Qoder command hook 的 stdin 信封。字段按契约 §4 声明；结构因
@@ -150,10 +128,9 @@ func (e *HookEvent) UnmarshalJSON(data []byte) error {
 
 type preToolUseOutput struct {
 	HookSpecificOutput struct {
-		HookEventName            string          `json:"hookEventName"`
-		PermissionDecision       string          `json:"permissionDecision"`
-		PermissionDecisionReason string          `json:"permissionDecisionReason,omitempty"`
-		UpdatedInput             json.RawMessage `json:"updatedInput,omitempty"`
+		HookEventName            string `json:"hookEventName"`
+		PermissionDecision       string `json:"permissionDecision"`
+		PermissionDecisionReason string `json:"permissionDecisionReason,omitempty"`
 	} `json:"hookSpecificOutput"`
 }
 
@@ -202,49 +179,13 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	normalized := normalize(e, v)
 	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), v.id(), normalized.Fields)
 	normalized.Fields = dlp.Fields
-	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
-	// Qoder 的 PreToolUse/UserPromptSubmit/PermissionRequest 是已验证同步点；
-	// 其他事件上的 block 只记录 would_block。会话型规则需要 session 与 spool
-	// 目录，缺失时记录覆盖缺口。
-	sessionID, _ := sessionIdentity(e)
-	stateDir := ""
+	// Always-on self-protection runs on every sync hook; the AI judgment path
+	// is applied by the per-user helper after this deterministic output.
+	decision, _ := runtime.SynchronousDecision(normalized, false)
 	if spoolPath != "" {
-		stateDir = filepath.Dir(spoolPath)
+		recordHookEvents(spoolPath, e, data, policy, dlp, decision, agentInstanceID, v)
 	}
-	rules := ruleexec.Evaluate(normalized, policy, ruleexec.Options{
-		Matches:         dlp.Matches,
-		SessionID:       sessionID,
-		StateDir:        stateDir,
-		RulesUnverified: true,
-		Now:             time.Now(),
-	})
-	decision := rules.Decision
-	ruleCoverage := ruleexec.AppendCoverage(rules.Coverage, qoderRuleCoverage(normalized))
-	var redacted json.RawMessage
-	if decision.Action == runtime.ActionRedact && e.HookEventName == eventPreToolUse {
-		redacted = redactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
-	}
-	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, policy, dlp, decision, redacted, rules.Findings, ruleCoverage, agentInstanceID, v)
-	}
-	return writeDecision(stdout, e, decision, redacted)
-}
-
-// qoderRuleCoverage 声明内置规则在 Qoder 上无法提取的事实：命令事实提取器
-// 只识别 Bash 形状，PowerShell 的命令语义未映射，不能把“未检查”当成通过。
-func qoderRuleCoverage(e adapter.RuntimeEvent) []runtime.FieldCoverage {
-	if e.NativeEventName != eventPreToolUse {
-		return nil
-	}
-	tool, _ := e.Fields["tool_name"].(string)
-	if !strings.EqualFold(strings.TrimSpace(tool), toolPowerShell) {
-		return nil
-	}
-	return []runtime.FieldCoverage{{
-		Path:   "tool_input.command",
-		State:  runtime.CoverageNotCollected,
-		Reason: "PowerShell 命令尚未映射到内置命令规则",
-	}}
+	return writeDecision(stdout, e, decision)
 }
 
 // normalize 把 Qoder Hook 事件映射为共享 RuntimeEvent。字段集与契约 §4.3 的
@@ -332,26 +273,11 @@ func decodeJSONValue(raw []byte) any {
 	return v
 }
 
-// redactedToolInput 把已脱敏的 tool_input 编码为 updatedInput。
-func redactedToolInput(v any, replacement string) json.RawMessage {
-	if v == nil {
-		return nil
-	}
-	if replacement != "" {
-		v = runtime.ReplaceRedactionPlaceholders(v, replacement)
-	}
-	data, err := json.Marshal(v)
-	if err != nil {
-		return nil
-	}
-	return data
-}
-
-// writeDecision 把本地策略决定写回 stdout。放行或未命中规则时输出为空。
-func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.RawMessage) error {
+// writeDecision 把本地决策写回 stdout。放行时输出为空。
+func writeDecision(w io.Writer, e HookEvent, d runtime.Decision) error {
 	switch e.HookEventName {
 	case eventPreToolUse:
-		return writePreToolUseDecision(w, e, d, redacted)
+		return writePreToolUseDecision(w, e, d)
 	case eventPermissionRequest:
 		return writePermissionRequestDecision(w, e, d)
 	case eventUserPromptSubmit:
@@ -362,52 +288,11 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.R
 	}
 }
 
-func writePreToolUseDecision(w io.Writer, e HookEvent, d runtime.Decision, redacted json.RawMessage) error {
-	switch d.Action {
-	case runtime.ActionDeny:
-		return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, ruleexec.BrandReason(orFallback(d.Reason, reasonDenyFallback))))
-	case runtime.ActionRedact:
-		if reason := updatedInputRejection(e, redacted); reason != "" {
-			return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, ruleexec.BrandReason(withPolicyReason(reason, d.Reason))))
-		}
-		out := preToolUseOutput{}
-		out.HookSpecificOutput.HookEventName = e.HookEventName
-		out.HookSpecificOutput.PermissionDecision = "allow"
-		out.HookSpecificOutput.UpdatedInput = redacted
-		return json.NewEncoder(w).Encode(out)
-	default:
+func writePreToolUseDecision(w io.Writer, e HookEvent, d runtime.Decision) error {
+	if d.Action != runtime.ActionDeny {
 		return nil
 	}
-}
-
-// updatedInputRejection 返回拒绝自动改写的原因；为空表示可以输出 allow。
-// redact 的 allow 会跳过 Qoder 正常审批，任一条件不满足都必须 deny。
-func updatedInputRejection(e HookEvent, redacted json.RawMessage) string {
-	if !autoRewriteModes[e.PermissionMode] {
-		return reasonRedactNeedsApproval
-	}
-	if e.ToolName == "" {
-		return reasonRedactMissingTool
-	}
-	if len(redacted) == 0 {
-		return reasonRedactSerialize
-	}
-	var value any
-	dec := json.NewDecoder(bytes.NewReader(redacted))
-	dec.UseNumber()
-	if err := dec.Decode(&value); err != nil {
-		return reasonRedactSerialize
-	}
-	object, ok := value.(map[string]any)
-	if !ok {
-		return reasonRedactNonObject
-	}
-	if e.ToolName == toolBash || e.ToolName == toolPowerShell {
-		if _, ok := object["command"].(string); !ok {
-			return reasonRedactBashCommand
-		}
-	}
-	return ""
+	return json.NewEncoder(w).Encode(preToolUseDeny(e.HookEventName, runtime.BrandReason(orFallback(d.Reason, reasonDenyFallback))))
 }
 
 func preToolUseDeny(eventName, reason string) preToolUseOutput {
@@ -425,13 +310,6 @@ func orFallback(reason, fallback string) string {
 	return fallback
 }
 
-func withPolicyReason(reason, policyReason string) string {
-	if policyReason == "" {
-		return reason
-	}
-	return reason + "（" + policyReason + "）"
-}
-
 func writePermissionRequestDecision(w io.Writer, e HookEvent, d runtime.Decision) error {
 	if d.Action != runtime.ActionDeny {
 		return nil
@@ -439,7 +317,7 @@ func writePermissionRequestDecision(w io.Writer, e HookEvent, d runtime.Decision
 	out := permissionRequestOutput{}
 	out.HookSpecificOutput.HookEventName = e.HookEventName
 	out.HookSpecificOutput.Decision.Behavior = "deny"
-	out.HookSpecificOutput.Decision.Message = ruleexec.BrandReason(d.Reason)
+	out.HookSpecificOutput.Decision.Message = runtime.BrandReason(d.Reason)
 	return json.NewEncoder(w).Encode(out)
 }
 
@@ -451,13 +329,13 @@ func writePromptSubmitDecision(w io.Writer, d runtime.Decision) error {
 	}
 	return json.NewEncoder(w).Encode(promptSubmitOutput{
 		Decision: "deny",
-		Reason:   ruleexec.BrandReason(orFallback(d.Reason, reasonPromptFallback)),
+		Reason:   runtime.BrandReason(orFallback(d.Reason, reasonPromptFallback)),
 	})
 }
 
 // JudgeDeny encodes a contextual-judgment deny using Qoder's native output.
 func JudgeDeny(eventName, reason string) []byte {
 	var out bytes.Buffer
-	_ = writeDecision(&out, HookEvent{HookEventName: eventName}, runtime.Decision{Action: runtime.ActionDeny, Reason: reason}, nil)
+	_ = writeDecision(&out, HookEvent{HookEventName: eventName}, runtime.Decision{Action: runtime.ActionDeny, Reason: reason})
 	return out.Bytes()
 }

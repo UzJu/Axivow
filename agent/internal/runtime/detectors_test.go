@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -21,7 +20,7 @@ func TestCompileDetectorSetUsesBuiltinDefaults(t *testing.T) {
 		t.Fatalf("内置分类缺少 secret.api_key: %v", cats)
 	}
 	result := ScrubFieldsWith(set, map[string]any{"prompt": "token sk-ant-abcdefghijklmnop"})
-	if !result.Matches["secret.api_key"] {
+	if !detected(result, "secret.api_key") {
 		t.Fatalf("内置规则应命中 API 密钥: %+v", result.Detections)
 	}
 }
@@ -33,7 +32,7 @@ func TestCompileDetectorSetAddsCustomCategory(t *testing.T) {
 		t.Fatalf("自定义分类应可编译: %v", err)
 	}
 	result := ScrubFieldsWith(set, map[string]any{"prompt": "我的员工号是 EMP-000123"})
-	if !result.Matches["custom.employee_id"] {
+	if !detected(result, "custom.employee_id") {
 		t.Fatalf("自定义规则应命中: %+v", result.Detections)
 	}
 }
@@ -46,11 +45,11 @@ func TestCompileDetectorSetOverridesBuiltinPattern(t *testing.T) {
 		t.Fatalf("覆盖内置分类失败: %v", err)
 	}
 	other := ScrubFieldsWith(set, map[string]any{"prompt": "user@other.org"})
-	if other.Matches["pii.email"] {
+	if detected(other, "pii.email") {
 		t.Fatalf("覆盖后不应命中其他域邮箱: %+v", other.Detections)
 	}
 	hit := ScrubFieldsWith(set, map[string]any{"prompt": "user@example.com"})
-	if !hit.Matches["pii.email"] {
+	if !detected(hit, "pii.email") {
 		t.Fatalf("覆盖后的规则应命中: %+v", hit.Detections)
 	}
 }
@@ -67,7 +66,7 @@ func TestCompileDetectorSetDisablesBuiltin(t *testing.T) {
 		}
 	}
 	result := ScrubFieldsWith(set, map[string]any{"prompt": "user@example.com"})
-	if result.Matches["pii.email"] {
+	if detected(result, "pii.email") {
 		t.Fatalf("已关闭的分类不应命中: %+v", result.Detections)
 	}
 }
@@ -100,22 +99,10 @@ spec:
       enabled: true
     - category: pii.phone
       enabled: false
-  rules:
-    - id: observe-employee-id
-      priority: 100
-      when:
-        event: UserPromptSubmit
-        field: prompt
-        detector: custom.employee_id
-      then:
-        action: deny
 `
 	p, err := ParsePolicyYAML([]byte(doc), "rev-1")
 	if err != nil {
 		t.Fatalf("应接受带 detectors 的策略: %v", err)
-	}
-	if len(p.Rules) != 1 || p.Rules[0].Detector != "custom.employee_id" {
-		t.Fatalf("规则未正确解析: %+v", p.Rules)
 	}
 	set := p.DetectorSet()
 	found := false
@@ -129,25 +116,5 @@ spec:
 	}
 	if !found {
 		t.Fatalf("策略新增分类未生效: %v", set.Categories())
-	}
-}
-
-func TestParsePolicyYAMLRejectsRuleWithUnknownDetector(t *testing.T) {
-	doc := `apiVersion: axivow/v1
-kind: RuntimePolicy
-metadata:
-  name: bad
-spec:
-  mode: observe
-  rules:
-    - id: unknown
-      when:
-        event: UserPromptSubmit
-        detector: custom.missing
-      then:
-        action: deny
-`
-	if _, err := ParsePolicyYAML([]byte(doc), "rev-1"); err == nil || !strings.Contains(err.Error(), "未知 detector") {
-		t.Fatalf("应拒绝引用不存在 detector 的规则: %v", err)
 	}
 }

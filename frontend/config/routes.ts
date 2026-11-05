@@ -140,7 +140,7 @@ export default [
         access: 'canPolicies',
         component: './protection/sensitive-data',
       },
-      { path: '/protection/runtime', name: '运行时防护', access: 'canPolicies', component: './protection/runtime' },
+      { path: '/protection/runtime', name: '运行时安全', access: 'canPolicies', component: './protection/runtime' },
       {
         path: '/protection/model-access',
         name: '模型访问控制',

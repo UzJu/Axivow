@@ -143,7 +143,7 @@ func TestSkillRuntimeInvocationsLinkage(t *testing.T) {
 		}
 	}
 	if _, err := store.UpsertAlert(ctx, orgID, runtime.Alert{
-		DedupKey: "alert-skill-a", ProtectionID: "rule-1", RuleID: "rule-1",
+		DedupKey: "alert-skill-a", ProtectionID: "runtime.ai-context",
 		Severity: "high", Status: runtime.AlertOpen, Count: 1,
 		FirstSeen: t0, LastSeen: t0,
 		Scope: runtime.AlertScope{EndpointID: endpointA.ID, SessionID: "sess-a", RuntimeSessionID: sessionA},
@@ -209,7 +209,7 @@ func TestAlertRelatedSkillsLinkage(t *testing.T) {
 	session := sessions[0]
 
 	alert, err := store.UpsertAlert(ctx, orgID, runtime.Alert{
-		DedupKey: "alert-related-skills", ProtectionID: "rule-x", RuleID: "rule-x",
+		DedupKey: "alert-related-skills", ProtectionID: "runtime.ai-context",
 		Severity: "high", Status: runtime.AlertOpen, Count: 1,
 		FirstSeen: t0, LastSeen: t0,
 		Scope: runtime.AlertScope{
@@ -271,7 +271,7 @@ func TestAlertRelatedSkillsLinkage(t *testing.T) {
 
 	// Fallback: no internal session id, only native session + endpoint.
 	fallbackAlert, err := store.UpsertAlert(ctx, orgID, runtime.Alert{
-		DedupKey: "alert-related-skills-fallback", ProtectionID: "rule-y", RuleID: "rule-y",
+		DedupKey: "alert-related-skills-fallback", ProtectionID: "runtime.ai-context",
 		Severity: "medium", Status: runtime.AlertOpen, Count: 1,
 		FirstSeen: t0, LastSeen: t0,
 		Scope: runtime.AlertScope{EndpointID: endpointA.ID, SessionID: "sess-alert"},

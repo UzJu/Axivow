@@ -12,9 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
-	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 const (
@@ -44,11 +42,10 @@ const (
 	gapDetailAfterShapeSkipped = "tool.execute.after 输出形状不支持原地改写（after_shape_skipped）"
 )
 
-// recordHookEvent 写入一条已脱敏观测事件；命中策略规则时再写一条
-// AxivowPolicyDecision。传入字段必须是 DLP 脱敏后的结果。findings 是内置规则
-// 的命中（已按同步点重算），ruleCoverage 是规则评估新增的覆盖缺口。返回观测
-// 事件 ID，供覆盖缺口与后续记录关联。
-func recordHookEvent(spoolPath string, e HookEvent, sessionID string, policy runtime.PolicyBundle, dlp runtime.DLPResult, decision runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, instanceID string) string {
+// recordHookEvent 写入一条已脱敏观测事件；命中自保护时再写一条
+// AxivowPolicyDecision。传入字段必须是 DLP 脱敏后的结果。返回观测事件 ID，
+// 供覆盖缺口与后续记录关联。
+func recordHookEvent(spoolPath string, e HookEvent, sessionID string, policy runtime.PolicyBundle, dlp runtime.DLPResult, decision runtime.Decision, instanceID string) string {
 	if strings.TrimSpace(spoolPath) == "" {
 		return ""
 	}
@@ -61,12 +58,11 @@ func recordHookEvent(spoolPath string, e HookEvent, sessionID string, policy run
 	for key, value := range dlp.Fields {
 		fields[key] = value
 	}
-	if metadata := dlp.Metadata(decision.Action == runtime.ActionRedact); metadata != nil {
+	if metadata := dlp.Metadata(false); metadata != nil {
 		fields[dlpMetadataField] = metadata
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
 	coverage = appendTruncationCoverage(coverage, fields)
-	coverage = ruleexec.AppendCoverage(coverage, ruleCoverage)
 
 	observed := runtime.EventRecord{
 		EventID:             newEventID(),
@@ -102,9 +98,6 @@ func recordHookEvent(spoolPath string, e HookEvent, sessionID string, policy run
 		"execution_status": execStatus,
 		"target_event_id":  observed.EventID,
 		"detected":         categoriesOf(dlp),
-	}
-	if field := ruleexec.FindingsField(findings); len(field) > 0 {
-		decisionFields["findings"] = field
 	}
 	_ = runtime.AppendEventRecord(spoolPath, runtime.EventRecord{
 		EventID:             newEventID(),

@@ -2,6 +2,7 @@ package dlp
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -17,14 +18,13 @@ const (
 	BundleVersionNone = "none"
 )
 
-// RuntimeSection 是 bundle 中 runtime section 的配置来源：只包含运行时内置
-// 规则覆盖、作用范围和独立 mode，不携带 DLP detectors/rules。
+// RuntimeSection 是 bundle 中 runtime section 的配置来源：只包含作用范围、
+// 独立 mode 和可选同步研判配置，不携带 DLP detectors/rules 或内置规则覆盖。
 type RuntimeSection struct {
-	Version      string
-	Mode         string
-	Products     []string
-	BuiltinRules []BuiltinRuleOverride
-	Judgment     *JudgmentSection
+	Version  string
+	Mode     string
+	Products []string
+	Judgment *JudgmentSection
 }
 
 // JudgmentSection mirrors the Agent's spec.runtime.judgment contract. It is
@@ -57,13 +57,12 @@ type SensitiveSection struct {
 }
 
 // DefaultRuntimeSection 返回某分类尚未发布时使用的 runtime 默认 section：
-// observe 模式、无产品限制、无内置规则覆盖。
+// observe 模式、无产品限制。
 func DefaultRuntimeSection() RuntimeSection {
 	return RuntimeSection{
-		Version:      BundleVersionNone,
-		Mode:         ModeObserve,
-		Products:     []string{},
-		BuiltinRules: []BuiltinRuleOverride{},
+		Version:  BundleVersionNone,
+		Mode:     ModeObserve,
+		Products: []string{},
 	}
 }
 
@@ -85,11 +84,10 @@ type bundleScopeDoc struct {
 }
 
 type bundleRuntimeDoc struct {
-	Version      string                `yaml:"version"`
-	Mode         string                `yaml:"mode"`
-	Scope        bundleScopeDoc        `yaml:"scope"`
-	BuiltinRules []renderedBuiltinRule `yaml:"builtinRules"`
-	Judgment     *bundleJudgmentDoc    `yaml:"judgment,omitempty"`
+	Version  string             `yaml:"version"`
+	Mode     string             `yaml:"mode"`
+	Scope    bundleScopeDoc     `yaml:"scope"`
+	Judgment *bundleJudgmentDoc `yaml:"judgment,omitempty"`
 }
 
 type bundleJudgmentDoc struct {
@@ -138,10 +136,6 @@ func RenderPolicyBundle(runtime RuntimeSection, sensitive SensitiveSection) (str
 	if sensitive.Mode != ModeObserve && sensitive.Mode != ModeBlock {
 		return "", fmt.Errorf("sensitive.mode 必须是 observe 或 block")
 	}
-	builtinRules, err := NormalizeBuiltinRuleOverrides(runtime.BuiltinRules)
-	if err != nil {
-		return "", err
-	}
 	sensitiveDetectors := sensitive.Detectors
 	if sensitiveDetectors == nil {
 		sensitiveDetectors = []Detector{}
@@ -164,10 +158,9 @@ func RenderPolicyBundle(runtime RuntimeSection, sensitive SensitiveSection) (str
 	doc.Kind = PolicyBundleKind
 	doc.Metadata.Name = PolicyBundleName
 	doc.Spec.Runtime = bundleRuntimeDoc{
-		Version:      bundleSectionVersion(runtime.Version),
-		Mode:         runtime.Mode,
-		Scope:        bundleScopeDoc{Products: scopeProducts(runtime.Products)},
-		BuiltinRules: renderBuiltinRules(builtinRules),
+		Version: bundleSectionVersion(runtime.Version),
+		Mode:    runtime.Mode,
+		Scope:   bundleScopeDoc{Products: scopeProducts(runtime.Products)},
 	}
 	if runtime.Judgment != nil {
 		doc.Spec.Runtime.Judgment = &bundleJudgmentDoc{Sync: bundleJudgmentSyncDoc{
@@ -215,19 +208,6 @@ func scopeProducts(products []string) []string {
 		return []string{}
 	}
 	return products
-}
-
-func renderBuiltinRules(overrides []BuiltinRuleOverride) []renderedBuiltinRule {
-	out := make([]renderedBuiltinRule, 0, len(overrides))
-	for _, override := range overrides {
-		out = append(out, renderedBuiltinRule{
-			ID:      override.ID,
-			Enabled: override.Enabled,
-			Mode:    override.Mode,
-			Params:  override.Params,
-		})
-	}
-	return out
 }
 
 func renderRules(rules []Rule) []renderedRule {
@@ -300,30 +280,24 @@ func BuildPolicyBundleFromPublishedWithJudgment(runtimeVersion, runtimeYAML stri
 }
 
 // RuntimeSectionFromPolicyYAML 从已发布的 runtime 分类策略 YAML 提取 bundle
-// runtime section。detectors/rules 不会被带入。
+// runtime section。运行时策略只接受 mode/scope/judgment；旧的 detectors、
+// rules 或 builtinRules 字段会被明确拒绝。
 func RuntimeSectionFromPolicyYAML(version, yamlText string) (RuntimeSection, error) {
-	mode, products, _, _, builtinRules, err := ParsePolicyConfigWithBuiltins(yamlText)
+	mode, products, judgment, err := ParseRuntimePolicyConfig(yamlText)
 	if err != nil {
 		return RuntimeSection{}, err
 	}
-	var extra struct {
-		Spec struct {
-			Judgment *JudgmentSection `yaml:"judgment"`
-		} `yaml:"spec"`
-	}
-	_ = yaml.Unmarshal([]byte(yamlText), &extra)
 	return RuntimeSection{
-		Version:      bundleSectionVersion(version),
-		Mode:         mode,
-		Products:     products,
-		BuiltinRules: builtinRules,
-		Judgment:     extra.Spec.Judgment,
+		Version:  bundleSectionVersion(version),
+		Mode:     mode,
+		Products: products,
+		Judgment: judgment,
 	}, nil
 }
 
 // SensitiveSectionFromPolicyYAML 从已发布的 sensitive_data 分类策略 YAML
-// 提取 bundle sensitive section。旧策略可能带有 builtinRules，这里忽略它们
-// 并且不校验运行时覆盖；运行时覆盖只来自 runtime 分类。
+// 提取 bundle sensitive section。带已退役 builtinRules 的旧 YAML 会被明确
+// 拒绝，而不是静默忽略。
 func SensitiveSectionFromPolicyYAML(version, yamlText string) (SensitiveSection, error) {
 	var doc struct {
 		APIVersion string `yaml:"apiVersion"`
@@ -334,6 +308,7 @@ func SensitiveSectionFromPolicyYAML(version, yamlText string) (SensitiveSection,
 			Detectors       []Detector     `yaml:"detectors"`
 			Rules           []renderedRule `yaml:"rules"`
 			CaptureOriginal bool           `yaml:"captureOriginal"`
+			BuiltinRules    yaml.Node      `yaml:"builtinRules"`
 		} `yaml:"spec"`
 	}
 	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
@@ -344,6 +319,9 @@ func SensitiveSectionFromPolicyYAML(version, yamlText string) (SensitiveSection,
 	}
 	if doc.Kind != PolicyKind {
 		return SensitiveSection{}, fmt.Errorf("kind 必须是 %s", PolicyKind)
+	}
+	if doc.Spec.BuiltinRules.Kind != 0 {
+		return SensitiveSection{}, errors.New("spec.builtinRules 已退役，策略不再接受内置规则覆盖")
 	}
 	detectors := doc.Spec.Detectors
 	if detectors == nil {
@@ -379,11 +357,13 @@ type parsedPolicyBundle struct {
 	} `yaml:"metadata"`
 	Spec struct {
 		Runtime struct {
-			Version      string                `yaml:"version"`
-			Mode         string                `yaml:"mode"`
-			Scope        bundleScopeDoc        `yaml:"scope"`
-			BuiltinRules []BuiltinRuleOverride `yaml:"builtinRules"`
-			Judgment     *JudgmentSection      `yaml:"judgment"`
+			Version      string           `yaml:"version"`
+			Mode         string           `yaml:"mode"`
+			Scope        bundleScopeDoc   `yaml:"scope"`
+			Detectors    yaml.Node        `yaml:"detectors"`
+			Rules        yaml.Node        `yaml:"rules"`
+			BuiltinRules yaml.Node        `yaml:"builtinRules"`
+			Judgment     *JudgmentSection `yaml:"judgment"`
 		} `yaml:"runtime"`
 		Sensitive struct {
 			Version         string         `yaml:"version"`
@@ -409,9 +389,13 @@ func ParsePolicyBundle(yamlText string) (PolicyBundle, error) {
 	}
 	switch doc.Kind {
 	case PolicyBundleKind:
-		builtinRules, err := canonicalizeBuiltinRuleOverrides(doc.Spec.Runtime.BuiltinRules)
-		if err != nil {
-			return PolicyBundle{}, err
+		switch {
+		case doc.Spec.Runtime.Detectors.Kind != 0:
+			return PolicyBundle{}, errors.New("runtime section 不再接受 detectors")
+		case doc.Spec.Runtime.Rules.Kind != 0:
+			return PolicyBundle{}, errors.New("runtime section 不再接受 rules")
+		case doc.Spec.Runtime.BuiltinRules.Kind != 0:
+			return PolicyBundle{}, errors.New("runtime section 不再接受 builtinRules")
 		}
 		detectors := doc.Spec.Sensitive.Detectors
 		if detectors == nil {
@@ -423,11 +407,10 @@ func ParsePolicyBundle(yamlText string) (PolicyBundle, error) {
 		return PolicyBundle{
 			Kind: PolicyBundleKind,
 			Runtime: RuntimeSection{
-				Version:      bundleSectionVersion(doc.Spec.Runtime.Version),
-				Mode:         doc.Spec.Runtime.Mode,
-				Products:     doc.Spec.Runtime.Scope.Products,
-				BuiltinRules: builtinRules,
-				Judgment:     doc.Spec.Runtime.Judgment,
+				Version:  bundleSectionVersion(doc.Spec.Runtime.Version),
+				Mode:     doc.Spec.Runtime.Mode,
+				Products: doc.Spec.Runtime.Scope.Products,
+				Judgment: doc.Spec.Runtime.Judgment,
 			},
 			Sensitive: SensitiveSection{
 				Version:         bundleSectionVersion(doc.Spec.Sensitive.Version),
@@ -439,8 +422,13 @@ func ParsePolicyBundle(yamlText string) (PolicyBundle, error) {
 			},
 		}, nil
 	case PolicyKind:
-		// 旧单策略快照：两个 section 共用同一 mode、scope、detectors 和 rules。
-		mode, products, detectors, rules, builtinRules, err := ParsePolicyConfigWithBuiltins(yamlText)
+		// 旧单策略快照：runtime section 只接受 mode/scope/judgment；带
+		// detectors/rules/builtinRules 的旧快照会被明确拒绝。
+		runtimeMode, runtimeProducts, runtimeJudgment, err := ParseRuntimePolicyConfig(yamlText)
+		if err != nil {
+			return PolicyBundle{}, err
+		}
+		mode, products, detectors, rules, err := ParsePolicyConfig(yamlText)
 		if err != nil {
 			return PolicyBundle{}, err
 		}
@@ -451,9 +439,9 @@ func ParsePolicyBundle(yamlText string) (PolicyBundle, error) {
 		return PolicyBundle{
 			Kind: PolicyKind,
 			Runtime: RuntimeSection{
-				Mode:         mode,
-				Products:     products,
-				BuiltinRules: builtinRules,
+				Mode:     runtimeMode,
+				Products: runtimeProducts,
+				Judgment: runtimeJudgment,
 			},
 			Sensitive: SensitiveSection{
 				Mode:            mode,

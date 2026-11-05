@@ -279,7 +279,7 @@ export default function AlertJudgment({
         </div>
         <h2>{polling ? '研判中…' : headline}</h2>
         <p>
-          研判基于当前告警事件与会话窗口；它不会覆盖规则阻断，也不会把“未发现风险”当成安全。
+          研判基于当前告警事件与会话窗口；它不会覆盖策略阻断，也不会把“未发现风险”当成安全。
         </p>
       </div>
 

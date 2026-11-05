@@ -41,34 +41,12 @@ spec:
 `
 }
 
-func TestParsePolicyWithDetectors(t *testing.T) {
-	if _, err := parsePolicy(sensitivePolicyYAML(`[a-z]+@[a-z]+\.[a-z]+`, "pii.email", "deny")); err != nil {
-		t.Fatalf("合法 DLP 策略被拒绝: %v", err)
-	}
-}
-
-func TestParsePolicyRejectsInvalidDLP(t *testing.T) {
-	cases := []struct {
-		name string
-		text string
-	}{
-		{"非法正则", sensitivePolicyYAML(`(unclosed`, "pii.email", "deny")},
-		{"未知检测器", sensitivePolicyYAML(`[a-z]+@[a-z]+\.[a-z]+`, "pii.iban", "deny")},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := parsePolicy(tc.text); err == nil {
-				t.Fatal("应被拒绝")
-			}
-		})
-	}
-}
-
-func TestParsePolicyKeepsLegacyRedactRejection(t *testing.T) {
-	// 通用策略端点仍拒绝在非可改写控制点执行改写，避免静默降级为不支持的控制点。
-	// （observe 下改写只记录 would_redact，不在此拒绝范围。）
-	if _, err := parsePolicy(sensitivePolicyYAMLWithMode("block", `[a-z]+@[a-z]+\.[a-z]+`, "pii.email", "redact")); err == nil {
-		t.Fatal("通用策略端点应继续拒绝非可改写控制点的 redact")
+// TestParsePolicyRejectsSensitiveSections verifies the generic runtime policy
+// endpoint no longer accepts DLP detectors/rules; those belong to the
+// sensitive-data category and its dedicated validator.
+func TestParsePolicyRejectsSensitiveSections(t *testing.T) {
+	if _, err := parsePolicy(sensitivePolicyYAML(`[a-z]+@[a-z]+\.[a-z]+`, "pii.email", "deny")); err == nil {
+		t.Fatal("运行时策略不应接受 detectors/rules")
 	}
 }
 
@@ -259,9 +237,6 @@ spec:
         detector: pii.email
       then:
         action: deny
-  builtinRules:
-    - id: rt.command.privilege
-      enabled: false
 `
 	newStore := func() *fakeSensitivePolicyStore {
 		return &fakeSensitivePolicyStore{
@@ -284,16 +259,12 @@ spec:
 		if rec.Code != http.StatusOK {
 			t.Fatalf("PUT status = %d，期望 200: %s", rec.Code, rec.Body.String())
 		}
-		_, _, detectors, rules, builtin, err := dlp.ParsePolicyConfigWithBuiltins(store.saved.PolicyYAML)
+		_, _, detectors, rules, err := dlp.ParsePolicyConfig(store.saved.PolicyYAML)
 		if err != nil {
 			t.Fatalf("解析保存的 YAML: %v", err)
 		}
 		if len(detectors) != 1 || len(rules) != 1 {
 			t.Fatalf("省略的 detectors/rules 未被保留: detectors=%d rules=%d", len(detectors), len(rules))
-		}
-		// 内置规则覆盖属于 runtime 分类，保存敏感信息防护时会被移除。
-		if len(builtin) != 0 {
-			t.Fatalf("敏感信息防护保存不应写入 builtinRules: %+v", builtin)
 		}
 	})
 
@@ -306,7 +277,7 @@ spec:
 		if rec.Code != http.StatusOK {
 			t.Fatalf("PUT status = %d，期望 200: %s", rec.Code, rec.Body.String())
 		}
-		_, products, _, _, _, err := dlp.ParsePolicyConfigWithBuiltins(store.saved.PolicyYAML)
+		_, products, _, _, err := dlp.ParsePolicyConfig(store.saved.PolicyYAML)
 		if err != nil {
 			t.Fatalf("解析保存的 YAML: %v", err)
 		}

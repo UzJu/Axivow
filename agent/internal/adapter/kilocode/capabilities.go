@@ -135,12 +135,12 @@ func hookCapabilities(version string) []adapter.Capability {
 		eventCapability(
 			"hook:tool.execute.before", version,
 			"仅覆盖经过工具流水线的调用；用户 !、skill 模板 shell 与 PTY 不经过该 hook",
-			"observe", "block", "redact",
+			"observe", "block",
 		),
 		eventCapability(
 			"hook:tool.execute.after", version,
 			"不能阻止已执行副作用；MCP 输出不盲写，形状不符时只观察",
-			"observe", "redact",
+			"observe",
 		),
 		eventCapability(
 			"hook:chat.message", version,

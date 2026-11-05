@@ -12,15 +12,11 @@
 package hermes
 
 import (
-	"encoding/json"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
-	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
-	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 const (
@@ -106,29 +102,9 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 		}
 	}
 
-	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
-	// 内置规则默认 observe；block 只在 Hermes 已验证的同步点 pre_tool_call
-	// 执行，其余事件只记录 would_block。会话型规则需要 session 与 spool 目录；
-	// 缺失时 ruleexec/rulepack 记录覆盖缺口而不是假装检查完成。
-	stateDir := ""
-	if spoolPath != "" {
-		stateDir = filepath.Dir(spoolPath)
-	}
-	rules := ruleexec.Evaluate(normalized, policy, ruleexec.Options{
-		Matches:         dlp.Matches,
-		SessionID:       normalized.NativeSessionID,
-		StateDir:        stateDir,
-		RulesUnverified: true,
-		// pre_tool_call 已完成 Hermes 实机阻断验证；该控制点上所有已实现规则
-		// 共用同一决策与输出契约。PreModelSwitch/委派等非同步规则不会列入。
-		VerifiedBlockRules: rulepack.RuleIDsAtControlPoints("PreToolUse"),
-		Now:                time.Now(),
-	})
-	decision := rules.Decision
-	coverage = ruleexec.AppendCoverage(coverage, rules.Coverage)
-	// modify 只能基于脱敏后的完整对象；绝不回退到原始 e.ToolInput。
-	scrubbedArgs := scrubbedToolArgs(e, decision, normalized.Fields[toolInputField])
-	emitted := emittedDecision(e, decision, scrubbedArgs)
+	// Always-on self-protection runs on every sync hook; the AI judgment path
+	// is applied by the per-user helper after this deterministic output.
+	decision, _ := runtime.SynchronousDecision(normalized, false)
 
 	// 原始载荷另行脱敏后写入 Raw；无法解析时丢弃而不是原样保留。
 	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), e.payload())
@@ -144,7 +120,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	for k, v := range normalized.Fields {
 		fields[k] = v
 	}
-	if metadata := dlp.Metadata(emitted.Action == runtime.ActionRedact); metadata != nil {
+	if metadata := dlp.Metadata(false); metadata != nil {
 		fields[dlpMetadataField] = metadata
 	}
 	normalized.Fields = fields
@@ -152,7 +128,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	if spoolPath != "" {
 		// spool 写入失败不改变决策，也不把 Hook 升级为阻断：审计缺口由 daemon
 		// 的队列/覆盖缺口上报，不能因本地磁盘问题阻断用户操作。
-		if err := recordHookEvents(spoolPath, instanceID, e, normalized, emitted, rules.Findings, coverage, policy.Version); err == nil {
+		if err := recordHookEvents(spoolPath, instanceID, e, normalized, decision, coverage, policy.Version); err == nil {
 			// 成功落盘后才记录“已收到首个事件”：安装成功不等于已生效，
 			// pending_restart → supported 依赖这个事实。R19：集成状态是每用户
 			// 文件，与安装、helper 和能力探测共用同一路径；hook 进程按当前用户
@@ -162,7 +138,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 			}
 		}
 	}
-	if err := writeDecision(stdout, e, emitted, scrubbedArgs); err != nil {
+	if err := writeDecision(stdout, e, decision); err != nil {
 		// 写不出决策时 Hermes 会把退出码 1 当作告警并继续；fail_closed 开启时
 		// 必须让 main 有机会用退出码 2 阻断，因此包装为 FailClosedError。
 		return &FailClosedError{Reason: "Hermes Hook 写入决策失败"}
@@ -181,40 +157,4 @@ func truncationCoverage() []runtime.FieldCoverage {
 		{Path: "tool_result", State: coverageTruncated, Reason: reason},
 		{Path: "final_response", State: coverageTruncated, Reason: reason},
 	}
-}
-
-// scrubbedToolArgs 从脱敏后的 Fields["tool_input"] 生成 modify 的完整参数对象。
-// 只处理 pre_tool_call 的 redact；值不是对象时返回 nil，由 writeDecision 显式
-// 降级为 block。绝不读取原始 e.ToolInput。
-func scrubbedToolArgs(e HookEvent, d runtime.Decision, toolInput any) map[string]any {
-	if e.HookEventName != eventPreToolCall || d.Action != runtime.ActionRedact {
-		return nil
-	}
-	args, ok := toolInput.(map[string]any)
-	if !ok {
-		return nil
-	}
-	if d.Replacement != "" {
-		if replaced, ok := runtime.ReplaceRedactionPlaceholders(args, d.Replacement).(map[string]any); ok {
-			args = replaced
-		}
-	}
-	return args
-}
-
-// emittedDecision 返回 writeDecision 实际会输出的决策。pre_tool_call 的 redact
-// 在无法生成完整合法 args 时会降级为 block；事件记录必须与真实输出一致，不能
-// 声称已脱敏。
-func emittedDecision(e HookEvent, d runtime.Decision, scrubbedArgs map[string]any) runtime.Decision {
-	if d.Action != runtime.ActionRedact || e.HookEventName != eventPreToolCall {
-		return d
-	}
-	args, ok := safeModifyArgs(e, scrubbedArgs)
-	if !ok {
-		return runtime.Decision{Action: runtime.ActionDeny, RuleID: d.RuleID, Reason: unsafeModifyMessage}
-	}
-	if _, err := json.Marshal(modifyOutput{Action: actionModify, Args: args}); err != nil {
-		return runtime.Decision{Action: runtime.ActionDeny, RuleID: d.RuleID, Reason: unsafeModifyMessage}
-	}
-	return d
 }

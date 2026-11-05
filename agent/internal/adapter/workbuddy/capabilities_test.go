@@ -112,7 +112,7 @@ func TestCapabilitiesDisabledHooksMarkEventsUnsupported(t *testing.T) {
 	}
 }
 
-// 只有 supported 才声明 block/redact，UserPromptSubmit 声明 block。
+// 只有 supported 才声明 block，UserPromptSubmit 声明 block。
 func TestCapabilitiesActionsRespectSyncControlPoints(t *testing.T) {
 	home := t.TempDir()
 	mkdir(t, filepath.Join(home, ".workbuddy"))
@@ -125,7 +125,7 @@ func TestCapabilitiesActionsRespectSyncControlPoints(t *testing.T) {
 		event string
 		want  []string
 	}{
-		{"PreToolUse", []string{"observe", "block", "redact"}},
+		{"PreToolUse", []string{"observe", "block"}},
 		{"UserPromptSubmit", []string{"observe", "block"}},
 		{"PostToolUse", []string{"observe"}},
 		{"SessionStart", []string{"observe"}},

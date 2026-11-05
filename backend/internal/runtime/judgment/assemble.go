@@ -347,7 +347,7 @@ func BuildContextFromMemory(alert runtime.Alert, current runtime.StoredEvent, sn
 		Action:   action,
 		History:  history,
 		Signals:  signals,
-		Policy:   policyDoc{Version: alert.PolicyVersion, RuleID: alert.RuleID},
+		Policy:   policyDoc{Version: alert.PolicyVersion},
 		Coverage: coverageDocFromMemory(coverage),
 		Memory: &memoryDoc{
 			Coverage: coverage,

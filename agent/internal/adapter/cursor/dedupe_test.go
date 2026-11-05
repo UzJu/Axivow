@@ -15,7 +15,7 @@ import (
 
 func TestDuplicateAcrossScopesRecordsOnce(t *testing.T) {
 	spoolPath := filepath.Join(t.TempDir(), "events.jsonl")
-	policy := cursorToolInputPolicy(runtime.ModeBlock, runtime.ActionDeny)
+	policy := runtime.DefaultObservePolicy()
 	input := cursorPreToolInput(t, false)
 
 	first, err := runCursorHook(t, policy, input, spoolPath)
@@ -33,9 +33,6 @@ func TestDuplicateAcrossScopesRecordsOnce(t *testing.T) {
 	if got := countRecords(records, eventPreToolUse); got != 1 {
 		t.Fatalf("同一事件应只记录一次，实际 %d 条", got)
 	}
-	if got := countRecords(records, "AxivowPolicyDecision"); got != 1 {
-		t.Fatalf("同一事件应只记录一条决策，实际 %d 条", got)
-	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(spoolPath), "cursor-dedupe.jsonl")); err != nil {
 		t.Fatalf("去重文件未创建: %v", err)
 	}
@@ -43,7 +40,7 @@ func TestDuplicateAcrossScopesRecordsOnce(t *testing.T) {
 
 func TestDedupeExpires(t *testing.T) {
 	spoolPath := filepath.Join(t.TempDir(), "events.jsonl")
-	policy := cursorToolInputPolicy(runtime.ModeBlock, runtime.ActionDeny)
+	policy := runtime.DefaultObservePolicy()
 	input := cursorPreToolInput(t, false)
 
 	if _, err := runCursorHook(t, policy, input, spoolPath); err != nil {
@@ -56,9 +53,6 @@ func TestDedupeExpires(t *testing.T) {
 	records := readSpool(t, spoolPath)
 	if got := countRecords(records, eventPreToolUse); got != 2 {
 		t.Fatalf("TTL 过期后应再次记录，实际 %d 条观测事件", got)
-	}
-	if got := countRecords(records, "AxivowPolicyDecision"); got != 2 {
-		t.Fatalf("TTL 过期后应再次记录决策，实际 %d 条", got)
 	}
 }
 

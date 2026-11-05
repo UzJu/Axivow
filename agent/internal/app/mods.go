@@ -5,10 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/discovery/mcptools"
 	"github.com/UzJu/Axivow/agent/internal/modsbridge"
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
-	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 // ingestModsEvent scrubs a Mods observation, adds structured fields for the
@@ -40,8 +39,7 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 		nativeToolID = classicToolID(parsed.Payload)
 	}
 	// DLP 识别规则跟随当前平台策略；策略缓存不存在时回退内置默认规则。
-	// detector 在启动或 applyPolicy 时缓存，Mods 高频事件不逐条读盘；只有
-	// 低频的 tool.describe 在生成漂移证据时读取当前 builtinRules 覆盖。
+	// detector 在启动或 applyPolicy 时缓存，Mods 高频事件不逐条读盘。
 	detectorSet := a.modsDetectorSet()
 	dlp := agentruntime.ScrubFieldsWith(detectorSet, fields)
 	scrubbedRaw, _, ok := agentruntime.ScrubJSONWith(detectorSet, payload)
@@ -98,46 +96,9 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 	osUserID, instanceID, identitySource, identityCoverage := a.modsIdentity(parsed)
 	coverage = appendModsCoverage(coverage, identityCoverage...)
 	dlp.Fields[modsIdentitySourceField] = identitySource
-	// M5c：委派链与模型用量先写入会话状态，再让规则在 ModsAgentSpawn 上
-	// 消费状态产生观察性 finding。Mods 路径不生成同步决策、不阻塞事件。
-	now := time.Now()
-	stateFields := dlp.Fields
-	if name == "agent.spawn" {
-		if parent := modsParentAgent(parsed); parent != "" {
-			stateFields = make(map[string]any, len(dlp.Fields)+1)
-			for key, value := range dlp.Fields {
-				stateFields[key] = value
-			}
-			stateFields["parent_agent_id"] = parent
-		}
-	}
-	switch name {
-	case "agent.spawn", "turn.complete", "session.usage":
-		stateDir := a.modsBaselineDir()
-		coverage = appendModsCoverage(coverage, rulepack.RecordModsEvent(stateDir, sessionID, adapter.RuntimeEvent{
-			Product:         adapter.ProductID(productID),
-			NativeEventName: normalizedEvent,
-			Fields:          stateFields,
-		}, now)...)
-		if name == "agent.spawn" {
-			bundle := agentruntime.LoadPolicyBundle(a.config.PolicyCachePath())
-			result := rulepack.EvaluateWithOptions(adapter.RuntimeEvent{
-				Product:         adapter.ProductID(productID),
-				NativeEventName: normalizedEvent,
-				Fields:          stateFields,
-			}, bundle.Runtime.BuiltinRules, rulepack.Options{
-				SessionID: sessionID,
-				StateDir:  stateDir,
-				Now:       now,
-				Mode:      bundle.BuiltinModeFallback(),
-				Products:  bundle.BuiltinProducts(),
-			})
-			coverage = appendModsCoverage(coverage, result.Coverage...)
-			if findings := modsFindingsField(result.Findings); len(findings) > 0 {
-				dlp.Fields["findings"] = findings
-			}
-		}
-	}
+	// Mods 路径只观察，不生成同步决策、不阻塞事件。会话用量与委派事件只作为
+	// 普通观测事件写入 spool，由 Backend 的 AI 研判路径消费。
+	now := time.Now().UTC()
 	rec := agentruntime.EventRecord{
 		EventID:         newRecordID(),
 		NativeEventName: normalizedEvent,
@@ -169,32 +130,31 @@ func (a *App) structureModsEvent(name string, parsed modsbridge.ParsedEvent) (ma
 	return fields, modsBridgeCoverage(coverage)
 }
 
-// structureToolDescribe 提取 MCP 工具描述并更新端点基线，然后让 rulepack 的
-// MCP 规则消费 change。该事件不经过 adapter 同步决策，finding 只作为检测
-// 证据写入本事件，不生成 AxivowPolicyDecision。
+// structureToolDescribe 提取 MCP 工具描述并更新端点基线。该事件不经过 adapter
+// 同步决策，change 只作为检测证据写入本事件。
 func (a *App) structureToolDescribe(parsed modsbridge.ParsedEvent) (map[string]any, []agentruntime.FieldCoverage) {
 	fields, rawCoverage, describe := modsbridge.ExtractToolDescribe(parsed)
 	coverage := modsBridgeCoverage(rawCoverage)
-	fields["hash_version"] = rulepack.MCPToolHashVersion
+	fields["hash_version"] = mcptools.MCPToolHashVersion
 	if !describe.DescriptionKnown {
-		fields["change"] = rulepack.MCPToolChangeNotObserved
+		fields["change"] = mcptools.MCPToolChangeNotObserved
 		return fields, coverage
 	}
-	hash, truncated, descriptionBytes := rulepack.HashMCPToolDescription(describe.Description)
+	hash, truncated, descriptionBytes := mcptools.HashMCPToolDescription(describe.Description)
 	fields["hash"] = hash
 	fields["truncated"] = truncated
 	fields["description_bytes"] = descriptionBytes
 
 	stateDir := a.modsBaselineDir()
 	if stateDir == "" {
-		fields["change"] = rulepack.MCPToolChangeNotObserved
+		fields["change"] = mcptools.MCPToolChangeNotObserved
 		coverage = appendModsCoverage(coverage, agentruntime.FieldCoverage{
 			Path: "mcp_tool_baseline", State: agentruntime.CoverageNotCollected, Reason: "spool 目录不可用，未建立或比较 MCP 工具描述基线",
 		})
 		return fields, coverage
 	}
 	if !describe.ServerKnown || !describe.ToolKnown {
-		fields["change"] = rulepack.MCPToolChangeNotObserved
+		fields["change"] = mcptools.MCPToolChangeNotObserved
 		coverage = appendModsCoverage(coverage, agentruntime.FieldCoverage{
 			Path: "mcp_tool_baseline", State: agentruntime.CoverageNotCollected, Reason: "server/tool 缺失，无法形成稳定的基线键",
 		})
@@ -204,8 +164,8 @@ func (a *App) structureToolDescribe(parsed modsbridge.ParsedEvent) (map[string]a
 	if describe.DeferredKnown {
 		deferred = &describe.IsDeferred
 	}
-	baseline := rulepack.NewMCPToolBaseline(stateDir)
-	observation, err := baseline.Observe(rulepack.MCPToolKey{
+	baseline := mcptools.NewMCPToolBaseline(stateDir)
+	observation, err := baseline.Observe(mcptools.MCPToolKey{
 		Server: describe.Server,
 		Tool:   describe.Tool,
 		Scope:  describe.Scope,
@@ -222,20 +182,6 @@ func (a *App) structureToolDescribe(parsed modsbridge.ParsedEvent) (map[string]a
 			Path: "mcp_tool_baseline", State: agentruntime.CoverageNotCollected, Reason: "MCP 工具描述基线读写失败，漂移结果可能不完整",
 		})
 	}
-	// 只在 MCP 规则消费 change；结果仅作为本事件的检测证据。
-	bundle := agentruntime.LoadPolicyBundle(a.config.PolicyCachePath())
-	result := rulepack.EvaluateWithOptions(adapter.RuntimeEvent{
-		Product:         adapter.ProductID("claude-code"),
-		NativeEventName: rulepack.ModsToolDescribeEvent,
-		Fields:          fields,
-	}, bundle.Runtime.BuiltinRules, rulepack.Options{
-		Mode:     bundle.BuiltinModeFallback(),
-		Products: bundle.BuiltinProducts(),
-	})
-	coverage = appendModsCoverage(coverage, result.Coverage...)
-	if findings := modsFindingsField(result.Findings); len(findings) > 0 {
-		fields["findings"] = findings
-	}
 	return fields, coverage
 }
 
@@ -250,51 +196,6 @@ func modsBridgeCoverage(items []modsbridge.Coverage) []agentruntime.FieldCoverag
 			State:  agentruntime.CoverageState(item.State),
 			Reason: item.Reason,
 		})
-	}
-	return out
-}
-
-// modsFindingsField 把 rulepack 命中记录为检测证据。Mods 事件不经过 adapter
-// 同步决策，因此 action 固定为 detected，并显式标注 enforcement。
-func modsFindingsField(findings []rulepack.Finding) []map[string]any {
-	out := make([]map[string]any, 0, len(findings))
-	for _, finding := range findings {
-		entry := map[string]any{
-			"rule_id":       finding.RuleID,
-			"category":      string(finding.Category),
-			"severity":      finding.Severity,
-			"mode":          string(finding.Mode),
-			"control_point": finding.ControlPoint,
-			"action":        "detected",
-			"enforcement":   "observation_only",
-			"reason":        finding.Reason,
-		}
-		if evidence := compactModsEvidence(finding.Evidence); len(evidence) > 0 {
-			entry["evidence"] = evidence
-		}
-		out = append(out, entry)
-	}
-	return out
-}
-
-func compactModsEvidence(evidence []string) []string {
-	if len(evidence) == 0 {
-		return nil
-	}
-	limit := len(evidence)
-	if limit > 5 {
-		limit = 5
-	}
-	out := make([]string, 0, limit)
-	for _, item := range evidence[:limit] {
-		item = strings.TrimSpace(item)
-		if item == "" {
-			continue
-		}
-		if len(item) > 240 {
-			item = item[:240]
-		}
-		out = append(out, item)
 	}
 	return out
 }
@@ -403,53 +304,4 @@ func (a *App) modsSession(fields map[string]any) (string, string) {
 		}
 	}
 	return a.modsSynthID, "synthetic"
-}
-
-// modsParentIDKeys 是 agent.spawn 载荷中可能携带父 Agent 的字段名。M4b 的
-// 结构化字段只保留 agent_id/type/name/model，父关系只用于 rulepack 会话
-// 状态，不写入事件记录。
-var modsParentIDKeys = []string{"parent", "parentAgentId", "parent_agent_id", "parentId", "parentID"}
-
-// modsParentAgent 从 agent.spawn 的 payload 或信封中提取父 Agent ID。父关系
-// 可能是字符串，也可能是包含 id 的对象；缺失时返回空字符串，由 rulepack
-// 记录覆盖缺口，绝不猜测。
-func modsParentAgent(parsed modsbridge.ParsedEvent) string {
-	if parent := parentIDFromFields(parsed.Payload); parent != "" {
-		return parent
-	}
-	return parentIDFromFields(parsed.Envelope)
-}
-
-func parentIDFromFields(fields map[string]any) string {
-	for _, key := range modsParentIDKeys {
-		value, ok := fields[key]
-		if !ok {
-			continue
-		}
-		switch typed := value.(type) {
-		case string:
-			if id := boundedAgentID(typed); id != "" {
-				return id
-			}
-		case map[string]any:
-			for _, idKey := range []string{"agentId", "agent_id", "id"} {
-				if text, ok := typed[idKey].(string); ok {
-					if id := boundedAgentID(text); id != "" {
-						return id
-					}
-				}
-			}
-		}
-	}
-	return ""
-}
-
-// boundedAgentID 收敛不可信 Agent ID 的长度，避免超长字符串进入会话状态。
-func boundedAgentID(id string) string {
-	id = strings.TrimSpace(id)
-	const limit = 128
-	if len(id) > limit {
-		id = id[:limit]
-	}
-	return id
 }

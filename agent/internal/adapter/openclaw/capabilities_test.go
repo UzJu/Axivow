@@ -26,7 +26,7 @@ func TestCapabilitiesAtBaseline(t *testing.T) {
 	if syncTool.State != adapter.CapabilityUnknown {
 		t.Fatalf("未检测安装状态时 hook:sync:before_tool_call 应为 unknown，得到 %q", syncTool.State)
 	}
-	wantActions := map[string]bool{"observe": true, "block": true, "redact": true}
+	wantActions := map[string]bool{"observe": true, "block": true}
 	if len(syncTool.Actions) != len(wantActions) {
 		t.Fatalf("before_tool_call actions = %v", syncTool.Actions)
 	}

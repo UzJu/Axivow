@@ -85,7 +85,6 @@ func capabilitiesFor(version, versionReason string, hooks hooksSwitch, discovery
 	caps = append(caps, hookInstallCapability(version, versionReason, hooks))
 	caps = append(caps, hookRuntimeCapability(version, hooks, state, hasRuntime))
 	caps = append(caps, hookEventCapabilities(version, hooks)...)
-	caps = append(caps, hookRedactCapability())
 	caps = append(caps, hookSurfaceCapabilities()...)
 	caps = append(caps, killSessionCapability())
 	return caps
@@ -213,15 +212,6 @@ func hookEventGate(version string, hooks hooksSwitch) (adapter.CapabilityState, 
 		return adapter.CapabilityUnknown, "只有 " + auditedHooksVersion + " 的逐事件接线经过源码核对；当前版本 " + version + " 的事件行为待实机确认"
 	default:
 		return adapter.CapabilitySupported, ""
-	}
-}
-
-func hookRedactCapability() adapter.Capability {
-	return adapter.Capability{
-		Name:    "hook:redact",
-		Surface: surfaceVSCode,
-		State:   adapter.CapabilityUnsupported,
-		Reason:  "文件式 hook 不支持改写入参（输出 schema 只有 cancel/contextModification/errorMessage）",
 	}
 }
 

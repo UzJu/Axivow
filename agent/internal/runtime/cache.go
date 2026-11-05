@@ -65,12 +65,9 @@ func writePolicyFile(path string, data []byte) error {
 
 // LoadPolicy 读取旧的单段策略缓存，并在加载时判定策略是否过期。
 //   - 缓存缺失、损坏或模式非法：回退 Observe（不改变行为）。
-//   - 已过期且 mode=block、failureMode=closed：返回 Rules 为空的 block 策略，
-//     由 Decide 在 UserPromptSubmit/PreToolUse 全拒绝。
-//   - 其余过期情况：降级为 Observe（fail open），不执行过期规则。
+//   - 已过期：降级为 Observe，不再作为有效快照使用。
 //
-// Status/StatusReason 说明当前快照的实际状态，供上层展示；过期策略绝不会被
-// 当作有效 Block 继续执行原规则。
+// Status/StatusReason 说明当前快照的实际状态，供上层展示。
 func LoadPolicy(path string) Policy {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -135,7 +132,8 @@ func decodeCachedBundle(data []byte) (PolicyBundle, bool) {
 }
 
 // normalizeLoadedPolicy 校验从缓存读出的单段策略：非法 mode 回退 Observe；
-// 过期策略按 failureMode 降级（closed 在同步控制点拒绝，open 只观察）。
+// 过期策略降级为 Observe。Mode/FailureMode 仅保留为平台元数据，不再驱动
+// 本地规则执行。
 func normalizeLoadedPolicy(p Policy) Policy {
 	if p.Mode != ModeObserve && p.Mode != ModeBlock {
 		return policyWithStatus(DefaultObservePolicy(), PolicyStatusInvalid,
@@ -153,23 +151,13 @@ func normalizeLoadedPolicy(p Policy) Policy {
 	}
 
 	if policyExpired(p, time.Now()) {
-		if p.Mode == ModeBlock && p.FailureMode == FailureModeClosed {
-			return Policy{
-				Version:           p.Version,
-				Mode:              ModeBlock,
-				ExpiresAtUnixNano: p.ExpiresAtUnixNano,
-				FailureMode:       FailureModeClosed,
-				Status:            PolicyStatusExpiredFailClosed,
-				StatusReason:      "策略已过期且 failureMode=closed，同步控制点全部拒绝",
-			}
-		}
 		return Policy{
 			Version:           p.Version,
 			Mode:              ModeObserve,
 			ExpiresAtUnixNano: p.ExpiresAtUnixNano,
 			FailureMode:       p.FailureMode,
 			Status:            PolicyStatusExpiredFailOpen,
-			StatusReason:      joinReason("策略已过期，fail open：降级为 Observe，不再执行原规则", failureNote),
+			StatusReason:      joinReason("策略已过期，降级为 Observe", failureNote),
 		}
 	}
 

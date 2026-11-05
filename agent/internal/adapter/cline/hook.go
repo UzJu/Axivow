@@ -12,13 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"reflect"
 	"strings"
-	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
-	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -338,7 +335,7 @@ func writeDecision(w io.Writer, e HookEvent, d runtime.Decision) error {
 	cancel := true
 	return json.NewEncoder(w).Encode(hookOutput{
 		Cancel:       &cancel,
-		ErrorMessage: ruleexec.BrandReason(orFallback(d.Reason, reasonDenyFallback)),
+		ErrorMessage: runtime.BrandReason(orFallback(d.Reason, reasonDenyFallback)),
 	})
 }
 
@@ -370,25 +367,11 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	normalized := normalize(e)
 	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), productID, normalized.Fields)
 	normalized.Fields = dlp.Fields
-	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
-	// 只有扩展契约的同步事件、且 clineVersion 达到逐事件核对基线时才允许
-	// 输出阻断；其余情况由 ruleexec 记录 would_block。
-	sessionID, _ := sessionIdentity(e)
-	stateDir := ""
+	// Always-on self-protection runs on every sync hook; the AI judgment path
+	// is applied by the per-user helper after this deterministic output.
+	decision, _ := runtime.SynchronousDecision(normalized, !decisionSupported(e))
 	if spoolPath != "" {
-		stateDir = filepath.Dir(spoolPath)
-	}
-	rules := ruleexec.Evaluate(normalized, policy, ruleexec.Options{
-		Matches:          dlp.Matches,
-		SessionID:        sessionID,
-		StateDir:         stateDir,
-		BlockUnsupported: !decisionSupported(e),
-		RulesUnverified:  true,
-		Now:              time.Now(),
-	})
-	decision := rules.Decision
-	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, policy, dlp, decision, rules.Findings, rules.Coverage, agentInstanceID)
+		recordHookEvents(spoolPath, e, data, policy, dlp, decision, agentInstanceID)
 	}
 	return writeDecision(stdout, e, decision)
 }

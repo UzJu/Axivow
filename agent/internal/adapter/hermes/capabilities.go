@@ -204,15 +204,15 @@ func buildCapabilities(f capabilityFacts) []adapter.Capability {
 	}
 
 	// 只有 pre_tool_call 是已验证的同步控制点；只有 consent 与完整性都确认、
-	// 且运行时已生效时才声明 block/redact，否则只观察。
+	// 且运行时已生效时才声明 block，否则只观察。
 	syncState := adapter.CapabilityUnknown
 	syncActions := []string{"observe"}
 	syncReason := runtimeReason
 	switch {
 	case runtimeState == adapter.CapabilitySupported && f.integrity == adapter.CapabilityState(HookStateOK):
 		syncState = adapter.CapabilitySupported
-		syncActions = []string{"observe", "block", "redact"}
-		syncReason = "已确认 consent 且 Axivow 条目完整，pre_tool_call 可同步阻断/脱敏"
+		syncActions = []string{"observe", "block"}
+		syncReason = "已确认 consent 且 Axivow 条目完整，pre_tool_call 可同步阻断"
 	case runtimeState == adapter.CapabilityUnsupported:
 		syncState = adapter.CapabilityUnsupported
 		syncActions = nil
@@ -298,15 +298,6 @@ func buildCapabilities(f capabilityFacts) []adapter.Capability {
 			State:          syncState,
 			Actions:        syncActions,
 			Reason:         syncReason,
-			ProductVersion: f.version,
-			Surface:        surfaceCLI,
-		},
-		// 内置规则控制点已映射，但 Hermes 未完成实机验证：规则可以执行，
-		// 结果只能是 observe/would_block，不得宣称 block。
-		adapter.Capability{
-			Name:           "rules:builtin",
-			State:          adapter.CapabilityUnknown,
-			Reason:         "内置规则控制点已映射到 pre_tool_call/post_tool_call/pre_llm_call，但未实机验证；只记录 observe/would_block，不宣称 block",
 			ProductVersion: f.version,
 			Surface:        surfaceCLI,
 		},

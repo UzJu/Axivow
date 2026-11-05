@@ -107,7 +107,7 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 		}
 		return Judgment{
 			OrganizationID: job.OrganizationID, AlertID: job.AlertID, EventID: job.EventID,
-			SessionID: job.SessionID, EndpointID: alert.Scope.EndpointID, RuleID: alert.RuleID,
+			SessionID: job.SessionID, EndpointID: alert.Scope.EndpointID,
 			ControlPoint: alert.ControlPoint, PolicyVersion: job.PolicyVersion,
 			TriggerKind: job.TriggerKind, Status: StatusSkipped, Verdict: VerdictUndetermined,
 			Rationale: "检测计划跳过本次事件：" + reason, ErrorCode: reason,
@@ -231,7 +231,7 @@ func (r *Runner) detectionJudgment(result detection.SessionResult, job Job, aler
 	now := r.now()
 	judgment := Judgment{
 		OrganizationID: job.OrganizationID, AlertID: job.AlertID, EventID: job.EventID,
-		SessionID: job.SessionID, EndpointID: alert.Scope.EndpointID, RuleID: alert.RuleID,
+		SessionID: job.SessionID, EndpointID: alert.Scope.EndpointID,
 		ControlPoint: alert.ControlPoint, PolicyVersion: job.PolicyVersion,
 		TriggerKind: job.TriggerKind, CreatedAt: now, UpdatedAt: now,
 		PromptVersion: detection.PromptVersion, ContextVersion: detection.ContextVersion,

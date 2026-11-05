@@ -23,14 +23,13 @@ func applyCursorSettings(registry *integration.Registry, cfg config.Config) {
 		statePath = filepath.Join(home, ".axivow", "cursor-integration.json")
 	}
 	integration.ConfigureCursor(registry, integration.CursorSettings{
-		Enabled:                 cursorCfg.IsEnabled(),
-		Scope:                   cursorCfg.Scope,
-		ProjectRoots:            cfg.CursorProjectRoots(),
-		TimeoutSeconds:          cursorCfg.TimeoutSeconds(),
-		FailClosed:              cursorCfg.FailClosed,
-		RedactAllowUpdatedInput: cursorCfg.AllowUpdatedInput(),
-		StatePath:               statePath,
-		EvidencePath:            integration.EvidencePathForSpool(cfg.EventSpoolPath()),
+		Enabled:        cursorCfg.IsEnabled(),
+		Scope:          cursorCfg.Scope,
+		ProjectRoots:   cfg.CursorProjectRoots(),
+		TimeoutSeconds: cursorCfg.TimeoutSeconds(),
+		FailClosed:     cursorCfg.FailClosed,
+		StatePath:      statePath,
+		EvidencePath:   integration.EvidencePathForSpool(cfg.EventSpoolPath()),
 	})
 }
 

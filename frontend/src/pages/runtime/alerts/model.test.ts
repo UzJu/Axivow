@@ -3,13 +3,9 @@ import {
   agentProductLabel,
   alertSession,
   conclusionMeta,
-  detectionMethodMeta,
   effectMeta,
   formatAlertTime,
   resultMeta,
-  ruleDetection,
-  ruleModeMeta,
-  ruleTitle,
   severityMeta,
   statusMeta,
   traceLink,
@@ -129,50 +125,13 @@ describe('formatAlertTime', () => {
   });
 });
 
-describe('rule context labels', () => {
+describe('product labels', () => {
   it('maps product names and keeps unknown products verbatim', () => {
     expect(agentProductLabel('claude-code')).toBe('Claude Code');
     expect(agentProductLabel('qoder-cn')).toBe('Qoder CN');
     expect(agentProductLabel('workbuddy')).toBe('WorkBuddy');
     expect(agentProductLabel('custom-agent')).toBe('custom-agent');
     expect(agentProductLabel(undefined)).toBe('');
-  });
-
-  it('labels rule modes and detection methods', () => {
-    expect(ruleModeMeta('observe').label).toBe('观察');
-    expect(ruleModeMeta('block').label).toBe('拦截');
-    expect(ruleModeMeta(undefined).label).toBe('未上报');
-    expect(ruleModeMeta('unknown').label).toBe('unknown');
-    expect(detectionMethodMeta('deterministic').label).toContain(
-      'deterministic',
-    );
-    expect(detectionMethodMeta('heuristic').label).toContain('heuristic');
-    expect(detectionMethodMeta(undefined).label).toBe('未上报');
-  });
-
-  it('resolves rule title and detection from the catalog with ID fallback', () => {
-    const catalog = new Map([
-      [
-        'rule-1',
-        {
-          id: 'rule-1',
-          title: '执行危险命令',
-          category: 'command',
-          severity: 'high',
-          detection: {
-            method: 'deterministic' as const,
-            signals: ['危险命令'],
-            limitations: ['仅匹配已知模式'],
-          },
-        },
-      ],
-    ]);
-    expect(ruleTitle('rule-1', catalog)).toBe('执行危险命令');
-    expect(ruleTitle('missing-rule', catalog)).toBe('missing-rule');
-    expect(ruleTitle('rule-1')).toBe('rule-1');
-    expect(ruleTitle(undefined, catalog)).toBe('—');
-    expect(ruleDetection('rule-1', catalog)?.signals).toEqual(['危险命令']);
-    expect(ruleDetection('missing-rule', catalog)).toBeUndefined();
   });
 });
 

@@ -207,8 +207,7 @@ func TestCapabilitiesRuntimeFlipsAfterHookEvent(t *testing.T) {
 	spoolPath := filepath.Join(t.TempDir(), "events.jsonl")
 	input := hookPayload(t, eventSessionStart, map[string]any{"is_background_agent": false})
 	if err := HandleHookWithOptions(strings.NewReader(input), io.Discard, agentruntime.Policy{}, spoolPath, "cursor-test", RuntimeOptions{
-		RedactAllowUpdatedInput: true,
-		StatePath:               statePath,
+		StatePath: statePath,
 	}); err != nil {
 		t.Fatalf("HandleHookWithOptions: %v", err)
 	}
@@ -362,9 +361,6 @@ func TestCapabilitiesEventMatrix(t *testing.T) {
 		}
 		requireState(t, capability, adapter.CapabilitySupported)
 		want := []string{"observe", "block"}
-		if event == eventPreToolUse {
-			want = []string{"observe", "block", "redact"}
-		}
 		if strings.Join(capability.Actions, ",") != strings.Join(want, ",") {
 			t.Fatalf("%s actions = %v，期望 %v", event, capability.Actions, want)
 		}
@@ -484,8 +480,7 @@ func TestRecordHookEventAtKeepsPermissionsAndIsConcurrent(t *testing.T) {
 		go func(input, spoolPath string) {
 			defer wg.Done()
 			_ = HandleHookWithOptions(strings.NewReader(input), io.Discard, agentruntime.Policy{}, spoolPath, "cursor-test", RuntimeOptions{
-				RedactAllowUpdatedInput: true,
-				StatePath:               statePath,
+				StatePath: statePath,
 			})
 		}(inputs[i], spools[i])
 	}

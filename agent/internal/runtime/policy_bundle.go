@@ -11,17 +11,13 @@ import (
 
 // PolicyBundle 是平台下发的完整策略快照，由两个互相独立的 section 组成：
 //
-//   - Runtime：运行时防护。只有 Mode、Products(scope)、BuiltinRules 参与
-//     内置运行时规则评估；Mode 是规则未显式配置 mode 时的全局 fallback。
-//   - Sensitive：敏感信息防护。只有 Mode、Products(scope)、Detectors、Rules、
-//     CaptureOriginal 参与 DLP 识别、脱敏与 DLP 平台规则决策。
+//   - Runtime：运行时防护。只有 Judgment（同步 AI 研判配置）参与端点决策；
+//     Mode/Products 作为平台元数据保留。
+//   - Sensitive：敏感信息防护。Detectors、CaptureOriginal 参与 DLP 识别、
+//     脱敏与平台事件上报。
 //
-// 两个 section 的 Observe/Block 互不影响：任一 section 的 block 不会被另一
-// section 的 observe 降级。Version 是外层 PolicySnapshot 的 bundle version。
-//
-// Legacy 标记该 bundle 由旧 kind: RuntimePolicy 快照包装而来。旧快照的共享
-// mode/scope 只作用于 DLP 规则，历史内置规则从不继承它；因此 Legacy bundle
-// 不把 Runtime.Mode/Products 作为内置规则的 fallback，保持旧行为不变。
+// 本地检测规则已移除：两个 section 都不再携带规则列表或内置规则覆盖。
+// Version 是外层 PolicySnapshot 的 bundle version。
 type PolicyBundle struct {
 	Version   string `json:"version" yaml:"version"`
 	Runtime   Policy `json:"runtime" yaml:"runtime"`
@@ -31,7 +27,7 @@ type PolicyBundle struct {
 
 // PolicySource 是同步 Hook 入口可接受的策略快照。PolicyBundle 是新格式；
 // 旧 kind: RuntimePolicy 以 Policy 表示，可无损包装为共享同一 mode/scope 的
-// bundle。该接口让 adapter 与调用方同时接受新旧两种快照而不改变旧行为。
+// bundle。该接口让 adapter 与调用方同时接受新旧两种快照。
 type PolicySource interface {
 	AsPolicyBundle() PolicyBundle
 }
@@ -40,8 +36,8 @@ type PolicySource interface {
 func (b PolicyBundle) AsPolicyBundle() PolicyBundle { return b }
 
 // AsPolicyBundle 把旧单段策略包装为兼容 bundle：两个 section 共用同一
-// mode/scope/过期时间；builtinRules 归 runtime，detectors/rules/
-// captureOriginal 归 sensitive。旧快照的规则判定路径保持不变。
+// mode/scope/过期时间；detectors/captureOriginal 归 sensitive，
+// judgment 归 runtime。
 func (p Policy) AsPolicyBundle() PolicyBundle { return LegacyPolicyBundle(p) }
 
 // LegacyPolicyBundle 把旧 kind: RuntimePolicy 快照包装为 bundle。
@@ -51,7 +47,6 @@ func LegacyPolicyBundle(p Policy) PolicyBundle {
 		Version:           p.Version,
 		Mode:              p.Mode,
 		Products:          products,
-		BuiltinRules:      append([]BuiltinRuleOverride(nil), p.BuiltinRules...),
 		Judgment:          p.Judgment,
 		ExpiresAtUnixNano: p.ExpiresAtUnixNano,
 		FailureMode:       p.FailureMode,
@@ -64,7 +59,6 @@ func LegacyPolicyBundle(p Policy) PolicyBundle {
 		Products:          products,
 		Detectors:         append([]DetectorSpec(nil), p.Detectors...),
 		CaptureOriginal:   p.CaptureOriginal,
-		Rules:             append([]Rule(nil), p.Rules...),
 		ExpiresAtUnixNano: p.ExpiresAtUnixNano,
 		FailureMode:       p.FailureMode,
 		Status:            p.Status,
@@ -73,26 +67,7 @@ func LegacyPolicyBundle(p Policy) PolicyBundle {
 	return PolicyBundle{Version: p.Version, Runtime: runtimeSection, Sensitive: sensitiveSection, Legacy: true}
 }
 
-// BuiltinModeFallback 返回内置规则未显式配置 mode 时使用的全局模式。
-// 旧快照保持历史行为：不把共享的 DLP mode 施加到内置规则。
-func (b PolicyBundle) BuiltinModeFallback() Mode {
-	if b.Legacy {
-		return ""
-	}
-	return b.Runtime.Mode
-}
-
-// BuiltinProducts 返回内置规则的 scope.products。旧快照从未按 scope 过滤
-// 内置规则，因此返回空表示适用于所有产品。
-func (b PolicyBundle) BuiltinProducts() []string {
-	if b.Legacy {
-		return nil
-	}
-	return b.Runtime.Products
-}
-
-// DefaultObserveBundle 是尚未收到平台策略时的默认快照：两个 section 都按
-// Observe 运行，不改变任何行为。
+// DefaultObserveBundle 是尚未收到平台策略时的默认快照：不改变任何行为。
 func DefaultObserveBundle() PolicyBundle {
 	return LegacyPolicyBundle(DefaultObservePolicy())
 }

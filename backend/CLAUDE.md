@@ -101,7 +101,7 @@
 
 ## AI 语义全链路检测
 
-- 组织设置 `semantic_detection_enabled` 与 `detection_plan` 控制语义检测；`mode=shadow` 只落库 findings，`primary` 才进入现有研判/执行链路。启用语义检测后规则告警强制关闭：规则命中仍记录策略决定/执行联锁，但不能创建规则告警；AI findings 投影 AI 告警。
+- 组织设置 `semantic_detection_enabled` 与 `detection_plan` 控制语义检测；`mode=shadow` 只落库 findings，`primary` 才进入现有研判/执行链路。运行时规则目录、规则告警和 Agent 本地规则执行已删除；只保留 always-on 自保护联锁与审计字段，AI findings 投影 AI 告警。
 - 检测主链在 `internal/runtime/detection/`：Canonical Facts → Session Graph + Semantic State → 一次语义调用输出 family-scoped findings → Coverage/Confidence 门禁 → 融合。证据必须逐字匹配 `facts[].text`，状态/图/覆盖率不是证据。
 - `api/events/v1/runtime-fact.schema.json` 是跨进程事实契约；`runtime_detection_facts/edges/state/findings/campaigns` 是 Backend 持久化缓存，原始 `runtime_events` 才是证据。事实/边/状态可重建。
 - `GET /api/v1/runtime/detection-findings`、`GET/PATCH .../{id}`、`GET /api/v1/runtime/detection-quality`、`GET /api/v1/runtime/detection-campaigns` 分别提供结论、人工处置、质量聚合和跨会话活动；`family_label` 由后端返回，前端不得硬编码家族语义。

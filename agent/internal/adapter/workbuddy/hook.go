@@ -9,13 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"reflect"
 	"strings"
-	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
-	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -146,51 +143,13 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	normalized := Normalize(e)
 	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), string(ProductID), normalized.Fields)
 	normalized.Fields = dlp.Fields
-	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
-	// WorkBuddy 只在 PreToolUse/UserPromptSubmit 已验证同步阻断；其他事件的
-	// block 只记录 would_block。会话型规则需要 session 与 spool 目录。
-	sessionID, _ := sessionIdentity(e)
-	stateDir := ""
+	// Always-on self-protection runs on every sync hook; the AI judgment path
+	// is applied by the per-user helper after this deterministic output.
+	decision, _ := runtime.SynchronousDecision(normalized, false)
 	if spoolPath != "" {
-		stateDir = filepath.Dir(spoolPath)
+		recordHookEvents(spoolPath, e, data, policy, dlp, decision, agentInstanceID)
 	}
-	rules := ruleexec.Evaluate(normalized, policy, ruleexec.Options{
-		Matches:         dlp.Matches,
-		SessionID:       sessionID,
-		StateDir:        stateDir,
-		RulesUnverified: true,
-		Now:             time.Now(),
-	})
-	decision := rules.Decision
-	ruleCoverage := ruleexec.AppendCoverage(rules.Coverage, workbuddyRuleCoverage(normalized))
-	var redacted json.RawMessage
-	// 只有 PreToolUse 的 redact 能改写输入；其他事件的 redact 不得生成 updatedInput。
-	if decision.Action == runtime.ActionRedact && e.HookEventName == "PreToolUse" {
-		redacted = RedactedToolInput(normalized.Fields["tool_input"], decision.Replacement)
-	}
-	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, policy, dlp, decision, redacted, rules.Findings, ruleCoverage, agentInstanceID)
-	}
-	return WriteDecision(stdout, e, decision, redacted)
-}
-
-// workbuddyRuleCoverage 声明内置规则无法提取的事实：命令事实提取器只识别
-// Bash 形状，execute_command/PowerShell 的命令语义未映射，不能当作已检查。
-func workbuddyRuleCoverage(e adapter.RuntimeEvent) []runtime.FieldCoverage {
-	if e.NativeEventName != "PreToolUse" {
-		return nil
-	}
-	tool, _ := e.Fields["tool_name"].(string)
-	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "execute_command", "powershell":
-		return []runtime.FieldCoverage{{
-			Path:   "tool_input.command",
-			State:  runtime.CoverageNotCollected,
-			Reason: "execute_command/PowerShell 命令尚未映射到内置命令规则",
-		}}
-	default:
-		return nil
-	}
+	return WriteDecision(stdout, e, decision)
 }
 
 // KnownFieldNames 是 normalize 允许产出的字段全集，顺序即契约字段表顺序。

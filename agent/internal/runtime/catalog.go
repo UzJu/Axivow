@@ -4,8 +4,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-
-	"github.com/UzJu/Axivow/agent/internal/adapter"
 )
 
 // eventCatalog 是按产品注册的事件目录：哪些原生事件可被策略引用，以及哪些
@@ -18,12 +16,6 @@ type eventCatalog struct {
 var (
 	catalogMu sync.RWMutex
 	catalogs  = map[string]eventCatalog{}
-	// redactable 记录各产品上 Axivow 能真正改写 payload 的事件；未注册的产品
-	// 和事件一律不改写，也不声称已改写。
-	redactable = map[string]map[string]bool{}
-	// noRedactionProducts 记录契约上无法改写 payload 的产品。未限定
-	// scope.products 的 redact 校验会跳过这些产品，但运行时仍返回不可改写。
-	noRedactionProducts = map[string]bool{}
 )
 
 // claudeCodeEvents 来源于 Claude Code Settings Hook 事件目录
@@ -200,20 +192,6 @@ func init() {
 	RegisterProductEvents("hermes", hermesEvents, hermesSynchronousEvents)
 	RegisterProductEvents("cline", clineEvents, clineSynchronousEvents)
 	RegisterProductEvents("deepseek-harness", deepseekHarnessEvents, deepseekHarnessSynchronousEvents)
-	RegisterProductRedactable("claude-code", "PreToolUse")
-	RegisterProductRedactable("codex", "PreToolUse")
-	RegisterProductRedactable("cursor", "preToolUse")
-	RegisterProductRedactable("kilocode", "tool.execute.before", "tool.execute.after")
-	RegisterProductRedactable("openclaw", "before_tool_call")
-	RegisterProductRedactable("qoder", "PreToolUse")
-	RegisterProductRedactable("qoder-cn", "PreToolUse")
-	RegisterProductRedactable("workbuddy", "PreToolUse")
-	RegisterProductRedactable("hermes", "pre_tool_call")
-	// Cline 文件式 hook 不能改写入参（契约 §2、§5.3），不注册可改写事件。
-	DeclareProductNoRedaction("cline")
-	// DeepSeek Harness 的工具参数在策略前已解析、冻结并写入日志，
-	// PreToolDecision 不提供改写通道（契约 §4.2），因此不注册可改写事件。
-	DeclareProductNoRedaction("deepseek-harness")
 }
 
 // RegisterProductEvents registers or replaces a product's event catalog. Adding
@@ -293,174 +271,7 @@ func IsSynchronousEvent(product, name string) bool {
 	return synchronousEventForProduct(product, name)
 }
 
-// AnySynchronousEvent reports whether at least one registered product treats
-// the event as a validated synchronous control point. It is used for builtin
-// rules that are not scoped to a single product: a block is publishable when
-// some applicable product can actually enforce it, while products that cannot
-// still report would_block at runtime.
-func AnySynchronousEvent(name string) bool {
-	if name == "" {
-		return false
-	}
-	catalogMu.RLock()
-	defer catalogMu.RUnlock()
-	for _, catalog := range catalogs {
-		if catalog.synchronous[name] {
-			return true
-		}
-	}
-	return false
-}
-
-// RegisterProductRedactable registers or replaces the events whose payload
-// Axivow can actually rewrite for a product. Registering an event for one
-// product never enables it for another product.
-//
-// 调用方必须先通过 RegisterProductEvents 声明该事件；redactable 与
-// catalog.events 的一致性由注册顺序保证，这里不做交叉校验，避免初始化期
-// 产生隐式的注册顺序依赖。
-func RegisterProductRedactable(product string, events ...string) {
-	product = strings.TrimSpace(product)
-	if product == "" {
-		return
-	}
-	set := make(map[string]bool, len(events))
-	for _, event := range events {
-		if event = strings.TrimSpace(event); event != "" {
-			set[event] = true
-		}
-	}
-	catalogMu.Lock()
-	defer catalogMu.Unlock()
-	redactable[product] = set
-}
-
-// redactableEventForProduct reports whether Axivow can actually rewrite the
-// event payload for that product. Unregistered products and events are never
-// reported as rewriteable.
-func redactableEventForProduct(product, name string) bool {
-	if product == "" || name == "" {
-		return false
-	}
-	catalogMu.RLock()
-	defer catalogMu.RUnlock()
-	return redactable[product][name]
-}
-
-// DeclareProductNoRedaction 声明该产品无法改写 payload。供策略校验使用：
-// 未限定 scope.products 的 redact 规则会跳过这些产品，避免把“产品不支持改写”
-// 误判成整条通用策略非法；运行时仍按 redactableEventForProduct 返回不可改写，
-// 不会因此声称已脱敏。显式把产品写进 scope.products 的 redact 仍然会被拒绝。
-func DeclareProductNoRedaction(product string) {
-	product = strings.TrimSpace(product)
-	if product == "" {
-		return
-	}
-	catalogMu.Lock()
-	defer catalogMu.Unlock()
-	noRedactionProducts[product] = true
-}
-
-func synchronousEventForScope(event string, products []string) bool {
-	if event == "" {
-		return false
-	}
-	if len(products) == 0 {
-		return synchronousEventForAllProducts(event)
-	}
-	for _, product := range products {
-		if synchronousEventForProduct(product, event) {
-			return true
-		}
-	}
-	return false
-}
-
-// synchronousEventForAllProducts 判定未限定 scope.products 的策略能否使用该事件
-// 作为同步控制点。规则：只看暴露了该事件的产品；这些产品必须全部把事件标记为
-// 同步点（暴露但未验证为同步 → 拒绝），且至少有两个产品共同声明，否则该事件
-// 实际只属于单一产品，必须显式写 scope.products。这样新增事件集合不相交的产品
-// 不会破坏既有共享策略，也不会让产品专属控制点被无 scope 策略误用。
-func synchronousEventForAllProducts(name string) bool {
-	if name == "" {
-		return false
-	}
-	catalogMu.RLock()
-	defer catalogMu.RUnlock()
-	declaring := 0
-	for _, catalog := range catalogs {
-		if !catalog.events[name] {
-			continue
-		}
-		declaring++
-		if !catalog.synchronous[name] {
-			return false
-		}
-	}
-	return declaring >= 2
-}
-
-func redactableEventForScope(event string, products []string) bool {
-	if event == "" {
-		return false
-	}
-	if len(products) == 0 {
-		return redactableEventForAllProducts(event)
-	}
-	for _, product := range products {
-		if redactableEventForProduct(product, event) {
-			return true
-		}
-	}
-	return false
-}
-
-// redactableEventForAllProducts 与同步判定对称：只看暴露了该事件的产品；这些
-// 产品必须全部可改写（暴露但未验证可改写 → 拒绝），且至少有两个产品共同声明，
-// 否则该事件实际只属于单一产品，必须显式写 scope.products。契约上无法改写
-// payload 的产品（noRedactionProducts，如 Cline 文件式 hook）不参与计数与判定：
-// 它们暴露事件但永远不会执行改写，运行时仍返回不可改写。
-func redactableEventForAllProducts(name string) bool {
-	if name == "" {
-		return false
-	}
-	catalogMu.RLock()
-	defer catalogMu.RUnlock()
-	if len(redactable) == 0 {
-		// 没有任何产品声明可改写事件时，未限定 products 的改写策略无法成立。
-		return false
-	}
-	declaring := 0
-	for product, catalog := range catalogs {
-		if !catalog.events[name] {
-			continue
-		}
-		if noRedactionProducts[product] {
-			continue
-		}
-		declaring++
-		if !redactable[product][name] {
-			return false
-		}
-	}
-	return declaring >= 2
-}
-
-// policyAppliesToProduct 执行 spec.scope.products：空表示适用于所有产品；
-// 非空时只评估该产品的事件。
-func policyAppliesToProduct(p Policy, product adapter.ProductID) bool {
-	if len(p.Products) == 0 {
-		return true
-	}
-	for _, scoped := range p.Products {
-		if scoped == string(product) {
-			return true
-		}
-	}
-	return false
-}
-
-// normalizeProducts 去除空白、去重并排序，保证策略缓存与比较稳定。
+// RegisterProductEvents registers or replaces a product's event catalog. Adding
 func normalizeProducts(products []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(products))

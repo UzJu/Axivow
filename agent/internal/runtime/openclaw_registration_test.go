@@ -56,40 +56,6 @@ func TestOpenClawSynchronousEvents(t *testing.T) {
 	}
 }
 
-func TestOpenClawRedactableEvents(t *testing.T) {
-	if !redactableEventForProduct("openclaw", "before_tool_call") {
-		t.Fatal("OpenClaw before_tool_call 应可改写参数")
-	}
-	for _, name := range []string{"before_agent_run", "after_tool_call", "llm_input", "message_sent"} {
-		if redactableEventForProduct("openclaw", name) {
-			t.Errorf("OpenClaw 事件 %s 不可改写", name)
-		}
-	}
-}
-
-func TestOpenClawPolicyScopeRequiresExplicitProduct(t *testing.T) {
-	// 无 scope.products 的策略适用于所有产品；OpenClaw 专属同步点不得被
-	// Claude/Codex 策略误用（单一产品事件必须显式写 scope.products）。
-	if synchronousEventForScope("before_tool_call", nil) {
-		t.Fatal("未限定 products 时 before_tool_call 不应被视为同步点")
-	}
-	if !synchronousEventForScope("before_tool_call", []string{"openclaw"}) {
-		t.Fatal("products: [openclaw] 时应允许 before_tool_call 阻断")
-	}
-	if synchronousEventForScope("before_tool_call", []string{"codex"}) {
-		t.Fatal("Codex 不应继承 OpenClaw 的同步点")
-	}
-	if redactableEventForScope("before_tool_call", nil) {
-		t.Fatal("未限定 products 时 before_tool_call 不应被视为可改写")
-	}
-	if !redactableEventForScope("before_tool_call", []string{"openclaw"}) {
-		t.Fatal("products: [openclaw] 时应允许 before_tool_call 改写")
-	}
-	if redactableEventForScope("before_tool_call", []string{"codex"}) {
-		t.Fatal("Codex 不应继承 OpenClaw 的可改写点")
-	}
-}
-
 func TestOpenClawKnownFieldNames(t *testing.T) {
 	names := KnownFieldNamesFor("openclaw")
 	if len(names) == 0 {
@@ -131,9 +97,7 @@ func TestOpenClawDecisionLabels(t *testing.T) {
 		wantStatus string
 	}{
 		{"block", Decision{Action: ActionDeny}, "denied", "emitted_block"},
-		{"rewrite", Decision{Action: ActionRedact}, "redacted", "emitted_rewrite"},
 		{"would block", Decision{WouldAction: ActionDeny}, "would_block", "not_applied"},
-		{"would rewrite", Decision{WouldAction: ActionRedact}, "would_redact", "not_applied"},
 		{"无动作", Decision{}, "detected", "not_applied"},
 	}
 	for _, tc := range cases {

@@ -406,7 +406,6 @@ func TestHookDecisionTable(t *testing.T) {
 	decisions := []runtime.Decision{
 		{},
 		{Action: runtime.ActionAllow},
-		{Action: runtime.ActionRedact, Reason: "命中策略规则：rule-redact"},
 		{Action: runtime.ActionDeny, Reason: "命中策略规则：rule-1"},
 	}
 	for _, file := range allHookFixtures {

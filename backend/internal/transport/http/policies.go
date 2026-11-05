@@ -207,28 +207,20 @@ type policyDocument struct {
 	APIVersion string `yaml:"apiVersion"`
 	Kind       string `yaml:"kind"`
 	Spec       struct {
-		Mode      string         `yaml:"mode"`
-		Detectors []dlp.Detector `yaml:"detectors"`
-		Scope     struct {
+		Mode  string `yaml:"mode"`
+		Scope struct {
 			Products []string `yaml:"products"`
 		} `yaml:"scope"`
-		Rules []struct {
-			ID       string `yaml:"id"`
-			Priority int    `yaml:"priority"`
-			When     struct {
-				Event    string `yaml:"event"`
-				Field    string `yaml:"field"`
-				Detector string `yaml:"detector"`
-			} `yaml:"when"`
-			Then struct {
-				Action      string `yaml:"action"`
-				Replacement string `yaml:"replacement"`
-			} `yaml:"then"`
-		} `yaml:"rules"`
+		// Retired fields are kept as Nodes only to reject old YAML explicitly.
+		Detectors    yaml.Node `yaml:"detectors"`
+		Rules        yaml.Node `yaml:"rules"`
+		BuiltinRules yaml.Node `yaml:"builtinRules"`
 	} `yaml:"spec"`
 }
 
-// parsePolicy validates the document shape and returns it for further checks.
+// parsePolicy validates the document shape for a runtime policy. Runtime
+// policies only carry mode/scope/judgment; rules and detector configuration
+// belong to the sensitive-data category and are rejected here.
 func parsePolicy(text string) (policyDocument, error) {
 	var doc policyDocument
 	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
@@ -243,41 +235,16 @@ func parsePolicy(text string) (policyDocument, error) {
 	if doc.Spec.Mode != string(policy.ModeObserve) && doc.Spec.Mode != string(policy.ModeBlock) {
 		return doc, errors.New("spec.mode 必须是 observe 或 block")
 	}
-	for _, r := range doc.Spec.Rules {
-		switch r.Then.Action {
-		case "deny", "redact":
-			// 事件名、动作与同步/可改写控制点统一交给 dlp.ValidateRuleEvents：
-			// redact 只在显式 scope.products 下、事件为已验证的可改写点时接受。
-		default:
-			return doc, errors.New("规则 " + r.ID + " 的 action 无效")
-		}
+	switch {
+	case doc.Spec.Detectors.Kind != 0:
+		return doc, errors.New("运行时策略不再接受 spec.detectors")
+	case doc.Spec.Rules.Kind != 0:
+		return doc, errors.New("运行时策略不再接受 spec.rules")
+	case doc.Spec.BuiltinRules.Kind != 0:
+		return doc, errors.New("运行时策略不再接受 spec.builtinRules")
 	}
-	rules := make([]dlp.Rule, 0, len(doc.Spec.Rules))
-	for _, r := range doc.Spec.Rules {
-		rules = append(rules, dlp.Rule{
-			ID:          r.ID,
-			Priority:    r.Priority,
-			Event:       r.When.Event,
-			Field:       r.When.Field,
-			Detector:    r.When.Detector,
-			Action:      r.Then.Action,
-			Replacement: r.Then.Replacement,
-		})
-	}
-	// 事件名、动作与同步控制点按产品目录校验；未知产品与未知事件明确拒绝。
-	if err := dlp.ValidateRuleEvents(doc.Spec.Mode, doc.Spec.Scope.Products, rules); err != nil {
+	if err := dlp.ValidateConfig(doc.Spec.Mode, doc.Spec.Scope.Products, nil, nil); err != nil {
 		return doc, err
-	}
-	// 含检测器的策略走 DLP 校验：非法正则、未知/禁用检测器和未知事件
-	// 都会在通用策略端点被拒绝，避免绕过敏感数据防护的配置校验。
-	if len(doc.Spec.Detectors) > 0 {
-		merged, err := dlp.MergeBuiltins(doc.Spec.Detectors)
-		if err != nil {
-			return doc, err
-		}
-		if err := dlp.ValidateConfig(doc.Spec.Mode, doc.Spec.Scope.Products, merged, rules); err != nil {
-			return doc, err
-		}
 	}
 	return doc, nil
 }

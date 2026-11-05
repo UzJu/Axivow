@@ -52,8 +52,6 @@ tags:
     description: Platform-owned Observe/Block policy lifecycle.
   - name: sensitive-protection
     description: Manageable sensitive data detectors, rules and DLP events.
-  - name: runtime-protection
-    description: Built-in runtime protection rules with an independent policy and mode.
   - name: actions
     description: Kill switch and recovery control actions.
   - name: audit
@@ -1622,11 +1620,11 @@ paths:
       tags: [runtime]
       x-permission: runtime:read
       description: |
-        Alerts aggregate repeated protection hits by dedup key. The list is
+        Alerts aggregate repeated AI detection hits by dedup key. The list is
         organization-scoped and ordered by `last_seen` descending. Responses
-        include bounded, redacted finding context (`reason`, `evidence`,
-        `control_point`, `rule_mode`, `decision_action`) and evidence event
-        IDs, never raw event bodies.
+        include bounded, redacted detection context (`reason`, `evidence`,
+        `control_point`, `decision_action`) and evidence event IDs, never raw
+        event bodies.
       parameters:
         - name: status
           in: query
@@ -2393,9 +2391,9 @@ paths:
       x-permission: policies:read
       description: |
         Returns the current detectors and DLP rules for the `sensitive_data`
-        policy category. Built-in runtime rules are managed by
-        `/runtime-protection` and are not part of this response. Before a
-        policy exists the response carries built-in detectors and no DLP rules.
+        policy category. Runtime detection is AI semantic and is not part of
+        this response. Before a policy exists the response carries built-in
+        detectors and no DLP rules.
       responses:
         '200':
           description: Sensitive data protection configuration
@@ -2413,9 +2411,8 @@ paths:
       description: |
         Merges custom detectors over the built-in defaults, validates patterns
         with Go RE2, and stores detectors and DLP rules as revision
-        `current_revision + 1`. Built-in runtime rules are not accepted here;
-        use `/runtime-protection`. The policy is not distributed until
-        published.
+        `current_revision + 1`. Runtime detection is AI semantic and is not
+        configured here. The policy is not distributed until published.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
       requestBody:
@@ -2501,83 +2498,6 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-
-  /runtime-protection:
-    get:
-      operationId: getRuntimeProtection
-      summary: Get the runtime protection configuration
-      tags: [runtime-protection]
-      x-permission: policies:read
-      description: |
-        Returns the built-in runtime rule catalog and the stored overrides for
-        the `runtime` policy category. Sensitive data detectors and DLP rules
-        are managed separately under `/sensitive-protection`.
-      responses:
-        '200':
-          description: Runtime protection configuration
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RuntimeProtectionConfig'
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-    put:
-      operationId: saveRuntimeProtection
-      summary: Save runtime protection as a new policy revision
-      tags: [runtime-protection]
-      x-permission: policies:draft
-      description: |
-        Accepts only `mode`, `scope` and `builtin_rules`. Detectors and DLP
-        rules belong to the sensitive-protection policy and are rejected here.
-        Omitted sections preserve the current runtime revision.
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RuntimeProtectionSaveRequest'
-      responses:
-        '200':
-          description: Revision saved
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RuntimeProtectionSaveResponse'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-
-  /runtime-protection/publish:
-    post:
-      operationId: publishRuntimeProtection
-      summary: Publish the current runtime protection revision
-      tags: [runtime-protection]
-      x-permission: policies:publish_observe
-      description: |
-        Requires `policies:publish_observe` for mode=observe, or
-        `policies:publish_block` for mode=block. Publishing affects only the
-        `runtime` policy category and never changes the sensitive policy.
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RuntimeProtectionPublishRequest'
-      responses:
-        '202':
-          description: Published policy
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Policy'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
 
   /sensitive-protection/validate:
     post:
@@ -5099,7 +5019,6 @@ components:
         - alert_id
         - dedup_key
         - protection_id
-        - rule_id
         - severity
         - status
         - count
@@ -5113,41 +5032,23 @@ components:
         alert_id: { type: string, format: uuid }
         dedup_key: { type: string, description: Organization-scoped aggregation key. }
         protection_id: { type: string }
-        rule_id: { type: string }
-        detection_source:
-          type: string
-          enum: [rule, ai, rule+ai, unknown]
-          description: |
-            Which detection layer produced this alert. `rule` is a deterministic
-            rule hit, `ai` is an AI contextual judgment hit without a rule,
-            `rule+ai` means both. `unknown` means the server did not report a
-            source; never infer it from the presence of an AI judgment.
         severity:
           $ref: '#/components/schemas/AlertSeverity'
-        rule_severity:
-          type: string
-          description: |
-            The built-in rule's own severity. `severity` is the effective alert
-            severity: the higher of the rule severity and the action floor, so
-            an observe-mode hit of a high rule is still high.
-        category: { type: string, description: Rule category reported by the agent. }
+        category: { type: string, description: AI detection category. }
         control_point:
           type: string
-          description: Native control point (for example PreToolUse) where the rule matched.
+          description: Native control point (for example PreToolUse) observed with the hit.
         decision_action:
           type: string
           description: |
             Agent decision action: denied, redacted, would_block or would_redact.
             An empty value means an older agent did not report it.
-        rule_mode:
-          type: string
-          description: Rule execution mode at decision time (observe or block).
         reason:
           type: string
-          description: Bounded, redacted reason reported with the matching finding.
+          description: Bounded, redacted AI detection reason.
         evidence:
           type: array
-          description: Bounded redacted evidence snippets from the matching finding.
+          description: Bounded redacted evidence snippets from the AI detection.
           items: { type: string }
         status: { $ref: '#/components/schemas/AlertStatus' }
         assignee_id: { type: [string, 'null'], format: uuid }
@@ -5175,8 +5076,8 @@ components:
         comment: { type: string, description: Latest triage comment. }
         judgment:
           description: |
-            Latest contextual AI judgment linked to this alert (by session+rule
-            for synchronous judgments, or by alert for asynchronous ones).
+            Latest contextual AI judgment linked to this alert (by session for
+            synchronous judgments, or by alert for asynchronous ones).
             Null or omitted means no judgment has been produced yet. This is an
             independent evidence axis; it never changes `status` or `severity`.
           oneOf:
@@ -6203,324 +6104,6 @@ components:
             control point.
         replacement: { type: string }
 
-    Detection:
-      type: object
-      description: |
-        Display-only detection metadata for a built-in rule. It describes what
-        the agent rulepack actually checks and its known blind spots; it does
-        not affect execution and is never written to policy YAML
-        (`spec.builtinRules` carries overrides only).
-      required: [method, signals, limitations]
-      properties:
-        method:
-          type: string
-          enum: [deterministic, heuristic]
-          description: >-
-            `deterministic`: fixed patterns, allowlists, path/URL normalization
-            or session state checks. `heuristic`: weighted keyword/feature
-            scoring or inferred facts. Neither value is a neural classifier or
-            an accuracy claim.
-        signals:
-          type: array
-          description: "Short statements of what the agent actually inspects."
-          items: { type: string }
-        limitations:
-          type: array
-          description: "Known blind spots, false-positive sources and coverage gaps."
-          items: { type: string }
-
-    RuleGuidance:
-      type: object
-      description: Backend-owned display metadata aligned with the rulepack; never stored in policy YAML.
-      required: [objective, attack_principle, attack_methods, defense_mechanism, examples]
-      properties:
-        objective: { type: string }
-        attack_principle: { type: string }
-        attack_methods:
-          type: array
-          items:
-            type: object
-            required: [title, description]
-            properties:
-              title: { type: string }
-              description: { type: string }
-        defense_mechanism: { type: string }
-        examples:
-          type: array
-          items:
-            type: object
-            required: [title, content]
-            properties:
-              title: { type: string }
-              content: { type: string }
-
-    BuiltinRuleState:
-      type: object
-      description: |
-        A built-in runtime rule with the saved policy override folded in.
-        Rules with `implemented: false` are planned catalog entries: they are
-        listed read-only and must never be enabled or set to block.
-      required:
-        - id
-        - category
-        - title
-        - description
-        - control_points
-        - default_mode
-        - severity
-        - implemented
-        - configurable
-        - detection
-        - guidance
-        - enabled
-        - mode
-        - source
-        - product_support
-      properties:
-        id:
-          type: string
-          description: "Stable rule ID, for example rt.command.download_exec."
-        category:
-          type: string
-          enum: [command, path, egress, injection, mcp, model, session, resource]
-        title: { type: string }
-        description: { type: string }
-        control_points:
-          type: array
-          items: { type: string }
-          description: "Event names the rule evaluates, for example PreToolUse."
-        default_mode:
-          type: string
-          enum: [observe, block]
-          description: "Mode used when the policy has no override."
-        severity:
-          type: string
-          enum: [low, medium, high, critical]
-        implemented:
-          type: boolean
-          description: "False for planned rules that the agent does not evaluate yet."
-        configurable:
-          type: boolean
-          description: "Whether the console may change enabled, mode and params. Matches implemented."
-        detection:
-          $ref: '#/components/schemas/Detection'
-        guidance:
-          $ref: '#/components/schemas/RuleGuidance'
-        enabled:
-          type: boolean
-          description: "Effective enabled state after applying the stored override."
-        mode:
-          type: string
-          enum: [observe, block]
-          description: >-
-            Effective execution mode: the stored override mode when present,
-            otherwise default_mode. Use `source` to tell whether it comes from
-            the policy or from the built-in default.
-        source:
-          type: string
-          enum: [default, policy]
-          description: "`policy` when the stored YAML has an override for this rule."
-        product_support:
-          type: array
-          description: |
-            Static per-product capability matrix, one entry for each registered
-            product (`claude-code`, `codex`, `cursor`, `kilocode`, `cline`,
-            `hermes`, `openclaw`, `qoder`, `qoder-cn`, `workbuddy`), in that
-            order. `block` is returned only for `claude-code` (end-to-end
-            verified) and `codex` (hook-process-level verification only; the
-            `reason` states that `codex exec` is not verified). Cursor,
-            Kilocode, Cline, Hermes, OpenClaw, Qoder, Qoder-CN and WorkBuddy
-            are never reported as `block` until their blocking path is verified
-            on a real endpoint; they return `unknown` when the required events
-            are visible, and `unsupported` when no required event exists.
-            `observe` is used for visible but non-synchronous control points
-            (for example Claude `PreModelSwitch` or `ModsAgentSpawn`). The
-            rule's effective `mode` still applies globally; this field does not
-            change execution mode.
-          items: { $ref: '#/components/schemas/ProductSupport' }
-        judgment_coverage:
-          type: object
-          description: |
-            Read-only AI contextual-judgment coverage for this rule. Coverage is
-            matched by event name: it only means AI may be able to provide advice
-            at that control point, not that a risk has been hit or excluded for a
-            specific alert. It never changes the rule's `enabled`/`mode` and is
-            not a per-rule AI switch. Older servers omit this field; the console
-            must then show "未上报" instead of treating the rule as uncovered.
-          properties:
-            sync_status:
-              type: string
-              enum: [covered, shadow, partial, uncovered, disabled, not_applicable, unknown]
-              description: >-
-                Synchronous AI fallback coverage: `covered` means the rule's
-                matched events can be judged synchronously; `shadow` means
-                conclusions are recorded without blocking; `partial` means only
-                some matched events/products are covered; `uncovered` means no
-                synchronous judgment is available; `disabled` means the sync
-                switch is off; `not_applicable` means the rule is planned or no
-                product supports synchronous judgment for it; `unknown` means
-                old/insufficient data or unreadable settings.
-            async_status:
-              type: string
-              enum: [available, disabled, unknown]
-              description: Whether asynchronous AI judgment could consume this rule's alerts.
-            decision_points:
-              type: array
-              description: Control points where a synchronous judgment could be consulted.
-              items: { type: string }
-            matched_events:
-              type: array
-              description: Rule event names that matched the configured judgment events.
-              items: { type: string }
-            products:
-              type: array
-              items:
-                type: object
-                properties:
-                  product: { type: string }
-                  status:
-                    type: string
-                    enum: [covered, shadow, partial, uncovered, disabled, not_applicable, unknown]
-                  control_points:
-                    type: array
-                    items: { type: string }
-                  matched_events:
-                    type: array
-                    items: { type: string }
-                  reason: { type: string }
-            stats:
-              type: object
-              properties:
-                total: { type: integer }
-                succeeded: { type: integer }
-                failed: { type: integer }
-                undetermined: { type: integer }
-                skipped: { type: integer }
-                last_judged_at: { type: string, format: date-time }
-        params:
-          type: object
-          additionalProperties: true
-          description: |
-            Effective rule params with defaults applied. Omitted for rules
-            without a param schema. Keys by rule:
-            - rt.mcp.tool_policy: `allowedServers`, `allowedTools` (string
-              arrays; exact match or `*` wildcard supported by the agent).
-            - rt.model.switch_allowlist: `allowedModels` (string array).
-            - rt.session.taint: `ttlSeconds` (integer, 60-86400, default 1800).
-            - rt.resource.abuse: `maxEventsPerMinute` (integer, 1-10000,
-              default 120).
-            - rt.injection.classifier: `threshold` (number, 0-1, default 0.6).
-            - rt.session.delegation: `maxDepth` (integer, 1-10, default 3).
-            - rt.model.usage_budget: `maxTokens` (integer, 1000-100000000,
-              default 1000000) and `maxCostUsd` (number, 0.01-1000, default 5).
-            `rt.session.goal_drift` has no params.
-          example:
-            allowedServers: ["github", "internal-*"]
-            allowedTools: ["github_search"]
-
-    ProductSupport:
-      type: object
-      description: |
-        A rule's capability on one product. Statuses are strictly ordered:
-        `block` is the only value that may be shown as blocked. `block` is
-        limited to `claude-code` (end-to-end verified) and `codex`
-        (hook-process-level verification only, with a non-empty `reason`);
-        `observe`, `unknown` and `unsupported` must not be presented as
-        enforced.
-      required: [product, status, control_points, reason]
-      properties:
-        product:
-          type: string
-          enum:
-            - claude-code
-            - codex
-            - cursor
-            - kilocode
-            - cline
-            - hermes
-            - openclaw
-            - qoder
-            - qoder-cn
-            - workbuddy
-          description: "Registered product identifier."
-        status:
-          type: string
-          enum: [block, observe, unsupported, unknown]
-          description: >-
-            `block`: the product completed blocking verification (claude-code
-            end-to-end; codex hook-process only). `observe`: events are visible
-            but only would_block can be produced. `unsupported`: the product
-            lacks the required event/control point. `unknown`: events are
-            visible but blocking is not verified on a real endpoint; never
-            render as blocked.
-        control_points:
-          type: array
-          description: >-
-            Native event names for this product that back the status (for
-            example `PreToolUse`, `preToolUse`, `pre_tool_call`). Empty for
-            `unsupported`.
-          items: { type: string }
-        reason:
-          type: string
-          description: >-
-            Why the status is not a verified `block`, or an empty string for a
-            fully verified `block`. Codex hook-level `block` always carries
-            "仅 hook 进程级验证，真实 codex exec 未完成"; other non-block
-            statuses explain the limitation. Unknown always explains that the
-            product is not verified and must not be marked as blocked.
-
-    BuiltinRuleOverride:
-      type: object
-      required: [id]
-      properties:
-        id:
-          type: string
-          description: "Must match a built-in rule ID."
-        enabled:
-          type: boolean
-          description: >-
-            Override enabled state. Omitted means the rule default. Planned
-            (implemented=false) rules reject enabled=true.
-        mode:
-          type: string
-          enum: ["", observe, block]
-          default: ""
-          description: >-
-            Override mode. Empty means the rule default. Planned rules reject
-            block. `rt.mcp.tool_policy` and `rt.model.switch_allowlist` also
-            require a non-empty allowlist for block; every block must sit on a
-            validated synchronous control point. `rt.model.switch_allowlist`
-            is currently block-ineligible because PreModelSwitch is not a
-            validated synchronous control point, so only observe is accepted.
-            `rt.session.delegation` is block-ineligible because ModsAgentSpawn
-            is an observe-only event. `rt.session.goal_drift` and
-            `rt.model.usage_budget` may block on the validated PreToolUse
-            control point.
-        params:
-          type: object
-          additionalProperties: true
-          description: |
-            Rule params override written to `spec.builtinRules[].params`.
-            Validated per rule: unknown keys, wrong types and out-of-range
-            values are rejected with code `invalid_builtin_rules`. Omitted means
-            defaults. Values equal to defaults are normalized away. Keys by
-            rule:
-            - rt.mcp.tool_policy: `allowedServers`, `allowedTools` (non-empty
-              strings; `*` suffix/prefix wildcards).
-            - rt.model.switch_allowlist: `allowedModels` (non-empty strings;
-              `*` prefix/suffix wildcards).
-            - rt.session.taint: `ttlSeconds` (integer 60-86400).
-            - rt.resource.abuse: `maxEventsPerMinute` (integer 1-10000).
-            - rt.injection.classifier: `threshold` (number 0-1).
-            - rt.session.delegation: `maxDepth` (integer 1-10).
-            - rt.model.usage_budget: `maxTokens` (integer 1000-100000000) and
-              `maxCostUsd` (number 0.01-1000).
-            `rt.session.goal_drift` accepts no params.
-          example:
-            allowedServers: ["github"]
-            allowedTools: ["github_search"]
-
-
     SensitiveProtectionConfig:
       type: object
       required: [policy_id, policy_name, mode, status, current_revision, detectors, rules, capture_original]
@@ -6570,7 +6153,7 @@ components:
           items: { $ref: '#/components/schemas/DlpDetector' }
         rules:
           type: array
-          description: Omitted preserves the current DLP rules. Built-in runtime rules are managed by /runtime-protection and are rejected here.
+          description: Omitted preserves the current DLP rules. Runtime detection rules are not accepted here.
           items: { $ref: '#/components/schemas/DlpRule' }
         capture_original:
           type: boolean
@@ -6648,90 +6231,6 @@ components:
                 max_input_tokens: { type: integer, minimum: 1000, maximum: 32000 }
                 idle_timeout_seconds: { type: integer, minimum: 60, maximum: 86400, description: Sessions idle longer than this receive a final summary target. }
         updated_at: { type: string, format: date-time }
-
-    RuntimeProtectionConfig:
-      type: object
-      required: [policy_id, policy_name, mode, status, current_revision, scope, builtin_rules]
-      properties:
-        policy_id: { type: string }
-        policy_name: { type: string }
-        mode: { $ref: '#/components/schemas/PolicyMode' }
-        status:
-          type: string
-          enum: [draft, validated, observe_published, block_published, superseded, rolled_back]
-        current_revision: { type: integer }
-        scope:
-          type: object
-          properties:
-            products:
-              type: array
-              items: { type: string }
-        builtin_rules:
-          type: array
-          items: { $ref: '#/components/schemas/BuiltinRuleState' }
-        judgment:
-          type: object
-          description: |
-            AI contextual-judgment sync overview for this organization (GET
-            response only). Older servers omit it; the console must treat it as
-            unknown instead of assuming judgment is off.
-          properties:
-            sync_enabled:
-              type: boolean
-              description: Whether synchronous AI fallback is enabled for pre-action control points.
-            async_enabled:
-              type: boolean
-              description: Whether the organization has enabled asynchronous alert judgment.
-            async_available:
-              type: boolean
-              description: Whether the server's asynchronous judgment Worker is enabled.
-            shadow:
-              type: boolean
-              description: When true, synchronous conclusions are recorded but never block.
-            events:
-              type: array
-              description: Events configured for synchronous judgment.
-              items: { type: string }
-            updated_at: { type: string, format: date-time }
-            async_status:
-              type: string
-              enum: [available, disabled, unknown]
-              description: Whether the asynchronous judgment pipeline is available.
-
-    RuntimeProtectionSaveRequest:
-      type: object
-      required: [mode]
-      properties:
-        mode: { $ref: '#/components/schemas/PolicyMode' }
-        scope:
-          type: object
-          description: Omitted preserves the current runtime scope.
-          properties:
-            products:
-              type: array
-              items: { type: string }
-        builtin_rules:
-          type: array
-          description: Omitted preserves the current runtime rule overrides.
-          items: { $ref: '#/components/schemas/BuiltinRuleOverride' }
-
-    RuntimeProtectionSaveResponse:
-      type: object
-      required: [policy_id, revision, hash, yaml, builtin_rules]
-      properties:
-        policy_id: { type: string }
-        revision: { type: integer }
-        hash: { type: string }
-        yaml: { type: string }
-        builtin_rules:
-          type: array
-          items: { $ref: '#/components/schemas/BuiltinRuleState' }
-
-    RuntimeProtectionPublishRequest:
-      type: object
-      required: [mode]
-      properties:
-        mode: { $ref: '#/components/schemas/PolicyMode' }
 
     SensitivePatternTestRequest:
       type: object

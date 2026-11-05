@@ -90,22 +90,6 @@ func TestHookMemoryEventCoverageAndHash(t *testing.T) {
 		t.Fatalf("file_hash_state = %#v", fields["file_hash_state"])
 	}
 
-	states := map[string]runtime.CoverageState{}
-	for _, c := range records[0].Coverage {
-		states[c.Path] = c.State
-	}
-	if states["file_path"] != runtime.CoverageObserved {
-		t.Fatalf("file_path 覆盖 = %q", states["file_path"])
-	}
-	if states["file_hash"] != runtime.CoverageObserved {
-		t.Fatalf("file_hash 覆盖 = %q", states["file_hash"])
-	}
-	for _, missing := range []string{"memory_type", "load_reason", "globs", "trigger_file_path", "parent_file_path"} {
-		if states[missing] != runtime.CoverageNotCollected {
-			t.Errorf("缺失字段 %s 覆盖 = %q，期望 not_collected", missing, states[missing])
-		}
-	}
-
 	recordJSON, err := json.Marshal(records)
 	if err != nil {
 		t.Fatal(err)
@@ -125,16 +109,6 @@ func TestHookFileChangedMissingFileHash(t *testing.T) {
 	}
 	if records[0].Fields["file_hash_state"] != "not_collected" {
 		t.Fatalf("file_hash_state = %#v", records[0].Fields["file_hash_state"])
-	}
-	states := map[string]runtime.CoverageState{}
-	for _, c := range records[0].Coverage {
-		states[c.Path] = c.State
-	}
-	if states["file_hash"] != runtime.CoverageNotCollected {
-		t.Fatalf("file_hash 覆盖 = %q，期望 not_collected", states["file_hash"])
-	}
-	if states["event"] != runtime.CoverageObserved {
-		t.Fatalf("event 覆盖 = %q", states["event"])
 	}
 }
 

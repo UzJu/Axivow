@@ -11,12 +11,11 @@ import (
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
-	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
-// brandReason 复用共享 ruleexec 的品牌规则，避免测试里手写前缀漂移。
-func brandReason(reason string) string { return ruleexec.BrandReason(reason) }
+// brandReason 复用 runtime 的品牌规则，避免测试里手写前缀漂移。
+func brandReason(reason string) string { return runtime.BrandReason(reason) }
 
 const (
 	fixtureSessionID = "0193f0c2-7c1a-7c3e-9d2a-3f6b1c8e4a10"
@@ -86,10 +85,10 @@ func assertOnlyKeys(t *testing.T, m map[string]any, keys ...string) {
 	}
 }
 
-func writeDecisionJSON(t *testing.T, e HookEvent, d runtime.Decision, redacted json.RawMessage) []byte {
+func writeDecisionJSON(t *testing.T, e HookEvent, d runtime.Decision) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := writeDecision(&buf, e, d, redacted); err != nil {
+	if err := writeDecision(&buf, e, d); err != nil {
 		t.Fatalf("writeDecision 返回错误: %v", err)
 	}
 	return buf.Bytes()
@@ -97,7 +96,7 @@ func writeDecisionJSON(t *testing.T, e HookEvent, d runtime.Decision, redacted j
 
 func assertEmptyOutput(t *testing.T, e HookEvent, d runtime.Decision) {
 	t.Helper()
-	if got := writeDecisionJSON(t, e, d, json.RawMessage(`{"command":"grep x"}`)); len(got) != 0 {
+	if got := writeDecisionJSON(t, e, d); len(got) != 0 {
 		t.Fatalf("%s 决策 %+v 应输出空，实际: %s", e.HookEventName, d, got)
 	}
 }
@@ -222,7 +221,7 @@ func TestNormalizeCoversDeclaredFieldSet(t *testing.T) {
 
 func TestPreToolUseDenyOutput(t *testing.T) {
 	got := writeDecisionJSON(t, loadFixture(t, "pre_tool_use"),
-		runtime.Decision{Action: runtime.ActionDeny, Reason: "命中策略规则：rule-1"}, nil)
+		runtime.Decision{Action: runtime.ActionDeny, Reason: "命中策略规则：rule-1"})
 	out := decodeOutput(t, got)
 	assertOnlyKeys(t, out, "hookSpecificOutput")
 	hso := hookSpecific(t, out)
@@ -240,12 +239,12 @@ func TestPreToolUseDenyOutput(t *testing.T) {
 
 func TestDenyWithoutPolicyReasonUsesFallback(t *testing.T) {
 	hso := hookSpecific(t, decodeOutput(t, writeDecisionJSON(t, loadFixture(t, "pre_tool_use"),
-		runtime.Decision{Action: runtime.ActionDeny}, nil)))
+		runtime.Decision{Action: runtime.ActionDeny})))
 	if hso["permissionDecisionReason"] != brandReason("策略拒绝，无附加原因") {
 		t.Fatalf("PreToolUse deny 缺少兜底 reason: %v", hso)
 	}
 	out := decodeOutput(t, writeDecisionJSON(t, loadFixture(t, "user_prompt_submit"),
-		runtime.Decision{Action: runtime.ActionDeny}, nil))
+		runtime.Decision{Action: runtime.ActionDeny}))
 	if out["reason"] != brandReason("策略阻止，无附加原因") {
 		t.Fatalf("UserPromptSubmit block 缺少兜底 reason: %v", out)
 	}
@@ -255,131 +254,10 @@ func TestPreToolUseAllowEmitsNothing(t *testing.T) {
 	assertEmptyOutput(t, loadFixture(t, "pre_tool_use"), runtime.Decision{})
 }
 
-func TestPreToolUseRedactAllowsInApprovalFreeModes(t *testing.T) {
-	for _, mode := range []string{permissionModeBypassPermissions, permissionModeAcceptEdits} {
-		t.Run(mode, func(t *testing.T) {
-			e := loadFixture(t, "pre_tool_use")
-			e.PermissionMode = mode
-			input := map[string]any{"command": `grep -rn "[已脱敏:api_key]" src/`, "timeout_ms": 120000}
-			got := writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionRedact}, redactedToolInput(input, "***"))
-			hso := hookSpecific(t, decodeOutput(t, got))
-			// 官方 allow 示例只含 permissionDecision 与 updatedInput。
-			assertOnlyKeys(t, hso, "hookEventName", "permissionDecision", "updatedInput")
-			if hso["hookEventName"] != "PreToolUse" || hso["permissionDecision"] != "allow" {
-				t.Fatalf("allow 输出错误: %v", hso)
-			}
-			updated, _ := hso["updatedInput"].(map[string]any)
-			if updated["command"] != `grep -rn "***" src/` {
-				t.Fatalf("updatedInput = %v", hso["updatedInput"])
-			}
-		})
-	}
-}
-
-func TestPreToolUseRedactDowngradesWithoutAutoApproval(t *testing.T) {
-	for _, mode := range []string{"default", ""} {
-		t.Run("mode="+mode, func(t *testing.T) {
-			e := loadFixture(t, "pre_tool_use")
-			e.PermissionMode = mode
-			redacted := redactedToolInput(map[string]any{"command": "ls [已脱敏:api_key]"}, "***")
-			hso := hookSpecific(t, decodeOutput(t,
-				writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionRedact, Reason: "rule-1"}, redacted)))
-			if hso["permissionDecision"] != "deny" {
-				t.Fatalf("permission_mode=%q 时 redact 必须降级为 deny: %v", mode, hso)
-			}
-			reason, _ := hso["permissionDecisionReason"].(string)
-			if !strings.Contains(reason, "审批") || !strings.Contains(reason, "改写") {
-				t.Fatalf("降级 deny 的 reason 应说明需要审批且无法自动改写: %q", reason)
-			}
-			if _, ok := hso["updatedInput"]; ok {
-				t.Fatal("降级 deny 不应输出 updatedInput")
-			}
-		})
-	}
-}
-
-func TestPreToolUseRedactRejectsUnsafeBashInput(t *testing.T) {
-	cases := []struct {
-		name   string
-		tool   string
-		input  any
-		marker string
-	}{
-		{"bash-missing-command", toolBash, map[string]any{"timeout_ms": 120000}, "command"},
-		{"bash-non-string-command", toolBash, map[string]any{"command": 42}, "command"},
-		{"apply-patch-missing-command", toolApplyPatch, map[string]any{"patch": "***"}, "command"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			e := loadFixture(t, "pre_tool_use")
-			e.PermissionMode = permissionModeBypassPermissions
-			e.ToolName = tc.tool
-			hso := hookSpecific(t, decodeOutput(t,
-				writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionRedact}, redactedToolInput(tc.input, ""))))
-			if hso["permissionDecision"] != "deny" {
-				t.Fatalf("%s 必须 deny: %v", tc.tool, hso)
-			}
-			assertOnlyKeys(t, hso, "hookEventName", "permissionDecision", "permissionDecisionReason")
-			if reason, _ := hso["permissionDecisionReason"].(string); !strings.Contains(reason, tc.marker) {
-				t.Fatalf("reason 应说明无法安全改写 (%q): %q", tc.marker, reason)
-			}
-		})
-	}
-}
-
-func TestPreToolUseRedactAllowsMCPObjectRewrite(t *testing.T) {
-	e := loadFixture(t, "pre_tool_use")
-	e.PermissionMode = permissionModeBypassPermissions
-	e.ToolName = "mcp__jira__create_issue"
-	input := map[string]any{
-		"summary": "token=[已脱敏:api_key]",
-		"fields":  map[string]any{"labels": []any{"[已脱敏:api_key]"}},
-	}
-	hso := hookSpecific(t, decodeOutput(t,
-		writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionRedact}, redactedToolInput(input, "***"))))
-	if hso["permissionDecision"] != "allow" {
-		t.Fatalf("MCP 对象改写应 allow: %v", hso)
-	}
-	want := `{"fields":{"labels":["***"]},"summary":"token=***"}`
-	if got, _ := json.Marshal(hso["updatedInput"]); string(got) != want {
-		t.Fatalf("updatedInput = %s，期望 %s", got, want)
-	}
-}
-
-func TestPreToolUseRedactRejectsUnsafeInput(t *testing.T) {
-	cases := []struct {
-		name     string
-		tool     string
-		redacted json.RawMessage
-		marker   string
-	}{
-		{"non-object-array", "mcp__jira__create_issue", json.RawMessage(`["a"]`), "JSON 对象"},
-		{"non-object-string", "mcp__jira__create_issue", json.RawMessage(`"text"`), "JSON 对象"},
-		{"unserializable", "mcp__jira__create_issue", nil, "序列化"},
-		{"missing-tool-name", "", json.RawMessage(`{"command":"ls"}`), "tool_name"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			e := loadFixture(t, "pre_tool_use")
-			e.PermissionMode = permissionModeBypassPermissions
-			e.ToolName = tc.tool
-			hso := hookSpecific(t, decodeOutput(t,
-				writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionRedact}, tc.redacted)))
-			if hso["permissionDecision"] != "deny" {
-				t.Fatalf("必须 deny: %v", hso)
-			}
-			assertOnlyKeys(t, hso, "hookEventName", "permissionDecision", "permissionDecisionReason")
-			if reason, _ := hso["permissionDecisionReason"].(string); !strings.Contains(reason, tc.marker) {
-				t.Fatalf("reason 应包含 %q: %q", tc.marker, reason)
-			}
-		})
-	}
-}
-
 func TestPermissionRequestOnlyDenies(t *testing.T) {
 	e := loadFixture(t, "permission_request")
 	out := decodeOutput(t, writeDecisionJSON(t, e,
-		runtime.Decision{Action: runtime.ActionDeny, Reason: "命中策略规则：rule-2"}, nil))
+		runtime.Decision{Action: runtime.ActionDeny, Reason: "命中策略规则：rule-2"}))
 	assertOnlyKeys(t, out, "hookSpecificOutput")
 	hso := hookSpecific(t, out)
 	assertOnlyKeys(t, hso, "hookEventName", "decision")
@@ -398,26 +276,23 @@ func TestPermissionRequestOnlyDenies(t *testing.T) {
 		t.Fatal("PermissionRequest 不应输出 permissionDecision")
 	}
 	assertEmptyOutput(t, e, runtime.Decision{})
-	assertEmptyOutput(t, e, runtime.Decision{Action: runtime.ActionRedact})
 }
 
 func TestUserPromptSubmitBlocksOnDeny(t *testing.T) {
 	e := loadFixture(t, "user_prompt_submit")
 	out := decodeOutput(t, writeDecisionJSON(t, e,
-		runtime.Decision{Action: runtime.ActionDeny, Reason: "命中策略规则：rule-3"}, nil))
+		runtime.Decision{Action: runtime.ActionDeny, Reason: "命中策略规则：rule-3"}))
 	assertOnlyKeys(t, out, "decision", "reason")
 	if out["decision"] != "block" || out["reason"] != brandReason("命中策略规则：rule-3") {
 		t.Fatalf("UserPromptSubmit block 输出错误: %v", out)
 	}
 	assertEmptyOutput(t, e, runtime.Decision{})
-	assertEmptyOutput(t, e, runtime.Decision{Action: runtime.ActionRedact})
 }
 
 func TestObserveOnlyEventsEmitNothing(t *testing.T) {
 	decisions := []runtime.Decision{
 		{},
 		{Action: runtime.ActionDeny, Reason: "命中策略规则：rule-4"},
-		{Action: runtime.ActionRedact, Replacement: "***"},
 	}
 	for _, file := range []string{
 		"session_start", "session_end", "post_tool_use", "pre_compact", "post_compact",
@@ -467,26 +342,12 @@ func TestParseHookEventRejectsMalformedInput(t *testing.T) {
 		// 解析失败后不得向 stdout 写任何内容（契约 §6 fail-open）：即使调用方
 		// 误用零值事件，writeDecision 对未知事件名也保持空输出。
 		var stdout bytes.Buffer
-		if err := writeDecision(&stdout, HookEvent{}, runtime.Decision{Action: runtime.ActionDeny}, nil); err != nil {
+		if err := writeDecision(&stdout, HookEvent{}, runtime.Decision{Action: runtime.ActionDeny}); err != nil {
 			t.Fatal(err)
 		}
 		if stdout.Len() != 0 {
 			t.Fatalf("解析失败后 stdout 应为空，实际 %q", stdout.String())
 		}
-	}
-}
-
-func TestRedactedToolInput(t *testing.T) {
-	if got := redactedToolInput(nil, "***"); got != nil {
-		t.Fatalf("nil 输入应返回 nil，得到 %s", got)
-	}
-	got := redactedToolInput(map[string]any{"command": "cat [已脱敏:api_key]"}, "***")
-	var decoded map[string]any
-	if err := json.Unmarshal(got, &decoded); err != nil || decoded["command"] != "cat ***" {
-		t.Fatalf("占位符未替换: %v (%v)", decoded, err)
-	}
-	if got := redactedToolInput(func() {}, ""); got != nil {
-		t.Fatalf("无法序列化的值应返回 nil，得到 %s", got)
 	}
 }
 
@@ -496,7 +357,7 @@ func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("写入�
 
 func TestWriteDecisionPropagatesWriteError(t *testing.T) {
 	err := writeDecision(failingWriter{}, loadFixture(t, "pre_tool_use"),
-		runtime.Decision{Action: runtime.ActionDeny, Reason: "rule-5"}, nil)
+		runtime.Decision{Action: runtime.ActionDeny, Reason: "rule-5"})
 	if err == nil {
 		t.Fatal("writer 失败时 writeDecision 应返回错误")
 	}

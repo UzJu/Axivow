@@ -108,8 +108,7 @@ func TestCapabilitiesRequireInstalledManagedHooks(t *testing.T) {
 	}
 }
 
-// M1 契约的 5 个同步事件在安装后必须上报 supported + block；只有 PreToolUse
-// 额外支持改写（redact）。
+// M1 契约的 5 个同步事件在安装后必须上报 supported + block。
 func TestCapabilitiesAdvertiseM1SynchronousEvents(t *testing.T) {
 	dir := t.TempDir()
 	settings := filepath.Join(dir, "settings.json")
@@ -128,10 +127,6 @@ func TestCapabilitiesAdvertiseM1SynchronousEvents(t *testing.T) {
 		actions := strings.Join(capability.Actions, ",")
 		if !strings.Contains(actions, "block") {
 			t.Errorf("hook:%s actions = %v，期望包含 block", event, capability.Actions)
-		}
-		wantRedact := event == "PreToolUse"
-		if strings.Contains(actions, "redact") != wantRedact {
-			t.Errorf("hook:%s actions = %v，redact 期望=%v", event, capability.Actions, wantRedact)
 		}
 	}
 }

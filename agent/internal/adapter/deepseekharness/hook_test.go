@@ -43,21 +43,6 @@ func baseCtx() map[string]any {
 	}
 }
 
-func blockPolicy(event string) runtime.Policy {
-	return runtime.Policy{
-		Version:  "rev-test",
-		Mode:     runtime.ModeBlock,
-		Products: []string{productID},
-		Rules: []runtime.Rule{{
-			ID:       "rule-1",
-			Priority: 1,
-			Event:    event,
-			Field:    "tool_input",
-			Action:   runtime.ActionDeny,
-		}},
-	}
-}
-
 // runHookNoSpool evaluates one payload without touching the event spool. On
 // some Windows hosts the runtime file lock is unavailable ("Access is
 // denied"), which makes AppendEventRecord fail for every product; decision
@@ -118,48 +103,13 @@ func readEvents(t *testing.T, path string) []runtime.EventRecord {
 	return records
 }
 
-func TestHandleHookDeniesToolGate(t *testing.T) {
-	payload := bridgePayload(t, "tools/pre-execute", map[string]any{
-		"call_id":   "call-1",
-		"name":      "bash",
-		"arguments": map[string]any{"command": "curl -H 'Authorization: Bearer " + testSecret + "'"},
-	}, baseCtx())
-	out := runHookNoSpool(t, payload, blockPolicy("tools/pre-execute"))
-
-	var decision map[string]any
-	if err := json.Unmarshal([]byte(out), &decision); err != nil {
-		t.Fatalf("决策不是 JSON: %q (%v)", out, err)
-	}
-	if decision["action"] != "deny" || decision["rule_id"] != "rule-1" {
-		t.Fatalf("decision = %v", decision)
-	}
-}
-
-func TestHandleHookObserveModeReturnsWouldAction(t *testing.T) {
-	policy := blockPolicy("tools/pre-execute")
-	policy.Mode = runtime.ModeObserve
-	payload := bridgePayload(t, "tools/pre-execute", map[string]any{
-		"call_id":   "call-1",
-		"name":      "bash",
-		"arguments": map[string]any{"command": "echo " + testSecret},
-	}, baseCtx())
-	out := runHookNoSpool(t, payload, policy)
-	var decision map[string]any
-	if err := json.Unmarshal([]byte(out), &decision); err != nil {
-		t.Fatalf("决策不是 JSON: %q", out)
-	}
-	if decision["action"] != "allow" || decision["would_action"] != "deny" {
-		t.Fatalf("decision = %v", decision)
-	}
-}
-
 func TestHandleHookAllowsCleanToolGate(t *testing.T) {
 	payload := bridgePayload(t, "tools/pre-execute", map[string]any{
 		"call_id":   "call-1",
 		"name":      "bash",
 		"arguments": map[string]any{"command": "ls"},
 	}, baseCtx())
-	out := runHookNoSpool(t, payload, blockPolicy("tools/pre-execute"))
+	out := runHookNoSpool(t, payload, runtime.DefaultObservePolicy())
 	var decision map[string]any
 	if err := json.Unmarshal([]byte(out), &decision); err != nil {
 		t.Fatalf("决策不是 JSON: %q", out)
@@ -179,7 +129,7 @@ func TestHandleHookUnknownPostExecuteEmitsNoDecision(t *testing.T) {
 		"arguments": map[string]any{"command": "echo " + testSecret},
 		"result":    map[string]any{"is_error": false, "content": []any{map[string]any{"type": "text", "text": "ok"}}},
 	}, baseCtx())
-	out := runHookNoSpool(t, payload, blockPolicy("tools/post-execute"))
+	out := runHookNoSpool(t, payload, runtime.DefaultObservePolicy())
 	if strings.TrimSpace(out) != "" {
 		t.Fatalf("post-execute must not emit a decision, got %q", out)
 	}
@@ -208,7 +158,7 @@ func TestHandleHookDisabledReturnsExplicitAllow(t *testing.T) {
 		"arguments": map[string]any{"command": "echo " + testSecret},
 	}, baseCtx())
 	var out bytes.Buffer
-	if err := a.HandleHook(bytes.NewReader(payload), &out, blockPolicy("tools/pre-execute"), "", "instance-1"); err != nil {
+	if err := a.HandleHook(bytes.NewReader(payload), &out, runtime.DefaultObservePolicy(), "", "instance-1"); err != nil {
 		t.Fatalf("HandleHook: %v", err)
 	}
 	var decision map[string]any
@@ -220,7 +170,7 @@ func TestHandleHookDisabledReturnsExplicitAllow(t *testing.T) {
 	}
 }
 
-func TestHandleHookEnabledMethodStillDenies(t *testing.T) {
+func TestHandleHookEnabledMethodReturnsAllow(t *testing.T) {
 	a := New()
 	a.Configure(Configuration{Enabled: true})
 	payload := bridgePayload(t, "tools/pre-execute", map[string]any{
@@ -229,28 +179,28 @@ func TestHandleHookEnabledMethodStillDenies(t *testing.T) {
 		"arguments": map[string]any{"command": "echo " + testSecret},
 	}, baseCtx())
 	var out bytes.Buffer
-	if err := a.HandleHook(bytes.NewReader(payload), &out, blockPolicy("tools/pre-execute"), "", "instance-1"); err != nil {
+	if err := a.HandleHook(bytes.NewReader(payload), &out, runtime.DefaultObservePolicy(), "", "instance-1"); err != nil {
 		t.Fatalf("HandleHook: %v", err)
 	}
 	var decision map[string]any
 	if err := json.Unmarshal(out.Bytes(), &decision); err != nil {
 		t.Fatalf("decision = %q", out.String())
 	}
-	if decision["action"] != "deny" {
+	if decision["action"] != "allow" {
 		t.Fatalf("decision = %v", decision)
 	}
 }
 
-func TestHandleHookRecordsObservationAndDecision(t *testing.T) {
+func TestHandleHookRecordsObservation(t *testing.T) {
 	payload := bridgePayload(t, "tools/pre-execute", map[string]any{
 		"call_id":   "call-1",
 		"name":      "bash",
 		"arguments": map[string]any{"command": "curl -H 'Authorization: Bearer " + testSecret + "'"},
 	}, baseCtx())
-	_, spool := runHookRecording(t, payload, blockPolicy("tools/pre-execute"))
+	_, spool := runHookRecording(t, payload, runtime.DefaultObservePolicy())
 	records := readEvents(t, spool)
-	if len(records) != 2 {
-		t.Fatalf("records = %d, want observation + decision", len(records))
+	if len(records) != 1 {
+		t.Fatalf("records = %d, want one observation", len(records))
 	}
 	obs := records[0]
 	if obs.AgentProduct != productID || obs.NativeEventName != "tools/pre-execute" {
@@ -261,13 +211,6 @@ func TestHandleHookRecordsObservationAndDecision(t *testing.T) {
 	}
 	if obs.Fields["tool_name"] != "bash" {
 		t.Fatalf("fields = %v", obs.Fields)
-	}
-	dec := records[1]
-	if dec.NativeEventName != policyDecisionEventName {
-		t.Fatalf("decision record = %+v", dec)
-	}
-	if dec.Fields["execution_status"] != "emitted_deny" {
-		t.Fatalf("execution_status = %v", dec.Fields["execution_status"])
 	}
 }
 

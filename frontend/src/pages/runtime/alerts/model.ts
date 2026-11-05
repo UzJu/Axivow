@@ -1,8 +1,6 @@
 import dayjs from 'dayjs';
 import type {
   RuntimeAlert,
-  RuntimeAlertRuleDetection,
-  RuntimeAlertRuleInfo,
   RuntimeAlertScope,
 } from '@/services/axivow/alerts';
 
@@ -60,7 +58,7 @@ export const alertEffectMeta: Record<string, AlertMeta> = {
   not_applied: {
     label: '策略未应用',
     color: 'orange',
-    note: '规则已命中，但策略决定未应用到运行时；工具是否执行必须依据工具返回，不能据此判定未执行。',
+    note: '检测已命中，但策略决定未应用到运行时；工具是否执行必须依据工具返回，不能据此判定未执行。',
   },
   failed: { label: '执行失败', color: 'red' },
 };
@@ -139,46 +137,6 @@ export function agentProductLabel(product?: string): string {
   return alertProductLabels[value] ?? value;
 }
 
-/** 规则执行模式；空值表示旧数据未上报，不得当作观察或拦截。 */
-export const alertRuleModeMeta: Record<string, AlertMeta> = {
-  block: { label: '拦截', color: 'red' },
-  observe: { label: '观察', color: 'blue' },
-};
-
-export function ruleModeMeta(mode?: string): AlertMeta {
-  if (!mode) return { label: '未上报', color: 'default' };
-  return alertRuleModeMeta[mode] ?? { label: mode, color: 'default' };
-}
-
-export function detectionMethodMeta(method?: string): AlertMeta {
-  if (method === 'deterministic') {
-    return { label: '确定性（deterministic）', color: 'blue' };
-  }
-  if (method === 'heuristic') {
-    return { label: '启发式（heuristic）', color: 'gold' };
-  }
-  return { label: method || '未上报', color: 'default' };
-}
-
-/** 规则标题：优先用 builtin_rules 目录，目录缺失或失败时回退 rule_id。 */
-export function ruleTitle(
-  ruleId: string | undefined,
-  catalog?: ReadonlyMap<string, RuntimeAlertRuleInfo>,
-): string {
-  const id = ruleId?.trim();
-  if (!id) return '—';
-  const title = catalog?.get(id)?.title?.trim();
-  return title || id;
-}
-
-export function ruleDetection(
-  ruleId: string | undefined,
-  catalog?: ReadonlyMap<string, RuntimeAlertRuleInfo>,
-): RuntimeAlertRuleDetection | undefined {
-  const id = ruleId?.trim();
-  return id ? catalog?.get(id)?.detection : undefined;
-}
-
 export type AlertConclusionTone = 'success' | 'warning' | 'info' | 'error';
 
 export type AlertConclusion = {
@@ -210,7 +168,7 @@ export function conclusionMeta(
     case 'would_block':
       return {
         title: '未实际阻断',
-        description: '规则当前为观察模式，已记录命中但未阻止。',
+        description: '策略当前为观察模式，已记录命中但未阻止。',
         tone: 'warning',
       };
     case 'redacted':
@@ -224,7 +182,7 @@ export function conclusionMeta(
     case 'would_redact':
       return {
         title: '未实际改写（观察模式）',
-        description: '规则当前为观察模式，已记录命中但未改写。',
+        description: '策略当前为观察模式，已记录命中但未改写。',
         tone: 'warning',
       };
     default: {

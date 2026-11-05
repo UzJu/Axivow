@@ -21,16 +21,14 @@ func TestListAlertJudgmentsIncludesSynchronousMatch(t *testing.T) {
 	_, store, _ := newTestServer(t)
 	ctx := context.Background()
 	orgID, endpointID := seedAlertTestData(t, store)
-	if n, err := store.IngestEvents(ctx, orgID, makeAlertEvents(t, endpointID)); err != nil || n != 3 {
-		t.Fatalf("IngestEvents n=%d err=%v", n, err)
-	}
+	seedAlertFixtures(t, store, orgID, endpointID)
 	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
 	if err != nil {
 		t.Fatalf("ListAlerts: %v", err)
 	}
 	var alert runtime.Alert
 	for _, item := range page.Items {
-		if item.RuleID == "rule-1" {
+		if item.Category == "prompt_injection" {
 			alert = item
 		}
 	}
@@ -41,8 +39,8 @@ func TestListAlertJudgmentsIncludesSynchronousMatch(t *testing.T) {
 	base := time.Date(2026, 11, 1, 0, 5, 0, 0, time.UTC)
 	syncItem, err := store.SaveDirect(ctx, judgment.Judgment{
 		OrganizationID: orgID, AlertID: "", EventID: "sync-judgment",
-		SessionID: alert.Scope.SessionID, RuleID: alert.RuleID,
-		Status: judgment.StatusSucceeded, Verdict: judgment.VerdictSuspicious,
+		SessionID: alert.Scope.SessionID,
+		Status:    judgment.StatusSucceeded, Verdict: judgment.VerdictSuspicious,
 		RiskScore: 55, Confidence: 0.7, RecommendedAction: "review",
 		TriggerKind: judgment.TriggerPolicyDecision, PromptVersion: judgment.PromptVersion,
 		ModelProfile: "test", CreatedAt: base, UpdatedAt: base,
@@ -52,8 +50,8 @@ func TestListAlertJudgmentsIncludesSynchronousMatch(t *testing.T) {
 	}
 	asyncItem, err := store.SaveDirect(ctx, judgment.Judgment{
 		OrganizationID: orgID, AlertID: alert.ID, EventID: "async-judgment",
-		SessionID: alert.Scope.RuntimeSessionID, RuleID: alert.RuleID,
-		Status: judgment.StatusSucceeded, Verdict: judgment.VerdictMalicious,
+		SessionID: alert.Scope.RuntimeSessionID,
+		Status:    judgment.StatusSucceeded, Verdict: judgment.VerdictMalicious,
 		RiskScore: 85, Confidence: 0.9, RecommendedAction: "block",
 		TriggerKind: judgment.TriggerPolicyDecision, PromptVersion: judgment.PromptVersion,
 		ModelProfile: "test", CreatedAt: base.Add(time.Minute), UpdatedAt: base.Add(time.Minute),

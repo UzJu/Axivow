@@ -379,7 +379,7 @@ func TestRuleOutputHeldClassification(t *testing.T) {
 		"openclaw params": `{"params":{"command":"x"}}`,
 	}
 	for name, output := range held {
-		if !ruleOutputHeld([]byte(output)) {
+		if !deterministicOutputHeld([]byte(output)) {
 			t.Fatalf("%s 应视为规则已生效: %s", name, output)
 		}
 	}
@@ -388,12 +388,12 @@ func TestRuleOutputHeldClassification(t *testing.T) {
 		"workbuddy noop": "{}",
 		"kilocode allow": `{"schema":"axivow.kilocode.decision/v1","decision":"allow","args":null,"output":null}`,
 	} {
-		if ruleOutputHeld([]byte(output)) {
+		if deterministicOutputHeld([]byte(output)) {
 			t.Fatalf("%s 不应视为规则已生效: %s", name, output)
 		}
 	}
 	// 无法解析的输出不能证明可以替换，保守保留规则结果。
-	if !ruleOutputHeld([]byte("not json")) {
+	if !deterministicOutputHeld([]byte("not json")) {
 		t.Fatal("无法解析的规则输出应保守视为已生效")
 	}
 }

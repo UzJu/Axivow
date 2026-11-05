@@ -10,11 +10,7 @@ vi.mock('@/services/axivow/mutations', () => ({
   mutationHeaders: api.mutationHeaders,
 }));
 
-import {
-  listAlertRuleCatalog,
-  listRuntimeAlerts,
-  triageRuntimeAlert,
-} from './alerts';
+import { listRuntimeAlerts, triageRuntimeAlert } from './alerts';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -28,7 +24,6 @@ describe('listRuntimeAlerts', () => {
       severity: 'high',
       endpoint_id: 'ep 1',
       session_id: 's-1',
-      protection_id: 'p-1',
       limit: 50,
       offset: 100,
     });
@@ -42,7 +37,6 @@ describe('listRuntimeAlerts', () => {
     expect(parsed.searchParams.get('severity')).toBe('high');
     expect(parsed.searchParams.get('endpoint_id')).toBe('ep 1');
     expect(parsed.searchParams.get('session_id')).toBe('s-1');
-    expect(parsed.searchParams.get('protection_id')).toBe('p-1');
     expect(parsed.searchParams.get('limit')).toBe('50');
     expect(parsed.searchParams.get('offset')).toBe('100');
   });
@@ -52,62 +46,6 @@ describe('listRuntimeAlerts', () => {
     expect(api.request).toHaveBeenCalledWith('/api/v1/runtime/alerts', {
       method: 'GET',
     });
-  });
-});
-
-describe('listAlertRuleCatalog', () => {
-  it('maps builtin rule titles and detection from runtime-protection', async () => {
-    api.request.mockResolvedValue({
-      builtin_rules: [
-        {
-          id: 'rt.command.rm_rf',
-          title: '危险命令',
-          category: 'command',
-          severity: 'high',
-          detection: {
-            method: 'deterministic',
-            signals: ['rm -rf'],
-            limitations: ['仅匹配已知模式'],
-          },
-        },
-        { id: 'rt.legacy' },
-        { title: '缺少 id' },
-        null,
-        { id: 'rt.weird', title: '   ', detection: { method: 'unknown' } },
-      ],
-    });
-
-    const rules = await listAlertRuleCatalog();
-
-    expect(api.request).toHaveBeenCalledWith(
-      '/api/v1/runtime-protection',
-      { method: 'GET' },
-    );
-    expect(rules).toEqual([
-      {
-        id: 'rt.command.rm_rf',
-        title: '危险命令',
-        category: 'command',
-        severity: 'high',
-        detection: {
-          method: 'deterministic',
-          signals: ['rm -rf'],
-          limitations: ['仅匹配已知模式'],
-        },
-      },
-      { id: 'rt.legacy', title: 'rt.legacy', category: '', severity: '' },
-      { id: 'rt.weird', title: 'rt.weird', category: '', severity: '' },
-    ]);
-  });
-
-  it('returns an empty catalog when the backend omits builtin_rules', async () => {
-    api.request.mockResolvedValue({ policy_id: 'p-1', mode: 'observe' });
-    await expect(listAlertRuleCatalog()).resolves.toEqual([]);
-  });
-
-  it('propagates the fetch error so callers can fall back to rule ids', async () => {
-    api.request.mockRejectedValue(new Error('forbidden'));
-    await expect(listAlertRuleCatalog()).rejects.toThrow('forbidden');
   });
 });
 

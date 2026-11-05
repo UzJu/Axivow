@@ -15,10 +15,10 @@ func TestSaveAndLoadPolicyRoundTrip(t *testing.T) {
 		Mode:              ModeBlock,
 		ExpiresAtUnixNano: time.Now().Add(time.Hour).UnixNano(),
 		FailureMode:       FailureModeClosed,
-		Rules: []Rule{{
-			ID: "r1", Priority: 100, Event: "PreToolUse", Field: "tool_input",
-			Detector: "secret.api_key", Action: ActionDeny,
+		Detectors: []DetectorSpec{{
+			Category: "secret.api_key", Pattern: `sk-[A-Za-z0-9]{20,}`, Validator: "none",
 		}},
+		CaptureOriginal: true,
 	}
 	if err := SavePolicy(path, want); err != nil {
 		t.Fatalf("SavePolicy 失败: %v", err)
@@ -33,8 +33,8 @@ func TestSaveAndLoadPolicyRoundTrip(t *testing.T) {
 	if got.FailureMode != want.FailureMode {
 		t.Fatalf("failureMode 未持久化: got=%q want=%q", got.FailureMode, want.FailureMode)
 	}
-	if len(got.Rules) != 1 || got.Rules[0] != want.Rules[0] {
-		t.Fatalf("规则未往返: %+v", got.Rules)
+	if len(got.Detectors) != 1 || got.Detectors[0].Category != "secret.api_key" || !got.CaptureOriginal {
+		t.Fatalf("detectors 未往返: %+v", got)
 	}
 	if got.Status != PolicyStatusActive {
 		t.Fatalf("未过期策略应为 active，得到 %q（%s）", got.Status, got.StatusReason)
@@ -91,70 +91,22 @@ func TestLoadPolicyInvalidModeFallsBackObserve(t *testing.T) {
 	}
 }
 
-func TestLoadPolicyExpiredFailOpen(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "policy.json")
-	expired := Policy{
-		Version:           "rev-old",
-		Mode:              ModeBlock,
-		ExpiresAtUnixNano: time.Now().Add(-time.Minute).UnixNano(),
-		FailureMode:       FailureModeOpen,
-		Rules: []Rule{{
-			ID: "r1", Priority: 1, Event: "UserPromptSubmit",
-			Detector: "secret.api_key", Action: ActionDeny,
-		}},
-	}
-	if err := SavePolicy(path, expired); err != nil {
-		t.Fatal(err)
-	}
-	got := LoadPolicy(path)
-	if got.Mode != ModeObserve {
-		t.Fatalf("过期 fail open 应降级 Observe，得到 %q", got.Mode)
-	}
-	if got.Status != PolicyStatusExpiredFailOpen || got.StatusReason == "" {
-		t.Fatalf("应记录过期 fail open 状态与原因，得到 %+v", got)
-	}
-	if len(got.Rules) != 0 {
-		t.Fatalf("过期策略不应保留可执行规则，得到 %+v", got.Rules)
-	}
-	d := Decide(got, event("UserPromptSubmit"), map[string]bool{"secret.api_key": true})
-	if d.Action == ActionDeny {
-		t.Fatal("过期 fail open 策略不得阻断")
-	}
-}
-
-func TestLoadPolicyExpiredFailClosed(t *testing.T) {
+func TestLoadPolicyExpiredDowngradesToObserve(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "policy.json")
 	expired := Policy{
 		Version:           "rev-old",
 		Mode:              ModeBlock,
 		ExpiresAtUnixNano: time.Now().Add(-time.Minute).UnixNano(),
 		FailureMode:       FailureModeClosed,
-		Rules: []Rule{{
-			ID: "r1", Priority: 1, Event: "UserPromptSubmit",
-			Detector: "secret.api_key", Action: ActionDeny,
-		}},
 	}
 	if err := SavePolicy(path, expired); err != nil {
 		t.Fatal(err)
 	}
 	got := LoadPolicy(path)
-	if got.Mode != ModeBlock || got.FailureMode != FailureModeClosed {
-		t.Fatalf("过期 fail closed 应返回 block+closed，得到 %+v", got)
+	if got.Mode != ModeObserve {
+		t.Fatalf("过期策略应降级 Observe，得到 %q", got.Mode)
 	}
-	if got.Status != PolicyStatusExpiredFailClosed || got.StatusReason == "" {
-		t.Fatalf("应记录过期 fail closed 状态与原因，得到 %+v", got)
-	}
-	if len(got.Rules) != 0 {
-		t.Fatalf("过期 fail closed 不应执行原规则，得到 %+v", got.Rules)
-	}
-	for _, name := range []string{"UserPromptSubmit", "PreToolUse"} {
-		d := Decide(got, event(name), map[string]bool{})
-		if d.Action != ActionDeny {
-			t.Errorf("过期 fail closed 应在 %s 拒绝，得到 %q", name, d.Action)
-		}
-	}
-	d := Decide(got, event("PostToolUse"), map[string]bool{})
-	if d.Action == ActionDeny {
-		t.Error("PostToolUse 不支持同步阻断，不应返回 deny")
+	if got.Status != PolicyStatusExpiredFailOpen || got.StatusReason == "" {
+		t.Fatalf("应记录过期状态与原因，得到 %+v", got)
 	}
 }

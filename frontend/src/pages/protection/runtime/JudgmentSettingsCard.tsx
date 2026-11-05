@@ -141,9 +141,9 @@ export default function JudgmentSettingsCard({
         />
       ) : null}
       <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-        同步兜底只在规则没有给出决策时调用模型；异步研判在规则命中并产生告警后由
-        Worker 分析，仅提供建议，不改变规则阻断。控制点自动覆盖所有已支持的
-        Hook，不需要逐项选择。
+        同步兜底只在检测没有给出决策时调用模型；异步研判在告警产生后由 Worker
+        分析，仅提供建议，不改变策略阻断。控制点自动覆盖所有已支持的 Hook，
+        不需要逐项选择。
       </Typography.Paragraph>
       {asyncAvailable === false ? (
         <Typography.Text
@@ -168,7 +168,7 @@ export default function JudgmentSettingsCard({
             name="enabled"
             label="启用同步兜底研判"
             valuePropName="checked"
-            tooltip="规则未给出决策时，在动作执行前调用模型；可阻断"
+            tooltip="检测未给出决策时，在动作执行前调用模型；可阻断"
           >
             <Switch />
           </Form.Item>
@@ -176,7 +176,7 @@ export default function JudgmentSettingsCard({
             name="async_enabled"
             label="启用异步告警研判"
             valuePropName="checked"
-            tooltip="规则命中并产生告警后由 Worker 分析；只提供建议，不阻断"
+            tooltip="告警产生后由 Worker 分析；只提供建议，不阻断"
           >
             <Switch disabled={asyncAvailable === false} />
           </Form.Item>
@@ -197,7 +197,7 @@ export default function JudgmentSettingsCard({
           <Form.Item name="failure_mode" label="失败模式">
             <Select
               options={[
-                { label: '观察（保持规则决策）', value: 'observe' },
+                { label: '观察（不改变策略决定）', value: 'observe' },
                 { label: '失败关闭（仅显式配置）', value: 'closed' },
               ]}
             />
@@ -227,7 +227,7 @@ export default function JudgmentSettingsCard({
             showIcon
             style={{ marginBottom: 16 }}
             message="仅元数据模式不会发送提示正文"
-            description="模型只能看到事件类型、工具名和规则信号，无法判断多轮意图变化、命令内容或工具输出。需要上下文检测时请选择脱敏摘录。"
+            description="模型只能看到事件类型、工具名和检测信号，无法判断多轮意图变化、命令内容或工具输出。需要上下文检测时请选择脱敏摘录。"
           />
         ) : null}
         <Space wrap size="large" align="start">
@@ -282,7 +282,7 @@ export default function JudgmentSettingsCard({
             ['tool_input', '工具输入'],
             ['tool_result', '工具输出'],
             ['memory_excerpt', '会话记忆'],
-            ['rule_observation', '规则观察文本'],
+            ['rule_observation', '检测观察文本'],
           ].map(([name, label]) => (
             <Form.Item
               key={name}
@@ -321,7 +321,7 @@ export default function JudgmentSettingsCard({
           type="info"
           showIcon
           style={{ marginBottom: 12 }}
-          title="检测以家族级 findings 为主，规则只做迁移期基线"
+          title="检测以家族级 AI findings 为主"
           description="一次模型调用基于规范化事实、会话图、语义状态与覆盖率输出 0..N 个家族结论。shadow 只记录不影响告警；primary 才进入现有研判与执行链路。覆盖率不足时不会判为安全。"
         />
         <Space wrap size="large" align="start">

@@ -20,8 +20,6 @@ vi.mock('@/services/axivow/runtime', async (importOriginal) => {
 function alert(scope: RuntimeAlert['scope'] = {}): RuntimeAlert {
   return {
     alert_id: 'alert-1',
-    protection_id: 'prot-1',
-    rule_id: 'rule-1',
     severity: 'high',
     status: 'open',
     count: 1,

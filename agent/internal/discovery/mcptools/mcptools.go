@@ -22,7 +22,6 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
-	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 const (
@@ -50,8 +49,8 @@ const (
 	CoverageNotObserved = "not_observed"
 )
 
-// BaselineFileName 是端点基线文件名，与 rulepack 写入的文件一致。
-const BaselineFileName = rulepack.MCPToolBaselineFileName
+// BaselineFileName 是端点基线文件名，与本包写入的文件一致。
+const BaselineFileName = MCPToolBaselineFileName
 
 // ServerRef 是 Claude MCP 配置中已声明的 server，用于把工具关联回 server 资产
 // 并标记“已配置但未观测到工具”的覆盖缺口。
@@ -174,13 +173,13 @@ func Collect(opts Options) Result {
 			}},
 		}
 	}
-	if file.Version != rulepack.MCPToolHashVersion {
+	if file.Version != MCPToolHashVersion {
 		return Result{
 			Incomplete: true,
 			Coverage: []Coverage{{
 				Path:   "mcp_tool.baseline",
 				State:  CoverageNotObserved,
-				Reason: fmt.Sprintf("MCP 工具描述基线版本 %q 不受支持（期望 %s）；不判定工具不存在", file.Version, rulepack.MCPToolHashVersion),
+				Reason: fmt.Sprintf("MCP 工具描述基线版本 %q 不受支持（期望 %s）；不判定工具不存在", file.Version, MCPToolHashVersion),
 			}},
 		}
 	}
@@ -208,7 +207,7 @@ func Collect(opts Options) Result {
 		seen[key] = true
 		hashVersion := strings.TrimSpace(tool.HashVersion)
 		if hashVersion == "" {
-			hashVersion = rulepack.MCPToolHashVersion
+			hashVersion = MCPToolHashVersion
 		}
 		asset := inventory.Asset{
 			AssetID:         AssetID(key),

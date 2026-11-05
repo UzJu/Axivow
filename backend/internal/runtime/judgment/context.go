@@ -109,12 +109,10 @@ type signalsDoc struct {
 // ruleMatch is server/agent-reported enum metadata. It contains no free text
 // and is safe to treat as a signal, never as a verdict.
 type ruleMatch struct {
-	RuleID       string `json:"rule_id,omitempty"`
 	Category     string `json:"category,omitempty"`
 	Severity     string `json:"severity,omitempty"`
 	ControlPoint string `json:"control_point,omitempty"`
 	Action       string `json:"action,omitempty"`
-	RuleMode     string `json:"rule_mode,omitempty"`
 }
 
 // ruleObservation may quote untrusted prompt/tool content. It is evidence to
@@ -133,7 +131,6 @@ type sessionDoc struct {
 
 type policyDoc struct {
 	Version string `json:"version,omitempty"`
-	RuleID  string `json:"rule_id,omitempty"`
 }
 
 type coverageDoc struct {
@@ -306,7 +303,7 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 		},
 		Action:  actionFromEvent(current, alert, sources),
 		Signals: signals,
-		Policy:  policyDoc{Version: alert.PolicyVersion, RuleID: alert.RuleID},
+		Policy:  policyDoc{Version: alert.PolicyVersion},
 		Coverage: coverageDoc{
 			SchemaVersion:     "coverage-2",
 			Scope:             "event_window",
@@ -395,22 +392,20 @@ func BuildContext(alert runtime.Alert, events []runtime.StoredEvent, eventID str
 	}
 }
 
-// ruleSignals splits deterministic rule metadata from free-text observations.
-// Only enum/identifier fields are trusted metadata; reason and evidence can
-// quote prompt/tool content and must stay in the untrusted region.
+// ruleSignals splits alert metadata from free-text observations. Only
+// enum/identifier fields are trusted metadata; reason and evidence can quote
+// prompt/tool content and must stay in the untrusted region.
 func ruleSignals(alert runtime.Alert) (*ruleMatch, *ruleObservation) {
-	if alert.RuleID == "" && alert.Category == "" && alert.Severity == "" &&
-		alert.ControlPoint == "" && alert.DecisionAction == "" && alert.RuleMode == "" &&
+	if alert.Category == "" && alert.Severity == "" &&
+		alert.ControlPoint == "" && alert.DecisionAction == "" &&
 		alert.Reason == "" && len(alert.Evidence) == 0 {
 		return nil, nil
 	}
 	match := &ruleMatch{
-		RuleID:       alert.RuleID,
 		Category:     alert.Category,
 		Severity:     alert.Severity,
 		ControlPoint: alert.ControlPoint,
 		Action:       alert.DecisionAction,
-		RuleMode:     alert.RuleMode,
 	}
 	observation := &ruleObservation{
 		Reason:   scrubText(alert.Reason, 600),

@@ -439,7 +439,7 @@ func TestCapabilitiesRuntimeTransition(t *testing.T) {
 	if syncCap.State != adapter.CapabilitySupported {
 		t.Fatalf("hook:sync:pre_tool_call = %+v", syncCap)
 	}
-	for _, want := range []string{"observe", "block", "redact"} {
+	for _, want := range []string{"observe", "block"} {
 		if !containsAction(syncCap.Actions, want) {
 			t.Fatalf("同步控制点缺少动作 %q：%v", want, syncCap.Actions)
 		}
@@ -450,7 +450,7 @@ func TestCapabilitiesSyncRequiresIntegrity(t *testing.T) {
 	home := capabilityHome(t, "Hermes Agent v0.20.5 (2026.8.19) · build 1")
 	installManagedHooks(t, home)
 	approveManagedEvents(t, home, ManagedEvents())
-	// 只记录事件时间，不记录命令指纹：完整性为 foreign，不得声明 block/redact。
+	// 只记录事件时间，不记录命令指纹：完整性为 foreign，不得声明 block。
 	if err := RefreshLastHookEvent(DefaultStatePath(home), time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +467,7 @@ func TestCapabilitiesSyncRequiresIntegrity(t *testing.T) {
 		t.Fatalf("完整性未确认时 hook:sync:pre_tool_call = %+v，期望 unknown", syncCap)
 	}
 	for _, action := range syncCap.Actions {
-		if action == "block" || action == "redact" {
+		if action == "block" {
 			t.Fatalf("完整性未确认时不得声明 %q：%+v", action, syncCap)
 		}
 	}
@@ -531,7 +531,7 @@ func TestCapabilitiesHooksDisabled(t *testing.T) {
 	}
 	syncCap := byName["hook:sync:pre_tool_call"]
 	for _, action := range syncCap.Actions {
-		if action == "block" || action == "redact" {
+		if action == "block" {
 			t.Fatalf("enabled=false 时不得声明 %q：%+v", action, syncCap)
 		}
 	}
@@ -592,24 +592,4 @@ func containsAction(actions []string, want string) bool {
 		}
 	}
 	return false
-}
-
-// TestCapabilitiesBuiltinRulesUnverified 断言内置规则控制点虽已映射，但未实机
-// 验证时只能标 unknown，且不得声明 block。
-func TestCapabilitiesBuiltinRulesUnverified(t *testing.T) {
-	home := t.TempDir()
-	useHomeAsUserHome(t, home)
-	capability, ok := capabilitiesByName(home)["rules:builtin"]
-	if !ok {
-		t.Fatal("能力表缺少 rules:builtin")
-	}
-	if capability.State != adapter.CapabilityUnknown {
-		t.Fatalf("rules:builtin = %+v，期望 unknown", capability)
-	}
-	if len(capability.Actions) != 0 {
-		t.Fatalf("unknown 时不得声明动作: %v", capability.Actions)
-	}
-	if !strings.Contains(capability.Reason, "未实机验证") {
-		t.Fatalf("reason 应写明未实机验证: %q", capability.Reason)
-	}
 }

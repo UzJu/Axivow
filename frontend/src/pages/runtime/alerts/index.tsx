@@ -13,14 +13,8 @@ import { Alert, Button, Select, Tag, Tooltip, Typography } from 'antd';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listEndpoints } from '@/services/ant-design-pro/api';
-import type {
-  RuntimeAlert,
-  RuntimeAlertRuleInfo,
-} from '@/services/axivow/alerts';
-import {
-  listAlertRuleCatalog,
-  listRuntimeAlerts,
-} from '@/services/axivow/alerts';
+import type { RuntimeAlert } from '@/services/axivow/alerts';
+import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import DetectionQualityCard from '../detection-quality';
 import AlertDetailDrawer from './detail-drawer';
 import { DetectionSourceTag, JudgmentTag } from './judgment-ui';
@@ -30,7 +24,6 @@ import {
   effectMeta,
   formatAlertTime,
   resultMeta,
-  ruleTitle,
   scopeValue,
   severityMeta,
   statusMeta,
@@ -64,9 +57,9 @@ function severityIcon(severity?: string): ReactNode {
 }
 
 /**
- * 运行时告警：列表回答“哪条规则、影响谁、结果如何”，详情抽屉再展开
- * 命中依据、检测逻辑、上下文与分诊。规则标题来自 builtin_rules 目录，
- * 目录或端点映射不可用时回退到原始 ID。
+ * 运行时告警：列表回答“检测依据、影响谁、结果如何”，详情抽屉再展开
+ * 命中依据、检测历史、上下文与分诊。检测来源与依据来自后端 detection 字段，
+ * 后端未提供时显示“—”，前端不推断规则语义。
  */
 export default function RuntimeAlertsPage() {
   const { initialState } = useModel('@@initialState');
@@ -88,15 +81,9 @@ export default function RuntimeAlertsPage() {
   const [sessionId, setSessionId] = useState<string | undefined>(
     () => searchParams.get('session_id') ?? undefined,
   );
-  const [protectionId, setProtectionId] = useState<string | undefined>(
-    () => searchParams.get('protection_id') ?? undefined,
-  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<RuntimeAlert | null>(null);
-  const [ruleCatalog, setRuleCatalog] = useState<
-    ReadonlyMap<string, RuntimeAlertRuleInfo>
-  >(new Map());
   const [endpointNames, setEndpointNames] = useState<
     ReadonlyMap<string, string>
   >(new Map());
@@ -111,7 +98,6 @@ export default function RuntimeAlertsPage() {
         severity,
         endpoint_id: endpointId,
         session_id: sessionId,
-        protection_id: protectionId,
         limit: pageSize,
         offset: (page - 1) * pageSize,
       });
@@ -125,26 +111,22 @@ export default function RuntimeAlertsPage() {
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [status, severity, endpointId, sessionId, protectionId, page, pageSize]);
+  }, [status, severity, endpointId, sessionId, page, pageSize]);
 
-  // 规则目录与端点主机名只用于可读映射；加载失败保持空映射，列回退原始 ID。
-  const loadLookups = useCallback(async () => {
-    const [rules, endpoints] = await Promise.allSettled([
-      listAlertRuleCatalog(),
-      listEndpoints(),
-    ]);
-    if (rules.status === 'fulfilled') {
-      setRuleCatalog(new Map(rules.value.map((rule) => [rule.id, rule])));
-    }
-    if (endpoints.status === 'fulfilled') {
+  // 端点主机名只用于可读映射；加载失败保持空映射，列回退原始 ID。
+  const loadEndpoints = useCallback(async () => {
+    try {
+      const endpoints = await listEndpoints();
       setEndpointNames(
         new Map(
-          (endpoints.value.items ?? []).map((endpoint) => [
+          (endpoints.items ?? []).map((endpoint) => [
             endpoint.id,
             endpoint.hostname,
           ]),
         ),
       );
+    } catch {
+      // 端点映射失败不影响告警本身；列回退展示 endpoint_id。
     }
   }, []);
 
@@ -153,12 +135,12 @@ export default function RuntimeAlertsPage() {
   }, [load]);
 
   useEffect(() => {
-    void loadLookups();
-  }, [loadLookups]);
+    void loadEndpoints();
+  }, [loadEndpoints]);
 
   const refresh = () => {
     void load();
-    void loadLookups();
+    void loadEndpoints();
   };
 
   const handleUpdated = (updated: RuntimeAlert) => {
@@ -197,29 +179,18 @@ export default function RuntimeAlertsPage() {
         const detection = record.detection;
         const basis = detection?.basis_title ?? '—';
         return (
-          <div className="alert-rule-cell">
+          <div className="alert-basis-cell">
             <div className="alert-basis-cell__head">
               <DetectionSourceTag detection={detection} />
-              {!detection?.rule_id && detection?.category_label ? (
+              {detection?.category_label ? (
                 <span className="alert-basis-cell__category">
                   {detection.category_label}
                 </span>
               ) : null}
             </div>
-            <span className="alert-rule-cell__title" title={basis}>
+            <span className="alert-basis-cell__title" title={basis}>
               {basis}
             </span>
-            {detection?.rule_id &&
-            detection.rule_id !== detection.rule_title ? (
-              <Typography.Text
-                code
-                type="secondary"
-                className="alert-rule-cell__id"
-                ellipsis={{ tooltip: detection.rule_id }}
-              >
-                {detection.rule_id}
-              </Typography.Text>
-            ) : null}
           </div>
         );
       },
@@ -447,18 +418,6 @@ export default function RuntimeAlertsPage() {
               会话：{sessionId}
             </Tag>
           ) : null,
-          protectionId ? (
-            <Tag
-              key="rule"
-              closable
-              onClose={() => {
-                setProtectionId(undefined);
-                setPage(1);
-              }}
-            >
-              规则：{ruleTitle(protectionId, ruleCatalog)}
-            </Tag>
-          ) : null,
           <Select
             key="status"
             aria-label="告警状态"
@@ -527,7 +486,6 @@ export default function RuntimeAlertsPage() {
         canTriage={canTriage}
         canRunJudgment={canRunJudgment}
         canReadJudgment={canReadJudgment}
-        ruleCatalog={ruleCatalog}
         endpointNames={endpointNames}
         onClose={() => setSelected(null)}
         onUpdated={handleUpdated}

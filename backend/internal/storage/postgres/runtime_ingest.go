@@ -32,8 +32,7 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 	defer tx.Rollback(ctx)
 
 	// Async adjudication is an organization-level switch. Read it once per
-	// batch so a disabled organization enqueues neither alert nor continuous
-	// judgment jobs.
+	// batch so a disabled organization enqueues no continuous judgment jobs.
 	judgmentEnabled, err := judgmentAsyncEnabled(ctx, tx, orgID)
 	if err != nil {
 		return 0, err
@@ -152,7 +151,7 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 				return 0, err
 			}
 			s.recordDecision(ctx, tx, orgID, &sessionID, e)
-			if err := s.recordIngestDerivationsCollect(ctx, tx, orgID, e, sessionID, judgmentEnabled, !settings.SemanticDetectionEnabled, &continuousJobs); err != nil {
+			if err := s.recordIngestDerivationsCollect(ctx, tx, orgID, e, sessionID, judgmentEnabled, &continuousJobs); err != nil {
 				return 0, err
 			}
 			if memoryEnabled {
@@ -162,7 +161,7 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 	}
 
 	// Continuous session judgments are ordinary derived work; enqueue them in
-	// bulk after the per-event alert/decision derivation above.
+	// bulk after the per-event execution-evidence derivation above.
 	if err := insertContinuousJudgmentJobsBatch(ctx, tx, orgID, continuousJobs, string(judgment.TriggerSessionEvent)); err != nil {
 		return 0, err
 	}
@@ -268,35 +267,20 @@ func eventNeedsDirectAssetLookup(e runtime.Event) bool {
 	return mcp
 }
 
-// recordIngestDerivations 在同一事务内派生告警与研判任务。仅对本次真正
-// 新写入的事件调用，重复上报的批次不会重复计数；scope 同时携带内部
-// Session UUID，供前端 trace 路由直接跳转。告警任务与持续会话任务使用
-// 不同 trigger_kind，互不覆盖。
+// recordIngestDerivations 在同一事务内写入策略决定的执行证据与持续研判任务。
+// 仅对本次真正新写入的事件调用，重复上报的批次不会重复计数；scope 同时
+// 携带内部 Session UUID，供前端 trace 路由直接跳转。规则命中不再创建告警，
+// 持续会话任务使用独立的 trigger_kind。
 func (s *Store) recordIngestDerivations(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string, judgmentEnabled bool) error {
-	settings, err := s.judgmentSettingsTx(ctx, tx, orgID)
-	if err != nil {
-		return err
-	}
-	return s.recordIngestDerivationsCollect(ctx, tx, orgID, e, runtimeSessionID, judgmentEnabled, !settings.SemanticDetectionEnabled, nil)
+	return s.recordIngestDerivationsCollect(ctx, tx, orgID, e, runtimeSessionID, judgmentEnabled, nil)
 }
 
 // recordIngestDerivationsCollect optionally defers continuous session-event
 // jobs into continuous, so IngestEvents can enqueue them with bulk statements.
 // A nil collector keeps the original per-event behavior.
-func (s *Store) recordIngestDerivationsCollect(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string, judgmentEnabled, ruleAlertsEnabled bool, continuous *[]continuousJudgmentEntry) error {
-	var alert runtime.Alert
-	var ok bool
-	var err error
-	if ruleAlertsEnabled {
-		alert, ok, err = recordAlert(ctx, tx, orgID, e, runtimeSessionID)
-		if err != nil {
-			return err
-		}
-		if judgmentEnabled && ok {
-			if err := enqueueJudgmentJob(ctx, tx, orgID, alert, e); err != nil {
-				return err
-			}
-		}
+func (s *Store) recordIngestDerivationsCollect(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string, judgmentEnabled bool, continuous *[]continuousJudgmentEntry) error {
+	if err := recordAlertExecution(ctx, tx, orgID, e); err != nil {
+		return err
 	}
 	if !judgmentEnabled {
 		return nil

@@ -56,9 +56,9 @@ export type DetectionPlan = {
 };
 
 export type RuntimeJudgmentSettings = {
-  /** 同步兜底研判：规则未给出决策时才调用模型。 */
+  /** 同步兜底研判：检测未给出决策时才调用模型。 */
   enabled: boolean;
-  /** 异步告警研判：规则命中并产生告警后由 Worker 分析。 */
+  /** 异步告警研判：告警产生后由 Worker 分析。 */
   async_enabled: boolean;
   events: string[];
   timeout_ms: number;
