@@ -65,6 +65,6 @@ func (*OpenClaw) Uninstall(opts UninstallOptions) error {
 
 // HandleHook implements integration.HookHandler for the bridge envelope. The
 // bridge plugin calls the helper or this subcommand with one envelope.
-func (*OpenClaw) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+func (*OpenClaw) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
 	return openclaw.HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }

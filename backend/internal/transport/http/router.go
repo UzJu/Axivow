@@ -12,6 +12,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
 	"github.com/UzJu/Axivow/backend/internal/policy"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
 
 // Options carries the dependencies and bounded session/auth parameters the
@@ -27,6 +28,7 @@ type Options struct {
 	ModelUsage                 inventory.ModelUsageStore
 	Policies                   policy.Store
 	Runtime                    runtime.Store
+	Judgments                  judgment.Store
 	Assessments                assessment.Store
 	SessionIdle                time.Duration
 	SessionAbsolute            time.Duration
@@ -34,6 +36,7 @@ type Options struct {
 	SkillUploadMaxBytes        int64
 	AgentReleasesDir           string
 	AgentReleasesPublicKeyPath string
+	GatewayAdmin               http.Handler
 	PolicySigner               *identity.PolicySigner
 	InstallerAgentPort         int
 	InstallerGRPCPort          int
@@ -45,6 +48,9 @@ type Options struct {
 	// CaptureOriginal asks the Agent to upload truncated plaintext samples via
 	// the next published sensitive-data policy.
 	CaptureOriginal bool
+	// JudgmentAsyncAvailable reports whether the async judgment worker is
+	// configured, so the console can distinguish available from disabled.
+	JudgmentAsyncAvailable bool
 }
 
 type server struct {
@@ -58,6 +64,7 @@ type server struct {
 	modelUsage                 inventory.ModelUsageStore
 	policies                   policy.Store
 	runtime                    runtime.Store
+	judgments                  judgment.Store
 	assessments                assessment.Store
 	sessionIdle                time.Duration
 	sessionAbsolute            time.Duration
@@ -70,6 +77,7 @@ type server struct {
 	installerGRPCPort          int
 	secureCookies              bool
 	captureOriginal            bool
+	judgmentAsyncAvailable     bool
 	limiter                    *loginRateLimiter
 }
 
@@ -90,6 +98,7 @@ func NewRouter(opts Options) http.Handler {
 		modelUsage:                 opts.ModelUsage,
 		policies:                   opts.Policies,
 		runtime:                    opts.Runtime,
+		judgments:                  opts.Judgments,
 		assessments:                opts.Assessments,
 		sessionIdle:                opts.SessionIdle,
 		sessionAbsolute:            opts.SessionAbsolute,
@@ -102,12 +111,32 @@ func NewRouter(opts Options) http.Handler {
 		installerGRPCPort:          opts.InstallerGRPCPort,
 		secureCookies:              opts.TLSEnabled,
 		captureOriginal:            opts.CaptureOriginal,
+		judgmentAsyncAvailable:     opts.JudgmentAsyncAvailable,
 		limiter:                    newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health)
 	mux.HandleFunc("GET /api/v1/health", health)
+	if opts.GatewayAdmin != nil {
+		// The gateway fetches signed bundles with its own bearer token; the
+		// admin handler verifies it. Everything else is console-authenticated.
+		mux.Handle("/api/v1/gateway/bundles", opts.GatewayAdmin)
+		mux.Handle("/api/v1/gateway/ingest/traces", opts.GatewayAdmin)
+		mux.Handle("/api/v1/gateway/ingest/events", opts.GatewayAdmin)
+		mux.Handle("/api/v1/gateway/ingest/audit", opts.GatewayAdmin)
+		mux.Handle("/api/v1/gateway/ingest/request-log", opts.GatewayAdmin)
+		mux.Handle("/api/v1/gateway/internal/credentials/", opts.GatewayAdmin)
+		mux.Handle("/api/v1/gateway/", s.wrap(func(w http.ResponseWriter, r *http.Request) {
+			perm := identity.PermGatewayRead
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				perm = identity.PermGatewayWrite
+			}
+			s.requirePermission(perm, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				opts.GatewayAdmin.ServeHTTP(w, r)
+			})).ServeHTTP(w, r)
+		}, ""))
+	}
 
 	// Public.
 	mux.Handle("POST /api/v1/auth/login", s.requestID(http.HandlerFunc(s.handleLogin)))
@@ -150,9 +179,13 @@ func NewRouter(opts Options) http.Handler {
 	// web session or client certificate is involved.
 	mux.Handle("POST /api/v1/agent/enroll", s.requestID(http.HandlerFunc(s.handleEnrollAgent)))
 	mux.Handle("PUT /api/v1/agent/skill-contents/{sha256}", s.requestID(http.HandlerFunc(s.handleUploadSkillContent)))
+	// Session risks are pulled by the Agent daemon for local sync blocking; the
+	// installation token is the only scope input.
+	mux.Handle("GET /api/v1/agent/session-risks", s.requestID(http.HandlerFunc(s.handleAgentSessionRisks)))
 
 	// Assets.
 	mux.Handle("GET /api/v1/assets", s.wrap(s.handleListAssets, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/assets/risk-summary", s.wrap(s.handleAssetRiskSummary, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/assets/{id}", s.wrap(s.handleGetAsset, identity.PermAssetsRead))
 	mux.Handle("PATCH /api/v1/assets/{id}/approval", s.wrap(s.handleApproveAsset, identity.PermAssetsApprove))
 	mux.Handle("GET /api/v1/assets/{id}/content", s.wrap(s.handleGetAssetContent, identity.PermAssetsContentRead))
@@ -189,15 +222,35 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/sensitive-events", s.wrap(s.handleListSensitiveEvents, identity.PermRuntimeRead))
 	mux.Handle("POST /api/v1/sensitive-events/{eventID}/reveal", s.wrap(s.handleRevealSensitiveOriginal, identity.PermDlpReveal))
 
+	// Runtime protection (built-in runtime rules, independent policy/mode).
+	mux.Handle("GET /api/v1/runtime/judgment-settings", s.wrap(s.handleGetJudgmentSettings, identity.PermPoliciesRead))
+	mux.Handle("PUT /api/v1/runtime/judgment-settings", s.wrap(s.handleSaveJudgmentSettings, identity.PermPoliciesDraft))
+	mux.Handle("GET /api/v1/runtime-protection", s.wrap(s.handleGetRuntimeProtection, identity.PermPoliciesRead))
+	mux.Handle("PUT /api/v1/runtime-protection", s.wrap(s.handleSaveRuntimeProtection, identity.PermPoliciesDraft))
+	mux.Handle("POST /api/v1/runtime-protection/publish", s.wrap(s.handlePublishRuntimeProtection, ""))
+
 	// Runtime alerts: deduplicated protection hits and their triage lifecycle.
 	mux.Handle("GET /api/v1/runtime/alerts", s.wrap(s.handleListAlerts, identity.PermRuntimeRead))
 	mux.Handle("POST /api/v1/runtime/alerts/{alertID}/triage", s.wrap(s.handleTriageAlert, identity.PermRuntimeTriage))
 	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/related-skills", s.wrap(s.handleAlertRelatedSkills, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/conversation", s.wrap(s.handleGetAlertConversation, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/detections", s.wrap(s.handleListAlertDetections, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/judgments", s.wrap(s.handleListAlertJudgments, identity.PermRuntimeJudgmentRead))
+	mux.Handle("POST /api/v1/runtime/alerts/{alertID}/judgments", s.wrap(s.handleRunAlertJudgment, identity.PermRuntimeJudgmentRun))
+	mux.Handle("GET /api/v1/runtime/judgments/{judgmentID}", s.wrap(s.handleGetJudgment, identity.PermRuntimeJudgmentRead))
+	mux.Handle("POST /api/v1/runtime/judgments/{judgmentID}/feedback", s.wrap(s.handleJudgmentFeedback, identity.PermRuntimeTriage))
+	// Continuous session judgments and their risk summary.
+	mux.Handle("GET /api/v1/runtime/sessions/{sessionID}/judgments", s.wrap(s.handleListSessionJudgments, identity.PermRuntimeJudgmentRead))
+	// Bounded deterministic session memory for long-session judgment context.
+	mux.Handle("GET /api/v1/runtime/sessions/{sessionID}/memory", s.wrap(s.handleGetSessionMemory, identity.PermRuntimeJudgmentRead))
+	mux.Handle("GET /api/v1/runtime/sessions/{sessionID}/memory/versions", s.wrap(s.handleListSessionMemoryVersions, identity.PermRuntimeJudgmentRead))
+	mux.Handle("POST /api/v1/runtime/sessions/{sessionID}/memory/rebuild", s.wrap(s.handleRebuildSessionMemory, identity.PermRuntimeJudgmentRun))
 
 	// Runtime sessions and control actions.
 	mux.Handle("GET /api/v1/sessions", s.wrap(s.handleListSessions, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/tree", s.wrap(s.handleSessionTree, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/trace", s.wrap(s.handleGetSessionTrace, identity.PermRuntimeRead))
+	mux.Handle("GET /api/v1/sessions/{id}/conversation", s.wrap(s.handleGetSessionConversation, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/events/{eventID}", s.wrap(s.handleGetSessionEvent, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/sessions/{id}/stream", s.wrap(s.handleSessionStream, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/actions", s.wrap(s.handleListActions, identity.PermActionsIssue))

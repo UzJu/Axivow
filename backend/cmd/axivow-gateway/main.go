@@ -1,0 +1,368 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
+	"github.com/UzJu/Axivow/backend/internal/gateway/auth"
+	"github.com/UzJu/Axivow/backend/internal/gateway/capture"
+	"github.com/UzJu/Axivow/backend/internal/gateway/config"
+	"github.com/UzJu/Axivow/backend/internal/gateway/events"
+	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
+	"github.com/UzJu/Axivow/backend/internal/gateway/metrics"
+	"github.com/UzJu/Axivow/backend/internal/gateway/pipeline"
+	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
+	"github.com/UzJu/Axivow/backend/internal/gateway/proxy"
+	"github.com/UzJu/Axivow/backend/internal/gateway/quota"
+	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
+	"github.com/UzJu/Axivow/backend/internal/gateway/server"
+	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
+	"github.com/UzJu/Axivow/backend/internal/gateway/upstream"
+)
+
+type dynamicRouter struct {
+	cur atomic.Pointer[routing.Router]
+}
+
+func (d *dynamicRouter) set(r *routing.Router) { d.cur.Store(r) }
+
+func (d *dynamicRouter) Match(host, path string) (routing.Route, bool) {
+	r := d.cur.Load()
+	if r == nil {
+		return routing.Route{}, false
+	}
+	return r.Match(host, path)
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "axivow-gateway:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	configPath := flag.String("config", "", "path to gateway YAML config")
+	healthcheck := flag.Bool("healthcheck", false, "probe the local /livez endpoint and exit")
+	flag.Parse()
+	if *configPath == "" {
+		return errors.New("--config 必填")
+	}
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		return err
+	}
+	if *healthcheck {
+		return probeLivez(cfg)
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(log)
+
+	pub, err := readPublicKey(cfg.ControlPlane.BundlePublicKeyFile)
+	if err != nil {
+		return err
+	}
+	loader := policy.NewLoader(cfg, pub)
+	_ = loader.LoadLastKnownGood()
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	var controlToken string
+	if raw, err := os.ReadFile(cfg.ControlPlane.TokenFile); err != nil {
+		log.Warn("控制面令牌不可读取，凭证注入与 trace ingest 关闭", "error", err)
+	} else {
+		controlToken = strings.TrimSpace(string(raw))
+	}
+
+	reg := metrics.New()
+	var auditIngest *audit.HTTPSink
+	if cfg.Audit.Ingest && controlToken != "" {
+		auditIngest = audit.NewHTTPSink(cfg.ControlPlane.BaseURL, controlToken)
+	}
+	sink := audit.NewSink(cfg.Audit.QueueSize, cfg.Audit.BatchSize, cfg.Audit.FlushInterval.Std(), func(ctx context.Context, batch []audit.Event) error {
+		if auditIngest != nil {
+			if err := auditIngest.WriteBatch(ctx, batch); err != nil {
+				log.Warn("gateway audit ingest failed", "count", len(batch), "error", err)
+				return err
+			}
+			log.Info("gateway audit ingested", "count", len(batch))
+			return nil
+		}
+		for _, ev := range batch {
+			log.Info("gateway audit", "event_id", ev.EventID, "decision", ev.Decision, "status", ev.HTTPStatus, "latency_ms", ev.LatencyMS)
+		}
+		return nil
+	})
+	go sink.Run(ctx)
+	inspector := pipeline.New(nil, cfg.Limits.MaxInspectBodyBytes, "block", sink, reg, log)
+	if cfg.Trace.CaptureEnabled {
+		inspector.SetCaptureSample(cfg.Trace.CaptureSample)
+	} else {
+		log.Info("trace body capture disabled (trace.captureEnabled=false)")
+	}
+	eventSink := interface{ Write(events.Event) }(events.NewStore())
+	traceSink := interface{ Write(trace.Trace) }(trace.NewStore())
+	if cfg.Trace.Storage.Enabled {
+		if controlToken == "" {
+			return errors.New("trace.storage.enabled 需要可读的 controlPlane.tokenFile")
+		}
+		es := events.NewAsyncSink(events.NewHTTPSink(cfg.ControlPlane.BaseURL, controlToken), cfg.Trace.Storage.QueueSize, log)
+		ts := trace.NewAsyncSink(trace.NewHTTPSink(cfg.ControlPlane.BaseURL, controlToken), cfg.Trace.Storage.QueueSize, log)
+		go es.Run(ctx)
+		go ts.Run(ctx)
+		eventSink, traceSink = es, ts
+		log.Info("gateway trace ingest enabled", "control_plane", cfg.ControlPlane.BaseURL)
+	}
+	inspector.SetEvents(eventSink)
+	inspector.SetTraceSink(traceSink)
+
+	var verifier *auth.Verifier
+	if cfg.Secrets.KeyHMACFile != "" {
+		hmacSecret, err := os.ReadFile(cfg.Secrets.KeyHMACFile)
+		if err != nil {
+			return fmt.Errorf("读取 key HMAC secret: %w", err)
+		}
+		verifier = auth.NewVerifier(nil, hmacSecret)
+	} else {
+		log.Warn("secrets.keyHMACFile 未配置，虚拟 Key 校验已禁用")
+	}
+
+	if cfg.Limits.DefaultKeyRPM > 0 && verifier != nil {
+		verifier.SetLimiter(quota.NewManager(cfg.Limits.DefaultKeyRPM, cfg.Limits.DefaultKeyTPM))
+	}
+
+	dr := &dynamicRouter{}
+	apply := func() bool {
+		b := loader.Current()
+		if b == nil {
+			return false
+		}
+		r, err := routing.New(b.Routes)
+		if err != nil {
+			log.Error("bundle routes invalid", "error", err)
+			return false
+		}
+		dr.set(r)
+		if verifier != nil {
+			verifier.SetKeys(b.Keys)
+		}
+		if len(b.Rules) > 0 {
+			c, err := inspect.Compile(b.Detectors, b.Rules)
+			if err != nil {
+				log.Error("bundle rules invalid", "error", err)
+				return false
+			}
+			inspector.SetCompiled(c)
+		}
+		return true
+	}
+
+	refreshCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	if err := loader.Refresh(refreshCtx); err != nil {
+		log.Warn("initial bundle refresh failed; using last-known-good if present", "error", err)
+	}
+	cancel()
+	if !apply() {
+		log.Warn("no bundle loaded; gateway will return no_route until control plane is reachable")
+	}
+
+	var credential func(ctx context.Context, providerID string) (string, string, error)
+	if controlToken != "" {
+		credClient := upstream.NewClient(cfg.ControlPlane.BaseURL, controlToken)
+		credential = func(ctx context.Context, providerID string) (string, string, error) {
+			b := loader.Current()
+			if b == nil {
+				return "", "", nil
+			}
+			for _, p := range b.Providers {
+				if p.ID != providerID || p.CredentialRef == "" {
+					continue
+				}
+				value, err := credClient.Credential(ctx, p.CredentialRef)
+				if err != nil {
+					log.Error("provider credential unavailable", "provider", p.ID, "error", err)
+					return "", "", err
+				}
+				return p.AuthHeader, value, nil
+			}
+			return "", "", nil
+		}
+	}
+
+	var captureSink *capture.AsyncSink
+	if cfg.Audit.CaptureBodies && controlToken != "" {
+		captureSink = capture.NewAsyncSink(capture.NewHTTPSink(cfg.ControlPlane.BaseURL, controlToken), 2000, log)
+		go captureSink.Run(ctx)
+		log.Info("request body capture enabled", "max_bytes", cfg.Audit.MaxCaptureBytes)
+	}
+
+	srv := server.New(cfg, buildHandler(cfg, dr, loader, reg, inspector, verifier, credential, sink, captureSink), log)
+	srv.SetReady(dr.cur.Load() != nil && !loader.Stale(time.Now()))
+
+	go func() {
+		ticker := time.NewTicker(cfg.ControlPlane.PollInterval.Std())
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				refreshCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				err := loader.Refresh(refreshCtx)
+				cancel()
+				if err != nil {
+					log.Warn("bundle refresh failed", "error", err, "stale", loader.Stale(time.Now()))
+					srv.SetReady(!loader.Stale(time.Now()))
+					continue
+				}
+				if apply() {
+					srv.SetReady(!loader.Stale(time.Now()))
+				}
+			}
+		}
+	}()
+
+	log.Info("axivow gateway starting", "address", cfg.Listen.Address)
+	return srv.Run(ctx)
+}
+
+func probeLivez(cfg config.Config) error {
+	scheme := "http"
+	if cfg.Listen.TLS.CertFile != "" {
+		scheme = "https"
+	}
+	host, port, err := net.SplitHostPort(cfg.Listen.Address)
+	if err != nil {
+		return fmt.Errorf("解析 listen.address: %w", err)
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	client := &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // local liveness probe
+		},
+	}
+	resp, err := client.Get(scheme + "://" + net.JoinHostPort(host, port) + "/livez")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("livez 状态码 %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, reg *metrics.Registry, inspector *pipeline.Inspector, verifier *auth.Verifier, credential func(ctx context.Context, providerID string) (string, string, error), auditSink *audit.Sink, captureSink *capture.AsyncSink) http.Handler {
+	tr := proxy.NewTransport(cfg.Timeouts, cfg.Limits)
+	resolve := func(id string) (*url.URL, bool) {
+		b := loader.Current()
+		if b == nil {
+			return nil, false
+		}
+		for _, p := range b.Providers {
+			if p.ID != id {
+				continue
+			}
+			u, err := url.Parse(p.BaseURL)
+			if err != nil {
+				return nil, false
+			}
+			return u, true
+		}
+		return nil, false
+	}
+	opts := proxy.Options{Credential: credential}
+
+	if inspector != nil {
+		opts.InspectJSON = func(ctx context.Context, body []byte) ([]byte, bool, error) {
+			if rec, ok := trace.RecorderFromContext(ctx); ok {
+				rec.ObserveJSON(body)
+			}
+			return inspector.Compiled().RedactJSON(body)
+		}
+		opts.SSEWrap = func(ctx context.Context, route routing.Route, r io.Reader) io.ReadCloser {
+			c := inspector.Compiled()
+			rec, _ := trace.RecorderFromContext(ctx)
+			switch strings.ToLower(route.Protocol) {
+			case "anthropic", "messages":
+				if rec != nil {
+					return proxy.AnthropicSSERewriter(r, c, cfg.Limits.MaxSSEEventBytes, rec.ObserveAnthropicEvent)
+				}
+				return proxy.AnthropicSSERewriter(r, c, cfg.Limits.MaxSSEEventBytes)
+			default:
+				if rec != nil {
+					return proxy.OpenAISSERewriter(r, c, cfg.Limits.MaxSSEEventBytes, rec.ObserveOpenAIEvent)
+				}
+				return proxy.OpenAISSERewriter(r, c, cfg.Limits.MaxSSEEventBytes)
+			}
+		}
+		opts.StrictMax = cfg.Limits.MaxStrictBufferBytes
+		opts.Strict = func(body []byte) ([]byte, error) {
+			c := inspector.Compiled()
+			if c == nil {
+				return body, nil
+			}
+			text := string(body)
+			return []byte(c.Redact(text, c.ScanText(text, "response"))), nil
+		}
+	}
+	gateway := proxy.HandlerWithOptions(dr, resolve, tr, opts)
+	if inspector != nil {
+		gateway = inspector.Middleware(gateway)
+	}
+	gateway = routing.Middleware(dr, gateway)
+	if verifier != nil {
+		gateway = verifier.Middleware(gateway)
+	}
+	if captureSink != nil {
+		gateway = capture.Middleware(captureSink, cfg.Audit.MaxCaptureBytes, auditSink.Emit, slog.Default())(gateway)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", reg.Handler())
+	mux.Handle("/", gateway)
+	return mux
+}
+
+func readPublicKey(path string) (ed25519.PublicKey, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取 bundle 公钥: %w", err)
+	}
+	if block, _ := pem.Decode(data); block != nil {
+		key, err := x509.ParsePKIXPublicKey(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("解析 bundle 公钥: %w", err)
+		}
+		ed, ok := key.(ed25519.PublicKey)
+		if !ok {
+			return nil, errors.New("bundle 公钥不是 ed25519")
+		}
+		return ed, nil
+	}
+	if len(data) == ed25519.PublicKeySize {
+		return ed25519.PublicKey(data), nil
+	}
+	return nil, errors.New("bundle 公钥格式不支持（需要 PEM 或 32 字节 raw）")
+}

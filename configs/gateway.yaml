@@ -1,0 +1,80 @@
+# Axivow AI Security Gateway 配置示例
+# 仅通过 --config 指定；禁止环境变量覆盖。
+# 网关按 config.Config 严格解析，未知字段会启动失败。
+listen:
+  address: "0.0.0.0:8443"
+  # TLS 部署示例：以下为容器内绝对路径，证书与私钥由部署方以只读方式挂载。
+  # - 证书文件为 PEM 证书链（服务器证书 + 中间证书），私钥为未加密 PEM，权限 0600；
+  # - Docker 部署参考 deployments/docker/compose.gateway.yaml 的注释挂载：
+  #     - ../../configs/tls:/etc/axivow/tls:ro
+  # - 证书轮换当前在重启后生效；重启前用 openssl 校验证书与私钥匹配，
+  #   并用 scripts/gateway/smoke.sh 复验 /livez、/readyz。
+  tls:
+    certFile: /etc/axivow/tls/gateway.crt
+    keyFile: /etc/axivow/tls/gateway.key
+controlPlane:
+  baseURL: https://backend.internal:8443
+  tokenFile: /etc/axivow/secrets/gateway-control-token
+  bundlePublicKeyFile: /etc/axivow/secrets/bundle.pub
+  lkgFile: /var/lib/axivow/gateway/bundle.lkg
+  pollInterval: 15s
+  maxStaleness: 10m
+secrets:
+  kekFile: /etc/axivow/secrets/credential-kek
+  # 虚拟 Key 的 HMAC 密钥。必须与 Backend 的 policy_signing.key_file 文件内容
+  # 完全一致（Backend 用同一份密钥材料签发与校验 Key 记录）；否则所有虚拟 Key
+  # 校验失败。文件权限 0600。
+  keyHMACFile: /etc/axivow/secrets/policy-signing-key.pem
+limits:
+  maxRequestBodyBytes: 33554432
+  maxInspectBodyBytes: 2097152
+  maxResponseBufferBytes: 4194304
+  maxStrictBufferBytes: 8388608
+  maxConcurrentStrict: 32
+  maxSSEEventBytes: 1048576
+  maxConcurrentRequests: 2000
+  # 每个虚拟 Key 的限额；0 表示不启用。多副本按实例分摊。
+  defaultKeyRpm: 600
+  defaultKeyTpm: 200000
+timeouts:
+  upstreamDial: 3s
+  upstreamTLSHandshake: 5s
+  upstreamResponseHeader: 120s
+  upstreamIdle: 120s
+  inspection: 80ms
+failureMode:
+  request: open
+  response: open
+audit:
+  queueSize: 10000
+  batchSize: 500
+  flushInterval: 2s
+  # 把审计事件上报 Backend（控制台「请求记录」展示真实流量）。
+  # - true：按 batchSize/flushInterval 批量 POST 到 Backend ingest，使用
+  #   controlPlane.tokenFile 的服务令牌；queueSize 为异步队列上限，
+  #   队列满时丢弃并计数，不阻塞请求。
+  # - false：只写进程日志，控制台的请求记录为空。
+  ingest: true
+  # 原样记录每个经过网关的请求/响应（请求行、头、正文）用于「请求记录」。
+  # 每个 body 上限 maxCaptureBytes；Backend 用 gateway.kek_file 加密存储，
+  # 读取需要 gateway:read 并写入审计。关闭时页面只显示元数据。
+  captureBodies: true
+  maxCaptureBytes: 1048576
+trace:
+  # 正文捕获总开关。默认 false：只上报 trace 元数据，不保存请求/响应正文。
+  # 开启后按 captureSample 抽样（block/redact/alert 始终 100% 捕获），
+  # 正文在网关脱敏后上报，Backend 用 gateway.kek_file 信封加密后存储；
+  # Backend 未配置 KEK 时正文会被丢弃，不会明文落库。
+  captureEnabled: false
+  # 捕获正文的保留天数（与 Backend 的 gateway.trace_content_retention_days
+  # 保持一致，仅用于文档提示，实际清理由 Backend 执行）。
+  contentRetentionDays: 7
+  captureSample: "20%"
+  rollupRetentionDays: 90
+  # 可选：通过 Backend ingest API 上报 trace 与 DLP 发现，控制台的「可观测」
+  # 与「敏感数据事件」才能看到 Gateway 数据。数据面不直连 PostgreSQL。
+  # 需要 controlPlane.tokenFile 具备 ingest 权限（与 bundle 同一服务令牌）。
+  # storage 关闭时 trace 只在进程内存保留，进程重启后丢失。
+  # storage:
+  #   enabled: true
+  #   queueSize: 10000

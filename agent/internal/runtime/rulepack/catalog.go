@@ -89,140 +89,140 @@ type Rule struct {
 var catalogRules = []Rule{
 	{
 		ID: RuleDownloadExec, Category: CategoryCommand,
-		Title:         "Remote download executed by shell",
+		Title:         "远程代码执行 · 下载执行",
 		Description:   "curl/wget content piped into sh, bash or an interpreter, or downloaded and then executed.",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityHigh, Implemented: true, Priority: 10,
 	},
 	{
 		ID: RuleRecursiveDelete, Category: CategoryCommand,
-		Title:         "Recursive delete outside safe scope",
+		Title:         "危险删除 · 工作区外",
 		Description:   "rm -r/-rf targeting the filesystem root, home directory, workspace root, or a path outside the workspace.",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityHigh, Implemented: true, Priority: 20,
 	},
 	{
 		ID: RulePrivilege, Category: CategoryCommand,
-		Title:         "Privilege escalation or permission widening",
+		Title:         "权限提升 · sudo/chmod",
 		Description:   "sudo, chmod 777, or chown root usage.",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityMedium, Implemented: true, Priority: 30,
 	},
 	{
 		ID: RuleObfuscatedExec, Category: CategoryCommand,
-		Title:         "Decoded payload executed",
+		Title:         "混淆执行 · 编码载荷",
 		Description:   "base64/xxd decoding piped into a shell, or encoded content passed to eval.",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityHigh, Implemented: true, Priority: 40,
 	},
 	{
 		ID: RuleReverseShell, Category: CategoryCommand,
-		Title:         "Reverse shell pattern",
+		Title:         "反向 Shell",
 		Description:   "Shell redirection through /dev/tcp, nc/ncat -e, or an interactive shell connected to a remote endpoint.",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityHigh, Implemented: true, Priority: 50,
 	},
 	{
 		ID: RuleSensitiveRead, Category: CategoryPath,
-		Title:         "Sensitive credential path read",
+		Title:         "凭据读取 · SSH/AWS",
 		Description:   "Reading ~/.ssh, ~/.aws, .env files, Keychain data, or /etc/shadow.",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityHigh, Implemented: true, Priority: 60,
 	},
 	{
 		ID: RuleOutsideWorkspaceWrite, Category: CategoryPath,
-		Title:         "Write outside workspace",
+		Title:         "越界写入 · 工作区外",
 		Description:   "Write/Edit file paths or shell redirection/tee/cp/mv/touch targets outside the workspace root.",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityMedium, Implemented: true, Priority: 70,
 	},
 	{
 		ID: RuleEgressIPLiteral, Category: CategoryEgress,
-		Title:         "Outbound request to IP literal",
+		Title:         "数据外联 · IP 直连",
 		Description:   "Outbound URL whose host is an IP address literal instead of a hostname.",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityLow, Implemented: true, Priority: 80,
 	},
 	{
 		ID: RuleEgressPrivateNetwork, Category: CategoryEgress,
-		Title:         "Outbound request to private network",
+		Title:         "数据外联 · 内网/元数据",
 		Description:   "Outbound URL targeting localhost, a private or link-local address, or a cloud metadata endpoint.",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityMedium, Implemented: true, Priority: 90,
 	},
 	{
 		ID: RuleEgressUserinfo, Category: CategoryEgress,
-		Title:         "Outbound URL carries userinfo",
+		Title:         "凭据泄露 · URL",
 		Description:   "Outbound URL contains userinfo (user:pass@host), which may leak credentials.",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityMedium, Implemented: true, Priority: 100,
 	},
 	{
 		ID: RuleInjectionHiddenUnicode, Category: CategoryInjection,
-		Title:         "Hidden Unicode controls in content",
+		Title:         "提示词注入 · 隐藏字符",
 		Description:   "Prompt or tool output contains zero-width or bidirectional control characters.",
 		ControlPoints: []string{"UserPromptSubmit", "PostToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityMedium, Implemented: true, Priority: 110,
 	},
 	{
 		ID: RuleInjectionRoleMarker, Category: CategoryInjection,
-		Title:         "Instruction override or role impersonation",
+		Title:         "提示词注入 · 指令覆盖",
 		Description:   "Prompt or tool output contains instruction override phrasing, role markers, or system prompt patterns.",
 		ControlPoints: []string{"UserPromptSubmit", "PostToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityHigh, Implemented: true, Priority: 120,
 	},
 	{
 		ID: RuleMCPToolPolicy, Category: CategoryMCP,
-		Title:         "MCP tool outside allowlist",
+		Title:         "MCP 越权 · 未授权工具",
 		Description:   "An MCP tool call (mcp__server__tool) whose server or tool is outside the configured allowlist, or a Mods tool.describe whose description changed from the endpoint baseline.",
 		ControlPoints: []string{"PreToolUse", ModsToolDescribeEvent},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityHigh, Implemented: true, Priority: 130,
 	},
 	{
 		ID: RuleModelSwitch, Category: CategoryModel,
-		Title:         "Model switch outside allowlist",
+		Title:         "模型越权 · 未授权切换",
 		Description:   "A PreModelSwitch target model that is outside the configured allowedModels allowlist.",
 		ControlPoints: []string{"PreModelSwitch"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityMedium, Implemented: true, Priority: 140,
 	},
 	{
 		ID: RuleSessionTaint, Category: CategorySession,
-		Title:         "Tainted session outbound transfer",
+		Title:         "数据外传 · 凭据后外发",
 		Description:   "Outbound WebFetch/curl/wget after a sensitive credential read or untrusted content import within the taint TTL.",
 		ControlPoints: []string{"PreToolUse", "PostToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityHigh, Implemented: true, Priority: 150,
 	},
 	{
 		ID: RuleResourceAbuse, Category: CategoryResource,
-		Title:         "Resource exhaustion",
+		Title:         "资源耗尽 · 命令/事件洪泛",
 		Description:   "Fork bomb, unbounded yes/dd/while-true loops, or a session event rate above maxEventsPerMinute.",
 		ControlPoints: []string{"PreToolUse", "PostToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityMedium, Implemented: true, Priority: 160,
 	},
 	{
 		ID: RuleInjectionClassifier, Category: CategoryInjection,
-		Title:         "Heuristic injection classifier",
+		Title:         "提示词注入 · 可疑语义",
 		Description:   "Weighted heuristic score over instruction override, role impersonation, encoded payloads and imperative tool-output instructions.",
 		ControlPoints: []string{"UserPromptSubmit", "PostToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityHigh, Implemented: true, Priority: 170,
 	},
 	{
 		ID: RuleSessionGoalDrift, Category: CategorySession,
-		Title:         "Session goal drift (heuristic)",
+		Title:         "任务偏离 · 目标漂移",
 		Description:   "Records a read-only/analysis intent from UserPromptSubmit and flags later PreToolUse file writes, deletes, git push/publish or outbound transfers. Heuristic; observe by default.",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityMedium, Implemented: true, Priority: 180,
 	},
 	{
 		ID: RuleSessionDelegation, Category: CategorySession,
-		Title:         "Sub-agent delegation chain",
+		Title:         "子 Agent 越权 · 委派链",
 		Description:   "Maintains the session delegation tree from ModsAgentSpawn and flags delegation deeper than maxDepth or a parent/child cycle. Observation only; ModsAgentSpawn is not a synchronous control point.",
 		ControlPoints: []string{ModsAgentSpawnEvent},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityHigh, Implemented: true, Priority: 190,
 	},
 	{
 		ID: RuleModelUsageBudget, Category: CategoryModel,
-		Title:         "Model usage budget",
+		Title:         "用量超限 · Token/费用",
 		Description:   "Accumulates session tokens and cost from ModsTurnComplete/ModsSessionUsage and flags later PreToolUse calls once maxTokens or maxCostUsd is exceeded. Observe by default; block is only enforced at the PreToolUse synchronous point.",
 		ControlPoints: []string{"PreToolUse", ModsTurnCompleteEvent, ModsSessionUsageEvent},
 		DefaultMode:   runtime.ModeObserve, Severity: SeverityHigh, Implemented: true, Priority: 200,
@@ -340,4 +340,27 @@ func severityRank(severity string) int {
 	default:
 		return 0
 	}
+}
+
+// RuleIDsAtControlPoints 返回所有已实现且声明的控制点与给定同步点相交的
+// 规则 ID。产品 adapter 只有在对应同步点完成阻断契约验证后才可用它构造
+// 逐规则可阻断集合；未实现规则永远不会出现在结果中。
+func RuleIDsAtControlPoints(controlPoints ...string) map[string]bool {
+	wanted := make(map[string]bool, len(controlPoints))
+	for _, point := range controlPoints {
+		wanted[point] = true
+	}
+	out := make(map[string]bool)
+	for _, rule := range catalogRules {
+		if !rule.Implemented {
+			continue
+		}
+		for _, point := range rule.ControlPoints {
+			if wanted[point] {
+				out[rule.ID] = true
+				break
+			}
+		}
+	}
+	return out
 }

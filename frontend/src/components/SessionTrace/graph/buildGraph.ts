@@ -9,6 +9,7 @@ import type {
   TraceEvent,
   TraceNodeKind,
   TraceSpan,
+  TurnPromptState,
 } from '../types';
 import { aggregateToolSpans } from './aggregate';
 
@@ -96,6 +97,97 @@ function policyLabel(span: TraceSpan): string {
   return `policy:${span.name}`;
 }
 
+const TURN_PROMPT_LIMIT = 40;
+
+function compactText(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const compact = value.replace(/\s+/g, ' ').trim();
+  return compact || undefined;
+}
+
+/** 按字符截断 prompt 摘要，避免把多字节字符切断。 */
+export function promptExcerpt(
+  value: unknown,
+  limit = TURN_PROMPT_LIMIT,
+): string | undefined {
+  const text = compactText(value);
+  if (!text) return undefined;
+  const chars = Array.from(text);
+  return chars.length > limit
+    ? `${chars.slice(0, limit).join('')}…`
+    : text;
+}
+
+function declaredPromptState(value: unknown): TurnPromptState | undefined {
+  if (
+    value === 'observed' ||
+    value === 'not_observed' ||
+    value === 'permission_denied' ||
+    value === 'not_loaded'
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+/**
+ * Agent 实际观测到 prompt（field_coverage=observed/truncated），但响应里没有正文，
+ * 说明被敏感投影剥离，而不是未采集。field_coverage 本身不改写。
+ */
+function promptStrippedByPermission(event: TraceEvent): boolean {
+  const entry = (event.field_coverage ?? []).find(
+    (item) => item.field_path === 'prompt',
+  );
+  return entry?.state === 'observed' || entry?.state === 'truncated';
+}
+
+export type TurnPromptSummary = {
+  state: TurnPromptState;
+  excerpt?: string;
+};
+
+/**
+ * Turn 节点摘要来自其起始事件（UserPromptSubmit）的 normalized_fields.prompt。
+ * 产品差异由 Profile 的 span attributes.event_id 承载，前端不解析事件名。
+ * - 跨窗口未返回事件时标 not_loaded；
+ * - 事件在窗口内但无 prompt 时标 not_observed；
+ * - 敏感投影剥离时按响应标记 permission_denied。
+ */
+export function summarizeTurnPrompt(
+  span: TraceSpan,
+  eventsById: Map<string, TraceEvent>,
+): TurnPromptSummary {
+  const attrs = span.attributes ?? {};
+  if (declaredPromptState(attrs.prompt_state) === 'permission_denied') {
+    return { state: 'permission_denied' };
+  }
+  // 跨窗口时后端可选的 prompt_excerpt 作为补充，不作为 P0 硬依赖。
+  const attrExcerpt = promptExcerpt(attrs.prompt_excerpt);
+  if (attrExcerpt) {
+    return { state: 'observed', excerpt: attrExcerpt };
+  }
+  const eventId =
+    typeof attrs.event_id === 'string' ? attrs.event_id.trim() : '';
+  if (!eventId) {
+    return { state: 'not_observed' };
+  }
+  const event = eventsById.get(eventId);
+  if (!event) {
+    return { state: 'not_loaded' };
+  }
+  const excerpt = promptExcerpt(event.normalized_fields?.prompt);
+  if (excerpt) {
+    return { state: 'observed', excerpt };
+  }
+  if (promptStrippedByPermission(event)) {
+    return { state: 'permission_denied' };
+  }
+  const declared = declaredPromptState(attrs.prompt_state);
+  return { state: declared === 'not_loaded' ? 'not_loaded' : 'not_observed' };
+}
+
 function spanLabel(span: TraceSpan): string {
   switch (span.kind) {
     case 'session':
@@ -131,9 +223,13 @@ function toolPairingConfidence(span: TraceSpan): PairingConfidence {
   return 'none';
 }
 
-function spanData(span: TraceSpan, product: string): GraphNodeData {
+function spanData(
+  span: TraceSpan,
+  product: string,
+  eventsById: Map<string, TraceEvent>,
+): GraphNodeData {
   const kind: TraceNodeKind = isSpanKind(span.kind) ? span.kind : 'unknown';
-  return {
+  const data: GraphNodeData = {
     kind,
     label: spanLabel(span),
     status: span.status,
@@ -144,6 +240,15 @@ function spanData(span: TraceSpan, product: string): GraphNodeData {
     durationMs: durationBetween(span.started_at, span.ended_at),
     attributes: span.attributes ?? {},
   };
+  if (kind === 'turn') {
+    const summary = summarizeTurnPrompt(span, eventsById);
+    data.promptState = summary.state;
+    if (summary.excerpt) {
+      data.promptExcerpt = summary.excerpt;
+      data.label = summary.excerpt;
+    }
+  }
+  return data;
 }
 
 function containsTime(span: TraceSpan, time: number): boolean {
@@ -349,6 +454,9 @@ export function buildGraph(
 ): BuildGraphResult {
   const product = trace.session?.agent_product ?? '';
   const allSpans = sortedSpans(trace.spans ?? []);
+  const eventsById = new Map(
+    (trace.events ?? []).map((event) => [event.event_id, event]),
+  );
   const spanIndex = buildSpanIndex(allSpans);
   // The default graph is complete. A focus only narrows the canvas when the
   // operator explicitly picks one turn; nothing is collapsed automatically.
@@ -361,7 +469,7 @@ export function buildGraph(
   const edges: GraphEdge[] = [];
 
   for (const span of spans) {
-    const data = spanData(span, product);
+    const data = spanData(span, product, eventsById);
     const descendants = spanIndex.descendantCount.get(span.span_id) ?? 0;
     if (descendants > 0) {
       const kinds = spanIndex.descendantKinds.get(span.span_id);
@@ -378,7 +486,13 @@ export function buildGraph(
       type: data.kind,
       position: { x: 0, y: 0 },
       data,
-      parentId: span.parent_span_id,
+      // Focus views can exclude the parent span (for example the session root
+      // when focusing one turn). A dangling parentId makes React Flow warn and
+      // can hide the node, so keep the hierarchy only when the parent is present.
+      parentId:
+        span.parent_span_id && spanIds.has(span.parent_span_id)
+          ? span.parent_span_id
+          : undefined,
     });
     if (span.parent_span_id && spanIds.has(span.parent_span_id)) {
       edges.push({

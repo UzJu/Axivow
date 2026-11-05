@@ -41,6 +41,9 @@ type kiloEnv struct {
 
 func newKiloEnv(t *testing.T) *kiloEnv {
 	t.Helper()
+	if goruntime.GOOS == "windows" {
+		t.Skip("Kilo Windows 插件路径未验证；真实 Kilo 测试需在专用 Windows VM 上进行")
+	}
 	dir := t.TempDir()
 	env := &kiloEnv{
 		policyPath: filepath.Join(dir, "policy.json"),

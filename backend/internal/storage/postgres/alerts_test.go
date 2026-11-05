@@ -142,6 +142,7 @@ func TestRuntimeAlertsIngestAggregationAndFilters(t *testing.T) {
 		{name: "protection", filter: runtime.AlertFilter{ProtectionID: "rule-2"}, total: 1},
 		{name: "endpoint", filter: runtime.AlertFilter{EndpointID: endpoint.ID}, total: 2},
 		{name: "session", filter: runtime.AlertFilter{SessionID: "sess-alerts"}, total: 2},
+		{name: "internal session", filter: runtime.AlertFilter{SessionID: sessions[0].ID}, total: 2},
 		{name: "unknown session", filter: runtime.AlertFilter{SessionID: "sess-other"}, total: 0},
 		{name: "limit and offset", filter: runtime.AlertFilter{Limit: 1, Offset: 1}, total: 2},
 	}

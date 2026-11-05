@@ -12,24 +12,53 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
+
+type alertJudgmentJSON struct {
+	JudgmentID        string  `json:"judgment_id"`
+	Status            string  `json:"status"`
+	Verdict           string  `json:"verdict"`
+	RiskScore         int     `json:"risk_score"`
+	Confidence        float64 `json:"confidence"`
+	RecommendedAction string  `json:"recommended_action"`
+	TriggerKind       string  `json:"trigger_kind"`
+	ErrorCode         string  `json:"error_code"`
+	Shadow            bool    `json:"shadow"`
+	Stale             bool    `json:"stale"`
+}
 
 type alertListResponse struct {
 	Items []struct {
-		AlertID        string   `json:"alert_id"`
-		RuleID         string   `json:"rule_id"`
-		Severity       string   `json:"severity"`
-		RuleSeverity   string   `json:"rule_severity"`
-		Category       string   `json:"category"`
-		ControlPoint   string   `json:"control_point"`
-		DecisionAction string   `json:"decision_action"`
-		RuleMode       string   `json:"rule_mode"`
-		Reason         string   `json:"reason"`
-		Evidence       []string `json:"evidence"`
-		Status         string   `json:"status"`
-		Count          int64    `json:"count"`
-		EvidenceIDs    []string `json:"evidence_event_ids"`
-		EffectStatus   string   `json:"effect_status"`
+		AlertID   string `json:"alert_id"`
+		RuleID    string `json:"rule_id"`
+		Detection *struct {
+			Source            string `json:"source"`
+			SourceLabel       string `json:"source_label"`
+			BasisTitle        string `json:"basis_title"`
+			Name              string `json:"name"`
+			DisplayTitle      string `json:"display_title"`
+			CategoryLabel     string `json:"category_label"`
+			HitObject         string `json:"hit_object"`
+			EvidenceLabel     string `json:"evidence_label"`
+			EmptyEvidenceNote string `json:"empty_evidence_note"`
+			Explanation       string `json:"explanation"`
+			Reason            string `json:"reason"`
+			ReasonLabel       string `json:"reason_label"`
+		} `json:"detection"`
+		Severity       string             `json:"severity"`
+		RuleSeverity   string             `json:"rule_severity"`
+		Category       string             `json:"category"`
+		ControlPoint   string             `json:"control_point"`
+		DecisionAction string             `json:"decision_action"`
+		RuleMode       string             `json:"rule_mode"`
+		Reason         string             `json:"reason"`
+		Evidence       []string           `json:"evidence"`
+		Status         string             `json:"status"`
+		Count          int64              `json:"count"`
+		EvidenceIDs    []string           `json:"evidence_event_ids"`
+		EffectStatus   string             `json:"effect_status"`
+		Judgment       *alertJudgmentJSON `json:"judgment"`
 		Scope          struct {
 			SessionID        string `json:"session_id"`
 			RuntimeSessionID string `json:"runtime_session_id"`
@@ -181,7 +210,8 @@ func TestRuntimeAlertsHTTPListAndTriage(t *testing.T) {
 	if page.Total != 2 || len(page.Items) != 2 || page.Limit != 50 || page.Offset != 0 {
 		t.Fatalf("列表形状错误: %+v", page)
 	}
-	if page.Items[0].RuleID != "rule-2" || page.Items[0].Severity != "low" {
+	if page.Items[0].RuleID != "rule-2" || page.Items[0].Severity != "low" ||
+		page.Items[0].Detection == nil || page.Items[0].Detection.Source != "rule" {
 		t.Fatalf("排序/严重度错误: %+v", page.Items[0])
 	}
 	if page.Items[1].Count != 2 || len(page.Items[1].EvidenceIDs) != 2 || page.Items[1].EffectStatus != "enforced" {
@@ -253,5 +283,293 @@ func TestRuntimeAlertsHTTPListAndTriage(t *testing.T) {
 	// 未带 CSRF 的管理操作被拒绝。
 	if rec := do(http.MethodPost, triagePath, `{"status":"resolved"}`, adminCookie, ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("缺少 CSRF status=%d，期望 403", rec.Code)
+	}
+}
+
+// TestAlertJudgmentVisibilityRequiresJudgmentPermission verifies that a caller
+// with runtime:read but without runtime:judgment_read sees alerts but never the
+// AI conclusion, on both the list and the triage response.
+func TestAlertJudgmentVisibilityRequiresJudgmentPermission(t *testing.T) {
+	handler, store, _ := newTestServer(t)
+	ctx := context.Background()
+	orgID, endpointID := seedAlertTestData(t, store)
+	if n, err := store.IngestEvents(ctx, orgID, makeAlertEvents(t, endpointID)); err != nil || n != 3 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
+	if err != nil {
+		t.Fatalf("ListAlerts: %v", err)
+	}
+	var alert runtime.Alert
+	for _, item := range page.Items {
+		if item.RuleID == "rule-1" {
+			alert = item
+		}
+	}
+	if alert.ID == "" {
+		t.Fatalf("未找到 rule-1 告警: %+v", page.Items)
+	}
+	createdAt := alert.LastSeen.Add(time.Minute)
+	saved, err := store.SaveDirect(ctx, judgment.Judgment{
+		OrganizationID: orgID, AlertID: alert.ID, EventID: "judgment-visibility",
+		SessionID: alert.Scope.RuntimeSessionID, RuleID: alert.RuleID,
+		Status: judgment.StatusFailed, Verdict: judgment.VerdictUndetermined,
+		RecommendedAction: "review", ErrorCode: "model_unavailable",
+		TriggerKind: judgment.TriggerPolicyDecision, PromptVersion: judgment.PromptVersion,
+		ModelProfile: "test", CreatedAt: createdAt, UpdatedAt: createdAt,
+	})
+	if err != nil {
+		t.Fatalf("SaveDirect: %v", err)
+	}
+
+	adminCookie, _ := loginForTest(t, handler, "admin", "123456")
+	viewerCookie, _ := loginForTest(t, handler, "viewer", "123456")
+
+	getAlerts := func(cookie *http.Cookie) alertListResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/runtime/alerts", nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET alerts status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var body alertListResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("解析告警列表: %v", err)
+		}
+		return body
+	}
+
+	adminPage := getAlerts(adminCookie)
+	var adminAlert *alertJudgmentJSON
+	for _, item := range adminPage.Items {
+		if item.RuleID == "rule-1" {
+			adminAlert = item.Judgment
+		}
+	}
+	if adminAlert == nil {
+		t.Fatal("platform_admin 应看到告警的最新研判摘要")
+	}
+	if adminAlert.JudgmentID != saved.ID || adminAlert.Status != string(judgment.StatusFailed) ||
+		adminAlert.Verdict != string(judgment.VerdictUndetermined) || adminAlert.ErrorCode != "model_unavailable" ||
+		adminAlert.RecommendedAction != "review" || adminAlert.TriggerKind != string(judgment.TriggerPolicyDecision) ||
+		adminAlert.Stale {
+		t.Fatalf("研判摘要字段错误: %+v", adminAlert)
+	}
+
+	viewerPage := getAlerts(viewerCookie)
+	for _, item := range viewerPage.Items {
+		if item.Judgment != nil {
+			t.Fatalf("viewer 不应看到研判结论: %+v", item.Judgment)
+		}
+	}
+
+	// A viewer principal without runtime:judgment_read must also get a triage
+	// response without the judgment summary.
+	srv := &server{runtime: store}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/runtime/alerts/"+alert.ID+"/triage",
+		strings.NewReader(`{"status":"triaged"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.SetPathValue("alertID", alert.ID)
+	req = req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{
+		ID: "viewer-principal", OrganizationID: orgID, Role: identity.RoleViewer,
+	}}))
+	rec := httptest.NewRecorder()
+	srv.handleTriageAlert(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("分诊 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var triaged map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &triaged); err != nil {
+		t.Fatalf("解析分诊响应: %v", err)
+	}
+	if raw, ok := triaged["judgment"]; ok && string(raw) != "null" {
+		t.Fatalf("无权限的分诊响应不应带研判摘要: %s", raw)
+	}
+}
+
+func TestAlertDetectionDistinguishesRuleAndAI(t *testing.T) {
+	rule := runtime.Alert{RuleID: "rt.command.download_exec", Category: "command", Reason: "pipe into bash"}
+	ai := runtime.Alert{
+		ProtectionID: "runtime.ai-context", Category: "prompt_injection",
+		DetectionName: "凭据窃取与外传",
+		Reason:        "模型判断会话正在读取凭据并外传",
+		Judgment:      &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "malicious"},
+	}
+	both := runtime.Alert{
+		RuleID: "rt.command.download_exec", Category: "command",
+		Judgment: &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "suspicious"},
+	}
+	failed := runtime.Alert{
+		RuleID: "rt.command.download_exec", Category: "command",
+		Judgment: &runtime.AlertJudgmentSummary{Status: "failed", Verdict: "undetermined"},
+	}
+	benign := runtime.Alert{
+		RuleID: "rt.command.download_exec", Category: "command",
+		Judgment: &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "benign"},
+	}
+
+	cases := []struct {
+		name       string
+		item       runtime.Alert
+		read       bool
+		wantSource string
+		wantTitle  string
+		wantLabel  string
+		wantReason string
+	}{
+		{"rule", rule, true, "rule", "远程代码执行 · 下载执行", "规则命中", "pipe into bash"},
+		{"ai", ai, true, "ai", "AI 上下文：凭据窃取与外传", "AI 上下文命中", "模型判断会话正在读取凭据并外传"},
+		{"both", both, true, "rule+ai", "远程代码执行 · 下载执行", "规则 + AI 上下文命中", ""},
+		{"failed-is-rule", failed, true, "rule", "远程代码执行 · 下载执行", "规则命中", ""},
+		{"benign-is-rule", benign, true, "rule", "远程代码执行 · 下载执行", "规则命中", ""},
+		{"viewer-cannot-infer-ai", both, false, "rule", "远程代码执行 · 下载执行", "规则命中", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := buildAlertDetection(tc.item, tc.read)
+			if got.Source != tc.wantSource {
+				t.Fatalf("source=%q want %q", got.Source, tc.wantSource)
+			}
+			if got.DisplayTitle != tc.wantTitle {
+				t.Fatalf("display_title=%q want %q", got.DisplayTitle, tc.wantTitle)
+			}
+			if got.SourceLabel != tc.wantLabel {
+				t.Fatalf("source_label=%q want %q", got.SourceLabel, tc.wantLabel)
+			}
+			if got.Reason != tc.wantReason {
+				t.Fatalf("reason=%q want %q", got.Reason, tc.wantReason)
+			}
+		})
+	}
+
+	viewer := buildAlertDetection(ai, false)
+	if viewer.Source != "unknown" || viewer.CategoryLabel != "" || viewer.Reason != "" ||
+		viewer.DisplayTitle != "运行时风险" || viewer.BasisTitle != "运行时风险" {
+		t.Fatalf("无研判权限的 viewer 不应推断 AI 命中: %+v", viewer)
+	}
+	if aiDetection := buildAlertDetection(ai, true); aiDetection.Name != "凭据窃取与外传" ||
+		aiDetection.BasisTitle != "凭据窃取与外传" || aiDetection.HitObject != "会话上下文" ||
+		aiDetection.EvidenceLabel != "AI 研判依据" ||
+		aiDetection.EmptyEvidenceNote == "" {
+		t.Fatalf("AI-only 告警应说明会话上下文依据: %+v", aiDetection)
+	}
+}
+
+func TestRuntimeAlertsHTTPShowsStandaloneAIContextHit(t *testing.T) {
+	handler, store, _ := newTestServer(t)
+	ctx := context.Background()
+	orgID, endpointID := seedAlertTestData(t, store)
+	if n, err := store.IngestEvents(ctx, orgID, makeAlertEvents(t, endpointID)); err != nil || n != 3 {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+	var internalSessionID string
+	if err := store.Pool().QueryRow(ctx, `
+SELECT id::text FROM agent_sessions
+WHERE organization_id = $1 AND native_session_id = 'sess-http'
+ORDER BY started_at DESC LIMIT 1`, orgID).Scan(&internalSessionID); err != nil {
+		t.Fatalf("查询内部会话: %v", err)
+	}
+	saved, err := store.SaveDirect(ctx, judgment.Judgment{
+		OrganizationID: orgID, EventID: "ai-only-1", SessionID: internalSessionID,
+		EndpointID: endpointID, Status: judgment.StatusSucceeded,
+		Verdict: judgment.VerdictMalicious, RiskScore: 86, Confidence: 0.92,
+		RecommendedAction: "block", Categories: []string{"prompt_injection"},
+		DetectionName: "凭据窃取与外传",
+		Rationale:     "模型识别到会话正在读取凭证并外传",
+		TriggerKind:   judgment.TriggerSessionEvent, ModelName: "test-model",
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("SaveDirect AI-only: %v", err)
+	}
+	if saved.AlertID == "" {
+		t.Fatal("AI-only 研判未生成独立告警")
+	}
+
+	adminCookie, _ := loginForTest(t, handler, "admin", "123456")
+	viewerCookie, _ := loginForTest(t, handler, "viewer", "123456")
+	getAlerts := func(cookie *http.Cookie) alertListResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/runtime/alerts?limit=100", nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET alerts status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var body alertListResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("解析告警列表: %v", err)
+		}
+		return body
+	}
+
+	adminPage := getAlerts(adminCookie)
+	adminIdx := -1
+	for i, item := range adminPage.Items {
+		if item.AlertID == saved.AlertID {
+			adminIdx = i
+			break
+		}
+	}
+	if adminIdx < 0 {
+		t.Fatalf("告警列表未展示 AI-only 告警 %s", saved.AlertID)
+	}
+	adminAI := adminPage.Items[adminIdx]
+	if adminAI.Detection == nil || adminAI.Detection.Source != "ai" || adminAI.RuleID != "" {
+		t.Fatalf("AI-only 告警来源错误: %+v", adminAI)
+	}
+	if adminAI.Detection.Name != "凭据窃取与外传" || adminAI.Detection.BasisTitle != "凭据窃取与外传" {
+		t.Fatalf("AI-only 告警应展示模型生成的检测名称: %+v", adminAI.Detection)
+	}
+	if adminAI.Judgment == nil || adminAI.Judgment.Verdict != "malicious" {
+		t.Fatalf("AI-only 告警应关联恶意研判: %+v", adminAI.Judgment)
+	}
+	if adminAI.Scope.RuntimeSessionID != internalSessionID {
+		t.Fatalf("AI-only 告警内部会话错误: %+v", adminAI.Scope)
+	}
+
+	viewerPage := getAlerts(viewerCookie)
+	viewerIdx := -1
+	for i, item := range viewerPage.Items {
+		if item.AlertID == saved.AlertID {
+			viewerIdx = i
+			break
+		}
+	}
+	if viewerIdx < 0 {
+		t.Fatalf("viewer 应能看到 AI-only 告警本身")
+	}
+	viewerAI := viewerPage.Items[viewerIdx]
+	if viewerAI.Judgment != nil {
+		t.Fatalf("无研判权限的 viewer 不应看到 AI 研判: %+v", viewerAI.Judgment)
+	}
+	if viewerAI.Detection == nil || viewerAI.Detection.Source != "unknown" {
+		t.Fatalf("无研判权限的 viewer 不应推断 AI 命中: %+v", viewerAI.Detection)
+	}
+	if viewerAI.Detection.CategoryLabel != "" || viewerAI.Detection.Reason != "" {
+		t.Fatalf("无研判权限的 viewer 不应看到 AI 类别或理由: %+v", viewerAI.Detection)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/runtime/alerts/"+saved.AlertID+"/detections", nil)
+	req.AddCookie(adminCookie)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("检测历史 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var history struct {
+		Items []struct {
+			DetectionName string `json:"detection_name"`
+			Shadow        bool   `json:"shadow"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &history); err != nil {
+		t.Fatalf("解析检测历史: %v", err)
+	}
+	if len(history.Items) != 1 || history.Items[0].DetectionName != "凭据窃取与外传" || history.Items[0].Shadow {
+		t.Fatalf("检测历史 = %+v", history.Items)
 	}
 }

@@ -22,6 +22,9 @@ const (
 	CoverageNotObserved  CoverageState = "not_observed"
 	CoverageNotCollected CoverageState = "not_collected"
 	CoverageUnknown      CoverageState = "unknown"
+	// CoverageTruncated 表示字段已观察但按上限截断；调用方不得把截断内容
+	// 当作完整正文，下游投影需要显式处理缺口。
+	CoverageTruncated CoverageState = "truncated"
 )
 
 // FieldCoverage 记录单个字段的覆盖状态与原因。
@@ -62,6 +65,7 @@ var KnownFieldNames = []string{
 	"error", "is_interrupt", "last_assistant_message", "reason",
 	"from_model", "to_model", "task_id", "task_subject", "task_description",
 	"permission_suggestions", "action", "content",
+	"text_delta", "text_delta_truncated", "message_id", "message_index", "final",
 }
 
 // codexKnownFieldNames 是 Codex adapter normalize 实际会产生的字段，

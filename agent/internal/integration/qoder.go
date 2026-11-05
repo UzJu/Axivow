@@ -137,7 +137,7 @@ func (q *Qoder) Uninstall(opts UninstallOptions) error {
 	return errors.Join(errs...)
 }
 
-func (q *Qoder) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+func (q *Qoder) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
 	if err := qoderadapter.HandleHook(stdin, stdout, policy, spoolPath, instanceID, q.Variant); err != nil {
 		return err
 	}

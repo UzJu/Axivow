@@ -54,15 +54,23 @@ func safeClient(p Provider) *http.Client {
 			if len(ips) == 0 {
 				return nil, errors.New("模型地址没有可用 IP")
 			}
-			// Check every result then dial the validated IP, preventing DNS rebinding.
+			// Filter to approved addresses before dialing. A dual-stack DNS
+			// answer can legitimately contain a private IPv6 address next to a
+			// public IPv4 address; rejecting the whole answer makes a valid
+			// public model unreachable. Dialing only approved addresses keeps
+			// the DNS-rebinding defense while allowing the usable result.
+			allowed := make([]net.IP, 0, len(ips))
 			for _, addr := range ips {
-				if !allowedIP(addr.IP, p.AllowedPrivateCIDRs) {
-					return nil, errors.New("模型目标地址未获批准")
+				if allowedIP(addr.IP, p.AllowedPrivateCIDRs) {
+					allowed = append(allowed, addr.IP)
 				}
 			}
+			if len(allowed) == 0 {
+				return nil, errors.New("模型目标地址未获批准")
+			}
 			var dialer net.Dialer
-			for _, addr := range ips {
-				conn, e := dialer.DialContext(ctx, network, net.JoinHostPort(addr.IP.String(), port))
+			for _, ip := range allowed {
+				conn, e := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 				if e == nil {
 					return conn, nil
 				}

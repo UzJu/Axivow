@@ -8,7 +8,7 @@ import {
 } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
 import { ProTable } from '@ant-design/pro-components';
-import { useModel, useSearchParams } from '@umijs/max';
+import { useModel, useSearchParams, Link } from '@umijs/max';
 import { Alert, Button, Select, Tag, Tooltip, Typography } from 'antd';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -22,8 +22,10 @@ import {
   listRuntimeAlerts,
 } from '@/services/axivow/alerts';
 import AlertDetailDrawer from './detail-drawer';
+import { DetectionSourceTag, JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
+  alertSession,
   effectMeta,
   formatAlertTime,
   resultMeta,
@@ -69,6 +71,8 @@ export default function RuntimeAlertsPage() {
   const { initialState } = useModel('@@initialState');
   const permissions = initialState?.currentUser?.permissions ?? [];
   const canTriage = permissions.includes('runtime:triage');
+  const canRunJudgment = permissions.includes('runtime:judgment_run');
+  const canReadJudgment = permissions.includes('runtime:judgment_read');
   const [searchParams] = useSearchParams();
 
   const [items, setItems] = useState<RuntimeAlert[]>([]);
@@ -163,6 +167,13 @@ export default function RuntimeAlertsPage() {
     );
   };
 
+  const judgmentColumn: ProColumns<RuntimeAlert> = {
+    title: 'AI 研判',
+    key: 'judgment',
+    width: 190,
+    render: (_, record) => <JudgmentTag judgment={record.judgment} />,
+  };
+
   const columns: ProColumns<RuntimeAlert>[] = [
     {
       title: '严重度',
@@ -178,24 +189,34 @@ export default function RuntimeAlertsPage() {
       },
     },
     {
-      title: '规则',
-      dataIndex: 'rule_id',
-      width: 240,
+      title: '检测依据',
+      key: 'detection_basis',
+      width: 320,
       render: (_, record) => {
-        const title = ruleTitle(record.rule_id, ruleCatalog);
+        const detection = record.detection;
+        const basis = detection?.basis_title ?? '—';
         return (
           <div className="alert-rule-cell">
-            <span className="alert-rule-cell__title" title={title}>
-              {title}
+            <div className="alert-basis-cell__head">
+              <DetectionSourceTag detection={detection} />
+              {!detection?.rule_id && detection?.category_label ? (
+                <span className="alert-basis-cell__category">
+                  {detection.category_label}
+                </span>
+              ) : null}
+            </div>
+            <span className="alert-rule-cell__title" title={basis}>
+              {basis}
             </span>
-            {record.rule_id && record.rule_id !== title ? (
+            {detection?.rule_id &&
+            detection.rule_id !== detection.rule_title ? (
               <Typography.Text
                 code
                 type="secondary"
                 className="alert-rule-cell__id"
-                ellipsis={{ tooltip: record.rule_id }}
+                ellipsis={{ tooltip: detection.rule_id }}
               >
-                {record.rule_id}
+                {detection.rule_id}
               </Typography.Text>
             ) : null}
           </div>
@@ -207,13 +228,17 @@ export default function RuntimeAlertsPage() {
       key: 'evidence',
       width: 220,
       render: (_, record) => {
+        const detection = record.detection;
         const evidence = record.evidence?.filter(Boolean) ?? [];
-        const text = evidence[0] || record.reason || '未上报';
+        const text = detection?.hit_object ?? evidence[0] ?? '—';
+        const tooltip =
+          evidence.length > 0
+            ? evidence.join('\n')
+            : detection?.source === 'ai'
+              ? '该告警依据会话上下文判定，没有单条工具证据。'
+              : detection?.reason;
         return (
-          <Typography.Text
-            ellipsis={{ tooltip: evidence.join('\n') || record.reason }}
-            style={{ maxWidth: 210 }}
-          >
+          <Typography.Text ellipsis={{ tooltip }} style={{ maxWidth: 210 }}>
             {text}
           </Typography.Text>
         );
@@ -245,6 +270,25 @@ export default function RuntimeAlertsPage() {
       },
     },
     {
+      title: '会话',
+      key: 'session',
+      width: 150,
+      render: (_, record) => {
+        const session = alertSession(record.scope);
+        if (!session.id) {
+          return <Typography.Text type="secondary">未关联</Typography.Text>;
+        }
+        if (!session.link) {
+          return <Typography.Text code>{session.label}</Typography.Text>;
+        }
+        return (
+          <Tooltip title={session.id}>
+            <Link to={session.link.to}>{session.label}</Link>
+          </Tooltip>
+        );
+      },
+    },
+    {
       title: '执行结论',
       dataIndex: 'effect_status',
       width: 180,
@@ -255,6 +299,7 @@ export default function RuntimeAlertsPage() {
         return effect.note ? <Tooltip title={effect.note}>{tag}</Tooltip> : tag;
       },
     },
+    ...(canReadJudgment ? [judgmentColumn] : []),
     {
       title: '命中次数',
       dataIndex: 'count',
@@ -374,7 +419,7 @@ export default function RuntimeAlertsPage() {
         loading={loading}
         dataSource={items}
         columns={columns}
-        scroll={{ x: 1200 }}
+        scroll={{ x: canReadJudgment ? 1390 : 1200 }}
         toolBarRender={() => [
           endpointId ? (
             <Tag
@@ -478,6 +523,8 @@ export default function RuntimeAlertsPage() {
       <AlertDetailDrawer
         alert={selected}
         canTriage={canTriage}
+        canRunJudgment={canRunJudgment}
+        canReadJudgment={canReadJudgment}
         ruleCatalog={ruleCatalog}
         endpointNames={endpointNames}
         onClose={() => setSelected(null)}

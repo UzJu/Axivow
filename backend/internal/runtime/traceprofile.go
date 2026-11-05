@@ -34,14 +34,23 @@ type PairingStrategy struct {
 	SubagentPairing string `json:"subagent_pairing"`
 }
 
+// MessageRole 把产品事件映射为与产品无关的对话角色。空值表示该事件不参与
+// 对话投影；未声明 MessageRole 的产品仍可查看 Trace，但不产生对话正文。
+const (
+	MessageRoleUser           = "message.user"
+	MessageRoleAssistantDelta = "message.assistant.delta"
+	MessageRoleAssistantFinal = "message.assistant.final"
+)
+
 // ProfileEvent 是 Profile 中一条已注册事件及其 Trace 语义。
 // PairWith 指向同一 Profile 内预期的配对结束事件；空表示无固定配对。
 type ProfileEvent struct {
-	Name      string `json:"name"`
-	Role      string `json:"role"`
-	PairWith  string `json:"pair_with,omitempty"`
-	NodeKind  string `json:"node_kind"`
-	EndStatus string `json:"end_status,omitempty"`
+	Name        string `json:"name"`
+	Role        string `json:"role"`
+	PairWith    string `json:"pair_with,omitempty"`
+	NodeKind    string `json:"node_kind"`
+	EndStatus   string `json:"end_status,omitempty"`
+	MessageRole string `json:"message_role,omitempty"`
 }
 
 // TraceProfile 是某 Agent 产品的 Trace 事件语义集合。Verified 表示该
@@ -163,7 +172,6 @@ var claudeCodePointEvents = []string{
 	"Setup",
 	"InstructionsLoaded",
 	"UserPromptExpansion",
-	"MessageDisplay",
 	"PermissionRequest",
 	"PostToolBatch",
 	"PermissionDenied",
@@ -189,9 +197,12 @@ func claudeCodeHookProfile() TraceProfile {
 	events := []ProfileEvent{
 		{Name: "SessionStart", Role: RoleSessionStart, PairWith: "SessionEnd", NodeKind: nodeKindSession},
 		{Name: "SessionEnd", Role: RoleSessionEnd, NodeKind: nodeKindSession},
-		{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn},
-		{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+		{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn, MessageRole: MessageRoleUser},
+		{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok", MessageRole: MessageRoleAssistantFinal},
 		{Name: "StopFailure", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "error"},
+		// MessageDisplay 是助手正文分片事件；正文只在 native_payload.delta 中，
+		// 对话投影按 message_id/index 合并，因此在 Trace 中仍是 point。
+		{Name: "MessageDisplay", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleAssistantDelta},
 		{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
 		{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
 		{Name: "PostToolUseFailure", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "error"},
@@ -236,8 +247,8 @@ func codexHookProfile() TraceProfile {
 		Events: []ProfileEvent{
 			{Name: "SessionStart", Role: RoleSessionStart, PairWith: "SessionEnd", NodeKind: nodeKindSession},
 			{Name: "SessionEnd", Role: RoleSessionEnd, NodeKind: nodeKindSession},
-			{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn},
-			{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+			{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn, MessageRole: MessageRoleUser},
+			{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok", MessageRole: MessageRoleAssistantFinal},
 			{Name: "Interrupt", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "interrupted"},
 			{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
 			{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
@@ -273,11 +284,13 @@ var qoderPointEvents = []string{
 }
 
 func qoderHookProfile(product string) TraceProfile {
+	// UserPromptSubmit 的 prompt 与 Stop 的 last_assistant_message 是契约确认的
+	// 对话正文；StopFailure 只作为错误边界，不把中断文案标成助手最终回复。
 	events := []ProfileEvent{
 		{Name: "SessionStart", Role: RoleSessionStart, PairWith: "SessionEnd", NodeKind: nodeKindSession},
 		{Name: "SessionEnd", Role: RoleSessionEnd, NodeKind: nodeKindSession},
-		{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn},
-		{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+		{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn, MessageRole: MessageRoleUser},
+		{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok", MessageRole: MessageRoleAssistantFinal},
 		{Name: "StopFailure", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "error"},
 		{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
 		{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
@@ -322,14 +335,17 @@ func openclawHookProfile() TraceProfile {
 		Events: []ProfileEvent{
 			{Name: "session_start", Role: RoleSessionStart, PairWith: "session_end", NodeKind: nodeKindSession},
 			{Name: "session_end", Role: RoleSessionEnd, NodeKind: nodeKindSession},
-			{Name: "before_agent_run", Role: RoleTurnStart, PairWith: "agent_end", NodeKind: nodeKindTurn},
+			{Name: "before_agent_run", Role: RoleTurnStart, PairWith: "agent_end", NodeKind: nodeKindTurn, MessageRole: MessageRoleUser},
 			{Name: "agent_end", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
 			{Name: "before_tool_call", Role: RoleToolStart, PairWith: "after_tool_call", NodeKind: nodeKindTool},
 			{Name: "after_tool_call", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
 			{Name: "subagent_spawned", Role: RoleSubagentStart, PairWith: "subagent_ended", NodeKind: nodeKindSubagent},
 			{Name: "subagent_ended", Role: RoleSubagentEnd, NodeKind: nodeKindSubagent},
 			{Name: "llm_input", Role: RolePoint, NodeKind: nodeKindEvent},
-			{Name: "llm_output", Role: RolePoint, NodeKind: nodeKindEvent},
+			// llm_output 的 output/messages 是模型本轮输出；message_received/
+			// message_sent 的实机载荷尚未验证，且 message_sent 不保证是助手
+			// 最终回复，因此不声明对话角色。
+			{Name: "llm_output", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleAssistantFinal},
 			{Name: "message_received", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "message_sent", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "before_compaction", Role: RolePoint, NodeKind: nodeKindEvent},
@@ -363,8 +379,8 @@ func workbuddyHookProfile() TraceProfile {
 	events := []ProfileEvent{
 		{Name: "SessionStart", Role: RoleSessionStart, PairWith: "SessionEnd", NodeKind: nodeKindSession},
 		{Name: "SessionEnd", Role: RoleSessionEnd, NodeKind: nodeKindSession},
-		{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn},
-		{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+		{Name: "UserPromptSubmit", Role: RoleTurnStart, PairWith: "Stop", NodeKind: nodeKindTurn, MessageRole: MessageRoleUser},
+		{Name: "Stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok", MessageRole: MessageRoleAssistantFinal},
 		{Name: "StopFailure", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "error"},
 		{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
 		{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
@@ -409,8 +425,11 @@ func hermesHookProfile() TraceProfile {
 		Events: []ProfileEvent{
 			{Name: "on_session_start", Role: RoleSessionStart, PairWith: "on_session_finalize", NodeKind: nodeKindSession},
 			{Name: "on_session_finalize", Role: RoleSessionEnd, NodeKind: nodeKindSession},
-			{Name: "pre_llm_call", Role: RoleTurnStart, PairWith: "post_llm_call", NodeKind: nodeKindTurn},
-			{Name: "post_llm_call", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+			// pre_llm_call 的 extra.user_message 映射为 prompt；post_llm_call 的
+			// extra.assistant_response 映射为 response。pre_verify 的
+			// final_response 属于校验门，避免与 post_llm_call 重复，不声明角色。
+			{Name: "pre_llm_call", Role: RoleTurnStart, PairWith: "post_llm_call", NodeKind: nodeKindTurn, MessageRole: MessageRoleUser},
+			{Name: "post_llm_call", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok", MessageRole: MessageRoleAssistantFinal},
 			{Name: "pre_tool_call", Role: RoleToolStart, PairWith: "post_tool_call", NodeKind: nodeKindTool},
 			{Name: "post_tool_call", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
 			{Name: "subagent_start", Role: RoleSubagentStart, NodeKind: nodeKindSubagent},
@@ -440,7 +459,9 @@ func cursorHookProfile() TraceProfile {
 		Events: []ProfileEvent{
 			{Name: "sessionStart", Role: RoleSessionStart, PairWith: "sessionEnd", NodeKind: nodeKindSession},
 			{Name: "sessionEnd", Role: RoleSessionEnd, NodeKind: nodeKindSession},
-			{Name: "beforeSubmitPrompt", Role: RoleTurnStart, PairWith: "stop", NodeKind: nodeKindTurn},
+			// beforeSubmitPrompt.prompt 是用户输入；afterAgentResponse.text 是
+			// 助手回复正文。stop 只有 status/loop_count，没有正文，保持无角色。
+			{Name: "beforeSubmitPrompt", Role: RoleTurnStart, PairWith: "stop", NodeKind: nodeKindTurn, MessageRole: MessageRoleUser},
 			{Name: "stop", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
 			{Name: "preToolUse", Role: RoleToolStart, PairWith: "postToolUse", NodeKind: nodeKindTool},
 			{Name: "postToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
@@ -455,7 +476,7 @@ func cursorHookProfile() TraceProfile {
 			{Name: "afterFileEdit", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
 			{Name: "preCompact", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "workspaceOpen", Role: RolePoint, NodeKind: nodeKindEvent},
-			{Name: "afterAgentResponse", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "afterAgentResponse", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleAssistantFinal},
 			{Name: "afterAgentThought", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "beforeTabFileRead", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "afterTabFileEdit", Role: RolePoint, NodeKind: nodeKindEvent},
@@ -479,9 +500,12 @@ func clineHookProfile() TraceProfile {
 		},
 		Events: []ProfileEvent{
 			{Name: "TaskStart", Role: RoleTurnStart, PairWith: "TaskComplete", NodeKind: nodeKindTurn},
-			{Name: "TaskComplete", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok"},
+			// TaskComplete.task_result 是任务最终结果；UserPromptSubmit.prompt 是
+			// 用户输入。task_result 目前不在通用投影的正文键中，正文展示由
+			// conversation 层后续补齐。
+			{Name: "TaskComplete", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "ok", MessageRole: MessageRoleAssistantFinal},
 			{Name: "TaskCancel", Role: RoleTurnEnd, NodeKind: nodeKindTurn, EndStatus: "interrupted"},
-			{Name: "UserPromptSubmit", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "UserPromptSubmit", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleUser},
 			{Name: "PreToolUse", Role: RoleToolStart, PairWith: "PostToolUse", NodeKind: nodeKindTool},
 			{Name: "PostToolUse", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
 			{Name: "TaskResume", Role: RolePoint, NodeKind: nodeKindEvent},
@@ -509,7 +533,9 @@ func kilocodeHookProfile() TraceProfile {
 			{Name: "event.session.created", Role: RoleSessionStart, NodeKind: nodeKindSession},
 			{Name: "tool.execute.before", Role: RoleToolStart, PairWith: "tool.execute.after", NodeKind: nodeKindTool},
 			{Name: "tool.execute.after", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
-			{Name: "chat.message", Role: RolePoint, NodeKind: nodeKindEvent},
+			// chat.message 是用户新消息到达事件，text parts 汇总为 prompt；
+			// Kilo 当前未注册助手消息事件，因此没有 assistant 角色。
+			{Name: "chat.message", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleUser},
 			{Name: "command.execute.before", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "event.session.compacted", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "event.session.error", Role: RolePoint, NodeKind: nodeKindEvent},
@@ -554,8 +580,8 @@ func deepseekHarnessProfileV2() TraceProfile {
 			{Name: "tool/result", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
 			{Name: "step/start", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "step/end", Role: RolePoint, NodeKind: nodeKindEvent},
-			{Name: "user/message", Role: RolePoint, NodeKind: nodeKindEvent},
-			{Name: "assistant/message", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "user/message", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleUser},
+			{Name: "assistant/message", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleAssistantFinal},
 			{Name: "agent/pre-step", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "tools/pre-execute", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "tools/post-execute", Role: RolePoint, NodeKind: nodeKindEvent},
@@ -591,8 +617,8 @@ func deepseekHarnessProfileV1() TraceProfile {
 			{Name: "tool/result", Role: RoleToolEnd, NodeKind: nodeKindTool, EndStatus: "ok"},
 			{Name: "step/start", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "step/end", Role: RolePoint, NodeKind: nodeKindEvent},
-			{Name: "user/message", Role: RolePoint, NodeKind: nodeKindEvent},
-			{Name: "assistant/message", Role: RolePoint, NodeKind: nodeKindEvent},
+			{Name: "user/message", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleUser},
+			{Name: "assistant/message", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleAssistantFinal},
 			{Name: "agent/pre-step", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "tools/pre-execute", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "tools/post-execute", Role: RolePoint, NodeKind: nodeKindEvent},
@@ -628,7 +654,9 @@ func piHookProfile() TraceProfile {
 			{Name: "tool_execution_end", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "user_bash", Role: RolePoint, NodeKind: nodeKindEvent},
 			{Name: "model_select", Role: RolePoint, NodeKind: nodeKindEvent},
-			{Name: "input", Role: RolePoint, NodeKind: nodeKindEvent},
+			// input 是用户输入后、技能展开前的用户文本（prompt）；turn_start/
+			// turn_end 只有轮次序号，没有正文或角色证据，不声明对话角色。
+			{Name: "input", Role: RolePoint, NodeKind: nodeKindEvent, MessageRole: MessageRoleUser},
 		},
 	}
 }

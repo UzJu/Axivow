@@ -20,6 +20,7 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 const (
@@ -58,7 +59,8 @@ func (e *FailClosedError) Error() string { return e.Reason }
 // 返回的错误是 *FailClosedError：parse/oversize 这类无法审查的输入，以及
 // stdout 写失败，都由 main 结合 fail_closed 决定退出码。spool 写入失败被忽略
 // （不影响决策，也不返回错误），由 daemon 侧上报审计缺口。
-func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, instanceID string) error {
+func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, instanceID string) error {
+	policy := source.AsPolicyBundle()
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
 	if err != nil {
 		recordCoverageGap(spoolPath, instanceID, gapReasonReadFailed, "读取 Hook 输入失败", []runtime.FieldCoverage{{
@@ -92,7 +94,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 
 	normalized := normalize(e, instanceID)
 	// 脱敏发生在事件离开端点之前；Fields 与 Raw 都只记录脱敏后的内容。
-	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
+	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), productID, normalized.Fields)
 	normalized.Fields = dlp.Fields
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
 	// R13：pre_tool_call 的 tool_input 非对象时，无法声明字段级覆盖。
@@ -112,12 +114,15 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	if spoolPath != "" {
 		stateDir = filepath.Dir(spoolPath)
 	}
-	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+	rules := ruleexec.Evaluate(normalized, policy, ruleexec.Options{
 		Matches:         dlp.Matches,
 		SessionID:       normalized.NativeSessionID,
 		StateDir:        stateDir,
 		RulesUnverified: true,
-		Now:             time.Now(),
+		// pre_tool_call 已完成 Hermes 实机阻断验证；该控制点上所有已实现规则
+		// 共用同一决策与输出契约。PreModelSwitch/委派等非同步规则不会列入。
+		VerifiedBlockRules: rulepack.RuleIDsAtControlPoints("PreToolUse"),
+		Now:                time.Now(),
 	})
 	decision := rules.Decision
 	coverage = ruleexec.AppendCoverage(coverage, rules.Coverage)
@@ -126,7 +131,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	emitted := emittedDecision(e, decision, scrubbedArgs)
 
 	// 原始载荷另行脱敏后写入 Raw；无法解析时丢弃而不是原样保留。
-	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), e.payload())
+	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), e.payload())
 	if !ok {
 		coverage = append(coverage, runtime.FieldCoverage{
 			Path: nativePayloadField, State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以杜绝凭证泄漏",
@@ -147,7 +152,7 @@ func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 	if spoolPath != "" {
 		// spool 写入失败不改变决策，也不把 Hook 升级为阻断：审计缺口由 daemon
 		// 的队列/覆盖缺口上报，不能因本地磁盘问题阻断用户操作。
-		if err := recordHookEvents(spoolPath, instanceID, e, normalized, emitted, rules.Findings, coverage, p.Version); err == nil {
+		if err := recordHookEvents(spoolPath, instanceID, e, normalized, emitted, rules.Findings, coverage, policy.Version); err == nil {
 			// 成功落盘后才记录“已收到首个事件”：安装成功不等于已生效，
 			// pending_restart → supported 依赖这个事实。R19：集成状态是每用户
 			// 文件，与安装、helper 和能力探测共用同一路径；hook 进程按当前用户

@@ -54,6 +54,12 @@ function later(a?: string, b?: string) {
   return a > b ? a : b;
 }
 
+/** 后端查询时投影的会话标题；空白标题回退到现有 UUID 展示。 */
+export function sessionTitle(session: RuntimeSession): string | undefined {
+  const title = session.title?.trim();
+  return title ? title : undefined;
+}
+
 function capabilityFor(
   endpoint: RuntimeEndpoint | undefined,
   product: string,
@@ -191,6 +197,7 @@ export function filterSessionTree(
             userMatch ||
             agentMatch ||
             session.id.toLowerCase().includes(q) ||
+            (session.title ?? '').toLowerCase().includes(q) ||
             (session.cwd ?? '').toLowerCase().includes(q),
         );
         if (terminalMatch || userMatch || agentMatch || sessions.length) {
@@ -292,4 +299,99 @@ export function fromApiSessionTree(
     riskCount: api.risk_count ?? 0,
     blockedCount: api.blocked_count ?? 0,
   };
+}
+
+/** 侧栏分页键：同一 Agent 实例在不同终端/OS 用户下必须分开累计。 */
+export function agentSessionKey(
+  endpointId: string,
+  osUserId: string,
+  product: string,
+  instanceId: string,
+): string {
+  return [endpointId, osUserId, product, instanceId].join('::');
+}
+
+function sessionActivity(session: RuntimeSession): number {
+  const value = Date.parse(session.last_event_at ?? session.started_at);
+  return Number.isFinite(value) ? value : 0;
+}
+
+/** 合并分页结果：按会话 id 去重，保留已有顺序，只追加新会话。 */
+export function mergeSessionPages(
+  existing: RuntimeSession[],
+  incoming: RuntimeSession[],
+): RuntimeSession[] {
+  const seen = new Set(existing.map((session) => session.id));
+  const appended: RuntimeSession[] = [];
+  for (const session of incoming) {
+    if (seen.has(session.id)) continue;
+    seen.add(session.id);
+    appended.push(session);
+  }
+  return appended.length ? [...existing, ...appended] : existing;
+}
+
+/**
+ * `order=recent` 的游标是当前列表最后一个会话；按最近活动排序后取最旧的一条，
+ * 避免列表展示排序与游标口径不一致导致跳过会话。
+ */
+export function sessionPageCursor(
+  sessions: RuntimeSession[],
+): string | undefined {
+  if (!sessions.length) return undefined;
+  const oldest = [...sessions].sort(
+    (left, right) => sessionActivity(right) - sessionActivity(left),
+  )[sessions.length - 1];
+  return oldest?.id;
+}
+
+export type LoadedSessionMap = Record<string, RuntimeSession[]>;
+
+/** 把按实例分页加载的会话合并回树；sessionCount 保留服务端总数。 */
+export function mergeLoadedSessions(
+  tree: SessionTree,
+  loaded: LoadedSessionMap,
+): SessionTree {
+  if (!Object.keys(loaded).length) return tree;
+
+  let changed = false;
+  const terminals = tree.terminals.map((terminal) => {
+    const users = terminal.users.map((user) => {
+      const agents = user.agents.map((agent) => {
+        const extra =
+          loaded[
+            agentSessionKey(
+              terminal.endpointId,
+              user.osUserId,
+              agent.product,
+              agent.instanceId,
+            )
+          ];
+        if (!extra?.length) return agent;
+        const sessions = mergeSessionPages(agent.sessions, extra);
+        if (sessions === agent.sessions) return agent;
+        changed = true;
+        return { ...agent, sessions };
+      });
+      const userChanged = agents.some(
+        (agent, index) => agent !== user.agents[index],
+      );
+      return userChanged ? { ...user, agents } : user;
+    });
+    const terminalChanged = users.some(
+      (user, index) => user !== terminal.users[index],
+    );
+    return terminalChanged ? { ...terminal, users } : terminal;
+  });
+
+  return changed ? { ...tree, terminals } : tree;
+}
+
+/** 已加载会话数小于服务端总数且未确认耗尽时才显示“加载更多”。 */
+export function canLoadMoreSessions(
+  loadedCount: number,
+  totalCount: number,
+  exhausted = false,
+): boolean {
+  return !exhausted && loadedCount < totalCount;
 }

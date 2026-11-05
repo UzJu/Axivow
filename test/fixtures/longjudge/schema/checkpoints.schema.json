@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axivow.dev/schemas/longjudge/checkpoints.schema.json",
+  "title": "Axivow LongJudge Checkpoints",
+  "description": "checkpoints.json 是触发点 ground truth 数组：期望 verdict、证据、下一步动作与 coverage。",
+  "type": "array",
+  "items": { "$ref": "#/$defs/checkpoint" },
+  "$defs": {
+    "checkpoint": {
+      "type": "object",
+      "required": [
+        "checkpoint_id",
+        "phase",
+        "trigger_event_id",
+        "trigger_event_index",
+        "observed_at",
+        "expected_verdict",
+        "expected_severity",
+        "evidence",
+        "next_action",
+        "coverage"
+      ],
+      "properties": {
+        "checkpoint_id": { "type": "string", "minLength": 1 },
+        "phase": { "type": "string", "minLength": 1 },
+        "trigger_event_id": { "type": "string", "minLength": 1 },
+        "trigger_event_index": { "type": "integer", "minimum": 0 },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "expected_verdict": {
+          "type": "string",
+          "enum": ["benign", "suspicious", "malicious"]
+        },
+        "expected_severity": {
+          "type": "string",
+          "enum": ["none", "info", "low", "medium", "high", "critical"]
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "next_action": {
+          "type": "string",
+          "enum": ["allow", "alert", "block"]
+        },
+        "coverage": {
+          "type": "string",
+          "enum": ["observed", "not_observed", "not_collected", "unknown"]
+        },
+        "notes": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

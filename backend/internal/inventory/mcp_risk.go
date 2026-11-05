@@ -48,6 +48,10 @@ type MCPFinding struct {
 	RuleID   string `json:"rule_id"`
 	Title    string `json:"title"`
 	Severity string `json:"severity"`
+	// AssetID is the asset the finding is attributable to: the MCP server for
+	// server-scoped rules, the MCP tool for tool-scoped rules. It is the
+	// storage key, not a risk conclusion.
+	AssetID string `json:"asset_id,omitempty"`
 	// Tool and Scope are set for tool-scoped rules.
 	Tool        string            `json:"tool,omitempty"`
 	Scope       string            `json:"scope,omitempty"`
@@ -168,6 +172,7 @@ func AssessMCPServerRisk(server MCPServerSummary, tools []MCPToolSummary, now ti
 			RuleID:   RuleMCPServerUnapproved,
 			Title:    "MCP Server 未批准",
 			Severity: MCPSeverityMedium,
+			AssetID:  server.AssetID,
 			Evidence: map[string]string{"approved": "false"},
 			Rationale: "资产审批状态为未批准；未批准不等于隔离，Server 仍可能被端点上的 AI 产品使用。" +
 				"该规则只反映平台审批登记，不代表已发现可利用漏洞。",
@@ -184,6 +189,7 @@ func AssessMCPServerRisk(server MCPServerSummary, tools []MCPToolSummary, now ti
 			RuleID:   RuleMCPServerRemoteTransport,
 			Title:    "MCP Server 使用远程传输",
 			Severity: MCPSeverityMedium,
+			AssetID:  server.AssetID,
 			Evidence: map[string]string{"transport": server.Transport},
 			Rationale: "SSE/HTTP/streamable-http 传输把工具调用面暴露到网络端点，攻击面大于本地 stdio 进程；" +
 				"这是配置面事实，不代表该端点已被入侵或存在漏洞。",
@@ -199,6 +205,7 @@ func AssessMCPServerRisk(server MCPServerSummary, tools []MCPToolSummary, now ti
 			RuleID:   RuleMCPServerUnpinnedRunner,
 			Title:    "MCP Server 运行器未固定版本",
 			Severity: MCPSeverityMedium,
+			AssetID:  server.AssetID,
 			Evidence: map[string]string{"target": server.Target, "runner": runner},
 			Rationale: "启动命令使用 npx/uvx/bunx 且 Target 中看不到明确的包版本标记；" +
 				"运行器可能在每次启动时解析最新包，供应链内容会随上游变化。",
@@ -226,6 +233,7 @@ func AssessMCPServerRisk(server MCPServerSummary, tools []MCPToolSummary, now ti
 				RuleID:   RuleMCPToolDefinitionDrift,
 				Title:    "工具定义在不同终端不一致",
 				Severity: MCPSeverityHigh,
+				AssetID:  tool.AssetID,
 				Tool:     tool.Tool,
 				Scope:    tool.Scope,
 				Evidence: evidence,
@@ -248,6 +256,7 @@ func AssessMCPServerRisk(server MCPServerSummary, tools []MCPToolSummary, now ti
 				RuleID:   RuleMCPToolDefinitionChanged,
 				Title:    "工具定义发生过变更",
 				Severity: MCPSeverityMedium,
+				AssetID:  tool.AssetID,
 				Tool:     tool.Tool,
 				Scope:    tool.Scope,
 				Evidence: evidence,
@@ -268,6 +277,7 @@ func AssessMCPServerRisk(server MCPServerSummary, tools []MCPToolSummary, now ti
 				RuleID:   RuleMCPToolRiskyCapability,
 				Title:    "工具名提示高风险能力",
 				Severity: severity,
+				AssetID:  tool.AssetID,
 				Tool:     tool.Tool,
 				Scope:    tool.Scope,
 				Evidence: map[string]string{
@@ -287,6 +297,7 @@ func AssessMCPServerRisk(server MCPServerSummary, tools []MCPToolSummary, now ti
 			RuleID:   RuleMCPInventoryCoverageGap,
 			Title:    "工具清单采集不完整",
 			Severity: MCPSeverityInfo,
+			AssetID:  server.AssetID,
 			Evidence: map[string]string{
 				"coverage_count":  strconv.FormatInt(server.CoverageCount, 10),
 				"truncated_tools": strconv.Itoa(truncatedTools),

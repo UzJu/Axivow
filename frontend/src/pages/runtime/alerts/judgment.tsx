@@ -1,0 +1,510 @@
+import { ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+import {
+  Alert,
+  Button,
+  Descriptions,
+  Empty,
+  Skeleton,
+  Space,
+  Spin,
+  Tag,
+  Typography,
+} from 'antd';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RuntimeAlert } from '@/services/axivow/alerts';
+import {
+  isSynchronousJudgment,
+  judgmentOriginLabel,
+  judgmentToSummary,
+  judgmentTriggerKindLabel,
+  listAlertJudgments,
+  type RuntimeJudgment,
+  runAlertJudgment,
+  submitJudgmentFeedback,
+} from '@/services/axivow/judgments';
+import CoveragePanel from './coverage-panel';
+import { JudgmentTag, judgmentDisplay } from './judgment-ui';
+import { formatAlertTime } from './model';
+
+/** 手动发起后每 2.5 秒轮询一次，最多约 60 秒；有结果/失败即停止。 */
+const POLL_INTERVAL_MS = 2500;
+const POLL_TIMEOUT_MS = 60_000;
+
+const statusLabel: Record<string, string> = {
+  succeeded: '已完成',
+  failed: '失败',
+  undetermined: '不可判定',
+  skipped_budget: '预算跳过',
+};
+
+type LoadFailure = {
+  message: string;
+  code?: string;
+  status?: number;
+  permission: boolean;
+  unavailable: boolean;
+};
+
+/** 从 umi request 的错误结构提取状态码/错误码，区分权限与“服务未启用”。 */
+function requestFailure(cause: unknown): LoadFailure {
+  const error = cause as
+    | {
+        message?: string;
+        status?: number;
+        response?: {
+          status?: number;
+          data?: { code?: string; message?: string };
+        };
+        data?: { code?: string; message?: string };
+      }
+    | undefined;
+  const code = error?.response?.data?.code ?? error?.data?.code;
+  const status = error?.response?.status ?? error?.status;
+  const message =
+    error?.response?.data?.message ??
+    error?.data?.message ??
+    error?.message ??
+    '读取 AI 研判失败';
+  return {
+    message,
+    code,
+    status,
+    permission: status === 403,
+    unavailable: code === 'judgment_unavailable' || status === 503,
+  };
+}
+
+export default function AlertJudgment({
+  alert,
+  canRead,
+  canRun,
+  canTriage,
+  runNonce = 0,
+}: {
+  alert: RuntimeAlert;
+  /** 缺少 runtime:judgment_read 时不得发起请求。 */
+  canRead: boolean;
+  canRun: boolean;
+  canTriage: boolean;
+  /** 从“告警概览”点击“发起 AI 研判”时递增，用于触发一次轮询。 */
+  runNonce?: number;
+}) {
+  const [items, setItems] = useState<RuntimeJudgment[]>([]);
+  const [loading, setLoading] = useState(canRead);
+  const [failure, setFailure] = useState<LoadFailure | null>(null);
+  const [running, setRunning] = useState(false);
+  const [polling, setPolling] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
+
+  const requestSeq = useRef(0);
+  const aliveRef = useRef(true);
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearPoll = useCallback(() => {
+    if (pollTimer.current) {
+      clearTimeout(pollTimer.current);
+      pollTimer.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      clearPoll();
+      // 使所有在途请求的结果失效，避免切换告警后旧响应覆盖新状态。
+      requestSeq.current += 1;
+    };
+  }, [clearPoll]);
+
+  const load = useCallback(
+    async (surface = true): Promise<RuntimeJudgment[] | null> => {
+      if (!canRead) return null;
+      const requestId = ++requestSeq.current;
+      if (surface) setLoading(true);
+      setFailure(null);
+      try {
+        const data = await listAlertJudgments(alert.alert_id);
+        if (!aliveRef.current || requestId !== requestSeq.current) return null;
+        setItems(data);
+        return data;
+      } catch (cause) {
+        if (!aliveRef.current || requestId !== requestSeq.current) return null;
+        setFailure(requestFailure(cause));
+        return null;
+      } finally {
+        if (surface && aliveRef.current && requestId === requestSeq.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [alert.alert_id, canRead],
+  );
+
+  useEffect(() => {
+    if (!canRead) {
+      setLoading(false);
+      return;
+    }
+    void load();
+  }, [canRead, load]);
+
+  const pollForResult = useCallback(
+    (baseline: ReadonlySet<string>, startedAt: number) => {
+      const tick = async () => {
+        if (!aliveRef.current) return;
+        const data = await load(false);
+        if (!aliveRef.current) return;
+        if (data?.some((item) => !baseline.has(item.judgment_id))) {
+          clearPoll();
+          setPolling(false);
+          setRunning(false);
+          setTimedOut(false);
+          return;
+        }
+        if (Date.now() - startedAt >= POLL_TIMEOUT_MS) {
+          clearPoll();
+          setPolling(false);
+          setRunning(false);
+          setTimedOut(true);
+          return;
+        }
+        pollTimer.current = setTimeout(() => {
+          void tick();
+        }, POLL_INTERVAL_MS);
+      };
+      pollTimer.current = setTimeout(() => {
+        void tick();
+      }, POLL_INTERVAL_MS);
+    },
+    [clearPoll, load],
+  );
+
+  const run = useCallback(async () => {
+    if (!canRead || !canRun) return;
+    clearPoll();
+    setFailure(null);
+    setTimedOut(false);
+    setRunning(true);
+    setPolling(false);
+    const baseline = new Set(items.map((item) => item.judgment_id));
+    try {
+      await runAlertJudgment(alert.alert_id);
+    } catch (cause) {
+      if (!aliveRef.current) return;
+      setFailure(requestFailure(cause));
+      setRunning(false);
+      return;
+    }
+    if (!aliveRef.current) return;
+    setPolling(true);
+    pollForResult(baseline, Date.now());
+  }, [alert.alert_id, canRead, canRun, clearPoll, items, pollForResult]);
+
+  // run 依赖 items，随轮询变化；用 ref 保证同一次点击/切换只触发一轮。
+  const runRef = useRef(run);
+  useEffect(() => {
+    runRef.current = run;
+  }, [run]);
+  const lastRunNonce = useRef(0);
+  useEffect(() => {
+    if (!canRead || runNonce <= lastRunNonce.current) return;
+    lastRunNonce.current = runNonce;
+    void runRef.current();
+  }, [canRead, runNonce]);
+
+  const feedback = async (
+    judgment: RuntimeJudgment,
+    verdict: 'confirmed' | 'false_positive' | 'needs_review' | 'inconclusive',
+  ) => {
+    try {
+      await submitJudgmentFeedback(judgment.judgment_id, { verdict });
+      await load();
+    } catch (cause) {
+      setFailure(requestFailure(cause));
+    }
+  };
+
+  if (!canRead) {
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        title="无权限查看 AI 研判"
+        description="当前账号缺少 runtime:judgment_read 权限。"
+      />
+    );
+  }
+
+  if (loading) return <Skeleton active paragraph={{ rows: 6 }} />;
+
+  if (failure?.permission) {
+    return (
+      <Empty
+        description="无权限查看 AI 研判（runtime:judgment_read）。"
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+      />
+    );
+  }
+
+  if (failure?.unavailable) {
+    return (
+      <Empty
+        description="研判服务未启用。联系管理员开启 AI 研判后再查看。"
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+      >
+        <Button icon={<ReloadOutlined />} onClick={() => void load()}>
+          重试
+        </Button>
+      </Empty>
+    );
+  }
+
+  const latest = items[0];
+  const latestDisplay = latest
+    ? judgmentDisplay(judgmentToSummary(latest))
+    : null;
+  const headline = latestDisplay
+    ? latestDisplay.hasVerdict
+      ? `模型结论：${latestDisplay.label}`
+      : latestDisplay.label
+    : '尚无 AI 研判';
+  const evaluated = Boolean(latestDisplay?.hasVerdict);
+
+  return (
+    <div className="alert-case">
+      <div className="alert-case__lead">
+        <div className="alert-case__eyebrow">
+          <SafetyCertificateOutlined /> AI 研判 <span>建议，不是策略决定</span>
+        </div>
+        <h2>{polling ? '研判中…' : headline}</h2>
+        <p>
+          研判基于当前告警事件与会话窗口；它不会覆盖规则阻断，也不会把“未发现风险”当成安全。
+        </p>
+      </div>
+
+      {failure ? (
+        <Alert
+          type="warning"
+          showIcon
+          title={failure.message}
+          action={
+            <Button size="small" onClick={() => void load()}>
+              重试
+            </Button>
+          }
+        />
+      ) : null}
+
+      {polling ? (
+        <Alert
+          type="info"
+          showIcon
+          icon={<Spin size="small" />}
+          title="研判中…"
+          description="已提交研判，正在等待结果（每 2.5 秒刷新，最多约 60 秒）。"
+        />
+      ) : null}
+
+      {timedOut ? (
+        <Alert
+          type="warning"
+          showIcon
+          title="研判超时"
+          description="尚未返回新的研判结果；可稍后刷新或重新发起。"
+        />
+      ) : null}
+
+      <Space wrap style={{ marginBottom: 16 }}>
+        <Button icon={<ReloadOutlined />} onClick={() => void load()}>
+          刷新
+        </Button>
+        {canRun ? (
+          <Button
+            type="primary"
+            loading={running || polling}
+            disabled={polling}
+            onClick={() => void run()}
+          >
+            {latest ? '重新研判' : '发起 AI 研判'}
+          </Button>
+        ) : null}
+      </Space>
+
+      {!latest ? (
+        <Empty
+          description={
+            polling
+              ? '研判任务已提交，等待 Worker 返回结果…'
+              : '该告警尚未生成 AI 研判。未研判不代表没有风险。'
+          }
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+        />
+      ) : (
+        <div className="alert-case__main">
+          <section className="alert-case__section">
+            <div className="alert-case__section-title">
+              <span className="alert-case__step">01</span>
+              <h3>结论</h3>
+              <JudgmentTag judgment={judgmentToSummary(latest)} />
+              <Tag>{statusLabel[latest.status] ?? latest.status}</Tag>
+              <Tag color={isSynchronousJudgment(latest) ? 'blue' : 'geekblue'}>
+                {judgmentOriginLabel(latest)}
+              </Tag>
+              <Tag>{judgmentTriggerKindLabel(latest.trigger_kind)}</Tag>
+              {latest.shadow ? <Tag color="purple">影子</Tag> : null}
+            </div>
+            {latestDisplay?.failed ? (
+              <Alert
+                type={latest.status === 'failed' ? 'error' : 'warning'}
+                showIcon
+                title="研判失败"
+                description={
+                  latest.error_code
+                    ? `失败原因：${latest.error_code}。失败结果不能作为安全或风险结论。`
+                    : '未上报失败原因；失败结果不能作为安全或风险结论。'
+                }
+              />
+            ) : latest.status === 'undetermined' ? (
+              <Alert
+                type="info"
+                showIcon
+                title="不可判定"
+                description="模型无法给出确定结论；不可判定不代表没有风险。"
+              />
+            ) : latest.status === 'skipped_budget' ? (
+              <Alert
+                type="info"
+                showIcon
+                title="预算跳过"
+                description="研判预算不足，本次未执行；跳过不代表没有风险。"
+              />
+            ) : null}
+            {evaluated ? (
+              <Descriptions
+                column={{ xs: 1, sm: 2 }}
+                size="small"
+                bordered
+                items={[
+                  {
+                    key: 'risk',
+                    label: '风险分',
+                    children: `${latest.risk_score}/100`,
+                  },
+                  {
+                    key: 'confidence',
+                    label: '置信度',
+                    children: latest.confidence.toFixed(2),
+                  },
+                  {
+                    key: 'action',
+                    label: '建议处置',
+                    children: latest.recommended_action || '未提供',
+                  },
+                  {
+                    key: 'origin',
+                    label: '研判来源',
+                    children: judgmentOriginLabel(latest),
+                  },
+                  {
+                    key: 'trigger',
+                    label: '触发方式',
+                    children: judgmentTriggerKindLabel(latest.trigger_kind),
+                  },
+                  {
+                    key: 'model',
+                    label: '模型',
+                    children: latest.model_profile || '默认 profile',
+                  },
+                  {
+                    key: 'prompt',
+                    label: '提示词版本',
+                    children: latest.prompt_version || '未上报',
+                  },
+                  {
+                    key: 'latency',
+                    label: '耗时',
+                    children: `${latest.latency_ms}ms`,
+                  },
+                  {
+                    key: 'tokens',
+                    label: 'Token',
+                    children: `${latest.input_tokens} / ${latest.output_tokens}`,
+                  },
+                ]}
+              />
+            ) : null}
+            {latest.rationale ? (
+              <Typography.Paragraph style={{ marginTop: 12 }}>
+                {latest.rationale}
+              </Typography.Paragraph>
+            ) : null}
+          </section>
+
+          <section className="alert-case__section">
+            <div className="alert-case__section-title">
+              <span className="alert-case__step">02</span>
+              <h3>证据</h3>
+            </div>
+            {latest.evidence.length ? (
+              <ul className="alert-case__evidence">
+                {latest.evidence.map((item) => (
+                  <li key={`${item.event_id}-${item.quote}`}>
+                    <Typography.Text code>{item.event_id}</Typography.Text>
+                    <pre>{item.quote}</pre>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <Typography.Text type="secondary">
+                {latestDisplay?.failed
+                  ? '研判失败，未产生可回查的证据。'
+                  : '没有通过回查的证据；结论不可作为阻断依据。'}
+              </Typography.Text>
+            )}
+            <div className="alert-case__source">
+              上下文哈希：{latest.context_hash || '未上报'} · 生成于{' '}
+              {formatAlertTime(latest.created_at)}
+            </div>
+          </section>
+
+          <section className="alert-case__section">
+            <div className="alert-case__section-title">
+              <span className="alert-case__step">03</span>
+              <h3>上下文覆盖</h3>
+            </div>
+            <CoveragePanel judgment={latest} />
+          </section>
+
+          <section className="alert-case__section">
+            <div className="alert-case__section-title">
+              <span className="alert-case__step">04</span>
+              <h3>人工确认</h3>
+            </div>
+            {!evaluated ? (
+              <Typography.Text type="secondary">
+                当前没有可确认的模型结论；研判失败/不可判定不产生人工确认项。
+              </Typography.Text>
+            ) : canTriage ? (
+              <Space wrap>
+                <Button onClick={() => void feedback(latest, 'confirmed')}>
+                  确认风险
+                </Button>
+                <Button onClick={() => void feedback(latest, 'false_positive')}>
+                  误报
+                </Button>
+                <Button onClick={() => void feedback(latest, 'needs_review')}>
+                  需复核
+                </Button>
+              </Space>
+            ) : (
+              <Typography.Text type="secondary">
+                当前账号没有处置权限。
+              </Typography.Text>
+            )}
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}

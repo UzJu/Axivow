@@ -135,6 +135,34 @@ func TestIngestModsClassicLiftedFieldsAreScrubbed(t *testing.T) {
 	}
 }
 
+// TestIngestModsClassicUserPromptSubmitLiftsPrompt 确认 classic 回退路径把
+// 用户消息正文与 prompt_id 提升到规范化字段，供后端从
+// classic.UserPromptSubmit 投影 message.user；prompt.* 结构化事件仍只保留摘要。
+func TestIngestModsClassicUserPromptSubmitLiftsPrompt(t *testing.T) {
+	a, spool := newModsTestApp(t)
+	a.ingestModsEvent("classic.UserPromptSubmit", modsBody(t, "classic.UserPromptSubmit", "session-1", map[string]any{
+		"hook_event_name": "UserPromptSubmit",
+		"session_id":      "session-1",
+		"prompt":          "请检查依赖",
+		"prompt_id":       "prompt-01",
+	}))
+
+	records := readModsRecords(t, spool)
+	if len(records) != 1 {
+		t.Fatalf("事件数 = %d", len(records))
+	}
+	rec := records[0]
+	if rec.NativeEventName != "UserPromptSubmit" {
+		t.Fatalf("NativeEventName = %q，期望 UserPromptSubmit", rec.NativeEventName)
+	}
+	if got := rec.Fields["prompt"]; got != "请检查依赖" {
+		t.Fatalf("prompt = %#v", got)
+	}
+	if got := rec.Fields["prompt_id"]; got != "prompt-01" {
+		t.Fatalf("prompt_id = %#v", got)
+	}
+}
+
 // TestIngestModsClassicOtherEventsKeepNormalizedName 确认只有 classic.<Event>
 // 去前缀，普通 Mods 事件仍使用 Mods 规范化名称。
 func TestIngestModsClassicOtherEventsKeepNormalizedName(t *testing.T) {

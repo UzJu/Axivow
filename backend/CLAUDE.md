@@ -20,7 +20,7 @@
 - HTTP REST API 服务浏览器控制台与平台集成；Agent gRPC 服务处理探针注册、事件流、ACK、策略分发和安全响应控制。
 - API Server 和 Worker 是同一模块化 Backend 的独立运行进程；不得未经架构评审就拆成微服务。
 - 生产目标使用 Docker Engine + Compose v2；API、Worker、可选 Gateway 和一次性 Migrator 从同一 Backend OCI 镜像以不同入口运行。Backend 目录目前尚无可部署 Dockerfile/Compose。
-- Gateway 是平台可选接入能力，设计为独立入口和容器，不要求 Agent 接入依赖 Gateway；当前只预留 `internal/gateway/`，入口尚未实现。
+- Gateway 是平台可选接入能力，独立入口为 `cmd/axivow-gateway`，控制面在 `internal/gateway/admin`（挂在 `/api/v1/gateway/`，Bundle 端点 `/api/v1/gateway/bundles` 用 Bearer 令牌鉴权）。数据面通过 `trace.storage` 异步写 PostgreSQL。
 - Skill/组件 AI 检测在异步 Worker 中编排；不可信内容的实际执行必须交给独立沙箱运行边界。
 - Skill 完整内容由 Agent 通过授权的独立上传接口写入 PostgreSQL 内容版本表；该上传不走运行时事件 DLP 脱敏，也不进入 Agent gRPC 长连接事件流。
 - Skill 内容和高频运行时 Event/Trace 分表存储。内容版本采用不可变哈希标识，并受租户授权、访问审计、保留/删除及数据库备份策略约束。
@@ -52,7 +52,7 @@
 - `cmd/axivow-backend` 启动 HTTP API；启动时对 PostgreSQL 执行 goose 迁移（`backend/migrations/`）并在空库上幂等 bootstrap 单组织 + 内置角色 + 管理员 `admin/123456`（首次登录强制改密）。`/healthz` 与 `/api/v1/health` 仅返回进程存活，不得作为数据库可用或 Agent 服务就绪的探针。
 - 已实现：本地账号登录/登出/`me`/改密（bcrypt cost 12、HttpOnly Secure SameSite 会话、CSRF、登录限流）、用户/RBAC（五个内置角色、permission code 服务端校验、组织作用域）、端点与设备组清单接口。领域逻辑在 `internal/identity`、`internal/inventory`、`internal/audit`，持久化在 `internal/storage/postgres`（pgx + 手写参数化查询 + goose 迁移），HTTP 在 `internal/transport/http`。
 - `cmd/axivow-worker` 当前只验证独立进程启动和信号退出，尚未消费任务。
-- 尚未实现：Agent gRPC（`internal/transport/agentgrpc/` 仍为占位）、资产/Skill 内容上传、评估、运行时 Session/Trace、策略分发、Kill Switch、Gateway。
+- 已实现 Gateway 数据面与控制面（P0–P3）；尚未实现：Agent gRPC（`internal/transport/agentgrpc/` 仍为占位）、资产/Skill 内容上传、评估、运行时 Session/Trace、策略分发、Kill Switch。
 - `api/openapi/` 已冻结完整管理 API 契约（Task 1）；Protobuf 尚未生成可运行服务代码。
 - 本地命令：`go run ./backend/cmd/axivow-backend --config configs/backend.yaml`（需本地 PostgreSQL 与 `configs/secrets/postgres-password`）；测试 `go test ./backend/internal/...` 需要测试库 `axivow_test`、`axivow_test_app`、`axivow_test_http`。新增 HTTP 路由时继续放在 transport 层并通过 app 装配。
 
@@ -79,3 +79,22 @@
 ### 全局模型配置修订
 
 模型目录是系统级共享能力，管理入口 `/system/settings`，规范 API 为 `/api/v1/system/model-configuration`。`default_profile` 替代开发中的 Skill 专属字段，各业务复用通用 Generate/ResolveProfile 接口。控制台使用结构化供应商/模型表单；API Key write-only 保存到 0600 Secret 文件，YAML 仍只保存引用。`models_file` 配置支持 API/Worker 自动读取新 revision。以上规则优先于前文初版仅只读/测试接口的状态描述。
+
+## 运行时研判与会话记忆
+
+- `runtime_judgment` 是部署默认值；组织级配置保存在 `runtime_judgment_settings`，由控制台 `GET/PUT /api/v1/runtime/judgment-settings` 管理并在每次摄入/研判/摘要任务中读取。YAML 仅在组织没有保存行时提供默认值；修改控制台开关无需重启 API/Worker。
+- `session_memory` 参数：`recent_window_events`（1–200）、`relevance_limit`（1–100）、`max_input_tokens`（1000–32000）；`summary` 参数：`enabled`、`profile_id`、`segment_events`（1–200）、`segment_bytes`（4096–262144）、`max_calls_per_session`（1–500）、`max_input_tokens`（1000–32000）、`idle_timeout_seconds`（60–86400）。未知字段拒绝，禁止环境变量覆盖。
+- 记忆表为 `runtime_session_memory`、`runtime_session_memory_keys`、`runtime_session_memory_events`、`runtime_session_memory_facets`；P1 摘要版本/任务表为 `runtime_session_memory_versions`、`runtime_session_memory_jobs`。`GET /api/v1/runtime/sessions/{sessionID}/memory`（`runtime:judgment_read`）返回 coverage、keys、确定性 digest、最近投影和可选摘要；关闭时返回 503。
+- `runtime_session_memory_facets` 在摄入时增量维护 event_kind/tool/path/host 计数，digest 读取只做有界 top-N，不再每次研判扫描全部投影。`recent_window_events` 对连续研判生效（API 默认 20）。
+- 记忆写入按会话在 `IngestEvents` 末尾批量执行（单 savepoint + 批量 key/projection/facet），不再每事件创建 savepoint；相关性检索按当前动作的 tool/path/URL/command 维度和 PostgreSQL FTS（`runtime_session_memory_events.search` GIN）分别查索引后在 Go 合并，`relevance_limit` 控制上限。
+- P1 语义摘要由 `jobs.SessionMemoryWorker` 异步生成：严格 JSON、claim event_ids 必须属于本次段输入、source_hash 幂等、租约/退避、会话调用预算和空闲扫描（`EnqueueIdleSummaryJobs`，按组织 `idle_timeout_seconds`）；摘要只进入 `memory.summary` 作为索引，不进入 EventText，不能替代原始证据。Worker 的启用、模型 Profile、分段与调用预算按任务所属组织读取控制台设置；摘要仅在 `data_policy=redacted_excerpt` 时入队/执行，`metadata_only` 不生成空摘要。`GET .../memory/versions` 返回版本历史，`POST .../memory/rebuild`（`runtime:judgment_run`）只入队重建。
+- `data_policy=metadata_only` 时记忆只保存结构/计数，不保存 prompt、命令、路径或 URL 内容；`redacted_excerpt` 才保存脱敏摘录。记忆表已接入保留清理，不能比源事件保留更久。
+- 会话对话读取按 `(organization, endpoint, agent_product, native_session_id)` 合并同原生会话的全部非 synthetic 内部片段（Hook/Mods 可能因身份字段不同被拆成多行），再按 `(observed_at, sequence, event_id)` 去重；`/sessions/{id}/conversation` 与 `/runtime/alerts/{id}/conversation` 共用此窗口。Mods 的 turn answer、session.append 消息和工具事件在 `conversation` 投影中补齐，正文仍受 `runtime:read_sensitive` 门控。
+- 同步 gRPC 研判和异步告警研判按组织读取 `profile_id`、`data_policy`、`max_events`、`max_input_tokens`、`shadow`；组织设置覆盖部署默认值。连续会话、告警和同步 gRPC 路径均优先使用有界会话记忆快照（同步路径按 native session 解析，当前事件仍来自请求，不伪造证据）；快照不可用时回退原事件窗口。
+- 上下文契约版本为 `runtime-context-3`，提示词为 `runtime-judge-004`。`signals.rule_match` 只放规则标识/枚举，`signals.rule_observation` 才放可能引用 prompt/工具输入的 reason/evidence；提示词必须把后者明确标为不可信，不能把规则 evidence 当 trusted metadata。
+- `context_coverage` 使用 `coverage-2`：`events_total`/`events_selected`/`events_uncovered`/`coverage_complete`、`prompt_history`、`content_visibility`、`truncation_reasons` 和模型 `model_missing_context`。coverage 必须由上下文构建器在写字段时记录，不能用“事件存在”推断“内容可见”；`tool_result` 正文当前不发送，只能声明为 `digest_only` 或 `absent`。
+- 新组织默认 `data_policy=redacted_excerpt`，支持多轮意图检测；已有组织行保持原值。`metadata_only` 必须在控制台明确提示“不发送提示正文，AI 无法判断多轮意图”。默认变更不自动改写已有组织配置。
+- 模型结论与执行语义分离：`verdict` 是分类，`recommended_action` 只是建议；后端派生 `effective_action`（allow/review/block）和 `enforceable`，Agent 只在 `effective_action=block && enforceable && !shadow` 时阻断，不能自行按 verdict/confidence 重新推断。`semantics_version=runtime-effective-1` 时按新语义执行，缺失时走旧 Agent 兼容分支。
+- `model_missing_context` 持久化在 `runtime_judgments.model_missing_context`；它只表达模型自报缺口，平台 `context_coverage` 是权威覆盖率。shadow 研判不产生实际阻断，告警必须显式展示影子标记；会话风险快路径只消费非 shadow 风险。
+- AI 告警使用 `aggregation_version=2`：`runtime_alerts` 保存首次/最新检测名称、峰值严重度、shadow 和 `latest_judgment_id`；每次命中写入不可变 `runtime_alert_detections`。告警 upsert 不允许把已执行状态、严重度或首次理由降级。`GET /api/v1/runtime/alerts/{alertID}/detections` 返回检测实例历史。
+- `runtime_judgment_settings` 支持 `context_profile`（minimal/balanced/extended）和 `content_sources`（user_prompt/tool_input/tool_result/memory_excerpt/memory_summary/rule_observation）；`bounded` 才发送脱敏正文，`keys_only`/`digest`/`off` 不发送正文。context builder 必须按这些值写 `content_visibility`，不能用 data_policy 推断。

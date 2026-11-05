@@ -8,6 +8,7 @@ import type { ActionType, ProColumns } from '@ant-design/pro-components';
 import { ModalForm, ProFormText, ProTable } from '@ant-design/pro-components';
 import { Link, useAccess, useSearchParams } from '@umijs/max';
 import {
+  Alert,
   App,
   Button,
   Descriptions,
@@ -21,7 +22,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AddressClassTag,
   AgentGroupCard,
@@ -38,6 +39,7 @@ import {
 import type { CatalogEndpoint } from '@/components/AIInventory/model';
 import {
   assetDisplayName,
+  assetRisksOf,
   assetSubtitle,
   assetVersionLabel,
   componentCount,
@@ -55,6 +57,13 @@ import {
   unattributedGroup,
 } from '@/components/AIInventory/model';
 import { loadCatalog } from '@/components/AIInventory/service';
+import { AssetRiskBadge } from '@/components/AssetRisk/AssetRiskBadge';
+import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
+import {
+  aggregateAssetRisks,
+  assetHasRiskSource,
+  riskApplicableIDs,
+} from '@/components/AssetRisk/model';
 import type { Endpoint } from '@/services/ant-design-pro/api';
 import {
   createScanJob,
@@ -675,6 +684,16 @@ export default function EndpointsPage() {
   const [inventoryLoading, setInventoryLoading] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const openedFromQuery = useRef(false);
+  const {
+    summaries: riskSummaries,
+    loading: riskLoading,
+    error: riskError,
+    reload: reloadRisks,
+  } = useAssetRiskSummaries(riskApplicableIDs(hosts.flatMap((h) => h.assets)));
+  const riskIndex = useMemo(
+    () => new Map(riskSummaries.map((item) => [item.asset_id, item])),
+    [riskSummaries],
+  );
 
   const openInventory = async (id: string) => {
     const request = ++inventoryRequest.current;
@@ -744,6 +763,33 @@ export default function EndpointsPage() {
           assets={hosts.find((h) => h.endpoint.id === r.id)?.assets ?? []}
         />
       ),
+    },
+    {
+      title: (
+        <Tooltip title="汇总该终端上已观测资产的风险证据，取最高等级并分来源计数；不代表终端本身被执行了检测。">
+          <span>风险</span>
+        </Tooltip>
+      ),
+      width: 240,
+      search: false,
+      render: (_, r) => {
+        const host = hosts.find((h) => h.endpoint.id === r.id);
+        const summaries = host ? assetRisksOf(riskIndex, host.assets) : [];
+        return (
+          <AssetRiskBadge
+            aggregate={
+              summaries.length ? aggregateAssetRisks(summaries) : undefined
+            }
+            loading={riskLoading}
+            error={riskError}
+            applicable={Boolean(
+              host?.assets.some((asset) =>
+                assetHasRiskSource(asset.asset_type),
+              ),
+            )}
+          />
+        );
+      },
     },
     {
       title: '模型端点',
@@ -945,7 +991,7 @@ export default function EndpointsPage() {
           onChange={setStatus}
           options={Object.keys(statusColor).map((value) => ({
             value,
-            label: value,
+            label: statusLabels[value] ?? value,
           }))}
           style={{ width: 140 }}
         />
@@ -962,13 +1008,26 @@ export default function EndpointsPage() {
           style={{ width: 180 }}
         />
       </Space>
+      {riskError && (
+        <Alert
+          type="warning"
+          showIcon
+          title="风险摘要加载失败"
+          description={`${riskError}。风险列显示“风险未加载”，不代表终端无风险。`}
+          action={
+            <Button size="small" onClick={reloadRisks}>
+              重试
+            </Button>
+          }
+        />
+      )}
       <ProTable<Endpoint>
         headerTitle="端点"
         actionRef={actionRef}
         rowKey="id"
         search={false}
         pagination={{ pageSize: 10, showSizeChanger: true }}
-        scroll={{ x: 1720 }}
+        scroll={{ x: 1960 }}
         params={{ query, os, status, product }}
         columns={columns}
         onRow={(record) => ({

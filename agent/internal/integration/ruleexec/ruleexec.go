@@ -35,10 +35,14 @@ type Options struct {
 	// （例如 Cursor 低于 hooks 门槛、Cline 不在逐事件核对基线）。设置后命中
 	// deny 一律降级为 would_block，绝不把未写出的决策记成已阻断。
 	BlockUnsupported bool
-	// RulesUnverified 表示产品没有完成实机验证：平台策略与内置规则可以执行
-	// 并记录 finding，但结果只能是 observe/would_block，不得实际 deny。
-	// always-on 自保护不受此开关影响（仍由 BlockUnsupported 控制）。
+	// RulesUnverified 表示产品没有完成全量实机验证：平台策略与未列入
+	// VerifiedBlockRules 的内置规则只能 observe/would_block。always-on 自保护
+	// 不受此开关影响（仍由 BlockUnsupported 控制）。
 	RulesUnverified bool
+	// VerifiedBlockRules 是已在该产品/控制点上完成实机阻断验证的内置规则 ID。
+	// 只有列出的规则可以在同步点实际 deny；未列出的规则即使策略设为 block，
+	// 也只记录 would_block。为空表示没有任何逐规则验证。
+	VerifiedBlockRules map[string]bool
 	// Now 为空时使用当前时间。
 	Now time.Time
 }
@@ -56,31 +60,48 @@ type Result struct {
 }
 
 // Evaluate 对单个已脱敏事件执行完整同步规则评估。e 必须是 DLP 之后的事件，
-// opts.Matches 必须来自同一次 DLP 扫描；否则平台策略无法按分类命中。
-func Evaluate(e adapter.RuntimeEvent, p runtime.Policy, opts Options) Result {
+// opts.Matches 必须来自同一次 DLP 扫描；否则 DLP 平台规则无法按分类命中。
+// source 接受新的 PolicyBundle 或旧的单段 Policy（包装为共享 mode/scope 的
+// 兼容 bundle）。
+//
+// bundle 的两个 section 严格分工：
+//   - sensitive：DLP 平台规则（Rules/Mode/scope/CaptureOriginal）由
+//     runtime.Decide 决策；detectors 只用于事件脱敏（adapter 侧）。
+//   - runtime：内置运行时规则（BuiltinRules）由 rulepack 评估，section 的
+//     mode/scope 是规则的全局 fallback。
+//
+// 任一 section 的 block 不会被另一 section 的 observe 降级。
+func Evaluate(e adapter.RuntimeEvent, source runtime.PolicySource, opts Options) Result {
+	bundle := source.AsPolicyBundle()
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
-	primary := runtime.Decide(p, e, opts.Matches)
+	primary := runtime.Decide(bundle.Sensitive, e, opts.Matches)
+	// 平台策略没有逐规则验证状态，RulesUnverified 产品仍按未验证处理；内置
+	// 规则由 VerifiedBlockRules 逐条放行。
+	if opts.BlockUnsupported || opts.RulesUnverified {
+		primary = downgradeUnverified(primary)
+	}
 	// rulepack 的检测器按 Claude Code 形状提取事实；canonicalForRulepack 把
 	// 其他产品的原生工具事件映射到同一形状，再按原始事件重新校验同步点是否
 	// 真正可阻断。
-	builtin := rulepack.EvaluateWithOptions(canonicalForRulepack(e), p.BuiltinRules, rulepack.Options{
+	builtin := rulepack.EvaluateWithOptions(canonicalForRulepack(e), bundle.Runtime.BuiltinRules, rulepack.Options{
 		SessionID: strings.TrimSpace(opts.SessionID),
 		StateDir:  strings.TrimSpace(opts.StateDir),
 		Now:       now,
+		Mode:      bundle.BuiltinModeFallback(),
+		Products:  bundle.BuiltinProducts(),
 	})
-	builtin = reconcileFindings(e, builtin, !opts.BlockUnsupported && !opts.RulesUnverified)
+	builtin = reconcileFindings(e, builtin, !opts.BlockUnsupported, opts.VerifiedBlockRules, opts.RulesUnverified)
 	result := Result{
 		Decision: merge(primary, builtin.Decision),
 		Findings: builtin.Findings,
 		Coverage: builtin.Coverage,
 	}
 	result.Coverage = AppendCoverage(result.Coverage, canonicalCoverage(e))
-	// 产品/版本未证实可阻断时，平台策略与内置规则的 deny/redact 一并降级为
-	// would_*，否则记录会声称一个从未写出的决策。
-	if opts.BlockUnsupported || opts.RulesUnverified {
+	// 版本/能力未证实可阻断时，连已验证的内置规则也不能实际 deny。
+	if opts.BlockUnsupported {
 		result.Decision = downgradeUnverified(result.Decision)
 	}
 	// 自保护 always-on：即使策略被改成 observe 或内置规则未启用，删除 Axivow /
@@ -130,6 +151,11 @@ func merge(primary, builtin runtime.Decision) runtime.Decision {
 	}
 	if builtin.WouldAction == runtime.ActionDeny {
 		return builtin
+	}
+	// primary 可能已被降级为 would_*（例如过期策略 fail-closed 或无 rule_id
+	// 的平台策略）；保留它的观察决策，不能因为 RuleID 为空而丢弃。
+	if primary.WouldAction != "" {
+		return primary
 	}
 	if primary.RuleID != "" {
 		return primary

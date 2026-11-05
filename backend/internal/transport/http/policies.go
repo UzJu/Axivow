@@ -149,6 +149,9 @@ func (s *server) handlePublishPolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "发布失败")
 		return
 	}
+	s.recordAudit(r, "policy.publish", "policy", pol.ID, "success", map[string]any{
+		"revision": target.Revision, "mode": string(mode), "hash": target.Hash,
+	})
 	writeJSON(w, http.StatusAccepted, updated)
 }
 
@@ -196,6 +199,7 @@ func (s *server) handleRollbackPolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "回滚失败")
 		return
 	}
+	s.recordAudit(r, "policy.rollback", "policy", pol.ID, "success", map[string]any{"revision": req.Revision})
 	writeJSON(w, http.StatusAccepted, rev)
 }
 

@@ -60,13 +60,14 @@ const hookEventEvidenceInterval = time.Minute
 // 顺序遵循契约：限读 1 MiB → 剥离 BOM → 解析（失败写覆盖缺口）→ normalize →
 // DLP → Decide → 去重 → 记录 → 输出决策。去重命中时跳过 spool 写入，但 stdout
 // 决策照常输出；解析失败或超限时 stdout 保持为空，不把未检查内容上报。
-func HandleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string) error {
-	return HandleHookWithOptions(stdin, stdout, p, spoolPath, agentInstanceID, RuntimeOptions{RedactAllowUpdatedInput: true})
+func HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, agentInstanceID string) error {
+	return HandleHookWithOptions(stdin, stdout, policy, spoolPath, agentInstanceID, RuntimeOptions{RedactAllowUpdatedInput: true})
 }
 
 // HandleHookWithOptions 是 HandleHook 的可配置版本，把配置中的改写开关一路
 // 传到决策输出与事件记录。
-func HandleHookWithOptions(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, agentInstanceID string, opts RuntimeOptions) error {
+func HandleHookWithOptions(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, spoolPath, agentInstanceID string, opts RuntimeOptions) error {
+	policy := source.AsPolicyBundle()
 	data, err := io.ReadAll(io.LimitReader(stdin, maxHookInput+1))
 	if err != nil {
 		return err
@@ -84,7 +85,7 @@ func HandleHookWithOptions(stdin io.Reader, stdout io.Writer, p runtime.Policy, 
 	}
 
 	normalized := normalize(event)
-	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
+	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), productID, normalized.Fields)
 	normalized.Fields = dlp.Fields
 	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
 	// 内置规则默认 observe；block 只在 Cursor 已验证的同步控制点、且版本达到
@@ -94,7 +95,7 @@ func HandleHookWithOptions(stdin io.Reader, stdout io.Writer, p runtime.Policy, 
 	if spoolPath != "" {
 		stateDir = filepath.Dir(spoolPath)
 	}
-	rules := ruleexec.Evaluate(normalized, p, ruleexec.Options{
+	rules := ruleexec.Evaluate(normalized, policy, ruleexec.Options{
 		Matches:          dlp.Matches,
 		SessionID:        sessionID,
 		StateDir:         stateDir,
@@ -112,7 +113,7 @@ func HandleHookWithOptions(stdin io.Reader, stdout io.Writer, p runtime.Policy, 
 		// 去重是抑制重复记录的最佳努力手段：锁或写入失败时宁可重复记录，也不
 		// 让一条真实事件静默消失。
 		if claimErr != nil || fresh {
-			recordHookEvents(spoolPath, event, data, p, dlp, decision, redacted, rules.Findings, rules.Coverage, agentInstanceID, opts)
+			recordHookEvents(spoolPath, event, data, policy, dlp, decision, redacted, rules.Findings, rules.Coverage, agentInstanceID, opts)
 		}
 	}
 	// 事件已被成功解析并处理：记录运行证据，供 hook:runtime 从 pending_review
@@ -188,7 +189,7 @@ func stripUserEmail(raw []byte) []byte {
 // recordHookEvents 把一个观测事件和（命中规则时的）策略决定写入 spool。
 // 传入字段必须是 DLP 脱敏后的结果；原始载荷只以脱敏形式记录。findings 是
 // 内置规则的命中（已按同步点重算），ruleCoverage 是规则评估阶段新增的覆盖缺口。
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, agentInstanceID string, opts RuntimeOptions) {
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, agentInstanceID string, opts RuntimeOptions) {
 	if agentInstanceID == "" {
 		agentInstanceID = CursorInstanceID("")
 	}
@@ -208,7 +209,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	// 字段。ScrubJSONWith 与 claudecode/codex 使用同一 DLP 入口；BOM 在解析前
 	// 已剥离，这里同样剥离后再脱敏。契约明确不采集 user_email，因此在进入 DLP
 	// 之前先从 Raw 中显式剔除该字段。
-	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), stripUserEmail(bytes.TrimPrefix(raw, utf8BOM)))
+	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), stripUserEmail(bytes.TrimPrefix(raw, utf8BOM)))
 	if !ok {
 		coverage = append(coverage, runtime.FieldCoverage{
 			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以杜绝凭证泄漏",
@@ -248,7 +249,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	decisionFields := map[string]any{
 		"action":           action,
 		"rule_id":          emitted.RuleID,
-		"policy_version":   p.Version,
+		"policy_version":   policy.Version,
 		"control_point":    e.HookEventName,
 		"reason":           emitted.Reason,
 		"execution_status": execStatus,

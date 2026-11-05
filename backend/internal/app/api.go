@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -20,9 +21,17 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/jobs"
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
 	"github.com/UzJu/Axivow/backend/internal/transport/agentgrpc"
+	"os"
+
+	"github.com/UzJu/Axivow/backend/internal/dlp"
+	"github.com/UzJu/Axivow/backend/internal/gateway/admin"
+	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
+	"github.com/UzJu/Axivow/backend/internal/gateway/persist"
+	"github.com/UzJu/Axivow/backend/internal/gateway/upstream"
 	httptransport "github.com/UzJu/Axivow/backend/internal/transport/http"
 )
 
@@ -65,6 +74,25 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		return err
 	}
 	defer store.Close()
+	store.ConfigureJudgmentDefaults(
+		cfg.RuntimeJudgment.ProfileID,
+		cfg.RuntimeJudgment.DataPolicy,
+		cfg.RuntimeJudgment.MaxEvents,
+		cfg.RuntimeJudgment.MaxInputTokens,
+	)
+	store.ConfigureSessionMemory(
+		cfg.RuntimeJudgment.SessionMemory.Enabled,
+		cfg.RuntimeJudgment.DataPolicy,
+	)
+	store.ConfigureSessionMemorySummary(cfg.RuntimeJudgment.SessionMemory.Summary.Enabled)
+	store.ConfigureSessionMemorySummaryDefaults(
+		cfg.RuntimeJudgment.SessionMemory.Summary.ProfileID,
+		cfg.RuntimeJudgment.SessionMemory.Summary.SegmentEvents,
+		cfg.RuntimeJudgment.SessionMemory.Summary.SegmentBytes,
+		cfg.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession,
+		cfg.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens,
+		cfg.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds,
+	)
 
 	if err := ensureBootstrapped(ctx, store, logger); err != nil {
 		return fmt.Errorf("初始化组织与管理员失败: %w", err)
@@ -88,9 +116,113 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	if err != nil {
 		return fmt.Errorf("初始化模型配置失败: %w", err)
 	}
+	modelManager.WithLedger(store)
+	judgeRunner := &judgment.Runner{
+		Store:  store,
+		Models: func() (judgment.Model, error) { return modelManager.Current() },
+		Config: judgment.Config{
+			ProfileID:                   cfg.RuntimeJudgment.ProfileID,
+			DataPolicy:                  judgment.DataPolicy(cfg.RuntimeJudgment.DataPolicy),
+			MaxEvents:                   cfg.RuntimeJudgment.MaxEvents,
+			MaxInputTokens:              cfg.RuntimeJudgment.MaxInputTokens,
+			Shadow:                      cfg.RuntimeJudgment.Shadow,
+			SessionMemoryEnabled:        cfg.RuntimeJudgment.SessionMemory.Enabled,
+			RecentWindowEvents:          cfg.RuntimeJudgment.SessionMemory.RecentWindowEvents,
+			RelevanceLimit:              cfg.RuntimeJudgment.SessionMemory.RelevanceLimit,
+			SessionMemoryMaxInputTokens: cfg.RuntimeJudgment.SessionMemory.MaxInputTokens,
+		},
+		Logger: logger,
+	}
+	gwSecret, _ := os.ReadFile(cfg.PolicySigning.KeyPath)
+	if len(gwSecret) == 0 {
+		gwSecret = []byte("axivow-gateway-admin")
+	}
+	gwStore := admin.New(gwSecret)
+	gwPG := admin.NewPG(store.Pool())
+	gwStore.SetPG(gwPG)
+	gwTraces := persist.NewTraces(store.Pool())
+	gwStore.SetTraces(gwTraces)
+	gwStore.SetContentStore(gwTraces)
+	gwStore.SetRequestLogStore(persist.NewRequestLogs(store.Pool()))
+	// Captured gateway bodies are encrypted at rest and expire on a fixed
+	// schedule; the purge job runs for the lifetime of the API process.
+	purgeCtx, stopPurge := context.WithCancel(ctx)
+	defer stopPurge()
+	go runContentPurger(purgeCtx, logger, gwTraces, time.Duration(cfg.Gateway.TraceContentRetentionDays)*24*time.Hour)
+	gwStore.SetEventWriter(persist.NewEvents(store.Pool()))
+	gwStore.SetCredentialStore(gwPG)
+	if err := gwStore.LoadKeys(ctx); err != nil {
+		logger.Warn("加载 Gateway 虚拟 Key 失败", "error", err)
+	}
+	if cfg.Gateway.KEKPath != "" {
+		kek, err := upstream.LoadKEK(cfg.Gateway.KEKPath)
+		if err != nil {
+			return fmt.Errorf("读取 gateway.kek_file: %w", err)
+		}
+		gwStore.SetKEK(kek)
+	} else {
+		logger.Warn("gateway.kek_file 未配置，Provider 凭证功能不可用")
+	}
+	if org, err := store.GetOrganization(ctx); err == nil {
+		gwStore.SetOrganizationID(org.ID)
+	} else {
+		logger.Warn("读取组织失败，Gateway 事件 ingest 不可用", "error", err)
+	}
+	if routes, providers, err := gwPG.LoadConfig(ctx); err != nil {
+		logger.Warn("加载 Gateway 路由配置失败", "error", err)
+	} else if len(routes) > 0 || len(providers) > 0 {
+		if err := gwStore.SetConfig(routes, providers, nil, nil); err != nil {
+			logger.Warn("Gateway 路由配置无效", "error", err)
+		}
+	}
+	gwStore.SetPolicySource(func(ctx context.Context) ([]dlp.Detector, []inspect.Rule, error) {
+		org, err := store.GetOrganization(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		yamlText, _, ok, err := store.PublishedSensitivePolicy(ctx, org.ID)
+		if err != nil || !ok {
+			return nil, nil, err
+		}
+		mode, _, detectors, rules, _, err := dlp.ParsePolicyConfigWithBuiltins(yamlText)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(rules) == 0 {
+			// Policies may ship detectors without explicit rules; apply the
+			// policy mode to every enabled detector.
+			for _, d := range detectors {
+				if d.Enabled {
+					rules = append(rules, dlp.Rule{ID: d.Category, Detector: d.Category, Action: "deny"})
+				}
+			}
+		}
+		return detectors, admin.GatewayRules(rules, mode), nil
+	})
+	if err := gwStore.RefreshPolicy(ctx); err != nil {
+		logger.Warn("加载 Gateway DLP 策略失败", "error", err)
+	}
+	if cfg.Gateway.TokenPath != "" {
+		token, err := os.ReadFile(cfg.Gateway.TokenPath)
+		switch {
+		case err == nil:
+			gwStore.SetControlToken(bytes.TrimSpace(token))
+		case errors.Is(err, os.ErrNotExist):
+			logger.Warn("gateway.token_file 不存在，Bundle 端点已禁用", "path", cfg.Gateway.TokenPath)
+		default:
+			return fmt.Errorf("读取 gateway.token_file: %w", err)
+		}
+	} else {
+		logger.Warn("gateway.token_file 未配置，Gateway 无法拉取策略 Bundle")
+	}
+	// The gateway verifies bundles with the same key Agents use for policy,
+	// so the verification key is stable across Backend restarts.
+	gatewayAdmin := gwStore.Handler(signer)
+
 	handler := httptransport.NewRouter(httptransport.Options{
+		GatewayAdmin:               gatewayAdmin,
 		SandboxConfigured:          cfg.Sandbox.URL != "",
-		ModelManager:               modelManager.WithLedger(store),
+		ModelManager:               modelManager,
 		Logger:                     logger,
 		Identity:                   store,
 		Inventory:                  store,
@@ -98,6 +230,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		ModelUsage:                 store,
 		Policies:                   store,
 		Runtime:                    store,
+		Judgments:                  store,
 		Assessments:                store,
 		SessionIdle:                cfg.Session.IdleTimeout.D(),
 		SessionAbsolute:            cfg.Session.AbsoluteTimeout.D(),
@@ -114,6 +247,9 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		LoginLockDuration:  cfg.Auth.LoginLockDuration.D(),
 		TLSEnabled:         cfg.Session.CookiesSecure,
 		CaptureOriginal:    cfg.DLP.CaptureOriginal,
+		// 异步研判是否真的启用以服务端配置为准，控制台据此展示 per-rule
+		// async_status，不能仅凭已落库统计推断。
+		JudgmentAsyncAvailable: cfg.RuntimeJudgment.Enabled,
 	})
 
 	// Single HTTP listener: management API, agent enrollment and Skill upload
@@ -130,7 +266,8 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	control := agentgrpc.NewServer(logger, store, store, store, store, signer,
 		agentgrpc.WithAgentReleasesDir(cfg.AgentReleases.DirPath),
 		agentgrpc.WithCommandTTL(cfg.Agent.CommandTTL.D()),
-		agentgrpc.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()))
+		agentgrpc.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()),
+		agentgrpc.WithJudgmentRunner(judgeRunner))
 	grpcOpts := []grpc.ServerOption{
 		// 先恢复 panic，再做认证：任何 handler 的崩溃都只结束这一条流，
 		// 不能带走整个 Backend 进程。
@@ -250,6 +387,48 @@ func runOfflineSweeper(ctx context.Context, logger *slog.Logger, store offlineSw
 	}
 }
 
+// contentPurger is the trace-content retention capability needed by the API
+// process, kept as an interface so it can be faked in tests.
+type contentPurger interface {
+	PurgeContent(ctx context.Context, before time.Time) (int64, error)
+}
+
+// runContentPurger deletes expired gateway trace bodies once at startup and
+// then hourly. The retention comes from gateway.trace_content_retention_days;
+// ctx cancellation stops the loop.
+func runContentPurger(ctx context.Context, logger *slog.Logger, purger contentPurger, retention time.Duration) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if retention <= 0 {
+		retention = 7 * 24 * time.Hour
+	}
+	purge := func() {
+		n, err := purger.PurgeContent(ctx, time.Now().UTC().Add(-retention))
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("Gateway trace content 清理失败", "error", err)
+			}
+			return
+		}
+		if n > 0 {
+			logger.Info("Gateway trace content 已清理",
+				"rows", n, "retention", retention.String())
+		}
+	}
+	purge()
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			purge()
+		}
+	}
+}
+
 // portOf returns the numeric port of a validated host:port address.
 func portOf(addr string) int {
 	_, portStr, err := net.SplitHostPort(addr)
@@ -307,6 +486,25 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		return err
 	}
 	defer store.Close()
+	store.ConfigureJudgmentDefaults(
+		cfg.RuntimeJudgment.ProfileID,
+		cfg.RuntimeJudgment.DataPolicy,
+		cfg.RuntimeJudgment.MaxEvents,
+		cfg.RuntimeJudgment.MaxInputTokens,
+	)
+	store.ConfigureSessionMemory(
+		cfg.RuntimeJudgment.SessionMemory.Enabled,
+		cfg.RuntimeJudgment.DataPolicy,
+	)
+	store.ConfigureSessionMemorySummary(cfg.RuntimeJudgment.SessionMemory.Summary.Enabled)
+	store.ConfigureSessionMemorySummaryDefaults(
+		cfg.RuntimeJudgment.SessionMemory.Summary.ProfileID,
+		cfg.RuntimeJudgment.SessionMemory.Summary.SegmentEvents,
+		cfg.RuntimeJudgment.SessionMemory.Summary.SegmentBytes,
+		cfg.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession,
+		cfg.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens,
+		cfg.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds,
+	)
 	models, err := modelprovider.NewManager(cfg.ModelsPath, cfg.Models)
 	if err != nil {
 		return err
@@ -319,6 +517,47 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		}
 		worker.WithSandbox(runner)
 	}
+	go func() {
+		if err := jobs.NewRetentionWorker(logger, store, time.Hour).Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("运行时数据清理 Worker 退出", "error", err)
+		}
+	}()
+	// Workers start regardless of the YAML feature flags. They only claim jobs
+	// for organizations whose saved settings enable them, so the console is the
+	// control plane and no restart is needed after a toggle.
+	judgmentWorker := jobs.NewJudgmentWorker(logger, store, func() (judgment.Model, error) {
+		return models.Current()
+	}, judgment.Config{
+		ProfileID:                   cfg.RuntimeJudgment.ProfileID,
+		DataPolicy:                  judgment.DataPolicy(cfg.RuntimeJudgment.DataPolicy),
+		MaxEvents:                   cfg.RuntimeJudgment.MaxEvents,
+		MaxInputTokens:              cfg.RuntimeJudgment.MaxInputTokens,
+		Shadow:                      cfg.RuntimeJudgment.Shadow,
+		SessionMemoryEnabled:        cfg.RuntimeJudgment.SessionMemory.Enabled,
+		RecentWindowEvents:          cfg.RuntimeJudgment.SessionMemory.RecentWindowEvents,
+		RelevanceLimit:              cfg.RuntimeJudgment.SessionMemory.RelevanceLimit,
+		SessionMemoryMaxInputTokens: cfg.RuntimeJudgment.SessionMemory.MaxInputTokens,
+	}, time.Duration(cfg.RuntimeJudgment.IntervalSeconds)*time.Second)
+	go func() {
+		if err := judgmentWorker.Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("研判 Worker 退出", "error", err)
+		}
+	}()
+	summaryWorker := jobs.NewSessionMemoryWorker(logger, store,
+		func() (jobs.Model, error) { return models.Current() },
+		jobs.SessionMemoryWorkerConfig{
+			Enabled:            true,
+			ProfileID:          cfg.RuntimeJudgment.SessionMemory.Summary.ProfileID,
+			SegmentEvents:      cfg.RuntimeJudgment.SessionMemory.Summary.SegmentEvents,
+			SegmentBytes:       cfg.RuntimeJudgment.SessionMemory.Summary.SegmentBytes,
+			MaxCallsPerSession: cfg.RuntimeJudgment.SessionMemory.Summary.MaxCallsPerSession,
+			MaxInputTokens:     cfg.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens,
+		}, 10*time.Second)
+	go func() {
+		if err := summaryWorker.Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("会话摘要 Worker 退出", "error", err)
+		}
+	}()
 	return worker.Run(ctx)
 }
 

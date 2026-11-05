@@ -35,10 +35,15 @@ type Result struct {
 
 // Options 提供会话状态相关的评估上下文。SessionID/StateDir 为空时，污点与
 // 资源计数规则记录覆盖缺口而不是假装检查完成；Now 为空使用当前时间。
+// Mode 是策略 runtime section 的全局模式：规则未显式配置 mode 时作为 fallback，
+// 规则自身 mode 覆盖它。Products 是 runtime section 的 scope.products：非空时
+// 只评估这些产品的事件。
 type Options struct {
 	SessionID string
 	StateDir  string
 	Now       time.Time
+	Mode      runtime.Mode
+	Products  []string
 }
 
 // Evaluate 对单个事件执行全部已启用的内置规则（无会话状态上下文）。
@@ -51,6 +56,9 @@ func Evaluate(e adapter.RuntimeEvent, overrides []runtime.BuiltinRuleOverride) R
 // 使用规则默认模式；Params 按规则目录解析。多个命中按 severity、规则 priority、
 // rule ID 稳定排序。
 func EvaluateWithOptions(e adapter.RuntimeEvent, overrides []runtime.BuiltinRuleOverride, opts Options) Result {
+	if !productInScope(opts.Products, e.Product) {
+		return Result{}
+	}
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -116,7 +124,12 @@ func EvaluateWithOptions(e adapter.RuntimeEvent, overrides []runtime.BuiltinRule
 		if !rule.Implemented || !ruleApplies(rule, e.NativeEventName) {
 			continue
 		}
+		// 规则级 mode 覆盖策略 runtime section 的全局 fallback；两者都未给出时
+		// 使用规则默认模式（M3a 全部为 observe），保持失效安全。
 		mode := rule.DefaultMode
+		if opts.Mode == runtime.ModeObserve || opts.Mode == runtime.ModeBlock {
+			mode = opts.Mode
+		}
 		if overridden && cfg.mode != "" {
 			mode = cfg.mode
 		}
@@ -227,6 +240,20 @@ type detectInput struct {
 func ruleApplies(rule Rule, eventName string) bool {
 	for _, controlPoint := range rule.ControlPoints {
 		if controlPoint == eventName {
+			return true
+		}
+	}
+	return false
+}
+
+// productInScope 报告事件产品是否落在 runtime section 的 scope.products 中。
+// 空 scope 适用于所有产品，与 runtime.Decide 的语义一致。
+func productInScope(products []string, product adapter.ProductID) bool {
+	if len(products) == 0 {
+		return true
+	}
+	for _, candidate := range products {
+		if strings.TrimSpace(candidate) == string(product) {
 			return true
 		}
 	}

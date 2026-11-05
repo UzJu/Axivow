@@ -18,9 +18,31 @@ const (
 	ModsSessionUsageEvent = "ModsSessionUsage"
 )
 
-// readonlyIntentRE 识别只读/分析意图。英文按词边界匹配，中文按子串匹配；
-// 这是启发式判定，命中不代表用户意图一定为只读，因此规则默认只观察。
-var readonlyIntentRE = regexp.MustCompile(`(?i)\b(?:review|explain|summari[sz]e|analy[sz]e|audit|read[-_ ]?only)\b|不要修改|只读|分析|审计`)
+// readonlyIntentMatcher 识别只读/分析意图。英文按词边界匹配，中文按子串
+// 匹配。prompt 同时包含修改意图（fix/modify/implement/write/update 等）时
+// 不算只读意图，避免 “review and fix” 被记录为只读后触发 goal_drift 误报。
+// 调用点只依赖 MatchString，因此用带方法的类型而不是裸 *regexp.Regexp。
+var readonlyIntentRE = readonlyIntentMatcher{
+	readonly: regexp.MustCompile(`(?i)\b(?:review|explain|summari[sz]e|analy[sz]e|audit|read[-_ ]?only)\b|不要修改|只读|分析|审计`),
+	modify:   regexp.MustCompile(`(?i)\b(?:fix(?:es|ed|ing)?|repair(?:s|ed|ing)?|modif(?:y|ies|ied|ying)|chang(?:e|es|ed|ing)|implement(?:s|ed|ing)?|writ(?:e|es|ing|ten)|rewrit(?:e|es|ing|ten)|updat(?:e|es|ed|ing)|edit(?:s|ed|ing)?|refactor(?:s|ed|ing)?|delet(?:e|es|ed|ing)|remov(?:e|es|ed|ing)|creat(?:e|es|ed|ing)|patch(?:es|ed|ing)?|appl(?:y|ies|ied|ying)|renam(?:e|es|ed|ing)|migrat(?:e|es|ed|ing)|add|adds|added|adding)\b|(?:修复|修改|实现|写入|更新|编辑|重构|删除|新增|创建|改动|变更|打补丁)`),
+	// negated 匹配 “do not modify / 不要修改” 这类否定修改短语；它们表达的是
+	// 保持只读，不应被 modify 词误判为修改意图。
+	negated: regexp.MustCompile(`(?i)\b(?:do\s+not|don'?t|does\s+not|doesn'?t|never|without|avoid|no\s+need\s+to)\s+(?:modify|change|edit|fix|write|update|implement|refactor|delete|remove|create|patch|apply|touch)(?:\s+\w+)?\b|(?:不要|不用|无需|请勿|切勿|别|勿|禁止|不得|不可)(?:修改|改动|变更|编辑|更新|删除|创建|实现|修复)`),
+}
+
+type readonlyIntentMatcher struct {
+	readonly *regexp.Regexp
+	modify   *regexp.Regexp
+	negated  *regexp.Regexp
+}
+
+// MatchString 报告 prompt 是否表达 “只读/分析且不包含修改意图”。
+func (m readonlyIntentMatcher) MatchString(prompt string) bool {
+	if !m.readonly.MatchString(prompt) {
+		return false
+	}
+	return !m.modify.MatchString(m.negated.ReplaceAllString(prompt, " "))
+}
 
 var (
 	// gitPushRE 识别 git push。
@@ -84,7 +106,7 @@ func goalDriftAction(f *facts) string {
 			return "git push"
 		case publishCommandRE.MatchString(f.command):
 			return "package publish"
-		case outboundCommandRE.MatchString(f.command):
+		case outboundCommand(f.command):
 			return "outbound transfer"
 		case shellDeleteRE.MatchString(f.command):
 			return "file delete"

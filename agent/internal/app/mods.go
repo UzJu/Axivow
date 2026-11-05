@@ -1,7 +1,6 @@
 package app
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -86,14 +85,19 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 	if parsed.SessionID != "" {
 		sessionID, source = parsed.SessionID, "native"
 	}
-	productID, productAdapterVersion, instanceID := "claude-code", adapterVersion, ""
+	productID, productAdapterVersion := "claude-code", adapterVersion
 	if ad, ok := a.claudeAdapter(); ok {
 		d := ad.Descriptor()
 		productID = string(d.ID)
 		productAdapterVersion = d.Version
-		home, _ := os.UserHomeDir()
-		instanceID = ad.InstanceID(home)
 	}
+	// Claude Code 的 Mods 插件以用户身份运行，守护进程以 root/LocalSystem
+	// 运行。身份必须取自插件在 Claude Code 进程内观察到的 home/uid，否则同一
+	// native session 的 Hook 与 Mods 事件会在后端被拆成不同 agent_session。
+	// 身份缺失时记录覆盖缺口，不用守护进程身份静默补齐。
+	osUserID, instanceID, identitySource, identityCoverage := a.modsIdentity(parsed)
+	coverage = appendModsCoverage(coverage, identityCoverage...)
+	dlp.Fields[modsIdentitySourceField] = identitySource
 	// M5c：委派链与模型用量先写入会话状态，再让规则在 ModsAgentSpawn 上
 	// 消费状态产生观察性 finding。Mods 路径不生成同步决策、不阻塞事件。
 	now := time.Now()
@@ -116,12 +120,18 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 			Fields:          stateFields,
 		}, now)...)
 		if name == "agent.spawn" {
-			overrides := agentruntime.LoadPolicy(a.config.PolicyCachePath()).BuiltinRules
+			bundle := agentruntime.LoadPolicyBundle(a.config.PolicyCachePath())
 			result := rulepack.EvaluateWithOptions(adapter.RuntimeEvent{
 				Product:         adapter.ProductID(productID),
 				NativeEventName: normalizedEvent,
 				Fields:          stateFields,
-			}, overrides, rulepack.Options{SessionID: sessionID, StateDir: stateDir, Now: now})
+			}, bundle.Runtime.BuiltinRules, rulepack.Options{
+				SessionID: sessionID,
+				StateDir:  stateDir,
+				Now:       now,
+				Mode:      bundle.BuiltinModeFallback(),
+				Products:  bundle.BuiltinProducts(),
+			})
 			coverage = appendModsCoverage(coverage, result.Coverage...)
 			if findings := modsFindingsField(result.Findings); len(findings) > 0 {
 				dlp.Fields["findings"] = findings
@@ -137,7 +147,7 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 		NativeSessionID: sessionID,
 		NativeToolID:    nativeToolID,
 		SessionSource:   source,
-		OSUserID:        agentruntime.OSUserID(),
+		OSUserID:        osUserID,
 		AgentInstanceID: instanceID,
 		Fields:          dlp.Fields,
 		Raw:             scrubbedRaw,
@@ -213,12 +223,15 @@ func (a *App) structureToolDescribe(parsed modsbridge.ParsedEvent) (map[string]a
 		})
 	}
 	// 只在 MCP 规则消费 change；结果仅作为本事件的检测证据。
-	overrides := agentruntime.LoadPolicy(a.config.PolicyCachePath()).BuiltinRules
+	bundle := agentruntime.LoadPolicyBundle(a.config.PolicyCachePath())
 	result := rulepack.EvaluateWithOptions(adapter.RuntimeEvent{
 		Product:         adapter.ProductID("claude-code"),
 		NativeEventName: rulepack.ModsToolDescribeEvent,
 		Fields:          fields,
-	}, overrides, rulepack.Options{})
+	}, bundle.Runtime.BuiltinRules, rulepack.Options{
+		Mode:     bundle.BuiltinModeFallback(),
+		Products: bundle.BuiltinProducts(),
+	})
 	coverage = appendModsCoverage(coverage, result.Coverage...)
 	if findings := modsFindingsField(result.Findings); len(findings) > 0 {
 		fields["findings"] = findings
@@ -322,7 +335,7 @@ func (a *App) modsDetectorSet() agentruntime.DetectorSet {
 	}
 	a.modsPolicyMu.RUnlock()
 
-	set := agentruntime.LoadPolicy(a.config.PolicyCachePath()).DetectorSet()
+	set := agentruntime.LoadPolicyBundle(a.config.PolicyCachePath()).Sensitive.DetectorSet()
 	a.modsPolicyMu.Lock()
 	a.modsDetectors = set
 	a.modsDetectorsReady = true
@@ -330,21 +343,25 @@ func (a *App) modsDetectorSet() agentruntime.DetectorSet {
 	return set
 }
 
-// cacheDetectors stores the detector set derived from a freshly applied policy.
-func (a *App) cacheDetectors(policy agentruntime.Policy) {
-	set := policy.DetectorSet()
+// cacheDetectors stores the detector set derived from a freshly applied policy
+// bundle. DLP detectors live only in the sensitive section.
+func (a *App) cacheDetectors(bundle agentruntime.PolicyBundle) {
+	set := bundle.Sensitive.DetectorSet()
 	a.modsPolicyMu.Lock()
 	a.modsDetectors = set
 	a.modsDetectorsReady = true
 	a.modsPolicyMu.Unlock()
 }
 
-// classicHookFields 把 classic.<Event> 载荷中的工具字段提升到规范化字段。
-// classic 事件的载荷与 Settings Hook stdin 相同，提升后 Mods 回退路径与 Go
-// Hook 路径使用同一字段名，告警才能按 tool_use_id 找到 PostToolUse /
-// PostToolUseFailure。只提升已知字段；未知字段仍保留在脱敏后的原始载荷中。
+// classicHookFields 把 classic.<Event> 载荷中的用户消息与工具字段提升到规范化
+// 字段。classic 事件的载荷与 Settings Hook stdin 相同，提升后 Mods 回退路径与
+// Go Hook 路径使用同一字段名，告警才能按 tool_use_id 找到 PostToolUse /
+// PostToolUseFailure，后端也能从 classic.UserPromptSubmit 投影用户消息。只提升
+// 已知字段；未知字段仍保留在脱敏后的原始载荷中，prompt.* 结构化事件仍只保留
+// 摘要，不因本次提升改变正文策略。
 func classicHookFields(payload map[string]any) map[string]any {
 	keys := []string{
+		"prompt", "prompt_id",
 		"tool_name", "tool_use_id", "tool_input", "tool_response",
 		"error", "duration_ms", "mcp_server", "cwd",
 	}

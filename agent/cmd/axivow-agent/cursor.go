@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -13,9 +14,13 @@ import (
 // Install, HandleHook and HookAllowed use the YAML values, not adapter defaults.
 func applyCursorSettings(registry *integration.Registry, cfg config.Config) {
 	cursorCfg := cfg.Integrations.Cursor
+	// Install writes the Axivow-owned marker under the user's real home
+	// ($HOME/.axivow/cursor-integration.json). The hook process must read the
+	// same marker; deriving it from the policy cache directory makes a freshly
+	// installed integration look missing and silently skips every hook.
 	statePath := ""
-	if cfg.PolicyCachePath() != "" {
-		statePath = filepath.Join(filepath.Dir(cfg.PolicyCachePath()), "cursor-integration.json")
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		statePath = filepath.Join(home, ".axivow", "cursor-integration.json")
 	}
 	integration.ConfigureCursor(registry, integration.CursorSettings{
 		Enabled:                 cursorCfg.IsEnabled(),

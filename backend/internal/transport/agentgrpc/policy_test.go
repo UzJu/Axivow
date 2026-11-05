@@ -10,7 +10,8 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/policy"
 )
 
-// fakePolicyStore 提供可变的 PublishedPolicy 结果，用于验证版本变化触发重发。
+// fakePolicyStore 提供可变的 PublishedPolicyBundle 结果，用于验证版本变化
+// 触发重发。
 type fakePolicyStore struct {
 	policy.Store
 	mu      sync.Mutex
@@ -19,7 +20,7 @@ type fakePolicyStore struct {
 	ok      bool
 }
 
-func (f *fakePolicyStore) PublishedPolicy(_ context.Context, _ string) (string, string, bool, error) {
+func (f *fakePolicyStore) PublishedPolicyBundle(_ context.Context, _ string) (string, string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.yaml, f.version, f.ok, nil

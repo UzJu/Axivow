@@ -38,7 +38,7 @@ type hookTestAdapter struct {
 	handled *[]string
 }
 
-func (a *hookTestAdapter) HandleHook(stdin io.Reader, _ io.Writer, _ runtime.Policy, _, _ string) error {
+func (a *hookTestAdapter) HandleHook(stdin io.Reader, _ io.Writer, _ runtime.PolicySource, _, _ string) error {
 	data, err := io.ReadAll(stdin)
 	if err != nil {
 		return err

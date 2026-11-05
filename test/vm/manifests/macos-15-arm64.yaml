@@ -1,0 +1,17 @@
+# L4 VM 测试矩阵示例：macOS 15 arm64（Tart）。
+# package 中的 <version> 由后续打包/执行器替换，当前骨架不会解析或执行它。
+schema: axivow.vm-matrix/v1
+targets:
+  - id: macos-15-arm64
+    os: darwin
+    version: "15"
+    arch: arm64
+    runner: tart
+    image: ghcr.io/cirruslabs/macos-sequoia-base:latest
+    package: build/axivow-agent-<version>.pkg
+    layers:
+      - install
+      - service
+      - uninstall
+    env:
+      AXIVOW_VM_TEST: "1"

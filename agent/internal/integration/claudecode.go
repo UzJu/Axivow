@@ -127,6 +127,6 @@ func (*ClaudeCode) Uninstall(opts UninstallOptions) error {
 	return errors.Join(errs...)
 }
 
-func (*ClaudeCode) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error {
+func (*ClaudeCode) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
 	return claudecode.HandleHook(stdin, stdout, policy, spoolPath, instanceID)
 }

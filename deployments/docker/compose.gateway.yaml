@@ -1,0 +1,31 @@
+services:
+  gateway:
+    profiles: ["gateway"]
+    build:
+      context: ../..
+      dockerfile: deployments/docker/Dockerfile.backend
+    image: axivow/backend:1.0.0
+    entrypoint: ["/usr/local/bin/axivow-gateway"]
+    command: ["--config", "/etc/axivow/gateway.yaml"]
+    ports:
+      - "8443:8443"
+    volumes:
+      # 相对 compose 文件目录（deployments/docker）解析：仓库根目录的 configs/。
+      - ../../configs/gateway.yaml:/etc/axivow/gateway.yaml:ro
+      - ../../configs/secrets:/etc/axivow/secrets:ro
+      # TLS 证书与私钥由部署方只读提供，对应 configs/gateway.yaml 的 listen.tls：
+      # - ../../configs/tls:/etc/axivow/tls:ro
+      - gateway-state:/var/lib/axivow/gateway
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/axivow-gateway", "--config", "/etc/axivow/gateway.yaml", "--healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  gateway-state:

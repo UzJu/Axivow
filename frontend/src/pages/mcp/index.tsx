@@ -423,18 +423,38 @@ export default function MCPPage() {
           {
             title: '工具清单',
             width: 140,
-            render: (_, row) =>
-              row.coverage_count > 0 ? (
+            render: (_, row) => {
+              const risk = risks[row.asset_id];
+              if (!risk) {
+                return row.coverage_count > 0 ? (
+                  <span className="inventory-signal is-gap">
+                    <i />
+                    {row.coverage_count} 个采集缺口
+                  </span>
+                ) : (
+                  <span className="inventory-muted">—</span>
+                );
+              }
+              if (risk.tool_inventory === 'not_observed') {
+                return (
+                  <span className="inventory-signal is-gap">
+                    <i />
+                    清单未观测
+                  </span>
+                );
+              }
+              return risk.coverage_count > 0 ? (
                 <span className="inventory-signal is-gap">
                   <i />
-                  {row.coverage_count} 个采集缺口
+                  {risk.coverage_count} 个采集缺口
                 </span>
               ) : (
                 <span className="inventory-signal is-ok">
                   <i />
                   清单已采集
                 </span>
-              ),
+              );
+            },
           },
           {
             title: '风险核对',

@@ -15,6 +15,10 @@ import "google/protobuf/struct.proto";
 // or enum value.
 service AgentControlService {
   rpc Connect(stream AgentMessage) returns (stream BackendMessage);
+  // JudgeRuntimeEvent is a bounded synchronous adjudication request. It is
+  // separate from the event stream so a slow model cannot block ACKs. The
+  // server authenticates it with the same per-Agent Bearer token.
+  rpc JudgeRuntimeEvent(JudgeRuntimeEventRequest) returns (JudgeRuntimeEventResponse);
 }
 
 // ---------------------------------------------------------------------------
@@ -221,6 +225,50 @@ message RuntimeEventBatch {
   repeated RuntimeEvent events = 2;
 }
 
+// JudgeRuntimeEventRequest carries a bounded recent-event window for one
+// synchronous judgment. normalized_fields are already DLP-scrubbed by the
+// Agent; native_payload_json is intentionally not required for judging.
+message JudgeRuntimeEventRequest {
+  string request_id = 1;
+  string policy_version = 2;
+  string rule_id = 3;
+  string control_point = 4;
+  string current_event_id = 5;
+  repeated RuntimeEvent events = 6;
+  int64 deadline_unix_nano = 7;
+}
+
+message JudgeEvidence {
+  string event_id = 1;
+  string quote = 2;
+}
+
+message JudgeRuntimeEventResponse {
+  string judgment_id = 1;
+  string verdict = 2;
+  int32 risk_score = 3;
+  double confidence = 4;
+  repeated string categories = 5;
+  string rationale = 6;
+  string recommended_action = 7;
+  repeated JudgeEvidence evidence = 8;
+  string error_code = 9;
+  int64 latency_ms = 10;
+  string model_profile = 11;
+  string prompt_version = 12;
+  // alert_id is set when the synchronous judgment created or reused an AI
+  // alert. The Agent echoes it on the policy-decision event so the control
+  // plane can write the endpoint's actual execution result back to that alert
+  // instead of creating a second, rule-less alert.
+  string alert_id = 13;
+  // effective_action is the backend-authoritative action (allow|review|block).
+  // Enforcement requires enforceable=true and shadow=false.
+  string effective_action = 14;
+  bool enforceable = 15;
+  bool shadow = 16;
+  string semantics_version = 17;
+}
+
 // RuntimeEvent is the shared, product-neutral runtime event envelope. Unknown
 // native payload fields are preserved verbatim in native_payload_json so no
 // adapter silently drops fields it does not understand.
@@ -261,6 +309,15 @@ message RuntimeEvent {
   // Per-field observation coverage; unknown fields must be explicit.
   repeated FieldCoverage field_coverage = 22;
   int64 observed_at_unix_nano = 23;
+  // Optional asset linkage. The Agent may fill these only when it can resolve
+  // the event to exactly one asset it has discovered; the Backend treats an
+  // empty value as unresolved and may resolve it from endpoint observations.
+  // asset_id is the shared, product-neutral asset identity from AssetSnapshot.
+  string asset_id = 24;
+  // asset_version_id is backend-assigned and normally empty from the Agent.
+  string asset_version_id = 25;
+  // agent | backend | ambiguous | none. Explains why the linkage was set.
+  string asset_link_source = 26;
 }
 
 // FieldCoverage states which fields of the event were actually observable at

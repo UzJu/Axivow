@@ -48,7 +48,7 @@ const (
 // 传入字段必须是 DLP 脱敏后的结果；原始载荷只以脱敏形式记录。redacted 是
 // 调用方生成的 updatedInput，用于确认 redact 是否真的能输出改写。findings/
 // ruleCoverage 来自共享 ruleexec，命中写入决定记录，覆盖缺口并入事件。
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, agentInstanceID string) {
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, agentInstanceID string) {
 	if agentInstanceID == "" {
 		agentInstanceID = InstanceID("")
 	}
@@ -70,7 +70,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	// 记录产生事件的进程，供按会话的 Kill Switch 校验 PID。
 	_ = runtime.RecordSessionPID(spoolPath, sessionID, "workbuddy", os.Getpid(), runtime.PIDKindHook)
 
-	scrubbedRaw, _, ok := runtime.ScrubJSONWith(p.DetectorSet(), raw)
+	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), raw)
 	if !ok {
 		coverage = append(coverage, runtime.FieldCoverage{
 			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以杜绝凭证泄漏",
@@ -101,7 +101,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, p runtime.Polic
 	decisionFields := map[string]any{
 		"action":           action,
 		"rule_id":          d.RuleID,
-		"policy_version":   p.Version,
+		"policy_version":   policy.Version,
 		"control_point":    e.HookEventName,
 		"reason":           emitted.Reason,
 		"execution_status": execStatus,

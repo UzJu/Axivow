@@ -21,5 +21,6 @@ export default function access(initialState?: {
     canPolicies: has('policies:read'),
     canActions: has('actions:issue'),
     canAudit: has('audit:read'),
+    canGateway: has('gateway:read'),
   };
 }

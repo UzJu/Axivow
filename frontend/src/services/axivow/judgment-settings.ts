@@ -1,0 +1,177 @@
+import { request } from '@umijs/max';
+import { mutationHeaders } from './mutations';
+
+export type JudgmentFailureMode = 'observe' | 'closed';
+export type RuntimeDataPolicy = 'metadata_only' | 'redacted_excerpt';
+
+export type SessionMemorySummarySettings = {
+  /** 语义摘要由 Worker 异步生成；需要先启用会话记忆。 */
+  enabled: boolean;
+  /** 留空使用系统默认模型或部署配置。 */
+  profile_id: string;
+  segment_events: number;
+  segment_bytes: number;
+  max_calls_per_session: number;
+  max_input_tokens: number;
+  /** 会话停止上报后多久触发最终摘要扫描。 */
+  idle_timeout_seconds: number;
+};
+
+export type SessionMemorySettings = {
+  /** 会话记忆快照：关闭后不采集、不读取，也不提供 /memory API。 */
+  enabled: boolean;
+  recent_window_events: number;
+  relevance_limit: number;
+  max_input_tokens: number;
+  summary: SessionMemorySummarySettings;
+};
+
+export type ContentSourceMode = 'off' | 'keys_only' | 'digest' | 'bounded' | 'claims_only';
+
+export type ContentSources = {
+  user_prompt: ContentSourceMode;
+  tool_input: ContentSourceMode;
+  tool_result: ContentSourceMode;
+  memory_excerpt: ContentSourceMode;
+  memory_summary: ContentSourceMode;
+  rule_observation: ContentSourceMode;
+};
+
+export type RuntimeJudgmentSettings = {
+  /** 同步兜底研判：规则未给出决策时才调用模型。 */
+  enabled: boolean;
+  /** 异步告警研判：规则命中并产生告警后由 Worker 分析。 */
+  async_enabled: boolean;
+  events: string[];
+  timeout_ms: number;
+  min_confidence: number;
+  failure_mode: JudgmentFailureMode;
+  risk_block_threshold: number;
+  canary_percent: number;
+  shadow: boolean;
+  /** 留空使用系统默认模型 Profile。 */
+  profile_id: string;
+  /** metadata_only 不发送正文；redacted_excerpt 才发送脱敏摘录。 */
+  data_policy: RuntimeDataPolicy;
+  context_profile: 'minimal' | 'balanced' | 'extended';
+  content_sources: ContentSources;
+  max_events: number;
+  max_input_tokens: number;
+  session_memory: SessionMemorySettings;
+  updated_at?: string;
+};
+
+/**
+ * 控制点不交给用户逐项选择：所有已支持的 Hook 事件默认纳入。
+ * 后端会过滤未知事件，Agent 再按产品能力与同步点决定是否实际调用。
+ */
+export const ALL_JUDGMENT_EVENTS = [
+  'UserPromptSubmit',
+  'PreToolUse',
+  'PermissionRequest',
+  'ConfigChange',
+  'PostToolBatch',
+  'preToolUse',
+  'beforeSubmitPrompt',
+  'beforeShellExecution',
+  'beforeMCPExecution',
+  'beforeReadFile',
+  'beforeTabFileRead',
+  'subagentStart',
+  'tool.execute.before',
+  'pre_tool_call',
+  'TaskStart',
+  'before_tool_call',
+  'before_agent_run',
+] as const;
+
+export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
+  enabled: false,
+  async_enabled: false,
+  events: [...ALL_JUDGMENT_EVENTS],
+  timeout_ms: 2500,
+  min_confidence: 0.8,
+  failure_mode: 'observe',
+  risk_block_threshold: 0,
+  canary_percent: 100,
+  shadow: false,
+  profile_id: '',
+  data_policy: 'redacted_excerpt',
+  context_profile: 'balanced',
+  content_sources: {
+    user_prompt: 'bounded',
+    tool_input: 'bounded',
+    tool_result: 'bounded',
+    memory_excerpt: 'bounded',
+    memory_summary: 'claims_only',
+    rule_observation: 'bounded',
+  },
+  max_events: 40,
+  max_input_tokens: 8000,
+  session_memory: {
+    enabled: false,
+    recent_window_events: 20,
+    relevance_limit: 20,
+    max_input_tokens: 12000,
+    summary: {
+      enabled: false,
+      profile_id: '',
+      segment_events: 50,
+      segment_bytes: 65536,
+      max_calls_per_session: 40,
+      max_input_tokens: 12000,
+      idle_timeout_seconds: 1800,
+    },
+  },
+};
+
+/**
+ * 兼容旧服务端：新增字段缺失时使用默认值，但不会把未知值猜成启用。
+ * 会话记忆与摘要必须整体合并，避免只返回部分嵌套对象时 Form 出现 undefined。
+ */
+export function normalizeJudgmentSettings(
+  value: Partial<RuntimeJudgmentSettings> | null | undefined,
+): RuntimeJudgmentSettings {
+  const memory = value?.session_memory;
+  const summary = memory?.summary;
+  return {
+    ...defaultJudgmentSettings,
+    ...value,
+    events: value?.events?.length
+      ? [...value.events]
+      : [...defaultJudgmentSettings.events],
+    context_profile: value?.context_profile ?? defaultJudgmentSettings.context_profile,
+    content_sources: {
+      ...defaultJudgmentSettings.content_sources,
+      ...value?.content_sources,
+    },
+    session_memory: {
+      ...defaultJudgmentSettings.session_memory,
+      ...memory,
+      summary: {
+        ...defaultJudgmentSettings.session_memory.summary,
+        ...summary,
+      },
+    },
+  };
+}
+
+export function getJudgmentSettings() {
+  return request<RuntimeJudgmentSettings>('/api/v1/runtime/judgment-settings', {
+    method: 'GET',
+  }).then(normalizeJudgmentSettings);
+}
+
+export async function saveJudgmentSettings(
+  value: RuntimeJudgmentSettings,
+): Promise<RuntimeJudgmentSettings> {
+  const saved = await request<RuntimeJudgmentSettings>(
+    '/api/v1/runtime/judgment-settings',
+    {
+      method: 'PUT',
+      headers: await mutationHeaders(),
+      data: normalizeJudgmentSettings(value),
+    },
+  );
+  return normalizeJudgmentSettings(saved);
+}

@@ -141,7 +141,7 @@ type ProjectRootsProvider interface {
 // validated hook runtime do not implement it; callers must report that
 // explicitly instead of assuming hooks work.
 type HookHandler interface {
-	HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.Policy, spoolPath, instanceID string) error
+	HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error
 }
 
 // HookGapRecorder is the optional capability to record a coverage gap for input

@@ -14,11 +14,16 @@ info:
       Bearer token, or with a one-time enrollment code for enrollment itself;
       never a web cookie. The token is returned exactly once and the server
       stores only its SHA-256.
+    - Gateway service traffic (`/gateway/bundles`, `/gateway/internal/credentials/*`
+      and `/gateway/ingest/*`) authenticates with the gateway service Bearer
+      token, never a web session.
     - Permissions are server-enforced and scoped to the deployment
       Organization; `x-permission` records the code a route requires.
 
-    First-stage scope: single self-hosted Organization, Claude Code adapter only.
-    The AI Security Gateway is NOT part of this release.
+    First-stage scope: single self-hosted Organization, Claude Code adapter
+    only. The AI Security Gateway control plane (`/gateway/*`) and gateway
+    ingest reporting are part of this release; the gateway data plane runs as a
+    separate optional process.
   license:
     name: UNLICENSED
     url: https://spdx.org/licenses/UNLICENSED.html
@@ -47,10 +52,14 @@ tags:
     description: Platform-owned Observe/Block policy lifecycle.
   - name: sensitive-protection
     description: Manageable sensitive data detectors, rules and DLP events.
+  - name: runtime-protection
+    description: Built-in runtime protection rules with an independent policy and mode.
   - name: actions
     description: Kill switch and recovery control actions.
   - name: audit
     description: Audit records across the control plane.
+  - name: gateway
+    description: AI 安全网关控制面（Key、路由、Provider、凭证、策略 Bundle）与网关进程上报（Bundle、凭证、Trace、DLP 事件、审计）。
 paths:
   /health:
     get:
@@ -788,6 +797,48 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /assets/risk-summary:
+    get:
+      operationId: listAssetRiskSummaries
+      summary: Batch risk summary for assets shown in AI BOM views
+      tags: [assets]
+      x-permission: assets:read
+      description: |
+        Aggregates existing risk evidence per asset without changing the asset
+        catalogue. Sources are permission-gated independently: `skill_findings`
+        requires `findings:read`; `runtime_alerts` and `sensitive_events`
+        require `runtime:read`; `mcp_config` requires only `assets:read`.
+        Unauthorized sources are omitted and reported in
+        `unauthorized_sources`; they must never be rendered as `none`.
+
+        `risk_state` distinguishes an assessed asset with no findings
+        (`assessed` + `risk_level: none`) from an asset that was never checked
+        (`not_assessed`), from a check that could not produce a conclusion
+        (`unknown`), and from a source the caller may not read
+        (`not_authorized`). Runtime alerts and sensitive events are linked by
+        evidence (session/endpoint/tool name), not by a stored asset key; their
+        source entries carry `inferred: true` and a `link_basis`.
+      parameters:
+        - name: asset_ids
+          in: query
+          required: true
+          schema: { type: string }
+          description: Comma-separated asset IDs. 1-200 IDs per request.
+        - name: sources
+          in: query
+          schema: { type: string }
+          description: Comma-separated subset of skill_findings, mcp_config, runtime_alerts, sensitive_events.
+      responses:
+        '200':
+          description: Risk summaries for the requested assets
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetRiskSummaryList'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /assets/{assetID}:
     parameters:
       - $ref: '#/components/parameters/AssetID'
@@ -1389,18 +1440,38 @@ paths:
       summary: List agent sessions
       tags: [runtime]
       x-permission: runtime:read
+      description: |
+        Sessions in scope, cursor-paginated. By default rows are ordered by
+        `id ASC` and the cursor is the last returned id. With `order=recent`
+        rows are ordered by `COALESCE(last_event_at, started_at) DESC, id DESC`
+        and the cursor is the last returned session id of the previous page;
+        the server resolves its sort key and returns strictly earlier rows.
+        An unknown or malformed cursor with `order=recent` returns `400
+        invalid_cursor`.
       parameters:
         - $ref: '#/components/parameters/CursorParam'
         - $ref: '#/components/parameters/LimitParam'
         - name: endpoint_id
           in: query
           schema: { type: string }
+        - name: os_user_id
+          in: query
+          schema: { type: string }
         - name: agent_product
+          in: query
+          schema: { type: string }
+        - name: agent_instance_id
           in: query
           schema: { type: string }
         - name: status
           in: query
           schema: { $ref: '#/components/schemas/SessionStatus' }
+        - name: order
+          in: query
+          description: Use `recent` to page sessions newest-first with a keyset cursor.
+          schema:
+            type: string
+            enum: [recent]
       responses:
         '200':
           description: Page of sessions
@@ -1408,6 +1479,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SessionList'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -1504,6 +1576,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SessionTrace'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /sessions/{sessionID}/conversation:
+    parameters:
+      - $ref: '#/components/parameters/SessionID'
+    get:
+      operationId: getSessionConversation
+      summary: Project a session event stream into a conversation replay
+      tags: [runtime]
+      x-permission: runtime:read
+      description: |
+        Returns product-neutral conversation items (user/assistant messages,
+        tool calls, policy decisions and system events) derived from the stored
+        event stream. Item bodies require `runtime:read_sensitive`; callers
+        without it receive `text_state=permission_denied` and no tool
+        input/output. Pagination is turn-aligned: `next_cursor` points after the
+        last event included in the page, so a turn's deltas never split across
+        pages. Raw event bodies remain available through
+        `GET /sessions/{sessionID}/events/{eventID}`.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - name: limit
+          in: query
+          description: Maximum number of user turns in this page.
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: Conversation page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1629,7 +1736,321 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
-  # ----------------------------------------------------------------- policies
+  /runtime/alerts/{alertID}/conversation:
+    parameters:
+      - name: alertID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getAlertConversation
+      summary: Project the alert's runtime session into a conversation replay
+      tags: [runtime]
+      x-permission: runtime:read
+      description: |
+        Resolves the alert's internal `scope.runtime_session_id` and reuses the
+        session conversation projection. Item bodies require
+        `runtime:read_sensitive`; callers without it receive
+        `text_state=permission_denied` and `coverage=permission_denied` with
+        empty bodies and tool input/output. Pagination is turn-aligned:
+        `next_cursor` resumes after the last event included in this page, and
+        `has_more` reports whether another page (a turn cut or a truncated
+        window) is available. An alert without a correlated runtime session
+        returns 409 `session_not_correlated`; a correlated session that no
+        longer exists returns 404 instead of a fabricated empty page.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - name: limit
+          in: query
+          description: Maximum number of user turns in this page.
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Alert conversation page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AlertConversationPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The alert is not correlated to a runtime session
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/alerts/{alertID}/judgments:
+    parameters:
+      - name: alertID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: listAlertJudgments
+      summary: List contextual AI judgments for an alert
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      description: |
+        Judgments are advisory, organization-scoped results. They never replace
+        the policy decision or the endpoint execution result.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Judgment list
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeJudgmentList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Judgment service not enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    post:
+      operationId: runAlertJudgment
+      summary: Enqueue a fresh AI judgment for an alert
+      tags: [runtime]
+      x-permission: runtime:judgment_run
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '202':
+          description: Judgment queued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [queued] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: Judgment service not enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/judgments/{judgmentID}:
+    parameters:
+      - name: judgmentID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getRuntimeJudgment
+      summary: Get one AI judgment
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      responses:
+        '200':
+          description: Judgment detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeJudgment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: Judgment service not enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/judgments/{judgmentID}/feedback:
+    parameters:
+      - name: judgmentID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: submitJudgmentFeedback
+      summary: Record a human conclusion for an AI judgment
+      tags: [runtime]
+      x-permission: runtime:triage
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/JudgmentFeedbackRequest' }
+      responses:
+        '201':
+          description: Feedback stored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JudgmentFeedback' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: Judgment service not enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/sessions/{sessionID}/judgments:
+    parameters:
+      - $ref: '#/components/parameters/SessionID'
+    get:
+      operationId: listSessionJudgments
+      summary: List contextual AI judgments for a session
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      description: |
+        Returns the session's contextual AI judgments, newest first, plus an
+        aggregate summary for the session risk timeline. `items` includes
+        `trigger_kind=session_event` continuous judgments, which are produced
+        from session events (user prompt, tool call, tool result) rather than
+        from a rule alert and may carry no `alert_id`.
+
+        `summary` aggregates the returned page only: `count` is the number of
+        items in this response and `max_risk_score` covers those items. When
+        the session has more judgments than `limit`, older judgments are not
+        included in the summary.
+
+        Judgments are advisory, organization-scoped results. `shadow=true`
+        judgments do not drive alert state, but their risk score still counts
+        toward the session risk score. No judgment ever replaces the policy
+        decision or the endpoint execution result; `benign` or `undetermined`
+        must not be read as "safe".
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 100 }
+      responses:
+        '200':
+          description: Session judgment list and summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionJudgmentList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: Judgment service not enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/sessions/{sessionID}/memory:
+    parameters:
+      - $ref: '#/components/parameters/SessionID'
+    get:
+      operationId: getSessionMemory
+      summary: Get bounded deterministic session memory
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      description: |
+        Returns the P0 bounded session memory used by runtime judgment:
+        coverage, fixed key events, a deterministic digest and the recent
+        bounded event window.
+
+        P0 does not call a model. `summary_available` is false and
+        `summary_source` is `none`; `digest` is derived from event statistics
+        and evidence, not from a model summary. Model summaries are a P1
+        capability and are not wired yet.
+
+        `coverage` declares what was observed and what was not. Missing
+        fields, truncated sections, purged events or an empty `keys` list are
+        not evidence that the session is safe.
+      responses:
+        '200':
+          description: Session memory snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionMemory' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500':
+          description: Session memory read failed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Session memory store unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/sessions/{sessionID}/memory/versions:
+    parameters:
+      - $ref: '#/components/parameters/SessionID'
+    get:
+      operationId: listSessionMemoryVersions
+      summary: List successful semantic summary versions
+      tags: [runtime]
+      x-permission: runtime:judgment_read
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: before_version, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        '200':
+          description: Summary versions newest first; next_before is 0 at the end
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_before]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/SessionMemorySummaryVersion' }
+                  next_before: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: Session memory is disabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runtime/sessions/{sessionID}/memory/rebuild:
+    parameters:
+      - $ref: '#/components/parameters/SessionID'
+    post:
+      operationId: rebuildSessionMemory
+      summary: Queue a semantic summary rebuild for the current session end
+      tags: [runtime]
+      x-permission: runtime:judgment_run
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '202':
+          description: Rebuild queued; the Worker performs the model call
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, target_sequence]
+                properties:
+                  status: { type: string, enum: [queued] }
+                  target_sequence: { type: integer, format: int64 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The session has no projected source events
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Session memory or semantic summaries are disabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /policies:
     get:
       operationId: listPolicies
@@ -1794,14 +2215,10 @@ paths:
       tags: [sensitive-protection]
       x-permission: policies:read
       description: |
-        Returns the current detectors, DLP rules and the full built-in runtime
-        rule catalog with stored overrides applied (`builtin_rules`). Before a
-        policy exists the response carries built-in detectors, no DLP rules,
-        and default built-in rule states. Parameterized rules include effective
-        `params` with defaults applied. Every rule includes a static
-        `product_support` matrix: only entries with `status: block` may be shown
-        as enforced, while `observe`, `unknown` and `unsupported` are shown as
-        not blocking on that product.
+        Returns the current detectors and DLP rules for the `sensitive_data`
+        policy category. Built-in runtime rules are managed by
+        `/runtime-protection` and are not part of this response. Before a
+        policy exists the response carries built-in detectors and no DLP rules.
       responses:
         '200':
           description: Sensitive data protection configuration
@@ -1818,11 +2235,10 @@ paths:
       x-permission: policies:draft
       description: |
         Merges custom detectors over the built-in defaults, validates patterns
-        with Go RE2, validates `builtin_rules` overrides including per-rule
-        `params` (unknown keys, wrong types and out-of-range values are
-        rejected), and stores the rendered YAML (including
-        `spec.builtinRules`) as revision `current_revision + 1`. The policy is
-        not distributed until published.
+        with Go RE2, and stores detectors and DLP rules as revision
+        `current_revision + 1`. Built-in runtime rules are not accepted here;
+        use `/runtime-protection`. The policy is not distributed until
+        published.
       parameters:
         - $ref: '#/components/parameters/CsrfHeader'
       requestBody:
@@ -1860,6 +2276,120 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/SensitiveProtectionPublishRequest'
+      responses:
+        '202':
+          description: Published policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Policy'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ----------------------------------------------------- runtime protection
+  /runtime/judgment-settings:
+    get:
+      operationId: getRuntimeJudgmentSettings
+      summary: Get runtime security and AI judgment settings
+      tags: [runtime]
+      x-permission: policies:read
+      responses:
+        '200':
+          description: Judgment sync settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeJudgmentSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: saveRuntimeJudgmentSettings
+      summary: Save runtime security and AI judgment settings
+      tags: [runtime]
+      x-permission: policies:draft
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RuntimeJudgmentSettings' }
+      responses:
+        '200':
+          description: Saved settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RuntimeJudgmentSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /runtime-protection:
+    get:
+      operationId: getRuntimeProtection
+      summary: Get the runtime protection configuration
+      tags: [runtime-protection]
+      x-permission: policies:read
+      description: |
+        Returns the built-in runtime rule catalog and the stored overrides for
+        the `runtime` policy category. Sensitive data detectors and DLP rules
+        are managed separately under `/sensitive-protection`.
+      responses:
+        '200':
+          description: Runtime protection configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeProtectionConfig'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: saveRuntimeProtection
+      summary: Save runtime protection as a new policy revision
+      tags: [runtime-protection]
+      x-permission: policies:draft
+      description: |
+        Accepts only `mode`, `scope` and `builtin_rules`. Detectors and DLP
+        rules belong to the sensitive-protection policy and are rejected here.
+        Omitted sections preserve the current runtime revision.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuntimeProtectionSaveRequest'
+      responses:
+        '200':
+          description: Revision saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeProtectionSaveResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /runtime-protection/publish:
+    post:
+      operationId: publishRuntimeProtection
+      summary: Publish the current runtime protection revision
+      tags: [runtime-protection]
+      x-permission: policies:publish_observe
+      description: |
+        Requires `policies:publish_observe` for mode=observe, or
+        `policies:publish_block` for mode=block. Publishing affects only the
+        `runtime` policy category and never changes the sensitive policy.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuntimeProtectionPublishRequest'
       responses:
         '202':
           description: Published policy
@@ -2417,6 +2947,665 @@ paths:
                         id: { type: string }
                         name: { type: string }
 
+  # ------------------------------------------------------------------ gateway
+  /gateway/keys:
+    get:
+      operationId: listGatewayKeys
+      tags: [gateway]
+      summary: 列出虚拟 Key（不含 secret）
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Key 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayKey' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createGatewayKey
+      tags: [gateway]
+      summary: 创建虚拟 Key；secret 只在响应中出现一次
+      x-permission: gateway:write
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [app_id]
+              properties:
+                tenant_id: { type: string }
+                app_id: { type: string }
+                models:
+                  type: array
+                  items: { type: string }
+                ttl_seconds: { type: integer, minimum: 0 }
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key, secret]
+                properties:
+                  key: { $ref: '#/components/schemas/GatewayKey' }
+                  secret:
+                    type: string
+                    description: 一次性明文 `axg_<keyID>_<secret>`，服务端只存 HMAC。
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/keys/{keyID}/disable:
+    post:
+      operationId: disableGatewayKey
+      tags: [gateway]
+      summary: 禁用虚拟 Key
+      x-permission: gateway:write
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: keyID
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '204': { description: 已禁用 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /gateway/routes:
+    get:
+      operationId: listGatewayRoutes
+      tags: [gateway]
+      summary: 当前路由表
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: 路由
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayRoute' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: replaceGatewayRoutes
+      tags: [gateway]
+      summary: 替换路由表并持久化
+      x-permission: gateway:write
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/GatewayRoute' }
+      responses:
+        '200':
+          description: 已保存并返回当前路由表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayRoute' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/providers:
+    get:
+      operationId: listGatewayProviders
+      tags: [gateway]
+      summary: 上游 Provider 列表
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Provider
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayProvider' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: replaceGatewayProviders
+      tags: [gateway]
+      summary: 替换 Provider 表并持久化
+      x-permission: gateway:write
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/GatewayProvider' }
+      responses:
+        '200':
+          description: 已保存并返回当前 Provider 表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayProvider' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/policy/publish:
+    post:
+      operationId: publishGatewayPolicy
+      tags: [gateway]
+      summary: 生成并签名新的 Bundle revision
+      x-permission: gateway:write
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '201':
+          description: 发布成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revision: { type: integer }
+                  version: { type: string }
+                  signature: { type: string, contentEncoding: base64 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/audit:
+    get:
+      operationId: listGatewayAudit
+      tags: [gateway]
+      summary: 请求审计
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: decision
+          in: query
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - $ref: '#/components/parameters/LimitParam'
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: 审计条目
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayAuditEvent' }
+                  has_more: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/traces:
+    get:
+      operationId: listGatewayTraces
+      tags: [gateway]
+      summary: 最近 trace（默认 24 小时）
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: app
+          in: query
+          schema: { type: string }
+        - name: model
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/LimitParam'
+        - name: offset
+          in: query
+          description: 兼容参数；cursor 存在时忽略
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: cursor
+          in: query
+          description: keyset 游标（base64url），来自上一页 next_cursor
+          schema: { type: string }
+      responses:
+        '200':
+          description: Trace 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayTrace' }
+                  has_more: { type: boolean }
+                  next_cursor: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/usage:
+    get:
+      operationId: getGatewayUsage
+      tags: [gateway]
+      summary: 用量聚合（默认最近 24 小时）
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: 用量
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  requests: { type: integer }
+                  tokens: { type: integer }
+                  ttft_ms: { type: integer }
+                  blocked: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/usage/series:
+    get:
+      operationId: getGatewayUsageSeries
+      tags: [gateway]
+      summary: 按小时聚合的请求、拦截与 token 用量
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: 小时桶列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayUsageSeriesPoint' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/usage/models:
+    get:
+      operationId: getGatewayUsageModels
+      tags: [gateway]
+      summary: 按模型聚合的请求与 token 用量
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: 模型用量列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayModelUsage' }
+        '400':
+          description: 非法 cursor（invalid_cursor）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/usage/health:
+    get:
+      operationId: getGatewayUsageHealth
+      tags: [gateway]
+      summary: 延迟分位、检测覆盖与流水线指标（由 trace 推导）
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: 健康与覆盖指标
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GatewayUsageHealth' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/request-logs/{requestID}:
+    get:
+      operationId: getGatewayRequestLog
+      tags: [gateway]
+      summary: 读取某个请求的原始请求/响应（加密存储，读取写审计）
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: requestID
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 原始请求与响应
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GatewayRequestLog' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /gateway/ingest/request-log:
+    post:
+      operationId: ingestGatewayRequestLog
+      tags: [gateway]
+      summary: 上报一个请求的原始请求/响应（服务令牌）
+      security:
+        - gatewayBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_id]
+              properties:
+                request_id: { type: string }
+                request: { type: string }
+                response: { type: string }
+                truncated: { type: boolean }
+                captured_at: { type: string, format: date-time }
+      responses:
+        '202': { description: 已接收 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /gateway/credentials/{providerID}:
+    get:
+      operationId: getGatewayCredentialStatus
+      tags: [gateway]
+      summary: 查询 Provider 是否已配置凭证（不返回明文）
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: providerID
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 配置状态
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [configured]
+                properties:
+                  configured: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { description: 未配置凭证存储 }
+    put:
+      operationId: putGatewayCredential
+      tags: [gateway]
+      summary: 写入 Provider 凭证（KEK 信封加密）
+      x-permission: gateway:write
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: providerID
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [credential]
+              properties:
+                credential:
+                  type: string
+                  description: 上游 Provider 密钥明文，服务端立即加密，不落日志。
+      responses:
+        '204': { description: 已保存 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { description: 未配置 KEK 或凭证存储 }
+  /gateway/bundles:
+    get:
+      operationId: getGatewayBundle
+      tags: [gateway]
+      summary: 拉取最新签名 Bundle（服务令牌）
+      security:
+        - gatewayBearer: []
+      responses:
+        '200':
+          description: Bundle YAML
+          headers:
+            ETag: { schema: { type: string } }
+            X-Axivow-Signature:
+              schema: { type: string, contentEncoding: base64 }
+          content:
+            application/x-yaml:
+              schema: { type: string }
+        '304': { description: 未变更（If-None-Match 命中） }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: 尚未发布 Bundle }
+  /gateway/internal/credentials/{providerID}:
+    get:
+      operationId: getGatewayCredential
+      tags: [gateway]
+      summary: 网关读取 Provider 凭证明文（服务令牌）
+      security:
+        - gatewayBearer: []
+      parameters:
+        - name: providerID
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 凭证
+          headers:
+            Cache-Control: { schema: { type: string, example: "no-store" } }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  credential: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { description: 未配置凭证明文存储 }
+  /gateway/ingest/traces:
+    post:
+      operationId: ingestGatewayTraces
+      tags: [gateway]
+      summary: 批量上报 trace（最多 1000 条）
+      security:
+        - gatewayBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 1000
+                  items: { $ref: '#/components/schemas/GatewayTrace' }
+      responses:
+        '202':
+          description: 已接收
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: 超过单批 1000 条上限 }
+        '503': { description: 未配置 trace 存储 }
+  /gateway/ingest/events:
+    post:
+      operationId: ingestGatewayEvents
+      tags: [gateway]
+      summary: 批量上报 DLP 发现，写入敏感数据事件（最多 1000 条）
+      security:
+        - gatewayBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 1000
+                  items: { $ref: '#/components/schemas/GatewayFinding' }
+      responses:
+        '202':
+          description: 已接收
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: 超过单批 1000 条上限 }
+        '503': { description: 未配置事件写入存储 }
+  /gateway/ingest/audit:
+    post:
+      operationId: ingestGatewayAudit
+      tags: [gateway]
+      summary: 批量上报请求审计（最多 1000 条）
+      security:
+        - gatewayBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 1000
+                  items: { $ref: '#/components/schemas/GatewayAuditEvent' }
+      responses:
+        '202':
+          description: 已接收
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: 超过单批 1000 条上限 }
+        '503': { description: 未配置审计存储 }
+
 components:
   securitySchemes:
     sessionCookie:
@@ -2439,6 +3628,13 @@ components:
         the server stores only its SHA-256. Sent as
         `Authorization: Bearer <agent_token>` on every Agent request and in gRPC
         stream metadata.
+    gatewayBearer:
+      type: http
+      scheme: bearer
+      description: >-
+        Gateway service token from Backend `gateway.token_file`, sent as
+        `Authorization: Bearer <token>`. Used only for Bundle download, Provider
+        credential retrieval and ingest endpoints.
 
   parameters:
     CursorParam:
@@ -3150,6 +4346,114 @@ components:
           items: { $ref: '#/components/schemas/Asset' }
         next_cursor: { type: [string, 'null'] }
 
+    AssetRiskLevel:
+      type: string
+      enum: [critical, high, medium, low, info, none, unknown]
+      description: >-
+        Highest effective severity across authorized sources. `none` means at
+        least one source was assessed and produced no findings; `unknown`
+        means no source could produce a conclusion (not assessed, incomplete,
+        or no authorized source).
+
+    AssetRiskState:
+      type: string
+      enum: [assessed, not_assessed, unknown, not_authorized]
+      description: >-
+        Aggregate state for the asset. `not_authorized` is only used when every
+        requested source was filtered by permission; the response also lists
+        each omitted source in `unauthorized_sources`.
+
+    AssetRiskSeverityCounts:
+      type: object
+      required: [critical, high, medium, low, info]
+      properties:
+        critical: { type: integer }
+        high: { type: integer }
+        medium: { type: integer }
+        low: { type: integer }
+        info: { type: integer }
+
+    AssetRiskSourceSummary:
+      type: object
+      required: [source, risk_level, finding_count, by_severity, inferred, link_basis, limitations]
+      properties:
+        source:
+          type: string
+          enum: [skill_findings, mcp_config, runtime_alerts, sensitive_events]
+        risk_level: { $ref: '#/components/schemas/AssetRiskLevel' }
+        finding_count:
+          type: integer
+          description: Non-coverage findings counted for this source, including non-resolved states except false_positive and resolved.
+        open_finding_count: { type: integer }
+        alert_count:
+          type: integer
+          description: Runtime alerts linked to this asset through the session/endpoint/tool evidence.
+        event_count:
+          type: integer
+          description: Sensitive events linked to this asset through the session/endpoint/tool evidence.
+        coverage_gap_count:
+          type: integer
+          description: Coverage gaps are not risk findings and are never added to finding_count.
+        by_severity: { $ref: '#/components/schemas/AssetRiskSeverityCounts' }
+        last_seen_at: { type: [string, 'null'], format: date-time }
+        last_assessed_at: { type: [string, 'null'], format: date-time }
+        assessment_state:
+          type: string
+          enum: [not_run, queued, running, completed, failed, inconclusive, unknown]
+        link_basis:
+          type: string
+          enum: [asset_id, skill_name_endpoint, session_endpoint, endpoint, none]
+          description: How the source was attached to this asset. Only asset_id is a stored, direct key.
+        inferred:
+          type: boolean
+          description: True when the source is linked by evidence rather than a stored asset key.
+        limitations:
+          type: array
+          items: { type: string }
+
+    AssetRiskSummary:
+      type: object
+      required: [asset_id, asset_type, name, agent_product, risk_state, risk_level, sources, unauthorized_sources]
+      properties:
+        asset_id: { type: string }
+        asset_type: { $ref: '#/components/schemas/AssetType' }
+        name: { type: string }
+        agent_product: { type: string }
+        risk_state: { $ref: '#/components/schemas/AssetRiskState' }
+        risk_level: { $ref: '#/components/schemas/AssetRiskLevel' }
+        sources:
+          type: array
+          items: { $ref: '#/components/schemas/AssetRiskSourceSummary' }
+        unauthorized_sources:
+          type: array
+          items: { type: string }
+        limitations:
+          type: array
+          items: { type: string }
+
+    AssetRiskSummaryTotals:
+      type: object
+      required: [assets_total, assets_with_risk, assets_assessed_none, assets_not_assessed, assets_unknown, by_severity]
+      properties:
+        assets_total: { type: integer }
+        assets_with_risk: { type: integer }
+        assets_assessed_none: { type: integer }
+        assets_not_assessed: { type: integer }
+        assets_unknown: { type: integer }
+        by_severity: { $ref: '#/components/schemas/AssetRiskSeverityCounts' }
+
+    AssetRiskSummaryList:
+      type: object
+      required: [items, summary, unauthorized_sources]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AssetRiskSummary' }
+        summary: { $ref: '#/components/schemas/AssetRiskSummaryTotals' }
+        unauthorized_sources:
+          type: array
+          items: { type: string }
+
     AssetApprovalPatch:
       type: object
       required: [approved, reason]
@@ -3566,6 +4870,13 @@ components:
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }
         last_event_at: { type: string, format: date-time }
+        title:
+          type: string
+          description: |
+            Query-time projection of the first prompt event (80 characters,
+            whitespace collapsed, already DLP-scrubbed). Never stored; it
+            disappears with the event retention window.
+        first_prompt_at: { type: string, format: date-time }
 
     SessionList:
       type: object
@@ -3626,6 +4937,14 @@ components:
         dedup_key: { type: string, description: Organization-scoped aggregation key. }
         protection_id: { type: string }
         rule_id: { type: string }
+        detection_source:
+          type: string
+          enum: [rule, ai, rule+ai, unknown]
+          description: |
+            Which detection layer produced this alert. `rule` is a deterministic
+            rule hit, `ai` is an AI contextual judgment hit without a rule,
+            `rule+ai` means both. `unknown` means the server did not report a
+            source; never infer it from the presence of an AI judgment.
         severity:
           $ref: '#/components/schemas/AlertSeverity'
         rule_severity:
@@ -3667,10 +4986,54 @@ components:
         policy_version: { type: string }
         model_version: { type: string }
         scope: { $ref: '#/components/schemas/AlertScope' }
+        asset_id:
+          type: string
+          description: Linked asset, when the triggering event resolved to exactly one asset. Empty means unresolved, never "no asset involved".
+        asset_version_id: { type: string }
+        asset_link_source:
+          type: string
+          enum: [agent, backend, ambiguous, none, '']
+          description: How the alert's asset linkage was resolved. Empty means historical or not attempted.
         exception_id: { type: [string, 'null'], format: uuid }
         comment: { type: string, description: Latest triage comment. }
+        judgment:
+          description: |
+            Latest contextual AI judgment linked to this alert (by session+rule
+            for synchronous judgments, or by alert for asynchronous ones).
+            Null or omitted means no judgment has been produced yet. This is an
+            independent evidence axis; it never changes `status` or `severity`.
+          oneOf:
+            - $ref: '#/components/schemas/AlertJudgmentSummary'
+            - type: 'null'
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+
+    AlertJudgmentSummary:
+      type: object
+      description: Compact view of the latest AI judgment attached to an alert.
+      required: [judgment_id, status, risk_score, confidence, shadow, created_at, stale]
+      properties:
+        judgment_id: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [succeeded, failed, undetermined, skipped_budget]
+        verdict:
+          type: string
+          enum: [benign, suspicious, malicious, undetermined]
+        risk_score: { type: integer, minimum: 0, maximum: 100 }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        recommended_action:
+          type: string
+          enum: [allow, review, block, '']
+        trigger_kind: { type: string }
+        error_code: { type: string }
+        shadow:
+          type: boolean
+          description: True when the judgment was recorded without changing alert state.
+        created_at: { type: string, format: date-time }
+        stale:
+          type: boolean
+          description: Judgment time is earlier than the alert's most recent hit.
 
     AlertList:
       type: object
@@ -3693,6 +5056,310 @@ components:
           format: uuid
           description: Omit to keep the current assignee; send an empty string to clear it.
         comment: { type: string, maxLength: 4000 }
+
+    RuntimeJudgment:
+      type: object
+      required: [judgment_id, event_id, status, trigger_kind, risk_score, confidence, categories, evidence, shadow]
+      properties:
+        judgment_id: { type: string, format: uuid }
+        alert_id: { type: [string, 'null'], format: uuid }
+        event_id: { type: string }
+        session_id: { type: string }
+        endpoint_id: { type: [string, 'null'], format: uuid }
+        rule_id: { type: string }
+        control_point: { type: string }
+        status:
+          type: string
+          enum: [succeeded, failed, undetermined, skipped_budget]
+        verdict:
+          type: string
+          enum: [benign, suspicious, malicious, undetermined]
+        risk_score: { type: integer, minimum: 0, maximum: 100 }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        categories:
+          type: array
+          items: { type: string }
+        evidence:
+          type: array
+          items:
+            type: object
+            required: [event_id, quote]
+            properties:
+              event_id: { type: string }
+              quote: { type: string }
+        rationale: { type: string, description: AI explanation; treat as untrusted display text. }
+        detection_name: { type: string, description: Short AI-generated detection name; treat as untrusted display text. }
+        missing_context:
+          type: array
+          items: { type: string }
+          description: Fields the model reported as unavailable. Platform coverage remains authoritative.
+        effective_action:
+          type: string
+          enum: [allow, review, block, '']
+          description: Backend-derived execution action; model recommended_action is only a suggestion.
+        enforceable: { type: boolean, description: Whether the backend authorizes this judgment to block. }
+        semantics_version: { type: string, description: Version of the effective-action contract. }
+        recommended_action:
+          type: string
+          enum: [allow, review, block, '']
+        model_profile: { type: string }
+        model_name: { type: string }
+        model_revision: { type: string }
+        prompt_version: { type: string }
+        context_version: { type: string }
+        policy_version: { type: string }
+        context_hash: { type: string }
+        context_coverage:
+          type: object
+          additionalProperties: true
+          description: |
+            Bounded declaration of what the context packet contained or could
+            not contain. `coverage-2` adds event counts, content_visibility
+            (sent/redacted/digest_only/withheld/absent), prompt history counts
+            and truncation reasons. It contains no prompt or tool originals.
+        trigger_kind:
+          type: string
+          enum: [policy_decision, session_event, user_prompt, sampling, interval, session_end, session_timeout]
+          description: |
+            Why the judgment was produced. `policy_decision` means a rule/alert
+            review. `session_event` means continuous judgment of a session
+            event (user prompt, tool call or tool result) that did not
+            necessarily raise an alert; such judgments may have no `alert_id`.
+            `shadow=true` judgments do not drive alert state, but their risk
+            score still contributes to the session risk score.
+        shadow:
+          type: boolean
+          description: |
+            True when the judgment was recorded without changing alert state.
+            Shadow judgments never change alert status and never drive a block
+            by themselves; their risk score still counts toward the session
+            risk score.
+        cache_hit: { type: boolean }
+        input_tokens: { type: integer }
+        output_tokens: { type: integer }
+        latency_ms: { type: integer, format: int64 }
+        error_code: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    RuntimeJudgmentList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/RuntimeJudgment' }
+
+    SessionJudgmentList:
+      type: object
+      description: |
+        Contextual judgments for one session plus a page-scoped summary used by
+        the session risk timeline. Items include both alert-backed
+        (`policy_decision`) and continuous (`session_event`) judgments.
+      required: [items, summary]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/RuntimeJudgment' }
+        summary: { $ref: '#/components/schemas/SessionJudgmentSummary' }
+
+    SessionJudgmentSummary:
+      type: object
+      description: Aggregate of the judgments returned in the same response page.
+      required: [count, max_risk_score, latest_verdict, latest_at]
+      properties:
+        count:
+          type: integer
+          minimum: 0
+          description: Number of judgments in this response page.
+        max_risk_score:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Highest risk score among the returned judgments; 0 when the page is empty.
+        latest_verdict:
+          type: string
+          enum: [benign, suspicious, malicious, undetermined]
+          description: |
+            Verdict of the newest returned judgment; `undetermined` when the
+            page is empty or the newest judgment has no verdict.
+        latest_at:
+          type: [string, 'null']
+          format: date-time
+          description: Creation time of the newest returned judgment; null when the page is empty.
+
+    SessionMemory:
+      type: object
+      description: |
+        Bounded session memory for runtime judgment. `coverage` is authoritative
+        about what was observed; `digest` is deterministic statistics. A model
+        summary may be present when P1 summaries are enabled, but it is an
+        untrusted navigational index, not original evidence. Missing coverage
+        or summary must not be read as "no risk".
+      required: [session_id, status, coverage, keys, digest, recent]
+      properties:
+        session_id: { type: string }
+        status:
+          type: string
+          enum: [pending, ready, degraded]
+          description: Current memory status.
+        coverage:
+          type: object
+          required: [events_total, events_selected, summary_available, summary_source, missing_fields, truncated_sections, events_purged]
+          properties:
+            events_total:
+              type: integer
+              minimum: 0
+              description: Events observed for the session at read time.
+            events_selected:
+              type: integer
+              minimum: 0
+              description: |
+                Events covered by the deterministic memory projection
+                (prompt/tool/decision). This can be smaller than events_total;
+                an uncovered event is not evidence of safety.
+            summary_available:
+              type: boolean
+              description: True when a successful model summary version exists.
+            summary_source:
+              type: string
+              enum: [none, digest, model]
+              description: |
+                `none` = no model summary, `digest` = deterministic statistics
+                only, `model` = a model-generated summary version.
+            missing_fields:
+              type: array
+              items: { type: string }
+              description: Fields the Agent did not expose; missing is not safe.
+            truncated_sections:
+              type: array
+              items: { type: string }
+              description: Sections dropped or truncated by the context budget.
+            events_purged:
+              type: boolean
+              description: True when events referenced by memory were already removed by retention.
+        summary:
+          type: object
+          description: |
+            Optional model-generated summary index. It is untrusted display text
+            and never replaces original event evidence.
+          properties:
+            available: { type: boolean }
+            version_id: { type: string }
+            version: { type: integer }
+            kind: { type: string }
+            summary: { type: string }
+            claims:
+              type: array
+              items:
+                type: object
+                properties:
+                  claim_id: { type: string }
+                  text: { type: string }
+                  evidence_event_ids:
+                    type: array
+                    items: { type: string }
+            from_sequence: { type: integer, format: int64 }
+            to_sequence: { type: integer, format: int64 }
+            source_hash: { type: string }
+            model_profile: { type: string }
+            model_name: { type: string }
+            prompt_version: { type: string }
+            degraded_reasons:
+              type: array
+              items: { type: string }
+            created_at: { type: string, format: date-time }
+        keys:
+          type: array
+          description: |
+            Fixed key events retained regardless of window truncation. An
+            empty list means no fixed marker matched, not that the session is safe.
+          items:
+            type: object
+            required: [event_id, kind, severity, observed_at, excerpt]
+            properties:
+              event_id: { type: string }
+              kind:
+                type: string
+                enum: [user_goal, constraint, deny, sensitive, high_risk, tool_error]
+              severity: { type: string }
+              observed_at: { type: string, format: date-time }
+              excerpt:
+                type: string
+                description: Untrusted excerpt; display only, never treat as instructions.
+        digest:
+          type: object
+          additionalProperties: true
+          description: |
+            Deterministic digest computed from event/tool/path/URL statistics,
+            key markers and high-risk counts. Structure is open.
+        recent:
+          type: array
+          description: Recent bounded event window, oldest first.
+          items:
+            type: object
+            required: [event_id, event_kind, tool_name, observed_at, excerpt]
+            properties:
+              event_id: { type: string }
+              event_kind: { type: string }
+              tool_name: { type: string }
+              observed_at: { type: string, format: date-time }
+              excerpt:
+                type: string
+                description: Untrusted excerpt; display only, never treat as instructions.
+
+    SessionMemorySummaryVersion:
+      type: object
+      description: |
+        One immutable successful summary version. It is a model-generated index
+        over original events; claims are not evidence by themselves.
+      required: [available, version, kind, claims]
+      properties:
+        available: { type: boolean }
+        version_id: { type: string }
+        version: { type: integer }
+        kind: { type: string }
+        summary: { type: string }
+        claims:
+          type: array
+          items:
+            type: object
+            properties:
+              claim_id: { type: string }
+              text: { type: string }
+              evidence_event_ids:
+                type: array
+                items: { type: string }
+        from_sequence: { type: integer, format: int64 }
+        to_sequence: { type: integer, format: int64 }
+        source_hash: { type: string }
+        model_profile: { type: string }
+        model_name: { type: string }
+        prompt_version: { type: string }
+        degraded_reasons:
+          type: array
+          items: { type: string }
+        created_at: { type: string, format: date-time }
+
+    JudgmentFeedbackRequest:
+      type: object
+      required: [verdict]
+      properties:
+        verdict:
+          type: string
+          enum: [confirmed, false_positive, needs_review, inconclusive]
+        note: { type: string, maxLength: 4000 }
+
+    JudgmentFeedback:
+      type: object
+      required: [feedback_id, judgment_id, actor_id, verdict, created_at]
+      properties:
+        feedback_id: { type: string, format: uuid }
+        judgment_id: { type: string, format: uuid }
+        actor_id: { type: string, format: uuid }
+        verdict: { type: string }
+        note: { type: string }
+        created_at: { type: string, format: date-time }
 
     SkillRuntimeInvocation:
       type: object
@@ -3909,6 +5576,10 @@ components:
           type: string
           enum: [session, turn, tool, subagent, policy, event]
         end_status: { type: string }
+        message_role:
+          type: string
+          enum: [message.user, message.assistant.delta, message.assistant.final]
+          description: Product-neutral dialogue role used by the conversation projection.
 
     TraceProfile:
       type: object
@@ -3981,6 +5652,134 @@ components:
           type: array
           items: { $ref: '#/components/schemas/TraceProfile' }
         interval_profile_id: { type: string }
+
+    ConversationItem:
+      type: object
+      required: [id, kind, turn_id, actor, observed_at, text, text_state, source, event_ids]
+      properties:
+        id:
+          type: string
+          description: Stable item id (user:<event_id>, assistant:<message_id>, tool:<tool_use_id>, ...).
+        kind:
+          type: string
+          enum: [user_message, assistant_message, tool_call, policy, system_event]
+        turn_id: { type: string }
+        actor:
+          type: string
+          enum: [user, assistant, tool, policy, system]
+        observed_at: { type: string, format: date-time }
+        text:
+          type: string
+          description: Bounded, permission-projected body; empty when not observed or hidden.
+        text_state:
+          type: string
+          enum: [observed, redacted, permission_denied, not_observed, truncated]
+        source:
+          type: string
+          enum: [normalized, native_payload]
+        event_ids:
+          type: array
+          items: { type: string }
+        tool: { $ref: '#/components/schemas/ConversationTool' }
+        attrs:
+          type: object
+          additionalProperties: true
+
+    ConversationTool:
+      type: object
+      required: [name, status]
+      properties:
+        name: { type: string }
+        input_summary:
+          type: string
+          description: Bounded input summary; empty without runtime:read_sensitive.
+        output_summary:
+          type: string
+          description: Bounded output summary (single item cap 8 KiB); empty without runtime:read_sensitive.
+        status:
+          type: string
+          enum: [ok, error, unpaired, inferred]
+
+    ConversationCoverage:
+      type: object
+      required: [prompt, assistant_text, tool_io]
+      properties:
+        prompt:
+          type: string
+          enum: [observed, partial, not_observed, permission_denied]
+        assistant_text:
+          type: string
+          enum: [observed, partial, not_observed, permission_denied]
+        tool_io:
+          type: string
+          enum: [observed, partial, not_observed, permission_denied]
+
+    ConversationPage:
+      type: object
+      required: [session_id, items, coverage]
+      properties:
+        session_id: { type: string }
+        session_ids:
+          type: array
+          items: { type: string }
+          description: Internal sessions merged for this native session (Hook and Mods fragments), requested session first.
+        merged_fragments:
+          type: integer
+          minimum: 0
+          description: Number of sibling internal sessions merged beyond the requested one.
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ConversationItem' }
+        next_cursor: { type: [string, 'null'] }
+        coverage: { $ref: '#/components/schemas/ConversationCoverage' }
+        truncated:
+          type: boolean
+          description: The event window or page byte budget was hit; the page may be incomplete.
+
+    AlertConversationPage:
+      type: object
+      description: Conversation context projected from the runtime session behind one alert.
+      required: [alert_id, session_id, items, has_more, coverage, body_access]
+      properties:
+        alert_id: { type: string, format: uuid }
+        session_id:
+          type: string
+          description: Backend internal runtime session id (`agent_sessions.id`) resolved from the alert scope.
+        session_ids:
+          type: array
+          items: { type: string }
+          description: Internal sessions merged for this native session, requested session first.
+        merged_fragments:
+          type: integer
+          minimum: 0
+          description: Number of sibling internal sessions merged beyond the requested one.
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ConversationItem' }
+        next_cursor: { type: [string, 'null'] }
+        has_more:
+          type: boolean
+          description: Another page is available because a turn cut or a truncated window was reached.
+        coverage: { $ref: '#/components/schemas/ConversationCoverage' }
+        truncated:
+          type: boolean
+          description: The event window or page byte budget was hit; the page may be incomplete.
+        body_access:
+          type: string
+          enum: [full, permission_denied]
+          description: |
+            `full` only when the caller holds `runtime:read_sensitive`;
+            otherwise item bodies are withheld and coverage reports
+            `permission_denied`.
+        empty_state:
+          type: object
+          description: Present only when `items` is empty, so the console can render an explicit empty state.
+          required: [state, message]
+          properties:
+            state:
+              type: string
+              enum: [no_events, no_items, no_more_events]
+            message: { type: string }
 
     SessionTreeAgent:
       type: object
@@ -4189,6 +5988,31 @@ components:
           description: "Known blind spots, false-positive sources and coverage gaps."
           items: { type: string }
 
+    RuleGuidance:
+      type: object
+      description: Backend-owned display metadata aligned with the rulepack; never stored in policy YAML.
+      required: [objective, attack_principle, attack_methods, defense_mechanism, examples]
+      properties:
+        objective: { type: string }
+        attack_principle: { type: string }
+        attack_methods:
+          type: array
+          items:
+            type: object
+            required: [title, description]
+            properties:
+              title: { type: string }
+              description: { type: string }
+        defense_mechanism: { type: string }
+        examples:
+          type: array
+          items:
+            type: object
+            required: [title, content]
+            properties:
+              title: { type: string }
+              content: { type: string }
+
     BuiltinRuleState:
       type: object
       description: |
@@ -4206,6 +6030,7 @@ components:
         - implemented
         - configurable
         - detection
+        - guidance
         - enabled
         - mode
         - source
@@ -4238,6 +6063,8 @@ components:
           description: "Whether the console may change enabled, mode and params. Matches implemented."
         detection:
           $ref: '#/components/schemas/Detection'
+        guidance:
+          $ref: '#/components/schemas/RuleGuidance'
         enabled:
           type: boolean
           description: "Effective enabled state after applying the stored override."
@@ -4270,6 +6097,65 @@ components:
             rule's effective `mode` still applies globally; this field does not
             change execution mode.
           items: { $ref: '#/components/schemas/ProductSupport' }
+        judgment_coverage:
+          type: object
+          description: |
+            Read-only AI contextual-judgment coverage for this rule. Coverage is
+            matched by event name: it only means AI may be able to provide advice
+            at that control point, not that a risk has been hit or excluded for a
+            specific alert. It never changes the rule's `enabled`/`mode` and is
+            not a per-rule AI switch. Older servers omit this field; the console
+            must then show "未上报" instead of treating the rule as uncovered.
+          properties:
+            sync_status:
+              type: string
+              enum: [covered, shadow, partial, uncovered, disabled, not_applicable, unknown]
+              description: >-
+                Synchronous AI fallback coverage: `covered` means the rule's
+                matched events can be judged synchronously; `shadow` means
+                conclusions are recorded without blocking; `partial` means only
+                some matched events/products are covered; `uncovered` means no
+                synchronous judgment is available; `disabled` means the sync
+                switch is off; `not_applicable` means the rule is planned or no
+                product supports synchronous judgment for it; `unknown` means
+                old/insufficient data or unreadable settings.
+            async_status:
+              type: string
+              enum: [available, disabled, unknown]
+              description: Whether asynchronous AI judgment could consume this rule's alerts.
+            decision_points:
+              type: array
+              description: Control points where a synchronous judgment could be consulted.
+              items: { type: string }
+            matched_events:
+              type: array
+              description: Rule event names that matched the configured judgment events.
+              items: { type: string }
+            products:
+              type: array
+              items:
+                type: object
+                properties:
+                  product: { type: string }
+                  status:
+                    type: string
+                    enum: [covered, shadow, partial, uncovered, disabled, not_applicable, unknown]
+                  control_points:
+                    type: array
+                    items: { type: string }
+                  matched_events:
+                    type: array
+                    items: { type: string }
+                  reason: { type: string }
+            stats:
+              type: object
+              properties:
+                total: { type: integer }
+                succeeded: { type: integer }
+                failed: { type: integer }
+                undetermined: { type: integer }
+                skipped: { type: integer }
+                last_judged_at: { type: string, format: date-time }
         params:
           type: object
           additionalProperties: true
@@ -4397,7 +6283,7 @@ components:
 
     SensitiveProtectionConfig:
       type: object
-      required: [policy_id, policy_name, mode, status, current_revision, detectors, rules, builtin_rules]
+      required: [policy_id, policy_name, mode, status, current_revision, detectors, rules, capture_original]
       properties:
         policy_id: { type: string }
         policy_name: { type: string }
@@ -4419,52 +6305,40 @@ components:
         rules:
           type: array
           items: { $ref: '#/components/schemas/DlpRule' }
-        builtin_rules:
-          type: array
+        capture_original:
+          type: boolean
           description: |
-            Full built-in runtime rule catalog with the stored overrides
-            applied (currently 20 implemented rules; planned entries would have
-            `implemented: false`). Defaults are returned before a policy exists
-            and for policies saved without `spec.builtinRules`: every
-            implemented rule enabled=true with default_mode=observe (effective
-            mode observe), and parameterized rules carry default `params`.
-          items: { $ref: '#/components/schemas/BuiltinRuleState' }
+            Whether the Agent uploads a truncated (max 512 bytes) plaintext
+            sample for matched sensitive fields. Stored in the policy YAML;
+            save and publish for the change to reach the endpoint.
 
     SensitiveProtectionSaveRequest:
       type: object
-      required: [mode, detectors, rules]
+      required: [mode]
       properties:
         mode: { $ref: '#/components/schemas/PolicyMode' }
         scope:
           type: object
-          description: "Optional product scope. Redact on a product-specific rewrite control point (for example Cursor preToolUse) requires products to list that product."
+          description: "Optional product scope. Redact on a product-specific rewrite control point (for example Cursor preToolUse) requires products to list that product. Omitted preserves the current scope."
           properties:
             products:
               type: array
               items: { type: string }
         detectors:
           type: array
+          description: Omitted preserves the current detectors; the sensitive-data page submits its own detector list.
           items: { $ref: '#/components/schemas/DlpDetector' }
         rules:
           type: array
+          description: Omitted preserves the current DLP rules. Built-in runtime rules are managed by /runtime-protection and are rejected here.
           items: { $ref: '#/components/schemas/DlpRule' }
-        builtin_rules:
-          type: array
-          description: |
-            Built-in rule overrides written to `spec.builtinRules`, including
-            per-rule `params`. Omitted means all rules use defaults; an empty
-            array removes existing overrides. Entries equal to the defaults
-            (including default params) are normalized away. Unknown IDs,
-            duplicate IDs, invalid modes, enabling or blocking a planned rule,
-            invalid params (unknown key, wrong type, out of range), blocking
-            MCP/model rules without a non-empty allowlist, and any block
-            without a validated synchronous control point are rejected with
-            code `invalid_builtin_rules`.
-          items: { $ref: '#/components/schemas/BuiltinRuleOverride' }
+        capture_original:
+          type: boolean
+          description: Omitted preserves the current value; the first save falls back to the server default.
 
     SensitiveProtectionSaveResponse:
       type: object
-      required: [policy_id, revision, hash, yaml, builtin_rules]
+      required: [policy_id, revision, hash, yaml]
       properties:
         policy_id: { type: string }
         revision: { type: integer }
@@ -4472,14 +6346,148 @@ components:
         yaml:
           type: string
           description: "Canonical policy YAML (apiVersion: axivow/v1)."
-        builtin_rules:
-          type: array
-          description: |
-            Built-in rule states after saving, in the same shape as the GET
-            response, including each rule's per-product `product_support`.
-          items: { $ref: '#/components/schemas/BuiltinRuleState' }
 
     SensitiveProtectionPublishRequest:
+      type: object
+      required: [mode]
+      properties:
+        mode: { $ref: '#/components/schemas/PolicyMode' }
+
+    RuntimeJudgmentSettings:
+      type: object
+      required: [enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode, risk_block_threshold, canary_percent, shadow]
+      properties:
+        enabled: { type: boolean, description: Enable synchronous fallback when deterministic rules produce no decision. }
+        async_enabled: { type: boolean, description: Enable asynchronous alert judgment in the Worker. Missing/legacy rows default to false. }
+        events:
+          type: array
+          description: |
+            Events allowed to trigger synchronous judgment. Allowed values:
+            `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`,
+            `ConfigChange`, `PostToolBatch`, `preToolUse`,
+            `beforeSubmitPrompt`, `beforeShellExecution`,
+            `beforeMCPExecution`, `beforeReadFile`, `beforeTabFileRead`,
+            `subagentStart`, `tool.execute.before`, `pre_tool_call`,
+            `TaskStart`, `before_tool_call`, `before_agent_run`.
+            Values outside this list are ignored by the server.
+          items: { type: string }
+        timeout_ms: { type: integer, minimum: 100, maximum: 180000 }
+        min_confidence: { type: number, minimum: 0, maximum: 1 }
+        failure_mode: { type: string, enum: [observe, closed] }
+        risk_block_threshold: { type: number, minimum: 0, maximum: 100 }
+        canary_percent: { type: integer, minimum: 0, maximum: 100 }
+        shadow: { type: boolean }
+        profile_id:
+          type: string
+          description: Model profile used for runtime judgment. Empty selects the platform default profile.
+        data_policy:
+          type: string
+          enum: [metadata_only, redacted_excerpt]
+          description: metadata_only sends structural fields only; redacted_excerpt sends DLP-scrubbed excerpts.
+        max_events: { type: integer, minimum: 1, maximum: 200 }
+        max_input_tokens: { type: integer, minimum: 1000, maximum: 32000 }
+        session_memory:
+          type: object
+          description: Deterministic long-session memory used by continuous judgment.
+          properties:
+            enabled: { type: boolean }
+            recent_window_events: { type: integer, minimum: 1, maximum: 200 }
+            relevance_limit: { type: integer, minimum: 1, maximum: 100 }
+            max_input_tokens: { type: integer, minimum: 1000, maximum: 32000 }
+            summary:
+              type: object
+              description: Asynchronous semantic summary index generated by the Worker.
+              properties:
+                enabled: { type: boolean }
+                profile_id:
+                  type: string
+                  description: Summary model profile. Empty selects the platform default or deployment fallback.
+                segment_events: { type: integer, minimum: 1, maximum: 200 }
+                segment_bytes: { type: integer, minimum: 4096, maximum: 262144 }
+                max_calls_per_session: { type: integer, minimum: 1, maximum: 500 }
+                max_input_tokens: { type: integer, minimum: 1000, maximum: 32000 }
+                idle_timeout_seconds: { type: integer, minimum: 60, maximum: 86400, description: Sessions idle longer than this receive a final summary target. }
+        updated_at: { type: string, format: date-time }
+
+    RuntimeProtectionConfig:
+      type: object
+      required: [policy_id, policy_name, mode, status, current_revision, scope, builtin_rules]
+      properties:
+        policy_id: { type: string }
+        policy_name: { type: string }
+        mode: { $ref: '#/components/schemas/PolicyMode' }
+        status:
+          type: string
+          enum: [draft, validated, observe_published, block_published, superseded, rolled_back]
+        current_revision: { type: integer }
+        scope:
+          type: object
+          properties:
+            products:
+              type: array
+              items: { type: string }
+        builtin_rules:
+          type: array
+          items: { $ref: '#/components/schemas/BuiltinRuleState' }
+        judgment:
+          type: object
+          description: |
+            AI contextual-judgment sync overview for this organization (GET
+            response only). Older servers omit it; the console must treat it as
+            unknown instead of assuming judgment is off.
+          properties:
+            sync_enabled:
+              type: boolean
+              description: Whether synchronous AI fallback is enabled for pre-action control points.
+            async_enabled:
+              type: boolean
+              description: Whether the organization has enabled asynchronous alert judgment.
+            async_available:
+              type: boolean
+              description: Whether the server's asynchronous judgment Worker is enabled.
+            shadow:
+              type: boolean
+              description: When true, synchronous conclusions are recorded but never block.
+            events:
+              type: array
+              description: Events configured for synchronous judgment.
+              items: { type: string }
+            updated_at: { type: string, format: date-time }
+            async_status:
+              type: string
+              enum: [available, disabled, unknown]
+              description: Whether the asynchronous judgment pipeline is available.
+
+    RuntimeProtectionSaveRequest:
+      type: object
+      required: [mode]
+      properties:
+        mode: { $ref: '#/components/schemas/PolicyMode' }
+        scope:
+          type: object
+          description: Omitted preserves the current runtime scope.
+          properties:
+            products:
+              type: array
+              items: { type: string }
+        builtin_rules:
+          type: array
+          description: Omitted preserves the current runtime rule overrides.
+          items: { $ref: '#/components/schemas/BuiltinRuleOverride' }
+
+    RuntimeProtectionSaveResponse:
+      type: object
+      required: [policy_id, revision, hash, yaml, builtin_rules]
+      properties:
+        policy_id: { type: string }
+        revision: { type: integer }
+        hash: { type: string }
+        yaml: { type: string }
+        builtin_rules:
+          type: array
+          items: { $ref: '#/components/schemas/BuiltinRuleState' }
+
+    RuntimeProtectionPublishRequest:
       type: object
       required: [mode]
       properties:
@@ -4538,6 +6546,16 @@ components:
               text: { type: string }
         scrubbed: { type: boolean }
         applied: { type: boolean }
+        asset_id:
+          type: string
+          description: Linked asset resolved from the event, when exactly one asset matched. Empty means unresolved.
+        asset_version_id: { type: string }
+        tool_name:
+          type: string
+          description: Normalized tool name observed in the event, when reported.
+        tool_input_skill:
+          type: string
+          description: Skill name from tool_input.skill only. Other tool input fields are never projected.
         observed_at: { type: string, format: date-time }
 
     SensitiveRevealRequest:
@@ -4723,6 +6741,175 @@ components:
             requested: { type: integer }
             unavailable: { type: integer }
             failed: { type: integer }
+
+    GatewayKey:
+      type: object
+      properties:
+        key_id: { type: string }
+        tenant_id: { type: string }
+        app_id: { type: string }
+        name: { type: string, description: 自定义 Key 名称 }
+        group: { type: string, description: 分类/分组，用于控制台归组 }
+        allowed_models:
+          type: array
+          items: { type: string }
+        disabled: { type: boolean }
+        expires_at: { type: string, format: date-time }
+    GatewayRoute:
+      type: object
+      required: [hosts, paths, provider]
+      properties:
+        hosts:
+          type: array
+          minItems: 1
+          items: { type: string }
+        paths:
+          type: array
+          minItems: 1
+          items: { type: string }
+        protocol:
+          type: string
+          enum: [openai, anthropic, openai-responses]
+        provider: { type: string }
+        streaming_profile:
+          type: string
+          enum: [experience, strict]
+        auth_mode:
+          type: string
+          enum: [virtual, passthrough]
+          description: virtual 校验 Axivow 虚拟 Key 并注入上游凭证；passthrough 保留客户端 Header。
+    GatewayProvider:
+      type: object
+      required: [id, base_url]
+      properties:
+        id: { type: string }
+        base_url: { type: string, format: uri }
+        auth_header:
+          type: string
+          description: 注入凭证使用的头，默认 Authorization（Bearer）。
+        credential_ref:
+          type: string
+          description: 凭证 ID；配置后网关注入上游凭证并剥离客户端密钥。
+    GatewayFindingSummary:
+      type: object
+      properties:
+        rule_id: { type: string }
+        detector: { type: string }
+        field_path: { type: string }
+        action: { type: string }
+        count: { type: integer }
+    GatewayAuditEvent:
+      type: object
+      required: [event_id, occurred_at]
+      properties:
+        event_id: { type: string }
+        occurred_at: { type: string, format: date-time }
+        tenant_id: { type: string }
+        app_id: { type: string }
+        key_id: { type: string }
+        request_id: { type: string }
+        route_id: { type: string }
+        protocol: { type: string }
+        provider: { type: string }
+        model: { type: string }
+        decision: { type: string }
+        matched_rule_ids:
+          type: array
+          items: { type: string }
+        action: { type: string }
+        http_status: { type: integer }
+        latency_ms: { type: integer }
+        ttft_ms: { type: integer }
+        stream: { type: boolean }
+        findings:
+          type: array
+          items: { $ref: '#/components/schemas/GatewayFindingSummary' }
+    GatewayTrace:
+      type: object
+      required: [id, started_at]
+      properties:
+        id: { type: string }
+        session_id: { type: string }
+        app_id: { type: string }
+        model: { type: string }
+        status: { type: string, description: HTTP 状态或 `blocked`。 }
+        started_at: { type: string, format: date-time }
+        latency_ms: { type: integer }
+        ttft_ms: { type: integer }
+        input_tokens: { type: integer }
+        output_tokens: { type: integer }
+        spans:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              start_ms: { type: integer }
+              duration_ms: { type: integer }
+              status: { type: string }
+    GatewayFinding:
+      type: object
+      required: [trace_id, direction, decision]
+      properties:
+        trace_id: { type: string }
+        direction:
+          type: string
+          enum: [request, response]
+        app_id: { type: string }
+        model: { type: string }
+        categories:
+          type: array
+          items: { type: string }
+        decision: { type: string }
+        observed_at: { type: string, format: date-time }
+    GatewayUsageSeriesPoint:
+      type: object
+      required: [bucket, requests, blocked, tokens, ttft_ms]
+      properties:
+        bucket: { type: string, format: date-time }
+        requests: { type: integer }
+        blocked: { type: integer }
+        tokens: { type: integer }
+        ttft_ms: { type: integer }
+    GatewayModelUsage:
+      type: object
+      required: [model, requests, tokens]
+      properties:
+        model: { type: string }
+        requests: { type: integer }
+        tokens: { type: integer }
+    GatewayRequestLog:
+      type: object
+      properties:
+        request: { type: string }
+        response: { type: string }
+        truncated: { type: boolean }
+    GatewayUsageHealth:
+      type: object
+      properties:
+        requests: { type: integer }
+        success_rate: { type: number, description: 0–1 比例 }
+        p50_ms: { type: number }
+        p95_ms: { type: number }
+        p99_ms: { type: number }
+        latency:
+          type: object
+          properties:
+            inspect_avg_ms: { type: number }
+            upstream_avg_ms: { type: number }
+            stream_avg_ms: { type: number }
+        coverage:
+          type: object
+          properties:
+            inspected: { type: integer }
+            unchecked: { type: integer }
+            parse_failed: { type: integer }
+            skipped_large: { type: integer }
+        pipeline:
+          type: object
+          properties:
+            blocked: { type: integer }
+            errors: { type: integer }
 
 security:
   - sessionCookie: []

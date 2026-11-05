@@ -17,6 +17,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/policy"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
 
 // revocationCheckInterval bounds how long a revoked agent can keep an
@@ -65,6 +66,7 @@ type Server struct {
 	assets        inventory.AssetStore
 	policies      policy.Store
 	runtime       runtime.Store
+	judgments     *judgment.Runner
 	signer        PolicySigner
 	releaseLoader func() ([]inventory.AgentRelease, error)
 	pushInterval  time.Duration
@@ -103,6 +105,14 @@ func WithUpgradeOfferTTL(ttl time.Duration) Option {
 		if ttl > 0 {
 			s.upgradeOfferTTL = ttl
 		}
+	}
+}
+
+// WithJudgmentRunner enables the unary JudgeRuntimeEvent RPC. A nil runner
+// leaves the RPC returning an explicit unavailable error.
+func WithJudgmentRunner(runner *judgment.Runner) Option {
+	return func(s *Server) {
+		s.judgments = runner
 	}
 }
 

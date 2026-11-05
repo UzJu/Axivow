@@ -3,20 +3,24 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
+	"github.com/UzJu/Axivow/backend/internal/runtime/memory"
 )
 
 const harnessProduct = "deepseek-harness"
 
 // IngestEvents 按固定顺序处理一个批次：
-//  1. 先按 (installation_id,event_id) 插入唯一事件，冲突事件不推进任何
-//     Session/run/策略状态；
-//  2. 再按复合 Session 键排序，创建或取得会话行并加锁，随后回填 session_id；
+//  1. 按块多行插入唯一事件，冲突事件不推进任何 Session/run/策略状态；
+//  2. 按复合 Session 键分组排序，每个会话只创建/锁定一次，再批量回填
+//     session_id；
 //  3. DeepSeek Harness 用已去重事件重算 run 与摘要；其他产品保持原有
 //     生命周期解释；
 //  4. 提交后才由调用方发送 ACK。
@@ -27,27 +31,66 @@ func (s *Store) IngestEvents(ctx context.Context, orgID string, events []runtime
 	}
 	defer tx.Rollback(ctx)
 
+	// Async adjudication is an organization-level switch. Read it once per
+	// batch so a disabled organization enqueues neither alert nor continuous
+	// judgment jobs.
+	judgmentEnabled, err := judgmentAsyncEnabled(ctx, tx, orgID)
+	if err != nil {
+		return 0, err
+	}
+	// Organization settings are read once per batch so memory, summary and
+	// content policy changes take effect without restarting API or Worker.
+	settings, err := s.judgmentSettingsTx(ctx, tx, orgID)
+	if err != nil {
+		return 0, err
+	}
+	memoryEnabled := settings.SessionMemory.Enabled
+	// Summaries contain excerpts; metadata_only must not enqueue a model call
+	// that would receive content or produce an empty index.
+	summaryEnabled := settings.SessionMemory.Summary.Enabled &&
+		strings.EqualFold(settings.DataPolicy, "redacted_excerpt")
+
+	// Events are inserted in chunks with one multi-row statement each. Asset
+	// links are resolved in input order first; links resolved earlier in the
+	// batch are reused for decision events that reference them, matching the
+	// previous per-event ordering where the target row was already inserted.
 	accepted := make([]runtime.Event, 0, len(events))
-	for _, e := range events {
-		tag, err := tx.Exec(ctx, `
-INSERT INTO runtime_events
-  (organization_id, installation_id, endpoint_id, session_id, event_id, sequence,
-   agent_product, product_version, adapter_version, surface, native_event_name,
-   native_schema_version, native_agent_id, native_tool_id, session_run_id,
-   field_coverage, normalized_fields, native_payload_json, observed_at)
-VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-ON CONFLICT (installation_id, event_id) DO NOTHING`,
-			orgID, e.InstallationID, e.EndpointID, e.EventID, e.Sequence,
-			e.AgentProduct, e.ProductVersion, e.AdapterVersion, e.Surface, e.NativeEventName,
-			e.NativeSchemaVersion, e.NativeAgentID, e.NativeToolID, e.SessionRunID,
-			e.FieldCoverage, e.NormalizedJSON, e.NativePayload, e.ObservedAt)
+	acceptedLinks := make(map[string]assetLink, len(events))
+	for start := 0; start < len(events); start += eventInsertChunkSize {
+		end := start + eventInsertChunkSize
+		if end > len(events) {
+			end = len(events)
+		}
+		chunk := events[start:end]
+		pendingLinks := make(map[string]assetLink, len(chunk))
+		for i := range chunk {
+			// 资产关联在事件写入前解析；解析失败只记日志并留空（未知），不阻断
+			// 整批事件。Agent 上报的资产必须属于当前组织才会被采用。
+			link := s.resolveIngestAssetLink(ctx, tx, orgID, chunk[i], pendingLinks, acceptedLinks)
+			pendingLinks[eventKey(chunk[i].InstallationID, chunk[i].EventID)] = link
+			chunk[i].AssetID = link.AssetID
+			chunk[i].AssetVersionID = link.AssetVersionID
+			chunk[i].AssetLinkSource = link.Source
+		}
+
+		inserted, err := insertRuntimeEventsBatch(ctx, tx, orgID, chunk)
 		if err != nil {
 			return 0, err
 		}
-		if tag.RowsAffected() == 0 {
-			continue
+		seen := make(map[string]struct{}, len(inserted))
+		for i := range chunk {
+			key := eventKey(chunk[i].InstallationID, chunk[i].EventID)
+			if _, ok := inserted[key]; !ok {
+				continue
+			}
+			// 同批次内重复键只保留第一条，与逐事件 ON CONFLICT 语义一致。
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			acceptedLinks[key] = pendingLinks[key]
+			accepted = append(accepted, chunk[i])
 		}
-		accepted = append(accepted, e)
 	}
 
 	// 并发批次以相同顺序创建/锁定 Session 行，避免交叉死锁。
@@ -55,34 +98,79 @@ ON CONFLICT (installation_id, event_id) DO NOTHING`,
 		return eventOrderKey(accepted[i]) < eventOrderKey(accepted[j])
 	})
 
-	harnessSessions := map[string]bool{}
+	// 无原生 Session 的事件不推进任何会话状态。
 	for _, e := range accepted {
-		if e.NativeSessionID == "" {
-			s.recordDecision(ctx, tx, orgID, nil, e)
-			// 决策事件即使没有 Session 也要生成告警；告警作用域会缺少会话 ID。
-			if err := recordAlert(ctx, tx, orgID, e, ""); err != nil {
-				return 0, err
-			}
+		if e.NativeSessionID != "" {
 			continue
 		}
-		sessionID, err := ensureSession(ctx, tx, orgID, e)
+		s.recordDecision(ctx, tx, orgID, nil, e)
+		if err := s.recordIngestDerivations(ctx, tx, orgID, e, "", judgmentEnabled); err != nil {
+			return 0, err
+		}
+	}
+
+	// Accepted session events are grouped by the agent_sessions conflict key so
+	// each session row is upserted once per batch with the aggregate time range.
+	groups := make([]*sessionIngestGroup, 0)
+	groupByKey := make(map[string]*sessionIngestGroup)
+	for _, e := range accepted {
+		if e.NativeSessionID == "" {
+			continue
+		}
+		key := ingestSessionKey(e)
+		group, ok := groupByKey[key]
+		if !ok {
+			group = &sessionIngestGroup{sample: e, first: e.ObservedAt, last: e.ObservedAt}
+			groupByKey[key] = group
+			groups = append(groups, group)
+		}
+		group.events = append(group.events, e)
+		if e.ObservedAt.Before(group.first) {
+			group.first = e.ObservedAt
+		}
+		if e.ObservedAt.After(group.last) {
+			group.last = e.ObservedAt
+		}
+	}
+
+	continuousJobs := make([]continuousJudgmentEntry, 0)
+	harnessSessions := map[string]bool{}
+	memoryEventsBySession := map[string][]runtime.Event{}
+	for _, group := range groups {
+		sessionID, err := ensureSession(ctx, tx, orgID, group.sample, group.first, group.last)
 		if err != nil {
 			return 0, err
 		}
-		if _, err := tx.Exec(ctx, `
-UPDATE runtime_events SET session_id = $1
-WHERE organization_id = $2 AND installation_id = $3 AND event_id = $4`,
-			sessionID, orgID, e.InstallationID, e.EventID); err != nil {
+		group.sessionID = sessionID
+		if err := bindEventSessionIDsBatch(ctx, tx, orgID, sessionID, group.events); err != nil {
 			return 0, err
 		}
-		if e.AgentProduct == harnessProduct {
-			harnessSessions[sessionID] = true
-		} else if err := applyLegacyLifecycle(ctx, tx, sessionID, e); err != nil {
-			return 0, err
+		for _, e := range group.events {
+			if e.AgentProduct == harnessProduct {
+				harnessSessions[sessionID] = true
+			} else if err := applyLegacyLifecycle(ctx, tx, sessionID, e); err != nil {
+				return 0, err
+			}
+			s.recordDecision(ctx, tx, orgID, &sessionID, e)
+			if err := s.recordIngestDerivationsCollect(ctx, tx, orgID, e, sessionID, judgmentEnabled, &continuousJobs); err != nil {
+				return 0, err
+			}
+			if memoryEnabled {
+				memoryEventsBySession[sessionID] = append(memoryEventsBySession[sessionID], e)
+			}
 		}
-		s.recordDecision(ctx, tx, orgID, &sessionID, e)
-		if err := recordAlert(ctx, tx, orgID, e, sessionID); err != nil {
-			return 0, err
+	}
+
+	// Continuous session judgments are ordinary derived work; enqueue them in
+	// bulk after the per-event alert/decision derivation above.
+	if err := insertContinuousJudgmentJobsBatch(ctx, tx, orgID, continuousJobs, string(judgment.TriggerSessionEvent)); err != nil {
+		return 0, err
+	}
+
+	for sessionID, events := range memoryEventsBySession {
+		s.recordSessionMemoryBatch(ctx, tx, orgID, sessionID, events, settings.DataPolicy)
+		if summaryEnabled && len(events) > 0 {
+			s.enqueueSummaryJobBestEffort(ctx, tx, orgID, sessionID, events[len(events)-1])
 		}
 	}
 
@@ -98,6 +186,122 @@ WHERE organization_id = $2 AND installation_id = $3 AND event_id = $4`,
 	return len(accepted), nil
 }
 
+func (s *Store) enqueueSummaryJobBestEffort(ctx context.Context, tx pgx.Tx, orgID, sessionID string, last runtime.Event) {
+	if _, err := tx.Exec(ctx, "SAVEPOINT summary_job"); err != nil {
+		slog.Warn("创建摘要任务保存点失败", "session_id", sessionID, "error", err)
+		return
+	}
+	observed := last.ObservedAt
+	if err := s.EnqueueSummaryJobTx(ctx, tx, orgID, sessionID, memory.SummaryKindSegment, last.Sequence, &observed); err != nil {
+		if _, rbErr := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT summary_job"); rbErr != nil {
+			slog.Warn("回滚摘要任务保存点失败", "session_id", sessionID, "error", rbErr)
+		}
+		slog.Warn("摘要任务入队失败，已跳过且未阻断事件摄入", "session_id", sessionID, "error", err)
+		return
+	}
+	if _, err := tx.Exec(ctx, "RELEASE SAVEPOINT summary_job"); err != nil {
+		slog.Warn("释放摘要任务保存点失败", "session_id", sessionID, "error", err)
+	}
+}
+
+// sessionIngestGroup carries one session's accepted events and aggregate time
+// range so the session row is upserted once per ingest batch.
+type sessionIngestGroup struct {
+	sample    runtime.Event
+	sessionID string
+	events    []runtime.Event
+	first     time.Time
+	last      time.Time
+}
+
+// ingestSessionKey mirrors the agent_sessions unique key.
+func ingestSessionKey(e runtime.Event) string {
+	return e.EndpointID + "\x00" + e.OSUserID + "\x00" + e.AgentInstanceID + "\x00" +
+		e.AgentProduct + "\x00" + e.NativeSessionID
+}
+
+// resolveIngestAssetLink resolves an asset link, reusing links already resolved
+// earlier in the same batch for decision events that reference them. Events
+// that cannot match any asset skip the per-event savepoint entirely.
+func (s *Store) resolveIngestAssetLink(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, pending, accepted map[string]assetLink) assetLink {
+	direct := eventNeedsDirectAssetLookup(e)
+	targetID := decisionTargetEventID(e.NormalizedJSON)
+	if !direct && targetID != "" {
+		key := eventKey(e.InstallationID, targetID)
+		if link, ok := pending[key]; ok {
+			return inheritedAssetLink(link)
+		}
+		if link, ok := accepted[key]; ok {
+			return inheritedAssetLink(link)
+		}
+	}
+	if !direct && targetID == "" {
+		return assetLink{Source: runtime.AssetLinkSourceNone}
+	}
+	return s.resolveEventAssetLink(ctx, tx, orgID, e)
+}
+
+// inheritedAssetLink mirrors the decision-target branch of
+// resolveEventAssetLinkInTx: only a unique resolved asset is inherited, and the
+// source is recorded as backend-derived.
+func inheritedAssetLink(link assetLink) assetLink {
+	if link.AssetID == "" {
+		return assetLink{Source: runtime.AssetLinkSourceNone}
+	}
+	return assetLink{AssetID: link.AssetID, AssetVersionID: link.AssetVersionID, Source: runtime.AssetLinkSourceBackend}
+}
+
+// eventNeedsDirectAssetLookup reports whether the event can match an asset
+// without consulting a referenced decision target.
+func eventNeedsDirectAssetLookup(e runtime.Event) bool {
+	if strings.TrimSpace(e.AssetID) != "" {
+		return true
+	}
+	fields, ok := parseEventToolFields(e.NormalizedJSON)
+	if !ok {
+		return false
+	}
+	if fields.ToolName == "Skill" && fields.Skill != "" {
+		return true
+	}
+	_, _, mcp := parseMCPToolName(fields.ToolName)
+	return mcp
+}
+
+// recordIngestDerivations 在同一事务内派生告警与研判任务。仅对本次真正
+// 新写入的事件调用，重复上报的批次不会重复计数；scope 同时携带内部
+// Session UUID，供前端 trace 路由直接跳转。告警任务与持续会话任务使用
+// 不同 trigger_kind，互不覆盖。
+func (s *Store) recordIngestDerivations(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string, judgmentEnabled bool) error {
+	return s.recordIngestDerivationsCollect(ctx, tx, orgID, e, runtimeSessionID, judgmentEnabled, nil)
+}
+
+// recordIngestDerivationsCollect optionally defers continuous session-event
+// jobs into continuous, so IngestEvents can enqueue them with bulk statements.
+// A nil collector keeps the original per-event behavior.
+func (s *Store) recordIngestDerivationsCollect(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, runtimeSessionID string, judgmentEnabled bool, continuous *[]continuousJudgmentEntry) error {
+	alert, ok, err := recordAlert(ctx, tx, orgID, e, runtimeSessionID)
+	if err != nil {
+		return err
+	}
+	if judgmentEnabled && ok {
+		if err := enqueueJudgmentJob(ctx, tx, orgID, alert, e); err != nil {
+			return err
+		}
+	}
+	if !judgmentEnabled {
+		return nil
+	}
+	if continuous != nil {
+		if runtimeSessionID == "" || e.NativeEventName == decisionEventName || !continuousJudgmentEvents[e.NativeEventName] {
+			return nil
+		}
+		*continuous = append(*continuous, continuousJudgmentEntry{EventID: e.EventID, SessionID: runtimeSessionID})
+		return nil
+	}
+	return enqueueContinuousJudgmentJob(ctx, tx, orgID, e, runtimeSessionID)
+}
+
 // eventOrderKey 让同一 Session 的事件相邻，并按复合键排序，保证并发批次
 // 以一致顺序取得行锁。
 func eventOrderKey(e runtime.Event) string {
@@ -107,20 +311,21 @@ func eventOrderKey(e runtime.Event) string {
 }
 
 // ensureSession 只负责取得会话行并推进时间范围，不解释生命周期；生命周期
-// 由 Harness 投影或旧产品规则决定。
-func ensureSession(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event) (string, error) {
+// 由 Harness 投影或旧产品规则决定。一个批次内同一 Session 只调用一次，
+// startedAt/lastEventAt 取该组事件的最小/最大观察时间。
+func ensureSession(ctx context.Context, tx pgx.Tx, orgID string, e runtime.Event, startedAt, lastEventAt time.Time) (string, error) {
 	var sessionID string
 	err := tx.QueryRow(ctx, `
 INSERT INTO agent_sessions
   (organization_id, endpoint_id, os_user_id, agent_instance_id, agent_product, native_session_id, session_id_source, status, started_at, last_event_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $8)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $9)
 ON CONFLICT (endpoint_id, os_user_id, agent_instance_id, agent_product, native_session_id)
 DO UPDATE SET
   last_event_at = GREATEST(COALESCE(agent_sessions.last_event_at, EXCLUDED.last_event_at), EXCLUDED.last_event_at),
   started_at = LEAST(agent_sessions.started_at, EXCLUDED.started_at)
 RETURNING id`,
 		orgID, e.EndpointID, e.OSUserID, e.AgentInstanceID, e.AgentProduct,
-		e.NativeSessionID, sessionSource(e.SessionIDSource), e.ObservedAt).Scan(&sessionID)
+		e.NativeSessionID, sessionSource(e.SessionIDSource), startedAt, lastEventAt).Scan(&sessionID)
 	return sessionID, err
 }
 

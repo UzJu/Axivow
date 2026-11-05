@@ -1,0 +1,295 @@
+package dlp
+
+import (
+	"strings"
+	"testing"
+)
+
+func bundleTestDetector() Detector {
+	return Detector{
+		Category:  "pii.email",
+		Pattern:   `[a-z]+@[a-z]+\.[a-z]+`,
+		Validator: ValidatorNone,
+		Enabled:   true,
+	}
+}
+
+func bundleTestRules() []Rule {
+	return []Rule{{
+		ID:       "rule-1",
+		Priority: 100,
+		Event:    "UserPromptSubmit",
+		Field:    "prompt",
+		Detector: "pii.email",
+		Action:   ActionDeny,
+	}}
+}
+
+func TestRenderPolicyBundleKeepsSectionsIndependent(t *testing.T) {
+	disabled := false
+	runtime := RuntimeSection{
+		Version:  "rev-3-abc",
+		Mode:     ModeBlock,
+		Products: []string{"claude-code"},
+		BuiltinRules: []BuiltinRuleOverride{{
+			ID:      "rt.command.download_exec",
+			Enabled: &disabled,
+		}},
+	}
+	sensitive := SensitiveSection{
+		Version:         "rev-7-def",
+		Mode:            ModeObserve,
+		Products:        []string{},
+		Detectors:       []Detector{bundleTestDetector()},
+		Rules:           bundleTestRules(),
+		CaptureOriginal: true,
+	}
+	yamlText, err := RenderPolicyBundle(runtime, sensitive)
+	if err != nil {
+		t.Fatalf("RenderPolicyBundle: %v", err)
+	}
+	for _, want := range []string{
+		"kind: RuntimePolicyBundle",
+		"name: axivow-protection",
+		"version: rev-3-abc",
+		"version: rev-7-def",
+		"captureOriginal: true",
+	} {
+		if !strings.Contains(yamlText, want) {
+			t.Fatalf("bundle YAML 缺少 %q:\n%s", want, yamlText)
+		}
+	}
+	if strings.Count(yamlText, "mode: block") != 1 || strings.Count(yamlText, "mode: observe") != 1 {
+		t.Fatalf("runtime 与 sensitive 的 mode 必须独立渲染:\n%s", yamlText)
+	}
+
+	parsed, err := ParsePolicyBundle(yamlText)
+	if err != nil {
+		t.Fatalf("ParsePolicyBundle: %v", err)
+	}
+	if parsed.Kind != PolicyBundleKind {
+		t.Fatalf("kind = %q", parsed.Kind)
+	}
+	if parsed.Runtime.Mode != ModeBlock || parsed.Runtime.Version != "rev-3-abc" {
+		t.Fatalf("runtime section = %+v", parsed.Runtime)
+	}
+	if len(parsed.Runtime.BuiltinRules) != 1 || parsed.Runtime.BuiltinRules[0].ID != "rt.command.download_exec" {
+		t.Fatalf("runtime builtinRules = %+v", parsed.Runtime.BuiltinRules)
+	}
+	if parsed.Sensitive.Mode != ModeObserve || parsed.Sensitive.Version != "rev-7-def" {
+		t.Fatalf("sensitive section = %+v", parsed.Sensitive)
+	}
+	if len(parsed.Sensitive.Detectors) != 1 || len(parsed.Sensitive.Rules) != 1 || !parsed.Sensitive.CaptureOriginal {
+		t.Fatalf("sensitive 配置 = %+v", parsed.Sensitive)
+	}
+}
+
+func TestRenderPolicyBundleDefaults(t *testing.T) {
+	yamlText, err := RenderPolicyBundle(DefaultRuntimeSection(), DefaultSensitiveSection())
+	if err != nil {
+		t.Fatalf("RenderPolicyBundle defaults: %v", err)
+	}
+	parsed, err := ParsePolicyBundle(yamlText)
+	if err != nil {
+		t.Fatalf("ParsePolicyBundle defaults: %v", err)
+	}
+	if parsed.Runtime.Mode != ModeObserve || parsed.Sensitive.Mode != ModeObserve {
+		t.Fatalf("默认 mode = %q/%q，期望 observe/observe", parsed.Runtime.Mode, parsed.Sensitive.Mode)
+	}
+	if len(parsed.Runtime.BuiltinRules) != 0 || len(parsed.Sensitive.Detectors) != 0 || len(parsed.Sensitive.Rules) != 0 {
+		t.Fatalf("默认 section 不应包含规则: %+v", parsed)
+	}
+	if parsed.Sensitive.CaptureOriginal {
+		t.Fatal("默认 captureOriginal 必须为 false")
+	}
+	if parsed.Runtime.Version != BundleVersionNone || parsed.Sensitive.Version != BundleVersionNone {
+		t.Fatalf("默认 version = %q/%q，期望 none", parsed.Runtime.Version, parsed.Sensitive.Version)
+	}
+}
+
+func TestSectionFromLegacyPolicyYAML(t *testing.T) {
+	legacy := `apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: 敏感信息防护
+spec:
+  mode: block
+  scope:
+    products:
+      - cursor
+  detectors:
+    - category: pii.email
+      pattern: '[a-z]+@[a-z]+\.[a-z]+'
+      validator: none
+      enabled: true
+  rules:
+    - id: rule-1
+      priority: 100
+      when:
+        event: UserPromptSubmit
+        field: prompt
+        detector: pii.email
+      then:
+        action: deny
+  builtinRules:
+    - id: rt.command.privilege
+      enabled: false
+  captureOriginal: true
+`
+	runtimeSection, err := RuntimeSectionFromPolicyYAML("rev-1-aaa", legacy)
+	if err != nil {
+		t.Fatalf("RuntimeSectionFromPolicyYAML: %v", err)
+	}
+	if runtimeSection.Mode != ModeBlock || len(runtimeSection.BuiltinRules) != 1 {
+		t.Fatalf("runtime section = %+v", runtimeSection)
+	}
+	if len(runtimeSection.Products) != 1 || runtimeSection.Products[0] != "cursor" {
+		t.Fatalf("runtime products = %v", runtimeSection.Products)
+	}
+	sensitiveSection, err := SensitiveSectionFromPolicyYAML("rev-2-bbb", legacy)
+	if err != nil {
+		t.Fatalf("SensitiveSectionFromPolicyYAML: %v", err)
+	}
+	if sensitiveSection.Mode != ModeBlock || len(sensitiveSection.Detectors) != 1 ||
+		len(sensitiveSection.Rules) != 1 || !sensitiveSection.CaptureOriginal {
+		t.Fatalf("sensitive section = %+v", sensitiveSection)
+	}
+}
+
+func TestParsePolicyBundleAcceptsLegacySinglePolicy(t *testing.T) {
+	legacy := `apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: axivow
+spec:
+  mode: observe
+  detectors:
+    - category: pii.email
+      pattern: '[a-z]+@[a-z]+\.[a-z]+'
+      validator: none
+      enabled: true
+  rules: []
+  builtinRules:
+    - id: rt.command.privilege
+      enabled: false
+`
+	bundle, err := ParsePolicyBundle(legacy)
+	if err != nil {
+		t.Fatalf("ParsePolicyBundle legacy: %v", err)
+	}
+	if bundle.Kind != PolicyKind {
+		t.Fatalf("kind = %q，期望 %q", bundle.Kind, PolicyKind)
+	}
+	if bundle.Runtime.Mode != ModeObserve || bundle.Sensitive.Mode != ModeObserve {
+		t.Fatalf("旧快照两个 section 应共用 mode: %+v", bundle)
+	}
+	if len(bundle.Runtime.BuiltinRules) != 1 || len(bundle.Sensitive.Detectors) != 1 {
+		t.Fatalf("旧快照内容未完整解析: %+v", bundle)
+	}
+}
+
+func TestParsePolicyBundleRejectsUnknownKind(t *testing.T) {
+	if _, err := ParsePolicyBundle("apiVersion: axivow/v1\nkind: SomethingElse\n"); err == nil {
+		t.Fatal("未知 kind 应被拒绝")
+	}
+}
+
+func TestBuildPolicyBundleFromPublished(t *testing.T) {
+	runtimeYAML, err := RenderPolicyYAMLWithBuiltins("运行时防护", ModeBlock, nil, nil, nil, nil, false)
+	if err != nil {
+		t.Fatalf("RenderPolicyYAMLWithBuiltins: %v", err)
+	}
+	sensitiveYAML, err := RenderPolicyYAMLWithCapture("敏感信息防护", ModeObserve, nil,
+		[]Detector{bundleTestDetector()}, bundleTestRules(), true)
+	if err != nil {
+		t.Fatalf("RenderPolicyYAMLWithCapture: %v", err)
+	}
+
+	t.Run("runtime only", func(t *testing.T) {
+		yamlText, err := BuildPolicyBundleFromPublished("rev-3-aaa", runtimeYAML, true, "none", "", false)
+		if err != nil {
+			t.Fatalf("BuildPolicyBundleFromPublished: %v", err)
+		}
+		bundle, err := ParsePolicyBundle(yamlText)
+		if err != nil {
+			t.Fatalf("ParsePolicyBundle: %v", err)
+		}
+		if bundle.Runtime.Mode != ModeBlock || bundle.Runtime.Version != "rev-3-aaa" {
+			t.Fatalf("runtime section = %+v", bundle.Runtime)
+		}
+		if bundle.Sensitive.Mode != ModeObserve || len(bundle.Sensitive.Detectors) != 0 ||
+			len(bundle.Sensitive.Rules) != 0 || bundle.Sensitive.CaptureOriginal {
+			t.Fatalf("sensitive 默认 section = %+v", bundle.Sensitive)
+		}
+	})
+
+	t.Run("sensitive only", func(t *testing.T) {
+		yamlText, err := BuildPolicyBundleFromPublished("none", "", false, "rev-7-bbb", sensitiveYAML, true)
+		if err != nil {
+			t.Fatalf("BuildPolicyBundleFromPublished: %v", err)
+		}
+		bundle, err := ParsePolicyBundle(yamlText)
+		if err != nil {
+			t.Fatalf("ParsePolicyBundle: %v", err)
+		}
+		if bundle.Runtime.Mode != ModeObserve || len(bundle.Runtime.BuiltinRules) != 0 {
+			t.Fatalf("runtime 默认 section = %+v", bundle.Runtime)
+		}
+		if bundle.Sensitive.Mode != ModeObserve || bundle.Sensitive.Version != "rev-7-bbb" ||
+			len(bundle.Sensitive.Detectors) != 1 || !bundle.Sensitive.CaptureOriginal {
+			t.Fatalf("sensitive section = %+v", bundle.Sensitive)
+		}
+	})
+
+	t.Run("both published keep independent modes", func(t *testing.T) {
+		yamlText, err := BuildPolicyBundleFromPublished("rev-3-aaa", runtimeYAML, true, "rev-7-bbb", sensitiveYAML, true)
+		if err != nil {
+			t.Fatalf("BuildPolicyBundleFromPublished: %v", err)
+		}
+		bundle, err := ParsePolicyBundle(yamlText)
+		if err != nil {
+			t.Fatalf("ParsePolicyBundle: %v", err)
+		}
+		if bundle.Runtime.Mode != ModeBlock || bundle.Sensitive.Mode != ModeObserve {
+			t.Fatalf("两个 section 的 mode 必须独立: %q/%q", bundle.Runtime.Mode, bundle.Sensitive.Mode)
+		}
+	})
+}
+
+func TestRenderPolicyBundleIncludesJudgmentSync(t *testing.T) {
+	runtimeSection := DefaultRuntimeSection()
+	runtimeSection.Judgment = &JudgmentSection{Sync: JudgmentSyncSection{
+		Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 2000, MinConfidence: 0.85,
+	}}
+	yamlText, err := RenderPolicyBundle(runtimeSection, DefaultSensitiveSection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(yamlText, "judgment:") || !strings.Contains(yamlText, "PreToolUse") {
+		t.Fatalf("bundle missing judgment sync: %s", yamlText)
+	}
+}
+
+func TestPublishedRuntimeKeepsJudgmentSection(t *testing.T) {
+	runtimeYAML, err := RenderPolicyYAMLWithBuiltins("runtime", ModeObserve, nil, nil, nil, nil, false)
+	if err != nil {
+		t.Fatalf("render runtime: %v", err)
+	}
+	judgment := &JudgmentSection{Sync: JudgmentSyncSection{
+		Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 30000,
+		MinConfidence: 0.75, FailureMode: "observe",
+	}}
+	text, err := BuildPolicyBundleFromPublishedWithJudgment(
+		"rev-1", runtimeYAML, true, "", "", false, judgment)
+	if err != nil {
+		t.Fatalf("BuildPolicyBundleFromPublishedWithJudgment: %v", err)
+	}
+	parsed, err := ParsePolicyBundle(text)
+	if err != nil {
+		t.Fatalf("ParsePolicyBundle: %v", err)
+	}
+	if parsed.Runtime.Judgment == nil || !parsed.Runtime.Judgment.Sync.Enabled ||
+		parsed.Runtime.Judgment.Sync.TimeoutMS != 30000 {
+		t.Fatalf("published runtime 丢失 judgment: %+v", parsed.Runtime.Judgment)
+	}
+}

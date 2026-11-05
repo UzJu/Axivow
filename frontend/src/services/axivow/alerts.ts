@@ -1,5 +1,4 @@
 import { request } from '@umijs/max';
-import { getSensitiveProtection } from '@/services/ant-design-pro/api';
 import { mutationHeaders } from '@/services/axivow/mutations';
 
 /**
@@ -32,10 +31,72 @@ export type RuntimeAlertScope = {
   [key: string]: unknown;
 };
 
+export type AlertJudgmentStatus =
+  | 'succeeded'
+  | 'failed'
+  | 'undetermined'
+  | 'skipped_budget';
+
+export type AlertJudgmentVerdict =
+  | 'benign'
+  | 'suspicious'
+  | 'malicious'
+  | 'undetermined';
+
+/**
+ * 告警上随附的最新 AI 研判摘要（GET /runtime/alerts 与详情）。
+ *
+ * 后端按权限裁剪：调用方缺少 `runtime:judgment_read` 时该字段被省略
+ * （omitempty，等价 undefined）；前端不得把它当成“未研判”，也不得自行
+ * 补请求。`stale` 表示研判早于最近一次命中；`shadow` 表示影子研判，
+ * 不参与策略决定。
+ */
+export type AlertJudgmentSummary = {
+  judgment_id: string;
+  status: AlertJudgmentStatus;
+  verdict?: AlertJudgmentVerdict;
+  risk_score: number;
+  confidence: number;
+  recommended_action?: 'allow' | 'review' | 'block' | '';
+  trigger_kind?: string;
+  error_code?: string;
+  shadow: boolean;
+  created_at: string;
+  stale: boolean;
+};
+
+export type AlertDetectionSource = 'rule' | 'ai' | 'rule+ai' | 'unknown';
+
+/**
+ * 后端生成的检测依据展示字段。前端只渲染这些字符串，不再自行推断来源、
+ * 类别或命中理由，避免与后端判定漂移。
+ */
+export type RuntimeAlertDetection = {
+  source: AlertDetectionSource;
+  shadow: boolean;
+  source_label: string;
+  source_note: string;
+  display_title: string;
+  basis_title: string;
+  name: string;
+  category?: string;
+  category_label?: string;
+  rule_id?: string;
+  rule_title?: string;
+  reason?: string;
+  hit_object: string;
+  evidence_label: string;
+  empty_evidence_note?: string;
+  reason_label: string;
+  explanation: string;
+};
+
 export type RuntimeAlert = {
   alert_id: string;
   protection_id: string;
   rule_id: string;
+  /** 后端派生的检测来源、依据与解释；前端不重新推导。 */
+  detection?: RuntimeAlertDetection;
   /** 有效严重度：规则严重度与动作严重度取较高者；旧数据可能为空。 */
   severity: string;
   /** 规则自身严重度（critical|high|medium|low）；旧数据可能为空。 */
@@ -67,6 +128,11 @@ export type RuntimeAlert = {
   comment?: string;
   created_at?: string;
   updated_at?: string;
+  /**
+   * 最新 AI 研判摘要；权限不足时后端省略该字段（也可能返回 null）。
+   * 页面必须先按权限判断，不能把缺失提示成“未研判”或安全。
+   */
+  judgment?: AlertJudgmentSummary | null;
 };
 
 export type RuntimeAlertPage = {
@@ -130,11 +196,16 @@ function normalizeRuleDetection(
 }
 
 /**
- * GET /api/v1/sensitive-protection 的 builtin_rules 映射为告警页规则目录。
- * 失败时由调用方回退到 rule_id；这里不吞错误。
+ * GET /api/v1/runtime-protection 的 builtin_rules 映射为告警页规则目录。
+ *
+ * 运行时内置规则只在 /runtime-protection 返回；/sensitive-protection 不再
+ * 提供 builtin_rules。旧后端字段（title/category/severity/detection 缺失）
+ * 仍按原规则回退，不吞请求错误，由调用方回退到 rule_id。
  */
 export async function listAlertRuleCatalog(): Promise<RuntimeAlertRuleInfo[]> {
-  const data = (await getSensitiveProtection()) as unknown as {
+  const data = (await request<unknown>('/api/v1/runtime-protection', {
+    method: 'GET',
+  })) as unknown as {
     builtin_rules?: unknown;
   };
   if (!Array.isArray(data?.builtin_rules)) return [];
@@ -200,5 +271,26 @@ export async function triageRuntimeAlert(
       headers: await mutationHeaders(),
       data: body,
     },
+  );
+}
+
+export type RuntimeAlertDetectionEvent = {
+  detection_id: string;
+  alert_id: string;
+  judgment_id?: string;
+  detection_name?: string;
+  category?: string;
+  category_label?: string;
+  severity?: string;
+  shadow: boolean;
+  reason?: string;
+  created_at: string;
+};
+
+/** GET /api/v1/runtime/alerts/{alertID}/detections：不可变的检测历史。 */
+export async function listAlertDetections(alertId: string) {
+  return request<{ items: RuntimeAlertDetectionEvent[] }>(
+    `/api/v1/runtime/alerts/${encodeURIComponent(alertId)}/detections`,
+    { method: 'GET' },
   );
 }

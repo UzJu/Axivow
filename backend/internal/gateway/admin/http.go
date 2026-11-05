@@ -1,0 +1,709 @@
+package admin
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
+	"github.com/UzJu/Axivow/backend/internal/gateway/events"
+	"github.com/UzJu/Axivow/backend/internal/gateway/persist"
+	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
+	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
+	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
+	"github.com/UzJu/Axivow/backend/internal/gateway/upstream"
+)
+
+// Handler exposes the control-plane domain over HTTP. Authentication/RBAC is
+// expected to be enforced by the embedding Backend router.
+func (s *Store) Handler(sig Signer) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/gateway/keys", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			var req struct {
+				TenantID string   `json:"tenant_id"`
+				AppID    string   `json:"app_id"`
+				Name     string   `json:"name"`
+				Group    string   `json:"group"`
+				Models   []string `json:"models"`
+				TTLSec   int      `json:"ttl_seconds"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				writeJSON(w, 400, map[string]string{"error": "invalid_body"})
+				return
+			}
+			k, raw, err := s.CreateKey(req.TenantID, req.AppID, req.Models, time.Duration(req.TTLSec)*time.Second, KeyMeta{Name: req.Name, Group: req.Group})
+			if err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			if s.pg != nil {
+				_ = s.pg.SaveKey(r.Context(), k)
+			}
+			writeJSON(w, 201, map[string]any{"key": k, "secret": raw})
+		case http.MethodGet:
+			if s.pg != nil {
+				keys, err := s.pg.ListKeys(r.Context())
+				if err != nil {
+					writeJSON(w, 500, map[string]string{"error": err.Error()})
+					return
+				}
+				writeJSON(w, 200, map[string]any{"items": keys})
+				return
+			}
+			s.mu.RLock()
+			out := make([]any, 0, len(s.keys))
+			for _, k := range s.keys {
+				out = append(out, k)
+			}
+			s.mu.RUnlock()
+			writeJSON(w, 200, map[string]any{"items": out})
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+	mux.HandleFunc("/api/v1/gateway/keys/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/disable") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/keys/"), "/disable")
+		if err := s.DisableKey(r.Context(), id); err != nil {
+			writeJSON(w, 404, map[string]string{"error": err.Error()})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/api/v1/gateway/credentials/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/credentials/")
+		if id == "" || strings.Contains(id, "/") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_provider"})
+			return
+		}
+		if s.creds == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "credential_store_disabled"})
+			return
+		}
+		switch r.Method {
+		case http.MethodPut:
+			if len(s.kek) != 32 {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "kek_not_configured"})
+				return
+			}
+			var body struct {
+				Credential string `json:"credential"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil || body.Credential == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+				return
+			}
+			sealed, err := upstream.Seal(s.kek, []byte(body.Credential))
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "seal_failed"})
+				return
+			}
+			if err := s.creds.SaveCredential(r.Context(), id, sealed); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "save_failed"})
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case http.MethodGet:
+			_, err := s.creds.GetCredential(r.Context(), id)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				writeJSON(w, http.StatusOK, map[string]any{"configured": false})
+			case err != nil:
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read_failed"})
+			default:
+				writeJSON(w, http.StatusOK, map[string]any{"configured": true})
+			}
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+	mux.HandleFunc("/api/v1/gateway/internal/credentials/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.controlAuthorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if s.creds == nil || len(s.kek) != 32 {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "credential_store_disabled"})
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/internal/credentials/")
+		sealed, err := s.creds.GetCredential(r.Context(), id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read_failed"})
+			return
+		}
+		plaintext, err := upstream.Open(s.kek, sealed)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "open_failed"})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"credential": string(plaintext)})
+	})
+	mux.HandleFunc("/api/v1/gateway/ingest/traces", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.controlAuthorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if s.traces == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "trace_storage_disabled"})
+			return
+		}
+		var body struct {
+			Items []trace.Trace `json:"items"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+			return
+		}
+		if len(body.Items) > 1000 {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "too_many_items"})
+			return
+		}
+		for _, t := range body.Items {
+			if err := s.traces.Write(r.Context(), t); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
+				return
+			}
+			if s.content != nil && t.Content != nil && (len(t.Content.Request) > 0 || len(t.Content.Response) > 0) {
+				payload, err := json.Marshal(t.Content)
+				switch {
+				case err != nil:
+					slog.Warn("gateway trace content marshal failed", "trace_id", t.ID, "error", err)
+				case len(s.kek) != 32:
+					// Fail closed: never write plaintext bodies when the KEK is
+					// not configured. Trace metadata is still stored.
+					slog.Warn("gateway trace content dropped: kek not configured", "trace_id", t.ID)
+				default:
+					sealed, err := upstream.Seal(s.kek, payload)
+					if err != nil {
+						slog.Warn("gateway trace content seal failed", "trace_id", t.ID, "error", err)
+					} else if err := s.content.PutContent(r.Context(), t.ID, t.StartedAt, sealed); err != nil {
+						slog.Warn("gateway trace content store failed", "trace_id", t.ID, "error", err)
+					}
+				}
+			}
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": len(body.Items)})
+	})
+	mux.HandleFunc("/api/v1/gateway/ingest/request-log", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.controlAuthorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if s.requestLogs == nil || len(s.kek) != 32 {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "request_log_disabled"})
+			return
+		}
+		var body struct {
+			RequestID  string    `json:"request_id"`
+			Request    string    `json:"request"`
+			Response   string    `json:"response"`
+			Truncated  bool      `json:"truncated"`
+			CapturedAt time.Time `json:"captured_at"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&body); err != nil || body.RequestID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+			return
+		}
+		payload, err := json.Marshal(map[string]any{
+			"request": body.Request, "response": body.Response, "truncated": body.Truncated,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "encode_failed"})
+			return
+		}
+		sealed, err := upstream.Seal(s.kek, payload)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "seal_failed"})
+			return
+		}
+		if err := s.requestLogs.Put(r.Context(), body.RequestID, body.CapturedAt, sealed); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": 1})
+	})
+	mux.HandleFunc("/api/v1/gateway/request-logs/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/request-logs/")
+		if id == "" || strings.Contains(id, "/") {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
+		if s.requestLogs == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "request_log_disabled"})
+			return
+		}
+		if len(s.kek) != 32 {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "kek_not_configured"})
+			return
+		}
+		sealed, ok, err := s.requestLogs.Get(r.Context(), id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read_failed"})
+			return
+		}
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "request_log_not_found"})
+			return
+		}
+		plain, err := upstream.Open(s.kek, sealed)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "content_unreadable"})
+			return
+		}
+		readEvent := audit.Event{
+			EventID: "reqlog:" + id, RequestID: id, Action: "request_log_read",
+			Decision: "allow", OccurredAt: time.Now(),
+		}
+		if s.pg != nil {
+			if err := s.pg.RecordAudit(r.Context(), readEvent); err != nil {
+				slog.Warn("request log read audit failed", "request_id", id, "error", err)
+			}
+		} else {
+			s.RecordAudit(readEvent)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(plain, &payload); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "invalid_content"})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, payload)
+	})
+	mux.HandleFunc("/api/v1/gateway/ingest/audit", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.controlAuthorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if s.pg == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "audit_storage_disabled"})
+			return
+		}
+		var body struct {
+			Items []audit.Event `json:"items"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+			return
+		}
+		if len(body.Items) > 1000 {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "too_many_items"})
+			return
+		}
+		for _, ev := range body.Items {
+			if err := s.pg.RecordAudit(r.Context(), ev); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
+				return
+			}
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": len(body.Items)})
+	})
+	mux.HandleFunc("/api/v1/gateway/ingest/events", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.controlAuthorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if s.events == nil || s.orgID == "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "event_sink_disabled"})
+			return
+		}
+		var body struct {
+			Items []events.Event `json:"items"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+			return
+		}
+		if len(body.Items) > 1000 {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "too_many_items"})
+			return
+		}
+		for _, ev := range body.Items {
+			if err := s.events.WriteRuntime(r.Context(), s.orgID, ev); err != nil {
+				slog.Error("gateway event ingest failed", "error", err)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write_failed"})
+				return
+			}
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": len(body.Items)})
+	})
+	mux.HandleFunc("/api/v1/gateway/bundles", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.controlAuthorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		rev, ok, err := s.latestRevision(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no_bundle"})
+			return
+		}
+		etag := `"` + rev.Version + `"`
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		w.Header().Set("X-Axivow-Signature", base64.StdEncoding.EncodeToString(rev.Signature))
+		w.Header().Set("Content-Type", "application/x-yaml")
+		_, _ = w.Write(rev.Raw)
+	})
+	mux.HandleFunc("/api/v1/gateway/policy/publish", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
+			return
+		}
+		if err := s.RefreshPolicy(r.Context()); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		rev, err := s.Publish(sig, 24*time.Hour)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if s.pg != nil {
+			_ = s.pg.SaveRevision(r.Context(), rev)
+		}
+		writeJSON(w, 201, map[string]any{"revision": rev.ID, "version": rev.Version, "signature": rev.Signature})
+	})
+	mux.HandleFunc("/api/v1/gateway/audit", func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		from := parseTimeOr(r.URL.Query().Get("from"), time.Time{})
+		to := parseTimeOr(r.URL.Query().Get("to"), time.Time{})
+		if s.pg != nil {
+			want := limit
+			if want <= 0 || want > 200 {
+				want = 50
+			}
+			items, err := s.pg.QueryAudit(r.Context(), r.URL.Query().Get("decision"), from, to, want+1, offset)
+			if err != nil {
+				writeJSON(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
+			hasMore := len(items) > want
+			if hasMore {
+				items = items[:want]
+			}
+			writeJSON(w, 200, map[string]any{"items": items, "has_more": hasMore})
+			return
+		}
+		items := s.QueryAudit(r.URL.Query().Get("decision"), time.Time{}, time.Time{}, limit)
+		writeJSON(w, 200, map[string]any{"items": items})
+	})
+	mux.HandleFunc("/api/v1/gateway/routes", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			var body struct {
+				Items []routing.Route `json:"items"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				writeJSON(w, 400, map[string]string{"error": "invalid_body"})
+				return
+			}
+			if err := s.SetRoutes(body.Items); err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			if !s.persistConfig(r.Context(), w) {
+				return
+			}
+			writeJSON(w, 200, map[string]any{"items": body.Items})
+			return
+		}
+		routes, _ := s.Config()
+		writeJSON(w, 200, map[string]any{"items": routes})
+	})
+	mux.HandleFunc("/api/v1/gateway/providers", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			var body struct {
+				Items []policy.Provider `json:"items"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				writeJSON(w, 400, map[string]string{"error": "invalid_body"})
+				return
+			}
+			if err := s.SetProviders(body.Items); err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			if !s.persistConfig(r.Context(), w) {
+				return
+			}
+			writeJSON(w, 200, map[string]any{"items": body.Items})
+			return
+		}
+		_, providers := s.Config()
+		writeJSON(w, 200, map[string]any{"items": providers})
+	})
+	mux.HandleFunc("/api/v1/gateway/traces", func(w http.ResponseWriter, r *http.Request) {
+		if s.traces == nil {
+			writeJSON(w, 200, trace.Page{Items: []trace.Trace{}})
+			return
+		}
+		q := trace.Query{
+			From:   parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour)),
+			To:     parseTimeOr(r.URL.Query().Get("to"), time.Now()),
+			AppID:  r.URL.Query().Get("app"),
+			Model:  r.URL.Query().Get("model"),
+			Cursor: r.URL.Query().Get("cursor"),
+		}
+		q.Limit, _ = strconv.Atoi(r.URL.Query().Get("limit"))
+		// Offset is kept for compatibility; the store prefers Cursor when set.
+		q.Offset, _ = strconv.Atoi(r.URL.Query().Get("offset"))
+		if q.Offset < 0 {
+			q.Offset = 0
+		}
+		page, err := s.traces.Query(r.Context(), q)
+		if errors.Is(err, trace.ErrInvalidCursor) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_cursor"})
+			return
+		}
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		if page.Items == nil {
+			page.Items = []trace.Trace{}
+		}
+		writeJSON(w, 200, page)
+	})
+	mux.HandleFunc("/api/v1/gateway/traces/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/traces/")
+		id = strings.TrimSuffix(id, "/content")
+		if id == "" || strings.Contains(id, "/") || !strings.HasSuffix(r.URL.Path, "/content") {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
+		if s.content == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "content_store_disabled"})
+			return
+		}
+		if len(s.kek) != 32 {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "kek_not_configured"})
+			return
+		}
+		sealed, ok, err := s.content.GetContent(r.Context(), id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read_failed"})
+			return
+		}
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "content_not_captured"})
+			return
+		}
+		payload, err := upstream.Open(s.kek, sealed)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "content_unreadable"})
+			return
+		}
+		var captured trace.CapturedContent
+		if err := json.Unmarshal(payload, &captured); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "invalid_content"})
+			return
+		}
+		// Reading captured bodies is a sensitive action: audit every successful
+		// read with the trace id, never the body.
+		s.recordAuditEvent(r.Context(), audit.Event{
+			EventID:    fmt.Sprintf("trace-content-read-%s-%d", id, time.Now().UnixNano()),
+			OccurredAt: time.Now().UTC(),
+			Decision:   "allow",
+			Action:     "trace_content_read",
+			RequestID:  id,
+		})
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]string{
+			"request":  string(captured.Request),
+			"response": string(captured.Response),
+		})
+	})
+	mux.HandleFunc("/api/v1/gateway/usage", func(w http.ResponseWriter, r *http.Request) {
+		if s.pg == nil {
+			writeJSON(w, 200, map[string]any{"requests": 0, "tokens": 0, "ttft_ms": 0, "blocked": 0})
+			return
+		}
+		since := parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour))
+		u, err := s.pg.Usage(r.Context(), since)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, u)
+	})
+	mux.HandleFunc("/api/v1/gateway/usage/health", func(w http.ResponseWriter, r *http.Request) {
+		// Derived health metrics, not a measured detection-coverage audit; the
+		// console labels the coverage block accordingly. See persist.Health.
+		if s.traces == nil {
+			writeJSON(w, 200, persist.Health{})
+			return
+		}
+		since := parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour))
+		h, err := s.traces.Health(r.Context(), since)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, h)
+	})
+	mux.HandleFunc("/api/v1/gateway/usage/series", func(w http.ResponseWriter, r *http.Request) {
+		if s.traces == nil {
+			writeJSON(w, 200, map[string]any{"items": []any{}})
+			return
+		}
+		since := parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour))
+		items, err := s.traces.Series(r.Context(), since)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		if items == nil {
+			items = []persist.SeriesPoint{}
+		}
+		writeJSON(w, 200, map[string]any{"items": items})
+	})
+	mux.HandleFunc("/api/v1/gateway/usage/models", func(w http.ResponseWriter, r *http.Request) {
+		if s.traces == nil {
+			writeJSON(w, 200, map[string]any{"items": []any{}})
+			return
+		}
+		since := parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour))
+		items, err := s.traces.Models(r.Context(), since)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		if items == nil {
+			items = []persist.ModelUsage{}
+		}
+		writeJSON(w, 200, map[string]any{"items": items})
+	})
+	mux.HandleFunc("/api/v1/gateway/audit/ingest", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var ev audit.Event
+		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "invalid_body"})
+			return
+		}
+		if s.pg != nil {
+			_ = s.pg.RecordAudit(r.Context(), ev)
+		} else {
+			s.RecordAudit(ev)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	})
+	return mux
+}
+
+func (s *Store) persistConfig(ctx context.Context, w http.ResponseWriter) bool {
+	if s.pg == nil {
+		return true
+	}
+	routes, providers := s.Config()
+	if err := s.pg.SaveConfig(ctx, routes, providers); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return false
+	}
+	return true
+}
+
+func (s *Store) controlAuthorized(r *http.Request) bool {
+	if len(s.ctlToken) == 0 {
+		return false
+	}
+	const prefix = "Bearer "
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, prefix) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(auth[len(prefix):])), s.ctlToken) == 1
+}
+
+func (s *Store) latestRevision(ctx context.Context) (Revision, bool, error) {
+	if s.pg == nil {
+		rev, ok := s.CurrentRevision()
+		return rev, ok, nil
+	}
+	rev, err := s.pg.LatestRevision(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Revision{}, false, nil
+	}
+	return rev, err == nil, err
+}
+
+func parseTimeOr(raw string, fallback time.Time) time.Time {
+	if raw == "" {
+		return fallback
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t
+	}
+	if sec, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return time.Unix(sec, 0)
+	}
+	return fallback
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

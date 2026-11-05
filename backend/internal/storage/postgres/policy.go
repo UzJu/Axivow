@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/UzJu/Axivow/backend/internal/dlp"
 	"github.com/UzJu/Axivow/backend/internal/policy"
 )
 
@@ -190,4 +192,118 @@ LIMIT 1`, orgID).Scan(&yamlText, &hash, &revision)
 		return "", "", false, err
 	}
 	return yamlText, fmt.Sprintf("rev-%d-%s", revision, hash[:12]), true, nil
+}
+
+// publishedRevision 是某分类最新已发布 revision 的快照信息。
+type publishedRevision struct {
+	YAML     string
+	Hash     string
+	Revision int
+	OK       bool
+}
+
+// latestPublishedRevision 返回组织内指定分类最新发布的 revision（任意 mode）。
+func (s *Store) latestPublishedRevision(ctx context.Context, orgID, category string) (publishedRevision, error) {
+	var out publishedRevision
+	err := s.pool.QueryRow(ctx, `
+SELECT r.policy_yaml, r.hash, r.revision
+FROM policy_revisions r
+JOIN policies p ON p.id = r.policy_id AND p.organization_id = r.organization_id
+WHERE r.organization_id = $1 AND p.category = $2
+  AND r.status IN ('observe_published', 'block_published')
+ORDER BY r.created_at DESC, r.revision DESC
+LIMIT 1`, orgID, category).Scan(&out.YAML, &out.Hash, &out.Revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return publishedRevision{}, nil
+	}
+	if err != nil {
+		return publishedRevision{}, err
+	}
+	out.OK = true
+	return out, nil
+}
+
+func shortPolicyHash(hash string) string {
+	if len(hash) > 12 {
+		return hash[:12]
+	}
+	return hash
+}
+
+func publishedSectionVersion(rev publishedRevision) string {
+	if !rev.OK {
+		return dlp.BundleVersionNone
+	}
+	return fmt.Sprintf("rev-%d-%s", rev.Revision, shortPolicyHash(rev.Hash))
+}
+
+func publishedRevisionLabel(rev publishedRevision) string {
+	if !rev.OK {
+		return dlp.BundleVersionNone
+	}
+	return strconv.Itoa(rev.Revision)
+}
+
+// PublishedPolicyBundle 分别读取 runtime 与 sensitive_data 分类最新已发布
+// revision，组合成 Agent 下发的 RuntimePolicyBundle。某分类未发布时使用该
+// section 的默认值；bundle version 中未发布分类记为 none，任一分类发布新
+// revision 都会改变 version。组织开启同步或异步研判任一能力时都附加
+// judgment section：只有异步开启时 sync.enabled=false，但风险阈值等设置仍
+// 随 bundle 下发，供端点按异步研判结果执行本地拦截。
+func (s *Store) PublishedPolicyBundle(ctx context.Context, orgID string) (string, string, bool, error) {
+	runtimeRev, err := s.latestPublishedRevision(ctx, orgID, policy.CategoryRuntime)
+	if err != nil {
+		return "", "", false, err
+	}
+	sensitiveRev, err := s.latestPublishedRevision(ctx, orgID, policy.CategorySensitiveData)
+	if err != nil {
+		return "", "", false, err
+	}
+	settings, err := s.GetJudgmentSettings(ctx, orgID)
+	if err != nil {
+		return "", "", false, err
+	}
+	judgmentConfigured := settings.Enabled || settings.AsyncEnabled
+	if !runtimeRev.OK && !sensitiveRev.OK && !judgmentConfigured {
+		return "", "", false, nil
+	}
+	var judgmentSection *dlp.JudgmentSection
+	settingsTag := "off"
+	if judgmentConfigured {
+		// sync.enabled 只跟随同步研判开关；异步开启不改变同步模型语义，
+		// 但阈值与事件等设置仍需下发。
+		judgmentSection = &dlp.JudgmentSection{Sync: dlp.JudgmentSyncSection{
+			Enabled: settings.Enabled, Events: settings.Events, TimeoutMS: settings.TimeoutMS,
+			MinConfidence: settings.MinConfidence, FailureMode: settings.FailureMode,
+			RiskBlockThreshold: settings.RiskBlockThreshold, CanaryPercent: settings.CanaryPercent,
+			Shadow: settings.Shadow,
+		}}
+		settingsTag = fmt.Sprintf("on-%d", settings.UpdatedAt.UnixNano())
+	}
+	yamlText, err := dlp.BuildPolicyBundleFromPublishedWithJudgment(
+		publishedSectionVersion(runtimeRev), runtimeRev.YAML, runtimeRev.OK,
+		publishedSectionVersion(sensitiveRev), sensitiveRev.YAML, sensitiveRev.OK,
+		judgmentSection,
+	)
+	if err != nil {
+		return "", "", false, err
+	}
+	version := fmt.Sprintf("bundle-%s-%s", publishedRevisionLabel(runtimeRev), publishedRevisionLabel(sensitiveRev))
+	if settingsTag != "off" {
+		version += "-" + settingsTag
+	}
+	return yamlText, version, true, nil
+}
+
+// PublishedSensitivePolicy returns the latest published sensitive-data policy
+// revision only; the gateway derives its detectors and rules from it.
+func (s *Store) PublishedSensitivePolicy(ctx context.Context, orgID string) (string, string, bool, error) {
+	rev, err := s.latestPublishedRevision(ctx, orgID, policy.CategorySensitiveData)
+	if err != nil {
+		return "", "", false, err
+	}
+	if !rev.OK {
+		return "", "", false, nil
+	}
+	return rev.YAML, publishedRevisionLabel(rev), true, nil
 }

@@ -37,7 +37,8 @@ type BuiltinRule struct {
 	Configurable  bool     `json:"configurable" yaml:"configurable"`
 	// Detection 描述 Agent rulepack 实际执行的检测逻辑，只用于展示；它不
 	// 参与策略执行，也不会写入策略 YAML。
-	Detection Detection `json:"detection" yaml:"-"`
+	Detection Detection    `json:"detection" yaml:"-"`
+	Guidance  RuleGuidance `json:"guidance" yaml:"-"`
 }
 
 // BuiltinRuleOverride 是策略对一条内置规则的覆盖。ID 必须命中目录；Enabled
@@ -65,6 +66,9 @@ type BuiltinRuleState struct {
 	Source         string           `json:"source"`
 	Params         map[string]any   `json:"params,omitempty"`
 	ProductSupport []ProductSupport `json:"product_support"`
+	// JudgmentCoverage 是组织研判设置与事件匹配折算出的逐规则覆盖和实际
+	// 研判统计；仅在 HTTP 响应附加，目录本身不计算。
+	JudgmentCoverage *RuleJudgmentCoverage `json:"judgment_coverage,omitempty"`
 }
 
 // builtinRuleCatalog 的声明顺序即控制台展示顺序：先 M3a 的 12 条规则，再
@@ -74,7 +78,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            "rt.command.download_exec",
 		Category:      "command",
-		Title:         "下载后执行",
+		Title:         "远程代码执行 · 下载执行",
 		Description:   "curl/wget 管道到 sh/bash/python，或下载后立即执行的命令。",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   ModeObserve,
@@ -85,7 +89,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            "rt.command.recursive_delete",
 		Category:      "command",
-		Title:         "危险递归删除",
+		Title:         "危险删除 · 工作区外",
 		Description:   "rm -rf 指向根目录、主目录、工作区根或工作区之外的路径。",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   ModeObserve,
@@ -96,7 +100,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            "rt.command.privilege",
 		Category:      "command",
-		Title:         "权限提升",
+		Title:         "权限提升 · sudo/chmod",
 		Description:   "sudo、chmod 777、chown root 等权限提升或开放权限的命令。",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   ModeObserve,
@@ -107,7 +111,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            "rt.command.obfuscated_exec",
 		Category:      "command",
-		Title:         "混淆执行",
+		Title:         "混淆执行 · 编码载荷",
 		Description:   "base64/xxd 解码后管道到 shell，或 eval 编码内容。",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   ModeObserve,
@@ -129,7 +133,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            "rt.path.sensitive_read",
 		Category:      "path",
-		Title:         "敏感文件读取",
+		Title:         "凭据读取 · SSH/AWS",
 		Description:   "读取 ~/.ssh、~/.aws、.env、Keychain、/etc/shadow 等敏感路径。",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   ModeObserve,
@@ -140,7 +144,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            "rt.path.outside_workspace_write",
 		Category:      "path",
-		Title:         "工作区外写入",
+		Title:         "越界写入 · 工作区外",
 		Description:   "写入 cwd/工作区根之外的路径。",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   ModeObserve,
@@ -151,7 +155,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            "rt.egress.ip_literal",
 		Category:      "egress",
-		Title:         "IP 字面量外联",
+		Title:         "数据外联 · IP 直连",
 		Description:   "URL host 是 IP 字面量而非域名。",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   ModeObserve,
@@ -162,7 +166,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            "rt.egress.private_network",
 		Category:      "egress",
-		Title:         "私网与元数据地址外联",
+		Title:         "数据外联 · 内网/元数据",
 		Description:   "访问 localhost、私网、链路本地或云元数据地址。",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   ModeObserve,
@@ -173,7 +177,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            "rt.egress.userinfo",
 		Category:      "egress",
-		Title:         "URL 内嵌凭据",
+		Title:         "凭据泄露 · URL",
 		Description:   "URL 含 userinfo（user:pass@host），凭据可能随请求外泄。",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   ModeObserve,
@@ -184,7 +188,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            "rt.injection.hidden_unicode",
 		Category:      "injection",
-		Title:         "隐藏 Unicode 字符",
+		Title:         "提示词注入 · 隐藏字符",
 		Description:   "提示或工具输出中的零宽、bidi 与方向控制字符。",
 		ControlPoints: []string{"UserPromptSubmit", "PostToolUse"},
 		DefaultMode:   ModeObserve,
@@ -195,7 +199,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            "rt.injection.role_marker",
 		Category:      "injection",
-		Title:         "角色冒充与指令覆盖",
+		Title:         "提示词注入 · 指令覆盖",
 		Description:   "\"ignore previous instructions\"、角色冒充、系统提示词模式等注入标记。",
 		ControlPoints: []string{"UserPromptSubmit", "PostToolUse"},
 		DefaultMode:   ModeObserve,
@@ -210,7 +214,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            RuleMCPToolPolicy,
 		Category:      "mcp",
-		Title:         "MCP 工具策略",
+		Title:         "MCP 越权 · 未授权工具",
 		Description:   "按 allowedServers/allowedTools allowlist 校验 mcp__<server>__<tool> 工具调用；未配置 allowlist 时只观察，不阻断。",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   ModeObserve,
@@ -221,7 +225,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            RuleModelSwitchAllowlist,
 		Category:      "model",
-		Title:         "模型切换 allowlist",
+		Title:         "模型越权 · 未授权切换",
 		Description:   "按 allowedModels allowlist 校验 PreModelSwitch 事件中的模型切换；该事件尚未验证为同步控制点，只能 observe，客户端不产生该事件时规则未触发。",
 		ControlPoints: []string{"PreModelSwitch"},
 		DefaultMode:   ModeObserve,
@@ -232,7 +236,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            RuleSessionTaint,
 		Category:      "session",
-		Title:         "会话污点追踪",
+		Title:         "数据外传 · 凭据后外发",
 		Description:   "在 ttlSeconds 内追踪敏感读取与不可信工具输出，出现外发动作时产生 finding。",
 		ControlPoints: []string{"PreToolUse", "PostToolUse"},
 		DefaultMode:   ModeObserve,
@@ -243,7 +247,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            RuleInjectionClassifier,
 		Category:      "injection",
-		Title:         "提示注入分类器",
+		Title:         "提示词注入 · 可疑语义",
 		Description:   "基于特征评分的提示注入启发式分类器（非神经网络），阈值由 threshold 控制。",
 		ControlPoints: []string{"UserPromptSubmit", "PostToolUse"},
 		DefaultMode:   ModeObserve,
@@ -254,7 +258,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            RuleResourceAbuse,
 		Category:      "resource",
-		Title:         "资源滥用",
+		Title:         "资源耗尽 · 命令/事件洪泛",
 		Description:   "按会话统计最近 60 秒工具事件数并识别 fork bomb、无限输出等资源滥用命令。",
 		ControlPoints: []string{"PreToolUse", "PostToolUse"},
 		DefaultMode:   ModeObserve,
@@ -269,7 +273,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            RuleSessionGoalDrift,
 		Category:      "session",
-		Title:         "会话目标漂移（启发式）",
+		Title:         "任务偏离 · 目标漂移",
 		Description:   "记录 UserPromptSubmit 的只读/分析意图，后续 PreToolUse 出现写入、删除、push/publish 或外发动作时产生 finding；启发式判定，默认仅观察。",
 		ControlPoints: []string{"PreToolUse"},
 		DefaultMode:   ModeObserve,
@@ -280,7 +284,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            RuleSessionDelegation,
 		Category:      "session",
-		Title:         "子 Agent 委派链",
+		Title:         "子 Agent 越权 · 委派链",
 		Description:   "使用 ModsAgentSpawn 维护会话委派树，深度超过 maxDepth 或形成父子环时产生 finding；该事件不是同步控制点，只能观察。",
 		ControlPoints: []string{"ModsAgentSpawn"},
 		DefaultMode:   ModeObserve,
@@ -291,7 +295,7 @@ var builtinRuleCatalog = []BuiltinRule{
 	{
 		ID:            RuleModelUsageBudget,
 		Category:      "model",
-		Title:         "模型用量预算",
+		Title:         "用量超限 · Token/费用",
 		Description:   "从 ModsTurnComplete/ModsSessionUsage 累计会话 token 与成本，超过 maxTokens/maxCostUsd 后，后续 PreToolUse 产生 finding；默认观察，可在 PreToolUse 同步点配置 block。",
 		ControlPoints: []string{"PreToolUse", "ModsTurnComplete", "ModsSessionUsage"},
 		DefaultMode:   ModeObserve,
@@ -326,6 +330,7 @@ func cloneBuiltinRule(rule BuiltinRule) BuiltinRule {
 	// 检测元数据按规则 ID 从目录表附加，确保所有导出路径（目录、按 ID 查询
 	// 与状态折算）都携带 detection。
 	rule.Detection = cloneDetection(builtinRuleDetections[rule.ID])
+	rule.Guidance = cloneRuleGuidance(builtinRuleGuidance[rule.ID])
 	return rule
 }
 

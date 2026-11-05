@@ -17,6 +17,20 @@ var (
 	shadowPathRE = regexp.MustCompile(`(?i)(?:^|[\s"'=])/etc/(?:shadow|gshadow)(?:["'\s;|&]|$)`)
 )
 
+// bashReadVerbs 是实际读取文件内容（或读取后再复制/打包）的命令词。只有在
+// 这些命令的参数上，凭据路径才构成“读取”；ls/find/echo 等只列目录或提及
+// 路径的命令不算读取凭据。
+var bashReadVerbs = map[string]bool{
+	"cat": true, "tac": true, "less": true, "more": true, "head": true, "tail": true,
+	"grep": true, "egrep": true, "fgrep": true, "rg": true, "ag": true, "awk": true,
+	"sed": true, "cut": true, "sort": true, "uniq": true, "strings": true, "xxd": true,
+	"base64": true, "openssl": true, "tar": true, "unzip": true, "zip": true,
+	"cp": true, "scp": true, "rsync": true, "dd": true, "security": true,
+}
+
+// envTemplateSuffixes 是示例/模板环境文件后缀，其中不包含真实凭据。
+var envTemplateSuffixes = map[string]bool{"example": true, "template": true, "sample": true}
+
 func detectSensitiveRead(facts *facts) (string, []string, bool) {
 	var candidates []string
 	switch facts.tool {
@@ -28,7 +42,7 @@ func detectSensitiveRead(facts *facts) (string, []string, bool) {
 		if facts.command == "" {
 			return "", nil, false
 		}
-		candidates = append(candidates, facts.command)
+		candidates = append(candidates, bashSensitiveReadCandidates(facts.command)...)
 	default:
 		return "", nil, false
 	}
@@ -37,7 +51,7 @@ func detectSensitiveRead(facts *facts) (string, []string, bool) {
 	for _, candidate := range candidates {
 		for _, pattern := range []*regexp.Regexp{sshPathRE, awsPathRE, envFileRE, keychainRE, shadowPathRE} {
 			match := pattern.FindString(candidate)
-			if match == "" {
+			if match == "" || envFileIsTemplate(match) {
 				continue
 			}
 			label := trimEvidence(match)
@@ -52,6 +66,71 @@ func detectSensitiveRead(facts *facts) (string, []string, bool) {
 		return "", nil, false
 	}
 	return "reads a credential-bearing path (~/.ssh, ~/.aws, .env, Keychain, or /etc/shadow)", evidence, true
+}
+
+// bashSensitiveReadCandidates 提取 Bash 命令中实际执行读取的命令片段。只有
+// 命令词属于读取类命令时才返回片段，因此 `ls ~/.ssh`、`echo "see .env for
+// details"` 这类列目录或文本提及不会被当作读取凭据。
+func bashSensitiveReadCandidates(command string) []string {
+	var candidates []string
+	for _, segment := range shellWrappedSegments(command) {
+		start := commandStart(segment)
+		if start < 0 || start >= len(segment) {
+			continue
+		}
+		verb := strings.ToLower(baseName(strings.Trim(segment[start], `"'`)))
+		if !bashReadVerbs[verb] {
+			continue
+		}
+		candidates = append(candidates, strings.Join(segment[start:], " "))
+	}
+	return candidates
+}
+
+// shellWrappedSegments 返回命令中的简单命令片段，并展开 bash/sh/zsh -c
+// 引号内脚本（最多 8 层）。引号内空白在分词时保留，因此可以继续拆解。
+func shellWrappedSegments(command string) [][]string {
+	return appendShellWrappedSegments(nil, command, 0)
+}
+
+func appendShellWrappedSegments(out [][]string, command string, depth int) [][]string {
+	if depth > 8 {
+		return out
+	}
+	for _, segment := range shellSegments(shellTokens(command)) {
+		out = append(out, segment)
+		start := commandStart(segment)
+		if start < 0 || start >= len(segment) {
+			continue
+		}
+		switch strings.ToLower(baseName(strings.Trim(segment[start], `"'`))) {
+		case "bash", "sh", "zsh", "dash", "ksh":
+			for _, token := range segment[start+1:] {
+				if strings.ContainsAny(token, " \t\n") {
+					out = appendShellWrappedSegments(out, token, depth+1)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// envFileIsTemplate 判断 .env 匹配是否是示例/模板文件（.env.example、
+// .env.template、.env.sample），这类文件不含真实凭据。
+func envFileIsTemplate(match string) bool {
+	lower := strings.ToLower(match)
+	index := strings.Index(lower, ".env.")
+	if index < 0 {
+		return false
+	}
+	suffix := strings.TrimRight(lower[index+len(".env."):], ` "'=()/;|&,`)
+	if suffix == "" {
+		return false
+	}
+	if dot := strings.IndexByte(suffix, '.'); dot >= 0 {
+		suffix = suffix[:dot]
+	}
+	return envTemplateSuffixes[suffix]
 }
 
 func detectOutsideWorkspaceWrite(facts *facts) (string, []string, bool) {

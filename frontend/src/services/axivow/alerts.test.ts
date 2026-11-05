@@ -56,7 +56,7 @@ describe('listRuntimeAlerts', () => {
 });
 
 describe('listAlertRuleCatalog', () => {
-  it('maps builtin rule titles and detection from sensitive-protection', async () => {
+  it('maps builtin rule titles and detection from runtime-protection', async () => {
     api.request.mockResolvedValue({
       builtin_rules: [
         {
@@ -80,7 +80,7 @@ describe('listAlertRuleCatalog', () => {
     const rules = await listAlertRuleCatalog();
 
     expect(api.request).toHaveBeenCalledWith(
-      '/api/v1/sensitive-protection',
+      '/api/v1/runtime-protection',
       { method: 'GET' },
     );
     expect(rules).toEqual([

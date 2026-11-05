@@ -41,7 +41,7 @@ Axivow/
 │   ├── README.md
 │   ├── cmd/axivow-backend/           # REST API 和 Agent gRPC 服务
 │   ├── cmd/axivow-worker/            # 异步评估/扫描 Worker
-│   ├── cmd/axivow-gateway/           # 可选 AI Gateway 独立入口（规划）
+│   ├── cmd/axivow-gateway/           # AI Gateway 数据面入口
 │   └── internal/
 │       ├── app/                      # 依赖装配和用例编排
 │       ├── transport/http/           # 管理 API handlers
@@ -145,7 +145,7 @@ Axivow/
 ## 当前脚手架状态与常用命令
 
 - Agent 入口为 `agent/cmd/axivow-agent`；当前只验证进程生命周期和通用 adapter 注册骨架，Claude Code adapter 状态为 `scaffold`。
-- Backend API 当前只暴露 `/healthz` 与 `/api/v1/health` 脚手架健康检查；Worker 当前只启动并等待关闭信号。Gateway、Migrator、Protobuf gRPC 服务、数据库与队列均未实现。
+- Backend API 当前只暴露 `/healthz` 与 `/api/v1/health` 脚手架健康检查；Worker 当前只启动并等待关闭信号。AI Gateway（`backend/internal/gateway`、`backend/cmd/axivow-gateway`）已实现 P0–P3；Migrator、Protobuf gRPC 服务、数据库与队列均未实现。
 - Frontend 已有可启动的 React Console 壳、占位路由、API Client 和共享 UI 包；页面未连接实际 Backend 业务 API。
 - 本地命令：`make build-agent`、`make build-backend`、`make build-worker`；前端安装依赖后运行 `cd frontend && pnpm dev` 或 `pnpm build`。`make build` 会构建上述 Go 程序及前端。
 - 安装前端依赖需 Node.js 26 LTS、pnpm 12；网络可用后先在 `frontend/` 生成并提交 `pnpm-lock.yaml`，再使用 `pnpm install --frozen-lockfile`；不提交构建产物或 `node_modules`。

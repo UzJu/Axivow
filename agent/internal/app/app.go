@@ -19,11 +19,14 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/enrollment"
 	"github.com/UzJu/Axivow/agent/internal/integration"
+	"github.com/UzJu/Axivow/agent/internal/judgebridge"
 	"github.com/UzJu/Axivow/agent/internal/modsbridge"
+	"github.com/UzJu/Axivow/agent/internal/platform"
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 	"github.com/UzJu/Axivow/agent/internal/spool"
 	"github.com/UzJu/Axivow/agent/internal/transport"
@@ -60,6 +63,11 @@ type App struct {
 	snapshotMu    sync.Mutex
 	lastSnapshots []*agentv1.AssetSnapshot
 
+	// assetIndex resolves Skill tool events to assets discovered by
+	// discoveryLoop for the same product. Discovery replaces one product at a
+	// time; event conversion only reads it.
+	assetIndex *assetIndex
+
 	// scanNow asks discoveryLoop to run a pass immediately. Buffered so a
 	// command never blocks the control stream.
 	scanNow chan struct{}
@@ -84,6 +92,7 @@ func New(logger *slog.Logger, version string, cfg config.Config, configPath stri
 		runByID:     map[string]string{},
 		modsSynthID: "synthetic-mods-" + newRunID(),
 		adapters:    registry,
+		assetIndex:  newAssetIndex(),
 		scanNow:     make(chan struct{}, 1),
 	}
 }
@@ -170,6 +179,9 @@ func (a *App) Run(ctx context.Context) error {
 	a.stop = cancel
 	ctx = runCtx
 	a.logFullDiskAccess()
+	// The helper cannot reach the Backend itself: the daemon keeps the token and
+	// publishes session risk to the shared cache the helper reads per hook.
+	a.startSessionRiskPoller(ctx)
 
 	conn, err := a.dial(identity.AgentToken)
 	if err != nil {
@@ -207,6 +219,11 @@ func (a *App) Run(ctx context.Context) error {
 		client.SetStatus("degraded")
 	} else {
 		defer closeMods()
+	}
+	if closeJudge, err := a.startJudgeBridge(ctx); err != nil {
+		a.logger.Warn("Judge bridge 不可用，同步语义研判将回退本地规则", "error", err)
+	} else {
+		defer closeJudge()
 	}
 
 	client.SetCapabilities(a.aggregateCapabilities(a.capabilityHome()))
@@ -280,6 +297,121 @@ func (a *App) dial(agentToken string) (*grpc.ClientConn, error) {
 			grpc.MaxCallSendMsgSize(8<<20),
 		),
 	)
+}
+
+// startJudgeBridge starts the loopback bridge used by the per-user helper for
+// synchronous adjudication. The helper only sees a capability and URL; the
+// daemon keeps the Backend token and the gRPC connection.
+func (a *App) startJudgeBridge(ctx context.Context) (func(), error) {
+	if a.client == nil {
+		return nil, errors.New("Judge bridge 需要已建立的 Backend 连接")
+	}
+	statePath := filepath.Join(filepath.Dir(a.config.PolicyCachePath()), "judge-bridge.json")
+	capability, err := judgebridge.NewCapability()
+	if err != nil {
+		return nil, err
+	}
+	srv, err := judgebridge.Start(judgebridge.Options{
+		Addr:       "127.0.0.1:0",
+		Capability: capability,
+		Handler:    a.judgeRemote,
+	})
+	if err != nil {
+		return nil, err
+	}
+	state := judgebridge.State{URL: srv.URL(), Capability: srv.Capability()}
+	if err := judgebridge.SaveState(statePath, state); err != nil {
+		a.logger.Warn("写入 Judge bridge 状态失败", "error", err)
+	} else {
+		a.writeUserJudgeBridgeStates(state)
+	}
+	a.logger.Info("Judge bridge 已启动", "url", srv.URL())
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	return func() { _ = srv.Close() }, nil
+}
+
+func (a *App) judgeRemote(ctx context.Context, req judgebridge.Request) (judgebridge.Response, error) {
+	if a.client == nil {
+		return judgebridge.Response{}, errors.New("Backend 连接不可用")
+	}
+	protoReq := &agentv1.JudgeRuntimeEventRequest{
+		RequestId:      req.RequestID,
+		PolicyVersion:  req.PolicyVersion,
+		RuleId:         req.RuleID,
+		ControlPoint:   req.ControlPoint,
+		CurrentEventId: req.CurrentEventID,
+		DeadlineUnixNano: time.Now().Add(
+			time.Duration(req.DeadlineMS) * time.Millisecond,
+		).UnixNano(),
+	}
+	if req.DeadlineMS <= 0 {
+		protoReq.DeadlineUnixNano = time.Now().Add(2 * time.Second).UnixNano()
+	}
+	for _, event := range req.Events {
+		fields, err := structpb.NewStruct(event.Normalized)
+		if err != nil {
+			fields = &structpb.Struct{}
+		}
+		protoReq.Events = append(protoReq.Events, &agentv1.RuntimeEvent{
+			EventId:             event.EventID,
+			Sequence:            event.Sequence,
+			AgentProduct:        event.AgentProduct,
+			ProductVersion:      event.ProductVersion,
+			AdapterVersion:      event.AdapterVersion,
+			Surface:             event.Surface,
+			NativeEventName:     event.NativeEventName,
+			NativeSchemaVersion: event.NativeSchemaVersion,
+			SessionId:           event.NativeSessionID,
+			NativeSessionId:     event.NativeSessionID,
+			NativeAgentId:       event.NativeAgentID,
+			NativeToolId:        event.NativeToolID,
+			OsUserId:            event.OSUserID,
+			AgentInstanceId:     event.AgentInstanceID,
+			NormalizedFields:    fields,
+			ObservedAtUnixNano:  event.ObservedAt.UnixNano(),
+		})
+	}
+	resp, err := a.client.Judge(ctx, protoReq)
+	if err != nil {
+		return judgebridge.Response{}, err
+	}
+	return judgebridge.Response{
+		Verdict:           resp.Verdict,
+		RiskScore:         int(resp.RiskScore),
+		Confidence:        resp.Confidence,
+		Categories:        resp.Categories,
+		Rationale:         resp.Rationale,
+		RecommendedAction: resp.RecommendedAction,
+		ErrorCode:         resp.ErrorCode,
+		LatencyMS:         resp.LatencyMs,
+		ModelProfile:      resp.ModelProfile,
+		PromptVersion:     resp.PromptVersion,
+		JudgmentID:        resp.JudgmentId,
+		AlertID:           resp.AlertId,
+		EffectiveAction:   resp.EffectiveAction,
+		Enforceable:       resp.Enforceable,
+		Shadow:            resp.Shadow,
+		SemanticsVersion:  resp.SemanticsVersion,
+	}, nil
+}
+
+// writeUserJudgeBridgeStates copies the bridge state into each user's
+// ~/.axivow directory. The helper runs as that user and cannot read the
+// root-owned shared state.
+func (a *App) writeUserJudgeBridgeStates(state judgebridge.State) {
+	for _, home := range a.discoveryHomes() {
+		path := judgebridge.StatePath(home)
+		if err := judgebridge.SaveState(path, state); err != nil {
+			a.logger.Warn("写入用户 Judge bridge 状态失败", "home", home, "error", err)
+			continue
+		}
+		if err := platform.ChownToHomeOwner(path, home); err != nil {
+			a.logger.Warn("设置用户 Judge bridge 状态属主失败", "home", home, "error", err)
+		}
+	}
 }
 
 // startModsBridge starts the loopback Mods bridge and returns a closer. The

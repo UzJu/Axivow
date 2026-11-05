@@ -3,6 +3,7 @@ package modsbridge
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -83,6 +84,136 @@ func TestParseEventInvalid(t *testing.T) {
 		}
 		if parsed.Envelope == nil || parsed.Payload == nil {
 			t.Fatalf("%q 应返回空映射而不是 nil", body)
+		}
+	}
+}
+
+func TestParseEventIdentity(t *testing.T) {
+	home := t.TempDir()
+	body, err := json.Marshal(map[string]any{
+		"schema":    "axivow.claudecode.mods/v2",
+		"event":     "session.start",
+		"sessionId": "session-1",
+		"identity":  map[string]any{"home": home, "os_user_id": "501"},
+		"payload":   map[string]any{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed := ParseEvent("session.start", body)
+	if !parsed.Identity.Present {
+		t.Fatal("identity 块存在时 Present 应为 true")
+	}
+	if parsed.Identity.Home != filepath.Clean(home) {
+		t.Fatalf("home = %q，期望 %q", parsed.Identity.Home, filepath.Clean(home))
+	}
+	if parsed.Identity.OSUserID != "501" {
+		t.Fatalf("os_user_id = %q", parsed.Identity.OSUserID)
+	}
+	if parsed.Identity.HomeInvalid || parsed.Identity.OSUserIDInvalid {
+		t.Fatalf("合法身份不应标记 invalid: %+v", parsed.Identity)
+	}
+}
+
+func TestParseEventLegacyEnvelopeHasNoIdentity(t *testing.T) {
+	body := []byte(`{"schema":"axivow.claudecode.mods/v1","event":"tool.call","sessionId":"s-1","payload":{"tool":"Bash"}}`)
+	parsed := ParseEvent("tool.call", body)
+	if parsed.Identity.Present {
+		t.Fatalf("旧版信封不应有 identity 块: %+v", parsed.Identity)
+	}
+	if parsed.Identity.Home != "" || parsed.Identity.OSUserID != "" {
+		t.Fatalf("旧版信封不得推导身份: %+v", parsed.Identity)
+	}
+}
+
+func TestParseEventIdentityEmptyMeansNotObserved(t *testing.T) {
+	body := []byte(`{"event":"tool.call","identity":{"home":null,"os_user_id":null},"payload":{}}`)
+	parsed := ParseEvent("tool.call", body)
+	if !parsed.Identity.Present {
+		t.Fatal("显式 identity 块（即使值为 null）应标记 Present")
+	}
+	if parsed.Identity.Home != "" || parsed.Identity.OSUserID != "" {
+		t.Fatalf("null 身份字段不应变成空串以外的值: %+v", parsed.Identity)
+	}
+	if parsed.Identity.HomeInvalid || parsed.Identity.OSUserIDInvalid {
+		t.Fatalf("null 表示未观察，不是非法值: %+v", parsed.Identity)
+	}
+}
+
+func TestParseEventIdentityRejectsInvalidValues(t *testing.T) {
+	cases := []struct {
+		name     string
+		identity map[string]any
+		check    func(t *testing.T, identity Identity)
+	}{
+		{
+			name:     "relative home",
+			identity: map[string]any{"home": "relative/home"},
+			check: func(t *testing.T, identity Identity) {
+				if !identity.HomeInvalid || identity.Home != "" {
+					t.Fatalf("相对路径 home 应标 invalid: %+v", identity)
+				}
+			},
+		},
+		{
+			name:     "oversize home",
+			identity: map[string]any{"home": "/" + strings.Repeat("a", MaxHomePathChars)},
+			check: func(t *testing.T, identity Identity) {
+				if !identity.HomeInvalid {
+					t.Fatalf("超长 home 应标 invalid: %+v", identity)
+				}
+			},
+		},
+		{
+			name:     "oversize uid",
+			identity: map[string]any{"os_user_id": strings.Repeat("1", 65)},
+			check: func(t *testing.T, identity Identity) {
+				if !identity.OSUserIDInvalid || identity.OSUserID != "" {
+					t.Fatalf("超长 os_user_id 应标 invalid: %+v", identity)
+				}
+			},
+		},
+		{
+			name:     "uid with spaces",
+			identity: map[string]any{"os_user_id": "501 root"},
+			check: func(t *testing.T, identity Identity) {
+				if !identity.OSUserIDInvalid {
+					t.Fatalf("含空格的 os_user_id 应标 invalid: %+v", identity)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{
+				"event":    "tool.call",
+				"identity": tc.identity,
+				"payload":  map[string]any{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed := ParseEvent("tool.call", body)
+			if !parsed.Identity.Present {
+				t.Fatal("identity 块存在时 Present 应为 true")
+			}
+			tc.check(t, parsed.Identity)
+		})
+	}
+}
+
+func TestParseEventIdentityWrongShapeIsPresent(t *testing.T) {
+	// 键存在但形状不对时应视为新信封的身份缺口，而不是 legacy。
+	for _, body := range []string{
+		`{"event":"tool.call","identity":"unknown","payload":{}}`,
+		`{"event":"tool.call","identity":null,"payload":{}}`,
+	} {
+		parsed := ParseEvent("tool.call", []byte(body))
+		if !parsed.Identity.Present {
+			t.Fatalf("%s 应保留 identity 键存在的事实", body)
+		}
+		if parsed.Identity.Home != "" || parsed.Identity.OSUserID != "" {
+			t.Fatalf("%s 不应推导身份: %+v", body, parsed.Identity)
 		}
 	}
 }

@@ -20,6 +20,10 @@ import {
 import { scopeLabel } from '@/components/AIInventory/model';
 import { SkillPreviewDrawer } from '@/components/AIInventory/skill-preview';
 import AssessmentCreateDrawer from '@/components/AssessmentCreateDrawer';
+import { AssetRiskBadge } from '@/components/AssetRisk/AssetRiskBadge';
+import AssetRiskPanel from '@/components/AssetRisk/AssetRiskPanel';
+import { aggregateAssetRisks, riskApplicableIDs } from '@/components/AssetRisk/model';
+import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
 import type { Asset, AssetDetail, List } from '@/services/ant-design-pro/api';
 import { getAsset } from '@/services/ant-design-pro/api';
 import type { Run } from '@/services/axivow/assessments';
@@ -99,6 +103,22 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
       .toLowerCase()
       .includes(query.toLowerCase()),
   );
+  const {
+    summaries: riskSummaries,
+    loading: riskLoading,
+    error: riskError,
+    reload: reloadRisks,
+  } = useAssetRiskSummaries(
+    riskApplicableIDs(
+      assets.map((asset) => ({
+        asset_id: asset.id,
+        asset_type: asset.asset_type,
+      })),
+    ),
+  );
+  const riskIndex = new Map(
+    riskSummaries.map((item) => [item.asset_id, item]),
+  );
 
   const openDetail = async (asset: CatalogAsset) => {
     setDetail(null);
@@ -153,6 +173,20 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
       </Space>
       {error && (
         <Typography.Paragraph type="danger">{error}</Typography.Paragraph>
+      )}
+      {riskError && (
+        <Alert
+          type="warning"
+          showIcon
+          title="风险摘要加载失败"
+          description={`${riskError}。风险列显示“风险未加载”，不代表资产无风险。`}
+          action={
+            <Button size="small" onClick={reloadRisks}>
+              重试
+            </Button>
+          }
+          style={{ marginBottom: 16 }}
+        />
       )}
       <Table<CatalogAsset>
         loading={loading}
@@ -209,6 +243,22 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
                 </Tag>
               </Space>
             ),
+          },
+          {
+            title: '风险',
+            width: 230,
+            render: (_, asset) => {
+              const summary = riskIndex.get(asset.id);
+              return (
+                <AssetRiskBadge
+                  aggregate={
+                    summary ? aggregateAssetRisks([summary]) : undefined
+                  }
+                  loading={riskLoading}
+                  error={riskError}
+                />
+              );
+            },
           },
           { title: '创建时间', dataIndex: 'created_at', width: 180 },
           {
@@ -276,6 +326,10 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
                   children: detail.created_at,
                 },
               ]}
+            />
+            <AssetRiskPanel
+              assetId={detail.id}
+              initialSummary={riskIndex.get(detail.id)}
             />
             {detail.asset_type === 'skill' && (
               <Space wrap>

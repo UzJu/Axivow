@@ -1,13 +1,6 @@
-import type {
-  SensitiveDetector,
-  SensitiveProtection,
-  SensitiveRule,
-} from '@/services/ant-design-pro/api';
-import {
-  getSensitiveProtection,
-  publishSensitiveProtection,
-  saveSensitiveProtection,
-} from '@/services/ant-design-pro/api';
+import { request } from '@umijs/max';
+import type { SensitiveRule } from '@/services/ant-design-pro/api';
+import { mutationHeaders } from './mutations';
 
 /**
  * 运行时防护目录契约：
@@ -79,6 +72,75 @@ const PRODUCT_SUPPORT_STATUSES: readonly ProductSupportStatus[] = [
   'unsupported',
 ];
 
+/**
+ * AI 兜底同步覆盖状态（GET /runtime-protection 的 judgment_coverage.sync_status）。
+ * 覆盖只表示 AI 可能在该控制点提供建议，不代表已检出或已排除风险。
+ */
+export type JudgmentSyncStatus =
+  | 'covered'
+  | 'shadow'
+  | 'partial'
+  | 'uncovered'
+  | 'disabled'
+  | 'not_applicable'
+  | 'unknown';
+
+export const JUDGMENT_SYNC_STATUSES: readonly JudgmentSyncStatus[] = [
+  'covered',
+  'shadow',
+  'partial',
+  'uncovered',
+  'disabled',
+  'not_applicable',
+  'unknown',
+];
+
+/** 异步 AI 研判的服务端状态；旧 Backend 不返回时按 unknown（未上报）处理。 */
+export type JudgmentAsyncStatus = 'available' | 'disabled' | 'unknown';
+
+/** 单条规则在单个产品上的 AI 兜底覆盖。status 保留后端原文，未知值不猜测。 */
+export type JudgmentProductCoverage = {
+  product: string;
+  status: string;
+  control_points: string[];
+  matched_events: string[];
+  reason?: string;
+};
+
+/** 实际研判次数统计；缺失表示未上报，不能伪造为 0。 */
+export type JudgmentStats = {
+  total: number;
+  succeeded: number;
+  failed: number;
+  undetermined: number;
+  skipped: number;
+  last_judged_at?: string;
+};
+
+/**
+ * 单条内置规则的 AI 兜底覆盖。旧 Backend 不返回时为 undefined，页面必须显示
+ * “未上报”，不能推断为“未覆盖”。products/stats 缺失同样保留为 undefined。
+ */
+export type JudgmentCoverage = {
+  sync_status: JudgmentSyncStatus;
+  async_status: JudgmentAsyncStatus;
+  decision_points: string[];
+  matched_events: string[];
+  products?: JudgmentProductCoverage[];
+  stats?: JudgmentStats;
+};
+
+/** 顶层 judgment：Agent 命中后异步 AI 研判的服务端状态摘要。 */
+export type RuntimeJudgmentSummary = {
+  sync_enabled: boolean;
+  async_enabled?: boolean;
+  async_available?: boolean;
+  shadow: boolean;
+  events: string[];
+  updated_at?: string;
+  async_status: JudgmentAsyncStatus;
+};
+
 /** 检测方法：确定性规则匹配或启发式加权打分。 */
 export type RuleDetectionMethod = 'deterministic' | 'heuristic';
 
@@ -97,8 +159,17 @@ const RULE_DETECTION_METHODS: readonly RuleDetectionMethod[] = [
   'heuristic',
 ];
 
+/** 后端统一维护的规则原理与攻击说明；只展示，不参与策略执行。 */
+export type RuntimeRuleGuidance = {
+  objective: string;
+  attack_principle: string;
+  attack_methods: { title: string; description: string }[];
+  defense_mechanism: string;
+  examples: { title: string; content: string }[];
+};
+
 /**
- * 内置运行时规则（M3 契约 §5）。后端在 GET /sensitive-protection 的
+ * 内置运行时规则（M3 契约 §5）。后端在 GET /runtime-protection 的
  * builtin_rules[] 中返回目录与当前覆盖；`mode` 为空表示跟随规则默认。
  * `params` 是 M3b 加入的规则参数（GET 返回当前值；缺省时按契约默认值展示）。
  * `product_support` 是逐产品能力；旧 Backend 不返回时为 undefined，此时
@@ -121,10 +192,13 @@ export type BuiltinRule = {
   params?: RuleParams;
   product_support?: ProductSupport[];
   detection?: RuntimeRuleDetection;
+  guidance?: RuntimeRuleGuidance;
+  /** AI 兜底覆盖；缺失表示服务端未上报，不能推断为未覆盖。 */
+  judgment_coverage?: JudgmentCoverage;
 };
 
 /**
- * PUT /sensitive-protection 的 builtin_rules[] 覆盖项；未列出的规则回到默认值。
+ * PUT /runtime-protection 的 builtin_rules[] 覆盖项；未列出的规则回到默认值。
  * `params` 只在配置与默认值不同时提交。
  */
 export type BuiltinRuleOverride = {
@@ -251,8 +325,7 @@ export function normalizeProductSupport(
   const seen = new Set<string>();
   for (const item of raw) {
     if (!isPlainObject(item)) continue;
-    const product =
-      typeof item.product === 'string' ? item.product.trim() : '';
+    const product = typeof item.product === 'string' ? item.product.trim() : '';
     if (!product || seen.has(product)) continue;
     seen.add(product);
     const status = PRODUCT_SUPPORT_STATUSES.includes(
@@ -272,6 +345,118 @@ export function normalizeProductSupport(
     });
   }
   return out;
+}
+
+/**
+ * 归一化 AI 研判同步状态：只接受契约内的取值，未知值一律按 unknown（未上报）
+ * 处理，不猜测为已覆盖或未覆盖。
+ */
+export function normalizeJudgmentSyncStatus(
+  value: unknown,
+): JudgmentSyncStatus {
+  return JUDGMENT_SYNC_STATUSES.includes(value as JudgmentSyncStatus)
+    ? (value as JudgmentSyncStatus)
+    : 'unknown';
+}
+
+/** 异步研判状态只接受 available / disabled，其余（含缺失）按 unknown 处理。 */
+export function normalizeJudgmentAsyncStatus(
+  value: unknown,
+): JudgmentAsyncStatus {
+  return value === 'available' || value === 'disabled' ? value : 'unknown';
+}
+
+function nonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+/** 研判统计：total 缺失或非法时整段按未上报处理，不伪造 0。 */
+function normalizeJudgmentStats(raw: unknown): JudgmentStats | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const total = nonNegativeNumber(raw.total);
+  if (total === undefined) return undefined;
+  const lastJudgedAt =
+    typeof raw.last_judged_at === 'string' && raw.last_judged_at.trim()
+      ? raw.last_judged_at.trim()
+      : undefined;
+  return {
+    total,
+    succeeded: nonNegativeNumber(raw.succeeded) ?? 0,
+    failed: nonNegativeNumber(raw.failed) ?? 0,
+    undetermined: nonNegativeNumber(raw.undetermined) ?? 0,
+    skipped: nonNegativeNumber(raw.skipped) ?? 0,
+    ...(lastJudgedAt ? { last_judged_at: lastJudgedAt } : {}),
+  };
+}
+
+/** 逐产品 AI 覆盖：未声明的数组按未上报处理；未知状态保留原文。 */
+function normalizeJudgmentProducts(
+  raw: unknown,
+): JudgmentProductCoverage[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: JudgmentProductCoverage[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!isPlainObject(item)) continue;
+    const product = typeof item.product === 'string' ? item.product.trim() : '';
+    if (!product || seen.has(product)) continue;
+    seen.add(product);
+    const status =
+      typeof item.status === 'string' && item.status.trim()
+        ? item.status.trim()
+        : 'unknown';
+    const reason =
+      typeof item.reason === 'string' && item.reason.trim()
+        ? item.reason.trim()
+        : undefined;
+    out.push({
+      product,
+      status,
+      control_points: normalizeTagValues(item.control_points),
+      matched_events: normalizeTagValues(item.matched_events),
+      ...(reason ? { reason } : {}),
+    });
+  }
+  return out;
+}
+
+/** 非对象（旧 Backend 或畸形数据）返回 undefined，页面显示“未上报”。 */
+export function normalizeJudgmentCoverage(
+  raw: unknown,
+): JudgmentCoverage | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const products = normalizeJudgmentProducts(raw.products);
+  const stats = normalizeJudgmentStats(raw.stats);
+  return {
+    sync_status: normalizeJudgmentSyncStatus(raw.sync_status),
+    async_status: normalizeJudgmentAsyncStatus(raw.async_status),
+    decision_points: normalizeTagValues(raw.decision_points),
+    matched_events: normalizeTagValues(raw.matched_events),
+    ...(products ? { products } : {}),
+    ...(stats ? { stats } : {}),
+  };
+}
+
+/** 顶层 judgment：非对象或未返回时为 undefined，不能推断异步研判已启用。 */
+export function normalizeRuntimeJudgment(
+  raw: unknown,
+): RuntimeJudgmentSummary | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const updatedAt =
+    typeof raw.updated_at === 'string' && raw.updated_at.trim()
+      ? raw.updated_at.trim()
+      : undefined;
+  return {
+    sync_enabled: raw.sync_enabled === true,
+    async_enabled: raw.async_enabled === true,
+    async_available: raw.async_available === true,
+    shadow: raw.shadow === true,
+    events: normalizeTagValues(raw.events),
+    async_status: normalizeJudgmentAsyncStatus(raw.async_status),
+    ...(updatedAt ? { updated_at: updatedAt } : {}),
+  };
 }
 
 /**
@@ -302,6 +487,41 @@ export function normalizeRuleDetection(
     signals: normalizeList(raw.signals),
     limitations: normalizeList(raw.limitations),
   };
+}
+
+/** 旧服务端缺失或畸形的说明不补造；仅接收纯文本结构。 */
+export function normalizeRuleGuidance(
+  raw: unknown,
+): RuntimeRuleGuidance | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const text = (value: unknown) =>
+    typeof value === 'string' ? value.trim() : '';
+  const entries = (value: unknown) =>
+    Array.isArray(value) ? value.filter(isPlainObject) : [];
+  const result: RuntimeRuleGuidance = {
+    objective: text(raw.objective),
+    attack_principle: text(raw.attack_principle),
+    attack_methods: entries(raw.attack_methods)
+      .map((item) => ({
+        title: text(item.title),
+        description: text(item.description),
+      }))
+      .filter((item) => item.title && item.description),
+    defense_mechanism: text(raw.defense_mechanism),
+    examples: entries(raw.examples)
+      .map((item) => ({
+        title: text(item.title),
+        content: text(item.content),
+      }))
+      .filter((item) => item.title && item.content),
+  };
+  return result.objective ||
+    result.attack_principle ||
+    result.defense_mechanism ||
+    result.attack_methods.length ||
+    result.examples.length
+    ? result
+    : undefined;
 }
 
 /** 标签输入归一化：去空白、去空项、去重，保留通配符原文。 */
@@ -387,7 +607,9 @@ function paramsDifferFromDefaults(ruleId: string, params: RuleParams): boolean {
         left.some((value, index) => value !== right[index])
       );
     }
-    return normalizeNumberValue(params[field.key], field) !== defaults[field.key];
+    return (
+      normalizeNumberValue(params[field.key], field) !== defaults[field.key]
+    );
   });
 }
 
@@ -543,11 +765,33 @@ export function builtinRuleValidationIssues(
   return issues;
 }
 
-export type RuntimeProtectionConfig = Omit<SensitiveProtection, 'rules'> & {
+/**
+ * 运行时防护策略（GET /api/v1/runtime-protection）。与敏感信息防护各自拥有
+ * 独立的 policy、revision、status 和 mode；这里只有内置规则目录与作用范围，
+ * 不包含 detectors/rules。
+ */
+export type RuntimeProtectionConfig = {
+  policy_id: string;
+  policy_name: string;
+  mode: ProtectionMode;
+  status: string;
+  current_revision: number;
   scope?: { products?: string[] };
-  rules: RuntimeRule[];
   /** 旧 Backend 不返回该字段；undefined 表示无法读取内置规则目录。 */
   builtin_rules?: BuiltinRule[];
+  /** 顶层异步研判摘要；旧 Backend 不返回时为 undefined，页面显示“未上报”。 */
+  judgment?: RuntimeJudgmentSummary;
+};
+
+export type RuntimeProtectionSaveResult = {
+  policy_id: string;
+  revision: number;
+  hash: string;
+  yaml: string;
+};
+
+export type RuntimeProtectionPublishResult = {
+  status: string;
 };
 
 /** 只接受契约允许的三种取值，未知值一律按“继承全局”处理。 */
@@ -577,6 +821,8 @@ function normalizeBuiltinRule(raw: unknown): BuiltinRule | null {
     (rawParams ? { ...rawParams } : undefined);
   const productSupport = normalizeProductSupport(item.product_support);
   const detection = normalizeRuleDetection(item.detection);
+  const guidance = normalizeRuleGuidance(item.guidance);
+  const judgmentCoverage = normalizeJudgmentCoverage(item.judgment_coverage);
   return {
     id: item.id,
     category: typeof item.category === 'string' ? item.category : '',
@@ -591,13 +837,17 @@ function normalizeBuiltinRule(raw: unknown): BuiltinRule | null {
     severity: typeof item.severity === 'string' ? item.severity : '',
     implemented,
     configurable:
-      item.configurable === undefined ? implemented : item.configurable === true,
+      item.configurable === undefined
+        ? implemented
+        : item.configurable === true,
     enabled: item.enabled === undefined ? true : item.enabled === true,
     mode,
     source,
     params,
     ...(productSupport ? { product_support: productSupport } : {}),
     ...(detection ? { detection } : {}),
+    ...(guidance ? { guidance } : {}),
+    ...(judgmentCoverage ? { judgment_coverage: judgmentCoverage } : {}),
   };
 }
 
@@ -641,8 +891,9 @@ export function builtinRuleOverrides(
         mode,
       };
       if (paramsDiffers) {
-        override.params =
-          normalizeBuiltinRuleParams(rule.id, rawParams) ?? { ...rawParams };
+        override.params = normalizeBuiltinRuleParams(rule.id, rawParams) ?? {
+          ...rawParams,
+        };
       }
       overrides.push(override);
     }
@@ -660,50 +911,90 @@ export function effectiveRuleMode(
     : policyMode;
 }
 
-/** GET /api/v1/sensitive-protection，并归一化规则模式与内置规则目录。 */
-export async function getRuntimeProtection(): Promise<RuntimeProtectionConfig> {
-  const data = (await getSensitiveProtection()) as RuntimeProtectionConfig;
-  const builtinRules = normalizeBuiltinRules(data.builtin_rules);
+function normalizeScope(raw: unknown): { products: string[] } | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  return { products: normalizeTagValues(raw.products) };
+}
+
+/**
+ * 归一化 GET /api/v1/runtime-protection。只保留运行时防护自己的字段：
+ * 即使过渡期 Backend 仍返回 detectors/rules，也不进入运行时模块。
+ */
+export function normalizeRuntimeProtectionConfig(
+  raw: unknown,
+): RuntimeProtectionConfig {
+  const data = isPlainObject(raw) ? raw : {};
   const config: RuntimeProtectionConfig = {
-    ...data,
+    policy_id: typeof data.policy_id === 'string' ? data.policy_id : '',
+    policy_name: typeof data.policy_name === 'string' ? data.policy_name : '',
     mode: data.mode === 'block' ? 'block' : 'observe',
-    rules: (data.rules ?? []).map((rule) => ({
-      ...rule,
-      mode: normalizeRuleMode(rule.mode),
-    })),
+    status: typeof data.status === 'string' ? data.status : '',
+    current_revision:
+      typeof data.current_revision === 'number' &&
+      Number.isFinite(data.current_revision)
+        ? data.current_revision
+        : 0,
   };
+  const scope = normalizeScope(data.scope);
+  if (scope) config.scope = scope;
+  const builtinRules = normalizeBuiltinRules(data.builtin_rules);
   if (builtinRules) {
     config.builtin_rules = builtinRules;
-  } else {
-    delete config.builtin_rules;
+  }
+  const judgment = normalizeRuntimeJudgment(data.judgment);
+  if (judgment) {
+    config.judgment = judgment;
   }
   return config;
 }
 
 /**
- * PUT /api/v1/sensitive-protection：保存草稿版本。
- * 必须原样回传 detectors，目录页不编辑检测器；rules 上携带规则级 mode，
- * builtin_rules 为内置规则覆盖（空数组表示全部回到默认值）。
- * 生成的客户端类型暂未包含 builtin_rules，这里沿用其 CSRF 与请求封装透传。
+ * GET /api/v1/runtime-protection。运行时防护只读取内置规则目录，
+ * 不再从 /sensitive-protection 借用 detectors/rules。
+ */
+export async function getRuntimeProtection(): Promise<RuntimeProtectionConfig> {
+  const data = await request<unknown>('/api/v1/runtime-protection', {
+    method: 'GET',
+  });
+  return normalizeRuntimeProtectionConfig(data);
+}
+
+/**
+ * PUT /api/v1/runtime-protection：保存运行时防护草稿版本。
+ * 只提交 mode、scope 和 builtin_rules；检测器与 DLP 规则属于敏感信息防护，
+ * 两个模块不会互相清空。builtin_rules 为全量覆盖（空数组表示全部回默认）。
  */
 export async function saveRuntimeProtection(config: {
   mode: ProtectionMode;
-  detectors: SensitiveDetector[];
-  rules: RuntimeRule[];
+  scope?: { products?: string[] };
   builtinRules: BuiltinRuleOverride[];
-}) {
-  const body = {
+}): Promise<RuntimeProtectionSaveResult> {
+  const body: {
+    mode: ProtectionMode;
+    scope?: { products?: string[] };
+    builtin_rules: BuiltinRuleOverride[];
+  } = {
     mode: config.mode,
-    detectors: config.detectors,
-    rules: config.rules,
     builtin_rules: config.builtinRules,
   };
-  return saveSensitiveProtection(
-    body as Parameters<typeof saveSensitiveProtection>[0],
-  );
+  if (config.scope) body.scope = config.scope;
+  return request<RuntimeProtectionSaveResult>('/api/v1/runtime-protection', {
+    method: 'PUT',
+    data: body,
+    headers: await mutationHeaders(),
+  });
 }
 
-/** POST /api/v1/sensitive-protection/publish：发布当前草稿版本。 */
-export async function publishRuntimeProtection(mode: ProtectionMode) {
-  return publishSensitiveProtection(mode);
+/** POST /api/v1/runtime-protection/publish：只发布运行时防护策略。 */
+export async function publishRuntimeProtection(
+  mode: ProtectionMode,
+): Promise<RuntimeProtectionPublishResult> {
+  return request<RuntimeProtectionPublishResult>(
+    '/api/v1/runtime-protection/publish',
+    {
+      method: 'POST',
+      data: { mode },
+      headers: await mutationHeaders(),
+    },
+  );
 }
