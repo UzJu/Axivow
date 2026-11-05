@@ -62,16 +62,34 @@ func (c *Client) Evaluate(ctx context.Context, task, hash string, archive []byte
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.http.Do(req)
 	if err != nil {
-		return Observation{}, errors.New("Runner 不可用")
+		return Observation{}, ErrUnavailable
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return Observation{}, errors.New("Runner 拒绝或未完成任务")
+	if err := resultStatusError(res.StatusCode); err != nil {
+		return Observation{}, err
 	}
 	var result Observation
 	decoder := json.NewDecoder(io.LimitReader(res.Body, 1<<20))
-	if decoder.Decode(&result) != nil || result.ContentHash != hash {
-		return Observation{}, errors.New("Runner 结果无效")
+	if decoder.Decode(&result) != nil {
+		return Observation{}, ErrInvalidResult
+	}
+	if err := ValidateObservation(result, hash); err != nil {
+		return Observation{}, err
 	}
 	return result, nil
+}
+
+// resultStatusError 把 Runner 的 HTTP 状态映射为稳定错误分类。200 之外
+// 的响应不解析正文：Worker 只需据此决定退避、重试或丢弃。
+func resultStatusError(status int) error {
+	switch status {
+	case http.StatusOK:
+		return nil
+	case http.StatusTooManyRequests:
+		return ErrBusy
+	case http.StatusServiceUnavailable:
+		return ErrUnavailable
+	default:
+		return ErrInvalidResult
+	}
 }

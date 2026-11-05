@@ -149,7 +149,7 @@ func (w *AssessmentWorker) evaluate(ctx context.Context, run assessment.Run) ([]
 				continue
 			}
 			details["sandbox"] = observation
-			if observation.Status != "completed" {
+			if observation.State != "completed" {
 				incomplete = true
 			}
 		default:
