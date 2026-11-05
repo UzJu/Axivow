@@ -69,8 +69,8 @@ func TestAssessmentAutoDefaults(t *testing.T) {
 	if auto.TaskTimeoutSeconds != 2700 {
 		t.Fatalf("task_timeout_seconds=%d", auto.TaskTimeoutSeconds)
 	}
-	if auto.Enabled {
-		t.Fatal("assessment_auto.enabled 应保守默认关闭，由部署显式开启")
+	if !auto.Enabled {
+		t.Fatal("assessment_auto.enabled 应按规格默认开启")
 	}
 	sandbox := auto.Sandbox
 	if sandbox.Enabled {
@@ -241,6 +241,39 @@ func TestAssessmentAutoRejectsUnknownFields(t *testing.T) {
 			var cfg Config
 			if err := decoder.Decode(&cfg); err == nil {
 				t.Fatal("assessment_auto 未知字段必须被拒绝")
+			}
+		})
+	}
+}
+
+func TestAssessmentAutoExplicitValuesNotSilentlyDefaulted(t *testing.T) {
+	cases := map[string]string{
+		"empty detectors":           "assessment_auto:\n  detectors: []\n",
+		"zero concurrency":          "assessment_auto:\n  concurrency: 0\n",
+		"zero batch":                "assessment_auto:\n  batch_limit: 0\n",
+		"empty sandbox concurrency": "assessment_auto:\n  sandbox:\n    concurrency: 0\n",
+		"enabled false":             "assessment_auto:\n  enabled: false\n",
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			decoder := yaml.NewDecoder(strings.NewReader(raw))
+			decoder.KnownFields(true)
+			var cfg Config
+			if err := decoder.Decode(&cfg); err != nil {
+				t.Fatalf("解码: %v", err)
+			}
+			cfg.applyDefaults()
+			if name == "enabled false" {
+				if cfg.AssessmentAuto.Enabled {
+					t.Fatal("显式 enabled=false 不能被默认值覆盖")
+				}
+				if err := cfg.validateAssessmentAuto(); err != nil {
+					t.Fatalf("显式 enabled=false 应合法: %v", err)
+				}
+				return
+			}
+			if err := cfg.validateAssessmentAuto(); err == nil {
+				t.Fatalf("%s 必须被校验拒绝，不能静默使用默认值", name)
 			}
 		})
 	}

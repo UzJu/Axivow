@@ -65,6 +65,12 @@ type Options struct {
 	SandboxEvalRevision string
 	// AutoEnqueuer 在 Skill 内容上传后触发自动评估；nil 表示关闭。
 	AutoEnqueuer assessment.AutoEnqueuer
+	// AutoDetectors 是上传触发自动评估的快速阶段检测器（ai|static）；空值
+	// 按 [ai] 处理。只含 static 时不需要模型配置。
+	AutoDetectors []string
+	// AutoModelProfile 是上传触发自动评估使用的模型 Profile；空值使用
+	// models.default_profile。
+	AutoModelProfile string
 }
 
 type server struct {
@@ -99,6 +105,8 @@ type server struct {
 	captureOriginal            bool
 	sandboxEvalRevision        string
 	autoEnqueuer               assessment.AutoEnqueuer
+	autoDetectors              []string
+	autoModelProfile           string
 	limiter                    *loginRateLimiter
 }
 
@@ -140,6 +148,8 @@ func NewRouter(opts Options) http.Handler {
 		captureOriginal:            opts.CaptureOriginal,
 		sandboxEvalRevision:        opts.SandboxEvalRevision,
 		autoEnqueuer:               opts.AutoEnqueuer,
+		autoDetectors:              append([]string(nil), opts.AutoDetectors...),
+		autoModelProfile:           opts.AutoModelProfile,
 		limiter:                    newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 	}
 

@@ -64,6 +64,8 @@ type SandboxWorker struct {
 	interval    time.Duration
 	backoff     []time.Duration
 	maxAttempts int
+	// retryNotExercised 控制未观察到激活时是否自动重试一次；部署可关闭。
+	retryNotExercised bool
 	// writeTimeout 是单次状态写操作的超时；测试可注入更短值验证长执行场景。
 	writeTimeout time.Duration
 	now          func() time.Time
@@ -80,17 +82,34 @@ func NewSandboxWorker(logger *slog.Logger, store SandboxTaskStore, runner sandbo
 		concurrency = 1
 	}
 	return &SandboxWorker{
-		logger:       logger,
-		store:        store,
-		runner:       runner,
-		concurrency:  concurrency,
-		interval:     sandboxPollInterval,
-		backoff:      []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute},
-		maxAttempts:  sandboxMaxAttempts,
-		writeTimeout: sandboxWriteTimeout,
-		now:          time.Now,
-		jitter:       rand.Float64,
+		logger:            logger,
+		store:             store,
+		runner:            runner,
+		concurrency:       concurrency,
+		interval:          sandboxPollInterval,
+		backoff:           []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute},
+		maxAttempts:       sandboxMaxAttempts,
+		writeTimeout:      sandboxWriteTimeout,
+		now:               time.Now,
+		jitter:            rand.Float64,
+		retryNotExercised: true,
 	}
+}
+
+// WithMaxAttempts overrides the retry ceiling for real failures (Runner
+// unavailable, invalid result, timeout). Values <= 0 keep the default.
+func (w *SandboxWorker) WithMaxAttempts(n int) *SandboxWorker {
+	if n > 0 {
+		w.maxAttempts = n
+	}
+	return w
+}
+
+// WithRetryNotExercised controls whether a not_exercised observation is retried
+// once before it is recorded as a coverage gap.
+func (w *SandboxWorker) WithRetryNotExercised(enabled bool) *SandboxWorker {
+	w.retryNotExercised = enabled
+	return w
 }
 
 // Run 启动 concurrency 个消费者直到 ctx 取消。
@@ -202,8 +221,8 @@ func (w *SandboxWorker) processOne(ctx context.Context) {
 	stage := obs.State
 	switch stage {
 	case "not_exercised":
-		// 默认重试一次；第二次仍未观察到激活才记录覆盖缺口并终态。
-		if task.Attempt < sandboxNotExercisedAttempts {
+		// 默认重试一次；关闭重试或第二次仍未观察到激活时记录覆盖缺口并终态。
+		if w.retryNotExercised && task.Attempt < sandboxNotExercisedAttempts {
 			w.releaseAt(ctx, task, task.Failures, w.now(), "not_exercised_retry")
 			return
 		}

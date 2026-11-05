@@ -175,13 +175,22 @@ VALUES($1,$2,'h1','sandbox-old','auto','completed',now()-interval '1 hour')`,
 		org, rescan); err != nil {
 		t.Fatalf("插入旧策略任务: %v", err)
 	}
+	// not_triggered 是按已完成发现得出的判定，不因 eval_revision 变化重扫。
+	notTriggered := insertSweepRun(t, store, org, version, "r-not-triggered-old", "auto", "completed",
+		`{"stage_states":{"static":"completed","sandbox":"not_triggered"}}`, 1, completed)
+	if _, err := store.pool.Exec(ctx, `
+INSERT INTO sandbox_tasks(organization_id,assessment_run_id,content_hash,policy_revision,origin,state,created_at)
+VALUES($1,$2,'h1','sandbox-old','auto','completed',now()-interval '1 hour')`,
+		org, notTriggered); err != nil {
+		t.Fatalf("插入 not_triggered 旧任务: %v", err)
+	}
 
 	runs, err := store.ListSandboxAppendCandidates(ctx, org, currentRevision, 50)
 	if err != nil {
 		t.Fatalf("ListSandboxAppendCandidates: %v", err)
 	}
 	if len(runs) != 1 || runs[0].ID != rescan {
-		t.Fatalf("eval_revision 递增后旧 run 必须重新成为候选: %+v", runs)
+		t.Fatalf("eval_revision 递增后仅旧修订的已完成 run 重新成为候选: %+v", runs)
 	}
 
 	// 补建后存在当前策略修订任务，不再重复候选。

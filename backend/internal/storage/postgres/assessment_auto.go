@@ -172,6 +172,9 @@ WHERE r.organization_id=$1
   AND a.asset_type='skill' AND v.content_hash<>''
   AND (sc.retention_until IS NULL OR sc.retention_until>now())
   AND r.state IN ('completed','partial','inconclusive')
+  -- not_triggered 是已完成的风险判定，不因策略修订变化重扫，否则会挤占
+  -- 新候选并每轮重复判定。
+  AND COALESCE(r.execution_details->'stage_states'->>'sandbox','') <> 'not_triggered'
   AND (
     COALESCE(r.execution_details->'stage_states'->>'sandbox','') IN ('','deferred')
     OR (

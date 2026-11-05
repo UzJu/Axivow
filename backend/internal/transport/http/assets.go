@@ -330,12 +330,22 @@ func (s *server) enqueueAutoAssessments(ctx context.Context, orgID, sha string) 
 }
 
 // autoAssessmentPolicy 从当前模型配置构建自动评估策略。模型配置通过
-// models_file 热更新，因此每次触发都读取当前视图而不是启动时快照。
+// models_file 热更新，因此每次触发都读取当前视图而不是启动时快照。检测器
+// 与模型 Profile 来自部署配置；只含 static 时不需要模型。
 func (s *server) autoAssessmentPolicy() (assessment.AutoPolicy, bool) {
+	detectors := s.autoDetectors
+	if len(detectors) == 0 {
+		detectors = []string{"ai"}
+	}
 	policy := assessment.AutoPolicy{
-		Detectors:       []string{"ai"},
+		Detectors:       append([]string(nil), detectors...),
+		StaticVersion:   assessment.StaticDetectorVersion,
 		SemanticVersion: assessment.SemanticDetectorVersion,
 		PromptVersion:   assessment.SemanticPromptVersion,
+	}
+	if !policy.Has("ai") {
+		// 纯静态自动评估不需要模型配置。
+		return policy, true
 	}
 	models := s.models
 	if s.modelManager != nil {
@@ -349,10 +359,10 @@ func (s *server) autoAssessmentPolicy() (assessment.AutoPolicy, bool) {
 		return policy, false
 	}
 	view := models.View()
-	if view.DefaultProfile == "" {
+	if s.autoModelProfile == "" && view.DefaultProfile == "" {
 		return policy, false
 	}
-	profile, err := models.ResolveProfile("")
+	profile, err := models.ResolveProfile(s.autoModelProfile)
 	if err != nil {
 		return policy, false
 	}

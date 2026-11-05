@@ -22,6 +22,10 @@ type SweeperConfig struct {
 	ModelProfile     string
 	DailyTokenBudget int64
 	Policy           assessment.AutoPolicy
+	// PolicyProvider 在每轮扫描时返回当前模型策略与日额度，使 models_file
+	// 热更新后无需重启。nil 时使用 Policy/DailyTokenBudget 快照（测试与
+	// 静态部署兼容）。
+	PolicyProvider func() (assessment.AutoPolicy, int64)
 	// RequestConfig 绑定到回填 run 的请求配置；Policy 中的模型配置会覆盖其中
 	// 的模型字段，其余字段（如沙箱策略版本）保留。
 	RequestConfig assessment.RequestConfig
@@ -142,7 +146,7 @@ func (s *AssessmentSweeper) sweepOrganization(ctx context.Context, orgID string)
 
 // sweepAuto 创建缺失的 backfill run 并重试瞬时失败。
 func (s *AssessmentSweeper) sweepAuto(ctx context.Context, orgID string) {
-	policy := s.cfg.Policy
+	policy, dailyBudget := s.currentPolicy()
 	if len(policy.Detectors) == 0 {
 		s.logger.Warn("自动评估跳过：未配置检测器", "org", orgID)
 		return
@@ -152,7 +156,7 @@ func (s *AssessmentSweeper) sweepAuto(ctx context.Context, orgID string) {
 		s.logger.Warn("自动评估跳过：模型不可用", "org", orgID)
 		return
 	}
-	if !s.budgetAvailable(ctx) {
+	if !s.budgetAvailable(ctx, policy, dailyBudget) {
 		return
 	}
 	s.retryTransient(ctx, orgID)
@@ -168,7 +172,7 @@ func (s *AssessmentSweeper) sweepAuto(ctx context.Context, orgID string) {
 		s.logger.Warn("读取自动评估候选失败", "org", orgID, "error", err)
 		return
 	}
-	cfg := s.requestConfig()
+	cfg := s.requestConfig(policy)
 	for _, versionID := range versions {
 		if ctx.Err() != nil {
 			return
@@ -180,17 +184,26 @@ func (s *AssessmentSweeper) sweepAuto(ctx context.Context, orgID string) {
 	}
 }
 
+// currentPolicy 返回本轮扫描使用的策略与模型日额度。配置提供 PolicyProvider
+// 时每轮重新读取当前模型视图，否则使用启动快照。
+func (s *AssessmentSweeper) currentPolicy() (assessment.AutoPolicy, int64) {
+	if s.cfg.PolicyProvider != nil {
+		return s.cfg.PolicyProvider()
+	}
+	return s.cfg.Policy, s.cfg.DailyTokenBudget
+}
+
 // budgetAvailable 在部署级模型日额度耗尽时暂停 AI 自动任务，避免产生大量
 // 必然 inconclusive 的 run。账本按 profile + UTC 日期统计。
-func (s *AssessmentSweeper) budgetAvailable(ctx context.Context) bool {
-	if !s.cfg.Policy.Has("ai") {
+func (s *AssessmentSweeper) budgetAvailable(ctx context.Context, policy assessment.AutoPolicy, dailyTokenBudget int64) bool {
+	if !policy.Has("ai") {
 		return true
 	}
 	profile := s.cfg.ModelProfile
 	if profile == "" {
-		profile = s.cfg.Policy.ModelProfile
+		profile = policy.ModelProfile
 	}
-	if s.cfg.DailyTokenBudget <= 0 || profile == "" {
+	if dailyTokenBudget <= 0 || profile == "" {
 		return true
 	}
 	used, err := s.store.ModelTokensUsed(ctx, profile, s.now().UTC().Format("2006-01-02"))
@@ -198,8 +211,8 @@ func (s *AssessmentSweeper) budgetAvailable(ctx context.Context) bool {
 		s.logger.Warn("读取模型额度失败，本轮暂停 AI 自动任务", "error", err)
 		return false
 	}
-	if used >= s.cfg.DailyTokenBudget {
-		s.logger.Warn("自动评估暂停：模型日额度已耗尽", "profile", profile, "used", used, "budget", s.cfg.DailyTokenBudget)
+	if used >= dailyTokenBudget {
+		s.logger.Warn("自动评估暂停：模型日额度已耗尽", "profile", profile, "used", used, "budget", dailyTokenBudget)
 		return false
 	}
 	return true
@@ -234,9 +247,8 @@ func (s *AssessmentSweeper) retryTransient(ctx context.Context, orgID string) {
 
 // requestConfig 把策略中的当前模型绑定合并进调用方配置，使回填 run 创建时
 // 即可执行 AI 阶段；调用方提供的其它字段（如沙箱策略修订）保留。
-func (s *AssessmentSweeper) requestConfig() assessment.RequestConfig {
+func (s *AssessmentSweeper) requestConfig(policy assessment.AutoPolicy) assessment.RequestConfig {
 	cfg := s.cfg.RequestConfig
-	policy := s.cfg.Policy
 	if !policy.Has("ai") {
 		return cfg
 	}

@@ -5,11 +5,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 )
+
+// defaultAssessmentLease 是未显式配置时快速阶段 run 的领取窗口。Worker 的
+// 单次执行超时可能更长（大 Skill 的多块 AI 调用），装配层必须用
+// ConfigureAssessmentLease 把该窗口设为不小于任务超时。
+const defaultAssessmentLease = 15 * time.Minute
+
+// ConfigureAssessmentLease 设置快速阶段 run 的领取租约。窗口小于 Worker 的
+// 单次执行超时时，长任务会被重复领取并以 attempts_exhausted 失败；调用方应
+// 传任务超时加安全余量。必须在 Worker 启动前调用。
+func (s *Store) ConfigureAssessmentLease(lease time.Duration) {
+	if lease > 0 {
+		s.assessmentLease = lease
+	}
+}
 
 func (s *Store) CreateRun(ctx context.Context, orgID, assetVersionID, requestHash string, detectors []string, snapshot ...assessment.RequestConfig) (assessment.Run, error) {
 	var requestConfig assessment.RequestConfig
@@ -225,9 +240,15 @@ func (s *Store) UpdateFinding(ctx context.Context, orgID, findingID string, patc
 }
 
 func (s *Store) ClaimNextRun(ctx context.Context) (assessment.Run, error) {
+	lease := s.assessmentLease
+	if lease <= 0 {
+		lease = defaultAssessmentLease
+	}
+	// 用数据库时间计算窗口，避免应用与数据库时钟偏差导致误判。
+	leaseInterval := fmt.Sprintf("%d seconds", int64(lease/time.Second))
 	// 仅 static_running / ai_running 参与快速阶段恢复；sandbox_running 的租约由
 	// sandbox_tasks 自己管理，避免快速 Worker 重复领取沙箱执行中的 run。
-	if _, err := s.pool.Exec(ctx, `UPDATE assessment_runs SET state='failed',completed_at=now(),execution_details='{"error":"attempts_exhausted"}'::jsonb WHERE state IN ('static_running','ai_running') AND claimed_at < now()-interval '15 minutes' AND attempt>=3`); err != nil {
+	if _, err := s.pool.Exec(ctx, `UPDATE assessment_runs SET state='failed',completed_at=now(),execution_details='{"error":"attempts_exhausted"}'::jsonb WHERE state IN ('static_running','ai_running') AND claimed_at < now()-$1::interval AND attempt>=3`, leaseInterval); err != nil {
 		return assessment.Run{}, err
 	}
 
@@ -235,12 +256,12 @@ func (s *Store) ClaimNextRun(ctx context.Context) (assessment.Run, error) {
 UPDATE assessment_runs SET state = 'static_running', claimed_at=now(), attempt=attempt+1
 WHERE id = (
   SELECT id FROM assessment_runs
-  WHERE (state = 'queued' OR (state IN ('static_running','ai_running') AND claimed_at < now()-interval '15 minutes')) AND attempt < 3
+  WHERE (state = 'queued' OR (state IN ('static_running','ai_running') AND claimed_at < now()-$1::interval)) AND attempt < 3
   ORDER BY created_at ASC
   LIMIT 1
   FOR UPDATE SKIP LOCKED
 )
-RETURNING id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at, attempt, execution_details,request_config,origin,policy_revision`))
+RETURNING id, organization_id, asset_version_id, request_hash, state, detectors, provider, model, created_at, completed_at, attempt, execution_details,request_config,origin,policy_revision`, leaseInterval))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return assessment.Run{}, assessment.ErrNotFound
 	}

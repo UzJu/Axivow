@@ -639,3 +639,31 @@ func hasFindingCategory(findings []assessment.Finding, category string) bool {
 	}
 	return false
 }
+
+func TestSandboxWorkerNotExercisedRetryCanBeDisabled(t *testing.T) {
+	store := newFakeSandboxStore()
+	store.task.Attempt = 1
+	runner := &fakeSandboxRunner{obs: sandbox.Observation{State: "not_exercised", ContentHash: "h"}}
+	worker := newSandboxWorkerForTest(store, runner).WithRetryNotExercised(false)
+	worker.processOne(context.Background())
+	if len(store.released) != 0 {
+		t.Fatalf("released = %+v, want no retry when retry_not_exercised=false", store.released)
+	}
+	if len(store.finished) != 1 || store.finished[0].stage != "not_exercised" {
+		t.Fatalf("finished = %+v, want immediate coverage-gap finalization", store.finished)
+	}
+}
+
+func TestSandboxWorkerMaxAttemptsConfiguredToOne(t *testing.T) {
+	store := newFakeSandboxStore()
+	store.task.Failures = 0
+	runner := &fakeSandboxRunner{err: errors.New("runner exploded")}
+	worker := newSandboxWorkerForTest(store, runner).WithMaxAttempts(1)
+	worker.processOne(context.Background())
+	if len(store.released) != 0 {
+		t.Fatalf("released = %+v, want no retry with max_attempts=1", store.released)
+	}
+	if len(store.failed) != 1 {
+		t.Fatalf("failed = %+v, want terminal failure on first attempt", store.failed)
+	}
+}
