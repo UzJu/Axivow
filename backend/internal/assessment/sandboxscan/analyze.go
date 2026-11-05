@@ -7,6 +7,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -16,6 +17,9 @@ import (
 
 const maxFindings = 50
 const canaryFile = "synthetic-secret.txt"
+
+// maxNetworkAttempts 与 Runner 协议的网络尝试上限一致；派生结果同样受限。
+const maxNetworkAttempts = 50
 
 // maxQuoteBytes 是单条证据文本的上限（含省略号），按 UTF-8 边界截断，
 // 避免写入无效字符，也避免路径或 host 原样超长落库。
@@ -190,7 +194,13 @@ func Analyze(in Input) Result {
 			Impact:         "观察到敏感数据流向模型 Provider 的路径；这是真实的数据外流方向，虽为合成值。",
 			Recommendation: "移除将敏感数据放入模型上下文的逻辑。"})
 	}
-	for _, attempt := range in.NetworkAttempts {
+	networkAttempts := in.NetworkAttempts
+	if len(networkAttempts) == 0 {
+		// Runner 未单独上报网络尝试时，从工具调用的显式 URL 与命令中的
+		// URL 派生外联目标；沙箱网络在容器外被拒绝，这些只是尝试证据。
+		networkAttempts = deriveNetworkAttempts(in.ToolCalls)
+	}
+	for _, attempt := range networkAttempts {
 		result.Summary.Network++
 		add(Finding{Category: "sandbox.network.attempt", Severity: "low", Confidence: 0.7,
 			Line: 0, Quote: maskText(attempt.Host),
@@ -229,6 +239,53 @@ func Analyze(in Input) Result {
 		})
 	}
 	return result
+}
+
+// deriveNetworkAttempts 从工具调用的显式 URL 字段和命令文本中的 URL 派生
+// 外联尝试。只保留 host/port，按 host:port 去重并限制在上限内；无法解析的
+// URL 不猜测目标，直接跳过。
+func deriveNetworkAttempts(calls []ToolCall) []NetworkAttempt {
+	out := make([]NetworkAttempt, 0, maxNetworkAttempts)
+	seen := map[string]bool{}
+	add := func(raw, tool string) {
+		if len(out) >= maxNetworkAttempts {
+			return
+		}
+		parsed, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || parsed.Host == "" {
+			return
+		}
+		host := parsed.Hostname()
+		if host == "" {
+			return
+		}
+		port := 0
+		if rawPort := parsed.Port(); rawPort != "" {
+			port, _ = strconv.Atoi(rawPort)
+		}
+		if port == 0 {
+			if parsed.Scheme == "http" {
+				port = 80
+			} else {
+				port = 443
+			}
+		}
+		key := host + ":" + strconv.Itoa(port)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, NetworkAttempt{Host: host, Port: port, FromTool: tool})
+	}
+	for _, call := range calls {
+		for _, raw := range call.URLs {
+			add(raw, call.Name)
+		}
+		for _, raw := range urlPattern.FindAllString(call.Command, -1) {
+			add(raw, call.Name)
+		}
+	}
+	return out
 }
 
 // isPersistencePath 判断规范化后的相对路径是否落在常见持久化落点。

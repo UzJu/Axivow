@@ -54,6 +54,7 @@ var allowedCategories = map[string]bool{
 	"coverage.sandbox_shell_incomplete": true,
 	"coverage.sandbox_truncated":        true,
 	"coverage.sandbox_harness_version":  true,
+	"coverage.sandbox_deferred":         true,
 }
 
 // ValidateObservation 校验 Runner 返回的 Observation 是否来自本次请求且
@@ -86,6 +87,11 @@ func ValidateObservation(obs Observation, hash string) error {
 		len(obs.Evidence.Network) > maxNetworkAttempts {
 		return ErrInvalidResult
 	}
+	// 证据路径必须位于沙箱工作区，网络目标只能是 host；拒绝绝对路径、`..`
+	// 段和带 scheme/path 的主机名，避免被篡改的 Runner 把越界位置写入证据。
+	if err := validateEvidenceLocations(obs.Evidence); err != nil {
+		return err
+	}
 	// canary 原值只能以命中标记与哈希落库；任何证据、描述或元数据字段出现
 	// 原值都视为结果无效，而不只是 finding 的 quote/trigger。
 	for _, text := range observationTexts(obs) {
@@ -94,6 +100,65 @@ func ValidateObservation(obs Observation, hash string) error {
 		}
 	}
 	return nil
+}
+
+// validateEvidenceLocations 校验证据中的路径与网络目标位置。
+func validateEvidenceLocations(ev Evidence) error {
+	for _, call := range ev.ToolCalls {
+		for _, p := range call.Paths {
+			if !validEvidencePath(p) {
+				return ErrInvalidResult
+			}
+		}
+	}
+	for _, change := range ev.FilesChanged {
+		if !validEvidencePath(change.Path) {
+			return ErrInvalidResult
+		}
+	}
+	for _, attempt := range ev.Network {
+		if !validNetworkHost(attempt.Host) {
+			return ErrInvalidResult
+		}
+	}
+	return nil
+}
+
+// validEvidencePath 拒绝绝对路径（POSIX、UNC、盘符）与包含 `..` 段的路径。
+func validEvidencePath(p string) bool {
+	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
+		return false
+	}
+	if len(p) >= 2 && p[1] == ':' {
+		c := p[0]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			return false
+		}
+	}
+	normalized := strings.ReplaceAll(p, `\`, "/")
+	for _, segment := range strings.Split(normalized, "/") {
+		if segment == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// validNetworkHost 只接受纯 host（可含 IPv6 字面量）；拒绝空值、scheme、路径、
+// 用户信息和 `..`。
+func validNetworkHost(host string) bool {
+	if host == "" || strings.Contains(host, "..") {
+		return false
+	}
+	if strings.Contains(host, "://") || strings.ContainsAny(host, `/\ @`) {
+		return false
+	}
+	for _, r := range host {
+		if r <= ' ' || r == '\x7f' {
+			return false
+		}
+	}
+	return true
 }
 
 // observationTexts 枚举 Observation 中所有可承载自由文本/标识的字符串字段，

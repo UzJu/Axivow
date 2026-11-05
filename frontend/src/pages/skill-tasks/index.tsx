@@ -80,6 +80,7 @@ const STATE_META: Record<string, { label: string; tone: StateTone }> = {
   queued: { label: '排队中', tone: 'muted' },
   static_running: { label: '规则检查中', tone: 'running' },
   ai_running: { label: 'AI 分析中', tone: 'running' },
+  sandbox_pending: { label: '沙箱排队', tone: 'muted' },
   sandbox_running: { label: '沙箱验证中', tone: 'running' },
   completed: { label: '已完成', tone: 'success' },
   partial: { label: '部分完成', tone: 'warning' },

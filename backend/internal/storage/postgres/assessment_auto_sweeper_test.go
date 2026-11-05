@@ -415,3 +415,71 @@ VALUES($1,$2,'h1','sandbox-1','manual','queued') RETURNING id`, org, manualRun).
 		t.Fatalf("manual run state=%s", manualState)
 	}
 }
+
+// TestListAutoAssessmentCandidatesTreatsAnyCurrentPolicyRunAsAssessed 验证
+// failed/cancelled run（CreateAutoRun 会幂等复用同一行）不再被反复选为候选，
+// 新策略版本才重新候选；否则失败版本会永久占用 batch_limit。
+func TestListAutoAssessmentCandidatesTreatsAnyCurrentPolicyRunAsAssessed(t *testing.T) {
+	store, ctx, org, version := newSweepFixture(t)
+	completed := ptrTime(time.Now())
+	insertSweepRun(t, store, org, version, "r-failed", "auto", "failed", `{"error":"assessment_execution_failed"}`, 1, completed)
+	insertSweepRun(t, store, org, version, "r-cancelled", "auto", "cancelled", `{}`, 1, completed)
+
+	candidates, err := store.ListAutoAssessmentCandidates(ctx, org, "policy-1", 10)
+	if err != nil {
+		t.Fatalf("ListAutoAssessmentCandidates: %v", err)
+	}
+	if len(candidates) != 0 {
+		t.Fatalf("failed/cancelled run at current policy must not be a candidate: %v", candidates)
+	}
+
+	candidates, err = store.ListAutoAssessmentCandidates(ctx, org, "policy-2", 10)
+	if err != nil {
+		t.Fatalf("ListAutoAssessmentCandidates(new policy): %v", err)
+	}
+	if len(candidates) != 1 || candidates[0] != version {
+		t.Fatalf("new policy revision candidates = %v, want [%s]", candidates, version)
+	}
+}
+
+// TestMarkSandboxStageDeferredWritesSingleCoverageFinding 验证 deferred 不是静默
+// 状态：写入 run 级覆盖缺口 finding，重复扫描不重复写入，且终态为 partial。
+func TestMarkSandboxStageDeferredWritesSingleCoverageFinding(t *testing.T) {
+	store, ctx, org, version := newSweepFixture(t)
+	completed := ptrTime(time.Now())
+	runID := insertSweepRun(t, store, org, version, "r-deferred-gap", "auto", "completed",
+		`{"stage_states":{"static":"completed"}}`, 1, completed)
+
+	changed, err := store.MarkSandboxStage(ctx, org, runID, "sandbox-current", "deferred")
+	if err != nil || !changed {
+		t.Fatalf("MarkSandboxStage deferred: changed=%v err=%v", changed, err)
+	}
+	// 重复扫描（同阶段、同策略版本）不应产生第二条 finding。
+	if _, err := store.MarkSandboxStage(ctx, org, runID, "sandbox-current", "deferred"); err != nil {
+		t.Fatalf("MarkSandboxStage deferred repeat: %v", err)
+	}
+
+	var count int
+	if err := store.pool.QueryRow(ctx, `
+SELECT count(*) FROM findings
+WHERE organization_id=$1 AND assessment_run_id=$2 AND detector='sandbox' AND category='coverage.sandbox_deferred'`,
+		org, runID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("coverage.sandbox_deferred findings = %d, want 1", count)
+	}
+	var severity, contentHash string
+	if err := store.pool.QueryRow(ctx, `
+SELECT severity, content_hash FROM findings
+WHERE assessment_run_id=$1 AND category='coverage.sandbox_deferred'`, runID).Scan(&severity, &contentHash); err != nil {
+		t.Fatal(err)
+	}
+	if severity != "low" || contentHash != "h1" {
+		t.Fatalf("deferred finding severity=%q content_hash=%q, want low/h1", severity, contentHash)
+	}
+	run, err := store.GetRun(ctx, org, runID)
+	if err != nil || run.State != assessment.RunPartial {
+		t.Fatalf("deferred run=%+v err=%v, want partial", run, err)
+	}
+}

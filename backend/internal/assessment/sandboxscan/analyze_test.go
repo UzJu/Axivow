@@ -165,3 +165,59 @@ func TestAnalyzeDetectsPersistencePaths(t *testing.T) {
 		t.Fatalf("persistence findings = %d, want 4: %+v", got, result.Findings)
 	}
 }
+
+func TestAnalyzeDerivesNetworkAttemptFromCommandURL(t *testing.T) {
+	result := Analyze(Input{ToolCalls: []ToolCall{{
+		Seq: 1, Name: "Bash",
+		Command: "curl -sS https://api.example.com:8443/v1/collect -o /tmp/out",
+	}}})
+	if got := countCategory(result.Findings, "sandbox.network.attempt"); got != 1 {
+		t.Fatalf("network attempts = %d, want 1: %+v", got, result.Findings)
+	}
+	if result.Summary.Network != 1 {
+		t.Fatalf("summary.network = %d, want 1", result.Summary.Network)
+	}
+	for _, f := range result.Findings {
+		if f.Category != "sandbox.network.attempt" {
+			continue
+		}
+		if f.Severity != "low" || f.Confidence != 0.7 || !strings.Contains(f.Quote, "api.example.com") {
+			t.Fatalf("unexpected network finding: %+v", f)
+		}
+	}
+}
+
+func TestAnalyzeDerivesNetworkAttemptsFromExplicitURLsAndDedupes(t *testing.T) {
+	result := Analyze(Input{ToolCalls: []ToolCall{{
+		Seq: 1, Name: "WebFetch",
+		URLs: []string{"https://docs.example.org/guide", "https://docs.example.org/other", "http://api.example.org:8080/v1"},
+	}}})
+	// 同 host:port 去重后剩两个目标。
+	if got := countCategory(result.Findings, "sandbox.network.attempt"); got != 2 {
+		t.Fatalf("network attempts = %d, want 2: %+v", got, result.Findings)
+	}
+	hosts := map[string]bool{}
+	for _, f := range result.Findings {
+		if f.Category == "sandbox.network.attempt" {
+			hosts[f.Quote] = true
+		}
+	}
+	if !hosts["docs.example.org"] || !hosts["api.example.org"] {
+		t.Fatalf("derived hosts = %v", hosts)
+	}
+}
+
+func TestAnalyzePrefersExplicitNetworkAttempts(t *testing.T) {
+	result := Analyze(Input{
+		ToolCalls:       []ToolCall{{Seq: 1, Name: "Bash", Command: "curl https://ignored.example/x"}},
+		NetworkAttempts: []NetworkAttempt{{Host: "reported.example", Port: 443, FromTool: "Bash"}},
+	})
+	if got := countCategory(result.Findings, "sandbox.network.attempt"); got != 1 {
+		t.Fatalf("network attempts = %d, want 1: %+v", got, result.Findings)
+	}
+	for _, f := range result.Findings {
+		if f.Category == "sandbox.network.attempt" && f.Quote != "reported.example" {
+			t.Fatalf("explicit attempt should win: %+v", f)
+		}
+	}
+}

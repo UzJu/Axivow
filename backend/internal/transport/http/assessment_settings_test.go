@@ -387,3 +387,94 @@ func TestSkillAssessmentSettingsAuditRecordsBeforeAndAfter(t *testing.T) {
 		t.Fatalf("after 值错误: %+v", after)
 	}
 }
+
+// TestSkillAssessmentSettingsDisableCancelsQueuedSandboxTasks 验证关闭沙箱在
+// 同一 PUT 内取消非手动排队任务并返回 cancelled_count，手动任务不受影响。
+func TestSkillAssessmentSettingsDisableCancelsQueuedSandboxTasks(t *testing.T) {
+	handler, store, cfg := newTestServer(t)
+	ctx := context.Background()
+	db, err := sql.Open("pgx", cfg.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	org, err := store.GetOrganization(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newAssessmentSettingsUser(t, store, "settings-admin", identity.RolePlatformAdmin)
+	cookie, csrf := loginAssessmentSettingsUser(t, handler, "settings-admin")
+	configured := newAssessmentSettingsRouter(store, true)
+
+	body := `{"auto_enabled":true,"sandbox_enabled":true,"sandbox_trigger":"all","sandbox_min_severity":"medium"}`
+	if rec := doAssessmentSettingsRequest(t, configured, http.MethodPut, body, cookie, csrf); rec.Code != http.StatusOK {
+		t.Fatalf("enable sandbox status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var asset, version string
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO assets(organization_id,asset_type,name) VALUES($1,'skill','settings-cancel') RETURNING id`, org.ID).Scan(&asset); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO asset_versions(organization_id,asset_id,version,content_hash) VALUES($1,$2,'v1','hash-settings-cancel') RETURNING id`, org.ID, asset).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	insertRun := func(hash, state string) string {
+		t.Helper()
+		var id string
+		if err := db.QueryRowContext(ctx, `
+INSERT INTO assessment_runs(organization_id,asset_version_id,request_hash,state,execution_details)
+VALUES($1,$2,$3,$4,'{"stage_states":{"static":"completed"}}'::jsonb) RETURNING id`,
+			org.ID, version, hash, state).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	autoRun := insertRun("settings-cancel-auto", "sandbox_pending")
+	manualRun := insertRun("settings-cancel-manual", "sandbox_pending")
+	autoTask, err := store.CreateSandboxTask(ctx, assessment.SandboxTaskSpec{
+		OrganizationID: org.ID, AssessmentRunID: autoRun, ContentHash: "hash-settings-cancel",
+		PolicyRevision: "1", TriggerMode: "all", Origin: "auto",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manualTask, err := store.CreateSandboxTask(ctx, assessment.SandboxTaskSpec{
+		OrganizationID: org.ID, AssessmentRunID: manualRun, ContentHash: "hash-settings-cancel",
+		PolicyRevision: "1", TriggerMode: "all", Origin: "manual",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := doAssessmentSettingsRequest(t, configured, http.MethodPut,
+		`{"auto_enabled":true,"sandbox_enabled":false,"sandbox_trigger":"all","sandbox_min_severity":"medium"}`, cookie, csrf)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable sandbox status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var saved map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &saved); err != nil {
+		t.Fatalf("decode response: %v body=%s", err, rec.Body.String())
+	}
+	if saved["cancelled_count"] != float64(1) {
+		t.Fatalf("cancelled_count = %v, want 1: %s", saved["cancelled_count"], rec.Body.String())
+	}
+	var autoState, manualState string
+	if err := db.QueryRowContext(ctx, `SELECT state FROM sandbox_tasks WHERE id=$1`, autoTask.ID).Scan(&autoState); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT state FROM sandbox_tasks WHERE id=$1`, manualTask.ID).Scan(&manualState); err != nil {
+		t.Fatal(err)
+	}
+	if autoState != "cancelled" || manualState != "queued" {
+		t.Fatalf("auto=%s manual=%s, want cancelled/queued", autoState, manualState)
+	}
+	records, _, err := store.ListAuditRecords(ctx, org.ID, audit.Filter{Action: "assessment.sandbox.cancel"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || records[0].Diff["reason"] != "sandbox_disabled" {
+		t.Fatalf("cancel audit missing: %+v", records)
+	}
+}

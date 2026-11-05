@@ -29,7 +29,8 @@ func (s *Store) CompleteFastStage(ctx context.Context, run assessment.Run, findi
 
 	var current int
 	var currentState string
-	if err := tx.QueryRow(ctx, `SELECT attempt,state FROM assessment_runs WHERE id=$1 AND organization_id=$2 FOR UPDATE`, run.ID, run.OrganizationID).Scan(&current, &currentState); err != nil {
+	var rawDetails []byte
+	if err := tx.QueryRow(ctx, `SELECT attempt,state,execution_details FROM assessment_runs WHERE id=$1 AND organization_id=$2 FOR UPDATE`, run.ID, run.OrganizationID).Scan(&current, &currentState, &rawDetails); err != nil {
 		return false, err
 	}
 	if currentState == "cancelled" {
@@ -49,7 +50,12 @@ func (s *Store) CompleteFastStage(ctx context.Context, run assessment.Run, findi
 		}
 	}
 
-	encoded, err := json.Marshal(details)
+	// 合并旧 execution_details：瞬时失败重试只重跑快速阶段，不能覆盖此前已
+	// 执行的沙箱阶段（stage_states.sandbox 与 sandbox 摘要）。只保留旧键，
+	// 新阶段的同名键仍以本次结果为准。
+	mergedDetails := mergeFastStageDetails(decodeExecutionDetails(rawDetails), details)
+	state = protectSandboxStage(assessment.RunState(state), decodeExecutionDetails(rawDetails), details, mergedDetails)
+	encoded, err := json.Marshal(mergedDetails)
 	if err != nil {
 		return false, err
 	}
@@ -76,4 +82,49 @@ ON CONFLICT (assessment_run_id, policy_revision) DO NOTHING`,
 		return false, err
 	}
 	return created, nil
+}
+
+// mergeFastStageDetails 保留旧执行详情中不与本次结果冲突的键；stage_states
+// 逐项合并，新阶段同名键优先，旧阶段（如已执行的 sandbox）不会被删除。
+func mergeFastStageDetails(existing, incoming map[string]any) map[string]any {
+	merged := make(map[string]any, len(existing)+len(incoming))
+	for key, value := range existing {
+		merged[key] = value
+	}
+	for key, value := range incoming {
+		merged[key] = value
+	}
+	oldStages := decodeStageStates(existing["stage_states"])
+	newStages := decodeStageStates(incoming["stage_states"])
+	if len(oldStages) > 0 || len(newStages) > 0 {
+		stages := make(map[string]string, len(oldStages)+len(newStages))
+		for key, value := range oldStages {
+			stages[key] = value
+		}
+		for key, value := range newStages {
+			stages[key] = value
+		}
+		merged["stage_states"] = stages
+	}
+	return merged
+}
+
+// protectSandboxStage 在快速阶段重试尝试写入终态时，如果旧执行详情里有本次
+// 未重新计算的沙箱阶段，则按合并后的阶段重新聚合终态，避免 AI 瞬时重试把
+// 失败/未激活的沙箱阶段覆盖成 completed。sandbox_pending 等中间态保持原值。
+func protectSandboxStage(state assessment.RunState, existing, incoming, merged map[string]any) assessment.RunState {
+	switch state {
+	case assessment.RunCompleted, assessment.RunPartial, assessment.RunInconclusive:
+	default:
+		return state
+	}
+	newStages := decodeStageStates(incoming["stage_states"])
+	if _, recalculated := newStages["sandbox"]; recalculated {
+		return state
+	}
+	oldSandbox, ok := decodeStageStates(existing["stage_states"])["sandbox"]
+	if !ok {
+		return state
+	}
+	return assessment.FinalRunState(decodeStageStates(merged["stage_states"]), oldSandbox)
 }

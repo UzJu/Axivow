@@ -22,9 +22,17 @@ type sandboxQueueStatsStore interface {
 	SandboxQueueStats(ctx context.Context) (assessment.SandboxQueueStats, error)
 }
 
+// sandboxTaskCancelStore is the optional capability used when the sandbox
+// switch is turned off: queued non-manual tasks are withdrawn in the same
+// request instead of waiting for the next sweep.
+type sandboxTaskCancelStore interface {
+	CancelAutoSandboxTasks(ctx context.Context, orgID, reason string) (int, error)
+}
+
 // skillAssessmentSettingsJSON is the wire shape. UpdatedAt is a pointer so an
 // organization without a saved row omits updated_at instead of sending the
-// zero timestamp of the YAML defaults.
+// zero timestamp of the YAML defaults. CancelledCount is PUT-only: it reports
+// how many queued sandbox tasks were withdrawn with the switch change.
 type skillAssessmentSettingsJSON struct {
 	AutoEnabled        bool                `json:"auto_enabled"`
 	SandboxEnabled     bool                `json:"sandbox_enabled"`
@@ -32,6 +40,7 @@ type skillAssessmentSettingsJSON struct {
 	SandboxMinSeverity assessment.Severity `json:"sandbox_min_severity"`
 	Source             string              `json:"source"`
 	UpdatedAt          *time.Time          `json:"updated_at,omitempty"`
+	CancelledCount     *int                `json:"cancelled_count,omitempty"`
 }
 
 func newSkillAssessmentSettingsJSON(item assessment.SkillAssessmentSettings) skillAssessmentSettingsJSON {
@@ -80,6 +89,9 @@ func (s *server) handleGetSkillAssessmentSettings(w http.ResponseWriter, r *http
 	if queueStore, ok := s.assessments.(sandboxQueueStatsStore); ok {
 		stats, err := queueStore.SandboxQueueStats(r.Context())
 		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("读取沙箱队列统计失败", "error", err)
+			}
 			sandbox["queue_error"] = true
 		} else {
 			sandbox["queue"] = stats
@@ -125,12 +137,32 @@ func (s *server) handleSaveSkillAssessmentSettings(w http.ResponseWriter, r *htt
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "保存评估设置失败")
 		return
 	}
+	// 关闭沙箱时同一请求内取消非手动排队任务，避免新提交的关闭状态要等到
+	// 下一轮 Sweeper 才生效。取消失败不回滚已保存的设置（Sweeper 会重试）。
+	cancelledCount := 0
+	if before.SandboxEnabled && !saved.SandboxEnabled {
+		if cancelStore, ok := s.assessments.(sandboxTaskCancelStore); ok {
+			n, err := cancelStore.CancelAutoSandboxTasks(r.Context(), p.User.OrganizationID, "sandbox_disabled")
+			if err != nil {
+				if s.logger != nil {
+					s.logger.Warn("取消排队沙箱任务失败", "org", p.User.OrganizationID, "error", err)
+				}
+			}
+			cancelledCount = n
+		}
+	}
 	s.recordAudit(r, "assessment.settings.update", "organization", p.User.OrganizationID, "success",
 		map[string]any{
 			"before": skillAssessmentSettingsAuditValues(before),
 			"after":  skillAssessmentSettingsAuditValues(saved),
 		})
-	writeJSON(w, http.StatusOK, newSkillAssessmentSettingsJSON(saved))
+	if cancelledCount > 0 {
+		s.recordAudit(r, "assessment.sandbox.cancel", "organization", p.User.OrganizationID, "success",
+			map[string]any{"reason": "sandbox_disabled", "cancelled_count": cancelledCount})
+	}
+	payload := newSkillAssessmentSettingsJSON(saved)
+	payload.CancelledCount = &cancelledCount
+	writeJSON(w, http.StatusOK, payload)
 }
 
 // skillAssessmentSettingsAuditValues is the audited projection: switches and
