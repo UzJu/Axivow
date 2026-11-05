@@ -67,7 +67,7 @@ func (s *Store) ListSkillTasks(ctx context.Context, org string, filter assessmen
 		where += fmt.Sprintf(` AND a.name ILIKE $%d`, len(args))
 	}
 	if filter.State == "running" {
-		where += ` AND r.state IN ('static_running','ai_running','sandbox_running')`
+		where += ` AND r.state IN ('static_running','ai_running','sandbox_pending','sandbox_running')`
 	} else if filter.State == "incomplete" {
 		where += ` AND r.state IN ('partial','inconclusive')`
 	} else if filter.State != "" {

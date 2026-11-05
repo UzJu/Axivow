@@ -132,6 +132,33 @@ func TestBuildStructureCapsAndKeepsEdgeEndpoints(t *testing.T) {
 	}
 }
 
+func TestStructureMapsSandboxPseudoPath(t *testing.T) {
+	graph := BuildStructure("h1", map[string][]byte{"SKILL.md": []byte("# demo")}, []Finding{{
+		ID: "f1", ContentHash: "h1", Detector: "sandbox", Category: "sandbox.canary.read",
+		Severity: SeverityHigh, File: "@sandbox/transcript", Line: intPtr(3),
+	}})
+	node, ok := structureNodeByID(graph, "sandbox:@sandbox/transcript")
+	if !ok || node.Kind != "sandbox" || node.File != "@sandbox/transcript" {
+		t.Fatalf("沙箱伪路径节点未映射为 sandbox：%+v", graph.Nodes)
+	}
+	if node.Label != "沙箱执行轨迹" {
+		t.Fatalf("沙箱节点标签 = %q", node.Label)
+	}
+	if node.Line != nil {
+		t.Fatalf("沙箱节点不应带行号：%+v", node)
+	}
+	if _, ok := structureNodeByID(graph, "file:@sandbox/transcript"); ok {
+		t.Fatalf("沙箱伪路径不应生成归档文件节点：%+v", graph.Nodes)
+	}
+	finding, ok := structureNodeByID(graph, "finding:f1")
+	if !ok || finding.File != "@sandbox/transcript" || finding.Line == nil || *finding.Line != 3 {
+		t.Fatalf("沙箱 finding 节点错误：%+v", finding)
+	}
+	if !structureHasEdge(graph, "sandbox:@sandbox/transcript", "finding:f1", "finding") {
+		t.Fatalf("沙箱节点 → finding 边缺失：%+v", graph.Edges)
+	}
+}
+
 func TestStructureLabelRedactsSecretsAndURLs(t *testing.T) {
 	label := structureLabel("see https://hooks.example.com/T000/B000?token=secretvalue and sk-AxivowRiskDemo1234567890abcdef")
 	if strings.Contains(label, "secretvalue") || strings.Contains(label, "AxiVowRiskDemo1234567890abcdef") {

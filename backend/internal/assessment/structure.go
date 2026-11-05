@@ -35,7 +35,7 @@ type ArchiveStore interface {
 // StructureNode 是 Skill 结构图节点。finding 节点带 finding_id、文件、行与严重度。
 type StructureNode struct {
 	ID        string `json:"id"`
-	Kind      string `json:"kind"` // skill/script/file/finding
+	Kind      string `json:"kind"` // skill/script/file/finding/sandbox
 	Label     string `json:"label"`
 	File      string `json:"file"`
 	Line      *int   `json:"line"`
@@ -213,10 +213,25 @@ func (b *structureBuilder) addEdge(source, target, kind string) bool {
 	return true
 }
 
-// fileNode 返回文件节点 ID；根文档复用 skill 节点。
+// sandboxPseudoPathPrefix 标记沙箱证据的伪路径；它们不是归档文件，不能按
+// 归档节点展示，也不能从归档内容推断语言。
+const sandboxPseudoPathPrefix = "@sandbox/"
+
+// fileNode 返回文件节点 ID；根文档复用 skill 节点，沙箱伪路径映射为独立
+// sandbox 节点。
 func (b *structureBuilder) fileNode(name string) (string, bool) {
 	if name == b.rootPath {
 		return b.rootID, true
+	}
+	if strings.HasPrefix(name, sandboxPseudoPathPrefix) {
+		id := "sandbox:" + name
+		if b.ids[id] {
+			return id, true
+		}
+		if !b.addNode(StructureNode{ID: id, Kind: "sandbox", Label: "沙箱执行轨迹", File: name}) {
+			return "", false
+		}
+		return id, true
 	}
 	id := "file:" + name
 	if b.ids[id] {

@@ -343,6 +343,7 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/skill-assessments/{id}", s.wrap(s.handleSkillTask, identity.PermFindingsRead))
 	mux.Handle("GET /api/v1/skill-assessments/{id}/dispositions", s.wrap(s.handleTaskDispositions, identity.PermFindingsRead))
 	mux.Handle("GET /api/v1/skill-assessments/{id}/structure", s.wrap(s.handleSkillStructure, identity.PermFindingsRead))
+	mux.Handle("GET /api/v1/skill-assessments/{id}/sandbox", s.wrap(s.handleSkillSandboxEvidence, identity.PermFindingsRead))
 	mux.Handle("GET /api/v1/skill-assessments/{id}/ast", s.wrap(s.handleSkillASTView, identity.PermFindingsRead))
 	mux.Handle("GET /api/v1/assessment-assignees", s.wrap(s.handleAssessmentAssignees, identity.PermFindingsTriage))
 	mux.Handle("GET /api/v1/assessment-readiness", s.wrap(s.handleAssessmentReadiness, identity.PermFindingsRead))

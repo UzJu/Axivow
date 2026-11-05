@@ -35,7 +35,7 @@ func (s *server) handleSkillTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	if filter.State != "" {
 		valid := false
-		for _, state := range []string{"running", "incomplete", "queued", "static_running", "ai_running", "sandbox_running", "completed", "partial", "inconclusive", "failed", "cancelled"} {
+		for _, state := range []string{"running", "incomplete", "queued", "static_running", "ai_running", "sandbox_pending", "sandbox_running", "completed", "partial", "inconclusive", "failed", "cancelled"} {
 			if filter.State == state {
 				valid = true
 			}

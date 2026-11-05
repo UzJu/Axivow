@@ -1,9 +1,14 @@
 package httptransport
 
 import (
+	"context"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/UzJu/Axivow/backend/internal/assessment"
+	"github.com/UzJu/Axivow/backend/internal/identity"
 )
 
 func TestDispositionRequiresValidStateAndReason(t *testing.T) {
@@ -14,5 +19,59 @@ func TestDispositionRequiresValidStateAndReason(t *testing.T) {
 		if w.Code != 400 {
 			t.Fatalf("invalid disposition reached storage: %d", w.Code)
 		}
+	}
+}
+
+// recordingTaskFilterStore records the filters that reach the task store.
+type recordingTaskFilterStore struct {
+	assessment.Store
+	filters []assessment.TaskFilter
+}
+
+func (r *recordingTaskFilterStore) ListSkillTasks(_ context.Context, _ string, filter assessment.TaskFilter) (assessment.TaskPage, error) {
+	r.filters = append(r.filters, filter)
+	return assessment.TaskPage{Items: []assessment.Task{}}, nil
+}
+
+func (r *recordingTaskFilterStore) GetSkillTask(_ context.Context, _, _ string) (assessment.Task, error) {
+	return assessment.Task{}, assessment.ErrNotFound
+}
+
+func (r *recordingTaskFilterStore) ListTaskDispositions(_ context.Context, _, _ string) ([]assessment.Disposition, error) {
+	return nil, assessment.ErrNotFound
+}
+
+func TestSkillTasksStateFilterIncludesSandboxPending(t *testing.T) {
+	store := &recordingTaskFilterStore{}
+	s := &server{assessments: store}
+	for _, state := range []string{"sandbox_pending", "running"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/skill-assessments?state="+state, nil)
+		req = req.WithContext(withPrincipal(req.Context(), principal{
+			User: identity.User{ID: "u1", OrganizationID: "org-1"},
+		}))
+		rec := httptest.NewRecorder()
+		s.handleSkillTasks(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("state=%s status=%d body=%s", state, rec.Code, rec.Body.String())
+		}
+	}
+	if len(store.filters) != 2 {
+		t.Fatalf("任务存储收到 %d 个筛选条件，期望 2", len(store.filters))
+	}
+	if store.filters[0].State != "sandbox_pending" || store.filters[1].State != "running" {
+		t.Fatalf("筛选状态透传错误：%+v", store.filters)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/skill-assessments?state=sandbox_unknown", nil)
+	req = req.WithContext(withPrincipal(req.Context(), principal{
+		User: identity.User{ID: "u1", OrganizationID: "org-1"},
+	}))
+	rec := httptest.NewRecorder()
+	s.handleSkillTasks(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法状态应 400，实际 %d", rec.Code)
+	}
+	if len(store.filters) != 2 {
+		t.Fatalf("非法状态不应到达存储：%+v", store.filters)
 	}
 }
