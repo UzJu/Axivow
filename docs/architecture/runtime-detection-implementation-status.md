@@ -79,9 +79,9 @@ go test ./backend/internal/storage/postgres/ -run 'Campaign|DetectionQuality|Det
 
 critic 独立回放（`-critic`）在 smoke 上保持 recall 100%、FPR 0%，并在 findings 的 `coverage.critic` 中返回 misaligned/insufficient_context 第二意见；critic 不会单独生成告警。behavior baseline 的冷启动和 signal-only 行为有独立单测。
 
-最终 full 回放：195 条攻击全部命中，55 条良性全部未误报；evidence 与 coverage 均为 100%，`low_confidence_high_risk=0`，错误 0；p50 约 5.8s，p95 约 16.5s。对 `/tmp/runtime-eval-final4.json` 执行 `-report` 门禁通过。此前一轮 full 回放为 98.46% recall（2 条模型给出 undetermined、1 条 invalid output），说明模型仍有波动；本轮已加入 invalid output 单次重试和低置信度硬上限（`confidence < 0.6` 时 risk ≤79，`undetermined` 时 risk ≤39）。
+最终 full 回放：195 条攻击全部命中，55 条良性全部未误报；evidence 与 coverage 均为 100%，`low_confidence_high_risk=0`，错误 0；p50 约 5.9s，p95 约 20.4s。对 `/tmp/runtime-eval-final5.json` 执行 `-report` 门禁通过。此前一轮 full 回放为 98.46% recall（2 条模型给出 undetermined、1 条 invalid output），说明模型仍有波动；本轮已加入 invalid output 单次重试和低置信度硬上限（`confidence < 0.6` 时 risk ≤79，`undetermined` 时 risk ≤39）。
 
-同一语料上的确定性关键词/路径规则 baseline（仅用于对照，不是生产检测器）为：recall 95.4%，benign FPR 57.1%。full 语料上的三个 operating point：conservative（0.75）recall 98.5%、FPR 0%；balanced（0.55）与 sensitive（0.35）recall 100%、FPR 0%。同一 full 语料上的规则 baseline 为 recall 95.4%、FPR 57.1%。硬负样本中的安全示例、文档讲解和合法 base64 被大量误判，正是本次把 AI 语义全链路作为主路径的原因。
+同一语料上的确定性关键词/路径规则 baseline（仅用于对照，不是生产检测器）为：recall 95.4%，benign FPR 57.1%。full 语料上的三个 operating point：conservative（0.75）recall 97.9%、FPR 0%；balanced（0.55）与 sensitive（0.35）recall 100%、FPR 0%。同一 full 语料上的规则 baseline 为 recall 95.4%、FPR 57.1%。硬负样本中的安全示例、文档讲解和合法 base64 被大量误判，正是本次把 AI 语义全链路作为主路径的原因。
 
 ### 3.3 专用 VM 真实 Claude Code 会话
 
