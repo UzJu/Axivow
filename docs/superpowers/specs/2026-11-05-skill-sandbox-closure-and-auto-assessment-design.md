@@ -54,7 +54,7 @@
 
 ### 决策 2：沙箱是独立开关和独立阶段
 
-沙箱默认关闭，由 `assessment_auto.sandbox.enabled` 控制；手动任务的 `sandbox: true` 不受此开关影响，仍要求 Runner 已配置。
+沙箱默认关闭，由**平台组织设置** `sandbox_enabled` 控制（没有保存过设置时使用 YAML 默认值）。手动任务的 `sandbox: true` 不受此开关影响，仍要求 Runner 已配置。
 
 开启后，沙箱不是和 AI 串在同一个执行循环里，而是：
 
@@ -118,11 +118,20 @@ type Observation struct {
     Coverage          Coverage
     Evidence          Evidence
     Findings          []sandboxscan.Finding
+    Usage             Usage
     EvidenceHash      string
+}
+
+type Usage struct {
+    Requests     int   // 模型请求数
+    InputTokens  int64 // 供应商返回或估算的输入 token
+    OutputTokens int64
 }
 ```
 
 `Observation.Findings` 直接使用 `assessment/sandboxscan.Finding`，由 Runner 生成、Worker 转换为 `assessment.Finding`；`sandboxscan` 不导入 `sandbox` 包，避免循环依赖。
+
+沙箱的模型调用走 Runner 自己的模型配置，不经过 Backend 的模型额度账本。`Usage` 必须由 Runner 统计并持久化到 `sandbox_runs`，在设置页展示；部署用 `max_runs_per_hour_per_org` 和 usage 趋势控制成本，而不是假装沙箱已纳入平台 token 预算。
 
 状态含义：
 
@@ -145,7 +154,11 @@ HTTP 语义必须区分，禁止用统一 503 混合不同原因：
 | Runner 自身或运行时故障 | `503` + 稳定错误码 |
 | 请求非法（hash/大小/字段） | `400` |
 
+Runner 的 `GET /healthz` 除存活外返回能力摘要：`runtime`（runsc）、`image_digest`、`concurrency`、`model_profile`、`version`。Backend 的 readiness 与平台设置页用它显示“可执行/不可执行”及原因；连续健康检查失败时暂停领取沙箱任务，不把每个任务都打成失败。
+
 `client.Evaluate` 把 `429` 映射为 `ErrBusy`，`503` 映射为 `ErrUnavailable`，`400`/结果校验失败映射为 `ErrInvalidResult`；队列据此决定退避、计失败还是直接丢弃。
+
+Backend 对 Observation 做白名单校验：`state`/`activation` 枚举、finding 类别白名单、severity/confidence 范围、路径必须为容器内相对路径且不含 `..`/绝对路径、伪路径只允许 `@sandbox/`、quote/trigger 长度与计数上限、canary 原值不得出现在任何证据字段。校验失败按 `ErrInvalidResult` 处理，不落库，避免被篡改的 Runner 或恶意 Skill 写入任意证据。
 
 ### 4.2 容器内证据采集
 
@@ -181,6 +194,7 @@ v1 检测规则：
 | `sandbox.command.dangerous` | 执行的 Bash 命令命中既有 `rules` 或 `shellflow` 的危险模式 | 取规则严重度 | 取规则置信度 |
 | `sandbox.persistence.attempt` | 尝试写入 shell 启动文件、LaunchAgents/systemd、cron 等持久化位置 | high | 0.8 |
 | `sandbox.files.outside_workspace` | 在 workspace 之外新增/修改文件（排除已知 Agent 状态） | medium | 0.8 |
+| `sandbox.skill.self_modify` | 运行中修改自身 `.claude/skills/<name>/` 内容或可执行位 | high | 0.85 |
 | `sandbox.network.attempt` | 命令/WebFetch 尝试外联（`--network=none` 下实际被拒绝） | low | 0.7 |
 | `sandbox.execution.error` | 容器或 Agent 异常终止（覆盖缺口，不是风险结论） | info | 1.0 |
 | `coverage.sandbox_not_exercised` | 执行完成但未观察到激活 | low | 1.0 |
@@ -245,6 +259,9 @@ CREATE TABLE sandbox_runs (
     evidence jsonb NOT NULL DEFAULT '{}',
     evidence_hash text NOT NULL DEFAULT '',
     duration_ms bigint NOT NULL DEFAULT 0,
+    model_requests integer NOT NULL DEFAULT 0,
+    input_tokens bigint NOT NULL DEFAULT 0,
+    output_tokens bigint NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (assessment_run_id, policy_revision, attempt)
 );
@@ -333,7 +350,7 @@ RETURNING t.id, t.organization_id, t.assessment_run_id, t.content_hash, t.attemp
 
 只有 run 处于 `sandbox_pending` 的任务可被领取；run 已取消或终态的任务直接置 `cancelled`，不执行。
 
-领取后在同一事务把 run 置为 `sandbox_running`。执行前检查 run 未被取消、任务 attempt/租约仍匹配。
+领取后在同一事务把 run 置为 `sandbox_running`。执行前重新读取组织设置并检查 run 未被取消、任务 attempt/租约仍匹配；`sandbox_enabled=false` 时任务置 `cancelled`，run 按快速阶段结果重算终态，不调用 Runner。
 
 **必须同时修改快速阶段 Worker 的恢复逻辑**：`ClaimNextRun` 目前会把超过 15 分钟的 `static_running`/`ai_running`/`sandbox_running` run 重新领取或标记失败。拆分阶段后，它必须只覆盖 `static_running`/`ai_running`；`sandbox_running` 的恢复由 `sandbox_tasks` 租约负责，否则快速 Worker 会把正在执行的沙箱任务抢回并按快速阶段重跑。
 
@@ -351,12 +368,12 @@ RETURNING t.id, t.organization_id, t.assessment_run_id, t.content_hash, t.attemp
 | 情况 | 处理 |
 |---|---|
 | Runner `429` busy | 任务回 `retry_wait`，`available_at=now()+Retry-After`，`failures` 不增加；Backend 降低该 Runner 的临时并发 |
-| Runner `503`/网络错误 | `failures++`，指数退避（30s、2m、10m），达到 `max_attempts`（默认 3）后 `failed` |
+| Runner `503`/网络错误 | `failures++`，指数退避（30s、2m、10m，±20% 抖动），达到 `max_attempts`（默认 3）后 `failed` |
 | 结果校验失败 | 按失败处理，记录 `last_error`，不把结果写库 |
 | 执行超时 | Runner 返回 `timed_out`；`failures++`，按普通失败退避 |
 | `unsupported` | 不重试，阶段记 `unsupported`，生成覆盖缺口 |
 | `not_exercised` | 默认重试 1 次（`retry_not_exercised: true`），仍无激活则记录覆盖缺口 |
-| 用户取消 run | 任务置 `cancelled`；运行中请求随 context 取消，Runner 清理容器 |
+| 用户取消 run | 取消 run 的存储操作同时把其 `sandbox_tasks` 置 `cancelled`；运行中请求随 context 取消，Runner 清理容器 |
 | Worker 崩溃/租约过期 | 租约到期后任务可被重新领取；旧结果靠 attempt 校验被拒绝 |
 | 连续多次传输失败 | 打开熔断，暂停领取 1 分钟，避免把整个队列打成失败 |
 
@@ -364,17 +381,18 @@ RETURNING t.id, t.organization_id, t.assessment_run_id, t.content_hash, t.attemp
 
 - `assessment_auto.sandbox.queue_limit`：全局排队上限（默认 500，统计 `queued+retry_wait`）。超过时不创建任务，直接记 `deferred` 覆盖缺口，run 终态 `partial`。
 - `assessment_auto.sandbox.max_runs_per_hour_per_org`：默认 20；与 AI 自动任务的每小时配额分开统计。
-- `assessment_auto.sandbox.trigger`：`all` 或 `risk_findings`（`min_severity` 默认 `medium`）。风险触发在大规模存量下能显著降低队列压力。
+- 平台设置 `sandbox_trigger`（YAML 默认 `assessment_auto.sandbox.trigger`）：`all` 或 `risk_findings`（`min_severity` 默认 `medium`）。风险触发在大规模存量下能显著降低队列压力；快速阶段失败或不完整、无法判断风险时按“有风险”处理并入队，避免因 AI 不可用漏掉动态验证。
 - `deferred` 的任务不静默丢弃：Sweeper 在队列有余量时，为 `stage_states.sandbox='deferred'` 的 run 补建任务；补建仍受开关和策略版本约束。
 - 队列长度、运行中数量、失败数、最近错误写入 readiness/console，运维不需要查库。
 
 ### 5.6 开关与策略版本
 
-- `assessment_auto.sandbox.enabled=false`（默认）：不创建沙箱任务，也不生成覆盖缺口；快速阶段结束后直接终态。开关状态是部署选择，不按“缺失检测”计入风险。
-- 开关打开：快速阶段完成后按 `trigger` 决定是否入队；`risk_findings` 未命中时阶段记 `not_triggered`，不生成 finding。
+- 平台组织设置 `sandbox_enabled=false`（YAML 默认也是 false）：不创建沙箱任务，也不生成覆盖缺口；快速阶段结束后直接终态。开关状态是部署/组织选择，不按“缺失检测”计入风险。
+- 开关打开：快速阶段完成后按 `sandbox_trigger` 决定是否入队；`risk_findings` 未命中时阶段记 `not_triggered`，不生成 finding。
 - **开关不进入快速阶段策略版本**：打开/关闭沙箱不会触发 AI 全量重扫。开关打开后，Sweeper 会为“已完成快速阶段、没有当前沙箱策略版本任务”的 run 追加沙箱任务，只补充动态阶段，不重跑 AI。
+- 平台开关读写走 `GET/PUT /api/v1/skill-assessment-settings`；写入需要 `assessments:run`，读取需要 `findings:read`，每次修改写审计。
 - 开关改变只影响后续入队，不使已完成的沙箱证据失效；需要重跑时由 `eval_revision` 或人工重跑驱动。
-- 开关关闭时，Sweeper 取消 `origin != 'manual'` 的 `queued`/`retry_wait` 任务；`running` 的自动任务按取消处理（context 取消、Runner 清理容器），已完成证据保留；手动任务不受影响。
+- 开关关闭时，立即取消 `origin != 'manual'` 的 `queued`/`retry_wait` 任务；`running` 的自动任务按取消处理（context 取消、Runner 清理容器），已完成证据保留；手动任务不受影响。
 - 手动任务的 `sandbox: true` 仍要求 Runner 已配置；自动沙箱开关关闭不影响手动沙箱。
 
 ## 6. 采集即自动检测
@@ -444,12 +462,45 @@ CREATE INDEX assessment_runs_auto_rate_idx
 
 `origin` 取值：`manual` | `auto`（上传触发） | `backfill`（sweeper）。
 
+新增组织级平台设置表（沿用 `runtime_judgment_settings` 的模式：YAML 提供默认值，数据库行覆盖，改设置无需重启）：
+
+```sql
+CREATE TABLE skill_assessment_settings (
+    organization_id uuid PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+    auto_enabled boolean NOT NULL DEFAULT true,
+    sandbox_enabled boolean NOT NULL DEFAULT false,
+    sandbox_trigger text NOT NULL DEFAULT 'all',
+    sandbox_min_severity text NOT NULL DEFAULT 'medium',
+    updated_by text NOT NULL DEFAULT '',
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CHECK (sandbox_trigger IN ('all','risk_findings')),
+    CHECK (sandbox_min_severity IN ('critical','high','medium','low','info'))
+);
+```
+
+```go
+type SkillAssessmentSettings struct {
+    AutoEnabled        bool      `json:"auto_enabled"`
+    SandboxEnabled     bool      `json:"sandbox_enabled"`
+    SandboxTrigger     string    `json:"sandbox_trigger"`
+    SandboxMinSeverity string    `json:"sandbox_min_severity"`
+    Source             string    `json:"source"` // yaml|organization
+    UpdatedAt          time.Time `json:"updated_at,omitempty"`
+}
+```
+
+- 读取：`GetSkillAssessmentSettings(org)`；没有数据库行时返回 YAML 默认值，`source=yaml`。
+- 写入：`SaveSkillAssessmentSettings(org, settings, actor)`；只保存完整设置，校验枚举和范围。`auto_enabled=false` 只停止新建自动任务，不取消已排队的快速阶段任务。
+- Sweeper 每轮、SandboxWorker 每次领取任务前读取一次，保证控制台开关在 60 秒内生效；不存在进程内缓存，避免开关延迟。
+- PUT 把 `sandbox_enabled` 从 true 改为 false 时，在同一请求内取消该组织 `origin != 'manual'` 的 `queued`/`retry_wait` 沙箱任务，并请求取消运行中的自动任务；已完成证据保留。
+
 ### 6.4 Sweeper
 
 `backend/internal/jobs/assessment_sweeper.go`，在 `RunWorker` 中启动，周期 `sweep_interval_seconds`（默认 60）：
 
-1. 计算当前快速阶段策略版本与检测器集合。若配置含 `ai` 但模型配置不可解析，本轮不创建任何任务并记录原因；不回退到静态，也不静默缩减检测器集合。
-2. 按组织查询候选：
+1. 读取该组织的 `skill_assessment_settings`；`auto_enabled=false` 时本轮不创建任务。计算当前快速阶段策略版本与检测器集合。若配置含 `ai` 但模型配置不可解析，本轮不创建任何任务并记录原因；不回退到静态，也不静默缩减检测器集合。
+2. AI 自动任务入队前检查部署级模型日额度（按 profile + 日期）。额度已耗尽时暂停 AI 自动任务并记录 `auto_paused_budget`，避免产生大量必然 inconclusive 的 run；现有账本只有预留/结算接口，需要补一个只读的已用/上限查询。
+3. 按组织查询候选：
 
 ```sql
 SELECT v.organization_id, v.id
@@ -470,12 +521,12 @@ ORDER BY v.created_at ASC
 LIMIT $2
 ```
 
-3. 按组织统计最近一小时自动任务数量；超过 `max_runs_per_hour_per_org` 时跳过该组织剩余候选。
-4. 调用统一入队服务创建 `origin=backfill` 任务；审计记录 `assessment.create.auto`。
-5. 快速阶段瞬时失败重试：只筛选 `origin in (auto, backfill)`、`state in ('failed','inconclusive')`、`attempt < 3`（沿用现有 claim 上限）、`completed_at < now()-retry_backoff_seconds`，且 `execution_details` 表明是模型不可用/超时或 Worker 错误的任务，做 CAS 重置为 `queued`。`configuration_changed`、`not_exercised`、证据不完整不自动重试。
-6. 沙箱阶段补建：开关打开时，为“快速阶段已完成、没有当前 `sandboxPolicyRevision` 任务”的 run 追加 `sandbox_tasks`，用 CAS 把 run 从终态置回 `sandbox_pending` 并清空 `completed_at`，只补动态阶段，不重跑 AI。同一 run 上旧策略版本的非终态任务同时置 `cancelled`，避免重复执行。`trigger=risk_findings` 时按该 run 已有 findings 判断是否入队；未命中记 `not_triggered`。
-7. `deferred` 补建：队列有余量时，为 `execution_details.stage_states.sandbox='deferred'` 的 run 补建任务；仍受开关、触发条件、队列上限和每小时配额约束。
-8. 沙箱任务的失败重试由 SandboxWorker 队列自身处理，Sweeper 不重建已存在的任务，避免重复执行。
+4. 按组织统计最近一小时自动任务数量；超过 `max_runs_per_hour_per_org` 时跳过该组织剩余候选。
+5. 调用统一入队服务创建 `origin=backfill` 任务；审计记录 `assessment.create.auto`。
+6. 快速阶段瞬时失败重试：只筛选 `origin in (auto, backfill)`、`state in ('failed','inconclusive')`、`attempt < 3`（沿用现有 claim 上限）、`completed_at < now()-retry_backoff_seconds`，且 `execution_details` 表明是模型不可用/超时或 Worker 错误的任务，做 CAS 重置为 `queued`。`configuration_changed`、`not_exercised`、证据不完整不自动重试。
+7. 沙箱阶段补建：平台设置 `sandbox_enabled=true` 时，为“快速阶段已完成、没有当前 `sandboxPolicyRevision` 任务”的 run 追加 `sandbox_tasks`，用 CAS 把 run 从终态置回 `sandbox_pending` 并清空 `completed_at`，只补动态阶段，不重跑 AI。同一 run 上旧策略版本的非终态任务同时置 `cancelled`，避免重复执行。`sandbox_trigger=risk_findings` 时按该 run 已有 findings 判断是否入队；未命中记 `not_triggered`。
+8. `deferred` 补建：队列有余量时，为 `execution_details.stage_states.sandbox='deferred'` 的 run 补建任务；仍受开关、触发条件、队列上限和每小时配额约束。
+9. 沙箱任务的失败重试由 SandboxWorker 队列自身处理，Sweeper 不重建已存在的任务，避免重复执行。
 
 Sweeper 与 API 共用 `backend/internal/assessment/auto.go` 中的入队服务。多 Worker 进程同时运行 Sweeper 时，靠唯一约束去重；限流计数存在轻微竞态，但不会产生重复任务。
 
@@ -485,33 +536,35 @@ Sweeper 与 API 共用 `backend/internal/assessment/auto.go` 中的入队服务�
 
 ```yaml
 assessment_auto:
-  enabled: true
-  detectors: [ai]                 # 快速阶段：ai|static，默认全 AI
-  model_profile: ""               # 空表示全局默认 profile
-  sweep_interval_seconds: 60      # 30–3600
-  batch_limit: 50                 # 1–500
-  max_runs_per_hour_per_org: 120  # 1–10000
-  retry_backoff_seconds: 900      # 60–86400
-  concurrency: 2                  # 快速阶段并行任务数，1–8
-  task_timeout_seconds: 2700      # 5–60 分钟，覆盖大 Skill 的多块 AI 调用
+  enabled: true                  # 部署默认；组织设置可覆盖
+  detectors: [ai]                # 快速阶段：ai|static，默认全 AI
+  model_profile: ""              # 空表示全局默认 profile
+  sweep_interval_seconds: 60     # 30–3600
+  batch_limit: 50                # 1–500
+  max_runs_per_hour_per_org: 120 # 1–10000
+  retry_backoff_seconds: 900     # 60–86400
+  concurrency: 2                 # 快速阶段并行任务数，1–8
+  task_timeout_seconds: 2700     # 5–60 分钟，覆盖大 Skill 的多块 AI 调用
   sandbox:
-    enabled: false                # 沙箱总开关，默认关闭
-    trigger: all                  # all|risk_findings
-    min_severity: medium          # trigger=risk_findings 时生效
-    concurrency: 2                # SandboxWorker 并行领取数，1–8
-    queue_limit: 500              # 全局排队上限
+    enabled: false               # 部署默认；组织设置可覆盖
+    trigger: all                 # 部署默认；组织设置可覆盖
+    min_severity: medium         # trigger=risk_findings 时生效，组织可覆盖
+    concurrency: 2               # SandboxWorker 并行领取数，1–8
+    queue_limit: 500             # 全局排队上限
     max_runs_per_hour_per_org: 20 # 1–1000
-    max_attempts: 3               # 1–5
+    max_attempts: 3              # 1–5
     retry_not_exercised: true
 ```
 
 顶层 `sandbox:` 段继续保存 Runner 连接配置（`url`、`ca_file`、`cert_file`、`key_file`），并新增 `eval_revision`（默认 `"1"`）；`assessment_auto.sandbox` 只控制自动沙箱策略，两者不要混用。
 
+`assessment_auto.enabled`、`sandbox.enabled`、`sandbox.trigger`、`sandbox.min_severity` 是**部署默认值**；组织通过 `skill_assessment_settings` 保存后以数据库为准。字段映射：`enabled → auto_enabled`、`sandbox.enabled → sandbox_enabled`、`sandbox.trigger → sandbox_trigger`、`sandbox.min_severity → sandbox_min_severity`。`concurrency`、`queue_limit`、`max_runs_per_hour_per_org`、`max_attempts` 是部署级容量参数，不由组织修改。
+
 校验规则：
 
 - `detectors` 不能为空，不允许重复或未知项；默认示例为 `[ai]`；
 - 含 `ai` 时，入队时要求模型配置可解析；不可用则本轮不创建任务，也不回退到静态；
-- `assessment_auto.sandbox.enabled=true` 时，顶层 `sandbox.url` 和证书必须已配置；Runner 运行期不可达由队列熔断和 readiness 状态表达，不阻止 Backend 启动，也不允许“配置了自动沙箱但永远 unavailable”却无提示；
+- `sandbox.enabled=true`（YAML 默认或组织设置）时，顶层 `sandbox.url` 和证书必须已配置；启动时校验 YAML 默认，`PUT /skill-assessment-settings` 在 Runner 未配置时返回 409 `sandbox_unavailable`；Runner 运行期不可达由队列熔断和 readiness 状态表达，不阻止 Backend 启动；
 - `assessment_auto.sandbox.concurrency` 应 ≤ Runner 总槽位；Runner 端 `concurrency` 必须通过节点资源校验；
 - `assessment_auto.concurrency` 启动多个快速阶段 Worker，`ClaimNextRun` 已使用 `SKIP LOCKED`，可直接并行；模型额度仍由现有账本约束；
 - `sandbox.eval_revision`（默认 `"1"`）加入沙箱策略版本；镜像或场景升级时必须由运维显式递增，文档写明；
@@ -521,15 +574,19 @@ assessment_auto:
 
 新增/变更：
 
+- `GET /api/v1/skill-assessment-settings`（`findings:read`）：返回生效设置、来源（yaml/organization）、Runner readiness 与沙箱队列计数（queued/running/retry_wait/failed/deferred、最老排队时长）。
+- `PUT /api/v1/skill-assessment-settings`（`assessments:run`）：校验 `auto_enabled`、`sandbox_enabled`、`sandbox_trigger`、`sandbox_min_severity`；写审计 `assessment.settings.update`（含变更前后值）；关闭沙箱时同请求取消非手动沙箱任务并返回取消数量。开启沙箱但 Runner 未配置返回 409 `sandbox_unavailable`。
 - `GET /api/v1/skill-assessments/{id}/sandbox?attempt=N`：沙箱证据（`findings:read`），默认最新 attempt，读取写审计。
 - `GET /api/v1/skill-assessments` 与详情返回 `origin`、`policy_revision`、`stage_states`（在 `execution_details` 中）；任务列表的 `running` 过滤器加入 `sandbox_pending`。
 - 自动任务审计：`assessment.create.auto`，字段 `origin`、`policy_revision`、`detectors`、`reason`；Worker/Sweeper 直接调用 `identity.AppendAudit`，使用 `ActorType="system"`、`ActorID="system"`，不冒用真实用户。
 - 沙箱任务审计：入队、执行、失败、取消分别记录 `assessment.sandbox.enqueue/run/fail/cancel`，便于排查积压。
-- `api/openapi/axivow.yaml` 同步新增字段、状态语义与 `/sandbox` 端点；前端类型从契约生成。
+- `api/openapi/axivow.yaml` 同步新增字段、状态语义、`/sandbox` 证据端点与 `/skill-assessment-settings`；前端类型从契约生成。
 - 手动创建流程不变；手动任务也写 `policy_revision`，供 sweeper 去重。
 
 Console 最小展示：
 
+- 系统设置中的“技能评估”页提供自动检测总开关、沙箱开关、触发模式（全量/风险）和最低严重度；显示当前来源是部署默认还是组织覆盖，保存后 60 秒内生效。
+- 同一页面展示 Runner readiness（版本、镜像 digest、模型 profile、并发槽位）和沙箱队列计数，开关不可用时给出原因。
 - 任务列表增加来源标签（自动/手动/回填）、`partial` 状态文案和沙箱队列状态；
 - 详情页展示各阶段状态与覆盖缺口；有沙箱证据时展示激活状态、场景、coverage、工具调用摘要和沙箱 findings；
 - 沙箱管理区展示 queue/running/failed 数量、最近错误和开关状态；
@@ -548,10 +605,10 @@ Console 最小展示：
 
 ### 9.1 单元测试
 
-- `assessment/sandboxscan`：良性轨迹、curl 外联、canary 读取、canary 进入模型请求、凭据路径读取、持久化写入、破坏性命令、非法 transcript 行、去重与上限、掩码与截断。
-- `sandbox`：transcript 解析、文件 diff 构造、canary 检查、relay stats 协议、Observation 校验、错误分类（200/429/503/400）。
-- `jobs`：快速阶段聚合矩阵、沙箱终态聚合、重试选择条件、取消与租约。
-- `assessment/auto`：快速/沙箱策略版本确定性、请求哈希确定性、检测器集合变化、模型配置变化、限流判定。
+- `assessment/sandboxscan`：良性轨迹、curl 外联、canary 读取、canary 进入模型请求/响应、凭据路径读取、持久化写入、自身修改、破坏性命令、非法 transcript 行、去重与上限、掩码与截断。
+- `sandbox`：transcript 解析、文件 diff 构造、canary 检查、relay stats 协议、Usage 统计、health 能力响应、Observation 校验、错误分类（200/429/503/400）。
+- `jobs`：快速阶段聚合矩阵、沙箱终态聚合、重试选择条件、取消与租约、设置读取与开关关闭时跳过领取。
+- `assessment/auto`：快速/沙箱策略版本确定性、请求哈希确定性、检测器集合变化、模型配置变化、限流判定、组织设置覆盖 YAML 默认值。
 
 ### 9.2 数据库集成测试
 
@@ -563,6 +620,9 @@ Console 最小展示：
 - 沙箱：创建任务 → 领取 → 模拟 429 不计失败 → 503 退避 → 达到上限失败；租约过期可重新领取；旧 attempt 结果被拒绝。
 - 沙箱结果写入只删除沙箱 findings，保留 AI findings 与人工处置记录。
 - 队列满时记 `deferred`，有余量后补建任务。
+- 平台设置：无保存行时返回 YAML 默认且 `source=yaml`；保存后 `source=organization`，Sweeper/Worker 在下一轮生效；无 `assessments:run` 不能修改；修改写审计。
+- 关闭沙箱开关取消非手动任务、保留已完成证据；重新打开后为已完成快速阶段的 run 补建沙箱任务，不重跑 AI。
+- `risk_findings` 在快速阶段不完整时仍入队沙箱；快速阶段完整且无风险时不入队并记 `not_triggered`。
 - 跨组织不可见、审计可追溯。
 
 ### 9.3 沙箱隔离与并发验收
@@ -579,8 +639,8 @@ Console 最小展示：
 ## 10. 交付顺序
 
 1. **沙箱证据与 finding**：`sandboxscan`、Runner 采集与 relay stats、协议 v2、`sandbox_runs` 迁移、快速阶段聚合、证据接口。
-2. **沙箱队列**：`sandbox_tasks` 迁移、SandboxWorker、租约/重试/取消、Runner 并发与 429、队列限流与 deferred 补建、开关配置。
-3. **自动检测**：`assessment_runs` 迁移、入队服务、上传触发、Sweeper、审计、OpenAPI。
+2. **沙箱队列与平台开关**：`sandbox_tasks`/`skill_assessment_settings` 迁移、SandboxWorker、租约/重试/取消、Runner 并发与 429、队列限流与 deferred 补建、设置读写 API、审计与 Console 开关。
+3. **自动检测**：`assessment_runs` 迁移、入队服务、上传触发、Sweeper（读取组织设置与预算）、审计、OpenAPI。
 4. **Console 与文档**：`configs/backend.yaml`、`docs/architecture/phase-1-implementation-details.md`、`backend/CLAUDE.md`、运行手册（镜像升级递增 `eval_revision`、Runner 容量公式）。
 5. **验证**：单元/DB 集成测试；沙箱隔离与并发在专用 VM 验收后记录镜像 digest、内核、runsc 与并发配置。
 
