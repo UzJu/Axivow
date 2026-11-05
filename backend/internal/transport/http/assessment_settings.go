@@ -71,14 +71,19 @@ func (s *server) handleGetSkillAssessmentSettings(w http.ResponseWriter, r *http
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "读取评估设置失败")
 		return
 	}
+	// Queue counts are deployment-wide: the Worker claims sandbox tasks
+	// globally and this self-hosted product serves a single organization, so the
+	// metric is deliberately not tenant-scoped. It is an auxiliary ops signal;
+	// a stats query failure degrades to queue_error instead of blocking the
+	// settings read/edit flow.
 	sandbox := map[string]any{"configured": s.sandboxConfigured}
 	if queueStore, ok := s.assessments.(sandboxQueueStatsStore); ok {
 		stats, err := queueStore.SandboxQueueStats(r.Context())
 		if err != nil {
-			writeError(w, r, http.StatusInternalServerError, "internal_error", "读取沙箱队列失败")
-			return
+			sandbox["queue_error"] = true
+		} else {
+			sandbox["queue"] = stats
 		}
-		sandbox["queue"] = stats
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings": newSkillAssessmentSettingsJSON(item),
