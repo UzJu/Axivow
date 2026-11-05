@@ -3,6 +3,7 @@ package modelprovider
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net"
 	"net/http"
@@ -37,9 +38,16 @@ func allowedIP(ip net.IP, exceptions []string) bool {
 }
 
 func safeClient(p Provider) *http.Client {
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	if len(p.CAPEM) > 0 {
+		pool := x509.NewCertPool()
+		if pool.AppendCertsFromPEM(p.CAPEM) {
+			tlsConfig.RootCAs = pool
+		}
+	}
 	transport := &http.Transport{
 		Proxy:                  nil, // Never inherit proxy environment variables.
-		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSClientConfig:        tlsConfig,
 		MaxIdleConnsPerHost:    4,
 		MaxResponseHeaderBytes: 32 << 10,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {

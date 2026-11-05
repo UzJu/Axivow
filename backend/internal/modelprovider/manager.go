@@ -3,6 +3,7 @@ package modelprovider
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -95,6 +96,32 @@ func ParseConfig(raw []byte, root string) (Config, error) {
 		p.Secret = strings.TrimSpace(string(secret))
 		if p.Secret == "" || strings.ContainsAny(p.Secret, "\r\n") {
 			return c, errors.New("模型 Secret 内容无效")
+		}
+		if p.CAFile != "" {
+			if filepath.IsAbs(p.CAFile) {
+				return c, errors.New("模型 CA 必须使用配置目录内相对路径")
+			}
+			caReal, caErr := filepath.EvalSymlinks(filepath.Join(root, p.CAFile))
+			if caErr != nil {
+				return c, errors.New("模型 CA 文件不存在")
+			}
+			caRel, caRelErr := filepath.Rel(rootReal, caReal)
+			if caRelErr != nil || caRel == ".." || strings.HasPrefix(caRel, ".."+string(filepath.Separator)) {
+				return c, errors.New("模型 CA 超出配置目录")
+			}
+			caInfo, caStatErr := os.Stat(caReal)
+			if caStatErr != nil || !caInfo.Mode().IsRegular() || caInfo.Size() > 1<<20 {
+				return c, errors.New("模型 CA 文件类型或大小无效")
+			}
+			caPEM, caReadErr := os.ReadFile(caReal)
+			if caReadErr != nil {
+				return c, errors.New("模型 CA 不可读取")
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(caPEM) {
+				return c, errors.New("模型 CA PEM 无效")
+			}
+			p.CAPEM = caPEM
 		}
 	}
 	return c, nil
