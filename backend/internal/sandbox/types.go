@@ -24,6 +24,7 @@ type Observation struct {
 }
 
 // Evidence 是沙箱内观察到的有界证据；不含轨迹原文、文件内容或 canary 原文。
+// Truncated 表示工具调用或文件变更因上限被裁剪，证据不完整。
 // Network 由后续分析/协议阶段填充，本阶段保持为空表示未单独采集。
 type Evidence struct {
 	ToolCalls      []sandboxscan.ToolCall       `json:"tool_calls"`
@@ -31,6 +32,7 @@ type Evidence struct {
 	Network        []sandboxscan.NetworkAttempt `json:"network"`
 	Canary         sandboxscan.CanaryReport     `json:"canary"`
 	TranscriptHash string                       `json:"transcript_hash"`
+	Truncated      bool                         `json:"truncated"`
 }
 
 // Usage 是模型通道的请求与 token 用量。
