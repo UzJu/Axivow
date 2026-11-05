@@ -220,3 +220,11 @@ type WorkerStore interface {
 	// UpdateRunState stores the terminal run state (and completion time).
 	UpdateRunState(ctx context.Context, runID string, state RunState) error
 }
+
+// FastStageStore commits the fast stage (static/AI) results and, when the run
+// requests a sandbox stage, enqueues the sandbox task in the same transaction.
+// Implementations must keep the run in sandbox_pending without a completion
+// time until the sandbox stage finishes.
+type FastStageStore interface {
+	CompleteFastStage(ctx context.Context, run Run, findings []Finding, state RunState, details map[string]any, task *SandboxTaskSpec) error
+}

@@ -18,30 +18,35 @@ func (w *AssessmentWorker) WithModels(snapshot ModelSnapshot) *AssessmentWorker 
 	return w
 }
 
-func (w *AssessmentWorker) evaluate(ctx context.Context, run assessment.Run) ([]assessment.Finding, assessment.RunState, map[string]any, error) {
+// evaluate 执行快速阶段（static/AI）。它从不调用沙箱 Runner：请求沙箱时只登记
+// 阶段状态并返回待创建的 SandboxTaskSpec，由调用方与 findings 同事务入队。
+func (w *AssessmentWorker) evaluate(ctx context.Context, run assessment.Run) ([]assessment.Finding, assessment.RunState, map[string]any, *assessment.SandboxTaskSpec, error) {
 	details := map[string]any{}
+	stageStates := map[string]string{}
 	assetID, hash, _, err := w.store.AssetVersionRef(ctx, run.OrganizationID, run.AssetVersionID)
 	if err != nil {
-		return nil, "", details, err
+		return nil, "", details, nil, err
 	}
 	archive, err := w.store.SkillArchiveByHash(ctx, run.OrganizationID, hash)
 	if errors.Is(err, assessment.ErrNotFound) {
 		details["content"] = "not_uploaded"
-		return nil, assessment.RunInconclusive, details, nil
+		details["stage_states"] = stageStates
+		return nil, assessment.RunInconclusive, details, nil, nil
 	}
 	if err != nil {
-		return nil, "", details, err
+		return nil, "", details, nil, err
 	}
 	var findings []assessment.Finding
-	incomplete := false
+	sandboxRequested := false
 	for _, detector := range run.Detectors {
+		details["stage_states"] = stageStates
 		if progress, ok := w.store.(interface {
 			UpdateAssessmentProgress(context.Context, assessment.Run, string, map[string]any) error
 		}); ok {
-			phase := map[string]string{"static": "static_running", "ai": "ai_running", "sandbox": "sandbox_running"}[detector]
+			phase := map[string]string{"static": "static_running", "ai": "ai_running"}[detector]
 			if phase != "" {
 				if err := progress.UpdateAssessmentProgress(ctx, run, phase, details); err != nil {
-					return nil, "", details, err
+					return nil, "", details, nil, err
 				}
 			}
 		}
@@ -52,44 +57,45 @@ func (w *AssessmentWorker) evaluate(ctx context.Context, run assessment.Run) ([]
 			found, err := assessment.ScanAndCorrelate(hash, archive)
 			if errors.Is(err, assessment.ErrUnsupportedContent) {
 				details["static"] = "unsupported_content"
-				incomplete = true
+				stageStates["static"] = "unsupported"
 				continue
 			}
 			if err != nil {
 				details["static_error"] = err.Error()
-				return nil, "", details, err
+				return nil, "", details, nil, err
 			}
 			findings = append(findings, found...)
 			details["static_correlation"] = "completed"
 			details["static"] = assessment.StaticDetectorVersion
+			stageStates["static"] = "completed"
 		case "ai":
 			if w.models == nil {
 				details["ai"] = "not_configured"
-				incomplete = true
+				stageStates["ai"] = "not_configured"
 				continue
 			}
 			models, err := w.models()
 			if err != nil {
 				details["ai"] = "not_configured"
-				incomplete = true
+				stageStates["ai"] = "not_configured"
 				continue
 			}
 			view := models.View()
 			if run.RequestConfig.ModelRevision == "" || run.RequestConfig.ModelProfile == "" || run.RequestConfig.ModelDigest == "" {
 				details["ai"] = "model_not_bound_at_submission"
-				incomplete = true
+				stageStates["ai"] = "config_changed"
 				continue
 			}
 			if run.RequestConfig.ModelRevision != view.Revision || run.RequestConfig.ModelDigest != view.ConfigurationHash {
 				details["ai"] = "configuration_changed_recreate_assessment"
-				incomplete = true
+				stageStates["ai"] = "config_changed"
 				continue
 			}
 
 			profile, resolveErr := models.ResolveProfile(run.RequestConfig.ModelProfile)
 			if resolveErr != nil {
 				details["ai"] = "model_unavailable"
-				incomplete = true
+				stageStates["ai"] = "unavailable"
 				continue
 			}
 			semantic, err := assessment.AnalyzeSkill(ctx, models, profile.ID, hash, archive)
@@ -110,6 +116,16 @@ func (w *AssessmentWorker) evaluate(ctx context.Context, run assessment.Run) ([]
 					reason = "evidence_incomplete"
 				}
 				details["ai"] = reason
+				switch {
+				case errors.Is(err, modelprovider.ErrUnavailable):
+					stageStates["ai"] = "unavailable"
+				case errors.Is(err, context.DeadlineExceeded):
+					stageStates["ai"] = "timeout"
+				case errors.Is(err, assessment.ErrSemanticIncomplete):
+					stageStates["ai"] = "inconclusive"
+				default:
+					stageStates["ai"] = "failed"
+				}
 				// 只记录有界错误摘要与上游状态码，便于区分限流/鉴权/网络问题；
 				// 模型响应正文从不写入执行详情。
 				var statusErr interface{ HTTPStatus() int }
@@ -117,7 +133,6 @@ func (w *AssessmentWorker) evaluate(ctx context.Context, run assessment.Run) ([]
 					details["ai_http_status"] = statusErr.HTTPStatus()
 				}
 				details["ai_error"] = truncateRunes(err.Error(), 200)
-				incomplete = true
 				continue
 			}
 			findings = append(findings, semantic.Findings...)
@@ -136,25 +151,15 @@ func (w *AssessmentWorker) evaluate(ctx context.Context, run assessment.Run) ([]
 				"output_tokens":     semantic.OutputTokens,
 				"rejected_evidence": semantic.RejectedEvidence,
 			}
+			stageStates["ai"] = "completed"
 		case "sandbox":
-			if w.sandbox == nil {
-				details["sandbox"] = "not_configured"
-				incomplete = true
-				continue
-			}
-			observation, err := w.sandbox.Evaluate(ctx, run.ID, hash, archive)
-			if err != nil {
-				details["sandbox"] = "inconclusive"
-				incomplete = true
-				continue
-			}
-			details["sandbox"] = observation
-			if observation.State != "completed" {
-				incomplete = true
-			}
+			// 快速阶段不执行沙箱：只登记阶段并创建任务，执行交给沙箱 Worker。
+			sandboxRequested = true
+			stageStates["sandbox"] = "pending"
+			details["sandbox"] = map[string]any{"state": "pending"}
 		default:
 			details[detector] = "unsupported_detector"
-			incomplete = true
+			stageStates[detector] = "unsupported"
 		}
 	}
 	for i := range findings {
@@ -164,11 +169,47 @@ func (w *AssessmentWorker) evaluate(ctx context.Context, run assessment.Run) ([]
 		version := run.AssetVersionID
 		findings[i].AssetVersionID = &version
 	}
-	state := assessment.RunCompleted
-	if incomplete {
-		state = assessment.RunInconclusive
+	details["stage_states"] = stageStates
+	if sandboxRequested {
+		return findings, assessment.RunSandboxPending, details, &assessment.SandboxTaskSpec{
+			OrganizationID:  run.OrganizationID,
+			AssessmentRunID: run.ID,
+			ContentHash:     hash,
+			PolicyRevision:  run.RequestConfig.SandboxPolicyRevision,
+			TriggerMode:     "all",
+			Origin:          run.Origin,
+			Priority:        0,
+		}, nil
 	}
-	return findings, state, details, nil
+	return findings, fastStageState(stageStates), details, nil, nil
+}
+
+// fastStageState 按 spec 4.5 聚合快速阶段：只有实际完成的检测器计入
+// completed，not_triggered 不参与完整性判定；没有 completed 时为 inconclusive，
+// 存在未完成阶段时为 partial。沙箱阶段由快速阶段单独置为 sandbox_pending。
+func fastStageState(stageStates map[string]string) assessment.RunState {
+	completed := 0
+	incomplete := false
+	for stage, state := range stageStates {
+		if stage == "sandbox" {
+			continue
+		}
+		switch state {
+		case "completed":
+			completed++
+		case "not_triggered":
+			// 按策略不执行，不构成覆盖缺口。
+		default:
+			incomplete = true
+		}
+	}
+	if completed == 0 {
+		return assessment.RunInconclusive
+	}
+	if incomplete {
+		return assessment.RunPartial
+	}
+	return assessment.RunCompleted
 }
 
 // truncateRunes 截断错误摘要，避免把超长上游错误写入执行详情。

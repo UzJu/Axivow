@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 )
 
@@ -31,15 +33,7 @@ func (s *Store) CompleteAssessment(ctx context.Context, run assessment.Run, find
 		return err
 	}
 	for _, f := range findings {
-		if f.OrganizationID != run.OrganizationID || f.AssessmentRunID != run.ID {
-			return errors.New("assessment finding scope mismatch")
-		}
-		trace, err := findingTraceJSON(f.Trace)
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `INSERT INTO findings(organization_id,assessment_run_id,asset_id,asset_version_id,content_hash,category,severity,confidence,detector,detector_version,file,line,rule_id,quote,column_start,column_end,context,evidence_redacted,evidence_hash,trigger,impact,recommendation,state,trace) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`, f.OrganizationID, run.ID, f.AssetID, f.AssetVersionID, f.ContentHash, f.Category, f.Severity, f.Confidence, f.Detector, f.DetectorVersion, f.File, f.Line, f.RuleID, f.Quote, f.ColumnStart, f.ColumnEnd, f.Context, f.EvidenceRedacted, f.EvidenceHash, f.Trigger, f.Impact, f.Recommendation, f.State, trace)
-		if err != nil {
+		if err := insertFindingTx(ctx, tx, run, f); err != nil {
 			return err
 		}
 	}
@@ -51,4 +45,18 @@ func (s *Store) CompleteAssessment(ctx context.Context, run assessment.Run, find
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// insertFindingTx 校验租户归属后插入一条 finding。CompleteAssessment 与
+// CompleteFastStage 共用同一条 INSERT，避免两处语句漂移。
+func insertFindingTx(ctx context.Context, tx pgx.Tx, run assessment.Run, f assessment.Finding) error {
+	if f.OrganizationID != run.OrganizationID || f.AssessmentRunID != run.ID {
+		return errors.New("assessment finding scope mismatch")
+	}
+	trace, err := findingTraceJSON(f.Trace)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO findings(organization_id,assessment_run_id,asset_id,asset_version_id,content_hash,category,severity,confidence,detector,detector_version,file,line,rule_id,quote,column_start,column_end,context,evidence_redacted,evidence_hash,trigger,impact,recommendation,state,trace) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`, f.OrganizationID, run.ID, f.AssetID, f.AssetVersionID, f.ContentHash, f.Category, f.Severity, f.Confidence, f.Detector, f.DetectorVersion, f.File, f.Line, f.RuleID, f.Quote, f.ColumnStart, f.ColumnEnd, f.Context, f.EvidenceRedacted, f.EvidenceHash, f.Trigger, f.Impact, f.Recommendation, f.State, trace)
+	return err
 }

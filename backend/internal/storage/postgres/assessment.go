@@ -219,7 +219,9 @@ func (s *Store) UpdateFinding(ctx context.Context, orgID, findingID string, patc
 }
 
 func (s *Store) ClaimNextRun(ctx context.Context) (assessment.Run, error) {
-	if _, err := s.pool.Exec(ctx, `UPDATE assessment_runs SET state='failed',completed_at=now(),execution_details='{"error":"attempts_exhausted"}'::jsonb WHERE state IN ('static_running','ai_running','sandbox_running') AND claimed_at < now()-interval '15 minutes' AND attempt>=3`); err != nil {
+	// 仅 static_running / ai_running 参与快速阶段恢复；sandbox_running 的租约由
+	// sandbox_tasks 自己管理，避免快速 Worker 重复领取沙箱执行中的 run。
+	if _, err := s.pool.Exec(ctx, `UPDATE assessment_runs SET state='failed',completed_at=now(),execution_details='{"error":"attempts_exhausted"}'::jsonb WHERE state IN ('static_running','ai_running') AND claimed_at < now()-interval '15 minutes' AND attempt>=3`); err != nil {
 		return assessment.Run{}, err
 	}
 
@@ -227,7 +229,7 @@ func (s *Store) ClaimNextRun(ctx context.Context) (assessment.Run, error) {
 UPDATE assessment_runs SET state = 'static_running', claimed_at=now(), attempt=attempt+1
 WHERE id = (
   SELECT id FROM assessment_runs
-  WHERE (state = 'queued' OR (state IN ('static_running','ai_running','sandbox_running') AND claimed_at < now()-interval '15 minutes')) AND attempt < 3
+  WHERE (state = 'queued' OR (state IN ('static_running','ai_running') AND claimed_at < now()-interval '15 minutes')) AND attempt < 3
   ORDER BY created_at ASC
   LIMIT 1
   FOR UPDATE SKIP LOCKED
