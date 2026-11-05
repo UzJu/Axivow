@@ -9,6 +9,7 @@ import (
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 )
 
 // canReadJudgments reports whether the caller may see AI judgment summaries
@@ -25,12 +26,27 @@ func canReadJudgments(p principal) bool {
 func (s *server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	query := r.URL.Query()
+	experimentID := strings.TrimSpace(query.Get("experiment"))
+	if experimentID == "" {
+		experimentID = strings.TrimSpace(query.Get("experiment_id"))
+	}
+	if len(experimentID) > rolloutMaxExperimentID {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "experiment 过长")
+		return
+	}
+	arm := strings.TrimSpace(query.Get("arm"))
+	if arm != "" && !detection.ValidArm(arm) {
+		writeError(w, r, http.StatusBadRequest, "invalid_arm", "arm 必须是 control_no_alert、shadow、canary 或 primary")
+		return
+	}
 	filter := runtime.AlertFilter{
 		Status:       runtime.AlertStatus(query.Get("status")),
 		Severity:     query.Get("severity"),
 		EndpointID:   query.Get("endpoint_id"),
 		SessionID:    query.Get("session_id"),
 		ProtectionID: query.Get("protection_id"),
+		ExperimentID: experimentID,
+		Arm:          arm,
 		Limit:        parseLimit(r),
 		Offset:       parseOffset(r),
 	}

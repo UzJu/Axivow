@@ -1,0 +1,418 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "SessionStart",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "SessionEnd",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "UserPromptSubmit",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "PreToolUse",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "PostToolUse",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "PostToolUseFailure",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "PermissionRequest",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "PermissionDenied",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "Stop",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "StopFailure",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "SubagentStart",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "SubagentStop",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "PreCompact",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "PostCompact",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "Notification",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "ConfigChange": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "ConfigChange",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "Elicitation": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "Elicitation",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ],
+    "ElicitationResult": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__AGENT_BIN__",
+            "args": [
+              "hook",
+              "--config",
+              "__AGENT_CONFIG__",
+              "--agent",
+              "qoder",
+              "--event",
+              "ElicitationResult",
+              "--managed-by",
+              "axivow"
+            ],
+            "timeout": 10,
+            "async": false
+          }
+        ]
+      }
+    ]
+  }
+}

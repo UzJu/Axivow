@@ -26,6 +26,12 @@ const (
 	toolAuthGapUnavailable = "tool_authorization_unavailable"
 	// toolAuthGapInvalidResponse 表示后端返回了无法识别的 effect。
 	toolAuthGapInvalidResponse = "tool_authorization_invalid_response"
+	// toolAuthGapDataClassification 表示策略未启用任何 DLP 规则，工具输入的
+	// 敏感数据分类不可用；data_classes 保持为空，绝不猜测。
+	toolAuthGapDataClassification = "tool_data_classification_unavailable"
+	// toolAuthGapDataClassificationTruncated 表示工具输入文本超出分类检查上限，
+	// 已检查部分仍有效，但分类可能不完整。
+	toolAuthGapDataClassificationTruncated = "tool_data_classification_truncated"
 	// toolAuthReasonApprovalRequired 是无原生审批通道时的显式拒绝原因。
 	toolAuthReasonApprovalRequired = "approval_required"
 )
@@ -87,12 +93,14 @@ var builtinReadOnlyMCPTools = map[string]bool{
 
 // toolAuthorizeSync applies ToolGrant authorization to one synchronous tool
 // action before AI judgment. It returns native deny bytes, or nil when the
-// action may continue to the contextual judgment path.
-func toolAuthorizeSync(ctx context.Context, opts Options, product adapter.ProductID, envelope Envelope, raw map[string]any, instanceID string) []byte {
-	return toolAuthorizeSyncWithTimeout(ctx, opts, product, envelope, raw, instanceID, toolAuthorizeTimeout)
+// action may continue to the contextual judgment path. detectors is the
+// platform sensitive-data detector set, the same set used by event DLP; it is
+// only used to label data_classes, never to send values.
+func toolAuthorizeSync(ctx context.Context, opts Options, detectors runtime.DetectorSet, product adapter.ProductID, envelope Envelope, raw map[string]any, instanceID string) []byte {
+	return toolAuthorizeSyncWithTimeout(ctx, opts, detectors, product, envelope, raw, instanceID, toolAuthorizeTimeout)
 }
 
-func toolAuthorizeSyncWithTimeout(ctx context.Context, opts Options, product adapter.ProductID, envelope Envelope, raw map[string]any, instanceID string, timeout time.Duration) []byte {
+func toolAuthorizeSyncWithTimeout(ctx context.Context, opts Options, detectors runtime.DetectorSet, product adapter.ProductID, envelope Envelope, raw map[string]any, instanceID string, timeout time.Duration) []byte {
 	if len(raw) == 0 || envelope.CoverageGap != "" {
 		return nil
 	}
@@ -106,13 +114,21 @@ func toolAuthorizeSyncWithTimeout(ctx context.Context, opts Options, product ada
 	}
 	toolName = normalizeMCPToolName(raw, input, toolName)
 	action := classifyToolAction(toolName)
+	resourceJSON, classification := toolResourceJSON(input, detectors)
+	if !classification.Classified {
+		recordToolAuthGap(opts, product, envelope.EventName, instanceID, toolAuthGapDataClassification,
+			"敏感数据分类不可用（策略未启用 DLP 规则），本次授权未携带 data_classes；后端敏感数据策略无法据此判定")
+	} else if !classification.Complete {
+		recordToolAuthGap(opts, product, envelope.EventName, instanceID, toolAuthGapDataClassificationTruncated,
+			"工具输入文本超出分类检查上限，data_classes 可能不完整")
+	}
 	resp, err := judgebridge.Authorize(ctx, judgebridge.StatePath(opts.Home), judgebridge.AuthorizeRequest{
 		Product:         string(product),
 		NativeSessionID: envelope.SessionID,
 		ToolName:        toolName,
 		Action:          action,
 		ParamsHash:      canonicalParamsHash(input),
-		ResourceJSON:    toolResourceJSON(input),
+		ResourceJSON:    resourceJSON,
 	}, timeout)
 	if err != nil {
 		recordToolAuthGap(opts, product, envelope.EventName, instanceID, toolAuthGapUnavailable,
@@ -344,26 +360,33 @@ func canonicalParamsHash(input map[string]any) string {
 
 // toolResource is the resource_json shape accepted by the Backend. Only
 // identifiers needed for scope matching are sent; commands and payload text
-// are never included. data_classes are best-effort labels derived from path
-// names and parameter key names (never from values); they only participate in
-// grant scope matching and Backend's sensitive-data policy.
+// are never included. data_classes are DLP labels derived from the tool input's
+// textual values (command, path, URL, parameter values) with path-name and
+// parameter-key markers as supplementary hints; only the labels are sent, never
+// the values. They participate in grant scope matching and Backend's
+// sensitive-data policy.
 type toolResource struct {
 	Paths       []string `json:"paths,omitempty"`
 	Hosts       []string `json:"hosts,omitempty"`
 	DataClasses []string `json:"data_classes,omitempty"`
 }
 
-func toolResourceJSON(input map[string]any) string {
+// toolResourceJSON builds resource_json and reports whether sensitive-data
+// classification ran and whether it inspected every text value.
+func toolResourceJSON(input map[string]any, detectors runtime.DetectorSet) (string, toolDataClassResult) {
+	classification := classifyToolDataClasses(input, detectors)
 	resource := toolResource{
-		Paths:       extractPathValues(input),
-		Hosts:       extractHostValues(input),
-		DataClasses: extractDataClasses(input),
+		Paths: extractPathValues(input),
+		Hosts: extractHostValues(input),
+	}
+	if classification.Classified {
+		resource.DataClasses = dataClassLabels(classification.Hints)
 	}
 	data, err := json.Marshal(resource)
 	if err != nil {
-		return "{}"
+		return "{}", classification
 	}
-	return string(data)
+	return string(data), classification
 }
 
 func extractPathValues(input map[string]any) []string {
@@ -384,63 +407,6 @@ func extractHostValues(input map[string]any) []string {
 		}
 	}
 	return out
-}
-
-// extractDataClasses derives coarse data labels from path names and parameter
-// key names. Values are never inspected, so secrets cannot leak through this
-// path. The labels are hints for grant scope matching only.
-func extractDataClasses(input map[string]any) []string {
-	if len(input) == 0 {
-		return nil
-	}
-	var out []string
-	paths := extractPathValues(input)
-	lowerPaths := make([]string, 0, len(paths))
-	for _, path := range paths {
-		lowerPaths = append(lowerPaths, strings.ToLower(path))
-	}
-	if containsAnyMarker(lowerPaths, []string{".ssh", ".aws", ".gnupg", ".netrc", ".npmrc", ".pypirc", ".env", "id_rsa", "id_ed25519", "credentials", "secret", "token", "keystore", "private_key", ".pem", ".key"}) {
-		out = appendUniqueStrings(out, "credential")
-	}
-	if containsSourceCodePath(lowerPaths) {
-		out = appendUniqueStrings(out, "source_code")
-	}
-	for key := range input {
-		lower := strings.ToLower(key)
-		if containsAnyMarker([]string{lower}, []string{"password", "passwd", "secret", "token", "api_key", "apikey", "credential", "private_key", "access_key"}) {
-			out = appendUniqueStrings(out, "credential")
-		}
-		if containsAnyMarker([]string{lower}, []string{"email", "phone", "address", "ssn", "passport", "birth"}) {
-			out = appendUniqueStrings(out, "personal")
-		}
-	}
-	return out
-}
-
-func containsAnyMarker(values, markers []string) bool {
-	for _, value := range values {
-		for _, marker := range markers {
-			if strings.Contains(value, marker) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func containsSourceCodePath(paths []string) bool {
-	extensions := []string{
-		".go", ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".rb", ".rs", ".c", ".cc",
-		".cpp", ".h", ".hpp", ".cs", ".php", ".swift", ".kt", ".kts", ".scala", ".sh", ".bash", ".zsh",
-	}
-	for _, path := range paths {
-		for _, extension := range extensions {
-			if strings.HasSuffix(path, extension) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func stringValues(value any) []string {

@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event sessionStart --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "sessionEnd": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event sessionEnd --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event preToolUse --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event postToolUse --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event postToolUseFailure --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "subagentStart": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event subagentStart --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "subagentStop": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event subagentStop --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event beforeShellExecution --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "afterShellExecution": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event afterShellExecution --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event beforeMCPExecution --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "afterMCPExecution": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event afterMCPExecution --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "beforeReadFile": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event beforeReadFile --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event afterFileEdit --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event beforeSubmitPrompt --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "preCompact": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event preCompact --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "stop": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event stop --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "afterAgentResponse": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event afterAgentResponse --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "afterAgentThought": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event afterAgentThought --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "beforeTabFileRead": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event beforeTabFileRead --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "afterTabFileEdit": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event afterTabFileEdit --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "workspaceOpen": [
+      {
+        "command": "__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent cursor --event workspaceOpen --managed-by axivow",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ]
+  }
+}

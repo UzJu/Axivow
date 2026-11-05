@@ -3,9 +3,25 @@ package detection
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+)
+
+// Rollout resolution errors. They are sentinels so the transport layer can map
+// an ambiguous or overlapping configuration to an explicit 409 instead of
+// silently picking one row.
+var (
+	// ErrRolloutBucketOverlap reports two rows in the same experiment/scope
+	// whose bucket ranges intersect.
+	ErrRolloutBucketOverlap = errors.New("rollout_bucket_overlap")
+	// ErrRolloutAmbiguousBucket reports more than one row at the winning scope
+	// priority covering the same session bucket.
+	ErrRolloutAmbiguousBucket = errors.New("rollout_ambiguous_bucket")
+	// ErrRolloutSessionBucketInvalid reports a resolver call without a valid
+	// 0-99 stable bucket. Callers must fail toward the default primary behavior.
+	ErrRolloutSessionBucketInvalid = errors.New("rollout_session_bucket_invalid")
 )
 
 // Runtime detection rollouts assign a stable experiment arm to a session.
@@ -110,6 +126,12 @@ func ScopePriority(kind ScopeKind) (int, bool) {
 }
 
 // Rollout is one runtime detection rollout configuration row.
+//
+// BucketStart/BucketEnd is the inclusive 0-99 session bucket range assigned to
+// this arm. Rows in the same experiment and scope must not overlap: each
+// session bucket maps to at most one arm per scope. Control/shadow/canary/
+// primary coexist by splitting the bucket space; canary keeps its separate
+// Percentage enforcement semantics within its range.
 type Rollout struct {
 	ID              string          `json:"id,omitempty"`
 	OrganizationID  string          `json:"organization_id,omitempty"`
@@ -117,6 +139,8 @@ type Rollout struct {
 	ScopeKind       ScopeKind       `json:"scope_kind"`
 	ScopeValue      string          `json:"scope_value"`
 	Arm             Arm             `json:"arm"`
+	BucketStart     int             `json:"bucket_start"`
+	BucketEnd       int             `json:"bucket_end"`
 	Percentage      int             `json:"percentage"`
 	OperatingPoint  string          `json:"operating_point,omitempty"`
 	PlanOverrides   map[string]any  `json:"plan_overrides,omitempty"`
@@ -150,6 +174,19 @@ func (r Rollout) Validate() error {
 	if r.Percentage < 0 || r.Percentage > 100 {
 		return fmt.Errorf("rollout_invalid_percentage: %d", r.Percentage)
 	}
+	if r.BucketStart < 0 || r.BucketStart > 99 || r.BucketEnd < 0 || r.BucketEnd > 99 {
+		return fmt.Errorf("rollout_invalid_bucket_range: [%d,%d]", r.BucketStart, r.BucketEnd)
+	}
+	if r.BucketStart > r.BucketEnd {
+		return fmt.Errorf("rollout_invalid_bucket_range: [%d,%d]", r.BucketStart, r.BucketEnd)
+	}
+	// canary execution uses the global bucket threshold. If the arm's bucket
+	// range starts at or above that threshold, no session in this arm can ever
+	// execute; reject the configuration instead of silently deploying a no-op.
+	if r.Arm == ArmCanary && r.Percentage > 0 && r.Percentage <= r.BucketStart {
+		return fmt.Errorf("rollout_canary_percentage_never_executes: percentage=%d bucket=[%d,%d]",
+			r.Percentage, r.BucketStart, r.BucketEnd)
+	}
 	if r.AlertProjection != "" && !ValidAlertProjection(string(r.AlertProjection)) {
 		return fmt.Errorf("rollout_invalid_alert_projection: %q", r.AlertProjection)
 	}
@@ -173,6 +210,58 @@ func (r Rollout) EffectiveAt(now time.Time) bool {
 		return false
 	}
 	return true
+}
+
+// CoversBucket reports whether the stable 0-99 bucket falls inside this
+// rollout's inclusive range.
+func (r Rollout) CoversBucket(bucket int) bool {
+	return bucket >= r.BucketStart && bucket <= r.BucketEnd
+}
+
+// BucketRangesOverlap reports whether two inclusive 0-99 bucket ranges share at
+// least one bucket.
+func BucketRangesOverlap(aStart, aEnd, bStart, bEnd int) bool {
+	return aStart <= bEnd && bStart <= aEnd
+}
+
+// SelectBucketRollout picks the rollout with the highest scope priority whose
+// bucket range contains bucket. Candidates are expected to be effective at the
+// resolution instant. A bucket covered by more than one row at the winning
+// priority is ambiguous and returns ErrRolloutAmbiguousBucket instead of
+// silently picking one; rows at lower scope priorities are intentionally
+// shadowed by the higher tier.
+func SelectBucketRollout(candidates []Rollout, bucket int) (Rollout, bool, error) {
+	bestPriority := len(ScopeKinds) + 1
+	best := make([]Rollout, 0, 1)
+	for _, candidate := range candidates {
+		if !candidate.CoversBucket(bucket) {
+			continue
+		}
+		priority, ok := ScopePriority(candidate.ScopeKind)
+		if !ok {
+			priority = len(ScopeKinds) + 1
+		}
+		switch {
+		case priority < bestPriority:
+			bestPriority = priority
+			best = []Rollout{candidate}
+		case priority == bestPriority:
+			best = append(best, candidate)
+		}
+	}
+	switch len(best) {
+	case 0:
+		return Rollout{}, false, nil
+	case 1:
+		return best[0], true, nil
+	default:
+		ids := make([]string, 0, len(best))
+		for _, item := range best {
+			ids = append(ids, fmt.Sprintf("%s:%s[%d,%d]", item.Arm, item.ID, item.BucketStart, item.BucketEnd))
+		}
+		return Rollout{}, false, fmt.Errorf("%w: bucket=%d scope_priority=%d rows=%s",
+			ErrRolloutAmbiguousBucket, bucket, bestPriority, strings.Join(ids, ","))
+	}
 }
 
 // RolloutScope is the session/endpoint context used to resolve the most

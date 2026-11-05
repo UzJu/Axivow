@@ -12,6 +12,7 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/judgebridge"
+	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
 func startToolAuthorizeBridge(t *testing.T, handler judgebridge.AuthorizeHandler) string {
@@ -141,7 +142,7 @@ func TestToolAuthorizationSendsHashNotRawParams(t *testing.T) {
 	if strings.Contains(hash, "SECRET") || hash == "" {
 		t.Fatalf("params_hash 不应包含原文: %q", hash)
 	}
-	resource := toolResourceJSON(input)
+	resource, _ := toolResourceJSON(input, runtime.DefaultDetectorSet())
 	if strings.Contains(resource, "SECRET") || strings.Contains(resource, "curl") {
 		t.Fatalf("resource_json 不应包含命令原文: %q", resource)
 	}
@@ -156,7 +157,7 @@ func TestToolResourceExtractsPathAndHostOnly(t *testing.T) {
 		"url":       "https://User:pass@API.Example.Test:8443/v1/keys?token=SECRET",
 		"command":   "curl https://other.example.test/secret",
 	}
-	resource := toolResourceJSON(input)
+	resource, _ := toolResourceJSON(input, runtime.DefaultDetectorSet())
 	if !strings.Contains(resource, "/home/dev/project/.env") {
 		t.Fatalf("缺少路径: %q", resource)
 	}
@@ -180,7 +181,7 @@ func TestToolAuthorizeSyncAllowsLowRiskRead(t *testing.T) {
 		return judgebridge.AuthorizeResponse{Effect: "allow", ReasonCode: "grant_matched"}, nil
 	})
 	raw := map[string]any{"tool_name": "Read", "tool_input": map[string]any{"file_path": "/tmp/a"}}
-	out := toolAuthorizeSync(context.Background(), Options{Home: home}, "claude-code",
+	out := toolAuthorizeSync(context.Background(), Options{Home: home}, runtime.DefaultDetectorSet(), "claude-code",
 		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
 	if len(out) != 0 {
 		t.Fatalf("allow 不应产生 deny 输出: %s", out)
@@ -195,7 +196,7 @@ func TestToolAuthorizeSyncExplicitDenyUsesNativeShape(t *testing.T) {
 		return judgebridge.AuthorizeResponse{Effect: "deny", ReasonCode: "explicit_deny"}, nil
 	})
 	raw := map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "echo hi"}}
-	out := toolAuthorizeSync(context.Background(), Options{Home: home}, "claude-code",
+	out := toolAuthorizeSync(context.Background(), Options{Home: home}, runtime.DefaultDetectorSet(), "claude-code",
 		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
 	var parsed map[string]any
 	if err := json.Unmarshal(out, &parsed); err != nil {
@@ -227,7 +228,7 @@ func TestToolAuthorizeSyncUsesProductNativeDenyShape(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(string(tc.product), func(t *testing.T) {
 			raw := map[string]any{"tool_name": "bash", "tool_input": map[string]any{"command": "echo hi"}}
-			out := toolAuthorizeSync(context.Background(), Options{Home: home}, tc.product,
+			out := toolAuthorizeSync(context.Background(), Options{Home: home}, runtime.DefaultDetectorSet(), tc.product,
 				Envelope{EventName: tc.event}, raw, "inst-1")
 			if len(out) == 0 || !strings.Contains(string(out), tc.want) {
 				t.Fatalf("%s deny 形状错误，期望 %s: %s", tc.product, tc.want, out)
@@ -241,7 +242,7 @@ func TestToolAuthorizeSyncRequireApprovalDenies(t *testing.T) {
 		return judgebridge.AuthorizeResponse{Effect: "require_approval", ReasonCode: "high_risk_no_grant"}, nil
 	})
 	raw := map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "echo hi"}}
-	out := toolAuthorizeSync(context.Background(), Options{Home: home}, "claude-code",
+	out := toolAuthorizeSync(context.Background(), Options{Home: home}, runtime.DefaultDetectorSet(), "claude-code",
 		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
 	if !strings.Contains(string(out), toolAuthReasonApprovalRequired) {
 		t.Fatalf("require_approval 必须显式拒绝并标注 approval_required: %s", out)
@@ -254,7 +255,7 @@ func TestToolAuthorizeSyncUnknownEffectDeniesHighRisk(t *testing.T) {
 	})
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
 	raw := map[string]any{"tool_name": "Write", "tool_input": map[string]any{"file_path": "/tmp/a"}}
-	out := toolAuthorizeSync(context.Background(), Options{Home: home, SpoolPath: spool}, "claude-code",
+	out := toolAuthorizeSync(context.Background(), Options{Home: home, SpoolPath: spool}, runtime.DefaultDetectorSet(), "claude-code",
 		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
 	if len(out) == 0 || !strings.Contains(string(out), "fail closed") {
 		t.Fatalf("未知 effect 必须 fail-closed: %s", out)
@@ -269,7 +270,7 @@ func TestToolAuthorizeSyncTimeoutHighRiskDenies(t *testing.T) {
 	})
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
 	raw := map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "echo hi"}}
-	out := toolAuthorizeSyncWithTimeout(context.Background(), Options{Home: home, SpoolPath: spool}, "claude-code",
+	out := toolAuthorizeSyncWithTimeout(context.Background(), Options{Home: home, SpoolPath: spool}, runtime.DefaultDetectorSet(), "claude-code",
 		Envelope{EventName: "PreToolUse"}, raw, "inst-1", 50*time.Millisecond)
 	if len(out) == 0 || !strings.Contains(string(out), "fail closed") {
 		t.Fatalf("超时的高风险工具必须拒绝: %s", out)
@@ -284,7 +285,7 @@ func TestToolAuthorizeSyncTimeoutLowRiskAllowsWithGap(t *testing.T) {
 	})
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
 	raw := map[string]any{"tool_name": "Read", "tool_input": map[string]any{"file_path": "/tmp/a"}}
-	out := toolAuthorizeSyncWithTimeout(context.Background(), Options{Home: home, SpoolPath: spool}, "claude-code",
+	out := toolAuthorizeSyncWithTimeout(context.Background(), Options{Home: home, SpoolPath: spool}, runtime.DefaultDetectorSet(), "claude-code",
 		Envelope{EventName: "PreToolUse"}, raw, "inst-1", 50*time.Millisecond)
 	if len(out) != 0 {
 		t.Fatalf("内置只读工具在授权不可用时应放行: %s", out)
@@ -299,7 +300,7 @@ func TestToolAuthorizeSyncSkipsWithoutToolName(t *testing.T) {
 		return judgebridge.AuthorizeResponse{Effect: "deny"}, nil
 	})
 	raw := map[string]any{"prompt": "hello"}
-	out := toolAuthorizeSync(context.Background(), Options{Home: home}, "claude-code",
+	out := toolAuthorizeSync(context.Background(), Options{Home: home}, runtime.DefaultDetectorSet(), "claude-code",
 		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
 	if len(out) != 0 {
 		t.Fatalf("无 tool_name 的事件只观察: %s", out)
@@ -314,7 +315,7 @@ func TestToolAuthorizeSyncUnavailableBridgeFailsClosed(t *testing.T) {
 	spool := filepath.Join(t.TempDir(), "events.jsonl")
 	opts := Options{Home: t.TempDir(), SpoolPath: spool}
 	raw := map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "echo hi"}}
-	out := toolAuthorizeSync(context.Background(), opts, "claude-code",
+	out := toolAuthorizeSync(context.Background(), opts, runtime.DefaultDetectorSet(), "claude-code",
 		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
 	if len(out) == 0 || !strings.Contains(string(out), "fail closed") {
 		t.Fatalf("桥缺失时高风险工具必须拒绝: %s", out)
@@ -381,7 +382,7 @@ func TestToolResourceDataClassesWithoutRawValues(t *testing.T) {
 		"api_key":   "SUPER-SECRET-VALUE",
 		"email":     "dev@example.test",
 	}
-	resource := toolResourceJSON(input)
+	resource, _ := toolResourceJSON(input, runtime.DefaultDetectorSet())
 	for _, want := range []string{`"credential"`, `"source_code"`, `"personal"`} {
 		if !strings.Contains(resource, want) {
 			t.Fatalf("缺少数据分类 %s: %s", want, resource)
@@ -407,7 +408,7 @@ func TestToolAuthorizeSyncSendsNormalizedMCPIdentify(t *testing.T) {
 		"mcp_server_name": "github",
 		"url":             "https://mcp.example.test/github",
 	}
-	out := toolAuthorizeSync(context.Background(), Options{Home: home}, "cursor",
+	out := toolAuthorizeSync(context.Background(), Options{Home: home}, runtime.DefaultDetectorSet(), "cursor",
 		Envelope{EventName: "beforeMCPExecution"}, raw, "inst-1")
 	if len(out) != 0 {
 		t.Fatalf("allow 不应产生 deny 输出: %s", out)
@@ -438,13 +439,125 @@ func TestToolAuthorizeSyncClassifiesNetworkAsEgress(t *testing.T) {
 		"tool_name":  "WebFetch",
 		"tool_input": map[string]any{"url": "https://api.example.test/v1?token=SECRET"},
 	}
-	_ = toolAuthorizeSync(context.Background(), Options{Home: home}, "claude-code",
+	_ = toolAuthorizeSync(context.Background(), Options{Home: home}, runtime.DefaultDetectorSet(), "claude-code",
 		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
 	if got.Action != "data:egress" {
 		t.Fatalf("action = %q，期望 data:egress", got.Action)
 	}
 	if strings.Contains(got.ResourceJSON, "SECRET") || strings.Contains(got.ResourceJSON, "token") {
 		t.Fatalf("resource_json 泄漏 URL 查询: %s", got.ResourceJSON)
+	}
+}
+
+// 授权请求只携带 DLP 分类标签；命令、口令、邮箱等原值不得出现在
+// params_hash 或 resource_json 中。
+func TestToolAuthorizeSyncSendsDLPClassesWithoutRawValues(t *testing.T) {
+	var got judgebridge.AuthorizeRequest
+	home := startToolAuthorizeBridge(t, func(_ context.Context, req judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
+		got = req
+		return judgebridge.AuthorizeResponse{Effect: "allow", ReasonCode: "grant_matched"}, nil
+	})
+	raw := map[string]any{
+		"tool_name": "Bash",
+		"tool_input": map[string]any{
+			"command":   "export GITHUB_TOKEN=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+			"notes":     "contact alice@example.com password=SuperSecret123",
+			"file_path": "/home/dev/repo/main.go",
+		},
+	}
+	out := toolAuthorizeSync(context.Background(), Options{Home: home}, runtime.DefaultDetectorSet(), "claude-code",
+		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
+	if len(out) != 0 {
+		t.Fatalf("allow 不应产生 deny 输出: %s", out)
+	}
+	for _, want := range []string{`"credential"`, `"secret"`, `"personal"`, `"pii"`, `"source_code"`} {
+		if !strings.Contains(got.ResourceJSON, want) {
+			t.Fatalf("resource_json 缺少分类 %s: %s", want, got.ResourceJSON)
+		}
+	}
+	for _, leaked := range []string{
+		"ghp_", "alice@example.com", "SuperSecret123", "GITHUB_TOKEN",
+	} {
+		if strings.Contains(got.ResourceJSON, leaked) {
+			t.Fatalf("resource_json 泄漏原值 %q: %s", leaked, got.ResourceJSON)
+		}
+	}
+	if got.ParamsHash == "" || len(got.ParamsHash) != 64 {
+		t.Fatalf("params_hash 应为 SHA-256 十六进制: %q", got.ParamsHash)
+	}
+	for _, leaked := range []string{"ghp_", "alice@example.com", "SuperSecret123"} {
+		if strings.Contains(got.ParamsHash, leaked) {
+			t.Fatalf("params_hash 泄漏原值 %q: %s", leaked, got.ParamsHash)
+		}
+	}
+}
+
+// DLP 关闭时不能猜测：data_classes 为空，并记录明确的覆盖缺口。
+func TestToolAuthorizeSyncDLPUnavailableSendsNoClassesWithGap(t *testing.T) {
+	var got judgebridge.AuthorizeRequest
+	home := startToolAuthorizeBridge(t, func(_ context.Context, req judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
+		got = req
+		return judgebridge.AuthorizeResponse{Effect: "allow", ReasonCode: "grant_matched"}, nil
+	})
+	spool := filepath.Join(t.TempDir(), "events.jsonl")
+	raw := map[string]any{
+		"tool_name": "Read",
+		"tool_input": map[string]any{
+			"file_path": "/home/dev/.ssh/id_rsa",
+			"notes":     "contact alice@example.com",
+		},
+	}
+	_ = toolAuthorizeSync(context.Background(), Options{Home: home, SpoolPath: spool}, runtime.DetectorSet{},
+		"claude-code", Envelope{EventName: "PreToolUse"}, raw, "inst-1")
+	if strings.Contains(got.ResourceJSON, "data_classes") {
+		t.Fatalf("DLP 关闭时不得发送 data_classes: %s", got.ResourceJSON)
+	}
+	for _, leaked := range []string{"alice@example.com", "notes"} {
+		if strings.Contains(got.ResourceJSON, leaked) {
+			t.Fatalf("resource_json 泄漏参数值 %q: %s", leaked, got.ResourceJSON)
+		}
+	}
+	assertCoverageGap(t, spool, toolAuthGapDataClassification)
+}
+
+// Backend 对 credential/secret 的读取返回 require_approval 时，Agent 必须
+// 显式拒绝，不能自行放行。
+func TestToolAuthorizeSyncSensitiveReadDoesNotSelfAllow(t *testing.T) {
+	var got judgebridge.AuthorizeRequest
+	home := startToolAuthorizeBridge(t, func(_ context.Context, req judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
+		got = req
+		return judgebridge.AuthorizeResponse{Effect: "require_approval", ReasonCode: "sensitive_data_no_grant"}, nil
+	})
+	raw := map[string]any{
+		"tool_name":  "Read",
+		"tool_input": map[string]any{"file_path": "/home/dev/.ssh/id_rsa"},
+	}
+	out := toolAuthorizeSync(context.Background(), Options{Home: home}, runtime.DefaultDetectorSet(), "claude-code",
+		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
+	if !strings.Contains(got.ResourceJSON, `"credential"`) {
+		t.Fatalf("敏感路径应产生 credential 分类: %s", got.ResourceJSON)
+	}
+	if !strings.Contains(string(out), toolAuthReasonApprovalRequired) {
+		t.Fatalf("require_approval 必须显式拒绝: %s", out)
+	}
+}
+
+// params_hash 基于 canonical tool_input：相同输入稳定，字段顺序无关，值变化
+// 必须改变摘要。
+func TestCanonicalParamsHashStableAndInputSensitive(t *testing.T) {
+	base := canonicalParamsHash(map[string]any{"command": "echo hi", "count": 1})
+	reordered := canonicalParamsHash(map[string]any{"count": 1, "command": "echo hi"})
+	if base != reordered {
+		t.Fatalf("字段顺序不应改变 params_hash: %s vs %s", base, reordered)
+	}
+	if base == "" || len(base) != 64 {
+		t.Fatalf("params_hash 应为 SHA-256 十六进制: %q", base)
+	}
+	if changed := canonicalParamsHash(map[string]any{"command": "echo bye", "count": 1}); changed == base {
+		t.Fatal("命令变化必须改变 params_hash")
+	}
+	if changed := canonicalParamsHash(map[string]any{"command": "echo hi", "count": 2}); changed == base {
+		t.Fatal("参数值变化必须改变 params_hash")
 	}
 }
 

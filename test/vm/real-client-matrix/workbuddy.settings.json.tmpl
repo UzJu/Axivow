@@ -1,0 +1,136 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AXIVOW_MANAGED_HOOK=1 __AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent workbuddy --event SessionStart",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AXIVOW_MANAGED_HOOK=1 __AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent workbuddy --event SessionEnd",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AXIVOW_MANAGED_HOOK=1 __AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent workbuddy --event SubagentStart",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AXIVOW_MANAGED_HOOK=1 __AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent workbuddy --event SubagentStop",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AXIVOW_MANAGED_HOOK=1 __AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent workbuddy --event UserPromptSubmit",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AXIVOW_MANAGED_HOOK=1 __AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent workbuddy --event PreToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AXIVOW_MANAGED_HOOK=1 __AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent workbuddy --event PostToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AXIVOW_MANAGED_HOOK=1 __AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent workbuddy --event PermissionRequest",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AXIVOW_MANAGED_HOOK=1 __AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent workbuddy --event Notification",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AXIVOW_MANAGED_HOOK=1 __AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent workbuddy --event Stop",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AXIVOW_MANAGED_HOOK=1 __AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent workbuddy --event PreCompact",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AXIVOW_MANAGED_HOOK=1 __AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent workbuddy --event PostCompact",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

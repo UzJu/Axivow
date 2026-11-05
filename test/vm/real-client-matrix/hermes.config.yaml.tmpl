@@ -1,0 +1,37 @@
+# Axivow VM real-client matrix: Hermes shell hooks (temporary HOME).
+hooks_auto_accept: true
+hooks:
+  pre_tool_call:
+    - command: '__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent hermes --event pre_tool_call --managed-by axivow'
+      timeout: 10
+      fail_closed: true
+  post_tool_call:
+    - command: '__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent hermes --event post_tool_call --managed-by axivow'
+      timeout: 10
+  pre_llm_call:
+    - command: '__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent hermes --event pre_llm_call --managed-by axivow'
+      timeout: 10
+  post_llm_call:
+    - command: '__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent hermes --event post_llm_call --managed-by axivow'
+      timeout: 10
+  on_session_start:
+    - command: '__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent hermes --event on_session_start --managed-by axivow'
+      timeout: 10
+  on_session_end:
+    - command: '__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent hermes --event on_session_end --managed-by axivow'
+      timeout: 10
+  on_session_finalize:
+    - command: '__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent hermes --event on_session_finalize --managed-by axivow'
+      timeout: 10
+  on_session_reset:
+    - command: '__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent hermes --event on_session_reset --managed-by axivow'
+      timeout: 10
+  subagent_start:
+    - command: '__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent hermes --event subagent_start --managed-by axivow'
+      timeout: 10
+  subagent_stop:
+    - command: '__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent hermes --event subagent_stop --managed-by axivow'
+      timeout: 10
+  pre_verify:
+    - command: '__AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent hermes --event pre_verify --managed-by axivow'
+      timeout: 10

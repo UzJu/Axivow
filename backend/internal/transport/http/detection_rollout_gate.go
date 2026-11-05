@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,14 +16,28 @@ const (
 	gateMaxDays     = 365
 )
 
+// detectionRolloutExperimentStore is the optional capability used to prove
+// that an experiment exists before reporting quality. Without it a typo or a
+// rollout UUID in the path would look like "no data yet" instead of 404.
+type detectionRolloutExperimentStore interface {
+	ListDetectionRollouts(ctx context.Context, orgID, experimentID string) ([]detection.Rollout, error)
+}
+
 // handleDetectionRolloutGate evaluates whether a canary/shadow arm may
 // continue to scale. It only reads the experiment-quality aggregate and a pure
 // policy function; it never changes the rollout or takes an alert/block action.
+// A missing experiment is 404 experiment_not_found; an existing experiment
+// without findings is 200 with insufficient_data.
 func (s *server) handleDetectionRolloutGate(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	store, ok := s.runtime.(detectionQualityArmStore)
 	if !ok {
 		writeError(w, r, http.StatusServiceUnavailable, "detection_unavailable", "语义检测质量数据不可用")
+		return
+	}
+	rolloutStore, ok := s.runtime.(detectionRolloutExperimentStore)
+	if !ok {
+		writeError(w, r, http.StatusServiceUnavailable, "detection_unavailable", "运行时灰度配置不可用")
 		return
 	}
 	experimentID := strings.TrimSpace(r.PathValue("experiment"))
@@ -56,6 +71,15 @@ func (s *server) handleDetectionRolloutGate(w http.ResponseWriter, r *http.Reque
 
 	now := time.Now().UTC()
 	since := now.AddDate(0, 0, -days)
+	rollouts, err := rolloutStore.ListDetectionRollouts(r.Context(), p.User.OrganizationID, experimentID)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询运行时灰度配置失败")
+		return
+	}
+	if len(rollouts) == 0 {
+		writeError(w, r, http.StatusNotFound, "experiment_not_found", "实验不存在")
+		return
+	}
 	groups, err := store.DetectionQualityByArm(r.Context(), p.User.OrganizationID, postgres.DetectionQualityQuery{
 		Since:        since,
 		ExperimentID: experimentID,

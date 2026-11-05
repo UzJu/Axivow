@@ -126,6 +126,8 @@ type detectionRolloutCreateRequest struct {
 	ScopeKind       string         `json:"scope_kind"`
 	ScopeValue      string         `json:"scope_value"`
 	Arm             string         `json:"arm"`
+	BucketStart     *int           `json:"bucket_start"`
+	BucketEnd       *int           `json:"bucket_end"`
 	Percentage      *int           `json:"percentage"`
 	OperatingPoint  string         `json:"operating_point"`
 	PlanOverrides   map[string]any `json:"plan_overrides"`
@@ -136,8 +138,10 @@ type detectionRolloutCreateRequest struct {
 }
 
 // handleCreateDetectionRollout creates or updates one rollout. The unique key
-// (organization, experiment_id, scope_kind, scope_value) makes the operation
-// an upsert; lowering the arm is therefore the first rollback step.
+// (organization, experiment_id, scope_kind, scope_value, arm) allows control/
+// shadow/canary/primary to coexist in one scope; bucket_start/bucket_end must
+// not overlap another arm in the same scope. Lowering an arm is the first
+// rollback step.
 func (s *server) handleCreateDetectionRollout(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	store, ok := s.runtime.(detectionRolloutStore)
@@ -191,6 +195,18 @@ func (s *server) handleCreateDetectionRollout(w http.ResponseWriter, r *http.Req
 		writeError(w, r, http.StatusBadRequest, "invalid_percentage", "只有 canary arm 可以使用非零 percentage")
 		return
 	}
+	bucketStart := 0
+	if req.BucketStart != nil {
+		bucketStart = *req.BucketStart
+	}
+	bucketEnd := 99
+	if req.BucketEnd != nil {
+		bucketEnd = *req.BucketEnd
+	}
+	if bucketStart < 0 || bucketStart > 99 || bucketEnd < 0 || bucketEnd > 99 || bucketStart > bucketEnd {
+		writeError(w, r, http.StatusBadRequest, "invalid_bucket_range", "bucket_start/bucket_end 必须是 0-99 且 bucket_start <= bucket_end")
+		return
+	}
 	scopeValue := strings.TrimSpace(req.ScopeValue)
 	if len(scopeValue) > rolloutMaxScopeValue {
 		writeError(w, r, http.StatusBadRequest, "invalid_scope_value", "scope_value 过长")
@@ -234,6 +250,8 @@ func (s *server) handleCreateDetectionRollout(w http.ResponseWriter, r *http.Req
 		ScopeKind:       detection.ScopeKind(scopeKind),
 		ScopeValue:      normalizedValue,
 		Arm:             detection.Arm(arm),
+		BucketStart:     bucketStart,
+		BucketEnd:       bucketEnd,
 		Percentage:      percentage,
 		OperatingPoint:  strings.TrimSpace(req.OperatingPoint),
 		PlanOverrides:   overrides,
@@ -244,6 +262,14 @@ func (s *server) handleCreateDetectionRollout(w http.ResponseWriter, r *http.Req
 		CreatedBy:       p.User.ID,
 	})
 	if err != nil {
+		if errors.Is(err, detection.ErrRolloutBucketOverlap) {
+			writeError(w, r, http.StatusConflict, "rollout_bucket_overlap", "分桶范围与同一实验/作用域的已有 arm 重叠")
+			return
+		}
+		if errors.Is(err, detection.ErrRolloutAmbiguousBucket) {
+			writeError(w, r, http.StatusConflict, "rollout_bucket_ambiguous", "同一分桶命中多个 arm，配置存在歧义")
+			return
+		}
 		if isRolloutConflict(err) {
 			writeError(w, r, http.StatusConflict, "rollout_conflict", "灰度配置与现有实验冲突")
 			return

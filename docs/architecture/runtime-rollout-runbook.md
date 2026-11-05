@@ -37,12 +37,26 @@ arm 语义：
 | canary | 落库 | 按 projection | 按 bucket < percentage |
 | primary | 落库 | 按 projection | 是 |
 
+同一 experiment/scope 下可以有多条 arm 行，唯一键为
+`(organization_id, experiment_id, scope_kind, scope_value, arm)`。每条 arm 必须用
+`bucket_start`/`bucket_end`（0–99，含端点）划分会话；范围重叠会返回 409，
+不能靠“后写覆盖”。例如 S1 的 control/shadow 并行对照：
+
+| arm | bucket_start | bucket_end | percentage |
+|---|---:|---:|---:|
+| control_no_alert | 0 | 49 | 0 |
+| shadow | 50 | 99 | 0 |
+
+canary 的 `percentage` 仍是全局 bucket 比例，不是 arm 范围的一部分。若 canary
+范围从 50 开始且 `percentage=25`，该 arm 的会话永远不会执行阻断；配置时必须
+让 `percentage` 与 bucket 范围一起核对。
+
 创建实验：
 
 ```bash
 curl -sS -b cookies -H "X-CSRF-Token: $CSRF" \
   -H 'Content-Type: application/json' \
-  -d '{"experiment_id":"runtime-exp-1","scope_kind":"organization","scope_value":"","arm":"control_no_alert","percentage":0,"alert_projection":"off","enabled":true}' \
+  -d '{"experiment_id":"runtime-exp-1","scope_kind":"organization","scope_value":"","arm":"control_no_alert","bucket_start":0,"bucket_end":49,"percentage":0,"alert_projection":"off","enabled":true}' \
   https://console.example/api/v1/runtime/detection-rollouts
 ```
 

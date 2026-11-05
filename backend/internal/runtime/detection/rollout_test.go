@@ -1,6 +1,7 @@
 package detection
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -251,6 +252,9 @@ func TestRolloutValidate(t *testing.T) {
 		{"bad_arm", func(r *Rollout) { r.Arm = "turbo" }},
 		{"bad_percentage", func(r *Rollout) { r.Percentage = 101 }},
 		{"bad_projection", func(r *Rollout) { r.AlertProjection = "loud" }},
+		{"bucket_start_negative", func(r *Rollout) { r.BucketStart = -1 }},
+		{"bucket_end_over_99", func(r *Rollout) { r.BucketEnd = 100 }},
+		{"bucket_start_after_end", func(r *Rollout) { r.BucketStart = 60; r.BucketEnd = 40 }},
 		{"bad_window", func(r *Rollout) {
 			from := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
 			to := from.Add(-time.Minute)
@@ -264,5 +268,69 @@ func TestRolloutValidate(t *testing.T) {
 		if err := candidate.Validate(); err == nil {
 			t.Fatalf("%s: 期望校验失败", testCase.name)
 		}
+	}
+}
+
+func TestBucketRangesOverlap(t *testing.T) {
+	cases := []struct {
+		name                       string
+		aStart, aEnd, bStart, bEnd int
+		want                       bool
+	}{
+		{"disjoint", 0, 24, 25, 49, false},
+		{"same_edge", 0, 25, 25, 49, true},
+		{"nested", 10, 20, 0, 99, true},
+		{"identical", 0, 99, 0, 99, true},
+	}
+	for _, tc := range cases {
+		if got := BucketRangesOverlap(tc.aStart, tc.aEnd, tc.bStart, tc.bEnd); got != tc.want {
+			t.Fatalf("%s: overlap = %v，期望 %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestSelectBucketRolloutMultiArm verifies that multiple arms in the same scope
+// are distinguished by their bucket range, and that a bucket covered by two
+// rows at the same scope priority is an explicit error.
+func TestSelectBucketRolloutMultiArm(t *testing.T) {
+	control := Rollout{ID: "r-control", ScopeKind: ScopeOrganization, Arm: ArmControlNoAlert, BucketStart: 0, BucketEnd: 49}
+	shadow := Rollout{ID: "r-shadow", ScopeKind: ScopeOrganization, Arm: ArmShadow, BucketStart: 50, BucketEnd: 99}
+	endpoint := Rollout{ID: "r-endpoint", ScopeKind: ScopeEndpoint, Arm: ArmPrimary, BucketStart: 0, BucketEnd: 99}
+	candidates := []Rollout{control, shadow, endpoint}
+
+	rollout, found, err := SelectBucketRollout(candidates, 10)
+	if err != nil || !found || rollout.ID != "r-control" {
+		t.Fatalf("bucket 10 应命中 control: %+v found=%v err=%v", rollout, found, err)
+	}
+	rollout, found, err = SelectBucketRollout(candidates, 60)
+	if err != nil || !found || rollout.ID != "r-shadow" {
+		t.Fatalf("bucket 60 应命中 shadow: %+v found=%v err=%v", rollout, found, err)
+	}
+	// A lower scope tier never overrides the winning higher tier.
+	rollout, found, err = SelectBucketRollout(candidates, 0)
+	if err != nil || !found || rollout.ID != "r-control" {
+		t.Fatalf("organization 层应优先于 endpoint 层: %+v found=%v err=%v", rollout, found, err)
+	}
+	if _, found, err := SelectBucketRollout(candidates, 120); err != nil || found {
+		t.Fatalf("越界 bucket 不应命中: found=%v err=%v", found, err)
+	}
+
+	ambiguous := []Rollout{control, {ID: "r-shadow-all", ScopeKind: ScopeOrganization, Arm: ArmShadow, BucketStart: 0, BucketEnd: 99}}
+	if _, _, err := SelectBucketRollout(ambiguous, 10); !errors.Is(err, ErrRolloutAmbiguousBucket) {
+		t.Fatalf("同一 bucket 命中多 arm 必须返回歧义错误: %v", err)
+	}
+}
+
+func TestRolloutValidateRejectsCanaryThatNeverExecutes(t *testing.T) {
+	rollout := Rollout{
+		ExperimentID: "exp", ScopeKind: ScopeOrganization, ScopeValue: "",
+		Arm: ArmCanary, Percentage: 25, BucketStart: 50, BucketEnd: 74,
+	}
+	if err := rollout.Validate(); err == nil {
+		t.Fatal("canary percentage below bucket_start must be rejected")
+	}
+	rollout.Percentage = 100
+	if err := rollout.Validate(); err != nil {
+		t.Fatalf("canary percentage covering the bucket range should validate: %v", err)
 	}
 }
