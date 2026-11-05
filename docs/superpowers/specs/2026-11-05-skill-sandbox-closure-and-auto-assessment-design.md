@@ -66,15 +66,13 @@
 - 任务结论描述“全部所选检测器综合起来处于什么状态”；
 - “执行完成、零发现”不等于安全，只表示在覆盖范围内未观察到风险。
 
-### 决策 4：自动检测默认只做本地静态，AI/沙箱需显式开启
+### 决策 4：自动检测默认全 AI，静态规则只作为手动/可选检测器
 
-把全部 Skill 正文自动发送给模型 Provider、或自动执行不可信 Skill，是数据治理与成本决策，不能因为“采集到了”就默认发生。YAML 中显式列出 `ai`/`sandbox` 才启用：
+静态规则在当前语料上误报偏高，不适合作为“采集即自动告警”的默认依据。自动检测默认只启用 AI 语义复核（`detectors: [ai]`）；`static` 仍保留在手动检测与可配置项中，供需要本地、无模型、可解释规则的场景使用。
 
-- `detectors: [static]`：任何部署都可安全默认；
-- 加 `ai`：要求模型配置就绪，且明确接受“内容会发送给配置的 Provider”；
-- 加 `sandbox`：要求 `sandbox.url` 已配置，且接受单任务 5 分钟级成本。
+这意味着自动检测会把 Skill 正文发送给配置的模型 Provider，因此必须是显式部署决策：YAML 明确列出 `ai` 才启用，沿用现有模型额度、配置 revision 绑定与审计。AI 未就绪时不创建任务，也不回退到静态扫描；模型配置就绪后由策略版本变化自动补扫。
 
-自动任务与手动任务使用同一 Worker、同一数据模型和同一审计口径，不另建平行评估系统。
+沙箱与静态/AI 是不同维度：沙箱是动态执行观测，不属于“静态误报”问题，默认仍不开启，需要显式配置 `sandbox` 且已部署 Runner。
 
 ### 决策 5：去重键是“内容版本 + 策略版本”，不是时间
 
@@ -289,19 +287,21 @@ Worker 用 `stageStates map[string]string` 替代单一 `incomplete` 布尔值�
 ```text
 policyRevision = sha256Hex(join("\x00",
     "skill-assessment-policy-1",
-    assessment.StaticDetectorVersion,
-    assessment.SemanticDetectorVersion,
-    assessment.SemanticPromptVersion,
-    sandbox.ScenarioRevision,
-    sandboxEvalRevision,
-    modelDigest,        // 仅当检测器集合含 ai 且绑定成功
-    modelProfileID,     // 仅当检测器集合含 ai 且绑定成功
     strings.Join(sortedDetectors, ","),
+    staticEnabled  ? assessment.StaticDetectorVersion : "",
+    aiEnabled      ? assessment.SemanticDetectorVersion : "",
+    aiEnabled      ? assessment.SemanticPromptVersion : "",
+    aiEnabled      ? modelDigest : "",
+    aiEnabled      ? modelProfileID : "",
+    sandboxEnabled ? sandbox.ScenarioRevision : "",
+    sandboxEnabled ? sandboxEvalRevision : "",
 ))
 
 autoRequestHash = sha256Hex(join("\x00",
     "auto", policyRevision, assetVersionID, strings.Join(detectors, ",")))
 ```
+
+只把**实际启用的检测器**及其版本计入策略版本。默认自动检测为 `[ai]` 时，静态规则版本升级不会触发存量重扫，模型配置变化会触发；这是“内容不变不重复扫描”的前提。
 
 - 自动/回填任务使用 `autoRequestHash`，不带人工 `idempotency_key`；
 - 手动任务保持现有请求哈希算法，但同时计算并保存 `policy_revision`；
@@ -327,7 +327,7 @@ CREATE INDEX assessment_runs_auto_rate_idx
 
 `backend/internal/jobs/assessment_sweeper.go`，在 `RunWorker` 中启动，周期 `sweep_interval_seconds`：
 
-1. 计算当前策略版本与有效检测器集合（配置的检测器减去未就绪项，并记录实际使用的集合）。
+1. 计算当前策略版本与检测器集合。若配置含 `ai` 但模型配置不可解析（未设置默认模型、配置读取失败），本轮不创建任何任务并记录原因；不回退到静态，也不静默缩减检测器集合。`sandbox` 只要求启动时配置存在，Runner 运行期不可达由阶段结果和瞬时重试处理。
 2. 按组织查询候选（组织目前只有单组织 bootstrap，但查询保持组织维度）：
 
 ```sql
@@ -361,7 +361,7 @@ Sweeper 与 API 共用 `backend/internal/assessment/auto.go` 中的入队服务�
 ```yaml
 assessment_auto:
   enabled: true
-  detectors: [static]          # 子集：static|ai|sandbox
+  detectors: [ai]              # 子集：ai|static|sandbox；默认为全 AI
   model_profile: ""            # 空表示全局默认 profile
   sweep_interval_seconds: 300  # 60–3600
   batch_limit: 50              # 1–500
@@ -371,8 +371,8 @@ assessment_auto:
 
 校验规则：
 
-- `detectors` 至少包含 `static`，不允许重复或未知项；
-- 含 `ai` 时，入队时要求模型配置可解析；不可用则本次只入队其余检测器，策略版本按实际集合计算，模型就绪后自动补扫；
+- `detectors` 不能为空，不允许重复或未知项；默认示例为 `[ai]`；
+- 含 `ai` 时，入队时要求模型配置可解析；不可用则**本次不创建任务，也不回退到静态扫描**，等模型就绪后因策略版本变化自动补扫；
 - 含 `sandbox` 时，`sandbox.url` 必须已配置；否则启动失败，不允许“配置了自动沙箱但永远 unavailable”；
 - `sandbox.eval_revision`（默认 `"1"`）加入策略版本；镜像或场景升级时必须由运维显式递增，文档写明。
 
@@ -410,9 +410,10 @@ Console 最小展示：
 
 ### 8.2 数据库集成测试
 
-- 上传内容 → 自动创建任务 → Worker 执行 static → findings 落库、`origin=auto`、`policy_revision` 正确。
+- 上传内容 → 自动创建任务 → Worker 执行 AI 语义阶段（测试替身模型）→ findings 落库、`origin=auto`、`policy_revision` 正确。
 - 相同内容再次上报不创建新任务；内容变化（新 content_hash → 新版本）自动创建新任务。
-- 检测器版本/场景 revision/模型配置变化后，sweeper 为存量版本创建新任务。
+- 检测器版本/场景 revision/模型配置变化后，sweeper 为存量版本创建新任务；仅静态版本变化（自动集合为 `[ai]`）不创建新任务。
+- AI 未就绪（无默认模型）时不创建任务；模型就绪后 sweeper 自动补扫存量。
 - 并发触发（上传与快照同时）只产生一个任务。
 - 重试：瞬时失败任务按退避重置，attempt 上限生效；覆盖缺口任务不被自动重试。
 - 跨组织不可见、审计可追溯。
@@ -436,6 +437,8 @@ Console 最小展示：
 
 ## 10. 已知限制
 
+- 自动检测默认全 AI：检测覆盖完全取决于模型可用性、Provider 额度与配置；模型不可用期间不产生新结果，也不回退到静态扫描。需要本地可解释规则时可在 YAML 中加入 `static`。
+- AI 语义结果存在模型固有误报/漏报，自动任务只负责把结果落到同一套证据与处置流程，不自动据此阻断或判定“安全”。
 - 单次执行只覆盖一个场景；未激活只能说明“本场景下未观察到”，不是“Skill 无动态行为”。
 - 同一内容哈希出现在不同资产/作用域时按资产版本分别评估，暂不跨资产复用结果；成本由自动任务限流兜底。
 - 沙箱 Worker 仍是单次串行执行；开启自动沙箱时需把 `max_runs_per_hour_per_org` 控制在 Runner 容量内。独立沙箱队列/多场景调度留到后续阶段。
