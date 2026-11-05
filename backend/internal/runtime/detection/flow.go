@@ -68,7 +68,7 @@ func ComputeFlowsContext(ctx context.Context, facts []Fact, opts FlowOptions) []
 		opts.MinScore = 0.35
 	}
 	vectors := map[string][]float32{}
-	if opts.EnableSemantic && opts.Embedder != nil {
+	if opts.EnableSemantic && opts.Embedder != nil && hasFlowCandidate(facts) {
 		texts := make([]string, 0, len(facts))
 		index := map[string]int{}
 		for _, fact := range facts {
@@ -114,6 +114,19 @@ func ComputeFlowsContext(ctx context.Context, facts []Fact, opts FlowOptions) []
 		}
 	}
 	return dedupeFlows(signals)
+}
+
+func hasFlowCandidate(facts []Fact) bool {
+	source, sink := false, false
+	for _, fact := range facts {
+		if isSensitiveSource(fact) {
+			source = true
+		}
+		if isRiskySink(fact) {
+			sink = true
+		}
+	}
+	return source && sink
 }
 
 func flowBetween(source, sink Fact, opts FlowOptions, vectors map[string][]float32) (FlowSignal, bool) {
