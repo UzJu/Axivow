@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
@@ -31,13 +32,24 @@ func (r *Runner) Handler() http.Handler {
 		}
 		result, err := r.Evaluate(request.Context(), task.TaskID, task.ContentHash, task.Archive)
 		if err != nil {
-			http.Error(w, "sandbox evaluation unavailable", 503)
+			writeEvaluateError(w, err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(result)
 	})
 	return mux
+}
+
+// writeEvaluateError 按错误分类写响应：槽位已满用 429 让 Worker 快速退避，
+// 其余 Runner/运行时故障用 503；两者不能混为同一状态。
+func writeEvaluateError(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrBusy) {
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "busy", http.StatusTooManyRequests)
+		return
+	}
+	http.Error(w, "sandbox evaluation unavailable", http.StatusServiceUnavailable)
 }
 
 // Cleanup removes only Axivow-labelled task containers on the dedicated node.

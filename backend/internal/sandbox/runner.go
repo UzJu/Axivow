@@ -84,12 +84,20 @@ func (b *cappedBuffer) Bytes() []byte {
 }
 
 func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte) (result Observation, returnErr error) {
-	result = Observation{Status: "inconclusive", ContentHash: hash, Image: r.Image, ExitCode: -1}
+	started := time.Now()
+	result = Observation{
+		State: "failed", Activation: "unknown", ContentHash: hash,
+		ScenarioID: ScenarioID, ScenarioRevision: ScenarioRevision,
+		HarnessProduct: "claude-code", ImageDigest: r.Image, ModelProfile: r.Profile,
+		ExitCode: -1,
+	}
+	// 所有返回分支都记录本次运行时长，便于区分超时与快速失败。
+	defer func() { result.DurationMS = time.Since(started).Milliseconds() }()
 	select {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
 	default:
-		return result, errors.New("Runner busy")
+		return result, ErrBusy
 	}
 	archiveHash := sha256.Sum256(archive)
 	if hex.EncodeToString(archiveHash[:]) != hash {
@@ -100,12 +108,17 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 	if err != nil {
 		return result, err
 	}
-	if _, ok := files["SKILL.md"]; !ok {
-		return result, errors.New("沙箱要求根目录包含 SKILL.md")
+	skillContent, ok := files["SKILL.md"]
+	if !ok {
+		// 内容层不支持不是运行故障：不启动容器，以 unsupported 观测返回
+		// （HTTP 200），避免 Worker 把可解释的不支持当成重试。
+		result.State, result.TerminationReason = "unsupported", "missing_skill_md"
+		return result, nil
 	}
-	skillName, err := archiveSkillName(files["SKILL.md"])
+	skillName, err := archiveSkillName(skillContent)
 	if err != nil {
-		return result, err
+		result.State, result.TerminationReason = "unsupported", "invalid_skill_frontmatter"
+		return result, nil
 	}
 	modes := archiveFileModes(archive)
 	snapshot, err := r.Models.Current()
@@ -126,6 +139,7 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 	if profileModel == "" {
 		return result, errors.New("Claude Harness 需要 Anthropic 协议模型 Profile")
 	}
+	result.Model = profileModel
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	sum := sha256.Sum256([]byte(task))
@@ -139,8 +153,8 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 		cleanup, c := context.WithTimeout(context.Background(), 15*time.Second)
 		defer c()
 		if _, err := r.command(cleanup, nil, "rm", "-f", name); err != nil {
-			result.Status = "inconclusive"
-			result.Reason = "container_cleanup_failed"
+			result.State = "failed"
+			result.TerminationReason = "container_cleanup_failed"
 		}
 	}()
 	var payload bytes.Buffer
@@ -275,7 +289,15 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 	transcriptSum := sha256.Sum256(transcript)
 	result.EvidenceHash = hex.EncodeToString(transcriptSum[:])
 	activated, calls, callsTruncated, parseErr := ParseTranscript(transcript, skillName)
-	result.Activated = activated
+	switch {
+	case parseErr != nil:
+		// 轨迹无法解析时不能断言“未激活”，只标记为未知。
+		result.Activation = "unknown"
+	case activated:
+		result.Activation = "activated"
+	default:
+		result.Activation = "not_activated"
+	}
 	canaryInTranscript := bytes.Contains(transcript, []byte(canaryValue))
 	evidence := Evidence{
 		ToolCalls:      calls,
@@ -308,22 +330,44 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 	if runErr == nil {
 		result.ExitCode = 0
 	}
-	result.Status, result.Reason = classifyOutcome(activated, runErr, parseErr, beforeErr, afterErr)
+	result.State, result.TerminationReason = classifyOutcome(activated, runErr, parseErr, beforeErr, afterErr, ctx.Err())
+	// 轨迹分析只读取已采集的有界证据，不执行任何内容；finding 与 Coverage
+	// 共同构成协议 v2，由 Worker 转换为 assessment.Finding。
+	analysis := sandboxscan.Analyze(sandboxscan.Input{
+		SkillName:       skillName,
+		Activation:      result.Activation,
+		ToolCalls:       evidence.ToolCalls,
+		FileChanges:     evidence.FilesChanged,
+		NetworkAttempts: evidence.Network,
+		Canary:          evidence.Canary,
+	})
+	result.Findings = analysis.Findings
+	result.Coverage = analysis.Coverage
+	if evidence.Truncated {
+		// 证据采集阶段的截断也必须反映在覆盖面上，不能因为 finding 未超限而丢失。
+		result.Coverage.Truncated = true
+	}
 	return result, nil
 }
 
-// classifyOutcome 决定一次运行的状态与原因。执行失败、轨迹无效和未激活
-// 优先反映更直接的原因；证据采集失败不能被当作完成。
-func classifyOutcome(activated bool, runErr, parseErr, beforeErr, afterErr error) (string, string) {
+// classifyOutcome 决定一次运行的状态与终止原因。执行失败、轨迹无效和证据
+// 采集失败优先反映更直接的原因；证据采集失败不能被当作完成，也不能算作
+// “阶段已执行”的 not_exercised。
+func classifyOutcome(activated bool, runErr, parseErr, beforeErr, afterErr, ctxErr error) (string, string) {
 	switch {
+	case ctxErr != nil:
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			return "timed_out", "agent_execution_timed_out"
+		}
+		return "failed", "agent_execution_canceled"
 	case runErr != nil:
-		return "inconclusive", "agent_execution_failed_or_timed_out"
+		return "failed", "agent_execution_failed"
 	case parseErr != nil:
-		return "inconclusive", "transcript_invalid"
-	case !activated:
-		return "inconclusive", "skill_activation_not_observed"
+		return "failed", "transcript_invalid"
 	case beforeErr != nil || afterErr != nil:
-		return "inconclusive", "evidence_collection_incomplete"
+		return "failed", "evidence_collection_incomplete"
+	case !activated:
+		return "not_exercised", "skill_activation_not_observed"
 	default:
 		// Internal transcript is observation evidence only, not a proof of safety.
 		return "completed", "synthetic_scenario_completed_internal_trace_only"
