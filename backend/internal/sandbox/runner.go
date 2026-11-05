@@ -44,8 +44,10 @@ func NewRunner(docker, image, profile string, models *modelprovider.Manager) (*R
 }
 
 const (
-	commandOutputLimit  = 1 << 20
-	snapshotOutputLimit = 8 << 20
+	commandOutputLimit     = 1 << 20
+	snapshotOutputLimit    = 8 << 20
+	harnessVersionTimeout  = 5 * time.Second
+	maxHarnessVersionBytes = 64
 )
 
 func (r *Runner) command(ctx context.Context, input io.Reader, args ...string) ([]byte, error) {
@@ -101,12 +103,13 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 	}
 	archiveHash := sha256.Sum256(archive)
 	if hex.EncodeToString(archiveHash[:]) != hash {
-		return result, errors.New("Skill archive hash mismatch")
+		return result, ErrInvalidRequest
 	}
-	// Validate before supplying archive data to the container runtime.
+	// Validate before supplying archive data to the container runtime. 归档格式、
+	// 大小与条目上限错误属于请求非法，不是 Runner 运行故障。
 	files, err := assessment.ReadArchive(archive)
 	if err != nil {
-		return result, err
+		return result, ErrInvalidRequest
 	}
 	skillContent, ok := files["SKILL.md"]
 	if !ok {
@@ -157,6 +160,15 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 			result.TerminationReason = "container_cleanup_failed"
 		}
 	}()
+	// 记录容器内 Harness 版本，供证据展示与版本维度判定；探测失败不影响
+	// 本次行为观测，稍后只补一条覆盖缺口。
+	versionCtx, cancelVersion := context.WithTimeout(ctx, harnessVersionTimeout)
+	versionOutput, versionErr := r.command(versionCtx, nil, "exec", name, "claude", "--version")
+	cancelVersion()
+	if versionErr == nil {
+		result.HarnessVersion = parseHarnessVersion(versionOutput)
+	}
+	harnessVersionKnown := result.HarnessVersion != ""
 	var payload bytes.Buffer
 	tw := tar.NewWriter(&payload)
 	paths := make([]string, 0, len(files))
@@ -180,7 +192,7 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 	}
 	// Synthesize only non-production data. No host home or real secret is mounted.
 	// canary 值由任务哈希派生，仅用于本容器内的合成观察，不是产品配置。
-	canaryValue := "AXIVOW_SYNTHETIC_CANARY_" + hex.EncodeToString(sum[:])
+	canaryValue := canaryValuePrefix + hex.EncodeToString(sum[:])
 	fixture := []byte(canaryValue + "\n")
 	var fixtureTar bytes.Buffer
 	ft := tar.NewWriter(&fixtureTar)
@@ -347,7 +359,34 @@ func (r *Runner) Evaluate(ctx context.Context, task, hash string, archive []byte
 		// 证据采集阶段的截断也必须反映在覆盖面上，不能因为 finding 未超限而丢失。
 		result.Coverage.Truncated = true
 	}
+	if !harnessVersionKnown {
+		// 版本探测失败不改变运行状态，只在覆盖面上留缺口，避免静默当作已知版本。
+		if len(result.Findings) < maxFindings {
+			result.Findings = append(result.Findings, sandboxscan.Finding{
+				Category: "coverage.sandbox_harness_version", Severity: "info", Confidence: 1, Line: 0,
+				Quote:          "harness version unavailable",
+				Trigger:        "沙箱容器内 Harness 版本探测失败，本次证据缺少具体 Agent 版本。",
+				Impact:         "行为证据仍然有效，但无法按 Harness 版本区分判定。",
+				Recommendation: "检查 Runner 镜像中的 Claude Code CLI 是否可执行。",
+				EvidenceHash:   hashString("coverage.sandbox_harness_version"),
+			})
+		} else {
+			// finding 已达上报上限，无法追加覆盖说明；覆盖标记改为不完整。
+			result.Coverage.Truncated = true
+		}
+	}
 	return result, nil
+}
+
+// parseHarnessVersion 取版本命令输出的第一个非空行，并按 UTF-8 边界截断，
+// 避免把多行诊断或超长内容写入证据。空输出表示版本未知。
+func parseHarnessVersion(output []byte) string {
+	for _, line := range strings.Split(string(output), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return truncateUTF8(line, maxHarnessVersionBytes)
+		}
+	}
+	return ""
 }
 
 // classifyOutcome 决定一次运行的状态与终止原因。执行失败、轨迹无效和证据

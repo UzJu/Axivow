@@ -127,6 +127,46 @@ func TestEvaluateReturnsBusyWhenSlotOccupied(t *testing.T) {
 	}
 }
 
+func TestEvaluateReturnsInvalidRequestForRequestLevelErrors(t *testing.T) {
+	runner := newProtocolTestRunner(t, 1)
+	// 哈希不匹配。
+	if _, err := runner.Evaluate(context.Background(), "task", strings.Repeat("0", 64), []byte("archive")); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("hash mismatch err = %v, want ErrInvalidRequest", err)
+	}
+	// 归档格式非法（哈希匹配，但 gzip/tar 无法解析）。
+	archive := []byte("not a gzip archive")
+	if _, err := runner.Evaluate(context.Background(), "task", archiveHash(archive), archive); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("malformed archive err = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestParseHarnessVersion(t *testing.T) {
+	cases := map[string]struct {
+		output string
+		want   string
+	}{
+		"first line":    {output: "2.1.0 (Claude Code)\nwarning: something\n", want: "2.1.0 (Claude Code)"},
+		"leading blank": {output: "\n  2.1.0\n", want: "2.1.0"},
+		"single line":   {output: "2.1.0", want: "2.1.0"},
+		"empty":         {output: "", want: ""},
+		"blank only":    {output: "\n \n", want: ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := parseHarnessVersion([]byte(tc.output)); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseHarnessVersionBoundsOutput(t *testing.T) {
+	got := parseHarnessVersion([]byte(strings.Repeat("v", maxHarnessVersionBytes+10)))
+	if got == "" || len(got) > maxHarnessVersionBytes {
+		t.Fatalf("version not bounded: %d bytes", len(got))
+	}
+}
+
 func TestClassifyOutcomeUsesProtocolStates(t *testing.T) {
 	cases := []struct {
 		name                        string

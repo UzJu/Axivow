@@ -41,15 +41,18 @@ func (r *Runner) Handler() http.Handler {
 	return mux
 }
 
-// writeEvaluateError 按错误分类写响应：槽位已满用 429 让 Worker 快速退避，
-// 其余 Runner/运行时故障用 503；两者不能混为同一状态。
+// writeEvaluateError 按错误分类写响应：请求本身非法用 400，槽位已满用 429
+// 让 Worker 快速退避，其余 Runner/运行时故障用 503；三者不能混为同一状态。
 func writeEvaluateError(w http.ResponseWriter, err error) {
-	if errors.Is(err, ErrBusy) {
+	switch {
+	case errors.Is(err, ErrInvalidRequest):
+		http.Error(w, "invalid request", http.StatusBadRequest)
+	case errors.Is(err, ErrBusy):
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, "busy", http.StatusTooManyRequests)
-		return
+	default:
+		http.Error(w, "sandbox evaluation unavailable", http.StatusServiceUnavailable)
 	}
-	http.Error(w, "sandbox evaluation unavailable", http.StatusServiceUnavailable)
 }
 
 // Cleanup removes only Axivow-labelled task containers on the dedicated node.

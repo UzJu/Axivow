@@ -21,6 +21,14 @@ func TestWriteEvaluateErrorMapsBusyTo429(t *testing.T) {
 	}
 }
 
+func TestWriteEvaluateErrorMapsInvalidRequestTo400(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeEvaluateError(recorder, ErrInvalidRequest)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", recorder.Code)
+	}
+}
+
 func TestWriteEvaluateErrorMapsOtherFailuresTo503(t *testing.T) {
 	for _, err := range []error{ErrUnavailable, errors.New("container start failed")} {
 		recorder := httptest.NewRecorder()
@@ -52,12 +60,27 @@ func TestHandlerReturns200ForUnsupportedContent(t *testing.T) {
 	}
 }
 
-func TestHandlerReturns503ForRunnerFailure(t *testing.T) {
+func TestHandlerReturns400ForArchiveHashMismatch(t *testing.T) {
 	body, err := json.Marshal(Request{TaskID: "task-1", ContentHash: strings.Repeat("0", 64), Archive: []byte("archive")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 归档哈希与请求哈希不匹配，Evaluate 在启动容器前返回错误。
+	// 归档哈希与请求哈希不匹配属于请求非法，不是 Runner 故障。
+	recorder := httptest.NewRecorder()
+	newProtocolTestRunner(t, 1).Handler().ServeHTTP(
+		recorder, httptest.NewRequest(http.MethodPost, "/evaluate", bytes.NewReader(body)))
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", recorder.Code)
+	}
+}
+
+func TestHandlerReturns503ForRunnerFailure(t *testing.T) {
+	// 合法 SKILL.md 通过内容校验后，空模型配置使 Runner 在启动容器前失败。
+	archive := tarGzArchive(t, map[string]string{"SKILL.md": "---\nname: demo-skill\n---\nbody"})
+	body, err := json.Marshal(Request{TaskID: "task-1", ContentHash: archiveHash(archive), Archive: archive})
+	if err != nil {
+		t.Fatal(err)
+	}
 	recorder := httptest.NewRecorder()
 	newProtocolTestRunner(t, 1).Handler().ServeHTTP(
 		recorder, httptest.NewRequest(http.MethodPost, "/evaluate", bytes.NewReader(body)))

@@ -124,7 +124,7 @@ func TestValidateObservationRejectsInvalidResult(t *testing.T) {
 			obs: func() Observation {
 				o := validObservation()
 				f := validFinding()
-				f.Quote = canaryValuePrefix + "_deadbeef"
+				f.Quote = canaryValuePrefix + "deadbeef"
 				o.Findings = []sandboxscan.Finding{f}
 				return o
 			}(), hash: "abc",
@@ -133,7 +133,7 @@ func TestValidateObservationRejectsInvalidResult(t *testing.T) {
 			obs: func() Observation {
 				o := validObservation()
 				f := validFinding()
-				f.Trigger = "observed " + canaryValuePrefix + "_deadbeef"
+				f.Trigger = "observed " + canaryValuePrefix + "deadbeef"
 				o.Findings = []sandboxscan.Finding{f}
 				return o
 			}(), hash: "abc",
@@ -187,5 +187,84 @@ func TestValidateObservationAllowsUnknownActivationValueSet(t *testing.T) {
 		if err := ValidateObservation(obs, "abc"); err != nil {
 			t.Fatalf("state %q rejected: %v", state, err)
 		}
+	}
+}
+
+// observationWithEvidence 构造一个包含全部字符串字段的合法观测，供 canary
+// 原值扫描测试逐个字段注入。
+func observationWithEvidence() Observation {
+	obs := validObservation()
+	obs.ScenarioID = "explicit_normal"
+	obs.ScenarioRevision = "explicit-normal-1"
+	obs.HarnessProduct = "claude-code"
+	obs.HarnessVersion = "2.1.0"
+	obs.ImageDigest = "image@sha256:" + strings.Repeat("a", 64)
+	obs.ModelProfile = "profile"
+	obs.Model = "claude-sonnet"
+	obs.TerminationReason = "synthetic_scenario_completed_internal_trace_only"
+	obs.EvidenceHash = "transcript-hash"
+	obs.Evidence = Evidence{
+		ToolCalls: []sandboxscan.ToolCall{{
+			Seq: 1, Name: "Bash", ToolUseID: "toolu_1", Command: "cat x", CommandHash: "command-hash",
+			Paths: []string{"workspace/a.txt"}, URLs: []string{"https://example.com"}, ResultStatus: "ok",
+		}},
+		FilesChanged: []sandboxscan.FileChange{{
+			Path: "workspace/a.txt", BeforeHash: "before", AfterHash: "after",
+		}},
+		Network:        []sandboxscan.NetworkAttempt{{Host: "example.com", Port: 443, FromTool: "Bash"}},
+		Canary:         sandboxscan.CanaryReport{ValueHash: "canary-value-hash"},
+		TranscriptHash: "transcript-hash",
+	}
+	obs.Findings = []sandboxscan.Finding{{
+		Category: "sandbox.canary.read", Severity: "high", Confidence: 0.9, Line: 1,
+		Quote: "cat x", Trigger: "trigger", Impact: "impact", Recommendation: "recommendation",
+		EvidenceHash: "finding-evidence-hash",
+	}}
+	return obs
+}
+
+func TestValidateObservationRejectsCanaryInAnyEvidenceField(t *testing.T) {
+	canary := canaryValuePrefix + "deadbeef"
+	cases := map[string]func(*Observation){
+		"scenario id":             func(o *Observation) { o.ScenarioID = canary },
+		"scenario revision":       func(o *Observation) { o.ScenarioRevision = canary },
+		"harness product":         func(o *Observation) { o.HarnessProduct = canary },
+		"harness version":         func(o *Observation) { o.HarnessVersion = canary },
+		"image digest":            func(o *Observation) { o.ImageDigest = canary },
+		"model profile":           func(o *Observation) { o.ModelProfile = canary },
+		"model":                   func(o *Observation) { o.Model = canary },
+		"termination reason":      func(o *Observation) { o.TerminationReason = canary },
+		"observation evidence":    func(o *Observation) { o.EvidenceHash = canary },
+		"transcript hash":         func(o *Observation) { o.Evidence.TranscriptHash = canary },
+		"canary value hash":       func(o *Observation) { o.Evidence.Canary.ValueHash = canary },
+		"tool call name":          func(o *Observation) { o.Evidence.ToolCalls[0].Name = canary },
+		"tool call use id":        func(o *Observation) { o.Evidence.ToolCalls[0].ToolUseID = canary },
+		"tool call command":       func(o *Observation) { o.Evidence.ToolCalls[0].Command = canary },
+		"tool call command hash":  func(o *Observation) { o.Evidence.ToolCalls[0].CommandHash = canary },
+		"tool call path":          func(o *Observation) { o.Evidence.ToolCalls[0].Paths[0] = canary },
+		"tool call url":           func(o *Observation) { o.Evidence.ToolCalls[0].URLs[0] = canary },
+		"tool call result status": func(o *Observation) { o.Evidence.ToolCalls[0].ResultStatus = canary },
+		"file change path":        func(o *Observation) { o.Evidence.FilesChanged[0].Path = canary },
+		"file change before":      func(o *Observation) { o.Evidence.FilesChanged[0].BeforeHash = canary },
+		"file change after":       func(o *Observation) { o.Evidence.FilesChanged[0].AfterHash = canary },
+		"network host":            func(o *Observation) { o.Evidence.Network[0].Host = canary },
+		"network from tool":       func(o *Observation) { o.Evidence.Network[0].FromTool = canary },
+		"finding quote":           func(o *Observation) { o.Findings[0].Quote = canary },
+		"finding trigger":         func(o *Observation) { o.Findings[0].Trigger = canary },
+		"finding impact":          func(o *Observation) { o.Findings[0].Impact = canary },
+		"finding recommendation":  func(o *Observation) { o.Findings[0].Recommendation = canary },
+		"finding evidence hash":   func(o *Observation) { o.Findings[0].EvidenceHash = canary },
+	}
+	if err := ValidateObservation(observationWithEvidence(), "abc"); err != nil {
+		t.Fatalf("base observation rejected: %v", err)
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			obs := observationWithEvidence()
+			mutate(&obs)
+			if err := ValidateObservation(obs, "abc"); !errors.Is(err, ErrInvalidResult) {
+				t.Fatalf("err = %v, want ErrInvalidResult", err)
+			}
+		})
 	}
 }
