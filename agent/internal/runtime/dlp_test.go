@@ -8,6 +8,16 @@ import (
 	"testing"
 )
 
+// detected reports whether the DLP result contains any detection for category.
+func detected(result DLPResult, category string) bool {
+	for _, d := range result.Detections {
+		if d.Category == category {
+			return true
+		}
+	}
+	return false
+}
+
 func TestScrubDetectsSecretInNestedToolInput(t *testing.T) {
 	fields := map[string]any{
 		"tool_name": "Bash",
@@ -25,7 +35,7 @@ func TestScrubDetectsSecretInNestedToolInput(t *testing.T) {
 	if !strings.Contains(rendered, "[已脱敏:secret.api_key]") {
 		t.Fatalf("缺少脱敏占位符: %s", rendered)
 	}
-	if !result.Matches["secret.api_key"] {
+	if !detected(result, "secret.api_key") {
 		t.Fatal("应记录分类匹配")
 	}
 	found := false
@@ -75,7 +85,7 @@ func TestScrubCreditCardUsesLuhn(t *testing.T) {
 	if !strings.Contains(text, invalid) {
 		t.Fatal("Luhn 无效数字不应被误判为卡号")
 	}
-	if !result.Matches["pii.credit_card"] {
+	if !detected(result, "pii.credit_card") {
 		t.Fatal("应记录 pii.credit_card 匹配")
 	}
 }
@@ -147,7 +157,7 @@ func TestScrubCreditCardIgnoresIdentifierSlices(t *testing.T) {
 	if got := result.Fields["uuid"].(string); got != "a4111111111111111b6c-9345-6b69a59d7af7" {
 		t.Fatalf("标识符内的数字不应被当作卡号脱敏: %q", got)
 	}
-	if result.Matches["pii.credit_card"] {
+	if detected(result, "pii.credit_card") {
 		t.Fatal("不应记录 pii.credit_card 匹配")
 	}
 }
@@ -384,7 +394,7 @@ func TestScrubFieldsForCodexCoverage(t *testing.T) {
 	if !strings.Contains(result.Fields["prompt"].(string), "[已脱敏:secret.api_key]") {
 		t.Fatalf("Codex 字段同样需要脱敏: %v", result.Fields["prompt"])
 	}
-	if !result.Matches["secret.api_key"] {
+	if !detected(result, "secret.api_key") {
 		t.Fatal("应记录分类匹配")
 	}
 }
@@ -419,7 +429,7 @@ func TestScrubFieldsWithForAppliesPolicyDetectorsPerProduct(t *testing.T) {
 	if !strings.Contains(codex.Fields["prompt"].(string), "[已脱敏:custom.employee_id]") {
 		t.Fatalf("Codex 字段应命中策略 detector: %v", codex.Fields["prompt"])
 	}
-	if !codex.Matches["custom.employee_id"] {
+	if !detected(codex, "custom.employee_id") {
 		t.Fatal("应记录策略分类匹配")
 	}
 	if len(codex.Coverage) != len(KnownFieldNamesFor("codex")) {

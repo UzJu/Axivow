@@ -15,12 +15,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"time"
 
-	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -521,26 +519,14 @@ func (a *Adapter) HandleHook(stdin io.Reader, stdout io.Writer, source runtime.P
 	normalized := normalize(e, instanceID)
 	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), productID, normalized.Fields)
 	normalized.Fields = dlp.Fields
-	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
-	// 只有 tool.execute.before 是已验证同步点；其他事件由 rulepack/ruleexec
-	// 自动降级为 would_*，prepareDecision 也不会写出 deny。
-	stateDir := ""
-	if spoolPath != "" {
-		stateDir = filepath.Dir(spoolPath)
-	}
-	rules := ruleexec.Evaluate(normalized, policy, ruleexec.Options{
-		Matches:         dlp.Matches,
-		SessionID:       normalized.NativeSessionID,
-		StateDir:        stateDir,
-		RulesUnverified: true,
-		Now:             time.Now(),
-	})
-	decision := rules.Decision
-	emitted, output, gap := prepareDecision(e, decision, dlp)
+	// Always-on self-protection runs on every sync hook; the AI judgment path
+	// is applied by the per-user helper after this deterministic output.
+	decision, _ := runtime.SynchronousDecision(normalized, false)
+	emitted, output, gap := prepareDecision(e, decision)
 
 	observedID := ""
 	if spoolPath != "" {
-		observedID = recordHookEvent(spoolPath, e, normalized.NativeSessionID, policy, dlp, emitted, rules.Findings, rules.Coverage, instanceID)
+		observedID = recordHookEvent(spoolPath, e, normalized.NativeSessionID, policy, dlp, emitted, instanceID)
 		if gap != "" {
 			context := coverageGapContext{
 				SessionID:     normalized.NativeSessionID,

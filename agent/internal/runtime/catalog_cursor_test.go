@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"encoding/json"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -69,88 +68,6 @@ func TestCursorSynchronousEvents(t *testing.T) {
 		if synchronousEventForProduct("cursor", name) {
 			t.Errorf("Cursor 事件 %s 只 Observe，不是同步控制点", name)
 		}
-	}
-}
-
-func TestCursorRedactableOnlyPreToolUse(t *testing.T) {
-	// 契约 §2：只有 preToolUse 支持 updated_input 改写。
-	cases := []struct {
-		event string
-		want  bool
-	}{
-		{"preToolUse", true},
-		{"subagentStart", false},
-		{"beforeShellExecution", false},
-		{"beforeMCPExecution", false},
-		{"beforeReadFile", false},
-		{"beforeTabFileRead", false},
-		{"beforeSubmitPrompt", false},
-		{"postToolUse", false},
-		{"afterFileEdit", false},
-		// 其他产品的事件名不得为本产品启用改写。
-		{"PreToolUse", false},
-		{"", false},
-	}
-	for _, tc := range cases {
-		if got := redactableEventForProduct("cursor", tc.event); got != tc.want {
-			t.Errorf("redactableEventForProduct(cursor, %q) = %v，期望 %v", tc.event, got, tc.want)
-		}
-	}
-}
-
-func TestCursorPolicyRequiresExplicitProducts(t *testing.T) {
-	// 契约 §2：不同产品的事件名不互译；Cursor 事件必须同时限定
-	// scope.products: ["cursor"] 与 Cursor 原生事件名（单一产品事件无 scope
-	// 策略不得使用）。
-	const policyTemplate = `apiVersion: axivow/v1
-kind: RuntimePolicy
-metadata:
-  name: cursor-scope-test
-spec:
-  mode: block
-%s
-  rules:
-    - id: deny-cursor-event
-      priority: 1
-      when:
-        event: %s
-      then:
-        action: deny
-`
-	cursorScope := "  scope:\n    products: [\"cursor\"]"
-	cases := []struct {
-		name    string
-		scope   string
-		event   string
-		wantErr bool
-	}{
-		{"未写 scope.products 的 cursor deny 被拒绝", "", "preToolUse", true},
-		{"未写 scope.products 的 Observation 事件 deny 也被拒绝", "", "postToolUse", true},
-		{"显式 scope.products 允许 cursor 同步点 deny", cursorScope, "preToolUse", false},
-		{"显式 scope.products 但事件只 Observe 时拒绝", cursorScope, "postToolUse", true},
-		{"显式 products 指向其他产品时不认可 cursor 事件", "  scope:\n    products: [\"claude-code\"]", "preToolUse", true},
-		{"未知事件名被拒绝", cursorScope, "preTooluse", true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			doc := fmt.Sprintf(policyTemplate, tc.scope, tc.event)
-			p, err := ParsePolicyYAML([]byte(doc), "rev-scope-test")
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("应拒绝该策略，得到规则 %+v", p.Rules)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("应接受该策略: %v", err)
-			}
-			if len(p.Rules) != 1 || p.Rules[0].Event != tc.event || p.Rules[0].Action != ActionDeny {
-				t.Fatalf("解析后的规则不符合预期: %+v", p.Rules)
-			}
-			if len(p.Products) != 1 || p.Products[0] != "cursor" {
-				t.Fatalf("scope.products 应保留为 [cursor]，得到 %v", p.Products)
-			}
-		})
 	}
 }
 

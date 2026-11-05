@@ -9,7 +9,6 @@ import (
 	goruntime "runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
@@ -71,190 +70,6 @@ func recordJSON(t *testing.T, rec runtime.EventRecord) string {
 	return string(data)
 }
 
-// denyPolicy 构造 Block 模式下的单规则策略。
-func denyPolicy(rule runtime.Rule) runtime.Policy {
-	return runtime.Policy{Version: "test-v1", Mode: runtime.ModeBlock, Rules: []runtime.Rule{rule}}
-}
-
-// TestHandleHookBlocksTerminal 断言未实机验证时 pre_tool_call 的 deny 不输出
-// block，只记录 would_block/not_applied，且不落盘原始密钥。
-func TestHandleHookBlocksTerminal(t *testing.T) {
-	spool := filepath.Join(t.TempDir(), "events.jsonl")
-	payload := fixturePayload(t, "pre_tool_call")
-	payload["tool_input"] = map[string]any{"command": "rm -rf / # " + testSecret}
-	input := marshalPayload(t, payload)
-
-	out, err := runHermesHook(t, denyPolicy(runtime.Rule{
-		ID: "deny-pre-tool", Event: eventPreToolCall, Action: runtime.ActionDeny,
-	}), input, spool)
-	if err != nil {
-		t.Fatalf("HandleHook 返回错误: %v", err)
-	}
-	if out != "" {
-		t.Fatalf("未实机验证时不得输出 block，实际 %q", out)
-	}
-
-	records := readSpoolRecords(t, spool)
-	if len(records) != 2 {
-		t.Fatalf("应写入观测事件与策略决定两条记录，实际 %d: %+v", len(records), records)
-	}
-	obs := findEvent(t, records, eventPreToolCall)
-	if obs.AgentProduct != productID {
-		t.Fatalf("agent_product = %q，期望 %q", obs.AgentProduct, productID)
-	}
-	if obs.NativeToolID != fixtureToolCallID {
-		t.Fatalf("native_tool_id = %q，期望 %q", obs.NativeToolID, fixtureToolCallID)
-	}
-	if obs.NativeSessionID != fixtureSessionID {
-		t.Fatalf("session_id = %q，期望 %q", obs.NativeSessionID, fixtureSessionID)
-	}
-	if obs.Fields["tool_name"] != toolTerminal {
-		t.Fatalf("tool_name = %v", obs.Fields["tool_name"])
-	}
-	if len(obs.Raw) == 0 {
-		t.Fatal("观测事件应保留脱敏后的原始载荷")
-	}
-
-	dec := findEvent(t, records, policyDecisionEventName)
-	if dec.Fields["action"] != "would_block" || dec.Fields["execution_status"] != "not_applied" {
-		t.Fatalf("策略决定标签错误: %v", dec.Fields)
-	}
-	if dec.Fields["control_point"] != eventPreToolCall {
-		t.Fatalf("control_point = %v", dec.Fields["control_point"])
-	}
-	if dec.Fields["target_event_id"] != obs.EventID {
-		t.Fatalf("target_event_id = %v，期望 %q", dec.Fields["target_event_id"], obs.EventID)
-	}
-	if data := string(spoolBytes(t, spool)); strings.Contains(data, testSecret) {
-		t.Fatalf("spool 泄漏测试密钥: %s", data)
-	}
-}
-
-// TestHandleHookRedactsArgs 断言 redact 只基于脱敏后的 Fields["tool_input"]
-// 生成完整 modify 参数，stdout 与 spool 都不含原始密钥。
-func TestHandleHookRedactsArgs(t *testing.T) {
-	spool := filepath.Join(t.TempDir(), "events.jsonl")
-	payload := fixturePayload(t, "pre_tool_call")
-	payload["tool_input"] = map[string]any{
-		"command":    "curl https://example.invalid?token=" + testSecret,
-		"timeout_ms": 30,
-		"offset":     json.Number("9007199254740993"),
-	}
-	input := marshalPayload(t, payload)
-
-	out, err := runHermesHook(t, denyPolicy(runtime.Rule{
-		ID: "redact-secret", Event: eventPreToolCall, Detector: "secret.api_key",
-		Action: runtime.ActionRedact, Replacement: "[REDACTED]",
-	}), input, spool)
-	if err != nil {
-		t.Fatalf("HandleHook 返回错误: %v", err)
-	}
-	if out != "" {
-		t.Fatalf("未实机验证时不得输出 modify，实际 %q", out)
-	}
-	if strings.Contains(out, testSecret) {
-		t.Fatalf("stdout 泄漏测试密钥: %q", out)
-	}
-
-	records := readSpoolRecords(t, spool)
-	if len(records) != 2 {
-		t.Fatalf("应写入两条记录，实际 %d", len(records))
-	}
-	obs := findEvent(t, records, eventPreToolCall)
-	scrubbed, ok := obs.Fields["tool_input"].(map[string]any)
-	if !ok {
-		t.Fatalf("记录的 tool_input 不是对象: %#v", obs.Fields["tool_input"])
-	}
-	if command, _ := scrubbed["command"].(string); strings.Contains(command, testSecret) {
-		t.Fatalf("记录中的 tool_input 未脱敏: %q", command)
-	}
-	metadata, ok := obs.Fields[dlpMetadataField].(map[string]any)
-	if !ok {
-		t.Fatalf("观测记录缺少 %s 元数据: %v", dlpMetadataField, obs.Fields)
-	}
-	if metadata["applied"] != false {
-		t.Fatalf("未执行 redact 时 applied 应为 false: %v", metadata)
-	}
-	dec := findEvent(t, records, policyDecisionEventName)
-	if dec.Fields["action"] != "would_redact" || dec.Fields["execution_status"] != "not_applied" {
-		t.Fatalf("策略决定标签错误: %v", dec.Fields)
-	}
-	if data := string(spoolBytes(t, spool)); strings.Contains(data, testSecret) {
-		t.Fatalf("spool 泄漏测试密钥: %s", data)
-	}
-}
-
-// TestHandleHookRedactNonObjectToolInputDenies 断言 R13：pre_tool_call 的
-// tool_input 非对象时追加 CoverageUnknown，且 redact 降级为 block，记录与真实
-// 输出一致（denied/emitted_deny）。
-func TestHandleHookRedactNonObjectToolInputDenies(t *testing.T) {
-	spool := filepath.Join(t.TempDir(), "events.jsonl")
-	payload := fixturePayload(t, "pre_tool_call")
-	payload["tool_input"] = []any{"a", "b"}
-	out, err := runHermesHook(t, denyPolicy(runtime.Rule{
-		ID: "redact-secret", Event: eventPreToolCall, Action: runtime.ActionRedact,
-	}), marshalPayload(t, payload), spool)
-	if err != nil {
-		t.Fatalf("HandleHook 返回错误: %v", err)
-	}
-	if out != "" {
-		t.Fatalf("未实机验证时不得输出 block，实际 %q", out)
-	}
-
-	records := readSpoolRecords(t, spool)
-	obs := findEvent(t, records, eventPreToolCall)
-	var found *runtime.FieldCoverage
-	for i := range obs.Coverage {
-		if obs.Coverage[i].Path == toolInputField && obs.Coverage[i].State == runtime.CoverageUnknown {
-			found = &obs.Coverage[i]
-		}
-	}
-	if found == nil || found.Reason != toolInputUnknownReason {
-		t.Fatalf("缺少 tool_input CoverageUnknown 记录: %+v", obs.Coverage)
-	}
-	dec := findEvent(t, records, policyDecisionEventName)
-	if dec.Fields["action"] != "would_redact" || dec.Fields["execution_status"] != "not_applied" {
-		t.Fatalf("未验证时 redact 只能记录 would_redact/not_applied: %v", dec.Fields)
-	}
-}
-
-// TestHandleHookObservesPostToolCall 断言非同步事件只观察：stdout 为空，
-// spool 记录 would_block/not_applied，且 tool_result 已脱敏。
-func TestHandleHookObservesPostToolCall(t *testing.T) {
-	spool := filepath.Join(t.TempDir(), "events.jsonl")
-	payload := fixturePayload(t, "post_tool_call")
-	extra, _ := payload["extra"].(map[string]any)
-	extra["result"] = "tool returned " + testSecret
-	input := marshalPayload(t, payload)
-
-	out, err := runHermesHook(t, denyPolicy(runtime.Rule{
-		ID: "deny-post-tool", Event: "post_tool_call", Action: runtime.ActionDeny,
-	}), input, spool)
-	if err != nil {
-		t.Fatalf("HandleHook 返回错误: %v", err)
-	}
-	if out != "" {
-		t.Fatalf("post_tool_call 不得输出决策，实际 %q", out)
-	}
-
-	records := readSpoolRecords(t, spool)
-	if len(records) != 2 {
-		t.Fatalf("应写入两条记录，实际 %d", len(records))
-	}
-	obs := findEvent(t, records, "post_tool_call")
-	result, _ := obs.Fields["tool_result"].(string)
-	if !strings.Contains(result, "[已脱敏:secret.api_key]") {
-		t.Fatalf("tool_result 未脱敏: %q", result)
-	}
-	dec := findEvent(t, records, policyDecisionEventName)
-	if dec.Fields["action"] != "would_block" || dec.Fields["execution_status"] != "not_applied" {
-		t.Fatalf("非同步控制点必须记录 would_block/not_applied: %v", dec.Fields)
-	}
-	if data := string(spoolBytes(t, spool)); strings.Contains(data, testSecret) {
-		t.Fatalf("spool 泄漏测试密钥: %s", data)
-	}
-}
-
 // TestHandleHookRejectsUnmanagedEvent 断言不在受管 11 事件目录内的
 // hook_event_name（含空名）不会被映射成正常事件：不输出决策、exit 0，只记录
 // 固定原因的覆盖缺口，且事件名与载荷都不落盘。
@@ -269,9 +84,7 @@ func TestHandleHookRejectsUnmanagedEvent(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			spool := filepath.Join(t.TempDir(), "events.jsonl")
-			out, err := runHermesHook(t, denyPolicy(runtime.Rule{
-				ID: "deny-anything", Event: eventPreToolCall, Action: runtime.ActionDeny,
-			}), []byte(tc.payload), spool)
+			out, err := runHermesHook(t, runtime.DefaultObservePolicy(), []byte(tc.payload), spool)
 			if err != nil {
 				t.Fatalf("不受管事件必须按 exit 0 返回，实际 %v", err)
 			}
@@ -439,29 +252,6 @@ func TestHandleHookFailClosedError(t *testing.T) {
 	if err := HandleHook(strings.NewReader(`{"hook_event_name":"post_tool_call"}`), &bytes.Buffer{},
 		runtime.DefaultObservePolicy(), "", "inst-test"); err != nil {
 		t.Fatalf("成功路径不应返回错误: %v", err)
-	}
-}
-
-// TestHandleHookExpiredFailClosedPolicyBlocks 断言过期策略在 failureMode=closed
-// 时于 pre_tool_call 直接拒绝，并记录 denied/emitted_deny（即使没有 rule_id）。
-func TestHandleHookExpiredFailClosedPolicyBlocks(t *testing.T) {
-	spool := filepath.Join(t.TempDir(), "events.jsonl")
-	policy := runtime.Policy{
-		Version:           "test-expired",
-		Mode:              runtime.ModeBlock,
-		ExpiresAtUnixNano: time.Now().Add(-time.Hour).UnixNano(),
-		FailureMode:       runtime.FailureModeClosed,
-	}
-	out, err := runHermesHook(t, policy, marshalPayload(t, fixturePayload(t, "pre_tool_call")), spool)
-	if err != nil {
-		t.Fatalf("HandleHook 返回错误: %v", err)
-	}
-	if out != "" {
-		t.Fatalf("未实机验证时过期 fail-closed 策略也只能记录 would_block: %q", out)
-	}
-	dec := findEvent(t, readSpoolRecords(t, spool), policyDecisionEventName)
-	if dec.Fields["action"] != "would_block" || dec.Fields["execution_status"] != "not_applied" {
-		t.Fatalf("无 rule_id 的 would_block 也必须记录: %v", dec.Fields)
 	}
 }
 

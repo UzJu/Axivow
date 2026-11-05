@@ -32,7 +32,7 @@ func TestObserveEventsProduceNoDecision(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseHookEvent: %v", err)
 			}
-			if _, out, _ := prepareDecision(event, runtime.Decision{}, runtime.DLPResult{}); out != nil {
+			if _, out, _ := prepareDecision(event, runtime.Decision{}); out != nil {
 				t.Fatalf("观察型事件 %s 不得产生决策: %+v", event.Event, *out)
 			}
 			spool := filepath.Join(t.TempDir(), "events.jsonl")
@@ -68,27 +68,5 @@ func TestDecisionEventsAlwaysReturnDecisionObject(t *testing.T) {
 				t.Fatalf("schema = %v", decision["schema"])
 			}
 		})
-	}
-}
-
-// TestToolExecuteAfterRedactObserveOnly 明确未实机验证时 tool.execute.after 的
-// redact 只记录 would_redact，不返回改写载荷。
-func TestToolExecuteAfterRedactObserveOnly(t *testing.T) {
-	spool := filepath.Join(t.TempDir(), "events.jsonl")
-	stdout, err := runKiloHook(t, kiloRedactOutputPolicy(eventToolAfter, "tool_response"), readFixture(t, "tool_after.json"), spool)
-	if err != nil {
-		t.Fatalf("HandleHook: %v", err)
-	}
-	decision := decodeDecision(t, stdout)
-	if decision["decision"] != "allow" {
-		t.Fatalf("未实机验证时应返回 allow: %v", decision)
-	}
-	if decision["output"] != nil || decision["args"] != nil {
-		t.Fatalf("不得返回改写载荷: %v", decision)
-	}
-	policyDecision := mustFindEvent(t, readSpoolRecords(t, spool), policyDecisionEventName)
-	if policyDecision.Fields["action"] != "would_redact" ||
-		policyDecision.Fields["execution_status"] != "not_applied" {
-		t.Fatalf("决策标签 = %v", policyDecision.Fields)
 	}
 }

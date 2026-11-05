@@ -133,7 +133,6 @@ func capabilitiesFor(home, version, versionReason string, policy hookPolicyState
 
 	caps = append(caps, hookRuntimeCapability(home, version, versionReason, policy, integrity, trust, runtimeState, stateErr))
 	caps = append(caps, hookInstallCapability(version, versionReason, policy))
-	caps = append(caps, builtinRuleCapability(version, versionReason, policy))
 	caps = append(caps, adapter.Capability{
 		Name: "hook:trust", State: trust.State, Reason: trust.Reason,
 		ProductVersion: version, Surface: capabilitySurfaceCLI,
@@ -144,11 +143,7 @@ func capabilitiesFor(home, version, versionReason string, policy hookPolicyState
 	})
 
 	for _, event := range syncEventNames {
-		actions := []string{"observe", "block"}
-		if event == eventPreToolUse {
-			actions = append(actions, "redact")
-		}
-		caps = append(caps, gatedEventCapability("hook:sync:"+event, version, versionReason, policy, actions))
+		caps = append(caps, gatedEventCapability("hook:sync:"+event, version, versionReason, policy, []string{"observe", "block"}))
 	}
 	for _, event := range observeEventNames {
 		caps = append(caps, gatedEventCapability("hook:observe:"+event, version, versionReason, policy, []string{"observe"}))
@@ -258,23 +253,6 @@ func hookInstallCapability(version, versionReason string, policy hookPolicyState
 		Name: "hook:install", State: state, Reason: reason,
 		ProductVersion: version, Surface: capabilitySurfaceCLI,
 	}
-}
-
-// builtinRuleCapability 声明内置运行时规则在 Codex 上的适用范围。只能对已验证
-// 的同步控制点声称 block；Codex 没有 PreModelSwitch/ConfigChange 等 Claude 事件，
-// 不能把这些控制点当作已具备。内置规则目录也没有 PermissionRequest 控制点，
-// 该事件上只有平台策略规则可以 deny。
-func builtinRuleCapability(version, versionReason string, policy hookPolicyState) adapter.Capability {
-	state, reason := gate(version, versionReason, policy)
-	capability := adapter.Capability{
-		Name: "rules:builtin", State: state, Reason: reason,
-		ProductVersion: version, Surface: capabilitySurfaceCLI,
-	}
-	if state == adapter.CapabilitySupported {
-		capability.Actions = []string{"observe", "block"}
-		capability.Reason = "内置规则在 PreToolUse/UserPromptSubmit 同步点执行；PermissionRequest 仅平台规则可 deny；apply_patch 的路径事实未映射，taint/resource 依赖会话状态"
-	}
-	return capability
 }
 
 // hookRuntimeCapability 只在版本、策略、完整性、信任与首事件证据全部满足时

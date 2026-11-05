@@ -78,7 +78,7 @@ func requireActions(t *testing.T, capability adapter.Capability, want ...string)
 }
 
 // TestCapabilitiesFullMatrix 覆盖 4.1.26 已接线版本：6 个事件的 observe/block
-// 差异、3 个未接线事件、redact、运行表面与 kill:session。
+// 差异、3 个未接线事件、运行表面与 kill:session。
 func TestCapabilitiesFullMatrix(t *testing.T) {
 	home := fakeClineHome(t, "4.1.26", nil)
 	byName := capabilityByName(t, home)
@@ -127,7 +127,6 @@ func TestCapabilitiesFullMatrix(t *testing.T) {
 		}
 	}
 
-	requireState(t, requireCapability(t, byName, "hook:redact"), adapter.CapabilityUnsupported)
 	requireState(t, requireCapability(t, byName, "kill:session"), adapter.CapabilityUnsupported)
 
 	// 实机验收前不得宣称 vs-code 表面已支持；其余表面一律 unknown。

@@ -1,10 +1,7 @@
 import { Link } from '@umijs/max';
 import { Alert, Button, Descriptions, Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
-import type {
-  RuntimeAlert,
-  RuntimeAlertRuleInfo,
-} from '@/services/axivow/alerts';
+import type { RuntimeAlert } from '@/services/axivow/alerts';
 import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import type { SessionTrace, TraceEvent } from '@/services/axivow/runtime';
 import { getSessionEvent, getSessionTrace } from '@/services/axivow/runtime';
@@ -13,19 +10,12 @@ import {
   executionStatusLabel,
   formatAlertTime,
   resultMeta,
-  ruleTitle,
   scopeValue,
   statusMeta,
 } from './model';
 import AlertRelatedSkills from './related-skills';
 
-export default function AlertInvestigation({
-  alert,
-  ruleCatalog,
-}: {
-  alert: RuntimeAlert;
-  ruleCatalog?: ReadonlyMap<string, RuntimeAlertRuleInfo>;
-}) {
+export default function AlertInvestigation({ alert }: { alert: RuntimeAlert }) {
   const sessionId = scopeValue(alert.scope, 'runtime_session_id');
   const endpointId = scopeValue(alert.scope, 'endpoint_id');
   const [trace, setTrace] = useState<SessionTrace>();
@@ -279,22 +269,16 @@ export default function AlertInvestigation({
         <h3>关联策略决策</h3>
         <Table
           rowKey={(item) =>
-            item.id || `${item.event_id}-${item.rule_id}-${item.action}`
+            item.id || `${item.event_id}-${item.action}`
           }
           size="small"
           loading={loading}
-          dataSource={(trace?.policy_decisions ?? []).filter(
-            (item) =>
-              evidenceIds.has(item.event_id) || item.rule_id === alert.rule_id,
+          dataSource={(trace?.policy_decisions ?? []).filter((item) =>
+            evidenceIds.has(item.event_id),
           )}
           pagination={{ pageSize: 5, showSizeChanger: false }}
           scroll={{ x: 600 }}
           columns={[
-            {
-              title: '规则',
-              dataIndex: 'rule_id',
-              render: (id) => ruleTitle(id, ruleCatalog),
-            },
             {
               title: '策略动作',
               dataIndex: 'action',
@@ -346,9 +330,9 @@ export default function AlertInvestigation({
             scroll={{ x: 600 }}
             columns={[
               {
-                title: '规则',
-                dataIndex: 'rule_id',
-                render: (id) => ruleTitle(id, ruleCatalog),
+                title: '检测依据',
+                key: 'basis',
+                render: (_, item) => item.detection?.basis_title || '—',
               },
               {
                 title: '执行结论',

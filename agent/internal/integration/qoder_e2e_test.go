@@ -88,10 +88,7 @@ func TestQoderHandleHookEndToEnd(t *testing.T) {
 	}
 	policy := runtime.Policy{
 		Version: "v-e2e",
-		Mode:    runtime.ModeBlock,
-		Rules: []runtime.Rule{{
-			ID: "deny-bash", Event: "PreToolUse", Detector: "secret.api_key", Action: runtime.ActionDeny,
-		}},
+		Mode:    runtime.ModeObserve,
 	}
 	input := []byte(`{"session_id":"sess-e2e","hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"toolu-e2e","permission_mode":"default","tool_input":{"command":"echo sk-abcdefghijklmnopqrstuvwxyz"}}`)
 	var stdout bytes.Buffer
@@ -127,7 +124,10 @@ func TestQoderHandleHookEndToEnd(t *testing.T) {
 			}
 		}
 	}
-	if !sawObserved || !sawDecision {
-		t.Fatalf("spool 缺少事件 sawObserved=%v sawDecision=%v", sawObserved, sawDecision)
+	if !sawObserved {
+		t.Fatal("spool 缺少观测事件")
+	}
+	if sawDecision {
+		t.Fatal("本地规则已移除，不应产生策略决定事件")
 	}
 }

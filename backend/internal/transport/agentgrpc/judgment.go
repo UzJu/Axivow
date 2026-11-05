@@ -267,7 +267,6 @@ func syntheticAlert(auth authContext, req *agentv1.JudgeRuntimeEventRequest, eve
 	}
 	return runtime.Alert{
 		OrganizationID: auth.Installation.OrganizationID,
-		RuleID:         req.RuleId,
 		ControlPoint:   req.ControlPoint,
 		DecisionAction: "would_block",
 		Scope: runtime.AlertScope{

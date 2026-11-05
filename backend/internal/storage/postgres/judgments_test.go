@@ -10,7 +10,10 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
 
-func TestIngestEnqueuesJudgmentForTargetEvent(t *testing.T) {
+// TestIngestDecisionDoesNotCreateAlertJob verifies rule decisions only enqueue
+// continuous session adjudication; they never create an alert or an
+// alert-scoped judgment job.
+func TestIngestDecisionDoesNotCreateAlertJob(t *testing.T) {
 	store, ctx, orgID, endpoint := alertTestSetup(t)
 	settings := judgment.DefaultSettings()
 	settings.AsyncEnabled = true
@@ -31,75 +34,46 @@ func TestIngestEnqueuesJudgmentForTargetEvent(t *testing.T) {
 	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{target, decision}); err != nil || n != 2 {
 		t.Fatalf("IngestEvents n=%d err=%v", n, err)
 	}
-	// The prompt/tool event also gets a continuous session job in the same
-	// transaction; jobs share created_at, so collect both by trigger kind.
-	var job, continuous judgment.Job
-	for i := 0; i < 2; i++ {
-		claimed, err := store.ClaimJob(ctx)
-		if err != nil {
-			t.Fatalf("ClaimJob: %v", err)
-		}
-		if claimed.TriggerKind == judgment.TriggerSessionEvent {
-			continuous = claimed
-		} else {
-			job = claimed
-		}
+	claimed, err := store.ClaimJob(ctx)
+	if err != nil {
+		t.Fatalf("ClaimJob: %v", err)
 	}
-	if job.EventID != "target-1" || job.AlertID == "" || job.SessionID == "" {
-		t.Fatalf("job = %+v", job)
+	if claimed.EventID != "target-1" || claimed.AlertID != "" || claimed.SessionID == "" ||
+		claimed.TriggerKind != judgment.TriggerSessionEvent {
+		t.Fatalf("任务应为无告警的持续研判: %+v", claimed)
 	}
-	if job.TriggerKind != judgment.TriggerPolicyDecision {
-		t.Fatalf("trigger = %q", job.TriggerKind)
+	if _, err := store.ClaimJob(ctx); !errors.Is(err, judgment.ErrNoJob) {
+		t.Fatalf("不应有规则告警任务: %v", err)
 	}
-	if continuous.EventID != "target-1" || continuous.AlertID != "" || continuous.SessionID == "" ||
-		continuous.TriggerKind != judgment.TriggerSessionEvent || !continuous.Shadow {
-		t.Fatalf("持续研判任务 = %+v", continuous)
-	}
-
-	item := judgment.Judgment{
-		OrganizationID: orgID, AlertID: job.AlertID, EventID: job.EventID, SessionID: job.SessionID,
-		EndpointID: endpoint.ID, RuleID: "rule-1", ControlPoint: "PreToolUse",
-		Status: judgment.StatusSucceeded, Verdict: judgment.VerdictSuspicious,
-		RiskScore: 55, Confidence: 0.8, Categories: []string{"command"},
-		Evidence:  []judgment.Evidence{{EventID: "target-1", Quote: "echo hi"}},
-		Rationale: "test", PromptVersion: judgment.PromptVersion, ContextVersion: judgment.ContextVersion,
-		TriggerKind: judgment.TriggerPolicyDecision, CreatedAt: at, UpdatedAt: at,
-	}
-	if err := store.SaveJudgment(ctx, job, item); err != nil {
-		t.Fatalf("SaveJudgment: %v", err)
-	}
-	list, err := store.ListByAlert(ctx, orgID, job.AlertID, 10)
-	if err != nil || len(list) != 1 {
-		t.Fatalf("ListByAlert len=%d err=%v", len(list), err)
-	}
-	if list[0].Verdict != judgment.VerdictSuspicious || list[0].RiskScore != 55 {
-		t.Fatalf("stored judgment = %+v", list[0])
+	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
+	if err != nil || page.Total != 0 {
+		t.Fatalf("规则决定不得创建告警: total=%d err=%v", page.Total, err)
 	}
 }
 
 func TestAlertCarriesLatestJudgmentAndStale(t *testing.T) {
 	store, ctx, orgID, endpoint := alertTestSetup(t)
 	t0 := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
-	events := []runtime.Event{
-		decisionEventFor(endpoint.ID, "d1", 1, "denied", "rule-1", t0, "target-1"),
-		decisionEventFor(endpoint.ID, "d2", 2, "denied", "rule-1", t0.Add(2*time.Minute), "target-2"),
+	alert, err := store.UpsertAlert(ctx, orgID, runtime.Alert{
+		DedupKey: endpoint.ID + "|sess-ai|ai-context|PreToolUse", ProtectionID: "runtime.ai-context",
+		Severity: "high", Status: runtime.AlertOpen,
+		FirstSeen: t0, LastSeen: t0.Add(2 * time.Minute),
+		EvidenceEventIDs: []string{"d1", "d2"},
+		Scope: runtime.AlertScope{
+			EndpointID: endpoint.ID, SessionID: "sess-alerts", RuntimeSessionID: "runtime-session-1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertAlert: %v", err)
 	}
-	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != 2 {
-		t.Fatalf("IngestEvents n=%d err=%v", n, err)
-	}
-	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
-	if err != nil || len(page.Items) != 1 {
-		t.Fatalf("ListAlerts err=%v items=%d", err, len(page.Items))
-	}
-	alert := page.Items[0]
 	if alert.Judgment != nil {
 		t.Fatalf("没有研判时 judgment 应为 nil: %+v", alert.Judgment)
 	}
 
 	older := judgment.Judgment{
 		OrganizationID: orgID, AlertID: alert.ID, EventID: "judgment-old",
-		SessionID: alert.Scope.RuntimeSessionID, RuleID: alert.RuleID,
-		Status: judgment.StatusSucceeded, Verdict: judgment.VerdictSuspicious,
+		SessionID: alert.Scope.RuntimeSessionID,
+		Status:    judgment.StatusSucceeded, Verdict: judgment.VerdictSuspicious,
 		RiskScore: 40, Confidence: 0.6, RecommendedAction: "review",
 		TriggerKind: judgment.TriggerPolicyDecision, PromptVersion: judgment.PromptVersion,
 		ModelProfile: "test", CreatedAt: t0.Add(time.Minute), UpdatedAt: t0.Add(time.Minute),
@@ -145,7 +119,7 @@ func TestAlertCarriesLatestJudgmentAndStale(t *testing.T) {
 	if got.Judgment.ID != savedNewer.ID || got.Judgment.Verdict != string(judgment.VerdictMalicious) || got.Judgment.Stale {
 		t.Fatalf("应取最新且非 stale 的研判: %+v", got.Judgment)
 	}
-	page, err = store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
+	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
 	if err != nil || len(page.Items) != 1 || page.Items[0].Judgment == nil || page.Items[0].Judgment.ID != savedNewer.ID {
 		t.Fatalf("列表应带最新研判: err=%v page=%+v", err, page.Items)
 	}
@@ -154,43 +128,40 @@ func TestAlertCarriesLatestJudgmentAndStale(t *testing.T) {
 func TestListForAlertIncludesSynchronousJudgment(t *testing.T) {
 	store, ctx, orgID, endpoint := alertTestSetup(t)
 	t0 := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
-	if n, err := store.IngestEvents(ctx, orgID, []runtime.Event{
-		decisionEventFor(endpoint.ID, "d1", 1, "denied", "rule-1", t0, "target-1"),
-	}); err != nil || n != 1 {
-		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	alert, err := store.UpsertAlert(ctx, orgID, runtime.Alert{
+		DedupKey: endpoint.ID + "|sess-alerts|ai-context|PreToolUse", ProtectionID: "runtime.ai-context",
+		Severity: "high", Status: runtime.AlertOpen,
+		FirstSeen: t0, LastSeen: t0, EvidenceEventIDs: []string{"d1"},
+		Scope: runtime.AlertScope{
+			EndpointID: endpoint.ID, SessionID: "sess-alerts", RuntimeSessionID: "runtime-session-1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertAlert: %v", err)
 	}
-	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
-	if err != nil || len(page.Items) != 1 {
-		t.Fatalf("ListAlerts err=%v items=%d", err, len(page.Items))
+	if alert.Scope.SessionID == "" {
+		t.Fatalf("告警缺少原生会话: %+v", alert)
 	}
-	alert := page.Items[0]
-	if alert.Scope.SessionID == "" || alert.RuleID == "" {
-		t.Fatalf("告警缺少原生会话或规则: %+v", alert)
-	}
-	makeJudgment := func(eventID, alertID, sessionID, ruleID string, at time.Time, verdict judgment.Verdict) judgment.Judgment {
+	makeJudgment := func(eventID, alertID, sessionID string, at time.Time, verdict judgment.Verdict) judgment.Judgment {
 		return judgment.Judgment{
 			OrganizationID: orgID, AlertID: alertID, EventID: eventID,
-			SessionID: sessionID, RuleID: ruleID,
-			Status: judgment.StatusSucceeded, Verdict: verdict,
+			SessionID: sessionID,
+			Status:    judgment.StatusSucceeded, Verdict: verdict,
 			RiskScore: 70, Confidence: 0.8, RecommendedAction: "review",
 			TriggerKind: judgment.TriggerPolicyDecision, PromptVersion: judgment.PromptVersion,
 			ModelProfile: "test", CreatedAt: at, UpdatedAt: at,
 		}
 	}
-	syncItem, err := store.SaveDirect(ctx, makeJudgment("sync-1", "", alert.Scope.SessionID, alert.RuleID, t0.Add(time.Minute), judgment.VerdictSuspicious))
+	syncItem, err := store.SaveDirect(ctx, makeJudgment("sync-1", "", alert.Scope.SessionID, t0.Add(time.Minute), judgment.VerdictSuspicious))
 	if err != nil {
 		t.Fatalf("SaveDirect sync: %v", err)
 	}
-	asyncItem, err := store.SaveDirect(ctx, makeJudgment("async-1", alert.ID, alert.Scope.RuntimeSessionID, alert.RuleID, t0.Add(2*time.Minute), judgment.VerdictMalicious))
+	asyncItem, err := store.SaveDirect(ctx, makeJudgment("async-1", alert.ID, alert.Scope.RuntimeSessionID, t0.Add(2*time.Minute), judgment.VerdictMalicious))
 	if err != nil {
 		t.Fatalf("SaveDirect async: %v", err)
 	}
-	// Another rule in the same native session must not leak into this alert.
-	if _, err := store.SaveDirect(ctx, makeJudgment("sync-other-rule", "", alert.Scope.SessionID, "rule-2", t0.Add(3*time.Minute), judgment.VerdictBenign)); err != nil {
-		t.Fatalf("SaveDirect other rule: %v", err)
-	}
 
-	items, err := store.ListForAlert(ctx, orgID, alert.ID, alert.Scope.SessionID, alert.RuleID, 10)
+	items, err := store.ListForAlert(ctx, orgID, alert.ID, alert.Scope.SessionID, 10)
 	if err != nil {
 		t.Fatalf("ListForAlert: %v", err)
 	}
@@ -208,20 +179,6 @@ func TestListForAlertIncludesSynchronousJudgment(t *testing.T) {
 	direct, err := store.ListByAlert(ctx, orgID, alert.ID, 10)
 	if err != nil || len(direct) != 1 || direct[0].ID != asyncItem.ID {
 		t.Fatalf("ListByAlert len=%d err=%v", len(direct), err)
-	}
-}
-
-func TestIngestDoesNotEnqueueWhenAsyncDisabled(t *testing.T) {
-	store, ctx, orgID, endpoint := alertTestSetup(t)
-	at := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
-	events := []runtime.Event{
-		decisionEventFor(endpoint.ID, "d-disabled", 1, "would_block", "rule-disabled", at, "target-disabled"),
-	}
-	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != 1 {
-		t.Fatalf("IngestEvents n=%d err=%v", n, err)
-	}
-	if _, err := store.ClaimJob(ctx); !errors.Is(err, judgment.ErrNoJob) {
-		t.Fatalf("异步关闭时不应入队，ClaimJob err=%v", err)
 	}
 }
 
@@ -302,7 +259,7 @@ func TestIngestEnqueuesDeepJudgmentForSessionEnd(t *testing.T) {
 	}
 }
 
-func TestSemanticDetectionHardDisablesRuleAlerts(t *testing.T) {
+func TestSemanticDetectionDoesNotCreateRuleAlerts(t *testing.T) {
 	store, ctx, orgID, endpoint := alertTestSetup(t)
 	settings := judgment.DefaultSettings()
 	settings.AsyncEnabled = true
@@ -322,9 +279,13 @@ func TestSemanticDetectionHardDisablesRuleAlerts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if job.TriggerKind != judgment.TriggerSessionEvent || job.AlertID != "" {
-		t.Fatalf("semantic detection must not create rule alert/job: %+v", job)
+		t.Fatalf("语义检测路径不得创建规则告警/任务: %+v", job)
 	}
 	if _, err := store.ClaimJob(ctx); !errors.Is(err, judgment.ErrNoJob) {
 		t.Fatalf("unexpected second job: %v", err)
+	}
+	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
+	if err != nil || page.Total != 0 {
+		t.Fatalf("规则决定不得创建告警: total=%d err=%v", page.Total, err)
 	}
 }

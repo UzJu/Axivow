@@ -48,9 +48,6 @@ type Options struct {
 	// CaptureOriginal asks the Agent to upload truncated plaintext samples via
 	// the next published sensitive-data policy.
 	CaptureOriginal bool
-	// JudgmentAsyncAvailable reports whether the async judgment worker is
-	// configured, so the console can distinguish available from disabled.
-	JudgmentAsyncAvailable bool
 }
 
 type server struct {
@@ -77,7 +74,6 @@ type server struct {
 	installerGRPCPort          int
 	secureCookies              bool
 	captureOriginal            bool
-	judgmentAsyncAvailable     bool
 	limiter                    *loginRateLimiter
 }
 
@@ -111,7 +107,6 @@ func NewRouter(opts Options) http.Handler {
 		installerGRPCPort:          opts.InstallerGRPCPort,
 		secureCookies:              opts.TLSEnabled,
 		captureOriginal:            opts.CaptureOriginal,
-		judgmentAsyncAvailable:     opts.JudgmentAsyncAvailable,
 		limiter:                    newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 	}
 
@@ -222,12 +217,9 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/sensitive-events", s.wrap(s.handleListSensitiveEvents, identity.PermRuntimeRead))
 	mux.Handle("POST /api/v1/sensitive-events/{eventID}/reveal", s.wrap(s.handleRevealSensitiveOriginal, identity.PermDlpReveal))
 
-	// Runtime protection (built-in runtime rules, independent policy/mode).
+	// Runtime judgment settings (organization-level AI adjudication switches).
 	mux.Handle("GET /api/v1/runtime/judgment-settings", s.wrap(s.handleGetJudgmentSettings, identity.PermPoliciesRead))
 	mux.Handle("PUT /api/v1/runtime/judgment-settings", s.wrap(s.handleSaveJudgmentSettings, identity.PermPoliciesDraft))
-	mux.Handle("GET /api/v1/runtime-protection", s.wrap(s.handleGetRuntimeProtection, identity.PermPoliciesRead))
-	mux.Handle("PUT /api/v1/runtime-protection", s.wrap(s.handleSaveRuntimeProtection, identity.PermPoliciesDraft))
-	mux.Handle("POST /api/v1/runtime-protection/publish", s.wrap(s.handlePublishRuntimeProtection, ""))
 
 	// Runtime alerts: deduplicated protection hits and their triage lifecycle.
 	mux.Handle("GET /api/v1/runtime/alerts", s.wrap(s.handleListAlerts, identity.PermRuntimeRead))

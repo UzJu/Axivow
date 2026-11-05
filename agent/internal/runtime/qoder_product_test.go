@@ -57,19 +57,6 @@ func TestQoderSynchronousEvents(t *testing.T) {
 	}
 }
 
-func TestQoderRedactableOnlyPreToolUse(t *testing.T) {
-	for _, product := range []string{"qoder", "qoder-cn"} {
-		if !redactableEventForProduct(product, "PreToolUse") {
-			t.Fatalf("%s 的 PreToolUse 应可改写", product)
-		}
-		for _, event := range []string{"UserPromptSubmit", "PermissionRequest", "PostToolUse"} {
-			if redactableEventForProduct(product, event) {
-				t.Fatalf("%s 的 %s 不应可改写", product, event)
-			}
-		}
-	}
-}
-
 func TestQoderKnownFieldNames(t *testing.T) {
 	fields := KnownFieldNamesFor("qoder")
 	if len(fields) == 0 {
@@ -121,9 +108,6 @@ func TestQoderExecutionStatus(t *testing.T) {
 	for _, product := range []string{"qoder", "qoder-cn"} {
 		if action, status := DecisionLabelsFor(product, Decision{Action: ActionDeny}); action != "denied" || status != "emitted_deny" {
 			t.Fatalf("%s deny 标签 = %s/%s", product, action, status)
-		}
-		if action, status := DecisionLabelsFor(product, Decision{Action: ActionRedact}); action != "redacted" || status != "emitted_redact" {
-			t.Fatalf("%s redact 标签 = %s/%s", product, action, status)
 		}
 		if _, status := DecisionLabelsFor(product, Decision{WouldAction: ActionDeny}); status != "not_applied" {
 			t.Fatalf("%s 未执行决定不应声称已生效", product)

@@ -50,9 +50,12 @@ func handleHook(stdin io.Reader, stdout io.Writer, p runtime.Policy, spoolPath, 
 
 	normalized := normalize(event)
 	dlp := runtime.ScrubFieldsWithFor(p.DetectorSet(), productID, normalized.Fields)
-	decision := runtime.Decide(p, normalized, dlp.Matches)
+	// Local detection rules are removed. Only always-on self-protection can
+	// produce a deterministic decision; contextual judgment is applied by the
+	// per-user helper when the product is wired to it.
+	decision, _ := runtime.SynchronousDecision(normalized, false)
 
-	recordBridgeEvents(spoolPath, event, normalized, data, p, dlp, decision, decision, effectiveInstance)
+	recordBridgeEvents(spoolPath, event, normalized, data, p, dlp, decision, effectiveInstance)
 	return writeDecision(stdout, event.EventName, decision)
 }
 
@@ -94,14 +97,12 @@ func recordGapForEvent(spoolPath, eventName, reason, instanceID string, event Br
 	recordCoverageGap(spoolPath, eventName, reason, instanceID, eventID, event.NativeSchemaVersion())
 }
 
-// hookResponse is the bundle-facing decision. rule_id/would_action let the
-// plugin correlate the final tool outcome with the rule that matched without
-// duplicating the tool-call observation.
+// hookResponse is the bundle-facing decision. rule_id lets the plugin correlate
+// the final tool outcome with the deterministic self-protection decision.
 type hookResponse struct {
-	Action      string `json:"action"`
-	Reason      string `json:"reason,omitempty"`
-	RuleID      string `json:"rule_id,omitempty"`
-	WouldAction string `json:"would_action,omitempty"`
+	Action string `json:"action"`
+	Reason string `json:"reason,omitempty"`
+	RuleID string `json:"rule_id,omitempty"`
 }
 
 // writeDisabledDecision answers the two synchronous control points with an
@@ -118,10 +119,9 @@ func writeDisabledDecision(w io.Writer, eventName string) error {
 }
 
 // writeDecision emits the bundle's typed decision for the two synchronous
-// control points. Non-gate events produce no output.
-// Arguments are already parsed, frozen and logged before the tool gate, so the
-// product offers no argument rewriting: a redact intent is reported as
-// would_redact by runtime.Decide and is never presented as applied.
+// control points. Non-gate events produce no output. Arguments are already
+// parsed, frozen and logged before the tool gate, so the product offers no
+// argument rewriting.
 func writeDecision(w io.Writer, eventName string, d runtime.Decision) error {
 	switch eventName {
 	case "tools/pre-execute", "agent/pre-step":
@@ -129,9 +129,8 @@ func writeDecision(w io.Writer, eventName string, d runtime.Decision) error {
 		return nil
 	}
 	response := hookResponse{
-		Action:      "allow",
-		RuleID:      d.RuleID,
-		WouldAction: string(d.WouldAction),
+		Action: "allow",
+		RuleID: d.RuleID,
 	}
 	if d.Action == runtime.ActionDeny {
 		response.Action = "deny"

@@ -57,7 +57,7 @@ func TestCapabilitiesHeadlessGate(t *testing.T) {
 		t.Fatalf("1.0.40 headless = %s，期望 unknown", headless.State)
 	}
 	sync := findCap(t, caps, "hook:sync:PreToolUse")
-	if !contains(sync.Actions, "redact") || !contains(sync.Actions, "block") || !contains(sync.Actions, "observe") {
+	if !contains(sync.Actions, "block") || !contains(sync.Actions, "observe") {
 		t.Fatalf("PreToolUse 动作 = %v", sync.Actions)
 	}
 	observe := 0

@@ -2,7 +2,7 @@
 // 事件文件，供 Agent daemon 上报。契约见 docs/architecture/cline-adapter-hooks.md。
 //
 // 记录必须反映实际输出：只有三个同步控制点的 deny 会写出 cancel，其余 deny 只是
-// would_block；Cline 文件式 hook 不能改写入参，redact 永远只能是 would_redact。
+// would_block；Cline 文件式 hook 不能改写 payload。
 // 记录顺序固定为：DLP 脱敏 → 写 spool；原始载荷脱敏失败时置空并声明覆盖缺口。
 
 package cline
@@ -16,9 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
-	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 // Axivow 自有事件名与字段标记，不冒充 Cline 原生字段。
@@ -36,16 +34,14 @@ const (
 	gapDetailMaxRunes = 200
 )
 
-// recordHookEvents 把一个观测事件和（命中规则时的）策略决定写入 spool。传入
-// 字段必须是 DLP 脱敏后的结果；原始载荷只以脱敏形式记录。findings 是内置规则
-// 的命中（已按同步点重算），ruleCoverage 是规则评估新增的覆盖缺口。Cline 不回执
-// hook 决策是否生效，也不调用 runtime.RecordSessionPID：hook 进程是短生命周期
+// recordHookEvents 把一个观测事件和（命中自保护时的）策略决定写入 spool。传入
+// 字段必须是 DLP 脱敏后的结果；原始载荷只以脱敏形式记录。Cline 不回执 hook
+// 决策是否生效，也不调用 runtime.RecordSessionPID：hook 进程是短生命周期
 // 进程，记录的 PID 无法用于按会话终止。
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, d runtime.Decision, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, agentInstanceID string) {
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, d runtime.Decision, agentInstanceID string) {
 	if agentInstanceID == "" {
 		agentInstanceID = clineInstanceID()
 	}
-	emitted := emittedDecision(e, d)
 	now := time.Now().UTC()
 	fields := make(map[string]any, len(dlp.Fields)+1)
 	for k, v := range dlp.Fields {
@@ -57,7 +53,6 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 		fields[dlpMetadataField] = metadata
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
-	coverage = ruleexec.AppendCoverage(coverage, ruleCoverage)
 	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), raw)
 	if !ok {
 		// 无法解析的原始载荷整条丢弃，避免未检查内容或凭证落盘。
@@ -88,19 +83,16 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 	if d.RuleID == "" {
 		return
 	}
-	action, execStatus := runtime.DecisionLabelsFor(productID, emitted)
+	action, execStatus := runtime.DecisionLabelsFor(productID, d)
 	decisionFields := map[string]any{
 		"action":           action,
 		"rule_id":          d.RuleID,
 		"policy_version":   policy.Version,
 		"control_point":    e.HookName,
-		"reason":           emitted.Reason,
+		"reason":           d.Reason,
 		"execution_status": execStatus,
 		"target_event_id":  obs.EventID,
 		"detected":         categoriesOf(dlp),
-	}
-	if field := ruleexec.FindingsField(findings); len(field) > 0 {
-		decisionFields["findings"] = field
 	}
 	dec := runtime.EventRecord{
 		EventID:         newEventID(),
@@ -117,37 +109,6 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 		ObservedAt:      now,
 	}
 	_ = runtime.AppendEventRecord(spoolPath, dec)
-}
-
-// emittedDecision 返回 writeDecision 实际会输出的决策，供事件记录使用。
-//
-// runtime.Decide 依据 normalize 后的事件名判断可阻断性，因此 SDK tool_call
-// （展示为 PreToolUse）或观察事件可能得到 ActionDeny；但 writeDecision 只看原始
-// hookName，这些事件不会输出 cancel。记录必须降级为 would_block / not_applied，
-// 不能使用 DecisionLabelsFor 直接标成 denied / emitted_deny。
-func emittedDecision(e HookEvent, d runtime.Decision) runtime.Decision {
-	switch d.Action {
-	case runtime.ActionRedact:
-		// Cline 未注册任何可改写控制点；即使策略层意外返回 redact，也不能声称
-		// 已执行改写。Reason 与真实输出一致，规则归属仍由 rule_id 保留。
-		return runtime.Decision{
-			Action:      runtime.ActionAllow,
-			WouldAction: runtime.ActionRedact,
-			RuleID:      d.RuleID,
-			Replacement: d.Replacement,
-			Reason:      "Cline 文件式 hook 不能改写入参，仅记录 would_redact，未执行脱敏",
-		}
-	case runtime.ActionDeny:
-		if !decisionSupported(e) {
-			return runtime.Decision{
-				Action:      runtime.ActionAllow,
-				WouldAction: runtime.ActionDeny,
-				RuleID:      d.RuleID,
-				Reason:      d.Reason,
-			}
-		}
-	}
-	return d
 }
 
 // recordCoverageGap 记录一条无法审查输入的覆盖缺口。只写错误概述，不写原始

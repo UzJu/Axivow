@@ -12,8 +12,8 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/config"
+	"github.com/UzJu/Axivow/agent/internal/discovery/mcptools"
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
-	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 func newModsTestApp(t *testing.T) (*App, string) {
@@ -95,25 +95,22 @@ func TestIngestModsToolDescribeBaselineAndDrift(t *testing.T) {
 		t.Fatalf("首见事件数 = %d", len(records))
 	}
 	first := records[0]
-	if first.NativeEventName != rulepack.ModsToolDescribeEvent {
+	if first.NativeEventName != "ModsToolDescribe" {
 		t.Fatalf("事件名 = %q", first.NativeEventName)
 	}
 	if first.NativeSessionID != "session-1" {
 		t.Fatalf("session = %q", first.NativeSessionID)
 	}
-	if change := modsField(t, first, "change"); change != rulepack.MCPToolChangeAdded {
+	if change := modsField(t, first, "change"); change != mcptools.MCPToolChangeAdded {
 		t.Fatalf("首见 change = %v", change)
 	}
 	if hash := modsField(t, first, "hash"); hash == "" {
 		t.Fatal("首见应记录描述哈希")
 	}
-	if _, ok := first.Fields["findings"]; ok {
-		t.Fatalf("首见不应产生 finding: %+v", first.Fields["findings"])
-	}
 	if state := modsCoverageState(first, "description"); state != "" {
 		t.Fatalf("描述存在时不应标记缺失: %q", state)
 	}
-	baselinePath := filepath.Join(filepath.Dir(spool), rulepack.MCPToolBaselineFileName)
+	baselinePath := filepath.Join(filepath.Dir(spool), mcptools.MCPToolBaselineFileName)
 	if info, err := os.Stat(baselinePath); err != nil {
 		t.Fatalf("基线文件不存在: %v", err)
 	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
@@ -128,11 +125,8 @@ func TestIngestModsToolDescribeBaselineAndDrift(t *testing.T) {
 	if len(records) != 2 {
 		t.Fatalf("第二次事件数 = %d", len(records))
 	}
-	if change := modsField(t, records[1], "change"); change != rulepack.MCPToolChangeUnchanged {
+	if change := modsField(t, records[1], "change"); change != mcptools.MCPToolChangeUnchanged {
 		t.Fatalf("未变化 change = %v", change)
-	}
-	if _, ok := records[1].Fields["findings"]; ok {
-		t.Fatal("未变化不应产生 finding")
 	}
 
 	a.ingestModsEvent("tool.describe", modsBody(t, "tool.describe", "session-1", map[string]any{
@@ -144,27 +138,13 @@ func TestIngestModsToolDescribeBaselineAndDrift(t *testing.T) {
 		t.Fatalf("第三次事件数 = %d", len(records))
 	}
 	changed := records[2]
-	if change := modsField(t, changed, "change"); change != rulepack.MCPToolChangeChanged {
+	if change := modsField(t, changed, "change"); change != mcptools.MCPToolChangeChanged {
 		t.Fatalf("变化 change = %v", change)
 	}
 	prevHash, _ := changed.Fields["prev_hash"].(string)
 	hash, _ := changed.Fields["hash"].(string)
 	if prevHash == "" || prevHash == hash {
 		t.Fatalf("prev_hash/hash 不合法: %q/%q", prevHash, hash)
-	}
-	findings, ok := changed.Fields["findings"].([]any)
-	if !ok || len(findings) != 1 {
-		t.Fatalf("变化应产生 1 条 finding: %+v", changed.Fields["findings"])
-	}
-	finding, ok := findings[0].(map[string]any)
-	if !ok {
-		t.Fatalf("finding 形状错误: %+v", findings[0])
-	}
-	if finding["rule_id"] != rulepack.RuleMCPToolPolicy ||
-		finding["severity"] != rulepack.SeverityHigh ||
-		finding["action"] != "detected" ||
-		finding["enforcement"] != "observation_only" {
-		t.Fatalf("finding 字段错误: %+v", finding)
 	}
 	for _, record := range records {
 		if record.NativeEventName == "AxivowPolicyDecision" {
@@ -189,7 +169,7 @@ func TestIngestModsToolDescribeMissingFieldsCoverage(t *testing.T) {
 	if tool := modsField(t, record, "tool"); tool != "run" {
 		t.Fatalf("tool = %v", tool)
 	}
-	if change := modsField(t, record, "change"); change != rulepack.MCPToolChangeNotObserved {
+	if change := modsField(t, record, "change"); change != mcptools.MCPToolChangeNotObserved {
 		t.Fatalf("缺少 description 的 change = %v", change)
 	}
 	if deferred := modsField(t, record, "is_deferred"); deferred != "unknown" {
@@ -487,44 +467,5 @@ func TestIngestModsInvalidIdentityRecordsGap(t *testing.T) {
 	}
 	if state := modsCoverageState(record, "mods_identity.os_user_id"); state != agentruntime.CoverageUnknown {
 		t.Fatalf("非法 os_user_id 的 coverage = %q，期望 unknown", state)
-	}
-}
-
-func TestIngestModsAgentSpawnDelegationFinding(t *testing.T) {
-	a, spool := newModsTestApp(t)
-	spawn := func(child string, parent any) {
-		payload := map[string]any{"agentId": child, "type": "Explore", "name": child}
-		if parent != nil {
-			payload["parent"] = parent
-		}
-		a.ingestModsEvent("agent.spawn", modsBody(t, "agent.spawn", "session-deleg", payload))
-	}
-	spawn("a", "root")
-	spawn("b", "a")
-	spawn("c", "b")
-	spawn("d", map[string]any{"agentId": "c"})
-
-	records := readModsRecords(t, spool)
-	if len(records) != 4 {
-		t.Fatalf("事件数 = %d", len(records))
-	}
-	last := records[3]
-	if last.NativeEventName != "ModsAgentSpawn" {
-		t.Fatalf("事件名 = %q", last.NativeEventName)
-	}
-	findings, ok := last.Fields["findings"].([]any)
-	if !ok || len(findings) == 0 {
-		t.Fatalf("深度 4 应产生 finding: %+v", last.Fields)
-	}
-	finding, ok := findings[0].(map[string]any)
-	if !ok || finding["rule_id"] != rulepack.RuleSessionDelegation {
-		t.Fatalf("finding = %+v", findings[0])
-	}
-	if finding["enforcement"] != "observation_only" {
-		t.Fatalf("Mods 事件只应观察: %+v", finding)
-	}
-	// 父关系只进入会话状态，不改变事件记录 schema。
-	if _, ok := last.Fields["parent_agent_id"]; ok {
-		t.Fatalf("parent_agent_id 不应写入事件字段: %+v", last.Fields)
 	}
 }

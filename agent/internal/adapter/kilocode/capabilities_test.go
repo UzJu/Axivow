@@ -83,8 +83,8 @@ func TestKiloCapabilitiesEventTable(t *testing.T) {
 		actions []string
 		reason  string
 	}{
-		{name: "hook:tool.execute.before", state: adapter.CapabilitySupported, actions: []string{"observe", "block", "redact"}, reason: "仅覆盖经过工具流水线的调用"},
-		{name: "hook:tool.execute.after", state: adapter.CapabilitySupported, actions: []string{"observe", "redact"}, reason: "不能阻止已执行副作用"},
+		{name: "hook:tool.execute.before", state: adapter.CapabilitySupported, actions: []string{"observe", "block"}, reason: "仅覆盖经过工具流水线的调用"},
+		{name: "hook:tool.execute.after", state: adapter.CapabilitySupported, actions: []string{"observe"}, reason: "不能阻止已执行副作用"},
 		{name: "hook:chat.message", state: adapter.CapabilitySupported, actions: []string{"observe"}},
 		{name: "hook:command.execute.before", state: adapter.CapabilityUnknown, actions: []string{"observe"}, reason: "VM 未单独实测"},
 		{name: "hook:experimental.session.compacting", state: adapter.CapabilityUnknown, actions: []string{"observe"}, reason: "experimental"},

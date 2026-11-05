@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/inventory"
-	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 func writeBaseline(t *testing.T, dir, content string) string {
@@ -312,7 +311,7 @@ func TestCollectDeduplicatesDuplicateRecords(t *testing.T) {
 }
 
 func TestBaselineFileNameMatchesRulepack(t *testing.T) {
-	if BaselineFileName != rulepack.MCPToolBaselineFileName {
+	if BaselineFileName != MCPToolBaselineFileName {
 		t.Fatalf("BaselineFileName = %q", BaselineFileName)
 	}
 }

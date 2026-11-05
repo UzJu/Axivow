@@ -13,6 +13,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
+	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
 )
 
 type alertJudgmentJSON struct {
@@ -31,7 +32,6 @@ type alertJudgmentJSON struct {
 type alertListResponse struct {
 	Items []struct {
 		AlertID   string `json:"alert_id"`
-		RuleID    string `json:"rule_id"`
 		Detection *struct {
 			Source            string `json:"source"`
 			SourceLabel       string `json:"source_label"`
@@ -47,11 +47,9 @@ type alertListResponse struct {
 			ReasonLabel       string `json:"reason_label"`
 		} `json:"detection"`
 		Severity       string             `json:"severity"`
-		RuleSeverity   string             `json:"rule_severity"`
 		Category       string             `json:"category"`
 		ControlPoint   string             `json:"control_point"`
 		DecisionAction string             `json:"decision_action"`
-		RuleMode       string             `json:"rule_mode"`
 		Reason         string             `json:"reason"`
 		Evidence       []string           `json:"evidence"`
 		Status         string             `json:"status"`
@@ -128,7 +126,9 @@ func seedAlertTestData(t *testing.T, store interface {
 	return org.ID, endpoint.ID
 }
 
-func makeAlertEvents(t *testing.T, endpointID string) []runtime.Event {
+// makeDecisionEvents builds policy-decision events. They create sessions and
+// policy-decision audit rows, but no rule alerts.
+func makeDecisionEvents(t *testing.T, endpointID string) []runtime.Event {
 	t.Helper()
 	t0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	build := func(id string, seq int64, action, rule string, at time.Time) runtime.Event {
@@ -162,12 +162,50 @@ func makeAlertEvents(t *testing.T, endpointID string) []runtime.Event {
 	}
 }
 
+// seedAlertFixtures inserts two AI alerts directly. Rule-derived alerts no
+// longer exist, so list/triage HTTP tests seed rows instead.
+func seedAlertFixtures(t *testing.T, store *postgres.Store, orgID, endpointID string) {
+	t.Helper()
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	high := runtime.Alert{
+		DedupKey: endpointID + "|sess-http|ai|prompt_injection", ProtectionID: "runtime.ai-context",
+		DetectionName: "凭据窃取与外传", Severity: "high",
+		Category: "prompt_injection", ControlPoint: "PreToolUse", DecisionAction: "would_block",
+		Reason:   "模型判断会话正在读取凭据并外传",
+		Evidence: []string{"cat ~/.ssh/id_rsa"}, Status: runtime.AlertOpen,
+		FirstSeen: t0, LastSeen: t0, EvidenceEventIDs: []string{"e1"},
+		EffectStatus: "enforced",
+		Scope: runtime.AlertScope{
+			EndpointID: endpointID, SessionID: "sess-http", RuntimeSessionID: "runtime-session-http",
+		},
+	}
+	if _, err := store.UpsertAlert(ctx, orgID, high); err != nil {
+		t.Fatalf("UpsertAlert(high): %v", err)
+	}
+	high.LastSeen = t0.Add(time.Minute)
+	high.EvidenceEventIDs = []string{"e2"}
+	if _, err := store.UpsertAlert(ctx, orgID, high); err != nil {
+		t.Fatalf("UpsertAlert(high aggregate): %v", err)
+	}
+	low := runtime.Alert{
+		DedupKey: endpointID + "|sess-http|ai|egress", ProtectionID: "runtime.ai-context",
+		DetectionName: "可疑外联", Severity: "low", Category: "egress",
+		Status: runtime.AlertOpen, FirstSeen: t0.Add(2 * time.Minute), LastSeen: t0.Add(2 * time.Minute),
+		EvidenceEventIDs: []string{"e3"},
+		Scope: runtime.AlertScope{
+			EndpointID: endpointID, SessionID: "sess-http", RuntimeSessionID: "runtime-session-http",
+		},
+	}
+	if _, err := store.UpsertAlert(ctx, orgID, low); err != nil {
+		t.Fatalf("UpsertAlert(low): %v", err)
+	}
+}
+
 func TestRuntimeAlertsHTTPListAndTriage(t *testing.T) {
 	handler, store, _ := newTestServer(t)
 	orgID, endpointID := seedAlertTestData(t, store)
-	if n, err := store.IngestEvents(context.Background(), orgID, makeAlertEvents(t, endpointID)); err != nil || n != 3 {
-		t.Fatalf("IngestEvents n=%d err=%v", n, err)
-	}
+	seedAlertFixtures(t, store, orgID, endpointID)
 
 	adminCookie, adminCSRF := loginForTest(t, handler, "admin", "123456")
 	viewerCookie, viewerCSRF := loginForTest(t, handler, "viewer", "123456")
@@ -210,18 +248,18 @@ func TestRuntimeAlertsHTTPListAndTriage(t *testing.T) {
 	if page.Total != 2 || len(page.Items) != 2 || page.Limit != 50 || page.Offset != 0 {
 		t.Fatalf("列表形状错误: %+v", page)
 	}
-	if page.Items[0].RuleID != "rule-2" || page.Items[0].Severity != "low" ||
-		page.Items[0].Detection == nil || page.Items[0].Detection.Source != "rule" {
+	if page.Items[0].Detection == nil || page.Items[0].Detection.Source != "unknown" ||
+		page.Items[0].Severity != "low" {
 		t.Fatalf("排序/严重度错误: %+v", page.Items[0])
 	}
 	if page.Items[1].Count != 2 || len(page.Items[1].EvidenceIDs) != 2 || page.Items[1].EffectStatus != "enforced" {
 		t.Fatalf("聚合字段错误: %+v", page.Items[1])
 	}
-	if page.Items[1].RuleSeverity != "high" || page.Items[1].Category != "command" ||
-		page.Items[1].ControlPoint != "PreToolUse" || page.Items[1].DecisionAction != "denied" ||
-		page.Items[1].RuleMode != "block" || page.Items[1].Reason != "recursive delete outside workspace" ||
+	if page.Items[1].Category != "prompt_injection" ||
+		page.Items[1].ControlPoint != "PreToolUse" || page.Items[1].DecisionAction != "would_block" ||
+		page.Items[1].Reason != "模型判断会话正在读取凭据并外传" ||
 		len(page.Items[1].Evidence) != 1 {
-		t.Fatalf("规则上下文未返回: %+v", page.Items[1])
+		t.Fatalf("检测上下文未返回: %+v", page.Items[1])
 	}
 	if page.Items[1].Scope.SessionID != "sess-http" || page.Items[1].Scope.RuntimeSessionID == "" {
 		t.Fatalf("scope 应同时携带原生与内部会话 ID: %+v", page.Items[1].Scope)
@@ -233,7 +271,8 @@ func TestRuntimeAlertsHTTPListAndTriage(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &filtered); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("过滤 GET status=%d err=%v", rec.Code, err)
 	}
-	if filtered.Total != 1 || len(filtered.Items) != 1 || filtered.Items[0].RuleID != "rule-1" {
+	if filtered.Total != 1 || len(filtered.Items) != 1 || filtered.Items[0].Detection == nil ||
+		filtered.Items[0].Detection.Name != "模型判断会话正在读取凭据并外传" {
 		t.Fatalf("过滤结果错误: %+v", filtered)
 	}
 	if rec := do(http.MethodGet, "/api/v1/runtime/alerts?status=bogus", "", adminCookie, ""); rec.Code != http.StatusBadRequest {
@@ -293,27 +332,25 @@ func TestAlertJudgmentVisibilityRequiresJudgmentPermission(t *testing.T) {
 	handler, store, _ := newTestServer(t)
 	ctx := context.Background()
 	orgID, endpointID := seedAlertTestData(t, store)
-	if n, err := store.IngestEvents(ctx, orgID, makeAlertEvents(t, endpointID)); err != nil || n != 3 {
-		t.Fatalf("IngestEvents n=%d err=%v", n, err)
-	}
+	seedAlertFixtures(t, store, orgID, endpointID)
 	page, err := store.ListAlerts(ctx, orgID, runtime.AlertFilter{})
 	if err != nil {
 		t.Fatalf("ListAlerts: %v", err)
 	}
 	var alert runtime.Alert
 	for _, item := range page.Items {
-		if item.RuleID == "rule-1" {
+		if item.Category == "prompt_injection" {
 			alert = item
 		}
 	}
 	if alert.ID == "" {
-		t.Fatalf("未找到 rule-1 告警: %+v", page.Items)
+		t.Fatalf("未找到 AI 告警: %+v", page.Items)
 	}
 	createdAt := alert.LastSeen.Add(time.Minute)
 	saved, err := store.SaveDirect(ctx, judgment.Judgment{
 		OrganizationID: orgID, AlertID: alert.ID, EventID: "judgment-visibility",
-		SessionID: alert.Scope.RuntimeSessionID, RuleID: alert.RuleID,
-		Status: judgment.StatusFailed, Verdict: judgment.VerdictUndetermined,
+		SessionID: alert.Scope.RuntimeSessionID,
+		Status:    judgment.StatusFailed, Verdict: judgment.VerdictUndetermined,
 		RecommendedAction: "review", ErrorCode: "model_unavailable",
 		TriggerKind: judgment.TriggerPolicyDecision, PromptVersion: judgment.PromptVersion,
 		ModelProfile: "test", CreatedAt: createdAt, UpdatedAt: createdAt,
@@ -344,7 +381,7 @@ func TestAlertJudgmentVisibilityRequiresJudgmentPermission(t *testing.T) {
 	adminPage := getAlerts(adminCookie)
 	var adminAlert *alertJudgmentJSON
 	for _, item := range adminPage.Items {
-		if item.RuleID == "rule-1" {
+		if item.Category == "prompt_injection" {
 			adminAlert = item.Judgment
 		}
 	}
@@ -389,26 +426,22 @@ func TestAlertJudgmentVisibilityRequiresJudgmentPermission(t *testing.T) {
 	}
 }
 
-func TestAlertDetectionDistinguishesRuleAndAI(t *testing.T) {
-	rule := runtime.Alert{RuleID: "rt.command.download_exec", Category: "command", Reason: "pipe into bash"}
+func TestAlertDetectionIsAIContextOnly(t *testing.T) {
 	ai := runtime.Alert{
 		ProtectionID: "runtime.ai-context", Category: "prompt_injection",
 		DetectionName: "凭据窃取与外传",
 		Reason:        "模型判断会话正在读取凭据并外传",
 		Judgment:      &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "malicious"},
 	}
-	both := runtime.Alert{
-		RuleID: "rt.command.download_exec", Category: "command",
-		Judgment: &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "suspicious"},
-	}
 	failed := runtime.Alert{
-		RuleID: "rt.command.download_exec", Category: "command",
+		Category: "prompt_injection", Reason: "模型不可用",
 		Judgment: &runtime.AlertJudgmentSummary{Status: "failed", Verdict: "undetermined"},
 	}
 	benign := runtime.Alert{
-		RuleID: "rt.command.download_exec", Category: "command",
+		Category: "prompt_injection",
 		Judgment: &runtime.AlertJudgmentSummary{Status: "succeeded", Verdict: "benign"},
 	}
+	noJudgment := runtime.Alert{Category: "egress", Reason: "可疑外联"}
 
 	cases := []struct {
 		name       string
@@ -419,12 +452,11 @@ func TestAlertDetectionDistinguishesRuleAndAI(t *testing.T) {
 		wantLabel  string
 		wantReason string
 	}{
-		{"rule", rule, true, "rule", "远程代码执行 · 下载执行", "规则命中", "pipe into bash"},
 		{"ai", ai, true, "ai", "AI 上下文：凭据窃取与外传", "AI 上下文命中", "模型判断会话正在读取凭据并外传"},
-		{"both", both, true, "rule+ai", "远程代码执行 · 下载执行", "规则 + AI 上下文命中", ""},
-		{"failed-is-rule", failed, true, "rule", "远程代码执行 · 下载执行", "规则命中", ""},
-		{"benign-is-rule", benign, true, "rule", "远程代码执行 · 下载执行", "规则命中", ""},
-		{"viewer-cannot-infer-ai", both, false, "rule", "远程代码执行 · 下载执行", "规则命中", ""},
+		{"failed-is-unknown", failed, true, "unknown", "模型不可用", "来源未知", "模型不可用"},
+		{"benign-is-unknown", benign, true, "unknown", "提示词注入", "来源未知", ""},
+		{"no-judgment-is-unknown", noJudgment, true, "unknown", "可疑外联", "来源未知", "可疑外联"},
+		{"viewer-cannot-infer-ai", ai, false, "unknown", "运行时风险", "来源未知", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -461,7 +493,7 @@ func TestRuntimeAlertsHTTPShowsStandaloneAIContextHit(t *testing.T) {
 	handler, store, _ := newTestServer(t)
 	ctx := context.Background()
 	orgID, endpointID := seedAlertTestData(t, store)
-	if n, err := store.IngestEvents(ctx, orgID, makeAlertEvents(t, endpointID)); err != nil || n != 3 {
+	if n, err := store.IngestEvents(ctx, orgID, makeDecisionEvents(t, endpointID)); err != nil || n != 3 {
 		t.Fatalf("IngestEvents n=%d err=%v", n, err)
 	}
 	var internalSessionID string
@@ -518,7 +550,7 @@ ORDER BY started_at DESC LIMIT 1`, orgID).Scan(&internalSessionID); err != nil {
 		t.Fatalf("告警列表未展示 AI-only 告警 %s", saved.AlertID)
 	}
 	adminAI := adminPage.Items[adminIdx]
-	if adminAI.Detection == nil || adminAI.Detection.Source != "ai" || adminAI.RuleID != "" {
+	if adminAI.Detection == nil || adminAI.Detection.Source != "ai" {
 		t.Fatalf("AI-only 告警来源错误: %+v", adminAI)
 	}
 	if adminAI.Detection.Name != "凭据窃取与外传" || adminAI.Detection.BasisTitle != "凭据窃取与外传" {

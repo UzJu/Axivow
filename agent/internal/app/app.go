@@ -105,14 +105,13 @@ func cursorSettings(cfg config.Config) integration.CursorSettings {
 		statePath = filepath.Join(filepath.Dir(cfg.PolicyCachePath()), "cursor-integration.json")
 	}
 	return integration.CursorSettings{
-		Enabled:                 cursorCfg.IsEnabled(),
-		Scope:                   cursorCfg.Scope,
-		ProjectRoots:            cfg.CursorProjectRoots(),
-		TimeoutSeconds:          cursorCfg.TimeoutSeconds(),
-		FailClosed:              cursorCfg.FailClosed,
-		RedactAllowUpdatedInput: cursorCfg.AllowUpdatedInput(),
-		StatePath:               statePath,
-		EvidencePath:            integration.EvidencePathForSpool(cfg.EventSpoolPath()),
+		Enabled:        cursorCfg.IsEnabled(),
+		Scope:          cursorCfg.Scope,
+		ProjectRoots:   cfg.CursorProjectRoots(),
+		TimeoutSeconds: cursorCfg.TimeoutSeconds(),
+		FailClosed:     cursorCfg.FailClosed,
+		StatePath:      statePath,
+		EvidencePath:   integration.EvidencePathForSpool(cfg.EventSpoolPath()),
 	}
 }
 
@@ -221,7 +220,7 @@ func (a *App) Run(ctx context.Context) error {
 		defer closeMods()
 	}
 	if closeJudge, err := a.startJudgeBridge(ctx); err != nil {
-		a.logger.Warn("Judge bridge 不可用，同步语义研判将回退本地规则", "error", err)
+		a.logger.Warn("Judge bridge 不可用，本次运行不做同步语义研判", "error", err)
 	} else {
 		defer closeJudge()
 	}

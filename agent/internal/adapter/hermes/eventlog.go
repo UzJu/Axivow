@@ -16,9 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
-	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
-	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 const (
@@ -36,10 +34,9 @@ const (
 	gapDetailMaxRunes = 200
 )
 
-// recordHookEvents 把一个已脱敏的观测事件和（命中规则时的）策略决定写入 spool。
-// ev.Raw 已由调用方用 ScrubJSONWith 脱敏；coverage 是最终的字段覆盖声明；
-// findings 来自共享 ruleexec 的内置规则评估，命中时随决定记录写入。
-func recordHookEvents(spoolPath, instanceID string, e HookEvent, ev adapter.RuntimeEvent, d runtime.Decision, findings []rulepack.Finding, coverage []runtime.FieldCoverage, policyVersion string) error {
+// recordHookEvents 把一个已脱敏的观测事件和（命中自保护时的）策略决定写入
+// spool。ev.Raw 已由调用方用 ScrubJSONWith 脱敏；coverage 是最终的字段覆盖声明。
+func recordHookEvents(spoolPath, instanceID string, e HookEvent, ev adapter.RuntimeEvent, d runtime.Decision, coverage []runtime.FieldCoverage, policyVersion string) error {
 	if spoolPath == "" {
 		return nil
 	}
@@ -77,8 +74,8 @@ func recordHookEvents(spoolPath, instanceID string, e HookEvent, ev adapter.Runt
 	// 让 Kill Switch 只终止产品校验通过的 PID；hook 记录会在写入时沿 PPID 解析
 	// 出真正的 Hermes 客户端。
 	_ = runtime.RecordSessionPID(spoolPath, ev.NativeSessionID, productID, os.Getppid(), runtime.PIDKindHook)
-	// 没有规则命中也可能有决定：过期策略在 failureMode=closed 时于同步控制点
-	// 直接拒绝（RuleID 为空）。只跳过真正的“无意见”决定。
+	// 没有自保护命中时也应记录实际决定（例如 helper 侧会话风险在 handler 之外
+	// 产生）；只跳过真正的“无意见”决定。
 	if d.RuleID == "" && d.Action == runtime.ActionAllow && d.WouldAction == "" {
 		return nil
 	}
@@ -92,9 +89,6 @@ func recordHookEvents(spoolPath, instanceID string, e HookEvent, ev adapter.Runt
 		"execution_status": execStatus,
 		"target_event_id":  obs.EventID,
 		"detected":         detectedCategories(fields),
-	}
-	if rendered := ruleexec.FindingsField(findings); len(rendered) > 0 {
-		decisionFields["findings"] = rendered
 	}
 	dec := runtime.EventRecord{
 		EventID:         newEventID(),
@@ -173,23 +167,15 @@ func RecordHookGap(spoolPath, instanceID, eventName, reason string) error {
 }
 
 // decisionLabels 把决策映射为 spool 中的 action/execution_status。Hermes 不返回
-// 「策略已生效」确认：已执行的决定只记录 emitted_deny/emitted_redact，
-// 未执行的决定记录 would_block 或 detected + not_applied；绝不使用 enforced。
-//
-// action 只使用契约列出的 denied/redacted/would_block/detected：未执行的 redact
-// 意图记为 detected，不引入 would_redact。
+// 「策略已生效」确认：已执行的 deny 只记录 emitted_deny，未执行的决定记录
+// would_block 或 detected + not_applied；绝不使用 enforced。
 func decisionLabels(d runtime.Decision) (action, execStatus string) {
 	switch d.Action {
 	case runtime.ActionDeny:
 		return "denied", "emitted_deny"
-	case runtime.ActionRedact:
-		return "redacted", "emitted_redact"
 	}
 	if d.WouldAction == runtime.ActionDeny {
 		return "would_block", "not_applied"
-	}
-	if d.WouldAction == runtime.ActionRedact {
-		return "would_redact", "not_applied"
 	}
 	return "detected", "not_applied"
 }

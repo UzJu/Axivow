@@ -15,12 +15,7 @@ func TestLegacyPolicyBundleSplitsSections(t *testing.T) {
 			Category: "pii.email", Pattern: `[a-z]+@[a-z]+\.[a-z]+`, Validator: "none",
 		}},
 		CaptureOriginal: true,
-		Rules: []Rule{{
-			ID: "dlp-deny", Priority: 1, Event: "UserPromptSubmit",
-			Detector: "pii.email", Action: ActionDeny,
-		}},
-		BuiltinRules: []BuiltinRuleOverride{{ID: "rt.command.download_exec", Mode: "block"}},
-		FailureMode:  FailureModeClosed,
+		FailureMode:     FailureModeClosed,
 	}
 	bundle := LegacyPolicyBundle(legacy)
 	if !bundle.Legacy {
@@ -41,45 +36,15 @@ func TestLegacyPolicyBundleSplitsSections(t *testing.T) {
 			t.Fatalf("%s failureMode = %q", name, section.FailureMode)
 		}
 	}
-	// builtinRules 只归 runtime，detectors/rules/captureOriginal 只归 sensitive。
-	if len(bundle.Runtime.BuiltinRules) != 1 || bundle.Runtime.BuiltinRules[0].ID != "rt.command.download_exec" {
-		t.Fatalf("runtime builtinRules = %+v", bundle.Runtime.BuiltinRules)
-	}
-	if len(bundle.Runtime.Detectors) != 0 || len(bundle.Runtime.Rules) != 0 {
-		t.Fatalf("runtime 不应携带 DLP 字段: detectors=%v rules=%v", bundle.Runtime.Detectors, bundle.Runtime.Rules)
+	// detectors/captureOriginal 只归 sensitive。
+	if len(bundle.Runtime.Detectors) != 0 {
+		t.Fatalf("runtime 不应携带 DLP 字段: detectors=%v", bundle.Runtime.Detectors)
 	}
 	if len(bundle.Sensitive.Detectors) != 1 || bundle.Sensitive.Detectors[0].Category != "pii.email" {
 		t.Fatalf("sensitive detectors = %+v", bundle.Sensitive.Detectors)
 	}
-	if len(bundle.Sensitive.Rules) != 1 || bundle.Sensitive.Rules[0].ID != "dlp-deny" {
-		t.Fatalf("sensitive rules = %+v", bundle.Sensitive.Rules)
-	}
 	if !bundle.Sensitive.CaptureOriginal {
 		t.Fatal("sensitive 应保留 captureOriginal")
-	}
-	if len(bundle.Sensitive.BuiltinRules) != 0 {
-		t.Fatalf("sensitive 不应携带 builtinRules: %+v", bundle.Sensitive.BuiltinRules)
-	}
-	// 旧快照的内置规则不继承共享 mode/scope，保持历史行为。
-	if got := bundle.BuiltinModeFallback(); got != "" {
-		t.Fatalf("legacy BuiltinModeFallback = %q，期望空", got)
-	}
-	if got := bundle.BuiltinProducts(); got != nil {
-		t.Fatalf("legacy BuiltinProducts = %v，期望 nil", got)
-	}
-}
-
-func TestBundleBuiltinFallbackUsesRuntimeSection(t *testing.T) {
-	bundle := PolicyBundle{
-		Version:   "bundle-1",
-		Runtime:   Policy{Version: "rt-1", Mode: ModeBlock, Products: []string{"codex"}},
-		Sensitive: Policy{Version: "sens-1", Mode: ModeObserve},
-	}
-	if got := bundle.BuiltinModeFallback(); got != ModeBlock {
-		t.Fatalf("BuiltinModeFallback = %q，期望 block", got)
-	}
-	if got := bundle.BuiltinProducts(); len(got) != 1 || got[0] != "codex" {
-		t.Fatalf("BuiltinProducts = %v", got)
 	}
 }
 
@@ -118,20 +83,15 @@ func TestSaveAndLoadPolicyBundleRoundTrip(t *testing.T) {
 	want := PolicyBundle{
 		Version: "bundle-3-7",
 		Runtime: Policy{
-			Version:      "rev-3-abc",
-			Mode:         ModeBlock,
-			Products:     []string{"codex"},
-			BuiltinRules: []BuiltinRuleOverride{{ID: "rt.command.download_exec", Mode: "block"}},
+			Version:  "rev-3-abc",
+			Mode:     ModeBlock,
+			Products: []string{"codex"},
 		},
 		Sensitive: Policy{
 			Version: "rev-7-def",
 			Mode:    ModeObserve,
 			Detectors: []DetectorSpec{{
 				Category: "pii.email", Pattern: `[a-z]+@[a-z]+\.[a-z]+`, Validator: "none",
-			}},
-			Rules: []Rule{{
-				ID: "rule-1", Priority: 100, Event: "UserPromptSubmit",
-				Field: "prompt", Detector: "pii.email", Action: ActionDeny,
 			}},
 			CaptureOriginal: true,
 		},
@@ -152,12 +112,6 @@ func TestSaveAndLoadPolicyBundleRoundTrip(t *testing.T) {
 	if got.Sensitive.Mode != ModeObserve || got.Sensitive.Version != "rev-7-def" {
 		t.Fatalf("sensitive section 未往返: %+v", got.Sensitive)
 	}
-	if len(got.Runtime.BuiltinRules) != 1 || got.Runtime.BuiltinRules[0].ID != "rt.command.download_exec" {
-		t.Fatalf("runtime builtinRules 未往返: %+v", got.Runtime.BuiltinRules)
-	}
-	if len(got.Sensitive.Rules) != 1 || got.Sensitive.Rules[0].ID != "rule-1" {
-		t.Fatalf("sensitive rules 未往返: %+v", got.Sensitive.Rules)
-	}
 	if len(got.Sensitive.Detectors) != 1 || !got.Sensitive.CaptureOriginal {
 		t.Fatalf("sensitive detectors/captureOriginal 未往返: %+v", got.Sensitive)
 	}
@@ -174,9 +128,7 @@ func TestLoadPolicyBundleReadsLegacyCache(t *testing.T) {
 		Products:          []string{"claude-code"},
 		ExpiresAtUnixNano: time.Now().Add(time.Hour).UnixNano(),
 		FailureMode:       FailureModeOpen,
-		BuiltinRules:      []BuiltinRuleOverride{{ID: "rt.command.download_exec", Mode: "block"}},
 		Detectors:         []DetectorSpec{{Category: "pii.email", Pattern: `[a-z]+@[a-z]+\.[a-z]+`, Validator: "none"}},
-		Rules:             []Rule{{ID: "r1", Priority: 1, Event: "UserPromptSubmit", Detector: "pii.email", Action: ActionDeny}},
 		CaptureOriginal:   true,
 	}
 	if err := SavePolicy(path, legacy); err != nil {
@@ -189,7 +141,7 @@ func TestLoadPolicyBundleReadsLegacyCache(t *testing.T) {
 	if got.Version != "rev-old" || got.Runtime.Mode != ModeBlock || got.Sensitive.Mode != ModeBlock {
 		t.Fatalf("旧缓存包装错误: %+v", got)
 	}
-	if len(got.Runtime.BuiltinRules) != 1 || len(got.Sensitive.Rules) != 1 {
+	if len(got.Sensitive.Detectors) != 1 || !got.Sensitive.CaptureOriginal {
 		t.Fatalf("旧缓存字段拆分错误: runtime=%+v sensitive=%+v", got.Runtime, got.Sensitive)
 	}
 	if got.Runtime.Status != PolicyStatusActive || got.Sensitive.Status != PolicyStatusActive {

@@ -50,7 +50,7 @@ func rollbackTestRequest(revision int) *http.Request {
 	}))
 }
 
-func detectlessPolicyYAML(mode, event string, products ...string) string {
+func runtimePolicyYAMLForTest(mode string, products ...string) string {
 	scope := ""
 	if len(products) > 0 {
 		scope = fmt.Sprintf("  scope:\n    products: [%s]\n", strings.Join(products, ", "))
@@ -61,65 +61,69 @@ metadata:
   name: runtime-policy
 spec:
   mode: ` + mode + `
-` + scope + `  rules:
-    - id: deny-rule
-      priority: 100
-      when:
-        event: ` + event + `
-      then:
-        action: deny
-`
+` + scope
 }
 
-func TestValidatePolicyYAMLDetectorlessLegacyPolicy(t *testing.T) {
-	// 无 detectors 的历史策略仍必须通过：共享同步点的 observe deny 保持可用。
-	if err := validatePolicyYAML(detectlessPolicyYAML("observe", "UserPromptSubmit")); err != nil {
-		t.Fatalf("无 detectors 的旧策略被拒绝: %v", err)
-	}
-	if err := validatePolicyYAML(detectlessPolicyYAML("block", "PreToolUse")); err != nil {
-		t.Fatalf("无 detectors 的 Block 旧策略被拒绝: %v", err)
-	}
-}
-
-// TestValidatePolicyYAMLModeControlPoints 钉住有效模式的控制点语义：
-// observe 只记录 would_*，可用于任意已注册事件；block 的 deny 必须落在已验证
-// 的同步控制点。
-func TestValidatePolicyYAMLModeControlPoints(t *testing.T) {
-	cases := []struct {
-		name string
-		text string
-	}{
-		{"block 下非同步点 deny", detectlessPolicyYAML("block", "PostToolUse")},
-		{"block 下 cursor 只 Observe 的事件", detectlessPolicyYAML("block", "postToolUse", "cursor")},
-		{"block 下未限定 products 的 cursor deny", detectlessPolicyYAML("block", "preToolUse")},
-		{"未知产品", detectlessPolicyYAML("observe", "preToolUse", "not-a-product")},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := validatePolicyYAML(tc.text); err == nil {
-				t.Fatal("应被拒绝")
-			}
-		})
-	}
+func TestValidatePolicyYAMLModeAndScope(t *testing.T) {
 	for _, text := range []string{
-		detectlessPolicyYAML("observe", "PostToolUse"),
-		detectlessPolicyYAML("observe", "preToolUse"),
-		detectlessPolicyYAML("observe", "preToolUse", "cursor"),
-		detectlessPolicyYAML("block", "preToolUse", "cursor"),
+		runtimePolicyYAMLForTest("observe"),
+		runtimePolicyYAMLForTest("block"),
+		runtimePolicyYAMLForTest("observe", "claude-code"),
+		runtimePolicyYAMLForTest("block", "cursor"),
 	} {
 		if err := validatePolicyYAML(text); err != nil {
-			t.Fatalf("合法策略被拒绝: %v\n%s", err, text)
+			t.Fatalf("合法运行时策略被拒绝: %v\n%s", err, text)
+		}
+	}
+	for _, text := range []string{
+		runtimePolicyYAMLForTest("audit"),
+		runtimePolicyYAMLForTest("observe", "not-a-product"),
+	} {
+		if err := validatePolicyYAML(text); err == nil {
+			t.Fatalf("非法运行时策略应被拒绝:\n%s", text)
 		}
 	}
 }
 
+func TestValidatePolicyYAMLRejectsRetiredRuleFields(t *testing.T) {
+	cases := map[string]string{
+		"rules": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  rules: []
+`,
+		"detectors": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  detectors: []
+`,
+		"builtinRules": `apiVersion: axivow/v1
+kind: RuntimePolicy
+spec:
+  mode: observe
+  builtinRules:
+    - id: rt.command.privilege
+      enabled: false
+`,
+	}
+	for name, text := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := validatePolicyYAML(text); err == nil {
+				t.Fatalf("%s 已退役，应被拒绝", name)
+			}
+		})
+	}
+}
+
 func TestRollbackPolicyValidatesTargetRevision(t *testing.T) {
-	legacy := detectlessPolicyYAML("observe", "UserPromptSubmit")
-	invalid := detectlessPolicyYAML("block", "PostToolUse")
+	valid := runtimePolicyYAMLForTest("observe")
+	invalid := runtimePolicyYAMLForTest("audit")
 	store := &fakePolicyStore{
 		pol: policy.Policy{ID: "p1", Category: policy.CategoryRuntime},
 		revisions: map[int]policy.Revision{
-			1: {Revision: 1, PolicyYAML: legacy},
+			1: {Revision: 1, PolicyYAML: valid},
 			2: {Revision: 2, PolicyYAML: invalid},
 		},
 	}

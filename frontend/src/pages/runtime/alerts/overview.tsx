@@ -208,7 +208,7 @@ export default function AlertOverview({
   const detection = alert.detection;
   const why = detection?.explanation ?? '后端未提供检测依据；请结合会话记录核对命中原因。';
   const next = observe
-    ? '先核查操作是否已执行、目标是否受影响；确认不是正常业务操作后，再评估将规则切换为拦截模式。'
+    ? '先核查操作是否已执行、目标是否受影响；确认不是正常业务操作后，再评估将策略切换为拦截模式。'
     : alert.effect_status === 'enforced'
       ? '核对本次操作是否获得授权；确认风险后记录处置结论，误报则保留判断依据。'
       : '先在会话中核对工具返回与后续事件。当前回报不足以证明操作已被阻止，也不能证明目标未受影响。';

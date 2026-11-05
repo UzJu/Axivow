@@ -1,4 +1,4 @@
-package rulepack
+package mcptools
 
 import (
 	"crypto/sha256"
@@ -17,7 +17,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// MCP 工具描述规范化与端点基线。
+// MCP 工具描述规范化与端点基线写入。
 //
 // 基线只证明“同端点、同 (server,tool,scope) 的描述相比上次是否变化”，不证明
 // 描述恶意，也不构成跨端点权威结论。描述先按 mcp-tool-v1 规范化：CRLF/CR
@@ -79,21 +79,6 @@ func HashMCPToolDescription(description string) (hash string, truncated bool, by
 	normalized, truncated := NormalizeMCPToolDescription(description)
 	sum := sha256.Sum256([]byte(normalized))
 	return hex.EncodeToString(sum[:]), truncated, len(normalized)
-}
-
-// SplitMCPToolName 解析 mcp__<server>__<tool> 形式的工具名。server 与 tool
-// 都必须非空；无法识别时返回 ok=false。
-func SplitMCPToolName(tool string) (server, name string, ok bool) {
-	tool = strings.TrimSpace(tool)
-	if !strings.HasPrefix(tool, "mcp__") {
-		return "", "", false
-	}
-	rest := tool[len("mcp__"):]
-	index := strings.Index(rest, "__")
-	if index <= 0 || index+2 >= len(rest) {
-		return "", "", false
-	}
-	return rest[:index], rest[index+2:], true
 }
 
 // MCPToolBaselineFileName 是保存在端点 spool 目录下的基线文件名。

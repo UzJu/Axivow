@@ -17,7 +17,6 @@ const state = vi.hoisted(() => ({
 const api = vi.hoisted(() => ({
   listRuntimeAlerts: vi.fn(),
   triageRuntimeAlert: vi.fn(),
-  listAlertRuleCatalog: vi.fn(),
   listAlertDetections: vi.fn(),
   listEndpoints: vi.fn(),
   getSessionTrace: vi.fn(),
@@ -70,34 +69,28 @@ vi.mock('@/services/ant-design-pro/api', () => ({
 function alert(overrides: Partial<RuntimeAlert> = {}): RuntimeAlert {
   return {
     alert_id: 'alert-1',
-    protection_id: 'prot-1',
-    rule_id: 'rule-1',
     detection: {
-      source: 'rule',
+      source: 'ai',
       shadow: false,
-      source_label: '规则命中',
-      source_note: '确定性规则命中；AI 是否研判需查看 AI 研判列。',
+      source_label: 'AI 检测命中',
+      source_note: '模型基于会话上下文命中；AI 结论需结合执行证据复核。',
       display_title: '执行危险命令',
       basis_title: '执行危险命令',
       name: '执行危险命令',
       category: 'command',
       category_label: '命令',
-      rule_id: 'rule-1',
-      rule_title: '执行危险命令',
-      reason: '命令命中危险执行规则',
+      reason: 'AI 检测到危险命令执行',
       hit_object: 'rm -rf /tmp/demo',
-      evidence_label: '检测器上报的命中证据',
+      evidence_label: 'AI 检测证据',
       empty_evidence_note: '未上报证据片段，无法确认具体命中对象。',
-      reason_label: '查看检测器原始判定',
-      explanation: '该操作触发了「执行危险命令」规则。请结合命中证据核对操作对象与授权范围。',
+      reason_label: '查看检测原始判定',
+      explanation:
+        'AI 检测判定该操作存在「执行危险命令」风险。请结合命中证据核对操作对象与授权范围。',
     },
     severity: 'high',
-    rule_severity: 'high',
-    category: 'command',
     control_point: 'PreToolUse',
     decision_action: 'denied',
-    rule_mode: 'block',
-    reason: '命令命中危险执行规则',
+    reason: 'AI 检测到危险命令执行',
     evidence: ['rm -rf /tmp/demo'],
     status: 'open',
     count: 3,
@@ -115,22 +108,6 @@ function alert(overrides: Partial<RuntimeAlert> = {}): RuntimeAlert {
     },
     ...overrides,
   };
-}
-
-function catalog() {
-  return [
-    {
-      id: 'rule-1',
-      title: '执行危险命令',
-      category: 'command',
-      severity: 'high',
-      detection: {
-        method: 'deterministic',
-        signals: ['匹配危险命令模式'],
-        limitations: ['仅匹配已知命令模式'],
-      },
-    },
-  ];
 }
 
 function judgment(
@@ -237,7 +214,6 @@ beforeEach(async () => {
     coverage: { prompt: 'not_observed' },
     body_access: 'full',
   });
-  api.listAlertRuleCatalog.mockResolvedValue(catalog());
   api.listEndpoints.mockResolvedValue(endpoints);
   api.triageRuntimeAlert.mockImplementation(
     async (alertId: string, body: { status: string }) =>
@@ -252,12 +228,12 @@ beforeEach(async () => {
 });
 
 describe('RuntimeAlertsPage', () => {
-  it('lists rule, agent, endpoint and effect, then opens the detail drawer', async () => {
+  it('lists detection basis, agent, endpoint and effect, then opens the detail drawer', async () => {
     await renderPage();
 
     await expect.element(page.getByText('高危')).toBeVisible();
     await expect.element(page.getByText('执行危险命令')).toBeVisible();
-    await expect.element(page.getByText('rule-1')).toBeVisible();
+    await expect.element(page.getByText('AI 检测命中')).toBeVisible();
     await expect.element(page.getByText('Claude Code')).toBeVisible();
     await expect.element(page.getByText('dev-mac')).toBeVisible();
     await expect.element(page.getByText('已阻断')).toBeVisible();
@@ -271,13 +247,19 @@ describe('RuntimeAlertsPage', () => {
       .toBeVisible();
     await page.getByRole('tab', { name: '证据与字段' }).click();
     await expect.element(page.getByText('已生效')).toBeVisible();
-    await expect.element(page.getByText('命令')).toBeVisible();
+    await expect
+      .element(
+        page
+          .getByRole('tabpanel', { name: '证据与字段' })
+          .getByText('命令'),
+      )
+      .toBeVisible();
     await expect.element(page.getByText('PreToolUse')).toBeVisible();
     await expect
       .element(
         page
           .getByRole('tabpanel', { name: '证据与字段' })
-          .getByText('命令命中危险执行规则'),
+          .getByText('AI 检测到危险命令执行'),
       )
       .toBeVisible();
     await expect
@@ -307,12 +289,6 @@ describe('RuntimeAlertsPage', () => {
     expect(traceLink.element().closest('a')?.getAttribute('href')).toBe(
       '/runtime/sessions/runtime-s-1',
     );
-    await page.getByRole('tab', { name: '检测规则' }).click();
-    await expect
-      .element(page.getByText('确定性（deterministic）'))
-      .toBeVisible();
-    await expect.element(page.getByText('匹配危险命令模式')).toBeVisible();
-    await expect.element(page.getByText('仅匹配已知命令模式')).toBeVisible();
   });
 
   it('opens the alert conversation tab and renders session messages', async () => {
@@ -350,11 +326,10 @@ describe('RuntimeAlertsPage', () => {
     expect(api.getAlertConversation).toHaveBeenCalledWith('alert-1', undefined);
   });
 
-  it('renders critical severity and falls back to IDs when lookups fail', async () => {
-    api.listAlertRuleCatalog.mockRejectedValue(new Error('no catalog'));
+  it('renders critical severity and falls back to the endpoint ID when the lookup fails', async () => {
     api.listEndpoints.mockRejectedValue(new Error('no endpoints'));
     api.listRuntimeAlerts.mockResolvedValue({
-      items: [alert({ severity: 'critical', rule_severity: 'critical' })],
+      items: [alert({ severity: 'critical' })],
       total: 1,
       limit: 20,
       offset: 0,
@@ -363,13 +338,11 @@ describe('RuntimeAlertsPage', () => {
     await renderPage();
 
     await expect.element(page.getByText('严重')).toBeVisible();
-    await expect.element(page.getByText('rule-1')).toBeVisible();
+    await expect.element(page.getByText('执行危险命令')).toBeVisible();
     await expect.element(page.getByText('ep-1')).toBeVisible();
 
     await page.getByRole('button', { name: '详情' }).click();
     await expect.element(page.getByText('已阻断').first()).toBeVisible();
-    await page.getByRole('tab', { name: '检测规则' }).click();
-    await expect.element(page.getByText('未上报检测逻辑。')).toBeVisible();
     await page.getByRole('tab', { name: '告警概览' }).click();
   });
 
@@ -392,12 +365,9 @@ describe('RuntimeAlertsPage', () => {
     api.listRuntimeAlerts.mockResolvedValue({
       items: [
         alert({
-          rule_id: 'legacy-rule',
-          rule_severity: '',
-          category: '',
+          detection: undefined,
           control_point: '',
           decision_action: '',
-          rule_mode: '',
           reason: '',
           evidence: [],
           evidence_event_ids: [],
@@ -419,11 +389,6 @@ describe('RuntimeAlertsPage', () => {
     await page.getByRole('tab', { name: '证据与字段' }).click();
     await expect.element(page.getByText('未上报命中原因。')).toBeVisible();
     await expect.element(page.getByText('未上报证据。')).toBeVisible();
-    await page.getByRole('tab', { name: '检测规则' }).click();
-    await expect.element(page.getByText('未上报检测逻辑。')).toBeVisible();
-    await page.getByRole('tab', { name: '告警概览' }).click();
-    await page.getByRole('tab', { name: '证据与字段' }).click();
-    await expect.element(page.getByText('legacy-rule').first()).toBeVisible();
     await expect.element(page.getByText('未提供').first()).toBeVisible();
   });
 
@@ -762,21 +727,18 @@ describe('告警调查工作区', () => {
 });
 
 describe('RuntimeAlertsPage AI-only detection basis', () => {
-  it('shows why an AI-only alert hit instead of an empty rule label', async () => {
+  it('shows why an AI alert hit using backend-provided basis fields', async () => {
     api.listRuntimeAlerts.mockResolvedValue({
       items: [
         alert({
           alert_id: 'alert-ai',
-          protection_id: 'runtime.ai-context',
-          rule_id: '',
-          category: 'prompt_injection',
           decision_action: 'would_block',
           effect_status: 'not_applied',
           detection: {
             source: 'ai',
             shadow: false,
             source_label: 'AI 上下文命中',
-            source_note: '模型基于会话上下文命中；没有规则命中，AI 结论不能单独表示已阻断。',
+            source_note: '模型基于会话上下文命中；AI 结论不能单独表示已阻断。',
             display_title: 'AI 上下文：凭据窃取与外传',
             basis_title: '凭据窃取与外传',
             name: '凭据窃取与外传',
@@ -789,9 +751,8 @@ describe('RuntimeAlertsPage AI-only detection basis', () => {
               '该告警由会话上下文研判命中，没有单条工具证据；请查看 AI 研判理由与会话对话。',
             reason_label: '查看 AI 研判摘要',
             explanation:
-              'AI 上下文研判判定为「凭据窃取与外传」。判定依据是跨事件的会话上下文，而不是单条确定性规则。',
+              'AI 上下文研判判定为「凭据窃取与外传」。判定依据是跨事件的会话上下文。',
           },
-          rule_severity: 'critical',
           severity: 'critical',
         }),
       ],
@@ -807,6 +768,5 @@ describe('RuntimeAlertsPage AI-only detection basis', () => {
     await expect.element(page.getByText('AI 上下文命中')).toBeVisible()
     await expect.element(page.getByText('提示词注入').first()).toBeVisible()
     await expect.element(page.getByText('凭据窃取与外传')).toBeVisible()
-    await expect.element(page.getByText('无规则命中')).not.toBeInTheDocument()
   })
 })

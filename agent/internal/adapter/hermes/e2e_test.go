@@ -92,9 +92,7 @@ func TestE2EFixtureHookChain(t *testing.T) {
 		payload := e2eFixturePayload(t, "pre_tool_call")
 		payload["tool_input"] = map[string]any{"command": "rm -rf / # " + e2eSecret}
 
-		out, err := e2eRunHook(t, e2eBlockPolicy(runtime.Rule{
-			ID: "deny-terminal", Event: "pre_tool_call", Action: runtime.ActionDeny,
-		}), e2eMarshal(t, payload), spool)
+		out, err := e2eRunHook(t, runtime.DefaultObservePolicy(), e2eMarshal(t, payload), spool)
 		if err != nil {
 			t.Fatalf("HandleHook 返回错误: %v", err)
 		}
@@ -120,16 +118,6 @@ func TestE2EFixtureHookChain(t *testing.T) {
 		if strings.Contains(command, e2eSecret) || !strings.Contains(command, "[已脱敏:secret.api_key]") {
 			t.Fatal("deny 记录的 tool_input.command 未脱敏（原文已省略）")
 		}
-		dec := e2eFindRecord(t, records, e2ePolicyDecisionEvent)
-		if dec.Fields["action"] != "would_block" || dec.Fields["execution_status"] != "not_applied" {
-			t.Fatalf("策略决定标签错误: %v", dec.Fields)
-		}
-		if dec.Fields["control_point"] != "pre_tool_call" {
-			t.Fatalf("control_point = %v", dec.Fields["control_point"])
-		}
-		if dec.Fields["target_event_id"] != obs.EventID {
-			t.Fatalf("target_event_id = %v，期望 %q", dec.Fields["target_event_id"], obs.EventID)
-		}
 		e2eAssertNoSecret(t, "deny stdout", out)
 		e2eAssertNoSecret(t, "deny spool", string(e2eSpoolBytes(t, spool)))
 		e2eAssertNoSecret(t, "deny 记录 JSON", e2eRecordJSON(t, obs))
@@ -146,10 +134,7 @@ func TestE2EFixtureHookChain(t *testing.T) {
 			"timeout": 30,
 		}
 
-		out, err := e2eRunHook(t, e2eBlockPolicy(runtime.Rule{
-			ID: "redact-secret", Event: "pre_tool_call", Detector: "secret.api_key",
-			Action: runtime.ActionRedact, Replacement: "[REDACTED]",
-		}), e2eMarshal(t, payload), spool)
+		out, err := e2eRunHook(t, runtime.DefaultObservePolicy(), e2eMarshal(t, payload), spool)
 		if err != nil {
 			t.Fatalf("HandleHook 返回错误: %v", err)
 		}
@@ -173,10 +158,6 @@ func TestE2EFixtureHookChain(t *testing.T) {
 		if !ok || metadata["applied"] != false {
 			t.Fatalf("观测记录缺少未执行 DLP 元数据: %v", obs.Fields["_axivow_dlp"])
 		}
-		dec := e2eFindRecord(t, records, e2ePolicyDecisionEvent)
-		if dec.Fields["action"] != "would_redact" || dec.Fields["execution_status"] != "not_applied" {
-			t.Fatalf("策略决定标签错误: %v", dec.Fields)
-		}
 		e2eAssertFirstEventRecorded(t, home)
 	})
 
@@ -190,9 +171,7 @@ func TestE2EFixtureHookChain(t *testing.T) {
 		}
 		extra["result"] = "tool returned " + e2eSecret
 
-		out, err := e2eRunHook(t, e2eBlockPolicy(runtime.Rule{
-			ID: "deny-post", Event: "post_tool_call", Action: runtime.ActionDeny,
-		}), e2eMarshal(t, payload), spool)
+		out, err := e2eRunHook(t, runtime.DefaultObservePolicy(), e2eMarshal(t, payload), spool)
 		if err != nil {
 			t.Fatalf("HandleHook 返回错误: %v", err)
 		}
@@ -205,10 +184,6 @@ func TestE2EFixtureHookChain(t *testing.T) {
 		result, _ := obs.Fields["tool_result"].(string)
 		if !strings.Contains(result, "[已脱敏:secret.api_key]") {
 			t.Fatalf("tool_result 未脱敏: %q", result)
-		}
-		dec := e2eFindRecord(t, records, e2ePolicyDecisionEvent)
-		if dec.Fields["action"] != "would_block" || dec.Fields["execution_status"] != "not_applied" {
-			t.Fatalf("观察事件不得声称已阻断: %v", dec.Fields)
 		}
 		e2eAssertNoSecret(t, "observe spool", string(e2eSpoolBytes(t, spool)))
 		e2eAssertFirstEventRecorded(t, home)
@@ -521,7 +496,7 @@ func TestE2ECapabilityStates(t *testing.T) {
 	}
 	caps = e2eCapabilities(t, home, true)
 	e2eWantCapability(t, caps, "hook:runtime", adapter.CapabilitySupported, "")
-	e2eWantActions(t, caps, "hook:sync:pre_tool_call", []string{"observe", "block", "redact"})
+	e2eWantActions(t, caps, "hook:sync:pre_tool_call", []string{"observe", "block"})
 	for _, event := range e2eManagedEventNames {
 		e2eWantCapability(t, caps, "hook:observe:"+event, adapter.CapabilitySupported, "")
 	}
@@ -613,10 +588,7 @@ integrations:
 `), 0o600)
 	e2eWriteFile(t, filepath.Join(stateDir, "policy-cache.json"), []byte(`{
   "version": "e2e-v1",
-  "mode": "block",
-  "rules": [
-    {"id": "deny-hermes-terminal", "event": "pre_tool_call", "action": "deny"}
-  ]
+  "mode": "observe"
 }
 `), 0o600)
 
@@ -627,7 +599,7 @@ integrations:
 
 	env := e2eChildEnv(home, hermesHome)
 
-	// pre_tool_call：未实机验证时策略 deny 只记录 would_block，Hook 不输出决策。
+	// pre_tool_call：本地规则已移除，Hook 只观察并脱敏，不输出决策。
 	// v0.22.5 的 `hooks test --payload-file` 把载荷文件合并进合成载荷的 extra，顶层
 	// tool_input/tool_call_id 由 Hermes 生成；session_id 取自载荷文件。因此用
 	// session_id + 非空 tool_call_id 断言关联，用 canary 证明载荷确实进入了 Hook
@@ -674,10 +646,6 @@ integrations:
 	}
 	if obs.Surface != "cli" {
 		t.Fatalf("surface = %q，期望 cli", obs.Surface)
-	}
-	dec := e2eFindRecord(t, records, e2ePolicyDecisionEvent)
-	if dec.Fields["action"] != "would_block" || dec.Fields["execution_status"] != "not_applied" {
-		t.Fatalf("真实 CLI 路径的决定标签错误: %v", dec.Fields)
 	}
 	post := e2eFindRecord(t, records, "post_tool_call")
 	if post.Fields["tool_name"] != "terminal" {
@@ -921,9 +889,6 @@ func e2eRunHook(t *testing.T, policy runtime.Policy, input []byte, spool string)
 }
 
 // e2eBlockPolicy 构造 Block 模式的单规则策略。
-func e2eBlockPolicy(rule runtime.Rule) runtime.Policy {
-	return runtime.Policy{Version: "e2e-v1", Mode: runtime.ModeBlock, Rules: []runtime.Rule{rule}}
-}
 
 // e2eCapabilities 按导出 API 收集能力并建立名称索引。
 func e2eCapabilities(t *testing.T, home string, enabled bool) map[string]adapter.Capability {

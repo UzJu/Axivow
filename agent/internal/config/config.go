@@ -144,8 +144,8 @@ func (c *WorkBuddyIntegrationConfig) Validate() error {
 }
 
 // CursorIntegrationConfig controls where Axivow installs Cursor hooks. Scope
-// defaults to "both"; enabled and redact_allow_updated_input default to true so
-// an omitted block keeps the documented behaviour.
+// defaults to "both"; enabled defaults to true so an omitted block keeps the
+// documented behaviour.
 type CursorIntegrationConfig struct {
 	// Enabled=false keeps discovery and capability reporting but writes no
 	// hooks.json and makes the hook subcommand exit 0 without a decision.
@@ -164,9 +164,6 @@ type CursorIntegrationConfig struct {
 	// FailClosed makes Cursor block on crash, timeout or a non-zero exit. It
 	// can lock the IDE when the Agent is unavailable.
 	FailClosed bool `yaml:"fail_closed"`
-	// RedactAllowUpdatedInput permits preToolUse redaction to emit
-	// allow+updated_input. When false, redaction degrades to deny.
-	RedactAllowUpdatedInput *bool `yaml:"redact_allow_updated_input"`
 }
 
 // IsEnabled reports the effective enabled flag (default true).
@@ -175,14 +172,6 @@ func (c CursorIntegrationConfig) IsEnabled() bool {
 		return true
 	}
 	return *c.Enabled
-}
-
-// AllowUpdatedInput reports the effective rewrite permission (default true).
-func (c CursorIntegrationConfig) AllowUpdatedInput() bool {
-	if c.RedactAllowUpdatedInput == nil {
-		return true
-	}
-	return *c.RedactAllowUpdatedInput
 }
 
 // TimeoutSeconds reports the effective hook timeout (default 10).

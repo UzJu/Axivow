@@ -6,14 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
-	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
-	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 // HandleHook evaluates one bridge envelope. Observation events always record to
@@ -38,40 +34,11 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 
 	normalized := normalize(event)
 	dlp := runtime.ScrubFieldsWithFor(policy.Sensitive.DetectorSet(), productID, normalized.Fields)
-	// 平台策略、内置运行时规则与 always-on 自保护在共享 ruleexec 中合并。
-	// OpenClaw 只在已验证同步点 before_agent_run/before_tool_call 阻断；其他
-	// 事件上的 block 只记录 would_block。会话型规则需要 session 与 spool 目录。
-	stateDir := ""
-	if spoolPath != "" {
-		stateDir = filepath.Dir(spoolPath)
-	}
-	rules := ruleexec.Evaluate(normalized, policy, ruleexec.Options{
-		Matches:         dlp.Matches,
-		SessionID:       normalized.NativeSessionID,
-		StateDir:        stateDir,
-		RulesUnverified: true,
-		// before_tool_call 与 before_agent_run 已完成 OpenClaw 实机阻断验证；
-		// 对应同步点上的所有已实现规则共用同一决策与输出契约。
-		VerifiedBlockRules: rulepack.RuleIDsAtControlPoints("PreToolUse", "UserPromptSubmit"),
-		Now:                time.Now(),
-	})
-	decision := rules.Decision
-
-	emitted := decision
-	var redacted map[string]any
-	if decision.Action == runtime.ActionRedact && event.EventName == "before_tool_call" {
-		redacted = redactedParams(dlp.Fields["tool_input"], decision.Replacement)
-		if redacted == nil {
-			emitted = runtime.Decision{
-				Action: runtime.ActionDeny,
-				RuleID: decision.RuleID,
-				Reason: "无法安全改写工具参数，已拒绝执行",
-			}
-		}
-	}
-
-	recordBridgeEvents(spoolPath, event, normalized, data, policy, dlp, emitted, decision, rules.Findings, rules.Coverage, instanceID)
-	return writeDecision(stdout, event.EventName, emitted, redacted)
+	// Always-on self-protection runs on every sync hook; the AI judgment path
+	// is applied by the per-user helper after this deterministic output.
+	decision, _ := runtime.SynchronousDecision(normalized, false)
+	recordBridgeEvents(spoolPath, event, normalized, data, policy, dlp, decision, instanceID)
+	return writeDecision(stdout, event.EventName, decision)
 }
 
 // normalize maps the OpenClaw event/ctx into the product-neutral RuntimeEvent.
@@ -249,46 +216,18 @@ func firstString(values ...any) string {
 	return ""
 }
 
-// redactedParams rewrites Axivow's DLP placeholders in tool params. The result
-// must remain a JSON object; otherwise the caller emits an explicit block.
-func redactedParams(value any, replacement string) map[string]any {
-	params, ok := value.(map[string]any)
-	if !ok {
-		return nil
-	}
-	if replacement != "" {
-		value = runtime.ReplaceRedactionPlaceholders(params, replacement)
-	}
-	out, ok := value.(map[string]any)
-	if !ok {
-		return nil
-	}
-	return out
-}
-
 // writeDecision emits the OpenClaw typed-hook return object. Empty output means
 // allow (the plugin returns undefined).
-func writeDecision(w io.Writer, eventName string, d runtime.Decision, redacted map[string]any) error {
-	if d.Action == runtime.ActionAllow {
+func writeDecision(w io.Writer, eventName string, d runtime.Decision) error {
+	if d.Action != runtime.ActionDeny {
 		return nil
 	}
 	var out map[string]any
 	switch eventName {
 	case "before_tool_call":
-		switch d.Action {
-		case runtime.ActionDeny:
-			out = map[string]any{"block": true, "blockReason": ruleexec.BrandReason(d.Reason)}
-		case runtime.ActionRedact:
-			if redacted == nil {
-				out = map[string]any{"block": true, "blockReason": ruleexec.BrandReason("脱敏失败，拒绝执行")}
-			} else {
-				out = map[string]any{"params": redacted}
-			}
-		}
+		out = map[string]any{"block": true, "blockReason": runtime.BrandReason(d.Reason)}
 	case "before_agent_run":
-		if d.Action == runtime.ActionDeny {
-			out = map[string]any{"outcome": "block", "reason": ruleexec.BrandReason(d.Reason)}
-		}
+		out = map[string]any{"outcome": "block", "reason": runtime.BrandReason(d.Reason)}
 	}
 	if out == nil {
 		return nil
@@ -299,6 +238,6 @@ func writeDecision(w io.Writer, eventName string, d runtime.Decision, redacted m
 // JudgeDeny encodes a contextual-judgment deny for OpenClaw.
 func JudgeDeny(eventName, reason string) []byte {
 	var out bytes.Buffer
-	_ = writeDecision(&out, eventName, runtime.Decision{Action: runtime.ActionDeny, Reason: reason}, nil)
+	_ = writeDecision(&out, eventName, runtime.Decision{Action: runtime.ActionDeny, Reason: reason})
 	return out.Bytes()
 }

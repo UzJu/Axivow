@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"reflect"
 	"testing"
 )
 
@@ -13,9 +12,7 @@ func TestDecisionLabelsForClaudeCode(t *testing.T) {
 		wantStatus string
 	}{
 		{"deny", Decision{Action: ActionDeny}, "denied", "enforced"},
-		{"redact", Decision{Action: ActionRedact}, "redacted", "enforced"},
 		{"would block", Decision{WouldAction: ActionDeny}, "would_block", "not_applied"},
-		{"would redact", Decision{WouldAction: ActionRedact}, "would_redact", "not_applied"},
 		{"无动作", Decision{}, "detected", "not_applied"},
 	}
 	for _, tc := range cases {
@@ -42,9 +39,7 @@ func TestDecisionLabelsForCodex(t *testing.T) {
 		wantStatus string
 	}{
 		{"deny", Decision{Action: ActionDeny}, "denied", "emitted_deny"},
-		{"redact", Decision{Action: ActionRedact}, "redacted", "emitted_redact"},
 		{"would block", Decision{WouldAction: ActionDeny}, "would_block", "not_applied"},
-		{"would redact", Decision{WouldAction: ActionRedact}, "would_redact", "not_applied"},
 		{"无动作", Decision{}, "detected", "not_applied"},
 	}
 	for _, tc := range cases {
@@ -79,9 +74,7 @@ func TestDecisionLabelsForCursor(t *testing.T) {
 		wantStatus string
 	}{
 		{"deny", Decision{Action: ActionDeny}, "denied", "emitted_deny"},
-		{"redact", Decision{Action: ActionRedact}, "redacted", "emitted_redact"},
 		{"would block", Decision{WouldAction: ActionDeny}, "would_block", "not_applied"},
-		{"would redact", Decision{WouldAction: ActionRedact}, "would_redact", "not_applied"},
 		{"无动作", Decision{}, "detected", "not_applied"},
 	}
 	for _, tc := range cases {
@@ -107,9 +100,7 @@ func TestClineDecisionLabels(t *testing.T) {
 		wantStatus string
 	}{
 		{"deny", Decision{Action: ActionDeny}, "denied", "emitted_deny"},
-		{"redact", Decision{Action: ActionRedact}, "redacted", "emitted_redact"},
 		{"非同步命中 would block", Decision{WouldAction: ActionDeny}, "would_block", "not_applied"},
-		{"would redact", Decision{WouldAction: ActionRedact}, "would_redact", "not_applied"},
 		{"无动作", Decision{}, "detected", "not_applied"},
 	}
 	for _, tc := range cases {
@@ -126,9 +117,9 @@ func TestClineDecisionLabels(t *testing.T) {
 }
 
 func TestDecisionLabelsForUnknownProductDoesNotClaimEnforcement(t *testing.T) {
-	for _, d := range []Decision{{Action: ActionDeny}, {Action: ActionRedact}} {
+	for _, d := range []Decision{{Action: ActionDeny}} {
 		action, status := DecisionLabelsFor("unknown-product", d)
-		if action != "denied" && action != "redacted" {
+		if action != "denied" {
 			t.Fatalf("action 应描述 Axivow 的决定，得到 %q", action)
 		}
 		if status != "not_applied" {
@@ -147,9 +138,7 @@ func TestDecisionLabelsForKilo(t *testing.T) {
 		wantStatus string
 	}{
 		{"deny", Decision{Action: ActionDeny}, "denied", "emitted_deny"},
-		{"redact", Decision{Action: ActionRedact}, "redacted", "emitted_redact"},
 		{"would block", Decision{WouldAction: ActionDeny}, "would_block", "not_applied"},
-		{"would redact", Decision{WouldAction: ActionRedact}, "would_redact", "not_applied"},
 		{"无动作", Decision{}, "detected", "not_applied"},
 	}
 	for _, tc := range cases {
@@ -162,35 +151,5 @@ func TestDecisionLabelsForKilo(t *testing.T) {
 				t.Fatal("Kilo 不得声称 enforced")
 			}
 		})
-	}
-}
-
-func TestReplaceRedactionPlaceholders(t *testing.T) {
-	placeholder := RedactionPlaceholder("secret.api_key")
-	fields := map[string]any{
-		"command": "export TOKEN=" + placeholder + " && run",
-		"nested": map[string]any{
-			"args": []any{placeholder, "plain", 42},
-			"keep": true,
-		},
-	}
-	got := ReplaceRedactionPlaceholders(fields, "[REDACTED]")
-	want := map[string]any{
-		"command": "export TOKEN=[REDACTED] && run",
-		"nested": map[string]any{
-			"args": []any{"[REDACTED]", "plain", 42},
-			"keep": true,
-		},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("替换结果错误: %#v", got)
-	}
-	// 输入不被原地修改。
-	if fields["command"] != "export TOKEN="+placeholder+" && run" {
-		t.Fatal("ReplaceRedactionPlaceholders 不应修改输入")
-	}
-	// 非字符串标量原样返回。
-	if v := ReplaceRedactionPlaceholders(7, "x"); v != 7 {
-		t.Fatalf("非字符串值应原样返回，得到 %#v", v)
 	}
 }

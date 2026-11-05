@@ -109,7 +109,6 @@ func (s *server) handleTriageAlert(w http.ResponseWriter, r *http.Request) {
 	s.recordAudit(r, "runtime.alert.triage", "runtime_alert", alert.ID, "success", map[string]any{
 		"status":   alert.Status,
 		"severity": alert.Severity,
-		"rule_id":  alert.RuleID,
 	})
 	writeJSON(w, http.StatusOK, alert)
 }

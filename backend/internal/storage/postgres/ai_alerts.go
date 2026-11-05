@@ -16,8 +16,7 @@ import (
 )
 
 // aiAlertProtectionID marks alerts created by the contextual model rather than
-// a deterministic rule. RuleID stays empty so the console can show an AI-only
-// source instead of attributing the hit to a rule.
+// a deterministic rule.
 const aiAlertProtectionID = "runtime.ai-context"
 
 type aiAlertQuerier interface {
@@ -27,9 +26,9 @@ type aiAlertQuerier interface {
 
 // upsertAIAlert turns a risk-bearing continuous judgment into a persistent,
 // deduplicated alert. It is intentionally limited to judgments without a rule
-// id: rule-backed sync judgments already have a rule alert and are attached to
-// it by the alert query. Shadow judgments still produce an alert (the judgment
-// carries the shadow flag); they never claim an actual block.
+// id: rule hits no longer create alerts, and rule-backed judgments stay as
+// policy-decision execution evidence. Shadow judgments still produce an alert
+// (the judgment carries the shadow flag); they never claim an actual block.
 func (s *Store) upsertAIAlert(ctx context.Context, q aiAlertQuerier, j judgment.Judgment) (string, error) {
 	if strings.TrimSpace(j.AlertID) != "" || strings.TrimSpace(j.SessionID) == "" {
 		return "", nil
@@ -92,7 +91,6 @@ WHERE organization_id = $1 AND id::text = $2`, j.OrganizationID, j.SessionID).Sc
 		OrganizationID:      j.OrganizationID,
 		DedupKey:            key,
 		ProtectionID:        aiAlertProtectionID,
-		RuleID:              "",
 		DetectionName:       name,
 		AggregationVersion:  2,
 		DetectionKey:        key,
@@ -102,11 +100,9 @@ WHERE organization_id = $1 AND id::text = $2`, j.OrganizationID, j.SessionID).Sc
 		LatestDetectionName: name,
 		LatestJudgmentID:    j.ID,
 		Severity:            severity,
-		RuleSeverity:        severity,
 		Category:            category,
 		ControlPoint:        j.ControlPoint,
 		DecisionAction:      "would_block",
-		RuleMode:            "ai",
 		Reason:              reason,
 		Evidence:            []string{},
 		Status:              runtime.AlertOpen,

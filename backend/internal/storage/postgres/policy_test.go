@@ -124,12 +124,7 @@ func TestPublishedPolicyBundle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePolicy(runtime): %v", err)
 	}
-	disabled := false
-	runtimeYAML, err := dlp.RenderPolicyYAMLWithBuiltins("运行时防护", dlp.ModeObserve, nil, nil, nil,
-		[]dlp.BuiltinRuleOverride{{ID: "rt.command.privilege", Enabled: &disabled}}, false)
-	if err != nil {
-		t.Fatalf("RenderPolicyYAMLWithBuiltins: %v", err)
-	}
+	runtimeYAML := samplePolicyYAML
 	if _, err := store.UpsertRevision(ctx, orgID, runtimePolicy.ID, 1, runtimeYAML, "runtime-hash-1"); err != nil {
 		t.Fatalf("UpsertRevision(runtime): %v", err)
 	}
@@ -149,8 +144,8 @@ func TestPublishedPolicyBundle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParsePolicyBundle: %v", err)
 	}
-	if bundle.Runtime.Mode != dlp.ModeObserve || len(bundle.Runtime.BuiltinRules) != 1 {
-		t.Fatalf("runtime section = %+v", bundle.Runtime)
+	if bundle.Runtime.Mode != dlp.ModeObserve {
+		t.Fatalf("runtime section must be rule-free = %+v", bundle.Runtime)
 	}
 	if bundle.Sensitive.Mode != dlp.ModeObserve || len(bundle.Sensitive.Detectors) != 0 ||
 		len(bundle.Sensitive.Rules) != 0 || bundle.Sensitive.CaptureOriginal {
@@ -195,10 +190,13 @@ func TestPublishedPolicyBundle(t *testing.T) {
 	}
 
 	// runtime 发布新 revision 后 bundle version 必须变化，sensitive 不受影响。
-	runtimeYAML2, err := dlp.RenderPolicyYAMLWithBuiltins("运行时防护", dlp.ModeBlock, nil, nil, nil, nil, false)
-	if err != nil {
-		t.Fatalf("RenderPolicyYAMLWithBuiltins(rev2): %v", err)
-	}
+	runtimeYAML2 := `apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: 运行时防护
+spec:
+  mode: block
+`
 	if _, err := store.UpsertRevision(ctx, orgID, runtimePolicy.ID, 2, runtimeYAML2, "runtime-hash-2"); err != nil {
 		t.Fatalf("UpsertRevision(runtime rev2): %v", err)
 	}

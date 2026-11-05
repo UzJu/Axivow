@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -72,10 +71,10 @@ func assertOnlyKeys(t *testing.T, m map[string]any, keys ...string) {
 	}
 }
 
-func writeDecisionJSON(t *testing.T, e HookEvent, d runtime.Decision, redacted json.RawMessage) []byte {
+func writeDecisionJSON(t *testing.T, e HookEvent, d runtime.Decision) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := writeDecision(&buf, e, d, redacted); err != nil {
+	if err := writeDecision(&buf, e, d); err != nil {
 		t.Fatalf("writeDecision 返回错误: %v", err)
 	}
 	return buf.Bytes()
@@ -148,124 +147,40 @@ func TestNormalizeExtraFieldsKept(t *testing.T) {
 
 func TestPreToolUseDenyOutput(t *testing.T) {
 	e := loadFixture(t, "pre_tool_use")
-	out := decodeOutput(t, writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionDeny, Reason: "命中策略"}, nil))
+	out := decodeOutput(t, writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionDeny, Reason: "命中策略"}))
 	hso := hookSpecific(t, out)
 	assertOnlyKeys(t, hso, "hookEventName", "permissionDecision", "permissionDecisionReason")
 	if hso["hookEventName"] != "PreToolUse" || hso["permissionDecision"] != "deny" {
 		t.Fatalf("deny 输出错误: %v", hso)
 	}
-	if hso["permissionDecisionReason"] != ruleexec.BrandReason("命中策略") {
+	if hso["permissionDecisionReason"] != runtime.BrandReason("命中策略") {
 		t.Fatalf("reason = %v", hso["permissionDecisionReason"])
 	}
 }
 
 func TestPreToolUseAllowEmitsNothing(t *testing.T) {
 	e := loadFixture(t, "pre_tool_use")
-	if got := writeDecisionJSON(t, e, runtime.Decision{}, nil); len(got) != 0 {
+	if got := writeDecisionJSON(t, e, runtime.Decision{}); len(got) != 0 {
 		t.Fatalf("放行应输出空，实际: %s", got)
-	}
-}
-
-func TestPreToolUseRedactAllowsInApprovalFreeModes(t *testing.T) {
-	for _, mode := range []string{"bypassPermissions", "acceptEdits", "bypass_permissions", "accept_edits"} {
-		t.Run(mode, func(t *testing.T) {
-			e := loadFixture(t, "pre_tool_use")
-			e.PermissionMode = mode
-			input := map[string]any{"command": `grep -rn "[已脱敏:api_key]" src/`}
-			got := writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionRedact}, redactedToolInput(input, "***"))
-			hso := hookSpecific(t, decodeOutput(t, got))
-			assertOnlyKeys(t, hso, "hookEventName", "permissionDecision", "updatedInput")
-			if hso["permissionDecision"] != "allow" {
-				t.Fatalf("应 allow: %v", hso)
-			}
-			updated, _ := hso["updatedInput"].(map[string]any)
-			if updated["command"] != `grep -rn "***" src/` {
-				t.Fatalf("updatedInput = %v", hso["updatedInput"])
-			}
-		})
-	}
-}
-
-func TestPreToolUseRedactDowngradesWithoutAutoApproval(t *testing.T) {
-	for _, mode := range []string{"default", ""} {
-		t.Run("mode="+mode, func(t *testing.T) {
-			e := loadFixture(t, "pre_tool_use")
-			e.PermissionMode = mode
-			hso := hookSpecific(t, decodeOutput(t,
-				writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionRedact}, json.RawMessage(`{"command":"ls"}`))))
-			if hso["permissionDecision"] != "deny" {
-				t.Fatalf("permission_mode=%q 时 redact 必须降级 deny: %v", mode, hso)
-			}
-			if _, ok := hso["updatedInput"]; ok {
-				t.Fatal("降级 deny 不应输出 updatedInput")
-			}
-		})
-	}
-}
-
-func TestPreToolUseRedactRejectsUnsafeInput(t *testing.T) {
-	cases := []struct {
-		name     string
-		tool     string
-		redacted json.RawMessage
-		marker   string
-	}{
-		{"bash-missing-command", toolBash, json.RawMessage(`{"timeout_ms":1}`), "command"},
-		{"bash-non-string", toolBash, json.RawMessage(`{"command":42}`), "command"},
-		{"powershell-missing", toolPowerShell, json.RawMessage(`{"script":"ls"}`), "command"},
-		{"non-object", "mcp__files__read", json.RawMessage(`["a"]`), "JSON 对象"},
-		{"unserializable", "mcp__files__read", nil, "序列化"},
-		{"missing-tool", "", json.RawMessage(`{"command":"ls"}`), "tool_name"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			e := loadFixture(t, "pre_tool_use")
-			e.PermissionMode = "bypassPermissions"
-			e.ToolName = tc.tool
-			hso := hookSpecific(t, decodeOutput(t,
-				writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionRedact}, tc.redacted)))
-			if hso["permissionDecision"] != "deny" {
-				t.Fatalf("应 deny: %v", hso)
-			}
-			if reason, _ := hso["permissionDecisionReason"].(string); !strings.Contains(reason, tc.marker) {
-				t.Fatalf("reason 应包含 %q: %q", tc.marker, reason)
-			}
-		})
-	}
-}
-
-func TestPreToolUseRedactAllowsMCPObjectRewrite(t *testing.T) {
-	e := loadFixture(t, "pre_tool_use")
-	e.PermissionMode = "bypassPermissions"
-	e.ToolName = "mcp__files__read"
-	input := map[string]any{"path": "/tmp/[已脱敏:api_key]"}
-	hso := hookSpecific(t, decodeOutput(t,
-		writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionRedact}, redactedToolInput(input, "***"))))
-	if hso["permissionDecision"] != "allow" {
-		t.Fatalf("MCP 对象改写应 allow: %v", hso)
-	}
-	got, _ := json.Marshal(hso["updatedInput"])
-	if string(got) != `{"path":"/tmp/***"}` {
-		t.Fatalf("updatedInput = %s", got)
 	}
 }
 
 func TestPermissionRequestDenyOutput(t *testing.T) {
 	e := loadFixture(t, "permission_request")
-	out := decodeOutput(t, writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionDeny, Reason: "不授权"}, nil))
+	out := decodeOutput(t, writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionDeny, Reason: "不授权"}))
 	hso := hookSpecific(t, out)
 	if hso["hookEventName"] != "PermissionRequest" {
 		t.Fatalf("hookEventName = %v", hso["hookEventName"])
 	}
 	decision, _ := hso["decision"].(map[string]any)
-	if decision["behavior"] != "deny" || decision["message"] != ruleexec.BrandReason("不授权") {
+	if decision["behavior"] != "deny" || decision["message"] != runtime.BrandReason("不授权") {
 		t.Fatalf("decision = %v", decision)
 	}
 }
 
 func TestUserPromptSubmitUsesDenyNotBlock(t *testing.T) {
 	e := loadFixture(t, "user_prompt_submit")
-	out := decodeOutput(t, writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionDeny, Reason: "包含敏感信息"}, nil))
+	out := decodeOutput(t, writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionDeny, Reason: "包含敏感信息"}))
 	if out["decision"] != "deny" {
 		t.Fatalf("顶层 decision = %v，必须为 deny（block 在 Qoder 不阻断）", out["decision"])
 	}
@@ -281,23 +196,17 @@ func TestObserveEventsEmitNothing(t *testing.T) {
 		case "PreToolUse", "PermissionRequest", "UserPromptSubmit":
 			continue
 		}
-		got := writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionDeny, Reason: "x"}, json.RawMessage(`{"command":"ls"}`))
+		got := writeDecisionJSON(t, e, runtime.Decision{Action: runtime.ActionDeny, Reason: "x"})
 		if len(got) != 0 {
 			t.Fatalf("%s 应只观察、输出为空，实际: %s", name, got)
 		}
 	}
 }
 
-func TestHandleHookDenyAndScrub(t *testing.T) {
+func TestHandleHookScrubsEvent(t *testing.T) {
 	dir := t.TempDir()
 	spool := filepath.Join(dir, "events.jsonl")
-	policy := runtime.Policy{
-		Version: "v-test",
-		Mode:    runtime.ModeBlock,
-		Rules: []runtime.Rule{{
-			ID: "rule-1", Event: "PreToolUse", Detector: "secret.api_key", Action: runtime.ActionDeny,
-		}},
-	}
+	policy := runtime.DefaultObservePolicy()
 	input := []byte(`{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"t1","permission_mode":"default","tool_input":{"command":"echo sk-abcdefghijklmnopqrstuvwxyz"}}`)
 	var stdout bytes.Buffer
 	if err := HandleHook(bytes.NewReader(input), &stdout, policy, spool, "inst-1", International); err != nil {
@@ -316,7 +225,6 @@ func TestHandleHookDenyAndScrub(t *testing.T) {
 	if !strings.Contains(string(data), "_axivow_dlp") {
 		t.Fatalf("spool 缺少 DLP 元数据: %s", data)
 	}
-	var foundDecision bool
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		var rec runtime.EventRecord
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
@@ -326,14 +234,8 @@ func TestHandleHookDenyAndScrub(t *testing.T) {
 			t.Fatalf("agent_product = %q", rec.AgentProduct)
 		}
 		if rec.NativeEventName == "AxivowPolicyDecision" {
-			foundDecision = true
-			if rec.Fields["execution_status"] != "not_applied" {
-				t.Fatalf("execution_status = %v", rec.Fields["execution_status"])
-			}
+			t.Fatal("本地规则已移除，不应产生策略决定事件")
 		}
-	}
-	if !foundDecision {
-		t.Fatal("spool 缺少策略决定事件")
 	}
 }
 

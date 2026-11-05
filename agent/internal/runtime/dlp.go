@@ -51,8 +51,6 @@ type DLPResult struct {
 	Fields     map[string]any
 	Coverage   []FieldCoverage
 	Detections []Detection
-	// Matches 用于策略匹配：键为分类，以及 "字段路径\x00分类"。
-	Matches map[string]bool
 }
 
 // KnownFieldNames 是 Claude Code Hook/Mods 适配器实际会暴露的字段；未出现的字段
@@ -478,7 +476,7 @@ func scrubFields(set DetectorSet, product string, fields map[string]any) DLPResu
 		out[k] = scrubValue(set, fields[k], k, detections)
 	}
 
-	result := DLPResult{Fields: out, Matches: map[string]bool{}}
+	result := DLPResult{Fields: out}
 	for _, name := range KnownFieldNamesFor(product) {
 		if _, ok := fields[name]; ok {
 			result.Coverage = append(result.Coverage, FieldCoverage{Path: name, State: CoverageObserved})
@@ -497,10 +495,6 @@ func scrubFields(set DetectorSet, product string, fields map[string]any) DLPResu
 		}
 		return result.Detections[i].Field < result.Detections[j].Field
 	})
-	for _, d := range result.Detections {
-		result.Matches[d.Category] = true
-		result.Matches[d.Field+"\x00"+d.Category] = true
-	}
 	return result
 }
 
@@ -576,7 +570,7 @@ func scrubString(set DetectorSet, s, path string, detections map[string]*Detecti
 			if userinfoEnd >= 0 && loc[1] > userinfoEnd {
 				// The match consumed the "@" (and possibly part of the host).
 				// Re-append the unmasked suffix beginning with "@" so the URL
-				// still parses as userinfo-bearing for the runtime rulepack.
+				// still parses as userinfo-bearing.
 				// The regular [已脱敏:...] placeholder contains brackets and a
 				// colon, which net/url rejects in userinfo; use a URL-safe token.
 				b.WriteString(urlRedactedToken)

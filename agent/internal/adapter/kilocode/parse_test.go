@@ -43,55 +43,6 @@ func kiloObservePolicy() runtime.Policy {
 	}
 }
 
-func kiloDenyPolicy(event string) runtime.Policy {
-	return runtime.Policy{
-		Version:   "test",
-		Mode:      runtime.ModeBlock,
-		Products:  []string{productID},
-		Detectors: kiloTestDetectors(),
-		Rules: []runtime.Rule{{
-			ID: "deny-kilo-secret", Priority: 100, Event: event,
-			Field: "tool_input", Detector: "test.kilosecret", Action: runtime.ActionDeny,
-		}},
-	}
-}
-
-func kiloRedactPolicy(event string, field string) runtime.Policy {
-	return runtime.Policy{
-		Version:   "test",
-		Mode:      runtime.ModeBlock,
-		Products:  []string{productID},
-		Detectors: kiloTestDetectors(),
-		Rules: []runtime.Rule{{
-			ID: "redact-kilo-secret", Priority: 100, Event: event,
-			Field: field, Detector: "test.kilosecret",
-			Action: runtime.ActionRedact, Replacement: "[REDACTED]",
-		}},
-	}
-}
-
-// kiloRedactOutputPolicy 同时启用自定义 test.kilosecret 与内置
-// credential.password，确保 tool.execute.after 的 output 中 AXIVOW-TEST-SECRET-ALPHA
-// 与 DB_PASSWORD=hunter2-example 都会被替换。
-func kiloRedactOutputPolicy(event, field string) runtime.Policy {
-	return runtime.Policy{
-		Version: "test", Mode: runtime.ModeBlock, Products: []string{productID},
-		Detectors: kiloTestDetectors(),
-		Rules: []runtime.Rule{
-			{
-				ID: "redact-kilo-secret", Priority: 100, Event: event,
-				Field: field, Detector: "test.kilosecret",
-				Action: runtime.ActionRedact, Replacement: "[REDACTED]",
-			},
-			{
-				ID: "redact-kilo-password", Priority: 100, Event: event,
-				Field: field, Detector: "credential.password",
-				Action: runtime.ActionRedact, Replacement: "[REDACTED]",
-			},
-		},
-	}
-}
-
 func readFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "events", name))

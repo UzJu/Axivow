@@ -160,8 +160,7 @@ func capabilitiesFor(settingsPath, version, versionReason, surface, axivowStateD
 			capability.Actions = nil
 		case event == "PreToolUse":
 			capability.State = adapter.CapabilitySupported
-			// PreToolUse 是唯一已验证的同步改写控制点（updatedInput）。
-			capability.Actions = []string{"observe", "block", "redact"}
+			capability.Actions = []string{"observe", "block"}
 		case synchronousEvents[event]:
 			capability.State = adapter.CapabilitySupported
 			capability.Actions = []string{"observe", "block"}

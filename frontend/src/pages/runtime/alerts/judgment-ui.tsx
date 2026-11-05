@@ -10,7 +10,7 @@ import { formatAlertTime } from './model';
 /**
  * AI 研判的统一展示映射。
  *
- * 判定结论只是模型建议，不覆盖规则阻断，也不代表安全：
+ * 判定结论只是模型建议，不覆盖策略阻断，也不代表安全：
  * - 未研判 / 不可判定 / 预算跳过：灰色，不能当成已通过；
  * - failed 或 undetermined+error_code：研判失败，必须展示失败原因；
  * - benign 只表达“模型未发现风险”，Tooltip 必须说明不代表安全；
@@ -52,7 +52,7 @@ const verdictMeta: Record<
     label: '模型未发现风险',
     color: 'green',
     tone: 'success',
-    note: '模型未发现风险，这不代表安全；仍需结合规则判定与执行证据复核。',
+    note: '模型未发现风险，这不代表安全；仍需结合检测结论与执行证据复核。',
   },
   suspicious: {
     label: '可疑',
@@ -260,9 +260,7 @@ export function JudgmentTag({
 }
 
 const detectionSourceColors: Record<AlertDetectionSource, string> = {
-  rule: 'blue',
   ai: 'purple',
-  'rule+ai': 'purple',
   unknown: 'default',
 };
 

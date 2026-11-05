@@ -73,24 +73,6 @@ func Capabilities(home string) []adapter.Capability {
 		// 当前版本恒为 unknown：能力探测不读取 spool，无法证明运行面工作。
 		adapter.Capability{Name: "hook:runtime", State: adapter.CapabilityUnknown, Reason: "当前版本恒为 unknown：能力探测不读取 spool", ProductVersion: version, Surface: "desktop"},
 	)
-	// 内置规则只在已安装 Hook 且事件语义已验证的同步点执行；平台策略 deny 的
-	// 同步控制点与此独立。
-	rulesState := adapter.CapabilityUnknown
-	rulesReason := "尚未安装 Axivow 自有 Hook，内置规则无法执行"
-	var rulesActions []string
-	switch {
-	case blocked != "":
-		rulesState = adapter.CapabilityUnsupported
-		rulesReason = blocked
-	case installed["PreToolUse"] || installed["UserPromptSubmit"]:
-		rulesState = adapter.CapabilitySupported
-		rulesActions = []string{"observe", "block"}
-		rulesReason = "内置规则在 PreToolUse/UserPromptSubmit 同步点执行；execute_command/PowerShell 命令尚未映射"
-	}
-	caps = append(caps, adapter.Capability{
-		Name: "rules:builtin", State: rulesState, Actions: rulesActions,
-		Reason: rulesReason, ProductVersion: version, Surface: "desktop",
-	})
 
 	for _, event := range ManagedEvents {
 		state := adapter.CapabilityUnknown
@@ -113,9 +95,6 @@ func Capabilities(home string) []adapter.Capability {
 			actions = []string{"observe"}
 			if event == "PreToolUse" || event == "UserPromptSubmit" {
 				actions = append(actions, "block")
-			}
-			if event == "PreToolUse" {
-				actions = append(actions, "redact")
 			}
 		}
 		caps = append(caps, adapter.Capability{

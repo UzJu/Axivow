@@ -15,9 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/UzJu/Axivow/agent/internal/integration/ruleexec"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
-	"github.com/UzJu/Axivow/agent/internal/runtime/rulepack"
 )
 
 const (
@@ -33,23 +31,21 @@ const (
 	gapDetailMaxRunes    = 200
 )
 
-// recordHookEvents 把一个观测事件和（命中规则时的）策略决定写入 spool。
-// 传入字段必须是 DLP 脱敏后的结果。findings/ruleCoverage 来自共享 ruleexec：
-// 内置规则命中写入决定记录，规则覆盖缺口并入事件覆盖声明。
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, d runtime.Decision, redacted json.RawMessage, findings []rulepack.Finding, ruleCoverage []runtime.FieldCoverage, agentInstanceID string, v Variant) {
+// recordHookEvents 把一个观测事件和（命中自保护时的）策略决定写入 spool。
+// 传入字段必须是 DLP 脱敏后的结果。
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, d runtime.Decision, agentInstanceID string, v Variant) {
 	if agentInstanceID == "" {
 		agentInstanceID = InstanceID("", v)
 	}
-	emitted := emittedDecision(e, d, redacted)
 	now := time.Now().UTC()
 	fields := make(map[string]any, len(dlp.Fields)+2)
 	for k, val := range dlp.Fields {
 		fields[k] = val
 	}
-	if metadata := dlp.Metadata(emitted.Action == runtime.ActionRedact); metadata != nil {
+	if metadata := dlp.Metadata(false); metadata != nil {
 		fields[dlpMetadataField] = metadata
 	}
-	coverage := ruleexec.AppendCoverage(append([]runtime.FieldCoverage{}, dlp.Coverage...), ruleCoverage)
+	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
 	coverage = truncateToolResponse(fields, coverage)
 	sessionID, sessionSource := sessionIdentity(e)
 	// 记录产生事件的进程，供按会话的 Kill Switch 沿 PPID 解析真正的 Qoder 客户端。
@@ -82,19 +78,16 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 	if d.RuleID == "" {
 		return
 	}
-	action, execStatus := runtime.DecisionLabelsFor(v.id(), emitted)
+	action, execStatus := runtime.DecisionLabelsFor(v.id(), d)
 	decisionFields := map[string]any{
 		"action":           action,
 		"rule_id":          d.RuleID,
 		"policy_version":   policy.Version,
 		"control_point":    e.HookEventName,
-		"reason":           emitted.Reason,
+		"reason":           d.Reason,
 		"execution_status": execStatus,
 		"target_event_id":  obs.EventID,
 		"detected":         categoriesOf(dlp),
-	}
-	if rendered := ruleexec.FindingsField(findings); len(rendered) > 0 {
-		decisionFields["findings"] = rendered
 	}
 	dec := runtime.EventRecord{
 		EventID:         newEventID(),
@@ -187,20 +180,6 @@ func prefixString(s string, limit int) string {
 // emittedDecision 返回 writeDecision 实际会输出的决策。redact 在无法生成合法
 // updatedInput（审批模式、缺少 tool_name、不可序列化等）时会显式降级为 deny，
 // 事件记录必须与真实输出一致。
-func emittedDecision(e HookEvent, d runtime.Decision, redacted json.RawMessage) runtime.Decision {
-	if d.Action != runtime.ActionRedact {
-		return d
-	}
-	if reason := updatedInputRejection(e, redacted); reason != "" {
-		return runtime.Decision{
-			Action: runtime.ActionDeny,
-			RuleID: d.RuleID,
-			Reason: reason,
-		}
-	}
-	return d
-}
-
 // sessionIdentity 返回原生 session id；缺失时用 transcript_path 派生稳定
 // synthetic key（只哈希路径，不读取文件内容）；两者都没有时退化为进程内 key。
 func sessionIdentity(e HookEvent) (string, string) {

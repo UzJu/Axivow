@@ -316,16 +316,16 @@ func firstString(values ...any) string {
 	return ""
 }
 
-// recordBridgeEvents appends the scrubbed observation and, when a rule fired,
-// the policy decision. Raw payloads are scrubbed before storage; unparsable
-// payloads are dropped rather than stored unchecked.
-func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.RuntimeEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, emitted, original runtime.Decision, instanceID string) {
+// recordBridgeEvents appends the scrubbed observation and, when self-protection
+// fired, the policy decision. Raw payloads are scrubbed before storage;
+// unparsable payloads are dropped rather than stored unchecked.
+func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.RuntimeEvent, raw []byte, p runtime.Policy, dlp runtime.DLPResult, decision runtime.Decision, instanceID string) {
 	observedAt, timeGap := observedTimeOf(event)
 	fields := make(map[string]any, len(dlp.Fields)+1)
 	for key, value := range dlp.Fields {
 		fields[key] = value
 	}
-	if metadata := dlp.Metadata(emitted.Action == runtime.ActionRedact); metadata != nil {
+	if metadata := dlp.Metadata(false); metadata != nil {
 		fields[dlpMetadataField] = metadata
 	}
 	coverage := append([]runtime.FieldCoverage{}, dlp.Coverage...)
@@ -376,11 +376,11 @@ func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.
 	}
 	_ = runtime.AppendEventRecord(spoolPath, observation)
 
-	if original.RuleID == "" {
+	if decision.RuleID == "" {
 		return
 	}
-	action, execStatus := runtime.DecisionLabelsFor(productID, emitted)
-	decision := runtime.EventRecord{
+	action, execStatus := runtime.DecisionLabelsFor(productID, decision)
+	decisionRecord := runtime.EventRecord{
 		EventID:             decisionEventID(event.EventID, observation.EventID, p.Version, action),
 		NativeEventName:     policyDecisionEventName,
 		AgentProduct:        productID,
@@ -397,17 +397,17 @@ func recordBridgeEvents(spoolPath string, event BridgeEvent, normalized adapter.
 		OSUserID:            runtime.OSUserID(),
 		Fields: map[string]any{
 			"action":           action,
-			"rule_id":          original.RuleID,
+			"rule_id":          decision.RuleID,
 			"policy_version":   p.Version,
 			"control_point":    event.EventName,
-			"reason":           emitted.Reason,
+			"reason":           decision.Reason,
 			"execution_status": execStatus,
 			"target_event_id":  observation.EventID,
 			"detected":         categoriesOf(dlp),
 		},
 		ObservedAt: observedAt,
 	}
-	_ = runtime.AppendEventRecord(spoolPath, decision)
+	_ = runtime.AppendEventRecord(spoolPath, decisionRecord)
 }
 
 // recordCoverageGap records why an envelope could not be observed. It never
@@ -429,7 +429,7 @@ func recordCoverageGap(spoolPath, eventName, reason, instanceID, eventID, schema
 		AdapterVersion:      adapterVersion,
 		NativeSchemaVersion: schemaVersion,
 		Surface:             runtime.DetectSurfaceFor(productID),
-		AgentInstanceID: instanceID,
+		AgentInstanceID:     instanceID,
 		Fields: map[string]any{
 			"reason":       "bridge_payload_rejected",
 			"native_event": eventName,

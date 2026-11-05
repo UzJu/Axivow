@@ -141,9 +141,6 @@ func TestCapabilitiesMinimalIsHonest(t *testing.T) {
 	if _, ok := byName["cline.version"]; !ok {
 		t.Fatal("缺少 cline.version")
 	}
-	if got := byName["hook:redact"]; got.State != adapter.CapabilityUnsupported {
-		t.Fatalf("hook:redact 应 unsupported，得到 %+v", got)
-	}
 	if got := byName["hook:runtime"]; got.State != adapter.CapabilityUnknown || got.Reason == "" {
 		t.Fatalf("hook:runtime 在收到事件前应 unknown 并带原因，得到 %+v", got)
 	}

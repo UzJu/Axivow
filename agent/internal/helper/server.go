@@ -172,7 +172,8 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 	}
 	// Backend-published session risk is a local fast path: it can block the
 	// next synchronous action even when the synchronous model is disabled or
-	// slow. Rule deny/redact still wins through mergeHookOutput.
+	// slow. The adapter's deterministic output is authoritative when it already
+	// blocked.
 	blocked := false
 	if deny, alertID := sessionRiskBlock(opts, product, body, policy, instanceID); len(deny) > 0 {
 		merged := mergeHookOutput(out.Bytes(), deny)
@@ -184,10 +185,9 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 		}
 	}
 	// Contextual judgment runs after the deterministic path for every eligible
-	// synchronous control point, not just when rules stayed silent. The rule
-	// result is authoritative when it actually blocked or rewrote the action;
-	// otherwise (allow/observe/would_block/no opinion) the model may escalate
-	// to deny.
+	// synchronous control point, not just when self-protection stayed silent.
+	// The deterministic result is authoritative when it actually blocked;
+	// otherwise (allow/no opinion) the model may escalate to deny.
 	if !blocked {
 		if deny := judgeSync(r.Context(), opts, product, body, policy, instanceID, history); len(deny) > 0 {
 			merged := mergeHookOutput(out.Bytes(), deny)
@@ -203,7 +203,8 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 // sessionRiskBlock applies the daemon-written Backend session risk cache before
 // any model call. It does not depend on the synchronous model switch: an
 // organization may enable continuous adjudication and a risk threshold without
-// enabling synchronous model calls. Rule deny/redact remains authoritative.
+// enabling synchronous model calls. A deterministic self-protection deny
+// remains authoritative.
 func sessionRiskBlock(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID string) ([]byte, string) {
 	if policy.Runtime.Judgment == nil {
 		return nil, ""
@@ -236,8 +237,8 @@ func sessionRiskBlock(opts Options, product adapter.ProductID, payload []byte, p
 
 // judgeSync asks the per-user helper's daemon bridge for a contextual verdict.
 // It runs for every eligible synchronous control point after the deterministic
-// rules produced their output: a rule deny/redact is never overridden, but a
-// rule allow/observe/would_block/no-op can be escalated to deny by the model.
+// path produced its output: a self-protection deny is never overridden, but an
+// allow/no-op can be escalated to deny by the model.
 // The request carries the current (not yet persisted) event plus the session's
 // recent scrubbed local events so the model sees the action in context.
 func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID string, history judgeHistory) []byte {
@@ -518,22 +519,21 @@ func marshalJudgeEvent(event judgebridge.Event) []byte {
 }
 
 // mergeHookOutput applies the contextual judgment to the deterministic output.
-// A rule deny/redact always wins; otherwise a model deny replaces the rule
-// allow/observe/no-op. A nil/empty model decision leaves the rule output
-// untouched.
-func mergeHookOutput(ruleOutput, judgeDeny []byte) []byte {
-	if len(judgeDeny) == 0 || ruleOutputHeld(ruleOutput) {
-		return ruleOutput
+// A deterministic deny always wins; otherwise a model deny replaces an empty
+// or no-op deterministic output. A nil/empty model decision leaves the
+// deterministic output untouched.
+func mergeHookOutput(deterministicOutput, judgeDeny []byte) []byte {
+	if len(judgeDeny) == 0 || deterministicOutputHeld(deterministicOutput) {
+		return deterministicOutput
 	}
 	return judgeDeny
 }
 
-// ruleOutputHeld reports whether the deterministic handler's stdout is an
-// actual block/deny or an input rewrite (redact/modify). Such output is the
-// authoritative rule result and the contextual model must never override it.
-// Empty output and "{}" (WorkBuddy's explicit no-op) are not held. Unknown
-// output is kept because it cannot be proven safe to replace.
-func ruleOutputHeld(output []byte) bool {
+// deterministicOutputHeld reports whether the adapter's stdout is an actual
+// block/deny. Such output is authoritative and the contextual model must never
+// override it. Empty output and "{}" (WorkBuddy's explicit no-op) are not held.
+// Unknown output is kept because it cannot be proven safe to replace.
+func deterministicOutputHeld(output []byte) bool {
 	trimmed := bytes.TrimSpace(output)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) {
 		return false

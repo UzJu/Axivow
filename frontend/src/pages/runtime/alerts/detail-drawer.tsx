@@ -22,7 +22,6 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import type {
   RuntimeAlert,
-  RuntimeAlertRuleInfo,
   RuntimeAlertStatus,
 } from '@/services/axivow/alerts';
 import { triageRuntimeAlert } from '@/services/axivow/alerts';
@@ -35,11 +34,8 @@ import { DetectionSourceTag, JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
   conclusionMeta,
-  detectionMethodMeta,
   effectMeta,
   formatAlertTime,
-  ruleDetection,
-  ruleModeMeta,
   scopeValue,
   severityMeta,
   statusMeta,
@@ -84,7 +80,6 @@ export default function AlertDetailDrawer({
   canTriage,
   canRunJudgment,
   canReadJudgment,
-  ruleCatalog,
   endpointNames,
   onClose,
   onUpdated,
@@ -94,8 +89,6 @@ export default function AlertDetailDrawer({
   canRunJudgment: boolean;
   /** 缺少 runtime:judgment_read 时不渲染 AI 研判列/摘要/Tab。 */
   canReadJudgment: boolean;
-  /** builtin_rules 目录（规则标题与检测逻辑）；不可用时为空映射。 */
-  ruleCatalog?: ReadonlyMap<string, RuntimeAlertRuleInfo>;
   /** endpoint_id → hostname；加载失败时为空映射，页面回退展示 ID。 */
   endpointNames?: ReadonlyMap<string, string>;
   onClose: () => void;
@@ -132,13 +125,7 @@ export default function AlertDetailDrawer({
   const effect = effectMeta(alert?.effect_status);
   const status = statusMeta(alert?.status);
   const severity = severityMeta(alert?.severity);
-  const ruleSeverity = severityMeta(alert?.rule_severity);
-  const ruleMode = ruleModeMeta(alert?.rule_mode);
   const title = alert?.detection?.display_title ?? '';
-  const detection = ruleDetection(alert?.rule_id, ruleCatalog);
-  const ruleSummary = alert
-    ? ruleCatalog?.get(alert.rule_id)?.description
-    : undefined;
   const conclusion = alert ? conclusionMeta(alert) : null;
   const reason = alert?.reason?.trim() ?? '';
   const evidence = alert?.evidence ?? [];
@@ -227,11 +214,6 @@ export default function AlertDetailDrawer({
                 />
               ) : null}
             </div>
-            {alert.rule_id ? (
-              <Typography.Text code className="alert-drawer__rule-id">
-                {alert.rule_id}
-              </Typography.Text>
-            ) : null}
           </div>
         ) : (
           '告警详情'
@@ -317,11 +299,6 @@ export default function AlertDetailDrawer({
                         <div className="alert-drawer__section-head">
                           <h3>命中依据</h3>
                         </div>
-                        {ruleSummary ? (
-                          <Typography.Paragraph>
-                            {ruleSummary}
-                          </Typography.Paragraph>
-                        ) : null}
                         {reason ? (
                           <>
                             <Typography.Text type="secondary">
@@ -350,25 +327,6 @@ export default function AlertDetailDrawer({
                         bordered
                         items={[
                           {
-                            key: 'rule',
-                            label: '规则',
-                            children: (
-                              <div className="alert-drawer__rule">
-                                <span className="alert-drawer__rule-title">
-                                  {title}
-                                </span>
-                                {alert.rule_id ? (
-                                  <Typography.Text
-                                    code
-                                    className="alert-drawer__rule-id"
-                                  >
-                                    {alert.rule_id}
-                                  </Typography.Text>
-                                ) : null}
-                              </div>
-                            ),
-                          },
-                          {
                             key: 'category',
                             label: '类别',
                             children: alert.detection?.category_label || '—',
@@ -377,26 +335,6 @@ export default function AlertDetailDrawer({
                             key: 'control-point',
                             label: '控制点',
                             children: alert.control_point || '未上报',
-                          },
-                          {
-                            key: 'rule-severity',
-                            label: '规则严重度',
-                            children: alert.rule_severity ? (
-                              <Tag color={ruleSeverity.color}>
-                                {ruleSeverity.label}
-                              </Tag>
-                            ) : (
-                              '未上报'
-                            ),
-                          },
-                          {
-                            key: 'rule-mode',
-                            label: '执行模式',
-                            children: alert.rule_mode ? (
-                              <Tag color={ruleMode.color}>{ruleMode.label}</Tag>
-                            ) : (
-                              '未上报'
-                            ),
                           },
                           {
                             key: 'effect',
@@ -525,81 +463,7 @@ export default function AlertDetailDrawer({
                 key: 'investigation',
                 label: '关联调查',
                 children: (
-                  <AlertInvestigation
-                    key={alert.alert_id}
-                    alert={alert}
-                    ruleCatalog={ruleCatalog}
-                  />
-                ),
-              },
-              {
-                key: 'rule',
-                label: '检测规则',
-                children: (
-                  <div className="alert-detail-stack">
-                    {' '}
-                    <section className="alert-drawer__section">
-                      <div className="alert-drawer__section-head">
-                        <h3>检测逻辑</h3>
-                        <span>当前规则目录 · 非命中时快照</span>
-                      </div>
-                      {detection ? (
-                        <div className="alert-drawer__detection">
-                          <div className="alert-drawer__detection-row">
-                            <span className="alert-drawer__detection-label">
-                              检测方法
-                            </span>
-                            <Tag
-                              color={
-                                detectionMethodMeta(detection.method).color
-                              }
-                            >
-                              {detectionMethodMeta(detection.method).label}
-                            </Tag>
-                          </div>
-                          <div className="alert-drawer__detection-row">
-                            <span className="alert-drawer__detection-label">
-                              检测信号
-                            </span>
-                            {detection.signals.length ? (
-                              itemList(
-                                detection.signals,
-                                'alert-drawer__list',
-                                false,
-                              )
-                            ) : (
-                              <Typography.Text type="secondary">
-                                未上报
-                              </Typography.Text>
-                            )}
-                          </div>
-                          <div className="alert-drawer__detection-row">
-                            <span className="alert-drawer__detection-label">
-                              局限
-                            </span>
-                            {detection.limitations.length ? (
-                              itemList(
-                                detection.limitations,
-                                'alert-drawer__list',
-                                false,
-                              )
-                            ) : (
-                              <Typography.Text type="secondary">
-                                未上报
-                              </Typography.Text>
-                            )}
-                          </div>
-                        </div>
-                      ) : (
-                        <Typography.Text type="secondary">
-                          未上报检测逻辑。
-                        </Typography.Text>
-                      )}
-                    </section>
-                    <Link to="/protection/runtime">
-                      查看运行时防护配置 <ArrowRightOutlined />
-                    </Link>
-                  </div>
+                  <AlertInvestigation key={alert.alert_id} alert={alert} />
                 ),
               },
               {

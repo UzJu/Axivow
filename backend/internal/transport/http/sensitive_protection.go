@@ -44,7 +44,7 @@ type sensitiveProtectionResponse struct {
 }
 
 // handleGetSensitiveProtection 返回当前敏感数据防护配置；未创建策略时返回
-// 内置检测器作为默认值。运行时内置规则属于独立的 /runtime-protection 端点。
+// 内置检测器作为默认值。运行时内置规则目录已退役，不再提供独立管理端点。
 func (s *server) handleGetSensitiveProtection(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	resp := sensitiveProtectionResponse{

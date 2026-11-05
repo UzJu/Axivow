@@ -169,51 +169,6 @@ func TestWorkBuddyHookScrubsCredentialBeforeSpool(t *testing.T) {
 	}
 }
 
-// TestWorkBuddyHookDenyObserveOnly 验证 WorkBuddy 未实机验证时，Block 策略
-// 只记录 would_block/not_applied，stdout 保持空意见 {}。
-func TestWorkBuddyHookDenyObserveOnly(t *testing.T) {
-	policy := runtime.DefaultObservePolicy()
-	policy.Version = "e2e-policy"
-	policy.Mode = runtime.ModeBlock
-	policy.Rules = []runtime.Rule{{
-		ID:     "e2e-prompt-deny",
-		Event:  "UserPromptSubmit",
-		Action: runtime.ActionDeny,
-	}}
-
-	spoolPath := filepath.Join(t.TempDir(), "events.jsonl")
-	var out bytes.Buffer
-	if err := workbuddy.HandleHook(
-		strings.NewReader(userPromptSubmitFixture),
-		&out,
-		policy,
-		spoolPath,
-		testAgentInstanceID,
-	); err != nil {
-		t.Fatalf("HandleHook: %v", err)
-	}
-
-	if strings.TrimSpace(out.String()) != "{}" {
-		t.Fatalf("未实机验证时应输出空意见 {}，实际 %q", out.String())
-	}
-
-	records := readEventRecords(t, spoolPath)
-	if len(records) != 2 {
-		t.Fatalf("记录数 = %d, want 观测 + 策略决定 2 条: %+v", len(records), records)
-	}
-	dec := records[1]
-	if dec.NativeEventName != "AxivowPolicyDecision" {
-		t.Fatalf("决定事件名 = %q", dec.NativeEventName)
-	}
-	if action, _ := dec.Fields["action"].(string); action != "would_block" {
-		t.Fatalf("action = %v, want would_block", dec.Fields["action"])
-	}
-	status, _ := dec.Fields["execution_status"].(string)
-	if status != "not_applied" {
-		t.Fatalf("execution_status = %q, want not_applied", status)
-	}
-}
-
 // TestWorkBuddyUninstallLeavesNoResidue 验证安装/卸载只改动 Axivow 自有 Hook：
 // 双数据根都安装，卸载后用户内容与用户 hook 完整保留，且无状态文件与备份残留。
 func TestWorkBuddyUninstallLeavesNoResidue(t *testing.T) {

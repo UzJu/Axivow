@@ -38,28 +38,6 @@ const judgmentSelect = `SELECT id, organization_id, COALESCE(alert_id::text, '')
        COALESCE(model_missing_context, '[]'::jsonb), COALESCE(detection_name, '')
 FROM runtime_judgments`
 
-// enqueueJudgmentJob writes one outbox row inside the event ingest transaction.
-// Only policy-decision events raise alerts, so only those are enqueued here.
-// The caller has already read the organization's async switch for the batch.
-func enqueueJudgmentJob(ctx context.Context, tx pgx.Tx, orgID string, alert runtime.Alert, e runtime.Event) error {
-	if alert.ID == "" || e.NativeEventName != decisionEventName {
-		return nil
-	}
-	eventID := e.EventID
-	// The decision event references the original tool/prompt event. Judge the
-	// original action, not the AxivowPolicyDecision envelope.
-	if len(alert.EvidenceEventIDs) > 1 {
-		eventID = alert.EvidenceEventIDs[len(alert.EvidenceEventIDs)-1]
-	}
-	_, err := tx.Exec(ctx, `
-INSERT INTO runtime_judgment_jobs
-  (organization_id, alert_id, event_id, session_id, trigger_kind, policy_version, shadow)
-VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, false)
-ON CONFLICT DO NOTHING`,
-		orgID, alert.ID, eventID, alert.Scope.RuntimeSessionID, string(judgment.TriggerPolicyDecision), alert.PolicyVersion)
-	return err
-}
-
 // continuousJudgmentEvents lists the prompt, tool-call and tool-result events
 // that receive a continuous session judgment. Lifecycle, notification,
 // compaction and policy-decision events are deliberately excluded: they add
@@ -389,19 +367,17 @@ LIMIT $3`, orgID, sessionID, limit)
 
 // ListForAlert returns judgments for one alert page: direct alert-linked
 // results plus synchronous judgments that carry no alert id but match the
-// alert's native session id and rule id. An empty ruleID matches any rule in
-// that session, mirroring alerts without a rule.
-func (s *Store) ListForAlert(ctx context.Context, orgID, alertID, sessionID, ruleID string, limit int) ([]judgment.Judgment, error) {
+// alert's native session id. Alerts no longer carry rule ids.
+func (s *Store) ListForAlert(ctx context.Context, orgID, alertID, sessionID string, limit int) ([]judgment.Judgment, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
 	rows, err := s.pool.Query(ctx, judgmentSelect+`
 WHERE organization_id = $1
   AND (alert_id = $2
-       OR ($3 <> '' AND alert_id IS NULL AND session_id = $3
-           AND ($4 = '' OR COALESCE(rule_id, '') = $4)))
+       OR ($3 <> '' AND alert_id IS NULL AND session_id = $3))
 ORDER BY created_at DESC
-LIMIT $5`, orgID, alertID, sessionID, ruleID, limit)
+LIMIT $4`, orgID, alertID, sessionID, limit)
 	if err != nil {
 		return nil, err
 	}
