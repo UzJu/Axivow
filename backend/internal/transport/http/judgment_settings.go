@@ -96,6 +96,12 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 	if item.DetectionPlan.Mode == "" {
 		item.DetectionPlan = detection.DefaultPlan()
 	}
+	if item.DetectionPlan.CounterfactualMaxFlows == 0 {
+		item.DetectionPlan.CounterfactualMaxFlows = detection.DefaultPlan().CounterfactualMaxFlows
+	}
+	if item.DetectionPlan.MaxModelCallsPerTurn == 0 {
+		item.DetectionPlan.MaxModelCallsPerTurn = detection.DefaultPlan().MaxModelCallsPerTurn
+	}
 	if item.TimeoutMS < 100 || item.TimeoutMS > 180000 ||
 		item.MinConfidence < 0 || item.MinConfidence > 1 ||
 		item.RiskBlockThreshold < 0 || item.RiskBlockThreshold > 100 ||
@@ -119,6 +125,8 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		item.DetectionPlan.DeepMaxFacts < 1 || item.DetectionPlan.DeepMaxFacts > 500 ||
 		item.DetectionPlan.MinConfidence < 0 || item.DetectionPlan.MinConfidence > 1 ||
 		item.DetectionPlan.MaxModelCallsPerTurn < 1 || item.DetectionPlan.MaxModelCallsPerTurn > 3 ||
+		item.DetectionPlan.CounterfactualMaxFlows < 0 || item.DetectionPlan.CounterfactualMaxFlows > 10 ||
+		len(item.DetectionPlan.EmbeddingProfile) > 64 ||
 		item.DetectionPlan.MaxTokensPerSession < 1000 || item.DetectionPlan.MaxTokensPerSession > 10000000 ||
 		item.DetectionPlan.SamplingPercent < 0 || item.DetectionPlan.SamplingPercent > 100 {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "研判配置范围无效")

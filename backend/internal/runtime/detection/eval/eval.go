@@ -99,7 +99,7 @@ func firstN(cases []Case, n int) []Case {
 }
 
 // Evaluate replays cases through the semantic analyzer.
-func Evaluate(ctx context.Context, cases []Case, models ModelSource, profileID string, plan detection.Plan, tier, operatingPoint string) Report {
+func Evaluate(ctx context.Context, cases []Case, models ModelSource, embeddings func() (detection.Embedder, error), profileID string, plan detection.Plan, tier, operatingPoint string) Report {
 	plan.RiskGating = false
 	if plan.MaxFindings == 0 {
 		plan.MaxFindings = 8
@@ -115,7 +115,13 @@ func Evaluate(ctx context.Context, cases []Case, models ModelSource, profileID s
 		Config: detection.DefaultAnalyzerConfig(),
 	}
 	analyzer.Config.ProfileID = profileID
-	engine := &detection.Engine{Analyzer: analyzer, Plan: plan}
+	var embedder detection.Embedder
+	if embeddings != nil {
+		if resolved, err := embeddings(); err == nil {
+			embedder = resolved
+		}
+	}
+	engine := &detection.Engine{Analyzer: analyzer, Plan: plan, Embedder: embedder}
 	results := make([]CaseResult, 0, len(cases))
 	for _, c := range cases {
 		results = append(results, evaluateCase(ctx, engine, c))

@@ -99,11 +99,12 @@ type ModelSource func() (Model, error)
 // Runner evaluates a bounded context packet and, in worker mode, persists the
 // result. The same evaluation path is used by the synchronous gRPC judge.
 type Runner struct {
-	Store  Store
-	Models ModelSource
-	Config Config
-	Logger *slog.Logger
-	Now    func() time.Time
+	Store           Store
+	Models          ModelSource
+	EmbeddingSource EmbeddingSource
+	Config          Config
+	Logger          *slog.Logger
+	Now             func() time.Time
 }
 
 // sessionReader is the optional session lookup used by continuous
