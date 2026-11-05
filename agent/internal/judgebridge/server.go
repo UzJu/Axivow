@@ -16,19 +16,29 @@ import (
 const (
 	defaultLoopbackAddr = "127.0.0.1:0"
 	judgePath           = "/v1/judge"
+	authorizePath       = "/v1/authorize"
 	capabilityHeader    = "x-axivow-capability"
 	maxJudgeBodyBytes   = 2 << 20
+	// defaultAuthorizeTimeout bounds one authorization handler call server-side.
+	// The caller's HTTP timeout is normally shorter (the helper budget is 500ms).
+	defaultAuthorizeTimeout = 2 * time.Second
 )
 
 // Handler evaluates one request. It must honor the context deadline and must
 // not return a deny itself.
 type Handler func(context.Context, Request) (Response, error)
 
+// AuthorizeHandler evaluates one synchronous tool/data authorization request.
+// It must honor the context deadline and return an error instead of inventing
+// an effect when the backend is unavailable.
+type AuthorizeHandler func(context.Context, AuthorizeRequest) (AuthorizeResponse, error)
+
 // Options configures the loopback judge bridge.
 type Options struct {
-	Addr       string
-	Capability string
-	Handler    Handler
+	Addr             string
+	Capability       string
+	Handler          Handler
+	AuthorizeHandler AuthorizeHandler
 }
 
 // Server is a running loopback bridge.
@@ -75,6 +85,9 @@ func Start(opts Options) (*Server, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc(judgePath, func(w http.ResponseWriter, r *http.Request) {
 		s.handle(w, r, opts.Handler)
+	})
+	mux.HandleFunc(authorizePath, func(w http.ResponseWriter, r *http.Request) {
+		s.handleAuthorize(w, r, opts.AuthorizeHandler)
 	})
 	s.http = &http.Server{
 		Handler:           mux,
@@ -129,6 +142,46 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request, handler Handler)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadGateway)
 		_ = json.NewEncoder(w).Encode(Response{Verdict: "undetermined", ErrorCode: "judgment_unavailable"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request, handler AuthorizeHandler) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get(capabilityHeader)), []byte(s.capability)) != 1 {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxJudgeBodyBytes+1))
+	if err != nil || len(body) > maxJudgeBodyBytes {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	var req AuthorizeRequest
+	decoder := json.NewDecoder(strings.NewReader(string(body)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		http.Error(w, "invalid authorize request", http.StatusBadRequest)
+		return
+	}
+	if handler == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotImplemented)
+		_ = json.NewEncoder(w).Encode(AuthorizeResponse{ReasonCode: "authorization_unsupported"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), defaultAuthorizeTimeout)
+	defer cancel()
+	resp, err := handler(ctx, req)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_ = json.NewEncoder(w).Encode(AuthorizeResponse{ReasonCode: "authorization_unavailable"})
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

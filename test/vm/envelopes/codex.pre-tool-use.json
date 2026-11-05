@@ -1,0 +1,16 @@
+{
+  "session_id": "hxvm-20261105-codex-001",
+  "transcript_path": "/tmp/axivow-vm-matrix-fixture/.codex/rollout.jsonl",
+  "cwd": "/tmp/axivow-vm-matrix-fixture",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-5.2-codex",
+  "turn_id": "turn_hxvm_codex_001",
+  "permission_mode": "default",
+  "tool_name": "Bash",
+  "tool_use_id": "call_hxvm_codex_001",
+  "tool_input": {
+    "command": "grep -rn TODO src/",
+    "timeout_ms": 120000,
+    "description": "Search tracked sources for TODOs"
+  }
+}

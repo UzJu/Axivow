@@ -19,6 +19,13 @@ service AgentControlService {
   // separate from the event stream so a slow model cannot block ACKs. The
   // server authenticates it with the same per-Agent Bearer token.
   rpc JudgeRuntimeEvent(JudgeRuntimeEventRequest) returns (JudgeRuntimeEventResponse);
+  // AuthorizeRuntimeAction is the synchronous pre-execution tool/data
+  // authorization check. The Agent calls it at a blocking control point and
+  // honors the returned effect. It is separate from event ingestion so a slow
+  // or unavailable Backend cannot block ACKs; the Agent applies its configured
+  // fail mode when the RPC fails. Authorization never consumes detection
+  // findings.
+  rpc AuthorizeRuntimeAction(AuthorizeRuntimeActionRequest) returns (AuthorizeRuntimeActionResponse);
 }
 
 // ---------------------------------------------------------------------------
@@ -241,6 +248,38 @@ message JudgeRuntimeEventRequest {
 message JudgeEvidence {
   string event_id = 1;
   string quote = 2;
+}
+
+// AuthorizeRuntimeActionRequest asks whether one tool/data action may run.
+// organization_id and installation_id are optional; when set they MUST match
+// the authenticated installation, otherwise the RPC fails with
+// PERMISSION_DENIED. resource_json is a JSON object with optional arrays
+// paths, hosts, asset_ids and data_classes; it carries classifications and
+// resource identifiers, never full secrets or tool payloads. params_hash is
+// the SHA-256 of canonical action parameters.
+message AuthorizeRuntimeActionRequest {
+  string organization_id = 1;
+  string installation_id = 2;
+  string product = 3;
+  string native_session_id = 4;
+  string tool_name = 5;
+  // action: execute | read | write | network
+  string action = 6;
+  string params_hash = 7;
+  string resource_json = 8;
+}
+
+// AuthorizeRuntimeActionResponse carries the authorization decision.
+// effect is allow | deny | require_approval. reason_code is a stable,
+// machine-readable explanation (e.g. grant_matched, explicit_deny,
+// high_risk_no_grant) and is not a detection verdict. grant_id is empty when
+// no grant matched. constraints_json is the matched grant's constraints
+// (max_bytes, ttl_seconds, approval_required) as a JSON object.
+message AuthorizeRuntimeActionResponse {
+  string effect = 1;
+  string reason_code = 2;
+  string grant_id = 3;
+  string constraints_json = 4;
 }
 
 message JudgeRuntimeEventResponse {

@@ -133,6 +133,15 @@ FOR UPDATE`, orgID).Scan(&nextSeq, &lastHash); err != nil {
 		return audit.Entry{}, err
 	}
 	e.Hash = hash
+	// The signature covers the chain hash (not the other way around), so it can
+	// be verified offline without changing the hash algorithm. Without a signer
+	// the row stays explicitly unsigned; it is never marked as signed.
+	signature, keyID, err := audit.SignEntryHex(s.auditSigner, e)
+	if err != nil {
+		return audit.Entry{}, err
+	}
+	e.Signature = signature
+	e.KeyID = keyID
 
 	var approvalID any
 	if e.ApprovalID != "" {
@@ -197,22 +206,41 @@ func (s *Store) VerifyAuditChain(ctx context.Context, orgID string, fromSeq, toS
 		return audit.Verification{OK: true}, nil
 	}
 
+	// Retention may have deleted a contiguous seq prefix. The prune boundary
+	// stores the hash of the last removed entry, so the retained chain still has
+	// an expected predecessor instead of an unverifiable gap.
+	prunedThrough, pruneHash, err := s.auditPruneBoundary(ctx, orgID)
+	if err != nil {
+		return audit.Verification{}, err
+	}
+	if prunedThrough > 0 && fromSeq <= prunedThrough {
+		if toSeq > 0 && toSeq <= prunedThrough {
+			return audit.Verification{OK: true, PrunedThrough: prunedThrough}, nil
+		}
+		fromSeq = prunedThrough + 1
+	}
+
 	expectedFirstPrev := ""
 	if fromSeq > 1 {
-		err := s.pool.QueryRow(ctx, `
+		if prunedThrough > 0 && fromSeq == prunedThrough+1 {
+			expectedFirstPrev = pruneHash
+		} else {
+			err := s.pool.QueryRow(ctx, `
 SELECT hash FROM audit_events WHERE organization_id = $1 AND seq = $2`,
-			orgID, fromSeq-1).Scan(&expectedFirstPrev)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return audit.Verification{
-				OK:           false,
-				FirstSeq:     fromSeq,
-				FailureIndex: 1,
-				FailureSeq:   fromSeq,
-				Reason:       audit.VerifyReasonMissingPredecessor,
-			}, nil
-		}
-		if err != nil {
-			return audit.Verification{}, err
+				orgID, fromSeq-1).Scan(&expectedFirstPrev)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return audit.Verification{
+					OK:            false,
+					FirstSeq:      fromSeq,
+					FailureIndex:  1,
+					FailureSeq:    fromSeq,
+					Reason:        audit.VerifyReasonMissingPredecessor,
+					PrunedThrough: prunedThrough,
+				}, nil
+			}
+			if err != nil {
+				return audit.Verification{}, err
+			}
 		}
 	}
 
@@ -243,7 +271,9 @@ FROM audit_events WHERE organization_id = $1 AND seq >= $2`
 		return audit.Verification{}, err
 	}
 
-	return audit.VerifyEntries(entries, expectedFirstPrev)
+	verification, err := audit.VerifyEntries(entries, expectedFirstPrev)
+	verification.PrunedThrough = prunedThrough
+	return verification, err
 }
 
 // auditListDefaultLimit is used when a caller does not set a page size.

@@ -3,6 +3,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/ed25519"
 	"database/sql"
 	"fmt"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/UzJu/Axivow/backend/internal/assessment"
+	"github.com/UzJu/Axivow/backend/internal/audit"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // 注册 database/sql 驱动供 goose 迁移使用
 )
@@ -67,6 +69,22 @@ type Store struct {
 
 	// skillAssessmentDefaults 是组织未保存评估设置时的部署默认值。
 	skillAssessmentDefaults assessment.SkillAssessmentSettings
+
+	// 审计账本签名器与固定验签公钥。未配置签名器时审计事件保持未签名状态，
+	// 不伪造 signature/key_id；checkpoint 校验需要固定公钥，拒绝调用方自带密钥。
+	auditSigner    audit.Signer
+	auditVerifyKey ed25519.PublicKey
+}
+
+// SetAuditSigner installs the deployment audit signer. When the signer also
+// exposes its public key, the same key is pinned for checkpoint verification.
+// It must run before serving requests and before starting the audit workers.
+func (s *Store) SetAuditSigner(signer audit.Signer) {
+	s.auditSigner = signer
+	s.auditVerifyKey = nil
+	if pub, ok := signer.(audit.PublicKeySigner); ok {
+		s.auditVerifyKey = pub.PublicKey()
+	}
 }
 
 // ConfigureJudgmentDefaults sets the deployment fallback for organizations

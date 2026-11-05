@@ -94,6 +94,16 @@ const (
 	VerifyReasonMissingPredecessor = "missing_predecessor"
 )
 
+// Checkpoint verification reasons. A checkpoint proves that the signed hash
+// existed at a point in time; it does not make the database tamper-proof.
+const (
+	VerifyReasonCheckpointMissing     = "checkpoint_missing"
+	VerifyReasonCheckpointSignature   = "checkpoint_signature_invalid"
+	VerifyReasonCheckpointKeyMismatch = "checkpoint_key_mismatch"
+	VerifyReasonCheckpointPruned      = "checkpoint_pruned"
+	VerifyReasonVerifierUnavailable   = "verifier_unavailable"
+)
+
 // Verification is the result of checking one contiguous snapshot of a chain.
 // Checked counts entries whose chain hash matched; FailureIndex is the 1-based
 // position of the first failing entry inside the input slice.
@@ -105,6 +115,74 @@ type Verification struct {
 	FailureIndex int    `json:"failure_index,omitempty"`
 	FailureSeq   int64  `json:"failure_seq,omitempty"`
 	Reason       string `json:"reason,omitempty"`
+	// PrunedThrough is the highest seq removed by retention pruning. The
+	// retained chain starts after it; verification treats the prune boundary
+	// hash as the expected predecessor instead of reporting a missing seq.
+	PrunedThrough int64 `json:"pruned_through,omitempty"`
+}
+
+// Checkpoint anchors a signed (seq, hash) pair for one organization. It is
+// stored outside the append-only row stream so retention pruning cannot remove
+// the evidence that the chain existed.
+type Checkpoint struct {
+	ID        string    `json:"id"`
+	OrgID     string    `json:"-"`
+	Seq       int64     `json:"seq"`
+	Hash      string    `json:"hash"`
+	Signature string    `json:"signature"`
+	KeyID     string    `json:"key_id"`
+	CreatedAt time.Time `json:"created_at"`
+	// Signed reports whether a signature/key_id is present. It is derived, not
+	// stored, so an unsigned checkpoint is never presented as signed.
+	Signed bool `json:"signed"`
+}
+
+// CheckpointVerification is the result of verifying one checkpoint: the
+// signature over (org, seq, hash), and whether the stored entry at seq still
+// recomputes to the checkpoint hash.
+type CheckpointVerification struct {
+	OK               bool   `json:"ok"`
+	Seq              int64  `json:"seq"`
+	CheckpointHash   string `json:"checkpoint_hash"`
+	ChainHash        string `json:"chain_hash"`
+	SignatureValid   bool   `json:"signature_valid"`
+	HashMatch        bool   `json:"hash_match"`
+	KeyID            string `json:"key_id,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	PrunedThrough    int64  `json:"pruned_through,omitempty"`
+	VerifiedAtUnixMs int64  `json:"verified_at_unix_ms"`
+}
+
+// Legal hold scopes. A hold blocks retention deletion for the matching
+// organization rows until it is released. "range" uses FromSeq/ToSeq.
+const (
+	LegalHoldScopeGlobal = "global"
+	LegalHoldScopeAction = "action"
+	LegalHoldScopeTarget = "target"
+	LegalHoldScopeRange  = "range"
+)
+
+// LegalHold blocks audit retention for matching rows. ReleasedAt nil means the
+// hold is active. Scope fields are matched against audit_events:
+//   - global: every row in the organization
+//   - action: action equal to Action or under the Action dot-prefix
+//   - target: TargetID equal, and TargetType equal when non-empty
+//   - range: Seq within [FromSeq, ToSeq]; zero bounds are open
+type LegalHold struct {
+	ID         string     `json:"id"`
+	OrgID      string     `json:"-"`
+	Scope      string     `json:"scope"`
+	Action     string     `json:"action,omitempty"`
+	TargetType string     `json:"target_type,omitempty"`
+	TargetID   string     `json:"target_id,omitempty"`
+	FromSeq    int64      `json:"from_seq,omitempty"`
+	ToSeq      int64      `json:"to_seq,omitempty"`
+	Reason     string     `json:"reason"`
+	CreatedBy  string     `json:"created_by"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ReleasedAt *time.Time `json:"released_at,omitempty"`
+	ReleasedBy string     `json:"released_by,omitempty"`
+	Active     bool       `json:"active"`
 }
 
 // canonicalEntry is the hashed projection of Entry, in fixed field order.
@@ -207,6 +285,22 @@ func ChainHash(prevHash string, e Entry) (hash string, canonical []byte, err err
 	h.Write([]byte("\n"))
 	h.Write(canonical)
 	return hex.EncodeToString(h.Sum(nil)), canonical, nil
+}
+
+// PruneResult describes one retention prune for an organization. Pruning is
+// restricted to a contiguous seq prefix so the retained chain keeps a single
+// verifiable predecessor (PrevHash) even though the deleted rows are gone.
+type PruneResult struct {
+	OrgID         string `json:"-"`
+	PrunedThrough int64  `json:"pruned_through"`
+	DeletedCount  int64  `json:"deleted_count"`
+	PreviousSeq   int64  `json:"previous_pruned_through"`
+	BoundaryHash  string `json:"boundary_hash"`
+	CheckpointSeq int64  `json:"checkpoint_seq"`
+	// Skipped is set when a global legal hold (deployment or organization row)
+	// prevents deletion. DeletedCount is zero in that case.
+	Skipped bool   `json:"skipped,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // VerifyEntries checks that entries form a contiguous chain segment: seq

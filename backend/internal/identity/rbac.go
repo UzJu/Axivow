@@ -48,6 +48,10 @@ const (
 	PermApprovalsGrant  = "approvals:grant"
 	PermApprovalsRevoke = "approvals:revoke"
 
+	// 工具/数据授权（ToolGrant）注册表。
+	PermToolsRead  = "tools:read"
+	PermToolsWrite = "tools:write"
+
 	PermAuditRead   = "audit:read"
 	PermAuditVerify = "audit:verify"
 	PermAuditExport = "audit:export"
@@ -79,6 +83,7 @@ var allPermissions = []string{
 	PermPoliciesRead, PermPoliciesDraft, PermPoliciesPublishObserve, PermPoliciesPublishBlock, PermPoliciesRollback,
 	PermActionsIssue, PermActionsRead, PermActionsCancel, PermActionsRecover,
 	PermApprovalsRead, PermApprovalsGrant, PermApprovalsRevoke,
+	PermToolsRead, PermToolsWrite,
 	PermAuditRead, PermAuditVerify, PermAuditExport,
 	PermGatewayRead, PermGatewayWrite,
 }
@@ -97,6 +102,7 @@ var BuiltinRoles = map[string][]string{
 		PermPoliciesRead, PermPoliciesDraft, PermPoliciesPublishObserve, PermPoliciesPublishBlock, PermPoliciesRollback,
 		PermActionsIssue, PermActionsRead, PermActionsCancel, PermActionsRecover,
 		PermApprovalsRead, PermApprovalsGrant, PermApprovalsRevoke,
+		PermToolsRead, PermToolsWrite,
 		PermAuditRead, PermAuditVerify, PermAuditExport,
 		PermGatewayRead, PermGatewayWrite,
 	},
@@ -107,6 +113,7 @@ var BuiltinRoles = map[string][]string{
 		PermRuntimeRead, PermRuntimeReadSensitive, PermRuntimeTriage, PermRuntimeJudgmentRead, PermRuntimeJudgmentRun,
 		PermPoliciesRead,
 		PermActionsRead, PermApprovalsRead,
+		PermToolsRead,
 		PermAuditRead,
 		PermGatewayRead,
 	},
@@ -115,6 +122,7 @@ var BuiltinRoles = map[string][]string{
 		PermAssetsRead,
 		PermFindingsRead,
 		PermActionsRead,
+		PermToolsRead,
 		PermAuditRead,
 	},
 	RoleViewer: {

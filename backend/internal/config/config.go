@@ -72,7 +72,26 @@ type Config struct {
 	// the platform model configuration; ProfileID empty means the configured
 	// default profile (for example an existing DeepSeek-v4-flash profile).
 	RuntimeJudgment JudgmentConfig `yaml:"runtime_judgment"`
+	// Audit controls the audit ledger export artifacts, retention and a
+	// deployment-wide legal hold.
+	Audit AuditConfig `yaml:"audit"`
 }
+
+// AuditConfig controls audit ledger operations. ExportDir enables asynchronous
+// signed exports when set; the effective path is resolved relative to the
+// configuration file and must end up absolute. RetentionDays 0 disables
+// retention cleanup (export-only mode). LegalHold true is a deployment-wide
+// hold: the retention worker never deletes while it is set.
+type AuditConfig struct {
+	ExportDir     string `yaml:"export_dir"`
+	ExportDirPath string `yaml:"-"`
+	RetentionDays int    `yaml:"retention_days"`
+	LegalHold     bool   `yaml:"legal_hold"`
+}
+
+const (
+	maxAuditRetentionDays = 3650
+)
 
 // JudgmentConfig bounds one runtime adjudication request. It is optional and
 // disabled by default; no model names are hardcoded here.
@@ -386,6 +405,9 @@ func Load(path string) (Config, error) {
 		}
 		cfg.AgentReleases.PublicKeyPath = keyPath
 	}
+	if cfg.Audit.ExportDir != "" {
+		cfg.Audit.ExportDirPath = filepath.Clean(cfg.Audit.ExportDir)
+	}
 
 	if cfg.Sandbox.URL != "" {
 		cfg.Sandbox.CAFile = resolvePath(filepath.Dir(path), cfg.Sandbox.CAFile)
@@ -490,6 +512,13 @@ func (c Config) validate(path string) error {
 		c.Gateway.TraceContentRetentionDays > maxGatewayTraceContentRetentionDays {
 		return fmt.Errorf("配置文件 %q 的 gateway.trace_content_retention_days 必须在 %d 到 %d 之间",
 			path, minGatewayTraceContentRetentionDays, maxGatewayTraceContentRetentionDays)
+	}
+	if c.Audit.ExportDir != "" && !filepath.IsAbs(c.Audit.ExportDir) {
+		return fmt.Errorf("配置文件 %q 的 audit.export_dir 必须是绝对路径", path)
+	}
+	if c.Audit.RetentionDays < 0 || c.Audit.RetentionDays > maxAuditRetentionDays {
+		return fmt.Errorf("配置文件 %q 的 audit.retention_days 必须在 0 到 %d 之间（0 表示不清理）",
+			path, maxAuditRetentionDays)
 	}
 	if c.RuntimeJudgment.Enabled {
 		switch c.RuntimeJudgment.DataPolicy {

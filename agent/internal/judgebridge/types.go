@@ -162,3 +162,37 @@ func Judge(ctx context.Context, statePath string, req Request, timeout time.Dura
 	}
 	return post(ctx, state, req, timeout)
 }
+
+// AuthorizeRequest is one synchronous pre-execution tool/data authorization
+// request. The helper never sends tool parameter text: ParamsHash binds the
+// canonical parameters and ResourceJSON carries only resource identifiers.
+type AuthorizeRequest struct {
+	Product         string `json:"product"`
+	NativeSessionID string `json:"native_session_id,omitempty"`
+	ToolName        string `json:"tool_name"`
+	Action          string `json:"action"`
+	ParamsHash      string `json:"params_hash,omitempty"`
+	ResourceJSON    string `json:"resource_json,omitempty"`
+}
+
+// AuthorizeResponse is the authorization decision returned by the daemon.
+// Effect is allow | deny | require_approval. An empty or unknown effect must
+// be treated as a failure by the caller, never as allow.
+type AuthorizeResponse struct {
+	Effect          string `json:"effect"`
+	ReasonCode      string `json:"reason_code,omitempty"`
+	GrantID         string `json:"grant_id,omitempty"`
+	ConstraintsJSON string `json:"constraints_json,omitempty"`
+}
+
+// Authorize sends one authorization request to the local daemon bridge.
+func Authorize(ctx context.Context, statePath string, req AuthorizeRequest, timeout time.Duration) (AuthorizeResponse, error) {
+	state, err := LoadState(statePath)
+	if err != nil {
+		return AuthorizeResponse{}, err
+	}
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	return postAuthorize(ctx, state, req, timeout)
+}

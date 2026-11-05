@@ -320,52 +320,12 @@ func (s *server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "导出参数无效")
 		return
 	}
-	if req.Format != "" && req.Format != "jsonl" {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "format 目前只支持 jsonl")
-		return
-	}
-	if req.FromSeq < 0 || req.ToSeq < 0 {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "seq 范围不能为负数")
-		return
-	}
-	if req.Outcome != "" && !ledgerOutcomes[req.Outcome] {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "outcome 需要为账本结果码")
-		return
-	}
-	if req.FromSeq > 0 && req.ToSeq > 0 && req.ToSeq < req.FromSeq {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "to_seq 不能小于 from_seq")
-		return
-	}
-	since, err := parseLedgerTime(req.Since, "since")
+	filter, err := auditExportFilter(req)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	until, err := parseLedgerTime(req.Until, "until")
-	if err != nil {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
-		return
-	}
-	if since != nil && until != nil && !until.After(*since) {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", "until 必须晚于 since")
-		return
-	}
-
-	filter := audit.ListFilter{
-		Limit:      auditExportMaxRecords + 1,
-		Action:     strings.TrimSpace(req.Action),
-		TargetType: strings.TrimSpace(req.TargetType),
-		TargetID:   strings.TrimSpace(req.TargetID),
-		RequestID:  strings.TrimSpace(req.RequestID),
-		CommandID:  strings.TrimSpace(req.CommandID),
-		ApprovalID: strings.TrimSpace(req.ApprovalID),
-		ChainID:    strings.TrimSpace(req.ChainID),
-		Outcome:    strings.TrimSpace(req.Outcome),
-		FromSeq:    req.FromSeq,
-		ToSeq:      req.ToSeq,
-		Since:      since,
-		Until:      until,
-	}
+	filter.Limit = auditExportMaxRecords + 1
 	entries, _, err := s.ledger.ListAuditEvents(r.Context(), p.User.OrganizationID, filter)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "导出审计账本失败")

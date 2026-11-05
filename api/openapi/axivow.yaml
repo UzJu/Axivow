@@ -56,6 +56,8 @@ tags:
     description: Kill switch and recovery control actions.
   - name: approvals
     description: 高风险动作审批申请、审批决定与授权撤销。
+  - name: tool-grants
+    description: 工具与数据动作的执行前授权注册表（ToolGrant）。
   - name: audit
     description: Audit records across the control plane.
   - name: gateway
@@ -3089,6 +3091,120 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  # ---------------------------------------------------------------- tool grants
+  /tool-grants:
+    get:
+      operationId: listToolGrants
+      summary: List tool and data grants
+      description: |
+        Organization-scoped registry of pre-execution tool/data authorizations.
+        Grants bind a principal (agent installation, user or system) and product
+        to a tool pattern, allowed actions, resource scope and constraints.
+        Expired and revoked grants are listed unless `active=true`.
+      tags: [tool-grants]
+      x-permission: tools:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: principal_type
+          in: query
+          schema: { $ref: '#/components/schemas/ToolGrantPrincipalType' }
+        - name: principal_id
+          in: query
+          schema: { type: string }
+        - name: product
+          in: query
+          schema: { type: string }
+        - name: tool_pattern
+          in: query
+          schema: { type: string }
+        - name: source
+          in: query
+          schema: { $ref: '#/components/schemas/ToolGrantSource' }
+        - name: active
+          in: query
+          description: Only return grants that are neither expired nor revoked.
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Page of tool grants
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolGrantList'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createToolGrant
+      summary: Create a tool or data grant
+      description: |
+        Creating an identical active grant is idempotent and returns the
+        existing record. A deny grant (effect=deny) explicitly overrides any
+        matching allow grant. `constraints.max_calls` is not implemented and
+        is rejected when non-zero.
+      tags: [tool-grants]
+      x-permission: tools:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ToolGrantCreate'
+      responses:
+        '201':
+          description: Created (or existing identical) grant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolGrant'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /tool-grants/{grant_id}/revoke:
+    parameters:
+      - name: grant_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: revokeToolGrant
+      summary: Revoke a tool or data grant
+      description: >
+        Revocation is idempotent: revoking an already revoked grant returns the
+        same record. Revoking an expired grant returns 409. Revocation affects
+        future authorization decisions only; it does not undo an action that
+        already ran.
+      tags: [tool-grants]
+      x-permission: tools:write
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ToolGrantRevokeRequest'
+      responses:
+        '200':
+          description: Revoked grant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolGrant'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Grant is expired
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   # -------------------------------------------------------------------- audit
   /audit:
     get:
@@ -3314,6 +3430,256 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+
+  /audit/checkpoints:
+    post:
+      operationId: createAuditCheckpoint
+      summary: Anchor and sign the current audit chain head
+      description: |
+        Captures the organization's current (seq, hash), signs it with the
+        deployment Ed25519 audit key and stores it in audit_checkpoints.
+        Repeated calls at the same seq are idempotent. A checkpoint is stored
+        outside the append-only row stream, so retention pruning cannot remove
+        the signed evidence that the chain existed.
+      tags: [audit]
+      x-permission: audit:verify
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '201':
+          description: Created (or existing) checkpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditCheckpoint'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Audit signer is not configured
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    get:
+      operationId: listAuditCheckpoints
+      summary: List signed audit checkpoints
+      tags: [audit]
+      x-permission: audit:read
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Checkpoints ordered by seq descending
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/AuditCheckpoint' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /audit/checkpoints/{seq}/verify:
+    get:
+      operationId: verifyAuditCheckpoint
+      summary: Verify a checkpoint signature and the current chain hash
+      description: |
+        Verifies the detached signature with the pinned deployment key and
+        recomputes the stored entry hash at the checkpoint seq. ok=false with a
+        reason is a verification result, not a server error. This proves the
+        signed hash existed; it does not prove ancestors were not rewritten.
+      tags: [audit]
+      x-permission: audit:verify
+      parameters:
+        - name: seq
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 0 }
+      responses:
+        '200':
+          description: Checkpoint verification result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditCheckpointVerifyResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /audit/export-jobs:
+    post:
+      operationId: createAuditExportJob
+      summary: Queue an asynchronous signed JSONL export
+      description: |
+        Queues a bounded export. The Worker writes the same JSONL format as the
+        synchronous endpoint, computes SHA-256 over the exact bytes, writes a
+        detached Ed25519 signature (hex over the digest) beside the artifact and
+        records artifact_path/sha256/signature/key_id on the job. Requires
+        audit.export_dir; otherwise 503. Retries use bounded backoff and lease
+        tokens so a reclaimed job is never overwritten.
+      tags: [audit]
+      x-permission: audit:export
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuditExportRequest'
+      responses:
+        '202':
+          description: Export job accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditExportJob'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Asynchronous export is disabled (audit.export_dir not set)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /audit/export-jobs/{id}:
+    get:
+      operationId: getAuditExportJob
+      summary: Get asynchronous export job status
+      tags: [audit]
+      x-permission: audit:read
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Export job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditExportJob'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /audit/export-jobs/{id}/download:
+    get:
+      operationId: downloadAuditExportJob
+      summary: Download an asynchronous export artifact or its signature
+      description: |
+        Serves the completed JSONL artifact, or the detached .sig file when
+        kind=signature. The job must belong to the caller's organization and the
+        artifact path must resolve inside audit.export_dir. Artifacts are never
+        listed or served from outside that directory.
+      tags: [audit]
+      x-permission: audit:read
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: kind
+          in: query
+          schema: { type: string, enum: [signature] }
+      responses:
+        '200':
+          description: Attachment
+          headers:
+            X-Audit-Export-SHA256:
+              description: Lowercase hex SHA-256 of the JSONL artifact.
+              schema: { type: string }
+            X-Audit-Export-Key-ID:
+              description: Audit signing key id.
+              schema: { type: string }
+          content:
+            application/x-ndjson:
+              schema: { type: string }
+            text/plain:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Export job is not completed yet
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /audit/legal-holds:
+    get:
+      operationId: listAuditLegalHolds
+      summary: List legal holds
+      tags: [audit]
+      x-permission: audit:verify
+      responses:
+        '200':
+          description: Legal holds, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/AuditLegalHold' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createAuditLegalHold
+      summary: Create a legal hold that blocks audit retention
+      description: |
+        Held events are never deleted by retention, whatever their age. Scope:
+        global (whole organization), action (action or dot-prefix), target
+        (target_type/target_id), range (seq bounds; zero is open).
+      tags: [audit]
+      x-permission: audit:verify
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuditLegalHoldRequest'
+      responses:
+        '201':
+          description: Created legal hold
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLegalHold'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /audit/legal-holds/{id}/release:
+    post:
+      operationId: releaseAuditLegalHold
+      summary: Release a legal hold
+      tags: [audit]
+      x-permission: audit:verify
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: Released (or already released) hold
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLegalHold'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /system/model-configuration:
     put:
@@ -7343,6 +7709,120 @@ components:
         revoked_by: { type: string }
         revoke_reason: { type: string }
 
+    # ---------------------------------------------------------------- tool grants
+    ToolGrantPrincipalType:
+      type: string
+      enum: [agent, user, system]
+
+    ToolGrantAction:
+      type: string
+      enum: [execute, read, write, network]
+
+    ToolGrantEffect:
+      type: string
+      enum: [allow, deny]
+
+    ToolGrantSource:
+      type: string
+      enum: [policy, approval, builtin_safe]
+
+    ToolGrantResourceScope:
+      type: object
+      description: >
+        Allowed resource dimensions. A non-empty dimension must match the
+        request; an empty dimension is unrestricted. Paths match exactly or as
+        a directory prefix when the grant value ends with "/".
+      properties:
+        paths:
+          type: array
+          items: { type: string }
+        hosts:
+          type: array
+          items: { type: string }
+        asset_ids:
+          type: array
+          items: { type: string }
+        data_classes:
+          type: array
+          items: { type: string }
+
+    ToolGrantConstraints:
+      type: object
+      description: >
+        Execution constraints attached to a grant. 0 means unlimited. max_calls
+        is reserved but not implemented: a non-zero value is rejected rather
+        than silently ignored.
+      properties:
+        max_bytes: { type: integer, format: int64, minimum: 0 }
+        ttl_seconds: { type: integer, minimum: 0 }
+        approval_required: { type: boolean }
+
+    ToolGrant:
+      type: object
+      required: [id, principal_type, principal_id, product, tool_pattern, allowed_actions, effect, source, created_at]
+      properties:
+        id: { type: string }
+        organization_id: { type: string }
+        principal_type: { $ref: '#/components/schemas/ToolGrantPrincipalType' }
+        principal_id: { type: string }
+        product: { type: string }
+        tool_pattern:
+          type: string
+          description: Exact tool name or a single trailing '*' prefix glob.
+        allowed_actions:
+          type: array
+          items: { $ref: '#/components/schemas/ToolGrantAction' }
+        effect: { $ref: '#/components/schemas/ToolGrantEffect' }
+        resource_scope: { $ref: '#/components/schemas/ToolGrantResourceScope' }
+        constraints: { $ref: '#/components/schemas/ToolGrantConstraints' }
+        source: { $ref: '#/components/schemas/ToolGrantSource' }
+        expires_at: { type: string, format: date-time }
+        revoked_at: { type: string, format: date-time }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+
+    ToolGrantCreate:
+      type: object
+      required: [principal_type, principal_id, product, tool_pattern, allowed_actions]
+      properties:
+        principal_type: { $ref: '#/components/schemas/ToolGrantPrincipalType' }
+        principal_id: { type: string }
+        product: { type: string }
+        tool_pattern:
+          type: string
+          description: Exact tool name or a single trailing '*' prefix glob.
+        allowed_actions:
+          type: array
+          items: { $ref: '#/components/schemas/ToolGrantAction' }
+        effect:
+          allOf:
+            - $ref: '#/components/schemas/ToolGrantEffect'
+          default: allow
+        resource_scope: { $ref: '#/components/schemas/ToolGrantResourceScope' }
+        constraints: { $ref: '#/components/schemas/ToolGrantConstraints' }
+        source:
+          allOf:
+            - $ref: '#/components/schemas/ToolGrantSource'
+          default: policy
+        expires_at: { type: string, format: date-time }
+
+    ToolGrantList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ToolGrant' }
+        next_cursor: { type: [string, 'null'] }
+
+    ToolGrantRevokeRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          maxLength: 2000
+          description: Reserved for the audit ledger; not stored on the grant row.
+
     # -------------------------------------------------------------------- audit
     AuditOutcome:
       type: string
@@ -7465,8 +7945,8 @@ components:
         id: { type: string }
         status:
           type: string
-          description: Current implementation writes completed for synchronous exports; queued/running/expired are reserved for P3.3 asynchronous exports.
-          enum: [pending, queued, running, completed, succeeded, failed, expired]
+          description: pending/retry/running/completed/failed 描述异步任务；同步导出写 completed。retry 是两次尝试之间的瞬态。
+          enum: [pending, retry, running, completed, failed]
         format: { type: string, enum: [jsonl] }
         chain_id: { type: string }
         from_seq: { type: integer, format: int64 }
@@ -7478,13 +7958,86 @@ components:
         signature: { type: string }
         download_url:
           type: string
-          description: 短期有效的下载地址；仅 succeeded 时返回。
+          description: 下载地址；仅 status=completed 且产物存在时返回。
+        signature_url:
+          type: string
+          description: 分离签名下载地址；仅存在 .sig 产物时返回。
         error: { type: string }
         created_by: { type: string }
         created_at: { type: string, format: date-time }
         started_at: { type: string, format: date-time }
         completed_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }
+
+    AuditCheckpoint:
+      type: object
+      required: [id, seq, hash, created_at, signed]
+      properties:
+        id: { type: string, format: uuid }
+        seq: { type: integer, format: int64 }
+        hash: { type: string }
+        signature:
+          type: string
+          description: 十六进制 Ed25519 签名，覆盖 org_id/seq/hash 消息；未签名时为空。
+        key_id: { type: string }
+        signed:
+          type: boolean
+          description: signature 与 key_id 均存在时为 true；false 明确表示未签名。
+        created_at: { type: string, format: date-time }
+
+    AuditCheckpointVerifyResult:
+      type: object
+      required: [ok, seq, signature_valid, hash_match]
+      properties:
+        ok: { type: boolean }
+        seq: { type: integer, format: int64 }
+        checkpoint_hash: { type: string }
+        chain_hash: { type: string }
+        signature_valid: { type: boolean }
+        hash_match: { type: boolean }
+        key_id: { type: string }
+        reason:
+          type: string
+          description: checkpoint_missing/checkpoint_signature_invalid/checkpoint_key_mismatch/checkpoint_pruned/hash_mismatch/verifier_unavailable。
+        pruned_through: { type: integer, format: int64 }
+        verified_at_unix_ms: { type: integer, format: int64 }
+
+    AuditLegalHoldRequest:
+      type: object
+      required: [scope, reason]
+      properties:
+        scope:
+          type: string
+          enum: [global, action, target, range]
+        action:
+          type: string
+          description: scope=action 时必填；按精确动作或点分前缀匹配。
+        target_type: { type: string }
+        target_id:
+          type: string
+          description: scope=target 时必填。
+        from_seq:
+          type: integer
+          format: int64
+          description: scope=range 的下界（含）；0 表示开区间。
+        to_seq:
+          type: integer
+          format: int64
+          description: scope=range 的上界（含）；0 表示开区间。
+        reason: { type: string }
+
+    AuditLegalHold:
+      allOf:
+        - $ref: '#/components/schemas/AuditLegalHoldRequest'
+        - type: object
+          required: [id, created_at, active]
+          properties:
+            id: { type: string, format: uuid }
+            created_by: { type: string }
+            created_at: { type: string, format: date-time }
+            released_at: { type: string, format: date-time }
+            released_by: { type: string }
+            active: { type: boolean }
 
     AuditList:
       type: object

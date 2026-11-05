@@ -1,0 +1,21 @@
+{
+  "clineVersion": "4.1.26",
+  "hookName": "PreToolUse",
+  "timestamp": "1762300000000",
+  "taskId": "hxvm-20261105-cline-001",
+  "workspaceRoots": [
+    "/tmp/axivow-vm-matrix-fixture"
+  ],
+  "userId": "hxvm-fixture-user",
+  "model": {
+    "provider": "anthropic",
+    "slug": "claude-sonnet-4-5"
+  },
+  "preToolUse": {
+    "toolName": "execute_command",
+    "parameters": {
+      "command": "grep -rn TODO src/",
+      "requires_approval": "false"
+    }
+  }
+}

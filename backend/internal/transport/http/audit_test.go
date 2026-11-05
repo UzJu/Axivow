@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +173,28 @@ type fakeLedger struct {
 	headErr   error
 	jobs      []audit.ExportJob
 	jobErr    error
+
+	checkpoint       audit.Checkpoint
+	checkpointErr    error
+	checkpoints      []audit.Checkpoint
+	listCPErr        error
+	checkpointVerify audit.CheckpointVerification
+	cpVerifyErr      error
+	cpVerifySeq      int64
+
+	createdJob audit.ExportJob
+	createdReq audit.ExportJob
+	createErr  error
+	getJob     audit.ExportJob
+	getErr     error
+	gotJobID   string
+
+	holds      []audit.LegalHold
+	hold       audit.LegalHold
+	holdErr    error
+	released   audit.LegalHold
+	releaseErr error
+	releaseID  string
 }
 
 func (f *fakeLedger) ListAuditEvents(_ context.Context, _ string, filter audit.ListFilter) ([]audit.Entry, string, error) {
@@ -189,6 +214,45 @@ func (f *fakeLedger) AuditChainHead(_ context.Context, _ string) (audit.ChainHea
 func (f *fakeLedger) AppendAuditExportJob(_ context.Context, _ string, job audit.ExportJob) error {
 	f.jobs = append(f.jobs, job)
 	return f.jobErr
+}
+
+func (f *fakeLedger) CreateAuditCheckpoint(_ context.Context, _ string) (audit.Checkpoint, error) {
+	return f.checkpoint, f.checkpointErr
+}
+
+func (f *fakeLedger) ListAuditCheckpoints(_ context.Context, _ string, _ int) ([]audit.Checkpoint, error) {
+	return f.checkpoints, f.listCPErr
+}
+
+func (f *fakeLedger) VerifyAuditCheckpoint(_ context.Context, _ string, seq int64) (audit.CheckpointVerification, error) {
+	f.cpVerifySeq = seq
+	return f.checkpointVerify, f.cpVerifyErr
+}
+
+func (f *fakeLedger) CreateAuditExportJob(_ context.Context, _ string, job audit.ExportJob) (audit.ExportJob, error) {
+	f.createdReq = job
+	if f.createErr != nil {
+		return audit.ExportJob{}, f.createErr
+	}
+	return f.createdJob, nil
+}
+
+func (f *fakeLedger) GetAuditExportJob(_ context.Context, _ string, jobID string) (audit.ExportJob, error) {
+	f.gotJobID = jobID
+	return f.getJob, f.getErr
+}
+
+func (f *fakeLedger) CreateAuditLegalHold(_ context.Context, _ string, hold audit.LegalHold) (audit.LegalHold, error) {
+	return f.hold, f.holdErr
+}
+
+func (f *fakeLedger) ListAuditLegalHolds(_ context.Context, _ string) ([]audit.LegalHold, error) {
+	return f.holds, nil
+}
+
+func (f *fakeLedger) ReleaseAuditLegalHold(_ context.Context, _, holdID, _ string) (audit.LegalHold, error) {
+	f.releaseID = holdID
+	return f.released, f.releaseErr
 }
 
 func ledgerRequest(method, target string, body io.Reader, role string) *http.Request {
@@ -433,5 +497,232 @@ func TestAuditLedgerPermissions(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("%s: status = %d，期望 403", name, rec.Code)
 		}
+	}
+}
+
+// ---------------------------------------------------------------- checkpoints
+
+func TestAuditCheckpointHandlers(t *testing.T) {
+	checkpoint := audit.Checkpoint{ID: "cp1", Seq: 5, Hash: "hash-5", Signature: "sig", KeyID: "key", Signed: true}
+	ledger := &fakeLedger{
+		checkpoint:       checkpoint,
+		checkpoints:      []audit.Checkpoint{checkpoint},
+		checkpointVerify: audit.CheckpointVerification{OK: true, Seq: 5, SignatureValid: true, HashMatch: true},
+	}
+	s := &server{ledger: ledger}
+
+	rec := httptest.NewRecorder()
+	s.handleCreateAuditCheckpoint(rec, ledgerRequest(http.MethodPost, "/api/v1/audit/checkpoints", nil, identity.RoleSecurityAdmin))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("创建 checkpoint status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var created audit.Checkpoint
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.Seq != 5 {
+		t.Fatalf("checkpoint 响应 = %+v err=%v", created, err)
+	}
+
+	rec = httptest.NewRecorder()
+	s.handleListAuditCheckpoints(rec, ledgerRequest(http.MethodGet, "/api/v1/audit/checkpoints", nil, identity.RoleSecurityAnalyst))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("列表 status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var listed auditCheckpointsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil || len(listed.Items) != 1 {
+		t.Fatalf("checkpoint 列表 = %+v err=%v", listed, err)
+	}
+
+	req := ledgerRequest(http.MethodGet, "/api/v1/audit/checkpoints/5/verify", nil, identity.RoleSecurityAdmin)
+	req.SetPathValue("seq", "5")
+	rec = httptest.NewRecorder()
+	s.handleVerifyAuditCheckpoint(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("verify status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var verification audit.CheckpointVerification
+	if err := json.Unmarshal(rec.Body.Bytes(), &verification); err != nil || !verification.OK || ledger.cpVerifySeq != 5 {
+		t.Fatalf("verify = %+v seq=%d", verification, ledger.cpVerifySeq)
+	}
+
+	req = ledgerRequest(http.MethodGet, "/api/v1/audit/checkpoints/x/verify", nil, identity.RoleSecurityAdmin)
+	req.SetPathValue("seq", "x")
+	rec = httptest.NewRecorder()
+	s.handleVerifyAuditCheckpoint(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法 seq status = %d，期望 400", rec.Code)
+	}
+
+	noSigner := &fakeLedger{checkpointErr: audit.ErrSignerNotConfigured}
+	s = &server{ledger: noSigner}
+	rec = httptest.NewRecorder()
+	s.handleCreateAuditCheckpoint(rec, ledgerRequest(http.MethodPost, "/api/v1/audit/checkpoints", nil, identity.RoleSecurityAdmin))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("无签名器 status = %d，期望 503", rec.Code)
+	}
+}
+
+// ---------------------------------------------------------------- async export jobs
+
+func TestAuditExportJobCreateAndDownload(t *testing.T) {
+	dir := t.TempDir()
+	artifact := filepath.Join(dir, "job-1.jsonl")
+	if err := os.WriteFile(artifact, []byte("{\"seq\":1}\n"), 0o600); err != nil {
+		t.Fatalf("写入测试产物: %v", err)
+	}
+	signaturePath := artifact + ".sig"
+	if err := os.WriteFile(signaturePath, []byte("abcdef\n"), 0o600); err != nil {
+		t.Fatalf("写入测试签名: %v", err)
+	}
+	now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+	ledger := &fakeLedger{
+		createdJob: audit.ExportJob{
+			ID: "job-2", Status: audit.ExportJobPending, Format: "jsonl", CreatedAt: now,
+		},
+		getJob: audit.ExportJob{
+			ID: "job-1", Status: audit.ExportJobCompleted, Format: "jsonl",
+			ArtifactPath: artifact, ArtifactSHA256: "digest", SignaturePath: signaturePath,
+			KeyID: "key-1", RecordCount: 1, CreatedAt: now,
+		},
+	}
+	s := &server{ledger: ledger, auditExportDir: dir}
+
+	rec := httptest.NewRecorder()
+	s.handleCreateAuditExportJob(rec, ledgerRequest(http.MethodPost, "/api/v1/audit/export-jobs",
+		strings.NewReader(`{"format":"jsonl","action":"endpoint","from_seq":2}`), identity.RoleSecurityAdmin))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("创建导出任务 status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if ledger.createdReq.Status != audit.ExportJobPending || ledger.createdReq.RequestedBy != "u1" {
+		t.Fatalf("创建任务 = %+v", ledger.createdReq)
+	}
+	if ledger.createdReq.Filter["action"] != "endpoint" || ledger.createdReq.Filter["from_seq"] != int64(2) {
+		t.Fatalf("过滤条件 = %+v", ledger.createdReq.Filter)
+	}
+
+	req := ledgerRequest(http.MethodGet, "/api/v1/audit/export-jobs/job-1", nil, identity.RoleSecurityAnalyst)
+	req.SetPathValue("id", "job-1")
+	rec = httptest.NewRecorder()
+	s.handleGetAuditExportJob(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("查询任务 status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var job auditExportJobResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &job); err != nil || job.DownloadURL == "" || job.SignatureURL == "" {
+		t.Fatalf("任务响应 = %+v err=%v", job, err)
+	}
+
+	req = ledgerRequest(http.MethodGet, "/api/v1/audit/export-jobs/job-1/download", nil, identity.RoleSecurityAnalyst)
+	req.SetPathValue("id", "job-1")
+	rec = httptest.NewRecorder()
+	s.handleDownloadAuditExportJob(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("下载 status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != "{\"seq\":1}\n" {
+		t.Fatalf("下载内容 = %q", rec.Body.String())
+	}
+	if rec.Header().Get("X-Audit-Export-SHA256") != "digest" || rec.Header().Get("X-Audit-Export-Key-ID") != "key-1" {
+		t.Fatalf("下载头 = %v", rec.Header())
+	}
+
+	req = ledgerRequest(http.MethodGet, "/api/v1/audit/export-jobs/job-1/download?kind=signature", nil, identity.RoleSecurityAnalyst)
+	req.SetPathValue("id", "job-1")
+	rec = httptest.NewRecorder()
+	s.handleDownloadAuditExportJob(rec, req)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "abcdef" {
+		t.Fatalf("签名下载 = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAuditExportJobRejectsBadStates(t *testing.T) {
+	dir := t.TempDir()
+	ledger := &fakeLedger{
+		createdJob: audit.ExportJob{ID: "job-2", Status: audit.ExportJobPending},
+		getJob:     audit.ExportJob{ID: "job-1", Status: audit.ExportJobRunning},
+	}
+	s := &server{ledger: ledger, auditExportDir: dir}
+
+	rec := httptest.NewRecorder()
+	s.handleCreateAuditExportJob(rec, ledgerRequest(http.MethodPost, "/api/v1/audit/export-jobs",
+		strings.NewReader(`{"format":"xml"}`), identity.RoleSecurityAdmin))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法 format status = %d，期望 400", rec.Code)
+	}
+
+	disabled := &server{ledger: ledger}
+	rec = httptest.NewRecorder()
+	disabled.handleCreateAuditExportJob(rec, ledgerRequest(http.MethodPost, "/api/v1/audit/export-jobs",
+		strings.NewReader(`{"format":"jsonl"}`), identity.RoleSecurityAdmin))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("未配置 export_dir status = %d，期望 503", rec.Code)
+	}
+
+	req := ledgerRequest(http.MethodGet, "/api/v1/audit/export-jobs/job-1/download", nil, identity.RoleSecurityAnalyst)
+	req.SetPathValue("id", "job-1")
+	rec = httptest.NewRecorder()
+	s.handleDownloadAuditExportJob(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("未完成任务 status = %d，期望 409", rec.Code)
+	}
+
+	ledger.getJob = audit.ExportJob{
+		ID: "job-1", Status: audit.ExportJobCompleted,
+		ArtifactPath: filepath.Join(t.TempDir(), "outside.jsonl"),
+	}
+	if err := os.WriteFile(ledger.getJob.ArtifactPath, []byte("x"), 0o600); err != nil {
+		t.Fatalf("写入目录外文件: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	s.handleDownloadAuditExportJob(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("目录外产物 status = %d，期望 403", rec.Code)
+	}
+
+	ledger.getJob = audit.ExportJob{ID: "job-1", Status: audit.ExportJobCompleted}
+	ledger.getErr = audit.ErrExportJobNotFound
+	rec = httptest.NewRecorder()
+	s.handleDownloadAuditExportJob(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("未知任务 status = %d，期望 404", rec.Code)
+	}
+}
+
+// ---------------------------------------------------------------- legal holds
+
+func TestAuditLegalHoldHandlers(t *testing.T) {
+	hold := audit.LegalHold{
+		ID: "hold-1", Scope: audit.LegalHoldScopeAction, Action: "endpoint.held",
+		Reason: "litigation", CreatedBy: "u1", Active: true,
+	}
+	ledger := &fakeLedger{hold: hold, holds: []audit.LegalHold{hold}, released: audit.LegalHold{ID: "hold-1"}}
+	s := &server{ledger: ledger}
+
+	rec := httptest.NewRecorder()
+	s.handleCreateAuditLegalHold(rec, ledgerRequest(http.MethodPost, "/api/v1/audit/legal-holds",
+		strings.NewReader(`{"scope":"action","action":"endpoint.held","reason":"litigation"}`),
+		identity.RoleSecurityAdmin))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("创建法律保留 status = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	s.handleListAuditLegalHolds(rec, ledgerRequest(http.MethodGet, "/api/v1/audit/legal-holds", nil, identity.RoleSecurityAdmin))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("列表 status = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req := ledgerRequest(http.MethodPost, "/api/v1/audit/legal-holds/hold-1/release", nil, identity.RoleSecurityAdmin)
+	req.SetPathValue("id", "hold-1")
+	rec = httptest.NewRecorder()
+	s.handleReleaseAuditLegalHold(rec, req)
+	if rec.Code != http.StatusOK || ledger.releaseID != "hold-1" {
+		t.Fatalf("释放 status = %d id=%q", rec.Code, ledger.releaseID)
+	}
+
+	ledger.holdErr = errors.New("action 范围的法律保留需要 action")
+	rec = httptest.NewRecorder()
+	s.handleCreateAuditLegalHold(rec, ledgerRequest(http.MethodPost, "/api/v1/audit/legal-holds",
+		strings.NewReader(`{"scope":"action","reason":"x"}`), identity.RoleSecurityAdmin))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法法律保留 status = %d，期望 400", rec.Code)
 	}
 }

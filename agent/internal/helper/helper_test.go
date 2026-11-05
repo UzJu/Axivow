@@ -14,6 +14,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
+	"github.com/UzJu/Axivow/agent/internal/judgebridge"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -254,7 +255,11 @@ func postHookPath(t *testing.T, srv *Server, path string, body []byte) (int, str
 }
 
 func TestKiloHelperRoutesProductHeaderAndPath(t *testing.T) {
+	home := startToolAuthorizeBridge(t, func(context.Context, judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
+		return judgebridge.AuthorizeResponse{Effect: "allow"}, nil
+	})
 	srv, statePath := startTestHelper(t, Options{
+		Home: home,
 		Adapters: map[adapter.ProductID]integration.Adapter{
 			"kilocode": integration.NewKiloCode(),
 		},

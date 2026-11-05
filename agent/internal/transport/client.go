@@ -184,6 +184,15 @@ func (c *Client) Judge(ctx context.Context, req *agentv1.JudgeRuntimeEventReques
 	return client.JudgeRuntimeEvent(ctx, req)
 }
 
+// AuthorizeRuntimeAction sends one synchronous pre-execution authorization
+// request over the existing authenticated connection. It is separate from
+// event ingestion so an unavailable backend cannot block event ACKs; callers
+// apply their own failure mode when the RPC fails.
+func (c *Client) AuthorizeRuntimeAction(ctx context.Context, req *agentv1.AuthorizeRuntimeActionRequest) (*agentv1.AuthorizeRuntimeActionResponse, error) {
+	client := agentv1.NewAgentControlServiceClient(c.conn)
+	return client.AuthorizeRuntimeAction(ctx, req)
+}
+
 // Run 打开 Connect 流并运行收发循环，直到 ctx 取消。
 func (c *Client) Run(ctx context.Context) error {
 	client := agentv1.NewAgentControlServiceClient(c.conn)

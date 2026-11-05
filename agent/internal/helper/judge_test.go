@@ -589,6 +589,9 @@ func TestHandleHookEscalatesNoOpinionToJudgeDeny(t *testing.T) {
 		Handler: func(context.Context, judgebridge.Request) (judgebridge.Response, error) {
 			return judgebridge.Response{Verdict: "malicious", Confidence: 0.99, RiskScore: 93, Rationale: "data exfiltration"}, nil
 		},
+		AuthorizeHandler: func(context.Context, judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
+			return judgebridge.AuthorizeResponse{Effect: "allow"}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
