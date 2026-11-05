@@ -37,6 +37,9 @@ type Options struct {
 	Judgments         judgment.Store
 	Assessments       assessment.Store
 	Ledger            audit.LedgerStore
+	// AuditIntegrity reports the latest scheduled audit chain check. It is
+	// process-local and starts as unknown after a restart.
+	AuditIntegrity audit.IntegrityReporter
 	// AuditExportDir enables asynchronous signed audit exports and bounds the
 	// download endpoint to files inside this directory. Empty disables them.
 	AuditExportDir             string
@@ -77,6 +80,7 @@ type server struct {
 	judgments                  judgment.Store
 	assessments                assessment.Store
 	ledger                     audit.LedgerStore
+	auditIntegrity             audit.IntegrityReporter
 	auditExportDir             string
 	sessionIdle                time.Duration
 	sessionAbsolute            time.Duration
@@ -115,6 +119,7 @@ func NewRouter(opts Options) http.Handler {
 		judgments:                  opts.Judgments,
 		assessments:                opts.Assessments,
 		ledger:                     opts.Ledger,
+		auditIntegrity:             opts.AuditIntegrity,
 		auditExportDir:             opts.AuditExportDir,
 		sessionIdle:                opts.SessionIdle,
 		sessionAbsolute:            opts.SessionAbsolute,
@@ -250,6 +255,9 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/runtime/detection-quality", s.wrap(s.handleDetectionQualityByArm, identity.PermRuntimeJudgmentRead))
 	mux.Handle("GET /api/v1/runtime/detection-rollouts", s.wrap(s.handleListDetectionRollouts, identity.PermPoliciesRead))
 	mux.Handle("POST /api/v1/runtime/detection-rollouts", s.wrap(s.handleCreateDetectionRollout, identity.PermPoliciesDraft))
+	// Promotion gate reads the experiment quality aggregate; it never modifies
+	// the rollout. A missing quality capability is a 503, not a silent pass.
+	mux.Handle("GET /api/v1/runtime/detection-rollouts/{experiment}/gate", s.wrap(s.handleDetectionRolloutGate, identity.PermPoliciesRead))
 	mux.Handle("GET /api/v1/runtime/detection-campaigns", s.wrap(s.handleListDetectionCampaigns, identity.PermRuntimeJudgmentRead))
 	mux.Handle("GET /api/v1/runtime/detection-feedback-candidates", s.wrap(s.handleDetectionFeedbackCandidates, identity.PermRuntimeJudgmentRead))
 	mux.Handle("GET /api/v1/runtime/detection-findings", s.wrap(s.handleListDetectionFindings, identity.PermRuntimeJudgmentRead))
@@ -292,6 +300,8 @@ func NewRouter(opts Options) http.Handler {
 
 	// Audit.
 	mux.Handle("GET /api/v1/audit", s.wrap(s.handleListAudit, identity.PermAuditRead))
+	// Scheduled chain verification status (in-memory, reset to unknown on restart).
+	mux.Handle("GET /api/v1/audit/integrity", s.wrap(s.handleAuditIntegrity, identity.PermAuditRead))
 	// Append-only ledger: seq-paged events, range verification and a bounded
 	// synchronous JSONL export. The legacy audit_records listing stays above.
 	mux.Handle("GET /api/v1/audit/events", s.wrap(s.handleListAuditEvents, identity.PermAuditRead))
@@ -313,6 +323,8 @@ func NewRouter(opts Options) http.Handler {
 	// Approval registry: request, approve/deny and revoke short-lived grants.
 	if opts.Approvals != nil {
 		mux.Handle("GET /api/v1/approval-requests", s.wrap(s.handleListApprovalRequests, identity.PermApprovalsRead))
+		// Bottleneck/abuse metrics: counts, ratios and latency, never reason text.
+		mux.Handle("GET /api/v1/approval-requests/metrics", s.wrap(s.handleApprovalMetrics, identity.PermApprovalsRead))
 		mux.Handle("POST /api/v1/approval-requests", s.wrap(s.handleCreateApprovalRequest, identity.PermActionsIssue))
 		mux.Handle("POST /api/v1/approval-requests/{id}/approve", s.wrap(s.handleApproveApprovalRequest, identity.PermApprovalsGrant))
 		mux.Handle("POST /api/v1/approval-requests/{id}/deny", s.wrap(s.handleDenyApprovalRequest, identity.PermApprovalsGrant))

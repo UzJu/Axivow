@@ -10,7 +10,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/toolgrant"
 )
 
-// 注意：本文件是 PostgreSQL 集成测试，依赖 00075 迁移和共享测试库
+// 注意：本文件是 PostgreSQL 集成测试，依赖 00075/00077 迁移和共享测试库
 // axivow_test。运行会 DROP 并重建 public schema，必须与并行任务串行执行。
 // 本任务只编译，不执行。
 
@@ -32,8 +32,8 @@ func TestToolGrantLifecycle(t *testing.T) {
 		Principal:      toolgrant.Principal{Type: toolgrant.PrincipalAgent, ID: toolGrantTestAgent},
 		Product:        "claude-code",
 		ToolPattern:    "mcp__github__*",
-		AllowedActions: []toolgrant.Action{toolgrant.ActionExecute},
-		ResourceScope:  toolgrant.ResourceScope{Paths: []string{"/workspace/"}, Hosts: []string{"api.example.com"}},
+		AllowedActions: []toolgrant.Action{toolgrant.ActionExecute, toolgrant.ActionDataEgress},
+		ResourceScope:  toolgrant.ResourceScope{Paths: []string{"/workspace/"}, Hosts: []string{"api.example.com"}, DataClasses: []string{"credential", "source_code"}},
 		Constraints:    toolgrant.Constraints{MaxBytes: 4096, TTLSeconds: 900, ApprovalRequired: true},
 		Source:         toolgrant.SourcePolicy,
 		ExpiresAt:      &expires,
@@ -45,8 +45,8 @@ func TestToolGrantLifecycle(t *testing.T) {
 		Principal:      toolgrant.Principal{Type: toolgrant.PrincipalAgent, ID: toolGrantTestAgent},
 		Product:        "claude-code",
 		ToolPattern:    "mcp__github__*",
-		AllowedActions: []toolgrant.Action{toolgrant.ActionExecute},
-		ResourceScope:  toolgrant.ResourceScope{Paths: []string{"/workspace/"}, Hosts: []string{"api.example.com"}},
+		AllowedActions: []toolgrant.Action{toolgrant.ActionExecute, toolgrant.ActionDataEgress},
+		ResourceScope:  toolgrant.ResourceScope{Paths: []string{"/workspace/"}, Hosts: []string{"api.example.com"}, DataClasses: []string{"credential", "source_code"}},
 		Constraints:    toolgrant.Constraints{MaxBytes: 4096, TTLSeconds: 900, ApprovalRequired: true},
 		Source:         toolgrant.SourcePolicy,
 		ExpiresAt:      &expires,
@@ -61,8 +61,9 @@ func TestToolGrantLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if got.ToolPattern != "mcp__github__*" || len(got.AllowedActions) != 1 ||
+	if got.ToolPattern != "mcp__github__*" || len(got.AllowedActions) != 2 ||
 		!reflect.DeepEqual(got.ResourceScope.Paths, []string{"/workspace/"}) ||
+		!reflect.DeepEqual(got.ResourceScope.DataClasses, []string{"credential", "source_code"}) ||
 		got.Constraints.MaxBytes != 4096 || !got.Constraints.ApprovalRequired {
 		t.Fatalf("Get = %#v", got)
 	}

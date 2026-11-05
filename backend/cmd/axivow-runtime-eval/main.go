@@ -31,8 +31,12 @@ func main() {
 		gate             = flag.Bool("gate", false, "按 operating point 执行门禁")
 		out              = flag.String("out", "", "报告输出文件；为空写 stdout")
 		writePath        = flag.String("write-corpus", "", "把内置完整语料写入目录后退出")
+		writeAdaptive    = flag.String("write-adaptive-corpus", "", "把自适应/绕过语料写入目录后退出")
 		reportPath       = flag.String("report", "", "只校验已生成的 JSON 报告，不重新调用模型")
 		externalPath     = flag.String("external", "", "加载归一化外部 benchmark JSONL（AgentDojo 等）")
+		externalDir      = flag.String("external-dir", "", "加载目录下全部归一化外部 JSONL，仅评测外部语料（不与自建语料混算）")
+		externalSplit    = flag.String("external-split", "auto", "外部语料划分：auto|dev|heldout")
+		adaptive         = flag.Bool("adaptive", false, "运行自适应/绕过语料，报告 split=adaptive 且仅报告不参与 full 门禁")
 		appendExternal   = flag.String("append-external", "", "把归一化外部 benchmark JSONL 追加到语料并写出合并结果")
 		appendSplit      = flag.String("append-split", "heldout", "追加 case 的划分：dev|heldout|空（保留原值）")
 		appendTier       = flag.String("append-tier", "full", "追加 case 的 tier 标记：smoke|core|extended|full|空")
@@ -112,6 +116,13 @@ func main() {
 		return
 	}
 
+	if *writeAdaptive != "" {
+		if err := writeAdaptiveCorpus(*writeAdaptive); err != nil {
+			fail(err)
+		}
+		return
+	}
+
 	if *appendExternal != "" {
 		if *appendOut == "" {
 			fail(fmt.Errorf("-append-external 需要 -append-out 指定输出文件，避免覆盖原语料"))
@@ -147,17 +158,49 @@ func main() {
 		return
 	}
 
-	corpus, err := loadCorpus(*corpusPath)
-	if err != nil {
-		fail(err)
+	if *adaptive && (*externalPath != "" || *externalDir != "") {
+		fail(fmt.Errorf("-adaptive 不能与 -external/-external-dir 同时使用"))
 	}
-	if *externalPath != "" {
-		externalCases, externalErr := external.LoadJSONL(*externalPath)
+	if *externalPath != "" && *externalDir != "" {
+		fail(fmt.Errorf("-external 与 -external-dir 只能选择一个"))
+	}
+	var corpus runtimeeval.Corpus
+	corpusName := "builtin"
+	switch {
+	case *adaptive:
+		corpus = runtimeeval.AdaptiveCorpus()
+		corpusName = "adaptive"
+		*tier = "adaptive"
+	case *externalDir != "":
+		externalCases, _, externalErr := external.LoadDir(*externalDir, external.AppendOptions{Split: *externalSplit})
 		if externalErr != nil {
 			fail(externalErr)
 		}
-		corpus.Cases = externalCases
-		corpus.Version = "external-smoke"
+		corpus = runtimeeval.Corpus{
+			Version:     "external-dir",
+			Description: "external corpus: " + *externalDir,
+			Cases:       externalCases,
+		}
+		corpusName = "external-dir:" + filepath.Base(strings.TrimRight(*externalDir, string(filepath.Separator)))
+	default:
+		var err error
+		corpus, err = loadCorpus(*corpusPath)
+		if err != nil {
+			fail(err)
+		}
+		if *externalPath != "" {
+			rows, rowsErr := external.LoadRows(*externalPath)
+			if rowsErr != nil {
+				fail(rowsErr)
+			}
+			externalCases, _, appendErr := external.Append(nil, rows, external.AppendOptions{Split: *externalSplit})
+			if appendErr != nil {
+				fail(appendErr)
+			}
+			corpus.Cases = externalCases
+			corpus.Version = "external-smoke"
+			corpusName = "external:" + filepath.Base(*externalPath)
+		}
 	}
 	if errs := runtimeeval.Validate(corpus.Cases); len(errs) > 0 {
 		for _, item := range errs {
@@ -180,6 +223,11 @@ func main() {
 	}
 	if *maxCases > 0 && len(cases) > *maxCases {
 		cases = cases[:*maxCases]
+	}
+	corpusKind, sourceCounts := corpusIdentity(cases)
+	split := eval.SplitAll
+	if *adaptive {
+		split = eval.SplitAdaptive
 	}
 
 	cfg, err := config.Load(*configPath)
@@ -233,12 +281,18 @@ func main() {
 
 	heldOutPart := runtimeeval.HeldOut(corpus.Cases)
 	evalOptions := eval.EvalOptions{
-		Split:              eval.SplitAll,
+		Split:              split,
+		CorpusVersion:      corpus.Version,
+		CorpusKind:         corpusKind,
+		CorpusName:         corpusName,
+		Sources:            sourceCounts,
+		GateMode:           eval.GateModeForSplit(split),
 		HeldOutFingerprint: runtimeeval.HeldOutFingerprint(corpus.Cases),
 		HeldOutCases:       len(heldOutPart),
 	}
 	if *heldoutOnly {
 		evalOptions.Split = eval.SplitHeldOut
+		evalOptions.GateMode = eval.GateModeReportOnly
 	}
 
 	var results []eval.Report
@@ -330,6 +384,39 @@ func writeCorpus(dir string) error {
 	}
 	corpus := runtimeeval.BuiltinCorpus()
 	return writeCorpusFile(filepath.Join(dir, "full.json"), corpus)
+}
+
+func writeAdaptiveCorpus(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	corpus := runtimeeval.AdaptiveCorpus()
+	return writeCorpusFile(filepath.Join(dir, "adaptive.json"), corpus)
+}
+
+// corpusIdentity classifies the evaluated cases so a report never presents a
+// mixed corpus as an external benchmark score. Self-authored cases have an
+// empty Source; imported cases carry a normalized benchmark name.
+func corpusIdentity(cases []runtimeeval.Case) (string, map[string]int) {
+	sources := map[string]int{}
+	authored, imported := 0, 0
+	for _, c := range cases {
+		if c.Source == "" {
+			sources["self_authored"]++
+			authored++
+			continue
+		}
+		sources[c.Source]++
+		imported++
+	}
+	switch {
+	case imported == 0:
+		return eval.CorpusKindSelfAuthored, sources
+	case authored == 0:
+		return eval.CorpusKindExternal, sources
+	default:
+		return eval.CorpusKindMixed, sources
+	}
 }
 
 func writeCorpusFile(path string, corpus runtimeeval.Corpus) error {

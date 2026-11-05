@@ -3,6 +3,7 @@ package httptransport
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -189,6 +190,57 @@ func TestRevokeToolGrantIdempotentAndConflict(t *testing.T) {
 		toolGrantRequest(http.MethodPost, "/api/v1/tool-grants/grant-1/revoke", "", identity.RoleSecurityAdmin, "user-a"))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("未知 grant status = %d，期望 404", rec.Code)
+	}
+}
+
+func TestCreateToolGrantMapsDataClasses(t *testing.T) {
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	svc := &fakeToolGrantHTTP{createFn: func(_ context.Context, orgID, createdBy string, in toolgrant.CreateInput) (toolgrant.Grant, error) {
+		grant := sampleToolGrant(now)
+		grant.ResourceScope = in.ResourceScope
+		return grant, nil
+	}}
+	s := newToolGrantServer(svc)
+	rec := httptest.NewRecorder()
+	s.handleCreateToolGrant(rec, toolGrantRequest(http.MethodPost, "/api/v1/tool-grants",
+		`{"principal_type":"agent","principal_id":"install-1","product":"claude-code","tool_pattern":"mcp__http__*","allowed_actions":["data:egress"],"resource_scope":{"hosts":["api.example.com"],"data_classes":["credential","source_code"]}}`,
+		identity.RoleSecurityAdmin, "user-a"))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(svc.lastInput.AllowedActions) != 1 || svc.lastInput.AllowedActions[0] != toolgrant.ActionDataEgress {
+		t.Fatalf("allowed_actions = %#v", svc.lastInput.AllowedActions)
+	}
+	if len(svc.lastInput.ResourceScope.DataClasses) != 2 || len(svc.lastInput.ResourceScope.Hosts) != 1 {
+		t.Fatalf("resource_scope = %#v", svc.lastInput.ResourceScope)
+	}
+	var body struct {
+		ResourceScope struct {
+			DataClasses []string `json:"data_classes"`
+		} `json:"resource_scope"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(body.ResourceScope.DataClasses) != 2 {
+		t.Fatalf("响应缺少 data_classes: %s", rec.Body.String())
+	}
+}
+
+func TestCreateToolGrantRejectsUnknownDataClass(t *testing.T) {
+	svc := &fakeToolGrantHTTP{createFn: func(context.Context, string, string, toolgrant.CreateInput) (toolgrant.Grant, error) {
+		return toolgrant.Grant{}, fmt.Errorf("%w: data_class 未知", toolgrant.ErrInvalidInput)
+	}}
+	s := newToolGrantServer(svc)
+	rec := httptest.NewRecorder()
+	s.handleCreateToolGrant(rec, toolGrantRequest(http.MethodPost, "/api/v1/tool-grants",
+		`{"principal_type":"agent","principal_id":"install-1","product":"claude-code","tool_pattern":"read","allowed_actions":["read"],"resource_scope":{"data_classes":["bogus"]}}`,
+		identity.RoleSecurityAdmin, "user-a"))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d，期望 400: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "invalid_request") {
+		t.Fatalf("错误码 = %s", rec.Body.String())
 	}
 }
 

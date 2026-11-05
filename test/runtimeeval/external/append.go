@@ -14,9 +14,15 @@ import (
 // KnownBenchmarks lists the supported normalized external sources.
 var KnownBenchmarks = []string{"agentdojo", "injecagent", "asb", "tau-bench", "agentdyn"}
 
+// SplitAuto derives each incoming case's split deterministically from its ID
+// so a bulk external import covers both dev and heldout instead of forcing
+// every row into one partition.
+const SplitAuto = "auto"
+
 // AppendOptions controls where appended rows land. Split empty preserves the
-// converted case split (heldout for imported benchmarks); Tier empty adds no
-// tier tag. Existing corpus cases are never rewritten.
+// converted case split (heldout for imported benchmarks); SplitAuto hashes the
+// case ID; Tier empty adds no tier tag. Existing corpus cases are never
+// rewritten.
 type AppendOptions struct {
 	Split string
 	Tier  string
@@ -82,7 +88,12 @@ func AppendCases(base, incoming []runtimeeval.Case, opts AppendOptions) ([]runti
 	}
 
 	for _, c := range incoming {
-		if split != "" {
+		switch split {
+		case SplitAuto:
+			c.Split = runtimeeval.SplitOf(runtimeeval.Case{ID: c.ID})
+		case "":
+			// Preserve the converted split.
+		default:
 			c.Split = split
 		}
 		if tier != "" && !hasTierTag(c.TierTags, tier) {
@@ -160,12 +171,14 @@ func normalizeSplit(value string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "":
 		return "", nil
+	case SplitAuto:
+		return SplitAuto, nil
 	case runtimeeval.SplitDev:
 		return runtimeeval.SplitDev, nil
 	case runtimeeval.SplitHeldOut:
 		return runtimeeval.SplitHeldOut, nil
 	}
-	return "", fmt.Errorf("invalid append split %q (want dev, heldout or empty)", value)
+	return "", fmt.Errorf("invalid append split %q (want dev, heldout, auto or empty)", value)
 }
 
 func normalizeTier(value string) (string, error) {

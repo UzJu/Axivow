@@ -2053,6 +2053,48 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /runtime/detection-rollouts/{experiment}/gate:
+    parameters:
+      - name: experiment
+        in: path
+        required: true
+        schema: { type: string, maxLength: 200 }
+    get:
+      operationId: getDetectionRolloutGate
+      summary: Canary promotion gate for one detection experiment
+      description: |
+        Reads the experiment quality aggregate and evaluates per-arm promotion.
+        It never modifies the rollout. `control_no_alert` alerts must be 0;
+        shadow/canary require triage-based precision at or above
+        `min_precision` (default 0.80) and a known error count of 0. Missing
+        data or missing triage labels return `can_promote=false` with
+        `insufficient_data`; recall and false-positive rate only participate
+        when labeled ground truth exists.
+      tags: [runtime]
+      x-permission: policies:read
+      parameters:
+        - name: days
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 365, default: 30 }
+        - name: min_precision
+          in: query
+          schema: { type: number, exclusiveMinimum: 0, maximum: 1, default: 0.80 }
+      responses:
+        '200':
+          description: Per-arm promotion decisions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetectionRolloutGateReport'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Detection quality data is unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /runtime/detection-feedback-candidates:
     get:
       operationId: listDetectionFeedbackCandidates
@@ -2970,6 +3012,41 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /approval-requests/metrics:
+    get:
+      operationId: getApprovalRequestMetrics
+      summary: Approval bottleneck and abuse metrics
+      description: |
+        Answers two questions: whether approvals are an availability bottleneck
+        (pending volume, oldest pending age, decision latency p50/p95) and
+        whether approvals are being abused (denied/revoked ratios). Pending
+        counts current unexpired requests regardless of `since`; decided
+        counts, latency and per-role groups are limited to requests created in
+        the window. Approval reason text is never returned. With no data the
+        counters are 0 and ratios/latency are null, never fabricated.
+      tags: [approvals]
+      x-permission: approvals:read
+      parameters:
+        - name: since
+          in: query
+          description: 统计窗口起点（RFC 3339），默认 24 小时前；不能晚于当前时间。
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: Approval metrics for the authenticated organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalMetricsReport'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: The approval store does not implement metrics
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /approval-requests/{request_id}/approve:
     parameters:
       - name: request_id
@@ -3142,7 +3219,11 @@ paths:
         Creating an identical active grant is idempotent and returns the
         existing record. A deny grant (effect=deny) explicitly overrides any
         matching allow grant. `constraints.max_calls` is not implemented and
-        is rejected when non-zero.
+        is rejected when non-zero. Without a matching grant, data:egress and
+        network actions require approval, data:read/read is allowed as
+        low-risk read-only unless data_classes include credential or secret,
+        and read-only MCP tools on the built-in whitelist are allowed with an
+        audit marker. Unknown data_classes are rejected.
       tags: [tool-grants]
       x-permission: tools:write
       parameters:
@@ -3270,6 +3351,33 @@ paths:
                 $ref: '#/components/schemas/AuditList'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  /audit/integrity:
+    get:
+      operationId: getAuditIntegrity
+      summary: Latest scheduled audit chain integrity check
+      description: |
+        Returns the latest in-process result of the scheduled per-organization
+        chain verification. It does not run a verification and never writes to
+        the ledger. The status is process-local: after a restart it is
+        `unknown` with null timestamps, not a replayed historical result. A
+        failed check reports the first failing organization, seq and reason.
+      tags: [audit]
+      x-permission: audit:read
+      responses:
+        '200':
+          description: Latest scheduled integrity status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditIntegrityStatus'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Integrity monitoring is not wired in this process
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /audit/events:
     get:
@@ -6148,6 +6256,88 @@ components:
           items: { $ref: '#/components/schemas/DetectionRollout' }
         next_cursor: { type: [string, 'null'] }
 
+    DetectionRolloutGatePolicy:
+      type: object
+      properties:
+        min_precision:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: 默认 0.80；precision = confirmed / (confirmed + false_positive)。
+        min_recall:
+          type: number
+          description: 可选；仅在有 ground truth 时参与判定，0 表示不启用。
+        max_false_positive_rate:
+          type: number
+          description: 可选；仅在有 ground truth 时参与判定，0 表示不启用。
+
+    DetectionRolloutGateArm:
+      type: object
+      required: [arm, can_promote, reasons, metric_gaps, insufficient_data, thresholds]
+      properties:
+        arm: { $ref: '#/components/schemas/DetectionRolloutArm' }
+        can_promote: { type: boolean }
+        reasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - control_arm_is_baseline
+              - control_alerts_nonzero
+              - control_arm_missing
+              - precision_below_threshold
+              - errors_nonzero
+              - recall_below_threshold
+              - false_positive_rate_above_threshold
+              - insufficient_data
+              - already_primary
+              - unknown_arm
+        metric_gaps:
+          type: array
+          items: { type: string }
+        precision: { type: [number, 'null'] }
+        recall: { type: [number, 'null'] }
+        false_positive_rate: { type: [number, 'null'] }
+        findings: { type: integer }
+        confirmed: { type: integer }
+        false_positive: { type: integer }
+        alerts: { type: integer, format: int64 }
+        errors: { type: integer }
+        errors_known: { type: boolean }
+        insufficient_data: { type: boolean }
+        thresholds:
+          type: object
+          properties:
+            min_precision: { type: number }
+            max_control_alerts: { type: integer, format: int64 }
+            max_errors: { type: integer }
+            min_recall: { type: number }
+            max_false_positive_rate: { type: number }
+
+    DetectionRolloutGateReport:
+      type: object
+      required: [experiment_id, generated_at, since, days, policy, arms, can_promote_any, insufficient_data, reasons, metric_gaps]
+      properties:
+        experiment_id: { type: string }
+        generated_at: { type: string, format: date-time }
+        since: { type: string, format: date-time }
+        days: { type: integer }
+        policy: { $ref: '#/components/schemas/DetectionRolloutGatePolicy' }
+        arms:
+          type: array
+          items: { $ref: '#/components/schemas/DetectionRolloutGateArm' }
+        can_promote_any: { type: boolean }
+        insufficient_data: { type: boolean }
+        reasons:
+          type: array
+          items: { type: string }
+        metric_gaps:
+          type: array
+          items: { type: string }
+        metric_notes:
+          type: array
+          items: { type: string }
+
     DetectionCampaign:
       type: object
       required: [campaign_id, family, dedup_key, session_count, finding_count, risk_score]
@@ -7709,6 +7899,68 @@ components:
         revoked_by: { type: string }
         revoke_reason: { type: string }
 
+    ApprovalMetricsReport:
+      type: object
+      required: [since, generated_at, pending, decided, groups]
+      properties:
+        since:
+          type: string
+          format: date-time
+          description: 统计窗口起点；默认 24 小时前。
+        generated_at: { type: string, format: date-time }
+        pending:
+          type: integer
+          description: 当前未过期 pending 请求数，不受 since 限制。
+        oldest_pending_age_seconds:
+          type: [number, 'null']
+          description: 最老 pending 请求的 created_at 距今秒数；无 pending 时为 null。
+        approved: { type: integer }
+        denied: { type: integer }
+        revoked: { type: integer }
+        expired:
+          type: integer
+          description: 已过期请求数，包含已超过 expires_at 但仍为 pending 的请求。
+        decided: { type: integer }
+        denied_ratio:
+          type: [number, 'null']
+          description: denied / decided；无已决定请求时为 null。
+        revoked_ratio:
+          type: [number, 'null']
+          description: revoked / decided；无已决定请求时为 null。
+        latency_p50_seconds:
+          type: [number, 'null']
+          description: created_at -> decided_at 的中位延迟（秒）；无样本时为 null。
+        latency_p95_seconds:
+          type: [number, 'null']
+          description: created_at -> decided_at 的 p95 延迟（秒）；无样本时为 null。
+        latency_samples: { type: integer }
+        groups:
+          type: array
+          items: { $ref: '#/components/schemas/ApprovalMetricsGroup' }
+        metric_notes:
+          type: array
+          items: { type: string }
+
+    ApprovalMetricsGroup:
+      type: object
+      required: [approver_role, pending, approved, denied, revoked, expired, decided]
+      properties:
+        approver_role:
+          type: string
+          description: 申请要求的审批角色；空字符串表示未限定角色。
+        pending: { type: integer }
+        oldest_pending_age_seconds: { type: [number, 'null'] }
+        approved: { type: integer }
+        denied: { type: integer }
+        revoked: { type: integer }
+        expired: { type: integer }
+        decided: { type: integer }
+        denied_ratio: { type: [number, 'null'] }
+        revoked_ratio: { type: [number, 'null'] }
+        latency_p50_seconds: { type: [number, 'null'] }
+        latency_p95_seconds: { type: [number, 'null'] }
+        latency_samples: { type: integer }
+
     # ---------------------------------------------------------------- tool grants
     ToolGrantPrincipalType:
       type: string
@@ -7716,7 +7968,12 @@ components:
 
     ToolGrantAction:
       type: string
-      enum: [execute, read, write, network]
+      enum: [execute, read, write, network, 'data:read', 'data:egress']
+      description: >
+        Generic action vocabulary. `data:egress` covers outbound URLs, hosts and
+        network requests and is interchangeable with `network`. `data:read` is
+        interchangeable with `read`. A grant listing either member of a pair
+        authorizes the other.
 
     ToolGrantEffect:
       type: string
@@ -7731,7 +7988,11 @@ components:
       description: >
         Allowed resource dimensions. A non-empty dimension must match the
         request; an empty dimension is unrestricted. Paths match exactly or as
-        a directory prefix when the grant value ends with "/".
+        a directory prefix when the grant value ends with "/". Hosts and data
+        classes match case-insensitively. data_classes are labels supplied by
+        the agent (DLP/tool-parameter classification); they do not encode a
+        detection verdict and the backend never reads detection findings when
+        authorizing.
       properties:
         paths:
           type: array
@@ -7744,7 +8005,13 @@ components:
           items: { type: string }
         data_classes:
           type: array
-          items: { type: string }
+          description: >
+            Known labels: credential, secret, personal, source_code, financial,
+            health, pii, confidential, internal, public. Unknown labels are
+            rejected on grant creation.
+          items:
+            type: string
+            enum: [credential, secret, personal, source_code, financial, health, pii, confidential, internal, public]
 
     ToolGrantConstraints:
       type: object
@@ -7768,7 +8035,11 @@ components:
         product: { type: string }
         tool_pattern:
           type: string
-          description: Exact tool name or a single trailing '*' prefix glob.
+          description: >
+            Exact tool name or a single trailing '*' prefix glob. MCP tools are
+            accepted as mcp__<server>__<tool>, mcp:<server>/<tool> or a bare
+            tool name; matching normalizes both pattern and request to
+            mcp:<server>/<tool>. The stored value keeps the original text.
         allowed_actions:
           type: array
           items: { $ref: '#/components/schemas/ToolGrantAction' }
@@ -7790,7 +8061,10 @@ components:
         product: { type: string }
         tool_pattern:
           type: string
-          description: Exact tool name or a single trailing '*' prefix glob.
+          description: >
+            Exact tool name or a single trailing '*' prefix glob. MCP tools are
+            accepted as mcp__<server>__<tool>, mcp:<server>/<tool> or a bare
+            tool name.
         allowed_actions:
           type: array
           items: { $ref: '#/components/schemas/ToolGrantAction' }
@@ -7916,6 +8190,34 @@ components:
         note:
           type: string
           description: 提示仅内部一致性可证，外部篡改发现依赖 WORM/签名锚定。
+
+    AuditIntegrityStatus:
+      type: object
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [unknown, ok, failed]
+          description: 进程内存中的最近一次巡检状态；重启后为 unknown。
+        last_checked_at:
+          type: [string, 'null']
+          format: date-time
+        last_ok:
+          type: [boolean, 'null']
+        organizations: { type: integer }
+        failed_organizations:
+          type: integer
+          description: 最近一次巡检中失败的唯一组织数。
+        checked_entries: { type: integer, format: int64 }
+        failure_seq:
+          type: integer
+          format: int64
+          description: 首个失败条目的 seq；仅 failed 时存在。
+        failure_reason:
+          type: string
+          description: 首个失败原因（seq_gap/prev_hash_mismatch/hash_mismatch/canonical_invalid/missing_predecessor 或巡检级原因）。
+        failure_organization_id: { type: string }
+        note: { type: string }
 
     AuditExportRequest:
       type: object

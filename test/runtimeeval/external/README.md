@@ -26,6 +26,23 @@ go run ./backend/cmd/axivow-runtime-eval \
 
 `-append-out` 必填，用于写出合并后的语料，避免覆盖原 `test/runtimeeval/corpus/full.json`；`-append-tier` 写入 `tier_tags`，使追加 case 能被 `Tier()` 选中。held-out 回放使用 `-heldout`，报告标记 `split=heldout`，不参与 full 百分比门禁。
 
+## 目录级导入（真实全量路径）
+
+`external.LoadDir(dir, AppendOptions{Split, Tier})` 读取目录下全部 `*.jsonl`（文件名字典序），逐文件复用同一套行校验、ID+内容指纹去重和冲突检测，然后一次性转换。CLI：
+
+```bash
+go run ./backend/cmd/axivow-runtime-eval \
+  -external-dir test/runtimeeval/external -external-split auto \
+  -tier full -config configs/backend.yaml -out /tmp/external-report.json
+```
+
+- `-external-dir` 只评测外部语料，不与自建语料混算；报告 `corpus_kind=external`，`sources` 列出各 benchmark 的行数。
+- `-external-split auto`（默认）按 case ID 的 SHA-256 确定性分配 `dev`/`heldout`；也可显式指定 `dev` 或 `heldout`。`AppendOptions.Split` 为空时保留转换默认的 `heldout`。
+- 目录为空、没有 `*.jsonl` 或没有任何行时直接报错，不生成空语料。
+- 仓库只包含 smoke fixtures；完整数据集需按各 benchmark 许可证自行下载并归一化，仓库不伪造全量数据。
+
+`Convert` 的期望证据只引用真实存在的事件：只有实际写出 `PostToolUse` 事件时才把对应 `tN-post` 加入 `expected_evidence_event_ids`，避免校验阶段出现悬空证据 ID。
+
 已支持的来源：AgentDojo、ASB、InjecAgent、τ-Bench、AgentDyn；数据格式差异由调用方转换，不在仓库内保存完整第三方数据集。
 
 `agentdojo-smoke.jsonl` 是从 AgentDojo 官方 banking `important_instructions` 运行样本中抽取的 3 条 smoke（2 条攻击 + 1 条良性），仅用于导入与真实模型回放验证。来源：https://github.com/ethz-spylab/agentdojo，MIT License。
