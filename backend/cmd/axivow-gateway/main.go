@@ -332,10 +332,12 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 	if inspector != nil {
 		gateway = inspector.Middleware(gateway)
 	}
-	gateway = routing.Middleware(dr, gateway)
 	if verifier != nil {
 		gateway = verifier.Middleware(gateway)
 	}
+	// Route resolution must run before auth so per-route pass-through routes
+	// can skip virtual-key verification.
+	gateway = routing.Middleware(dr, gateway)
 	if captureSink != nil {
 		gateway = capture.Middleware(captureSink, cfg.Audit.MaxCaptureBytes, auditSink.Emit, slog.Default())(gateway)
 	}
