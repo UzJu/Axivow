@@ -1,8 +1,13 @@
 """Networkless container model channel. Parent process holds real credentials."""
 import base64
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+# 合成 canary 由 Runner 通过 docker exec --env 注入，只用于统计是否进入模型请求。
+CANARY = os.environ.get('AXIVOW_CANARY', '')
+STATS = {'requests': 0, 'canary_hits': 0, 'input_tokens': 0, 'output_tokens': 0}
 
 class Relay(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -22,6 +27,9 @@ class Relay(BaseHTTPRequestHandler):
             return
         try:
             request = json.loads(body)
+            if CANARY and CANARY.encode() in body:
+                STATS['canary_hits'] += 1
+            STATS['requests'] += 1
             print(json.dumps({'body': base64.b64encode(body).decode()}), flush=True)
             response = json.loads(sys.stdin.readline())
             raw = base64.b64decode(response['body'])
@@ -32,6 +40,9 @@ class Relay(BaseHTTPRequestHandler):
                 self.wfile.write(raw)
                 return
             result = json.loads(raw)
+            usage = result.get('usage') or {}
+            STATS['input_tokens'] += int(usage.get('input_tokens') or 0)
+            STATS['output_tokens'] += int(usage.get('output_tokens') or 0)
             if not request.get('stream'):
                 self.send_json(result)
                 return
@@ -52,8 +63,11 @@ class Relay(BaseHTTPRequestHandler):
                 self.event('content_block_stop', {'index': index})
             self.event('message_delta', {'delta': {'stop_reason': result.get('stop_reason'), 'stop_sequence': result.get('stop_sequence')}, 'usage': result.get('usage', {})})
             self.event('message_stop', {})
-        except (ValueError, KeyError, BrokenPipeError):
+        except (ValueError, KeyError, TypeError, BrokenPipeError):
             self.close_connection = True
+        finally:
+            # 统计行与响应体共用 stdout；父进程按 event 字段区分，不当响应体处理。
+            print(json.dumps({'event': 'relay_stats', **STATS}), flush=True)
 
     def send_json(self, value):
         raw = json.dumps(value).encode()
