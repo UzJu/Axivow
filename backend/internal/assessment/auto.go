@@ -20,6 +20,7 @@ type AutoPolicy struct {
 	SemanticVersion string
 	PromptVersion   string
 	ModelDigest     string
+	ModelRevision   string
 	ModelProfile    string
 }
 
@@ -127,6 +128,9 @@ func NewAutoRunEnqueuer(store AutoRunStore, policy AutoPolicy, cfg AutoEnqueuerC
 
 // Enqueue uses the policy the enqueuer was constructed with.
 func (e *AutoRunEnqueuer) Enqueue(ctx context.Context, orgID string, versionIDs []string, origin string) error {
+	if e == nil {
+		return nil
+	}
 	return e.EnqueueWithPolicy(ctx, orgID, versionIDs, origin, e.policy)
 }
 
@@ -155,14 +159,38 @@ func (e *AutoRunEnqueuer) EnqueueWithPolicy(ctx context.Context, orgID string, v
 		}
 	}
 	revision := policy.Revision()
+	cfg := e.requestConfig(policy)
 	var errs []error
 	for _, versionID := range versionIDs {
 		hash := AutoRequestHash(revision, versionID, policy.Detectors)
-		if _, err := e.store.CreateAutoRun(ctx, orgID, versionID, hash, revision, origin, policy.Detectors, e.cfg.RequestConfig); err != nil {
+		if _, err := e.store.CreateAutoRun(ctx, orgID, versionID, hash, revision, origin, policy.Detectors, cfg); err != nil {
 			errs = append(errs, fmt.Errorf("assessment: auto run for version %s: %w", versionID, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// requestConfig 把策略中的当前模型绑定合并进调用方配置，使自动 run 在创建
+// 时即可执行 AI 阶段（模型配置未变更），而不是必然 inconclusive。调用方提供
+// 的其它字段（如沙箱策略修订）保留。
+func (e *AutoRunEnqueuer) requestConfig(policy AutoPolicy) RequestConfig {
+	cfg := e.cfg.RequestConfig
+	if !policy.Has("ai") {
+		return cfg
+	}
+	if policy.ModelDigest != "" {
+		cfg.ModelDigest = policy.ModelDigest
+	}
+	if policy.ModelRevision != "" {
+		cfg.ModelRevision = policy.ModelRevision
+	}
+	if policy.ModelProfile != "" {
+		cfg.ModelProfile = policy.ModelProfile
+	}
+	if policy.PromptVersion != "" {
+		cfg.PromptRevision = policy.PromptVersion
+	}
+	return cfg
 }
 
 func sortedCopy(items []string) []string {
