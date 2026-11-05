@@ -2021,12 +2021,17 @@ paths:
       summary: Create or update a detection rollout experiment
       description: |
         Rollouts assign a stable bucket (`sha256(org + native_session_id +
-        experiment_id)`) to an arm. `control_no_alert` records findings without
-        alerting or enforcement; `shadow` may alert with `shadow=true` but
-        never blocks; `canary` enforces only for the configured percentage;
-        `primary` alerts and enforces. Lowering an arm is the first rollback
-        step and takes effect for subsequent judgments; already produced
-        findings keep their original `experiment_id`/`arm`.
+        experiment_id)`) to an arm. Each arm covers the inclusive range
+        `bucket_start`..`bucket_end` (0-99) inside one experiment/scope, so
+        control_no_alert, shadow, canary and primary can coexist by splitting
+        the bucket space. Ranges that overlap another arm in the same
+        experiment/scope are rejected with 409 `rollout_bucket_overlap`
+        instead of silently overwriting it. `control_no_alert` records findings
+        without alerting or enforcement; `shadow` may alert with `shadow=true`
+        but never blocks; `canary` enforces only for the configured percentage
+        within its range; `primary` alerts and enforces. Lowering an arm is the
+        first rollback step and takes effect for subsequent judgments; already
+        produced findings keep their original `experiment_id`/`arm`.
       tags: [runtime]
       x-permission: policies:draft
       parameters:
@@ -2089,6 +2094,11 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Experiment does not exist (experiment_not_found)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '503':
           description: Detection quality data is unavailable
           content:
@@ -6204,6 +6214,16 @@ components:
           $ref: '#/components/schemas/DetectionRolloutScopeKind'
         scope_value: { type: string }
         arm: { $ref: '#/components/schemas/DetectionRolloutArm' }
+        bucket_start:
+          type: integer
+          minimum: 0
+          maximum: 99
+          description: 该 arm 覆盖的稳定分桶起点（含）。
+        bucket_end:
+          type: integer
+          minimum: 0
+          maximum: 99
+          description: 该 arm 覆盖的稳定分桶终点（含）。
         percentage:
           type: integer
           minimum: 0
@@ -6232,6 +6252,18 @@ components:
           $ref: '#/components/schemas/DetectionRolloutScopeKind'
         scope_value: { type: string, maxLength: 500 }
         arm: { $ref: '#/components/schemas/DetectionRolloutArm' }
+        bucket_start:
+          type: integer
+          minimum: 0
+          maximum: 99
+          default: 0
+          description: 该 arm 覆盖的稳定分桶起点（含）；同一 experiment/scope 内各 arm 不得重叠。
+        bucket_end:
+          type: integer
+          minimum: 0
+          maximum: 99
+          default: 99
+          description: 该 arm 覆盖的稳定分桶终点（含）；同一 experiment/scope 内各 arm 不得重叠。
         percentage:
           type: integer
           minimum: 0
