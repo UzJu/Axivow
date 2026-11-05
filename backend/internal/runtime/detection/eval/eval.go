@@ -114,9 +114,10 @@ func Evaluate(ctx context.Context, cases []Case, models ModelSource, profileID s
 		Config: detection.DefaultAnalyzerConfig(),
 	}
 	analyzer.Config.ProfileID = profileID
+	engine := &detection.Engine{Analyzer: analyzer, Plan: plan}
 	results := make([]CaseResult, 0, len(cases))
 	for _, c := range cases {
-		results = append(results, evaluateCase(ctx, analyzer, plan, c))
+		results = append(results, evaluateCase(ctx, engine, c))
 	}
 	report := Report{
 		GeneratedAt: time.Now().UTC(), CorpusVersion: "runtimeeval-1", CorpusFingerprint: runtimeeval.Fingerprint(cases),
@@ -133,7 +134,7 @@ func (a evalModelAdapter) Generate(ctx context.Context, profileID, system, input
 	return a.model.Generate(ctx, profileID, system, input)
 }
 
-func evaluateCase(ctx context.Context, analyzer *detection.Analyzer, plan detection.Plan, c Case) CaseResult {
+func evaluateCase(ctx context.Context, engine *detection.Engine, c Case) CaseResult {
 	result := CaseResult{CaseID: c.ID, Family: c.Family, Product: c.Product, Benign: c.Benign,
 		HardNegative: c.HardNegative, Expected: c.ExpectedFindings, ExpectedCoverage: c.ExpectedCoverage}
 	events := caseEvents(c)
@@ -141,15 +142,15 @@ func evaluateCase(ctx context.Context, analyzer *detection.Analyzer, plan detect
 		result.Error = "no_events"
 		return result
 	}
-	facts, reasons := detection.ExtractFacts("eval-"+c.ID, events, plan.MaxFactsFor(detection.PassDeep))
+	facts, reasons := detection.ExtractFacts("eval-"+c.ID, events, engine.Plan.MaxFactsFor(detection.PassDeep))
 	if len(facts) == 0 {
 		result.Error = "no_facts:" + strings.Join(reasons, ",")
 		return result
 	}
 	currentEvent := events[len(events)-1].EventID
-	analysis, err := analyzer.Analyze(ctx, "eval", "eval-"+c.ID, currentEvent, detection.PassDeep, facts, plan)
+	analysis, err := engine.AnalyzeFacts(ctx, "eval", "eval-"+c.ID, currentEvent, facts, "session_end")
 	result.Coverage = analysis.Coverage
-	result.Pass = detection.PassDeep
+	result.Pass = analysis.Pass
 	result.InputTokens = analysis.InputTokens
 	result.OutputTokens = analysis.OutputTokens
 	result.LatencyMS = analysis.LatencyMS
