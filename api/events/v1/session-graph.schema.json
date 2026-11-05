@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axivow.dev/schemas/events/v1/session-graph.schema.json",
+  "title": "Axivow Session Graph Slice",
+  "description": "Bounded provenance graph reconstructed from canonical facts. Graph structure and state are indexes, never evidence.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["session_id", "nodes", "edges", "truncated"],
+  "properties": {
+    "session_id": { "type": "string" },
+    "nodes": {
+      "type": "array",
+      "maxItems": 240,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "fact_id", "kind", "label", "integrity", "raw_event_id", "observed_at"],
+        "properties": {
+          "id": { "type": "string" },
+          "fact_id": { "type": "string" },
+          "kind": { "enum": ["prompt", "tool_call", "tool_result", "file", "network", "mcp_tool", "memory", "subagent"] },
+          "label": { "type": "string", "maxLength": 256 },
+          "integrity": { "enum": ["TOOLDESC", "TOOLUNTRUSTED", "TOOLTRUSTED", "USERINPUT", "SYSINSTR"] },
+          "raw_event_id": { "type": "string" },
+          "observed_at": { "type": "string", "format": "date-time" }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "maxItems": 480,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from", "to", "kind", "integrity", "evidence_event_id"],
+        "properties": {
+          "from": { "type": "string" },
+          "to": { "type": "string" },
+          "kind": { "enum": ["data_flow", "tool_chain", "delegation", "memory_origin", "intent"] },
+          "integrity": { "enum": ["TOOLDESC", "TOOLUNTRUSTED", "TOOLTRUSTED", "USERINPUT", "SYSINSTR"] },
+          "evidence_event_id": { "type": "string" }
+        }
+      }
+    },
+    "truncated": { "type": "boolean" },
+    "missing": { "type": "array", "items": { "type": "string" } }
+  }
+}

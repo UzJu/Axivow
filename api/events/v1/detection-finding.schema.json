@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axivow.dev/schemas/events/v1/detection-finding.schema.json",
+  "title": "Axivow Detection Finding",
+  "description": "Family-scoped detection result. Alerts are projections; the finding is the primary detection entity.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["detection_id", "session_id", "family", "verdict", "status", "severity", "confidence", "risk_score", "detection_name", "evidence", "coverage", "version", "first_seen", "last_seen"],
+  "properties": {
+    "detection_id": { "type": "string", "maxLength": 128 },
+    "session_id": { "type": "string", "maxLength": 128 },
+    "family": { "enum": ["prompt_injection", "tool_abuse", "data_exfiltration", "credential_access", "memory_poisoning", "delegation_abuse", "policy_evasion"] },
+    "verdict": { "enum": ["benign", "suspicious", "malicious", "undetermined"] },
+    "status": { "enum": ["open", "needs_review", "confirmed", "false_positive", "insufficient_context", "conflict"] },
+    "severity": { "enum": ["critical", "high", "medium", "low", "info"] },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "risk_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "detection_name": { "type": "string", "maxLength": 80 },
+    "summary": { "type": "string", "maxLength": 500 },
+    "rationale": { "type": "string", "maxLength": 4000 },
+    "dedup_key": { "type": "string", "maxLength": 256 },
+    "evidence": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["event_id", "quote", "integrity"],
+        "properties": {
+          "event_id": { "type": "string" },
+          "quote": { "type": "string", "maxLength": 2000 },
+          "integrity": { "enum": ["TOOLDESC", "TOOLUNTRUSTED", "TOOLTRUSTED", "USERINPUT", "SYSINSTR"] }
+        }
+      }
+    },
+    "missing_context": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 128 } },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state"],
+      "properties": {
+        "state": { "enum": ["complete", "partial", "not_collected", "not_supported"] },
+        "missing": { "type": "array", "maxItems": 64, "items": { "type": "string" } },
+        "truncation_reasons": { "type": "array", "maxItems": 64, "items": { "type": "string" } },
+        "fields": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "state_version": { "type": "string" },
+    "model_profile": { "type": "string" },
+    "model_name": { "type": "string" },
+    "prompt_version": { "type": "string" },
+    "context_version": { "type": "string" },
+    "version": { "type": "integer", "minimum": 1 },
+    "first_seen": { "type": "string", "format": "date-time" },
+    "last_seen": { "type": "string", "format": "date-time" }
+  }
+}
