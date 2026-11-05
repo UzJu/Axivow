@@ -72,27 +72,42 @@ func (s *fakeSandboxStore) ClaimSandboxTask(context.Context) (assessment.Sandbox
 	return s.task, s.claimErr
 }
 
-func (s *fakeSandboxStore) ReleaseSandboxTask(_ context.Context, _ assessment.SandboxTask, failures int, availableAt time.Time, reason string) error {
+func (s *fakeSandboxStore) ReleaseSandboxTask(ctx context.Context, _ assessment.SandboxTask, failures int, availableAt time.Time, reason string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.released = append(s.released, releaseCall{failures: failures, availableAt: availableAt, reason: reason})
 	return nil
 }
 
-func (s *fakeSandboxStore) CancelSandboxTask(_ context.Context, _ assessment.SandboxTask, reason string) error {
+func (s *fakeSandboxStore) CancelSandboxTask(ctx context.Context, _ assessment.SandboxTask, reason string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.cancelled = append(s.cancelled, reason)
 	return nil
 }
 
-func (s *fakeSandboxStore) SkipSandboxTask(_ context.Context, _ assessment.SandboxTask, reason string) error {
+func (s *fakeSandboxStore) SkipSandboxTask(ctx context.Context, _ assessment.SandboxTask, reason string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.skipped = append(s.skipped, reason)
 	return nil
 }
 
-func (s *fakeSandboxStore) FailSandboxTask(_ context.Context, _ assessment.SandboxTask, reason string) error {
+func (s *fakeSandboxStore) FailSandboxTask(ctx context.Context, _ assessment.SandboxTask, reason string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.failed = append(s.failed, reason)
 	return nil
 }
 
-func (s *fakeSandboxStore) FinishSandboxTask(_ context.Context, task assessment.SandboxTask, obs sandbox.Observation, findings []assessment.Finding, stage string, details map[string]any) error {
+func (s *fakeSandboxStore) FinishSandboxTask(ctx context.Context, task assessment.SandboxTask, obs sandbox.Observation, findings []assessment.Finding, stage string, details map[string]any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.finished = append(s.finished, finishCall{task: task, obs: obs, findings: findings, stage: stage, details: details})
 	return s.finishErr
 }
@@ -120,6 +135,7 @@ func (s *fakeSandboxStore) RunState(context.Context, string, string) (assessment
 type fakeSandboxRunner struct {
 	obs   sandbox.Observation
 	err   error
+	delay time.Duration
 	calls int
 	keys  []string
 }
@@ -127,6 +143,9 @@ type fakeSandboxRunner struct {
 func (r *fakeSandboxRunner) Evaluate(_ context.Context, key, _ string, _ []byte) (sandbox.Observation, error) {
 	r.calls++
 	r.keys = append(r.keys, key)
+	if r.delay > 0 {
+		time.Sleep(r.delay)
+	}
 	return r.obs, r.err
 }
 
@@ -577,6 +596,38 @@ func TestSandboxWorkerMissingRunnerFailsTask(t *testing.T) {
 	worker.processOne(context.Background())
 	if len(store.failed) != 1 || store.failed[0] != "runner_not_configured" {
 		t.Fatalf("failed = %+v, want runner_not_configured", store.failed)
+	}
+}
+
+func TestSandboxWorkerSlowRunnerDoesNotConsumeWriteBudget(t *testing.T) {
+	store := newFakeSandboxStore()
+	runner := &fakeSandboxRunner{
+		obs:   sandbox.Observation{State: "completed", ContentHash: "h"},
+		delay: 120 * time.Millisecond,
+	}
+	worker := newSandboxWorkerForTest(store, runner)
+	// 写超时远小于 Runner 执行时间：写上下文必须在执行结束后单独创建。
+	worker.writeTimeout = 20 * time.Millisecond
+	worker.processOne(context.Background())
+	if runner.calls != 1 {
+		t.Fatalf("runner calls = %d, want 1", runner.calls)
+	}
+	if len(store.finished) != 1 || store.finished[0].stage != "completed" {
+		t.Fatalf("finished = %+v, want persisted completion after long runner call", store.finished)
+	}
+	if len(store.released) != 0 || len(store.failed) != 0 {
+		t.Fatalf("write budget expired across runner call: released=%+v failed=%+v", store.released, store.failed)
+	}
+}
+
+func TestSandboxWorkerSlowRunnerFailureStillReleases(t *testing.T) {
+	store := newFakeSandboxStore()
+	runner := &fakeSandboxRunner{err: errors.New("runner exploded"), delay: 120 * time.Millisecond}
+	worker := newSandboxWorkerForTest(store, runner)
+	worker.writeTimeout = 20 * time.Millisecond
+	worker.processOne(context.Background())
+	if len(store.released) != 1 || store.released[0].failures != 1 || store.released[0].reason != "runner_unavailable" {
+		t.Fatalf("released = %+v, want failure release after long runner call", store.released)
 	}
 }
 
