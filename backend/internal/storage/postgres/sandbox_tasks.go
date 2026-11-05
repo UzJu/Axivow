@@ -43,9 +43,11 @@ RETURNING `+sandboxTaskColumns,
 	return task, err
 }
 
-// ClaimSandboxTask 领取下一条可执行任务并把对应 run 推进到 sandbox_running。
-// 已过租约的 running 任务可被重新领取，attempt 递增。租户由任务的
-// organization_id 携带，claim 本身是跨组织的 Worker 入口。
+// ClaimSandboxTask 领取下一条可执行任务并把对应 run 保持在/推进到
+// sandbox_running。已过租约的 running 任务可被重新领取（run 可能仍是
+// sandbox_running），attempt 递增使旧 attempt 的回写被栅栏拒绝；租约是唯一的
+// 活跃执行凭据。租户由任务的 organization_id 携带，claim 本身是跨组织的
+// Worker 入口。
 func (s *Store) ClaimSandboxTask(ctx context.Context) (assessment.SandboxTask, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -58,9 +60,10 @@ WITH picked AS (
   SELECT t2.id
   FROM sandbox_tasks t2
   JOIN assessment_runs r2 ON r2.id=t2.assessment_run_id
-  WHERE r2.state='sandbox_pending'
-    AND ((t2.state IN ('queued','retry_wait') AND t2.available_at<=now())
-      OR (t2.state='running' AND t2.lease_expires_at<now()))
+  WHERE ((t2.state IN ('queued','retry_wait') AND t2.available_at<=now()
+          AND r2.state='sandbox_pending')
+      OR (t2.state='running' AND t2.lease_expires_at<now()
+          AND r2.state IN ('sandbox_pending','sandbox_running')))
   ORDER BY t2.priority ASC, t2.available_at ASC, t2.created_at ASC
   LIMIT 1
   FOR UPDATE OF t2 SKIP LOCKED
@@ -80,7 +83,7 @@ RETURNING `+sandboxTaskColumnsT))
 
 	tag, err := tx.Exec(ctx, `
 UPDATE assessment_runs SET state='sandbox_running', claimed_at=now()
-WHERE id=$1 AND organization_id=$2 AND state='sandbox_pending'`, task.AssessmentRunID, task.OrganizationID)
+WHERE id=$1 AND organization_id=$2 AND state IN ('sandbox_pending','sandbox_running')`, task.AssessmentRunID, task.OrganizationID)
 	if err != nil {
 		return assessment.SandboxTask{}, err
 	}
@@ -174,4 +177,18 @@ SELECT execution_details FROM assessment_runs WHERE id=$1 AND organization_id=$2
 		return nil, err
 	}
 	return decodeStageStates(decodeExecutionDetails(raw)["stage_states"]), nil
+}
+
+// RunState 返回 run 当前状态，供 Worker 在执行不可信内容前确认 run 仍等待沙箱。
+func (s *Store) RunState(ctx context.Context, orgID, runID string) (assessment.RunState, error) {
+	var state string
+	err := s.pool.QueryRow(ctx, `
+SELECT state FROM assessment_runs WHERE id=$1 AND organization_id=$2`, runID, orgID).Scan(&state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", assessment.ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return assessment.RunState(state), nil
 }

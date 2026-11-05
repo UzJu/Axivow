@@ -41,6 +41,11 @@ type fakeSandboxStore struct {
 	stageStates    map[string]string
 	stageStatesErr error
 
+	runState    assessment.RunState
+	runStateErr error
+
+	finishErr error
+
 	released  []releaseCall
 	cancelled []string
 	skipped   []string
@@ -59,6 +64,7 @@ func newFakeSandboxStore() *fakeSandboxStore {
 		},
 		archive:     []byte("archive"),
 		stageStates: map[string]string{"static": "completed", "sandbox": "pending"},
+		runState:    assessment.RunSandboxRunning,
 	}
 }
 
@@ -88,7 +94,7 @@ func (s *fakeSandboxStore) FailSandboxTask(_ context.Context, _ assessment.Sandb
 
 func (s *fakeSandboxStore) FinishSandboxTask(_ context.Context, task assessment.SandboxTask, obs sandbox.Observation, findings []assessment.Finding, stage string, details map[string]any) error {
 	s.finished = append(s.finished, finishCall{task: task, obs: obs, findings: findings, stage: stage, details: details})
-	return nil
+	return s.finishErr
 }
 
 func (s *fakeSandboxStore) SkillArchiveByHash(context.Context, string, string) ([]byte, error) {
@@ -105,6 +111,10 @@ func (s *fakeSandboxStore) RunMaxSeverity(context.Context, string, string) (asse
 
 func (s *fakeSandboxStore) RunStageStates(context.Context, string, string) (map[string]string, error) {
 	return s.stageStates, s.stageStatesErr
+}
+
+func (s *fakeSandboxStore) RunState(context.Context, string, string) (assessment.RunState, error) {
+	return s.runState, s.runStateErr
 }
 
 type fakeSandboxRunner struct {
@@ -462,6 +472,111 @@ func TestSandboxWorkerIgnoresNoClaimableTask(t *testing.T) {
 	worker.processOne(context.Background())
 	if runner.calls != 0 || len(store.released) != 0 || len(store.finished) != 0 {
 		t.Fatal("no queued task must be a no-op")
+	}
+}
+
+func TestSandboxWorkerFinishFailureReleasesWithBackoff(t *testing.T) {
+	store := newFakeSandboxStore()
+	store.finishErr = errors.New("db write failed")
+	runner := &fakeSandboxRunner{obs: sandbox.Observation{State: "completed", ContentHash: "h"}}
+	worker := newSandboxWorkerForTest(store, runner)
+	worker.processOne(context.Background())
+	if len(store.finished) != 1 {
+		t.Fatalf("finished = %+v, want one attempt", store.finished)
+	}
+	if len(store.released) != 1 || store.released[0].reason != "finish_failed" || store.released[0].failures != 1 {
+		t.Fatalf("released = %+v, want finish_failed failure release", store.released)
+	}
+}
+
+func TestSandboxWorkerManualTaskBypassesDisabledSwitch(t *testing.T) {
+	store := newFakeSandboxStore()
+	store.settings.SandboxEnabled = false
+	store.task.Origin = "manual"
+	store.task.TriggerMode = "all"
+	runner := &fakeSandboxRunner{obs: sandbox.Observation{State: "completed", ContentHash: "h"}}
+	worker := newSandboxWorkerForTest(store, runner)
+	worker.processOne(context.Background())
+	if runner.calls != 1 {
+		t.Fatal("manual sandbox task must run even when the auto switch is disabled")
+	}
+	if len(store.cancelled) != 0 || len(store.finished) != 1 {
+		t.Fatalf("cancelled=%+v finished=%+v, want execution", store.cancelled, store.finished)
+	}
+}
+
+func TestSandboxWorkerManualTaskHonorsRiskTriggerMode(t *testing.T) {
+	store := newFakeSandboxStore()
+	store.settings.SandboxEnabled = false
+	store.settings.SandboxTrigger = "all"
+	store.task.Origin = "manual"
+	store.task.TriggerMode = "risk_findings"
+	store.settings.SandboxMinSeverity = assessment.SeverityHigh
+	store.maxSeverity = assessment.SeverityLow
+	runner := &fakeSandboxRunner{}
+	worker := newSandboxWorkerForTest(store, runner)
+	worker.processOne(context.Background())
+	if runner.calls != 0 {
+		t.Fatal("manual risk_findings task below threshold must not execute")
+	}
+	if len(store.skipped) != 1 {
+		t.Fatalf("skipped = %+v, want not_triggered", store.skipped)
+	}
+}
+
+func TestSandboxWorkerPreExecutionFailuresCapAtMaxAttempts(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*fakeSandboxStore)
+	}{
+		{"settings", func(s *fakeSandboxStore) { s.settingsErr = errors.New("db down") }},
+		{"archive", func(s *fakeSandboxStore) { s.archiveErr = errors.New("missing archive") }},
+		{"risk", func(s *fakeSandboxStore) {
+			s.settings.SandboxTrigger = "risk_findings"
+			s.maxSeverityErr = errors.New("db down")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeSandboxStore()
+			store.task.Failures = 2
+			tc.setup(store)
+			runner := &fakeSandboxRunner{}
+			worker := newSandboxWorkerForTest(store, runner)
+			worker.processOne(context.Background())
+			if len(store.failed) != 1 {
+				t.Fatalf("failed = %+v, want terminal failure at cap", store.failed)
+			}
+			if len(store.released) != 0 {
+				t.Fatalf("released = %+v, want no retry at cap", store.released)
+			}
+		})
+	}
+}
+
+func TestSandboxWorkerNonRunningRunCancelsWithoutExecuting(t *testing.T) {
+	for _, state := range []assessment.RunState{assessment.RunCancelled, assessment.RunCompleted, assessment.RunSandboxPending} {
+		t.Run(string(state), func(t *testing.T) {
+			store := newFakeSandboxStore()
+			store.runState = state
+			runner := &fakeSandboxRunner{}
+			worker := newSandboxWorkerForTest(store, runner)
+			worker.processOne(context.Background())
+			if runner.calls != 0 {
+				t.Fatal("runner must not execute when the run is not sandbox_running")
+			}
+			if len(store.cancelled) != 1 || len(store.finished) != 0 {
+				t.Fatalf("cancelled=%+v finished=%+v", store.cancelled, store.finished)
+			}
+		})
+	}
+}
+
+func TestSandboxWorkerMissingRunnerFailsTask(t *testing.T) {
+	store := newFakeSandboxStore()
+	worker := NewSandboxWorker(nil, store, nil, 1)
+	worker.processOne(context.Background())
+	if len(store.failed) != 1 || store.failed[0] != "runner_not_configured" {
+		t.Fatalf("failed = %+v, want runner_not_configured", store.failed)
 	}
 }
 
