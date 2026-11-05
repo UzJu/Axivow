@@ -223,7 +223,8 @@ func (e *Engine) verifySignals(ctx context.Context, sessionID string, facts []Fa
 	}
 	index := -1
 	for i := range findings {
-		if findings[i].DetectionID == top.DetectionID {
+		if findings[i].Family == top.Family && findings[i].RiskScore == top.RiskScore &&
+			findings[i].Verdict == top.Verdict {
 			index = i
 			break
 		}
