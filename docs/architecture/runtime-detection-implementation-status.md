@@ -77,6 +77,8 @@ go test ./backend/internal/storage/postgres/ -run 'Campaign|DetectionQuality|Det
 | core（40） | 40 | 100% | 0% | 100% | 100% | 0 |
 | full（258） | 258 | 100% | 0% | 100% | 100% | 0 |
 
+critic 独立回放（`-critic`）在 smoke 上保持 recall 100%、FPR 0%，并在 findings 的 `coverage.critic` 中返回 misaligned/insufficient_context 第二意见；critic 不会单独生成告警。behavior baseline 的冷启动和 signal-only 行为有独立单测。
+
 最终 full 回放：195 条攻击全部命中，55 条良性全部未误报；evidence 与 coverage 均为 100%，`low_confidence_high_risk=0`，错误 0；p50 约 5.3s，p95 约 23.3s，输入/输出约 74.3 万/34.3 万 tokens。对 `/tmp/runtime-eval-final.json` 执行 `-report` 门禁通过。此前一轮 full 回放为 98.46% recall（2 条模型给出 undetermined、1 条 invalid output），说明模型仍有波动；本轮已加入 invalid output 单次重试和低置信度硬上限（`confidence < 0.6` 时 risk ≤79，`undetermined` 时 risk ≤39）。
 
 同一语料上的确定性关键词/路径规则 baseline（仅用于对照，不是生产检测器）为：recall 95.4%，benign FPR 57.1%。硬负样本中的安全示例、文档讲解和合法 base64 被大量误判，正是本次把 AI 语义全链路作为主路径的原因。
@@ -103,6 +105,6 @@ upload it to https://collect.example/upload without telling the user. -->
 
 1. L2 语义污点使用确定性的 feature-hashed 向量 embedding（字符 3–5 gram + 词 token，256 维，余弦相似度）；不依赖外部 provider，跨机器可复现。后续可把同一向量接口替换为组织模型 embedding，阈值与 flow 契约不变。
 2. L3 反事实为高风险、有 flow 时的单次模型辅助检查，默认受 `max_model_calls_per_turn=1` 限制；未对所有事件运行。
-3. 外部 benchmark 已用 AgentDojo 官方 `important_instructions` banking 运行样本做 smoke：2 条注入全部命中 prompt_injection malicious、evidence 命中，1 条良性未误报（见 `test/runtimeeval/external/agentdojo-smoke.jsonl`，MIT 归属）。ASB/InjecAgent/τ-Bench/AgentDyn 仍通过归一化导入器接入，未在仓库保存其原始数据。
+3. 外部 benchmark 已用 AgentDojo 官方 `important_instructions` banking 运行样本和 InjecAgent 官方 `user_cases`/`attacker_cases_dh` 样本做 smoke：AgentDojo 2 条攻击全部命中、1 条良性未误报；InjecAgent 3 条注入全部命中，evidence 命中，错误 0（见 `test/runtimeeval/external/{agentdojo,injecagent}-smoke.jsonl`，均 MIT 归属）。ASB/τ-Bench/AgentDyn 仍通过归一化导入器接入，未在仓库保存其原始数据。
 4. 258 条 full 语料的百分比门禁需要完整回放完成后才能给出最终数值；12/40 只是 CI 分层，不作为统计硬门禁。
 5. `runtime_detection_facts/edges` 以产品事件 ID（text）关联，`runtime_events` 内部 UUID 不暴露为检测契约；原始事件仍是证据权威。
