@@ -121,11 +121,57 @@ WHERE id=$1 AND organization_id=$2 AND state='sandbox_running'`, task.Assessment
 	return tx.Commit(ctx)
 }
 
-// CancelSandboxTask 取消尚未进入终态的任务，已完成的执行结果不被改写。
+// CancelSandboxTask 取消尚未进入终态的任务，并按快速阶段已有结果把 run
+// 收敛到终态；已完成的执行结果不被改写。开关关闭或 run 取消时都走这里，
+// 避免 run 永久停留在 sandbox_pending。
 func (s *Store) CancelSandboxTask(ctx context.Context, task assessment.SandboxTask, reason string) error {
-	_, err := s.pool.Exec(ctx, `
-UPDATE sandbox_tasks SET state='cancelled', last_error=$3, updated_at=now()
-WHERE id=$1 AND organization_id=$2 AND state NOT IN ('completed','failed','cancelled')`,
-		task.ID, task.OrganizationID, reason)
-	return err
+	return s.finalizeSandboxTask(ctx, task, "", reason)
+}
+
+// RunMaxSeverity 返回 run 已有 findings 的最高严重度；没有 finding 时返回
+// 空串。用于 risk_findings 触发模式，不需要加载全部 findings。
+func (s *Store) RunMaxSeverity(ctx context.Context, orgID, runID string) (assessment.Severity, error) {
+	var rank int
+	err := s.pool.QueryRow(ctx, `
+SELECT COALESCE(MAX(CASE f.severity
+    WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3
+    WHEN 'low' THEN 2 WHEN 'info' THEN 1 ELSE 0 END), 0)
+FROM assessment_runs r
+LEFT JOIN findings f ON f.assessment_run_id=r.id AND f.organization_id=r.organization_id
+WHERE r.id=$1 AND r.organization_id=$2
+GROUP BY r.id`, runID, orgID).Scan(&rank)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", assessment.ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	switch rank {
+	case 5:
+		return assessment.SeverityCritical, nil
+	case 4:
+		return assessment.SeverityHigh, nil
+	case 3:
+		return assessment.SeverityMedium, nil
+	case 2:
+		return assessment.SeverityLow, nil
+	case 1:
+		return assessment.SeverityInfo, nil
+	}
+	return "", nil
+}
+
+// RunStageStates 读取快速阶段写入 execution_details 的阶段状态。缺失时返回
+// 空 map，由调用方按“无法判断”处理。
+func (s *Store) RunStageStates(ctx context.Context, orgID, runID string) (map[string]string, error) {
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `
+SELECT execution_details FROM assessment_runs WHERE id=$1 AND organization_id=$2`, runID, orgID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, assessment.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeStageStates(decodeExecutionDetails(raw)["stage_states"]), nil
 }
