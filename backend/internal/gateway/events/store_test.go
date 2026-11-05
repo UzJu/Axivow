@@ -13,3 +13,16 @@ func TestStoreList(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestStoreIsBounded(t *testing.T) {
+	s := NewStore()
+	for i := 0; i < maxStoreSize+25; i++ {
+		s.Write(Event{TraceID: "t"})
+	}
+	s.mu.RLock()
+	n := len(s.events)
+	s.mu.RUnlock()
+	if n != maxStoreSize {
+		t.Fatalf("store size = %d, want %d", n, maxStoreSize)
+	}
+}

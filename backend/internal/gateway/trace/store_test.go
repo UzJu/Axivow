@@ -53,3 +53,16 @@ func TestCursorRejectsMalformedInput(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreIsBounded(t *testing.T) {
+	s := NewStore()
+	for i := 0; i < maxStoreSize+25; i++ {
+		s.Write(Trace{ID: string(rune('a'+i%26)) + string(rune(i))})
+	}
+	s.mu.RLock()
+	n := len(s.traces)
+	s.mu.RUnlock()
+	if n != maxStoreSize {
+		t.Fatalf("store size = %d, want %d", n, maxStoreSize)
+	}
+}
