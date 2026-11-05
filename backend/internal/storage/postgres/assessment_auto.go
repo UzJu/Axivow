@@ -152,8 +152,10 @@ WHERE organization_id=$1
 }
 
 // ListSandboxAppendCandidates 返回快速阶段已终态、没有当前沙箱策略版本任务，
-// 且沙箱阶段缺失或为 deferred 的 skill run。已记录 not_triggered 的 run 不再
-// 候选，避免每轮重复判定；内容缺失或已过保留期的版本同样排除。
+// 且满足以下任一条件的 skill run：沙箱阶段缺失或为 deferred；或最近一次沙箱
+// 任务绑定的是旧策略修订（eval_revision 递增后需要按新修订重新扫描）。已记录
+// not_triggered 的 run 不再候选，避免每轮重复判定；内容缺失或已过保留期的
+// 版本同样排除。
 func (s *Store) ListSandboxAppendCandidates(ctx context.Context, orgID, sandboxPolicyRevision string, limit int) ([]assessment.Run, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -170,7 +172,16 @@ WHERE r.organization_id=$1
   AND a.asset_type='skill' AND v.content_hash<>''
   AND (sc.retention_until IS NULL OR sc.retention_until>now())
   AND r.state IN ('completed','partial','inconclusive')
-  AND COALESCE(r.execution_details->'stage_states'->>'sandbox','') IN ('','deferred')
+  AND (
+    COALESCE(r.execution_details->'stage_states'->>'sandbox','') IN ('','deferred')
+    OR (
+      -- 最近一次沙箱任务使用旧策略修订：Runner 镜像/场景升级后需要重扫。
+      SELECT t.policy_revision FROM sandbox_tasks t
+      WHERE t.assessment_run_id=r.id
+      ORDER BY t.created_at DESC, t.id DESC
+      LIMIT 1
+    ) <> $2
+  )
   AND NOT EXISTS (
     SELECT 1 FROM sandbox_tasks t
     WHERE t.assessment_run_id=r.id AND t.policy_revision=$2)
@@ -219,7 +230,7 @@ WHERE id=$1 AND organization_id=$2
 UPDATE sandbox_tasks
 SET state='cancelled', last_error='policy_revision_changed', claimed_at=NULL, lease_expires_at=NULL, updated_at=now()
 WHERE assessment_run_id=$1 AND organization_id=$2
-  AND policy_revision<>$3 AND state IN ('queued','retry_wait')`,
+  AND policy_revision<>$3 AND state IN ('queued','retry_wait','running')`,
 		spec.AssessmentRunID, spec.OrganizationID, spec.PolicyRevision); err != nil {
 		return false, err
 	}

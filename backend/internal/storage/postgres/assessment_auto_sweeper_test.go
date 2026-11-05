@@ -161,6 +161,87 @@ VALUES($1,'h2',$2,$3,1,now()-interval '1 hour')`, org, expiredVersion, []byte("a
 	}
 }
 
+func TestSweeperListSandboxAppendCandidatesRescansAfterEvalRevisionChange(t *testing.T) {
+	store, ctx, org, version := newSweepFixture(t)
+	completed := ptrTime(time.Now())
+	const currentRevision = "sandbox-current"
+
+	// 沙箱阶段已在旧策略修订下完成；旧任务为终态（completed）。
+	rescan := insertSweepRun(t, store, org, version, "r-rescan", "auto", "completed",
+		`{"stage_states":{"static":"completed","sandbox":"completed"}}`, 1, completed)
+	if _, err := store.pool.Exec(ctx, `
+INSERT INTO sandbox_tasks(organization_id,assessment_run_id,content_hash,policy_revision,origin,state,created_at)
+VALUES($1,$2,'h1','sandbox-old','auto','completed',now()-interval '1 hour')`,
+		org, rescan); err != nil {
+		t.Fatalf("插入旧策略任务: %v", err)
+	}
+
+	runs, err := store.ListSandboxAppendCandidates(ctx, org, currentRevision, 50)
+	if err != nil {
+		t.Fatalf("ListSandboxAppendCandidates: %v", err)
+	}
+	if len(runs) != 1 || runs[0].ID != rescan {
+		t.Fatalf("eval_revision 递增后旧 run 必须重新成为候选: %+v", runs)
+	}
+
+	// 补建后存在当前策略修订任务，不再重复候选。
+	if created, err := store.AppendSandboxTask(ctx, assessment.SandboxTaskSpec{
+		OrganizationID: org, AssessmentRunID: rescan, ContentHash: "h1",
+		PolicyRevision: currentRevision, TriggerMode: "all", Origin: "backfill", Priority: 1,
+	}); err != nil || !created {
+		t.Fatalf("AppendSandboxTask created=%v err=%v", created, err)
+	}
+	runs, err = store.ListSandboxAppendCandidates(ctx, org, currentRevision, 50)
+	if err != nil {
+		t.Fatalf("ListSandboxAppendCandidates after append: %v", err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("补建后不应再有候选: %+v", runs)
+	}
+}
+
+func TestSweeperListSandboxAppendCandidatesUsesLatestTaskRevision(t *testing.T) {
+	store, ctx, org, version := newSweepFixture(t)
+	completed := ptrTime(time.Now())
+	const currentRevision = "sandbox-current"
+
+	runID := insertSweepRun(t, store, org, version, "r-multi", "auto", "completed",
+		`{"stage_states":{"static":"completed","sandbox":"completed"}}`, 1, completed)
+	// 更早的任务属于更旧修订，最近一次任务仍不是当前修订：需要重扫。
+	for revision, age := range map[string]string{
+		"sandbox-older": "2 hours", "sandbox-old": "1 hour",
+	} {
+		if _, err := store.pool.Exec(ctx, `
+INSERT INTO sandbox_tasks(organization_id,assessment_run_id,content_hash,policy_revision,origin,state,created_at)
+VALUES($1,$2,'h1',$3,'auto','completed',now()-$4::interval)`,
+			org, runID, revision, age); err != nil {
+			t.Fatalf("插入 %s 任务: %v", revision, err)
+		}
+	}
+
+	runs, err := store.ListSandboxAppendCandidates(ctx, org, currentRevision, 50)
+	if err != nil {
+		t.Fatalf("ListSandboxAppendCandidates: %v", err)
+	}
+	if len(runs) != 1 || runs[0].ID != runID {
+		t.Fatalf("最近任务为旧修订时必须重扫: %+v", runs)
+	}
+
+	// 最近一次任务已是当前修订（但任务本身已终态）时不再重扫。
+	if _, err := store.pool.Exec(ctx, `
+INSERT INTO sandbox_tasks(organization_id,assessment_run_id,content_hash,policy_revision,origin,state,created_at)
+VALUES($1,$2,'h1',$3,'auto','cancelled',now())`, org, runID, currentRevision); err != nil {
+		t.Fatalf("插入当前修订任务: %v", err)
+	}
+	runs, err = store.ListSandboxAppendCandidates(ctx, org, currentRevision, 50)
+	if err != nil {
+		t.Fatalf("ListSandboxAppendCandidates after current task: %v", err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("已有当前修订任务时不应重扫: %+v", runs)
+	}
+}
+
 func TestSweeperAppendSandboxTaskResetsRunAndCancelsStaleTasks(t *testing.T) {
 	store, ctx, org, version := newSweepFixture(t)
 	runID := insertSweepRun(t, store, org, version, "r-append", "auto", "completed",
@@ -170,6 +251,13 @@ func TestSweeperAppendSandboxTaskResetsRunAndCancelsStaleTasks(t *testing.T) {
 INSERT INTO sandbox_tasks(organization_id,assessment_run_id,content_hash,policy_revision,origin,state)
 VALUES($1,$2,'h1','sandbox-old','auto','queued') RETURNING id`, org, runID).Scan(&oldTaskID); err != nil {
 		t.Fatalf("插入旧任务: %v", err)
+	}
+	// 旧修订的运行中任务同样必须被取消，避免旧结果回写覆盖新修订的执行。
+	var runningTaskID string
+	if err := store.pool.QueryRow(ctx, `
+INSERT INTO sandbox_tasks(organization_id,assessment_run_id,content_hash,policy_revision,origin,state)
+VALUES($1,$2,'h1','sandbox-running','auto','running') RETURNING id`, org, runID).Scan(&runningTaskID); err != nil {
+		t.Fatalf("插入运行中旧任务: %v", err)
 	}
 
 	spec := assessment.SandboxTaskSpec{
@@ -193,6 +281,13 @@ VALUES($1,$2,'h1','sandbox-old','auto','queued') RETURNING id`, org, runID).Scan
 	}
 	if oldState != "cancelled" {
 		t.Fatalf("stale task state=%s", oldState)
+	}
+	var runningState string
+	if err := store.pool.QueryRow(ctx, `SELECT state FROM sandbox_tasks WHERE id=$1`, runningTaskID).Scan(&runningState); err != nil {
+		t.Fatal(err)
+	}
+	if runningState != "cancelled" {
+		t.Fatalf("stale running task state=%s", runningState)
 	}
 	var priority int
 	var origin string
