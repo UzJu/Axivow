@@ -13,16 +13,20 @@ import (
 
 type staticAssessmentStore struct {
 	assessment.Store
-	detectors []string
-	hash, org string
-	err       error
+	detectors      []string
+	hash, org      string
+	policyRevision string
+	config         assessment.RequestConfig
+	err            error
 }
 
-func (s *staticAssessmentStore) CreateRun(_ context.Context, org, version, hash string, detectors []string, config ...assessment.RequestConfig) (assessment.Run, error) {
+func (s *staticAssessmentStore) CreateRunWithMeta(_ context.Context, org, version, hash, policyRevision string, detectors []string, config assessment.RequestConfig) (assessment.Run, error) {
 	s.detectors = detectors
 	s.org = org
 	s.hash = hash
-	return assessment.Run{ID: "run", Detectors: detectors}, s.err
+	s.policyRevision = policyRevision
+	s.config = config
+	return assessment.Run{ID: "run", Detectors: detectors, PolicyRevision: policyRevision, RequestConfig: config}, s.err
 }
 func TestCreateAssessmentDefaultsToStaticAndScopesCaller(t *testing.T) {
 	store := &staticAssessmentStore{}

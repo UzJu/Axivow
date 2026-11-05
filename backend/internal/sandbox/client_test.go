@@ -6,6 +6,15 @@ import (
 	"testing"
 )
 
+func TestEvalRevisionDefaults(t *testing.T) {
+	if got := (ClientConfig{}).EffectiveEvalRevision(); got != "1" {
+		t.Fatalf("empty eval revision = %q, want 1", got)
+	}
+	if got := (ClientConfig{EvalRevision: "7"}).EffectiveEvalRevision(); got != "7" {
+		t.Fatalf("configured eval revision = %q, want 7", got)
+	}
+}
+
 func TestResultStatusErrorMapsRunnerResponses(t *testing.T) {
 	cases := []struct {
 		status int

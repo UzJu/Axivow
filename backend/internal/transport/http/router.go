@@ -61,6 +61,10 @@ type Options struct {
 	// CaptureOriginal asks the Agent to upload truncated plaintext samples via
 	// the next published sensitive-data policy.
 	CaptureOriginal bool
+	// SandboxEvalRevision 参与沙箱策略修订；空值按 "1" 处理。
+	SandboxEvalRevision string
+	// AutoEnqueuer 在 Skill 内容上传后触发自动评估；nil 表示关闭。
+	AutoEnqueuer assessment.AutoEnqueuer
 }
 
 type server struct {
@@ -93,6 +97,8 @@ type server struct {
 	installerGRPCPort          int
 	secureCookies              bool
 	captureOriginal            bool
+	sandboxEvalRevision        string
+	autoEnqueuer               assessment.AutoEnqueuer
 	limiter                    *loginRateLimiter
 }
 
@@ -132,6 +138,8 @@ func NewRouter(opts Options) http.Handler {
 		installerGRPCPort:          opts.InstallerGRPCPort,
 		secureCookies:              opts.TLSEnabled,
 		captureOriginal:            opts.CaptureOriginal,
+		sandboxEvalRevision:        opts.SandboxEvalRevision,
+		autoEnqueuer:               opts.AutoEnqueuer,
 		limiter:                    newLoginRateLimiter(opts.LoginMaxFailures, opts.LoginFailureWindow, opts.LoginLockDuration),
 	}
 
