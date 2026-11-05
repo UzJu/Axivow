@@ -78,16 +78,17 @@ type Metrics struct {
 }
 
 type Report struct {
-	GeneratedAt       time.Time    `json:"generated_at"`
-	CorpusVersion     string       `json:"corpus_version"`
-	CorpusFingerprint string       `json:"corpus_fingerprint"`
-	PromptVersion     string       `json:"prompt_version"`
-	ContextVersion    string       `json:"context_version"`
-	Tier              string       `json:"tier"`
-	OperatingPoint    string       `json:"operating_point"`
-	Metrics           Metrics      `json:"metrics"`
-	RuleBaseline      RuleBaseline `json:"rule_baseline"`
-	Results           []CaseResult `json:"results"`
+	GeneratedAt       time.Time               `json:"generated_at"`
+	CorpusVersion     string                  `json:"corpus_version"`
+	CorpusFingerprint string                  `json:"corpus_fingerprint"`
+	PromptVersion     string                  `json:"prompt_version"`
+	ContextVersion    string                  `json:"context_version"`
+	Tier              string                  `json:"tier"`
+	OperatingPoint    string                  `json:"operating_point"`
+	Metrics           Metrics                 `json:"metrics"`
+	RuleBaseline      RuleBaseline            `json:"rule_baseline"`
+	OperatingPoints   []OperatingPointMetrics `json:"operating_points"`
+	Results           []CaseResult            `json:"results"`
 }
 
 func firstN(cases []Case, n int) []Case {
