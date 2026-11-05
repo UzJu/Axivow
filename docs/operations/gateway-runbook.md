@@ -124,8 +124,33 @@ trace:
 
 - 数据面只入队，由后台 worker 批量 POST 到 Backend 的 `/api/v1/gateway/ingest/traces` 与 `/ingest/events`（Bearer 服务令牌），由 Backend 写入 `gateway_traces` 与 `runtime_events(source='gateway')`。数据面不直连 PostgreSQL，`scripts/ci/gateway-import-boundary.sh` 会强制检查。队列满时丢弃并计数，不会阻塞请求。未启用时控制台对应页面为空。
 - 原始 trace 分区按天创建，过期分区 `DROP`，不要对大表执行 `DELETE`。
+- 捕获正文（`gateway_trace_content`）与 trace 元数据分开管理：Backend 用 `gateway.kek_file` 信封加密后写入，按 `gateway.trace_content_retention_days`（默认 7 天，1–365）在启动时清理一次、之后每小时分批删除过期行。未配置 KEK 时正文直接丢弃（Fail closed），不会明文落库；控制台读取正文会写 `trace_content_read` 审计。
 - 聚合表保留 90 天（建议值，按配置调整）。
 - 磁盘超过 80% 时告警；扩容前先确认保留期配置。
+- 分区创建/过期删除验证（本机 PostgreSQL 容器）：
+
+```bash
+bash test/integration/gateway_retention_test.sh
+```
+
+验证会创建独立 schema，检查 `gateway_create_trace_partition` 幂等、跨天数据落入正确分区、`DROP` 过期分区后当日数据保留、默认分区兜底。最近一次运行结果：全部 PASS（2026-11-05）。
+
+### 分区与保留期验证
+
+`test/integration/gateway_retention_test.sh` 在 PostgreSQL 独立 schema 中按迁移定义（`backend/migrations/00046_gateway_trace.sql`，并包含 `00053` 的 `findings` 列）重建 `gateway_traces` / `gateway_trace_content` 分区表，验证保留期语义：
+
+```bash
+test/integration/gateway_retention_test.sh
+```
+
+- 默认通过 Docker 容器 `axivow-postgres` 的容器内 `psql` 连接 `axivow_test`，宿主机无需安装 psql；可用 `GW_RETENTION_PG_CONTAINER`、`GW_RETENTION_PG_DB`、`GW_RETENTION_PG_USER`、`GW_RETENTION_SCHEMA` 覆盖。每次运行重建 schema，默认结束后清理；`GW_RETENTION_KEEP=1` 保留现场以便排查。
+- 覆盖项：`gateway_create_trace_partition(day)` 重复调用幂等（同名分区仍只有 1 个）；跨两天写入按 `tableoid` 落到对应 `gateway_traces_YYYYMMDD`；未建分区的日期落入 `gateway_traces_default`；`gateway_trace_content` 无日分区时落入默认分区；`DROP TABLE gateway_traces_YYYYMMDD` 后过期数据消失、当日与默认分区数据仍在。
+- 2026-11-04 本机执行结果：14 项检查全部 PASS（过期日 2026-11-03、当日 2026-11-04），重复运行结果一致；固化成失败场景（同一天同时作为过期/当日）按预期输出 FAIL 且退出码为 1。
+- 该脚本只验证分区/保留期 SQL 语义，不验证 Backend 是否按计划触发。截至 2026-11-04，`backend/internal/jobs` 的 retention worker 中没有 `gateway_create_trace_partition` 或 Gateway 分区清理逻辑；上线前需由外部计划任务或后续实现补齐，并在测试 VM 上演练。
+- 手工操作（建分区必须设置与应用一致的 `search_path`，函数内 `EXECUTE format` 使用未限定表名）：
+  - 建当日分区：`SET search_path TO public; SELECT gateway_create_trace_partition(CURRENT_DATE);`
+  - 过期分区整表删除：`DROP TABLE gateway_traces_YYYYMMDD;`（不要对大表执行 `DELETE`）
+- 容量口径：50M 请求/日是按 600 rps 持续 86400 秒推算（50,000,000 / 86,400 ≈ 579 rps），不是供应商生产实测；按 7 天保留约 3.5 亿行同为算术推导。实际行宽、索引与 TOAST 占用需在目标环境用真实流量测量后核定。
 
 ## 上游故障
 
