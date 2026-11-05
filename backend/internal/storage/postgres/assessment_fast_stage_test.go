@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/assessment"
+	"github.com/UzJu/Axivow/backend/internal/sandbox"
 )
 
 // TestClaimNextRunRespectsConfiguredLease 验证快速阶段的领取窗口可覆盖默认的
@@ -124,5 +125,87 @@ func TestAssessmentFastStageCreatesSandboxTaskAndKeepsRunPending(t *testing.T) {
 	done, err := store.GetRun(ctx, org, terminalRun.ID)
 	if err != nil || done.State != assessment.RunCompleted || done.CompletedAt == nil {
 		t.Fatalf("terminal run=%+v err=%v", done, err)
+	}
+}
+
+// TestCompleteFastStagePreservesExecutedSandboxStage 验证快速阶段瞬时重试不会
+// 抹掉此前已执行的沙箱阶段：旧 stage_states.sandbox 与 sandbox 摘要保留，
+// 终态按合并后的阶段聚合而不是误报 completed。
+func TestCompleteFastStagePreservesExecutedSandboxStage(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	org := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, org, "retry-sandbox", "admin")
+	var asset, version string
+	if err := store.pool.QueryRow(ctx, `INSERT INTO assets(organization_id,asset_type,name) VALUES($1,'skill','retry-sandbox') RETURNING id`, org).Scan(&asset); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.pool.QueryRow(ctx, `INSERT INTO asset_versions(organization_id,asset_id,version,content_hash,content_state) VALUES($1,$2,'v1','h1','uploaded') RETURNING id`, org, asset).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	run, err := store.CreateRun(ctx, org, version, "retry", []string{"static", "ai", "sandbox"}, assessment.RequestConfig{SandboxPolicyRevision: "p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.ClaimNextRun(ctx)
+	if err != nil || claimed.ID != run.ID {
+		t.Fatalf("claim=%+v err=%v", claimed, err)
+	}
+	if _, err := store.CompleteFastStage(ctx, claimed, nil, assessment.RunSandboxPending,
+		map[string]any{"stage_states": map[string]string{"static": "completed", "ai": "completed", "sandbox": "pending"}},
+		&assessment.SandboxTaskSpec{
+			OrganizationID: org, AssessmentRunID: run.ID, ContentHash: "h1",
+			PolicyRevision: "p1", TriggerMode: "all", Origin: "auto",
+		}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := store.ClaimSandboxTask(ctx)
+	if err != nil {
+		t.Fatalf("claim sandbox task: %v", err)
+	}
+	// 沙箱执行失败：写入 sandbox 摘要并把阶段记为 failed。
+	if err := store.FinishSandboxTask(ctx, task,
+		sandbox.Observation{State: "failed", Activation: "unknown", ContentHash: "h1"}, nil, "failed",
+		map[string]any{
+			"sandbox":      map[string]any{"state": "failed"},
+			"stage_states": map[string]string{"sandbox": "failed"},
+		}); err != nil {
+		t.Fatalf("FinishSandboxTask: %v", err)
+	}
+	failed, err := store.GetRun(ctx, org, run.ID)
+	if err != nil || failed.State != assessment.RunPartial {
+		t.Fatalf("run after sandbox failure=%+v err=%v, want partial", failed, err)
+	}
+
+	// 模拟瞬时失败重试：run 回到 queued，快速阶段重新领取并再次成功。
+	if _, err := store.pool.Exec(ctx, `UPDATE assessment_runs SET state='queued', completed_at=NULL WHERE id=$1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	retried, err := store.ClaimNextRun(ctx)
+	if err != nil || retried.ID != run.ID || retried.Attempt != 2 {
+		t.Fatalf("retry claim=%+v err=%v", retried, err)
+	}
+	if _, err := store.CompleteFastStage(ctx, retried, nil, assessment.RunCompleted,
+		map[string]any{"stage_states": map[string]string{"static": "completed", "ai": "completed"}}, nil); err != nil {
+		t.Fatalf("CompleteFastStage retry: %v", err)
+	}
+
+	final, err := store.GetRun(ctx, org, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.State == assessment.RunCompleted {
+		t.Fatalf("sandbox failure overwritten by fast-stage retry: %+v", final)
+	}
+	if final.State != assessment.RunPartial {
+		t.Fatalf("final state = %s, want partial", final.State)
+	}
+	stages := decodeStageStates(final.ExecutionDetails["stage_states"])
+	if stages["sandbox"] != "failed" || stages["static"] != "completed" || stages["ai"] != "completed" {
+		t.Fatalf("stage_states = %v", stages)
+	}
+	summary, ok := final.ExecutionDetails["sandbox"].(map[string]any)
+	if !ok || summary["state"] != "failed" {
+		t.Fatalf("sandbox summary not preserved: %+v", final.ExecutionDetails["sandbox"])
 	}
 }

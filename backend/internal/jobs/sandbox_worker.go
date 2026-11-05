@@ -416,20 +416,20 @@ func sandboxFindings(task assessment.SandboxTask, obs sandbox.Observation) []ass
 	}
 	switch obs.State {
 	case "not_exercised":
-		out = appendSandboxGap(out, "coverage.sandbox_not_exercised", "low",
+		out = appendSandboxGap(out, task.ContentHash, "coverage.sandbox_not_exercised", "low",
 			"skill activation not observed",
 			"沙箱执行完成但未观察到 Skill 被结构化调用。",
 			"未获得动态执行证据，动态覆盖不完整。",
 			"检查 Skill 的 name/frontmatter 与调用方式后重跑沙箱评估。")
 	case "unsupported":
-		out = appendSandboxGap(out, "coverage.sandbox_unsupported", "low",
+		out = appendSandboxGap(out, task.ContentHash, "coverage.sandbox_unsupported", "low",
 			"sandbox environment unsupported",
 			"沙箱环境不支持该 Skill（缺少 SKILL.md 或 frontmatter 无效）。",
 			"动态验证未执行，动态覆盖不完整。",
 			"确认 Skill 归档包含合法 SKILL.md 后重跑。")
 	}
 	if truncatedGap {
-		out = appendSandboxGap(out, "coverage.sandbox_truncated", "info",
+		out = appendSandboxGap(out, task.ContentHash, "coverage.sandbox_truncated", "info",
 			"sandbox evidence truncated at limits",
 			"沙箱证据超过采集上限，部分证据未记录。",
 			"动态结论基于不完整证据，不能认为覆盖完整。",
@@ -447,8 +447,10 @@ func hasObservationCategory(obs sandbox.Observation, category string) bool {
 	return false
 }
 
-// appendSandboxGap 补齐一条覆盖说明；已有同类别 finding 时跳过，超出上限时不追加。
-func appendSandboxGap(out []assessment.Finding, category, severity, quote, trigger, impact, recommendation string) []assessment.Finding {
+// appendSandboxGap 补齐一条覆盖说明；已有同类别 finding 时跳过，超出上限时不
+// 追加。ContentHash 必须与 run 绑定，否则结构图等按内容哈希过滤的读取方会丢弃
+// 这条覆盖缺口。
+func appendSandboxGap(out []assessment.Finding, contentHash, category, severity, quote, trigger, impact, recommendation string) []assessment.Finding {
 	for _, f := range out {
 		if f.Category == category {
 			return out
@@ -459,6 +461,7 @@ func appendSandboxGap(out []assessment.Finding, category, severity, quote, trigg
 	}
 	sum := sha256.Sum256([]byte(category + "\x00" + quote))
 	return append(out, assessment.Finding{
+		ContentHash:      contentHash,
 		Category:         category,
 		Severity:         assessment.Severity(severity),
 		Confidence:       1,

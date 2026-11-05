@@ -676,3 +676,24 @@ func TestSandboxWorkerMaxAttemptsConfiguredToOne(t *testing.T) {
 		t.Fatalf("failed = %+v, want terminal failure on first attempt", store.failed)
 	}
 }
+
+// TestSandboxWorkerGapFindingsCarryContentHash 验证 Worker 补齐的覆盖缺口
+// finding 绑定 run 的内容哈希；否则按哈希过滤的结构图/证据视图会丢弃它们。
+func TestSandboxWorkerGapFindingsCarryContentHash(t *testing.T) {
+	store := newFakeSandboxStore()
+	store.task.Attempt = 2
+	runner := &fakeSandboxRunner{obs: sandbox.Observation{State: "not_exercised", ContentHash: "h"}}
+	worker := newSandboxWorkerForTest(store, runner)
+	worker.processOne(context.Background())
+	if len(store.finished) != 1 {
+		t.Fatalf("finished = %+v, want 1", store.finished)
+	}
+	if len(store.finished[0].findings) == 0 {
+		t.Fatal("expected coverage gap findings")
+	}
+	for _, f := range store.finished[0].findings {
+		if f.ContentHash != store.task.ContentHash {
+			t.Fatalf("finding %s content_hash=%q, want %q", f.Category, f.ContentHash, store.task.ContentHash)
+		}
+	}
+}

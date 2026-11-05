@@ -89,6 +89,11 @@ ON CONFLICT (assessment_run_id, policy_revision, attempt) DO UPDATE SET
 		f.AssetID = run.AssetID
 		version := run.AssetVersionID
 		f.AssetVersionID = &version
+		// 防御性回填：沙箱 finding 必须绑定本次任务的内容哈希，否则按哈希
+		// 过滤的结构图/证据视图会静默丢弃没有显式设置 ContentHash 的覆盖缺口。
+		if f.ContentHash == "" {
+			f.ContentHash = task.ContentHash
+		}
 		if err := insertFindingTx(ctx, tx, runRef, f); err != nil {
 			return err
 		}

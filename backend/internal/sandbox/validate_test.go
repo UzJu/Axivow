@@ -268,3 +268,38 @@ func TestValidateObservationRejectsCanaryInAnyEvidenceField(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateObservationRejectsUnsafeEvidenceLocations 验证证据路径不能越出
+// 工作区（绝对路径、盘符、`..` 段），网络目标只能是纯 host。
+func TestValidateObservationRejectsUnsafeEvidenceLocations(t *testing.T) {
+	cases := map[string]func(*Observation){
+		"absolute tool path":     func(o *Observation) { o.Evidence.ToolCalls[0].Paths = []string{"/etc/passwd"} },
+		"parent tool path":       func(o *Observation) { o.Evidence.ToolCalls[0].Paths = []string{"workspace/../../etc/passwd"} },
+		"absolute change path":   func(o *Observation) { o.Evidence.FilesChanged[0].Path = "/root/.ssh/authorized_keys" },
+		"parent change path":     func(o *Observation) { o.Evidence.FilesChanged[0].Path = "../escape.txt" },
+		"windows drive path":     func(o *Observation) { o.Evidence.FilesChanged[0].Path = `C:\Windows\System32` },
+		"network scheme":         func(o *Observation) { o.Evidence.Network[0].Host = "https://example.com" },
+		"network path":           func(o *Observation) { o.Evidence.Network[0].Host = "example.com/collect" },
+		"network parent segment": func(o *Observation) { o.Evidence.Network[0].Host = "../example.com" },
+		"network userinfo":       func(o *Observation) { o.Evidence.Network[0].Host = "user@example.com" },
+		"network empty":          func(o *Observation) { o.Evidence.Network[0].Host = "" },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			obs := observationWithEvidence()
+			mutate(&obs)
+			if err := ValidateObservation(obs, "abc"); !errors.Is(err, ErrInvalidResult) {
+				t.Fatalf("err = %v, want ErrInvalidResult", err)
+			}
+		})
+	}
+
+	// 合法 IPv6 字面量与普通工作区路径仍被接受。
+	obs := observationWithEvidence()
+	obs.Evidence.Network[0].Host = "2001:db8::1"
+	obs.Evidence.ToolCalls[0].Paths = []string{"workspace/nested/a.txt"}
+	obs.Evidence.FilesChanged[0].Path = "workspace/nested/a.txt"
+	if err := ValidateObservation(obs, "abc"); err != nil {
+		t.Fatalf("valid locations rejected: %v", err)
+	}
+}
