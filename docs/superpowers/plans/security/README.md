@@ -12,6 +12,7 @@
 | F | [会话语义、处置和运营闭环](06-runtime-analysis.md) | A、B |
 | G | [运行时防护能力：分级检测、同步拦截与无感体验](07-runtime-protection.md) | A、B、F；含威胁目录、上下文模型与精度治理 |
 | H | [运行时 AI 语义全链路检测开发方案](18-runtime-detection-development-plan.md) | A–G；AI 语义全链路为主，规则仅迁移期基线；含事实/图/finding/评测门禁 |
+| I | [运行时防护完整交付方案（一次执行版）](19-runtime-protection-completion-plan.md) | 18；阻断/授权/审批/Kill Switch/审计账本/灰度评测；不重新引入规则检测 |
 
 建议首个里程碑完成 A1–A3、B1–B3、C1–C3；第二个完成模型检测与 Runner；第三个完成真实 Skill 运行和处置闭环。不得用“接口返回成功”替代实际控制效果验收。
 
