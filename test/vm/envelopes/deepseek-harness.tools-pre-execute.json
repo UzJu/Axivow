@@ -1,0 +1,31 @@
+{
+  "schema": "axivow.deepseek-harness.bridge/v2",
+  "event_id": "hxvm-20261105-dsh-event-001",
+  "event_name": "tools/pre-execute",
+  "harness_version": "0.2.2-alpha.2",
+  "plugin_version": "0.2.0",
+  "profile": "web",
+  "received_at_ms": 1762300000000,
+  "event": {
+    "call_id": "call_hxvm_dsh_001",
+    "name": "bash",
+    "arguments": {
+      "command": "grep -rn TODO src/"
+    }
+  },
+  "ctx": {
+    "session_id": "hxvm-20261105-dsh-001",
+    "agent_id": "agent_hxvm_dsh_001",
+    "cwd": "/tmp/axivow-vm-matrix-fixture",
+    "harness_home": "/tmp/axivow-vm-matrix-fixture/.dsh",
+    "profile": "web",
+    "runtime_id": "runtime_hxvm_dsh_001",
+    "run_id": "run_hxvm_dsh_001",
+    "source_seq": 1,
+    "native_seq": 12,
+    "native_time": 1762300000000,
+    "start_observed": true,
+    "lifecycle_incomplete": false,
+    "ambiguous_live_agents": false
+  }
+}

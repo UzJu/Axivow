@@ -8,6 +8,7 @@ package integration
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/helper"
 	agentintegration "github.com/UzJu/Axivow/agent/internal/integration"
+	"github.com/UzJu/Axivow/agent/internal/judgebridge"
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 )
 
@@ -52,6 +54,26 @@ func newKiloEnv(t *testing.T) *kiloEnv {
 	}
 	if err := os.MkdirAll(env.home, 0o700); err != nil {
 		t.Fatalf("创建测试 home: %v", err)
+	}
+	// The helper always checks ToolGrant authorization for tool events. This
+	// synthetic test has no daemon, so provide a loopback bridge that records a
+	// deterministic allow instead of exercising the unavailable/fail-closed path.
+	bridge, err := judgebridge.Start(judgebridge.Options{
+		Handler: func(context.Context, judgebridge.Request) (judgebridge.Response, error) {
+			return judgebridge.Response{Verdict: "benign", EffectiveAction: "allow"}, nil
+		},
+		AuthorizeHandler: func(context.Context, judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
+			return judgebridge.AuthorizeResponse{Effect: "allow", ReasonCode: "allowed"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("启动测试 judge bridge: %v", err)
+	}
+	t.Cleanup(func() { _ = bridge.Close() })
+	if err := judgebridge.SaveState(judgebridge.StatePath(env.home), judgebridge.State{
+		URL: bridge.URL(), Capability: bridge.Capability(),
+	}); err != nil {
+		t.Fatalf("保存测试 judge bridge state: %v", err)
 	}
 	srv, err := helper.Start(helper.Options{
 		Addr:       "127.0.0.1:0",

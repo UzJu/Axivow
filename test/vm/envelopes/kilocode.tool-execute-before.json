@@ -1,0 +1,18 @@
+{
+  "schema": "axivow.kilocode.plugin/v1",
+  "event": "tool.execute.before",
+  "call_id": "call_hxvm_kilo_001",
+  "session_id": "hxvm-20261105-kilo-001",
+  "tool": "bash",
+  "args": {
+    "command": "grep -rn TODO src/"
+  },
+  "cwd": "/tmp/axivow-vm-matrix-fixture",
+  "surface": "cli",
+  "plugin_version": "7.8.18",
+  "observed_at": "2026-11-05T00:00:00Z",
+  "diagnostics": {
+    "observe_dropped": 0,
+    "fallback_failures": 0
+  }
+}

@@ -55,7 +55,21 @@ agent_releases:
 policy_signing:
   # 平台策略快照签名密钥（ed25519，首次启动生成，权限 0600）。
   # AI Security Gateway 校验 Bundle 使用同一公钥（与 Agent 策略公钥一致）。
+  # 审计事件、checkpoint 与异步导出签名复用同一密钥与 key_id。
   key_file: "secrets/policy-signing-key.pem"
+
+audit:
+  # 异步签名导出产物的绝对路径目录。留空时禁用异步导出（同步 /audit/export
+  # 仍可用）。Backend 启动时以 0700 创建；导出文件与 .sig 只写入该目录，
+  # 下载接口校验文件位于该目录内。
+  # export_dir: "/var/lib/axivow/audit-exports"
+  # 审计事件保留天数：0 = 不清理（只导出不删除）。清理只删除“完全过期且不在
+  # 法律保留范围内”的连续 seq 前缀，删除前先创建签名 checkpoint，并写入
+  # audit.retention 元事件；被删除前缀的边界 hash 记录在 audit_chain_prunes，
+  # 保留链仍可继续校验。哈希分区无法按时间 DROP PARTITION。
+  retention_days: 0
+  # 部署级法律保留：true 时保留 Worker 永不删除任何审计事件。
+  legal_hold: false
 
 gateway:
   # Gateway 拉取签名 Bundle 的 Bearer 令牌 Secret 文件（0600）。

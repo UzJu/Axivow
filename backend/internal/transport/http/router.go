@@ -15,26 +15,31 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/policy"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
+	"github.com/UzJu/Axivow/backend/internal/toolgrant"
 )
 
 // Options carries the dependencies and bounded session/auth parameters the
 // HTTP layer needs. The app package maps config.Config into it.
 type Options struct {
-	SandboxConfigured          bool
-	ModelManager               *modelprovider.Manager
-	Models                     *modelprovider.Service
-	Logger                     *slog.Logger
-	Identity                   identity.Store
-	Inventory                  inventory.Store
-	Assets                     inventory.AssetStore
-	ModelUsage                 inventory.ModelUsageStore
-	Policies                   policy.Store
-	Approvals                  approval.Service
-	Actions                    *runtime.ActionService
-	Runtime                    runtime.Store
-	Judgments                  judgment.Store
-	Assessments                assessment.Store
-	Ledger                     audit.LedgerStore
+	SandboxConfigured bool
+	ModelManager      *modelprovider.Manager
+	Models            *modelprovider.Service
+	Logger            *slog.Logger
+	Identity          identity.Store
+	Inventory         inventory.Store
+	Assets            inventory.AssetStore
+	ModelUsage        inventory.ModelUsageStore
+	Policies          policy.Store
+	Approvals         approval.Service
+	ToolGrants        toolgrant.Service
+	Actions           *runtime.ActionService
+	Runtime           runtime.Store
+	Judgments         judgment.Store
+	Assessments       assessment.Store
+	Ledger            audit.LedgerStore
+	// AuditExportDir enables asynchronous signed audit exports and bounds the
+	// download endpoint to files inside this directory. Empty disables them.
+	AuditExportDir             string
 	SessionIdle                time.Duration
 	SessionAbsolute            time.Duration
 	EnrollmentTTL              time.Duration
@@ -66,11 +71,13 @@ type server struct {
 	modelUsage                 inventory.ModelUsageStore
 	policies                   policy.Store
 	approvals                  approval.Service
+	toolGrants                 toolgrant.Service
 	actions                    *runtime.ActionService
 	runtime                    runtime.Store
 	judgments                  judgment.Store
 	assessments                assessment.Store
 	ledger                     audit.LedgerStore
+	auditExportDir             string
 	sessionIdle                time.Duration
 	sessionAbsolute            time.Duration
 	enrollmentTTL              time.Duration
@@ -102,11 +109,13 @@ func NewRouter(opts Options) http.Handler {
 		modelUsage:                 opts.ModelUsage,
 		policies:                   opts.Policies,
 		approvals:                  opts.Approvals,
+		toolGrants:                 opts.ToolGrants,
 		actions:                    opts.Actions,
 		runtime:                    opts.Runtime,
 		judgments:                  opts.Judgments,
 		assessments:                opts.Assessments,
 		ledger:                     opts.Ledger,
+		auditExportDir:             opts.AuditExportDir,
 		sessionIdle:                opts.SessionIdle,
 		sessionAbsolute:            opts.SessionAbsolute,
 		enrollmentTTL:              opts.EnrollmentTTL,
@@ -288,6 +297,18 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/audit/events", s.wrap(s.handleListAuditEvents, identity.PermAuditRead))
 	mux.Handle("GET /api/v1/audit/verify", s.wrap(s.handleVerifyAudit, identity.PermAuditVerify))
 	mux.Handle("POST /api/v1/audit/export", s.wrap(s.handleExportAudit, identity.PermAuditExport))
+	// Signed checkpoints anchor the chain hash outside the row stream; legal
+	// holds block retention pruning for matching events.
+	mux.Handle("POST /api/v1/audit/checkpoints", s.wrap(s.handleCreateAuditCheckpoint, identity.PermAuditVerify))
+	mux.Handle("GET /api/v1/audit/checkpoints", s.wrap(s.handleListAuditCheckpoints, identity.PermAuditRead))
+	mux.Handle("GET /api/v1/audit/checkpoints/{seq}/verify", s.wrap(s.handleVerifyAuditCheckpoint, identity.PermAuditVerify))
+	mux.Handle("POST /api/v1/audit/legal-holds", s.wrap(s.handleCreateAuditLegalHold, identity.PermAuditVerify))
+	mux.Handle("GET /api/v1/audit/legal-holds", s.wrap(s.handleListAuditLegalHolds, identity.PermAuditVerify))
+	mux.Handle("POST /api/v1/audit/legal-holds/{id}/release", s.wrap(s.handleReleaseAuditLegalHold, identity.PermAuditVerify))
+	// Asynchronous signed exports; downloads stay inside audit.export_dir.
+	mux.Handle("POST /api/v1/audit/export-jobs", s.wrap(s.handleCreateAuditExportJob, identity.PermAuditExport))
+	mux.Handle("GET /api/v1/audit/export-jobs/{id}", s.wrap(s.handleGetAuditExportJob, identity.PermAuditRead))
+	mux.Handle("GET /api/v1/audit/export-jobs/{id}/download", s.wrap(s.handleDownloadAuditExportJob, identity.PermAuditRead))
 
 	// Approval registry: request, approve/deny and revoke short-lived grants.
 	if opts.Approvals != nil {
@@ -296,6 +317,13 @@ func NewRouter(opts Options) http.Handler {
 		mux.Handle("POST /api/v1/approval-requests/{id}/approve", s.wrap(s.handleApproveApprovalRequest, identity.PermApprovalsGrant))
 		mux.Handle("POST /api/v1/approval-requests/{id}/deny", s.wrap(s.handleDenyApprovalRequest, identity.PermApprovalsGrant))
 		mux.Handle("POST /api/v1/approval-grants/{id}/revoke", s.wrap(s.handleRevokeApprovalGrant, identity.PermApprovalsRevoke))
+	}
+
+	// Tool and data grants: execution-time authorization registry.
+	if opts.ToolGrants != nil {
+		mux.Handle("GET /api/v1/tool-grants", s.wrap(s.handleListToolGrants, identity.PermToolsRead))
+		mux.Handle("POST /api/v1/tool-grants", s.wrap(s.handleCreateToolGrant, identity.PermToolsWrite))
+		mux.Handle("POST /api/v1/tool-grants/{id}/revoke", s.wrap(s.handleRevokeToolGrant, identity.PermToolsWrite))
 	}
 
 	// Assessments and findings.

@@ -1,0 +1,16 @@
+{
+  "hook_event_name": "pre_tool_call",
+  "tool_name": "terminal",
+  "tool_input": {
+    "command": "grep -rn TODO src/"
+  },
+  "session_id": "hxvm-20261105-hermes-001",
+  "cwd": "/tmp/axivow-vm-matrix-fixture",
+  "extra": {
+    "task_id": "task_hxvm_hermes_001",
+    "tool_call_id": "call_hxvm_hermes_001",
+    "turn_id": "hxvm-20261105-hermes-001:task_hxvm_hermes_001:tur_00000001",
+    "api_request_id": "hxvm-20261105-hermes-001:task_hxvm_hermes_001:tur_00000001:api:1",
+    "middleware_trace": []
+  }
+}

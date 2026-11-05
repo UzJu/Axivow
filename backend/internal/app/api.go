@@ -18,6 +18,7 @@ import (
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 	"github.com/UzJu/Axivow/backend/internal/approval"
+	"github.com/UzJu/Axivow/backend/internal/audit"
 	"github.com/UzJu/Axivow/backend/internal/config"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/jobs"
@@ -26,6 +27,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 	"github.com/UzJu/Axivow/backend/internal/sandbox"
 	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
+	"github.com/UzJu/Axivow/backend/internal/toolgrant"
 	"github.com/UzJu/Axivow/backend/internal/transport/agentgrpc"
 	"os"
 
@@ -112,6 +114,16 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	}
 	if signerCreated {
 		logger.Info("已生成并持久化策略签名密钥", "key", cfg.PolicySigning.KeyPath)
+	}
+	auditSigner, err := auditSignerFromPolicy(signer)
+	if err != nil {
+		return fmt.Errorf("加载审计签名器: %w", err)
+	}
+	store.SetAuditSigner(auditSigner)
+	if cfg.Audit.ExportDirPath != "" {
+		if err := os.MkdirAll(cfg.Audit.ExportDirPath, 0o700); err != nil {
+			return fmt.Errorf("创建 audit.export_dir: %w", err)
+		}
 	}
 
 	modelManager, err := modelprovider.NewManager(cfg.ModelsPath, cfg.Models)
@@ -230,6 +242,9 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	approvalService := approval.NewService(store)
 	authorizationEvaluator := newAuthorizationEvaluator(organizationID, store, store)
 	actionService := runtime.NewActionService(store, authorizationEvaluator, approvalService)
+	// Tool/data grants back both the console registry API and the Agent's
+	// synchronous AuthorizeRuntimeAction RPC. Audit writing is deferred to P3.3.
+	toolGrantService := toolgrant.NewService(store)
 
 	handler := httptransport.NewRouter(httptransport.Options{
 		GatewayAdmin:               gatewayAdmin,
@@ -242,11 +257,13 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		ModelUsage:                 store,
 		Policies:                   store,
 		Approvals:                  approvalService,
+		ToolGrants:                 toolGrantService,
 		Actions:                    actionService,
 		Runtime:                    store,
 		Judgments:                  store,
 		Assessments:                store,
 		Ledger:                     store,
+		AuditExportDir:             cfg.Audit.ExportDirPath,
 		SessionIdle:                cfg.Session.IdleTimeout.D(),
 		SessionAbsolute:            cfg.Session.AbsoluteTimeout.D(),
 		EnrollmentTTL:              cfg.Enrollment.TokenTTL.D(),
@@ -282,7 +299,8 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		agentgrpc.WithJudgmentRunner(judgeRunner),
 		// Same approval service as the HTTP approval API, so grants validated at
 		// delivery time always reference the registry an approver wrote to.
-		agentgrpc.WithApprovals(approvalService))
+		agentgrpc.WithApprovals(approvalService),
+		agentgrpc.WithToolGrants(toolGrantService))
 	grpcOpts := []grpc.ServerOption{
 		// 先恢复 panic，再做认证：任何 handler 的崩溃都只结束这一条流，
 		// 不能带走整个 Backend 进程。
@@ -520,6 +538,23 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		cfg.RuntimeJudgment.SessionMemory.Summary.MaxInputTokens,
 		cfg.RuntimeJudgment.SessionMemory.Summary.IdleTimeoutSeconds,
 	)
+	// The Worker signs audit entries, checkpoints and export artifacts with the
+	// same policy_signing key the API uses, so a row written by either process
+	// verifies with one pinned public key.
+	workerSigner, _, err := identity.LoadOrCreatePolicySigner(cfg.PolicySigning.KeyPath)
+	if err != nil {
+		return fmt.Errorf("加载策略签名密钥: %w", err)
+	}
+	auditSigner, err := auditSignerFromPolicy(workerSigner)
+	if err != nil {
+		return fmt.Errorf("加载审计签名器: %w", err)
+	}
+	store.SetAuditSigner(auditSigner)
+	if cfg.Audit.ExportDirPath != "" {
+		if err := os.MkdirAll(cfg.Audit.ExportDirPath, 0o700); err != nil {
+			return fmt.Errorf("创建 audit.export_dir: %w", err)
+		}
+	}
 	models, err := modelprovider.NewManager(cfg.ModelsPath, cfg.Models)
 	if err != nil {
 		return err
@@ -542,6 +577,22 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 	go func() {
 		if err := jobs.NewActionExpiryWorker(logger, store, 30*time.Second).Run(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("动作过期 Worker 退出", "error", err)
+		}
+	}()
+	// Asynchronous signed audit exports. The worker is a no-op when
+	// audit.export_dir is empty; the API also refuses to queue jobs then.
+	go func() {
+		if err := jobs.NewAuditExportWorker(logger, store, auditSigner,
+			cfg.Audit.ExportDirPath, 5*time.Second).Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("审计导出 Worker 退出", "error", err)
+		}
+	}()
+	// Audit retention is export-first: it never deletes without a signed
+	// checkpoint, and is disabled by retention_days=0 or legal_hold=true.
+	go func() {
+		if err := jobs.NewAuditRetentionWorker(logger, store, cfg.Audit.RetentionDays,
+			cfg.Audit.LegalHold, 24*time.Hour).Run(ctx); err != nil && ctx.Err() == nil {
+			logger.Error("审计保留 Worker 退出", "error", err)
 		}
 	}()
 	// Workers start regardless of the YAML feature flags. They only claim jobs
@@ -581,6 +632,21 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 		}
 	}()
 	return worker.Run(ctx)
+}
+
+// auditSignerFromPolicy adapts the deployment policy signing key to the audit
+// Signer interface. The public key is parsed from the same key material so the
+// store can pin it for checkpoint verification.
+func auditSignerFromPolicy(signer *identity.PolicySigner) (audit.Signer, error) {
+	pub, err := audit.ParsePublicKeyPEM(signer.PublicKeyPEM())
+	if err != nil {
+		return nil, err
+	}
+	return audit.FunctionSigner{
+		SignFn:     signer.Sign,
+		KeyIDValue: signer.KeyID(),
+		Public:     pub,
+	}, nil
 }
 
 // ensureBootstrapped seeds the single Organization, built-in roles and the

@@ -19,6 +19,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/policy"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
+	"github.com/UzJu/Axivow/backend/internal/toolgrant"
 )
 
 // revocationCheckInterval bounds how long a revoked agent can keep an
@@ -70,7 +71,10 @@ type Server struct {
 	judgments *judgment.Runner
 	// approvals validates and consumes approval grants before/after delivery.
 	// Nil keeps the legacy delivery path (tests, capability-unaware setups).
-	approvals     approval.Service
+	approvals approval.Service
+	// toolGrants answers synchronous AuthorizeRuntimeAction calls. Nil returns
+	// require_approval with an explicit unavailable reason (fail-safe).
+	toolGrants    toolgrant.Service
 	signer        PolicySigner
 	releaseLoader func() ([]inventory.AgentRelease, error)
 	pushInterval  time.Duration
@@ -127,6 +131,15 @@ func WithJudgmentRunner(runner *judgment.Runner) Option {
 func WithApprovals(approvals approval.Service) Option {
 	return func(s *Server) {
 		s.approvals = approvals
+	}
+}
+
+// WithToolGrants injects the tool/data authorization service used by the
+// unary AuthorizeRuntimeAction RPC. A nil service makes the RPC return
+// require_approval with reason_code=authorization_unavailable.
+func WithToolGrants(grants toolgrant.Service) Option {
+	return func(s *Server) {
+		s.toolGrants = grants
 	}
 }
 

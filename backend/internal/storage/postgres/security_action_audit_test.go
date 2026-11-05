@@ -379,8 +379,9 @@ func TestApprovalDecisionAuditEntries(t *testing.T) {
 	if revokedEntry.TargetType != "approval_grant" || revokedEntry.TargetID != revokeGrant.ID {
 		t.Fatalf("revoked target = %s/%s", revokedEntry.TargetType, revokedEntry.TargetID)
 	}
-	// 存储层 RevokeGrant 签名不接收撤销人，actor 记录被撤销 grant 的审批人。
-	if revokedEntry.ActorType != "user" || revokedEntry.ActorID != "user-d" {
+	// RevokeGrant carries the actual revoker; it must not be attributed to the
+	// grant's original approver.
+	if revokedEntry.ActorType != "user" || revokedEntry.ActorID != "user-e" {
 		t.Fatalf("revoked actor = %s/%s", revokedEntry.ActorType, revokedEntry.ActorID)
 	}
 	if revokedEntry.Payload["request_revoked"] != true {

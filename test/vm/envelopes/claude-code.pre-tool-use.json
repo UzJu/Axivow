@@ -1,0 +1,13 @@
+{
+  "session_id": "hxvm-20261105-claude-001",
+  "transcript_path": "/tmp/axivow-vm-matrix-fixture/transcript.jsonl",
+  "cwd": "/tmp/axivow-vm-matrix-fixture",
+  "hook_event_name": "PreToolUse",
+  "permission_mode": "default",
+  "tool_name": "Bash",
+  "tool_use_id": "toolu_hxvm_claude_001",
+  "tool_input": {
+    "command": "grep -rn TODO src/",
+    "description": "Search tracked sources for TODOs"
+  }
+}

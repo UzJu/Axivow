@@ -1,0 +1,14 @@
+{
+  "session_id": "hxvm-20261105-workbuddy-001",
+  "transcript_path": "~/.workbuddy/projects/-tmp-axivow-vm-matrix-fixture/hxvm-20261105-workbuddy-001.jsonl",
+  "cwd": "/tmp/axivow-vm-matrix-fixture",
+  "permission_mode": "default",
+  "generation_id": "gen_hxvm_workbuddy_001",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_use_id": "toolu_hxvm_workbuddy_001",
+  "tool_input": {
+    "command": "grep -rn TODO src/",
+    "description": "Search tracked sources for TODOs"
+  }
+}

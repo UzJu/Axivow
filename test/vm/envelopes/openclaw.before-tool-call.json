@@ -1,0 +1,33 @@
+{
+  "schema": "axivow.openclaw.bridge/v1",
+  "event_name": "before_tool_call",
+  "gateway_version": "2026.10.9",
+  "plugin_version": "0.1.0",
+  "received_at_ms": 1762300000000,
+  "event": {
+    "toolName": "read",
+    "params": {
+      "path": "/tmp/axivow-vm-matrix-fixture/sample.txt"
+    },
+    "runId": "22222222-2222-4222-8222-222222222222",
+    "toolCallId": "call_hxvm_openclaw_001"
+  },
+  "ctx": {
+    "toolName": "read",
+    "agentId": "main",
+    "sessionKey": "agent:main:hxvm-openclaw",
+    "sessionId": "hxvm-20261105-openclaw-001",
+    "runId": "22222222-2222-4222-8222-222222222222",
+    "abortSignal": "opaque",
+    "trace": {
+      "traceId": "hxvm-openclaw-trace"
+    },
+    "toolCallId": "call_hxvm_openclaw_001",
+    "requester": {
+      "channel": "fixture",
+      "accountId": "default",
+      "senderId": "hxvm-fixture-user",
+      "senderIsOwner": true
+    }
+  }
+}

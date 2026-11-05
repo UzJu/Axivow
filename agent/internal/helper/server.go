@@ -162,7 +162,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 		return
 	}
 	// 产品的权威来源是请求头/路径；未显式指定时使用实际处理该请求的 adapter。
-	envelope, _ := normalizePayload(body)
+	envelope, raw := normalizePayload(body)
 	if product == "" {
 		product = ad.Descriptor().ID
 	}
@@ -193,6 +193,18 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 			_, _ = out.Write(merged)
 			blocked = true
 			recordSessionRiskDecision(opts, product, body, policy, instanceID, alertID)
+		}
+	}
+	// ToolGrant authorization runs for every normalized tool control point
+	// before contextual judgment. A deterministic block already denied the
+	// action, so it is authoritative and authorization is skipped. An allow
+	// decision leaves the AI judgment path unchanged.
+	if !blocked && !deterministicOutputHeld(out.Bytes()) {
+		if deny := toolAuthorizeSync(r.Context(), opts, product, envelope, raw, instanceID); len(deny) > 0 {
+			merged := mergeHookOutput(out.Bytes(), deny)
+			out.Reset()
+			_, _ = out.Write(merged)
+			blocked = true
 		}
 	}
 	// Contextual judgment runs after the deterministic path for every eligible
