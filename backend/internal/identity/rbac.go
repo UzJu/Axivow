@@ -10,6 +10,10 @@ const (
 	PermUsersRead   = "users:read"
 	PermUsersWrite  = "users:write"
 
+	// 多 Agent 委派：读取委派链；创建/撤销父 Agent -> 子 Agent 委派。
+	PermAgentsRead     = "agents:read"
+	PermAgentsDelegate = "agents:delegate"
+
 	PermEndpointsRead   = "endpoints:read"
 	PermEndpointsEnroll = "endpoints:enroll"
 	PermEndpointsUpdate = "endpoints:update"
@@ -75,6 +79,7 @@ const (
 var allPermissions = []string{
 	PermModelsRead, PermModelsTest, PermModelsWrite,
 	PermUsersRead, PermUsersWrite,
+	PermAgentsRead, PermAgentsDelegate,
 	PermEndpointsRead, PermEndpointsEnroll, PermEndpointsUpdate, PermEndpointsRevoke,
 	PermAssetsRead, PermAssetsContentRead, PermAssetsApprove,
 	PermAssessmentsRun,
@@ -94,6 +99,7 @@ var allPermissions = []string{
 var BuiltinRoles = map[string][]string{
 	RolePlatformAdmin: allPermissions,
 	RoleSecurityAdmin: {
+		PermAgentsRead, PermAgentsDelegate,
 		PermEndpointsRead,
 		PermAssetsRead, PermAssetsContentRead, PermAssetsApprove,
 		PermAssessmentsRun,
@@ -107,6 +113,7 @@ var BuiltinRoles = map[string][]string{
 		PermGatewayRead, PermGatewayWrite,
 	},
 	RoleSecurityAnalyst: {
+		PermAgentsRead,
 		PermEndpointsRead,
 		PermAssetsRead, PermAssetsContentRead,
 		PermFindingsRead, PermFindingsTriage,

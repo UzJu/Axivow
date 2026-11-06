@@ -9,6 +9,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/audit"
+	"github.com/UzJu/Axivow/backend/internal/authorization"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
@@ -32,11 +33,13 @@ type Options struct {
 	Policies          policy.Store
 	Approvals         approval.Service
 	ToolGrants        toolgrant.Service
-	Actions           *runtime.ActionService
-	Runtime           runtime.Store
-	Judgments         judgment.Store
-	Assessments       assessment.Store
-	Ledger            audit.LedgerStore
+	// Delegations 是多 Agent 委派授权注册表；nil 时不注册委派路由。
+	Delegations authorization.DelegationService
+	Actions     *runtime.ActionService
+	Runtime     runtime.Store
+	Judgments   judgment.Store
+	Assessments assessment.Store
+	Ledger      audit.LedgerStore
 	// AuditIntegrity reports the latest scheduled audit chain check. It is
 	// process-local and starts as unknown after a restart.
 	AuditIntegrity audit.IntegrityReporter
@@ -85,6 +88,7 @@ type server struct {
 	policies                   policy.Store
 	approvals                  approval.Service
 	toolGrants                 toolgrant.Service
+	delegations                authorization.DelegationService
 	actions                    *runtime.ActionService
 	runtime                    runtime.Store
 	judgments                  judgment.Store
@@ -128,6 +132,7 @@ func NewRouter(opts Options) http.Handler {
 		policies:                   opts.Policies,
 		approvals:                  opts.Approvals,
 		toolGrants:                 opts.ToolGrants,
+		delegations:                opts.Delegations,
 		actions:                    opts.Actions,
 		runtime:                    opts.Runtime,
 		judgments:                  opts.Judgments,
@@ -354,6 +359,14 @@ func NewRouter(opts Options) http.Handler {
 		mux.Handle("GET /api/v1/tool-grants", s.wrap(s.handleListToolGrants, identity.PermToolsRead))
 		mux.Handle("POST /api/v1/tool-grants", s.wrap(s.handleCreateToolGrant, identity.PermToolsWrite))
 		mux.Handle("POST /api/v1/tool-grants/{id}/revoke", s.wrap(s.handleRevokeToolGrant, identity.PermToolsWrite))
+	}
+
+	// Multi-agent delegations: a child agent only gets a subset of its parent's
+	// permissions. Runtime checks reject expired/revoked/over-broad delegations.
+	if opts.Delegations != nil {
+		mux.Handle("GET /api/v1/agent-delegations", s.wrap(s.handleListAgentDelegations, identity.PermAgentsRead))
+		mux.Handle("POST /api/v1/agent-delegations", s.wrap(s.handleCreateAgentDelegation, identity.PermAgentsDelegate))
+		mux.Handle("POST /api/v1/agent-delegations/{id}/revoke", s.wrap(s.handleRevokeAgentDelegation, identity.PermAgentsDelegate))
 	}
 
 	// Assessments and findings.
