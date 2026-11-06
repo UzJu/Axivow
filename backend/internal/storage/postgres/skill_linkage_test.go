@@ -291,3 +291,80 @@ func TestAlertRelatedSkillsLinkage(t *testing.T) {
 		t.Fatalf("缺失告警 err=%v，期望 ErrNotFound", err)
 	}
 }
+
+// TestDSHSkillInvocationEvidence 验证产品无关的调用事实：
+// attempted + 成功结果合并为一次 loaded；纯 attempted / failed 单独计数，
+// 目录发布不产生调用。
+func TestDSHSkillInvocationEvidence(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000004"
+	bootstrapOrg(ctx, t, store, orgID, "org-dsh-skills", "admin")
+	endpoint, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "host-dsh-skills", OS: "linux", Architecture: "amd64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	endpointID := endpoint.ID
+	assetID := seedObservedSkill(t, store, orgID, endpointID, "", "review", "deepseek-harness", "/skills/review")
+	t0 := time.Now().UTC().Add(-time.Hour)
+
+	build := func(eventID, nativeEvent, occurrence, outcome string, seq int64) runtime.Event {
+		fields := map[string]any{
+			"tool_name": "skill",
+			"skill_invocation": map[string]any{
+				"schema_version": "axivow.skill-invocation/v1",
+				"name":           "review",
+				"invocation_kind": "tool",
+				"outcome":        outcome,
+				"occurrence_id":  occurrence,
+			},
+		}
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return runtime.Event{
+			InstallationID: "inst-dsh-skill", EndpointID: endpointID, EventID: eventID,
+			Sequence: seq, AgentProduct: "deepseek-harness", Surface: "unknown",
+			NativeEventName: nativeEvent, NativeToolID: occurrence,
+			NormalizedJSON: raw, ObservedAt: t0.Add(time.Duration(seq) * time.Second),
+			NativeSessionID: "sess-dsh-skill", OSUserID: "1000",
+			AgentInstanceID: "dsh-1", SessionIDSource: "native",
+		}
+	}
+	events := []runtime.Event{
+		build("d1", "tool/call", "occ-loaded", "attempted", 1),
+		build("d2", "AxivowToolOutcome", "occ-loaded", "loaded", 2),
+		build("d3", "tool/call", "occ-attempted", "attempted", 3),
+		build("d4", "AxivowToolOutcome", "occ-failed", "failed", 4),
+	}
+	// 目录发布：user/message 且 source_kind=skill-catalog，没有 skill_invocation。
+	catalogRaw, _ := json.Marshal(map[string]any{
+		"prompt": "<available_skills>review</available_skills>", "source_kind": "skill-catalog",
+	})
+	catalog := runtime.Event{
+		InstallationID: "inst-dsh-skill", EndpointID: endpointID, EventID: "d5", Sequence: 5,
+		AgentProduct: "deepseek-harness", Surface: "unknown", NativeEventName: "user/message",
+		NormalizedJSON: catalogRaw, ObservedAt: t0.Add(5 * time.Second),
+		NativeSessionID: "sess-dsh-skill", OSUserID: "1000",
+		AgentInstanceID: "dsh-1", SessionIDSource: "native",
+	}
+	events = append(events, catalog)
+	if n, err := store.IngestEvents(ctx, orgID, events); err != nil || n != len(events) {
+		t.Fatalf("IngestEvents n=%d err=%v", n, err)
+	}
+
+	page, err := store.ListSkillRuntimeInvocations(ctx, orgID, assetID, 10, 0)
+	if err != nil {
+		t.Fatalf("ListSkillRuntimeInvocations: %v", err)
+	}
+	if page.Total != 1 || len(page.Items) != 1 {
+		t.Fatalf("page = %+v", page)
+	}
+	item := page.Items[0]
+	if item.InvocationCount != 1 || item.FailedCount != 1 || item.AttemptedCount != 1 {
+		t.Fatalf("counts = loaded:%d failed:%d attempted:%d", item.InvocationCount, item.FailedCount, item.AttemptedCount)
+	}
+}

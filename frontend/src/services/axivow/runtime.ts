@@ -364,16 +364,30 @@ export async function getSessionEvent(sessionId: string, eventId: string) {
 }
 
 /** Subscribe to new runtime events for an active session. Returns a cleanup. */
+/**
+ * openSessionStream subscribes to one session's SSE feed.
+ *
+ * 浏览器重连会自动带上 Last-Event-ID（服务端游标）。锚点被保留期清理时服务端
+ * 发 cursor_expired 并关流：调用方必须完整重查后重新订阅，不能把“缺口”当成
+ * “没有新事件”。end 事件同样立即关闭，不自动重连。
+ */
 export function openSessionStream(
   sessionId: string,
   onEvent: () => void,
   onEnd?: () => void,
+  onCursorExpired?: () => void,
 ) {
   const source = new EventSource(`/api/v1/sessions/${sessionId}/stream`);
   source.addEventListener('runtime-event', onEvent);
   if (onEnd) {
     source.addEventListener('end', () => {
       onEnd();
+      source.close();
+    });
+  }
+  if (onCursorExpired) {
+    source.addEventListener('cursor_expired', () => {
+      onCursorExpired();
       source.close();
     });
   }

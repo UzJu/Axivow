@@ -239,7 +239,10 @@ const (
 
 // StoredEvent is a persisted runtime event returned for trace views.
 type StoredEvent struct {
-	EventID             string          `json:"event_id"`
+	EventID string `json:"event_id"`
+	// StorageID 是 runtime_events 主键，只用于稳定排序与游标，不对外序列化，
+	// 也不冒充原生 event_id。
+	StorageID           string          `json:"-"`
 	Sequence            int64           `json:"sequence"`
 	AgentProduct        string          `json:"agent_product"`
 	ProductVersion      string          `json:"product_version,omitempty"`
@@ -292,6 +295,12 @@ type Store interface {
 	SessionEvent(ctx context.Context, orgID, sessionID, eventID string) (StoredEvent, error)
 	// SessionEventsAfter 返回游标之后的增量事件。
 	SessionEventsAfter(ctx context.Context, orgID, sessionID string, afterObservedAt time.Time, afterSequence int64, limit int) ([]StoredEvent, error)
+	// SessionEventsAfterCursor 使用 (observed_at, sequence, id) 稳定全序读取
+	// 增量；afterID 为空时按前两列继续（兼容旧游标）。
+	SessionEventsAfterCursor(ctx context.Context, orgID, sessionID string, afterObservedAt time.Time, afterSequence int64, afterID string, limit int) ([]StoredEvent, error)
+	// SessionCursorAnchorExists 验证游标锚点仍在保留期内。锚点被清理后调用方
+	// 必须让客户端完整重查，而不是把它当成“没有新事件”。
+	SessionCursorAnchorExists(ctx context.Context, orgID, sessionID string, afterObservedAt time.Time, afterSequence int64, afterID string) (bool, error)
 	// SessionTitles 返回当前页会话的首条 prompt 摘要（查询时投影，不落库）。
 	SessionTitles(ctx context.Context, orgID string, sessionIDs []string) (map[string]SessionTitle, error)
 	// EndpointEvents 返回某端点最近的事件，可按原生事件名过滤（最新在前）。

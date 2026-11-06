@@ -36,7 +36,7 @@ func newHarnessFixture(t *testing.T) harnessFixture {
 		t.Fatal(err)
 	}
 	// 每个被 import 的模块都必须存在，否则 BundleResolved 拒绝该安装。
-	for _, name := range []string{"index.js", "session.js"} {
+	for _, name := range []string{"index.js", "session.js", "inventory.js", "control.js"} {
 		if err := os.WriteFile(filepath.Join(bundleDir, name), []byte("export {};\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}

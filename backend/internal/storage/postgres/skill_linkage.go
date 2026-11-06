@@ -47,12 +47,60 @@ WHERE organization_id = $1 AND id = $2 AND asset_type = 'skill'`, orgID, assetID
 	return name, product, err
 }
 
+// skillInvocationFacts 是正向调用与告警反向关联共用的抽取规则。它同时接受：
+//   - Claude 形状：PreToolUse + tool_name=Skill + tool_input.skill；
+//   - 结构化调用事实：normalized_fields.skill_invocation（DSH 的 tool/call、
+//     工具结果与显式 skill-invocation 用户消息）。
+//
+// 只保留 outcome=loaded 的调用：attempted/failed 不证明 Skill 内容被加载，
+// 不能据此建立告警关联。同一 occurrence 的 attempt 与 result 按 occurrence_id
+// 去重，目录发布（skill-catalog）不产生调用事实。
+const skillInvocationFacts = `
+WITH raw_skill_invocations AS (
+    SELECT ev.session_id,
+           ev.endpoint_id,
+           ev.agent_product,
+           ev.observed_at,
+           COALESCE(NULLIF(ev.native_tool_id, ''), ev.event_id) AS occurrence_id,
+           ev.normalized_fields->'tool_input'->>'skill' AS skill_name,
+           'loaded'::text AS outcome
+    FROM runtime_events ev
+    WHERE ev.organization_id = $1
+      AND ev.native_event_name = 'PreToolUse'
+      AND ev.normalized_fields->>'tool_name' = 'Skill'
+      AND COALESCE(ev.normalized_fields->'tool_input'->>'skill', '') <> ''
+    UNION ALL
+    SELECT ev.session_id,
+           ev.endpoint_id,
+           ev.agent_product,
+           ev.observed_at,
+           COALESCE(
+             NULLIF(ev.normalized_fields->'skill_invocation'->>'occurrence_id', ''),
+             NULLIF(ev.native_tool_id, ''),
+             ev.event_id
+           ) AS occurrence_id,
+           ev.normalized_fields->'skill_invocation'->>'name' AS skill_name,
+           COALESCE(ev.normalized_fields->'skill_invocation'->>'outcome', '') AS outcome
+    FROM runtime_events ev
+    WHERE ev.organization_id = $1
+      AND jsonb_typeof(ev.normalized_fields->'skill_invocation') = 'object'
+      AND COALESCE(ev.normalized_fields->'skill_invocation'->>'name', '') <> ''
+),
+skill_invocations AS (
+    SELECT DISTINCT ON (session_id, occurrence_id)
+           session_id, endpoint_id, agent_product, observed_at, occurrence_id, skill_name, outcome
+    FROM raw_skill_invocations
+    ORDER BY session_id, occurrence_id,
+             CASE outcome WHEN 'loaded' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END,
+             observed_at DESC
+)`
+
 // skillInvocationSessions is the shared CTE for listing invocations. It keeps
 // only events observed on an endpoint where the asset is currently installed
 // (state = 'observed') and matches the Skill name exactly. Product equality is
 // required only when both the event and the asset report one.
-const skillInvocationSessions = `
-WITH observed_endpoints AS (
+const skillInvocationSessions = skillInvocationFacts + `
+, observed_endpoints AS (
     SELECT DISTINCT o.endpoint_id
     FROM endpoint_asset_observations o
     WHERE o.organization_id = $1 AND o.asset_id = $2 AND o.state = 'observed'
@@ -64,21 +112,20 @@ session_hits AS (
            s.agent_product,
            s.native_session_id,
            s.status,
-           MAX(ev.observed_at) AS last_invoked_at,
-           (ARRAY_AGG(COALESCE(ev.native_tool_id, '')
-                      ORDER BY ev.observed_at DESC, ev.sequence DESC))[1] AS tool_use_id,
-           COUNT(*) AS invocation_count
-    FROM runtime_events ev
-    JOIN observed_endpoints oe ON oe.endpoint_id = ev.endpoint_id
-    JOIN agent_sessions s ON s.id = ev.session_id
-      AND s.organization_id = ev.organization_id
-      AND s.endpoint_id = ev.endpoint_id
+           MAX(si.observed_at) AS last_invoked_at,
+           (ARRAY_AGG(COALESCE(si.occurrence_id, '')
+                      ORDER BY si.observed_at DESC))[1] AS tool_use_id,
+           COUNT(*) FILTER (WHERE si.outcome = 'loaded') AS invocation_count,
+           COUNT(*) FILTER (WHERE si.outcome = 'failed') AS failed_count,
+           COUNT(*) FILTER (WHERE si.outcome = 'attempted') AS attempted_count
+    FROM skill_invocations si
+    JOIN observed_endpoints oe ON oe.endpoint_id = si.endpoint_id
+    JOIN agent_sessions s ON s.id = si.session_id
+      AND s.organization_id = $1
+      AND s.endpoint_id = si.endpoint_id
     LEFT JOIN endpoints e ON e.id = s.endpoint_id AND e.organization_id = s.organization_id
-    WHERE ev.organization_id = $1
-      AND ev.native_event_name = 'PreToolUse'
-      AND ev.normalized_fields->>'tool_name' = 'Skill'
-      AND ev.normalized_fields->'tool_input'->>'skill' = $3
-      AND ($4 = '' OR ev.agent_product = '' OR ev.agent_product = $4)
+    WHERE si.skill_name = $3
+      AND ($4 = '' OR si.agent_product = '' OR si.agent_product = $4)
     GROUP BY s.id, s.endpoint_id, e.hostname, s.agent_product, s.native_session_id, s.status
 )`
 
@@ -107,7 +154,7 @@ SELECT COUNT(*) FROM session_hits`, orgID, assetID, name, product).Scan(&page.To
 	rows, err := s.pool.Query(ctx, skillInvocationSessions+`
 SELECT sh.session_id, sh.endpoint_id, sh.hostname, sh.agent_product,
        sh.native_session_id, sh.status, sh.last_invoked_at, sh.tool_use_id,
-       sh.invocation_count,
+       sh.invocation_count, sh.failed_count, sh.attempted_count,
        (SELECT COUNT(*) FROM runtime_alerts a
         WHERE a.organization_id = $1 AND (
           a.scope->>'runtime_session_id' = sh.session_id::text
@@ -127,7 +174,7 @@ LIMIT $5 OFFSET $6`, orgID, assetID, name, product, limit, offset)
 		if err := rows.Scan(
 			&item.SessionID, &item.EndpointID, &item.EndpointHostname, &item.AgentProduct,
 			&item.NativeSessionID, &item.SessionStatus, &item.LastInvokedAt, &item.ToolUseID,
-			&item.InvocationCount, &item.AlertCount,
+			&item.InvocationCount, &item.FailedCount, &item.AttemptedCount, &item.AlertCount,
 		); err != nil {
 			return runtime.SkillRuntimeInvocationPage{}, err
 		}
@@ -240,20 +287,18 @@ func (s *Store) sessionSkillInvocations(ctx context.Context, orgID string, sessi
 		placeholders[i] = fmt.Sprintf("$%d", len(args))
 	}
 	args = append(args, limit)
-	q := fmt.Sprintf(`
-SELECT ev.session_id::text, ev.agent_product,
-       ev.normalized_fields->'tool_input'->>'skill' AS skill_name,
-       COUNT(*) AS invocation_count,
-       MAX(ev.observed_at) AS last_invoked_at
-FROM runtime_events ev
-WHERE ev.organization_id = $1
-  AND ev.session_id IN (%s)
-  AND ev.native_event_name = 'PreToolUse'
-  AND ev.normalized_fields->>'tool_name' = 'Skill'
-  AND COALESCE(ev.normalized_fields->'tool_input'->>'skill', '') <> ''
-GROUP BY ev.session_id, ev.agent_product, skill_name
-ORDER BY invocation_count DESC, last_invoked_at DESC, skill_name ASC
-LIMIT $%d`, strings.Join(placeholders, ", "), len(args))
+	// 与正向调用列表共用同一抽取规则（skillInvocationFacts），避免两套条件
+	// 对同一事件给出不同计数。
+	q := fmt.Sprintf(`%s
+SELECT si.session_id::text, si.agent_product, si.skill_name,
+       COUNT(*) FILTER (WHERE si.outcome = 'loaded') AS invocation_count,
+       MAX(si.observed_at) AS last_invoked_at
+FROM skill_invocations si
+WHERE si.session_id IN (%s)
+  AND si.outcome = 'loaded'
+GROUP BY si.session_id, si.agent_product, si.skill_name
+ORDER BY invocation_count DESC, last_invoked_at DESC, si.skill_name ASC
+LIMIT $%d`, skillInvocationFacts, strings.Join(placeholders, ", "), len(args))
 
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -339,8 +384,9 @@ func (s *Store) ListAlertRelatedSkills(ctx context.Context, orgID, alertID strin
 		Matched:   []runtime.AlertRelatedSkill{},
 		Unmatched: []runtime.UnmatchedSkillName{},
 		Basis: []string{
-			"Skill 名称取该会话 PreToolUse 事件中 tool_name='Skill' 的 tool_input.skill",
-			"只匹配同一端点 state='observed' 的同名 Skill 资产；其他终端或产品的同名资产不计入",
+			"Skill 名称取 Claude 的 PreToolUse/Skill 调用，或结构化 skill_invocation 事实（outcome=loaded）",
+			"attempted/failed 与目录发布不构成调用；只匹配同一端点 state='observed' 的同名 Skill 资产",
+			"其他终端或产品的同名资产不计入",
 		},
 		Note: runtime.AlertSkillLinkageNote,
 	}

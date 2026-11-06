@@ -38,6 +38,8 @@ var observeEvents = []string{
 	// Axivow-produced correlation records. They never carry product payload
 	// beyond the call identity and the decision that matched it.
 	"AxivowToolOutcome",
+	// Axivow 本地控制结果：只含命令身份与取消状态，不含会话正文。
+	"AxivowControlResult",
 }
 
 // tools/post-execute and tools/result are consumed by the bundle but are not
@@ -124,7 +126,7 @@ func parseBridgeEvent(data []byte) (BridgeEvent, error) {
 }
 
 func knownBridgeEvent(name string) bool {
-	if name == coverageGapEventName {
+	if name == coverageGapEventName || name == inventoryObservationEventName {
 		return true
 	}
 	for _, candidate := range observeEvents {

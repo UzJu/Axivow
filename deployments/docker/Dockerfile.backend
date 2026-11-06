@@ -1,4 +1,11 @@
-# Axivow Backend API 镜像：Go 构建 → distroless nonroot 运行。
+# syntax=docker/dockerfile:1
+# Axivow Backend API 镜像：带 C 工具链的构建层 → 含 glibc 的 distroless 运行层。
+#
+# 静态扫描的 AST 检测依赖 tree-sitter 的 CGO bindings；CGO_ENABLED=0 会让这些
+# bindings 被构建约束排除，产出“能编译但 AST 永远缺失”的镜像。因此：
+#   - 构建层保留 gcc 并显式 CGO_ENABLED=1；
+#   - 运行层使用 base-debian12（含 glibc），不能用 static 镜像承载动态链接产物。
+#   - Gateway 是纯 Go，保持 CGO_ENABLED=0 的静态构建。
 FROM golang:1.26 AS build
 # 构建期模块代理可通过 --build-arg 覆盖；默认官方代理。
 ARG GOPROXY_VALUE=https://proxy.golang.org,direct

@@ -179,3 +179,6 @@ integrations:
     fail_closed: false
     # 观察事件回退 CLI 的最大并发数（1–64）。
     max_observe_inflight: 16
+    # 仅在目标 Harness 版本上完成两个同步控制点的实机验证后设为 true：
+    # 平台策略与内置规则才会实际拒绝；默认 false 时只记 would_block。
+    trust_control_points: false

@@ -36,6 +36,12 @@ func (a *Adapter) Configure(c Configuration) {
 	a.config = c
 }
 
+// RulesVerified reports the explicit deployment assertion that both
+// synchronous control points were verified on the target Harness build.
+func (a *Adapter) RulesVerified() bool {
+	return a.Configuration().RulesVerified
+}
+
 // Configuration returns a copy of the current deployment values.
 func (a *Adapter) Configuration() Configuration {
 	a.mu.RLock()
@@ -86,6 +92,30 @@ func (a *Adapter) InstanceID(home string) string {
 func instanceID(harnessHome, profile string) string {
 	sum := sha256.Sum256([]byte(filepath.Clean(harnessHome) + "|" + profile))
 	return productID + "-" + hex.EncodeToString(sum[:8])
+}
+
+// InstanceIDFor derives the same per-(home, profile) instance identity the
+// adapter reports. Discovery uses it to find that instance's runtime inventory
+// cache without trusting a path supplied by the bundle.
+func InstanceIDFor(harnessHome, profile string) string {
+	return instanceID(harnessHome, profile)
+}
+
+// AgentsHome resolves the shared agents root: DSH_AGENTS_HOME, then ~/.agents.
+// Like HarnessHome it honours the variable only for the current user.
+func AgentsHome(home string) string {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if current, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == filepath.Clean(current) {
+		if value := strings.TrimSpace(os.Getenv("DSH_AGENTS_HOME")); value != "" {
+			if strings.HasPrefix(value, "~/") || value == "~" {
+				return filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(value, "~"), "/"))
+			}
+			return value
+		}
+	}
+	return filepath.Join(home, ".agents")
 }
 
 // HarnessHome resolves dsh's own state directory. DSH_HOME is Harness's

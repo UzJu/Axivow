@@ -657,7 +657,7 @@ describe('告警调查工作区', () => {
         .map((animation) => animation.finished.catch(() => {})),
     );
     await page.screenshot({
-      path: '/Users/kye/Desktop/code/Axivow/frontend/.vitest/axivow-alert-drawer.png',
+      path: '.vitest/axivow-alert-drawer.png',
     });
     await page.getByRole('tab', { name: '关联调查' }).click();
     await expect
@@ -694,7 +694,7 @@ describe('告警调查工作区', () => {
         .map((animation) => animation.finished.catch(() => {})),
     );
     await page.screenshot({
-      path: '/Users/kye/Desktop/code/Axivow/frontend/.vitest/axivow-alert-investigation.png',
+      path: '.vitest/axivow-alert-investigation.png',
     });
     await page.viewport(390, 844);
     await expect
@@ -710,7 +710,7 @@ describe('告警调查工作区', () => {
         .map((animation) => animation.finished.catch(() => {})),
     );
     await page.screenshot({
-      path: '/Users/kye/Desktop/code/Axivow/frontend/.vitest/axivow-alert-mobile.png',
+      path: '.vitest/axivow-alert-mobile.png',
     });
   });
   it('never uses a native ID to fetch internal session data', async () => {
