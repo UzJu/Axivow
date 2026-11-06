@@ -22,6 +22,10 @@ const (
 	// PendingReviewReason 是 hook:runtime 等待首个事件的原因文本。线上映射依赖
 	// 该文本，修改时必须同步 toProtoCapabilities 的默认值。
 	PendingReviewReason = "等待首个 Cursor hook 事件"
+	// CursorStaticOnlyReason 记录当前阻断证据级别：真实客户端矩阵只做了临时
+	// HOME 的 hooks schema 校验（Cursor 3.27.22 GUI/keychain 无法无头执行），
+	// 因此事件级能力保持 pending_review，不能声明 supported 或进入 canary。
+	CursorStaticOnlyReason = "static_only：VM Cursor 3.27.22 无头不可行（GUI/keychain 锁定），仅校验 hooks schema，未在真实客户端验证阻断（pending_review）"
 	// unknownSurface 用于无法区分运行表面的能力。
 	unknownSurface = "unknown"
 )
@@ -253,8 +257,11 @@ func eventCapabilities(version, versionReason string) []adapter.Capability {
 			NativeSince:    hooksIntroducedVersion,
 		}
 		if gateState == adapter.CapabilitySupported {
-			capability.State = adapter.CapabilitySupported
+			// hooks schema 与版本满足只说明“可以注册”，不等于真实客户端已执行
+			// 或阻断；VM 只有 static_only 证据，保持 pending_review。
+			capability.State = adapter.CapabilityPendingReview
 			capability.Actions = []string{"observe", "block"}
+			capability.Reason = CursorStaticOnlyReason
 		} else {
 			capability.State = gateState
 			capability.Reason = gateReason
@@ -269,8 +276,9 @@ func eventCapabilities(version, versionReason string) []adapter.Capability {
 			NativeSince:    hooksIntroducedVersion,
 		}
 		if gateState == adapter.CapabilitySupported {
-			capability.State = adapter.CapabilitySupported
+			capability.State = adapter.CapabilityPendingReview
 			capability.Actions = []string{"observe"}
+			capability.Reason = CursorStaticOnlyReason
 		} else {
 			capability.State = gateState
 			capability.Reason = gateReason

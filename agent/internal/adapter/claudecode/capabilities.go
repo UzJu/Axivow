@@ -32,6 +32,18 @@ var synchronousEvents = map[string]bool{
 // versionPattern extracts a semver-ish version from `claude --version`.
 var versionPattern = regexp.MustCompile(`\d+\.\d+\.\d+`)
 
+// 阻断能力证据分级（test/vm/real-client-matrix/README.md，2026-11-06）：
+//
+//   - PreToolUse/Bash 在 VM 10.211.55.9、Claude Code 2.1.316 上完成 allow/deny
+//     对照：deny 后 sentinel 不存在，hook 输出 permissionDecision=deny，记为
+//     deny_verified，因此可以 supported。
+//   - 其余 M1 同步控制点只有契约和单元测试，没有真实客户端逐事件阻断证据，
+//     保持 pending_review：可以声明预期动作，但不允许进入 canary 或执行路径。
+const (
+	evidencePreToolUseDeny = "real-client-matrix 2026-11-06：Claude Code 2.1.316 VM Bash deny 后 sentinel 不存在（deny_verified）"
+	evidenceSyncUnverified = "M1 契约同步控制点，但真实客户端矩阵仅验证 PreToolUse/Bash deny；尚未在真实 Claude Code 验证该事件阻断（pending_review）"
+)
+
 // SettingsPath returns the user-level Claude Code settings file for home.
 // CLAUDE_CONFIG_DIR follows Claude Code's own configuration-directory contract:
 // when set it replaces ~/.claude for settings, history and plugins. This is not
@@ -159,11 +171,15 @@ func capabilitiesFor(settingsPath, version, versionReason, surface, axivowStateD
 			capability.Reason = "settings 中未发现 Axivow 管理的该事件 Hook（未安装或已被移除）"
 			capability.Actions = nil
 		case event == "PreToolUse":
+			// 唯一在真实客户端完成 allow/deny 对照的阻断点。
 			capability.State = adapter.CapabilitySupported
 			capability.Actions = []string{"observe", "block"}
+			capability.Reason = evidencePreToolUseDeny
 		case synchronousEvents[event]:
-			capability.State = adapter.CapabilitySupported
+			// 契约声明的同步控制点，但还没有真实客户端逐事件阻断证据。
+			capability.State = adapter.CapabilityPendingReview
 			capability.Actions = []string{"observe", "block"}
+			capability.Reason = evidenceSyncUnverified
 		default:
 			// 已注册但未验证为同步控制点：保持 observe 语义，不夸大为可阻断。
 			capability.State = adapter.CapabilityUnknown

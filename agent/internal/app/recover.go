@@ -45,11 +45,13 @@ func (a *App) handleRecoverAction(cmd *agentv1.ControlCommand, result *agentv1.A
 		"original_action_id": originalActionID,
 		"verified":           "false",
 	}
-	if value := strings.TrimSpace(params["original_target_type"].GetStringValue()); value != "" {
-		details["original_target_type"] = value
+	originalTargetType := strings.TrimSpace(params["original_target_type"].GetStringValue())
+	originalTargetID := strings.TrimSpace(params["original_target_id"].GetStringValue())
+	if originalTargetType != "" {
+		details["original_target_type"] = originalTargetType
 	}
-	if value := strings.TrimSpace(params["original_target_id"].GetStringValue()); value != "" {
-		details["original_target_id"] = value
+	if originalTargetID != "" {
+		details["original_target_id"] = originalTargetID
 	}
 
 	cleared := 0
@@ -81,9 +83,43 @@ func (a *App) handleRecoverAction(cmd *agentv1.ControlCommand, result *agentv1.A
 		cleared++
 	}
 
+	// Kill Switch 的持久阻断必须随恢复命令真实清除，否则恢复只改了控制面
+	// 数据库、下一次同步 Hook 仍会被 persistent_block 拒绝。
+	blocksCleared := 0
+	blockFailed := 0
+	blockState := "absent"
+	store, storeErr := a.persistentBlockStore()
+	switch {
+	case errors.Is(storeErr, errBlockStateUnconfigured):
+		blockState = "unconfigured"
+	case storeErr != nil:
+		blockFailed++
+		blockState = "failed"
+		a.warnRecovery("持久阻断状态不可用", "", "", storeErr)
+	default:
+		count, err := store.Clear(blockTargetMatch{
+			SourceActionID: originalActionID,
+			TargetType:     originalTargetType,
+			TargetID:       originalTargetID,
+		})
+		if err != nil {
+			blockFailed++
+			blockState = "failed"
+			a.warnRecovery("清除持久阻断状态失败", "", blockStateFileName, err)
+		} else if count > 0 {
+			blocksCleared = count
+			blockState = "cleared"
+		}
+	}
+
 	details["risk_cache_cleared"] = strconv.Itoa(cleared)
 	if failed > 0 {
 		details["risk_cache_failed"] = strconv.Itoa(failed)
+	}
+	details["persistent_blocks_cleared"] = strconv.Itoa(blocksCleared)
+	details["persistent_block_state"] = blockState
+	if blockFailed > 0 {
+		details["persistent_block_failed"] = strconv.Itoa(blockFailed)
 	}
 
 	result.Evidence = &agentv1.ActionEvidence{
@@ -95,12 +131,12 @@ func (a *App) handleRecoverAction(cmd *agentv1.ControlCommand, result *agentv1.A
 		Verified:           false,
 	}
 
-	// No locatable soft state and no cleanup failure: report UNSUPPORTED rather
-	// than pretending the recovery succeeded.
-	if cleared == 0 && failed == 0 {
+	// No locatable state and no cleanup failure: report UNSUPPORTED rather than
+	// pretending the recovery succeeded.
+	if cleared == 0 && failed == 0 && blocksCleared == 0 && blockFailed == 0 {
 		result.Status = agentv1.ActionStatus_ACTION_STATUS_UNSUPPORTED
-		result.Reason = "未发现可恢复的本地软状态（judgment-risk.json 不存在）"
-		result.UnsupportedReason = "该端点没有可清理的本地软风险缓存；被终止的用户进程无法由 Agent 重启"
+		result.Reason = "未发现可恢复的本地状态（judgment-risk.json 与持久阻断均不存在）"
+		result.UnsupportedReason = "该端点没有可清理的本地软风险缓存或持久阻断；被终止的用户进程无法由 Agent 重启"
 		result.DeliveredStatus = agentv1.DeliveredStatus_DELIVERED_STATUS_NOT_DELIVERED
 		result.EffectStatus = agentv1.EffectStatus_EFFECT_STATUS_NOT_APPLIED
 		return result
@@ -110,11 +146,18 @@ func (a *App) handleRecoverAction(cmd *agentv1.ControlCommand, result *agentv1.A
 	result.Partial = true
 	result.DeliveredStatus = agentv1.DeliveredStatus_DELIVERED_STATUS_DELIVERED
 	result.EffectStatus = agentv1.EffectStatus_EFFECT_STATUS_PARTIAL
+	failures := failed + blockFailed
 	switch {
-	case cleared > 0 && failed > 0:
-		result.Reason = fmt.Sprintf("已清理 %d 个本地软风险缓存，%d 个路径清理失败；被终止进程需用户重启，未宣称完整恢复", cleared, failed)
-	case failed > 0:
-		result.Reason = fmt.Sprintf("%d 个本地软风险缓存清理失败；被终止进程需用户重启，未宣称完整恢复", failed)
+	case blocksCleared > 0 && cleared > 0 && failures > 0:
+		result.Reason = fmt.Sprintf("已清理 %d 个本地软风险缓存并清除 %d 条持久阻断，%d 个路径失败；被终止进程需用户重启，未宣称完整恢复", cleared, blocksCleared, failures)
+	case blocksCleared > 0 && cleared > 0:
+		result.Reason = fmt.Sprintf("已清理 %d 个本地软风险缓存并清除 %d 条持久阻断；Agent 无法重启被终止的用户进程，需用户重启，未宣称完整恢复", cleared, blocksCleared)
+	case blocksCleared > 0 && failures > 0:
+		result.Reason = fmt.Sprintf("已清除 %d 条持久阻断，另有 %d 个路径清理失败；被终止进程需用户重启，未宣称完整恢复", blocksCleared, failures)
+	case blocksCleared > 0:
+		result.Reason = fmt.Sprintf("已清除 %d 条持久阻断；Agent 无法重启被终止的用户进程，需用户重启，未宣称完整恢复", blocksCleared)
+	case failures > 0:
+		result.Reason = fmt.Sprintf("%d 个本地状态清理失败；被终止进程需用户重启，未宣称完整恢复", failures)
 	default:
 		result.Reason = fmt.Sprintf("已清理 %d 个本地软风险缓存；Agent 无法重启被终止的用户进程，需用户重启，未宣称完整恢复", cleared)
 	}

@@ -84,6 +84,29 @@ func TestCapabilitiesHeadlessSupportedFrom1047(t *testing.T) {
 	}
 }
 
+// 真实客户端矩阵（2026-11-06）只证明 hook 被加载，Qoder 未登录、未完成 deny
+// 对照；所有事件能力保持 pending_review，不能进入 canary/执行。
+func TestCapabilitiesEventEvidenceTable(t *testing.T) {
+	now := time.Now().UTC()
+	caps := capabilitiesFor("1.1.81", "", BypassState{State: BypassEnabled},
+		"ok", IntegrationState{LastHookEventAt: &now}, International)
+	want := map[string]adapter.CapabilityState{
+		"hook:sync:PreToolUse":        adapter.CapabilityPendingReview,
+		"hook:sync:UserPromptSubmit":  adapter.CapabilityPendingReview,
+		"hook:sync:PermissionRequest": adapter.CapabilityPendingReview,
+		"hook:observe:SessionEnd":     adapter.CapabilityPendingReview,
+	}
+	for name, wantState := range want {
+		capability := findCap(t, caps, name)
+		if capability.State != wantState {
+			t.Fatalf("%s = %q，期望 %q（reason=%q）", name, capability.State, wantState, capability.Reason)
+		}
+		if !strings.Contains(capability.Reason, "pending_review") {
+			t.Fatalf("%s reason 未记录 pending_review：%q", name, capability.Reason)
+		}
+	}
+}
+
 func TestVersionCompare(t *testing.T) {
 	cases := []struct {
 		a, b string

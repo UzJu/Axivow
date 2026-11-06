@@ -44,24 +44,27 @@ const (
 
 // 固定原因文案：能力上报不得用推测替代事实，原因必须可诊断且非空。
 const (
-	versionSupportedReason   = "已探测到 Hermes 版本"
-	versionUnreadableReason  = "无法读取 hermes --version"
-	underMinVersionReason    = "低于最低支持版本 " + minSupportedVersion
-	installSupportedReason   = "Hermes 版本满足最低支持要求（>= " + minSupportedVersion + "）"
-	hooksDisabledReason      = "integrations.hermes.enabled=false"
-	notInstalledReason       = "尚未安装 Axivow 自有 Hermes Hook（integrations.hermes.enabled 为 false 或安装未完成）"
-	observeOnlyReason        = "只观察，不阻断也不改写"
-	integrityUnreadable      = "无法读取 Hermes config.yaml，完整性未知"
-	stateUnreadableReason    = "状态文件不可读，无法确认是否已收到事件"
-	runtimeSupportedReason   = "Axivow Hook 已安装、已确认并收到首个事件"
-	cliSurfaceReason         = "v0.20.5 CLI 启动时注册 shell hooks"
-	desktopSurfaceReason     = "v0.20.5 的 shell hooks 未在这些表面注册"
-	gatewaySurfaceReason     = "v0.20.5 网关启动时注册 shell hooks"
-	integrityOKReason        = "配置完整"
-	integrityMissingReason   = "config.yaml 中没有 Axivow 自有 Hook 条目"
-	integrityModifiedReason  = "Axivow 自有 Hook 条目被修改或部分删除"
-	integrityForeignReason   = "存在 Axivow 自有条目，但没有已记录的安装指纹"
-	integrityUnknownFallback = "无法确认 Axivow 自有 Hook 条目的完整性"
+	versionSupportedReason  = "已探测到 Hermes 版本"
+	versionUnreadableReason = "无法读取 hermes --version"
+	underMinVersionReason   = "低于最低支持版本 " + minSupportedVersion
+	installSupportedReason  = "Hermes 版本满足最低支持要求（>= " + minSupportedVersion + "）"
+	hooksDisabledReason     = "integrations.hermes.enabled=false"
+	notInstalledReason      = "尚未安装 Axivow 自有 Hermes Hook（integrations.hermes.enabled 为 false 或安装未完成）"
+	observeOnlyReason       = "只观察，不阻断也不改写"
+	integrityUnreadable     = "无法读取 Hermes config.yaml，完整性未知"
+	stateUnreadableReason   = "状态文件不可读，无法确认是否已收到事件"
+	runtimeSupportedReason  = "Axivow Hook 已安装、已确认并收到首个事件"
+	// hermesSyncPendingReviewReason 记录真实客户端矩阵（2026-11-06，Hermes
+	// 0.22.5）的缺口：hook 条目可安装/可加载，但未完成 pre_tool_call deny 对照。
+	hermesSyncPendingReviewReason = "pending_review：VM Hermes 0.22.5 未完成 pre_tool_call deny 对照；hook 已安装/已加载不等同阻断已验证"
+	cliSurfaceReason              = "v0.20.5 CLI 启动时注册 shell hooks"
+	desktopSurfaceReason          = "v0.20.5 的 shell hooks 未在这些表面注册"
+	gatewaySurfaceReason          = "v0.20.5 网关启动时注册 shell hooks"
+	integrityOKReason             = "配置完整"
+	integrityMissingReason        = "config.yaml 中没有 Axivow 自有 Hook 条目"
+	integrityModifiedReason       = "Axivow 自有 Hook 条目被修改或部分删除"
+	integrityForeignReason        = "存在 Axivow 自有条目，但没有已记录的安装指纹"
+	integrityUnknownFallback      = "无法确认 Axivow 自有 Hook 条目的完整性"
 )
 
 // CapabilityOptions 是能力探测的部署侧输入。HooksEnabled 对应
@@ -204,15 +207,17 @@ func buildCapabilities(f capabilityFacts) []adapter.Capability {
 	}
 
 	// 只有 pre_tool_call 是已验证的同步控制点；只有 consent 与完整性都确认、
-	// 且运行时已生效时才声明 block，否则只观察。
+	// 且运行时已生效时才声明 block 意图。真实客户端矩阵（2026-11-06，
+	// Hermes 0.22.5）尚未完成 pre_tool_call 的 deny 对照，因此阻断能力保持
+	// pending_review，不能进入 canary/执行。
 	syncState := adapter.CapabilityUnknown
 	syncActions := []string{"observe"}
 	syncReason := runtimeReason
 	switch {
 	case runtimeState == adapter.CapabilitySupported && f.integrity == adapter.CapabilityState(HookStateOK):
-		syncState = adapter.CapabilitySupported
+		syncState = adapter.CapabilityPendingReview
 		syncActions = []string{"observe", "block"}
-		syncReason = "已确认 consent 且 Axivow 条目完整，pre_tool_call 可同步阻断"
+		syncReason = hermesSyncPendingReviewReason
 	case runtimeState == adapter.CapabilityUnsupported:
 		syncState = adapter.CapabilityUnsupported
 		syncActions = nil

@@ -83,12 +83,12 @@ func TestKiloCapabilitiesEventTable(t *testing.T) {
 		actions []string
 		reason  string
 	}{
-		{name: "hook:tool.execute.before", state: adapter.CapabilitySupported, actions: []string{"observe", "block"}, reason: "仅覆盖经过工具流水线的调用"},
-		{name: "hook:tool.execute.after", state: adapter.CapabilitySupported, actions: []string{"observe"}, reason: "不能阻止已执行副作用"},
-		{name: "hook:chat.message", state: adapter.CapabilitySupported, actions: []string{"observe"}},
+		{name: "hook:tool.execute.before", state: adapter.CapabilityPendingReview, actions: []string{"observe", "block"}, reason: "仅覆盖经过工具流水线的调用"},
+		{name: "hook:tool.execute.after", state: adapter.CapabilityPendingReview, actions: []string{"observe"}, reason: "不能阻止已执行副作用"},
+		{name: "hook:chat.message", state: adapter.CapabilityPendingReview, actions: []string{"observe"}},
 		{name: "hook:command.execute.before", state: adapter.CapabilityUnknown, actions: []string{"observe"}, reason: "VM 未单独实测"},
 		{name: "hook:experimental.session.compacting", state: adapter.CapabilityUnknown, actions: []string{"observe"}, reason: "experimental"},
-		{name: "hook:event", state: adapter.CapabilitySupported, actions: []string{"observe"}, reason: "partial coverage"},
+		{name: "hook:event", state: adapter.CapabilityPendingReview, actions: []string{"observe"}, reason: "partial coverage"},
 		{name: "hook:fail_closed", state: adapter.CapabilityUnsupported},
 		{name: "hook:integrity", state: adapter.CapabilityUnsupported},
 		{name: "hook:coverage:user_shell", state: adapter.CapabilityUnsupported},

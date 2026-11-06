@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/platform/egress"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -289,6 +290,25 @@ type RuntimeConfig struct {
 	EventPollSeconds int `yaml:"event_poll_seconds"`
 	// UpgradeOfferTTLSeconds bounds how long an accepted offer may take.
 	UpgradeOfferTTLSeconds int `yaml:"upgrade_offer_ttl_seconds"`
+	// Egress configures OS-level outbound enforcement. It is independent of
+	// product hooks: when enabled, the Agent applies firewall rules that still
+	// block egress after a hook is bypassed. Only IP/CIDR + port rules are
+	// supported; hostnames are rejected as unsupported.
+	Egress EgressConfig `yaml:"egress"`
+}
+
+// EgressConfig is the local YAML form of runtime.egress. Disabled by default.
+type EgressConfig struct {
+	Enabled       bool          `yaml:"enabled"`
+	DefaultAction string        `yaml:"default_action"`
+	Rules         []egress.Rule `yaml:"rules"`
+}
+
+// Spec converts the YAML block into the platform-agnostic rule specification.
+func (c EgressConfig) Spec() egress.Spec {
+	rules := make([]egress.Rule, len(c.Rules))
+	copy(rules, c.Rules)
+	return egress.Spec{Enabled: c.Enabled, DefaultAction: c.DefaultAction, Rules: rules}
 }
 
 // ProbeConfig holds OS probe sampling intervals. Zero selects the documented
@@ -513,6 +533,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := validateRange("runtime.upgrade_offer_ttl_seconds", c.Runtime.UpgradeOfferTTLSeconds, 300, 604800); err != nil {
+		return err
+	}
+	if err := egress.ValidateSpec(c.Runtime.Egress.Spec()); err != nil {
 		return err
 	}
 	if c.State.SpoolMaxBytes < 1<<20 || c.State.SpoolMaxBytes > 4<<30 {

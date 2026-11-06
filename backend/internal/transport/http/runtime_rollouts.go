@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -217,6 +218,14 @@ func (s *server) handleCreateDetectionRollout(w http.ResponseWriter, r *http.Req
 		writeError(w, r, status, code, message)
 		return
 	}
+	// Canary 只能放量到有真实客户端证据的阻断能力。pending_review/static_only/
+	// unsupported 都不算已验证，必须拒绝创建，而不是等到投递时才静默 withholding。
+	if arm == string(detection.ArmCanary) {
+		if status, code, message := s.validateCanaryProductCapability(r.Context(), p.User.OrganizationID, scopeKind, normalizedValue); status != 0 {
+			writeError(w, r, status, code, message)
+			return
+		}
+	}
 
 	enabled := true
 	if req.Enabled != nil {
@@ -337,6 +346,121 @@ func (s *server) validateRolloutScope(ctx context.Context, orgID, scopeKind, sco
 		}
 	}
 	return scopeValue, 0, "", ""
+}
+
+const (
+	rolloutCapabilityPageSize = 200
+	rolloutCapabilityMaxPages = 50
+)
+
+// validateCanaryProductCapability enforces the product evidence gate for canary
+// rollouts. A scope may enter canary only when at least one endpoint inside the
+// scope reports a capability that is explicitly supported AND declares the
+// block action. pending_review (adapter/static schema only), static_only
+// (schema-only evidence) and unsupported (not installed/auth blocked) never
+// qualify.
+//
+// Scope handling:
+//   - agent_product: the named product must have a verified block capability;
+//   - surface:        the verified block capability must be on that surface;
+//   - endpoint:       only that endpoint's matrix is considered;
+//   - device_group:   endpoints currently in the group;
+//   - organization/session_bucket: any endpoint in the organization.
+func (s *server) validateCanaryProductCapability(ctx context.Context, orgID, scopeKind, scopeValue string) (int, string, string) {
+	if s.inventory == nil {
+		return http.StatusConflict, "product_capability_unverified", "无法验证产品阻断能力：端点清单不可用，禁止进入 canary"
+	}
+	var endpoints []inventory.Endpoint
+	switch detection.ScopeKind(scopeKind) {
+	case detection.ScopeEndpoint:
+		endpoint, err := s.inventory.GetEndpoint(ctx, orgID, scopeValue)
+		if err != nil {
+			if errors.Is(err, inventory.ErrNotFound) {
+				return http.StatusNotFound, "not_found", "端点不存在"
+			}
+			return http.StatusInternalServerError, "internal_error", "校验端点能力失败"
+		}
+		endpoints = []inventory.Endpoint{endpoint}
+	case detection.ScopeDeviceGroup:
+		items, err := s.listRolloutScopeEndpoints(ctx, orgID, inventory.EndpointFilter{GroupID: scopeValue})
+		if err != nil {
+			return http.StatusInternalServerError, "internal_error", "校验设备组端点能力失败"
+		}
+		endpoints = items
+	default:
+		items, err := s.listRolloutScopeEndpoints(ctx, orgID, inventory.EndpointFilter{})
+		if err != nil {
+			return http.StatusInternalServerError, "internal_error", "校验组织端点能力失败"
+		}
+		endpoints = items
+	}
+
+	product := ""
+	surface := ""
+	switch detection.ScopeKind(scopeKind) {
+	case detection.ScopeAgentProduct:
+		product = strings.ToLower(strings.TrimSpace(scopeValue))
+	case detection.ScopeSurface:
+		surface = strings.ToLower(strings.TrimSpace(scopeValue))
+	}
+	for _, endpoint := range endpoints {
+		for _, capability := range endpoint.Capabilities {
+			if !isVerifiedBlockingCapability(capability) {
+				continue
+			}
+			if product != "" && !strings.EqualFold(capability.AgentProduct, product) {
+				continue
+			}
+			if surface != "" && !strings.EqualFold(capability.Surface, surface) {
+				continue
+			}
+			return 0, "", ""
+		}
+	}
+	target := "作用域内"
+	if product != "" {
+		target = fmt.Sprintf("产品 %q", product)
+	} else if surface != "" {
+		target = fmt.Sprintf("表面 %q", surface)
+	}
+	return http.StatusConflict, "product_capability_unverified",
+		target + "没有 supported 的阻断能力，禁止进入 canary；pending_review/static_only/unsupported 都不视为已验证"
+}
+
+// listRolloutScopeEndpoints pages through the organization's endpoints with a
+// bounded number of pages. The capability gate must not depend on an unbounded
+// scan, and a truncated scan can only under-report evidence, never invent it.
+func (s *server) listRolloutScopeEndpoints(ctx context.Context, orgID string, filter inventory.EndpointFilter) ([]inventory.Endpoint, error) {
+	var out []inventory.Endpoint
+	cursor := ""
+	for page := 0; page < rolloutCapabilityMaxPages; page++ {
+		items, next, err := s.inventory.ListEndpoints(ctx, orgID, cursor, rolloutCapabilityPageSize, filter)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, items...)
+		if next == "" || next == cursor {
+			return out, nil
+		}
+		cursor = next
+	}
+	return out, nil
+}
+
+// isVerifiedBlockingCapability is the single definition of "verified block"
+// used by the canary gate: explicit supported state plus an explicit block
+// action. A supported observe-only capability (for example OpenClaw's
+// deny_observed bridge) does not qualify.
+func isVerifiedBlockingCapability(capability inventory.Capability) bool {
+	if !strings.EqualFold(strings.TrimSpace(capability.State), "supported") {
+		return false
+	}
+	for _, action := range capability.Actions {
+		if strings.EqualFold(strings.TrimSpace(action), "block") {
+			return true
+		}
+	}
+	return false
 }
 
 // handleDetectionQualityByArm aggregates detection quality per

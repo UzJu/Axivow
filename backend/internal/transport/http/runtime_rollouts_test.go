@@ -93,6 +93,22 @@ func (f *fakeRolloutInventory) GetEndpointGroup(_ context.Context, orgID, groupI
 	return inventory.EndpointGroup{}, inventory.ErrNotFound
 }
 
+func (f *fakeRolloutInventory) ListEndpoints(_ context.Context, orgID, cursor string, limit int, filter inventory.EndpointFilter) ([]inventory.Endpoint, string, error) {
+	out := []inventory.Endpoint{}
+	for _, endpoint := range f.endpoints {
+		if endpoint.OrganizationID != orgID {
+			continue
+		}
+		if filter.GroupID != "" {
+			if endpoint.GroupID == nil || *endpoint.GroupID != filter.GroupID {
+				continue
+			}
+		}
+		out = append(out, endpoint)
+	}
+	return out, "", nil
+}
+
 const rolloutTestOrg = "org-1"
 
 func rolloutTestPrincipal(req *http.Request, role string) *http.Request {
@@ -399,5 +415,130 @@ func TestDetectionQualityUnfilteredIncludesLegacyReport(t *testing.T) {
 	}
 	if len(body.ByFamily) != 1 || body.ByFamily[0].Family != "prompt_injection" {
 		t.Fatalf("未返回 legacy by_family: %+v", body.ByFamily)
+	}
+}
+
+// canaryInventory returns an org-scoped endpoint reporting one product
+// capability. Only the state/actions differ per case, so the tests assert the
+// evidence gate rather than product-specific adapter code.
+func canaryInventory(product, state string, actions []string) *fakeRolloutInventory {
+	return &fakeRolloutInventory{endpoints: map[string]inventory.Endpoint{
+		"ep-1": {
+			ID: "ep-1", OrganizationID: rolloutTestOrg,
+			Capabilities: []inventory.Capability{{
+				AgentProduct: product, Capability: "hook:sync:PreToolUse",
+				State: state, Actions: actions, Surface: "cli",
+			}},
+		},
+	}}
+}
+
+func createCanaryRequest(body string) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/runtime/detection-rollouts", strings.NewReader(body))
+	return rolloutTestPrincipal(req, identity.RolePlatformAdmin)
+}
+
+// TestCreateCanaryRolloutRejectsUnverifiedProduct pins the 409 gate: a product
+// with only pending_review/static_only evidence may not enter canary.
+func TestCreateCanaryRolloutRejectsUnverifiedProduct(t *testing.T) {
+	cases := []struct {
+		name  string
+		body  string
+		state string
+	}{
+		{
+			name:  "agent product pending_review",
+			body:  `{"experiment_id":"exp","scope_kind":"agent_product","scope_value":"openclaw","arm":"canary","percentage":10,"alert_projection":"on"}`,
+			state: "pending_review",
+		},
+		{
+			name:  "agent product static_only",
+			body:  `{"experiment_id":"exp","scope_kind":"agent_product","scope_value":"cursor","arm":"canary","percentage":10,"alert_projection":"on"}`,
+			state: "static_only",
+		},
+		{
+			name:  "organization has no verified block",
+			body:  `{"experiment_id":"exp","scope_kind":"organization","arm":"canary","percentage":10,"alert_projection":"on"}`,
+			state: "pending_review",
+		},
+		{
+			name:  "endpoint has no verified block",
+			body:  `{"experiment_id":"exp","scope_kind":"endpoint","scope_value":"ep-1","arm":"canary","percentage":10,"alert_projection":"on"}`,
+			state: "unsupported",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			product := "openclaw"
+			if strings.Contains(tc.body, `"cursor"`) {
+				product = "cursor"
+			}
+			if tc.state == "unsupported" {
+				product = "claude-code"
+			}
+			store := &fakeDetectionRolloutStore{}
+			srv := &server{runtime: store, inventory: canaryInventory(product, tc.state, []string{"observe", "block"})}
+			rec := httptest.NewRecorder()
+			srv.handleCreateDetectionRollout(rec, createCanaryRequest(tc.body))
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("status=%d body=%s，期望 409 product_capability_unverified", rec.Code, rec.Body.String())
+			}
+			var body struct {
+				Code string `json:"code"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("解析错误响应: %v", err)
+			}
+			if body.Code != "product_capability_unverified" {
+				t.Fatalf("error code = %q，期望 product_capability_unverified", body.Code)
+			}
+			if len(store.upserted) != 0 {
+				t.Fatalf("未验证产品不得写入 rollout: %+v", store.upserted)
+			}
+		})
+	}
+}
+
+// TestCreateCanaryRolloutAcceptsVerifiedBlock is the positive control: a
+// supported + block capability for the named product allows canary creation.
+func TestCreateCanaryRolloutAcceptsVerifiedBlock(t *testing.T) {
+	store := &fakeDetectionRolloutStore{}
+	srv := &server{runtime: store, inventory: canaryInventory("claude-code", "supported", []string{"observe", "block"})}
+	body := `{"experiment_id":"exp","scope_kind":"agent_product","scope_value":"claude-code","arm":"canary","percentage":10,"alert_projection":"on"}`
+	rec := httptest.NewRecorder()
+	srv.handleCreateDetectionRollout(rec, createCanaryRequest(body))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s，期望 201", rec.Code, rec.Body.String())
+	}
+	if len(store.upserted) != 1 {
+		t.Fatalf("upsert 次数=%d", len(store.upserted))
+	}
+}
+
+// TestCreateCanaryRolloutRequiresBlockAction ensures a supported observe-only
+// capability (for example OpenClaw deny_observed) does not count as verified
+// blocking evidence.
+func TestCreateCanaryRolloutRequiresBlockAction(t *testing.T) {
+	store := &fakeDetectionRolloutStore{}
+	srv := &server{runtime: store, inventory: canaryInventory("openclaw", "supported", []string{"observe"})}
+	body := `{"experiment_id":"exp","scope_kind":"agent_product","scope_value":"openclaw","arm":"canary","percentage":10,"alert_projection":"on"}`
+	rec := httptest.NewRecorder()
+	srv.handleCreateDetectionRollout(rec, createCanaryRequest(body))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status=%d body=%s，期望 409", rec.Code, rec.Body.String())
+	}
+}
+
+// TestCreateShadowRolloutDoesNotRequireProductEvidence keeps the canary-only
+// scope of this task explicit: shadow/control drafts still work without a
+// capability matrix.
+func TestCreateShadowRolloutDoesNotRequireProductEvidence(t *testing.T) {
+	store := &fakeDetectionRolloutStore{}
+	srv := &server{runtime: store}
+	body := `{"experiment_id":"exp","scope_kind":"agent_product","scope_value":"openclaw","arm":"shadow","alert_projection":"off"}`
+	rec := httptest.NewRecorder()
+	srv.handleCreateDetectionRollout(rec, createCanaryRequest(body))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s，期望 201", rec.Code, rec.Body.String())
 	}
 }

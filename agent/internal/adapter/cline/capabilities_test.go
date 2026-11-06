@@ -101,12 +101,12 @@ func TestCapabilitiesFullMatrix(t *testing.T) {
 
 	for _, event := range []string{"PreToolUse", "UserPromptSubmit", "TaskStart"} {
 		capability := requireCapability(t, byName, "hook:"+event)
-		requireState(t, capability, adapter.CapabilitySupported)
+		requireState(t, capability, adapter.CapabilityPendingReview)
 		requireActions(t, capability, "observe", "block")
 	}
 	for _, event := range []string{"PostToolUse", "TaskComplete", "TaskCancel"} {
 		capability := requireCapability(t, byName, "hook:"+event)
-		requireState(t, capability, adapter.CapabilitySupported)
+		requireState(t, capability, adapter.CapabilityPendingReview)
 		requireActions(t, capability, "observe")
 	}
 
@@ -160,19 +160,21 @@ func TestCapabilitiesBelowMinimumVersion(t *testing.T) {
 	}
 }
 
-// TestCapabilitiesIntermediateVersionLeavesEventSetUnknown 断言 3.36.0–4.1.26 之间
-// 允许安装，但逐事件能力在实机确认前保持 unknown。
-func TestCapabilitiesIntermediateVersionLeavesEventSetUnknown(t *testing.T) {
+// TestCapabilitiesIntermediateVersionLeavesEventSetPendingReview 断言
+// 3.36.0–4.1.26 之间允许安装，但逐事件能力在真实客户端验证前保持
+// pending_review。
+func TestCapabilitiesIntermediateVersionLeavesEventSetPendingReview(t *testing.T) {
 	home := fakeClineHome(t, "4.0.0", nil)
 	byName := capabilityByName(t, home)
 
 	requireState(t, requireCapability(t, byName, "hook:install"), adapter.CapabilitySupported)
 	for _, event := range ManagedHookEvents() {
-		requireState(t, requireCapability(t, byName, "hook:"+event), adapter.CapabilityUnknown)
+		requireState(t, requireCapability(t, byName, "hook:"+event), adapter.CapabilityPendingReview)
 	}
 }
 
-// TestCapabilitiesUnknownVersion 断言版本探测失败时上报 unknown 并保留原因。
+// TestCapabilitiesUnknownVersion 断言版本探测失败时版本能力上报 unknown，
+// 但 Hook 事件按“未安装”上报 unsupported，不得 advertised 为可用阻断。
 func TestCapabilitiesUnknownVersion(t *testing.T) {
 	home := t.TempDir()
 	byName := capabilityByName(t, home)
@@ -186,7 +188,7 @@ func TestCapabilitiesUnknownVersion(t *testing.T) {
 	requireState(t, requireCapability(t, byName, "hook:runtime"), adapter.CapabilityUnknown)
 	for _, event := range ManagedHookEvents() {
 		capability := requireCapability(t, byName, "hook:"+event)
-		requireState(t, capability, adapter.CapabilityUnknown)
+		requireState(t, capability, adapter.CapabilityUnsupported)
 		if len(capability.Actions) != 0 {
 			t.Fatalf("%s 版本未知时不应声明动作: %v", capability.Name, capability.Actions)
 		}

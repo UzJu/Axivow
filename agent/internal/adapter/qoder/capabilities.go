@@ -17,6 +17,10 @@ import (
 const (
 	minHooksVersion     = "1.0.29"
 	headlessHookVersion = "1.0.47"
+
+	// qoderPendingReviewReason 是真实客户端矩阵（2026-11-06，Qoder 1.1.81）
+	// 的证据结论：hook 被 CLI 加载，但未登录、未完成 deny 对照。
+	qoderPendingReviewReason = "pending_review：VM Qoder 1.1.81 已加载 hook（spool 有 qoder 事件），但未登录/认证被阻断，未完成 deny 对照；"
 )
 
 // Capabilities 使用默认配置目录计算能力（无显式 config_dir 覆盖时）。
@@ -77,21 +81,25 @@ func capabilitiesFor(version, versionReason string, bypass BypassState, integrit
 	)
 	caps = append(caps, bypassAndIntegrityCaps(bypass, integrity, state)...)
 
-	// 同步控制点
+	// 同步控制点：真实客户端矩阵（2026-11-06）只证明 hook 被 Qoder CLI 加载
+	// （spool 有 qoder 事件），Qoder 未登录、命令停在
+	// blocked_authentication_required，未完成 deny 对照。因此 block 只能
+	// pending_review，不能进入 canary/执行。
 	caps = append(caps,
-		adapter.Capability{Name: "hook:sync:PreToolUse", State: adapter.CapabilitySupported, Actions: []string{"observe", "block"}, Reason: "PreToolUse 可阻断工具调用", ProductVersion: version, Surface: "cli"},
-		adapter.Capability{Name: "hook:sync:UserPromptSubmit", State: adapter.CapabilitySupported, Actions: []string{"observe", "block"}, Reason: "UserPromptSubmit 可阻断用户输入", ProductVersion: version, Surface: "cli"},
-		adapter.Capability{Name: "hook:sync:PermissionRequest", State: adapter.CapabilitySupported, Actions: []string{"observe", "block"}, Reason: "PermissionRequest 可拒绝授权请求", ProductVersion: version, Surface: "cli"},
+		adapter.Capability{Name: "hook:sync:PreToolUse", State: adapter.CapabilityPendingReview, Actions: []string{"observe", "block"}, Reason: qoderPendingReviewReason + "PreToolUse 可阻断工具调用", ProductVersion: version, Surface: "cli"},
+		adapter.Capability{Name: "hook:sync:UserPromptSubmit", State: adapter.CapabilityPendingReview, Actions: []string{"observe", "block"}, Reason: qoderPendingReviewReason + "UserPromptSubmit 可阻断用户输入", ProductVersion: version, Surface: "cli"},
+		adapter.Capability{Name: "hook:sync:PermissionRequest", State: adapter.CapabilityPendingReview, Actions: []string{"observe", "block"}, Reason: qoderPendingReviewReason + "PermissionRequest 可拒绝授权请求", ProductVersion: version, Surface: "cli"},
 	)
-	// 观察事件（18 个中除 3 个同步点）
+	// 观察事件（18 个中除 3 个同步点）：hook 已加载，但未登录/未完成真实事件
+	// 验证，同样保持 pending_review。
 	for _, event := range managedEvents {
 		switch event {
 		case eventPreToolUse, eventUserPromptSubmit, eventPermissionRequest:
 			continue
 		}
 		caps = append(caps, adapter.Capability{
-			Name: "hook:observe:" + event, State: adapter.CapabilitySupported,
-			Actions: []string{"observe"}, ProductVersion: version, Surface: "cli",
+			Name: "hook:observe:" + event, State: adapter.CapabilityPendingReview,
+			Actions: []string{"observe"}, Reason: qoderPendingReviewReason, ProductVersion: version, Surface: "cli",
 		})
 	}
 	// 运行表面

@@ -3,6 +3,7 @@ package workbuddy
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -60,15 +61,19 @@ func TestCapabilitiesUnverifiedEventsAreUnknown(t *testing.T) {
 	}
 }
 
-func TestCapabilitiesInstalledPreToolUseIsSupported(t *testing.T) {
+func TestCapabilitiesInstalledPreToolUseIsPendingReview(t *testing.T) {
 	home := t.TempDir()
 	mkdir(t, filepath.Join(home, ".workbuddy"))
 	writeFile(t, filepath.Join(home, ".workbuddy", "settings.json"), `{}`)
 	if err := InstallSettings(filepath.Join(home, ".workbuddy", "settings.json"), "/opt/axivow-agent", "/etc/axivow/agent.yaml", 10); err != nil {
 		t.Fatal(err)
 	}
-	if stateOf(Capabilities(home), "hook:PreToolUse") != adapter.CapabilitySupported {
-		t.Fatal("installed PreToolUse must be supported")
+	capability := capabilityByName(t, Capabilities(home), "hook:PreToolUse")
+	if capability.State != adapter.CapabilityPendingReview {
+		t.Fatalf("installed PreToolUse = %q，仅静态 schema 证据应为 pending_review", capability.State)
+	}
+	if capability.Reason == "" || !strings.Contains(capability.Reason, "static_only") {
+		t.Fatalf("pending_review 必须说明 static_only 证据缺口：%q", capability.Reason)
 	}
 }
 
@@ -112,7 +117,7 @@ func TestCapabilitiesDisabledHooksMarkEventsUnsupported(t *testing.T) {
 	}
 }
 
-// 只有 supported 才声明 block，UserPromptSubmit 声明 block。
+// pending_review 仍声明预期动作，但不能被当作已验证阻断。
 func TestCapabilitiesActionsRespectSyncControlPoints(t *testing.T) {
 	home := t.TempDir()
 	mkdir(t, filepath.Join(home, ".workbuddy"))
@@ -132,8 +137,8 @@ func TestCapabilitiesActionsRespectSyncControlPoints(t *testing.T) {
 	}
 	for _, tc := range cases {
 		capability := capabilityByName(t, caps, "hook:"+tc.event)
-		if capability.State != adapter.CapabilitySupported {
-			t.Fatalf("hook:%s = %q，期望 supported", tc.event, capability.State)
+		if capability.State != adapter.CapabilityPendingReview {
+			t.Fatalf("hook:%s = %q，期望 pending_review", tc.event, capability.State)
 		}
 		if !slices.Equal(capability.Actions, tc.want) {
 			t.Fatalf("hook:%s actions = %v，期望 %v", tc.event, capability.Actions, tc.want)
