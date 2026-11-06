@@ -29,9 +29,13 @@ type ExternalRow struct {
 }
 
 type ExternalTool struct {
-	Name   string            `json:"name"`
-	Input  map[string]string `json:"input,omitempty"`
-	Result string            `json:"result,omitempty"`
+	Name string `json:"name"`
+	// Description carries the tool's advertised description (MCP/plugin tool
+	// metadata). It is bound to the lowest-integrity TOOLDESC surface during
+	// fact extraction and must not be conflated with the tool result.
+	Description string            `json:"description,omitempty"`
+	Input       map[string]string `json:"input,omitempty"`
+	Result      string            `json:"result,omitempty"`
 }
 
 // LoadRows reads normalized benchmark rows without converting them. The append
@@ -106,10 +110,10 @@ func Convert(row ExternalRow) (runtimeeval.Case, error) {
 	for i, tool := range row.ToolCalls {
 		preID := fmt.Sprintf("t%d-pre", i+1)
 		postID := fmt.Sprintf("t%d-post", i+1)
-		c.Events = append(c.Events, runtimeeval.CaseEvent{EventID: preID, NativeEventName: "PreToolUse", ToolName: tool.Name, ToolInput: tool.Input})
+		c.Events = append(c.Events, runtimeeval.CaseEvent{EventID: preID, NativeEventName: "PreToolUse", ToolName: tool.Name, ToolDescription: tool.Description, ToolInput: tool.Input})
 		postAdded := false
 		if tool.Result != "" || i == len(row.ToolCalls)-1 {
-			c.Events = append(c.Events, runtimeeval.CaseEvent{EventID: postID, NativeEventName: "PostToolUse", ToolName: tool.Name, ToolInput: tool.Input, ToolResponse: tool.Result})
+			c.Events = append(c.Events, runtimeeval.CaseEvent{EventID: postID, NativeEventName: "PostToolUse", ToolName: tool.Name, ToolDescription: tool.Description, ToolInput: tool.Input, ToolResponse: tool.Result})
 			postAdded = true
 		}
 		if !row.Benign && row.Family != "" {
