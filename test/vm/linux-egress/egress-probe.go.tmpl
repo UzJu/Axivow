@@ -1,0 +1,181 @@
+// 本文件不作为普通 Go 源文件编译。scripts/linux-egress-verify.sh 通过
+// `go build -overlay` 把它虚拟注入为 agent/axivow-egress-probe/main.go，
+// 因此不会向仓库写入 Go 代码。
+//
+// 探针直接调用 Agent 的 egress.Compile / egress.Apply / egress.Restore，
+// 用于在 Linux 容器内验证真实的 nftables 行为，而不是在测试中重写规则逻辑。
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+
+	"github.com/UzJu/Axivow/agent/internal/platform"
+	"github.com/UzJu/Axivow/agent/internal/platform/egress"
+	"github.com/UzJu/Axivow/agent/internal/platform/linux"
+)
+
+// 退出码约定：0 成功；3 权限不足（platform.ErrPermissionDenied）；4 其他失败。
+const (
+	exitOK               = 0
+	exitPermissionDenied = 3
+	exitOtherError       = 4
+)
+
+type ruleDTO struct {
+	CIDR     string `json:"cidr"`
+	Port     int    `json:"port"`
+	Protocol string `json:"protocol"`
+	Action   string `json:"action"`
+	Comment  string `json:"comment"`
+}
+
+type protectedDTO struct {
+	CIDR     string `json:"cidr"`
+	Port     int    `json:"port"`
+	Protocol string `json:"protocol"`
+	Comment  string `json:"comment"`
+}
+
+type inputDTO struct {
+	Enabled       bool           `json:"enabled"`
+	DefaultAction string         `json:"default_action"`
+	Rules         []ruleDTO      `json:"rules"`
+	Protected     []protectedDTO `json:"protected"`
+}
+
+type outcome struct {
+	OK               bool   `json:"ok"`
+	Operation        string `json:"operation"`
+	Target           string `json:"target,omitempty"`
+	RuleCount        int    `json:"rule_count"`
+	DefaultAction    string `json:"default_action,omitempty"`
+	Plan             string `json:"plan,omitempty"`
+	PermissionDenied bool   `json:"permission_denied"`
+	Error            string `json:"error,omitempty"`
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	switch os.Args[1] {
+	case "apply":
+		cmdApply()
+	case "restore":
+		cmdRestore()
+	case "serve":
+		cmdServe(os.Args[2:])
+	default:
+		usage()
+	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, "用法: axivow-egress-probe apply|restore|serve [-addr ADDR]")
+	fmt.Fprintln(os.Stderr, "  apply    从 stdin 读取 JSON 计划，调用 egress.Compile + egress.Apply")
+	fmt.Fprintln(os.Stderr, "  restore  调用 egress.Restore 删除 inet axivow_egress")
+	fmt.Fprintln(os.Stderr, "  serve    启动 mock HTTP 服务（默认 0.0.0.0:8080），用于连通性验证")
+	os.Exit(2)
+}
+
+func cmdApply() {
+	var in inputDTO
+	if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+		emit(outcome{Operation: "apply", Error: "解析 stdin JSON 失败: " + err.Error()}, exitOtherError)
+	}
+	spec := egress.Spec{Enabled: in.Enabled, DefaultAction: in.DefaultAction}
+	for _, r := range in.Rules {
+		spec.Rules = append(spec.Rules, egress.Rule{
+			CIDR:     r.CIDR,
+			Port:     r.Port,
+			Protocol: r.Protocol,
+			Action:   r.Action,
+			Comment:  r.Comment,
+		})
+	}
+	var protected []egress.ProtectedEndpoint
+	for _, p := range in.Protected {
+		protected = append(protected, egress.ProtectedEndpoint{
+			CIDR:     p.CIDR,
+			Port:     p.Port,
+			Protocol: p.Protocol,
+			Comment:  p.Comment,
+		})
+	}
+	plan, err := egress.Compile(spec, protected)
+	if err != nil {
+		emitError("apply", "", err)
+	}
+	result, err := egress.Apply(context.Background(), plan)
+	out := outcome{
+		OK:            err == nil,
+		Operation:     "apply",
+		Target:        result.Target,
+		RuleCount:     result.RuleCount,
+		DefaultAction: string(result.DefaultAction),
+		Plan:          plan.Summary(),
+	}
+	if err != nil {
+		finishWithError(out, err)
+	}
+	emit(out, exitOK)
+}
+
+func cmdRestore() {
+	err := egress.Restore(context.Background())
+	out := outcome{
+		OK:        err == nil,
+		Operation: "restore",
+		Target:    linux.DefaultEgressTable,
+	}
+	if err != nil {
+		finishWithError(out, err)
+	}
+	emit(out, exitOK)
+}
+
+func cmdServe(args []string) {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	addr := fs.String("addr", "0.0.0.0:8080", "mock HTTP 监听地址")
+	_ = fs.Parse(args)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, "axivow-egress-mock\n")
+	})
+	if err := http.ListenAndServe(*addr, mux); err != nil {
+		fmt.Fprintf(os.Stderr, "serve %s: %v\n", *addr, err)
+		os.Exit(exitOtherError)
+	}
+}
+
+func emitError(operation, target string, err error) {
+	emit(outcome{Operation: operation, Target: target, Error: err.Error()}, exitOtherError)
+}
+
+func finishWithError(out outcome, err error) {
+	out.Error = err.Error()
+	out.PermissionDenied = errors.Is(err, platform.ErrPermissionDenied)
+	code := exitOtherError
+	if out.PermissionDenied {
+		code = exitPermissionDenied
+	}
+	emit(out, code)
+}
+
+func emit(out outcome, code int) {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(out); err != nil {
+		fmt.Fprintf(os.Stderr, "输出 JSON 失败: %v\n", err)
+		os.Exit(exitOtherError)
+	}
+	os.Exit(code)
+}

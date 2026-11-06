@@ -137,6 +137,7 @@ func runHookCommand(args []string) int {
 	policy := runtime.DefaultObserveBundle()
 	spoolPath := ""
 	stateDir := ""
+	policyCachePath := ""
 	failClosed := false
 	if cfg, err := config.Load(*configPath); err == nil {
 		applyCursorSettings(registry, cfg)
@@ -144,6 +145,7 @@ func runHookCommand(args []string) int {
 		// 计算 instanceID 之前应用。
 		applyDeepSeekHarnessSettings(registry, cfg)
 		policy = runtime.LoadPolicyBundle(cfg.PolicyCachePath())
+		policyCachePath = cfg.PolicyCachePath()
 		spoolPath = cfg.EventSpoolPath()
 		// DSH 安装状态写在用户 spool 目录（默认 ~/.axivow）；Hook 门控必须用
 		// 同一个目录，不能拿机器级 policy cache 目录去查用户状态。
@@ -232,6 +234,17 @@ func runHookCommand(args []string) int {
 			}
 			helper.RecordUnavailable(spoolPath, string(agentAdapter.Descriptor().ID), agentAdapter.Descriptor().Version, instanceID, err)
 		}
+	}
+	// The helper is the only path that can consult Backend ToolGrants and the
+	// shared persistent-block projection. If it is unavailable, never silently
+	// fall through to a local allow for a high-risk tool or a blocked session.
+	if deny := helper.FailClosedFallback(helper.Options{
+		PolicyPath: policyCachePath,
+		SpoolPath:  spoolPath,
+		Home:       home,
+	}, agentAdapter.Descriptor().ID, data, instanceID); len(deny) > 0 {
+		_, _ = os.Stdout.Write(deny)
+		return 0
 	}
 	handler, ok := integration.HookHandlerFor(agentAdapter)
 	if !ok {
