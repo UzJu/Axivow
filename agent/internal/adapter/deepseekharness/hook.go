@@ -62,6 +62,17 @@ func handleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 		recordPluginCoverageGap(spoolPath, event, effectiveInstance)
 		return nil
 	}
+	// Runtime inventory observations are internal facts, not policy events:
+	// they must never reach the decision path or fabricate a Session.
+	if event.EventName == inventoryObservationEventName {
+		observation, parseErr := parseInventoryObservation(event)
+		if parseErr != nil {
+			recordCoverageGap(spoolPath, event.EventName, parseErr.Error(), effectiveInstance, event.EventID, event.NativeSchemaVersion())
+			return nil
+		}
+		recordInventoryObservation(spoolPath, effectiveInstance, event, observation)
+		return nil
+	}
 	if !enabled {
 		recordGapForEvent(spoolPath, event.EventName, "integrations.deepseek_harness.enabled=false", effectiveInstance, event)
 		return writeDisabledDecision(stdout, event.EventName)
