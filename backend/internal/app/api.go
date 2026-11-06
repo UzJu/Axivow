@@ -22,6 +22,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/audit"
+	"github.com/UzJu/Axivow/backend/internal/authorization"
 	"github.com/UzJu/Axivow/backend/internal/config"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/jobs"
@@ -288,7 +289,13 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		logger.Info("审批通过后创建 ToolGrant", "approval_request_id", req.ID, "tool_grant_id", created.ID)
 		return nil
 	}))
+	// Multi-agent delegations: a child agent's authorization is further bounded
+	// by an active parent delegation. The same store backs the registry API and
+	// the evaluator's runtime lookup, so a revoked delegation takes effect on the
+	// next decision without a restart.
+	delegationService := authorization.NewDelegationService(store)
 	authorizationEvaluator := newAuthorizationEvaluator(organizationID, store, store)
+	authorizationEvaluator.WithDelegations(delegationService)
 	actionService := runtime.NewActionService(store, authorizationEvaluator, approvalService)
 
 	// 上传触发的自动评估在每次请求时用当前模型配置构建策略；每小时上限与
@@ -311,6 +318,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		Policies:                   store,
 		Approvals:                  approvalService,
 		ToolGrants:                 toolGrantService,
+		Delegations:                delegationService,
 		Actions:                    actionService,
 		Runtime:                    store,
 		Judgments:                  store,

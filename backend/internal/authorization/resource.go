@@ -26,6 +26,12 @@ type Resource struct {
 	Type       ResourceType
 	ID         string
 	OwnerOrgID string
+	// Paths/Hosts/DataClasses 是目标资源的可选属性，只用于委派 scope 的收窄
+	// 检查；普通 RBAC、目标归属与能力门禁不使用这些字段。请求未提供属性而
+	// 委派限制了对应维度时，委派检查按不覆盖处理（fail closed）。
+	Paths       []string
+	Hosts       []string
+	DataClasses []string
 }
 
 // scopeFor 把目标转成审批/grant 的义务范围。审计和授权日志只保存该标识，
