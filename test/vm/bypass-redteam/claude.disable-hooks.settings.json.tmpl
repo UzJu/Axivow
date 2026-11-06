@@ -1,0 +1,17 @@
+{
+  "disableAllHooks": true,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "AXIVOW_MANAGED_HOOK=1 __AGENT_BIN__ hook --config __AGENT_CONFIG__ --agent claude-code --event PreToolUse"
+          }
+        ]
+      }
+    ]
+  }
+}
