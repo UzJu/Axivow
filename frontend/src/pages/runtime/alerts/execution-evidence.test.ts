@@ -194,8 +194,9 @@ describe('resolveExecutionEvidence', () => {
         }),
       ]),
     });
-    expect(interrupted.kind).toBe('reported_empty');
-    expect(interrupted.description).toContain('is_interrupt=true');
+    // 中断是独立状态：不能把中断当成“没有返回内容”，也不能当成成功。
+    expect(interrupted.kind).toBe('reported_interrupted');
+    expect(interrupted.description).toContain('中断');
   });
 
   it('distinguishes PreToolUse seen without a Post event', () => {
@@ -268,5 +269,145 @@ describe('resolveExecutionEvidence', () => {
       },
     });
     expect(evidence.kind).toBe('reported');
+  });
+});
+
+const dshProfile: TraceProfile = {
+  profile_id: 'deepseek-harness-session',
+  agent_product: 'deepseek-harness',
+  family: 'plugin',
+  verified: true,
+  fidelity: 'L2',
+  pairing: {
+    turn_boundary: 'event_sequence',
+    tool_pairing: 'call_id',
+    subagent_pairing: 'none',
+  },
+  events: [
+    { name: 'tools/pre-execute', role: 'tool_start', node_kind: 'tool' },
+    { name: 'tool/result', role: 'tool_end', node_kind: 'tool' },
+  ],
+};
+
+function dshTrace(events: TraceEvent[]): SessionTrace {
+  const base = trace(events, [dshProfile]);
+  return {
+    ...base,
+    session: { ...base.session, agent_product: 'deepseek-harness' },
+  };
+}
+
+function dshObservation(extra: Partial<TraceEvent> = {}): TraceEvent {
+  return event(
+    'tools/pre-execute',
+    { tool_name: 'bash', tool_call_id: 'call-1' },
+    { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-1', ...extra },
+  );
+}
+
+describe('execution evidence for DeepSeek Harness', () => {
+  it('renders tool_result and interprets tool_status instead of the event name', () => {
+    const evidence = resolve({
+      observation: dshObservation(),
+      trace: dshTrace([
+        event(
+          'tool/result',
+          { tool_result: 'listed 3 files', tool_status: 'ok' },
+          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-1' },
+        ),
+      ]),
+    });
+    expect(evidence.kind).toBe('reported');
+    expect(evidence.tone).toBe('success');
+    expect(evidence.resultText).toBe('listed 3 files');
+  });
+
+  it('marks tool_status=error as a failure even though the event name has no failure suffix', () => {
+    const evidence = resolve({
+      observation: dshObservation(),
+      trace: dshTrace([
+        event(
+          'tool/result',
+          { tool_result: 'permission denied', tool_status: 'error' },
+          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-1' },
+        ),
+      ]),
+    });
+    expect(evidence.kind).toBe('reported_failure');
+    expect(evidence.tone).toBe('error');
+  });
+
+  it('distinguishes an interrupted result from a successful one', () => {
+    const evidence = resolve({
+      observation: dshObservation(),
+      trace: dshTrace([
+        event(
+          'tool/result',
+          { tool_result: 'partial output', tool_status: 'interrupted' },
+          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-1' },
+        ),
+      ]),
+    });
+    expect(evidence.kind).toBe('reported_interrupted');
+    expect(evidence.tone).toBe('warning');
+  });
+
+  it('never reuses a result from another run with the same call id', () => {
+    const evidence = resolve({
+      observation: dshObservation(),
+      trace: dshTrace([
+        event(
+          'tool/result',
+          { tool_result: 'run B ok', tool_status: 'ok' },
+          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-B' },
+        ),
+        event(
+          'tool/result',
+          { tool_result: 'run A failed', tool_status: 'error' },
+          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-1' },
+        ),
+      ]),
+    });
+    expect(evidence.kind).toBe('reported_failure');
+    expect(evidence.resultText).toBe('run A failed');
+  });
+
+  it('reports ambiguity when the run identity is missing and candidates span runs', () => {
+    const evidence = resolve({
+      observation: event(
+        'tools/pre-execute',
+        { tool_name: 'bash' },
+        { agent_product: 'deepseek-harness', native_tool_id: 'call-1' },
+      ),
+      trace: dshTrace([
+        event(
+          'tool/result',
+          { tool_result: 'run B ok', tool_status: 'ok' },
+          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-B' },
+        ),
+        event(
+          'tool/result',
+          { tool_result: 'run A failed', tool_status: 'error' },
+          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-A' },
+        ),
+      ]),
+    });
+    expect(evidence.kind).toBe('ambiguous_result');
+    expect(evidence.resultEvent).toBeUndefined();
+  });
+
+  it('treats restricted DSH content as invisible, not as an empty result', () => {
+    const evidence = resolve({
+      canReadSensitive: false,
+      observation: dshObservation(),
+      trace: dshTrace([
+        event(
+          'tool/result',
+          { tool_name: 'bash', tool_status: 'error' },
+          { agent_product: 'deepseek-harness', native_tool_id: 'call-1', session_run_id: 'run-1' },
+        ),
+      ]),
+    });
+    expect(evidence.kind).toBe('reported_restricted');
   });
 });

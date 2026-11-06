@@ -113,7 +113,7 @@ func BundleResolved(profileDir, profile string) bool {
 	}
 	// 每个被 import 的 ESM 模块都必须真的在包里：只检查 package.json 会把
 	// packer/embed 漏文件误报成可用安装。
-	for _, name := range []string{"index.js", "session.js"} {
+	for _, name := range []string{"index.js", "session.js", "inventory.js", "control.js"} {
 		if info, err := os.Stat(filepath.Join(bundleDir, name)); err != nil || info.IsDir() {
 			return false
 		}
@@ -164,15 +164,50 @@ func (a *Adapter) Capabilities(home string) []adapter.Capability {
 		syncState := state
 		syncReason := reason
 		if state == adapter.CapabilitySupported {
-			syncState = adapter.CapabilityPendingReview
-			syncReason = "控制点已按上游源码契约接入，尚未在真实 Harness 运行时验证；策略仍按该控制点执行"
+			if a.RulesVerified() {
+				syncReason = "控制点已由部署显式声明在目标 Harness 版本完成实机验证；策略与内置规则可实际拒绝"
+			} else {
+				syncState = adapter.CapabilityPendingReview
+				syncReason = "控制点已按上游源码契约接入，尚未在真实 Harness 运行时验证；策略只产出 would_block"
+			}
 		}
 		caps = append(caps, adapter.Capability{
 			Name: "hook:sync:" + event, State: syncState, Actions: []string{"observe", "block"},
 			Reason: syncReason, ProductVersion: gate.Version, Surface: "plugin",
 		})
 	}
+	// S14 的边界能力显式声明为不支持，而不是从能力表中消失。参数在策略前
+	// 已冻结，redact 只能记录为 would_redact；取消共享 Host 也不等于停止单个
+	// Session，首版不提供 kill:session。
+	caps = append(caps,
+		adapter.Capability{
+			Name: "hook:redact", State: adapter.CapabilityUnsupported,
+			Reason: "工具参数在策略前已解析、冻结并写入日志，不提供原地改写；策略 redact 仅记录 would_redact",
+			ProductVersion: gate.Version, Surface: "plugin",
+		},
+		adapter.Capability{
+			Name: "kill:session", State: killSessionState(state),
+			Reason: killSessionReason(state),
+			ProductVersion: gate.Version, Surface: "plugin",
+		},
+	)
 	return caps
+}
+
+// killSessionState 只有在安装与版本都确认时才进入 pending_review：本地取消
+// 协议已接入，但未在真实 Harness 运行时验证；其余情况沿用安装状态。
+func killSessionState(state adapter.CapabilityState) adapter.CapabilityState {
+	if state == adapter.CapabilitySupported {
+		return adapter.CapabilityPendingReview
+	}
+	return state
+}
+
+func killSessionReason(state adapter.CapabilityState) string {
+	if state == adapter.CapabilitySupported {
+		return "本地取消协议已接入，尚未在真实 Harness 运行时验证；后台 job 与外部 subagent 不在停止保证范围"
+	}
+	return "安装或版本未确认，无法声明单 Session 取消能力"
 }
 
 func versionReason(gate GateReport) string {

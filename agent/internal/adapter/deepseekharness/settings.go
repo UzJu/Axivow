@@ -49,6 +49,10 @@ type Configuration struct {
 	// BinaryPath points at a dsh CLI that is not on PATH (for example the
 	// desktop application's bundled CLI).
 	BinaryPath string
+	// RulesVerified is an explicit deployment assertion that the two
+	// synchronous control points were verified on the target Harness build.
+	// It is opt-in; without it policies and builtin rules stay would_block.
+	RulesVerified bool
 }
 
 // ErrInvalidProfile rejects profile names that could escape the profiles

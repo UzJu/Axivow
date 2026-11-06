@@ -35,7 +35,7 @@ CLI、Web、headless、ACP、SDK 与 Desktop 使用同一插件机制，但本 a
 | `AxivowToolOutcome` | bundle 在 `tools/result` 生成 | 时间线锚点 | 否 |
 | `AxivowCoverageGap` | bundle / adapter 生成的覆盖缺口 | 不进入策略目录 | 否 |
 
-`tools/post-execute` 与 `tools/result` 由 bundle 使用，但**不注册为策略事件**：工具已经执行，阻断结果不能撤销副作用；而同一结局已由持久事件 `tool/result` 精确记录一次，再注册会造成重复计数。因此目录为 16 项，其中同步控制点 2 项；新增的四个生命周期事件全部只观察，不注册为可阻断控制点。
+`tools/post-execute` 与 `tools/result` 由 bundle 使用，但**不注册为策略事件**：工具已经执行，阻断结果不能撤销副作用；而同一结局已由持久事件 `tool/result` 精确记录一次，再注册会造成重复计数。因此目录为 17 项（含本地控制结果 `AxivowControlResult`），其中同步控制点 2 项；生命周期事件与 Axivow 自产记录全部只观察，不注册为可阻断控制点。
 
 `AxivowPolicyDecision` 是 Axivow 自己的决策记录事件，不注册为可策略引用的原生事件。`AxivowCoverageGap` 只写覆盖缺口记录，不参与策略匹配。
 
@@ -123,7 +123,31 @@ v1 保持可读（标 `v1`/legacy，不承诺跨重投去重）；新插件只�
 - `tools/pre-execute`：插件先把决策按 `exec.callId`（缺失时退回执行 token）写入进程内映射，再委托 `next()`，最终由 `ctx.tools.guard()` 单调检查。guard 没有 allow 返回值，后续 waterfall 监听器无法把拒绝改回放行。guard 在消费后删除条目；条目按 60 秒 TTL 与 2048 条上限回收。拒绝无法存入映射时（映射已满或调用没有 `callId`/token），`tools/pre-execute` 直接返回 `{kind:'deny'}` 拒绝该次调用并记 `gate_decision_unstored` 缺口：策略拒绝不会因为存储失败而变成放行，也不会影响其它调用。
 - 参数不可改写：`PreToolDecision` 明确排除输入改写，参数在策略前已解析、冻结并写入日志。因此 `deepseek-harness` **不声明** `redact`，`DeclareProductNoRedaction` 已登记；策略的 redact 意图只记录为 `would_redact`。
 - `tools/post-execute` 首版不接入：工具已经执行，阻断结果不能撤销副作用，结果改写也不是脱敏；它不注册为事件，也不产生额外观测。
-- `tools/result` 只用于核对策略命中的调用实际结局：仅当 gate 决策带 `rule_id` 时生成一条 `AxivowToolOutcome`（`call_id`、`tool_status`、`action`、`would_action`、`rule_id`）。工具调用本身由 `session/event` 的 `tool/call` / `tool/result` 记录一次，避免重复计数。
+- `tools/result` 只用于核对调用结局，本身不产生第二条工具结果记录：当 gate 决策带 `rule_id` 时生成 `AxivowToolOutcome`（`call_id`、`tool_status`、`action`、`would_action`、`rule_id`）；当调用的是 `skill` 工具时也生成一条，只带 `skill_name` 与 `tool_status`，用于把 `attempted` 升级为 `loaded/failed`。该记录不含工具返回正文，工具调用本身仍由 `session/event` 的 `tool/call` / `tool/result` 记录一次。
+
+### 5.1 共同规则入口与评估回执
+
+自 2026-11-03 起，DSH 与其它 adapter 一样通过 `integration/ruleexec` 合并平台策略、内置规则与 always-on 自保护，不再各自调用 `runtime.Decide`。
+
+- canonical 只读视图：`tools/pre-execute → PreToolUse`、`tool/result → PostToolUse`（补 `tool_response`）、`user/message → UserPromptSubmit`（仅 `source_kind` 为空或 `user`）、`session/created → ModsAgentSpawn`（仅 `origin=subagent` 且有 parentSession）。`agent/pre-step` 不映射成用户意图，因为它混有历史工具文本。
+- 工具事实先支持有源码证据的 `bash(command)`、`read/write/edit(file_path)` 与 `str_replace_editor`；其余工具显式记录覆盖缺口，不复用不匹配的 Bash 规则。
+- 默认 `ruleexec.Options.RulesUnverified=true`：策略与内置规则的 deny/redact 一律降级为 would_block/would_redact。部署在目标 Harness 版本完成两个同步控制点的实机验证后，可通过 `integrations.deepseek_harness.trust_control_points: true` 显式启用真实拒绝；默认仍为 false。
+- 评估回执：v2 信封按 `(event_id, 输入摘要)` 持久记录首次决策、命中与覆盖。helper 已执行但响应丢失时，CLI 回退复用回执，不再累计预算/用量/污点；摘要不一致拒绝复用并记缺口，回执损坏记 `replay_unknown`。回执目录有 24h / 4096 条上限。
+- 会话状态文件的读改写使用跨进程锁（`rulepack-session.lock`），锁超时记覆盖缺口，不把“未更新”当成已检查。
+
+### 5.3 本地单 Session 取消（S14）
+
+链路：`axivow-agent control` → loopback helper `/v1/control/<product>`（capability 认证、64 条上限、60 秒默认过期、command_id 幂等）→ bundle 每 1.5 秒轮询 → 按 `session_id + run_id` 精确找到 live Agent → `agent.cancel()` → 等 `whenIdle()`（5 秒上限）→ 发布 `AxivowControlResult`（command_id、run_id、status：requested/idle/timeout/not_found/unsupported/error）。
+
+- 旧 run 的命令不会命中恢复后的新 run；共享 Host 不会被终止。
+- 轮询失败不影响同步门禁；命令游标先推进再执行，避免异常时重复取消。
+- 它不替代 Backend gRPC 控制面；当前只提供本地受控入口，后台 job 与外部 subagent 不在停止保证内。
+
+### 5.2 Backend 能力矩阵
+
+`backend/internal/dlp/product_support.go` 已纳入 `deepseek-harness`。映射为 `tool.before=tools/pre-execute`、`tool.after=tool/result`、`prompt.submit=user/message`、`agent.spawn=session/created`、`turn.usage=assistant/message`；`agent/pre-step` 是同步点但没有 canonical 规则映射。
+
+产品不进入 `productBlockVerificationLevels`，因此任何规则都只显示 `unknown`（未完成实机验证），不能显示 `block`。两端映射由 `api/events/deepseek-harness-capabilities.json` 固定，Agent 与 Backend 各有一条测试读取同一文件。
 
 ## 6. 失败模式
 
@@ -168,7 +192,9 @@ Hook 门控只读文件，不执行 CLI：`enabled=false`、状态缺失、`mode
 | `<product>.version` | 低于基线 `unsupported`；等于基线 `supported`；高于基线或无法探测 `unknown` |
 | `hook:install` / `hook:plugin` / `hook:surface:plugin` | profile 选中且解析到完整 bundle 且版本等于基线 → `supported`；profile 缺失、未选中、bundle 不完整 → `unsupported`；版本高于基线/无法探测或读取失败 → `unknown` |
 | `hook:observe:<event>` | 与安装状态一致 |
-| `hook:sync:agent/pre-step`、`hook:sync:tools/pre-execute` | 安装且版本为基线时为 `pending_review`：源码契约已接入，但未在真实 Harness 运行时验证；策略仍按该控制点执行。版本未知时保持 `unknown` |
+| `hook:sync:agent/pre-step`、`hook:sync:tools/pre-execute` | 安装且版本为基线时为 `pending_review`：源码契约已接入，但未在真实 Harness 运行时验证。策略与内置规则因此**只产出 would_block**，不声称已阻断；`fail_closed` 由插件独立生效。版本未知时保持 `unknown` |
+| `hook:redact` | `unsupported`：参数在策略前已冻结，只能记录 would_redact |
+| `kill:session` | 安装与版本确认后为 `pending_review`：本地受认证控制队列已接入，按 Session+run 精确取消 live Agent；未在真实 Harness 验证，后台 job/外部 subagent 不在保证范围 |
 
 高于基线的版本允许安装与运行（能力保持 `unknown`）。无法探测版本（`dsh --version` 失败或没有版本号）同样允许安装，但能力保持 `unknown` 并在原因中写明未探测到版本。低于基线拒绝安装。
 
@@ -180,11 +206,29 @@ Hook 门控只读文件，不执行 CLI：`enabled=false`、状态缺失、`mode
 
 bundle 名必须是合法的 npm 包名（`name` 或 `@scope/name`），patch 路径必须是不可越出 bundle 目录的相对路径；不满足时报告 `invalid_bundle_name` / 不完整快照，不拼接路径。
 
-Skills、MCP servers、instructions、model endpoints 在核对基线里没有稳定静态位置，profile 资产显式记录 `unresolved_surfaces`，不从猜测路径生成资产。文件缺失是成功的空发现；读取或解析失败才把快照标为 `incomplete`。
+上层 surface 按固定根和静态配置发现，profile 资产用 `surface_coverage` 逐项说明结论（`observed` / `not_found` / 具体缺口），不再使用永久的 `unresolved_surfaces`：
+
+| Surface | 来源 | 说明 |
+|---|---|---|
+| Skill | `<cwd>/.dsh/skills`、`<cwd>/.agents/skills`、`<DSH_HOME>/skills`、`<DSH_AGENTS_HOME 或 ~/.agents>/skills`，以及配置中明确的 custom/bundled 根 | 目录包读 `SKILL.md`，flat 包读根目录 `.md`；只解析 frontmatter 的 name/description 与整文件哈希，保留同名多来源 |
+| MCP server | 配置行 `@deepseek-ai/dsh-mcp-client` | 只读 transport/command/url 与 env/header **键名**；不执行命令、不连接 server、不读取值 |
+| 指令 | `<DSH_HOME>/AGENTS.md`、`<DSH_AGENTS_HOME>/AGENTS.md`，工作目录及上级的 `AGENTS.md`/`CLAUDE.md` 与 local 变体 | 静态存在只记 `candidate=true, loaded=false` |
+| 模型端点 | `@deepseek-ai/dsh-llm*` 与 default-model 行的非秘密字段 | 不读凭据文件；无法解析时不计为资产 |
+
+文件缺失是成功的空发现；读取或解析失败才把快照标为 `incomplete`，并且不删除其他根已发现的资产。
+
+### 9.1 运行时目录观察
+
+bundle 在工具/技能服务就绪后以及 `tools/change` / `skills/change` 后发布有界摘要（`axivow.deepseek-harness.inventory/v1`）。插件只读取已挂载的注册表，不执行工具、不加载 Skill 正文、不连接 MCP server，也不发送工具描述或参数 schema；只发送名称、来源标签、定义哈希与字节数。
+
+- 观察分片按 `snapshot_id + scope + generation` 归并；只有全部片到齐且 `complete=true` 才替换上一完整代，半份不删除旧资产，旧 generation 不覆盖新代。
+- Handler 在 `AxivowInventoryObservation` 分支落 per-user cache（spool 同目录），**不进入** `runtime.Decide`，也不创建 Session。
+- 工具来源未知时资产保持 `mcp_source=unassigned`，不凭 `mcp__` 前缀创建已确认的 server 关系。完整 MCP 来源映射仍依赖上游只读扩展，未包含该扩展的产品继续降级。
 
 ## 10. 未验证与不声称
 
-- 未在 Windows、macOS、Linux 专用虚拟机逐表面验证安装、阻断、并发、取消与 helper/CLI 故障。
+- 未在 Windows、macOS、Linux 专用虚拟机逐表面验证安装、阻断、并发、取消与 helper/CLI 故障。**规则、回执、资产发现与运行时观察目前只有 E0/E1/E2 证据；不得据此声明实机阻断已生效。**
+- 参数原地改写、单 Session 取消与 DSH Skill 沙箱仍不支持（方案 S14）。`tools/pre-execute` 参数已冻结，redact 只记录为 would_redact。
 - 桌面版自带 CLI、Python SDK 独立数据目录、`sdk-minimal` 与自定义 profile 的自定义工具执行器未验证。
 - 自定义工具执行器可以绕过共享管线；插件未加载、被禁用或直接执行进程内代码时，不能保证工具阻断。
 - 不声称同步阻断已生效；`pending_review` 是当前唯一诚实的结论。实际执行结果只以 `emitted_deny` 记录，不写 `enforced`。

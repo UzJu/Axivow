@@ -33,9 +33,18 @@ const (
 type Options struct {
 	Home        string
 	HarnessHome string
-	Profile     string
-	BinaryPath  string
-	Workspaces  []string
+	// AgentsHome is the shared agents root (DSH_AGENTS_HOME or ~/.agents).
+	AgentsHome string
+	// StateDir holds the per-user Axivow state (default <home>/.axivow). It is
+	// where the bundle's runtime inventory cache lives.
+	StateDir string
+	// CustomSkillDirs/BundledSkillDir come from the profile's own static
+	// configuration; empty means the default roots only.
+	CustomSkillDirs []string
+	BundledSkillDir string
+	Profile         string
+	BinaryPath      string
+	Workspaces      []string
 
 	ReadFile    func(string) ([]byte, error)
 	ReadDir     func(string) ([]os.DirEntry, error)
@@ -98,6 +107,7 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 	}
 
 	profilesDir := filepath.Join(opts.HarnessHome, "profiles")
+	var profileNames []string
 	entries, err := opts.ReadDir(profilesDir)
 	switch {
 	case os.IsNotExist(err):
@@ -109,6 +119,7 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 			if !entry.IsDir() {
 				continue
 			}
+			profileNames = append(profileNames, entry.Name())
 			profileAssets, profileComplete := discoverProfile(opts, entry.Name(), version)
 			assets = append(assets, profileAssets...)
 			if !profileComplete {
@@ -125,6 +136,57 @@ func Discover(ctx context.Context, opts Options) inventory.Snapshot {
 		assets = append(assets, patch)
 	} else if !os.IsNotExist(err) {
 		complete = false
+	}
+
+	// 静态 Skill 与指令文件是机器级资产，与 profile 无关，只扫描一次。
+	skillAssets, skillsComplete, skillCoverage := discoverSkills(opts, now)
+	if !skillsComplete {
+		complete = false
+	}
+	assets = append(assets, skillAssets...)
+	instructionAssets, instructionsComplete, instructionCoverage := discoverInstructions(opts, now)
+	if !instructionsComplete {
+		complete = false
+	}
+	assets = append(assets, instructionAssets...)
+
+	// 静态 Skill/指令的覆盖结论属于机器级扫描，挂到每个 profile 的
+	// surface_coverage 上；局部根失败只说明该表面不完整，不删除其他资产。
+	// 运行时观察的合并必须发生在静态 Skill 入列之后：同一路径的静态条目
+	// 补 runtime_visible，而不是生成第二个同名资产。
+	runtimeCoverageByProfile := map[string]string{}
+	for _, profile := range profileNames {
+		merged, runtimeComplete, runtimeCoverage := discoverRuntimeInventory(opts, profile, assets, now)
+		assets = merged
+		if !runtimeComplete {
+			complete = false
+		}
+		runtimeCoverageByProfile[profile] = runtimeCoverage
+	}
+
+	staticCoverage := map[string]any{
+		"skills":       coverageLabel(skillCoverage["skills"], "observed"),
+		"instructions": coverageLabel(instructionCoverage["instructions"], "observed"),
+	}
+	for i := range assets {
+		if assets[i].AssetType != inventory.AssetAgent || !strings.HasPrefix(assets[i].SourceKey, "deepseek-harness:profile:") {
+			continue
+		}
+		if assets[i].Metadata == nil {
+			assets[i].Metadata = map[string]any{}
+		}
+		surfaces, _ := assets[i].Metadata["surface_coverage"].(map[string]any)
+		if surfaces == nil {
+			surfaces = map[string]any{}
+		}
+		for key, value := range staticCoverage {
+			surfaces[key] = value
+		}
+		profileName, _ := assets[i].Metadata["profile"].(string)
+		if runtimeCoverage := runtimeCoverageByProfile[profileName]; runtimeCoverage != "" {
+			surfaces["runtime_inventory"] = runtimeCoverage
+		}
+		assets[i].Metadata["surface_coverage"] = surfaces
 	}
 
 	assets = dedupeAssets(assets)
@@ -148,6 +210,12 @@ func withDefaults(opts Options) Options {
 	}
 	if opts.HarnessHome == "" {
 		opts.HarnessHome = deepseekharness.HarnessHome(opts.Home)
+	}
+	if opts.AgentsHome == "" {
+		opts.AgentsHome = deepseekharness.AgentsHome(opts.Home)
+	}
+	if opts.StateDir == "" {
+		opts.StateDir = filepath.Join(opts.Home, ".axivow")
 	}
 	if opts.ResolveDSH == nil {
 		opts.ResolveDSH = deepseekharness.ResolveBinary
@@ -194,9 +262,6 @@ func discoverProfile(opts Options, profile, version string) ([]inventory.Asset, 
 		"manifest_ver":     manifest.Version,
 		"bundles":          len(selected),
 		"install_evidence": false,
-		"unresolved_surfaces": []string{
-			"skills", "mcp_servers", "instructions", "model_endpoints",
-		},
 	}
 	assets := []inventory.Asset{profileAsset}
 
@@ -255,7 +320,42 @@ func discoverProfile(opts Options, profile, version string) ([]inventory.Asset, 
 			assets = append(assets, rowAsset)
 		}
 	}
+
+	// MCP server 与模型端点只从静态配置读取；动态表达式不执行、不取值。
+	configRows, rowsComplete, unresolved := profileConfigRows(opts, profileDir, manifest)
+	if !rowsComplete {
+		complete = false
+	}
+	mcpAssets, mcpCoverage := discoverMCPServers(configRows, opts.NowFunction())
+	modelAssets, modelCoverage := discoverModelEndpoints(configRows, opts.NowFunction())
+	assets = append(assets, mcpAssets...)
+	assets = append(assets, modelAssets...)
+
+	// 运行时注册表观察（工具/Skill 可见性）。缓存缺失不是失败：它说明该
+	// profile 尚未在启用 Axivow bundle 的 Harness 里运行过。
+	surfaceCoverage := map[string]any{}
+	if len(mcpAssets) == 0 {
+		surfaceCoverage["mcp_servers"] = coverageLabel(mcpCoverage["mcp_servers"], "not_found")
+	} else {
+		surfaceCoverage["mcp_servers"] = "observed"
+	}
+	if len(modelAssets) == 0 {
+		surfaceCoverage["model_endpoints"] = coverageLabel(modelCoverage["model_endpoints"], "not_found")
+	} else {
+		surfaceCoverage["model_endpoints"] = "observed"
+	}
+	if len(unresolved) > 0 {
+		profileAsset.Metadata["config_unresolved"] = unresolved
+	}
+	profileAsset.Metadata["surface_coverage"] = surfaceCoverage
 	return assets, complete
+}
+
+func coverageLabel(reason, fallback string) string {
+	if strings.TrimSpace(reason) != "" {
+		return reason
+	}
+	return fallback
 }
 
 type bundleInfo struct {

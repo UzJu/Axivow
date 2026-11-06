@@ -41,7 +41,7 @@ func writeProfile(t *testing.T, home, profile string, selected, resolved bool) s
 		if err := os.WriteFile(filepath.Join(bundleDir, "package.json"), []byte(`{"name":"`+AxivowBundleName+`","version":"0.2.0"}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"index.js", "session.js"} {
+		for _, name := range []string{"index.js", "session.js", "inventory.js", "control.js"} {
 			if err := os.WriteFile(filepath.Join(bundleDir, name), []byte("export {};\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}

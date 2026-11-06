@@ -78,8 +78,16 @@ func TestDiscoverProfileBundleAndPluginRows(t *testing.T) {
 	if !ok {
 		t.Fatal("profile asset missing")
 	}
-	if _, ok := profile.Metadata["unresolved_surfaces"]; !ok {
+	// 各采集表面必须给出结论（observed / not_found / 具体缺口），不能再以
+	// 一个永久 unresolved 列表代替实现。
+	surfaces, ok := profile.Metadata["surface_coverage"].(map[string]any)
+	if !ok {
 		t.Fatalf("profile metadata = %v", profile.Metadata)
+	}
+	for _, surface := range []string{"skills", "instructions", "mcp_servers", "model_endpoints"} {
+		if surfaces[surface] == nil {
+			t.Fatalf("surface %q missing: %v", surface, surfaces)
+		}
 	}
 	bundle, ok := assetByKey(snap.Assets, "deepseek-harness:bundle:"+bundleName)
 	if !ok || bundle.Version != "0.1.0" {

@@ -52,7 +52,7 @@ function fakeExec(callId, command) {
   };
 }
 
-const BUNDLE_FILES = ["index.js", "session.js"];
+const BUNDLE_FILES = ["index.js", "session.js", "inventory.js", "control.js"];
 
 async function loadPlugin(bridge) {
   const dir = await mkdtemp(join(tmpdir(), "axivow-dsh-"));
