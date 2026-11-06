@@ -11,21 +11,23 @@ import (
 )
 
 type toolGrantJSON struct {
-	ID             string                  `json:"id"`
-	OrganizationID string                  `json:"organization_id,omitempty"`
-	PrincipalType  string                  `json:"principal_type"`
-	PrincipalID    string                  `json:"principal_id"`
-	Product        string                  `json:"product"`
-	ToolPattern    string                  `json:"tool_pattern"`
-	AllowedActions []string                `json:"allowed_actions"`
-	Effect         string                  `json:"effect"`
-	ResourceScope  toolgrant.ResourceScope `json:"resource_scope"`
-	Constraints    toolgrant.Constraints   `json:"constraints"`
-	Source         string                  `json:"source"`
-	ExpiresAt      *time.Time              `json:"expires_at,omitempty"`
-	RevokedAt      *time.Time              `json:"revoked_at,omitempty"`
-	CreatedBy      string                  `json:"created_by,omitempty"`
-	CreatedAt      time.Time               `json:"created_at"`
+	ID                string                  `json:"id"`
+	OrganizationID    string                  `json:"organization_id,omitempty"`
+	PrincipalType     string                  `json:"principal_type"`
+	PrincipalID       string                  `json:"principal_id"`
+	Product           string                  `json:"product"`
+	ToolPattern       string                  `json:"tool_pattern"`
+	AllowedActions    []string                `json:"allowed_actions"`
+	Effect            string                  `json:"effect"`
+	ResourceScope     toolgrant.ResourceScope `json:"resource_scope"`
+	Constraints       toolgrant.Constraints   `json:"constraints"`
+	Source            string                  `json:"source"`
+	ParamsHash        string                  `json:"params_hash,omitempty"`
+	ApprovalRequestID string                  `json:"approval_request_id,omitempty"`
+	ExpiresAt         *time.Time              `json:"expires_at,omitempty"`
+	RevokedAt         *time.Time              `json:"revoked_at,omitempty"`
+	CreatedBy         string                  `json:"created_by,omitempty"`
+	CreatedAt         time.Time               `json:"created_at"`
 }
 
 type toolGrantCreateJSON struct {
@@ -51,21 +53,23 @@ func toolGrantResponse(grant toolgrant.Grant) toolGrantJSON {
 		actions = append(actions, string(action))
 	}
 	return toolGrantJSON{
-		ID:             grant.ID,
-		OrganizationID: grant.OrganizationID,
-		PrincipalType:  string(grant.Principal.Type),
-		PrincipalID:    grant.Principal.ID,
-		Product:        grant.Product,
-		ToolPattern:    grant.ToolPattern,
-		AllowedActions: actions,
-		Effect:         string(grant.Effect),
-		ResourceScope:  grant.ResourceScope,
-		Constraints:    grant.Constraints,
-		Source:         string(grant.Source),
-		ExpiresAt:      grant.ExpiresAt,
-		RevokedAt:      grant.RevokedAt,
-		CreatedBy:      grant.CreatedBy,
-		CreatedAt:      grant.CreatedAt,
+		ID:                grant.ID,
+		OrganizationID:    grant.OrganizationID,
+		PrincipalType:     string(grant.Principal.Type),
+		PrincipalID:       grant.Principal.ID,
+		Product:           grant.Product,
+		ToolPattern:       grant.ToolPattern,
+		AllowedActions:    actions,
+		Effect:            string(grant.Effect),
+		ResourceScope:     grant.ResourceScope,
+		Constraints:       grant.Constraints,
+		Source:            string(grant.Source),
+		ParamsHash:        grant.ParamsHash,
+		ApprovalRequestID: grant.ApprovalRequestID,
+		ExpiresAt:         grant.ExpiresAt,
+		RevokedAt:         grant.RevokedAt,
+		CreatedBy:         grant.CreatedBy,
+		CreatedAt:         grant.CreatedAt,
 	}
 }
 

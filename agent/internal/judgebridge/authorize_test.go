@@ -34,10 +34,11 @@ func TestAuthorizeBridgeRoundTrip(t *testing.T) {
 	statePath, _ := startAuthorizeTestBridge(t, func(_ context.Context, req AuthorizeRequest) (AuthorizeResponse, error) {
 		got <- req
 		return AuthorizeResponse{
-			Effect:          "deny",
-			ReasonCode:      "explicit_deny",
-			GrantID:         "grant-1",
-			ConstraintsJSON: `{"approval_required":true}`,
+			Effect:            "deny",
+			ReasonCode:        "explicit_deny",
+			GrantID:           "grant-1",
+			ConstraintsJSON:   `{"approval_required":true}`,
+			ApprovalRequestID: "approval-req-1",
 		}, nil
 	})
 	resp, err := Authorize(context.Background(), statePath, AuthorizeRequest{
@@ -53,6 +54,9 @@ func TestAuthorizeBridgeRoundTrip(t *testing.T) {
 	}
 	if resp.Effect != "deny" || resp.ReasonCode != "explicit_deny" || resp.GrantID != "grant-1" {
 		t.Fatalf("unexpected response: %+v", resp)
+	}
+	if resp.ApprovalRequestID != "approval-req-1" {
+		t.Fatalf("approval_request_id = %q", resp.ApprovalRequestID)
 	}
 	if resp.ConstraintsJSON != `{"approval_required":true}` {
 		t.Fatalf("constraints_json = %q", resp.ConstraintsJSON)

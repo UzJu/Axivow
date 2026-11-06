@@ -172,10 +172,15 @@ type Grant struct {
 	ResourceScope  ResourceScope
 	Constraints    Constraints
 	Source         Source
-	ExpiresAt      *time.Time
-	RevokedAt      *time.Time
-	CreatedBy      string
-	CreatedAt      time.Time
+	// ParamsHash 非空时把 grant 绑定到一个规范化参数摘要；只有摘要匹配的
+	// 请求才能使用该 grant。审批产生的 grant 必须绑定参数摘要。
+	ParamsHash string
+	// ApprovalRequestID 是产生该 grant 的审批请求；policy grant 为空。
+	ApprovalRequestID string
+	ExpiresAt         *time.Time
+	RevokedAt         *time.Time
+	CreatedBy         string
+	CreatedAt         time.Time
 }
 
 // Active reports whether the grant has not expired and has not been revoked.
@@ -223,6 +228,25 @@ type CreateInput struct {
 	Constraints    Constraints
 	Source         Source
 	ExpiresAt      *time.Time
+	// ParamsHash 可选；非空时 grant 只对该参数摘要生效。
+	ParamsHash string
+	// ApprovalRequestID 由审批通道写入，policy 创建时留空。
+	ApprovalRequestID string
+}
+
+// ApprovalGrantInput 是把已通过的审批请求落成 ToolGrant 的领域输入。
+// ExpiresAt 必须仍然有效，且不会超过 MaxApprovalGrantTTL；超出部分会被
+// 截断到 15 分钟，避免审批 grant 变成长期授权。
+type ApprovalGrantInput struct {
+	Principal         Principal
+	Product           string
+	Tool              string
+	Action            Action
+	ResourceScope     ResourceScope
+	ParamsHash        string
+	ApprovalRequestID string
+	ExpiresAt         *time.Time
+	CreatedBy         string
 }
 
 // ListFilter 是 grant 列表过滤条件。ActiveOnly 只返回未过期、未撤销的记录。

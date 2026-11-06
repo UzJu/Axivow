@@ -15,19 +15,23 @@ import (
 )
 
 const toolGrantColumns = `id, organization_id, principal_type, principal_id, product, tool_pattern,
-	allowed_actions, effect, resource_scope, constraints, source, expires_at, revoked_at,
-	created_by, created_at`
+	allowed_actions, effect, resource_scope, constraints, source, params_hash, approval_request_id,
+	expires_at, revoked_at, created_by, created_at`
 
 func scanToolGrant(row rowScanner) (toolgrant.Grant, error) {
 	var grant toolgrant.Grant
 	var principalType, effect, source string
 	var actions []string
 	var scopeJSON, constraintsJSON []byte
+	var approvalRequestID *string
 	err := row.Scan(&grant.ID, &grant.OrganizationID, &principalType, &grant.Principal.ID, &grant.Product,
 		&grant.ToolPattern, &actions, &effect, &scopeJSON, &constraintsJSON, &source,
-		&grant.ExpiresAt, &grant.RevokedAt, &grant.CreatedBy, &grant.CreatedAt)
+		&grant.ParamsHash, &approvalRequestID, &grant.ExpiresAt, &grant.RevokedAt, &grant.CreatedBy, &grant.CreatedAt)
 	if err != nil {
 		return toolgrant.Grant{}, err
+	}
+	if approvalRequestID != nil {
+		grant.ApprovalRequestID = *approvalRequestID
 	}
 	grant.Principal.Type = toolgrant.PrincipalType(principalType)
 	grant.Effect = toolgrant.GrantEffect(effect)
@@ -112,10 +116,12 @@ WHERE organization_id = $1 AND principal_type = $2 AND principal_id = $3 AND pro
   AND tool_pattern = $5 AND effect = $6 AND source = $7
   AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
   AND allowed_actions = $8 AND resource_scope = $9::jsonb AND constraints = $10::jsonb
+  AND params_hash = $11 AND approval_request_id IS NOT DISTINCT FROM $12::uuid
 ORDER BY created_at DESC, id DESC LIMIT 1`,
 		grant.OrganizationID, string(grant.Principal.Type), grant.Principal.ID, grant.Product,
 		grant.ToolPattern, string(grant.Effect), string(grant.Source),
-		toolGrantActions(grant.AllowedActions), string(scopeJSON), string(constraintsJSON)))
+		toolGrantActions(grant.AllowedActions), string(scopeJSON), string(constraintsJSON),
+		grant.ParamsHash, toolGrantApprovalRequestID(grant.ApprovalRequestID)))
 	switch {
 	case err == nil:
 		if err := tx.Commit(ctx); err != nil {
@@ -128,12 +134,13 @@ ORDER BY created_at DESC, id DESC LIMIT 1`,
 	saved, err := scanToolGrant(tx.QueryRow(ctx, `
 INSERT INTO tool_grants
   (organization_id, principal_type, principal_id, product, tool_pattern, allowed_actions,
-   effect, resource_scope, constraints, source, expires_at, created_by, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12, $13)
+   effect, resource_scope, constraints, source, params_hash, approval_request_id, expires_at, created_by, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12::uuid, $13, $14, $15)
 RETURNING `+toolGrantColumns,
 		grant.OrganizationID, string(grant.Principal.Type), grant.Principal.ID, grant.Product,
 		grant.ToolPattern, toolGrantActions(grant.AllowedActions), string(grant.Effect),
-		string(scopeJSON), string(constraintsJSON), string(grant.Source), grant.ExpiresAt,
+		string(scopeJSON), string(constraintsJSON), string(grant.Source), grant.ParamsHash,
+		toolGrantApprovalRequestID(grant.ApprovalRequestID), grant.ExpiresAt,
 		grant.CreatedBy, grant.CreatedAt))
 	if err != nil {
 		return toolgrant.Grant{}, err
@@ -142,6 +149,15 @@ RETURNING `+toolGrantColumns,
 		return toolgrant.Grant{}, err
 	}
 	return saved, nil
+}
+
+// toolGrantApprovalRequestID converts an empty approval id to NULL so the uuid
+// column accepts policy grants without an approval reference.
+func toolGrantApprovalRequestID(id string) any {
+	if id == "" {
+		return nil
+	}
+	return id
 }
 
 // GetToolGrant returns one organization-scoped grant. Missing and cross-org ids

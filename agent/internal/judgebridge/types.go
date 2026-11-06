@@ -177,12 +177,15 @@ type AuthorizeRequest struct {
 
 // AuthorizeResponse is the authorization decision returned by the daemon.
 // Effect is allow | deny | require_approval. An empty or unknown effect must
-// be treated as a failure by the caller, never as allow.
+// be treated as a failure by the caller, never as allow. ApprovalRequestID is
+// set only for require_approval when the Control Plane created or reused a
+// real pending approval request; without it the helper must deny.
 type AuthorizeResponse struct {
-	Effect          string `json:"effect"`
-	ReasonCode      string `json:"reason_code,omitempty"`
-	GrantID         string `json:"grant_id,omitempty"`
-	ConstraintsJSON string `json:"constraints_json,omitempty"`
+	Effect            string `json:"effect"`
+	ReasonCode        string `json:"reason_code,omitempty"`
+	GrantID           string `json:"grant_id,omitempty"`
+	ConstraintsJSON   string `json:"constraints_json,omitempty"`
+	ApprovalRequestID string `json:"approval_request_id,omitempty"`
 }
 
 // Authorize sends one authorization request to the local daemon bridge.

@@ -28,6 +28,10 @@ type Store interface {
 type Service interface {
 	Authorize(ctx context.Context, orgID string, principal Principal, req AuthorizeRequest) (Decision, error)
 	Create(ctx context.Context, orgID, createdBy string, in CreateInput) (Grant, error)
+	// CreateFromApproval 把已通过的审批请求落成短期 allow grant。它只覆盖
+	// 审批绑定的 principal/product/tool/action/scope/params_hash，TTL 最多
+	// 15 分钟，不能用于扩大到其他工具或参数。
+	CreateFromApproval(ctx context.Context, orgID string, in ApprovalGrantInput) (Grant, error)
 	Get(ctx context.Context, orgID, grantID string) (Grant, error)
 	List(ctx context.Context, orgID string, filter ListFilter) ([]Grant, string, error)
 	Revoke(ctx context.Context, orgID, grantID string) (Grant, error)

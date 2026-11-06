@@ -49,23 +49,24 @@ type approvalGrantJSON struct {
 }
 
 type approvalRequestJSON struct {
-	ID                string              `json:"id"`
-	OrganizationID    string              `json:"organization_id,omitempty"`
-	Action            string              `json:"action"`
-	TargetType        string              `json:"target_type"`
-	TargetID          string              `json:"target_id"`
-	ParamsHash        string              `json:"params_hash"`
-	IntentHash        string              `json:"intent_hash,omitempty"`
-	RequestedBy       string              `json:"requested_by"`
-	RequiredApprovals int                 `json:"required_approvals"`
-	ApproverRole      string              `json:"approver_role,omitempty"`
-	Status            string              `json:"status"`
-	Reason            string              `json:"reason,omitempty"`
-	DecidedBy         []string            `json:"decided_by"`
-	Grants            []approvalGrantJSON `json:"grants,omitempty"`
-	ExpiresAt         time.Time           `json:"expires_at"`
-	DecidedAt         *time.Time          `json:"decided_at,omitempty"`
-	CreatedAt         time.Time           `json:"created_at"`
+	ID                string                `json:"id"`
+	OrganizationID    string                `json:"organization_id,omitempty"`
+	Action            string                `json:"action"`
+	TargetType        string                `json:"target_type"`
+	TargetID          string                `json:"target_id"`
+	ParamsHash        string                `json:"params_hash"`
+	IntentHash        string                `json:"intent_hash,omitempty"`
+	RequestedBy       string                `json:"requested_by"`
+	RequiredApprovals int                   `json:"required_approvals"`
+	ApproverRole      string                `json:"approver_role,omitempty"`
+	Status            string                `json:"status"`
+	Reason            string                `json:"reason,omitempty"`
+	ToolContext       *approval.ToolContext `json:"tool_context,omitempty"`
+	DecidedBy         []string              `json:"decided_by"`
+	Grants            []approvalGrantJSON   `json:"grants,omitempty"`
+	ExpiresAt         time.Time             `json:"expires_at"`
+	DecidedAt         *time.Time            `json:"decided_at,omitempty"`
+	CreatedAt         time.Time             `json:"created_at"`
 }
 
 func approvalGrantResponse(grant approval.Grant) approvalGrantJSON {
@@ -110,6 +111,7 @@ func approvalRequestResponse(req approval.Request) approvalRequestJSON {
 		ApproverRole:      req.ApproverRole,
 		Status:            string(req.Status),
 		Reason:            req.Reason,
+		ToolContext:       req.ToolContext,
 		DecidedBy:         decidedBy,
 		Grants:            grants,
 		ExpiresAt:         req.ExpiresAt,
@@ -260,6 +262,12 @@ func (s *server) writeApprovalError(w http.ResponseWriter, r *http.Request, err 
 		writeError(w, r, http.StatusConflict, "grant_invalid", "审批 grant 不可用")
 	case errors.Is(err, approval.ErrParamsMismatch):
 		writeError(w, r, http.StatusConflict, "params_mismatch", "参数哈希与审批 grant 不匹配")
+	case errors.Is(err, approval.ErrPostApprovalFailed):
+		// 审批已持久化，但授权落地失败；不能向调用方宣称授权已生效。
+		if s.logger != nil {
+			s.logger.Error("审批通过后授权落地失败", "error", err, "path", r.URL.Path)
+		}
+		writeError(w, r, http.StatusInternalServerError, "post_approval_failed", "审批已记录，但创建工具授权失败；授权尚未生效，请重试")
 	default:
 		if s.logger != nil {
 			s.logger.Error("审批操作失败", "error", err, "method", r.Method, "path", r.URL.Path)

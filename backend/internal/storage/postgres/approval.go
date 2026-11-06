@@ -18,7 +18,7 @@ import (
 
 const approvalRequestColumns = `id, organization_id, action_type, target_type, target_id, params_hash,
 	intent_hash, requested_by, required_approvals, approver_role, status, reason, expires_at,
-	decided_at, created_at`
+	decided_at, created_at, tool_context`
 
 const approvalGrantColumns = `id, request_id, organization_id, approved_by, params_hash,
 	granted_at, expires_at, consumed_at, revoked_at, reason`
@@ -29,11 +29,24 @@ const approvalGrantColumnsG = `g.id, g.request_id, g.organization_id, g.approved
 func scanApprovalRequest(row rowScanner) (approval.Request, error) {
 	var req approval.Request
 	var status string
+	var toolContext []byte
 	err := row.Scan(&req.ID, &req.OrganizationID, &req.Action, &req.TargetType, &req.TargetID, &req.ParamsHash,
 		&req.IntentHash, &req.RequestedBy, &req.RequiredApprovals, &req.ApproverRole, &status,
-		&req.Reason, &req.ExpiresAt, &req.DecidedAt, &req.CreatedAt)
+		&req.Reason, &req.ExpiresAt, &req.DecidedAt, &req.CreatedAt, &toolContext)
 	req.Status = approval.Status(status)
-	return req, err
+	if err != nil {
+		return req, err
+	}
+	if len(toolContext) > 0 {
+		var ctx approval.ToolContext
+		if err := json.Unmarshal(toolContext, &ctx); err != nil {
+			return approval.Request{}, fmt.Errorf("解析 approval tool_context: %w", err)
+		}
+		if ctx.PrincipalID != "" || ctx.Tool != "" {
+			req.ToolContext = &ctx
+		}
+	}
+	return req, nil
 }
 func scanApprovalGrant(row rowScanner) (approval.Grant, error) {
 	var grant approval.Grant
@@ -76,12 +89,17 @@ func (s *Store) CreateRequest(ctx context.Context, req approval.Request) (approv
 	case !errors.Is(err, pgx.ErrNoRows):
 		return approval.Request{}, err
 	}
+	toolContext, err := approvalToolContextJSON(req.ToolContext)
+	if err != nil {
+		return approval.Request{}, err
+	}
 	saved, err := scanApprovalRequest(tx.QueryRow(ctx, `
-INSERT INTO approval_requests (organization_id, action_type, target_type, target_id, params_hash, intent_hash, requested_by, required_approvals, approver_role, status, reason, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+INSERT INTO approval_requests (organization_id, action_type, target_type, target_id, params_hash, intent_hash, requested_by, required_approvals, approver_role, status, reason, expires_at, tool_context)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
 RETURNING `+approvalRequestColumns,
 		req.OrganizationID, req.Action, req.TargetType, req.TargetID, req.ParamsHash, req.IntentHash,
-		req.RequestedBy, req.RequiredApprovals, req.ApproverRole, string(req.Status), req.Reason, req.ExpiresAt))
+		req.RequestedBy, req.RequiredApprovals, req.ApproverRole, string(req.Status), req.Reason, req.ExpiresAt,
+		toolContext))
 	if err != nil {
 		return approval.Request{}, err
 	}
@@ -90,6 +108,83 @@ RETURNING `+approvalRequestColumns,
 	}
 	saved.Grants = []approval.Grant{}
 	return saved, nil
+}
+
+// EnsureToolRequest returns the pending tool request for the same tuple, or
+// inserts a new one. The advisory lock serializes concurrent retries from the
+// same Agent so a retry storm cannot create duplicate pending requests.
+func (s *Store) EnsureToolRequest(ctx context.Context, req approval.Request) (approval.Request, bool, error) {
+	if req.ToolContext == nil {
+		return approval.Request{}, false, approval.ErrInvalidInput
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return approval.Request{}, false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	lockKey := strings.Join([]string{
+		req.OrganizationID, req.ToolContext.PrincipalType, req.ToolContext.PrincipalID,
+		req.ToolContext.Product, req.ToolContext.Tool, req.ToolContext.Action, req.ToolContext.ParamsHash,
+	}, "|")
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, lockKey); err != nil {
+		return approval.Request{}, false, err
+	}
+	existing, err := scanApprovalRequest(tx.QueryRow(ctx, `
+SELECT `+approvalRequestColumns+` FROM approval_requests
+WHERE organization_id = $1 AND status = 'pending' AND expires_at > now()
+  AND action_type = $8 AND params_hash = $9
+  AND tool_context->>'principal_type' = $2 AND tool_context->>'principal_id' = $3
+  AND tool_context->>'product' = $4 AND tool_context->>'tool' = $5
+  AND tool_context->>'action' = $6 AND tool_context->>'params_hash' = $7
+ORDER BY created_at ASC, id ASC LIMIT 1`,
+		req.OrganizationID, req.ToolContext.PrincipalType, req.ToolContext.PrincipalID,
+		req.ToolContext.Product, req.ToolContext.Tool, req.ToolContext.Action, req.ToolContext.ParamsHash,
+		req.Action, req.ParamsHash))
+	switch {
+	case err == nil:
+		if err := attachGrants(ctx, tx, &existing); err != nil {
+			return approval.Request{}, false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return approval.Request{}, false, err
+		}
+		return existing, false, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return approval.Request{}, false, err
+	}
+	toolContext, err := approvalToolContextJSON(req.ToolContext)
+	if err != nil {
+		return approval.Request{}, false, err
+	}
+	saved, err := scanApprovalRequest(tx.QueryRow(ctx, `
+INSERT INTO approval_requests (organization_id, action_type, target_type, target_id, params_hash, intent_hash, requested_by, required_approvals, approver_role, status, reason, expires_at, tool_context)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
+RETURNING `+approvalRequestColumns,
+		req.OrganizationID, req.Action, req.TargetType, req.TargetID, req.ParamsHash, req.IntentHash,
+		req.RequestedBy, req.RequiredApprovals, req.ApproverRole, string(req.Status), req.Reason, req.ExpiresAt,
+		toolContext))
+	if err != nil {
+		return approval.Request{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return approval.Request{}, false, err
+	}
+	saved.Grants = []approval.Grant{}
+	return saved, true, nil
+}
+
+// approvalToolContextJSON encodes the optional tool context; nil contexts
+// become '{}' so the NOT NULL column stays simple. A marshal failure is
+// returned instead of silently dropping the approval context.
+func approvalToolContextJSON(ctx *approval.ToolContext) (string, error) {
+	if ctx == nil {
+		return "{}", nil
+	}
+	data, err := json.Marshal(ctx)
+	if err != nil {
+		return "", fmt.Errorf("序列化 approval tool_context: %w", err)
+	}
+	return string(data), nil
 }
 
 // GetRequest returns one request with its grants; missing and cross-org ids are ErrNotFound.

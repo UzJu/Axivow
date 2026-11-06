@@ -148,9 +148,19 @@ func toolAuthorizeSyncWithTimeout(ctx context.Context, opts Options, detectors r
 		}
 		return judgeDenyFor(product, envelope.EventName, reason)
 	case "require_approval":
-		// 当前没有 adapter 声明经过验证的原生 ask 通道。明确拒绝，不能把
-		// require_approval 静默降级为 allow。
-		return judgeDenyFor(product, envelope.EventName, toolAuthReasonApprovalRequired)
+		// Backend 只在确实创建/复用真实审批请求时返回 request id。没有 id
+		// 时不能 ask，也不能把 require_approval 静默降级为 allow。
+		requestID := strings.TrimSpace(resp.ApprovalRequestID)
+		if requestID == "" {
+			return judgeDenyFor(product, envelope.EventName, toolAuthReasonApprovalRequired)
+		}
+		reason := toolAuthReasonApprovalRequired + " (approval_request_id=" + requestID +
+			", 请在 Axivow 控制台批准后重试)"
+		// Do not emit a product-native "ask": Claude Code may execute the tool
+		// when the local user allows, which would bypass the Backend grant. The
+		// action must stay denied until the console approval creates a grant and
+		// the client retries.
+		return judgeDenyFor(product, envelope.EventName, reason)
 	default:
 		recordToolAuthGap(opts, product, envelope.EventName, instanceID, toolAuthGapInvalidResponse,
 			"工具授权返回未知 effect，事件 "+envelope.EventName+" 已按 fail-closed 处理")

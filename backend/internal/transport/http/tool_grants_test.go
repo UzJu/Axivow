@@ -46,6 +46,10 @@ func (f *fakeToolGrantHTTP) Create(ctx context.Context, orgID, createdBy string,
 	return toolgrant.Grant{}, toolgrant.ErrNotFound
 }
 
+func (f *fakeToolGrantHTTP) CreateFromApproval(context.Context, string, toolgrant.ApprovalGrantInput) (toolgrant.Grant, error) {
+	return toolgrant.Grant{}, toolgrant.ErrNotFound
+}
+
 func (f *fakeToolGrantHTTP) Get(ctx context.Context, orgID, grantID string) (toolgrant.Grant, error) {
 	if f.getFn != nil {
 		return f.getFn(ctx, orgID, grantID)

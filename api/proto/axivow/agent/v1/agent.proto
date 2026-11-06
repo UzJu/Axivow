@@ -275,11 +275,16 @@ message AuthorizeRuntimeActionRequest {
 // high_risk_no_grant) and is not a detection verdict. grant_id is empty when
 // no grant matched. constraints_json is the matched grant's constraints
 // (max_bytes, ttl_seconds, approval_required) as a JSON object.
+// approval_request_id is set only when effect is require_approval and the
+// Control Plane created (or reused) a real pending ApprovalRequest. The Agent
+// must not treat a local user approval as a grant: execution may continue only
+// after the approval produces a ToolGrant and the action is retried.
 message AuthorizeRuntimeActionResponse {
   string effect = 1;
   string reason_code = 2;
   string grant_id = 3;
   string constraints_json = 4;
+  string approval_request_id = 5;
 }
 
 message JudgeRuntimeEventResponse {
