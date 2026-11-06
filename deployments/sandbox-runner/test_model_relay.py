@@ -8,6 +8,10 @@ relay = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(relay)
 
 class RelayTests(unittest.TestCase):
+    def test_route_path_strips_query_string(self):
+        self.assertEqual(relay.route_path('/v1/messages?beta=true'), '/v1/messages')
+        self.assertEqual(relay.route_path('/v1/messages'), '/v1/messages')
+
     def test_stream_event_encoding(self):
         handler = relay.Relay.__new__(relay.Relay)
         handler.wfile = io.BytesIO()
