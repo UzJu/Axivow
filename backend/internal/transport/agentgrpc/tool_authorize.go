@@ -5,12 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+	"github.com/UzJu/Axivow/backend/internal/approval"
+	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/toolgrant"
+)
+
+const (
+	// toolApprovalRequestTTL 是 require_approval 创建的审批请求有效期。审批是
+	// 短时能力：Agent 不应阻塞等待，用户需要在 15 分钟内完成审批并重试。
+	toolApprovalRequestTTL = 15 * time.Minute
+	// toolApprovalApproverRole 是工具动作审批的默认审批角色。
+	toolApprovalApproverRole = "security_admin"
+	// toolApprovalAction 是审批注册表中工具动作请求的稳定 action_type。
+	toolApprovalAction = "tool:authorize"
 )
 
 // AuthorizeRuntimeAction evaluates one tool/data action for the authenticated
@@ -74,10 +87,70 @@ func (s *Server) AuthorizeRuntimeAction(ctx context.Context, req *agentv1.Author
 	if data, marshalErr := json.Marshal(decision.Constraints); marshalErr == nil {
 		constraintsJSON = string(data)
 	}
+	approvalRequestID := ""
+	if decision.Effect == toolgrant.DecisionRequireApproval {
+		id, approvalErr := s.ensureToolApproval(ctx, auth.Installation, req, action, decision)
+		if approvalErr != nil {
+			// 审批通道不可用时不能伪造 request id，也不能把 require_approval
+			// 降级为 allow；显式失败让 Agent 按 fail-closed 拒绝执行。
+			return nil, status.Error(codes.Internal, "创建工具审批请求失败")
+		}
+		approvalRequestID = id
+	}
 	return &agentv1.AuthorizeRuntimeActionResponse{
-		Effect:          string(decision.Effect),
-		ReasonCode:      decision.ReasonCode,
-		GrantId:         decision.GrantID,
-		ConstraintsJson: constraintsJSON,
+		Effect:            string(decision.Effect),
+		ReasonCode:        decision.ReasonCode,
+		GrantId:           decision.GrantID,
+		ConstraintsJson:   constraintsJSON,
+		ApprovalRequestId: approvalRequestID,
 	}, nil
+}
+
+// ensureToolApproval creates (or reuses) the real ApprovalRequest backing a
+// require_approval decision. It stores only identifiers and the params hash in
+// tool_context; full tool parameters never enter the approval registry.
+func (s *Server) ensureToolApproval(ctx context.Context, installation inventory.AgentInstallation, req *agentv1.AuthorizeRuntimeActionRequest, action toolgrant.Action, decision toolgrant.Decision) (string, error) {
+	ensurer, ok := s.approvals.(approval.ToolRequestEnsurer)
+	if s.approvals == nil || !ok {
+		// Legacy/test setups without a tool-approval registry still answer
+		// require_approval without an id; the Agent then denies locally.
+		return "", nil
+	}
+	product := strings.TrimSpace(req.Product)
+	toolName := strings.TrimSpace(req.ToolName)
+	paramsHash := toolgrant.EffectiveParamsHash(product, toolName, action, req.ParamsHash)
+	var resource json.RawMessage
+	if raw := strings.TrimSpace(req.ResourceJson); raw != "" && json.Valid([]byte(raw)) {
+		resource = json.RawMessage(raw)
+	}
+	reason := "工具动作需要审批: " + decision.NormalizedTool + " / " + string(action)
+	if decision.ReasonCode != "" {
+		reason += " (" + decision.ReasonCode + ")"
+	}
+	if runes := []rune(reason); len(runes) > approval.MaxReasonLength {
+		reason = string(runes[:approval.MaxReasonLength])
+	}
+	toolReq, err := ensurer.EnsureToolRequest(ctx, installation.OrganizationID, installation.InstallationID, approval.CreateInput{
+		Action:            toolApprovalAction,
+		TargetType:        "agent",
+		TargetID:          installation.InstallationID,
+		ParamsHash:        paramsHash,
+		RequiredApprovals: 1,
+		ApproverRole:      toolApprovalApproverRole,
+		Reason:            reason,
+		ExpiresIn:         toolApprovalRequestTTL,
+		ToolContext: &approval.ToolContext{
+			PrincipalType: string(toolgrant.PrincipalAgent),
+			PrincipalID:   installation.InstallationID,
+			Product:       product,
+			Tool:          toolgrant.NormalizeToolName(toolName),
+			Action:        string(action),
+			Resource:      resource,
+			ParamsHash:    paramsHash,
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	return toolReq.ID, nil
 }

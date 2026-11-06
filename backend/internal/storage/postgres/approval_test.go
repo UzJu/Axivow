@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/toolgrant"
 )
 
 // 注意：本文件是 PostgreSQL 集成测试，依赖 00070 迁移和共享测试库
@@ -271,5 +273,105 @@ func TestApproveRequestWithoutLinkedActionSucceeds(t *testing.T) {
 	req := createApprovalRequest(t, svc, approvalTestOrg, "user-a", "hash-standalone", 1)
 	if _, _, err := svc.Approve(ctx, approvalTestOrg, req.ID, "user-b", identity.RoleSecurityAdmin, "独立审批", approval.DefaultGrantTTL); err != nil {
 		t.Fatalf("无关联 action 的审批必须成功: %v", err)
+	}
+}
+
+// TestToolApprovalEnsureReuseAndGrant 验证 require_approval 上下文、pending
+// 复用以及 OnApproved -> ToolGrant 的端到端落地。只编译，不在本任务执行。
+func TestToolApprovalEnsureReuseAndGrant(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	bootstrapOrg(ctx, t, store, approvalTestOrg, "org-tool-approval", "admin")
+	grants := toolgrant.NewService(store)
+	svc := approval.NewService(store, approval.WithOnApproved(func(ctx context.Context, orgID string, req approval.Request, grant approval.Grant) error {
+		if req.ToolContext == nil {
+			return nil
+		}
+		var scope toolgrant.ResourceScope
+		if len(req.ToolContext.Resource) > 0 {
+			if err := json.Unmarshal(req.ToolContext.Resource, &scope); err != nil {
+				return err
+			}
+		}
+		_, err := grants.CreateFromApproval(ctx, orgID, toolgrant.ApprovalGrantInput{
+			Principal:         toolgrant.Principal{Type: toolgrant.PrincipalType(req.ToolContext.PrincipalType), ID: req.ToolContext.PrincipalID},
+			Product:           req.ToolContext.Product,
+			Tool:              req.ToolContext.Tool,
+			Action:            toolgrant.Action(req.ToolContext.Action),
+			ResourceScope:     scope,
+			ParamsHash:        req.ToolContext.ParamsHash,
+			ApprovalRequestID: req.ID,
+			ExpiresAt:         &grant.ExpiresAt,
+			CreatedBy:         grant.ApprovedBy,
+		})
+		return err
+	}))
+
+	in := approval.CreateInput{
+		Action:     "tool:authorize",
+		TargetType: "agent",
+		TargetID:   toolGrantTestAgent,
+		ParamsHash: "params-hash-1",
+		Reason:     "工具动作需要审批",
+		ExpiresIn:  15 * time.Minute,
+		ToolContext: &approval.ToolContext{
+			PrincipalType: "agent",
+			PrincipalID:   toolGrantTestAgent,
+			Product:       "claude-code",
+			Tool:          "mcp:github/create_issue",
+			Action:        "execute",
+			Resource:      json.RawMessage(`{"paths":["/workspace/"]}`),
+			ParamsHash:    "params-hash-1",
+		},
+	}
+	ensurer := svc.(approval.ToolRequestEnsurer)
+	first, err := ensurer.EnsureToolRequest(ctx, approvalTestOrg, toolGrantTestAgent, in)
+	if err != nil {
+		t.Fatalf("EnsureToolRequest: %v", err)
+	}
+	if first.ToolContext == nil || first.ToolContext.ParamsHash != "params-hash-1" {
+		t.Fatalf("tool_context 未持久化: %#v", first.ToolContext)
+	}
+	again, err := ensurer.EnsureToolRequest(ctx, approvalTestOrg, toolGrantTestAgent, in)
+	if err != nil {
+		t.Fatalf("EnsureToolRequest reuse: %v", err)
+	}
+	if again.ID != first.ID {
+		t.Fatalf("同一 tuple 应复用 pending 请求: %s vs %s", again.ID, first.ID)
+	}
+
+	_, grant, err := svc.Approve(ctx, approvalTestOrg, first.ID, "user-b", identity.RoleSecurityAdmin, "同意", approval.DefaultGrantTTL)
+	if err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	toolGrant, err := grants.Get(ctx, approvalTestOrg, first.ID)
+	if err == nil {
+		t.Fatalf("审批请求 id 不应能直接当作 ToolGrant 查询: %#v", toolGrant)
+	}
+	decision, err := grants.Authorize(ctx, approvalTestOrg, toolgrant.Principal{Type: toolgrant.PrincipalAgent, ID: toolGrantTestAgent}, toolgrant.AuthorizeRequest{
+		ToolName:   "mcp__github__create_issue",
+		Action:     toolgrant.ActionExecute,
+		ParamsHash: "params-hash-1",
+		Resource:   toolgrant.Resource{Paths: []string{"/workspace/a.txt"}},
+		Product:    "claude-code",
+	})
+	if err != nil {
+		t.Fatalf("Authorize: %v", err)
+	}
+	if decision.Effect != toolgrant.DecisionAllow || decision.GrantID == "" {
+		t.Fatalf("审批通过后应放行: %#v (grant %s)", decision, grant.ID)
+	}
+	changed, err := grants.Authorize(ctx, approvalTestOrg, toolgrant.Principal{Type: toolgrant.PrincipalAgent, ID: toolGrantTestAgent}, toolgrant.AuthorizeRequest{
+		ToolName:   "mcp__github__create_issue",
+		Action:     toolgrant.ActionExecute,
+		ParamsHash: "params-hash-changed",
+		Resource:   toolgrant.Resource{Paths: []string{"/workspace/a.txt"}},
+		Product:    "claude-code",
+	})
+	if err != nil {
+		t.Fatalf("Authorize changed: %v", err)
+	}
+	if changed.Effect == toolgrant.DecisionAllow {
+		t.Fatalf("参数变化后审批 grant 不能放行: %#v", changed)
 	}
 }

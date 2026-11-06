@@ -2,6 +2,8 @@ package approval
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -9,6 +11,10 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/authorization"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 )
+
+// ErrPostApprovalFailed 表示审批已持久化，但后续授权（ToolGrant）创建失败。
+// 审批不能因此被表述为授权已生效；调用方应重试或人工处理。
+var ErrPostApprovalFailed = errors.New("approval: post-approval grant creation failed")
 
 const (
 	// DefaultGrantTTL 与 MaxGrantTTL 均为 15 分钟：审批是短时能力，不能让
@@ -53,6 +59,8 @@ type service struct {
 	now   func() time.Time
 	// audit 由 P3.1 注入并在同一事务内写入；P2.2 不产生审计记录。
 	audit AuditAppender
+	// onApproved 在审批事务提交后运行；失败返回 ErrPostApprovalFailed。
+	onApproved OnApprovedFunc
 }
 
 // Option 配置审批服务。
@@ -61,6 +69,13 @@ type Option func(*service)
 // WithAudit 预留审计账本注入点。P3.1 接入后审批与审计必须同事务、fail-closed。
 func WithAudit(appender AuditAppender) Option {
 	return func(s *service) { s.audit = appender }
+}
+
+// WithOnApproved 注册审批通过后的授权落地 hook。hook 在审批事务提交后运行，
+// 失败不会回滚已持久化的审批状态，但 Approve 会返回 ErrPostApprovalFailed，
+// 调用方不得据此宣称授权已生效。
+func WithOnApproved(hook OnApprovedFunc) Option {
+	return func(s *service) { s.onApproved = hook }
 }
 
 // NewService 构造审批服务。生产环境使用系统时钟。
@@ -82,6 +97,31 @@ func newService(store Store, now func() time.Time, opts ...Option) *service {
 }
 
 func (s *service) CreateRequest(ctx context.Context, orgID, requestedBy string, in CreateInput) (Request, error) {
+	req, err := s.buildRequest(orgID, requestedBy, in)
+	if err != nil {
+		return Request{}, err
+	}
+	return s.store.CreateRequest(ctx, req)
+}
+
+// EnsureToolRequest validates a tool-action approval and reuses the pending
+// request for the same principal/product/tool/action/params_hash tuple.
+func (s *service) EnsureToolRequest(ctx context.Context, orgID, requestedBy string, in CreateInput) (Request, error) {
+	if in.ToolContext == nil {
+		return Request{}, fmt.Errorf("%w: tool_context 不能为空", ErrInvalidInput)
+	}
+	req, err := s.buildRequest(orgID, requestedBy, in)
+	if err != nil {
+		return Request{}, err
+	}
+	saved, _, err := s.store.EnsureToolRequest(ctx, req)
+	return saved, err
+}
+
+// buildRequest validates CreateInput and returns the domain request. It does
+// not touch the store, so CreateRequest and EnsureToolRequest share exactly the
+// same validation.
+func (s *service) buildRequest(orgID, requestedBy string, in CreateInput) (Request, error) {
 	orgID = strings.TrimSpace(orgID)
 	requestedBy = strings.TrimSpace(requestedBy)
 	if orgID == "" || requestedBy == "" {
@@ -132,8 +172,12 @@ func (s *service) CreateRequest(ctx context.Context, orgID, requestedBy string, 
 	if expiresIn < MinRequestTTL || expiresIn > MaxRequestTTL {
 		return Request{}, fmt.Errorf("%w: 申请有效期需要在 1 分钟到 24 小时之间", ErrInvalidInput)
 	}
+	toolContext, err := normalizeToolContext(in.ToolContext)
+	if err != nil {
+		return Request{}, err
+	}
 	now := s.now()
-	req := Request{
+	return Request{
 		OrganizationID:    orgID,
 		Action:            action,
 		TargetType:        targetType,
@@ -147,9 +191,59 @@ func (s *service) CreateRequest(ctx context.Context, orgID, requestedBy string, 
 		Reason:            reason,
 		ExpiresAt:         now.Add(expiresIn),
 		CreatedAt:         now,
-	}
-	return s.store.CreateRequest(ctx, req)
+		ToolContext:       toolContext,
+	}, nil
 }
+
+// normalizeToolContext trims and validates the optional tool context. Unknown
+// principal types are rejected so a request can never be reused by a different
+// identity class.
+func normalizeToolContext(in *ToolContext) (*ToolContext, error) {
+	if in == nil {
+		return nil, nil
+	}
+	out := &ToolContext{
+		PrincipalType: strings.TrimSpace(in.PrincipalType),
+		PrincipalID:   strings.TrimSpace(in.PrincipalID),
+		Product:       strings.TrimSpace(in.Product),
+		Tool:          strings.TrimSpace(in.Tool),
+		Action:        strings.TrimSpace(in.Action),
+		ParamsHash:    strings.TrimSpace(in.ParamsHash),
+	}
+	switch out.PrincipalType {
+	case principalTypeAgent, principalTypeUser, principalTypeSystem:
+	default:
+		return nil, fmt.Errorf("%w: tool_context.principal_type 需要为 agent、user 或 system", ErrInvalidInput)
+	}
+	if out.PrincipalID == "" || len(out.PrincipalID) > 256 {
+		return nil, fmt.Errorf("%w: tool_context.principal_id 缺失或过长", ErrInvalidInput)
+	}
+	if len(out.Product) > 256 {
+		return nil, fmt.Errorf("%w: tool_context.product 过长", ErrInvalidInput)
+	}
+	if out.Tool == "" || len(out.Tool) > 256 {
+		return nil, fmt.Errorf("%w: tool_context.tool 缺失或过长", ErrInvalidInput)
+	}
+	if out.Action == "" || len(out.Action) > MaxActionLength {
+		return nil, fmt.Errorf("%w: tool_context.action 缺失或过长", ErrInvalidInput)
+	}
+	if out.ParamsHash == "" || len(out.ParamsHash) > MaxHashLength {
+		return nil, fmt.Errorf("%w: tool_context.params_hash 缺失或过长", ErrInvalidInput)
+	}
+	if len(in.Resource) > 0 {
+		if !json.Valid(in.Resource) {
+			return nil, fmt.Errorf("%w: tool_context.resource 需要是合法 JSON", ErrInvalidInput)
+		}
+		out.Resource = append(json.RawMessage(nil), in.Resource...)
+	}
+	return out, nil
+}
+
+const (
+	principalTypeAgent  = "agent"
+	principalTypeUser   = "user"
+	principalTypeSystem = "system"
+)
 
 func (s *service) GetRequest(ctx context.Context, orgID, requestID string) (Request, error) {
 	if strings.TrimSpace(requestID) == "" {
@@ -206,7 +300,18 @@ func (s *service) Approve(ctx context.Context, orgID, requestID, approverID, app
 	if req.Status == StatusPending && !req.ExpiresAt.After(now) {
 		return Request{}, Grant{}, ErrRequestExpired
 	}
-	return s.store.ApproveRequest(ctx, orgID, requestID, approverID, reason, ttl, now)
+	req, grant, err := s.store.ApproveRequest(ctx, orgID, requestID, approverID, reason, ttl, now)
+	if err != nil {
+		return Request{}, Grant{}, err
+	}
+	if s.onApproved != nil && req.ToolContext != nil && req.Status == StatusApproved {
+		if err := s.onApproved(ctx, orgID, req, grant); err != nil {
+			// 审批已持久化，但授权落地失败：不能静默吞掉，也不能让调用方
+			// 以为授权已生效。重复审批会幂等地再次执行 hook。
+			return Request{}, Grant{}, fmt.Errorf("%w: %v", ErrPostApprovalFailed, err)
+		}
+	}
+	return req, grant, nil
 }
 
 func (s *service) Deny(ctx context.Context, orgID, requestID, approverID, approverRole, reason string) (Request, error) {

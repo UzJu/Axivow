@@ -2,6 +2,8 @@ package toolgrant
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -23,6 +25,11 @@ const (
 	MaxTTLSeconds = 30 * 24 * 60 * 60
 	// MaxBytesLimit bounds constraints.max_bytes (1 TiB).
 	MaxBytesLimit = 1 << 40
+	// MaxApprovalGrantTTL 是审批产生的 ToolGrant 的最长有效期。审批 grant
+	// 本身已是 15 分钟短时能力，ToolGrant 不得延长它。
+	MaxApprovalGrantTTL = 15 * time.Minute
+	// MaxParamsHashLength bounds a stored params_hash.
+	MaxParamsHashLength = 128
 )
 
 // builtinSafeReadOnlyTools 是允许在“没有任何 grant”时自动放行的只读工具
@@ -160,6 +167,7 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 		return Decision{}, fmt.Errorf("%w: action 需要为 execute、read、write、network、data:read 或 data:egress", ErrInvalidInput)
 	}
 	normalizedTool := NormalizeToolName(req.ToolName)
+	effectiveParamsHash := EffectiveParamsHash(req.Product, req.ToolName, req.Action, req.ParamsHash)
 	grants, err := s.store.ListToolGrantsForPrincipal(ctx, orgID, principal, req.Product)
 	if err != nil {
 		return Decision{}, err
@@ -172,6 +180,7 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 		revoked      []Grant
 		actionMisses []Grant
 		scopeMisses  []Grant
+		paramsMisses []Grant
 	)
 	for _, grant := range grants {
 		if !ToolPatternMatches(grant.ToolPattern, req.ToolName) {
@@ -191,6 +200,12 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 		}
 		if !containsAction(grant.AllowedActions, req.Action) {
 			actionMisses = append(actionMisses, grant)
+			continue
+		}
+		// 审批 grant 绑定参数摘要：参数变化后旧 grant 不能放行，必须重新
+		// 申请审批。空摘要的 policy grant 不受此限制。
+		if grant.ParamsHash != "" && grant.ParamsHash != effectiveParamsHash {
+			paramsMisses = append(paramsMisses, grant)
 			continue
 		}
 		if !ScopeMatches(grant.ResourceScope, req.Resource) {
@@ -225,6 +240,12 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 	if len(revoked) > 0 {
 		chosen := mostSpecific(revoked)
 		return Decision{Effect: DecisionDeny, ReasonCode: ReasonGrantRevoked, GrantID: chosen.ID, NormalizedTool: normalizedTool}, nil
+	}
+	if len(paramsMisses) > 0 {
+		// 已有审批 grant 但参数摘要不同：改参数必须重新申请审批，不能沿用
+		// 旧 grant，也不能落回默认低风险放行。
+		chosen := mostSpecific(paramsMisses)
+		return Decision{Effect: DecisionRequireApproval, ReasonCode: ReasonGrantRequiresApproval, GrantID: chosen.ID, NormalizedTool: normalizedTool}, nil
 	}
 	// No matching grant at all. Risk policy:
 	//   - data:egress / network always needs approval;
@@ -274,6 +295,84 @@ func (s *service) Create(ctx context.Context, orgID, createdBy string, in Create
 	grant.CreatedBy = strings.TrimSpace(createdBy)
 	grant.CreatedAt = now
 	return s.store.CreateToolGrant(ctx, grant)
+}
+
+// CreateFromApproval materializes a short-lived allow grant from an approved
+// approval request. The grant binds the exact tool, action, resource scope and
+// params hash of the approved request; it is never wider than that tuple and
+// expires at most 15 minutes after creation.
+func (s *service) CreateFromApproval(ctx context.Context, orgID string, in ApprovalGrantInput) (Grant, error) {
+	orgID = strings.TrimSpace(orgID)
+	in.Principal.ID = strings.TrimSpace(in.Principal.ID)
+	in.Product = strings.TrimSpace(in.Product)
+	in.Tool = strings.TrimSpace(in.Tool)
+	in.ParamsHash = strings.TrimSpace(in.ParamsHash)
+	in.ApprovalRequestID = strings.TrimSpace(in.ApprovalRequestID)
+	if orgID == "" || in.Principal.ID == "" || !in.Principal.Type.Valid() {
+		return Grant{}, fmt.Errorf("%w: 组织或 principal 缺失", ErrInvalidInput)
+	}
+	if in.Tool == "" || len(in.Tool) > MaxToolPatternLength {
+		return Grant{}, fmt.Errorf("%w: tool 不能为空且不能超过 %d 字符", ErrInvalidInput, MaxToolPatternLength)
+	}
+	// 审批只覆盖一个具体工具；不允许把通配 pattern 写进审批 grant。
+	if strings.Contains(in.Tool, "*") {
+		return Grant{}, fmt.Errorf("%w: 审批 grant 的 tool 不能包含通配符", ErrInvalidInput)
+	}
+	if len(in.Product) > MaxProductLength {
+		return Grant{}, fmt.Errorf("%w: product 不能超过 %d 字符", ErrInvalidInput, MaxProductLength)
+	}
+	if !in.Action.Valid() {
+		return Grant{}, fmt.Errorf("%w: action 无效", ErrInvalidInput)
+	}
+	if in.ParamsHash == "" || len(in.ParamsHash) > MaxParamsHashLength {
+		return Grant{}, fmt.Errorf("%w: params_hash 不能为空且不能超过 %d 字符", ErrInvalidInput, MaxParamsHashLength)
+	}
+	if in.ApprovalRequestID == "" || len(in.ApprovalRequestID) > MaxParamsHashLength {
+		return Grant{}, fmt.Errorf("%w: approval_request_id 不能为空且不能超过 %d 字符", ErrInvalidInput, MaxParamsHashLength)
+	}
+	now := s.now()
+	expires := now.Add(MaxApprovalGrantTTL)
+	if in.ExpiresAt != nil {
+		if !in.ExpiresAt.After(now) {
+			return Grant{}, ErrGrantExpired
+		}
+		if in.ExpiresAt.Before(expires) {
+			expires = *in.ExpiresAt
+		}
+	}
+	scope, err := normalizeScope(in.ResourceScope)
+	if err != nil {
+		return Grant{}, err
+	}
+	grant := Grant{
+		OrganizationID:    orgID,
+		Principal:         in.Principal,
+		Product:           in.Product,
+		ToolPattern:       NormalizeToolName(in.Tool),
+		AllowedActions:    []Action{in.Action},
+		Effect:            EffectAllow,
+		ResourceScope:     scope,
+		Source:            SourceApproval,
+		ParamsHash:        in.ParamsHash,
+		ApprovalRequestID: in.ApprovalRequestID,
+		ExpiresAt:         &expires,
+		CreatedBy:         strings.TrimSpace(in.CreatedBy),
+		CreatedAt:         now,
+	}
+	return s.store.CreateToolGrant(ctx, grant)
+}
+
+// EffectiveParamsHash returns the binding hash used for one authorization
+// request. Agent adapters normally send a SHA-256 of canonical parameters; if
+// the hash is absent the tool tuple itself becomes the binding, so an approval
+// grant is still scoped to the same tool/action instead of matching everything.
+func EffectiveParamsHash(product, toolName string, action Action, paramsHash string) string {
+	if hash := strings.TrimSpace(paramsHash); hash != "" {
+		return hash
+	}
+	sum := sha256.Sum256([]byte("toolgrant-v1|" + strings.TrimSpace(product) + "|" +
+		NormalizeToolName(toolName) + "|" + string(action)))
+	return hex.EncodeToString(sum[:])
 }
 
 // Get returns one grant scoped to the organization.
@@ -365,16 +464,26 @@ func normalizeCreate(in CreateInput, now time.Time) (Grant, error) {
 	if in.ExpiresAt != nil && !in.ExpiresAt.After(now) {
 		return Grant{}, fmt.Errorf("%w: expires_at 必须晚于当前时间", ErrInvalidInput)
 	}
+	paramsHash := strings.TrimSpace(in.ParamsHash)
+	if len(paramsHash) > MaxParamsHashLength {
+		return Grant{}, fmt.Errorf("%w: params_hash 不能超过 %d 字符", ErrInvalidInput, MaxParamsHashLength)
+	}
+	approvalRequestID := strings.TrimSpace(in.ApprovalRequestID)
+	if len(approvalRequestID) > MaxParamsHashLength {
+		return Grant{}, fmt.Errorf("%w: approval_request_id 不能超过 %d 字符", ErrInvalidInput, MaxParamsHashLength)
+	}
 	return Grant{
-		Principal:      in.Principal,
-		Product:        product,
-		ToolPattern:    pattern,
-		AllowedActions: actions,
-		Effect:         effect,
-		ResourceScope:  scope,
-		Constraints:    in.Constraints,
-		Source:         source,
-		ExpiresAt:      in.ExpiresAt,
+		Principal:         in.Principal,
+		Product:           product,
+		ToolPattern:       pattern,
+		AllowedActions:    actions,
+		Effect:            effect,
+		ResourceScope:     scope,
+		Constraints:       in.Constraints,
+		Source:            source,
+		ParamsHash:        paramsHash,
+		ApprovalRequestID: approvalRequestID,
+		ExpiresAt:         in.ExpiresAt,
 	}, nil
 }
 
@@ -642,6 +751,12 @@ func mostSpecific(grants []Grant) Grant {
 }
 
 func moreSpecific(a, b Grant) bool {
+	// 绑定参数摘要的 grant（审批产生）比未绑定的通用 grant 更窄，必须优先，
+	// 否则 constraints.approval_required 的旧 grant 会覆盖已完成的审批。
+	aBound, bBound := a.ParamsHash != "", b.ParamsHash != ""
+	if aBound != bBound {
+		return aBound
+	}
 	sa, sb := patternSpecificity(a.ToolPattern), patternSpecificity(b.ToolPattern)
 	if sa != sb {
 		return sa > sb

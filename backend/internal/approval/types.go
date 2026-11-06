@@ -5,6 +5,7 @@ package approval
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -55,6 +56,21 @@ type Request struct {
 	// Grants 是该请求产生的审批记录。required_approvals > 1 时，每次批准
 	// 写入一条；在请求整体 approved 之前这些记录不可被消费。
 	Grants []Grant
+	// ToolContext 只在工具动作审批时非空，绑定 principal/product/tool/
+	// action/resource/params_hash。它保存标识与摘要，不保存工具参数原文。
+	ToolContext *ToolContext
+}
+
+// ToolContext 是工具动作审批的上下文，持久化到 approval_requests.tool_context。
+// 同一 tuple 的 pending 请求会被复用，避免 Agent 重试时反复创建审批。
+type ToolContext struct {
+	PrincipalType string          `json:"principal_type"`
+	PrincipalID   string          `json:"principal_id"`
+	Product       string          `json:"product,omitempty"`
+	Tool          string          `json:"tool"`
+	Action        string          `json:"action"`
+	Resource      json.RawMessage `json:"resource,omitempty"`
+	ParamsHash    string          `json:"params_hash"`
 }
 
 // Grant 是审批通过后签发的短期凭证。它绑定 request_id 与 params_hash，
@@ -87,6 +103,8 @@ type CreateInput struct {
 	Reason            string
 	// ExpiresIn 是申请有效期；0 表示默认 24 小时，范围 1 分钟到 24 小时。
 	ExpiresIn time.Duration
+	// ToolContext 可选；设置后该请求是工具动作审批，会参与 pending 复用。
+	ToolContext *ToolContext
 }
 
 // ListFilter 是审批收件箱过滤条件。RequestedBy 为空表示按组织范围查询；
@@ -118,4 +136,18 @@ type AuditEvent struct {
 // 审计失败时审批也必须失败（fail-closed）。
 type AuditAppender interface {
 	AppendApprovalEvent(ctx context.Context, event AuditEvent) error
+}
+
+// OnApprovedFunc 在审批状态已经持久化为 approved 之后执行，用于把审批落成
+// 实际授权（例如 ToolGrant）。它在审批事务之外运行；返回错误时 Approve 返回
+// ErrPostApprovalFailed，调用方不能把本次审批表述为授权已生效。重复调用
+// Approve 是幂等的，会再次执行该 hook，因此实现必须幂等。
+type OnApprovedFunc func(ctx context.Context, orgID string, req Request, grant Grant) error
+
+// ToolRequestEnsurer 是工具动作审批的创建/复用能力。它单独声明而不并入
+// Service，避免只做 grant 校验的测试替身被迫实现整个审批注册表。
+type ToolRequestEnsurer interface {
+	// EnsureToolRequest 创建工具审批请求，或返回同一 principal/product/
+	// tool/action/params_hash tuple 的未过期 pending 请求。
+	EnsureToolRequest(ctx context.Context, orgID, requestedBy string, in CreateInput) (Request, error)
 }

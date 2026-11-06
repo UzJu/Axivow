@@ -2053,7 +2053,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409':
-          description: Conflicting experiment scope or invalid percentage transition
+          description: Conflicting experiment scope, overlapping bucket range, or invalid percentage transition
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -8017,6 +8017,23 @@ components:
         status: { $ref: '#/components/schemas/ApprovalRequestStatus' }
         break_glass: { type: boolean }
         reason: { type: string }
+        tool_context:
+          type: object
+          description: >
+            Tool-action approval context. Present only for approvals created by
+            AuthorizeRuntimeAction; binds principal/product/tool/action/resource
+            and params_hash. It contains identifiers and a parameter hash, never
+            full tool parameters or credentials.
+          properties:
+            principal_type: { type: string, enum: [agent, user, system] }
+            principal_id: { type: string }
+            product: { type: string }
+            tool: { type: string }
+            action: { type: string }
+            resource:
+              type: object
+              additionalProperties: true
+            params_hash: { type: string }
         decision_reason: { type: string }
         decided_by:
           type: array
@@ -8247,6 +8264,15 @@ components:
         resource_scope: { $ref: '#/components/schemas/ToolGrantResourceScope' }
         constraints: { $ref: '#/components/schemas/ToolGrantConstraints' }
         source: { $ref: '#/components/schemas/ToolGrantSource' }
+        params_hash:
+          type: string
+          description: >
+            When non-empty, the grant only matches authorization requests with
+            this canonical params hash. Grants created from an approval always
+            bind the approved hash; changed parameters require a new approval.
+        approval_request_id:
+          type: string
+          description: Approval request that produced this grant (source=approval only).
         expires_at: { type: string, format: date-time }
         revoked_at: { type: string, format: date-time }
         created_by: { type: string }

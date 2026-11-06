@@ -28,6 +28,8 @@ func (f *fakeStore) CreateToolGrant(_ context.Context, grant Grant) (Grant, erro
 		if existing.RevokedAt == nil && existing.Principal == grant.Principal &&
 			existing.Product == grant.Product && existing.ToolPattern == grant.ToolPattern &&
 			existing.Effect == grant.Effect && existing.Source == grant.Source &&
+			existing.ParamsHash == grant.ParamsHash &&
+			existing.ApprovalRequestID == grant.ApprovalRequestID &&
 			reflect.DeepEqual(existing.AllowedActions, grant.AllowedActions) &&
 			reflect.DeepEqual(existing.ResourceScope, grant.ResourceScope) &&
 			reflect.DeepEqual(existing.Constraints, grant.Constraints) {
@@ -506,3 +508,175 @@ func TestCreateDataClassesAndActionAliases(t *testing.T) {
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+func TestCreateFromApprovalBindsTupleAndTTL(t *testing.T) {
+	svc := testService(newFakeStore())
+	expires := fixedNow.Add(10 * time.Minute)
+	grant, err := svc.CreateFromApproval(context.Background(), testOrg, ApprovalGrantInput{
+		Principal:         agentPrincipal(),
+		Product:           "claude-code",
+		Tool:              "mcp__github__create_issue",
+		Action:            ActionExecute,
+		ResourceScope:     ResourceScope{Paths: []string{"/workspace/"}},
+		ParamsHash:        "params-abc",
+		ApprovalRequestID: "11111111-1111-4111-8111-111111111111",
+		ExpiresAt:         &expires,
+		CreatedBy:         "user-approver",
+	})
+	if err != nil {
+		t.Fatalf("CreateFromApproval: %v", err)
+	}
+	if grant.Source != SourceApproval || grant.Effect != EffectAllow || grant.ParamsHash != "params-abc" ||
+		grant.ApprovalRequestID != "11111111-1111-4111-8111-111111111111" {
+		t.Fatalf("grant = %#v", grant)
+	}
+	if grant.ExpiresAt == nil || !grant.ExpiresAt.Equal(expires) {
+		t.Fatalf("expires_at = %v，期望 %v", grant.ExpiresAt, expires)
+	}
+	if len(grant.AllowedActions) != 1 || grant.AllowedActions[0] != ActionExecute {
+		t.Fatalf("allowed_actions = %#v", grant.AllowedActions)
+	}
+
+	// 超过 15 分钟的输入被截断到 15 分钟。
+	tooLong := fixedNow.Add(2 * time.Hour)
+	clamped, err := svc.CreateFromApproval(context.Background(), testOrg, ApprovalGrantInput{
+		Principal:         agentPrincipal(),
+		Product:           "claude-code",
+		Tool:              "Bash",
+		Action:            ActionExecute,
+		ParamsHash:        "params-xyz",
+		ApprovalRequestID: "22222222-2222-4222-8222-222222222222",
+		ExpiresAt:         &tooLong,
+	})
+	if err != nil {
+		t.Fatalf("CreateFromApproval clamp: %v", err)
+	}
+	if clamped.ExpiresAt.After(fixedNow.Add(MaxApprovalGrantTTL)) {
+		t.Fatalf("审批 grant TTL 超过 15 分钟: %v", clamped.ExpiresAt)
+	}
+
+	expired := fixedNow.Add(-time.Minute)
+	if _, err := svc.CreateFromApproval(context.Background(), testOrg, ApprovalGrantInput{
+		Principal:         agentPrincipal(),
+		Product:           "claude-code",
+		Tool:              "Bash",
+		Action:            ActionExecute,
+		ParamsHash:        "params-expired",
+		ApprovalRequestID: "33333333-3333-4333-8333-333333333333",
+		ExpiresAt:         &expired,
+	}); !errors.Is(err, ErrGrantExpired) {
+		t.Fatalf("过期审批 err = %v，期望 ErrGrantExpired", err)
+	}
+}
+
+func TestAuthorizeApprovalGrantRequiresMatchingParams(t *testing.T) {
+	store := newFakeStore()
+	svc := testService(store)
+	if _, err := svc.CreateFromApproval(context.Background(), testOrg, ApprovalGrantInput{
+		Principal:         agentPrincipal(),
+		Product:           "claude-code",
+		Tool:              "mcp__github__create_issue",
+		Action:            ActionExecute,
+		ParamsHash:        "params-approved",
+		ApprovalRequestID: "44444444-4444-4444-8444-444444444444",
+	}); err != nil {
+		t.Fatalf("CreateFromApproval: %v", err)
+	}
+
+	allowed := authorize(t, svc, AuthorizeRequest{
+		ToolName: "mcp__github__create_issue", Action: ActionExecute, Product: "claude-code",
+		ParamsHash: "params-approved",
+	})
+	if allowed.Effect != DecisionAllow || allowed.ReasonCode != ReasonGrantMatched {
+		t.Fatalf("匹配参数应 allow: %#v", allowed)
+	}
+
+	mismatched := authorize(t, svc, AuthorizeRequest{
+		ToolName: "mcp__github__create_issue", Action: ActionExecute, Product: "claude-code",
+		ParamsHash: "params-changed",
+	})
+	if mismatched.Effect == DecisionAllow {
+		t.Fatalf("参数变化后审批 grant 不能放行: %#v", mismatched)
+	}
+	if mismatched.Effect != DecisionRequireApproval {
+		t.Fatalf("参数变化应要求重新审批: %#v", mismatched)
+	}
+
+	// 过期/撤销后同样不能放行。
+	grants, _ := store.ListToolGrantsForPrincipal(context.Background(), testOrg, agentPrincipal(), "claude-code")
+	if len(grants) != 1 {
+		t.Fatalf("grants = %d", len(grants))
+	}
+	past := fixedNow.Add(-time.Second)
+	grants[0].ExpiresAt = &past
+	store.grants[testOrg][0] = grants[0]
+	expired := authorize(t, svc, AuthorizeRequest{
+		ToolName: "mcp__github__create_issue", Action: ActionExecute, Product: "claude-code",
+		ParamsHash: "params-approved",
+	})
+	if expired.Effect == DecisionAllow || expired.ReasonCode != ReasonGrantExpired {
+		t.Fatalf("过期审批 grant = %#v", expired)
+	}
+
+	revokedAt := fixedNow
+	store.grants[testOrg][0] = grants[0]
+	store.grants[testOrg][0].RevokedAt = &revokedAt
+	revoked := authorize(t, svc, AuthorizeRequest{
+		ToolName: "mcp__github__create_issue", Action: ActionExecute, Product: "claude-code",
+		ParamsHash: "params-approved",
+	})
+	if revoked.Effect == DecisionAllow {
+		t.Fatalf("撤销后的审批 grant 不能放行: %#v", revoked)
+	}
+}
+
+func TestEffectiveParamsHashStableWhenAbsent(t *testing.T) {
+	first := EffectiveParamsHash("claude-code", "mcp__github__create_issue", ActionExecute, "")
+	second := EffectiveParamsHash("claude-code", "mcp:github/create_issue", ActionExecute, "")
+	if first == "" || first != second {
+		t.Fatalf("空 params_hash 的派生值不稳定: %q vs %q", first, second)
+	}
+	if EffectiveParamsHash("claude-code", "Bash", ActionExecute, "explicit") != "explicit" {
+		t.Fatal("显式 params_hash 应原样使用")
+	}
+}
+
+func TestApprovalGrantOverridesApprovalRequiredPolicyGrant(t *testing.T) {
+	store := newFakeStore()
+	svc := testService(store)
+	policy := mustCreate(t, svc, CreateInput{
+		Principal:      agentPrincipal(),
+		Product:        "claude-code",
+		ToolPattern:    "mcp__github__create_issue",
+		AllowedActions: []Action{ActionExecute},
+		Constraints:    Constraints{ApprovalRequired: true},
+		Source:         SourcePolicy,
+	})
+	approval, err := svc.CreateFromApproval(context.Background(), testOrg, ApprovalGrantInput{
+		Principal:         agentPrincipal(),
+		Product:           "claude-code",
+		Tool:              "mcp__github__create_issue",
+		Action:            ActionExecute,
+		ParamsHash:        "params-approved",
+		ApprovalRequestID: "55555555-5555-4555-8555-555555555555",
+	})
+	if err != nil {
+		t.Fatalf("CreateFromApproval: %v", err)
+	}
+
+	allowed := authorize(t, svc, AuthorizeRequest{
+		ToolName: "mcp__github__create_issue", Action: ActionExecute, Product: "claude-code",
+		ParamsHash: "params-approved",
+	})
+	if allowed.Effect != DecisionAllow || allowed.GrantID != approval.ID {
+		t.Fatalf("审批 grant 应优先于 approval_required 策略 grant: %#v (policy %s)", allowed, policy.ID)
+	}
+
+	changed := authorize(t, svc, AuthorizeRequest{
+		ToolName: "mcp__github__create_issue", Action: ActionExecute, Product: "claude-code",
+		ParamsHash: "params-changed",
+	})
+	if changed.Effect != DecisionRequireApproval {
+		t.Fatalf("参数变化仍需审批: %#v", changed)
+	}
+}

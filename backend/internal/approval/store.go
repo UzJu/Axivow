@@ -15,6 +15,10 @@ type Store interface {
 	// CreateRequest 插入一条 pending 申请。同一组织、同一 params_hash 已存在
 	// 未过期 pending 申请时返回 ErrDuplicatePending。
 	CreateRequest(ctx context.Context, req Request) (Request, error)
+	// EnsureToolRequest 在事务内按 org + principal + product + tool + action +
+	// params_hash 查找未过期 pending 工具审批；找到时返回现有记录，否则插入
+	// 新记录。created 表示是否新建。
+	EnsureToolRequest(ctx context.Context, req Request) (Request, bool, error)
 	// GetRequest 返回请求及其 grants；不存在或跨组织返回 ErrNotFound。
 	GetRequest(ctx context.Context, orgID, requestID string) (Request, error)
 	// ListRequests 按 created_at DESC 返回分页请求。Cursor 由实现定义。

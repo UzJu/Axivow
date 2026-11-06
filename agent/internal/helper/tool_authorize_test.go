@@ -571,3 +571,67 @@ func assertCoverageGap(t *testing.T, spool, reason string) {
 		t.Fatalf("spool 缺少覆盖缺口 %s: %s", reason, data)
 	}
 }
+
+func TestToolAuthorizeSyncRequireApprovalWithIDDeniesForClaude(t *testing.T) {
+	home := startToolAuthorizeBridge(t, func(context.Context, judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
+		return judgebridge.AuthorizeResponse{
+			Effect:            "require_approval",
+			ReasonCode:        "high_risk_no_grant",
+			ApprovalRequestID: "approval-req-42",
+		}, nil
+	})
+	raw := map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "echo hi"}}
+	out := toolAuthorizeSync(context.Background(), Options{Home: home}, runtime.DefaultDetectorSet(), "claude-code",
+		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
+	var parsed map[string]any
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("deny 输出不是有效 JSON: %s", out)
+	}
+	hso, _ := parsed["hookSpecificOutput"].(map[string]any)
+	if hso["permissionDecision"] != "deny" || hso["hookEventName"] != "PreToolUse" {
+		t.Fatalf("Claude 必须 deny，不能本地 ask 绕过后端 grant: %s", out)
+	}
+	message, _ := hso["permissionDecisionReason"].(string)
+	if !strings.Contains(message, "approval-req-42") || !strings.Contains(message, "控制台") {
+		t.Fatalf("deny 文案缺少审批请求 id 或控制台指引: %q", message)
+	}
+}
+
+func TestToolAuthorizeSyncRequireApprovalWithIDDeniesForCodex(t *testing.T) {
+	home := startToolAuthorizeBridge(t, func(context.Context, judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
+		return judgebridge.AuthorizeResponse{
+			Effect:            "require_approval",
+			ReasonCode:        "high_risk_no_grant",
+			ApprovalRequestID: "approval-req-43",
+		}, nil
+	})
+	raw := map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "echo hi"}}
+	out := toolAuthorizeSync(context.Background(), Options{Home: home}, runtime.DefaultDetectorSet(), "codex",
+		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
+	var parsed map[string]any
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("codex 输出不是有效 JSON: %s", out)
+	}
+	hso, _ := parsed["hookSpecificOutput"].(map[string]any)
+	if hso["permissionDecision"] != "deny" {
+		t.Fatalf("Codex 不支持 ask，必须输出 deny: %s", out)
+	}
+	if !strings.Contains(string(out), "approval-req-43") {
+		t.Fatalf("Codex deny 原因必须包含请求 id: %s", out)
+	}
+}
+
+func TestToolAuthorizeSyncRequireApprovalWithoutIDDoesNotAsk(t *testing.T) {
+	home := startToolAuthorizeBridge(t, func(context.Context, judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
+		return judgebridge.AuthorizeResponse{Effect: "require_approval", ReasonCode: "high_risk_no_grant"}, nil
+	})
+	raw := map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "echo hi"}}
+	out := toolAuthorizeSync(context.Background(), Options{Home: home}, runtime.DefaultDetectorSet(), "claude-code",
+		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
+	if strings.Contains(string(out), `"permissionDecision":"ask"`) {
+		t.Fatalf("没有 approval_request_id 时不能 ask: %s", out)
+	}
+	if !strings.Contains(string(out), `"permissionDecision":"deny"`) {
+		t.Fatalf("没有 approval_request_id 时必须 deny: %s", out)
+	}
+}

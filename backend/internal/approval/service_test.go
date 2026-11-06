@@ -69,6 +69,33 @@ func (f *fakeStore) CreateRequest(_ context.Context, req Request) (Request, erro
 	return f.cloneRequest(&req), nil
 }
 
+// EnsureToolRequest 复用同一 tool tuple 的未过期 pending 请求。
+func (f *fakeStore) EnsureToolRequest(_ context.Context, req Request) (Request, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if req.ToolContext == nil {
+		return Request{}, false, ErrInvalidInput
+	}
+	now := f.now()
+	for _, existing := range f.requests {
+		if existing.OrganizationID != req.OrganizationID || existing.Status != StatusPending ||
+			!existing.ExpiresAt.After(now) || existing.ToolContext == nil {
+			continue
+		}
+		ctx := existing.ToolContext
+		if ctx.PrincipalType == req.ToolContext.PrincipalType && ctx.PrincipalID == req.ToolContext.PrincipalID &&
+			ctx.Product == req.ToolContext.Product && ctx.Tool == req.ToolContext.Tool &&
+			ctx.Action == req.ToolContext.Action && ctx.ParamsHash == req.ToolContext.ParamsHash {
+			return f.cloneRequest(existing), false, nil
+		}
+	}
+	f.nextID++
+	req.ID = "req-" + strconv.Itoa(f.nextID)
+	stored := req
+	f.requests[approvalKey(req.OrganizationID, req.ID)] = &stored
+	return f.cloneRequest(&stored), true, nil
+}
+
 func (f *fakeStore) GetRequest(_ context.Context, orgID, requestID string) (Request, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -489,5 +516,124 @@ func TestConcurrentApprovalCreatesOneGrant(t *testing.T) {
 	}
 	if got := store.grantCount(testOrg, req.ID); got != 1 {
 		t.Fatalf("grant 数量 = %d，期望 1", got)
+	}
+}
+
+func toolCreateInput() CreateInput {
+	return CreateInput{
+		Action:     "tool:authorize",
+		TargetType: "agent",
+		TargetID:   "installation-1",
+		ParamsHash: "params-hash-tool",
+		Reason:     "工具动作需要审批",
+		ExpiresIn:  15 * time.Minute,
+		ToolContext: &ToolContext{
+			PrincipalType: "agent",
+			PrincipalID:   "installation-1",
+			Product:       "claude-code",
+			Tool:          "mcp:github/create_issue",
+			Action:        "execute",
+			ParamsHash:    "params-hash-tool",
+			Resource:      []byte(`{"paths":["/workspace/"]}`),
+		},
+	}
+}
+
+func TestEnsureToolRequestReusesPendingTuple(t *testing.T) {
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	svc := newService(newFakeStore(func() time.Time { return now }), func() time.Time { return now })
+
+	first, err := svc.EnsureToolRequest(context.Background(), testOrg, testUser, toolCreateInput())
+	if err != nil {
+		t.Fatalf("EnsureToolRequest: %v", err)
+	}
+	if first.ToolContext == nil || first.ToolContext.ParamsHash != "params-hash-tool" {
+		t.Fatalf("tool_context 未持久化: %#v", first.ToolContext)
+	}
+	second, err := svc.EnsureToolRequest(context.Background(), testOrg, testUser, toolCreateInput())
+	if err != nil {
+		t.Fatalf("EnsureToolRequest reuse: %v", err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("同一 tuple 应复用 pending 请求: %s vs %s", second.ID, first.ID)
+	}
+
+	// 不同 params_hash 必须创建新请求。
+	changed := toolCreateInput()
+	changed.ParamsHash = "params-hash-other"
+	changed.ToolContext.ParamsHash = "params-hash-other"
+	third, err := svc.EnsureToolRequest(context.Background(), testOrg, testUser, changed)
+	if err != nil {
+		t.Fatalf("EnsureToolRequest changed: %v", err)
+	}
+	if third.ID == first.ID {
+		t.Fatal("参数变化不得复用旧审批请求")
+	}
+
+	// 非工具请求不接受 tool context 缺失。
+	if _, err := svc.EnsureToolRequest(context.Background(), testOrg, testUser, CreateInput{
+		Action: "tool:authorize", TargetType: "agent", TargetID: "installation-1",
+		ParamsHash: "x", Reason: "r", ExpiresIn: time.Minute,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("缺少 tool_context err = %v，期望 ErrInvalidInput", err)
+	}
+}
+
+func TestApproveRunsOnApprovedHookAndSurfacesFailure(t *testing.T) {
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	store := newFakeStore(func() time.Time { return now })
+	var calls int
+	var seenRequestID string
+	svc := newService(store, func() time.Time { return now }, WithOnApproved(func(_ context.Context, orgID string, req Request, grant Grant) error {
+		calls++
+		seenRequestID = req.ID
+		if orgID != testOrg || grant.RequestID != req.ID {
+			t.Fatalf("hook 参数错误: org=%s req=%s grant=%s", orgID, req.ID, grant.RequestID)
+		}
+		return nil
+	}))
+
+	req, err := svc.EnsureToolRequest(context.Background(), testOrg, testUser, toolCreateInput())
+	if err != nil {
+		t.Fatalf("EnsureToolRequest: %v", err)
+	}
+	approved, grant, err := svc.Approve(context.Background(), testOrg, req.ID, testOther, identity.RoleSecurityAdmin, "同意", 10*time.Minute)
+	if err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	if approved.Status != StatusApproved || grant.ID == "" {
+		t.Fatalf("approved = %#v grant = %#v", approved, grant)
+	}
+	if calls != 1 || seenRequestID != req.ID {
+		t.Fatalf("OnApproved 调用次数 = %d，request=%s", calls, seenRequestID)
+	}
+
+	// hook 失败：审批已持久化，但返回 ErrPostApprovalFailed，不能宣称授权生效。
+	store2 := newFakeStore(func() time.Time { return now })
+	failing := newService(store2, func() time.Time { return now }, WithOnApproved(func(context.Context, string, Request, Grant) error {
+		return errors.New("tool grant store unavailable")
+	}))
+	req2, err := failing.EnsureToolRequest(context.Background(), testOrg, testUser, toolCreateInput())
+	if err != nil {
+		t.Fatalf("EnsureToolRequest: %v", err)
+	}
+	if _, _, err := failing.Approve(context.Background(), testOrg, req2.ID, testOther, identity.RoleSecurityAdmin, "同意", 10*time.Minute); !errors.Is(err, ErrPostApprovalFailed) {
+		t.Fatalf("hook 失败 err = %v，期望 ErrPostApprovalFailed", err)
+	}
+}
+
+func TestApproveDoesNotRunHookForNonToolRequest(t *testing.T) {
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	var calls int
+	svc := newService(newFakeStore(func() time.Time { return now }), func() time.Time { return now }, WithOnApproved(func(context.Context, string, Request, Grant) error {
+		calls++
+		return nil
+	}))
+	req := createTestRequest(t, svc)
+	if _, _, err := svc.Approve(context.Background(), testOrg, req.ID, testOther, identity.RoleSecurityAdmin, "同意", 10*time.Minute); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("非工具审批不应触发 OnApproved: %d", calls)
 	}
 }

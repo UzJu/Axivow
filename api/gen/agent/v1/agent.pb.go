@@ -2089,14 +2089,19 @@ func (x *AuthorizeRuntimeActionRequest) GetResourceJson() string {
 // high_risk_no_grant) and is not a detection verdict. grant_id is empty when
 // no grant matched. constraints_json is the matched grant's constraints
 // (max_bytes, ttl_seconds, approval_required) as a JSON object.
+// approval_request_id is set only when effect is require_approval and the
+// Control Plane created (or reused) a real pending ApprovalRequest. The Agent
+// must not treat a local user approval as a grant: execution may continue only
+// after the approval produces a ToolGrant and the action is retried.
 type AuthorizeRuntimeActionResponse struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Effect          string                 `protobuf:"bytes,1,opt,name=effect,proto3" json:"effect,omitempty"`
-	ReasonCode      string                 `protobuf:"bytes,2,opt,name=reason_code,json=reasonCode,proto3" json:"reason_code,omitempty"`
-	GrantId         string                 `protobuf:"bytes,3,opt,name=grant_id,json=grantId,proto3" json:"grant_id,omitempty"`
-	ConstraintsJson string                 `protobuf:"bytes,4,opt,name=constraints_json,json=constraintsJson,proto3" json:"constraints_json,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Effect            string                 `protobuf:"bytes,1,opt,name=effect,proto3" json:"effect,omitempty"`
+	ReasonCode        string                 `protobuf:"bytes,2,opt,name=reason_code,json=reasonCode,proto3" json:"reason_code,omitempty"`
+	GrantId           string                 `protobuf:"bytes,3,opt,name=grant_id,json=grantId,proto3" json:"grant_id,omitempty"`
+	ConstraintsJson   string                 `protobuf:"bytes,4,opt,name=constraints_json,json=constraintsJson,proto3" json:"constraints_json,omitempty"`
+	ApprovalRequestId string                 `protobuf:"bytes,5,opt,name=approval_request_id,json=approvalRequestId,proto3" json:"approval_request_id,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *AuthorizeRuntimeActionResponse) Reset() {
@@ -2153,6 +2158,13 @@ func (x *AuthorizeRuntimeActionResponse) GetGrantId() string {
 func (x *AuthorizeRuntimeActionResponse) GetConstraintsJson() string {
 	if x != nil {
 		return x.ConstraintsJson
+	}
+	return ""
+}
+
+func (x *AuthorizeRuntimeActionResponse) GetApprovalRequestId() string {
+	if x != nil {
+		return x.ApprovalRequestId
 	}
 	return ""
 }
@@ -3829,13 +3841,14 @@ const file_api_proto_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\x06action\x18\x06 \x01(\tR\x06action\x12\x1f\n" +
 	"\vparams_hash\x18\a \x01(\tR\n" +
 	"paramsHash\x12#\n" +
-	"\rresource_json\x18\b \x01(\tR\fresourceJson\"\x9f\x01\n" +
+	"\rresource_json\x18\b \x01(\tR\fresourceJson\"\xcf\x01\n" +
 	"\x1eAuthorizeRuntimeActionResponse\x12\x16\n" +
 	"\x06effect\x18\x01 \x01(\tR\x06effect\x12\x1f\n" +
 	"\vreason_code\x18\x02 \x01(\tR\n" +
 	"reasonCode\x12\x19\n" +
 	"\bgrant_id\x18\x03 \x01(\tR\agrantId\x12)\n" +
-	"\x10constraints_json\x18\x04 \x01(\tR\x0fconstraintsJson\"\xf5\x04\n" +
+	"\x10constraints_json\x18\x04 \x01(\tR\x0fconstraintsJson\x12.\n" +
+	"\x13approval_request_id\x18\x05 \x01(\tR\x11approvalRequestId\"\xf5\x04\n" +
 	"\x19JudgeRuntimeEventResponse\x12\x1f\n" +
 	"\vjudgment_id\x18\x01 \x01(\tR\n" +
 	"judgmentId\x12\x18\n" +

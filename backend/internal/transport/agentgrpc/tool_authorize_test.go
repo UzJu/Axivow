@@ -2,12 +2,14 @@ package agentgrpc
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
+	"github.com/UzJu/Axivow/backend/internal/approval"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/toolgrant"
 )
@@ -32,6 +34,10 @@ func (f *fakeToolGrantService) Authorize(ctx context.Context, orgID string, prin
 		return f.authorizeFn(ctx, orgID, principal, req)
 	}
 	return toolgrant.Decision{Effect: toolgrant.DecisionRequireApproval, ReasonCode: toolgrant.ReasonHighRiskNoGrant}, nil
+}
+
+func (f *fakeToolGrantService) CreateFromApproval(_ context.Context, _ string, in toolgrant.ApprovalGrantInput) (toolgrant.Grant, error) {
+	return toolgrant.Grant{ID: "grant-from-approval", ToolPattern: in.Tool, ParamsHash: in.ParamsHash}, nil
 }
 
 func (f *fakeToolGrantService) Create(context.Context, string, string, toolgrant.CreateInput) (toolgrant.Grant, error) {
@@ -148,5 +154,101 @@ func TestAuthorizeRuntimeActionValidationAndUnavailable(t *testing.T) {
 	}
 	if _, err := server.AuthorizeRuntimeAction(context.Background(), toolAuthRequest()); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("缺少认证 err = %v", err)
+	}
+}
+
+type fakeToolApprovalService struct {
+	approval.Service
+	ensured  []approval.CreateInput
+	lastOrg  string
+	lastBy   string
+	response approval.Request
+	err      error
+}
+
+func (f *fakeToolApprovalService) EnsureToolRequest(_ context.Context, orgID, requestedBy string, in approval.CreateInput) (approval.Request, error) {
+	f.lastOrg, f.lastBy = orgID, requestedBy
+	f.ensured = append(f.ensured, in)
+	if f.err != nil {
+		return approval.Request{}, f.err
+	}
+	if f.response.ID == "" {
+		return approval.Request{ID: "approval-req-1"}, nil
+	}
+	return f.response, nil
+}
+
+func TestAuthorizeRuntimeActionCreatesApprovalForRequireApproval(t *testing.T) {
+	grants := &fakeToolGrantService{authorizeFn: func(context.Context, string, toolgrant.Principal, toolgrant.AuthorizeRequest) (toolgrant.Decision, error) {
+		return toolgrant.Decision{
+			Effect:         toolgrant.DecisionRequireApproval,
+			ReasonCode:     toolgrant.ReasonHighRiskNoGrant,
+			NormalizedTool: "mcp:github/create_issue",
+		}, nil
+	}}
+	approvals := &fakeToolApprovalService{}
+	server := &Server{toolGrants: grants, approvals: approvals}
+
+	resp, err := server.AuthorizeRuntimeAction(toolAuthContext(), toolAuthRequest())
+	if err != nil {
+		t.Fatalf("AuthorizeRuntimeAction: %v", err)
+	}
+	if resp.Effect != "require_approval" || resp.ApprovalRequestId != "approval-req-1" {
+		t.Fatalf("resp = %#v，期望 approval_request_id", resp)
+	}
+	if len(approvals.ensured) != 1 {
+		t.Fatalf("审批请求创建次数 = %d", len(approvals.ensured))
+	}
+	in := approvals.ensured[0]
+	if approvals.lastOrg != toolAuthOrg || approvals.lastBy != toolAuthInstallation {
+		t.Fatalf("审批组织/发起人 = %s/%s", approvals.lastOrg, approvals.lastBy)
+	}
+	wantHash := toolgrant.EffectiveParamsHash("claude-code", "mcp__github__create_issue", toolgrant.ActionExecute, "sha256-abc")
+	if in.ParamsHash != wantHash || in.RequiredApprovals != 1 || in.ApproverRole != "security_admin" ||
+		in.ExpiresIn != toolApprovalRequestTTL || in.Action != toolApprovalAction {
+		t.Fatalf("CreateInput = %#v", in)
+	}
+	if in.ToolContext == nil || in.ToolContext.PrincipalType != "agent" ||
+		in.ToolContext.PrincipalID != toolAuthInstallation || in.ToolContext.Product != "claude-code" ||
+		in.ToolContext.Tool != "mcp:github/create_issue" || in.ToolContext.Action != "execute" ||
+		in.ToolContext.ParamsHash != wantHash {
+		t.Fatalf("ToolContext = %#v", in.ToolContext)
+	}
+	if string(in.ToolContext.Resource) != `{"paths":["/workspace/a.txt"],"hosts":["api.example.com"]}` {
+		t.Fatalf("Resource = %s", in.ToolContext.Resource)
+	}
+
+	// 重试时由审批服务复用同一 pending 请求，响应仍返回同一个 id。
+	resp, err = server.AuthorizeRuntimeAction(toolAuthContext(), toolAuthRequest())
+	if err != nil || resp.ApprovalRequestId != "approval-req-1" {
+		t.Fatalf("重试 resp = %#v, %v", resp, err)
+	}
+
+	// deny/allow 不创建审批。
+	grants.authorizeFn = func(context.Context, string, toolgrant.Principal, toolgrant.AuthorizeRequest) (toolgrant.Decision, error) {
+		return toolgrant.Decision{Effect: toolgrant.DecisionDeny, ReasonCode: toolgrant.ReasonExplicitDeny}, nil
+	}
+	if _, err := server.AuthorizeRuntimeAction(toolAuthContext(), toolAuthRequest()); err != nil {
+		t.Fatalf("deny: %v", err)
+	}
+	if len(approvals.ensured) != 2 {
+		t.Fatalf("deny 不应创建审批，实际 %d", len(approvals.ensured))
+	}
+}
+
+func TestAuthorizeRuntimeActionApprovalFailureIsExplicit(t *testing.T) {
+	grants := &fakeToolGrantService{authorizeFn: func(context.Context, string, toolgrant.Principal, toolgrant.AuthorizeRequest) (toolgrant.Decision, error) {
+		return toolgrant.Decision{Effect: toolgrant.DecisionRequireApproval, ReasonCode: toolgrant.ReasonHighRiskNoGrant}, nil
+	}}
+	server := &Server{toolGrants: grants, approvals: &fakeToolApprovalService{err: errors.New("store down")}}
+	if _, err := server.AuthorizeRuntimeAction(toolAuthContext(), toolAuthRequest()); status.Code(err) != codes.Internal {
+		t.Fatalf("审批创建失败 err = %v，期望 Internal", err)
+	}
+
+	// 未装配审批服务时保持旧行为：require_approval 且没有 request id。
+	legacy := &Server{toolGrants: grants}
+	resp, err := legacy.AuthorizeRuntimeAction(toolAuthContext(), toolAuthRequest())
+	if err != nil || resp.Effect != "require_approval" || resp.ApprovalRequestId != "" {
+		t.Fatalf("legacy resp = %#v, %v", resp, err)
 	}
 }
