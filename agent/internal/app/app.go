@@ -430,10 +430,11 @@ func (a *App) authorizeRemote(ctx context.Context, req judgebridge.AuthorizeRequ
 		return judgebridge.AuthorizeResponse{}, errors.New("工具授权响应为空")
 	}
 	return judgebridge.AuthorizeResponse{
-		Effect:          resp.Effect,
-		ReasonCode:      resp.ReasonCode,
-		GrantID:         resp.GrantId,
-		ConstraintsJSON: resp.ConstraintsJson,
+		Effect:            resp.Effect,
+		ReasonCode:        resp.ReasonCode,
+		GrantID:           resp.GrantId,
+		ConstraintsJSON:   resp.ConstraintsJson,
+		ApprovalRequestID: resp.ApprovalRequestId,
 	}, nil
 }
 
