@@ -29,6 +29,13 @@ const (
 	// reasonExperimental 说明 PreModelRequest/PostModelRequest 只存在于源码，
 	// 官方未文档化，Axivow 不注册也不上报。
 	reasonExperimental = "experimental：Codex 官方未文档化该事件，Axivow 不注册也不上报"
+
+	// 阻断能力证据分级（test/vm/real-client-matrix/README.md，2026-11-06）：
+	// Codex 0.166.0 在 VM 完成 allow/deny 对照，deny 后 sentinel 不存在。
+	// 该证据覆盖 PreToolUse/Bash；其他同步控制点只有版本/策略门禁，没有逐事件
+	// 真实客户端阻断证据，保持 pending_review。
+	codexPreToolUseDenyEvidence = "real-client-matrix 2026-11-06：Codex CLI 0.166.0 VM Bash deny 后 sentinel 不存在（deny_verified）"
+	codexSyncPendingReason      = "同步控制点已按 Codex hooks 契约接入，但真实客户端矩阵仅验证 PreToolUse/Bash deny；该事件阻断尚未验证（pending_review）"
 )
 
 // syncEventNames 是 Axivow 已验证的同步控制点，可 observe + block。
@@ -143,7 +150,7 @@ func capabilitiesFor(home, version, versionReason string, policy hookPolicyState
 	})
 
 	for _, event := range syncEventNames {
-		caps = append(caps, gatedEventCapability("hook:sync:"+event, version, versionReason, policy, []string{"observe", "block"}))
+		caps = append(caps, gatedSyncEventCapability(event, version, versionReason, policy))
 	}
 	for _, event := range observeEventNames {
 		caps = append(caps, gatedEventCapability("hook:observe:"+event, version, versionReason, policy, []string{"observe"}))
@@ -244,6 +251,28 @@ func gatedEventCapability(name, version, versionReason string, policy hookPolicy
 	if state == adapter.CapabilitySupported {
 		capability.Actions = actions
 	}
+	return capability
+}
+
+// gatedSyncEventCapability 区分“已验证阻断”和“仅契约声明”：只有 PreToolUse
+// 有真实客户端 deny 证据，可以 supported；其余同步事件即使版本/策略满足也
+// 保持 unknown，并在 Reason 中明确标记 pending_review，不能进入 canary 或
+// 执行路径。
+func gatedSyncEventCapability(event, version, versionReason string, policy hookPolicyState) adapter.Capability {
+	capability := gatedEventCapability("hook:sync:"+event, version, versionReason, policy,
+		[]string{"observe", "block"})
+	if capability.State != adapter.CapabilitySupported {
+		return capability
+	}
+	if event == eventPreToolUse {
+		capability.Reason = codexPreToolUseDenyEvidence
+		return capability
+	}
+	// Codex 的 wire 状态只使用 supported/unsupported/unknown；细粒度
+	// pending_review 写入 Reason，保持与协议枚举兼容。
+	capability.State = adapter.CapabilityUnknown
+	capability.Actions = nil
+	capability.Reason = codexSyncPendingReason
 	return capability
 }
 

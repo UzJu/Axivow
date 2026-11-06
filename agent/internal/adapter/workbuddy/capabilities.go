@@ -25,6 +25,11 @@ var unregisteredEvents = []string{
 	"Elicitation", "ElicitationResult", "Setup",
 }
 
+// staticOnlyReason 记录当前证据级别：真实客户端矩阵只校验了临时 HOME 中的
+// settings.json schema（WorkBuddy 5.9.3 是 Electron GUI，无无头 CLI），因此
+// 事件能力保持 pending_review，不能宣称 supported 或进入 canary。
+const staticOnlyReason = "static_only：VM WorkBuddy 5.9.3 为 Electron GUI，无无头 CLI，仅校验 settings schema，未在真实客户端验证阻断（pending_review）"
+
 // Capabilities 报告 WorkBuddy adapter 在给定用户 home 下的真实能力。
 //
 // 语义（与 docs/architecture/workbuddy-adapter-hooks.md §1 一致）：
@@ -33,8 +38,9 @@ var unregisteredEvents = []string{
 //     “可安装条件满足”，不要求已写入 Axivow 条目；未发现数据根为 unknown；
 //     被禁用为 unsupported。
 //   - hook:runtime：当前版本恒为 unknown；纯能力探测不读取 spool。
-//   - hook:<Event>：事件语义已验证且已存在 Axivow handler 才为 supported；
-//     否则为 unknown；被禁用为 unsupported。
+//   - hook:<Event>：事件语义已验证且已存在 Axivow handler 时为 pending_review
+//     （static_only，阻断未在真实客户端验证）；否则为 unknown；被禁用为
+//     unsupported。任何事件都不再报告 supported，避免把 schema 校验当成执行证据。
 func Capabilities(home string) []adapter.Capability {
 	version := DetectVersion(home)
 	paths := ExistingSettingsPaths(home)
@@ -82,16 +88,16 @@ func Capabilities(home string) []adapter.Capability {
 			state = adapter.CapabilityUnsupported
 			reason = blocked
 		case verifiedEvents[event] && installed[event]:
-			state = adapter.CapabilitySupported
-			reason = ""
+			state = adapter.CapabilityPendingReview
+			reason = staticOnlyReason
 		case verifiedEvents[event]:
 			state = adapter.CapabilityUnknown
 			reason = "已验证语义但尚未安装"
 		}
-		// 只有 supported 才声明动作：unknown/unsupported 时任何观察或阻断都
-		// 不可能发生，声明 observe 会构成过度宣称。
+		// pending_review 仍声明预期动作（便于控制台展示），但状态本身不允许
+		// 进入 canary 或执行；unknown/unsupported 不声明任何动作。
 		var actions []string
-		if state == adapter.CapabilitySupported {
+		if state == adapter.CapabilitySupported || state == adapter.CapabilityPendingReview {
 			actions = []string{"observe"}
 			if event == "PreToolUse" || event == "UserPromptSubmit" {
 				actions = append(actions, "block")

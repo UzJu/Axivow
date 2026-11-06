@@ -105,6 +105,10 @@ func runtimeCapability(version string, installed bool, stateDir string) adapter.
 	return capability
 }
 
+// kiloPendingReviewReason 是真实客户端矩阵（2026-11-06，Kilo 7.8.18）的
+// 证据结论：插件被加载，但 provider 未认证、未完成 deny 对照。
+const kiloPendingReviewReason = "pending_review：VM Kilo 7.8.18 已加载插件（spool plugin.loaded/chat.message），但 provider 未认证/超时，未完成工具调用 deny 对照"
+
 // hookGate maps the detected version to hook availability. Unknown and
 // unsupported versions never advertise actions for plugin API events.
 func hookGate(version string) (adapter.CapabilityState, string) {
@@ -122,8 +126,12 @@ func eventCapability(name, version, reason string, actions ...string) adapter.Ca
 	state, gateReason := hookGate(version)
 	capability := adapter.Capability{Name: name, State: state, ProductVersion: version}
 	if state == adapter.CapabilitySupported {
+		// 版本满足只说明插件 API 存在；真实客户端矩阵没有完成 deny 对照，
+		// 事件能力最多 pending_review。Actions 保留预期控制点供展示，但状态
+		// 不允许进入 canary/执行。
+		capability.State = adapter.CapabilityPendingReview
 		capability.Actions = actions
-		capability.Reason = reason
+		capability.Reason = reason + "；" + kiloPendingReviewReason
 		return capability
 	}
 	capability.Reason = gateReason
@@ -167,7 +175,7 @@ func hookCapabilities(version string) []adapter.Capability {
 // unknown until it is exercised on the VM; it never claims supported.
 func unverifiedEventCapability(name, version, reason string, actions ...string) adapter.Capability {
 	capability := eventCapability(name, version, reason, actions...)
-	if capability.State == adapter.CapabilitySupported {
+	if capability.State == adapter.CapabilitySupported || capability.State == adapter.CapabilityPendingReview {
 		capability.State = adapter.CapabilityUnknown
 		capability.Reason = reason
 	}

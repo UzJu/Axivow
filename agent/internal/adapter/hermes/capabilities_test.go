@@ -436,8 +436,8 @@ func TestCapabilitiesRuntimeTransition(t *testing.T) {
 		t.Fatalf("收到首个事件后 hook:runtime = %s，期望 supported", got)
 	}
 	syncCap := byName["hook:sync:pre_tool_call"]
-	if syncCap.State != adapter.CapabilitySupported {
-		t.Fatalf("hook:sync:pre_tool_call = %+v", syncCap)
+	if syncCap.State != adapter.CapabilityPendingReview {
+		t.Fatalf("hook:sync:pre_tool_call = %+v，期望 pending_review（未完成真实 deny 对照）", syncCap)
 	}
 	for _, want := range []string{"observe", "block"} {
 		if !containsAction(syncCap.Actions, want) {

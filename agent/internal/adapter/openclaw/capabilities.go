@@ -167,30 +167,86 @@ func appendAll(caps []adapter.Capability, state adapter.CapabilityState, reason,
 		})
 	}
 	toolState := state
+	toolReason := reason
+	// 真实客户端矩阵（test/vm/real-client-matrix/README.md，2026-11-06）只观察到
+	// OpenClaw deny_observed：deny 后 spool 的 after_tool_call.error 为
+	// explicit_deny，不是 sentinel 执行证据。因此 bridge/runtime 可以 supported，
+	// 但 before_tool_call 的阻断能力只能 partial：
+	//   - hook:sync:before_tool_call 只声明 observe（状态表示 hook 可用）；
+	//   - hook:block:before_tool_call 保持 pending_review，声明预期 block 动作，
+	//     供控制台展示，但不能进入 canary 或被当作已验证阻断。
 	if state == adapter.CapabilitySupported && !gatesOK {
 		toolState = adapter.CapabilityUnsupported
+	}
+	toolActions := []string{"observe", "block"}
+	if state == adapter.CapabilitySupported {
+		if gatesOK {
+			toolActions = []string{"observe"}
+			toolReason = openclawDenyObservedReason
+		} else {
+			toolActions = nil
+		}
 	}
 	caps = append(caps,
 		adapter.Capability{
 			Name: "hook:sync:before_tool_call", State: toolState,
-			Actions: []string{"observe", "block"},
-			Reason:  reason, ProductVersion: version, Surface: "gateway",
+			Actions: toolActions,
+			Reason:  toolReason, ProductVersion: version, Surface: "gateway",
 		},
+		blockCapability("hook:block:before_tool_call", state, gatesOK, version, reason),
 	)
 	agentState := toolState
-	agentReason := reason
+	agentReason := toolReason
+	agentActions := []string{"observe", "block"}
 	if state == adapter.CapabilitySupported && !conversationAccess {
 		agentState = adapter.CapabilityUnsupported
 		agentReason = "缺少 allowConversationAccess，无法读取代理运行上下文"
+		agentActions = nil
+	} else if state == adapter.CapabilitySupported {
+		agentActions = []string{"observe"}
+		agentReason = openclawDenyObservedReason
+	}
+	if agentState != adapter.CapabilitySupported {
+		agentActions = nil
 	}
 	caps = append(caps,
 		adapter.Capability{
 			Name: "hook:sync:before_agent_run", State: agentState,
-			Actions: []string{"observe", "block"},
+			Actions: agentActions,
 			Reason:  agentReason, ProductVersion: version, Surface: "gateway",
 		},
 	)
 	return caps
+}
+
+const (
+	openclawDenyObservedReason = "deny_observed：VM 2026.10.9 在 spool after_tool_call.error 观察到 explicit_deny；不是 sentinel 执行验证，仅部分证据，不宣称 block 已验证"
+	openclawBlockPendingReason = "deny_observed 仅部分证据：真实客户端矩阵未完成 sentinel 执行对照，阻断能力保持 pending_review，不进入 canary/执行"
+)
+
+// blockCapability 把 OpenClaw 的阻断能力与 hook 运行时可用性分开上报。
+// hook 可用（supported）不等于阻断已验证：真实证据是 deny_observed，不是
+// deny_verified，因此阻断能力最多 pending_review。
+func blockCapability(name string, hookState adapter.CapabilityState, gatesOK bool, version, reason string) adapter.Capability {
+	capability := adapter.Capability{
+		Name: name, State: adapter.CapabilityPendingReview, Actions: []string{"block"},
+		Reason: openclawBlockPendingReason, ProductVersion: version, Surface: "gateway",
+	}
+	switch hookState {
+	case adapter.CapabilityUnsupported, adapter.CapabilityUnknown:
+		capability.State = hookState
+		capability.Actions = nil
+		if reason != "" {
+			capability.Reason = reason
+		}
+	case adapter.CapabilitySupported:
+		if !gatesOK {
+			capability.State = adapter.CapabilityUnsupported
+			capability.Actions = nil
+			capability.Reason = openclawDenyObservedReason
+		}
+	}
+	return capability
 }
 
 // capabilityStateForGate maps a gate report state to a capability state.

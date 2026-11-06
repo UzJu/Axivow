@@ -904,3 +904,112 @@ func TestDeliverPendingBatchConsumesSharedGrantOnce(t *testing.T) {
 		t.Fatalf("共享 grant 只应在最后一个子动作消费一次，consumptions = %+v", consumptions)
 	}
 }
+
+// TestDeliverPendingWithholdsUnverifiedCapabilityStates pins the evidence gate:
+// only an explicit supported capability may leave the Control Plane. The states
+// pending_review and static_only are intentionally listed even though the
+// current Agent wire enum collapses them into unknown, so a future persisted
+// matrix cannot silently regress to delivery.
+func TestDeliverPendingWithholdsUnverifiedCapabilityStates(t *testing.T) {
+	cases := []struct {
+		name  string
+		state string
+	}{
+		{name: "pending_review", state: "pending_review"},
+		{name: "static_only", state: "static_only"},
+		{name: "unsupported", state: "unsupported"},
+		{name: "unknown", state: "unknown"},
+		{name: "permission_denied", state: "permission_denied"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			caps := []inventory.Capability{{
+				AgentProduct: "claude-code",
+				Capability:   capabilityProcessEnumerate,
+				State:        tc.state,
+				Reason:       "真实客户端矩阵未验证该阻断能力",
+			}}
+			srv, store, stream := deliveryTestServer(t, []runtime.Action{killSwitchAction()}, caps)
+			if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64"); err != nil {
+				t.Fatalf("deliverPending: %v", err)
+			}
+			if frames := stream.sentFrames(); len(frames) != 0 {
+				t.Fatalf("状态 %s 不得投递，frames = %+v", tc.state, frames)
+			}
+			if !store.stillPending("cmd-1") {
+				t.Fatalf("状态 %s 的动作应保持 pending", tc.state)
+			}
+			gate, ok := newCapabilityGate(killSwitchAction())
+			if !ok {
+				t.Fatal("kill_switch 应要求能力")
+			}
+			allowed, reason := gate.allows(caps)
+			if allowed {
+				t.Fatalf("状态 %s 不应通过能力门禁", tc.state)
+			}
+			if !strings.Contains(reason, tc.state) || !strings.Contains(reason, "未投递") {
+				t.Fatalf("状态 %s 的 reason 不够明确：%q", tc.state, reason)
+			}
+		})
+	}
+}
+
+// TestDeliverPendingUnknownProductIsWithheld ensures a product name alone is
+// not a capability: an endpoint that reports other products must not receive a
+// command for a product it never reported.
+func TestDeliverPendingUnknownProductIsWithheld(t *testing.T) {
+	action := killSwitchAction()
+	action.Parameters["product"] = "mystery-agent"
+	srv, store, stream := deliveryTestServer(t, []runtime.Action{action}, supportedProcessCapability())
+	if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64"); err != nil {
+		t.Fatalf("deliverPending: %v", err)
+	}
+	if frames := stream.sentFrames(); len(frames) != 0 {
+		t.Fatalf("未知产品不得投递，frames = %+v", frames)
+	}
+	if !store.stillPending("cmd-1") {
+		t.Fatal("未知产品的动作应保持 pending")
+	}
+}
+
+// TestDeliverPendingSessionTargetStillRequiresCapability pins the rule that a
+// known product name never bypasses the session capability gate.
+func TestDeliverPendingSessionTargetStillRequiresCapability(t *testing.T) {
+	caps := []inventory.Capability{{
+		AgentProduct: "claude-code",
+		Capability:   capabilityKillSession,
+		State:        "pending_review",
+		Reason:       "真实客户端矩阵未验证 session kill",
+	}}
+	srv, store, stream := deliveryTestServer(t, []runtime.Action{sessionKillAction()}, caps)
+	if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64"); err != nil {
+		t.Fatalf("deliverPending: %v", err)
+	}
+	if frames := stream.sentFrames(); len(frames) != 0 {
+		t.Fatalf("session 能力未验证时不得投递，frames = %+v", frames)
+	}
+	if !store.stillPending("cmd-session") {
+		t.Fatal("session 动作应保持 pending")
+	}
+}
+
+// TestDeliverPendingAgentTargetStillRequiresCapability pins the same rule for
+// agent targets: the product being known does not satisfy os:process:enumerate.
+func TestDeliverPendingAgentTargetStillRequiresCapability(t *testing.T) {
+	caps := []inventory.Capability{{
+		AgentProduct: "claude-code",
+		Capability:   capabilityProcessEnumerate,
+		State:        "pending_review",
+		Reason:       "OS 进程枚举尚未在真实产品上验证",
+	}}
+	srv, store, stream := deliveryTestServer(t, []runtime.Action{agentKillAction()}, caps)
+	if err := srv.deliverPending(context.Background(), &sendQueue{stream: stream}, endpointInst(), "darwin", "arm64"); err != nil {
+		t.Fatalf("deliverPending: %v", err)
+	}
+	if frames := stream.sentFrames(); len(frames) != 0 {
+		t.Fatalf("agent 目标能力未验证时不得投递，frames = %+v", frames)
+	}
+	if !store.stillPending("cmd-agent") {
+		t.Fatal("agent 动作应保持 pending")
+	}
+}

@@ -117,6 +117,7 @@ func Start(opts Options) (*Server, error) {
 	}
 	go func() { _ = s.http.Serve(ln) }()
 	s.startExecutableWatch()
+	checkPersistentBlockStateAtStartup(opts)
 	return s, nil
 }
 
@@ -181,18 +182,30 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 	// 事件名缺失/信封不可解析时只记录一次覆盖缺口；后续 session risk 与同步
 	// 研判会看到同一个 CoverageGap 并直接拒绝，不重复写入。
 	recordEnvelopeCoverageGap(opts, string(product), instanceID, envelope)
-	// Backend-published session risk is a local fast path: it can block the
-	// next synchronous action even when the synchronous model is disabled or
-	// slow. The adapter's deterministic output is authoritative when it already
-	// blocked.
+	// Kill Switch 持久阻断优先于 session risk 与模型研判：被终止的会话必须在
+	// Backend 离线时仍然被拒绝。状态不可读/损坏时 fail-closed 并记录覆盖缺口。
 	blocked := false
-	if deny, alertID := sessionRiskBlock(opts, product, body, policy, instanceID); len(deny) > 0 {
+	if deny := persistentBlockDecision(opts, product, envelope, instanceID); len(deny) > 0 {
 		merged := mergeHookOutput(out.Bytes(), deny)
 		if !bytes.Equal(merged, out.Bytes()) {
 			out.Reset()
 			_, _ = out.Write(merged)
-			blocked = true
-			recordSessionRiskDecision(opts, product, body, policy, instanceID, alertID)
+		}
+		blocked = true
+	}
+	// Backend-published session risk is a local fast path: it can block the
+	// next synchronous action even when the synchronous model is disabled or
+	// slow. The adapter's deterministic output is authoritative when it already
+	// blocked.
+	if !blocked {
+		if deny, alertID := sessionRiskBlock(opts, product, body, policy, instanceID); len(deny) > 0 {
+			merged := mergeHookOutput(out.Bytes(), deny)
+			if !bytes.Equal(merged, out.Bytes()) {
+				out.Reset()
+				_, _ = out.Write(merged)
+				blocked = true
+				recordSessionRiskDecision(opts, product, body, policy, instanceID, alertID)
+			}
 		}
 	}
 	// ToolGrant authorization runs for every normalized tool control point

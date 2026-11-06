@@ -208,6 +208,11 @@ func (a *App) Run(ctx context.Context) error {
 	})
 	a.reportPendingUpgrade(client)
 
+	// 系统层出口强制：在 Hook 被绕过时仍按本地 YAML 规则阻断。失败只记录
+	// 覆盖缺口，不阻止 Agent 启动；退出时恢复本机网络。
+	restoreEgress := a.applyEgress(ctx, client)
+	defer restoreEgress()
+
 	go a.discoveryLoop(ctx, client)
 	go a.eventLoop(ctx, client)
 	a.startCollectors(ctx, client)
@@ -495,6 +500,8 @@ func (a *App) runOffline(ctx context.Context) error {
 		defer closeMods()
 	}
 	a.startCollectors(ctx, nil)
+	restoreEgress := a.applyEgress(ctx, nil)
+	defer restoreEgress()
 	go a.discoveryLoop(ctx, nil)
 	a.logger.Info("Agent 以离线模式运行：不连接 Backend；资产写入 assets-snapshot.json，事件写入本地 spool",
 		"installation_id", id, "event_spool", a.config.EventSpoolPath())

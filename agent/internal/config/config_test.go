@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -608,5 +609,160 @@ func TestClineIntegrationRejectsUnknownField(t *testing.T) {
 	body := minimalYAML + "integrations:\n  cline:\n    unknown_field: true\n"
 	if _, err := Load(writeConfig(t, body)); err == nil {
 		t.Fatal("integrations.cline 的未知字段应被拒绝")
+	}
+}
+
+func TestRuntimeEgressDefaultsDisabled(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Runtime.Egress.Enabled {
+		t.Fatal("runtime.egress.enabled 默认必须为 false")
+	}
+	if len(cfg.Runtime.Egress.Rules) != 0 {
+		t.Fatalf("默认不应有规则: %+v", cfg.Runtime.Egress.Rules)
+	}
+}
+
+func TestRuntimeEgressParsesRules(t *testing.T) {
+	body := minimalYAML + `runtime:
+  egress:
+    enabled: true
+    default_action: deny
+    rules:
+      - cidr: "203.0.113.0/24"
+        port: 443
+        protocol: tcp
+        action: deny
+        comment: "deny web"
+      - cidr: "198.51.100.7"
+        port: 0
+        protocol: any
+        action: allow
+`
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got := cfg.Runtime.Egress
+	if !got.Enabled || got.DefaultAction != "deny" {
+		t.Fatalf("egress 配置 = %+v", got)
+	}
+	if len(got.Rules) != 2 {
+		t.Fatalf("规则数量 = %d", len(got.Rules))
+	}
+	if got.Rules[0].CIDR != "203.0.113.0/24" || got.Rules[0].Port != 443 ||
+		got.Rules[0].Protocol != "tcp" || got.Rules[0].Action != "deny" ||
+		got.Rules[0].Comment != "deny web" {
+		t.Fatalf("规则 [0] = %+v", got.Rules[0])
+	}
+	spec := got.Spec()
+	if spec.Enabled != got.Enabled || spec.DefaultAction != got.DefaultAction || len(spec.Rules) != len(got.Rules) {
+		t.Fatalf("Spec() 转换不一致: %+v", spec)
+	}
+}
+
+func TestRuntimeEgressRejectsUnknownField(t *testing.T) {
+	body := minimalYAML + "runtime:\n  egress:\n    enabled: false\n    bogus: true\n"
+	if _, err := Load(writeConfig(t, body)); err == nil {
+		t.Fatal("runtime.egress 的未知字段应被拒绝")
+	}
+}
+
+func TestRuntimeEgressRejectsInvalidValues(t *testing.T) {
+	cases := map[string]string{
+		"invalid cidr": `runtime:
+  egress:
+    enabled: true
+    default_action: allow
+    rules:
+      - cidr: "10.0.0.0/33"
+        port: 443
+        protocol: tcp
+        action: deny
+`,
+		"invalid port": `runtime:
+  egress:
+    enabled: true
+    default_action: allow
+    rules:
+      - cidr: "10.0.0.0/8"
+        port: 65536
+        protocol: tcp
+        action: deny
+`,
+		"invalid protocol": `runtime:
+  egress:
+    enabled: true
+    default_action: allow
+    rules:
+      - cidr: "10.0.0.0/8"
+        port: 443
+        protocol: icmp
+        action: deny
+`,
+		"invalid action": `runtime:
+  egress:
+    enabled: true
+    default_action: allow
+    rules:
+      - cidr: "10.0.0.0/8"
+        port: 443
+        protocol: tcp
+        action: block
+`,
+		"invalid default action": `runtime:
+  egress:
+    enabled: true
+    default_action: block
+`,
+		"missing default action": `runtime:
+  egress:
+    enabled: true
+`,
+	}
+	for name, block := range cases {
+		if _, err := Load(writeConfig(t, minimalYAML+block)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+}
+
+func TestRuntimeEgressRejectsDomainAsUnsupported(t *testing.T) {
+	body := minimalYAML + `runtime:
+  egress:
+    enabled: true
+    default_action: allow
+    rules:
+      - cidr: "api.example.com"
+        port: 443
+        protocol: tcp
+        action: deny
+`
+	_, err := Load(writeConfig(t, body))
+	if err == nil || !strings.Contains(err.Error(), "不支持域名") {
+		t.Fatalf("域名规则必须明确报 unsupported，实际: %v", err)
+	}
+}
+
+func TestRuntimeEgressRejectsTooManyRules(t *testing.T) {
+	var body strings.Builder
+	body.WriteString(minimalYAML)
+	body.WriteString("runtime:\n  egress:\n    enabled: true\n    default_action: allow\n    rules:\n")
+	for i := 0; i < 257; i++ {
+		body.WriteString("      - cidr: \"10.0.0.0/8\"\n        port: 1\n        protocol: tcp\n        action: deny\n")
+	}
+	_, err := Load(writeConfig(t, body.String()))
+	if err == nil || !strings.Contains(err.Error(), "256") {
+		t.Fatalf("超过 256 条规则必须被拒绝，实际: %v", err)
+	}
+}
+
+// TestSampleAgentConfigLoads 保证仓库内示例配置始终通过严格校验（含 runtime.egress）。
+func TestSampleAgentConfigLoads(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "configs", "agent.yaml")
+	if _, err := Load(path); err != nil {
+		t.Fatalf("示例配置 configs/agent.yaml 校验失败: %v", err)
 	}
 }

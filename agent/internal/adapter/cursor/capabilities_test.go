@@ -79,8 +79,8 @@ func TestCapabilitiesVersionGate(t *testing.T) {
 		wantEventCap     adapter.CapabilityState
 	}{
 		{"2.9", "2.9.0", true, "2.9.0", adapter.CapabilitySupported, adapter.CapabilityUnsupported, adapter.CapabilityUnsupported, adapter.CapabilityUnsupported},
-		{"3.0", "3.0.0", true, "3.0.0", adapter.CapabilitySupported, adapter.CapabilityPendingReview, adapter.CapabilityUnsupported, adapter.CapabilitySupported},
-		{"3.22", "3.22.12", true, "3.22.12", adapter.CapabilitySupported, adapter.CapabilityPendingReview, adapter.CapabilityUnsupported, adapter.CapabilitySupported},
+		{"3.0", "3.0.0", true, "3.0.0", adapter.CapabilitySupported, adapter.CapabilityPendingReview, adapter.CapabilityUnsupported, adapter.CapabilityPendingReview},
+		{"3.22", "3.22.12", true, "3.22.12", adapter.CapabilitySupported, adapter.CapabilityPendingReview, adapter.CapabilityUnsupported, adapter.CapabilityPendingReview},
 		{"undetectable", "", false, "", adapter.CapabilityUnknown, adapter.CapabilityUnknown, adapter.CapabilityUnsupported, adapter.CapabilityUnknown},
 	}
 	for _, tc := range tests {
@@ -113,7 +113,8 @@ func TestCapabilitiesVersionGate(t *testing.T) {
 			requireState(t, enforce, tc.wantEventCap)
 			observe := requireCapability(t, caps, "hook:observe:sessionStart")
 			requireState(t, observe, tc.wantEventCap)
-			if tc.wantEventCap != adapter.CapabilitySupported && len(enforce.Actions) != 0 {
+			if tc.wantEventCap != adapter.CapabilitySupported &&
+				tc.wantEventCap != adapter.CapabilityPendingReview && len(enforce.Actions) != 0 {
 				t.Fatalf("版本不达标时不得声明动作：%v", enforce.Actions)
 			}
 		})
@@ -359,7 +360,7 @@ func TestCapabilitiesEventMatrix(t *testing.T) {
 		if !ok {
 			t.Fatalf("缺少同步控制点 %q", event)
 		}
-		requireState(t, capability, adapter.CapabilitySupported)
+		requireState(t, capability, adapter.CapabilityPendingReview)
 		want := []string{"observe", "block"}
 		if strings.Join(capability.Actions, ",") != strings.Join(want, ",") {
 			t.Fatalf("%s actions = %v，期望 %v", event, capability.Actions, want)
@@ -380,7 +381,7 @@ func TestCapabilitiesEventMatrix(t *testing.T) {
 		if !ok {
 			t.Fatalf("缺少观察事件 %q", event)
 		}
-		requireState(t, capability, adapter.CapabilitySupported)
+		requireState(t, capability, adapter.CapabilityPendingReview)
 		if strings.Join(capability.Actions, ",") != "observe" {
 			t.Fatalf("%s actions = %v", event, capability.Actions)
 		}

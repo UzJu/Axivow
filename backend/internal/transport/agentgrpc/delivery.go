@@ -401,8 +401,11 @@ func newCapabilityGate(a runtime.Action) (capabilityGate, bool) {
 }
 
 // allows reports whether the persisted capability matrix satisfies the gate.
-// Only an explicit "supported" state passes: unknown, unsupported,
-// pending_review, permission_denied and every other state stay withheld.
+// Only an explicit "supported" state passes. pending_review, static_only,
+// unsupported, unknown, permission_denied and every other state stay withheld,
+// and each non-supported state produces an explicit, operator-readable reason.
+// A product-scoped capability without a product cannot be matched and is
+// therefore rejected instead of falling back to another product's declaration.
 func (g capabilityGate) allows(caps []inventory.Capability) (bool, string) {
 	if g.required == "" {
 		return true, ""
@@ -411,6 +414,9 @@ func (g capabilityGate) allows(caps []inventory.Capability) (bool, string) {
 		return false, fmt.Sprintf("端点未上报产品 %q 的能力矩阵", g.product)
 	}
 	productScoped := strings.HasPrefix(g.required, "kill:")
+	if productScoped && g.product == "" {
+		return false, fmt.Sprintf("缺少产品标识，无法匹配产品级能力 %s", g.required)
+	}
 	for _, c := range caps {
 		if !strings.EqualFold(c.Capability, g.required) {
 			continue
@@ -418,14 +424,23 @@ func (g capabilityGate) allows(caps []inventory.Capability) (bool, string) {
 		if productScoped && g.product != "" && !strings.EqualFold(c.AgentProduct, g.product) {
 			continue
 		}
-		if strings.EqualFold(c.State, "supported") {
-			return true, ""
-		}
+		state := strings.ToLower(strings.TrimSpace(c.State))
 		reason := strings.TrimSpace(c.Reason)
 		if reason == "" {
 			reason = "未提供原因"
 		}
-		return false, fmt.Sprintf("能力 %s 状态为 %s（%s）", g.required, c.State, reason)
+		switch state {
+		case "supported":
+			return true, ""
+		case "pending_review":
+			return false, fmt.Sprintf("能力 %s 仅为 pending_review（%s），未在真实客户端验证，未投递", g.required, reason)
+		case "static_only":
+			return false, fmt.Sprintf("能力 %s 仅为 static_only 静态验证（%s），未在真实客户端验证，未投递", g.required, reason)
+		case "unsupported":
+			return false, fmt.Sprintf("能力 %s 为 unsupported（%s），未投递", g.required, reason)
+		default:
+			return false, fmt.Sprintf("能力 %s 状态为 %s（%s），不是 supported，未投递", g.required, state, reason)
+		}
 	}
 	if productScoped && g.product != "" {
 		return false, fmt.Sprintf("产品 %q 未上报能力 %s", g.product, g.required)

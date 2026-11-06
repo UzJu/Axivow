@@ -117,10 +117,18 @@ func (a *App) knownKillProducts() (map[string]bool, []string) {
 	return known, list
 }
 
+// productProcessMatcher pairs one product id with its verified process matcher
+// so a terminated process can be attributed to the product whose block state
+// must be written.
+type productProcessMatcher struct {
+	product string
+	match   func(platform.Process) bool
+}
+
 // matchersForProducts validates every product before any process is enumerated
 // or terminated. Unknown products are a hard error: the Kill Switch never
 // degrades to matching every process.
-func (a *App) matchersForProducts(products []string) ([]func(platform.Process) bool, error) {
+func (a *App) matchersForProducts(products []string) ([]productProcessMatcher, error) {
 	known, list := a.knownKillProducts()
 	requested := products
 	if len(requested) == 0 {
@@ -132,7 +140,7 @@ func (a *App) matchersForProducts(products []string) ([]func(platform.Process) b
 			}
 		}
 	}
-	matchers := make([]func(platform.Process) bool, 0, len(requested))
+	matchers := make([]productProcessMatcher, 0, len(requested))
 	for _, product := range requested {
 		normalized := strings.ToLower(strings.TrimSpace(product))
 		if !known[normalized] {
@@ -145,7 +153,7 @@ func (a *App) matchersForProducts(products []string) ([]func(platform.Process) b
 			// simply skips it instead of failing every product.
 			continue
 		}
-		matchers = append(matchers, ProcessMatcherFor(normalized))
+		matchers = append(matchers, productProcessMatcher{product: normalized, match: ProcessMatcherFor(normalized)})
 	}
 	return matchers, nil
 }
@@ -161,25 +169,30 @@ func ProcessMatcherFor(product string) func(platform.Process) bool {
 // visible to the OS probe. It never targets PID 1, the Agent itself or another
 // axivow-agent process. Unknown product names are rejected before enumeration.
 func (a *App) killManagedProcesses(products []string) (int, error) {
-	count, _, err := a.killManagedProcessesDetailed(products)
+	count, _, _, err := a.killManagedProcessesDetailed(products)
 	return count, err
 }
 
 // killManagedProcessesDetailed also reports how many matched processes could not
-// be terminated, so callers can report PARTIAL instead of SUCCEEDED when only
-// some processes were affected.
-func (a *App) killManagedProcessesDetailed(products []string) (terminated, failed int, err error) {
+// be terminated and which products actually had a process terminated, so callers
+// can report PARTIAL instead of SUCCEEDED and persist block state for the right
+// products.
+func (a *App) killManagedProcessesDetailed(products []string) (terminated, failed int, killedProducts []string, err error) {
 	matchers, err := a.matchersForProducts(products)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	procs, err := enumerateProcesses(context.Background())
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	self := os.Getpid()
 	for _, p := range procs {
-		if !isKillableProcess(p, self) || !matchesProduct(p, matchers) {
+		if !isKillableProcess(p, self) {
+			continue
+		}
+		matched := matchedProducts(p, matchers)
+		if len(matched) == 0 {
 			continue
 		}
 		if err := terminatePID(p.PID); err != nil {
@@ -188,15 +201,20 @@ func (a *App) killManagedProcessesDetailed(products []string) (terminated, faile
 			continue
 		}
 		terminated++
+		for _, product := range matched {
+			if !containsFold(killedProducts, product) {
+				killedProducts = append(killedProducts, product)
+			}
+		}
 	}
-	return terminated, failed, nil
+	return terminated, failed, killedProducts, nil
 }
 
 // killSessionProcess terminates the AI client process that owns one native
 // session and reports the number terminated. See killSessionProcessDetailed for
 // the failure details used to report PARTIAL.
 func (a *App) killSessionProcess(product, sessionID string) (int, error) {
-	count, _, err := a.killSessionProcessDetailed(product, sessionID)
+	count, _, _, err := a.killSessionProcessDetailed(product, sessionID)
 	return count, err
 }
 
@@ -207,22 +225,24 @@ func (a *App) killSessionProcess(product, sessionID string) (int, error) {
 // is killed: a hook or intermediate shell is never used as a fallback target.
 // product may be empty, in which case the product recorded with the session is
 // used. failures lists every home whose session could not be terminated, so a
-// partially applied kill is never reported as SUCCEEDED.
-func (a *App) killSessionProcessDetailed(product, sessionID string) (int, []string, error) {
+// partially applied kill is never reported as SUCCEEDED. killedProducts lists
+// the products whose client process was actually terminated; the caller writes
+// durable block state for exactly those targets.
+func (a *App) killSessionProcessDetailed(product, sessionID string) (int, []string, []string, error) {
 	if sessionID == "" {
-		return 0, nil, errors.New("缺少会话 ID")
+		return 0, nil, nil, errors.New("缺少会话 ID")
 	}
 	if requested := strings.ToLower(strings.TrimSpace(product)); requested != "" {
 		if !a.hasRegisteredProduct(requested) {
-			return 0, nil, fmt.Errorf("未知的 AI 产品 %q", product)
+			return 0, nil, nil, fmt.Errorf("未知的 AI 产品 %q", product)
 		}
 		if !processMatcherVerified(requested) {
-			return 0, nil, fmt.Errorf("%w: %s", errProductProcessControlUnsupported, requested)
+			return 0, nil, nil, fmt.Errorf("%w: %s", errProductProcessControlUnsupported, requested)
 		}
 	}
 	procs, err := enumerateProcesses(context.Background())
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	byPID := make(map[int]platform.Process, len(procs))
 	for _, p := range procs {
@@ -234,6 +254,7 @@ func (a *App) killSessionProcessDetailed(product, sessionID string) (int, []stri
 	self := os.Getpid()
 	terminated := 0
 	killed := make(map[int]bool, 1)
+	killedProducts := make([]string, 0, 1)
 	var reasons []string
 	for _, home := range sessionSearchHomes(a) {
 		rec, loadErr := agentruntime.LoadSessionPID(filepath.Join(home, ".axivow"), sessionID)
@@ -254,11 +275,19 @@ func (a *App) killSessionProcessDetailed(product, sessionID string) (int, []stri
 			// 记录里已是 hook 观测时解析出的客户端 PID：只校验产品，不再走链。
 			if p, ok := byPID[rec.PID]; ok && ProcessMatcherFor(recProduct)(p) {
 				target, found = p, true
+			} else if !ok {
+				reasons = append(reasons, fmt.Sprintf("%s：记录的客户端 PID %d 已不在运行", home, rec.PID))
+				continue
 			}
 		} else {
 			target, found = agentruntime.ResolveProductProcess(procs, rec.PID, recProduct, agentruntime.SessionPIDMaxDepth)
 		}
 		if !found {
+			if _, present := byPID[rec.PID]; !present {
+				reasons = append(reasons, fmt.Sprintf("%s：记录 PID %d（%s）已不在运行，未能解析 %s 客户端进程",
+					home, rec.PID, rec.EffectivePIDKind(), recProduct))
+				continue
+			}
 			reasons = append(reasons, fmt.Sprintf("%s：记录 PID %d（%s）未解析出 %s 客户端进程，未终止 hook/shell",
 				home, rec.PID, rec.EffectivePIDKind(), recProduct))
 			continue
@@ -278,14 +307,26 @@ func (a *App) killSessionProcessDetailed(product, sessionID string) (int, []stri
 		}
 		killed[target.PID] = true
 		terminated++
+		if !containsFold(killedProducts, recProduct) {
+			killedProducts = append(killedProducts, recProduct)
+		}
 	}
 	if terminated > 0 {
-		return terminated, reasons, nil
+		return terminated, killedProducts, reasons, nil
 	}
 	if len(reasons) == 0 {
-		return 0, nil, fmt.Errorf("未找到会话前缀 %s… 在 %s 内的进程记录", sessionIDPrefix(sessionID), agentruntime.SessionPIDMaxAge)
+		return 0, nil, nil, fmt.Errorf("未找到会话前缀 %s… 在 %s 内的进程记录", sessionIDPrefix(sessionID), agentruntime.SessionPIDMaxAge)
 	}
-	return 0, reasons, errors.New(strings.Join(reasons, "；"))
+	return 0, nil, reasons, errors.New(strings.Join(reasons, "；"))
+}
+
+func containsFold(values []string, want string) bool {
+	for _, value := range values {
+		if strings.EqualFold(value, want) {
+			return true
+		}
+	}
+	return false
 }
 
 // sessionIDPrefix returns a short, log-safe prefix of a native session id: full
@@ -299,14 +340,15 @@ func sessionIDPrefix(sessionID string) string {
 	return string(runes[:maxRunes])
 }
 
-// matchesProduct reports whether p matches any of the product matchers.
-func matchesProduct(p platform.Process, matchers []func(platform.Process) bool) bool {
-	for _, match := range matchers {
-		if match(p) {
-			return true
+// matchedProducts returns the product ids whose matcher accepts p.
+func matchedProducts(p platform.Process, matchers []productProcessMatcher) []string {
+	var out []string
+	for _, matcher := range matchers {
+		if matcher.match(p) && !containsFold(out, matcher.product) {
+			out = append(out, matcher.product)
 		}
 	}
-	return false
+	return out
 }
 
 // isKillableProcess excludes PID 1, the Agent itself and any other axivow-agent
@@ -330,8 +372,15 @@ func isAgentProcess(p platform.Process) bool {
 // never reports a partial kill as SUCCEEDED.
 func (a *App) handleKillSessionAction(cmd *agentv1.ControlCommand, result *agentv1.ActionResult) *agentv1.ActionResult {
 	product := commandProduct(cmd)
-	terminated, failures, err := a.killSessionProcessDetailed(product, cmd.TargetId)
-	return a.applyKillOutcome(result, terminated, len(failures), product, "session", cmd.TargetId, err)
+	terminated, killedProducts, failures, err := a.killSessionProcessDetailed(product, cmd.TargetId)
+	result = a.applyKillOutcome(result, terminated, len(failures), product, "session", cmd.TargetId, err)
+	if terminated > 0 && err == nil {
+		// 只对真实终止成功的 session 写持久阻断；endpoint 级 kill 不写，避免
+		// 误伤该端点的全部会话。
+		a.applyPersistentBlock(result, blockTargetTypeSession, cmd.TargetId,
+			recordKillBlockProducts(product, killedProducts), cmd)
+	}
+	return result
 }
 
 // handleKillAgentAction executes CONTROL_ACTION_KILL_AGENT for one installation
@@ -351,8 +400,17 @@ func (a *App) handleKillAgentAction(cmd *agentv1.ControlCommand, result *agentv1
 	if product != "" {
 		products = []string{product}
 	}
-	terminated, failed, err := a.killManagedProcessesDetailed(products)
-	return a.applyKillOutcome(result, terminated, failed, product, "agent", cmd.TargetId, err)
+	terminated, failed, killedProducts, err := a.killManagedProcessesDetailed(products)
+	result = a.applyKillOutcome(result, terminated, failed, product, "agent", cmd.TargetId, err)
+	if terminated > 0 && err == nil {
+		// An agent-level kill blocks the native adapter instances of the killed
+		// products; it never blocks every session on the endpoint. The Control
+		// Plane usually names an installation id, which helpers cannot see, so
+		// the block is bound to the instance ids they do compute.
+		a.applyAgentPersistentBlock(result, cmd.TargetId,
+			recordKillBlockProducts(product, killedProducts), cmd)
+	}
+	return result
 }
 
 // handleKillEndpointAction executes the endpoint-wide CONTROL_ACTION_KILL_SWITCH.
@@ -362,7 +420,7 @@ func (a *App) handleKillEndpointAction(cmd *agentv1.ControlCommand, result *agen
 	if product != "" {
 		products = []string{product}
 	}
-	terminated, failed, err := a.killManagedProcessesDetailed(products)
+	terminated, failed, _, err := a.killManagedProcessesDetailed(products)
 	return a.applyKillOutcome(result, terminated, failed, product, "endpoint", a.endpointID, err)
 }
 

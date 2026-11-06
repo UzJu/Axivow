@@ -92,8 +92,8 @@ func TestCapabilitiesRequireInstalledManagedHooks(t *testing.T) {
 		t.Errorf("已安装后 PreToolUse = %#v，期望 supported + block", pre)
 	}
 	submit, _ := capabilityByName(after, "hook:UserPromptSubmit")
-	if submit.State != adapter.CapabilitySupported || !strings.Contains(strings.Join(submit.Actions, ","), "block") {
-		t.Errorf("已安装后 UserPromptSubmit = %#v，期望 supported + block", submit)
+	if submit.State != adapter.CapabilityPendingReview || !strings.Contains(strings.Join(submit.Actions, ","), "block") {
+		t.Errorf("已安装后 UserPromptSubmit = %#v，期望 pending_review + block（尚无真实客户端阻断证据）", submit)
 	}
 	fileChanged, _ := capabilityByName(after, "hook:FileChanged")
 	if fileChanged.State != adapter.CapabilityUnknown {
@@ -108,7 +108,8 @@ func TestCapabilitiesRequireInstalledManagedHooks(t *testing.T) {
 	}
 }
 
-// M1 契约的 5 个同步事件在安装后必须上报 supported + block。
+// M1 契约的 5 个同步事件在安装后都要声明 block 意图，但只有 PreToolUse 有
+// 真实客户端 allow/deny 证据；其余保持 pending_review，不能进入 canary/执行。
 func TestCapabilitiesAdvertiseM1SynchronousEvents(t *testing.T) {
 	dir := t.TempDir()
 	settings := filepath.Join(dir, "settings.json")
@@ -116,17 +117,27 @@ func TestCapabilitiesAdvertiseM1SynchronousEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	caps := capabilitiesFor(settings, "2.1.0", "", "cli", "")
-	for _, event := range []string{"UserPromptSubmit", "PreToolUse", "PermissionRequest", "ConfigChange", "PostToolBatch"} {
+	wantStates := map[string]adapter.CapabilityState{
+		"PreToolUse":        adapter.CapabilitySupported,
+		"UserPromptSubmit":  adapter.CapabilityPendingReview,
+		"PermissionRequest": adapter.CapabilityPendingReview,
+		"ConfigChange":      adapter.CapabilityPendingReview,
+		"PostToolBatch":     adapter.CapabilityPendingReview,
+	}
+	for event, wantState := range wantStates {
 		capability, ok := capabilityByName(caps, "hook:"+event)
 		if !ok {
 			t.Fatalf("缺少能力 hook:%s", event)
 		}
-		if capability.State != adapter.CapabilitySupported {
-			t.Errorf("hook:%s state = %q，期望 supported", event, capability.State)
+		if capability.State != wantState {
+			t.Errorf("hook:%s state = %q，期望 %q", event, capability.State, wantState)
 		}
 		actions := strings.Join(capability.Actions, ",")
 		if !strings.Contains(actions, "block") {
 			t.Errorf("hook:%s actions = %v，期望包含 block", event, capability.Actions)
+		}
+		if wantState != adapter.CapabilitySupported && strings.TrimSpace(capability.Reason) == "" {
+			t.Errorf("hook:%s 非 supported 时必须说明证据缺口", event)
 		}
 	}
 }

@@ -509,18 +509,27 @@ func TestCapabilitiesEventActionsAndSurfaces(t *testing.T) {
 	setupInstalledCodex(t, home)
 	caps := capsByName(capabilitiesFor(home, "0.141.0", "", enabledPolicy()))
 
-	wantSync := map[string][]string{
-		"hook:sync:PreToolUse":        {"observe", "block"},
-		"hook:sync:PermissionRequest": {"observe", "block"},
-		"hook:sync:UserPromptSubmit":  {"observe", "block"},
+	wantSync := map[string]adapter.CapabilityState{
+		"hook:sync:PreToolUse":        adapter.CapabilitySupported,
+		"hook:sync:PermissionRequest": adapter.CapabilityUnknown,
+		"hook:sync:UserPromptSubmit":  adapter.CapabilityUnknown,
 	}
-	for name, actions := range wantSync {
+	for name, wantState := range wantSync {
 		got := mustCapability(t, caps, name)
-		if got.State != adapter.CapabilitySupported {
-			t.Fatalf("%s = %+v，期望 supported", name, got)
+		if got.State != wantState {
+			t.Fatalf("%s = %+v，期望 %s", name, got, wantState)
 		}
-		if strings.Join(got.Actions, ",") != strings.Join(actions, ",") {
-			t.Fatalf("%s actions = %v，期望 %v", name, got.Actions, actions)
+		if wantState == adapter.CapabilitySupported {
+			if strings.Join(got.Actions, ",") != "observe,block" {
+				t.Fatalf("%s actions = %v，期望 [observe block]", name, got.Actions)
+			}
+			continue
+		}
+		if len(got.Actions) != 0 {
+			t.Fatalf("%s 非 supported 时不得声明动作：%v", name, got.Actions)
+		}
+		if !strings.Contains(got.Reason, "pending_review") {
+			t.Fatalf("%s reason 未记录 pending_review：%q", name, got.Reason)
 		}
 	}
 

@@ -1,6 +1,7 @@
 package openclaw
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -73,5 +74,43 @@ func TestCapabilitiesWithoutVersionAreUnknown(t *testing.T) {
 	got := capabilityByName(t, caps, "openclaw.version")
 	if got.State != adapter.CapabilityUnknown || got.Reason != "未安装 OpenClaw" {
 		t.Fatalf("openclaw.version = %+v", got)
+	}
+}
+
+// 真实客户端矩阵只观察到 deny_observed，不是 sentinel 执行证据：hook 运行时
+// 可以 supported，但阻断能力必须 pending_review，不能进入 canary/执行。
+func TestCapabilitiesDenyObservedIsNotVerifiedBlock(t *testing.T) {
+	gate := GateReport{State: "ok", ConversationAccess: true, PluginsEnabled: true,
+		PluginAllowed: true, EntryEnabled: true}
+	caps := capabilitiesWithGate(MinSupportedVersion, "", gate)
+
+	cases := []struct {
+		name        string
+		wantState   adapter.CapabilityState
+		wantActions []string
+	}{
+		{"hook:sync:before_tool_call", adapter.CapabilitySupported, []string{"observe"}},
+		{"hook:sync:before_agent_run", adapter.CapabilitySupported, []string{"observe"}},
+		{"hook:block:before_tool_call", adapter.CapabilityPendingReview, []string{"block"}},
+	}
+	for _, tc := range cases {
+		got := capabilityByName(t, caps, tc.name)
+		if got.State != tc.wantState {
+			t.Fatalf("%s = %q，期望 %q（reason=%q）", tc.name, got.State, tc.wantState, got.Reason)
+		}
+		if strings.Join(got.Actions, ",") != strings.Join(tc.wantActions, ",") {
+			t.Fatalf("%s actions = %v，期望 %v", tc.name, got.Actions, tc.wantActions)
+		}
+		if strings.TrimSpace(got.Reason) == "" {
+			t.Fatalf("%s 必须说明证据级别", tc.name)
+		}
+	}
+	for name, got := range map[string]adapter.Capability{
+		"hook:sync:before_tool_call":  capabilityByName(t, caps, "hook:sync:before_tool_call"),
+		"hook:block:before_tool_call": capabilityByName(t, caps, "hook:block:before_tool_call"),
+	} {
+		if !strings.Contains(got.Reason, "deny_observed") && !strings.Contains(got.Reason, "pending_review") {
+			t.Fatalf("%s reason 未记录 deny_observed/pending_review：%q", name, got.Reason)
+		}
 	}
 }

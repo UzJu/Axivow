@@ -23,7 +23,7 @@ const (
 	// minHooksVersion 是 Cline 首次提供 hooks 的扩展版本。
 	minHooksVersion = "3.36.0"
 	// auditedHooksVersion 是逐事件接线经过源码核对的验收基线；其他 3.36+ 版本
-	// 允许安装，但事件行为在实机确认前保持 unknown。
+	// 允许安装，但所有事件能力在真实客户端验证前都保持 pending_review。
 	auditedHooksVersion = "4.1.26"
 
 	surfaceVSCode = "vs-code"
@@ -36,6 +36,10 @@ const (
 	runtimeStateFile   = "cline-runtime.json"
 	// runtimeEvidenceInterval 限制运行证据写入频率，避免每个 Hook 事件都落盘。
 	runtimeEvidenceInterval = time.Minute
+	// clinePendingReviewReason 记录真实客户端矩阵（2026-11-06）的证据缺口：
+	// VM 未安装 Cline CLI/扩展，逐事件接线只有源码核对，没有真实客户端执行或
+	// deny 证据。安装后的事件能力保持 pending_review，不得 supported。
+	clinePendingReviewReason = "pending_review：VM 未安装 Cline，只有 4.1.26 源码核对证据，未在真实客户端验证阻断"
 	// clineStateDirName 是与安装器一致的默认状态目录（相对用户 home）。
 	clineStateDirName = ".axivow"
 )
@@ -179,7 +183,7 @@ func hookEventCapabilities(version string, hooks hooksSwitch) []adapter.Capabili
 			capability.Actions = []string{"observe", "block"}
 		}
 		capability.State, capability.Reason = hookEventGate(version, hooks)
-		if capability.State != adapter.CapabilitySupported {
+		if capability.State != adapter.CapabilitySupported && capability.State != adapter.CapabilityPendingReview {
 			capability.Actions = nil
 		}
 		caps = append(caps, capability)
@@ -196,22 +200,22 @@ func hookEventCapabilities(version string, hooks hooksSwitch) []adapter.Capabili
 	return caps
 }
 
-// hookEventGate 判定单个已接线事件能否宣称 supported。3.36.0 ≤ 版本 < 4.1.26
-// 允许安装，但事件接线只有验收基线经过源码核对，因此保持 unknown。
+// hookEventGate 判定单个已接线事件能否宣称 supported。任何版本都不会直接
+// supported：3.36.0 ≤ 版本 < 4.1.26 只有部分源码证据，4.1.26 虽有逐事件源码
+// 核对，但 VM 未安装 Cline，没有真实客户端执行/deny 证据，因此统一
+// pending_review。版本不可探测时按“未安装”上报 unsupported。
 func hookEventGate(version string, hooks hooksSwitch) (adapter.CapabilityState, string) {
 	switch {
 	case version == "":
-		return adapter.CapabilityUnknown, "未探测到 Cline 扩展版本，无法确认该事件可用"
+		return adapter.CapabilityUnsupported, "Cline 未安装或扩展版本不可探测（not_installed）"
 	case !versionAtLeast(version, minHooksVersion):
 		return adapter.CapabilityUnsupported, "Cline 扩展版本 " + version + " 低于 hooks 最低版本 " + minHooksVersion
 	case !hooks.known:
 		return adapter.CapabilityUnknown, hooks.reason
 	case !hooks.enabled:
 		return adapter.CapabilityUnknown, "用户已关闭 hooks（Cline hooksEnabled=false），Hook 不会执行"
-	case !versionAtLeast(version, auditedHooksVersion):
-		return adapter.CapabilityUnknown, "只有 " + auditedHooksVersion + " 的逐事件接线经过源码核对；当前版本 " + version + " 的事件行为待实机确认"
 	default:
-		return adapter.CapabilitySupported, ""
+		return adapter.CapabilityPendingReview, clinePendingReviewReason
 	}
 }
 

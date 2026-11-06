@@ -89,3 +89,34 @@ Hook 输出：
 - Qoder/Hermes/Kilo/Cline/DeepSeek Harness 的真实工具调用 deny 对照（当前登录/安装/认证受限）。
 - 生产流量 control/shadow/canary 的 S1–S4 放量与误报/成本/延迟预算。
 - ToolGrant 的 Backend DLP 数据分类接入（当前 Agent 侧为启发式标签）。
+
+## 6. 产品阻断能力分级与门禁
+
+状态定义（Agent adapter `Capability.State`，现有结构已支持，不新增 proto 字段）：
+
+| 状态 | 含义 | 允许进入 canary / 执行 |
+|---|---|---|
+| `supported` | 有真实客户端 VM 证据，完成 allow/deny 对照或等价执行验证 | 是 |
+| `pending_review` | 只有 adapter/源码/静态 schema 验证，或仅观察到 deny_observed | 否 |
+| `unsupported` | 无法无头运行、未安装、认证不可用或产品不提供该控制点 | 否 |
+
+当前产品映射（证据来源：`test/vm/real-client-matrix/`，2026-11-06）：
+
+| 产品 | 阻断能力状态 | 证据 | 说明 |
+|---|---|---|---|
+| Claude Code | `supported` | VM 10.211.55.9、2.1.316：Bash deny 后 sentinel 不存在（`deny_verified`） | 仅 PreToolUse/Bash 有该证据；其余同步事件 `pending_review` |
+| Codex CLI | `supported` | VM 0.166.0：Bash deny 后 sentinel 不存在（`deny_verified`） | 仅 PreToolUse/Bash 有该证据；其余同步事件 `pending_review` |
+| OpenClaw | `pending_review` | VM 2026.10.9：spool `after_tool_call.error` 为 `explicit_deny`（`deny_observed`） | 不是 sentinel 执行证据；bridge/observe 可 supported，block 只 `pending_review` |
+| Cursor | `pending_review` | VM 3.27.22：GUI/keychain 无法无头，仅 hooks schema（`static_only`） | 事件能力全部 `pending_review` |
+| WorkBuddy | `pending_review` | VM 5.9.3：Electron GUI 无无头 CLI，仅 settings schema（`static_only`） | 事件能力全部 `pending_review` |
+| Qoder | `pending_review` | VM 1.1.81：hook 已加载（spool 有 qoder 事件），未登录、认证被阻断 | 未完成 deny 对照 |
+| Kilo Code | `pending_review` | VM 7.8.18：插件已加载（plugin.loaded/chat.message），provider 未认证 | 未完成 deny 对照 |
+| Hermes | `pending_review` | VM 0.22.5：hook 可安装/可加载，未完成 pre_tool_call deny 对照 | 阻断能力不得 supported |
+| Cline | `unsupported` / 未安装 | VM 未安装 CLI/扩展；只有 4.1.26 源码核对 | 安装后事件能力 `pending_review` |
+| DeepSeek Harness | `unsupported` / 未安装 | VM 未安装 `dsh`/`~/.dsh` | 同步控制点 `pending_review` |
+
+门禁规则：
+
+- Backend delivery 只投递 `supported` 且与动作匹配的能力；`pending_review`、`static_only`、`unsupported`、`unknown` 保持 pending 并记录明确 reason。session/agent 目标同样必须通过能力门禁，产品名已知不放行。
+- 创建 canary rollout 时，scope 内至少要有一个 `supported` 且声明 `block` 动作的能力；否则返回 409 `product_capability_unverified`。`pending_review` 产品（包括 OpenClaw `deny_observed`）不能进入 canary。
+- 该矩阵不是营销结论：Cline/DeepSeek 未安装，Cursor/WorkBuddy 只有静态证据，OpenClaw 只有 deny_observed；这些条目在补齐真实客户端 deny 证据前不得升级为 `supported`。

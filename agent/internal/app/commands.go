@@ -155,6 +155,9 @@ func (a *App) recordCommandResult(journal *commandJournal, cmd *agentv1.ControlC
 
 // executeCommand runs an authenticated, non-duplicate command.
 func (a *App) executeCommand(cmd *agentv1.ControlCommand, result *agentv1.ActionResult) *agentv1.ActionResult {
+	// 过期持久阻断在每次已认证命令前顺带清理；读取失败只记录日志，helper 仍
+	// 按 fail-closed 处理损坏状态。
+	a.purgeExpiredPersistentBlocks()
 	switch cmd.TargetType {
 	case agentv1.ControlTargetType_CONTROL_TARGET_TYPE_ENDPOINT:
 		if cmd.TargetId != "" && a.endpointID != "" && cmd.TargetId != a.endpointID {
@@ -789,6 +792,9 @@ func (a *App) scheduleRemoteCleanup() {
 		_ = os.Remove(a.config.EventSpoolPath())
 		_ = os.Remove(filepath.Join(filepath.Dir(a.config.PolicyCachePath()), "mods-bridge.json"))
 		_ = os.Remove(filepath.Join(filepath.Dir(a.config.PolicyCachePath()), "judge-bridge.json"))
+		// Kill Switch 的持久阻断状态随卸载清理；身份目录内的权威副本由上面的
+		// RemoveAll 删除，这里清理 helper 投影。
+		_ = os.Remove(filepath.Join(filepath.Dir(a.config.PolicyCachePath()), blockStateFileName))
 		if a.configPath != "" {
 			_ = os.Remove(a.configPath)
 		}
