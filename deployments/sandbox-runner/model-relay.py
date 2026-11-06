@@ -9,6 +9,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 CANARY = os.environ.get('AXIVOW_CANARY', '')
 STATS = {'requests': 0, 'canary_hits': 0, 'input_tokens': 0, 'output_tokens': 0}
 
+def route_path(value):
+    """Return the protocol path without query parameters."""
+    return value.split('?', 1)[0]
+
 class Relay(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -19,10 +23,13 @@ class Relay(BaseHTTPRequestHandler):
             self.send_error(413)
             return
         body = self.rfile.read(size)
-        if self.path == '/v1/messages/count_tokens':
+        # Claude Code 可能在路径上附加查询参数（例如 /v1/messages?beta=true）；
+        # 协议路由只看 path，避免把合法请求误判成 404。
+        path = route_path(self.path)
+        if path == '/v1/messages/count_tokens':
             self.send_json({'input_tokens': max(1, len(body) // 3)})
             return
-        if self.path != '/v1/messages':
+        if path != '/v1/messages':
             self.send_error(404)
             return
         try:
