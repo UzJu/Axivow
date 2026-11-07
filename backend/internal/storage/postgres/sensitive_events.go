@@ -75,7 +75,7 @@ LEFT JOIN agent_sessions s ON s.id = e.session_id`
 	}
 	facets := s.sensitiveFacets(ctx, joins, whereSQL, args)
 
-	query := `SELECT e.event_id, e.endpoint_id, COALESCE(en.hostname,''), e.agent_product,
+	query := `SELECT e.event_id, COALESCE(e.endpoint_id::text,''), COALESCE(en.hostname,''), e.agent_product,
        COALESCE(s.native_session_id,''), e.native_event_name,
        e.normalized_fields, e.observed_at,
        COALESCE(e.asset_id::text, ''), COALESCE(e.asset_version_id::text, ''),
@@ -120,7 +120,7 @@ func (s *Store) GetSensitiveEvent(ctx context.Context, orgID, eventID string) (r
 	var e runtime.SensitiveEvent
 	var fields []byte
 	err := s.pool.QueryRow(ctx, `
-SELECT e.event_id, e.endpoint_id, COALESCE(en.hostname,''), e.agent_product,
+SELECT e.event_id, COALESCE(e.endpoint_id::text,''), COALESCE(en.hostname,''), e.agent_product,
        COALESCE(s.native_session_id,''), e.native_event_name,
        e.normalized_fields, e.observed_at,
        COALESCE(e.asset_id::text, ''), COALESCE(e.asset_version_id::text, ''),

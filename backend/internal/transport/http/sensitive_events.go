@@ -43,6 +43,9 @@ func (s *server) handleListSensitiveEvents(w http.ResponseWriter, r *http.Reques
 		Offset:     offset,
 	})
 	if err != nil {
+		if s.logger != nil {
+			s.logger.Error("查询敏感事件失败", "error", err, "path", r.URL.Path)
+		}
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询敏感事件失败")
 		return
 	}

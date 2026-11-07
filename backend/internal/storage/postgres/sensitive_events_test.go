@@ -1,11 +1,43 @@
 package postgres
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 )
+
+func TestListSensitiveEventsHandlesGatewayEventWithoutEndpoint(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	var orgID string
+	if err := store.pool.QueryRow(ctx,
+		`INSERT INTO organizations (name) VALUES ('org-gateway-event') RETURNING id`).Scan(&orgID); err != nil {
+		t.Fatalf("插入组织: %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+INSERT INTO runtime_events
+  (organization_id, installation_id, endpoint_id, event_id, sequence, agent_product,
+   surface, native_event_name, normalized_fields, source)
+VALUES ($1, 'gateway-install', NULL, 'evt-gateway-1', 1, 'gateway',
+        'gateway', 'model.response',
+        '{"_axivow_dlp":{"categories":["pii.email"],"applied":false}}', 'gateway')`,
+		orgID); err != nil {
+		t.Fatalf("插入网关事件: %v", err)
+	}
+
+	page, err := store.ListSensitiveEvents(ctx, orgID, runtime.SensitiveEventFilter{})
+	if err != nil {
+		t.Fatalf("ListSensitiveEvents: %v", err)
+	}
+	if len(page.Items) != 1 {
+		t.Fatalf("应返回 1 条网关事件，得到 %d", len(page.Items))
+	}
+	if page.Items[0].EndpointID != "" {
+		t.Fatalf("无端点的网关事件应返回空 endpoint_id，得到 %q", page.Items[0].EndpointID)
+	}
+}
 
 func TestSensitiveExcerptsPreferDetections(t *testing.T) {
 	fields := map[string]any{
