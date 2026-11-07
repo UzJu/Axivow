@@ -13,6 +13,15 @@ const api = vi.hoisted(() => ({
   listAuditEvents: vi.fn(),
   verifyAuditChain: vi.fn(),
   exportAudit: vi.fn(),
+  listAuditCheckpoints: vi.fn(),
+  createAuditCheckpoint: vi.fn(),
+  verifyAuditCheckpoint: vi.fn(),
+  listAuditLegalHolds: vi.fn(),
+  createAuditLegalHold: vi.fn(),
+  releaseAuditLegalHold: vi.fn(),
+  createAuditExportJob: vi.fn(),
+  getAuditExportJob: vi.fn(),
+  downloadAuditExportJob: vi.fn(),
 }));
 
 vi.mock('@umijs/max', () => ({
@@ -69,6 +78,8 @@ beforeEach(() => {
   api.exportAudit.mockResolvedValue(
     new Blob(['{"seq":1}\n'], { type: 'application/x-ndjson' }),
   );
+  api.listAuditCheckpoints.mockResolvedValue({ items: [] });
+  api.listAuditLegalHolds.mockResolvedValue({ items: [] });
 });
 
 describe('AuditLedgerView', () => {
@@ -96,8 +107,9 @@ describe('AuditLedgerView', () => {
 
     await page.getByRole('button', { name: /链校验/ }).click();
 
-    await expect.element(page.getByText('链校验通过')).toBeVisible();
-    await expect.element(page.getByText(/已校验 1 条/)).toBeVisible();
+    await expect.element(page.getByText('校验通过')).toBeVisible();
+    await expect.element(page.getByText('已校验')).toBeVisible();
+    await expect.element(page.getByText('1 条')).toBeVisible();
     expect(api.verifyAuditChain).toHaveBeenCalledTimes(1);
   });
 

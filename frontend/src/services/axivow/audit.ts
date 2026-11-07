@@ -1,4 +1,5 @@
 import { request } from '@umijs/max';
+import { mutationHeaders } from '@/services/axivow/mutations';
 
 /** 审计结果归类；后端保留原始 result 码，列表按此归类展示与筛选。 */
 export type AuditOutcome = 'success' | 'requested' | 'unavailable' | 'failed';
@@ -173,6 +174,16 @@ export async function listAuditEvents(query: AuditLedgerQuery = {}) {
   });
 }
 
+/** 只读取链头，用于健康摘要；失败不弹全局 toast。 */
+export async function getAuditChainHead() {
+  const data = await request<AuditLedgerList>('/api/v1/audit/events', {
+    method: 'GET',
+    params: { limit: 1 },
+    skipErrorHandler: true,
+  });
+  return data.chain_head;
+}
+
 /** 校验组织账本的连续区间；不传范围时校验整条链。 */
 export async function verifyAuditChain(
   params: { from_seq?: number; to_seq?: number; chain_id?: string } = {},
@@ -193,4 +204,188 @@ export async function exportAudit(filter: AuditExportRequest = {}) {
     data: { format: 'jsonl', ...filter },
     responseType: 'blob',
   });
+}
+
+/* ------------------------------------------------ integrity & checkpoints */
+
+/** 巡检状态只存在 API 进程内，重启后为 unknown，不是历史结果回放。 */
+export type AuditIntegrityState = 'unknown' | 'ok' | 'failed';
+
+export type AuditIntegrityStatus = {
+  state: AuditIntegrityState;
+  last_checked_at?: string | null;
+  last_ok?: boolean | null;
+  organizations?: number;
+  failed_organizations?: number;
+  checked_entries?: number;
+  failure_seq?: number;
+  failure_reason?: string;
+  failure_organization_id?: string;
+  note?: string;
+};
+
+/** 最近一次定时巡检状态；不触发校验，也不写账本。 */
+export async function getAuditIntegrity() {
+  return request<AuditIntegrityStatus>('/api/v1/audit/integrity', {
+    method: 'GET',
+    skipErrorHandler: true,
+  });
+}
+
+/** 签名锚点：把当前链头 (seq, hash) 存到账本行流之外。 */
+export type AuditCheckpoint = {
+  id: string;
+  seq: number;
+  hash: string;
+  signature?: string;
+  key_id?: string;
+  signed: boolean;
+  created_at: string;
+};
+
+export type AuditCheckpointVerifyResult = {
+  ok: boolean;
+  seq: number;
+  checkpoint_hash?: string;
+  chain_hash?: string;
+  signature_valid: boolean;
+  hash_match: boolean;
+  key_id?: string;
+  reason?: string;
+  pruned_through?: number;
+  verified_at_unix_ms?: number;
+};
+
+export async function listAuditCheckpoints(limit = 50) {
+  return request<{ items: AuditCheckpoint[] }>('/api/v1/audit/checkpoints', {
+    method: 'GET',
+    params: { limit },
+  });
+}
+
+/** 幂等：同一 seq 重复创建返回已有 checkpoint。 */
+export async function createAuditCheckpoint() {
+  return request<AuditCheckpoint>('/api/v1/audit/checkpoints', {
+    method: 'POST',
+    headers: await mutationHeaders(),
+  });
+}
+
+export async function verifyAuditCheckpoint(seq: number) {
+  return request<AuditCheckpointVerifyResult>(
+    `/api/v1/audit/checkpoints/${seq}/verify`,
+    { method: 'GET' },
+  );
+}
+
+/* ------------------------------------------------------------ export jobs */
+
+export type AuditExportJobStatus =
+  | 'pending'
+  | 'retry'
+  | 'running'
+  | 'completed'
+  | 'failed';
+
+export type AuditExportJob = {
+  id: string;
+  status: AuditExportJobStatus | string;
+  format: string;
+  filter?: Record<string, unknown>;
+  record_count?: number;
+  artifact_sha256?: string;
+  size_bytes?: number;
+  head_hash?: string;
+  key_id?: string;
+  signature?: string;
+  download_url?: string;
+  signature_url?: string;
+  error?: string;
+  attempts?: number;
+  created_by?: string;
+  created_at: string;
+  started_at?: string;
+  completed_at?: string;
+  expires_at?: string;
+};
+
+/** 入队异步签名导出；需要 audit.export_dir，否则 503。 */
+export async function createAuditExportJob(filter: AuditExportRequest = {}) {
+  return request<AuditExportJob>('/api/v1/audit/export-jobs', {
+    method: 'POST',
+    headers: await mutationHeaders(),
+    data: { format: 'jsonl', ...filter },
+  });
+}
+
+/** 轮询任务状态；轮询失败不弹全局 toast，由面板显示。 */
+export async function getAuditExportJob(id: string) {
+  return request<AuditExportJob>(
+    `/api/v1/audit/export-jobs/${encodeURIComponent(id)}`,
+    { method: 'GET', skipErrorHandler: true },
+  );
+}
+
+/** 下载完成的 JSONL 产物或分离签名（kind=signature）。 */
+export async function downloadAuditExportJob(
+  id: string,
+  kind?: 'signature',
+) {
+  return request<Blob>(
+    `/api/v1/audit/export-jobs/${encodeURIComponent(id)}/download`,
+    {
+      method: 'GET',
+      params: kind ? { kind } : undefined,
+      responseType: 'blob',
+      skipErrorHandler: true,
+    },
+  );
+}
+
+/* ----------------------------------------------------------- legal holds */
+
+export type AuditLegalHoldScope = 'global' | 'action' | 'target' | 'range';
+
+export type AuditLegalHoldRequest = {
+  scope: AuditLegalHoldScope;
+  action?: string;
+  target_type?: string;
+  target_id?: string;
+  from_seq?: number;
+  to_seq?: number;
+  reason: string;
+};
+
+export type AuditLegalHold = AuditLegalHoldRequest & {
+  id: string;
+  created_by?: string;
+  created_at: string;
+  released_at?: string;
+  released_by?: string;
+  active: boolean;
+};
+
+export async function listAuditLegalHolds() {
+  return request<{ items: AuditLegalHold[] }>('/api/v1/audit/legal-holds', {
+    method: 'GET',
+  });
+}
+
+export async function createAuditLegalHold(body: AuditLegalHoldRequest) {
+  return request<AuditLegalHold>('/api/v1/audit/legal-holds', {
+    method: 'POST',
+    headers: await mutationHeaders(),
+    data: body,
+  });
+}
+
+/**
+ * 释放法律保留。接口不接收释放原因：确认弹窗中的说明只用于操作人复核，
+ * 不随请求提交，也不会写入审计记录。
+ */
+export async function releaseAuditLegalHold(id: string) {
+  return request<AuditLegalHold>(
+    `/api/v1/audit/legal-holds/${encodeURIComponent(id)}/release`,
+    { method: 'POST', headers: await mutationHeaders() },
+  );
 }

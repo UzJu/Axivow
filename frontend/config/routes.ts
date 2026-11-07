@@ -99,9 +99,10 @@ export default [
         name: '可观测性',
         component: './runtime/observability',
       },
+      { path: '/runtime/approvals', name: '审批中心', access: 'canApprovals', component: './approvals' },
       {
         path: '/runtime/actions',
-        name: '响应记录',
+        name: '响应动作',
         access: 'canActions',
         component: './actions',
       },
@@ -141,6 +142,8 @@ export default [
         component: './protection/sensitive-data',
       },
       { path: '/protection/runtime', name: '运行时安全', access: 'canPolicies', component: './protection/runtime' },
+      { path: '/protection/tool-grants', name: '工具与数据授权', access: 'canToolGrants', component: './tool-grants' },
+      { path: '/protection/delegations', name: 'Agent 委派', access: 'canDelegations', component: './delegations' },
       {
         path: '/protection/model-access',
         name: '模型访问控制',

@@ -1,5 +1,7 @@
 import {
+  CloudDownloadOutlined,
   DownloadOutlined,
+  FileProtectOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
 } from '@ant-design/icons';
@@ -13,6 +15,7 @@ import {
   Input,
   Select,
   Table,
+  Tabs,
   Tag,
   Tooltip,
 } from 'antd';
@@ -22,6 +25,7 @@ import dayjs from 'dayjs';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AuditChainHead,
+  AuditExportRequest,
   AuditLedgerEntry,
   AuditVerifyResult,
 } from '@/services/axivow/audit';
@@ -31,6 +35,11 @@ import {
   verifyAuditChain,
 } from '@/services/axivow/audit';
 import { shortId } from './catalog';
+import AuditCheckpointsPanel from './checkpoints';
+import AuditExportJobsPanel from './export-jobs';
+import ChainVerificationResult from './integrity';
+import AuditLegalHoldsPanel from './legal-holds';
+import { downloadBlob, downloadFilename, messageOf } from './shared';
 import './style.less';
 
 const PAGE_SIZE = 30;
@@ -59,17 +68,6 @@ const outcomeOptions = [
   })),
 ];
 
-const verifyReasonLabels: Record<string, string> = {
-  seq_gap: '序号不连续',
-  prev_hash_mismatch: '前序哈希不匹配',
-  hash_mismatch: '事件哈希不匹配',
-  canonical_invalid: '事件无法规范化',
-  missing_predecessor: '缺少前驱事件',
-};
-
-const messageOf = (error: unknown) =>
-  error instanceof Error ? error.message : '审计账本加载失败，请稍后重试';
-
 const rangePresets = [
   {
     label: '近 24 小时',
@@ -87,18 +85,6 @@ const rangePresets = [
 
 const outcomeOf = (outcome: string) =>
   ledgerOutcomeMeta[outcome] ?? { label: outcome, color: 'default' };
-
-function downloadBlob(blob: Blob) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `axivow-audit-${dayjs().format('YYYYMMDD-HHmmss')}.jsonl`;
-  link.rel = 'noopener';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
-}
 
 /**
  * 账本事件视图：按 seq 升序读取 append-only 审计链，支持区间链校验和
@@ -155,7 +141,7 @@ export default function AuditLedgerView() {
       setRows([]);
       setHead(undefined);
       setNextCursor(null);
-      setError(messageOf(err));
+      setError(messageOf(err, '审计账本加载失败，请稍后重试'));
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
@@ -184,7 +170,7 @@ export default function AuditLedgerView() {
       setHead(data.chain_head);
       setNextCursor(data.next_cursor ?? null);
     } catch (err) {
-      message.error(messageOf(err));
+      message.error(messageOf(err, '审计账本加载失败，请稍后重试'));
     } finally {
       setLoadingMore(false);
     }
@@ -196,7 +182,7 @@ export default function AuditLedgerView() {
       const result = await verifyAuditChain();
       setVerification(result);
     } catch (err) {
-      message.error(messageOf(err));
+      message.error(messageOf(err, '审计链校验失败，请稍后重试'));
     } finally {
       setVerifying(false);
     }
@@ -213,10 +199,10 @@ export default function AuditLedgerView() {
         until,
       });
       if (!blob) return;
-      downloadBlob(blob);
+      downloadBlob(blob, downloadFilename('axivow-audit', 'jsonl'));
       message.success('审计账本 JSONL 已开始下载');
     } catch (err) {
-      message.error(messageOf(err));
+      message.error(messageOf(err, '审计账本导出失败，请缩小范围后重试'));
     } finally {
       setExporting(false);
     }
@@ -232,6 +218,14 @@ export default function AuditLedgerView() {
   };
 
   const hasFilters = Boolean(action || targetType || outcome || range);
+
+  const exportFilter: AuditExportRequest = {
+    action: action || undefined,
+    target_type: targetType || undefined,
+    outcome,
+    since,
+    until,
+  };
 
   const columns: ColumnsType<AuditLedgerEntry> = [
     {
@@ -422,23 +416,7 @@ export default function AuditLedgerView() {
         </div>
       </div>
 
-      {verification ? (
-        <Alert
-          type={verification.ok ? 'success' : 'error'}
-          showIcon
-          title={verification.ok ? '链校验通过' : '链校验失败'}
-          description={
-            verification.ok
-              ? `已校验 ${verification.checked} 条（seq ${verification.first_seq}–${verification.last_seq}），链头 seq ${verification.head_seq}。${verification.note ?? ''}`
-              : `已校验 ${verification.checked} 条，在 seq ${verification.failure_seq ?? '—'} 发现${
-                  verifyReasonLabels[verification.reason ?? ''] ??
-                  verification.reason ??
-                  '异常'
-                }。`
-          }
-          style={{ marginBottom: 16 }}
-        />
-      ) : null}
+      {verification ? <ChainVerificationResult result={verification} /> : null}
 
       {error ? (
         <Alert
@@ -538,6 +516,40 @@ export default function AuditLedgerView() {
           </Button>
         ) : null}
       </div>
+
+      <Tabs
+        className="audit-tabs"
+        defaultActiveKey="checkpoints"
+        items={[
+          {
+            key: 'checkpoints',
+            label: 'Checkpoint',
+            icon: <SafetyCertificateOutlined />,
+            children: <AuditCheckpointsPanel canVerify={canVerify} />,
+          },
+          {
+            key: 'export-jobs',
+            label: '异步导出',
+            icon: <CloudDownloadOutlined />,
+            children: (
+              <AuditExportJobsPanel
+                canExport={canExport}
+                filter={exportFilter}
+              />
+            ),
+          },
+          ...(canVerify
+            ? [
+                {
+                  key: 'legal-holds',
+                  label: '法律保留',
+                  icon: <FileProtectOutlined />,
+                  children: <AuditLegalHoldsPanel canManage />,
+                },
+              ]
+            : []),
+        ]}
+      />
     </div>
   );
 }

@@ -32,6 +32,7 @@ import {
   shortId,
 } from './catalog';
 import AuditDetail from './detail';
+import AuditHealthSummary from './health';
 import AuditLedgerView from './ledger';
 import './style.less';
 
@@ -305,6 +306,8 @@ export default function AuditPage() {
           ) : null}
         </div>
       </header>
+
+      <AuditHealthSummary />
 
       {view === 'records' ? (
         <>

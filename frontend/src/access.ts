@@ -19,8 +19,11 @@ export default function access(initialState?: {
     canFindings: has('findings:read'),
     canRuntime: has('runtime:read'),
     canPolicies: has('policies:read'),
-    canActions: has('actions:issue'),
+    canActions: has('actions:read') || has('actions:issue'),
     canAudit: has('audit:read'),
     canGateway: has('gateway:read'),
+    canApprovals: has('approvals:read'),
+    canToolGrants: has('tools:read'),
+    canDelegations: has('agents:read'),
   };
 }
