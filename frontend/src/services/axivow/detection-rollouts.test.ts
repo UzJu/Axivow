@@ -10,7 +10,11 @@ vi.mock('@/services/axivow/mutations', () => ({
   mutationHeaders: api.mutationHeaders,
 }));
 
-import { listDetectionRollouts, saveDetectionRollout } from './detection-rollouts';
+import {
+  getDetectionRolloutGate,
+  listDetectionRollouts,
+  saveDetectionRollout,
+} from './detection-rollouts';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -51,7 +55,9 @@ describe('saveDetectionRollout', () => {
       experiment_id: 'exp-1',
       scope_kind: 'organization',
       arm: 'canary',
-      percentage: 10,
+      bucket_start: 20,
+      bucket_end: 49,
+      percentage: 30,
       alert_projection: 'on',
       enabled: true,
       effective_from: '2026-11-05T00:00:00.000Z',
@@ -66,9 +72,41 @@ describe('saveDetectionRollout', () => {
         data: expect.objectContaining({
           experiment_id: 'exp-1',
           arm: 'canary',
-          percentage: 10,
+          bucket_start: 20,
+          bucket_end: 49,
+          percentage: 30,
         }),
       },
+    );
+  });
+});
+
+describe('getDetectionRolloutGate', () => {
+  it('queries the experiment gate without mutating the rollout', async () => {
+    api.request.mockResolvedValue({
+      experiment_id: 'exp-1',
+      arms: [],
+      can_promote_any: false,
+      insufficient_data: true,
+      reasons: ['insufficient_data'],
+      metric_gaps: [],
+    });
+    await getDetectionRolloutGate('exp-1', { days: 7, min_precision: 0.9 });
+
+    expect(api.mutationHeaders).not.toHaveBeenCalled();
+    expect(api.request).toHaveBeenCalledWith(
+      '/api/v1/runtime/detection-rollouts/exp-1/gate',
+      { method: 'GET', params: { days: 7, min_precision: 0.9 } },
+    );
+  });
+
+  it('encodes the experiment id in the path', async () => {
+    api.request.mockResolvedValue({});
+    await getDetectionRolloutGate('exp/1');
+
+    expect(api.request).toHaveBeenCalledWith(
+      '/api/v1/runtime/detection-rollouts/exp%2F1/gate',
+      { method: 'GET', params: {} },
     );
   });
 });
