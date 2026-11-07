@@ -8,14 +8,13 @@ import {
 } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
 import { ProTable } from '@ant-design/pro-components';
-import { useModel, useSearchParams, Link } from '@umijs/max';
+import { Link, useModel, useSearchParams } from '@umijs/max';
 import { Alert, Button, Select, Tag, Tooltip, Typography } from 'antd';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listEndpoints } from '@/services/ant-design-pro/api';
 import type { RuntimeAlert } from '@/services/axivow/alerts';
 import { listRuntimeAlerts } from '@/services/axivow/alerts';
-import DetectionQualityCard from '../detection-quality';
 import AlertDetailDrawer from './detail-drawer';
 import { DetectionSourceTag, JudgmentTag } from './judgment-ui';
 import {
@@ -153,7 +152,7 @@ export default function RuntimeAlertsPage() {
   const judgmentColumn: ProColumns<RuntimeAlert> = {
     title: 'AI 研判',
     key: 'judgment',
-    width: 190,
+    width: 140,
     render: (_, record) => <JudgmentTag judgment={record.judgment} />,
   };
 
@@ -161,7 +160,7 @@ export default function RuntimeAlertsPage() {
     {
       title: '严重度',
       dataIndex: 'severity',
-      width: 100,
+      width: 80,
       render: (_, record) => {
         const meta = severityMeta(record.severity);
         return (
@@ -174,10 +173,14 @@ export default function RuntimeAlertsPage() {
     {
       title: '检测依据',
       key: 'detection_basis',
-      width: 320,
+      width: 220,
       render: (_, record) => {
         const detection = record.detection;
         const basis = detection?.basis_title ?? '—';
+        const agent =
+          agentProductLabel(scopeValue(record.scope, 'agent_product')) ||
+          'Agent 未提供';
+        const hitObject = detection?.hit_object ?? record.evidence?.[0];
         return (
           <div className="alert-basis-cell">
             <div className="alert-basis-cell__head">
@@ -191,43 +194,19 @@ export default function RuntimeAlertsPage() {
             <span className="alert-basis-cell__title" title={basis}>
               {basis}
             </span>
+            <span className="alert-basis-cell__meta" title={hitObject}>
+              {agent}
+              {hitObject ? ` · ${hitObject}` : ''}
+              {record.count > 1 ? ` · 命中 ${record.count} 次` : ''}
+            </span>
           </div>
         );
       },
     },
     {
-      title: '命中对象',
-      key: 'evidence',
-      width: 220,
-      render: (_, record) => {
-        const detection = record.detection;
-        const evidence = record.evidence?.filter(Boolean) ?? [];
-        const text = detection?.hit_object ?? evidence[0] ?? '—';
-        const tooltip =
-          evidence.length > 0
-            ? evidence.join('\n')
-            : detection?.source === 'ai'
-              ? '该告警依据会话上下文判定，没有单条工具证据。'
-              : detection?.reason;
-        return (
-          <Typography.Text ellipsis={{ tooltip }} style={{ maxWidth: 210 }}>
-            {text}
-          </Typography.Text>
-        );
-      },
-    },
-    {
-      title: 'AI Agent',
-      dataIndex: 'agent_product',
-      width: 130,
-      render: (_, record) =>
-        agentProductLabel(scopeValue(record.scope, 'agent_product')) ||
-        '未提供',
-    },
-    {
       title: '端点',
       dataIndex: 'endpoint_id',
-      width: 160,
+      width: 120,
       render: (_, record) => {
         const endpointId = scopeValue(record.scope, 'endpoint_id');
         if (!endpointId) return '未提供';
@@ -244,7 +223,7 @@ export default function RuntimeAlertsPage() {
     {
       title: '会话',
       key: 'session',
-      width: 150,
+      width: 100,
       render: (_, record) => {
         const session = alertSession(record.scope);
         if (!session.id) {
@@ -263,7 +242,7 @@ export default function RuntimeAlertsPage() {
     {
       title: '执行结论',
       dataIndex: 'effect_status',
-      width: 180,
+      width: 120,
       render: (_, record) => {
         const meta = resultMeta(record);
         const effect = effectMeta(record.effect_status);
@@ -273,21 +252,15 @@ export default function RuntimeAlertsPage() {
     },
     ...(canReadJudgment ? [judgmentColumn] : []),
     {
-      title: '命中次数',
-      dataIndex: 'count',
-      width: 90,
-      render: (_, record) => record.count ?? '—',
-    },
-    {
       title: '最近出现',
       dataIndex: 'last_seen',
-      width: 170,
+      width: 130,
       render: (_, record) => formatAlertTime(record.last_seen),
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 110,
+      width: 80,
       render: (_, record) => {
         const meta = statusMeta(record.status);
         return <Tag color={meta.color}>{meta.label}</Tag>;
@@ -296,7 +269,7 @@ export default function RuntimeAlertsPage() {
     {
       title: '详情',
       key: 'actions',
-      width: 80,
+      width: 56,
       render: (_, record) => (
         <Button
           type="link"
@@ -365,7 +338,6 @@ export default function RuntimeAlertsPage() {
           </strong>
         </div>
       </div>
-      <DetectionQualityCard />
       {error ? (
         <Alert
           type="error"
@@ -392,7 +364,8 @@ export default function RuntimeAlertsPage() {
         loading={loading}
         dataSource={items}
         columns={columns}
-        scroll={{ x: canReadJudgment ? 1390 : 1200 }}
+        scroll={{ x: canReadJudgment ? 1046 : 906 }}
+        tableLayout="fixed"
         toolBarRender={() => [
           endpointId ? (
             <Tag
