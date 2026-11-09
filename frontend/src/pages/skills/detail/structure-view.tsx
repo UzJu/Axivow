@@ -15,7 +15,15 @@ import {
   type ReactFlowInstance,
   useReactFlow,
 } from '@xyflow/react';
-import { Alert, Button, Collapse, Skeleton, Tag, Tooltip } from 'antd';
+import {
+  Alert,
+  Button,
+  Collapse,
+  Skeleton,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getSkillStructure,
@@ -613,19 +621,13 @@ export default function StructureView({
           }
         />
       ) : status === 'notfound' ? (
-        <Alert
-          type="info"
-          showIcon
-          title="暂无可展示的结构数据"
-          description="该任务尚未生成引用结构（可能没有 Markdown 引用或未执行引用分析）。这不影响报告与风险发现。"
-        />
+        <Typography.Paragraph type="secondary">
+          暂无可展示的结构数据。该任务尚未生成引用结构，不影响报告与风险发现。
+        </Typography.Paragraph>
       ) : status === 'empty' ? (
-        <Alert
-          type="info"
-          showIcon
-          title="暂无可展示的结构数据"
-          description="服务端返回的结构图为空（可能没有 Markdown 引用或脚本文件）。这不影响报告与风险发现。"
-        />
+        <Typography.Paragraph type="secondary">
+          暂无可展示的结构数据。服务端返回的结构图为空，不影响报告与风险发现。
+        </Typography.Paragraph>
       ) : status === 'ready' && structure ? (
         <>
           <ul className={styles.traceLegend} aria-label="结构图节点类型图例">
@@ -662,7 +664,7 @@ export default function StructureView({
 
           {structure.truncated && (
             <Alert
-              type="info"
+              type="warning"
               showIcon
               title="结构图已截断，仅展示部分节点与边"
               description={

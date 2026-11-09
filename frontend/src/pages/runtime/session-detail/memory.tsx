@@ -554,12 +554,9 @@ export default function SessionMemoryCard({
 
     body = (
       <Flex vertical gap="middle">
-        <Alert
-          type="info"
-          showIcon
-          title="会话记忆与摘要不是原始证据"
-          description="未覆盖、缺失字段、截断区段或空的关键事件列表都不等于无风险；请结合会话事件与策略执行结果复核。"
-        />
+        <Typography.Text type="secondary">
+          会话记忆与摘要不是原始证据；覆盖不足、字段缺失或空的关键事件列表都不等于无风险。
+        </Typography.Text>
         <CoverageView status={data.status} coverage={data.coverage} />
         {data.coverage.summary_available === false ? (
           <Alert

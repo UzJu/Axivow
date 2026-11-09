@@ -11,6 +11,7 @@ import {
   Skeleton,
   Table,
   Tag,
+  Typography,
 } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Finding } from '@/services/ant-design-pro/api';
@@ -145,7 +146,7 @@ function EvidenceViewer({
   if (!file) {
     return (
       <Alert
-        type="info"
+        type="warning"
         showIcon
         title="该文件不在内容预览中"
         description="文件可能为二进制、已被截断，或当前账号没有读取 Skill 内容的权限。"
@@ -154,12 +155,9 @@ function EvidenceViewer({
   }
   if (file.binary || typeof file.content !== 'string') {
     return (
-      <Alert
-        type="info"
-        showIcon
-        title="二进制文件不展示内容"
-        description={`${file.path} · ${file.size} 字节`}
-      />
+      <Typography.Paragraph type="secondary">
+        二进制文件不展示内容：{file.path} · {file.size} 字节
+      </Typography.Paragraph>
     );
   }
 
@@ -636,7 +634,7 @@ export default function FindingsPanel({
 
             {isCoverageCategory(selected.category) && (
               <Alert
-                type="info"
+                type="warning"
                 showIcon
                 title="这是覆盖缺口，不是已确认风险"
                 description="检测器未能完整分析这里的文件或位置（例如语法解析失败、文件超限），该结果表示检查不完整，请人工复核。"

@@ -1,6 +1,15 @@
 import { ReloadOutlined } from '@ant-design/icons';
 import { useAccess } from '@umijs/max';
-import { Alert, Button, Card, Descriptions, Select, Switch, Tag } from 'antd';
+import {
+  Alert,
+  Button,
+  Card,
+  Descriptions,
+  Select,
+  Switch,
+  Tag,
+  Typography,
+} from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import type {
   SandboxQueue,
@@ -138,11 +147,9 @@ export default function AssessmentSettings() {
         </div>
       )}
       {data && !access.canRunAssessments && (
-        <Alert
-          type="info"
-          showIcon
-          title="当前账号只能查看评估设置，修改需要 assessments:run 权限。"
-        />
+        <Typography.Text type="secondary">
+          当前账号只能查看评估设置，修改需要 assessments:run 权限。
+        </Typography.Text>
       )}
       <Card
         title="自动检测与沙箱验证"

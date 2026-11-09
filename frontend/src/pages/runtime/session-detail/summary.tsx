@@ -157,13 +157,13 @@ export default function SessionMemorySummaryView({
           },
         ]}
       />
-      <Alert
-        type="info"
-        showIcon
-        style={{ margin: '8px 0' }}
-        title="摘要只作为索引"
-        description="摘要和 claim 由模型生成，不是原始证据；恶意、阻断或外传结论必须回查 claim 引用的事件和策略执行结果。"
-      />
+      <Typography.Text
+        type="secondary"
+        style={{ display: 'block', margin: '8px 0' }}
+      >
+        摘要和 claim
+        由模型生成，不是原始证据；结论需回查引用事件和策略执行结果。
+      </Typography.Text>
       <Typography.Paragraph style={{ whiteSpace: 'pre-wrap' }}>
         {summary.summary || '后端未返回摘要正文。'}
       </Typography.Paragraph>

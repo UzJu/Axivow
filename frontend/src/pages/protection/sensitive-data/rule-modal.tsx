@@ -1,5 +1,4 @@
 import {
-  Alert,
   Button,
   Form,
   Input,
@@ -7,6 +6,7 @@ import {
   Modal,
   Select,
   Space,
+  Typography,
 } from 'antd';
 import { useEffect } from 'react';
 import type {
@@ -126,13 +126,10 @@ export default function RuleModal({
         </Space>
       }
     >
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        title="动作取决于控制点能力"
-        description="deny 只在 UserPromptSubmit / PreToolUse 这两个已验证的同步控制点生效；改写（redact）仅 PreToolUse 的 tool_input 支持。其他事件只能观察，不会伪报为已阻断。"
-      />
+      <Typography.Paragraph type="secondary" style={{ marginBottom: 16 }}>
+        deny 只在 UserPromptSubmit / PreToolUse 这两个已验证的同步控制点生效；
+        改写（redact）仅 PreToolUse 的 tool_input 支持，其他事件只观察。
+      </Typography.Paragraph>
       <Form form={form} layout="vertical">
         <Form.Item
           name="id"

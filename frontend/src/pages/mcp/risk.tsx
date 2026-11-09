@@ -1,4 +1,4 @@
-import { Alert, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import type {
   McpRiskFinding,
   McpRiskLevel,
@@ -75,12 +75,12 @@ export default function McpRiskPanel({ risk }: { risk: McpServerRisk }) {
   const level = riskLevelDisplay(risk);
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-      <Alert
-        type="info"
-        showIcon
-        title="基于配置与清单的风险核对，不是代码级静态检测。"
-        description="规则仅使用已观测的审批状态、传输方式、启动命令、工具定义哈希和工具名。未覆盖：工具描述语义、工具实现代码漏洞、实际调用行为、凭证与数据流、远程服务端实现。"
-      />
+      <Typography.Text type="secondary">
+        配置与清单风险核对，不含代码级静态检测；未命中不代表安全。
+        <Tooltip title="规则仅使用已观测的审批状态、传输方式、启动命令、工具定义哈希和工具名。未覆盖：工具描述语义、实现代码漏洞、实际调用行为、凭证与数据流、远程服务端实现。">
+          <span style={{ marginInlineStart: 8, cursor: 'help' }}>检测口径</span>
+        </Tooltip>
+      </Typography.Text>
       {risk.tool_inventory === 'not_observed' ? (
         <Alert
           type="warning"

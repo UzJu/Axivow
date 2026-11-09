@@ -485,7 +485,8 @@ export default function SensitiveProtectionPage() {
             <div>
               <strong>采集命中原文样本</strong>
               <p style={{ margin: '4px 0 0', opacity: 0.72 }}>
-                命中敏感字段时最多采集 512 字节原文，仅用于安全调查。原文会以明文写入事件存储；
+                命中敏感字段时最多采集 512
+                字节原文，仅用于安全调查。原文会以明文写入事件存储；
                 保存并发布后 Agent 才会收到该开关。
               </p>
             </div>
@@ -776,12 +777,16 @@ export default function SensitiveProtectionPage() {
           )}
         </section>
 
-        <Alert
-          type="info"
-          showIcon
-          title="发布、送达与执行是不同事实"
-          description={`策略发布后由 Agent 在下次同步时确认并应用；实际命中、Observe 与改写结果在“运行时安全 → 敏感数据事件”中查看。组织当前只下发最近发布的一个策略版本：若之后在其他策略入口发布了更新版本，本策略需要重新发布才会再次下发。${policyId ? '' : '当前组织尚未创建该策略，首次保存会自动创建。'}`}
-        />
+        <Typography.Paragraph type="secondary">
+          发布、送达与执行是不同事实：发布后由 Agent
+          下次同步确认并应用，实际命中与改写结果以“敏感数据事件”为准。组织只下发最近发布的一个策略版本。
+          <Tooltip title="若之后在其他策略入口发布了更新版本，本策略需要重新发布才会再次下发。">
+            <span style={{ marginInlineStart: 8, cursor: 'help' }}>
+              版本说明
+            </span>
+          </Tooltip>
+          {policyId ? '' : '当前组织尚未创建该策略，首次保存会自动创建。'}
+        </Typography.Paragraph>
       </div>
 
       <DetectorModal

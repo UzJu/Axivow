@@ -126,12 +126,9 @@ export default function PolicyDetailPage() {
             { title: '当前版本', dataIndex: 'current_revision' },
           ]}
         />
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginTop: 12 }}
-          title="Observe 只记录不改变行为；Block 仅在客户端实际支持的同步控制点执行。发布后 Agent 需确认并应用，未确认不显示为已生效。"
-        />
+        <Typography.Paragraph type="secondary" style={{ marginTop: 12 }}>
+          Observe 只记录不改变行为；Block 仅在客户端实际支持的同步控制点执行。发布后 Agent 需确认并应用，未确认不显示为已生效。
+        </Typography.Paragraph>
       </ProCard>
 
       <ProCard title="策略 YAML" variant="outlined" style={{ marginTop: 16 }} extra={revision ? <Typography.Text type="secondary">当前版本 {revision.revision} · {revision.hash.slice(0, 8)}</Typography.Text> : null}>
