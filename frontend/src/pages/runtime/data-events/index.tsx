@@ -1,4 +1,8 @@
-import { InfoCircleOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  DatabaseOutlined,
+  InfoCircleOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
 import {
   Alert,
   Button,
@@ -15,7 +19,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { StatStrip } from '@/components/SecurityPage';
+import { SecurityPage, StatStrip } from '@/components/SecurityPage';
 import type {
   SensitiveEvent,
   SensitiveEventPage,
@@ -296,246 +300,239 @@ export default function SensitiveEventsPage() {
   const actionValue = filters.action ?? 'all';
 
   return (
-    <div className="ev-page">
-      <header className="ev-head">
-        <div className="ev-head__main">
-          <span className="ev-head__eyebrow">运行时安全 · 数据防泄漏</span>
-          <div className="ev-head__title">
-            <h1>敏感数据事件</h1>
-            <Popover
-              content="命中事实不等于告警或阻断。原始值已在端点脱敏；未出现的字段不等于未检查。"
-              trigger="click"
-              placement="bottomLeft"
-            >
-              <Button
-                type="text"
-                size="small"
-                icon={<InfoCircleOutlined />}
-                aria-label="判定口径"
-              />
-            </Popover>
-          </div>
-          <p className="ev-head__desc">
-            调查敏感信息命中，区分 Agent 处置结果与上报证据的脱敏状态。
-          </p>
-        </div>
-      </header>
-
-      <StatStrip
-        loading={loading && !data.total}
-        items={[
-          { key: 'total', label: '匹配事件数', value: data.total },
-          { key: 'rewrite', label: '改写已执行', value: rewriteCount },
-          { key: 'categories', label: '涉及分类', value: categoryCount },
-        ]}
-      />
-
-      <section className="ev-toolbar" aria-label="筛选敏感数据事件">
-        <div className="ev-toolbar__row">
-          <Input
-            allowClear
-            prefix={<SearchOutlined />}
-            placeholder="搜索主机、会话或事件"
-            value={qDraft}
-            onChange={(event) => setQDraft(event.target.value)}
-            onPressEnter={applyFilters}
-            className="ev-toolbar__search"
-            aria-label="搜索主机、会话或事件"
-          />
-          <RangePicker
-            showTime
-            value={rangeDraft}
-            onChange={(value) =>
-              setRangeDraft(
-                value?.[0] && value[1] ? [value[0], value[1]] : null,
-              )
-            }
-            className="ev-toolbar__range"
-          />
-          <Button type="primary" onClick={applyFilters}>
-            查询
+    <SecurityPage
+      icon={<DatabaseOutlined />}
+      title="敏感数据事件"
+      subtitle="调查敏感信息命中，区分 Agent 处置结果与上报证据的脱敏状态。"
+      actions={
+        <Popover
+          content="命中事实不等于告警或阻断。原始值已在端点脱敏；未出现的字段不等于未检查。"
+          trigger="click"
+          placement="bottomRight"
+        >
+          <Button type="text" icon={<InfoCircleOutlined />}>
+            判定口径
           </Button>
-          {hasFilters ? (
-            <Button type="text" onClick={reset}>
-              清除筛选
-            </Button>
-          ) : null}
-        </div>
-        <div className="ev-toolbar__row ev-toolbar__row--filters">
-          <Input
-            allowClear
-            value={eventDraft}
-            placeholder="事件名，如 prompt.attachment"
-            onChange={(event) => setEventDraft(event.target.value)}
-            onPressEnter={applyFilters}
-            className="ev-toolbar__event"
-            aria-label="按事件名筛选"
-          />
-          <span className="ev-toolbar__sep" aria-hidden="true" />
-          <div className="ev-facets">
-            <span className="ev-facets__label">分类</span>
-            <Tag.CheckableTag
-              checked={!filters.category}
-              onChange={() => pickCategory(undefined)}
-            >
-              全部
-            </Tag.CheckableTag>
-            {facets.map((item) => (
-              <Tag.CheckableTag
-                key={item.value}
-                checked={filters.category === item.value}
-                onChange={(checked) =>
-                  pickCategory(checked ? item.value : undefined)
-                }
-              >
-                {categoryLabel(item.value)} {item.count}
-              </Tag.CheckableTag>
-            ))}
-          </div>
-          <div className="ev-action-filter">
-            <Segmented
-              size="small"
-              value={actionValue}
+        </Popover>
+      }
+    >
+      <div className="ev-page">
+        <StatStrip
+          loading={loading && !data.total}
+          items={[
+            { key: 'total', label: '匹配事件数', value: data.total },
+            { key: 'rewrite', label: '改写已执行', value: rewriteCount },
+            { key: 'categories', label: '涉及分类', value: categoryCount },
+          ]}
+        />
+
+        <section className="ev-toolbar" aria-label="筛选敏感数据事件">
+          <div className="ev-toolbar__row">
+            <Input
+              allowClear
+              prefix={<SearchOutlined />}
+              placeholder="搜索主机、会话或事件"
+              value={qDraft}
+              onChange={(event) => setQDraft(event.target.value)}
+              onPressEnter={applyFilters}
+              className="ev-toolbar__search"
+              aria-label="搜索主机、会话或事件"
+            />
+            <RangePicker
+              showTime
+              value={rangeDraft}
               onChange={(value) =>
-                pickAction(
-                  value === 'all'
-                    ? undefined
-                    : (value as 'applied' | 'detected'),
+                setRangeDraft(
+                  value?.[0] && value[1] ? [value[0], value[1]] : null,
                 )
               }
-              options={[
-                { value: 'all', label: '全部动作' },
-                { value: 'detected', label: '仅检测' },
-                { value: 'applied', label: '改写已执行' },
-              ]}
+              className="ev-toolbar__range"
             />
+            <Button type="primary" onClick={applyFilters}>
+              查询
+            </Button>
+            {hasFilters ? (
+              <Button type="text" onClick={reset}>
+                清除筛选
+              </Button>
+            ) : null}
           </div>
-        </div>
-      </section>
+          <div className="ev-toolbar__row ev-toolbar__row--filters">
+            <Input
+              allowClear
+              value={eventDraft}
+              placeholder="事件名，如 prompt.attachment"
+              onChange={(event) => setEventDraft(event.target.value)}
+              onPressEnter={applyFilters}
+              className="ev-toolbar__event"
+              aria-label="按事件名筛选"
+            />
+            <span className="ev-toolbar__sep" aria-hidden="true" />
+            <div className="ev-facets">
+              <span className="ev-facets__label">分类</span>
+              <Tag.CheckableTag
+                checked={!filters.category}
+                onChange={() => pickCategory(undefined)}
+              >
+                全部
+              </Tag.CheckableTag>
+              {facets.map((item) => (
+                <Tag.CheckableTag
+                  key={item.value}
+                  checked={filters.category === item.value}
+                  onChange={(checked) =>
+                    pickCategory(checked ? item.value : undefined)
+                  }
+                >
+                  {categoryLabel(item.value)} {item.count}
+                </Tag.CheckableTag>
+              ))}
+            </div>
+            <div className="ev-action-filter">
+              <Segmented
+                size="small"
+                value={actionValue}
+                onChange={(value) =>
+                  pickAction(
+                    value === 'all'
+                      ? undefined
+                      : (value as 'applied' | 'detected'),
+                  )
+                }
+                options={[
+                  { value: 'all', label: '全部动作' },
+                  { value: 'detected', label: '仅检测' },
+                  { value: 'applied', label: '改写已执行' },
+                ]}
+              />
+            </div>
+          </div>
+        </section>
 
-      <section className="ev-ledger">
-        <div className="ev-table-tools">
-          <Segmented
-            value={view}
-            onChange={(value) => setView(String(value))}
-            options={[
-              { value: 'events', label: '事件' },
-              { value: 'sessions', label: '按会话聚合（本页）' },
-            ]}
-          />
-          <Space>
-            <Typography.Text type="secondary">
-              {data.total} 个匹配事件
-            </Typography.Text>
+        <section className="ev-ledger">
+          <div className="ev-table-tools">
             <Segmented
-              value={density}
-              onChange={(value) => setDensity(value as 'small' | 'middle')}
+              value={view}
+              onChange={(value) => setView(String(value))}
               options={[
-                { value: 'middle', label: '舒适' },
-                { value: 'small', label: '紧凑' },
+                { value: 'events', label: '事件' },
+                { value: 'sessions', label: '按会话聚合（本页）' },
               ]}
             />
-          </Space>
-        </div>
-        {error ? (
-          <Alert
-            type="error"
-            showIcon
-            title="无法加载敏感数据事件"
-            description={error}
-            action={<Button onClick={load}>重试</Button>}
-          />
-        ) : view === 'events' ? (
-          <Table<SensitiveEvent>
-            rowKey="event_id"
-            columns={columns}
-            dataSource={rows}
-            loading={loading}
-            size={density}
-            scroll={{ x: 1240 }}
-            pagination={pagination}
-            rowClassName={(item) =>
-              item.event_id === selected?.event_id ? 'ev-table-selected' : ''
-            }
-            locale={{
-              emptyText: <Empty description="没有符合筛选条件的事件" />,
-            }}
-          />
-        ) : (
-          <>
-            <Typography.Text type="secondary">
-              仅聚合当前分页的事件；翻页可查看其他结果。不同终端的会话分别展示。
-            </Typography.Text>
-            <Table
-              rowKey="key"
-              dataSource={sessionRows}
+            <Space>
+              <Typography.Text type="secondary">
+                {data.total} 个匹配事件
+              </Typography.Text>
+              <Segmented
+                value={density}
+                onChange={(value) => setDensity(value as 'small' | 'middle')}
+                options={[
+                  { value: 'middle', label: '舒适' },
+                  { value: 'small', label: '紧凑' },
+                ]}
+              />
+            </Space>
+          </div>
+          {error ? (
+            <Alert
+              type="error"
+              showIcon
+              title="无法加载敏感数据事件"
+              description={error}
+              action={<Button onClick={load}>重试</Button>}
+            />
+          ) : view === 'events' ? (
+            <Table<SensitiveEvent>
+              rowKey="event_id"
+              columns={columns}
+              dataSource={rows}
               loading={loading}
               size={density}
+              scroll={{ x: 1240 }}
               pagination={pagination}
-              scroll={{ x: 700 }}
-              columns={[
-                {
-                  title: '会话',
-                  render: (_, group) =>
-                    group.items[0].session_id || '无会话 ID',
-                },
-                {
-                  title: '终端',
-                  render: (_, group) =>
-                    group.items[0].hostname || group.items[0].endpoint_id,
-                },
-                {
-                  title: '本页事件数',
-                  render: (_, group) => group.items.length,
-                },
-                {
-                  title: '敏感类型',
-                  render: (_, group) => (
-                    <Space wrap>
-                      {[
-                        ...new Set(
-                          group.items.flatMap((item) => item.categories),
-                        ),
-                      ].map((c) => (
-                        <Tag key={c}>{categoryLabel(c)}</Tag>
-                      ))}
-                    </Space>
-                  ),
-                },
-              ]}
-              expandable={{
-                expandedRowRender: (group) => (
-                  <Table
-                    rowKey="event_id"
-                    columns={columns}
-                    dataSource={group.items}
-                    pagination={false}
-                    size="small"
-                    scroll={{ x: 1240 }}
-                  />
-                ),
+              rowClassName={(item) =>
+                item.event_id === selected?.event_id ? 'ev-table-selected' : ''
+              }
+              locale={{
+                emptyText: <Empty description="没有符合筛选条件的事件" />,
               }}
             />
-          </>
-        )}
-      </section>
+          ) : (
+            <>
+              <Typography.Text type="secondary">
+                仅聚合当前分页的事件；翻页可查看其他结果。不同终端的会话分别展示。
+              </Typography.Text>
+              <Table
+                rowKey="key"
+                dataSource={sessionRows}
+                loading={loading}
+                size={density}
+                pagination={pagination}
+                scroll={{ x: 700 }}
+                columns={[
+                  {
+                    title: '会话',
+                    render: (_, group) =>
+                      group.items[0].session_id || '无会话 ID',
+                  },
+                  {
+                    title: '终端',
+                    render: (_, group) =>
+                      group.items[0].hostname || group.items[0].endpoint_id,
+                  },
+                  {
+                    title: '本页事件数',
+                    render: (_, group) => group.items.length,
+                  },
+                  {
+                    title: '敏感类型',
+                    render: (_, group) => (
+                      <Space wrap>
+                        {[
+                          ...new Set(
+                            group.items.flatMap((item) => item.categories),
+                          ),
+                        ].map((c) => (
+                          <Tag key={c}>{categoryLabel(c)}</Tag>
+                        ))}
+                      </Space>
+                    ),
+                  },
+                ]}
+                expandable={{
+                  expandedRowRender: (group) => (
+                    <Table
+                      rowKey="event_id"
+                      columns={columns}
+                      dataSource={group.items}
+                      pagination={false}
+                      size="small"
+                      scroll={{ x: 1240 }}
+                    />
+                  ),
+                }}
+              />
+            </>
+          )}
+        </section>
 
-      <SensitiveEventDrawer
-        key={selected?.event_id ?? 'closed'}
-        event={selected}
-        onClose={() => setSelected(null)}
-        previous={
-          rows[
-            rows.findIndex((item) => item.event_id === selected?.event_id) - 1
-          ]
-        }
-        next={
-          rows[
-            rows.findIndex((item) => item.event_id === selected?.event_id) + 1
-          ]
-        }
-        onNavigate={setSelected}
-      />
-    </div>
+        <SensitiveEventDrawer
+          key={selected?.event_id ?? 'closed'}
+          event={selected}
+          onClose={() => setSelected(null)}
+          previous={
+            rows[
+              rows.findIndex((item) => item.event_id === selected?.event_id) - 1
+            ]
+          }
+          next={
+            rows[
+              rows.findIndex((item) => item.event_id === selected?.event_id) + 1
+            ]
+          }
+          onNavigate={setSelected}
+        />
+      </div>
+    </SecurityPage>
   );
 }
