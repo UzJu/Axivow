@@ -1,10 +1,7 @@
 import {
   ApartmentOutlined,
-  AppstoreOutlined,
-  CloudServerOutlined,
   ReloadOutlined,
   SearchOutlined,
-  WarningOutlined,
 } from '@ant-design/icons';
 import {
   Alert,
@@ -20,20 +17,19 @@ import {
   Tag,
   Tooltip,
   Typography,
-  theme,
 } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import {
   AssetVersionPanel,
   EndpointInventoryView,
   ProductTag,
-  StatTile,
 } from '@/components/AIInventory';
 import {
   permissionLabel,
   productName,
   scopeLabel,
 } from '@/components/AIInventory/model';
+import { SecurityPage, StatStrip } from '@/components/SecurityPage';
 import type { EndpointInventory } from '@/pages/endpoints/service';
 import { getEndpointInventory } from '@/pages/endpoints/service';
 import type { AssetDetail } from '@/services/ant-design-pro/api';
@@ -71,7 +67,6 @@ function productOptions(summary: McpSummary) {
 
 export default function MCPPage() {
   const { message } = App.useApp();
-  const { token } = theme.useToken();
   const [items, setItems] = useState<McpServerRow[]>([]);
   const [risks, setRisks] = useState<Record<string, McpServerRisk>>({});
   const [riskError, setRiskError] = useState('');
@@ -249,48 +244,40 @@ export default function MCPPage() {
   };
 
   return (
-    <>
-      <div className="inventory-heading">
-        <Typography.Title level={3}>MCP Server</Typography.Title>
-        <Typography.Text type="secondary">
-          一行一个 MCP Server；使用规模在服务端聚合，详情里再按终端分页查看。
-        </Typography.Text>
-      </div>
-      <div className="inventory-summary">
-        <StatTile
-          icon={<ApartmentOutlined />}
-          color="#722ed1"
-          label="MCP Server"
-          value={summary.servers}
-          unit="个"
-        />
-        <StatTile
-          icon={<CloudServerOutlined />}
-          color={token.colorPrimary}
-          label="使用终端"
-          value={summary.endpoints}
-          unit="台"
-        />
-        <StatTile
-          icon={<AppstoreOutlined />}
-          color="#3155d9"
-          label="AI 产品"
-          value={summary.products}
-          unit="个"
-        />
-        <StatTile
-          icon={<WarningOutlined />}
-          color={
-            summary.coverage > 0 ? token.colorError : token.colorTextTertiary
-          }
-          label="覆盖缺口"
-          value={summary.coverage}
-          unit="项"
-        />
-      </div>
-      <div className="inventory-caption inventory-muted inventory-summary-note">
-        MCP 以 Server 为单位计数；工具清单未采集时不做推断。
-      </div>
+    <SecurityPage
+      icon={<ApartmentOutlined />}
+      title="MCP Server"
+      subtitle="一行一个 MCP Server；使用规模在服务端聚合，详情里再按终端分页查看。"
+    >
+      <StatStrip
+        items={[
+          {
+            key: 'servers',
+            label: 'MCP Server',
+            value: summary.servers,
+            unit: '个',
+          },
+          {
+            key: 'endpoints',
+            label: '使用终端',
+            value: summary.endpoints,
+            unit: '台',
+          },
+          {
+            key: 'products',
+            label: 'AI 产品',
+            value: summary.products,
+            unit: '个',
+          },
+          {
+            key: 'coverage',
+            label: '覆盖缺口',
+            value: summary.coverage,
+            unit: '项',
+            note: summary.coverage > 0 ? '存在未采集的工具清单' : undefined,
+          },
+        ]}
+      />
       <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
         基于配置与清单的风险核对，不含代码级静态检测；未命中规则不代表安全。
         <Tooltip title="规则只读取已观测的审批状态、传输方式、启动命令、工具定义哈希和工具名；未覆盖工具描述语义、实现代码漏洞、实际调用行为、凭证与数据流和远程服务端实现。">
@@ -356,7 +343,8 @@ export default function MCPPage() {
         loading={loading}
         rowKey="asset_id"
         dataSource={items}
-        scroll={{ x: 1140 }}
+        size="small"
+        scroll={{ x: 1010 }}
         pagination={{
           current: page,
           pageSize: PAGE_SIZE,
@@ -372,7 +360,7 @@ export default function MCPPage() {
         columns={[
           {
             title: 'MCP Server',
-            width: 300,
+            width: 260,
             render: (_, row) => (
               <div className="mcp-cell">
                 <button
@@ -400,6 +388,7 @@ export default function MCPPage() {
           },
           {
             title: '使用规模',
+            width: 250,
             render: (_, row) => (
               <div className="mcp-usage">
                 <span className="mcp-usage-counts">
@@ -422,7 +411,7 @@ export default function MCPPage() {
           },
           {
             title: '工具清单',
-            width: 140,
+            width: 120,
             render: (_, row) => {
               const risk = risks[row.asset_id];
               if (!risk) {
@@ -458,7 +447,7 @@ export default function MCPPage() {
           },
           {
             title: '风险核对',
-            width: 160,
+            width: 150,
             render: (_, row) => {
               const risk = risks[row.asset_id];
               if (!risk) {
@@ -481,7 +470,7 @@ export default function MCPPage() {
           },
           {
             title: '观测 / 审批',
-            width: 170,
+            width: 150,
             render: (_, row) => (
               <Space size={6} wrap>
                 <span
@@ -500,7 +489,7 @@ export default function MCPPage() {
           },
           {
             title: '操作',
-            width: 90,
+            width: 80,
             render: (_, row) => (
               <Button size="small" onClick={() => openDetail(row)}>
                 使用明细
@@ -716,6 +705,6 @@ export default function MCPPage() {
           />
         )}
       </Drawer>
-    </>
+    </SecurityPage>
   );
 }
