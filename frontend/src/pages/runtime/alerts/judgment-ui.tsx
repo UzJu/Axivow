@@ -218,13 +218,17 @@ export function JudgmentTag({
   judgment,
   showScore = true,
   showFlags = true,
+  showShadow = true,
   showErrorCode = true,
+  compact = false,
   className,
 }: {
   judgment?: AlertJudgmentSummary | null;
   showScore?: boolean;
   showFlags?: boolean;
+  showShadow?: boolean;
   showErrorCode?: boolean;
+  compact?: boolean;
   className?: string;
 }) {
   const display = judgmentDisplay(judgment);
@@ -239,7 +243,9 @@ export function JudgmentTag({
       }}
     >
       <Tag color={display.color}>{display.label}</Tag>
-      {showFlags && display.shadow ? <Tag color="purple">影子</Tag> : null}
+      {showFlags && showShadow && display.shadow ? (
+        <Tag color="purple">影子</Tag>
+      ) : null}
       {showFlags && display.stale ? (
         <Tag color="gold">研判早于最近命中</Tag>
       ) : null}
@@ -250,8 +256,9 @@ export function JudgmentTag({
       ) : null}
       {showScore && display.hasVerdict && judgment ? (
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          风险 {judgment.risk_score} · 置信{' '}
-          {formatConfidence(judgment.confidence)}
+          {compact
+            ? `风险 ${judgment.risk_score}`
+            : `风险 ${judgment.risk_score} · 置信 ${formatConfidence(judgment.confidence)}`}
         </Typography.Text>
       ) : null}
     </span>

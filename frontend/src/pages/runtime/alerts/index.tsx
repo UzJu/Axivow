@@ -1,9 +1,11 @@
 import {
+  AlertOutlined,
   CloseCircleFilled,
   ExclamationCircleFilled,
   InfoCircleFilled,
   QuestionCircleOutlined,
   ReloadOutlined,
+  RightOutlined,
   WarningFilled,
 } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
@@ -12,16 +14,17 @@ import { Link, useModel, useSearchParams } from '@umijs/max';
 import { Alert, Button, Select, Tag, Tooltip, Typography } from 'antd';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { SecurityPage, StatStrip } from '@/components/SecurityPage';
 import { listEndpoints } from '@/services/ant-design-pro/api';
 import type { RuntimeAlert } from '@/services/axivow/alerts';
 import { listRuntimeAlerts } from '@/services/axivow/alerts';
 import AlertDetailDrawer from './detail-drawer';
-import { DetectionSourceTag, JudgmentTag } from './judgment-ui';
+import { JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
   alertSession,
   effectMeta,
-  formatAlertTime,
+  formatAlertTimeShort,
   resultMeta,
   scopeValue,
   severityMeta,
@@ -152,8 +155,10 @@ export default function RuntimeAlertsPage() {
   const judgmentColumn: ProColumns<RuntimeAlert> = {
     title: 'AI 研判',
     key: 'judgment',
-    width: 140,
-    render: (_, record) => <JudgmentTag judgment={record.judgment} />,
+    width: 120,
+    render: (_, record) => (
+      <JudgmentTag judgment={record.judgment} compact showShadow={false} />
+    ),
   };
 
   const columns: ProColumns<RuntimeAlert>[] = [
@@ -173,31 +178,46 @@ export default function RuntimeAlertsPage() {
     {
       title: '检测依据',
       key: 'detection_basis',
-      width: 220,
+      width: 260,
       render: (_, record) => {
         const detection = record.detection;
         const basis = detection?.basis_title ?? '—';
         const agent =
           agentProductLabel(scopeValue(record.scope, 'agent_product')) ||
           'Agent 未提供';
-        const hitObject = detection?.hit_object ?? record.evidence?.[0];
+        const meta = [
+          detection?.source_label,
+          detection?.category_label,
+          agent,
+          record.count > 1 ? `命中 ${record.count} 次` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
         return (
           <div className="alert-basis-cell">
-            <div className="alert-basis-cell__head">
-              <DetectionSourceTag detection={detection} />
-              {detection?.category_label ? (
-                <span className="alert-basis-cell__category">
-                  {detection.category_label}
-                </span>
-              ) : null}
-            </div>
             <span className="alert-basis-cell__title" title={basis}>
               {basis}
             </span>
-            <span className="alert-basis-cell__meta" title={hitObject}>
-              {agent}
-              {hitObject ? ` · ${hitObject}` : ''}
-              {record.count > 1 ? ` · 命中 ${record.count} 次` : ''}
+            <span className="alert-basis-cell__meta" title={meta}>
+              {detection?.source_label ? (
+                <span>{detection.source_label}</span>
+              ) : null}
+              {detection?.source_label && detection?.category_label
+                ? ' · '
+                : null}
+              {detection?.category_label ? (
+                <span>{detection.category_label}</span>
+              ) : null}
+              {detection?.source_label || detection?.category_label
+                ? ' · '
+                : null}
+              <span>{agent}</span>
+              {record.count > 1 ? (
+                <>
+                  {' · '}
+                  <span>命中 {record.count} 次</span>
+                </>
+              ) : null}
             </span>
           </div>
         );
@@ -206,7 +226,7 @@ export default function RuntimeAlertsPage() {
     {
       title: '端点',
       dataIndex: 'endpoint_id',
-      width: 120,
+      width: 140,
       render: (_, record) => {
         const endpointId = scopeValue(record.scope, 'endpoint_id');
         if (!endpointId) return '未提供';
@@ -223,7 +243,7 @@ export default function RuntimeAlertsPage() {
     {
       title: '会话',
       key: 'session',
-      width: 100,
+      width: 110,
       render: (_, record) => {
         const session = alertSession(record.scope);
         if (!session.id) {
@@ -254,8 +274,8 @@ export default function RuntimeAlertsPage() {
     {
       title: '最近出现',
       dataIndex: 'last_seen',
-      width: 130,
-      render: (_, record) => formatAlertTime(record.last_seen),
+      width: 100,
+      render: (_, record) => formatAlertTimeShort(record.last_seen),
     },
     {
       title: '状态',
@@ -263,24 +283,28 @@ export default function RuntimeAlertsPage() {
       width: 80,
       render: (_, record) => {
         const meta = statusMeta(record.status);
-        return <Tag color={meta.color}>{meta.label}</Tag>;
+        return (
+          <Tag color={meta.color} variant="outlined">
+            {meta.label}
+          </Tag>
+        );
       },
     },
     {
-      title: '详情',
+      title: '',
       key: 'actions',
-      width: 56,
+      width: 40,
       render: (_, record) => (
         <Button
-          type="link"
+          type="text"
           size="small"
+          icon={<RightOutlined />}
+          aria-label="详情"
           onClick={(event) => {
             event.stopPropagation();
             setSelected(record);
           }}
-        >
-          详情
-        </Button>
+        />
       ),
     },
   ];
@@ -292,52 +316,43 @@ export default function RuntimeAlertsPage() {
       : '没有符合条件的告警。';
 
   return (
-    <div className="alerts-page">
-      <header className="alerts-page__heading">
-        <div>
-          <h1>运行时告警</h1>
-          <p>聚焦风险、核查执行证据，并沿会话上下文完成调查与处置。</p>
-        </div>
+    <SecurityPage
+      icon={<AlertOutlined />}
+      title="运行时告警"
+      subtitle="聚焦风险、核查执行证据，并沿会话上下文完成调查与处置。"
+      actions={
         <Button icon={<ReloadOutlined />} loading={loading} onClick={refresh}>
-          刷新告警
+          刷新
         </Button>
-      </header>
-      <div className="alerts-page__metrics">
-        <div>
-          <span>筛选结果 · 告警总数</span>
-          <strong>{loading ? '—' : total}</strong>
-        </div>
-        <div>
-          <span>本页 · 待处理</span>
-          <strong>
-            {loading
-              ? '—'
-              : items.filter((item) => item.status === 'open').length}
-          </strong>
-        </div>
-        <div>
-          <span>本页 · 高危 / 严重</span>
-          <strong>
-            {loading
-              ? '—'
-              : items.filter((item) =>
-                  ['high', 'critical'].includes(item.severity),
-                ).length}
-          </strong>
-        </div>
-        <div>
-          <span>本页 · 关联端点</span>
-          <strong>
-            {loading
-              ? '—'
-              : new Set(
-                  items
-                    .map((item) => scopeValue(item.scope, 'endpoint_id'))
-                    .filter(Boolean),
-                ).size}
-          </strong>
-        </div>
-      </div>
+      }
+    >
+      <StatStrip
+        loading={loading}
+        items={[
+          { key: 'total', label: '筛选结果 · 告警总数', value: total },
+          {
+            key: 'open',
+            label: '本页 · 待处理',
+            value: items.filter((item) => item.status === 'open').length,
+          },
+          {
+            key: 'severe',
+            label: '本页 · 高危 / 严重',
+            value: items.filter((item) =>
+              ['high', 'critical'].includes(item.severity),
+            ).length,
+          },
+          {
+            key: 'endpoints',
+            label: '本页 · 关联端点',
+            value: new Set(
+              items
+                .map((item) => scopeValue(item.scope, 'endpoint_id'))
+                .filter(Boolean),
+            ).size,
+          },
+        ]}
+      />
       {error ? (
         <Alert
           type="error"
@@ -352,107 +367,111 @@ export default function RuntimeAlertsPage() {
         />
       ) : null}
 
-      <ProTable<RuntimeAlert>
-        headerTitle="告警队列"
-        size="middle"
-        rowClassName={(record) =>
-          record.alert_id === selected?.alert_id ? 'alerts-page__selected' : ''
-        }
-        rowKey="alert_id"
-        search={false}
-        options={{ reload: false, density: false, setting: false }}
-        loading={loading}
-        dataSource={items}
-        columns={columns}
-        scroll={{ x: canReadJudgment ? 1046 : 906 }}
-        tableLayout="fixed"
-        toolBarRender={() => [
-          endpointId ? (
-            <Tag
-              key="endpoint"
-              closable
-              onClose={() => {
-                setEndpointId(undefined);
+      <div className="alerts-table">
+        <ProTable<RuntimeAlert>
+          headerTitle="告警队列"
+          size="small"
+          rowClassName={(record) =>
+            record.alert_id === selected?.alert_id
+              ? 'alerts-page__selected'
+              : ''
+          }
+          rowKey="alert_id"
+          search={false}
+          options={{ reload: false, density: false, setting: false }}
+          loading={loading}
+          dataSource={items}
+          columns={columns}
+          scroll={{ x: canReadJudgment ? 1050 : 930 }}
+          tableLayout="fixed"
+          toolBarRender={() => [
+            endpointId ? (
+              <Tag
+                key="endpoint"
+                closable
+                onClose={() => {
+                  setEndpointId(undefined);
+                  setPage(1);
+                }}
+              >
+                终端：{endpointNames.get(endpointId) || endpointId}
+              </Tag>
+            ) : null,
+            sessionId ? (
+              <Tag
+                key="session"
+                closable
+                onClose={() => {
+                  setSessionId(undefined);
+                  setPage(1);
+                }}
+              >
+                会话：{sessionId}
+              </Tag>
+            ) : null,
+            <Select
+              key="status"
+              aria-label="告警状态"
+              allowClear
+              placeholder="全部状态"
+              value={status}
+              onChange={(value) => {
+                setStatus(value);
                 setPage(1);
               }}
-            >
-              终端：{endpointNames.get(endpointId) || endpointId}
-            </Tag>
-          ) : null,
-          sessionId ? (
-            <Tag
-              key="session"
-              closable
-              onClose={() => {
-                setSessionId(undefined);
+              options={triageStatusOptions()}
+              style={{ width: 150 }}
+            />,
+            <Select
+              key="severity"
+              aria-label="严重度"
+              allowClear
+              placeholder="全部严重度"
+              value={severity}
+              onChange={(value) => {
+                setSeverity(value);
                 setPage(1);
               }}
-            >
-              会话：{sessionId}
-            </Tag>
-          ) : null,
-          <Select
-            key="status"
-            aria-label="告警状态"
-            allowClear
-            placeholder="全部状态"
-            value={status}
-            onChange={(value) => {
-              setStatus(value);
-              setPage(1);
-            }}
-            options={triageStatusOptions()}
-            style={{ width: 150 }}
-          />,
-          <Select
-            key="severity"
-            aria-label="严重度"
-            allowClear
-            placeholder="全部严重度"
-            value={severity}
-            onChange={(value) => {
-              setSeverity(value);
-              setPage(1);
-            }}
-            options={severityOptions}
-            style={{ width: 150 }}
-          />,
-          <Button key="refresh" icon={<ReloadOutlined />} onClick={refresh}>
-            刷新
-          </Button>,
-        ]}
-        locale={{ emptyText }}
-        pagination={{
-          current: page,
-          pageSize,
-          total,
-          showSizeChanger: true,
-          pageSizeOptions: [10, 20, 50],
-          showTotal: (value) => `共 ${value} 条`,
-          onChange: (nextPage, nextSize) => {
-            if (nextSize !== pageSize) {
-              setPageSize(nextSize);
-              setPage(1);
-              return;
-            }
-            setPage(nextPage);
-          },
-        }}
-        onRow={(record) => ({
-          tabIndex: 0,
-          onClick: () => setSelected(record),
-          onKeyDown: (event) => {
-            if (
-              event.target === event.currentTarget &&
-              (event.key === 'Enter' || event.key === ' ')
-            ) {
-              event.preventDefault();
-              setSelected(record);
-            }
-          },
-          style: { cursor: 'pointer' },
-        })}
-      />
+              options={severityOptions}
+              style={{ width: 150 }}
+            />,
+            <Button key="refresh" icon={<ReloadOutlined />} onClick={refresh}>
+              刷新
+            </Button>,
+          ]}
+          locale={{ emptyText }}
+          pagination={{
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            pageSizeOptions: [10, 20, 50],
+            showTotal: (value) => `共 ${value} 条`,
+            onChange: (nextPage, nextSize) => {
+              if (nextSize !== pageSize) {
+                setPageSize(nextSize);
+                setPage(1);
+                return;
+              }
+              setPage(nextPage);
+            },
+          }}
+          onRow={(record) => ({
+            tabIndex: 0,
+            onClick: () => setSelected(record),
+            onKeyDown: (event) => {
+              if (
+                event.target === event.currentTarget &&
+                (event.key === 'Enter' || event.key === ' ')
+              ) {
+                event.preventDefault();
+                setSelected(record);
+              }
+            },
+            style: { cursor: 'pointer' },
+          })}
+        />
+      </div>
 
       <AlertDetailDrawer
         alert={selected}
@@ -463,6 +482,6 @@ export default function RuntimeAlertsPage() {
         onClose={() => setSelected(null)}
         onUpdated={handleUpdated}
       />
-    </div>
+    </SecurityPage>
   );
 }

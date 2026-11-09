@@ -17,14 +17,12 @@ import {
   Alert,
   App as AntApp,
   Button,
-  Col,
   Descriptions,
   Drawer,
   Flex,
   Form,
   Input,
   Modal,
-  Row,
   Select,
   Skeleton,
   Table,
@@ -40,9 +38,9 @@ import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   EmptyState,
-  MetricCard,
   SectionCard,
   SecurityPage,
+  StatStrip,
   StatusTag,
 } from '@/components/SecurityPage';
 import type {
@@ -573,58 +571,42 @@ export default function ActionsPage() {
         </Button>
       }
     >
-      <Row gutter={[16, 16]}>
-        <Col xs={24} sm={12} lg={6}>
-          <MetricCard
-            title="动作总数"
-            icon={<ThunderboltOutlined />}
-            color="#1677ff"
-            value={overview ? overview.total : '—'}
-            unit="条"
-            loading={overviewLoading}
-            error={overviewError || undefined}
-            footer={overviewFooter(
+      <StatStrip
+        loading={overviewLoading}
+        error={overviewError || undefined}
+        items={[
+          {
+            key: 'total',
+            label: '动作总数',
+            value: overview ? overview.total : '—',
+            unit: '条',
+            note: overviewFooter(
               overview ? `${overview.loaded} 条已加载` : '按动作列表分页统计',
-            )}
-          />
-        </Col>
-        <Col xs={24} sm={12} lg={6}>
-          <MetricCard
-            title="等待审批"
-            icon={<HourglassOutlined />}
-            color="#fa8c16"
-            value={overview ? overview.awaitingApproval : '—'}
-            unit="条"
-            loading={overviewLoading}
-            error={overviewError || undefined}
-            footer={overviewFooter('等待审批 · pending_approval')}
-          />
-        </Col>
-        <Col xs={24} sm={12} lg={6}>
-          <MetricCard
-            title="执行中"
-            icon={<SyncOutlined />}
-            color="#722ed1"
-            value={overview ? overview.executing : '—'}
-            unit="条"
-            loading={overviewLoading}
-            error={overviewError || undefined}
-            footer={overviewFooter('执行中 · executing')}
-          />
-        </Col>
-        <Col xs={24} sm={12} lg={6}>
-          <MetricCard
-            title="失败"
-            icon={<CloseCircleFilled />}
-            color="#ff4d4f"
-            value={overview ? overview.failed : '—'}
-            unit="条"
-            loading={overviewLoading}
-            error={overviewError || undefined}
-            footer={overviewFooter('失败 · failed')}
-          />
-        </Col>
-      </Row>
+            ),
+          },
+          {
+            key: 'pending',
+            label: '等待审批',
+            value: overview ? overview.awaitingApproval : '—',
+            unit: '条',
+            note: overviewFooter('等待审批 · pending_approval'),
+          },
+          {
+            key: 'executing',
+            label: '执行中',
+            value: overview ? overview.executing : '—',
+            unit: '条',
+            note: overviewFooter('执行中 · executing'),
+          },
+          {
+            key: 'failed',
+            label: '失败',
+            value: overview ? overview.failed : '—',
+            unit: '条',
+            note: overviewFooter('失败 · failed'),
+          },
+        ]}
+      />
 
       {overviewError ? (
         <Alert
@@ -710,13 +692,13 @@ export default function ActionsPage() {
         ) : null}
         <Table<ControlActionIntent>
           rowKey="id"
-          size="medium"
+          size="small"
           columns={columns}
           dataSource={rows}
           loading={loading}
           pagination={false}
           locale={{ emptyText }}
-          scroll={{ x: 1080 }}
+          scroll={{ x: 1040 }}
           onRow={(record) => ({
             onClick: () => openDetail(record),
             style: { cursor: 'pointer' },

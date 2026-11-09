@@ -2,12 +2,9 @@ import {
   ApartmentOutlined,
   ArrowRightOutlined,
   ClockCircleOutlined,
-  DeploymentUnitOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
-  StopOutlined,
-  TeamOutlined,
 } from '@ant-design/icons';
 import { useModel } from '@umijs/max';
 import {
@@ -28,7 +25,6 @@ import {
   Tag,
   Tooltip,
   Typography,
-  theme,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import type { Dayjs } from 'dayjs';
@@ -36,9 +32,9 @@ import dayjs from 'dayjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   EmptyState,
-  MetricCard,
   SectionCard,
   SecurityPage,
+  StatStrip,
   StatusTag,
 } from '@/components/SecurityPage';
 import type {
@@ -92,7 +88,6 @@ const activeOptions = [
 
 export default function DelegationsPage() {
   const { message } = AntApp.useApp();
-  const { token } = theme.useToken();
   const { styles } = useStyles();
   const { initialState } = useModel('@@initialState');
   const canWrite = (initialState?.currentUser?.permissions ?? []).includes(
@@ -412,60 +407,40 @@ export default function DelegationsPage() {
         </>
       }
     >
-      <Row gutter={[16, 16]}>
-        <Col xs={24} sm={12} xl={6}>
-          <MetricCard
-            title="有效委派"
-            value={activeCount}
-            unit="条"
-            icon={<DeploymentUnitOutlined />}
-            color={token.colorSuccess}
-            loading={loading}
-            error={error || undefined}
-            footer={<span>共 {items.length} 条委派记录</span>}
-          />
-        </Col>
-        <Col xs={24} sm={12} xl={6}>
-          <MetricCard
-            title={`即将过期（${EXPIRING_DAYS} 天）`}
-            value={expiringCount}
-            unit="条"
-            icon={<ClockCircleOutlined />}
-            color={token.colorWarning}
-            loading={loading}
-            error={error || undefined}
-            footer={<span>未来 {EXPIRING_DAYS} 天内到期</span>}
-          />
-        </Col>
-        <Col xs={24} sm={12} xl={6}>
-          <MetricCard
-            title="已撤销"
-            value={revokedCount}
-            unit="条"
-            icon={<StopOutlined />}
-            color={token.colorError}
-            loading={loading}
-            error={error || undefined}
-            footer={<span>撤销后下游子委派同时失效</span>}
-          />
-        </Col>
-        <Col xs={24} sm={12} xl={6}>
-          <MetricCard
-            title="涉及 Agent"
-            value={items.length ? agentCount : '—'}
-            unit="个"
-            icon={<TeamOutlined />}
-            color={token.colorPrimary}
-            loading={loading}
-            error={error || undefined}
-            footer={
-              <span>
-                {items.length ? '父、子 Agent 去重统计' : '暂无委派数据'}
-              </span>
-            }
-          />
-        </Col>
-      </Row>
+      <StatStrip
+        loading={loading}
+        error={error || undefined}
+        items={[
+          {
+            key: 'active',
+            label: '有效委派',
+            value: activeCount,
+            unit: '条',
+            note: `共 ${items.length} 条委派记录`,
+          },
+          {
+            key: 'expiring',
+            label: `即将过期（${EXPIRING_DAYS} 天）`,
+            value: expiringCount,
+            unit: '条',
+            note: `未来 ${EXPIRING_DAYS} 天内到期`,
+          },
+          {
+            key: 'revoked',
+            label: '已撤销',
+            value: revokedCount,
+            unit: '条',
+            note: '撤销后下游子委派同时失效',
+          },
+          {
+            key: 'agents',
+            label: '涉及 Agent',
+            value: items.length ? agentCount : '—',
+            unit: '个',
+            note: items.length ? '父、子 Agent 去重统计' : '暂无委派数据',
+          },
+        ]}
+      />
 
       {error ? (
         <Alert

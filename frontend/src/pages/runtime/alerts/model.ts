@@ -1,8 +1,5 @@
 import dayjs from 'dayjs';
-import type {
-  RuntimeAlert,
-  RuntimeAlertScope,
-} from '@/services/axivow/alerts';
+import type { RuntimeAlert, RuntimeAlertScope } from '@/services/axivow/alerts';
 
 export type AlertMeta = {
   label: string;
@@ -259,6 +256,13 @@ export function formatAlertTime(value?: string) {
   if (!value) return '—';
   const time = dayjs(value);
   return time.isValid() ? time.format('YYYY-MM-DD HH:mm:ss') : value;
+}
+
+/** 列表用短时间，减少行高；完整时间仍在详情中。 */
+export function formatAlertTimeShort(value?: string) {
+  if (!value) return '—';
+  const time = dayjs(value);
+  return time.isValid() ? time.format('MM-DD HH:mm') : value;
 }
 
 /**

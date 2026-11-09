@@ -1,18 +1,13 @@
 import {
   AuditOutlined,
   ClockCircleOutlined,
-  FieldTimeOutlined,
-  HourglassOutlined,
-  LineChartOutlined,
   ReloadOutlined,
-  StopOutlined,
 } from '@ant-design/icons';
 import { Link, useModel, useSearchParams } from '@umijs/max';
 import {
   Alert,
   App as AntApp,
   Button,
-  Col,
   Descriptions,
   Drawer,
   Flex,
@@ -20,7 +15,6 @@ import {
   Input,
   InputNumber,
   Modal,
-  Row,
   Select,
   Table,
   Tooltip,
@@ -32,9 +26,9 @@ import dayjs from 'dayjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   EmptyState,
-  MetricCard,
   SectionCard,
   SecurityPage,
+  StatStrip,
   StatusTag,
 } from '@/components/SecurityPage';
 import type {
@@ -401,7 +395,7 @@ export default function ApprovalsPage() {
     {
       title: '请求 ID',
       key: 'id',
-      width: 160,
+      width: 150,
       render: (_, record) => (
         <Tooltip title={record.id}>
           <span className={styles.mono}>{shortId(record.id, 12)}</span>
@@ -424,7 +418,7 @@ export default function ApprovalsPage() {
     {
       title: '目标',
       key: 'target',
-      width: 190,
+      width: 180,
       render: (_, record) => (
         <div className={styles.cellStack}>
           <span>
@@ -439,7 +433,7 @@ export default function ApprovalsPage() {
     {
       title: '申请人',
       key: 'requested_by',
-      width: 150,
+      width: 140,
       render: (_, record) => (
         <Tooltip title={record.requested_by}>
           <span className={styles.mono}>
@@ -654,84 +648,47 @@ export default function ApprovalsPage() {
         </Button>
       }
     >
-      <Row gutter={[16, 16]}>
-        <Col xs={24} sm={12} lg={8} xxl={4}>
-          <MetricCard
-            title="待审批请求"
-            icon={<HourglassOutlined />}
-            color="#fa8c16"
-            value={metrics ? metrics.pending : '—'}
-            unit="条"
-            loading={metricsLoading}
-            error={metricsError || undefined}
-            footer={<span>统计窗口：{windowLabel} · 不受 since 限制</span>}
-          />
-        </Col>
-        <Col xs={24} sm={12} lg={8} xxl={5}>
-          <MetricCard
-            title="最老待审批时长"
-            icon={<ClockCircleOutlined />}
-            color="#faad14"
-            value={formatDurationSeconds(metrics?.oldest_pending_age_seconds)}
-            loading={metricsLoading}
-            error={metricsError || undefined}
-            footer={
-              <span>
-                {metrics?.pending
-                  ? '最老未过期待审批请求距今'
-                  : '当前没有待审批请求'}
-              </span>
-            }
-          />
-        </Col>
-        <Col xs={24} sm={12} lg={8} xxl={4}>
-          <MetricCard
-            title="审批延迟 p50"
-            icon={<LineChartOutlined />}
-            color="#1677ff"
-            value={formatDurationSeconds(metrics?.latency_p50_seconds)}
-            loading={metricsLoading}
-            error={metricsError || undefined}
-            footer={
-              <span>
-                样本 {metrics?.latency_samples ?? '—'} · created → decided
-              </span>
-            }
-          />
-        </Col>
-        <Col xs={24} sm={12} lg={8} xxl={4}>
-          <MetricCard
-            title="审批延迟 p95"
-            icon={<FieldTimeOutlined />}
-            color="#722ed1"
-            value={formatDurationSeconds(metrics?.latency_p95_seconds)}
-            loading={metricsLoading}
-            error={metricsError || undefined}
-            footer={
-              <span>
-                样本 {metrics?.latency_samples ?? '—'} · 长尾延迟需关注
-              </span>
-            }
-          />
-        </Col>
-        <Col xs={24} sm={12} lg={8} xxl={5}>
-          <MetricCard
-            title="拒绝比例"
-            icon={<StopOutlined />}
-            color="#ff4d4f"
-            value={formatRatioPercent(metrics?.denied_ratio)}
-            loading={metricsLoading}
-            error={metricsError || undefined}
-            footer={
-              <span>
-                {metrics
-                  ? `${metrics.denied} 拒绝 / ${metrics.decided} 已决定`
-                  : '暂无已决定请求'}
-              </span>
-            }
-          />
-        </Col>
-      </Row>
+      <StatStrip
+        loading={metricsLoading}
+        error={metricsError || undefined}
+        items={[
+          {
+            key: 'pending',
+            label: '待审批请求',
+            value: metrics ? metrics.pending : '—',
+            unit: '条',
+            note: `统计窗口：${windowLabel}`,
+          },
+          {
+            key: 'oldest',
+            label: '最老待审批时长',
+            value: formatDurationSeconds(metrics?.oldest_pending_age_seconds),
+            note: metrics?.pending
+              ? '最老未过期请求距今'
+              : '当前没有待审批请求',
+          },
+          {
+            key: 'p50',
+            label: '审批延迟 p50',
+            value: formatDurationSeconds(metrics?.latency_p50_seconds),
+            note: `样本 ${metrics?.latency_samples ?? '—'} · created → decided`,
+          },
+          {
+            key: 'p95',
+            label: '审批延迟 p95',
+            value: formatDurationSeconds(metrics?.latency_p95_seconds),
+            note: `样本 ${metrics?.latency_samples ?? '—'} · 长尾需关注`,
+          },
+          {
+            key: 'denied',
+            label: '拒绝比例',
+            value: formatRatioPercent(metrics?.denied_ratio),
+            note: metrics
+              ? `${metrics.denied} 拒绝 / ${metrics.decided} 已决定`
+              : '暂无已决定请求',
+          },
+        ]}
+      />
 
       {metricsError ? (
         <Alert
@@ -814,13 +771,13 @@ export default function ApprovalsPage() {
       >
         <Table<ApprovalRequest>
           rowKey="id"
-          size="medium"
+          size="small"
           columns={columns}
           dataSource={rows}
           loading={loading}
           pagination={false}
           locale={{ emptyText }}
-          scroll={{ x: 1080 }}
+          scroll={{ x: 1056 }}
           onRow={(record) => ({
             onClick: () => setSelected(record),
             style: { cursor: 'pointer' },
