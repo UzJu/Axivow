@@ -529,22 +529,17 @@ export default function ApprovalsPage() {
     if (!selected) return null;
     if (selected.status !== 'pending') {
       return (
-        <Alert
-          type="info"
-          showIcon
-          title={`该请求已处理：${selectedMeta?.label ?? selected.status}`}
-          description="已处理的请求不能再次批准或拒绝。若 grant 仍未消费，可在下方撤销 grant。"
-        />
+        <Typography.Text type="secondary" style={{ display: 'block' }}>
+          该请求已处理（{selectedMeta?.label ?? selected.status}
+          ），不能再次审批；如 grant 未消费，可在下方撤销。
+        </Typography.Text>
       );
     }
     if (!canGrant) {
       return (
-        <Alert
-          type="info"
-          showIcon
-          title="当前账号没有审批权限"
-          description="批准或拒绝需要 approvals:grant；按钮不可见只是界面约束，Backend 始终重新校验权限。"
-        />
+        <Typography.Text type="secondary" style={{ display: 'block' }}>
+          当前账号缺少 approvals:grant，无法审批该请求。
+        </Typography.Text>
       );
     }
     if (isSelfRequest) {
@@ -560,12 +555,12 @@ export default function ApprovalsPage() {
     return (
       <div className={styles.decisionPanel}>
         {alreadyApproved ? (
-          <Alert
-            type="info"
-            showIcon
-            title="你已批准过该请求"
-            description="不能重复批准；仍需其他审批人完成剩余审批，但你仍可以拒绝该请求。"
-          />
+          <Typography.Text
+            type="warning"
+            style={{ display: 'block', marginBottom: 12 }}
+          >
+            你已批准过该请求，仍需其他审批人完成剩余审批；你仍可以拒绝。
+          </Typography.Text>
         ) : null}
         <Form<DecisionFormValues>
           form={decisionForm}

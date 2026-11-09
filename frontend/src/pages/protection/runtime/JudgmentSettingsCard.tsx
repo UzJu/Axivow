@@ -317,13 +317,6 @@ export default function JudgmentSettingsCard({
         <Divider orientation="horizontal" plain>
           AI 语义全链路检测
         </Divider>
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 12 }}
-          title="检测以家族级 AI findings 为主"
-          description="一次模型调用基于规范化事实、会话图、语义状态与覆盖率输出 0..N 个家族结论。shadow 只记录不影响告警；primary 才进入现有研判与执行链路。覆盖率不足时不会判为安全。"
-        />
         <Space wrap size="large" align="start">
           <Form.Item
             name="semantic_detection_enabled"
@@ -441,13 +434,6 @@ export default function JudgmentSettingsCard({
         <Divider orientation="horizontal" plain>
           会话记忆
         </Divider>
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 12 }}
-          title="会话记忆只用于长会话上下文"
-          description="关闭后不采集记忆，也不提供会话记忆 API；已采集的派生数据按保留策略清理。"
-        />
         <Space wrap size="large" align="start">
           <Form.Item
             name={['session_memory', 'enabled']}
@@ -479,25 +465,19 @@ export default function JudgmentSettingsCard({
         <Divider orientation="horizontal" plain>
           语义摘要
         </Divider>
-        <Alert
-          type={summaryAllowed ? 'info' : 'warning'}
-          showIcon
-          style={{ marginBottom: 12 }}
-          title={
-            summaryAllowed
-              ? '摘要只作为索引'
-              : memoryEnabled
-                ? '先启用脱敏摘录'
-                : '先启用会话记忆'
-          }
-          description={
-            summaryAllowed
-              ? '摘要由 Worker 异步生成，claim 必须回查原始事件；摘要不能单独触发恶意或阻断结论。'
-              : memoryEnabled
+        {!summaryAllowed ? (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 12 }}
+            title={memoryEnabled ? '先启用脱敏摘录' : '先启用会话记忆'}
+            description={
+              memoryEnabled
                 ? '内容采集策略为 metadata_only 时不生成语义摘要；保存时会自动关闭摘要。'
                 : '未启用会话记忆时不能生成语义摘要；保存时会自动关闭摘要。'
-          }
-        />
+            }
+          />
+        ) : null}
         <Space wrap size="large" align="start">
           <Form.Item
             name={['session_memory', 'summary', 'enabled']}
