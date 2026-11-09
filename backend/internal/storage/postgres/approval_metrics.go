@@ -59,7 +59,7 @@ ORDER BY approver_role NULLS LAST`, orgID, now)
 	for rows.Next() {
 		var role *string
 		var count int
-		var oldest time.Time
+		var oldest *time.Time
 		if err := rows.Scan(&role, &count, &oldest); err != nil {
 			rows.Close()
 			return approval.MetricsAggregate{}, err
@@ -69,8 +69,10 @@ ORDER BY approver_role NULLS LAST`, orgID, now)
 			target = group(*role)
 		}
 		target.Pending = count
-		value := oldest.UTC()
-		target.OldestPendingAt = &value
+		if oldest != nil {
+			value := oldest.UTC()
+			target.OldestPendingAt = &value
+		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
