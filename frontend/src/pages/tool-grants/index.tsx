@@ -1,11 +1,8 @@
 import {
-  AppstoreOutlined,
   ClockCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
-  SafetyCertificateOutlined,
   SearchOutlined,
-  StopOutlined,
   ToolOutlined,
 } from '@ant-design/icons';
 import { useModel } from '@umijs/max';
@@ -27,7 +24,6 @@ import {
   Tag,
   Tooltip,
   Typography,
-  theme,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import type { Dayjs } from 'dayjs';
@@ -35,9 +31,9 @@ import dayjs from 'dayjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   EmptyState,
-  MetricCard,
   SectionCard,
   SecurityPage,
+  StatStrip,
   StatusTag,
 } from '@/components/SecurityPage';
 import type {
@@ -106,7 +102,6 @@ const activeOptions = [
 
 export default function ToolGrantsPage() {
   const { message } = AntApp.useApp();
-  const { token } = theme.useToken();
   const { styles } = useStyles();
   const { initialState } = useModel('@@initialState');
   const canWrite = (initialState?.currentUser?.permissions ?? []).includes(
@@ -202,7 +197,16 @@ export default function ToolGrantsPage() {
   }, [principalQuery, productFilter, effectFilter, activeFilter, items.length]);
 
   const expiryCell = (grant: ToolGrant) => {
-    if (grant.revoked_at) return <StatusTag status="default" label="已撤销" />;
+    if (grant.revoked_at) {
+      return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <StatusTag status="default" label="已撤销" />
+          <span className={styles.mono}>
+            撤销于 {formatTime(grant.revoked_at)}
+          </span>
+        </div>
+      );
+    }
     if (!grant.expires_at) return <span className={styles.mono}>永久</span>;
     const expires = dayjs(grant.expires_at);
     if (!expires.isAfter(dayjs())) {
@@ -226,7 +230,7 @@ export default function ToolGrantsPage() {
       title: 'Principal',
       dataIndex: 'principal_id',
       key: 'principal',
-      width: 240,
+      width: 200,
       render: (_, grant) => (
         <div className={styles.principal}>
           <Tag
@@ -250,7 +254,7 @@ export default function ToolGrantsPage() {
       title: '产品',
       dataIndex: 'product',
       key: 'product',
-      width: 130,
+      width: 110,
       ellipsis: true,
       render: (value: string) => <span className={styles.mono}>{value}</span>,
     },
@@ -258,7 +262,7 @@ export default function ToolGrantsPage() {
       title: '工具 / MCP',
       dataIndex: 'tool_pattern',
       key: 'tool_pattern',
-      width: 220,
+      width: 180,
       render: (value: string) => (
         <Tooltip title={value}>
           <span className={`${styles.mono} ${styles.truncate}`}>{value}</span>
@@ -269,7 +273,7 @@ export default function ToolGrantsPage() {
       title: '允许动作',
       dataIndex: 'allowed_actions',
       key: 'allowed_actions',
-      width: 220,
+      width: 160,
       render: (actions: string[]) => (
         <div className={styles.tags}>
           {actions.length === 0 ? (
@@ -288,7 +292,7 @@ export default function ToolGrantsPage() {
       title: '效果',
       dataIndex: 'effect',
       key: 'effect',
-      width: 100,
+      width: 90,
       render: (effect: ToolGrantEffect) => (
         <StatusTag
           status={effect === 'deny' ? 'error' : 'success'}
@@ -300,7 +304,7 @@ export default function ToolGrantsPage() {
       title: '来源',
       dataIndex: 'source',
       key: 'source',
-      width: 100,
+      width: 90,
       render: (source: string) => (
         <Tag
           color={
@@ -319,20 +323,8 @@ export default function ToolGrantsPage() {
       title: '过期时间',
       dataIndex: 'expires_at',
       key: 'expires_at',
-      width: 190,
-      render: (_, grant) => expiryCell(grant),
-    },
-    {
-      title: '撤销时间',
-      dataIndex: 'revoked_at',
-      key: 'revoked_at',
       width: 160,
-      render: (value?: string | null) =>
-        value ? (
-          <span className={styles.mono}>{formatTime(value)}</span>
-        ) : (
-          <span>—</span>
-        ),
+      render: (_, grant) => expiryCell(grant),
     },
   ];
 
@@ -470,64 +462,40 @@ export default function ToolGrantsPage() {
         </>
       }
     >
-      <Row gutter={[16, 16]}>
-        <Col xs={24} sm={12} xl={6}>
-          <MetricCard
-            title="有效授权"
-            value={activeCount}
-            unit="条"
-            icon={<SafetyCertificateOutlined />}
-            color={token.colorSuccess}
-            loading={loading}
-            error={error || undefined}
-            footer={
-              <span>
-                允许 {allowCount} · 拒绝 {denyCount}
-              </span>
-            }
-          />
-        </Col>
-        <Col xs={24} sm={12} xl={6}>
-          <MetricCard
-            title={`即将过期（${EXPIRING_DAYS} 天）`}
-            value={expiringCount}
-            unit="条"
-            icon={<ClockCircleOutlined />}
-            color={token.colorWarning}
-            loading={loading}
-            error={error || undefined}
-            footer={<span>未来 {EXPIRING_DAYS} 天内到期</span>}
-          />
-        </Col>
-        <Col xs={24} sm={12} xl={6}>
-          <MetricCard
-            title="deny 授权"
-            value={denyCount}
-            unit="条"
-            icon={<StopOutlined />}
-            color={token.colorError}
-            loading={loading}
-            error={error || undefined}
-            footer={<span>显式拒绝优先于 allow</span>}
-          />
-        </Col>
-        <Col xs={24} sm={12} xl={6}>
-          <MetricCard
-            title="覆盖产品"
-            value={items.length ? productCount : '—'}
-            unit="个"
-            icon={<AppstoreOutlined />}
-            color={token.colorPrimary}
-            loading={loading}
-            error={error || undefined}
-            footer={
-              <span>
-                {items.length ? `来自 ${items.length} 条授权` : '暂无授权数据'}
-              </span>
-            }
-          />
-        </Col>
-      </Row>
+      <StatStrip
+        loading={loading}
+        error={error || undefined}
+        items={[
+          {
+            key: 'active',
+            label: '有效授权',
+            value: activeCount,
+            unit: '条',
+            note: `允许 ${allowCount} · 拒绝 ${denyCount}`,
+          },
+          {
+            key: 'expiring',
+            label: `即将过期（${EXPIRING_DAYS} 天）`,
+            value: expiringCount,
+            unit: '条',
+            note: `未来 ${EXPIRING_DAYS} 天内到期`,
+          },
+          {
+            key: 'deny',
+            label: 'deny 授权',
+            value: denyCount,
+            unit: '条',
+            note: '显式拒绝优先于 allow',
+          },
+          {
+            key: 'products',
+            label: '覆盖产品',
+            value: items.length ? productCount : '—',
+            unit: '个',
+            note: items.length ? `来自 ${items.length} 条授权` : '暂无授权数据',
+          },
+        ]}
+      />
 
       {error ? (
         <Alert
@@ -590,7 +558,7 @@ export default function ToolGrantsPage() {
           loading={loading}
           columns={columns}
           dataSource={filtered}
-          scroll={{ x: 1400 }}
+          scroll={{ x: 1066 }}
           pagination={{
             pageSize: 10,
             current: page,

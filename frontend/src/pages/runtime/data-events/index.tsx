@@ -8,7 +8,6 @@ import {
   Popover,
   Segmented,
   Space,
-  Statistic,
   Table,
   Tag,
   Typography,
@@ -16,6 +15,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { StatStrip } from '@/components/SecurityPage';
 import type {
   SensitiveEvent,
   SensitiveEventPage,
@@ -321,11 +321,14 @@ export default function SensitiveEventsPage() {
         </div>
       </header>
 
-      <div className="ev-metrics">
-        <Statistic title="匹配事件数" value={data.total} />
-        <Statistic title="改写已执行" value={rewriteCount} />
-        <Statistic title="涉及分类" value={categoryCount} />
-      </div>
+      <StatStrip
+        loading={loading && !data.total}
+        items={[
+          { key: 'total', label: '匹配事件数', value: data.total },
+          { key: 'rewrite', label: '改写已执行', value: rewriteCount },
+          { key: 'categories', label: '涉及分类', value: categoryCount },
+        ]}
+      />
 
       <section className="ev-toolbar" aria-label="筛选敏感数据事件">
         <div className="ev-toolbar__row">

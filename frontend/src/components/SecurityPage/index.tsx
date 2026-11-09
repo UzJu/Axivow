@@ -24,7 +24,7 @@ const useStyles = createStyles(({ token, css }) => {
     page: css`
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 12px;
       padding-bottom: 24px;
     `,
     header: css`
@@ -44,13 +44,13 @@ const useStyles = createStyles(({ token, css }) => {
     headerIcon: css`
       display: grid;
       place-items: center;
-      width: 46px;
-      height: 46px;
-      border-radius: 12px;
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
       color: ${token.colorPrimary};
       background: ${token.colorPrimaryBg};
       border: 1px solid ${token.colorPrimaryBorder};
-      font-size: 24px;
+      font-size: 20px;
       flex: none;
     `,
     headerText: css`
@@ -58,7 +58,7 @@ const useStyles = createStyles(({ token, css }) => {
     `,
     title: css`
       margin: 0;
-      font-size: 22px;
+      font-size: 20px;
       font-weight: 600;
       line-height: 1.25;
       color: ${token.colorTextHeading};
@@ -219,6 +219,54 @@ const useStyles = createStyles(({ token, css }) => {
       gap: 16px;
       min-width: 0;
     `,
+    statStrip: css`
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 1px;
+      overflow: hidden;
+      border: 1px solid ${hairline};
+      border-radius: ${token.borderRadiusLG}px;
+      background: ${hairline};
+    `,
+    statItem: css`
+      min-width: 0;
+      padding: 12px 16px;
+      background: ${token.colorBgContainer};
+    `,
+    statLabel: css`
+      overflow: hidden;
+      font-size: 12px;
+      line-height: 1.4;
+      color: ${token.colorTextSecondary};
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    `,
+    statValueRow: css`
+      display: flex;
+      align-items: baseline;
+      gap: 4px;
+      min-height: 28px;
+      margin-top: 2px;
+    `,
+    statValue: css`
+      font-size: 22px;
+      font-weight: 600;
+      line-height: 1.2;
+      color: ${token.colorTextHeading};
+      font-variant-numeric: tabular-nums;
+    `,
+    statUnit: css`
+      font-size: 12px;
+      color: ${token.colorTextTertiary};
+    `,
+    statNote: css`
+      overflow: hidden;
+      margin-top: 2px;
+      font-size: 12px;
+      color: ${token.colorTextTertiary};
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    `,
     emptyState: css`
       display: flex;
       flex-direction: column;
@@ -359,6 +407,61 @@ export function MetricCard({
   );
 }
 
+export type StatStripItem = {
+  key: string;
+  label: ReactNode;
+  value: ReactNode;
+  unit?: ReactNode;
+  note?: ReactNode;
+  loading?: boolean;
+};
+
+export type StatStripProps = {
+  items: StatStripItem[];
+  loading?: boolean;
+  error?: ReactNode;
+};
+
+/** 紧凑指标条：一屏内并列展示 4–6 个关键数值，避免大卡片挤占列表首屏。 */
+export function StatStrip({ items, loading, error }: StatStripProps) {
+  const { styles } = useStyles();
+  return (
+    <div className={styles.statStrip}>
+      {items.map((item) => {
+        const itemLoading = loading || item.loading;
+        return (
+          <div className={styles.statItem} key={item.key}>
+            <div className={styles.statLabel}>{item.label}</div>
+            <div className={styles.statValueRow}>
+              {itemLoading ? (
+                <Skeleton.Button active size="small" style={{ width: 56 }} />
+              ) : (
+                <span className={styles.statValue}>
+                  {error ? '—' : item.value}
+                </span>
+              )}
+              {item.unit ? (
+                <span className={styles.statUnit}>{item.unit}</span>
+              ) : null}
+            </div>
+            <div className={styles.statNote}>
+              {error ? '数据不可用' : item.note}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function renderEmpty(empty: ReactNode) {
+  if (empty === true) return <EmptyState description="暂无数据" />;
+  if (typeof empty === 'string' || typeof empty === 'number') {
+    return <EmptyState description={empty} />;
+  }
+  return empty;
+}
+
 export type SectionCardProps = {
   title: ReactNode;
   subtitle?: ReactNode;
@@ -368,14 +471,6 @@ export type SectionCardProps = {
   children?: ReactNode;
   className?: string;
 };
-
-function renderEmpty(empty: ReactNode) {
-  if (empty === true) return <EmptyState description="暂无数据" />;
-  if (typeof empty === 'string' || typeof empty === 'number') {
-    return <EmptyState description={empty} />;
-  }
-  return empty;
-}
 
 export function SectionCard({
   title,
