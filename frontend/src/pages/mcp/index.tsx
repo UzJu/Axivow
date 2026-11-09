@@ -18,6 +18,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
   theme,
 } from 'antd';
@@ -290,13 +291,12 @@ export default function MCPPage() {
       <div className="inventory-caption inventory-muted inventory-summary-note">
         MCP 以 Server 为单位计数；工具清单未采集时不做推断。
       </div>
-      <Alert
-        type="info"
-        showIcon
-        title="基于配置与清单的风险核对，不是代码级静态检测。"
-        description="规则只读取已观测的审批状态、传输方式、启动命令、工具定义哈希和工具名；不读取工具描述原文、不执行工具、不做代码审计。未覆盖：工具描述语义、实现代码漏洞、实际调用行为、凭证与数据流、远程服务端实现。「观察中」「已批准」或「未命中规则」都不代表安全。"
-        style={{ marginBottom: 12 }}
-      />
+      <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
+        基于配置与清单的风险核对，不含代码级静态检测；未命中规则不代表安全。
+        <Tooltip title="规则只读取已观测的审批状态、传输方式、启动命令、工具定义哈希和工具名；未覆盖工具描述语义、实现代码漏洞、实际调用行为、凭证与数据流和远程服务端实现。">
+          <span style={{ marginInlineStart: 8, cursor: 'help' }}>检测口径</span>
+        </Tooltip>
+      </Typography.Paragraph>
       <Space wrap className="inventory-filters">
         <Input
           aria-label="搜索 MCP Server"

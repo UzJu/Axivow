@@ -22,6 +22,7 @@ import {
   Tag,
   Tooltip,
   Tree,
+  Typography,
   type TreeDataNode,
 } from 'antd';
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
@@ -779,7 +780,7 @@ export default function AstExplorer({
           <Skeleton active paragraph={{ rows: 6 }} />
         ) : status === 'unsupported' ? (
           <Alert
-            type="info"
+            type="warning"
             showIcon
             title="暂不支持 AST 浏览"
             description={
@@ -788,19 +789,13 @@ export default function AstExplorer({
             }
           />
         ) : status === 'notfound' ? (
-          <Alert
-            type="info"
-            showIcon
-            title="未找到该文件的 AST 数据"
-            description="文件可能不在归档内、已被截断，或本次检测未执行 AST 分析。"
-          />
+          <Typography.Paragraph type="secondary">
+            未找到该文件的 AST 数据。文件可能不在归档内、已被截断，或本次检测未执行 AST 分析。
+          </Typography.Paragraph>
         ) : status === 'empty' ? (
-          <Alert
-            type="info"
-            showIcon
-            title="暂无可展示的 AST 节点"
-            description="该文件没有可用的语法结构数据（可能为空文件，或只有注释/空白）。"
-          />
+          <Typography.Paragraph type="secondary">
+            暂无可展示的 AST 节点。该文件没有可用的语法结构数据（可能为空文件，或只有注释/空白）。
+          </Typography.Paragraph>
         ) : status === 'error' ? (
           <Alert
             type="warning"
@@ -831,7 +826,7 @@ export default function AstExplorer({
             </ul>
             {ast.truncated && (
               <Alert
-                type="info"
+                type="warning"
                 showIcon
                 title="AST 子图已截断，仅展示围绕定位节点的部分结构"
                 description={

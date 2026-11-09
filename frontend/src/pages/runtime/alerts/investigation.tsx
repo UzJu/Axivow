@@ -111,7 +111,7 @@ export default function AlertInvestigation({ alert }: { alert: RuntimeAlert }) {
       )}
       {!sessionId && (
         <Alert
-          type="info"
+          type="warning"
           showIcon
           title="未关联内部会话"
           description="该告警未上报内部会话 ID，无法加载执行链。原生会话 ID 不用于替代关联。"
@@ -196,7 +196,7 @@ export default function AlertInvestigation({ alert }: { alert: RuntimeAlert }) {
         </div>
         {trace?.events_truncated && (
           <Alert
-            type="info"
+            type="warning"
             title={`当前仅展示 ${trace.events.length} / ${trace.event_total ?? '未知'} 条会话事件；证据引用可单独加载。`}
           />
         )}
@@ -268,9 +268,7 @@ export default function AlertInvestigation({ alert }: { alert: RuntimeAlert }) {
       <section className="alert-drawer__section">
         <h3>关联策略决策</h3>
         <Table
-          rowKey={(item) =>
-            item.id || `${item.event_id}-${item.action}`
-          }
+          rowKey={(item) => item.id || `${item.event_id}-${item.action}`}
           size="small"
           loading={loading}
           dataSource={(trace?.policy_decisions ?? []).filter((item) =>

@@ -367,14 +367,14 @@ export default function AlertJudgment({
               />
             ) : latest.status === 'undetermined' ? (
               <Alert
-                type="info"
+                type="warning"
                 showIcon
                 title="不可判定"
                 description="模型无法给出确定结论；不可判定不代表没有风险。"
               />
             ) : latest.status === 'skipped_budget' ? (
               <Alert
-                type="info"
+                type="warning"
                 showIcon
                 title="预算跳过"
                 description="研判预算不足，本次未执行；跳过不代表没有风险。"

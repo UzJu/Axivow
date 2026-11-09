@@ -482,7 +482,7 @@ export default function FindingTraceCanvas({
 
       {normalized.truncated && (
         <Alert
-          type="info"
+          type="warning"
           showIcon
           title="链路已截断，仅展示部分路径"
           description={truncatedText}
