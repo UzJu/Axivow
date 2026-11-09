@@ -28,6 +28,7 @@ import {
   Select,
   Skeleton,
   Table,
+  Tag,
   Timeline,
   Tooltip,
   Typography,
@@ -696,17 +697,16 @@ export default function ActionsPage() {
         }
       >
         {approvalRequestId ? (
-          <Alert
-            type="info"
-            showIcon
-            title="已按审批请求筛选"
-            description={`approval_request_id=${approvalRequestId}`}
-            action={
-              <Button size="small" onClick={clearApprovalFilter}>
-                清除
-              </Button>
-            }
-          />
+          <Flex gap={8} align="center" wrap>
+            <Tag
+              color="blue"
+              closable
+              onClose={clearApprovalFilter}
+              title={approvalRequestId}
+            >
+              审批请求 {shortId(approvalRequestId, 12)}
+            </Tag>
+          </Flex>
         ) : null}
         <Table<ControlActionIntent>
           rowKey="id"

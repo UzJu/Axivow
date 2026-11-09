@@ -460,11 +460,9 @@ export default function SensitiveEventsPage() {
           />
         ) : (
           <>
-            <Alert
-              type="info"
-              showIcon
-              title="仅聚合当前分页的事件；翻页可查看其他结果。不同终端的会话分别展示。"
-            />
+            <Typography.Text type="secondary">
+              仅聚合当前分页的事件；翻页可查看其他结果。不同终端的会话分别展示。
+            </Typography.Text>
             <Table
               rowKey="key"
               dataSource={sessionRows}

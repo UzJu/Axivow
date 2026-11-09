@@ -68,12 +68,9 @@ export default function AlertRelatedSkills({ alertId }: { alertId: string }) {
       {loading && !data ? <p role="status">正在加载关联 Skill…</p> : null}
       {data ? (
         <div className="alert-detail-stack">
-          <Alert
-            type="info"
-            showIcon
-            title="关联不代表因果"
-            description={data.note}
-          />
+          <Typography.Text type="secondary">
+            关联不代表因果。{data.note}
+          </Typography.Text>
           <div>
             <Typography.Text strong>匹配依据</Typography.Text>
             <ul className="alert-drawer__list">

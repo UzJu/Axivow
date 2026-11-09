@@ -481,13 +481,6 @@ export default function DelegationsPage() {
         />
       ) : null}
 
-      <Alert
-        type="info"
-        showIcon
-        title="祖先撤销会级联生效"
-        description="撤销任一上层委派后，其下游子委派立即失效；已经执行的动作不会被回滚。子委派的动作、资源范围和有效期都不能超过父级。"
-      />
-
       <SectionCard
         title="委派列表"
         subtitle="展开行查看资源范围明细"

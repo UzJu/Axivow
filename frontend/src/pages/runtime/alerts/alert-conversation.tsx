@@ -94,12 +94,9 @@ export default function AlertConversation({ alert }: { alert: RuntimeAlert }) {
   return (
     <Flex vertical gap="middle">
       {fragmentCount > 1 ? (
-        <Alert
-          type="info"
-          showIcon
-          title={`已合并 ${fragmentCount} 个内部会话片段`}
-          description="同一产品原生会话在内部被拆分为多个采集片段，下方对话按观测时间合并展示。"
-        />
+        <Typography.Text type="secondary">
+          已合并 {fragmentCount} 个内部会话片段，按观测时间展示。
+        </Typography.Text>
       ) : null}
 
       {bodyRestricted ? (
