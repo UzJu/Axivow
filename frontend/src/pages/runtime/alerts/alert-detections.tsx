@@ -1,46 +1,66 @@
 import { Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
-import type { RuntimeAlert, RuntimeAlertDetectionEvent } from '@/services/axivow/alerts';
+import type {
+  RuntimeAlert,
+  RuntimeAlertDetectionEvent,
+} from '@/services/axivow/alerts';
 import { listAlertDetections } from '@/services/axivow/alerts';
-import { formatAlertTime } from './model';
+import { formatAlertTime, severityMeta } from './model';
 
 const columns = [
   {
     title: '时间',
     dataIndex: 'created_at',
-    width: 170,
+    width: 140,
     render: (value: string) => formatAlertTime(value),
   },
   {
     title: '检测名称',
     dataIndex: 'detection_name',
-    render: (value: string | undefined) => value || '—',
+    width: 190,
+    render: (value: string | undefined) => (
+      <Typography.Paragraph ellipsis={{ tooltip: value }} style={{ margin: 0 }}>
+        {value || '—'}
+      </Typography.Paragraph>
+    ),
   },
   {
     title: '类别',
     dataIndex: 'category_label',
-    width: 110,
+    width: 90,
     render: (value: string | undefined) => value || '—',
   },
   {
     title: '严重度',
     dataIndex: 'severity',
-    width: 90,
-    render: (value: string | undefined) => <Tag>{value || '—'}</Tag>,
+    width: 80,
+    render: (value: string | undefined) => {
+      if (!value) return '—';
+      const meta = severityMeta(value);
+      return <Tag color={meta.color}>{meta.label}</Tag>;
+    },
   },
   {
     title: '影子',
     dataIndex: 'shadow',
     width: 70,
-    render: (value: boolean) => (value ? <Tag color="gold">影子</Tag> : '—'),
+    render: (value: boolean) =>
+      value ? (
+        <Tag color="gold">影子</Tag>
+      ) : (
+        <Typography.Text type="secondary">否</Typography.Text>
+      ),
   },
   {
     title: '理由',
     dataIndex: 'reason',
     render: (value: string | undefined) => (
-      <Typography.Text ellipsis={{ tooltip: value }} style={{ maxWidth: 420 }}>
+      <Typography.Paragraph
+        ellipsis={{ tooltip: value, rows: 2 }}
+        style={{ margin: 0 }}
+      >
         {value || '—'}
-      </Typography.Text>
+      </Typography.Paragraph>
     ),
   },
 ];
@@ -82,7 +102,8 @@ export default function AlertDetections({ alert }: { alert: RuntimeAlert }) {
       dataSource={items}
       columns={columns}
       pagination={false}
-      scroll={{ x: 900 }}
+      tableLayout="fixed"
+      scroll={{ x: 840 }}
       locale={{ emptyText: '暂无检测历史' }}
     />
   );
