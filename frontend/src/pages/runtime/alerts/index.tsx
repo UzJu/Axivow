@@ -3,6 +3,7 @@ import {
   CloseCircleFilled,
   ExclamationCircleFilled,
   InfoCircleFilled,
+  MoreOutlined,
   QuestionCircleOutlined,
   ReloadOutlined,
   RightOutlined,
@@ -11,13 +12,28 @@ import {
 import type { ProColumns } from '@ant-design/pro-components';
 import { ProTable } from '@ant-design/pro-components';
 import { Link, useModel, useSearchParams } from '@umijs/max';
-import { Alert, Button, Select, Tag, Tooltip, Typography } from 'antd';
+import {
+  Alert,
+  App as AntApp,
+  Button,
+  Dropdown,
+  Select,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SecurityPage, StatStrip } from '@/components/SecurityPage';
 import { listEndpoints } from '@/services/ant-design-pro/api';
-import type { RuntimeAlert } from '@/services/axivow/alerts';
-import { listRuntimeAlerts } from '@/services/axivow/alerts';
+import type {
+  RuntimeAlert,
+  RuntimeAlertStatus,
+} from '@/services/axivow/alerts';
+import {
+  listRuntimeAlerts,
+  triageRuntimeAlert,
+} from '@/services/axivow/alerts';
 import AlertDetailDrawer from './detail-drawer';
 import { JudgmentTag } from './judgment-ui';
 import {
@@ -69,20 +85,32 @@ export default function RuntimeAlertsPage() {
   const canTriage = permissions.includes('runtime:triage');
   const canRunJudgment = permissions.includes('runtime:judgment_run');
   const canReadJudgment = permissions.includes('runtime:judgment_read');
-  const [searchParams] = useSearchParams();
+  const { message, modal } = AntApp.useApp();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [items, setItems] = useState<RuntimeAlert[]>([]);
   const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(PAGE_SIZE);
-  const [status, setStatus] = useState<string>();
-  const [severity, setSeverity] = useState<string>();
+  const [page, setPage] = useState(() => {
+    const value = Number(searchParams.get('page'));
+    return Number.isInteger(value) && value > 0 ? value : 1;
+  });
+  const [pageSize, setPageSize] = useState(() => {
+    const value = Number(searchParams.get('page_size'));
+    return Number.isInteger(value) && value > 0 ? value : PAGE_SIZE;
+  });
+  const [status, setStatus] = useState<string | undefined>(
+    () => searchParams.get('status') ?? undefined,
+  );
+  const [severity, setSeverity] = useState<string | undefined>(
+    () => searchParams.get('severity') ?? undefined,
+  );
   const [endpointId, setEndpointId] = useState<string | undefined>(
     () => searchParams.get('endpoint_id') ?? undefined,
   );
   const [sessionId, setSessionId] = useState<string | undefined>(
     () => searchParams.get('session_id') ?? undefined,
   );
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<RuntimeAlert | null>(null);
@@ -90,6 +118,18 @@ export default function RuntimeAlertsPage() {
     ReadonlyMap<string, string>
   >(new Map());
   const requestId = useRef(0);
+
+  const syncQuery = useCallback(
+    (patch: Record<string, string | number | undefined>) => {
+      const next = new URLSearchParams(searchParams);
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined || value === '') next.delete(key);
+        else next.set(key, String(value));
+      }
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
 
   const load = useCallback(async () => {
     const id = ++requestId.current;
@@ -137,6 +177,10 @@ export default function RuntimeAlertsPage() {
   }, [load]);
 
   useEffect(() => {
+    setSelectedIds([]);
+  }, [status, severity, endpointId, sessionId, page, pageSize]);
+
+  useEffect(() => {
     void loadEndpoints();
   }, [loadEndpoints]);
 
@@ -152,10 +196,80 @@ export default function RuntimeAlertsPage() {
     );
   };
 
+  const triageLabel = (value: string) =>
+    triageStatusOptions().find((option) => option.value === value)?.label ??
+    value;
+
+  const applyTriage = useCallback(
+    async (ids: string[], nextStatus: RuntimeAlertStatus) => {
+      const results = await Promise.allSettled(
+        ids.map((id) => triageRuntimeAlert(id, { status: nextStatus })),
+      );
+      const updated = results.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value] : [],
+      );
+      if (updated.length > 0) {
+        setItems((prev) =>
+          prev.map(
+            (item) =>
+              updated.find((next) => next.alert_id === item.alert_id) ?? item,
+          ),
+        );
+        setSelected((prev) =>
+          prev
+            ? (updated.find((next) => next.alert_id === prev.alert_id) ?? prev)
+            : prev,
+        );
+      }
+      setSelectedIds([]);
+      const failed = results.length - updated.length;
+      if (updated.length > 0) {
+        message.success(
+          `已将 ${updated.length} 条告警标记为${triageLabel(nextStatus)}`,
+        );
+      }
+      if (failed > 0) {
+        message.error(`${failed} 条告警处置失败，请重试`);
+      }
+      void load();
+    },
+    [load, message],
+  );
+
+  const confirmTriage = (ids: string[], nextStatus: RuntimeAlertStatus) => {
+    modal.confirm({
+      title: `将 ${ids.length} 条告警标记为${triageLabel(nextStatus)}？`,
+      content: '处置结果会写入审计记录。',
+      okText: '确认',
+      cancelText: '取消',
+      onOk: () => applyTriage(ids, nextStatus),
+    });
+  };
+
+  const quickTriageMenu = (record: RuntimeAlert) => ({
+    items: [
+      { key: 'triaged', label: '标记为已处理' },
+      { key: 'false_positive', label: '标记为误报' },
+      { key: 'resolved', label: '标记为已解决' },
+    ],
+    onClick: ({ key }: { key: string }) =>
+      confirmTriage([record.alert_id], key as RuntimeAlertStatus),
+  });
+
+  const bulkTriageMenu = {
+    items: [
+      { key: 'triaged', label: '标记为已处理' },
+      { key: 'false_positive', label: '标记为误报' },
+      { key: 'resolved', label: '标记为已解决' },
+    ],
+    onClick: ({ key }: { key: string }) =>
+      confirmTriage(selectedIds, key as RuntimeAlertStatus),
+  };
+
   const judgmentColumn: ProColumns<RuntimeAlert> = {
     title: 'AI 研判',
     key: 'judgment',
-    width: 120,
+    width: 110,
     render: (_, record) => (
       <JudgmentTag judgment={record.judgment} compact showShadow={false} />
     ),
@@ -178,7 +292,7 @@ export default function RuntimeAlertsPage() {
     {
       title: '检测依据',
       key: 'detection_basis',
-      width: 260,
+      width: 200,
       render: (_, record) => {
         const detection = record.detection;
         const basis = detection?.basis_title ?? '—';
@@ -226,7 +340,7 @@ export default function RuntimeAlertsPage() {
     {
       title: '端点',
       dataIndex: 'endpoint_id',
-      width: 140,
+      width: 130,
       render: (_, record) => {
         const endpointId = scopeValue(record.scope, 'endpoint_id');
         if (!endpointId) return '未提供';
@@ -243,7 +357,7 @@ export default function RuntimeAlertsPage() {
     {
       title: '会话',
       key: 'session',
-      width: 110,
+      width: 100,
       render: (_, record) => {
         const session = alertSession(record.scope);
         if (!session.id) {
@@ -262,7 +376,7 @@ export default function RuntimeAlertsPage() {
     {
       title: '执行结论',
       dataIndex: 'effect_status',
-      width: 120,
+      width: 110,
       render: (_, record) => {
         const meta = resultMeta(record);
         const effect = effectMeta(record.effect_status);
@@ -293,18 +407,30 @@ export default function RuntimeAlertsPage() {
     {
       title: '',
       key: 'actions',
-      width: 40,
+      width: canTriage ? 64 : 40,
       render: (_, record) => (
-        <Button
-          type="text"
-          size="small"
-          icon={<RightOutlined />}
-          aria-label="详情"
-          onClick={(event) => {
-            event.stopPropagation();
-            setSelected(record);
-          }}
-        />
+        <div
+          style={{ display: 'inline-flex' }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <Button
+            type="text"
+            size="small"
+            icon={<RightOutlined />}
+            aria-label="详情"
+            onClick={() => setSelected(record)}
+          />
+          {canTriage ? (
+            <Dropdown menu={quickTriageMenu(record)} trigger={['click']}>
+              <Button
+                type="text"
+                size="small"
+                icon={<MoreOutlined />}
+                aria-label="快捷处置"
+              />
+            </Dropdown>
+          ) : null}
+        </div>
       ),
     },
   ];
@@ -377,14 +503,29 @@ export default function RuntimeAlertsPage() {
               : ''
           }
           rowKey="alert_id"
+          rowSelection={
+            canTriage
+              ? {
+                  selectedRowKeys: selectedIds,
+                  onChange: (keys) => setSelectedIds(keys.map(String)),
+                }
+              : undefined
+          }
           search={false}
           options={{ reload: false, density: false, setting: false }}
           loading={loading}
           dataSource={items}
           columns={columns}
-          scroll={{ x: canReadJudgment ? 1050 : 930 }}
+          scroll={{ x: canReadJudgment ? 1014 : 904 }}
           tableLayout="fixed"
           toolBarRender={() => [
+            canTriage && selectedIds.length > 0 ? (
+              <Dropdown key="bulk" menu={bulkTriageMenu} trigger={['click']}>
+                <Button type="primary" ghost>
+                  批量处置（{selectedIds.length}）
+                </Button>
+              </Dropdown>
+            ) : null,
             endpointId ? (
               <Tag
                 key="endpoint"
@@ -392,6 +533,7 @@ export default function RuntimeAlertsPage() {
                 onClose={() => {
                   setEndpointId(undefined);
                   setPage(1);
+                  syncQuery({ endpoint_id: undefined, page: undefined });
                 }}
               >
                 终端：{endpointNames.get(endpointId) || endpointId}
@@ -404,6 +546,7 @@ export default function RuntimeAlertsPage() {
                 onClose={() => {
                   setSessionId(undefined);
                   setPage(1);
+                  syncQuery({ session_id: undefined, page: undefined });
                 }}
               >
                 会话：{sessionId}
@@ -418,6 +561,7 @@ export default function RuntimeAlertsPage() {
               onChange={(value) => {
                 setStatus(value);
                 setPage(1);
+                syncQuery({ status: value, page: undefined });
               }}
               options={triageStatusOptions()}
               style={{ width: 150 }}
@@ -431,6 +575,7 @@ export default function RuntimeAlertsPage() {
               onChange={(value) => {
                 setSeverity(value);
                 setPage(1);
+                syncQuery({ severity: value, page: undefined });
               }}
               options={severityOptions}
               style={{ width: 150 }}
@@ -451,14 +596,25 @@ export default function RuntimeAlertsPage() {
               if (nextSize !== pageSize) {
                 setPageSize(nextSize);
                 setPage(1);
+                syncQuery({ page_size: nextSize, page: undefined });
                 return;
               }
               setPage(nextPage);
+              syncQuery({ page: nextPage, page_size: pageSize });
             },
           }}
           onRow={(record) => ({
             tabIndex: 0,
-            onClick: () => setSelected(record),
+            onClick: (event) => {
+              if (
+                (event.target as HTMLElement).closest(
+                  '.ant-table-selection-column',
+                )
+              ) {
+                return;
+              }
+              setSelected(record);
+            },
             onKeyDown: (event) => {
               if (
                 event.target === event.currentTarget &&
