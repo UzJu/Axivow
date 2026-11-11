@@ -213,9 +213,15 @@ export default function ActionsPage() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [listError, setListError] = useState('');
-  const [statuses, setStatuses] = useState<string[]>([]);
-  const [actionType, setActionType] = useState<string>();
-  const [targetType, setTargetType] = useState<string>();
+  const [statuses, setStatuses] = useState<string[]>(() =>
+    searchParams.getAll('status'),
+  );
+  const [actionType, setActionType] = useState<string | undefined>(
+    () => searchParams.get('type') ?? undefined,
+  );
+  const [targetType, setTargetType] = useState<string | undefined>(
+    () => searchParams.get('target_type') ?? undefined,
+  );
   const [approvalRequestId, setApprovalRequestId] = useState<
     string | undefined
   >(() => searchParams.get('approval_request_id') ?? undefined);
@@ -337,16 +343,23 @@ export default function ActionsPage() {
     setStatuses([]);
     setActionType(undefined);
     setTargetType(undefined);
-    if (approvalRequestId) {
-      setApprovalRequestId(undefined);
-      setSearchParams({}, { replace: true });
-    }
+    setApprovalRequestId(undefined);
   };
 
   const clearApprovalFilter = () => {
     setApprovalRequestId(undefined);
-    setSearchParams({}, { replace: true });
   };
+
+  useEffect(() => {
+    const next = new URLSearchParams();
+    for (const value of statuses) next.append('status', value);
+    if (actionType) next.set('type', actionType);
+    if (targetType) next.set('target_type', targetType);
+    if (approvalRequestId) {
+      next.set('approval_request_id', approvalRequestId);
+    }
+    setSearchParams(next, { replace: true });
+  }, [statuses, actionType, targetType, approvalRequestId, setSearchParams]);
 
   const hasFilters = Boolean(
     statuses.length || actionType || targetType || approvalRequestId,

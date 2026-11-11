@@ -250,7 +250,19 @@ export function JudgmentTag({
         <Tag color="gold">研判早于最近命中</Tag>
       ) : null}
       {showErrorCode && display.errorCode ? (
-        <Typography.Text code style={{ fontSize: 12 }}>
+        <Typography.Text
+          code
+          style={{
+            maxWidth: 96,
+            overflow: 'hidden',
+            display: 'inline-block',
+            fontSize: 12,
+            textOverflow: 'ellipsis',
+            verticalAlign: 'bottom',
+            whiteSpace: 'nowrap',
+          }}
+          title={display.errorCode}
+        >
           {display.errorCode}
         </Typography.Text>
       ) : null}

@@ -2,6 +2,7 @@ import {
   AuditOutlined,
   ClockCircleOutlined,
   ReloadOutlined,
+  SearchOutlined,
 } from '@ant-design/icons';
 import { Link, useModel, useSearchParams } from '@umijs/max';
 import {
@@ -184,8 +185,13 @@ export default function ApprovalsPage() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [listError, setListError] = useState('');
-  const [status, setStatus] = useState<string>();
-  const [targetType, setTargetType] = useState<string>();
+  const [status, setStatus] = useState<string | undefined>(
+    () => searchParams.get('status') ?? undefined,
+  );
+  const [targetType, setTargetType] = useState<string | undefined>(
+    () => searchParams.get('target_type') ?? undefined,
+  );
+  const [query, setQuery] = useState('');
   const [updatedAt, setUpdatedAt] = useState<dayjs.Dayjs | null>(null);
 
   const [metrics, setMetrics] = useState<ApprovalMetricsReport | null>(null);
@@ -288,9 +294,33 @@ export default function ApprovalsPage() {
   const clearFilters = () => {
     setStatus(undefined);
     setTargetType(undefined);
+    setQuery('');
+    const next = new URLSearchParams(searchParams);
+    next.delete('status');
+    next.delete('target_type');
+    setSearchParams(next, { replace: true });
   };
 
-  const hasFilters = Boolean(status || targetType);
+  const updateFilter = (key: 'status' | 'target_type', value?: string) => {
+    if (key === 'status') setStatus(value);
+    else setTargetType(value);
+    const next = new URLSearchParams(searchParams);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setSearchParams(next, { replace: true });
+  };
+
+  const hasFilters = Boolean(status || targetType || query);
+  const filteredRows = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return rows;
+    return rows.filter((row) =>
+      [row.id, row.action, row.target_id, row.requested_by, row.reason ?? '']
+        .join(' ')
+        .toLowerCase()
+        .includes(needle),
+    );
+  }, [query, rows]);
   const linkedFound = rows.some((row) => row.id === linkedRequestId);
 
   const replaceRequest = useCallback((updated: ApprovalRequest) => {
@@ -743,13 +773,22 @@ export default function ApprovalsPage() {
         subtitle="列表不加载 grants；批准/拒绝响应会带回 grant 详情"
         extra={
           <Flex gap={8} wrap>
+            <Input
+              allowClear
+              prefix={<SearchOutlined />}
+              placeholder="搜索本页请求"
+              aria-label="搜索本页审批请求"
+              style={{ width: 190 }}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
             <Select
               allowClear
               placeholder="全部状态"
               aria-label="按审批状态筛选"
               style={{ width: 130 }}
               value={status}
-              onChange={(value) => setStatus(value)}
+              onChange={(value) => updateFilter('status', value)}
               options={approvalStatusOptions}
             />
             <Select
@@ -758,7 +797,7 @@ export default function ApprovalsPage() {
               aria-label="按目标类型筛选"
               style={{ width: 150 }}
               value={targetType}
-              onChange={(value) => setTargetType(value)}
+              onChange={(value) => updateFilter('target_type', value)}
               options={targetTypeOptions}
             />
             {hasFilters ? (
@@ -773,7 +812,7 @@ export default function ApprovalsPage() {
           rowKey="id"
           size="small"
           columns={columns}
-          dataSource={rows}
+          dataSource={filteredRows}
           loading={loading}
           pagination={false}
           locale={{ emptyText }}
