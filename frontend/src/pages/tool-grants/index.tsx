@@ -5,7 +5,7 @@ import {
   SearchOutlined,
   ToolOutlined,
 } from '@ant-design/icons';
-import { useModel } from '@umijs/max';
+import { useModel, useSearchParams } from '@umijs/max';
 import {
   Alert,
   App as AntApp,
@@ -104,6 +104,7 @@ export default function ToolGrantsPage() {
   const { message } = AntApp.useApp();
   const { styles } = useStyles();
   const { initialState } = useModel('@@initialState');
+  const [searchParams, setSearchParams] = useSearchParams();
   const canWrite = (initialState?.currentUser?.permissions ?? []).includes(
     'tools:write',
   );
@@ -113,12 +114,27 @@ export default function ToolGrantsPage() {
   const [error, setError] = useState('');
   const [updatedAt, setUpdatedAt] = useState<Dayjs | null>(null);
 
-  const [principalQuery, setPrincipalQuery] = useState('');
-  const [productFilter, setProductFilter] = useState<string>();
-  const [effectFilter, setEffectFilter] = useState<ToolGrantEffect>();
-  const [activeFilter, setActiveFilter] =
-    useState<(typeof activeOptions)[number]['value']>('all');
-  const [page, setPage] = useState(1);
+  const [principalQuery, setPrincipalQuery] = useState(
+    () => searchParams.get('q') ?? '',
+  );
+  const [productFilter, setProductFilter] = useState<string | undefined>(
+    () => searchParams.get('product') ?? undefined,
+  );
+  const [effectFilter, setEffectFilter] = useState<ToolGrantEffect | undefined>(
+    () => (searchParams.get('effect') as ToolGrantEffect | null) ?? undefined,
+  );
+  const [activeFilter, setActiveFilter] = useState<
+    (typeof activeOptions)[number]['value']
+  >(
+    () =>
+      (searchParams.get('active') as
+        | (typeof activeOptions)[number]['value']
+        | null) ?? 'all',
+  );
+  const [page, setPage] = useState(() => {
+    const value = Number(searchParams.get('page'));
+    return Number.isInteger(value) && value > 0 ? value : 1;
+  });
 
   const [createOpen, setCreateOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -195,6 +211,23 @@ export default function ToolGrantsPage() {
   useEffect(() => {
     setPage(1);
   }, [principalQuery, productFilter, effectFilter, activeFilter, items.length]);
+
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (principalQuery.trim()) next.set('q', principalQuery.trim());
+    if (productFilter) next.set('product', productFilter);
+    if (effectFilter) next.set('effect', effectFilter);
+    if (activeFilter !== 'all') next.set('active', activeFilter);
+    if (page > 1) next.set('page', String(page));
+    setSearchParams(next, { replace: true });
+  }, [
+    principalQuery,
+    productFilter,
+    effectFilter,
+    activeFilter,
+    page,
+    setSearchParams,
+  ]);
 
   const expiryCell = (grant: ToolGrant) => {
     if (grant.revoked_at) {
