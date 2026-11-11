@@ -6,7 +6,7 @@ import {
   ReloadOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { useModel } from '@umijs/max';
+import { useModel, useSearchParams } from '@umijs/max';
 import {
   Alert,
   App as AntApp,
@@ -90,6 +90,7 @@ export default function DelegationsPage() {
   const { message } = AntApp.useApp();
   const { styles } = useStyles();
   const { initialState } = useModel('@@initialState');
+  const [searchParams, setSearchParams] = useSearchParams();
   const canWrite = (initialState?.currentUser?.permissions ?? []).includes(
     'agents:delegate',
   );
@@ -99,11 +100,24 @@ export default function DelegationsPage() {
   const [error, setError] = useState('');
   const [updatedAt, setUpdatedAt] = useState<Dayjs | null>(null);
 
-  const [agentQuery, setAgentQuery] = useState('');
-  const [productFilter, setProductFilter] = useState<string>();
-  const [activeFilter, setActiveFilter] =
-    useState<(typeof activeOptions)[number]['value']>('all');
-  const [page, setPage] = useState(1);
+  const [agentQuery, setAgentQuery] = useState(
+    () => searchParams.get('q') ?? '',
+  );
+  const [productFilter, setProductFilter] = useState<string | undefined>(
+    () => searchParams.get('product') ?? undefined,
+  );
+  const [activeFilter, setActiveFilter] = useState<
+    (typeof activeOptions)[number]['value']
+  >(
+    () =>
+      (searchParams.get('active') as
+        | (typeof activeOptions)[number]['value']
+        | null) ?? 'all',
+  );
+  const [page, setPage] = useState(() => {
+    const value = Number(searchParams.get('page'));
+    return Number.isInteger(value) && value > 0 ? value : 1;
+  });
 
   const [createOpen, setCreateOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -190,6 +204,15 @@ export default function DelegationsPage() {
   useEffect(() => {
     setPage(1);
   }, [agentQuery, productFilter, activeFilter, items.length]);
+
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (agentQuery.trim()) next.set('q', agentQuery.trim());
+    if (productFilter) next.set('product', productFilter);
+    if (activeFilter !== 'all') next.set('active', activeFilter);
+    if (page > 1) next.set('page', String(page));
+    setSearchParams(next, { replace: true });
+  }, [agentQuery, productFilter, activeFilter, page, setSearchParams]);
 
   const expiryCell = (item: AgentDelegation) => {
     if (item.revoked_at) {
