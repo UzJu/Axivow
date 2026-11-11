@@ -4,13 +4,10 @@ import {
   App,
   Button,
   Card,
-  Divider,
   Form,
-  Input,
-  InputNumber,
-  Select,
   Space,
-  Switch,
+  Tabs,
+  Tag,
   Typography,
 } from 'antd';
 import dayjs from 'dayjs';
@@ -22,6 +19,13 @@ import {
   type RuntimeJudgmentSettings,
   saveJudgmentSettings,
 } from '@/services/axivow/judgment-settings';
+import {
+  ContextSection,
+  MemorySection,
+  RuntimeJudgmentSection,
+  SemanticSection,
+  SummarySection,
+} from './JudgmentSettingsSections';
 
 function formatUpdatedAt(value?: string) {
   if (!value) return '未上报';
@@ -45,12 +49,16 @@ export default function JudgmentSettingsCard({
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [updatedAt, setUpdatedAt] = useState<string | undefined>();
+  const syncEnabled = Form.useWatch('enabled', form);
+  const asyncEnabled = Form.useWatch('async_enabled', form);
+  const shadow = Form.useWatch('shadow', form);
   const sessionMemory = Form.useWatch('session_memory', form);
   const dataPolicy = Form.useWatch('data_policy', form);
   const semanticDetection = Form.useWatch('semantic_detection_enabled', form);
   const detectionPlan = Form.useWatch('detection_plan', form);
   const memoryEnabled = Boolean(sessionMemory?.enabled);
   const summaryAllowed = memoryEnabled && dataPolicy === 'redacted_excerpt';
+  const metadataOnly = dataPolicy === 'metadata_only';
 
   const load = useCallback(() => {
     setLoading(true);
@@ -140,22 +148,44 @@ export default function JudgmentSettingsCard({
           style={{ marginBottom: 12 }}
         />
       ) : null}
-      <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-        同步兜底只在检测没有给出决策时调用模型；异步研判在告警产生后由 Worker
-        分析，仅提供建议，不改变策略阻断。控制点自动覆盖所有已支持的 Hook，
-        不需要逐项选择。
-      </Typography.Paragraph>
-      {asyncAvailable === false ? (
-        <Typography.Text
-          type="secondary"
-          style={{ display: 'block', marginBottom: 12 }}
+
+      <Space wrap size={[8, 8]} style={{ marginBottom: 8 }}>
+        <Tag color={syncEnabled ? 'green' : 'default'}>
+          同步兜底 {syncEnabled ? '开启' : '关闭'}
+        </Tag>
+        <Tag color={asyncEnabled ? 'green' : 'default'}>
+          异步研判 {asyncEnabled ? '开启' : '关闭'}
+        </Tag>
+        {shadow ? <Tag color="gold">影子模式</Tag> : null}
+        <Tag
+          color={
+            semanticDetection
+              ? detectionPlan?.mode === 'primary'
+                ? 'blue'
+                : 'gold'
+              : 'default'
+          }
         >
+          语义检测
+          {semanticDetection
+            ? detectionPlan?.mode === 'primary'
+              ? ' · Primary'
+              : ' · Shadow'
+            : ' · 关闭'}
+        </Tag>
+        <Tag color={memoryEnabled ? 'green' : 'default'}>
+          会话记忆 {memoryEnabled ? '开启' : '关闭'}
+        </Tag>
+      </Space>
+      <Typography.Text type="secondary">
+        最近保存：{formatUpdatedAt(updatedAt)}
+      </Typography.Text>
+      {asyncAvailable === false ? (
+        <Typography.Text type="secondary" style={{ display: 'block' }}>
           服务端异步研判 Worker 不可用，异步开关当前不可编辑。
         </Typography.Text>
       ) : null}
-      <Typography.Text type="secondary" className="runtime-protection__hint">
-        最近保存：{formatUpdatedAt(updatedAt)}
-      </Typography.Text>
+
       <Form
         form={form}
         layout="vertical"
@@ -163,368 +193,52 @@ export default function JudgmentSettingsCard({
         initialValues={defaultJudgmentSettings}
         style={{ marginTop: 12 }}
       >
-        <Space wrap size="large" align="start">
-          <Form.Item
-            name="enabled"
-            label="启用同步兜底研判"
-            valuePropName="checked"
-            tooltip="检测未给出决策时，在动作执行前调用模型；可阻断"
-          >
-            <Switch />
-          </Form.Item>
-          <Form.Item
-            name="async_enabled"
-            label="启用异步告警研判"
-            valuePropName="checked"
-            tooltip="告警产生后由 Worker 分析；只提供建议，不阻断"
-          >
-            <Switch disabled={asyncAvailable === false} />
-          </Form.Item>
-          <Form.Item
-            name="shadow"
-            label="影子模式"
-            valuePropName="checked"
-            tooltip="记录判定但不拦截"
-          >
-            <Switch />
-          </Form.Item>
-          <Form.Item name="timeout_ms" label="超时 (ms)">
-            <InputNumber min={100} max={180000} step={100} />
-          </Form.Item>
-          <Form.Item name="min_confidence" label="最低置信度">
-            <InputNumber min={0} max={1} step={0.05} />
-          </Form.Item>
-          <Form.Item name="failure_mode" label="失败模式">
-            <Select
-              options={[
-                { label: '观察（不改变策略决定）', value: 'observe' },
-                { label: '失败关闭（仅显式配置）', value: 'closed' },
-              ]}
-            />
-          </Form.Item>
-          <Form.Item
-            name="risk_block_threshold"
-            label="会话风险阻断阈值"
-            tooltip="0 表示不按会话风险阻断下一步"
-          >
-            <InputNumber min={0} max={100} />
-          </Form.Item>
-          <Form.Item
-            name="canary_percent"
-            label="Canary %"
-            tooltip="0/100 表示全部"
-          >
-            <InputNumber min={0} max={100} />
-          </Form.Item>
-        </Space>
-
-        <Divider orientation="horizontal" plain>
-          模型与上下文
-        </Divider>
-        {dataPolicy === 'metadata_only' ? (
-          <Alert
-            type="warning"
-            showIcon
-            style={{ marginBottom: 16 }}
-            message="仅元数据模式不会发送提示正文"
-            description="模型只能看到事件类型、工具名和检测信号，无法判断多轮意图变化、命令内容或工具输出。需要上下文检测时请选择脱敏摘录。"
-          />
-        ) : null}
-        <Space wrap size="large" align="start">
-          <Form.Item
-            name="profile_id"
-            label="研判模型 Profile"
-            tooltip="留空使用系统默认模型"
-          >
-            <Input allowClear placeholder="留空使用系统默认模型" />
-          </Form.Item>
-          <Form.Item
-            name="data_policy"
-            label="内容采集策略"
-            tooltip="metadata_only 只发送结构字段；redacted_excerpt 才发送脱敏摘录"
-          >
-            <Select
-              options={[
-                { label: '仅元数据（metadata_only）', value: 'metadata_only' },
-                {
-                  label: '脱敏摘录（redacted_excerpt）',
-                  value: 'redacted_excerpt',
-                },
-              ]}
-            />
-          </Form.Item>
-          <Form.Item
-            name="context_profile"
-            label="上下文档位"
-            tooltip="minimal 只发结构；balanced 发脱敏摘要；extended 允许更长摘录"
-          >
-            <Select
-              options={[
-                { label: 'minimal（仅结构）', value: 'minimal' },
-                { label: 'balanced（推荐）', value: 'balanced' },
-                { label: 'extended（更长摘录）', value: 'extended' },
-              ]}
-            />
-          </Form.Item>
-          <Form.Item name="max_events" label="最大事件数">
-            <InputNumber min={1} max={200} />
-          </Form.Item>
-          <Form.Item name="max_input_tokens" label="研判输入上限 (tokens)">
-            <InputNumber min={1000} max={32000} step={1000} />
-          </Form.Item>
-        </Space>
-        <Divider orientation="horizontal" plain>
-          内容来源
-        </Divider>
-        <Space wrap size="large" align="start">
-          {[
-            ['user_prompt', '用户提示'],
-            ['tool_input', '工具输入'],
-            ['tool_result', '工具输出'],
-            ['memory_excerpt', '会话记忆'],
-            ['rule_observation', '检测观察文本'],
-          ].map(([name, label]) => (
-            <Form.Item
-              key={name}
-              name={['content_sources', name]}
-              label={label}
-            >
-              <Select
-                style={{ width: 150 }}
-                options={[
-                  { label: '不发送', value: 'off' },
-                  { label: '仅摘要', value: 'digest' },
-                  { label: '脱敏摘录', value: 'bounded' },
-                ]}
-              />
-            </Form.Item>
-          ))}
-          <Form.Item
-            name={['content_sources', 'memory_summary']}
-            label="记忆摘要"
-          >
-            <Select
-              style={{ width: 150 }}
-              options={[
-                { label: '不发送', value: 'off' },
-                { label: '仅结论', value: 'claims_only' },
-                { label: '摘要正文', value: 'bounded' },
-              ]}
-            />
-          </Form.Item>
-        </Space>
-
-        <Divider orientation="horizontal" plain>
-          AI 语义全链路检测
-        </Divider>
-        <Space wrap size="large" align="start">
-          <Form.Item
-            name="semantic_detection_enabled"
-            label="启用语义检测"
-            valuePropName="checked"
-          >
-            <Switch />
-          </Form.Item>
-          <Form.Item
-            name={['detection_plan', 'mode']}
-            label="运行模式"
-            tooltip="shadow 只落库不改变告警；primary 成为主结果"
-          >
-            <Select
-              style={{ width: 170 }}
-              options={[
-                { label: 'Shadow（影子）', value: 'shadow' },
-                { label: 'Primary（主路径）', value: 'primary' },
-              ]}
-            />
-          </Form.Item>
-          <Form.Item
-            name={['detection_plan', 'risk_gating']}
-            label="风险门控"
-            valuePropName="checked"
-            tooltip="跳过低信息事件，降低模型调用量"
-          >
-            <Switch />
-          </Form.Item>
-          <Form.Item
-            name={['detection_plan', 'fast_max_facts']}
-            label="Fast 事实数"
-          >
-            <InputNumber min={1} max={200} />
-          </Form.Item>
-          <Form.Item
-            name={['detection_plan', 'deep_max_facts']}
-            label="Deep 事实数"
-          >
-            <InputNumber min={1} max={500} />
-          </Form.Item>
-          <Form.Item
-            name={['detection_plan', 'min_confidence']}
-            label="最低置信度"
-          >
-            <InputNumber min={0} max={1} step={0.05} />
-          </Form.Item>
-          <Form.Item
-            name={['detection_plan', 'max_findings']}
-            label="单次最大结论"
-          >
-            <InputNumber min={1} max={16} />
-          </Form.Item>
-        </Space>
-        <Space wrap size="large" align="start">
-          <Form.Item
-            name={['detection_plan', 'semantic_taint']}
-            label="语义污点"
-            valuePropName="checked"
-          >
-            <Switch />
-          </Form.Item>
-          <Form.Item
-            name={['detection_plan', 'counterfactual']}
-            label="反事实信号"
-            valuePropName="checked"
-          >
-            <Switch />
-          </Form.Item>
-          <Form.Item
-            name={['detection_plan', 'counterfactual_max_flows']}
-            label="反事实 flow 上限"
-            tooltip="每次高风险分析最多验证多少条 source→sink；受模型调用预算约束"
-          >
-            <InputNumber min={0} max={10} />
-          </Form.Item>
-          <Form.Item
-            name={['detection_plan', 'embedding_profile']}
-            label="Embedding Profile"
-            tooltip="留空使用本地 feature-hash embedding；填写 models.yaml 中 kind=embedding 的 profile 可通过 /embeddings 做 L2"
-          >
-            <Input allowClear placeholder="留空使用本地 embedding" />
-          </Form.Item>
-          <Form.Item
-            name={['detection_plan', 'behavior_baseline']}
-            label="行为基线"
-            valuePropName="checked"
-          >
-            <Switch />
-          </Form.Item>
-          <Form.Item
-            name={['detection_plan', 'metadata_critic']}
-            label="元数据 Critic"
-            valuePropName="checked"
-          >
-            <Switch />
-          </Form.Item>
-          <Form.Item
-            name={['detection_plan', 'max_tokens_per_session']}
-            label="会话 Token 预算"
-          >
-            <InputNumber min={1000} max={10000000} step={10000} />
-          </Form.Item>
-        </Space>
-        {semanticDetection && detectionPlan?.mode === 'shadow' ? (
-          <Alert
-            type="warning"
-            showIcon
-            style={{ marginBottom: 12 }}
-            title="当前为 Shadow 模式"
-            description="检测结论会落库并展示，但不会改变现有告警、风险分或阻断。确认指标后切换到 Primary。"
-          />
-        ) : null}
-
-        <Divider orientation="horizontal" plain>
-          会话记忆
-        </Divider>
-        <Space wrap size="large" align="start">
-          <Form.Item
-            name={['session_memory', 'enabled']}
-            label="启用会话记忆"
-            valuePropName="checked"
-          >
-            <Switch />
-          </Form.Item>
-          <Form.Item
-            name={['session_memory', 'recent_window_events']}
-            label="最近窗口事件数"
-          >
-            <InputNumber min={1} max={200} />
-          </Form.Item>
-          <Form.Item
-            name={['session_memory', 'relevance_limit']}
-            label="相关性事件上限"
-          >
-            <InputNumber min={1} max={100} />
-          </Form.Item>
-          <Form.Item
-            name={['session_memory', 'max_input_tokens']}
-            label="记忆上下文上限 (tokens)"
-          >
-            <InputNumber min={1000} max={32000} step={1000} />
-          </Form.Item>
-        </Space>
-
-        <Divider orientation="horizontal" plain>
-          语义摘要
-        </Divider>
-        {!summaryAllowed ? (
-          <Alert
-            type="warning"
-            showIcon
-            style={{ marginBottom: 12 }}
-            title={memoryEnabled ? '先启用脱敏摘录' : '先启用会话记忆'}
-            description={
-              memoryEnabled
-                ? '内容采集策略为 metadata_only 时不生成语义摘要；保存时会自动关闭摘要。'
-                : '未启用会话记忆时不能生成语义摘要；保存时会自动关闭摘要。'
-            }
-          />
-        ) : null}
-        <Space wrap size="large" align="start">
-          <Form.Item
-            name={['session_memory', 'summary', 'enabled']}
-            label="启用语义摘要"
-            valuePropName="checked"
-          >
-            <Switch disabled={!summaryAllowed} />
-          </Form.Item>
-          <Form.Item
-            name={['session_memory', 'summary', 'profile_id']}
-            label="摘要模型 Profile"
-            tooltip="留空使用系统默认模型或部署配置"
-          >
-            <Input allowClear placeholder="留空使用默认模型" />
-          </Form.Item>
-          <Form.Item
-            name={['session_memory', 'summary', 'segment_events']}
-            label="分段事件数"
-          >
-            <InputNumber min={1} max={200} />
-          </Form.Item>
-          <Form.Item
-            name={['session_memory', 'summary', 'segment_bytes']}
-            label="分段字节上限"
-          >
-            <InputNumber min={4096} max={262144} step={4096} />
-          </Form.Item>
-          <Form.Item
-            name={['session_memory', 'summary', 'max_calls_per_session']}
-            label="每会话调用上限"
-          >
-            <InputNumber min={1} max={500} />
-          </Form.Item>
-          <Form.Item
-            name={['session_memory', 'summary', 'max_input_tokens']}
-            label="摘要输入上限 (tokens)"
-          >
-            <InputNumber min={1000} max={32000} step={1000} />
-          </Form.Item>
-          <Form.Item
-            name={['session_memory', 'summary', 'idle_timeout_seconds']}
-            label="空闲触发 (秒)"
-            tooltip="会话停止上报后，超过该时长由 Worker 补一次最终摘要"
-          >
-            <InputNumber min={60} max={86400} step={60} />
-          </Form.Item>
-        </Space>
+        <Tabs
+          items={[
+            {
+              key: 'runtime',
+              label: '研判执行',
+              forceRender: true,
+              children: (
+                <RuntimeJudgmentSection asyncAvailable={asyncAvailable} />
+              ),
+            },
+            {
+              key: 'context',
+              label: '模型与上下文',
+              forceRender: true,
+              children: <ContextSection metadataOnly={metadataOnly} />,
+            },
+            {
+              key: 'semantic',
+              label: '语义检测',
+              forceRender: true,
+              children: (
+                <SemanticSection
+                  enabled={Boolean(semanticDetection)}
+                  mode={detectionPlan?.mode}
+                />
+              ),
+            },
+            {
+              key: 'memory',
+              label: '会话记忆',
+              forceRender: true,
+              children: <MemorySection enabled={memoryEnabled} />,
+            },
+            {
+              key: 'summary',
+              label: '语义摘要',
+              forceRender: true,
+              children: (
+                <SummarySection
+                  memoryEnabled={memoryEnabled}
+                  summaryAllowed={summaryAllowed}
+                />
+              ),
+            },
+          ]}
+        />
       </Form>
     </Card>
   );
