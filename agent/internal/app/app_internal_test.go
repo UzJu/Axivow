@@ -284,16 +284,19 @@ func TestDiscoveryHomesExplicitGlobOverridesEnumeration(t *testing.T) {
 
 func TestScannableHomeName(t *testing.T) {
 	cases := map[string]bool{
-		"alice":   true,
-		"bob":     true,
-		"Shared":  false,
-		"shared":  false,
-		"Guest":   false,
-		"guest":   false,
-		".hidden": false,
-		".":       false,
-		"..":      false,
-		"":        false,
+		"alice":        true,
+		"bob":          true,
+		"Shared":       false,
+		"shared":       false,
+		"Guest":        false,
+		"guest":        false,
+		".hidden":      false,
+		"_mbsetupuser": false,
+		"Public":       false,
+		"Default":      false,
+		".":            false,
+		"..":           false,
+		"":             false,
 	}
 	for name, want := range cases {
 		if got := scannableHomeName(name); got != want {
@@ -304,7 +307,7 @@ func TestScannableHomeName(t *testing.T) {
 
 func TestDiscoveryHomesSkipsSharedGuestHiddenAndFiles(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"alice", "Shared", "Guest", ".hidden"} {
+	for _, name := range []string{"alice", "Shared", "Guest", ".hidden", "_mbsetupuser"} {
 		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -328,6 +331,9 @@ func TestDiscoveryHomesSkipsSharedGuestHiddenAndFiles(t *testing.T) {
 		filepath.Join(dir, "Shared"),
 		filepath.Join(dir, "Guest"),
 		filepath.Join(dir, ".hidden"),
+		// macOS/BSD 系统账户：默认 /Users/* 枚举不得把它当作用户 home，
+		// 否则会向该账户 home 写入 Agent 状态文件。
+		filepath.Join(dir, "_mbsetupuser"),
 		regularFile,
 	} {
 		if found[skipped] {
