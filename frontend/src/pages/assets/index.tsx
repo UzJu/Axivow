@@ -1,4 +1,8 @@
-import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  ClusterOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
 import { Link } from '@umijs/max';
 import {
   Alert,
@@ -45,6 +49,7 @@ import {
   countingNote,
   counts,
   groupInstallationSurfaces,
+  groupInstallState,
   isProblemEndpointStatus,
   matchesAssets,
   productGroups,
@@ -61,6 +66,7 @@ import {
   riskApplicableIDs,
 } from '@/components/AssetRisk/model';
 import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
+import { PageHeading } from '@/components/SecurityPage';
 import type { EndpointInventory } from '@/pages/endpoints/service';
 import { getEndpointInventory } from '@/pages/endpoints/service';
 import type { AssetDetail } from '@/services/ant-design-pro/api';
@@ -191,12 +197,11 @@ export default function AssetsPage() {
       : undefined;
   return (
     <>
-      <div className="inventory-heading">
-        <Typography.Title level={3}>AI Agent 资产</Typography.Title>
-        <Typography.Text type="secondary">
-          以 Agent 为中心，查看终端分布、组件清单与安装证据
-        </Typography.Text>
-      </div>
+      <PageHeading
+        icon={<ClusterOutlined />}
+        title="AI Agent 资产"
+        subtitle="以 Agent 为中心，查看终端分布、组件清单与安装证据"
+      />
       <InventoryStats
         endpoints={hosts.length}
         agents={products.length}
@@ -279,9 +284,11 @@ export default function AssetsPage() {
               <Space orientation="vertical" size={4}>
                 <AgentIdentity product={p.id} />
                 <span className="inventory-plate-meta">
-                  {p.versions.length
-                    ? `v${p.versions.join(' / v')}`
-                    : '版本未上报'}
+                  {groupInstallState(p) === 'config-only'
+                    ? '—'
+                    : p.versions.length
+                      ? `v${p.versions.join(' / v')}`
+                      : '版本未知'}
                   {' · '}
                   {groupInstallationSurfaces(p).length
                     ? `${p.installations.length} 个安装位置 · ${groupInstallationSurfaces(
@@ -289,7 +296,9 @@ export default function AssetsPage() {
                       )
                         .map((surface) => `${surface.label} ${surface.count}`)
                         .join(' · ')}`
-                    : '未发现安装证据'}
+                    : groupInstallState(p) === 'install-unreadable'
+                      ? '安装证据不可读'
+                      : '未检测到安装 · 仅有接入/配置文件'}
                 </span>
               </Space>
             ),
@@ -469,7 +478,7 @@ export default function AssetsPage() {
                       )
                         .map((surface) => surface.label)
                         .join(' / ')}）`
-                    : '未发现安装证据',
+                    : '未检测到安装',
                 },
                 {
                   key: 'counts',
