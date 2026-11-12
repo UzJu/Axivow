@@ -270,3 +270,24 @@ func TestResolveCursorBinaryFindsWindowsNPMShim(t *testing.T) {
 		t.Fatalf("path = %q err = %v，期望 %q", path, err, shim)
 	}
 }
+
+// TestResolveCursorBinaryPrefersProductBinOverSystemPaths 证明产品专属
+// ~/.cursor/bin 优先于通用 bin 目录与显式 systemPaths，即使两者都存在候选。
+func TestResolveCursorBinaryPrefersProductBinOverSystemPaths(t *testing.T) {
+	home := t.TempDir()
+	productBin := filepath.Join(home, ".cursor", "bin", "cursor-agent")
+	systemDir := t.TempDir()
+	genericBin := filepath.Join(systemDir, "cursor-agent")
+	for _, path := range []string{productBin, genericBin} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path, err := resolveCursorBinary(home, noInstall(t), []string{systemDir}, []string{genericBin}, "linux")
+	if err != nil || path != productBin {
+		t.Fatalf("path = %q err = %v，期望 %q", path, err, productBin)
+	}
+}
