@@ -4,9 +4,11 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/dlp"
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
+	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
 
 func redactCompiled(t *testing.T) *inspect.Compiled {
@@ -75,5 +77,32 @@ func TestStreamRedactsToolCallArguments(t *testing.T) {
 	}
 	if !strings.Contains(s, "[[PII_PHONE_CN]]") {
 		t.Fatalf("tool arguments not redacted: %s", s)
+	}
+}
+
+// TestOpenAIToolArgsAlertVisibleAfterObserve proves that with alert rules the
+// streamed tool arguments reach the recorder for the deferred response scan, so
+// the hit can be surfaced as a response finding instead of being dropped.
+func TestOpenAIToolArgsAlertVisibleAfterObserve(t *testing.T) {
+	c := observeOnlyCompiled(t)
+	rec := trace.NewRecorder(time.Now())
+	rec.SetResponseScan(true)
+	in := `data: {"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup","arguments":"{\"phone\":\"138"}}]}}]}` + "\n\n" +
+		`data: {"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"00138000\"}"}}]}}]}` + "\n\n" +
+		"data: [DONE]\n\n"
+	out, err := io.ReadAll(OpenAISSERewriter(strings.NewReader(in), c, 1<<20, rec.ObserveOpenAIEvent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != in {
+		t.Fatalf("alert-only rules must not rewrite the stream: %q", out)
+	}
+	text, _ := rec.ResponseText()
+	hits := c.ScanText(text, "response")
+	if len(hits) == 0 {
+		t.Fatalf("alert rule must see the streamed tool arguments: %q", text)
+	}
+	if got := c.EffectiveAction(hits[0].RuleID); got != "alert" {
+		t.Fatalf("effective action = %q, want alert", got)
 	}
 }

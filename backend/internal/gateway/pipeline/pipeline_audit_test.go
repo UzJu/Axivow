@@ -176,7 +176,8 @@ func TestBlockDecisionAuditTraceEventsMetrics(t *testing.T) {
 	if ev.HTTPStatus != http.StatusForbidden {
 		t.Fatalf("http_status = %d", ev.HTTPStatus)
 	}
-	if ev.EventID != "req-42" || ev.RequestID != "req-42" {
+	// The client X-Request-Id must never become the audit/trace primary key.
+	if ev.EventID == "" || ev.EventID != ev.RequestID || ev.EventID == "req-42" {
 		t.Fatalf("event/request id = %q/%q", ev.EventID, ev.RequestID)
 	}
 	if ev.OccurredAt.IsZero() || ev.LatencyMS < 0 {
@@ -195,8 +196,8 @@ func TestBlockDecisionAuditTraceEventsMetrics(t *testing.T) {
 	if tr0.Status != "blocked" {
 		t.Fatalf("trace status = %q", tr0.Status)
 	}
-	if tr0.ID != "req-42" || tr0.AppID != "app-1" || tr0.Model != "gpt-4o" || tr0.SessionID != "sess-1" {
-		t.Fatalf("trace = %+v", tr0)
+	if tr0.ID != ev.EventID || tr0.AppID != "app-1" || tr0.Model != "gpt-4o" || tr0.SessionID != "sess-1" {
+		t.Fatalf("trace = %+v (audit id %q)", tr0, ev.EventID)
 	}
 	if len(tr0.Spans) != 1 || tr0.Spans[0].Name != "inspect" || tr0.Spans[0].Status != "ok" {
 		t.Fatalf("spans = %+v", tr0.Spans)
@@ -206,9 +207,9 @@ func TestBlockDecisionAuditTraceEventsMetrics(t *testing.T) {
 	if len(evs) != 1 {
 		t.Fatalf("events = %+v", evs)
 	}
-	if evs[0].TraceID != "req-42" || evs[0].Model != "gpt-4o" ||
+	if evs[0].TraceID != ev.EventID || evs[0].Model != "gpt-4o" ||
 		evs[0].Decision != "block" || evs[0].Direction != "request" {
-		t.Fatalf("event = %+v", evs[0])
+		t.Fatalf("event = %+v (audit id %q)", evs[0], ev.EventID)
 	}
 	if len(evs[0].Categories) != 1 || evs[0].Categories[0] != "pii.phone_cn" {
 		t.Fatalf("categories = %v", evs[0].Categories)
@@ -263,8 +264,8 @@ func TestRedactDecisionAuditTrace(t *testing.T) {
 	if ev.Decision != "redact" || ev.Action != "redact" {
 		t.Fatalf("decision/action = %q/%q", ev.Decision, ev.Action)
 	}
-	// The X-Axivow-App header takes precedence over the identity AppID.
-	if ev.AppID != "app-header" || ev.KeyID != "key-1" {
+	// The key identity owns the request; the client header cannot override it.
+	if ev.AppID != "app-1" || ev.KeyID != "key-1" {
 		t.Fatalf("app/key = %q/%q", ev.AppID, ev.KeyID)
 	}
 	if ev.HTTPStatus != http.StatusCreated {
@@ -278,7 +279,7 @@ func TestRedactDecisionAuditTrace(t *testing.T) {
 	}
 
 	tc := tr.single(t)
-	if tc.Status != "201" || tc.AppID != "app-header" {
+	if tc.Status != "201" || tc.AppID != "app-1" {
 		t.Fatalf("trace = %+v", tc)
 	}
 	if tc.InputTokens != 12 || tc.OutputTokens != 8 {
@@ -366,7 +367,7 @@ func TestAllowDecisionWithoutFindings(t *testing.T) {
 	if ev.Protocol != "openai" || ev.Model != "gpt-4o" || ev.HTTPStatus != http.StatusOK {
 		t.Fatalf("protocol/model/status = %q/%q/%d", ev.Protocol, ev.Model, ev.HTTPStatus)
 	}
-	if ev.AppID != "app-1" || ev.KeyID != "key-1" || ev.EventID != "req-7" {
+	if ev.AppID != "app-1" || ev.KeyID != "key-1" || ev.EventID == "" || ev.EventID == "req-7" {
 		t.Fatalf("app/key/event = %q/%q/%q", ev.AppID, ev.KeyID, ev.EventID)
 	}
 	if tc := tr.single(t); tc.Status != "200" || tc.SessionID != "sess-1" || tc.Model != "gpt-4o" {

@@ -31,15 +31,51 @@ func TestResponseScanAccumulatesOpenAIDeltas(t *testing.T) {
 	}
 }
 
-func TestResponseScanAnthropicOnlyTextDeltas(t *testing.T) {
+func TestResponseScanAccumulatesAnthropicThinkingAndToolArgs(t *testing.T) {
 	r := NewRecorder(time.Now())
 	r.SetResponseScan(true)
-	r.ObserveAnthropicEvent([]byte(`{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"internal reasoning"}}`))
-	r.ObserveAnthropicEvent([]byte(`{"type":"content_block_delta","delta":{"type":"text_delta","text":"answer 13800138000"}}`))
-	r.ObserveAnthropicEvent([]byte(`{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{}"}}`))
-	text, _ := r.ResponseText()
-	if text != "answer 13800138000" {
-		t.Fatalf("thinking/input deltas must not be accumulated: %q", text)
+	r.ObserveAnthropicEvent([]byte(`{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"internal 138"}}`))
+	r.ObserveAnthropicEvent([]byte(`{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"00138000"}}`))
+	r.ObserveAnthropicEvent([]byte(`{"type":"content_block_delta","delta":{"type":"text_delta","text":"answer"}}`))
+	r.ObserveAnthropicEvent([]byte(`{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"q\":1}"}}`))
+	text, truncated := r.ResponseText()
+	want := `internal 13800138000answer{"q":1}`
+	if text != want || truncated {
+		t.Fatalf("text=%q truncated=%v, want %q", text, truncated, want)
+	}
+}
+
+func TestInputJSONDeltaRecordsCoverageGap(t *testing.T) {
+	r := NewRecorder(time.Now())
+	for i := 0; i < 2; i++ {
+		r.ObserveAnthropicEvent([]byte(`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"phone\":"}}`))
+	}
+	if text, _ := r.ResponseText(); text != "" {
+		t.Fatalf("tool fragments must not accumulate without response scanning: %q", text)
+	}
+	findings := r.ResponseFindings()
+	if len(findings) != 1 {
+		t.Fatalf("coverage gap must be recorded exactly once: %+v", findings)
+	}
+	gap := findings[0]
+	if gap.RuleID != ToolArgumentsGapRuleID || gap.Action != ToolArgumentsGapAction ||
+		gap.Detector != ToolArgumentsGapCategory || gap.FieldPath != ToolArgumentsFieldPath {
+		t.Fatalf("gap = %+v", gap)
+	}
+	tr := r.Trace("id", "app", "200", time.Now())
+	if len(tr.Findings) != 1 || tr.Findings[0].RuleID != ToolArgumentsGapRuleID {
+		t.Fatalf("trace findings = %+v", tr.Findings)
+	}
+}
+
+func TestResponseScanAccumulatesOpenAIToolArguments(t *testing.T) {
+	r := NewRecorder(time.Now())
+	r.SetResponseScan(true)
+	r.ObserveOpenAIEvent([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"phone\":\"138"}}]}}]}`))
+	r.ObserveOpenAIEvent([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"00138000\"}"}}]}}]}`))
+	text, truncated := r.ResponseText()
+	if text != `{"phone":"13800138000"}` || truncated {
+		t.Fatalf("text=%q truncated=%v", text, truncated)
 	}
 }
 

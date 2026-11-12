@@ -178,11 +178,12 @@ func TestOpenAIFastPathStillRedacts(t *testing.T) {
 	}
 }
 
-// TestAnthropicFastPathKeepsRawBytes keeps text_delta without a match intact
-// and never touches thinking_delta (only text_delta is rewritten by design).
+// TestAnthropicFastPathKeepsRawBytes keeps text_delta and thinking_delta events
+// without a match intact: both delta kinds are scanned, but a non-matching
+// event is forwarded byte-for-byte.
 func TestAnthropicFastPathKeepsRawBytes(t *testing.T) {
 	in := "event: content_block_delta\r\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\r\n\r\n" +
-		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"mail @home\"}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"plan step\"}}\n\n" +
 		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
 		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 	out, err := io.ReadAll(AnthropicSSERewriter(strings.NewReader(in), instantCompiled(t), 1<<20))

@@ -6,6 +6,8 @@ package capture
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,7 +19,28 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
+	"github.com/UzJu/Axivow/backend/internal/gateway/auth"
 )
+
+// RequestIDHeader carries the server-generated request id from the capture
+// middleware to the pipeline. It is internal to the gateway: the capture
+// middleware always overwrites any value a client sends, and consumers must
+// treat it as trustworthy only when it is vouched for by request state (see
+// ServerRequestID). The client's own X-Request-Id is never used as an audit or
+// trace primary key.
+const RequestIDHeader = "X-Axivow-Request-Id"
+
+// NewRequestID returns a new server-generated request id. Ids are random per
+// request, so reusing a client-supplied X-Request-Id (or the internal header)
+// cannot collide audit/trace primary keys, overwrite request-log rows, or pin
+// body-capture sampling.
+func NewRequestID() string {
+	var b [16]byte
+	// crypto/rand never fails as of Go 1.24 (it terminates the process on a
+	// catastrophic entropy failure), so no fallback id is needed.
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
 
 // Payload is one captured request/response pair.
 type Payload struct {
@@ -162,16 +185,67 @@ func (s *AsyncSink) persist(p Payload) {
 }
 
 // State tracks whether the pipeline already emitted an audit event, so the
-// fallback recorder does not duplicate rows.
+// fallback recorder does not duplicate rows. It also carries the
+// server-generated request id and the application attribution resolved by the
+// pipeline, so the fallback audit event uses the same id and the same app
+// source as the pipeline.
 type State struct {
-	mu      sync.Mutex
-	audited bool
+	mu         sync.Mutex
+	audited    bool
+	requestID  string
+	appID      string
+	appIDIsSet bool
 }
+
+// NewState returns capture state bound to a server-generated request id. The
+// capture middleware creates it automatically; embeddings that assign their
+// own server id can pass it through WithState.
+func NewState(requestID string) *State { return &State{requestID: requestID} }
 
 type stateKey struct{}
 
 func WithState(ctx context.Context, s *State) context.Context {
 	return context.WithValue(ctx, stateKey{}, s)
+}
+
+// ServerRequestID returns the server-generated request id capture assigned to
+// this request. ok is false when capture did not run, meaning the internal
+// header (if any) cannot be trusted as an audit primary key.
+func ServerRequestID(ctx context.Context) (string, bool) {
+	s, ok := ctx.Value(stateKey{}).(*State)
+	if !ok {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requestID, s.requestID != ""
+}
+
+// SetAppID records the application the pipeline attributed the request to.
+// The fallback audit event reuses it instead of trusting X-Axivow-App, so a
+// key-authenticated request stays attributed to the key's app even when the
+// client sends a different header value. The pipeline calls this for every
+// request it inspects; appIDSet distinguishes "pipeline resolved an empty app"
+// from "pipeline never ran".
+func SetAppID(ctx context.Context, appID string) {
+	s, ok := ctx.Value(stateKey{}).(*State)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	s.appID = appID
+	s.appIDIsSet = true
+	s.mu.Unlock()
+}
+
+func serverAppID(ctx context.Context) (string, bool) {
+	s, ok := ctx.Value(stateKey{}).(*State)
+	if !ok {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.appID, s.appIDIsSet
 }
 
 // MarkAudited is called by the pipeline after recording its event.
@@ -281,12 +355,12 @@ func MiddlewareWithLimits(sink Sink, requestMax, responseMax int64, emit func(au
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
-			reqID := r.Header.Get("X-Request-Id")
-			if reqID == "" {
-				reqID = fmt.Sprintf("%d-%d", start.UnixNano(), time.Now().UnixNano()%1000)
-				r.Header.Set("X-Request-Id", reqID)
-			}
-			state := &State{}
+			// Always assign a server-generated id. The client's X-Request-Id is
+			// kept untouched as request metadata (it stays visible in the
+			// captured headers) but never becomes a primary key.
+			reqID := NewRequestID()
+			r.Header.Set(RequestIDHeader, reqID)
+			state := NewState(reqID)
 			ctx := WithState(r.Context(), state)
 			r = r.WithContext(ctx)
 
@@ -325,9 +399,21 @@ func MiddlewareWithLimits(sink Sink, requestMax, responseMax int64, emit func(au
 				if status >= 400 {
 					decision = "deny"
 				}
+				// Attribute the request the same way the pipeline does: a
+				// verified key identity wins, then the app the pipeline
+				// resolved, and only an unauthenticated/passthrough request may
+				// fall back to the client-supplied header.
+				appID := ""
+				if id, ok := auth.FromContext(r.Context()); ok {
+					appID = id.AppID
+				} else if v, ok := serverAppID(r.Context()); ok {
+					appID = v
+				} else {
+					appID = r.Header.Get("X-Axivow-App")
+				}
 				emit(audit.Event{
 					EventID: reqID, RequestID: reqID, OccurredAt: time.Now(),
-					AppID: r.Header.Get("X-Axivow-App"), Decision: decision,
+					AppID: appID, Decision: decision,
 					Action: action, HTTPStatus: status,
 					LatencyMS: time.Since(start).Milliseconds(),
 				})

@@ -93,7 +93,7 @@ func TestResponseStreamScanRecordsFindings(t *testing.T) {
 	if len(evs) != 1 {
 		t.Fatalf("events = %+v", evs)
 	}
-	if evs[0].Direction != "response" || evs[0].Decision != "alert" || evs[0].TraceID != "req-resp" {
+	if evs[0].Direction != "response" || evs[0].Decision != "alert" || evs[0].TraceID == "" || evs[0].TraceID == "req-resp" {
 		t.Fatalf("event = %+v", evs[0])
 	}
 	if len(evs[0].Categories) != 1 || evs[0].Categories[0] != "pii.phone_cn" {
