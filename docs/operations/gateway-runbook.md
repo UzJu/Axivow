@@ -44,6 +44,27 @@ BASE_URL=https://127.0.0.1:8443 INSECURE=1 scripts/gateway/smoke.sh
 - Key 通过 `API_KEY_FILE`（0600）读取，避免写入脚本、仓库或命令行历史；脚本不写死任何密钥。
 - 验证上游转发时应使用真实可用的虚拟 Key 与已发布路由；4xx 只告警不失败，需结合网关日志确认是否为路由/鉴权/上游参数问题。
 
+## 请求标识与 App 归属
+
+网关区分客户端请求 ID 与服务端请求 ID，二者不混用：
+
+| 头 | 来源 | 用途 |
+| --- | --- | --- |
+| `X-Request-Id` | 客户端（供应商/SDK 自带） | 仅作请求元数据：原样保留在请求记录原文（`gateway_request_logs` 的 request 文本）并照常透传到上游。**不**作为审计、trace、请求记录的主键，也不参与正文采样。 |
+| `X-Axivow-Request-Id` | 网关（capture 中间件最外层，`crypto/rand` 16 字节十六进制） | 该请求唯一的服务端 ID。审计 `event_id`/`request_id`、trace `id`、请求记录 `request_id` 以及 `trace.captureSample` 的采样哈希全部使用它。客户端传入该头会被网关覆盖，不能用来固定或复用 ID。 |
+
+行为说明：
+
+- 每次请求都生成新的服务端 ID；客户端重复提交相同的 `X-Request-Id`（或伪造 `X-Axivow-Request-Id`）不会造成审计被 `ON CONFLICT` 丢弃、请求记录被覆盖，也不能规避 20% 等采样比例。
+- capture 中间件未启用（`audit.captureBodies=false` 或无控制面令牌）时，pipeline 自行生成服务端 ID；此时任何客户端传入的 `X-Axivow-Request-Id` 都不会被采信为主键。
+- 未进入 pipeline 的请求（如鉴权失败）由 capture 的 fallback 审计记录，使用与 pipeline 相同的服务端 ID；同一次请求只产生一条审计/请求记录，不存在两个不同 ID。
+
+App 归属规则：
+
+- 请求通过虚拟 Key 鉴权时，`app_id` 一律取 Key 绑定的 AppID；客户端 `X-Axivow-App` 不会覆盖它，审计与 trace 归属到 Key 所属应用。
+- 仅 pass-through 路由（无 `auth.Identity`）使用客户端 `X-Axivow-App` 作为 `app_id`；缺省时为空，不做推断。
+- capture 的 fallback 审计与 pipeline 同源：优先上下文中已验证的 Key 身份，其次复用 pipeline 解析出的 AppID，最后才回退到客户端头。审计和 trace 的 AppID 可能为空（无身份且未提供头），控制台按“未知应用”展示，不代表安全通过。
+
 ## 性能基准与回归
 
 基准入口为 `test/load/gateway/run.sh`，覆盖 `inspect.Compile/Scan`、`stream` Framer 与 Detector、`trace.Recorder`、`proxy` 透传与 SSE。
@@ -172,6 +193,27 @@ grep "response_not_inspectable" /var/log/axivow-gateway.log
 ```
 
 若要放行大于 `maxInspectBodyBytes` 的请求，应调整规则（改为仅 alert）或提升该限制，并确认相应内存与延迟成本；不要通过放宽 Content-Type 检查绕过强制 DLP。
+
+## 流式协议 DLP 覆盖矩阵
+
+“逐事件扫描”指流式重写器在事件到达时对文本字段做检测与脱敏（跨事件 holdback，敏感值被拆到多个 delta 也能识别）；“结束扫描”指无 redact/block 规则时 Recorder 累积文本（上限 1MiB），在请求结束后扫描一次，只产生 findings、不修改已发送内容。
+
+| 协议 / 流式字段 | 逐事件扫描与脱敏 | 结束扫描（仅 alert/observe 配置） | findings 出口 | 已知限制 |
+| --- | --- | --- | --- | --- |
+| OpenAI chat `delta.content` | 是（holdback） | 是 | trace / audit / `runtime_events(direction=response)` | 无 |
+| OpenAI chat `delta.tool_calls[].function.arguments` | 是，按每个 `arguments` 片段独立扫描/脱敏，无跨事件 holdback | 是（Recorder 累积片段） | alert 规则命中可在 trace / audit / response 事件看到 | 敏感值跨片段拆分时可能漏检；纯 redact/block 流式路径不收集 alert/observe findings |
+| Anthropic `text_delta.text` | 是（holdback） | 是 | 同上 | 无 |
+| Anthropic `thinking_delta.thinking` | 是（与 text_delta 相同的检测语义，使用独立的 holdback 缓冲） | 是（与非流式扫描一致，thinking 计入累积文本） | 同上 | 脱敏后客户端看到的推理文本与上游不同，属预期行为 |
+| Anthropic `input_json_delta.partial_json`（工具参数） | **否**：JSON 片段不能做文本替换，否则会产生非法 JSON | 是（累积片段做一次事后扫描，不修改已发送内容） | 每个流至少一条覆盖缺口 finding：`gateway.stream_tool_args_unscanned`（`action=unscanned`、`detector=gateway.coverage_gap`、`field_path=$response.tool_calls.arguments`），写入 trace、audit 与 response 事件 `categories` | 工具参数发送时未被检查/脱敏；缺口标记不代表参数安全 |
+| OpenAI legacy `/v1/completions` 流式 `choices[].text` | **否**：重写器只处理 chat `delta.content`，legacy 事件原样透传 | 否（Recorder 只累积 chat `delta.content`） | 无（不声称已检查） | 请求体 `prompt` 已纳入请求 DLP，但该响应流当前未被扫描；需要覆盖时应先在重写器中接入 `choices[].text` |
+| 非流式 JSON 响应 | 全部字符串字段扫描/脱敏 | 不适用 | trace / audit / response 事件 | 受 `maxResponseBufferBytes` / strict 缓冲上限约束 |
+
+说明：
+
+- `responseScan` 只在 Bundle 存在 response 规则且没有任何可修改规则（无生效 redact/block，或全部为 observe）时开启；纯 redact/block 流式路径只做逐事件脱敏，该路径的 alert/observe findings 仍不收集。
+- 覆盖缺口 finding 的 `action=unscanned` 不属于 allow/alert/redact/block；当一次响应只有缺口 finding 时，response 事件的 `decision` 走既有兜底记为 `truncated`。应检查 `rule_id` 是否出现来判断覆盖状态，不能把该事件当作“已检查”或安全通过。
+- 缺口标记只表示“发送时未检查”。即使在 alert/observe 配置下事后扫描命中了规则，也已经发送给客户端，不会回改。
+- OpenAI 与 Anthropic 的工具参数都受 JSON 片段边界限制：逐片段或事后拼接扫描都不是结构感知的，跨字段拼接可能产生少量误报，跨片段拆分的敏感值可能漏报。
 
 ## LKG 签名与升级
 

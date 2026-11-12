@@ -9,10 +9,13 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/stream"
 )
 
-// AnthropicSSERewriter redacts content_block_delta.text_delta events. When the
-// compiled rules cannot modify responses (nil, alert, or observe-only) the
-// stream is not rewritten: with an observer it is framed and reported, without
-// one it is passed through untouched.
+// AnthropicSSERewriter redacts content_block_delta payloads for text_delta
+// ("text") and thinking_delta ("thinking"). Tool arguments arrive as
+// input_json_delta JSON fragments and are forwarded untouched: rewriting a
+// fragment would corrupt the JSON, so the recorder marks that coverage gap
+// instead. When the compiled rules cannot modify responses (nil, alert, or
+// observe-only) the stream is not rewritten: with an observer it is framed and
+// reported, without one it is passed through untouched.
 func AnthropicSSERewriter(r io.Reader, c *inspect.Compiled, maxEvent int, observe ...func([]byte)) io.ReadCloser {
 	var obs func([]byte)
 	if len(observe) > 0 {
@@ -24,15 +27,25 @@ func AnthropicSSERewriter(r io.Reader, c *inspect.Compiled, maxEvent int, observ
 		}
 		return &observeReader{fr: stream.NewFramer(r, maxEvent), observe: obs}
 	}
-	return &anthropicRewriter{fr: stream.NewFramer(r, maxEvent), det: stream.NewStreamDetector(c), observe: obs}
+	return &anthropicRewriter{
+		fr:       stream.NewFramer(r, maxEvent),
+		det:      stream.NewStreamDetector(c),
+		thinkDet: stream.NewStreamDetector(c),
+		observe:  obs,
+	}
 }
 
 type anthropicRewriter struct {
-	fr      *stream.Framer
-	det     *stream.Detector
-	observe func([]byte)
-	buf     bytes.Buffer
-	done    bool
+	fr       *stream.Framer
+	det      *stream.Detector
+	thinkDet *stream.Detector
+	observe  func([]byte)
+	buf      bytes.Buffer
+	done     bool
+	// textIndex/thinkIndex remember the last content block index each delta
+	// type was seen for, so flushed tails land in the right block.
+	textIndex  int
+	thinkIndex int
 }
 
 func (s *anthropicRewriter) Read(p []byte) (int, error) {
@@ -82,23 +95,46 @@ func (s *anthropicRewriter) handle(ev stream.Event) {
 	}
 	var dt string
 	_ = json.Unmarshal(delta["type"], &dt)
-	if dt != "text_delta" {
+	switch dt {
+	case "text_delta":
+		s.textIndex = deltaIndex(top)
+		s.rewriteDelta(ev, top, delta, "text", s.det)
+	case "thinking_delta":
+		s.thinkIndex = deltaIndex(top)
+		s.rewriteDelta(ev, top, delta, "thinking", s.thinkDet)
+	default:
+		// input_json_delta (tool arguments) is a JSON fragment stream: replacing
+		// text inside a fragment would produce invalid JSON, so it is forwarded
+		// untouched and reported as a coverage gap by the recorder.
 		s.writeRaw(ev)
-		return
 	}
+}
+
+// deltaIndex returns the content block index of an event, defaulting to 0 so a
+// missing index keeps the historical flush shape.
+func deltaIndex(top map[string]json.RawMessage) int {
+	var idx int
+	if err := json.Unmarshal(top["index"], &idx); err != nil {
+		return 0
+	}
+	return idx
+}
+
+// rewriteDelta feeds one delta field through the stream detector. When nothing
+// was rewritten and no tail is held back, the upstream bytes are forwarded
+// exactly as framed.
+func (s *anthropicRewriter) rewriteDelta(ev stream.Event, top, delta map[string]json.RawMessage, field string, det *stream.Detector) {
 	var text string
-	if err := json.Unmarshal(delta["text"], &text); err != nil {
+	if err := json.Unmarshal(delta[field], &text); err != nil {
 		s.writeRaw(ev)
 		return
 	}
-	out := s.det.Feed(text)
+	out := det.Feed(text)
 	if out == text {
-		// Nothing redacted and no held-back tail: forward the original event
-		// bytes so framing, key order and spacing stay unchanged.
 		s.writeRaw(ev)
 		return
 	}
-	delta["text"] = json.RawMessage(quote(out))
+	delta[field] = json.RawMessage(quote(out))
 	d, err := json.Marshal(delta)
 	if err != nil {
 		s.writeRaw(ev)
@@ -114,14 +150,21 @@ func (s *anthropicRewriter) handle(ev stream.Event) {
 }
 
 func (s *anthropicRewriter) emitFlush() {
-	rest := s.det.Flush()
-	if rest == "" {
-		return
+	if rest := s.det.Flush(); rest != "" {
+		s.writeSyntheticDelta("text_delta", "text", s.textIndex, rest)
 	}
+	if rest := s.thinkDet.Flush(); rest != "" {
+		s.writeSyntheticDelta("thinking_delta", "thinking", s.thinkIndex, rest)
+	}
+}
+
+// writeSyntheticDelta emits a held-back tail before the terminating event; SDKs
+// stop at content_block_stop/message_stop, so the tail would otherwise be lost.
+func (s *anthropicRewriter) writeSyntheticDelta(deltaType, field string, index int, value string) {
 	data, _ := json.Marshal(map[string]any{
 		"type":  "content_block_delta",
-		"index": 0,
-		"delta": map[string]any{"type": "text_delta", "text": rest},
+		"index": index,
+		"delta": map[string]any{"type": deltaType, field: value},
 	})
 	s.writeEvent("content_block_delta", data)
 }

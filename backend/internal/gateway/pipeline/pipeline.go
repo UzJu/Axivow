@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -36,7 +35,6 @@ type Inspector struct {
 	traces     interface{ Write(trace.Trace) }
 	capture    string
 	log        *slog.Logger
-	seq        atomic.Uint64
 	// replaceFields applies redaction edits to the request body. Nil means
 	// protocol.ApplyFieldReplacements; tests may inject a failing variant.
 	// It is instance state so parallel inspectors never share behavior.
@@ -74,17 +72,38 @@ func (i *Inspector) SetCaptureSample(sample string) { i.capture = sample }
 func (i *Inspector) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		reqID := r.Header.Get("X-Request-Id")
+		// Audit, trace and request-log primary keys and the body-capture
+		// sampling hash must never come from a client-supplied header: reusing
+		// a known X-Request-Id would let a caller collapse audit/trace rows via
+		// ON CONFLICT and evade sampling. The capture middleware (outermost)
+		// generates a server id and vouches for it through request state; the
+		// internal header is accepted only with that voucher, because a client
+		// can send it too when capture is disabled.
+		reqID := r.Header.Get(capture.RequestIDHeader)
+		if id, ok := capture.ServerRequestID(r.Context()); ok {
+			reqID = id
+		} else {
+			reqID = ""
+		}
 		if reqID == "" {
-			reqID = fmt.Sprintf("%d-%d", start.UnixNano(), i.seq.Add(1))
-			r.Header.Set("X-Request-Id", reqID)
+			reqID = capture.NewRequestID()
 		}
-		appID := r.Header.Get("X-Axivow-App")
-		if appID == "" {
-			if id, ok := auth.FromContext(r.Context()); ok {
-				appID = id.AppID
-			}
+		// Publish the resolved id for downstream consumers; this overwrites any
+		// client-supplied value in the internal header.
+		r.Header.Set(capture.RequestIDHeader, reqID)
+		// The calling key owns the request: its AppID always wins so a client
+		// cannot attribute audit rows to another application via X-Axivow-App.
+		// Only pass-through requests without a verified identity may use the
+		// header.
+		appID := ""
+		if id, ok := auth.FromContext(r.Context()); ok {
+			appID = id.AppID
+		} else {
+			appID = r.Header.Get("X-Axivow-App")
 		}
+		// Share the resolved app with the capture fallback audit so both
+		// records attribute the request identically.
+		capture.SetAppID(r.Context(), appID)
 		rec := trace.NewRecorder(start)
 		r = r.WithContext(trace.WithRecorder(r.Context(), rec))
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
@@ -98,13 +117,7 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 				if blocked {
 					label = "blocked"
 				}
-				traceApp := appID
-				if traceApp == "" {
-					if id, ok := auth.FromContext(r.Context()); ok {
-						traceApp = id.AppID
-					}
-				}
-				i.traces.Write(rec.Trace(reqID, traceApp, label, time.Now()))
+				i.traces.Write(rec.Trace(reqID, appID, label, time.Now()))
 			}()
 		}
 		forward := func() { next.ServeHTTP(sw, r) }
@@ -382,9 +395,11 @@ func (i *Inspector) record(r *http.Request, ev audit.Event, start time.Time, sta
 			ev.AppID = id.AppID
 		}
 	}
-	ev.EventID = r.Header.Get("X-Request-Id")
+	// Always use the server-generated id; the client's own X-Request-Id stays
+	// only as request metadata in the captured request text.
+	ev.EventID = r.Header.Get(capture.RequestIDHeader)
 	if ev.EventID == "" {
-		ev.EventID = time.Now().UTC().Format("20060102T150405.000000000")
+		ev.EventID = capture.NewRequestID()
 	}
 	ev.RequestID = ev.EventID
 	ev.OccurredAt = time.Now()

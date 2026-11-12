@@ -15,6 +15,9 @@ func (OpenAI) Match(host, path string) bool {
 
 func (OpenAI) ExtractRequest(body []byte) ([]TextField, error) {
 	var req struct {
+		// Prompt is the legacy /v1/completions input: a string or an array of
+		// strings. Chat requests leave it empty, so both shapes may coexist.
+		Prompt   json.RawMessage `json:"prompt"`
 		Messages []struct {
 			Role      string          `json:"role"`
 			Content   json.RawMessage `json:"content"`
@@ -56,5 +59,34 @@ func (OpenAI) ExtractRequest(body []byte) ([]TextField, error) {
 			}
 		}
 	}
+	out = append(out, extractOpenAIPrompt("$.prompt", req.Prompt)...)
 	return out, nil
+}
+
+// extractOpenAIPrompt extracts the legacy completions prompt, which the API
+// accepts either as a single string or as an array of strings. Token arrays are
+// numeric and carry no text, so they are skipped rather than reinterpreted.
+func extractOpenAIPrompt(path string, raw json.RawMessage) []TextField {
+	if len(raw) == 0 {
+		return nil
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		if s == "" {
+			return nil
+		}
+		return []TextField{{Path: path, Value: s}}
+	}
+	var parts []json.RawMessage
+	if json.Unmarshal(raw, &parts) != nil {
+		return nil
+	}
+	var out []TextField
+	for i, p := range parts {
+		var v string
+		if json.Unmarshal(p, &v) == nil && v != "" {
+			out = append(out, TextField{Path: fmt.Sprintf("%s[%d]", path, i), Value: v})
+		}
+	}
+	return out
 }

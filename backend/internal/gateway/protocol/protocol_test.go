@@ -34,6 +34,73 @@ func TestOpenAIExtractChat(t *testing.T) {
 	}
 }
 
+func TestOpenAIExtractCompletionsPrompt(t *testing.T) {
+	t.Run("string prompt", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-3.5-turbo-instruct","prompt":"call 13800138000","max_tokens":16}`)
+		fields, err := OpenAI{}.ExtractRequest(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := lookupField(fields, "$.prompt"); !ok || got != "call 13800138000" {
+			t.Fatalf("$.prompt = %q ok=%v, fields=%+v", got, ok, fields)
+		}
+	})
+	t.Run("array prompt and messages both extracted", func(t *testing.T) {
+		body := []byte(`{"prompt":["first 13800138000","second"],"messages":[{"role":"user","content":"chat"}]}`)
+		fields, err := OpenAI{}.ExtractRequest(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for path, want := range map[string]string{
+			"$.prompt[0]":           "first 13800138000",
+			"$.prompt[1]":           "second",
+			"$.messages[0].content": "chat",
+		} {
+			if got, ok := lookupField(fields, path); !ok || got != want {
+				t.Errorf("%s = %q ok=%v, want %q", path, got, ok, want)
+			}
+		}
+		if len(fields) != 3 {
+			t.Fatalf("fields = %+v", fields)
+		}
+	})
+	t.Run("token array prompt is ignored", func(t *testing.T) {
+		fields, err := OpenAI{}.ExtractRequest([]byte(`{"prompt":[1,2,3]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(fields) != 0 {
+			t.Fatalf("token arrays carry no text: %+v", fields)
+		}
+	})
+}
+
+// TestOpenAICompletionsPromptPathIsRewritable proves the extracted path matches
+// the JSON walker used for request redaction.
+func TestOpenAICompletionsPromptPathIsRewritable(t *testing.T) {
+	body := []byte(`{"prompt":["call 13800138000"]}`)
+	fields, err := OpenAI{}.ExtractRequest(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lookupField(fields, "$.prompt[0]"); !ok {
+		t.Fatalf("prompt path missing: %+v", fields)
+	}
+	out, err := ApplyFieldReplacements(body, map[string]string{"$.prompt[0]": "[[PII_PHONE_CN]]"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Prompt []string `json:"prompt"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		t.Fatalf("invalid json after replacement: %s", out)
+	}
+	if len(v.Prompt) != 1 || v.Prompt[0] != "[[PII_PHONE_CN]]" {
+		t.Fatalf("prompt not replaced: %s", out)
+	}
+}
+
 func TestAnthropicExtract(t *testing.T) {
 	body := []byte(`{
       "model":"claude-sonnet-4-5",

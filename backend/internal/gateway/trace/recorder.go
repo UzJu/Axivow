@@ -13,6 +13,21 @@ import (
 // the scan is marked truncated instead of being presented as complete.
 const MaxResponseScanBytes = 1 << 20
 
+const (
+	// ToolArgumentsGapRuleID marks a stream whose tool-call arguments were not
+	// inspected inline. Anthropic streams tool arguments as input_json_delta
+	// JSON fragments; rewriting them piecewise would corrupt the JSON, so the
+	// Gateway records this coverage gap instead of claiming they were checked.
+	ToolArgumentsGapRuleID = "gateway.stream_tool_args_unscanned"
+	// ToolArgumentsGapAction is deliberately outside allow/alert/redact/block:
+	// a coverage gap is not a detection and must not be read as one.
+	ToolArgumentsGapAction = "unscanned"
+	// ToolArgumentsGapCategory surfaces the gap in response-direction events.
+	ToolArgumentsGapCategory = "gateway.coverage_gap"
+	// ToolArgumentsFieldPath labels the unscanned streamed tool arguments.
+	ToolArgumentsFieldPath = "$response.tool_calls.arguments"
+)
+
 // Recorder accumulates per-request telemetry (model, token usage, TTFT and
 // stage spans) while the response streams. The pipeline stores it in the
 // request context; the proxy and SSE rewriters feed it without buffering the
@@ -41,6 +56,8 @@ type Recorder struct {
 	responseText      []byte
 	responseTruncated bool
 	responseFindings  []Finding
+	// toolArgsGap dedupes the coverage-gap finding to one per trace.
+	toolArgsGap bool
 }
 
 type recorderKey struct{}
@@ -143,6 +160,25 @@ func (r *Recorder) AddResponseFindings(f []Finding) {
 	r.mu.Unlock()
 }
 
+// markToolArgumentsGap records once per trace that streamed tool arguments were
+// forwarded without inline inspection. It is a coverage marker, not a
+// detection, and never claims the arguments were scanned.
+func (r *Recorder) markToolArgumentsGap() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.toolArgsGap {
+		return
+	}
+	r.toolArgsGap = true
+	r.responseFindings = append(r.responseFindings, Finding{
+		RuleID:    ToolArgumentsGapRuleID,
+		Detector:  ToolArgumentsGapCategory,
+		Action:    ToolArgumentsGapAction,
+		FieldPath: ToolArgumentsFieldPath,
+		Count:     1,
+	})
+}
+
 // ResponseFindings returns a copy of the accumulated response findings.
 func (r *Recorder) ResponseFindings() []Finding {
 	r.mu.Lock()
@@ -151,7 +187,9 @@ func (r *Recorder) ResponseFindings() []Finding {
 }
 
 // ResponseText returns the accumulated model output text and whether it was
-// truncated at MaxResponseScanBytes.
+// truncated at MaxResponseScanBytes. Text-delta, thinking-delta and streamed
+// tool-argument fragments are all accumulated so the end-of-request scan can
+// see content the stream rewriters leave untouched.
 func (r *Recorder) ResponseText() (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -300,7 +338,8 @@ func (r *Recorder) content() *CapturedContent {
 	return &CapturedContent{Request: r.request, Response: r.response}
 }
 
-// ObserveOpenAIEvent consumes one OpenAI SSE data payload without retaining it.
+// ObserveOpenAIEvent consumes one OpenAI SSE data payload for telemetry and,
+// when response scanning is enabled, the deferred end-of-request scan.
 func (r *Recorder) ObserveOpenAIEvent(data []byte) {
 	r.mu.Lock()
 	r.streaming = true
@@ -309,7 +348,12 @@ func (r *Recorder) ObserveOpenAIEvent(data []byte) {
 		Model   string `json:"model"`
 		Choices []struct {
 			Delta struct {
-				Content string `json:"content"`
+				Content   string `json:"content"`
+				ToolCalls []struct {
+					Function struct {
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
 			} `json:"delta"`
 		} `json:"choices"`
 		Usage struct {
@@ -321,9 +365,17 @@ func (r *Recorder) ObserveOpenAIEvent(data []byte) {
 		return
 	}
 	r.SetModel(ev.Model)
-	if len(ev.Choices) > 0 && ev.Choices[0].Delta.Content != "" {
-		r.MarkOutput()
-		r.appendResponseText(ev.Choices[0].Delta.Content)
+	if len(ev.Choices) > 0 {
+		if content := ev.Choices[0].Delta.Content; content != "" {
+			r.MarkOutput()
+			r.appendResponseText(content)
+		}
+		// Tool arguments are redacted per fragment by the stream rewriter; the
+		// accumulated fragments let the deferred response scan report alert
+		// hits instead of silently dropping them.
+		for _, tc := range ev.Choices[0].Delta.ToolCalls {
+			r.appendResponseText(tc.Function.Arguments)
+		}
 	}
 	if ev.Usage.PromptTokens > 0 || ev.Usage.CompletionTokens > 0 {
 		r.SetUsage(ev.Usage.PromptTokens, ev.Usage.CompletionTokens)
@@ -362,7 +414,10 @@ func (r *Recorder) ObserveAnthropicEvent(data []byte) {
 			} `json:"usage"`
 		} `json:"message"`
 		Delta struct {
-			Text string `json:"text"`
+			Type        string `json:"type"`
+			Text        string `json:"text"`
+			Thinking    string `json:"thinking"`
+			PartialJSON string `json:"partial_json"`
 		} `json:"delta"`
 		Usage struct {
 			OutputTokens int `json:"output_tokens"`
@@ -376,12 +431,26 @@ func (r *Recorder) ObserveAnthropicEvent(data []byte) {
 		r.SetModel(ev.Message.Model)
 		r.SetUsage(ev.Message.Usage.InputTokens, 0)
 	case "content_block_delta":
-		// Only text_delta carries the visible answer; thinking_delta uses a
-		// separate "thinking" field and is not part of the response redaction
-		// path (AnthropicSSERewriter only rewrites text_delta).
-		if ev.Delta.Text != "" {
-			r.MarkOutput()
-			r.appendResponseText(ev.Delta.Text)
+		switch ev.Delta.Type {
+		case "", "text_delta":
+			// An empty delta type is treated as text for compatibility with
+			// older streams that omitted it.
+			if ev.Delta.Text != "" {
+				r.MarkOutput()
+				r.appendResponseText(ev.Delta.Text)
+			}
+		case "thinking_delta":
+			// Thinking is model output that the stream rewriter also scans; it
+			// is accumulated here so deferred response scanning sees it too.
+			r.appendResponseText(ev.Delta.Thinking)
+		case "input_json_delta":
+			// Tool arguments are JSON fragments: the rewriter forwards them
+			// untouched, so the trace must state that they were not inspected.
+			// When a deferred scan is enabled the fragments are still
+			// accumulated for a post-hoc detection pass that changes nothing
+			// already sent to the client.
+			r.markToolArgumentsGap()
+			r.appendResponseText(ev.Delta.PartialJSON)
 		}
 	case "message_delta":
 		r.SetUsage(0, ev.Usage.OutputTokens)

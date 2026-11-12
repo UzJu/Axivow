@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
+	"github.com/UzJu/Axivow/backend/internal/gateway/auth"
 )
 
 type memSink struct {
@@ -52,14 +53,94 @@ func TestMiddlewareCapturesVerbatimAndAuditsFallback(t *testing.T) {
 		t.Fatalf("captures = %d", len(sink.got))
 	}
 	p := sink.got[0]
-	if p.RequestID != "req-1" || !strings.Contains(p.Request, "POST /v1/chat?x=1") || !strings.Contains(p.Request, `{"q":"hi"}`) {
+	// The request-log primary key is server-generated; the client id is kept
+	// only as metadata in the captured request text.
+	if p.RequestID == "" || p.RequestID == "req-1" {
+		t.Fatalf("request id = %q, want a server-generated id", p.RequestID)
+	}
+	if !strings.Contains(p.Request, "POST /v1/chat?x=1") || !strings.Contains(p.Request, `{"q":"hi"}`) {
 		t.Fatalf("request = %q", p.Request)
+	}
+	if !strings.Contains(p.Request, "X-Request-Id: req-1") {
+		t.Fatalf("client X-Request-Id not preserved as metadata: %q", p.Request)
+	}
+	if !strings.Contains(p.Request, RequestIDHeader+": "+p.RequestID) {
+		t.Fatalf("server request id header missing: %q", p.Request)
 	}
 	if !strings.Contains(p.Response, "201") || !strings.Contains(p.Response, `{"ok":true}`) || !strings.Contains(p.Response, "X-Test: 1") {
 		t.Fatalf("response = %q", p.Response)
 	}
 	if len(sink.emit) != 1 || sink.emit[0].HTTPStatus != 201 || sink.emit[0].Action != "request_logged" {
 		t.Fatalf("fallback audit = %+v", sink.emit)
+	}
+	if sink.emit[0].EventID != p.RequestID || sink.emit[0].RequestID != p.RequestID {
+		t.Fatalf("fallback audit ids = %q/%q, request log id = %q", sink.emit[0].EventID, sink.emit[0].RequestID, p.RequestID)
+	}
+}
+
+func TestMiddlewareServerRequestIDIgnoresRepeatedClientID(t *testing.T) {
+	sink := &memSink{}
+	h := Middleware(sink, 1024, sink.Emit, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "http://gw/x", strings.NewReader("same"))
+		req.Header.Set("X-Request-Id", "client-fixed")
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	if len(sink.got) != 2 || len(sink.emit) != 2 {
+		t.Fatalf("payloads/audits = %d/%d, want 2/2", len(sink.got), len(sink.emit))
+	}
+	if sink.got[0].RequestID == sink.got[1].RequestID {
+		t.Fatalf("server request ids collided: %q", sink.got[0].RequestID)
+	}
+	if sink.emit[0].EventID == sink.emit[1].EventID {
+		t.Fatalf("audit ids collided: %q", sink.emit[0].EventID)
+	}
+	for i := range sink.got {
+		if sink.got[i].RequestID != sink.emit[i].EventID {
+			t.Fatalf("request log id %q != audit id %q", sink.got[i].RequestID, sink.emit[i].EventID)
+		}
+	}
+}
+
+func TestMiddlewareFallbackAppIDPrefersKeyIdentity(t *testing.T) {
+	sink := &memSink{}
+	h := Middleware(sink, 1024, sink.Emit, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	// Simulate the pipeline resolving the app from the verified key identity
+	// before the fallback audit runs.
+	req := httptest.NewRequest(http.MethodGet, "http://gw/x", nil)
+	req.Header.Set("X-Axivow-App", "app-header")
+	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{AppID: "app-key"}))
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if len(sink.emit) != 1 || sink.emit[0].AppID != "app-key" {
+		t.Fatalf("fallback app = %+v, want key app", sink.emit)
+	}
+}
+
+func TestMiddlewareFallbackAppIDUsesPipelineAttribution(t *testing.T) {
+	sink := &memSink{}
+	h := Middleware(sink, 1024, sink.Emit, nil)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		// The pipeline saw a key identity with an empty AppID; the header must
+		// not be used as a replacement.
+		SetAppID(r.Context(), "")
+	}))
+	req := httptest.NewRequest(http.MethodGet, "http://gw/x", nil)
+	req.Header.Set("X-Axivow-App", "app-header")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if len(sink.emit) != 1 || sink.emit[0].AppID != "" {
+		t.Fatalf("fallback app = %+v, want empty key app", sink.emit)
+	}
+}
+
+func TestMiddlewareFallbackAppIDUsesHeaderWithoutIdentity(t *testing.T) {
+	sink := &memSink{}
+	h := Middleware(sink, 1024, sink.Emit, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	req := httptest.NewRequest(http.MethodGet, "http://gw/x", nil)
+	req.Header.Set("X-Axivow-App", "app-passthrough")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if len(sink.emit) != 1 || sink.emit[0].AppID != "app-passthrough" {
+		t.Fatalf("fallback app = %+v, want header app", sink.emit)
 	}
 }
 
