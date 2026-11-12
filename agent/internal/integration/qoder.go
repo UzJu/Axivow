@@ -93,8 +93,20 @@ func (q *Qoder) Install(opts InstallOptions) error {
 		statePath = qoderadapter.StatePath(configDir)
 	}
 	if installed, reason := qoderInstalled(opts.Home, q.Variant, settingsPath, statePath); !installed {
+		// settings.json 或状态文件存在即代表旧版本留下了 Axivow 自有产物；清理
+		// 后要在 skip 原因中明确说明，避免看起来像什么都没做。
+		hadArtifacts := false
+		for _, path := range []string{settingsPath, statePath} {
+			if _, err := os.Stat(path); err == nil {
+				hadArtifacts = true
+				break
+			}
+		}
 		if err := q.removeOwnedArtifacts(settingsPath, statePath); err != nil {
 			return fmt.Errorf("清理未安装 %s 的 Axivow Hook: %w", q.Variant.ProductID, err)
+		}
+		if hadArtifacts {
+			reason = fmt.Sprintf("未发现 %s 安装：%s（已清理 Axivow 自有 Hook）", q.Variant.ProductID, strings.TrimPrefix(reason, "未发现 "))
 		}
 		q.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: reason})
 		return nil

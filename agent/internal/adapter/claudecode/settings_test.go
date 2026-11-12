@@ -261,15 +261,27 @@ func TestInstallRepairsFileChangedWithoutMatcher(t *testing.T) {
 }
 
 func TestSettingsPathHonorsClaudeConfigDir(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", dir)
-	want := filepath.Join(dir, "settings.json")
+	home := t.TempDir()
+	setCurrentUserHome(t, home)
+	configDir := filepath.Join(home, "custom-claude")
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	want := filepath.Join(configDir, "settings.json")
 	if got := SettingsPath(""); got != want {
 		t.Fatalf("SettingsPath(\"\") = %q，期望 %q", got, want)
 	}
-	// Claude Code 用 CLAUDE_CONFIG_DIR 替换 ~/.claude，显式 home 不再参与。
-	if got := SettingsPath(filepath.Join(dir, "home")); got != want {
+	// 当前用户的 home：Claude Code 用 CLAUDE_CONFIG_DIR 替换 ~/.claude。
+	if got := SettingsPath(home); got != want {
 		t.Fatalf("SettingsPath(home) = %q，期望 %q", got, want)
+	}
+}
+
+func TestSettingsPathIgnoresConfigDirForOtherUsers(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "/tmp/axivow-other-user-claude")
+	other := t.TempDir()
+	// 其他用户的 home 必须读该用户自己的 .claude，不能落到守护进程的环境目录。
+	want := filepath.Join(other, ".claude", "settings.json")
+	if got := SettingsPath(other); got != want {
+		t.Fatalf("SettingsPath(other home) = %q，期望 %q", got, want)
 	}
 }
 

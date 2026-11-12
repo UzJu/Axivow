@@ -108,7 +108,7 @@ func DetectVersion(home string) (string, string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	out, err := execpaths.VersionCommand(ctx, path, goruntime.GOOS).Output()
 	if err != nil {
 		return "", "无法执行 openclaw --version（未安装或不在 PATH）"
 	}

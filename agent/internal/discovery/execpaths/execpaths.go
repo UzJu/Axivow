@@ -4,9 +4,29 @@
 package execpaths
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 )
+
+// VersionCommand 返回运行 `<cli> --version` 的命令。Windows 上 npm 全局安装
+// 只提供 .cmd/.bat shim，直接 CreateProcess 批处理文件会失败，必须经命令
+// 解释器执行；其他平台与可执行文件直接运行。
+func VersionCommand(ctx context.Context, path, goos string) *exec.Cmd {
+	if goos == "windows" {
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".cmd", ".bat":
+			shell := os.Getenv("ComSpec")
+			if strings.TrimSpace(shell) == "" {
+				shell = "cmd.exe"
+			}
+			return exec.CommandContext(ctx, shell, "/c", path, "--version")
+		}
+	}
+	return exec.CommandContext(ctx, path, "--version")
+}
 
 // BinDirs 返回按优先级排列的可执行文件目录。
 func BinDirs(home, goos string) []string {

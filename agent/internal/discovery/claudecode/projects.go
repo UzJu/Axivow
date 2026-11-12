@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 
+	"github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 )
 
@@ -23,7 +24,7 @@ func ProjectRoots(home string) []string {
 // recorded in ~/.claude.json. This is cheaper and more accurate than guessing
 // from running processes: the file lists every project the CLI has opened.
 func claudeProjectWorkspaces(home string) []string {
-	data, err := fsread.ReadFile(filepath.Join(home, ".claude.json"))
+	data, err := fsread.ReadFile(claudecode.ConfigJSONPath(home))
 	if err != nil {
 		return nil
 	}

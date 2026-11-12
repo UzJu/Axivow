@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
@@ -24,7 +25,7 @@ func discoverMCP(opts Options) ([]inventory.Asset, bool) {
 		path  string
 		scope string
 	}
-	sources := []source{{filepath.Join(opts.Home, ".claude.json"), scopedScope("user-mcp", opts.Home)}}
+	sources := []source{{claudecode.ConfigJSONPath(opts.Home), scopedScope("user-mcp", opts.Home)}}
 	for _, ws := range opts.Workspaces {
 		sources = append(sources, source{filepath.Join(ws, ".mcp.json"), scopedScope("project-mcp", ws)})
 	}
