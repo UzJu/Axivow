@@ -43,16 +43,39 @@ export type RuntimeDetectionFinding = {
   last_seen: string;
 };
 
-export type DetectionFindingList = {
-  findings: RuntimeDetectionFinding[];
-};
+export type RuntimeDetectionVerdict = RuntimeDetectionFinding['verdict'];
+export type RuntimeDetectionStatus = RuntimeDetectionFinding['status'];
 
-export function listDetectionFindings(params: {
+/**
+ * 全局检测结论查询。
+ *
+ * `verdict`、`coverage_state`、`q`、`offset`、`cursor` 由后端逐步接入：
+ * 未支持时后端会忽略未知参数，前端类型保持可选，按 `findings` 回退展示。
+ */
+export type DetectionFindingQuery = {
   session_id?: string;
   family?: string;
+  verdict?: string;
   status?: string;
+  coverage_state?: string;
+  q?: string;
   limit?: number;
-}) {
+  offset?: number;
+  /** 游标分页：后端返回 next_cursor 时用它加载下一页。 */
+  cursor?: string;
+};
+
+export type DetectionFindingList = {
+  findings: RuntimeDetectionFinding[];
+  /** 存在非空 next_cursor 时改用“加载更多”，忽略 offset 分页。 */
+  next_cursor?: string;
+  /** 后端返回总条数时用于分页器；缺失时按当前页回退。 */
+  total?: number;
+  limit?: number;
+  offset?: number;
+};
+
+export function listDetectionFindings(params?: DetectionFindingQuery) {
   return request<DetectionFindingList>('/api/v1/runtime/detection-findings', {
     method: 'GET',
     params,

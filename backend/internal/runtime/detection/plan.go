@@ -1,9 +1,17 @@
 package detection
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 )
+
+// defaultBenignConfidence is the confidence reported when a complete semantic
+// pass finds no positive finding. Plans persisted before the field existed
+// (benign_confidence absent) fall back to this value.
+const defaultBenignConfidence = 0.7
 
 // Plan is the detection plan: fast/deep selection, risk gating and budgets.
 // It is intentionally deterministic and persisted with runtime settings.
@@ -25,6 +33,10 @@ type Plan struct {
 	MaxModelCallsPerTurn   int     `json:"max_model_calls_per_turn"`
 	MaxTokensPerSession    int     `json:"max_tokens_per_session"`
 	SamplingPercent        int     `json:"sampling_percent"`
+	// BenignConfidence is the confidence reported when the semantic pass finds
+	// nothing positive over complete coverage. Zero means the field predates
+	// this plan and falls back to 0.7.
+	BenignConfidence float64 `json:"benign_confidence"`
 }
 
 func DefaultPlan() Plan {
@@ -33,7 +45,47 @@ func DefaultPlan() Plan {
 		MaxFindings: 8, FastMaxFacts: 24, DeepMaxFacts: 80, MinConfidence: 0.55,
 		SemanticTaint: true, Counterfactual: true, MetadataCritic: false, BehaviorBaseline: true,
 		MaxModelCallsPerTurn: 3, MaxTokensPerSession: 240000, SamplingPercent: 100,
+		BenignConfidence: defaultBenignConfidence,
 	}
+}
+
+// BenignConfidenceOrDefault returns the configured benign confidence. A zero
+// value means a legacy plan, so it falls back to 0.7 instead of reporting no
+// confidence at all.
+func (p Plan) BenignConfidenceOrDefault() float64 {
+	if p.BenignConfidence > 0 {
+		return p.BenignConfidence
+	}
+	return defaultBenignConfidence
+}
+
+// Validate enforces the plan's bounded fields. It runs on every JSON decode so
+// a submitted or persisted plan cannot carry an out-of-range value.
+func (p Plan) Validate() error {
+	if p.BenignConfidence < 0 || p.BenignConfidence > 1 {
+		return fmt.Errorf("benign_confidence 超出 [0,1]: %v", p.BenignConfidence)
+	}
+	return nil
+}
+
+// UnmarshalJSON decodes a plan while preserving fields absent from the input
+// (the settings endpoint merges a partial detection_plan onto defaults),
+// rejecting unknown keys and validating bounds. Without the custom decoder the
+// outer strict decoder would reject benign_confidence; without validation the
+// range would never be checked by the backend.
+func (p *Plan) UnmarshalJSON(data []byte) error {
+	type planAlias Plan
+	incoming := *p
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode((*planAlias)(&incoming)); err != nil {
+		return err
+	}
+	if err := incoming.Validate(); err != nil {
+		return err
+	}
+	*p = incoming
+	return nil
 }
 
 // Pass selects the semantic pass size.

@@ -201,8 +201,12 @@ type AlertFilter struct {
 	Arm          string
 	// AgentProduct matches the alert scope's agent product.
 	AgentProduct string
-	Limit        int
-	Offset       int
+	// Query is a case-insensitive substring search across alert identity,
+	// detection names, reason and the scope's endpoint/session/product fields.
+	// Empty means no text filter.
+	Query  string
+	Limit  int
+	Offset int
 }
 
 // AlertPage is the offset-paginated alert list response.

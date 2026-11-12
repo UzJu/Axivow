@@ -66,6 +66,39 @@ func TestListAlertsParsesExperimentAndArmFilters(t *testing.T) {
 	}
 }
 
+func TestListAlertsParsesQueryFilter(t *testing.T) {
+	store := &fakeAlertListStore{page: runtime.AlertPage{Items: []runtime.Alert{}, Limit: 50}}
+	srv := &server{runtime: store}
+	req := httptest.NewRequest(http.MethodGet,
+		"/api/v1/runtime/alerts?q=%20ssh%20key%20&status=open&severity=high", nil)
+	req = req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{
+		ID: "u1", OrganizationID: "org-1", Role: identity.RoleViewer,
+	}}))
+	rec := httptest.NewRecorder()
+	srv.handleListAlerts(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if store.filter.Query != "ssh key" || store.filter.Status != runtime.AlertOpen ||
+		store.filter.Severity != "high" {
+		t.Fatalf("q 过滤条件未传递: %+v", store.filter)
+	}
+
+	// An absent or blank q keeps the existing behavior.
+	for _, target := range []string{"/api/v1/runtime/alerts", "/api/v1/runtime/alerts?q=%20%20"} {
+		store.filter = runtime.AlertFilter{}
+		blank := httptest.NewRequest(http.MethodGet, target, nil)
+		blank = blank.WithContext(withPrincipal(blank.Context(), principal{User: identity.User{
+			ID: "u1", OrganizationID: "org-1", Role: identity.RoleViewer,
+		}}))
+		rec = httptest.NewRecorder()
+		srv.handleListAlerts(rec, blank)
+		if rec.Code != http.StatusOK || store.filter.Query != "" {
+			t.Fatalf("%s: status=%d filter=%+v", target, rec.Code, store.filter)
+		}
+	}
+}
+
 type alertJudgmentJSON struct {
 	JudgmentID        string  `json:"judgment_id"`
 	Status            string  `json:"status"`

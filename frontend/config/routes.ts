@@ -72,6 +72,7 @@ export default [
     routes: [
       { path: '/runtime', redirect: '/runtime/sessions' },
       { path: '/runtime/alerts', name: '运行时告警', component: './runtime/alerts' },
+      { path: '/runtime/detections', name: '检测结论', access: 'canDetections', component: './runtime/detections' },
       {
         path: '/runtime/sessions',
         name: 'Agent 会话',

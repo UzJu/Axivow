@@ -1,0 +1,136 @@
+package httptransport
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/UzJu/Axivow/backend/internal/identity"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
+)
+
+// fakeDetectionFindingStore captures the FindingFilter built by
+// handleListDetectionFindings without requiring a database.
+type fakeDetectionFindingStore struct {
+	runtime.Store
+	filter detection.FindingFilter
+	page   detection.FindingPage
+}
+
+func (f *fakeDetectionFindingStore) ListDetectionFindings(_ context.Context, _ string, filter detection.FindingFilter) (detection.FindingPage, error) {
+	f.filter = filter
+	return f.page, nil
+}
+
+func detectionFindingsRequest(t *testing.T, target string) *http.Request {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	return req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{
+		ID: "u1", OrganizationID: "org-1", Role: identity.RoleViewer,
+	}}))
+}
+
+func TestListDetectionFindingsParsesFilters(t *testing.T) {
+	store := &fakeDetectionFindingStore{page: detection.FindingPage{
+		Items: []detection.Finding{}, Limit: 200, HasMore: false,
+	}}
+	srv := &server{runtime: store}
+
+	rec := httptest.NewRecorder()
+	srv.handleListDetectionFindings(rec, detectionFindingsRequest(t,
+		"/api/v1/runtime/detection-findings?session_id=s-1&family=prompt_injection&verdict=malicious&status=open&coverage_state=partial&q=%20ssh%20&limit=20&offset=10"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	want := detection.FindingFilter{
+		SessionID: "s-1", Family: "prompt_injection", Verdict: "malicious", Status: "open",
+		CoverageState: "partial", Query: "ssh", Limit: 20, Offset: 10,
+	}
+	if store.filter != want {
+		t.Fatalf("过滤条件未传递: got %+v want %+v", store.filter, want)
+	}
+
+	// limit is clamped to the 200 upper bound; an invalid limit falls back to
+	// the default of 200.
+	rec = httptest.NewRecorder()
+	srv.handleListDetectionFindings(rec, detectionFindingsRequest(t,
+		"/api/v1/runtime/detection-findings?limit=500"))
+	if rec.Code != http.StatusOK || store.filter.Limit != 200 {
+		t.Fatalf("limit 上限错误: status=%d filter=%+v", rec.Code, store.filter)
+	}
+	rec = httptest.NewRecorder()
+	srv.handleListDetectionFindings(rec, detectionFindingsRequest(t,
+		"/api/v1/runtime/detection-findings?limit=bogus"))
+	if rec.Code != http.StatusOK || store.filter.Limit != 200 {
+		t.Fatalf("非法 limit 应回退默认值: status=%d filter=%+v", rec.Code, store.filter)
+	}
+}
+
+func TestListDetectionFindingsCursorAndNextCursor(t *testing.T) {
+	store := &fakeDetectionFindingStore{page: detection.FindingPage{
+		Items: []detection.Finding{{
+			DetectionID: "det-1", Family: detection.FamilyPromptInjection,
+			Verdict: detection.VerdictMalicious, Status: detection.StatusOpen,
+		}},
+		Limit: 50, Offset: 40, HasMore: true,
+	}}
+	srv := &server{runtime: store}
+
+	cursor := encodeDetectionFindingsCursor(40)
+	rec := httptest.NewRecorder()
+	srv.handleListDetectionFindings(rec, detectionFindingsRequest(t,
+		"/api/v1/runtime/detection-findings?limit=50&offset=10&cursor="+cursor))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if store.filter.Offset != 40 {
+		t.Fatalf("cursor 应优先于 offset: %+v", store.filter)
+	}
+	var body struct {
+		Findings []struct {
+			DetectionID string `json:"detection_id"`
+			FamilyLabel string `json:"family_label"`
+		} `json:"findings"`
+		NextCursor *string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if len(body.Findings) != 1 || body.Findings[0].DetectionID != "det-1" ||
+		body.Findings[0].FamilyLabel != "提示注入" {
+		t.Fatalf("findings 响应错误: %+v", body.Findings)
+	}
+	if body.NextCursor == nil || *body.NextCursor != encodeDetectionFindingsCursor(90) {
+		t.Fatalf("next_cursor 错误: %v", body.NextCursor)
+	}
+
+	// The last page carries a null next_cursor.
+	store.page.HasMore = false
+	rec = httptest.NewRecorder()
+	srv.handleListDetectionFindings(rec, detectionFindingsRequest(t,
+		"/api/v1/runtime/detection-findings"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if body.NextCursor != nil {
+		t.Fatalf("末页 next_cursor 应为 null: %v", *body.NextCursor)
+	}
+
+	// A malformed cursor is rejected instead of silently restarting at offset 0.
+	store.filter = detection.FindingFilter{}
+	rec = httptest.NewRecorder()
+	srv.handleListDetectionFindings(rec, detectionFindingsRequest(t,
+		"/api/v1/runtime/detection-findings?cursor=not-base64!"))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法 cursor status=%d，期望 400", rec.Code)
+	}
+	if store.filter != (detection.FindingFilter{}) {
+		t.Fatalf("非法 cursor 不应调用存储: %+v", store.filter)
+	}
+}

@@ -50,6 +50,10 @@ type SessionResult struct {
 	ModelName         string    `json:"model_name,omitempty"`
 	ContextHash       string    `json:"context_hash,omitempty"`
 	Dropped           int       `json:"dropped_evidence_or_findings"`
+	// PersistenceSkipped states why findings/graph/state were not written for
+	// this pass (for example a synchronous judgment without an internal
+	// session id). Empty means persistence was attempted or not requested.
+	PersistenceSkipped string `json:"persistence_skipped,omitempty"`
 }
 
 // AnalyzeSession runs detection over the supplied stored events. The caller
@@ -72,7 +76,7 @@ func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEv
 	result.FlowSignals = len(flows)
 	if e.Plan.SamplingPercent > 0 && e.Plan.SamplingPercent < 100 && !highRiskFacts(facts) && !sampledIn(sessionID, currentEventID, e.Plan.SamplingPercent) {
 		result.SkippedBySampling = true
-		result.Coverage = SessionCoverage(facts, []string{"sampling_skipped"}, nil)
+		result.Coverage = SessionCoverage(facts, append(reasons, "sampling_skipped"), nil)
 		return result, nil
 	}
 	if !e.Plan.ShouldAnalyze(facts, currentEventID, flows) {
@@ -80,7 +84,7 @@ func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEv
 		result.Coverage = SessionCoverage(facts, append(reasons, "risk_gate_skipped"), nil)
 		return result, nil
 	}
-	factsForPass := selectFacts(facts, currentEventID, e.Plan.MaxFactsFor(e.Plan.SelectPass(trigger)))
+	factsForPass, _ := selectFacts(facts, currentEventID, e.Plan.MaxFactsFor(e.Plan.SelectPass(trigger)))
 	graph := BuildGraph(sessionID, factsForPass, DefaultMaxGraphNodes, DefaultMaxGraphEdges)
 	result.GraphNodes, result.GraphEdges = len(graph.Nodes), len(graph.Edges)
 	if e.Store != nil {
@@ -99,7 +103,7 @@ func (e *Engine) AnalyzeSession(ctx context.Context, orgID, sessionID, currentEv
 	}
 	analyzer := *e.Analyzer
 	analyzer.Embedder = e.Embedder
-	analysis, err := analyzer.Analyze(ctx, orgID, sessionID, currentEventID, pass, facts, e.Plan)
+	analysis, err := analyzer.Analyze(ctx, orgID, sessionID, currentEventID, pass, facts, e.Plan, reasons)
 	result.Pass = pass
 	result.Coverage = analysis.Coverage
 	result.InputTokens = analysis.InputTokens
@@ -189,7 +193,7 @@ func (e *Engine) AnalyzeFacts(ctx context.Context, orgID, sessionID, currentEven
 	}
 	analyzer := *e.Analyzer
 	analyzer.Embedder = e.Embedder
-	analysis, err := analyzer.Analyze(ctx, orgID, sessionID, currentEventID, pass, facts, e.Plan)
+	analysis, err := analyzer.Analyze(ctx, orgID, sessionID, currentEventID, pass, facts, e.Plan, nil)
 	result.Pass = pass
 	result.Coverage = analysis.Coverage
 	result.InputTokens = analysis.InputTokens

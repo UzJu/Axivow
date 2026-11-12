@@ -136,6 +136,8 @@ export type RuntimeAlertQuery = {
   severity?: string;
   endpoint_id?: string;
   session_id?: string;
+  /** 关键词搜索；后端尚未支持时会被忽略，不改变列表语义。 */
+  q?: string;
   limit?: number;
   offset?: number;
 };
@@ -153,6 +155,7 @@ function buildQuery(params?: RuntimeAlertQuery) {
     'severity',
     'endpoint_id',
     'session_id',
+    'q',
   ] as const) {
     const value = params?.[key];
     if (value) query.set(key, String(value));

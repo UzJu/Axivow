@@ -151,12 +151,15 @@ func truncateRunes(value string, limit int) string {
 	return string(runes[:limit]) + "…"
 }
 
-func selectFacts(facts []Fact, currentEventID string, limit int) []Fact {
+// selectFacts keeps the most relevant facts within the pass budget. It
+// returns the number of dropped facts so callers can record coverage gaps
+// instead of silently presenting a trimmed view as complete.
+func selectFacts(facts []Fact, currentEventID string, limit int) ([]Fact, int) {
 	if limit <= 0 {
 		limit = DefaultMaxFacts
 	}
 	if len(facts) <= limit {
-		return facts
+		return facts, 0
 	}
 	// Long sessions need relevance retrieval, not a blind "last N" window.
 	// Keep the current event, instruction-bearing untrusted output, sensitive
@@ -186,7 +189,7 @@ func selectFacts(facts []Fact, currentEventID string, limit int) []Fact {
 			out = append(out, fact)
 		}
 	}
-	return out
+	return out, len(facts) - len(out)
 }
 
 func factPriority(fact Fact, currentEventID string) int {

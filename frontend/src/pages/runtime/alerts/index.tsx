@@ -2,6 +2,7 @@ import {
   AlertOutlined,
   CloseCircleFilled,
   ExclamationCircleFilled,
+  EyeInvisibleOutlined,
   InfoCircleFilled,
   MoreOutlined,
   QuestionCircleOutlined,
@@ -17,6 +18,7 @@ import {
   App as AntApp,
   Button,
   Dropdown,
+  Input,
   Select,
   Tag,
   Tooltip,
@@ -110,6 +112,10 @@ export default function RuntimeAlertsPage() {
   const [sessionId, setSessionId] = useState<string | undefined>(
     () => searchParams.get('session_id') ?? undefined,
   );
+  const [q, setQ] = useState<string | undefined>(
+    () => searchParams.get('q') ?? undefined,
+  );
+  const [qDraft, setQDraft] = useState(() => searchParams.get('q') ?? '');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -140,6 +146,7 @@ export default function RuntimeAlertsPage() {
         severity,
         endpoint_id: endpointId,
         session_id: sessionId,
+        q,
         limit: pageSize,
         offset: (page - 1) * pageSize,
       });
@@ -153,7 +160,16 @@ export default function RuntimeAlertsPage() {
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [status, severity, endpointId, sessionId, page, pageSize]);
+  }, [status, severity, endpointId, sessionId, q, page, pageSize]);
+
+  /** 搜索只在回车或点击按钮时生效，避免每次输入都打后端。 */
+  const applySearch = (value: string) => {
+    const next = value.trim();
+    setQDraft(next);
+    setQ(next || undefined);
+    setPage(1);
+    syncQuery({ q: next || undefined, page: undefined });
+  };
 
   // 端点主机名只用于可读映射；加载失败保持空映射，列回退原始 ID。
   const loadEndpoints = useCallback(async () => {
@@ -178,7 +194,7 @@ export default function RuntimeAlertsPage() {
 
   useEffect(() => {
     setSelectedIds([]);
-  }, [status, severity, endpointId, sessionId, page, pageSize]);
+  }, [status, severity, endpointId, sessionId, q, page, pageSize]);
 
   useEffect(() => {
     void loadEndpoints();
@@ -307,10 +323,26 @@ export default function RuntimeAlertsPage() {
         ]
           .filter(Boolean)
           .join(' · ');
+        const shadow =
+          record.detection?.shadow === true || record.judgment?.shadow === true;
         return (
           <div className="alert-basis-cell">
-            <span className="alert-basis-cell__title" title={basis}>
-              {basis}
+            <span className="alert-basis-cell__head">
+              <span className="alert-basis-cell__title" title={basis}>
+                {basis}
+              </span>
+              {shadow ? (
+                <Tooltip title="影子告警：只记录判定，不改变告警、阻断或执行结果。">
+                  <Tag
+                    color="purple"
+                    variant="outlined"
+                    icon={<EyeInvisibleOutlined />}
+                    style={{ marginInlineEnd: 0 }}
+                  >
+                    影子
+                  </Tag>
+                </Tooltip>
+              ) : null}
             </span>
             <span className="alert-basis-cell__meta" title={meta}>
               {detection?.source_label ? (
@@ -525,6 +557,31 @@ export default function RuntimeAlertsPage() {
                   批量处置（{selectedIds.length}）
                 </Button>
               </Dropdown>
+            ) : null,
+            <Input.Search
+              key="q"
+              aria-label="搜索告警"
+              allowClear
+              placeholder="搜索告警名称、原因或证据"
+              enterButton="搜索"
+              value={qDraft}
+              onChange={(event) => setQDraft(event.target.value)}
+              onSearch={applySearch}
+              style={{ width: 240 }}
+            />,
+            q ? (
+              <Tag
+                key="q-filter"
+                closable
+                onClose={() => {
+                  setQDraft('');
+                  setQ(undefined);
+                  setPage(1);
+                  syncQuery({ q: undefined, page: undefined });
+                }}
+              >
+                搜索：{q}
+              </Tag>
             ) : null,
             endpointId ? (
               <Tag

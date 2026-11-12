@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -177,25 +178,67 @@ ORDER BY risk_score DESC, last_seen DESC`, orgID, sessionID)
 	return scanDetectionFindings(rows)
 }
 
-// ListDetectionFindings is the org-scoped list used by the console.
-func (s *Store) ListDetectionFindings(ctx context.Context, orgID, sessionID, family, status string, limit int) ([]detection.Finding, error) {
-	if limit <= 0 || limit > 500 {
+// ListDetectionFindings is the org-scoped, filterable list used by the
+// console. Query is matched case-insensitively against detection name,
+// summary, family code and family display label. The stable detection_id
+// tie-break keeps offset paging deterministic.
+func (s *Store) ListDetectionFindings(ctx context.Context, orgID string, filter detection.FindingFilter) (detection.FindingPage, error) {
+	limit := filter.Limit
+	if limit <= 0 || limit > 200 {
 		limit = 200
 	}
-	rows, err := s.pool.Query(ctx, `
-SELECT `+detectionFindingColumns+`
-FROM runtime_detection_findings
-WHERE organization_id=$1
-  AND ($2='' OR session_id=NULLIF($2,'')::uuid)
-  AND ($3='' OR family=$3)
-  AND ($4='' OR status=$4)
-ORDER BY risk_score DESC, last_seen DESC
-LIMIT $5`, orgID, sessionID, family, status, limit)
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	where := ` WHERE organization_id = $1
+  AND ($2 = '' OR session_id = NULLIF($2, '')::uuid)
+  AND ($3 = '' OR family = $3)
+  AND ($4 = '' OR verdict = $4)
+  AND ($5 = '' OR status = $5)
+  AND ($6 = '' OR coverage->>'state' = $6)`
+	args := []any{orgID, filter.SessionID, filter.Family, filter.Verdict, filter.Status, filter.CoverageState}
+	if filter.Query != "" {
+		args = append(args, "%"+filter.Query+"%")
+		pattern := fmt.Sprintf("$%d", len(args))
+		args = append(args, familiesMatchingLabel(filter.Query))
+		where += fmt.Sprintf(` AND (detection_name ILIKE %s OR summary ILIKE %s OR family ILIKE %s OR family = ANY($%d::text[]))`,
+			pattern, pattern, pattern, len(args))
+	}
+
+	args = append(args, limit+1, offset)
+	rows, err := s.pool.Query(ctx, `SELECT `+detectionFindingColumns+`
+FROM runtime_detection_findings`+where+
+		fmt.Sprintf(` ORDER BY risk_score DESC, last_seen DESC, detection_id ASC LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
 	if err != nil {
-		return nil, err
+		return detection.FindingPage{}, err
 	}
 	defer rows.Close()
-	return scanDetectionFindings(rows)
+	items, err := scanDetectionFindings(rows)
+	if err != nil {
+		return detection.FindingPage{}, err
+	}
+	page := detection.FindingPage{Limit: limit, Offset: offset, Items: items}
+	if len(items) > limit {
+		page.Items = items[:limit]
+		page.HasMore = true
+	}
+	return page, nil
+}
+
+// familiesMatchingLabel returns family codes whose display label contains the
+// query, so callers can search by the labels the console renders instead of
+// only the internal family codes.
+func familiesMatchingLabel(query string) []string {
+	lower := strings.ToLower(query)
+	matches := make([]string, 0, len(detection.Families))
+	for _, family := range detection.Families {
+		if strings.Contains(strings.ToLower(detection.FamilyLabel(family)), lower) {
+			matches = append(matches, string(family))
+		}
+	}
+	return matches
 }
 
 // ListDetectionFindingsFiltered is the org-scoped list used by experiment and

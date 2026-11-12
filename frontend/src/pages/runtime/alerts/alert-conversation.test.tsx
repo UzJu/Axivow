@@ -109,7 +109,7 @@ describe('AlertConversation', () => {
     await render(<AlertConversation alert={alert()} />);
 
     await expect
-      .element(page.getByText('已合并 3 个内部会话片段'))
+      .element(page.getByText(/已合并 3 个内部会话片段/))
       .toBeVisible();
   });
 
