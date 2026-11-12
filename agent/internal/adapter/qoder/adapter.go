@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 )
 
 const (
@@ -105,6 +106,10 @@ func VersionFromPath(path string, v Variant) (string, string) {
 }
 
 func versionFromPath(path, reason string, v Variant) (string, string) {
+	return versionFromPathForOS(path, reason, v, goruntime.GOOS)
+}
+
+func versionFromPathForOS(path, reason string, v Variant, goos string) (string, string) {
 	if path == "" {
 		if reason == "" {
 			reason = "未提供 " + v.id() + " CLI 路径"
@@ -113,7 +118,7 @@ func versionFromPath(path, reason string, v Variant) (string, string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	out, err := versionCommand(ctx, path, goos).Output()
 	if err != nil {
 		return "", "无法执行 " + v.id() + " --version（未安装或不在 PATH）"
 	}
@@ -128,6 +133,22 @@ func versionFromPath(path, reason string, v Variant) (string, string) {
 		return "", v.id() + " --version 输出为空"
 	}
 	return "", v.id() + " --version 输出中没有版本号"
+}
+
+// versionCommand 返回运行 `<cli> --version` 的命令。Windows 上 npm 全局安装
+// 只提供 .cmd/.bat shim，直接 exec 会失败，必须经命令解释器执行。
+func versionCommand(ctx context.Context, path, goos string) *exec.Cmd {
+	if goos == "windows" {
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".cmd", ".bat":
+			shell := os.Getenv("ComSpec")
+			if strings.TrimSpace(shell) == "" {
+				shell = "cmd.exe"
+			}
+			return exec.CommandContext(ctx, shell, "/c", path, "--version")
+		}
+	}
+	return exec.CommandContext(ctx, path, "--version")
 }
 
 // BinaryPathForHome resolves one variant's CLI path for a user home. It is
@@ -167,28 +188,33 @@ func resolveBinary(home string, v Variant) (string, string) {
 // resolveInHome searches per-user and machine-wide install locations without
 // consulting the current process PATH.
 func resolveInHome(home string, v Variant) (string, string) {
-	dirs := []string{
-		filepath.Join(home, v.ConfigDirName, "entry"),
-		filepath.Join(home, ".local", "bin"),
-		filepath.Join(home, ".npm-global", "bin"),
-		filepath.Join(home, ".bun", "bin"),
-	}
-	if goruntime.GOOS == "windows" {
-		dirs = append(dirs,
-			filepath.Join(home, "AppData", "Local", "Programs", "qoder"),
-			`C:\Program Files\Qoder`,
-		)
-	} else {
-		dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
-	}
+	return resolveInHomeForOS(home, v, goruntime.GOOS)
+}
+
+func resolveInHomeForOS(home string, v Variant, goos string) (string, string) {
+	// 产品专有的 <configDir>/entry 目录优先于共享的用户级/系统级 bin 目录。
+	dirs := append([]string{filepath.Join(home, v.ConfigDirName, "entry")}, execpaths.BinDirs(home, goos)...)
+	dirs = append(dirs, qoderBinDirs(home, goos)...)
 	for _, dir := range dirs {
 		for _, name := range v.Commands {
-			for _, candidate := range []string{filepath.Join(dir, name), filepath.Join(dir, name+".exe")} {
-				if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			for _, candidate := range execpaths.Candidates(dir, name, goos) {
+				// Windows 的可执行文件没有 Unix 执行位；按扩展名与文件存在判定。
+				if execpaths.IsExecutable(candidate, goos) {
 					return candidate, ""
 				}
 			}
 		}
 	}
 	return "", "未在 PATH 或用户目录中发现 " + v.id() + " CLI"
+}
+
+// qoderBinDirs 列出 Qoder 自己的安装位置；这些目录不属于共享 bin 目录列表。
+func qoderBinDirs(home, goos string) []string {
+	if goos != "windows" {
+		return nil
+	}
+	return []string{
+		filepath.Join(home, "AppData", "Local", "Programs", "qoder"),
+		`C:\Program Files\Qoder`,
+	}
 }

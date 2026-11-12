@@ -6,9 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"runtime"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
@@ -72,7 +73,11 @@ func discoverCLIInstall(env *environment) ([]inventory.Asset, bool) {
 func cliModuleVersion(opts Options) (modulePath, version, source string, ok bool) {
 	candidates := opts.moduleCandidates
 	if candidates == nil {
-		candidates = cliModuleCandidates(opts.Home)
+		goos := opts.GOOS
+		if goos == "" {
+			goos = runtime.GOOS
+		}
+		candidates = cliModuleCandidates(opts.Home, goos)
 	}
 	ok = true
 	for _, dir := range candidates {
@@ -121,25 +126,14 @@ func readPackageVersionIfExists(path string) (version, source string, readable, 
 	return pkg.Version, "package_json", true, true
 }
 
-func cliModuleCandidates(home string) []string {
-	dirs := []string{
-		filepath.Join(home, ".npm-global", "lib", "node_modules", "cline"),
-		filepath.Join(home, ".npm", "lib", "node_modules", "cline"),
-		"/usr/local/lib/node_modules/cline",
-		"/opt/homebrew/lib/node_modules/cline",
-		"/usr/lib/node_modules/cline",
+// cliModuleCandidates 列出可能的 cline 包目录。全局 node_modules 根目录由
+// 共享 execpaths 统一枚举（含 Windows AppData 下的 npm/pnpm/yarn 位置）。
+func cliModuleCandidates(home, goos string) []string {
+	roots := execpaths.NodeModuleRoots(home, goos)
+	dirs := make([]string, 0, len(roots))
+	for _, root := range roots {
+		dirs = append(dirs, filepath.Join(root, "cline"))
 	}
-	for _, pattern := range []string{
-		filepath.Join(home, ".nvm", "versions", "node", "*", "lib", "node_modules", "cline"),
-		filepath.Join(home, ".local", "share", "fnm", "node-versions", "*", "installation", "lib", "node_modules", "cline"),
-		filepath.Join(home, ".local", "share", "pnpm", "global", "*", "node_modules", "cline"),
-		filepath.Join(home, "Library", "pnpm", "global", "*", "node_modules", "cline"),
-	} {
-		if matches, err := filepath.Glob(pattern); err == nil {
-			dirs = append(dirs, matches...)
-		}
-	}
-	sort.Strings(dirs)
 	return dirs
 }
 
