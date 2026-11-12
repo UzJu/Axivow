@@ -147,12 +147,14 @@ func (a *App) discoverySnapshots(homes []string) []inventory.Snapshot {
 			ObservedAt:   now,
 		}
 		scopeMetaByKey := map[string]*scopeMeta{}
+		var productScopes []inventory.ScopeResult
 		for _, home := range homes {
 			found := agentAdapter.Discover(context.Background(), home, workspaces)
 			if !found.Complete {
 				snap.Complete = false
 			}
 			snap.Assets = append(snap.Assets, found.Assets...)
+			productScopes = append(productScopes, found.Scopes...)
 			addScope(scopeMetaByKey, "home:"+filepath.Clean(home), "home", home, found.Complete)
 			for _, workspace := range workspaces {
 				addScope(scopeMetaByKey, "project:"+filepath.Clean(workspace), "project", workspace, found.Complete)
@@ -174,7 +176,7 @@ func (a *App) discoverySnapshots(homes []string) []inventory.Snapshot {
 			}
 		}
 		snap.Assets = dedupeAssetIDs(snap.Assets)
-		snap.Scopes = buildScopeResults(scopeMetaByKey, snap.Assets)
+		snap.Scopes = mergeScopeResults(buildScopeResults(scopeMetaByKey, snap.Assets), productScopes...)
 		if mcpToolScope != nil {
 			snap.Scopes = append(snap.Scopes, *mcpToolScope)
 		}
@@ -303,6 +305,33 @@ func buildScopeResults(scopes map[string]*scopeMeta, assets []inventory.Asset) [
 		}
 		return out[i].Path < out[j].Path
 	})
+	return out
+}
+
+// mergeScopeResults 合并 app 层构造的 home/project scope 与产品自带的 scope。
+// 同名 scope 以产品上报为准：产品更清楚自己的表面是否完整。
+func mergeScopeResults(base []inventory.ScopeResult, extra ...inventory.ScopeResult) []inventory.ScopeResult {
+	byKey := make(map[string]inventory.ScopeResult, len(base)+len(extra))
+	order := make([]string, 0, len(base)+len(extra))
+	add := func(scope inventory.ScopeResult) {
+		if scope.ScopeKey == "" {
+			return
+		}
+		if _, ok := byKey[scope.ScopeKey]; !ok {
+			order = append(order, scope.ScopeKey)
+		}
+		byKey[scope.ScopeKey] = scope
+	}
+	for _, scope := range base {
+		add(scope)
+	}
+	for _, scope := range extra {
+		add(scope)
+	}
+	out := make([]inventory.ScopeResult, 0, len(order))
+	for _, key := range order {
+		out = append(out, byKey[key])
+	}
 	return out
 }
 
