@@ -80,6 +80,30 @@ const recommendedActionLabels: Record<string, string> = {
   block: '建议阻断',
 };
 
+/**
+ * 平台上下文覆盖状态的中文展示。未知值原样保留，不推断为完整或安全；
+ * 只有 complete 才能表达“覆盖完整”。
+ */
+export const coverageStateMeta: Record<
+  string,
+  { label: string; color: string }
+> = {
+  complete: { label: '完整', color: 'green' },
+  partial: { label: '部分缺失', color: 'orange' },
+  not_collected: { label: '未采集', color: 'default' },
+  not_supported: { label: '产品不支持', color: 'purple' },
+};
+
+export function coverageStateLabel(state?: string): string {
+  if (!state) return '未上报';
+  return coverageStateMeta[state]?.label ?? state;
+}
+
+export function coverageStateColor(state?: string): string {
+  if (!state) return 'default';
+  return coverageStateMeta[state]?.color ?? 'default';
+}
+
 export function recommendedActionLabel(action?: string): string {
   if (!action) return '未提供';
   return recommendedActionLabels[action] ?? action;

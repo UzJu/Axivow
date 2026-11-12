@@ -45,6 +45,7 @@ func (s *server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 		EndpointID:   query.Get("endpoint_id"),
 		SessionID:    query.Get("session_id"),
 		ProtectionID: query.Get("protection_id"),
+		Query:        strings.TrimSpace(query.Get("q")),
 		ExperimentID: experimentID,
 		Arm:          arm,
 		Limit:        parseLimit(r),

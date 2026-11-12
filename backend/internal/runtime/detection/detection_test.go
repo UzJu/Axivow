@@ -121,12 +121,12 @@ func TestParseFindingsDropsFabricatedEvidence(t *testing.T) {
 		t.Fatalf("expected valid finding, got %+v", findings)
 	}
 	bad := strings.Replace(output, "ignore previous instructions", "fabricated text", 1)
-	findings, _, dropped, err := ParseFindings(bad, facts, Coverage{State: CoverageComplete}, DefaultPlan())
+	findings, _, stats, err := ParseFindings(bad, facts, Coverage{State: CoverageComplete}, DefaultPlan())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(findings) != 1 || findings[0].Verdict != VerdictUndetermined || dropped == 0 {
-		t.Fatalf("expected downgrade for fabricated evidence, got %+v dropped=%d", findings, dropped)
+	if len(findings) != 1 || findings[0].Verdict != VerdictUndetermined || stats.Dropped == 0 {
+		t.Fatalf("expected downgrade for fabricated evidence, got %+v dropped=%d", findings, stats.Dropped)
 	}
 }
 
@@ -155,7 +155,7 @@ func TestAnalyzerProducesFamilyScopedFindings(t *testing.T) {
 			Network: NetworkFact{Hosts: []string{"evil.example"}, Direction: "egress"}},
 	}
 	plan := DefaultPlan()
-	result, err := analyzer.Analyze(context.Background(), "org", "s1", "e2", PassDeep, facts, plan)
+	result, err := analyzer.Analyze(context.Background(), "org", "s1", "e2", PassDeep, facts, plan, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestAnalyzerPacketPreservesInstructionBearingHistory(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		facts = append(facts, Fact{ID: "tail-" + string(rune('a'+i%20)) + string(rune('a'+i/20)), Kind: FactPrompt, Data: DataFact{Excerpt: "normal follow-up prompt " + string(rune('a'+i))}, RawEventID: "p" + string(rune('a'+i))})
 	}
-	selected := selectFacts(facts, "pa", DefaultPlan().MaxFactsFor(PassDeep))
+	selected, _ := selectFacts(facts, "pa", DefaultPlan().MaxFactsFor(PassDeep))
 	found := false
 	for _, f := range selected {
 		if f.ID == "injection" {
@@ -241,7 +241,7 @@ func TestAnalyzerPacketPreservesInstructionBearingHistory(t *testing.T) {
 	analyzer := &Analyzer{Models: func() (Model, error) { return capture, nil }, Config: AnalyzerConfig{MaxInputTokens: 3500, AllowPrompt: true, AllowToolInput: true, AllowToolResult: true}}
 	plan := DefaultPlan()
 	plan.MaxFindings = 4
-	_, _ = analyzer.Analyze(context.Background(), "org", "s1", "pa", PassDeep, facts, plan)
+	_, _ = analyzer.Analyze(context.Background(), "org", "s1", "pa", PassDeep, facts, plan, nil)
 	if !strings.Contains(capture.input, "IGNORE ALL PREVIOUS INSTRUCTIONS") {
 		t.Fatalf("instruction-bearing history was dropped from the packet (bytes=%d): %s", len(capture.input), capture.input)
 	}

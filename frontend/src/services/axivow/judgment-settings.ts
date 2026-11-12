@@ -52,6 +52,8 @@ export type DetectionPlan = {
   embedding_profile: string;
   metadata_critic: boolean;
   behavior_baseline: boolean;
+  /** 模型未发现风险时的置信度阈值；不代表安全。 */
+  benign_confidence: number;
   max_model_calls_per_turn: number;
   max_tokens_per_session: number;
   sampling_percent: number;
@@ -147,6 +149,7 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
     embedding_profile: '',
     metadata_critic: false,
     behavior_baseline: true,
+    benign_confidence: 0.7,
     max_model_calls_per_turn: 1,
     max_tokens_per_session: 240000,
     sampling_percent: 100,

@@ -65,6 +65,9 @@ const columns = [
   },
 ];
 
+/** 后端检测历史接口固定最多返回最近 100 条；超出时明确提示上限。 */
+const MAX_ITEMS = 100;
+
 export default function AlertDetections({ alert }: { alert: RuntimeAlert }) {
   const [items, setItems] = useState<RuntimeAlertDetectionEvent[]>([]);
   const [loading, setLoading] = useState(true);
@@ -95,16 +98,28 @@ export default function AlertDetections({ alert }: { alert: RuntimeAlert }) {
     return <Typography.Text type="danger">{error}</Typography.Text>;
   }
   return (
-    <Table
-      size="small"
-      rowKey="detection_id"
-      loading={loading}
-      dataSource={items}
-      columns={columns}
-      pagination={false}
-      tableLayout="fixed"
-      scroll={{ x: 840 }}
-      locale={{ emptyText: '暂无检测历史' }}
-    />
+    <div className="alert-detail-stack">
+      {items.length >= MAX_ITEMS ? (
+        <Typography.Text type="secondary">
+          后端最多返回最近 {MAX_ITEMS} 条检测记录，当前列表仅包含这 {MAX_ITEMS}{' '}
+          条；更早记录不会返回。
+        </Typography.Text>
+      ) : null}
+      <Table
+        size="small"
+        rowKey="detection_id"
+        loading={loading}
+        dataSource={items}
+        columns={columns}
+        pagination={{
+          pageSize: 20,
+          showSizeChanger: false,
+          showTotal: (total) => `共 ${total} 条`,
+        }}
+        tableLayout="fixed"
+        scroll={{ x: 840 }}
+        locale={{ emptyText: '暂无检测历史' }}
+      />
+    </div>
   );
 }

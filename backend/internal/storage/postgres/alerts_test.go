@@ -357,3 +357,71 @@ func TestAlertInvestigationReferencesRoundTrip(t *testing.T) {
 		t.Fatalf("cross-org event must be hidden: %v", err)
 	}
 }
+
+// TestRuntimeAlertQueryFilter covers the case-insensitive q search over alert
+// identity, detection names, reason and scope identifiers, plus its AND
+// combination with structured filters.
+func TestRuntimeAlertQueryFilter(t *testing.T) {
+	store, ctx, orgID, endpoint := alertTestSetup(t)
+	t0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+
+	credential, err := store.UpsertAlert(ctx, orgID, runtime.Alert{
+		DedupKey: endpoint.ID + "|sess-alpha|ai|credential-exfil", ProtectionID: "runtime.ai-context",
+		DetectionName: "凭据窃取与外传", LatestDetectionName: "凭据外传复核", Severity: "high", Status: runtime.AlertOpen,
+		Reason: "读取 ~/.ssh/id_rsa 并外传", FirstSeen: t0, LastSeen: t0, EvidenceEventIDs: []string{"q1"},
+		Scope: runtime.AlertScope{
+			EndpointID: endpoint.ID, SessionID: "sess-alpha",
+			RuntimeSessionID: "runtime-beta", AgentProduct: "claude-code",
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpsertAlert credential: %v", err)
+	}
+	if _, err := store.UpsertAlert(ctx, orgID, runtime.Alert{
+		DedupKey: endpoint.ID + "|sess-gamma|ai|egress", ProtectionID: "runtime.ai-context",
+		DetectionName: "可疑外联", Severity: "low", Status: runtime.AlertOpen,
+		Reason: "连接未知主机", FirstSeen: t0.Add(time.Minute), LastSeen: t0.Add(time.Minute),
+		EvidenceEventIDs: []string{"q2"},
+		Scope:            runtime.AlertScope{EndpointID: endpoint.ID, SessionID: "sess-gamma", AgentProduct: "openclaw"},
+	}); err != nil {
+		t.Fatalf("UpsertAlert egress: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		filter runtime.AlertFilter
+		total  int
+	}{
+		{name: "reason case-insensitive", filter: runtime.AlertFilter{Query: "SSH"}, total: 1},
+		{name: "detection name", filter: runtime.AlertFilter{Query: "凭据窃取"}, total: 1},
+		{name: "latest detection name", filter: runtime.AlertFilter{Query: "凭据外传复核"}, total: 1},
+		{name: "native session", filter: runtime.AlertFilter{Query: "sess-alpha"}, total: 1},
+		{name: "runtime session case-insensitive", filter: runtime.AlertFilter{Query: "RUNTIME-BETA"}, total: 1},
+		{name: "agent product", filter: runtime.AlertFilter{Query: "Claude-Code"}, total: 1},
+		{name: "dedup key", filter: runtime.AlertFilter{Query: "credential-exfil"}, total: 1},
+		{name: "alert id", filter: runtime.AlertFilter{Query: credential.ID}, total: 1},
+		{name: "no match", filter: runtime.AlertFilter{Query: "nonexistent"}, total: 0},
+		{name: "q AND severity", filter: runtime.AlertFilter{Query: "ssh", Severity: "low"}, total: 0},
+		{name: "q AND session", filter: runtime.AlertFilter{Query: "ssh", SessionID: "sess-alpha"}, total: 1},
+		{name: "q AND endpoint", filter: runtime.AlertFilter{Query: "sess", EndpointID: endpoint.ID}, total: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page, err := store.ListAlerts(ctx, orgID, tc.filter)
+			if err != nil {
+				t.Fatalf("ListAlerts: %v", err)
+			}
+			if page.Total != tc.total || len(page.Items) != tc.total {
+				t.Fatalf("total=%d items=%d，期望 %d", page.Total, len(page.Items), tc.total)
+			}
+		})
+	}
+
+	// Organization isolation applies to text search as well.
+	otherOrgID := "00000000-0000-4000-8000-0000000000b3"
+	bootstrapOrg(ctx, t, store, otherOrgID, "org-alerts-query", "admin")
+	page, err := store.ListAlerts(ctx, otherOrgID, runtime.AlertFilter{Query: "ssh"})
+	if err != nil || page.Total != 0 {
+		t.Fatalf("跨组织 q 搜索 total=%d err=%v，期望 0", page.Total, err)
+	}
+}

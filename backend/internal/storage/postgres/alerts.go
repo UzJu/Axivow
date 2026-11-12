@@ -359,6 +359,21 @@ func (s *Store) ListAlerts(ctx context.Context, orgID string, filter runtime.Ale
 		args = append(args, filter.AgentProduct)
 		where += fmt.Sprintf(` AND scope->>'agent_product' = $%d`, len(args))
 	}
+	if filter.Query != "" {
+		// Case-insensitive substring search. The pattern is bound as one
+		// parameter and reused; user input is never concatenated into SQL.
+		args = append(args, "%"+filter.Query+"%")
+		pattern := fmt.Sprintf("$%d", len(args))
+		where += ` AND (id::text ILIKE ` + pattern +
+			` OR dedup_key ILIKE ` + pattern +
+			` OR detection_name ILIKE ` + pattern +
+			` OR latest_detection_name ILIKE ` + pattern +
+			` OR reason ILIKE ` + pattern +
+			` OR COALESCE(scope->>'endpoint_id', '') ILIKE ` + pattern +
+			` OR COALESCE(scope->>'session_id', '') ILIKE ` + pattern +
+			` OR COALESCE(scope->>'runtime_session_id', '') ILIKE ` + pattern +
+			` OR COALESCE(scope->>'agent_product', '') ILIKE ` + pattern + `)`
+	}
 
 	page := runtime.AlertPage{Items: []runtime.Alert{}, Limit: limit, Offset: offset}
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM runtime_alerts`+where, args...).Scan(&page.Total); err != nil {

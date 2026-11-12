@@ -1,7 +1,7 @@
 import { App as AntApp } from 'antd';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 import type {
   AlertJudgmentSummary,
@@ -12,6 +12,11 @@ import RuntimeAlertsPage from './index';
 
 const state = vi.hoisted(() => ({
   permissions: ['runtime:read', 'runtime:triage'] as string[],
+}));
+
+const searchState = vi.hoisted(() => ({
+  params: new URLSearchParams(),
+  set: vi.fn(),
 }));
 
 const api = vi.hoisted(() => ({
@@ -36,7 +41,7 @@ vi.mock('@umijs/max', () => ({
   useModel: () => ({
     initialState: { currentUser: { permissions: state.permissions } },
   }),
-  useSearchParams: () => [new URLSearchParams(), () => {}],
+  useSearchParams: () => [searchState.params, searchState.set],
   Link: ({ to, children }: { to: string; children: ReactNode }) => (
     <a href={to}>{children}</a>
   ),
@@ -175,6 +180,7 @@ async function renderPage() {
 beforeEach(async () => {
   await page.viewport(1440, 1000);
   vi.clearAllMocks();
+  searchState.params = new URLSearchParams();
   state.permissions = ['runtime:read', 'runtime:triage'];
   api.listAlertDetections.mockResolvedValue({ items: [] });
   api.listRuntimeAlerts.mockResolvedValue({
@@ -245,43 +251,35 @@ describe('RuntimeAlertsPage', () => {
     await expect
       .element(page.getByText('Axivow 在 PreToolUse 阻止了该操作。'))
       .toBeVisible();
-    await page.getByRole('tab', { name: '证据与字段' }).click();
+    await page.getByRole('tab', { name: '上下文' }).click();
     await expect.element(page.getByText('已生效')).toBeVisible();
     await expect
-      .element(
-        page
-          .getByRole('tabpanel', { name: '证据与字段' })
-          .getByText('命令'),
-      )
+      .element(page.getByRole('tabpanel', { name: '上下文' }).getByText('命令'))
       .toBeVisible();
     await expect.element(page.getByText('PreToolUse')).toBeVisible();
     await expect
       .element(
         page
-          .getByRole('tabpanel', { name: '证据与字段' })
+          .getByRole('tabpanel', { name: '上下文' })
           .getByText('AI 检测到危险命令执行'),
       )
       .toBeVisible();
     await expect
       .element(
         page
-          .getByRole('tabpanel', { name: '证据与字段' })
+          .getByRole('tabpanel', { name: '上下文' })
           .getByText('rm -rf /tmp/demo'),
       )
       .toBeVisible();
     await expect.element(page.getByText('evt-a')).toBeVisible();
     await expect.element(page.getByText('evt-b')).toBeVisible();
     await expect
-      .element(
-        page.getByRole('tabpanel', { name: '证据与字段' }).getByText('p-v1'),
-      )
+      .element(page.getByRole('tabpanel', { name: '上下文' }).getByText('p-v1'))
       .toBeVisible();
     await expect.element(page.getByText('原生会话 ID')).toBeVisible();
     await expect.element(page.getByText('native-s-1')).toBeVisible();
     await expect
-      .element(
-        page.getByRole('tabpanel', { name: '证据与字段' }).getByText('kye'),
-      )
+      .element(page.getByRole('tabpanel', { name: '上下文' }).getByText('kye'))
       .toBeVisible();
 
     const traceLink = page.getByText('查看会话 trace');
@@ -319,7 +317,7 @@ describe('RuntimeAlertsPage', () => {
 
     await renderPage();
     await page.getByRole('button', { name: '详情' }).click();
-    await page.getByRole('tab', { name: '会话对话' }).click();
+    await page.getByRole('tab', { name: '上下文' }).click();
 
     await expect.element(page.getByText('请检查这个仓库')).toBeVisible();
     await expect.element(page.getByText('我会先查看目录结构')).toBeVisible();
@@ -343,7 +341,7 @@ describe('RuntimeAlertsPage', () => {
 
     await page.getByRole('button', { name: '详情' }).click();
     await expect.element(page.getByText('已阻断').first()).toBeVisible();
-    await page.getByRole('tab', { name: '告警概览' }).click();
+    await page.getByRole('tab', { name: '概览' }).click();
   });
 
   it('shows the decision action result in the list for observe-mode hits', async () => {
@@ -386,7 +384,7 @@ describe('RuntimeAlertsPage', () => {
 
     await expect.element(page.getByText('执行结果未确认')).toBeVisible();
     await expect.element(page.getByText('效果未确认').first()).toBeVisible();
-    await page.getByRole('tab', { name: '证据与字段' }).click();
+    await page.getByRole('tab', { name: '上下文' }).click();
     await expect.element(page.getByText('未上报命中原因。')).toBeVisible();
     await expect.element(page.getByText('未上报证据。')).toBeVisible();
     await expect.element(page.getByText('未提供').first()).toBeVisible();
@@ -448,6 +446,43 @@ describe('RuntimeAlertsPage', () => {
     await retry.click();
     await expect.poll(() => api.listRuntimeAlerts.mock.calls.length).toBe(2);
   });
+
+  it('searches by keyword and persists q in the URL', async () => {
+    await renderPage();
+
+    await page.getByPlaceholder('搜索告警名称、原因或证据').fill('credential');
+    await userEvent.keyboard('{Enter}');
+
+    await expect
+      .poll(() => api.listRuntimeAlerts.mock.calls.length)
+      .toBeGreaterThan(1);
+    expect(api.listRuntimeAlerts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: 'credential', offset: 0 }),
+    );
+    const params = searchState.set.mock.calls.at(-1)?.[0] as URLSearchParams;
+    expect(params.get('q')).toBe('credential');
+  });
+
+  it('labels shadow alerts with text instead of color only', async () => {
+    const base = alert();
+    api.listRuntimeAlerts.mockResolvedValue({
+      items: [
+        alert({
+          detection: base.detection
+            ? { ...base.detection, shadow: true }
+            : undefined,
+        }),
+      ],
+      total: 1,
+      limit: 20,
+      offset: 0,
+    });
+
+    await renderPage();
+
+    await expect.element(page.getByText('影子')).toBeVisible();
+    await expect.element(page.getByText('执行危险命令')).toBeVisible();
+  });
 });
 
 describe('AI 研判可见性', () => {
@@ -465,9 +500,7 @@ describe('AI 研判可见性', () => {
     expect(page.getByText('恶意').elements()).toHaveLength(0);
 
     await page.getByRole('button', { name: '详情' }).click();
-    await expect
-      .element(page.getByRole('tab', { name: '告警概览' }))
-      .toBeVisible();
+    await expect.element(page.getByRole('tab', { name: '概览' })).toBeVisible();
     expect(page.getByRole('tab', { name: 'AI 研判' }).elements()).toHaveLength(
       0,
     );
@@ -524,7 +557,7 @@ describe('AI 研判可见性', () => {
     await expect.element(page.getByText(/风险 4/)).toBeVisible();
   });
 
-  it('shows the AI summary in the overview and opens the judgment tab', async () => {
+  it('shows the AI summary in the overview and expands the judgment detail', async () => {
     grantJudgment(['runtime:judgment_run']);
     judgmentApi.getRuntimeJudgment.mockResolvedValue(
       fullJudgment({ rationale: '命中命令与外联，需要人工复核' }),
@@ -545,9 +578,7 @@ describe('AI 研判可见性', () => {
     await renderPage();
     await page.getByRole('button', { name: '详情' }).click();
 
-    await expect
-      .element(page.getByRole('tab', { name: '告警概览' }))
-      .toBeVisible();
+    await expect.element(page.getByRole('tab', { name: '概览' })).toBeVisible();
     await expect.element(page.getByText('查看 AI 研判详情')).toBeVisible();
     await expect
       .element(page.getByText('命中命令与外联，需要人工复核'))
@@ -589,6 +620,8 @@ describe('AI 研判可见性', () => {
   it('polls after a manual run until a new judgment appears', async () => {
     grantJudgment(['runtime:judgment_run']);
     judgmentApi.listAlertJudgments
+      // 概览的 coverage 摘要、展开后的研判详情各读取一次空结果。
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValue([fullJudgment()]);
     api.listRuntimeAlerts.mockResolvedValue({
@@ -600,10 +633,10 @@ describe('AI 研判可见性', () => {
 
     await renderPage();
     await page.getByRole('button', { name: '详情' }).click();
-    await page.getByRole('tab', { name: 'AI 研判' }).click();
+    await page.getByText('AI 研判详情', { exact: true }).click();
     await expect.element(page.getByText('尚无 AI 研判')).toBeVisible();
 
-    await page.getByRole('button', { name: '发起 AI 研判' }).click();
+    await page.getByRole('button', { name: '发起 AI 研判' }).first().click();
     await expect
       .poll(() => judgmentApi.runAlertJudgment.mock.calls.length)
       .toBe(1);
@@ -630,7 +663,7 @@ describe('AI 研判可见性', () => {
 
     await renderPage();
     await page.getByRole('button', { name: '详情' }).click();
-    await page.getByRole('tab', { name: 'AI 研判' }).click();
+    await page.getByText('AI 研判详情', { exact: true }).click();
 
     await expect
       .element(
@@ -659,11 +692,11 @@ describe('告警调查工作区', () => {
     await page.screenshot({
       path: '.vitest/axivow-alert-drawer.png',
     });
-    await page.getByRole('tab', { name: '关联调查' }).click();
+    await page.getByRole('tab', { name: '处置' }).click();
     await expect
       .element(
         page
-          .getByRole('tabpanel', { name: '关联调查' })
+          .getByRole('tabpanel', { name: '处置' })
           .getByText('/workspace/demo'),
       )
       .toBeVisible();
@@ -675,7 +708,7 @@ describe('告警调查工作区', () => {
     await expect
       .element(
         page
-          .getByRole('tabpanel', { name: '关联调查' })
+          .getByRole('tabpanel', { name: '处置' })
           .getByText('/workspace/demo'),
       )
       .toBeVisible();
@@ -683,7 +716,7 @@ describe('告警调查工作区', () => {
     await expect
       .element(
         page
-          .getByRole('tabpanel', { name: '关联调查' })
+          .getByRole('tabpanel', { name: '处置' })
           .getByText(/example-command/),
       )
       .toBeVisible();
@@ -720,7 +753,7 @@ describe('告警调查工作区', () => {
     });
     await renderPage();
     await page.getByRole('button', { name: '详情' }).click();
-    await page.getByRole('tab', { name: '关联调查' }).click();
+    await page.getByRole('tab', { name: '处置' }).click();
     await expect.element(page.getByText('未关联内部会话')).toBeVisible();
     expect(api.getSessionTrace).not.toHaveBeenCalled();
   });
@@ -759,14 +792,14 @@ describe('RuntimeAlertsPage AI-only detection basis', () => {
       total: 1,
       limit: 20,
       offset: 0,
-    })
-    await renderPage()
+    });
+    await renderPage();
 
     await expect
       .element(page.getByRole('columnheader', { name: '检测依据' }))
-      .toBeVisible()
-    await expect.element(page.getByText('AI 上下文命中')).toBeVisible()
-    await expect.element(page.getByText('提示词注入').first()).toBeVisible()
-    await expect.element(page.getByText('凭据窃取与外传')).toBeVisible()
-  })
-})
+      .toBeVisible();
+    await expect.element(page.getByText('AI 上下文命中')).toBeVisible();
+    await expect.element(page.getByText('提示词注入').first()).toBeVisible();
+    await expect.element(page.getByText('凭据窃取与外传')).toBeVisible();
+  });
+});

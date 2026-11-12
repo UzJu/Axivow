@@ -402,6 +402,21 @@ export function SemanticSection({
         </Cell>
         <Cell>
           <Form.Item
+            name={['detection_plan', 'benign_confidence']}
+            label="Benign 置信度"
+            tooltip="模型未发现风险时的置信度，不代表安全"
+          >
+            <InputNumber
+              min={0}
+              max={1}
+              step={0.05}
+              disabled={!enabled}
+              style={{ width: '100%' }}
+            />
+          </Form.Item>
+        </Cell>
+        <Cell>
+          <Form.Item
             name={['detection_plan', 'max_findings']}
             label="单次最大结论"
           >

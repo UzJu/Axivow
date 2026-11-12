@@ -390,6 +390,19 @@ func severityRank(severity string) int {
 	}
 }
 
+// applyParseCoverage records evidence/finding validation gaps on the session
+// coverage. A downgraded non-benign verdict must never leave the session
+// looking complete, otherwise the judgment would project benign/allow.
+func applyParseCoverage(coverage Coverage, stats ParseStats) Coverage {
+	if len(stats.Downgraded) == 0 {
+		return coverage
+	}
+	coverage.Missing = appendUniqueStrings(coverage.Missing, stats.Downgraded...)
+	sort.Strings(coverage.Missing)
+	coverage.State = CoveragePartial
+	return coverage
+}
+
 // SessionCoverage aggregates fact coverage for one analysis pass.
 func SessionCoverage(facts []Fact, missing []string, truncated []string) Coverage {
 	coverage := Coverage{State: CoverageComplete, Missing: append([]string(nil), missing...), TruncationReasons: append([]string(nil), truncated...), Fields: map[string]string{}}
@@ -432,18 +445,32 @@ func minFloat(a, b float64) float64 {
 	return b
 }
 
-// FindingFilter narrows a findings listing by session, family, status,
-// experiment/arm and agent product. Empty fields do not filter. AgentProduct
-// matches the owning agent session, because a finding row itself is
-// product-neutral.
+// FindingFilter narrows a findings listing by session, family, verdict,
+// status, coverage state, experiment/arm and agent product. Empty fields do
+// not filter. Query is a case-insensitive substring search over detection
+// name, summary, family code and family display label. AgentProduct matches
+// the owning agent session, because a finding row itself is product-neutral.
 type FindingFilter struct {
-	SessionID    string
-	Family       string
-	Status       string
-	ExperimentID string
-	Arm          string
-	AgentProduct string
-	Limit        int
+	SessionID     string
+	Family        string
+	Verdict       string
+	Status        string
+	CoverageState string
+	Query         string
+	ExperimentID  string
+	Arm           string
+	AgentProduct  string
+	Limit         int
+	Offset        int
+}
+
+// FindingPage is one offset-paginated page of findings. HasMore reports that
+// at least one further row exists beyond this page.
+type FindingPage struct {
+	Items   []Finding
+	Limit   int
+	Offset  int
+	HasMore bool
 }
 
 // ValidateFinding performs backend-only schema checks that must not depend on

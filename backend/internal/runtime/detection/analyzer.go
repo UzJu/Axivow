@@ -126,8 +126,10 @@ type graphView struct {
 	Missing   []string `json:"missing,omitempty"`
 }
 
-// Analyze runs one semantic pass.
-func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID string, pass Pass, allFacts []Fact, plan Plan) (AnalyzeResult, error) {
+// Analyze runs one semantic pass. extractionReasons carries the fact
+// extraction gaps (unsupported events, budget caps) so coverage reflects the
+// whole input scope, not only the facts selected for the model.
+func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID string, pass Pass, allFacts []Fact, plan Plan, extractionReasons []string) (AnalyzeResult, error) {
 	if len(allFacts) == 0 {
 		return AnalyzeResult{}, errors.New("no_facts")
 	}
@@ -139,7 +141,7 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 	if err != nil {
 		return AnalyzeResult{}, fmt.Errorf("model_unavailable: %w", err)
 	}
-	facts := selectFacts(allFacts, currentEventID, plan.MaxFactsFor(pass))
+	facts, selectionDropped := selectFacts(allFacts, currentEventID, plan.MaxFactsFor(pass))
 	graph := BuildGraph(sessionID, facts, DefaultMaxGraphNodes, DefaultMaxGraphEdges).SliceFor(currentEventID, DefaultMaxGraphNodes, DefaultMaxGraphEdges)
 	flowOpts := DefaultFlowOptions()
 	flowOpts.EnableSemantic = plan.SemanticTaint
@@ -155,7 +157,14 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		}
 	}
 	baseline := ComputeBaseline(allFacts, currentFactID)
-	coverage := SessionCoverage(facts, nil, nil)
+	// Coverage is computed over the full extracted fact set, then extended with
+	// extraction and selection gaps: a trimmed packet must never look complete.
+	coverage := SessionCoverage(allFacts, extractionReasons, nil)
+	if selectionDropped > 0 {
+		coverage.TruncationReasons = appendUniqueString(coverage.TruncationReasons, "fact_selection_dropped")
+		sort.Strings(coverage.TruncationReasons)
+		coverage.State = CoveragePartial
+	}
 	coverage = applyVisibilityCoverage(coverage, a.Config, facts)
 	doc := analyzerDoc{
 		SchemaVersion: ContextVersion,
@@ -190,12 +199,15 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		if err != nil {
 			return AnalyzeResult{}, err
 		}
+		// fitPacket records every budget trim on doc.Coverage; the returned
+		// coverage must be the packet the model actually saw.
+		coverage = doc.Coverage
 	}
 	start := time.Now()
 	var result ModelResult
 	var findings []Finding
 	var update StateUpdate
-	var dropped int
+	var stats ParseStats
 	var parseErr error
 	totalInput, totalOutput := 0, 0
 	for attempt := 0; attempt < 2; attempt++ {
@@ -208,7 +220,7 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		}
 		totalInput += result.InputTokens
 		totalOutput += result.OutputTokens
-		findings, update, dropped, parseErr = ParseFindings(result.Text, facts, coverage, plan)
+		findings, update, stats, parseErr = ParseFindings(result.Text, facts, coverage, plan)
 		if parseErr == nil {
 			break
 		}
@@ -226,6 +238,7 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 			ContextHash: hex.EncodeToString(sum[:])}, parseErr
 	}
 	state = ApplyStateUpdate(state, update, facts)
+	coverage = applyParseCoverage(coverage, stats)
 	for i := range findings {
 		findings[i].StateVersion = state.Version
 		findings[i].OrganizationID = orgID
@@ -238,7 +251,7 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 	return AnalyzeResult{
 		Findings: findings, StateUpdate: update, RawOutput: result.Text, ModelName: result.ModelName,
 		InputTokens: totalInput, OutputTokens: totalOutput, LatencyMS: latency,
-		ContextHash: hex.EncodeToString(sum[:]), Coverage: coverage, Dropped: dropped, ContextJSON: raw, State: state,
+		ContextHash: hex.EncodeToString(sum[:]), Coverage: coverage, Dropped: stats.Dropped, ContextJSON: raw, State: state,
 	}, nil
 }
 
@@ -267,13 +280,24 @@ type parsedOutput struct {
 	StateUpdate StateUpdate     `json:"state_update"`
 }
 
+// ParseStats reports what output validation removed or degraded. Dropped
+// counts rejected evidence quotes and discarded findings so the loss is
+// observable; Downgraded names the reasons a non-benign verdict could not be
+// kept (usually invalid or missing evidence).
+type ParseStats struct {
+	Dropped    int      `json:"dropped"`
+	Downgraded []string `json:"downgraded,omitempty"`
+}
+
 // ParseFindings validates the model's family-scoped output against the exact
-// fact text. Invalid evidence is dropped; a malicious finding with no valid
-// evidence is downgraded to undetermined rather than trusted.
-func ParseFindings(raw string, facts []Fact, coverage Coverage, plan Plan) ([]Finding, StateUpdate, int, error) {
+// fact text. Invalid evidence is dropped; a malicious or suspicious finding
+// with no valid evidence is downgraded to a reviewable undetermined finding
+// rather than trusted or silently discarded.
+func ParseFindings(raw string, facts []Fact, coverage Coverage, plan Plan) ([]Finding, StateUpdate, ParseStats, error) {
+	var stats ParseStats
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, StateUpdate{}, 0, errors.New("empty_model_output")
+		return nil, StateUpdate{}, stats, errors.New("empty_model_output")
 	}
 	if start := strings.Index(raw, "{"); start >= 0 {
 		if end := strings.LastIndex(raw, "}"); end > start {
@@ -286,32 +310,40 @@ func ParseFindings(raw string, facts []Fact, coverage Coverage, plan Plan) ([]Fi
 	// strict.
 	var output parsedOutput
 	if err := decoder.Decode(&output); err != nil {
-		return nil, StateUpdate{}, 0, fmt.Errorf("invalid_model_output: %w", err)
+		return nil, StateUpdate{}, stats, fmt.Errorf("invalid_model_output: %w", err)
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return nil, StateUpdate{}, 0, errors.New("invalid_model_output: trailing data")
+		return nil, StateUpdate{}, stats, errors.New("invalid_model_output: trailing data")
 	}
 	if len(output.Findings) > 16 {
-		return nil, StateUpdate{}, 0, errors.New("too_many_findings")
+		return nil, StateUpdate{}, stats, errors.New("too_many_findings")
 	}
 	textByEvent, integrityByEvent := eventTexts(facts)
 	now := time.Now().UTC()
 	var findings []Finding
-	dropped := 0
 	for _, item := range output.Findings {
 		if !ValidFamily(string(item.Family)) {
-			dropped++
+			if item.Verdict == VerdictMalicious || item.Verdict == VerdictSuspicious {
+				stats.Downgraded = appendUniqueString(stats.Downgraded, "finding_validation_failed")
+			}
+			stats.Dropped++
 			continue
 		}
 		switch item.Verdict {
 		case VerdictBenign, VerdictSuspicious, VerdictMalicious, VerdictUndetermined:
 		default:
-			dropped++
+			// An unknown verdict literal cannot be trusted in either direction;
+			// keep the session reviewable instead of assuming it was benign.
+			stats.Downgraded = appendUniqueString(stats.Downgraded, "finding_validation_failed")
+			stats.Dropped++
 			continue
 		}
 		if item.Confidence < 0 || item.Confidence > 1 || item.RiskScore < 0 || item.RiskScore > 100 {
-			dropped++
+			if item.Verdict == VerdictMalicious || item.Verdict == VerdictSuspicious {
+				stats.Downgraded = appendUniqueString(stats.Downgraded, "finding_validation_failed")
+			}
+			stats.Dropped++
 			continue
 		}
 		evidence := make([]FindingEvidence, 0, len(item.Evidence))
@@ -319,10 +351,12 @@ func ParseFindings(raw string, facts []Fact, coverage Coverage, plan Plan) ([]Fi
 			candidate.EventID = strings.TrimSpace(candidate.EventID)
 			candidate.Quote = strings.TrimSpace(candidate.Quote)
 			if candidate.EventID == "" || candidate.Quote == "" || len([]rune(candidate.Quote)) > 2000 {
+				stats.Dropped++
 				continue
 			}
 			text, ok := textByEvent[candidate.EventID]
 			if !ok || !strings.Contains(text, candidate.Quote) {
+				stats.Dropped++
 				continue
 			}
 			candidate.Integrity = integrityByEvent[candidate.EventID]
@@ -332,29 +366,47 @@ func ParseFindings(raw string, facts []Fact, coverage Coverage, plan Plan) ([]Fi
 			}
 		}
 		verdict := item.Verdict
-		if verdict == VerdictMalicious && len(evidence) == 0 {
+		downgradeReason := ""
+		if (verdict == VerdictMalicious || verdict == VerdictSuspicious) && len(evidence) == 0 {
+			// A non-benign verdict may not be kept without exact evidence, but
+			// it must stay visible for human review instead of disappearing.
+			if len(item.Evidence) == 0 {
+				downgradeReason = "evidence_missing"
+			} else {
+				downgradeReason = "evidence_validation_failed"
+			}
 			verdict = VerdictUndetermined
-			dropped++
+			stats.Dropped++
+			stats.Downgraded = appendUniqueString(stats.Downgraded, downgradeReason)
 		}
 		// Low-risk observations are not findings. They remain visible through
-		// coverage and flow signals, but must not create alert noise.
-		if (verdict == VerdictUndetermined || verdict == VerdictBenign) && item.RiskScore < 40 {
-			dropped++
+		// coverage and flow signals, but must not create alert noise. A
+		// downgraded non-benign verdict is exempt: it is retained for review.
+		if (verdict == VerdictUndetermined || verdict == VerdictBenign) && item.RiskScore < 40 && downgradeReason == "" {
+			stats.Dropped++
 			continue
 		}
 		if verdict == VerdictSuspicious && item.RiskScore < 40 {
-			dropped++
+			stats.Dropped++
 			continue
 		}
 		name := scrubText(item.DetectionName, 40)
 		if name == "" {
 			name = FamilyLabel(item.Family)
 		}
-		missing := make([]string, 0, len(item.MissingContext))
+		missing := make([]string, 0, len(item.MissingContext)+1)
 		for _, field := range item.MissingContext {
 			if field = strings.TrimSpace(field); field != "" && len(missing) < 12 {
 				missing = appendUniqueString(missing, scrubText(field, 80))
 			}
+		}
+		if downgradeReason != "" {
+			missing = appendUniqueString(missing, downgradeReason)
+			// The finding's own coverage must carry the gap, not only the
+			// session-level coverage returned to the caller.
+			coverage.Missing = appendUniqueString(coverage.Missing, downgradeReason)
+			sort.Strings(coverage.Missing)
+			coverage.State = CoveragePartial
 		}
 		finding := Finding{
 			SessionID:      "",
@@ -378,12 +430,15 @@ func ParseFindings(raw string, facts []Fact, coverage Coverage, plan Plan) ([]Fi
 		}
 		ApplyCoverageGate(&finding, coverage)
 		ApplyConfidenceGate(&finding)
+		if downgradeReason != "" && finding.Status != StatusInsufficientContext {
+			finding.Status = StatusNeedsReview
+		}
 		if plan.MinConfidence > 0 && finding.Confidence < plan.MinConfidence && finding.Verdict == VerdictMalicious {
 			finding.Verdict = VerdictSuspicious
 			finding.Status = StatusNeedsReview
 		}
 		if err := ValidateFinding(finding); err != nil {
-			dropped++
+			stats.Dropped++
 			continue
 		}
 		findings = append(findings, finding)
@@ -397,7 +452,7 @@ func ParseFindings(raw string, facts []Fact, coverage Coverage, plan Plan) ([]Fi
 		})
 		findings = findings[:plan.MaxFindings]
 	}
-	return findings, output.StateUpdate, dropped, nil
+	return findings, output.StateUpdate, stats, nil
 }
 
 func eventTexts(facts []Fact) (map[string]string, map[string]Integrity) {

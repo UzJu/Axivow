@@ -8,6 +8,7 @@ import {
   Alert,
   App,
   Button,
+  Collapse,
   Descriptions,
   Drawer,
   Form,
@@ -25,9 +26,12 @@ import type {
   RuntimeAlertStatus,
 } from '@/services/axivow/alerts';
 import { triageRuntimeAlert } from '@/services/axivow/alerts';
+import type { RuntimeJudgment } from '@/services/axivow/judgments';
+import { listAlertJudgments } from '@/services/axivow/judgments';
+import DetectionFindings from '../detection-findings';
 import AlertConversation from './alert-conversation';
 import AlertDetections from './alert-detections';
-import DetectionFindings from '../detection-findings';
+import { CoverageSummary } from './coverage-panel';
 import AlertInvestigation from './investigation';
 import AlertJudgment from './judgment';
 import { DetectionSourceTag, JudgmentTag } from './judgment-ui';
@@ -75,6 +79,56 @@ function itemList(items: string[], className: string, mono: boolean) {
   );
 }
 
+/**
+ * 概览中的上下文覆盖摘要：只读取最新一条研判的 coverage，不触发研判列表页签
+ * 的完整加载；失败时降级为提示，不影响告警概览。
+ */
+function LatestCoverageSummary({
+  alertId,
+  refreshKey,
+}: {
+  alertId: string;
+  refreshKey: number;
+}) {
+  const [judgment, setJudgment] = useState<RuntimeJudgment | null>();
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setFailed(false);
+    setJudgment(undefined);
+    listAlertJudgments(alertId, 1)
+      .then((items) => {
+        if (!cancelled) setJudgment(items[0] ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [alertId, refreshKey]);
+
+  if (loading) {
+    return (
+      <Typography.Text type="secondary">正在读取上下文覆盖…</Typography.Text>
+    );
+  }
+  if (failed) {
+    return (
+      <Typography.Text type="secondary">
+        上下文覆盖读取失败；可在下方“AI 研判详情”中重试。
+      </Typography.Text>
+    );
+  }
+  return <CoverageSummary judgment={judgment} />;
+}
+
 export default function AlertDetailDrawer({
   alert,
   canTriage,
@@ -98,6 +152,8 @@ export default function AlertDetailDrawer({
   const [form] = Form.useForm<TriageValues>();
   const [expanded, setExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState('overview');
+  // 概览中的“AI 研判详情”折叠区默认收起，保持研判列表按需加载。
+  const [judgmentExpanded, setJudgmentExpanded] = useState(false);
   const [judgmentRun, setJudgmentRun] = useState<{
     alertId?: string;
     nonce: number;
@@ -108,19 +164,21 @@ export default function AlertDetailDrawer({
   useEffect(() => {
     setExpanded(false);
     setActiveTab('overview');
+    setJudgmentExpanded(false);
     setJudgmentRun({ alertId: alert?.alert_id, nonce: 0 });
   }, [alert?.alert_id]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!alert) return;
+    // 只在分诊页签已挂载时同步表单值，避免 Form 未连接实例的告警。
+    if (!alert || activeTab !== 'disposition') return;
     form.setFieldsValue({
       status: alert.status as RuntimeAlertStatus,
       comment: '',
     });
     setError('');
-  }, [alert?.alert_id, form]);
+  }, [activeTab, alert?.alert_id, form]);
 
   const effect = effectMeta(alert?.effect_status);
   const status = statusMeta(alert?.status);
@@ -162,8 +220,9 @@ export default function AlertDetailDrawer({
   };
 
   const startJudgment = () => {
-    setActiveTab('judgment');
-    // 概要块的“发起 AI 研判”切换到 Tab 并触发一次轮询；已挂载时不重复触发。
+    setActiveTab('overview');
+    setJudgmentExpanded(true);
+    // “发起 AI 研判”展开概览中的研判详情并触发一次轮询；已挂载时不重复触发。
     setJudgmentRun((prev) => ({
       alertId: alert?.alert_id,
       nonce: prev.alertId === alert?.alert_id ? prev.nonce + 1 : 1,
@@ -190,7 +249,7 @@ export default function AlertDetailDrawer({
           </Typography.Text>
           <Space>
             <Button onClick={onClose}>返回列表</Button>
-            <Button type="primary" onClick={() => setActiveTab('triage')}>
+            <Button type="primary" onClick={() => setActiveTab('disposition')}>
               处理告警
             </Button>
           </Space>
@@ -228,276 +287,328 @@ export default function AlertDetailDrawer({
             items={[
               {
                 key: 'overview',
-                label: '告警概览',
+                label: '概览',
                 children: (
-                  <AlertOverview
-                    key={alert.alert_id}
-                    alert={alert}
-                    title={title}
-                    endpoint={endpointHostname || endpointId}
-                    canReadJudgment={canReadJudgment}
-                    canRunJudgment={canRunJudgment}
-                    onOpenJudgment={() => setActiveTab('judgment')}
-                    onRunJudgment={startJudgment}
-                    onInvestigate={() => setActiveTab('investigation')}
-                    onTriage={() => setActiveTab('triage')}
-                  />
-                ),
-              },
-              {
-                key: 'conversation',
-                label: '会话对话',
-                children: (
-                  <AlertConversation key={alert.alert_id} alert={alert} />
-                ),
-              },
-              {
-                key: 'detections',
-                label: '检测历史',
-                children: (
-                  <AlertDetections key={alert.alert_id} alert={alert} />
-                ),
-              },
-              ...(canReadJudgment
-                ? [
-                    {
-                      key: 'detection-findings',
-                      label: '家族检测',
-                      children: (
-                        <DetectionFindings
-                          sessionId={scopeValue(alert.scope, 'runtime_session_id')}
-                          canRead={canReadJudgment}
-                          canTriage={canTriage}
-                          title="AI 语义检测结论"
-                        />
-                      ),
-                    },
-                    {
-                      key: 'judgment',
-                      label: 'AI 研判',
-                      children: (
-                        <AlertJudgment
+                  <div className="alert-detail-stack">
+                    <AlertOverview
+                      key={alert.alert_id}
+                      alert={alert}
+                      title={title}
+                      endpoint={endpointHostname || endpointId}
+                      canReadJudgment={canReadJudgment}
+                      canRunJudgment={canRunJudgment}
+                      onOpenJudgment={() => setJudgmentExpanded(true)}
+                      onRunJudgment={startJudgment}
+                      onInvestigate={() => setActiveTab('disposition')}
+                      onTriage={() => setActiveTab('disposition')}
+                    />
+                    {canReadJudgment ? (
+                      <section className="alert-drawer__section">
+                        <div className="alert-drawer__section-head">
+                          <h3>上下文覆盖摘要</h3>
+                          <span>只读 · 来自最新 AI 研判</span>
+                        </div>
+                        <LatestCoverageSummary
                           key={alert.alert_id}
-                          alert={alert}
-                          canRead={canReadJudgment}
-                          canRun={canRunJudgment}
-                          canTriage={canTriage}
-                          runNonce={judgmentRunNonce}
+                          alertId={alert.alert_id}
+                          refreshKey={judgmentRunNonce}
                         />
-                      ),
-                    },
-                  ]
-                : []),
+                        <Collapse
+                          size="small"
+                          activeKey={judgmentExpanded ? ['judgment'] : []}
+                          onChange={(keys) =>
+                            setJudgmentExpanded(
+                              (Array.isArray(keys) ? keys : [keys]).includes(
+                                'judgment',
+                              ),
+                            )
+                          }
+                          items={[
+                            {
+                              key: 'judgment',
+                              label: 'AI 研判详情',
+                              children: (
+                                <AlertJudgment
+                                  key={alert.alert_id}
+                                  alert={alert}
+                                  canRead={canReadJudgment}
+                                  canRun={canRunJudgment}
+                                  canTriage={canTriage}
+                                  runNonce={judgmentRunNonce}
+                                />
+                              ),
+                            },
+                          ]}
+                        />
+                      </section>
+                    ) : null}
+                  </div>
+                ),
+              },
               {
-                key: 'technical',
-                label: '证据与字段',
+                key: 'context',
+                label: '上下文',
                 children: (
-                  <div className="alert-detail-grid">
-                    <div className="alert-detail-stack">
-                      {' '}
-                      <section className="alert-drawer__section">
-                        <div className="alert-drawer__section-head">
-                          <h3>命中依据</h3>
-                        </div>
-                        {reason ? (
-                          <>
+                  <div className="alert-detail-stack">
+                    <section className="alert-drawer__section">
+                      <div className="alert-drawer__section-head">
+                        <h3>会话对话</h3>
+                        <span>按需加载</span>
+                      </div>
+                      <AlertConversation key={alert.alert_id} alert={alert} />
+                    </section>
+                    <div className="alert-detail-grid">
+                      <div className="alert-detail-stack">
+                        <section className="alert-drawer__section">
+                          <div className="alert-drawer__section-head">
+                            <h3>命中依据</h3>
+                          </div>
+                          {reason ? (
+                            <>
+                              <Typography.Text type="secondary">
+                                检测器上报的原始原因（英文）
+                              </Typography.Text>
+                              <Typography.Paragraph className="alert-drawer__reason">
+                                {reason}
+                              </Typography.Paragraph>
+                            </>
+                          ) : (
                             <Typography.Text type="secondary">
-                              检测器上报的原始原因（英文）
+                              未上报命中原因。
                             </Typography.Text>
-                            <Typography.Paragraph className="alert-drawer__reason">
-                              {reason}
-                            </Typography.Paragraph>
-                          </>
-                        ) : (
-                          <Typography.Text type="secondary">
-                            未上报命中原因。
-                          </Typography.Text>
-                        )}
-                        {evidence.length ? (
-                          itemList(evidence, 'alert-drawer__list', true)
-                        ) : (
-                          <Typography.Text type="secondary">
-                            未上报证据。
-                          </Typography.Text>
-                        )}
-                      </section>{' '}
-                      <Descriptions
-                        column={{ xs: 1, sm: 2 }}
-                        size="small"
-                        bordered
-                        items={[
-                          {
-                            key: 'category',
-                            label: '类别',
-                            children: alert.detection?.category_label || '—',
-                          },
-                          {
-                            key: 'control-point',
-                            label: '控制点',
-                            children: alert.control_point || '未上报',
-                          },
-                          {
-                            key: 'effect',
-                            label: '策略落地状态',
-                            children: effect.note ? (
-                              <Tooltip title={effect.note}>
-                                <Tag color={effect.color}>{effect.label}</Tag>
-                              </Tooltip>
-                            ) : (
-                              <Tag color={effect.color}>{effect.label}</Tag>
-                            ),
-                          },
-                          {
-                            key: 'count',
-                            label: '命中次数',
-                            children: alert.count ?? '—',
-                          },
-                          {
-                            key: 'first',
-                            label: '首次出现',
-                            children: formatAlertTime(alert.first_seen),
-                          },
-                          {
-                            key: 'last',
-                            label: '最近出现',
-                            children: formatAlertTime(alert.last_seen),
-                          },
-                        ]}
-                      />
-                    </div>
-                    <div className="alert-detail-stack">
-                      {' '}
-                      <section className="alert-drawer__section">
-                        <div className="alert-drawer__section-head">
-                          <h3>上下文</h3>
-                        </div>
+                          )}
+                          {evidence.length ? (
+                            itemList(evidence, 'alert-drawer__list', true)
+                          ) : (
+                            <Typography.Text type="secondary">
+                              未上报证据。
+                            </Typography.Text>
+                          )}
+                        </section>
                         <Descriptions
                           column={{ xs: 1, sm: 2 }}
                           size="small"
                           bordered
                           items={[
                             {
-                              key: 'product',
-                              label: 'AI Agent',
-                              children:
-                                agentProductLabel(
-                                  scopeValue(alert.scope, 'agent_product'),
-                                ) || '未提供',
+                              key: 'category',
+                              label: '类别',
+                              children: alert.detection?.category_label || '—',
                             },
                             {
-                              key: 'endpoint',
-                              label: '端点',
-                              children: endpointId ? (
-                                <Link
-                                  to={`/inventory/endpoints?endpoint=${encodeURIComponent(endpointId)}`}
-                                >
-                                  {endpointText}
-                                </Link>
+                              key: 'control-point',
+                              label: '控制点',
+                              children: alert.control_point || '未上报',
+                            },
+                            {
+                              key: 'effect',
+                              label: '策略落地状态',
+                              children: effect.note ? (
+                                <Tooltip title={effect.note}>
+                                  <Tag color={effect.color}>{effect.label}</Tag>
+                                </Tooltip>
                               ) : (
-                                endpointText
+                                <Tag color={effect.color}>{effect.label}</Tag>
                               ),
                             },
                             {
-                              key: 'osuser',
-                              label: 'OS 用户',
-                              children:
-                                scopeValue(alert.scope, 'os_user_id') ||
-                                '未提供',
+                              key: 'count',
+                              label: '命中次数',
+                              children: alert.count ?? '—',
                             },
                             {
-                              key: 'session',
-                              label: '原生会话 ID',
-                              children:
-                                scopeValue(alert.scope, 'session_id') ||
-                                '未提供',
+                              key: 'first',
+                              label: '首次出现',
+                              children: formatAlertTime(alert.first_seen),
                             },
                             {
-                              key: 'policy',
-                              label: '策略版本',
-                              children: alert.policy_version || '未提供',
+                              key: 'last',
+                              label: '最近出现',
+                              children: formatAlertTime(alert.last_seen),
                             },
                           ]}
                         />
-                      </section>{' '}
-                      <section className="alert-drawer__section">
-                        <div className="alert-drawer__section-head">
-                          <h3>证据事件</h3>
-                          <span>{evidenceEventIds.length} 条引用</span>
-                        </div>
-                        {evidenceEventIds.length ? (
-                          <Space orientation="vertical" size={4}>
-                            {evidenceEventIds.map((eventId) => (
-                              <Typography.Text
-                                key={eventId}
-                                code
-                                copyable={{ text: eventId }}
-                              >
-                                {eventId}
-                              </Typography.Text>
-                            ))}
-                          </Space>
-                        ) : (
-                          <Typography.Text type="secondary">
-                            未提供证据事件。
-                          </Typography.Text>
-                        )}
-                        {link ? (
-                          <div className="alert-drawer__link">
-                            <Link to={link.to}>
-                              <Button
-                                type="link"
-                                size="small"
-                                icon={<ArrowRightOutlined />}
-                              >
-                                {link.label}
-                              </Button>
-                            </Link>
+                      </div>
+                      <div className="alert-detail-stack">
+                        <section className="alert-drawer__section">
+                          <div className="alert-drawer__section-head">
+                            <h3>上下文</h3>
                           </div>
-                        ) : null}
-                      </section>
+                          <Descriptions
+                            column={{ xs: 1, sm: 2 }}
+                            size="small"
+                            bordered
+                            items={[
+                              {
+                                key: 'product',
+                                label: 'AI Agent',
+                                children:
+                                  agentProductLabel(
+                                    scopeValue(alert.scope, 'agent_product'),
+                                  ) || '未提供',
+                              },
+                              {
+                                key: 'endpoint',
+                                label: '端点',
+                                children: endpointId ? (
+                                  <Link
+                                    to={`/inventory/endpoints?endpoint=${encodeURIComponent(endpointId)}`}
+                                  >
+                                    {endpointText}
+                                  </Link>
+                                ) : (
+                                  endpointText
+                                ),
+                              },
+                              {
+                                key: 'osuser',
+                                label: 'OS 用户',
+                                children:
+                                  scopeValue(alert.scope, 'os_user_id') ||
+                                  '未提供',
+                              },
+                              {
+                                key: 'session',
+                                label: '原生会话 ID',
+                                children:
+                                  scopeValue(alert.scope, 'session_id') ||
+                                  '未提供',
+                              },
+                              {
+                                key: 'policy',
+                                label: '策略版本',
+                                children: alert.policy_version || '未提供',
+                              },
+                            ]}
+                          />
+                        </section>
+                        <section className="alert-drawer__section">
+                          <div className="alert-drawer__section-head">
+                            <h3>证据事件</h3>
+                            <span>{evidenceEventIds.length} 条引用</span>
+                          </div>
+                          {evidenceEventIds.length ? (
+                            <Space orientation="vertical" size={4}>
+                              {evidenceEventIds.map((eventId) => (
+                                <Typography.Text
+                                  key={eventId}
+                                  code
+                                  copyable={{ text: eventId }}
+                                >
+                                  {eventId}
+                                </Typography.Text>
+                              ))}
+                            </Space>
+                          ) : (
+                            <Typography.Text type="secondary">
+                              未提供证据事件。
+                            </Typography.Text>
+                          )}
+                          {link ? (
+                            <div className="alert-drawer__link">
+                              <Link to={link.to}>
+                                <Button
+                                  type="link"
+                                  size="small"
+                                  icon={<ArrowRightOutlined />}
+                                >
+                                  {link.label}
+                                </Button>
+                              </Link>
+                            </div>
+                          ) : null}
+                        </section>
+                      </div>
                     </div>
                   </div>
                 ),
               },
               {
-                key: 'investigation',
-                label: '关联调查',
+                key: 'detection',
+                label: '检测',
                 children: (
-                  <AlertInvestigation key={alert.alert_id} alert={alert} />
+                  <div className="alert-detail-stack">
+                    <section className="alert-drawer__section">
+                      <div className="alert-drawer__section-head">
+                        <h3>检测历史</h3>
+                        <span>不可变的检测实例</span>
+                      </div>
+                      <AlertDetections key={alert.alert_id} alert={alert} />
+                    </section>
+                    {canReadJudgment ? (
+                      <section className="alert-drawer__section">
+                        <div className="alert-drawer__section-head">
+                          <h3>家族检测</h3>
+                          <span>按需加载 · 最多展示前 20 条</span>
+                        </div>
+                        <Collapse
+                          size="small"
+                          items={[
+                            {
+                              key: 'findings',
+                              label: '展开家族检测 findings（只读）',
+                              children: (
+                                <div className="alert-detail-stack">
+                                  <Typography.Text type="secondary">
+                                    家族检测在告警详情中仅作只读展示，不提供确认/误报操作；告警处置请使用“处置”页签，finding
+                                    级复核请在会话详情中完成。
+                                  </Typography.Text>
+                                  <DetectionFindings
+                                    sessionId={scopeValue(
+                                      alert.scope,
+                                      'runtime_session_id',
+                                    )}
+                                    canRead={canReadJudgment}
+                                    canTriage={false}
+                                    maxRows={20}
+                                    title="AI 语义检测结论"
+                                  />
+                                </div>
+                              ),
+                            },
+                          ]}
+                        />
+                      </section>
+                    ) : null}
+                  </div>
                 ),
               },
               {
-                key: 'triage',
-                forceRender: true,
+                key: 'disposition',
                 label: '处置',
                 children: (
                   <div className="alert-detail-stack">
-                    <Descriptions
-                      title="当前处置状态"
-                      column={1}
-                      items={[
-                        {
-                          key: 'status',
-                          label: '当前状态',
-                          children: status.label,
-                        },
-                        {
-                          key: 'assignee',
-                          label: '负责人',
-                          children: alert.assignee_id || '未分配',
-                        },
-                        {
-                          key: 'updated',
-                          label: '告警最近更新',
-                          children: formatAlertTime(alert.updated_at),
-                        },
-                        {
-                          key: 'comment',
-                          label: '最近备注',
-                          children: alert.comment || '暂无处置备注',
-                        },
-                      ]}
-                    />
+                    <AlertInvestigation key={alert.alert_id} alert={alert} />
+                    <section className="alert-drawer__section">
+                      <div className="alert-drawer__section-head">
+                        <h3>当前处置状态</h3>
+                      </div>
+                      <Descriptions
+                        column={1}
+                        items={[
+                          {
+                            key: 'status',
+                            label: '当前状态',
+                            children: status.label,
+                          },
+                          {
+                            key: 'assignee',
+                            label: '负责人',
+                            children: alert.assignee_id || '未分配',
+                          },
+                          {
+                            key: 'updated',
+                            label: '告警最近更新',
+                            children: formatAlertTime(alert.updated_at),
+                          },
+                          {
+                            key: 'comment',
+                            label: '最近备注',
+                            children: alert.comment || '暂无处置备注',
+                          },
+                        ]}
+                      />
+                    </section>
                     <section className="alert-drawer__section">
                       <div className="alert-drawer__section-head">
                         <h3>分诊</h3>

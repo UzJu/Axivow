@@ -293,6 +293,7 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 			Shadow:        job.Shadow || r.Config.Shadow || plan.Mode != "primary",
 			PromptVersion: detection.PromptVersion, ContextVersion: detection.ContextVersion,
 			ModelProfile: r.Config.ProfileID, CreatedAt: now, UpdatedAt: now,
+			ContextCoverage: coverageJSONFor(result, string(job.TriggerKind)),
 		}
 		ApplyRolloutDecision(&skipped, rollout)
 		return skipped, nil
@@ -322,15 +323,39 @@ func (r *Runner) detectionEvents(ctx context.Context, job Job) ([]runtime.Stored
 	return events, nil
 }
 
-func coverageJSONFor(result detection.SessionResult) []byte {
-	raw, _ := json.Marshal(map[string]any{
+// coverageJSONFor renders the semantic context coverage. path/trigger make the
+// detection route explicit to the console; dropped_evidence_or_findings keeps
+// validation loss observable.
+func coverageJSONFor(result detection.SessionResult, trigger string) []byte {
+	payload := map[string]any{
 		"schema_version": "coverage-3", "scope": "semantic_facts",
+		"path": "semantic", "trigger": trigger,
 		"coverage": result.Coverage, "facts": result.Facts,
 		"graph_nodes": result.GraphNodes, "graph_edges": result.GraphEdges,
 		"flow_signals": result.FlowSignals, "pass": result.Pass,
-		"findings": len(result.Findings), "skipped_gate": true,
-	})
+		"findings": len(result.Findings), "skipped_gate": result.SkippedByGate,
+		"skipped_sampling":             result.SkippedBySampling,
+		"analyzed":                     result.Analyzed,
+		"dropped_evidence_or_findings": result.Dropped,
+	}
+	if result.PersistenceSkipped != "" {
+		payload["persistence_skipped"] = result.PersistenceSkipped
+	}
+	raw, _ := json.Marshal(payload)
 	return raw
+}
+
+// hasReviewFinding reports whether the pass retained a conclusion that needs a
+// human decision. Such a session must never be projected as benign.
+func hasReviewFinding(findings []detection.Finding) bool {
+	for _, finding := range findings {
+		if finding.Verdict == detection.VerdictUndetermined ||
+			finding.Status == detection.StatusNeedsReview ||
+			finding.Status == detection.StatusInsufficientContext {
+			return true
+		}
+	}
+	return false
 }
 
 func toJudgmentVerdict(verdict detection.FindingVerdict) Verdict {
@@ -448,35 +473,26 @@ func (r *Runner) detectionJudgment(result detection.SessionResult, job Job, aler
 			judgment.Verdict = VerdictUndetermined
 		}
 	} else {
-		if result.Coverage.State != detection.CoverageComplete {
+		if result.Coverage.State != detection.CoverageComplete || hasReviewFinding(result.Findings) {
 			judgment.Verdict = VerdictUndetermined
 			judgment.Status = StatusUndetermined
 			judgment.Rationale = "检测覆盖不完整，不能判定为安全"
+			if result.Coverage.State == detection.CoverageComplete {
+				judgment.Rationale = "语义检测保留了需人工复核的结论，不能判定为安全"
+			}
 			judgment.Confidence = 0.3
 			judgment.RecommendedAction = "review"
 			judgment.MissingContext = allMissingContext(result.Findings, result.Coverage)
 		} else {
 			judgment.Verdict = VerdictBenign
 			judgment.Status = StatusSucceeded
-			judgment.Confidence = 0.7
+			judgment.Confidence = plan.BenignConfidenceOrDefault()
 			judgment.Rationale = "AI 全链路语义检测未发现风险"
 			judgment.RecommendedAction = "allow"
 		}
 		judgment.RiskScore = 0
 	}
-	coverageJSON, _ := json.Marshal(map[string]any{
-		"schema_version": "coverage-3",
-		"scope":          "semantic_facts",
-		"coverage":       result.Coverage,
-		"facts":          result.Facts,
-		"graph_nodes":    result.GraphNodes,
-		"graph_edges":    result.GraphEdges,
-		"flow_signals":   result.FlowSignals,
-		"pass":           result.Pass,
-		"findings":       len(result.Findings),
-		"skipped_gate":   result.SkippedByGate,
-	})
-	judgment.ContextCoverage = coverageJSON
+	judgment.ContextCoverage = coverageJSONFor(result, string(job.TriggerKind))
 	effective := DeriveEffective(judgment, r.Config.MinConfidence, r.Config.SyncEnabled, judgment.Shadow)
 	judgment.EffectiveAction = string(effective.Action)
 	judgment.Enforceable = effective.Enforceable
@@ -523,7 +539,12 @@ func (r *Runner) EvaluateSemantic(ctx context.Context, alert runtime.Alert, even
 		},
 		Plan: plan, Logger: r.Logger, Now: r.Now,
 	}
-	sessionID := alert.Scope.RuntimeSessionID
+	sessionID := strings.TrimSpace(alert.Scope.RuntimeSessionID)
+	// The synchronous path must persist findings/graph/state like the worker
+	// path; otherwise family detection, quality metrics and campaigns miss
+	// every event judged inline. Persist only into the internal session id.
+	detectionStore, persistenceSkipped := r.semanticDetectionStore(sessionID, rollout)
+	engine.Store = detectionStore
 	result, err := engine.AnalyzeSession(ctx, alert.OrganizationID, sessionID, eventID, events, string(TriggerPolicyDecision))
 	if err != nil {
 		if r.Logger != nil {
@@ -531,6 +552,7 @@ func (r *Runner) EvaluateSemantic(ctx context.Context, alert runtime.Alert, even
 		}
 		return Judgment{}, false
 	}
+	result.PersistenceSkipped = persistenceSkipped
 	job := Job{OrganizationID: alert.OrganizationID, AlertID: alert.ID, EventID: eventID,
 		SessionID: sessionID, TriggerKind: TriggerPolicyDecision, PolicyVersion: policyVersion, Shadow: shadow}
 	judgment := r.detectionJudgment(result, job, alert, plan, rollout)
@@ -541,4 +563,25 @@ func (r *Runner) EvaluateSemantic(ctx context.Context, alert runtime.Alert, even
 		judgment.Rationale = "同步快速语义检测跳过本次事件"
 	}
 	return judgment, true
+}
+
+// semanticDetectionStore resolves the persistence port for the synchronous
+// path. It refuses to persist without an internal session id (the findings and
+// graph tables are keyed by agent_sessions.id) and reports why persistence was
+// skipped instead of writing empty-session rows.
+func (r *Runner) semanticDetectionStore(sessionID string, rollout detection.RolloutDecision) (detection.Store, string) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, "session_id_missing"
+	}
+	if r.Store == nil {
+		return nil, "store_missing"
+	}
+	store, ok := r.Store.(detection.Store)
+	if !ok {
+		return nil, "store_not_supported"
+	}
+	if rollout.Source == detection.DecisionSourceRollout {
+		store = experimentFindingStore{Store: store, experimentID: rollout.ExperimentID, arm: string(rollout.Arm)}
+	}
+	return store, ""
 }
