@@ -76,6 +76,15 @@ gateway:
   # 与网关配置 controlPlane.tokenFile 指向的文件内容保持一致。
   # 未配置或文件不存在时 /api/v1/gateway/bundles 禁用，网关无法获得路由与策略。
   token_file: "secrets/gateway-control-token"
+  # 可选：按端点拆分服务令牌，缩小单个令牌泄露的影响面。任一项省略时回退
+  # token_file（旧部署行为不变）。配置后对应文件必须存在且非空，否则 Backend
+  # 启动失败，不会静默回退到主令牌；网关侧需在 controlPlane 配置同名 scope 文件。
+  #   bundle_token_file     -> GET /api/v1/gateway/bundles（Bundle 拉取）
+  #   credential_token_file -> GET /api/v1/gateway/internal/credentials/（Provider 凭证）
+  #   ingest_token_file     -> POST /api/v1/gateway/ingest/*（traces/request-log/audit/events）
+  # bundle_token_file: "secrets/gateway-bundle-token"
+  # credential_token_file: "secrets/gateway-credential-token"
+  # ingest_token_file: "secrets/gateway-ingest-token"
   # Provider 凭证信封加密的 KEK（32 字节：原始、hex 或 base64），权限 0600。
   # 未配置时 Provider 凭证管理不可用，Bundle 中的 credentialRef 无法注入；
   # 同时 Gateway 捕获的正文不会落库（Fail closed，绝不写明文）。

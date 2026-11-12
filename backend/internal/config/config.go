@@ -152,6 +152,17 @@ type DLPConfig struct {
 type GatewayControl struct {
 	TokenFile string `yaml:"token_file"`
 	TokenPath string `yaml:"-"`
+	// Scoped service tokens optionally separate the bundle, provider-credential
+	// and ingest endpoints from the main token. An empty field falls back to
+	// token_file, so existing single-token deployments keep working unchanged.
+	// A configured file that is missing or empty fails startup instead of
+	// silently falling back.
+	BundleTokenFile     string `yaml:"bundle_token_file"`
+	BundleTokenPath     string `yaml:"-"`
+	CredentialTokenFile string `yaml:"credential_token_file"`
+	CredentialTokenPath string `yaml:"-"`
+	IngestTokenFile     string `yaml:"ingest_token_file"`
+	IngestTokenPath     string `yaml:"-"`
 	// KEKFile enables envelope encryption for provider credentials and
 	// captured gateway trace bodies. Without it, bodies are never persisted.
 	KEKFile string `yaml:"kek_file"`
@@ -423,6 +434,22 @@ func Load(path string) (Config, error) {
 		}
 		cfg.Gateway.TokenPath = filepath.Clean(tokenPath)
 	}
+	base := filepath.Dir(path)
+	bundleToken, err := resolveScopedToken(base, "bundle_token_file", cfg.Gateway.BundleTokenFile)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Gateway.BundleTokenPath = bundleToken
+	credentialToken, err := resolveScopedToken(base, "credential_token_file", cfg.Gateway.CredentialTokenFile)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Gateway.CredentialTokenPath = credentialToken
+	ingestToken, err := resolveScopedToken(base, "ingest_token_file", cfg.Gateway.IngestTokenFile)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Gateway.IngestTokenPath = ingestToken
 	if cfg.Gateway.KEKFile != "" {
 		kekPath := cfg.Gateway.KEKFile
 		if !filepath.IsAbs(kekPath) {
@@ -475,6 +502,22 @@ func resolvePath(base, p string) string {
 		return filepath.Clean(p)
 	}
 	return filepath.Clean(filepath.Join(base, p))
+}
+
+// resolveScopedToken resolves an optional gateway scoped token file and
+// verifies it can be read and is non-empty at startup. An empty configured
+// path means "not configured" and returns "" so the caller falls back to the
+// main control token; a configured but missing/empty file is an error rather
+// than a silent fallback.
+func resolveScopedToken(base, field, path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	resolved := resolvePath(base, path)
+	if _, err := readSecret(resolved); err != nil {
+		return "", fmt.Errorf("读取 gateway.%s %s: %w", field, resolved, err)
+	}
+	return resolved, nil
 }
 
 func (c Config) validate(path string) error {

@@ -259,6 +259,38 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	} else {
 		logger.Warn("gateway.token_file 未配置，Gateway 无法拉取策略 Bundle")
 	}
+	// Scoped service tokens optionally separate bundle, credential and ingest
+	// authorization. config.Load already verified any file referenced by a
+	// non-empty field; re-read here so a rotated or truncated file fails startup
+	// instead of silently degrading to the main token. Empty fields leave the
+	// scope token nil, which falls back to the main token inside the store.
+	readScopedGatewayToken := func(path, field string) ([]byte, error) {
+		if path == "" {
+			return nil, nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("读取 gateway.%s: %w", field, err)
+		}
+		token := bytes.TrimSpace(raw)
+		if len(token) == 0 {
+			return nil, fmt.Errorf("gateway.%s %s 为空", field, path)
+		}
+		return token, nil
+	}
+	bundleToken, err := readScopedGatewayToken(cfg.Gateway.BundleTokenPath, "bundle_token_file")
+	if err != nil {
+		return err
+	}
+	credentialToken, err := readScopedGatewayToken(cfg.Gateway.CredentialTokenPath, "credential_token_file")
+	if err != nil {
+		return err
+	}
+	ingestToken, err := readScopedGatewayToken(cfg.Gateway.IngestTokenPath, "ingest_token_file")
+	if err != nil {
+		return err
+	}
+	gwStore.SetScopeTokens(bundleToken, credentialToken, ingestToken)
 	// The gateway verifies bundles with the same key Agents use for policy,
 	// so the verification key is stable across Backend restarts.
 	gatewayAdmin := gwStore.Handler(signer)
@@ -329,6 +361,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		Inventory:                  store,
 		Assets:                     store,
 		ModelUsage:                 store,
+		ModelEgress:                store,
 		Policies:                   store,
 		Approvals:                  approvalService,
 		ToolGrants:                 toolGrantService,
@@ -380,7 +413,8 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		// Same approval service as the HTTP approval API, so grants validated at
 		// delivery time always reference the registry an approver wrote to.
 		agentgrpc.WithApprovals(approvalService),
-		agentgrpc.WithToolGrants(toolGrantService))
+		agentgrpc.WithToolGrants(toolGrantService),
+		agentgrpc.WithEgressStore(store))
 	grpcOpts := []grpc.ServerOption{
 		// 先恢复 panic，再做认证：任何 handler 的崩溃都只结束这一条流，
 		// 不能带走整个 Backend 进程。
@@ -563,8 +597,10 @@ type tracePartitionMaintainer interface {
 // runTracePartitionKeeper creates missing trace partitions and drops expired
 // ones once at startup and then daily. Failures are logged (never swallowed):
 // rows that cannot get a partition fall into the default partition, and a day
-// whose rows already sit in the default partition is reported instead of
-// being silently skipped. ctx cancellation stops the loop.
+// whose rows already sit in the default partition is drained by the bounded
+// backfill inside EnsurePartitions instead of being silently skipped. A day
+// that could not be fully drained in one run is logged with its remaining row
+// count and resumed by the next scheduled run. ctx cancellation stops the loop.
 func runTracePartitionKeeper(ctx context.Context, logger *slog.Logger, partitions tracePartitionMaintainer, daysAhead int, retention time.Duration) {
 	if logger == nil {
 		logger = slog.Default()
@@ -576,7 +612,13 @@ func runTracePartitionKeeper(ctx context.Context, logger *slog.Logger, partition
 		now := time.Now().UTC()
 		if err := partitions.EnsurePartitions(ctx, now, daysAhead); err != nil {
 			if ctx.Err() == nil {
-				logger.Error("Gateway trace 分区创建失败，相关日期的数据可能落入默认分区", "error", err)
+				var pending *persist.DefaultPartitionPendingError
+				if errors.As(err, &pending) {
+					logger.Error("Gateway trace 默认分区自动回填未完成，下次调度继续",
+						"day", pending.Day.Format("2006-01-02"), "remaining", pending.Remaining, "error", err)
+				} else {
+					logger.Error("Gateway trace 分区创建失败，相关日期的数据可能落入默认分区", "error", err)
+				}
 			}
 		}
 		dropped, err := partitions.DropExpiredPartitions(ctx, now.Add(-retention))

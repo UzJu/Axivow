@@ -238,6 +238,21 @@ openssl pkey -in configs/secrets/policy-signing-key.pem -pubout -out /etc/axivow
 4. `secrets.keyHMACFile` 必须指向与 Backend `policy_signing.key_file` 内容相同的文件（同一份密钥材料用于虚拟 Key 的 HMAC 校验）；不一致会导致所有虚拟 Key 校验失败。网关启动时校验该文件可读、权限 0600、非空，并在为 PEM ed25519 私钥时校对其公钥与 `bundlePublicKeyFile` 一致；任一项不满足即启动失败。
 5. 在控制台发布策略后，网关在 `pollInterval` 内拉取 `/api/v1/gateway/bundles`；响应带 `ETag` 与 `X-Axivow-Signature`，网关校验签名后才应用。
 
+### 服务令牌 scope
+
+- 单令牌部署：Backend `gateway.token_file` 与网关 `controlPlane.tokenFile` 指向同一 Secret，所有服务端点共用该令牌，行为与此前一致。
+- 可按端点拆分令牌（Backend 与网关同时配置，两侧文件内容必须一致）：
+
+| 端点 | Backend 字段 | 网关字段 | 用途 |
+| --- | --- | --- | --- |
+| `GET /api/v1/gateway/bundles` | `gateway.bundle_token_file` | `controlPlane.bundleTokenFile` | Bundle 拉取 |
+| `GET /api/v1/gateway/internal/credentials/` | `gateway.credential_token_file` | `controlPlane.credentialTokenFile` | Provider 凭证 |
+| `POST /api/v1/gateway/ingest/*` | `gateway.ingest_token_file` | `controlPlane.ingestTokenFile` | audit/traces/events/request-log/capture 上报 |
+
+- Backend 侧字段为空时回退 `token_file`；字段非空但文件缺失或为空时启动失败，不会静默回退。网关侧同样在启动时校验已配置的 scope 文件，缺失/为空即启动失败。
+- 每个端点只接受对应 scope 的令牌；令牌错误一律返回 401，不返回 scope 细节。配置了某个 scope 后，主令牌不再能访问该端点。
+- `/keys`、`/policy/*`、`/audit` 查询等控制台接口由会话与 RBAC 授权，不使用服务令牌；网关上报只有 `/api/v1/gateway/ingest/*` 一组服务端点。控制台不提供审计写入入口（旧的 `/api/v1/gateway/audit/ingest` 已移除），审计事件只能由网关用 ingest 令牌上报。
+
 ## Bundle 版本、ETag 与 Revision
 
 - **版本恢复**：Backend 启动时（`app.RunAPI`）以及进程内首次发布前，会以当前组织 `MAX(version::bigint)` 作为基线（不是“最新一行”的 version：迁移 `00083` 会把历史重复行重编号到当时最大值之上，因此 id 与 version 不再单调，取最新行会与已有版本冲突），内存计数器提升到 `max(内存, 基线)`，下一次发布为 `基线+1`。版本允许空洞但严格递增；出现非数字 version 时启动/发布记录明确错误并使发布失败（500），不会猜测或复用版本。多副本同时首发仍可能竞争，最终由 `gateway_policy_revisions (organization_id, version)` 唯一索引拒绝重复版本。历史重复版本在迁移中保留全部 revision 行，仅把每组重复里较新的行重编号到该组织当时最大值之上，最旧行的标签保持不变。
@@ -269,6 +284,22 @@ curl -X PUT https://backend/api/v1/gateway/credentials/openai \
 ```
 
 - Bundle 中 Provider 配 `credentialRef: openai` 与 `authHeader`（默认 `Authorization`，可设 `x-api-key`）。网关按 provider 拉取并注入，同时剥离客户端自带的 `Authorization`/`x-api-key`/`api-key`；凭证拉取失败按 502 失败关闭，不回落使用客户端密钥。
+
+## 凭证与正文加密（AAD v2）
+
+- Backend 用 `gateway.kek_file` 对 Provider 凭证（`gateway_provider_credentials`）、trace 捕获正文（`gateway_trace_content`）和请求原文记录（`gateway_request_logs`）做信封加密。网关不持有 KEK。
+- 新写入一律为 v2 二进制格式（magic `AXVW` + 版本 `0x02`）。DEK 包装层与数据层都绑定同一 AAD，AAD 固定为“域前缀 + NUL + 记录 ID”：
+
+| 记录 | AAD |
+| --- | --- |
+| Provider 凭证 | `axivow/gateway/credential/provider/v1` `\0` providerID |
+| trace 捕获正文 | `axivow/gateway/credential/trace-content/v1` `\0` traceID |
+| 请求原文记录 | `axivow/gateway/credential/request-log/v1` `\0` requestID |
+
+- 因为密文绑定记录 ID，把某行密文移到另一个 provider/trace/request ID 下无法解密：读取返回 500 `open_failed` 或 `content_unreadable`，不会返回明文。AAD 只参与加解密，不进入日志或 API 响应。
+- 兼容旧密文：升级前写入的旧格式（无版本标记的 JSON 信封）没有 AAD 绑定，读取路径仍能解密，因此升级不需要迁移数据。新写入不会再用旧格式。
+- 重加密建议：旧行在重加密前仍可被拥有数据库写权限的人跨行移动并解出明文。若该风险不可接受，升级后安排一次离线重加密（读出旧密文 → 用 v2 重新封存 → 原行覆盖）：先备份数据库与 KEK，保持 KEK 不变，按 provider/trace/request ID 逐行处理；写入端在重加密期间继续产生 v2 行，不会冲突。
+- 故障排查：`open_failed`/`content_unreadable` 表示 KEK 不匹配、密文损坏或 AAD 记录 ID 不一致；先用同一 `gateway.kek_file` 验证新写入的凭证可读，再检查该行是否被移动或复制。
 
 ## 按 Key 配额
 

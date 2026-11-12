@@ -207,6 +207,53 @@ func TestLoadDefaultsFailureModeClosed(t *testing.T) {
 	}
 }
 
+func TestControlPlaneScopedTokenFallback(t *testing.T) {
+	cp := ControlPlane{TokenFile: "/secrets/main-token"}
+	if got := cp.BundleTokenFileOrDefault(); got != "/secrets/main-token" {
+		t.Fatalf("bundle fallback = %q", got)
+	}
+	if got := cp.CredentialTokenFileOrDefault(); got != "/secrets/main-token" {
+		t.Fatalf("credential fallback = %q", got)
+	}
+	if got := cp.IngestTokenFileOrDefault(); got != "/secrets/main-token" {
+		t.Fatalf("ingest fallback = %q", got)
+	}
+
+	cp.BundleTokenFile = "/secrets/bundle-token"
+	cp.CredentialTokenFile = "/secrets/credential-token"
+	cp.IngestTokenFile = "/secrets/ingest-token"
+	if got := cp.BundleTokenFileOrDefault(); got != "/secrets/bundle-token" {
+		t.Fatalf("bundle scoped = %q", got)
+	}
+	if got := cp.CredentialTokenFileOrDefault(); got != "/secrets/credential-token" {
+		t.Fatalf("credential scoped = %q", got)
+	}
+	if got := cp.IngestTokenFileOrDefault(); got != "/secrets/ingest-token" {
+		t.Fatalf("ingest scoped = %q", got)
+	}
+}
+
+func TestLoadParsesScopedTokenFiles(t *testing.T) {
+	body := strings.Replace(validYAML,
+		"  tokenFile: \"/etc/axivow/secrets/control-token\"\n",
+		"  tokenFile: \"/etc/axivow/secrets/control-token\"\n"+
+			"  bundleTokenFile: \"/etc/axivow/secrets/bundle-token\"\n"+
+			"  credentialTokenFile: \"/etc/axivow/secrets/credential-token\"\n"+
+			"  ingestTokenFile: \"/etc/axivow/secrets/ingest-token\"\n", 1)
+	c, err := Load(writeTemp(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ControlPlane.BundleTokenFile != "/etc/axivow/secrets/bundle-token" ||
+		c.ControlPlane.CredentialTokenFile != "/etc/axivow/secrets/credential-token" ||
+		c.ControlPlane.IngestTokenFile != "/etc/axivow/secrets/ingest-token" {
+		t.Fatalf("scoped token fields = %+v", c.ControlPlane)
+	}
+	if got := c.ControlPlane.BundleTokenFileOrDefault(); got != "/etc/axivow/secrets/bundle-token" {
+		t.Fatalf("bundle helper = %q", got)
+	}
+}
+
 func TestLoadParsesAllowUnsignedLKG(t *testing.T) {
 	body := strings.Replace(
 		validYAML,
