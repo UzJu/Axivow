@@ -299,6 +299,20 @@ func DefaultUserHomesGlob(goos string) string {
 	}
 }
 
+// EffectiveUserHomesGlob returns the glob consumers must scan: the explicit
+// user_homes_glob, else the platform default when enumerate_user_homes is
+// enabled (nil means enabled), else "". Discovery and capability probing share
+// this rule so they cover the same user homes.
+func (c DiscoveryConfig) EffectiveUserHomesGlob(goos string) string {
+	if c.UserHomesGlob != "" {
+		return c.UserHomesGlob
+	}
+	if c.EnumerateUserHomes != nil && !*c.EnumerateUserHomes {
+		return ""
+	}
+	return DefaultUserHomesGlob(goos)
+}
+
 // RuntimeConfig holds bounded timing and capacity knobs. Every value has a
 // validated range so a deployment can tune behaviour without code changes.
 type RuntimeConfig struct {
