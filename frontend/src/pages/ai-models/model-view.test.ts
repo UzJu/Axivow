@@ -4,7 +4,9 @@ import {
   addressClassFilterOptions,
   addressClassLabel,
   addressClassTone,
+  approvalTone,
   distributionLabel,
+  kindTone,
   sortedProducts,
   usageAddress,
   usageApproval,
@@ -60,6 +62,46 @@ describe('usageTitle', () => {
     expect(usageTitle(item({ name: 'ANTHROPIC_BASE_URL', metadata: {} }))).toBe(
       'ANTHROPIC_BASE_URL',
     );
+  });
+
+  it('names a self-hosted endpoint by its host instead of a provider', () => {
+    const selfHosted = item({
+      key: 'url:http://192.168.1.253:9998',
+      name: 'ANTHROPIC_BASE_URL',
+      kind: 'endpoint',
+      metadata: {
+        env_var: 'ANTHROPIC_BASE_URL',
+        endpoint: 'http://192.168.1.253:9998',
+      },
+      address_class: 'self_hosted',
+    });
+    expect(usageTitle(selfHosted)).toBe('192.168.1.253:9998');
+    expect(usageAddress(selfHosted)).toBe('http://192.168.1.253:9998');
+  });
+});
+
+describe('approvalTone', () => {
+  it('is green only when every asset is approved', () => {
+    expect(approvalTone(item({ approved_count: 12, asset_count: 12 }))).toBe(
+      'success',
+    );
+    expect(approvalTone(item({ approved_count: 3, asset_count: 12 }))).toBe(
+      'processing',
+    );
+    expect(approvalTone(item({ approved_count: 0, asset_count: 12 }))).toBe(
+      'warning',
+    );
+    expect(approvalTone(item({ approved_count: 0, asset_count: 0 }))).toBe(
+      'default',
+    );
+  });
+});
+
+describe('kindTone', () => {
+  it('marks declared models, provider configs and bare endpoints apart', () => {
+    expect(kindTone('model')).toBe('blue');
+    expect(kindTone('provider')).toBe('gold');
+    expect(kindTone('endpoint')).toBe('default');
   });
 });
 

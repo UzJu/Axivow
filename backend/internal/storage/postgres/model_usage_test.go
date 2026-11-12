@@ -207,8 +207,100 @@ func TestModelUsageAggregatesTerminalsAndMergesProviderConfig(t *testing.T) {
 	}
 }
 
-// The summary must narrow to the same rows the list shows: a search that
-// returns one model identity cannot report four in the page header.
+// A settings file that declares a model and its endpoint address describes one
+// model endpoint. The address must not surface as a second row, and a client
+// context-window suffix on the model id must not split the identity.
+func TestModelUsageFoldsSettingsEndpointIntoDeclaration(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	orgID := "00000000-0000-4000-8000-000000000001"
+	bootstrapOrg(ctx, t, store, orgID, "org-a", "admin")
+
+	host, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "mac-studio", OS: "darwin", Architecture: "arm64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+	other, err := store.CreateEndpoint(ctx, orgID, inventory.Endpoint{
+		Hostname: "win-build", OS: "windows", Architecture: "amd64", Status: inventory.EndpointRegistered,
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint: %v", err)
+	}
+
+	version := func(hash string) inventory.AssetVersion {
+		return inventory.AssetVersion{Version: "1", ContentHash: hash, ContentState: "pending_upload", ByteSize: 1}
+	}
+	envAsset := inventory.Asset{ID: "00000000-0000-4000-8000-000000000301", AssetType: inventory.AssetTypeModelEndpoint, Name: "ANTHROPIC_BASE_URL", AgentProduct: "claude-code", Observed: true}
+	declAsset := inventory.Asset{ID: "00000000-0000-4000-8000-000000000302", AssetType: inventory.AssetTypeModelEndpoint, Name: "deepseek-flash[1m]", AgentProduct: "claude-code", Observed: true}
+	envMeta := map[string]any{"env_var": "ANTHROPIC_BASE_URL", "endpoint": "https://api.deepseek.com/anthropic", "source": "settings"}
+	declMeta := map[string]any{"model": "deepseek-flash[1m]", "source": "settings", "kind": "model_declaration"}
+	if err := store.UpsertAssetObservation(ctx, orgID, envAsset, version("hash-env"),
+		modelObservation(host.ID, "claude-code", "user-settings", "endpoint:ANTHROPIC_BASE_URL", envMeta)); err != nil {
+		t.Fatalf("Upsert 端点环境变量: %v", err)
+	}
+	if err := store.UpsertAssetObservation(ctx, orgID, declAsset, version("hash-decl"),
+		modelObservation(host.ID, "claude-code", "user-settings", "model:user-settings", declMeta)); err != nil {
+		t.Fatalf("Upsert 模型声明: %v", err)
+	}
+
+	selfHostedAsset := inventory.Asset{ID: "00000000-0000-4000-8000-000000000303", AssetType: inventory.AssetTypeModelEndpoint, Name: "ANTHROPIC_BASE_URL", AgentProduct: "claude-code", Observed: true}
+	if err := store.UpsertAssetObservation(ctx, orgID, selfHostedAsset, version("hash-self"),
+		modelObservation(other.ID, "claude-code", "user-settings-other", "endpoint:ANTHROPIC_BASE_URL",
+			map[string]any{"env_var": "ANTHROPIC_BASE_URL", "endpoint": "http://192.168.1.253:9998", "source": "settings"})); err != nil {
+		t.Fatalf("Upsert 自建端点: %v", err)
+	}
+
+	items, err := store.ListModelUsage(ctx, orgID, inventory.ModelUsageFilter{}, 0, 50)
+	if err != nil {
+		t.Fatalf("ListModelUsage: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("模型端点行数 = %d，期望 2（端点地址并入模型声明）: %+v", len(items), items)
+	}
+	byKey := map[string]inventory.ModelEndpointUsage{}
+	for _, item := range items {
+		byKey[item.Key] = item
+	}
+
+	model, ok := byKey["model::deepseek-flash"]
+	if !ok {
+		t.Fatalf("未找到归一化的模型行，keys = %v", keysOf(byKey))
+	}
+	if model.Kind != "model" || model.EndpointCount != 1 || model.AssetCount != 2 {
+		t.Fatalf("模型行聚合 = %+v", model)
+	}
+	if model.Metadata["model"] != "deepseek-flash" {
+		t.Fatalf("模型 ID 未去除上下文标注: %+v", model.Metadata)
+	}
+	if model.Metadata["model_reported"] != "deepseek-flash[1m]" {
+		t.Fatalf("原始模型 ID 丢失: %+v", model.Metadata)
+	}
+	if model.Metadata["base_url"] != "https://api.deepseek.com/anthropic" {
+		t.Fatalf("模型行未合并端点地址: %+v", model.Metadata)
+	}
+	if model.Metadata["env_var"] != "ANTHROPIC_BASE_URL" {
+		t.Fatalf("模型行未合并环境变量证据: %+v", model.Metadata)
+	}
+	if len(model.Addresses) != 1 || model.Addresses[0] != "https://api.deepseek.com/anthropic" {
+		t.Fatalf("模型行地址证据 = %+v", model.Addresses)
+	}
+
+	observations, obsTotal, err := store.ListModelUsageObservations(ctx, orgID, "model::deepseek-flash", "", "", 0, 50)
+	if err != nil {
+		t.Fatalf("ListModelUsageObservations: %v", err)
+	}
+	if obsTotal != 1 || len(observations) != 1 || observations[0].AgentProduct != "claude-code" {
+		t.Fatalf("模型终端明细 = %+v（total %d，环境变量证据不应重复计为一次使用）", observations, obsTotal)
+	}
+
+	bare, ok := byKey["url:http://192.168.1.253:9998"]
+	if !ok || bare.Kind != "endpoint" || bare.EndpointCount != 1 {
+		t.Fatalf("无模型声明的地址应保持端点行: %+v（keys = %v）", bare, keysOf(byKey))
+	}
+}
+
 func TestModelUsageSummaryAppliesQueryFilter(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()

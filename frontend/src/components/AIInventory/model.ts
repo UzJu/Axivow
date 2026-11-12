@@ -223,6 +223,11 @@ function hostOf(url: string): string {
 
 /** `api.deepseek.com` → `deepseek`; `generativelanguage.googleapis.com` → `google`. */
 function providerKeyFromHost(host: string): string {
+  // A bare IP names a machine, not a provider. Treating `192.168.1.253` as
+  // provider "192" invents an identity from an address.
+  if (!host || host.startsWith('[') || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    return '';
+  }
   const parts = host
     .replace(/^www\./, '')
     .split('.')
@@ -258,8 +263,11 @@ export function endpointProvider(asset: EndpointAsset): string {
     metaString(meta, 'endpoint') || metaString(meta, 'base_url'),
   );
   if (host) {
+    // An address is the strongest provider hint; when it names no provider
+    // (self-hosted IP, loopback) the environment variable family must not
+    // stand in for one.
     const key = providerKeyFromHost(host);
-    if (key) return prettyProvider(key);
+    return key ? prettyProvider(key) : '';
   }
   const env = metaString(meta, 'env_var');
   if (env) {
