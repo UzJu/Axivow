@@ -185,6 +185,7 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 		actionMisses []Grant
 		scopeMisses  []Grant
 		pathMisses   []Grant
+		invalidTTL   []Grant
 		paramsMisses []Grant
 	)
 	for _, grant := range grants {
@@ -201,6 +202,12 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 		}
 		if grant.Effect == EffectDeny {
 			validDenies = append(validDenies, grant)
+			continue
+		}
+		// 非法旧 ttl_seconds（负数或超上限）不得被当作“无 TTL 限制”使用：
+		// 拒绝该 grant 并提示复核，不静默变成永久授权。
+		if grant.Constraints.TTLSeconds < 0 || grant.Constraints.TTLSeconds > MaxTTLSeconds {
+			invalidTTL = append(invalidTTL, grant)
 			continue
 		}
 		if !containsAction(grant.AllowedActions, req.Action) {
@@ -244,6 +251,10 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 	if len(actionMisses) > 0 {
 		chosen := mostSpecific(actionMisses)
 		return Decision{Effect: DecisionDeny, ReasonCode: ReasonActionNotAllowed, GrantID: chosen.ID, Constraints: chosen.Constraints, NormalizedTool: normalizedTool}, nil
+	}
+	if len(invalidTTL) > 0 {
+		chosen := mostSpecific(invalidTTL)
+		return Decision{Effect: DecisionDeny, ReasonCode: ReasonGrantTTLInvalid, GrantID: chosen.ID, Constraints: chosen.Constraints, NormalizedTool: normalizedTool}, nil
 	}
 	if len(pathMisses) > 0 {
 		chosen := mostSpecific(pathMisses)
@@ -313,7 +324,7 @@ func (s *service) Create(ctx context.Context, orgID, createdBy string, in Create
 	}
 	grant.OrganizationID = orgID
 	grant.CreatedBy = strings.TrimSpace(createdBy)
-	grant.CreatedAt = now
+	grant.CreatedAt = now.UTC()
 	return s.store.CreateToolGrant(ctx, grant)
 }
 
@@ -351,14 +362,18 @@ func (s *service) CreateFromApproval(ctx context.Context, orgID string, in Appro
 		return Grant{}, fmt.Errorf("%w: approval_request_id 不能为空且不能超过 %d 字符", ErrInvalidInput, MaxParamsHashLength)
 	}
 	now := s.now()
-	expires := now.Add(MaxApprovalGrantTTL)
-	if in.ExpiresAt != nil {
-		if !in.ExpiresAt.After(now) {
-			return Grant{}, ErrGrantExpired
-		}
-		if in.ExpiresAt.Before(expires) {
-			expires = *in.ExpiresAt
-		}
+	// 审批 grant 同时受 TTL 规则与 15 分钟上限约束：先按 ttl_seconds 与
+	// 显式到期算出到期时刻（取较早者），再截断到 MaxApprovalGrantTTL。
+	expires, err := effectiveExpiry(in.ExpiresAt, in.TTLSeconds, now)
+	if err != nil {
+		return Grant{}, err
+	}
+	maxExpiry := now.UTC().Add(MaxApprovalGrantTTL)
+	if expires == nil || expires.After(maxExpiry) {
+		expires = &maxExpiry
+	}
+	if !expires.After(now) {
+		return Grant{}, ErrGrantExpired
 	}
 	scope, err := normalizeScope(in.ResourceScope)
 	if err != nil {
@@ -375,9 +390,9 @@ func (s *service) CreateFromApproval(ctx context.Context, orgID string, in Appro
 		Source:            SourceApproval,
 		ParamsHash:        in.ParamsHash,
 		ApprovalRequestID: in.ApprovalRequestID,
-		ExpiresAt:         &expires,
+		ExpiresAt:         expires,
 		CreatedBy:         strings.TrimSpace(in.CreatedBy),
-		CreatedAt:         now,
+		CreatedAt:         now.UTC(),
 	}
 	return s.store.CreateToolGrant(ctx, grant)
 }
@@ -484,6 +499,10 @@ func normalizeCreate(in CreateInput, now time.Time) (Grant, error) {
 	if in.ExpiresAt != nil && !in.ExpiresAt.After(now) {
 		return Grant{}, fmt.Errorf("%w: expires_at 必须晚于当前时间", ErrInvalidInput)
 	}
+	expires, err := effectiveExpiry(in.ExpiresAt, in.Constraints.TTLSeconds, now)
+	if err != nil {
+		return Grant{}, err
+	}
 	paramsHash := strings.TrimSpace(in.ParamsHash)
 	if len(paramsHash) > MaxParamsHashLength {
 		return Grant{}, fmt.Errorf("%w: params_hash 不能超过 %d 字符", ErrInvalidInput, MaxParamsHashLength)
@@ -503,8 +522,41 @@ func normalizeCreate(in CreateInput, now time.Time) (Grant, error) {
 		Source:            source,
 		ParamsHash:        paramsHash,
 		ApprovalRequestID: approvalRequestID,
-		ExpiresAt:         in.ExpiresAt,
+		ExpiresAt:         expires,
 	}, nil
+}
+
+// effectiveExpiry 把 constraints.ttl_seconds 落成绝对到期时刻。
+//
+//	ttl=0 且无显式到期     -> 无 TTL 限制（nil）
+//	ttl=0 且有显式到期     -> 显式时间
+//	ttl>0 且无显式到期     -> created_at + TTL
+//	ttl>0 且有显式到期     -> 两者中较早者
+//
+// TTL 是 grant 的有效期，不是单次工具执行超时；创建时刻只取一次，CreatedAt
+// 与到期计算共用同一个 now（UTC）。
+func effectiveExpiry(explicit *time.Time, ttlSeconds int, now time.Time) (*time.Time, error) {
+	now = now.UTC()
+	var byTTL *time.Time
+	if ttlSeconds < 0 || ttlSeconds > MaxTTLSeconds {
+		return nil, fmt.Errorf("%w: ttl_seconds 超出范围", ErrInvalidInput)
+	}
+	if ttlSeconds > 0 {
+		at := now.Add(time.Duration(ttlSeconds) * time.Second)
+		byTTL = &at
+	}
+	switch {
+	case explicit == nil:
+		return byTTL, nil
+	case byTTL == nil:
+		at := explicit.UTC()
+		return &at, nil
+	case byTTL.Before(*explicit):
+		return byTTL, nil
+	default:
+		at := explicit.UTC()
+		return &at, nil
+	}
 }
 
 func validateToolPattern(pattern string) error {
