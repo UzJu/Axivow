@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/UzJu/Axivow/backend/internal/dlp"
+	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 )
@@ -252,5 +254,24 @@ func TestPublishRequiresSigner(t *testing.T) {
 	rec := serve(t, s.Handler(nil), http.MethodPost, "/api/v1/gateway/policy/publish", "")
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "signing_key_missing") {
 		t.Fatalf("缺少 signer 时 publish = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestLoadPolicyDoesNotMarkDirty(t *testing.T) {
+	s := New([]byte("server-secret"))
+	s.SetPolicySource(func(context.Context) ([]dlp.Detector, []inspect.Rule, error) {
+		return nil, nil, nil
+	})
+	if err := s.LoadPolicy(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s.PublishStatus(context.Background()).Dirty {
+		t.Fatal("startup policy load must not mark unpublished changes")
+	}
+	if err := s.RefreshPolicy(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !s.PublishStatus(context.Background()).Dirty {
+		t.Fatal("explicit refresh should mark unpublished changes")
 	}
 }
