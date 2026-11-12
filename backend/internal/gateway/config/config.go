@@ -115,7 +115,6 @@ type Timeouts struct {
 	UpstreamTLSHandshake   Duration `yaml:"upstreamTLSHandshake"`
 	UpstreamResponseHeader Duration `yaml:"upstreamResponseHeader"`
 	UpstreamIdle           Duration `yaml:"upstreamIdle"`
-	Inspection             Duration `yaml:"inspection"`
 }
 
 type FailureMode struct {
@@ -262,9 +261,6 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Timeouts.UpstreamIdle == 0 {
 		c.Timeouts.UpstreamIdle = Duration(120 * time.Second)
-	}
-	if c.Timeouts.Inspection == 0 {
-		c.Timeouts.Inspection = Duration(80 * time.Millisecond)
 	}
 	if c.Audit.QueueSize == 0 {
 		c.Audit.QueueSize = 10000

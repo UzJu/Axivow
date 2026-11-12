@@ -88,16 +88,13 @@ func TestLoadParsesCaptureEnabled(t *testing.T) {
 }
 
 func TestLoadParsesDurations(t *testing.T) {
-	p := writeTemp(t, validYAML+"timeouts:\n  upstreamDial: 1500ms\n  inspection: 40ms\n")
+	p := writeTemp(t, validYAML+"timeouts:\n  upstreamDial: 1500ms\n")
 	c, err := Load(p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Timeouts.UpstreamDial.Std() != 1500*time.Millisecond {
 		t.Fatalf("dial = %s", c.Timeouts.UpstreamDial.Std())
-	}
-	if c.Timeouts.Inspection.Std() != 40*time.Millisecond {
-		t.Fatalf("inspection = %s", c.Timeouts.Inspection.Std())
 	}
 }
 

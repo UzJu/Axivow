@@ -138,7 +138,7 @@ BENCHTIME=100ms scripts/ci/gateway-bench.sh
 超时说明：
 
 - `timeouts.upstreamDial`、`upstreamTLSHandshake`、`upstreamResponseHeader` 分别控制上游拨号、TLS 握手和响应头等待。
-- `timeouts.inspection` 当前只作为配置/文档值，未接入同步扫描：DLP 扫描不可中断，强加超时会造成半扫描或漏检，因此不伪造超时语义。
+- 同步 DLP 扫描不可中断，因此没有提供扫描超时配置：能命中规则的正则扫描是安全判定的一部分，强制中断会造成半扫描或漏检；请求级超时由 server Read/Idle 与上游超时控制。
 - 多副本部署时并发上限按实例生效，集群总量约为配置值 × 副本数。
 
 调优建议：
