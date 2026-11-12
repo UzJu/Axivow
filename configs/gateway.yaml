@@ -18,12 +18,20 @@ controlPlane:
   bundlePublicKeyFile: /etc/axivow/secrets/bundle.pub
   lkgFile: /var/lib/axivow/gateway/bundle.lkg
   pollInterval: 15s
+  # Bundle 过期后的宽限期。Bundle 超过 expiresAt + maxStaleness 即视为不可用：
+  # failureMode.request=closed 时请求返回 503 policy_stale，/readyz 同时转 503。
+  # 0 或省略按 10m 处理。
   maxStaleness: 10m
+  # 仅用于升级兼容：临时允许加载旧版网关写下的无签名 LKG。
+  # 默认 false，旧格式 LKG 会被拒绝加载并记录错误；控制面恢复后网关会自动
+  # 以带签名的 JSON 信封格式重写 LKG，届时应改回 false。
+  allowUnsignedLKG: false
 secrets:
   kekFile: /etc/axivow/secrets/credential-kek
   # 虚拟 Key 的 HMAC 密钥。必须与 Backend 的 policy_signing.key_file 文件内容
   # 完全一致（Backend 用同一份密钥材料签发与校验 Key 记录）；否则所有虚拟 Key
-  # 校验失败。文件权限 0600。
+  # 校验失败。该字段必填：为空、文件不可读、权限宽于 0600，或 PEM 私钥与
+  # controlPlane.bundlePublicKeyFile 不是同一把密钥时，网关启动失败。
   keyHMACFile: /etc/axivow/secrets/policy-signing-key.pem
 limits:
   maxRequestBodyBytes: 33554432
@@ -42,9 +50,16 @@ timeouts:
   upstreamResponseHeader: 120s
   upstreamIdle: 120s
   inspection: 80ms
+# 失败关闭策略（默认 closed）。当 Bundle 从未加载，或已超过
+# expiresAt + controlPlane.maxStaleness：
+# - request: closed 时，数据面在进入路由/鉴权/凭证注入前直接返回
+#   503 {"error":{"message":"policy_stale","code":"policy_stale"}}；
+# - request: open 时放行（仅建议在明确接受“策略未知仍转发”风险时使用）。
+# response 为响应侧失败语义预留，当前请求入口不读取；两个方向默认都按
+# closed 配置，避免后续响应路径误用 open 默认值。
 failureMode:
-  request: open
-  response: open
+  request: closed
+  response: closed
 audit:
   queueSize: 10000
   batchSize: 500

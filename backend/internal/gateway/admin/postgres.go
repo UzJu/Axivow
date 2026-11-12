@@ -18,25 +18,53 @@ import (
 // PG persists control-plane state in PostgreSQL. It is used by the Backend
 // API; the data plane never imports it.
 type PG struct {
-	pool *pgxpool.Pool
+	pool           *pgxpool.Pool
+	organizationID string
 }
 
 func NewPG(pool *pgxpool.Pool) *PG { return &PG{pool: pool} }
 
+// SetOrganizationID binds this adapter to a deployment organization. Every
+// read and write is scoped to it; calls made before it is set fail with
+// ErrOrganizationNotSet instead of crossing tenant boundaries.
+func (p *PG) SetOrganizationID(id string) { p.organizationID = id }
+
+func (p *PG) orgID() (string, error) {
+	if p.organizationID == "" {
+		return "", ErrOrganizationNotSet
+	}
+	return p.organizationID, nil
+}
+
 func (p *PG) SaveKey(ctx context.Context, k policy.Key) error {
+	org, err := p.orgID()
+	if err != nil {
+		return err
+	}
 	models, _ := json.Marshal(k.AllowedModels)
-	_, err := p.pool.Exec(ctx, `
-INSERT INTO gateway_keys (key_id, tenant_id, app_id, key_name, key_group, secret_hash, allowed_models, disabled, expires_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+	tag, err := p.pool.Exec(ctx, `
+INSERT INTO gateway_keys (organization_id, key_id, tenant_id, app_id, key_name, key_group, secret_hash, allowed_models, disabled, expires_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 ON CONFLICT (key_id) DO UPDATE SET disabled=EXCLUDED.disabled,
   key_name=EXCLUDED.key_name, key_group=EXCLUDED.key_group,
-  allowed_models=EXCLUDED.allowed_models, expires_at=EXCLUDED.expires_at`,
-		k.KeyID, k.TenantID, k.AppID, k.Name, k.Group, k.SecretHash, models, k.Disabled, nullTime(k.ExpiresAt))
-	return err
+  allowed_models=EXCLUDED.allowed_models, expires_at=EXCLUDED.expires_at
+WHERE gateway_keys.organization_id = EXCLUDED.organization_id`,
+		org, k.KeyID, k.TenantID, k.AppID, k.Name, k.Group, k.SecretHash, models, k.Disabled, nullTime(k.ExpiresAt))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: key %s", ErrOrganizationMismatch, k.KeyID)
+	}
+	return nil
 }
 
 func (p *PG) ListKeys(ctx context.Context) ([]policy.Key, error) {
-	rows, err := p.pool.Query(ctx, `SELECT key_id, tenant_id, app_id, key_name, key_group, secret_hash, allowed_models, disabled, expires_at FROM gateway_keys ORDER BY key_id`)
+	org, err := p.orgID()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := p.pool.Query(ctx, `SELECT key_id, tenant_id, app_id, key_name, key_group, secret_hash, allowed_models, disabled, expires_at FROM gateway_keys WHERE organization_id = $1 ORDER BY key_id`, org)
 	if err != nil {
 		return nil, err
 	}
@@ -59,38 +87,55 @@ func (p *PG) ListKeys(ctx context.Context) ([]policy.Key, error) {
 }
 
 func (p *PG) SaveRevision(ctx context.Context, rev Revision) error {
-	_, err := p.pool.Exec(ctx, `INSERT INTO gateway_policy_revisions (version, raw, signature) VALUES ($1,$2,$3)`,
-		rev.Version, rev.Raw, rev.Signature)
+	org, err := p.orgID()
+	if err != nil {
+		return err
+	}
+	_, err = p.pool.Exec(ctx, `INSERT INTO gateway_policy_revisions (organization_id, version, raw, signature) VALUES ($1,$2,$3,$4)`,
+		org, rev.Version, rev.Raw, rev.Signature)
 	return err
 }
 
-// LatestRevision returns the newest published bundle revision.
+// LatestRevision returns the newest published bundle revision for the bound
+// organization.
 func (p *PG) LatestRevision(ctx context.Context) (Revision, error) {
+	org, err := p.orgID()
+	if err != nil {
+		return Revision{}, err
+	}
 	var rev Revision
-	err := p.pool.QueryRow(ctx, `SELECT id, version, raw, signature, created_at
-FROM gateway_policy_revisions ORDER BY id DESC LIMIT 1`).Scan(&rev.ID, &rev.Version, &rev.Raw, &rev.Signature, &rev.CreatedAt)
+	err = p.pool.QueryRow(ctx, `SELECT id, version, raw, signature, created_at
+FROM gateway_policy_revisions WHERE organization_id = $1 ORDER BY id DESC LIMIT 1`, org).
+		Scan(&rev.ID, &rev.Version, &rev.Raw, &rev.Signature, &rev.CreatedAt)
 	return rev, err
 }
 
 func (p *PG) RecordAudit(ctx context.Context, ev audit.Event) error {
+	org, err := p.orgID()
+	if err != nil {
+		return err
+	}
 	payload, err := json.Marshal(ev)
 	if err != nil {
 		return err
 	}
-	_, err = p.pool.Exec(ctx, `INSERT INTO gateway_audit (event_id, occurred_at, decision, payload)
-VALUES ($1,$2,$3,$4) ON CONFLICT (event_id) DO NOTHING`, ev.EventID, ev.OccurredAt, ev.Decision, payload)
+	_, err = p.pool.Exec(ctx, `INSERT INTO gateway_audit (organization_id, event_id, occurred_at, decision, payload)
+VALUES ($1,$2,$3,$4,$5) ON CONFLICT (event_id) DO NOTHING`, org, ev.EventID, ev.OccurredAt, ev.Decision, payload)
 	return err
 }
 
 func (p *PG) QueryAudit(ctx context.Context, decision string, from, to time.Time, limit, offset int) ([]audit.Event, error) {
+	org, err := p.orgID()
+	if err != nil {
+		return nil, err
+	}
 	// The HTTP handler asks for limit+1 rows (up to 201) to detect has_more.
 	if limit <= 0 || limit > 201 {
 		limit = 50
 	}
 	q := `SELECT payload FROM gateway_audit
-WHERE ($1 = '' OR decision = $1)
-  AND COALESCE(payload->>'action','') NOT IN ('trace_content_read','request_log_read')`
-	args := []any{decision}
+WHERE organization_id = $1 AND ($2 = '' OR decision = $2)`
+	args := []any{org, decision}
 	if !from.IsZero() {
 		args = append(args, from)
 		q += fmt.Sprintf(" AND occurred_at >= $%d", len(args))
@@ -142,19 +187,28 @@ type Usage struct {
 }
 
 func (p *PG) Usage(ctx context.Context, since time.Time) (Usage, error) {
+	org, err := p.orgID()
+	if err != nil {
+		return Usage{}, err
+	}
 	var u Usage
-	err := p.pool.QueryRow(ctx, `
+	err = p.pool.QueryRow(ctx, `
 SELECT count(*),
        COALESCE(sum(input_tokens + output_tokens), 0),
        COALESCE(avg(ttft_ms), 0)::bigint,
        count(*) FILTER (WHERE status = 'blocked')
-FROM gateway_traces WHERE started_at >= $1`, since).
+FROM gateway_traces WHERE organization_id = $1 AND started_at >= $2`, org, since).
 		Scan(&u.Requests, &u.Tokens, &u.TTFTMS, &u.Blocked)
 	return u, err
 }
 
-// SaveConfig persists the route/provider document the bundle is built from.
+// SaveConfig persists the per-organization route/provider document the bundle
+// is built from.
 func (p *PG) SaveConfig(ctx context.Context, routes []routing.Route, providers []policy.Provider) error {
+	org, err := p.orgID()
+	if err != nil {
+		return err
+	}
 	rawRoutes, err := json.Marshal(routes)
 	if err != nil {
 		return err
@@ -164,15 +218,25 @@ func (p *PG) SaveConfig(ctx context.Context, routes []routing.Route, providers [
 		return err
 	}
 	_, err = p.pool.Exec(ctx,
-		`UPDATE gateway_config SET routes = $1, providers = $2, updated_at = now() WHERE id = 1`,
-		rawRoutes, rawProviders)
+		`INSERT INTO gateway_config (organization_id, routes, providers, updated_at)
+VALUES ($1, $2, $3, now())
+ON CONFLICT (organization_id) DO UPDATE SET
+  routes = EXCLUDED.routes,
+  providers = EXCLUDED.providers,
+  updated_at = now()`,
+		org, rawRoutes, rawProviders)
 	return err
 }
 
-// LoadConfig reads the persisted route/provider document.
+// LoadConfig reads the persisted route/provider document for the bound
+// organization.
 func (p *PG) LoadConfig(ctx context.Context) ([]routing.Route, []policy.Provider, error) {
+	org, err := p.orgID()
+	if err != nil {
+		return nil, nil, err
+	}
 	var rawRoutes, rawProviders []byte
-	err := p.pool.QueryRow(ctx, `SELECT routes, providers FROM gateway_config WHERE id = 1`).
+	err = p.pool.QueryRow(ctx, `SELECT routes, providers FROM gateway_config WHERE organization_id = $1`, org).
 		Scan(&rawRoutes, &rawProviders)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, nil
@@ -192,17 +256,25 @@ func (p *PG) LoadConfig(ctx context.Context) ([]routing.Route, []policy.Provider
 }
 
 func (p *PG) SaveCredential(ctx context.Context, providerID string, sealed []byte) error {
-	_, err := p.pool.Exec(ctx, `
-INSERT INTO gateway_provider_credentials (provider_id, sealed, updated_at)
-VALUES ($1, $2, now())
-ON CONFLICT (provider_id) DO UPDATE SET sealed = EXCLUDED.sealed, updated_at = now()`,
-		providerID, sealed)
+	org, err := p.orgID()
+	if err != nil {
+		return err
+	}
+	_, err = p.pool.Exec(ctx, `
+INSERT INTO gateway_provider_credentials (organization_id, provider_id, sealed, updated_at)
+VALUES ($1, $2, $3, now())
+ON CONFLICT (organization_id, provider_id) DO UPDATE SET sealed = EXCLUDED.sealed, updated_at = now()`,
+		org, providerID, sealed)
 	return err
 }
 
 func (p *PG) GetCredential(ctx context.Context, providerID string) ([]byte, error) {
+	org, err := p.orgID()
+	if err != nil {
+		return nil, err
+	}
 	var sealed []byte
-	err := p.pool.QueryRow(ctx,
-		`SELECT sealed FROM gateway_provider_credentials WHERE provider_id = $1`, providerID).Scan(&sealed)
+	err = p.pool.QueryRow(ctx,
+		`SELECT sealed FROM gateway_provider_credentials WHERE organization_id = $1 AND provider_id = $2`, org, providerID).Scan(&sealed)
 	return sealed, err
 }

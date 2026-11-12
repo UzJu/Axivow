@@ -1,8 +1,13 @@
 package config
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +20,8 @@ controlPlane:
   baseURL: "https://backend.internal"
   tokenFile: "/etc/axivow/secrets/control-token"
   bundlePublicKeyFile: "/etc/axivow/secrets/bundle.pub"
+secrets:
+  keyHMACFile: "/etc/axivow/secrets/policy-signing-key.pem"
 failureMode:
   request: open
   response: open
@@ -178,5 +185,105 @@ func TestLoadRejectsInvalidCaptureLimits(t *testing.T) {
 				t.Fatal("want validation error")
 			}
 		})
+	}
+}
+
+func TestLoadRejectsMissingKeyHMACFile(t *testing.T) {
+	body := strings.Replace(validYAML, "secrets:\n  keyHMACFile: \"/etc/axivow/secrets/policy-signing-key.pem\"\n", "", 1)
+	_, err := Load(writeTemp(t, body))
+	if err == nil || !strings.Contains(err.Error(), "keyHMACFile") {
+		t.Fatalf("want keyHMACFile error, got %v", err)
+	}
+}
+
+func TestLoadDefaultsFailureModeClosed(t *testing.T) {
+	body := strings.Replace(validYAML, "failureMode:\n  request: open\n  response: open\n", "", 1)
+	c, err := Load(writeTemp(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FailureMode.Request != "closed" || c.FailureMode.Response != "closed" {
+		t.Fatalf("failureMode defaults = %+v, want closed/closed", c.FailureMode)
+	}
+}
+
+func TestLoadParsesAllowUnsignedLKG(t *testing.T) {
+	body := strings.Replace(
+		validYAML,
+		"  bundlePublicKeyFile: \"/etc/axivow/secrets/bundle.pub\"\n",
+		"  bundlePublicKeyFile: \"/etc/axivow/secrets/bundle.pub\"\n  allowUnsignedLKG: true\n", 1)
+	c, err := Load(writeTemp(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.ControlPlane.AllowUnsignedLKG {
+		t.Fatal("allowUnsignedLKG not parsed")
+	}
+}
+
+func writePEMKey(t *testing.T, dir string, perm os.FileMode) (string, ed25519.PublicKey) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "policy-signing-key.pem")
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), perm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, perm); err != nil {
+		t.Fatal(err)
+	}
+	return path, pub
+}
+
+func TestLoadKeyHMAC(t *testing.T) {
+	dir := t.TempDir()
+	keyPath, pub := writePEMKey(t, dir, 0o600)
+	secret, err := LoadKeyHMAC(keyPath, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(secret) != string(raw) {
+		t.Fatal("LoadKeyHMAC must return the raw file bytes (HMAC material)")
+	}
+
+	otherPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadKeyHMAC(keyPath, otherPub); err == nil || !strings.Contains(err.Error(), "不是同一把密钥") {
+		t.Fatalf("want key mismatch error, got %v", err)
+	}
+
+	if _, err := LoadKeyHMAC(filepath.Join(dir, "missing.pem"), pub); err == nil {
+		t.Fatal("want error for missing keyHMACFile")
+	}
+
+	empty := filepath.Join(dir, "empty.pem")
+	if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadKeyHMAC(empty, pub); err == nil {
+		t.Fatal("want error for empty keyHMACFile")
+	}
+}
+
+func TestLoadKeyHMACRejectsOpenPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not expose POSIX permission bits")
+	}
+	dir := t.TempDir()
+	keyPath, pub := writePEMKey(t, dir, 0o644)
+	if _, err := LoadKeyHMAC(keyPath, pub); err == nil || !strings.Contains(err.Error(), "权限") {
+		t.Fatalf("want permission error, got %v", err)
 	}
 }

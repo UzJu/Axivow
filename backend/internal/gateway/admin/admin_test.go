@@ -26,6 +26,16 @@ type edSigner struct{ key ed25519.PrivateKey }
 
 func (s edSigner) Sign(b []byte) []byte { return ed25519.Sign(s.key, b) }
 
+// testEdSigner returns a signer with a usable key for handlers that publish.
+func testEdSigner(t *testing.T) edSigner {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("生成测试签名密钥: %v", err)
+	}
+	return edSigner{priv}
+}
+
 func TestCreateKeyAndVerify(t *testing.T) {
 	s := New([]byte("server-secret"))
 	k, raw, err := s.CreateKey("org", "app", []string{"gpt-5"}, time.Hour)

@@ -3,9 +3,13 @@ package config
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -47,6 +51,10 @@ type ControlPlane struct {
 	LKGFile             string   `yaml:"lkgFile"`
 	PollInterval        Duration `yaml:"pollInterval"`
 	MaxStaleness        Duration `yaml:"maxStaleness"`
+	// AllowUnsignedLKG temporarily accepts a last-known-good bundle written by
+	// a gateway version that predates LKG signing. Default false: unsigned LKG
+	// files are rejected once the control plane is reachable again.
+	AllowUnsignedLKG bool `yaml:"allowUnsignedLKG"`
 }
 
 type Secrets struct {
@@ -173,6 +181,14 @@ func (c *Config) applyDefaults() {
 	if c.ControlPlane.MaxStaleness == 0 {
 		c.ControlPlane.MaxStaleness = Duration(10 * time.Minute)
 	}
+	// Fail closed by default: an expired or missing bundle rejects traffic
+	// instead of proxying it with unknown policy.
+	if c.FailureMode.Request == "" {
+		c.FailureMode.Request = "closed"
+	}
+	if c.FailureMode.Response == "" {
+		c.FailureMode.Response = "closed"
+	}
 	if c.Limits.MaxRequestBodyBytes == 0 {
 		c.Limits.MaxRequestBodyBytes = 32 << 20
 	}
@@ -252,6 +268,12 @@ func (c Config) Validate() error {
 	if c.ControlPlane.BundlePublicKeyFile == "" {
 		return errors.New("controlPlane.bundlePublicKeyFile 必填")
 	}
+	// Virtual-key verification is mandatory: without the HMAC secret the data
+	// plane cannot authenticate any virtual key, so refuse to start instead of
+	// silently injecting provider credentials for unauthenticated traffic.
+	if strings.TrimSpace(c.Secrets.KeyHMACFile) == "" {
+		return errors.New("secrets.keyHMACFile 必填（需与 Backend policy_signing.key_file 为同一份密钥材料）")
+	}
 	if c.Limits.MaxInspectBodyBytes > c.Limits.MaxRequestBodyBytes {
 		return errors.New("maxInspectBodyBytes 不能大于 maxRequestBodyBytes")
 	}
@@ -288,4 +310,43 @@ func (c Config) Validate() error {
 		return errors.New("trace.storage.queueSize 必须大于 0")
 	}
 	return nil
+}
+
+// LoadKeyHMAC reads and validates the virtual-key HMAC secret at startup.
+//
+// The file must hold exactly the same bytes as the Backend's
+// policy_signing.key_file: the Backend derives virtual-key entry hashes from
+// that file, and the gateway verifies them with these bytes. When the file is
+// a PEM ed25519 private key (the format the Backend generates), its public key
+// must also equal bundlePub, proving that key HMAC and bundle signing share one
+// key pair. Raw non-PEM secret files are accepted for compatibility but can only
+// be checked for emptiness.
+func LoadKeyHMAC(path string, bundlePub ed25519.PublicKey) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取 secrets.keyHMACFile %s: %w", path, err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("secrets.keyHMACFile %s 是目录，不是密钥文件", path)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("secrets.keyHMACFile %s 权限 %04o 过于开放，要求 0600", path, info.Mode().Perm())
+	}
+	secret, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取 secrets.keyHMACFile %s: %w", path, err)
+	}
+	if len(bytes.TrimSpace(secret)) == 0 {
+		return nil, fmt.Errorf("secrets.keyHMACFile %s 为空", path)
+	}
+	if block, _ := pem.Decode(secret); block != nil {
+		if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+			if ed, ok := key.(ed25519.PrivateKey); ok && len(bundlePub) == ed25519.PublicKeySize {
+				if !ed.Public().(ed25519.PublicKey).Equal(bundlePub) {
+					return nil, fmt.Errorf("secrets.keyHMACFile %s 与 controlPlane.bundlePublicKeyFile 不是同一把密钥", path)
+				}
+			}
+		}
+	}
+	return secret, nil
 }

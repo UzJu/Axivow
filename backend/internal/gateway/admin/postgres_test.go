@@ -27,15 +27,34 @@ import (
 // a local-only development value, not a production secret.
 const gatewayTestDSN = "postgres://axivow:axivow_local_dev@127.0.0.1:5432/axivow_test?sslmode=disable"
 
+// Fixed organization IDs used by the isolated test schema. Production code
+// never hard-codes organization IDs; tests need stable values for fixtures.
+const (
+	testOrgA = "11111111-1111-1111-1111-111111111111"
+	testOrgB = "22222222-2222-2222-2222-222222222222"
+)
+
 // gatewayTestSchema uses a dedicated schema so these tests never touch the
 // public schema shared by other packages. Column definitions mirror
 // migrations/00045_gateway_admin.sql, 00046_gateway_trace.sql,
-// 00048_gateway_config.sql and 00050_gateway_credentials.sql.
+// 00048_gateway_config.sql, 00050_gateway_credentials.sql and
+// 00082_gateway_multi_tenant.sql. The organization_id defaults keep fixtures
+// written by the shared persist adapter (which may not be organization-aware
+// yet) inside testOrgA.
 var gatewayTestSchema = []string{
 	`DROP SCHEMA IF EXISTS gwadmin CASCADE`,
 	`CREATE SCHEMA gwadmin`,
+	`CREATE TABLE organizations (
+		id         uuid PRIMARY KEY,
+		name       text NOT NULL,
+		created_at timestamptz NOT NULL DEFAULT now()
+	)`,
+	`INSERT INTO organizations (id, name, created_at) VALUES
+		('` + testOrgA + `', 'Org A', now() - interval '2 days'),
+		('` + testOrgB + `', 'Org B', now() - interval '1 day')`,
 	`CREATE TABLE gateway_keys (
-		key_id         text PRIMARY KEY,
+		organization_id uuid NOT NULL DEFAULT '` + testOrgA + `',
+		key_id         text NOT NULL,
 		tenant_id      text NOT NULL,
 		app_id         text NOT NULL,
 		key_name       text NOT NULL DEFAULT '',
@@ -44,9 +63,12 @@ var gatewayTestSchema = []string{
 		allowed_models jsonb NOT NULL DEFAULT '[]',
 		disabled       boolean NOT NULL DEFAULT false,
 		expires_at     timestamptz,
-		created_at     timestamptz NOT NULL DEFAULT now()
+		created_at     timestamptz NOT NULL DEFAULT now(),
+		PRIMARY KEY (key_id),
+		UNIQUE (organization_id, key_id)
 	)`,
 	`CREATE TABLE gateway_policy_revisions (
+		organization_id uuid NOT NULL DEFAULT '` + testOrgA + `',
 		id         bigserial PRIMARY KEY,
 		version    text NOT NULL,
 		raw        bytea NOT NULL,
@@ -54,26 +76,32 @@ var gatewayTestSchema = []string{
 		created_at timestamptz NOT NULL DEFAULT now()
 	)`,
 	`CREATE TABLE gateway_audit (
+		organization_id uuid NOT NULL DEFAULT '` + testOrgA + `',
 		event_id    text PRIMARY KEY,
 		occurred_at timestamptz NOT NULL DEFAULT now(),
 		decision    text NOT NULL,
 		payload     jsonb NOT NULL
 	)`,
 	`CREATE TABLE gateway_provider_credentials (
-		provider_id text PRIMARY KEY,
+		organization_id uuid NOT NULL DEFAULT '` + testOrgA + `',
+		provider_id text NOT NULL,
 		sealed      bytea NOT NULL,
-		updated_at  timestamptz NOT NULL DEFAULT now()
+		updated_at  timestamptz NOT NULL DEFAULT now(),
+		UNIQUE (organization_id, provider_id)
 	)`,
 	`CREATE TABLE gateway_config (
-		id         smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-		routes     jsonb NOT NULL DEFAULT '[]'::jsonb,
-		providers  jsonb NOT NULL DEFAULT '[]'::jsonb,
-		updated_at timestamptz NOT NULL DEFAULT now()
+		id              smallint DEFAULT 1,
+		organization_id uuid NOT NULL DEFAULT '` + testOrgA + `',
+		routes          jsonb NOT NULL DEFAULT '[]'::jsonb,
+		providers       jsonb NOT NULL DEFAULT '[]'::jsonb,
+		updated_at      timestamptz NOT NULL DEFAULT now(),
+		UNIQUE (organization_id)
 	)`,
-	`INSERT INTO gateway_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING`,
+	`INSERT INTO gateway_config (id) VALUES (1) ON CONFLICT DO NOTHING`,
 	// Production partitions gateway_traces; the aggregate SQL only needs the
 	// same columns and primary key.
 	`CREATE TABLE gateway_traces (
+		organization_id uuid NOT NULL DEFAULT '` + testOrgA + `',
 		id            text NOT NULL,
 		session_id    text NOT NULL DEFAULT '',
 		app_id        text NOT NULL DEFAULT '',
@@ -89,10 +117,17 @@ var gatewayTestSchema = []string{
 		PRIMARY KEY (id, started_at)
 	)`,
 	`CREATE TABLE gateway_trace_content (
+		organization_id uuid NOT NULL DEFAULT '` + testOrgA + `',
 		trace_id   text NOT NULL,
 		created_at timestamptz NOT NULL,
 		content    bytea NOT NULL,
 		PRIMARY KEY (trace_id, created_at)
+	)`,
+	`CREATE TABLE gateway_request_logs (
+		organization_id uuid NOT NULL DEFAULT '` + testOrgA + `',
+		request_id  text PRIMARY KEY,
+		captured_at timestamptz NOT NULL DEFAULT now(),
+		content     bytea NOT NULL
 	)`,
 }
 
@@ -130,15 +165,28 @@ func newGatewayTestStore(t *testing.T) (*Store, *PG, *pgxpool.Pool) {
 	t.Helper()
 	pool := newGatewayTestPool(t)
 	pg := NewPG(pool)
+	pg.SetOrganizationID(testOrgA)
 	s := New([]byte("server-secret"))
 	s.SetPG(pg)
+	s.SetOrganizationID(testOrgA)
 	return s, pg, pool
+}
+
+// bindOrganization forwards testOrgA to adapters that support organization
+// scoping, so tests writing through shared adapters directly stay in one
+// organization regardless of adapter progress.
+func bindOrganization(t *testing.T, v any) {
+	t.Helper()
+	if scoped, ok := v.(OrganizationScoped); ok {
+		scoped.SetOrganizationID(testOrgA)
+	}
 }
 
 func TestPGSaveAndListKeys(t *testing.T) {
 	ctx := context.Background()
 	pool := newGatewayTestPool(t)
 	pg := NewPG(pool)
+	pg.SetOrganizationID(testOrgA)
 
 	expires := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 	// Inserted out of order on purpose; ListKeys must order by key_id.
@@ -197,6 +245,7 @@ func TestPGRevisionLatest(t *testing.T) {
 	ctx := context.Background()
 	pool := newGatewayTestPool(t)
 	pg := NewPG(pool)
+	pg.SetOrganizationID(testOrgA)
 
 	if _, err := pg.LatestRevision(ctx); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("空表 LatestRevision 错误 = %v，期望 pgx.ErrNoRows", err)
@@ -230,6 +279,7 @@ func TestPGCredentialUpsert(t *testing.T) {
 	ctx := context.Background()
 	pool := newGatewayTestPool(t)
 	pg := NewPG(pool)
+	pg.SetOrganizationID(testOrgA)
 
 	if _, err := pg.GetCredential(ctx, "openai"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("缺失凭证错误 = %v，期望 pgx.ErrNoRows", err)
@@ -254,6 +304,7 @@ func TestPGRecordAndQueryAudit(t *testing.T) {
 	ctx := context.Background()
 	pool := newGatewayTestPool(t)
 	pg := NewPG(pool)
+	pg.SetOrganizationID(testOrgA)
 
 	base := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 	events := []audit.Event{
@@ -363,7 +414,9 @@ func TestPGUsageAndConfig(t *testing.T) {
 	ctx := context.Background()
 	pool := newGatewayTestPool(t)
 	pg := NewPG(pool)
+	pg.SetOrganizationID(testOrgA)
 	tr := persist.NewTraces(pool)
+	bindOrganization(t, tr)
 
 	now := time.Now().UTC().Truncate(time.Second)
 	writes := []trace.Trace{
@@ -425,7 +478,7 @@ func TestPGUsageAndConfig(t *testing.T) {
 func TestStorePGKeysAfterRestart(t *testing.T) {
 	ctx := context.Background()
 	s1, pg, _ := newGatewayTestStore(t)
-	h1 := s1.Handler(edSigner{})
+	h1 := s1.Handler(testEdSigner(t))
 
 	rec := gatewayRequest(t, h1, http.MethodPost, "/api/v1/gateway/keys",
 		`{"tenant_id":"org-1","app_id":"app-1","models":["gpt-5"],"ttl_seconds":3600}`, "")
@@ -462,6 +515,7 @@ func TestStorePGKeysAfterRestart(t *testing.T) {
 	// Restart equivalent: a fresh Store hydrates keys from PostgreSQL.
 	s2 := New([]byte("server-secret"))
 	s2.SetPG(pg)
+	s2.SetOrganizationID(testOrgA)
 	if err := s2.LoadKeys(ctx); err != nil {
 		t.Fatalf("LoadKeys: %v", err)
 	}

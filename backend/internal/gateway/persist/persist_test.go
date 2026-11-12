@@ -14,6 +14,13 @@ import (
 
 const testDSN = "postgres://axivow:axivow_local_dev@127.0.0.1:5432/axivow_test?sslmode=disable"
 
+// Two valid organization UUIDs; the test schema uses the same uuid column type
+// as production so string->uuid encoding is exercised too.
+const (
+	testOrg  = "11111111-1111-1111-1111-111111111111"
+	testOrgB = "22222222-2222-2222-2222-222222222222"
+)
+
 // newTestPool isolates gateway tables in the gwtest schema so persist tests do
 // not collide with storage tests sharing axivow_test.
 func newTestPool(t *testing.T) *pgxpool.Pool {
@@ -39,31 +46,35 @@ func newTestPool(t *testing.T) *pgxpool.Pool {
 		`CREATE SCHEMA IF NOT EXISTS gwtest`,
 		`DROP TABLE IF EXISTS gwtest.gateway_traces`,
 		`CREATE TABLE gwtest.gateway_traces (
-			id text NOT NULL, session_id text NOT NULL DEFAULT '', app_id text NOT NULL DEFAULT '',
-			model text NOT NULL DEFAULT '', status text NOT NULL DEFAULT '',
-			started_at timestamptz NOT NULL, latency_ms integer NOT NULL DEFAULT 0,
-			ttft_ms integer NOT NULL DEFAULT 0, input_tokens integer NOT NULL DEFAULT 0,
-			output_tokens integer NOT NULL DEFAULT 0, spans jsonb NOT NULL DEFAULT '[]',
-			findings jsonb NOT NULL DEFAULT '[]',
-			PRIMARY KEY (id, started_at))`,
+				organization_id uuid NOT NULL,
+				id text NOT NULL, session_id text NOT NULL DEFAULT '', app_id text NOT NULL DEFAULT '',
+				model text NOT NULL DEFAULT '', status text NOT NULL DEFAULT '',
+				started_at timestamptz NOT NULL, latency_ms integer NOT NULL DEFAULT 0,
+				ttft_ms integer NOT NULL DEFAULT 0, input_tokens integer NOT NULL DEFAULT 0,
+				output_tokens integer NOT NULL DEFAULT 0, spans jsonb NOT NULL DEFAULT '[]',
+				findings jsonb NOT NULL DEFAULT '[]',
+				PRIMARY KEY (id, started_at))`,
 		`DROP TABLE IF EXISTS gwtest.gateway_request_logs`,
 		`CREATE TABLE gwtest.gateway_request_logs (
-			request_id text PRIMARY KEY, captured_at timestamptz NOT NULL DEFAULT now(), content bytea NOT NULL)`,
+				organization_id uuid NOT NULL, request_id text PRIMARY KEY,
+				captured_at timestamptz NOT NULL DEFAULT now(), content bytea NOT NULL)`,
 		`DROP TABLE IF EXISTS gwtest.gateway_trace_content`,
 		`CREATE TABLE gwtest.gateway_trace_content (
-			trace_id text NOT NULL, created_at timestamptz NOT NULL, content bytea NOT NULL,
-			PRIMARY KEY (trace_id, created_at))`,
+				organization_id uuid NOT NULL, trace_id text NOT NULL, created_at timestamptz NOT NULL,
+				content bytea NOT NULL,
+				PRIMARY KEY (trace_id, created_at))`,
 		`DROP TABLE IF EXISTS gwtest.gateway_audit`,
 		`CREATE TABLE gwtest.gateway_audit (
-			event_id text PRIMARY KEY, occurred_at timestamptz NOT NULL DEFAULT now(),
-			decision text NOT NULL, payload jsonb NOT NULL)`,
+				event_id text PRIMARY KEY, organization_id uuid NOT NULL,
+				occurred_at timestamptz NOT NULL DEFAULT now(),
+				decision text NOT NULL, payload jsonb NOT NULL)`,
 		`DROP TABLE IF EXISTS gwtest.runtime_events`,
 		`CREATE TABLE gwtest.runtime_events (
-			organization_id text NOT NULL, installation_id text NOT NULL, endpoint_id text,
-			event_id text NOT NULL, sequence bigint NOT NULL DEFAULT 0, agent_product text NOT NULL,
-			surface text NOT NULL, native_event_name text NOT NULL, normalized_fields jsonb NOT NULL,
-			observed_at timestamptz NOT NULL, source text NOT NULL,
-			UNIQUE (organization_id, source, installation_id, event_id))`,
+				organization_id uuid NOT NULL, installation_id text NOT NULL, endpoint_id text,
+				event_id text NOT NULL, sequence bigint NOT NULL DEFAULT 0, agent_product text NOT NULL,
+				surface text NOT NULL, native_event_name text NOT NULL, normalized_fields jsonb NOT NULL,
+				observed_at timestamptz NOT NULL, source text NOT NULL,
+				UNIQUE (organization_id, source, installation_id, event_id))`,
 	}
 	for _, stmt := range ddl {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
@@ -79,6 +90,7 @@ func TestTracesWriteQueryAndAggregates(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
 	store := NewTraces(pool)
+	store.SetOrganizationID(testOrg)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	rows := []trace.Trace{
@@ -146,18 +158,19 @@ func TestEventsWriteRuntimeIdempotent(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
 	store := NewEvents(pool)
+	store.SetOrganizationID(testOrg)
 	ev := events.Event{
 		TraceID: "t1", Direction: "request", AppID: "app", Model: "gpt",
 		Categories: []string{"pii.phone"}, Decision: "redact", ObservedAt: time.Now().UTC(),
 	}
-	if err := store.WriteRuntime(ctx, "org-1", ev); err != nil {
+	if err := store.WriteRuntime(ctx, testOrg, ev); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.WriteRuntime(ctx, "org-1", ev); err != nil {
+	if err := store.WriteRuntime(ctx, testOrg, ev); err != nil {
 		t.Fatalf("duplicate must be ignored, got %v", err)
 	}
 	var count int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM runtime_events WHERE source = 'gateway' AND organization_id = 'org-1'`).Scan(&count); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM runtime_events WHERE source = 'gateway' AND organization_id = $1`, testOrg).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
@@ -165,7 +178,7 @@ func TestEventsWriteRuntimeIdempotent(t *testing.T) {
 	}
 	var install string
 	_ = pool.QueryRow(ctx, `SELECT installation_id FROM runtime_events LIMIT 1`).Scan(&install)
-	if install != "gateway:org-1" {
+	if install != "gateway:"+testOrg {
 		t.Fatalf("installation_id = %q", install)
 	}
 }
@@ -174,6 +187,7 @@ func TestTraceContentRoundTrip(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
 	store := NewTraces(pool)
+	store.SetOrganizationID(testOrg)
 	now := time.Now().UTC()
 	if _, ok, err := store.GetContent(ctx, "missing"); err != nil || ok {
 		t.Fatalf("missing content: ok=%v err=%v", ok, err)
@@ -192,6 +206,7 @@ func TestRequestLogRoundTrip(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
 	store := NewRequestLogs(pool)
+	store.SetOrganizationID(testOrg)
 	if _, ok, err := store.Get(ctx, "missing"); err != nil || ok {
 		t.Fatalf("missing = %v %v", ok, err)
 	}
@@ -211,6 +226,7 @@ func TestRequestLogBatchUpsert(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
 	store := NewRequestLogs(pool)
+	store.SetOrganizationID(testOrg)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	entries := []RequestLogEntry{
@@ -252,6 +268,7 @@ func TestTracesWriteBatch(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
 	store := NewTraces(pool)
+	store.SetOrganizationID(testOrg)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	batch := []trace.Trace{
@@ -303,6 +320,7 @@ func TestTracesWriteBatchConflictDoesNotDropOthers(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
 	store := NewTraces(pool)
+	store.SetOrganizationID(testOrg)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	if err := store.Write(ctx, trace.Trace{ID: "c1", Model: "original", StartedAt: now}); err != nil {
@@ -334,6 +352,7 @@ func TestTraceContentPutBatch(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
 	store := NewTraces(pool)
+	store.SetOrganizationID(testOrg)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	entries := []TraceContentEntry{

@@ -12,6 +12,7 @@ func TestHealthAggregatesDerivedMetrics(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
 	store := NewTraces(pool)
+	store.SetOrganizationID(testOrg)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	rows := []trace.Trace{
@@ -36,8 +37,8 @@ func TestHealthAggregatesDerivedMetrics(t *testing.T) {
 		{"a3", "inspect_ok"},
 	}
 	for _, ev := range audit {
-		if _, err := pool.Exec(ctx, `INSERT INTO gateway_audit (event_id, occurred_at, decision, payload)
-VALUES ($1, $2, 'allow', jsonb_build_object('action', $3::text))`, ev.id, now.Add(-time.Minute), ev.action); err != nil {
+		if _, err := pool.Exec(ctx, `INSERT INTO gateway_audit (event_id, organization_id, occurred_at, decision, payload)
+VALUES ($1, $2, $3, 'allow', jsonb_build_object('action', $4::text))`, ev.id, testOrg, now.Add(-time.Minute), ev.action); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -84,6 +85,7 @@ VALUES ($1, $2, 'allow', jsonb_build_object('action', $3::text))`, ev.id, now.Ad
 func TestHealthEmptyWindow(t *testing.T) {
 	pool := newTestPool(t)
 	store := NewTraces(pool)
+	store.SetOrganizationID(testOrg)
 	h, err := store.Health(context.Background(), time.Now().UTC().Add(-time.Hour))
 	if err != nil {
 		t.Fatal(err)

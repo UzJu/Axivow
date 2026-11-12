@@ -172,16 +172,23 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	gwStore.SetTraces(gwTraces)
 	gwStore.SetContentStore(gwTraces)
 	gwStore.SetRequestLogStore(persist.NewRequestLogs(store.Pool()))
+	gwStore.SetEventWriter(persist.NewEvents(store.Pool()))
+	gwStore.SetCredentialStore(gwPG)
+	organizationID := ""
+	if org, err := store.GetOrganization(ctx); err == nil {
+		organizationID = org.ID
+		gwStore.SetOrganizationID(org.ID)
+	} else {
+		logger.Warn("读取组织失败，Gateway 数据不可用", "error", err)
+	}
+	if err := gwStore.LoadKeys(ctx); err != nil {
+		logger.Warn("加载 Gateway 虚拟 Key 失败", "error", err)
+	}
 	// Captured gateway bodies are encrypted at rest and expire on a fixed
 	// schedule; the purge job runs for the lifetime of the API process.
 	purgeCtx, stopPurge := context.WithCancel(ctx)
 	defer stopPurge()
 	go runContentPurger(purgeCtx, logger, gwTraces, time.Duration(cfg.Gateway.TraceContentRetentionDays)*24*time.Hour)
-	gwStore.SetEventWriter(persist.NewEvents(store.Pool()))
-	gwStore.SetCredentialStore(gwPG)
-	if err := gwStore.LoadKeys(ctx); err != nil {
-		logger.Warn("加载 Gateway 虚拟 Key 失败", "error", err)
-	}
 	if cfg.Gateway.KEKPath != "" {
 		kek, err := upstream.LoadKEK(cfg.Gateway.KEKPath)
 		if err != nil {
@@ -190,13 +197,6 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		gwStore.SetKEK(kek)
 	} else {
 		logger.Warn("gateway.kek_file 未配置，Provider 凭证功能不可用")
-	}
-	organizationID := ""
-	if org, err := store.GetOrganization(ctx); err == nil {
-		organizationID = org.ID
-		gwStore.SetOrganizationID(org.ID)
-	} else {
-		logger.Warn("读取组织失败，Gateway 事件 ingest 不可用", "error", err)
 	}
 	if routes, providers, err := gwPG.LoadConfig(ctx); err != nil {
 		logger.Warn("加载 Gateway 路由配置失败", "error", err)

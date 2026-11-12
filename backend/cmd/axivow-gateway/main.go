@@ -81,7 +81,9 @@ func run() error {
 		return err
 	}
 	loader := policy.NewLoader(cfg, pub)
-	_ = loader.LoadLastKnownGood()
+	if err := loader.LoadLastKnownGood(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Warn("last-known-good bundle not loaded", "error", err)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -138,16 +140,15 @@ func run() error {
 	inspector.SetEvents(eventSink)
 	inspector.SetTraceSink(traceSink)
 
-	var verifier *auth.Verifier
-	if cfg.Secrets.KeyHMACFile != "" {
-		hmacSecret, err := os.ReadFile(cfg.Secrets.KeyHMACFile)
-		if err != nil {
-			return fmt.Errorf("读取 key HMAC secret: %w", err)
-		}
-		verifier = auth.NewVerifier(nil, hmacSecret)
-	} else {
-		log.Warn("secrets.keyHMACFile 未配置，虚拟 Key 校验已禁用")
+	// Virtual-key auth is mandatory: startup fails when the HMAC secret is
+	// missing, unreadable, world-readable, or does not belong to the bundle
+	// signing key pair. Never fall through to unauthenticated credential
+	// injection.
+	hmacSecret, err := config.LoadKeyHMAC(cfg.Secrets.KeyHMACFile, pub)
+	if err != nil {
+		return err
 	}
+	verifier := auth.NewVerifier(nil, hmacSecret)
 
 	if cfg.Limits.DefaultKeyRPM > 0 && verifier != nil {
 		verifier.SetLimiter(quota.NewManager(cfg.Limits.DefaultKeyRPM, cfg.Limits.DefaultKeyTPM))
@@ -185,7 +186,7 @@ func run() error {
 	}
 	cancel()
 	if !apply() {
-		log.Warn("no bundle loaded; gateway will return no_route until control plane is reachable")
+		log.Warn("no bundle loaded; requests fail closed with policy_stale until the control plane is reachable", "failure_mode", cfg.FailureMode.Request)
 	}
 
 	var credential func(ctx context.Context, providerID string) (string, string, error)
@@ -248,8 +249,15 @@ func run() error {
 		}
 	}()
 
+	// Readiness and the data-plane guard share the same staleness boundary:
+	// a bundle is usable until ExpiresAt+maxStaleness.
+	maxStaleness := cfg.ControlPlane.MaxStaleness.Std()
+	if maxStaleness <= 0 {
+		maxStaleness = 10 * time.Minute
+	}
+
 	srv := server.New(cfg, buildHandler(cfg, dr, loader, reg, inspector, verifier, credential, sink, captureSink), log)
-	srv.SetReady(dr.cur.Load() != nil && !loader.Stale(time.Now()))
+	srv.SetReady(dr.cur.Load() != nil && !loader.StaleFor(time.Now(), maxStaleness))
 
 	go func() {
 		ticker := time.NewTicker(cfg.ControlPlane.PollInterval.Std())
@@ -264,11 +272,11 @@ func run() error {
 				cancel()
 				if err != nil {
 					log.Warn("bundle refresh failed", "error", err, "stale", loader.Stale(time.Now()))
-					srv.SetReady(!loader.Stale(time.Now()))
+					srv.SetReady(!loader.StaleFor(time.Now(), maxStaleness))
 					continue
 				}
 				if apply() {
-					srv.SetReady(!loader.Stale(time.Now()))
+					srv.SetReady(!loader.StaleFor(time.Now(), maxStaleness))
 				}
 			}
 		}
@@ -399,6 +407,10 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 			slog.Default(),
 		)(gateway)
 	}
+	// Outermost guard: with failureMode.request=closed (default), reject
+	// traffic once the bundle is missing or older than ExpiresAt+maxStaleness,
+	// before routing, auth, capture or credential injection run.
+	gateway = server.PolicyGuard(loader, cfg.ControlPlane.MaxStaleness.Std(), cfg.FailureMode.Request, reg)(gateway)
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", reg.Handler())
 	mux.Handle("/", gateway)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/approval"
@@ -114,6 +115,29 @@ type server struct {
 	limiter                    *loginRateLimiter
 }
 
+// gatewayBodyReadPath reports whether a console gateway GET returns captured
+// plaintext request/response bodies. Those reads require gateway:body_read,
+// which is stricter than the gateway:read used by metadata views.
+func gatewayBodyReadPath(path string) bool {
+	if strings.HasPrefix(path, "/api/v1/gateway/request-logs/") {
+		return true
+	}
+	return strings.HasPrefix(path, "/api/v1/gateway/traces/") && strings.HasSuffix(path, "/content")
+}
+
+// gatewayRoutePermission maps a console gateway request to its permission:
+// reads of captured bodies need gateway:body_read, other reads gateway:read and
+// mutations gateway:write.
+func gatewayRoutePermission(method, path string) string {
+	if method != http.MethodGet && method != http.MethodHead {
+		return identity.PermGatewayWrite
+	}
+	if gatewayBodyReadPath(path) {
+		return identity.PermGatewayBodyRead
+	}
+	return identity.PermGatewayRead
+}
+
 // NewRouter assembles the HTTP routes and middleware.
 func NewRouter(opts Options) http.Handler {
 	logger := opts.Logger
@@ -171,10 +195,7 @@ func NewRouter(opts Options) http.Handler {
 		mux.Handle("/api/v1/gateway/ingest/request-log", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/internal/credentials/", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/", s.wrap(func(w http.ResponseWriter, r *http.Request) {
-			perm := identity.PermGatewayRead
-			if r.Method != http.MethodGet && r.Method != http.MethodHead {
-				perm = identity.PermGatewayWrite
-			}
+			perm := gatewayRoutePermission(r.Method, r.URL.Path)
 			s.requirePermission(perm, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				opts.GatewayAdmin.ServeHTTP(w, r)
 			})).ServeHTTP(w, r)
