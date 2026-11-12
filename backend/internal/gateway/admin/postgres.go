@@ -261,7 +261,7 @@ func (p *PG) Usage(ctx context.Context, since time.Time) (Usage, error) {
 	err = p.pool.QueryRow(ctx, `
 SELECT count(*),
        COALESCE(sum(input_tokens + output_tokens), 0),
-       COALESCE(avg(ttft_ms), 0)::bigint,
+       COALESCE(avg(ttft_ms) FILTER (WHERE ttft_ms > 0), 0)::bigint,
        count(*) FILTER (WHERE status = 'blocked')
 FROM gateway_traces WHERE organization_id = $1 AND started_at >= $2`, org, since).
 		Scan(&u.Requests, &u.Tokens, &u.TTFTMS, &u.Blocked)

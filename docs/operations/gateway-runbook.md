@@ -301,6 +301,19 @@ curl -X PUT https://backend/api/v1/gateway/credentials/openai \
 - 重加密建议：旧行在重加密前仍可被拥有数据库写权限的人跨行移动并解出明文。若该风险不可接受，升级后安排一次离线重加密（读出旧密文 → 用 v2 重新封存 → 原行覆盖）：先备份数据库与 KEK，保持 KEK 不变，按 provider/trace/request ID 逐行处理；写入端在重加密期间继续产生 v2 行，不会冲突。
 - 故障排查：`open_failed`/`content_unreadable` 表示 KEK 不匹配、密文损坏或 AAD 记录 ID 不一致；先用同一 `gateway.kek_file` 验证新写入的凭证可读，再检查该行是否被移动或复制。
 
+### KEK 轮换
+
+轮换 KEK 不会自动迁移旧密文；Provider 凭证、trace 捕获正文和请求原文记录都受同一 KEK 控制。按以下顺序操作，避免读取中断：
+
+1. 生成新 KEK（32 字节，权限 0600），保存到新的 Secret 文件。
+2. 修改 Backend 配置：`gateway.kek_file` 指向新文件，`gateway.previous_kek_file` 指向旧文件，重启 Backend。此后新写入只用新 KEK；读取先试新 KEK，再试旧 KEK。
+3. 验证三类数据都能正常读取（Provider 凭证、trace 正文、请求记录）。确认前不要删除旧 KEK 文件。
+4. 后台重加密旧行：按 provider/trace/request ID 读出旧密文 → 用新 KEK 以 v2 格式重新封存 → 覆盖原行。重加密期间写入端继续产生新 KEK 的 v2 行，不会冲突；不要在重加密时更换记录 ID。
+5. 旧行全部重加密并抽查可读后，移除 `previous_kek_file` 配置并重启 Backend，再按密钥管理流程销毁旧 KEK。
+6. 回滚：若第 2 步后发现问题，把 `kek_file` 指回旧文件、`previous_kek_file` 指向新文件并重启；确认不再需要读取新 KEK 写入的行后，再移除 `previous_kek_file`。
+
+说明：`previous_kek_file` 只扩展读取路径，不会让旧密文获得 AAD 强绑定；重加密前旧行仍可被拥有数据库写权限的人跨行移动并解出明文（无版本标记的旧 JSON 信封尤其如此）。只有用新 KEK 重新封存的 v2 行才具备记录级 AAD 绑定。`gateway.previous_kek_file` 缺失、不可读或不是合法 32 字节 KEK 时 Backend 启动失败，不会静默忽略。
+
 ## 按 Key 配额
 
 - `limits.defaultKeyRpm` / `defaultKeyTpm` 启用每虚拟 Key 的请求与 Token 限额；0 表示关闭。
@@ -432,6 +445,24 @@ Backend 配置项（`configs/backend.yaml`，严格 YAML 校验，未知字段�
 - 默认只授予 `platform_admin`；`security_admin` 与 `security_analyst` 拥有 `gateway:read`，但没有 `gateway:body_read`，读取正文返回 403 `forbidden`。需要放开时由管理员调整角色权限。
 - 每次正文读取都会写入审计：`request_log_read` / `trace_content_read`，`event_id` 形如 `reqlog:<id>:<random>`、`trace-content:<id>:<random>`，同一记录重复读取会产生多条可区分记录，并可在 `GET /api/v1/gateway/audit` 中查询。
 - 审计写入失败时读取返回 500 `{"error":"audit_failed"}`，不返回正文（fail closed）；内存模式（无 PostgreSQL）正常写入进程内审计环。
+- 读取成功后还会尽力追加一条平台 `audit_ledger` 条目（见下节）；该追加失败只记 Warn 日志，不阻止返回正文，因为 `gateway_audit` 已经持久化。
+
+## 审计账本（audit_ledger）接入范围
+
+Gateway 审计分为两路，查询与取证时不要混用：
+
+| 事件 | 写入位置 | 说明 |
+| --- | --- | --- |
+| `gateway.key.create` / `gateway.key.disable` | `gateway_audit` + `audit_ledger` | 控制面 Key 操作。保存/发布失败也写 `denied`，`reason` 为 `save_failed`、`publish_failed`、`signing_key_missing`、`unknown_key` 等固定短标识，不含 DB 错误详情 |
+| `gateway.policy.publish` | `gateway_audit` + `audit_ledger` | payload 记录发布的 bundle `version`；失败写 `denied` 与 `policy_refresh_failed`、`publish_failed`、`revision_version_invalid`、`signing_key_missing` 等原因 |
+| `gateway.policy.rollback` | `gateway_audit` + `audit_ledger` | payload 记录 `source_revision_id` 与新 `version`；找不到 revision 或回滚失败写 `denied` |
+| `request_log_read` / `trace_content_read` | `gateway_audit` + `audit_ledger` | 敏感正文读取；`target_id` 为被读取的记录 ID |
+| 每请求审计（allow/deny/redact、findings、trace 等 ingest 上报） | 仅 `gateway_audit` | 高流量数据面事件，不写 hash 链账本：每请求一次链式写入不可接受，`audit_ledger` 只承载低频控制面与敏感读取事件 |
+
+- ledger 条目统一使用 `source=system`、`actor_type=system`、`actor_id=system`。当前控制台请求没有把登录用户身份传入 Gateway 控制面，因此无法归属到具体用户；这些条目不能当作“某用户已执行该操作”的完整证据，需要用户归属时应结合 Backend 会话侧审计补齐。不要为了凑字段伪造用户身份。
+- 控制动作的 `gateway_audit`/ledger 写入是 best-effort：任一失败只记 Warn（`gateway audit write failed` / `gateway audit ledger append failed`），不改变已执行的控制结果。敏感正文读取不同：`gateway_audit` 写失败仍 fail closed（500 `audit_failed`），只有 ledger 追加失败是仅记日志。
+- ledger payload 只放标识、版本与简短拒绝原因（如 `app_id`、`version`、`source_revision_id`、`reason`），不包含请求正文、Provider 凭证或 Key secret。
+- 运维排查：控制面事件在 `GET /api/v1/audit`（平台账本，可按 action 前缀 `gateway.` 过滤）与 `GET /api/v1/gateway/audit` 两处都能看到；仅出现在 `gateway_audit` 的条目属于每请求审计，不要期待它出现在 hash 链账本中。
 
 ## 已知限制
 

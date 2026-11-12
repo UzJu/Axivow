@@ -94,11 +94,20 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			}
 			k, raw, err := s.CreateKey(req.TenantID, req.AppID, req.Models, time.Duration(req.TTLSec)*time.Second, KeyMeta{Name: req.Name, Group: req.Group})
 			if err != nil {
+				// A failed create is still an auditable control attempt; it only
+				// carries the requested identifiers, never the secret.
+				ev := controlEvent(ActionKeyCreate, "")
+				ev.TenantID, ev.AppID, ev.Decision = req.TenantID, req.AppID, "deny"
+				s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeDenied, Reason: "create_failed"})
 				writeJSON(w, 400, map[string]string{"error": err.Error()})
 				return
 			}
+			ev := controlEvent(ActionKeyCreate, k.KeyID)
+			ev.KeyID, ev.TenantID, ev.AppID = k.KeyID, k.TenantID, k.AppID
 			if s.pg != nil {
 				if err := s.pg.SaveKey(r.Context(), k); err != nil {
+					ev.Decision = "deny"
+					s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeDenied, Reason: "save_failed"})
 					writeJSON(w, 500, map[string]string{"error": "save_failed"})
 					return
 				}
@@ -107,6 +116,12 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			// key is published immediately. A publish failure is reported as
 			// an error even though the key row already exists.
 			if _, err := s.publishRevision(r.Context(), sig); err != nil {
+				reason := "publish_failed"
+				if errors.Is(err, ErrSigningKeyMissing) {
+					reason = "signing_key_missing"
+				}
+				ev.Decision = "deny"
+				s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeDenied, Reason: reason})
 				if errors.Is(err, ErrSigningKeyMissing) {
 					writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
 					return
@@ -114,6 +129,8 @@ func (s *Store) Handler(sig Signer) http.Handler {
 				writeJSON(w, 500, map[string]string{"error": "publish_failed", "message": "key 已保存但策略未发布，请重试发布"})
 				return
 			}
+			ev.Decision = "allow"
+			s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeSucceeded})
 			writeJSON(w, 201, map[string]any{"key": k, "secret": raw, "published": true})
 		case http.MethodGet:
 			if s.pg != nil {
@@ -142,7 +159,15 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/keys/"), "/disable")
+		ev := controlEvent(ActionKeyDisable, id)
+		ev.KeyID = id
 		if err := s.DisableKey(r.Context(), id); err != nil {
+			reason := "save_failed"
+			if errors.Is(err, ErrUnknownKey) {
+				reason = "unknown_key"
+			}
+			ev.Decision = "deny"
+			s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeDenied, Reason: reason})
 			if errors.Is(err, ErrUnknownKey) {
 				writeJSON(w, 404, map[string]string{"error": err.Error()})
 				return
@@ -154,6 +179,12 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		// so disabling publishes immediately. The caller must not see success
 		// unless the new revision is actually in effect.
 		if _, err := s.publishRevision(r.Context(), sig); err != nil {
+			reason := "publish_failed"
+			if errors.Is(err, ErrSigningKeyMissing) {
+				reason = "signing_key_missing"
+			}
+			ev.Decision = "deny"
+			s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeDenied, Reason: reason})
 			if errors.Is(err, ErrSigningKeyMissing) {
 				writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
 				return
@@ -161,6 +192,8 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, 500, map[string]string{"error": "publish_failed"})
 			return
 		}
+		ev.Decision = "allow"
+		s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeSucceeded})
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("/api/v1/gateway/credentials/", func(w http.ResponseWriter, r *http.Request) {
@@ -235,7 +268,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read_failed"})
 			return
 		}
-		plaintext, err := upstream.OpenWithAAD(s.kek, sealed, upstream.CredentialAAD(id))
+		plaintext, err := s.openSealed(sealed, upstream.CredentialAAD(id))
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "open_failed"})
 			return
@@ -442,7 +475,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "request_log_not_found"})
 			return
 		}
-		plain, err := upstream.OpenWithAAD(s.kek, sealed, upstream.RequestLogAAD(id))
+		plain, err := s.openSealed(sealed, upstream.RequestLogAAD(id))
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "content_unreadable"})
 			return
@@ -456,7 +489,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		// reads stay traceable. The read fails closed when the audit cannot be
 		// persisted: plaintext is never returned without a durable record.
 		readEvent := audit.Event{
-			EventID: newReadEventID("reqlog", id), RequestID: id, Action: "request_log_read",
+			EventID: newAuditEventID("reqlog", id), RequestID: id, Action: ActionRequestLogRead,
 			Decision: "allow", OccurredAt: time.Now().UTC(),
 		}
 		if err := s.recordReadAudit(r.Context(), readEvent); err != nil {
@@ -561,16 +594,34 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		_, _ = w.Write(rev.Raw)
 	})
 	mux.HandleFunc("/api/v1/gateway/policy/publish", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || sig == nil {
+		ev := controlEvent(ActionPolicyPublish, "")
+		if r.Method != http.MethodPost {
+			writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
+			return
+		}
+		if sig == nil {
+			ev.Decision = "deny"
+			s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeDenied, Reason: "signing_key_missing"})
 			writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
 			return
 		}
 		if err := s.RefreshPolicy(r.Context()); err != nil {
+			ev.Decision = "deny"
+			s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeDenied, Reason: "policy_refresh_failed"})
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
 		rev, err := s.publishRevision(r.Context(), sig)
 		if err != nil {
+			reason := "publish_failed"
+			switch {
+			case errors.Is(err, ErrSigningKeyMissing):
+				reason = "signing_key_missing"
+			case errors.Is(err, ErrNonNumericRevisionVersion):
+				reason = "revision_version_invalid"
+			}
+			ev.Decision = "deny"
+			s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeDenied, Reason: reason})
 			if errors.Is(err, ErrSigningKeyMissing) {
 				writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
 				return
@@ -586,6 +637,8 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, 500, body)
 			return
 		}
+		ev.Decision = "allow"
+		s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeSucceeded, Version: rev.Version})
 		writeJSON(w, 201, map[string]any{"revision": rev.ID, "version": rev.Version, "signature": rev.Signature})
 	})
 	mux.HandleFunc("/api/v1/gateway/policy/status", func(w http.ResponseWriter, r *http.Request) {
@@ -627,13 +680,23 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
 			return
 		}
+		ev := controlEvent(ActionPolicyRollback, strconv.Itoa(body.RevisionID))
 		rev, err := s.RollbackRevision(r.Context(), body.RevisionID)
 		switch {
 		case errors.Is(err, ErrRevisionNotFound):
+			ev.Decision = "deny"
+			s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeDenied, Reason: "revision_not_found"})
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "revision_not_found"})
 		case err != nil:
+			ev.Decision = "deny"
+			s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeDenied, Reason: "rollback_failed"})
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "rollback_failed"})
 		default:
+			ev.Decision = "allow"
+			s.recordControlAudit(r.Context(), ControlAuditEvent{
+				Event: ev, Outcome: ControlOutcomeSucceeded,
+				Version: rev.Version, SourceRevisionID: body.RevisionID,
+			})
 			writeJSON(w, http.StatusCreated, map[string]any{
 				"revision":        rev.ID,
 				"version":         rev.Version,
@@ -799,7 +862,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "content_not_captured"})
 			return
 		}
-		payload, err := upstream.OpenWithAAD(s.kek, sealed, upstream.TraceContentAAD(id))
+		payload, err := s.openSealed(sealed, upstream.TraceContentAAD(id))
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "content_unreadable"})
 			return
@@ -813,10 +876,10 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		// read with the trace id, never the body. The read fails closed when the
 		// audit cannot be persisted.
 		if err := s.recordReadAudit(r.Context(), audit.Event{
-			EventID:    newReadEventID("trace-content", id),
+			EventID:    newAuditEventID("trace-content", id),
 			OccurredAt: time.Now().UTC(),
 			Decision:   "allow",
-			Action:     "trace_content_read",
+			Action:     ActionTraceContentRead,
 			RequestID:  id,
 		}); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "audit_failed"})
@@ -1004,15 +1067,33 @@ func filterAuditEvents(items []audit.Event, search string) []audit.Event {
 	return out
 }
 
-// newReadEventID returns a unique audit event id for one sensitive body read.
-// Repeated reads of the same record must each produce a distinct audit row, so
-// the id carries a random suffix instead of relying on id-only deduplication.
-func newReadEventID(prefix, id string) string {
+// newAuditEventID returns a unique audit event id for one gateway audit row.
+// Repeated control actions and sensitive body reads of the same record must each
+// produce a distinct row, so the id carries a random suffix instead of relying
+// on id-only deduplication.
+func newAuditEventID(prefix, id string) string {
 	buf := make([]byte, 8)
 	if _, err := rand.Read(buf); err != nil {
+		if id == "" {
+			return fmt.Sprintf("%s:%d", prefix, time.Now().UnixNano())
+		}
 		return fmt.Sprintf("%s:%s:%d", prefix, id, time.Now().UnixNano())
 	}
+	if id == "" {
+		return prefix + ":" + hex.EncodeToString(buf)
+	}
 	return prefix + ":" + id + ":" + hex.EncodeToString(buf)
+}
+
+// controlEvent starts a control-plane audit event with a unique id. Callers add
+// only identifiers (key/app/version) and the decision; secrets and request
+// bodies are never part of a control event.
+func controlEvent(action, id string) audit.Event {
+	return audit.Event{
+		EventID:    newAuditEventID(action, id),
+		OccurredAt: time.Now().UTC(),
+		Action:     action,
+	}
 }
 
 // recordReadAudit persists a captured-body read audit event. Unlike best-effort
@@ -1024,9 +1105,12 @@ func (s *Store) recordReadAudit(ctx context.Context, ev audit.Event) error {
 			slog.Warn("gateway body read audit failed", "action", ev.Action, "request_id", ev.RequestID, "error", err)
 			return err
 		}
-		return nil
+	} else {
+		s.RecordAudit(ev)
 	}
-	s.RecordAudit(ev)
+	// The gateway_audit row is durable, so a ledger failure is logged but the
+	// body is still returned: the read has already been recorded.
+	s.appendLedgerAudit(ctx, ControlAuditEvent{Event: ev, Outcome: ControlOutcomeSucceeded})
 	return nil
 }
 
