@@ -67,6 +67,12 @@ type contentBatchStore interface {
 	PutContentBatch(ctx context.Context, entries []persist.TraceContentEntry) error
 }
 
+// traceFilterStore is implemented by trace stores that support the console
+// search filters (q/status). Stores without it still serve unfiltered lists.
+type traceFilterStore interface {
+	QueryFiltered(ctx context.Context, f persist.TraceFilter) (trace.Page, error)
+}
+
 // Handler exposes the control-plane domain over HTTP. Authentication/RBAC is
 // expected to be enforced by the embedding Backend router.
 func (s *Store) Handler(sig Signer) http.Handler {
@@ -632,24 +638,38 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 		from := parseTimeOr(r.URL.Query().Get("from"), time.Time{})
 		to := parseTimeOr(r.URL.Query().Get("to"), time.Time{})
+		decision := r.URL.Query().Get("decision")
+		search := strings.TrimSpace(r.URL.Query().Get("q"))
 		if s.pg != nil {
 			want := limit
 			if want <= 0 || want > 200 {
 				want = 50
 			}
-			items, err := s.pg.QueryAudit(r.Context(), r.URL.Query().Get("decision"), from, to, want+1, offset)
+			orgID, err := s.pg.orgID()
 			if err != nil {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
 				return
 			}
-			hasMore := len(items) > want
-			if hasMore {
-				items = items[:want]
+			items, hasMore, err := persist.QueryAuditEvents(r.Context(), s.pg.pool, persist.AuditSearchFilter{
+				OrganizationID: orgID,
+				Decision:       decision,
+				Search:         search,
+				From:           from,
+				To:             to,
+				Limit:          want,
+				Offset:         offset,
+			})
+			if err != nil {
+				writeJSON(w, 500, map[string]string{"error": err.Error()})
+				return
 			}
 			writeJSON(w, 200, map[string]any{"items": items, "has_more": hasMore})
 			return
 		}
-		items := s.QueryAudit(r.URL.Query().Get("decision"), time.Time{}, time.Time{}, limit)
+		items := s.QueryAudit(decision, from, to, limit)
+		if search != "" {
+			items = filterAuditEvents(items, search)
+		}
 		writeJSON(w, 200, map[string]any{"items": items})
 	})
 	mux.HandleFunc("/api/v1/gateway/routes", func(w http.ResponseWriter, r *http.Request) {
@@ -695,6 +715,14 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, 200, trace.Page{Items: []trace.Trace{}})
 			return
 		}
+		search := strings.TrimSpace(r.URL.Query().Get("q"))
+		status := strings.TrimSpace(r.URL.Query().Get("status"))
+		switch status {
+		case "", "blocked", "error":
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_status"})
+			return
+		}
 		q := trace.Query{
 			From:   parseTimeOr(r.URL.Query().Get("from"), time.Now().Add(-24*time.Hour)),
 			To:     parseTimeOr(r.URL.Query().Get("to"), time.Now()),
@@ -708,7 +736,20 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		if q.Offset < 0 {
 			q.Offset = 0
 		}
-		page, err := s.traces.Query(r.Context(), q)
+		var page trace.Page
+		var err error
+		if search != "" || status != "" {
+			fs, ok := s.traces.(traceFilterStore)
+			if !ok {
+				// Never silently drop a filter: an unfiltered page would look
+				// like a completed search to the caller.
+				writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "filter_not_supported"})
+				return
+			}
+			page, err = fs.QueryFiltered(r.Context(), persist.TraceFilter{Query: q, Search: search, Status: status})
+		} else {
+			page, err = s.traces.Query(r.Context(), q)
+		}
 		if errors.Is(err, trace.ErrInvalidCursor) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_cursor"})
 			return
@@ -952,6 +993,23 @@ func parseTimeOr(raw string, fallback time.Time) time.Time {
 		return time.Unix(sec, 0)
 	}
 	return fallback
+}
+
+// filterAuditEvents applies the q substring filter to the in-memory audit ring.
+// The PostgreSQL path filters in SQL; this keeps memory-only deployments
+// consistent with the documented search fields.
+func filterAuditEvents(items []audit.Event, search string) []audit.Event {
+	needle := strings.ToLower(search)
+	out := make([]audit.Event, 0, len(items))
+	for _, ev := range items {
+		for _, field := range []string{ev.EventID, ev.AppID, ev.Model, ev.KeyID} {
+			if strings.Contains(strings.ToLower(field), needle) {
+				out = append(out, ev)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // newReadEventID returns a unique audit event id for one sensitive body read.

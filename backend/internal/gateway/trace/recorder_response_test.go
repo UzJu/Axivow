@@ -79,6 +79,47 @@ func TestResponseScanAccumulatesOpenAIToolArguments(t *testing.T) {
 	}
 }
 
+// TestResponseScanAccumulatesOpenAILegacyText covers /v1/completions streams:
+// model output arrives as choices[].text, and the deferred response scan must
+// see it exactly like chat delta.content.
+func TestResponseScanAccumulatesOpenAILegacyText(t *testing.T) {
+	r := NewRecorder(time.Now())
+	r.SetResponseScan(true)
+	for _, part := range []string{"call 138", "0013", "8000"} {
+		r.ObserveOpenAIEvent([]byte(`{"object":"text_completion","model":"m","choices":[{"text":"` + part + `","index":0}]}`))
+	}
+	// The terminal event carries an empty text and the usage report.
+	r.ObserveOpenAIEvent([]byte(`{"choices":[{"text":"","index":0,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4}}`))
+	text, truncated := r.ResponseText()
+	if text != "call 13800138000" || truncated {
+		t.Fatalf("text=%q truncated=%v", text, truncated)
+	}
+	if r.Tokens() != 7 {
+		t.Fatalf("tokens = %d, want 7", r.Tokens())
+	}
+}
+
+func TestResponseScanIgnoresLegacyTextWhenDisabled(t *testing.T) {
+	r := NewRecorder(time.Now())
+	r.ObserveOpenAIEvent([]byte(`{"choices":[{"text":"secret 13800138000","index":0}]}`))
+	if text, truncated := r.ResponseText(); text != "" || truncated {
+		t.Fatalf("text=%q truncated=%v; scan must default to off", text, truncated)
+	}
+}
+
+// TestObserveOpenAIEventAccumulatesTextAndContent documents the compatibility
+// path: if a malformed event carries both fields, both are accumulated (content
+// first) so neither is silently dropped from the deferred scan.
+func TestObserveOpenAIEventAccumulatesTextAndContent(t *testing.T) {
+	r := NewRecorder(time.Now())
+	r.SetResponseScan(true)
+	r.ObserveOpenAIEvent([]byte(`{"choices":[{"delta":{"content":"A"},"text":"B","index":0}]}`))
+	text, truncated := r.ResponseText()
+	if text != "AB" || truncated {
+		t.Fatalf("text=%q truncated=%v, want AB", text, truncated)
+	}
+}
+
 func TestResponseScanTruncatesAtLimit(t *testing.T) {
 	r := NewRecorder(time.Now())
 	r.SetResponseScan(true)

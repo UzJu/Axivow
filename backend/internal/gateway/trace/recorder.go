@@ -347,6 +347,9 @@ func (r *Recorder) ObserveOpenAIEvent(data []byte) {
 	var ev struct {
 		Model   string `json:"model"`
 		Choices []struct {
+			// Text carries legacy /v1/completions stream deltas; chat streams
+			// use Delta.Content instead and never send both.
+			Text  string `json:"text"`
 			Delta struct {
 				Content   string `json:"content"`
 				ToolCalls []struct {
@@ -366,14 +369,21 @@ func (r *Recorder) ObserveOpenAIEvent(data []byte) {
 	}
 	r.SetModel(ev.Model)
 	if len(ev.Choices) > 0 {
-		if content := ev.Choices[0].Delta.Content; content != "" {
+		choice := ev.Choices[0]
+		if content := choice.Delta.Content; content != "" {
 			r.MarkOutput()
 			r.appendResponseText(content)
+		}
+		// Legacy /v1/completions streams carry choices[].text; accumulate it
+		// for the same deferred end-of-request response scan.
+		if text := choice.Text; text != "" {
+			r.MarkOutput()
+			r.appendResponseText(text)
 		}
 		// Tool arguments are redacted per fragment by the stream rewriter; the
 		// accumulated fragments let the deferred response scan report alert
 		// hits instead of silently dropping them.
-		for _, tc := range ev.Choices[0].Delta.ToolCalls {
+		for _, tc := range choice.Delta.ToolCalls {
 			r.appendResponseText(tc.Function.Arguments)
 		}
 	}

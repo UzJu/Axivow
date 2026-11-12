@@ -2149,6 +2149,8 @@ paths:
                   next_cursor:
                     type: [string, 'null']
                     description: Cursor for the next page; null when this is the last page.
+                  metadata:
+                    $ref: '#/components/schemas/DetectionMetadata'
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -4248,10 +4250,22 @@ paths:
           application/json:
             schema:
               type: object
-              required: [app_id]
               properties:
-                tenant_id: { type: string }
-                app_id: { type: string }
+                tenant_id:
+                  type: string
+                  description: 租户标识；缺省为空，随 Key 写入策略 Bundle。
+                app_id:
+                  type: string
+                  description: |
+                    应用归属标识，可选，服务端不做存在性校验。虚拟 Key 请求的
+                    app_id 一律取此值（缺失或空串表示不归属任何应用），客户端
+                    `X-Axivow-App` 不会覆盖它；只有 pass-through 路由才使用该请求头。
+                name:
+                  type: string
+                  description: 自定义 Key 名称，保存前去除首尾空白。
+                group:
+                  type: string
+                  description: 分类/分组，保存前去除首尾空白，用于控制台归组。
                 models:
                   type: array
                   items: { type: string }
@@ -4431,6 +4445,92 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/policy/status:
+    get:
+      operationId: getGatewayPolicyStatus
+      tags: [gateway]
+      summary: 当前已发布 Bundle 版本与未发布变更标记
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: 发布状态
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GatewayPolicyStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/policy/revisions:
+    get:
+      operationId: listGatewayPolicyRevisions
+      tags: [gateway]
+      summary: 已持久化的 Bundle revision 列表（不含 raw/signature）
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: limit
+          in: query
+          description: 返回条数，默认 20，合法范围 1–100；越界值回落到默认值。
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: revision 列表（按创建时间倒序）
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/GatewayPolicyRevision' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { description: 读取 revision 失败（列表加载失败） }
+  /gateway/policy/rollback:
+    post:
+      operationId: rollbackGatewayPolicy
+      tags: [gateway]
+      summary: 将历史 revision 的 Bundle 重新发布为新的 revision
+      description: |
+        回滚复用历史 raw bundle 与原始签名，只分配新的 version 标签；不会重新签名。
+        历史行无法解析或签名长度无效时返回 500。
+      x-permission: gateway:write
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision_id]
+              properties:
+                revision_id: { type: integer, minimum: 1 }
+      responses:
+        '201':
+          description: 回滚已发布为新 revision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, version, source_revision]
+                properties:
+                  revision: { type: integer, description: 新 revision id }
+                  version: { type: string, description: 新 version 标签 }
+                  source_revision: { type: integer, description: 被回滚的历史 revision id }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { description: 回滚失败（rollback_failed） }
   /gateway/audit:
     get:
       operationId: listGatewayAudit
@@ -4443,6 +4543,13 @@ paths:
       parameters:
         - name: decision
           in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          description: |
+            大小写不敏感子串匹配 event_id、app_id、model、key_id（PostgreSQL
+            ILIKE，参数化绑定）。可与 decision/from/to/limit/offset 组合，
+            返回结构仍为 `{items, has_more}`。
           schema: { type: string }
         - name: from
           in: query
@@ -4490,6 +4597,20 @@ paths:
         - name: model
           in: query
           schema: { type: string }
+        - name: q
+          in: query
+          description: |
+            大小写不敏感子串匹配 trace id、app_id、model、session_id
+            （PostgreSQL ILIKE，参数化绑定），与时间窗口和分页参数组合。
+          schema: { type: string }
+        - name: status
+          in: query
+          description: |
+            结果筛选。`blocked` 匹配 trace.status='blocked'；`error` 匹配非 2xx
+            且非 blocked 的已存状态（如 `403`、`502`、`4xx`）；省略表示全部。
+          schema:
+            type: string
+            enum: [blocked, error]
         - $ref: '#/components/parameters/LimitParam'
         - name: offset
           in: query
@@ -4512,8 +4633,52 @@ paths:
                     items: { $ref: '#/components/schemas/GatewayTrace' }
                   has_more: { type: boolean }
                   next_cursor: { type: string }
+        '400':
+          description: 非法 cursor（invalid_cursor）或未知 status 值（invalid_status）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /gateway/traces/{traceID}/content:
+    get:
+      operationId: getGatewayTraceContent
+      tags: [gateway]
+      summary: 读取某个 trace 的已捕获请求/响应正文（加密存储，读取写审计）
+      description: |
+        正文按采样与 DLP 规则脱敏后加密存储；每次成功读取都会写入独立审计事件，
+        审计无法持久化时读取失败（audit_failed）。
+      x-permission: gateway:read
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: traceID
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 请求与响应正文
+          headers:
+            Cache-Control: { schema: { type: string, example: "no-store" } }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request: { type: string }
+                  response: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: 未捕获该 trace 正文（content_not_captured）或路径不匹配（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '500':
+          description: 读取、解密或审计失败（read_failed/content_unreadable/invalid_content/audit_failed）
+        '503': { description: 未配置内容存储（content_store_disabled）或 KEK（kek_not_configured） }
   /gateway/usage:
     get:
       operationId: getGatewayUsage
@@ -4591,11 +4756,6 @@ paths:
                   items:
                     type: array
                     items: { $ref: '#/components/schemas/GatewayModelUsage' }
-        '400':
-          description: 非法 cursor（invalid_cursor）
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
   /gateway/usage/health:
@@ -4636,12 +4796,20 @@ paths:
       responses:
         '200':
           description: 原始请求与响应
+          headers:
+            Cache-Control: { schema: { type: string, example: "no-store" } }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/GatewayRequestLog' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
+        '404':
+          description: 请求日志不存在（request_log_not_found）或路径不匹配（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '500': { description: 读取、解密或审计失败（read_failed/content_unreadable/invalid_content/audit_failed） }
+        '503': { description: 未配置请求日志存储（request_log_disabled）或 KEK（kek_not_configured） }
   /gateway/ingest/request-log:
     post:
       operationId: ingestGatewayRequestLog
@@ -4651,21 +4819,34 @@ paths:
         - gatewayBearer: []
       requestBody:
         required: true
+        description: |
+          支持单对象（旧格式）或 `{"items":[...]}` 批量格式；批量最多 100 条，
+          整体请求体上限 32 MiB，单条 request+response 上限 32 MiB。
         content:
           application/json:
             schema:
-              type: object
-              required: [request_id]
-              properties:
-                request_id: { type: string }
-                request: { type: string }
-                response: { type: string }
-                truncated: { type: boolean }
-                captured_at: { type: string, format: date-time }
+              oneOf:
+                - $ref: '#/components/schemas/GatewayRequestLogIngestItem'
+                - type: object
+                  required: [items]
+                  properties:
+                    items:
+                      type: array
+                      maxItems: 100
+                      items: { $ref: '#/components/schemas/GatewayRequestLogIngestItem' }
       responses:
-        '202': { description: 已接收 }
+        '202':
+          description: 已接收
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: integer }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: 超过单批 100 条、整体 32 MiB 或单条 32 MiB 上限（too_many_items/body_too_large/item_too_large） }
+        '503': { description: 未配置请求日志存储或 KEK（request_log_disabled） }
   /gateway/credentials/{providerID}:
     get:
       operationId: getGatewayCredentialStatus
@@ -6520,6 +6701,34 @@ components:
         session_ids: { type: array, items: { type: string } }
         first_seen: { type: string, format: date-time }
         last_seen: { type: string, format: date-time }
+
+    DetectionMetadata:
+      type: object
+      description: |
+        Backend-owned detection enum catalog returned with finding pages. The
+        console must render these labels instead of hardcoding family, verdict,
+        status or coverage semantics.
+      required: [families, verdicts, statuses, coverage_states]
+      properties:
+        families:
+          type: array
+          items: { $ref: '#/components/schemas/DetectionLabelOption' }
+        verdicts:
+          type: array
+          items: { $ref: '#/components/schemas/DetectionLabelOption' }
+        statuses:
+          type: array
+          items: { $ref: '#/components/schemas/DetectionLabelOption' }
+        coverage_states:
+          type: array
+          items: { $ref: '#/components/schemas/DetectionLabelOption' }
+
+    DetectionLabelOption:
+      type: object
+      required: [value, label]
+      properties:
+        value: { type: string }
+        label: { type: string }
 
     DetectionFinding:
       type: object
@@ -8739,6 +8948,34 @@ components:
           description: 最新一条事件的 hash；链为空时为空串。
         updated_at: { type: string, format: date-time }
 
+    GatewayPolicyStatus:
+      type: object
+      properties:
+        version:
+          type: string
+          description: 已发布 Bundle 版本；尚未发布时为空串。
+        published_at:
+          type: [string, 'null']
+          format: date-time
+        dirty:
+          type: boolean
+          description: 控制面配置存在尚未发布的变更。
+    GatewayPolicyRevision:
+      type: object
+      required: [id, version, created_at]
+      properties:
+        id: { type: integer }
+        version: { type: string }
+        created_at: { type: string, format: date-time }
+    GatewayRequestLogIngestItem:
+      type: object
+      required: [request_id]
+      properties:
+        request_id: { type: string }
+        request: { type: string, description: 原始请求文本（加密存储）。 }
+        response: { type: string, description: 原始响应文本（加密存储）。 }
+        truncated: { type: boolean }
+        captured_at: { type: string, format: date-time }
     GatewayKey:
       type: object
       properties:
@@ -8844,6 +9081,10 @@ components:
               start_ms: { type: integer }
               duration_ms: { type: integer }
               status: { type: string }
+        findings:
+          type: array
+          description: 请求/响应方向的 DLP 检测摘要。
+          items: { $ref: '#/components/schemas/GatewayFindingSummary' }
     GatewayFinding:
       type: object
       required: [trace_id, direction, decision]

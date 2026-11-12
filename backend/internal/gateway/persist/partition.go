@@ -11,11 +11,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// ErrDefaultPartitionRows reports that gateway_traces_default already holds
-// rows for a day whose partition was requested. PostgreSQL rejects creating
-// that partition until the rows are moved, and the retention job refuses to
-// hide the condition: the caller must migrate the rows (in batches) and let
-// the next run create the partition.
+// ErrDefaultPartitionRows reports that gateway_traces_default holds rows for a
+// day whose partition was requested. PostgreSQL rejects creating that
+// partition until the rows are moved. EnsurePartitions drains the day as far
+// as its per-run budget allows before reporting the condition through
+// DefaultPartitionPendingError (see partition_backfill.go).
 var ErrDefaultPartitionRows = errors.New("gateway persist: default trace partition holds rows for the requested day")
 
 // tracePartitionName is the only partition name shape the retention job acts
@@ -28,12 +28,16 @@ var tracePartitionName = regexp.MustCompile(`^gateway_traces_(\d{8})$`)
 // the next daysAhead days. It is idempotent; concurrent API replicas may race
 // on CREATE TABLE and treat the losing duplicate-table error as success.
 //
+// A day whose rows already sit in the default partition cannot get a partition
+// (PostgreSQL would reject it). For those days the default partition is
+// drained first with a bounded backfill (see BackfillDefaultPartition); the
+// partition is only created once the day's rows are staged. If the per-run
+// budget is exhausted the day is reported through DefaultPartitionPendingError
+// with the remaining row count, and the next scheduled run continues.
+//
 // The migration function gateway_create_trace_partition executes unqualified
-// table names, so the call is made in a transaction whose search_path points
-// at the schema that actually holds gateway_traces (see the runbook). A day
-// whose rows already sit in the default partition cannot get a partition
-// (PostgreSQL would reject it); that day is skipped and reported through
-// ErrDefaultPartitionRows instead of failing silently.
+// table names, so calls are made in a transaction whose search_path points at
+// the schema that actually holds gateway_traces (see the runbook).
 func (p *Traces) EnsurePartitions(ctx context.Context, today time.Time, daysAhead int) error {
 	if daysAhead < 0 {
 		daysAhead = 0
@@ -48,7 +52,34 @@ func (p *Traces) EnsurePartitions(ctx context.Context, today time.Time, daysAhea
 	return errors.Join(errs...)
 }
 
+// ensurePartition creates the partition for one day, first draining rows that
+// already sit in the default partition: PostgreSQL refuses CREATE PARTITION
+// while such rows exist.
 func (p *Traces) ensurePartition(ctx context.Context, day time.Time) error {
+	pending, err := p.defaultDayRows(ctx, day)
+	if err != nil {
+		return err
+	}
+	if pending == 0 {
+		return p.createTracePartition(ctx, day)
+	}
+	res, err := p.BackfillDefaultPartition(ctx, day)
+	if err != nil {
+		remaining := res.Remaining
+		if n, cerr := p.defaultDayRows(ctx, day); cerr == nil && n > remaining {
+			remaining = n
+		}
+		return &DefaultPartitionPendingError{Day: traceDay(day), Remaining: remaining, Cause: err}
+	}
+	if !res.Complete {
+		return &DefaultPartitionPendingError{Day: traceDay(day), Remaining: res.Remaining}
+	}
+	return nil
+}
+
+// createTracePartition calls the migration's partition function inside a
+// transaction whose search_path targets the schema holding gateway_traces.
+func (p *Traces) createTracePartition(ctx context.Context, day time.Time) error {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -58,23 +89,6 @@ func (p *Traces) ensurePartition(ctx context.Context, day time.Time) error {
 	if err := setTraceSearchPath(ctx, tx); err != nil {
 		return err
 	}
-
-	var hasDefault bool
-	if err := tx.QueryRow(ctx, `SELECT to_regclass('gateway_traces_default') IS NOT NULL`).Scan(&hasDefault); err != nil {
-		return fmt.Errorf("检查默认分区: %w", err)
-	}
-	if hasDefault {
-		var pending int64
-		if err := tx.QueryRow(ctx, `
-SELECT count(*) FROM gateway_traces_default
-WHERE started_at >= $1::date AND started_at < $1::date + 1`, day).Scan(&pending); err != nil {
-			return fmt.Errorf("统计默认分区行数: %w", err)
-		}
-		if pending > 0 {
-			return fmt.Errorf("%w（%d 行）", ErrDefaultPartitionRows, pending)
-		}
-	}
-
 	if _, err := tx.Exec(ctx, `SELECT gateway_create_trace_partition($1)`, day); err != nil {
 		var pgErr *pgconn.PgError
 		// 42P07 duplicate_table: another replica created the same partition
