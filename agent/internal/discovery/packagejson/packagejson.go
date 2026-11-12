@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 )
 
@@ -51,16 +53,16 @@ func VersionFromBinary(binaryPath string) (version, manifestPath, reason string)
 // 用于 CLI 入口只是 dispatcher（例如 ~/.qoder/entry/qoder）或二进制不是符号链接
 // 的情况；找不到时返回原因。
 func VersionFromNodeModules(home string, packageNames ...string) (version, manifestPath, reason string) {
+	return versionFromNodeModulesAt(home, runtime.GOOS, packageNames...)
+}
+
+func versionFromNodeModulesAt(home, goos string, packageNames ...string) (version, manifestPath, reason string) {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	roots := []string{
-		filepath.Join(home, ".local", "lib", "node_modules"),
-		filepath.Join(home, ".npm-global", "lib", "node_modules"),
-		"/opt/homebrew/lib/node_modules",
-		"/usr/local/lib/node_modules",
-		"/usr/lib/node_modules",
-	}
+	// Windows 的全局 npm 安装不在 POSIX 前缀下；共享 execpaths 已按平台
+	// 枚举 AppData/nvm/pnpm/yarn 等根目录。
+	roots := execpaths.NodeModuleRoots(home, goos)
 	var reasons []string
 	for _, root := range roots {
 		for _, name := range packageNames {
