@@ -52,7 +52,11 @@ func (s *server) handleListDetectionFindings(w http.ResponseWriter, r *http.Requ
 		cursor := encodeDetectionFindingsCursor(page.Offset + page.Limit)
 		nextCursor = &cursor
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"findings": page.Items, "next_cursor": nextCursor})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"findings":    page.Items,
+		"next_cursor": nextCursor,
+		"metadata":    detection.Catalog(),
+	})
 }
 
 // parseDetectionFindingsLimit clamps the page size to 1..200; invalid or

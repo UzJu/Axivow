@@ -19,6 +19,7 @@ import { formatAlertTime, severityMeta } from '@/pages/runtime/alerts/model';
 import {
   type DetectionFindingList,
   type DetectionFindingQuery,
+  type DetectionMetadata,
   listDetectionFindings,
   type RuntimeDetectionFinding,
   triageDetectionFinding,
@@ -36,6 +37,7 @@ export type DetectionFindingsSummary = {
   findings: RuntimeDetectionFinding[];
   total?: number;
   hasMore: boolean;
+  metadata?: DetectionMetadata;
 };
 
 type Props = {
@@ -56,36 +58,40 @@ type Props = {
   bare?: boolean;
 };
 
-const verdictLabels: Record<string, { label: string; color: string }> = {
-  malicious: { label: '恶意', color: 'red' },
-  suspicious: { label: '可疑', color: 'orange' },
-  benign: { label: '未见风险', color: 'green' },
-  undetermined: { label: '无法确定', color: 'default' },
+/** 颜色是前端展示层；枚举值与标签由后端 metadata 提供。 */
+const verdictColors: Record<string, string> = {
+  malicious: 'red',
+  suspicious: 'orange',
+  benign: 'green',
+  undetermined: 'default',
 };
 
-const statusLabels: Record<string, { label: string; color: string }> = {
-  open: { label: '待复核', color: 'blue' },
-  needs_review: { label: '需人工复核', color: 'gold' },
-  confirmed: { label: '已确认', color: 'red' },
-  false_positive: { label: '误报', color: 'default' },
-  insufficient_context: { label: '覆盖不足', color: 'purple' },
-  conflict: { label: '结论冲突', color: 'volcano' },
+const statusColors: Record<string, string> = {
+  open: 'blue',
+  needs_review: 'gold',
+  confirmed: 'red',
+  false_positive: 'default',
+  insufficient_context: 'purple',
+  conflict: 'volcano',
 };
 
-const coverageLabels: Record<string, string> = {
-  complete: '完整',
-  partial: '部分缺失',
-  not_collected: '未采集',
-  not_supported: '产品不支持',
-};
+function optionLabel(
+  options: { value: string; label: string }[] | undefined,
+  value: string,
+) {
+  return options?.find((option) => option.value === value)?.label ?? value;
+}
 
 function evidenceCount(finding: RuntimeDetectionFinding) {
   return finding.evidence?.length ?? 0;
 }
 
-function coverageLabel(state?: string) {
+function coverageLabel(
+  state: string | undefined,
+  metadata?: DetectionMetadata,
+) {
   if (!state) return '未上报';
-  return coverageLabels[state] ?? state;
+  return optionLabel(metadata?.coverage_states, state);
 }
 
 /** 会话列用内部 Session UUID 下钻，与 trace 路由保持一致。 */
@@ -123,6 +129,7 @@ export default function DetectionFindings({
   const [nextCursor, setNextCursor] = useState<string>();
   const [cursorMode, setCursorMode] = useState(false);
   const [total, setTotal] = useState<number>();
+  const [metadata, setMetadata] = useState<DetectionMetadata>();
   const itemsRef = useRef<RuntimeDetectionFinding[]>([]);
   const nextCursorRef = useRef<string | undefined>(undefined);
   const requestId = useRef(0);
@@ -165,11 +172,13 @@ export default function DetectionFindings({
         nextCursorRef.current = next;
         setNextCursor(next);
         setTotal(result.total);
+        setMetadata(result.metadata);
         if (!append) setCursorMode(Boolean(next));
         onLoaded?.({
           findings: nextItems,
           total: result.total,
           hasMore: Boolean(next),
+          metadata: result.metadata,
         });
       } catch (cause) {
         if (id !== requestId.current) return;
@@ -277,20 +286,22 @@ export default function DetectionFindings({
     title: '结论',
     dataIndex: 'verdict',
     width: 96,
-    render: (value: string) => {
-      const meta = verdictLabels[value] ?? { label: value, color: 'default' };
-      return <Tag color={meta.color}>{meta.label}</Tag>;
-    },
+    render: (value: string) => (
+      <Tag color={verdictColors[value] ?? 'default'}>
+        {optionLabel(metadata?.verdicts, value)}
+      </Tag>
+    ),
   };
 
   const statusColumn = {
     title: '状态',
     dataIndex: 'status',
     width: 120,
-    render: (value: string) => {
-      const meta = statusLabels[value] ?? { label: value, color: 'default' };
-      return <Tag color={meta.color}>{meta.label}</Tag>;
-    },
+    render: (value: string) => (
+      <Tag color={statusColors[value] ?? 'default'}>
+        {optionLabel(metadata?.statuses, value)}
+      </Tag>
+    ),
   };
 
   const riskColumn = {
@@ -324,7 +335,7 @@ export default function DetectionFindings({
           <Tag
             color={state === 'complete' ? 'green' : state ? 'gold' : 'default'}
           >
-            {coverageLabel(state)}
+            {coverageLabel(state, metadata)}
           </Tag>
         </Tooltip>
       );
@@ -436,7 +447,9 @@ export default function DetectionFindings({
             ) : null}
             <Space wrap>
               <Tag>家族：{finding.family_label || finding.family}</Tag>
-              <Tag>覆盖：{coverageLabel(finding.coverage?.state)}</Tag>
+              <Tag>
+                覆盖：{coverageLabel(finding.coverage?.state, metadata)}
+              </Tag>
               <Tag>置信度：{Math.round((finding.confidence ?? 0) * 100)}%</Tag>
               <Tag>版本：{finding.version}</Tag>
             </Space>

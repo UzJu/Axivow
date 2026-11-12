@@ -1,55 +1,14 @@
-import {
-  ExperimentOutlined,
-  ReloadOutlined,
-  SafetyCertificateOutlined,
-} from '@ant-design/icons';
+import { ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { useModel, useSearchParams } from '@umijs/max';
 import { Alert, Button, Input, Select, Space } from 'antd';
 import { useCallback, useState } from 'react';
-import {
-  SectionCard,
-  SecurityPage,
-  StatStrip,
-} from '@/components/SecurityPage';
+import { SectionCard, StatStrip } from '@/components/SecurityPage';
 import DetectionFindings, {
   type DetectionFindingsFilters,
   type DetectionFindingsSummary,
 } from '../detection-findings';
 
 const PAGE_SIZE = 20;
-
-const familyOptions = [
-  { value: 'prompt_injection', label: '提示词注入' },
-  { value: 'tool_abuse', label: '工具滥用' },
-  { value: 'data_exfiltration', label: '数据外泄' },
-  { value: 'credential_access', label: '凭据访问' },
-  { value: 'memory_poisoning', label: '记忆投毒' },
-  { value: 'delegation_abuse', label: '委派滥用' },
-  { value: 'policy_evasion', label: '策略规避' },
-];
-
-const verdictOptions = [
-  { value: 'malicious', label: '恶意' },
-  { value: 'suspicious', label: '可疑' },
-  { value: 'benign', label: '未见风险' },
-  { value: 'undetermined', label: '无法确定' },
-];
-
-const statusOptions = [
-  { value: 'open', label: '待复核' },
-  { value: 'needs_review', label: '需人工复核' },
-  { value: 'confirmed', label: '已确认' },
-  { value: 'false_positive', label: '误报' },
-  { value: 'insufficient_context', label: '覆盖不足' },
-  { value: 'conflict', label: '结论冲突' },
-];
-
-const coverageOptions = [
-  { value: 'complete', label: '完整' },
-  { value: 'partial', label: '部分缺失' },
-  { value: 'not_collected', label: '未采集' },
-  { value: 'not_supported', label: '产品不支持' },
-];
 
 const emptySummary: DetectionFindingsSummary = {
   findings: [],
@@ -61,46 +20,70 @@ function positiveNumber(value: string | null, fallback: number) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+type Props = {
+  /** 外层刷新按钮递增该值以重新加载；告警页与检测结论共享页面头部。 */
+  refreshKey?: number;
+  onRefresh?: () => void;
+  /**
+   * URL 参数前缀。检测结论与告警共用同一页面，status/page/q 等键必须
+   * 命名空间隔离，否则切换视图会互相覆盖筛选条件。
+   */
+  paramPrefix?: string;
+};
+
 /**
- * 检测结论全局入口：跨会话查看家族级 AI findings，按家族、结论、状态、
- * 覆盖与关键词筛选，并支持确认/误报。筛选与分页写入 URL，刷新或分享可还原。
- * 后端权限仍要求 runtime:judgment_read；本页只负责给出清晰的无权限提示。
+ * 运行时告警页的“检测结论”视图：跨会话查看家族级 AI findings，按家族、
+ * 结论、状态、覆盖与关键词筛选，并支持确认/误报。后端权限仍要求
+ * runtime:judgment_read；本视图只负责给出清晰的无权限提示。
  */
-export default function DetectionFindingsPage() {
+export default function RuntimeDetectionFindingsView({
+  refreshKey = 0,
+  onRefresh,
+  paramPrefix = '',
+}: Props) {
   const { initialState } = useModel('@@initialState');
   const permissions = initialState?.currentUser?.permissions ?? [];
   const canRead = permissions.includes('runtime:judgment_read');
   const canTriage = permissions.includes('runtime:triage');
   const [searchParams, setSearchParams] = useSearchParams();
 
+  const paramName = useCallback(
+    (key: string) => `${paramPrefix}${key}`,
+    [paramPrefix],
+  );
+  const readParam = useCallback(
+    (key: string) => searchParams.get(paramName(key)) ?? undefined,
+    [paramName, searchParams],
+  );
+
   const [filters, setFilters] = useState<DetectionFindingsFilters>(() => ({
-    family: searchParams.get('family') ?? undefined,
-    verdict: searchParams.get('verdict') ?? undefined,
-    status: searchParams.get('status') ?? undefined,
-    coverage_state: searchParams.get('coverage_state') ?? undefined,
-    q: searchParams.get('q') ?? undefined,
+    family: readParam('family'),
+    verdict: readParam('verdict'),
+    status: readParam('status'),
+    coverage_state: readParam('coverage_state'),
+    q: readParam('q'),
   }));
-  const [qDraft, setQDraft] = useState(() => searchParams.get('q') ?? '');
+  const [qDraft, setQDraft] = useState(() => readParam('q') ?? '');
   const [page, setPage] = useState(() =>
-    positiveNumber(searchParams.get('page'), 1),
+    positiveNumber(readParam('page') ?? null, 1),
   );
   const [pageSize, setPageSize] = useState(() =>
-    positiveNumber(searchParams.get('page_size'), PAGE_SIZE),
+    positiveNumber(readParam('page_size') ?? null, PAGE_SIZE),
   );
   const [summary, setSummary] =
     useState<DetectionFindingsSummary>(emptySummary);
-  const [refreshKey, setRefreshKey] = useState(0);
 
   const syncQuery = useCallback(
     (patch: Record<string, string | number | undefined>) => {
       const next = new URLSearchParams(searchParams);
       for (const [key, value] of Object.entries(patch)) {
-        if (value === undefined || value === '') next.delete(key);
-        else next.set(key, String(value));
+        const name = paramName(key);
+        if (value === undefined || value === '') next.delete(name);
+        else next.set(name, String(value));
       }
       setSearchParams(next, { replace: true });
     },
-    [searchParams, setSearchParams],
+    [paramName, searchParams, setSearchParams],
   );
 
   const updateFilter = (
@@ -161,6 +144,7 @@ export default function DetectionFindingsPage() {
     filters.q,
   ].filter(Boolean).length;
   const findings = summary.findings;
+  const metadata = summary.metadata;
   const malicious = findings.filter(
     (item) => item.verdict === 'malicious',
   ).length;
@@ -173,19 +157,7 @@ export default function DetectionFindingsPage() {
   }).length;
 
   return (
-    <SecurityPage
-      icon={<ExperimentOutlined />}
-      title="检测结论"
-      subtitle="跨会话审查家族级 AI 检测结论、覆盖范围与原始证据。空结果不代表安全。"
-      actions={
-        <Button
-          icon={<ReloadOutlined />}
-          onClick={() => setRefreshKey((value) => value + 1)}
-        >
-          刷新
-        </Button>
-      }
-    >
+    <>
       <StatStrip
         items={[
           {
@@ -228,12 +200,12 @@ export default function DetectionFindingsPage() {
 
       <SectionCard
         title="检测结论列表"
-        subtitle={`筛选结果按家族、结论、状态与覆盖展示${activeFilters > 0 ? ` · ${activeFilters} 个筛选条件` : ''}`}
+        subtitle={`跨会话审查家族级检测结论、覆盖范围与原始证据；空结果不代表安全${activeFilters > 0 ? ` · ${activeFilters} 个筛选条件` : ''}`}
         extra={
           <Button
             size="small"
             icon={<ReloadOutlined />}
-            onClick={() => setRefreshKey((value) => value + 1)}
+            onClick={() => onRefresh?.()}
           >
             刷新
           </Button>
@@ -256,7 +228,7 @@ export default function DetectionFindingsPage() {
             placeholder="全部家族"
             value={filters.family}
             onChange={(value) => updateFilter('family', value)}
-            options={familyOptions}
+            options={metadata?.families}
             style={{ width: 150 }}
           />
           <Select
@@ -265,7 +237,7 @@ export default function DetectionFindingsPage() {
             placeholder="全部结论"
             value={filters.verdict}
             onChange={(value) => updateFilter('verdict', value)}
-            options={verdictOptions}
+            options={metadata?.verdicts}
             style={{ width: 140 }}
           />
           <Select
@@ -274,7 +246,7 @@ export default function DetectionFindingsPage() {
             placeholder="全部状态"
             value={filters.status}
             onChange={(value) => updateFilter('status', value)}
-            options={statusOptions}
+            options={metadata?.statuses}
             style={{ width: 150 }}
           />
           <Select
@@ -283,7 +255,7 @@ export default function DetectionFindingsPage() {
             placeholder="全部覆盖"
             value={filters.coverage_state}
             onChange={(value) => updateFilter('coverage_state', value)}
-            options={coverageOptions}
+            options={metadata?.coverage_states}
             style={{ width: 140 }}
           />
           {activeFilters > 0 ? (
@@ -313,6 +285,6 @@ export default function DetectionFindingsPage() {
           />
         )}
       </SectionCard>
-    </SecurityPage>
+    </>
   );
 }
