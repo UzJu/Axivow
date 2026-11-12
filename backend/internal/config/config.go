@@ -160,6 +160,19 @@ type GatewayControl struct {
 	// gateway trace bodies are kept. Zero means the default; the API purges
 	// expired rows hourly.
 	TraceContentRetentionDays int `yaml:"trace_content_retention_days"`
+	// RequestLogRetentionDays bounds how long sealed raw request/response
+	// records (gateway_request_logs) are kept. Zero means the default; the API
+	// purges expired rows hourly in bounded batches.
+	RequestLogRetentionDays int `yaml:"request_log_retention_days"`
+	// AuditRetentionDays bounds how long gateway audit records (gateway_audit)
+	// are kept. Zero means the default; the same hourly purge job removes
+	// expired rows per organization.
+	AuditRetentionDays int `yaml:"audit_retention_days"`
+	// TraceRetentionDays bounds how long gateway trace metadata
+	// (gateway_traces, partitioned by day) is kept. Whole expired daily
+	// partitions are dropped; captured bodies keep their separate
+	// trace_content_retention_days schedule.
+	TraceRetentionDays int `yaml:"trace_retention_days"`
 }
 
 // PolicySigning points at the ed25519 key used to sign policy snapshots.
@@ -256,11 +269,24 @@ const (
 	maxAgentSweepSeconds            = 3600
 )
 
-// Gateway 捕获正文的默认保留期（计划假设 7 天）；范围限制为 1–365 天。
+// Gateway 保留期默认值与范围。捕获正文默认 7 天；请求记录与正文共用
+// 7 天口径；审计与 trace 元数据默认 90 天。
 const (
 	defaultGatewayTraceContentRetentionDays = 7
 	minGatewayTraceContentRetentionDays     = 1
 	maxGatewayTraceContentRetentionDays     = 365
+
+	defaultGatewayRequestLogRetentionDays = 7
+	minGatewayRequestLogRetentionDays     = 1
+	maxGatewayRequestLogRetentionDays     = 365
+
+	defaultGatewayAuditRetentionDays = 90
+	minGatewayAuditRetentionDays     = 1
+	maxGatewayAuditRetentionDays     = 3650
+
+	defaultGatewayTraceRetentionDays = 90
+	minGatewayTraceRetentionDays     = 1
+	maxGatewayTraceRetentionDays     = 3650
 )
 
 // OfflineAfter 返回离线判定阈值。
@@ -326,6 +352,15 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Gateway.TraceContentRetentionDays == 0 {
 		c.Gateway.TraceContentRetentionDays = defaultGatewayTraceContentRetentionDays
+	}
+	if c.Gateway.RequestLogRetentionDays == 0 {
+		c.Gateway.RequestLogRetentionDays = defaultGatewayRequestLogRetentionDays
+	}
+	if c.Gateway.AuditRetentionDays == 0 {
+		c.Gateway.AuditRetentionDays = defaultGatewayAuditRetentionDays
+	}
+	if c.Gateway.TraceRetentionDays == 0 {
+		c.Gateway.TraceRetentionDays = defaultGatewayTraceRetentionDays
 	}
 	c.applyAssessmentAutoDefaults()
 }
@@ -516,6 +551,21 @@ func (c Config) validate(path string) error {
 		c.Gateway.TraceContentRetentionDays > maxGatewayTraceContentRetentionDays {
 		return fmt.Errorf("配置文件 %q 的 gateway.trace_content_retention_days 必须在 %d 到 %d 之间",
 			path, minGatewayTraceContentRetentionDays, maxGatewayTraceContentRetentionDays)
+	}
+	if c.Gateway.RequestLogRetentionDays < minGatewayRequestLogRetentionDays ||
+		c.Gateway.RequestLogRetentionDays > maxGatewayRequestLogRetentionDays {
+		return fmt.Errorf("配置文件 %q 的 gateway.request_log_retention_days 必须在 %d 到 %d 之间",
+			path, minGatewayRequestLogRetentionDays, maxGatewayRequestLogRetentionDays)
+	}
+	if c.Gateway.AuditRetentionDays < minGatewayAuditRetentionDays ||
+		c.Gateway.AuditRetentionDays > maxGatewayAuditRetentionDays {
+		return fmt.Errorf("配置文件 %q 的 gateway.audit_retention_days 必须在 %d 到 %d 之间",
+			path, minGatewayAuditRetentionDays, maxGatewayAuditRetentionDays)
+	}
+	if c.Gateway.TraceRetentionDays < minGatewayTraceRetentionDays ||
+		c.Gateway.TraceRetentionDays > maxGatewayTraceRetentionDays {
+		return fmt.Errorf("配置文件 %q 的 gateway.trace_retention_days 必须在 %d 到 %d 之间",
+			path, minGatewayTraceRetentionDays, maxGatewayTraceRetentionDays)
 	}
 	if c.Audit.ExportDir != "" && !filepath.IsAbs(c.Audit.ExportDir) {
 		return fmt.Errorf("配置文件 %q 的 audit.export_dir 必须是绝对路径", path)

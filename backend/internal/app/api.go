@@ -171,24 +171,33 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	gwTraces := persist.NewTraces(store.Pool())
 	gwStore.SetTraces(gwTraces)
 	gwStore.SetContentStore(gwTraces)
-	gwStore.SetRequestLogStore(persist.NewRequestLogs(store.Pool()))
+	gwRequestLogs := persist.NewRequestLogs(store.Pool())
+	gwStore.SetRequestLogStore(gwRequestLogs)
+	gwAuditLogs := persist.NewAuditLogs(store.Pool())
 	gwStore.SetEventWriter(persist.NewEvents(store.Pool()))
 	gwStore.SetCredentialStore(gwPG)
 	organizationID := ""
 	if org, err := store.GetOrganization(ctx); err == nil {
 		organizationID = org.ID
 		gwStore.SetOrganizationID(org.ID)
+		gwAuditLogs.SetOrganizationID(org.ID)
 	} else {
 		logger.Warn("读取组织失败，Gateway 数据不可用", "error", err)
 	}
 	if err := gwStore.LoadKeys(ctx); err != nil {
 		logger.Warn("加载 Gateway 虚拟 Key 失败", "error", err)
 	}
-	// Captured gateway bodies are encrypted at rest and expire on a fixed
-	// schedule; the purge job runs for the lifetime of the API process.
+	// Captured gateway bodies, request logs and audit rows expire on a fixed
+	// schedule; the purge jobs run for the lifetime of the API process. Trace
+	// metadata is partitioned by day and keeps its own create/drop schedule.
 	purgeCtx, stopPurge := context.WithCancel(ctx)
 	defer stopPurge()
-	go runContentPurger(purgeCtx, logger, gwTraces, time.Duration(cfg.Gateway.TraceContentRetentionDays)*24*time.Hour)
+	go runGatewayRetention(purgeCtx, logger, []retentionJob{
+		{name: "trace content", retention: retentionDuration(cfg.Gateway.TraceContentRetentionDays), purge: gwTraces.PurgeContent},
+		{name: "request log", retention: retentionDuration(cfg.Gateway.RequestLogRetentionDays), purge: gwRequestLogs.Purge},
+		{name: "audit", retention: retentionDuration(cfg.Gateway.AuditRetentionDays), purge: gwAuditLogs.Purge},
+	})
+	go runTracePartitionKeeper(purgeCtx, logger, gwTraces, tracePartitionDaysAhead, retentionDuration(cfg.Gateway.TraceRetentionDays))
 	if cfg.Gateway.KEKPath != "" {
 		kek, err := upstream.LoadKEK(cfg.Gateway.KEKPath)
 		if err != nil {
@@ -486,36 +495,42 @@ func runOfflineSweeper(ctx context.Context, logger *slog.Logger, store offlineSw
 	}
 }
 
-// contentPurger is the trace-content retention capability needed by the API
-// process, kept as an interface so it can be faked in tests.
-type contentPurger interface {
-	PurgeContent(ctx context.Context, before time.Time) (int64, error)
+// retentionJob is one gateway retention capability run by runGatewayRetention.
+// purge deletes rows older than its before argument for the bound
+// organization and returns the number of rows removed.
+type retentionJob struct {
+	name      string
+	retention time.Duration
+	purge     func(ctx context.Context, before time.Time) (int64, error)
 }
 
-// runContentPurger deletes expired gateway trace bodies once at startup and
-// then hourly. The retention comes from gateway.trace_content_retention_days;
-// ctx cancellation stops the loop.
-func runContentPurger(ctx context.Context, logger *slog.Logger, purger contentPurger, retention time.Duration) {
+// runGatewayRetention runs every gateway retention job once at startup and
+// then hourly. Retentions come from the gateway.*_retention_days settings; ctx
+// cancellation stops the loop. A zero retention keeps the historical 7-day
+// fallback instead of deleting everything.
+func runGatewayRetention(ctx context.Context, logger *slog.Logger, jobs []retentionJob) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if retention <= 0 {
-		retention = 7 * 24 * time.Hour
-	}
-	purge := func() {
-		n, err := purger.PurgeContent(ctx, time.Now().UTC().Add(-retention))
-		if err != nil {
-			if ctx.Err() == nil {
-				logger.Warn("Gateway trace content 清理失败", "error", err)
+	run := func() {
+		for _, job := range jobs {
+			retention := job.retention
+			if retention <= 0 {
+				retention = 7 * 24 * time.Hour
 			}
-			return
-		}
-		if n > 0 {
-			logger.Info("Gateway trace content 已清理",
-				"rows", n, "retention", retention.String())
+			n, err := job.purge(ctx, time.Now().UTC().Add(-retention))
+			if err != nil {
+				if ctx.Err() == nil {
+					logger.Warn("Gateway 保留期清理失败", "job", job.name, "error", err)
+				}
+				continue
+			}
+			if n > 0 {
+				logger.Info("Gateway 保留期清理完成", "job", job.name, "rows", n, "retention", retention.String())
+			}
 		}
 	}
-	purge()
+	run()
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
@@ -523,9 +538,69 @@ func runContentPurger(ctx context.Context, logger *slog.Logger, purger contentPu
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			purge()
+			run()
 		}
 	}
+}
+
+// tracePartitionDaysAhead keeps a week of future daily partitions prepared so
+// an API outage over a weekend does not push writes into the default
+// partition.
+const tracePartitionDaysAhead = 7
+
+// tracePartitionMaintainer is the partition capability needed by the API
+// process, kept as an interface so it can be faked in tests.
+type tracePartitionMaintainer interface {
+	EnsurePartitions(ctx context.Context, today time.Time, daysAhead int) error
+	DropExpiredPartitions(ctx context.Context, before time.Time) ([]string, error)
+}
+
+// runTracePartitionKeeper creates missing trace partitions and drops expired
+// ones once at startup and then daily. Failures are logged (never swallowed):
+// rows that cannot get a partition fall into the default partition, and a day
+// whose rows already sit in the default partition is reported instead of
+// being silently skipped. ctx cancellation stops the loop.
+func runTracePartitionKeeper(ctx context.Context, logger *slog.Logger, partitions tracePartitionMaintainer, daysAhead int, retention time.Duration) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if retention <= 0 {
+		retention = 90 * 24 * time.Hour
+	}
+	maintain := func() {
+		now := time.Now().UTC()
+		if err := partitions.EnsurePartitions(ctx, now, daysAhead); err != nil {
+			if ctx.Err() == nil {
+				logger.Error("Gateway trace 分区创建失败，相关日期的数据可能落入默认分区", "error", err)
+			}
+		}
+		dropped, err := partitions.DropExpiredPartitions(ctx, now.Add(-retention))
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Error("Gateway trace 过期分区删除失败", "error", err, "dropped", dropped)
+			}
+			return
+		}
+		if len(dropped) > 0 {
+			logger.Info("Gateway trace 过期分区已删除", "partitions", dropped, "retention", retention.String())
+		}
+	}
+	maintain()
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			maintain()
+		}
+	}
+}
+
+// retentionDuration converts a validated day count into a purge window.
+func retentionDuration(days int) time.Duration {
+	return time.Duration(days) * 24 * time.Hour
 }
 
 // portOf returns the numeric port of a validated host:port address.

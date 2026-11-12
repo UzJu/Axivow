@@ -95,6 +95,10 @@ var (
 	// ErrOrganizationMismatch reports that a write targeted a record owned by a
 	// different organization.
 	ErrOrganizationMismatch = errors.New("organization mismatch")
+	// ErrBlockRequiresStrictStreaming reports a bundle whose response block
+	// rules cannot be enforced because at least one route streams without the
+	// strict buffering profile.
+	ErrBlockRequiresStrictStreaming = errors.New("block rule requires strict streamingProfile on all routes")
 )
 
 // OrganizationScoped is implemented by persistence adapters that keep
@@ -399,6 +403,26 @@ func (s *Store) Publish(sig Signer, ttl time.Duration) (Revision, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Response block rules can only be enforced on strict routes, where the
+	// whole response is buffered before any byte reaches the client. Reject the
+	// publish instead of shipping a bundle that would silently stream past a
+	// block rule.
+	if len(s.rules) > 0 {
+		c, err := inspect.Compile(s.detectors, s.rules)
+		if err != nil {
+			return Revision{}, err
+		}
+		if c.HasBlock("response") {
+			for _, route := range s.routes {
+				if route.StreamingProfile != "strict" {
+					return Revision{}, fmt.Errorf("%w: route %s%s has streamingProfile %q",
+						ErrBlockRequiresStrictStreaming,
+						strings.Join(route.Hosts, ","), strings.Join(route.Paths, ","),
+						route.StreamingProfile)
+				}
+			}
+		}
+	}
 	next := s.version + 1
 	keys := make([]policy.Key, 0, len(s.keys))
 	for _, k := range s.keys {

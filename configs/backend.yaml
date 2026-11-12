@@ -83,6 +83,16 @@ gateway:
   # Gateway 捕获正文（已脱敏、信封加密）的保留天数，1–365，默认 7。
   # Backend 启动时清理一次，之后每小时清理过期正文。
   trace_content_retention_days: 7
+  # Gateway 请求原文记录（gateway_request_logs，已信封加密）的保留天数，
+  # 1–365，默认 7。启动时清理一次，之后每小时按组织分批删除过期行。
+  request_log_retention_days: 7
+  # Gateway 审计记录（gateway_audit）的保留天数，1–3650，默认 90。
+  # 同一小时级清理任务按组织分批删除过期行。
+  audit_retention_days: 90
+  # Gateway trace 元数据（gateway_traces 按天分区）的保留天数，1–3650，
+  # 默认 90。到期分区整表 DROP；捕获正文仍按 trace_content_retention_days
+  # 单独清理。分区创建/删除由 Backend 启动时及每 24 小时执行。
+  trace_retention_days: 90
 
 dlp:
   # 高风险：开启后 Agent 会把每个命中分类的首个原文样本（最多 512 字节）

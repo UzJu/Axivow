@@ -230,9 +230,9 @@ func TestHandlerReusesContextRoute(t *testing.T) {
 	// ok=false proves the route comes from the context, not from Match.
 	m := &countingMatcher{ok: false}
 	strictCalled := false
-	opts := Options{Strict: func(body []byte) ([]byte, error) {
+	opts := Options{Strict: func(body []byte) ([]byte, bool, error) {
 		strictCalled = true
-		return append(body, '!'), nil
+		return append(body, '!'), false, nil
 	}}
 	h := HandlerWithOptions(m, func(string) (*url.URL, bool) { return u, true }, NewTransport(config.Timeouts{}, config.Limits{}), opts)
 

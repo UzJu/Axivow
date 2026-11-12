@@ -165,18 +165,33 @@ func run() error {
 			log.Error("bundle routes invalid", "error", err)
 			return false
 		}
-		dr.set(r)
-		if verifier != nil {
-			verifier.SetKeys(b.Keys)
-		}
+		var compiled *inspect.Compiled
 		if len(b.Rules) > 0 {
-			c, err := inspect.Compile(b.Detectors, b.Rules)
+			compiled, err = inspect.Compile(b.Detectors, b.Rules)
 			if err != nil {
 				log.Error("bundle rules invalid", "error", err)
 				return false
 			}
-			inspector.SetCompiled(c)
+			// Response block rules can only be enforced when every route buffers
+			// the whole response; otherwise the stream would be replayed after a
+			// block decision. Reject the bundle and keep the previous one.
+			if compiled.HasBlock("response") {
+				for _, route := range b.Routes {
+					if route.StreamingProfile != "strict" {
+						log.Error("bundle rejected: response block rules require strict streamingProfile on every route",
+							"hosts", route.Hosts, "paths", route.Paths, "streaming_profile", route.StreamingProfile)
+						return false
+					}
+				}
+			}
 		}
+		// Commit only after the whole bundle validated, so a rejected bundle
+		// leaves routes, keys and rules on the previous revision.
+		dr.set(r)
+		if verifier != nil {
+			verifier.SetKeys(b.Keys)
+		}
+		inspector.SetCompiled(compiled)
 		return true
 	}
 
@@ -379,13 +394,24 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 			}
 		}
 		opts.StrictMax = cfg.Limits.MaxStrictBufferBytes
-		opts.Strict = func(body []byte) ([]byte, error) {
+		opts.ResponsePolicy = inspector.Compiled().HasResponseRules("response")
+		opts.Strict = func(body []byte) ([]byte, bool, error) {
 			c := inspector.Compiled()
 			if c == nil {
-				return body, nil
+				return body, false, nil
 			}
 			text := string(body)
-			return []byte(c.Redact(text, c.ScanText(text, "response"))), nil
+			hits := c.ScanText(text, "response")
+			blocked := false
+			for _, h := range hits {
+				// Observe-mode block rules only report would_block; only an
+				// enforceable block may reject the buffered response.
+				if c.EffectiveAction(h.RuleID) == "block" {
+					blocked = true
+					break
+				}
+			}
+			return []byte(c.Redact(text, hits)), blocked, nil
 		}
 	}
 	gateway := proxy.HandlerWithOptions(dr, resolve, tr, opts)
