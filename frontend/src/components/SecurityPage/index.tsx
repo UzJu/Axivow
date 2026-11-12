@@ -283,12 +283,42 @@ function joinClass(...names: Array<string | false | null | undefined>) {
   return names.filter(Boolean).join(' ');
 }
 
-export type SecurityPageProps = {
+export type PageHeadingProps = {
   icon: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
   meta?: ReactNode;
   actions?: ReactNode;
+};
+
+/**
+ * 页头只负责标题区本身，不含页面容器。需要容器（间距、底部留白）时用
+ * SecurityPage；只想要这一行页头时直接使用 PageHeading。
+ */
+export function PageHeading({ icon, title, subtitle, meta, actions }: PageHeadingProps) {
+  const { styles } = useStyles();
+  return (
+    <header className={styles.header}>
+      <div className={styles.headerMain}>
+        <span className={styles.headerIcon} aria-hidden>
+          {icon}
+        </span>
+        <div className={styles.headerText}>
+          <h1 className={styles.title}>{title}</h1>
+          {subtitle ? <div className={styles.subtitle}>{subtitle}</div> : null}
+        </div>
+      </div>
+      {meta || actions ? (
+        <div className={styles.headerAside}>
+          {meta ? <div className={styles.meta}>{meta}</div> : null}
+          {actions ? <div className={styles.actions}>{actions}</div> : null}
+        </div>
+      ) : null}
+    </header>
+  );
+}
+
+export type SecurityPageProps = PageHeadingProps & {
   children?: ReactNode;
 };
 
@@ -303,25 +333,13 @@ export function SecurityPage({
   const { styles } = useStyles();
   return (
     <div className={styles.page}>
-      <header className={styles.header}>
-        <div className={styles.headerMain}>
-          <span className={styles.headerIcon} aria-hidden>
-            {icon}
-          </span>
-          <div className={styles.headerText}>
-            <h1 className={styles.title}>{title}</h1>
-            {subtitle ? (
-              <div className={styles.subtitle}>{subtitle}</div>
-            ) : null}
-          </div>
-        </div>
-        {meta || actions ? (
-          <div className={styles.headerAside}>
-            {meta ? <div className={styles.meta}>{meta}</div> : null}
-            {actions ? <div className={styles.actions}>{actions}</div> : null}
-          </div>
-        ) : null}
-      </header>
+      <PageHeading
+        icon={icon}
+        title={title}
+        subtitle={subtitle}
+        meta={meta}
+        actions={actions}
+      />
       {children}
     </div>
   );
