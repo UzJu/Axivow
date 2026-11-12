@@ -46,6 +46,19 @@ export type RuntimeDetectionFinding = {
 export type RuntimeDetectionVerdict = RuntimeDetectionFinding['verdict'];
 export type RuntimeDetectionStatus = RuntimeDetectionFinding['status'];
 
+/** 后端拥有的检测枚举标签；前端不得硬编码家族、结论或状态语义。 */
+export type DetectionLabelOption = {
+  value: string;
+  label: string;
+};
+
+export type DetectionMetadata = {
+  families: DetectionLabelOption[];
+  verdicts: DetectionLabelOption[];
+  statuses: DetectionLabelOption[];
+  coverage_states: DetectionLabelOption[];
+};
+
 /**
  * 全局检测结论查询。
  *
@@ -73,6 +86,8 @@ export type DetectionFindingList = {
   total?: number;
   limit?: number;
   offset?: number;
+  /** 后端拥有的筛选枚举与显示标签。 */
+  metadata?: DetectionMetadata;
 };
 
 export function listDetectionFindings(params?: DetectionFindingQuery) {

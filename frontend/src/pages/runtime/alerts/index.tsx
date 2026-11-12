@@ -19,7 +19,9 @@ import {
   Button,
   Dropdown,
   Input,
+  Segmented,
   Select,
+  Space,
   Tag,
   Tooltip,
   Typography,
@@ -37,6 +39,7 @@ import {
   triageRuntimeAlert,
 } from '@/services/axivow/alerts';
 import AlertDetailDrawer from './detail-drawer';
+import RuntimeDetectionFindingsView from './findings-view';
 import { JudgmentTag } from './judgment-ui';
 import {
   agentProductLabel,
@@ -89,6 +92,8 @@ export default function RuntimeAlertsPage() {
   const canReadJudgment = permissions.includes('runtime:judgment_read');
   const { message, modal } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
+  const view = searchParams.get('view') === 'findings' ? 'findings' : 'alerts';
+  const [findingsRefreshKey, setFindingsRefreshKey] = useState(0);
 
   const [items, setItems] = useState<RuntimeAlert[]>([]);
   const [total, setTotal] = useState(0);
@@ -189,8 +194,8 @@ export default function RuntimeAlertsPage() {
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (view === 'alerts') void load();
+  }, [load, view]);
 
   useEffect(() => {
     setSelectedIds([]);
@@ -203,6 +208,21 @@ export default function RuntimeAlertsPage() {
   const refresh = () => {
     void load();
     void loadEndpoints();
+  };
+
+  /** 告警与检测结论共用页面头部，切换时清空不再适用的抽屉与筛选语义。 */
+  const changeView = (next: string | number) => {
+    const nextView = next === 'findings' ? 'findings' : 'alerts';
+    if (nextView === 'findings') setSelected(null);
+    syncQuery({ view: nextView === 'findings' ? 'findings' : undefined });
+  };
+
+  const refreshActiveView = () => {
+    if (view === 'findings') {
+      setFindingsRefreshKey((value) => value + 1);
+      return;
+    }
+    refresh();
   };
 
   const handleUpdated = (updated: RuntimeAlert) => {
@@ -479,222 +499,254 @@ export default function RuntimeAlertsPage() {
       title="运行时告警"
       subtitle="聚焦风险、核查执行证据，并沿会话上下文完成调查与处置。"
       actions={
-        <Button icon={<ReloadOutlined />} loading={loading} onClick={refresh}>
-          刷新
-        </Button>
+        <Space size={8}>
+          <Segmented
+            value={view}
+            onChange={changeView}
+            options={[
+              { label: '告警', value: 'alerts' },
+              { label: '检测结论', value: 'findings' },
+            ]}
+          />
+          <Button
+            icon={<ReloadOutlined />}
+            loading={view === 'alerts' && loading}
+            onClick={refreshActiveView}
+          >
+            刷新
+          </Button>
+        </Space>
       }
     >
-      <StatStrip
-        loading={loading}
-        items={[
-          { key: 'total', label: '筛选结果 · 告警总数', value: total },
-          {
-            key: 'open',
-            label: '本页 · 待处理',
-            value: items.filter((item) => item.status === 'open').length,
-          },
-          {
-            key: 'severe',
-            label: '本页 · 高危 / 严重',
-            value: items.filter((item) =>
-              ['high', 'critical'].includes(item.severity),
-            ).length,
-          },
-          {
-            key: 'endpoints',
-            label: '本页 · 关联端点',
-            value: new Set(
-              items
-                .map((item) => scopeValue(item.scope, 'endpoint_id'))
-                .filter(Boolean),
-            ).size,
-          },
-        ]}
-      />
-      {error ? (
-        <Alert
-          type="error"
-          showIcon
-          title="无法加载运行时告警"
-          description={error}
-          action={
-            <Button size="small" onClick={refresh}>
-              重试
-            </Button>
-          }
-        />
-      ) : null}
-
-      <div className="alerts-table">
-        <ProTable<RuntimeAlert>
-          headerTitle="告警队列"
-          size="small"
-          rowClassName={(record) =>
-            record.alert_id === selected?.alert_id
-              ? 'alerts-page__selected'
-              : ''
-          }
-          rowKey="alert_id"
-          rowSelection={
-            canTriage
-              ? {
-                  selectedRowKeys: selectedIds,
-                  onChange: (keys) => setSelectedIds(keys.map(String)),
-                }
-              : undefined
-          }
-          search={false}
-          options={{ reload: false, density: false, setting: false }}
-          loading={loading}
-          dataSource={items}
-          columns={columns}
-          scroll={{ x: canReadJudgment ? 1014 : 904 }}
-          tableLayout="fixed"
-          toolBarRender={() => [
-            canTriage && selectedIds.length > 0 ? (
-              <Dropdown key="bulk" menu={bulkTriageMenu} trigger={['click']}>
-                <Button type="primary" ghost>
-                  批量处置（{selectedIds.length}）
+      {view === 'alerts' ? (
+        <>
+          <StatStrip
+            loading={loading}
+            items={[
+              { key: 'total', label: '筛选结果 · 告警总数', value: total },
+              {
+                key: 'open',
+                label: '本页 · 待处理',
+                value: items.filter((item) => item.status === 'open').length,
+              },
+              {
+                key: 'severe',
+                label: '本页 · 高危 / 严重',
+                value: items.filter((item) =>
+                  ['high', 'critical'].includes(item.severity),
+                ).length,
+              },
+              {
+                key: 'endpoints',
+                label: '本页 · 关联端点',
+                value: new Set(
+                  items
+                    .map((item) => scopeValue(item.scope, 'endpoint_id'))
+                    .filter(Boolean),
+                ).size,
+              },
+            ]}
+          />
+          {error ? (
+            <Alert
+              type="error"
+              showIcon
+              title="无法加载运行时告警"
+              description={error}
+              action={
+                <Button size="small" onClick={refresh}>
+                  重试
                 </Button>
-              </Dropdown>
-            ) : null,
-            <Input.Search
-              key="q"
-              aria-label="搜索告警"
-              allowClear
-              placeholder="搜索告警名称、原因或证据"
-              enterButton="搜索"
-              value={qDraft}
-              onChange={(event) => setQDraft(event.target.value)}
-              onSearch={applySearch}
-              style={{ width: 240 }}
-            />,
-            q ? (
-              <Tag
-                key="q-filter"
-                closable
-                onClose={() => {
-                  setQDraft('');
-                  setQ(undefined);
-                  setPage(1);
-                  syncQuery({ q: undefined, page: undefined });
-                }}
-              >
-                搜索：{q}
-              </Tag>
-            ) : null,
-            endpointId ? (
-              <Tag
-                key="endpoint"
-                closable
-                onClose={() => {
-                  setEndpointId(undefined);
-                  setPage(1);
-                  syncQuery({ endpoint_id: undefined, page: undefined });
-                }}
-              >
-                终端：{endpointNames.get(endpointId) || endpointId}
-              </Tag>
-            ) : null,
-            sessionId ? (
-              <Tag
-                key="session"
-                closable
-                onClose={() => {
-                  setSessionId(undefined);
-                  setPage(1);
-                  syncQuery({ session_id: undefined, page: undefined });
-                }}
-              >
-                会话：{sessionId}
-              </Tag>
-            ) : null,
-            <Select
-              key="status"
-              aria-label="告警状态"
-              allowClear
-              placeholder="全部状态"
-              value={status}
-              onChange={(value) => {
-                setStatus(value);
-                setPage(1);
-                syncQuery({ status: value, page: undefined });
-              }}
-              options={triageStatusOptions()}
-              style={{ width: 150 }}
-            />,
-            <Select
-              key="severity"
-              aria-label="严重度"
-              allowClear
-              placeholder="全部严重度"
-              value={severity}
-              onChange={(value) => {
-                setSeverity(value);
-                setPage(1);
-                syncQuery({ severity: value, page: undefined });
-              }}
-              options={severityOptions}
-              style={{ width: 150 }}
-            />,
-            <Button key="refresh" icon={<ReloadOutlined />} onClick={refresh}>
-              刷新
-            </Button>,
-          ]}
-          locale={{ emptyText }}
-          pagination={{
-            current: page,
-            pageSize,
-            total,
-            showSizeChanger: true,
-            pageSizeOptions: [10, 20, 50],
-            showTotal: (value) => `共 ${value} 条`,
-            onChange: (nextPage, nextSize) => {
-              if (nextSize !== pageSize) {
-                setPageSize(nextSize);
-                setPage(1);
-                syncQuery({ page_size: nextSize, page: undefined });
-                return;
               }
-              setPage(nextPage);
-              syncQuery({ page: nextPage, page_size: pageSize });
-            },
-          }}
-          onRow={(record) => ({
-            tabIndex: 0,
-            onClick: (event) => {
-              if (
-                (event.target as HTMLElement).closest(
-                  '.ant-table-selection-column',
-                )
-              ) {
-                return;
-              }
-              setSelected(record);
-            },
-            onKeyDown: (event) => {
-              if (
-                event.target === event.currentTarget &&
-                (event.key === 'Enter' || event.key === ' ')
-              ) {
-                event.preventDefault();
-                setSelected(record);
-              }
-            },
-            style: { cursor: 'pointer' },
-          })}
-        />
-      </div>
+            />
+          ) : null}
 
-      <AlertDetailDrawer
-        alert={selected}
-        canTriage={canTriage}
-        canRunJudgment={canRunJudgment}
-        canReadJudgment={canReadJudgment}
-        endpointNames={endpointNames}
-        onClose={() => setSelected(null)}
-        onUpdated={handleUpdated}
-      />
+          <div className="alerts-table">
+            <ProTable<RuntimeAlert>
+              headerTitle="告警队列"
+              size="small"
+              rowClassName={(record) =>
+                record.alert_id === selected?.alert_id
+                  ? 'alerts-page__selected'
+                  : ''
+              }
+              rowKey="alert_id"
+              rowSelection={
+                canTriage
+                  ? {
+                      selectedRowKeys: selectedIds,
+                      onChange: (keys) => setSelectedIds(keys.map(String)),
+                    }
+                  : undefined
+              }
+              search={false}
+              options={{ reload: false, density: false, setting: false }}
+              loading={loading}
+              dataSource={items}
+              columns={columns}
+              scroll={{ x: canReadJudgment ? 1014 : 904 }}
+              tableLayout="fixed"
+              toolBarRender={() => [
+                canTriage && selectedIds.length > 0 ? (
+                  <Dropdown
+                    key="bulk"
+                    menu={bulkTriageMenu}
+                    trigger={['click']}
+                  >
+                    <Button type="primary" ghost>
+                      批量处置（{selectedIds.length}）
+                    </Button>
+                  </Dropdown>
+                ) : null,
+                <Input.Search
+                  key="q"
+                  aria-label="搜索告警"
+                  allowClear
+                  placeholder="搜索告警名称、原因或证据"
+                  enterButton="搜索"
+                  value={qDraft}
+                  onChange={(event) => setQDraft(event.target.value)}
+                  onSearch={applySearch}
+                  style={{ width: 240 }}
+                />,
+                q ? (
+                  <Tag
+                    key="q-filter"
+                    closable
+                    onClose={() => {
+                      setQDraft('');
+                      setQ(undefined);
+                      setPage(1);
+                      syncQuery({ q: undefined, page: undefined });
+                    }}
+                  >
+                    搜索：{q}
+                  </Tag>
+                ) : null,
+                endpointId ? (
+                  <Tag
+                    key="endpoint"
+                    closable
+                    onClose={() => {
+                      setEndpointId(undefined);
+                      setPage(1);
+                      syncQuery({ endpoint_id: undefined, page: undefined });
+                    }}
+                  >
+                    终端：{endpointNames.get(endpointId) || endpointId}
+                  </Tag>
+                ) : null,
+                sessionId ? (
+                  <Tag
+                    key="session"
+                    closable
+                    onClose={() => {
+                      setSessionId(undefined);
+                      setPage(1);
+                      syncQuery({ session_id: undefined, page: undefined });
+                    }}
+                  >
+                    会话：{sessionId}
+                  </Tag>
+                ) : null,
+                <Select
+                  key="status"
+                  aria-label="告警状态"
+                  allowClear
+                  placeholder="全部状态"
+                  value={status}
+                  onChange={(value) => {
+                    setStatus(value);
+                    setPage(1);
+                    syncQuery({ status: value, page: undefined });
+                  }}
+                  options={triageStatusOptions()}
+                  style={{ width: 150 }}
+                />,
+                <Select
+                  key="severity"
+                  aria-label="严重度"
+                  allowClear
+                  placeholder="全部严重度"
+                  value={severity}
+                  onChange={(value) => {
+                    setSeverity(value);
+                    setPage(1);
+                    syncQuery({ severity: value, page: undefined });
+                  }}
+                  options={severityOptions}
+                  style={{ width: 150 }}
+                />,
+                <Button
+                  key="refresh"
+                  icon={<ReloadOutlined />}
+                  onClick={refresh}
+                >
+                  刷新
+                </Button>,
+              ]}
+              locale={{ emptyText }}
+              pagination={{
+                current: page,
+                pageSize,
+                total,
+                showSizeChanger: true,
+                pageSizeOptions: [10, 20, 50],
+                showTotal: (value) => `共 ${value} 条`,
+                onChange: (nextPage, nextSize) => {
+                  if (nextSize !== pageSize) {
+                    setPageSize(nextSize);
+                    setPage(1);
+                    syncQuery({ page_size: nextSize, page: undefined });
+                    return;
+                  }
+                  setPage(nextPage);
+                  syncQuery({ page: nextPage, page_size: pageSize });
+                },
+              }}
+              onRow={(record) => ({
+                tabIndex: 0,
+                onClick: (event) => {
+                  if (
+                    (event.target as HTMLElement).closest(
+                      '.ant-table-selection-column',
+                    )
+                  ) {
+                    return;
+                  }
+                  setSelected(record);
+                },
+                onKeyDown: (event) => {
+                  if (
+                    event.target === event.currentTarget &&
+                    (event.key === 'Enter' || event.key === ' ')
+                  ) {
+                    event.preventDefault();
+                    setSelected(record);
+                  }
+                },
+                style: { cursor: 'pointer' },
+              })}
+            />
+          </div>
+
+          <AlertDetailDrawer
+            alert={selected}
+            canTriage={canTriage}
+            canRunJudgment={canRunJudgment}
+            canReadJudgment={canReadJudgment}
+            endpointNames={endpointNames}
+            onClose={() => setSelected(null)}
+            onUpdated={handleUpdated}
+          />
+        </>
+      ) : (
+        <RuntimeDetectionFindingsView
+          refreshKey={findingsRefreshKey}
+          onRefresh={() => setFindingsRefreshKey((value) => value + 1)}
+          paramPrefix="finding_"
+        />
+      )}
     </SecurityPage>
   );
 }

@@ -71,6 +71,37 @@ func TestListDetectionFindingsParsesFilters(t *testing.T) {
 	}
 }
 
+func TestListDetectionFindingsReturnsMetadataCatalog(t *testing.T) {
+	store := &fakeDetectionFindingStore{page: detection.FindingPage{
+		Items: []detection.Finding{}, Limit: 200, HasMore: false,
+	}}
+	srv := &server{runtime: store}
+
+	rec := httptest.NewRecorder()
+	srv.handleListDetectionFindings(rec, detectionFindingsRequest(t,
+		"/api/v1/runtime/detection-findings"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Metadata detection.Metadata `json:"metadata"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if len(body.Metadata.Families) != len(detection.Families) {
+		t.Fatalf("家族目录不完整: %+v", body.Metadata.Families)
+	}
+	if body.Metadata.Families[0].Value != string(detection.FamilyPromptInjection) ||
+		body.Metadata.Families[0].Label != detection.FamilyLabel(detection.FamilyPromptInjection) {
+		t.Fatalf("家族标签应由后端提供: %+v", body.Metadata.Families[0])
+	}
+	if len(body.Metadata.Verdicts) == 0 || len(body.Metadata.Statuses) == 0 ||
+		len(body.Metadata.CoverageStates) == 0 {
+		t.Fatalf("结论/状态/覆盖目录不完整: %+v", body.Metadata)
+	}
+}
+
 func TestListDetectionFindingsCursorAndNextCursor(t *testing.T) {
 	store := &fakeDetectionFindingStore{page: detection.FindingPage{
 		Items: []detection.Finding{{

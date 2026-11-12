@@ -18,8 +18,6 @@ export default function access(initialState?: {
     canAssets: has('assets:read'),
     canFindings: has('findings:read'),
     canRuntime: has('runtime:read'),
-    /** 检测结论属于运行时只读视图；后端仍会再校验 runtime:judgment_read。 */
-    canDetections: has('runtime:read'),
     canPolicies: has('policies:read'),
     canActions: has('actions:read') || has('actions:issue'),
     canAudit: has('audit:read'),

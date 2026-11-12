@@ -4,7 +4,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 import type { RuntimeDetectionFinding } from '@/services/axivow/detection';
-import DetectionFindingsPage from './index';
+import RuntimeDetectionFindingsView from './findings-view';
+
+const metadata = {
+  families: [{ value: 'credential_access', label: '凭据访问' }],
+  verdicts: [{ value: 'malicious', label: '恶意' }],
+  statuses: [{ value: 'open', label: '待复核' }],
+  coverage_states: [{ value: 'partial', label: '部分缺失' }],
+};
 
 const state = vi.hoisted(() => ({
   permissions: ['runtime:read', 'runtime:judgment_read'] as string[],
@@ -58,10 +65,10 @@ function finding(
   };
 }
 
-async function renderPage() {
+async function renderView() {
   await render(
     <AntApp>
-      <DetectionFindingsPage />
+      <RuntimeDetectionFindingsView />
     </AntApp>,
   );
 }
@@ -75,6 +82,7 @@ beforeEach(() => {
     total: 1,
     limit: 20,
     offset: 0,
+    metadata,
   });
   api.triageDetectionFinding.mockImplementation(
     async (detectionId: string, status: string) =>
@@ -85,9 +93,9 @@ beforeEach(() => {
   );
 });
 
-describe('DetectionFindingsPage', () => {
+describe('RuntimeDetectionFindingsView', () => {
   it('renders global findings with family, severity, coverage and session', async () => {
-    await renderPage();
+    await renderView();
 
     await expect.element(page.getByText('读取凭据并外传')).toBeVisible();
     await expect
@@ -106,7 +114,7 @@ describe('DetectionFindingsPage', () => {
   });
 
   it('applies keyword search and persists q in the URL', async () => {
-    await renderPage();
+    await renderView();
 
     await page.getByPlaceholder('搜索检测名称、摘要或理由').fill('凭据');
     await userEvent.keyboard('{Enter}');
@@ -121,8 +129,8 @@ describe('DetectionFindingsPage', () => {
     expect(params.get('q')).toBe('凭据');
   });
 
-  it('keeps the page read-only without runtime:triage', async () => {
-    await renderPage();
+  it('keeps the view read-only without runtime:triage', async () => {
+    await renderView();
 
     await expect.element(page.getByText('读取凭据并外传')).toBeVisible();
     expect(page.getByRole('button', { name: '确认' }).elements()).toHaveLength(
@@ -139,7 +147,7 @@ describe('DetectionFindingsPage', () => {
       'runtime:judgment_read',
       'runtime:triage',
     ];
-    await renderPage();
+    await renderView();
 
     await page.getByRole('button', { name: '确认' }).click();
 
@@ -154,7 +162,7 @@ describe('DetectionFindingsPage', () => {
 
   it('explains a missing runtime:judgment_read permission', async () => {
     state.permissions = ['runtime:read'];
-    await renderPage();
+    await renderView();
 
     await expect
       .element(page.getByText('缺少 runtime:judgment_read 权限'))
@@ -169,7 +177,7 @@ describe('DetectionFindingsPage', () => {
       limit: 20,
       offset: 0,
     });
-    await renderPage();
+    await renderView();
 
     await expect
       .element(page.getByText('没有符合筛选条件的检测结论。'))
