@@ -54,6 +54,7 @@ import {
   groupComponentCount,
   groupCoverageCount,
   groupInstallationSurfaces,
+  groupInstallState,
   groupVersionError,
   kindNames,
   metadataLabel,
@@ -300,10 +301,10 @@ export function CoveragePill({ count }: { count: number }) {
   ) : (
     <span
       className="inventory-signal is-neutral"
-      title="仅表示未上报权限或发现缺口，不代表版本或安装已确认"
+      title="没有上报覆盖缺口；不代表该范围的资产已确认完整"
     >
       <i />
-      未发现缺口
+      无缺口上报
     </span>
   );
 }
@@ -323,16 +324,31 @@ export function AgentGroupCard({
     isProduct ? group.id : undefined,
   )}`;
   const surfaces = groupInstallationSurfaces(group);
-  const versionText = group.versions.length
-    ? `v${group.versions.join(' / v')}`
-    : '版本未上报';
+  const installState = groupInstallState(group);
+  const versionText =
+    installState === 'config-only'
+      ? '—'
+      : group.versions.length
+        ? `v${group.versions.join(' / v')}`
+        : '版本未知';
   const versionError = groupVersionError(group);
+  const versionHint =
+    installState === 'config-only'
+      ? '未检测到安装，无法获取产品版本'
+      : installState === 'install-unreadable'
+        ? '安装证据不可读，无法确认产品版本'
+        : versionError ||
+          (installState === 'version-unknown'
+            ? '已检测到安装，但未上报产品版本'
+            : undefined);
   const modelStatus = modelAddressStatus(group.assets);
   const surfaceText = surfaces.length
     ? `${group.installations.length} 个安装位置 · ${surfaces
         .map((surface) => `${surface.label} ${surface.count}`)
         .join(' · ')}`
-    : '未发现安装证据';
+    : installState === 'install-unreadable'
+      ? '安装证据不可读'
+      : '未检测到安装 · 仅有接入/配置文件';
   const body = (
     <>
       <span className="inventory-plate-rail" aria-hidden />
@@ -344,7 +360,7 @@ export function AgentGroupCard({
         {isProduct && (
           <span
             className="inventory-plate-version"
-            title={versionError ? `版本未上报：${versionError}` : undefined}
+            title={versionHint ? `版本：${versionHint}` : undefined}
           >
             {versionText}
           </span>
