@@ -612,6 +612,43 @@ func TestClineIntegrationRejectsUnknownField(t *testing.T) {
 	}
 }
 
+func TestDefaultUserHomesGlobByPlatform(t *testing.T) {
+	cases := map[string]string{
+		"darwin":  "/Users/*",
+		"linux":   "/home/*",
+		"windows": `C:\Users\*`,
+	}
+	for goos, want := range cases {
+		if got := DefaultUserHomesGlob(goos); got != want {
+			t.Fatalf("%s: glob = %q，期望 %q", goos, got, want)
+		}
+	}
+}
+
+func TestEnumerateUserHomesDefaultsTrue(t *testing.T) {
+	cfg := validConfig(t)
+	if cfg.Discovery.EnumerateUserHomes == nil {
+		t.Fatal("discovery.enumerate_user_homes 未写入默认值")
+	}
+	if !*cfg.Discovery.EnumerateUserHomes {
+		t.Fatal("discovery.enumerate_user_homes 默认必须为 true")
+	}
+	if cfg.Discovery.UserHomesGlob != "" {
+		t.Fatalf("user_homes_glob 默认必须为空以使用平台 glob，实际 %q", cfg.Discovery.UserHomesGlob)
+	}
+}
+
+func TestEnumerateUserHomesExplicitFalse(t *testing.T) {
+	body := minimalYAML + "discovery:\n  enumerate_user_homes: false\n"
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Discovery.EnumerateUserHomes == nil || *cfg.Discovery.EnumerateUserHomes {
+		t.Fatalf("显式 enumerate_user_homes: false 必须保留，实际 %v", cfg.Discovery.EnumerateUserHomes)
+	}
+}
+
 func TestRuntimeEgressDefaultsDisabled(t *testing.T) {
 	cfg, err := Load(writeConfig(t, minimalYAML))
 	if err != nil {

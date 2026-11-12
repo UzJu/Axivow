@@ -30,9 +30,12 @@ discovery:
   # .mcp.json、.claude/skills、CLAUDE.md，以及 Codex 的 .agents/skills、
   # AGENTS.md 等）。留空时仍会从用户主目录有界扫描自动发现项目目录。
   workspace_roots: []
-  # 机器服务以 root/SYSTEM 运行时，额外扫描其他用户的主目录。
-  # 同时读取各 home 下的 ~/.claude、~/.codex 与 ~/.agents。
-  # user_homes_glob: "/Users/*"
+  # 机器服务以 root/SYSTEM 运行时，默认为每个真实用户 home 做用户级扫描。
+  # false 时只扫描服务账户自己的 home。
+  enumerate_user_homes: true
+  # 可选：显式覆盖用户 home 的 glob；为空时按平台默认
+  # （macOS /Users/*、Linux /home/*、Windows C:\Users\*）。
+  user_homes_glob: ""
   # 从每个用户主目录递归查找项目级 .claude/.agents 目录与 .mcp.json，
   # 自动加入工作区。深度 0 关闭文件系统扫描（仍使用 workspace_roots）。
   project_scan_depth: 5

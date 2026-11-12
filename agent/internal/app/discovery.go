@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -45,11 +46,12 @@ func (a *App) discoveryLoop(ctx context.Context, client *transport.Client) {
 	}
 }
 
-// discoveryHomes returns the daemon's own home plus every user home matched by
-// discovery.user_homes_glob. The machine service runs as root/SYSTEM, so it
-// must enumerate user homes explicitly; it never guesses from cwd. Shared,
-// Guest, hidden and non-directory entries are skipped so a glob such as
-// /Users/* only yields real per-user homes.
+// discoveryHomes returns the daemon's own home plus every user home from
+// DiscoveryHomes (explicit user_homes_glob, else the platform default when
+// enumeration is enabled). The machine service runs as root/SYSTEM, so it must
+// enumerate user homes explicitly; it never guesses from cwd. Shared, Guest,
+// hidden and non-directory entries are skipped so a glob such as /Users/* only
+// yields real per-user homes.
 func (a *App) discoveryHomes() []string {
 	homes := DiscoveryHomes(&a.config)
 	if a.config.Discovery.UserHomesGlob != "" {
@@ -61,8 +63,9 @@ func (a *App) discoveryHomes() []string {
 }
 
 // DiscoveryHomes returns the daemon's own home plus every user home matched by
-// discovery.user_homes_glob. It is shared by discovery and the per-user hook
-// installer so both cover the same users.
+// discovery.user_homes_glob, or by the platform default glob when the glob is
+// empty and discovery.enumerate_user_homes is enabled. It is shared by
+// discovery and the per-user hook installer so both cover the same users.
 func DiscoveryHomes(cfg *config.Config) []string {
 	seen := map[string]bool{}
 	var homes []string
@@ -77,7 +80,14 @@ func DiscoveryHomes(cfg *config.Config) []string {
 		add(home)
 	}
 	if cfg != nil {
-		if glob := cfg.Discovery.UserHomesGlob; glob != "" {
+		glob := cfg.Discovery.UserHomesGlob
+		if glob == "" {
+			enabled := cfg.Discovery.EnumerateUserHomes == nil || *cfg.Discovery.EnumerateUserHomes
+			if enabled {
+				glob = config.DefaultUserHomesGlob(runtime.GOOS)
+			}
+		}
+		if glob != "" {
 			matches, err := filepath.Glob(glob)
 			if err == nil {
 				for _, m := range matches {

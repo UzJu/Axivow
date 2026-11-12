@@ -269,10 +269,14 @@ func (c QoderIntegrationConfig) IsEnabled() bool {
 // settings, MCP declarations, Skills and prompts.
 type DiscoveryConfig struct {
 	WorkspaceRoots []string `yaml:"workspace_roots"`
-	// UserHomesGlob scans other users' home directories for Claude Code
-	// assets when the machine service runs as root/SYSTEM. Empty means only
-	// the daemon's own home directory is scanned.
+	// UserHomesGlob overrides the platform default user home pattern. Empty
+	// selects DefaultUserHomesGlob when enumerate_user_homes is enabled.
 	UserHomesGlob string `yaml:"user_homes_glob"`
+	// EnumerateUserHomes scans every real user home on the machine when
+	// user_homes_glob is empty. A machine service runs as root/SYSTEM, so
+	// without this only the service account's home is scanned. nil uses the
+	// default (true); an explicit false scans only the daemon's own home.
+	EnumerateUserHomes *bool `yaml:"enumerate_user_homes"`
 	// ProjectScanDepth bounds the walk under each home that looks for project
 	// agent directories (.claude/.agents) and .mcp.json files. nil uses the
 	// default (5); 0 disables the filesystem scan while configured
@@ -281,6 +285,18 @@ type DiscoveryConfig struct {
 	// ProjectScanMaxDirs caps directories visited per scan root so a large
 	// home directory cannot stall asset discovery.
 	ProjectScanMaxDirs int `yaml:"project_scan_max_dirs"`
+}
+
+// DefaultUserHomesGlob returns the platform's per-user home pattern.
+func DefaultUserHomesGlob(goos string) string {
+	switch goos {
+	case "windows":
+		return `C:\Users\*`
+	case "darwin":
+		return "/Users/*"
+	default:
+		return "/home/*"
+	}
 }
 
 // RuntimeConfig holds bounded timing and capacity knobs. Every value has a
@@ -436,6 +452,10 @@ func (c *Config) applyDefaults() {
 	if c.Discovery.ProjectScanDepth == nil {
 		depth := 5
 		c.Discovery.ProjectScanDepth = &depth
+	}
+	if c.Discovery.EnumerateUserHomes == nil {
+		enabled := true
+		c.Discovery.EnumerateUserHomes = &enabled
 	}
 	if c.Discovery.ProjectScanMaxDirs == 0 {
 		c.Discovery.ProjectScanMaxDirs = 12000
