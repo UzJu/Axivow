@@ -86,12 +86,8 @@ describe('GatewayUsagePage health tab', () => {
     await expect.element(page.getByText('620ms')).toBeVisible();
     await expect.element(page.getByText('900ms')).toBeVisible();
 
-    await expect
-      .element(page.getByText('已检查（inspected）'))
-      .toBeVisible();
-    await expect
-      .element(page.getByText('未检查（unchecked）'))
-      .toBeVisible();
+    await expect.element(page.getByText('已检查（inspected）')).toBeVisible();
+    await expect.element(page.getByText('未检查（unchecked）')).toBeVisible();
     await expect
       .element(page.getByText('解析失败事件（parse_failed）'))
       .toBeVisible();
@@ -115,8 +111,10 @@ describe('GatewayUsagePage health tab', () => {
       .not.toBeInTheDocument();
   });
 
-  it('keeps an EmptyState when the health endpoint returns nothing', async () => {
-    api.getUsageHealth.mockRejectedValue(new Error('health unavailable'));
+  it('shows an error with retry when any endpoint fails, not an empty state', async () => {
+    api.getUsageHealth.mockRejectedValue({
+      response: { data: { error: 'health_unavailable' } },
+    });
 
     await render(
       <AntApp>
@@ -124,7 +122,38 @@ describe('GatewayUsagePage health tab', () => {
       </AntApp>,
     );
 
-    await page.getByRole('tab', { name: '健康与覆盖' }).click();
-    await expect.element(page.getByText('暂无健康数据')).toBeVisible();
+    await expect
+      .element(page.getByText('用量数据加载失败'))
+      .toBeVisible();
+    await expect
+      .element(page.getByText('health_unavailable', { exact: false }))
+      .toBeVisible();
+    await expect.element(page.getByText('暂无健康数据')).not.toBeInTheDocument();
+    await expect
+      .element(page.getByText('所选时间范围内没有请求数据'))
+      .not.toBeInTheDocument();
+    await expect
+      .element(page.getByText('Gateway 未接入，暂无数据'))
+      .not.toBeInTheDocument();
+    await expect.element(page.getByRole('button', { name: /重\s*试/ })).toBeVisible();
+  });
+
+  it('scopes the top summary to the selected range with from', async () => {
+    await render(
+      <AntApp>
+        <GatewayUsagePage />
+      </AntApp>,
+    );
+
+    await vi.waitFor(() => expect(api.getUsage).toHaveBeenCalled());
+    expect(api.getUsage.mock.calls[0][0]).toMatchObject({
+      from: expect.any(String),
+    });
+    await expect
+      .element(page.getByText('请求数（最近 24 小时）'))
+      .toBeVisible();
+    await expect
+      .element(page.getByText('仅统计 ttft_ms > 0 的流式请求'))
+      .toBeVisible();
   });
 });

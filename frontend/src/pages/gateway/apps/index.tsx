@@ -59,7 +59,26 @@ type RouteItem = {
 const BASE_URL_PLACEHOLDER = 'https://<gateway-host>:8443';
 
 function errorText(err: unknown, fallback: string) {
-  return err instanceof Error ? err.message : fallback;
+  const error = err as {
+    response?: { data?: { error?: string; message?: string; code?: string } };
+    message?: string;
+  };
+  const body = error?.response?.data;
+  return (
+    body?.error ||
+    body?.message ||
+    body?.code ||
+    (err instanceof Error ? err.message : fallback)
+  );
+}
+
+/** 后端在自动发布失败时返回 500 {error:"publish_failed"}。 */
+function mutationErrorText(err: unknown, action: string) {
+  const detail = errorText(err, '请求失败');
+  if (detail === 'publish_failed') {
+    return `${action}失败：自动发布到网关失败（publish_failed），变更未生效`;
+  }
+  return detail;
 }
 
 function formatExpiry(value?: string) {
@@ -67,6 +86,23 @@ function formatExpiry(value?: string) {
   const d = new Date(value);
   if (Number.isNaN(d.getTime()) || d.getFullYear() <= 1) return '永不过期';
   return d.toLocaleString('zh-CN', { hour12: false });
+}
+
+export function filterKeys(
+  items: GatewayKey[],
+  query: string,
+  groupFilter: string,
+): GatewayKey[] {
+  const q = query.trim().toLowerCase();
+  return items.filter((item) => {
+    if (groupFilter && item.group !== groupFilter) return false;
+    if (!q) return true;
+    return (
+      item.key_id.toLowerCase().includes(q) ||
+      (item.app_id ?? '').toLowerCase().includes(q) ||
+      (item.name ?? '').toLowerCase().includes(q)
+    );
+  });
 }
 
 export default function GatewayAppsPage() {
@@ -78,15 +114,25 @@ export default function GatewayAppsPage() {
     requests: 0,
     blocked: 0,
   });
+  const [usageLoaded, setUsageLoaded] = useState(false);
+  const [usageError, setUsageError] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [secret, setSecret] = useState('');
-  const [flow, setFlow] = useState({ providers: 0, routes: 0 });
+  const [flow, setFlow] = useState({
+    providers: 0,
+    routes: 0,
+    providersLoaded: false,
+    routesLoaded: false,
+  });
   const [routes, setRoutes] = useState<RouteItem[]>([]);
-  const [activeMode, setActiveMode] = useState<'virtual' | 'passthrough'>('virtual');
+  const [routesError, setRoutesError] = useState('');
+  const [activeMode, setActiveMode] = useState<'virtual' | 'passthrough'>(
+    'virtual',
+  );
   const [groupFilter, setGroupFilter] = useState<string>('');
   const [form] = Form.useForm<CreateForm>();
   const navigate = useNavigate();
@@ -112,9 +158,18 @@ export default function GatewayAppsPage() {
           requests: usageResult.value.requests ?? 0,
           blocked: usageResult.value.blocked ?? 0,
         });
+        setUsageLoaded(true);
+        setUsageError('');
+      } else {
+        setUsageLoaded(false);
+        setUsageError(errorText(usageResult.reason, '加载用量失败'));
       }
       if (routesResult.status === 'fulfilled') {
         setRoutes(routesResult.value.items ?? []);
+        setRoutesError('');
+      } else {
+        setRoutes([]);
+        setRoutesError(errorText(routesResult.reason, '加载路由失败'));
       }
       setFlow({
         providers:
@@ -125,6 +180,8 @@ export default function GatewayAppsPage() {
           routesResult.status === 'fulfilled'
             ? (routesResult.value.items ?? []).length
             : 0,
+        providersLoaded: providersResult.status === 'fulfilled',
+        routesLoaded: routesResult.status === 'fulfilled',
       });
     } finally {
       setLoading(false);
@@ -142,17 +199,10 @@ export default function GatewayAppsPage() {
   const enabledCount = items.filter((item) => !item.disabled).length;
   const disabledCount = items.length - enabledCount;
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (item) =>
-        (item.key_id.toLowerCase().includes(q) ||
-          (item.app_id ?? '').toLowerCase().includes(q) ||
-          (item.name ?? '').toLowerCase().includes(q)) &&
-        (!groupFilter || item.group === groupFilter),
-    );
-  }, [items, query, groupFilter]);
+  const filtered = useMemo(
+    () => filterKeys(items, query, groupFilter),
+    [items, query, groupFilter],
+  );
 
   const firstKey = items.at(0);
   const apiKeyPreview = firstKey ? `axg_${firstKey.key_id}_••••` : 'axg_••••';
@@ -166,9 +216,11 @@ client = OpenAI(
 )`,
     anthropic: `from anthropic import Anthropic
 
+# 网关虚拟 Key 通过 Authorization 头鉴权
 client = Anthropic(
     base_url="${BASE_URL_PLACEHOLDER}",
     api_key="${apiKeyPreview}",
+    default_headers={"Authorization": f"Bearer ${apiKeyPreview}"},
 )`,
     curl: `curl ${BASE_URL_PLACEHOLDER}/v1/chat/completions \\
   -H "Authorization: Bearer ${apiKeyPreview}" \\
@@ -217,9 +269,14 @@ client = Anthropic(
       setSecret(res.secret);
       setOpen(false);
       form.resetFields();
+      message.success(
+        res?.published === false
+          ? 'Key 已创建，但尚未发布到网关'
+          : 'Key 已创建并发布到网关',
+      );
       await load();
     } catch (err) {
-      message.error(errorText(err, '创建失败'));
+      message.error(mutationErrorText(err, '创建'));
     } finally {
       setSaving(false);
     }
@@ -227,26 +284,36 @@ client = Anthropic(
 
   const disable = async (keyID: string) => {
     try {
-      await disableKey(keyID);
-      message.success('已禁用该 Key');
+      const res = await disableKey(keyID);
+      message.success(
+        res?.published === false ? '已禁用，但尚未发布到网关' : '已禁用并发布',
+      );
       await load();
     } catch (err) {
-      message.error(errorText(err, '禁用失败'));
+      message.error(mutationErrorText(err, '禁用'));
     }
   };
 
   return (
     <div className={styles.page}>
       <PageHeader
+        icon={<AppstoreOutlined />}
         title="应用与接入"
         description="管理应用以虚拟 Key 接入 Axivow 网关；已有 AI 网关可用透传模式接入。模型与上游在「模型与路由」配置，这里不配置模型供应商。"
         actions={
           activeMode === 'virtual' ? (
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => setOpen(true)}
+            >
               创建 Key
             </Button>
           ) : (
-            <Button type="primary" onClick={() => navigate('/gateway/routes?action=add')}>
+            <Button
+              type="primary"
+              onClick={() => navigate('/gateway/routes?action=add')}
+            >
               新增透传路由
             </Button>
           )
@@ -266,15 +333,32 @@ client = Anthropic(
         />
         <StatCard
           label="24h 请求数"
-          value={formatCount(usage.requests)}
-          foot="仅统计经过 Gateway 的请求"
+          value={usageLoaded ? formatCount(usage.requests) : '—'}
+          foot={
+            usageError
+              ? `用量接口加载失败：${usageError}`
+              : '仅统计经过 Gateway 的请求'
+          }
         />
         <StatCard
           label="透传路由"
-          value={formatCount(routes.filter((r) => r.auth_mode === 'passthrough').length)}
+          value={
+            flow.routesLoaded
+              ? formatCount(
+                  routes.filter((r) => r.auth_mode === 'passthrough').length,
+                )
+              : '—'
+          }
           foot="保留客户端 Header，不注入凭证"
         />
       </div>
+
+      <Typography.Text
+        type="secondary"
+        style={{ display: 'block', fontSize: 12, lineHeight: '20px' }}
+      >
+        配额按网关实例计算，多副本有效总量 = 单实例配额 × 副本数。
+      </Typography.Text>
 
       <Tabs
         size="small"
@@ -286,7 +370,11 @@ client = Anthropic(
         ]}
       />
 
-      {activeMode === 'virtual' && !loading && flow.routes === 0 ? (
+      {activeMode === 'virtual' &&
+      !loading &&
+      flow.providersLoaded &&
+      flow.routesLoaded &&
+      flow.routes === 0 ? (
         <Alert
           type="warning"
           showIcon
@@ -309,7 +397,10 @@ client = Anthropic(
         />
       ) : null}
 
-      <div className={styles.splitLayout} style={{ display: activeMode === 'virtual' ? undefined : 'none' }}>
+      <div
+        className={styles.splitLayout}
+        style={{ display: activeMode === 'virtual' ? undefined : 'none' }}
+      >
         <SectionCard
           title="应用与虚拟 Key"
           description="Key 绑定租户与应用；创建后 secret 只显示一次。"
@@ -321,9 +412,9 @@ client = Anthropic(
                 value={groupFilter || undefined}
                 onChange={(value) => setGroupFilter(value ?? '')}
                 style={{ width: 160 }}
-                options={[...new Set(items.map((item) => item.group).filter(Boolean))].map(
-                  (group) => ({ value: group, label: group }),
-                )}
+                options={[
+                  ...new Set(items.map((item) => item.group).filter(Boolean)),
+                ].map((group) => ({ value: group, label: group }))}
               />
               <Input
                 allowClear
@@ -343,9 +434,14 @@ client = Anthropic(
               title="加载虚拟 Key 失败"
               description={error}
               style={{ marginBottom: 16 }}
+              action={
+                <Button size="small" loading={loading} onClick={() => void load()}>
+                  重试
+                </Button>
+              }
             />
           ) : null}
-          {!loading && items.length === 0 ? (
+          {!loading && !error && items.length === 0 ? (
             <EmptyState
               title="尚未创建虚拟 Key"
               description="创建后在此管理 Key；secret 只在创建时显示一次。"
@@ -370,9 +466,14 @@ client = Anthropic(
                   width: 210,
                   render: (v: string | undefined, row) => (
                     <div>
-                      <Typography.Text strong>{v || row.key_id}</Typography.Text>
+                      <Typography.Text strong>
+                        {v || row.key_id}
+                      </Typography.Text>
                       {v ? (
-                        <div className={styles.muted} style={{ fontFamily: token.fontFamilyCode }}>
+                        <div
+                          className={styles.muted}
+                          style={{ fontFamily: token.fontFamilyCode }}
+                        >
                           {row.key_id}
                         </div>
                       ) : null}
@@ -536,7 +637,15 @@ client = Anthropic(
           title="透传接入"
           description="已有 AI 网关把请求转发到 Axivow：保留客户端原始 Header（包括上游鉴权），只做检测、脱敏、审计和转发，不注入也不剥离凭证。"
         >
-          {routes.filter((route) => route.auth_mode === 'passthrough').length === 0 ? (
+          {routesError ? (
+            <Alert
+              type="error"
+              showIcon
+              title="加载路由失败"
+              description={routesError}
+            />
+          ) : routes.filter((route) => route.auth_mode === 'passthrough')
+              .length === 0 ? (
             <EmptyState
               title="还没有透传路由"
               description="在「模型与路由」新增路由时选择「透传」，并保留客户端 Header。"
@@ -545,7 +654,9 @@ client = Anthropic(
           ) : (
             <Table<RouteItem>
               rowKey={(route) => `${route.hosts?.[0]}-${route.paths?.[0]}`}
-              dataSource={routes.filter((route) => route.auth_mode === 'passthrough')}
+              dataSource={routes.filter(
+                (route) => route.auth_mode === 'passthrough',
+              )}
               pagination={false}
               size="small"
               columns={[
@@ -556,7 +667,9 @@ client = Anthropic(
                       <div style={{ fontFamily: token.fontFamilyCode }}>
                         {route.hosts?.join(', ')}
                       </div>
-                      <div className={styles.muted}>{route.paths?.join(', ')}</div>
+                      <div className={styles.muted}>
+                        {route.paths?.join(', ')}
+                      </div>
                     </div>
                   ),
                 },
@@ -587,6 +700,7 @@ client = Anthropic(
         onCancel={() => setOpen(false)}
         onOk={() => void submit()}
         confirmLoading={saving}
+        okText="创建"
         destroyOnHidden
       >
         <Form form={form} layout="vertical" requiredMark={false}>

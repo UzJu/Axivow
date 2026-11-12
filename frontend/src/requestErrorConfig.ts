@@ -18,8 +18,31 @@ function redirectToLogin() {
 }
 
 /**
+ * 提取统一错误提示文本。后端存在两种错误体：
+ * - 控制面：{code, message, request_id}
+ * - 网关数据面：{error} / {error:{message,code}}
+ * 优先展示可读原因，并附带 request_id 便于排查。
+ */
+export function buildErrorMessage(error: any): string {
+  const body = error?.response?.data;
+  const nested = body?.error;
+  const nestedText =
+    typeof nested === 'string' ? nested : nested?.message || nested?.code;
+  const reason: string =
+    body?.message || nestedText || body?.code || error?.message || '请求失败';
+  const requestId: string | undefined =
+    body?.request_id ||
+    error?.response?.headers?.['x-request-id'] ||
+    error?.response?.headers?.['x-axivow-request-id'];
+  if (requestId && !reason.includes(requestId)) {
+    return `${reason}（request_id: ${requestId}）`;
+  }
+  return reason;
+}
+
+/**
  * Axivow 请求错误处理。后端使用 HTTP 状态码表达错误，响应体为
- * {code, message, request_id}。axios 默认对非 2xx 抛错，这里统一处理：
+ * {code, message, request_id} 或网关的 {error}。axios 默认对非 2xx 抛错，这里统一处理：
  * 401 / unauthenticated 回登录页；password_change_required 回改密页；
  * invalid_csrf 视为会话失效；其余权限错误保留在页面并提示。
  */
@@ -32,22 +55,23 @@ export const errorConfig: RequestConfig = {
       if (opts?.skipErrorHandler) throw error;
       const status = error?.response?.status;
       const body = error?.response?.data;
-      if (status === 401 || body?.code === 'unauthenticated') {
+      const nested = body?.error;
+      const code = body?.code ?? (typeof nested === 'object' ? nested?.code : undefined);
+      if (status === 401 || code === 'unauthenticated') {
         redirectToLogin();
         return;
       }
       if (status === 403) {
-        if (body?.code === 'password_change_required') {
+        if (code === 'password_change_required') {
           history.replace(changePasswordPath);
           return;
         }
-        if (body?.code === 'invalid_csrf') {
+        if (code === 'invalid_csrf') {
           redirectToLogin();
           return;
         }
       }
-      const msg = body?.message || error?.message || '请求失败';
-      message.error(msg);
+      message.error(buildErrorMessage(error));
     },
   },
 };
