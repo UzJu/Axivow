@@ -295,7 +295,7 @@ func buildScopeResults(scopes map[string]*scopeMeta, assets []inventory.Asset) [
 			AssetCount: countScopeAssets(assets, meta.path, meta.kind == "project"),
 		}
 		if !meta.complete {
-			result.Reason = "部分来源读取失败、权限不足或格式不支持"
+			result.Reason = scopeReason(assets, result)
 		}
 		out = append(out, result)
 	}
@@ -306,6 +306,34 @@ func buildScopeResults(scopes map[string]*scopeMeta, assets []inventory.Asset) [
 		return out[i].Path < out[j].Path
 	})
 	return out
+}
+
+// scopeReason 把一个不完整 scope 的原因定位到具体来源。只统计该 scope 路径下
+// 权限不足/不支持的资产，最多列 3 条，避免把整份快照变成日志。
+func scopeReason(assets []inventory.Asset, scope inventory.ScopeResult) string {
+	if scope.Complete {
+		return ""
+	}
+	root := filepath.Clean(scope.Path)
+	prefix := root + string(filepath.Separator)
+	var parts []string
+	for _, asset := range assets {
+		if asset.PermissionState == "" || asset.PermissionState == inventory.PermissionObserved {
+			continue
+		}
+		path := filepath.Clean(asset.SourcePath)
+		if path == "." || path == "" || (path != root && !strings.HasPrefix(path, prefix)) {
+			continue
+		}
+		parts = append(parts, string(asset.PermissionState)+" "+path)
+		if len(parts) == 3 {
+			break
+		}
+	}
+	if len(parts) == 0 {
+		return "来源不完整：部分文件读取失败或格式不支持，未产出可定位条目"
+	}
+	return "不可读来源：" + strings.Join(parts, "；")
 }
 
 // mergeScopeResults 合并 app 层构造的 home/project scope 与产品自带的 scope。
