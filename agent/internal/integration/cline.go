@@ -2,8 +2,10 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"path/filepath"
+	"sync"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/adapter/cline"
@@ -16,7 +18,10 @@ import (
 // scripts are registered per event as <HookName> (Unix) or <HookName>.ps1
 // (Windows); Axivow only manages files carrying the line-2 ownership marker and
 // records their hashes in cline-integration.json.
-type Cline struct{}
+type Cline struct {
+	mu      sync.RWMutex
+	outcome InstallOutcome
+}
 
 func NewCline() *Cline { return &Cline{} }
 
@@ -46,10 +51,25 @@ func (*Cline) Paths(home, axivowStateDir string) InstallPaths {
 // Install registers the six wired Cline events. It returns an explicit error
 // when the global Documents directory cannot be resolved or a same-name file is
 // not Axivow-owned; it never overwrites user hooks.
-func (*Cline) Install(opts InstallOptions) error {
-	return cline.InstallHooks(
+//
+// The product must already be installed. Cline is a VS Code family extension,
+// CLI or JetBrains plugin; without one of those surfaces (and without a real
+// hook event as runtime proof) Axivow writes nothing and removes hook files an
+// older Axivow version created, so a missing product never turns into a
+// phantom product card.
+func (c *Cline) Install(opts InstallOptions) error {
+	stateDir := clineStateDir(opts.Home, opts.ProductStatePath)
+	surfaces, reason := clinediscovery.InstallSurfaces(opts.Home)
+	if len(surfaces) == 0 && !cline.HasRuntimeEvidence(stateDir) {
+		if err := cline.UninstallHooks(opts.Home, stateDir); err != nil {
+			return fmt.Errorf("清理未安装 Cline 的 Axivow Hook: %w", err)
+		}
+		c.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: reason})
+		return nil
+	}
+	if err := cline.InstallHooks(
 		opts.Home,
-		clineStateDir(opts.Home, opts.ProductStatePath),
+		stateDir,
 		opts.ExePath,
 		opts.AxivowConfigPath,
 		cline.ManagedHookEvents(),
@@ -58,7 +78,24 @@ func (*Cline) Install(opts InstallOptions) error {
 		cline.InstallOptions{
 			ManageHooksEnabled: opts.ManageHooksEnabled,
 		},
-	)
+	); err != nil {
+		return err
+	}
+	c.setOutcome(InstallOutcome{Status: InstallStatusInstalled, Paths: []string{opts.SettingsPath}})
+	return nil
+}
+
+// LastInstallOutcome reports what the most recent Install actually wrote.
+func (c *Cline) LastInstallOutcome() InstallOutcome {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.outcome
+}
+
+func (c *Cline) setOutcome(outcome InstallOutcome) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.outcome = outcome
 }
 
 // Uninstall removes only Axivow-owned scripts whose hash still matches the

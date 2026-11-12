@@ -174,6 +174,11 @@ func discoverSettings(opts Options) ([]inventory.Asset, bool) {
 		// 文件存在但无法解析：不产生资产，来源标记不完整。
 		return nil, false
 	}
+	// 只含 Axivow 自有 hook（或为空）的 settings.json 是 Axivow 的接入产物，
+	// 不能证明产品存在：旧版本会为未安装的产品创建它。
+	if foreign, _ := qoderadapter.SettingsHasForeignContent(path, opts.Variant); !foreign {
+		return nil, true
+	}
 	a := newAsset(opts, inventory.AssetHook, scopedBase(opts, "settings"), string(opts.Variant.ProductID)+":settings")
 	a.SourcePath = path
 	a.SourceHash = hashBytes(data)
