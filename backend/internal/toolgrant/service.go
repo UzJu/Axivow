@@ -166,6 +166,9 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 	if !req.Action.Valid() {
 		return Decision{}, fmt.Errorf("%w: action 需要为 execute、read、write、network、data:read 或 data:egress", ErrInvalidInput)
 	}
+	if err := validateRequestResource(req.Resource); err != nil {
+		return Decision{}, err
+	}
 	normalizedTool := NormalizeToolName(req.ToolName)
 	effectiveParamsHash := EffectiveParamsHash(req.Product, req.ToolName, req.Action, req.ParamsHash)
 	grants, err := s.store.ListToolGrantsForPrincipal(ctx, orgID, principal, req.Product)
@@ -665,59 +668,108 @@ func containsSensitiveDataClass(classes []string) bool {
 	return false
 }
 
-// ScopeMatches reports whether the request resource satisfies every non-empty
-// dimension of the grant scope. A missing request dimension against a narrowed
-// grant dimension is a mismatch (fail-closed).
+// ScopeMatches reports whether one allow grant covers the whole request.
+//
+// 集合语义（不是“任意命中”）：
+//   - grant 某维度为空：该维度不限制；
+//   - grant 某维度非空而请求该维度为空：不匹配；
+//   - grant 某维度非空：请求中每一项都必须被该 grant 的允许集合覆盖；
+//   - 所有维度同时成立才算匹配。
+//
+// 因此“批准 /work/project/a + 越界 /private/b”不会因为其中一项命中而放行，
+// 也不会把两条各覆盖一部分的 grant 拼成一条。显式 deny 的匹配语义不在这里，
+// Authorize 对 deny grant 不做资源范围收窄。
 func ScopeMatches(scope ResourceScope, resource Resource) bool {
-	if len(scope.Paths) > 0 && !matchPathAny(scope.Paths, resource.Paths) {
+	if len(scope.Paths) > 0 && !allRequestValuesCovered(resource.Paths, func(value string) bool {
+		return matchPathValue(scope.Paths, value)
+	}) {
 		return false
 	}
-	if len(scope.Hosts) > 0 && !matchFoldAny(scope.Hosts, resource.Hosts) {
+	if len(scope.Hosts) > 0 && !allRequestValuesCovered(resource.Hosts, func(value string) bool {
+		return matchFoldValue(scope.Hosts, value)
+	}) {
 		return false
 	}
-	if len(scope.AssetIDs) > 0 && !matchExactAny(scope.AssetIDs, resource.AssetIDs) {
+	if len(scope.AssetIDs) > 0 && !allRequestValuesCovered(resource.AssetIDs, func(value string) bool {
+		return matchExactValue(scope.AssetIDs, value)
+	}) {
 		return false
 	}
-	if len(scope.DataClasses) > 0 && !matchFoldAny(scope.DataClasses, resource.DataClasses) {
+	if len(scope.DataClasses) > 0 && !allRequestValuesCovered(resource.DataClasses, func(value string) bool {
+		return matchFoldValue(scope.DataClasses, value)
+	}) {
 		return false
 	}
 	return true
 }
 
-func matchPathAny(scope, requested []string) bool {
-	for _, req := range requested {
-		for _, allowed := range scope {
-			if req == allowed {
-				return true
-			}
-			if strings.HasSuffix(allowed, "/") && strings.HasPrefix(req, allowed) {
-				return true
-			}
+// allRequestValuesCovered reports whether the request dimension is present and
+// every value is covered by the grant. Blank values never count as provided:
+// they neither satisfy a narrowed dimension nor match an allowed entry.
+func allRequestValuesCovered(requested []string, covered func(string) bool) bool {
+	provided := false
+	for _, value := range requested {
+		if strings.TrimSpace(value) == "" {
+			return false
+		}
+		provided = true
+		if !covered(value) {
+			return false
+		}
+	}
+	return provided
+}
+
+func matchPathValue(scope []string, req string) bool {
+	for _, allowed := range scope {
+		if req == allowed {
+			return true
+		}
+		if strings.HasSuffix(allowed, "/") && strings.HasPrefix(req, allowed) {
+			return true
 		}
 	}
 	return false
 }
 
-func matchFoldAny(scope, requested []string) bool {
-	for _, req := range requested {
-		for _, allowed := range scope {
-			if strings.EqualFold(req, allowed) {
-				return true
-			}
+func matchFoldValue(scope []string, req string) bool {
+	for _, allowed := range scope {
+		if strings.EqualFold(req, allowed) {
+			return true
 		}
 	}
 	return false
 }
 
-func matchExactAny(scope, requested []string) bool {
-	for _, req := range requested {
-		for _, allowed := range scope {
-			if req == allowed {
-				return true
-			}
+func matchExactValue(scope []string, req string) bool {
+	for _, allowed := range scope {
+		if req == allowed {
+			return true
 		}
 	}
 	return false
+}
+
+// validateRequestResource rejects request-side resource values that a grant
+// could not legitimately cover. Blank values are not an error here: they are
+// handled as “not provided” by ScopeMatches.
+func validateRequestResource(resource Resource) error {
+	for field, values := range map[string][]string{
+		"paths":        resource.Paths,
+		"hosts":        resource.Hosts,
+		"asset_ids":    resource.AssetIDs,
+		"data_classes": resource.DataClasses,
+	} {
+		if len(values) > MaxScopeEntries {
+			return fmt.Errorf("%w: 请求 %s 最多 %d 项", ErrInvalidInput, field, MaxScopeEntries)
+		}
+		for _, value := range values {
+			if len(value) > MaxScopeEntryLength {
+				return fmt.Errorf("%w: 请求 %s 条目不能超过 %d 字符", ErrInvalidInput, field, MaxScopeEntryLength)
+			}
+		}
+	}
+	return nil
 }
 
 func containsAction(actions []Action, target Action) bool {
