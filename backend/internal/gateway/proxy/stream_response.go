@@ -45,10 +45,12 @@ type Options struct {
 	ResponsePolicy bool
 }
 
-// OpenAISSERewriter redacts delta.content while preserving every other field.
-// When the compiled rules cannot modify responses (nil, alert, or observe-only)
-// the stream is not rewritten: with an observer it is framed and reported,
-// without one it is passed through untouched.
+// OpenAISSERewriter redacts chat `choices[].delta.content` and legacy
+// `/v1/completions` `choices[].text` while preserving every other field. Both
+// shapes share one streaming detector holdback; an OpenAI response stream is
+// one shape, not both. When the compiled rules cannot modify responses (nil,
+// alert, or observe-only) the stream is not rewritten: with an observer it is
+// framed and reported, without one it is passed through untouched.
 func OpenAISSERewriter(r io.Reader, c *inspect.Compiled, maxEvent int, observe ...func([]byte)) io.ReadCloser {
 	var obs func([]byte)
 	if len(observe) > 0 {
@@ -70,6 +72,11 @@ type sseRewriter struct {
 	observe func([]byte)
 	buf     bytes.Buffer
 	done    bool
+	// legacy marks a `/v1/completions` stream that carries choices[].text
+	// instead of chat delta.content. The held-back tail must be flushed in the
+	// same shape, and legacyIndex keeps the upstream choice index for it.
+	legacy      bool
+	legacyIndex int
 }
 
 // observeReader forwards SSE bytes untouched while reporting each event, for
@@ -149,11 +156,26 @@ func (s *sseRewriter) handle(ev stream.Event) {
 		s.writeRaw(ev)
 		return
 	}
+	choice := choices[0]
+	if _, ok := choice["delta"]; ok {
+		s.handleChat(ev, top, choices, choice)
+		return
+	}
+	s.handleLegacyText(ev, top, choices, choice)
+}
+
+// handleChat rewrites chat-completions events: tool-call arguments are scanned
+// per fragment, delta.content goes through the streaming holdback detector,
+// and any legacy text field carried by the same (malformed) event is statelessly
+// redacted as a safety net. Every field is processed before deciding whether to
+// reserialize the event, so a changed event is rebuilt once.
+func (s *sseRewriter) handleChat(ev stream.Event, top map[string]json.RawMessage, choices []map[string]json.RawMessage, choice map[string]json.RawMessage) {
 	var delta map[string]json.RawMessage
-	if err := json.Unmarshal(choices[0]["delta"], &delta); err != nil {
+	if err := json.Unmarshal(choice["delta"], &delta); err != nil {
 		s.writeRaw(ev)
 		return
 	}
+	changed := false
 	if rawTC, ok := delta["tool_calls"]; ok {
 		var tcs []struct {
 			Index    int    `json:"index"`
@@ -165,7 +187,7 @@ func (s *sseRewriter) handle(ev stream.Event) {
 			} `json:"function"`
 		}
 		if json.Unmarshal(rawTC, &tcs) == nil && len(tcs) > 0 {
-			changed := false
+			tcChanged := false
 			for i := range tcs {
 				if tcs[i].Function.Arguments == "" {
 					continue
@@ -174,55 +196,99 @@ func (s *sseRewriter) handle(ev stream.Event) {
 				out := s.c.Redact(args, s.c.ScanText(args, "response"))
 				if out != args {
 					tcs[i].Function.Arguments = out
-					changed = true
+					tcChanged = true
 				}
 			}
-			if !changed {
-				// Nothing matched: forward the upstream bytes untouched.
-				s.writeRaw(ev)
-				return
-			}
-			if b, err := json.Marshal(tcs); err == nil {
-				delta["tool_calls"] = b
-				if d, err := json.Marshal(delta); err == nil {
-					choices[0]["delta"] = d
-					if cc, err := json.Marshal(choices); err == nil {
-						top["choices"] = cc
-						if data, err := json.Marshal(top); err == nil {
-							s.buf.WriteString("data: ")
-							s.buf.Write(data)
-							s.buf.WriteString("\n\n")
-							return
-						}
-					}
+			if tcChanged {
+				if b, err := json.Marshal(tcs); err == nil {
+					delta["tool_calls"] = b
+					changed = true
 				}
 			}
 		}
 	}
-	rawContent, ok := delta["content"]
-	if !ok {
-		s.writeRaw(ev)
-		return
+	if rawContent, ok := delta["content"]; ok {
+		var content string
+		if err := json.Unmarshal(rawContent, &content); err == nil {
+			out := s.det.Feed(content)
+			if out != content {
+				delta["content"] = json.RawMessage(quote(out))
+				changed = true
+			}
+		}
 	}
-	var content string
-	if err := json.Unmarshal(rawContent, &content); err != nil {
-		s.writeRaw(ev)
-		return
+	// A stream never mixes chat deltas with legacy text, so text here can only
+	// come from a malformed event. Redact it statelessly (no holdback) rather
+	// than mixing it into the content holdback buffer.
+	if rawText, ok := choice["text"]; ok {
+		var text string
+		if err := json.Unmarshal(rawText, &text); err == nil {
+			if out := s.c.Redact(text, s.c.ScanText(text, "response")); out != text {
+				choice["text"] = json.RawMessage(quote(out))
+				changed = true
+			}
+		}
 	}
-	out := s.det.Feed(content)
-	if out == content {
+	if !changed {
 		// No redaction and no held-back tail: keep the original event bytes so
 		// newlines, key order and spacing stay exactly as upstream sent them.
 		s.writeRaw(ev)
 		return
 	}
-	delta["content"] = json.RawMessage(quote(out))
 	d, err := json.Marshal(delta)
 	if err != nil {
 		s.writeRaw(ev)
 		return
 	}
-	choices[0]["delta"] = d
+	choice["delta"] = d
+	choices[0] = choice
+	c, err := json.Marshal(choices)
+	if err != nil {
+		s.writeRaw(ev)
+		return
+	}
+	top["choices"] = c
+	data, err := json.Marshal(top)
+	if err != nil {
+		s.writeRaw(ev)
+		return
+	}
+	s.buf.WriteString("data: ")
+	s.buf.Write(data)
+	s.buf.WriteString("\n\n")
+}
+
+// handleLegacyText rewrites legacy /v1/completions events, which stream model
+// output as choices[0].text with no delta. It uses the same detector holdback
+// as chat delta.content, so a sensitive value split across events is still
+// recognized. Only choices[0] is scanned, matching the chat path.
+func (s *sseRewriter) handleLegacyText(ev stream.Event, top map[string]json.RawMessage, choices []map[string]json.RawMessage, choice map[string]json.RawMessage) {
+	rawText, ok := choice["text"]
+	if !ok {
+		s.writeRaw(ev)
+		return
+	}
+	var text string
+	if err := json.Unmarshal(rawText, &text); err != nil {
+		s.writeRaw(ev)
+		return
+	}
+	s.legacy = true
+	if rawIndex, ok := choice["index"]; ok {
+		var idx int
+		if json.Unmarshal(rawIndex, &idx) == nil {
+			s.legacyIndex = idx
+		}
+	}
+	out := s.det.Feed(text)
+	if out == text {
+		// No redaction and no held-back tail: forward the upstream bytes
+		// untouched.
+		s.writeRaw(ev)
+		return
+	}
+	choice["text"] = json.RawMessage(quote(out))
+	choices[0] = choice
 	c, err := json.Marshal(choices)
 	if err != nil {
 		s.writeRaw(ev)
@@ -244,7 +310,14 @@ func (s *sseRewriter) emitFlush() {
 	if rest == "" {
 		return
 	}
-	chunk := map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": rest}}}}
+	// Legacy completions clients read choices[].text; a chat-shaped delta flush
+	// would be dropped by those SDKs, so the tail is emitted in stream shape.
+	var chunk any
+	if s.legacy {
+		chunk = map[string]any{"choices": []any{map[string]any{"index": s.legacyIndex, "text": rest, "finish_reason": nil}}}
+	} else {
+		chunk = map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": rest}}}}
+	}
 	data, _ := json.Marshal(chunk)
 	s.buf.WriteString("data: ")
 	s.buf.Write(data)

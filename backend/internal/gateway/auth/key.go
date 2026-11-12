@@ -107,6 +107,20 @@ func FromContext(ctx context.Context) (Identity, bool) {
 	return id, ok
 }
 
+// virtualKeyFromRequest extracts the caller's virtual key. The standard
+// Authorization header wins, then the x-api-key header used by Anthropic-style
+// clients, then api-key. Header lookup is case-insensitive (http.Header.Get).
+// An empty result lets Verify report a missing key.
+func virtualKeyFromRequest(r *http.Request) string {
+	if v := strings.TrimSpace(r.Header.Get("Authorization")); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(r.Header.Get("x-api-key")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(r.Header.Get("api-key"))
+}
+
 // Middleware enforces a valid virtual key on every request it wraps.
 func (v *Verifier) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -116,7 +130,7 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		id, err := v.Verify(r.Header.Get("Authorization"))
+		id, err := v.Verify(virtualKeyFromRequest(r))
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)

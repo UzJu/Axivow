@@ -205,7 +205,7 @@ grep "response_not_inspectable" /var/log/axivow-gateway.log
 | Anthropic `text_delta.text` | 是（holdback） | 是 | 同上 | 无 |
 | Anthropic `thinking_delta.thinking` | 是（与 text_delta 相同的检测语义，使用独立的 holdback 缓冲） | 是（与非流式扫描一致，thinking 计入累积文本） | 同上 | 脱敏后客户端看到的推理文本与上游不同，属预期行为 |
 | Anthropic `input_json_delta.partial_json`（工具参数） | **否**：JSON 片段不能做文本替换，否则会产生非法 JSON | 是（累积片段做一次事后扫描，不修改已发送内容） | 每个流至少一条覆盖缺口 finding：`gateway.stream_tool_args_unscanned`（`action=unscanned`、`detector=gateway.coverage_gap`、`field_path=$response.tool_calls.arguments`），写入 trace、audit 与 response 事件 `categories` | 工具参数发送时未被检查/脱敏；缺口标记不代表参数安全 |
-| OpenAI legacy `/v1/completions` 流式 `choices[].text` | **否**：重写器只处理 chat `delta.content`，legacy 事件原样透传 | 否（Recorder 只累积 chat `delta.content`） | 无（不声称已检查） | 请求体 `prompt` 已纳入请求 DLP，但该响应流当前未被扫描；需要覆盖时应先在重写器中接入 `choices[].text` |
+| OpenAI legacy `/v1/completions` 流式 `choices[].text` | 是（与 chat `delta.content` 相同的 holdback 检测/脱敏语义，未命中时保留原始字节） | 是（Recorder 累积 `choices[].text`） | trace / audit / `runtime_events(direction=response)` | 只扫描 `choices[0]`（与 chat 路径一致），`n>1` 的其余 choice 不保证覆盖；holdback 尾随文本在 `[DONE]` 前以 legacy text 形状的合成事件补齐；异常事件同时带 `delta` 与 `text` 时 delta 走流式 holdback、text 按事件无 holdback 脱敏 |
 | 非流式 JSON 响应 | 全部字符串字段扫描/脱敏 | 不适用 | trace / audit / response 事件 | 受 `maxResponseBufferBytes` / strict 缓冲上限约束 |
 
 说明：
@@ -331,13 +331,25 @@ Backend 配置项（`configs/backend.yaml`，严格 YAML 校验，未知字段�
 | `gateway.trace_retention_days` | 90 | 1–3650 | trace 元数据 `gateway_traces` 日分区 |
 
 - **行级清理（每小时）**：API 启动时执行一次，之后每小时按同一 ticker 依次清理正文、请求记录和审计。全部按 `organization_id` 过滤、每批 2000 行、单次最多 50 批；积压超过 10 万行时下一次运行继续，不会持有单个长事务。未绑定组织（启动时读取组织失败）时清理直接返回错误并写 Warn 日志，不会退回全表删除。
-- **分区调度（启动时 + 每 24 小时）**：先为“今天及未来 7 天”调用 `gateway_create_trace_partition($1)`（幂等），再 `DROP` 日期严格早于 `gateway.trace_retention_days` 的分区。只处理名称严格匹配 `gateway_traces_YYYYMMDD` 的子分区；`gateway_traces_default`、手工创建的其他子表和正文表都不会被删除。应用进程会按 `gateway_traces` 实际所在 schema 设置事务级 `search_path` 后再调用函数，因此 `public` 与独立 schema（测试环境）都可用。
-- **观测**：成功清理写 Info 日志（`Gateway 保留期清理完成`，字段 `job`/`rows`/`retention`）；清理失败写 Warn（`Gateway 保留期清理失败`）；分区创建或删除失败写 Error（`Gateway trace 分区创建失败…` / `Gateway trace 过期分区删除失败`），并带上具体日期或分区名。失败不会被静默忽略。
+- **分区调度（启动时 + 每 24 小时）**：先为“今天及未来 7 天”调用 `gateway_create_trace_partition($1)`（幂等），再 `DROP` 日期严格早于 `gateway.trace_retention_days` 的分区。只处理名称严格匹配 `gateway_traces_YYYYMMDD` 的子分区；`gateway_traces_default`、手工创建的其他子表和正文表都不会被删除。应用进程会按 `gateway_traces` 实际所在 schema 设置事务级 `search_path` 后再调用函数，因此 `public` 与独立 schema（测试环境）都可用。若目标日在默认分区中已有行，会先执行有界自动回填（见下文“默认分区注意事项”），不再直接跳过该日。
+- **观测**：成功清理写 Info 日志（`Gateway 保留期清理完成`，字段 `job`/`rows`/`retention`）；清理失败写 Warn（`Gateway 保留期清理失败`）；分区创建或删除失败写 Error（`Gateway trace 分区创建失败…` / `Gateway trace 过期分区删除失败`），并带上具体日期或分区名；默认分区回填未完成写 Error（`Gateway trace 默认分区自动回填未完成，下次调度继续`，字段 `day`/`remaining`）。失败不会被静默忽略。
 
 #### 默认分区注意事项
 
-- 若某天的数据已写入 `gateway_traces_default`，PostgreSQL 会拒绝为该天创建分区。调度会**跳过该天并返回错误**（`ErrDefaultPartitionRows`，日志含行数），其余日期照常创建；不会为了“成功”而删除或挪用数据。
-- 处理步骤（把该日数据分批迁出默认分区，再让调度建分区并回填）：
+- 若某天的数据已写入 `gateway_traces_default`，PostgreSQL 会拒绝为该天创建分区。`EnsurePartitions` 会先对该日执行**有界自动回填**，把默认分区里属于该日的行迁入暂存表、清空默认分区后再创建分区；不会为了“成功”而删除或挪用数据，其他日期照常创建。
+- **自动回填语义**（`BackfillDefaultPartition`，由调度经 `EnsurePartitions` 触发；也可在测试/运维代码中直接调用）：
+  - 只处理目标 UTC 日 `[D, D+1)` 的行；其他日期的默认分区行、`organization_id` 和其他分区数据不受影响。
+  - 每批 2000 行，单批次内 `DELETE` 默认分区与写入暂存表 `gateway_traces_backfill_YYYYMMDD` 在同一语句/事务内提交，失败回滚该批，不会丢行。
+  - 单次调用最多 50 批（约 10 万行/日/轮）。提前提交的批次保留在暂存表，调用可重入、幂等；暂存表结构必须与 `gateway_traces` 完全一致，否则拒绝复用（绝不删除内容不明的暂存表）。
+  - 默认分区中该日清空后，最后一个事务对分区表取 `ACCESS EXCLUSIVE` 锁（阻断并发写入），并用按日 advisory lock 串行化多副本；随后调用 `gateway_create_trace_partition(D)`、把该轮已暂存的行（最多约 10 万行）写入新分区并删除暂存表，全部一起提交。锁持有时间与暂存行数成正比，大积压建议在低峰执行或改用下文手工流程分批处理。分区已存在时只做确认（幂等）。
+  - 达到单次预算仍未清空时返回进度（`BackfillResult.Moved/Remaining/Complete`）；调度日志写 `Gateway trace 默认分区自动回填未完成，下次调度继续`，字段含 `day` 与 `remaining`，下一轮调度从暂存表继续。
+  - 回填中的行在最终事务提交前位于暂存表、暂时不在 `gateway_traces` 查询结果中（不会丢失）；最终事务成功后才重新可见。
+  - 调度只覆盖“今天..+7 天”的日期；已经滚出该窗口、仍滞留在默认分区的旧日期不会被自动处理，需要按下文手工步骤或另行调用 `BackfillDefaultPartition`。不要对同一日期并行执行手工步骤和自动回填。
+- **失败处理**：
+  - 目标表名已存在但不是 `gateway_traces` 的分区（例如人工遗留的普通表）：回填拒绝执行并回滚，需人工确认后删除该表再重试。
+  - 建分区函数失败或校验未通过：该日最终事务整体回滚，行仍在默认分区或暂存表；调度记录 Error 与剩余行数，下一轮重试。
+  - 部分批次已提交后进程退出：暂存表保留已迁移行，默认分区保留剩余行，重启后的调度继续，不会重复插入（写入分区时按 `(id, started_at)` 去重）。
+- 手工处理步骤（保留作为兜底：API 停机、需要更快清空旧日期，或目标日期已滚出自动窗口时使用）：
   1. 建临时表并分批搬出（重复执行，直到最后一批返回 0 行；全部在显式事务内，避免一次锁住大量行）：
 
      ```sql
@@ -369,7 +381,7 @@ Backend 配置项（`configs/backend.yaml`，严格 YAML 校验，未知字段�
      USING ins
      WHERE b.id = ins.id AND b.started_at = ins.started_at;
      ```
-- 未建分区的日期（例如 API 停机超过 7 天后的新日期）仍会写入默认分区，恢复后按上述流程处理。
+- 未建分区的日期（例如 API 停机超过 7 天后的新日期）仍会写入默认分区；恢复调度后窗口内的日期自动回填，窗口外的日期按上述手工流程处理。
 
 ## 上游故障
 

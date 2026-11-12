@@ -96,3 +96,131 @@ func TestMiddlewareSkipsVerificationForPassthroughRoute(t *testing.T) {
 		t.Fatalf("passthrough route blocked: code=%d", rec.Code)
 	}
 }
+
+func TestMiddlewareAcceptsVirtualKeyHeaders(t *testing.T) {
+	secret := "server-secret"
+	v := NewVerifier([]policy.Key{
+		{KeyID: "k1", AppID: "app", SecretHash: hash(secret, "s3cr3t")},
+	}, []byte(secret))
+	h := v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := FromContext(r.Context())
+		if !ok || id.AppID != "app" {
+			t.Errorf("identity missing: %+v", id)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	cases := []struct {
+		name string
+		set  func(*http.Request)
+	}{
+		{"authorization bearer", func(r *http.Request) {
+			r.Header.Set("Authorization", "Bearer axg_k1_s3cr3t")
+		}},
+		{"x-api-key raw", func(r *http.Request) {
+			r.Header.Set("x-api-key", "axg_k1_s3cr3t")
+		}},
+		{"api-key raw", func(r *http.Request) {
+			r.Header.Set("api-key", "axg_k1_s3cr3t")
+		}},
+		{"x-api-key bearer", func(r *http.Request) {
+			r.Header.Set("X-API-Key", "Bearer axg_k1_s3cr3t")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/v1/chat", nil)
+			tc.set(r)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s 被拒绝: code=%d body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestMiddlewareHeaderPriority(t *testing.T) {
+	secret := "server-secret"
+	v := NewVerifier([]policy.Key{
+		{KeyID: "k1", AppID: "app", SecretHash: hash(secret, "s3cr3t")},
+	}, []byte(secret))
+	h := v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	// Authorization wins even when a lower-priority header carries a valid key.
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat", nil)
+	r.Header.Set("Authorization", "Bearer axg_k1_wrong")
+	r.Header.Set("x-api-key", "axg_k1_s3cr3t")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("Authorization 应优先于 x-api-key: code=%d", rec.Code)
+	}
+
+	// x-api-key wins over api-key.
+	r = httptest.NewRequest(http.MethodPost, "/v1/chat", nil)
+	r.Header.Set("x-api-key", "axg_k1_s3cr3t")
+	r.Header.Set("api-key", "axg_k1_wrong")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("x-api-key 应优先于 api-key: code=%d", rec.Code)
+	}
+}
+
+func TestMiddlewareRejectsInvalidVirtualKeyHeaders(t *testing.T) {
+	secret := "server-secret"
+	v := NewVerifier([]policy.Key{
+		{KeyID: "k1", SecretHash: hash(secret, "s3cr3t")},
+	}, []byte(secret))
+	h := v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("invalid key must not reach the handler")
+		w.WriteHeader(http.StatusOK)
+	}))
+	cases := []struct {
+		name string
+		set  func(*http.Request)
+	}{
+		{"missing", func(r *http.Request) {}},
+		{"bad x-api-key", func(r *http.Request) {
+			r.Header.Set("x-api-key", "axg_k1_wrong")
+		}},
+		{"bad api-key", func(r *http.Request) {
+			r.Header.Set("api-key", "nope")
+		}},
+		{"blank authorization falls through to bad x-api-key", func(r *http.Request) {
+			r.Header.Set("Authorization", "  ")
+			r.Header.Set("x-api-key", "nope")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/v1/chat", nil)
+			tc.set(r)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("%s: code=%d", tc.name, rec.Code)
+			}
+		})
+	}
+}
+
+func TestMiddlewarePassthroughIgnoresVirtualKeyHeaders(t *testing.T) {
+	v := NewVerifier(nil, []byte("secret"))
+	h := v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := FromContext(r.Context()); ok {
+			t.Error("passthrough must not synthesize an identity")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat", nil)
+	r.Header.Set("Authorization", "Bearer client-own-key")
+	r.Header.Set("x-api-key", "also-client-own")
+	r = r.WithContext(routing.WithRoute(r.Context(), routing.Route{AuthMode: routing.AuthModePassthrough}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("passthrough route blocked: code=%d", rec.Code)
+	}
+}
