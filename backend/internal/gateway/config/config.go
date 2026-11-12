@@ -51,10 +51,40 @@ type ControlPlane struct {
 	LKGFile             string   `yaml:"lkgFile"`
 	PollInterval        Duration `yaml:"pollInterval"`
 	MaxStaleness        Duration `yaml:"maxStaleness"`
+	// Optional scoped service tokens. Empty fields fall back to TokenFile, so a
+	// deployment with one shared token keeps working unchanged. A configured
+	// file that is missing or empty fails startup instead of falling back.
+	BundleTokenFile     string `yaml:"bundleTokenFile"`
+	CredentialTokenFile string `yaml:"credentialTokenFile"`
+	IngestTokenFile     string `yaml:"ingestTokenFile"`
 	// AllowUnsignedLKG temporarily accepts a last-known-good bundle written by
 	// a gateway version that predates LKG signing. Default false: unsigned LKG
 	// files are rejected once the control plane is reachable again.
 	AllowUnsignedLKG bool `yaml:"allowUnsignedLKG"`
+}
+
+// BundleTokenFileOrDefault returns the token file used to fetch signed bundles.
+func (c ControlPlane) BundleTokenFileOrDefault() string {
+	return c.tokenFileOrDefault(c.BundleTokenFile)
+}
+
+// CredentialTokenFileOrDefault returns the token file used to fetch provider
+// credentials from the control plane.
+func (c ControlPlane) CredentialTokenFileOrDefault() string {
+	return c.tokenFileOrDefault(c.CredentialTokenFile)
+}
+
+// IngestTokenFileOrDefault returns the token file used to ship audit events,
+// trace metadata, DLP findings and captured request bodies to the Backend.
+func (c ControlPlane) IngestTokenFileOrDefault() string {
+	return c.tokenFileOrDefault(c.IngestTokenFile)
+}
+
+func (c ControlPlane) tokenFileOrDefault(scoped string) string {
+	if scoped != "" {
+		return scoped
+	}
+	return c.TokenFile
 }
 
 type Secrets struct {

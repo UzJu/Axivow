@@ -106,9 +106,9 @@ func TestRedactJSONRedactReturnsFindingsAndModifies(t *testing.T) {
 	}
 }
 
-func TestRedactJSONObserveBlockKeepsBlockedSemantics(t *testing.T) {
-	// RedactJSON historically reports blocked for action=block regardless of
-	// mode; findings still expose the observe-mode would_block result.
+func TestRedactJSONObserveBlockDoesNotEnforce(t *testing.T) {
+	// Observe-mode block rules surface as would_block and must not reject the
+	// response, matching request-side Evaluate semantics.
 	c, err := Compile([]dlp.Detector{phoneDetector()}, []Rule{{ID: "resp", Detector: "pii.phone", Direction: "response", Action: "block", Mode: "observe"}})
 	if err != nil {
 		t.Fatal(err)
@@ -118,8 +118,8 @@ func TestRedactJSONObserveBlockKeepsBlockedSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !blocked {
-		t.Fatal("blocked semantics must be preserved")
+	if blocked {
+		t.Fatal("observe-mode block must not enforce")
 	}
 	if string(out) != string(body) {
 		t.Fatalf("observe-mode block must not rewrite: %s", out)

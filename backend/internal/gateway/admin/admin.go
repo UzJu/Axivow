@@ -80,6 +80,9 @@ type Store struct {
 	orgID           string
 	keysPending     bool
 	ctlToken        []byte
+	bundleToken     []byte
+	credentialToken []byte
+	ingestToken     []byte
 	kek             []byte
 	creds           CredentialStore
 	policySrc       func(context.Context) ([]dlp.Detector, []inspect.Rule, error)
@@ -116,7 +119,50 @@ type OrganizationScoped interface {
 }
 
 // SetControlToken enables GET /bundles bearer authentication for the gateway.
+// It is also the fallback for every scoped service token that is not
+// configured, so single-token deployments keep their existing behavior.
 func (s *Store) SetControlToken(token []byte) { s.ctlToken = token }
+
+// tokenScope selects the service token that authenticates a control endpoint.
+type tokenScope int
+
+const (
+	// scopeControl is the main control token (fallback for all scopes).
+	scopeControl tokenScope = iota
+	scopeBundle
+	scopeCredential
+	scopeIngest
+)
+
+// SetScopeTokens configures per-endpoint service tokens. An empty token means
+// "not configured" and falls back to the main control token from
+// SetControlToken. Callers must read the referenced Secret files first; a
+// configured-but-missing token must never fall back silently.
+func (s *Store) SetScopeTokens(bundle, credential, ingest []byte) {
+	s.bundleToken = bundle
+	s.credentialToken = credential
+	s.ingestToken = ingest
+}
+
+// tokenFor returns the effective token for scope, falling back to the main
+// control token when the scoped token is not configured.
+func (s *Store) tokenFor(scope tokenScope) []byte {
+	var token []byte
+	switch scope {
+	case scopeBundle:
+		token = s.bundleToken
+	case scopeCredential:
+		token = s.credentialToken
+	case scopeIngest:
+		token = s.ingestToken
+	default:
+		token = s.ctlToken
+	}
+	if len(token) == 0 {
+		return s.ctlToken
+	}
+	return token
+}
 
 func (s *Store) SetPG(p *PG) {
 	s.pg = p

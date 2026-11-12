@@ -87,6 +87,44 @@ func ParseKEK(raw []byte) ([]byte, error) {
 	return nil, fmt.Errorf("KEK 必须是 32 字节（原始、hex 或 base64）")
 }
 
+// Fixed AAD domains. Each sealed record type gets its own domain so the same
+// identifier string in two tables (for example a provider ID that equals a
+// trace ID) never yields the same AAD. The version suffix lets a future format
+// change invalidate old bindings explicitly instead of silently.
+const (
+	credentialAADDomain   = "axivow/gateway/credential/provider/v1"
+	traceContentAADDomain = "axivow/gateway/credential/trace-content/v1"
+	requestLogAADDomain   = "axivow/gateway/credential/request-log/v1"
+)
+
+// CredentialAAD returns the fixed additional authenticated data for a sealed
+// provider credential. New writes must use it together with SealWithAAD, and
+// reads must use the same provider ID, so a ciphertext row moved to another
+// provider row no longer decrypts.
+func CredentialAAD(providerID string) []byte {
+	return recordAAD(credentialAADDomain, providerID)
+}
+
+// TraceContentAAD returns the fixed AAD for a sealed captured trace body.
+func TraceContentAAD(traceID string) []byte {
+	return recordAAD(traceContentAADDomain, traceID)
+}
+
+// RequestLogAAD returns the fixed AAD for a sealed raw request-log record.
+func RequestLogAAD(requestID string) []byte {
+	return recordAAD(requestLogAADDomain, requestID)
+}
+
+// recordAAD joins the domain label and record ID with a NUL separator. The
+// separator keeps the encoding unambiguous: a domain or ID containing the
+// bytes of another domain cannot collide with a different (domain, id) pair.
+func recordAAD(domain, id string) []byte {
+	out := make([]byte, 0, len(domain)+1+len(id))
+	out = append(out, domain...)
+	out = append(out, 0)
+	return append(out, id...)
+}
+
 type sealedBox struct {
 	DEKNonce []byte `json:"dek_nonce"`
 	DEK      []byte `json:"dek"`

@@ -15,6 +15,15 @@ listen:
 controlPlane:
   baseURL: https://backend.internal:8443
   tokenFile: /etc/axivow/secrets/gateway-control-token
+  # 可选：按用途拆分服务令牌，内容必须与 Backend gateway 配置中同名的
+  # *_token_file 文件一致。省略时回退 tokenFile（旧部署行为不变）；一旦配置，
+  # 文件不存在或为空会使网关启动失败，不会静默回退。
+  #   bundleTokenFile     -> 拉取 /api/v1/gateway/bundles
+  #   credentialTokenFile -> 拉取 /api/v1/gateway/internal/credentials/
+  #   ingestTokenFile     -> 上报 /api/v1/gateway/ingest/*（audit/traces/events/request-log/capture）
+  # bundleTokenFile: /etc/axivow/secrets/gateway-bundle-token
+  # credentialTokenFile: /etc/axivow/secrets/gateway-credential-token
+  # ingestTokenFile: /etc/axivow/secrets/gateway-ingest-token
   bundlePublicKeyFile: /etc/axivow/secrets/bundle.pub
   lkgFile: /var/lib/axivow/gateway/bundle.lkg
   pollInterval: 15s

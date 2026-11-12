@@ -88,17 +88,34 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	var controlToken string
+	var mainToken string
 	if raw, err := os.ReadFile(cfg.ControlPlane.TokenFile); err != nil {
 		log.Warn("控制面令牌不可读取，凭证注入与 trace ingest 关闭", "error", err)
 	} else {
-		controlToken = strings.TrimSpace(string(raw))
+		mainToken = strings.TrimSpace(string(raw))
+	}
+	// Scoped tokens keep bundle fetching, credential retrieval and ingest on
+	// separate secrets. An empty field falls back to the main token; a scoped
+	// file that is configured but unreadable or empty stops startup instead of
+	// silently widening the main token.
+	// The bundle loader reads the selected file on every refresh; validate the
+	// configured file now so a broken bundle token fails startup.
+	if _, err := gatewayToken(cfg.ControlPlane.BundleTokenFile, mainToken, "controlPlane.bundleTokenFile"); err != nil {
+		return err
+	}
+	credentialToken, err := gatewayToken(cfg.ControlPlane.CredentialTokenFile, mainToken, "controlPlane.credentialTokenFile")
+	if err != nil {
+		return err
+	}
+	ingestToken, err := gatewayToken(cfg.ControlPlane.IngestTokenFile, mainToken, "controlPlane.ingestTokenFile")
+	if err != nil {
+		return err
 	}
 
 	reg := metrics.New()
 	var auditIngest *audit.HTTPSink
-	if cfg.Audit.Ingest && controlToken != "" {
-		auditIngest = audit.NewHTTPSink(cfg.ControlPlane.BaseURL, controlToken)
+	if cfg.Audit.Ingest && ingestToken != "" {
+		auditIngest = audit.NewHTTPSink(cfg.ControlPlane.BaseURL, ingestToken)
 	}
 	sink := audit.NewSink(cfg.Audit.QueueSize, cfg.Audit.BatchSize, cfg.Audit.FlushInterval.Std(), func(ctx context.Context, batch []audit.Event) error {
 		if auditIngest != nil {
@@ -126,11 +143,11 @@ func run() error {
 	var eventDropper interface{ Dropped() uint64 }
 	var traceDropper interface{ Dropped() uint64 }
 	if cfg.Trace.Storage.Enabled {
-		if controlToken == "" {
-			return errors.New("trace.storage.enabled 需要可读的 controlPlane.tokenFile")
+		if ingestToken == "" {
+			return errors.New("trace.storage.enabled 需要可读的 ingest 令牌文件（controlPlane.ingestTokenFile 或 tokenFile）")
 		}
-		es := events.NewAsyncSink(events.NewHTTPSink(cfg.ControlPlane.BaseURL, controlToken), cfg.Trace.Storage.QueueSize, log)
-		ts := trace.NewAsyncSink(trace.NewHTTPSink(cfg.ControlPlane.BaseURL, controlToken), cfg.Trace.Storage.QueueSize, log)
+		es := events.NewAsyncSink(events.NewHTTPSink(cfg.ControlPlane.BaseURL, ingestToken), cfg.Trace.Storage.QueueSize, log)
+		ts := trace.NewAsyncSink(trace.NewHTTPSink(cfg.ControlPlane.BaseURL, ingestToken), cfg.Trace.Storage.QueueSize, log)
 		go es.Run(ctx)
 		go ts.Run(ctx)
 		eventSink, traceSink = es, ts
@@ -205,8 +222,8 @@ func run() error {
 	}
 
 	var credential func(ctx context.Context, providerID string) (string, string, error)
-	if controlToken != "" {
-		credClient := upstream.NewClient(cfg.ControlPlane.BaseURL, controlToken)
+	if credentialToken != "" {
+		credClient := upstream.NewClient(cfg.ControlPlane.BaseURL, credentialToken)
 		credential = func(ctx context.Context, providerID string) (string, string, error) {
 			b := loader.Current()
 			if b == nil {
@@ -228,8 +245,8 @@ func run() error {
 	}
 
 	var captureSink *capture.AsyncSink
-	if cfg.Audit.CaptureBodies && controlToken != "" {
-		captureSink = capture.NewAsyncSink(capture.NewHTTPSink(cfg.ControlPlane.BaseURL, controlToken), 2000, log)
+	if cfg.Audit.CaptureBodies && ingestToken != "" {
+		captureSink = capture.NewAsyncSink(capture.NewHTTPSink(cfg.ControlPlane.BaseURL, ingestToken), 2000, log)
 		go captureSink.Run(ctx)
 		log.Info("request body capture enabled",
 			"request_max_bytes", cfg.Audit.RequestCaptureLimit(),
@@ -452,6 +469,24 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 	mux.Handle("/metrics", reg.Handler())
 	mux.Handle("/", gateway)
 	return mux
+}
+
+// gatewayToken resolves one scoped control-plane token. An empty scoped file
+// falls back to the main token; a configured file that cannot be read or holds
+// only whitespace aborts startup instead of silently reusing the main token.
+func gatewayToken(file, fallback, field string) (string, error) {
+	if file == "" {
+		return fallback, nil
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("读取 %s: %w", field, err)
+	}
+	token := strings.TrimSpace(string(raw))
+	if token == "" {
+		return "", fmt.Errorf("%s %s 为空", field, file)
+	}
+	return token, nil
 }
 
 func readPublicKey(path string) (ed25519.PublicKey, error) {

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -87,5 +89,139 @@ func TestGatewayRetentionRanges(t *testing.T) {
 		if err := c.validate("backend.yaml"); err != nil {
 			t.Fatalf("%s 保留期 %d 应通过: %v", tc.name, tc.good, err)
 		}
+	}
+}
+
+const gatewayScopedTokenYAML = `
+http_addr: "127.0.0.1:8000"
+grpc_addr: "127.0.0.1:9443"
+database:
+  host: localhost
+  port: 5432
+  name: axivow
+  user: axivow
+  password_file: "db-password"
+  ssl_mode: disable
+session:
+  idle_timeout: 1h
+  absolute_timeout: 2h
+auth:
+  login_max_failures: 5
+  login_failure_window: 10m
+  login_lock_duration: 15m
+enrollment:
+  token_ttl: 1h
+assets:
+  skill_upload_max_bytes: 1024
+policy_signing:
+  key_file: "policy-signing.pem"
+gateway:
+  token_file: "main-token"
+  bundle_token_file: "bundle-token"
+  credential_token_file: "credential-token"
+  ingest_token_file: "ingest-token"
+`
+
+// writeGatewayConfigFixture writes a full valid backend config plus the Secret
+// files it references and returns the config path and its directory.
+func writeGatewayConfigFixture(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"db-password":      "db-secret",
+		"main-token":       "main-token-value",
+		"bundle-token":     "bundle-token-value",
+		"credential-token": "credential-token-value",
+		"ingest-token":     "ingest-token-value",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "backend.yaml")
+	if err := os.WriteFile(path, []byte(gatewayScopedTokenYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, dir
+}
+
+func TestGatewayScopedTokenFilesResolve(t *testing.T) {
+	path, dir := writeGatewayConfigFixture(t)
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	for name, got := range map[string]string{
+		"bundle_token_file":     c.Gateway.BundleTokenPath,
+		"credential_token_file": c.Gateway.CredentialTokenPath,
+		"ingest_token_file":     c.Gateway.IngestTokenPath,
+	} {
+		if !filepath.IsAbs(got) || !strings.HasPrefix(got, dir) {
+			t.Fatalf("%s 解析为 %q，期望位于 %s 下的绝对路径", name, got, dir)
+		}
+	}
+	if c.Gateway.BundleTokenPath != filepath.Join(dir, "bundle-token") {
+		t.Fatalf("bundle token path = %q", c.Gateway.BundleTokenPath)
+	}
+}
+
+func TestGatewayScopedTokenFilesFailWhenMissing(t *testing.T) {
+	for _, name := range []string{"bundle-token", "credential-token", "ingest-token"} {
+		t.Run(name, func(t *testing.T) {
+			path, dir := writeGatewayConfigFixture(t)
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(path); err == nil || !strings.Contains(err.Error(), strings.ReplaceAll(name, "-", "_")) {
+				t.Fatalf("缺少 %s 时应启动失败，得到 %v", name, err)
+			}
+		})
+	}
+}
+
+func TestGatewayScopedTokenFilesFailWhenEmpty(t *testing.T) {
+	path, dir := writeGatewayConfigFixture(t)
+	if err := os.WriteFile(filepath.Join(dir, "ingest-token"), []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "ingest_token_file") {
+		t.Fatalf("空 ingest token 文件应启动失败，得到 %v", err)
+	}
+}
+
+func TestGatewayScopedTokenFilesOptional(t *testing.T) {
+	body := strings.Replace(gatewayScopedTokenYAML, `  bundle_token_file: "bundle-token"
+  credential_token_file: "credential-token"
+  ingest_token_file: "ingest-token"
+`, "", 1)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "db-password"), []byte("db-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "backend.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("未配置 scope token 时应正常加载: %v", err)
+	}
+	if c.Gateway.BundleTokenPath != "" || c.Gateway.CredentialTokenPath != "" || c.Gateway.IngestTokenPath != "" {
+		t.Fatalf("未配置时路径应为空: %+v", c.Gateway)
+	}
+}
+
+func TestGatewayScopedTokenRejectsUnknownField(t *testing.T) {
+	body := strings.Replace(gatewayScopedTokenYAML, "  ingest_token_file:", "  ingest_token_files:", 1)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "db-password"), []byte("db-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "backend.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "ingest_token_files") {
+		t.Fatalf("未知字段应启动失败，得到 %v", err)
 	}
 }

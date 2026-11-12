@@ -145,6 +145,60 @@ func TestSealWithAADDetectsTampering(t *testing.T) {
 	}
 }
 
+func TestRecordAADConstruction(t *testing.T) {
+	cases := []struct {
+		name string
+		fn   func(string) []byte
+	}{
+		{"credential", CredentialAAD},
+		{"trace-content", TraceContentAAD},
+		{"request-log", RequestLogAAD},
+	}
+	for _, tc := range cases {
+		a := tc.fn("id-1")
+		b := tc.fn("id-1")
+		if !bytes.Equal(a, b) {
+			t.Fatalf("%s: 相同 ID 的 AAD 不一致", tc.name)
+		}
+		if bytes.Equal(a, tc.fn("id-2")) {
+			t.Fatalf("%s: 不同 ID 的 AAD 不应相等", tc.name)
+		}
+		if !bytes.Contains(a, []byte{0}) {
+			t.Fatalf("%s: AAD 必须包含 NUL 分隔符", tc.name)
+		}
+		if !bytes.HasSuffix(a, []byte("id-1")) {
+			t.Fatalf("%s: AAD 必须以记录 ID 结尾", tc.name)
+		}
+	}
+	// The same identifier in different record types must not share AAD.
+	id := "same-id"
+	aads := [][]byte{CredentialAAD(id), TraceContentAAD(id), RequestLogAAD(id)}
+	for i := range aads {
+		for j := i + 1; j < len(aads); j++ {
+			if bytes.Equal(aads[i], aads[j]) {
+				t.Fatalf("记录类型 %d 与 %d 的 AAD 不应相等", i, j)
+			}
+		}
+	}
+}
+
+func TestAADConstructorsBindSealedRecords(t *testing.T) {
+	kek := bytes.Repeat([]byte{6}, 32)
+	blob, err := SealWithAAD(kek, []byte("sk-secret"), CredentialAAD("provider-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := OpenWithAAD(kek, blob, CredentialAAD("provider-a")); err != nil || string(got) != "sk-secret" {
+		t.Fatalf("同 provider 解密失败: %q %v", got, err)
+	}
+	if _, err := OpenWithAAD(kek, blob, CredentialAAD("provider-b")); err == nil {
+		t.Fatal("换 provider ID 后不应解密成功")
+	}
+	if _, err := OpenWithAAD(kek, blob, TraceContentAAD("provider-a")); err == nil {
+		t.Fatal("换记录类型后不应解密成功")
+	}
+}
+
 func TestOpenWithAADLegacyCompatibility(t *testing.T) {
 	kek := bytes.Repeat([]byte{9}, 32)
 	plaintext := []byte("legacy-secret")

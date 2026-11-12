@@ -186,7 +186,9 @@ func (s *Store) Handler(sig Signer) http.Handler {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
 				return
 			}
-			sealed, err := upstream.Seal(s.kek, []byte(body.Credential))
+			// Bind the ciphertext to the provider row so a sealed blob moved to
+			// another provider cannot be decrypted as that provider's credential.
+			sealed, err := upstream.SealWithAAD(s.kek, []byte(body.Credential), upstream.CredentialAAD(id))
 			if err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "seal_failed"})
 				return
@@ -215,7 +217,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !s.controlAuthorized(r) {
+		if !s.controlAuthorized(r, scopeCredential) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
@@ -233,7 +235,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read_failed"})
 			return
 		}
-		plaintext, err := upstream.Open(s.kek, sealed)
+		plaintext, err := upstream.OpenWithAAD(s.kek, sealed, upstream.CredentialAAD(id))
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "open_failed"})
 			return
@@ -246,7 +248,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !s.controlAuthorized(r) {
+		if !s.controlAuthorized(r, scopeIngest) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
@@ -285,6 +287,12 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			if s.content == nil || t.Content == nil || (len(t.Content.Request) == 0 && len(t.Content.Response) == 0) {
 				continue
 			}
+			if t.ID == "" {
+				// AAD binding needs the trace id; an empty id cannot be bound,
+				// so the body is dropped instead of stored unbound.
+				slog.Warn("gateway trace content dropped: empty trace id")
+				continue
+			}
 			payload, err := json.Marshal(t.Content)
 			switch {
 			case err != nil:
@@ -296,7 +304,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 				slog.Warn("gateway trace content dropped: kek not configured", "trace_id", t.ID)
 				continue
 			}
-			sealed, err := upstream.Seal(s.kek, payload)
+			sealed, err := upstream.SealWithAAD(s.kek, payload, upstream.TraceContentAAD(t.ID))
 			if err != nil {
 				slog.Warn("gateway trace content seal failed", "trace_id", t.ID, "error", err)
 				continue
@@ -325,7 +333,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !s.controlAuthorized(r) {
+		if !s.controlAuthorized(r, scopeIngest) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
@@ -383,7 +391,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "encode_failed"})
 				return
 			}
-			sealed, err := upstream.Seal(s.kek, payload)
+			sealed, err := upstream.SealWithAAD(s.kek, payload, upstream.RequestLogAAD(item.RequestID))
 			if err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "seal_failed"})
 				return
@@ -434,7 +442,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "request_log_not_found"})
 			return
 		}
-		plain, err := upstream.Open(s.kek, sealed)
+		plain, err := upstream.OpenWithAAD(s.kek, sealed, upstream.RequestLogAAD(id))
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "content_unreadable"})
 			return
@@ -463,7 +471,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !s.controlAuthorized(r) {
+		if !s.controlAuthorized(r, scopeIngest) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
@@ -495,7 +503,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !s.controlAuthorized(r) {
+		if !s.controlAuthorized(r, scopeIngest) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
@@ -528,7 +536,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !s.controlAuthorized(r) {
+		if !s.controlAuthorized(r, scopeBundle) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
@@ -791,7 +799,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "content_not_captured"})
 			return
 		}
-		payload, err := upstream.Open(s.kek, sealed)
+		payload, err := upstream.OpenWithAAD(s.kek, sealed, upstream.TraceContentAAD(id))
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "content_unreadable"})
 			return
@@ -880,23 +888,6 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		}
 		writeJSON(w, 200, map[string]any{"items": items})
 	})
-	mux.HandleFunc("/api/v1/gateway/audit/ingest", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		var ev audit.Event
-		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
-			writeJSON(w, 400, map[string]string{"error": "invalid_body"})
-			return
-		}
-		if s.pg != nil {
-			_ = s.pg.RecordAudit(r.Context(), ev)
-		} else {
-			s.RecordAudit(ev)
-		}
-		w.WriteHeader(http.StatusAccepted)
-	})
 	return mux
 }
 
@@ -958,8 +949,9 @@ func etagMatches(header, etag string) bool {
 	return false
 }
 
-func (s *Store) controlAuthorized(r *http.Request) bool {
-	if len(s.ctlToken) == 0 {
+func (s *Store) controlAuthorized(r *http.Request, scope tokenScope) bool {
+	token := s.tokenFor(scope)
+	if len(token) == 0 {
 		return false
 	}
 	const prefix = "Bearer "
@@ -967,7 +959,7 @@ func (s *Store) controlAuthorized(r *http.Request) bool {
 	if !strings.HasPrefix(auth, prefix) {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(auth[len(prefix):])), s.ctlToken) == 1
+	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(auth[len(prefix):])), token) == 1
 }
 
 func (s *Store) latestRevision(ctx context.Context) (Revision, bool, error) {

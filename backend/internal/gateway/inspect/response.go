@@ -25,9 +25,9 @@ func (c *Compiled) RedactJSON(body []byte) (out []byte, blocked bool, findings [
 			return nil
 		}
 		for _, h := range hits {
-			// Preserve the existing blocked semantics: an action=block rule
-			// reports blocked regardless of its mode.
-			if c.actionOf(h.RuleID) == "block" {
+			// Observe-mode block rules must not enforce: they surface as
+			// would_block findings, matching request-side Evaluate.
+			if c.EffectiveAction(h.RuleID) == "block" {
 				blocked = true
 			}
 			if len(findings) >= maxJSONResponseFindings {

@@ -148,17 +148,6 @@ func TestHTTPAuditEndpointPG(t *testing.T) {
 	if len(items) != 5 || items[0].EventID != "ev-04" || items[4].EventID != "ev-00" {
 		t.Fatalf("offset 分页 = %+v", eventIDs(items))
 	}
-
-	// The legacy ingest endpoint writes through the PG branch as well.
-	rec = gatewayRequest(t, h, http.MethodPost, "/api/v1/gateway/audit/ingest",
-		`{"event_id":"ev-direct","occurred_at":"2026-11-04T00:00:00Z","decision":"redact"}`, "")
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("POST audit/ingest = %d %s", rec.Code, rec.Body.String())
-	}
-	got, err := pg.QueryAudit(ctx, "redact", time.Time{}, time.Time{}, 10, 0)
-	if err != nil || len(got) != 1 || got[0].EventID != "ev-direct" {
-		t.Fatalf("audit/ingest 后 QueryAudit = %+v, %v", eventIDs(got), err)
-	}
 }
 
 func TestHTTPTracesAndUsagePG(t *testing.T) {

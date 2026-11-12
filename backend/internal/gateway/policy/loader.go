@@ -45,7 +45,7 @@ type Loader struct {
 func NewLoader(cfg config.Config, pub ed25519.PublicKey) *Loader {
 	return &Loader{
 		baseURL:       strings.TrimRight(cfg.ControlPlane.BaseURL, "/") + "/api/v1/gateway/bundles",
-		tokenFile:     cfg.ControlPlane.TokenFile,
+		tokenFile:     cfg.ControlPlane.BundleTokenFileOrDefault(),
 		lkgPath:       cfg.ControlPlane.LKGFile,
 		allowUnsigned: cfg.ControlPlane.AllowUnsignedLKG,
 		client:        &http.Client{Timeout: 10 * time.Second},
