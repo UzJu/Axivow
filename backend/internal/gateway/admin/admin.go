@@ -298,6 +298,16 @@ func (s *Store) SetPolicySource(fn func(context.Context) ([]dlp.Detector, []insp
 
 // RefreshPolicy reloads detectors and rules from the platform policy source.
 func (s *Store) RefreshPolicy(ctx context.Context) error {
+	return s.refreshPolicy(ctx, true)
+}
+
+// LoadPolicy hydrates rules at startup without claiming an unpublished change:
+// persisted and runtime configuration are expected to match after a restart.
+func (s *Store) LoadPolicy(ctx context.Context) error {
+	return s.refreshPolicy(ctx, false)
+}
+
+func (s *Store) refreshPolicy(ctx context.Context, markDirty bool) error {
 	if s.policySrc == nil {
 		return nil
 	}
@@ -310,7 +320,9 @@ func (s *Store) RefreshPolicy(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.detectors, s.rules = detectors, rules
-	s.dirty = true
+	if markDirty {
+		s.dirty = true
+	}
 	s.mu.Unlock()
 	return nil
 }

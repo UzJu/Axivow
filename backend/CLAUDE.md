@@ -53,6 +53,10 @@
 - 已实现：本地账号登录/登出/`me`/改密（bcrypt cost 12、HttpOnly Secure SameSite 会话、CSRF、登录限流）、用户/RBAC（五个内置角色、permission code 服务端校验、组织作用域）、端点与设备组清单接口。领域逻辑在 `internal/identity`、`internal/inventory`、`internal/audit`，持久化在 `internal/storage/postgres`（pgx + 手写参数化查询 + goose 迁移），HTTP 在 `internal/transport/http`。
 - `cmd/axivow-worker` 当前只验证独立进程启动和信号退出，尚未消费任务。
 - 已实现 Gateway 数据面与控制面（P0–P3）；尚未实现：Agent gRPC（`internal/transport/agentgrpc/` 仍为占位）、资产/Skill 内容上传、评估、运行时 Session/Trace、策略分发、Kill Switch。
+- Gateway 控制面补充：Key/路由/Provider 变更通过 `/api/v1/gateway/policy/status` 暴露 dirty 状态；Key 创建/禁用自动发布，路由/Provider 需显式发布；`/policy/revisions` 与 `/policy/rollback` 提供历史查询和回滚；Bundle ETag 使用内容哈希，发布版本以组织内 `MAX(version)+1` 为基线。
+- Gateway 保留期：`gateway.request_log_retention_days`（默认 7）、`gateway.audit_retention_days`（90）、`gateway.trace_retention_days`（90）与 `gateway.trace_content_retention_days`（7）；API 启动及每小时清理行级数据，启动及每 24 小时创建未来 7 天 trace 分区、回填 default 分区并 DROP 过期分区。
+- Gateway 敏感数据：请求记录与 trace 正文读取需要 `gateway:body_read`（默认仅 platform_admin），每次读取写唯一审计；Provider 凭证、trace 正文、请求记录使用 v2 AAD 密文（旧密文仍可读，建议离线重加密）；`/api/v1/gateway/audit/ingest` 已移除，审计写入只走服务令牌 ingest。
+- Gateway 服务令牌可按端点拆分：Backend `gateway.bundle_token_file` / `credential_token_file` / `ingest_token_file`，网关 `controlPlane.bundleTokenFile` / `credentialTokenFile` / `ingestTokenFile`；为空回退 `token_file`/`tokenFile`，配置后对应文件缺失或为空启动失败。
 - `api/openapi/` 已冻结完整管理 API 契约（Task 1）；Protobuf 尚未生成可运行服务代码。
 - 本地命令：`go run ./backend/cmd/axivow-backend --config configs/backend.yaml`（需本地 PostgreSQL 与 `configs/secrets/postgres-password`）；测试 `go test ./backend/internal/...` 需要测试库 `axivow_test`、`axivow_test_app`、`axivow_test_http`。新增 HTTP 路由时继续放在 transport 层并通过 app 装配。
 

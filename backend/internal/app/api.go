@@ -243,7 +243,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		}
 		return detectors, admin.GatewayRules(rules, mode), nil
 	})
-	if err := gwStore.RefreshPolicy(ctx); err != nil {
+	if err := gwStore.LoadPolicy(ctx); err != nil {
 		logger.Warn("加载 Gateway DLP 策略失败", "error", err)
 	}
 	if cfg.Gateway.TokenPath != "" {
