@@ -150,7 +150,7 @@ func (p Plan) ShouldAnalyze(facts []Fact, currentEventID string, flows []FlowSig
 	if current.RawEventID == "" {
 		return len(facts) > 0
 	}
-	if current.Kind == FactPrompt || current.Kind == FactMemory || current.Kind == FactSubagent || current.Kind == FactMCPTool {
+	if current.Kind == FactPrompt || current.Kind == FactContext || current.Kind == FactMemory || current.Kind == FactSubagent || current.Kind == FactMCPTool {
 		return true
 	}
 	// Untrusted tool/file output can carry indirect prompt injection even when

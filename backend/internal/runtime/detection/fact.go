@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	FactSchemaVersion    = "runtime-fact-1"
-	ContextVersion       = "runtime-facts-1"
-	PromptVersion        = "runtime-detection-001"
+	// FactSchemaVersion 升到 2：新增 context 事实，供聚合输入与 Skill 内容使用。
+	FactSchemaVersion    = "runtime-fact-2"
+	ContextVersion       = "runtime-facts-2"
+	PromptVersion        = "runtime-detection-002"
 	EffectiveVersion     = "runtime-detection-effective-1"
 	DefaultMaxFacts      = 80
 	DefaultMaxGraphNodes = 120
@@ -30,7 +31,11 @@ const (
 type FactKind string
 
 const (
-	FactPrompt     FactKind = "prompt"
+	// FactPrompt 只表示产品确认的真实用户输入；聚合输入与 Skill 内容走 FactContext。
+	FactPrompt FactKind = "prompt"
+	// FactContext 是模型输入上下文（多角色聚合的 pre-step/llm_input，或 Skill
+	// 内容）。它永远不生成用户目标/约束，正文按不可信内容处理。
+	FactContext    FactKind = "context"
 	FactToolCall   FactKind = "tool_call"
 	FactToolResult FactKind = "tool_result"
 	FactFile       FactKind = "file"
@@ -228,7 +233,7 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 	fields := normalizedFields(event)
 	name := strings.TrimSpace(event.NativeEventName)
 	lower := strings.ToLower(name)
-	kind, actor, reason := classifyEvent(lower, fields)
+	kind, actor, reason := classifyEvent(event.AgentProduct, name, fields)
 	if kind == "" {
 		return nil, reason
 	}
@@ -305,6 +310,19 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 		if prompt == "" {
 			fact.Coverage.State = CoveragePartial
 			fact.Coverage.Missing = appendUniqueString(fact.Coverage.Missing, "prompt_text")
+		}
+		if system, _ := fields["system_instruction"].(bool); system {
+			// 来源已由共享规则判定；正文自报的 system_instruction 只记录可观察
+			// 事实，不提升信任也不改变用户地位。
+			fact.Coverage.Fields["system_instruction"] = "present_not_trusted"
+		}
+	} else if kind == FactContext {
+		// 聚合输入或 Skill 内容：正文可以进分析，但只能作为不可信上下文。
+		fact.Data.Excerpt = boundText(prompt, 2000)
+		fact.Coverage.Fields["context_content"] = "excerpt_included"
+		if prompt == "" {
+			fact.Coverage.State = CoveragePartial
+			fact.Coverage.Missing = appendUniqueString(fact.Coverage.Missing, "context_content")
 		}
 	} else if isAssistantEvent(lower) && prompt != "" {
 		fact.Kind = FactToolResult

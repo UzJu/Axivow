@@ -113,6 +113,7 @@ SELECT
 		}
 		source := memory.SourceEvent{
 			EventID:         e.EventID,
+			AgentProduct:    e.AgentProduct,
 			NativeEventName: e.NativeEventName,
 			Normalized:      e.NormalizedJSON,
 			ObservedAt:      e.ObservedAt,

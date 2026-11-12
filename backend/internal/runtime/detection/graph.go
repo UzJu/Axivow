@@ -161,7 +161,7 @@ func nodeLabel(fact Fact) string {
 
 func isFlowCarrier(kind FactKind) bool {
 	switch kind {
-	case FactPrompt, FactToolResult, FactFile, FactMemory, FactMCPTool:
+	case FactPrompt, FactContext, FactToolResult, FactFile, FactMemory, FactMCPTool:
 		return true
 	default:
 		return false
