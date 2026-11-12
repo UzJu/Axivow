@@ -18,8 +18,15 @@ type FindingSummary struct {
 // Event intentionally contains metadata only. Bodies, prompts, credentials and
 // raw PII must never be added to this struct.
 type Event struct {
-	EventID        string           `json:"event_id"`
-	OccurredAt     time.Time        `json:"occurred_at"`
+	EventID    string    `json:"event_id"`
+	OccurredAt time.Time `json:"occurred_at"`
+	// ActorType/ActorID/ActorName attribute control-plane and sensitive-read
+	// events to the authenticated console user. They stay empty for per-request
+	// data-plane audits and service-token paths. Only identifiers and the
+	// username are recorded; never credentials or request bodies.
+	ActorType      string           `json:"actor_type,omitempty"`
+	ActorID        string           `json:"actor_id,omitempty"`
+	ActorName      string           `json:"actor_name,omitempty"`
 	TenantID       string           `json:"tenant_id,omitempty"`
 	AppID          string           `json:"app_id,omitempty"`
 	KeyID          string           `json:"key_id,omitempty"`

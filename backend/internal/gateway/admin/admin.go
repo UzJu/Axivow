@@ -649,6 +649,24 @@ const (
 	ControlOutcomeDenied    = "denied"
 )
 
+// Actor header names carry the authenticated console identity from the Backend
+// router to the gateway control plane. They are internal process headers: the
+// router overwrites them after session authentication, so a client cannot forge
+// them, and the gateway handler never forwards them to the data plane.
+const (
+	ActorTypeHeader = "X-Axivow-Actor-Type"
+	ActorIDHeader   = "X-Axivow-Actor-ID"
+	ActorNameHeader = "X-Axivow-Actor-Name"
+)
+
+// Audit actor kinds. Only ActorKindUser is accepted from the internal headers;
+// requests without headers (service-token endpoints, direct handler calls) keep
+// the system attribution.
+const (
+	ActorKindUser   = "user"
+	ActorKindSystem = "system"
+)
+
 // ControlAuditEvent is one control-plane audit record. Event is also written to
 // gateway_audit; the remaining fields carry metadata that table has no column
 // for (bundle version, rollback source, denial reason) instead of smuggling it

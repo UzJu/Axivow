@@ -48,9 +48,10 @@ type Recorder struct {
 	decision    string
 	request     []byte
 	response    []byte
-	// Response scanning is enabled by the pipeline only when response rules
-	// exist but none of them may modify the payload. Text is then accumulated
-	// from stream deltas and scanned once after the request finishes.
+	// Response scanning is enabled by the pipeline whenever response rules
+	// exist. Text is accumulated from stream deltas and scanned once after the
+	// request finishes; redaction still happens per event in the rewriter, so
+	// these findings never claim a streamed field was modified.
 	responseScan      bool
 	responseScanned   bool
 	responseText      []byte
@@ -122,8 +123,8 @@ func (r *Recorder) SetFindings(f []Finding) {
 }
 
 // SetResponseScan enables accumulation of model output text for a single
-// end-of-request response scan. It is set by the pipeline only when response
-// rules exist but none of them can modify the payload.
+// end-of-request response scan. It is set by the pipeline whenever response
+// rules exist, including redact/block rules handled per event by the rewriter.
 func (r *Recorder) SetResponseScan(v bool) {
 	r.mu.Lock()
 	r.responseScan = v

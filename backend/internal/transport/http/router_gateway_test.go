@@ -42,7 +42,8 @@ func TestGatewayRoutePermissionMapping(t *testing.T) {
 // calls; the embedded nil interface fails loudly if another method is reached.
 type fakeIdentityStore struct {
 	identity.Store
-	user identity.User
+	user     identity.User
+	csrfHash string
 }
 
 func (f *fakeIdentityStore) GetSession(_ context.Context, tokenHash string) (identity.Session, error) {
@@ -50,6 +51,7 @@ func (f *fakeIdentityStore) GetSession(_ context.Context, tokenHash string) (ide
 		TokenHash:  tokenHash,
 		UserID:     f.user.ID,
 		OrgID:      f.user.OrganizationID,
+		CSRFHash:   f.csrfHash,
 		ExpiresAt:  time.Now().Add(time.Hour),
 		LastSeenAt: time.Now(),
 	}, nil

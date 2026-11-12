@@ -1,16 +1,20 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/backend/internal/dlp"
+	"github.com/UzJu/Axivow/backend/internal/gateway/audit"
 	"github.com/UzJu/Axivow/backend/internal/gateway/events"
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/protocol"
+	"github.com/UzJu/Axivow/backend/internal/gateway/proxy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
 
@@ -225,5 +229,214 @@ func TestResponseJSONFindingsRecorded(t *testing.T) {
 				t.Fatalf("events = %+v", evs)
 			}
 		})
+	}
+}
+
+// compiledRedactAndAlert compiles one redact and one alert response rule with
+// distinct detectors so tests can tell which rule produced a finding.
+func compiledRedactAndAlert(t *testing.T) *inspect.Compiled {
+	t.Helper()
+	c, err := inspect.Compile(
+		[]dlp.Detector{
+			{Category: "pii.phone_cn", Name: "phone", Pattern: `\b1[3-9]\d{9}\b`, Validator: "phone_digits", Enabled: true},
+			{Category: "test.secret", Name: "secret", Pattern: `secret-[a-z]{4}`, Enabled: true},
+		},
+		[]inspect.Rule{
+			{ID: "resp-redact", Detector: "pii.phone_cn", Direction: "response", Action: "redact"},
+			{ID: "resp-alert", Detector: "test.secret", Direction: "response", Action: "alert"},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func openAIContentEvent(part string) string {
+	return fmt.Sprintf(`data: {"id":"c1","model":"gpt","choices":[{"index":0,"delta":{"content":%q},"finish_reason":null}]}`+"\n\n", part)
+}
+
+func openAIContentText(t *testing.T, stream string) string {
+	t.Helper()
+	var b strings.Builder
+	for _, line := range strings.Split(stream, "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok || data == "[DONE]" {
+			continue
+		}
+		var ev struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+			t.Fatalf("invalid SSE JSON %q: %v", line, err)
+		}
+		for _, ch := range ev.Choices {
+			b.WriteString(ch.Delta.Content)
+		}
+	}
+	return b.String()
+}
+
+// TestResponseStreamScanWithRedactAndAlertRules covers a stream that has both
+// redact and alert response rules: the rewriter still redacts the payload per
+// event, and the deferred end-of-response scan is the only findings source, so
+// the alert hit is no longer dropped.
+func TestResponseStreamScanWithRedactAndAlertRules(t *testing.T) {
+	c := compiledRedactAndAlert(t)
+	in, store, tr, audits, stopAudit := responseInspector(t, c)
+
+	stream := strings.Join([]string{
+		openAIContentEvent("call 138"),
+		openAIContentEvent("00138000 secret-"),
+		openAIContentEvent("abcd"),
+		"data: [DONE]\n\n",
+	}, "")
+	var written string
+	h := in.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec, ok := trace.RecorderFromContext(r.Context())
+		if !ok {
+			t.Fatal("recorder missing from context")
+		}
+		if !rec.ResponseScanEnabled() {
+			t.Fatal("response scan must be enabled when redact rules exist")
+		}
+		out, err := io.ReadAll(proxy.OpenAISSERewriter(strings.NewReader(stream), c, 1<<20, rec.ObserveOpenAIEvent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		written = string(out)
+		_, _ = w.Write(out)
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), withTestIdentity(newRequest("http://gw/v1/chat/completions", cleanBody)))
+	stopAudit()
+
+	// The redact rule still rewrites the stream; the alert rule must not.
+	if text := openAIContentText(t, written); text != "call [[PII_PHONE_CN]] secret-abcd" {
+		t.Fatalf("streamed text = %q", text)
+	}
+
+	ev := audits.single(t)
+	if ev.Decision != "allow" || ev.Action != "allow" {
+		t.Fatalf("request decision must stay allow: %q/%q", ev.Decision, ev.Action)
+	}
+	if len(ev.Findings) != 2 {
+		t.Fatalf("audit findings = %+v", ev.Findings)
+	}
+	got := map[string]string{}
+	for _, f := range ev.Findings {
+		got[f.RuleID] = f.Action
+		if f.FieldPath != "$response" || f.Count != 1 {
+			t.Fatalf("finding = %+v", f)
+		}
+	}
+	if got["resp-redact"] != "redact" || got["resp-alert"] != "alert" {
+		t.Fatalf("audit findings = %+v", ev.Findings)
+	}
+
+	tc := tr.single(t)
+	traceRules := map[string]bool{}
+	for _, f := range tc.Findings {
+		if f.FieldPath == "$response" {
+			traceRules[f.RuleID] = true
+		}
+	}
+	if len(traceRules) != 2 || !traceRules["resp-redact"] || !traceRules["resp-alert"] {
+		t.Fatalf("trace findings = %+v", tc.Findings)
+	}
+
+	evs := store.List("gateway", 10)
+	if len(evs) != 1 || evs[0].Direction != "response" || evs[0].Decision != "redact" {
+		t.Fatalf("events = %+v", evs)
+	}
+	cats := map[string]bool{}
+	for _, cat := range evs[0].Categories {
+		cats[cat] = true
+	}
+	if !cats["pii.phone_cn"] || !cats["test.secret"] {
+		t.Fatalf("categories = %v", evs[0].Categories)
+	}
+}
+
+// TestResponseInputJSONDeltaBackfilledWithRedactRules covers Anthropic tool
+// arguments under a redact rule: input_json_delta fragments are forwarded
+// untouched and keep the coverage-gap marker, while the deferred scan still
+// surfaces the alert hit in the accumulated fragments.
+func TestResponseInputJSONDeltaBackfilledWithRedactRules(t *testing.T) {
+	c := compiledRedactAndAlert(t)
+	in, store, tr, audits, stopAudit := responseInspector(t, c)
+
+	stream := strings.Join([]string{
+		"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude\",\"usage\":{\"input_tokens\":5}}}\n\n",
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"call 13800138000\"}}\n\n",
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"secret\\\":\\\"secret-abcd\\\"}\"}}\n\n",
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+	}, "")
+	var written string
+	h := in.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec, _ := trace.RecorderFromContext(r.Context())
+		if !rec.ResponseScanEnabled() {
+			t.Fatal("response scan must be enabled when redact rules exist")
+		}
+		out, err := io.ReadAll(proxy.AnthropicSSERewriter(strings.NewReader(stream), c, 1<<20, rec.ObserveAnthropicEvent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		written = string(out)
+		_, _ = w.Write(out)
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), withTestIdentity(newRequest("http://gw/v1/messages", cleanBody)))
+	stopAudit()
+
+	if strings.Contains(written, "13800138000") || !strings.Contains(written, "[[PII_PHONE_CN]]") {
+		t.Fatalf("text_delta must still be redacted: %s", written)
+	}
+	// Tool arguments are not rewritten; the gap marker must stay so the trace
+	// never claims they were modified.
+	if !strings.Contains(written, "secret-abcd") || !strings.Contains(written, `"partial_json"`) {
+		t.Fatalf("input_json_delta must be forwarded untouched: %s", written)
+	}
+
+	ev := audits.single(t)
+	got := map[string]audit.FindingSummary{}
+	for _, f := range ev.Findings {
+		got[f.RuleID] = f
+	}
+	if len(ev.Findings) != 3 {
+		t.Fatalf("audit findings = %+v", ev.Findings)
+	}
+	if f := got["resp-redact"]; f.Action != "redact" || f.Count != 1 || f.FieldPath != "$response" {
+		t.Fatalf("redact finding = %+v", f)
+	}
+	if f := got["resp-alert"]; f.Action != "alert" || f.Count != 1 || f.FieldPath != "$response" {
+		t.Fatalf("alert finding = %+v", f)
+	}
+	if f := got[trace.ToolArgumentsGapRuleID]; f.Action != trace.ToolArgumentsGapAction || f.FieldPath != trace.ToolArgumentsFieldPath {
+		t.Fatalf("gap finding = %+v", f)
+	}
+
+	tc := tr.single(t)
+	traceRules := map[string]bool{}
+	for _, f := range tc.Findings {
+		traceRules[f.RuleID] = true
+	}
+	if len(traceRules) != 3 || !traceRules["resp-redact"] || !traceRules["resp-alert"] || !traceRules[trace.ToolArgumentsGapRuleID] {
+		t.Fatalf("trace findings = %+v", tc.Findings)
+	}
+
+	evs := store.List("gateway", 10)
+	if len(evs) != 1 || evs[0].Direction != "response" || evs[0].Decision != "redact" {
+		t.Fatalf("events = %+v", evs)
+	}
+	cats := map[string]bool{}
+	for _, cat := range evs[0].Categories {
+		cats[cat] = true
+	}
+	if !cats["test.secret"] || !cats[trace.ToolArgumentsGapCategory] {
+		t.Fatalf("categories = %v", evs[0].Categories)
 	}
 }

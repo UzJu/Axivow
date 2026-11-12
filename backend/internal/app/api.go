@@ -94,21 +94,35 @@ type gatewayAuditLedger interface {
 // reach this appender: only control-plane actions and captured-body reads are
 // appended, so high-volume request auditing stays in gateway_audit.
 //
-// The console user identity is not available here, so entries are attributed to
-// the system actor instead of inventing a user. Payloads carry only identifiers,
-// versions and short denial reasons; bodies and secrets are never included.
+// The console user identity reaches this appender through the internal actor
+// headers set by the Backend router; events without an actor (service tokens,
+// background work) keep the system attribution. Payloads carry only
+// identifiers, versions and short denial reasons; bodies and secrets are never
+// included.
 func newGatewayLedgerAppender(ledger gatewayAuditLedger, orgID string) admin.LedgerAppender {
 	return func(ctx context.Context, ev admin.ControlAuditEvent) error {
+		actorType, actorID := ev.Event.ActorType, ev.Event.ActorID
+		if actorType == "" {
+			actorType = admin.ActorKindSystem
+		}
+		if actorID == "" {
+			actorID = admin.ActorKindSystem
+		}
 		entry := audit.Entry{
 			OccurredAt: ev.Event.OccurredAt,
 			Source:     audit.SourceSystem,
-			ActorType:  "system",
-			ActorID:    "system",
+			ActorType:  actorType,
+			ActorID:    actorID,
 			Action:     ev.Event.Action,
 			Outcome:    audit.OutcomeSucceeded,
 			RequestID:  ev.Event.RequestID,
 			Reason:     ev.Reason,
 			Payload:    map[string]any{},
+		}
+		// The username is the only actor attribute recorded beyond the id; it
+		// is a ledger snapshot, never an authorization input.
+		if actorType == admin.ActorKindUser && ev.Event.ActorName != "" {
+			entry.ActorSnapshot = map[string]any{"username": ev.Event.ActorName}
 		}
 		if ev.Outcome == admin.ControlOutcomeDenied {
 			entry.Outcome = audit.OutcomeDenied
