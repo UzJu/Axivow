@@ -176,6 +176,7 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 		return Decision{}, err
 	}
 	now := s.now()
+	requestPaths := parseRequestPaths(req.Resource)
 	var (
 		validAllows  []Grant
 		validDenies  []Grant
@@ -183,6 +184,7 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 		revoked      []Grant
 		actionMisses []Grant
 		scopeMisses  []Grant
+		pathMisses   []Grant
 		paramsMisses []Grant
 	)
 	for _, grant := range grants {
@@ -211,6 +213,17 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 			paramsMisses = append(paramsMisses, grant)
 			continue
 		}
+		if len(grant.ResourceScope.Paths) > 0 && !pathsCovered(grant.ResourceScope, requestPaths) {
+			// 带路径范围的 grant 需要已解析的路径证据。缺少证据、路径形式非法
+			// 或与授权范围风格冲突时给出明确原因，不回退原始前缀比较；只有
+			// 证据完整但不在范围内时才是普通范围不匹配。
+			if pathIdentityRejected(grant.ResourceScope, requestPaths) {
+				pathMisses = append(pathMisses, grant)
+			} else {
+				scopeMisses = append(scopeMisses, grant)
+			}
+			continue
+		}
 		if !ScopeMatches(grant.ResourceScope, req.Resource) {
 			scopeMisses = append(scopeMisses, grant)
 			continue
@@ -231,6 +244,10 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 	if len(actionMisses) > 0 {
 		chosen := mostSpecific(actionMisses)
 		return Decision{Effect: DecisionDeny, ReasonCode: ReasonActionNotAllowed, GrantID: chosen.ID, Constraints: chosen.Constraints, NormalizedTool: normalizedTool}, nil
+	}
+	if len(pathMisses) > 0 {
+		chosen := mostSpecific(pathMisses)
+		return Decision{Effect: DecisionDeny, ReasonCode: ReasonPathIdentityUnverified, GrantID: chosen.ID, Constraints: chosen.Constraints, NormalizedTool: normalizedTool}, nil
 	}
 	if len(scopeMisses) > 0 {
 		chosen := mostSpecific(scopeMisses)
@@ -530,6 +547,9 @@ func normalizeScope(scope ResourceScope) (ResourceScope, error) {
 	if scope.Paths, err = normalizeEntries("paths", scope.Paths); err != nil {
 		return ResourceScope{}, err
 	}
+	if scope.PathStyle, err = normalizeScopePathStyle(scope); err != nil {
+		return ResourceScope{}, err
+	}
 	if scope.Hosts, err = normalizeEntries("hosts", scope.Hosts); err != nil {
 		return ResourceScope{}, err
 	}
@@ -540,6 +560,35 @@ func normalizeScope(scope ResourceScope) (ResourceScope, error) {
 		return ResourceScope{}, err
 	}
 	return scope, nil
+}
+
+// normalizeScopePathStyle validates that every authorized path is an explicit
+// absolute path in one style. Relative, ambiguous, glob and device-namespace
+// paths are rejected at creation instead of being normalized later.
+func normalizeScopePathStyle(scope ResourceScope) (string, error) {
+	declared := strings.ToLower(strings.TrimSpace(scope.PathStyle))
+	if declared != "" && declared != PathStylePosix && declared != PathStyleWindows {
+		return "", fmt.Errorf("%w: path_style 需要为 posix 或 windows", ErrInvalidInput)
+	}
+	if len(scope.Paths) == 0 {
+		return declared, nil
+	}
+	style := declared
+	for _, path := range scope.Paths {
+		inferred, ok := inferPathStyle(path)
+		if !ok {
+			return "", fmt.Errorf("%w: 授权路径 %q 必须是明确的绝对路径", ErrInvalidInput, path)
+		}
+		if style == "" {
+			style = inferred
+		} else if style != inferred {
+			return "", fmt.Errorf("%w: 授权路径混用 posix 与 windows 形式", ErrInvalidInput)
+		}
+		if _, ok := parseAbsolutePath(style, path); !ok {
+			return "", fmt.Errorf("%w: 授权路径 %q 含歧义段、通配或设备命名空间", ErrInvalidInput, path)
+		}
+	}
+	return style, nil
 }
 
 // normalizeDataClasses lowercases the labels, rejects unknown classes, and
@@ -680,9 +729,7 @@ func containsSensitiveDataClass(classes []string) bool {
 // 也不会把两条各覆盖一部分的 grant 拼成一条。显式 deny 的匹配语义不在这里，
 // Authorize 对 deny grant 不做资源范围收窄。
 func ScopeMatches(scope ResourceScope, resource Resource) bool {
-	if len(scope.Paths) > 0 && !allRequestValuesCovered(resource.Paths, func(value string) bool {
-		return matchPathValue(scope.Paths, value)
-	}) {
+	if len(scope.Paths) > 0 && !pathsCovered(scope, parseRequestPaths(resource)) {
 		return false
 	}
 	if len(scope.Hosts) > 0 && !allRequestValuesCovered(resource.Hosts, func(value string) bool {
@@ -718,18 +765,6 @@ func allRequestValuesCovered(requested []string, covered func(string) bool) bool
 		}
 	}
 	return provided
-}
-
-func matchPathValue(scope []string, req string) bool {
-	for _, allowed := range scope {
-		if req == allowed {
-			return true
-		}
-		if strings.HasSuffix(allowed, "/") && strings.HasPrefix(req, allowed) {
-			return true
-		}
-	}
-	return false
 }
 
 func matchFoldValue(scope []string, req string) bool {

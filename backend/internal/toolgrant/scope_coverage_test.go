@@ -24,23 +24,25 @@ func TestAuthorizeAllowRequiresEveryRequestValueCovered(t *testing.T) {
 		scope    ResourceScope
 		resource Resource
 		want     DecisionEffect
+		// reason 为空时期望 resource_scope_mismatch。
+		reason string
 	}{
 		{
 			name:     "两个路径都在范围内",
 			scope:    ResourceScope{Paths: []string{"/work/project/"}},
-			resource: Resource{Paths: []string{"/work/project/a", "/work/project/b"}},
+			resource: Resource{PathStyle: PathStylePosix, PathResolution: PathResolutionResolved, Paths: []string{"/work/project/a", "/work/project/b"}},
 			want:     DecisionAllow,
 		},
 		{
 			name:     "越界路径在前",
 			scope:    ResourceScope{Paths: []string{"/work/project/"}},
-			resource: Resource{Paths: []string{"/private/secret", "/work/project/a"}},
+			resource: Resource{PathStyle: PathStylePosix, PathResolution: PathResolutionResolved, Paths: []string{"/private/secret", "/work/project/a"}},
 			want:     DecisionDeny,
 		},
 		{
 			name:     "越界路径在后",
 			scope:    ResourceScope{Paths: []string{"/work/project/"}},
-			resource: Resource{Paths: []string{"/work/project/a", "/private/secret"}},
+			resource: Resource{PathStyle: PathStylePosix, PathResolution: PathResolutionResolved, Paths: []string{"/work/project/a", "/private/secret"}},
 			want:     DecisionDeny,
 		},
 		{
@@ -72,11 +74,12 @@ func TestAuthorizeAllowRequiresEveryRequestValueCovered(t *testing.T) {
 			scope:    ResourceScope{Paths: []string{"/work/project/"}},
 			resource: Resource{Hosts: []string{"api.company.test"}},
 			want:     DecisionDeny,
+			reason:   ReasonPathIdentityUnverified,
 		},
 		{
 			name:     "请求含空白值不能充当已提供资源",
-			scope:    ResourceScope{Paths: []string{"/work/project/"}},
-			resource: Resource{Paths: []string{"  ", "/work/project/a"}},
+			scope:    ResourceScope{Hosts: []string{"api.company.test"}},
+			resource: Resource{Hosts: []string{"  ", "api.company.test"}},
 			want:     DecisionDeny,
 		},
 		{
@@ -97,8 +100,14 @@ func TestAuthorizeAllowRequiresEveryRequestValueCovered(t *testing.T) {
 			if decision.Effect != tc.want {
 				t.Fatalf("decision = %#v，期望 %s", decision, tc.want)
 			}
-			if tc.want != DecisionAllow && decision.ReasonCode != ReasonScopeMismatch {
-				t.Fatalf("reason = %q，期望 resource_scope_mismatch", decision.ReasonCode)
+			if tc.want != DecisionAllow {
+				expected := tc.reason
+				if expected == "" {
+					expected = ReasonScopeMismatch
+				}
+				if decision.ReasonCode != expected {
+					t.Fatalf("reason = %q，期望 %q", decision.ReasonCode, expected)
+				}
 			}
 		})
 	}
@@ -119,7 +128,7 @@ func TestAuthorizeDoesNotCombinePartialGrants(t *testing.T) {
 
 	decision := authorize(t, svc, AuthorizeRequest{
 		ToolName: "mcp__filesystem__read", Action: ActionRead, Product: "claude-code",
-		Resource: Resource{Paths: []string{"/work/project/a"}, Hosts: []string{"api.company.test"}},
+		Resource: Resource{PathStyle: PathStylePosix, PathResolution: PathResolutionResolved, Paths: []string{"/work/project/a"}, Hosts: []string{"api.company.test"}},
 	})
 	if decision.Effect == DecisionAllow {
 		t.Fatalf("分属两条 grant 的部分能力不得拼接放行: %#v", decision)
@@ -141,7 +150,7 @@ func TestAuthorizeExplicitDenyStillWinsWithMixedResources(t *testing.T) {
 	})
 	decision := authorize(t, svc, AuthorizeRequest{
 		ToolName: "mcp__filesystem__read", Action: ActionRead, Product: "claude-code",
-		Resource: Resource{Paths: []string{"/work/project/a"}},
+		Resource: Resource{PathStyle: PathStylePosix, PathResolution: PathResolutionResolved, Paths: []string{"/work/project/a"}},
 	})
 	if decision.Effect != DecisionDeny || decision.ReasonCode != ReasonExplicitDeny || decision.GrantID != deny.ID {
 		t.Fatalf("显式 deny 仍须优先: %#v", decision)
@@ -158,7 +167,7 @@ func TestAuthorizeRejectsOversizedRequestResource(t *testing.T) {
 	}
 	if _, err := svc.Authorize(context.Background(), testOrg, agentPrincipal(), AuthorizeRequest{
 		ToolName: "mcp__filesystem__read", Action: ActionRead, Product: "claude-code",
-		Resource: Resource{Paths: paths},
+		Resource: Resource{PathStyle: PathStylePosix, PathResolution: PathResolutionResolved, Paths: paths},
 	}); err == nil {
 		t.Fatal("超出条目上限的请求资源应显式报错")
 	}
