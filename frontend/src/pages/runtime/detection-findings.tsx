@@ -294,7 +294,7 @@ export default function DetectionFindings({
   };
 
   const riskColumn = {
-    title: '风险 / 置信',
+    title: '风险',
     dataIndex: 'risk_score',
     width: 80,
     render: (value: number, finding: RuntimeDetectionFinding) => (

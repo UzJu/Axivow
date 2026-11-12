@@ -82,38 +82,6 @@ export function listDetectionFindings(params?: DetectionFindingQuery) {
   });
 }
 
-export type DetectionQualityBucket = {
-  family?: string;
-  family_label?: string;
-  verdict?: string;
-  status?: string;
-  coverage_state?: string;
-  count: number;
-  avg_risk_score: number;
-  avg_confidence: number;
-};
-
-export type DetectionQualityReport = {
-  generated_at: string;
-  since: string;
-  total: number;
-  positive: number;
-  needs_review: number;
-  insufficient_context: number;
-  conflict: number;
-  open: number;
-  by_family: DetectionQualityBucket[];
-  by_coverage: DetectionQualityBucket[];
-};
-
-export function getDetectionQuality(days = 30) {
-  return request<DetectionQualityReport>('/api/v1/runtime/detection-quality', {
-    method: 'GET',
-    params: { days },
-  });
-}
-
-
 export type DetectionCampaign = {
   campaign_id: string;
   family: RuntimeDetectionFamily;

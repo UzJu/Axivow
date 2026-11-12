@@ -7,24 +7,19 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
-	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
 )
 
 type fakeDetectionRolloutStore struct {
 	runtime.Store
-	rollouts       []detection.Rollout
-	upserted       []detection.Rollout
-	upsertErr      error
-	listErr        error
-	qualityGroups  []postgres.DetectionQualityGroup
-	qualityQueries []postgres.DetectionQualityQuery
-	qualityReport  detection.QualityReport
+	rollouts  []detection.Rollout
+	upserted  []detection.Rollout
+	upsertErr error
+	listErr   error
 }
 
 func (f *fakeDetectionRolloutStore) ListDetectionRollouts(_ context.Context, orgID, experimentID string) ([]detection.Rollout, error) {
@@ -49,28 +44,6 @@ func (f *fakeDetectionRolloutStore) UpsertDetectionRollout(_ context.Context, or
 	rollout.OrganizationID = orgID
 	f.upserted = append(f.upserted, rollout)
 	return rollout, nil
-}
-
-func (f *fakeDetectionRolloutStore) DetectionQualityByArm(_ context.Context, orgID string, query postgres.DetectionQualityQuery) ([]postgres.DetectionQualityGroup, error) {
-	f.qualityQueries = append(f.qualityQueries, query)
-	out := []postgres.DetectionQualityGroup{}
-	for _, group := range f.qualityGroups {
-		if query.ExperimentID != "" && group.ExperimentID != query.ExperimentID {
-			continue
-		}
-		if query.Arm != "" && group.Arm != query.Arm {
-			continue
-		}
-		if query.AgentProduct != "" && group.AgentProduct != query.AgentProduct {
-			continue
-		}
-		out = append(out, group)
-	}
-	return out, nil
-}
-
-func (f *fakeDetectionRolloutStore) DetectionQuality(_ context.Context, orgID string, since time.Time) (detection.QualityReport, error) {
-	return f.qualityReport, nil
 }
 
 type fakeRolloutInventory struct {
@@ -327,94 +300,6 @@ func TestCreateDetectionRolloutRequiresDraftPermission(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status=%d body=%s，期望 403", rec.Code, rec.Body.String())
-	}
-}
-
-func TestDetectionQualityByArmFiltersAndReportsControlZeroAlerts(t *testing.T) {
-	store := &fakeDetectionRolloutStore{qualityGroups: []postgres.DetectionQualityGroup{
-		{
-			ExperimentID: "exp-1", Arm: "control_no_alert", AgentProduct: "claude-code",
-			Findings: 4, Positive: 2, Confirmed: 1, FalsePositive: 1, NeedsReview: 2,
-			Insufficient: 1, Open: 1, Alerts: 0,
-		},
-		{
-			ExperimentID: "exp-1", Arm: "primary", AgentProduct: "claude-code",
-			Findings: 2, Positive: 2, Confirmed: 1, FalsePositive: 0, Alerts: 2,
-		},
-	}}
-	srv := &server{runtime: store}
-	req := httptest.NewRequest(http.MethodGet,
-		"/api/v1/runtime/detection-quality?arm=control_no_alert&experiment=exp-1&product=claude-code", nil)
-	req = rolloutTestPrincipal(req, identity.RoleViewer)
-	rec := httptest.NewRecorder()
-	srv.handleDetectionQualityByArm(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if len(store.qualityQueries) != 1 {
-		t.Fatalf("quality 查询次数=%d", len(store.qualityQueries))
-	}
-	query := store.qualityQueries[0]
-	if query.Arm != "control_no_alert" || query.ExperimentID != "exp-1" || query.AgentProduct != "claude-code" {
-		t.Fatalf("过滤条件未传递: %+v", query)
-	}
-	var body detectionQualityResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("解析响应: %v", err)
-	}
-	if body.Total != 4 || body.Alerts != 0 {
-		t.Fatalf("控制组必须可核对为零告警: %+v", body)
-	}
-	if len(body.Groups) != 1 || body.Groups[0].Alerts != 0 {
-		t.Fatalf("groups=%+v", body.Groups)
-	}
-	group := body.Groups[0]
-	if group.Precision == nil || *group.Precision != 0.5 {
-		t.Fatalf("precision 期望 0.5: %+v", group.Precision)
-	}
-	if group.Coverage == nil || *group.Coverage != 0.75 {
-		t.Fatalf("coverage 期望 0.75: %+v", group.Coverage)
-	}
-	if group.Recall != nil || group.FalsePositiveRate != nil {
-		t.Fatalf("缺少标注数据时 recall/fpr 必须为 null: %+v", group)
-	}
-	if len(group.MetricGaps) == 0 {
-		t.Fatalf("必须说明缺失指标的原因: %+v", group)
-	}
-}
-
-func TestDetectionQualityByArmRejectsInvalidArm(t *testing.T) {
-	srv := &server{runtime: &fakeDetectionRolloutStore{}}
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/runtime/detection-quality?arm=bogus", nil)
-	req = rolloutTestPrincipal(req, identity.RoleViewer)
-	rec := httptest.NewRecorder()
-	srv.handleDetectionQualityByArm(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d body=%s，期望 400", rec.Code, rec.Body.String())
-	}
-}
-
-func TestDetectionQualityUnfilteredIncludesLegacyReport(t *testing.T) {
-	store := &fakeDetectionRolloutStore{
-		qualityReport: detection.QualityReport{
-			Total: 3, Positive: 2,
-			ByFamily: []detection.QualityBucket{{Family: "prompt_injection", Count: 3}},
-		},
-	}
-	srv := &server{runtime: store}
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/runtime/detection-quality", nil)
-	req = rolloutTestPrincipal(req, identity.RoleViewer)
-	rec := httptest.NewRecorder()
-	srv.handleDetectionQualityByArm(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var body detectionQualityResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("解析响应: %v", err)
-	}
-	if len(body.ByFamily) != 1 || body.ByFamily[0].Family != "prompt_injection" {
-		t.Fatalf("未返回 legacy by_family: %+v", body.ByFamily)
 	}
 }
 

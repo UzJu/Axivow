@@ -83,8 +83,32 @@ export type RuntimeJudgmentSettings = {
   /** AI 语义全链路检测：家族级 findings、覆盖率门禁与 fast/deep。 */
   semantic_detection_enabled: boolean;
   detection_plan: DetectionPlan;
+  /**
+   * 按 agent_product 覆盖检测计划；key 为产品代码（如 claude-code、codex）。
+   * 每个值都是完整计划快照，不与基础 detection_plan 做零值合并。
+   */
+  detection_product_plans: Record<string, DetectionPlan>;
   updated_at?: string;
 };
+
+/** 常用 Agent 产品候选；产品代码仍允许自定义输入。 */
+export const AGENT_PRODUCT_OPTIONS = [
+  { label: 'Claude Code', value: 'claude-code' },
+  { label: 'Codex', value: 'codex' },
+  { label: 'Cursor', value: 'cursor' },
+  { label: 'OpenClaw', value: 'openclaw' },
+  { label: 'Hermes', value: 'hermes' },
+  { label: 'Kilocode', value: 'kilocode' },
+  { label: 'Qoder', value: 'qoder' },
+  { label: 'WorkBuddy', value: 'workbuddy' },
+  { label: 'DeepSeek Harness', value: 'deepseek-harness' },
+] as const;
+
+/** 用于列表展示的产品名称；未登记的产品直接显示原始代码。 */
+export function agentProductLabel(product: string): string {
+  const match = AGENT_PRODUCT_OPTIONS.find((option) => option.value === product);
+  return match ? match.label : product;
+}
 
 /**
  * 控制点不交给用户逐项选择：所有已支持的 Hook 事件默认纳入。
@@ -154,6 +178,7 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
     max_tokens_per_session: 240000,
     sampling_percent: 100,
   },
+  detection_product_plans: {},
   session_memory: {
     enabled: false,
     recent_window_events: 20,
@@ -170,6 +195,42 @@ export const defaultJudgmentSettings: RuntimeJudgmentSettings = {
     },
   },
 };
+
+/**
+ * 以当前基础 detection_plan 为底，合并编辑值形成完整产品计划快照。
+ * 产品覆盖是快照而非增量，因此未被编辑的字段沿用基础计划。
+ */
+export function buildDetectionPlanSnapshot(
+  base: DetectionPlan | undefined,
+  values: Partial<DetectionPlan>,
+): DetectionPlan {
+  return {
+    ...(base ?? defaultJudgmentSettings.detection_plan),
+    ...values,
+  };
+}
+
+/**
+ * 旧服务端没有 detection_product_plans 时补空对象；每个覆盖补齐默认字段，
+ * 避免表单出现 undefined。键统一 trim + 小写，与后端解析规则一致。
+ */
+function normalizeDetectionProductPlans(
+  value: unknown,
+): Record<string, DetectionPlan> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out: Record<string, DetectionPlan> = {};
+  for (const [rawKey, rawPlan] of Object.entries(
+    value as Record<string, Partial<DetectionPlan> | null | undefined>,
+  )) {
+    const key = rawKey.trim().toLowerCase();
+    if (!key || !rawPlan || typeof rawPlan !== 'object') continue;
+    out[key] = {
+      ...defaultJudgmentSettings.detection_plan,
+      ...rawPlan,
+    };
+  }
+  return out;
+}
 
 /**
  * 兼容旧服务端：新增字段缺失时使用默认值，但不会把未知值猜成启用。
@@ -195,6 +256,9 @@ export function normalizeJudgmentSettings(
       ...defaultJudgmentSettings.detection_plan,
       ...value?.detection_plan,
     },
+    detection_product_plans: normalizeDetectionProductPlans(
+      value?.detection_product_plans,
+    ),
     session_memory: {
       ...defaultJudgmentSettings.session_memory,
       ...memory,

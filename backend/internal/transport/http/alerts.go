@@ -123,11 +123,49 @@ func (s *server) handleTriageAlert(w http.ResponseWriter, r *http.Request) {
 		alert.Judgment = nil
 	}
 	attachAlertDetection(&alert, canRead)
+	// The alert mutation is committed; mirroring it onto detection findings is
+	// best-effort and never turns the request into an error.
+	s.syncFindingTriageFromAlert(r, p, alert)
 	s.recordAudit(r, "runtime.alert.triage", "runtime_alert", alert.ID, "success", map[string]any{
 		"status":   alert.Status,
 		"severity": alert.Severity,
 	})
 	writeJSON(w, http.StatusOK, alert)
+}
+
+// alertFindingTriageSyncStore is the optional storage capability that mirrors a
+// human alert triage decision onto the findings it summarizes.
+type alertFindingTriageSyncStore interface {
+	SyncFindingTriageFromAlert(context.Context, string, string, runtime.AlertStatus) (int64, error)
+}
+
+// syncFindingTriageFromAlert propagates a successful alert triage to detection
+// findings in the same organization, internal session and family. It logs a
+// structured error on failure instead of failing the already-committed triage,
+// and only claims a sync when at least one finding was updated.
+func (s *server) syncFindingTriageFromAlert(r *http.Request, p principal, alert runtime.Alert) {
+	store, ok := s.runtime.(alertFindingTriageSyncStore)
+	if !ok {
+		return
+	}
+	affected, err := store.SyncFindingTriageFromAlert(r.Context(), p.User.OrganizationID, alert.ID, alert.Status)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Error("告警处置同步检测结论失败",
+				"organization_id", p.User.OrganizationID,
+				"alert_id", alert.ID,
+				"status", alert.Status,
+				"error", err)
+		}
+		return
+	}
+	if affected > 0 && s.logger != nil {
+		s.logger.Info("告警处置已同步检测结论",
+			"organization_id", p.User.OrganizationID,
+			"alert_id", alert.ID,
+			"status", alert.Status,
+			"findings", affected)
+	}
 }
 
 // parseOffset parses a non-negative offset; invalid values fall back to 0.

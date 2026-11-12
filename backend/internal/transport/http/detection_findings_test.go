@@ -3,8 +3,10 @@ package httptransport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/UzJu/Axivow/backend/internal/identity"
@@ -132,5 +134,73 @@ func TestListDetectionFindingsCursorAndNextCursor(t *testing.T) {
 	}
 	if store.filter != (detection.FindingFilter{}) {
 		t.Fatalf("非法 cursor 不应调用存储: %+v", store.filter)
+	}
+}
+
+// fakeFindingTriageSyncStore records the follow-up alert sync triggered by a
+// successful finding triage without requiring a database.
+type fakeFindingTriageSyncStore struct {
+	fakeDetectionFindingStore
+	finding         detection.Finding
+	triageErr       error
+	syncCalls       int
+	syncOrgID       string
+	syncDetectionID string
+	syncStatus      string
+	syncErr         error
+}
+
+func (f *fakeFindingTriageSyncStore) UpdateFindingTriage(_ context.Context, _, _, _ string) (detection.Finding, error) {
+	if f.triageErr != nil {
+		return detection.Finding{}, f.triageErr
+	}
+	return f.finding, nil
+}
+
+func (f *fakeFindingTriageSyncStore) SyncAlertTriageFromFinding(_ context.Context, orgID, detectionID, status string) (int64, error) {
+	f.syncCalls++
+	f.syncOrgID, f.syncDetectionID, f.syncStatus = orgID, detectionID, status
+	if f.syncErr != nil {
+		return 0, f.syncErr
+	}
+	return 1, nil
+}
+
+func TestTriageDetectionFindingSyncsAlertsBestEffort(t *testing.T) {
+	store := &fakeFindingTriageSyncStore{finding: detection.Finding{
+		DetectionID: "det-1", Family: detection.FamilyPromptInjection,
+		Status: detection.StatusFalsePositive,
+	}}
+	srv := &server{runtime: store}
+	newRequest := func() *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/runtime/detection-findings/det-1/triage",
+			strings.NewReader(`{"status":"false_positive"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.SetPathValue("detectionID", "det-1")
+		return req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{
+			ID: "u1", OrganizationID: "org-1", Role: identity.RoleViewer,
+		}}))
+	}
+
+	rec := httptest.NewRecorder()
+	srv.handleTriageDetectionFinding(rec, newRequest())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if store.syncCalls != 1 || store.syncOrgID != "org-1" || store.syncDetectionID != "det-1" ||
+		store.syncStatus != "false_positive" {
+		t.Fatalf("同步调用参数错误: calls=%d org=%q detection=%q status=%q",
+			store.syncCalls, store.syncOrgID, store.syncDetectionID, store.syncStatus)
+	}
+
+	// A sync failure must never fail the already-committed finding triage.
+	store.syncErr = errors.New("sync failed")
+	rec = httptest.NewRecorder()
+	srv.handleTriageDetectionFinding(rec, newRequest())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("同步失败不应影响主操作: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if store.syncCalls != 2 {
+		t.Fatalf("同步失败后仍应记录调用: calls=%d", store.syncCalls)
 	}
 }

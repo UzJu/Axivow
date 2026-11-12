@@ -1954,50 +1954,6 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
-  /runtime/detection-quality:
-    get:
-      operationId: getDetectionQuality
-      summary: Aggregate family/verdict/status/coverage detection quality
-      tags: [runtime]
-      x-permission: runtime:judgment_read
-      parameters:
-        - name: days
-          in: query
-          schema: { type: integer, minimum: 1, maximum: 365, default: 30 }
-        - name: arm
-          in: query
-          description: 按实验 arm 过滤（control/shadow/canary/primary）。
-          schema: { $ref: '#/components/schemas/DetectionRolloutArm' }
-        - name: experiment
-          in: query
-          description: 按 experiment_id 过滤。
-          schema: { type: string }
-        - name: product
-          in: query
-          description: 按 agent product 过滤，例如 claude-code、codex。
-          schema: { type: string }
-      responses:
-        '200':
-          description: Detection quality report
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  total: { type: integer }
-                  positive: { type: integer }
-                  needs_review: { type: integer }
-                  insufficient_context: { type: integer }
-                  conflict: { type: integer }
-                  by_family:
-                    type: array
-                    items: { $ref: '#/components/schemas/DetectionQualityBucket' }
-                  by_coverage:
-                    type: array
-                    items: { $ref: '#/components/schemas/DetectionQualityBucket' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-
   /runtime/detection-rollouts:
     get:
       operationId: listDetectionRollouts
@@ -2063,53 +2019,6 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '409':
           description: Conflicting experiment scope, overlapping bucket range, or invalid percentage transition
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-  /runtime/detection-rollouts/{experiment}/gate:
-    parameters:
-      - name: experiment
-        in: path
-        required: true
-        schema: { type: string, maxLength: 200 }
-    get:
-      operationId: getDetectionRolloutGate
-      summary: Canary promotion gate for one detection experiment
-      description: |
-        Reads the experiment quality aggregate and evaluates per-arm promotion.
-        It never modifies the rollout. `control_no_alert` alerts must be 0;
-        shadow/canary require triage-based precision at or above
-        `min_precision` (default 0.80) and a known error count of 0. Missing
-        data or missing triage labels return `can_promote=false` with
-        `insufficient_data`; recall and false-positive rate only participate
-        when labeled ground truth exists.
-      tags: [runtime]
-      x-permission: policies:read
-      parameters:
-        - name: days
-          in: query
-          schema: { type: integer, minimum: 1, maximum: 365, default: 30 }
-        - name: min_precision
-          in: query
-          schema: { type: number, exclusiveMinimum: 0, maximum: 1, default: 0.80 }
-      responses:
-        '200':
-          description: Per-arm promotion decisions
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DetectionRolloutGateReport'
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404':
-          description: Experiment does not exist (experiment_not_found)
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-        '503':
-          description: Detection quality data is unavailable
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -6496,18 +6405,6 @@ components:
           description: Omit to keep the current assignee; send an empty string to clear it.
         comment: { type: string, maxLength: 4000 }
 
-    DetectionQualityBucket:
-      type: object
-      properties:
-        family: { type: string }
-        family_label: { type: string }
-        verdict: { type: string }
-        status: { type: string }
-        coverage_state: { type: string }
-        count: { type: integer }
-        avg_risk_score: { type: number }
-        avg_confidence: { type: number }
-
     DetectionRolloutArm:
       type: string
       description: |
@@ -6608,88 +6505,6 @@ components:
           type: array
           items: { $ref: '#/components/schemas/DetectionRollout' }
         next_cursor: { type: [string, 'null'] }
-
-    DetectionRolloutGatePolicy:
-      type: object
-      properties:
-        min_precision:
-          type: number
-          minimum: 0
-          maximum: 1
-          description: 默认 0.80；precision = confirmed / (confirmed + false_positive)。
-        min_recall:
-          type: number
-          description: 可选；仅在有 ground truth 时参与判定，0 表示不启用。
-        max_false_positive_rate:
-          type: number
-          description: 可选；仅在有 ground truth 时参与判定，0 表示不启用。
-
-    DetectionRolloutGateArm:
-      type: object
-      required: [arm, can_promote, reasons, metric_gaps, insufficient_data, thresholds]
-      properties:
-        arm: { $ref: '#/components/schemas/DetectionRolloutArm' }
-        can_promote: { type: boolean }
-        reasons:
-          type: array
-          items:
-            type: string
-            enum:
-              - control_arm_is_baseline
-              - control_alerts_nonzero
-              - control_arm_missing
-              - precision_below_threshold
-              - errors_nonzero
-              - recall_below_threshold
-              - false_positive_rate_above_threshold
-              - insufficient_data
-              - already_primary
-              - unknown_arm
-        metric_gaps:
-          type: array
-          items: { type: string }
-        precision: { type: [number, 'null'] }
-        recall: { type: [number, 'null'] }
-        false_positive_rate: { type: [number, 'null'] }
-        findings: { type: integer }
-        confirmed: { type: integer }
-        false_positive: { type: integer }
-        alerts: { type: integer, format: int64 }
-        errors: { type: integer }
-        errors_known: { type: boolean }
-        insufficient_data: { type: boolean }
-        thresholds:
-          type: object
-          properties:
-            min_precision: { type: number }
-            max_control_alerts: { type: integer, format: int64 }
-            max_errors: { type: integer }
-            min_recall: { type: number }
-            max_false_positive_rate: { type: number }
-
-    DetectionRolloutGateReport:
-      type: object
-      required: [experiment_id, generated_at, since, days, policy, arms, can_promote_any, insufficient_data, reasons, metric_gaps]
-      properties:
-        experiment_id: { type: string }
-        generated_at: { type: string, format: date-time }
-        since: { type: string, format: date-time }
-        days: { type: integer }
-        policy: { $ref: '#/components/schemas/DetectionRolloutGatePolicy' }
-        arms:
-          type: array
-          items: { $ref: '#/components/schemas/DetectionRolloutGateArm' }
-        can_promote_any: { type: boolean }
-        insufficient_data: { type: boolean }
-        reasons:
-          type: array
-          items: { type: string }
-        metric_gaps:
-          type: array
-          items: { type: string }
-        metric_notes:
-          type: array
-          items: { type: string }
 
     DetectionCampaign:
       type: object
@@ -7804,6 +7619,14 @@ components:
         max_input_tokens: { type: integer, minimum: 1000, maximum: 32000 }
         detection_plan:
           $ref: '#/components/schemas/RuntimeDetectionPlan'
+        detection_product_plans:
+          type: object
+          description: |
+            Per-agent-product detection plan overrides keyed by product code
+            (for example claude-code, codex, cursor). Each value is a complete
+            plan snapshot; missing or empty products use detection_plan.
+          additionalProperties:
+            $ref: '#/components/schemas/RuntimeDetectionPlan'
         session_memory:
           type: object
           description: Deterministic long-session memory used by continuous judgment.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 )
 
@@ -302,6 +303,60 @@ WHERE organization_id=$1 AND detection_id=$2`, orgID, detectionID, status)
 		return detection.Finding{}, fmt.Errorf("detection finding not found")
 	}
 	return s.GetDetectionFinding(ctx, orgID, detectionID)
+}
+
+// SyncFindingTriageFromAlert mirrors a human alert triage decision onto the
+// detection findings in the same organization that share the alert's internal
+// runtime session and risk family.
+//
+// The alert category is the risk family for AI alerts: upsertAIAlert derives it
+// from judgment.Categories, which findingCategories builds from non-benign
+// finding families. Only alerts projected from findings (protection id
+// runtime.ai-context) are eligible; a legacy rule alert whose category happens
+// to equal a family name is not. Alerts without an internal
+// scope.runtime_session_id, without a category, or with a non-family category
+// are not synchronized: matching is never widened to the endpoint, native
+// session or whole organization.
+//
+// Returns the number of updated findings; 0 with a nil error means nothing was
+// eligible to synchronize (so callers must not claim a sync happened).
+func (s *Store) SyncFindingTriageFromAlert(ctx context.Context, orgID, alertID string, status runtime.AlertStatus) (int64, error) {
+	target, overwriteHuman, ok := runtime.FindingStatusForAlertTriage(status)
+	if !ok {
+		return 0, nil
+	}
+	var sessionID, category string
+	err := s.pool.QueryRow(ctx, `
+SELECT COALESCE(scope->>'runtime_session_id', ''), category
+FROM runtime_alerts
+WHERE organization_id = $1 AND id = $2 AND protection_id = $3`,
+		orgID, alertID, aiAlertProtectionID).Scan(&sessionID, &category)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	category = strings.TrimSpace(category)
+	if !looksLikeInternalUUID(sessionID) || !detection.ValidFamily(category) {
+		return 0, nil
+	}
+	query := `
+UPDATE runtime_detection_findings
+SET status = $4, updated_at = now()
+WHERE organization_id = $1 AND session_id = $2 AND family = $3`
+	if !overwriteHuman {
+		// Only findings without a human conclusion are raised to confirmed.
+		// A prior false_positive or confirmed decision is left untouched.
+		query += `
+  AND status IN ('open', 'needs_review', 'insufficient_context', 'conflict')`
+	}
+	tag, err := s.pool.Exec(ctx, query, orgID, sessionID, category, target)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 type detectionScanner interface {

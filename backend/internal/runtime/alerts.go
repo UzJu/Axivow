@@ -225,3 +225,64 @@ type AlertTriage struct {
 	AssigneeID *string
 	Comment    *string
 }
+
+// Detection finding status values that participate in alert/finding triage
+// synchronization. They are spelled as strings because runtime/detection
+// imports this package; importing it back would create a cycle. The values must
+// stay identical to detection.FindingStatus.
+const (
+	findingStatusConfirmed     = "confirmed"
+	findingStatusFalsePositive = "false_positive"
+)
+
+// FindingStatusForAlertTriage maps a human alert triage decision onto the
+// detection-finding status it implies for the same organization, internal
+// runtime session and risk family (alert category).
+//
+// Only decisions that change the risk conclusion propagate. triaged,
+// remediation_requested and open describe the alert workflow only; they never
+// re-label or re-open findings.
+//
+// overwriteHuman reports whether the mapped status replaces every finding
+// status in scope, including a previous human conclusion. That is reserved for
+// false_positive, where the newest explicit human decision wins and therefore
+// also replaces an earlier confirmed finding. For confirmed mappings
+// (resolved/accepted_risk) storage only updates findings without a human
+// conclusion (open/needs_review/insufficient_context/conflict) and keeps
+// confirmed/false_positive unchanged, so an earlier human rejection is never
+// silently overturned by closing the alert.
+func FindingStatusForAlertTriage(status AlertStatus) (findingStatus string, overwriteHuman bool, ok bool) {
+	switch status {
+	case AlertFalsePositive:
+		return findingStatusFalsePositive, true, true
+	case AlertResolved, AlertAcceptedRisk:
+		// resolved: the risk was fixed; accepted_risk: the risk is real but
+		// accepted. Both mean a human agreed the finding describes a real
+		// risk, so findings become confirmed, while false_positive findings
+		// (an explicit "not a risk" decision) stay untouched.
+		return findingStatusConfirmed, false, true
+	default:
+		return "", false, false
+	}
+}
+
+// AlertStatusForFindingTriage maps a human detection-finding triage decision
+// onto the alert status it implies for the same organization, internal runtime
+// session and risk family (alert category). Finding statuses outside
+// confirmed/false_positive (open/needs_review/insufficient_context/conflict)
+// leave alerts untouched.
+//
+// false_positive replaces every matching alert status because the newest human
+// decision wins. confirmed resolves matching alerts, except alerts a human has
+// explicitly marked false_positive: the alert-side conclusion is the more
+// specific record and is kept.
+func AlertStatusForFindingTriage(findingStatus string) (status AlertStatus, ok bool) {
+	switch findingStatus {
+	case findingStatusFalsePositive:
+		return AlertFalsePositive, true
+	case findingStatusConfirmed:
+		return AlertResolved, true
+	default:
+		return "", false
+	}
+}

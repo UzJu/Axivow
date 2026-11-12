@@ -6,6 +6,23 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 )
 
+// PlanForProduct returns the effective plan for one agent product. See
+// detection.PlanForProduct: overrides are snapshots, never merged onto the
+// base plan.
+func (s Settings) PlanForProduct(product string) detection.Plan {
+	return detection.PlanForProduct(s.DetectionPlan, s.DetectionProductPlans, product)
+}
+
+// PlanForProduct resolves the per-product plan for this runner configuration.
+func (c Config) PlanForProduct(product string) detection.Plan {
+	return detection.PlanForProduct(c.DetectionPlan, c.DetectionProductPlans, product)
+}
+
+// PlanForProduct resolves the effective detection plan for one agent product.
+func (r *Runner) PlanForProduct(product string) detection.Plan {
+	return r.Config.PlanForProduct(product)
+}
+
 // SessionMemorySummarySettings bounds the semantic summary worker. The summary
 // is an index over original events and never replaces source evidence.
 type SessionMemorySummarySettings struct {
@@ -81,7 +98,11 @@ type Settings struct {
 	// fast/deep, gating, coverage and budget plan.
 	SemanticDetectionEnabled bool           `json:"semantic_detection_enabled"`
 	DetectionPlan            detection.Plan `json:"detection_plan"`
-	UpdatedAt                time.Time      `json:"updated_at,omitempty"`
+	// DetectionProductPlans overrides DetectionPlan per agent product. Keys are
+	// normalized agent_product codes; each value is a complete plan snapshot.
+	// An empty map keeps the base plan for every product.
+	DetectionProductPlans map[string]detection.Plan `json:"detection_product_plans"`
+	UpdatedAt             time.Time                 `json:"updated_at,omitempty"`
 }
 
 // DefaultSettings keeps both synchronous and asynchronous adjudication off and
@@ -106,5 +127,6 @@ func DefaultSettings() Settings {
 		},
 		SemanticDetectionEnabled: false,
 		DetectionPlan:            detection.DefaultPlan(),
+		DetectionProductPlans:    map[string]detection.Plan{},
 	}
 }

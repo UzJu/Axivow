@@ -3,6 +3,7 @@ package httptransport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -686,5 +687,70 @@ ORDER BY started_at DESC LIMIT 1`, orgID).Scan(&internalSessionID); err != nil {
 	}
 	if len(history.Items) != 1 || history.Items[0].DetectionName != "凭据窃取与外传" || history.Items[0].Shadow {
 		t.Fatalf("检测历史 = %+v", history.Items)
+	}
+}
+
+// fakeAlertTriageSyncStore records the follow-up sync triggered by a successful
+// alert triage without requiring a database.
+type fakeAlertTriageSyncStore struct {
+	runtime.Store
+	alert       runtime.Alert
+	triageErr   error
+	syncCalls   int
+	syncOrgID   string
+	syncAlertID string
+	syncStatus  runtime.AlertStatus
+	syncErr     error
+}
+
+func (f *fakeAlertTriageSyncStore) TriageAlert(context.Context, string, string, runtime.AlertTriage) (runtime.Alert, error) {
+	if f.triageErr != nil {
+		return runtime.Alert{}, f.triageErr
+	}
+	return f.alert, nil
+}
+
+func (f *fakeAlertTriageSyncStore) SyncFindingTriageFromAlert(_ context.Context, orgID, alertID string, status runtime.AlertStatus) (int64, error) {
+	f.syncCalls++
+	f.syncOrgID, f.syncAlertID, f.syncStatus = orgID, alertID, status
+	if f.syncErr != nil {
+		return 0, f.syncErr
+	}
+	return 1, nil
+}
+
+func TestTriageAlertSyncsFindingsBestEffort(t *testing.T) {
+	store := &fakeAlertTriageSyncStore{alert: runtime.Alert{ID: "alert-1", Status: runtime.AlertFalsePositive}}
+	srv := &server{runtime: store}
+	newRequest := func() *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/runtime/alerts/alert-1/triage",
+			strings.NewReader(`{"status":"false_positive"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.SetPathValue("alertID", "alert-1")
+		return req.WithContext(withPrincipal(req.Context(), principal{User: identity.User{
+			ID: "u1", OrganizationID: "org-1", Role: identity.RoleViewer,
+		}}))
+	}
+
+	rec := httptest.NewRecorder()
+	srv.handleTriageAlert(rec, newRequest())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if store.syncCalls != 1 || store.syncOrgID != "org-1" || store.syncAlertID != "alert-1" ||
+		store.syncStatus != runtime.AlertFalsePositive {
+		t.Fatalf("同步调用参数错误: calls=%d org=%q alert=%q status=%q",
+			store.syncCalls, store.syncOrgID, store.syncAlertID, store.syncStatus)
+	}
+
+	// A sync failure must never fail the already-committed alert triage.
+	store.syncErr = errors.New("sync failed")
+	rec = httptest.NewRecorder()
+	srv.handleTriageAlert(rec, newRequest())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("同步失败不应影响主操作: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if store.syncCalls != 2 {
+		t.Fatalf("同步失败后仍应记录调用: calls=%d", store.syncCalls)
 	}
 }

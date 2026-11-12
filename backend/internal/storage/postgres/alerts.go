@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 )
 
 // alertSelect reads one alert row plus its newest judgment. The lateral join
@@ -474,6 +475,58 @@ func isInvalidUUID(err error) bool {
 		return pgErr.SQLState() == "22P02"
 	}
 	return false
+}
+
+// SyncAlertTriageFromFinding mirrors a human detection-finding triage decision
+// onto alerts in the same organization whose scope carries the finding's
+// internal runtime_session_id and whose category equals the finding family.
+//
+// Matching is deliberately narrow. Only alerts projected from findings
+// (protection id runtime.ai-context) whose scope carries the finding's internal
+// runtime_session_id and whose category equals the finding family are updated;
+// alerts without scope.runtime_session_id or with a legacy non-family category
+// are never matched through endpoint or native session heuristics. Returns the
+// number of updated alerts; 0 with a nil error means nothing was eligible to
+// synchronize.
+func (s *Store) SyncAlertTriageFromFinding(ctx context.Context, orgID, detectionID, findingStatus string) (int64, error) {
+	target, ok := runtime.AlertStatusForFindingTriage(findingStatus)
+	if !ok {
+		return 0, nil
+	}
+	var sessionID, family string
+	err := s.pool.QueryRow(ctx, `
+SELECT session_id::text, family
+FROM runtime_detection_findings
+WHERE organization_id = $1 AND detection_id = $2`, orgID, detectionID).Scan(&sessionID, &family)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	family = strings.TrimSpace(family)
+	if !looksLikeInternalUUID(sessionID) || !detection.ValidFamily(family) {
+		return 0, nil
+	}
+	query := `
+UPDATE runtime_alerts
+SET status = $4, updated_at = now()
+WHERE organization_id = $1
+  AND COALESCE(scope->>'runtime_session_id', '') = $2
+  AND category = $3
+  AND protection_id = $5`
+	if target == runtime.AlertResolved {
+		// A human false_positive decision on the alert stays; a confirmed
+		// finding must not silently overturn it.
+		query += `
+  AND status <> 'false_positive'`
+	}
+	tag, err := s.pool.Exec(ctx, query, orgID, sessionID, family, string(target), aiAlertProtectionID)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 func stringOrEmpty(value *string) string {

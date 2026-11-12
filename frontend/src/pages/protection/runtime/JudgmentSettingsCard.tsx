@@ -93,8 +93,17 @@ export default function JudgmentSettingsCard({
     }
     setSaving(true);
     try {
+      // detection_product_plans 不是 Form.Item，validateFields 不会返回它；
+      // 必须从表单存储显式取值，否则产品级覆盖会在保存时丢失。
+      const productPlans =
+        (form.getFieldValue('detection_product_plans') as
+          | RuntimeJudgmentSettings['detection_product_plans']
+          | undefined) ??
+        value.detection_product_plans ??
+        {};
       const saved = await saveJudgmentSettings({
         ...value,
+        detection_product_plans: productPlans,
         // 控制点不交给用户逐项选择：所有已支持 Hook 默认纳入，Agent 再按
         // 产品能力和同步点决定是否实际调用。
         events: [...ALL_JUDGMENT_EVENTS],
@@ -217,6 +226,7 @@ export default function JudgmentSettingsCard({
                 <SemanticSection
                   enabled={Boolean(semanticDetection)}
                   mode={detectionPlan?.mode}
+                  canEdit={canEdit}
                 />
               ),
             },

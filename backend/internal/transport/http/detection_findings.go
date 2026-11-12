@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 )
@@ -91,27 +90,6 @@ func encodeDetectionFindingsCursor(offset int) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(offset)))
 }
 
-func (s *server) handleDetectionQuality(w http.ResponseWriter, r *http.Request) {
-	p, _ := principalFrom(r.Context())
-	store, ok := s.runtime.(interface {
-		DetectionQuality(context.Context, string, time.Time) (detection.QualityReport, error)
-	})
-	if !ok {
-		writeError(w, r, http.StatusServiceUnavailable, "detection_unavailable", "语义检测质量数据不可用")
-		return
-	}
-	days := 30
-	if value, err := strconv.Atoi(r.URL.Query().Get("days")); err == nil && value > 0 && value <= 365 {
-		days = value
-	}
-	report, err := store.DetectionQuality(r.Context(), p.User.OrganizationID, time.Now().UTC().AddDate(0, 0, -days))
-	if err != nil {
-		writeError(w, r, http.StatusInternalServerError, "internal_error", "读取检测质量数据失败")
-		return
-	}
-	writeJSON(w, http.StatusOK, report)
-}
-
 func (s *server) handleGetDetectionFinding(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	store, ok := s.runtime.(interface {
@@ -158,6 +136,44 @@ func (s *server) handleTriageDetectionFinding(w http.ResponseWriter, r *http.Req
 		return
 	}
 	item.FamilyLabel = detection.FamilyLabel(item.Family)
+	// The finding mutation is committed; mirroring it onto alerts is
+	// best-effort and never turns the request into an error.
+	s.syncAlertTriageFromFinding(r, p, item)
 	s.recordAudit(r, "runtime.detection.triage", "runtime_detection_finding", item.DetectionID, "success", map[string]any{"status": item.Status})
 	writeJSON(w, http.StatusOK, item)
+}
+
+// findingAlertTriageSyncStore is the optional storage capability that mirrors a
+// human detection-finding triage decision onto the alerts it projects.
+type findingAlertTriageSyncStore interface {
+	SyncAlertTriageFromFinding(context.Context, string, string, string) (int64, error)
+}
+
+// syncAlertTriageFromFinding propagates a successful finding triage to alerts
+// in the same organization, internal session and family. It logs a structured
+// error on failure instead of failing the already-committed triage, and only
+// claims a sync when at least one alert was updated.
+func (s *server) syncAlertTriageFromFinding(r *http.Request, p principal, item detection.Finding) {
+	store, ok := s.runtime.(findingAlertTriageSyncStore)
+	if !ok {
+		return
+	}
+	affected, err := store.SyncAlertTriageFromFinding(r.Context(), p.User.OrganizationID, item.DetectionID, string(item.Status))
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Error("检测结论处置同步告警失败",
+				"organization_id", p.User.OrganizationID,
+				"detection_id", item.DetectionID,
+				"status", item.Status,
+				"error", err)
+		}
+		return
+	}
+	if affected > 0 && s.logger != nil {
+		s.logger.Info("检测结论处置已同步告警",
+			"organization_id", p.User.OrganizationID,
+			"detection_id", item.DetectionID,
+			"status", item.Status,
+			"alerts", affected)
+	}
 }

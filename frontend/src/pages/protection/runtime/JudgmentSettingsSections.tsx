@@ -1,15 +1,31 @@
+import type { TableProps } from 'antd';
 import {
+  AutoComplete,
+  Button,
   Col,
   Collapse,
   Form,
   Input,
   InputNumber,
+  Modal,
+  Popconfirm,
   Row,
   Select,
+  Space,
   Switch,
+  Table,
+  Tag,
   Typography,
 } from 'antd';
 import type { ReactNode } from 'react';
+import { useMemo, useState } from 'react';
+import {
+  AGENT_PRODUCT_OPTIONS,
+  agentProductLabel,
+  buildDetectionPlanSnapshot,
+  type DetectionPlan,
+  defaultJudgmentSettings,
+} from '@/services/axivow/judgment-settings';
 
 /**
  * 运行时研判设置的五个分区。字段仍挂在父级 Form 上，分区只负责布局：
@@ -247,9 +263,12 @@ export function ContextSection({ metadataOnly }: { metadataOnly: boolean }) {
 export function SemanticSection({
   enabled,
   mode,
+  canEdit = true,
 }: {
   enabled: boolean;
   mode?: string;
+  /** 只读用户不能编辑产品级覆盖。 */
+  canEdit?: boolean;
 }) {
   const advanced = (
     <Grid>
@@ -458,8 +477,369 @@ export function SemanticSection({
             forceRender: true,
             children: advanced,
           },
+          {
+            key: 'product-plans',
+            label: '产品级检测计划',
+            forceRender: true,
+            children: (
+              <ProductDetectionPlansSection
+                enabled={enabled}
+                canEdit={canEdit}
+              />
+            ),
+          },
         ]}
       />
+    </div>
+  );
+}
+
+type ProductPlanFormValues = {
+  product: string;
+  mode: DetectionPlan['mode'];
+  min_confidence: number;
+  benign_confidence: number;
+  risk_gating: boolean;
+  sampling_percent: number;
+  fast_max_facts: number;
+  deep_max_facts: number;
+  max_findings: number;
+  max_tokens_per_session: number;
+};
+
+type ProductPlanRow = { product: string; plan: DetectionPlan };
+
+function planFormValues(
+  product: string,
+  plan: DetectionPlan,
+): ProductPlanFormValues {
+  return {
+    product,
+    mode: plan.mode,
+    min_confidence: plan.min_confidence,
+    benign_confidence: plan.benign_confidence,
+    risk_gating: plan.risk_gating,
+    sampling_percent: plan.sampling_percent,
+    fast_max_facts: plan.fast_max_facts,
+    deep_max_facts: plan.deep_max_facts,
+    max_findings: plan.max_findings,
+    max_tokens_per_session: plan.max_tokens_per_session,
+  };
+}
+
+/**
+ * 产品级检测计划：为指定 agent_product 配置完整计划快照。列表与删除只改
+ * 表单，点击全局“保存”后才写入后端；未覆盖的产品沿用基础检测计划。
+ */
+export function ProductDetectionPlansSection({
+  enabled,
+  canEdit,
+}: {
+  enabled: boolean;
+  canEdit: boolean;
+}) {
+  const form = Form.useFormInstance();
+  const plans = Form.useWatch('detection_product_plans', form) as
+    | Record<string, DetectionPlan>
+    | undefined;
+  const [editingProduct, setEditingProduct] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [planForm] = Form.useForm<ProductPlanFormValues>();
+  const disabled = !enabled || !canEdit;
+
+  const rows = useMemo<ProductPlanRow[]>(
+    () =>
+      Object.entries(plans ?? {})
+        .map(([product, plan]) => ({ product, plan }))
+        .sort((a, b) => a.product.localeCompare(b.product)),
+    [plans],
+  );
+
+  const basePlan = (): DetectionPlan => {
+    const base = form.getFieldValue('detection_plan') as
+      | DetectionPlan
+      | undefined;
+    return { ...defaultJudgmentSettings.detection_plan, ...base };
+  };
+
+  const openCreate = () => {
+    setEditingProduct(null);
+    planForm.setFieldsValue(planFormValues('', basePlan()));
+    setModalOpen(true);
+  };
+
+  const openEdit = (product: string, plan: DetectionPlan) => {
+    setEditingProduct(product);
+    planForm.setFieldsValue(planFormValues(product, plan));
+    setModalOpen(true);
+  };
+
+  const submit = async () => {
+    let values: ProductPlanFormValues;
+    try {
+      values = await planForm.validateFields();
+    } catch {
+      return;
+    }
+    const product = values.product.trim().toLowerCase();
+    const current =
+      (form.getFieldValue('detection_product_plans') as
+        | Record<string, DetectionPlan>
+        | undefined) ?? {};
+    if (!product || (product !== editingProduct && current[product])) {
+      planForm.setFields([
+        {
+          name: 'product',
+          errors: [product ? '该产品已有覆盖' : '产品代码不能为空'],
+        },
+      ]);
+      return;
+    }
+    const { product: _product, ...planValues } = values;
+    const next = { ...current };
+    if (editingProduct && editingProduct !== product) {
+      delete next[editingProduct];
+    }
+    // 以当前基础计划为底形成完整快照，而不是与已有覆盖做零值合并。
+    next[product] = buildDetectionPlanSnapshot(basePlan(), planValues);
+    form.setFieldValue('detection_product_plans', next);
+    setModalOpen(false);
+  };
+
+  const remove = (product: string) => {
+    const next = {
+      ...((form.getFieldValue('detection_product_plans') as
+        | Record<string, DetectionPlan>
+        | undefined) ?? {}),
+    };
+    delete next[product];
+    form.setFieldValue('detection_product_plans', next);
+  };
+
+  const columns: TableProps<ProductPlanRow>['columns'] = [
+    {
+      title: '产品',
+      dataIndex: 'product',
+      render: (product: string) => (
+        <Space size={4}>
+          <span>{agentProductLabel(product)}</span>
+          <Typography.Text code>{product}</Typography.Text>
+        </Space>
+      ),
+    },
+    {
+      title: '运行模式',
+      key: 'mode',
+      render: (_: unknown, row) => (
+        <Tag color={row.plan.mode === 'primary' ? 'blue' : 'gold'}>
+          {row.plan.mode === 'primary' ? 'Primary' : 'Shadow'}
+        </Tag>
+      ),
+    },
+    {
+      title: '最低置信度',
+      key: 'min_confidence',
+      render: (_: unknown, row) => row.plan.min_confidence,
+    },
+    {
+      title: '风险门控',
+      key: 'risk_gating',
+      render: (_: unknown, row) => (row.plan.risk_gating ? '开启' : '关闭'),
+    },
+    {
+      title: '采样',
+      key: 'sampling',
+      render: (_: unknown, row) => `${row.plan.sampling_percent}%`,
+    },
+    {
+      title: '会话 Token 预算',
+      key: 'budget',
+      render: (_: unknown, row) => row.plan.max_tokens_per_session,
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 150,
+      render: (_: unknown, row) => (
+        <Space size={4}>
+          <Button
+            type="link"
+            size="small"
+            disabled={disabled}
+            onClick={() => openEdit(row.product, row.plan)}
+          >
+            编辑
+          </Button>
+          <Popconfirm
+            title="删除该产品覆盖？"
+            description="删除后该产品沿用基础检测计划；点击全局“保存”后生效。"
+            okText="删除"
+            cancelText="取消"
+            disabled={disabled}
+            onConfirm={() => remove(row.product)}
+          >
+            <Button type="link" size="small" danger disabled={disabled}>
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ];
+
+  return (
+    <div>
+      <Typography.Paragraph type="secondary">
+        产品覆盖是完整计划快照，按 agent_product
+        精确匹配（忽略大小写与首尾空格）；未配置覆盖的产品沿用基础检测计划。新增、编辑或删除只修改表单，点击全局“保存”后生效。
+      </Typography.Paragraph>
+      <Space style={{ marginBottom: 12 }}>
+        <Button size="small" disabled={disabled} onClick={openCreate}>
+          新增产品覆盖
+        </Button>
+      </Space>
+      <Table<ProductPlanRow>
+        size="small"
+        rowKey="product"
+        pagination={false}
+        columns={columns}
+        dataSource={rows}
+        locale={{
+          emptyText: '尚未配置产品级覆盖，所有产品沿用基础检测计划',
+        }}
+      />
+      <Modal
+        title={
+          editingProduct
+            ? `编辑产品覆盖：${agentProductLabel(editingProduct)}`
+            : '新增产品覆盖'
+        }
+        open={modalOpen}
+        onCancel={() => setModalOpen(false)}
+        onOk={() => void submit()}
+        okText="确定"
+        cancelText="取消"
+        okButtonProps={{ disabled }}
+        width={720}
+        destroyOnHidden
+      >
+        <Form form={planForm} layout="vertical" disabled={disabled}>
+          <Grid>
+            <Cell>
+              <Form.Item
+                name="product"
+                label="产品代码"
+                tooltip="对应事件中的 agent_product，例如 claude-code"
+                rules={[
+                  {
+                    required: true,
+                    whitespace: true,
+                    message: '请输入产品代码',
+                  },
+                  { max: 64, message: '产品代码最多 64 个字符' },
+                ]}
+              >
+                <AutoComplete
+                  allowClear
+                  options={[...AGENT_PRODUCT_OPTIONS]}
+                  placeholder="例如 claude-code"
+                  showSearch={{
+                    filterOption: (input, option) =>
+                      String(option?.value ?? '')
+                        .toLowerCase()
+                        .includes(input.toLowerCase()) ||
+                      String(option?.label ?? '')
+                        .toLowerCase()
+                        .includes(input.toLowerCase()),
+                  }}
+                />
+              </Form.Item>
+            </Cell>
+            <Cell>
+              <Form.Item name="mode" label="运行模式">
+                <Select
+                  options={[
+                    { label: 'Shadow（影子）', value: 'shadow' },
+                    { label: 'Primary（主路径）', value: 'primary' },
+                  ]}
+                />
+              </Form.Item>
+            </Cell>
+            <Cell>
+              <Form.Item name="min_confidence" label="最低置信度">
+                <InputNumber
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  style={{ width: '100%' }}
+                />
+              </Form.Item>
+            </Cell>
+            <Cell>
+              <Form.Item
+                name="benign_confidence"
+                label="Benign 置信度"
+                tooltip="模型未发现风险时的置信度，不代表安全"
+              >
+                <InputNumber
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  style={{ width: '100%' }}
+                />
+              </Form.Item>
+            </Cell>
+            <Cell>
+              <Form.Item
+                name="risk_gating"
+                label="风险门控"
+                valuePropName="checked"
+              >
+                <Switch />
+              </Form.Item>
+            </Cell>
+            <Cell>
+              <Form.Item
+                name="sampling_percent"
+                label="采样比例"
+                tooltip="0/100 表示全量；高风险事实始终进入分析"
+              >
+                <InputNumber
+                  min={0}
+                  max={100}
+                  suffix="%"
+                  style={{ width: '100%' }}
+                />
+              </Form.Item>
+            </Cell>
+            <Cell>
+              <Form.Item name="fast_max_facts" label="Fast 事实数">
+                <InputNumber min={1} max={200} style={{ width: '100%' }} />
+              </Form.Item>
+            </Cell>
+            <Cell>
+              <Form.Item name="deep_max_facts" label="Deep 事实数">
+                <InputNumber min={1} max={500} style={{ width: '100%' }} />
+              </Form.Item>
+            </Cell>
+            <Cell>
+              <Form.Item name="max_findings" label="单次最大结论">
+                <InputNumber min={1} max={16} style={{ width: '100%' }} />
+              </Form.Item>
+            </Cell>
+            <Cell>
+              <Form.Item name="max_tokens_per_session" label="会话 Token 预算">
+                <InputNumber
+                  min={1000}
+                  max={10000000}
+                  step={10000}
+                  style={{ width: '100%' }}
+                />
+              </Form.Item>
+            </Cell>
+          </Grid>
+        </Form>
+      </Modal>
     </div>
   );
 }

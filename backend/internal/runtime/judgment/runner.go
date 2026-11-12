@@ -46,6 +46,9 @@ type Config struct {
 	SemanticDetectionEnabled bool
 	// DetectionPlan controls fast/deep, gating, coverage and budgets.
 	DetectionPlan detection.Plan
+	// DetectionProductPlans overrides DetectionPlan per agent product. A
+	// matching product snapshot replaces the base plan entirely.
+	DetectionProductPlans map[string]detection.Plan
 }
 
 // withSettings overlays organization-owned values on a deployment default.
@@ -83,6 +86,7 @@ func (c Config) withSettings(s Settings) Config {
 	if s.DetectionPlan.Mode != "" {
 		c.DetectionPlan = s.DetectionPlan
 	}
+	c.DetectionProductPlans = s.DetectionProductPlans
 	return c
 }
 
