@@ -15,6 +15,7 @@ func TestQueryKeysetCursorNoGapsOrDuplicates(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
 	store := NewTraces(pool)
+	store.SetOrganizationID(testOrg)
 	at := time.Now().UTC().Truncate(time.Second)
 
 	for _, id := range []string{"a", "b", "c", "d", "e"} {
@@ -60,6 +61,7 @@ func TestQueryKeysetCursorNoGapsOrDuplicates(t *testing.T) {
 func TestQueryRejectsInvalidCursor(t *testing.T) {
 	pool := newTestPool(t)
 	store := NewTraces(pool)
+	store.SetOrganizationID(testOrg)
 	now := time.Now().UTC()
 	for _, cursor := range []string{"!!!not-base64", "aGVsbG8", trace.EncodeCursor(now, "")} {
 		_, err := store.Query(context.Background(), trace.Query{From: now.Add(-time.Hour), To: now, Cursor: cursor})
@@ -73,6 +75,7 @@ func TestPurgeContentBatches(t *testing.T) {
 	pool := newTestPool(t)
 	ctx := context.Background()
 	store := NewTraces(pool)
+	store.SetOrganizationID(testOrg)
 	now := time.Now().UTC()
 	old := now.Add(-8 * 24 * time.Hour)
 

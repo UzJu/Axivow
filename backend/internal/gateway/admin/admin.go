@@ -7,8 +7,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -34,6 +36,20 @@ type Revision struct {
 	CreatedAt time.Time
 }
 
+// revisionStore persists published bundle revisions. *PG implements it; tests
+// inject a fake to exercise persistence failures.
+type revisionStore interface {
+	SaveRevision(ctx context.Context, rev Revision) error
+}
+
+// PublishStatus reports which bundle revision the data plane can fetch and
+// whether the in-memory configuration has changes that are not published yet.
+type PublishStatus struct {
+	Version     string  `json:"version"`
+	PublishedAt *string `json:"published_at"`
+	Dirty       bool    `json:"dirty"`
+}
+
 type Store struct {
 	mu          sync.RWMutex
 	secret      []byte
@@ -45,12 +61,17 @@ type Store struct {
 	revisions   []Revision
 	audit       []audit.Event
 	version     int
+	published   string
+	publishedAt time.Time
+	dirty       bool
 	pg          *PG
+	revs        revisionStore
 	traces      TraceStore
 	content     ContentStore
 	requestLogs RequestLogStore
 	events      EventWriter
 	orgID       string
+	keysPending bool
 	ctlToken    []byte
 	kek         []byte
 	creds       CredentialStore
@@ -62,10 +83,48 @@ type Signer interface {
 	Sign(data []byte) []byte
 }
 
+var (
+	// ErrSigningKeyMissing reports that no bundle signer is configured.
+	ErrSigningKeyMissing = errors.New("signing_key_missing")
+	// ErrUnknownKey reports that a key id is not known to the store.
+	ErrUnknownKey = errors.New("unknown key")
+	// ErrOrganizationNotSet reports that a multi-tenant persistence call was
+	// made before the deployment organization was bound. Callers must never
+	// fall back to reading or writing across organizations.
+	ErrOrganizationNotSet = errors.New("organization not set")
+	// ErrOrganizationMismatch reports that a write targeted a record owned by a
+	// different organization.
+	ErrOrganizationMismatch = errors.New("organization mismatch")
+)
+
+// OrganizationScoped is implemented by persistence adapters that keep
+// per-organization state. The store forwards the deployment organization to
+// each registered adapter when it becomes known.
+type OrganizationScoped interface {
+	SetOrganizationID(string)
+}
+
 // SetControlToken enables GET /bundles bearer authentication for the gateway.
 func (s *Store) SetControlToken(token []byte) { s.ctlToken = token }
 
-func (s *Store) SetPG(p *PG) { s.pg = p }
+func (s *Store) SetPG(p *PG) {
+	s.pg = p
+	s.applyOrganization(p)
+}
+
+// setRevisionStore overrides where published revisions are persisted. It is
+// used by tests to exercise revision-write failures; production wires *PG.
+func (s *Store) setRevisionStore(r revisionStore) { s.revs = r }
+
+func (s *Store) revisionStoreForWrite() revisionStore {
+	if s.revs != nil {
+		return s.revs
+	}
+	if s.pg != nil {
+		return s.pg
+	}
+	return nil
+}
 
 // TraceStore queries persisted traces for the observability and usage views.
 type TraceStore interface {
@@ -88,7 +147,10 @@ type ContentStore interface {
 }
 
 // SetContentStore enables trace content capture storage.
-func (s *Store) SetContentStore(c ContentStore) { s.content = c }
+func (s *Store) SetContentStore(c ContentStore) {
+	s.content = c
+	s.applyOrganization(c)
+}
 
 // RequestLogStore stores sealed raw request/response pairs for the request log.
 type RequestLogStore interface {
@@ -97,13 +159,22 @@ type RequestLogStore interface {
 }
 
 // SetRequestLogStore enables raw request-log capture storage.
-func (s *Store) SetRequestLogStore(r RequestLogStore) { s.requestLogs = r }
+func (s *Store) SetRequestLogStore(r RequestLogStore) {
+	s.requestLogs = r
+	s.applyOrganization(r)
+}
 
 // SetTraces enables the observability and usage views.
-func (s *Store) SetTraces(t TraceStore) { s.traces = t }
+func (s *Store) SetTraces(t TraceStore) {
+	s.traces = t
+	s.applyOrganization(t)
+}
 
 // SetEventWriter enables ingest of gateway findings as runtime events.
-func (s *Store) SetEventWriter(e EventWriter) { s.events = e }
+func (s *Store) SetEventWriter(e EventWriter) {
+	s.events = e
+	s.applyOrganization(e)
+}
 
 // CredentialStore persists sealed provider credentials.
 type CredentialStore interface {
@@ -112,13 +183,56 @@ type CredentialStore interface {
 }
 
 // SetCredentialStore enables provider credential management.
-func (s *Store) SetCredentialStore(c CredentialStore) { s.creds = c }
+func (s *Store) SetCredentialStore(c CredentialStore) {
+	s.creds = c
+	s.applyOrganization(c)
+}
 
 // SetKEK enables envelope encryption for provider credentials.
 func (s *Store) SetKEK(kek []byte) { s.kek = kek }
 
-// SetOrganizationID binds ingested data to the deployment organization.
-func (s *Store) SetOrganizationID(id string) { s.orgID = id }
+// SetOrganizationID binds ingested data to the deployment organization and
+// forwards it to every registered persistence adapter. Adapters that do not
+// implement OrganizationScoped are left untouched (in-memory test doubles).
+func (s *Store) SetOrganizationID(id string) {
+	s.orgID = id
+	s.applyOrganization(s.pg)
+	s.applyOrganization(s.traces)
+	s.applyOrganization(s.content)
+	s.applyOrganization(s.requestLogs)
+	s.applyOrganization(s.events)
+	s.applyOrganization(s.creds)
+
+	// The API wires PostgreSQL and calls LoadKeys before the bootstrap
+	// organization is known. Retry that hydration once the organization is
+	// bound so a restart still repopulates the in-memory key map.
+	s.mu.RLock()
+	pending := s.keysPending
+	s.mu.RUnlock()
+	if pending && id != "" && s.pg != nil {
+		if err := s.LoadKeys(context.Background()); err != nil {
+			slog.Warn("gateway key reload after organization binding failed", "error", err)
+		}
+	}
+}
+
+// applyOrganization forwards the configured organization to a registered
+// adapter that supports organization scoping.
+func (s *Store) applyOrganization(v any) {
+	if v == nil || s.orgID == "" {
+		return
+	}
+	scoped, ok := v.(OrganizationScoped)
+	if !ok {
+		return
+	}
+	// Interface values can hold a typed nil pointer; calling it would panic.
+	rv := reflect.ValueOf(scoped)
+	if rv.Kind() == reflect.Ptr && rv.IsNil() {
+		return
+	}
+	scoped.SetOrganizationID(s.orgID)
+}
 
 // SetPolicySource supplies the platform DLP policy used to build bundle rules.
 func (s *Store) SetPolicySource(fn func(context.Context) ([]dlp.Detector, []inspect.Rule, error)) {
@@ -139,6 +253,7 @@ func (s *Store) RefreshPolicy(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.detectors, s.rules = detectors, rules
+	s.dirty = true
 	s.mu.Unlock()
 	return nil
 }
@@ -157,6 +272,7 @@ func (s *Store) SetRoutes(routes []routing.Route) error {
 	}
 	s.mu.Lock()
 	s.routes = routes
+	s.dirty = true
 	s.mu.Unlock()
 	return nil
 }
@@ -170,6 +286,7 @@ func (s *Store) SetProviders(providers []policy.Provider) error {
 	}
 	s.mu.Lock()
 	s.providers = providers
+	s.dirty = true
 	s.mu.Unlock()
 	return nil
 }
@@ -192,10 +309,15 @@ func (s *Store) SetConfig(routes []routing.Route, providers []policy.Provider, d
 }
 
 // LoadKeys hydrates the in-memory key map from PostgreSQL after a restart.
+// It fails with ErrOrganizationNotSet until the deployment organization is
+// bound; SetOrganizationID retries the load in that case.
 func (s *Store) LoadKeys(ctx context.Context) error {
 	if s.pg == nil {
 		return nil
 	}
+	s.mu.Lock()
+	s.keysPending = true
+	s.mu.Unlock()
 	keys, err := s.pg.ListKeys(ctx)
 	if err != nil {
 		return err
@@ -206,6 +328,7 @@ func (s *Store) LoadKeys(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.keys = m
+	s.keysPending = false
 	s.mu.Unlock()
 	return nil
 }
@@ -242,6 +365,7 @@ func (s *Store) CreateKey(tenantID, appID string, models []string, ttl time.Dura
 	}
 	s.mu.Lock()
 	s.keys[keyID] = k
+	s.dirty = true
 	s.mu.Unlock()
 	return k, "axg_" + keyID + "_" + secret, nil
 }
@@ -252,10 +376,11 @@ func (s *Store) DisableKey(ctx context.Context, keyID string) error {
 	if ok {
 		k.Disabled = true
 		s.keys[keyID] = k
+		s.dirty = true
 	}
 	s.mu.Unlock()
 	if !ok {
-		return fmt.Errorf("未知 key: %s", keyID)
+		return fmt.Errorf("%w: %s", ErrUnknownKey, keyID)
 	}
 	if s.pg != nil {
 		// Persist so the disabled state survives a restart and bundle rebuilds.
@@ -264,18 +389,24 @@ func (s *Store) DisableKey(ctx context.Context, keyID string) error {
 	return nil
 }
 
-// Publish builds, validates and signs a new immutable bundle revision.
+// Publish builds, validates and signs a new immutable bundle revision and
+// records it as the current published revision in memory. Persisting the
+// revision (when PostgreSQL is configured) is the caller's responsibility so
+// a slow or failing database write never happens under the store lock.
 func (s *Store) Publish(sig Signer, ttl time.Duration) (Revision, error) {
+	if sig == nil {
+		return Revision{}, ErrSigningKeyMissing
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.version++
+	next := s.version + 1
 	keys := make([]policy.Key, 0, len(s.keys))
 	for _, k := range s.keys {
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i].KeyID < keys[j].KeyID })
 	b := policy.Bundle{
-		Version:   fmt.Sprintf("%d", s.version),
+		Version:   fmt.Sprintf("%d", next),
 		ExpiresAt: time.Now().Add(ttl),
 		Routes:    s.routes,
 		Providers: s.providers,
@@ -291,14 +422,59 @@ func (s *Store) Publish(sig Signer, ttl time.Duration) (Revision, error) {
 		return Revision{}, err
 	}
 	rev := Revision{
-		ID:        s.version,
+		ID:        next,
 		Version:   b.Version,
 		Raw:       raw,
 		Signature: sig.Sign(raw),
 		CreatedAt: time.Now(),
 	}
+	s.version = next
 	s.revisions = append(s.revisions, rev)
+	s.published, s.publishedAt, s.dirty = rev.Version, rev.CreatedAt, false
 	return rev, nil
+}
+
+// markPublishFailed rolls back an in-memory publish whose revision could not be
+// persisted and marks the configuration dirty again so callers retry. A newer
+// publish that completed in the meantime is left untouched.
+func (s *Store) markPublishFailed(rev Revision) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.revisions)
+	if n == 0 || s.revisions[n-1].ID != rev.ID {
+		return
+	}
+	s.revisions = s.revisions[:n-1]
+	if s.version == rev.ID {
+		s.version = rev.ID - 1
+	}
+	if n > 1 {
+		last := s.revisions[n-2]
+		s.published, s.publishedAt = last.Version, last.CreatedAt
+	} else {
+		s.published, s.publishedAt = "", time.Time{}
+	}
+	s.dirty = true
+}
+
+// PublishStatus reports the last published revision and whether unpublished
+// changes are pending. When no publish happened in this process it falls back
+// to the newest revision persisted in PostgreSQL.
+func (s *Store) PublishStatus(ctx context.Context) PublishStatus {
+	s.mu.RLock()
+	st := PublishStatus{Version: s.published, Dirty: s.dirty}
+	at := s.publishedAt
+	s.mu.RUnlock()
+	if st.Version == "" && s.pg != nil {
+		if rev, err := s.pg.LatestRevision(ctx); err == nil {
+			st.Version, at = rev.Version, rev.CreatedAt
+		}
+	}
+	if !at.IsZero() {
+		formatted := at.Format(time.RFC3339)
+		st.PublishedAt = &formatted
+	}
+	return st
 }
 
 func (s *Store) CurrentRevision() (Revision, bool) {

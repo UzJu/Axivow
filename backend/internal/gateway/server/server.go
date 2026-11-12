@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/config"
+	"github.com/UzJu/Axivow/backend/internal/gateway/metrics"
 )
 
 const shutdownTimeout = 60 * time.Second
@@ -110,6 +111,37 @@ func (s *Server) Run(ctx context.Context) error {
 			return nil
 		}
 		return err
+	}
+}
+
+// StalenessSource reports whether traffic can still be served under the
+// current policy bundle. *policy.Loader implements it via StaleFor.
+type StalenessSource interface {
+	StaleFor(now time.Time, maxStaleness time.Duration) bool
+}
+
+// PolicyGuard is the outermost data-plane middleware. With failureMode.request
+// closed (the default) it rejects requests with 503 policy_stale when no
+// bundle has ever loaded or the bundle expired more than maxStaleness ago.
+// With "open" the request continues with whatever bundle state exists.
+func PolicyGuard(source StalenessSource, maxStaleness time.Duration, failureMode string, reg *metrics.Registry) func(http.Handler) http.Handler {
+	if maxStaleness <= 0 {
+		maxStaleness = 10 * time.Minute
+	}
+	closed := failureMode != "open"
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if closed && source.StaleFor(time.Now(), maxStaleness) {
+				if reg != nil {
+					reg.IncRequest("policy_stale", http.StatusServiceUnavailable)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"message":"policy_stale","code":"policy_stale"}}`))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
 }
 

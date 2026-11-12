@@ -2,8 +2,10 @@ package admin
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -89,9 +91,23 @@ func (s *Store) Handler(sig Signer) http.Handler {
 				return
 			}
 			if s.pg != nil {
-				_ = s.pg.SaveKey(r.Context(), k)
+				if err := s.pg.SaveKey(r.Context(), k); err != nil {
+					writeJSON(w, 500, map[string]string{"error": "save_failed"})
+					return
+				}
 			}
-			writeJSON(w, 201, map[string]any{"key": k, "secret": raw})
+			// The gateway only accepts keys from a published bundle, so a new
+			// key is published immediately. A publish failure is reported as
+			// an error even though the key row already exists.
+			if _, err := s.publishRevision(r.Context(), sig); err != nil {
+				if errors.Is(err, ErrSigningKeyMissing) {
+					writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
+					return
+				}
+				writeJSON(w, 500, map[string]string{"error": "publish_failed", "message": "key 已保存但策略未发布，请重试发布"})
+				return
+			}
+			writeJSON(w, 201, map[string]any{"key": k, "secret": raw, "published": true})
 		case http.MethodGet:
 			if s.pg != nil {
 				keys, err := s.pg.ListKeys(r.Context())
@@ -120,7 +136,22 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/keys/"), "/disable")
 		if err := s.DisableKey(r.Context(), id); err != nil {
-			writeJSON(w, 404, map[string]string{"error": err.Error()})
+			if errors.Is(err, ErrUnknownKey) {
+				writeJSON(w, 404, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, 500, map[string]string{"error": "save_failed"})
+			return
+		}
+		// A disabled key must disappear from the bundle the data plane loads,
+		// so disabling publishes immediately. The caller must not see success
+		// unless the new revision is actually in effect.
+		if _, err := s.publishRevision(r.Context(), sig); err != nil {
+			if errors.Is(err, ErrSigningKeyMissing) {
+				writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
+				return
+			}
+			writeJSON(w, 500, map[string]string{"error": "publish_failed"})
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -401,20 +432,20 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "content_unreadable"})
 			return
 		}
-		readEvent := audit.Event{
-			EventID: "reqlog:" + id, RequestID: id, Action: "request_log_read",
-			Decision: "allow", OccurredAt: time.Now(),
-		}
-		if s.pg != nil {
-			if err := s.pg.RecordAudit(r.Context(), readEvent); err != nil {
-				slog.Warn("request log read audit failed", "request_id", id, "error", err)
-			}
-		} else {
-			s.RecordAudit(readEvent)
-		}
 		var payload map[string]any
 		if err := json.Unmarshal(plain, &payload); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "invalid_content"})
+			return
+		}
+		// Every body read gets its own audit event (unique event_id) so repeated
+		// reads stay traceable. The read fails closed when the audit cannot be
+		// persisted: plaintext is never returned without a durable record.
+		readEvent := audit.Event{
+			EventID: newReadEventID("reqlog", id), RequestID: id, Action: "request_log_read",
+			Decision: "allow", OccurredAt: time.Now().UTC(),
+		}
+		if err := s.recordReadAudit(r.Context(), readEvent); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "audit_failed"})
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -514,7 +545,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		_, _ = w.Write(rev.Raw)
 	})
 	mux.HandleFunc("/api/v1/gateway/policy/publish", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
+		if r.Method != http.MethodPost || sig == nil {
 			writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
 			return
 		}
@@ -522,15 +553,25 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		rev, err := s.Publish(sig, 24*time.Hour)
+		rev, err := s.publishRevision(r.Context(), sig)
 		if err != nil {
-			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			if errors.Is(err, ErrSigningKeyMissing) {
+				writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
+				return
+			}
+			// The revision is only published once it is persisted; a store
+			// failure must not be reported as a successful publish.
+			writeJSON(w, 500, map[string]string{"error": "publish_failed"})
 			return
 		}
-		if s.pg != nil {
-			_ = s.pg.SaveRevision(r.Context(), rev)
-		}
 		writeJSON(w, 201, map[string]any{"revision": rev.ID, "version": rev.Version, "signature": rev.Signature})
+	})
+	mux.HandleFunc("/api/v1/gateway/policy/status", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, 200, s.PublishStatus(r.Context()))
 	})
 	mux.HandleFunc("/api/v1/gateway/audit", func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -573,7 +614,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			if !s.persistConfig(r.Context(), w) {
 				return
 			}
-			writeJSON(w, 200, map[string]any{"items": body.Items})
+			writeJSON(w, 200, map[string]any{"items": body.Items, "dirty": true})
 			return
 		}
 		routes, _ := s.Config()
@@ -595,7 +636,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			if !s.persistConfig(r.Context(), w) {
 				return
 			}
-			writeJSON(w, 200, map[string]any{"items": body.Items})
+			writeJSON(w, 200, map[string]any{"items": body.Items, "dirty": true})
 			return
 		}
 		_, providers := s.Config()
@@ -672,14 +713,18 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			return
 		}
 		// Reading captured bodies is a sensitive action: audit every successful
-		// read with the trace id, never the body.
-		s.recordAuditEvent(r.Context(), audit.Event{
-			EventID:    fmt.Sprintf("trace-content-read-%s-%d", id, time.Now().UnixNano()),
+		// read with the trace id, never the body. The read fails closed when the
+		// audit cannot be persisted.
+		if err := s.recordReadAudit(r.Context(), audit.Event{
+			EventID:    newReadEventID("trace-content", id),
 			OccurredAt: time.Now().UTC(),
 			Decision:   "allow",
 			Action:     "trace_content_read",
 			RequestID:  id,
-		})
+		}); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "audit_failed"})
+			return
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]string{
 			"request":  string(captured.Request),
@@ -766,6 +811,27 @@ func (s *Store) Handler(sig Signer) http.Handler {
 	return mux
 }
 
+// publishRevision builds and persists a new bundle revision. The revision only
+// counts as published once the revision store accepts it: on failure the
+// in-memory publish is rolled back so the store stays dirty and the gateway
+// keeps serving the last persisted bundle.
+func (s *Store) publishRevision(ctx context.Context, sig Signer) (Revision, error) {
+	if sig == nil {
+		return Revision{}, ErrSigningKeyMissing
+	}
+	rev, err := s.Publish(sig, 24*time.Hour)
+	if err != nil {
+		return Revision{}, err
+	}
+	if rs := s.revisionStoreForWrite(); rs != nil {
+		if err := rs.SaveRevision(ctx, rev); err != nil {
+			s.markPublishFailed(rev)
+			return Revision{}, fmt.Errorf("save revision: %w", err)
+		}
+	}
+	return rev, nil
+}
+
 func (s *Store) persistConfig(ctx context.Context, w http.ResponseWriter) bool {
 	if s.pg == nil {
 		return true
@@ -813,6 +879,32 @@ func parseTimeOr(raw string, fallback time.Time) time.Time {
 		return time.Unix(sec, 0)
 	}
 	return fallback
+}
+
+// newReadEventID returns a unique audit event id for one sensitive body read.
+// Repeated reads of the same record must each produce a distinct audit row, so
+// the id carries a random suffix instead of relying on id-only deduplication.
+func newReadEventID(prefix, id string) string {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("%s:%s:%d", prefix, id, time.Now().UnixNano())
+	}
+	return prefix + ":" + id + ":" + hex.EncodeToString(buf)
+}
+
+// recordReadAudit persists a captured-body read audit event. Unlike best-effort
+// pipeline audits, a failure here is returned to the caller: the handler must
+// not hand out plaintext when the read cannot be recorded.
+func (s *Store) recordReadAudit(ctx context.Context, ev audit.Event) error {
+	if s.pg != nil {
+		if err := s.pg.RecordAudit(ctx, ev); err != nil {
+			slog.Warn("gateway body read audit failed", "action", ev.Action, "request_id", ev.RequestID, "error", err)
+			return err
+		}
+		return nil
+	}
+	s.RecordAudit(ev)
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

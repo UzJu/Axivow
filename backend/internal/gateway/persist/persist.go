@@ -15,13 +15,21 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
 
-type Traces struct{ pool *pgxpool.Pool }
+type Traces struct {
+	pool *pgxpool.Pool
+	org  orgScope
+}
 
 func NewTraces(pool *pgxpool.Pool) *Traces { return &Traces{pool: pool} }
 
+// SetOrganizationID binds the store to one organization. Every write stamps
+// organization_id and every query filters on it; without a binding the store
+// refuses to read or write rather than returning cross-organization data.
+func (p *Traces) SetOrganizationID(id string) { p.org.Set(id) }
+
 const insertTraceSQL = `
-INSERT INTO gateway_traces (id, session_id, app_id, model, status, started_at, latency_ms, ttft_ms, input_tokens, output_tokens, spans, findings)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+INSERT INTO gateway_traces (organization_id, id, session_id, app_id, model, status, started_at, latency_ms, ttft_ms, input_tokens, output_tokens, spans, findings)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 ON CONFLICT (id, started_at) DO NOTHING`
 
 // traceJSON encodes spans/findings for the NOT NULL jsonb columns, normalizing
@@ -39,9 +47,13 @@ func traceJSON(t trace.Trace) (spans, findings []byte) {
 }
 
 func (p *Traces) Write(ctx context.Context, t trace.Trace) error {
+	orgID, err := p.org.required()
+	if err != nil {
+		return err
+	}
 	spans, findings := traceJSON(t)
-	_, err := p.pool.Exec(ctx, insertTraceSQL,
-		t.ID, t.SessionID, t.AppID, t.Model, t.Status, t.StartedAt, t.LatencyMS, t.TTFTMS, t.InputTokens, t.OutputTokens, spans, findings)
+	_, err = p.pool.Exec(ctx, insertTraceSQL,
+		orgID, t.ID, t.SessionID, t.AppID, t.Model, t.Status, t.StartedAt, t.LatencyMS, t.TTFTMS, t.InputTokens, t.OutputTokens, spans, findings)
 	return err
 }
 
@@ -50,6 +62,10 @@ func (p *Traces) Write(ctx context.Context, t trace.Trace) error {
 // conflict in one row does not affect the others. Any failed statement is
 // reported.
 func (p *Traces) WriteBatch(ctx context.Context, batch []trace.Trace) error {
+	orgID, err := p.org.required()
+	if err != nil {
+		return err
+	}
 	if len(batch) == 0 {
 		return nil
 	}
@@ -57,15 +73,19 @@ func (p *Traces) WriteBatch(ctx context.Context, batch []trace.Trace) error {
 	for _, t := range batch {
 		spans, findings := traceJSON(t)
 		b.Queue(insertTraceSQL,
-			t.ID, t.SessionID, t.AppID, t.Model, t.Status, t.StartedAt, t.LatencyMS, t.TTFTMS, t.InputTokens, t.OutputTokens, spans, findings)
+			orgID, t.ID, t.SessionID, t.AppID, t.Model, t.Status, t.StartedAt, t.LatencyMS, t.TTFTMS, t.InputTokens, t.OutputTokens, spans, findings)
 	}
 	return runBatch(ctx, p.pool, b, len(batch))
 }
 
+// The conflict key stays (trace_id, created_at); the update is refused when
+// the existing row belongs to another organization so a colliding trace id
+// can never rewrite another tenant's captured body.
 const upsertTraceContentSQL = `
-INSERT INTO gateway_trace_content (trace_id, created_at, content)
-VALUES ($1,$2,$3)
-ON CONFLICT (trace_id, created_at) DO UPDATE SET content = EXCLUDED.content`
+INSERT INTO gateway_trace_content (organization_id, trace_id, created_at, content)
+VALUES ($1,$2,$3,$4)
+ON CONFLICT (trace_id, created_at) DO UPDATE SET content = EXCLUDED.content
+WHERE gateway_trace_content.organization_id = EXCLUDED.organization_id`
 
 // runBatch sends b and drains all results, returning the first error observed.
 func runBatch(ctx context.Context, pool *pgxpool.Pool, b *pgx.Batch, n int) error {
@@ -86,10 +106,14 @@ func runBatch(ctx context.Context, pool *pgxpool.Pool, b *pgx.Batch, n int) erro
 // payload must already be encrypted (upstream.Seal); the Backend never writes
 // plaintext bodies to gateway_trace_content.
 func (p *Traces) PutContent(ctx context.Context, traceID string, at time.Time, payload []byte) error {
+	orgID, err := p.org.required()
+	if err != nil {
+		return err
+	}
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
-	_, err := p.pool.Exec(ctx, upsertTraceContentSQL, traceID, at, payload)
+	_, err = p.pool.Exec(ctx, upsertTraceContentSQL, orgID, traceID, at, payload)
 	return err
 }
 
@@ -103,6 +127,10 @@ type TraceContentEntry struct {
 // PutContentBatch stores many sealed captured bodies in one round trip.
 // Upserts are idempotent, so callers may retry a whole failed batch.
 func (p *Traces) PutContentBatch(ctx context.Context, entries []TraceContentEntry) error {
+	orgID, err := p.org.required()
+	if err != nil {
+		return err
+	}
 	if len(entries) == 0 {
 		return nil
 	}
@@ -113,17 +141,22 @@ func (p *Traces) PutContentBatch(ctx context.Context, entries []TraceContentEntr
 		if at.IsZero() {
 			at = now
 		}
-		b.Queue(upsertTraceContentSQL, e.TraceID, at, e.Payload)
+		b.Queue(upsertTraceContentSQL, orgID, e.TraceID, at, e.Payload)
 	}
 	return runBatch(ctx, p.pool, b, len(entries))
 }
 
-// GetContent returns the captured content for a trace, if any.
+// GetContent returns the captured content for a trace owned by the bound
+// organization. A trace id owned by another organization reads as not found.
 func (p *Traces) GetContent(ctx context.Context, traceID string) ([]byte, bool, error) {
+	orgID, err := p.org.required()
+	if err != nil {
+		return nil, false, err
+	}
 	var payload []byte
-	err := p.pool.QueryRow(ctx, `
-SELECT content FROM gateway_trace_content WHERE trace_id = $1
-ORDER BY created_at DESC LIMIT 1`, traceID).Scan(&payload)
+	err = p.pool.QueryRow(ctx, `
+SELECT content FROM gateway_trace_content WHERE organization_id = $1 AND trace_id = $2
+ORDER BY created_at DESC LIMIT 1`, orgID, traceID).Scan(&payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -133,10 +166,15 @@ ORDER BY created_at DESC LIMIT 1`, traceID).Scan(&payload)
 	return payload, true, nil
 }
 
-// PurgeContent deletes captured bodies older than before. Deletion runs in
-// bounded batches so an overdue backlog never holds one long transaction; the
-// caller (Backend API) repeats the job hourly. Returns rows deleted.
+// PurgeContent deletes captured bodies older than before for the bound
+// organization. Deletion runs in bounded batches so an overdue backlog never
+// holds one long transaction; the caller (Backend API) repeats the job hourly.
+// Returns rows deleted.
 func (p *Traces) PurgeContent(ctx context.Context, before time.Time) (int64, error) {
+	orgID, err := p.org.required()
+	if err != nil {
+		return 0, err
+	}
 	const batchSize = 2000
 	// Cap the work per run so one invocation cannot drown the database after a
 	// long outage; the next hourly run continues where this one stopped.
@@ -145,10 +183,10 @@ func (p *Traces) PurgeContent(ctx context.Context, before time.Time) (int64, err
 	for i := 0; i < maxBatches; i++ {
 		tag, err := p.pool.Exec(ctx, `
 DELETE FROM gateway_trace_content
-WHERE (trace_id, created_at) IN (
-    SELECT trace_id, created_at FROM gateway_trace_content
-    WHERE created_at < $1 ORDER BY created_at LIMIT $2
-)`, before, batchSize)
+WHERE (organization_id, trace_id, created_at) IN (
+    SELECT organization_id, trace_id, created_at FROM gateway_trace_content
+    WHERE organization_id = $1 AND created_at < $2 ORDER BY created_at LIMIT $3
+)`, orgID, before, batchSize)
 		if err != nil {
 			return total, err
 		}
@@ -178,14 +216,18 @@ type ModelUsage struct {
 }
 
 func (p *Traces) Series(ctx context.Context, from time.Time) ([]SeriesPoint, error) {
+	orgID, err := p.org.required()
+	if err != nil {
+		return nil, err
+	}
 	rows, err := p.pool.Query(ctx, `
 SELECT date_trunc('hour', started_at) AS bucket,
        count(*),
        count(*) FILTER (WHERE status = 'blocked'),
        COALESCE(sum(input_tokens + output_tokens), 0),
        COALESCE(avg(ttft_ms) FILTER (WHERE ttft_ms > 0), 0)::bigint
-FROM gateway_traces WHERE started_at >= $1
-GROUP BY 1 ORDER BY 1`, from)
+FROM gateway_traces WHERE organization_id = $1 AND started_at >= $2
+GROUP BY 1 ORDER BY 1`, orgID, from)
 	if err != nil {
 		return nil, err
 	}
@@ -202,12 +244,16 @@ GROUP BY 1 ORDER BY 1`, from)
 }
 
 func (p *Traces) Models(ctx context.Context, from time.Time) ([]ModelUsage, error) {
+	orgID, err := p.org.required()
+	if err != nil {
+		return nil, err
+	}
 	rows, err := p.pool.Query(ctx, `
 SELECT COALESCE(NULLIF(model, ''), 'unknown') AS model,
        count(*),
        COALESCE(sum(input_tokens + output_tokens), 0)
-FROM gateway_traces WHERE started_at >= $1
-GROUP BY 1 ORDER BY 3 DESC LIMIT 12`, from)
+FROM gateway_traces WHERE organization_id = $1 AND started_at >= $2
+GROUP BY 1 ORDER BY 3 DESC LIMIT 12`, orgID, from)
 	if err != nil {
 		return nil, err
 	}
@@ -223,13 +269,25 @@ GROUP BY 1 ORDER BY 3 DESC LIMIT 12`, from)
 	return out, rows.Err()
 }
 
-type Events struct{ pool *pgxpool.Pool }
+type Events struct {
+	pool *pgxpool.Pool
+	org  orgScope
+}
 
 func NewEvents(pool *pgxpool.Pool) *Events { return &Events{pool: pool} }
 
+// SetOrganizationID binds ingested findings to one organization.
+func (p *Events) SetOrganizationID(id string) { p.org.Set(id) }
+
 // WriteRuntime writes a gateway finding into runtime_events with
-// source='gateway'; endpoint_id is null for gateway traffic.
+// source='gateway'; endpoint_id is null for gateway traffic. The organization
+// comes from the store binding; an explicit orgID that disagrees with the
+// binding is rejected.
 func (p *Events) WriteRuntime(ctx context.Context, orgID string, ev events.Event) error {
+	orgID, err := p.org.resolve(orgID)
+	if err != nil {
+		return err
+	}
 	fields := map[string]any{
 		"_axivow_dlp": map[string]any{
 			"categories": ev.Categories,

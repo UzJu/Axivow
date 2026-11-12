@@ -21,7 +21,7 @@ import (
 func TestHTTPKeysEndpointPG(t *testing.T) {
 	ctx := context.Background()
 	s, pg, _ := newGatewayTestStore(t)
-	h := s.Handler(edSigner{})
+	h := s.Handler(testEdSigner(t))
 
 	for _, body := range []string{
 		`{"tenant_id":"org","app_id":"app-1","models":["gpt-5"],"ttl_seconds":60}`,
@@ -398,7 +398,7 @@ func TestCredentialsEndpointsPG(t *testing.T) {
 func TestHTTPDisableKeyPersistsPG(t *testing.T) {
 	ctx := context.Background()
 	s, pg, _ := newGatewayTestStore(t)
-	h := s.Handler(edSigner{})
+	h := s.Handler(testEdSigner(t))
 
 	rec := gatewayRequest(t, h, http.MethodPost, "/api/v1/gateway/keys",
 		`{"tenant_id":"org","app_id":"app-x","models":[],"ttl_seconds":0}`, "")
@@ -438,6 +438,7 @@ func TestHTTPDisableKeyPersistsPG(t *testing.T) {
 	// A new Store (restart equivalent) must load the disabled state.
 	s2 := New([]byte("server-secret"))
 	s2.SetPG(pg)
+	s2.SetOrganizationID(testOrgA)
 	if err := s2.LoadKeys(ctx); err != nil {
 		t.Fatal(err)
 	}

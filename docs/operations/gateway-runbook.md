@@ -4,6 +4,8 @@
 
 1. 准备 `/etc/axivow/gateway.yaml`（参考 `configs/gateway.yaml`）。
 2. 将控制面令牌、Bundle 公钥、KEK、Key HMAC secret 放入 `/etc/axivow/secrets`，权限 0600。Docker Compose（`compose.gateway.yaml`）默认把仓库根目录的 `configs/secrets` 只读挂载到该路径；TLS 证书目录需按文件内注释挂载 `configs/tls`。
+   - `secrets.keyHMACFile` 是必填项。为空、文件不可读、权限宽于 0600（非 Windows），或文件为 PEM ed25519 私钥但其公钥与 `controlPlane.bundlePublicKeyFile` 不一致时，网关启动直接失败，不会以“无虚拟 Key 校验”的状态运行。
+   - HMAC 校验必须使用与 Backend `policy_signing.key_file` 完全相同的字节（Backend 从该文件派生虚拟 Key 的哈希），因此推荐直接挂载同一个 PEM 文件。
 3. 启动：
 
 ```bash
@@ -20,7 +22,7 @@ curl -fsS https://gateway.local:8443/readyz
 curl -fsS https://gateway.local:8443/metrics | head
 ```
 
-`/readyz` 返回 503 表示 Bundle 未加载或已过期；先检查控制面与 `/var/lib/axivow/gateway/bundle.lkg`。
+`/readyz` 返回 503 表示 Bundle 未加载或已超过 `expiresAt + controlPlane.maxStaleness`（默认宽限 10 分钟）；先检查控制面与 `/var/lib/axivow/gateway/bundle.lkg`。`/readyz` 与请求路径使用同一过期边界，避免“探针说就绪但请求被拒”的不一致。
 
 一键冒烟（`scripts/gateway/smoke.sh`）：
 
@@ -92,7 +94,7 @@ BENCHTIME=100ms scripts/ci/gateway-bench.sh
 
 替换证书与私钥文件后调用 `TLSReloader.Reload`（当前版本在下次启动时生效；热更新入口见 `server/tls.go`）。
 
-## 控制面不可用
+## 控制面不可用与失败关闭
 
 网关继续使用 last-known-good。检查：
 
@@ -100,7 +102,24 @@ BENCHTIME=100ms scripts/ci/gateway-bench.sh
 tail -100 /var/log/axivow-gateway.log
 ```
 
-若 Bundle 过期且 `failureMode` 为 `closed`，请求会被拒绝；恢复控制面后等待一个轮询周期。
+失败语义（默认 `failureMode.request: closed`）：
+
+- Bundle 从未加载，或已超过 `expiresAt + controlPlane.maxStaleness`（默认 10m）时，数据面在路由、鉴权、捕获和凭证注入之前直接返回
+  `503 {"error":{"message":"policy_stale","code":"policy_stale"}}`，同时上报 `gateway_requests_total{route="policy_stale",status="503"}`。
+- 宽限期内（刚过 `expiresAt` 但未超过 `maxStaleness`）请求继续使用当前 Bundle 放行。
+- 只有显式配置 `failureMode.request: open` 才会在 Bundle 不可用时继续转发；这表示接受“策略未知仍转发”的风险，不作为推荐默认值。
+- `failureMode.response` 为响应侧失败语义预留，当前请求入口不读取；默认值同为 `closed`。
+- 恢复控制面后，最迟一个 `pollInterval`（默认 15s）内拉取到新 Bundle，`/readyz` 与请求路径同时恢复。
+
+## LKG 签名与升级
+
+- LKG 现在以 JSON 信封保存：`{"version":1,"raw":"<base64 bundle>","signature":"<base64 ed25519 签名>"}`，文件权限 0600，写入采用临时文件 + rename 原子替换。
+- 启动时用 `controlPlane.bundlePublicKeyFile` 校验 LKG 签名；签名缺失、被篡改或不是合法信封时拒绝加载并记录错误。
+- 升级步骤（从旧版网关升级）：
+  1. 旧版本写下的 LKG 是无签名原始 YAML。新版本默认拒绝加载它（日志出现“LKG 不是有效的签名信封”），但网关仍会在控制面可达时通过 `Refresh` 拉取签名 Bundle，并按新格式重写 LKG。
+  2. 如果升级窗口内控制面不可达、又必须保留旧 LKG 兜底，可临时设置 `controlPlane.allowUnsignedLKG: true` 并重启。该开关只影响本地 LKG，不放松在线 Bundle 的签名校验。
+  3. 控制面恢复、LKG 被以签名信封重写后（可检查文件头部是否为 `{"version":1`），改回 `allowUnsignedLKG: false` 并重启，消除兼容窗口。
+- 不要手工编辑 LKG；损坏后删除即可，网关会在控制面可达时重新写入。
 
 ## 控制面接入
 
@@ -112,7 +131,7 @@ tail -100 /var/log/axivow-gateway.log
 openssl pkey -in configs/secrets/policy-signing-key.pem -pubout -out /etc/axivow/secrets/bundle.pub
 ```
 
-4. `secrets.keyHMACFile` 必须指向与 Backend `policy_signing.key_file` 内容相同的文件（同一份密钥材料用于虚拟 Key 的 HMAC 校验）；不一致会导致所有虚拟 Key 校验失败。
+4. `secrets.keyHMACFile` 必须指向与 Backend `policy_signing.key_file` 内容相同的文件（同一份密钥材料用于虚拟 Key 的 HMAC 校验）；不一致会导致所有虚拟 Key 校验失败。网关启动时校验该文件可读、权限 0600、非空，并在为 PEM ed25519 私钥时校对其公钥与 `bundlePublicKeyFile` 一致；任一项不满足即启动失败。
 5. 在控制台发布策略后，网关在 `pollInterval` 内拉取 `/api/v1/gateway/bundles`；响应带 `ETag` 与 `X-Axivow-Signature`，网关校验签名后才应用。
 
 ## Provider 凭证
@@ -185,6 +204,13 @@ test/integration/gateway_retention_test.sh
 2. 等待网关轮询生效（默认 15s）。
 3. 验证 `/readyz` 与 `/metrics` 的配置版本。
 4. 紧急情况下切回直连（与 egress-control 的旁路开关一致）。
+
+## 敏感正文读取权限与审计
+
+- 权限 `gateway:body_read` 控制控制台对捕获正文的读取：`GET /api/v1/gateway/request-logs/{id}` 与 `GET /api/v1/gateway/traces/{id}/content`。其余 Gateway 只读接口仍要求 `gateway:read`，写接口要求 `gateway:write`。
+- 默认只授予 `platform_admin`；`security_admin` 与 `security_analyst` 拥有 `gateway:read`，但没有 `gateway:body_read`，读取正文返回 403 `forbidden`。需要放开时由管理员调整角色权限。
+- 每次正文读取都会写入审计：`request_log_read` / `trace_content_read`，`event_id` 形如 `reqlog:<id>:<random>`、`trace-content:<id>:<random>`，同一记录重复读取会产生多条可区分记录，并可在 `GET /api/v1/gateway/audit` 中查询。
+- 审计写入失败时读取返回 500 `{"error":"audit_failed"}`，不返回正文（fail closed）；内存模式（无 PostgreSQL）正常写入进程内审计环。
 
 ## 已知限制
 

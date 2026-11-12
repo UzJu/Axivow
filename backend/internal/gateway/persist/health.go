@@ -48,10 +48,15 @@ type PipelineHealth struct {
 	Errors  int64 `json:"errors"`
 }
 
-// Health aggregates gateway health metrics since from.
+// Health aggregates gateway health metrics since from for the bound
+// organization.
 func (p *Traces) Health(ctx context.Context, from time.Time) (Health, error) {
+	orgID, err := p.org.required()
+	if err != nil {
+		return Health{}, err
+	}
 	var h Health
-	err := p.pool.QueryRow(ctx, `
+	err = p.pool.QueryRow(ctx, `
 SELECT count(*),
        COALESCE(count(*) FILTER (WHERE status ~ '^[23][0-9][0-9]$')::float8 / NULLIF(count(*), 0), 0),
        COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms), 0)::bigint,
@@ -62,7 +67,7 @@ SELECT count(*),
        count(*) FILTER (WHERE CASE WHEN jsonb_typeof(spans) = 'array'
            THEN EXISTS (SELECT 1 FROM jsonb_array_elements(spans) AS s WHERE s->>'name' = 'inspect')
            ELSE false END)
-FROM gateway_traces WHERE started_at >= $1`, from).
+FROM gateway_traces WHERE organization_id = $1 AND started_at >= $2`, orgID, from).
 		Scan(&h.Requests, &h.SuccessRate, &h.P50MS, &h.P95MS, &h.P99MS,
 			&h.Pipeline.Blocked, &h.Pipeline.Errors, &h.Coverage.Inspected)
 	if err != nil {
@@ -81,7 +86,7 @@ SELECT COALESCE(avg((s->>'duration_ms')::float8) FILTER (WHERE s->>'name' = 'ins
 FROM gateway_traces t
 CROSS JOIN LATERAL jsonb_array_elements(
     CASE WHEN jsonb_typeof(t.spans) = 'array' THEN t.spans ELSE '[]'::jsonb END) AS s
-WHERE t.started_at >= $1`, from).
+WHERE t.organization_id = $1 AND t.started_at >= $2`, orgID, from).
 		Scan(&h.Latency.InspectAvgMS, &h.Latency.UpstreamAvgMS, &h.Latency.StreamAvgMS)
 	if err != nil {
 		return Health{}, err
@@ -93,7 +98,7 @@ WHERE t.started_at >= $1`, from).
 	err = p.pool.QueryRow(ctx, `
 SELECT count(*) FILTER (WHERE payload->>'action' = 'parse_failed'),
        count(*) FILTER (WHERE payload->>'action' = 'skipped_large_body')
-FROM gateway_audit WHERE occurred_at >= $1`, from).
+FROM gateway_audit WHERE organization_id = $1 AND occurred_at >= $2`, orgID, from).
 		Scan(&h.Coverage.ParseFailed, &h.Coverage.SkippedLarge)
 	if err != nil {
 		return Health{}, err

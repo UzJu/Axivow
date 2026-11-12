@@ -13,6 +13,10 @@ import (
 // deep pages stay cheap on the daily-partitioned table. Offset is still honored
 // for older clients that have not switched to cursors.
 func (p *Traces) Query(ctx context.Context, q trace.Query) (trace.Page, error) {
+	orgID, err := p.org.required()
+	if err != nil {
+		return trace.Page{}, err
+	}
 	limit := q.Limit
 	if limit <= 0 {
 		limit = 50
@@ -21,10 +25,11 @@ func (p *Traces) Query(ctx context.Context, q trace.Query) (trace.Page, error) {
 		limit = 200
 	}
 
-	args := []any{q.From, q.To, q.AppID, q.Model}
-	where := `started_at >= $1 AND started_at <= $2
-  AND ($3 = '' OR app_id = $3)
-  AND ($4 = '' OR model = $4)`
+	args := []any{orgID, q.From, q.To, q.AppID, q.Model}
+	where := `organization_id = $1
+  AND started_at >= $2 AND started_at <= $3
+  AND ($4 = '' OR app_id = $4)
+  AND ($5 = '' OR model = $5)`
 
 	if q.Cursor != "" {
 		at, id, err := trace.DecodeCursor(q.Cursor)

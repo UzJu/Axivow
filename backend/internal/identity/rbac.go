@@ -63,6 +63,11 @@ const (
 	// Gateway 控制面：读取应用于 trace/审计，写入用于 Key、路由与发布。
 	PermGatewayRead  = "gateway:read"
 	PermGatewayWrite = "gateway:write"
+	// PermGatewayBodyRead 允许读取 Gateway 捕获的原始请求/响应正文
+	// （request-log 与 trace content）。这些正文按原样保存，可能包含
+	// Authorization 等凭证；每次读取都会写入审计。首版只授予
+	// platform_admin。
+	PermGatewayBodyRead = "gateway:body_read"
 )
 
 // Built-in role names. Phase 1 binds each user to exactly one role.
@@ -90,7 +95,7 @@ var allPermissions = []string{
 	PermApprovalsRead, PermApprovalsGrant, PermApprovalsRevoke,
 	PermToolsRead, PermToolsWrite,
 	PermAuditRead, PermAuditVerify, PermAuditExport,
-	PermGatewayRead, PermGatewayWrite,
+	PermGatewayRead, PermGatewayWrite, PermGatewayBodyRead,
 }
 
 // BuiltinRoles maps each role name to its permission set. Absence of a

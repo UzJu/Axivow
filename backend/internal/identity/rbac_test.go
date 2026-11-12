@@ -57,6 +57,32 @@ func TestRBACMatrix(t *testing.T) {
 	}
 }
 
+func TestGatewayBodyReadPermission(t *testing.T) {
+	registered := false
+	for _, p := range AllPermissions() {
+		if p == PermGatewayBodyRead {
+			registered = true
+		}
+	}
+	if !registered {
+		t.Fatalf("%s 未注册到 allPermissions", PermGatewayBodyRead)
+	}
+	if !HasPermission(RolePlatformAdmin, PermGatewayBodyRead) {
+		t.Fatalf("%s 应允许 %s", RolePlatformAdmin, PermGatewayBodyRead)
+	}
+	for _, role := range []string{RoleSecurityAdmin, RoleSecurityAnalyst, RoleEndpointAdmin, RoleViewer} {
+		if HasPermission(role, PermGatewayBodyRead) {
+			t.Errorf("角色 %s 不应默认允许 %s", role, PermGatewayBodyRead)
+		}
+	}
+	// The metadata permission stays granted to non-platform roles that had it.
+	for _, role := range []string{RoleSecurityAdmin, RoleSecurityAnalyst} {
+		if !HasPermission(role, PermGatewayRead) {
+			t.Errorf("角色 %s 应保留 %s", role, PermGatewayRead)
+		}
+	}
+}
+
 func TestRBACActionApprovalAuditPermissions(t *testing.T) {
 	allNew := []string{
 		PermActionsRead, PermActionsCancel, PermApprovalsRead, PermApprovalsGrant,
