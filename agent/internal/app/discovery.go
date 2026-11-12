@@ -50,8 +50,8 @@ func (a *App) discoveryLoop(ctx context.Context, client *transport.Client) {
 // DiscoveryHomes (explicit user_homes_glob, else the platform default when
 // enumeration is enabled). The machine service runs as root/SYSTEM, so it must
 // enumerate user homes explicitly; it never guesses from cwd. Shared, Guest,
-// hidden and non-directory entries are skipped so a glob such as /Users/* only
-// yields real per-user homes.
+// hidden, system-account and non-directory entries are skipped so a glob such
+// as /Users/* only yields real per-user homes.
 func (a *App) discoveryHomes() []string {
 	homes := DiscoveryHomes(&a.config)
 	if a.config.Discovery.UserHomesGlob != "" {
@@ -94,8 +94,11 @@ func DiscoveryHomes(cfg *config.Config) []string {
 }
 
 // scannableHomeName reports whether a directory basename names a real per-user
-// home. Shared/Guest pseudo-homes (macOS), hidden entries and relative or root
-// names are not scannable homes.
+// home. Shared/Guest pseudo-homes (macOS), hidden entries, relative or root
+// names, Windows pseudo profiles and macOS/BSD system accounts (leading
+// underscore, for example _mbsetupuser) are not scannable homes. The
+// system-account rule is shared with capability probing via isPseudoUserHome so
+// discovery and probing cover the same users.
 func scannableHomeName(base string) bool {
 	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
 		return false
@@ -106,7 +109,7 @@ func scannableHomeName(base string) bool {
 	if strings.EqualFold(base, "Shared") || strings.EqualFold(base, "Guest") {
 		return false
 	}
-	return true
+	return !isPseudoUserHome(base)
 }
 
 // isScannableHomeDir combines the name rule with an existence/directory check.

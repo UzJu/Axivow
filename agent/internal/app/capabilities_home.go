@@ -28,14 +28,14 @@ func (a *App) capabilityHome() string {
 }
 
 // preferredCapabilityHome returns the user home to report capabilities for.
-// own is the daemon account's home; globHomes are discovery.user_homes_glob
-// matches in glob order. Windows pseudo profiles are skipped, and a real user
-// home other than the daemon's own is preferred.
+// own is the daemon account's home; globHomes are matches of the effective
+// user_homes_glob in glob order. isScannableHomeDir skips Windows pseudo
+// profiles, macOS/BSD system accounts, Shared/Guest and non-directories, and a
+// real user home other than the daemon's own is preferred.
 func preferredCapabilityHome(own string, globHomes []string) string {
 	fallback := ""
 	for _, home := range globHomes {
-		base := filepath.Base(filepath.Clean(home))
-		if !isScannableHomeDir(home) || isPseudoUserHome(base) {
+		if !isScannableHomeDir(home) {
 			continue
 		}
 		if fallback == "" {
@@ -48,11 +48,11 @@ func preferredCapabilityHome(own string, globHomes []string) string {
 	return fallback
 }
 
-// isPseudoUserHome reports names under a users root that are not real user
-// profiles (Windows creates Public and Default; some installs add the others).
-// macOS/BSD system accounts use a leading underscore (_mbsetupuser,
-// _spotlight, ...), so the default /Users/* enumeration must not treat them as
-// the user to probe.
+// isPseudoUserHome reports directory names that never identify a real user
+// home: Windows pseudo profiles (Public, Default, Default User, All Users) and
+// macOS/BSD system accounts, which use a leading underscore (_mbsetupuser,
+// _spotlight, ...). It is shared by home scanning and capability probing so the
+// two never drift.
 func isPseudoUserHome(base string) bool {
 	switch {
 	case base == "":
