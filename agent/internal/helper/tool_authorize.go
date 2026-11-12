@@ -54,8 +54,10 @@ var toolAuthorizationEvents = map[string]bool{
 	"tools/pre-execute":    true,
 }
 
-// builtinReadOnlyTools 是授权不可用时唯一允许继续的显式只读白名单。它必须
-// 与 Backend ToolGrant 的内置只读集合保持一致；不得按前缀或产品默认值扩展。
+// builtinReadOnlyTools 是授权不可用时唯一允许继续的显式只读白名单，只覆盖
+// 产品/adapter 已核对的原生只读工具。MCP 工具名由工具作者自定（get、read、
+// query 都不能证明无副作用，也不能证明 Server 被批准），因此 MCP 标识即使
+// basename 命中也不放行；没有显式 grant 时回到审批，授权不可用时拒绝。
 var builtinReadOnlyTools = map[string]bool{
 	"read":         true,
 	"glob":         true,
@@ -64,34 +66,6 @@ var builtinReadOnlyTools = map[string]bool{
 	"view":         true,
 	"ls":           true,
 	"notebookread": true,
-}
-
-// builtinReadOnlyMCPTools 是 MCP 工具 basename 的只读白名单，用于动作分类和
-// 授权不可用时的放行判定。必须与 Backend 的 builtinSafeReadOnlyMCPTools 保持
-// 一致；未列出的 MCP 工具一律按高风险处理。
-var builtinReadOnlyMCPTools = map[string]bool{
-	"read":         true,
-	"read_file":    true,
-	"readfile":     true,
-	"read_text":    true,
-	"get":          true,
-	"get_file":     true,
-	"getfile":      true,
-	"list":         true,
-	"list_files":   true,
-	"listfiles":    true,
-	"ls":           true,
-	"glob":         true,
-	"grep":         true,
-	"search":       true,
-	"search_code":  true,
-	"search_files": true,
-	"find":         true,
-	"view":         true,
-	"query":        true,
-	"lookup":       true,
-	"describe":     true,
-	"stat":         true,
 }
 
 // toolAuthorizeSync applies ToolGrant authorization to one synchronous tool
@@ -209,14 +183,54 @@ func classifyToolAction(toolName string) string {
 	}
 }
 
-// isBuiltinReadOnlyTool reports whether a tool is on the explicit read-only
-// whitelist, including MCP tools identified by their basename.
+// isBuiltinReadOnlyTool reports whether a tool is on the explicit native
+// read-only whitelist. MCP identifiers never qualify, even when their basename
+// matches a native read name.
 func isBuiltinReadOnlyTool(toolName string) bool {
-	if builtinReadOnlyTools[strings.ToLower(strings.TrimSpace(toolName))] {
+	if isMCPToolIdentifier(toolName) {
+		return false
+	}
+	return builtinReadOnlyTools[strings.ToLower(strings.TrimSpace(toolName))]
+}
+
+// isMCPToolIdentifier reports whether a name is MCP-sourced in either the
+// product form (mcp__server__tool) or the canonical form (mcp:server/tool).
+// The canonical form also carries the "unknown server" placeholder.
+func isMCPToolIdentifier(toolName string) bool {
+	lower := strings.ToLower(strings.TrimSpace(toolName))
+	return strings.HasPrefix(lower, "mcp:") || strings.HasPrefix(lower, "mcp__")
+}
+
+// mcpSourceKeys 是产品用来声明“这次调用来自 MCP”的字段。只要其中一个键存在
+// （即使值为空），事件就不能被当成原生工具处理：缺少 Server 身份时应保持
+// unknown，而不是去掉来源冒充本地 Read。
+var mcpSourceKeys = []string{"mcp_server", "mcp_server_name", "mcp_server_url", "mcp_tool", "mcpServerName", "mcpServer"}
+
+// hasMCPSourceMarker reports whether the envelope or tool input declares an MCP
+// origin, including the case where the server identity is missing.
+func hasMCPSourceMarker(raw, input map[string]any, toolName string) bool {
+	if isMCPToolIdentifier(toolName) {
 		return true
 	}
-	if _, tool, ok := splitMCPToolName(toolName); ok {
-		return builtinReadOnlyMCPTools[strings.ToLower(tool)]
+	if hasMCPKey(raw) || hasMCPKey(input) {
+		return true
+	}
+	return false
+}
+
+func hasMCPKey(values map[string]any) bool {
+	if values == nil {
+		return false
+	}
+	for _, key := range mcpSourceKeys {
+		if _, ok := values[key]; ok {
+			return true
+		}
+	}
+	for _, nested := range []string{"event", "ctx", "preToolUse"} {
+		if inner, ok := values[nested].(map[string]any); ok && hasMCPKey(inner) {
+			return true
+		}
 	}
 	return false
 }
@@ -234,15 +248,19 @@ func normalizeMCPToolName(raw map[string]any, input map[string]any, toolName str
 	if server == "" && input != nil {
 		server = extractMCPServer(input)
 	}
-	if server == "" {
-		return toolName
-	}
 	tool := firstNonEmptyString(raw["mcp_tool"], input["mcp_tool"])
 	if tool == "" {
 		tool = toolName
 	}
 	if s, t, ok := splitMCPToolName(tool); ok {
 		return "mcp:" + s + "/" + t
+	}
+	if server == "" {
+		if hasMCPSourceMarker(raw, input, toolName) {
+			// 有 MCP 来源标志但缺 Server 身份：保持 unknown，不冒充原生工具。
+			return "mcp:unknown/" + tool
+		}
+		return toolName
 	}
 	return "mcp:" + server + "/" + tool
 }

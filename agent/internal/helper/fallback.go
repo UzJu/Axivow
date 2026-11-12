@@ -26,10 +26,12 @@ func FailClosedFallback(opts Options, product adapter.ProductID, payload []byte,
 	if !toolAuthorizationEvents[envelope.EventName] {
 		return nil
 	}
-	toolName, _ := extractToolCall(raw)
+	toolName, input := extractToolCall(raw)
 	if toolName == "" {
 		return nil
 	}
+	// MCP 来源必须保留：没有后端授权就没有放行依据，不能退回原生只读白名单。
+	toolName = normalizeMCPToolName(raw, input, toolName)
 	if isBuiltinReadOnlyTool(toolName) {
 		return nil
 	}

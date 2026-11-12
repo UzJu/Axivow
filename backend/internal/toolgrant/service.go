@@ -64,34 +64,10 @@ var builtinHighRiskTools = map[string]bool{
 	"task":         true,
 }
 
-// builtinSafeReadOnlyMCPTools 是 MCP 工具 basename 的内置只读白名单。MCP
-// 工具先规范化成 mcp:<server>/<tool>，再取 <tool> 的小写形式比较。该集合是
-// 显式白名单：未列出的 MCP 工具（写、执行、外发、未知语义）一律按高风险
-// require_approval 处理，不能按 server 或前缀推断。
-var builtinSafeReadOnlyMCPTools = map[string]bool{
-	"read":         true,
-	"read_file":    true,
-	"readfile":     true,
-	"read_text":    true,
-	"get":          true,
-	"get_file":     true,
-	"getfile":      true,
-	"list":         true,
-	"list_files":   true,
-	"listfiles":    true,
-	"ls":           true,
-	"glob":         true,
-	"grep":         true,
-	"search":       true,
-	"search_code":  true,
-	"search_files": true,
-	"find":         true,
-	"view":         true,
-	"query":        true,
-	"lookup":       true,
-	"describe":     true,
-	"stat":         true,
-}
+// builtinSafeReadOnlyMCPTools 已删除：MCP 工具名（get/read/query…）由工具作者
+// 自定，名称不能证明实现无副作用，也不能证明 Server 已被批准。没有显式 grant
+// 的 MCP 调用一律 require_approval；显式 grant 仍按动作、范围、参数摘要与
+// 期限生效。动作分类由 adapter 负责，不通过把 MCP 全部改成 execute 来拦截。
 
 // knownDataClasses 是 grant resource_scope.data_classes 接受的标签集合。
 // 未知标签在创建时拒绝，避免写入无法解释的分类；请求侧的 data_classes 只
@@ -296,12 +272,13 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 		if containsSensitiveDataClass(req.Resource.DataClasses) {
 			return Decision{Effect: DecisionRequireApproval, ReasonCode: ReasonSensitiveDataNoGrant, NormalizedTool: normalizedTool}, nil
 		}
-		if _, tool, ok := splitMCPToolName(normalizedTool); ok && builtinSafeReadOnlyMCPTools[strings.ToLower(tool)] {
-			return Decision{Effect: DecisionAllow, ReasonCode: ReasonLowRiskReadOnly, NormalizedTool: normalizedTool}, nil
-		}
 	}
 	lower := strings.ToLower(req.ToolName)
-	if (req.Action == ActionExecute || req.Action == ActionRead || req.Action == ActionDataRead) && builtinSafeReadOnlyTools[lower] {
+	// 只有产品/adapter 已核对的原生只读工具才使用本地白名单。MCP 标识
+	// （mcp:<server>/<tool> 或 mcp__<server>__<tool>）一律不走名称默认放行。
+	if !isMCPToolIdentifier(normalizedTool) && !isMCPToolIdentifier(req.ToolName) &&
+		(req.Action == ActionExecute || req.Action == ActionRead || req.Action == ActionDataRead) &&
+		builtinSafeReadOnlyTools[lower] {
 		return Decision{Effect: DecisionAllow, ReasonCode: ReasonLowRiskReadOnly, NormalizedTool: normalizedTool}, nil
 	}
 	reason := ReasonUnknownToolNoGrant
@@ -738,10 +715,17 @@ func NormalizeToolName(name string) string {
 	return name
 }
 
+// isMCPToolIdentifier reports whether a tool name is MCP-sourced in either the
+// product form or the canonical form. These names never use the local read-only
+// default allow.
+func isMCPToolIdentifier(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasPrefix(lower, "mcp:") || strings.HasPrefix(lower, "mcp__")
+}
+
 // splitMCPToolName splits "mcp__<server>__<tool>" or "mcp:<server>/<tool>".
 // The first separator wins so tool names may contain further "__" or "/".
-func splitMCPToolName(name string) (server, tool string, ok bool) {
-	name = strings.TrimSpace(name)
+func splitMCPToolName(name string) (server, tool string, ok bool) {	name = strings.TrimSpace(name)
 	switch {
 	case strings.HasPrefix(name, "mcp__"):
 		server, tool, found := strings.Cut(strings.TrimPrefix(name, "mcp__"), "__")
