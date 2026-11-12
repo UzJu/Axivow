@@ -111,6 +111,33 @@ tail -100 /var/log/axivow-gateway.log
 - `failureMode.response` 为响应侧失败语义预留，当前请求入口不读取；默认值同为 `closed`。
 - 恢复控制面后，最迟一个 `pollInterval`（默认 15s）内拉取到新 Bundle，`/readyz` 与请求路径同时恢复。
 
+## 请求/响应 DLP 失败语义（大 body、非 JSON、不可检查响应）
+
+“需要强制检查”指请求方向存在生效的 `block`/`redact` 规则，或当前虚拟 Key 配置了非空 `allowedModels`。满足任一条件时，无法检查的请求不再放行：
+
+- `Content-Type` 非空且不是 `application/json`：返回 `415 {"error":{"message":"unsupported_content_type","code":"unsupported_content_type"}}`，审计 `decision=deny, action=rejected_content_type`。
+- 请求体超过 `limits.maxInspectBodyBytes`：返回 `413 {"error":{"message":"body_too_large_for_policy","code":"body_too_large_for_policy"}}`，审计 `decision=deny, action=rejected_large_body`。
+- 模型白名单在任何转发之前校验；Key 配置了 `allowedModels` 而请求无法解析出 model（包括空 body、非 JSON、超限 body）时返回 `403 model_not_allowed`。
+- 只有 `alert`/`observe` 规则且 Key 没有模型白名单时保持放行，但审计明确记录 `skipped_large_body` / `skipped_content_type`。这是已知的检查覆盖缺口，不能当作安全通过。
+
+响应侧在 Bundle 存在 `response` 方向规则时启用失败关闭（`limits.maxStrictBufferBytes` 为缓冲上限）：
+
+- 上游返回非空 `Content-Encoding`（含压缩 SSE）：网关无法检查正文，返回 `502 {"error":{"message":"response_not_inspectable","code":"response_not_inspectable"}}`，不再原样回放。
+- JSON 响应超过 `limits.maxStrictBufferBytes`：同样返回 502，不再回放未检查的模型输出。
+- Bundle 没有 `response` 规则时保持透传（不额外失败），但也不会把该响应标记为已检查。
+- 响应流式 `block` 依赖 route 的 `streamingProfile: strict`（全缓冲）。发布时若存在生效的 response `block` 规则而任一 route 不是 strict，发布失败并返回 `block rule requires strict streamingProfile on all routes`；网关加载到违反该约束的旧 Bundle 时会拒绝应用并在日志记录 `bundle rejected: response block rules require strict streamingProfile on every route`，继续使用上一版本。
+
+排查：
+
+```bash
+# 被拒绝的请求（需审计入库）
+grep -E "rejected_content_type|rejected_large_body" /var/log/axivow-gateway.log
+# 不可检查的响应
+grep "response_not_inspectable" /var/log/axivow-gateway.log
+```
+
+若要放行大于 `maxInspectBodyBytes` 的请求，应调整规则（改为仅 alert）或提升该限制，并确认相应内存与延迟成本；不要通过放宽 Content-Type 检查绕过强制 DLP。
+
 ## LKG 签名与升级
 
 - LKG 现在以 JSON 信封保存：`{"version":1,"raw":"<base64 bundle>","signature":"<base64 ed25519 签名>"}`，文件权限 0600，写入采用临时文件 + rename 原子替换。
@@ -193,6 +220,60 @@ test/integration/gateway_retention_test.sh
   - 建当日分区：`SET search_path TO public; SELECT gateway_create_trace_partition(CURRENT_DATE);`
   - 过期分区整表删除：`DROP TABLE gateway_traces_YYYYMMDD;`（不要对大表执行 `DELETE`）
 - 容量口径：50M 请求/日是按 600 rps 持续 86400 秒推算（50,000,000 / 86,400 ≈ 579 rps），不是供应商生产实测；按 7 天保留约 3.5 亿行同为算术推导。实际行宽、索引与 TOAST 占用需在目标环境用真实流量测量后核定。
+
+### Backend 保留期调度
+
+> 本节取代上文“截至 2026-11-04，Backend 没有 Gateway 分区清理逻辑”的说明：调度已由 API 进程实现，无需外部计划任务。
+
+Backend 配置项（`configs/backend.yaml`，严格 YAML 校验，未知字段启动失败）：
+
+| 配置 | 默认 | 范围 | 作用 |
+| --- | --- | --- | --- |
+| `gateway.trace_content_retention_days` | 7 | 1–365 | 捕获正文 `gateway_trace_content` |
+| `gateway.request_log_retention_days` | 7 | 1–365 | 请求原文记录 `gateway_request_logs` |
+| `gateway.audit_retention_days` | 90 | 1–3650 | 网关审计 `gateway_audit` |
+| `gateway.trace_retention_days` | 90 | 1–3650 | trace 元数据 `gateway_traces` 日分区 |
+
+- **行级清理（每小时）**：API 启动时执行一次，之后每小时按同一 ticker 依次清理正文、请求记录和审计。全部按 `organization_id` 过滤、每批 2000 行、单次最多 50 批；积压超过 10 万行时下一次运行继续，不会持有单个长事务。未绑定组织（启动时读取组织失败）时清理直接返回错误并写 Warn 日志，不会退回全表删除。
+- **分区调度（启动时 + 每 24 小时）**：先为“今天及未来 7 天”调用 `gateway_create_trace_partition($1)`（幂等），再 `DROP` 日期严格早于 `gateway.trace_retention_days` 的分区。只处理名称严格匹配 `gateway_traces_YYYYMMDD` 的子分区；`gateway_traces_default`、手工创建的其他子表和正文表都不会被删除。应用进程会按 `gateway_traces` 实际所在 schema 设置事务级 `search_path` 后再调用函数，因此 `public` 与独立 schema（测试环境）都可用。
+- **观测**：成功清理写 Info 日志（`Gateway 保留期清理完成`，字段 `job`/`rows`/`retention`）；清理失败写 Warn（`Gateway 保留期清理失败`）；分区创建或删除失败写 Error（`Gateway trace 分区创建失败…` / `Gateway trace 过期分区删除失败`），并带上具体日期或分区名。失败不会被静默忽略。
+
+#### 默认分区注意事项
+
+- 若某天的数据已写入 `gateway_traces_default`，PostgreSQL 会拒绝为该天创建分区。调度会**跳过该天并返回错误**（`ErrDefaultPartitionRows`，日志含行数），其余日期照常创建；不会为了“成功”而删除或挪用数据。
+- 处理步骤（把该日数据分批迁出默认分区，再让调度建分区并回填）：
+  1. 建临时表并分批搬出（重复执行，直到最后一批返回 0 行；全部在显式事务内，避免一次锁住大量行）：
+
+     ```sql
+     CREATE TABLE IF NOT EXISTS gateway_traces_backfill AS
+       SELECT * FROM gateway_traces_default WHERE false;
+
+     BEGIN;
+     WITH moved AS (
+       DELETE FROM gateway_traces_default
+       WHERE ctid IN (
+         SELECT ctid FROM gateway_traces_default
+         WHERE started_at >= '2026-11-12'::date AND started_at < '2026-11-12'::date + 1
+         LIMIT 5000)
+       RETURNING *)
+     INSERT INTO gateway_traces_backfill SELECT * FROM moved;
+     COMMIT;
+     ```
+
+  2. 确认该日默认分区为空后创建分区：`SET search_path TO public; SELECT gateway_create_trace_partition('2026-11-12');`（或重启 API 让调度创建）。
+  3. 分批回填（每批 5000 行，`RETURNING` 只取主键列用于从临时表删除已回填行；重复直到临时表为空，最后 `DROP TABLE gateway_traces_backfill;`）：
+
+     ```sql
+     WITH ins AS (
+       INSERT INTO gateway_traces
+       SELECT * FROM gateway_traces_backfill LIMIT 5000
+       RETURNING id, started_at
+     )
+     DELETE FROM gateway_traces_backfill b
+     USING ins
+     WHERE b.id = ins.id AND b.started_at = ins.started_at;
+     ```
+- 未建分区的日期（例如 API 停机超过 7 天后的新日期）仍会写入默认分区，恢复后按上述流程处理。
 
 ## 上游故障
 

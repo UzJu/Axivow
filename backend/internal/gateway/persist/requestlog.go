@@ -99,3 +99,36 @@ func (p *RequestLogs) Get(ctx context.Context, requestID string) ([]byte, bool, 
 	}
 	return payload, true, nil
 }
+
+// Purge deletes request logs captured before before for the bound
+// organization. Deletion runs in bounded batches so an overdue backlog never
+// holds one long transaction; the caller (Backend API) repeats the job hourly.
+// Other organizations are never touched. Returns rows deleted.
+func (p *RequestLogs) Purge(ctx context.Context, before time.Time) (int64, error) {
+	orgID, err := p.org.required()
+	if err != nil {
+		return 0, err
+	}
+	const batchSize = 2000
+	// Cap the work per run so one invocation cannot drown the database after a
+	// long outage; the next hourly run continues where this one stopped.
+	const maxBatches = 50
+	var total int64
+	for i := 0; i < maxBatches; i++ {
+		tag, err := p.pool.Exec(ctx, `
+DELETE FROM gateway_request_logs
+WHERE (organization_id, request_id) IN (
+    SELECT organization_id, request_id FROM gateway_request_logs
+    WHERE organization_id = $1 AND captured_at < $2 ORDER BY captured_at LIMIT $3
+)`, orgID, before, batchSize)
+		if err != nil {
+			return total, err
+		}
+		n := tag.RowsAffected()
+		total += n
+		if n < batchSize {
+			break
+		}
+	}
+	return total, nil
+}

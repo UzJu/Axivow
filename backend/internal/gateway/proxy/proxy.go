@@ -25,7 +25,13 @@ type targetKey struct{}
 type routeKey struct{}
 type credentialKey struct{}
 
-var errBlockedResponse = errors.New("response blocked by policy")
+var (
+	errBlockedResponse = errors.New("response blocked by policy")
+	// errNotInspectable marks a response that response policy requires the
+	// gateway to inspect but cannot (compressed or oversized); it fails closed
+	// instead of replaying unchecked model output.
+	errNotInspectable = errors.New("response not inspectable")
+)
 
 type injectedCredential struct {
 	header string
@@ -68,6 +74,12 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 		Transport:     tr,
 		FlushInterval: -1,
 		ModifyResponse: func(resp *http.Response) error {
+			// With response policy active, an encoded or oversized body cannot be
+			// inspected, so replaying it would silently skip DLP. Fail closed
+			// before any response byte reaches the client.
+			if opts.ResponsePolicy && resp.Header.Get("Content-Encoding") != "" {
+				return errNotInspectable
+			}
 			if route, ok := resp.Request.Context().Value(routeKey{}).(routing.Route); ok && route.StreamingProfile == "strict" && opts.Strict != nil {
 				max := opts.StrictMax
 				if max <= 0 {
@@ -78,11 +90,17 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 					return err
 				}
 				if int64(len(raw)) > max {
+					if opts.ResponsePolicy {
+						return errNotInspectable
+					}
 					return errors.New("strict response exceeds buffer limit")
 				}
-				out, err := opts.Strict(raw)
+				out, blocked, err := opts.Strict(raw)
 				if err != nil {
 					return err
+				}
+				if blocked {
+					return errBlockedResponse
 				}
 				resp.Body = io.NopCloser(bytes.NewReader(out))
 				resp.ContentLength = int64(len(out))
@@ -100,6 +118,9 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 					return err
 				}
 				if int64(len(raw)) > max {
+					if opts.ResponsePolicy {
+						return errNotInspectable
+					}
 					resp.Body = struct {
 						io.Reader
 						io.Closer
@@ -155,6 +176,10 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if errors.Is(err, errBlockedResponse) {
 				writeError(w, http.StatusForbidden, "blocked_by_policy")
+				return
+			}
+			if errors.Is(err, errNotInspectable) {
+				writeError(w, http.StatusBadGateway, "response_not_inspectable")
 				return
 			}
 			status := http.StatusBadGateway

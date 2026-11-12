@@ -198,6 +198,22 @@ func (c *Compiled) HasRedaction(direction string) bool {
 	return false
 }
 
+// HasBlock reports whether the given direction has any rule that can actually
+// block the payload: action is block and mode is not observe. Observe-mode
+// block rules only report would_block and never reject traffic. 空方向表示全部
+// 规则（与 Scan 一致）；nil Compiled 返回 false。
+func (c *Compiled) HasBlock(direction string) bool {
+	if c == nil {
+		return false
+	}
+	for _, cr := range c.rulesFor(direction) {
+		if cr.rule.Action == "block" && cr.rule.Mode != "observe" {
+			return true
+		}
+	}
+	return false
+}
+
 // HasResponseRules reports whether the given direction has any rule at all,
 // regardless of action or mode (alert/observe/redact/block 均计入)。
 // 空方向表示任意方向；nil Compiled 返回 false。

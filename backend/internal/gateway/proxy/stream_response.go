@@ -24,8 +24,16 @@ type Options struct {
 	// response closed (403) instead of forwarding model output unchecked.
 	InspectJSON func(ctx context.Context, body []byte) (out []byte, blocked bool, err error)
 	// Strict buffers and rewrites the whole response for strict routes.
-	Strict    func([]byte) ([]byte, error)
+	// blocked fails the response closed (403) before any response byte is
+	// written; the returned body is ignored in that case.
+	Strict    func([]byte) (out []byte, blocked bool, err error)
 	StrictMax int64
+	// ResponsePolicy enables fail-closed response inspection. When true, a
+	// response that cannot be inspected (any Content-Encoding, oversized JSON,
+	// compressed SSE) fails with 502 response_not_inspectable instead of being
+	// replayed unchecked. When false the response is passed through as-is and no
+	// inspection is claimed.
+	ResponsePolicy bool
 }
 
 // OpenAISSERewriter redacts delta.content while preserving every other field.

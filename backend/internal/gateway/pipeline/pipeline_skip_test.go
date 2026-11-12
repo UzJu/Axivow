@@ -10,7 +10,7 @@ import (
 
 func TestSkippedLargeBodyIsForwardedAndAudited(t *testing.T) {
 	in := New(nil, 32, "block", nil, nil, nil)
-	in.SetCompiled(compiledPhone(t, "block"))
+	in.SetCompiled(compiledPhone(t, "alert"))
 	sink, audits, stopAudit := startAuditSink(t)
 	in.sink = sink
 	tr := &traceCapture{}
@@ -44,7 +44,7 @@ func TestSkippedLargeBodyIsForwardedAndAudited(t *testing.T) {
 }
 
 func TestSkippedContentTypeIsForwarded(t *testing.T) {
-	in := testInspector(t, "block")
+	in := testInspector(t, "alert")
 	sink, audits, stopAudit := startAuditSink(t)
 	in.sink = sink
 

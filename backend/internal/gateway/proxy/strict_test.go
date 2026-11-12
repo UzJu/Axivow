@@ -25,9 +25,9 @@ func TestStrictModeBuffersAndRedacts(t *testing.T) {
 	c := redactCompiled(t)
 	h := HandlerWithOptions(rt, func(string) (*url.URL, bool) { return u, true }, NewTransport(config.Timeouts{}, config.Limits{}), Options{
 		StrictMax: 1 << 20,
-		Strict: func(b []byte) ([]byte, error) {
+		Strict: func(b []byte) ([]byte, bool, error) {
 			s := string(b)
-			return []byte(c.Redact(s, c.ScanText(s, "response"))), nil
+			return []byte(c.Redact(s, c.ScanText(s, "response"))), false, nil
 		},
 	})
 	rec := httptest.NewRecorder()

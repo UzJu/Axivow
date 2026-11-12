@@ -115,16 +115,36 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		if compiled != nil && compiled.HasResponseRules("response") && !compiled.HasRedaction("response") {
 			rec.SetResponseScan(true)
 		}
+		// forced marks requests that cannot be forwarded without an enforcement
+		// decision: request-direction block/redact rules, or a key restricted to
+		// an explicit model allowlist.
+		forced := forcedInspection(r.Context(), compiled)
 		if compiled == nil || r.Body == nil || r.Body == http.NoBody {
+			ct := r.Header.Get("Content-Type")
 			model, proto := "", ""
 			var bodyPrefix []byte
 			if r.Body != nil && r.Body != http.NoBody {
-				ct := r.Header.Get("Content-Type")
-				if ct == "" || strings.HasPrefix(ct, "application/json") {
-					prefix, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+				if forced && ct != "" && !isJSONContentType(ct) {
+					writeError(sw, http.StatusUnsupportedMediaType, "unsupported_content_type")
+					i.record(r, audit.Event{Decision: "deny", Action: "rejected_content_type", AppID: appID}, start, http.StatusUnsupportedMediaType)
+					return
+				}
+				if ct == "" || isJSONContentType(ct) {
+					limit := int64(64 << 10)
+					if forced {
+						// A model allowlist applies to the whole body; a body that
+						// exceeds the inspect limit cannot be parsed reliably.
+						limit = i.maxInspect + 1
+					}
+					prefix, _ := io.ReadAll(io.LimitReader(r.Body, limit))
 					r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(prefix), r.Body))
 					bodyPrefix = prefix
-					if len(prefix) <= 64<<10 {
+					if forced && int64(len(prefix)) > i.maxInspect {
+						writeError(sw, http.StatusRequestEntityTooLarge, "body_too_large_for_policy")
+						i.record(r, audit.Event{Decision: "deny", Action: "rejected_large_body", AppID: appID}, start, http.StatusRequestEntityTooLarge)
+						return
+					}
+					if int64(len(prefix)) <= limit {
 						model = requestModel(prefix)
 						rec.SetModel(model)
 						rec.SetSession(requestSession(prefix))
@@ -151,7 +171,12 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		ct := r.Header.Get("Content-Type")
-		if ct != "" && !strings.HasPrefix(ct, "application/json") {
+		if ct != "" && !isJSONContentType(ct) {
+			if forced {
+				writeError(sw, http.StatusUnsupportedMediaType, "unsupported_content_type")
+				i.record(r, audit.Event{Decision: "deny", Action: "rejected_content_type", AppID: appID}, start, http.StatusUnsupportedMediaType)
+				return
+			}
 			forward()
 			i.record(r, audit.Event{Decision: "allow", Action: "skipped_content_type", AppID: appID}, start, sw.status)
 			return
@@ -163,6 +188,11 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		if int64(len(prefix)) > i.maxInspect {
+			if forced {
+				writeError(sw, http.StatusRequestEntityTooLarge, "body_too_large_for_policy")
+				i.record(r, audit.Event{Decision: "deny", Action: "rejected_large_body", AppID: appID}, start, http.StatusRequestEntityTooLarge)
+				return
+			}
 			r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(prefix), r.Body))
 			forward()
 			i.record(r, audit.Event{Decision: "allow", Action: "skipped_large_body", AppID: appID}, start, sw.status)
@@ -289,10 +319,31 @@ func (s *statusWriter) Flush() {
 
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
+// forcedInspection reports whether the request must be inspected before it is
+// forwarded: a request-direction block/redact rule exists, or the calling key
+// is bound to an explicit model allowlist.
+func forcedInspection(ctx context.Context, c *inspect.Compiled) bool {
+	if c.HasRedaction("request") {
+		return true
+	}
+	id, ok := auth.FromContext(ctx)
+	return ok && len(id.AllowedModels) > 0
+}
+
+func isJSONContentType(ct string) bool {
+	return strings.HasPrefix(ct, "application/json")
+}
+
 func modelAllowed(ctx context.Context, model string) bool {
 	id, ok := auth.FromContext(ctx)
-	if !ok || len(id.AllowedModels) == 0 || model == "" {
+	if !ok || len(id.AllowedModels) == 0 {
 		return true
+	}
+	// A key restricted to an allowlist cannot authorize a request whose model is
+	// unknown (for example a non-JSON or truncated body); forwarding it would
+	// bypass the allowlist.
+	if model == "" {
+		return false
 	}
 	for _, m := range id.AllowedModels {
 		if m == model {
