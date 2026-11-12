@@ -71,8 +71,6 @@ timeouts:
   upstreamResponseHeader: 120s
   # 上游连接池空闲回收时间（http.Transport.IdleConnTimeout）。
   upstreamIdle: 120s
-  # 同步 DLP 扫描预算；当前为配置/文档值，未接入可中断的扫描超时。
-  inspection: 80ms
 # 失败关闭策略（默认 closed）。当 Bundle 从未加载，或已超过
 # expiresAt + controlPlane.maxStaleness：
 # - request: closed 时，数据面在进入路由/鉴权/凭证注入前直接返回

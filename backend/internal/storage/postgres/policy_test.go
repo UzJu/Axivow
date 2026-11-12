@@ -137,8 +137,10 @@ func TestPublishedPolicyBundle(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("PublishedPolicyBundle = ok %v, err %v", ok, err)
 	}
-	if version != "bundle-1-none" {
-		t.Fatalf("version = %q，期望 bundle-1-none", version)
+	// The version carries an optional short content hash so overwriting a
+	// revision still triggers redelivery; both forms are valid.
+	if version != "bundle-1-none" && !strings.HasPrefix(version, "bundle-1-none-") {
+		t.Fatalf("version = %q，期望 bundle-1-none 或 bundle-1-none-<hash>", version)
 	}
 	bundle, err := dlp.ParsePolicyBundle(yamlText)
 	if err != nil {
@@ -175,8 +177,8 @@ func TestPublishedPolicyBundle(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("PublishedPolicyBundle = ok %v, err %v", ok, err)
 	}
-	if version != "bundle-1-1" {
-		t.Fatalf("version = %q，期望 bundle-1-1", version)
+	if version != "bundle-1-1" && !strings.HasPrefix(version, "bundle-1-1-") {
+		t.Fatalf("version = %q，期望 bundle-1-1 或 bundle-1-1-<hash>", version)
 	}
 	bundle, err = dlp.ParsePolicyBundle(yamlText)
 	if err != nil {
@@ -207,8 +209,8 @@ spec:
 	if err != nil || !ok {
 		t.Fatalf("PublishedPolicyBundle after republish = ok %v, err %v", ok, err)
 	}
-	if version != "bundle-2-1" {
-		t.Fatalf("runtime 重新发布后 version = %q，期望 bundle-2-1", version)
+	if version != "bundle-2-1" && !strings.HasPrefix(version, "bundle-2-1-") {
+		t.Fatalf("runtime 重新发布后 version = %q，期望 bundle-2-1 或 bundle-2-1-<hash>", version)
 	}
 
 	// 旧单策略读取保留，用于兼容。
