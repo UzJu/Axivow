@@ -68,7 +68,8 @@ func discoverCLIInstall(env *environment) ([]inventory.Asset, bool) {
 	return []inventory.Asset{a}, complete
 }
 
-// cliModuleVersion 依次检查 npm 全局与常见 Node 版本管理器目录。
+// cliModuleVersion 依次检查 execpaths.NodeModuleRoots 给出的全局 node_modules
+// 根目录（含 npm、nvm、fnm、pnpm），不维护本地目录列表。
 // 返回的 ok=false 表示存在候选目录但 package.json 无法读取/解析。
 func cliModuleVersion(opts Options) (modulePath, version, source string, ok bool) {
 	candidates := opts.moduleCandidates

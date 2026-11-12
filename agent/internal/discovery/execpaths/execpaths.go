@@ -58,6 +58,19 @@ func NodeModuleRoots(home, goos string) []string {
 		}
 		return roots
 	}
+	// 版本管理器（nvm/fnm/pnpm）与旧版 npm 前缀下的全局安装不在固定系统
+	// 目录中，必须显式枚举。
+	roots = append(roots, filepath.Join(home, ".npm", "lib", "node_modules"))
+	for _, pattern := range []string{
+		filepath.Join(home, ".nvm", "versions", "node", "*", "lib", "node_modules"),
+		filepath.Join(home, ".local", "share", "fnm", "node-versions", "*", "installation", "lib", "node_modules"),
+		filepath.Join(home, ".local", "share", "pnpm", "global", "*", "node_modules"),
+		filepath.Join(home, "Library", "pnpm", "global", "*", "node_modules"),
+	} {
+		if matches, err := filepath.Glob(pattern); err == nil {
+			roots = append(roots, matches...)
+		}
+	}
 	return append(roots,
 		"/opt/homebrew/lib/node_modules",
 		"/usr/local/lib/node_modules",
