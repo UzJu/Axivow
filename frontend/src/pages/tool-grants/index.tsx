@@ -426,8 +426,12 @@ export default function ToolGrantsPage() {
           ? values.expires_at.toISOString()
           : undefined,
       };
-      await createToolGrant(payload);
-      message.success('授权已创建');
+      const created = await createToolGrant(payload);
+      message.success(
+        created.expires_at
+          ? `授权已创建，有效期至 ${formatTime(created.expires_at)}`
+          : '授权已创建（无到期时间）',
+      );
       setCreateOpen(false);
       await load();
     } catch (err) {
@@ -723,7 +727,7 @@ export default function ToolGrantsPage() {
                     },
                   },
                 ]}
-                extra="留空表示永久授权；约束 TTL 是单次执行约束，与授权有效期独立。"
+                extra="TTL 是授权有效期（从创建时刻起算）；同时填写过期时间时取较早者。留空且不填过期时间表示永久授权。最终到期以列表“过期时间”为准。"
               >
                 <DatePicker
                   showTime

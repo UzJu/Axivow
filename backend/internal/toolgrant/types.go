@@ -117,6 +117,9 @@ const (
 	ReasonPathIdentityUnverified = "path_identity_unverified"
 	ReasonGrantExpired             = "grant_expired"
 	ReasonGrantRevoked             = "grant_revoked"
+	// ReasonGrantTTLInvalid 表示 grant 的 constraints.ttl_seconds 是非法旧值。
+	// 这种记录不会被当作“无 TTL 限制”使用，必须复核或重新批准。
+	ReasonGrantTTLInvalid          = "grant_ttl_invalid"
 	ReasonLowRiskReadOnly          = "low_risk_read_only"
 	ReasonHighRiskNoGrant          = "high_risk_no_grant"
 	ReasonUnknownToolNoGrant       = "unknown_tool_no_grant"
@@ -249,7 +252,9 @@ type CreateInput struct {
 
 // ApprovalGrantInput 是把已通过的审批请求落成 ToolGrant 的领域输入。
 // ExpiresAt 必须仍然有效，且不会超过 MaxApprovalGrantTTL；超出部分会被
-// 截断到 15 分钟，避免审批 grant 变成长期授权。
+// 截断到 15 分钟，避免审批 grant 变成长期授权。TTLSeconds 与
+// constraints.ttl_seconds 同义：从创建时刻起算的有效期，与 ExpiresAt
+// 同时存在时取较早者，并继续受 15 分钟上限约束。
 type ApprovalGrantInput struct {
 	Principal         Principal
 	Product           string
@@ -259,6 +264,7 @@ type ApprovalGrantInput struct {
 	ParamsHash        string
 	ApprovalRequestID string
 	ExpiresAt         *time.Time
+	TTLSeconds        int
 	CreatedBy         string
 }
 
