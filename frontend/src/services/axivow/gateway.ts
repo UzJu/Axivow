@@ -74,17 +74,20 @@ export async function createKey(body: {
   group?: string;
   models?: string[];
   ttl_seconds?: number;
-}): Promise<{ key: GatewayKey; secret: string }> {
+}): Promise<{ key: GatewayKey; secret: string; published?: boolean }> {
   return request('/api/v1/gateway/keys', { method: 'POST', data: body });
 }
 
-export async function disableKey(keyID: string): Promise<void> {
+export async function disableKey(
+  keyID: string,
+): Promise<{ published?: boolean }> {
   return request(`/api/v1/gateway/keys/${encodeURIComponent(keyID)}/disable`, {
     method: 'POST',
   });
 }
 
 export async function listAudit(params?: {
+  q?: string;
   decision?: string;
   from?: string;
   to?: string;
@@ -147,12 +150,22 @@ export type GatewaySeriesPoint = {
 
 export type GatewayModelUsage = { model: string; requests: number; tokens: number };
 
+export type GatewayPolicyStatus = {
+  version: string;
+  published_at: string | null;
+  dirty: boolean;
+};
+
 export async function publishPolicy(): Promise<{
   revision: number;
   version: string;
   signature: string;
 }> {
   return request('/api/v1/gateway/policy/publish', { method: 'POST' });
+}
+
+export async function getPolicyStatus(): Promise<GatewayPolicyStatus> {
+  return request('/api/v1/gateway/policy/status');
 }
 
 export async function getTraceContent(id: string): Promise<GatewayTraceContent | null> {
@@ -163,12 +176,11 @@ export async function getTraceContent(id: string): Promise<GatewayTraceContent |
   }
 }
 
-export async function getRequestLog(id: string): Promise<GatewayRequestLog | null> {
-  try {
-    return await request(`/api/v1/gateway/request-logs/${encodeURIComponent(id)}`);
-  } catch {
-    return null;
-  }
+/** 读取原始请求/响应；403 等错误交给调用方区分展示，不在此吞掉。 */
+export async function getRequestLog(id: string): Promise<GatewayRequestLog> {
+  return request(`/api/v1/gateway/request-logs/${encodeURIComponent(id)}`, {
+    skipErrorHandler: true,
+  });
 }
 
 export async function getUsageSeries(params?: {
@@ -184,6 +196,8 @@ export async function getUsageModels(params?: {
 }
 
 export async function listTraces(params?: {
+  q?: string;
+  status?: 'blocked' | 'error';
   from?: string;
   to?: string;
   app?: string;
@@ -228,11 +242,13 @@ export async function getUsageHealth(params?: {
   return request('/api/v1/gateway/usage/health', { params });
 }
 
-export async function getUsage(): Promise<{
+export async function getUsage(params?: {
+  from?: string;
+}): Promise<{
   requests: number;
   tokens: number;
   ttft_ms: number;
   blocked: number;
 }> {
-  return request('/api/v1/gateway/usage');
+  return request('/api/v1/gateway/usage', { params });
 }

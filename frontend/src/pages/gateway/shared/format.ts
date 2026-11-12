@@ -20,6 +20,47 @@ export function formatTime(value?: string): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+/**
+ * 长范围（7 天等）显示日期 + 分钟，短范围只显示时分秒。
+ * 时间按浏览器本地时区渲染，与服务端 UTC 存储口径区分。
+ */
+export function formatTimeBySpan(value: string | undefined, withDate: boolean): string {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  if (!withDate) return time;
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * 统一提取后端错误原因。后端同时存在 {code,message,request_id}（控制面）
+ * 与 {error} / {error:{message,code}}（网关数据面）两种错误体。
+ */
+export function apiErrorText(err: unknown, fallback = '请求失败'): string {
+  const error = err as {
+    response?: {
+      data?: {
+        message?: string;
+        error?: string | { message?: string; code?: string };
+        code?: string;
+      };
+    };
+    message?: string;
+  };
+  const body = error?.response?.data;
+  const nested = body?.error;
+  const nestedText =
+    typeof nested === 'string' ? nested : nested?.message || nested?.code;
+  return (
+    body?.message ||
+    nestedText ||
+    body?.code ||
+    (err instanceof Error ? err.message : fallback)
+  );
+}
+
 export function decisionLabel(decision?: string): {
   text: string;
   color: string;
@@ -35,6 +76,9 @@ export function decisionLabel(decision?: string): {
     case 'block':
     case 'blocked':
       return { text: '阻断', color: 'red' };
+    case 'deny':
+    case 'denied':
+      return { text: '拒绝', color: 'volcano' };
     case 'observe':
       return { text: '仅记录', color: 'default' };
     default:

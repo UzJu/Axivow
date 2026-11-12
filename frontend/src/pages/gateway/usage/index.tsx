@@ -1,6 +1,6 @@
 import { BarChartOutlined, ReloadOutlined } from '@ant-design/icons';
 import { Area } from '@ant-design/plots';
-import { Button, Col, Row, Select, Space, Spin, Tabs, Tag } from 'antd';
+import { Alert, Button, Col, Row, Select, Space, Spin, Tabs, Tag } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import {
   type GatewayModelUsage,
@@ -12,6 +12,7 @@ import {
   getUsageSeries,
 } from '@/services/axivow/gateway';
 import {
+  apiErrorText,
   EmptyState,
   formatCount,
   formatDuration,
@@ -40,10 +41,28 @@ const RANGE_OPTIONS: { label: string; value: RangeKey }[] = [
 
 const RANGE_HOURS: Record<RangeKey, number> = { '1h': 1, '24h': 24, '7d': 168 };
 
+const RANGE_LABELS: Record<RangeKey, string> = {
+  '1h': '最近 1 小时',
+  '24h': '最近 24 小时',
+  '7d': '最近 7 天',
+};
+
+/** 图表横轴按浏览器本地时区渲染；长范围带日期，避免跨天混淆。 */
+function axisLabel(value: string, withDate: boolean): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (!withDate) return time;
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${time}`;
+}
+
 function UsagePanel(props: {
   usage: Usage;
   series: GatewaySeriesPoint[];
   models: GatewayModelUsage[];
+  rangeLabel: string;
+  withDate: boolean;
 }) {
   const { styles } = useUsageStyles();
   const { styles: gw } = useGatewayStyles();
@@ -61,22 +80,22 @@ function UsagePanel(props: {
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
       <div className={gw.statGrid}>
         <StatCard
-          label="请求数（24h）"
+          label={`请求数（${props.rangeLabel}）`}
           value={formatCount(props.usage.requests)}
-          foot="最近 24 小时聚合"
+          foot={`按所选时间范围（${props.rangeLabel}）聚合`}
         />
         <StatCard
-          label="Token 用量（24h）"
+          label={`Token 用量（${props.rangeLabel}）`}
           value={formatCount(props.usage.tokens)}
-          foot="最近 24 小时聚合"
+          foot={`按所选时间范围（${props.rangeLabel}）聚合`}
         />
         <StatCard
           label="平均 TTFT（仅流式）"
           value={formatDuration(props.usage.ttft_ms)}
-          foot="仅统计流式请求"
+          foot="仅统计 ttft_ms > 0 的流式请求"
         />
         <StatCard
-          label="阻断率（24h）"
+          label={`阻断率（${props.rangeLabel}）`}
           value={blockRate}
           foot={`${formatCount(props.usage.blocked)} 次 / ${formatCount(props.usage.requests)} 请求`}
         />
@@ -86,7 +105,7 @@ function UsagePanel(props: {
         <Col xs={24} xl={12}>
           <SectionCard
             title="请求量"
-            description="按小时聚合，仅统计经过网关的请求。"
+            description="按小时聚合，仅统计经过网关的请求；横轴按本地时区显示。"
             extra={<Tag color="blue">全部应用</Tag>}
           >
             {props.series.length === 0 ? (
@@ -103,7 +122,8 @@ function UsagePanel(props: {
                   height={260}
                   axis={{
                     x: {
-                      labelFormatter: (v: string) => v.slice(11, 16),
+                      labelFormatter: (v: string) =>
+                        axisLabel(v, props.withDate),
                       labelAutoHide: true,
                       tickCount: 8,
                     },
@@ -309,8 +329,8 @@ function HealthPanel(props: { health: GatewayUsageHealth | null }) {
           </div>
         ))}
         <div className={styles.note}>
-          覆盖统计以 trace 是否包含 inspect span
-          推导；parse_failed / skipped_large 来自网关审计事件计数，与 trace
+          覆盖统计以 trace 是否包含 inspect span 推导；parse_failed /
+          skipped_large 来自网关审计事件计数，与 trace
           覆盖口径不同，不能直接相加。
         </div>
       </SectionCard>
@@ -319,14 +339,12 @@ function HealthPanel(props: { health: GatewayUsageHealth | null }) {
         {pipelineRows.map((row) => (
           <div key={row.label} className={styles.healthRow}>
             <span className={styles.healthLabel}>{row.label}</span>
-            <span className={styles.healthValue}>
-              {formatCount(row.value)}
-            </span>
+            <span className={styles.healthValue}>{formatCount(row.value)}</span>
           </div>
         ))}
         <div className={styles.note}>
-          blocked 为状态为 blocked 的请求数；errors
-          为上游 5xx 响应数，口径以后端统计为准。
+          blocked 为状态为 blocked 的请求数；errors 为上游 5xx
+          响应数，口径以后端统计为准。
         </div>
       </SectionCard>
 
@@ -351,6 +369,7 @@ export default function GatewayUsagePage() {
   const [series, setSeries] = useState<GatewaySeriesPoint[]>([]);
   const [models, setModels] = useState<GatewayModelUsage[]>([]);
   const [health, setHealth] = useState<GatewayUsageHealth | null>(null);
+  const [errors, setErrors] = useState<string[]>([]);
 
   const from = useMemo(
     () => new Date(Date.now() - RANGE_HOURS[range] * 3_600_000).toISOString(),
@@ -361,7 +380,7 @@ export default function GatewayUsagePage() {
     let alive = true;
     setLoading(true);
     Promise.allSettled([
-      getUsage(),
+      getUsage({ from }),
       getUsageSeries({ from }),
       getUsageModels({ from }),
       getUsageHealth({ from }),
@@ -391,6 +410,21 @@ export default function GatewayUsagePage() {
             : [],
         );
         setHealth(h.status === 'fulfilled' ? h.value : null);
+        const nextErrors = [
+          u.status === 'rejected'
+            ? `汇总统计：${apiErrorText(u.reason)}`
+            : null,
+          s.status === 'rejected'
+            ? `请求量序列：${apiErrorText(s.reason)}`
+            : null,
+          m.status === 'rejected'
+            ? `模型分布：${apiErrorText(m.reason)}`
+            : null,
+          h.status === 'rejected'
+            ? `健康与覆盖：${apiErrorText(h.reason)}`
+            : null,
+        ].filter((item): item is string => Boolean(item));
+        setErrors(nextErrors);
       })
       .finally(() => {
         if (!alive) return;
@@ -402,16 +436,21 @@ export default function GatewayUsagePage() {
     };
   }, [from, reload]);
 
-  const notConnected =
+  // 只有全部接口成功且确实没有数据时才显示空态；任一接口失败都显示错误与重试。
+  const hasLoadError = errors.length > 0;
+  const isEmpty =
+    !hasLoadError &&
     usage.requests === 0 &&
     series.length === 0 &&
+    models.length === 0 &&
     (health?.requests ?? 0) === 0;
 
   return (
     <div className={gw.page}>
       <PageHeader
+        icon={<BarChartOutlined />}
         title="用量与健康"
-        description="请求量、Token 与延迟，以及延迟分解、检测覆盖和流水线健康。"
+        description="请求量、Token 与延迟，以及延迟分解、检测覆盖和流水线健康；顶部统计与图表使用同一时间范围。"
         actions={
           <Space>
             <Select<RangeKey>
@@ -437,11 +476,32 @@ export default function GatewayUsagePage() {
             <Spin />
           </div>
         </SectionCard>
-      ) : notConnected ? (
+      ) : hasLoadError ? (
+        <Alert
+          type="error"
+          showIcon
+          title="用量数据加载失败"
+          description={
+            <div>
+              {errors.map((item) => (
+                <div key={item}>{item}</div>
+              ))}
+              <div className={styles.muted}>
+                接口失败不代表没有数据；请重试或检查 Gateway 服务状态。
+              </div>
+            </div>
+          }
+          action={
+            <Button loading={loading} onClick={() => setReload((n) => n + 1)}>
+              重试
+            </Button>
+          }
+        />
+      ) : isEmpty ? (
         <SectionCard>
           <EmptyState
-            title="Gateway 未接入，暂无数据"
-            description="没有请求经过网关，因此没有用量、覆盖或流水线数据。"
+            title="所选时间范围内没有请求数据"
+            description="用量、模型分布与健康统计均由实际经过网关的请求聚合；当前时间范围没有请求。"
             icon={<BarChartOutlined />}
           />
         </SectionCard>
@@ -453,7 +513,13 @@ export default function GatewayUsagePage() {
               key: 'usage',
               label: '用量',
               children: (
-                <UsagePanel usage={usage} series={series} models={models} />
+                <UsagePanel
+                  usage={usage}
+                  series={series}
+                  models={models}
+                  rangeLabel={RANGE_LABELS[range]}
+                  withDate={range === '7d'}
+                />
               ),
             },
             {

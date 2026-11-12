@@ -13,10 +13,8 @@ import {
   Select,
   Space,
   Spin,
-  Switch,
   Tabs,
   Tag,
-  Tooltip,
   Typography,
   theme,
 } from 'antd';
@@ -29,6 +27,7 @@ import {
   listTraces,
 } from '@/services/axivow/gateway';
 import {
+  apiErrorText,
   EmptyState,
   formatDuration,
   formatTime,
@@ -43,7 +42,7 @@ const MAX_PAGES = 200;
 const PAGE_SIZES = [50, 100, 200];
 
 type RangeKey = '1h' | '24h' | '7d';
-type StatusFilter = 'all' | 'success' | 'blocked' | 'error';
+type StatusFilter = 'all' | 'blocked' | 'error';
 
 const RANGE_OPTIONS: { value: RangeKey; label: string }[] = [
   { value: '1h', label: '最近 1 小时' },
@@ -51,9 +50,9 @@ const RANGE_OPTIONS: { value: RangeKey; label: string }[] = [
   { value: '7d', label: '最近 7 天' },
 ];
 
+// 后端 status 仅支持 blocked / error / 空；成功请求不传该参数。
 const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
   { value: 'all', label: '全部状态' },
-  { value: 'success', label: '成功' },
   { value: 'blocked', label: '阻断' },
   { value: 'error', label: '错误' },
 ];
@@ -70,18 +69,6 @@ function TraceStatusTag(props: { status?: string }) {
     return <Tag color="red">阻断</Tag>;
   }
   return <StatusTag status={props.status} />;
-}
-
-function matchStatus(status: string | undefined, filter: StatusFilter) {
-  if (filter === 'all') return true;
-  const value = (status || '').toLowerCase();
-  if (filter === 'blocked') {
-    return value === 'blocked' || value === 'denied' || value === '403';
-  }
-  if (filter === 'error') {
-    return value === 'error' || /^5/.test(value);
-  }
-  return value === 'success' || value === 'ok' || /^2/.test(value);
 }
 
 function totalTokens(trace: GatewayTrace): number | undefined {
@@ -219,6 +206,7 @@ export default function GatewayObservabilityPage() {
   const [range, setRange] = useState<RangeKey>('24h');
   const [pinTime, setPinTime] = useState<Dayjs | null>(null);
   const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
   const [appDraft, setAppDraft] = useState('');
   const [modelDraft, setModelDraft] = useState('');
   const [appliedApp, setAppliedApp] = useState('');
@@ -257,6 +245,8 @@ export default function GatewayObservabilityPage() {
       setError('');
       try {
         const res = await listTraces({
+          q: appliedSearch || undefined,
+          status: statusFilter === 'all' ? undefined : statusFilter,
           from: rangeWindow.from.toISOString(),
           to: rangeWindow.to.toISOString(),
           app: appliedApp || undefined,
@@ -284,12 +274,13 @@ export default function GatewayObservabilityPage() {
         if (cursor) {
           setCursorStack([]);
           setPagerNotice(
-            `当前页游标已失效或加载失败（${
-              err instanceof Error ? err.message : '未知错误'
-            }），已回到第一页。`,
+            `当前页游标已失效或加载失败（${apiErrorText(
+              err,
+              '未知错误',
+            )}），已回到第一页。`,
           );
         } else {
-          setError(err instanceof Error ? err.message : 'trace 加载失败');
+          setError(apiErrorText(err, 'trace 加载失败'));
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -299,7 +290,7 @@ export default function GatewayObservabilityPage() {
     return () => {
       cancelled = true;
     };
-  }, [rangeWindow, appliedApp, appliedModel, cursor, pageSize]);
+  }, [rangeWindow, appliedApp, appliedModel, appliedSearch, statusFilter, cursor, pageSize]);
 
   const selected = useMemo(
     () => items.find((item) => item.id === selectedId) ?? null,
@@ -320,20 +311,9 @@ export default function GatewayObservabilityPage() {
     };
   }, [selected]);
 
-  const query = search.trim().toLowerCase();
-  const filteredItems = useMemo(() => {
-    if (!query) return items;
-    return items.filter((trace) =>
-      [trace.id, trace.session_id, trace.app_id].some((value) =>
-        (value ?? '').toLowerCase().includes(query),
-      ),
-    );
-  }, [items, query]);
-
   const groups = useMemo(() => {
     const map = new Map<string, GatewayTrace[]>();
-    for (const trace of filteredItems) {
-      if (!matchStatus(trace.status, statusFilter)) continue;
+    for (const trace of items) {
       const key = trace.session_id || '';
       const list = map.get(key) ?? [];
       list.push(trace);
@@ -345,18 +325,35 @@ export default function GatewayObservabilityPage() {
       traces,
       apps: groupApps(traces),
     }));
-  }, [filteredItems, statusFilter]);
+  }, [items]);
 
   const resetPaging = () => {
     setCursorStack([]);
     setPagerNotice('');
   };
 
+  // 服务端搜索：输入停顿后按 q 重新查询并回到第一页。
+  useEffect(() => {
+    const next = search.trim();
+    if (next === appliedSearch) return;
+    const timer = window.setTimeout(() => {
+      setCursorStack([]);
+      setPagerNotice('');
+      setAppliedSearch(next);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [search, appliedSearch]);
+
   const applyFilters = () => {
     setAppliedApp(appDraft.trim());
     setAppliedModel(modelDraft.trim());
     resetPaging();
     setReloadTick((tick) => tick + 1);
+  };
+
+  const changeStatus = (value: StatusFilter) => {
+    setStatusFilter(value);
+    resetPaging();
   };
 
   const refresh = () => {
@@ -402,29 +399,14 @@ export default function GatewayObservabilityPage() {
   return (
     <div className={pageStyles.page}>
       <PageHeader
+        icon={<LineChartOutlined />}
         title="可观测"
-        description="按请求追踪模型调用：调用链、Token、延迟与元数据。正文捕获默认关闭，按租户/路由配置。"
+        description="按请求追踪模型调用：调用链、Token、延迟与元数据。正文捕获由网关配置决定。"
         actions={
           <Space size={8} wrap>
-            <Space size={6}>
-              <span className={styles.actionLabel}>正文捕获</span>
-              <Tooltip title="由 Gateway YAML 配置控制">
-                <span>
-                  <Switch size="small" disabled checked={false} />
-                </span>
-              </Tooltip>
-            </Space>
-            <Tooltip title="由 Gateway YAML 配置控制">
-              <span>
-                <Select
-                  size="small"
-                  disabled
-                  value="gateway"
-                  style={{ width: 150 }}
-                  options={[{ value: 'gateway', label: '配置见 Gateway' }]}
-                />
-              </span>
-            </Tooltip>
+            <span className={styles.actionLabel}>
+              正文捕获由网关 trace.captureEnabled/captureSample 配置决定
+            </span>
             <Select
               value={range}
               onChange={changeRange}
@@ -479,7 +461,7 @@ export default function GatewayObservabilityPage() {
         />
         <Select
           value={statusFilter}
-          onChange={setStatusFilter}
+          onChange={changeStatus}
           style={{ width: 120 }}
           options={STATUS_OPTIONS}
         />
@@ -506,14 +488,20 @@ export default function GatewayObservabilityPage() {
 
       <div className={styles.queryNote}>
         <span>查询 {rangeWindow.label}</span>
-        <span className={styles.sep}>|</span>
-        <span>已加载 {items.length} 条</span>
-        {query ? (
+        {appliedSearch ? (
           <>
             <span className={styles.sep}>|</span>
-            <span>筛选后 {filteredItems.length} 条</span>
+            <span>搜索 q={appliedSearch}</span>
           </>
         ) : null}
+        {statusFilter !== 'all' ? (
+          <>
+            <span className={styles.sep}>|</span>
+            <span>状态 {statusFilter}</span>
+          </>
+        ) : null}
+        <span className={styles.sep}>|</span>
+        <span>已加载 {items.length} 条</span>
         <span className={styles.sep}>|</span>
         <span>{hasMore ? '还有更多结果' : '已到末尾'}</span>
         {hasMore ? (
@@ -530,8 +518,8 @@ export default function GatewayObservabilityPage() {
       {noTrace ? (
         <SectionCard>
           <EmptyState
-            title="暂无 trace"
-            description="Gateway 未接入，或 trace 存储未开启；这里只显示真实经过网关的请求，不用示例数据填充。"
+            title="所选时间范围内没有 trace"
+            description="这里只显示真实经过网关的请求，不用示例数据填充；如已有流量，请检查 trace 存储是否开启。"
             icon={<LineChartOutlined />}
           />
         </SectionCard>
@@ -614,7 +602,9 @@ export default function GatewayObservabilityPage() {
                 <Button
                   size="small"
                   aria-label="下一页"
-                  disabled={!hasMore || !nextCursor || pageCapReached || loading}
+                  disabled={
+                    !hasMore || !nextCursor || pageCapReached || loading
+                  }
                   onClick={goNextPage}
                 >
                   ›
@@ -674,9 +664,17 @@ export default function GatewayObservabilityPage() {
                       label: '输入输出',
                       children:
                         content && (content.request || content.response) ? (
-                          <Space orientation="vertical" size={12} style={{ width: '100%' }}>
-                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                              正文已捕获（脱敏后）· 读取需要 gateway:read · 原始值不落库
+                          <Space
+                            orientation="vertical"
+                            size={12}
+                            style={{ width: '100%' }}
+                          >
+                            <Typography.Text
+                              type="secondary"
+                              style={{ fontSize: 12 }}
+                            >
+                              正文已捕获（脱敏后）· 读取需要 gateway:read ·
+                              原始值不落库
                             </Typography.Text>
                             {content.request ? (
                               <div>
@@ -720,7 +718,7 @@ export default function GatewayObservabilityPage() {
                         ) : (
                           <EmptyState
                             title="正文未捕获"
-                            description="该 trace 未命中采样或正文捕获关闭；正文捕获由 Gateway YAML 的 trace.captureSample 控制，命中敏感决策的请求会 100% 捕获脱敏后的内容。"
+                            description="该 trace 未命中采样或正文捕获关闭；正文捕获由网关 trace.captureEnabled/captureSample 配置决定，命中敏感决策的请求会 100% 捕获脱敏后的内容。"
                           />
                         ),
                     },
@@ -729,7 +727,11 @@ export default function GatewayObservabilityPage() {
                       label: '检测与评分',
                       children:
                         selected.findings && selected.findings.length > 0 ? (
-                          <Space orientation="vertical" size={12} style={{ width: '100%' }}>
+                          <Space
+                            orientation="vertical"
+                            size={12}
+                            style={{ width: '100%' }}
+                          >
                             {selected.findings.map((finding) => (
                               <div
                                 key={`${finding.rule_id}-${finding.field_path ?? ''}`}
@@ -740,7 +742,9 @@ export default function GatewayObservabilityPage() {
                                 }}
                               >
                                 <Space size={8}>
-                                  <span className={styles.mono}>{finding.rule_id}</span>
+                                  <span className={styles.mono}>
+                                    {finding.rule_id}
+                                  </span>
                                   <Tag
                                     color={
                                       finding.action === 'block'
@@ -753,8 +757,12 @@ export default function GatewayObservabilityPage() {
                                     {finding.action}
                                   </Tag>
                                 </Space>
-                                <div className={styles.muted} style={{ marginTop: 4 }}>
-                                  字段 {finding.field_path || '—'} · 命中 {finding.count} 处
+                                <div
+                                  className={styles.muted}
+                                  style={{ marginTop: 4 }}
+                                >
+                                  字段 {finding.field_path || '—'} · 命中{' '}
+                                  {finding.count} 处
                                 </div>
                               </div>
                             ))}
@@ -762,7 +770,9 @@ export default function GatewayObservabilityPage() {
                               <Button
                                 type="link"
                                 style={{ padding: 0 }}
-                                onClick={() => history.push('/gateway/requests')}
+                                onClick={() =>
+                                  history.push('/gateway/requests')
+                                }
                               >
                                 在请求记录中查看安全决策
                               </Button>
@@ -777,7 +787,9 @@ export default function GatewayObservabilityPage() {
                             <div className={styles.center}>
                               <Button
                                 type="link"
-                                onClick={() => history.push('/gateway/requests')}
+                                onClick={() =>
+                                  history.push('/gateway/requests')
+                                }
                               >
                                 前往请求记录
                               </Button>

@@ -12,7 +12,10 @@ vi.mock('antd-style', () => ({
   }),
 }));
 
-const api = vi.hoisted(() => ({ listTraces: vi.fn(), getTraceContent: vi.fn() }));
+const api = vi.hoisted(() => ({
+  listTraces: vi.fn(),
+  getTraceContent: vi.fn(),
+}));
 
 vi.mock('@umijs/max', () => ({
   history: { push: vi.fn(), replace: vi.fn() },
@@ -57,6 +60,52 @@ beforeEach(async () => {
 });
 
 describe('GatewayObservabilityPage', () => {
+  it('sends the search term to the traces API as q', async () => {
+    await render(
+      <AntApp>
+        <GatewayObservabilityPage />
+      </AntApp>,
+    );
+    await vi.waitFor(() => expect(api.listTraces).toHaveBeenCalledTimes(1));
+    await expect
+      .element(
+        page.getByText(
+          '正文捕获由网关 trace.captureEnabled/captureSample 配置决定',
+        ),
+      )
+      .toBeVisible();
+    await expect
+      .element(page.getByRole('switch'))
+      .not.toBeInTheDocument();
+    await page
+      .getByPlaceholder('搜索 trace / 会话 / 应用')
+      .fill('sess_demo');
+
+    await vi.waitFor(() =>
+      expect(api.listTraces).toHaveBeenLastCalledWith(
+        expect.objectContaining({ q: 'sess_demo' }),
+      ),
+    );
+  });
+
+  it('filters by blocked status on the server instead of the current page', async () => {
+    await render(
+      <AntApp>
+        <GatewayObservabilityPage />
+      </AntApp>,
+    );
+    await vi.waitFor(() => expect(api.listTraces).toHaveBeenCalledTimes(1));
+
+    await page.getByRole('combobox').nth(1).click();
+    await page.getByText('阻断').last().click();
+
+    await vi.waitFor(() =>
+      expect(api.listTraces).toHaveBeenLastCalledWith(
+        expect.objectContaining({ status: 'blocked' }),
+      ),
+    );
+  });
+
   it('groups traces by client session and shows tokens', async () => {
     await render(
       <AntApp>

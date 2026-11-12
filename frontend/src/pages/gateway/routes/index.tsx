@@ -23,9 +23,11 @@ import {
   useGatewayStyles,
 } from '@/pages/gateway/shared';
 import {
+  type GatewayPolicyStatus,
   type GatewayProvider,
   type GatewayRoute,
   getCredentialStatus,
+  getPolicyStatus,
   listProviders,
   publishPolicy,
   putCredential,
@@ -35,7 +37,7 @@ import {
 import { type CredentialState, ProviderSection } from './provider-section';
 import { useRoutesStyles } from './styles';
 
-type RouteItem = GatewayRoute & { rate_limit_rpm?: number; enabled?: boolean };
+type RouteItem = GatewayRoute;
 
 type OnboardValues = {
   provider_id: string;
@@ -123,6 +125,9 @@ export default function GatewayRoutesPage() {
   const [onboardOpen, setOnboardOpen] = useState(false);
   const [savingOnboard, setSavingOnboard] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [policyStatus, setPolicyStatus] = useState<GatewayPolicyStatus | null>(
+    null,
+  );
   const [onboardForm] = Form.useForm<OnboardValues>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -172,12 +177,23 @@ export default function GatewayRoutesPage() {
     }
   }, []);
 
+  const loadPolicyStatus = useCallback(async () => {
+    try {
+      setPolicyStatus(await getPolicyStatus());
+    } catch {
+      // 状态读取失败时保留上一次已知状态，避免误报“已发布”。
+    }
+  }, []);
+
   useEffect(() => {
     void loadProviders();
   }, [loadProviders]);
   useEffect(() => {
     void loadRoutes();
   }, [loadRoutes]);
+  useEffect(() => {
+    void loadPolicyStatus();
+  }, [loadPolicyStatus]);
 
   useEffect(() => {
     if (searchParams.get('action') === 'add') {
@@ -196,7 +212,7 @@ export default function GatewayRoutesPage() {
         providers.filter((item) => item.id !== provider.id),
       );
       message.success('Provider 已删除');
-      await loadProviders();
+      await Promise.all([loadProviders(), loadPolicyStatus()]);
     } catch (err) {
       message.error(err instanceof Error ? err.message : '删除失败');
     }
@@ -206,9 +222,8 @@ export default function GatewayRoutesPage() {
     setPublishing(true);
     try {
       const res = await publishPolicy();
-      message.success(
-        `策略已发布：版本 ${res.version}，Gateway 将在下次轮询时生效`,
-      );
+      message.success(`策略已发布：版本 ${res.version}`);
+      await loadPolicyStatus();
     } catch (err) {
       message.error(err instanceof Error ? err.message : '发布失败');
     } finally {
@@ -221,7 +236,7 @@ export default function GatewayRoutesPage() {
       const current = await fetchRoutes();
       await replaceRoutes(current.filter((item) => !sameRoute(item, route)));
       message.success('路由已删除');
-      await loadRoutes();
+      await Promise.all([loadRoutes(), loadPolicyStatus()]);
     } catch (err) {
       message.error(err instanceof Error ? err.message : '删除失败');
     }
@@ -284,7 +299,7 @@ export default function GatewayRoutesPage() {
           : '接入已创建：请求会按该路由转发到上游并注入凭证',
       );
       setOnboardOpen(false);
-      await Promise.all([loadProviders(), loadRoutes()]);
+      await Promise.all([loadProviders(), loadRoutes(), loadPolicyStatus()]);
     } catch (err) {
       message.error(err instanceof Error ? err.message : '接入配置失败');
     } finally {
@@ -353,7 +368,7 @@ export default function GatewayRoutesPage() {
       await replaceRoutes(items);
       message.success(editingRoute ? '路由已更新' : '路由已新增');
       closeRouteModal();
-      await loadRoutes();
+      await Promise.all([loadRoutes(), loadPolicyStatus()]);
     } catch (err) {
       message.error(err instanceof Error ? err.message : '保存路由失败');
     } finally {
@@ -364,6 +379,7 @@ export default function GatewayRoutesPage() {
   return (
     <div className={sharedStyles.page}>
       <PageHeader
+        icon={<ApartmentOutlined />}
         title="模型与路由"
         description="管理上游 Provider、路由规则与流式检测策略。"
         actions={
@@ -381,7 +397,11 @@ export default function GatewayRoutesPage() {
             <Dropdown
               menu={{
                 items: [
-                  { key: 'onboard', label: '接入模型', onClick: openOnboarding },
+                  {
+                    key: 'onboard',
+                    label: '接入模型',
+                    onClick: openOnboarding,
+                  },
                   {
                     key: 'publish',
                     label: '发布到网关',
@@ -396,6 +416,25 @@ export default function GatewayRoutesPage() {
           </>
         }
       />
+
+      {policyStatus?.dirty ? (
+        <Alert
+          type="warning"
+          showIcon
+          title="有未发布变更，网关尚未生效"
+          description="路由与 Provider 的修改已保存，但需要发布到网关后才会生效。"
+          action={
+            <Button
+              type="primary"
+              size="small"
+              loading={publishing}
+              onClick={() => void publish()}
+            >
+              发布到网关
+            </Button>
+          }
+        />
+      ) : null}
 
       {providerError || routeError ? (
         <Alert
@@ -417,6 +456,15 @@ export default function GatewayRoutesPage() {
       <SectionCard
         title="路由"
         description="按 Host + Path 匹配；未命中的请求不会转发。strict 会缓冲完整响应，首 token 延迟等于整段生成时间。"
+        extra={
+          policyStatus ? (
+            <Tag color={policyStatus.dirty ? 'orange' : 'green'}>
+              {policyStatus.dirty
+                ? '有未发布变更'
+                : `已发布 ${policyStatus.version}`}
+            </Tag>
+          ) : null
+        }
       >
         <Table<RouteItem>
           rowKey={(route) =>
@@ -481,26 +529,6 @@ export default function GatewayRoutesPage() {
                   <Tag color="geekblue">透传</Tag>
                 ) : (
                   <Tag color="blue">虚拟 Key</Tag>
-                ),
-            },
-            {
-              title: '限流',
-              dataIndex: 'rate_limit_rpm',
-              render: (value?: number) =>
-                value != null ? (
-                  <span className={styles.num}>{value} RPM</span>
-                ) : (
-                  <span className={sharedStyles.muted}>默认</span>
-                ),
-            },
-            {
-              title: '状态',
-              dataIndex: 'enabled',
-              render: (value?: boolean) =>
-                value === false ? (
-                  <Tag>已停用</Tag>
-                ) : (
-                  <Tag color="green">启用</Tag>
                 ),
             },
             {

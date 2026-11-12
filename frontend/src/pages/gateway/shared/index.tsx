@@ -1,5 +1,7 @@
+import { AppstoreOutlined } from '@ant-design/icons';
 import { Tag } from 'antd';
 import type { ReactNode } from 'react';
+import { PageHeading } from '@/components/SecurityPage';
 import { decisionLabel } from './format';
 import { useGatewayStyles } from './styles';
 
@@ -7,20 +9,15 @@ export function PageHeader(props: {
   title: string;
   description?: ReactNode;
   actions?: ReactNode;
+  icon?: ReactNode;
 }) {
-  const { styles } = useGatewayStyles();
   return (
-    <div className={styles.pageHead}>
-      <div>
-        <h1 className={styles.pageTitle}>{props.title}</h1>
-        {props.description ? (
-          <p className={styles.pageDesc}>{props.description}</p>
-        ) : null}
-      </div>
-      {props.actions ? (
-        <div className={styles.actions}>{props.actions}</div>
-      ) : null}
-    </div>
+    <PageHeading
+      icon={props.icon ?? <AppstoreOutlined />}
+      title={props.title}
+      subtitle={props.description}
+      actions={props.actions}
+    />
   );
 }
 
