@@ -63,9 +63,12 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 	return []inventory.Asset{a}, true
 }
 
-// resolveCursorBinary 先查 PATH，再遍历用户级 bin 目录（共享 execpaths）、
-// cursor 自己的 ~/.cursor/bin 与系统安装路径。binDirs 为 nil 时按 goos 生成
-// 平台默认目录，测试可传入非 nil 空切片隔离宿主机安装。
+// resolveCursorBinary 先查 PATH，再查产品专属 ~/.cursor/bin，最后遍历共享
+// execpaths 生成的用户级与系统级 bin 目录以及显式追加的 systemPaths。产品专属
+// 目录优先于通用目录，保证用户已有的 ~/.cursor/bin/cursor-agent 不被系统级同名
+// 安装覆盖。binDirs 为 nil 时按 goos 生成平台默认目录，测试可传非空切片隔离
+// 宿主机安装。POSIX 上 BinDirs 已包含 homebrew/usr-local/usr 系统目录，因此同一
+// 绝对路径只探测一次，避免系统路径被 Stat 两遍。
 func resolveCursorBinary(home string, lookPath func(string) (string, error), binDirs, systemPaths []string, goos string) (string, error) {
 	if home == "" {
 		home, _ = os.UserHomeDir()
@@ -81,25 +84,34 @@ func resolveCursorBinary(home string, lookPath func(string) (string, error), bin
 	if binDirs == nil {
 		binDirs = execpaths.BinDirs(home, goos)
 	}
+	seen := make(map[string]struct{})
+	try := func(candidate string) (string, bool) {
+		key := filepath.Clean(candidate)
+		if _, ok := seen[key]; ok {
+			return "", false
+		}
+		seen[key] = struct{}{}
+		if execpaths.IsExecutable(candidate, goos) {
+			return candidate, true
+		}
+		if _, err := os.Stat(candidate); err != nil && !os.IsNotExist(err) && checkErr == nil {
+			checkErr = err
+		}
+		return "", false
+	}
 	dirs := make([]string, 0, len(binDirs)+1)
-	dirs = append(dirs, binDirs...)
 	dirs = append(dirs, filepath.Join(home, ".cursor", "bin"))
+	dirs = append(dirs, binDirs...)
 	for _, dir := range dirs {
 		for _, candidate := range execpaths.Candidates(dir, "cursor-agent", goos) {
-			if execpaths.IsExecutable(candidate, goos) {
-				return candidate, nil
-			}
-			if _, err := os.Stat(candidate); err != nil && !os.IsNotExist(err) && checkErr == nil {
-				checkErr = err
+			if path, ok := try(candidate); ok {
+				return path, nil
 			}
 		}
 	}
 	for _, candidate := range systemPaths {
-		if execpaths.IsExecutable(candidate, goos) {
-			return candidate, nil
-		}
-		if _, err := os.Stat(candidate); err != nil && !os.IsNotExist(err) && checkErr == nil {
-			checkErr = err
+		if path, ok := try(candidate); ok {
+			return path, nil
 		}
 	}
 	if checkErr != nil {
