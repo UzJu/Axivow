@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/UzJu/Axivow/backend/internal/runtime/eventsemantics"
 )
 
 // Classification 是单条事件的确定性分类结果。所有字段都来自已脱敏的
@@ -32,11 +34,18 @@ type Classification struct {
 	Action      string
 	Reason      string
 	TargetEvent string
+	// SourceRole 是共享 eventsemantics 判定的来源角色；SourceReason 记录未知
+	// 来源的具体缺口（该来源不授予用户地位）。
+	SourceRole   string
+	SourceReason string
 }
 
-// SourceEvent 是记忆提取需要的单条事件投影。
+// SourceEvent 是记忆提取需要的单条事件投影。AgentProduct 由投影调用方完整
+// 传递，使来源规则可以按产品判断，而不是把 Claude Code 的事件名套到所有
+// 产品上。
 type SourceEvent struct {
 	EventID         string
+	AgentProduct    string
 	NativeEventName string
 	Normalized      []byte
 	ObservedAt      time.Time
@@ -94,28 +103,28 @@ var promptEventNames = map[string]struct{}{
 }
 
 var toolEventNames = map[string]struct{}{
-	"pretooluse":             {},
-	"posttooluse":            {},
-	"posttoolusefailure":     {},
-	"permissionrequest":      {},
-	"tool.execute.before":    {},
-	"tool.execute.after":     {},
-	"tool/call":              {},
-	"tool.call":              {},
-	"tool/result":            {},
-	"before_tool_call":       {},
-	"pre_tool_call":          {},
-	"post_tool_call":         {},
-	"tools/pre-execute":      {},
-	"tools/post-execute":     {},
-	"beforeshellexecution":   {},
-	"beforemcpexecution":     {},
-	"beforereadfile":         {},
-	"beforetabfileread":      {},
-	"aftershellexecution":    {},
-	"aftermcpexecution":      {},
-	"afterfileedit":          {},
-	"aftertabfileedit":       {},
+	"pretooluse":           {},
+	"posttooluse":          {},
+	"posttoolusefailure":   {},
+	"permissionrequest":    {},
+	"tool.execute.before":  {},
+	"tool.execute.after":   {},
+	"tool/call":            {},
+	"tool.call":            {},
+	"tool/result":          {},
+	"before_tool_call":     {},
+	"pre_tool_call":        {},
+	"post_tool_call":       {},
+	"tools/pre-execute":    {},
+	"tools/post-execute":   {},
+	"beforeshellexecution": {},
+	"beforemcpexecution":   {},
+	"beforereadfile":       {},
+	"beforetabfileread":    {},
+	"aftershellexecution":  {},
+	"aftermcpexecution":    {},
+	"afterfileedit":        {},
+	"aftertabfileedit":     {},
 }
 
 // constraintPattern 是确定性约束词；不调用模型。
@@ -158,8 +167,16 @@ func Classify(ev SourceEvent) Classification {
 	c.ToolName = boundedString(rawTool, maxToolName)
 
 	prompt := stringValue(fields["prompt"])
-	c.IsPrompt = !c.IsDecision && (namedPrompt || (strings.TrimSpace(prompt) != "" && c.ToolName == ""))
+	// 来源判定与检测共用 eventsemantics：只有产品确认的真实用户输入能成为
+	// prompt。不再使用“有 prompt 且没有工具名就是用户”的兜底，聚合输入
+	// （agent/pre-step、llm_input、pre_llm_call）与 Skill 内容都不算。
+	verdict := eventsemantics.Classify(ev.AgentProduct, ev.NativeEventName, fields)
+	c.IsPrompt = !c.IsDecision && verdict.UserIntent
 	c.Prompt = prompt
+	c.SourceRole = string(verdict.Role)
+	if !c.IsPrompt && verdict.Role == eventsemantics.RoleUnknown {
+		c.SourceReason = verdict.Reason
+	}
 
 	c.IsTool = !c.IsDecision && namedTool
 	switch {

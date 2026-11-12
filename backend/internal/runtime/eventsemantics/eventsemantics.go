@@ -1,0 +1,199 @@
+// Package eventsemantics 是 Backend 内部共享的“事件来源”判定：检测、记忆、
+// 上下文装配和后续触发目录都调用它，避免各自维护一套“谁是用户”的规则。
+//
+// 判定只看产品身份、原生事件名与已脱敏的 normalized_fields，不读取正文语义，
+// 也不接受正文里自报的 role/system_instruction 把来源提升为可信：
+// “系统生成”不等于平台可信 SYSTEM，Skill 指令仍是被分析的不可信内容。
+//
+// 本包只依赖基础类型，不导入 Agent 内部包，也不持有业务状态。
+package eventsemantics
+
+import "strings"
+
+// Role 是事件在来源上的角色。
+type Role string
+
+const (
+	// RoleUserPrompt 是产品确认的真实用户输入，是唯一能生成用户目标/约束的来源。
+	RoleUserPrompt Role = "user_prompt"
+	// RoleModelInputContext 是聚合后的模型输入（可能混合多个角色），只能作上下文。
+	RoleModelInputContext Role = "model_input_context"
+	// RoleUntrustedContext 是 Skill 目录/调用等第三方指令内容。
+	RoleUntrustedContext Role = "untrusted_context"
+	// RoleToolResult 是工具结果、助手回答等工具侧内容。
+	RoleToolResult Role = "tool_result_context"
+	// RoleAssistant 是助手输出。
+	RoleAssistant Role = "assistant_output"
+	// RoleMemory 是记忆摘要/记忆读写事件。
+	RoleMemory Role = "memory_context"
+	// RoleUnknown 是来源缺失或未知：保留缺口，不授予用户地位。
+	RoleUnknown Role = "unknown_context"
+)
+
+// Verdict 是共享来源结论。UserIntent 为 true 时才允许生成用户目标与约束；
+// 不可信来源仍可产生风险证据，但不获得用户授权地位。
+type Verdict struct {
+	Role Role
+	// UserIntent reports whether this event may establish user goals/constraints.
+	UserIntent bool
+	// Reason is a stable code used for coverage gaps.
+	Reason string
+}
+
+const (
+	// ReasonSourceMissing 表示事件既没有可识别的事件名也没有来源标记。
+	ReasonSourceMissing = "source_missing"
+	// ReasonSourceUnknown 表示事件名不在任何来源目录中。
+	ReasonSourceUnknown = "source_unknown"
+	// ReasonRoleMarkerNotTrusted 表示正文自报 role=system/tool，不提升来源。
+	ReasonRoleMarkerNotTrusted = "role_marker_not_trusted"
+	// ReasonSkillSource 表示来源是 Skill 目录或调用内容。
+	ReasonSkillSource = "skill_source"
+	// ReasonAggregatedInput 表示聚合了多角色历史的模型输入。
+	ReasonAggregatedInput = "aggregated_input"
+	// ReasonToolSource 表示工具结果或助手输出。
+	ReasonToolSource = "tool_source"
+	// ReasonUserMessageWithoutKind 表示 user/message 缺少来源 kind。
+	ReasonUserMessageWithoutKind = "user_message_without_source_kind"
+)
+
+// 事件名目录。全部按小写比较，保留产品原生名称，不做统一改名。
+var (
+	// userPromptEvents 是首批产品中“产品确认的用户输入”事件。
+	userPromptEvents = map[string]bool{
+		"userpromptsubmit":   true,
+		"modspromptsubmit":   true,
+		"beforesubmitprompt": true,
+		"prompt.submit":      true,
+		"chat.message":       true,
+		"message_received":   true,
+	}
+	// aggregatedInputEvents 是聚合了多角色历史的模型输入，不能当用户输入。
+	aggregatedInputEvents = map[string]bool{
+		"llm_input":      true,
+		"pre_llm_call":   true,
+		"agent/pre-step": true,
+	}
+	// toolResultEvents 是工具结果事件。
+	toolResultEvents = map[string]bool{
+		"posttooluse":         true,
+		"posttoolusefailure":  true,
+		"after_tool_call":     true,
+		"post_tool_call":      true,
+		"tool.execute.after":  true,
+		"tool/result":         true,
+		"aftershellexecution": true,
+		"aftermcpexecution":   true,
+		"afterfileedit":       true,
+		"aftertabfileedit":    true,
+		"tools/post-execute":  true,
+	}
+	// assistantEvents 是助手输出。
+	assistantEvents = map[string]bool{
+		"assistant/message": true,
+		"turn_end":          true,
+		"message_sent":      true,
+		"messagedisplay":    true,
+		"message_display":   true,
+		"agent/decision":    true,
+	}
+)
+
+// skillSourceKinds 是声明 Skill 来源的 source.kind 取值。
+var skillSourceKinds = map[string]bool{
+	"skill":               true,
+	"skill-invocation":    true,
+	"skill-invocation-v1": true,
+	"skill-catalog":       true,
+	"skill_catalog":       true,
+}
+
+// Classify returns the shared source verdict for one event.
+func Classify(product, nativeEventName string, fields map[string]any) Verdict {
+	name := strings.ToLower(strings.TrimSpace(nativeEventName))
+	sourceKind := sourceKindOf(fields)
+
+	// 1. Skill 来源永远是不可信上下文，即使事件名像用户输入。
+	if skillSourceKinds[sourceKind] || strings.Contains(name, "skill-catalog") ||
+		strings.Contains(name, "skill_catalog") || strings.Contains(name, "skill-invocation") ||
+		strings.Contains(name, "skill_invocation") {
+		return Verdict{Role: RoleUntrustedContext, Reason: ReasonSkillSource}
+	}
+
+	// 2. 正文自报的 role 不能提升来源：system/tool/assistant 先按不可信处理。
+	if marker := strings.ToLower(strings.TrimSpace(stringField(fields, "role"))); marker != "" {
+		switch marker {
+		case "system", "developer", "tool":
+			return Verdict{Role: RoleUntrustedContext, Reason: ReasonRoleMarkerNotTrusted}
+		case "assistant":
+			return Verdict{Role: RoleAssistant, Reason: ReasonRoleMarkerNotTrusted}
+		}
+	}
+
+	// 3. DeepSeek Harness 原生 user/message：只有 source.kind=user 才是用户输入。
+	if name == "user/message" {
+		switch sourceKind {
+		case "user":
+			return Verdict{Role: RoleUserPrompt, UserIntent: true}
+		case "":
+			return Verdict{Role: RoleUnknown, Reason: ReasonUserMessageWithoutKind}
+		default:
+			return Verdict{Role: RoleUntrustedContext, Reason: ReasonSkillSource}
+		}
+	}
+
+	// 4. 聚合输入是上下文，不是新用户提示。
+	if aggregatedInputEvents[name] {
+		return Verdict{Role: RoleModelInputContext, Reason: ReasonAggregatedInput}
+	}
+
+	// 5. 工具结果与助手输出。
+	if toolResultEvents[name] {
+		return Verdict{Role: RoleToolResult, Reason: ReasonToolSource}
+	}
+	if assistantEvents[name] || strings.Contains(name, "assistant") || strings.Contains(name, "llm_output") {
+		return Verdict{Role: RoleAssistant, Reason: ReasonToolSource}
+	}
+	if strings.Contains(name, "memory") {
+		return Verdict{Role: RoleMemory, Reason: ReasonToolSource}
+	}
+
+	// 6. 产品确认的用户输入。
+	if userPromptEvents[name] {
+		return Verdict{Role: RoleUserPrompt, UserIntent: true}
+	}
+
+	if name == "" {
+		return Verdict{Role: RoleUnknown, Reason: ReasonSourceMissing}
+	}
+	return Verdict{Role: RoleUnknown, Reason: ReasonSourceUnknown}
+}
+
+// IsUserIntent reports whether the event can establish user goals/constraints.
+func IsUserIntent(product, nativeEventName string, fields map[string]any) bool {
+	return Classify(product, nativeEventName, fields).UserIntent
+}
+
+func sourceKindOf(fields map[string]any) string {
+	if fields == nil {
+		return ""
+	}
+	if kind := strings.ToLower(strings.TrimSpace(stringField(fields, "source_kind"))); kind != "" {
+		return kind
+	}
+	if source, ok := fields["source"].(map[string]any); ok {
+		return strings.ToLower(strings.TrimSpace(stringField(source, "kind")))
+	}
+	if source, ok := fields["source"].(string); ok {
+		return strings.ToLower(strings.TrimSpace(source))
+	}
+	return ""
+}
+
+func stringField(fields map[string]any, key string) string {
+	if fields == nil {
+		return ""
+	}
+	text, _ := fields[key].(string)
+	return text
+}
