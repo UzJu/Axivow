@@ -32,6 +32,9 @@ const (
 	// toolAuthGapDataClassificationTruncated 表示工具输入文本超出分类检查上限，
 	// 已检查部分仍有效，但分类可能不完整。
 	toolAuthGapDataClassificationTruncated = "tool_data_classification_truncated"
+	// toolAuthGapPathIdentity 表示目标路径无法可靠解析，本次授权不携带 paths；
+	// 带路径范围的 grant 因此不会命中（不会回退原始字符串前缀）。
+	toolAuthGapPathIdentity = "tool_path_identity_unresolved"
 	// toolAuthReasonApprovalRequired 是无原生审批通道时的显式拒绝原因。
 	toolAuthReasonApprovalRequired = "approval_required"
 )
@@ -114,13 +117,17 @@ func toolAuthorizeSyncWithTimeout(ctx context.Context, opts Options, detectors r
 	}
 	toolName = normalizeMCPToolName(raw, input, toolName)
 	action := classifyToolAction(toolName)
-	resourceJSON, classification := toolResourceJSON(input, detectors)
+	resourceJSON, classification, pathResolution := toolResourceJSONWithCWD(input, eventCWD(raw), detectors)
 	if !classification.Classified {
 		recordToolAuthGap(opts, product, envelope.EventName, instanceID, toolAuthGapDataClassification,
 			"敏感数据分类不可用（策略未启用 DLP 规则），本次授权未携带 data_classes；后端敏感数据策略无法据此判定")
 	} else if !classification.Complete {
 		recordToolAuthGap(opts, product, envelope.EventName, instanceID, toolAuthGapDataClassificationTruncated,
 			"工具输入文本超出分类检查上限，data_classes 可能不完整")
+	}
+	if pathResolution.State != pathResolutionResolved {
+		recordToolAuthGap(opts, product, envelope.EventName, instanceID, toolAuthGapPathIdentity,
+			"目标路径无法可靠解析（"+pathResolution.Reason+"），本次授权不携带 paths；路径范围 grant 不会命中")
 	}
 	resp, err := judgebridge.Authorize(ctx, judgebridge.StatePath(opts.Home), judgebridge.AuthorizeRequest{
 		Product:         string(product),
@@ -370,33 +377,47 @@ func canonicalParamsHash(input map[string]any) string {
 
 // toolResource is the resource_json shape accepted by the Backend. Only
 // identifiers needed for scope matching are sent; commands and payload text
-// are never included. data_classes are DLP labels derived from the tool input's
-// textual values (command, path, URL, parameter values) with path-name and
-// parameter-key markers as supplementary hints; only the labels are sent, never
-// the values. They participate in grant scope matching and Backend's
-// sensitive-data policy.
+// are never included. paths carries the targets resolved by this endpoint (not
+// the raw product strings) together with the path style and resolution state,
+// so the Backend can apply directory boundaries without interpreting a remote
+// filesystem using its own OS rules. data_classes are DLP labels derived from
+// the tool input's textual values (command, path, URL, parameter values) with
+// path-name and parameter-key markers as supplementary hints; only the labels
+// are sent, never the values. They participate in grant scope matching and
+// Backend's sensitive-data policy.
 type toolResource struct {
-	Paths       []string `json:"paths,omitempty"`
-	Hosts       []string `json:"hosts,omitempty"`
-	DataClasses []string `json:"data_classes,omitempty"`
+	Paths          []string `json:"paths,omitempty"`
+	Hosts          []string `json:"hosts,omitempty"`
+	DataClasses    []string `json:"data_classes,omitempty"`
+	PathStyle      string   `json:"path_style,omitempty"`
+	PathResolution string   `json:"path_resolution,omitempty"`
 }
 
 // toolResourceJSON builds resource_json and reports whether sensitive-data
-// classification ran and whether it inspected every text value.
+// classification ran and whether it inspected every text value. cwd comes from
+// the product envelope; it is never replaced with the helper's own cwd.
 func toolResourceJSON(input map[string]any, detectors runtime.DetectorSet) (string, toolDataClassResult) {
+	resource, classification, _ := toolResourceJSONWithCWD(input, "", detectors)
+	return resource, classification
+}
+
+func toolResourceJSONWithCWD(input map[string]any, cwd string, detectors runtime.DetectorSet) (string, toolDataClassResult, toolPathResolution) {
 	classification := classifyToolDataClasses(input, detectors)
+	paths := resolveToolPaths(hostPathStyle(), input, cwd)
 	resource := toolResource{
-		Paths: extractPathValues(input),
-		Hosts: extractHostValues(input),
+		Paths:          paths.Paths,
+		Hosts:          extractHostValues(input),
+		PathStyle:      paths.Style,
+		PathResolution: paths.State,
 	}
 	if classification.Classified {
 		resource.DataClasses = dataClassLabels(classification.Hints)
 	}
 	data, err := json.Marshal(resource)
 	if err != nil {
-		return "{}", classification
+		return "{}", classification, paths
 	}
-	return string(data), classification
+	return string(data), classification, paths
 }
 
 func extractPathValues(input map[string]any) []string {

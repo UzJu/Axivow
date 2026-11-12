@@ -192,21 +192,23 @@ func TestAuthorizeScopeMatchAndMismatch(t *testing.T) {
 
 	allow := authorize(t, svc, AuthorizeRequest{
 		ToolName: "mcp__filesystem__read_file", Action: ActionRead, Product: "claude-code",
-		Resource: Resource{Paths: []string{"/workspace/sub/a.txt"}, Hosts: []string{"api.example.com"}, DataClasses: []string{"CREDENTIAL"}},
+		Resource: Resource{Paths: []string{"/workspace/sub/a.txt"}, Hosts: []string{"api.example.com"}, DataClasses: []string{"CREDENTIAL"},
+			PathStyle: PathStylePosix, PathResolution: PathResolutionResolved},
 	})
 	if allow.Effect != DecisionAllow {
 		t.Fatalf("scope allow = %#v", allow)
 	}
 	deny := authorize(t, svc, AuthorizeRequest{
 		ToolName: "mcp__filesystem__read_file", Action: ActionRead, Product: "claude-code",
-		Resource: Resource{Paths: []string{"/etc/passwd"}, Hosts: []string{"api.example.com"}, DataClasses: []string{"credential"}},
+		Resource: Resource{Paths: []string{"/etc/passwd"}, Hosts: []string{"api.example.com"}, DataClasses: []string{"credential"},
+			PathStyle: PathStylePosix, PathResolution: PathResolutionResolved},
 	})
 	if deny.Effect != DecisionDeny || deny.ReasonCode != ReasonScopeMismatch {
 		t.Fatalf("scope deny = %#v", deny)
 	}
 	missing := authorize(t, svc, AuthorizeRequest{
 		ToolName: "mcp__filesystem__read_file", Action: ActionRead, Product: "claude-code",
-		Resource: Resource{Paths: []string{"/workspace/a.txt"}},
+		Resource: Resource{Paths: []string{"/workspace/a.txt"}, PathStyle: PathStylePosix, PathResolution: PathResolutionResolved},
 	})
 	if missing.Effect != DecisionDeny || missing.ReasonCode != ReasonScopeMismatch {
 		t.Fatalf("missing host = %#v，期望 fail-closed", missing)

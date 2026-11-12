@@ -1,0 +1,244 @@
+package helper
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// 路径身份（S3，端点侧）。Helper 按目标产品的 cwd 与本机操作系统把自己看到
+// 的全部目标路径解析成绝对路径：
+//
+//   - 只从产品已知参数取路径，缺失不会填成 cwd；
+//   - 相对路径只基于可信 cwd 解析，cwd 未知则整次解析不可用；
+//   - 只做词法 JOIN 与文件系统符号链接解析，不执行 shell 展开、命令替换或
+//     通配展开；
+//   - 已存在对象解析符号链接；新对象解析最近存在的父目录后追加未创建部分；
+//   - 任一对象无法可靠解析，整次路径解析状态为 unresolved；
+//   - 通配、设备命名空间、NUL 等不支持的路径形式显式标记，不强行转换。
+const (
+	pathResolutionResolved   = "resolved"
+	pathResolutionUnresolved = "unresolved"
+)
+
+// toolPathResolution 是本次工具调用路径维度的解析结果。State 为
+// unresolved 时 Paths 为空：不可信的目标路径不会进入授权请求。
+type toolPathResolution struct {
+	Style string
+	State string
+	Paths []string
+	// Reason 只在 unresolved 时有值，用于覆盖缺口说明。
+	Reason string
+}
+
+// hostPathStyle 返回 Agent 自身所在操作系统的路径风格。
+func hostPathStyle() string {
+	if runtime.GOOS == "windows" {
+		return pathStyleWindows
+	}
+	return pathStylePosix
+}
+
+// resolveToolPaths 解析本次工具调用的全部目标路径。
+func resolveToolPaths(style string, input map[string]any, cwd string) toolPathResolution {
+	result := toolPathResolution{Style: style, State: pathResolutionResolved}
+	raw := rawPathValues(input)
+	if len(raw) == 0 {
+		return result
+	}
+	if !pathStyleSupported(style) {
+		result.State = pathResolutionUnresolved
+		result.Reason = "path_style_unsupported"
+		return result
+	}
+	base := ""
+	if !allAbsolute(style, raw) {
+		base = strings.TrimSpace(cwd)
+		if base == "" || !isAbsolutePath(style, base) {
+			// 相对路径缺少可信 cwd：整次解析不可用，不猜。
+			result.State = pathResolutionUnresolved
+			result.Reason = "cwd_unknown"
+			return result
+		}
+	}
+	resolved := make([]string, 0, len(raw))
+	for _, value := range raw {
+		path := strings.TrimSpace(value)
+		target := path
+		if !isAbsolutePath(style, path) {
+			target = joinPath(style, base, path)
+		}
+		physical, ok := resolvePhysicalPath(style, target)
+		if !ok {
+			result.State = pathResolutionUnresolved
+			result.Reason = "path_unresolved"
+			result.Paths = nil
+			return result
+		}
+		resolved = append(resolved, physical)
+	}
+	result.Paths = appendUniqueStrings(nil, resolved...)
+	return result
+}
+
+// rawPathValues 只从产品已知的路径参数取值。不扫描所有字符串，避免把命令、
+// URL 或正文里的字符串当成目标路径。
+func rawPathValues(input map[string]any) []string {
+	var out []string
+	for _, key := range []string{"file_path", "path", "notebook_path", "paths"} {
+		out = appendUniqueStrings(out, stringValues(input[key])...)
+	}
+	return out
+}
+
+func pathStyleSupported(style string) bool {
+	return style == pathStylePosix || style == pathStyleWindows
+}
+
+func isAbsolutePath(style, path string) bool {
+	if path == "" {
+		return false
+	}
+	if style == pathStyleWindows {
+		normalized := strings.ReplaceAll(path, "/", `\`)
+		return hasWindowsVolume(normalized)
+	}
+	return strings.HasPrefix(path, "/")
+}
+
+func hasWindowsVolume(path string) bool {
+	if strings.HasPrefix(path, `\\`) {
+		// UNC：\\server\share
+		rest := strings.TrimPrefix(path, `\\`)
+		segments := strings.Split(rest, `\`)
+		return len(segments) >= 2 && segments[0] != "" && segments[1] != ""
+	}
+	return len(path) >= 3 && isASCIIAlpha(path[0]) && path[1] == ':' && path[2] == '\\'
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func joinPath(style, base, path string) string {
+	if style == pathStyleWindows {
+		return filepath.Join(base, strings.ReplaceAll(path, "/", `\`))
+	}
+	return filepath.Join(base, path)
+}
+
+// resolvePhysicalPath resolves symlinks for the longest existing prefix and
+// appends the not-yet-created remainder lexically. `..` is resolved by the
+// filesystem while the object exists, so a symlinked parent cannot be escaped
+// by lexical cleaning. Unsupported path forms return false.
+func resolvePhysicalPath(style, path string) (string, bool) {
+	if path == "" || strings.ContainsRune(path, 0) || strings.ContainsAny(path, "*?[") {
+		return "", false
+	}
+	if style == pathStyleWindows {
+		normalized := strings.ReplaceAll(path, "/", `\`)
+		if strings.HasPrefix(normalized, `\\?\`) || strings.HasPrefix(normalized, `\\.\`) {
+			return "", false
+		}
+		if hasWindowsDeviceName(normalized) {
+			return "", false
+		}
+		path = normalized
+	}
+	if style == pathStylePosix && !strings.HasPrefix(path, "/") {
+		return "", false
+	}
+	volume := filepath.VolumeName(path)
+	rest := strings.TrimPrefix(path, volume)
+	segments := splitPathSegments(style, rest)
+	base := volume + string(filepath.Separator)
+	existing := len(segments)
+	for index := 0; index < len(segments); index++ {
+		candidate := filepath.Join(base, segments[index])
+		if _, err := os.Lstat(candidate); err != nil {
+			existing = index
+			break
+		}
+		base = candidate
+	}
+	tail := segments[existing:]
+	physical, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return "", false
+	}
+	if len(tail) == 0 {
+		return filepath.Clean(physical), true
+	}
+	parts := append([]string{physical}, tail...)
+	return filepath.Clean(filepath.Join(parts...)), true
+}
+
+func splitPathSegments(style, path string) []string {
+	separator := "/"
+	if style == pathStyleWindows {
+		separator = `\`
+	}
+	raw := strings.Split(path, separator)
+	out := make([]string, 0, len(raw))
+	for _, segment := range raw {
+		if segment == "" {
+			continue
+		}
+		out = append(out, segment)
+	}
+	return out
+}
+
+// hasWindowsDeviceName rejects reserved device names that the OS would open as
+// devices rather than files.
+func hasWindowsDeviceName(path string) bool {
+	base := path
+	if index := strings.LastIndex(base, `\`); index >= 0 {
+		base = base[index+1:]
+	}
+	if index := strings.Index(base, "."); index >= 0 {
+		base = base[:index]
+	}
+	base = strings.ToUpper(strings.TrimSpace(base))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	}
+	return false
+}
+
+func allAbsolute(style string, values []string) bool {
+	for _, value := range values {
+		if !isAbsolutePath(style, strings.TrimSpace(value)) {
+			return false
+		}
+	}
+	return true
+}
+
+// eventCWD extracts a trusted working directory from the product envelope. It
+// is never defaulted to the helper's own cwd.
+func eventCWD(raw map[string]any) string {
+	for _, key := range []string{"cwd", "working_directory", "workspace_root"} {
+		if value := firstNonEmptyString(raw[key]); value != "" {
+			return value
+		}
+	}
+	for _, key := range []string{"event", "ctx", "preToolUse"} {
+		if nested, ok := raw[key].(map[string]any); ok {
+			for _, nestedKey := range []string{"cwd", "working_directory", "workspace_root"} {
+				if value := firstNonEmptyString(nested[nestedKey]); value != "" {
+					return value
+				}
+			}
+		}
+	}
+	return ""
+}
+
+const (
+	pathStylePosix   = "posix"
+	pathStyleWindows = "windows"
+)
