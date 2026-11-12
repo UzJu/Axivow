@@ -227,7 +227,11 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 			Store: detectionStore, experimentID: rollout.ExperimentID, arm: string(rollout.Arm),
 		}
 	}
-	if budget := planBudget(r.Config.DetectionPlan); budget > 0 {
+	// The effective plan is a complete per-product snapshot when one is
+	// configured; otherwise it is the base plan. Its session token budget also
+	// bounds the per-product pass.
+	plan := r.PlanForProduct(alert.Scope.AgentProduct)
+	if budget := planBudget(plan); budget > 0 {
 		if reader, ok := r.Store.(interface {
 			SessionJudgmentTokens(context.Context, string, string) (int, error)
 		}); ok {
@@ -240,10 +244,6 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 	events, err := r.detectionEvents(ctx, job)
 	if err != nil {
 		return Judgment{}, err
-	}
-	plan := r.Config.DetectionPlan
-	if plan.Mode == "" {
-		plan = detection.DefaultPlan()
 	}
 	analyzerConfig := detection.DefaultAnalyzerConfig()
 	analyzerConfig.ProfileID = r.Config.ProfileID
@@ -516,10 +516,7 @@ func (r *Runner) EvaluateSemantic(ctx context.Context, alert runtime.Alert, even
 		AgentProduct: alert.Scope.AgentProduct,
 		EndpointID:   alert.Scope.EndpointID,
 	}, nativeSessionID)
-	plan := r.Config.DetectionPlan
-	if plan.Mode == "" {
-		plan = detection.DefaultPlan()
-	}
+	plan := r.PlanForProduct(alert.Scope.AgentProduct)
 	analyzerConfig := detection.DefaultAnalyzerConfig()
 	analyzerConfig.ProfileID = r.Config.ProfileID
 	if r.Config.DataPolicy != DataPolicyRedactedExcerpt {

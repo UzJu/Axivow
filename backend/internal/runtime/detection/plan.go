@@ -49,6 +49,30 @@ func DefaultPlan() Plan {
 	}
 }
 
+// NormalizeAgentProduct canonicalizes an agent product code ("claude-code",
+// "codex", ...) for plan lookup. Empty stays empty; matching is exact after
+// trimming whitespace and lowercasing.
+func NormalizeAgentProduct(product string) string {
+	return strings.ToLower(strings.TrimSpace(product))
+}
+
+// PlanForProduct selects the effective detection plan for one agent product.
+// Product overrides are complete plan snapshots: when a matching override has
+// a mode it replaces the base plan entirely (no zero-value merging), including
+// its MaxTokensPerSession budget. An override without a mode is treated as
+// absent; an empty product or missing override falls back to the base plan.
+func PlanForProduct(base Plan, productPlans map[string]Plan, product string) Plan {
+	if key := NormalizeAgentProduct(product); key != "" {
+		if plan, ok := productPlans[key]; ok && plan.Mode != "" {
+			return plan
+		}
+	}
+	if base.Mode == "" {
+		return DefaultPlan()
+	}
+	return base
+}
+
 // BenignConfidenceOrDefault returns the configured benign confidence. A zero
 // value means a legacy plan, so it falls back to 0.7 instead of reporting no
 // confidence at all.

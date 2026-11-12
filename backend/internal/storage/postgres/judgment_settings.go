@@ -71,10 +71,12 @@ func (s *Store) judgmentSettings(ctx context.Context, q judgmentSettingsQuerier,
 	var events []string
 	var sourcesJSON []byte
 	var planJSON []byte
+	var productPlansJSON []byte
 	err := q.QueryRow(ctx, `
 SELECT enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
        risk_block_threshold, canary_percent, shadow, profile_id, data_policy,
        context_profile, content_sources, semantic_detection_enabled, detection_plan,
+       detection_product_plans,
        max_events, max_input_tokens,
        session_memory_enabled, session_memory_recent_window_events,
        session_memory_relevance_limit, session_memory_max_input_tokens,
@@ -84,7 +86,7 @@ SELECT enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
 FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(
 		&item.Enabled, &item.AsyncEnabled, &events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.ProfileID, &item.DataPolicy,
-		&item.ContextProfile, &sourcesJSON, &item.SemanticDetectionEnabled, &planJSON,
+		&item.ContextProfile, &sourcesJSON, &item.SemanticDetectionEnabled, &planJSON, &productPlansJSON,
 		&item.MaxEvents, &item.MaxInputTokens,
 		&item.SessionMemory.Enabled, &item.SessionMemory.RecentWindowEvents,
 		&item.SessionMemory.RelevanceLimit, &item.SessionMemory.MaxInputTokens,
@@ -126,7 +128,29 @@ FROM runtime_judgment_settings WHERE organization_id = $1`, orgID).Scan(
 	if item.DetectionPlan.MaxModelCallsPerTurn == 0 {
 		item.DetectionPlan.MaxModelCallsPerTurn = detection.DefaultPlan().MaxModelCallsPerTurn
 	}
+	item.DetectionProductPlans = map[string]detection.Plan{}
+	if len(productPlansJSON) > 0 {
+		var plans map[string]detection.Plan
+		// Strict per-plan decode: detection.Plan.UnmarshalJSON rejects unknown
+		// fields and validates bounds, so a corrupt row fails instead of being
+		// silently treated as an empty override.
+		if err := json.Unmarshal(productPlansJSON, &plans); err != nil {
+			return judgment.Settings{}, err
+		}
+		item.DetectionProductPlans = normalizeProductPlanKeys(plans)
+	}
 	return item, nil
+}
+
+// normalizeProductPlanKeys trims and lowercases persisted product keys so
+// lookups use one spelling. Overrides are complete snapshots and are never
+// merged with the base plan.
+func normalizeProductPlanKeys(plans map[string]detection.Plan) map[string]detection.Plan {
+	out := make(map[string]detection.Plan, len(plans))
+	for key, plan := range plans {
+		out[detection.NormalizeAgentProduct(key)] = plan
+	}
+	return out
 }
 
 func (s *Store) SaveJudgmentSettings(ctx context.Context, orgID string, item judgment.Settings) (judgment.Settings, error) {
@@ -150,6 +174,16 @@ func (s *Store) SaveJudgmentSettings(ctx context.Context, orgID string, item jud
 	if err != nil {
 		return judgment.Settings{}, err
 	}
+	// Nil means "no overrides"; persist an explicit empty object so readers
+	// never have to distinguish NULL from empty.
+	productPlans := item.DetectionProductPlans
+	if productPlans == nil {
+		productPlans = map[string]detection.Plan{}
+	}
+	productPlansJSON, err := json.Marshal(normalizeProductPlanKeys(productPlans))
+	if err != nil {
+		return judgment.Settings{}, err
+	}
 	err = s.pool.QueryRow(ctx, `
 INSERT INTO runtime_judgment_settings
   (organization_id, enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
@@ -160,9 +194,10 @@ INSERT INTO runtime_judgment_settings
    summary_enabled, summary_profile_id, summary_segment_events,
    summary_segment_bytes, summary_max_calls_per_session,
    summary_max_input_tokens, summary_idle_timeout_seconds, updated_at,
-   context_profile, content_sources, semantic_detection_enabled, detection_plan)
+   context_profile, content_sources, semantic_detection_enabled, detection_plan,
+   detection_product_plans)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, now(), $26, $27, $28, $29)
+        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, now(), $26, $27, $28, $29, $30)
 ON CONFLICT (organization_id) DO UPDATE SET
   enabled = EXCLUDED.enabled, async_enabled = EXCLUDED.async_enabled,
   events = EXCLUDED.events, timeout_ms = EXCLUDED.timeout_ms,
@@ -186,10 +221,12 @@ ON CONFLICT (organization_id) DO UPDATE SET
   content_sources = EXCLUDED.content_sources,
   semantic_detection_enabled = EXCLUDED.semantic_detection_enabled,
   detection_plan = EXCLUDED.detection_plan,
+  detection_product_plans = EXCLUDED.detection_product_plans,
   updated_at = now()
 RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mode,
           risk_block_threshold, canary_percent, shadow, profile_id, data_policy,
           context_profile, content_sources, semantic_detection_enabled, detection_plan,
+          detection_product_plans,
           max_events, max_input_tokens,
           session_memory_enabled, session_memory_recent_window_events,
           session_memory_relevance_limit, session_memory_max_input_tokens,
@@ -206,10 +243,11 @@ RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mo
 		item.SessionMemory.Summary.MaxCallsPerSession, item.SessionMemory.Summary.MaxInputTokens,
 		item.SessionMemory.Summary.IdleTimeoutSeconds,
 		item.ContextProfile, sourcesJSON, item.SemanticDetectionEnabled, planJSON,
+		productPlansJSON,
 	).Scan(
 		&item.Enabled, &item.AsyncEnabled, &item.Events, &item.TimeoutMS, &item.MinConfidence, &item.FailureMode,
 		&item.RiskBlockThreshold, &item.CanaryPercent, &item.Shadow, &item.ProfileID, &item.DataPolicy,
-		&item.ContextProfile, &sourcesJSON, &item.SemanticDetectionEnabled, &planJSON,
+		&item.ContextProfile, &sourcesJSON, &item.SemanticDetectionEnabled, &planJSON, &productPlansJSON,
 		&item.MaxEvents, &item.MaxInputTokens,
 		&item.SessionMemory.Enabled, &item.SessionMemory.RecentWindowEvents,
 		&item.SessionMemory.RelevanceLimit, &item.SessionMemory.MaxInputTokens,
@@ -217,5 +255,16 @@ RETURNING enabled, async_enabled, events, timeout_ms, min_confidence, failure_mo
 		&item.SessionMemory.Summary.SegmentEvents, &item.SessionMemory.Summary.SegmentBytes,
 		&item.SessionMemory.Summary.MaxCallsPerSession, &item.SessionMemory.Summary.MaxInputTokens,
 		&item.SessionMemory.Summary.IdleTimeoutSeconds, &item.UpdatedAt)
-	return item, err
+	if err != nil {
+		return judgment.Settings{}, err
+	}
+	item.DetectionProductPlans = map[string]detection.Plan{}
+	if len(productPlansJSON) > 0 {
+		var plans map[string]detection.Plan
+		if err := json.Unmarshal(productPlansJSON, &plans); err != nil {
+			return judgment.Settings{}, err
+		}
+		item.DetectionProductPlans = normalizeProductPlanKeys(plans)
+	}
+	return item, nil
 }

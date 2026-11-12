@@ -2,12 +2,18 @@ package httptransport
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime/detection"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 )
+
+// maxDetectionProductKeyLength bounds agent_product override keys. Product
+// codes are short identifiers such as claude-code or deepseek-harness.
+const maxDetectionProductKeyLength = 64
 
 type judgmentSettingsStore interface {
 	GetJudgmentSettings(context.Context, string) (judgment.Settings, error)
@@ -32,6 +38,11 @@ func (s *server) handleGetJudgmentSettings(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "读取研判配置失败")
 		return
+	}
+	// Older rows and stores return no overrides; serialize an empty object
+	// instead of null so clients can index the map directly.
+	if item.DetectionProductPlans == nil {
+		item.DetectionProductPlans = map[string]detection.Plan{}
 	}
 	writeJSON(w, http.StatusOK, item)
 }
@@ -102,6 +113,14 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 	if item.DetectionPlan.MaxModelCallsPerTurn == 0 {
 		item.DetectionPlan.MaxModelCallsPerTurn = detection.DefaultPlan().MaxModelCallsPerTurn
 	}
+	productPlans, err := normalizeDetectionProductPlans(item.DetectionProductPlans)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "产品级检测计划无效："+err.Error())
+		return
+	}
+	// Product overrides are complete snapshots: they are stored exactly as
+	// submitted (after key normalization), never merged with the base plan.
+	item.DetectionProductPlans = productPlans
 	if item.TimeoutMS < 100 || item.TimeoutMS > 180000 ||
 		item.MinConfidence < 0 || item.MinConfidence > 1 ||
 		item.RiskBlockThreshold < 0 || item.RiskBlockThreshold > 100 ||
@@ -119,16 +138,7 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		item.SessionMemory.Summary.MaxCallsPerSession < 1 || item.SessionMemory.Summary.MaxCallsPerSession > 500 ||
 		item.SessionMemory.Summary.MaxInputTokens < 1000 || item.SessionMemory.Summary.MaxInputTokens > 32000 ||
 		item.SessionMemory.Summary.IdleTimeoutSeconds < 60 || item.SessionMemory.Summary.IdleTimeoutSeconds > 86400 ||
-		(item.DetectionPlan.Mode != "shadow" && item.DetectionPlan.Mode != "primary") ||
-		item.DetectionPlan.MaxFindings < 1 || item.DetectionPlan.MaxFindings > 16 ||
-		item.DetectionPlan.FastMaxFacts < 1 || item.DetectionPlan.FastMaxFacts > 200 ||
-		item.DetectionPlan.DeepMaxFacts < 1 || item.DetectionPlan.DeepMaxFacts > 500 ||
-		item.DetectionPlan.MinConfidence < 0 || item.DetectionPlan.MinConfidence > 1 ||
-		item.DetectionPlan.MaxModelCallsPerTurn < 1 || item.DetectionPlan.MaxModelCallsPerTurn > 3 ||
-		item.DetectionPlan.CounterfactualMaxFlows < 0 || item.DetectionPlan.CounterfactualMaxFlows > 10 ||
-		len(item.DetectionPlan.EmbeddingProfile) > 64 ||
-		item.DetectionPlan.MaxTokensPerSession < 1000 || item.DetectionPlan.MaxTokensPerSession > 10000000 ||
-		item.DetectionPlan.SamplingPercent < 0 || item.DetectionPlan.SamplingPercent > 100 {
+		!detectionPlanInRange(item.DetectionPlan) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "研判配置范围无效")
 		return
 	}
@@ -156,14 +166,59 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 	s.recordAudit(r, "runtime.judgment.settings.save", "runtime_judgment_settings", p.User.OrganizationID, "success", map[string]any{
 		"enabled": saved.Enabled, "async_enabled": saved.AsyncEnabled,
 		"timeout_ms": saved.TimeoutMS, "shadow": saved.Shadow,
-		"session_memory_enabled": saved.SessionMemory.Enabled,
-		"summary_enabled":        saved.SessionMemory.Summary.Enabled,
-		"context_profile":        saved.ContextProfile,
-		"content_sources":        saved.ContentSources,
-		"semantic_detection":     saved.SemanticDetectionEnabled,
-		"detection_mode":         saved.DetectionPlan.Mode,
+		"session_memory_enabled":  saved.SessionMemory.Enabled,
+		"summary_enabled":         saved.SessionMemory.Summary.Enabled,
+		"context_profile":         saved.ContextProfile,
+		"content_sources":         saved.ContentSources,
+		"semantic_detection":      saved.SemanticDetectionEnabled,
+		"detection_mode":          saved.DetectionPlan.Mode,
+		"detection_product_count": len(saved.DetectionProductPlans),
 	})
 	writeJSON(w, http.StatusOK, saved)
+}
+
+// detectionPlanInRange enforces the persisted plan bounds shared by the base
+// plan and every product override. Mode is required because a stored override
+// without a mode would silently fall back to the base plan.
+func detectionPlanInRange(plan detection.Plan) bool {
+	return (plan.Mode == "shadow" || plan.Mode == "primary") &&
+		plan.MaxFindings >= 1 && plan.MaxFindings <= 16 &&
+		plan.FastMaxFacts >= 1 && plan.FastMaxFacts <= 200 &&
+		plan.DeepMaxFacts >= 1 && plan.DeepMaxFacts <= 500 &&
+		plan.MinConfidence >= 0 && plan.MinConfidence <= 1 &&
+		plan.MaxModelCallsPerTurn >= 1 && plan.MaxModelCallsPerTurn <= 3 &&
+		plan.CounterfactualMaxFlows >= 0 && plan.CounterfactualMaxFlows <= 10 &&
+		len(plan.EmbeddingProfile) <= 64 &&
+		plan.MaxTokensPerSession >= 1000 && plan.MaxTokensPerSession <= 10000000 &&
+		plan.SamplingPercent >= 0 && plan.SamplingPercent <= 100 &&
+		plan.BenignConfidence >= 0 && plan.BenignConfidence <= 1
+}
+
+// normalizeDetectionProductPlans validates and canonicalizes per-product plan
+// keys. Each plan is a complete snapshot and is returned unchanged; an empty
+// input becomes an empty map so the response never emits null.
+func normalizeDetectionProductPlans(plans map[string]detection.Plan) (map[string]detection.Plan, error) {
+	out := make(map[string]detection.Plan, len(plans))
+	for rawKey, plan := range plans {
+		key := detection.NormalizeAgentProduct(rawKey)
+		if key == "" {
+			return nil, errors.New("产品代码不能为空")
+		}
+		if len(key) > maxDetectionProductKeyLength {
+			return nil, fmt.Errorf("产品代码超过 %d 字符", maxDetectionProductKeyLength)
+		}
+		if _, dup := out[key]; dup {
+			return nil, fmt.Errorf("产品代码重复：%s", key)
+		}
+		if err := plan.Validate(); err != nil {
+			return nil, fmt.Errorf("产品 %s：%w", key, err)
+		}
+		if !detectionPlanInRange(plan) {
+			return nil, fmt.Errorf("产品 %s 的检测计划范围无效", key)
+		}
+		out[key] = plan
+	}
+	return out, nil
 }
 
 func normalizeJudgmentEvents(events []string) []string {

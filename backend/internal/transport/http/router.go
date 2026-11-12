@@ -296,12 +296,8 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/related-skills", s.wrap(s.handleAlertRelatedSkills, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/conversation", s.wrap(s.handleGetAlertConversation, identity.PermRuntimeRead))
 	mux.Handle("GET /api/v1/runtime/alerts/{alertID}/detections", s.wrap(s.handleListAlertDetections, identity.PermRuntimeRead))
-	mux.Handle("GET /api/v1/runtime/detection-quality", s.wrap(s.handleDetectionQualityByArm, identity.PermRuntimeJudgmentRead))
 	mux.Handle("GET /api/v1/runtime/detection-rollouts", s.wrap(s.handleListDetectionRollouts, identity.PermPoliciesRead))
 	mux.Handle("POST /api/v1/runtime/detection-rollouts", s.wrap(s.handleCreateDetectionRollout, identity.PermPoliciesDraft))
-	// Promotion gate reads the experiment quality aggregate; it never modifies
-	// the rollout. A missing quality capability is a 503, not a silent pass.
-	mux.Handle("GET /api/v1/runtime/detection-rollouts/{experiment}/gate", s.wrap(s.handleDetectionRolloutGate, identity.PermPoliciesRead))
 	mux.Handle("GET /api/v1/runtime/detection-campaigns", s.wrap(s.handleListDetectionCampaigns, identity.PermRuntimeJudgmentRead))
 	mux.Handle("GET /api/v1/runtime/detection-feedback-candidates", s.wrap(s.handleDetectionFeedbackCandidates, identity.PermRuntimeJudgmentRead))
 	mux.Handle("GET /api/v1/runtime/detection-findings", s.wrap(s.handleListDetectionFindings, identity.PermRuntimeJudgmentRead))
