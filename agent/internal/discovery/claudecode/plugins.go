@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	adapterclaudecode "github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
@@ -69,7 +70,7 @@ func loadPluginEnablement(home string) pluginEnablement {
 		ambiguous: map[string]bool{},
 	}
 	for _, file := range []string{"settings.json", "settings.local.json"} {
-		data, err := fsread.ReadFile(filepath.Join(home, ".claude", file))
+		data, err := fsread.ReadFile(filepath.Join(adapterclaudecode.ConfigDir(home), file))
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
@@ -123,7 +124,7 @@ func discoverPlugins(opts Options) ([]inventory.Asset, bool) {
 // parseSettings 发现，二者按插件名去重合并。只有已启用插件才产出资产并扫描其
 // Skill；未启用（enabledPlugins=false 或未列出）的插件只属于发现覆盖信息。
 func discoverPluginDirs(opts Options) ([]inventory.Asset, bool) {
-	root := filepath.Join(opts.Home, ".claude", "plugins")
+	root := filepath.Join(adapterclaudecode.ConfigDir(opts.Home), "plugins")
 	scope := scopedScope("user-plugins", opts.Home)
 	info, err := os.Stat(root)
 	if err != nil {

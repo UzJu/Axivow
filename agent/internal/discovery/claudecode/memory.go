@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	adapterclaudecode "github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
@@ -38,7 +39,7 @@ func discoverMemory(opts Options) ([]inventory.Asset, bool) {
 		projectPath string
 	}
 	userSources := []source{{
-		path:       filepath.Join(opts.Home, ".claude", "CLAUDE.local.md"),
+		path:       filepath.Join(adapterclaudecode.ConfigDir(opts.Home), "CLAUDE.local.md"),
 		scope:      scopedScope("user-prompt", opts.Home),
 		key:        "prompt:CLAUDE.local.md",
 		memoryType: "user_local",
@@ -70,7 +71,7 @@ func discoverMemory(opts Options) ([]inventory.Asset, bool) {
 		memoryType  string
 		projectPath string
 	}{{
-		path:       filepath.Join(opts.Home, ".claude", "rules"),
+		path:       filepath.Join(adapterclaudecode.ConfigDir(opts.Home), "rules"),
 		scope:      scopedScope("user-rules", opts.Home),
 		memoryType: "user_rules",
 	}}
@@ -185,7 +186,7 @@ func scanRuleRoot(root, scope, memoryType, projectPath string, watch fileWatchCo
 // scanAutoMemory 枚举 `~/.claude/projects/*/memory` 目录。只采集实际存在的
 // 目录，不猜测或创建路径；项目目录名原样记录，便于 Backend 关联。
 func scanAutoMemory(home string, watch fileWatchCoverage) ([]inventory.Asset, bool) {
-	root := filepath.Join(home, ".claude", "projects")
+	root := filepath.Join(adapterclaudecode.ConfigDir(home), "projects")
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -392,7 +393,7 @@ func loadFileWatchCoverage(home string) fileWatchCoverage {
 	coverage := fileWatchCoverage{names: map[string]bool{}}
 	var matchers []string
 	for _, file := range []string{"settings.json", "settings.local.json"} {
-		data, err := fsread.ReadFile(filepath.Join(home, ".claude", file))
+		data, err := fsread.ReadFile(filepath.Join(adapterclaudecode.ConfigDir(home), file))
 		if err != nil {
 			continue
 		}

@@ -28,9 +28,13 @@ type Options struct {
 	runVersion    func(context.Context, string) ([]byte, error)
 	lookupEnv     func(string) (string, bool)
 	surfaceProbes []surfaceProbe
+	// jetbrainsRoots 覆盖 JetBrains 用户数据根目录；为零值时按当前 OS 解析。
+	// 仅供测试注入合成目录，生产环境保持零值。
+	jetbrainsRoots []string
 }
 
-// surfaceProbe 描述一个运行表面（Desktop/VS Code）的已知安装证据路径。
+// surfaceProbe 描述 Desktop/VS Code 系等运行表面的已知安装证据路径；
+// JetBrains 需要枚举插件目录，由 discoverJetBrainsInstalls 单独处理。
 type surfaceProbe struct {
 	Surface  string
 	Patterns []string

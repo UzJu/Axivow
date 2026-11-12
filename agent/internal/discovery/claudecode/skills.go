@@ -5,17 +5,18 @@ import (
 	"path/filepath"
 	"strings"
 
+	adapterclaudecode "github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
-// discoverSkills 递归扫描用户级与项目级 .claude/skills/**/SKILL.md（含嵌套目录）。
-// 符号链接目录不跟随，node_modules/.git/cache 跳过。
+// discoverSkills 递归扫描用户级配置目录与项目级 .claude/skills/**/SKILL.md
+// （含嵌套目录）。符号链接目录不跟随，node_modules/.git/cache 跳过。
 func discoverSkills(opts Options) ([]inventory.Asset, bool) {
 	type root struct {
 		path  string
 		scope string
 	}
-	roots := []root{{filepath.Join(opts.Home, ".claude", "skills"), scopedScope("user-skills", opts.Home)}}
+	roots := []root{{filepath.Join(adapterclaudecode.ConfigDir(opts.Home), "skills"), scopedScope("user-skills", opts.Home)}}
 	for _, ws := range opts.Workspaces {
 		roots = append(roots, root{filepath.Join(ws, ".claude", "skills"), scopedScope("project-skills", ws)})
 	}
