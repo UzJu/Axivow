@@ -80,14 +80,7 @@ func DiscoveryHomes(cfg *config.Config) []string {
 		add(home)
 	}
 	if cfg != nil {
-		glob := cfg.Discovery.UserHomesGlob
-		if glob == "" {
-			enabled := cfg.Discovery.EnumerateUserHomes == nil || *cfg.Discovery.EnumerateUserHomes
-			if enabled {
-				glob = config.DefaultUserHomesGlob(runtime.GOOS)
-			}
-		}
-		if glob != "" {
+		if glob := cfg.Discovery.EffectiveUserHomesGlob(runtime.GOOS); glob != "" {
 			matches, err := filepath.Glob(glob)
 			if err == nil {
 				for _, m := range matches {
