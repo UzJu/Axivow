@@ -12,10 +12,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 )
 
 const (
@@ -126,23 +128,23 @@ func DetectVersion(home string) (string, string) {
 // resolveOpenClawBinary mirrors the per-home resolution used by other adapters
 // so a machine service running as root can still find a user-local install.
 func resolveOpenClawBinary(home string) (string, string) {
+	return resolveOpenClawBinaryForOS(home, goruntime.GOOS)
+}
+
+// resolveOpenClawBinaryForOS 是 resolveOpenClawBinary 的可注入 goos 版本，测试
+// 用合成目录覆盖 Windows 安装，不读取宿主机真实安装。
+func resolveOpenClawBinaryForOS(home, goos string) (string, string) {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
 	if path, err := exec.LookPath("openclaw"); err == nil && path != "" {
 		return path, ""
 	}
-	candidates := []string{
-		filepath.Join(home, ".local", "bin", "openclaw"),
-		filepath.Join(home, ".npm-global", "bin", "openclaw"),
-		filepath.Join(home, ".bun", "bin", "openclaw"),
-		"/opt/homebrew/bin/openclaw",
-		"/usr/local/bin/openclaw",
-		"/usr/bin/openclaw",
-	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return candidate, ""
+	for _, dir := range execpaths.BinDirs(home, goos) {
+		for _, candidate := range execpaths.Candidates(dir, "openclaw", goos) {
+			if execpaths.IsExecutable(candidate, goos) {
+				return candidate, ""
+			}
 		}
 	}
 	return "", "未在 PATH 或用户目录中发现 OpenClaw CLI"

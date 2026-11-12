@@ -32,6 +32,9 @@ type Options struct {
 	// systemPaths overrides the absolute fallback install paths. nil uses the
 	// platform defaults; an empty non-nil slice disables them (tests).
 	systemPaths []string
+	// binDirs overrides the user-level bin dirs from execpaths. nil uses the
+	// platform defaults; an empty non-nil slice disables them (tests).
+	binDirs []string
 }
 
 // Discover 扫描 Cursor 资产并返回快照。Complete 按来源汇总：文件不存在或未

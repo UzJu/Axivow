@@ -43,6 +43,23 @@ func findAsset(assets []inventory.Asset, key string) (inventory.Asset, bool) {
 	return inventory.Asset{}, false
 }
 
+// TestResolveCodexBinaryFindsWindowsNPMShim 用合成 home 验证 Windows 全局 npm
+// 安装：服务 PATH 不含 %APPDATA%\npm，但 codex.cmd 必须仍被发现。
+func TestResolveCodexBinaryFindsWindowsNPMShim(t *testing.T) {
+	home := t.TempDir()
+	shim := filepath.Join(home, "AppData", "Roaming", "npm", "codex.cmd")
+	if err := os.MkdirAll(filepath.Dir(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shim, []byte("@echo off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := resolveCodexBinaryForOS(home, func(string) (string, error) { return "", exec.ErrNotFound }, "windows")
+	if err != nil || path != shim {
+		t.Fatalf("path = %q err = %v，期望 %q", path, err, shim)
+	}
+}
+
 func TestDiscoverInstallAndVersion(t *testing.T) {
 	home := t.TempDir()
 	bin := filepath.Join(home, ".local", "bin", "codex")

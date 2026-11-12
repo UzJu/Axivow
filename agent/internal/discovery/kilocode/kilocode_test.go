@@ -344,9 +344,31 @@ func TestScanVersionProbeFailureIsIncomplete(t *testing.T) {
 	}
 }
 
+// TestResolveBinaryFindsWindowsNPMShim 用合成 home 验证 Windows 全局 npm 安装：
+// 守护进程 PATH 不含 %APPDATA%\npm，但 kilo.cmd 必须仍被发现。
+func TestResolveBinaryFindsWindowsNPMShim(t *testing.T) {
+	home := t.TempDir()
+	shim := filepath.Join(home, "AppData", "Roaming", "npm", "kilo.cmd")
+	if err := os.MkdirAll(filepath.Dir(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shim, []byte("@echo off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	candidates := func(home string) []string { return installCandidatesForOS(home, "windows") }
+	path, command, err := resolveBinaryForOS(
+		home, "", func(string) (string, error) { return "", exec.ErrNotFound }, candidates, "windows")
+	if err != nil || path != shim {
+		t.Fatalf("path = %q command = %q err = %v，期望 %q", path, command, err, shim)
+	}
+	if command != "kilo" {
+		t.Fatalf("command = %q，期望 kilo", command)
+	}
+}
+
 func TestScanFindsInstallFromUserLocalBin(t *testing.T) {
 	home := t.TempDir()
-	path := filepath.Join(home, ".local", "bin", binaryFileNames()[0])
+	path := filepath.Join(home, ".local", "bin", "kilo")
 	writeTestFile(t, path, "#!/bin/sh\nexit 0\n")
 	if err := os.Chmod(path, 0o755); err != nil {
 		t.Fatalf("设置可执行权限: %v", err)

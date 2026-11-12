@@ -18,6 +18,7 @@ import (
 	"time"
 
 	adapterkilocode "github.com/UzJu/Axivow/agent/internal/adapter/kilocode"
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"github.com/UzJu/Axivow/agent/internal/discovery/packagejson"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
@@ -216,15 +217,20 @@ func discoverInstall(home string, p prober) ([]inventory.Asset, bool) {
 // LaunchDaemon/systemd) often run with a PATH that lacks user-specific bin
 // directories, so a PATH-only probe would miss real installs.
 func resolveBinary(home, binaryPath string, lookPath func(string) (string, error), candidates func(string) []string) (string, string, error) {
+	return resolveBinaryForOS(home, binaryPath, lookPath, candidates, goruntime.GOOS)
+}
+
+// resolveBinaryForOS 是 resolveBinary 的可注入 goos 版本，测试用合成目录覆盖
+// Windows 安装，不读取宿主机真实安装。
+func resolveBinaryForOS(home, binaryPath string, lookPath func(string) (string, error), candidates func(string) []string, goos string) (string, string, error) {
 	var checkErr error
 	if binaryPath = strings.TrimSpace(binaryPath); binaryPath != "" {
-		info, err := os.Stat(binaryPath)
-		switch {
-		case err == nil && isExecutable(info):
+		if execpaths.IsExecutable(binaryPath, goos) {
 			return binaryPath, commandName(binaryPath), nil
-		case err != nil:
+		}
+		if _, err := os.Stat(binaryPath); err != nil {
 			checkErr = fmt.Errorf("配置的 kilo 可执行文件不可用：%w", err)
-		default:
+		} else {
 			checkErr = fmt.Errorf("配置的 kilo 可执行文件不可执行：%s", binaryPath)
 		}
 	}
@@ -241,11 +247,10 @@ func resolveBinary(home, binaryPath string, lookPath func(string) (string, error
 	}
 	if candidates != nil {
 		for _, candidate := range candidates(home) {
-			info, err := os.Stat(candidate)
-			switch {
-			case err == nil && isExecutable(info):
+			if execpaths.IsExecutable(candidate, goos) {
 				return candidate, commandName(candidate), nil
-			case err != nil && !os.IsNotExist(err) && checkErr == nil:
+			}
+			if _, err := os.Stat(candidate); err != nil && !os.IsNotExist(err) && checkErr == nil {
 				checkErr = err
 			}
 		}
@@ -256,51 +261,28 @@ func resolveBinary(home, binaryPath string, lookPath func(string) (string, error
 	return "", "", exec.ErrNotFound
 }
 
-// installCandidates mirrors the Codex discovery fallback list. Only paths that
-// exist and are executable are accepted; a missing candidate is not a failure.
+// installCandidates 返回当前平台的用户级 CLI 候选路径。共享解析覆盖 Windows
+// 的 AppData\npm、pnpm、Yarn 与 nvm 目录。
 func installCandidates(home string) []string {
-	dirs := []string{
-		filepath.Join(home, ".local", "bin"),
-		filepath.Join(home, ".npm-global", "bin"),
-		filepath.Join(home, ".bun", "bin"),
-		"/opt/homebrew/bin",
-		"/usr/local/bin",
-		"/usr/bin",
-	}
-	names := binaryFileNames()
-	candidates := make([]string, 0, len(dirs)*len(names))
-	for _, name := range names {
-		for _, dir := range dirs {
-			candidates = append(candidates, filepath.Join(dir, name))
+	return installCandidatesForOS(home, goruntime.GOOS)
+}
+
+func installCandidatesForOS(home, goos string) []string {
+	var candidates []string
+	for _, dir := range execpaths.BinDirs(home, goos) {
+		for _, name := range binaryBaseNames {
+			candidates = append(candidates, execpaths.Candidates(dir, name, goos)...)
 		}
 	}
 	return candidates
 }
 
-// binaryFileNames appends .exe on Windows for direct path checks; LookPath
-// already handles PATHEXT for PATH probes.
-func binaryFileNames() []string {
-	names := append([]string(nil), binaryBaseNames...)
-	if goruntime.GOOS == "windows" {
-		for i := range names {
-			names[i] += ".exe"
-		}
-	}
-	return names
-}
-
-func isExecutable(info os.FileInfo) bool {
-	if info == nil || info.IsDir() {
-		return false
-	}
-	if goruntime.GOOS == "windows" {
-		return true
-	}
-	return info.Mode()&0o111 != 0
-}
-
 func commandName(path string) string {
-	return strings.TrimSuffix(filepath.Base(path), ".exe")
+	base := filepath.Base(path)
+	for _, ext := range []string{".exe", ".cmd", ".bat"} {
+		base = strings.TrimSuffix(base, ext)
+	}
+	return base
 }
 
 func dedupeWorkspaces(workspaces []string) []string {

@@ -213,3 +213,22 @@ func TestInstallWritesOnlyAxivowStateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestResolveHermesBinaryFindsWindowsNPMShim 用合成 home 验证 Windows 全局 npm
+// 安装：守护进程 PATH 不含 %APPDATA%\npm，但 hermes.cmd 必须仍被发现。
+func TestResolveHermesBinaryFindsWindowsNPMShim(t *testing.T) {
+	// 清空 PATH，避免宿主机真实安装抢先命中 LookPath。
+	t.Setenv("PATH", "")
+	home := t.TempDir()
+	shim := filepath.Join(home, "AppData", "Roaming", "npm", "hermes.cmd")
+	if err := os.MkdirAll(filepath.Dir(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shim, []byte("@echo off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path, reason := resolveHermesBinaryForOS(home, "windows")
+	if path != shim || reason != "" {
+		t.Fatalf("path = %q reason = %q，期望 %q", path, reason, shim)
+	}
+}
