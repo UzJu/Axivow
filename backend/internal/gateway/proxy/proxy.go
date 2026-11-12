@@ -31,7 +31,17 @@ var (
 	// gateway to inspect but cannot (compressed or oversized); it fails closed
 	// instead of replaying unchecked model output.
 	errNotInspectable = errors.New("response not inspectable")
+	// errStrictCapacity marks a strict response rejected because the strict
+	// buffering concurrency limit is saturated. It fails closed with 503 before
+	// any response byte is written.
+	errStrictCapacity = errors.New("strict capacity exceeded")
 )
+
+// defaultJSONMax matches the config default for maxResponseBufferBytes.
+const defaultJSONMax = 4 << 20
+
+// defaultUpstreamIdle matches the config default for timeouts.upstreamIdle.
+const defaultUpstreamIdle = 120 * time.Second
 
 type injectedCredential struct {
 	header string
@@ -41,6 +51,10 @@ type injectedCredential struct {
 // NewTransport builds the upstream transport. DisableCompression keeps the
 // upstream Content-Encoding untouched so bodies can be inspected later.
 func NewTransport(t config.Timeouts, l config.Limits) *http.Transport {
+	idle := t.UpstreamIdle.Std()
+	if idle <= 0 {
+		idle = defaultUpstreamIdle
+	}
 	return &http.Transport{
 		DialContext: (&net.Dialer{
 			Timeout:   t.UpstreamDial.Std(),
@@ -48,7 +62,7 @@ func NewTransport(t config.Timeouts, l config.Limits) *http.Transport {
 		}).DialContext,
 		TLSHandshakeTimeout:   t.UpstreamTLSHandshake.Std(),
 		ResponseHeaderTimeout: t.UpstreamResponseHeader.Std(),
-		IdleConnTimeout:       90 * time.Second,
+		IdleConnTimeout:       idle,
 		MaxIdleConns:          512,
 		MaxIdleConnsPerHost:   64,
 		MaxConnsPerHost:       128,
@@ -81,6 +95,17 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 				return errNotInspectable
 			}
 			if route, ok := resp.Request.Context().Value(routeKey{}).(routing.Route); ok && route.StreamingProfile == "strict" && opts.Strict != nil {
+				// Bound concurrent strict buffering. Acquisition and release
+				// happen before any response byte is written; a full channel
+				// fails closed instead of queueing unbounded memory.
+				if opts.StrictSem != nil {
+					select {
+					case opts.StrictSem <- struct{}{}:
+						defer func() { <-opts.StrictSem }()
+					default:
+						return errStrictCapacity
+					}
+				}
 				max := opts.StrictMax
 				if max <= 0 {
 					max = 8 << 20
@@ -109,9 +134,11 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 			}
 			if opts.InspectJSON != nil && strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") &&
 				resp.Header.Get("Content-Encoding") == "" {
-				max := opts.StrictMax
+				// Non-streaming JSON uses maxResponseBufferBytes, independent of
+				// the larger strict-route buffer.
+				max := opts.JSONMax
 				if max <= 0 {
-					max = 8 << 20
+					max = defaultJSONMax
 				}
 				raw, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 				if err != nil {
@@ -180,6 +207,18 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 			}
 			if errors.Is(err, errNotInspectable) {
 				writeError(w, http.StatusBadGateway, "response_not_inspectable")
+				return
+			}
+			if errors.Is(err, errStrictCapacity) {
+				writeError(w, http.StatusServiceUnavailable, "strict_capacity_exceeded")
+				return
+			}
+			// A request body cut off by http.MaxBytesReader (limits.
+			// maxRequestBodyBytes) must fail as 413, never as an upstream error
+			// or an unchecked pass-through.
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				writeError(w, http.StatusRequestEntityTooLarge, "body_too_large")
 				return
 			}
 			status := http.StatusBadGateway

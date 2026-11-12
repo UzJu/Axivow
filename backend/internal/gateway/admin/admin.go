@@ -51,31 +51,38 @@ type PublishStatus struct {
 }
 
 type Store struct {
-	mu          sync.RWMutex
-	secret      []byte
-	routes      []routing.Route
-	providers   []policy.Provider
-	detectors   []dlp.Detector
-	rules       []inspect.Rule
-	keys        map[string]policy.Key
-	revisions   []Revision
-	audit       []audit.Event
-	version     int
-	published   string
-	publishedAt time.Time
-	dirty       bool
-	pg          *PG
-	revs        revisionStore
-	traces      TraceStore
-	content     ContentStore
-	requestLogs RequestLogStore
-	events      EventWriter
-	orgID       string
-	keysPending bool
-	ctlToken    []byte
-	kek         []byte
-	creds       CredentialStore
-	policySrc   func(context.Context) ([]dlp.Detector, []inspect.Rule, error)
+	mu sync.RWMutex
+	// configMu serializes UpdateRoutes/UpdateProviders so a concurrent PUT
+	// cannot persist a document built from a stale counterpart.
+	configMu sync.Mutex
+	// versionRestored records that the revision counter was reconciled with
+	// PostgreSQL after a restart, so a new publish never reuses a version that
+	// is already persisted.
+	versionRestored bool
+	secret          []byte
+	routes          []routing.Route
+	providers       []policy.Provider
+	detectors       []dlp.Detector
+	rules           []inspect.Rule
+	keys            map[string]policy.Key
+	revisions       []Revision
+	audit           []audit.Event
+	version         int
+	published       string
+	publishedAt     time.Time
+	dirty           bool
+	pg              *PG
+	revs            revisionStore
+	traces          TraceStore
+	content         ContentStore
+	requestLogs     RequestLogStore
+	events          EventWriter
+	orgID           string
+	keysPending     bool
+	ctlToken        []byte
+	kek             []byte
+	creds           CredentialStore
+	policySrc       func(context.Context) ([]dlp.Detector, []inspect.Rule, error)
 }
 
 // Signer signs policy bundle revisions (identity.PolicySigner satisfies it).
@@ -281,12 +288,11 @@ func (s *Store) SetRoutes(routes []routing.Route) error {
 	return nil
 }
 
-// SetProviders replaces the upstream provider table.
+// SetProviders replaces the upstream provider table. It validates only the
+// in-memory document; callers that also persist must use UpdateProviders.
 func (s *Store) SetProviders(providers []policy.Provider) error {
-	for _, p := range providers {
-		if p.ID == "" || p.BaseURL == "" {
-			return fmt.Errorf("provider 必须同时配置 id 和 base_url")
-		}
+	if err := validateProviders(providers); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	s.providers = providers
@@ -464,6 +470,10 @@ func (s *Store) Publish(sig Signer, ttl time.Duration) (Revision, error) {
 func (s *Store) markPublishFailed(rev Revision) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Re-read the persisted version before the next publish: another replica
+	// may have taken this version, or a transient database failure may have
+	// hidden a newer revision.
+	s.versionRestored = false
 	n := len(s.revisions)
 	if n == 0 || s.revisions[n-1].ID != rev.ID {
 		return

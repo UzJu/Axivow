@@ -75,6 +75,8 @@ var gatewayTestSchema = []string{
 		signature  bytea NOT NULL,
 		created_at timestamptz NOT NULL DEFAULT now()
 	)`,
+	`CREATE UNIQUE INDEX gateway_policy_revisions_org_version_uidx
+		ON gateway_policy_revisions (organization_id, version)`,
 	`CREATE TABLE gateway_audit (
 		organization_id uuid NOT NULL DEFAULT '` + testOrgA + `',
 		event_id    text PRIMARY KEY,
@@ -603,8 +605,9 @@ func TestStorePGPublishPersistsAndServesBundles(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET bundles = %d %s", rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("ETag"); got != `"1"` {
-		t.Fatalf("ETag = %q", got)
+	etag1 := bundleETag(latest.Raw)
+	if got := rec.Header().Get("ETag"); got != etag1 {
+		t.Fatalf("ETag = %q，期望内容哈希 %q", got, etag1)
 	}
 	if err := policy.Verify(rec.Body.Bytes(), latest.Signature, pub); err != nil {
 		t.Fatalf("响应 bundle 签名: %v", err)
@@ -624,22 +627,34 @@ func TestStorePGPublishPersistsAndServesBundles(t *testing.T) {
 		t.Fatalf("第二次 LatestRevision = %+v, %v", latest, err)
 	}
 	rec = gatewayRequest(t, h, http.MethodGet, "/api/v1/gateway/bundles", "", "ctl-token")
-	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"2"` {
-		t.Fatalf("第二次 GET bundles = %d ETag=%q", rec.Code, rec.Header().Get("ETag"))
+	etag2 := bundleETag(latest.Raw)
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != etag2 {
+		t.Fatalf("第二次 GET bundles = %d ETag=%q，期望 %q", rec.Code, rec.Header().Get("ETag"), etag2)
+	}
+	if etag1 == etag2 {
+		t.Fatal("内容变化后 ETag 不应保持不变")
 	}
 	bundle, err = policy.Parse(rec.Body.Bytes())
 	if err != nil || bundle.Version != "2" {
 		t.Fatalf("第二次 bundle = %+v, %v", bundle, err)
 	}
 
-	// Conditional request with the current ETag returns 304.
+	// Conditional requests: the current ETag yields 304, the old ETag does not.
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/gateway/bundles", nil)
 	req.Header.Set("Authorization", "Bearer ctl-token")
-	req.Header.Set("If-None-Match", `"2"`)
+	req.Header.Set("If-None-Match", etag2)
 	rec2 := httptest.NewRecorder()
 	h.ServeHTTP(rec2, req)
 	if rec2.Code != http.StatusNotModified {
-		t.Fatalf("If-None-Match = %d", rec2.Code)
+		t.Fatalf("当前 If-None-Match = %d", rec2.Code)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/gateway/bundles", nil)
+	req.Header.Set("Authorization", "Bearer ctl-token")
+	req.Header.Set("If-None-Match", etag1)
+	rec2 = httptest.NewRecorder()
+	h.ServeHTTP(rec2, req)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("旧 If-None-Match = %d，期望 200", rec2.Code)
 	}
 }
 

@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
@@ -534,8 +535,9 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no_bundle"})
 			return
 		}
-		etag := `"` + rev.Version + `"`
-		if r.Header.Get("If-None-Match") == etag {
+		etag := bundleETag(rev.Raw)
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.Header().Set("ETag", etag)
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
@@ -561,7 +563,13 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			}
 			// The revision is only published once it is persisted; a store
 			// failure must not be reported as a successful publish.
-			writeJSON(w, 500, map[string]string{"error": "publish_failed"})
+			body := map[string]string{"error": "publish_failed"}
+			if errors.Is(err, ErrNonNumericRevisionVersion) {
+				// Surface the actionable cause: the operator must fix the
+				// out-of-band revision row before publishing can proceed.
+				body["message"] = err.Error()
+			}
+			writeJSON(w, 500, body)
 			return
 		}
 		writeJSON(w, 201, map[string]any{"revision": rev.ID, "version": rev.Version, "signature": rev.Signature})
@@ -572,6 +580,52 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			return
 		}
 		writeJSON(w, 200, s.PublishStatus(r.Context()))
+	})
+	mux.HandleFunc("/api/v1/gateway/policy/revisions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit <= 0 || limit > 100 {
+			limit = 20
+		}
+		if s.pg == nil {
+			writeJSON(w, 200, map[string]any{"items": s.RevisionSummaries(limit)})
+			return
+		}
+		items, err := s.pg.ListRevisions(r.Context(), limit)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"items": items})
+	})
+	mux.HandleFunc("/api/v1/gateway/policy/rollback", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			RevisionID int `json:"revision_id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil || body.RevisionID <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+			return
+		}
+		rev, err := s.RollbackRevision(r.Context(), body.RevisionID)
+		switch {
+		case errors.Is(err, ErrRevisionNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "revision_not_found"})
+		case err != nil:
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "rollback_failed"})
+		default:
+			writeJSON(w, http.StatusCreated, map[string]any{
+				"revision":        rev.ID,
+				"version":         rev.Version,
+				"source_revision": body.RevisionID,
+			})
+		}
 	})
 	mux.HandleFunc("/api/v1/gateway/audit", func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -607,11 +661,8 @@ func (s *Store) Handler(sig Signer) http.Handler {
 				writeJSON(w, 400, map[string]string{"error": "invalid_body"})
 				return
 			}
-			if err := s.SetRoutes(body.Items); err != nil {
-				writeJSON(w, 400, map[string]string{"error": err.Error()})
-				return
-			}
-			if !s.persistConfig(r.Context(), w) {
+			if err := s.UpdateRoutes(r.Context(), body.Items); err != nil {
+				writeConfigError(w, err)
 				return
 			}
 			writeJSON(w, 200, map[string]any{"items": body.Items, "dirty": true})
@@ -629,11 +680,8 @@ func (s *Store) Handler(sig Signer) http.Handler {
 				writeJSON(w, 400, map[string]string{"error": "invalid_body"})
 				return
 			}
-			if err := s.SetProviders(body.Items); err != nil {
-				writeJSON(w, 400, map[string]string{"error": err.Error()})
-				return
-			}
-			if !s.persistConfig(r.Context(), w) {
+			if err := s.UpdateProviders(r.Context(), body.Items); err != nil {
+				writeConfigError(w, err)
 				return
 			}
 			writeJSON(w, 200, map[string]any{"items": body.Items, "dirty": true})
@@ -819,6 +867,11 @@ func (s *Store) publishRevision(ctx context.Context, sig Signer) (Revision, erro
 	if sig == nil {
 		return Revision{}, ErrSigningKeyMissing
 	}
+	// A restarted process must resume from the persisted version instead of
+	// reusing labels the data plane may have already cached via ETag.
+	if err := s.ensureVersionRestored(ctx); err != nil {
+		return Revision{}, fmt.Errorf("restore version: %w", err)
+	}
 	rev, err := s.Publish(sig, 24*time.Hour)
 	if err != nil {
 		return Revision{}, err
@@ -832,16 +885,36 @@ func (s *Store) publishRevision(ctx context.Context, sig Signer) (Revision, erro
 	return rev, nil
 }
 
-func (s *Store) persistConfig(ctx context.Context, w http.ResponseWriter) bool {
-	if s.pg == nil {
-		return true
+// writeConfigError maps configuration validation failures to 400 and storage
+// failures to 500. The message is returned verbatim, matching the rest of the
+// control-plane API.
+func writeConfigError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	if errors.Is(err, ErrInvalidConfig) {
+		status = http.StatusBadRequest
 	}
-	routes, providers := s.Config()
-	if err := s.pg.SaveConfig(ctx, routes, providers); err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return false
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+// bundleETag derives the HTTP entity tag from the bundle content itself. It is
+// deliberately independent of the revision label: after a restart a reused
+// label can no longer make a changed bundle look identical to the data plane.
+func bundleETag(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// etagMatches implements If-None-Match comparison for a single strong ETag,
+// accepting comma-separated lists, weak prefixes and "*".
+func etagMatches(header, etag string) bool {
+	for _, part := range strings.Split(header, ",") {
+		part = strings.TrimSpace(part)
+		part = strings.TrimPrefix(part, "W/")
+		if part == etag || part == "*" {
+			return true
+		}
 	}
-	return true
+	return false
 }
 
 func (s *Store) controlAuthorized(r *http.Request) bool {

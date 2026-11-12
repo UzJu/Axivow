@@ -70,6 +70,11 @@ type Limits struct {
 	MaxConcurrentStrict    int   `yaml:"maxConcurrentStrict"`
 	MaxSSEEventBytes       int   `yaml:"maxSSEEventBytes"`
 	MaxConcurrentRequests  int   `yaml:"maxConcurrentRequests"`
+	// ServerReadTimeout bounds reading one request (header already has its own
+	// shorter deadline); ServerIdleTimeout bounds keep-alive idle time. Neither
+	// bounds response writing: SSE streams must not be cut off.
+	ServerReadTimeout Duration `yaml:"serverReadTimeout"`
+	ServerIdleTimeout Duration `yaml:"serverIdleTimeout"`
 	// DefaultKeyRPM/TPM enable per-key quotas; 0 disables enforcement.
 	DefaultKeyRPM int `yaml:"defaultKeyRpm"`
 	DefaultKeyTPM int `yaml:"defaultKeyTpm"`
@@ -210,6 +215,12 @@ func (c *Config) applyDefaults() {
 	if c.Limits.MaxConcurrentRequests == 0 {
 		c.Limits.MaxConcurrentRequests = 2000
 	}
+	if c.Limits.ServerReadTimeout == 0 {
+		c.Limits.ServerReadTimeout = Duration(30 * time.Second)
+	}
+	if c.Limits.ServerIdleTimeout == 0 {
+		c.Limits.ServerIdleTimeout = Duration(120 * time.Second)
+	}
 	if c.Timeouts.UpstreamDial == 0 {
 		c.Timeouts.UpstreamDial = Duration(3 * time.Second)
 	}
@@ -294,6 +305,21 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.MaxConcurrentStrict <= 0 {
 		return errors.New("maxConcurrentStrict 必须大于 0")
+	}
+	if c.Limits.MaxRequestBodyBytes <= 0 {
+		return errors.New("maxRequestBodyBytes 必须大于 0")
+	}
+	if c.Limits.MaxResponseBufferBytes <= 0 {
+		return errors.New("maxResponseBufferBytes 必须大于 0")
+	}
+	if c.Limits.MaxStrictBufferBytes <= 0 {
+		return errors.New("maxStrictBufferBytes 必须大于 0")
+	}
+	if c.Limits.ServerReadTimeout <= 0 {
+		return errors.New("serverReadTimeout 必须大于 0")
+	}
+	if c.Limits.ServerIdleTimeout <= 0 {
+		return errors.New("serverIdleTimeout 必须大于 0")
 	}
 	for name, v := range map[string]string{"request": c.FailureMode.Request, "response": c.FailureMode.Response} {
 		if v != "open" && v != "closed" {

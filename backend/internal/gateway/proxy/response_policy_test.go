@@ -79,7 +79,7 @@ func TestResponsePolicyRejectsOversizedJSON(t *testing.T) {
 		_, _ = io.WriteString(w, body)
 	})
 	inspected := false
-	opts := Options{ResponsePolicy: true, StrictMax: 16, InspectJSON: func(context.Context, []byte) ([]byte, bool, error) {
+	opts := Options{ResponsePolicy: true, JSONMax: 16, InspectJSON: func(context.Context, []byte) ([]byte, bool, error) {
 		inspected = true
 		return nil, false, nil
 	}}
@@ -117,7 +117,7 @@ func TestNoResponsePolicyPassesOversizedJSONThrough(t *testing.T) {
 		_, _ = io.WriteString(w, body)
 	})
 	rec := httptest.NewRecorder()
-	newPolicyTestHandler(t, upstream, Options{StrictMax: 16}, "").ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://gw.local/v1/chat", nil))
+	newPolicyTestHandler(t, upstream, Options{JSONMax: 16}, "").ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://gw.local/v1/chat", nil))
 
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), strings.Repeat("a", 64)) {
 		t.Fatalf("oversized passthrough changed: code=%d body=%q", rec.Code, rec.Body.String())
