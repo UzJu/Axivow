@@ -1075,6 +1075,11 @@ func TestClinePathsUseHooksDirAndOwnStateFile(t *testing.T) {
 
 func TestClineInstallAndUninstallRoundTrip(t *testing.T) {
 	home := t.TempDir()
+	// 安装器只在产品已安装时写 Hook：用扩展目录构造 VS Code 安装证据。
+	extDir := filepath.Join(home, ".vscode", "extensions", "saoudrizwan.claude-dev-4.1.26")
+	if err := os.MkdirAll(extDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	stateDir := filepath.Join(home, ".axivow")
 	a := NewCline()
 	paths := a.Paths(home, stateDir)
@@ -1116,6 +1121,11 @@ func TestClineInstallAndUninstallRoundTrip(t *testing.T) {
 
 func TestClineInstallHonorsManageHooksEnabled(t *testing.T) {
 	home := t.TempDir()
+	// 安装器只在产品已安装时写 Hook：用扩展目录构造 VS Code 安装证据。
+	extDir := filepath.Join(home, ".vscode", "extensions", "saoudrizwan.claude-dev-4.1.26")
+	if err := os.MkdirAll(extDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	stateDir := filepath.Join(home, ".axivow")
 	statePath := cline.GlobalStatePath(home)
 	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {

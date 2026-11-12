@@ -228,6 +228,7 @@ Qoder 不返回“策略已生效”确认。spool 中的 `execution_status` 只
 
 1. **安装载体**：`<configDir>/settings.json`；国际版 `configDir` 默认 `~/.qoder`、可被 `QODER_CONFIG_DIR` 改写；国内版默认 `~/.qoder-cn`、可被 `QODERCN_CONFIG_DIR` 改写（变量名待实机确认）[官方][静态]。Axivow 只写用户级，不写项目级（项目级 hooks 在未信任目录被阻断 [官方][静态]）。
 2. **每用户安装**：Agent 常以 root/SYSTEM 机器服务运行，`os.UserHomeDir()` 只返回服务账户 home。用户级安装必须按 `discovery.user_homes_glob` 枚举的真实用户 home 逐个执行：对每个 home 解析该用户的国际版/国内版配置目录并安装；安装前确认该用户的 `settings.json` 可读、可安全写入（属主与权限），失败只影响该用户实例并记录原因。同一份二进制以绝对路径写入 hook 命令；hook 进程由该用户运行时执行，不得依赖服务账户的 `PATH` 或环境变量。
+2a. **产品存在性前置条件**：该 home 下未发现 CLI、`settings.json` 不存在或只含 Axivow 自有 handler、且没有真实 Hook 事件（`qoder-integration.json` 的 `last_hook_event_at`）时，安装器不得创建配置目录或 `settings.json`，并清理旧版本留下的自有 handler。只含自有 handler 的 `settings.json` 不被发现层当成产品证据。
 3. **配置格式**：`settings.json` 支持 `//` 注释与环境变量引用 [官方]。安装器必须保留注释、未知字段、键顺序与换行风格；解析失败时不得覆盖原文件。写入加锁、备份、原子替换，卸载只删除带 `--managed-by axivow` 的所有权条目。
 3. **所有权标记**：命令参数 `--managed-by axivow --agent qoder --event <Event>`；兼容 `qoder migrate` 生成的用户条目，绝不改写。
 4. **命令形式**：优先 `command` + `args` exec form（不经过 shell，避免引号/平台差异）[官方]；无法使用 exec form 时回退 shell form，并显式设置 `shell`。Windows 默认 Git Bash [官方 Release Notes 0.1.32]，可显式 `"shell":"powershell"`；两种形式都必须实机验收。

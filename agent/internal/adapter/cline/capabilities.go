@@ -262,6 +262,14 @@ func readHooksSwitch(home string) hooksSwitch {
 	return hooksSwitch{enabled: enabled, known: true}
 }
 
+// HasRuntimeEvidence reports whether a real Cline hook event was recorded in
+// stateDir. An event proves the product ran even when no install surface is
+// detectable, such as an extension installed into a custom directory.
+func HasRuntimeEvidence(stateDir string) bool {
+	_, ok := readRuntimeState(stateDir)
+	return ok
+}
+
 // readRuntimeState 读取 Axivow 自己的 Hook 运行证据；缺失或损坏都视为未见事件。
 func readRuntimeState(stateDir string) (runtimeState, bool) {
 	data, err := os.ReadFile(RuntimeStatePath(stateDir))

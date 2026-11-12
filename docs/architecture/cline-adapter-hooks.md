@@ -223,6 +223,8 @@ Cline 不返回“策略已生效”确认。spool 中 `execution_status` 只能
 
 ## 7. 安装目录、文件命名与启用开关
 
+安装前必须确认 Cline 已安装：VS Code 系扩展、npm/全局 CLI、JetBrains 插件或 macOS Desktop 任一存在，或已收到真实 Hook 事件（`~/.axivow/cline-runtime.json`）。全部未发现时安装器不写任何文件，并清理清单中记录的自有脚本；否则 `~/Documents/Cline/Hooks` 会被发现层当成产品证据，在控制台形成“未检测到安装”的产品卡片。
+
 ### 7.1 目录
 
 | 目录 | 扫描方 | Axivow |

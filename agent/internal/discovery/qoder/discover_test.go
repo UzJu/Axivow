@@ -240,6 +240,21 @@ func findAssetBySourceKey(t *testing.T, snapshot inventory.Snapshot, key string)
 	return inventory.Asset{}
 }
 
+func TestDiscoverSkipsAxivowOnlySettings(t *testing.T) {
+	home := t.TempDir()
+	settings := filepath.Join(home, ".qoder", "settings.json")
+	if err := qoderadapter.InstallHooks(settings, qoderadapter.International, "/opt/axivow-agent", "/etc/axivow/agent.yaml", qoderadapter.HookTimeouts{}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := Discover(context.Background(), Options{Home: home, Variant: qoderadapter.International})
+	if len(snapshot.Assets) != 0 {
+		t.Fatalf("只含 Axivow 自有 hook 的 settings.json 不应成为产品资产：%d 条", len(snapshot.Assets))
+	}
+	if !snapshot.Complete {
+		t.Fatal("跳过 Axivow 自有文件属于完整扫描")
+	}
+}
+
 func fmtMetadata(meta map[string]any) string {
 	data, _ := json.Marshal(meta)
 	return string(data)

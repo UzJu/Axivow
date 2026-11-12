@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	qoderadapter "github.com/UzJu/Axivow/agent/internal/adapter/qoder"
@@ -24,6 +25,8 @@ type Qoder struct {
 	Variant qoderadapter.Variant
 	// configDir 是 integrations.qoder(.qoder_cn).config_dir 的覆盖值。
 	configDir string
+	mu        sync.RWMutex
+	outcome   InstallOutcome
 }
 
 func NewQoder() *Qoder   { return &Qoder{Variant: qoderadapter.International} }
@@ -77,15 +80,25 @@ func (q *Qoder) Paths(home, _ string) InstallPaths {
 	}
 }
 
-// Install checks Qoder's bypass switches first, then installs hooks.json-like
-// entries into settings.json, and only records Axivow state after both
-// succeeded.
+// Install 先确认产品已安装，再检查 Qoder 的旁路开关，最后写入 Hook 与自有状态。
+// 未安装时不创建配置目录、settings.json 或状态文件，并清理旧版本留下的自有文件。
 func (q *Qoder) Install(opts InstallOptions) error {
 	settingsPath := opts.SettingsPath
 	if settingsPath == "" {
 		settingsPath = qoderadapter.SettingsPath(qoderadapter.ConfigDir(opts.Home, "", q.Variant))
 	}
 	configDir := filepath.Dir(settingsPath)
+	statePath := opts.ProductStatePath
+	if statePath == "" {
+		statePath = qoderadapter.StatePath(configDir)
+	}
+	if installed, reason := qoderInstalled(opts.Home, q.Variant, settingsPath, statePath); !installed {
+		if err := q.removeOwnedArtifacts(settingsPath, statePath); err != nil {
+			return fmt.Errorf("清理未安装 %s 的 Axivow Hook: %w", q.Variant.ProductID, err)
+		}
+		q.setOutcome(InstallOutcome{Status: InstallStatusSkipped, Reason: reason})
+		return nil
+	}
 	bypass := qoderadapter.DetectBypass(configDir, q.Variant)
 	switch bypass.State {
 	case qoderadapter.BypassEnabled, qoderadapter.BypassHeadlessFastMode:
@@ -99,10 +112,6 @@ func (q *Qoder) Install(opts InstallOptions) error {
 	if err := qoderadapter.InstallHooks(settingsPath, q.Variant, opts.ExePath, opts.AxivowConfigPath, timeouts); err != nil {
 		return err
 	}
-	statePath := opts.ProductStatePath
-	if statePath == "" {
-		statePath = qoderadapter.StatePath(configDir)
-	}
 	hash := qoderadapter.ExpectedHooksHash(q.Variant, opts.ExePath, opts.AxivowConfigPath, timeouts)
 	if err := qoderadapter.WriteIntegrationState(statePath, qoderadapter.NewIntegrationState(opts.Home, hash, q.Variant)); err != nil {
 		return err
@@ -113,11 +122,63 @@ func (q *Qoder) Install(opts InstallOptions) error {
 	if opts.Home != "" && strings.HasPrefix(filepath.Clean(configDir), filepath.Clean(opts.Home)+string(os.PathSeparator)) {
 		chownToDirOwner(configDir, opts.Home)
 	}
+	q.setOutcome(InstallOutcome{Status: InstallStatusInstalled, Paths: []string{settingsPath}})
 	return nil
 }
 
-// Uninstall removes Axivow-owned hooks first, then the state file. It never
-// deletes settings.json or unrelated user entries.
+// LastInstallOutcome reports what the most recent Install actually wrote.
+func (q *Qoder) LastInstallOutcome() InstallOutcome {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	return q.outcome
+}
+
+func (q *Qoder) setOutcome(outcome InstallOutcome) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.outcome = outcome
+}
+
+// qoderInstalled 判断该变体是否已安装。CLI、真实 Hook 事件与用户自有的
+// settings.json 都是证据；缺失的文件或只含 Axivow 自有 hook 的文件都不是。
+func qoderInstalled(home string, v qoderadapter.Variant, settingsPath, statePath string) (bool, string) {
+	if path, _ := qoderadapter.BinaryPathForHome(home, v); path != "" {
+		return true, ""
+	}
+	if qoderadapter.HasHookEventEvidence(statePath) {
+		return true, ""
+	}
+	foreign, reason := qoderadapter.SettingsHasForeignContent(settingsPath, v)
+	if foreign || reason != "" {
+		// 无法确认归属时保守视为已安装：宁可少清理，也不能删除用户配置。
+		return true, reason
+	}
+	return false, "未发现 " + string(v.ProductID) + " CLI 或用户 settings.json"
+}
+
+// removeOwnedArtifacts 只移除 Axivow 自有的 Hook 与状态文件。settings.json
+// 本身的归属无法从内容反推（用户的注释与空组与 Axivow 写入不可区分），因此
+// 保留原文件；发现层不会把只含 Axivow 自有 hook 的文件当作产品证据。
+func (q *Qoder) removeOwnedArtifacts(settingsPath, statePath string) error {
+	var errs []error
+	// UninstallHooks 加锁时会创建父目录；文件不存在时直接跳过，避免为未安装
+	// 的产品留下空的配置目录。
+	if _, err := os.Stat(settingsPath); err == nil {
+		if err := qoderadapter.UninstallHooks(settingsPath, q.Variant); err != nil {
+			errs = append(errs, err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	if err := qoderadapter.RemoveIntegrationState(statePath); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// Uninstall removes Axivow-owned hooks first, then the state file, and deletes
+// settings.json only when it holds nothing but Axivow handlers. User entries,
+// comments and files with foreign content are never removed.
 func (q *Qoder) Uninstall(opts UninstallOptions) error {
 	settingsPath := opts.SettingsPath
 	if settingsPath == "" {
@@ -127,14 +188,7 @@ func (q *Qoder) Uninstall(opts UninstallOptions) error {
 	if statePath == "" {
 		statePath = qoderadapter.StatePath(filepath.Dir(settingsPath))
 	}
-	var errs []error
-	if err := qoderadapter.UninstallHooks(settingsPath, q.Variant); err != nil {
-		errs = append(errs, err)
-	}
-	if err := qoderadapter.RemoveIntegrationState(statePath); err != nil {
-		errs = append(errs, err)
-	}
-	return errors.Join(errs...)
+	return q.removeOwnedArtifacts(settingsPath, statePath)
 }
 
 func (q *Qoder) HandleHook(stdin io.Reader, stdout io.Writer, policy runtime.PolicySource, spoolPath, instanceID string) error {
