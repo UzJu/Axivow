@@ -44,6 +44,7 @@ import {
   assetVersionLabel,
   componentCount,
   countingNote,
+  endpointCoverageState,
   groupAgents,
   isProblemEndpointStatus,
   kindNames,
@@ -58,12 +59,13 @@ import {
 } from '@/components/AIInventory/model';
 import { loadCatalog } from '@/components/AIInventory/service';
 import { AssetRiskBadge } from '@/components/AssetRisk/AssetRiskBadge';
-import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
 import {
   aggregateAssetRisks,
   assetHasRiskSource,
   riskApplicableIDs,
 } from '@/components/AssetRisk/model';
+import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
+import { PageHeading } from '@/components/SecurityPage';
 import type { Endpoint } from '@/services/ant-design-pro/api';
 import {
   createScanJob,
@@ -738,6 +740,19 @@ export default function EndpointsPage() {
       ),
     },
     {
+      title: '采集覆盖',
+      width: 130,
+      render: (_, r) => {
+        const host = hosts.find((h) => h.endpoint.id === r.id);
+        const state = endpointCoverageState(host?.scopes);
+        if (state === 'unknown')
+          return <Typography.Text type="secondary">未上报</Typography.Text>;
+        if (state === 'partial')
+          return <Typography.Text type="warning">部分</Typography.Text>;
+        return <Typography.Text>完整</Typography.Text>;
+      },
+    },
+    {
       title: 'AI Agent',
       width: 320,
       render: (_, r) => {
@@ -948,12 +963,11 @@ export default function EndpointsPage() {
 
   return (
     <>
-      <div className="inventory-heading">
-        <Typography.Title level={3}>终端资产</Typography.Title>
-        <Typography.Text type="secondary">
-          从电脑终端追踪 AI Agent、扩展组件与运行证据
-        </Typography.Text>
-      </div>
+      <PageHeading
+        icon={<DesktopOutlined />}
+        title="终端资产"
+        subtitle="从电脑终端追踪 AI Agent、扩展组件与运行证据"
+      />
       <InventoryStats
         endpoints={hosts.length}
         agents={hostProductIds.length}
@@ -1027,7 +1041,7 @@ export default function EndpointsPage() {
         rowKey="id"
         search={false}
         pagination={{ pageSize: 10, showSizeChanger: true }}
-        scroll={{ x: 1960 }}
+        scroll={{ x: 2090 }}
         params={{ query, os, status, product }}
         columns={columns}
         onRow={(record) => ({
