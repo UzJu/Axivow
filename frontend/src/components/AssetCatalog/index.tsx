@@ -1,7 +1,8 @@
-import { SearchOutlined } from '@ant-design/icons';
+import { SafetyCertificateOutlined, SearchOutlined } from '@ant-design/icons';
 import { Link, request, useAccess } from '@umijs/max';
 import {
   Alert,
+  App,
   Button,
   Descriptions,
   Drawer,
@@ -22,11 +23,15 @@ import { SkillPreviewDrawer } from '@/components/AIInventory/skill-preview';
 import AssessmentCreateDrawer from '@/components/AssessmentCreateDrawer';
 import { AssetRiskBadge } from '@/components/AssetRisk/AssetRiskBadge';
 import AssetRiskPanel from '@/components/AssetRisk/AssetRiskPanel';
-import { aggregateAssetRisks, riskApplicableIDs } from '@/components/AssetRisk/model';
+import {
+  aggregateAssetRisks,
+  riskApplicableIDs,
+} from '@/components/AssetRisk/model';
 import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
 import type { Asset, AssetDetail, List } from '@/services/ant-design-pro/api';
 import { getAsset } from '@/services/ant-design-pro/api';
 import type { Run } from '@/services/axivow/assessments';
+import BatchAssessmentDrawer from './batch-drawer';
 
 type CatalogKind = 'skills' | 'mcp' | 'models';
 type CatalogAsset = Asset & { agent_product?: string };
@@ -64,6 +69,8 @@ function catalogName(asset: CatalogAsset): string {
 export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
   const config = configs[kind];
   const access = useAccess();
+  const { message } = App.useApp();
+  const selectable = config.assetType === 'skill' && access.canRunAssessments;
   const [scanAsset, setScanAsset] = useState<string>();
   const [created, setCreated] = useState<Run>();
   const [assets, setAssets] = useState<CatalogAsset[]>([]);
@@ -74,6 +81,13 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
+  const [batchOpen, setBatchOpen] = useState(false);
+
+  useEffect(() => {
+    setSelectedRowKeys([]);
+    setBatchOpen(false);
+  }, [config.assetType]);
 
   useEffect(() => {
     let active = true;
@@ -103,6 +117,12 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
       .toLowerCase()
       .includes(query.toLowerCase()),
   );
+  const allVisibleSelected =
+    visible.length > 0 &&
+    visible.every((asset) => selectedRowKeys.includes(asset.id));
+  const selectedTargets = assets
+    .filter((asset) => selectedRowKeys.includes(asset.id))
+    .map((asset) => ({ id: asset.id, name: catalogName(asset) }));
   const {
     summaries: riskSummaries,
     loading: riskLoading,
@@ -116,9 +136,7 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
       })),
     ),
   );
-  const riskIndex = new Map(
-    riskSummaries.map((item) => [item.asset_id, item]),
-  );
+  const riskIndex = new Map(riskSummaries.map((item) => [item.asset_id, item]));
 
   const openDetail = async (asset: CatalogAsset) => {
     setDetail(null);
@@ -152,12 +170,44 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
         onClose={() => setScanAsset(undefined)}
         onCreated={setCreated}
       />
+      <BatchAssessmentDrawer
+        open={batchOpen}
+        targets={selectedTargets}
+        onClose={() => setBatchOpen(false)}
+        onFinished={(summary) => {
+          const skipped = [
+            summary.skipped ? `跳过 ${summary.skipped} 个` : '',
+            summary.failed ? `失败 ${summary.failed} 个` : '',
+          ]
+            .filter(Boolean)
+            .join('，');
+          if (skipped) {
+            message.warning({
+              content: `批量检测已提交：成功 ${summary.created} 个，${skipped}`,
+              duration: 6,
+            });
+          } else {
+            message.success({
+              content: `批量检测已提交：成功创建 ${summary.created} 个任务`,
+              duration: 6,
+            });
+          }
+        }}
+      />
 
       <div className="inventory-heading">
         <Typography.Title level={3}>{config.title}</Typography.Title>
         <Typography.Text type="secondary">{config.description}</Typography.Text>
       </div>
-      <Space wrap className="inventory-filters">
+      <div
+        className="inventory-filters"
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: 12,
+        }}
+      >
         <Input
           aria-label={`搜索 ${config.title}`}
           prefix={<SearchOutlined />}
@@ -165,12 +215,47 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
           allowClear
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          style={{ width: 300 }}
+          style={{ width: 420, maxWidth: '100%' }}
         />
         <Typography.Text type="secondary" className="inventory-caption">
           {visible.length} 个资产
         </Typography.Text>
-      </Space>
+        {selectable && (
+          <Space size={8} style={{ marginLeft: 'auto' }}>
+            <Typography.Text type="secondary">
+              已选 {selectedRowKeys.length} 个
+            </Typography.Text>
+            <Button
+              size="small"
+              disabled={!visible.length || allVisibleSelected}
+              onClick={() =>
+                setSelectedRowKeys((keys) =>
+                  Array.from(
+                    new Set([...keys, ...visible.map((asset) => asset.id)]),
+                  ),
+                )
+              }
+            >
+              全选当前结果
+            </Button>
+            {selectedRowKeys.length > 0 && (
+              <Button size="small" onClick={() => setSelectedRowKeys([])}>
+                清空选择
+              </Button>
+            )}
+            {selectedRowKeys.length > 0 && (
+              <Button
+                type="primary"
+                size="small"
+                icon={<SafetyCertificateOutlined />}
+                onClick={() => setBatchOpen(true)}
+              >
+                批量检测（{selectedRowKeys.length}）
+              </Button>
+            )}
+          </Space>
+        )}
+      </div>
       {error && (
         <Typography.Paragraph type="danger">{error}</Typography.Paragraph>
       )}
@@ -192,8 +277,17 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
         loading={loading}
         rowKey="id"
         dataSource={visible}
+        rowSelection={
+          selectable
+            ? {
+                selectedRowKeys,
+                preserveSelectedRowKeys: true,
+                onChange: (keys) => setSelectedRowKeys(keys.map(String)),
+              }
+            : undefined
+        }
         pagination={{ pageSize: 20, hideOnSinglePage: true }}
-        scroll={{ x: 820 }}
+        scroll={{ x: 880 }}
         locale={{
           emptyText: `暂无 ${config.title} 资产；终端 Agent 上报后会出现在这里`,
         }}
