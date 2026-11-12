@@ -110,6 +110,72 @@ FROM gateway_policy_revisions WHERE organization_id = $1 ORDER BY id DESC LIMIT 
 	return rev, err
 }
 
+// MaxVersion returns the highest numeric revision version for the bound
+// organization (0 when there is none). Labels are not monotonic in id: the
+// 00083 dedupe migration renumbers older duplicate rows above the previous
+// maximum, so the publish baseline must be MAX(version), never the newest
+// row's label. A non-numeric label is reported instead of being guessed
+// around.
+func (p *PG) MaxVersion(ctx context.Context) (int, error) {
+	org, err := p.orgID()
+	if err != nil {
+		return 0, err
+	}
+	var nonNumeric, max int64
+	err = p.pool.QueryRow(ctx, `
+SELECT count(*) FILTER (WHERE version !~ '^[0-9]{1,18}$'),
+       COALESCE(MAX(CASE WHEN version ~ '^[0-9]{1,18}$' THEN version::bigint END), 0)
+FROM gateway_policy_revisions WHERE organization_id = $1`, org).Scan(&nonNumeric, &max)
+	if err != nil {
+		return 0, err
+	}
+	if nonNumeric > 0 {
+		return 0, fmt.Errorf("%w（组织 %s，%d 行）", ErrNonNumericRevisionVersion, org, nonNumeric)
+	}
+	return int(max), nil
+}
+
+// ListRevisions returns the newest revisions for the bound organization,
+// without raw bundle content or signatures.
+func (p *PG) ListRevisions(ctx context.Context, limit int) ([]RevisionSummary, error) {
+	org, err := p.orgID()
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := p.pool.Query(ctx, `SELECT id, version, created_at
+FROM gateway_policy_revisions WHERE organization_id = $1 ORDER BY id DESC LIMIT $2`, org, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]RevisionSummary, 0, limit)
+	for rows.Next() {
+		var rev RevisionSummary
+		if err := rows.Scan(&rev.ID, &rev.Version, &rev.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, rev)
+	}
+	return out, rows.Err()
+}
+
+// GetRevision loads one historical revision. The query is organization-scoped,
+// so a revision id owned by another organization resolves to pgx.ErrNoRows.
+func (p *PG) GetRevision(ctx context.Context, id int) (Revision, error) {
+	org, err := p.orgID()
+	if err != nil {
+		return Revision{}, err
+	}
+	var rev Revision
+	err = p.pool.QueryRow(ctx, `SELECT id, version, raw, signature, created_at
+FROM gateway_policy_revisions WHERE organization_id = $1 AND id = $2`, org, id).
+		Scan(&rev.ID, &rev.Version, &rev.Raw, &rev.Signature, &rev.CreatedAt)
+	return rev, err
+}
+
 func (p *PG) RecordAudit(ctx context.Context, ev audit.Event) error {
 	org, err := p.orgID()
 	if err != nil {
@@ -277,4 +343,18 @@ func (p *PG) GetCredential(ctx context.Context, providerID string) ([]byte, erro
 	err = p.pool.QueryRow(ctx,
 		`SELECT sealed FROM gateway_provider_credentials WHERE organization_id = $1 AND provider_id = $2`, org, providerID).Scan(&sealed)
 	return sealed, err
+}
+
+// CredentialExists reports whether the bound organization has a stored
+// credential for providerID.
+func (p *PG) CredentialExists(ctx context.Context, providerID string) (bool, error) {
+	org, err := p.orgID()
+	if err != nil {
+		return false, err
+	}
+	var exists bool
+	err = p.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM gateway_provider_credentials WHERE organization_id = $1 AND provider_id = $2)`,
+		org, providerID).Scan(&exists)
+	return exists, err
 }

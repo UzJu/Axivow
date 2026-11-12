@@ -90,6 +90,41 @@ BENCHTIME=100ms scripts/ci/gateway-bench.sh
 - 端到端对照（4KB 请求、真实 DeepSeek、8 rps）：网关 CPU 约 **4.93ms/请求 → 3.32ms/请求**；仍主要花在 33 条 DLP 规则扫描与上游 TLS/JSON 处理上。该数字来自不同进程运行，仅作趋势参考。
 
 
+## 容量限制与超时
+
+数据面最外层执行并发与请求体保护；`/livez`、`/readyz`、`/metrics` 不受并发上限和请求体上限约束，便于饱和时继续观测。
+
+| 配置 | 默认 | 作用与语义 |
+| --- | --- | --- |
+| `limits.maxConcurrentRequests` | 2000 | 全局在途请求上限。饱和返回 429 `server_busy`，不进入路由、鉴权、捕获或审计。 |
+| `limits.maxConcurrentStrict` | 32 | strict 路由整包缓冲并发上限。饱和时在写出任何响应字节前返回 503 `strict_capacity_exceeded`。 |
+| `limits.maxRequestBodyBytes` | 32MiB | 请求体上限。已知 `Content-Length` 超限在进入数据面前返回 413 `body_too_large`；chunked/未知长度体在读取超限时同样映射为 413。 |
+| `limits.maxInspectBodyBytes` | 2MiB | 请求方向 DLP 检查上限，必须不大于 `maxRequestBodyBytes`。 |
+| `limits.maxResponseBufferBytes` | 4MiB | 非流式 JSON 响应检查上限；`response` 规则生效时超限返回 502 `response_not_inspectable`，不再回放未检查输出。 |
+| `limits.maxStrictBufferBytes` | 8MiB | strict 路由整包缓冲上限，独立于 JSON 上限。 |
+| `limits.serverReadTimeout` | 30s | HTTP 单请求读取超时（含请求体），不约束响应写入。 |
+| `limits.serverIdleTimeout` | 120s | keep-alive 空闲连接回收。 |
+| `timeouts.upstreamIdle` | 120s | 上游 `http.Transport.IdleConnTimeout`。 |
+
+响应语义：
+
+- 429 `{"error":{"message":"server_busy","code":"server_busy"}}`，指标 `gateway_requests_total{route="server_busy",status="429"}`。
+- 413 `{"error":{"message":"body_too_large","code":"body_too_large"}}`，指标 `gateway_requests_total{route="body_too_large",status="413"}`。
+- 503 `{"error":{"message":"strict_capacity_exceeded","code":"strict_capacity_exceeded"}}`：strict 缓冲饱和，失败关闭，不回落为未检查输出。
+- 三种拒绝都是容量保护，不是 DLP 策略判定；请求在进入路由/鉴权/捕获/审计前结束，不会产生 `allow` 审计。若 `maxInspectBodyBytes` 等于 `maxRequestBodyBytes`，pipeline 读取超限时审计可能记录 `read_body_failed`，但客户端最终收到 413，不应把该审计动作理解为放行。
+- `WriteTimeout` 固定为 0，避免截断 SSE；容量拒绝发生在响应写出之前。
+
+超时说明：
+
+- `timeouts.upstreamDial`、`upstreamTLSHandshake`、`upstreamResponseHeader` 分别控制上游拨号、TLS 握手和响应头等待。
+- `timeouts.inspection` 当前只作为配置/文档值，未接入同步扫描：DLP 扫描不可中断，强加超时会造成半扫描或漏检，因此不伪造超时语义。
+- 多副本部署时并发上限按实例生效，集群总量约为配置值 × 副本数。
+
+调优建议：
+
+- 提高 `maxConcurrentRequests` 前先按 `maxRequestBodyBytes`、响应缓冲、trace/capture 队列估算内存；429 持续出现时结合 `/metrics` 的队列丢弃指标与上游延迟判断是扩容还是限流。
+- `maxConcurrentStrict` 增高会放大 strict 路由内存占用（每并发最多 `maxStrictBufferBytes`）；503 持续出现应优先检查上游慢响应和 strict 规则范围。
+
 ## 证书轮换
 
 替换证书与私钥文件后调用 `TLSReloader.Reload`（当前版本在下次启动时生效；热更新入口见 `server/tls.go`）。
@@ -160,6 +195,25 @@ openssl pkey -in configs/secrets/policy-signing-key.pem -pubout -out /etc/axivow
 
 4. `secrets.keyHMACFile` 必须指向与 Backend `policy_signing.key_file` 内容相同的文件（同一份密钥材料用于虚拟 Key 的 HMAC 校验）；不一致会导致所有虚拟 Key 校验失败。网关启动时校验该文件可读、权限 0600、非空，并在为 PEM ed25519 私钥时校对其公钥与 `bundlePublicKeyFile` 一致；任一项不满足即启动失败。
 5. 在控制台发布策略后，网关在 `pollInterval` 内拉取 `/api/v1/gateway/bundles`；响应带 `ETag` 与 `X-Axivow-Signature`，网关校验签名后才应用。
+
+## Bundle 版本、ETag 与 Revision
+
+- **版本恢复**：Backend 启动时（`app.RunAPI`）以及进程内首次发布前，会以当前组织 `MAX(version::bigint)` 作为基线（不是“最新一行”的 version：迁移 `00083` 会把历史重复行重编号到当时最大值之上，因此 id 与 version 不再单调，取最新行会与已有版本冲突），内存计数器提升到 `max(内存, 基线)`，下一次发布为 `基线+1`。版本允许空洞但严格递增；出现非数字 version 时启动/发布记录明确错误并使发布失败（500），不会猜测或复用版本。多副本同时首发仍可能竞争，最终由 `gateway_policy_revisions (organization_id, version)` 唯一索引拒绝重复版本。历史重复版本在迁移中保留全部 revision 行，仅把每组重复里较新的行重编号到该组织当时最大值之上，最旧行的标签保持不变。
+- **版本展示**：`GET /api/v1/gateway/policy/status` 在本进程尚未发布时显示最新一行的 version，发布后显示本次发布的 version；展示值不参与发布基线计算。
+- **ETag 是内容哈希**：`GET /api/v1/gateway/bundles` 的 `ETag` 为 `"<SHA-256(raw) hex>"`，与 version 解耦；`If-None-Match` 匹配同一哈希（支持逗号列表、`W/` 前缀与 `*`）才返回 304。只有 bundle 内容逐字节相同才会 304，版本号不变但内容变化时网关会重新拉取。`version` 字段仍用于展示与排查。
+- **Revision 列表**：`GET /api/v1/gateway/policy/revisions?limit=`（默认 20，上限 100）返回该组织最近 revision 的 `id`/`version`/`created_at`，不返回 `raw`/`signature`。不同组织互相不可见。
+- **回滚**：`POST /api/v1/gateway/policy/rollback`，body `{"revision_id": <列表中的 id>}`。Backend 读取历史 `raw`/`signature`，**保持原签名**写入一个新的 revision（新的 version 标签，raw 中的 bundle.version 仍是历史值），并把最新 revision 指向它；组织不匹配或 id 不存在返回 404。回滚后内存配置会被标记 dirty，因为当前控制台配置可能与回滚后的 bundle 不一致，需要重新发布策略才能收敛。
+
+```bash
+# 列出版本
+curl -fsS https://backend/api/v1/gateway/policy/revisions?limit=10 --cookie "<session>"
+# 回滚到指定 revision
+curl -fsS -X POST https://backend/api/v1/gateway/policy/rollback \
+  -H "X-CSRF-Token: <token>" --cookie "<session>" \
+  -d '{"revision_id":12}'
+```
+
+回滚后网关最迟在一个 `pollInterval`（默认 15s）内拉取到历史 Bundle；由于 ETag 是内容哈希，回滚到曾经服务过的内容会重新传输，而网关已持有完全相同内容时不会重复应用。
 
 ## Provider 凭证
 
@@ -281,10 +335,11 @@ Backend 配置项（`configs/backend.yaml`，严格 YAML 校验，未知字段�
 
 ## 回滚
 
-1. 控制面回滚到上一 revision 并发布。
+1. 控制面回滚：`GET /api/v1/gateway/policy/revisions` 找到目标 revision，再 `POST /api/v1/gateway/policy/rollback {"revision_id":<id>}`（保持历史签名，写入新 revision；详见上文“Bundle 版本、ETag 与 Revision”）。
 2. 等待网关轮询生效（默认 15s）。
-3. 验证 `/readyz` 与 `/metrics` 的配置版本。
-4. 紧急情况下切回直连（与 egress-control 的旁路开关一致）。
+3. 验证 `/readyz` 与 `/metrics` 的配置版本；回滚后的 `ETag` 为历史内容哈希，若网关已持有相同内容则不会重复传输。
+4. 回滚后控制台配置被标记 dirty；确认无误后重新发布一次使控制面配置与运行中 Bundle 收敛。
+5. 紧急情况下切回直连（与 egress-control 的旁路开关一致）。
 
 ## 敏感正文读取权限与审计
 

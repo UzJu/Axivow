@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -258,5 +259,136 @@ WHERE table_schema = $1 AND table_name = 'gateway_keys' AND column_name = 'organ
 	}
 	if !strings.Contains(string(raw), "IF NOT EXISTS") {
 		t.Fatal("迁移文件应使用幂等语法")
+	}
+}
+
+// TestGatewayRevisionVersionUniqueMigrationPG verifies 00083 renumbers
+// duplicate version labels (keeping every revision row and the earliest label)
+// and then enforces per-organization uniqueness.
+func TestGatewayRevisionVersionUniqueMigrationPG(t *testing.T) {
+	ctx := context.Background()
+	const schemaName = "gwadmin_revision_migration"
+	base, err := pgx.Connect(ctx, gatewayTestDSN)
+	if err != nil {
+		t.Skipf("跳过：PostgreSQL 测试库不可用: %v", err)
+	}
+	defer base.Close(ctx)
+	if err := base.Ping(ctx); err != nil {
+		t.Skipf("跳过：PostgreSQL 测试库不可用: %v", err)
+	}
+	for _, stmt := range []string{
+		`DROP SCHEMA IF EXISTS ` + schemaName + ` CASCADE`,
+		`CREATE SCHEMA ` + schemaName,
+	} {
+		if _, err := base.Exec(ctx, stmt); err != nil {
+			t.Fatalf("重置迁移测试 schema: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = base.Exec(context.Background(), `DROP SCHEMA IF EXISTS `+schemaName+` CASCADE`)
+	})
+
+	db, err := sql.Open("pgx", gatewayTestDSN+"&search_path="+schemaName)
+	if err != nil {
+		t.Fatalf("打开迁移测试连接: %v", err)
+	}
+	defer db.Close()
+
+	// State after 00082: per-organization revisions, but the old process-local
+	// counter left duplicate labels for organization A.
+	for _, stmt := range []string{
+		`CREATE TABLE gateway_policy_revisions (
+			organization_id uuid NOT NULL,
+			id         bigserial PRIMARY KEY,
+			version    text NOT NULL,
+			raw        bytea NOT NULL,
+			signature  bytea NOT NULL,
+			created_at timestamptz NOT NULL DEFAULT now()
+		)`,
+		`INSERT INTO gateway_policy_revisions (organization_id, version, raw, signature) VALUES
+			('` + testOrgA + `', '1', 'raw-a1', 'sig-a1'),
+			('` + testOrgA + `', '2', 'raw-a2', 'sig-a2'),
+			('` + testOrgA + `', '1', 'raw-a3', 'sig-a3'),
+			('` + testOrgB + `', '1', 'raw-b1', 'sig-b1')`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("初始化迁移前数据: %v\n%s", err, stmt)
+		}
+	}
+
+	dir := t.TempDir()
+	src := filepath.Join("..", "..", "..", "migrations", "00083_gateway_policy_revision_version_unique.sql")
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("读取迁移文件: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, filepath.Base(src)), raw, 0o644); err != nil {
+		t.Fatalf("复制迁移文件: %v", err)
+	}
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatalf("设置 goose dialect: %v", err)
+	}
+	if err := goose.Up(db, dir); err != nil {
+		t.Fatalf("执行迁移 00083: %v", err)
+	}
+
+	var indexCount int
+	if err := db.QueryRowContext(ctx, `
+SELECT count(*) FROM pg_indexes WHERE schemaname = $1 AND indexname = 'gateway_policy_revisions_org_version_uidx'`,
+		schemaName).Scan(&indexCount); err != nil || indexCount != 1 {
+		t.Fatalf("唯一索引缺失: count=%d err=%v", indexCount, err)
+	}
+
+	var total int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM gateway_policy_revisions`).Scan(&total); err != nil || total != 4 {
+		t.Fatalf("迁移不应删除 revision 行: total=%d err=%v", total, err)
+	}
+	rows, err := db.QueryContext(ctx,
+		`SELECT id, version FROM gateway_policy_revisions WHERE organization_id = $1 ORDER BY id`, testOrgA)
+	if err != nil {
+		t.Fatalf("查询组织 A revisions: %v", err)
+	}
+	defer rows.Close()
+	var versions []string
+	for rows.Next() {
+		var id int
+		var version string
+		if err := rows.Scan(&id, &version); err != nil {
+			t.Fatalf("扫描 revision: %v", err)
+		}
+		versions = append(versions, version)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("遍历 revisions: %v", err)
+	}
+	// The earliest duplicate keeps its original label; later duplicates are
+	// renumbered above the organization's previous maximum (2).
+	if !reflect.DeepEqual(versions, []string{"1", "2", "3"}) {
+		t.Fatalf("组织 A version 去重结果 = %v，期望 [1 2 3]", versions)
+	}
+	var orgBVersion string
+	if err := db.QueryRowContext(ctx,
+		`SELECT version FROM gateway_policy_revisions WHERE organization_id = $1`, testOrgB).Scan(&orgBVersion); err != nil || orgBVersion != "1" {
+		t.Fatalf("组织 B version = %q, %v", orgBVersion, err)
+	}
+
+	// New duplicates are rejected by the unique index.
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO gateway_policy_revisions (organization_id, version, raw, signature) VALUES ($1, '1', 'x', 'y')`,
+		testOrgA); err == nil {
+		t.Fatal("重复 version 应被唯一索引拒绝")
+	}
+
+	// Down and re-apply keep the migration usable.
+	if err := goose.Down(db, dir); err != nil {
+		t.Fatalf("回滚迁移 00083: %v", err)
+	}
+	if err := goose.Up(db, dir); err != nil {
+		t.Fatalf("重新执行迁移 00083: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `
+SELECT count(*) FROM pg_indexes WHERE schemaname = $1 AND indexname = 'gateway_policy_revisions_org_version_uidx'`,
+		schemaName).Scan(&indexCount); err != nil || indexCount != 1 {
+		t.Fatalf("重新升级后唯一索引缺失: count=%d err=%v", indexCount, err)
 	}
 }

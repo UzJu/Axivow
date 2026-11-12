@@ -349,7 +349,14 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 		}
 		return nil, false
 	}
-	opts := proxy.Options{Credential: credential}
+	opts := proxy.Options{
+		Credential: credential,
+		// Capacity limits are enforced before the strict branch buffers and
+		// before non-streaming JSON is read; both fail closed when saturated.
+		StrictMax: cfg.Limits.MaxStrictBufferBytes,
+		JSONMax:   cfg.Limits.MaxResponseBufferBytes,
+		StrictSem: make(chan struct{}, cfg.Limits.MaxConcurrentStrict),
+	}
 
 	if inspector != nil {
 		opts.InspectJSON = func(ctx context.Context, body []byte) ([]byte, bool, error) {
@@ -393,7 +400,6 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 				return proxy.OpenAISSERewriter(r, c, cfg.Limits.MaxSSEEventBytes)
 			}
 		}
-		opts.StrictMax = cfg.Limits.MaxStrictBufferBytes
 		opts.ResponsePolicy = inspector.Compiled().HasResponseRules("response")
 		opts.Strict = func(body []byte) ([]byte, bool, error) {
 			c := inspector.Compiled()
@@ -437,6 +443,11 @@ func buildHandler(cfg config.Config, dr *dynamicRouter, loader *policy.Loader, r
 	// traffic once the bundle is missing or older than ExpiresAt+maxStaleness,
 	// before routing, auth, capture or credential injection run.
 	gateway = server.PolicyGuard(loader, cfg.ControlPlane.MaxStaleness.Std(), cfg.FailureMode.Request, reg)(gateway)
+	// Capacity guards are outermost: an over-limit request is rejected before
+	// routing, auth, capture, credential injection or audit. Health and metrics
+	// are mounted on the mux below, outside these limits.
+	gateway = server.BodyLimit(cfg.Limits.MaxRequestBodyBytes, reg)(gateway)
+	gateway = server.ConcurrencyLimit(cfg.Limits.MaxConcurrentRequests, reg)(gateway)
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", reg.Handler())
 	mux.Handle("/", gateway)

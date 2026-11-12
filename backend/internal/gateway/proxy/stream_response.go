@@ -28,6 +28,15 @@ type Options struct {
 	// written; the returned body is ignored in that case.
 	Strict    func([]byte) (out []byte, blocked bool, err error)
 	StrictMax int64
+	// StrictSem bounds concurrent strict buffering (limits.maxConcurrentStrict).
+	// A full channel fails the response closed with 503
+	// strict_capacity_exceeded before any response byte is written. nil disables
+	// the limit.
+	StrictSem chan struct{}
+	// JSONMax bounds non-streaming JSON response inspection
+	// (limits.maxResponseBufferBytes). It does not affect StrictMax, which
+	// remains the strict-route buffering limit. <=0 means 4MiB.
+	JSONMax int64
 	// ResponsePolicy enables fail-closed response inspection. When true, a
 	// response that cannot be inspected (any Content-Encoding, oversized JSON,
 	// compressed SSE) fails with 502 response_not_inspectable instead of being

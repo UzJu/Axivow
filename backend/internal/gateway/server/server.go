@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,7 +17,14 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/metrics"
 )
 
-const shutdownTimeout = 60 * time.Second
+const (
+	shutdownTimeout   = 60 * time.Second
+	readHeaderTimeout = 10 * time.Second
+	// defaultReadTimeout/defaultIdleTimeout mirror the config defaults and keep
+	// directly constructed servers (tests, embedders) bounded as well.
+	defaultReadTimeout = 30 * time.Second
+	defaultIdleTimeout = 120 * time.Second
+)
 
 type Server struct {
 	cfg     config.Config
@@ -77,12 +85,7 @@ func (s *Server) Run(ctx context.Context) error {
 			GetCertificate: reloader.GetCertificate,
 		})
 	}
-	srv := &http.Server{
-		Handler:           s.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		// WriteTimeout is intentionally 0: SSE streams must not be cut off.
-		BaseContext: func(net.Listener) context.Context { return ctx },
-	}
+	srv := s.httpServer(ctx)
 
 	errCh := make(chan error, 1)
 	serve := s.serve
@@ -112,6 +115,83 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 		return err
 	}
+}
+
+// httpServer builds the HTTP server with the configured read and idle
+// timeouts. WriteTimeout stays 0: SSE streams must not be cut off.
+func (s *Server) httpServer(base context.Context) *http.Server {
+	readTimeout := s.cfg.Limits.ServerReadTimeout.Std()
+	if readTimeout <= 0 {
+		readTimeout = defaultReadTimeout
+	}
+	idleTimeout := s.cfg.Limits.ServerIdleTimeout.Std()
+	if idleTimeout <= 0 {
+		idleTimeout = defaultIdleTimeout
+	}
+	return &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		IdleTimeout:       idleTimeout,
+		BaseContext:       func(net.Listener) context.Context { return base },
+	}
+}
+
+// ConcurrencyLimit caps the number of data-plane requests in flight. Requests
+// beyond the limit are rejected with 429 server_busy before routing, auth,
+// capture or audit run. Health endpoints are mounted outside this middleware
+// so /livez and /readyz stay answerable under saturation.
+func ConcurrencyLimit(max int, reg *metrics.Registry) func(http.Handler) http.Handler {
+	if max <= 0 {
+		max = 2000
+	}
+	sem := make(chan struct{}, max)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			default:
+				if reg != nil {
+					reg.IncRequest("server_busy", http.StatusTooManyRequests)
+				}
+				writeJSONError(w, http.StatusTooManyRequests, "server_busy")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// BodyLimit rejects known oversized request bodies before anything else runs
+// and, for chunked/unknown-length bodies, makes reads fail with
+// *http.MaxBytesError past max so downstream code cannot treat truncation as a
+// clean body. The proxy maps that error to 413 body_too_large.
+func BodyLimit(max int64, reg *metrics.Registry) func(http.Handler) http.Handler {
+	if max <= 0 {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.ContentLength > max {
+				if reg != nil {
+					reg.IncRequest("body_too_large", http.StatusRequestEntityTooLarge)
+				}
+				writeJSONError(w, http.StatusRequestEntityTooLarge, "body_too_large")
+				return
+			}
+			if r.Body != nil && r.Body != http.NoBody {
+				r.Body = http.MaxBytesReader(w, r.Body, max)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func writeJSONError(w http.ResponseWriter, status int, code string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `{"error":{"message":%q,"code":%q}}`, code, code)
 }
 
 // StalenessSource reports whether traffic can still be served under the

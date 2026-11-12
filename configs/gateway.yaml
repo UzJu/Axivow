@@ -34,13 +34,25 @@ secrets:
   # controlPlane.bundlePublicKeyFile 不是同一把密钥时，网关启动失败。
   keyHMACFile: /etc/axivow/secrets/policy-signing-key.pem
 limits:
+  # 请求体上限；已知 Content-Length 超限在进入路由/鉴权前返回
+  # 413 {"error":{"message":"body_too_large","code":"body_too_large"}}。
   maxRequestBodyBytes: 33554432
+  # 请求方向 DLP 检查上限；必须不大于 maxRequestBodyBytes。
   maxInspectBodyBytes: 2097152
+  # 非流式 JSON 响应检查上限（超出时按 response 规则失败关闭为 502）。
   maxResponseBufferBytes: 4194304
+  # strict 路由整包缓冲上限；超出同样按 response 规则失败关闭为 502。
   maxStrictBufferBytes: 8388608
+  # strict 路由并发缓冲上限；饱和时在写出任何响应字节前返回
+  # 503 {"error":{"message":"strict_capacity_exceeded","code":"strict_capacity_exceeded"}}。
   maxConcurrentStrict: 32
   maxSSEEventBytes: 1048576
+  # 全局在途请求上限；超过返回 429 server_busy，不进入路由/鉴权/捕获/审计。
   maxConcurrentRequests: 2000
+  # HTTP server 单请求读取超时与 keep-alive 空闲超时。WriteTimeout 固定为 0，
+  # 避免截断 SSE；健康检查与 /metrics 不受并发上限约束。
+  serverReadTimeout: 30s
+  serverIdleTimeout: 120s
   # 每个虚拟 Key 的限额；0 表示不启用。多副本按实例分摊。
   defaultKeyRpm: 600
   defaultKeyTpm: 200000
@@ -48,7 +60,9 @@ timeouts:
   upstreamDial: 3s
   upstreamTLSHandshake: 5s
   upstreamResponseHeader: 120s
+  # 上游连接池空闲回收时间（http.Transport.IdleConnTimeout）。
   upstreamIdle: 120s
+  # 同步 DLP 扫描预算；当前为配置/文档值，未接入可中断的扫描超时。
   inspection: 80ms
 # 失败关闭策略（默认 closed）。当 Bundle 从未加载，或已超过
 # expiresAt + controlPlane.maxStaleness：

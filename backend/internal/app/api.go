@@ -187,6 +187,11 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	if err := gwStore.LoadKeys(ctx); err != nil {
 		logger.Warn("加载 Gateway 虚拟 Key 失败", "error", err)
 	}
+	// Resume the bundle version counter from the newest persisted revision so a
+	// restart never republishes a label the gateway may still have cached.
+	if err := gwStore.RestoreVersion(ctx); err != nil {
+		logger.Warn("恢复 Gateway Bundle 版本失败", "error", err)
+	}
 	// Captured gateway bodies, request logs and audit rows expire on a fixed
 	// schedule; the purge jobs run for the lifetime of the API process. Trace
 	// metadata is partitioned by day and keeps its own create/drop schedule.
