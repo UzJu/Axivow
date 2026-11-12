@@ -22,8 +22,8 @@ func resolveClaudeBinary(home string, lookPath func(string) (string, error)) (st
 	return adapterclaudecode.ResolveBinary(home, lookPath)
 }
 
-// discoverInstall 发现 Claude Code 安装资产：PATH 中的 CLI、Desktop 与 VS Code
-// 运行表面。只记录产品、版本、安装路径等证据，不读取认证数据库。只有找到实际
+// discoverInstall 发现 Claude Code 安装资产：PATH 中的 CLI、Desktop、VS Code
+// 系与 JetBrains 运行表面。只记录产品、版本、安装路径等证据，不读取认证数据库。只有找到实际
 // 安装证据的组件才产出资产；未安装、无证据或检查失败属于发现覆盖信息，不产出
 // 占位资产，仅由返回的 complete 表示是否能确认扫描完整性。
 func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool) {
@@ -89,6 +89,14 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 			// 不产生 unsupported 占位资产。
 		}
 	}
+
+	// JetBrains 表面需要枚举 <root>/<Product>/plugins/ 才能拿到插件目录，
+	// 无法用单一证据路径表达，因此单独扫描。
+	jetbrains, jetbrainsOK := discoverJetBrainsInstalls(opts)
+	assets = append(assets, jetbrains...)
+	if !jetbrainsOK {
+		complete = false
+	}
 	return assets, complete
 }
 
@@ -131,8 +139,9 @@ func parseVersionOutput(out string) string {
 	return line
 }
 
-// defaultSurfaceProbes 返回 Desktop 与 VS Code 的已知安装证据路径。
-// 这些路径只用于“可检测到的证据”，不代表全部可能的安装位置。
+// defaultSurfaceProbes 返回 Desktop 与 VS Code 系安装证据路径。
+// 这些路径只用于“可检测到的证据”，不代表全部可能的安装位置。VS Code 变体
+// 与 Cline 适配器保持一致：VS Code、Insiders、Cursor、Windsurf 与 VSCode OSS。
 func defaultSurfaceProbes(home string) []surfaceProbe {
 	return []surfaceProbe{
 		{
@@ -149,7 +158,9 @@ func defaultSurfaceProbes(home string) []surfaceProbe {
 			Patterns: []string{
 				filepath.Join(home, ".vscode", "extensions", "anthropic.claude-code-*"),
 				filepath.Join(home, ".vscode-insiders", "extensions", "anthropic.claude-code-*"),
+				filepath.Join(home, ".vscode-oss", "extensions", "anthropic.claude-code-*"),
 				filepath.Join(home, ".cursor", "extensions", "anthropic.claude-code-*"),
+				filepath.Join(home, ".windsurf", "extensions", "anthropic.claude-code-*"),
 			},
 		},
 	}

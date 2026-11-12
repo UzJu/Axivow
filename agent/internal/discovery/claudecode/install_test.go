@@ -165,6 +165,123 @@ func TestDiscoverySurfaceProbeErrorIsIncomplete(t *testing.T) {
 	}
 }
 
+// TestDiscoveryVSCodeVariantSurfaces 验证 VS Code 系各变体（含 Windsurf 与
+// VSCode OSS）中的 Claude Code 扩展都被识别为同一个 vs-code 运行表面。
+func TestDiscoveryVSCodeVariantSurfaces(t *testing.T) {
+	for _, variant := range []string{".vscode", ".vscode-insiders", ".cursor", ".windsurf", ".vscode-oss"} {
+		t.Run(variant, func(t *testing.T) {
+			home := t.TempDir()
+			ext := filepath.Join(home, variant, "extensions", "anthropic.claude-code-2.1.0")
+			if err := os.MkdirAll(ext, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			opts := testOptions(home)
+			opts.surfaceProbes = defaultSurfaceProbes(home)
+
+			snapshot := Discover(context.Background(), opts)
+			if !snapshot.Complete {
+				t.Fatal("存在扩展证据时应标记 complete")
+			}
+			a := findAsset(t, snapshot, inventory.AssetAgent, "claude:vs-code")
+			if a.SourcePath != ext {
+				t.Fatalf("vs-code 证据路径 = %q，期望 %q", a.SourcePath, ext)
+			}
+			if a.Metadata["surface"] != "vs-code" {
+				t.Fatalf("surface = %v，期望 vs-code", a.Metadata["surface"])
+			}
+			if a.AgentProduct != productID {
+				t.Fatalf("agent_product = %q", a.AgentProduct)
+			}
+		})
+	}
+}
+
+// TestJetBrainsRootsPerOS 验证三个平台的 JetBrains 用户数据根目录。
+func TestJetBrainsRootsPerOS(t *testing.T) {
+	home := t.TempDir()
+	cases := map[string]string{
+		"darwin":  "Library/Application Support/JetBrains",
+		"windows": "AppData/Roaming/JetBrains",
+		"linux":   ".local/share/JetBrains",
+	}
+	for goos, rel := range cases {
+		roots := jetbrainsRoots(home, goos)
+		if len(roots) != 1 || roots[0] != filepath.Join(home, filepath.FromSlash(rel)) {
+			t.Errorf("jetbrainsRoots(%s) = %#v，期望 %q", goos, roots, filepath.Join(home, filepath.FromSlash(rel)))
+		}
+	}
+}
+
+// TestDiscoveryJetBrainsPluginSurface 验证 JetBrains IDE 插件目录中名称含
+// claude 的条目被识别为 Agent 安装表面；目录名不含版本时标记 version_unparsed。
+func TestDiscoveryJetBrainsPluginSurface(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "AppData", "Roaming", "JetBrains")
+	pluginDir := filepath.Join(root, "IntelliJIdea2026.1", "plugins", "claude-code-jetbrains-plugin")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 无关插件与产品目录都不应产生资产。
+	if err := os.MkdirAll(filepath.Join(root, "IntelliJIdea2026.1", "plugins", "com.intellij.maven"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "PyCharm2026.1", "plugins", "other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := testOptions(home)
+	opts.jetbrainsRoots = []string{root}
+	snapshot := Discover(context.Background(), opts)
+	if !snapshot.Complete {
+		t.Fatal("JetBrains 插件目录可读时应标记 complete")
+	}
+	a := findAsset(t, snapshot, inventory.AssetAgent, "claude:jetbrains:IntelliJIdea2026.1/claude-code-jetbrains-plugin")
+	if a.AgentProduct != productID {
+		t.Fatalf("agent_product = %q，期望 %q", a.AgentProduct, productID)
+	}
+	if a.Metadata["surface"] != "jetbrains" {
+		t.Fatalf("surface = %v，期望 jetbrains", a.Metadata["surface"])
+	}
+	if a.SourcePath != pluginDir {
+		t.Fatalf("安装路径 = %q，期望 %q", a.SourcePath, pluginDir)
+	}
+	if a.PermissionState != inventory.PermissionObserved {
+		t.Fatalf("permission_state = %s，期望 observed", a.PermissionState)
+	}
+	if a.ProductVersion != "" {
+		t.Fatalf("无法从目录名解析版本时 product_version 应为空，实际 %q", a.ProductVersion)
+	}
+	if a.Metadata["version_unparsed"] != true {
+		t.Fatal("无法解析版本时应标记 version_unparsed")
+	}
+	for _, asset := range findAssets(snapshot, inventory.AssetAgent) {
+		if asset.Metadata["ide"] == "PyCharm2026.1" {
+			t.Fatalf("不含 claude 插件的产品不应产生资产：%#v", asset)
+		}
+	}
+}
+
+// TestDiscoveryJetBrainsPluginVersion 验证插件目录名中的版本被解析为
+// product_version，且不再标记 version_unparsed。
+func TestDiscoveryJetBrainsPluginVersion(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "Library", "Application Support", "JetBrains")
+	if err := os.MkdirAll(filepath.Join(root, "GoLand2026.1", "plugins", "claude-code-1.4.2", "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	opts := testOptions(home)
+	opts.jetbrainsRoots = []string{root}
+
+	snapshot := Discover(context.Background(), opts)
+	a := findAsset(t, snapshot, inventory.AssetAgent, "claude:jetbrains:GoLand2026.1/claude-code-1.4.2")
+	if a.ProductVersion != "1.4.2" {
+		t.Fatalf("product_version = %q，期望 1.4.2", a.ProductVersion)
+	}
+	if _, ok := a.Metadata["version_unparsed"]; ok {
+		t.Fatal("已解析版本时不应标记 version_unparsed")
+	}
+}
+
 // TestParseVersionOutput 验证版本输出解析的常见形式。
 func TestParseVersionOutput(t *testing.T) {
 	cases := map[string]string{

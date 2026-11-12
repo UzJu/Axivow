@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	adapterclaudecode "github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
@@ -22,8 +23,8 @@ func discoverSettings(opts Options) ([]inventory.Asset, bool) {
 		userSettings bool
 	}
 	sources := []source{
-		{filepath.Join(opts.Home, ".claude", "settings.json"), scopedScope("user-settings", opts.Home), true},
-		{filepath.Join(opts.Home, ".claude", "settings.local.json"), scopedScope("user-settings-local", opts.Home), true},
+		{filepath.Join(adapterclaudecode.ConfigDir(opts.Home), "settings.json"), scopedScope("user-settings", opts.Home), true},
+		{filepath.Join(adapterclaudecode.ConfigDir(opts.Home), "settings.local.json"), scopedScope("user-settings-local", opts.Home), true},
 	}
 	for _, ws := range opts.Workspaces {
 		sources = append(sources,

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
+	adapterclaudecode "github.com/UzJu/Axivow/agent/internal/adapter/claudecode"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -17,7 +18,7 @@ func discoverPrompts(opts Options) ([]inventory.Asset, bool) {
 		name  string
 	}
 	sources := []source{{
-		path:  filepath.Join(opts.Home, ".claude", "CLAUDE.md"),
+		path:  filepath.Join(adapterclaudecode.ConfigDir(opts.Home), "CLAUDE.md"),
 		scope: scopedScope("user-prompt", opts.Home),
 		key:   "prompt:CLAUDE.md",
 		name:  "CLAUDE.md",
@@ -50,7 +51,7 @@ func discoverPrompts(opts Options) ([]inventory.Asset, bool) {
 		}
 	}
 
-	legacy, ok := scanLegacyCommands(filepath.Join(opts.Home, ".claude", "commands"), scopedScope("legacy-commands", opts.Home))
+	legacy, ok := scanLegacyCommands(filepath.Join(adapterclaudecode.ConfigDir(opts.Home), "commands"), scopedScope("legacy-commands", opts.Home))
 	assets = append(assets, legacy...)
 	if !ok {
 		complete = false
