@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 )
 
 const (
@@ -170,21 +171,23 @@ func ResolveBinary(home string) (string, string) {
 // resolveHermesBinary 先查 PATH，再查常见安装位置。以机器服务身份运行（root）
 // 时 PATH 缺少用户级 bin 目录，因此仍按用户 home 逐项探测。
 func resolveHermesBinary(home string) (string, string) {
+	return resolveHermesBinaryForOS(home, runtime.GOOS)
+}
+
+// resolveHermesBinaryForOS 是 resolveHermesBinary 的可注入 goos 版本，测试用
+// 合成目录覆盖 Windows 安装，不读取宿主机真实安装。
+func resolveHermesBinaryForOS(home, goos string) (string, string) {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
 	if path, err := exec.LookPath("hermes"); err == nil && path != "" {
 		return path, ""
 	}
-	candidates := []string{
-		filepath.Join(home, ".local", "bin", "hermes"),
-		"/opt/homebrew/bin/hermes",
-		"/usr/local/bin/hermes",
-		"/usr/bin/hermes",
-	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return candidate, ""
+	for _, dir := range execpaths.BinDirs(home, goos) {
+		for _, candidate := range execpaths.Candidates(dir, "hermes", goos) {
+			if execpaths.IsExecutable(candidate, goos) {
+				return candidate, ""
+			}
 		}
 	}
 	return "", "未在 PATH 或用户目录中发现 Hermes CLI"

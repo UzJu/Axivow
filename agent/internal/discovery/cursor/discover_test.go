@@ -78,7 +78,7 @@ func TestDiscoverUserAndProjectAssets(t *testing.T) {
 	writeFile(t, filepath.Join(ws, ".cursor", "mcp.json"), `{"mcpServers":{"local":{"command":"uvx","args":["example-server"]}}}`)
 	writeFile(t, filepath.Join(ws, "AGENTS.md"), "# Project agents\n")
 
-	snap := Discover(context.Background(), Options{Home: home, Workspaces: []string{ws}, lookPath: noInstall(t), systemPaths: []string{}})
+	snap := Discover(context.Background(), Options{Home: home, Workspaces: []string{ws}, lookPath: noInstall(t), systemPaths: []string{}, binDirs: []string{}})
 	if snap.SourceScope != "cursor" {
 		t.Fatalf("SourceScope = %q", snap.SourceScope)
 	}
@@ -158,7 +158,7 @@ func TestDiscoverBrokenConfigsAreIncomplete(t *testing.T) {
 	writeFile(t, filepath.Join(home, ".cursor", "hooks.json"), `{"version":1,`)
 	writeFile(t, filepath.Join(home, ".cursor", "mcp.json"), `[not an object]`)
 
-	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t), systemPaths: []string{}})
+	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t), systemPaths: []string{}, binDirs: []string{}})
 	if snap.Complete {
 		t.Fatal("配置存在但无法解析时扫描不应 Complete")
 	}
@@ -178,7 +178,7 @@ func TestDiscoverExtensionWithoutManifestIsIncomplete(t *testing.T) {
 		t.Fatalf("创建扩展目录: %v", err)
 	}
 
-	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t), systemPaths: []string{}})
+	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t), systemPaths: []string{}, binDirs: []string{}})
 	if snap.Complete {
 		t.Fatal("扩展缺少清单时扫描不应 Complete")
 	}
@@ -190,7 +190,7 @@ func TestDiscoverExtensionWithoutManifestIsIncomplete(t *testing.T) {
 
 func TestDiscoverEmptyHomeIsComplete(t *testing.T) {
 	home := t.TempDir()
-	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t), systemPaths: []string{}})
+	snap := Discover(context.Background(), Options{Home: home, lookPath: noInstall(t), systemPaths: []string{}, binDirs: []string{}})
 	if !snap.Complete {
 		t.Fatal("空 home 属于成功的空发现")
 	}
@@ -210,6 +210,7 @@ func TestDiscoverInstallVersionOutcomes(t *testing.T) {
 			lookPath:    func(string) (string, error) { return fakeBinary, nil },
 			runVersion:  run,
 			systemPaths: []string{},
+			binDirs:     []string{},
 		}
 	}
 
@@ -251,4 +252,21 @@ func TestDiscoverInstallVersionOutcomes(t *testing.T) {
 			t.Fatalf("缺少 version_unparsed：%v", a.Metadata)
 		}
 	})
+}
+
+// TestResolveCursorBinaryFindsWindowsNPMShim 用合成 home 验证 Windows 全局 npm
+// 安装：守护进程 PATH 不含 %APPDATA%\npm，但 cursor-agent.cmd 必须仍被发现。
+func TestResolveCursorBinaryFindsWindowsNPMShim(t *testing.T) {
+	home := t.TempDir()
+	shim := filepath.Join(home, "AppData", "Roaming", "npm", "cursor-agent.cmd")
+	if err := os.MkdirAll(filepath.Dir(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shim, []byte("@echo off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := resolveCursorBinary(home, noInstall(t), nil, []string{}, "windows")
+	if err != nil || path != shim {
+		t.Fatalf("path = %q err = %v，期望 %q", path, err, shim)
+	}
 }

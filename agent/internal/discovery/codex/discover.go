@@ -13,10 +13,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"github.com/UzJu/Axivow/agent/internal/discovery/fsread"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
@@ -142,6 +144,12 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 // resolveCodexBinary first uses PATH, then user-local install locations. The
 // machine service runs as root, whose PATH lacks user-specific bin dirs.
 func resolveCodexBinary(home string, lookPath func(string) (string, error)) (string, error) {
+	return resolveCodexBinaryForOS(home, lookPath, runtime.GOOS)
+}
+
+// resolveCodexBinaryForOS 是 resolveCodexBinary 的可注入 goos 版本，测试用合成
+// 目录覆盖 Windows 安装，不读取宿主机真实安装。
+func resolveCodexBinaryForOS(home string, lookPath func(string) (string, error), goos string) (string, error) {
 	var checkErr error
 	if lookPath != nil {
 		if path, err := lookPath("codex"); err == nil && path != "" {
@@ -150,22 +158,15 @@ func resolveCodexBinary(home string, lookPath func(string) (string, error)) (str
 			checkErr = err
 		}
 	}
-	candidates := []string{
-		filepath.Join(home, ".local", "bin", "codex"),
-		filepath.Join(home, ".npm-global", "bin", "codex"),
-		filepath.Join(home, ".bun", "bin", "codex"),
-		filepath.Join(home, ".codex", "bin", "codex"),
-		"/opt/homebrew/bin/codex",
-		"/usr/local/bin/codex",
-		"/usr/bin/codex",
-	}
-	for _, candidate := range candidates {
-		info, err := os.Stat(candidate)
-		switch {
-		case err == nil && !info.IsDir() && info.Mode()&0o111 != 0:
-			return candidate, nil
-		case err != nil && !os.IsNotExist(err) && checkErr == nil:
-			checkErr = err
+	dirs := append(execpaths.BinDirs(home, goos), filepath.Join(home, ".codex", "bin"))
+	for _, dir := range dirs {
+		for _, candidate := range execpaths.Candidates(dir, "codex", goos) {
+			if execpaths.IsExecutable(candidate, goos) {
+				return candidate, nil
+			}
+			if _, err := os.Stat(candidate); err != nil && !os.IsNotExist(err) && checkErr == nil {
+				checkErr = err
+			}
 		}
 	}
 	if checkErr != nil {

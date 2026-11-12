@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
@@ -32,7 +34,7 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 	if systemPaths == nil {
 		systemPaths = defaultCursorSystemPaths
 	}
-	path, err := resolveCursorBinary(opts.Home, lookPath, systemPaths)
+	path, err := resolveCursorBinary(opts.Home, lookPath, opts.binDirs, systemPaths, runtime.GOOS)
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, true
@@ -61,7 +63,10 @@ func discoverInstall(ctx context.Context, opts Options) ([]inventory.Asset, bool
 	return []inventory.Asset{a}, true
 }
 
-func resolveCursorBinary(home string, lookPath func(string) (string, error), systemPaths []string) (string, error) {
+// resolveCursorBinary 先查 PATH，再遍历用户级 bin 目录（共享 execpaths）、
+// cursor 自己的 ~/.cursor/bin 与系统安装路径。binDirs 为 nil 时按 goos 生成
+// 平台默认目录，测试可传入非 nil 空切片隔离宿主机安装。
+func resolveCursorBinary(home string, lookPath func(string) (string, error), binDirs, systemPaths []string, goos string) (string, error) {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
@@ -73,17 +78,27 @@ func resolveCursorBinary(home string, lookPath func(string) (string, error), sys
 			checkErr = err
 		}
 	}
-	candidates := []string{
-		filepath.Join(home, ".local", "bin", "cursor-agent"),
-		filepath.Join(home, ".cursor", "bin", "cursor-agent"),
+	if binDirs == nil {
+		binDirs = execpaths.BinDirs(home, goos)
 	}
-	candidates = append(candidates, systemPaths...)
-	for _, candidate := range candidates {
-		info, err := os.Stat(candidate)
-		switch {
-		case err == nil && !info.IsDir() && info.Mode()&0o111 != 0:
+	dirs := make([]string, 0, len(binDirs)+1)
+	dirs = append(dirs, binDirs...)
+	dirs = append(dirs, filepath.Join(home, ".cursor", "bin"))
+	for _, dir := range dirs {
+		for _, candidate := range execpaths.Candidates(dir, "cursor-agent", goos) {
+			if execpaths.IsExecutable(candidate, goos) {
+				return candidate, nil
+			}
+			if _, err := os.Stat(candidate); err != nil && !os.IsNotExist(err) && checkErr == nil {
+				checkErr = err
+			}
+		}
+	}
+	for _, candidate := range systemPaths {
+		if execpaths.IsExecutable(candidate, goos) {
 			return candidate, nil
-		case err != nil && !os.IsNotExist(err) && checkErr == nil:
+		}
+		if _, err := os.Stat(candidate); err != nil && !os.IsNotExist(err) && checkErr == nil {
 			checkErr = err
 		}
 	}
