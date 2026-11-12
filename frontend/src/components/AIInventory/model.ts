@@ -603,14 +603,23 @@ export type GroupInstallState =
  * Install evidence state for one product group. Only an Agent asset with
  * observed install evidence counts as installed; configuration, hook and
  * usage-trace assets alone mean the product was not detected as installed.
- * `install-unreadable` covers products whose evidence exists but could not be
- * read, which is neither "installed" nor "absent".
+ * `install-unreadable` covers products whose Agent install evidence exists but
+ * could not be read (permission_denied / unsupported), which is neither
+ * "installed" nor "absent". Coverage gaps from other asset types, or a
+ * `not_found` Agent scan, are not unreadable evidence and must not change the
+ * state implied by the installations.
  */
 export function groupInstallState(group: AgentGroup): GroupInstallState {
   if (group.installations.length > 0) {
     return group.versions.length ? 'installed' : 'version-unknown';
   }
-  if (group.coverage.length > 0) return 'install-unreadable';
+  const unreadable = group.coverage.some(
+    (asset) =>
+      asset.asset_type === 'agent' &&
+      (asset.permission_state === 'permission_denied' ||
+        asset.permission_state === 'unsupported'),
+  );
+  if (unreadable) return 'install-unreadable';
   return 'config-only';
 }
 
@@ -662,6 +671,33 @@ export function endpointCoverageState(
 ): EndpointCoverageState {
   if (!scopes || scopes.length === 0) return 'unknown';
   return scopes.some((scope) => !scope.complete) ? 'partial' : 'complete';
+}
+
+export type EndpointCoverageOverview = {
+  incomplete: number;
+  total: number;
+  firstReason: string;
+};
+
+/**
+ * Explain a partial coverage state: how many scanned roots are incomplete and
+ * why. The first reported reason is shown verbatim; an incomplete scope with
+ * no reason still counts and falls back to an explicit placeholder.
+ */
+export function endpointCoverageOverview(
+  scopes: DiscoveryScope[] | undefined,
+): EndpointCoverageOverview {
+  const all = scopes ?? [];
+  const incompleteScopes = all.filter((scope) => !scope.complete);
+  const firstReason =
+    incompleteScopes
+      .map((scope) => scope.reason?.trim())
+      .find((reason): reason is string => Boolean(reason)) || '未报告原因';
+  return {
+    incomplete: incompleteScopes.length,
+    total: all.length,
+    firstReason,
+  };
 }
 
 export type CatalogEndpoint = {

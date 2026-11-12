@@ -67,8 +67,8 @@ func TestClineInstallRemovesOwnedHooksWhenProductGone(t *testing.T) {
 	if err := a.Install(opts); err != nil {
 		t.Fatalf("再次 Install: %v", err)
 	}
-	if got := a.LastInstallOutcome(); got.Status != InstallStatusSkipped {
-		t.Fatalf("产品已移除时应 skipped，得到 %+v", got)
+	if got := a.LastInstallOutcome(); got.Status != InstallStatusSkipped || !strings.Contains(got.Reason, "已清理 Axivow 自有 Hook") {
+		t.Fatalf("产品已移除时应 skipped 且说明已清理，得到 %+v", got)
 	}
 	if entries, err := os.ReadDir(paths.SettingsPath); err == nil && len(entries) != 0 {
 		t.Fatalf("产品移除后应清理自有 Hook，仍剩 %d 个文件", len(entries))
@@ -127,8 +127,8 @@ func TestQoderInstallRemovesOwnedHooksForAbsentProduct(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
-	if got := a.LastInstallOutcome(); got.Status != InstallStatusSkipped {
-		t.Fatalf("产品不存在时应 skipped，得到 %+v", got)
+	if got := a.LastInstallOutcome(); got.Status != InstallStatusSkipped || !strings.Contains(got.Reason, "已清理 Axivow 自有 Hook") {
+		t.Fatalf("产品不存在时应 skipped 且说明已清理，得到 %+v", got)
 	}
 	data, err := os.ReadFile(settings)
 	if err != nil {

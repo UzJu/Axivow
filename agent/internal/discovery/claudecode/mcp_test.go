@@ -10,6 +10,26 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 )
 
+// TestMCPUserServersFollowConfigDir 验证 CLAUDE_CONFIG_DIR 自定义配置目录时，
+// 用户级 MCP server 从该目录下的 .claude.json 读取（Claude Code 会随配置目录
+// 移动 .claude.json），而不是固定的 ~/.claude.json。
+func TestMCPUserServersFollowConfigDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	configDir := filepath.Join(home, "custom-claude")
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	writeFixture(t, filepath.Join(configDir, ".claude.json"), `{
+  "mcpServers": {"srv": {"type": "stdio", "command": "npx"}}
+}`)
+
+	snapshot := Discover(context.Background(), testOptions(home))
+	server := findAsset(t, snapshot, inventory.AssetMCPServer, "mcp:srv")
+	if got := filepath.Dir(server.SourcePath); got != configDir {
+		t.Fatalf("MCP 来源目录 = %q，期望自定义配置目录 %q", got, configDir)
+	}
+}
+
 // TestMCPArgsRedaction 验证 MCP 启动参数中的凭证被脱敏，env/header 只记录键名。
 func TestMCPArgsRedaction(t *testing.T) {
 	home := t.TempDir()

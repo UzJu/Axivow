@@ -57,3 +57,33 @@ func TestConfigDirTrimsEnvWhitespace(t *testing.T) {
 		t.Fatalf("ConfigDir = %q，期望去除空白后的 %q", got, custom)
 	}
 }
+
+func TestConfigJSONPathDefaultsToHomeRoot(t *testing.T) {
+	home := t.TempDir()
+	setCurrentUserHome(t, home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	want := filepath.Join(home, ".claude.json")
+	if got := ConfigJSONPath(home); got != want {
+		t.Fatalf("ConfigJSONPath = %q，期望默认 home 根目录 %q", got, want)
+	}
+}
+
+func TestConfigJSONPathMovesWithConfigDir(t *testing.T) {
+	home := t.TempDir()
+	setCurrentUserHome(t, home)
+	custom := filepath.Join(home, "custom-claude")
+	t.Setenv("CLAUDE_CONFIG_DIR", custom)
+	want := filepath.Join(custom, ".claude.json")
+	if got := ConfigJSONPath(home); got != want {
+		t.Fatalf("ConfigJSONPath = %q，期望随配置目录移动 %q", got, want)
+	}
+}
+
+func TestConfigJSONPathIgnoresEnvForOtherUsers(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "/tmp/other-user-claude")
+	other := t.TempDir()
+	want := filepath.Join(other, ".claude.json")
+	if got := ConfigJSONPath(other); got != want {
+		t.Fatalf("其他用户 home 不应读取当前进程环境：%q", got)
+	}
+}

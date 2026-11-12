@@ -118,7 +118,7 @@ func versionFromPathForOS(path, reason string, v Variant, goos string) (string, 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
 	defer cancel()
-	out, err := versionCommand(ctx, path, goos).Output()
+	out, err := execpaths.VersionCommand(ctx, path, goos).Output()
 	if err != nil {
 		return "", "无法执行 " + v.id() + " --version（未安装或不在 PATH）"
 	}
@@ -133,22 +133,6 @@ func versionFromPathForOS(path, reason string, v Variant, goos string) (string, 
 		return "", v.id() + " --version 输出为空"
 	}
 	return "", v.id() + " --version 输出中没有版本号"
-}
-
-// versionCommand 返回运行 `<cli> --version` 的命令。Windows 上 npm 全局安装
-// 只提供 .cmd/.bat shim，直接 exec 会失败，必须经命令解释器执行。
-func versionCommand(ctx context.Context, path, goos string) *exec.Cmd {
-	if goos == "windows" {
-		switch strings.ToLower(filepath.Ext(path)) {
-		case ".cmd", ".bat":
-			shell := os.Getenv("ComSpec")
-			if strings.TrimSpace(shell) == "" {
-				shell = "cmd.exe"
-			}
-			return exec.CommandContext(ctx, shell, "/c", path, "--version")
-		}
-	}
-	return exec.CommandContext(ctx, path, "--version")
 }
 
 // BinaryPathForHome resolves one variant's CLI path for a user home. It is

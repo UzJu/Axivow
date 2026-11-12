@@ -185,7 +185,7 @@ func runCodexVersion(ctx context.Context, opts Options, path string) (string, er
 	}
 	cctx, cancel := context.WithTimeout(ctx, versionTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, path, "--version").Output()
+	out, err := execpaths.VersionCommand(cctx, path, runtime.GOOS).Output()
 	if err != nil {
 		return "", fmt.Errorf("执行 codex --version 失败：%w", err)
 	}

@@ -6,9 +6,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/UzJu/Axivow/agent/internal/discovery/execpaths"
 )
 
 const (
@@ -99,7 +102,7 @@ func resolveKiloBinaries(binaryPath string) ([]string, []string) {
 // detectVersionFrom runs one binary with --version and parses its output.
 func detectVersionFrom(ctx context.Context, path string) (string, string) {
 	name := filepath.Base(path)
-	out, err := exec.CommandContext(ctx, path, "--version").Output()
+	out, err := execpaths.VersionCommand(ctx, path, runtime.GOOS).Output()
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return "", "执行 " + name + " --version 超时"

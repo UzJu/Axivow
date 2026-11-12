@@ -44,6 +44,7 @@ import {
   assetVersionLabel,
   componentCount,
   countingNote,
+  endpointCoverageOverview,
   endpointCoverageState,
   groupAgents,
   isProblemEndpointStatus,
@@ -747,8 +748,16 @@ export default function EndpointsPage() {
         const state = endpointCoverageState(host?.scopes);
         if (state === 'unknown')
           return <Typography.Text type="secondary">未上报</Typography.Text>;
-        if (state === 'partial')
-          return <Typography.Text type="warning">部分</Typography.Text>;
+        if (state === 'partial') {
+          const overview = endpointCoverageOverview(host?.scopes);
+          return (
+            <Tooltip
+              title={`${overview.incomplete}/${overview.total} 个范围未完成：${overview.firstReason}`}
+            >
+              <Typography.Text type="warning">部分</Typography.Text>
+            </Tooltip>
+          );
+        }
         return <Typography.Text>完整</Typography.Text>;
       },
     },

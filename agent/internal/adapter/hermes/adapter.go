@@ -125,7 +125,7 @@ func DetectVersionAt(path string) (string, string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").CombinedOutput()
+	out, err := execpaths.VersionCommand(ctx, path, runtime.GOOS).CombinedOutput()
 	if err != nil {
 		return "", versionFailureReason(ctx, path, err, out)
 	}

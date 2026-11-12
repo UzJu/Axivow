@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	goruntime "runtime"
-	"strings"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/adapter"
@@ -46,17 +45,13 @@ const (
 
 // SettingsPath returns the user-level Claude Code settings file for home.
 // CLAUDE_CONFIG_DIR follows Claude Code's own configuration-directory contract:
-// when set it replaces ~/.claude for settings, history and plugins. This is not
-// Axivow business configuration, so it is the only environment variable read.
+// when set for the current user it replaces ~/.claude for settings, history and
+// plugins. Reading another user's home must not adopt the daemon's env, so the
+// env is resolved through ConfigDir. This is not Axivow business configuration,
+// so it is the only environment variable read.
 // An empty home falls back to the current user's home directory.
 func SettingsPath(home string) string {
-	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
-		return filepath.Join(dir, "settings.json")
-	}
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	return filepath.Join(home, ".claude", "settings.json")
+	return filepath.Join(ConfigDir(home), "settings.json")
 }
 
 // ClaudeInstanceID is a stable identifier for the Claude Code installation in

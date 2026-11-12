@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EndpointAsset } from '@/pages/endpoints/service';
 import {
+  endpointCoverageOverview,
   endpointCoverageState,
   groupAgents,
   groupComponentCount,
@@ -127,6 +128,29 @@ describe('install evidence state', () => {
       'install-unreadable',
     );
   });
+
+  it('does not treat an agent not_found coverage gap as unreadable', () => {
+    const product = groupAgents(
+      [],
+      [asset({ asset_id: 'c1', permission_state: 'not_found' })],
+    ).find((group) => group.id === 'claude-code');
+    expect(product ? groupInstallState(product) : '').toBe('config-only');
+  });
+
+  it('does not treat non-agent coverage gaps as install evidence', () => {
+    const product = groupAgents(
+      [],
+      [
+        asset({
+          asset_id: 'c1',
+          asset_type: 'prompt',
+          permission_state: 'permission_denied',
+          source_key: 'prompt:AGENTS.md',
+        }),
+      ],
+    ).find((group) => group.id === 'claude-code');
+    expect(product ? groupInstallState(product) : '').toBe('config-only');
+  });
 });
 
 describe('endpoint coverage state', () => {
@@ -177,5 +201,50 @@ describe('endpoint coverage state', () => {
         },
       ]),
     ).toBe('complete');
+  });
+
+  it('explains how many scopes are incomplete and why', () => {
+    const scopes = [
+      {
+        agent_product: 'cline',
+        scope_key: 'home:C:\\Users\\a',
+        kind: 'home',
+        path: 'C:\\Users\\a',
+        complete: false,
+        asset_count: 0,
+        reason: '不可读来源：permission_denied AppData/Roaming/Code',
+        observed_at: '',
+      },
+      {
+        agent_product: 'cline',
+        scope_key: 'project:C:\\repo',
+        kind: 'project',
+        path: 'C:\\repo',
+        complete: true,
+        asset_count: 2,
+        reason: '',
+        observed_at: '',
+      },
+      {
+        agent_product: 'cline',
+        scope_key: 'project:D:\\other',
+        kind: 'project',
+        path: 'D:\\other',
+        complete: false,
+        asset_count: 0,
+        reason: '',
+        observed_at: '',
+      },
+    ];
+    expect(endpointCoverageOverview(scopes)).toEqual({
+      incomplete: 2,
+      total: 3,
+      firstReason: '不可读来源：permission_denied AppData/Roaming/Code',
+    });
+    expect(endpointCoverageOverview(undefined)).toEqual({
+      incomplete: 0,
+      total: 0,
+      firstReason: '未报告原因',
+    });
   });
 });
