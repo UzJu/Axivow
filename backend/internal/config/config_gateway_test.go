@@ -225,3 +225,71 @@ func TestGatewayScopedTokenRejectsUnknownField(t *testing.T) {
 		t.Fatalf("未知字段应启动失败，得到 %v", err)
 	}
 }
+
+// writeGatewayConfigWithPreviousKEK writes a valid backend config whose gateway
+// section configures both a current and a previous KEK file.
+func writeGatewayConfigWithPreviousKEK(t *testing.T) (string, string) {
+	t.Helper()
+	body := strings.Replace(gatewayScopedTokenYAML, `  ingest_token_file: "ingest-token"
+`, `  ingest_token_file: "ingest-token"
+  kek_file: "current-kek"
+  previous_kek_file: "previous-kek"
+`, 1)
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"db-password":      "db-secret",
+		"main-token":       "main-token-value",
+		"bundle-token":     "bundle-token-value",
+		"credential-token": "credential-token-value",
+		"ingest-token":     "ingest-token-value",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "backend.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, dir
+}
+
+func TestGatewayPreviousKEKFileResolves(t *testing.T) {
+	path, dir := writeGatewayConfigWithPreviousKEK(t)
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Gateway.KEKPath != filepath.Join(dir, "current-kek") {
+		t.Fatalf("kek_file 路径 = %q", c.Gateway.KEKPath)
+	}
+	if c.Gateway.PreviousKEKPath != filepath.Join(dir, "previous-kek") {
+		t.Fatalf("previous_kek_file 路径 = %q", c.Gateway.PreviousKEKPath)
+	}
+}
+
+func TestGatewayPreviousKEKFileOptional(t *testing.T) {
+	path, _ := writeGatewayConfigFixture(t)
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Gateway.PreviousKEKFile != "" || c.Gateway.PreviousKEKPath != "" {
+		t.Fatalf("未配置时 previous KEK 应为空: %+v", c.Gateway)
+	}
+}
+
+func TestGatewayPreviousKEKRejectsUnknownField(t *testing.T) {
+	body := strings.Replace(gatewayScopedTokenYAML, "  ingest_token_file:", "  previous_kek_files: \"x\"\n  ingest_token_file:", 1)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "db-password"), []byte("db-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "backend.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "previous_kek_files") {
+		t.Fatalf("未知字段应启动失败，得到 %v", err)
+	}
+}

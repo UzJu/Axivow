@@ -26,6 +26,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/gateway/policy"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
+	"github.com/UzJu/Axivow/backend/internal/gateway/upstream"
 )
 
 type Revision struct {
@@ -84,8 +85,13 @@ type Store struct {
 	credentialToken []byte
 	ingestToken     []byte
 	kek             []byte
+	previousKEKs    [][]byte
 	creds           CredentialStore
 	policySrc       func(context.Context) ([]dlp.Detector, []inspect.Rule, error)
+	// ledger mirrors control-plane and sensitive-read audit events into the
+	// platform audit ledger (hash chain). Request-path ingest audits never use
+	// it; nil means "not configured".
+	ledger LedgerAppender
 }
 
 // Signer signs policy bundle revisions (identity.PolicySigner satisfies it).
@@ -245,8 +251,37 @@ func (s *Store) SetCredentialStore(c CredentialStore) {
 	s.applyOrganization(c)
 }
 
-// SetKEK enables envelope encryption for provider credentials.
-func (s *Store) SetKEK(kek []byte) { s.kek = kek }
+// SetKEK enables envelope encryption for provider credentials. The same key
+// seals and opens every record. Use SetKEKs when a previous KEK must still
+// open ciphertext written before a rotation.
+func (s *Store) SetKEK(kek []byte) {
+	s.kek = kek
+	s.previousKEKs = nil
+}
+
+// SetKEKs installs the current KEK used for sealing and optional previous KEKs
+// used only for opening records written before a rotation. Open attempts the
+// current key first, then each previous key in order. New writes never use a
+// previous key.
+func (s *Store) SetKEKs(current []byte, previous ...[]byte) {
+	s.kek = current
+	s.previousKEKs = append([][]byte(nil), previous...)
+}
+
+// openSealed decrypts a sealed record with the current KEK first, then each
+// previous KEK. Individual attempt errors are deliberately discarded so the
+// caller cannot distinguish an unknown KEK from a mismatched AAD.
+func (s *Store) openSealed(sealed, aad []byte) ([]byte, error) {
+	if plain, err := upstream.OpenWithAAD(s.kek, sealed, aad); err == nil {
+		return plain, nil
+	}
+	for _, previous := range s.previousKEKs {
+		if plain, err := upstream.OpenWithAAD(previous, sealed, aad); err == nil {
+			return plain, nil
+		}
+	}
+	return nil, errors.New("凭证解密失败")
+}
 
 // SetOrganizationID binds ingested data to the deployment organization and
 // forwards it to every registered persistence adapter. Adapters that do not
@@ -594,6 +629,67 @@ func (s *Store) recordAuditEvent(ctx context.Context, ev audit.Event) {
 		return
 	}
 	s.RecordAudit(ev)
+}
+
+// Control-plane audit action names. They are stable identifiers written to both
+// gateway_audit and the platform audit ledger. Sensitive-read actions keep the
+// names the read handlers already used.
+const (
+	ActionKeyCreate        = "gateway.key.create"
+	ActionKeyDisable       = "gateway.key.disable"
+	ActionPolicyPublish    = "gateway.policy.publish"
+	ActionPolicyRollback   = "gateway.policy.rollback"
+	ActionRequestLogRead   = "request_log_read"
+	ActionTraceContentRead = "trace_content_read"
+)
+
+// Control audit outcomes reported to the ledger appender.
+const (
+	ControlOutcomeSucceeded = "succeeded"
+	ControlOutcomeDenied    = "denied"
+)
+
+// ControlAuditEvent is one control-plane audit record. Event is also written to
+// gateway_audit; the remaining fields carry metadata that table has no column
+// for (bundle version, rollback source, denial reason) instead of smuggling it
+// into unrelated gateway event fields. The record only holds identifiers and
+// versions: request bodies, credentials and key secrets must never be added.
+type ControlAuditEvent struct {
+	Event            audit.Event
+	Outcome          string
+	Reason           string
+	Version          string
+	SourceRevisionID int
+}
+
+// LedgerAppender appends one control-plane audit event to the platform audit
+// ledger. It is best-effort: the caller logs a failure but never fails the
+// audited operation after the gateway_audit row was written.
+type LedgerAppender func(ctx context.Context, ev ControlAuditEvent) error
+
+// SetLedgerAppender installs the platform audit-ledger writer. It must be
+// called before the handler serves requests; the zero value disables mirroring.
+func (s *Store) SetLedgerAppender(fn LedgerAppender) { s.ledger = fn }
+
+// recordControlAudit writes a control-plane audit event to gateway_audit and
+// then mirrors it into the platform ledger. Both writes are best-effort: a
+// failure is logged and never blocks the control action, matching the existing
+// gateway audit path.
+func (s *Store) recordControlAudit(ctx context.Context, ev ControlAuditEvent) {
+	s.recordAuditEvent(ctx, ev.Event)
+	s.appendLedgerAudit(ctx, ev)
+}
+
+// appendLedgerAudit copies one audit event to the platform ledger when an
+// appender is configured. The gateway_audit row is the primary record; a ledger
+// failure is observable in the log and must not fail the operation.
+func (s *Store) appendLedgerAudit(ctx context.Context, ev ControlAuditEvent) {
+	if s.ledger == nil {
+		return
+	}
+	if err := s.ledger(ctx, ev); err != nil {
+		slog.Warn("gateway audit ledger append failed", "action", ev.Event.Action, "error", err)
+	}
 }
 
 func (s *Store) QueryAudit(decision string, from, to time.Time, limit int) []audit.Event {

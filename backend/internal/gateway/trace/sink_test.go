@@ -3,6 +3,7 @@ package trace
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -59,4 +60,17 @@ func TestAsyncSinkSurvivesWriterError(t *testing.T) {
 	go s.Run(ctx)
 	s.Write(Trace{ID: "a"})
 	<-ctx.Done()
+}
+
+func TestAsyncSinkDropsWhenByteBudgetExceeded(t *testing.T) {
+	s := NewAsyncSink(&fakeWriter{}, 10, nil)
+	s.maxBytes = 2048
+	body := strings.Repeat("x", 1000)
+	first := Trace{ID: "a", Content: &CapturedContent{Request: []byte(body)}}
+	second := Trace{ID: "b", Content: &CapturedContent{Request: []byte(body)}}
+	s.Write(first)
+	s.Write(second)
+	if s.Dropped() != 1 {
+		t.Fatalf("want second trace dropped by byte budget, got dropped=%d queued=%d", s.Dropped(), s.queuedBytes.Load())
+	}
 }

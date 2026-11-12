@@ -167,6 +167,12 @@ type GatewayControl struct {
 	// captured gateway trace bodies. Without it, bodies are never persisted.
 	KEKFile string `yaml:"kek_file"`
 	KEKPath string `yaml:"-"`
+	// PreviousKEKFile optionally holds the KEK used before a rotation. It only
+	// opens ciphertext written with the old key; new writes always use
+	// KEKFile. Empty or omitted means no rotation is in progress, preserving
+	// the single-key behavior.
+	PreviousKEKFile string `yaml:"previous_kek_file"`
+	PreviousKEKPath string `yaml:"-"`
 	// TraceContentRetentionDays bounds how long captured (redacted, encrypted)
 	// gateway trace bodies are kept. Zero means the default; the API purges
 	// expired rows hourly.
@@ -456,6 +462,9 @@ func Load(path string) (Config, error) {
 			kekPath = filepath.Join(filepath.Dir(path), kekPath)
 		}
 		cfg.Gateway.KEKPath = filepath.Clean(kekPath)
+	}
+	if cfg.Gateway.PreviousKEKFile != "" {
+		cfg.Gateway.PreviousKEKPath = resolvePath(filepath.Dir(path), cfg.Gateway.PreviousKEKFile)
 	}
 	if cfg.AgentReleases.Dir != "" {
 		relDir := cfg.AgentReleases.Dir

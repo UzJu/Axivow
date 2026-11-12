@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/inspect"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
@@ -125,7 +126,7 @@ func (s *sseRewriter) Read(p []byte) (int, error) {
 				}
 				return 0, io.EOF
 			}
-			println("SSE READERR", err.Error())
+			slog.Warn("gateway SSE read error", "error", err)
 			return 0, err
 		}
 		s.handle(ev)

@@ -57,6 +57,102 @@ const (
 	migrationsDir          = "backend/migrations"
 )
 
+// loadGatewayKEKs reads the configured current KEK and the optional previous
+// KEK kept for ciphertext written before a rotation. Startup fails when a
+// configured file is missing or does not hold a valid 32-byte KEK, and when a
+// previous KEK is configured without a current one. An empty current path
+// means encryption is disabled, preserving the single-key behavior.
+func loadGatewayKEKs(currentPath, previousPath string) ([]byte, [][]byte, error) {
+	if currentPath == "" {
+		if previousPath != "" {
+			return nil, nil, fmt.Errorf("gateway.previous_kek_file 已配置但 gateway.kek_file 为空")
+		}
+		return nil, nil, nil
+	}
+	current, err := upstream.LoadKEK(currentPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("读取 gateway.kek_file: %w", err)
+	}
+	if previousPath == "" {
+		return current, nil, nil
+	}
+	previous, err := upstream.LoadKEK(previousPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("读取 gateway.previous_kek_file: %w", err)
+	}
+	return current, [][]byte{previous}, nil
+}
+
+// gatewayAuditLedger appends entries to the platform hash-chained audit ledger.
+// *postgres.Store satisfies it; tests inject a fake.
+type gatewayAuditLedger interface {
+	AppendAuditEvent(ctx context.Context, orgID string, e audit.Entry) (audit.Entry, error)
+}
+
+// newGatewayLedgerAppender projects Gateway control-plane and sensitive-read
+// audit events onto the platform audit ledger. Per-request ingest audits never
+// reach this appender: only control-plane actions and captured-body reads are
+// appended, so high-volume request auditing stays in gateway_audit.
+//
+// The console user identity is not available here, so entries are attributed to
+// the system actor instead of inventing a user. Payloads carry only identifiers,
+// versions and short denial reasons; bodies and secrets are never included.
+func newGatewayLedgerAppender(ledger gatewayAuditLedger, orgID string) admin.LedgerAppender {
+	return func(ctx context.Context, ev admin.ControlAuditEvent) error {
+		entry := audit.Entry{
+			OccurredAt: ev.Event.OccurredAt,
+			Source:     audit.SourceSystem,
+			ActorType:  "system",
+			ActorID:    "system",
+			Action:     ev.Event.Action,
+			Outcome:    audit.OutcomeSucceeded,
+			RequestID:  ev.Event.RequestID,
+			Reason:     ev.Reason,
+			Payload:    map[string]any{},
+		}
+		if ev.Outcome == admin.ControlOutcomeDenied {
+			entry.Outcome = audit.OutcomeDenied
+		}
+		if ev.Reason != "" {
+			entry.Payload["reason"] = ev.Reason
+		}
+		switch ev.Event.Action {
+		case admin.ActionKeyCreate, admin.ActionKeyDisable:
+			entry.TargetType = "gateway_key"
+			entry.TargetID = ev.Event.KeyID
+			if ev.Event.AppID != "" {
+				entry.Payload["app_id"] = ev.Event.AppID
+			}
+		case admin.ActionPolicyPublish:
+			entry.TargetType = "gateway_policy_revision"
+			entry.TargetID = ev.Version
+			if ev.Version != "" {
+				entry.Payload["version"] = ev.Version
+			}
+		case admin.ActionPolicyRollback:
+			entry.TargetType = "gateway_policy_revision"
+			if ev.SourceRevisionID > 0 {
+				entry.TargetID = strconv.Itoa(ev.SourceRevisionID)
+				entry.Payload["source_revision_id"] = ev.SourceRevisionID
+			}
+			if ev.Version != "" {
+				entry.Payload["version"] = ev.Version
+			}
+		case admin.ActionRequestLogRead:
+			entry.TargetType = "gateway_request_log"
+			entry.TargetID = ev.Event.RequestID
+		case admin.ActionTraceContentRead:
+			entry.TargetType = "gateway_trace_content"
+			entry.TargetID = ev.Event.RequestID
+		default:
+			entry.TargetType = "gateway"
+			entry.TargetID = ev.Event.KeyID
+		}
+		_, err := ledger.AppendAuditEvent(ctx, orgID, entry)
+		return err
+	}
+}
+
 func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	if logger == nil {
 		logger = slog.Default()
@@ -181,6 +277,10 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		organizationID = org.ID
 		gwStore.SetOrganizationID(org.ID)
 		gwAuditLogs.SetOrganizationID(org.ID)
+		// Control-plane actions and sensitive body reads are mirrored into the
+		// platform audit ledger; the per-request ingest audit stream stays only
+		// in gateway_audit.
+		gwStore.SetLedgerAppender(newGatewayLedgerAppender(store, org.ID))
 	} else {
 		logger.Warn("读取组织失败，Gateway 数据不可用", "error", err)
 	}
@@ -203,12 +303,12 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		{name: "audit", retention: retentionDuration(cfg.Gateway.AuditRetentionDays), purge: gwAuditLogs.Purge},
 	})
 	go runTracePartitionKeeper(purgeCtx, logger, gwTraces, tracePartitionDaysAhead, retentionDuration(cfg.Gateway.TraceRetentionDays))
-	if cfg.Gateway.KEKPath != "" {
-		kek, err := upstream.LoadKEK(cfg.Gateway.KEKPath)
-		if err != nil {
-			return fmt.Errorf("读取 gateway.kek_file: %w", err)
-		}
-		gwStore.SetKEK(kek)
+	kek, previousKEKs, err := loadGatewayKEKs(cfg.Gateway.KEKPath, cfg.Gateway.PreviousKEKPath)
+	if err != nil {
+		return err
+	}
+	if len(kek) > 0 {
+		gwStore.SetKEKs(kek, previousKEKs...)
 	} else {
 		logger.Warn("gateway.kek_file 未配置，Provider 凭证功能不可用")
 	}
