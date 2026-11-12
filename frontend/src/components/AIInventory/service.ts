@@ -28,6 +28,7 @@ export async function loadCatalog(): Promise<CatalogEndpoint[]> {
           assets?: CatalogEndpoint['assets'];
           coverage?: CatalogEndpoint['coverage'];
           products?: CatalogEndpoint['products'];
+          discovery_scopes?: CatalogEndpoint['scopes'];
         }>(`/api/v1/endpoints/${endpoint.id}/inventory`, {
           params: { include_probes: false },
         });
@@ -36,6 +37,7 @@ export async function loadCatalog(): Promise<CatalogEndpoint[]> {
           assets: inventory.assets ?? [],
           coverage: inventory.coverage ?? [],
           products: inventory.products ?? [],
+          scopes: inventory.discovery_scopes ?? [],
         });
       }
     }),

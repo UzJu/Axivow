@@ -1,4 +1,5 @@
 import type {
+  DiscoveryScope,
   EndpointAsset,
   EndpointInventory,
   InventoryProduct,
@@ -446,9 +447,7 @@ export function catalogAssetIds(assets: EndpointAsset[]): string[] {
 export type AssetRiskIndex = ReadonlyMap<string, AssetRiskSummary>;
 
 /** Join risk summaries to catalog rows by asset_id. */
-export function assetRiskIndex(
-  summaries: AssetRiskSummary[],
-): AssetRiskIndex {
+export function assetRiskIndex(summaries: AssetRiskSummary[]): AssetRiskIndex {
   return new Map(summaries.map((summary) => [summary.asset_id, summary]));
 }
 
@@ -594,6 +593,27 @@ export function groupVersionError(group: AgentGroup): string {
   return '';
 }
 
+export type GroupInstallState =
+  | 'installed'
+  | 'version-unknown'
+  | 'install-unreadable'
+  | 'config-only';
+
+/**
+ * Install evidence state for one product group. Only an Agent asset with
+ * observed install evidence counts as installed; configuration, hook and
+ * usage-trace assets alone mean the product was not detected as installed.
+ * `install-unreadable` covers products whose evidence exists but could not be
+ * read, which is neither "installed" nor "absent".
+ */
+export function groupInstallState(group: AgentGroup): GroupInstallState {
+  if (group.installations.length > 0) {
+    return group.versions.length ? 'installed' : 'version-unknown';
+  }
+  if (group.coverage.length > 0) return 'install-unreadable';
+  return 'config-only';
+}
+
 /** Unique installation surfaces with their counts, e.g. CLI 1 · 桌面 1. */
 export function groupInstallationSurfaces(
   group: AgentGroup,
@@ -631,11 +651,25 @@ export function groupCoverageCount(group: AgentGroup): number {
   return group.summary?.coverage_count ?? group.coverage.length;
 }
 
+export type EndpointCoverageState = 'complete' | 'partial' | 'unknown';
+
+/**
+ * Coverage of one endpoint's last scan. No scopes means the agent never
+ * reported scan coverage — that is "unknown", never "complete".
+ */
+export function endpointCoverageState(
+  scopes: DiscoveryScope[] | undefined,
+): EndpointCoverageState {
+  if (!scopes || scopes.length === 0) return 'unknown';
+  return scopes.some((scope) => !scope.complete) ? 'partial' : 'complete';
+}
+
 export type CatalogEndpoint = {
   endpoint: Endpoint;
   assets: EndpointAsset[];
   coverage: EndpointAsset[];
   products?: InventoryProduct[];
+  scopes?: DiscoveryScope[];
 };
 export type CatalogAgent = AgentGroup & { endpoints: CatalogEndpoint[] };
 export function catalogAgents(hosts: CatalogEndpoint[]): CatalogAgent[] {

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { EndpointAsset } from '@/pages/endpoints/service';
 import {
+  endpointCoverageState,
   groupAgents,
   groupComponentCount,
   groupInstallationSurfaces,
+  groupInstallState,
   groupVersionError,
   installationSurfaceLabel,
   isInstallationSurface,
@@ -86,5 +88,94 @@ describe('installation surfaces', () => {
       ],
     ).find((group) => group.id === 'claude-code');
     expect(product ? groupComponentCount(product) : -1).toBe(1);
+  });
+});
+
+describe('install evidence state', () => {
+  it('reports an installed product with a version', () => {
+    const product = groupAgents([
+      asset({ metadata: { surface: 'cli', product_version: '2.1.0' } }),
+    ]).find((group) => group.id !== 'unattributed');
+    expect(product ? groupInstallState(product) : '').toBe('installed');
+  });
+
+  it('reports an installed product whose version was not observed', () => {
+    const product = groupAgents([asset({ metadata: { surface: 'cli' } })]).find(
+      (group) => group.id !== 'unattributed',
+    );
+    expect(product ? groupInstallState(product) : '').toBe('version-unknown');
+  });
+
+  it('does not treat configuration or usage assets as an installation', () => {
+    const product = groupAgents([
+      asset({ asset_id: 'h1', asset_type: 'hook', metadata: { kind: 'hook' } }),
+      asset({
+        asset_id: 'a1',
+        source_key: 'cline:activity',
+        metadata: { evidence: 'usage', install_evidence: false },
+      }),
+    ]).find((group) => group.id !== 'unattributed');
+    expect(product ? groupInstallState(product) : '').toBe('config-only');
+  });
+
+  it('reports unreadable evidence when only coverage gaps exist', () => {
+    const product = groupAgents(
+      [],
+      [asset({ asset_id: 'c1', permission_state: 'permission_denied' })],
+    ).find((group) => group.id === 'claude-code');
+    expect(product ? groupInstallState(product) : '').toBe(
+      'install-unreadable',
+    );
+  });
+});
+
+describe('endpoint coverage state', () => {
+  it('is unknown when the agent reported no scopes', () => {
+    expect(endpointCoverageState(undefined)).toBe('unknown');
+    expect(endpointCoverageState([])).toBe('unknown');
+  });
+
+  it('is partial when any scope is incomplete', () => {
+    expect(
+      endpointCoverageState([
+        {
+          agent_product: 'claude-code',
+          scope_key: 'home:/Users/a',
+          kind: 'home',
+          path: '/Users/a',
+          complete: true,
+          asset_count: 3,
+          reason: '',
+          observed_at: '',
+        },
+        {
+          agent_product: 'claude-code',
+          scope_key: 'project:/repo',
+          kind: 'project',
+          path: '/repo',
+          complete: false,
+          asset_count: 0,
+          reason: '不可读来源：permission_denied /repo/AGENTS.md',
+          observed_at: '',
+        },
+      ]),
+    ).toBe('partial');
+  });
+
+  it('is complete when every scope is complete', () => {
+    expect(
+      endpointCoverageState([
+        {
+          agent_product: 'claude-code',
+          scope_key: 'home:/Users/a',
+          kind: 'home',
+          path: '/Users/a',
+          complete: true,
+          asset_count: 0,
+          reason: '',
+          observed_at: '',
+        },
+      ]),
+    ).toBe('complete');
   });
 });
