@@ -21,12 +21,21 @@ import (
 // that references it from the same endpoint, AI product and source file, and
 // contributes its address as evidence. Without a declaration it stays a
 // provider configuration row, and the console labels it as such.
+//
+// The same applies to a bare address in a settings file that also declares
+// exactly one model (Claude Code `model` + `env.ANTHROPIC_BASE_URL`): it
+// describes that model's endpoint, so it is not reported as a second row.
 const modelUsageRawCTE = `raw AS (
   SELECT o.id, o.asset_id, o.endpoint_id, o.agent_product,
          o.source_scope, o.source_key, o.source_path, o.permission_state, o.state,
          o.first_seen_at, o.last_seen_at, o.metadata,
          a.name AS asset_name, a.approved,
-         COALESCE(NULLIF(o.metadata->>'model',''), '') AS model_id,
+         COALESCE(NULLIF(o.metadata->>'model',''), '') AS model_reported,
+         -- Clients may decorate a model id with a context-window annotation
+         -- such as "deepseek-flash[1m]". The annotation is not part of the
+         -- model identity; identity and display use the bare id.
+         COALESCE(NULLIF(trim(regexp_replace(o.metadata->>'model',
+           '[[:space:]]*\[1m\][[:space:]]*$', '', 'i')), ''), '') AS model_id,
          COALESCE(NULLIF(o.metadata->>'model_provider',''), '') AS decl_provider,
          COALESCE(NULLIF(o.metadata->>'provider',''), NULLIF(o.metadata->>'name',''), '') AS cfg_provider,
          COALESCE(NULLIF(o.metadata->>'endpoint',''), NULLIF(o.metadata->>'base_url','')) AS address,
@@ -51,11 +60,32 @@ decl AS (
   FROM raw
   WHERE model_id <> ''
 ),
+-- One declared model per source file: bare address evidence in that file
+-- belongs to it. Several declarations make the pairing ambiguous, so the
+-- endpoints stay separate rows.
+scope_decl AS (
+  SELECT endpoint_id, agent_product, source_scope,
+         MIN(group_key) AS group_key,
+         COUNT(DISTINCT group_key) AS decl_count
+  FROM decl
+  GROUP BY endpoint_id, agent_product, source_scope
+),
+endpoint_scope AS (
+  SELECT endpoint_id, agent_product, source_scope,
+         (array_agg(address ORDER BY env_key NULLS LAST, address)
+            FILTER (WHERE COALESCE(address,'') <> ''))[1] AS address,
+         (array_agg(env_key ORDER BY env_key)
+            FILTER (WHERE COALESCE(env_key,'') <> ''))[1] AS env_key
+  FROM raw
+  WHERE model_id = '' AND cfg_provider = ''
+  GROUP BY endpoint_id, agent_product, source_scope
+),
 obs AS (
   SELECT r.*,
          CASE
            WHEN r.model_id <> '' THEN 'model:' || lower(r.decl_provider) || ':' || lower(r.model_id)
            WHEN d.group_key IS NOT NULL THEN d.group_key
+           WHEN sd.decl_count = 1 AND r.cfg_provider = '' THEN sd.group_key
            WHEN r.cfg_provider <> '' THEN 'provider:' || lower(r.cfg_provider) || ':' || lower(COALESCE(pc.address,''))
            WHEN r.address <> '' THEN 'url:' || lower(rtrim(r.address,'/'))
            WHEN r.env_key <> '' THEN 'env:' || lower(r.env_key)
@@ -64,6 +94,7 @@ obs AS (
          CASE
            WHEN r.model_id <> '' THEN 'model'
            WHEN d.group_key IS NOT NULL THEN 'model'
+           WHEN sd.decl_count = 1 AND r.cfg_provider = '' THEN 'model'
            WHEN r.cfg_provider <> '' THEN 'provider'
            ELSE 'endpoint'
          END AS kind,
@@ -71,11 +102,21 @@ obs AS (
          CASE
            WHEN r.model_id <> ''
            THEN r.metadata
-                || CASE WHEN COALESCE(pc.address,'') <> ''
-                        THEN jsonb_build_object('base_url', pc.address)
+                || jsonb_build_object('model', r.model_id)
+                || CASE WHEN r.model_reported <> ''
+                         AND r.model_reported <> r.model_id
+                        THEN jsonb_build_object('model_reported', r.model_reported)
+                        ELSE '{}'::jsonb END
+                || CASE WHEN COALESCE(NULLIF(r.metadata->>'endpoint',''),
+                                      NULLIF(r.metadata->>'base_url',''), '') = ''
+                         AND COALESCE(pc.address, es.address, '') <> ''
+                        THEN jsonb_build_object('base_url', COALESCE(pc.address, es.address))
                         ELSE '{}'::jsonb END
                 || CASE WHEN COALESCE(pc.provider_name,'') <> ''
                         THEN jsonb_build_object('name', pc.provider_name)
+                        ELSE '{}'::jsonb END
+                || CASE WHEN COALESCE(es.env_key,'') <> ''
+                        THEN jsonb_build_object('env_var', es.env_key)
                         ELSE '{}'::jsonb END
            ELSE r.metadata
          END AS display_metadata
@@ -84,10 +125,16 @@ obs AS (
     ON r.model_id = '' AND r.cfg_provider <> ''
    AND d.endpoint_id = r.endpoint_id AND d.agent_product = r.agent_product
    AND d.source_scope = r.source_scope AND d.provider_id = r.cfg_provider
+  LEFT JOIN scope_decl sd
+    ON sd.endpoint_id = r.endpoint_id AND sd.agent_product = r.agent_product
+   AND sd.source_scope = r.source_scope
   LEFT JOIN provider_cfg pc
     ON pc.endpoint_id = r.endpoint_id AND pc.agent_product = r.agent_product
    AND pc.source_scope = r.source_scope
    AND pc.provider_id = CASE WHEN r.model_id <> '' THEN r.decl_provider ELSE r.cfg_provider END
+  LEFT JOIN endpoint_scope es
+    ON es.endpoint_id = r.endpoint_id AND es.agent_product = r.agent_product
+   AND es.source_scope = r.source_scope
 )`
 
 const modelUsageUsable = `(o.state = 'observed' AND (o.permission_state = 'observed' OR o.permission_state = ''))`

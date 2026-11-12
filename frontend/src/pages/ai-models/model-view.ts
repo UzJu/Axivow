@@ -59,8 +59,31 @@ export function kindLabel(kind: ModelUsageItem['kind']) {
   return '模型';
 }
 
+/** Tag color for the evidence kind; declared models are the only full rows. */
+export function kindTone(kind: ModelUsageItem['kind']) {
+  if (kind === 'provider') return 'gold';
+  if (kind === 'endpoint') return 'default';
+  return 'blue';
+}
+
+function endpointHost(address: string) {
+  if (!address) return '';
+  try {
+    return new URL(address).host;
+  } catch {
+    return '';
+  }
+}
+
 export function usageTitle(item: ModelUsageItem) {
   const title = assetDisplayName(usageAsset(item));
+  if (item.kind !== 'model') {
+    // Bare endpoint evidence has no model identity; name it by where it
+    // points so a self-hosted address does not borrow the environment
+    // variable family as a provider name.
+    const host = endpointHost(usageAddress(item));
+    if (host && (!title || title === item.name)) return host;
+  }
   return title || item.name || '未命名模型';
 }
 
@@ -88,6 +111,14 @@ export function usageApproval(item: ModelUsageItem) {
   if (item.approved_count > 0)
     return `${item.approved_count}/${item.asset_count} 已批准`;
   return '未批准';
+}
+
+/** Status tone for the approval tag: green only when every asset is approved. */
+export function approvalTone(item: ModelUsageItem) {
+  if (!item.asset_count) return 'default' as const;
+  if (item.approved_count === item.asset_count) return 'success' as const;
+  if (item.approved_count > 0) return 'processing' as const;
+  return 'warning' as const;
 }
 
 /** Products with the largest share first; ties keep a stable product order. */

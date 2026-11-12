@@ -8,15 +8,18 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import {
+  Alert,
   App,
   Button,
   Descriptions,
   Drawer,
+  Empty,
   Input,
   Select,
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   theme,
 } from 'antd';
@@ -39,9 +42,11 @@ import {
   addressClassFilterOptions,
   addressClassLabel,
   addressClassTone,
+  approvalTone,
   distributionLabel,
   formatTime,
   kindLabel,
+  kindTone,
   productColor,
   sortedProducts,
   usageAddress,
@@ -89,6 +94,15 @@ function evidenceOf(observation: ModelUsageObservation) {
 /** Share-of-usage bar; counts stay readable when a model has many products. */
 function ProductDistribution({ item }: { item: ModelUsageItem }) {
   const products = sortedProducts(item.products);
+  const total = products.reduce(
+    (sum, product) => sum + product.endpoint_count,
+    0,
+  );
+  if (!products.length) {
+    return <Typography.Text type="secondary">无终端观测</Typography.Text>;
+  }
+  const label = (product: (typeof products)[number]) =>
+    `${productLabel(product.agent_product)} · ${product.endpoint_count} 台终端`;
   return (
     <div className="model-dist">
       <span
@@ -96,37 +110,29 @@ function ProductDistribution({ item }: { item: ModelUsageItem }) {
         role="img"
         aria-label={`AI Agent 分布：${distributionLabel(item, productName)}`}
       >
-        {products.length ? (
-          products.map((product) => (
+        {products.map((product) => (
+          <Tooltip key={product.agent_product || 'unattributed'} title={label(product)}>
             <span
-              key={product.agent_product || 'unattributed'}
               className="model-dist-seg"
               style={{
-                flexGrow: product.endpoint_count,
+                width: `${(product.endpoint_count / total) * 100}%`,
                 background: productColor(product.agent_product),
               }}
-              title={`${productLabel(product.agent_product)} · ${product.endpoint_count} 台终端`}
             />
-          ))
-        ) : (
-          <span className="model-dist-empty" />
-        )}
+          </Tooltip>
+        ))}
       </span>
       <span className="model-dist-legend">
-        {products.length ? (
-          products.map((product) => (
-            <span
-              key={product.agent_product || 'unattributed'}
-              className="model-dist-item"
-            >
-              <i style={{ background: productColor(product.agent_product) }} />
-              {productLabel(product.agent_product)}
-              <b>{product.endpoint_count.toLocaleString('zh-CN')}</b>
-            </span>
-          ))
-        ) : (
-          <span className="inventory-muted">无可用终端观测</span>
-        )}
+        {products.map((product) => (
+          <span
+            key={product.agent_product || 'unattributed'}
+            className="model-dist-item"
+          >
+            <i style={{ background: productColor(product.agent_product) }} />
+            {productLabel(product.agent_product)}
+            <b>{product.endpoint_count.toLocaleString('zh-CN')}</b>
+          </span>
+        ))}
       </span>
     </div>
   );
@@ -313,7 +319,7 @@ export default function ModelsPage() {
           从模型视角汇总：使用它的终端数量、AI Agent 分布与配置审批状态。
         </Typography.Text>
       </div>
-      <div className="inventory-summary">
+      <div className="inventory-summary model-summary">
         <StatTile
           icon={<ApiOutlined />}
           color="#13a8a8"
@@ -391,14 +397,28 @@ export default function ModelsPage() {
         </Button>
       </Space>
       {error && (
-        <Typography.Paragraph type="danger">
-          模型数据加载失败：{error}。请刷新重试；当前统计可能未更新。
-        </Typography.Paragraph>
+        <Alert
+          type="error"
+          showIcon
+          title="模型数据加载失败"
+          description={`${error}。请刷新重试；当前统计可能未更新。`}
+          action={
+            <Button size="small" onClick={() => void load(page, pageSize)}>
+              重试
+            </Button>
+          }
+          style={{ marginBottom: 16 }}
+        />
       )}
       <Table<ModelUsageItem>
+        size="middle"
         loading={loading}
         rowKey="key"
         dataSource={items}
+        onRow={(item) => ({
+          onClick: () => openDetail(item),
+          style: { cursor: 'pointer' },
+        })}
         pagination={{
           current: page,
           pageSize,
@@ -412,109 +432,136 @@ export default function ModelsPage() {
             setPage(nextPage);
           },
         }}
-        scroll={{ x: 1238 }}
+        scroll={{ x: 1036 }}
         locale={{
           emptyText: (
-            <div className="model-empty">
-              <CloudServerOutlined />
-              <p>还没有可汇总的模型端点。</p>
-              <p className="inventory-muted">
-                终端上的 Agent 上报模型配置后，这里会按模型汇总使用它的终端与 AI
-                Agent。
-              </p>
-            </div>
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={
+                <span className="model-empty">
+                  <span>还没有可汇总的模型端点。</span>
+                  <br />
+                  <Typography.Text type="secondary">
+                    终端上的 Agent 上报模型配置后，这里会按模型汇总使用它的终端与
+                    AI Agent。
+                  </Typography.Text>
+                </span>
+              }
+            />
           ),
         }}
         columns={[
           {
             title: '模型端点',
-            width: 300,
+            width: 260,
             render: (_, item) => {
               const title = usageTitle(item);
               const address = usageAddress(item);
+              const model = usageModel(item);
               return (
                 <div className="model-cell">
                   <span className="model-cell-title">
-                    <Typography.Text strong>{title}</Typography.Text>
+                    <Typography.Text
+                      strong
+                      ellipsis={{ tooltip: title }}
+                      style={{ minWidth: 0 }}
+                    >
+                      {title}
+                    </Typography.Text>
                     {item.kind !== 'model' && (
-                      <span className={`model-kind is-${item.kind}`}>
+                      <Tag color={kindTone(item.kind)} variant="filled">
                         {kindLabel(item.kind)}
-                      </span>
+                      </Tag>
                     )}
                   </span>
                   {address && (
-                    <span className="model-cell-address" title={address}>
+                    <Typography.Text
+                      type="secondary"
+                      className="model-cell-address"
+                      ellipsis={{ tooltip: address }}
+                    >
                       {address}
-                    </span>
+                    </Typography.Text>
                   )}
-                  {item.name && item.name !== title && (
-                    <span className="model-cell-keys" title={item.name}>
-                      <span className="model-key">{item.name}</span>
-                    </span>
-                  )}
+                  {item.name &&
+                    item.name !== title &&
+                    item.name !== address &&
+                    item.name !== model && (
+                      <span className="model-cell-keys">
+                        <span className="model-key" title={item.name}>
+                          {item.kind === 'model'
+                            ? `上报名称：${item.name}`
+                            : item.name}
+                        </span>
+                      </span>
+                    )}
                 </div>
               );
             },
           },
           {
             title: '地址类型',
-            width: 150,
+            width: 100,
             render: (_, item) => {
               const label = addressClassLabel(item.address_class);
               const breakdown = addressClassBreakdown(item);
               if (!label) return <span className="inventory-muted">—</span>;
               return (
-                <Tag
-                  color={addressClassTone(item)}
-                  title={breakdown || undefined}
-                >
-                  {label}
-                </Tag>
+                <Tooltip title={breakdown || label}>
+                  <Tag
+                    color={addressClassTone(item)}
+                    style={{ marginInlineEnd: 0 }}
+                  >
+                    {label}
+                  </Tag>
+                </Tooltip>
               );
             },
           },
           {
             title: 'AI Agent 分布',
+            width: 240,
             render: (_, item) => <ProductDistribution item={item} />,
           },
           {
             title: '终端',
-            width: 120,
+            width: 80,
             render: (_, item) => (
-              <div className="model-count">
+              <span className="model-count">
                 <strong>{item.endpoint_count.toLocaleString('zh-CN')}</strong>
-                <span>台终端</span>
-              </div>
+                <span>台</span>
+              </span>
             ),
           },
           {
             title: '审批',
-            width: 140,
-            render: (_, item) => {
-              const label = usageApproval(item);
-              return (
-                <Tag color={label === '已批准' ? 'green' : 'default'}>
-                  {label}
+            width: 96,
+            render: (_, item) => (
+              <Tooltip title="资产审批状态来自 AI Agent 资产页；未批准不代表已被阻止。">
+                <Tag
+                  color={approvalTone(item)}
+                  style={{ marginInlineEnd: 0 }}
+                >
+                  {usageApproval(item)}
                 </Tag>
-              );
-            },
+              </Tooltip>
+            ),
           },
           {
             title: '覆盖',
-            width: 112,
+            width: 84,
             render: (_, item) =>
               item.coverage_count > 0 ? (
-                <span className="inventory-signal is-gap">
-                  <i />
+                <Tag color="warning" style={{ marginInlineEnd: 0 }}>
                   {item.coverage_count} 项未读取
-                </span>
+                </Tag>
               ) : (
                 <span className="inventory-muted">—</span>
               ),
           },
           {
             title: '最近观测',
-            width: 140,
+            width: 120,
             render: (_, item) => (
               <span className="inventory-time">
                 {formatTime(item.last_seen_at)}
@@ -523,11 +570,16 @@ export default function ModelsPage() {
           },
           {
             title: '操作',
-            width: 76,
+            width: 56,
             render: (_, item) => (
-              <Button size="small" onClick={() => openDetail(item)}>
+              <Typography.Link
+                onClick={(event) => {
+                  event.stopPropagation();
+                  openDetail(item);
+                }}
+              >
                 详情
-              </Button>
+              </Typography.Link>
             ),
           },
         ]}
@@ -542,15 +594,17 @@ export default function ModelsPage() {
         {detail && (
           <Space orientation="vertical" size="large" style={{ width: '100%' }}>
             <Descriptions
-              column={2}
+              bordered
+              size="small"
+              column={{ xs: 1, sm: 1, md: 2 }}
               items={[
                 {
                   key: 'kind',
                   label: '类型',
                   children: (
-                    <span className={`model-kind is-${detail.kind}`}>
+                    <Tag color={kindTone(detail.kind)} variant="filled">
                       {kindLabel(detail.kind)}
-                    </span>
+                    </Tag>
                   ),
                 },
                 {
@@ -562,7 +616,7 @@ export default function ModelsPage() {
                   key: 'model',
                   label: '模型',
                   children: usageModel(detail) ? (
-                    <span className="inventory-mono">{usageModel(detail)}</span>
+                    <Typography.Text code>{usageModel(detail)}</Typography.Text>
                   ) : (
                     '—'
                   ),
@@ -572,18 +626,26 @@ export default function ModelsPage() {
                   label: '端点地址',
                   children: usageAddress(detail) ? (
                     /^https?:\/\//.test(usageAddress(detail)) ? (
-                      <a
-                        className="inventory-mono inventory-link"
-                        href={usageAddress(detail)}
-                        target="_blank"
-                        rel="noreferrer"
+                      <Typography.Text
+                        className="inventory-mono"
+                        copyable={{ text: usageAddress(detail) }}
+                      >
+                        <a
+                          className="inventory-link"
+                          href={usageAddress(detail)}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {usageAddress(detail)}
+                        </a>
+                      </Typography.Text>
+                    ) : (
+                      <Typography.Text
+                        className="inventory-mono"
+                        copyable={{ text: usageAddress(detail) }}
                       >
                         {usageAddress(detail)}
-                      </a>
-                    ) : (
-                      <span className="inventory-mono">
-                        {usageAddress(detail)}
-                      </span>
+                      </Typography.Text>
                     )
                   ) : (
                     '—'
@@ -609,9 +671,7 @@ export default function ModelsPage() {
                   key: 'env',
                   label: '环境变量',
                   children: usageEnvKey(detail) ? (
-                    <span className="inventory-mono">
-                      {usageEnvKey(detail)}
-                    </span>
+                    <Typography.Text code>{usageEnvKey(detail)}</Typography.Text>
                   ) : (
                     '—'
                   ),
@@ -640,7 +700,11 @@ export default function ModelsPage() {
                 {
                   key: 'approval',
                   label: '审批',
-                  children: approval,
+                  children: (
+                    <Tag color={approvalTone(detail)} style={{ marginInlineEnd: 0 }}>
+                      {approval}
+                    </Tag>
+                  ),
                 },
                 {
                   key: 'last',
@@ -650,27 +714,32 @@ export default function ModelsPage() {
               ]}
             />
             {detail.kind !== 'model' && (
-              <Typography.Paragraph type="secondary" style={{ margin: 0 }}>
-                {detail.kind === 'provider'
-                  ? '这是一条提供方配置，没有关联到任何模型声明；它按端点配置展示，不作为已声明的模型。'
-                  : '终端只上报了端点地址或环境变量，未声明模型 ID；该行按端点配置展示。'}
-              </Typography.Paragraph>
+              <Alert
+                type="info"
+                showIcon
+                title={
+                  detail.kind === 'provider'
+                    ? '这是一条提供方配置，没有关联到任何模型声明；它按端点配置展示，不作为已声明的模型。'
+                    : '终端只上报了端点地址或环境变量，未声明模型 ID；该行按端点配置展示。'
+                }
+              />
             )}
             {detail.coverage_count > 0 && (
-              <Typography.Paragraph type="warning" style={{ margin: 0 }}>
-                {detail.coverage_count}{' '}
-                项模型配置无法读取，未计入使用终端数量；原因见「AI
-                资产」中的覆盖缺口。
-              </Typography.Paragraph>
+              <Alert
+                type="warning"
+                showIcon
+                title={`${detail.coverage_count} 项模型配置无法读取，未计入使用终端数量；原因见「AI 资产」中的覆盖缺口。`}
+              />
             )}
             {(detail.address_class === 'relay' ||
               detail.address_classes?.some(
                 (entry) => entry.class === 'relay',
               )) && (
-              <Typography.Paragraph type="warning" style={{ margin: 0 }}>
-                第三方中转指既不属于模型官方（含
-                Azure、Bedrock、百炼等官方云平台），也不属于已知聚合平台的公网地址；分类只依据域名归属，未联网校验服务身份，请结合审批与终端来源核实。
-              </Typography.Paragraph>
+              <Alert
+                type="warning"
+                showIcon
+                title="第三方中转指既不属于模型官方（含 Azure、Bedrock、百炼等官方云平台），也不属于已知聚合平台的公网地址；分类只依据域名归属，未联网校验服务身份，请结合审批与终端来源核实。"
+              />
             )}
             <div>
               <Space wrap className="inventory-section-head">
@@ -723,26 +792,26 @@ export default function ModelsPage() {
                     title: '终端',
                     width: 210,
                     render: (_, observation) => (
-                      <button
-                        type="button"
-                        className="model-host-link"
+                      <Typography.Link
                         onClick={() => void openHost(observation.endpoint_id)}
                       >
-                        <i
-                          className={`inventory-status-dot ${
-                            observation.endpoint_status === 'online'
-                              ? 'is-ok'
-                              : ''
-                          }`}
-                          aria-hidden
-                        />
-                        <span className="model-host-name">
-                          {observation.endpoint_hostname}
+                        <span className="model-host-link-inner">
+                          <i
+                            className={`inventory-status-dot ${
+                              observation.endpoint_status === 'online'
+                                ? 'is-ok'
+                                : ''
+                            }`}
+                            aria-hidden
+                          />
+                          <span className="model-host-name">
+                            {observation.endpoint_hostname}
+                          </span>
+                          <span className="inventory-muted">
+                            {observation.endpoint_os}
+                          </span>
                         </span>
-                        <span className="inventory-muted">
-                          {observation.endpoint_os}
-                        </span>
-                      </button>
+                      </Typography.Link>
                     ),
                   },
                   {
