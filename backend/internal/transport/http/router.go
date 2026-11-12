@@ -11,6 +11,7 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/assessment"
 	"github.com/UzJu/Axivow/backend/internal/audit"
 	"github.com/UzJu/Axivow/backend/internal/authorization"
+	gatewayadmin "github.com/UzJu/Axivow/backend/internal/gateway/admin"
 	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
@@ -138,6 +139,31 @@ func gatewayRoutePermission(method, path string) string {
 	return identity.PermGatewayRead
 }
 
+// withGatewayActorHeaders forwards the authenticated console principal to the
+// gateway admin handler through internal actor headers. The headers are
+// rewritten on every request, so a client-supplied value is always replaced,
+// and removed when no principal is present. They exist only between this
+// router and the in-process gateway admin handler; the gateway never forwards
+// them to the data plane or upstream providers.
+func withGatewayActorHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p, ok := principalFrom(r.Context()); ok && p.User.ID != "" {
+			r.Header.Set(gatewayadmin.ActorTypeHeader, gatewayadmin.ActorKindUser)
+			r.Header.Set(gatewayadmin.ActorIDHeader, p.User.ID)
+			if p.User.Username != "" {
+				r.Header.Set(gatewayadmin.ActorNameHeader, p.User.Username)
+			} else {
+				r.Header.Del(gatewayadmin.ActorNameHeader)
+			}
+		} else {
+			r.Header.Del(gatewayadmin.ActorTypeHeader)
+			r.Header.Del(gatewayadmin.ActorIDHeader)
+			r.Header.Del(gatewayadmin.ActorNameHeader)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // NewRouter assembles the HTTP routes and middleware.
 func NewRouter(opts Options) http.Handler {
 	logger := opts.Logger
@@ -196,9 +222,9 @@ func NewRouter(opts Options) http.Handler {
 		mux.Handle("/api/v1/gateway/internal/credentials/", opts.GatewayAdmin)
 		mux.Handle("/api/v1/gateway/", s.wrap(func(w http.ResponseWriter, r *http.Request) {
 			perm := gatewayRoutePermission(r.Method, r.URL.Path)
-			s.requirePermission(perm, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.requirePermission(perm, withGatewayActorHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				opts.GatewayAdmin.ServeHTTP(w, r)
-			})).ServeHTTP(w, r)
+			}))).ServeHTTP(w, r)
 		}, ""))
 	}
 

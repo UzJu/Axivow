@@ -101,6 +101,47 @@ func TestGatewayLedgerAppenderMapsControlEvents(t *testing.T) {
 	}
 }
 
+func TestGatewayLedgerAppenderUsesEventActor(t *testing.T) {
+	ledger := &fakeGatewayLedger{}
+	appender := newGatewayLedgerAppender(ledger, "org-1")
+
+	userEvent := admin.ControlAuditEvent{
+		Event: gatewayaudit.Event{
+			Action: admin.ActionKeyCreate, KeyID: "k1",
+			ActorType: admin.ActorKindUser, ActorID: "u-1", ActorName: "alice",
+		},
+		Outcome: admin.ControlOutcomeSucceeded,
+	}
+	serviceEvent := admin.ControlAuditEvent{
+		Event:   gatewayaudit.Event{Action: admin.ActionKeyDisable, KeyID: "k1"},
+		Outcome: admin.ControlOutcomeSucceeded,
+	}
+	for _, ev := range []admin.ControlAuditEvent{userEvent, serviceEvent} {
+		if err := appender(context.Background(), ev); err != nil {
+			t.Fatalf("append %s: %v", ev.Event.Action, err)
+		}
+	}
+
+	user := ledger.entries[0]
+	if user.ActorType != "user" || user.ActorID != "u-1" {
+		t.Fatalf("用户事件 actor = %q/%q", user.ActorType, user.ActorID)
+	}
+	if user.ActorSnapshot["username"] != "alice" {
+		t.Fatalf("用户事件 actor_snapshot = %+v", user.ActorSnapshot)
+	}
+	if user.Source != audit.SourceSystem {
+		t.Fatalf("source = %q，应保持 system", user.Source)
+	}
+
+	system := ledger.entries[1]
+	if system.ActorType != "system" || system.ActorID != "system" {
+		t.Fatalf("缺失 actor 事件 = %q/%q，期望 system/system", system.ActorType, system.ActorID)
+	}
+	if len(system.ActorSnapshot) != 0 {
+		t.Fatalf("system 事件不应有 actor_snapshot: %+v", system.ActorSnapshot)
+	}
+}
+
 func TestGatewayLedgerAppenderReturnsLedgerError(t *testing.T) {
 	ledger := &fakeGatewayLedger{err: errors.New("ledger down")}
 	appender := newGatewayLedgerAppender(ledger, "org-1")

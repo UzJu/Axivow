@@ -9,15 +9,19 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/UzJu/Axivow/backend/internal/app"
 	"github.com/UzJu/Axivow/backend/internal/config"
+	"github.com/UzJu/Axivow/backend/internal/gateway/admin"
+	"github.com/UzJu/Axivow/backend/internal/storage/postgres"
 )
 
 func main() {
 	configPath := flag.String("config", "configs/backend.yaml", "YAML 配置文件路径")
 	resetAdmin := flag.String("reset-admin-password", "", "一次性重置指定账号密码并强制改密后退出（离线恢复）")
+	reencryptGatewaySecrets := flag.Bool("reencrypt-gateway-secrets", false, "一次性重加密 Gateway 旧密文（Provider 凭证、trace 正文、请求记录）后退出")
 	flag.Parse()
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -25,6 +29,33 @@ func main() {
 	if err != nil {
 		logger.Error("加载 YAML 配置失败", "error", err)
 		os.Exit(2)
+	}
+
+	if *reencryptGatewaySecrets {
+		pgCfg := postgres.Config{
+			Host:     cfg.Database.Host,
+			Port:     cfg.Database.Port,
+			Database: cfg.Database.Name,
+			User:     cfg.Database.User,
+			Password: cfg.Database.Password,
+			SSLMode:  cfg.Database.SSLMode,
+		}
+		stats, err := admin.RunReencryptLegacy(context.Background(), pgCfg.DSN(), cfg.Gateway.KEKPath, cfg.Gateway.PreviousKEKPath)
+		if err != nil {
+			logger.Error("重加密 Gateway 旧密文失败", "error", err)
+			os.Exit(1)
+		}
+		fmt.Printf("重加密完成：provider 凭证 moved=%d skipped=%d failed=%d；trace 正文 moved=%d skipped=%d failed=%d；请求记录 moved=%d skipped=%d failed=%d\n",
+			stats.ProviderCredentials.Moved, stats.ProviderCredentials.Skipped, stats.ProviderCredentials.Failed,
+			stats.TraceContent.Moved, stats.TraceContent.Skipped, stats.TraceContent.Failed,
+			stats.RequestLogs.Moved, stats.RequestLogs.Skipped, stats.RequestLogs.Failed)
+		if len(stats.FailedSamples) > 0 {
+			fmt.Printf("失败样本（ID 已截断，可能不完整）：%s\n", strings.Join(stats.FailedSamples, ", "))
+		}
+		if stats.Failed() > 0 {
+			os.Exit(1)
+		}
+		return
 	}
 
 	if *resetAdmin != "" {

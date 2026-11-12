@@ -102,7 +102,7 @@ BENCHTIME=100ms scripts/ci/gateway-bench.sh
 - **SSE 重写**：无有效 redact/block 响应规则时不再逐事件 JSON 解析/重写，直接观察或透传；有规则时未命中的事件原样回写。observe-only 场景基准从 334–398µs 降到 **100–108µs**，分配减少约 91%；纯透传从 372–418µs 降到 **77–81µs**。
 - **SSE 帧解析**：改为 `bufio.ReadSlice` 批量读取，100 事件从约 70µs 降到 **22µs**；事件字节与换行符保持原样。
 - **路由匹配**：精确 host 索引 + 通配列表，1000 条路由从约 6µs 降到约 **70ns**；proxy 复用 routing 中间件已匹配的路由，不再二次匹配。
-- **响应侧 findings**：非流式 JSON 的 alert/observe 命中现在写入 trace、audit 与 `runtime_events(direction=response)`；流式在无 redact 规则时累积响应文本（上限 1MiB）并在结束后扫描一次，同一规则按 count 聚合；超过上限写入 `gateway.response_scan_truncated` 覆盖缺口标记。有 redact/block 规则的流式路径仍逐事件脱敏，该路径的 alert/observe findings 暂不收集。
+- **响应侧 findings**：非流式 JSON 的 alert/observe 命中现在写入 trace、audit 与 `runtime_events(direction=response)`；流式在存在任意 response 规则时累积响应文本（上限 1MiB）并在结束后扫描一次，同一规则按 count 聚合；超过上限写入 `gateway.response_scan_truncated` 覆盖缺口标记。有 redact/block 规则的流式路径仍逐事件脱敏，结束扫描同时补齐 alert/observe 命中（只记录 findings，不改已发送内容）。
 - **请求记录批量上报**：网关按最多 50 条 / 200ms / 8MiB 聚合，Backend 同一端点兼容单条与 `{"items":[...]}`（最多 100 条、整包 ≤32MiB、单条 request+response ≤32MiB），用 `pgx.Batch` 一次往返写入。本机 600 rps × 10s 实测 5,970/5,971 条落库、0 丢弃。
 - **捕获内存**：新增 `audit.maxCaptureRequestBytes` / `maxCaptureResponseBytes`（0 继承 `maxCaptureBytes`，上限 16MiB）；队列满时先判断容量，不再构造 1–2MiB 字符串后丢弃。
 - **trace 批量写入**：Backend trace ingest 改为一次 `WriteBatch` + 一次 `PutContentBatch`，保留逐条回退。
@@ -196,12 +196,12 @@ grep "response_not_inspectable" /var/log/axivow-gateway.log
 
 ## 流式协议 DLP 覆盖矩阵
 
-“逐事件扫描”指流式重写器在事件到达时对文本字段做检测与脱敏（跨事件 holdback，敏感值被拆到多个 delta 也能识别）；“结束扫描”指无 redact/block 规则时 Recorder 累积文本（上限 1MiB），在请求结束后扫描一次，只产生 findings、不修改已发送内容。
+“逐事件扫描”指流式重写器在事件到达时对文本字段做检测与脱敏（跨事件 holdback，敏感值被拆到多个 delta 也能识别）；“结束扫描”指存在任意 response 规则时 Recorder 累积文本（上限 1MiB），在请求结束后扫描一次，只产生 findings、不修改已发送内容。两者并行：有 redact/block 规则时仍逐事件脱敏，结束扫描只补充 findings。
 
-| 协议 / 流式字段 | 逐事件扫描与脱敏 | 结束扫描（仅 alert/observe 配置） | findings 出口 | 已知限制 |
+| 协议 / 流式字段 | 逐事件扫描与脱敏 | 结束扫描（存在 response 规则时） | findings 出口 | 已知限制 |
 | --- | --- | --- | --- | --- |
 | OpenAI chat `delta.content` | 是（holdback） | 是 | trace / audit / `runtime_events(direction=response)` | 无 |
-| OpenAI chat `delta.tool_calls[].function.arguments` | 是，按每个 `arguments` 片段独立扫描/脱敏，无跨事件 holdback | 是（Recorder 累积片段） | alert 规则命中可在 trace / audit / response 事件看到 | 敏感值跨片段拆分时可能漏检；纯 redact/block 流式路径不收集 alert/observe findings |
+| OpenAI chat `delta.tool_calls[].function.arguments` | 是（每个 tool_call index 独立 holdback，在 arguments 字符串层跨片段脱敏；无可暂存尾部时保留原始字节） | 是（Recorder 累积片段） | alert 规则命中可在 trace / audit / response 事件看到 | 尾部在 `finish_reason` 非空、`[DONE]` 或 EOF 时以原 `tool_calls` 形状补发；并行/交错工具调用按 index 隔离。检测不是 JSON 结构感知的，跨 JSON 字段边界的拼接可能误报；替换文本若含 JSON 特殊字符会影响 arguments 内部结构（默认占位符不含）。 |
 | Anthropic `text_delta.text` | 是（holdback） | 是 | 同上 | 无 |
 | Anthropic `thinking_delta.thinking` | 是（与 text_delta 相同的检测语义，使用独立的 holdback 缓冲） | 是（与非流式扫描一致，thinking 计入累积文本） | 同上 | 脱敏后客户端看到的推理文本与上游不同，属预期行为 |
 | Anthropic `input_json_delta.partial_json`（工具参数） | **否**：JSON 片段不能做文本替换，否则会产生非法 JSON | 是（累积片段做一次事后扫描，不修改已发送内容） | 每个流至少一条覆盖缺口 finding：`gateway.stream_tool_args_unscanned`（`action=unscanned`、`detector=gateway.coverage_gap`、`field_path=$response.tool_calls.arguments`），写入 trace、audit 与 response 事件 `categories` | 工具参数发送时未被检查/脱敏；缺口标记不代表参数安全 |
@@ -210,10 +210,10 @@ grep "response_not_inspectable" /var/log/axivow-gateway.log
 
 说明：
 
-- `responseScan` 只在 Bundle 存在 response 规则且没有任何可修改规则（无生效 redact/block，或全部为 observe）时开启；纯 redact/block 流式路径只做逐事件脱敏，该路径的 alert/observe findings 仍不收集。
+- `responseScan` 在 Bundle 存在任意 response 规则时开启（alert/observe/redact/block 均计入）。生效 redact/block 规则仍由流式重写器逐事件脱敏；结束扫描是响应 findings 的唯一来源，因此 redact/block 流式路径的 alert/observe 命中不再丢失，但结束扫描只针对 Recorder 捕获的上游原文，不会回改已发送内容。
 - 覆盖缺口 finding 的 `action=unscanned` 不属于 allow/alert/redact/block；当一次响应只有缺口 finding 时，response 事件的 `decision` 走既有兜底记为 `truncated`。应检查 `rule_id` 是否出现来判断覆盖状态，不能把该事件当作“已检查”或安全通过。
-- 缺口标记只表示“发送时未检查”。即使在 alert/observe 配置下事后扫描命中了规则，也已经发送给客户端，不会回改。
-- OpenAI 与 Anthropic 的工具参数都受 JSON 片段边界限制：逐片段或事后拼接扫描都不是结构感知的，跨字段拼接可能产生少量误报，跨片段拆分的敏感值可能漏报。
+- 缺口标记只表示“发送时未检查”。事后扫描（alert/observe 配置，或存在 redact/block 规则时）命中的内容已经发送给客户端，不会回改；缺口标记与命中 finding 同时出现时，不能把 `action=redact` 的 finding 理解为该工具参数字段已被脱敏。
+- OpenAI 工具参数已在 arguments 字符串层做跨片段 holdback（按 tool_call index 隔离），但检测不是结构感知的：跨 JSON 字段拼接可能产生少量误报；替换文本若含引号等 JSON 特殊字符可能破坏 arguments 内部 JSON（默认占位符安全）。Anthropic 的 `input_json_delta.partial_json` 仍受 JSON 片段边界限制，只做事后扫描，跨片段拆分的敏感值可能漏报。
 
 ## LKG 签名与升级
 
@@ -308,11 +308,47 @@ curl -X PUT https://backend/api/v1/gateway/credentials/openai \
 1. 生成新 KEK（32 字节，权限 0600），保存到新的 Secret 文件。
 2. 修改 Backend 配置：`gateway.kek_file` 指向新文件，`gateway.previous_kek_file` 指向旧文件，重启 Backend。此后新写入只用新 KEK；读取先试新 KEK，再试旧 KEK。
 3. 验证三类数据都能正常读取（Provider 凭证、trace 正文、请求记录）。确认前不要删除旧 KEK 文件。
-4. 后台重加密旧行：按 provider/trace/request ID 读出旧密文 → 用新 KEK 以 v2 格式重新封存 → 覆盖原行。重加密期间写入端继续产生新 KEK 的 v2 行，不会冲突；不要在重加密时更换记录 ID。
+4. 后台重加密旧行：运行一次性命令 `axivow-backend --config <yaml> --reencrypt-gateway-secrets`（见下节）。重加密期间写入端继续产生新 KEK 的 v2 行，不会冲突；不要在重加密时更换记录 ID。
 5. 旧行全部重加密并抽查可读后，移除 `previous_kek_file` 配置并重启 Backend，再按密钥管理流程销毁旧 KEK。
 6. 回滚：若第 2 步后发现问题，把 `kek_file` 指回旧文件、`previous_kek_file` 指向新文件并重启；确认不再需要读取新 KEK 写入的行后，再移除 `previous_kek_file`。
 
 说明：`previous_kek_file` 只扩展读取路径，不会让旧密文获得 AAD 强绑定；重加密前旧行仍可被拥有数据库写权限的人跨行移动并解出明文（无版本标记的旧 JSON 信封尤其如此）。只有用新 KEK 重新封存的 v2 行才具备记录级 AAD 绑定。`gateway.previous_kek_file` 缺失、不可读或不是合法 32 字节 KEK 时 Backend 启动失败，不会静默忽略。
+
+### 旧密文重加密（一次性运维命令）
+
+`axivow-backend --reencrypt-gateway-secrets` 扫描 `gateway_provider_credentials.sealed`、`gateway_trace_content.content` 和 `gateway_request_logs.content` 中的非 v2 行，用 `gateway.kek_file`（失败再试 `gateway.previous_kek_file`）读出旧密文，再用 current KEK 和对应记录 AAD 重新封存并覆盖原行。命令执行完即退出，不启动 API/Worker。
+
+前置条件与执行步骤：
+
+1. 备份数据库与 KEK 文件，确认备份可恢复；备份中包含旧密文即可，命令可随时重跑。
+2. 确认 `gateway.kek_file` 指向要长期保留的 current KEK。若刚完成轮换，`previous_kek_file` 仍需指向旧 KEK，因为工具要用它解密旧行；两者都会在命令中加载，任一文件缺失、不可读或不是合法 32 字节 KEK 时命令失败。
+3. 选择低峰期执行。命令按批（500 行）扫描、逐行 `UPDATE`，不持有长事务；写入端可继续运行，期间被并发改写的行会被条件更新跳过并计入 `skipped`，不会用旧值覆盖新值。
+4. 执行：
+
+```bash
+./bin/axivow-backend --config configs/backend.yaml --reencrypt-gateway-secrets
+```
+
+5. 检查输出统计。三类数据分别输出 `moved` / `skipped` / `failed`：
+
+   - `moved`：成功重新封存并覆盖的行数。
+   - `skipped`：已是 v2 或执行期间被并发改写、无需处理的行数。
+   - `failed`：解密、封存或更新失败、保持原状的行数。输出只包含计数和最多 10 个截断 ID 的失败样本，不含密文或明文。
+
+   只要存在 `failed` 或命令自身出错，退出码非零。失败行不会自动重试，先按失败样本定位原因（KEK 不匹配、密文损坏、记录 ID 被移动），修复后重跑。
+
+6. 重加密可重复执行且幂等：已全部为 v2 时再运行，`moved` 为 0。确认 `moved`/`failed` 均为 0 后：
+
+```sql
+SELECT count(*) FROM gateway_provider_credentials WHERE substr(sealed, 1, 5) IS DISTINCT FROM '\x4158565702';
+SELECT count(*) FROM gateway_trace_content WHERE substr(content, 1, 5) IS DISTINCT FROM '\x4158565702';
+SELECT count(*) FROM gateway_request_logs WHERE substr(content, 1, 5) IS DISTINCT FROM '\x4158565702';
+```
+
+   三条查询都应为 0，并通过控制台/API 抽查 Provider 凭证、trace 正文和请求记录可正常读取。
+
+7. 验证完成后，从 Backend 配置移除 `gateway.previous_kek_file` 并重启；确认不再依赖旧 KEK 后，按密钥管理流程销毁旧 KEK 文件。若第 4 步后发现问题需要回滚，保留旧 KEK 与备份，按上一节“KEK 轮换”的回滚步骤处理。
+
 
 ## 按 Key 配额
 
@@ -459,7 +495,7 @@ Gateway 审计分为两路，查询与取证时不要混用：
 | `request_log_read` / `trace_content_read` | `gateway_audit` + `audit_ledger` | 敏感正文读取；`target_id` 为被读取的记录 ID |
 | 每请求审计（allow/deny/redact、findings、trace 等 ingest 上报） | 仅 `gateway_audit` | 高流量数据面事件，不写 hash 链账本：每请求一次链式写入不可接受，`audit_ledger` 只承载低频控制面与敏感读取事件 |
 
-- ledger 条目统一使用 `source=system`、`actor_type=system`、`actor_id=system`。当前控制台请求没有把登录用户身份传入 Gateway 控制面，因此无法归属到具体用户；这些条目不能当作“某用户已执行该操作”的完整证据，需要用户归属时应结合 Backend 会话侧审计补齐。不要为了凑字段伪造用户身份。
+- ledger 条目 `source=system` 表示来源子系统为 Gateway；actor 归属取决于入口：控制台会话操作在通过 Backend Router 认证后由内部头 `X-Axivow-Actor-Type/ID/Name` 传入控制面，ledger 记录 `actor_type=user`、`actor_id=<用户ID>`，用户名仅写入 `actor_snapshot.username`；服务令牌（ingest/bundle/凭证）调用、后台任务以及未经 Router 的直接 handler 调用保持 `actor_type=system`、`actor_id=system`。这些内部头只在 Backend 进程内使用，Router 会用已认证用户覆盖客户端伪造的同名头、无身份时删除，且不会转发给数据面或上游 Provider。actor 只用于审计归属，不参与授权判断。
 - 控制动作的 `gateway_audit`/ledger 写入是 best-effort：任一失败只记 Warn（`gateway audit write failed` / `gateway audit ledger append failed`），不改变已执行的控制结果。敏感正文读取不同：`gateway_audit` 写失败仍 fail closed（500 `audit_failed`），只有 ledger 追加失败是仅记日志。
 - ledger payload 只放标识、版本与简短拒绝原因（如 `app_id`、`version`、`source_revision_id`、`reason`），不包含请求正文、Provider 凭证或 Key secret。
 - 运维排查：控制面事件在 `GET /api/v1/audit`（平台账本，可按 action 前缀 `gateway.` 过滤）与 `GET /api/v1/gateway/audit` 两处都能看到；仅出现在 `gateway_audit` 的条目属于每请求审计，不要期待它出现在 hash 链账本中。

@@ -96,13 +96,13 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			if err != nil {
 				// A failed create is still an auditable control attempt; it only
 				// carries the requested identifiers, never the secret.
-				ev := controlEvent(ActionKeyCreate, "")
+				ev := controlEvent(r, ActionKeyCreate, "")
 				ev.TenantID, ev.AppID, ev.Decision = req.TenantID, req.AppID, "deny"
 				s.recordControlAudit(r.Context(), ControlAuditEvent{Event: ev, Outcome: ControlOutcomeDenied, Reason: "create_failed"})
 				writeJSON(w, 400, map[string]string{"error": err.Error()})
 				return
 			}
-			ev := controlEvent(ActionKeyCreate, k.KeyID)
+			ev := controlEvent(r, ActionKeyCreate, k.KeyID)
 			ev.KeyID, ev.TenantID, ev.AppID = k.KeyID, k.TenantID, k.AppID
 			if s.pg != nil {
 				if err := s.pg.SaveKey(r.Context(), k); err != nil {
@@ -159,7 +159,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/gateway/keys/"), "/disable")
-		ev := controlEvent(ActionKeyDisable, id)
+		ev := controlEvent(r, ActionKeyDisable, id)
 		ev.KeyID = id
 		if err := s.DisableKey(r.Context(), id); err != nil {
 			reason := "save_failed"
@@ -492,6 +492,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			EventID: newAuditEventID("reqlog", id), RequestID: id, Action: ActionRequestLogRead,
 			Decision: "allow", OccurredAt: time.Now().UTC(),
 		}
+		withActor(&readEvent, r)
 		if err := s.recordReadAudit(r.Context(), readEvent); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "audit_failed"})
 			return
@@ -594,7 +595,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		_, _ = w.Write(rev.Raw)
 	})
 	mux.HandleFunc("/api/v1/gateway/policy/publish", func(w http.ResponseWriter, r *http.Request) {
-		ev := controlEvent(ActionPolicyPublish, "")
+		ev := controlEvent(r, ActionPolicyPublish, "")
 		if r.Method != http.MethodPost {
 			writeJSON(w, 400, map[string]string{"error": "signing_key_missing"})
 			return
@@ -680,7 +681,7 @@ func (s *Store) Handler(sig Signer) http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
 			return
 		}
-		ev := controlEvent(ActionPolicyRollback, strconv.Itoa(body.RevisionID))
+		ev := controlEvent(r, ActionPolicyRollback, strconv.Itoa(body.RevisionID))
 		rev, err := s.RollbackRevision(r.Context(), body.RevisionID)
 		switch {
 		case errors.Is(err, ErrRevisionNotFound):
@@ -875,13 +876,15 @@ func (s *Store) Handler(sig Signer) http.Handler {
 		// Reading captured bodies is a sensitive action: audit every successful
 		// read with the trace id, never the body. The read fails closed when the
 		// audit cannot be persisted.
-		if err := s.recordReadAudit(r.Context(), audit.Event{
+		readEvent := audit.Event{
 			EventID:    newAuditEventID("trace-content", id),
 			OccurredAt: time.Now().UTC(),
 			Decision:   "allow",
 			Action:     ActionTraceContentRead,
 			RequestID:  id,
-		}); err != nil {
+		}
+		withActor(&readEvent, r)
+		if err := s.recordReadAudit(r.Context(), readEvent); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "audit_failed"})
 			return
 		}
@@ -1085,15 +1088,37 @@ func newAuditEventID(prefix, id string) string {
 	return prefix + ":" + id + ":" + hex.EncodeToString(buf)
 }
 
+// actorFromRequest reads the internal router actor headers. Only an explicit
+// user actor with a non-empty id is honored; anything else keeps the previous
+// (empty) attribution so a malformed header cannot claim a non-user actor. The
+// name is recorded for the ledger snapshot only, never used for authorization.
+func actorFromRequest(r *http.Request) (kind, id, name string) {
+	if strings.TrimSpace(r.Header.Get(ActorTypeHeader)) != ActorKindUser {
+		return "", "", ""
+	}
+	id = strings.TrimSpace(r.Header.Get(ActorIDHeader))
+	if id == "" {
+		return "", "", ""
+	}
+	return ActorKindUser, id, strings.TrimSpace(r.Header.Get(ActorNameHeader))
+}
+
+// withActor copies the internal router actor headers onto an audit event.
+func withActor(ev *audit.Event, r *http.Request) {
+	ev.ActorType, ev.ActorID, ev.ActorName = actorFromRequest(r)
+}
+
 // controlEvent starts a control-plane audit event with a unique id. Callers add
 // only identifiers (key/app/version) and the decision; secrets and request
 // bodies are never part of a control event.
-func controlEvent(action, id string) audit.Event {
-	return audit.Event{
+func controlEvent(r *http.Request, action, id string) audit.Event {
+	ev := audit.Event{
 		EventID:    newAuditEventID(action, id),
 		OccurredAt: time.Now().UTC(),
 		Action:     action,
 	}
+	withActor(&ev, r)
+	return ev
 }
 
 // recordReadAudit persists a captured-body read audit event. Unlike best-effort

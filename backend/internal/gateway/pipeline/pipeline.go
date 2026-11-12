@@ -123,9 +123,13 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		forward := func() { next.ServeHTTP(sw, r) }
 
 		compiled := i.compiled.Load()
-		// Alert/observe-only response rules cannot rewrite the stream, so the
-		// response is scanned once after it finishes instead of per token.
-		if compiled != nil && compiled.HasResponseRules("response") && !compiled.HasRedaction("response") {
+		// Any response rule enables the deferred end-of-response scan. Redact and
+		// block rules still inspect/rewrite each stream event in the SSE
+		// rewriters; the accumulated text is scanned exactly once after the
+		// response finishes and is the only source of response findings, so a
+		// redact/block stream no longer drops alert/observe hits. It never
+		// rewrites bytes already sent to the client.
+		if compiled != nil && compiled.HasResponseRules("response") {
 			rec.SetResponseScan(true)
 		}
 		// forced marks requests that cannot be forwarded without an enforcement
