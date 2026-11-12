@@ -246,6 +246,42 @@ func TestDiscoveryHomesIncludesGlobMatches(t *testing.T) {
 	}
 }
 
+func TestDiscoveryHomesEnumeratesOwnHomeOnlyWhenDisabled(t *testing.T) {
+	own, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("无法解析当前用户 home: %v", err)
+	}
+	disabled := false
+	homes := DiscoveryHomes(&config.Config{Discovery: config.DiscoveryConfig{
+		EnumerateUserHomes: &disabled,
+	}})
+	if len(homes) != 1 || filepath.Clean(homes[0]) != filepath.Clean(own) {
+		t.Fatalf("enumerate_user_homes=false 且 glob 为空时应只包含当前 home %q，实际 %v", own, homes)
+	}
+}
+
+func TestDiscoveryHomesExplicitGlobOverridesEnumeration(t *testing.T) {
+	dir := t.TempDir()
+	alice := filepath.Join(dir, "alice")
+	if err := os.MkdirAll(alice, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	homes := DiscoveryHomes(&config.Config{Discovery: config.DiscoveryConfig{
+		UserHomesGlob:      filepath.Join(dir, "*"),
+		EnumerateUserHomes: &disabled,
+	}})
+	found := false
+	for _, home := range homes {
+		if home == alice {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("显式 user_homes_glob 应优先于 enumerate_user_homes=false: %v", homes)
+	}
+}
+
 func TestScannableHomeName(t *testing.T) {
 	cases := map[string]bool{
 		"alice":   true,
