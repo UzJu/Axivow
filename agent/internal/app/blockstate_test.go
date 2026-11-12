@@ -369,6 +369,10 @@ func TestEndpointKillDoesNotWriteSessionBlock(t *testing.T) {
 
 func TestKillAgentCommandWritesAgentBlock(t *testing.T) {
 	app, priv := newCommandTestApp(t)
+	// 本用例验证实例 ID 映射，不依赖宿主机用户数：默认枚举每个用户 home 时
+	// 每个 home 会各写一条记录，这里固定为只覆盖守护进程自己的 home。
+	singleHome := false
+	app.config.Discovery.EnumerateUserHomes = &singleHome
 	stubAdapterCapabilities(t, nil)
 	stubPlatformProcessCapability(t, platform.StateSupported)
 	fakeProcessTable(t, []platform.Process{proc(68003, 1, "codex")})
