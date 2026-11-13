@@ -453,7 +453,7 @@ func contentVisibility(sources ContentSources, current runtime.StoredEvent, even
 	}
 	hasResult := false
 	for _, event := range events {
-		if event.NativeEventName == "PostToolUse" || event.NativeEventName == "PostToolUseFailure" {
+		if isToolResultEvent(event) {
 			hasResult = true
 			break
 		}
@@ -669,9 +669,14 @@ func eventSummary(event runtime.StoredEvent, sources ContentSources) (string, st
 		}
 	}
 	if sources.ToolResult == "bounded" {
-		if result, ok := fields["tool_response"]; ok {
+		for _, key := range []string{"tool_response", "tool_result"} {
+			result, ok := fields[key]
+			if !ok {
+				continue
+			}
 			if raw, err := json.Marshal(result); err == nil {
 				parts = append(parts, "tool_result="+scrubText(string(raw), 500))
+				break
 			}
 		}
 	}
