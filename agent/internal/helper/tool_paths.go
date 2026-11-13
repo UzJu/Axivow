@@ -54,7 +54,9 @@ func resolveToolPaths(style string, input map[string]any, cwd string) toolPathRe
 	}
 	base := ""
 	if !allAbsolute(style, raw) {
-		base = strings.TrimSpace(cwd)
+		// cwd 同样逐字节使用：空白可能是目录名的一部分，去空白会把相对路径
+		// 解析到另一个目录。
+		base = cwd
 		if base == "" || !isAbsolutePath(style, base) {
 			// 相对路径缺少可信 cwd：整次解析不可用，不猜。
 			result.State = pathResolutionUnresolved
@@ -255,9 +257,11 @@ func hasWindowsDeviceName(path string) bool {
 	return false
 }
 
+// allAbsolute 判定原始值是否为绝对路径，不去空白：前导空白的相对路径是
+// 合法路径，不能因为去空白被当成绝对路径而丢掉 cwd 基准。
 func allAbsolute(style string, values []string) bool {
 	for _, value := range values {
-		if !isAbsolutePath(style, strings.TrimSpace(value)) {
+		if !isAbsolutePath(style, value) {
 			return false
 		}
 	}
@@ -268,20 +272,29 @@ func allAbsolute(style string, values []string) bool {
 // is never defaulted to the helper's own cwd.
 func eventCWD(raw map[string]any) string {
 	for _, key := range []string{"cwd", "working_directory", "workspace_root"} {
-		if value := firstNonEmptyString(raw[key]); value != "" {
+		if value := exactString(raw[key]); value != "" {
 			return value
 		}
 	}
 	for _, key := range []string{"event", "ctx", "preToolUse"} {
 		if nested, ok := raw[key].(map[string]any); ok {
 			for _, nestedKey := range []string{"cwd", "working_directory", "workspace_root"} {
-				if value := firstNonEmptyString(nested[nestedKey]); value != "" {
+				if value := exactString(nested[nestedKey]); value != "" {
 					return value
 				}
 			}
 		}
 	}
 	return ""
+}
+
+// exactString 返回原值，不做 TrimSpace：cwd 是路径身份的一部分。
+func exactString(value any) string {
+	text, ok := value.(string)
+	if !ok || text == "" {
+		return ""
+	}
+	return text
 }
 
 const (

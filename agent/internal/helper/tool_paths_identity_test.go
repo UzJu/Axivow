@@ -35,10 +35,39 @@ func TestResolveToolPathsPreservesUnicodeWhitespace(t *testing.T) {
 		t.Fatalf("带 NBSP 的路径不得折叠成 approved.txt: %q", resolution.Paths[0])
 	}
 
-	// 前导空白同理：不能因为 TrimSpace 与另一条路径合并。
-	leading := resolveToolPaths(style, map[string]any{"paths": []any{" " + approved, approved}}, "")
-	if leading.State != pathResolutionResolved || len(leading.Paths) != 2 {
-		t.Fatalf("不同身份的两条路径必须都保留: %#v", leading)
+	// 前导空白是文件名的一部分：相对路径按 cwd 解析后必须与无空白路径不同。
+	leading := resolveToolPaths(style, map[string]any{"paths": []any{" file.txt"}}, root)
+	if leading.State != pathResolutionResolved || len(leading.Paths) != 1 {
+		t.Fatalf("前导空白相对路径解析 = %#v", leading)
+	}
+	plain := resolveToolPaths(style, map[string]any{"paths": []any{"file.txt"}}, root)
+	if plain.State != pathResolutionResolved || len(plain.Paths) != 1 {
+		t.Fatalf("普通相对路径解析 = %#v", plain)
+	}
+	if leading.Paths[0] == plain.Paths[0] {
+		t.Fatalf("前导空白的路径不得与无空白路径合并: %q", leading.Paths[0])
+	}
+	if !strings.HasSuffix(leading.Paths[0], string(filepath.Separator)+" file.txt") {
+		t.Fatalf("前导空白未被保留: %q", leading.Paths[0])
+	}
+}
+
+// cwd 本身也是路径身份：尾随 NBSP 的目录不能因为去空白被解析成另一个目录。
+func TestResolveToolPathsPreservesCWDIdentity(t *testing.T) {
+	root := t.TempDir()
+	style := testPathStyle()
+	cwd := root + " "
+	_ = os.MkdirAll(cwd, 0o755)
+	resolution := resolveToolPaths(style, map[string]any{"file_path": "secret.txt"}, cwd)
+	if resolution.State != pathResolutionResolved || len(resolution.Paths) != 1 {
+		t.Fatalf("带 NBSP 的 cwd 解析 = %#v", resolution)
+	}
+	if !strings.Contains(resolution.Paths[0], " ") {
+		t.Fatalf("cwd 的 NBSP 被去掉，解析到了另一个目录: %q", resolution.Paths[0])
+	}
+	plain := resolveToolPaths(style, map[string]any{"file_path": "secret.txt"}, root)
+	if plain.State == pathResolutionResolved && len(plain.Paths) == 1 && plain.Paths[0] == resolution.Paths[0] {
+		t.Fatalf("不同 cwd 不得解析到同一路径: %q", resolution.Paths[0])
 	}
 }
 

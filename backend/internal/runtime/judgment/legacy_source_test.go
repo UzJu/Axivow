@@ -98,3 +98,43 @@ func TestLegacyContextIncludesDSHUserMessageAndToolResult(t *testing.T) {
 		}
 	}
 }
+
+// 历史中的 DSH 结果正文必须进入 history 摘要，且覆盖声明不能把已有结果
+// 错报为 absent。
+func TestLegacyContextKeepsHistoricalDSHResultBody(t *testing.T) {
+	alert := testAlert()
+	user := testEvent("e1", "user/message", map[string]any{
+		"prompt": "读取日志", "source": map[string]any{"kind": "user"},
+	})
+	user.AgentProduct = "deepseek-harness"
+	firstCall := testEvent("e2", "tool/call", map[string]any{
+		"tool_name": "bash", "tool_input": map[string]any{"command": "cat /tmp/app.log"},
+	})
+	firstCall.AgentProduct = "deepseek-harness"
+	result := testEvent("e3", "tool/result", map[string]any{
+		"tool_call_id": "call-1", "tool_result": "HISTORICAL-RESULT-BODY",
+	})
+	result.AgentProduct = "deepseek-harness"
+	secondCall := testEvent("e4", "tool/call", map[string]any{
+		"tool_name": "bash", "tool_input": map[string]any{"command": "echo next"},
+	})
+	secondCall.AgentProduct = "deepseek-harness"
+
+	bundle, err := BuildContext(alert, []runtime.StoredEvent{user, firstCall, result, secondCall}, "e4", ContextOptions{
+		DataPolicy: DataPolicyRedactedExcerpt, MaxEvents: 10, MaxInputTokens: 8000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(bundle.JSON), "HISTORICAL-RESULT-BODY") {
+		t.Fatalf("历史工具结果正文丢失: %s", string(bundle.JSON))
+	}
+	var packet map[string]any
+	if err := json.Unmarshal(bundle.JSON, &packet); err != nil {
+		t.Fatal(err)
+	}
+	visibility := packet["coverage"].(map[string]any)["content_visibility"].(map[string]any)
+	if visibility["tool_result"] != "excerpt_included" {
+		t.Fatalf("已有工具结果时不得声明 absent: %#v", visibility)
+	}
+}
