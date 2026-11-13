@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/eventsemantics"
 )
 
 const ContextVersion = "runtime-context-3"
@@ -417,7 +418,7 @@ func ruleSignals(alert runtime.Alert) (*ruleMatch, *ruleObservation) {
 func countPrompts(events []runtime.StoredEvent) int {
 	count := 0
 	for _, event := range events {
-		if event.NativeEventName == "UserPromptSubmit" && fieldString(normalizedMap(event), "prompt") != "" {
+		if isUserPromptEvent(event) && fieldString(normalizedMap(event), "prompt") != "" {
 			count++
 		}
 	}
@@ -537,9 +538,16 @@ func actionFromEvent(event runtime.StoredEvent, alert runtime.Alert, sources Con
 		doc.ControlPoint = event.NativeEventName
 	}
 	if sources.ToolResult == "bounded" {
-		if result, ok := fields["tool_response"]; ok {
+		// 不同产品的工具结果字段名不同：Claude Code 用 tool_response，
+		// DeepSeek Harness 用 tool_result；两者都只发送脱敏后的正文。
+		for _, key := range []string{"tool_response", "tool_result"} {
+			result, ok := fields[key]
+			if !ok {
+				continue
+			}
 			if raw, err := json.Marshal(result); err == nil {
 				doc.ToolResult = scrubText(string(raw), 1200)
+				break
 			}
 		}
 	}
@@ -595,7 +603,7 @@ func actionText(event runtime.StoredEvent, sources ContentSources) string {
 func promptHistory(events []runtime.StoredEvent) []string {
 	var out []string
 	for _, event := range events {
-		if event.NativeEventName != "UserPromptSubmit" {
+		if !isUserPromptEvent(event) {
 			continue
 		}
 		prompt := fieldString(normalizedMap(event), "prompt")
@@ -609,13 +617,28 @@ func promptHistory(events []runtime.StoredEvent) []string {
 	return out
 }
 
+// isUserPromptEvent applies the shared source rule to one stored event. The
+// legacy event-window path must not treat role=system, Skill content or
+// aggregated input as user intent, and must recognize product-native user
+// events such as DeepSeek Harness user/message.
+func isUserPromptEvent(event runtime.StoredEvent) bool {
+	return eventsemantics.Classify(event.AgentProduct, event.NativeEventName, normalizedMap(event)).UserIntent
+}
+
+func isToolResultEvent(event runtime.StoredEvent) bool {
+	verdict := eventsemantics.Classify(event.AgentProduct, event.NativeEventName, normalizedMap(event))
+	return verdict.Role == eventsemantics.RoleToolResult
+}
+
 func eventKind(name string) string {
 	switch name {
-	case "UserPromptSubmit":
+	case "UserPromptSubmit", "user/message":
 		return "user_prompt"
-	case "PreToolUse", "PermissionRequest", "before_tool_call", "preToolUse", "tool.execute.before":
+	case "PreToolUse", "PermissionRequest", "before_tool_call", "preToolUse", "tool.execute.before",
+		"tools/pre-execute", "tool/call":
 		return "tool_start"
-	case "PostToolUse", "PostToolUseFailure", "after_tool_call", "postToolUse", "tool.execute.after":
+	case "PostToolUse", "PostToolUseFailure", "after_tool_call", "postToolUse", "tool.execute.after",
+		"tool/result":
 		return "tool_end"
 	case "AxivowPolicyDecision":
 		return "policy_decision"
@@ -669,10 +692,10 @@ func missingContext(events []runtime.StoredEvent, current runtime.StoredEvent) [
 	hasPrompt := false
 	hasResult := false
 	for _, event := range events {
-		if event.NativeEventName == "UserPromptSubmit" {
+		if isUserPromptEvent(event) {
 			hasPrompt = true
 		}
-		if event.NativeEventName == "PostToolUse" || event.NativeEventName == "PostToolUseFailure" {
+		if isToolResultEvent(event) {
 			hasResult = true
 		}
 	}

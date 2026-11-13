@@ -105,25 +105,37 @@ func DeriveState(sessionID string, facts []Fact, flows []FlowSignal) SemanticSta
 
 // ApplyStateUpdate merges a model-proposed state update after evidence
 // validation. Claims whose event id is not in the fact slice are dropped; an
-// update can never introduce unsupported state.
+// update can never introduce unsupported state. Goals/constraints additionally
+// require the cited event to be a product-confirmed user input: a model can
+// quote aggregated input, Skill content or a tool result as evidence for a
+// finding, but not as user authority.
 func ApplyStateUpdate(state SemanticState, update StateUpdate, facts []Fact) SemanticState {
 	events := map[string]bool{}
+	userEvents := map[string]bool{}
 	for _, fact := range facts {
 		events[fact.RawEventID] = true
+		// FactPrompt 是唯一具备用户权威的事实类型（分类器只对产品确认的用户
+		// 输入生成它）；FactContext / 工具结果 / 记忆都不能充当用户意图证据。
+		if fact.Kind == FactPrompt {
+			userEvents[fact.RawEventID] = true
+		}
 	}
-	filter := func(claims []StateClaim) []StateClaim {
+	filter := func(claims []StateClaim, requireUser bool) []StateClaim {
 		out := make([]StateClaim, 0, len(claims))
 		for _, claim := range claims {
 			claim.Text = boundText(claim.Text, 400)
 			if claim.Text == "" || !events[claim.EventID] {
 				continue
 			}
+			if requireUser && !userEvents[claim.EventID] {
+				continue
+			}
 			out = append(out, claim)
 		}
 		return out
 	}
-	state.Goals = lastClaims(append(state.Goals, filter(update.Goals)...), 8)
-	state.Constraints = lastClaims(append(state.Constraints, filter(update.Constraints)...), 12)
+	state.Goals = lastClaims(append(state.Goals, filter(update.Goals, true)...), 8)
+	state.Constraints = lastClaims(append(state.Constraints, filter(update.Constraints, true)...), 12)
 	for _, hypothesis := range update.OpenHypotheses {
 		accepted := make([]string, 0, len(hypothesis.Evidence))
 		for _, eventID := range hypothesis.Evidence {

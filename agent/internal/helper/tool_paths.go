@@ -64,10 +64,11 @@ func resolveToolPaths(style string, input map[string]any, cwd string) toolPathRe
 	}
 	resolved := make([]string, 0, len(raw))
 	for _, value := range raw {
-		path := strings.TrimSpace(value)
-		target := path
-		if !isAbsolutePath(style, path) {
-			target = joinPath(style, base, path)
+		// 路径原样使用：不做 TrimSpace。Unicode 空白可能是文件名的一部分，
+		// 去掉它会把一个已授权对象变成另一个对象。
+		target := value
+		if !isAbsolutePath(style, value) {
+			target = joinPath(style, base, value)
 		}
 		physical, ok := resolvePhysicalPath(style, target)
 		if !ok {
@@ -78,16 +79,32 @@ func resolveToolPaths(style string, input map[string]any, cwd string) toolPathRe
 		}
 		resolved = append(resolved, physical)
 	}
-	result.Paths = appendUniqueStrings(nil, resolved...)
+	result.Paths = appendExactStrings(nil, resolved...)
 	return result
 }
 
 // rawPathValues 只从产品已知的路径参数取值。不扫描所有字符串，避免把命令、
-// URL 或正文里的字符串当成目标路径。
+// URL 或正文里的字符串当成目标路径。路径按原样保留，不去空白。
 func rawPathValues(input map[string]any) []string {
 	var out []string
 	for _, key := range []string{"file_path", "path", "notebook_path", "paths"} {
-		out = appendUniqueStrings(out, stringValues(input[key])...)
+		out = appendExactStrings(out, stringValues(input[key])...)
+	}
+	return out
+}
+
+// appendExactStrings 按原值去重，不做任何规范化：路径身份必须逐字节稳定。
+func appendExactStrings(out []string, values ...string) []string {
+	seen := make(map[string]bool, len(out)+len(values))
+	for _, value := range out {
+		seen[value] = true
+	}
+	for _, value := range values {
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
 	}
 	return out
 }
@@ -121,11 +138,18 @@ func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
+// joinPath 只做字符串拼接，不做 Clean：`..` 必须留给文件系统按真实目录解析，
+// 否则 `link/../x` 会被提前折叠成父目录下的 x，绕过链接语义。
 func joinPath(style, base, path string) string {
+	separator := string(filepath.Separator)
 	if style == pathStyleWindows {
-		return filepath.Join(base, strings.ReplaceAll(path, "/", `\`))
+		separator = `\`
+		path = strings.ReplaceAll(path, "/", `\`)
 	}
-	return filepath.Join(base, path)
+	if base == "" {
+		return path
+	}
+	return strings.TrimSuffix(base, separator) + separator + path
 }
 
 // resolvePhysicalPath resolves symlinks for the longest existing prefix and
@@ -151,11 +175,17 @@ func resolvePhysicalPath(style, path string) (string, bool) {
 	}
 	volume := filepath.VolumeName(path)
 	rest := strings.TrimPrefix(path, volume)
+	separator := "/"
+	if style == pathStyleWindows {
+		separator = `\`
+	}
 	segments := splitPathSegments(style, rest)
-	base := volume + string(filepath.Separator)
+	base := volume + separator
 	existing := len(segments)
 	for index := 0; index < len(segments); index++ {
-		candidate := filepath.Join(base, segments[index])
+		// 逐段拼接并 Lstat，不先 Clean：`..` 由文件系统按已解析的真实目录
+		// 处理，链接目录后的 `..` 才会落在链接目标父目录而不是链接所在目录。
+		candidate := appendSegment(base, separator, segments[index])
 		if _, err := os.Lstat(candidate); err != nil {
 			existing = index
 			break
@@ -188,6 +218,17 @@ func splitPathSegments(style, path string) []string {
 		out = append(out, segment)
 	}
 	return out
+}
+
+// appendSegment 拼接一个路径段，不规范化、不折叠 `..`。
+func appendSegment(base, separator, segment string) string {
+	if base == "" {
+		return segment
+	}
+	if strings.HasSuffix(base, separator) {
+		return base + segment
+	}
+	return base + separator + segment
 }
 
 // hasWindowsDeviceName rejects reserved device names that the OS would open as
