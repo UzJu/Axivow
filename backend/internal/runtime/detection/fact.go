@@ -304,7 +304,7 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 
 	// Prompt / assistant final text. The adapter reports these as normalized
 	// fields; assistant text is never fused with the user's stated intent.
-	prompt := firstString(fields, "prompt", "message", "content", "text", "input_text")
+	prompt := firstString(fields, "prompt", "message", "content", "text", "input_text", "output")
 	if kind == FactPrompt {
 		fact.Data.Excerpt = boundText(prompt, 2000)
 		if prompt == "" {
@@ -351,6 +351,11 @@ func ExtractFact(sessionID string, event runtime.StoredEvent) ([]Fact, string) {
 			if len(result) > 2000 {
 				fact.Coverage.TruncationReasons = appendUniqueString(fact.Coverage.TruncationReasons, "tool_result_cap")
 			}
+			fact.Coverage.Fields["tool_result_text"] = "excerpt_included"
+		} else if kind == FactToolResult {
+			// observed 不等于正文可见：工具结果事件存在但没有正文时显式声明缺口。
+			fact.Coverage.State = CoveragePartial
+			fact.Coverage.Missing = appendUniqueString(fact.Coverage.Missing, "tool_result_text")
 		}
 	}
 	raw := event.NativePayload
