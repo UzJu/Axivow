@@ -160,6 +160,11 @@ func resolvePhysicalPath(style, path string) (string, bool) {
 	if path == "" || strings.ContainsRune(path, 0) || strings.ContainsAny(path, "*?[") {
 		return "", false
 	}
+	// `~/...` 需要 shell 展开；没有产品契约证明工具会展开时不做猜测，标记为
+	// 不可解析，避免把主目录对象当成 cwd 下的同名文件授权。
+	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		return "", false
+	}
 	if style == pathStyleWindows {
 		normalized := strings.ReplaceAll(path, "/", `\`)
 		if strings.HasPrefix(normalized, `\\?\`) || strings.HasPrefix(normalized, `\\.\`) {

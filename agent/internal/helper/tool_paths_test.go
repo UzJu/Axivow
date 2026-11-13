@@ -127,6 +127,8 @@ func TestResolveToolPathsRejectsUnsupportedForms(t *testing.T) {
 		{filepath.Join(root, "*")},
 		{filepath.Join(root, "a?b")},
 		{filepath.Join(root, "a") + "\x00b"},
+		{"~/secrets/id_rsa"},
+		{"~"},
 	}
 	if style == pathStyleWindows {
 		inputs = append(inputs, []string{`\\?\C:\work\a.txt`}, []string{`\\.\PhysicalDrive0`})
