@@ -57,7 +57,7 @@ func isToolCallEvent(lower string) bool {
 	switch lower {
 	case "pretooluse", "permissionrequest", "before_tool_call", "pre_tool_call",
 		"tool.execute.before", "tools/pre-execute", "tool/call",
-		"beforeshellexecution", "beforemcpexecution", "beforereadfile", "beforetabfilead":
+		"beforeshellexecution", "beforemcpexecution", "beforereadfile", "beforetabfileread":
 		return true
 	}
 	return false
