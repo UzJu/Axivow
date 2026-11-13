@@ -16,6 +16,7 @@ export default defineConfig({
       'antd',
       '@ant-design/icons',
       'antd-style',
+      'dayjs',
       'vitest-browser-react',
     ],
   },
