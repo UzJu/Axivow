@@ -32,12 +32,12 @@
 | 前端 `npm exec -- max setup` / `npm run tsc` / `npm run build` | 通过（修复前 setup 与 tsc 因三处 missing export 失败） |
 | 前端浏览器用例（Vitest + Chromium） | `SecurityPage`（6）、`gateway/shared` PageHeader（3）、`tool-grants` TTL 展示（3）全部通过 |
 | 浏览器烟测（Playwright MCP，构建产物静态服务） | 控制台加载并跳转登录页；控制台唯一错误是缺少后端时的 `/api/v1/auth/me` 404 |
-| 对抗性评审（独立 Codex） | 首轮 6 项发现已修复并补回归测试；复评结论见第 5 节 |
+| 对抗性评审（独立 Codex） | 三轮：首轮 6 项发现（2 高 4 中）已修复；复评新增 3 项（1 高 2 中低）已修复；末轮定点复核三项全部关闭，未发现新增可复现问题 |
 
 ## 4. 未验证边界
 
-- 符号链接用例：本机 Windows 无 `SeCreateSymbolicLink` 权限，目录联接又不被 `EvalSymlinks` 解析，相关测试显式 SKIP；POSIX 链接语义未在本机实测。
-- PostgreSQL 集成测试：本机 `axivow_test` 库不可用，仓库内 DB 测试按设计 SKIP；迁移语义改用独立库的一次性程序实测（见上）。
+- 符号链接用例：本机 Windows 无 `SeCreateSymbolicLink` 权限，目录联接又不被 `EvalSymlinks` 解析，相关测试显式 SKIP；POSIX 链接语义未在本机实测（含“链接目录后 `..` 由文件系统解析”的修复）。
+- PostgreSQL 集成测试：本机 `axivow_test` 库不可用，仓库内 DB 测试按设计 SKIP；迁移语义改用独立库的一次性程序实测（见上）。`action_key` 的部分唯一索引在真实数据库上的迁移与幂等已验证，但并发领取未压测。
 - 真实客户端矩阵（普通用户任务、审批重试、授权失联、helper→CLI 回退）未在本轮执行；S5/S7 的阻断效果是领域与单元测试结论，不是实机阻断验证。
 - 语义检测的模型回放未重跑；本次只改事实/上下文契约，未重新评估 recall/FPR。
 - TOCTOU：授权后到实际执行之间的链接替换仍由工具执行边界或沙箱约束，本次未消除。
