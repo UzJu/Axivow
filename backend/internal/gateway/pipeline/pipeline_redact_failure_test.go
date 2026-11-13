@@ -11,11 +11,11 @@ import (
 	"testing"
 )
 
-// TestRedactFailureForwardsOriginalAndAudits covers the fail-open branch:
-// when applying redaction edits fails, the untouched request is forwarded,
-// the audit event records redact_failed, and the failure is logged without
-// the request body.
-func TestRedactFailureForwardsOriginalAndAudits(t *testing.T) {
+// TestRedactFailureRejectsAndAudits covers the fail-closed branch: when
+// applying redaction edits fails, the request is not forwarded because the
+// decision already required masking; the audit event records redact_failed and
+// the failure is logged without the request body.
+func TestRedactFailureRejectsAndAudits(t *testing.T) {
 	in := testInspector(t, "redact")
 	var logs bytes.Buffer
 	in.log = slog.New(slog.NewTextHandler(&logs, nil))
@@ -44,27 +44,27 @@ func TestRedactFailureForwardsOriginalAndAudits(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("replacement calls = %d, want 1", calls)
 	}
-	// Fail-open: the original body (still containing the detected value) is
-	// forwarded unchanged.
-	if got != phoneBody {
-		t.Fatalf("forwarded body = %q, want the original request", got)
+	// Fail-closed: the original body (still containing the detected value) is
+	// never forwarded once redaction was required but could not be applied.
+	if got != "" {
+		t.Fatalf("forwarded body = %q, want no upstream call", got)
 	}
-	if rec.Code != http.StatusOK {
-		t.Fatalf("code = %d", rec.Code)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("code = %d, want 500", rec.Code)
 	}
 
 	ev := audits.single(t)
-	if ev.Decision != "allow" || ev.Action != "redact_failed" {
+	if ev.Decision != "deny" || ev.Action != "redact_failed" {
 		t.Fatalf("decision/action = %q/%q", ev.Decision, ev.Action)
 	}
-	if ev.HTTPStatus != http.StatusOK || ev.Model != "gpt-4o" {
+	if ev.HTTPStatus != http.StatusInternalServerError || ev.Model != "gpt-4o" {
 		t.Fatalf("status/model = %d/%q", ev.HTTPStatus, ev.Model)
 	}
 
 	// The trace is still emitted, with the detection summary recorded before
 	// the redaction attempt.
 	tc := tr.single(t)
-	if tc.Status != "200" {
+	if tc.Status != "500" {
 		t.Fatalf("trace status = %q", tc.Status)
 	}
 	if len(tc.Findings) != 1 || tc.Findings[0].Action != "redact" {
