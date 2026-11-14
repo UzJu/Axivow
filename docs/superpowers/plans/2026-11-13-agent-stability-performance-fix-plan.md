@@ -331,10 +331,10 @@ type Counters struct {
 ## 10. 未决与需 VM 验证
 
 - 掉电窗口：`sync_mode=batched` 下最近 ≤200ms 的已接受事件可能丢失，以 `Unclean` 覆盖缺口上报，不承诺精确计数。
-- Windows 目录 fsync、独占句柄锁、rename 回退仍未单独验证；ACL（identity/queue）、userstate capability 的按用户 ACL 与 helper 计划任务单实例重启已在 VM 验证（2026-11-14 晚），v1 大队列迁移已改为跳过已确认记录、窗口缓冲扫描、ctx 可取消并在 VM 复验（5.8GB/1s）。
-- systemd-resolved/NetworkManager 对 `/etc/resolv.conf` 的处理已完成 VM 验证（2026-11-14）：resolved 活跃时 drop-in 接管、resolved 停止且 resolv.conf 为符号链接时拒绝改写、普通文件时备份/改写/恢复，NetworkManager 未改写测试窗口内的 resolv.conf；hosts 改写与 `resolvectl flush-caches` 的实际效果仍需单独确认。
+- Windows 独占句柄锁、元数据原子替换与崩溃恢复已在 VM 验证（2026-11-15，spoolharness）；目录 fsync 的窗口行为仍未单独验证。ACL（identity/queue）、userstate capability 的按用户 ACL 与 helper 计划任务单实例重启已在前述 VM 验证，v1 大队列迁移已改为跳过已确认记录、窗口缓冲扫描、ctx 可取消并在 VM 复验（5.8GB/1s）。
+- systemd-resolved/NetworkManager 对 `/etc/resolv.conf` 的处理已完成 VM 验证（2026-11-14）：resolved 活跃时 drop-in 接管、resolved 停止且 resolv.conf 为符号链接时拒绝改写、普通文件时备份/改写/恢复，NetworkManager 未改写测试窗口内的 resolv.conf；hosts 托管块写入与撤销已在 macOS VM 验证为逐字节还原（2026-11-15），`flush-caches`/缓存刷新的实际生效仍未单独确认。
 - 真实 Claude Code/Codex/Cursor 的 Hook 超时与退出码语义。
-- 后端 gRPC TLS 终端与 CA 轮换；keepalive `EnforcementPolicy` 实际值。
+- 后端 gRPC TLS 终端与 CA 轮换已在 VM 验证（2026-11-15）；keepalive `EnforcementPolicy` 实际值仍未单独确认。
 - 24h soak 的 100 用户合成事件率与资源占用目标，需在 VM 上实测后固化。
 
 ## 11. 实施结果（2026-11-14）
@@ -433,3 +433,10 @@ VM 复验：pf 父 anchor 现在包含 `anchor "yaml_out"`/`model_out` 两条引
   1. `userstate\<user>.json` 含 Mods bridge capability，原继承 `BUILTIN\Users` 读取权限。新增 `platform.SecureUserFile`（Windows 按 home 解析本机用户 SID，DACL 收紧为该用户 + SYSTEM + Administrators；非系统 Users 目录跳过），`bridgeipc.Write` 落盘后调用。VM 实测 `icacls` 只剩 `SYSTEM`、`Administrators`、`KYE8463\kye`。
   2. v1 单文件 `queue.log`（5.8GB、约 2000 万条）迁移在启动阶段重负载并阻塞停止，且 Windows 上重命名仍打开的源文件失败。修复：迁移只重写 `seq > last_acked` 的记录（已确认前缀只读帧头跳过记录体）；扫描改为 1MiB 窗口缓冲读，消除千万级 ReadAt 系统调用；`Options.Context` 贯穿迁移，取消时回滚并返回 `context.Canceled`；重命名前显式关闭源文件（Windows 必需）。VM 复验：同一 5.8GB 队列迁移 **1 秒**完成，`queue.log.v1`/`queue.meta.v1` 保留、新段只含未确认记录，RSS 21MB；停止耗时 7.9s（旧版本 20s 超时），重启后不再重复迁移。
 - 说明：VM 上旧配置仍指向 192.168.1.253，后端不可达，不影响 ACL/计划任务结论。
+
+### 后端 gRPC TLS、Windows spool 锁与 hosts 层验证（2026-11-15 凌晨）
+
+- **后端 gRPC TLS 与 CA 轮换**：用 openssl 生成测试 CA1/CA2 与含 IP SAN（192.168.1.254、127.0.0.1）的服务端证书，另起一个 `grpc_tls.enabled=true` 的后端实例（9543 端口）。VM 端 `openssl s_client -CAfile ca1.pem` 校验 `Verify return code: 0`；不提供 CA 时报 `unable to get local issuer certificate`；明文 HTTP/2 preface 被拒。轮换为 CA2 签发的证书后：旧 CA1 校验失败、CA2 通过。Agent 侧 `backend.grpc_tls.ca_file` 读入 `RootCAs` 的代码路径为配置校验 + 单元测试覆盖。
+- **Windows spool 独占锁/崩溃恢复/原子替换**：新增 `agent/test/spoolharness`（Windows/arm64 实机运行）：写入 200 条并 ACK 120 后关闭重开，深度 80 正确、同进程二次打开被 `ErrQueueLocked` 拒绝；跨进程 hold 时第二个进程 `locked=true`；`crash` 模式不 Close 直接退出后重开，50 条记录完整、`lost_tail=0`、`corrupt=0`——NTFS 上的独占句柄锁、元数据原子替换与段恢复均正常。
+- **hosts 层（macOS VM，root）**：新增 `agent/test/hostsharness` 调用 `egress.ApplyHosts`/`ReadHostsBlock`/`RevertHosts`：字面量域名写入 `/etc/hosts` 托管块并回读成功，撤销后 `/etc/hosts` 与操作前 **逐字节一致**（SHA-256 相同）。含通配符输入时层状态为 `partial`（通配需要本地 DNS），符合设计。
+- **真实 Codex / Cursor 客户端仍受阻**：Codex TUI 启动即触发联网自更新（`codex-cli 0.166.0` 未变），无法进入 Hook 审查界面；`codex exec` 对未信任 Hook 静默跳过。Cursor CLI（2026.10.22）在 VM 上要求 `agent login` 或 `CURSOR_API_KEY`，没有可用凭据，真实会话未验证；`~/.cursor/hooks.json` 已安装 12 类事件。
