@@ -292,36 +292,40 @@ export type SecurityPageProps = {
   children?: ReactNode;
 };
 
-export function SecurityPage({
+export function PageHeading({
   icon,
   title,
   subtitle,
   meta,
   actions,
-  children,
-}: SecurityPageProps) {
+}: Omit<SecurityPageProps, 'children'>) {
+  const { styles } = useStyles();
+  return (
+    <header className={styles.header}>
+      <div className={styles.headerMain}>
+        <span className={styles.headerIcon} aria-hidden>
+          {icon}
+        </span>
+        <div className={styles.headerText}>
+          <h1 className={styles.title}>{title}</h1>
+          {subtitle ? <div className={styles.subtitle}>{subtitle}</div> : null}
+        </div>
+      </div>
+      {meta || actions ? (
+        <div className={styles.headerAside}>
+          {meta ? <div className={styles.meta}>{meta}</div> : null}
+          {actions ? <div className={styles.actions}>{actions}</div> : null}
+        </div>
+      ) : null}
+    </header>
+  );
+}
+
+export function SecurityPage({ children, ...heading }: SecurityPageProps) {
   const { styles } = useStyles();
   return (
     <div className={styles.page}>
-      <header className={styles.header}>
-        <div className={styles.headerMain}>
-          <span className={styles.headerIcon} aria-hidden>
-            {icon}
-          </span>
-          <div className={styles.headerText}>
-            <h1 className={styles.title}>{title}</h1>
-            {subtitle ? (
-              <div className={styles.subtitle}>{subtitle}</div>
-            ) : null}
-          </div>
-        </div>
-        {meta || actions ? (
-          <div className={styles.headerAside}>
-            {meta ? <div className={styles.meta}>{meta}</div> : null}
-            {actions ? <div className={styles.actions}>{actions}</div> : null}
-          </div>
-        ) : null}
-      </header>
+      <PageHeading {...heading} />
       {children}
     </div>
   );

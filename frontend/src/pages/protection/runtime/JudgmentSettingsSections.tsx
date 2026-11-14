@@ -5,7 +5,6 @@ import {
   Col,
   Collapse,
   Form,
-  Input,
   InputNumber,
   Modal,
   Popconfirm,
@@ -26,6 +25,7 @@ import {
   type DetectionPlan,
   defaultJudgmentSettings,
 } from '@/services/axivow/judgment-settings';
+import { ModelProfileSelect } from './ModelProfileSelect';
 
 /**
  * 运行时研判设置的五个分区。字段仍挂在父级 Form 上，分区只负责布局：
@@ -156,9 +156,9 @@ export function ContextSection({ metadataOnly }: { metadataOnly: boolean }) {
           <Form.Item
             name="profile_id"
             label="研判模型 Profile"
-            tooltip="留空使用系统默认模型"
+            tooltip="选择系统设置中已配置的模型 Profile；留空使用系统默认模型"
           >
-            <Input allowClear placeholder="留空使用系统默认模型" />
+            <ModelProfileSelect />
           </Form.Item>
         </Cell>
         <Cell>
@@ -316,10 +316,10 @@ export function SemanticSection({
         <Form.Item
           name={['detection_plan', 'embedding_profile']}
           label="Embedding Profile"
-          tooltip="留空使用本地 feature-hash embedding；填写 models.yaml 中 kind=embedding 的 profile 可通过 /embeddings 做 L2"
+          tooltip="选择系统设置中 kind=embedding 的模型 Profile；留空使用本地 feature-hash embedding"
         >
-          <Input
-            allowClear
+          <ModelProfileSelect
+            kind="embedding"
             disabled={!enabled}
             placeholder="留空使用本地 embedding"
           />
@@ -939,10 +939,9 @@ export function SummarySection({
           <Form.Item
             name={['session_memory', 'summary', 'profile_id']}
             label="摘要模型 Profile"
-            tooltip="留空使用系统默认模型或部署配置"
+            tooltip="选择系统设置中已配置的模型 Profile；留空使用系统默认模型或部署配置"
           >
-            <Input
-              allowClear
+            <ModelProfileSelect
               disabled={!summaryAllowed}
               placeholder="留空使用默认模型"
             />

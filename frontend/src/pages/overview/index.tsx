@@ -58,6 +58,7 @@ import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { addressClassRows } from '@/components/AIInventory/address-class';
 import { isProblemEndpointStatus } from '@/components/AIInventory/model';
+import { PageHeading } from '@/components/SecurityPage';
 import type {
   List as ApiList,
   AssessmentRun,
@@ -307,50 +308,6 @@ const useStyles = createStyles(({ token, css }) => {
       flex-direction: column;
       gap: 16px;
       padding-bottom: 24px;
-    `,
-    header: css`
-      display: flex;
-      align-items: flex-end;
-      justify-content: space-between;
-      gap: 16px;
-      flex-wrap: wrap;
-      padding: 4px 2px 0;
-    `,
-    headerTitle: css`
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      min-width: 0;
-    `,
-    titleIcon: css`
-      display: grid;
-      place-items: center;
-      width: 46px;
-      height: 46px;
-      border-radius: 12px;
-      color: ${token.colorPrimary};
-      background: ${token.colorPrimaryBg};
-      border: 1px solid ${token.colorPrimaryBorder};
-      font-size: 24px;
-      flex: none;
-    `,
-    title: css`
-      margin: 0;
-      font-size: 22px;
-      font-weight: 600;
-      line-height: 1.25;
-      color: ${token.colorTextHeading};
-    `,
-    subtitle: css`
-      margin-top: 2px;
-      font-size: 13px;
-      color: ${token.colorTextSecondary};
-    `,
-    meta: css`
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      flex-wrap: wrap;
     `,
     metaItem: css`
       display: inline-flex;
@@ -1214,26 +1171,22 @@ export default function OverviewPage() {
 
   return (
     <div className={styles.page}>
-      <div className={styles.header}>
-        <div className={styles.headerTitle}>
-          <span className={styles.titleIcon}>
-            <SafetyCertificateOutlined />
-          </span>
-          <div>
-            <h1 className={styles.title}>安全总览</h1>
-            <div className={styles.subtitle}>
-              AI Agent 资产、风险与运行态势 · 自动刷新 {REFRESH_MS / 1000} 秒
-            </div>
-          </div>
-        </div>
-        <div className={styles.meta}>
-          <span className={styles.metaItem}>
-            <SyncOutlined spin={refreshingAll} /> 实时同步
-          </span>
-          <span className={styles.metaItem}>
-            <ClockCircleOutlined />
-            更新于 {updatedAt ? updatedAt.format('HH:mm:ss') : '—'}
-          </span>
+      <PageHeading
+        icon={<SafetyCertificateOutlined />}
+        title="安全总览"
+        subtitle={`AI Agent 资产、风险与运行态势 · 自动刷新 ${REFRESH_MS / 1000} 秒`}
+        meta={
+          <>
+            <span className={styles.metaItem}>
+              <SyncOutlined spin={refreshingAll} /> 实时同步
+            </span>
+            <span className={styles.metaItem}>
+              <ClockCircleOutlined />
+              更新于 {updatedAt ? updatedAt.format('HH:mm:ss') : '—'}
+            </span>
+          </>
+        }
+        actions={
           <Button
             icon={<ReloadOutlined />}
             loading={refreshingAll}
@@ -1241,8 +1194,8 @@ export default function OverviewPage() {
           >
             立即刷新
           </Button>
-        </div>
-      </div>
+        }
+      />
 
       {sourceErrors.length > 0 ? (
         <Alert

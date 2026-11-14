@@ -1,14 +1,25 @@
+import { SafetyCertificateOutlined } from '@ant-design/icons';
 import { ProCard, ProDescriptions } from '@ant-design/pro-components';
 import { useModel, useParams } from '@umijs/max';
-import { Alert, App, Button, Input, InputNumber, Space, Tag, Typography } from 'antd';
+import {
+  Alert,
+  App,
+  Button,
+  Input,
+  InputNumber,
+  Space,
+  Tag,
+  Typography,
+} from 'antd';
 import { useEffect, useState } from 'react';
+import { PageHeading } from '@/components/SecurityPage';
+import type { Policy, PolicyRevision } from '@/services/ant-design-pro/api';
 import {
   getPolicy,
   publishPolicy,
   putPolicyRevision,
   rollbackPolicy,
 } from '@/services/ant-design-pro/api';
-import type { Policy, PolicyRevision } from '@/services/ant-design-pro/api';
 
 const DEFAULT_YAML = `apiVersion: axivow/v1
 kind: RuntimePolicy
@@ -60,7 +71,9 @@ export default function PolicyDetailPage() {
         setPolicy(p);
         setRollbackTo(p.current_revision > 0 ? p.current_revision : null);
       })
-      .catch((err) => setError(err instanceof Error ? err.message : '加载策略失败'));
+      .catch((err) =>
+        setError(err instanceof Error ? err.message : '加载策略失败'),
+      );
   }, [id]);
 
   const saveRevision = async () => {
@@ -88,7 +101,9 @@ export default function PolicyDetailPage() {
     try {
       const updated = await publishPolicy(id, mode, revision.hash);
       setPolicy(updated);
-      message.success(mode === 'block' ? '已发布 Block 策略' : '已发布 Observe 策略');
+      message.success(
+        mode === 'block' ? '已发布 Block 策略' : '已发布 Observe 策略',
+      );
     } catch (err) {
       message.error(err instanceof Error ? err.message : '发布失败');
     } finally {
@@ -116,22 +131,65 @@ export default function PolicyDetailPage() {
 
   return (
     <div>
+      <div style={{ marginBottom: 12 }}>
+        <PageHeading
+          icon={<SafetyCertificateOutlined />}
+          title={policy.name}
+          subtitle={
+            <Space size={8}>
+              <Tag color={policy.mode === 'block' ? 'red' : 'blue'}>
+                {policy.mode === 'block' ? 'Block' : 'Observe'}
+              </Tag>
+              <Tag color={statusColor[policy.status] ?? 'default'}>
+                {policy.status}
+              </Tag>
+            </Space>
+          }
+        />
+      </div>
       <ProCard title={policy.name} variant="outlined">
         <ProDescriptions
           column={3}
           dataSource={policy}
           columns={[
-            { title: '模式', dataIndex: 'mode', render: (_, r) => <Tag color={r.mode === 'block' ? 'red' : 'blue'}>{r.mode === 'block' ? 'Block' : 'Observe'}</Tag> },
-            { title: '状态', dataIndex: 'status', render: (_, r) => <Tag color={statusColor[r.status] ?? 'default'}>{r.status}</Tag> },
+            {
+              title: '模式',
+              dataIndex: 'mode',
+              render: (_, r) => (
+                <Tag color={r.mode === 'block' ? 'red' : 'blue'}>
+                  {r.mode === 'block' ? 'Block' : 'Observe'}
+                </Tag>
+              ),
+            },
+            {
+              title: '状态',
+              dataIndex: 'status',
+              render: (_, r) => (
+                <Tag color={statusColor[r.status] ?? 'default'}>{r.status}</Tag>
+              ),
+            },
             { title: '当前版本', dataIndex: 'current_revision' },
           ]}
         />
         <Typography.Paragraph type="secondary" style={{ marginTop: 12 }}>
-          Observe 只记录不改变行为；Block 仅在客户端实际支持的同步控制点执行。发布后 Agent 需确认并应用，未确认不显示为已生效。
+          Observe 只记录不改变行为；Block
+          仅在客户端实际支持的同步控制点执行。发布后 Agent
+          需确认并应用，未确认不显示为已生效。
         </Typography.Paragraph>
       </ProCard>
 
-      <ProCard title="策略 YAML" variant="outlined" style={{ marginTop: 16 }} extra={revision ? <Typography.Text type="secondary">当前版本 {revision.revision} · {revision.hash.slice(0, 8)}</Typography.Text> : null}>
+      <ProCard
+        title="策略 YAML"
+        variant="outlined"
+        style={{ marginTop: 16 }}
+        extra={
+          revision ? (
+            <Typography.Text type="secondary">
+              当前版本 {revision.revision} · {revision.hash.slice(0, 8)}
+            </Typography.Text>
+          ) : null
+        }
+      >
         <Input.TextArea
           value={yaml}
           onChange={(e) => setYaml(e.target.value)}
@@ -141,19 +199,42 @@ export default function PolicyDetailPage() {
           className="policy-editor"
         />
         <Space style={{ marginTop: 12 }} wrap>
-          <Button type="primary" onClick={saveRevision} loading={busy} disabled={!canDraft}>
+          <Button
+            type="primary"
+            onClick={saveRevision}
+            loading={busy}
+            disabled={!canDraft}
+          >
             保存为新版本
           </Button>
-          <Button onClick={() => publish('observe')} loading={busy} disabled={!canPublishObserve}>
+          <Button
+            onClick={() => publish('observe')}
+            loading={busy}
+            disabled={!canPublishObserve}
+          >
             发布 Observe
           </Button>
-          <Button danger onClick={() => publish('block')} loading={busy} disabled={!canPublishBlock}>
+          <Button
+            danger
+            onClick={() => publish('block')}
+            loading={busy}
+            disabled={!canPublishBlock}
+          >
             发布 Block
           </Button>
           {canRollback && (
             <>
-              <InputNumber min={1} value={rollbackTo ?? undefined} onChange={setRollbackTo} placeholder="版本号" />
-              <Button onClick={rollback} loading={busy} disabled={rollbackTo == null}>
+              <InputNumber
+                min={1}
+                value={rollbackTo ?? undefined}
+                onChange={setRollbackTo}
+                placeholder="版本号"
+              />
+              <Button
+                onClick={rollback}
+                loading={busy}
+                disabled={rollbackTo == null}
+              >
                 回滚到该版本
               </Button>
             </>

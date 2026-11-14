@@ -30,10 +30,11 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { productName } from '@/components/AIInventory/model';
 import AssessmentCreateDrawer, {
   skillName,
 } from '@/components/AssessmentCreateDrawer';
-import { productName } from '@/components/AIInventory/model';
+import { PageHeading } from '@/components/SecurityPage';
 import type { SkillTask } from '@/services/axivow/assessments';
 import {
   cancelAssessment,
@@ -102,7 +103,11 @@ const DETECTOR_META: Record<
   { label: string; icon: ReactNode; className?: string }
 > = {
   static: { label: '静态规则', icon: <CodeOutlined /> },
-  ai: { label: 'AI 语义', icon: <ExperimentOutlined />, className: styles.chipAi },
+  ai: {
+    label: 'AI 语义',
+    icon: <ExperimentOutlined />,
+    className: styles.chipAi,
+  },
   sandbox: {
     label: '沙箱验证',
     icon: <ThunderboltOutlined />,
@@ -116,7 +121,11 @@ const ORIGIN_META: Record<
 > = {
   manual: { label: '手动', hint: '人工提交的检测任务' },
   auto: { label: '自动', hint: '自动检测策略创建的检测任务', color: 'blue' },
-  backfill: { label: '回填', hint: '存量 Skill 回填创建的检测任务', color: 'purple' },
+  backfill: {
+    label: '回填',
+    hint: '存量 Skill 回填创建的检测任务',
+    color: 'purple',
+  },
 };
 
 const DISPOSITION_DOT: Record<string, string> = {
@@ -145,9 +154,12 @@ function relativeTime(iso: string) {
   const diff = then - Date.now();
   const abs = Math.abs(diff);
   if (abs < 60_000) return '刚刚';
-  if (abs < 3_600_000) return relativeFormat.format(Math.round(diff / 60_000), 'minute');
-  if (abs < 86_400_000) return relativeFormat.format(Math.round(diff / 3_600_000), 'hour');
-  if (abs < 7 * 86_400_000) return relativeFormat.format(Math.round(diff / 86_400_000), 'day');
+  if (abs < 3_600_000)
+    return relativeFormat.format(Math.round(diff / 60_000), 'minute');
+  if (abs < 86_400_000)
+    return relativeFormat.format(Math.round(diff / 3_600_000), 'hour');
+  if (abs < 7 * 86_400_000)
+    return relativeFormat.format(Math.round(diff / 86_400_000), 'day');
   return new Date(then).toLocaleDateString('zh-CN');
 }
 
@@ -244,7 +256,9 @@ function skillDir(path: string) {
 
 function SourceCell({ task }: { task: SkillTask }) {
   const host = task.endpoint_hostname || '未知终端';
-  const product = task.agent_product ? productName(task.agent_product) : '未知 Agent';
+  const product = task.agent_product
+    ? productName(task.agent_product)
+    : '未知 Agent';
   const extra = Math.max(0, (task.observation_count ?? 0) - 1);
   return (
     <div className={styles.source}>
@@ -379,11 +393,11 @@ function RiskCell({ task }: { task: SkillTask }) {
       {task.top_risks?.length > 0 && (
         <span
           className={styles.riskNames}
-          title={task.top_risks.map((item) => categoryName(item.category)).join('、')}
-        >
-          {task.top_risks
+          title={task.top_risks
             .map((item) => categoryName(item.category))
             .join('、')}
+        >
+          {task.top_risks.map((item) => categoryName(item.category)).join('、')}
         </span>
       )}
     </div>
@@ -445,7 +459,13 @@ export default function SkillTasksPage() {
             days,
             offset: (page - 1) * PAGE_SIZE,
           }),
-          listSkillTasks({ q: search, state: 'running', mode, days, offset: 0 }),
+          listSkillTasks({
+            q: search,
+            state: 'running',
+            mode,
+            days,
+            offset: 0,
+          }),
           listSkillTasks({
             q: search,
             state: 'incomplete',
@@ -636,36 +656,33 @@ export default function SkillTasksPage() {
 
   return (
     <div className={styles.page}>
-      <header className={styles.header}>
-        <div className={styles.intro}>
-          <span className={styles.eyebrow}>
-            <span className={styles.eyebrowDot} />
-            安全检测 · 静态审计
-          </span>
-          <h1 className={styles.title}>Skill 检测</h1>
-          <p className={styles.lede}>
-            对 Skill 归档执行静态规则检查与 AI 语义分析，覆盖危险命令、凭据泄露、敏感路径和指令覆盖；每条结论都附带文件与行级证据。
-          </p>
-        </div>
-        <div className={styles.headerActions}>
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={() => void load()}
-            loading={loading}
-          >
-            刷新
-          </Button>
-          {access.canRunAssessments && (
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => setOpen(true)}
-            >
-              新建检测
-            </Button>
-          )}
-        </div>
-      </header>
+      <div style={{ marginBottom: 20 }}>
+        <PageHeading
+          icon={<FileSearchOutlined />}
+          title="Skill 检测"
+          subtitle="对 Skill 归档执行静态规则检查与 AI 语义分析，覆盖危险命令、凭据泄露、敏感路径和指令覆盖；每条结论都附带文件与行级证据。"
+          actions={
+            <>
+              <Button
+                icon={<ReloadOutlined />}
+                onClick={() => void load()}
+                loading={loading}
+              >
+                刷新
+              </Button>
+              {access.canRunAssessments && (
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  onClick={() => setOpen(true)}
+                >
+                  新建检测
+                </Button>
+              )}
+            </>
+          }
+        />
+      </div>
 
       {error && (
         <Alert

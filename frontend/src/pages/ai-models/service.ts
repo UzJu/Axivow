@@ -66,8 +66,39 @@ export type ModelUsageObservation = {
   metadata?: Record<string, unknown>;
   /** Class of this observation's own endpoint or base_url evidence. */
   address_class: EndpointAddressClass;
+  /** Latest model-egress state for this address. Absent means no evidence. */
+  egress?: ModelEgressState;
   first_seen_at: string;
   last_seen_at: string;
+};
+
+export type EgressLayerResult = {
+  layer: string;
+  state: string;
+  reason?: string;
+};
+
+export type ModelEgressState = {
+  endpoint_id: string;
+  agent_product: string;
+  address_key: string;
+  host: string;
+  port: number;
+  policy_version: string;
+  policy_revision: string;
+  policy_source: string;
+  delivery_state: string;
+  expectation: string;
+  effective_action: string;
+  enforcement: EgressLayerResult[];
+  observed: {
+    state?: string;
+    evidence_source?: string;
+    at_unix_nano?: number;
+  };
+  drift?: string[];
+  snapshot_seq: number;
+  observed_at: string;
 };
 
 export type ModelUsageQuery = {

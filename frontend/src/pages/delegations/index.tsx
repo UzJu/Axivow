@@ -10,6 +10,7 @@ import { useModel, useSearchParams } from '@umijs/max';
 import {
   Alert,
   App as AntApp,
+  AutoComplete,
   Button,
   Col,
   DatePicker,
@@ -30,6 +31,7 @@ import type { ColumnsType } from 'antd/es/table';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AgentInstanceSelect } from '@/components/ResourceSelect';
 import {
   EmptyState,
   SectionCard,
@@ -46,6 +48,7 @@ import {
   listAgentDelegations,
   revokeAgentDelegation,
 } from '@/services/axivow/delegations';
+import { AGENT_PRODUCT_OPTIONS } from '@/services/axivow/judgment-settings';
 import {
   actionLabels,
   actionOptions,
@@ -607,12 +610,12 @@ export default function DelegationsPage() {
                   {
                     required: true,
                     whitespace: true,
-                    message: '请填写父 Agent',
+                    message: '请选择父 Agent',
                   },
                   { max: 256, message: '不能超过 256 字符' },
                 ]}
               >
-                <Input placeholder="父 Agent 实例 / installation ID" />
+                <AgentInstanceSelect placeholder="选择父 Agent 实例 / 安装 ID" />
               </Form.Item>
             </Col>
             <Col span={12}>
@@ -624,7 +627,7 @@ export default function DelegationsPage() {
                   {
                     required: true,
                     whitespace: true,
-                    message: '请填写子 Agent',
+                    message: '请选择子 Agent',
                   },
                   { max: 256, message: '不能超过 256 字符' },
                   {
@@ -641,7 +644,7 @@ export default function DelegationsPage() {
                   },
                 ]}
               >
-                <Input placeholder="子 Agent 实例 / installation ID" />
+                <AgentInstanceSelect placeholder="选择子 Agent 实例 / 安装 ID" />
               </Form.Item>
             </Col>
           </Row>
@@ -651,7 +654,14 @@ export default function DelegationsPage() {
             rules={[{ max: 256, message: '不能超过 256 字符' }]}
             extra="留空表示不限定产品；链式委派时产品需与父委派一致。"
           >
-            <Input placeholder="例如 claude_code" />
+            <AutoComplete
+              allowClear
+              options={AGENT_PRODUCT_OPTIONS.map((option) => ({
+                value: option.value,
+                label: `${option.label} · ${option.value}`,
+              }))}
+              placeholder="例如 claude-code"
+            />
           </Form.Item>
           <Form.Item
             name="allowed_actions"

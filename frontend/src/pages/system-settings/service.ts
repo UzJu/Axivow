@@ -14,6 +14,8 @@ export type ModelProfile = {
   name?: string;
   provider: string;
   model: string;
+  /** text（默认）用于生成；embedding 用于 /embeddings。 */
+  kind?: 'text' | 'embedding';
   timeout_seconds: number;
   max_output_tokens: number;
   max_concurrency: number;

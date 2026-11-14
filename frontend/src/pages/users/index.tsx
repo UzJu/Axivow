@@ -1,4 +1,9 @@
-import { EditOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  EditOutlined,
+  PlusOutlined,
+  SearchOutlined,
+  TeamOutlined,
+} from '@ant-design/icons';
 import { Link, useModel } from '@umijs/max';
 import {
   Alert,
@@ -24,10 +29,11 @@ import {
   UserGlyph,
 } from '@/components/AccessControl';
 import '@/components/AccessControl/style.less';
-import { listRoles } from '@/services/ant-design-pro/api';
+import { PageHeading } from '@/components/SecurityPage';
 import type { Role } from '@/services/ant-design-pro/api';
-import { listAllUsers, updateUser } from '@/services/axivow/identity';
+import { listRoles } from '@/services/ant-design-pro/api';
 import type { ManagedUser, UserPatch } from '@/services/axivow/identity';
+import { listAllUsers, updateUser } from '@/services/axivow/identity';
 import CreateUserModal from './create-user-modal';
 import EditUserDrawer from './edit-user-drawer';
 
@@ -39,15 +45,24 @@ function displayName(user: ManagedUser) {
   return user.display_name?.trim() || user.username;
 }
 
-function InitialPassword({ username, password }: { username: string; password: string }) {
+function InitialPassword({
+  username,
+  password,
+}: {
+  username: string;
+  password: string;
+}) {
   return (
     <div className="access-pwd">
       <p>
-        请把初始密码交给 <strong>{username}</strong>。它只显示这一次，用户首次登录后必须修改。
+        请把初始密码交给 <strong>{username}</strong>
+        。它只显示这一次，用户首次登录后必须修改。
       </p>
       <div className="access-pwd-row">
         <code>{password}</code>
-        <Typography.Text copyable={{ text: password, tooltips: ['复制密码', '已复制'] }} />
+        <Typography.Text
+          copyable={{ text: password, tooltips: ['复制密码', '已复制'] }}
+        />
       </div>
     </div>
   );
@@ -68,7 +83,9 @@ export default function UsersPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<ManagedUser | null>(null);
   const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
-  const [batchAction, setBatchAction] = useState<'enable' | 'disable' | 'role' | null>(null);
+  const [batchAction, setBatchAction] = useState<
+    'enable' | 'disable' | 'role' | null
+  >(null);
   const [roleOpen, setRoleOpen] = useState(false);
   const [batchRole, setBatchRole] = useState<string | undefined>(undefined);
 
@@ -100,7 +117,9 @@ export default function UsersPage() {
   }, [roles]);
 
   const enabledCount = rows.filter((user) => !user.disabled).length;
-  const pendingPasswordCount = rows.filter((user) => user.must_change_password).length;
+  const pendingPasswordCount = rows.filter(
+    (user) => user.must_change_password,
+  ).length;
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -111,7 +130,8 @@ export default function UsersPage() {
         (user.display_name ?? '').toLowerCase().includes(needle);
       const matchesRole = !roleFilter || user.role === roleFilter;
       const matchesStatus =
-        status === 'all' || (status === 'active' ? !user.disabled : user.disabled);
+        status === 'all' ||
+        (status === 'active' ? !user.disabled : user.disabled);
       return matchesQuery && matchesRole && matchesStatus;
     });
   }, [rows, query, roleFilter, status]);
@@ -135,16 +155,24 @@ export default function UsersPage() {
   );
   const includesSelf = selectedUsers.some((user) => user.id === currentUserId);
 
-  const applyBatch = async (ids: string[], patch: UserPatch, successText: string) => {
+  const applyBatch = async (
+    ids: string[],
+    patch: UserPatch,
+    successText: string,
+  ) => {
     if (ids.length === 0) return;
     const results = await Promise.allSettled(
       ids.map((id) => updateUser(id, patch, { silent: true })),
     );
-    const failed = results.filter((result) => result.status === 'rejected').length;
+    const failed = results.filter(
+      (result) => result.status === 'rejected',
+    ).length;
     const succeeded = ids.length - failed;
     if (succeeded > 0) message.success(`${successText} ${succeeded} 个账号`);
     if (failed > 0) {
-      message.warning(`${failed} 个账号未更新：可能包含最后一个平台管理员，或请求失败。`);
+      message.warning(
+        `${failed} 个账号未更新：可能包含最后一个平台管理员，或请求失败。`,
+      );
     }
     setSelectedRowKeys([]);
     await load();
@@ -171,7 +199,9 @@ export default function UsersPage() {
           <p style={{ margin: '0 0 6px' }}>
             停用后这些账号立即无法登录，已有会话在下一次请求时失效。
           </p>
-          {skippedSelf ? <p style={{ margin: 0 }}>当前登录账号会被跳过。</p> : null}
+          {skippedSelf ? (
+            <p style={{ margin: 0 }}>当前登录账号会被跳过。</p>
+          ) : null}
         </div>
       ),
       okText: '停用账号',
@@ -215,7 +245,9 @@ export default function UsersPage() {
           <span className="access-identity-text">
             <strong>
               {displayName(user)}
-              {user.id === currentUserId ? <span className="access-self">你</span> : null}
+              {user.id === currentUserId ? (
+                <span className="access-self">你</span>
+              ) : null}
             </strong>
             <small>@{user.username}</small>
           </span>
@@ -245,11 +277,15 @@ export default function UsersPage() {
       width: 170,
       render: (_, user) => (
         <div className="access-status-cell">
-          <span className={`access-signal ${user.disabled ? 'is-off' : 'is-on'}`}>
+          <span
+            className={`access-signal ${user.disabled ? 'is-off' : 'is-on'}`}
+          >
             <i aria-hidden="true" />
             {user.disabled ? '已停用' : '启用'}
           </span>
-          {user.must_change_password ? <span className="access-flag">待改密</span> : null}
+          {user.must_change_password ? (
+            <span className="access-flag">待改密</span>
+          ) : null}
         </div>
       ),
     },
@@ -260,7 +296,10 @@ export default function UsersPage() {
       width: 140,
       render: (_, user) =>
         user.last_login_at ? (
-          <span className="access-time" title={dayjs(user.last_login_at).format('YYYY-MM-DD HH:mm')}>
+          <span
+            className="access-time"
+            title={dayjs(user.last_login_at).format('YYYY-MM-DD HH:mm')}
+          >
             {dayjs(user.last_login_at).fromNow()}
           </span>
         ) : (
@@ -273,7 +312,9 @@ export default function UsersPage() {
       key: 'created_at',
       width: 160,
       render: (_, user) => (
-        <span className="access-time">{dayjs(user.created_at).format('YYYY-MM-DD HH:mm')}</span>
+        <span className="access-time">
+          {dayjs(user.created_at).format('YYYY-MM-DD HH:mm')}
+        </span>
       ),
     },
     {
@@ -316,19 +357,27 @@ export default function UsersPage() {
 
   return (
     <div className="access-view">
-      <header className="access-head">
-        <div>
-          <h1 className="access-title">用户管理</h1>
-          <p className="access-sub">
-            管理平台账号、角色与登录状态。<Link to="/system/roles">查看角色权限</Link>
-          </p>
-        </div>
-        <div className="access-head-actions">
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-            新建用户
-          </Button>
-        </div>
-      </header>
+      <div style={{ marginBottom: 20 }}>
+        <PageHeading
+          icon={<TeamOutlined />}
+          title="用户管理"
+          subtitle={
+            <>
+              管理平台账号、角色与登录状态。
+              <Link to="/system/roles">查看角色权限</Link>
+            </>
+          }
+          actions={
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => setCreateOpen(true)}
+            >
+              新建用户
+            </Button>
+          }
+        />
+      </div>
 
       <AccessSummary
         items={[
@@ -392,7 +441,9 @@ export default function UsersPage() {
 
       {selectedRowKeys.length > 0 ? (
         <section className="access-batchbar" aria-label="批量操作">
-          <span className="access-batchbar__count">已选 {selectedRowKeys.length} 个账号</span>
+          <span className="access-batchbar__count">
+            已选 {selectedRowKeys.length} 个账号
+          </span>
           <div className="access-batchbar__actions">
             <Button
               size="small"
@@ -448,7 +499,9 @@ export default function UsersPage() {
             selectedRowKeys,
             preserveSelectedRowKeys: true,
             onChange: (keys) => setSelectedRowKeys(keys),
-            getCheckboxProps: (user) => ({ 'aria-label': `选择 ${user.username}` }),
+            getCheckboxProps: (user) => ({
+              'aria-label': `选择 ${user.username}`,
+            }),
           }}
           pagination={{
             pageSize: 10,
@@ -467,7 +520,12 @@ export default function UsersPage() {
           modal.success({
             title: '用户已创建',
             className: 'access-modal',
-            content: <InitialPassword username={user.username} password={initialPassword} />,
+            content: (
+              <InitialPassword
+                username={user.username}
+                password={initialPassword}
+              />
+            ),
             okText: '我已保存',
           });
         }}

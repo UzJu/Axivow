@@ -204,7 +204,7 @@ export default function SkillTaskDetail() {
                         }}
                       />
                     </main>
-                    <aside>
+                    <aside className={styles.aside}>
                       <SourceInfo task={task} />
                       <AffectedEndpoints task={task} />
                       <RuntimeInvocations assetId={task.asset_id} />

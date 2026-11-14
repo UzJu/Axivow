@@ -1,4 +1,8 @@
-import { InfoCircleOutlined, TeamOutlined } from '@ant-design/icons';
+import {
+  InfoCircleOutlined,
+  SafetyCertificateOutlined,
+  TeamOutlined,
+} from '@ant-design/icons';
 import { Link } from '@umijs/max';
 import { Alert, Button, Skeleton } from 'antd';
 import type { CSSProperties } from 'react';
@@ -12,10 +16,11 @@ import {
   roleLabel,
 } from '@/components/AccessControl';
 import '@/components/AccessControl/style.less';
-import { listRoles } from '@/services/ant-design-pro/api';
+import { PageHeading } from '@/components/SecurityPage';
 import type { Role } from '@/services/ant-design-pro/api';
-import { listAllUsers } from '@/services/axivow/identity';
+import { listRoles } from '@/services/ant-design-pro/api';
 import type { ManagedUser } from '@/services/axivow/identity';
+import { listAllUsers } from '@/services/axivow/identity';
 
 export default function RolesPage() {
   const [roles, setRoles] = useState<Role[]>([]);
@@ -53,7 +58,8 @@ export default function RolesPage() {
   const allPermissions = useMemo(() => {
     const seen = new Set<string>();
     const codes: string[] = [];
-    const canonical = roles.find((role) => role.name === 'platform_admin')?.permissions ?? [];
+    const canonical =
+      roles.find((role) => role.name === 'platform_admin')?.permissions ?? [];
     for (const code of canonical) {
       if (!seen.has(code)) {
         seen.add(code);
@@ -76,30 +82,34 @@ export default function RolesPage() {
       permissionDomains
         .map((domain) => ({
           ...domain,
-          codes: allPermissions.filter((code) => code.startsWith(`${domain.prefix}:`)),
+          codes: allPermissions.filter((code) =>
+            code.startsWith(`${domain.prefix}:`),
+          ),
         }))
         .filter((domain) => domain.codes.length > 0),
     [allPermissions],
   );
 
   const membersOf = useCallback(
-    (roleName: string) => (users ? users.filter((user) => user.role === roleName).length : null),
+    (roleName: string) =>
+      users ? users.filter((user) => user.role === roleName).length : null,
     [users],
   );
 
   return (
     <div className="access-view">
-      <header className="access-head">
-        <div>
-          <h1 className="access-title">角色管理</h1>
-          <p className="access-sub">查看每个内置角色能做什么；选择角色可高亮其权限列。</p>
-        </div>
-        <div className="access-head-actions">
-          <Link to="/system/users">
-            <Button icon={<TeamOutlined />}>管理用户</Button>
-          </Link>
-        </div>
-      </header>
+      <div style={{ marginBottom: 20 }}>
+        <PageHeading
+          icon={<SafetyCertificateOutlined />}
+          title="角色管理"
+          subtitle="查看每个内置角色能做什么；选择角色可高亮其权限列。"
+          actions={
+            <Link to="/system/users">
+              <Button icon={<TeamOutlined />}>管理用户</Button>
+            </Link>
+          }
+        />
+      </div>
 
       <AccessSummary
         items={[
@@ -141,13 +151,17 @@ export default function RolesPage() {
               const coverage =
                 allPermissions.length === 0
                   ? 0
-                  : Math.round((role.permissions.length / allPermissions.length) * 100);
+                  : Math.round(
+                      (role.permissions.length / allPermissions.length) * 100,
+                    );
               return (
                 <button
                   key={role.name}
                   type="button"
                   className={`access-role-plate ${selected ? 'is-selected' : ''}`}
-                  style={{ '--role-accent': roleAccent(role.name) } as CSSProperties}
+                  style={
+                    { '--role-accent': roleAccent(role.name) } as CSSProperties
+                  }
                   aria-pressed={selected}
                   onClick={() => setSelectedRole(selected ? null : role.name)}
                 >
@@ -195,13 +209,18 @@ export default function RolesPage() {
                         key={role.name}
                         scope="col"
                         className={selected ? 'is-selected' : ''}
-                        style={{ '--role-accent': roleAccent(role.name) } as CSSProperties}
+                        style={
+                          {
+                            '--role-accent': roleAccent(role.name),
+                          } as CSSProperties
+                        }
                       >
                         <span className="access-matrix-role">
                           {roleLabel(role.name, role.display_name)}
                         </span>
                         <small>
-                          {role.permissions.length} 项 · {membersOf(role.name) ?? '—'} 人
+                          {role.permissions.length} 项 ·{' '}
+                          {membersOf(role.name) ?? '—'} 人
                         </small>
                       </th>
                     );
@@ -229,7 +248,11 @@ export default function RolesPage() {
                           <td
                             key={role.name}
                             className={selected ? 'is-selected' : ''}
-                            style={{ '--role-accent': roleAccent(role.name) } as CSSProperties}
+                            style={
+                              {
+                                '--role-accent': roleAccent(role.name),
+                              } as CSSProperties
+                            }
                           >
                             <span
                               className={`access-matrix-mark ${granted ? 'is-on' : 'is-off'}`}

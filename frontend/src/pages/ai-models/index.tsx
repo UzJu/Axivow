@@ -35,6 +35,7 @@ import {
   productNames,
   scopeLabel,
 } from '@/components/AIInventory/model';
+import { PageHeading } from '@/components/SecurityPage';
 import type { EndpointInventory } from '@/pages/endpoints/service';
 import { getEndpointInventory } from '@/pages/endpoints/service';
 import {
@@ -63,6 +64,7 @@ import type {
   ModelUsageSummary,
 } from './service';
 import { listModelUsage, listModelUsageObservations } from './service';
+import EgressStatusTag from './egress-status';
 import './style.less';
 
 const emptySummary: ModelUsageSummary = {
@@ -111,7 +113,10 @@ function ProductDistribution({ item }: { item: ModelUsageItem }) {
         aria-label={`AI Agent 分布：${distributionLabel(item, productName)}`}
       >
         {products.map((product) => (
-          <Tooltip key={product.agent_product || 'unattributed'} title={label(product)}>
+          <Tooltip
+            key={product.agent_product || 'unattributed'}
+            title={label(product)}
+          >
             <span
               className="model-dist-seg"
               style={{
@@ -313,12 +318,11 @@ export default function ModelsPage() {
 
   return (
     <div className="model-view">
-      <div className="inventory-heading">
-        <Typography.Title level={3}>AI 模型</Typography.Title>
-        <Typography.Text type="secondary">
-          从模型视角汇总：使用它的终端数量、AI Agent 分布与配置审批状态。
-        </Typography.Text>
-      </div>
+      <PageHeading
+        icon={<CloudServerOutlined />}
+        title="AI 模型"
+        subtitle="从模型视角汇总：使用它的终端数量、AI Agent 分布与配置审批状态。"
+      />
       <div className="inventory-summary model-summary">
         <StatTile
           icon={<ApiOutlined />}
@@ -442,8 +446,8 @@ export default function ModelsPage() {
                   <span>还没有可汇总的模型端点。</span>
                   <br />
                   <Typography.Text type="secondary">
-                    终端上的 Agent 上报模型配置后，这里会按模型汇总使用它的终端与
-                    AI Agent。
+                    终端上的 Agent
+                    上报模型配置后，这里会按模型汇总使用它的终端与 AI Agent。
                   </Typography.Text>
                 </span>
               }
@@ -538,10 +542,7 @@ export default function ModelsPage() {
             width: 96,
             render: (_, item) => (
               <Tooltip title="资产审批状态来自 AI Agent 资产页；未批准不代表已被阻止。">
-                <Tag
-                  color={approvalTone(item)}
-                  style={{ marginInlineEnd: 0 }}
-                >
+                <Tag color={approvalTone(item)} style={{ marginInlineEnd: 0 }}>
                   {usageApproval(item)}
                 </Tag>
               </Tooltip>
@@ -671,7 +672,9 @@ export default function ModelsPage() {
                   key: 'env',
                   label: '环境变量',
                   children: usageEnvKey(detail) ? (
-                    <Typography.Text code>{usageEnvKey(detail)}</Typography.Text>
+                    <Typography.Text code>
+                      {usageEnvKey(detail)}
+                    </Typography.Text>
                   ) : (
                     '—'
                   ),
@@ -701,7 +704,10 @@ export default function ModelsPage() {
                   key: 'approval',
                   label: '审批',
                   children: (
-                    <Tag color={approvalTone(detail)} style={{ marginInlineEnd: 0 }}>
+                    <Tag
+                      color={approvalTone(detail)}
+                      style={{ marginInlineEnd: 0 }}
+                    >
                       {approval}
                     </Tag>
                   ),
@@ -839,6 +845,13 @@ export default function ModelsPage() {
                       <Tag color={addressClassTone(observation)}>
                         {addressClassLabel(observation.address_class) || '未知'}
                       </Tag>
+                    ),
+                  },
+                  {
+                    title: '访问控制',
+                    width: 120,
+                    render: (_, observation) => (
+                      <EgressStatusTag egress={observation.egress} />
                     ),
                   },
                   {
