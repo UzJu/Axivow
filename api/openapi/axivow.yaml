@@ -1043,6 +1043,56 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /model-endpoints/addresses:
+    get:
+      operationId: listModelAddresses
+      summary: Every collected model address with egress evidence
+      description: >-
+        Aggregates collected model identities into one row per host:port and
+        attaches the latest agent egress evidence. A row counts as blocked only
+        when an applied or partial enforcement layer was reported; an expected
+        block without evidence stays unenforced.
+      tags: [assets]
+      x-permission: assets:read
+      parameters:
+        - name: query
+          in: query
+          schema: { type: string }
+          description: Match host, address, model sample or product.
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: One page of the model address inventory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelAddressList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /model-endpoints/egress-summary:
+    get:
+      operationId: getModelEgressSummary
+      summary: Model endpoint egress status overview
+      description: >-
+        Counts expected blocks that have an applied or partial enforcement
+        layer separately from blocks with no evidence. A row is never counted
+        as blocked without layer evidence.
+      tags: [assets]
+      x-permission: assets:read
+      responses:
+        '200':
+          description: Egress status summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelEgressSummary'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /model-endpoints/{modelKey}/endpoints:
     parameters:
       - name: modelKey
@@ -2611,6 +2661,156 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /egress-policy:
+    get:
+      operationId: getEgressPolicy
+      summary: Get the model endpoint egress policy
+      tags: [egress-policy]
+      x-permission: policies:read
+      description: |
+        Returns the current `egress` policy category document. An organization
+        that never saved one receives the built-in allow-nothing default.
+        `yaml` is the canonical document the console edits.
+      responses:
+        '200':
+          description: Egress policy configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EgressPolicyConfig'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: saveEgressPolicy
+      summary: Save an egress policy revision
+      tags: [egress-policy]
+      x-permission: policies:draft
+      description: |
+        Accepts either canonical YAML or the structured document. Validates
+        host syntax (exact or one leading `*.` wildcard), rule and host bounds,
+        and stores revision `current_revision + 1`. The supplied
+        `expected_revision` is a compare-and-swap guard.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EgressPolicySaveRequest'
+      responses:
+        '200':
+          description: Revision saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EgressPolicySaveResponse'
+        '400':
+          description: Invalid request or policy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: The policy changed since the expected revision
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /egress-policy/publish:
+    post:
+      operationId: publishEgressPolicy
+      summary: Publish an egress policy revision
+      tags: [egress-policy]
+      x-permission: policies:publish_observe
+      description: |
+        Publishing as observe requires `policies:publish_observe`; publishing
+        content that contains any block action as block additionally requires
+        `policies:publish_block`. A policy with no block rule cannot be
+        published as block. Allowlist mode (`default_action: block`) is
+        rejected until a persisted observe dry run exists.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EgressPolicyPublishRequest'
+      responses:
+        '200':
+          description: Policy published
+        '403':
+          description: Missing publish permission
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Allowlist mode is not enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /egress-policy/rollback:
+    post:
+      operationId: rollbackEgressPolicy
+      summary: Roll back and publish an egress policy revision
+      tags: [egress-policy]
+      x-permission: policies:rollback
+      description: |
+        Creates a new revision from the target and publishes it. Publishing is
+        an explicit second step because the storage rollback alone does not
+        reach any agent.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EgressPolicyRollbackRequest'
+      responses:
+        '200':
+          description: Rolled back and published
+        '400':
+          description: Invalid target or mode
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /egress-policy/validate:
+    post:
+      operationId: validateEgressPolicy
+      summary: Validate an egress policy document
+      tags: [egress-policy]
+      x-permission: policies:read
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EgressPolicyValidateRequest'
+      responses:
+        '200':
+          description: Document is valid; the normalized form is returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EgressPolicyValidateResponse'
+        '422':
+          description: Document is invalid
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /sensitive-events:
     get:
       operationId: listSensitiveEvents
@@ -3862,6 +4062,85 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+
+  /references/model-profiles:
+    get:
+      operationId: listModelProfileReferences
+      summary: 列出可引用的模型 Profile（最小字段，不含供应商与凭据配置）
+      description: |
+        Forms that must reference a configured model profile read this catalog
+        instead of the admin model configuration. Requires references:read,
+        which is granted to roles that write judgment, delegation, tool grant
+        or legal hold settings.
+      tags: [references]
+      x-permission: references:read
+      parameters:
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [text, embedding]
+      responses:
+        '200':
+          description: 模型 Profile 引用目录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelProfileReferenceList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /references/users:
+    get:
+      operationId: listUserReferences
+      summary: 列出可引用的用户（id、用户名、显示名与角色）
+      tags: [references]
+      x-permission: references:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: 用户引用目录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserReferenceList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /references/agents:
+    get:
+      operationId: listAgentReferences
+      summary: 列出可引用的 Agent 标识（端点安装 ID 与已上报实例）
+      description: |
+        Delegations and tool grants accept either an endpoint installation ID
+        or an observed agent instance ID; this catalog returns both with a type.
+      tags: [references]
+      x-permission: references:read
+      responses:
+        '200':
+          description: Agent 引用目录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentReferenceList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /references/endpoints:
+    get:
+      operationId: listEndpointReferences
+      summary: 列出可引用的端点（id、主机名、状态与安装 ID）
+      tags: [references]
+      x-permission: references:read
+      responses:
+        '200':
+          description: 端点引用目录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EndpointReferenceList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
 
   /system/model-configuration:
     put:
@@ -5337,6 +5616,80 @@ components:
               max_concurrency: { type: integer, minimum: 1, maximum: 32 }
               daily_token_budget: { type: integer, minimum: 0 }
 
+    ModelProfileReference:
+      type: object
+      required: [id, model, kind, default]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        model: { type: string }
+        kind: { type: string, enum: [text, embedding] }
+        default: { type: boolean }
+
+    ModelProfileReferenceList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ModelProfileReference' }
+        next_cursor: { type: [string, 'null'] }
+
+    UserReference:
+      type: object
+      required: [id, username, role, disabled]
+      properties:
+        id: { type: string }
+        username: { type: string }
+        display_name: { type: string }
+        role: { type: string }
+        disabled: { type: boolean }
+
+    UserReferenceList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/UserReference' }
+        next_cursor: { type: [string, 'null'] }
+
+    AgentReference:
+      type: object
+      required: [id, type]
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [installation, instance] }
+        product: { type: string }
+        hostname: { type: string }
+
+    AgentReferenceList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AgentReference' }
+        next_cursor: { type: [string, 'null'] }
+
+    EndpointReference:
+      type: object
+      required: [id, hostname, status]
+      properties:
+        id: { type: string }
+        hostname: { type: string }
+        status: { type: string }
+        installation_id: { type: string }
+
+    EndpointReferenceList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/EndpointReference' }
+        next_cursor: { type: [string, 'null'] }
+
     DetectionModelConfiguration:
       type: object
       required: [revision, providers, profiles, configuration_source]
@@ -5986,6 +6339,246 @@ components:
         reason: { type: string }
 
     # ------------------------------------------------------- model endpoints
+    EgressPolicyRule:
+      type: object
+      required: [id, action, hosts, ports]
+      properties:
+        id: { type: string }
+        action: { type: string, enum: [allow, block, observe] }
+        hosts:
+          type: array
+          description: Exact hostname or one leading "*." wildcard; URLs, paths and ports are rejected.
+          items: { type: string }
+        ports:
+          type: array
+          items: { type: integer, minimum: 1, maximum: 65535 }
+        address_classes:
+          type: array
+          items: { $ref: '#/components/schemas/EndpointAddressClass' }
+        products:
+          type: array
+          items: { type: string }
+        reason: { type: string }
+
+    EgressEnforcement:
+      type: object
+      required: [config, dns, ip_rules, proxy, fail_mode]
+      properties:
+        config: { type: string, enum: [enforce, observe, off] }
+        dns: { type: string, enum: [enforce, observe, off] }
+        ip_rules: { type: string, enum: [enforce, observe, off] }
+        proxy: { type: string, enum: [enforce, observe, off] }
+        fail_mode:
+          type: string
+          enum: [hold, revert]
+          description: hold keeps rules after expiry; revert is fail-open and removes them.
+
+    EgressPolicy:
+      type: object
+      required: [revision, default_action, unknown_class_action, rules, enforcement]
+      properties:
+        revision: { type: string }
+        default_action: { type: string, enum: [allow, block, observe] }
+        unknown_class_action: { type: string, enum: [allow, block, observe] }
+        rules:
+          type: array
+          items: { $ref: '#/components/schemas/EgressPolicyRule' }
+        enforcement: { $ref: '#/components/schemas/EgressEnforcement' }
+
+    EgressPolicyConfig:
+      type: object
+      required: [policy_name, revision, status, mode, policy, yaml]
+      properties:
+        policy_id: { type: string }
+        policy_name: { type: string }
+        revision: { type: integer }
+        hash: { type: string }
+        status: { type: string }
+        mode: { type: string, enum: [observe, block] }
+        policy: { $ref: '#/components/schemas/EgressPolicy' }
+        yaml:
+          type: string
+          description: Canonical document the console edits.
+
+    EgressPolicySaveRequest:
+      type: object
+      properties:
+        yaml: { type: string }
+        policy: { $ref: '#/components/schemas/EgressPolicy' }
+        expected_revision: { type: integer }
+      description: Exactly one of yaml or policy may be supplied.
+
+    EgressPolicySaveResponse:
+      type: object
+      required: [policy_id, revision, hash, yaml]
+      properties:
+        policy_id: { type: string }
+        revision: { type: integer }
+        hash: { type: string }
+        yaml: { type: string }
+
+    EgressPolicyPublishRequest:
+      type: object
+      required: [revision, mode]
+      properties:
+        revision: { type: integer }
+        mode: { type: string, enum: [observe, block] }
+
+    EgressPolicyRollbackRequest:
+      type: object
+      required: [to_revision, mode]
+      properties:
+        to_revision: { type: integer }
+        mode: { type: string, enum: [observe, block] }
+
+    EgressPolicyValidateRequest:
+      type: object
+      properties:
+        yaml: { type: string }
+        policy: { $ref: '#/components/schemas/EgressPolicy' }
+
+    EgressPolicyValidateResponse:
+      type: object
+      required: [valid, policy, has_block]
+      properties:
+        valid: { type: boolean }
+        policy: { $ref: '#/components/schemas/EgressPolicy' }
+        has_block: { type: boolean }
+
+    ModelEgressState:
+      type: object
+      required: [endpoint_id, agent_product, address_key, host, port, delivery_state, expectation, effective_action]
+      properties:
+        endpoint_id: { type: string }
+        agent_product: { type: string }
+        address_key:
+          type: string
+          description: Canonical scheme://host:port/path with an explicit default port.
+        host: { type: string }
+        port: { type: integer }
+        policy_version: { type: string }
+        policy_revision: { type: string }
+        policy_source: { type: string, enum: [platform, local, none] }
+        delivery_state: { type: string, enum: [delivered, withheld, not_applicable] }
+        expectation: { type: string, enum: [allow, block, observe] }
+        effective_action: { type: string, enum: [allow, block, observe] }
+        enforcement:
+          type: array
+          items:
+            type: object
+            properties:
+              layer: { type: string }
+              state: { type: string, enum: [applied, partial, failed, unsupported, off] }
+              reason: { type: string }
+        observed:
+          type: object
+          properties:
+            state: { type: string }
+            evidence_source: { type: string, enum: [local_resolver, proxy, probe, none] }
+            at_unix_nano: { type: integer, format: int64 }
+        drift:
+          type: array
+          items: { type: string }
+        snapshot_seq: { type: integer, format: int64 }
+        observed_at: { type: string, format: date-time }
+
+    ModelEgressSummary:
+      type: object
+      required: [blocked, allowed, observe_only, unenforced, withheld, by_layer]
+      properties:
+        blocked:
+          type: integer
+          description: Expected block with an applied or partial layer.
+        allowed: { type: integer }
+        observe_only: { type: integer }
+        unenforced:
+          type: integer
+          description: Expected block without any applied or partial layer.
+        withheld: { type: integer }
+        by_layer:
+          type: array
+          items:
+            type: object
+            required: [layer, applied, partial, failed, unsupported]
+            properties:
+              layer: { type: string }
+              applied: { type: integer }
+              partial: { type: integer }
+              failed: { type: integer }
+              unsupported: { type: integer }
+
+    ModelAddressList:
+      type: object
+      required: [items, total, page, limit, scanned_models, truncated]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ModelAddressEntry' }
+        total:
+          type: integer
+          description: Rows matching the query before paging.
+        page: { type: integer }
+        limit: { type: integer }
+        scanned_models:
+          type: integer
+          description: Model identities scanned to build the list.
+        truncated:
+          type: boolean
+          description: The identity scan hit its bound; the list is not complete.
+
+    ModelAddressEntry:
+      type: object
+      required: [address, host, port, address_class, products, models, model_count]
+      properties:
+        address:
+          type: string
+          description: One canonical URL that produced this host:port.
+        host: { type: string }
+        port: { type: integer }
+        address_class: { $ref: '#/components/schemas/EndpointAddressClass' }
+        products:
+          type: array
+          items: { type: string }
+        models:
+          type: array
+          items: { type: string }
+          description: Bounded sample of model identities using this address.
+        model_count: { type: integer }
+        egress: { $ref: '#/components/schemas/ModelAddressEgress' }
+
+    ModelAddressEgress:
+      type: object
+      required:
+        - endpoint_count
+        - blocked
+        - unenforced
+        - observe
+        - allowed
+        - withheld
+        - expectation
+        - applied_layers
+        - observed_state
+      properties:
+        endpoint_count: { type: integer }
+        blocked:
+          type: integer
+          description: Expected block with an applied or partial layer.
+        unenforced:
+          type: integer
+          description: Expected block without any applied or partial layer.
+        observe: { type: integer }
+        allowed: { type: integer }
+        withheld: { type: integer }
+        expectation:
+          type: string
+          enum: [allow, observe, block]
+          description: Most restrictive expectation across endpoints.
+        applied_layers:
+          type: array
+          items: { type: string }
+        observed_state: { type: string }
+        observed_at: { type: string, format: date-time }
+
     EndpointAddressClass:
       type: string
       enum: [official, aggregator, self_hosted, relay, unknown, mixed]
@@ -6131,6 +6724,8 @@ components:
           additionalProperties: true
         address_class:
           $ref: '#/components/schemas/EndpointAddressClass'
+        egress:
+          $ref: '#/components/schemas/ModelEgressState'
         first_seen_at: { type: string, format: date-time }
         last_seen_at: { type: string, format: date-time }
 
