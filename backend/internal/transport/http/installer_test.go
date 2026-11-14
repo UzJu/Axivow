@@ -2,6 +2,8 @@ package httptransport
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"strings"
 	"testing"
@@ -10,15 +12,72 @@ import (
 // renderInstallScripts substitutes the template arguments the handlers pass so
 // assertions run against the same text a client receives.
 func renderInstallScripts() (sh, ps1 string) {
+	return renderInstallScriptsWith("https://agent.example.test", "agent.example.test:9090", "tls")
+}
+
+func renderInstallScriptsWith(agentBase, grpcAddr, grpcTLSMode string) (sh, ps1 string) {
 	const (
 		base      = "https://console.example.test"
 		version   = "1.2.3"
-		agentBase = "https://agent.example.test"
-		grpcAddr  = "agent.example.test:9090"
 		publicKey = "-----BEGIN PUBLIC KEY-----\\nTEST\\n-----END PUBLIC KEY-----"
 	)
-	return fmt.Sprintf(installScript, base, version, agentBase, grpcAddr, publicKey),
-		fmt.Sprintf(installScriptPS1, base, version, agentBase, grpcAddr, publicKey)
+	return fmt.Sprintf(installScript, base, version, agentBase, grpcAddr, publicKey, grpcTLSMode),
+		fmt.Sprintf(installScriptPS1, base, version, agentBase, grpcAddr, publicKey, grpcTLSMode)
+}
+
+func TestSystemdUnitHardening(t *testing.T) {
+	sh, _ := renderInstallScripts()
+	required := []string{
+		"StartLimitIntervalSec=300",
+		"StartLimitBurst=10",
+		"MemoryMax=1G",
+		"ProtectHome=read-only",
+		"PrivateTmp=true",
+		"RuntimeDirectory=axivow",
+		"RuntimeDirectoryMode=0755",
+		// 可选/可能不存在的路径必须带 "-" 前缀，否则 systemd 以 226/NAMESPACE
+		// 拒绝启动（Ubuntu 24.04 stock 无 /etc/systemd/resolved.conf.d）。
+		"ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts -/etc/resolv.conf -/etc/systemd/resolved.conf.d $INSTALL_DIR",
+		"-/etc/resolv.conf",
+		"-/etc/systemd/resolved.conf.d",
+	}
+	for _, want := range required {
+		if !strings.Contains(sh, want) {
+			t.Errorf("systemd 单元缺少 %q", want)
+		}
+	}
+	// 无前缀的可选路径会在路径不存在时触发 226，必须全部带 "-"。
+	for _, bad := range []string{
+		"ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts /etc/resolv.conf",
+		"ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts /etc/resolv.conf /etc/systemd/resolved.conf.d",
+	} {
+		if strings.Contains(sh, bad) {
+			t.Errorf("systemd 单元不应包含无 \"-\" 前缀的可选路径 %q", bad)
+		}
+	}
+	if strings.Contains(sh, "ReadWritePaths=/home") || strings.Contains(sh, "ReadWritePaths=/ /") {
+		t.Error("ReadWritePaths 不得包含 /home 或根目录")
+	}
+}
+
+func TestInstallScriptRestartsService(t *testing.T) {
+	sh, _ := renderInstallScripts()
+	if !strings.Contains(sh, "systemctl restart axivow-agent.service") {
+		t.Error("安装脚本必须使用 systemctl restart 让升级真正生效")
+	}
+	if strings.Contains(sh, "systemctl enable --now") {
+		t.Error("安装脚本不应再使用 systemctl enable --now")
+	}
+	if !strings.Contains(sh, "systemctl is-active --quiet axivow-agent.service") {
+		t.Error("安装脚本应校验服务 active 状态")
+	}
+}
+
+func TestInstallScriptMacOSKickstart(t *testing.T) {
+	sh, _ := renderInstallScripts()
+	if !strings.Contains(sh, "launchctl kickstart -k system/com.axivow.agent") {
+		t.Error("macOS 安装段应追加 launchctl kickstart -k")
+	}
 }
 
 func TestInstallScriptShellSyntax(t *testing.T) {
@@ -70,6 +129,8 @@ func TestInstallScriptMachineServiceUserIntegration(t *testing.T) {
 		`CODE="${1:-}"`,
 		"请粘贴一次性注册码",
 		`printf '%s' "$CODE"`,
+		// 旧单元进入 StartLimit failed 后 restart 会被拒绝，必须先 reset-failed。
+		"systemctl reset-failed axivow-agent.service || true",
 	}
 	for _, want := range required {
 		if !strings.Contains(sh, want) {
@@ -161,6 +222,102 @@ func TestInstallScriptPS1MachineServiceUserIntegration(t *testing.T) {
 	}
 }
 
+func TestInstallScriptEmbedsGRPCTLS(t *testing.T) {
+	sh, ps1 := renderInstallScripts()
+	// 三个分支都写在模板里，实际 mode 由 Backend 按 backend.grpc_tls.enabled
+	// 计算后注入；这里断言分支、告警与配置插值点都存在。
+	for _, want := range []string{
+		"GRPC_TLS_MODE='tls'",
+		"grpc_tls:",
+		"enabled: true",
+		"enabled: false",
+		"allow_insecure: true",
+		`# ca_file: "/etc/axivow/grpc-ca.pem"`,
+		"错误：本次安装的 gRPC 控制流不加密",
+		"设备令牌会明文传输",
+	} {
+		if !strings.Contains(sh, want) {
+			t.Errorf("installScript 缺少 %q", want)
+		}
+	}
+	if n := strings.Count(sh, "$grpc_tls_block"); n < 2 {
+		t.Errorf("installScript 应在机器级与用户级配置中插值 grpc_tls_block，实际 %d 处", n)
+	}
+	for _, want := range []string{
+		"$GrpcTlsMode = 'tls'",
+		"grpc_tls:",
+		"enabled: true",
+		"enabled: false",
+		"allow_insecure: true",
+		`# ca_file: "C:\ProgramData\Axivow\grpc-ca.pem"`,
+		"错误：本次安装的 gRPC 控制流不加密",
+	} {
+		if !strings.Contains(ps1, want) {
+			t.Errorf("installScriptPS1 缺少 %q", want)
+		}
+	}
+	if n := strings.Count(ps1, "$GrpcTlsBlock"); n < 2 {
+		t.Errorf("installScriptPS1 应在机器级与用户级配置中插值 GrpcTlsBlock，实际 %d 处", n)
+	}
+}
+
+// TestInstallScriptGRPCTLSModes 覆盖两种后端配置：启用 TLS 时安装脚本请求
+// TLS，未启用时显式 allow_insecure，避免生成永远连不上的 Agent 配置。
+func TestInstallScriptGRPCTLSModes(t *testing.T) {
+	for _, mode := range []string{"tls", "insecure", "loopback"} {
+		sh, ps1 := renderInstallScriptsWith("https://agent.example.test", "agent.example.test:9090", mode)
+		if !strings.Contains(sh, "GRPC_TLS_MODE='"+mode+"'") {
+			t.Errorf("installScript 未注入 GRPC_TLS_MODE=%q", mode)
+		}
+		if !strings.Contains(ps1, "$GrpcTlsMode = '"+mode+"'") {
+			t.Errorf("installScriptPS1 未注入 GrpcTlsMode=%q", mode)
+		}
+	}
+}
+
+func TestInstallerGRPCTLSmode(t *testing.T) {
+	cases := []struct {
+		name       string
+		backendTLS bool
+		agentBase  string
+		grpcAddr   string
+		want       string
+	}{
+		{"backend TLS", true, "https://console.example.test", "agent.example.test:9443", "tls"},
+		{"backend plaintext", false, "https://console.example.test", "agent.example.test:9443", "insecure"},
+		{"plaintext HTTP", true, "http://console.example.test", "agent.example.test:9443", "insecure"},
+		{"loopback IPv4", false, "https://console.example.test", "127.0.0.1:9443", "loopback"},
+		{"loopback IPv6", true, "https://console.example.test", "[::1]:9443", "loopback"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := &server{installerGRPCTLS: c.backendTLS}
+			if got := s.installerGRPCTLSmode(c.agentBase, c.grpcAddr); got != c.want {
+				t.Fatalf("installerGRPCTLSmode(%q) = %q，期望 %q", c.grpcAddr, got, c.want)
+			}
+		})
+	}
+}
+
+// TestInstallerEndpointsHostPort 验证 IPv4/IPv6/默认端口都能生成合法 gRPC 地址。
+func TestInstallerEndpointsHostPort(t *testing.T) {
+	s := &server{installerGRPCPort: 9443}
+	cases := []struct{ host, want string }{
+		{"[fd00::1]:8080", "[fd00::1]:9443"},
+		{"[fd00::1]", "[fd00::1]:9443"},
+		{"10.0.0.5:8080", "10.0.0.5:9443"},
+		{"console.example.test", "console.example.test:9443"},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/install/agent.sh", nil)
+		r.Host = c.host
+		_, _, grpcAddr := s.installerEndpoints(r)
+		if grpcAddr != c.want {
+			t.Errorf("installerEndpoints(Host=%q) grpc_addr = %q，期望 %q", c.host, grpcAddr, c.want)
+		}
+	}
+}
+
 func TestUninstallScriptPS1(t *testing.T) {
 	// 卸载脚本原样输出（不走 fmt），%USERPROFILE% 等字面量必须保持完好。
 	if strings.Contains(uninstallScriptPS1, "%!") {
@@ -188,10 +345,33 @@ func TestUninstallScriptPS1(t *testing.T) {
 		"其他用户",
 		"%USERPROFILE%",
 		"MOVEFILE_DELAY_UNTIL_REBOOT",
+		// exe/配置缺失时仍要恢复网络：purge 仅在 exe 存在时调用，配置缺失
+		// 交给 purge 的默认路径；exe 缺失时按白名单清理并尝试恢复防火墙。
+		"$ExeAvailable = Test-Path -LiteralPath $ExePath",
+		"Agent 二进制缺失",
+		"AxivowEgress-*",
+		"Axivow Egress",
+		"Remove-NetFirewallRule",
+		"ipconfig /flushdns",
+		"Add-AxivowFailure '恢复主机 DNS/代理/hosts'",
+		// 用户文件按 purge 白名单清理，绝不递归删除整个 .axivow。
+		"function Remove-AxivowUserFiles",
+		"events.jsonl",
+		"judge-bridge.json",
+		".axivow-managed.json",
 	}
 	for _, want := range required {
 		if !strings.Contains(uninstallScriptPS1, want) {
 			t.Errorf("uninstallScriptPS1 缺少 %q", want)
+		}
+	}
+
+	for _, bad := range []string{
+		"机器级配置或 Agent 二进制不存在，跳过 purge",
+		"$dir in @($InstallDir, $StateDir, (Join-Path $env:USERPROFILE '.axivow'))",
+	} {
+		if strings.Contains(uninstallScriptPS1, bad) {
+			t.Errorf("uninstallScriptPS1 不应包含 %q", bad)
 		}
 	}
 

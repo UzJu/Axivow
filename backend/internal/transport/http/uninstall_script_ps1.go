@@ -40,6 +40,32 @@ function Add-AxivowFailure([string]$Name, [string]$Message) {
   Write-Warning ("  {0} 失败：{1}" -f $Name, $Message)
 }
 
+# 与 Agent purge 的白名单一致：只删除 Axivow 自有文件，绝不递归删除整个
+# .axivow 目录（其中可能有用户自建文件或其他组件的数据）。
+function Remove-AxivowUserFiles([string]$Home) {
+  if (-not $Home) { return }
+  $base = Join-Path $Home '.axivow'
+  if (-not (Test-Path -LiteralPath $base)) { return }
+  $names = @('events.jsonl', 'sessions', 'identity', 'helper.json', 'mods-bridge.json', 'judge-bridge.json', 'judgment-risk.json', 'blocked-targets.json', 'quarantine', 'actions')
+  foreach ($name in $names) {
+    $path = Join-Path $base $name
+    if (Test-Path -LiteralPath $path) {
+      Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+  # agent.yaml 只有安装器写入时才有管理标记；标记存在才删配置与备份。
+  $marker = Join-Path $base '.axivow-managed.json'
+  if (Test-Path -LiteralPath $marker) {
+    foreach ($name in @('agent.yaml')) {
+      $path = Join-Path $base $name
+      if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+    }
+    Get-ChildItem -LiteralPath $base -Filter 'agent.yaml.bak.*' -File -ErrorAction SilentlyContinue |
+      Remove-Item -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+  }
+}
+
 Write-Host '==> 停止并删除系统服务 AxivowAgent'
 try {
   $service = Get-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue
@@ -70,33 +96,69 @@ foreach ($task in @('AxivowAgentHelper', 'AxivowAgentBoot')) {
   }
 }
 
+$ExeAvailable = Test-Path -LiteralPath $ExePath
+
 Write-Host '==> 移除当前用户的 Claude Code Hook/Mods 集成'
 try {
-  if ((Test-Path -LiteralPath $UserConfig) -and (Test-Path -LiteralPath $ExePath)) {
+  if ((Test-Path -LiteralPath $UserConfig) -and $ExeAvailable) {
     & $ExePath uninstall --config $UserConfig
     if ($LASTEXITCODE -ne 0) { throw "axivow-agent uninstall 退出码 $LASTEXITCODE" }
     Write-Host '  已移除当前用户的 Hook/Mods 集成'
+  } elseif (-not $ExeAvailable) {
+    Write-Host '  Agent 二进制缺失，跳过 CLI 撤销；下面按白名单清理 Axivow 自有文件'
   } else {
-    Write-Host '  当前用户未找到用户级配置或 Agent 二进制，跳过'
+    Write-Host '  当前用户未找到用户级配置，跳过'
   }
 } catch {
   Add-AxivowFailure '移除当前用户 Hook/Mods 集成' $_.Exception.Message
 }
 
-Write-Host '==> 执行 purge 清理身份、队列、缓存与服务'
-try {
-  if ((Test-Path -LiteralPath $MachineConfig) -and (Test-Path -LiteralPath $ExePath)) {
+Write-Host '==> 执行 purge 清理身份、队列、缓存并恢复防火墙/DNS/代理/hosts'
+if ($ExeAvailable) {
+  try {
+    # 配置缺失或损坏时 purge 会按平台默认路径继续，因此不能因配置不存在
+    # 跳过 purge 否则防火墙/DNS 不会被恢复。
     & $ExePath purge --config $MachineConfig
     if ($LASTEXITCODE -ne 0) { throw "axivow-agent purge 退出码 $LASTEXITCODE（部分项失败，见上方输出）" }
     Write-Host '  purge 完成'
-  } else {
-    Write-Host '  机器级配置或 Agent 二进制不存在，跳过 purge'
+  } catch {
+    Add-AxivowFailure '执行 purge' $_.Exception.Message
   }
-} catch {
-  Add-AxivowFailure '执行 purge' $_.Exception.Message
+} else {
+  Write-Host '  Agent 二进制缺失：按固定路径最小清理，并尝试恢复 Axivow 防火墙规则'
+  try {
+    $machinePaths = @(
+      (Join-Path $StateDir 'identity'),
+      (Join-Path $StateDir 'policy-cache.json'),
+      (Join-Path $StateDir 'agent-events.jsonl'),
+      (Join-Path $StateDir 'queue'),
+      (Join-Path $StateDir 'mods-bridge.json'),
+      (Join-Path $StateDir 'judge-bridge.json'),
+      (Join-Path $StateDir 'helper.json')
+    )
+    foreach ($path in $machinePaths) {
+      if (Test-Path -LiteralPath $path) {
+        Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+      }
+    }
+    Write-Host '  已按白名单删除机器级 Axivow 自有文件'
+  } catch {
+    Add-AxivowFailure '最小清理机器级文件' $_.Exception.Message
+  }
+  try {
+    Get-NetFirewallRule -Group 'Axivow Egress' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    Get-NetFirewallRule -ErrorAction SilentlyContinue |
+      Where-Object { $_.DisplayName -like 'AxivowEgress-*' } |
+      Remove-NetFirewallRule
+    Write-Host '  已删除 Axivow 防火墙规则'
+  } catch {
+    Add-AxivowFailure '恢复防火墙规则' $_.Exception.Message
+  }
+  try { ipconfig /flushdns | Out-Null } catch { }
+  Add-AxivowFailure '恢复主机 DNS/代理/hosts' 'Agent 二进制缺失，无法读取并回滚本地 DNS/代理/hosts 状态；请重新安装 Agent 后执行 purge，或按原配置手工恢复'
 }
 
-foreach ($dir in @($InstallDir, $StateDir, (Join-Path $env:USERPROFILE '.axivow'))) {
+foreach ($dir in @($InstallDir, $StateDir)) {
   Write-Host "==> 删除目录 $dir"
   try {
     if (-not (Test-Path -LiteralPath $dir)) {
@@ -111,10 +173,18 @@ foreach ($dir in @($InstallDir, $StateDir, (Join-Path $env:USERPROFILE '.axivow'
   }
 }
 
+Write-Host "==> 按白名单清理当前用户 Axivow 自有文件 $(Join-Path $env:USERPROFILE '.axivow')"
+try {
+  Remove-AxivowUserFiles $env:USERPROFILE
+  Write-Host '  已清理（保留 .axivow 目录本身与未知/用户自建文件）'
+} catch {
+  Add-AxivowFailure '清理当前用户 Axivow 文件' $_.Exception.Message
+}
+
 Write-Host ''
 Write-Host '其他用户需各自在其会话中执行：'
 Write-Host '  axivow-agent.exe uninstall --config "$env:USERPROFILE\.axivow\agent.yaml"'
-Write-Host '  并删除 %USERPROFILE%\.axivow 目录。'
+Write-Host '  并按 Axivow 自有文件白名单清理 %USERPROFILE%\.axivow（不要递归删除整个目录）。'
 Write-Host ''
 if ($script:Failures.Count -eq 0) {
   Write-Host '卸载完成：服务、计划任务、当前用户 Hook/Mods、身份与缓存已清理。'

@@ -26,6 +26,14 @@ func (f *fakePolicyStore) PublishedPolicyBundle(_ context.Context, _ string) (st
 	return f.yaml, f.version, f.ok, nil
 }
 
+// PublishedPolicyBundleVariant mirrors PublishedPolicyBundle; the fake does not
+// model capability variants.
+func (f *fakePolicyStore) PublishedPolicyBundleVariant(_ context.Context, _ string, _ bool) (string, string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.yaml, f.version, f.ok, nil
+}
+
 func (f *fakePolicyStore) set(version, yamlText string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

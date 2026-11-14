@@ -171,6 +171,31 @@ func (s *server) handleListModelUsageObservations(w http.ResponseWriter, r *http
 	for i := range items {
 		items[i].AddressClass = inventory.ClassifyEndpointMetadata(items[i].Metadata)
 	}
+	if s.modelEgress != nil {
+		keys := make([]string, 0, len(items))
+		for i := range items {
+			if address := inventory.ModelAddressFromMetadata(items[i].Metadata); address != "" {
+				keys = append(keys, address)
+			}
+		}
+		if records, err := s.modelEgress.ListModelEgressByKeys(r.Context(), p.User.OrganizationID, keys); err == nil {
+			type egressKey struct{ endpoint, product, address string }
+			index := make(map[egressKey]inventory.ModelEgressRecord, len(records))
+			for _, record := range records {
+				index[egressKey{record.EndpointID, record.AgentProduct, record.AddressKey}] = record
+			}
+			for i := range items {
+				address := inventory.ModelAddressFromMetadata(items[i].Metadata)
+				if address == "" {
+					continue
+				}
+				if record, ok := index[egressKey{items[i].EndpointID, items[i].AgentProduct, address}]; ok {
+					copied := record
+					items[i].Egress = &copied
+				}
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, modelUsageObservationsResponse{
 		Items: items, Total: total, Page: page, Limit: limit,
 	})

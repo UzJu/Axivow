@@ -142,3 +142,27 @@ func TestRBACActionApprovalAuditPermissions(t *testing.T) {
 		})
 	}
 }
+
+func TestReferencesReadPermission(t *testing.T) {
+	registered := false
+	for _, p := range AllPermissions() {
+		if p == PermReferencesRead {
+			registered = true
+		}
+	}
+	if !registered {
+		t.Fatalf("%s 未注册到 allPermissions", PermReferencesRead)
+	}
+	// 能编辑研判、委派、授权和审计保留的角色需要引用目录来渲染选择器。
+	for _, role := range []string{RolePlatformAdmin, RoleSecurityAdmin} {
+		if !HasPermission(role, PermReferencesRead) {
+			t.Errorf("角色 %s 应允许 %s", role, PermReferencesRead)
+		}
+	}
+	// 目录读取不随只读角色扩散；它们不需要创建引用。
+	for _, role := range []string{RoleSecurityAnalyst, RoleEndpointAdmin, RoleViewer} {
+		if HasPermission(role, PermReferencesRead) {
+			t.Errorf("角色 %s 不应默认允许 %s", role, PermReferencesRead)
+		}
+	}
+}

@@ -158,6 +158,10 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "启用语义摘要前必须先启用会话记忆")
 		return
 	}
+	if status, code, message := s.requireJudgmentProfileReferences(item); status != 0 {
+		writeError(w, r, status, code, message)
+		return
+	}
 	saved, err := store.SaveJudgmentSettings(r.Context(), p.User.OrganizationID, item)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "保存研判配置失败")

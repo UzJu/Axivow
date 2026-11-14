@@ -84,6 +84,13 @@
 
 模型目录是系统级共享能力，管理入口 `/system/settings`，规范 API 为 `/api/v1/system/model-configuration`。`default_profile` 替代开发中的 Skill 专属字段，各业务复用通用 Generate/ResolveProfile 接口。控制台使用结构化供应商/模型表单；API Key write-only 保存到 0600 Secret 文件，YAML 仍只保存引用。`models_file` 配置支持 API/Worker 自动读取新 revision。以上规则优先于前文初版仅只读/测试接口的状态描述。
 
+### 跨模块引用目录
+
+- `references:read` 是独立的低敏感读取权限（仅 `platform_admin` 与 `security_admin` 默认拥有），用于渲染“选择已配置资源”的表单控件；不随模型、用户、端点等资源的管理权限授予。
+- 目录端点只返回选择所需字段，不包含 provider、base_url、凭据或 Secret 引用：`GET /api/v1/references/model-profiles?kind=`（`id/name/model/kind/default`）、`/references/users`（`id/username/display_name/role/disabled`，cursor 分页）、`/references/agents`（端点 `installation_id` 与已上报 `agent_instance_id`，以 `type` 区分）、`/references/endpoints`（`id/hostname/status/installation_id`）。
+- 保存路径校验引用存在性并返回 400 `invalid_reference`：研判设置的 `profile_id` 与 `session_memory.summary.profile_id` 必须是 text Profile，`detection_plan.embedding_profile`（含产品级覆盖）必须是 embedding Profile；委派父子 ID 与工具授权的 agent principal 必须存在于端点安装 ID 或已上报实例集合；工具授权的 user principal 必须是本组织用户。`system` principal 与审计法律保留的 `target_type`/`target_id` 仍是自由标识，不校验。
+- 存储或模型服务未装配时（测试、旧部署）跳过对应校验；引用目录读取不写入审计。
+
 ## Skill 沙箱与自动评估
 
 - 配置段 `assessment_auto`（YAML 严格校验，未知字段直接启动失败）控制部署默认值与容量参数：`enabled`（默认 `true`）、`detectors`（默认 `[ai]`，仅允许 `ai`/`static` 且不可重复）、`model_profile`、`sweep_interval_seconds`（默认 60，30–3600）、`batch_limit`（50，1–500）、`max_runs_per_hour_per_org`（120，1–10000）、`retry_backoff_seconds`（900，60–86400）、`concurrency`（2，1–8）、`task_timeout_seconds`（2700，300–3600）以及 `sandbox` 子段。显式零值不会被默认值静默替换，而是作为越界值在启动时被拒绝。

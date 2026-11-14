@@ -2,8 +2,10 @@ package httptransport
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
@@ -46,13 +48,13 @@ func publicBase(r *http.Request) string {
 func (s *server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	base, agentBase, grpcAddr := s.installerEndpoints(r)
-	_, _ = fmt.Fprintf(w, installScript, base, s.latestReleaseVersion(r), agentBase, grpcAddr, s.releasePublicKeyPEM())
+	_, _ = fmt.Fprintf(w, installScript, base, s.latestReleaseVersion(r), agentBase, grpcAddr, s.releasePublicKeyPEM(), s.installerGRPCTLSmode(agentBase, grpcAddr))
 }
 
 func (s *server) handleInstallScriptPS1(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	base, agentBase, grpcAddr := s.installerEndpoints(r)
-	_, _ = fmt.Fprintf(w, installScriptPS1, base, s.latestReleaseVersion(r), agentBase, grpcAddr, s.releasePublicKeyPEM())
+	_, _ = fmt.Fprintf(w, installScriptPS1, base, s.latestReleaseVersion(r), agentBase, grpcAddr, s.releasePublicKeyPEM(), s.installerGRPCTLSmode(agentBase, grpcAddr))
 }
 
 // releasePublicKeyPEM returns the pinned artifact-signing public key, or an
@@ -76,12 +78,44 @@ func (s *server) releasePublicKeyPEM() string {
 func (s *server) installerEndpoints(r *http.Request) (base, agentBase, grpcAddr string) {
 	base = publicBase(r)
 	host := r.Host
-	if i := strings.Index(host, ":"); i >= 0 {
-		host = host[:i]
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else {
+		// 无端口（含裸 IPv6 字面量）时 r.Host 不带端口；去掉 IPv6 方括号，
+		// 交给 net.JoinHostPort 重新规范化为 [v6]:port。
+		host = strings.Trim(host, "[]")
 	}
 	agentBase = base
-	grpcAddr = fmt.Sprintf("%s:%d", host, s.installerGRPCPort)
+	grpcAddr = net.JoinHostPort(host, strconv.Itoa(s.installerGRPCPort))
 	return base, agentBase, grpcAddr
+}
+
+// installerGRPCTLSmode reports which gRPC TLS block the install script must
+// write: "loopback" (omit), "tls" (backend serves TLS), or "insecure"
+// (explicit allow_insecure opt-in with an Error-level warning). It follows the
+// backend's actual grpc_tls.enabled so a plaintext gRPC listener never gets a
+// TLS-only Agent config that could never connect.
+func (s *server) installerGRPCTLSmode(agentBase, grpcAddr string) string {
+	host, _, err := net.SplitHostPort(grpcAddr)
+	if err != nil {
+		return "tls" // 地址异常时保守要求 TLS；Agent 侧会自行校验地址。
+	}
+	if installerLoopbackHost(host) {
+		return "loopback"
+	}
+	if !s.installerGRPCTLS || strings.HasPrefix(agentBase, "http://") {
+		return "insecure"
+	}
+	return "tls"
+}
+
+func installerLoopbackHost(host string) bool {
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // latestReleaseVersion returns the highest published version, or a fallback.

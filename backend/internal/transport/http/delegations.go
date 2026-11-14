@@ -123,6 +123,15 @@ func (s *server) handleCreateAgentDelegation(w http.ResponseWriter, r *http.Requ
 	if body.TTLSeconds > 0 {
 		in.TTL = time.Duration(body.TTLSeconds) * time.Second
 	}
+	// 委派只能指向已注册（端点）或已上报（运行时实例）的 Agent；协议两者都接受，
+	// 却没有任何存储层外键约束，因此在这里校验，避免手填/绕过前端写入无效委派。
+	if status, code, message := s.requireAgentReferences(r.Context(), p.User.OrganizationID, []agentReferenceCheck{
+		{field: "parent_agent_id", id: in.ParentAgentID},
+		{field: "child_agent_id", id: in.ChildAgentID},
+	}); status != 0 {
+		writeError(w, r, status, code, message)
+		return
+	}
 	delegation, err := s.delegations.Create(r.Context(), p.User.OrganizationID, p.User.ID, p.User.Role, in)
 	if err != nil {
 		s.writeDelegationError(w, r, err)

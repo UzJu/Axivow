@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/UzJu/Axivow/backend/internal/policy"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -25,7 +26,13 @@ type RuntimeSection struct {
 	Mode     string
 	Products []string
 	Judgment *JudgmentSection
+	// Egress is rendered as spec.runtime.egress only for installations that
+	// report the egress policy capability. Nil keeps old bundles byte-identical.
+	Egress *EgressSection
 }
+
+// EgressSection is the rendered model-endpoint egress policy.
+type EgressSection = policy.EgressPolicy
 
 // JudgmentSection mirrors the Agent's spec.runtime.judgment contract. It is
 // optional; nil preserves the deterministic-only path and keeps old bundles
@@ -88,6 +95,7 @@ type bundleRuntimeDoc struct {
 	Mode     string             `yaml:"mode"`
 	Scope    bundleScopeDoc     `yaml:"scope"`
 	Judgment *bundleJudgmentDoc `yaml:"judgment,omitempty"`
+	Egress   *EgressSection     `yaml:"egress,omitempty"`
 }
 
 type bundleJudgmentDoc struct {
@@ -173,6 +181,13 @@ func RenderPolicyBundle(runtime RuntimeSection, sensitive SensitiveSection) (str
 			Shadow:             runtime.Judgment.Sync.Shadow,
 		}}
 	}
+	if runtime.Egress != nil {
+		if err := runtime.Egress.Validate(); err != nil {
+			return "", fmt.Errorf("egress section 无效: %w", err)
+		}
+		egress := *runtime.Egress
+		doc.Spec.Runtime.Egress = &egress
+	}
 	doc.Spec.Sensitive = bundleSensitiveDoc{
 		Version:         bundleSectionVersion(sensitive.Version),
 		Mode:            sensitive.Mode,
@@ -253,6 +268,17 @@ func BuildPolicyBundleFromPublished(runtimeVersion, runtimeYAML string, runtimeP
 // plus the organization-owned sync judgment section. A nil section preserves
 // the deterministic-only bundle byte-for-byte.
 func BuildPolicyBundleFromPublishedWithJudgment(runtimeVersion, runtimeYAML string, runtimePublished bool, sensitiveVersion, sensitiveYAML string, sensitivePublished bool, judgment *JudgmentSection) (string, error) {
+	return BuildPolicyBundleFromPublishedWithJudgmentAndEgress(
+		runtimeVersion, runtimeYAML, runtimePublished,
+		sensitiveVersion, sensitiveYAML, sensitivePublished,
+		judgment, nil,
+	)
+}
+
+// BuildPolicyBundleFromPublishedWithJudgmentAndEgress additionally renders the
+// egress section. A nil egress section keeps old bundles byte-identical, which
+// is what installations without the egress capability receive.
+func BuildPolicyBundleFromPublishedWithJudgmentAndEgress(runtimeVersion, runtimeYAML string, runtimePublished bool, sensitiveVersion, sensitiveYAML string, sensitivePublished bool, judgment *JudgmentSection, egress *EgressSection) (string, error) {
 	runtimeSection := DefaultRuntimeSection()
 	if runtimePublished {
 		var err error
@@ -265,6 +291,9 @@ func BuildPolicyBundleFromPublishedWithJudgment(runtimeVersion, runtimeYAML stri
 	// YAML. Apply it after parsing so the published section cannot overwrite it.
 	if judgment != nil {
 		runtimeSection.Judgment = judgment
+	}
+	if egress != nil {
+		runtimeSection.Egress = egress
 	}
 	sensitiveSection := DefaultSensitiveSection()
 	if sensitivePublished {
@@ -291,6 +320,7 @@ func RuntimeSectionFromPolicyYAML(version, yamlText string) (RuntimeSection, err
 			Mode     string           `yaml:"mode"`
 			Scope    bundleScopeDoc   `yaml:"scope"`
 			Judgment *JudgmentSection `yaml:"judgment"`
+			Egress   *EgressSection   `yaml:"egress"`
 		} `yaml:"spec"`
 	}
 	if err := yaml.Unmarshal([]byte(yamlText), &doc); err != nil {
@@ -310,6 +340,7 @@ func RuntimeSectionFromPolicyYAML(version, yamlText string) (RuntimeSection, err
 		Mode:     doc.Spec.Mode,
 		Products: doc.Spec.Scope.Products,
 		Judgment: doc.Spec.Judgment,
+		Egress:   doc.Spec.Egress,
 	}, nil
 }
 
@@ -382,6 +413,7 @@ type parsedPolicyBundle struct {
 			Rules        yaml.Node        `yaml:"rules"`
 			BuiltinRules yaml.Node        `yaml:"builtinRules"`
 			Judgment     *JudgmentSection `yaml:"judgment"`
+			Egress       *EgressSection   `yaml:"egress"`
 		} `yaml:"runtime"`
 		Sensitive struct {
 			Version         string         `yaml:"version"`
@@ -429,6 +461,7 @@ func ParsePolicyBundle(yamlText string) (PolicyBundle, error) {
 				Mode:     doc.Spec.Runtime.Mode,
 				Products: doc.Spec.Runtime.Scope.Products,
 				Judgment: doc.Spec.Runtime.Judgment,
+				Egress:   doc.Spec.Runtime.Egress,
 			},
 			Sensitive: SensitiveSection{
 				Version:         bundleSectionVersion(doc.Spec.Sensitive.Version),

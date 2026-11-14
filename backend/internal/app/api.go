@@ -496,8 +496,11 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		AgentReleasesPublicKeyPath: cfg.AgentReleases.PublicKeyPath,
 		PolicySigner:               signer,
 		// 管理与 Agent API 共用同一监听，安装器不再需要独立的 Agent 端口。
-		InstallerAgentPort:  0,
-		InstallerGRPCPort:   portOf(cfg.GRPCAddr),
+		InstallerAgentPort: 0,
+		InstallerGRPCPort:  portOf(cfg.GRPCAddr),
+		// 安装脚本按真实监听配置决定是否生成 grpc_tls，避免后端未启用 TLS
+		// 时安装出永远连不上的 Agent。
+		InstallerGRPCTLS:    cfg.GRPCTLS.Enabled,
 		LoginMaxFailures:    cfg.Auth.LoginMaxFailures,
 		LoginFailureWindow:  cfg.Auth.LoginFailureWindow.D(),
 		LoginLockDuration:   cfg.Auth.LoginLockDuration.D(),
@@ -538,6 +541,10 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		// 重连无限重发，表现为端点永久无法上报。上限在这里显式声明。
 		grpc.MaxRecvMsgSize(grpcMaxMessageBytes),
 		grpc.MaxSendMsgSize(grpcMaxMessageBytes),
+		// Agent 使用 max(10s,heartbeat)=30s 的客户端 keepalive。默认
+		// EnforcementPolicy（MinTime 5m、禁止无流 ping）会以
+		// GOAWAY(ENHANCE_YOUR_CALM) 拒绝，导致所有 Agent 反复重连。
+		agentgrpc.KeepaliveServerOption(),
 	}
 	if cfg.GRPCTLS.Enabled {
 		cert, err := tls.LoadX509KeyPair(cfg.GRPCTLS.CertPath, cfg.GRPCTLS.KeyPath)
