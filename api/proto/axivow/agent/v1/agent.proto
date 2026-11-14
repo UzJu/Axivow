@@ -41,6 +41,7 @@ message AgentMessage {
     RuntimeEventBatch events = 5;
     ActionResult action_result = 6;
     UpgradeResult upgrade_result = 7;
+    EgressReport egress_report = 8;
   }
 }
 
@@ -659,4 +660,78 @@ enum ControlTargetType {
   CONTROL_TARGET_TYPE_ENDPOINT = 1;
   CONTROL_TARGET_TYPE_AGENT = 2;
   CONTROL_TARGET_TYPE_SESSION = 3;
+}
+
+// EgressReport is one bounded snapshot of the model-endpoint egress state on
+// an endpoint. It reports what the Agent was told, which layers it applied,
+// and what it actually observed. It never carries request or response bodies.
+message EgressReport {
+  string report_id = 1;
+  // Monotonic per installation; the backend drops stale snapshots.
+  uint64 snapshot_seq = 2;
+  string policy_version = 3;
+  string policy_revision = 4;
+  // platform, local or none.
+  string policy_source = 5;
+  // Whether this Agent received spec.runtime.egress. A withheld policy is
+  // derived by the control plane, never reported by the Agent.
+  bool has_egress_policy = 6;
+  int64 observed_at_unix_nano = 7;
+  repeated LayerCapability capabilities = 8;
+  repeated LayerApplyResult apply_results = 9;
+  repeated ModelEndpointEgress endpoints = 10;
+  uint32 part = 11;
+  uint32 parts = 12;
+}
+
+// LayerCapability is one enforcement layer's declared capability for a
+// product. It is reported once per report, not per endpoint.
+message LayerCapability {
+  // config, dns, ip_rules or proxy.
+  string layer = 1;
+  string agent_product = 2;
+  // enforce, observe or unsupported.
+  string capability = 3;
+  string reason = 4;
+}
+
+// LayerApplyResult is the outcome of applying one layer.
+message LayerApplyResult {
+  string layer = 1;
+  // applied, partial, failed, reverted or off.
+  string state = 2;
+  string reason = 3;
+}
+
+// ModelEndpointEgress is one model address on one endpoint.
+message ModelEndpointEgress {
+  string asset_id = 1;
+  // Agent-side suggestion; the backend re-normalizes the authoritative key.
+  string address_key = 2;
+  string host = 3;
+  int32 port = 4;
+  string agent_product = 5;
+  // allow, block or observe.
+  string expectation = 6;
+  // The action after the runtime/egress mode clamp.
+  string effective_action = 7;
+  repeated LayerResult enforcement = 8;
+  ObservedEvidence observed = 9;
+  repeated string drift = 10;
+}
+
+message LayerResult {
+  string layer = 1;
+  // applied, partial, failed, unsupported or off.
+  string state = 2;
+  string reason = 3;
+}
+
+message ObservedEvidence {
+  // allowed, blocked_by_resolver, blocked_by_proxy, removed_from_config,
+  // not_enforced_unknown.
+  string state = 1;
+  // local_resolver, proxy, probe or none.
+  string evidence_source = 2;
+  int64 at_unix_nano = 3;
 }
