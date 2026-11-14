@@ -62,3 +62,9 @@ deployments/docker/agent-releases/
 
 # Claude Code 本地工作区（worktrees 等不上传）
 .claude/
+
+# 本地构建产物与运行产物（不提交）
+/axivow-agent
+/axivow-backend
+/out/
+**/.lock
