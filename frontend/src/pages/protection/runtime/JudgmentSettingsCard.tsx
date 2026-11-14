@@ -111,8 +111,12 @@ export default function JudgmentSettingsCard({
       form.setFieldsValue(saved);
       setUpdatedAt(saved?.updated_at ?? updatedAt);
       message.success('运行时安全配置已保存，后续事件与研判立即按新配置执行');
-    } catch {
-      message.error('保存运行时安全配置失败');
+    } catch (error: unknown) {
+      // 保存失败可能来自引用校验（invalid_reference）；展示后端原因，避免只提示“保存失败”。
+      const err = error as {
+        response?: { data?: { message?: string } };
+      } | null;
+      message.error(err?.response?.data?.message || '保存运行时安全配置失败');
     } finally {
       setSaving(false);
     }

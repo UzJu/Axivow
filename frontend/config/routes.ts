@@ -149,7 +149,7 @@ export default [
         path: '/protection/model-access',
         name: '模型访问控制',
         access: 'canPolicies',
-        component: './planned',
+        component: './protection/model-access',
       },
     ],
   },

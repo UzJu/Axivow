@@ -1,5 +1,8 @@
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
-import { PageContainer } from '@ant-design/pro-components';
+import {
+  PlusOutlined,
+  ReloadOutlined,
+  SettingOutlined,
+} from '@ant-design/icons';
 import {
   Alert,
   Button,
@@ -12,6 +15,7 @@ import {
   Tag,
 } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
+import { PageHeading } from '@/components/SecurityPage';
 import AssessmentSettings from './assessment-settings';
 import {
   catalogOf,
@@ -145,20 +149,22 @@ export default function SystemSettingsPage() {
   };
   const disabled = !configuration?.editable || saving || loading;
   return (
-    <PageContainer
-      title="系统配置"
-      subTitle="管理全局系统能力与服务连接。"
-      extra={
-        <Button
-          icon={<ReloadOutlined />}
-          onClick={() => void load()}
-          loading={loading}
-          disabled={saving}
-        >
-          刷新
-        </Button>
-      }
-    >
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <PageHeading
+        icon={<SettingOutlined />}
+        title="系统配置"
+        subtitle="管理全局系统能力与服务连接。"
+        actions={
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={() => void load()}
+            loading={loading}
+            disabled={saving}
+          >
+            刷新
+          </Button>
+        }
+      />
       <Tabs
         defaultActiveKey="models"
         items={[
@@ -497,6 +503,6 @@ export default function SystemSettingsPage() {
           },
         ]}
       />
-    </PageContainer>
+    </div>
   );
 }

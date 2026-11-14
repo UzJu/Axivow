@@ -1,4 +1,8 @@
-import { SafetyCertificateOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  FileTextOutlined,
+  SafetyCertificateOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
 import { Link, request, useAccess } from '@umijs/max';
 import {
   Alert,
@@ -28,6 +32,7 @@ import {
   riskApplicableIDs,
 } from '@/components/AssetRisk/model';
 import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
+import { PageHeading } from '@/components/SecurityPage';
 import type { Asset, AssetDetail, List } from '@/services/ant-design-pro/api';
 import { getAsset } from '@/services/ant-design-pro/api';
 import type { Run } from '@/services/axivow/assessments';
@@ -195,10 +200,11 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
         }}
       />
 
-      <div className="inventory-heading">
-        <Typography.Title level={3}>{config.title}</Typography.Title>
-        <Typography.Text type="secondary">{config.description}</Typography.Text>
-      </div>
+      <PageHeading
+        icon={<FileTextOutlined />}
+        title={config.title}
+        subtitle={config.description}
+      />
       <div
         className="inventory-filters"
         style={{

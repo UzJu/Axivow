@@ -51,6 +51,7 @@ export function roleBlurb(name: string) {
 
 export const permissionDomains: { prefix: string; label: string }[] = [
   { prefix: 'users', label: '账号与角色' },
+  { prefix: 'references', label: '引用目录' },
   { prefix: 'endpoints', label: '端点' },
   { prefix: 'assets', label: '资产与 Skill' },
   { prefix: 'assessments', label: '安全评估' },
@@ -64,6 +65,7 @@ export const permissionDomains: { prefix: string; label: string }[] = [
 export const permissionLabels: Record<string, string> = {
   'users:read': '查看账号与角色',
   'users:write': '管理账号与角色',
+  'references:read': '读取引用目录（模型 Profile / 用户 / Agent / 端点）',
   'endpoints:read': '查看端点',
   'endpoints:enroll': '接入新端点',
   'endpoints:update': '升级端点',

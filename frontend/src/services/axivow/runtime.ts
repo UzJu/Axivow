@@ -11,6 +11,8 @@ export type RuntimeEndpoint = {
   os: string;
   architecture: string;
   status: string;
+  /** Agent 安装标识；委派与工具授权用它引用端点上的 Agent。 */
+  installation_id?: string;
   agent_version?: string;
   last_heartbeat_at?: string;
   last_seen_at?: string;

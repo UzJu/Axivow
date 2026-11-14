@@ -9,6 +9,7 @@ import { useModel, useSearchParams } from '@umijs/max';
 import {
   Alert,
   App as AntApp,
+  AutoComplete,
   Button,
   Col,
   DatePicker,
@@ -29,6 +30,7 @@ import type { ColumnsType } from 'antd/es/table';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AgentInstanceSelect, UserSelect } from '@/components/ResourceSelect';
 import {
   EmptyState,
   SectionCard,
@@ -36,6 +38,7 @@ import {
   StatStrip,
   StatusTag,
 } from '@/components/SecurityPage';
+import { AGENT_PRODUCT_OPTIONS } from '@/services/axivow/judgment-settings';
 import type {
   ToolGrant,
   ToolGrantAction,
@@ -177,6 +180,24 @@ export default function ToolGrantsPage() {
   }, [load]);
 
   const products = useMemo(() => productOptions(items), [items]);
+  const principalType =
+    Form.useWatch('principal_type', form) ?? ('agent' as const);
+  /** 产品代码建议：内置 Agent 产品 + 既有授权中出现过的产品。 */
+  const productSuggestions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { value: string; label: string }[] = [];
+    for (const option of AGENT_PRODUCT_OPTIONS) {
+      seen.add(option.value);
+      list.push({
+        value: option.value,
+        label: `${option.label} · ${option.value}`,
+      });
+    }
+    for (const option of products) {
+      if (!seen.has(option.value)) list.push(option);
+    }
+    return list;
+  }, [products]);
   const activeCount = useMemo(
     () => items.filter((item) => isActiveGrant(item)).length,
     [items],
@@ -652,7 +673,10 @@ export default function ToolGrantsPage() {
                 label="Principal 类型"
                 rules={[{ required: true, message: '请选择类型' }]}
               >
-                <Select options={principalTypeOptions} />
+                <Select
+                  options={principalTypeOptions}
+                  onChange={() => form.setFieldValue('principal_id', undefined)}
+                />
               </Form.Item>
             </Col>
             <Col span={16}>
@@ -660,11 +684,17 @@ export default function ToolGrantsPage() {
                 name="principal_id"
                 label="Principal ID"
                 rules={[
-                  { required: true, whitespace: true, message: '请填写 ID' },
+                  { required: true, whitespace: true, message: '请选择 ID' },
                   { max: 256, message: '不能超过 256 字符' },
                 ]}
               >
-                <Input placeholder="Agent 安装 ID / 用户 ID / 系统标识" />
+                {principalType === 'agent' ? (
+                  <AgentInstanceSelect placeholder="选择 Agent 实例 / 安装 ID" />
+                ) : principalType === 'user' ? (
+                  <UserSelect placeholder="选择用户" />
+                ) : (
+                  <Input placeholder="系统标识，例如 system" />
+                )}
               </Form.Item>
             </Col>
           </Row>
@@ -672,11 +702,16 @@ export default function ToolGrantsPage() {
             name="product"
             label="产品"
             rules={[
-              { required: true, whitespace: true, message: '请填写产品标识' },
+              { required: true, whitespace: true, message: '请选择产品标识' },
               { max: 256, message: '不能超过 256 字符' },
             ]}
+            extra="选择已登记的 Agent 产品，或直接输入产品代码。"
           >
-            <Input placeholder="例如 claude_code" />
+            <AutoComplete
+              allowClear
+              options={productSuggestions}
+              placeholder="例如 claude-code"
+            />
           </Form.Item>
           <Form.Item
             name="tool_pattern"

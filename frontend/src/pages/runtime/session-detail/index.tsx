@@ -1,8 +1,10 @@
+import { NodeIndexOutlined } from '@ant-design/icons';
 import { useModel, useParams } from '@umijs/max';
-import { Alert, Flex } from 'antd';
+import { Alert, Flex, Typography } from 'antd';
+import { PageHeading } from '@/components/SecurityPage';
 import SessionObservability from '@/components/SessionTrace/SessionObservability';
-import SessionAiRisk from './ai-risk';
 import DetectionFindings from '../detection-findings';
+import SessionAiRisk from './ai-risk';
 import SessionMemoryCard from './memory';
 
 export default function SessionTracePage() {
@@ -18,9 +20,22 @@ export default function SessionTracePage() {
   }
   return (
     <Flex vertical gap="middle">
+      <PageHeading
+        icon={<NodeIndexOutlined />}
+        title="会话详情"
+        meta={
+          <Typography.Text code copyable>
+            {id}
+          </Typography.Text>
+        }
+      />
       <SessionObservability sessionId={id} showTerminalLink />
       <SessionAiRisk sessionId={id} canRead={canReadJudgment} />
-      <DetectionFindings sessionId={id} canRead={canReadJudgment} canTriage={canTriage} />
+      <DetectionFindings
+        sessionId={id}
+        canRead={canReadJudgment}
+        canTriage={canTriage}
+      />
       <SessionMemoryCard
         sessionId={id}
         canRead={canReadJudgment}

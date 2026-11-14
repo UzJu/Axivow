@@ -1,4 +1,4 @@
-import { ReloadOutlined } from '@ant-design/icons';
+import { DashboardOutlined, ReloadOutlined } from '@ant-design/icons';
 import { Link } from '@umijs/max';
 import {
   Alert,
@@ -15,6 +15,7 @@ import {
 } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import { ProductTag } from '@/components/AIInventory';
+import { PageHeading } from '@/components/SecurityPage';
 import {
   getSessionTree,
   listRuntimeEndpoints,
@@ -105,20 +106,20 @@ export default function ObservabilityPage() {
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-      <Space wrap align="center">
-        <Typography.Title level={3} style={{ margin: 0 }}>
-          可观测性
-        </Typography.Title>
-        <Button icon={<ReloadOutlined />} onClick={() => void load()}>
-          刷新
-        </Button>
-        <Link to="/runtime/sessions">查看 Agent 会话</Link>
-        <Link to="/inventory/endpoints">查看终端</Link>
-      </Space>
-      <Typography.Text type="secondary">
-        会话、风险和覆盖计数来自 Agent 上报的 Session Tree
-        与终端心跳；未上报的字段显示为未知，不能据此判定安全。
-      </Typography.Text>
+      <PageHeading
+        icon={<DashboardOutlined />}
+        title="可观测性"
+        subtitle="会话、风险和覆盖计数来自 Agent 上报的 Session Tree 与终端心跳；未上报的字段显示为未知，不能据此判定安全。"
+        actions={
+          <>
+            <Button icon={<ReloadOutlined />} onClick={() => void load()}>
+              刷新
+            </Button>
+            <Link to="/runtime/sessions">查看 Agent 会话</Link>
+            <Link to="/inventory/endpoints">查看终端</Link>
+          </>
+        }
+      />
       {error ? (
         <Alert
           type="error"

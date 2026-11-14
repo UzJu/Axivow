@@ -1,7 +1,7 @@
+import { DesktopOutlined } from '@ant-design/icons';
 import { history, useParams, useSearchParams } from '@umijs/max';
 import {
   Alert,
-  Breadcrumb,
   Button,
   Card,
   Descriptions,
@@ -16,6 +16,7 @@ import {
 } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ProductTag } from '@/components/AIInventory';
+import { PageHeading } from '@/components/SecurityPage';
 import SessionObservability from '@/components/SessionTrace/SessionObservability';
 import {
   getSessionTree,
@@ -25,15 +26,15 @@ import {
   type SessionTreeResponse,
 } from '@/services/axivow/runtime';
 import {
+  type AgentNode,
   agentSessionKey,
   canLoadMoreSessions,
   fromApiSessionTree,
+  type LoadedSessionMap,
   mergeLoadedSessions,
   mergeSessionPages,
   sessionPageCursor,
   sessionTitle,
-  type AgentNode,
-  type LoadedSessionMap,
   type UserNode,
 } from '../model';
 import { useSessionRefresh } from '../use-session-refresh';
@@ -281,6 +282,14 @@ export default function TerminalSessionsPage() {
       ),
     0,
   );
+  const terminalSubtitle = endpoint
+    ? [
+        [endpoint.os, endpoint.architecture].filter(Boolean).join(' · '),
+        `Axivow Agent ${agentVersionLabel(endpoint.agent_version)}`,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : undefined;
 
   if (loading) {
     return (
@@ -304,36 +313,39 @@ export default function TerminalSessionsPage() {
 
   return (
     <Flex vertical gap="middle" className="agent-workspace">
-      <Breadcrumb
-        items={[
-          { title: <a href="/runtime/sessions">Agent 会话</a> },
-          { title: terminal.hostname },
-        ]}
+      <PageHeading
+        icon={<DesktopOutlined />}
+        title={terminal.hostname}
+        subtitle={terminalSubtitle}
+        meta={
+          <>
+            <Tag color={terminal.status === 'online' ? 'green' : 'default'}>
+              {terminal.status === 'online'
+                ? '在线'
+                : terminal.status === 'offline'
+                  ? '离线'
+                  : '异常'}
+            </Tag>
+            <Typography.Text code title={endpointId}>
+              {shortId(endpointId ?? '')}
+            </Typography.Text>
+          </>
+        }
+        actions={
+          <>
+            <Button
+              size="small"
+              onClick={() => history.push('/runtime/sessions')}
+            >
+              返回终端列表
+            </Button>
+            <Button size="small" onClick={refresh}>
+              刷新
+            </Button>
+          </>
+        }
       />
-      <Space size={12} wrap>
-        <Button size="small" onClick={() => history.push('/runtime/sessions')}>
-          返回终端列表
-        </Button>
-        <Button size="small" onClick={refresh}>
-          刷新
-        </Button>
-        {error ? (
-          <Typography.Text type="danger">{error}</Typography.Text>
-        ) : null}
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          {terminal.hostname}
-        </Typography.Title>
-        <Tag color={terminal.status === 'online' ? 'green' : 'default'}>
-          {terminal.status === 'online'
-            ? '在线'
-            : terminal.status === 'offline'
-              ? '离线'
-              : '异常'}
-        </Tag>
-        <Typography.Text code title={endpointId}>
-          {shortId(endpointId ?? '')}
-        </Typography.Text>
-      </Space>
+      {error ? <Alert type="warning" showIcon title={error} /> : null}
 
       <Card
         size="small"

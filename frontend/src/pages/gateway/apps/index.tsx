@@ -39,12 +39,13 @@ import {
   StatCard,
   useGatewayStyles,
 } from '../shared';
+import { AllowedModelsSelect } from './allowed-models-select';
 
 type CreateForm = {
   name?: string;
   group?: string;
   app_id: string;
-  models?: string;
+  models?: string[];
   ttl_days?: number;
 };
 
@@ -255,9 +256,8 @@ client = Anthropic(
     const values = await form.validateFields();
     setSaving(true);
     try {
-      const models = (values.models ?? '')
-        .split(',')
-        .map((m) => m.trim())
+      const models = (values.models ?? [])
+        .map((model) => model.trim())
         .filter(Boolean);
       const res = await createKey({
         app_id: values.app_id.trim(),
@@ -719,8 +719,8 @@ client = Anthropic(
           >
             <Input placeholder="例如 support-bot" autoComplete="off" />
           </Form.Item>
-          <Form.Item name="models" label="允许模型（逗号分隔，留空表示全部）">
-            <Input placeholder="gpt-5, claude-sonnet-5" autoComplete="off" />
+          <Form.Item name="models" label="允许模型（留空表示全部）">
+            <AllowedModelsSelect />
           </Form.Item>
           <Form.Item name="ttl_days" label="有效期（天，留空表示不过期）">
             <InputNumber min={1} max={3650} style={{ width: '100%' }} />

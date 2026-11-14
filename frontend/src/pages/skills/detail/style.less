@@ -168,11 +168,11 @@
 }
 
 /* 受影响终端：一个 Skill 版本可能安装在多台终端 */
-.endpointList { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.endpointItem { display: grid; gap: 6px; padding: 10px 12px; background: var(--ant-color-fill-quaternary, #f5f7fa); border: 1px solid var(--ant-color-border-secondary, #e9ecf0); border-radius: 8px; }
+.endpointList { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.endpointItem { display: grid; gap: 6px; min-width: 0; padding: 10px 12px; background: var(--ant-color-fill-quaternary, #f5f7fa); border: 1px solid var(--ant-color-border-secondary, #e9ecf0); border-radius: 8px; }
 .endpointMain { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; font-weight: 600; }
-.endpointMain a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.endpointMeta { display: flex; flex-wrap: wrap; gap: 8px 14px; color: var(--ant-color-text-tertiary, #8a939e); font-size: 12px; }
-.endpointMeta code { max-width: 100%; overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.endpointMain a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.endpointMeta { display: flex; flex-wrap: wrap; gap: 8px 14px; min-width: 0; color: var(--ant-color-text-tertiary, #8a939e); font-size: 12px; }
+.endpointMeta code { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; }
 .endpointAction { font-size: 12px; }
 .endpointHint { display: block; margin-top: 10px; font-size: 12px; line-height: 1.7; }

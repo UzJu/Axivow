@@ -6,6 +6,7 @@ import {
 import {
   Alert,
   App as AntApp,
+  AutoComplete,
   Button,
   Empty,
   Form,
@@ -18,6 +19,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useCallback, useEffect, useState } from 'react';
+import { EndpointSelect, UserSelect } from '@/components/ResourceSelect';
 import type {
   AuditLegalHold,
   AuditLegalHoldRequest,
@@ -49,6 +51,25 @@ const scopeOptions = Object.entries(scopeMeta).map(([value, meta]) => ({
   value,
   label: `${meta.label} · ${meta.hint}`,
 }));
+
+/**
+ * 后端审计账本已使用的目标类型，作为输入建议；target_type 仍是自由字符串，
+ * 新类型不需要改前端即可使用。
+ */
+const targetTypeOptions = [
+  'endpoint',
+  'user',
+  'asset',
+  'policy',
+  'finding',
+  'assessment',
+  'runtime_alert',
+  'runtime_detection_finding',
+  'agent_session',
+  'model_profile',
+  'model_configuration',
+  'organization',
+].map((value) => ({ value }));
 
 function scopeDetail(hold: AuditLegalHold) {
   if (hold.scope === 'action') return hold.action || '未指定动作';
@@ -96,6 +117,7 @@ export default function AuditLegalHoldsPanel({
   const [releaseTarget, setReleaseTarget] = useState<AuditLegalHold>();
   const [releasing, setReleasing] = useState(false);
   const scope = Form.useWatch('scope', createForm);
+  const targetType = Form.useWatch('target_type', createForm);
 
   const load = useCallback(async () => {
     if (!canManage) return;
@@ -379,15 +401,32 @@ export default function AuditLegalHoldsPanel({
           ) : null}
           {scope === 'target' ? (
             <>
-              <Form.Item name="target_type" label="目标类型（可选）">
-                <Input placeholder="如 endpoint" />
+              <Form.Item
+                name="target_type"
+                label="目标类型（可选）"
+                extra="endpoint、user 可从已注册资源选择；其他类型按后端定义填写 ID。"
+              >
+                <AutoComplete
+                  allowClear
+                  options={targetTypeOptions}
+                  placeholder="如 endpoint"
+                  onChange={() =>
+                    createForm.setFieldValue('target_id', undefined)
+                  }
+                />
               </Form.Item>
               <Form.Item
                 name="target_id"
                 label="目标 ID"
-                rules={[{ required: true, message: '请输入目标 ID' }]}
+                rules={[{ required: true, message: '请选择或输入目标 ID' }]}
               >
-                <Input placeholder="目标 ID" />
+                {targetType === 'endpoint' ? (
+                  <EndpointSelect placeholder="选择端点" />
+                ) : targetType === 'user' ? (
+                  <UserSelect placeholder="选择用户" />
+                ) : (
+                  <Input placeholder="目标 ID" />
+                )}
               </Form.Item>
             </>
           ) : null}

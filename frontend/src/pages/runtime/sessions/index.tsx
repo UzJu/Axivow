@@ -1,3 +1,4 @@
+import { ThunderboltOutlined } from '@ant-design/icons';
 import { history, Link } from '@umijs/max';
 import {
   Alert,
@@ -19,6 +20,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './workspace.less';
 import { ProductTag } from '@/components/AIInventory';
+import { PageHeading } from '@/components/SecurityPage';
 import {
   getSessionTree,
   listRuntimeEndpoints,
@@ -139,12 +141,10 @@ export default function RuntimeSessionsPage() {
       };
     }
   }, []);
-  const {
-    data,
-    error,
-    loading,
-    refresh,
-  } = useSessionRefresh('runtime-sessions', load);
+  const { data, error, loading, refresh } = useSessionRefresh(
+    'runtime-sessions',
+    load,
+  );
   const apiTree = data?.apiTree ?? null;
   const tree = data?.tree ?? null;
 
@@ -260,21 +260,17 @@ export default function RuntimeSessionsPage() {
 
   return (
     <Flex vertical gap="middle" className="agent-workspace">
-      <div className="session-page-heading">
-        <div>
-          <span className="session-eyebrow">运行时安全 / AGENT SESSIONS</span>
-          <h1>Agent 会话</h1>
-          <p>从终端进入，追踪 Agent 活动、执行链路与安全覆盖。</p>
-        </div>
-        <Space size={12}>
+      <PageHeading
+        icon={<ThunderboltOutlined />}
+        title="Agent 会话"
+        subtitle="从终端进入，追踪 Agent 活动、执行链路与安全覆盖。"
+        meta={`${mergedTree.totalSessions} 个会话`}
+        actions={
           <Button size="small" onClick={refresh}>
             刷新
           </Button>
-          <span className="session-total">
-            {mergedTree.totalSessions} 个会话
-          </span>
-        </Space>
-      </div>
+        }
+      />
       {error ? (
         <Alert
           type="warning"

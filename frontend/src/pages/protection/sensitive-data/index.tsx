@@ -7,6 +7,7 @@ import {
   EditOutlined,
   EyeOutlined,
   PlusOutlined,
+  SafetyCertificateOutlined,
   SearchOutlined,
   StopOutlined,
   ThunderboltOutlined,
@@ -28,6 +29,7 @@ import {
   Typography,
 } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { PageHeading } from '@/components/SecurityPage';
 import type {
   SensitiveDetector,
   SensitiveRule,
@@ -319,11 +321,12 @@ export default function SensitiveProtectionPage() {
   return (
     <Spin spinning={loading}>
       <div className="sp-page">
-        <section className="sp-hero">
-          <div className="sp-hero__main">
-            <div className="sp-hero__eyebrow">安全防护 · 运行时数据防泄漏</div>
-            <div className="sp-hero__title">
-              <h1>敏感信息防护</h1>
+        <PageHeading
+          icon={<SafetyCertificateOutlined />}
+          title="敏感信息防护"
+          subtitle="识别规则决定“什么算敏感”，运行规则决定“在哪个事件、哪个字段、采取什么动作”。 发布后在下次策略同步时下发，Agent 内置分类只作兜底。"
+          meta={
+            <>
               <Tag color={statusColor[policyStatus] ?? 'default'}>
                 {statusLabel[policyStatus] ?? policyStatus}
               </Tag>
@@ -333,35 +336,33 @@ export default function SensitiveProtectionPage() {
               ) : (
                 <Badge status="success" text="与已保存版本一致" />
               )}
-            </div>
-            <p className="sp-hero__desc">
-              识别规则决定“什么算敏感”，运行规则决定“在哪个事件、哪个字段、采取什么动作”。
-              发布后在下次策略同步时下发，Agent 内置分类只作兜底。
-            </p>
-          </div>
-          <div className="sp-hero__actions">
-            <Button onClick={saveDraft} loading={busy} disabled={!canDraft}>
-              保存草稿
-            </Button>
-            <Button
-              type="primary"
-              loading={busy}
-              disabled={!canPublishObserve}
-              onClick={() => publish('observe')}
-            >
-              发布为 Observe
-            </Button>
-            <Popconfirm
-              title="发布 Block 策略？"
-              description="阻断只在已验证的同步控制点执行，未确认应用不等于已生效。"
-              onConfirm={() => publish('block')}
-            >
-              <Button danger loading={busy} disabled={!canPublishBlock}>
-                发布为 Block
+            </>
+          }
+          actions={
+            <>
+              <Button onClick={saveDraft} loading={busy} disabled={!canDraft}>
+                保存草稿
               </Button>
-            </Popconfirm>
-          </div>
-        </section>
+              <Button
+                type="primary"
+                loading={busy}
+                disabled={!canPublishObserve}
+                onClick={() => publish('observe')}
+              >
+                发布为 Observe
+              </Button>
+              <Popconfirm
+                title="发布 Block 策略？"
+                description="阻断只在已验证的同步控制点执行，未确认应用不等于已生效。"
+                onConfirm={() => publish('block')}
+              >
+                <Button danger loading={busy} disabled={!canPublishBlock}>
+                  发布为 Block
+                </Button>
+              </Popconfirm>
+            </>
+          }
+        />
 
         <section className="sp-stats" aria-label="策略概况">
           <div className="sp-stat">
