@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -238,7 +239,7 @@ func TestRunHookCommandOversizeRecordsCoverageGap(t *testing.T) {
 	if rec.NativeEventName != runtime.CoverageGapEventName {
 		t.Fatalf("native_event_name = %q，期望 %q", rec.NativeEventName, runtime.CoverageGapEventName)
 	}
-	if rec.Fields["reason"] != "oversize_hook_input" {
+	if rec.Fields["reason"] != "hook_input_unchecked" {
 		t.Fatalf("reason = %v", rec.Fields["reason"])
 	}
 	if rec.AgentProduct != "codex" {
@@ -386,7 +387,7 @@ func TestRunHookCommandOversizeRecordsCoverageGapKilo(t *testing.T) {
 	if rec.NativeEventName != runtime.CoverageGapEventName {
 		t.Fatalf("native_event_name = %q，期望 %q", rec.NativeEventName, runtime.CoverageGapEventName)
 	}
-	if rec.Fields["reason"] != "oversize_hook_input" {
+	if rec.Fields["reason"] != "hook_input_unchecked" {
 		t.Fatalf("reason = %v", rec.Fields["reason"])
 	}
 	if rec.AgentProduct != "kilocode" {
@@ -684,17 +685,54 @@ func TestObserveOnlyEventRouting(t *testing.T) {
 	}
 }
 
-// TestHookDeadlinePerEvent 覆盖逐事件 deadline：同步与观察事件在 M1 都是
-// 200ms；2500ms 只作为后续同步模型的预留常量，不得提前启用。
-func TestHookDeadlinePerEvent(t *testing.T) {
-	if got := hookDeadline("claude-code", "PreToolUse"); got != 200*time.Millisecond {
-		t.Fatalf("同步事件 deadline = %v，期望 200ms", got)
+// TestHookBudgetDerivedFromClientTimeout 固定预算不变量：探针等待严格小于
+// 产品客户端超时，内部授权/研判预算之和不超过等待上限。
+func TestHookBudgetDerivedFromClientTimeout(t *testing.T) {
+	cfg := &config.Config{}
+	products := []adapter.ProductID{
+		"claude-code", "codex", "cursor", "kilocode", "openclaw",
+		"qoder", "qoder-cn", "workbuddy", "hermes", "cline", "deepseek-harness",
 	}
-	if got := hookDeadline("claude-code", "PostToolUse"); got != 200*time.Millisecond {
-		t.Fatalf("观察事件 deadline = %v，期望 200ms", got)
+	for _, product := range products {
+		client := clientBudgetMS(cfg, product)
+		b := hookBudget(cfg, product)
+		if b.WaitMS >= client {
+			t.Fatalf("%s: WaitMS=%d 必须小于客户端预算 %d", product, b.WaitMS, client)
+		}
+		if b.AuthMS+storeReserveForTest+b.JudgeMS > b.WaitMS {
+			t.Fatalf("%s: 内部预算超限 %+v", product, b)
+		}
 	}
-	if hookSyncModelTimeout != 2500*time.Millisecond {
-		t.Fatalf("同步模型预留预算 = %v，期望 2500ms", hookSyncModelTimeout)
+}
+
+const storeReserveForTest = 50
+
+// decision_budget_ms 是唯一允许覆盖客户端预算的配置；Override 后仍是
+// WaitMS < decision_budget_ms。
+func TestHookBudgetHonorsDecisionBudgetOverride(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Runtime.Hook.DecisionBudgetMS = 500
+	cfg.Runtime.Hook.AuthorizeMaxMS = 500
+	cfg.Runtime.Hook.ResponseReserveMS = 100
+	b := hookBudget(cfg, "claude-code")
+	if b.WaitMS >= 500 {
+		t.Fatalf("decision_budget_ms=500 时 WaitMS=%d 必须更小", b.WaitMS)
+	}
+	if b.AuthMS > 500-b.ReserveMS {
+		t.Fatalf("AuthMS=%d 超出预算", b.AuthMS)
+	}
+}
+
+// Kilo 默认 1500ms 必须覆盖 300ms 的慢授权后端。
+func TestHookBudgetKilocoverSlowAuthorization(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Integrations.Kilocode.HookTimeoutMS = 1500
+	b := hookBudget(cfg, "kilocode")
+	if b.WaitMS >= 1500 {
+		t.Fatalf("WaitMS=%d 必须小于 1500", b.WaitMS)
+	}
+	if b.AuthMS < 350 {
+		t.Fatalf("AuthMS=%d 必须覆盖 300ms 授权后端", b.AuthMS)
 	}
 }
 
@@ -709,5 +747,50 @@ func TestHookEventNameFallsBackToPayload(t *testing.T) {
 	}
 	if got := hookEventName("", []byte("not json")); got != "" {
 		t.Fatalf("不可解析载荷应返回空事件名，得到 %q", got)
+	}
+}
+
+// TestHelperServerOptionsCarryJudgmentRiskLimits 验证 helper 的 risk 上限来自
+// YAML，而不是 helper 内部默认值。
+func TestHelperServerOptionsCarryJudgmentRiskLimits(t *testing.T) {
+	cfg := config.Config{}
+	cfg.Runtime.JudgmentRiskMaxSessions = 64
+	cfg.Runtime.JudgmentRiskTTLHours = 12
+
+	opts := helperServerOptions(cfg, helper.State{Capability: "cap"}, "/home/u", nil, nil, nil, false, nil)
+	if opts.RiskMaxSessions != 64 {
+		t.Fatalf("RiskMaxSessions = %d, want 64", opts.RiskMaxSessions)
+	}
+	if opts.RiskTTL != 12*time.Hour {
+		t.Fatalf("RiskTTL = %v, want 12h", opts.RiskTTL)
+	}
+	if opts.Capability != "cap" {
+		t.Fatalf("Capability = %q", opts.Capability)
+	}
+}
+
+// TestManageInstallSkipsMissingProduct 验证 install 遇到未安装的产品 CLI
+// （exit 127）时只跳过，不计入失败/退出码。
+func TestManageInstallSkipsMissingProduct(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "exit 127")
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Skipf("无法在本机构造 exit 127 错误: %v", err)
+	}
+	agentAdapter, ok := integration.DefaultAdapters().Get("openclaw")
+	if !ok {
+		t.Fatal("未注册 openclaw adapter")
+	}
+	if got := reportManageError("install", agentAdapter, "/home/u", exitErr); got != 0 {
+		t.Fatalf("未安装产品不应计入失败，得到 %d", got)
+	}
+	// 其他安装错误仍然计数。
+	if got := reportManageError("install", agentAdapter, "/home/u", errors.New("boom")); got != 1 {
+		t.Fatalf("真实安装错误应计入失败，得到 %d", got)
+	}
+	// uninstall 保持原行为：即使产品不存在也按失败汇总。
+	if got := reportManageError("uninstall", agentAdapter, "/home/u", exitErr); got != 1 {
+		t.Fatalf("uninstall 不应复用 install 的跳过规则，得到 %d", got)
 	}
 }

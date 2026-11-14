@@ -53,7 +53,7 @@ func TestDiscoverySnapshotsPerProduct(t *testing.T) {
 		}
 	}
 	a := &App{logger: slog.Default(), config: config.Config{}, adapters: registry}
-	snapshots := a.discoverySnapshots([]string{t.TempDir()})
+	snapshots := a.discoverySnapshots(context.Background(), []string{t.TempDir()})
 	if len(snapshots) != 2 {
 		t.Fatalf("应产生 2 个产品快照，得到 %d", len(snapshots))
 	}
@@ -176,15 +176,16 @@ func TestEventSpoolPathsIncludesGlob(t *testing.T) {
 		},
 	}}
 	paths := a.eventSpoolPaths()
-	if len(paths) != 2 {
-		t.Fatalf("eventSpoolPaths = %v，期望 2 个文件", paths)
+	// 每个事件文件都按「上一段 → 活动段」返回；段文件此时可能尚不存在，
+	// 读者按缺失文件为空处理。
+	want := []string{own + ".1", own, userEvents + ".1", userEvents}
+	if len(paths) != len(want) {
+		t.Fatalf("eventSpoolPaths = %v，期望 %v", paths, want)
 	}
-	found := map[string]bool{}
-	for _, p := range paths {
-		found[p] = true
-	}
-	if !found[own] || !found[userEvents] {
-		t.Fatalf("eventSpoolPaths 未包含全部文件: %v", paths)
+	for i, p := range want {
+		if paths[i] != p {
+			t.Fatalf("eventSpoolPaths[%d] = %q，期望 %q（先旧段后活动段）", i, paths[i], p)
+		}
 	}
 }
 

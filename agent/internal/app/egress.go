@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/structpb"
 
+	modelegress "github.com/UzJu/Axivow/agent/internal/egress"
 	"github.com/UzJu/Axivow/agent/internal/platform"
 	"github.com/UzJu/Axivow/agent/internal/platform/egress"
 	"github.com/UzJu/Axivow/agent/internal/transport"
@@ -37,9 +39,10 @@ const (
 // be re-resolved after the rules are applied.
 func (a *App) applyEgress(ctx context.Context, client *transport.Client) (restore func()) {
 	restore = func() {}
+	applier := a.egressApplier()
 	spec := a.config.Runtime.Egress.Spec()
 	if !spec.Enabled {
-		a.cleanupStaleEgress()
+		a.cleanupStaleEgress(applier)
 		return restore
 	}
 	protected, err := a.egressProtectedEndpoints(spec, ctx)
@@ -56,7 +59,12 @@ func (a *App) applyEgress(ctx context.Context, client *transport.Client) (restor
 		a.logger.Warn("runtime.egress.default_action=deny 不自动放行 DNS；backend 使用域名时请自行添加 53 端口 allow 规则，否则规则生效后无法重新解析域名")
 	}
 	applyCtx, cancel := context.WithTimeout(ctx, egressApplyTimeout)
-	result, err := egress.Apply(applyCtx, plan)
+	result, err := applier.ApplyRules(applyCtx, modelegress.RuleSet{
+		Source:        modelegress.SourceYAML,
+		DefaultAction: plan.DefaultAction,
+		Rules:         plan.Rules,
+		Revision:      "local-yaml",
+	})
 	cancel()
 	if err != nil {
 		a.reportEgressFailure(client, plan, err)
@@ -64,25 +72,41 @@ func (a *App) applyEgress(ctx context.Context, client *transport.Client) (restor
 	}
 	a.logger.Info("系统出口规则已应用（Hook 绕过时仍按系统规则阻断）",
 		"os", result.OS, "target", result.Target, "rules", result.RuleCount,
-		"default_action", string(result.DefaultAction))
+		"default_action", string(plan.DefaultAction))
 	return func() {
 		restoreCtx, cancel := context.WithTimeout(context.Background(), egressRestoreTimeout)
 		defer cancel()
-		if err := egress.Restore(restoreCtx); err != nil {
+		if err := applier.RevertRules(restoreCtx, modelegress.SourceYAML); err != nil {
 			a.logger.Error("恢复系统出口规则失败", "error", err)
 			a.reportEgressFailure(client, egress.Plan{}, fmt.Errorf("恢复系统出口规则失败: %w", err))
 			return
 		}
-		a.logger.Info("系统出口规则已恢复")
+		a.logger.Info("系统出口规则已恢复（仅本地 YAML 链）")
 	}
 }
 
-// cleanupStaleEgress removes rules left by a previous run when egress is
-// disabled or uninstalled. Failures are logged, never fatal.
-func (a *App) cleanupStaleEgress() {
+// newEgressExecutor 可在测试中替换，避免离线/停机路径触碰真实防火墙。
+var newEgressExecutor = egress.NewExecutor
+
+// egressApplier returns the shared coordinator. The model manager owns it in
+// daemon mode; offline mode creates a standalone coordinator for YAML only.
+func (a *App) egressApplier() modelegress.IPRuleApplier {
+	if a.egressManager != nil {
+		return a.egressManager
+	}
+	return modelegress.NewCoordinator(newEgressExecutor(), a.egressStatePath())
+}
+
+func (a *App) egressStatePath() string {
+	return modelegress.StatePathForDir(filepath.Dir(a.config.PolicyCachePath()))
+}
+
+// cleanupStaleEgress removes only the YAML source when egress is disabled. The
+// model source belongs to platform policy and must not be deleted here.
+func (a *App) cleanupStaleEgress(applier modelegress.IPRuleApplier) {
 	ctx, cancel := context.WithTimeout(context.Background(), egressRestoreTimeout)
 	defer cancel()
-	if err := egress.Restore(ctx); err != nil {
+	if err := applier.RevertRules(ctx, modelegress.SourceYAML); err != nil {
 		// 非 root/非管理员进程不可能留下系统规则；显式忽略权限与不支持错误，
 		// 避免开发机上每次启动都误报清理失败。
 		if errors.Is(err, platform.ErrUnsupported) || errors.Is(err, platform.ErrPermissionDenied) {

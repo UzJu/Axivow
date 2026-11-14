@@ -99,6 +99,18 @@ function envelope(eventName, event, ctx) {
   });
 }
 
+// budgetHeaderMS 从客户端 Hook 超时推导探针预算，必须严格小于客户端超时。
+function budgetHeaderMS(clientTimeoutMs) {
+  const t = Number(clientTimeoutMs);
+  if (!Number.isFinite(t) || t <= 0) return 0;
+  const reserve = Math.max(50, Math.min(200, Math.floor(t / 10)));
+  let ms = Math.floor(t) - reserve;
+  if (ms < 170) ms = 170;
+  if (ms >= t) ms = Math.floor(t) - 1;
+  if (ms < 1) return 0;
+  return Math.min(15000, ms);
+}
+
 async function postHelper(pathName, payload, timeoutMs) {
   const helper = loadHelper();
   if (!helper) {
@@ -107,13 +119,16 @@ async function postHelper(pathName, payload, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    const headers = {
+      "content-type": "application/json",
+      "x-axivow-capability": helper.capability,
+      "x-axivow-agent-product": "openclaw",
+    };
+    const budgetMS = budgetHeaderMS(timeoutMs);
+    if (budgetMS > 0) headers["x-axivow-budget-ms"] = String(budgetMS);
     const resp = await fetch(helper.url + pathName, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-axivow-capability": helper.capability,
-        "x-axivow-agent-product": "openclaw",
-      },
+      headers,
       body: payload,
       signal: controller.signal,
     });

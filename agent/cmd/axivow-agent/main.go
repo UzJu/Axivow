@@ -9,10 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
-	goruntime "runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +20,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	qoderadapter "github.com/UzJu/Axivow/agent/internal/adapter/qoder"
 	"github.com/UzJu/Axivow/agent/internal/app"
+	"github.com/UzJu/Axivow/agent/internal/bridgeipc"
 	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/enrollment"
 	"github.com/UzJu/Axivow/agent/internal/helper"
@@ -39,21 +40,9 @@ const (
 	productClaudeCode = "claude-code"
 	managedByAxivow   = "axivow"
 
-	// hookDecisionTimeout bounds the synchronous helper call. Keep it well
-	// under the AI client's own hook timeout.
-	hookDecisionTimeout = 200 * time.Millisecond
-	// hookObserveTimeout bounds the asynchronous batch call. Observation
-	// events must never delay the client, so they share the short budget.
-	hookObserveTimeout = 200 * time.Millisecond
-	// hookSyncModelTimeout reserves the future synchronous-model budget
-	// (G4 §4.2). M1 does not implement the model path: hookDeadline must not
-	// return it until that path exists, or failures would just get slower.
-	hookSyncModelTimeout = 2500 * time.Millisecond
-
 	// 覆盖缺口原因：核心未把输入交给 adapter 时写入 spool 的固定文案，
-	// 绝不携带载荷内容。
+	// 绝不携带载荷内容。超限输入走 hook_input.go 的 D1=C 决策。
 	hookGapReasonReadFailed = "读取输入失败"
-	hookGapReasonOversize   = "输入超过 1 MiB 上限"
 )
 
 func main() {
@@ -138,12 +127,15 @@ func runHookCommand(args []string) int {
 	spoolPath := ""
 	stateDir := ""
 	policyCachePath := ""
+	var cfg *config.Config
 	failClosed := false
-	if cfg, err := config.Load(*configPath); err == nil {
-		applyCursorSettings(registry, cfg)
+	offline := false
+	if loaded, loadErr := config.Load(*configPath); loadErr == nil {
+		cfg = &loaded
+		applyCursorSettings(registry, loaded)
 		// DeepSeek Harness 的 profile 同时决定实例身份与安装目录，必须在
 		// 计算 instanceID 之前应用。
-		applyDeepSeekHarnessSettings(registry, cfg)
+		applyDeepSeekHarnessSettings(registry, loaded)
 		policy = runtime.LoadPolicyBundle(cfg.PolicyCachePath())
 		policyCachePath = cfg.PolicyCachePath()
 		spoolPath = cfg.EventSpoolPath()
@@ -154,10 +146,11 @@ func runHookCommand(args []string) int {
 		}
 		// fail_closed 只来自 YAML；Hermes Hook 内部错误据此升级为 exit 2。
 		failClosed = cfg.Integrations.Hermes.FailClosed
+		offline = cfg.Backend.Offline
 	} else {
 		// 配置不可读时无法确认 fail_closed 设置，保持默认 fail-open。只提示路径
 		// 与后果，绝不打印配置内容。
-		fmt.Fprintf(os.Stderr, "Axivow Hook：无法读取配置文件 %q，fail-closed 按 fail-open 处理：%v\n", *configPath, err)
+		fmt.Fprintf(os.Stderr, "Axivow Hook：无法读取配置文件 %q，fail-closed 按 fail-open 处理：%v\n", *configPath, loadErr)
 	}
 
 	instanceID := agentAdapter.InstanceID(home)
@@ -190,35 +183,34 @@ func runHookCommand(args []string) int {
 	if len(data) > maxHookInput {
 		// Hermes 会把整个载荷写入 stdin；继续读完剩余字节，避免写入端 BrokenPipe。
 		_, _ = io.Copy(io.Discard, os.Stdin)
-		// WorkBuddy 把空 stdout 当作非法 JSON；超限路径同样先写合法 {} 表示无意见。
-		_, _ = os.Stdout.WriteString("{}\n")
-		// detail 只描述缺口本身，绝不写入输入原文。
-		recordInputGap(agentAdapter, spoolPath, instanceID, *eventNamePtr, hookGapReasonOversize,
-			"oversize_hook_input", "hook stdin 超过 1 MiB 上限，未解析事件")
-		return hookFailure(os.Stderr, *agentID, failClosed, &integration.FailClosedError{Reason: "Hook 输入超过 1 MiB 上限"})
+		out, code := oversizeDecision(agentAdapter.Descriptor().ID, *eventNamePtr, failClosedFor(cfg, agentAdapter.Descriptor().ID),
+			policy, offline, spoolPath, instanceID, oversizeSessionID(data), int64(len(data)))
+		_, _ = os.Stdout.Write(out)
+		return code
 	}
 
-	// 记录真实 hook 进程。生产路径的 HandleHook 在 per-user helper 进程内执行，
-	// 那里拿到的 os.Getpid() 是 helper 而不是 hook，沿 PPID 解析不出 AI 客户端。
-	// 这里写入的 client 记录会被 helper 内的 RecordSessionPID 判定为新鲜记录而跳过。
+	// 记录真实 hook 进程。该写入是 O(1) 追加：冷启动不得在同步预算内枚举进程表。
+	// helper 在返回响应后异步解析真正的客户端 PID。
 	recordHookSessionPID(spoolPath, string(agentAdapter.Descriptor().ID), data)
 
 	// M1 事件路由：Claude Code 的同步控制点等待 helper 决策；其余事件只观察，
 	// 走批量接口且不向 stdout 写决策。其他产品保持既有的同步 Hook 语义。
 	eventName := hookEventName(*eventNamePtr, data)
+	budget := hookBudget(cfg, agentAdapter.Descriptor().ID)
 	if observeOnlyEvent(string(agentAdapter.Descriptor().ID), eventName) {
-		return runObserveEvent(agentAdapter, data, spoolPath, instanceID, *noHelper, policy)
+		return runObserveEvent(agentAdapter, data, spoolPath, instanceID, *noHelper, policy, budget.ObserveMS)
 	}
 
-	// Prefer the per-user helper for the synchronous decision. A short timeout
-	// keeps the AI client's own budget intact; on failure we fall back to the
-	// shared policy cache and record an explicit coverage gap.
+	// Prefer the per-user helper for the synchronous decision. The budget is
+	// derived from the product's own client timeout, so the probe never waits
+	// longer than the client and a slow-but-healthy backend still allows.
+	failureTrigger := helper.FailureHelperUnavailable
+	if cfg == nil {
+		// 配置不可读时 fail_closed 无法确认，失败语义按 config_unreadable 记录。
+		failureTrigger = helper.FailureConfigUnreadable
+	}
 	if spoolPath != "" && !*noHelper {
-		deadline := hookDeadline(string(agentAdapter.Descriptor().ID), eventName)
-		if syncDeadline, ok := judgmentSyncTimeout(policy, string(agentAdapter.Descriptor().ID), eventName); ok {
-			deadline = syncDeadline
-		}
-		resp, err := helper.Evaluate(helper.StatePath(spoolPath), agentAdapter.Descriptor().ID, data, deadline)
+		resp, err := helper.EvaluateBudget(helper.StatePath(spoolPath), agentAdapter.Descriptor().ID, data, budget)
 		switch {
 		case err == nil:
 			_, _ = os.Stdout.Write(resp)
@@ -233,15 +225,20 @@ func runHookCommand(args []string) int {
 				return 1
 			}
 			helper.RecordUnavailable(spoolPath, string(agentAdapter.Descriptor().ID), agentAdapter.Descriptor().Version, instanceID, err)
+			if cfg != nil {
+				failureTrigger = helperTriggerFor(err)
+			}
 		}
 	}
-	// The helper is the only path that can consult Backend ToolGrants and the
-	// shared persistent-block projection. If it is unavailable, never silently
-	// fall through to a local allow for a high-risk tool or a blocked session.
+	// D1=C：helper 不可用时先读本地策略模式，observe/未显式 fail_closed 一律
+	// 放行并记缺口；只有显式 fail_closed 且控制点已验证时才拒绝。
 	if deny := helper.FailClosedFallback(helper.Options{
-		PolicyPath: policyCachePath,
-		SpoolPath:  spoolPath,
-		Home:       home,
+		PolicyPath:      policyCachePath,
+		SpoolPath:       spoolPath,
+		Home:            home,
+		FailClosed:      map[adapter.ProductID]bool{agentAdapter.Descriptor().ID: failClosedFor(cfg, agentAdapter.Descriptor().ID)},
+		Offline:         offline,
+		FallbackTrigger: failureTrigger,
 	}, agentAdapter.Descriptor().ID, data, instanceID); len(deny) > 0 {
 		_, _ = os.Stdout.Write(deny)
 		return 0
@@ -285,60 +282,35 @@ func observeOnlyEvent(product, event string) bool {
 	return !runtime.IsSynchronousEvent(product, event)
 }
 
-// hookDeadline returns the helper budget for one native event. M1 only runs
-// the deterministic pipeline, so synchronous and observation events share the
-// 200ms budget; hookSyncModelTimeout stays reserved for the future synchronous
-// model path.
-func hookDeadline(product, event string) time.Duration {
-	if observeOnlyEvent(product, event) {
-		return hookObserveTimeout
+// helperTriggerFor classifies a helper transport failure. Timeouts use the
+// authorization-timeout trigger; other transport failures are "helper
+// unavailable". Both follow the same D1=C matrix.
+func helperTriggerFor(err error) helper.FailureTrigger {
+	if err == nil {
+		return helper.FailureHelperUnavailable
 	}
-	return hookDecisionTimeout
-}
-
-// judgmentSyncTimeout returns the policy-owned deadline for any verified
-// product/event synchronous control point. Empty timeout keeps the conservative
-// 2500ms default; an explicit policy value may extend it for a measured fast
-// model. Products without a verified synchronous event keep the short
-// deterministic budget.
-func judgmentSyncTimeout(policy runtime.PolicyBundle, product, event string) (time.Duration, bool) {
-	if policy.Runtime.Judgment == nil || !runtime.IsSynchronousEvent(product, event) {
-		return 0, false
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return helper.FailureAuthorizeTimeout
 	}
-	sync := policy.Runtime.Judgment.Sync
-	if !sync.Enabled {
-		return 0, false
+	if errors.Is(err, context.DeadlineExceeded) {
+		return helper.FailureAuthorizeTimeout
 	}
-	allowed := len(sync.Events) == 0
-	if !allowed {
-		for _, candidate := range sync.Events {
-			if candidate == event {
-				allowed = true
-				break
-			}
-		}
-	}
-	if !allowed {
-		return 0, false
-	}
-	if sync.TimeoutMS <= 0 {
-		return hookSyncModelTimeout, true
-	}
-	timeout := time.Duration(sync.TimeoutMS)*time.Millisecond + 500*time.Millisecond
-	if timeout > 60*time.Second {
-		timeout = 60 * time.Second
-	}
-	return timeout, true
+	return helper.FailureHelperUnavailable
 }
 
 // runObserveEvent forwards one Claude Code observation event to the helper
 // batch endpoint. It never waits for or writes a decision: stdout stays empty.
 // When the helper is unavailable, local evaluation still appends the event to
 // the spool, but its output is discarded so no decision is fabricated.
-func runObserveEvent(agentAdapter integration.Adapter, data []byte, spoolPath, instanceID string, noHelper bool, policy runtime.PolicyBundle) int {
+func runObserveEvent(agentAdapter integration.Adapter, data []byte, spoolPath, instanceID string, noHelper bool, policy runtime.PolicyBundle, observeMS int) int {
 	product := agentAdapter.Descriptor().ID
+	if observeMS <= 0 {
+		observeMS = 200
+	}
+	observeTimeout := time.Duration(observeMS) * time.Millisecond
 	if spoolPath != "" && !noHelper {
-		resp, err := helper.PostEvents(helper.StatePath(spoolPath), product, [][]byte{data}, hookObserveTimeout)
+		resp, err := helper.PostEvents(helper.StatePath(spoolPath), product, [][]byte{data}, observeTimeout)
 		switch {
 		case err == nil:
 			if len(resp.Rejected) > 0 {
@@ -384,7 +356,7 @@ func recordHookSessionPID(spoolPath, product string, payload []byte) {
 	if sessionID == "" {
 		return
 	}
-	_ = runtime.RecordSessionPID(spoolPath, sessionID, product, os.Getpid(), runtime.PIDKindHook)
+	_ = runtime.RecordHookSessionPID(spoolPath, sessionID, product, os.Getpid())
 }
 
 // hookSessionID extracts the native session id from a hook payload. All
@@ -399,10 +371,9 @@ func hookSessionID(payload []byte) string {
 	return strings.TrimSpace(probe.SessionID)
 }
 
-// recordInputGap 在核心未能把输入交给 adapter（stdin 读取失败或超过上限）时
-// 记录覆盖缺口。实现了 HookGapRecorder 的产品（如 Hermes）自己写缺口记录；
-// 其余产品沿用 runtime.RecordCoverageGap，保持既有覆盖声明。记录写入失败不
-// 影响退出码。
+// recordInputGap 在核心未能把输入交给 adapter（stdin 读取失败）时记录覆盖缺口。
+// 实现了 HookGapRecorder 的产品（如 Hermes）自己写缺口记录；其余产品沿用
+// runtime.RecordCoverageGap，保持既有覆盖声明。记录写入失败不影响退出码。
 func recordInputGap(agentAdapter integration.Adapter, spoolPath, instanceID, eventName, gapReason, coverageReason, coverageDetail string) {
 	if spoolPath == "" {
 		return
@@ -483,15 +454,8 @@ func runHelperCommand(args []string) {
 		// 未带产品标识的旧请求按 Claude Code 处理，保持现有行为。
 		defaultAdapter = claude
 	}
-	srv, err := helper.Start(helper.Options{
-		Addr:       "127.0.0.1:0",
-		Capability: state.Capability,
-		PolicyPath: cfg.PolicyCachePath(),
-		SpoolPath:  cfg.EventSpoolPath(),
-		Home:       home,
-		Adapter:    defaultAdapter,
-		Adapters:   adapters,
-	})
+	failClosedMap, offline, deferPID := helperFailureOptions(&cfg, registry.List())
+	srv, err := helper.Start(helperServerOptions(cfg, state, home, defaultAdapter, adapters, failClosedMap, offline, deferPID))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow Helper：启动失败：", err)
 		os.Exit(1)
@@ -504,6 +468,12 @@ func runHelperCommand(args []string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// ProtectHome=read-only 下 daemon 不能写用户 home；helper 以用户身份从
+	// /run/axivow/<uid>.json 读取并写入自己的 ~/.axivow。启动时立即同步，
+	// 之后轮询 daemon 轮换 capability 后的状态变化。
+	go bridgeipc.SyncLoop(ctx, home, 10*time.Second, func(err error) {
+		fmt.Fprintln(os.Stderr, "Axivow Helper：同步 bridge 状态失败：", err)
+	})
 	fmt.Printf("Axivow Helper 已启动：%s\n", srv.URL())
 	if *ensure {
 		// Integration repair runs after the server is ready: a slow or
@@ -512,6 +482,57 @@ func runHelperCommand(args []string) {
 		go ensureUserIntegrations(registry, cfg, agents, *all, home, *configPath)
 	}
 	<-ctx.Done()
+}
+
+// helperServerOptions maps the YAML runtime limits into the helper server.
+// Judgment risk bounds come from runtime.judgment_risk_* so a user's risk
+// file cannot grow without the operator-set limits.
+func helperServerOptions(
+	cfg config.Config,
+	state helper.State,
+	home string,
+	defaultAdapter integration.Adapter,
+	adapters map[adapter.ProductID]integration.Adapter,
+	failClosed map[adapter.ProductID]bool,
+	offline bool,
+	deferPID *bool,
+) helper.Options {
+	return helper.Options{
+		Addr:               "127.0.0.1:0",
+		Capability:         state.Capability,
+		PolicyPath:         cfg.PolicyCachePath(),
+		SpoolPath:          cfg.EventSpoolPath(),
+		Home:               home,
+		Adapter:            defaultAdapter,
+		Adapters:           adapters,
+		FailClosed:         failClosed,
+		Offline:            offline,
+		DeferPIDResolution: deferPID,
+		RiskMaxSessions:    cfg.Runtime.JudgmentRiskMaxSessions,
+		RiskTTL:            time.Duration(cfg.Runtime.JudgmentRiskTTLHours) * time.Hour,
+	}
+}
+
+// installAdapterWithOwnership runs one per-home install and restores ownership
+// of the Axivow-managed files afterwards. Ownership failures are returned
+// separately: they must be reported, but must not turn a successful install
+// into a product failure or stop other products.
+func installAdapterWithOwnership(agentAdapter integration.Adapter, opts integration.InstallOptions, paths integration.InstallPaths) ([]error, error) {
+	ownership := integration.NewInstallOwnership(opts.Home)
+	managed := integration.ManagedInstallPaths(agentAdapter, opts, paths)
+	ownership.Capture(managed...)
+	// Axivow-exclusive trees (Claude Mods plugin dir) are chowned recursively;
+	// shared product directories are never walked.
+	for _, root := range integration.RecursiveOwnershipPaths(agentAdapter, opts) {
+		ownership.CaptureTree(root)
+	}
+	if err := agentAdapter.Install(opts); err != nil {
+		return nil, err
+	}
+	// The adapter may have created additional files (for example Cline hook
+	// scripts or an install outcome); refresh the managed list before restoring.
+	managed = integration.ManagedInstallPaths(agentAdapter, opts, paths)
+	return ownership.Restore(managed...), nil
 }
 
 // ensureUserIntegrations installs or repairs every enabled product integration
@@ -533,8 +554,17 @@ func ensureUserIntegrations(registry *integration.Registry, cfg config.Config, a
 			continue
 		}
 		paths := adapterPathsFor(agentAdapter, &cfg, home, stateDir)
-		if err := agentAdapter.Install(installOptionsFor(agentAdapter, &cfg, home, exe, configAbs, paths)); err != nil {
+		ownershipFixes, err := installAdapterWithOwnership(
+			agentAdapter,
+			installOptionsFor(agentAdapter, &cfg, home, exe, configAbs, paths),
+			paths,
+		)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "Axivow Helper：安装 %s 用户集成失败：%v\n", agentAdapter.Descriptor().ID, err)
+			continue
+		}
+		for _, fix := range ownershipFixes {
+			fmt.Fprintf(os.Stderr, "Axivow Helper：恢复 %s 用户文件所有权失败：%v\n", agentAdapter.Descriptor().ID, fix)
 		}
 	}
 }
@@ -878,8 +908,13 @@ func runManageCommand(cmd string, args []string) {
 			if *modsState != "" {
 				paths.ProductStatePath = *modsState
 			}
+			var ownershipFixes []error
 			if cmd == "install" {
-				err = agentAdapter.Install(installOptionsFor(agentAdapter, cfg, targetHome, exePath, configAbs, paths))
+				ownershipFixes, err = installAdapterWithOwnership(
+					agentAdapter,
+					installOptionsFor(agentAdapter, cfg, targetHome, exePath, configAbs, paths),
+					paths,
+				)
 			} else {
 				options := integration.UninstallOptions{
 					Home:             targetHome,
@@ -896,9 +931,13 @@ func runManageCommand(cmd string, args []string) {
 			}
 			action := map[string]string{"install": "安装到", "uninstall": "从移除"}[cmd]
 			if err != nil {
-				failures++
-				fmt.Fprintf(os.Stderr, "Axivow：%s %s 失败（%s）：%v\n", agentAdapter.Descriptor().ID, action, targetHome, err)
+				failures += reportManageError(cmd, agentAdapter, targetHome, err)
 				continue
+			}
+			// chown 失败不阻断其他产品，但必须如实计入安装报告。
+			for _, fix := range ownershipFixes {
+				failures++
+				fmt.Fprintf(os.Stderr, "Axivow：%s 已安装，但恢复文件所有权失败（%s）：%v\n", agentAdapter.Descriptor().ID, targetHome, fix)
 			}
 			if paths.SettingsPath != "" {
 				if reporter, ok := agentAdapter.(integration.InstallOutcomeReporter); ok && cmd == "install" {
@@ -911,9 +950,33 @@ func runManageCommand(cmd string, args []string) {
 			}
 		}
 	}
+	if cmd == "install" {
+		// 记录 Axivow 管理标记：purge 只在该标记存在时删除用户自己的 agent.yaml。
+		ids := make([]string, 0, len(selected))
+		for _, agentAdapter := range selected {
+			ids = append(ids, string(agentAdapter.Descriptor().ID))
+		}
+		if err := app.WriteUserStateMarker(stateDir, ids); err != nil {
+			fmt.Fprintln(os.Stderr, "Axivow：写入用户管理标记失败：", err)
+		}
+	}
 	if failures > 0 {
 		os.Exit(1)
 	}
+}
+
+// reportManageError classifies one per-product install/uninstall error and
+// returns the failure increment. A missing product CLI/config during install
+// (for example OpenClaw is not installed) is a skip, not a failure: install
+// --all must not exit non-zero on a machine without that product.
+func reportManageError(cmd string, agentAdapter integration.Adapter, targetHome string, err error) int {
+	if cmd == "install" && integration.IsMissingProductError(err) {
+		fmt.Printf("已跳过 %s 集成：未安装\n", agentAdapter.Descriptor().DisplayName)
+		return 0
+	}
+	action := map[string]string{"install": "安装到", "uninstall": "从移除"}[cmd]
+	fmt.Fprintf(os.Stderr, "Axivow：%s %s 失败（%s）：%v\n", agentAdapter.Descriptor().ID, action, targetHome, err)
+	return 1
 }
 
 // runEnrollCommand 执行一次性注册：从 stdin 读注册码，换取 Agent Bearer 令牌并保存。
@@ -953,102 +1016,85 @@ func runEnrollCommand(args []string) {
 	fmt.Printf("注册成功：endpoint_id=%s installation_id=%s\n", identity.EndpointID, identity.InstallationID)
 }
 
-// runPurgeCommand performs a complete, Axivow-owned uninstall: Claude Code
-// hooks and Mods, the system service, identity material, spool and cache. It
-// never touches unrelated user configuration or data.
+// runPurgeCommand performs a complete, Axivow-owned uninstall. It runs the
+// same app.Purge implementation as remote uninstall: stop service → restore
+// network → remove helper units and product integrations → delete white-listed
+// user files → delete machine state → delete binary. A corrupt or missing
+// config never blocks uninstall; default paths are used and reported.
 func runPurgeCommand(args []string) {
 	fs := flag.NewFlagSet("purge", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径")
+	configPath := fs.String("config", "configs/agent.yaml", "YAML 配置文件路径（不可读时按默认路径卸载）")
 	settings := fs.String("settings", "", "产品配置文件覆盖路径（Claude Code 为 settings.json）")
+	stateDirFlag := fs.String("state-dir", "", "机器级状态目录（配置不可读时用于恢复 DNS/代理/hosts 状态）")
+	dryRun := fs.Bool("dry-run", false, "只打印将删除的内容，不实际删除")
 	var agents agentList
 	fs.Var(&agents, "agent", "只处理指定产品（可重复或逗号分隔；默认全部）")
 	all := fs.Bool("all", false, "处理全部已知产品")
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
-	cfg, err := config.Load(*configPath)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "Axivow：", err)
-		os.Exit(2)
-	}
 	exe, _ := os.Executable()
-	home, _ := os.UserHomeDir()
 	configAbs, _ := filepath.Abs(*configPath)
+	opts := app.PurgeOptions{ConfigPath: configAbs, ExePath: exe, DryRun: *dryRun}
+
 	registry := integration.DefaultAdapters()
+	var cfg *config.Config
+	if loaded, err := config.Load(*configPath); err == nil {
+		cfg = &loaded
+		applyCursorSettings(registry, loaded)
+		applyDeepSeekHarnessSettings(registry, loaded)
+		opts.StateDir = filepath.Dir(loaded.PolicyCachePath())
+		opts.IdentityDir = loaded.IdentityDirPath()
+		opts.PolicyCache = loaded.PolicyCachePath()
+		opts.EventSpool = loaded.EventSpoolPath()
+		opts.Homes = app.DiscoveryHomes(&loaded)
+	} else {
+		fmt.Fprintf(os.Stderr, "Axivow：配置不可读，使用默认路径卸载：%v\n", err)
+	}
+	if *stateDirFlag != "" {
+		// 显式 --state-dir 优先于配置推导，用于配置损坏时恢复网络状态。
+		opts.StateDir = *stateDirFlag
+	}
 	selected, err := selectedAdapters(registry, agents, *all)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Axivow：", err)
 		os.Exit(2)
 	}
-	stateDir := filepath.Dir(cfg.PolicyCachePath())
-
-	failures := 0
-	step := func(name string, err error) {
-		if err != nil {
-			failures++
-			fmt.Printf("  部分失败 %s：%v\n", name, err)
-			return
-		}
-		fmt.Printf("  已清理 %s\n", name)
+	if len(opts.Homes) == 0 {
+		opts.Homes = platform.DefaultHomes()
 	}
-	fmt.Println("Axivow Agent 卸载：")
-	for _, agentAdapter := range selected {
-		for _, targetHome := range manageHomesFor(agentAdapter, &cfg, home, *settings != "") {
-			paths := adapterPathsFor(agentAdapter, &cfg, targetHome, stateDir)
+	// 产品集成撤销与本地 purge 共用同一循环；每个 home 的失败只影响该用户。
+	opts.UninstallAdapters = func(targetHome string) error {
+		var errs []error
+		stateDir := filepath.Join(targetHome, ".axivow")
+		for _, agentAdapter := range selected {
+			paths := adapterPathsFor(agentAdapter, cfg, targetHome, stateDir)
 			if *settings != "" {
 				paths.SettingsPath = *settings
 			}
-			step(agentAdapter.Descriptor().DisplayName+" 集成", agentAdapter.Uninstall(integration.UninstallOptions{
+			options := integration.UninstallOptions{
 				Home:             targetHome,
 				ExePath:          exe,
-				AxivowConfigPath: configAbs,
+				AxivowConfigPath: filepath.Join(targetHome, ".axivow", "agent.yaml"),
 				SettingsPath:     paths.SettingsPath,
 				ProductStatePath: paths.ProductStatePath,
-			}))
+			}
+			if cfg != nil {
+				options.ProductProfile = cfg.Integrations.DeepSeekHarness.Profile
+				options.ProductBinaryPath = cfg.Integrations.DeepSeekHarness.BinaryPath
+			}
+			if err := agentAdapter.Uninstall(options); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", agentAdapter.Descriptor().ID, err))
+			}
 		}
+		return errors.Join(errs...)
 	}
-	// 每个用户的 Axivow 自有运行文件（事件 spool、会话记录、身份材料）。
-	// ~/.axivow 下的其他用户文件不在此列，保持不动。
-	for _, targetHome := range app.DiscoveryHomes(&cfg) {
-		step("用户运行文件（"+targetHome+"）", app.RemoveUserRuntimeFiles(targetHome))
-	}
-	step("登录 Helper 计划任务", platform.RemoveHelperTask())
-	step("系统服务", platform.RemoveService())
-	step("身份材料", os.RemoveAll(cfg.IdentityDirPath()))
-	step("事件队列", os.RemoveAll(filepath.Join(filepath.Dir(cfg.PolicyCachePath()), "queue")))
-	step("Mods bridge 状态", os.Remove(filepath.Join(filepath.Dir(cfg.PolicyCachePath()), "mods-bridge.json")))
-	step("事件缓冲文件", os.Remove(cfg.EventSpoolPath()))
-	step("策略缓存", os.Remove(cfg.PolicyCachePath()))
-	step("配置文件", os.Remove(configAbs))
-	// Unix 可以先 unlink 正在运行的自有二进制；Windows 的 exe 无法自删，
-	// 由 platform 登记重启后删除并逐项报告结果。
-	if goruntime.GOOS == "windows" {
-		step("机器级状态目录", platform.RemoveMachineStateDir())
-		removed, scheduled, removeFailures := platform.PurgeInstallDir()
-		for _, path := range removed {
-			step(path, nil)
-		}
-		for path, err := range removeFailures {
-			step(path, err)
-		}
-		for _, path := range scheduled {
-			fmt.Printf("  %s 将在重启后完成删除\n", path)
-		}
-		if len(scheduled) > 0 {
-			fmt.Println("  Agent 安装目录中的运行中文件已登记重启后删除，将在重启后完成删除。")
-		}
-	} else {
-		step("Agent 二进制", os.Remove(exe))
-		if filepath.Dir(exe) == "/opt/axivow" {
-			step("安装目录", os.RemoveAll("/opt/axivow"))
-		}
-	}
-	if failures > 0 {
-		fmt.Printf("卸载完成，但有 %d 项失败；请按上面提示手工处理。\n", failures)
+	report := app.Purge(context.Background(), opts)
+	report.Print(os.Stdout)
+	if report.Failures() > 0 {
 		os.Exit(1)
 	}
-	fmt.Println("卸载完成。用户 Skill、MCP、其他插件与项目代码未受影响。")
 }
 
 func runDaemon(args []string) {

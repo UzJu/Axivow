@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,30 @@ type Options struct {
 	Adapter integration.Adapter
 	// Adapters routes requests by product ID (header or path).
 	Adapters map[adapter.ProductID]integration.Adapter
+	// FailClosed is integrations.<product>.fail_closed, used by the helper-side
+	// failure matrix. A missing entry means false.
+	FailClosed map[adapter.ProductID]bool
+	// Offline mirrors backend.offline: no control plane means failures degrade to
+	// observe with an explicit coverage gap.
+	Offline bool
+	// DeferPIDResolution keeps the process-table walk off the synchronous hook
+	// path. nil means enabled (the default); explicit false keeps the legacy
+	// behavior for rollback.
+	DeferPIDResolution *bool
+	// FallbackTrigger classifies a helper transport failure for the D1=C
+	// matrix. Empty means helper_unavailable.
+	FallbackTrigger FailureTrigger
+	// RiskMaxSessions bounds how many sessions the per-user judgment risk file
+	// keeps. Zero uses the default (512).
+	RiskMaxSessions int
+	// RiskTTL bounds how long a judgment risk entry is kept. Zero uses 24h.
+	RiskTTL time.Duration
+}
+
+// defersPIDResolution reports whether session PID resolution runs in the
+// background after the response. The default is enabled.
+func (o Options) defersPIDResolution() bool {
+	return o.DeferPIDResolution == nil || *o.DeferPIDResolution
 }
 
 // Server is a running helper IPC endpoint.
@@ -157,6 +182,20 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
 		return
 	}
+	// Kilo 双路径会把同一请求重投两次；带 request-id 的请求命中缓存时直接
+	// 返回上次的决策，绝不重复调用授权/研判。
+	requestID := strings.TrimSpace(r.Header.Get("x-axivow-request-id"))
+	if requestID != "" {
+		if cached, ok := hookRequestCache.get(requestID); ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(cached)
+			return
+		}
+	}
+	budget := requestBudget(r.Header.Get("x-axivow-budget-ms"))
+	ctx, cancel := context.WithTimeout(r.Context(), budget.WaitDuration()-storeReserveMS*time.Millisecond)
+	defer cancel()
 	policy := runtime.LoadPolicyBundle(opts.PolicyPath)
 	product, ad := resolveAdapter(r, opts)
 	if ad == nil {
@@ -178,6 +217,15 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 		product = adapter.ProductID(envelope.Product)
 	}
 	instanceID := ad.InstanceID(opts.Home)
+	// Capture the real hook PID before the adapter rewrites the session record
+	// with the helper's own process; background resolution must start there.
+	hookPID := 0
+	if envelope.SessionID != "" && opts.SpoolPath != "" && opts.defersPIDResolution() {
+		if rec, err := runtime.LoadSessionPID(filepath.Dir(opts.SpoolPath), envelope.SessionID); err == nil &&
+			rec.EffectivePIDKind() == runtime.PIDKindHook {
+			hookPID = rec.PID
+		}
+	}
 	// Snapshot the spool before the handler appends the current event so the
 	// judgment request does not carry it twice.
 	history := snapshotJudgeHistory(opts.SpoolPath)
@@ -189,10 +237,26 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 	// 事件名缺失/信封不可解析时只记录一次覆盖缺口；后续 session risk 与同步
 	// 研判会看到同一个 CoverageGap 并直接拒绝，不重复写入。
 	recordEnvelopeCoverageGap(opts, string(product), instanceID, envelope)
+	// decision 的 target_event_id 必须与 adapter 刚写入的 observation 一致，
+	// 否则 Backend 无法把执行结果关联到运行时事件。
+	targetEventID := currentEventID(opts.SpoolPath, history.EndOffset, envelope)
+	if targetEventID == "" {
+		targetEventID = hashPayload(body)
+	}
 	// Kill Switch 持久阻断优先于 session risk 与模型研判：被终止的会话必须在
-	// Backend 离线时仍然被拒绝。状态不可读/损坏时 fail-closed 并记录覆盖缺口。
+	// Backend 离线时仍然被拒绝。状态不可读/损坏时按 D1=C 处理并记录缺口。
 	blocked := false
-	if deny := persistentBlockDecision(opts, product, envelope, instanceID); len(deny) > 0 {
+	if deny := persistentBlockDecision(opts, product, envelope, instanceID, policy); len(deny) > 0 {
+		recordDenyDecision(opts, DecisionAudit{
+			Product:       product,
+			EventName:     envelope.EventName,
+			SessionID:     envelope.SessionID,
+			InstanceID:    instanceID,
+			Reason:        persistentBlockMarker,
+			PolicyVersion: policy.Version,
+			Trigger:       FailurePersistentBlock,
+			TargetEventID: targetEventID,
+		}, body)
 		merged := mergeHookOutput(out.Bytes(), deny)
 		if !bytes.Equal(merged, out.Bytes()) {
 			out.Reset()
@@ -211,7 +275,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 				out.Reset()
 				_, _ = out.Write(merged)
 				blocked = true
-				recordSessionRiskDecision(opts, product, body, policy, instanceID, alertID)
+				recordSessionRiskDecision(opts, product, body, policy, instanceID, alertID, targetEventID)
 			}
 		}
 	}
@@ -219,8 +283,25 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 	// before contextual judgment. A deterministic block already denied the
 	// action, so it is authoritative and authorization is skipped. An allow
 	// decision leaves the AI judgment path unchanged.
+	remaining := ctx.Err()
 	if !blocked && !deterministicOutputHeld(out.Bytes()) {
-		if deny := toolAuthorizeSync(r.Context(), opts, policy.Sensitive.DetectorSet(), product, envelope, raw, instanceID); len(deny) > 0 {
+		var deny []byte
+		if remaining != nil {
+			// 客户端已中止或预算已耗尽：按 D1=C 处理，不一律 deny。
+			toolName, _ := extractToolCall(raw)
+			failure := FailurePolicy{
+				Observe:    PolicyObserve(policy),
+				FailClosed: opts.FailClosed != nil && opts.FailClosed[product],
+				Offline:    opts.Offline,
+				SyncEvent:  runtime.IsSynchronousEvent(string(product), envelope.EventName),
+			}
+			deny = applyAuthorizationFailure(opts, product, envelope, instanceID, toolName,
+				envelopeCoverage(envelope, toolDataClassResult{Coverage: "not_collected"}), targetEventID,
+				FailureAuthorizeTimeout, failure)
+		} else {
+			deny = toolAuthorizeSyncBudget(ctx, opts, policy.Sensitive.DetectorSet(), product, envelope, raw, instanceID, budget, policy, targetEventID)
+		}
+		if len(deny) > 0 {
 			merged := mergeHookOutput(out.Bytes(), deny)
 			out.Reset()
 			_, _ = out.Write(merged)
@@ -231,16 +312,23 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request, opts Options
 	// synchronous control point, not just when self-protection stayed silent.
 	// The deterministic result is authoritative when it actually blocked;
 	// otherwise (allow/no opinion) the model may escalate to deny.
-	if !blocked {
-		if deny := judgeSync(r.Context(), opts, product, body, policy, instanceID, history); len(deny) > 0 {
+	if !blocked && remaining == nil {
+		if deny := judgeSyncWithBudget(ctx, opts, product, body, policy, instanceID, history, budget, targetEventID); len(deny) > 0 {
 			merged := mergeHookOutput(out.Bytes(), deny)
 			out.Reset()
 			_, _ = out.Write(merged)
 		}
 	}
+	decision := out.Bytes()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(out.Bytes())
+	_, _ = w.Write(decision)
+	if requestID != "" {
+		hookRequestCache.put(requestID, append([]byte(nil), decision...))
+	}
+	if envelope.SessionID != "" && opts.SpoolPath != "" && opts.defersPIDResolution() {
+		resolveSessionPIDInBackground(opts.SpoolPath, envelope.SessionID, string(product), hookPID)
+	}
 }
 
 // sessionRiskBlock applies the daemon-written Backend session risk cache before
@@ -272,7 +360,7 @@ func sessionRiskBlock(opts Options, product adapter.ProductID, payload []byte, p
 	sessionID := envelope.SessionID
 	score, alertID, checked := backendSessionRiskScore(opts.PolicyPath, sessionID)
 	if !checked {
-		_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, sessionRiskGapReason,
+		recordDegradedGap(opts, product, envelope.EventName, envelope.SessionID, instanceID, sessionRiskGapReason,
 			"后端会话风险缓存不可用、已过期或缺少会话 ID，本次未执行会话风险拦截")
 	} else if score >= sync.RiskBlockThreshold {
 		return judgeDenyFor(product, eventName, "session risk score exceeds threshold"), alertID
@@ -281,12 +369,29 @@ func sessionRiskBlock(opts Options, product adapter.ProductID, payload []byte, p
 }
 
 // judgeSync asks the per-user helper's daemon bridge for a contextual verdict.
-// It runs for every eligible synchronous control point after the deterministic
-// path produced its output: a self-protection deny is never overridden, but an
-// allow/no-op can be escalated to deny by the model.
-// The request carries the current (not yet persisted) event plus the session's
-// recent scrubbed local events so the model sees the action in context.
+// The legacy signature keeps the helper-local budget so existing callers and
+// tests are unchanged; the server passes the request-derived budget through
+// judgeSyncWithBudget.
 func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID string, history judgeHistory) []byte {
+	return judgeSyncWithBudget(ctx, opts, product, payload, policy, instanceID, history,
+		Budget{ClientMS: MaxWaitMS, WaitMS: MaxWaitMS, AuthMS: minAuthorizeMS, JudgeMS: MaxWaitMS, ObserveMS: defaultObserveMS}, "")
+}
+
+// judgeBudgetFor clamps the policy-declared judgment timeout to the remaining
+// request budget. clamped=true means the policy value did not fit.
+func judgeBudgetFor(sync runtime.JudgmentSync, b Budget) (time.Duration, bool) {
+	policyMS := sync.TimeoutMS
+	if policyMS <= 0 {
+		policyMS = 2000
+	}
+	if b.JudgeMS > 0 && policyMS > b.JudgeMS {
+		return b.JudgeDuration(), true
+	}
+	return time.Duration(policyMS) * time.Millisecond, false
+}
+
+// judgeSyncWithBudget runs the contextual judgment inside the request budget.
+func judgeSyncWithBudget(ctx context.Context, opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID string, history judgeHistory, budget Budget, targetEventID string) []byte {
 	if policy.Runtime.Judgment == nil {
 		return nil
 	}
@@ -310,7 +415,7 @@ func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, pay
 	// path. 事件目录未知或事件未注册时显式拒绝并记录覆盖缺口，绝不默认放行。
 	allowed, gapReason := judgeEventAllowed(product, sync.Events, envelope.EventName)
 	if gapReason != "" {
-		_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, gapReason,
+		recordDegradedGap(opts, product, envelope.EventName, envelope.SessionID, instanceID, gapReason,
 			"同步事件目录无法确认该事件为可拦截控制点，已跳过 AI 研判")
 	}
 	if !allowed {
@@ -318,7 +423,7 @@ func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, pay
 	}
 	// 该产品尚未接入同步 AI 研判时明确记录缺口；不把“未研判”当作安全通过。
 	if !syncJudgmentProductSupported(product) {
-		_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, syncJudgmentGapProductUnsupported,
+		recordDegradedGap(opts, product, envelope.EventName, envelope.SessionID, instanceID, syncJudgmentGapProductUnsupported,
 			"该产品的同步控制点尚未接入 AI 研判，本次仅执行确定性规则")
 		return nil
 	}
@@ -332,7 +437,7 @@ func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, pay
 	}
 	if !sync.Shadow && sync.RiskBlockThreshold > 0 && sessionID != "" {
 		judgmentRiskMu.Lock()
-		risk := loadJudgmentRisk(opts.Home)[sessionID]
+		risk := loadJudgmentRisk(opts.Home, time.Now().UTC(), riskLimits(opts))[sessionID]
 		judgmentRiskMu.Unlock()
 		if float64(risk) >= sync.RiskBlockThreshold {
 			return judgeDenyFor(product, eventName, "session risk score exceeds threshold")
@@ -347,13 +452,14 @@ func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, pay
 	if historyErr != nil {
 		// A failed history read is a coverage gap, not a safe result and not a
 		// block: judgment still runs on the current event alone.
-		_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, judgeHistoryGapReason, "本地会话历史读取失败，本次研判仅基于当前事件")
+		recordDegradedGap(opts, product, eventName, sessionID, instanceID, judgeHistoryGapReason, "本地会话历史读取失败，本次研判仅基于当前事件")
 	}
 	scrubbed := runtime.ScrubFieldsWith(policy.Sensitive.DetectorSet(), event)
 	statePath := judgebridge.StatePath(opts.Home)
-	timeout := time.Duration(sync.TimeoutMS) * time.Millisecond
-	if timeout <= 0 {
-		timeout = 2 * time.Second
+	timeout, clamped := judgeBudgetFor(sync, budget)
+	if clamped {
+		recordDegradedGap(opts, product, eventName, sessionID, instanceID, "judge_budget_clamped",
+			"policy 声明的研判超时超出本次请求预算，已截断到剩余预算")
 	}
 	requestID := hashPayload(payload)
 	current := judgebridge.Event{
@@ -378,23 +484,30 @@ func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, pay
 		DeadlineMS:     int(timeout / time.Millisecond),
 		Events:         events,
 	}
-	resp, err := judgebridge.Judge(ctx, statePath, req, timeout+500*time.Millisecond)
+	transportTimeout := timeout + 500*time.Millisecond
+	if budget.WaitMS > 0 && transportTimeout > budget.WaitDuration() {
+		transportTimeout = budget.WaitDuration()
+	}
+	resp, err := judgebridge.Judge(ctx, statePath, req, transportTimeout)
 	if err != nil {
 		if sync.FailureMode == runtime.FailureModeClosed {
-			return judgeDenyFor(product, eventName, "contextual judgment unavailable (fail closed)")
+			return applyJudgeFailure(opts, product, payload, policy, instanceID, eventName, targetEventID, FailureJudgeFailClosed)
 		}
-		return nil
+		return applyJudgeFailure(opts, product, payload, policy, instanceID, eventName, targetEventID, FailureJudgeFailOpen)
 	}
 	if resp.Verdict == "undetermined" && sync.FailureMode == runtime.FailureModeClosed {
-		return judgeDenyFor(product, eventName, "contextual judgment undetermined (fail closed)")
+		return applyJudgeFailure(opts, product, payload, policy, instanceID, eventName, targetEventID, FailureJudgeFailClosed)
 	}
 	if !resp.Shadow && sessionID != "" && resp.RiskScore > 0 {
 		judgmentRiskMu.Lock()
-		scores := loadJudgmentRisk(opts.Home)
+		now := time.Now().UTC()
+		limits := riskLimits(opts)
+		scores := loadJudgmentRisk(opts.Home, now, limits)
 		if resp.RiskScore > scores[sessionID] {
+			// 只在分数上升时落盘；持平/下降的事件不刷新文件。
 			scores[sessionID] = resp.RiskScore
+			saveJudgmentRisk(opts.Home, now, limits, scores)
 		}
-		saveJudgmentRisk(opts.Home, scores)
 		judgmentRiskMu.Unlock()
 	}
 	if resp.SemanticsVersion != "" {
@@ -418,7 +531,7 @@ func judgeSync(ctx context.Context, opts Options, product adapter.ProductID, pay
 		reason = "contextual judgment classified this action as malicious"
 	}
 	recordContextualDecision(opts, product, payload, policy, instanceID,
-		resp.AlertID, resp.JudgmentID, resp.EffectiveAction, resp.SemanticsVersion, resp.Shadow, reason)
+		resp.AlertID, resp.JudgmentID, resp.EffectiveAction, resp.SemanticsVersion, resp.Shadow, reason, targetEventID)
 	return judgeDenyFor(product, eventName, "contextual risk: "+reason)
 }
 
@@ -655,15 +768,74 @@ func deterministicOutputHeld(output []byte) bool {
 // judgmentRiskMu serializes the per-user session risk file.
 var judgmentRiskMu sync.Mutex
 
+// judgmentRiskMaxFileBytes caps the on-disk risk file so a user with many
+// sessions cannot grow it without bound.
+const judgmentRiskMaxFileBytes int64 = 256 << 10
+
+const (
+	judgmentRiskDefaultMaxSessions = 512
+	judgmentRiskDefaultTTL         = 24 * time.Hour
+)
+
+// judgmentRiskEntry carries the score and when it was last raised. It is
+// stored as an object; the legacy bare-integer format is accepted on read.
+type judgmentRiskEntry struct {
+	Score     int       `json:"score"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// UnmarshalJSON 兼容历史格式 {"scores":{"sid":90}}；无时间戳条目按「现在」
+// 解释，随 TTL 自然过期。
+func (e *judgmentRiskEntry) UnmarshalJSON(b []byte) error {
+	var score int
+	if err := json.Unmarshal(b, &score); err == nil {
+		e.Score = score
+		e.UpdatedAt = time.Now().UTC()
+		return nil
+	}
+	type plain judgmentRiskEntry
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*e = judgmentRiskEntry(p)
+	return nil
+}
+
 type judgmentRiskState struct {
-	Scores map[string]int `json:"scores"`
+	Scores map[string]judgmentRiskEntry `json:"scores"`
+}
+
+// judgmentRiskLimits is passed through helper.Options; zero fields fall back
+// to the documented defaults.
+type judgmentRiskLimits struct {
+	MaxSessions int
+	TTL         time.Duration
+}
+
+func (l judgmentRiskLimits) normalized() judgmentRiskLimits {
+	if l.MaxSessions <= 0 {
+		l.MaxSessions = judgmentRiskDefaultMaxSessions
+	}
+	if l.TTL <= 0 {
+		l.TTL = judgmentRiskDefaultTTL
+	}
+	return l
+}
+
+// riskLimits maps helper.Options onto the risk storage limits.
+func riskLimits(opts Options) judgmentRiskLimits {
+	return judgmentRiskLimits{MaxSessions: opts.RiskMaxSessions, TTL: opts.RiskTTL}
 }
 
 func judgmentRiskPath(home string) string {
 	return filepath.Join(home, ".axivow", "judgment-risk.json")
 }
 
-func loadJudgmentRisk(home string) map[string]int {
+// loadJudgmentRisk returns the live scores, dropping entries older than
+// limits.TTL. A missing or unreadable file yields an empty map.
+func loadJudgmentRisk(home string, now time.Time, limits judgmentRiskLimits) map[string]int {
+	limits = limits.normalized()
 	data, err := os.ReadFile(judgmentRiskPath(home))
 	if err != nil {
 		return map[string]int{}
@@ -672,15 +844,69 @@ func loadJudgmentRisk(home string) map[string]int {
 	if json.Unmarshal(data, &state) != nil || state.Scores == nil {
 		return map[string]int{}
 	}
-	return state.Scores
+	out := make(map[string]int, len(state.Scores))
+	for id, entry := range state.Scores {
+		if entry.UpdatedAt.IsZero() || now.Sub(entry.UpdatedAt) > limits.TTL {
+			continue
+		}
+		out[id] = entry.Score
+	}
+	return out
 }
 
-func saveJudgmentRisk(home string, scores map[string]int) {
+// saveJudgmentRisk atomically rewrites the risk file, pruning expired and
+// lowest-scoring sessions down to limits.MaxSessions and the file-size cap.
+// Unchanged scores keep their original UpdatedAt so an old session can expire
+// instead of being refreshed by every unrelated judgment.
+func saveJudgmentRisk(home string, now time.Time, limits judgmentRiskLimits, scores map[string]int) {
+	limits = limits.normalized()
 	path := judgmentRiskPath(home)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return
 	}
-	data, err := json.Marshal(judgmentRiskState{Scores: scores})
+	previous := map[string]judgmentRiskEntry{}
+	if data, err := os.ReadFile(path); err == nil {
+		var state judgmentRiskState
+		if json.Unmarshal(data, &state) == nil {
+			previous = state.Scores
+		}
+	}
+	type ranked struct {
+		id    string
+		entry judgmentRiskEntry
+	}
+	rankedScores := make([]ranked, 0, len(scores))
+	for id, score := range scores {
+		entry := judgmentRiskEntry{Score: score, UpdatedAt: now}
+		if old, ok := previous[id]; ok && old.Score == score {
+			entry.UpdatedAt = old.UpdatedAt
+		}
+		if entry.UpdatedAt.IsZero() || now.Sub(entry.UpdatedAt) > limits.TTL {
+			continue
+		}
+		rankedScores = append(rankedScores, ranked{id: id, entry: entry})
+	}
+	sort.Slice(rankedScores, func(i, j int) bool {
+		if rankedScores[i].entry.Score != rankedScores[j].entry.Score {
+			return rankedScores[i].entry.Score > rankedScores[j].entry.Score
+		}
+		return rankedScores[i].entry.UpdatedAt.After(rankedScores[j].entry.UpdatedAt)
+	})
+	state := judgmentRiskState{Scores: map[string]judgmentRiskEntry{}}
+	var size int64
+	for _, it := range rankedScores {
+		if len(state.Scores) >= limits.MaxSessions {
+			break
+		}
+		state.Scores[it.id] = it.entry
+		b, _ := json.Marshal(it.entry)
+		size += int64(len(it.id)) + int64(len(b)) + 8
+		if size > judgmentRiskMaxFileBytes {
+			delete(state.Scores, it.id)
+			break
+		}
+	}
+	data, err := json.Marshal(state)
 	if err != nil {
 		return
 	}
@@ -747,6 +973,70 @@ func backendSessionRiskScore(policyPath, sessionID string) (float64, string, boo
 // sessionIDFor 返回归一化后的原生会话 ID（顶层与桥接嵌套字段）。
 func sessionIDFor(event map[string]any) string {
 	return NormalizeEnvelope(event).SessionID
+}
+
+// NativeDeny is the exported product-native deny builder. The Hook CLI uses it
+// for policy-driven denies outside the helper (for example oversize input).
+func NativeDeny(product adapter.ProductID, eventName, reason string) []byte {
+	return judgeDenyFor(product, eventName, reason)
+}
+
+// recordJudgeDeny writes the deny decision for a fail-closed judgment failure.
+func recordJudgeDeny(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID, eventName, reason string, trigger FailureTrigger, targetEventID string) {
+	envelope, _ := normalizePayload(payload)
+	recordDenyDecision(opts, DecisionAudit{
+		Product:       product,
+		EventName:     eventName,
+		SessionID:     envelope.SessionID,
+		InstanceID:    instanceID,
+		Reason:        reason,
+		PolicyVersion: policy.Version,
+		Trigger:       trigger,
+		TargetEventID: targetEventID,
+	}, payload)
+}
+
+// applyJudgeFailure applies D1=C to a judge failure. Observe (including shadow)
+// and offline never deny; only enforce + explicit fail_closed + failure_mode=
+// closed denies.
+func applyJudgeFailure(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID, eventName, targetEventID string, trigger FailureTrigger) []byte {
+	envelope, _ := normalizePayload(payload)
+	shadow := policy.Runtime.Judgment != nil && policy.Runtime.Judgment.Sync.Shadow
+	outcome := DecideFailure(trigger, FailurePolicy{
+		Observe:    PolicyObserve(policy) || shadow,
+		FailClosed: opts.FailClosed != nil && opts.FailClosed[product],
+		Offline:    opts.Offline,
+		SyncEvent:  true,
+	})
+	if outcome.Deny {
+		recordJudgeDeny(opts, product, payload, policy, instanceID, eventName, outcome.Reason, trigger, targetEventID)
+		return judgeDenyFor(product, eventName, outcome.Reason)
+	}
+	if outcome.GapReason != "" {
+		recordDegradedGap(opts, product, eventName, envelope.SessionID, instanceID, outcome.GapReason, outcome.Detail)
+	}
+	return nil
+}
+
+// resolvingSessions single-flights background PID resolution per product and
+// session so a burst of hook events cannot enumerate the process table N times.
+var resolvingSessions sync.Map
+
+// resolveSessionPIDInBackground resolves the owning AI client after the hook
+// response was written. hookPID is the CLI process captured before the adapter
+// handler ran; 0 falls back to the current session record. Failures only affect
+// the Kill Switch's precision and never change the decision.
+func resolveSessionPIDInBackground(spoolPath, sessionID, product string, hookPID int) {
+	key := product + "|" + sessionID
+	if _, loaded := resolvingSessions.LoadOrStore(key, struct{}{}); loaded {
+		return
+	}
+	go func() {
+		defer resolvingSessions.Delete(key)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = runtime.ResolveSessionClientPIDContextFrom(ctx, spoolPath, sessionID, product, hookPID)
+	}()
 }
 
 func judgeDenyFor(product adapter.ProductID, eventName, reason string) []byte {
@@ -857,6 +1147,36 @@ func hashPayload(payload []byte) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// currentEventID returns the EventID of the observation the adapter wrote for
+// this request, so policy decisions can carry the same target_event_id. It only
+// scans records appended after the pre-handler spool offset.
+func currentEventID(spoolPath string, offset int64, envelope Envelope) string {
+	if spoolPath == "" {
+		return ""
+	}
+	records, _, err := runtime.ReadEventRecords(spoolPath, offset)
+	if err != nil {
+		return ""
+	}
+	for i := len(records) - 1; i >= 0; i-- {
+		rec := records[i]
+		switch rec.NativeEventName {
+		case "AxivowPolicyDecision", runtime.CoverageGapEventName:
+			continue
+		}
+		if envelope.SessionID != "" && rec.NativeSessionID != "" && rec.NativeSessionID != envelope.SessionID {
+			continue
+		}
+		if envelope.EventName != "" && rec.NativeEventName != envelope.EventName {
+			continue
+		}
+		if rec.EventID != "" {
+			return rec.EventID
+		}
+	}
+	return ""
+}
+
 func stringValue(value any) string {
 	text, _ := value.(string)
 	return text
@@ -942,10 +1262,18 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, opts Optio
 		http.Error(w, "批量事件数量超限", http.StatusBadRequest)
 		return
 	}
+	budget := requestBudget(r.Header.Get("x-axivow-budget-ms"))
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(budget.ObserveMS)*time.Millisecond)
+	defer cancel()
 	policy := runtime.LoadPolicyBundle(opts.PolicyPath)
 	instanceID := ad.InstanceID(opts.Home)
 	resp := BatchResponse{}
 	for i, raw := range batch.Events {
+		if err := ctx.Err(); err != nil {
+			// 观察事件不得无限占用客户端预算；剩余事件显式拒绝。
+			resp.Rejected = append(resp.Rejected, BatchRejection{Index: i, Error: "观察预算已用尽"})
+			continue
+		}
 		var out bytes.Buffer
 		if err := handler.HandleHook(bytes.NewReader(raw), &out, policy, opts.SpoolPath, instanceID); err != nil {
 			resp.Rejected = append(resp.Rejected, BatchRejection{Index: i, Error: err.Error()})
@@ -956,6 +1284,60 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request, opts Optio
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// requestDecisionCache keeps the decision bytes for one x-axivow-request-id so a
+// duplicated request (Kilo retry or double path) is handled exactly once.
+const (
+	hookRequestCacheTTL = 5 * time.Minute
+	hookRequestCacheMax = 1024
+)
+
+type requestDecisionEntry struct {
+	at       time.Time
+	decision []byte
+}
+
+type requestDecisionCache struct {
+	mu      sync.Mutex
+	ttl     time.Duration
+	max     int
+	entries map[string]requestDecisionEntry
+}
+
+var hookRequestCache = newRequestDecisionCache(hookRequestCacheTTL, hookRequestCacheMax)
+
+func newRequestDecisionCache(ttl time.Duration, max int) *requestDecisionCache {
+	return &requestDecisionCache{ttl: ttl, max: max, entries: map[string]requestDecisionEntry{}}
+}
+
+func (c *requestDecisionCache) get(id string) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[id]
+	if !ok {
+		return nil, false
+	}
+	if time.Since(entry.at) > c.ttl {
+		delete(c.entries, id)
+		return nil, false
+	}
+	return entry.decision, true
+}
+
+func (c *requestDecisionCache) put(id string, decision []byte) {
+	if id == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.entries) >= c.max {
+		for k := range c.entries {
+			delete(c.entries, k)
+			break
+		}
+	}
+	c.entries[id] = requestDecisionEntry{at: time.Now(), decision: decision}
 }
 
 func (s *Server) authorised(r *http.Request) bool {

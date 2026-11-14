@@ -12,6 +12,34 @@
 - Agent 开发者只拥有 `agent/` 内分配给自己的文件；涉及根级文件、`go.mod`、`api/`、共享配置时先与集成/契约负责人确认文件所有权及协议，再动手修改。
 - 多 Agent 并行时每个 Agent 只写被明确分配且不重叠的文件集合，不改其他负责人的工作区文件；协作细则见 [`docs/architecture/development-workflow.md`](../docs/architecture/development-workflow.md)。
 
+## 新增配置字段（Phase 0 一次性落地）
+
+以下字段已在 `agent/internal/config/config.go` 一次性落地（含默认值、范围、严格未知字段校验），后续工作流只读；样例见 `configs/agent.yaml`。
+
+| 字段 | 默认 | 范围/说明 |
+|---|---|---|
+| `state.spool_sync_mode` | `batched` | `batched`/`each` |
+| `state.spool_sync_interval_ms` | 200 | 20–5000 |
+| `state.spool_segment_bytes` | 8 MiB | 1–64 MiB，且 ≤ `spool_max_bytes/2` |
+| `state.event_read_window_bytes` | 8 MiB | 64 KiB–64 MiB |
+| `state.session_record_ttl_hours` | 24 | 1–168 |
+| `state.session_record_max_per_user` | 1024 | 64–8192 |
+| `state.health_file` | 空 | 空表示按状态目录推导；非空必须绝对路径 |
+| `runtime.hook.decision_budget_ms` | 0 | 0 按产品推导，否则 300–60000 |
+| `runtime.hook.observe_budget_ms` | 200 | 50–5000；`decision_budget_ms>0` 时必须更小 |
+| `runtime.hook.authorize_max_ms` | 500 | 50–5000；加 `response_reserve_ms` 必须小于 `decision_budget_ms` |
+| `runtime.hook.response_reserve_ms` | 100 | 20–2000 |
+| `runtime.hook.defer_pid_resolution` | true | 省略即 true；显式 false 仅用于回滚旧行为 |
+| `runtime.maintenance_interval_seconds` | 600 | 60–86400 |
+| `runtime.run_map_max_entries` | 4096 | 256–65536 |
+| `runtime.mods_queue_max_bytes` | 32 MiB | 1–256 MiB |
+| `runtime.judgment_risk_ttl_hours` | 24 | 1–168 |
+| `runtime.judgment_risk_max_sessions` | 512 | 32–4096 |
+| `backend.grpc_tls.enabled` | 按地址推导 | 指针：省略时回环明文、非回环 TLS |
+| `backend.grpc_tls.allow_insecure` | false | 非回环明文必须显式 true；与 `enabled: true` 互斥 |
+
+`backend.grpc_tls` 校验（D2=B）：回环指 `localhost`、`127.0.0.0/8`、`::1`；有效 TLS 为 `enabled` 显式值，省略时非回环为 true。有效 TLS 为 true 且 `allow_insecure: true` 报错；有效 TLS 为 false、地址非回环且未显式 `allow_insecure` 时报错（错误信息提示设备令牌会明文传输）。`ca_file` 仅在有效 TLS 时校验可读，为空使用系统根证书；`backend.allow_plaintext` 语义不变。
+
 ## Agent 通用性原则
 
 - Axivow Agent 面向多种 AI Agent 产品。Claude Code 是首批 adapter；Hermes、OpenClaw 等后续产品应通过新增 adapter 接入，不得把 Agent 核心实现成 Claude Code 专用客户端。

@@ -324,6 +324,18 @@ type RuntimeConfig struct {
 	EventPollSeconds int `yaml:"event_poll_seconds"`
 	// UpgradeOfferTTLSeconds bounds how long an accepted offer may take.
 	UpgradeOfferTTLSeconds int `yaml:"upgrade_offer_ttl_seconds"`
+	// MaintenanceIntervalSeconds is the periodic cleanup/TTL sweep interval.
+	MaintenanceIntervalSeconds int `yaml:"maintenance_interval_seconds"`
+	// RunMapMaxEntries bounds the per-process run/session maps.
+	RunMapMaxEntries int `yaml:"run_map_max_entries"`
+	// ModsQueueMaxBytes bounds the in-memory Mods bridge queue.
+	ModsQueueMaxBytes int64 `yaml:"mods_queue_max_bytes"`
+	// JudgmentRiskTTLHours bounds how long judgment risk state is kept.
+	JudgmentRiskTTLHours int `yaml:"judgment_risk_ttl_hours"`
+	// JudgmentRiskMaxSessions bounds tracked judgment sessions per user.
+	JudgmentRiskMaxSessions int `yaml:"judgment_risk_max_sessions"`
+	// Hook bounds synchronous hook decision budgets.
+	Hook HookBudgetConfig `yaml:"hook"`
 	// Egress configures OS-level outbound enforcement. It is independent of
 	// product hooks: when enabled, the Agent applies firewall rules that still
 	// block egress after a hook is bypassed. Only IP/CIDR + port rules are
@@ -331,11 +343,112 @@ type RuntimeConfig struct {
 	Egress EgressConfig `yaml:"egress"`
 }
 
+// HookBudgetConfig bounds the synchronous hook path. One budget root keeps the
+// probe from ever waiting longer than the calling client. decision_budget_ms=0
+// derives the budget from the product's hook timeout; an explicit value must
+// stay within 300..60000 and must exceed the observe and authorize budgets.
+type HookBudgetConfig struct {
+	// DecisionBudgetMS overrides the product-derived decision budget. 0 derives
+	// it from the product adapter; otherwise 300..60000.
+	DecisionBudgetMS int `yaml:"decision_budget_ms"`
+	// ObserveBudgetMS bounds observe-mode work inside the decision budget.
+	ObserveBudgetMS int `yaml:"observe_budget_ms"`
+	// AuthorizeMaxMS bounds the tool authorization call.
+	AuthorizeMaxMS int `yaml:"authorize_max_ms"`
+	// ResponseReserveMS is reserved for CLI startup, transport and serialization.
+	ResponseReserveMS int `yaml:"response_reserve_ms"`
+	// DeferPIDResolution moves cold-start PID resolution off the synchronous
+	// path. nil means enabled; an explicit false restores the old behaviour for
+	// rollback.
+	DeferPIDResolution *bool `yaml:"defer_pid_resolution"`
+}
+
+// DeferPIDResolutionEnabled reports the effective flag (default true).
+func (c HookBudgetConfig) DeferPIDResolutionEnabled() bool {
+	return c.DeferPIDResolution == nil || *c.DeferPIDResolution
+}
+
+// Validate enforces the per-field ranges and the cross-field budget ordering.
+// An explicit decision budget must leave room for both observe work and the
+// authorization call plus the CLI response reserve.
+func (c HookBudgetConfig) Validate() error {
+	if c.DecisionBudgetMS != 0 && (c.DecisionBudgetMS < 300 || c.DecisionBudgetMS > 60000) {
+		return fmt.Errorf("runtime.hook.decision_budget_ms 只允许 0 或 300 到 60000 之间，实际 %d", c.DecisionBudgetMS)
+	}
+	if err := validateRange("runtime.hook.observe_budget_ms", c.ObserveBudgetMS, 50, 5000); err != nil {
+		return err
+	}
+	if err := validateRange("runtime.hook.authorize_max_ms", c.AuthorizeMaxMS, 50, 5000); err != nil {
+		return err
+	}
+	if err := validateRange("runtime.hook.response_reserve_ms", c.ResponseReserveMS, 20, 2000); err != nil {
+		return err
+	}
+	if c.DecisionBudgetMS > 0 {
+		if c.ObserveBudgetMS >= c.DecisionBudgetMS {
+			return fmt.Errorf("runtime.hook.observe_budget_ms 必须小于 runtime.hook.decision_budget_ms，实际 %d >= %d", c.ObserveBudgetMS, c.DecisionBudgetMS)
+		}
+		if c.AuthorizeMaxMS+c.ResponseReserveMS >= c.DecisionBudgetMS {
+			return fmt.Errorf("runtime.hook.authorize_max_ms 加 runtime.hook.response_reserve_ms 必须小于 runtime.hook.decision_budget_ms，实际 %d + %d >= %d", c.AuthorizeMaxMS, c.ResponseReserveMS, c.DecisionBudgetMS)
+		}
+	}
+	return nil
+}
+
 // EgressConfig is the local YAML form of runtime.egress. Disabled by default.
 type EgressConfig struct {
 	Enabled       bool          `yaml:"enabled"`
 	DefaultAction string        `yaml:"default_action"`
 	Rules         []egress.Rule `yaml:"rules"`
+	// Verified asserts that model-endpoint egress enforcement (DNS + IP rules)
+	// has been validated on this platform in a test VM. Until it is true the
+	// Agent reports policy:egress:v1 as pending_review and the control plane
+	// withholds the egress policy block.
+	Verified bool `yaml:"verified"`
+	// LocalDNS starts a loopback resolver so wildcard rules can be enforced.
+	// It is opt-in because pointing the system resolver at it changes DNS for
+	// the whole machine.
+	LocalDNS LocalDNSConfig `yaml:"local_dns"`
+	// Proxy starts a loopback CONNECT proxy that records connections and can
+	// deny before dialing. Clients must be configured to use it.
+	Proxy ProxyConfig `yaml:"proxy"`
+	// ConfigAdmission merges blocked hosts into Claude Code's managed settings
+	// as WebFetch deny rules. It is opt-in and only removes entries it added.
+	ConfigAdmission ConfigAdmissionConfig `yaml:"config_admission"`
+}
+
+// ConfigAdmissionConfig configures managed-config rewriting.
+type ConfigAdmissionConfig struct {
+	Enabled   bool   `yaml:"enabled"`
+	Path      string `yaml:"path"`
+	StateFile string `yaml:"state_file"`
+}
+
+// ProxyConfig configures the optional loopback filtering proxy.
+type ProxyConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Listen  string `yaml:"listen"`
+	// SetSystemProxy points the host HTTP/HTTPS proxy at the local filter and
+	// restores the previous values on revert or the next startup reconcile.
+	SetSystemProxy bool   `yaml:"set_system_proxy"`
+	StateFile      string `yaml:"state_file"`
+	// PACEnabled scopes the proxy to blocked names instead of all traffic.
+	PACEnabled   bool   `yaml:"pac_enabled"`
+	PACFile      string `yaml:"pac_file"`
+	PACStateFile string `yaml:"pac_state_file"`
+}
+
+// LocalDNSConfig configures the wildcard resolver. SetSystemDNS rewrites every
+// enabled network service to the loopback resolver and restores the previous
+// values on revert or the next startup reconcile.
+type LocalDNSConfig struct {
+	Enabled      bool   `yaml:"enabled"`
+	Listen       string `yaml:"listen"`
+	Upstream     string `yaml:"upstream"`
+	SetSystemDNS bool   `yaml:"set_system_dns"`
+	// StateFile stores the previous DNS servers so a crash can be recovered.
+	// Empty defaults to <policy cache dir>/egress-dns-state.json.
+	StateFile string `yaml:"state_file"`
 }
 
 // Spec converts the YAML block into the platform-agnostic rule specification.
@@ -372,11 +485,52 @@ type BackendConfig struct {
 	GRPCTLS GRPCTLSConfig `yaml:"grpc_tls"`
 }
 
-// GRPCTLSConfig configures the client side of the gRPC TLS channel.
+// GRPCTLSConfig configures the client side of the gRPC TLS channel. Enabled is
+// a pointer so a missing key is distinguishable from an explicit false: it is
+// derived from grpc_addr (loopback defaults to plaintext, anything else
+// defaults to TLS). allow_insecure is the only way to run plaintext to a
+// non-loopback address, and it cannot be combined with TLS.
 type GRPCTLSConfig struct {
-	Enabled    bool   `yaml:"enabled"`
-	CAFile     string `yaml:"ca_file"`
-	ServerName string `yaml:"server_name"`
+	Enabled *bool `yaml:"enabled"`
+	// AllowInsecure permits plaintext gRPC to a non-loopback address. The
+	// device bearer token then travels in clear text; use only in a lab.
+	AllowInsecure bool   `yaml:"allow_insecure"`
+	CAFile        string `yaml:"ca_file"`
+	ServerName    string `yaml:"server_name"`
+}
+
+// EffectiveEnabled reports whether TLS is required for grpcAddr: an explicit
+// enabled wins, otherwise loopback stays plaintext and everything else
+// defaults to TLS. An address that cannot be parsed conservatively requires
+// TLS; the address format error is reported separately.
+func (c GRPCTLSConfig) EffectiveEnabled(grpcAddr string) bool {
+	if c.Enabled != nil {
+		return *c.Enabled
+	}
+	host, _, err := net.SplitHostPort(grpcAddr)
+	if err != nil {
+		return true
+	}
+	return !isLoopbackHost(host)
+}
+
+// Validate rejects contradictory or insecure TLS settings. A plaintext
+// non-loopback control stream must be an explicit opt-in so the Bearer token
+// cannot leak by an omitted key.
+func (c GRPCTLSConfig) Validate(grpcAddr string) error {
+	host, _, err := net.SplitHostPort(grpcAddr)
+	if err != nil {
+		// validateHostPort reports malformed addresses.
+		return nil
+	}
+	effective := c.EffectiveEnabled(grpcAddr)
+	if effective && c.AllowInsecure {
+		return fmt.Errorf("backend.grpc_tls.enabled 与 backend.grpc_tls.allow_insecure 互斥：启用 TLS 时不得允许明文")
+	}
+	if !effective && !isLoopbackHost(host) && !c.AllowInsecure {
+		return fmt.Errorf("backend.grpc_addr 非回环时必须启用 backend.grpc_tls，实验环境可显式 allow_insecure: true（设备令牌会明文传输）")
+	}
+	return nil
 }
 
 // StateConfig holds local state paths. Relative paths are resolved against the
@@ -394,6 +548,23 @@ type StateConfig struct {
 	SpoolMaxBytes int64 `yaml:"spool_max_bytes"`
 	// EventFileMaxBytes bounds each on-disk hook event file.
 	EventFileMaxBytes int64 `yaml:"event_file_max_bytes"`
+	// EventReadWindowBytes bounds one read window over a hook event file.
+	EventReadWindowBytes int64 `yaml:"event_read_window_bytes"`
+	// SpoolSyncMode selects the spool fsync strategy: "batched" (periodic,
+	// default) or "each" (fsync every append).
+	SpoolSyncMode string `yaml:"spool_sync_mode"`
+	// SpoolSyncIntervalMS is the batched fsync interval in milliseconds.
+	SpoolSyncIntervalMS int `yaml:"spool_sync_interval_ms"`
+	// SpoolSegmentBytes is the target size of one spool segment. It must not
+	// exceed half of SpoolMaxBytes so the queue always has at least two segments.
+	SpoolSegmentBytes int64 `yaml:"spool_segment_bytes"`
+	// SessionRecordTTLHours bounds per-user session record retention.
+	SessionRecordTTLHours int `yaml:"session_record_ttl_hours"`
+	// SessionRecordMaxPerUser caps session records kept per user.
+	SessionRecordMaxPerUser int `yaml:"session_record_max_per_user"`
+	// HealthFile is the absolute path of the health snapshot. Empty derives it
+	// from the state directory at runtime; a relative value is rejected.
+	HealthFile string `yaml:"health_file"`
 }
 
 // Resolved paths, populated by Load.
@@ -462,6 +633,58 @@ func (c *Config) applyDefaults() {
 	}
 	if c.State.EventFileMaxBytes == 0 {
 		c.State.EventFileMaxBytes = 8 << 20
+	}
+	if c.State.EventReadWindowBytes == 0 {
+		c.State.EventReadWindowBytes = 8 << 20
+	}
+	if c.State.SpoolSyncMode == "" {
+		c.State.SpoolSyncMode = "batched"
+	}
+	if c.State.SpoolSyncIntervalMS == 0 {
+		c.State.SpoolSyncIntervalMS = 200
+	}
+	if c.State.SpoolSegmentBytes == 0 {
+		// One segment may not exceed half the queue, so a small spool_max_bytes
+		// must not produce an invalid default.
+		segment := int64(8 << 20)
+		if half := c.State.SpoolMaxBytes / 2; half < segment {
+			segment = half
+		}
+		c.State.SpoolSegmentBytes = segment
+	}
+	if c.State.SessionRecordTTLHours == 0 {
+		c.State.SessionRecordTTLHours = 24
+	}
+	if c.State.SessionRecordMaxPerUser == 0 {
+		c.State.SessionRecordMaxPerUser = 1024
+	}
+	if c.Runtime.MaintenanceIntervalSeconds == 0 {
+		c.Runtime.MaintenanceIntervalSeconds = 600
+	}
+	if c.Runtime.RunMapMaxEntries == 0 {
+		c.Runtime.RunMapMaxEntries = 4096
+	}
+	if c.Runtime.ModsQueueMaxBytes == 0 {
+		c.Runtime.ModsQueueMaxBytes = 32 << 20
+	}
+	if c.Runtime.JudgmentRiskTTLHours == 0 {
+		c.Runtime.JudgmentRiskTTLHours = 24
+	}
+	if c.Runtime.JudgmentRiskMaxSessions == 0 {
+		c.Runtime.JudgmentRiskMaxSessions = 512
+	}
+	if c.Runtime.Hook.ObserveBudgetMS == 0 {
+		c.Runtime.Hook.ObserveBudgetMS = 200
+	}
+	if c.Runtime.Hook.AuthorizeMaxMS == 0 {
+		c.Runtime.Hook.AuthorizeMaxMS = 500
+	}
+	if c.Runtime.Hook.ResponseReserveMS == 0 {
+		c.Runtime.Hook.ResponseReserveMS = 100
+	}
+	if c.Runtime.Hook.DeferPIDResolution == nil {
+		deferred := true
+		c.Runtime.Hook.DeferPIDResolution = &deferred
 	}
 	if c.Discovery.ProjectScanDepth == nil {
 		depth := 5
@@ -557,6 +780,9 @@ func (c Config) Validate() error {
 		if err := validateHostPort(c.Backend.GRPCAddr); err != nil {
 			return err
 		}
+		if err := c.Backend.GRPCTLS.Validate(c.Backend.GRPCAddr); err != nil {
+			return err
+		}
 	}
 	if c.State.IdentityDir == "" || c.State.PolicyCacheFile == "" || c.State.EventSpoolFile == "" {
 		return fmt.Errorf("state 缺少 identity_dir/policy_cache_file/event_spool_file")
@@ -573,8 +799,54 @@ func (c Config) Validate() error {
 	if err := validateRange("runtime.upgrade_offer_ttl_seconds", c.Runtime.UpgradeOfferTTLSeconds, 300, 604800); err != nil {
 		return err
 	}
+	if err := validateRange("runtime.maintenance_interval_seconds", c.Runtime.MaintenanceIntervalSeconds, 60, 86400); err != nil {
+		return err
+	}
+	if err := validateRange("runtime.run_map_max_entries", c.Runtime.RunMapMaxEntries, 256, 65536); err != nil {
+		return err
+	}
+	if c.Runtime.ModsQueueMaxBytes < 1<<20 || c.Runtime.ModsQueueMaxBytes > 256<<20 {
+		return fmt.Errorf("runtime.mods_queue_max_bytes 必须在 1 MiB 到 256 MiB 之间，实际 %d", c.Runtime.ModsQueueMaxBytes)
+	}
+	if err := validateRange("runtime.judgment_risk_ttl_hours", c.Runtime.JudgmentRiskTTLHours, 1, 168); err != nil {
+		return err
+	}
+	if err := validateRange("runtime.judgment_risk_max_sessions", c.Runtime.JudgmentRiskMaxSessions, 32, 4096); err != nil {
+		return err
+	}
+	if err := c.Runtime.Hook.Validate(); err != nil {
+		return err
+	}
 	if err := egress.ValidateSpec(c.Runtime.Egress.Spec()); err != nil {
 		return err
+	}
+	if c.Runtime.Egress.LocalDNS.Listen != "" {
+		if _, _, err := net.SplitHostPort(c.Runtime.Egress.LocalDNS.Listen); err != nil {
+			return fmt.Errorf("runtime.egress.local_dns.listen 必须是 host:port: %w", err)
+		}
+	}
+	if c.Runtime.Egress.LocalDNS.StateFile != "" && !filepath.IsAbs(c.Runtime.Egress.LocalDNS.StateFile) {
+		return fmt.Errorf("runtime.egress.local_dns.state_file 必须是绝对路径")
+	}
+	if c.Runtime.Egress.Proxy.Listen != "" {
+		if _, _, err := net.SplitHostPort(c.Runtime.Egress.Proxy.Listen); err != nil {
+			return fmt.Errorf("runtime.egress.proxy.listen 必须是 host:port: %w", err)
+		}
+	}
+	if c.Runtime.Egress.ConfigAdmission.Path != "" && !filepath.IsAbs(c.Runtime.Egress.ConfigAdmission.Path) {
+		return fmt.Errorf("runtime.egress.config_admission.path 必须是绝对路径")
+	}
+	if c.Runtime.Egress.ConfigAdmission.StateFile != "" && !filepath.IsAbs(c.Runtime.Egress.ConfigAdmission.StateFile) {
+		return fmt.Errorf("runtime.egress.config_admission.state_file 必须是绝对路径")
+	}
+	if c.Runtime.Egress.Proxy.StateFile != "" && !filepath.IsAbs(c.Runtime.Egress.Proxy.StateFile) {
+		return fmt.Errorf("runtime.egress.proxy.state_file 必须是绝对路径")
+	}
+	if c.Runtime.Egress.Proxy.PACFile != "" && !filepath.IsAbs(c.Runtime.Egress.Proxy.PACFile) {
+		return fmt.Errorf("runtime.egress.proxy.pac_file 必须是绝对路径")
+	}
+	if c.Runtime.Egress.Proxy.PACStateFile != "" && !filepath.IsAbs(c.Runtime.Egress.Proxy.PACStateFile) {
+		return fmt.Errorf("runtime.egress.proxy.pac_state_file 必须是绝对路径")
 	}
 	if c.State.SpoolMaxBytes < 1<<20 || c.State.SpoolMaxBytes > 4<<30 {
 		return fmt.Errorf("state.spool_max_bytes 必须在 1 MiB 到 4 GiB 之间")
@@ -582,13 +854,39 @@ func (c Config) Validate() error {
 	if c.State.EventFileMaxBytes < 64<<10 || c.State.EventFileMaxBytes > 256<<20 {
 		return fmt.Errorf("state.event_file_max_bytes 必须在 64 KiB 到 256 MiB 之间")
 	}
+	if c.State.EventReadWindowBytes < 64<<10 || c.State.EventReadWindowBytes > 64<<20 {
+		return fmt.Errorf("state.event_read_window_bytes 必须在 64 KiB 到 64 MiB 之间，实际 %d", c.State.EventReadWindowBytes)
+	}
+	switch c.State.SpoolSyncMode {
+	case "batched", "each":
+	default:
+		return fmt.Errorf("state.spool_sync_mode 必须是 batched 或 each，实际 %q", c.State.SpoolSyncMode)
+	}
+	if err := validateRange("state.spool_sync_interval_ms", c.State.SpoolSyncIntervalMS, 20, 5000); err != nil {
+		return err
+	}
+	if c.State.SpoolSegmentBytes < 1<<20 || c.State.SpoolSegmentBytes > 64<<20 {
+		return fmt.Errorf("state.spool_segment_bytes 必须在 1 MiB 到 64 MiB 之间，实际 %d", c.State.SpoolSegmentBytes)
+	}
+	if c.State.SpoolSegmentBytes > c.State.SpoolMaxBytes/2 {
+		return fmt.Errorf("state.spool_segment_bytes 不能超过 state.spool_max_bytes 的一半，实际 %d > %d", c.State.SpoolSegmentBytes, c.State.SpoolMaxBytes/2)
+	}
+	if err := validateRange("state.session_record_ttl_hours", c.State.SessionRecordTTLHours, 1, 168); err != nil {
+		return err
+	}
+	if err := validateRange("state.session_record_max_per_user", c.State.SessionRecordMaxPerUser, 64, 8192); err != nil {
+		return err
+	}
+	if c.State.HealthFile != "" && !filepath.IsAbs(c.State.HealthFile) {
+		return fmt.Errorf("state.health_file 必须是绝对路径或留空（留空按状态目录推导），实际 %q", c.State.HealthFile)
+	}
 	if c.Discovery.ProjectScanDepth != nil && (*c.Discovery.ProjectScanDepth < 0 || *c.Discovery.ProjectScanDepth > 8) {
 		return fmt.Errorf("discovery.project_scan_depth 必须在 0 到 8 之间（0 关闭扫描），实际 %d", *c.Discovery.ProjectScanDepth)
 	}
 	if c.Discovery.ProjectScanMaxDirs < 100 || c.Discovery.ProjectScanMaxDirs > 200000 {
 		return fmt.Errorf("discovery.project_scan_max_dirs 必须在 100 到 200000 之间，实际 %d", c.Discovery.ProjectScanMaxDirs)
 	}
-	if c.Backend.GRPCTLS.Enabled && c.Backend.GRPCTLS.CAFile != "" {
+	if !c.Backend.Offline && c.Backend.GRPCTLS.EffectiveEnabled(c.Backend.GRPCAddr) && c.Backend.GRPCTLS.CAFile != "" {
 		if _, err := os.Stat(c.Backend.GRPCTLS.CAFile); err != nil {
 			return fmt.Errorf("backend.grpc_tls.ca_file 不可读: %w", err)
 		}

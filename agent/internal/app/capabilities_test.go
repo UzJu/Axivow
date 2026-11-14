@@ -220,3 +220,24 @@ func TestToProtoCapabilitiesKeepsKnownStates(t *testing.T) {
 		}
 	}
 }
+
+func TestCapabilityFingerprintStable(t *testing.T) {
+	a := []*agentv1.AgentCapability{
+		{Capability: "b", State: agentv1.CapabilityState_CAPABILITY_STATE_SUPPORTED},
+		{Capability: "a", State: agentv1.CapabilityState_CAPABILITY_STATE_UNSUPPORTED, Reason: "x"},
+	}
+	b := []*agentv1.AgentCapability{
+		{Capability: "a", State: agentv1.CapabilityState_CAPABILITY_STATE_UNSUPPORTED, Reason: "x"},
+		{Capability: "b", State: agentv1.CapabilityState_CAPABILITY_STATE_SUPPORTED},
+	}
+	if capabilityFingerprint(a) != capabilityFingerprint(b) {
+		t.Fatal("指纹对顺序敏感")
+	}
+	changed := []*agentv1.AgentCapability{
+		{Capability: "a", State: agentv1.CapabilityState_CAPABILITY_STATE_SUPPORTED},
+		{Capability: "b", State: agentv1.CapabilityState_CAPABILITY_STATE_SUPPORTED},
+	}
+	if capabilityFingerprint(a) == capabilityFingerprint(changed) {
+		t.Fatal("能力状态变化未改变指纹")
+	}
+}

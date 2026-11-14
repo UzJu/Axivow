@@ -56,7 +56,7 @@ func TestPersistentBlockDeniesMatchingSession(t *testing.T) {
 		Reason:    "persistent_block：Kill Switch 终止后保持阻断",
 		ExpiresAt: time.Now().Add(time.Hour),
 	})
-	deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "s-1"), "inst-1")
+	deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "s-1"), "inst-1", runtime.DefaultObserveBundle())
 	if len(deny) == 0 {
 		t.Fatal("命中的会话必须被拒绝")
 	}
@@ -71,13 +71,13 @@ func TestPersistentBlockIgnoresExpiredAndOtherSessions(t *testing.T) {
 		helperBlockRecord{Product: "claude-code", TargetType: "session", SessionID: "expired", ExpiresAt: time.Now().Add(-time.Minute)},
 		helperBlockRecord{Product: "claude-code", TargetType: "session", SessionID: "other", ExpiresAt: time.Now().Add(time.Hour)},
 	)
-	if deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "expired"), "inst-1"); len(deny) != 0 {
+	if deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "expired"), "inst-1", runtime.DefaultObserveBundle()); len(deny) != 0 {
 		t.Fatalf("过期记录不应阻断: %s", deny)
 	}
-	if deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "s-1"), "inst-1"); len(deny) != 0 {
+	if deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "s-1"), "inst-1", runtime.DefaultObserveBundle()); len(deny) != 0 {
 		t.Fatalf("其他会话不应阻断: %s", deny)
 	}
-	if deny := persistentBlockDecision(opts, "codex", blockEnvelope(t, "codex", "PreToolUse", "other"), "inst-1"); len(deny) != 0 {
+	if deny := persistentBlockDecision(opts, "codex", blockEnvelope(t, "codex", "PreToolUse", "other"), "inst-1", runtime.DefaultObserveBundle()); len(deny) != 0 {
 		t.Fatalf("产品不匹配不应阻断: %s", deny)
 	}
 }
@@ -88,31 +88,31 @@ func TestPersistentBlockAgentInstanceHit(t *testing.T) {
 		Product: "codex", TargetType: "agent", AgentInstanceID: "inst-blocked",
 		ExpiresAt: time.Now().Add(time.Hour),
 	})
-	deny := persistentBlockDecision(opts, "codex", blockEnvelope(t, "codex", "PreToolUse", "any-session"), "inst-blocked")
+	deny := persistentBlockDecision(opts, "codex", blockEnvelope(t, "codex", "PreToolUse", "any-session"), "inst-blocked", runtime.DefaultObserveBundle())
 	if len(deny) == 0 || !strings.Contains(string(deny), "persistent_block") {
 		t.Fatalf("agent 实例命中必须拒绝: %s", deny)
 	}
-	if deny := persistentBlockDecision(opts, "codex", blockEnvelope(t, "codex", "PreToolUse", "any-session"), "inst-other"); len(deny) != 0 {
+	if deny := persistentBlockDecision(opts, "codex", blockEnvelope(t, "codex", "PreToolUse", "any-session"), "inst-other", runtime.DefaultObserveBundle()); len(deny) != 0 {
 		t.Fatalf("其他实例不应阻断: %s", deny)
 	}
 }
 
 func TestPersistentBlockMissingStateAllows(t *testing.T) {
 	opts, _ := blockTestOptions(t)
-	if deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "s-1"), "inst-1"); len(deny) != 0 {
+	if deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "s-1"), "inst-1", runtime.DefaultObserveBundle()); len(deny) != 0 {
 		t.Fatalf("缺失状态文件表示无阻断: %s", deny)
 	}
 }
 
-func TestPersistentBlockCorruptStateFailsClosed(t *testing.T) {
+func TestPersistentBlockCorruptStateFollowsFailureMatrix(t *testing.T) {
 	opts, dir := blockTestOptions(t)
 	path := filepath.Join(dir, persistentBlockFileName)
 	if err := os.WriteFile(path, []byte("{not-json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "s-1"), "inst-1")
-	if len(deny) == 0 || !strings.Contains(string(deny), "persistent_block") {
-		t.Fatalf("损坏状态必须 fail-closed: %s", deny)
+	// observe：无法确认阻断时放行并记录缺口，绝不伪装成拒绝。
+	if deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "s-1"), "inst-1", runtime.DefaultObserveBundle()); len(deny) != 0 {
+		t.Fatalf("observe 下损坏状态不得拒绝: %s", deny)
 	}
 	events, _, err := runtime.ReadEventRecords(opts.SpoolPath, 0)
 	if err != nil {
@@ -127,9 +127,17 @@ func TestPersistentBlockCorruptStateFailsClosed(t *testing.T) {
 	if !found {
 		t.Fatalf("必须记录覆盖缺口 %s: %+v", persistentBlockGapState, events)
 	}
+
+	// block + 显式 fail_closed：才允许拒绝。
+	opts.FailClosed = map[adapter.ProductID]bool{"claude-code": true}
+	blockPolicy := runtime.PolicyBundle{Runtime: runtime.Policy{Mode: runtime.ModeBlock, Status: runtime.PolicyStatusActive}}
+	deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "s-1"), "inst-1", blockPolicy)
+	if len(deny) == 0 || !strings.Contains(string(deny), "persistent_block") {
+		t.Fatalf("显式 fail_closed 下损坏状态必须拒绝: %s", deny)
+	}
 }
 
-func TestPersistentBlockUnreadableStateFailsClosed(t *testing.T) {
+func TestPersistentBlockUnreadableStateFollowsFailureMatrix(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root 忽略文件权限，无法构造不可读状态")
 	}
@@ -139,9 +147,13 @@ func TestPersistentBlockUnreadableStateFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chmod(path, 0o644)
-	deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "s-1"), "inst-1")
-	if len(deny) == 0 {
-		t.Fatal("不可读状态必须 fail-closed")
+	if deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "s-1"), "inst-1", runtime.DefaultObserveBundle()); len(deny) != 0 {
+		t.Fatalf("observe 下不可读状态不得拒绝: %s", deny)
+	}
+	opts.FailClosed = map[adapter.ProductID]bool{"claude-code": true}
+	blockPolicy := runtime.PolicyBundle{Runtime: runtime.Policy{Mode: runtime.ModeBlock, Status: runtime.PolicyStatusActive}}
+	if deny := persistentBlockDecision(opts, "claude-code", blockEnvelope(t, "claude-code", "PreToolUse", "s-1"), "inst-1", blockPolicy); len(deny) == 0 {
+		t.Fatal("显式 fail_closed 下不可读状态必须拒绝")
 	}
 }
 

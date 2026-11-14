@@ -68,10 +68,10 @@ func persistentBlockStatePath(opts Options) string {
 
 // persistentBlockDecision returns native deny bytes when the current sync hook
 // targets a persistently blocked session or agent instance. A missing state
-// file yields nil. An unreadable or corrupt file fails closed: the request is
-// denied and a coverage gap is recorded so the denial is not mistaken for a
-// policy verdict.
-func persistentBlockDecision(opts Options, product adapter.ProductID, envelope Envelope, instanceID string) []byte {
+// file yields nil. An unreadable or corrupt file follows D1=C: observe/offline/
+// no-explicit-fail_closed allow with a coverage gap; only explicit fail_closed
+// denies. A real block record always denies.
+func persistentBlockDecision(opts Options, product adapter.ProductID, envelope Envelope, instanceID string, policy runtime.PolicyBundle) []byte {
 	path := persistentBlockStatePath(opts)
 	if path == "" {
 		return nil
@@ -82,14 +82,20 @@ func persistentBlockDecision(opts Options, product adapter.ProductID, envelope E
 			return nil
 		}
 		recordPersistentBlockGap(opts, product, instanceID, persistentBlockGapState,
-			"持久阻断状态不可读，本次同步动作按 fail-closed 拒绝")
-		return persistentBlockDeny(product, envelope, "state unavailable (fail closed)")
+			"持久阻断状态不可读，未确认是否有阻断")
+		if persistentStateFailureDenies(opts, product, policy) {
+			return persistentBlockDeny(product, envelope, "state unavailable (fail closed)")
+		}
+		return nil
 	}
 	var file helperBlockFile
 	if err := json.Unmarshal(data, &file); err != nil {
 		recordPersistentBlockGap(opts, product, instanceID, persistentBlockGapState,
-			"持久阻断状态损坏，本次同步动作按 fail-closed 拒绝")
-		return persistentBlockDeny(product, envelope, "state corrupt (fail closed)")
+			"持久阻断状态损坏，未确认是否有阻断")
+		if persistentStateFailureDenies(opts, product, policy) {
+			return persistentBlockDeny(product, envelope, "state corrupt (fail closed)")
+		}
+		return nil
 	}
 	now := time.Now()
 	for _, rec := range file.Blocks {
@@ -109,6 +115,15 @@ func persistentBlockDecision(opts Options, product adapter.ProductID, envelope E
 		return persistentBlockDeny(product, envelope, reason)
 	}
 	return nil
+}
+
+// persistentStateFailureDenies applies the D1=C matrix to an unreadable or
+// corrupt block projection: only enforce + explicit fail_closed may deny.
+func persistentStateFailureDenies(opts Options, product adapter.ProductID, policy runtime.PolicyBundle) bool {
+	if PolicyObserve(policy) || opts.Offline {
+		return false
+	}
+	return opts.FailClosed != nil && opts.FailClosed[product]
 }
 
 // persistentBlockMatches reports whether one record applies to this request.
@@ -152,7 +167,7 @@ func recordPersistentBlockGap(opts Options, product adapter.ProductID, instanceI
 	if opts.SpoolPath == "" || reason == "" {
 		return
 	}
-	_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, reason, detail)
+	recordDegradedGap(opts, product, "", "", instanceID, reason, detail)
 }
 
 // checkPersistentBlockStateAtStartup verifies the block projection is readable

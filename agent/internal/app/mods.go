@@ -15,6 +15,7 @@ import (
 // spool → gRPC path as Settings Hooks. Unknown envelope fields stay in the
 // scrubbed raw payload; the on-disk EventRecord schema is unchanged.
 func (a *App) ingestModsEvent(name string, payload []byte) {
+	started := time.Now()
 	parsed := modsbridge.ParseEvent(name, payload)
 	fields := parsed.Envelope
 	if fields == nil {
@@ -40,9 +41,12 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 	}
 	// DLP 识别规则跟随当前平台策略；策略缓存不存在时回退内置默认规则。
 	// detector 在启动或 applyPolicy 时缓存，Mods 高频事件不逐条读盘。
+	// fields 与 raw 共享一份 ScanMemo：内容重叠的字符串只扫描一次，二者合计
+	// 受同一扫描预算约束；同步策略决定仍只使用脱敏后的字段。
 	detectorSet := a.modsDetectorSet()
-	dlp := agentruntime.ScrubFieldsWith(detectorSet, fields)
-	scrubbedRaw, _, ok := agentruntime.ScrubJSONWith(detectorSet, payload)
+	memo := agentruntime.NewScanMemo()
+	dlp := agentruntime.ScrubFieldsWithMemo(detectorSet, memo, fields)
+	scrubbedRaw, _, ok := agentruntime.ScrubJSONWithMemo(detectorSet, memo, payload)
 	coverage := append([]agentruntime.FieldCoverage{}, dlp.Coverage...)
 	if !ok {
 		scrubbedRaw = nil
@@ -117,6 +121,12 @@ func (a *App) ingestModsEvent(name string, payload []byte) {
 	}
 	if err := agentruntime.AppendEventRecord(a.config.EventSpoolPath(), rec); err != nil {
 		a.logger.Warn("写入 Mods 事件失败", "event", name, "error", err)
+	}
+	// 单 worker 顺序消费：事件耗时直接决定队列深度，超过 100ms 记录告警供
+	// 运维判断是否需要扩容（升级路径见 W3 计划设计 e）。
+	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
+		a.logger.Warn("Mods 事件处理耗时偏高", "event", name,
+			"elapsed_ms", elapsed.Milliseconds(), "payload_bytes", len(payload))
 	}
 }
 

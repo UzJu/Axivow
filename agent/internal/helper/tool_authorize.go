@@ -52,7 +52,8 @@ var toolAuthorizationEvents = map[string]bool{
 }
 
 // builtinReadOnlyTools 是授权不可用时唯一允许继续的显式只读白名单。它必须
-// 与 Backend ToolGrant 的内置只读集合保持一致；不得按前缀或产品默认值扩展。
+// 与 Backend ToolGrant 的内置只读集合保持一致；不得按前缀、MCP basename 或
+// 产品默认值扩展。未知 MCP 工具一律按高风险处理。
 var builtinReadOnlyTools = map[string]bool{
 	"read":         true,
 	"glob":         true,
@@ -63,44 +64,44 @@ var builtinReadOnlyTools = map[string]bool{
 	"notebookread": true,
 }
 
-// builtinReadOnlyMCPTools 是 MCP 工具 basename 的只读白名单，用于动作分类和
-// 授权不可用时的放行判定。必须与 Backend 的 builtinSafeReadOnlyMCPTools 保持
-// 一致；未列出的 MCP 工具一律按高风险处理。
-var builtinReadOnlyMCPTools = map[string]bool{
-	"read":         true,
-	"read_file":    true,
-	"readfile":     true,
-	"read_text":    true,
-	"get":          true,
-	"get_file":     true,
-	"getfile":      true,
-	"list":         true,
-	"list_files":   true,
-	"listfiles":    true,
-	"ls":           true,
-	"glob":         true,
-	"grep":         true,
-	"search":       true,
-	"search_code":  true,
-	"search_files": true,
-	"find":         true,
-	"view":         true,
-	"query":        true,
-	"lookup":       true,
-	"describe":     true,
-	"stat":         true,
-}
-
 // toolAuthorizeSync applies ToolGrant authorization to one synchronous tool
 // action before AI judgment. It returns native deny bytes, or nil when the
 // action may continue to the contextual judgment path. detectors is the
 // platform sensitive-data detector set, the same set used by event DLP; it is
 // only used to label data_classes, never to send values.
+//
+// The exported behavior keeps the legacy helper-local budget so existing
+// callers and tests are unchanged; the server passes the request-derived budget
+// through toolAuthorizeSyncBudget.
 func toolAuthorizeSync(ctx context.Context, opts Options, detectors runtime.DetectorSet, product adapter.ProductID, envelope Envelope, raw map[string]any, instanceID string) []byte {
-	return toolAuthorizeSyncWithTimeout(ctx, opts, detectors, product, envelope, raw, instanceID, toolAuthorizeTimeout)
+	return toolAuthorizeSyncBudget(ctx, opts, detectors, product, envelope, raw, instanceID, BudgetFromWaitMS(defaultWaitMS), runtime.DefaultObserveBundle(), "")
 }
 
+// toolAuthorizeSyncWithTimeout keeps the explicit-timeout form used by unit
+// tests. The timeout maps onto the authorization segment of a synthetic budget.
 func toolAuthorizeSyncWithTimeout(ctx context.Context, opts Options, detectors runtime.DetectorSet, product adapter.ProductID, envelope Envelope, raw map[string]any, instanceID string, timeout time.Duration) []byte {
+	return toolAuthorizeSyncDecision(ctx, opts, detectors, product, envelope, raw, instanceID, timeout, runtime.DefaultObserveBundle(), "")
+}
+
+// toolAuthorizeSyncDecision is the testable form with an explicit policy and
+// target event id. Authorization failures always follow the D1=C matrix.
+func toolAuthorizeSyncDecision(ctx context.Context, opts Options, detectors runtime.DetectorSet, product adapter.ProductID, envelope Envelope, raw map[string]any, instanceID string, timeout time.Duration, policy runtime.PolicyBundle, targetEventID string) []byte {
+	ms := int(timeout / time.Millisecond)
+	if ms <= 0 {
+		ms = int(toolAuthorizeTimeout / time.Millisecond)
+	}
+	return toolAuthorizeSyncBudget(ctx, opts, detectors, product, envelope, raw, instanceID,
+		Budget{ClientMS: MaxWaitMS, WaitMS: MaxWaitMS, AuthMS: ms, JudgeMS: minJudgeMS, ObserveMS: defaultObserveMS}, policy, targetEventID)
+}
+
+// toolAuthorizeSyncBudget is the budget-aware authorization entry point. The
+// authorization call is bounded by Budget.AuthMS so it always stays inside the
+// caller's remaining deadline.
+func toolAuthorizeSyncBudget(ctx context.Context, opts Options, detectors runtime.DetectorSet, product adapter.ProductID, envelope Envelope, raw map[string]any, instanceID string, budget Budget, policy runtime.PolicyBundle, targetEventID string) []byte {
+	timeout := budget.AuthDuration()
+	if timeout <= 0 {
+		timeout = toolAuthorizeTimeout
+	}
 	if len(raw) == 0 || envelope.CoverageGap != "" {
 		return nil
 	}
@@ -114,13 +115,26 @@ func toolAuthorizeSyncWithTimeout(ctx context.Context, opts Options, detectors r
 	}
 	toolName = normalizeMCPToolName(raw, input, toolName)
 	action := classifyToolAction(toolName)
-	resourceJSON, classification := toolResourceJSON(input, detectors)
-	if !classification.Classified {
-		recordToolAuthGap(opts, product, envelope.EventName, instanceID, toolAuthGapDataClassification,
-			"敏感数据分类不可用（策略未启用 DLP 规则），本次授权未携带 data_classes；后端敏感数据策略无法据此判定")
-	} else if !classification.Complete {
-		recordToolAuthGap(opts, product, envelope.EventName, instanceID, toolAuthGapDataClassificationTruncated,
-			"工具输入文本超出分类检查上限，data_classes 可能不完整")
+	classification := classifyToolDataClasses(input, detectors)
+	coverage := envelopeCoverage(envelope, classification)
+	resourceJSON := marshalToolResource(input, classification, coverage)
+	if envelope.Truncated {
+		recordToolAuthGap(opts, product, envelope.EventName, envelope.SessionID, instanceID, "input_truncated",
+			"上游信封已截断，工具输入未完整传入，本次分类可能不完整")
+	}
+	switch classification.Coverage {
+	case "not_collected":
+		recordToolAuthGap(opts, product, envelope.EventName, envelope.SessionID, instanceID, toolAuthGapDataClassification,
+			"敏感数据分类不可用（策略未启用 DLP 规则或预算耗尽），本次授权未携带完整 data_classes；后端敏感数据策略无法据此判定")
+	case "truncated":
+		recordToolAuthGap(opts, product, envelope.EventName, envelope.SessionID, instanceID, toolAuthGapDataClassificationTruncated,
+			"工具输入文本超出分类检查上限或预算，data_classes 可能不完整")
+	}
+	failure := FailurePolicy{
+		Observe:    PolicyObserve(policy),
+		FailClosed: opts.FailClosed != nil && opts.FailClosed[product],
+		Offline:    opts.Offline,
+		SyncEvent:  runtime.IsSynchronousEvent(string(product), envelope.EventName),
 	}
 	resp, err := judgebridge.Authorize(ctx, judgebridge.StatePath(opts.Home), judgebridge.AuthorizeRequest{
 		Product:         string(product),
@@ -131,12 +145,8 @@ func toolAuthorizeSyncWithTimeout(ctx context.Context, opts Options, detectors r
 		ResourceJSON:    resourceJSON,
 	}, timeout)
 	if err != nil {
-		recordToolAuthGap(opts, product, envelope.EventName, instanceID, toolAuthGapUnavailable,
-			"工具授权不可用，事件 "+envelope.EventName+" 未取得后端判定；内置只读工具已放行，其余工具已拒绝")
-		if isBuiltinReadOnlyTool(toolName) {
-			return nil
-		}
-		return judgeDenyFor(product, envelope.EventName, "tool authorization unavailable (fail closed)")
+		return applyAuthorizationFailure(opts, product, envelope, instanceID, toolName, coverage, targetEventID,
+			FailureAuthorizeTimeout, failure)
 	}
 	switch strings.ToLower(strings.TrimSpace(resp.Effect)) {
 	case "allow":
@@ -146,12 +156,14 @@ func toolAuthorizeSyncWithTimeout(ctx context.Context, opts Options, detectors r
 		if code := strings.TrimSpace(resp.ReasonCode); code != "" {
 			reason += ": " + code
 		}
+		recordToolAuthDeny(opts, product, envelope, instanceID, reason, FailureAuthorizeDenied, coverage, targetEventID)
 		return judgeDenyFor(product, envelope.EventName, reason)
 	case "require_approval":
 		// Backend 只在确实创建/复用真实审批请求时返回 request id。没有 id
 		// 时不能 ask，也不能把 require_approval 静默降级为 allow。
 		requestID := strings.TrimSpace(resp.ApprovalRequestID)
 		if requestID == "" {
+			recordToolAuthDeny(opts, product, envelope, instanceID, toolAuthReasonApprovalRequired, FailureAuthorizeDenied, coverage, targetEventID)
 			return judgeDenyFor(product, envelope.EventName, toolAuthReasonApprovalRequired)
 		}
 		reason := toolAuthReasonApprovalRequired + " (approval_request_id=" + requestID +
@@ -160,22 +172,79 @@ func toolAuthorizeSyncWithTimeout(ctx context.Context, opts Options, detectors r
 		// when the local user allows, which would bypass the Backend grant. The
 		// action must stay denied until the console approval creates a grant and
 		// the client retries.
+		recordToolAuthDeny(opts, product, envelope, instanceID, reason, FailureAuthorizeDenied, coverage, targetEventID)
 		return judgeDenyFor(product, envelope.EventName, reason)
 	default:
-		recordToolAuthGap(opts, product, envelope.EventName, instanceID, toolAuthGapInvalidResponse,
-			"工具授权返回未知 effect，事件 "+envelope.EventName+" 已按 fail-closed 处理")
-		if isBuiltinReadOnlyTool(toolName) {
-			return nil
-		}
-		return judgeDenyFor(product, envelope.EventName, "tool authorization invalid response (fail closed)")
+		return applyAuthorizationFailure(opts, product, envelope, instanceID, toolName, coverage, targetEventID,
+			FailureAuthorizeInvalidResponse, failure)
 	}
 }
 
-func recordToolAuthGap(opts Options, product adapter.ProductID, eventName, instanceID, reason, detail string) {
-	if opts.SpoolPath == "" {
-		return
+// applyAuthorizationFailure applies D1=C to a failed or unparseable
+// authorization response. Observe/offline/no-explicit-fail_closed allow with a
+// gap; only enforce + explicit fail_closed + verified control point deny.
+func applyAuthorizationFailure(opts Options, product adapter.ProductID, envelope Envelope, instanceID, toolName, coverage, targetEventID string, trigger FailureTrigger, failure FailurePolicy) []byte {
+	outcome := DecideFailure(trigger, failure)
+	if isBuiltinReadOnlyTool(toolName) {
+		recordToolAuthGap(opts, product, envelope.EventName, envelope.SessionID, instanceID,
+			trigger.String()+"_read_only_allowed", "内置只读工具在授权失败时放行，未取得后端判定")
+		return nil
 	}
-	_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, reason, detail)
+	if outcome.Deny {
+		recordToolAuthDeny(opts, product, envelope, instanceID, outcome.Reason, trigger, coverage, targetEventID)
+		return judgeDenyFor(product, envelope.EventName, outcome.Reason)
+	}
+	if outcome.GapReason != "" {
+		recordToolAuthGap(opts, product, envelope.EventName, envelope.SessionID, instanceID,
+			outcome.GapReason, outcome.Detail)
+	}
+	return nil
+}
+
+// recordToolAuthDeny 写入一次工具授权拒绝决策，去重由 audit.go 负责。
+func recordToolAuthDeny(opts Options, product adapter.ProductID, envelope Envelope, instanceID, reason string, trigger FailureTrigger, coverage, targetEventID string) {
+	audit := DecisionAudit{
+		Product:             product,
+		EventName:           envelope.EventName,
+		SessionID:           envelope.SessionID,
+		InstanceID:          instanceID,
+		Reason:              reason,
+		Trigger:             trigger,
+		DataClassesCoverage: coverage,
+		TargetEventID:       targetEventID,
+	}
+	var target []byte
+	if targetEventID == "" {
+		if len(envelope.Raw) > 0 {
+			if data, err := json.Marshal(envelope.Raw); err == nil {
+				target = data
+			}
+		}
+		if len(target) == 0 {
+			target = []byte(string(product) + "|" + envelope.SessionID + "|" + envelope.EventName + "|" + reason)
+		}
+	}
+	recordDenyDecision(opts, audit, target)
+}
+
+func recordToolAuthGap(opts Options, product adapter.ProductID, eventName, sessionID, instanceID, reason, detail string) {
+	recordDegradedGap(opts, product, eventName, sessionID, instanceID, reason, detail)
+}
+
+// envelopeCoverage 描述本次工具输入分类覆盖了多少内容。上游截断、DLP 单字段/
+// 总预算截断或未扫描都不得声称 full。
+func envelopeCoverage(envelope Envelope, classification toolDataClassResult) string {
+	if envelope.Truncated {
+		return "truncated"
+	}
+	switch classification.Coverage {
+	case "not_collected", "truncated":
+		return classification.Coverage
+	}
+	if classification.Classified && !classification.Complete {
+		return "truncated"
+	}
+	return "full"
 }
 
 // classifyToolAction maps a product tool name to the generic ToolGrant action.
@@ -202,16 +271,15 @@ func classifyToolAction(toolName string) string {
 	}
 }
 
-// isBuiltinReadOnlyTool reports whether a tool is on the explicit read-only
-// whitelist, including MCP tools identified by their basename.
+// isBuiltinReadOnlyTool reports whether a tool is on the explicit built-in
+// read-only whitelist. MCP tool names are never classified as read-only: an
+// unknown MCP tool may be destructive, so a fail_closed deployment must not
+// allow it on the strength of its basename.
 func isBuiltinReadOnlyTool(toolName string) bool {
-	if builtinReadOnlyTools[strings.ToLower(strings.TrimSpace(toolName))] {
-		return true
+	if _, _, ok := splitMCPToolName(toolName); ok {
+		return false
 	}
-	if _, tool, ok := splitMCPToolName(toolName); ok {
-		return builtinReadOnlyMCPTools[strings.ToLower(tool)]
-	}
-	return false
+	return builtinReadOnlyTools[strings.ToLower(strings.TrimSpace(toolName))]
 }
 
 // normalizeMCPToolName converts product MCP identifiers to the canonical
@@ -379,12 +447,21 @@ type toolResource struct {
 	Paths       []string `json:"paths,omitempty"`
 	Hosts       []string `json:"hosts,omitempty"`
 	DataClasses []string `json:"data_classes,omitempty"`
+	// DataClassesCoverage 表示本次分类覆盖了多少输入：full 或 truncated。
+	// 截断时绝不声称已检查全部内容。
+	DataClassesCoverage string `json:"data_classes_coverage,omitempty"`
 }
 
 // toolResourceJSON builds resource_json and reports whether sensitive-data
 // classification ran and whether it inspected every text value.
 func toolResourceJSON(input map[string]any, detectors runtime.DetectorSet) (string, toolDataClassResult) {
 	classification := classifyToolDataClasses(input, detectors)
+	return marshalToolResource(input, classification, envelopeCoverage(Envelope{}, classification)), classification
+}
+
+// marshalToolResource serializes the identifier-only resource_json. coverage is
+// "full" or "truncated"; a truncated classification is never reported as full.
+func marshalToolResource(input map[string]any, classification toolDataClassResult, coverage string) string {
 	resource := toolResource{
 		Paths: extractPathValues(input),
 		Hosts: extractHostValues(input),
@@ -392,11 +469,14 @@ func toolResourceJSON(input map[string]any, detectors runtime.DetectorSet) (stri
 	if classification.Classified {
 		resource.DataClasses = dataClassLabels(classification.Hints)
 	}
+	if coverage != "" && coverage != "full" {
+		resource.DataClassesCoverage = coverage
+	}
 	data, err := json.Marshal(resource)
 	if err != nil {
-		return "{}", classification
+		return "{}"
 	}
-	return string(data), classification
+	return string(data)
 }
 
 func extractPathValues(input map[string]any) []string {

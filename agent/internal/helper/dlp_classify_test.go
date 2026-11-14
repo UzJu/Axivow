@@ -2,6 +2,7 @@ package helper
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -148,4 +149,45 @@ func containsString(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// 单值超过 DLP 单字段上限时不得声称 full；尾部密钥可能未被扫描。
+func TestClassifyMarksTruncatedSingleValue(t *testing.T) {
+	filler := strings.Repeat("a", 70<<10)
+	input := map[string]any{"command": filler + " GITHUB_TOKEN=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
+	result := classifyToolDataClasses(input, runtime.DefaultDetectorSet())
+	if !result.Classified {
+		t.Fatal("规则可用时必须执行分类")
+	}
+	if result.Coverage != "truncated" || result.Complete {
+		t.Fatalf("70KiB 单值必须标记 truncated: %+v", result)
+	}
+	resource := marshalToolResource(input, result, envelopeCoverage(Envelope{}, result))
+	if !strings.Contains(resource, `"data_classes_coverage":"truncated"`) {
+		t.Fatalf("resource_json 必须声明 truncated: %s", resource)
+	}
+}
+
+// 总量超过 DLP 总预算时，未扫描的值不得被当作“已检查干净”。
+func TestClassifyMarksTotalBudgetNotCollected(t *testing.T) {
+	input := map[string]any{}
+	for i := 0; i < 12; i++ {
+		input[fmt.Sprintf("v%02d", i)] = strings.Repeat("b", 50<<10)
+	}
+	result := classifyToolDataClasses(input, runtime.DefaultDetectorSet())
+	if result.Coverage != "not_collected" || result.Complete {
+		t.Fatalf("总预算耗尽必须标记 not_collected: %+v", result)
+	}
+	resource := marshalToolResource(input, result, envelopeCoverage(Envelope{}, result))
+	if !strings.Contains(resource, `"data_classes_coverage":"not_collected"`) {
+		t.Fatalf("resource_json 必须声明 not_collected: %s", resource)
+	}
+}
+
+// 没有 DLP 规则时分类未执行，必须是 not_collected 而不是 full。
+func TestClassifyWithoutDetectorsIsNotCollected(t *testing.T) {
+	result := classifyToolDataClasses(map[string]any{"command": "echo hi"}, runtime.DetectorSet{})
+	if result.Classified || result.Coverage != "not_collected" {
+		t.Fatalf("未分类必须为 not_collected: %+v", result)
+	}
 }

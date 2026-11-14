@@ -172,15 +172,44 @@ function serializeEnvelope(envelope) {
   return JSON.stringify(compactEnvelope(envelope, body.length));
 }
 
+// requestIDFor 生成一次请求的稳定标识，让 helper 对同一请求只处置一次。
+// 三个字段都为空时返回空串，绝不退化成「所有请求同一个 id」。
+function requestIDFor(envelope) {
+  const session = text(envelope && envelope.session_id);
+  const call = text(envelope && envelope.call_id);
+  const observedAt = text(envelope && envelope.observed_at);
+  const event = text(envelope && envelope.event);
+  if (session === "" && call === "" && observedAt === "") return "";
+  return [session, event, call || observedAt].join(":");
+}
+
+// budgetHeaderMS 从客户端 Hook 超时推导探针预算（x-axivow-budget-ms）。
+// Wait 必须严格小于客户端超时，helper 才能先于客户端返回决策。
+function budgetHeaderMS(clientTimeoutMs) {
+  const t = Number(clientTimeoutMs);
+  if (!Number.isFinite(t) || t <= 0) return 0;
+  const reserve = Math.max(50, Math.min(200, Math.floor(t / 10)));
+  let ms = Math.floor(t) - reserve;
+  if (ms < 170) ms = 170;
+  if (ms >= t) ms = Math.floor(t) - 1;
+  if (ms < 1) return 0;
+  return Math.min(15000, ms);
+}
+
 // sendHookRequest 向 helper 发送一个信封；调用方负责超时与重试。
 function sendHookRequest(state, envelope, signal) {
+  const headers = {
+    "content-type": "application/json",
+    "x-axivow-capability": state.capability,
+    "x-axivow-agent-product": PRODUCT,
+  };
+  const requestID = requestIDFor(envelope);
+  if (requestID !== "") headers["x-axivow-request-id"] = requestID;
+  const budgetMS = budgetHeaderMS(HOOK_TIMEOUT_MS);
+  if (budgetMS > 0) headers["x-axivow-budget-ms"] = String(budgetMS);
   return fetch(state.url + "/v1/hook", {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-axivow-capability": state.capability,
-      "x-axivow-agent-product": PRODUCT,
-    },
+    headers,
     body: serializeEnvelope(envelope),
     signal,
   });
@@ -314,7 +343,7 @@ function fallbackCli(envelope, timeoutMs) {
       finish(null, true);
     }, timeoutMs);
     try {
-      child = spawn(EXE_PATH, ["hook", "--agent", PRODUCT, "--event", envelope.event, "--config", CONFIG_PATH], {
+      child = spawn(EXE_PATH, ["hook", "--agent", PRODUCT, "--event", envelope.event, "--config", CONFIG_PATH, "--no-helper"], {
         stdio: ["pipe", "pipe", "ignore"],
       });
     } catch {

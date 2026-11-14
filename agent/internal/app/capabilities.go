@@ -1,8 +1,10 @@
 package app
 
 import (
+	"crypto/sha256"
 	"fmt"
 	goruntime "runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/platform"
+	"github.com/UzJu/Axivow/agent/internal/transport"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
 
@@ -111,6 +114,7 @@ func (a *App) coreCapabilities() []adapter.Capability {
 		})
 	}
 	caps = append(caps, coreActionCapabilities(goruntime.GOOS, facts)...)
+	caps = append(caps, a.modelEgressCapability())
 	return caps
 }
 
@@ -247,4 +251,38 @@ func toProtoCapabilities(productID, adapterVersion string, caps []adapter.Capabi
 		})
 	}
 	return out
+}
+
+// capabilityFingerprint is a stable hash over the capability report, so a
+// mid-stream resend only happens when capabilities actually changed. The
+// entries are sorted so adapter/iteration order never causes a false change.
+func capabilityFingerprint(caps []*agentv1.AgentCapability) string {
+	entries := make([]string, 0, len(caps))
+	for _, cap := range caps {
+		entries = append(entries, fmt.Sprintf("%s|%d|%s", cap.GetCapability(), cap.GetState(), cap.GetReason()))
+	}
+	sort.Strings(entries)
+	sum := sha256.Sum256([]byte(strings.Join(entries, "\n")))
+	return fmt.Sprintf("%x", sum)
+}
+
+// reportCapabilities re-probes capabilities and reports them only when the
+// fingerprint changed since the last report (first call always reports).
+func (a *App) reportCapabilities(client *transport.Client) {
+	if client == nil {
+		return
+	}
+	caps := a.aggregateCapabilities(a.capabilityHome())
+	sig := capabilityFingerprint(caps)
+	a.capMu.Lock()
+	changed := sig != a.capSig
+	if changed {
+		a.capSig = sig
+	}
+	a.capMu.Unlock()
+	if !changed {
+		return
+	}
+	client.SetCapabilities(caps)
+	client.SendCapabilities(caps)
 }

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/types/known/structpb"
@@ -18,7 +19,7 @@ import (
 // startCollectors wires the OS probe into the same event pipeline as Hooks.
 // Sampling intervals come from bounded YAML values; the probe never blocks the
 // event path when its buffer is full.
-func (a *App) startCollectors(ctx context.Context, client *transport.Client) {
+func (a *App) startCollectors(ctx context.Context, client *transport.Client, bg *sync.WaitGroup) {
 	roots := a.probeRoots()
 	if len(roots) == 0 {
 		a.logger.Info("没有可观察的 AI 产品配置目录，OS 文件探针不启动")
@@ -47,7 +48,9 @@ func (a *App) startCollectors(ctx context.Context, client *transport.Client) {
 		}
 		return
 	}
+	bg.Add(1)
 	go func() {
+		defer bg.Done()
 		<-ctx.Done()
 		_ = closer.Close()
 	}()

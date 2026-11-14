@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/UzJu/Axivow/agent/internal/platform"
 )
 
 // 身份材料文件名。令牌只写入受控文件（0600），不进入 YAML、日志、事件或命令行参数。
@@ -57,6 +59,11 @@ func EnsureInstallationID(dir string) (string, error) {
 func StoreIdentity(dir string, id Identity) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
+	}
+	// Windows 上没有 0600 语义；身份目录默认继承 ProgramData 的
+	// BUILTIN\Users 读取权限，必须在写入令牌前显式收紧。
+	if err := platform.SecurePrivateDir(dir); err != nil {
+		return fmt.Errorf("收紧身份目录权限: %w", err)
 	}
 	if err := writeFileAtomic(filepath.Join(dir, AgentTokenFile), []byte(id.AgentToken), 0o600); err != nil {
 		return err

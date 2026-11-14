@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -170,7 +171,19 @@ func Evaluate(statePath string, product adapter.ProductID, payload []byte, timeo
 	if err != nil {
 		return nil, err
 	}
-	return postHelper(state, "/v1/hook", product, payload, timeout)
+	return postHelper(state, "/v1/hook", product, payload, timeout, int(timeout/time.Millisecond))
+}
+
+// EvaluateBudget sends one hook payload with an explicit budget. The HTTP
+// timeout is slightly larger than the helper's deadline so the helper's own
+// decision wins over a transport timeout, while WaitMS is forwarded as
+// x-axivow-budget-ms so the helper bounds authorization/judgment inside it.
+func EvaluateBudget(statePath string, product adapter.ProductID, payload []byte, b Budget) ([]byte, error) {
+	state, err := readyState(statePath)
+	if err != nil {
+		return nil, err
+	}
+	return postHelper(state, "/v1/hook", product, payload, b.WaitDuration()+25*time.Millisecond, b.WaitMS)
 }
 
 // ErrInvalidBatchPayload reports a client-side envelope error: at least one
@@ -206,7 +219,7 @@ func PostEvents(statePath string, product adapter.ProductID, payloads [][]byte, 
 	if err != nil {
 		return BatchResponse{}, err
 	}
-	data, err := postHelper(state, "/v1/events", product, body, timeout)
+	data, err := postHelper(state, "/v1/events", product, body, timeout, 0)
 	if err != nil {
 		return BatchResponse{}, err
 	}
@@ -231,8 +244,10 @@ func readyState(statePath string) (State, error) {
 }
 
 // postHelper sends one authenticated POST to the helper and returns the body
-// for a 200 response. Any other status is an explicit rejection.
-func postHelper(state State, path string, product adapter.ProductID, payload []byte, timeout time.Duration) ([]byte, error) {
+// for a 200 response. Any other status is an explicit rejection. budgetMS > 0
+// forwards the caller's WaitMS so the helper can bound its own synchronous
+// calls inside the same window.
+func postHelper(state State, path string, product adapter.ProductID, payload []byte, timeout time.Duration, budgetMS int) ([]byte, error) {
 	client := &http.Client{Timeout: timeout}
 	req, err := http.NewRequest(http.MethodPost, state.URL+path, bytes.NewReader(payload))
 	if err != nil {
@@ -242,6 +257,9 @@ func postHelper(state State, path string, product adapter.ProductID, payload []b
 	req.Header.Set("x-axivow-capability", state.Capability)
 	if product != "" {
 		req.Header.Set("x-axivow-agent-product", string(product))
+	}
+	if budgetMS > 0 {
+		req.Header.Set("x-axivow-budget-ms", strconv.Itoa(budgetMS))
 	}
 	resp, err := client.Do(req)
 	if err != nil {

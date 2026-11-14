@@ -233,9 +233,9 @@ function callApi(fn) {
 // HOME/USERPROFILE 与 Go Hook 侧 os.UserHomeDir 的取值来源一致（Unix 读取
 // HOME，Windows 读取 USERPROFILE），保证同一 native session 的两条路径得到
 // 同一 home 与实例 ID。变量名必须是字面量：官方运行时按模块源码校验
-// $.env 读取的名称。
+// $.env 读取的名称。官方 runtime 只允许 $ 在调用点以 $.noun.event(...) 出现，
+// 不能把 $ 放进逻辑表达式或任何值位置；能力差异由调用自身抛错后按 null 处理。
 async function readUserHome($) {
-  if (!($ && typeof $.env === 'object' && typeof $.env.get === 'function')) return null;
   try {
     const home = await callApi(() => $.env.get("HOME"));
     if (isNonEmptyString(home)) return home.trim();
@@ -248,12 +248,10 @@ async function readUserHome($) {
 }
 
 // 官方 Mods API 没有 uid 接口。CLI 表面可用 $.process.run 以会话用户身份
-// 尽力取得真实 uid；Desktop/VS Code 表面没有 process API，此时返回 null，
-// 由桥接按 home 属主推导。失败只意味着缺少该字段，不是身份未知的替代品。
+// 尽力取得真实 uid；Desktop/VS Code 表面没有 process API，此时调用抛错并
+// 返回 null，由桥接按 home 属主推导。失败只意味着缺少该字段，不是身份未知
+// 的替代品。不能先用 typeof $.process 做能力探测：$ 不允许出现在值位置。
 async function readUserID($) {
-  if (!($ && typeof $.process === 'object' && $.process && typeof $.process.run === 'function')) {
-    return null;
-  }
   try {
     const result = await callApi(() => $.process.run(["id", "-u"], { timeoutMs: 3000 }));
     if (result && result.exitCode === 0 && typeof result.stdout === 'string') {

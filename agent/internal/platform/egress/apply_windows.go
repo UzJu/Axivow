@@ -28,6 +28,12 @@ func Apply(ctx context.Context, plan Plan) (Result, error) {
 	}
 	rules := make([]windows.EgressRule, 0, len(plan.Rules))
 	for _, rule := range plan.Rules {
+		// Windows Firewall rejects loopback IPv6 addresses and does not filter
+		// loopback traffic at all, so the synthetic loopback allow rules are
+		// unnecessary here and would make the whole apply fail.
+		if rule.Comment == LoopbackComment {
+			continue
+		}
 		item := windows.EgressRule{
 			Port:     rule.Port,
 			Protocol: string(rule.Protocol),

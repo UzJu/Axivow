@@ -12,6 +12,8 @@ import (
 	"time"
 
 	pluginasset "github.com/UzJu/Axivow/agent/plugins/openclaw"
+
+	"github.com/UzJu/Axivow/agent/internal/adapter"
 )
 
 // integrationState is the Axivow-owned marker for an OpenClaw integration.
@@ -59,7 +61,7 @@ func Install(ctx context.Context, cfg InstallConfig) error {
 	}
 	exe, reason := findOpenClawBinary(cfg.Home)
 	if exe == "" {
-		return fmt.Errorf("未找到 OpenClaw CLI：%s", reason)
+		return fmt.Errorf("%w: 未找到 OpenClaw CLI：%s", adapter.ErrProductNotInstalled, reason)
 	}
 	if _, err := os.Stat(cfg.SettingsPath); err != nil {
 		return fmt.Errorf("OpenClaw 配置不可读：%w", err)
@@ -154,7 +156,7 @@ func Uninstall(ctx context.Context, cfg InstallConfig) error {
 	var configErr error
 	exe, reason := findOpenClawBinary(cfg.Home)
 	if exe == "" {
-		configErr = fmt.Errorf("OpenClaw CLI 未安装（%s）；配置条目可能仍存在", reason)
+		configErr = fmt.Errorf("%w: OpenClaw CLI 未安装（%s）；配置条目可能仍存在", adapter.ErrProductNotInstalled, reason)
 	} else {
 		allow, err := configGetStrings(ctx, exe, cfg.Home, cfg.SettingsPath, "plugins.allow")
 		if err != nil {

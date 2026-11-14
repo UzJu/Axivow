@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -157,7 +158,90 @@ func RecordSessionPID(spoolPath, sessionID, product string, pid int, kind string
 			rec.LastResolveFailedAt = &failedAt
 		}
 	}
-	dir := filepath.Join(baseDir, "sessions")
+	return writeSessionPID(spoolPath, rec)
+}
+
+// RecordHookSessionPID records the hook process for a session without walking
+// the process table. It is O(1) so the short-lived Hook process never spends
+// its synchronous decision budget enumerating processes. The helper resolves
+// the owning client in the background after it has answered.
+func RecordHookSessionPID(spoolPath, sessionID, product string, pid int) error {
+	if spoolPath == "" || sessionID == "" || pid <= 0 {
+		return nil
+	}
+	rec := SessionPID{
+		SessionID:  sessionID,
+		Product:    normalizeSessionProduct(product),
+		PID:        pid,
+		PIDKind:    PIDKindHook,
+		ObservedAt: time.Now().UTC(),
+	}
+	return writeSessionPID(spoolPath, rec)
+}
+
+// ResolveSessionClientPID walks the process table from the recorded hook PID to
+// the owning AI client. Callers use it off the synchronous decision path.
+func ResolveSessionClientPID(spoolPath, sessionID, product string) error {
+	return ResolveSessionClientPIDContext(context.Background(), spoolPath, sessionID, product)
+}
+
+// ResolveSessionClientPIDContext is ResolveSessionClientPID bounded by ctx. A
+// canceled context aborts without rewriting the session record.
+func ResolveSessionClientPIDContext(ctx context.Context, spoolPath, sessionID, product string) error {
+	return ResolveSessionClientPIDContextFrom(ctx, spoolPath, sessionID, product, 0)
+}
+
+// ResolveSessionClientPIDContextFrom walks the process table from an explicit
+// hook PID. The helper captures that PID before an adapter rewrites the record
+// with its own process, so the walk still starts from the real hook process.
+func ResolveSessionClientPIDContextFrom(ctx context.Context, spoolPath, sessionID, product string, pid int) error {
+	if spoolPath == "" || sessionID == "" {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	baseDir := filepath.Dir(spoolPath)
+	rec := SessionPID{SessionID: sessionID, Product: normalizeSessionProduct(product), ObservedAt: time.Now().UTC()}
+	if pid > 0 {
+		rec.PID = pid
+		rec.PIDKind = PIDKindHook
+	} else if existing, err := LoadSessionPID(baseDir, sessionID); err == nil {
+		if existing.EffectivePIDKind() == PIDKindClient && time.Since(existing.ObservedAt) <= SessionPIDMaxAge {
+			return nil
+		}
+		if existing.LastResolveFailedAt != nil && time.Since(*existing.LastResolveFailedAt) <= SessionPIDMaxAge {
+			return nil
+		}
+		rec.PID = existing.PID
+		rec.PIDKind = existing.EffectivePIDKind()
+	}
+	if rec.PID <= 0 {
+		return nil
+	}
+	procs, enumErr := enumerateSessionProcesses()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if enumErr == nil {
+		if client, ok := ResolveProductProcess(procs, rec.PID, rec.Product, SessionPIDMaxDepth); ok && client.PID > 0 {
+			rec.PID = client.PID
+			rec.PIDKind = PIDKindClient
+		}
+	}
+	if rec.PIDKind == PIDKindHook {
+		failedAt := time.Now().UTC()
+		rec.LastResolveFailedAt = &failedAt
+	}
+	return writeSessionPID(spoolPath, rec)
+}
+
+// writeSessionPID atomically writes one session record (0600).
+func writeSessionPID(spoolPath string, rec SessionPID) error {
+	if spoolPath == "" || rec.SessionID == "" || rec.PID <= 0 {
+		return nil
+	}
+	dir := filepath.Join(filepath.Dir(spoolPath), "sessions")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -165,7 +249,7 @@ func RecordSessionPID(spoolPath, sessionID, product string, pid int, kind string
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(dir, sessionFileName(sessionID))
+	path := filepath.Join(dir, sessionFileName(rec.SessionID))
 	tmp, err := os.CreateTemp(dir, ".session-*")
 	if err != nil {
 		return err
@@ -210,6 +294,130 @@ func ListSessionPIDs(baseDir string) []SessionPID {
 			continue
 		}
 		if rec.SessionID == "" || rec.PID <= 0 {
+			continue
+		}
+		rec.Product = normalizeSessionProduct(rec.Product)
+		records = append(records, rec)
+	}
+	return records
+}
+
+// CleanupSessionRecords 删除超过 maxAge（按 ObservedAt）或超出 maxPerUser
+// 的会话记录。清理顺序：先删过期记录；仍超限时按文件 mtime 从旧到新删除，
+// 即保留最近写入的记录（LRU）。无法读取/删除的条目计入 failed，由调用方
+// 上报覆盖缺口，绝不静默当作清理成功。
+//
+// 目录不存在或 sessions 子目录缺失不算失败；其他 ReadDir 错误按一次失败
+// 返回，让维护循环能够观测到权限/IO 问题。
+func CleanupSessionRecords(baseDir string, now time.Time, maxAge time.Duration, maxPerUser int) (removed, failed int) {
+	if baseDir == "" {
+		return 0, 0
+	}
+	dir := filepath.Join(baseDir, "sessions")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, 0
+		}
+		return 0, 1
+	}
+	type item struct {
+		path string
+		mod  time.Time
+	}
+	keep := make([]item, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		info, statErr := entry.Info()
+		if statErr != nil {
+			failed++
+			continue
+		}
+		var rec SessionPID
+		if data, readErr := os.ReadFile(path); readErr == nil {
+			if json.Unmarshal(data, &rec) == nil && !rec.ObservedAt.IsZero() && maxAge > 0 && now.Sub(rec.ObservedAt) > maxAge {
+				if os.Remove(path) == nil {
+					removed++
+					continue
+				}
+				failed++
+				continue
+			}
+		}
+		keep = append(keep, item{path: path, mod: info.ModTime()})
+	}
+	if maxPerUser <= 0 || len(keep) <= maxPerUser {
+		return removed, failed
+	}
+	sort.Slice(keep, func(i, j int) bool {
+		if keep[i].mod.Equal(keep[j].mod) {
+			return keep[i].path < keep[j].path
+		}
+		return keep[i].mod.Before(keep[j].mod)
+	})
+	for _, it := range keep[:len(keep)-maxPerUser] {
+		if os.Remove(it.path) == nil {
+			removed++
+		} else {
+			failed++
+		}
+	}
+	return removed, failed
+}
+
+// ListSessionPIDsWindow 先 stat 按 mtime 过滤掉早于 window 的文件，再按
+// mtime 从新到旧最多读取 maxFiles 个，避免每 5 秒对每用户目录做全量
+// ReadFile+Unmarshal。记录内容仍按 SessionID/PID 校验，损坏条目跳过。
+//
+// window <= 0 表示不按时间过滤；maxFiles <= 0 表示不限制读取数量。
+func ListSessionPIDsWindow(baseDir string, now time.Time, window time.Duration, maxFiles int) []SessionPID {
+	if baseDir == "" {
+		return nil
+	}
+	dir := filepath.Join(baseDir, "sessions")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	type item struct {
+		name string
+		mod  time.Time
+	}
+	items := make([]item, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		info, statErr := entry.Info()
+		if statErr != nil {
+			continue
+		}
+		if window > 0 && now.Sub(info.ModTime()) > window {
+			// 只 stat 不读取：过期记录由 CleanupSessionRecords 删除。
+			continue
+		}
+		items = append(items, item{name: entry.Name(), mod: info.ModTime()})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].mod.Equal(items[j].mod) {
+			return items[i].name < items[j].name
+		}
+		return items[i].mod.After(items[j].mod)
+	})
+	if maxFiles > 0 && len(items) > maxFiles {
+		items = items[:maxFiles]
+	}
+	records := make([]SessionPID, 0, len(items))
+	for _, it := range items {
+		data, readErr := os.ReadFile(filepath.Join(dir, it.name))
+		if readErr != nil {
+			continue
+		}
+		var rec SessionPID
+		if json.Unmarshal(data, &rec) != nil || rec.SessionID == "" || rec.PID <= 0 {
 			continue
 		}
 		rec.Product = normalizeSessionProduct(rec.Product)

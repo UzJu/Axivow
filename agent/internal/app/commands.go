@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -99,6 +100,14 @@ func (a *App) hookSettings() integration.HookSettings {
 // a duplicate (command_id, nonce) instead of executing it again, and records
 // every outcome after authentication so retries cannot repeat side effects.
 func (a *App) handleCommand(cmd *agentv1.ControlCommand) *agentv1.ActionResult {
+	started := time.Now()
+	defer func() {
+		// 慢命令只记录 command_id 与耗时，不记录目标内容；OS 进程操作不可
+		// 中断，这里只观测，不取消。
+		if d := time.Since(started); d > 30*time.Second {
+			a.logger.Warn("控制命令处理缓慢", "command_id", cmd.GetCommandId(), "elapsed", d)
+		}
+	}()
 	result := &agentv1.ActionResult{
 		ActionId:            cmd.CommandId,
 		CommandId:           cmd.CommandId,
@@ -160,7 +169,7 @@ func (a *App) executeCommand(cmd *agentv1.ControlCommand, result *agentv1.Action
 	a.purgeExpiredPersistentBlocks()
 	switch cmd.TargetType {
 	case agentv1.ControlTargetType_CONTROL_TARGET_TYPE_ENDPOINT:
-		if cmd.TargetId != "" && a.endpointID != "" && cmd.TargetId != a.endpointID {
+		if cmd.TargetId != "" && a.currentEndpointID() != "" && cmd.TargetId != a.currentEndpointID() {
 			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
 			result.Reason = "控制命令目标不是本端点"
 			return result
@@ -206,44 +215,11 @@ func (a *App) executeCommand(cmd *agentv1.ControlCommand, result *agentv1.Action
 			result.Reason = "扫描已在进行中，已合并本次请求"
 		}
 	case agentv1.ControlAction_CONTROL_ACTION_UNINSTALL:
-		exe, err := os.Executable()
-		if err != nil {
-			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
-			result.Reason = "无法定位可执行文件"
-			return result
-		}
-		var failures []string
-		for _, home := range a.discoveryHomes() {
-			userConfig := filepath.Join(home, ".axivow", "agent.yaml")
-			for _, agentAdapter := range a.adapterList() {
-				productID := agentAdapter.Descriptor().ID
-				paths := agentAdapter.Paths(home, filepath.Join(home, ".axivow"))
-				if err := agentAdapter.Uninstall(integration.UninstallOptions{
-					Home:             home,
-					ExePath:          exe,
-					AxivowConfigPath: userConfig,
-					SettingsPath:     paths.SettingsPath,
-					ProductStatePath: paths.ProductStatePath,
-				}); err != nil {
-					failures = append(failures, fmt.Sprintf("%s/%s: %v", home, productID, err))
-				}
-			}
-			// 只清理 Axivow 自有用户文件与登录 Helper 单元；不动用户其他配置。
-			_ = os.Remove(userConfig)
-			_ = os.Remove(filepath.Join(home, ".axivow", "helper.json"))
-			if err := RemoveUserRuntimeFiles(home); err != nil {
-				failures = append(failures, fmt.Sprintf("%s/用户运行文件: %v", home, err))
-			}
-			_ = os.Remove(filepath.Join(home, "Library", "LaunchAgents", "com.axivow.agent.helper.plist"))
-			_ = os.Remove(filepath.Join(home, ".config", "systemd", "user", "axivow-agent-helper.service"))
-		}
-		if len(failures) > 0 {
-			result.Status = agentv1.ActionStatus_ACTION_STATUS_FAILED
-			result.Reason = "部分用户清理失败：" + strings.Join(failures, "; ")
-			return result
-		}
+		// 远程卸载统一走 app.Purge：先恢复主机网络，再撤销产品集成/删除用户
+		// 文件，最后删除机器状态与二进制。命令结果必须先回传，所以破坏性
+		// 步骤延迟执行。
 		result.Status = agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED
-		result.Reason = "已移除所有已知用户的 Axivow Hook/Mods 与产品集成状态；机器身份、队列、服务与二进制将在回报后清理"
+		result.Reason = "已受理卸载：3 秒后恢复主机网络并按 purge 顺序清理 Axivow 自有服务、产品集成、用户文件与二进制"
 		a.scheduleRemoteCleanup()
 	case agentv1.ControlAction_CONTROL_ACTION_KILL_SWITCH:
 		if cmd.TargetType == agentv1.ControlTargetType_CONTROL_TARGET_TYPE_SESSION {
@@ -324,8 +300,8 @@ func (a *App) verifyCommandSignatureCore(cmd *agentv1.ControlCommand) error {
 	if localOrg != cmd.OrganizationId {
 		return fmt.Errorf("命令组织 %q 与本机注册组织 %q 不一致", cmd.OrganizationId, localOrg)
 	}
-	if cmd.InstallationId != "" && a.installationID != "" && cmd.InstallationId != a.installationID {
-		return fmt.Errorf("命令安装 ID %q 与本机安装 ID %q 不一致", cmd.InstallationId, a.installationID)
+	if localID := a.currentInstallationID(); cmd.InstallationId != "" && localID != "" && cmd.InstallationId != localID {
+		return fmt.Errorf("命令安装 ID %q 与本机安装 ID %q 不一致", cmd.InstallationId, localID)
 	}
 	if strings.TrimSpace(cmd.KeyId) == "" {
 		return errors.New("v3 命令缺少 key_id")
@@ -773,53 +749,89 @@ func (a *App) capabilityUnsupportedResult(result *agentv1.ActionResult, cmd *age
 		EvidenceType:       "capability_gate",
 		ObservedAtUnixNano: time.Now().UnixNano(),
 		SubjectType:        "endpoint",
-		SubjectId:          a.endpointID,
+		SubjectId:          a.currentEndpointID(),
 		Details:            stringDetails(details),
 		Verified:           false,
 	}
 	return result
 }
 
+// remotePurgeDelay lets the ActionResult reach the Control Plane before the
+// endpoint restores the network and deletes its own state.
+var remotePurgeDelay = 3 * time.Second
+
+// remotePurge is a test seam over the unified purge implementation.
+var remotePurge = Purge
+
+// remoteRemoveService is a test seam over the platform service removal that
+// runs after the in-process purge.
+var remoteRemoveService = platform.RemoveService
+
 // scheduleRemoteCleanup performs the destructive part of a remote uninstall
-// only after the ActionResult has had time to reach the Control Plane. It
-// removes Axivow-owned state, stops the service and (where possible) deletes
-// the binary; unrelated user data is never touched.
+// only after the ActionResult has had time to reach the Control Plane. It uses
+// the same app.Purge path as the local `purge` command, so the host network is
+// restored before any Axivow file is deleted.
 func (a *App) scheduleRemoteCleanup() {
-	time.AfterFunc(3*time.Second, func() {
-		_ = os.RemoveAll(a.config.IdentityDirPath())
-		_ = os.RemoveAll(filepath.Join(filepath.Dir(a.config.PolicyCachePath()), "queue"))
-		_ = os.Remove(a.config.PolicyCachePath())
-		_ = os.Remove(a.config.EventSpoolPath())
-		_ = os.Remove(filepath.Join(filepath.Dir(a.config.PolicyCachePath()), "mods-bridge.json"))
-		_ = os.Remove(filepath.Join(filepath.Dir(a.config.PolicyCachePath()), "judge-bridge.json"))
-		// Kill Switch 的持久阻断状态随卸载清理；身份目录内的权威副本由上面的
-		// RemoveAll 删除，这里清理 helper 投影。
-		_ = os.Remove(filepath.Join(filepath.Dir(a.config.PolicyCachePath()), blockStateFileName))
-		if a.configPath != "" {
-			_ = os.Remove(a.configPath)
+	time.AfterFunc(remotePurgeDelay, func() {
+		// 卸载会删除状态目录；停止周期健康写入，避免在 purge 之后又把它建回来。
+		a.healthStopped.Store(true)
+		report := remotePurge(context.Background(), a.remotePurgeOptions())
+		for _, step := range report.Steps {
+			switch step.Status {
+			case PurgeFailed:
+				a.logger.Warn("远程卸载步骤失败", "step", step.Name, "error", step.Err)
+			case PurgeOK:
+				a.logger.Info("远程卸载步骤完成", "step", step.Name)
+			}
 		}
-		// Unix allows unlinking a running binary; Windows refuses and the
-		// platform helper registers it for deletion on the next reboot.
-		if exe, err := os.Executable(); err == nil {
-			_ = os.Remove(exe)
+		// purge 在 daemon 进程内执行，停服务会终止本进程。服务移除因此放到
+		// 网络恢复和文件清理之后，否则后续步骤不会执行。
+		if err := remoteRemoveService(); err != nil && !errors.Is(err, platform.ErrNotInstalled) {
+			a.logger.Warn("远程卸载：停止服务失败", "error", err)
 		}
-		// Windows 额外清理计划任务与安装目录；其他平台为 no-op。
-		_ = platform.RemoveHelperTask()
-		removed, scheduled, failures := platform.PurgeInstallDir()
-		for _, path := range removed {
-			a.logger.Info("远程卸载：已删除", "path", path)
-		}
-		for _, path := range scheduled {
-			a.logger.Warn("远程卸载：文件被占用，已登记重启后删除", "path", path)
-		}
-		for path, err := range failures {
-			a.logger.Warn("远程卸载：删除失败", "path", path, "error", err)
-		}
-		_ = platform.RemoveService()
 		if a.stop != nil {
 			a.stop()
 		}
 	})
+}
+
+// remotePurgeOptions maps the running daemon's config into PurgeOptions.
+func (a *App) remotePurgeOptions() PurgeOptions {
+	exe, _ := os.Executable()
+	opts := PurgeOptions{
+		ConfigPath: a.configPath,
+		ExePath:    exe,
+		Homes:      a.discoveryHomes(),
+		// 服务在本进程内延后停止，见 scheduleRemoteCleanup。
+		RemoveService: func() error { return nil },
+	}
+	if cache := strings.TrimSpace(a.config.PolicyCachePath()); cache != "" {
+		opts.StateDir = filepath.Dir(cache)
+		opts.PolicyCache = cache
+	}
+	opts.IdentityDir = a.config.IdentityDirPath()
+	opts.EventSpool = a.config.EventSpoolPath()
+	opts.UninstallAdapters = func(home string) error {
+		var errs []error
+		stateDir := filepath.Join(home, ".axivow")
+		for _, agentAdapter := range a.adapterList() {
+			paths := agentAdapter.Paths(home, stateDir)
+			options := integration.UninstallOptions{
+				Home:             home,
+				ExePath:          exe,
+				AxivowConfigPath: filepath.Join(stateDir, "agent.yaml"),
+				SettingsPath:     paths.SettingsPath,
+				ProductStatePath: paths.ProductStatePath,
+			}
+			options.ProductProfile = a.config.Integrations.DeepSeekHarness.Profile
+			options.ProductBinaryPath = a.config.Integrations.DeepSeekHarness.BinaryPath
+			if err := agentAdapter.Uninstall(options); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", agentAdapter.Descriptor().ID, err))
+			}
+		}
+		return errors.Join(errs...)
+	}
+	return opts
 }
 
 // Kill Switch 的产品解析、进程匹配与终止路径在 killswitch.go；能力校验在

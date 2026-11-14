@@ -13,6 +13,8 @@ import (
 	"time"
 
 	pluginasset "github.com/UzJu/Axivow/agent/plugins/deepseek-harness"
+
+	"github.com/UzJu/Axivow/agent/internal/adapter"
 )
 
 const (
@@ -73,11 +75,11 @@ type bridgeFile struct {
 	// InventoryEnabled turns on the bounded runtime registry observation
 	// (tools/skills). Older bundles without the module must not be told to
 	// publish: the plugin treats a missing flag as disabled.
-	InventoryEnabled bool   `json:"inventoryEnabled"`
+	InventoryEnabled bool `json:"inventoryEnabled"`
 	// ControlEnabled lets the bundle poll the helper's local control queue for
 	// a verified kill_session command. Older bundles ignore it.
-	ControlEnabled bool     `json:"controlEnabled"`
-	InstalledAt      string `json:"installedAt"`
+	ControlEnabled bool   `json:"controlEnabled"`
+	InstalledAt    string `json:"installedAt"`
 }
 
 // runDSH executes the Harness CLI. It is replaceable in tests so no test
@@ -132,7 +134,7 @@ func Install(ctx context.Context, cfg InstallConfig) error {
 	}
 	exe, reason := resolveBinary(harnessHome, cfg.BinaryPath)
 	if exe == "" {
-		return fmt.Errorf("未找到 dsh CLI：%s", reason)
+		return fmt.Errorf("%w: 未找到 dsh CLI：%s", adapter.ErrProductNotInstalled, reason)
 	}
 
 	timeoutSeconds := cfg.HookTimeoutSeconds
@@ -264,7 +266,7 @@ func Uninstall(ctx context.Context, cfg InstallConfig) error {
 	case selected:
 		exe, reason := resolveBinary(harnessHome, binaryPath)
 		if exe == "" {
-			configErr = fmt.Errorf("dsh CLI 未安装（%s）；profile 仍选择 %s，保留 bundle 目录", reason, AxivowBundleName)
+			configErr = fmt.Errorf("%w: dsh CLI 未安装（%s）；profile 仍选择 %s，保留 bundle 目录", adapter.ErrProductNotInstalled, reason, AxivowBundleName)
 		} else if _, err := runDSH(ctx, exe, harnessHome, "plugin", "--profile", profile, "remove", AxivowBundleName); err != nil {
 			configErr = fmt.Errorf("从 Harness profile 移除 Axivow bundle 失败：%w", err)
 		}

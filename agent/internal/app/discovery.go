@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,7 +14,6 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/discovery"
 	"github.com/UzJu/Axivow/agent/internal/discovery/mcptools"
-	"github.com/UzJu/Axivow/agent/internal/enrollment"
 	"github.com/UzJu/Axivow/agent/internal/integration"
 	"github.com/UzJu/Axivow/agent/internal/inventory"
 	"github.com/UzJu/Axivow/agent/internal/transport"
@@ -28,9 +26,11 @@ import (
 // leaking another blocked goroutine.
 var projectScanMu sync.Mutex
 
-// discoveryLoop scans every registered product and uploads snapshots.
+// discoveryLoop scans every registered product and uploads snapshots. Every
+// pass takes the daemon ctx so shutdown cancels in-flight Skill uploads and
+// retry backoff instead of waiting for an unreachable Backend.
 func (a *App) discoveryLoop(ctx context.Context, client *transport.Client) {
-	a.runDiscovery(client)
+	a.runDiscovery(ctx, client)
 	ticker := time.NewTicker(time.Duration(a.config.Runtime.DiscoveryIntervalSeconds) * time.Second)
 	defer ticker.Stop()
 	for {
@@ -38,10 +38,10 @@ func (a *App) discoveryLoop(ctx context.Context, client *transport.Client) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			a.runDiscovery(client)
+			a.runDiscovery(ctx, client)
 		case <-a.scanNow:
 			a.logger.Info("收到立即扫描命令，开始资产发现")
-			a.runDiscovery(client)
+			a.runDiscovery(ctx, client)
 		}
 	}
 }
@@ -124,11 +124,14 @@ func isScannableHomeDir(dir string) bool {
 // discoverySnapshots builds one snapshot per registered product, scanning every
 // home. Completion is tracked per product, and both asset IDs and dedupe keys
 // carry the product so shared directories never merge across products.
-func (a *App) discoverySnapshots(homes []string) []inventory.Snapshot {
+func (a *App) discoverySnapshots(ctx context.Context, homes []string) []inventory.Snapshot {
 	now := time.Now().UTC()
-	baseWorkspaces := a.discoveryWorkspaces(homes)
+	baseWorkspaces := a.discoveryWorkspacesContext(ctx, homes)
 	snapshots := make([]inventory.Snapshot, 0, len(a.adapterList()))
 	for _, agentAdapter := range a.adapterList() {
+		if ctx.Err() != nil {
+			return snapshots
+		}
 		product := agentAdapter.Descriptor().ID
 		workspaces := baseWorkspaces
 		if provider, ok := agentAdapter.(integration.ProjectRootsProvider); ok {
@@ -155,7 +158,11 @@ func (a *App) discoverySnapshots(homes []string) []inventory.Snapshot {
 		scopeMetaByKey := map[string]*scopeMeta{}
 		var productScopes []inventory.ScopeResult
 		for _, home := range homes {
-			found := agentAdapter.Discover(context.Background(), home, workspaces)
+			if ctx.Err() != nil {
+				snap.Complete = false
+				break
+			}
+			found := agentAdapter.Discover(ctx, home, workspaces)
 			if !found.Complete {
 				snap.Complete = false
 			}
@@ -397,13 +404,19 @@ func countScopeAssets(assets []inventory.Asset, root string, project bool) int {
 // user-level configuration is already scanned as the home itself, and adding it
 // as a project would duplicate assets under a project scope.
 func (a *App) discoveryWorkspaces(homes []string) []string {
+	return a.discoveryWorkspacesContext(context.Background(), homes)
+}
+
+// discoveryWorkspacesContext is discoveryWorkspaces bound to the caller's ctx
+// so the bounded project walk gives up promptly during shutdown.
+func (a *App) discoveryWorkspacesContext(ctx context.Context, homes []string) []string {
 	roots := append([]string{}, a.config.Discovery.WorkspaceRoots...)
 	roots = append(roots, homes...)
 	depth := 0
 	if a.config.Discovery.ProjectScanDepth != nil {
 		depth = *a.config.Discovery.ProjectScanDepth
 	}
-	scanned := a.scanProjectWorkspaces(roots, discovery.ProjectScanOptions{
+	scanned := a.scanProjectWorkspaces(ctx, roots, discovery.ProjectScanOptions{
 		Depth:   depth,
 		MaxDirs: a.config.Discovery.ProjectScanMaxDirs,
 		Timeout: 10 * time.Second,
@@ -431,9 +444,14 @@ func (a *App) discoveryWorkspaces(homes []string) []string {
 // scanProjectWorkspaces runs the bounded filesystem walk without letting a
 // blocked directory syscall stall product discovery. A timed-out walk keeps the
 // mutex until it returns, so later ticks skip rather than spawning more scans.
-func (a *App) scanProjectWorkspaces(roots []string, opts discovery.ProjectScanOptions) []string {
+// Cancellation returns immediately; the walk keeps the mutex only until it
+// finishes on its own, and process shutdown does not wait for it here.
+func (a *App) scanProjectWorkspaces(ctx context.Context, roots []string, opts discovery.ProjectScanOptions) []string {
 	if opts.Depth <= 0 || len(roots) == 0 {
 		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if !projectScanMu.TryLock() {
 		a.logger.Warn("项目工作区扫描仍在进行，跳过本次扫描")
@@ -448,10 +466,15 @@ func (a *App) scanProjectWorkspaces(roots []string, opts discovery.ProjectScanOp
 	if wait <= 0 {
 		wait = 10 * time.Second
 	}
+	timer := time.NewTimer(wait + time.Second)
+	defer timer.Stop()
 	select {
 	case found := <-done:
 		return found
-	case <-time.After(wait + time.Second):
+	case <-ctx.Done():
+		a.logger.Warn("项目工作区扫描被取消，先继续产品发现")
+		return nil
+	case <-timer.C:
 		a.logger.Warn("项目工作区扫描超时，先继续产品发现", "roots", len(roots))
 		return nil
 	}
@@ -483,19 +506,31 @@ func mergeWorkspaceRoots(base, extra []string) []string {
 	return out
 }
 
-func (a *App) runDiscovery(client *transport.Client) {
+func (a *App) runDiscovery(ctx context.Context, client *transport.Client, opts ...skillUploadOptions) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	homes := a.discoveryHomes()
 	if len(homes) == 0 {
 		a.logger.Warn("没有可扫描的用户主目录，跳过发现")
 		return
 	}
-	for _, snap := range a.discoverySnapshots(homes) {
+	for _, snap := range a.discoverySnapshots(ctx, homes) {
+		if ctx.Err() != nil {
+			return
+		}
 		// 先用本次成功构建的快照更新 Skill 名称索引，事件转换才能把运行时
 		// Skill 调用关联到已发现的资产。部分失败（complete=false）的扫描不
 		// 清空已有索引，避免因临时读失败丢失已知关联。
 		a.updateAssetIndex(snap)
 		if client != nil {
-			uploaded := a.uploadSkillArchives(snap.Assets)
+			uploaded := a.uploadSkillArchives(ctx, snap.Assets, opts...)
+			if ctx.Err() != nil {
+				return
+			}
 			protoSnap := toProtoSnapshot(snap)
 			a.rememberSnapshot(protoSnap)
 			client.SendAssetSnapshot(protoSnap)
@@ -514,6 +549,8 @@ func (a *App) runDiscovery(client *transport.Client) {
 		}
 		a.logger.Info("离线资产快照已写入", "path", path, "product", snap.AgentProduct, "homes", len(homes), "assets", len(snap.Assets))
 	}
+	// 每轮发现后比较能力指纹，变化才中途重报（首次上报由 app.Run 负责）。
+	a.reportCapabilities(client)
 }
 
 // updateAssetIndex replaces one product's Skill-name index from a completed
@@ -528,61 +565,38 @@ func (a *App) updateAssetIndex(snap inventory.Snapshot) {
 
 // uploadSkillArchives archives and uploads each discovered Skill, replacing the
 // asset's content hash with the archive hash so backend assessment can locate
-// the stored content. Failures keep content_state=pending_upload for retry.
-func (a *App) uploadSkillArchives(assets []inventory.Asset) int {
-	httpClient := enrollment.NewHTTPClient()
-	uploaded := 0
-	for i := range assets {
-		if assets[i].AssetType != inventory.AssetSkill || assets[i].SourcePath == "" {
-			continue
+// the stored content. Unchanged Skill directories are skipped using the local
+// fingerprint cache (skill-upload-cache.json); failures stay pending_upload for
+// the next scan and are never recorded as confirmed.
+func (a *App) uploadSkillArchives(ctx context.Context, assets []inventory.Asset, opts ...skillUploadOptions) int {
+	opt := skillUploadOptions{}
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	uploader := opt.uploader
+	if uploader == nil {
+		uploader = a.defaultUploader()
+	}
+	cache := opt.cache
+	saveCache := false
+	if cache == nil {
+		path := a.skillUploadCachePath()
+		if path == "" {
+			return a.uploadSkillArchivesUncached(ctx, assets, uploader)
 		}
-		dir := filepath.Dir(assets[i].SourcePath)
-		archive, err := inventory.ArchiveSkill(dir)
+		loaded, err := loadSkillUploadCache(path, maintenanceSkillUploadMaxEntries)
 		if err != nil {
-			if errors.Is(err, inventory.ErrArchiveTooLarge) {
-				assets[i].ContentState = "too_large"
-				assets[i].ContentHash = ""
-				assets[i].Version = ""
-				a.logger.Warn("Skill 超过归档大小上限，标记 too_large", "skill", assets[i].Metadata["name"], "error", err)
-			} else {
-				a.logger.Warn("归档 Skill 失败", "skill", assets[i].Metadata["name"], "error", err)
-			}
-			continue
+			a.logger.Warn("加载 Skill 上传缓存失败，本轮全量上传", "error", err)
+			return a.uploadSkillArchivesUncached(ctx, assets, uploader)
 		}
-		// Uploads share the backend HTTP port with the console. A control-plane
-		// restart briefly refuses connections, so retry transient failures a few
-		// times before leaving the Skill pending for the next scan.
-		var exists bool
-		for attempt := 0; attempt < 3; attempt++ {
-			exists, err = inventory.UploadSkill(context.Background(), httpClient, a.config.Backend.Endpoint, a.agentToken, archive)
-			if err == nil {
-				break
-			}
-			if errors.Is(err, inventory.ErrUnauthorized) || errors.Is(err, inventory.ErrTooLarge) {
-				break
-			}
-			if attempt < 2 {
-				time.Sleep(time.Duration(attempt+1) * 2 * time.Second)
-			}
-		}
-		if err != nil {
-			if errors.Is(err, inventory.ErrTooLarge) {
-				assets[i].ContentState = "too_large"
-				assets[i].ContentHash = ""
-				assets[i].Version = ""
-				a.logger.Warn("Backend 拒绝超大 Skill 归档，标记 too_large", "skill", assets[i].Metadata["name"], "error", err)
-			} else if errors.Is(err, inventory.ErrUnauthorized) {
-				a.logger.Error("Agent 令牌无效或已被撤销（HTTP 401），Skill 上传被拒绝；请重新运行 `axivow-agent enroll`", "skill", assets[i].Metadata["name"], "error", err)
-			} else {
-				a.logger.Warn("上传 Skill 失败", "skill", assets[i].Metadata["name"], "error", err)
-			}
-			continue
-		}
-		assets[i].ContentHash = archive.SHA256
-		assets[i].ContentState = "uploaded"
-		assets[i].Version = archive.SHA256[:12]
-		if !exists {
-			uploaded++
+		cache = loaded
+		saveCache = true
+	}
+	uploaded := a.uploadSkillArchivesCached(ctx, assets, uploader, cache)
+	// 取消时不写盘：退出路径不再做额外 IO，缓存留待下一轮重建。
+	if saveCache && ctx.Err() == nil {
+		if err := cache.Save(); err != nil {
+			a.logger.Warn("保存 Skill 上传缓存失败", "error", err)
 		}
 	}
 	return uploaded

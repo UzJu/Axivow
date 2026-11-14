@@ -126,7 +126,7 @@ func (a *App) handleRecoverAction(cmd *agentv1.ControlCommand, result *agentv1.A
 		EvidenceType:       recoveryEvidenceType,
 		ObservedAtUnixNano: time.Now().UnixNano(),
 		SubjectType:        "endpoint",
-		SubjectId:          a.endpointID,
+		SubjectId:          a.currentEndpointID(),
 		Details:            stringDetails(details),
 		Verified:           false,
 	}

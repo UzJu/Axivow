@@ -6,11 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
-	"sort"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/UzJu/Axivow/agent/internal/platform"
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
 	"github.com/UzJu/Axivow/agent/internal/transport"
 	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
@@ -57,7 +58,9 @@ func (a *App) appendLocalEvent(ev *agentv1.RuntimeEvent) {
 // makes the replay idempotent.
 func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 	offsets := map[string]int64{}
-	reportedDropped := 0
+	var prevCoverage coverageCounters
+	reportedUnclean := false
+	reportedMigrated := false
 	ticker := time.NewTicker(time.Duration(a.config.Runtime.EventPollSeconds) * time.Second)
 	defer ticker.Stop()
 	for {
@@ -66,16 +69,34 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 			return
 		case <-ticker.C:
 			for _, path := range a.eventSpoolPaths() {
-				records, newOffset, err := agentruntime.ReadEventRecords(path, offsets[path])
+				records, newOffset, stats, err := agentruntime.ReadEventRecordsWindowStats(
+					path, offsets[path], a.config.State.EventReadWindowBytes)
 				if err != nil {
 					a.logger.Warn("读取事件缓冲失败", "path", path, "error", err)
 					continue
 				}
 				offsets[path] = newOffset
+				if !stats.Empty() {
+					// 窗口跳过、超长行、坏 JSON 行、过期残行都必须上报，
+					// 不能静默消费。
+					if ev := eventReadGapEvent(path, stats); ev != nil {
+						client.Enqueue(ev)
+					}
+				}
 				for _, rec := range records {
 					if ev := a.toProtoEvent(rec); ev != nil {
 						client.Enqueue(ev)
 					}
+				}
+				if strings.HasSuffix(path, ".1") {
+					// 上一段读完即删除；它不参与截断。
+					removed, err := agentruntime.DeleteEventSegmentIfFullyRead(path, newOffset)
+					if err != nil {
+						a.logger.Warn("删除已读完事件段失败", "path", path, "error", err)
+					} else if removed {
+						delete(offsets, path)
+					}
+					continue
 				}
 				if truncated, err := agentruntime.TruncateEventFileFullyRead(path, a.config.State.EventFileMaxBytes, newOffset); err != nil {
 					a.logger.Warn("截断事件缓冲失败", "path", path, "error", err)
@@ -83,26 +104,31 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 					offsets[path] = 0
 				}
 			}
-			// 队列淘汰必须上报为覆盖缺口，不能静默丢弃。
-			if dropped := client.Dropped(); dropped > reportedDropped {
-				reportedDropped = dropped
-				client.Enqueue(&agentv1.RuntimeEvent{
-					EventId:         newCoverageEventID(),
-					Surface:         "cli",
-					NativeEventName: "AxivowCoverageGap",
-					// 队列容量缺口是端点点位事件，不归属任何 AI 产品。
-					NormalizedFields: func() *structpb.Struct {
-						st, _ := structpb.NewStruct(map[string]any{"events_dropped": dropped, "reason": "spool_capacity"})
-						return st
-					}(),
-					ObservedAtUnixNano: time.Now().UTC().UnixNano(),
-				})
+			// 所有覆盖缺口（容量淘汰、损坏、写失败、掉电窗口、越界 ACK、
+			// 迁移）都按增量分类上报，不能静默丢弃。
+			st := client.QueueStats()
+			cur := coverageCountersFromStats(st)
+			delta, nonzero := coverageDelta(prevCoverage, cur)
+			prevCoverage = cur
+			uncleanDelta := st.Unclean && !reportedUnclean
+			if nonzero || uncleanDelta {
+				if ev := coverageGapEvent(delta, st, uncleanDelta, a.config.State.SpoolSyncIntervalMS); ev != nil {
+					client.Enqueue(ev)
+				}
+			}
+			reportedUnclean = reportedUnclean || uncleanDelta
+			if st.Migrated && !reportedMigrated {
+				reportedMigrated = true
+				if ev := coverageMigrationEvent(st); ev != nil {
+					client.Enqueue(ev)
+				}
 			}
 		}
 	}
 }
 
 // eventSpoolPaths returns the deduplicated set of existing event files to tail.
+// 每个事件文件按「上一段 → 活动段」的顺序返回，保证上报顺序与写者轮转一致。
 func (a *App) eventSpoolPaths() []string {
 	seen := map[string]bool{}
 	var paths []string
@@ -113,16 +139,63 @@ func (a *App) eventSpoolPaths() []string {
 		seen[p] = true
 		paths = append(paths, p)
 	}
-	add(a.config.EventSpoolPath())
+	addBase := func(p string) {
+		p = strings.TrimSuffix(p, ".1")
+		add(p + ".1")
+		add(p)
+	}
+	addBase(a.config.EventSpoolPath())
 	if glob := a.config.State.EventSpoolGlob; glob != "" {
 		if matches, err := filepath.Glob(glob); err == nil {
 			for _, m := range matches {
-				add(m)
+				addBase(m)
 			}
 		}
 	}
-	sort.Strings(paths)
 	return paths
+}
+
+// eventReadGapEvent 上报一次读取阶段未产出记录的数据：窗口跳过、超长行、
+// 坏 JSON 行和过期残行都必须可见，不能静默丢弃。
+func eventReadGapEvent(path string, stats agentruntime.EventReadStats) *agentv1.RuntimeEvent {
+	if stats.Empty() {
+		return nil
+	}
+	normalized, err := structpb.NewStruct(map[string]any{
+		"reason":               eventReadGapReason(stats),
+		"path_hash":            platform.HashPath(path),
+		"bytes_skipped":        stats.SkippedBytes(),
+		"window_skipped_bytes": stats.WindowSkippedBytes,
+		"lines_oversize":       stats.OversizeLines,
+		"bytes_oversize":       stats.OversizeBytes,
+		"lines_malformed":      stats.MalformedLines,
+		"bytes_malformed":      stats.MalformedBytes,
+		"stale_partial_bytes":  stats.StalePartialBytes,
+	})
+	if err != nil {
+		return nil
+	}
+	return &agentv1.RuntimeEvent{
+		EventId:            newCoverageEventID(),
+		Surface:            "cli",
+		NativeEventName:    "AxivowCoverageGap",
+		NormalizedFields:   normalized,
+		ObservedAtUnixNano: time.Now().UTC().UnixNano(),
+	}
+}
+
+// eventReadGapReason 取首个非零类别，保证 reason 与计数一致。
+func eventReadGapReason(stats agentruntime.EventReadStats) string {
+	switch {
+	case stats.WindowSkippedBytes > 0:
+		return "event_file_read_window_skipped"
+	case stats.OversizeLines > 0:
+		return "event_file_oversize_line"
+	case stats.MalformedLines > 0:
+		return "event_file_malformed_line"
+	default:
+		return "event_file_stale_partial"
+	}
 }
 
 func newCoverageEventID() string {
@@ -201,7 +274,7 @@ func (a *App) toProtoEvent(rec agentruntime.EventRecord) *agentv1.RuntimeEvent {
 	}
 	agentInstance := rec.AgentInstanceID
 	if agentInstance == "" {
-		agentInstance = a.installationID
+		agentInstance = a.currentInstallationID()
 	}
 	assetID, assetLinkSource := a.skillAssetLink(rec)
 	return &agentv1.RuntimeEvent{

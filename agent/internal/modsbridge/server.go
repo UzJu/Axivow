@@ -19,6 +19,10 @@ import (
 // MaxModsBodyBytes 是单个 Mods 事件 body 的硬上限（1 MiB）。
 const MaxModsBodyBytes int64 = 1 << 20
 
+// DefaultQueueMaxBytes 是 Mods 事件队列的总字节上限（32 MiB）。条数上限
+// 仍在，作为兜底；字节上限防止大量接近 1 MiB 的事件把内存推到几十 MiB。
+const DefaultQueueMaxBytes int64 = 32 << 20
+
 const (
 	capabilityHeader    = "x-axivow-capability"
 	authorizationHeader = "Authorization"
@@ -36,6 +40,10 @@ type Options struct {
 	Capability string
 	// MaxBodyBytes 是单个事件 body 上限；<=0 或超过 1 MiB 时使用 1 MiB。
 	MaxBodyBytes int64
+	// QueueMaxBytes 是队列中尚未处理事件的总字节上限；<=0 时使用
+	// DefaultQueueMaxBytes（32 MiB）。超限入队返回 503 并计入
+	// Stats.RejectedQueueBytes。
+	QueueMaxBytes int64
 	// Sink 接收已验证的事件名与原始 JSON payload。它在独立 worker 中调用，
 	// 必须快速返回；桥接不因 Sink 阻塞 Mods runtime。
 	Sink func(event string, payload []byte)
@@ -55,21 +63,25 @@ type Stats struct {
 	RejectedBodyTooLarge uint64
 	RejectedBadBody      uint64
 	RejectedQueueFull    uint64
-	RejectedClosed       uint64
+	// RejectedQueueBytes 是因队列总字节预算超限而被拒绝的请求数。
+	RejectedQueueBytes uint64
+	RejectedClosed     uint64
 }
 
 // Server 是运行中的 loopback 桥接。
 type Server struct {
-	ln         net.Listener
-	http       *http.Server
-	url        string
-	capability string
-	maxBody    int64
-	sink       func(event string, payload []byte)
+	ln            net.Listener
+	http          *http.Server
+	url           string
+	capability    string
+	maxBody       int64
+	maxQueueBytes int64
+	sink          func(event string, payload []byte)
 
-	queue chan event
-	done  chan struct{}
-	wg    sync.WaitGroup
+	queue     chan event
+	queueSize atomic.Int64
+	done      chan struct{}
+	wg        sync.WaitGroup
 
 	accepted             atomic.Uint64
 	rejectedMethod       atomic.Uint64
@@ -78,6 +90,7 @@ type Server struct {
 	rejectedBodyTooLarge atomic.Uint64
 	rejectedBadBody      atomic.Uint64
 	rejectedQueueFull    atomic.Uint64
+	rejectedQueueBytes   atomic.Uint64
 	rejectedClosed       atomic.Uint64
 
 	closeOnce sync.Once
@@ -97,6 +110,7 @@ func (s *Server) Stats() Stats {
 		RejectedBodyTooLarge: s.rejectedBodyTooLarge.Load(),
 		RejectedBadBody:      s.rejectedBadBody.Load(),
 		RejectedQueueFull:    s.rejectedQueueFull.Load(),
+		RejectedQueueBytes:   s.rejectedQueueBytes.Load(),
 		RejectedClosed:       s.rejectedClosed.Load(),
 	}
 }
@@ -119,6 +133,10 @@ func Start(opts Options) (*Server, error) {
 	if maxBody <= 0 || maxBody > MaxModsBodyBytes {
 		maxBody = MaxModsBodyBytes
 	}
+	maxQueueBytes := opts.QueueMaxBytes
+	if maxQueueBytes <= 0 {
+		maxQueueBytes = DefaultQueueMaxBytes
+	}
 	sink := opts.Sink
 	if sink == nil {
 		sink = func(string, []byte) {}
@@ -135,13 +153,14 @@ func Start(opts Options) (*Server, error) {
 	}
 
 	s := &Server{
-		ln:         ln,
-		url:        "http://" + ln.Addr().String() + ModsPath,
-		capability: capability,
-		maxBody:    maxBody,
-		sink:       sink,
-		queue:      make(chan event, eventQueueSize),
-		done:       make(chan struct{}),
+		ln:            ln,
+		url:           "http://" + ln.Addr().String() + ModsPath,
+		capability:    capability,
+		maxBody:       maxBody,
+		maxQueueBytes: maxQueueBytes,
+		sink:          sink,
+		queue:         make(chan event, eventQueueSize),
+		done:          make(chan struct{}),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc(ModsPath+"/", s.handleEvent)
@@ -205,7 +224,10 @@ func (s *Server) worker() {
 		case <-s.done:
 			return
 		case ev := <-s.queue:
+			// 同步处理后再减字节：Sink 慢（例如 DLP）时处理中也占用预算，
+			// 避免「队列空闲但内存仍被未完成事件占满」的假象。
 			s.invokeSink(ev)
+			s.queueSize.Add(-int64(len(ev.payload)))
 		}
 	}
 }
@@ -262,16 +284,39 @@ func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	size := int64(len(payload))
+	if !s.reserveQueueBytes(size) {
+		s.rejectedQueueBytes.Add(1)
+		s.rejectedQueueFull.Add(1)
+		http.Error(w, "Mods bridge 队列字节预算已满", http.StatusServiceUnavailable)
+		return
+	}
 	select {
 	case s.queue <- event{name: name, payload: payload}:
 		s.accepted.Add(1)
 		w.WriteHeader(http.StatusAccepted)
 	case <-s.done:
+		s.queueSize.Add(-size)
 		s.rejectedClosed.Add(1)
 		http.Error(w, "Mods bridge 已关闭", http.StatusServiceUnavailable)
 	default:
+		s.queueSize.Add(-size)
 		s.rejectedQueueFull.Add(1)
 		http.Error(w, "Mods bridge 事件队列已满", http.StatusServiceUnavailable)
+	}
+}
+
+// reserveQueueBytes 以 CAS 预占队列字节预算，避免并发请求同时通过检查而
+// 超出总上限。返回 false 表示预算不足，调用方必须返回 503。
+func (s *Server) reserveQueueBytes(n int64) bool {
+	for {
+		cur := s.queueSize.Load()
+		if cur+n > s.maxQueueBytes {
+			return false
+		}
+		if s.queueSize.CompareAndSwap(cur, cur+n) {
+			return true
+		}
 	}
 }
 

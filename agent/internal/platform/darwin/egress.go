@@ -56,33 +56,31 @@ func renderPFRule(rule EgressRule) []string {
 		action = "block drop"
 	}
 	base := action + " quick"
-	if rule.CIDR != "" {
-		if rule.IPv6 {
-			base += " inet6"
-		} else {
-			base += " inet"
-		}
-		base += " from any to " + rule.CIDR
-	}
 	if rule.CIDR == "" {
 		// 默认拒绝匹配所有地址族与协议。
 		return []string{base}
 	}
+	if rule.IPv6 {
+		base += " inet6"
+	} else {
+		base += " inet"
+	}
+	// pf 要求 proto 出现在 from/to 之前；顺序错误会被判为语法错误。
 	switch rule.Protocol {
 	case "tcp", "udp":
-		line := base + " proto " + rule.Protocol
+		line := base + " proto " + rule.Protocol + " from any to " + rule.CIDR
 		if rule.Port > 0 {
 			line += " port " + strconv.Itoa(rule.Port)
 		}
 		return []string{line}
 	default: // any
 		if rule.Port == 0 {
-			return []string{base}
+			return []string{base + " from any to " + rule.CIDR}
 		}
 		port := strconv.Itoa(rule.Port)
 		return []string{
-			base + " proto tcp port " + port,
-			base + " proto udp port " + port,
+			base + " proto tcp from any to " + rule.CIDR + " port " + port,
+			base + " proto udp from any to " + rule.CIDR + " port " + port,
 		}
 	}
 }
@@ -135,6 +133,20 @@ func ApplyEgress(ctx context.Context, anchor string, rules []EgressRule) error {
 		return fmt.Errorf("关闭 pf 规则临时文件: %w", err)
 	}
 
+	// 先确保 pf 已启用，再装载 anchor：规则装载后立即生效，不存在"规则已写入
+	// 但 pf 仍处于 Disabled"的窗口。启用引用计数只在未启用时递增，避免每次
+	// 重新应用都增加引用。Restore 只清空 anchor，不调用 -d，避免关闭其他产品
+	// 启用的 pf。
+	info, err := runPFOutput(ctx, []string{"-s", "info"})
+	if err != nil {
+		return fmt.Errorf("读取 pf 状态失败: %w", err)
+	}
+	if !strings.Contains(info, "Status: Enabled") {
+		if err := runPF(ctx, PFEnableArgs()); err != nil {
+			return fmt.Errorf("启用 pf 失败: %w", err)
+		}
+	}
+
 	if err := runPF(ctx, PFLoadArgs(anchor, path)); err != nil {
 		return fmt.Errorf("加载 pf anchor %q 失败（原有规则保持不变）: %w", anchor, err)
 	}
@@ -144,18 +156,6 @@ func ApplyEgress(ctx context.Context, anchor string, rules []EgressRule) error {
 	}
 	if len(rules) > 0 && strings.TrimSpace(out) == "" {
 		return fmt.Errorf("pf anchor %q 装载后没有生效规则", anchor)
-	}
-	// pf 默认可能处于 Disabled；仅在未启用时调用 -E，避免每次重新应用都递增
-	// 启用引用计数。Restore 只清空 anchor，不调用 -d，避免把其他产品启用的
-	// pf 一起关闭。
-	info, err := runPFOutput(ctx, []string{"-s", "info"})
-	if err != nil {
-		return fmt.Errorf("读取 pf 状态失败（规则已装载但可能未生效）: %w", err)
-	}
-	if !strings.Contains(info, "Status: Enabled") {
-		if err := runPF(ctx, PFEnableArgs()); err != nil {
-			return fmt.Errorf("启用 pf 失败（规则已装载但可能未生效）: %w", err)
-		}
 	}
 	return nil
 }

@@ -38,6 +38,13 @@ const inotifyMask uint32 = syscall.IN_CREATE | syscall.IN_MODIFY | syscall.IN_DE
 	syscall.IN_ACCESS | syscall.IN_OPEN |
 	syscall.IN_DELETE_SELF | syscall.IN_MOVE_SELF | syscall.IN_ISDIR
 
+// errWatchLimit 表示监听目录数已达到 maxWatches；新目录不再纳入监听，
+// 由 reportWatchGap 上报覆盖缺口。
+var errWatchLimit = errors.New("inotify 监听目录数达到上限")
+
+// watchLimitExceeded 判断当前监听数是否已达上限。
+func watchLimitExceeded(current, max int) bool { return current >= max }
+
 // WatchFiles 使用 inotify 递归观察给定根目录（受 maxWatches 限制）。inotify 或
 // 内核限制导致初始化失败时降级为轮询；根目录不可读时返回 permission_denied。
 // inotify 不报告触发进程，因此事件 PID 为 0 并标 coverage；只输出 path hash/
@@ -106,6 +113,9 @@ type inotifyWatcher struct {
 	rateCount       int
 	rateDropped     uint64
 	lastRateReport  time.Time
+	// 新目录监听失败/达上限的节流计数，同样只在事件循环 goroutine 中访问。
+	lastWatchGapReport time.Time
+	watchGapCount      int
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -220,6 +230,12 @@ func (w *inotifyWatcher) reportDrops(now time.Time, reason string) {
 }
 
 func (w *inotifyWatcher) addDir(path string) error {
+	w.mu.Lock()
+	n := len(w.watches)
+	w.mu.Unlock()
+	if watchLimitExceeded(n, maxWatches) {
+		return errWatchLimit
+	}
 	wd, err := syscall.InotifyAddWatch(w.fd, path, inotifyMask)
 	if err != nil {
 		return err
@@ -228,6 +244,32 @@ func (w *inotifyWatcher) addDir(path string) error {
 	w.watches[int32(wd)] = path
 	w.mu.Unlock()
 	return nil
+}
+
+// reportWatchGap 按秒节流上报新目录无法监听。错误文本只保留 errno 语义，
+// 不含用户目录名；计数用于说明同一窗口内漏掉多少个新目录。
+func (w *inotifyWatcher) reportWatchGap(now time.Time, err error) {
+	w.watchGapCount++
+	if now.Sub(w.lastWatchGapReport) < coverageReportInterval {
+		return
+	}
+	w.lastWatchGapReport = now
+	count := w.watchGapCount
+	w.watchGapCount = 0
+	reason := "新目录未纳入监听"
+	switch {
+	case errors.Is(err, errWatchLimit):
+		reason = fmt.Sprintf("监听目录数达到上限 %d", maxWatches)
+	case errors.Is(err, syscall.ENOSPC):
+		reason = "inotify watch 资源耗尽（ENOSPC）"
+	case errors.Is(err, syscall.EMFILE), errors.Is(err, syscall.ENFILE):
+		reason = "inotify 文件描述符耗尽（EMFILE/ENFILE）"
+	}
+	w.report(platform.FieldCoverage{
+		Path:   "file.events",
+		State:  platform.CoverageNotObserved,
+		Reason: fmt.Sprintf("%s：%d 个新目录未覆盖；%v", reason, count, err),
+	})
 }
 
 func (w *inotifyWatcher) loop(ctx context.Context) {
@@ -293,8 +335,10 @@ func (w *inotifyWatcher) handle(buf []byte) {
 					WatchMode:  watchModeName,
 				})
 				if operation == platform.FileCreate && mask&syscall.IN_ISDIR != 0 {
-					// 新目录：尽力加入监听；失败时保留缺口，不中断已有观察。
-					_ = w.addDir(path)
+					// 新目录：尽力加入监听；失败时上报覆盖缺口，不中断已有观察。
+					if err := w.addDir(path); err != nil {
+						w.reportWatchGap(now, err)
+					}
 				}
 			}
 		}

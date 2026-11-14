@@ -385,6 +385,8 @@ func CompileDetectorSetWithCapture(specs []DetectorSpec, captureOriginal bool) (
 			category: spec.Category,
 			re:       re,
 			validate: detectorValidator(spec.Validator),
+			// 门从同一份 pattern 推导；无法证明的必要条件直接省略（回退全量扫描）。
+			gate: compilePrefilter(spec.Pattern),
 		}
 		if spec.Category == "pii.phone" {
 			det.context = phoneContextOK
@@ -408,6 +410,17 @@ func (s DetectorSet) Categories() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// PrefilterCoverage 返回带有必然条件门的启用规则数与启用规则总数，供诊断与
+// 策略作者确认自定义规则是否能受益于预过滤。
+func (s DetectorSet) PrefilterCoverage() (guarded, total int) {
+	for _, d := range s.detectors {
+		if !d.gate.empty() {
+			guarded++
+		}
+	}
+	return guarded, len(s.detectors)
 }
 
 // Specs 返回合并后的完整规则（含已关闭项），供诊断展示。

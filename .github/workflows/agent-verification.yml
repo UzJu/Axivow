@@ -1,0 +1,138 @@
+name: agent-verification
+
+# Axivow Agent 探针验证门禁（W7）：
+#   agent-unit        三平台单元测试（make test-agent）
+#   agent-race        Linux 竞态检测（make test-agent-race）
+#   agent-bench       固定 runner 基准门禁（make bench-agent）
+#   agent-soak-short  nightly 短 soak（make soak-agent-short）
+#   agent-vm-verify   workflow_dispatch/nightly 自托管 macOS VM 验证
+#
+# 约定与 cross-platform.yml 一致：actions/setup-go@v5 + go-version-file: go.mod
+# + cache: true，不在 YAML 硬编码 Go 版本。Agent 门禁不需要 Node。
+
+on:
+  push:
+    branches: [main, phase-1-detailed-plans]
+  pull_request:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-verification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  agent-unit:
+    name: unit-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Agent unit tests
+        shell: bash
+        run: |
+          if command -v make >/dev/null 2>&1; then
+            make test-agent
+          else
+            go test -short -count=1 -timeout 15m ./agent/...
+          fi
+
+  agent-race:
+    name: race
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Agent race detector
+        run: make test-agent-race
+      - name: Upload race report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-race
+          path: out/agent-race/
+          if-no-files-found: ignore
+
+  agent-bench:
+    name: bench
+    # 只用固定 runner 做门禁；GitHub hosted runner 数字不可比。
+    runs-on: [self-hosted, linux, x64, axivow-bench]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Agent benchmarks
+        run: make bench-agent
+      - name: Upload bench output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-bench
+          path: out/agent-bench/
+          if-no-files-found: ignore
+
+  agent-soak-short:
+    name: soak-short
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run short soak
+        run: make soak-agent-short
+      - name: Upload soak artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-soak-short
+          path: out/agent-soak/
+          if-no-files-found: ignore
+
+  agent-vm-verify:
+    name: vm-verify
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # VM 验证依赖专用 macOS 主机；凭据只存在 runner 侧，不写入仓库。
+    runs-on: [self-hosted, macOS, axivow-vm]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Detect VM verifier
+        id: vm
+        shell: bash
+        run: |
+          if [ -f scripts/vm-agent-verify.sh ]; then
+            echo "present=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=0" >> "$GITHUB_OUTPUT"
+            echo "::warning::scripts/vm-agent-verify.sh 尚未交付，跳过 VM 验证"
+          fi
+      - name: Run VM verification
+        if: steps.vm.outputs.present == '1'
+        run: bash scripts/vm-agent-verify.sh --config test/vm/agent/vm.yaml

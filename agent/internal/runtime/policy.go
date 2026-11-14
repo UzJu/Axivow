@@ -1,7 +1,11 @@
 // Package runtime 实现本地策略加载、端点 DLP 数据采集与同步决策输出。
 package runtime
 
-import "time"
+import (
+	"time"
+
+	"github.com/UzJu/Axivow/agent/internal/egress"
+)
 
 // Mode 是策略快照声明的执行模式。本地检测规则已移除：该字段只作为平台
 // 策略元数据保留，并用于缓存合法性校验，不再触发本地规则评估。
@@ -59,6 +63,9 @@ type Policy struct {
 	Judgment          *JudgmentPolicy `json:"judgment,omitempty" yaml:"judgment,omitempty"`
 	ExpiresAtUnixNano int64           `json:"expires_at_unix_nano,omitempty" yaml:"expires_at_unix_nano,omitempty"`
 	FailureMode       FailureMode     `json:"failure_mode,omitempty" yaml:"failure_mode,omitempty"`
+	// Egress is the platform-owned model endpoint egress policy. Nil means the
+	// snapshot carried none (or this Agent is not allowed to receive one).
+	Egress *egress.Policy `json:"egress,omitempty" yaml:"egress,omitempty"`
 	// Status/StatusReason 是加载时派生的运行状态说明，不持久化。
 	Status       PolicyStatus `json:"-" yaml:"-"`
 	StatusReason string       `json:"-" yaml:"-"`

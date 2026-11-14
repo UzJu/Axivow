@@ -7,6 +7,8 @@ import (
 	"io"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/UzJu/Axivow/agent/internal/egress"
 )
 
 // policyFile is the documented RuntimePolicy YAML shape (apiVersion: axivow/v1).
@@ -42,6 +44,9 @@ type policySpec struct {
 	CaptureOriginal bool `yaml:"captureOriginal"`
 	// Judgment 是 bundle runtime section 的同步研判配置；旧策略没有该字段。
 	Judgment *policyJudgmentSpec `yaml:"judgment"`
+	// Egress 是平台下发的模型地址出口策略；只有声明了 policy:egress:v1 能力
+	// 的 Agent 才会收到该字段。
+	Egress *egress.Policy `yaml:"egress"`
 }
 
 type policyJudgmentSpec struct {
@@ -122,6 +127,13 @@ func parsePolicySpec(spec policySpec, version string, expires int64) (Policy, er
 		ExpiresAtUnixNano: expires,
 		FailureMode:       failureMode,
 		Status:            PolicyStatusActive,
+	}
+	if spec.Egress != nil {
+		normalized := spec.Egress.Normalize().Clamp(string(mode))
+		if err := normalized.Validate(); err != nil {
+			return Policy{}, fmt.Errorf("spec.runtime.egress 无效: %w", err)
+		}
+		p.Egress = &normalized
 	}
 	if spec.Judgment != nil {
 		sync := spec.Judgment.Sync

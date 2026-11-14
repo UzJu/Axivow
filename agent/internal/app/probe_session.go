@@ -18,6 +18,9 @@ const (
 	// a session record for a weak association. It matches the Kill Switch's
 	// SessionPIDMaxAge so both features share one staleness contract.
 	probeSessionWindow = agentruntime.SessionPIDMaxAge
+	// probeSessionMaxFiles bounds how many session records one reload parses.
+	// Records are filtered by mtime first, so only the newest files are read.
+	probeSessionMaxFiles = 1024
 )
 
 // probeSessionAssoc correlates OS probe evidence with AI sessions using the
@@ -28,6 +31,8 @@ const (
 type probeSessionAssoc struct {
 	dirs         []string
 	refreshAfter time.Duration
+	// now is replaced in tests; nil means time.Now.
+	now func() time.Time
 
 	mu       sync.Mutex
 	loadedAt time.Time
@@ -102,14 +107,29 @@ func (s *probeSessionAssoc) lookup(pid int, at time.Time) (string, bool, string)
 	return "", false, "时间窗内没有 client PID 匹配的会话记录"
 }
 
-// reload rebuilds the PID index. Caller must hold mu.
+// clock returns the assoc's notion of now, defaulting to time.Now.
+func (s *probeSessionAssoc) clock() time.Time {
+	if s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// reload rebuilds the PID index from the newest session records only. It stats
+// every file and parses at most probeSessionMaxFiles of them, so a user with
+// many stale records cannot turn each reload into a full read+JSON pass.
+// Caller must hold mu.
 func (s *probeSessionAssoc) reload() {
+	now := s.clock()
 	index := make(map[int][]agentruntime.SessionPID, 16)
+	// 关联窗口是 SessionPIDMaxAge；读取窗口放宽到两倍，覆盖时钟偏差并让
+	// lookup 自己按 ObservedAt 做最终判断。
+	window := 2 * probeSessionWindow
 	for _, dir := range s.dirs {
-		for _, rec := range agentruntime.ListSessionPIDs(dir) {
+		for _, rec := range agentruntime.ListSessionPIDsWindow(dir, now, window, probeSessionMaxFiles) {
 			index[rec.PID] = append(index[rec.PID], rec)
 		}
 	}
 	s.byPID = index
-	s.loadedAt = time.Now().UTC()
+	s.loadedAt = now
 }

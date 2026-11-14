@@ -753,7 +753,9 @@ func TestE2EHermesCLIFailClosedBlock(t *testing.T) {
 
 	axivowConfig := filepath.Join(t.TempDir(), "agent.yaml")
 	e2eWriteFile(t, axivowConfig, []byte(`backend:
-  offline: true
+  offline: false
+  endpoint: http://127.0.0.1:8000
+  grpc_addr: 127.0.0.1:9443
 state:
   identity_dir: "`+filepath.Join(stateDir, "identity")+`"
   policy_cache_file: "`+filepath.Join(stateDir, "policy-cache.json")+`"
@@ -764,6 +766,8 @@ integrations:
     hook_timeout_seconds: 10
     fail_closed: true
 `), 0o600)
+	// D1=C：只有 block 策略 + 显式 fail_closed + 已验证同步控制点才允许拒绝。
+	e2eWriteFile(t, filepath.Join(stateDir, "policy-cache.json"), []byte(`{"version":"e2e-v1","mode":"block"}`), 0o600)
 
 	configPath := filepath.Join(hermesHome, "config.yaml")
 	if err := hermes.InstallHooks(configPath, agentBin, axivowConfig, hermes.HookOptions{
@@ -774,15 +778,15 @@ integrations:
 	}
 
 	// 1 MiB 以上的 extra 字段让 Axivow 走“输入超限”内部错误路径；fail_closed
-	// 开启时该错误映射为 exit 2。
+	// 开启且策略要求 enforce 时，该路径输出产品原生 deny（exit 0）。
 	const oversizeBytes = 1<<20 + 1024
 	bigPayload := filepath.Join(t.TempDir(), "oversize.json")
 	e2eWriteFile(t, bigPayload, []byte(`{"big_blob":"`+strings.Repeat("x", oversizeBytes)+`"}`), 0o600)
 
 	env := e2eChildEnv(home, hermesHome)
 	out := e2eRunHermesCLI(t, hermesPath, env, "pre_tool_call", bigPayload)
-	if !strings.Contains(out, "exit=2") {
-		t.Fatalf("fail_closed 下 Axivow 内部错误应以 exit 2 结束:\n%s", e2eRedact(out))
+	if !strings.Contains(out, "exit=0") {
+		t.Fatalf("fail_closed 下超限输入应输出原生 deny 并以 exit 0 结束:\n%s", e2eRedact(out))
 	}
 	if !strings.Contains(out, `"action": "block"`) {
 		t.Fatalf("Hermes 未按 fail-closed 阻断 pre_tool_call:\n%s", e2eRedact(out))
@@ -791,30 +795,31 @@ integrations:
 		t.Fatalf("block message 应来自 Axivow 的失败原因:\n%s", e2eRedact(out))
 	}
 
-	// 核心在把输入交给 adapter 之前就记录了覆盖缺口：只写事件名与固定覆盖声明，
+	// 核心在把输入交给 adapter 之前就记录了决策：只写目标与固定原因，
 	// 不落盘超限载荷。
 	spool := filepath.Join(stateDir, "events.jsonl")
 	records := e2eRecords(t, spool)
 	if len(records) != 1 {
-		t.Fatalf("应只写一条覆盖缺口，实际 %d: %+v", len(records), records)
+		t.Fatalf("应只写一条决策，实际 %d: %+v", len(records), records)
 	}
-	gap := records[0]
-	if gap.NativeEventName != "pre_tool_call" {
-		t.Fatalf("覆盖缺口事件名 = %q，期望 pre_tool_call", gap.NativeEventName)
+	decision := records[0]
+	if decision.NativeEventName != "AxivowPolicyDecision" {
+		t.Fatalf("事件名 = %q，期望 AxivowPolicyDecision", decision.NativeEventName)
 	}
-	if len(gap.Coverage) != 1 || gap.Coverage[0].Path != "native_payload" ||
-		gap.Coverage[0].State != runtime.CoverageNotCollected || !strings.Contains(gap.Coverage[0].Reason, "1 MiB") {
-		t.Fatalf("覆盖缺口未声明 native_payload 未收集: %+v", gap.Coverage)
+	if decision.Fields["action"] != "denied" || decision.Fields["failure_trigger"] != "hook_input_unchecked" {
+		t.Fatalf("决策字段错误: %+v", decision.Fields)
 	}
-	if len(gap.Fields) != 0 || len(gap.Raw) != 0 {
-		t.Fatalf("覆盖缺口不得记录任何载荷: fields=%v raw=%s", gap.Fields, gap.Raw)
+	if len(decision.Raw) != 0 {
+		t.Fatalf("决策不得记录任何载荷: raw=%s", decision.Raw)
 	}
 	e2eAssertNoSecret(t, "fail-closed spool", string(e2eSpoolBytes(t, spool)))
 
-	// 对照组：Axivow 配置与条目都不开启 fail_closed 时，同样的失败必须 fail-open。
+	// 对照组：不开启 fail_closed 时同样的输入必须保持无意见。
 	openConfig := filepath.Join(t.TempDir(), "agent-open.yaml")
 	e2eWriteFile(t, openConfig, []byte(`backend:
-  offline: true
+  offline: false
+  endpoint: http://127.0.0.1:8000
+  grpc_addr: 127.0.0.1:9443
 state:
   identity_dir: "`+filepath.Join(stateDir, "identity")+`"
   policy_cache_file: "`+filepath.Join(stateDir, "policy-cache.json")+`"

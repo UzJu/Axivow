@@ -17,7 +17,7 @@ const noAlertReasonSyncJudgment = "sync_judgment_without_alert"
 // helper-side session-risk deny. The adapter's deterministic output only covers
 // always-on self-protection, so the helper records the actual execution result
 // itself.
-func recordSessionRiskDecision(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID, alertID string) {
+func recordSessionRiskDecision(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID, alertID string, targetEventID ...string) {
 	if opts.SpoolPath == "" {
 		return
 	}
@@ -28,6 +28,9 @@ func recordSessionRiskDecision(opts Options, product adapter.ProductID, payload 
 	}
 	eventName := envelope.EventName
 	targetID := hashPayload(payload)
+	if len(targetEventID) > 0 && targetEventID[0] != "" {
+		targetID = targetEventID[0]
+	}
 	now := time.Now().UTC()
 	action, execStatus := runtime.DecisionLabelsFor(string(product), runtime.Decision{Action: runtime.ActionDeny})
 	fields := map[string]any{
@@ -65,7 +68,7 @@ func recordSessionRiskDecision(opts Options, product adapter.ProductID, payload 
 //
 // 没有 alert_id 时不再静默丢弃：仍然写出决策（alert_id 为空），附
 // no_alert_reason 并记录覆盖缺口，便于后端统计“拒绝无告警证据”。
-func recordContextualDecision(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID, alertID, judgmentID, effectiveAction, semanticsVersion string, shadow bool, reason string) {
+func recordContextualDecision(opts Options, product adapter.ProductID, payload []byte, policy runtime.PolicyBundle, instanceID, alertID, judgmentID, effectiveAction, semanticsVersion string, shadow bool, reason string, targetEventID ...string) {
 	if opts.SpoolPath == "" {
 		return
 	}
@@ -75,6 +78,10 @@ func recordContextualDecision(opts Options, product adapter.ProductID, payload [
 		return
 	}
 	eventName := envelope.EventName
+	targetID := hashPayload(payload)
+	if len(targetEventID) > 0 && targetEventID[0] != "" {
+		targetID = targetEventID[0]
+	}
 	action, execStatus := runtime.DecisionLabelsFor(string(product), runtime.Decision{Action: runtime.ActionDeny})
 	now := time.Now().UTC()
 	fields := map[string]any{
@@ -89,11 +96,11 @@ func recordContextualDecision(opts Options, product adapter.ProductID, payload [
 		"control_point":     eventName,
 		"reason":            "contextual risk: " + reason,
 		"execution_status":  execStatus,
-		"target_event_id":   hashPayload(payload),
+		"target_event_id":   targetID,
 	}
 	if alertID == "" {
 		fields["no_alert_reason"] = noAlertReasonSyncJudgment
-		_ = runtime.RecordCoverageGap(opts.SpoolPath, string(product), "", instanceID, noAlertReasonSyncJudgment,
+		recordDegradedGap(opts, product, envelope.EventName, envelope.SessionID, instanceID, noAlertReasonSyncJudgment,
 			"同步研判拒绝未返回 alert_id，端点执行结果无法回写原 AI 告警")
 	}
 	_ = runtime.AppendEventRecord(opts.SpoolPath, runtime.EventRecord{

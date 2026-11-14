@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/config"
+	"github.com/UzJu/Axivow/agent/internal/logging"
 	"golang.org/x/sys/windows/svc"
 )
 
@@ -43,21 +44,19 @@ func runWindowsService(name string, logger *slog.Logger, run func(context.Contex
 }
 
 // newServiceLogger writes JSON logs to stdout and appends to the agent.log
-// next to the policy cache, because the SCM discards service stdout.
+// next to the policy cache, because the SCM discards service stdout. 文件按
+// 32 MiB 轮转并保留 3 个备份，避免服务日志长期运行后无界增长。
 func newServiceLogger(cfg config.Config) (*slog.Logger, func(), error) {
 	dir := filepath.Dir(cfg.PolicyCachePath())
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, func() {}, err
-	}
-	file, err := os.OpenFile(filepath.Join(dir, "agent.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	writer, err := logging.NewRotatingWriter(filepath.Join(dir, "agent.log"), 32<<20, 3)
 	if err != nil {
 		return nil, func() {}, err
 	}
 	handler := slog.NewMultiHandler(
 		slog.NewJSONHandler(os.Stdout, nil),
-		slog.NewJSONHandler(file, nil),
+		slog.NewJSONHandler(writer, nil),
 	)
-	return slog.New(handler), func() { _ = file.Close() }, nil
+	return slog.New(handler), func() { _ = writer.Close() }, nil
 }
 
 // serviceHandler maps the Agent lifecycle onto SCM status transitions.

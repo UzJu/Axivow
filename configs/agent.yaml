@@ -10,8 +10,12 @@ backend:
   # Agent gRPC 控制流（Bearer 令牌认证；本地开发默认明文）。
   grpc_addr: "127.0.0.1:9443"
   # 非回环地址必须启用 TLS；本地开发可保持关闭。
+  # enabled 省略时按 grpc_addr 推导：回环（localhost、127.0.0.0/8、::1）默认明文，
+  # 其他地址默认启用 TLS。非回环明文必须显式 allow_insecure: true（设备令牌会
+  # 明文传输），且不能与 enabled: true 同时出现。
   grpc_tls:
     enabled: false
+    allow_insecure: false
     # ca_file: "secrets/grpc-ca.pem"
     # server_name: ""
 state:
@@ -25,6 +29,20 @@ state:
   # event_spool_glob: "/Users/*/.axivow/events.jsonl"
   spool_max_bytes: 536870912   # 512 MiB 加密上传队列上限
   event_file_max_bytes: 8388608 # 每个事件文件 8 MiB
+  # spool fsync 策略：batched（默认，按间隔批量 fsync）| each（每次追加都 fsync）。
+  # 间隔范围 20–5000 毫秒。
+  spool_sync_mode: batched
+  spool_sync_interval_ms: 200
+  # 单个 spool 段目标大小（1–64 MiB），且不得超过 spool_max_bytes 的一半。
+  spool_segment_bytes: 8388608
+  # 单次事件文件读取窗口（64 KiB–64 MiB）。
+  event_read_window_bytes: 8388608
+  # 用户会话记录保留时长（小时，1–168）与每用户记录上限（64–8192）。
+  session_record_ttl_hours: 24
+  session_record_max_per_user: 1024
+  # 健康快照文件（0600，tmp+fsync+rename）。留空时按状态目录推导；
+  # 非空必须是绝对路径。
+  health_file: ""
 discovery:
   # 需要扫描的项目级工作区根目录（Claude Code 的 .claude/settings.json、
   # .mcp.json、.claude/skills、CLAUDE.md，以及 Codex 的 .agents/skills、
@@ -46,11 +64,62 @@ runtime:
   discovery_interval_seconds: 900
   event_poll_seconds: 2
   upgrade_offer_ttl_seconds: 86400
+  # 维护任务（TTL 清理、容量回收）周期（秒，60–86400）。
+  maintenance_interval_seconds: 600
+  # 进程/运行映射条目上限（256–65536）。
+  run_map_max_entries: 4096
+  # Mods 桥接队列内存上限（1–256 MiB）。
+  mods_queue_max_bytes: 33554432
+  # judgment risk 状态保留（小时，1–168）与每用户会话上限（32–4096）。
+  judgment_risk_ttl_hours: 24
+  judgment_risk_max_sessions: 512
+  # 同步 Hook 预算（毫秒）。decision_budget_ms=0 时按产品 Hook 超时推导；显式值
+  # 只允许 300–60000，且必须满足 observe_budget_ms < decision_budget_ms、
+  # authorize_max_ms + response_reserve_ms < decision_budget_ms。
+  hook:
+    decision_budget_ms: 0
+    observe_budget_ms: 200
+    authorize_max_ms: 500
+    response_reserve_ms: 100
+    # true 时把冷启动 PID 解析移出同步路径；false 只用于回滚旧行为。
+    defer_pid_resolution: true
   # 系统层出口强制（默认关闭）。开启后由 OS 防火墙直接执行规则，即使产品 Hook
   # 被绕过也会按规则阻断外发；失败时 Agent 记录并上报覆盖缺口，不伪报生效。
   # 只支持 IP/CIDR + 端口，不支持域名；域名需求视为 unsupported。
   egress:
     enabled: false
+    # 模型地址出口控制（平台下发的 egress 策略）是否已在本平台测试 VM 完成
+    # 验证。false 时 Agent 上报 policy:egress:v1=pending_review，后端不下发
+    # egress 策略块；验证通过后再置 true。
+    verified: false
+    # 通配域名需要本地 DNS 解析器；默认关闭，因为开启并改写系统 DNS 会影响
+    # 整机解析。set_system_dns=true 时会在启用期间把系统 DNS 指向本地监听，
+    # 并在撤销/崩溃恢复时还原。
+    local_dns:
+      enabled: false
+      listen: "127.0.0.1:53"
+      upstream: ""
+      set_system_dns: false
+      state_file: ""
+    # 本地 CONNECT 过滤代理：记录连接并按策略拒绝。客户端需显式配置为使用
+    # 该代理（系统代理导入尚未实现），因此默认关闭。
+    proxy:
+      enabled: false
+      listen: "127.0.0.1:8888"
+      # 把系统 HTTP/HTTPS 代理指向本地过滤代理；仅在 macOS 实现，撤销或下次
+      # 启动时还原。
+      set_system_proxy: false
+      state_file: ""
+      # 按域名的 PAC：只有被禁主机走本地过滤代理，其余直连；与全局代理二选一。
+      pac_enabled: false
+      pac_file: ""
+      pac_state_file: ""
+    # 配置准入：把被禁主机写成 Claude Code 托管配置里的 WebFetch 拒绝规则。
+    # 只增删 Axivow 自己写入的条目，不覆盖其他键；默认关闭。
+    config_admission:
+      enabled: false
+      path: ""
+      state_file: ""
     # allow | deny。enabled=true 时必填。deny 会阻断所有未显式允许的出站流量，
     # 并自动放行 loopback 与已配置的 backend 地址，避免把 Agent 自己锁死。
     # 注意：default deny 不自动放行 DNS；backend 使用域名时需自行添加 53 端口

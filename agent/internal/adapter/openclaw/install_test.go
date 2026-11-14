@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/UzJu/Axivow/agent/internal/adapter"
 )
 
 type fakeCLI struct {
@@ -229,4 +231,13 @@ func contains(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestUninstallMissingCLIWrapsProductNotInstalled(t *testing.T) {
+	cfg, _, _ := installFixture(t, &fakeCLI{})
+	findOpenClawBinary = func(string) (string, string) { return "", "not found in test" }
+	err := Uninstall(context.Background(), cfg)
+	if !errors.Is(err, adapter.ErrProductNotInstalled) {
+		t.Fatalf("未安装 CLI 应包装 ErrProductNotInstalled，实际 %v", err)
+	}
 }
