@@ -8,29 +8,79 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"golang.org/x/sys/windows"
 )
 
 const (
-	serviceName    = "AxivowAgent"
-	helperTaskName = "AxivowAgentHelper"
-	installDirPath = `C:\Program Files\Axivow`
-	stateDirPath   = `C:\ProgramData\Axivow`
+	serviceName     = "AxivowAgent"
+	helperTaskName  = "AxivowAgentHelper"
+	bootTaskName    = "AxivowAgentBoot"
+	installDirPath  = `C:\Program Files\Axivow`
+	stateDirPath    = `C:\ProgramData\Axivow`
+	windowsHomeGlob = `C:\Users\*`
 )
 
-// RemoveService stops and deletes the AxivowAgent Windows service.
-func RemoveService() error {
-	_ = exec.Command("sc.exe", "stop", serviceName).Run()
-	_ = exec.Command("sc.exe", "delete", serviceName).Run()
-	return nil
+// ErrNotInstalled 表示目标服务/任务不存在。
+var ErrNotInstalled = errors.New("Axivow 服务未安装")
+
+// runServiceCommand 可在测试中替换。
+var runServiceCommand = func(name string, args ...string) error {
+	return exec.Command(name, args...).Run()
 }
 
-// RemoveHelperTask deletes the per-user logon helper scheduled task. A missing
-// task is not an error.
+// RemoveService 停止并删除 AxivowAgent Windows 服务；不存在时返回 ErrNotInstalled。
+func RemoveService() error {
+	out, err := exec.Command("sc.exe", "query", serviceName).CombinedOutput()
+	if err != nil {
+		message := strings.ToLower(strings.TrimSpace(string(out)))
+		if strings.Contains(message, "1060") || strings.Contains(message, "does not exist") || strings.Contains(message, "不存在") {
+			return ErrNotInstalled
+		}
+		return fmt.Errorf("查询服务 %s 失败: %v: %s", serviceName, err, message)
+	}
+	var errs []error
+	if out, err := exec.Command("sc.exe", "stop", serviceName).CombinedOutput(); err != nil {
+		// 1062 表示服务未在运行；停止阶段可忽略。
+		message := strings.ToLower(string(out))
+		if !strings.Contains(message, "1062") && !strings.Contains(message, "not started") {
+			errs = append(errs, fmt.Errorf("停止服务 %s: %v: %s", serviceName, err, strings.TrimSpace(message)))
+		}
+	}
+	if out, err := exec.Command("sc.exe", "delete", serviceName).CombinedOutput(); err != nil {
+		errs = append(errs, fmt.Errorf("删除服务 %s: %v: %s", serviceName, err, strings.TrimSpace(string(out))))
+	}
+	return errors.Join(errs...)
+}
+
+// RemoveHelperTask 删除每用户登录 helper 与启动兜底计划任务；不存在时返回
+// ErrNotInstalled。兼容旧调用点。
 func RemoveHelperTask() error {
-	_ = exec.Command("schtasks.exe", "/Delete", "/TN", helperTaskName, "/F").Run()
+	return RemoveHelperTasks(nil)
+}
+
+// RemoveHelperTasks 删除 Axivow 自有的计划任务。任务名是固定的 Axivow 名称，
+// 不按 home 变化；homes 参数保留以匹配跨平台接口。
+func RemoveHelperTasks(homes []string) error {
+	var errs []error
+	removed := false
+	for _, name := range []string{helperTaskName, bootTaskName} {
+		if err := runServiceCommand("schtasks.exe", "/Query", "/TN", name); err != nil {
+			continue
+		}
+		removed = true
+		if err := runServiceCommand("schtasks.exe", "/Delete", "/TN", name, "/F"); err != nil {
+			errs = append(errs, fmt.Errorf("删除计划任务 %s: %w", name, err))
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	if !removed {
+		return ErrNotInstalled
+	}
 	return nil
 }
 
@@ -42,6 +92,33 @@ func RemoveMachineStateDir() error {
 		return fmt.Errorf("路径不属于 Axivow，拒绝删除：%s", dir)
 	}
 	return os.RemoveAll(dir)
+}
+
+// DefaultStateDir 返回 Windows 机器级状态目录。
+func DefaultStateDir() string { return stateDirPath }
+
+// DefaultInstallDir 返回 Windows 安装目录。
+func DefaultInstallDir() string { return installDirPath }
+
+// DefaultHomes 返回 C:\Users\* 下的真实用户目录。
+func DefaultHomes() []string {
+	matches, err := filepath.Glob(windowsHomeGlob)
+	if err != nil {
+		return nil
+	}
+	sort.Strings(matches)
+	out := make([]string, 0, len(matches))
+	for _, match := range matches {
+		base := filepath.Base(match)
+		if strings.EqualFold(base, "Public") || strings.EqualFold(base, "Default") ||
+			strings.EqualFold(base, "All Users") || strings.EqualFold(base, "Default User") {
+			continue
+		}
+		if info, err := os.Stat(match); err == nil && info.IsDir() {
+			out = append(out, match)
+		}
+	}
+	return out
 }
 
 // PurgeInstallDir removes the fixed Axivow install directory. It returns the

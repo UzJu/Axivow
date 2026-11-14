@@ -58,28 +58,126 @@ func (i *Installer) Apply(o Offer, artifact []byte) (Result, error) {
 		return fail(StageExtract, err)
 	}
 
-	res.Stage = StageVerifyVersion
-	current, currentKnown := queryVersion(i.ExePath)
-	if currentKnown && CompareVersion(o.Version, current) <= 0 {
-		return fail(StageVerifyVersion,
-			fmt.Errorf("目标版本 %s 不高于当前 %s，拒绝降级或重复安装", o.Version, current))
+	res, current, err := i.checkTargetVersion(o, res)
+	if err != nil {
+		return res, err
 	}
-	res.PreviousVersion = current
 
 	newPath := i.newPath()
 	res.Stage = StageWrite
 	if err := os.WriteFile(newPath, binary, 0o755); err != nil {
-		return fail(StageWrite, err)
+		return failApply(res, StageWrite, err)
 	}
 	if err := os.Chmod(newPath, 0o755); err != nil {
 		_ = os.Remove(newPath)
-		return fail(StageWrite, err)
+		return failApply(res, StageWrite, err)
+	}
+	return i.installNewBinary(o, res, newPath, current)
+}
+
+// ApplyStream 是 Apply 的流式版本：升级包边下载边写临时 artifact 并计算
+// SHA-256，再从该文件流式解包到 ExePath+".new"。内存占用只有固定副本缓冲区，
+// 不随工件大小增长。成功替换后临时 artifact 删除；任何失败都会清理临时文件。
+//
+// size 是调用方声明的工件字节数（HTTP Content-Length），必须与实际流一致，
+// 且不超过 MaxArtifactBytes。
+func (i *Installer) ApplyStream(o Offer, src io.Reader, size int64) (Result, error) {
+	res := Result{Stage: StageVerifyOffer, JobID: o.JobID, Version: o.Version}
+	if err := supportedPlatform(runtime.GOOS); err != nil {
+		return failApply(res, StageUnsupported, err)
+	}
+	if i.ExePath == "" || o.Version == "" {
+		return failApply(res, StageVerifyOffer, errors.New("未指定 ExePath 或升级 offer 缺少版本号"))
+	}
+	if o.OS != runtime.GOOS || o.Arch != runtime.GOARCH {
+		return failApply(res, StageVerifyOffer, fmt.Errorf("升级包平台 %s/%s 与本机 %s/%s 不匹配",
+			o.OS, o.Arch, runtime.GOOS, runtime.GOARCH))
+	}
+	if size <= 0 || size > MaxArtifactBytes {
+		return failApply(res, StageVerifyDigest, fmt.Errorf("升级包大小 %d 无效或超过上限 %d", size, MaxArtifactBytes))
 	}
 
+	res.Stage = StageVerifyDigest
+	artifactPath := i.ExePath + ".artifact"
+	// 成功后也不再保留 artifact；失败路径同样由这里清理。
+	defer os.Remove(artifactPath)
+	sum, n, err := copyHashLimit(artifactPath, src, MaxArtifactBytes)
+	if err != nil {
+		return failApply(res, StageVerifyDigest, err)
+	}
+	if n != size {
+		return failApply(res, StageVerifyDigest, fmt.Errorf("升级包实际 %d 字节，与声明 %d 不一致", n, size))
+	}
+	if !strings.EqualFold(hex.EncodeToString(sum), o.ArtifactSHA256) {
+		return failApply(res, StageVerifyDigest, errors.New("升级包 SHA-256 与 offer 不一致"))
+	}
+
+	res.Stage = StageExtract
+	newPath := i.newPath()
+	if err := ExtractAgentBinaryFile(artifactPath, newPath, runtime.GOOS); err != nil {
+		_ = os.Remove(newPath)
+		return failApply(res, StageExtract, err)
+	}
+	// OpenFile 的权限受 umask 影响；与 Apply 一致，显式固定为 0755。
+	res.Stage = StageWrite
+	if err := os.Chmod(newPath, 0o755); err != nil {
+		_ = os.Remove(newPath)
+		return failApply(res, StageWrite, err)
+	}
+	res, current, err := i.checkTargetVersion(o, res)
+	if err != nil {
+		_ = os.Remove(newPath)
+		return res, err
+	}
+	return i.installNewBinary(o, res, newPath, current)
+}
+
+// copyHashLimit 把 src 流式写入 dst 并同时计算 SHA-256，读取超过 maxBytes
+// 时返回错误。it 只在固定大小的副本缓冲区中停留数据。
+func copyHashLimit(dst string, src io.Reader, maxBytes int64) ([]byte, int64, error) {
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, 0, err
+	}
+	h := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(src, maxBytes+1))
+	closeErr := f.Close()
+	if copyErr != nil {
+		return nil, 0, copyErr
+	}
+	if closeErr != nil {
+		return nil, 0, closeErr
+	}
+	if n > maxBytes {
+		return nil, 0, fmt.Errorf("升级包超过上限 %d 字节", maxBytes)
+	}
+	return h.Sum(nil), n, nil
+}
+
+// failApply 统一构造带阶段的失败结果。
+func failApply(res Result, stage Stage, err error) (Result, error) {
+	res.Stage = stage
+	return res, &StageError{Stage: stage, Err: err}
+}
+
+// checkTargetVersion 拒绝降级或重复安装，并把当前版本记入结果。
+func (i *Installer) checkTargetVersion(o Offer, res Result) (Result, string, error) {
+	res.Stage = StageVerifyVersion
+	current, currentKnown := queryVersion(i.ExePath)
+	if currentKnown && CompareVersion(o.Version, current) <= 0 {
+		err := fmt.Errorf("目标版本 %s 不高于当前 %s，拒绝降级或重复安装", o.Version, current)
+		return res, "", &StageError{Stage: StageVerifyVersion, Err: err}
+	}
+	res.PreviousVersion = current
+	return res, current, nil
+}
+
+// installNewBinary 自检、备份并替换可执行文件，写入待验证标记。
+func (i *Installer) installNewBinary(o Offer, res Result, newPath, current string) (Result, error) {
 	res.Stage = StageSelfTest
 	if err := selfTest(newPath); err != nil {
 		_ = os.Remove(newPath)
-		return fail(StageSelfTest, err)
+		return failApply(res, StageSelfTest, err)
 	}
 
 	res.Stage = StageBackup
@@ -87,9 +185,9 @@ func (i *Installer) Apply(o Offer, artifact []byte) (Result, error) {
 		_ = os.Remove(newPath)
 		var stageErr *StageError
 		if errors.As(err, &stageErr) {
-			return fail(stageErr.Stage, stageErr.Err)
+			return failApply(res, stageErr.Stage, stageErr.Err)
 		}
-		return fail(StageReplace, err)
+		return failApply(res, StageReplace, err)
 	}
 
 	res.Stage = StageApplied

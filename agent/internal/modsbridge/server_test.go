@@ -7,13 +7,19 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 func startTestBridge(t *testing.T, sink func(event string, payload []byte)) *Server {
 	t.Helper()
-	srv, err := Start(Options{Sink: sink})
+	return startTestBridgeWithOptions(t, Options{Sink: sink})
+}
+
+func startTestBridgeWithOptions(t *testing.T, opts Options) *Server {
+	t.Helper()
+	srv, err := Start(opts)
 	if err != nil {
 		t.Fatalf("启动桥接失败: %v", err)
 	}
@@ -242,6 +248,62 @@ func TestQueueBackpressureReturns503(t *testing.T) {
 	}
 	if stats := srv.Stats(); stats.RejectedQueueFull == 0 {
 		t.Fatalf("队列满丢弃计数应可观察: %+v", stats)
+	}
+}
+
+func TestQueueByteBudgetReturns503(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	srv := startTestBridgeWithOptions(t, Options{
+		Sink:          func(string, []byte) { started <- struct{}{}; <-release },
+		QueueMaxBytes: 1 << 20,
+	})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+
+	// 合法 JSON，约 700 KiB；总量超过 1 MiB 预算时第二条必须被拒绝。
+	body := []byte(`{"pad":"` + strings.Repeat("x", 700<<10) + `"}`)
+	if resp := postEvent(t, srv, "session.start", body, withCapability(srv)); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("第一条: %d", resp.StatusCode)
+	}
+	<-started
+	resp := postEvent(t, srv, "session.start", body, withCapability(srv))
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("超出字节预算应 503，实际 %d", resp.StatusCode)
+	}
+	stats := srv.Stats()
+	if stats.RejectedQueueBytes == 0 {
+		t.Fatalf("RejectedQueueBytes 未计数: %+v", stats)
+	}
+	if stats.RejectedQueueFull == 0 {
+		t.Fatalf("RejectedQueueFull 也应计数: %+v", stats)
+	}
+}
+
+func TestQueueByteBudgetReleasesBytesAfterSink(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	srv := startTestBridgeWithOptions(t, Options{
+		Sink:          func(string, []byte) { started <- struct{}{}; <-release },
+		QueueMaxBytes: 1 << 20,
+	})
+	body := []byte(`{"pad":"` + strings.Repeat("x", 700<<10) + `"}`)
+	if resp := postEvent(t, srv, "session.start", body, withCapability(srv)); resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("第一条: %d", resp.StatusCode)
+	}
+	<-started
+	close(release)
+	// Sink 返回并释放字节后，同一大小的下一条应重新被接受。
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		resp := postEvent(t, srv, "turn.start", body, withCapability(srv))
+		if resp.StatusCode == http.StatusAccepted {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Sink 释放后仍被拒绝: %d", resp.StatusCode)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

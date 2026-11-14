@@ -1,0 +1,39 @@
+# 短 soak：默认 90s，100 个合成用户，每用户 1–10 ev/s。
+# 可用 `go run ./test/agent/soak -config test/agent/soak/soak-short.yaml \
+#   -soak-duration 60s` 覆盖总时长（chaos 时间点按百分比折算）。
+duration: 90s
+users: 100
+events_per_sec_min: 1
+events_per_sec_max: 10
+event_size_bytes: 1024
+seed: 7
+
+# 队列上限 16 MiB + 2 MiB 活动段；超过按字节淘汰并计入 coverage gap。
+spool_max_bytes: 16777216
+spool_segment_bytes: 2097152
+spool_sync_interval: 50ms
+sample_interval: 1s
+drain_timeout: 20s
+output_dir: out/agent-soak
+
+chaos:
+  enabled: true
+  # 20%–35%：后端 AckNone，制造积压。
+  backlog_at_percent: 20
+  backlog_duration_percent: 15
+  # 45%–55%：后端 ACK 一个远超已分配序号的 sequence，验证越界 ACK 被拒绝。
+  beyond_next_at_percent: 45
+  beyond_next_duration_percent: 10
+  # 65%：断开所有流，客户端重连后从 lastAcked 重放。
+  disconnect_at_percents: [65]
+  beyond_next_delta: 1000000
+  reconnect_delay: 100ms
+
+thresholds:
+  # 0 表示按 spool_max_bytes + spool_segment_bytes + 64KiB 推导。
+  max_queue_bytes: 0
+  max_goroutine_growth: 10
+  max_rss_growth_percent: 10
+  max_fd_growth: 5
+  # Produced 的 0.1% 作为有界误差；0 表示严格守恒。
+  conservation_tolerance: 0.001

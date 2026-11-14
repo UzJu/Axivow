@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/UzJu/Axivow/agent/internal/runtime"
+	"github.com/UzJu/Axivow/agent/internal/adapter"
 )
 
 // 本文件把各产品的原生 Hook 信封归一化为 helper 可消费的字段。产品事件名和
@@ -83,6 +83,11 @@ type Envelope struct {
 	SessionSource string
 	// CoverageGap 非空表示信封缺少可识别的事件名，调用方必须记录覆盖缺口。
 	CoverageGap string
+	// Truncated 表示上游插件已截断信封（例如 Kilo 的紧凑信封）；本次分析
+	// 不得声称检查了完整输入。
+	Truncated bool
+	// PayloadChars 是上游报告的被截断前字符数；0 表示未提供。
+	PayloadChars int
 	// Raw 是原始信封对象。
 	Raw map[string]any
 }
@@ -94,6 +99,8 @@ func NormalizeEnvelope(raw map[string]any) Envelope {
 	env.EventName, env.EventField = firstStringField(raw, eventNameKeys)
 	env.Product, env.ProductField = inferProduct(raw)
 	env.SessionID, env.SessionSource = resolveSession(raw)
+	env.Truncated = boolValue(raw["truncated"])
+	env.PayloadChars = intValue(raw["payloadChars"])
 	if env.EventName == "" {
 		env.CoverageGap = coverageGapEventNameMissing
 	}
@@ -192,5 +199,23 @@ func recordEnvelopeCoverageGap(opts Options, product, instanceID string, env Env
 	if env.CoverageGap == coverageGapEnvelopeInvalid {
 		detail = "Hook 信封不是 JSON 对象，本次未执行同步 AI 研判与策略判定"
 	}
-	_ = runtime.RecordCoverageGap(opts.SpoolPath, product, "", instanceID, env.CoverageGap, detail)
+	recordDegradedGap(opts, adapter.ProductID(product), env.EventName, env.SessionID, instanceID, env.CoverageGap, detail)
+}
+
+func boolValue(value any) bool {
+	typed, ok := value.(bool)
+	return ok && typed
+}
+
+func intValue(value any) int {
+	switch typed := value.(type) {
+	case float64:
+		return int(typed)
+	case int:
+		return typed
+	case int64:
+		return int(typed)
+	default:
+		return 0
+	}
 }

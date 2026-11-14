@@ -421,7 +421,7 @@ func (a *App) handleKillEndpointAction(cmd *agentv1.ControlCommand, result *agen
 		products = []string{product}
 	}
 	terminated, failed, _, err := a.killManagedProcessesDetailed(products)
-	return a.applyKillOutcome(result, terminated, failed, product, "endpoint", a.endpointID, err)
+	return a.applyKillOutcome(result, terminated, failed, product, "endpoint", a.currentEndpointID(), err)
 }
 
 // applyKillOutcome maps a kill result onto the ActionStatus/evidence contract.
@@ -472,8 +472,8 @@ func (a *App) applyKillOutcome(result *agentv1.ActionResult, terminated, failed 
 		details["session_id"] = subjectID
 	case "agent":
 		details["agent_target_id"] = subjectID
-		if a.installationID != "" {
-			details["installation_id"] = a.installationID
+		if id := a.currentInstallationID(); id != "" {
+			details["installation_id"] = id
 		}
 	}
 	result.Evidence = &agentv1.ActionEvidence{
@@ -506,7 +506,7 @@ func (a *App) validateAgentTarget(targetID string) error {
 	if targetID == "" {
 		return errors.New("缺少 Agent 目标 ID")
 	}
-	if a.installationID != "" && targetID == a.installationID {
+	if id := a.currentInstallationID(); id != "" && targetID == id {
 		return nil
 	}
 	if a.knownAgentInstance(targetID) {

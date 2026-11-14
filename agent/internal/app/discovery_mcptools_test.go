@@ -81,7 +81,7 @@ func newMCPToolApp(t *testing.T, baseline string) *App {
 
 func claudeSnapshot(t *testing.T, a *App) inventory.Snapshot {
 	t.Helper()
-	for _, snap := range a.discoverySnapshots([]string{t.TempDir()}) {
+	for _, snap := range a.discoverySnapshots(context.Background(), []string{t.TempDir()}) {
 		if snap.AgentProduct == "claude-code" {
 			return snap
 		}

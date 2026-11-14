@@ -249,18 +249,30 @@ func TestToolAuthorizeSyncRequireApprovalDenies(t *testing.T) {
 	}
 }
 
-func TestToolAuthorizeSyncUnknownEffectDeniesHighRisk(t *testing.T) {
+func TestToolAuthorizeSyncUnknownEffectFollowsFailureMatrix(t *testing.T) {
 	home := startToolAuthorizeBridge(t, func(context.Context, judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
 		return judgebridge.AuthorizeResponse{}, nil
 	})
-	spool := filepath.Join(t.TempDir(), "events.jsonl")
 	raw := map[string]any{"tool_name": "Write", "tool_input": map[string]any{"file_path": "/tmp/a"}}
-	out := toolAuthorizeSync(context.Background(), Options{Home: home, SpoolPath: spool}, runtime.DefaultDetectorSet(), "claude-code",
+
+	// observe：未知 effect 不得拒绝，只记录缺口。
+	observeSpool := filepath.Join(t.TempDir(), "events.jsonl")
+	out := toolAuthorizeSync(context.Background(), Options{Home: home, SpoolPath: observeSpool}, runtime.DefaultDetectorSet(), "claude-code",
 		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
-	if len(out) == 0 || !strings.Contains(string(out), "fail closed") {
-		t.Fatalf("未知 effect 必须 fail-closed: %s", out)
+	if len(out) != 0 {
+		t.Fatalf("observe 下未知 effect 不得拒绝: %s", out)
 	}
-	assertCoverageGap(t, spool, toolAuthGapInvalidResponse)
+	assertCoverageGap(t, observeSpool, "hook_fallback_observe")
+
+	// block + 显式 fail_closed：才拒绝。
+	denySpool := filepath.Join(t.TempDir(), "events.jsonl")
+	out = toolAuthorizeSyncDecision(context.Background(),
+		Options{Home: home, SpoolPath: denySpool, FailClosed: map[adapter.ProductID]bool{"claude-code": true}},
+		runtime.DefaultDetectorSet(), "claude-code", Envelope{EventName: "PreToolUse"}, raw, "inst-1",
+		50*time.Millisecond, blockPolicyForTest(), "")
+	if len(out) == 0 || !strings.Contains(string(out), "fail closed") {
+		t.Fatalf("显式 fail_closed 下未知 effect 必须拒绝: %s", out)
+	}
 }
 
 func TestToolAuthorizeSyncTimeoutHighRiskDenies(t *testing.T) {
@@ -268,14 +280,26 @@ func TestToolAuthorizeSyncTimeoutHighRiskDenies(t *testing.T) {
 		<-ctx.Done()
 		return judgebridge.AuthorizeResponse{}, ctx.Err()
 	})
-	spool := filepath.Join(t.TempDir(), "events.jsonl")
 	raw := map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "echo hi"}}
-	out := toolAuthorizeSyncWithTimeout(context.Background(), Options{Home: home, SpoolPath: spool}, runtime.DefaultDetectorSet(), "claude-code",
-		Envelope{EventName: "PreToolUse"}, raw, "inst-1", 50*time.Millisecond)
-	if len(out) == 0 || !strings.Contains(string(out), "fail closed") {
-		t.Fatalf("超时的高风险工具必须拒绝: %s", out)
+
+	// observe 下超时必须放行并记录缺口。
+	observeSpool := filepath.Join(t.TempDir(), "events.jsonl")
+	if out := toolAuthorizeSyncWithTimeout(context.Background(), Options{Home: home, SpoolPath: observeSpool},
+		runtime.DefaultDetectorSet(), "claude-code", Envelope{EventName: "PreToolUse"}, raw, "inst-1",
+		50*time.Millisecond); len(out) != 0 {
+		t.Fatalf("observe 下授权超时不得拒绝: %s", out)
 	}
-	assertCoverageGap(t, spool, toolAuthGapUnavailable)
+	assertCoverageGap(t, observeSpool, "hook_fallback_observe")
+
+	// 显式 fail_closed + block 才拒绝。
+	denySpool := filepath.Join(t.TempDir(), "events.jsonl")
+	out := toolAuthorizeSyncDecision(context.Background(),
+		Options{Home: home, SpoolPath: denySpool, FailClosed: map[adapter.ProductID]bool{"claude-code": true}},
+		runtime.DefaultDetectorSet(), "claude-code", Envelope{EventName: "PreToolUse"}, raw, "inst-1",
+		50*time.Millisecond, blockPolicyForTest(), "")
+	if len(out) == 0 || !strings.Contains(string(out), "fail closed") {
+		t.Fatalf("超时的高风险工具在 fail_closed 下必须拒绝: %s", out)
+	}
 }
 
 func TestToolAuthorizeSyncTimeoutLowRiskAllowsWithGap(t *testing.T) {
@@ -290,7 +314,12 @@ func TestToolAuthorizeSyncTimeoutLowRiskAllowsWithGap(t *testing.T) {
 	if len(out) != 0 {
 		t.Fatalf("内置只读工具在授权不可用时应放行: %s", out)
 	}
-	assertCoverageGap(t, spool, toolAuthGapUnavailable)
+	assertCoverageGap(t, spool, "tool_authorization_timeout_read_only_allowed")
+}
+
+// blockPolicyForTest 是 enforce 且 active 的本地策略。
+func blockPolicyForTest() runtime.PolicyBundle {
+	return runtime.PolicyBundle{Runtime: runtime.Policy{Mode: runtime.ModeBlock, Status: runtime.PolicyStatusActive}}
 }
 
 func TestToolAuthorizeSyncSkipsWithoutToolName(t *testing.T) {
@@ -311,16 +340,26 @@ func TestToolAuthorizeSyncSkipsWithoutToolName(t *testing.T) {
 }
 
 // 无可用桥（状态文件缺失）时按不可用处理：只读放行，高风险拒绝。
-func TestToolAuthorizeSyncUnavailableBridgeFailsClosed(t *testing.T) {
-	spool := filepath.Join(t.TempDir(), "events.jsonl")
-	opts := Options{Home: t.TempDir(), SpoolPath: spool}
+func TestToolAuthorizeSyncUnavailableBridgeFollowsFailureMatrix(t *testing.T) {
 	raw := map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "echo hi"}}
-	out := toolAuthorizeSync(context.Background(), opts, runtime.DefaultDetectorSet(), "claude-code",
-		Envelope{EventName: "PreToolUse"}, raw, "inst-1")
-	if len(out) == 0 || !strings.Contains(string(out), "fail closed") {
-		t.Fatalf("桥缺失时高风险工具必须拒绝: %s", out)
+
+	// 无桥 + 默认 observe：放行并记录缺口，不 deny。
+	observeSpool := filepath.Join(t.TempDir(), "events.jsonl")
+	if out := toolAuthorizeSync(context.Background(), Options{Home: t.TempDir(), SpoolPath: observeSpool},
+		runtime.DefaultDetectorSet(), "claude-code", Envelope{EventName: "PreToolUse"}, raw, "inst-1"); len(out) != 0 {
+		t.Fatalf("observe 下桥缺失不得拒绝: %s", out)
 	}
-	assertCoverageGap(t, spool, toolAuthGapUnavailable)
+	assertCoverageGap(t, observeSpool, "hook_fallback_observe")
+
+	// 无桥 + block + 显式 fail_closed：拒绝。
+	denySpool := filepath.Join(t.TempDir(), "events.jsonl")
+	out := toolAuthorizeSyncDecision(context.Background(),
+		Options{Home: t.TempDir(), SpoolPath: denySpool, FailClosed: map[adapter.ProductID]bool{"claude-code": true}},
+		runtime.DefaultDetectorSet(), "claude-code", Envelope{EventName: "PreToolUse"}, raw, "inst-1",
+		50*time.Millisecond, blockPolicyForTest(), "")
+	if len(out) == 0 || !strings.Contains(string(out), "fail closed") {
+		t.Fatalf("桥缺失时显式 fail_closed 必须拒绝: %s", out)
+	}
 }
 
 func TestNormalizeMCPToolNameVariants(t *testing.T) {
@@ -509,8 +548,11 @@ func TestToolAuthorizeSyncDLPUnavailableSendsNoClassesWithGap(t *testing.T) {
 	}
 	_ = toolAuthorizeSync(context.Background(), Options{Home: home, SpoolPath: spool}, runtime.DetectorSet{},
 		"claude-code", Envelope{EventName: "PreToolUse"}, raw, "inst-1")
-	if strings.Contains(got.ResourceJSON, "data_classes") {
+	if strings.Contains(got.ResourceJSON, `"data_classes":[`) {
 		t.Fatalf("DLP 关闭时不得发送 data_classes: %s", got.ResourceJSON)
+	}
+	if !strings.Contains(got.ResourceJSON, `"data_classes_coverage":"not_collected"`) {
+		t.Fatalf("DLP 关闭时必须显式声明 not_collected: %s", got.ResourceJSON)
 	}
 	for _, leaked := range []string{"alice@example.com", "notes"} {
 		if strings.Contains(got.ResourceJSON, leaked) {
@@ -633,5 +675,49 @@ func TestToolAuthorizeSyncRequireApprovalWithoutIDDoesNotAsk(t *testing.T) {
 	}
 	if !strings.Contains(string(out), `"permissionDecision":"deny"`) {
 		t.Fatalf("没有 approval_request_id 时必须 deny: %s", out)
+	}
+}
+
+// offline 下授权失败必须放行 + 缺口，即使显式 fail_closed。
+func TestToolAuthorizeSyncOfflineAllowsWithGap(t *testing.T) {
+	home := startToolAuthorizeBridge(t, func(ctx context.Context, _ judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
+		<-ctx.Done()
+		return judgebridge.AuthorizeResponse{}, ctx.Err()
+	})
+	spool := filepath.Join(t.TempDir(), "events.jsonl")
+	raw := map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "echo hi"}}
+	out := toolAuthorizeSyncDecision(context.Background(),
+		Options{Home: home, SpoolPath: spool, Offline: true, FailClosed: map[adapter.ProductID]bool{"claude-code": true}},
+		runtime.DefaultDetectorSet(), "claude-code", Envelope{EventName: "PreToolUse"}, raw, "inst-1",
+		50*time.Millisecond, blockPolicyForTest(), "")
+	if len(out) != 0 {
+		t.Fatalf("backend.offline 下授权失败不得拒绝: %s", out)
+	}
+	assertCoverageGap(t, spool, "offline_no_control_plane")
+}
+
+// 未知 MCP 工具不得因 basename 被当作只读；fail_closed 下必须走拒绝路径。
+func TestMCPToolIsNeverReadOnly(t *testing.T) {
+	for _, name := range []string{"mcp__github__search_code", "mcp:filesystem/read_file", "mcp__fs__get"} {
+		if isBuiltinReadOnlyTool(name) {
+			t.Fatalf("%q 不得被当作只读", name)
+		}
+	}
+	if !isBuiltinReadOnlyTool("Read") {
+		t.Fatal("内置只读工具仍应命中白名单")
+	}
+
+	home := startToolAuthorizeBridge(t, func(ctx context.Context, _ judgebridge.AuthorizeRequest) (judgebridge.AuthorizeResponse, error) {
+		<-ctx.Done()
+		return judgebridge.AuthorizeResponse{}, ctx.Err()
+	})
+	spool := filepath.Join(t.TempDir(), "events.jsonl")
+	raw := map[string]any{"tool_name": "mcp__fs__get", "tool_input": map[string]any{"path": "/tmp/a"}}
+	out := toolAuthorizeSyncDecision(context.Background(),
+		Options{Home: home, SpoolPath: spool, FailClosed: map[adapter.ProductID]bool{"claude-code": true}},
+		runtime.DefaultDetectorSet(), "claude-code", Envelope{EventName: "PreToolUse"}, raw, "inst-1",
+		50*time.Millisecond, blockPolicyForTest(), "")
+	if len(out) == 0 {
+		t.Fatal("fail_closed 下未知 MCP 工具授权失败必须拒绝")
 	}
 }

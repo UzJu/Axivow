@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/UzJu/Axivow/agent/internal/adapter"
 	"github.com/UzJu/Axivow/agent/internal/judgebridge"
 	"github.com/UzJu/Axivow/agent/internal/runtime"
 )
@@ -534,14 +535,19 @@ func TestJudgeSyncHistoryReadFailureHonoursFailClosed(t *testing.T) {
 	home := t.TempDir() // 没有 judge-bridge.json，研判不可用
 	policy := runtime.PolicyBundle{
 		Runtime: runtime.Policy{
-			Mode: runtime.ModeBlock,
+			Mode:   runtime.ModeBlock,
+			Status: runtime.PolicyStatusActive,
 			Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{
 				Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 1000,
 				FailureMode: runtime.FailureModeClosed,
 			}},
 		},
 	}
-	out := judgeSync(context.Background(), Options{Home: home, SpoolPath: filepath.Join(t.TempDir(), "events.jsonl")}, "claude-code",
+	out := judgeSync(context.Background(), Options{
+		Home:       home,
+		SpoolPath:  filepath.Join(t.TempDir(), "events.jsonl"),
+		FailClosed: map[adapter.ProductID]bool{"claude-code": true},
+	}, "claude-code",
 		[]byte(`{"hook_event_name":"PreToolUse","session_id":"s1"}`), policy, "inst-1",
 		judgeHistory{Err: errors.New("spool unreadable")})
 	if !strings.Contains(string(out), "Axivow Security blocked") {
@@ -578,7 +584,7 @@ func TestJudgeSyncShadowDoesNotDenyAndUpdatesRisk(t *testing.T) {
 	if len(out) != 0 {
 		t.Fatalf("shadow 不得阻断，got %q", string(out))
 	}
-	if risk := loadJudgmentRisk(home)["s-shadow"]; risk != 88 {
+	if risk := loadJudgmentRisk(home, time.Now().UTC(), judgmentRiskLimits{})["s-shadow"]; risk != 88 {
 		t.Fatalf("session risk = %d，期望 88", risk)
 	}
 }
@@ -870,5 +876,66 @@ func TestJudgeSyncUsesBackendEffectiveAction(t *testing.T) {
 				t.Fatalf("decision event found=%v want %v", found, tc.wantDecision)
 			}
 		})
+	}
+}
+
+// judge 失败必须走 D1=C：observe/shadow/offline 放行，只有 enforce 且显式
+// fail_closed + failure_mode=closed 才拒绝。
+func TestJudgeFailureFollowsFailureMatrix(t *testing.T) {
+	closed := runtime.PolicyBundle{Runtime: runtime.Policy{
+		Mode: runtime.ModeBlock, Status: runtime.PolicyStatusActive,
+		Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{
+			Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 1000,
+			FailureMode: runtime.FailureModeClosed,
+		}},
+	}}
+	observe := runtime.PolicyBundle{Runtime: runtime.Policy{
+		Mode: runtime.ModeObserve, Status: runtime.PolicyStatusActive,
+		Judgment: &runtime.JudgmentPolicy{Sync: runtime.JudgmentSync{
+			Enabled: true, Events: []string{"PreToolUse"}, TimeoutMS: 1000,
+			FailureMode: runtime.FailureModeClosed,
+		}},
+	}}
+	shadowJudge := *closed.Runtime.Judgment
+	shadowJudge.Sync.Shadow = true
+	shadow := runtime.PolicyBundle{Runtime: closed.Runtime}
+	shadow.Runtime.Judgment = &shadowJudge
+	payload := []byte(`{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash"}`)
+
+	run := func(policy runtime.PolicyBundle, opts Options) ([]byte, string) {
+		spool := filepath.Join(t.TempDir(), "events.jsonl")
+		opts.Home = t.TempDir() // 没有 judge-bridge.json，必然失败
+		opts.SpoolPath = spool
+		out := judgeSync(context.Background(), opts, "claude-code", payload, policy, "inst-1", judgeHistory{})
+		return out, spool
+	}
+
+	if out, _ := run(observe, Options{}); len(out) != 0 {
+		t.Fatalf("observe 下研判失败不得拒绝: %s", out)
+	}
+	if out, _ := run(shadow, Options{FailClosed: map[adapter.ProductID]bool{"claude-code": true}}); len(out) != 0 {
+		t.Fatalf("shadow 下研判失败不得拒绝: %s", out)
+	}
+	if out, spool := run(closed, Options{Offline: true, FailClosed: map[adapter.ProductID]bool{"claude-code": true}}); len(out) != 0 {
+		t.Fatalf("offline 下研判失败不得拒绝: %s", out)
+	} else {
+		assertCoverageGap(t, spool, "offline_no_control_plane")
+	}
+	out, spool := run(closed, Options{FailClosed: map[adapter.ProductID]bool{"claude-code": true}})
+	if len(out) == 0 {
+		t.Fatal("显式 fail_closed + enforce 下研判失败必须拒绝")
+	}
+	records, _, err := runtime.ReadEventRecords(spool, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, rec := range records {
+		if rec.NativeEventName == "AxivowPolicyDecision" && rec.Fields["failure_trigger"] == string(FailureJudgeFailClosed) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("研判失败拒绝必须写 decision: %+v", records)
 	}
 }

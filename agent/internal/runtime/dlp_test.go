@@ -623,3 +623,114 @@ func TestHermesKnownFieldNames(t *testing.T) {
 		t.Fatalf("未知产品应返回 nil，得到 %v", got)
 	}
 }
+
+// TestScrubURLUserinfoQuerySecretIsRedacted 是 Critical 回归：`@` 之后的查询参数
+// 命中曾被 userinfo 特殊分支原样写回，导致密钥落盘且 URL 被重复拼接。
+func TestScrubURLUserinfoQuerySecretIsRedacted(t *testing.T) {
+	const input = "https://user:pass@example.com/fetch?api_key=sk-ant-abcdefgh12345678&x=1"
+	const want = "https://user:redacted@example.com/fetch?api_key=[已脱敏:secret.api_key]&x=1"
+	res := ScrubFieldsWith(DefaultDetectorSet(), map[string]any{"url": input})
+	got := res.Fields["url"].(string)
+	if got != want {
+		t.Fatalf("URL 脱敏结果不符\n got: %q\nwant: %q", got, want)
+	}
+	if strings.Contains(got, "sk-ant-abcdefgh12345678") {
+		t.Fatalf("查询参数中的密钥未脱敏: %q", got)
+	}
+	if strings.Count(got, "example.com") != 1 || strings.Count(got, "https://") != 1 {
+		t.Fatalf("URL 被重复拼接: %q", got)
+	}
+	if !detected(res, "secret.api_key") {
+		t.Fatalf("应记录 secret.api_key: %+v", res.Detections)
+	}
+}
+
+// TestScrubURLUserinfoMultipleQuerySecrets 覆盖同一字段内多个 `@` 之后的命中。
+func TestScrubURLUserinfoMultipleQuerySecrets(t *testing.T) {
+	const input = "https://user:pass@example.com/a?k1=sk-ant-abcdefgh12345678&k2=sk-ant-abcdefgh87654321"
+	got := ScrubFieldsWith(DefaultDetectorSet(), map[string]any{"url": input}).Fields["url"].(string)
+	if strings.Contains(got, "sk-ant-") {
+		t.Fatalf("密钥残留: %q", got)
+	}
+	if strings.Count(got, "[已脱敏:secret.api_key]") != 2 {
+		t.Fatalf("应替换两个密钥: %q", got)
+	}
+	if strings.Count(got, "example.com") != 1 || strings.Count(got, "https://") != 1 {
+		t.Fatalf("URL 被重复拼接: %q", got)
+	}
+}
+
+// TestScrubURLUserinfoPathHits 覆盖 userinfo 之后 path 中的命中（普通替换）。
+func TestScrubURLUserinfoPathHits(t *testing.T) {
+	const input = "https://user:pass@example.com/contact/alice@internal.example.org?x=1"
+	got := ScrubFieldsWith(DefaultDetectorSet(), map[string]any{"url": input}).Fields["url"].(string)
+	if strings.Contains(got, "alice@internal.example.org") || strings.Contains(got, "pass@") {
+		t.Fatalf("path 或 userinfo 命中残留: %q", got)
+	}
+	if !strings.Contains(got, "redacted@example.com/contact/") {
+		t.Fatalf("URL 结构未保留: %q", got)
+	}
+	if strings.Count(got, "[已脱敏:pii.email]") != 1 {
+		t.Fatalf("path 命中应普通替换: %q", got)
+	}
+	if strings.Count(got, "example.com") != 1 || strings.Count(got, "https://") != 1 {
+		t.Fatalf("URL 被重复拼接: %q", got)
+	}
+}
+
+// TestScrubURLUserinfoPlainHitKeepsStructure 是原有场景的逐字回归。
+func TestScrubURLUserinfoPlainHitKeepsStructure(t *testing.T) {
+	got := ScrubFieldsWith(DefaultDetectorSet(), map[string]any{
+		"url": "https://alice:s3cret@example.com/upload",
+	}).Fields["url"].(string)
+	if want := "https://alice:redacted@example.com/upload"; got != want {
+		t.Fatalf("URL 结构改写回归\n got: %q\nwant: %q", got, want)
+	}
+}
+
+// TestScrubJSONURLUserinfoQuerySecretIsRedacted 覆盖 raw 路径（native_payload.url）。
+func TestScrubJSONURLUserinfoQuerySecretIsRedacted(t *testing.T) {
+	raw := []byte(`{"tool_input":{"url":"https://user:pass@example.com/fetch?api_key=sk-ant-abcdefgh12345678&x=1"}}`)
+	out, detections, ok := ScrubJSONWith(DefaultDetectorSet(), raw)
+	if !ok {
+		t.Fatal("有效 JSON 应解析成功")
+	}
+	if strings.Contains(string(out), "sk-ant-abcdefgh12345678") {
+		t.Fatalf("raw 中密钥残留: %s", out)
+	}
+	if strings.Contains(string(out), "?redacted@example.com/fetch") {
+		t.Fatalf("raw 中 URL 被重复拼接: %s", out)
+	}
+	if !strings.Contains(string(out), "redacted@example.com/fetch?api_key=[已脱敏:secret.api_key]") {
+		t.Fatalf("raw 未按预期脱敏: %s", out)
+	}
+	if len(detections) == 0 {
+		t.Fatal("raw 应记录检测")
+	}
+}
+
+// TestScrubJSONRejectsTrailingContent 确认只接受单个完整 JSON 值：尾部内容必须
+// 返回 ok=false，调用方据此标 not_collected 而不是当作已检查。
+func TestScrubJSONRejectsTrailingContent(t *testing.T) {
+	cases := []string{
+		`{"a":1}garbage`,
+		`{"a":1}{"b":2}`,
+		`{"a":"x"} sk-ant-abcdefgh12345678`,
+		`{"a":1} true`,
+	}
+	for _, raw := range cases {
+		out, _, ok := ScrubJSON([]byte(raw))
+		if ok || out != nil {
+			t.Fatalf("尾部内容必须视为无法解析并丢弃: %q -> ok=%v out=%q", raw, ok, out)
+		}
+		memo := NewScanMemo()
+		if _, _, ok := ScrubJSONWithMemo(DefaultDetectorSet(), memo, []byte(raw)); ok {
+			t.Fatalf("ScrubJSONWithMemo 也必须拒绝尾部内容: %q", raw)
+		}
+	}
+	// 仅尾部空白仍是合法载荷。
+	out, _, ok := ScrubJSON([]byte(" {\"a\":1}\n\t"))
+	if !ok || len(out) == 0 {
+		t.Fatalf("尾部空白不应视为多余内容: ok=%v out=%q", ok, out)
+	}
+}

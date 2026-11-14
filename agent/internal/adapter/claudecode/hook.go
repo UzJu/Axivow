@@ -182,15 +182,18 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 	// 只记录哈希与大小，不读取/上报正文。
 	attachFileEvidence(normalized.Fields, e)
 	// 只检查 Hook 实际暴露的字段；识别规则以平台策略下发为准，脱敏发生在
-	// 事件离开端点之前。
-	dlp := runtime.ScrubFieldsWith(policy.Sensitive.DetectorSet(), normalized.Fields)
+	// 事件离开端点之前。fields 与 raw 共享一个请求级 ScanMemo：相同字符串
+	// 叶子只全量扫描一次，且二者合计受同一扫描预算约束。
+	set := policy.Sensitive.DetectorSet()
+	memo := runtime.NewScanMemo()
+	dlp := runtime.ScrubFieldsWithMemo(set, memo, normalized.Fields)
 	normalized.Fields = dlp.Fields
 	// Self-protection is always on, independent of the downloaded policy mode.
 	// An AI asking to remove hooks/services must not be able to disable
 	// protection by first switching the policy to observe.
 	decision, _ := runtime.SynchronousDecision(normalized, false)
 	if spoolPath != "" {
-		recordHookEvents(spoolPath, e, data, policy, dlp, decision, agentInstanceID)
+		recordHookEvents(spoolPath, e, data, policy, dlp, set, memo, decision, agentInstanceID)
 	}
 	return writeDecision(stdout, e, decision)
 }
@@ -198,8 +201,9 @@ func HandleHook(stdin io.Reader, stdout io.Writer, source runtime.PolicySource, 
 // recordHookEvents appends the scrubbed event and, when a self-protection
 // deny applied, the policy decision to the local spool file for the daemon to
 // upload. Raw payloads are scrubbed too; unparseable payloads are dropped
-// rather than leaking secrets.
-func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, d runtime.Decision, agentInstanceID string) {
+// rather than leaking secrets. set/memo 来自 HandleHook 的同一次请求，
+// raw 与规范化字段共享扫描结果与预算。
+func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.PolicyBundle, dlp runtime.DLPResult, set runtime.DetectorSet, memo *runtime.ScanMemo, d runtime.Decision, agentInstanceID string) {
 	if agentInstanceID == "" {
 		agentInstanceID = ClaudeInstanceID("")
 	}
@@ -216,7 +220,7 @@ func recordHookEvents(spoolPath string, e HookEvent, raw []byte, policy runtime.
 	if _, truncated := truncateTextDelta(e.Delta); truncated {
 		coverage = markTextDeltaTruncated(coverage)
 	}
-	scrubbedRaw, _, ok := runtime.ScrubJSONWith(policy.Sensitive.DetectorSet(), raw)
+	scrubbedRaw, _, ok := runtime.ScrubJSONWithMemo(set, memo, raw)
 	if !ok {
 		coverage = append(coverage, runtime.FieldCoverage{
 			Path: "native_payload", State: runtime.CoverageNotCollected, Reason: "原始载荷无法解析，已丢弃以整绝凭证泄漏",

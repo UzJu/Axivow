@@ -1,6 +1,7 @@
 package app
 
 import (
+	"path/filepath"
 	"testing"
 
 	agentruntime "github.com/UzJu/Axivow/agent/internal/runtime"
@@ -85,5 +86,47 @@ func TestToProtoEventLeavesUnknownNativeIDsEmpty(t *testing.T) {
 	if ev.NativeAgentId != "" || ev.NativeToolId != "" || ev.NativeSchemaVersion != "" {
 		t.Fatalf("未提供的 native id 应为空: %q/%q/%q",
 			ev.NativeAgentId, ev.NativeToolId, ev.NativeSchemaVersion)
+	}
+}
+
+// TestEventReadGapEventClassifiesReasons 断言读取阶段的每一类丢弃都会生成
+// AxivowCoverageGap，且 reason 与计数一致；空统计不产生事件。
+func TestEventReadGapEventClassifiesReasons(t *testing.T) {
+	cases := []struct {
+		name  string
+		stats agentruntime.EventReadStats
+		want  string
+	}{
+		{"window", agentruntime.EventReadStats{WindowSkippedBytes: 4096}, "event_file_read_window_skipped"},
+		{"oversize", agentruntime.EventReadStats{OversizeLines: 1, OversizeBytes: 2048}, "event_file_oversize_line"},
+		{"malformed", agentruntime.EventReadStats{MalformedLines: 2, MalformedBytes: 40}, "event_file_malformed_line"},
+		{"stale", agentruntime.EventReadStats{StalePartialBytes: 17}, "event_file_stale_partial"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := eventReadGapEvent(filepath.Join(t.TempDir(), "events.jsonl"), tc.stats)
+			if ev == nil {
+				t.Fatal("非空缺口统计必须生成覆盖缺口事件")
+			}
+			if ev.NativeEventName != "AxivowCoverageGap" {
+				t.Fatalf("native_event_name = %q", ev.NativeEventName)
+			}
+			fields := ev.NormalizedFields.AsMap()
+			if fields["reason"] != tc.want {
+				t.Fatalf("reason = %v，期望 %s", fields["reason"], tc.want)
+			}
+			if got, _ := fields["bytes_skipped"].(float64); int64(got) != tc.stats.SkippedBytes() {
+				t.Fatalf("bytes_skipped = %v，期望 %d", fields["bytes_skipped"], tc.stats.SkippedBytes())
+			}
+			if _, ok := fields["path_hash"]; !ok {
+				t.Fatal("缺口事件应带 path_hash 而不是明文路径")
+			}
+			if _, ok := fields["path"]; ok {
+				t.Fatal("缺口事件不得包含明文路径")
+			}
+		})
+	}
+	if ev := eventReadGapEvent("x", agentruntime.EventReadStats{}); ev != nil {
+		t.Fatal("空统计不应产生缺口事件")
 	}
 }

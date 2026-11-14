@@ -1,6 +1,10 @@
 BIN_DIR ?= bin
 
 .PHONY: build build-agent build-backend build-worker frontend-install frontend-build test test-integration test-e2e test-vm vet fmt check check-windows
+.PHONY: test-agent test-agent-race bench-agent bench-agent-baseline soak-agent-short
+
+AGENT_TEST_TIMEOUT ?= 15m
+SOAK_ARGS ?=
 
 build: build-agent build-backend build-worker frontend-build
 
@@ -24,6 +28,27 @@ frontend-build:
 
 test:
 	go test ./...
+
+# Agent 探针门禁：短模式跳过依赖真实 AI CLI/子进程的用例。
+test-agent:
+	go test -short -count=1 -timeout $(AGENT_TEST_TIMEOUT) ./agent/...
+
+# 竞态门禁：包装 scripts/ci/agent-race.sh（输出 JSON 并识别 DATA RACE）。
+test-agent-race:
+	bash scripts/ci/agent-race.sh
+
+# 基准门禁：固定 runner 上 -count=10；无基线时 report-only。
+bench-agent:
+	bash scripts/ci/agent-bench.sh
+
+# 重取基线（仅固定 runner，人工确认绝对目标后提交）。
+bench-agent-baseline:
+	BENCH_WRITE_BASELINE=1 bash scripts/ci/agent-bench.sh
+
+# 短 soak：真实入口为 test/agent/soak（实现位于 agent/test/soak，受 Go internal
+# 规则约束）。可通过 SOAK_ARGS 覆盖时长，例如 `SOAK_ARGS=-soak-duration=60s`。
+soak-agent-short:
+	go run ./test/agent/soak -config test/agent/soak/soak-short.yaml $(SOAK_ARGS)
 
 test-integration:
 	go test -count=1 ./test/integration

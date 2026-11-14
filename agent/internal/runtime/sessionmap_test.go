@@ -382,3 +382,46 @@ func TestListSessionPIDsSkipsInvalidRecords(t *testing.T) {
 		t.Errorf("没有 sessions 目录时应返回空列表: %+v", got)
 	}
 }
+
+// RecordHookSessionPID 必须在同步路径外：只写记录，不枚举进程表。
+func TestRecordHookSessionPIDDoesNotEnumerate(t *testing.T) {
+	calls := fakeProcessEnumeration(t, []platform.Process{testProc(4242, 1, "node")})
+	dir := t.TempDir()
+	spool := filepath.Join(dir, "events.jsonl")
+	if err := RecordHookSessionPID(spool, "s1", "claude-code", 4242); err != nil {
+		t.Fatal(err)
+	}
+	if *calls != 0 {
+		t.Fatalf("Hook 同步路径不得枚举进程表，实际 %d 次", *calls)
+	}
+	rec, err := LoadSessionPID(dir, "s1")
+	if err != nil || rec.PID != 4242 || rec.PIDKind != PIDKindHook {
+		t.Fatalf("记录错误: %+v err=%v", rec, err)
+	}
+}
+
+// 后台解析只枚举一次，并写回客户端 PID。
+func TestResolveSessionClientPIDWalksOnce(t *testing.T) {
+	calls := fakeProcessEnumeration(t, []platform.Process{
+		testProc(4242, 1, "node"),
+		testProc(1, 0, "codex"),
+	})
+	dir := t.TempDir()
+	spool := filepath.Join(dir, "events.jsonl")
+	if err := RecordHookSessionPID(spool, "s1", "codex", 4242); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResolveSessionClientPID(spool, "s1", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if *calls != 1 {
+		t.Fatalf("后台解析应枚举一次，实际 %d", *calls)
+	}
+	rec, err := LoadSessionPID(dir, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.PIDKind != PIDKindClient || rec.PID != 1 {
+		t.Fatalf("解析结果 = %+v", rec)
+	}
+}

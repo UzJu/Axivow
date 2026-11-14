@@ -796,6 +796,397 @@ func TestRuntimeEgressRejectsTooManyRules(t *testing.T) {
 	}
 }
 
+func TestStateSpoolAndSessionDefaults(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	state := cfg.State
+	if state.SpoolSyncMode != "batched" || state.SpoolSyncIntervalMS != 200 {
+		t.Fatalf("spool sync 默认值 = %q/%d", state.SpoolSyncMode, state.SpoolSyncIntervalMS)
+	}
+	if state.SpoolSegmentBytes != 8<<20 {
+		t.Fatalf("spool_segment_bytes 默认值 = %d", state.SpoolSegmentBytes)
+	}
+	if state.EventReadWindowBytes != 8<<20 {
+		t.Fatalf("event_read_window_bytes 默认值 = %d", state.EventReadWindowBytes)
+	}
+	if state.SessionRecordTTLHours != 24 || state.SessionRecordMaxPerUser != 1024 {
+		t.Fatalf("session record 默认值 = %d/%d", state.SessionRecordTTLHours, state.SessionRecordMaxPerUser)
+	}
+	if state.HealthFile != "" {
+		t.Fatalf("health_file 默认值必须为空（由运行时推导），实际 %q", state.HealthFile)
+	}
+}
+
+func TestStateSpoolSegmentDefaultsToHalfOfSmallQueue(t *testing.T) {
+	body := `backend:
+  endpoint: "http://127.0.0.1:8080"
+  grpc_addr: "127.0.0.1:9443"
+state:
+  identity_dir: "identity"
+  policy_cache_file: "policy.json"
+  event_spool_file: "events.jsonl"
+  spool_max_bytes: 8388608
+`
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.State.SpoolSegmentBytes != 4<<20 {
+		t.Fatalf("小队列默认 segment = %d，期望 4 MiB", cfg.State.SpoolSegmentBytes)
+	}
+}
+
+func TestStateSpoolSyncAcceptsEach(t *testing.T) {
+	body := `backend:
+  endpoint: "http://127.0.0.1:8080"
+  grpc_addr: "127.0.0.1:9443"
+state:
+  identity_dir: "identity"
+  policy_cache_file: "policy.json"
+  event_spool_file: "events.jsonl"
+  spool_sync_mode: "each"
+  spool_sync_interval_ms: 20
+`
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.State.SpoolSyncMode != "each" || cfg.State.SpoolSyncIntervalMS != 20 {
+		t.Fatalf("显式 sync 设置 = %q/%d", cfg.State.SpoolSyncMode, cfg.State.SpoolSyncIntervalMS)
+	}
+}
+
+func TestStateSpoolRejectsInvalidValues(t *testing.T) {
+	cases := map[string]string{
+		"未知同步模式":         "  spool_sync_mode: \"never\"\n",
+		"同步间隔过小":         "  spool_sync_interval_ms: 19\n",
+		"同步间隔过大":         "  spool_sync_interval_ms: 5001\n",
+		"segment 过大":     "  spool_segment_bytes: 67108865\n",
+		"segment 超过容量一半": "  spool_max_bytes: 1048576\n  spool_segment_bytes: 1048576\n",
+	}
+	for name, line := range cases {
+		body := `backend:
+  endpoint: "http://127.0.0.1:8080"
+  grpc_addr: "127.0.0.1:9443"
+state:
+  identity_dir: "identity"
+  policy_cache_file: "policy.json"
+  event_spool_file: "events.jsonl"
+` + line
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+}
+
+func TestStateCapacityRejectsOutOfRange(t *testing.T) {
+	cases := map[string]string{
+		"读窗口过小":          "  event_read_window_bytes: 65535\n",
+		"读窗口过大":          "  event_read_window_bytes: 67108865\n",
+		"会话保留过大":         "  session_record_ttl_hours: 169\n",
+		"会话记录数过小":        "  session_record_max_per_user: 63\n",
+		"会话记录数过大":        "  session_record_max_per_user: 8193\n",
+		"health_file 相对": "  health_file: \"run/health.json\"\n",
+	}
+	for name, line := range cases {
+		body := `backend:
+  endpoint: "http://127.0.0.1:8080"
+  grpc_addr: "127.0.0.1:9443"
+state:
+  identity_dir: "identity"
+  policy_cache_file: "policy.json"
+  event_spool_file: "events.jsonl"
+` + line
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+}
+
+// TestStateCapacityZeroRejectedByValidate 覆盖 Load 之后消费者把字段清零的路径：
+// 默认值只在 applyDefaults 生效，Validate 必须拒绝越界的零值。
+func TestStateCapacityZeroRejectedByValidate(t *testing.T) {
+	for name, mutate := range map[string]func(*Config){
+		"session_record_ttl_hours":    func(c *Config) { c.State.SessionRecordTTLHours = 0 },
+		"session_record_max_per_user": func(c *Config) { c.State.SessionRecordMaxPerUser = 0 },
+		"event_read_window_bytes":     func(c *Config) { c.State.EventReadWindowBytes = 0 },
+	} {
+		cfg := validConfig(t)
+		mutate(&cfg)
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("%s=0 必须被 Validate 拒绝", name)
+		}
+	}
+}
+
+func TestStateHealthFileAcceptsAbsolutePath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "health.json")
+	cfg, err := Load(writeConfig(t, minimalYAML+"  health_file: \""+path+"\"\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.State.HealthFile != path {
+		t.Fatalf("health_file = %q，期望 %q", cfg.State.HealthFile, path)
+	}
+}
+
+func TestRuntimeCapacityDefaults(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	runtime := cfg.Runtime
+	if runtime.MaintenanceIntervalSeconds != 600 {
+		t.Fatalf("maintenance_interval_seconds 默认值 = %d", runtime.MaintenanceIntervalSeconds)
+	}
+	if runtime.RunMapMaxEntries != 4096 {
+		t.Fatalf("run_map_max_entries 默认值 = %d", runtime.RunMapMaxEntries)
+	}
+	if runtime.ModsQueueMaxBytes != 32<<20 {
+		t.Fatalf("mods_queue_max_bytes 默认值 = %d", runtime.ModsQueueMaxBytes)
+	}
+	if runtime.JudgmentRiskTTLHours != 24 || runtime.JudgmentRiskMaxSessions != 512 {
+		t.Fatalf("judgment risk 默认值 = %d/%d", runtime.JudgmentRiskTTLHours, runtime.JudgmentRiskMaxSessions)
+	}
+}
+
+func TestRuntimeCapacityRejectsOutOfRange(t *testing.T) {
+	cases := map[string]string{
+		"维护间隔过小":     "    maintenance_interval_seconds: 59\n",
+		"维护间隔过大":     "    maintenance_interval_seconds: 86401\n",
+		"run map 过小": "    run_map_max_entries: 255\n",
+		"run map 过大": "    run_map_max_entries: 65537\n",
+		"mods 队列过小":  "    mods_queue_max_bytes: 1048575\n",
+		"mods 队列过大":  "    mods_queue_max_bytes: 268435457\n",
+		"风险 TTL 过大":  "    judgment_risk_ttl_hours: 169\n",
+		"风险会话数过大":    "    judgment_risk_max_sessions: 4097\n",
+	}
+	for name, line := range cases {
+		body := minimalYAML + "runtime:\n" + line
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+}
+
+func TestRuntimeHookBudgetDefaults(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	hook := cfg.Runtime.Hook
+	if hook.DecisionBudgetMS != 0 {
+		t.Fatalf("decision_budget_ms 默认值 = %d，期望 0（按产品推导）", hook.DecisionBudgetMS)
+	}
+	if hook.ObserveBudgetMS != 200 || hook.AuthorizeMaxMS != 500 || hook.ResponseReserveMS != 100 {
+		t.Fatalf("hook 预算默认值 = %+v", hook)
+	}
+	if !hook.DeferPIDResolutionEnabled() {
+		t.Fatal("defer_pid_resolution 默认必须为 true")
+	}
+}
+
+func TestRuntimeHookBudgetExplicitValues(t *testing.T) {
+	body := minimalYAML + `runtime:
+  hook:
+    decision_budget_ms: 1000
+    observe_budget_ms: 200
+    authorize_max_ms: 500
+    response_reserve_ms: 100
+    defer_pid_resolution: false
+`
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	hook := cfg.Runtime.Hook
+	if hook.DecisionBudgetMS != 1000 || hook.AuthorizeMaxMS != 500 {
+		t.Fatalf("hook 预算 = %+v", hook)
+	}
+	if hook.DeferPIDResolutionEnabled() {
+		t.Fatal("显式 defer_pid_resolution: false 必须被保留")
+	}
+}
+
+func TestRuntimeHookBudgetValidation(t *testing.T) {
+	cases := map[string]string{
+		"observe 不小于 decision": `runtime:
+  hook:
+    decision_budget_ms: 500
+    observe_budget_ms: 600
+`,
+		"authorize 加预留不小于 decision": `runtime:
+  hook:
+    decision_budget_ms: 500
+    authorize_max_ms: 500
+    response_reserve_ms: 100
+`,
+	}
+	for name, block := range cases {
+		if _, err := Load(writeConfig(t, minimalYAML+block)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+}
+
+func TestRuntimeHookBudgetRejectsOutOfRange(t *testing.T) {
+	cases := map[string]string{
+		"decision 过小":  "    decision_budget_ms: 299\n",
+		"decision 过大":  "    decision_budget_ms: 60001\n",
+		"observe 过小":   "    observe_budget_ms: 49\n",
+		"authorize 过小": "    authorize_max_ms: 49\n",
+		"预留过小":         "    response_reserve_ms: 19\n",
+	}
+	for name, line := range cases {
+		body := minimalYAML + "runtime:\n  hook:\n" + line
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("%s 应被拒绝", name)
+		}
+	}
+}
+
+func TestGRPCTLSLoopbackDefaultsToPlaintext(t *testing.T) {
+	cfg, err := Load(writeConfig(t, minimalYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Backend.GRPCTLS.Enabled != nil {
+		t.Fatalf("未配置 enabled 时必须保持 nil，实际 %v", *cfg.Backend.GRPCTLS.Enabled)
+	}
+	if cfg.Backend.GRPCTLS.EffectiveEnabled(cfg.Backend.GRPCAddr) {
+		t.Fatal("回环地址未配置 enabled 时应默认明文")
+	}
+	if cfg.Backend.GRPCTLS.AllowInsecure {
+		t.Fatal("allow_insecure 默认必须为 false")
+	}
+}
+
+func TestGRPCTLSNonLoopbackDefaultsToTLS(t *testing.T) {
+	body := `backend:
+  endpoint: "https://control.example.com"
+  grpc_addr: "control.example.com:9443"
+state:
+  identity_dir: "identity"
+  policy_cache_file: "policy.json"
+  event_spool_file: "events.jsonl"
+`
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("非回环默认 TLS 应被接受: %v", err)
+	}
+	if !cfg.Backend.GRPCTLS.EffectiveEnabled(cfg.Backend.GRPCAddr) {
+		t.Fatal("非回环地址未配置 enabled 时应默认启用 TLS")
+	}
+}
+
+func TestGRPCTLSRejectsNonLoopbackPlaintext(t *testing.T) {
+	base := `backend:
+  endpoint: "https://control.example.com"
+  grpc_addr: "control.example.com:9443"
+`
+	tail := `state:
+  identity_dir: "identity"
+  policy_cache_file: "policy.json"
+  event_spool_file: "events.jsonl"
+`
+	_, err := Load(writeConfig(t, base+`  grpc_tls:
+    enabled: false
+`+tail))
+	if err == nil {
+		t.Fatal("非回环显式关闭 TLS 且未 allow_insecure 时必须被拒绝")
+	}
+	if !strings.Contains(err.Error(), "allow_insecure") {
+		t.Fatalf("错误信息必须提示 allow_insecure，实际: %v", err)
+	}
+	cfg, err := Load(writeConfig(t, base+`  grpc_tls:
+    enabled: false
+    allow_insecure: true
+`+tail))
+	if err != nil {
+		t.Fatalf("显式 allow_insecure 时应接受非回环明文: %v", err)
+	}
+	if cfg.Backend.GRPCTLS.EffectiveEnabled(cfg.Backend.GRPCAddr) {
+		t.Fatal("显式 enabled: false 时有效 TLS 必须为 false")
+	}
+}
+
+func TestGRPCTLSRejectsEnabledWithAllowInsecure(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:9443", "control.example.com:9443"} {
+		body := `backend:
+  endpoint: "https://control.example.com"
+  grpc_addr: "` + addr + `"
+  grpc_tls:
+    enabled: true
+    allow_insecure: true
+state:
+  identity_dir: "identity"
+  policy_cache_file: "policy.json"
+  event_spool_file: "events.jsonl"
+`
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("enabled 与 allow_insecure 同时为 true 应被拒绝（%s）", addr)
+		}
+	}
+}
+
+func TestGRPCTLSCAFileCheckedOnlyWhenEffective(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing-ca.pem")
+	loopback := `backend:
+  endpoint: "http://127.0.0.1:8080"
+  grpc_addr: "127.0.0.1:9443"
+  grpc_tls:
+    enabled: false
+    ca_file: "` + missing + `"
+state:
+  identity_dir: "identity"
+  policy_cache_file: "policy.json"
+  event_spool_file: "events.jsonl"
+`
+	if _, err := Load(writeConfig(t, loopback)); err != nil {
+		t.Fatalf("未启用 TLS 时不应校验 ca_file: %v", err)
+	}
+	disabled := `backend:
+  endpoint: "http://127.0.0.1:8080"
+  grpc_addr: "127.0.0.1:9443"
+  grpc_tls:
+    enabled: true
+    ca_file: "` + missing + `"
+state:
+  identity_dir: "identity"
+  policy_cache_file: "policy.json"
+  event_spool_file: "events.jsonl"
+`
+	if _, err := Load(writeConfig(t, disabled)); err == nil {
+		t.Fatal("启用 TLS 时不可读的 ca_file 必须被拒绝")
+	}
+}
+
+func TestGRPCTLSRejectsUnknownField(t *testing.T) {
+	body := `backend:
+  endpoint: "http://127.0.0.1:8080"
+  grpc_addr: "127.0.0.1:9443"
+  grpc_tls:
+    enabled: false
+    bogus: true
+state:
+  identity_dir: "identity"
+  policy_cache_file: "policy.json"
+  event_spool_file: "events.jsonl"
+`
+	if _, err := Load(writeConfig(t, body)); err == nil {
+		t.Fatal("backend.grpc_tls 的未知字段应被拒绝")
+	}
+}
+
+func TestRuntimeHookBudgetRejectsUnknownField(t *testing.T) {
+	body := minimalYAML + "runtime:\n  hook:\n    bogus_budget_ms: 100\n"
+	if _, err := Load(writeConfig(t, body)); err == nil {
+		t.Fatal("runtime.hook 的未知字段应被拒绝")
+	}
+}
+
 // TestSampleAgentConfigLoads 保证仓库内示例配置始终通过严格校验（含 runtime.egress）。
 func TestSampleAgentConfigLoads(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "configs", "agent.yaml")

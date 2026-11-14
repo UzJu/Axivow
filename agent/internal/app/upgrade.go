@@ -1,12 +1,13 @@
 package app
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,7 +24,10 @@ import (
 // artifact, applies it through a staging slot with a rollback copy, and does
 // NOT claim success. Success is confirmed after restart by ConsumePending,
 // because only the newly started binary proves the upgrade works.
-func (a *App) handleUpgradeOffer(offer *agentv1.UpgradeOffer) *agentv1.UpgradeResult {
+//
+// It runs single-flight on the transport upgrade worker; ctx bounds the
+// download and is never later than the offer deadline.
+func (a *App) handleUpgradeOffer(ctx context.Context, offer *agentv1.UpgradeOffer) *agentv1.UpgradeResult {
 	res := &agentv1.UpgradeResult{
 		JobId:       offer.JobId,
 		FromVersion: a.version,
@@ -53,7 +57,12 @@ func (a *App) handleUpgradeOffer(offer *agentv1.UpgradeOffer) *agentv1.UpgradeRe
 	url := strings.TrimRight(a.config.Backend.Endpoint, "/") + "/api/v1/agent-releases/" +
 		url.PathEscape(offer.Version) + "/" + offer.Os + "/" + offer.Architecture
 	client := enrollment.NewHTTPClient()
-	resp, err := client.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		res.Reason = "构造升级下载请求失败：" + err.Error()
+		return res
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		res.Reason = "下载升级包失败：" + err.Error()
 		return res
@@ -63,9 +72,11 @@ func (a *App) handleUpgradeOffer(offer *agentv1.UpgradeOffer) *agentv1.UpgradeRe
 		res.Reason = fmt.Sprintf("下载升级包失败：HTTP %d", resp.StatusCode)
 		return res
 	}
-	archive, err := io.ReadAll(io.LimitReader(resp.Body, update.MaxArtifactBytes+1))
-	if err != nil {
-		res.Reason = "读取升级包失败：" + err.Error()
+	// 流式下载：边写临时 artifact 边校验 SHA-256，不把工件读入内存。
+	// Content-Length 必须可信且受限；分块传输（-1）无法在写盘前锚定大小，拒绝。
+	size := resp.ContentLength
+	if size <= 0 || size > update.MaxArtifactBytes {
+		res.Reason = fmt.Sprintf("升级包大小 %d 未知或超过上限 %d", size, update.MaxArtifactBytes)
 		return res
 	}
 	exe, err := os.Executable()
@@ -73,7 +84,7 @@ func (a *App) handleUpgradeOffer(offer *agentv1.UpgradeOffer) *agentv1.UpgradeRe
 		res.Reason = "无法定位当前可执行文件：" + err.Error()
 		return res
 	}
-	applied, err := update.NewInstaller(exe).Apply(o, archive)
+	applied, err := update.NewInstaller(exe).ApplyStream(o, resp.Body, size)
 	if err != nil {
 		res.Stage = stageForUpdate(applied.Stage)
 		res.Reason = err.Error()

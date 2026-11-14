@@ -66,7 +66,7 @@ type sessionRiskCacheFile struct {
 type SessionRiskPoller struct {
 	logger    *slog.Logger
 	url       string
-	token     string
+	token     func() string
 	cachePath string
 	interval  time.Duration
 	client    *http.Client
@@ -79,8 +79,17 @@ type SessionRiskPoller struct {
 // empty endpoint leaves the poller unconfigured; Run then reports an error
 // instead of issuing a request.
 func NewSessionRiskPoller(logger *slog.Logger, endpoint, token, cachePath string) *SessionRiskPoller {
+	return NewSessionRiskPollerFunc(logger, endpoint, func() string { return token }, cachePath)
+}
+
+// NewSessionRiskPollerFunc is NewSessionRiskPoller with a live token source:
+// each poll reads the current token so a re-enroll applies without a restart.
+func NewSessionRiskPollerFunc(logger *slog.Logger, endpoint string, token func() string, cachePath string) *SessionRiskPoller {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if token == nil {
+		token = func() string { return "" }
 	}
 	url := ""
 	if endpoint = strings.TrimSpace(endpoint); endpoint != "" {
@@ -140,14 +149,15 @@ func (p *SessionRiskPoller) pollOnce(ctx context.Context) (int, error) {
 	if p.url == "" {
 		return 0, errors.New("backend.endpoint 未配置")
 	}
-	if p.token == "" {
+	token := strings.TrimSpace(p.token())
+	if token == "" {
 		return 0, errors.New("agent token 未配置")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url, nil)
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("Authorization", "Bearer "+p.token)
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	resp, err := p.client.Do(req)
 	if err != nil {
@@ -220,16 +230,17 @@ func writeSessionRiskCache(path string, cache sessionRiskCacheFile) error {
 }
 
 // startSessionRiskPoller runs the poller alongside the daemon. The helper
-// reads <policy cache dir>/session-risk.json.
-func (a *App) startSessionRiskPoller(ctx context.Context) {
+// reads <policy cache dir>/session-risk.json. token is read per poll so a
+// re-enroll applies without a restart.
+func (a *App) startSessionRiskPoller(ctx context.Context, token func() string) {
 	cachePath := ""
 	if path := a.config.PolicyCachePath(); path != "" {
 		cachePath = filepath.Join(filepath.Dir(path), sessionRiskCacheName)
 	}
-	if cachePath == "" || a.config.Backend.Endpoint == "" || a.agentToken == "" {
+	if cachePath == "" || a.config.Backend.Endpoint == "" || token == nil || strings.TrimSpace(token()) == "" {
 		a.logger.Warn("会话风险缓存不可用：缺少 backend.endpoint、agent token 或策略缓存路径")
 		return
 	}
-	poller := NewSessionRiskPoller(a.logger, a.config.Backend.Endpoint, a.agentToken, cachePath)
+	poller := NewSessionRiskPollerFunc(a.logger, a.config.Backend.Endpoint, token, cachePath)
 	go poller.Run(ctx)
 }

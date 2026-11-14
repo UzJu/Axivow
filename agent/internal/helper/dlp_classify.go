@@ -29,10 +29,16 @@ type dataClassHint struct {
 // 启用任何 DLP 规则（或规则集不可用）：调用方必须发送空 data_classes 并记录
 // 覆盖缺口，不能退回到启发式猜测。Complete=false 表示文本值超出检查上限，
 // 已检查部分仍然有效，但分类可能不完整。
+//
+// Coverage 是上报给 Backend 的 data_classes_coverage：full / truncated /
+// not_collected。任何截断或未扫描都不得声称 full；Classified=false 时是
+// not_collected 而不是 full。
 type toolDataClassResult struct {
-	Hints      []dataClassHint
-	Classified bool
-	Complete   bool
+	Hints          []dataClassHint
+	Classified     bool
+	Complete       bool
+	Coverage       string
+	CoverageReason string
 }
 
 // toolGrantDataClasses 是 Backend toolgrant.knownDataClasses 的镜像，仅用于
@@ -84,9 +90,18 @@ var (
 // 任何 DLP 规则时 Classified=false，调用方必须返回空 classes 并记录缺口。
 func classifyToolDataClasses(input map[string]any, detectors runtime.DetectorSet) toolDataClassResult {
 	if len(detectors.Categories()) == 0 {
-		return toolDataClassResult{}
+		return toolDataClassResult{
+			Coverage:       "not_collected",
+			CoverageReason: "策略未启用 DLP 规则，工具输入未分类",
+		}
 	}
 	texts, complete := collectToolTextValues(input)
+	coverage := "full"
+	coverageReason := ""
+	if !complete {
+		coverage = "truncated"
+		coverageReason = "文本值数量超过分类上限，部分值未扫描"
+	}
 	var hints []dataClassHint
 	if len(texts) > 0 {
 		fields := make(map[string]any, len(texts))
@@ -95,20 +110,32 @@ func classifyToolDataClasses(input map[string]any, detectors runtime.DetectorSet
 		}
 		// ScrubFieldsWith 是现有 DLP 分类/脱敏入口。这里只读取 Detections 的
 		// category，丢弃脱敏后的 Fields 与可能的 Original 样本，确保原值不
-		// 进入授权请求。
+		// 进入授权请求。Coverage/Scan 决定本次是否真的检查了全部文本。
 		result := runtime.ScrubFieldsWith(detectors, fields)
 		for _, detection := range result.Detections {
 			for _, class := range dataClassesForDetectorCategory(detection.Category) {
 				hints = append(hints, dataClassHint{Class: class, Source: dataClassSourceDLP})
 			}
 		}
+		switch {
+		case result.Scan.NotCollected > 0:
+			coverage = "not_collected"
+			coverageReason = "DLP 扫描预算耗尽，部分工具输入未扫描"
+		case result.Scan.Truncated > 0 || result.Scan.BytesSkipped > 0:
+			if coverage == "full" {
+				coverage = "truncated"
+				coverageReason = "工具输入超过 DLP 单字段/总预算，尾部未扫描"
+			}
+		}
 	}
 	hints = append(hints, pathNameDataClassHints(input)...)
 	hints = append(hints, paramKeyDataClassHints(input)...)
 	return toolDataClassResult{
-		Hints:      dedupeDataClassHints(hints),
-		Classified: true,
-		Complete:   complete,
+		Hints:          dedupeDataClassHints(hints),
+		Classified:     true,
+		Complete:       complete && coverage == "full",
+		Coverage:       coverage,
+		CoverageReason: coverageReason,
 	}
 }
 

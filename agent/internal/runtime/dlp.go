@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/url"
 	"regexp"
 	"sort"
@@ -51,6 +52,10 @@ type DLPResult struct {
 	Fields     map[string]any
 	Coverage   []FieldCoverage
 	Detections []Detection
+	// Scan 汇总本次扫描量；零值表示未截断、未复用。调用方在
+	// BytesSkipped>0 或 Coverage 含 truncated/not_collected 时不得把结果
+	// 表述为“已检查干净”。
+	Scan ScanStats
 }
 
 // KnownFieldNames 是 Claude Code Hook/Mods 适配器实际会暴露的字段；未出现的字段
@@ -266,10 +271,16 @@ type detector struct {
 	category string
 	re       *regexp.Regexp
 	validate func(string) bool
+	// gate 是从同一 pattern 推导的必然条件门；空门表示总是执行正则。
+	// 门只跳过必然不匹配的规则，不改变任何匹配结果。
+	gate prefilter
 	// context 用于需要检查匹配周边字符的规则（例如裸手机号不能出现在
 	// UUID、版本号或哈希片段里）。start/end 是匹配在 source 中的字节区间。
 	context func(match, source string, start, end int) bool
 }
+
+// scrubRegexRunHook 仅供同包测试观测实际执行的正则次数；生产环境恒为 nil。
+var scrubRegexRunHook func()
 
 // dateLike rejects ISO/date-shaped candidates such as 2026-10-31. Without this
 // guard the broad phone pattern classifies every timestamp date as pii.phone.
@@ -459,13 +470,20 @@ func ScrubFieldsWith(set DetectorSet, fields map[string]any) DLPResult {
 // ScrubFieldsWithFor 按给定规则集与产品已知字段集脱敏。规则集与字段集相互独立：
 // 平台策略的新增 detector 对所有产品生效，覆盖声明仍只按该产品自己的字段集生成。
 func ScrubFieldsWithFor(set DetectorSet, product string, fields map[string]any) DLPResult {
-	return scrubFields(set, product, fields)
+	return scrubFieldsWithProduct(set, product, fields, nil)
 }
 
-// scrubFields 是产品化脱敏实现：规则集与已知字段集相互独立，任一产品都不会
-// 借用其他产品的字段覆盖声明。
-func scrubFields(set DetectorSet, product string, fields map[string]any) DLPResult {
+// ScrubFieldsWithMemo 等价于 ScrubFieldsWith，但在请求内复用 memo 的扫描结果与
+// 总扫描预算。相同 (值, isURLField) 的字符串只全量扫描一次。
+func ScrubFieldsWithMemo(set DetectorSet, memo *ScanMemo, fields map[string]any) DLPResult {
+	return scrubFieldsWithProduct(set, "claude-code", fields, memo)
+}
+
+// scrubFieldsWithProduct 是产品化脱敏实现：规则集与已知字段集相互独立，任一产品
+// 都不会借用其他产品的字段覆盖声明。
+func scrubFieldsWithProduct(set DetectorSet, product string, fields map[string]any, memo *ScanMemo) DLPResult {
 	detections := map[string]*Detection{}
+	sc := newScanContext(set, memo)
 	out := make(map[string]any, len(fields))
 	keys := make([]string, 0, len(fields))
 	for k := range fields {
@@ -473,19 +491,31 @@ func scrubFields(set DetectorSet, product string, fields map[string]any) DLPResu
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		out[k] = scrubValue(set, fields[k], k, detections)
+		out[k] = scrubValue(set, fields[k], k, detections, sc)
 	}
 
-	result := DLPResult{Fields: out}
-	for _, name := range KnownFieldNamesFor(product) {
-		if _, ok := fields[name]; ok {
-			result.Coverage = append(result.Coverage, FieldCoverage{Path: name, State: CoverageObserved})
-		} else {
+	result := DLPResult{Fields: out, Scan: sc.stats}
+	knownFields := KnownFieldNamesFor(product)
+	predeclared := make(map[string]bool, len(knownFields))
+	for _, name := range knownFields {
+		predeclared[name] = true
+		if _, ok := fields[name]; !ok {
 			result.Coverage = append(result.Coverage, FieldCoverage{
 				Path: name, State: CoverageNotObserved, Reason: "该事件不提供此字段",
 			})
+			continue
+		}
+		// 已知字段同样要反映截断/未扫描状态，避免 observed 被误读为“已完整检查”。
+		switch {
+		case sc.truncated[name] != "":
+			result.Coverage = append(result.Coverage, FieldCoverage{Path: name, State: CoverageTruncated, Reason: sc.truncated[name]})
+		case sc.notCollected[name] != "":
+			result.Coverage = append(result.Coverage, FieldCoverage{Path: name, State: CoverageNotCollected, Reason: sc.notCollected[name]})
+		default:
+			result.Coverage = append(result.Coverage, FieldCoverage{Path: name, State: CoverageObserved})
 		}
 	}
+	result.Coverage = append(result.Coverage, sc.coverageItems(predeclared)...)
 	for _, d := range detections {
 		result.Detections = append(result.Detections, *d)
 	}
@@ -498,20 +528,20 @@ func scrubFields(set DetectorSet, product string, fields map[string]any) DLPResu
 	return result
 }
 
-func scrubValue(set DetectorSet, v any, path string, detections map[string]*Detection) any {
+func scrubValue(set DetectorSet, v any, path string, detections map[string]*Detection, sc *scanContext) any {
 	switch t := v.(type) {
 	case string:
-		return scrubString(set, t, path, detections)
+		return scrubString(set, t, path, detections, sc)
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, val := range t {
-			out[k] = scrubValue(set, val, path+"."+k, detections)
+			out[k] = scrubValue(set, val, path+"."+k, detections, sc)
 		}
 		return out
 	case []any:
 		out := make([]any, len(t))
 		for i, val := range t {
-			out[i] = scrubValue(set, val, path, detections)
+			out[i] = scrubValue(set, val, path, detections, sc)
 		}
 		return out
 	case json.Number, float64, bool, nil:
@@ -521,20 +551,83 @@ func scrubValue(set DetectorSet, v any, path string, detections map[string]*Dete
 	}
 }
 
-func scrubString(set DetectorSet, s, path string, detections map[string]*Detection) string {
+// scrubString 在单字符串上限与总预算内脱敏，并记录截断/未扫描状态。
+// 未超限且已完整扫描的字符串会写入 memo（captureOriginal=true 时禁用）。
+func scrubString(set DetectorSet, s, path string, detections map[string]*Detection, sc *scanContext) string {
+	urlField := isURLField(path)
+	limit := scrubStringLimit(path)
+	if sc.memo != nil && len(s) <= limit {
+		if entry, ok := sc.memo.lookup(s, urlField); ok {
+			sc.stats.MemoHits++
+			replayDetections(detections, path, entry.counts)
+			return entry.scrubbed
+		}
+	}
+	want := len(s)
+	if want > limit {
+		want = limit
+	}
+	allowed, exhausted := sc.budget.take(want)
+	if exhausted {
+		sc.stats.BytesSkipped += len(s)
+		sc.stats.NotCollected++
+		sc.notCollected[path] = budgetExhaustedReason
+		return budgetExhaustedMarker
+	}
+	scanText := s
+	truncatedSuffix := false
+	if allowed < len(s) {
+		cut := truncateAtRuneBoundary(s, allowed)
+		sc.stats.BytesSkipped += len(s) - cut
+		sc.stats.Truncated++
+		if len(s) > limit {
+			sc.truncated[path] = truncatedReason
+		} else {
+			sc.truncated[path] = budgetTruncatedReason
+		}
+		scanText = s[:cut]
+		truncatedSuffix = true
+	}
+	sc.stats.BytesScanned += len(scanText)
+	sc.stats.ScanCount++
+	var counts map[string]int
+	if sc.memo != nil {
+		counts = map[string]int{}
+	}
+	scrubbed := scrubStringRules(set, scanText, path, detections, urlField, counts)
+	if truncatedSuffix {
+		return scrubbed + truncatedTailMarker
+	}
+	if sc.memo != nil && len(s) <= limit {
+		sc.memo.store(s, urlField, scrubbed, counts)
+	}
+	return scrubbed
+}
+
+// scrubStringRules 按规则顺序扫描并改写文本。counts 非 nil 时按 category
+// 记录接受的命中数，供 ScanMemo 重放。
+func scrubStringRules(set DetectorSet, s, path string, detections map[string]*Detection, urlField bool, counts map[string]int) string {
 	out := s
 	// URL userinfo is a security signal in its own right (rt.egress.userinfo).
 	// A PII detector may match the whole "user:pass@host" span; replacing that
 	// span verbatim would also remove the "@", making the URL look like it had
 	// no userinfo at all. Keep the structural "@" and host while the credential
 	// itself stays redacted.
+	var scratch scanScratch
 	for _, d := range set.detectors {
+		// 门在“当前改写文本”上求值；门为假时正则必然不匹配，直接跳过。
+		if !d.gate.empty() && !d.gate.mayMatch(out, &scratch) {
+			continue
+		}
+		if scrubRegexRunHook != nil {
+			scrubRegexRunHook()
+		}
 		matches := d.re.FindAllStringIndex(out, -1)
 		if len(matches) == 0 {
 			continue
 		}
 		userinfoEnd := -1
-		if isURLField(path) {
+		if urlField {
 			if end, ok := urlUserinfoEnd(out); ok {
 				userinfoEnd = end
 			}
@@ -563,26 +656,33 @@ func scrubString(set DetectorSet, s, path string, detections map[string]*Detecti
 			}
 			det := detections[key]
 			det.Count++
+			if counts != nil {
+				counts[d.category]++
+			}
 			if set.captureOriginal && det.Original == "" {
 				det.Original, det.Truncated = captureOriginalSample(match)
 			}
 			placeholder := RedactionPlaceholder(d.category)
-			if userinfoEnd >= 0 && loc[1] > userinfoEnd {
-				// The match consumed the "@" (and possibly part of the host).
-				// Re-append the unmasked suffix beginning with "@" so the URL
-				// still parses as userinfo-bearing.
-				// The regular [已脱敏:...] placeholder contains brackets and a
-				// colon, which net/url rejects in userinfo; use a URL-safe token.
+			if userinfoEnd >= 0 && loc[0] < userinfoEnd {
+				// 只有匹配与 userinfo 分隔符重叠（或完全落在 userinfo 内）时才走结构化
+				// 改写：保留结构性 "@" 及其后仍落在匹配内的 host 片段。只重写匹配区间，
+				// 绝不把匹配之外的尾部整体拼回——那会重复拼接 URL，并把 "@" 之后
+				// 的命中（如查询参数里的密钥）原样写回、绕过脱敏。改写后继续处理
+				// 同一条规则的后续匹配。
 				b.WriteString(urlRedactedToken)
-				b.WriteString(out[userinfoEnd:])
-				last = len(out)
-				break
+				if loc[1] > userinfoEnd {
+					b.WriteString(out[userinfoEnd:loc[1]])
+				}
+				last = loc[1]
+				continue
 			}
 			b.WriteString(placeholder)
 			last = loc[1]
 		}
 		b.WriteString(out[last:])
 		out = b.String()
+		// 文本已改写，门所用的折叠/数字缓存必须失效。
+		scratch.reset()
 	}
 	return out
 }
@@ -626,6 +726,12 @@ func ScrubJSON(raw []byte) ([]byte, map[string]*Detection, bool) {
 
 // ScrubJSONWith 与 ScrubJSON 相同，但使用给定规则集。
 func ScrubJSONWith(set DetectorSet, raw []byte) ([]byte, map[string]*Detection, bool) {
+	return ScrubJSONWithMemo(set, nil, raw)
+}
+
+// ScrubJSONWithMemo 与 ScrubJSONWith 相同，但在请求内复用 memo 的扫描结果与
+// 总扫描预算（与同一次事件的 fields 扫描共享 maxScrubTotalBytes）。
+func ScrubJSONWithMemo(set DetectorSet, memo *ScanMemo, raw []byte) ([]byte, map[string]*Detection, bool) {
 	if len(raw) == 0 {
 		return nil, nil, true
 	}
@@ -635,8 +741,16 @@ func ScrubJSONWith(set DetectorSet, raw []byte) ([]byte, map[string]*Detection, 
 	if err := dec.Decode(&v); err != nil {
 		return nil, nil, false
 	}
+	// 只接受单个完整 JSON 值：尾部还有内容（第二个值或非法字节）说明整段载荷
+	// 没有被完整解析，返回 ok=false 让调用方标记 not_collected 并丢弃载荷，
+	// 绝不把未扫描的尾部当作已检查内容。
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, nil, false
+	}
 	detections := map[string]*Detection{}
-	scrubbed := scrubValue(set, v, "native_payload", detections)
+	sc := newScanContext(set, memo)
+	scrubbed := scrubValue(set, v, "native_payload", detections, sc)
 	out, err := json.Marshal(scrubbed)
 	if err != nil {
 		return nil, nil, false
