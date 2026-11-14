@@ -138,6 +138,10 @@ func (s *Server) Connect(stream agentv1.AgentControlService_ConnectServer) error
 			if err := s.handleUpgradeResult(stream.Context(), inst, body.UpgradeResult); err != nil {
 				return err
 			}
+		case *agentv1.AgentMessage_EgressReport:
+			if err := s.handleEgressReport(stream.Context(), inst, body.EgressReport); err != nil {
+				return err
+			}
 		}
 	}
 }

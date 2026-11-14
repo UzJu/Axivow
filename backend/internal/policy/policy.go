@@ -85,4 +85,9 @@ type Store interface {
 	// changes when either category publishes. ok is false only when neither
 	// category has a published revision.
 	PublishedPolicyBundle(ctx context.Context, orgID string) (yamlText, version string, ok bool, err error)
+	// PublishedPolicyBundleVariant additionally selects whether the egress
+	// section is rendered. Installations that do not report the egress policy
+	// capability must receive the variant without it: old agents reject a
+	// bundle that contains an unknown field.
+	PublishedPolicyBundleVariant(ctx context.Context, orgID string, includeEgress bool) (yamlText, version string, ok bool, err error)
 }

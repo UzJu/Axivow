@@ -32,6 +32,7 @@ type Options struct {
 	Inventory         inventory.Store
 	Assets            inventory.AssetStore
 	ModelUsage        inventory.ModelUsageStore
+	ModelEgress       inventory.ModelEgressStore
 	Policies          policy.Store
 	Approvals         approval.Service
 	ToolGrants        toolgrant.Service
@@ -58,9 +59,12 @@ type Options struct {
 	PolicySigner               *identity.PolicySigner
 	InstallerAgentPort         int
 	InstallerGRPCPort          int
-	LoginMaxFailures           int
-	LoginFailureWindow         time.Duration
-	LoginLockDuration          time.Duration
+	// InstallerGRPCTLS mirrors backend.grpc_tls.enabled so generated install
+	// scripts request TLS only when the Agent gRPC listener actually serves it.
+	InstallerGRPCTLS   bool
+	LoginMaxFailures   int
+	LoginFailureWindow time.Duration
+	LoginLockDuration  time.Duration
 	// TLSEnabled marks session cookies Secure; false only for local plain-HTTP dev.
 	TLSEnabled bool
 	// CaptureOriginal asks the Agent to upload truncated plaintext samples via
@@ -87,6 +91,7 @@ type server struct {
 	inventory                  inventory.Store
 	assets                     inventory.AssetStore
 	modelUsage                 inventory.ModelUsageStore
+	modelEgress                inventory.ModelEgressStore
 	policies                   policy.Store
 	approvals                  approval.Service
 	toolGrants                 toolgrant.Service
@@ -107,6 +112,7 @@ type server struct {
 	policySigner               *identity.PolicySigner
 	installerAgentPort         int
 	installerGRPCPort          int
+	installerGRPCTLS           bool
 	secureCookies              bool
 	captureOriginal            bool
 	sandboxEvalRevision        string
@@ -179,6 +185,7 @@ func NewRouter(opts Options) http.Handler {
 		inventory:                  opts.Inventory,
 		assets:                     opts.Assets,
 		modelUsage:                 opts.ModelUsage,
+		modelEgress:                opts.ModelEgress,
 		policies:                   opts.Policies,
 		approvals:                  opts.Approvals,
 		toolGrants:                 opts.ToolGrants,
@@ -199,6 +206,7 @@ func NewRouter(opts Options) http.Handler {
 		policySigner:               opts.PolicySigner,
 		installerAgentPort:         opts.InstallerAgentPort,
 		installerGRPCPort:          opts.InstallerGRPCPort,
+		installerGRPCTLS:           opts.InstallerGRPCTLS,
 		secureCookies:              opts.TLSEnabled,
 		captureOriginal:            opts.CaptureOriginal,
 		sandboxEvalRevision:        opts.SandboxEvalRevision,
@@ -286,7 +294,9 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/mcp-servers/{id}/risk", s.wrap(s.handleGetMCPServerRisk, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/mcp-tools", s.wrap(s.handleListMCPTools, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints", s.wrap(s.handleListModelUsage, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/model-endpoints/addresses", s.wrap(s.handleListModelAddresses, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/address-summary", s.wrap(s.handleModelAddressSummary, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/model-endpoints/egress-summary", s.wrap(s.handleEgressSummary, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/model-endpoints/{key}/endpoints", s.wrap(s.handleListModelUsageObservations, identity.PermAssetsRead))
 
 	mux.Handle("GET /api/v1/system/model-configuration", s.wrap(s.handleModelConfiguration, identity.PermModelsRead))
@@ -295,6 +305,15 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("PUT /api/v1/model-configuration", s.wrap(s.handleSaveModelConfiguration, identity.PermModelsWrite))
 	mux.Handle("GET /api/v1/model-configuration", s.wrap(s.handleModelConfiguration, identity.PermModelsRead))
 	mux.Handle("POST /api/v1/model-profiles/{id}/test", s.wrap(s.handleTestModelProfile, identity.PermModelsTest))
+
+	// Reference catalogs for forms that must reference configured resources.
+	// references:read is intentionally separate from the managing permissions so
+	// policy/tool/audit writers can render pickers without models:read or
+	// users:read.
+	mux.Handle("GET /api/v1/references/model-profiles", s.wrap(s.handleListModelProfileReferences, identity.PermReferencesRead))
+	mux.Handle("GET /api/v1/references/users", s.wrap(s.handleListUserReferences, identity.PermReferencesRead))
+	mux.Handle("GET /api/v1/references/agents", s.wrap(s.handleListAgentReferences, identity.PermReferencesRead))
+	mux.Handle("GET /api/v1/references/endpoints", s.wrap(s.handleListEndpointReferences, identity.PermReferencesRead))
 
 	// Policies.
 	mux.Handle("GET /api/v1/policies", s.wrap(s.handleListPolicies, identity.PermPoliciesRead))
@@ -311,6 +330,13 @@ func NewRouter(opts Options) http.Handler {
 	mux.Handle("POST /api/v1/sensitive-protection/validate", s.wrap(s.handleValidateSensitivePattern, identity.PermPoliciesRead))
 	mux.Handle("GET /api/v1/sensitive-events", s.wrap(s.handleListSensitiveEvents, identity.PermRuntimeRead))
 	mux.Handle("POST /api/v1/sensitive-events/{eventID}/reveal", s.wrap(s.handleRevealSensitiveOriginal, identity.PermDlpReveal))
+
+	// Model endpoint egress policy (blocked/allowed model URLs per product).
+	mux.Handle("GET /api/v1/egress-policy", s.wrap(s.handleGetEgressPolicy, identity.PermPoliciesRead))
+	mux.Handle("PUT /api/v1/egress-policy", s.wrap(s.handleSaveEgressPolicy, identity.PermPoliciesDraft))
+	mux.Handle("POST /api/v1/egress-policy/publish", s.wrap(s.handlePublishEgressPolicy, ""))
+	mux.Handle("POST /api/v1/egress-policy/rollback", s.wrap(s.handleRollbackEgressPolicy, identity.PermPoliciesRollback))
+	mux.Handle("POST /api/v1/egress-policy/validate", s.wrap(s.handleValidateEgressPolicy, identity.PermPoliciesRead))
 
 	// Runtime judgment settings (organization-level AI adjudication switches).
 	mux.Handle("GET /api/v1/runtime/judgment-settings", s.wrap(s.handleGetJudgmentSettings, identity.PermPoliciesRead))

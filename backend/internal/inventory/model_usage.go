@@ -125,8 +125,12 @@ type ModelEndpointObservation struct {
 	// AddressClass classifies this observation's endpoint or base_url
 	// evidence; unknown when the observation reported no address.
 	AddressClass EndpointAddressClass `json:"address_class"`
-	FirstSeenAt  time.Time            `json:"first_seen_at"`
-	LastSeenAt   time.Time            `json:"last_seen_at"`
+	// Egress is the latest model-egress state for this address, when one was
+	// reported. Nil means no state exists; callers must not render that as
+	// "allowed".
+	Egress      *ModelEgressRecord `json:"egress,omitempty"`
+	FirstSeenAt time.Time          `json:"first_seen_at"`
+	LastSeenAt  time.Time          `json:"last_seen_at"`
 }
 
 // ModelUsageStore is implemented by the asset store. It is kept separate from

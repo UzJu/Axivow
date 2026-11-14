@@ -1,12 +1,14 @@
 package httptransport
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/UzJu/Axivow/backend/internal/identity"
 	"github.com/UzJu/Axivow/backend/internal/toolgrant"
 )
 
@@ -116,6 +118,10 @@ func (s *server) handleCreateToolGrant(w http.ResponseWriter, r *http.Request) {
 	for _, action := range body.AllowedActions {
 		actions = append(actions, toolgrant.Action(strings.TrimSpace(action)))
 	}
+	if status, code, message := s.requireToolGrantPrincipal(r.Context(), p.User.OrganizationID, body.PrincipalType, body.PrincipalID); status != 0 {
+		writeError(w, r, status, code, message)
+		return
+	}
 	grant, err := s.toolGrants.Create(r.Context(), p.User.OrganizationID, p.User.ID, toolgrant.CreateInput{
 		Principal: toolgrant.Principal{
 			Type: toolgrant.PrincipalType(strings.TrimSpace(body.PrincipalType)),
@@ -135,6 +141,31 @@ func (s *server) handleCreateToolGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, toolGrantResponse(grant))
+}
+
+// requireToolGrantPrincipal 校验授权主体确实存在：user 必须是本组织账号，
+// agent 必须是已注册或已上报的实例；system 是部署内置标识，不校验。返回的
+// status 为 0 表示通过。
+func (s *server) requireToolGrantPrincipal(ctx context.Context, orgID, principalType, principalID string) (int, string, string) {
+	id := strings.TrimSpace(principalID)
+	if id == "" {
+		return 0, "", ""
+	}
+	switch toolgrant.PrincipalType(strings.TrimSpace(principalType)) {
+	case toolgrant.PrincipalUser:
+		if s.identity == nil {
+			return 0, "", ""
+		}
+		if _, err := s.identity.GetUser(ctx, orgID, id); err != nil {
+			if errors.Is(err, identity.ErrNotFound) {
+				return http.StatusBadRequest, "invalid_reference", "principal_id 引用的用户不存在：" + id
+			}
+			return http.StatusInternalServerError, "internal_error", "无法校验 principal 引用，请稍后重试"
+		}
+	case toolgrant.PrincipalAgent:
+		return s.requireAgentReferences(ctx, orgID, []agentReferenceCheck{{field: "principal_id", id: id}})
+	}
+	return 0, "", ""
 }
 
 func (s *server) handleRevokeToolGrant(w http.ResponseWriter, r *http.Request) {

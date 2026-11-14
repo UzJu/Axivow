@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -199,6 +201,7 @@ type publishedRevision struct {
 	YAML     string
 	Hash     string
 	Revision int
+	Mode     string
 	OK       bool
 }
 
@@ -206,13 +209,13 @@ type publishedRevision struct {
 func (s *Store) latestPublishedRevision(ctx context.Context, orgID, category string) (publishedRevision, error) {
 	var out publishedRevision
 	err := s.pool.QueryRow(ctx, `
-SELECT r.policy_yaml, r.hash, r.revision
+SELECT r.policy_yaml, r.hash, r.revision, p.mode
 FROM policy_revisions r
 JOIN policies p ON p.id = r.policy_id AND p.organization_id = r.organization_id
 WHERE r.organization_id = $1 AND p.category = $2
   AND r.status IN ('observe_published', 'block_published')
 ORDER BY r.created_at DESC, r.revision DESC
-LIMIT 1`, orgID, category).Scan(&out.YAML, &out.Hash, &out.Revision)
+LIMIT 1`, orgID, category).Scan(&out.YAML, &out.Hash, &out.Revision, &out.Mode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return publishedRevision{}, nil
 	}
@@ -251,6 +254,15 @@ func publishedRevisionLabel(rev publishedRevision) string {
 // judgment section：只有异步开启时 sync.enabled=false，但风险阈值等设置仍
 // 随 bundle 下发，供端点按异步研判结果执行本地拦截。
 func (s *Store) PublishedPolicyBundle(ctx context.Context, orgID string) (string, string, bool, error) {
+	return s.PublishedPolicyBundleVariant(ctx, orgID, true)
+}
+
+// PublishedPolicyBundleVariant renders the bundle for one capability class.
+// includeEgress must be false for installations that do not report the egress
+// capability, because old agents reject a bundle containing unknown fields.
+// The version always ends in a short content hash so that overwriting a
+// revision (UpsertRevision uses ON CONFLICT DO UPDATE) still triggers redelivery.
+func (s *Store) PublishedPolicyBundleVariant(ctx context.Context, orgID string, includeEgress bool) (string, string, bool, error) {
 	runtimeRev, err := s.latestPublishedRevision(ctx, orgID, policy.CategoryRuntime)
 	if err != nil {
 		return "", "", false, err
@@ -259,12 +271,16 @@ func (s *Store) PublishedPolicyBundle(ctx context.Context, orgID string) (string
 	if err != nil {
 		return "", "", false, err
 	}
+	egressRev, err := s.latestPublishedRevision(ctx, orgID, policy.CategoryEgress)
+	if err != nil {
+		return "", "", false, err
+	}
 	settings, err := s.GetJudgmentSettings(ctx, orgID)
 	if err != nil {
 		return "", "", false, err
 	}
 	judgmentConfigured := settings.Enabled || settings.AsyncEnabled
-	if !runtimeRev.OK && !sensitiveRev.OK && !judgmentConfigured {
+	if !runtimeRev.OK && !sensitiveRev.OK && !egressRev.OK && !judgmentConfigured {
 		return "", "", false, nil
 	}
 	var judgmentSection *dlp.JudgmentSection
@@ -280,10 +296,32 @@ func (s *Store) PublishedPolicyBundle(ctx context.Context, orgID string) (string
 		}}
 		settingsTag = fmt.Sprintf("on-%d", settings.UpdatedAt.UnixNano())
 	}
-	yamlText, err := dlp.BuildPolicyBundleFromPublishedWithJudgment(
+
+	var egressSection *dlp.EgressSection
+	egressIncluded := includeEgress && egressRev.OK
+	if egressIncluded {
+		egressPolicy, err := policy.ParseEgressPolicy(egressRev.YAML)
+		if err != nil {
+			return "", "", false, fmt.Errorf("解析出口策略: %w", err)
+		}
+		// Effective mode is the stricter of the egress policy and a published
+		// runtime policy. An organization that never published a runtime policy
+		// is governed by the egress policy alone.
+		effective := policy.ModeBlock
+		if egressRev.Mode != string(policy.ModeBlock) {
+			effective = policy.ModeObserve
+		}
+		if runtimeRev.OK && runtimeRev.Mode != string(policy.ModeBlock) {
+			effective = policy.ModeObserve
+		}
+		clamped := egressPolicy.Normalize().Clamp(effective)
+		egressSection = &clamped
+	}
+
+	yamlText, err := dlp.BuildPolicyBundleFromPublishedWithJudgmentAndEgress(
 		publishedSectionVersion(runtimeRev), runtimeRev.YAML, runtimeRev.OK,
 		publishedSectionVersion(sensitiveRev), sensitiveRev.YAML, sensitiveRev.OK,
-		judgmentSection,
+		judgmentSection, egressSection,
 	)
 	if err != nil {
 		return "", "", false, err
@@ -292,6 +330,11 @@ func (s *Store) PublishedPolicyBundle(ctx context.Context, orgID string) (string
 	if settingsTag != "off" {
 		version += "-" + settingsTag
 	}
+	if egressIncluded {
+		version += "-eg-" + publishedRevisionLabel(egressRev)
+	}
+	sum := sha256.Sum256([]byte(yamlText))
+	version += "-" + hex.EncodeToString(sum[:4])
 	return yamlText, version, true, nil
 }
 

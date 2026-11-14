@@ -72,6 +72,9 @@ type Server struct {
 	// approvals validates and consumes approval grants before/after delivery.
 	// Nil keeps the legacy delivery path (tests, capability-unaware setups).
 	approvals approval.Service
+	// egress stores model endpoint egress state reported by the agent. Nil
+	// drops reports without failing the stream.
+	egress inventory.ModelEgressStore
 	// toolGrants answers synchronous AuthorizeRuntimeAction calls. Nil returns
 	// require_approval with an explicit unavailable reason (fail-safe).
 	toolGrants    toolgrant.Service
@@ -140,6 +143,14 @@ func WithApprovals(approvals approval.Service) Option {
 func WithToolGrants(grants toolgrant.Service) Option {
 	return func(s *Server) {
 		s.toolGrants = grants
+	}
+}
+
+// WithEgressStore installs the model endpoint egress state store. Without it,
+// EgressReport frames are accepted and dropped.
+func WithEgressStore(store inventory.ModelEgressStore) Option {
+	return func(s *Server) {
+		s.egress = store
 	}
 }
 

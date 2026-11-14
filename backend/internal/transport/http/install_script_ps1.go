@@ -11,10 +11,30 @@ $Version = '%[2]s'
 $AgentBase = '%[3]s'
 $GrpcAddr = '%[4]s'
 $ReleasePublicKey = '%[5]s'
+$GrpcTlsMode = '%[6]s'
 $AllowPlaintext = ''
 if ($AgentBase -like 'http://*' -and $AgentBase -notlike 'http://127.0.0.1*' -and $AgentBase -notlike 'http://localhost*') {
   $AllowPlaintext = '  allow_plaintext: true'
   Write-Warning '控制平面为明文 HTTP；Agent 配置将允许明文传输注册码与令牌，仅限实验环境。'
+}
+# gRPC 控制流模式由 Backend 按实际 backend.grpc_tls.enabled 决定：
+#   loopback：回环地址，省略 grpc_tls，由 Agent 缺省推导为明文；
+#   tls：后端 gRPC 已启用服务端 TLS；
+#   insecure：后端仍是明文 gRPC 或控制平面为明文 HTTP，必须显式 allow_insecure。
+$GrpcTlsBlock = ''
+if ($GrpcTlsMode -eq 'insecure') {
+  $GrpcTlsBlock = @(
+    '  grpc_tls:'
+    '    enabled: false'
+    '    allow_insecure: true'
+  ) -join [Environment]::NewLine
+  Write-Host '错误：本次安装的 gRPC 控制流不加密（已写入 allow_insecure: true），设备令牌会明文传输。仅限实验环境。' -ForegroundColor Red
+} elseif ($GrpcTlsMode -eq 'tls') {
+  $GrpcTlsBlock = @(
+    '  grpc_tls:'
+    '    enabled: true'
+    '    # ca_file: "C:\ProgramData\Axivow\grpc-ca.pem" # 如后端使用私有 CA；为空时使用系统根证书'
+  ) -join [Environment]::NewLine
 }
 $InstallDir = 'C:\Program Files\Axivow'
 $StateDir = 'C:\ProgramData\Axivow'
@@ -96,6 +116,7 @@ backend:
   endpoint: "$AgentBase"
   grpc_addr: "$GrpcAddr"
 $AllowPlaintext
+$GrpcTlsBlock
 state:
   identity_dir: '$StateDir\identity'
   policy_cache_file: '$PolicyCache'
@@ -205,6 +226,7 @@ backend:
   endpoint: "$AgentBase"
   grpc_addr: "$GrpcAddr" # Hook 不建立 gRPC 连接，只读共享策略缓存
 $AllowPlaintext
+$GrpcTlsBlock
 state:
   identity_dir: '$dir\identity'
   policy_cache_file: '$PolicyCache'

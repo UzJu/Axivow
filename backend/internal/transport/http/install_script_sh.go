@@ -20,6 +20,7 @@ VERSION='%[2]s'
 AGENT_BASE='%[3]s'
 GRPC_ADDR='%[4]s'
 RELEASE_PUBLIC_KEY='%[5]s'
+GRPC_TLS_MODE='%[6]s'
 INSTALL_DIR="${AXIVOW_INSTALL_DIR:-/opt/axivow}"
 # 第 2 个位置参数：受控用户安装配置路径（可选）。
 PRODUCT_CONFIG="${2:-}"
@@ -142,12 +143,33 @@ case "$AGENT_BASE" in
     ;;
 esac
 
+# gRPC 控制流模式由 Backend 按实际 backend.grpc_tls.enabled 决定：
+#   loopback：回环地址，省略 grpc_tls，由 Agent 缺省推导为明文；
+#   tls：后端 gRPC 已启用服务端 TLS；
+#   insecure：后端仍是明文 gRPC 或控制平面为明文 HTTP，必须显式 allow_insecure。
+grpc_tls_block=''
+case "$GRPC_TLS_MODE" in
+  loopback) ;;
+  insecure)
+    grpc_tls_block='  grpc_tls:
+    enabled: false
+    allow_insecure: true'
+    printf '错误：本次安装的 gRPC 控制流不加密（已写入 allow_insecure: true），设备令牌会明文传输。仅限实验环境。\n' >&2
+    ;;
+  *)
+    grpc_tls_block='  grpc_tls:
+    enabled: true
+    # ca_file: "/etc/axivow/grpc-ca.pem" # 如后端使用私有 CA；为空时使用系统根证书'
+    ;;
+esac
+
 say "==> 写入守护进程配置 /etc/axivow/agent.yaml"
 cat > /etc/axivow/agent.yaml <<YAML
 backend:
   endpoint: "$AGENT_BASE"
   grpc_addr: "$GRPC_ADDR"
 $allow_plaintext
+$grpc_tls_block
 state:
   identity_dir: "$identity_dir"
   policy_cache_file: "$policy_cache"
@@ -217,13 +239,20 @@ PLIST
     sleep 1
   done
   launchctl print system/com.axivow.agent >/dev/null 2>&1 || say "警告：com.axivow.agent 未处于已注册状态，Agent 可能不会自动启动。"
+  # 重装/升级兜底：已注册时强制重启，确保运行的是刚替换的二进制。
+  if launchctl print system/com.axivow.agent >/dev/null 2>&1; then
+    launchctl kickstart -k system/com.axivow.agent 2>/dev/null || say "警告：launchctl kickstart 失败，请手动重启 com.axivow.agent。"
+  fi
 else
   unit=/etc/systemd/system/axivow-agent.service
+  mkdir -p /etc/systemd/resolved.conf.d
   cat > "$unit" <<UNIT
 [Unit]
 Description=Axivow Endpoint Agent
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 ExecStart=$INSTALL_DIR/axivow-agent run --config /etc/axivow/agent.yaml
@@ -232,14 +261,29 @@ RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/axivow $INSTALL_DIR /etc/axivow
+PrivateTmp=true
+RuntimeDirectory=axivow
+RuntimeDirectoryMode=0755
+# 可选/可能不存在的路径必须加 "-" 前缀：systemd 会忽略缺失项，而不会以
+# 226/NAMESPACE 拒绝启动。安装器会创建 /var/lib/axivow、/etc/axivow 与
+# $INSTALL_DIR；/etc/hosts 由系统保证存在。
+ReadWritePaths=/var/lib/axivow /etc/axivow /etc/hosts -/etc/resolv.conf -/etc/systemd/resolved.conf.d $INSTALL_DIR
+MemoryMax=1G
 
 [Install]
 WantedBy=multi-user.target
 UNIT
   chmod 0644 "$unit"
   systemctl daemon-reload
-  systemctl enable --now axivow-agent.service
+  systemctl enable axivow-agent.service
+  # 旧单元可能已因连续启动失败触发 StartLimit 而处于 failed；先清除失败
+  # 状态，否则 restart 会被拒绝，升级后仍跑旧二进制。
+  systemctl reset-failed axivow-agent.service || true
+  # restart 对未运行单元等价启动，对已运行单元真正重启（升级后不再跑旧二进制）。
+  systemctl restart axivow-agent.service
+  if ! systemctl is-active --quiet axivow-agent.service; then
+    say "警告：axivow-agent.service 未处于 active 状态，请执行 systemctl status axivow-agent 查看原因。"
+  fi
 fi
 
 # 解析发起 sudo 的真实用户。sudo 下 $HOME 是 root 的，不能用于定位用户 home。
@@ -431,6 +475,7 @@ backend:
   endpoint: "$AGENT_BASE"
   grpc_addr: "$GRPC_ADDR" # Hook 不建立 gRPC 连接，只读共享策略缓存
 $allow_plaintext
+$grpc_tls_block
 state:
   identity_dir: "$user_dir/identity"
   policy_cache_file: "$policy_cache"
