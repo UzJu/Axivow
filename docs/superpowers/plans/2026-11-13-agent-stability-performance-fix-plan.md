@@ -440,3 +440,14 @@ VM 复验：pf 父 anchor 现在包含 `anchor "yaml_out"`/`model_out` 两条引
 - **Windows spool 独占锁/崩溃恢复/原子替换**：新增 `agent/test/spoolharness`（Windows/arm64 实机运行）：写入 200 条并 ACK 120 后关闭重开，深度 80 正确、同进程二次打开被 `ErrQueueLocked` 拒绝；跨进程 hold 时第二个进程 `locked=true`；`crash` 模式不 Close 直接退出后重开，50 条记录完整、`lost_tail=0`、`corrupt=0`——NTFS 上的独占句柄锁、元数据原子替换与段恢复均正常。
 - **hosts 层（macOS VM，root）**：新增 `agent/test/hostsharness` 调用 `egress.ApplyHosts`/`ReadHostsBlock`/`RevertHosts`：字面量域名写入 `/etc/hosts` 托管块并回读成功，撤销后 `/etc/hosts` 与操作前 **逐字节一致**（SHA-256 相同）。含通配符输入时层状态为 `partial`（通配需要本地 DNS），符合设计。
 - **真实 Codex / Cursor 客户端仍受阻**：Codex TUI 启动即触发联网自更新（`codex-cli 0.166.0` 未变），无法进入 Hook 审查界面；`codex exec` 对未信任 Hook 静默跳过。Cursor CLI（2026.10.22）在 VM 上要求 `agent login` 或 `CURSOR_API_KEY`，没有可用凭据，真实会话未验证；`~/.cursor/hooks.json` 已安装 12 类事件。
+
+### 24h soak RSS 定位（2026-11-15/16）
+
+首轮 24h soak 结果：4639 万条事件全部 ACK、0 未解释丢失、0 损坏、深度有界、goroutine/fd 无增长、drain 成功；唯一失败是 RSS 从 58.5MB 基线涨到 73.2MB 尾部（+24.98% > 10%）。
+
+定位过程与结论：
+
+- **测量偏差（主要原因）**：soak 的 `sampleCollector` 把整段运行的 86,400 个 1s 样本全部留在被测进程内存里（样本结构约 144B，切片翻倍扩容后约 12–19MB），这段时间序列本身就计入 RSS，掩盖真实增长。已改为最多保留 20,000 个样本、超出后均匀抽稀（步长翻倍），`max_depth`/`max_bytes` 仍统计全部样本；新增 `heap_alloc/heap_inuse/heap_sys/stack_inuse/num_gc` 指标、`-memprofile` 周期 heap profile 与 `-freememory`（drain 后 GC+FreeOSMemory）用于以后判定。
+- **对照实验（修复采集器后的短跑）**：90 分钟同款混沌 +0.73%（290 万事件、41 次重连、峰值深度 15.7k）；20 分钟高频断连（18 次注入断连）+2.9%；25 分钟持续积压（18.75 分钟 ack_none、64 万条容量淘汰）+0.43%，RSS 在积压期间稳定在 ~49MB，FreeOSMemory 前后无变化。三项均通过。
+- **heap profile**：存活堆 10–17MB，主要是 Go 运行时、gRPC 缓冲池与 spool 段索引，没有随事件数增长的应用结构；goroutine/fd 全程不变。
+- 结论：没有发现探针侧的持续泄漏；首轮判据失败以 harness 自身样本保留为主。已用修复后的 harness 重启 24h soak（2026-11-16 00:47 开始，结果待补），判据阈值保持不变。
