@@ -20,6 +20,11 @@ type Sample struct {
 	RSSKB           int64   `json:"rss_kb"`
 	Goroutines      int     `json:"goroutines"`
 	FDs             int     `json:"fd"`
+	HeapAllocBytes  int64   `json:"heap_alloc_bytes"`
+	HeapInuseBytes  int64   `json:"heap_inuse_bytes"`
+	HeapSysBytes    int64   `json:"heap_sys_bytes"`
+	StackInuseBytes int64   `json:"stack_inuse_bytes"`
+	NumGC           uint32  `json:"num_gc"`
 }
 
 // Report 是 soak 的最终摘要。守恒判据：

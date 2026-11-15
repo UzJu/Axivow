@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+	"time"
 )
 
 // main 运行短 soak：输出一行 JSON 摘要到 stdout，完整报告与采样写入
@@ -28,6 +29,9 @@ func run(args []string) int {
 	outputDir := fs.String("output-dir", "", "覆盖报告输出目录")
 	spoolDir := fs.String("spool-dir", "", "覆盖 spool 目录（默认使用临时目录）")
 	users := fs.Int("users", 0, "覆盖合成用户数")
+	memProfile := fs.String("memprofile", "", "heap profile 输出前缀；非空时按 -meminterval 周期写出")
+	memInterval := fs.Duration("meminterval", 10*time.Minute, "heap profile 采样间隔")
+	freeMemory := fs.Bool("freememory", false, "drain 后执行 GC + FreeOSMemory 再取最终样本（区分堆保留与泄漏）")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -63,6 +67,11 @@ func run(args []string) int {
 	if *users > 0 {
 		cfg.Users = *users
 	}
+	if *memProfile != "" {
+		cfg.MemProfilePrefix = *memProfile
+		cfg.MemProfileInterval = *memInterval
+	}
+	cfg.FreeMemory = *freeMemory
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -117,7 +126,8 @@ func writeArtifacts(dir string, report Report, samples []Sample) error {
 	header := []string{
 		"elapsed_s", "phase", "spool_depth", "spool_bytes", "write_failed",
 		"corrupt_retired", "lost_tail", "capacity_dropped", "ack_rejected",
-		"rss_kb", "goroutines", "fd",
+		"rss_kb", "goroutines", "fd", "heap_alloc_bytes", "heap_inuse_bytes",
+		"heap_sys_bytes", "stack_inuse_bytes", "num_gc",
 	}
 	if err := w.Write(header); err != nil {
 		return err
@@ -136,6 +146,11 @@ func writeArtifacts(dir string, report Report, samples []Sample) error {
 			strconv.FormatInt(s.RSSKB, 10),
 			strconv.Itoa(s.Goroutines),
 			strconv.Itoa(s.FDs),
+			strconv.FormatInt(s.HeapAllocBytes, 10),
+			strconv.FormatInt(s.HeapInuseBytes, 10),
+			strconv.FormatInt(s.HeapSysBytes, 10),
+			strconv.FormatInt(s.StackInuseBytes, 10),
+			strconv.FormatUint(uint64(s.NumGC), 10),
 		}
 		if err := w.Write(row); err != nil {
 			return err
