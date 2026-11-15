@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"runtime/debug"
+	"runtime/pprof"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -18,10 +20,17 @@ import (
 	"github.com/UzJu/Axivow/agent/internal/transport"
 )
 
+// maxStoredSamples 限制采集器内存：24h × 1s 的全量样本本身会占用十几 MB，
+// 混入被测进程的 RSS 并掩盖真实增长。超过上限后按均匀抽稀（步长翻倍）保留，
+// CSV 与中位数统计仍覆盖整段运行。
+const maxStoredSamples = 20000
+
 // sampleCollector 汇总周期性采样与队列峰值。所有方法并发安全。
 type sampleCollector struct {
 	mu       sync.Mutex
 	samples  []Sample
+	seen     int
+	stride   int
 	maxDepth int
 	maxBytes int64
 }
@@ -29,13 +38,29 @@ type sampleCollector struct {
 func (c *sampleCollector) append(s Sample) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.samples = append(c.samples, s)
 	if s.Depth > c.maxDepth {
 		c.maxDepth = s.Depth
 	}
 	if s.Bytes > c.maxBytes {
 		c.maxBytes = s.Bytes
 	}
+	c.seen++
+	if c.stride <= 0 {
+		c.stride = 1
+	}
+	if c.seen%c.stride != 0 {
+		return
+	}
+	c.samples = append(c.samples, s)
+	if len(c.samples) < maxStoredSamples {
+		return
+	}
+	kept := c.samples[:0]
+	for i := 0; i < len(c.samples); i += 2 {
+		kept = append(kept, c.samples[i])
+	}
+	c.samples = kept
+	c.stride *= 2
 }
 
 func (c *sampleCollector) snapshot() []Sample {
@@ -172,9 +197,12 @@ func runSoak(ctx context.Context, cfg Config) (Report, []Sample, error) {
 
 	collector := &sampleCollector{}
 	var lastProgress time.Time
+	var lastProfile time.Time
 	takeSample := func() Sample {
 		st := sp.Stats()
 		m := readPlatformMetrics()
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
 		s := Sample{
 			ElapsedS:        time.Since(start).Seconds(),
 			Phase:           phase.Load().(string),
@@ -188,6 +216,11 @@ func runSoak(ctx context.Context, cfg Config) (Report, []Sample, error) {
 			RSSKB:           m.RSSKB,
 			Goroutines:      runtime.NumGoroutine(),
 			FDs:             m.FDs,
+			HeapAllocBytes:  int64(ms.HeapAlloc),
+			HeapInuseBytes:  int64(ms.HeapInuse),
+			HeapSysBytes:    int64(ms.HeapSys),
+			StackInuseBytes: int64(ms.StackInuse),
+			NumGC:           ms.NumGC,
 		}
 		collector.append(s)
 		if cfg.ProgressInterval > 0 && time.Since(lastProgress) >= cfg.ProgressInterval {
@@ -195,6 +228,10 @@ func runSoak(ctx context.Context, cfg Config) (Report, []Sample, error) {
 			if b, err := json.Marshal(s); err == nil {
 				fmt.Println(string(b))
 			}
+		}
+		if cfg.MemProfilePrefix != "" && cfg.MemProfileInterval > 0 && time.Since(lastProfile) >= cfg.MemProfileInterval {
+			lastProfile = time.Now()
+			writeHeapProfile(cfg.MemProfilePrefix, s.ElapsedS)
 		}
 		return s
 	}
@@ -259,6 +296,14 @@ func runSoak(ctx context.Context, cfg Config) (Report, []Sample, error) {
 		}
 	}
 	final := takeSample()
+	if cfg.FreeMemory {
+		runtime.GC()
+		debug.FreeOSMemory()
+		final = takeSample()
+	}
+	if cfg.MemProfilePrefix != "" {
+		writeHeapProfile(cfg.MemProfilePrefix, final.ElapsedS)
+	}
 
 	cancelRun()
 	supervisorWG.Wait()
@@ -383,6 +428,20 @@ func applyGrowth(report *Report, samples []Sample, cfg Config) {
 	report.BaselineGoroutines = g
 	report.TailGoroutines = tailG
 	report.GoroutineGrowth = tailG - g
+}
+
+// writeHeapProfile 写出一次 heap profile；失败只提示，不改变 soak 结果。
+func writeHeapProfile(prefix string, elapsed float64) {
+	name := fmt.Sprintf("%s-%06d.pprof", prefix, int(elapsed))
+	f, err := os.Create(name)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "soak: 创建 heap profile 失败: %v\n", err)
+		return
+	}
+	defer f.Close()
+	if err := pprof.WriteHeapProfile(f); err != nil {
+		fmt.Fprintf(os.Stderr, "soak: 写 heap profile 失败: %v\n", err)
+	}
 }
 
 func medianRSS(samples []Sample) int64 {

@@ -60,6 +60,13 @@ type Config struct {
 	// ProgressInterval prints a compact JSON sample to stdout at this cadence.
 	// Zero disables progress output; it is set by -progress-interval.
 	ProgressInterval time.Duration `yaml:"-"`
+	// MemProfilePrefix 非空时按 MemProfileInterval 写出 heap profile，
+	// 用于定位 24h soak 的 RSS 增长来源。
+	MemProfilePrefix   string        `yaml:"-"`
+	MemProfileInterval time.Duration `yaml:"-"`
+	// FreeMemory 为 true 时在 drain 后执行 GC + FreeOSMemory 再取最终样本，
+	// 用于区分运行时堆保留与真实泄漏。
+	FreeMemory bool `yaml:"-"`
 }
 
 // Chaos 控制系统性故障注入的时间点（按总时长的百分比）。
