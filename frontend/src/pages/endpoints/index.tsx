@@ -5,7 +5,7 @@ import {
   WindowsFilled,
 } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
-import { ModalForm, ProFormText, ProTable } from '@ant-design/pro-components';
+import { ModalForm, ProFormSelect, ProFormText, ProTable } from '@ant-design/pro-components';
 import {
   Alert,
   App,
@@ -50,11 +50,12 @@ import { PageHeading } from '@/components/SecurityPage';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDrawerParam } from '@/hooks/useDrawerParam';
 import { usePagedList } from '@/hooks/usePagedList';
-import type { Endpoint } from '@/services/ant-design-pro/api';
+import type { AgentRelease, Endpoint } from '@/services/ant-design-pro/api';
 import {
   createScanJob,
   createUninstallJob,
   createUpgradeJob,
+  listAgentReleases,
   revokeEndpoint,
 } from '@/services/ant-design-pro/api';
 import type {
@@ -168,6 +169,8 @@ export default function EndpointsPage() {
   const [summaryRevision, setSummaryRevision] = useState(0);
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
+  // 升级弹窗优先从发布索引选择与端点 os/arch 匹配的版本；索引不可用时回退手填。
+  const [releases, setReleases] = useState<AgentRelease[]>([]);
   const [inventory, setInventory] = useState<EndpointInventory | null>(null);
   const [inventoryLoading, setInventoryLoading] = useState(false);
   const [endpointParam, setEndpointParam] = useDrawerParam('endpoint');
@@ -187,6 +190,26 @@ export default function EndpointsPage() {
   });
 
   const pageIds = list.items.map((endpoint) => endpoint.id).join(',');
+
+  useEffect(() => {
+    let alive = true;
+    listAgentReleases()
+      .then((result) => {
+        if (alive) setReleases(result.items);
+      })
+      .catch(() => {
+        if (alive) setReleases([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const releasesFor = (endpoint: Endpoint) =>
+    releases.filter(
+      (release) =>
+        release.os === endpoint.os && release.arch === endpoint.architecture,
+    );
 
   useEffect(() => {
     const ids = pageIds ? pageIds.split(',') : [];
@@ -486,11 +509,26 @@ export default function EndpointsPage() {
             return true;
           }}
         >
-          <ProFormText
-            name="release_version"
-            label="目标版本"
-            rules={[{ required: true }]}
-          />
+          {releasesFor(r).length > 0 ? (
+            <ProFormSelect
+              name="release_version"
+              label="目标版本"
+              rules={[{ required: true }]}
+              placeholder="选择发布索引中的版本"
+              options={releasesFor(r).map((release) => ({
+                label: `${release.version}（${release.os}/${release.arch}）`,
+                value: release.version,
+              }))}
+              fieldProps={{ showSearch: true }}
+            />
+          ) : (
+            <ProFormText
+              name="release_version"
+              label="目标版本"
+              rules={[{ required: true }]}
+              placeholder="发布索引不可用，请手动输入版本号"
+            />
+          )}
         </ModalForm>,
         <a
           key="uninstall"

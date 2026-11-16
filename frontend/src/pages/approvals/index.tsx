@@ -49,6 +49,7 @@ import {
   actionLabelOf,
   approvalStatusMeta,
   approvalStatusOptions,
+  effectiveApprovalStatus,
   formatAbsoluteTime,
   formatDurationSeconds,
   formatRatioPercent,
@@ -488,8 +489,9 @@ export default function ApprovalsPage() {
       key: 'status',
       width: 120,
       render: (_, record) => {
-        const meta = approvalStatusMeta[record.status] ?? {
-          label: record.status,
+        const display = effectiveApprovalStatus(record.status, record.expires_at);
+        const meta = approvalStatusMeta[display] ?? {
+          label: display,
           tone: 'default' as const,
         };
         return <StatusTag status={meta.tone} label={meta.label} />;
@@ -535,9 +537,12 @@ export default function ApprovalsPage() {
     />
   );
 
+  const selectedStatus = selected
+    ? effectiveApprovalStatus(selected.status, selected.expires_at)
+    : '';
   const selectedMeta = selected
-    ? (approvalStatusMeta[selected.status] ?? {
-        label: selected.status,
+    ? (approvalStatusMeta[selectedStatus] ?? {
+        label: selectedStatus,
         tone: 'default' as const,
       })
     : null;
@@ -551,10 +556,10 @@ export default function ApprovalsPage() {
 
   const decisionPanel = (() => {
     if (!selected) return null;
-    if (selected.status !== 'pending') {
+    if (selectedStatus !== 'pending') {
       return (
         <Typography.Text type="secondary" style={{ display: 'block' }}>
-          该请求已处理（{selectedMeta?.label ?? selected.status}
+          该请求已处理（{selectedMeta?.label ?? selectedStatus}
           ），不能再次审批；如 grant 未消费，可在下方撤销。
         </Typography.Text>
       );
@@ -841,6 +846,7 @@ export default function ApprovalsPage() {
         title="审批请求详情"
         size="min(680px, 100vw)"
         destroyOnHidden
+        forceRender
         extra={
           selectedMeta ? (
             <StatusTag status={selectedMeta.tone} label={selectedMeta.label} />
@@ -1088,7 +1094,11 @@ export default function ApprovalsPage() {
               {decisionPanel}
             </section>
           </div>
-        ) : null}
+        ) : (
+          // Drawer 关闭时也保持 decisionForm 与真实 Form 元素连接，
+          // 避免 antd useForm 未连接 Form 的运行时告警。
+          <Form form={decisionForm} />
+        )}
       </Drawer>
 
       <Modal
@@ -1100,7 +1110,7 @@ export default function ApprovalsPage() {
         confirmLoading={revoking}
         onOk={() => void submitRevoke()}
         onCancel={closeRevoke}
-        destroyOnHidden
+        forceRender
       >
         <Typography.Paragraph type="secondary">
           撤销只阻止后续依赖该 grant

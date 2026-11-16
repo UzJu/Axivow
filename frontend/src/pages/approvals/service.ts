@@ -63,6 +63,19 @@ export function actionLabelOf(action: string) {
   return actionLabel[action] ?? action;
 }
 
+/**
+ * 请求的实际展示状态：pending 但已超过 expires_at 的请求在后端仍是 pending
+ * （统计里计为 expired），列表与详情必须显示“已过期”，不能显示成待审批。
+ */
+export function effectiveApprovalStatus(
+  status: string,
+  expiresAt?: string | null,
+): string {
+  if (status !== 'pending' || !expiresAt) return status;
+  const at = dayjs(expiresAt);
+  return at.isValid() && !at.isAfter(dayjs()) ? 'expired' : status;
+}
+
 /** 统一截断长标识；完整值始终放在 Tooltip/title 中，不丢信息。 */
 export function shortId(value?: string | null, head = 10) {
   if (!value) return '—';
