@@ -307,12 +307,12 @@ GROUP BY o.agent_product, a.asset_type`, orgID, ids)
 	}
 
 	rows, err = s.pool.Query(ctx, `
-SELECT o.agent_product, COALESCE(a.metadata->>'surface', ''), COUNT(DISTINCT a.id)
+SELECT o.agent_product, COALESCE(o.metadata->>'surface', ''), COUNT(DISTINCT a.id)
 FROM assets a
 JOIN endpoint_asset_observations o ON o.asset_id = a.id AND o.organization_id = a.organization_id
 WHERE a.organization_id = $1 AND o.agent_product = ANY($2) AND a.asset_type = 'agent'
   AND o.state = 'observed' AND (o.permission_state = 'observed' OR o.permission_state = '')
-GROUP BY o.agent_product, COALESCE(a.metadata->>'surface', '')`, orgID, ids)
+GROUP BY o.agent_product, COALESCE(o.metadata->>'surface', '')`, orgID, ids)
 	if err != nil {
 		return err
 	}
