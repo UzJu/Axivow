@@ -78,8 +78,10 @@
 | 30 | `/system/settings` | 系统配置 | Tab（AI 模型/技能评估） | `system-settings.jpg` |
 | 31 | `/system/retention` | 数据与留存 | 规划中占位 | `system-retention.jpg` |
 | 32 | `/system/audit` | 审计日志 | 搜索、详情抽屉 | `system-audit.jpg` |
+| 33 | `/user/login` | 登录 | 无会话上下文加载 | `login.jpg` |
+| 34 | `/user/force-change-password` | 首次登录改密 | 已登录加载（未提交） | `force-change-password.jpg` |
 
-详情路由：`/runtime/sessions/:id`（会话详情 7 个 Tab）、`/runtime/sessions/terminals/:endpointId`（终端会话 7 个 Tab）、`/detection/skills/tasks/:taskId`（检测报告/风险发现/结构/处置记录）、`/skills/:id`（重定向到对应检测任务）、`/governance/policies/:id`（策略 YAML、发布/回滚按钮）均已实际打开并截图（`session-detail`、`terminal-tab*`、`task-tab*`、`policy-detail`）。
+详情路由：`/runtime/sessions/:id`（会话详情 7 个 Tab）、`/runtime/sessions/terminals/:endpointId`（终端会话 7 个 Tab）、`/detection/skills/tasks/:taskId`（检测报告/风险发现/结构/处置记录）、`/skills/:id`（重定向到对应检测任务）、`/governance/policies/:id`（策略 YAML、发布/回滚按钮）均已实际打开并截图：`session-detail.jpg`、`terminal-detail.jpg`（7 Tab）、`detection-task-detail.jpg`（4 Tab）、`policy-detail.jpg`；Skill 详情重定向到对应检测任务，另有 `skills-detail.jpg`、`mcp-detail.jpg`。
 
 ## 6. 执行与分工
 
