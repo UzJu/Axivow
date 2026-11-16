@@ -332,9 +332,9 @@ type Counters struct {
 
 - 掉电窗口：`sync_mode=batched` 下最近 ≤200ms 的已接受事件可能丢失，以 `Unclean` 覆盖缺口上报，不承诺精确计数。
 - Windows 独占句柄锁、元数据原子替换与崩溃恢复已在 VM 验证（2026-11-15，spoolharness）；目录 fsync 的窗口行为仍未单独验证。ACL（identity/queue）、userstate capability 的按用户 ACL 与 helper 计划任务单实例重启已在前述 VM 验证，v1 大队列迁移已改为跳过已确认记录、窗口缓冲扫描、ctx 可取消并在 VM 复验（5.8GB/1s）。
-- systemd-resolved/NetworkManager 对 `/etc/resolv.conf` 的处理已完成 VM 验证（2026-11-14）：resolved 活跃时 drop-in 接管、resolved 停止且 resolv.conf 为符号链接时拒绝改写、普通文件时备份/改写/恢复，NetworkManager 未改写测试窗口内的 resolv.conf；hosts 托管块写入与撤销已在 macOS VM 验证为逐字节还原（2026-11-15），`flush-caches`/缓存刷新的实际生效仍未单独确认。
+- systemd-resolved/NetworkManager 对 `/etc/resolv.conf` 的处理已完成 VM 验证（2026-11-14）：resolved 活跃时 drop-in 接管、resolved 停止且 resolv.conf 为符号链接时拒绝改写、普通文件时备份/改写/恢复，NetworkManager 未改写测试窗口内的 resolv.conf；hosts 托管块写入与撤销已在 macOS VM 验证为逐字节还原（2026-11-15），缓存刷新命令（`dscacheutil -flushcache`、`killall -HUP mDNSResponder`）已确认被调用（2026-11-16），解析器缓存的实际失效效果仍未单独测量。
 - 真实 Claude Code/Codex/Cursor 的 Hook 超时与退出码语义。
-- 后端 gRPC TLS 终端与 CA 轮换已在 VM 验证（2026-11-15）；keepalive `EnforcementPolicy` 实际值仍未单独确认。
+- 后端 gRPC TLS 终端与 CA 轮换已在 VM 验证（2026-11-15）；keepalive `EnforcementPolicy` 已用原始 HTTP/2 PING 实测（2026-11-16，`too_many_pings`）。
 - 24h soak 的 100 用户合成事件率与资源占用目标，需在 VM 上实测后固化。
 
 ## 11. 实施结果（2026-11-14）
@@ -451,3 +451,8 @@ VM 复验：pf 父 anchor 现在包含 `anchor "yaml_out"`/`model_out` 两条引
 - **对照实验（修复采集器后的短跑）**：90 分钟同款混沌 +0.73%（290 万事件、41 次重连、峰值深度 15.7k）；20 分钟高频断连（18 次注入断连）+2.9%；25 分钟持续积压（18.75 分钟 ack_none、64 万条容量淘汰）+0.43%，RSS 在积压期间稳定在 ~49MB，FreeOSMemory 前后无变化。三项均通过。
 - **heap profile**：存活堆 10–17MB，主要是 Go 运行时、gRPC 缓冲池与 spool 段索引，没有随事件数增长的应用结构；goroutine/fd 全程不变。
 - 结论：没有发现探针侧的持续泄漏；首轮判据失败以 harness 自身样本保留为主。已用修复后的 harness 重启 24h soak（2026-11-16 00:47 开始，结果待补），判据阈值保持不变。
+
+### keepalive 与 hosts 缓存刷新实测（2026-11-16）
+
+- **keepalive EnforcementPolicy**：新增 `agent/test/keepaliveharness`，用原始 HTTP/2 帧以 2 秒间隔发送 PING 连接后端 9443；第 4 个 PING 后收到 `GOAWAY`，DebugData 为 `too_many_pings`，证明 `KeepaliveMinTime=10s` 已真实生效（Agent 客户端 30s 心跳高于该值）。
+- **hosts 缓存刷新**：在 macOS VM 用 PATH 垫片替换 `dscacheutil`/`killall` 后运行 hostsharness，apply 与 revert 各触发一次 `dscacheutil -flushcache` 和 `killall -HUP mDNSResponder`，说明刷新命令确实被执行；解析器缓存的实际失效效果未单独测量。
