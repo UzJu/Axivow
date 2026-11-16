@@ -333,7 +333,7 @@ type Counters struct {
 - 掉电窗口：`sync_mode=batched` 下最近 ≤200ms 的已接受事件可能丢失，以 `Unclean` 覆盖缺口上报，不承诺精确计数。
 - Windows 独占句柄锁、元数据原子替换与崩溃恢复已在 VM 验证（2026-11-15，spoolharness）；目录 fsync 的窗口行为仍未单独验证。ACL（identity/queue）、userstate capability 的按用户 ACL 与 helper 计划任务单实例重启已在前述 VM 验证，v1 大队列迁移已改为跳过已确认记录、窗口缓冲扫描、ctx 可取消并在 VM 复验（5.8GB/1s）。
 - systemd-resolved/NetworkManager 对 `/etc/resolv.conf` 的处理已完成 VM 验证（2026-11-14）：resolved 活跃时 drop-in 接管、resolved 停止且 resolv.conf 为符号链接时拒绝改写、普通文件时备份/改写/恢复，NetworkManager 未改写测试窗口内的 resolv.conf；hosts 托管块写入与撤销已在 macOS VM 验证为逐字节还原（2026-11-15），缓存刷新命令（`dscacheutil -flushcache`、`killall -HUP mDNSResponder`）已确认被调用（2026-11-16），解析器缓存的实际失效效果仍未单独测量。
-- 真实 Claude Code/Codex/Cursor 的 Hook 超时与退出码语义。
+- 真实 Claude Code 的 Hook 超时与退出码语义已验证；Codex 已在 VM 完成信任与 PreToolUse deny 验证（2026-11-16，0.169 TUI 信任 + 0.166 exec 执行）；Cursor 真实会话仍缺账号/登录，未验证。
 - 后端 gRPC TLS 终端与 CA 轮换已在 VM 验证（2026-11-15）；keepalive `EnforcementPolicy` 已用原始 HTTP/2 PING 实测（2026-11-16，`too_many_pings`）。
 - 24h soak 的 100 用户合成事件率与资源占用目标，需在 VM 上实测后固化。
 
@@ -457,3 +457,15 @@ VM 复验：pf 父 anchor 现在包含 `anchor "yaml_out"`/`model_out` 两条引
 
 - **keepalive EnforcementPolicy**：新增 `agent/test/keepaliveharness`，用原始 HTTP/2 帧以 2 秒间隔发送 PING 连接后端 9443；第 4 个 PING 后收到 `GOAWAY`，DebugData 为 `too_many_pings`，证明 `KeepaliveMinTime=10s` 已真实生效（Agent 客户端 30s 心跳高于该值）。
 - **hosts 缓存刷新**：在 macOS VM 用 PATH 垫片替换 `dscacheutil`/`killall` 后运行 hostsharness，apply 与 revert 各触发一次 `dscacheutil -flushcache` 和 `killall -HUP mDNSResponder`，说明刷新命令确实被执行；解析器缓存的实际失效效果未单独测量。
+
+### macOS 系统 DNS 接管与真实 Codex 客户端（2026-11-16 晚）
+
+- **macOS 系统 DNS（darwin/networksetup 路径）通过**：darwin 版 harness 启动 127.0.0.1:53 stub 后调用 `egress.SetSystemDNS`：`networksetup -getdnsservers Ethernet` 变为 127.0.0.1，`scutil --dns` resolver 指向 127.0.0.1，`dig @127.0.0.1`、`dscacheutil -q host`、`nslookup`、`host` 均返回 192.0.2.7（系统解析路径真实切换）。SIGTERM 恢复后 network service、scutil、resolv.conf 全部回到基线 10.25.1.1，状态文件删除。用 PATH shim 让 `networksetup -setdnsservers` 返回失败时，harness 退出码 1、错误含“已回滚已改服务”、DNS 与状态文件均未被修改。
+- **真实 Codex Hook 信任与执行通过**：0.166.0 TUI 的联网自更新被 VM 网络阻断（chatgpt.com/GitHub 超时），改用 VM 自带的 0.169.0 二进制进入 TUI；出现 `Hooks need review / 12 hooks are new or changed` 对话框，选择 “Trust all and continue” 后 `config.toml` 写入 12 条 `[hooks.state."…:0:0"]` 信任条目。随后 `codex exec` 中 PreToolUse Hook 实际拒绝命令（`Axivow Security blocked: approval_required`），`~/.axivow/events.jsonl` 新增 SessionStart/UserPromptSubmit/PreToolUse/AxivowPolicyDecision(denied)/Stop/SessionEnd，Agent health `events_enqueued/sent` 增长、spool 清空。注意：能力上报的信任状态由 `trust_state.go` 实时读取 config.toml `[hooks.state]` 计算；`.axivow-hook-state.json` 里的 `trust_required` 只是安装期镜像，不随信任翻转，二者不要混用。
+- **容量基线（Ubuntu 24.04 ARM64 VM，非开发机）**：500 用户 × 每用户 20 ev/s（约 1 万事件/秒）、4KB 事件、15 分钟无混沌：8,950,526 条事件（约 36.6GB）全部 ACK，0 淘汰/0 损坏/0 写失败/0 越界 ACK，峰值深度 5,320（22.5MB，上限 75.5MB），RSS 29.1→29.3MB（+0.4%），goroutine 523 无增长，fd 9 无增长，CPU 约 0.42 核，drain 成功。注意 harness 的 `events_per_sec` 是“每用户速率”。
+
+### 后端 egress 策略下发与远程升级全链路（2026-11-16 晚）
+
+- **egress 端到端（已通过，含一个已修复缺陷）**：隔离库 + 临时后端实例（18082/9544）+ Linux Agent 完成注册与策略绑定。发布 egress block 策略后，Agent 的 nft 表出现 `yaml_out` 与 `model_out` 两条链，model 链含按域名解析出的 `203.0.113.10:443 drop`，EgressReport 落库（delivery=delivered、expectation=block、ip_rules=applied）。**发现的缺陷**：仅发布 egress（无 runtime 策略）时 bundle runtime.mode 缺省为 observe，Agent 会两次降到 observe——先由 bundle 解析器用 runtime mode Clamp 规则，再由 apply 阶段用 runtime mode Clamp。已修复两处：egress section 携带发布模式（`EgressSection.Mode`），apply 用 `Policy.PublishMode` 优先采用，解析器同样改用 `PublishMode` 后再 Clamp，并加回归测试（egress.mode=block 保持 block、缺省回退 runtime observe）。修复后复验进行中。另记录：`./bin/axivow-backend` 旧构建缺少 `rules[].endpoints` 字段，交付前需重建；EgressReport 仅在策略应用/到期时上报，无周期上报。
+- **远程升级（Windows ARM64，全链路跑通，修复两个缺陷并复验通过）**：用隔离后端 + 两个版本二进制验证了 offer 投递、验签、下载 SHA-256 校验、自检、备份、`.pending`、重启版本确认与 UpgradeResult；坏包（SHA 不符 / zip 损坏）明确 failed 且服务不受影响。**发现的缺陷（已修复并复验）**：(1) updater 在 `sc stop` 后立即 `sc start`，服务仍 STOP_PENDING 时返回 1056，旧实现把服务留在 STOPPED 且不产生结果；改为 svc/mgr 轮询 STOPPED、启动重试、失败恢复旧二进制，并用 `.old` 暂存保留上一代回滚槽位。修复后服务运行中的真实升级 80.1.5→80.1.6 成功：action succeeded、服务 RUNNING、`.previous` 保留旧版本、无 `.pending`；坏包仍 failed 且二进制与回滚槽位不变。(2) 后端对非 UUID 的 JobID 直接查库触发 22P02 断开控制流；改为按 not-found 忽略。复数：伪造 `job_id=manual-test-job` 的 pending 后后端 22P02 计数为 0，控制流无重连、心跳与策略下发继续。
+- 仍未闭环：Codex 自更新被 VM 网络阻断（版本保持 0.166.0）、Cursor 真实会话需要账号、升级回滚槽位的掉电窗口仍无法在 VM 模拟。
