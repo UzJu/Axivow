@@ -68,3 +68,6 @@ deployments/docker/agent-releases/
 /axivow-backend
 /out/
 **/.lock
+
+# 生成的产品文档 HTML（由 docs/product/*.md 生成，不提交）
+docs/product/*.html
