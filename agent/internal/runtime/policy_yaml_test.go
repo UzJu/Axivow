@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"testing"
+
+	"github.com/UzJu/Axivow/agent/internal/egress"
 )
 
 const documentedPolicyYAML = `apiVersion: axivow/v1
@@ -206,5 +208,57 @@ spec:
 		if _, err := parsePolicy(t, text, "rev-1"); err == nil {
 			t.Errorf("%s：应拒绝", name)
 		}
+	}
+}
+
+func egressPolicyDoc(egressMode string) string {
+	modeLine := ""
+	if egressMode != "" {
+		modeLine = "    mode: " + egressMode + "\n"
+	}
+	return `apiVersion: axivow/v1
+kind: RuntimePolicy
+metadata:
+  name: egress-only
+spec:
+  mode: observe
+  egress:
+    revision: "1"
+` + modeLine + `    default_action: allow
+    unknown_class_action: observe
+    enforcement:
+      config: off
+      dns: off
+      ip_rules: enforce
+      proxy: off
+      fail_mode: hold
+    rules:
+      - id: r1
+        action: block
+        hosts: ["blocked.example.com"]
+        ports: [443]
+`
+}
+
+// 仅发布 egress 策略时，bundle 的 runtime mode 仍是默认 observe；解析必须用
+// egress 自己的发布模式，不能把 block 规则提前降级。
+func TestParsePolicyYAMLEgressUsesPublishedMode(t *testing.T) {
+	p := mustParsePolicy(t, egressPolicyDoc("block"))
+	if p.Egress == nil {
+		t.Fatal("egress section 丢失")
+	}
+	if p.Egress.Mode != "block" {
+		t.Fatalf("egress.mode = %q", p.Egress.Mode)
+	}
+	if len(p.Egress.Rules) != 1 || p.Egress.Rules[0].Action != egress.ActionBlock {
+		t.Fatalf("block 规则在解析期被降级: %+v", p.Egress.Rules)
+	}
+}
+
+// 旧后端不携带 egress.mode 时仍按 runtime mode 回退（默认 observe）。
+func TestParsePolicyYAMLEgressFallsBackToRuntimeMode(t *testing.T) {
+	p := mustParsePolicy(t, egressPolicyDoc(""))
+	if len(p.Egress.Rules) != 1 || p.Egress.Rules[0].Action != egress.ActionObserve {
+		t.Fatalf("缺省模式应回退 observe: %+v", p.Egress.Rules)
 	}
 }

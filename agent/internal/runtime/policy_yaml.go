@@ -129,7 +129,9 @@ func parsePolicySpec(spec policySpec, version string, expires int64) (Policy, er
 		Status:            PolicyStatusActive,
 	}
 	if spec.Egress != nil {
-		normalized := spec.Egress.Normalize().Clamp(string(mode))
+		// 优先使用 egress 自己声明的发布模式：仅发布 egress 时 runtime section
+		// 仍是默认 observe，用它 Clamp 会把 block 规则在解析期就降级。
+		normalized := spec.Egress.Normalize().Clamp(spec.Egress.PublishMode(string(mode)))
 		if err := normalized.Validate(); err != nil {
 			return Policy{}, fmt.Errorf("spec.runtime.egress 无效: %w", err)
 		}
