@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -23,10 +24,15 @@ func (s *server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询资产失败")
 		return
 	}
+	total, err := s.assets.CountAssets(r.Context(), p.User.OrganizationID, filter)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "统计资产失败")
+		return
+	}
 	if assets == nil {
 		assets = []inventory.Asset{}
 	}
-	writeList(w, assets, next)
+	writeListWithTotal(w, assets, next, total)
 }
 
 // assetFilterFromQuery parses the list filters. Product and endpoint filters
@@ -51,7 +57,17 @@ type assetDetail struct {
 	Versions      []inventory.AssetVersion             `json:"versions"`
 	Relationships []inventory.AssetRelationship        `json:"relationships"`
 	Observations  []inventory.EndpointAssetObservation `json:"observations"`
+	// ObservationCount is the full observation count behind the list. The
+	// embedded observations are capped at detailObservationLimit; callers that
+	// need every endpoint page through /assets/{assetID}/observations and must
+	// use this count instead of len(observations).
+	ObservationCount int `json:"observation_count"`
 }
+
+// detailObservationLimit bounds the observations embedded in the asset detail
+// response. A widely installed Skill is observed on every terminal, so the
+// detail payload must not grow with the fleet.
+const detailObservationLimit = 50
 
 func (s *server) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
@@ -71,7 +87,16 @@ func (s *server) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	relationships, _ := s.assets.GetAssetRelationships(r.Context(), p.User.OrganizationID, assetID)
-	observations, _ := s.assets.GetAssetObservations(r.Context(), p.User.OrganizationID, assetID)
+	observations, _, err := s.assets.ListAssetObservations(r.Context(), p.User.OrganizationID, assetID, "", detailObservationLimit, inventory.AssetObservationFilter{})
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询资产观测失败")
+		return
+	}
+	observationCount, err := s.assets.CountAssetObservations(r.Context(), p.User.OrganizationID, assetID, inventory.AssetObservationFilter{})
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "统计资产观测失败")
+		return
+	}
 	if versions == nil {
 		versions = []inventory.AssetVersion{}
 	}
@@ -87,11 +112,72 @@ func (s *server) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, assetDetail{
-		Asset:         asset,
-		Versions:      versions,
-		Relationships: relationships,
-		Observations:  observations,
+		Asset:            asset,
+		Versions:         versions,
+		Relationships:    relationships,
+		Observations:     observations,
+		ObservationCount: observationCount,
 	})
+}
+
+// observationFilterFromQuery parses the observation list filters. Unknown
+// states are rejected instead of silently returning an empty page.
+func observationFilterFromQuery(r *http.Request) (inventory.AssetObservationFilter, error) {
+	q := r.URL.Query()
+	filter := inventory.AssetObservationFilter{
+		Query:        strings.TrimSpace(q.Get("q")),
+		AgentProduct: strings.TrimSpace(q.Get("agent_product")),
+	}
+	switch state := q.Get("state"); state {
+	case "", "observed", "removed":
+		filter.State = state
+	default:
+		return filter, fmt.Errorf("state 只支持 observed 或 removed")
+	}
+	return filter, nil
+}
+
+func (s *server) handleListAssetObservations(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	orgID := p.User.OrganizationID
+	assetID := r.PathValue("id")
+	filter, err := observationFilterFromQuery(r)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_filter", err.Error())
+		return
+	}
+	asset, err := s.assets.GetAsset(r.Context(), orgID, assetID)
+	if err != nil {
+		if errors.Is(err, inventory.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, "not_found", "资产不存在")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询资产失败")
+		return
+	}
+	observations, next, err := s.assets.ListAssetObservations(r.Context(), orgID, assetID, r.URL.Query().Get("cursor"), parseLimit(r), filter)
+	if errors.Is(err, inventory.ErrInvalidCursor) {
+		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "分页游标无效，请重新加载列表")
+		return
+	}
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询资产观测失败")
+		return
+	}
+	total, err := s.assets.CountAssetObservations(r.Context(), orgID, assetID, filter)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "统计资产观测失败")
+		return
+	}
+	if observations == nil {
+		observations = []inventory.EndpointAssetObservation{}
+	}
+	if asset.AssetType == inventory.AssetTypeModelEndpoint {
+		for i := range observations {
+			observations[i].AddressClass = inventory.ClassifyEndpointMetadata(observations[i].Metadata)
+		}
+	}
+	writeListWithTotal(w, observations, next, total)
 }
 
 type assetApprovalRequest struct {

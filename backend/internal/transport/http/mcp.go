@@ -56,6 +56,7 @@ func (s *server) handleListMCPServers(w http.ResponseWriter, r *http.Request) {
 		AgentProduct:     strings.TrimSpace(r.URL.Query().Get("agent_product")),
 		EndpointID:       strings.TrimSpace(r.URL.Query().Get("endpoint_id")),
 		EndpointHostname: strings.TrimSpace(r.URL.Query().Get("endpoint_hostname")),
+		AssetID:          strings.TrimSpace(r.URL.Query().Get("asset_id")),
 	}, limit, offset)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询 MCP 汇总失败")

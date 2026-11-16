@@ -326,3 +326,33 @@ func TestListModelUsageObservationsRejectsBadKey(t *testing.T) {
 		t.Fatalf("status = %d，期望 400", rec.Code)
 	}
 }
+
+func TestListModelUsageFiltersByDeepLinkKey(t *testing.T) {
+	fake := &fakeModelUsage{
+		items: []inventory.ModelEndpointUsage{
+			{Key: "model:relay"},
+			{Key: "model:official"},
+		},
+	}
+	s := &server{modelUsage: fake}
+	req := modelUsageRequest(http.MethodGet, "/api/v1/model-endpoints?key="+encodeModelUsageKey("model:relay")+"&limit=20")
+	rec := httptest.NewRecorder()
+	s.handleListModelUsage(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(fake.listCalls) == 0 ||
+		len(fake.listCalls[0].GroupKeys) != 1 ||
+		fake.listCalls[0].GroupKeys[0] != "model:relay" {
+		t.Fatalf("未按 key 收窄: %+v", fake.listCalls)
+	}
+	var body struct {
+		Items []inventory.ModelEndpointUsage `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Items) != 1 {
+		t.Fatalf("items = %+v", body.Items)
+	}
+}

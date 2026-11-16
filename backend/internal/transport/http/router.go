@@ -253,6 +253,7 @@ func NewRouter(opts Options) http.Handler {
 
 	// Endpoints and groups.
 	mux.Handle("GET /api/v1/endpoints", s.wrap(s.handleListEndpoints, identity.PermEndpointsRead))
+	mux.Handle("GET /api/v1/endpoints/inventory-summary", s.wrap(s.handleEndpointInventorySummary, identity.PermEndpointsRead))
 	mux.Handle("GET /api/v1/endpoints/{id}", s.wrap(s.handleGetEndpoint, identity.PermEndpointsRead))
 	mux.Handle("GET /api/v1/endpoints/{id}/inventory", s.wrap(s.handleGetEndpointInventory, identity.PermEndpointsRead))
 	mux.Handle("POST /api/v1/endpoints/{id}/upgrade-jobs", s.wrap(s.handleCreateUpgradeJob, identity.PermEndpointsUpdate))
@@ -283,8 +284,12 @@ func NewRouter(opts Options) http.Handler {
 
 	// Assets.
 	mux.Handle("GET /api/v1/assets", s.wrap(s.handleListAssets, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/inventory/stats", s.wrap(s.handleInventoryStats, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/inventory/products", s.wrap(s.handleListProducts, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/inventory/unattributed", s.wrap(s.handleListUnattributedAssets, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/assets/risk-summary", s.wrap(s.handleAssetRiskSummary, identity.PermAssetsRead))
 	mux.Handle("GET /api/v1/assets/{id}", s.wrap(s.handleGetAsset, identity.PermAssetsRead))
+	mux.Handle("GET /api/v1/assets/{id}/observations", s.wrap(s.handleListAssetObservations, identity.PermAssetsRead))
 	mux.Handle("PATCH /api/v1/assets/{id}/approval", s.wrap(s.handleApproveAsset, identity.PermAssetsApprove))
 	mux.Handle("GET /api/v1/assets/{id}/content", s.wrap(s.handleGetAssetContent, identity.PermAssetsContentRead))
 	mux.Handle("GET /api/v1/assets/{id}/runtime-invocations", s.wrap(s.handleSkillRuntimeInvocations, identity.PermRuntimeRead))

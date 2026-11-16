@@ -69,6 +69,20 @@ func writeList(w http.ResponseWriter, items any, nextCursor string) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": cursor})
 }
 
+// writeListWithTotal also reports the unpaged match count so cursor-paged
+// consoles can show "total" next to prev/next navigation.
+func writeListWithTotal(w http.ResponseWriter, items any, nextCursor string, total int) {
+	var cursor any
+	if nextCursor != "" {
+		cursor = nextCursor
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":       items,
+		"next_cursor": cursor,
+		"total":       total,
+	})
+}
+
 // decodeJSON decodes a bounded JSON request body, rejecting unknown fields.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)

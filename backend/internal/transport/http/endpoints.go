@@ -3,6 +3,7 @@ package httptransport
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
@@ -10,19 +11,28 @@ import (
 
 func (s *server) handleListEndpoints(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
+	q := r.URL.Query()
 	filter := inventory.EndpointFilter{
-		Status:  inventory.EndpointStatus(r.URL.Query().Get("status")),
-		GroupID: r.URL.Query().Get("group_id"),
+		Status:       inventory.EndpointStatus(q.Get("status")),
+		GroupID:      q.Get("group_id"),
+		OS:           strings.TrimSpace(q.Get("os")),
+		AgentProduct: strings.TrimSpace(q.Get("agent_product")),
+		Query:        strings.TrimSpace(q.Get("q")),
 	}
-	endpoints, next, err := s.inventory.ListEndpoints(r.Context(), p.User.OrganizationID, r.URL.Query().Get("cursor"), parseLimit(r), filter)
+	endpoints, next, err := s.inventory.ListEndpoints(r.Context(), p.User.OrganizationID, q.Get("cursor"), parseLimit(r), filter)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "查询端点失败")
+		return
+	}
+	total, err := s.inventory.CountEndpoints(r.Context(), p.User.OrganizationID, filter)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "统计端点失败")
 		return
 	}
 	if endpoints == nil {
 		endpoints = []inventory.Endpoint{}
 	}
-	writeList(w, endpoints, next)
+	writeListWithTotal(w, endpoints, next, total)
 }
 
 func (s *server) handleGetEndpoint(w http.ResponseWriter, r *http.Request) {
