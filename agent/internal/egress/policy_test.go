@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	yaml "go.yaml.in/yaml/v3"
 )
 
 func testPolicy() Policy {
@@ -186,5 +188,30 @@ func TestForInstallationDropsForeignRules(t *testing.T) {
 	}
 	if len(p.Rules) != base {
 		t.Fatalf("ForInstallation 不应修改原策略，现有 %d 条", len(p.Rules))
+	}
+}
+
+func TestPublishMode(t *testing.T) {
+	p := Policy{}
+	if got := p.PublishMode("observe"); got != "observe" {
+		t.Fatalf("缺省回退 = %q", got)
+	}
+	p.Mode = "block"
+	if got := p.PublishMode("observe"); got != "block" {
+		t.Fatalf("显式 block 被丢弃: %q", got)
+	}
+	p.Mode = "weird"
+	if got := p.PublishMode("block"); got != "block" {
+		t.Fatalf("非法值应回退: %q", got)
+	}
+}
+
+func TestPolicyParsesPublishModeFromYAML(t *testing.T) {
+	var p Policy
+	if err := yaml.Unmarshal([]byte("revision: \"1\"\nmode: block\ndefault_action: allow\nenforcement:\n  ip_rules: enforce\n"), &p); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.PublishMode("observe"); got != "block" {
+		t.Fatalf("YAML mode 未解析为 block: %q", got)
 	}
 }

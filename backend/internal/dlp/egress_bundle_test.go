@@ -28,7 +28,7 @@ func TestRenderPolicyBundleWithEgress(t *testing.T) {
 	runtime := RuntimeSection{
 		Version: "rev-2",
 		Mode:    ModeBlock,
-		Egress:  &egress,
+		Egress:  &EgressSection{Mode: ModeBlock, EgressPolicy: egress},
 	}
 	rendered, err := RenderPolicyBundle(runtime, DefaultSensitiveSection())
 	if err != nil {

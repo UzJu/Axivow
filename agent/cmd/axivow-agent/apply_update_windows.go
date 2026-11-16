@@ -3,12 +3,22 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
-	"syscall"
 	"time"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
+)
+
+const (
+	updateServiceStopTimeout  = 60 * time.Second
+	updateServiceStartTimeout = 30 * time.Second
+	updateSwapRetryInterval   = time.Second
+	updateServicePollInterval = 200 * time.Millisecond
 )
 
 // runApplyUpdate is the detached updater entry point. It is intentionally not
@@ -34,41 +44,140 @@ func runApplyUpdate(args []string) {
 	}
 }
 
+// applyUpdateFiles 等待服务真正停止后再换文件，启动失败时恢复旧二进制并
+// 确保服务重新运行。Windows 的 sc.exe stop 只是发起停止请求，若立即
+// sc start 会得到 1056（服务仍在运行/停止中），旧实现因此会把服务留在
+// STOPPED 且不产生任何升级结果。
 func applyUpdateFiles(target, newPath, previous, pending, service string) error {
-	run := func(name string, args ...string) error {
-		cmd := exec.Command(name, args...)
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-		return cmd.Run()
+	m, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("连接服务管理器失败: %w", err)
 	}
-	_ = run("sc.exe", "stop", service)
+	defer m.Disconnect()
+	s, err := m.OpenService(service)
+	if err != nil {
+		return fmt.Errorf("打开服务 %s 失败: %w", service, err)
+	}
+	defer s.Close()
 
-	// Wait until the service releases the executable, then move it aside. The
-	// pending marker stays in place on success so the new binary can confirm
-	// the version; it is removed on every failure path.
-	deadline := time.Now().Add(60 * time.Second)
+	if err := stopService(s); err != nil {
+		return err
+	}
+	if err := swapBinary(target, newPath, previous, pending); err != nil {
+		_ = startService(s)
+		return err
+	}
+	if err := startService(s); err != nil {
+		// 新版本无法启动：恢复旧二进制，再尝试把服务拉回运行。
+		_ = os.Remove(target)
+		restoreErr := os.Rename(previous, target)
+		_ = os.Remove(pending)
+		if restoreErr != nil {
+			return fmt.Errorf("启动新版本失败且恢复旧版本失败: %v; 启动错误: %w", restoreErr, err)
+		}
+		if startErr := startService(s); startErr != nil {
+			return fmt.Errorf("启动新版本失败，已回滚但服务无法启动: %v; 回滚启动错误: %w", err, startErr)
+		}
+		return fmt.Errorf("启动新版本失败（已回滚并恢复服务）: %w", err)
+	}
+	return nil
+}
+
+// stopService 主动停止服务并轮询到 STOPPED；已停止时直接返回。
+func stopService(s *mgr.Service) error {
+	st, err := s.Query()
+	if err != nil {
+		return fmt.Errorf("查询服务状态失败: %w", err)
+	}
+	if st.State == svc.Stopped {
+		return nil
+	}
+	if st.State != svc.StopPending {
+		if _, err := s.Control(svc.Stop); err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
+			return fmt.Errorf("停止服务失败: %w", err)
+		}
+	}
+	deadline := time.Now().Add(updateServiceStopTimeout)
+	for time.Now().Before(deadline) {
+		st, err := s.Query()
+		if err != nil {
+			return fmt.Errorf("查询服务状态失败: %w", err)
+		}
+		if st.State == svc.Stopped {
+			return nil
+		}
+		time.Sleep(updateServicePollInterval)
+	}
+	return errors.New("等待服务停止超时")
+}
+
+// startService 启动服务并轮询到 RUNNING；已在运行视为成功。
+func startService(s *mgr.Service) error {
+	st, err := s.Query()
+	if err != nil {
+		return fmt.Errorf("查询服务状态失败: %w", err)
+	}
+	if st.State == svc.Running {
+		return nil
+	}
+	var startErr error
+	if st.State != svc.StartPending {
+		if err := s.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+			startErr = err
+		}
+	}
+	deadline := time.Now().Add(updateServiceStartTimeout)
+	for time.Now().Before(deadline) {
+		st, err := s.Query()
+		if err == nil && st.State == svc.Running {
+			return nil
+		}
+		time.Sleep(updateServicePollInterval)
+	}
+	if startErr != nil {
+		return fmt.Errorf("启动服务失败: %w", startErr)
+	}
+	return errors.New("等待服务启动超时")
+}
+
+// swapBinary 反复尝试原子换文件，失败时保留可回滚的上一代槽位。
+func swapBinary(target, newPath, previous, pending string) error {
+	deadline := time.Now().Add(updateServiceStopTimeout)
+	var lastErr error
 	for {
-		_ = os.Remove(previous)
-		if err := os.Rename(target, previous); err == nil {
-			break
+		if err := trySwap(target, newPath, previous); err == nil {
+			return nil
+		} else {
+			lastErr = err
 		}
 		if time.Now().After(deadline) {
-			_ = run("sc.exe", "start", service)
-			return fmt.Errorf("等待服务停止超时")
+			_ = os.Remove(pending)
+			return fmt.Errorf("替换可执行文件超时: %w", lastErr)
 		}
-		time.Sleep(time.Second)
+		time.Sleep(updateSwapRetryInterval)
+	}
+}
+
+// trySwap 把 target 移到 previous，再把 new 移到 target。原有的上一代回滚槽位
+// 先改名为 .old 保留，只有新文件成功就位后才删除；任一步失败都会还原，
+// 避免“回滚槽位已删、target 尚未备份”的窗口。
+func trySwap(target, newPath, previous string) error {
+	slotBackup := previous + ".old"
+	_ = os.Remove(slotBackup)
+	hadPrevious := os.Rename(previous, slotBackup) == nil
+	if err := os.Rename(target, previous); err != nil {
+		if hadPrevious {
+			_ = os.Rename(slotBackup, previous)
+		}
+		return fmt.Errorf("备份当前可执行文件失败: %w", err)
 	}
 	if err := os.Rename(newPath, target); err != nil {
 		_ = os.Rename(previous, target)
-		_ = os.Remove(pending)
-		_ = run("sc.exe", "start", service)
+		if hadPrevious {
+			_ = os.Rename(slotBackup, previous)
+		}
 		return fmt.Errorf("替换可执行文件失败: %w", err)
 	}
-	if err := run("sc.exe", "start", service); err != nil {
-		_ = os.Remove(target)
-		_ = os.Rename(previous, target)
-		_ = os.Remove(pending)
-		_ = run("sc.exe", "start", service)
-		return fmt.Errorf("启动服务失败: %w", err)
-	}
+	_ = os.Remove(slotBackup)
 	return nil
 }

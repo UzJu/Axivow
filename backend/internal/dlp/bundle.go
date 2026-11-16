@@ -31,8 +31,14 @@ type RuntimeSection struct {
 	Egress *EgressSection
 }
 
-// EgressSection is the rendered model-endpoint egress policy.
-type EgressSection = policy.EgressPolicy
+// EgressSection is the rendered model-endpoint egress policy plus the published
+// mode. Carrying the mode in the section lets an egress-only publish keep its
+// own enforcement strength; the Agent must not fall back to the default runtime
+// mode (observe) and silently downgrade block rules.
+type EgressSection struct {
+	Mode                string `yaml:"mode,omitempty"`
+	policy.EgressPolicy `yaml:",inline"`
+}
 
 // JudgmentSection mirrors the Agent's spec.runtime.judgment contract. It is
 // optional; nil preserves the deterministic-only path and keeps old bundles
