@@ -3,7 +3,6 @@ import {
   ReloadOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { Link } from '@umijs/max';
 import {
   Alert,
   App,
@@ -15,15 +14,12 @@ import {
   Select,
   Space,
   Table,
-  Tabs,
   Tag,
   Typography,
 } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AddressClassTag,
   AgentIdentity,
-  AssetCounts,
   AssetTypeBadge,
   AssetVersionPanel,
   ComponentTable,
@@ -31,124 +27,534 @@ import {
   CoveragePill,
   EndpointInventoryView,
   InventoryStats,
-  ProductTag,
 } from '@/components/AIInventory';
 import {
-  modelAddressStatus,
-  modelAddressSummaryText,
+  addressClassTone,
+  modelAddressClassRows,
 } from '@/components/AIInventory/address-class';
-import type {
-  CatalogAgent,
-  CatalogEndpoint,
-} from '@/components/AIInventory/model';
 import {
-  assetDisplayName,
-  assetRisksOf,
-  catalogAgents,
-  componentCount,
-  countingNote,
-  counts,
-  groupInstallationSurfaces,
-  groupInstallState,
+  compositionFromCounts,
+  installationSurfaceLabel,
   isProblemEndpointStatus,
-  matchesAssets,
-  productGroups,
-  productName,
   UNATTRIBUTED_LABEL,
-  unattributedGroup,
 } from '@/components/AIInventory/model';
-import { loadCatalog } from '@/components/AIInventory/service';
+import AssetObservationTable from '@/components/AssetObservations';
 import { AssetRiskBadge } from '@/components/AssetRisk/AssetRiskBadge';
 import AssetRiskPanel from '@/components/AssetRisk/AssetRiskPanel';
-import {
-  aggregateAssetRisks,
-  assetHasRiskSource,
-  riskApplicableIDs,
-} from '@/components/AssetRisk/model';
+import { aggregateAssetRisks } from '@/components/AssetRisk/model';
 import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
 import { PageHeading } from '@/components/SecurityPage';
-import type { EndpointInventory } from '@/pages/endpoints/service';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import { useDrawerParam } from '@/hooks/useDrawerParam';
+import { usePagedList } from '@/hooks/usePagedList';
+import type {
+  EndpointAsset,
+  EndpointInventory,
+} from '@/pages/endpoints/service';
 import { getEndpointInventory } from '@/pages/endpoints/service';
-import type { AssetDetail } from '@/services/ant-design-pro/api';
-import { approveAsset, getAsset } from '@/services/ant-design-pro/api';
+import { approveAsset } from '@/services/ant-design-pro/api';
+import type { Endpoint } from '@/services/ant-design-pro/api';
+import type { CatalogAssetDetail } from '@/services/axivow/assets';
+import { getAssetDetail } from '@/services/axivow/assets';
+import type {
+  EndpointInventorySummary,
+  InventoryStats as InventoryStatsData,
+  ProductSummary,
+} from '@/services/axivow/inventory';
+import {
+  getInventoryStats,
+  listEndpointInventorySummaries,
+  listEndpointsPage,
+  listProductsPage,
+  listUnattributedAssetsPage,
+} from '@/services/axivow/inventory';
 
-type AssetObservation = AssetDetail['observations'][number] & {
-  // The backend observation carries the scrubbed adapter envelope; the
-  // generated client type does not expose it yet.
-  agent_product?: string;
-  metadata?: Record<string, unknown>;
-  address_class?: string;
-};
+const PRODUCT_PAGE_SIZE = 20;
+const ENDPOINT_PAGE_SIZE = 10;
 
-function observationProduct(observation: AssetObservation): string {
-  const top = observation.agent_product;
-  if (typeof top === 'string' && top.trim()) return top.trim();
-  const nested = observation.metadata?.agent_product;
-  return typeof nested === 'string' ? nested.trim() : '';
+/** Searchable governance list replacing the per-asset button wall. */
+function GovernanceTable({
+  assets,
+  onInspect,
+}: {
+  assets: EndpointAsset[];
+  onInspect: (assetId: string) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const unique = [
+    ...new Map(assets.map((asset) => [asset.asset_id, asset])).values(),
+  ];
+  const search = query.trim().toLowerCase();
+  const rows = search
+    ? unique.filter((asset) =>
+        [asset.name, asset.asset_type, asset.source_path, asset.source_scope]
+          .join(' ')
+          .toLowerCase()
+          .includes(search),
+      )
+    : unique;
+  return (
+    <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+      <Space wrap>
+        <Input
+          aria-label="搜索资产"
+          prefix={<SearchOutlined />}
+          placeholder="搜索资产名称、类型或路径"
+          allowClear
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          style={{ width: 280 }}
+        />
+        <Typography.Text type="secondary">
+          {rows.length} / {unique.length} 个资产
+        </Typography.Text>
+      </Space>
+      <Table<EndpointAsset>
+        size="small"
+        rowKey="asset_id"
+        dataSource={rows}
+        pagination={{ pageSize: 8, showSizeChanger: true }}
+        locale={{ emptyText: '该终端没有可治理的资产' }}
+        columns={[
+          {
+            title: '资产',
+            render: (_, asset) => (
+              <Space size={6} wrap>
+                <span>{asset.name}</span>
+                <Tag>{asset.asset_type}</Tag>
+              </Space>
+            ),
+          },
+          {
+            title: '来源',
+            width: 140,
+            render: (_, asset) => asset.source_scope,
+          },
+          {
+            title: '路径',
+            ellipsis: true,
+            render: (_, asset) => (
+              <span className="inventory-mono" title={asset.source_path}>
+                {asset.source_path || '—'}
+              </span>
+            ),
+          },
+          {
+            title: '操作',
+            width: 130,
+            render: (_, asset) => (
+              <Button size="small" onClick={() => onInspect(asset.asset_id)}>
+                版本与审批
+              </Button>
+            ),
+          },
+        ]}
+      />
+    </Space>
+  );
+}
+
+function installSummary(product: ProductSummary) {
+  const surfaces = Object.entries(product.install_surfaces ?? {}).filter(
+    ([, count]) => count > 0,
+  );
+  if (surfaces.length === 0) {
+    return product.install_unreadable > 0
+      ? '安装证据不可读'
+      : '未检测到安装 · 仅有接入/配置文件';
+  }
+  const total = surfaces.reduce((sum, [, count]) => sum + count, 0);
+  return `${total} 个安装位置 · ${surfaces
+    .map(([surface, count]) => `${installationSurfaceLabel(surface)} ${count}`)
+    .join(' · ')}`;
+}
+
+function ProductModelCell({ product }: { product: ProductSummary }) {
+  if (!product.model_total) {
+    return <Typography.Text type="secondary">—</Typography.Text>;
+  }
+  const status = {
+    total: product.model_total,
+    relay: product.model_relay,
+    classes: product.model_classes as Record<string, number>,
+  };
+  return (
+    <Space size={[4, 4]} wrap>
+      <span className="endpoint-model-total">{status.total} 个</span>
+      {modelAddressClassRows(status).map((row) => (
+        <Tag
+          key={row.class}
+          color={addressClassTone({ address_class: row.class })}
+          style={{ marginInlineEnd: 0 }}
+        >
+          {row.label} {row.count}
+        </Tag>
+      ))}
+      {status.relay > 0 && (
+        <span className="inventory-signal is-gap">
+          <i />
+          需关注
+        </span>
+      )}
+    </Space>
+  );
+}
+
+function ProductDetailDrawer({
+  product,
+  onClose,
+  onOpenHost,
+  onInspect,
+}: {
+  product: ProductSummary | null;
+  onClose: () => void;
+  onOpenHost: (endpointId: string) => void;
+  onInspect: (assetId: string) => void;
+}) {
+  const open = product !== null;
+  const endpoints = usePagedList<Endpoint>({
+    key: product?.agent_product ?? 'none',
+    enabled: open,
+    fetcher: (cursor) =>
+      listEndpointsPage({
+        cursor,
+        limit: ENDPOINT_PAGE_SIZE,
+        agent_product: product?.agent_product,
+      }),
+  });
+  const [summaries, setSummaries] = useState<
+    Map<string, EndpointInventorySummary>
+  >(new Map());
+  const [summaryError, setSummaryError] = useState('');
+  const [selectedEndpoint, setSelectedEndpoint] = useState<string>();
+  const pageIds = endpoints.items.map((endpoint) => endpoint.id).join(',');
+
+  useEffect(() => {
+    const ids = pageIds ? pageIds.split(',') : [];
+    if (!ids.length) {
+      setSummaries(new Map());
+      return;
+    }
+    let active = true;
+    listEndpointInventorySummaries(ids)
+      .then((items) => {
+        if (!active) return;
+        setSummaries(new Map(items.map((item) => [item.endpoint_id, item])));
+        setSummaryError('');
+      })
+      .catch(() => {
+        if (!active) return;
+        setSummaries(new Map());
+        setSummaryError('终端资产明细加载失败，当前页的资产列可能为空。');
+      });
+    return () => {
+      active = false;
+    };
+  }, [pageIds]);
+
+  useEffect(() => {
+    setSelectedEndpoint(endpoints.items[0]?.id);
+  }, [pageIds]);
+
+  const host =
+    summaries.get(selectedEndpoint ?? '') ??
+    summaries.get(endpoints.items[0]?.id ?? '');
+
+  return (
+    <Drawer
+      open={open}
+      onClose={onClose}
+      title={
+        product ? (
+          <AgentIdentity product={product.agent_product} />
+        ) : (
+          'Agent 详情'
+        )
+      }
+      size="large"
+      styles={{ wrapper: { width: 'min(1120px, 100vw)' } }}
+    >
+      {product && (
+        <Space orientation="vertical" size="large" style={{ width: '100%' }}>
+          <Descriptions
+            items={[
+              {
+                key: 'hosts',
+                label: '覆盖终端',
+                children: `${product.endpoint_count} 台`,
+              },
+              {
+                key: 'install',
+                label: '安装位置',
+                children: installSummary(product),
+              },
+              {
+                key: 'counts',
+                label: '组件资产',
+                children: `${Object.values(product.components).reduce(
+                  (sum, count) => sum + count,
+                  0,
+                )} 个`,
+              },
+              {
+                key: 'versions',
+                label: '版本',
+                children: product.versions.length
+                  ? product.versions.map((version) => `v${version}`).join(' / ')
+                  : '版本未知',
+              },
+            ]}
+          />
+          <div>
+            <Typography.Title level={5}>观测终端</Typography.Title>
+            {summaryError && (
+              <Alert type="warning" showIcon title={summaryError} />
+            )}
+            <Table<Endpoint>
+              size="small"
+              rowKey="id"
+              loading={endpoints.loading}
+              dataSource={endpoints.items}
+              pagination={false}
+              scroll={{ x: 720 }}
+              onRow={(record) => ({
+                onClick: () => setSelectedEndpoint(record.id),
+                style: {
+                  cursor: 'pointer',
+                  background:
+                    record.id === (selectedEndpoint ?? endpoints.items[0]?.id)
+                      ? 'var(--inv-canvas, #fafbfc)'
+                      : undefined,
+                },
+              })}
+              columns={[
+                {
+                  title: '终端',
+                  render: (_, endpoint) => endpoint.hostname,
+                },
+                {
+                  title: '系统',
+                  width: 150,
+                  render: (_, endpoint) => endpoint.os,
+                },
+                {
+                  title: '资产',
+                  width: 100,
+                  render: (_, endpoint) => {
+                    const summary = summaries.get(endpoint.id);
+                    return summary
+                      ? `${new Set(summary.assets.map((asset) => asset.asset_id)).size} 个`
+                      : '—';
+                  },
+                },
+                {
+                  title: '覆盖缺口',
+                  width: 140,
+                  render: (_, endpoint) => {
+                    const summary = summaries.get(endpoint.id);
+                    return <CoveragePill count={summary?.coverage.length ?? 0} />;
+                  },
+                },
+                {
+                  title: '操作',
+                  width: 110,
+                  render: (_, endpoint) => (
+                    <Button
+                      size="small"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenHost(endpoint.id);
+                      }}
+                    >
+                      查看终端
+                    </Button>
+                  ),
+                },
+              ]}
+            />
+            <Space style={{ marginTop: 8 }}>
+              <Button
+                size="small"
+                disabled={!endpoints.hasPrev}
+                onClick={endpoints.prev}
+              >
+                上一页
+              </Button>
+              <Button
+                size="small"
+                disabled={!endpoints.hasNext}
+                onClick={endpoints.next}
+              >
+                下一页
+              </Button>
+              <Typography.Text type="secondary">
+                第 {endpoints.page} 页
+                {endpoints.total === undefined
+                  ? ''
+                  : ` · 共 ${endpoints.total} 台`}
+              </Typography.Text>
+            </Space>
+          </div>
+          {host && (
+            <Space orientation="vertical" size="large" style={{ width: '100%' }}>
+              <ComponentTable assets={host.assets} />
+              <Typography.Title level={5}>资产治理</Typography.Title>
+              <GovernanceTable assets={host.assets} onInspect={onInspect} />
+            </Space>
+          )}
+        </Space>
+      )}
+    </Drawer>
+  );
+}
+
+function UnattributedPanel({ count }: { count: number }) {
+  const list = usePagedList<EndpointAsset>({
+    key: 'unattributed',
+    enabled: count > 0,
+    fetcher: (cursor) =>
+      listUnattributedAssetsPage({ cursor, limit: 20 }),
+  });
+  if (count <= 0) return null;
+  return (
+    <Card size="small" style={{ marginTop: 24 }}>
+      <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+        <Space wrap>
+          <Typography.Title level={5} style={{ margin: 0 }}>
+            {UNATTRIBUTED_LABEL}
+          </Typography.Title>
+          <Tag>{count} 个组件</Tag>
+        </Space>
+        <Typography.Text type="secondary">
+          这些组件未上报 agent_product，无法归属到任何 AI Agent
+          产品；仅在此单独列出，不计入 AI Agent 产品统计。
+        </Typography.Text>
+        {list.error && (
+          <Alert
+            type="warning"
+            showIcon
+            title="未归属组件加载失败"
+            description={`${list.error}。列表不完整，不代表只有这些组件。`}
+            action={
+              <Button size="small" onClick={list.reload}>
+                重试
+              </Button>
+            }
+          />
+        )}
+        <ComponentTable assets={list.items} paginate={false} />
+        <Space>
+          <Button size="small" disabled={!list.hasPrev} onClick={list.prev}>
+            上一页
+          </Button>
+          <Button size="small" disabled={!list.hasNext} onClick={list.next}>
+            下一页
+          </Button>
+          <Typography.Text type="secondary">第 {list.page} 页</Typography.Text>
+        </Space>
+      </Space>
+    </Card>
+  );
 }
 
 export default function AssetsPage() {
   const { message } = App.useApp();
-  const [hosts, setHosts] = useState<CatalogEndpoint[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const [query, setQuery] = useState('');
-  const [endpoint, setEndpoint] = useState<string>();
-  const [product, setProduct] = useState<string>();
-  const [selected, setSelected] = useState<CatalogAgent | null>(null);
-  const [detail, setDetail] = useState<AssetDetail | null>(null);
+  const search = useDebouncedValue(query, 300);
+  const [endpointFilter, setEndpointFilter] = useState<string>();
+  const [endpointQuery, setEndpointQuery] = useState('');
+  const endpointSearch = useDebouncedValue(endpointQuery, 300);
+  const [endpointOptions, setEndpointOptions] = useState<
+    { value: string; label: string }[]
+  >([]);
+  const [endpointOptionsLoading, setEndpointOptionsLoading] =
+    useState(false);
+  const [stats, setStats] = useState<InventoryStatsData | null>(null);
+  const [statsError, setStatsError] = useState('');
+  const [selected, setSelected] = useState<ProductSummary | null>(null);
+  const [detail, setDetail] = useState<CatalogAssetDetail | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [hostDetail, setHostDetail] = useState<EndpointInventory | null>(null);
   const [hostOpen, setHostOpen] = useState(false);
   const [hostLoading, setHostLoading] = useState(false);
+  const [productParam, setProductParam] = useDrawerParam('product');
+  const [endpointParam, setEndpointParam] = useDrawerParam('endpoint');
+  const [assetParam, setAssetParam] = useDrawerParam('asset');
   const hostRequest = useRef(0);
   const assetRequest = useRef(0);
-  const load = async () => {
-    setLoading(true);
-    setError('');
+  const urlOpened = useRef({ product: '', endpoint: '', asset: '' });
+
+  const list = usePagedList<ProductSummary>({
+    key: `${search}|${endpointFilter ?? ''}`,
+    fetcher: (cursor) =>
+      listProductsPage({
+        cursor,
+        limit: PRODUCT_PAGE_SIZE,
+        q: search || undefined,
+        endpoint_id: endpointFilter,
+      }),
+  });
+
+  const loadStats = async () => {
     try {
-      setHosts(await loadCatalog());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '加载失败');
-    } finally {
-      setLoading(false);
+      setStats(await getInventoryStats());
+      setStatsError('');
+    } catch (error) {
+      setStatsError(
+        error instanceof Error ? error.message : '资产统计加载失败',
+      );
     }
   };
+
+  const loadEndpointOptions = async (query?: string) => {
+    setEndpointOptionsLoading(true);
+    try {
+      const page = await listEndpointsPage({
+        limit: 100,
+        q: query || undefined,
+      });
+      setEndpointOptions(
+        page.items.map((endpoint) => ({
+          value: endpoint.id,
+          label: endpoint.hostname,
+        })),
+      );
+    } catch {
+      setEndpointOptions([]);
+    } finally {
+      setEndpointOptionsLoading(false);
+    }
+  };
+
   useEffect(() => {
-    void load();
+    void loadStats();
   }, []);
-  const groups = catalogAgents(hosts);
-  const products = productGroups(groups);
-  const unattributed = unattributedGroup(groups);
+
+  useEffect(() => {
+    void loadEndpointOptions(endpointSearch);
+  }, [endpointSearch]);
+
+  const riskIds = useMemo(
+    () => [
+      ...new Set(list.items.flatMap((product) => product.risk_asset_ids)),
+    ],
+    [list.items],
+  );
   const {
     summaries: riskSummaries,
     loading: riskLoading,
     error: riskError,
     reload: reloadRisks,
-  } = useAssetRiskSummaries(riskApplicableIDs(hosts.flatMap((h) => h.assets)));
+  } = useAssetRiskSummaries(riskIds);
   const riskIndex = useMemo(
     () => new Map(riskSummaries.map((item) => [item.asset_id, item])),
     [riskSummaries],
   );
-  const onlineHosts = hosts.filter(
-    (h) => h.endpoint.status === 'online',
-  ).length;
-  const problemHosts = hosts.filter((h) =>
-    isProblemEndpointStatus(h.endpoint.status),
-  ).length;
-  const visible = products.filter(
-    (p) =>
-      (!product || p.id === product) &&
-      (!endpoint || p.endpoints.some((h) => h.endpoint.id === endpoint)) &&
-      (productName(p.id).toLowerCase().includes(query.toLowerCase()) ||
-        p.endpoints.some((h) =>
-          h.endpoint.hostname.toLowerCase().includes(query.toLowerCase()),
-        ) ||
-        matchesAssets(p.assets, query, p.coverage)),
-  );
-  const openHost = async (id: string) => {
+
+  const openHost = async (id: string, syncUrl = true) => {
     const request = ++hostRequest.current;
+    if (syncUrl) setEndpointParam(id);
     setHostDetail(null);
     setHostOpen(true);
     setHostLoading(true);
@@ -161,13 +567,20 @@ export default function AssetsPage() {
       if (request === hostRequest.current) setHostLoading(false);
     }
   };
-  const inspectAsset = async (id: string) => {
+
+  const openProduct = (product: ProductSummary, syncUrl = true) => {
+    if (syncUrl) setProductParam(product.agent_product);
+    setSelected(product);
+  };
+
+  const inspectAsset = async (id: string, syncUrl = true) => {
     const request = ++assetRequest.current;
+    if (syncUrl) setAssetParam(id);
     setDetail(null);
     setDetailOpen(true);
     setDetailLoading(true);
     try {
-      const result = await getAsset(id);
+      const result = await getAssetDetail(id);
       if (request === assetRequest.current) setDetail(result);
     } catch {
       message.error('加载资产详情失败');
@@ -175,26 +588,44 @@ export default function AssetsPage() {
       if (request === assetRequest.current) setDetailLoading(false);
     }
   };
-  const observations = (detail?.observations ?? []) as AssetObservation[];
-  const hasObservationProduct = observations.some((o) => observationProduct(o));
-  const primaryObservation = observations[0];
-  const detailTitle = detail
-    ? assetDisplayName({
-        asset_id: detail.id,
-        asset_type: detail.asset_type,
-        name: detail.name,
-        source_scope: primaryObservation?.source_scope ?? '',
-        source_key: primaryObservation?.source_key ?? '',
-        source_path: primaryObservation?.source_path ?? '',
-        permission_state: 'observed',
-        state: 'observed',
-        metadata: primaryObservation?.metadata,
+
+  useEffect(() => {
+    if (!endpointParam || urlOpened.current.endpoint === endpointParam) return;
+    urlOpened.current.endpoint = endpointParam;
+    void openHost(endpointParam, false);
+  }, [endpointParam]);
+
+  useEffect(() => {
+    if (!assetParam || urlOpened.current.asset === assetParam) return;
+    urlOpened.current.asset = assetParam;
+    void inspectAsset(assetParam, false);
+  }, [assetParam]);
+
+  useEffect(() => {
+    if (!productParam || urlOpened.current.product === productParam) return;
+    urlOpened.current.product = productParam;
+    listProductsPage({ q: productParam, limit: 20 })
+      .then((page) => {
+        const match = page.items.find(
+          (item) => item.agent_product === productParam,
+        );
+        if (match) setSelected(match);
       })
-    : '';
+      .catch(() => undefined);
+  }, [productParam]);
+
+  const primaryObservation = detail?.observations[0];
   const detailProductVersion =
     typeof primaryObservation?.metadata?.product_version === 'string'
       ? primaryObservation.metadata.product_version
       : undefined;
+
+  const refresh = () => {
+    list.reload();
+    void loadStats();
+    void loadEndpointOptions(endpointSearch);
+  };
+
   return (
     <>
       <PageHeading
@@ -203,60 +634,84 @@ export default function AssetsPage() {
         subtitle="以 Agent 为中心，查看终端分布、组件清单与安装证据"
       />
       <InventoryStats
-        endpoints={hosts.length}
-        agents={products.length}
-        assets={hosts.flatMap((h) => h.assets)}
-        unattributed={componentCount(unattributed?.assets ?? [])}
-        online={onlineHosts}
-        problem={problemHosts}
+        endpoints={stats?.endpoints ?? 0}
+        agents={stats?.agent_products.length ?? 0}
+        components={stats?.components}
+        unattributed={stats?.unattributed}
+        online={stats?.status_counts.online ?? 0}
+        problem={
+          stats
+            ? Object.entries(stats.status_counts).reduce(
+                (sum, [status, count]) =>
+                  isProblemEndpointStatus(status) ? sum + count : sum,
+                0,
+              )
+            : 0
+        }
+        modelStatus={
+          stats
+            ? {
+                total: stats.model_total,
+                relay: stats.model_relay,
+                classes: stats.model_classes,
+              }
+            : undefined
+        }
       />
       <Space wrap className="inventory-filters">
         <Input
           aria-label="搜索 AI 资产"
           prefix={<SearchOutlined />}
-          placeholder="搜索 Agent、终端、组件或路径"
+          placeholder="搜索 AI 产品、Agent 或组件"
           allowClear
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          style={{ width: 320 }}
-        />
-        <Select
-          aria-label="AI Agent 产品"
-          placeholder="全部 AI Agent"
-          allowClear
-          value={product}
-          onChange={setProduct}
-          options={products.map((p) => ({
-            value: p.id,
-            label: productName(p.id),
-          }))}
-          style={{ width: 180 }}
+          onChange={(event) => setQuery(event.target.value)}
+          style={{ width: 300 }}
         />
         <Select
           aria-label="所在终端"
-          placeholder="全部终端"
+          placeholder="全部终端（可搜索）"
           allowClear
-          showSearch={{ optionFilterProp: 'label' }}
-          value={endpoint}
-          onChange={setEndpoint}
-          options={hosts.map((h) => ({
-            value: h.endpoint.id,
-            label: h.endpoint.hostname,
-          }))}
+          showSearch={{
+            optionFilterProp: 'label',
+            filterOption: false,
+            onSearch: setEndpointQuery,
+          }}
+          loading={endpointOptionsLoading}
+          value={endpointFilter}
+          onChange={setEndpointFilter}
+          options={endpointOptions}
           style={{ width: 220 }}
         />
-        <Button
-          icon={<ReloadOutlined />}
-          onClick={() => void load()}
-          loading={loading}
-        >
+        <Button icon={<ReloadOutlined />} onClick={refresh} loading={list.loading}>
           刷新
         </Button>
       </Space>
-      {error && (
-        <Typography.Paragraph type="danger">
-          资产加载失败：{error}。请刷新重试，当前统计可能未更新。
-        </Typography.Paragraph>
+      {statsError && (
+        <Alert
+          type="warning"
+          showIcon
+          title="资产统计加载失败"
+          description={`${statsError}。顶部统计可能不完整，列表不受影响。`}
+          action={
+            <Button size="small" onClick={() => void loadStats()}>
+              重试
+            </Button>
+          }
+        />
+      )}
+      {list.error && (
+        <Alert
+          type="error"
+          showIcon
+          title="AI 产品列表加载失败"
+          description={`${list.error}。当前列表不完整，不代表没有更多产品。`}
+          action={
+            <Button size="small" onClick={list.reload}>
+              重试
+            </Button>
+          }
+        />
       )}
       {riskError && (
         <Alert
@@ -271,268 +726,147 @@ export default function AssetsPage() {
           }
         />
       )}
-      <Table<CatalogAgent>
-        loading={loading}
-        rowKey="id"
-        dataSource={visible}
-        pagination={{ pageSize: 10, hideOnSinglePage: true }}
+      <Table<ProductSummary>
+        loading={list.loading}
+        rowKey="agent_product"
+        dataSource={list.items}
+        pagination={false}
+        scroll={{ x: 1180 }}
+        locale={{ emptyText: '暂无 AI Agent 产品；终端上报后会出现在这里' }}
         columns={[
           {
             title: 'AI 产品',
-            width: 240,
-            render: (_, p) => (
+            width: 280,
+            render: (_, product) => (
               <Space orientation="vertical" size={4}>
-                <AgentIdentity product={p.id} />
+                <AgentIdentity product={product.agent_product} />
                 <span className="inventory-plate-meta">
-                  {groupInstallState(p) === 'config-only'
-                    ? '—'
-                    : p.versions.length
-                      ? `v${p.versions.join(' / v')}`
-                      : '版本未知'}
+                  {product.versions.length
+                    ? product.versions.map((version) => `v${version}`).join(' / ')
+                    : '版本未知'}
                   {' · '}
-                  {groupInstallationSurfaces(p).length
-                    ? `${p.installations.length} 个安装位置 · ${groupInstallationSurfaces(
-                        p,
-                      )
-                        .map((surface) => `${surface.label} ${surface.count}`)
-                        .join(' · ')}`
-                    : groupInstallState(p) === 'install-unreadable'
-                      ? '安装证据不可读'
-                      : '未检测到安装 · 仅有接入/配置文件'}
+                  {installSummary(product)}
                 </span>
               </Space>
             ),
           },
           {
             title: '终端',
-            width: 200,
-            render: (_, p) => (
+            width: 150,
+            render: (_, product) => (
               <Space orientation="vertical" size={4}>
                 <Typography.Text strong>
-                  {p.endpoints.length} 台电脑
+                  {product.endpoint_count} 台
                 </Typography.Text>
-                <Space wrap size={4}>
-                  {p.endpoints.slice(0, 3).map((h) => (
-                    <Button
-                      key={h.endpoint.id}
-                      size="small"
-                      type="text"
-                      className="inventory-host-link"
-                      onClick={() => void openHost(h.endpoint.id)}
-                    >
-                      {h.endpoint.hostname}
-                    </Button>
-                  ))}
-                  {p.endpoints.length > 3 && (
-                    <span className="inventory-muted">
-                      +{p.endpoints.length - 3}
-                    </span>
-                  )}
-                </Space>
+                <Button
+                  size="small"
+                  type="link"
+                  style={{ padding: 0 }}
+                  onClick={() => openProduct(product)}
+                >
+                  查看终端与组件
+                </Button>
               </Space>
             ),
           },
           {
             title: '组件构成',
-            render: (_, p) => (
-              <div className="inventory-cell-mix">
-                <CompositionBar assets={p.assets} legend />
-                <span className="inventory-caption inventory-muted">
-                  {componentCount(p.assets)} 个组件
-                </span>
-              </div>
-            ),
+            width: 260,
+            render: (_, product) => {
+              const total = Object.values(product.components).reduce(
+                (sum, count) => sum + count,
+                0,
+              );
+              return (
+                <div className="inventory-cell-mix">
+                  <CompositionBar
+                    segments={compositionFromCounts(product.components)}
+                    legend
+                  />
+                  <span className="inventory-caption inventory-muted">
+                    {total} 个组件
+                  </span>
+                </div>
+              );
+            },
           },
           {
             title: '模型地址',
-            width: 170,
-            render: (_, p) => {
-              const status = modelAddressStatus(p.assets);
-              if (!status.total) {
-                return <Typography.Text type="secondary">—</Typography.Text>;
-              }
+            width: 220,
+            render: (_, product) => <ProductModelCell product={product} />,
+          },
+          {
+            title: '覆盖',
+            width: 140,
+            render: (_, product) => (
+              <CoveragePill count={product.coverage_count} />
+            ),
+          },
+          {
+            title: '风险',
+            width: 230,
+            render: (_, product) => {
+              const found = product.risk_asset_ids
+                .map((id) => riskIndex.get(id))
+                .filter((item) => item !== undefined);
               return (
-                <Space size={6} wrap>
-                  {status.relay > 0 && (
-                    <span className="inventory-signal is-gap">
-                      <i />
-                      需关注
-                    </span>
+                <Space orientation="vertical" size={2}>
+                  <AssetRiskBadge
+                    aggregate={
+                      found.length ? aggregateAssetRisks(found) : undefined
+                    }
+                    loading={riskLoading}
+                    error={riskError}
+                    applicable={product.risk_asset_ids.length > 0}
+                  />
+                  {product.risk_ids_truncated && (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      仅按前 200 个组件汇总风险
+                    </Typography.Text>
                   )}
-                  <span>{modelAddressSummaryText(status)}</span>
                 </Space>
               );
             },
           },
           {
-            title: '覆盖',
-            width: 130,
-            render: (_, p) => <CoveragePill count={p.coverage.length} />,
-          },
-          {
-            title: '风险',
-            width: 240,
-            render: (_, p) => {
-              const summaries = assetRisksOf(riskIndex, p.assets);
-              return (
-                <AssetRiskBadge
-                  aggregate={
-                    summaries.length
-                      ? aggregateAssetRisks(summaries)
-                      : undefined
-                  }
-                  loading={riskLoading}
-                  error={riskError}
-                  applicable={p.assets.some((asset) =>
-                    assetHasRiskSource(asset.asset_type),
-                  )}
-                />
-              );
-            },
-          },
-          {
             title: '操作',
-            width: 96,
-            render: (_, p) => (
-              <Button type="link" size="small" onClick={() => setSelected(p)}>
-                查看资产
+            width: 100,
+            render: (_, product) => (
+              <Button size="small" onClick={() => setSelected(product)}>
+                详情
               </Button>
             ),
           },
         ]}
-        expandable={{
-          expandedRowRender: (p) => (
-            <div className="inventory-host-grid">
-              {p.endpoints.map((h) => (
-                <button
-                  key={h.endpoint.id}
-                  type="button"
-                  className="inventory-host-card"
-                  onClick={() => void openHost(h.endpoint.id)}
-                >
-                  <span className="inventory-host-card-head">
-                    <span
-                      className={`inventory-status-dot ${
-                        h.endpoint.status === 'online' ? 'is-ok' : ''
-                      }`}
-                    />
-                    <strong>{h.endpoint.hostname}</strong>
-                    <span className="inventory-host-meta">{h.endpoint.os}</span>
-                  </span>
-                  <CompositionBar assets={h.assets} />
-                  <span className="inventory-plate-foot">
-                    <span>{counts(h.assets).total} 个资产</span>
-                    <CoveragePill count={(h.coverage ?? []).length} />
-                  </span>
-                </button>
-              ))}
-            </div>
-          ),
-        }}
       />
-      <Typography.Text type="secondary" className="inventory-note">
-        {countingNote}
-      </Typography.Text>
-      {unattributed && componentCount(unattributed.assets) > 0 && (
-        <Card size="small" style={{ marginTop: 24 }}>
-          <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-            <Space wrap>
-              <Typography.Title level={5} style={{ margin: 0 }}>
-                {UNATTRIBUTED_LABEL}
-              </Typography.Title>
-              <Tag>{unattributed.endpoints.length} 台终端</Tag>
-              <AssetCounts assets={unattributed.assets} />
-            </Space>
-            <Typography.Text type="secondary">
-              这些组件未上报 agent_product，无法归属到任何 AI Agent
-              产品；仅在此单独列出，不计入 AI Agent 产品统计。
-            </Typography.Text>
-            <ComponentTable assets={unattributed.assets} />
-          </Space>
-        </Card>
-      )}
-      <Drawer
-        open={selected !== null}
-        onClose={() => setSelected(null)}
-        title={
-          selected ? <AgentIdentity product={selected.id} /> : 'Agent 详情'
-        }
-        size="large"
-        styles={{ wrapper: { width: 'min(1120px, 100vw)' } }}
-      >
-        {selected && (
-          <Space orientation="vertical" size="large" style={{ width: '100%' }}>
-            <Descriptions
-              items={[
-                {
-                  key: 'hosts',
-                  label: '覆盖终端',
-                  children: `${selected.endpoints.length} 台`,
-                },
-                {
-                  key: 'install',
-                  label: '安装位置',
-                  children: selected.installations.length
-                    ? `${selected.installations.length}（${groupInstallationSurfaces(
-                        selected,
-                      )
-                        .map((surface) => surface.label)
-                        .join(' / ')}）`
-                    : '未检测到安装',
-                },
-                {
-                  key: 'counts',
-                  label: '组件资产',
-                  children: <AssetCounts assets={selected.assets} />,
-                },
-              ]}
-            />
-            <Tabs
-              items={selected.endpoints.map((h) => ({
-                key: h.endpoint.id,
-                label: h.endpoint.hostname,
-                children: (
-                  <Space
-                    orientation="vertical"
-                    size="large"
-                    style={{ width: '100%' }}
-                  >
-                    <Space>
-                      <Tag>
-                        {h.endpoint.os} / {h.endpoint.architecture}
-                      </Tag>
-                      <Button onClick={() => void openHost(h.endpoint.id)}>
-                        查看终端与进程 / 网络
-                      </Button>
-                    </Space>
-                    <ComponentTable assets={h.assets} />
-                    <Typography.Title level={5}>资产治理</Typography.Title>
-                    <Space wrap>
-                      {[
-                        ...new Map(
-                          h.assets.map((a) => [a.asset_id, a]),
-                        ).values(),
-                      ].map((a) => (
-                        <Button
-                          key={a.asset_id}
-                          onClick={() => void inspectAsset(a.asset_id)}
-                        >
-                          {a.name} · 版本与审批
-                        </Button>
-                      ))}
-                    </Space>
-                  </Space>
-                ),
-              }))}
-            />
-          </Space>
-        )}
-      </Drawer>
+      <Space style={{ marginTop: 12 }}>
+        <Button size="small" disabled={!list.hasPrev} onClick={list.prev}>
+          上一页
+        </Button>
+        <Button size="small" disabled={!list.hasNext} onClick={list.next}>
+          下一页
+        </Button>
+        <Typography.Text type="secondary">
+          第 {list.page} 页
+          {list.total === undefined ? '' : ` · 共 ${list.total} 个产品`}
+        </Typography.Text>
+      </Space>
+      <UnattributedPanel count={stats?.unattributed ?? 0} />
+      <ProductDetailDrawer
+        product={selected}
+        onClose={() => {
+          setSelected(null);
+          setProductParam(undefined);
+        }}
+        onOpenHost={(endpointId) => void openHost(endpointId)}
+        onInspect={(assetId) => void inspectAsset(assetId)}
+      />
       <Drawer
         open={hostOpen}
         onClose={() => {
           ++hostRequest.current;
           setHostOpen(false);
+          setEndpointParam(undefined);
         }}
         loading={hostLoading}
         title={hostDetail?.endpoint.hostname ?? '终端详情'}
@@ -551,10 +885,12 @@ export default function AssetsPage() {
         onClose={() => {
           ++assetRequest.current;
           setDetailOpen(false);
+          setAssetParam(undefined);
         }}
         loading={detailLoading}
-        title={detailTitle || '资产治理'}
+        title={detail?.name || '资产治理'}
         size="large"
+        styles={{ wrapper: { width: 'min(1120px, 100vw)' } }}
       >
         {detail && (
           <Space orientation="vertical" size="large" style={{ width: '100%' }}>
@@ -586,7 +922,7 @@ export default function AssetsPage() {
               onClick={async () => {
                 try {
                   await approveAsset(detail.id, !detail.approved);
-                  setDetail(await getAsset(detail.id));
+                  setDetail(await getAssetDetail(detail.id));
                   message.success('审批状态已更新');
                 } catch {
                   message.error('更新审批失败');
@@ -602,56 +938,10 @@ export default function AssetsPage() {
               productVersion={detailProductVersion}
             />
             <Typography.Title level={5}>终端观测（含历史）</Typography.Title>
-            <Table
-              rowKey={(o) =>
-                `${o.endpoint_id}:${o.source_scope}:${o.source_key}`
-              }
-              dataSource={observations}
-              scroll={{ x: hasObservationProduct ? 890 : 730 }}
-              columns={[
-                {
-                  title: '终端',
-                  render: (_, o: AssetObservation) => {
-                    const hostname =
-                      hosts.find((h) => h.endpoint.id === o.endpoint_id)
-                        ?.endpoint.hostname ?? o.endpoint_id;
-                    return (
-                      <Link
-                        to={`/inventory/endpoints?endpoint=${encodeURIComponent(
-                          o.endpoint_id,
-                        )}`}
-                      >
-                        {hostname}
-                      </Link>
-                    );
-                  },
-                },
-                ...(hasObservationProduct
-                  ? [
-                      {
-                        title: 'AI Agent 产品',
-                        width: 150,
-                        render: (_: unknown, o: AssetObservation) => (
-                          <ProductTag product={observationProduct(o)} />
-                        ),
-                      },
-                    ]
-                  : []),
-                ...(detail.asset_type === 'model_endpoint'
-                  ? [
-                      {
-                        title: '地址类型',
-                        width: 130,
-                        render: (_: unknown, o: AssetObservation) => (
-                          <AddressClassTag value={o.address_class} />
-                        ),
-                      },
-                    ]
-                  : []),
-                { title: '来源', dataIndex: 'source_scope' },
-                { title: '路径', dataIndex: 'source_path' },
-                { title: '状态', dataIndex: 'state' },
-              ]}
+            <AssetObservationTable
+              assetId={detail.id}
+              showProduct
+              showAddressClass={detail.asset_type === 'model_endpoint'}
             />
           </Space>
         )}

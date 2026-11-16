@@ -1,5 +1,8 @@
-import { Table, Tag, Typography } from 'antd';
+import { SearchOutlined } from '@ant-design/icons';
+import { Input, Space, Table, Tag, Typography } from 'antd';
+import { useState } from 'react';
 import type { DiscoveryScope } from '@/pages/endpoints/service';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { productLabel } from './model';
 
 function productClass(product?: string) {
@@ -37,15 +40,41 @@ function ScopeStatus({ complete }: { complete: boolean }) {
  * "not checked", which a list of coverage gaps cannot show.
  */
 export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
-  const projectCount = scopes.filter(
+  const [query, setQuery] = useState('');
+  const search = useDebouncedValue(query, 300).trim().toLowerCase();
+  const rows = search
+    ? scopes.filter((scope) =>
+        [
+          scope.kind === 'project' ? '项目' : '用户目录',
+          scope.path,
+          productLabel(scope.agent_product),
+          scope.reason,
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(search),
+      )
+    : scopes;
+  const projectCount = rows.filter(
     (scope) => scope.kind === 'project',
   ).length;
-  const completeCount = scopes.filter((scope) => scope.complete).length;
+  const completeCount = rows.filter((scope) => scope.complete).length;
   return (
     <div className="inventory-scope-panel">
+      <Space wrap style={{ marginBottom: 8 }}>
+        <Input
+          aria-label="搜索发现范围"
+          prefix={<SearchOutlined />}
+          placeholder="搜索路径、产品或说明"
+          allowClear
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          style={{ width: 280 }}
+        />
+      </Space>
       <div className="inventory-scope-summary">
         <span>
-          <b>{scopes.length}</b> 个范围
+          <b>{rows.length}</b> 个范围
         </span>
         <span>
           <b>{projectCount}</b> 个项目目录
@@ -57,8 +86,8 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
       <Table<DiscoveryScope>
         size="small"
         rowKey={(scope) => `${scope.agent_product}:${scope.scope_key}`}
-        dataSource={scopes}
-        pagination={{ pageSize: 12, hideOnSinglePage: true }}
+        dataSource={rows}
+        pagination={{ pageSize: 12, showSizeChanger: true }}
         scroll={{ x: 820 }}
         locale={{
           emptyText:

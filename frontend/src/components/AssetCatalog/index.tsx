@@ -3,7 +3,7 @@ import {
   SafetyCertificateOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { Link, request, useAccess } from '@umijs/max';
+import { Link, useAccess } from '@umijs/max';
 import {
   Alert,
   App,
@@ -16,14 +16,14 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AssetTypeBadge,
   AssetVersionPanel,
   ProductTag,
 } from '@/components/AIInventory';
-import { scopeLabel } from '@/components/AIInventory/model';
 import { SkillPreviewDrawer } from '@/components/AIInventory/skill-preview';
+import AssetObservationTable from '@/components/AssetObservations';
 import AssessmentCreateDrawer from '@/components/AssessmentCreateDrawer';
 import { AssetRiskBadge } from '@/components/AssetRisk/AssetRiskBadge';
 import AssetRiskPanel from '@/components/AssetRisk/AssetRiskPanel';
@@ -33,14 +33,22 @@ import {
 } from '@/components/AssetRisk/model';
 import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
 import { PageHeading } from '@/components/SecurityPage';
-import type { Asset, AssetDetail, List } from '@/services/ant-design-pro/api';
-import { getAsset } from '@/services/ant-design-pro/api';
+import { useDrawerParam } from '@/hooks/useDrawerParam';
+import { usePagedList } from '@/hooks/usePagedList';
+import type {
+  CatalogAsset,
+  CatalogAssetDetail,
+} from '@/services/axivow/assets';
+import {
+  getAssetDetail,
+  listAssetsPage,
+} from '@/services/axivow/assets';
 import type { Run } from '@/services/axivow/assessments';
 import BatchAssessmentDrawer from './batch-drawer';
 
 type CatalogKind = 'skills' | 'mcp' | 'models';
-type CatalogAsset = Asset & { agent_product?: string };
-type CatalogDetail = AssetDetail & { agent_product?: string };
+
+const PAGE_SIZE = 20;
 
 const configs: Record<
   CatalogKind,
@@ -78,56 +86,46 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
   const selectable = config.assetType === 'skill' && access.canRunAssessments;
   const [scanAsset, setScanAsset] = useState<string>();
   const [created, setCreated] = useState<Run>();
-  const [assets, setAssets] = useState<CatalogAsset[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const [query, setQuery] = useState('');
-  const [detail, setDetail] = useState<CatalogDetail | null>(null);
+  const [search, setSearch] = useState('');
+  const [detail, setDetail] = useState<CatalogAssetDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
+  const [selected, setSelected] = useState<Map<string, string>>(new Map());
   const [batchOpen, setBatchOpen] = useState(false);
+  const [detailError, setDetailError] = useState('');
+  const [assetParam, setAssetParam] = useDrawerParam('asset');
+  const openedParam = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    setSelectedRowKeys([]);
+    const timer = setTimeout(() => setSearch(query.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
+    setSelected(new Map());
     setBatchOpen(false);
   }, [config.assetType]);
 
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError('');
-    request<List<CatalogAsset>>(
-      `/api/v1/assets?asset_type=${config.assetType}&limit=100`,
-    )
-      .then((data) => {
-        if (active) setAssets(data.items ?? []);
-      })
-      .catch((err) => {
-        if (active)
-          setError(err instanceof Error ? err.message : '资产加载失败');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [config.assetType]);
+  const list = usePagedList<CatalogAsset>({
+    key: `${config.assetType}|${search}`,
+    fetcher: (cursor) =>
+      listAssetsPage({
+        asset_type: config.assetType,
+        q: search || undefined,
+        cursor,
+        limit: PAGE_SIZE,
+      }),
+  });
 
-  const visible = assets.filter((asset) =>
-    [asset.name, asset.agent_product ?? '']
-      .join(' ')
-      .toLowerCase()
-      .includes(query.toLowerCase()),
+  const selectedTargets = useMemo(
+    () =>
+      [...selected.entries()].map(([id, name]) => ({ id, name })),
+    [selected],
   );
-  const allVisibleSelected =
-    visible.length > 0 &&
-    visible.every((asset) => selectedRowKeys.includes(asset.id));
-  const selectedTargets = assets
-    .filter((asset) => selectedRowKeys.includes(asset.id))
-    .map((asset) => ({ id: asset.id, name: catalogName(asset) }));
+  const allPageSelected =
+    list.items.length > 0 && list.items.every((asset) => selected.has(asset.id));
   const {
     summaries: riskSummaries,
     loading: riskLoading,
@@ -135,7 +133,7 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
     reload: reloadRisks,
   } = useAssetRiskSummaries(
     riskApplicableIDs(
-      assets.map((asset) => ({
+      list.items.map((asset) => ({
         asset_id: asset.id,
         asset_type: asset.asset_type,
       })),
@@ -143,17 +141,39 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
   );
   const riskIndex = new Map(riskSummaries.map((item) => [item.asset_id, item]));
 
-  const openDetail = async (asset: CatalogAsset) => {
+  const openDetail = async (assetId: string, syncUrl = true) => {
+    if (syncUrl) setAssetParam(assetId);
     setDetail(null);
     setDetailOpen(true);
     setDetailLoading(true);
+    setDetailError('');
     try {
-      setDetail((await getAsset(asset.id)) as CatalogDetail);
+      setDetail(await getAssetDetail(assetId));
     } catch {
-      setError('加载资产详情失败');
+      setDetailError('加载资产详情失败');
     } finally {
       setDetailLoading(false);
     }
+  };
+
+  useEffect(() => {
+    if (!assetParam || openedParam.current === assetParam) return;
+    openedParam.current = assetParam;
+    void openDetail(assetParam, false);
+  }, [assetParam]);
+
+  const onSelectionChange = (keys: React.Key[]) => {
+    const wanted = new Set(keys.map(String));
+    const next = new Map<string, string>();
+    for (const [id, name] of selected) {
+      if (wanted.has(id)) next.set(id, name);
+    }
+    for (const asset of list.items) {
+      if (wanted.has(asset.id) && !next.has(asset.id)) {
+        next.set(asset.id, catalogName(asset));
+      }
+    }
+    setSelected(next);
   };
 
   return (
@@ -224,46 +244,57 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
           style={{ width: 420, maxWidth: '100%' }}
         />
         <Typography.Text type="secondary" className="inventory-caption">
-          {visible.length} 个资产
+          {list.total === undefined ? '—' : `共 ${list.total} 个资产`}
         </Typography.Text>
         {selectable && (
           <Space size={8} style={{ marginLeft: 'auto' }}>
             <Typography.Text type="secondary">
-              已选 {selectedRowKeys.length} 个
+              已选 {selected.size} 个
             </Typography.Text>
             <Button
               size="small"
-              disabled={!visible.length || allVisibleSelected}
-              onClick={() =>
-                setSelectedRowKeys((keys) =>
-                  Array.from(
-                    new Set([...keys, ...visible.map((asset) => asset.id)]),
-                  ),
-                )
-              }
+              disabled={!list.items.length || allPageSelected}
+              onClick={() => {
+                const next = new Map(selected);
+                for (const asset of list.items) {
+                  if (!next.has(asset.id)) next.set(asset.id, catalogName(asset));
+                }
+                setSelected(next);
+              }}
             >
-              全选当前结果
+              全选本页（{list.items.length}）
             </Button>
-            {selectedRowKeys.length > 0 && (
-              <Button size="small" onClick={() => setSelectedRowKeys([])}>
+            {selected.size > 0 && (
+              <Button size="small" onClick={() => setSelected(new Map())}>
                 清空选择
               </Button>
             )}
-            {selectedRowKeys.length > 0 && (
+            {selected.size > 0 && (
               <Button
                 type="primary"
                 size="small"
                 icon={<SafetyCertificateOutlined />}
                 onClick={() => setBatchOpen(true)}
               >
-                批量检测（{selectedRowKeys.length}）
+                批量检测（{selected.size}）
               </Button>
             )}
           </Space>
         )}
       </div>
-      {error && (
-        <Typography.Paragraph type="danger">{error}</Typography.Paragraph>
+      {list.error && (
+        <Alert
+          type="error"
+          showIcon
+          title="资产列表加载失败"
+          description={`${list.error}。当前列表不完整，不代表没有更多资产。`}
+          action={
+            <Button size="small" onClick={list.reload}>
+              重试
+            </Button>
+          }
+          style={{ marginBottom: 16 }}
+        />
       )}
       {riskError && (
         <Alert
@@ -280,19 +311,22 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
         />
       )}
       <Table<CatalogAsset>
-        loading={loading}
+        loading={list.loading}
         rowKey="id"
-        dataSource={visible}
+        dataSource={list.items}
         rowSelection={
           selectable
             ? {
-                selectedRowKeys,
+                selectedRowKeys: [...selected.keys()],
                 preserveSelectedRowKeys: true,
-                onChange: (keys) => setSelectedRowKeys(keys.map(String)),
+                // Header select-all would only cover the current page and drop
+                // selections made on other pages; "全选本页" is explicit instead.
+                hideSelectAll: true,
+                onChange: (keys) => onSelectionChange(keys),
               }
             : undefined
         }
-        pagination={{ pageSize: 20, hideOnSinglePage: true }}
+        pagination={false}
         scroll={{ x: 880 }}
         locale={{
           emptyText: `暂无 ${config.title} 资产；终端 Agent 上报后会出现在这里`,
@@ -304,7 +338,7 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
               <button
                 type="button"
                 className="inventory-skill-link"
-                onClick={() => void openDetail(asset)}
+                onClick={() => void openDetail(asset.id)}
               >
                 {catalogName(asset)}
               </button>
@@ -366,7 +400,7 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
             width: 120,
             render: (_, asset) => (
               <Space size={4}>
-                <Button size="small" onClick={() => void openDetail(asset)}>
+                <Button size="small" onClick={() => void openDetail(asset.id)}>
                   详情
                 </Button>
                 {asset.asset_type === 'skill' && access.canRunAssessments && (
@@ -383,14 +417,37 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
           },
         ]}
       />
+      <Space style={{ marginTop: 12 }}>
+        <Button
+          size="small"
+          disabled={!list.hasPrev}
+          onClick={list.prev}
+        >
+          上一页
+        </Button>
+        <Button
+          size="small"
+          disabled={!list.hasNext}
+          onClick={list.next}
+        >
+          下一页
+        </Button>
+        <Typography.Text type="secondary">第 {list.page} 页</Typography.Text>
+      </Space>
       <Drawer
         open={detailOpen}
-        onClose={() => setDetailOpen(false)}
+        onClose={() => {
+          setDetailOpen(false);
+          setAssetParam(undefined);
+        }}
         loading={detailLoading}
-        title={detail ? catalogName(detail as CatalogAsset) : config.title}
+        title={detail ? catalogName(detail) : config.title}
         size="large"
-        styles={{ wrapper: { width: 'min(900px, 100vw)' } }}
+        styles={{ wrapper: { width: 'min(1120px, 100vw)' } }}
       >
+        {detailError && (
+          <Alert type="error" showIcon title={detailError} />
+        )}
         {detail && (
           <Space orientation="vertical" size="large" style={{ width: '100%' }}>
             <Descriptions
@@ -425,6 +482,11 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
                   label: '创建时间',
                   children: detail.created_at,
                 },
+                {
+                  key: 'observations',
+                  label: '观测终端',
+                  children: `${detail.observation_count} 台`,
+                },
               ]}
             />
             <AssetRiskPanel
@@ -450,45 +512,14 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
             </div>
             <div>
               <Typography.Title level={5}>终端观测</Typography.Title>
-              <Table
-                size="small"
-                rowKey={(row) =>
-                  `${row.endpoint_id}:${row.source_scope}:${row.source_key}`
-                }
-                pagination={false}
-                dataSource={detail.observations}
-                columns={[
-                  {
-                    title: '终端',
-                    render: (_, row) => (
-                      <span className="inventory-mono">
-                        {row.endpoint_id.slice(0, 8)}
-                      </span>
-                    ),
-                  },
-                  {
-                    title: '来源',
-                    render: (_, row) => scopeLabel(row.source_scope),
-                  },
-                  {
-                    title: '路径',
-                    ellipsis: true,
-                    render: (_, row) => (
-                      <span className="inventory-mono">
-                        {row.source_path || '—'}
-                      </span>
-                    ),
-                  },
-                  { title: '状态', render: (_, row) => row.state },
-                ]}
-              />
+              <AssetObservationTable assetId={detail.id} />
             </div>
           </Space>
         )}
       </Drawer>
       <SkillPreviewDrawer
         assetId={detail?.asset_type === 'skill' ? detail.id : undefined}
-        name={detail ? catalogName(detail as CatalogAsset) : ''}
+        name={detail ? catalogName(detail) : ''}
         open={previewOpen}
         onClose={() => setPreviewOpen(false)}
       />

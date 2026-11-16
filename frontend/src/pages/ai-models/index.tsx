@@ -36,6 +36,7 @@ import {
   scopeLabel,
 } from '@/components/AIInventory/model';
 import { PageHeading } from '@/components/SecurityPage';
+import { useDrawerParam } from '@/hooks/useDrawerParam';
 import type { EndpointInventory } from '@/pages/endpoints/service';
 import { getEndpointInventory } from '@/pages/endpoints/service';
 import {
@@ -176,6 +177,8 @@ export default function ModelsPage() {
   );
   const [hostLoading, setHostLoading] = useState(false);
   const hostRequest = useRef(0);
+  const [modelParam, setModelParam] = useDrawerParam('model');
+  const openedParam = useRef<string | undefined>(undefined);
 
   const load = useCallback(
     async (targetPage: number, targetSize: number) => {
@@ -261,7 +264,8 @@ export default function ModelsPage() {
     loadObservations,
   ]);
 
-  const openDetail = (item: ModelUsageItem) => {
+  const openDetail = (item: ModelUsageItem, syncUrl = true) => {
+    if (syncUrl) setModelParam(item.key);
     lastObsFilter.current = '';
     setDetail(item);
     setObsQuery('');
@@ -271,12 +275,32 @@ export default function ModelsPage() {
     setObsTotal(0);
   };
 
+  // ?model=<key> 深链到某个模型身份的详情。
+  useEffect(() => {
+    if (!modelParam || openedParam.current === modelParam) return;
+    openedParam.current = modelParam;
+    listModelUsage({ key: modelParam, limit: 20 })
+      .then((page) => {
+        const match = page.items?.find((item) => item.key === modelParam);
+        if (match) {
+          setDetail(match);
+          setObsQuery('');
+          setObsProduct(undefined);
+          setObsPage(1);
+          setObservations([]);
+          setObsTotal(0);
+        }
+      })
+      .catch(() => undefined);
+  }, [modelParam]);
+
   const closeDetail = () => {
     obsRequest.current += 1;
     setDetail(null);
     setObservations([]);
     setObsTotal(0);
     setObsLoading(false);
+    setModelParam(undefined);
   };
 
   const openHost = async (endpointId: string) => {
@@ -590,7 +614,7 @@ export default function ModelsPage() {
         onClose={closeDetail}
         title={detail ? usageTitle(detail) : '模型详情'}
         size="large"
-        styles={{ wrapper: { width: 'min(1000px, 100vw)' } }}
+        styles={{ wrapper: { width: 'min(1120px, 100vw)' } }}
       >
         {detail && (
           <Space orientation="vertical" size="large" style={{ width: '100%' }}>

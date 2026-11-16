@@ -173,7 +173,7 @@ export function AssetVersionPanel({
         rowKey="id"
         loading={loading}
         dataSource={rows}
-        pagination={false}
+        pagination={{ pageSize: 8, showSizeChanger: true }}
         scroll={{ x: 640 }}
         columns={columns}
       />

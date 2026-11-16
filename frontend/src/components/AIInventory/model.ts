@@ -106,6 +106,21 @@ export function composition(assets: EndpointAsset[]): CompositionSegment[] {
     if (asset.asset_type === 'agent') continue;
     byType.set(asset.asset_type, (byType.get(asset.asset_type) ?? 0) + 1);
   }
+  return compositionFromCounts(byType);
+}
+
+/**
+ * Same ordering, labels and colors as `composition`, for counts computed by
+ * the backend (the organization stats endpoint).
+ */
+export function compositionFromCounts(
+  counts: Map<string, number> | Record<string, number>,
+): CompositionSegment[] {
+  const byType =
+    counts instanceof Map
+      ? new Map(counts)
+      : new Map(Object.entries(counts));
+  byType.delete('agent');
   const ordered = [
     ...compositionOrder.filter((type) => byType.has(type)),
     ...[...byType.keys()].filter((type) => !compositionOrder.includes(type)),
@@ -707,42 +722,6 @@ export type CatalogEndpoint = {
   products?: InventoryProduct[];
   scopes?: DiscoveryScope[];
 };
-export type CatalogAgent = AgentGroup & { endpoints: CatalogEndpoint[] };
-export function catalogAgents(hosts: CatalogEndpoint[]): CatalogAgent[] {
-  const products = new Map<string, CatalogAgent>();
-  for (const host of hosts)
-    for (const group of groupAgents(
-      host.assets,
-      host.coverage,
-      host.products,
-    )) {
-      let product = products.get(group.id);
-      if (!product) {
-        product = {
-          id: group.id,
-          kind: group.kind,
-          assets: [],
-          installations: [],
-          versions: [],
-          coverage: [],
-          endpoints: [],
-        };
-        products.set(group.id, product);
-      }
-      product.assets.push(...group.assets);
-      product.installations.push(...group.installations);
-      product.coverage.push(...group.coverage);
-      product.versions = [...new Set([...product.versions, ...group.versions])];
-      product.endpoints.push({
-        endpoint: host.endpoint,
-        assets: group.assets,
-        coverage: group.coverage,
-      });
-    }
-  return [...products.values()].sort(
-    (a, b) => groupRank(a) - groupRank(b) || a.id.localeCompare(b.id),
-  );
-}
 
 export function matchesAssets(
   assets: EndpointAsset[],

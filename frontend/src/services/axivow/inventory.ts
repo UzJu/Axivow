@@ -1,0 +1,116 @@
+import { request } from '@umijs/max';
+import type { Endpoint } from '@/services/ant-design-pro/api';
+import type {
+  DiscoveryScope,
+  EndpointAsset,
+} from '@/pages/endpoints/service';
+
+/**
+ * Console aggregation endpoints from `api/openapi/axivow.yaml`:
+ * endpoint inventory summaries, organization stats and product summaries.
+ * They exist so list pages do not load every endpoint's inventory client-side.
+ */
+
+export type EndpointInventorySummary = {
+  endpoint_id: string;
+  assets: EndpointAsset[];
+  coverage: EndpointAsset[];
+  scopes: DiscoveryScope[];
+};
+
+export type InventoryStats = {
+  endpoints: number;
+  status_counts: Record<string, number>;
+  agent_products: string[];
+  unattributed: number;
+  components: Record<string, number>;
+  component_total: number;
+  model_total: number;
+  model_relay: number;
+  model_classes: Record<string, number>;
+};
+
+export type ProductSummary = {
+  agent_product: string;
+  endpoint_count: number;
+  asset_count: number;
+  coverage_count: number;
+  versions: string[];
+  components: Record<string, number>;
+  install_surfaces: Record<string, number>;
+  install_unreadable: number;
+  model_total: number;
+  model_relay: number;
+  model_classes: Record<string, number>;
+  risk_asset_ids: string[];
+  risk_ids_truncated: boolean;
+};
+
+export async function listEndpointInventorySummaries(
+  endpointIds: string[],
+): Promise<EndpointInventorySummary[]> {
+  if (endpointIds.length === 0) return [];
+  const response = await request<{ items: EndpointInventorySummary[] }>(
+    '/api/v1/endpoints/inventory-summary',
+    {
+      method: 'GET',
+      params: { endpoint_ids: endpointIds.join(',') },
+    },
+  );
+  return response.items ?? [];
+}
+
+export type EndpointListParams = {
+  cursor?: string | null;
+  limit?: number;
+  q?: string;
+  os?: string;
+  status?: string;
+  agent_product?: string;
+};
+
+export async function listEndpointsPage(
+  params: EndpointListParams,
+): Promise<{
+  items: Endpoint[];
+  next_cursor: string | null;
+  total: number;
+}> {
+  return request('/api/v1/endpoints', {
+    method: 'GET',
+    params: { ...params, cursor: params.cursor ?? undefined },
+  });
+}
+
+export async function getInventoryStats(): Promise<InventoryStats> {
+  return request<InventoryStats>('/api/v1/inventory/stats', { method: 'GET' });
+}
+
+export async function listProductsPage(params: {
+  cursor?: string | null;
+  limit?: number;
+  q?: string;
+  endpoint_id?: string;
+}): Promise<{
+  items: ProductSummary[];
+  next_cursor: string | null;
+  total: number;
+}> {
+  return request('/api/v1/inventory/products', {
+    method: 'GET',
+    params: { ...params, cursor: params.cursor ?? undefined },
+  });
+}
+
+export async function listUnattributedAssetsPage(params: {
+  cursor?: string | null;
+  limit?: number;
+}): Promise<{
+  items: EndpointAsset[];
+  next_cursor: string | null;
+}> {
+  return request('/api/v1/inventory/unattributed', {
+    method: 'GET',
+    params: { ...params, cursor: params.cursor ?? undefined },
+  });
+}

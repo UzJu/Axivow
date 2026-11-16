@@ -30,6 +30,7 @@ import {
   scopeLabel,
 } from '@/components/AIInventory/model';
 import { SecurityPage, StatStrip } from '@/components/SecurityPage';
+import { useDrawerParam } from '@/hooks/useDrawerParam';
 import type { EndpointInventory } from '@/pages/endpoints/service';
 import { getEndpointInventory } from '@/pages/endpoints/service';
 import type { AssetDetail } from '@/services/ant-design-pro/api';
@@ -100,6 +101,8 @@ export default function MCPPage() {
   const listRequest = useRef(0);
   const usageRequest = useRef(0);
   const hostRequest = useRef(0);
+  const [mcpParam, setMcpParam] = useDrawerParam('mcp');
+  const openedParam = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     const request = ++listRequest.current;
@@ -220,13 +223,31 @@ export default function MCPPage() {
     return () => clearTimeout(timer);
   }, [detail, usageQuery, usagePage]);
 
-  const openDetail = (row: McpServerRow) => {
+  const openDetail = (row: McpServerRow, syncUrl = true) => {
+    if (syncUrl) setMcpParam(row.asset_id);
     setDetail(row);
     setUsage([]);
     setUsageTotal(0);
     setUsagePage(1);
     setUsageQuery('');
   };
+
+  // ?mcp=<asset_id> 深链到某个 MCP Server 详情。
+  useEffect(() => {
+    if (!mcpParam || openedParam.current === mcpParam) return;
+    openedParam.current = mcpParam;
+    loadMcpServers({ asset_id: mcpParam, limit: 1 })
+      .then((response) => {
+        const row = response.items?.[0];
+        if (!row) return;
+        setDetail(row);
+        setUsage([]);
+        setUsageTotal(0);
+        setUsagePage(1);
+        setUsageQuery('');
+      })
+      .catch(() => undefined);
+  }, [mcpParam]);
 
   const openHost = async (endpointId: string, hostname: string) => {
     const request = ++hostRequest.current;
@@ -500,10 +521,13 @@ export default function MCPPage() {
       />
       <Drawer
         open={detail !== null}
-        onClose={() => setDetail(null)}
+        onClose={() => {
+          setDetail(null);
+          setMcpParam(undefined);
+        }}
         title={detail ? serverName(detail) : 'MCP Server'}
         size="large"
-        styles={{ wrapper: { width: 'min(960px, 100vw)' } }}
+        styles={{ wrapper: { width: 'min(1120px, 100vw)' } }}
       >
         {detail && (
           <Tabs
