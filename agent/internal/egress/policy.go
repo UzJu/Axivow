@@ -34,11 +34,24 @@ const (
 // Policy is the agent-side view of spec.runtime.egress. It mirrors the
 // backend document but is deliberately independent of the backend package.
 type Policy struct {
-	Revision           string      `yaml:"revision" json:"revision"`
+	Revision string `yaml:"revision" json:"revision"`
+	// Mode 是后端发布 egress 策略时记录的生效模式（block/observe）。旧后端
+	// 不下发该字段；调用方应回退到 bundle 的 runtime mode。
+	Mode               string      `yaml:"mode,omitempty" json:"mode,omitempty"`
 	DefaultAction      string      `yaml:"default_action" json:"default_action"`
 	UnknownClassAction string      `yaml:"unknown_class_action" json:"unknown_class_action"`
 	Rules              []Rule      `yaml:"rules" json:"rules"`
 	Enforcement        Enforcement `yaml:"enforcement" json:"enforcement"`
+}
+
+// PublishMode 返回后端发布该策略时的生效模式；缺失或非法时使用 fallback。
+func (p Policy) PublishMode(fallback string) string {
+	switch p.Mode {
+	case "block", "observe":
+		return p.Mode
+	default:
+		return fallback
+	}
 }
 
 type Rule struct {

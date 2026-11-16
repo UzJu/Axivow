@@ -678,6 +678,11 @@ RETURNING id`, orgID, a.Type, a.TargetType, a.TargetID, string(runtime.Canonical
 }
 
 func (s *Store) GetAction(ctx context.Context, orgID, actionID string) (runtime.Action, error) {
+	// id 列是 uuid；伪造/损坏的 pending 标记会带来任意字符串，直接传给
+	// PostgreSQL 会触发 22P02 并断开控制流。非法 ID 一律按不存在处理。
+	if !isUUIDText(actionID) {
+		return runtime.Action{}, runtime.ErrNotFound
+	}
 	a, err := scanAction(s.pool.QueryRow(ctx, `
 SELECT `+actionColumns+`
 FROM control_actions WHERE organization_id = $1 AND id = $2`, orgID, actionID))

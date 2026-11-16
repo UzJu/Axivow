@@ -102,7 +102,7 @@ func (a *App) applyModelEgress(bundle runtime.PolicyBundle) {
 	defer cancel()
 	if bundle.Runtime.Egress != nil {
 		policy := bundle.Runtime.Egress.ForInstallation(a.currentInstallationID())
-		if err := a.egressManager.Apply(ctx, policy, string(bundle.Runtime.Mode)); err != nil {
+		if err := a.egressManager.Apply(ctx, policy, policy.PublishMode(string(bundle.Runtime.Mode))); err != nil {
 			a.logger.Error("模型地址出口策略应用失败", "error", err)
 		}
 	} else {

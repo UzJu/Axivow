@@ -3,6 +3,10 @@ package dlp
 import (
 	"strings"
 	"testing"
+
+	yaml "go.yaml.in/yaml/v3"
+
+	"github.com/UzJu/Axivow/backend/internal/policy"
 )
 
 func bundleTestDetector() Detector {
@@ -339,5 +343,49 @@ func TestPublishedRuntimeKeepsJudgmentSection(t *testing.T) {
 	if parsed.Runtime.Judgment == nil || !parsed.Runtime.Judgment.Sync.Enabled ||
 		parsed.Runtime.Judgment.Sync.TimeoutMS != 30000 {
 		t.Fatalf("published runtime 丢失 judgment: %+v", parsed.Runtime.Judgment)
+	}
+}
+
+// 仅发布 egress 策略（无 runtime 策略）时，bundle 必须带上 egress 自己的
+// 发布模式，否则 Agent 会按默认 observe 把 block 规则降级。
+func TestBuildPolicyBundleCarriesEgressPublishMode(t *testing.T) {
+	section := &EgressSection{
+		Mode: "block",
+		EgressPolicy: policy.EgressPolicy{
+			Revision:           "1",
+			DefaultAction:      "allow",
+			UnknownClassAction: "observe",
+			Rules: []policy.EgressRuleSpec{{
+				ID: "r1", Action: "block", Hosts: []string{"blocked.example.com"}, Ports: []int{443},
+			}},
+			Enforcement: policy.EgressEnforcement{
+				Config: "off", DNS: "off", IPRules: "enforce", Proxy: "off", FailMode: "hold",
+			},
+		},
+	}
+	text, err := BuildPolicyBundleFromPublishedWithJudgmentAndEgress("", "", false, "", "", false, nil, section)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Spec struct {
+			Runtime struct {
+				Egress struct {
+					Mode  string `yaml:"mode"`
+					Rules []struct {
+						Action string `yaml:"action"`
+					} `yaml:"rules"`
+				} `yaml:"egress"`
+			} `yaml:"runtime"`
+		} `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.Spec.Runtime.Egress.Mode; got != "block" {
+		t.Fatalf("egress.mode = %q，期望 block", got)
+	}
+	if len(doc.Spec.Runtime.Egress.Rules) != 1 || doc.Spec.Runtime.Egress.Rules[0].Action != "block" {
+		t.Fatalf("egress 规则丢失或降级: %+v", doc.Spec.Runtime.Egress.Rules)
 	}
 }

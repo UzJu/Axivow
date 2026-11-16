@@ -315,7 +315,7 @@ func (s *Store) PublishedPolicyBundleVariant(ctx context.Context, orgID string, 
 			effective = policy.ModeObserve
 		}
 		clamped := egressPolicy.Normalize().Clamp(effective)
-		egressSection = &clamped
+		egressSection = &dlp.EgressSection{Mode: string(effective), EgressPolicy: clamped}
 	}
 
 	yamlText, err := dlp.BuildPolicyBundleFromPublishedWithJudgmentAndEgress(
