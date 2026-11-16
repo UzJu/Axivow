@@ -5,6 +5,7 @@ import {
   FileOutlined,
   FileTextOutlined,
   FolderOutlined,
+  SearchOutlined,
 } from '@ant-design/icons';
 import { Link, request } from '@umijs/max';
 import type { TreeDataNode } from 'antd';
@@ -13,12 +14,14 @@ import {
   Button,
   Drawer,
   Empty,
+  Input,
   Spin,
   Tag,
   Tree,
   Typography,
 } from 'antd';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 
 type PreviewFile = {
   path: string;
@@ -242,7 +245,16 @@ export function SkillPreviewDrawer({
   }, [open, assetId]);
 
   const files = useMemo(() => data?.files ?? [], [data]);
-  const treeData = useMemo(() => buildFileTree(files), [files]);
+  const [fileQuery, setFileQuery] = useState('');
+  const fileSearch = useDebouncedValue(fileQuery, 300).trim().toLowerCase();
+  const visibleFiles = useMemo(
+    () =>
+      fileSearch
+        ? files.filter((file) => file.path.toLowerCase().includes(fileSearch))
+        : files,
+    [files, fileSearch],
+  );
+  const treeData = useMemo(() => buildFileTree(visibleFiles), [visibleFiles]);
   const defaultPath =
     files.find((file) => isEntryFile(file.path) && !file.binary)?.path ??
     files.find((file) => !file.binary)?.path ??
@@ -305,18 +317,34 @@ export function SkillPreviewDrawer({
           </div>
           <div className="skill-preview-body">
             <aside className="skill-preview-side">
-              <DirectoryTree
-                showIcon
-                blockNode
-                defaultExpandAll
-                selectedKeys={activePath ? [`file:${activePath}`] : []}
-                onSelect={(_, info) => {
-                  const node = info.node as FileTreeNode;
-                  if (node.path) setSelectedPath(node.path);
-                }}
-                titleRender={renderTreeNode}
-                treeData={treeData}
+              <Input
+                aria-label="搜索文件"
+                prefix={<SearchOutlined />}
+                placeholder="搜索文件路径"
+                allowClear
+                value={fileQuery}
+                onChange={(event) => setFileQuery(event.target.value)}
+                style={{ marginBottom: 8 }}
               />
+              {visibleFiles.length === 0 ? (
+                <Typography.Text type="secondary">
+                  没有匹配的文件
+                </Typography.Text>
+              ) : (
+                <DirectoryTree
+                  showIcon
+                  blockNode
+                  defaultExpandAll
+                  height={520}
+                  selectedKeys={activePath ? [`file:${activePath}`] : []}
+                  onSelect={(_, info) => {
+                    const node = info.node as FileTreeNode;
+                    if (node.path) setSelectedPath(node.path);
+                  }}
+                  titleRender={renderTreeNode}
+                  treeData={treeData}
+                />
+              )}
             </aside>
             <section className="skill-preview-main">
               {activeFile ? (

@@ -106,6 +106,8 @@ export type ModelUsageQuery = {
   agent_product?: string;
   endpoint_id?: string;
   address_class?: EndpointAddressClass;
+  /** Opaque key token from a list row; restores a deep-linked detail drawer. */
+  key?: string;
   page?: number;
   limit?: number;
 };

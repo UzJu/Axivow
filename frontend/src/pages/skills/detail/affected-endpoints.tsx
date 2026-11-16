@@ -1,76 +1,66 @@
 import { DesktopOutlined, LinkOutlined } from '@ant-design/icons';
 import { Link } from '@umijs/max';
-import { Alert, Skeleton, Tag, Typography } from 'antd';
-import { useEffect, useState } from 'react';
+import { Alert, Button, Skeleton, Space, Tag, Typography } from 'antd';
 import { productName } from '@/components/AIInventory/model';
-import type { AssetDetail } from '@/services/ant-design-pro/api';
-import { getAsset } from '@/services/ant-design-pro/api';
+import { usePagedList } from '@/hooks/usePagedList';
+import type { AssetObservation } from '@/services/axivow/assets';
+import { listAssetObservations } from '@/services/axivow/assets';
 import type { SkillTask } from '@/services/axivow/assessments';
 import { shortPath } from './presentation';
 import styles from './style.less';
 
-type Observation = AssetDetail['observations'][number] & {
-  endpoint_hostname?: string;
-  agent_product?: string;
-  metadata?: Record<string, unknown>;
-};
-
-function observationProduct(observation: Observation) {
-  if (observation.agent_product) return observation.agent_product;
-  const nested = observation.metadata?.agent_product;
-  return typeof nested === 'string' ? nested : '';
-}
-
 /**
  * 一个 Skill 版本可能安装在多台终端上；任务列表只带最近一次观测，本组件
- * 用 asset_id 补齐真实观测列表。没有观测记录时明确说明，不推断为安全。
+ * 用 asset_id 补齐真实观测列表。观测按最近时间分页，总数来自服务端，避免
+ * 只展示被截断的一页。没有观测记录时明确说明，不推断为安全。
  */
 export default function AffectedEndpoints({ task }: { task: SkillTask }) {
-  const [observations, setObservations] = useState<Observation[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const list = usePagedList<AssetObservation>({
+    key: task.asset_id,
+    fetcher: (cursor) =>
+      listAssetObservations(task.asset_id, { cursor, limit: 20 }),
+  });
 
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError('');
-    getAsset(task.asset_id)
-      .then((detail) => {
-        if (!cancelled) setObservations(detail.observations as Observation[]);
-      })
-      .catch(() => {
-        if (!cancelled) setError('受影响终端加载失败');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [task.asset_id]);
+  const initialLoading = list.loading && list.items.length === 0;
+  const observations = list.items;
 
   return (
     <section className={styles.panel}>
       <div className={styles.panelHead}>
         <h2>受影响终端</h2>
-        <span>{loading ? '加载中' : `${observations.length} 台`}</span>
+        <span>
+          {initialLoading
+            ? '加载中'
+            : list.total === undefined
+              ? '—'
+              : `${list.total} 台`}
+        </span>
       </div>
       <div className={styles.panelBody}>
-        {loading ? <Skeleton active paragraph={{ rows: 3 }} /> : null}
-        {!loading && error ? (
-          <Alert type="warning" showIcon title={error} />
+        {initialLoading ? <Skeleton active paragraph={{ rows: 3 }} /> : null}
+        {list.error ? (
+          <Alert
+            type="warning"
+            showIcon
+            title={`受影响终端加载失败：${list.error}`}
+            action={
+              <Button size="small" onClick={list.reload}>
+                重试
+              </Button>
+            }
+          />
         ) : null}
-        {!loading && !error && observations.length === 0 ? (
+        {!list.loading && !list.error && list.total === 0 ? (
           <Typography.Text type="secondary">
             未找到该资产的终端观测记录。这不代表安全：可能观测已过期、资产来自其他采集路径，或当前账号只能看到部分终端。
           </Typography.Text>
         ) : null}
-        {!loading && !error && observations.length > 0 ? (
+        {observations.length > 0 ? (
           <ul className={styles.endpointList}>
             {observations.map((observation) => {
               const hostname =
                 observation.endpoint_hostname || observation.endpoint_id;
-              const product = observationProduct(observation);
+              const product = observation.agent_product;
               return (
                 <li
                   key={`${observation.endpoint_id}:${observation.source_key}`}
@@ -90,6 +80,7 @@ export default function AffectedEndpoints({ task }: { task: SkillTask }) {
                     ) : (
                       <Tag>产品未上报</Tag>
                     )}
+                    {observation.state === 'removed' && <Tag>已移除</Tag>}
                   </div>
                   <div className={styles.endpointMeta}>
                     <code title={observation.source_path}>
@@ -118,7 +109,20 @@ export default function AffectedEndpoints({ task }: { task: SkillTask }) {
             })}
           </ul>
         ) : null}
-        {!loading && !error && observations.length > 0 ? (
+        {observations.length > 0 ? (
+          <Space>
+            <Button size="small" disabled={!list.hasPrev} onClick={list.prev}>
+              上一页
+            </Button>
+            <Button size="small" disabled={!list.hasNext} onClick={list.next}>
+              下一页
+            </Button>
+            <Typography.Text type="secondary">
+              第 {list.page} 页
+            </Typography.Text>
+          </Space>
+        ) : null}
+        {observations.length > 0 ? (
           <Typography.Text type="secondary" className={styles.endpointHint}>
             终端上的 Skill 版本、路径和最近观测时间来自 Agent
             资产快照；点击终端可查看同机其他 Skill、MCP 与运行时风险。

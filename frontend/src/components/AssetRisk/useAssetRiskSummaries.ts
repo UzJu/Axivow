@@ -2,6 +2,37 @@ import { useEffect, useMemo, useState } from 'react';
 import type { AssetRiskSummary } from '@/services/axivow/asset-risk';
 import { listAssetRiskSummaries } from '@/services/axivow/asset-risk';
 
+// Mirrors maxRiskSummaryAssetIDs in the backend handler.
+const RISK_SUMMARY_CHUNK = 200;
+const RISK_SUMMARY_CONCURRENCY = 4;
+
+async function runWithLimit<T, R>(
+  items: T[],
+  limit: number,
+  task: (item: T) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
+  let next = 0;
+  const runners = Array.from(
+    { length: Math.min(limit, items.length) },
+    async () => {
+      while (next < items.length) {
+        const index = next++;
+        try {
+          results[index] = {
+            status: 'fulfilled',
+            value: await task(items[index]),
+          };
+        } catch (reason) {
+          results[index] = { status: 'rejected', reason };
+        }
+      }
+    },
+  );
+  await Promise.all(runners);
+  return results;
+}
+
 export type AssetRiskSummaryState = {
   summaries: AssetRiskSummary[];
   loading: boolean;
@@ -39,14 +70,32 @@ export function useAssetRiskSummaries(assetIds: string[]): AssetRiskSummaryState
     let active = true;
     setLoading(true);
     setError('');
-    listAssetRiskSummaries(key.split(','))
-      .then((list) => {
-        if (active) setSummaries(list.items ?? []);
-      })
-      .catch((err) => {
+    // The contract accepts at most 200 ids per request; a page can easily
+    // exceed that once many endpoints report risk-bearing assets. Batches run
+    // with bounded concurrency so a large page does not flood the API.
+    const ids = key.split(',');
+    const chunks: string[][] = [];
+    for (let index = 0; index < ids.length; index += RISK_SUMMARY_CHUNK) {
+      chunks.push(ids.slice(index, index + RISK_SUMMARY_CHUNK));
+    }
+    runWithLimit(chunks, RISK_SUMMARY_CONCURRENCY, (chunk) =>
+      listAssetRiskSummaries(chunk),
+    )
+      .then((results) => {
         if (!active) return;
-        setSummaries([]);
-        setError(err instanceof Error ? err.message : '风险加载失败');
+        const merged: AssetRiskSummary[] = [];
+        let failed = 0;
+        for (const result of results) {
+          if (result.status === 'fulfilled') {
+            merged.push(...(result.value.items ?? []));
+          } else {
+            failed += 1;
+          }
+        }
+        setSummaries(merged);
+        setError(
+          failed ? `部分风险摘要加载失败（${failed}/${chunks.length} 批）` : '',
+        );
       })
       .finally(() => {
         if (active) setLoading(false);

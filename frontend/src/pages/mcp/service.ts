@@ -58,6 +58,7 @@ export type McpListParams = {
   q?: string;
   agent_product?: string;
   endpoint_hostname?: string;
+  asset_id?: string;
   limit?: number;
   offset?: number;
 };

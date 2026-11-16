@@ -853,3 +853,11 @@ button.inventory-plate:hover .inventory-plate-action > span {
 .inventory-fda-alert {
   margin-bottom: 12px;
 }
+
+/* Keep the section tabs reachable while a long inventory drawer scrolls. */
+.inventory-view .inventory-tabs-sticky .ant-tabs-nav {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--inv-bg, #fff);
+}

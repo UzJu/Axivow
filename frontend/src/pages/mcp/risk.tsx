@@ -106,7 +106,7 @@ export default function McpRiskPanel({ risk }: { risk: McpServerRisk }) {
           `${finding.rule_id}:${finding.tool ?? ''}:${finding.scope ?? ''}`
         }
         dataSource={risk.findings}
-        pagination={false}
+        pagination={{ pageSize: 10, showSizeChanger: true }}
         scroll={{ x: 1040 }}
         locale={{
           emptyText:

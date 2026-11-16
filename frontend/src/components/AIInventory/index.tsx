@@ -29,6 +29,8 @@ import {
   theme,
 } from 'antd';
 import { type ReactNode, useState } from 'react';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import { useDrawerParam } from '@/hooks/useDrawerParam';
 import type {
   EndpointAsset,
   EndpointInventory,
@@ -37,17 +39,19 @@ import type {
 import {
   addressClassLabel,
   addressClassTone,
+  type ModelAddressStatus,
   modelAddressClassRows,
   modelAddressStatus,
 } from './address-class';
 import { DiscoveryScopeTable } from './discovery-scopes';
 import { agentIcons } from './icons';
-import type { AgentGroup } from './model';
+import type { AgentGroup, CompositionSegment } from './model';
 import {
   assetDisplayName,
   assetSubtitle,
   assetVersionLabel,
   composition,
+  compositionFromCounts,
   counts,
   endpointProvider,
   groupAgents,
@@ -246,13 +250,16 @@ export function AssetCounts({ assets }: { assets: EndpointAsset[] }) {
 
 /** Stacked component mix. This is the page's signature: it encodes what a product is made of. */
 export function CompositionBar({
-  assets,
+  assets = [],
+  segments: segmentsProp,
   legend = false,
 }: {
-  assets: EndpointAsset[];
+  assets?: EndpointAsset[];
+  /** Precomputed segments (e.g. from server counts); skips asset scanning. */
+  segments?: CompositionSegment[];
   legend?: boolean;
 }) {
-  const segments = composition(assets);
+  const segments = segmentsProp ?? composition(assets);
   const total = segments.reduce((sum, segment) => sum + segment.count, 0);
   const summary = segments
     .map((segment) => `${segment.label} ${segment.count}`)
@@ -467,22 +474,30 @@ export function StatTile({
 export function InventoryStats({
   endpoints,
   agents,
-  assets,
+  assets = [],
   unattributed,
   online,
   problem,
+  components,
+  modelStatus: modelStatusProp,
 }: {
   endpoints: number;
   agents: number;
-  assets: EndpointAsset[];
+  assets?: EndpointAsset[];
   unattributed?: number;
   online?: number;
   problem?: number;
+  /** Server-computed component counts; preferred over scanning `assets`. */
+  components?: Record<string, number> | Map<string, number>;
+  /** Server-computed model summary; preferred over scanning `assets`. */
+  modelStatus?: ModelAddressStatus;
 }) {
   const { token } = theme.useToken();
-  const segments = composition(assets);
+  const segments = components
+    ? compositionFromCounts(components)
+    : composition(assets);
   const total = segments.reduce((sum, segment) => sum + segment.count, 0);
-  const modelStatus = modelAddressStatus(assets);
+  const modelStatus = modelStatusProp ?? modelAddressStatus(assets);
   const modelClasses = modelAddressClassRows(modelStatus);
   const unattributedCount = unattributed ?? 0;
   const modelClassColor: Record<string, string> = {
@@ -612,13 +627,46 @@ function coverageReason(asset: EndpointAsset) {
 
 /** Coverage gaps. Kept separate from identified assets so gaps never inflate counts. */
 export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
+  const [query, setQuery] = useState('');
+  const search = useDebouncedValue(query, 300).trim().toLowerCase();
+  const rows = search
+    ? assets.filter((asset) =>
+        [
+          productLabel(productOf(asset)),
+          asset.asset_type,
+          asset.name,
+          asset.source_scope,
+          asset.source_path,
+          coverageReason(asset),
+          permissionLabel(asset.permission_state),
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(search),
+      )
+    : assets;
   return (
-    <Table<EndpointAsset>
-      size="small"
-      rowKey={(a) => `${a.asset_id}:${a.source_scope}:${a.source_key}`}
-      dataSource={assets}
-      pagination={{ pageSize: 10, showSizeChanger: true }}
-      locale={{ emptyText: '无覆盖缺口' }}
+    <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+      <Space wrap>
+        <Input
+          aria-label="搜索覆盖缺口"
+          prefix={<SearchOutlined />}
+          placeholder="搜索名称、路径或原因"
+          allowClear
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          style={{ width: 260 }}
+        />
+        <Typography.Text type="secondary">
+          {rows.length} / {assets.length} 条
+        </Typography.Text>
+      </Space>
+      <Table<EndpointAsset>
+        size="small"
+        rowKey={(a) => `${a.asset_id}:${a.source_scope}:${a.source_key}`}
+        dataSource={rows}
+        pagination={{ pageSize: 10, showSizeChanger: true }}
+        locale={{ emptyText: '无覆盖缺口' }}
       columns={[
         {
           title: 'AI 产品',
@@ -671,7 +719,8 @@ export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
           render: (_, a) => coverageReason(a),
         },
       ]}
-    />
+      />
+    </Space>
   );
 }
 
@@ -837,9 +886,12 @@ function AssetName({
 export function ComponentTable({
   assets,
   showProduct = false,
+  paginate = true,
 }: {
   assets: EndpointAsset[];
   showProduct?: boolean;
+  /** Disable the inner pager when the caller already pages the data. */
+  paginate?: boolean;
 }) {
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState<string>();
@@ -893,7 +945,9 @@ export function ComponentTable({
           size="small"
           rowKey={(a) => `${a.asset_id}:${a.source_scope}:${a.source_key}`}
           dataSource={filtered}
-          pagination={{ pageSize: 8, showSizeChanger: true }}
+          pagination={
+            paginate ? { pageSize: 8, showSizeChanger: true } : false
+          }
           columns={[
             ...(showProduct
               ? [
@@ -995,12 +1049,21 @@ function ProbeTable({
   kind: 'process' | 'socket';
 }) {
   const [query, setQuery] = useState('');
+  const search = useDebouncedValue(query, 300).trim().toLowerCase();
+  const keys =
+    kind === 'process'
+      ? ['pid', 'name', 'executable']
+      : ['pid', 'protocol', 'local_addr', 'remote_addr', 'state'];
   const evidence = probes.filter((p) => p.normalized_fields?.kind === kind);
-  const rows = evidence.filter((p) =>
-    JSON.stringify(p.normalized_fields)
-      .toLowerCase()
-      .includes(query.toLowerCase()),
-  );
+  const rows = search
+    ? evidence.filter((p) =>
+        keys.some((key) =>
+          String(p.normalized_fields?.[key] ?? '')
+            .toLowerCase()
+            .includes(search),
+        ),
+      )
+    : evidence;
   const field = (p: ProbeEvent, key: string) =>
     String(p.normalized_fields?.[key] ?? '—');
   return (
@@ -1088,15 +1151,36 @@ function ProbeTable({
 }
 
 function OtherEvidence({ probes }: { probes: ProbeEvent[] }) {
-  const rows = probes.filter(
-    (p) => !['process', 'socket'].includes(String(p.normalized_fields?.kind)),
-  );
+  const [query, setQuery] = useState('');
+  const search = useDebouncedValue(query, 300).trim().toLowerCase();
+  const rows = probes
+    .filter(
+      (p) => !['process', 'socket'].includes(String(p.normalized_fields?.kind)),
+    )
+    .filter((p) =>
+      search
+        ? `${p.native_event_name} ${JSON.stringify(p.normalized_fields)}`
+            .toLowerCase()
+            .includes(search)
+        : true,
+    );
   return (
-    <Table<ProbeEvent>
-      size="small"
-      rowKey="event_id"
-      dataSource={rows}
-      locale={{ emptyText: '暂无其他探针证据' }}
+    <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+      <Input
+        aria-label="搜索其他探针证据"
+        prefix={<SearchOutlined />}
+        placeholder="搜索事件名或字段内容"
+        allowClear
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        style={{ maxWidth: 320 }}
+      />
+      <Table<ProbeEvent>
+        size="small"
+        rowKey="event_id"
+        dataSource={rows}
+        pagination={{ pageSize: 10, showSizeChanger: true }}
+        locale={{ emptyText: '暂无其他探针证据' }}
       columns={[
         { title: '时间', dataIndex: 'observed_at', width: 180 },
         { title: '事件', dataIndex: 'native_event_name', width: 220 },
@@ -1109,20 +1193,26 @@ function OtherEvidence({ probes }: { probes: ProbeEvent[] }) {
           ),
         },
       ]}
-    />
+      />
+    </Space>
   );
 }
 
 export function EndpointInventoryView({
   inventory,
+  riskTab,
 }: {
   inventory: EndpointInventory;
+  /** Optional risk tab supplied by the page that owns the risk read model. */
+  riskTab?: ReactNode;
 }) {
   const coverage = inventory.coverage ?? [];
   const groups = groupAgents(inventory.assets, coverage, inventory.products);
   const products = productGroups(groups);
   const unattributed = unattributedGroup(groups);
   const [product, setProduct] = useState<string>();
+  const [tabParam, setTabParam] = useDrawerParam('tab');
+  const activeTab = tabParam ?? 'assets';
   const selected =
     groups.find((g) => g.id === product) ?? products[0] ?? unattributed;
   const discoveryScopes = inventory.discovery_scopes ?? [];
@@ -1189,7 +1279,13 @@ export function EndpointInventoryView({
         />
       )}
       <Tabs
+        className="inventory-tabs-sticky"
+        activeKey={activeTab}
+        onChange={(key) => setTabParam(key === 'assets' ? undefined : key)}
         items={[
+          ...(riskTab
+            ? [{ key: 'risk', label: '风险', children: riskTab }]
+            : []),
           {
             key: 'assets',
             label: `资产 · ${products.length} 个产品`,
