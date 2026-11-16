@@ -221,7 +221,16 @@ func (s *Store) ListRequests(ctx context.Context, orgID string, filter approval.
 		q += fmt.Sprintf(" AND "+cond, len(args))
 	}
 	if filter.Status != "" {
-		add("status = $%d", string(filter.Status))
+		// “过期”不是持久化状态：pending 且 expires_at 已过的请求仍存为 pending，
+		// 列表筛选必须按时间派生，与统计口径和前端展示保持一致。
+		switch filter.Status {
+		case approval.StatusPending:
+			q += " AND status = 'pending' AND expires_at > now()"
+		case approval.StatusExpired:
+			q += " AND status = 'pending' AND expires_at <= now()"
+		default:
+			add("status = $%d", string(filter.Status))
+		}
 	}
 	if filter.Action != "" {
 		add("action_type = $%d", filter.Action)
