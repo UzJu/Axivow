@@ -41,20 +41,47 @@ func scanEndpoint(row rowScanner) (inventory.Endpoint, error) {
 	return e, err
 }
 
+// endpointFilterConditions appends the filters shared by ListEndpoints and
+// CountEndpoints. Query matches the hostname or an observed asset's name,
+// source path or product, so server-side search keeps the console behavior.
+func endpointFilterConditions(q string, args *[]any, filter inventory.EndpointFilter) string {
+	if filter.Status != "" {
+		*args = append(*args, string(filter.Status))
+		q += fmt.Sprintf(` AND e.status = $%d`, len(*args))
+	}
+	if filter.GroupID != "" {
+		*args = append(*args, filter.GroupID)
+		q += fmt.Sprintf(` AND e.group_id = $%d`, len(*args))
+	}
+	if filter.OS != "" {
+		*args = append(*args, filter.OS)
+		q += fmt.Sprintf(` AND e.os = $%d`, len(*args))
+	}
+	if filter.AgentProduct != "" {
+		*args = append(*args, filter.AgentProduct)
+		q += fmt.Sprintf(` AND EXISTS (SELECT 1 FROM endpoint_asset_observations o
+			WHERE o.organization_id = e.organization_id AND o.endpoint_id = e.id AND o.agent_product = $%d)`, len(*args))
+	}
+	if filter.Query != "" {
+		*args = append(*args, "%"+filter.Query+"%")
+		pattern := len(*args)
+		q += fmt.Sprintf(` AND (e.hostname ILIKE $%d OR EXISTS (
+			SELECT 1 FROM endpoint_asset_observations o
+			JOIN assets a ON a.id = o.asset_id AND a.organization_id = o.organization_id
+			WHERE o.organization_id = e.organization_id AND o.endpoint_id = e.id
+			  AND (a.name ILIKE $%d OR o.source_path ILIKE $%d OR o.agent_product ILIKE $%d)))`,
+			pattern, pattern, pattern, pattern)
+	}
+	return q
+}
+
 func (s *Store) ListEndpoints(ctx context.Context, orgID, cursor string, limit int, filter inventory.EndpointFilter) ([]inventory.Endpoint, string, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	q := endpointSelect + ` WHERE e.organization_id = $1`
 	args := []any{orgID}
-	if filter.Status != "" {
-		args = append(args, string(filter.Status))
-		q += fmt.Sprintf(` AND e.status = $%d`, len(args))
-	}
-	if filter.GroupID != "" {
-		args = append(args, filter.GroupID)
-		q += fmt.Sprintf(` AND e.group_id = $%d`, len(args))
-	}
+	q = endpointFilterConditions(q, &args, filter)
 	if cursor != "" {
 		args = append(args, cursor)
 		q += fmt.Sprintf(` AND e.id > $%d`, len(args))
@@ -86,6 +113,17 @@ func (s *Store) ListEndpoints(ctx context.Context, orgID, cursor string, limit i
 		next = endpoints[limit-1].ID
 	}
 	return endpoints, next, nil
+}
+
+func (s *Store) CountEndpoints(ctx context.Context, orgID string, filter inventory.EndpointFilter) (int, error) {
+	q := `SELECT COUNT(*) FROM endpoints e WHERE e.organization_id = $1`
+	args := []any{orgID}
+	q = endpointFilterConditions(q, &args, filter)
+	var total int
+	if err := s.pool.QueryRow(ctx, q, args...).Scan(&total); err != nil {
+		return 0, err
+	}
+	return total, nil
 }
 
 func (s *Store) GetEndpoint(ctx context.Context, orgID, endpointID string) (inventory.Endpoint, error) {

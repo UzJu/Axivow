@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -142,6 +143,18 @@ type AssetFilter struct {
 	EndpointID   string
 }
 
+// ErrInvalidCursor reports an unreadable pagination cursor supplied by a
+// caller. Handlers translate it to 400 instead of passing it to the database.
+var ErrInvalidCursor = errors.New("inventory: invalid cursor")
+
+// AssetObservationFilter narrows one asset's observation list. Query matches
+// the joined endpoint hostname and the observation's source path.
+type AssetObservationFilter struct {
+	Query        string
+	State        string
+	AgentProduct string
+}
+
 // SkillContent is the immutable, content-addressed archive of a Skill.
 type SkillContent struct {
 	ID             string
@@ -171,6 +184,16 @@ type AssetStore interface {
 	FindAssetVersionByHash(ctx context.Context, orgID, contentHash string) (string, bool, error)
 	GetAssetRelationships(ctx context.Context, orgID, assetID string) ([]AssetRelationship, error)
 	GetAssetObservations(ctx context.Context, orgID, assetID string) ([]EndpointAssetObservation, error)
+	// ListAssetObservations returns one page of observations for an asset,
+	// ordered by last_seen_at DESC, id DESC. The cursor is opaque; an unreadable
+	// cursor returns ErrInvalidCursor.
+	ListAssetObservations(ctx context.Context, orgID, assetID, cursor string, limit int, filter AssetObservationFilter) ([]EndpointAssetObservation, string, error)
+	// CountAssetObservations counts the observations matching filter, ignoring
+	// pagination, so callers can show a total next to a truncated or paged list.
+	CountAssetObservations(ctx context.Context, orgID, assetID string, filter AssetObservationFilter) (int, error)
+	// CountAssets counts assets matching filter in the same way ListAssets
+	// selects them, so paged lists can report a total.
+	CountAssets(ctx context.Context, orgID string, filter AssetFilter) (int, error)
 	// EndpointAssets returns the successfully identified assets for one
 	// endpoint: state=observed and permission_state observed or empty. A
 	// non-empty agentProduct narrows the result to one AI product.

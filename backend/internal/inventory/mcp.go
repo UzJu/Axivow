@@ -12,6 +12,9 @@ type MCPServerFilter struct {
 	AgentProduct     string
 	EndpointID       string
 	EndpointHostname string
+	// AssetID narrows the list to one server; the console uses it to restore a
+	// deep-linked detail drawer without loading the surrounding page.
+	AssetID string
 }
 
 // MCPServerSummary is one MCP Server aggregated across every endpoint. Usage

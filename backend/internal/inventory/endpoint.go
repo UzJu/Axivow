@@ -79,6 +79,14 @@ type EndpointHeartbeat struct {
 type EndpointFilter struct {
 	Status  EndpointStatus
 	GroupID string
+	// Query matches the hostname, or an asset name/path/product observed on
+	// the endpoint, so console search keeps working after paging moves to the
+	// server.
+	Query string
+	OS    string
+	// AgentProduct matches endpoints with at least one observation from the
+	// product.
+	AgentProduct string
 }
 
 // EndpointGroup is a device group. Groups are organization-scoped and
@@ -155,6 +163,8 @@ type AgentEnrollment struct {
 // store, every method is explicitly organization-scoped.
 type Store interface {
 	ListEndpoints(ctx context.Context, orgID, cursor string, limit int, filter EndpointFilter) ([]Endpoint, string, error)
+	// CountEndpoints counts endpoints matching the same filters as ListEndpoints.
+	CountEndpoints(ctx context.Context, orgID string, filter EndpointFilter) (int, error)
 	GetEndpoint(ctx context.Context, orgID, endpointID string) (Endpoint, error)
 	CreateEndpoint(ctx context.Context, orgID string, e Endpoint) (Endpoint, error)
 	// EnrollAgent consumes the enrollment code and creates the endpoint and

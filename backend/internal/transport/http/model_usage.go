@@ -3,6 +3,7 @@ package httptransport
 import (
 	"encoding/base64"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -70,6 +71,15 @@ type modelUsageListResponse struct {
 func (s *server) handleListModelUsage(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	filter := modelUsageFilterFromQuery(r)
+	// The console's deep link passes the opaque key token from a list row.
+	if raw := strings.TrimSpace(r.URL.Query().Get("key")); raw != "" {
+		key, ok := decodeModelUsageKey(raw)
+		if !ok {
+			writeError(w, r, http.StatusBadRequest, "invalid_request", "key 无效")
+			return
+		}
+		filter.GroupKeys = []string{key}
+	}
 	if filter.AddressClass != "" && !inventory.ValidEndpointAddressClass(filter.AddressClass) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "address_class 无效")
 		return
@@ -87,6 +97,9 @@ func (s *server) handleListModelUsage(w http.ResponseWriter, r *http.Request) {
 		}
 		keys := make([]string, 0, len(candidates))
 		for _, item := range candidates {
+			if filter.GroupKeys != nil && !slices.Contains(filter.GroupKeys, item.Key) {
+				continue
+			}
 			if inventory.ClassifyAddresses(item.Addresses).Class == filter.AddressClass {
 				keys = append(keys, item.Key)
 			}

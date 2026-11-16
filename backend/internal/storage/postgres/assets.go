@@ -17,24 +17,25 @@ func scanAsset(row rowScanner) (inventory.Asset, error) {
 	return a, err
 }
 
-func (s *Store) ListAssets(ctx context.Context, orgID, cursor string, limit int, filter inventory.AssetFilter) ([]inventory.Asset, string, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	q := `SELECT a.id, a.organization_id, a.asset_type, a.name, a.agent_product, a.observed, a.approved, a.owner_id, a.created_at, a.updated_at
-FROM assets a WHERE a.organization_id = $1`
-	args := []any{orgID}
+// assetFilterConditions appends the filters shared by ListAssets and
+// CountAssets. Query matches the asset name and the AI product reported either
+// on the asset row or on any of its observations, so moving search to the
+// server keeps the console's "search by name or product" behavior.
+func assetFilterConditions(q string, args *[]any, filter inventory.AssetFilter) string {
 	if filter.Query != "" {
-		args = append(args, "%"+filter.Query+"%")
-		q += fmt.Sprintf(` AND a.name ILIKE $%d`, len(args))
+		*args = append(*args, "%"+filter.Query+"%")
+		pattern := len(*args)
+		q += fmt.Sprintf(` AND (a.name ILIKE $%d OR a.agent_product ILIKE $%d OR EXISTS (
+			SELECT 1 FROM endpoint_asset_observations o
+			WHERE o.organization_id = a.organization_id AND o.asset_id = a.id AND o.agent_product ILIKE $%d))`, pattern, pattern, pattern)
 	}
 	if filter.AssetType != "" {
-		args = append(args, string(filter.AssetType))
-		q += fmt.Sprintf(` AND a.asset_type = $%d`, len(args))
+		*args = append(*args, string(filter.AssetType))
+		q += fmt.Sprintf(` AND a.asset_type = $%d`, len(*args))
 	}
 	if filter.Approved != nil {
-		args = append(args, *filter.Approved)
-		q += fmt.Sprintf(` AND a.approved = $%d`, len(args))
+		*args = append(*args, *filter.Approved)
+		q += fmt.Sprintf(` AND a.approved = $%d`, len(*args))
 	}
 	// Product and endpoint are properties of observations, not of the
 	// organization-level asset row; require at least one matching observation.
@@ -42,15 +43,26 @@ FROM assets a WHERE a.organization_id = $1`
 		q += ` AND EXISTS (SELECT 1 FROM endpoint_asset_observations o
 			WHERE o.organization_id = a.organization_id AND o.asset_id = a.id`
 		if filter.EndpointID != "" {
-			args = append(args, filter.EndpointID)
-			q += fmt.Sprintf(` AND o.endpoint_id = $%d`, len(args))
+			*args = append(*args, filter.EndpointID)
+			q += fmt.Sprintf(` AND o.endpoint_id = $%d`, len(*args))
 		}
 		if filter.AgentProduct != "" {
-			args = append(args, filter.AgentProduct)
-			q += fmt.Sprintf(` AND o.agent_product = $%d`, len(args))
+			*args = append(*args, filter.AgentProduct)
+			q += fmt.Sprintf(` AND o.agent_product = $%d`, len(*args))
 		}
 		q += `)`
 	}
+	return q
+}
+
+func (s *Store) ListAssets(ctx context.Context, orgID, cursor string, limit int, filter inventory.AssetFilter) ([]inventory.Asset, string, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	q := `SELECT a.id, a.organization_id, a.asset_type, a.name, a.agent_product, a.observed, a.approved, a.owner_id, a.created_at, a.updated_at
+FROM assets a WHERE a.organization_id = $1`
+	args := []any{orgID}
+	q = assetFilterConditions(q, &args, filter)
 	if cursor != "" {
 		args = append(args, cursor)
 		q += fmt.Sprintf(` AND a.id > $%d`, len(args))
@@ -81,6 +93,19 @@ FROM assets a WHERE a.organization_id = $1`
 		next = assets[limit-1].ID
 	}
 	return assets, next, nil
+}
+
+// CountAssets counts the assets ListAssets would page through with the same
+// filters. The cursor is irrelevant for a total and is not accepted.
+func (s *Store) CountAssets(ctx context.Context, orgID string, filter inventory.AssetFilter) (int, error) {
+	q := `SELECT COUNT(*) FROM assets a WHERE a.organization_id = $1`
+	args := []any{orgID}
+	q = assetFilterConditions(q, &args, filter)
+	var total int
+	if err := s.pool.QueryRow(ctx, q, args...).Scan(&total); err != nil {
+		return 0, err
+	}
+	return total, nil
 }
 
 func (s *Store) GetAsset(ctx context.Context, orgID, assetID string) (inventory.Asset, error) {

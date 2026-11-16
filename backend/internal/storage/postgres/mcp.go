@@ -20,6 +20,11 @@ func (s *Store) ListMCPServers(ctx context.Context, orgID string, filter invento
 		offset = 0
 	}
 	args := []any{orgID}
+	where := `WHERE a.organization_id = $1 AND a.asset_type = 'mcp_server'`
+	if filter.AssetID != "" {
+		args = append(args, filter.AssetID)
+		where += fmt.Sprintf(` AND a.id = $%d`, len(args))
+	}
 	having := `HAVING count(*) FILTER (WHERE ` + mcpObservedPredicate + `) > 0`
 	if filter.AgentProduct != "" {
 		args = append(args, filter.AgentProduct)
@@ -50,12 +55,12 @@ SELECT a.id, a.name, a.observed, a.approved, a.updated_at,
   count(*) OVER() AS total
 FROM assets a
 JOIN endpoint_asset_observations o ON o.asset_id = a.id AND o.organization_id = a.organization_id
-WHERE a.organization_id = $1 AND a.asset_type = 'mcp_server'
-GROUP BY a.id, a.name, a.observed, a.approved, a.updated_at
 %[2]s
+GROUP BY a.id, a.name, a.observed, a.approved, a.updated_at
+%[3]s
 ORDER BY endpoint_count DESC, a.name ASC
-LIMIT $%[3]d OFFSET $%[4]d`,
-		mcpObservedPredicate, having, len(args)-1, len(args))
+LIMIT $%[4]d OFFSET $%[5]d`,
+		mcpObservedPredicate, where, having, len(args)-1, len(args))
 
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {

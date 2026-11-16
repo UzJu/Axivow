@@ -289,13 +289,147 @@ paths:
         - name: group_id
           in: query
           schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string }
+          description: >-
+            Matches the hostname, or an observed asset's name, source path or
+            AI product on the endpoint.
+        - name: os
+          in: query
+          schema: { type: string }
+        - name: agent_product
+          in: query
+          schema: { type: string }
+          description: Only endpoints with at least one observation from this product.
       responses:
         '200':
-          description: Page of endpoints
+          description: Page of endpoints with the unpaged match count
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/EndpointList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /endpoints/inventory-summary:
+    get:
+      operationId: listEndpointInventorySummaries
+      summary: Inventory columns for up to 200 endpoints in one request
+      tags: [endpoints]
+      x-permission: endpoints:read
+      description: |
+        Returns assets, coverage gaps and discovery scopes per endpoint without
+        process evidence. List rows use this instead of one full inventory
+        request each.
+      parameters:
+        - name: endpoint_ids
+          in: query
+          required: true
+          schema: { type: string }
+          description: Comma-separated endpoint IDs, 1-200 per request.
+      responses:
+        '200':
+          description: Per-endpoint inventory summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/EndpointInventorySummary' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /inventory/stats:
+    get:
+      operationId: getInventoryStats
+      summary: Organization-level AI BOM counters for console overview tiles
+      tags: [assets]
+      x-permission: assets:read
+      description: |
+        Component counts use distinct assets with at least one identified
+        observation. Model totals follow the same identity and address-class
+        rules as the endpoint inventory views; the scan is bounded and may be
+        incomplete for very large fleets.
+      responses:
+        '200':
+          description: Inventory stats
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryStats'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /inventory/products:
+    get:
+      operationId: listInventoryProducts
+      summary: AI products aggregated across the fleet
+      tags: [assets]
+      x-permission: assets:read
+      description: |
+        One row per AI product observed on any endpoint. `risk_asset_ids` lists
+        assets that can carry risk evidence so the console can join the
+        permission-gated risk read model; the list is capped per product and
+        `risk_ids_truncated` says when the cap was hit.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: q
+          in: query
+          schema: { type: string }
+          description: Matches the product id or an observed asset name.
+        - name: endpoint_id
+          in: query
+          schema: { type: string }
+          description: Only products observed on this endpoint.
+      responses:
+        '200':
+          description: Page of product summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ProductSummary' }
+                  next_cursor: { type: [string, 'null'] }
+                  total: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /inventory/unattributed:
+    get:
+      operationId: listUnattributedAssets
+      summary: Components observed without an AI product owner
+      tags: [assets]
+      x-permission: assets:read
+      description: |
+        Distinct assets whose observations do not report an agent_product.
+        Paged by asset id; each item carries the most recently seen observation
+        source, so the console can list them without loading every endpoint.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Page of unattributed assets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/EndpointAsset' }
+                  next_cursor: { type: [string, 'null'] }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -777,6 +911,12 @@ paths:
       parameters:
         - $ref: '#/components/parameters/CursorParam'
         - $ref: '#/components/parameters/LimitParam'
+        - name: q
+          in: query
+          schema: { type: string }
+          description: >-
+            Matches the asset name and the AI product reported on the asset row
+            or on any of its endpoint observations.
         - name: asset_type
           in: query
           schema: { $ref: '#/components/schemas/AssetType' }
@@ -851,6 +991,11 @@ paths:
       summary: Get an asset with versions and relationships
       tags: [assets]
       x-permission: assets:read
+      description: |
+        `observations` embeds at most the 50 most recently seen endpoints
+        (ordered by `last_seen_at DESC, id DESC`). `observation_count` is the
+        full count; use `/assets/{assetID}/observations` to page through every
+        observation instead of assuming the embedded list is complete.
       responses:
         '200':
           description: Asset detail
@@ -858,6 +1003,44 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AssetDetail'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /assets/{assetID}/observations:
+    parameters:
+      - $ref: '#/components/parameters/AssetID'
+    get:
+      operationId: listAssetObservations
+      summary: Page through the endpoints observing one asset
+      tags: [assets]
+      x-permission: assets:read
+      description: |
+        Ordered by `last_seen_at DESC, id DESC` so the most recently seen
+        endpoints come first; `id` breaks ties. `cursor` is opaque and unreadable
+        values return 400 `invalid_cursor`. `total` is the number of
+        observations matching the filters, ignoring pagination.
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: q
+          in: query
+          schema: { type: string }
+          description: Matches the endpoint hostname or the observation source path.
+        - name: state
+          in: query
+          schema: { type: string, enum: [observed, removed] }
+        - name: agent_product
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Page of observations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetObservationList'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -996,6 +1179,13 @@ paths:
           schema: { type: string }
         - name: endpoint_id
           in: query
+          schema: { type: string }
+        - name: key
+          in: query
+          description: >-
+            Opaque key token from a list row; returns only that model identity,
+            used to restore a deep-linked detail drawer. Unreadable tokens are
+            rejected with 400.
           schema: { type: string }
         - name: approved
           in: query
@@ -1140,6 +1330,7 @@ paths:
         - { name: agent_product, in: query, schema: { type: string } }
         - { name: endpoint_id, in: query, schema: { type: string } }
         - { name: endpoint_hostname, in: query, schema: { type: string } }
+        - { name: asset_id, in: query, description: Return only this MCP Server, used to restore a deep-linked detail drawer., schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
       responses:
@@ -5949,6 +6140,114 @@ components:
           type: array
           items: { $ref: '#/components/schemas/Endpoint' }
         next_cursor: { type: [string, 'null'] }
+        total:
+          type: integer
+          description: Endpoints matching the filters, ignoring pagination.
+
+    EndpointAsset:
+      type: object
+      required: [asset_id, asset_type, name, source_scope, source_key, source_path, permission_state, state]
+      properties:
+        asset_id: { type: string }
+        asset_type: { type: string }
+        name: { type: string }
+        agent_product: { type: string }
+        source_scope: { type: string }
+        source_key: { type: string }
+        source_path: { type: string }
+        permission_state: { type: string }
+        state: { type: string }
+        version: { type: string }
+        content_hash: { type: string }
+        metadata:
+          type: object
+          additionalProperties: true
+        address_class:
+          allOf:
+            - $ref: '#/components/schemas/EndpointAddressClass'
+        model_identity: { type: string }
+
+    DiscoveryScope:
+      type: object
+      required: [agent_product, scope_key, kind, path, complete, asset_count, observed_at]
+      properties:
+        agent_product: { type: string }
+        scope_key: { type: string }
+        kind: { type: string, enum: [home, project] }
+        path: { type: string }
+        complete: { type: boolean }
+        asset_count: { type: integer }
+        reason: { type: string }
+        observed_at: { type: string, format: date-time }
+
+    EndpointInventorySummary:
+      type: object
+      required: [endpoint_id, assets, coverage, scopes]
+      properties:
+        endpoint_id: { type: string }
+        assets:
+          type: array
+          items: { $ref: '#/components/schemas/EndpointAsset' }
+        coverage:
+          type: array
+          items: { $ref: '#/components/schemas/EndpointAsset' }
+        scopes:
+          type: array
+          items: { $ref: '#/components/schemas/DiscoveryScope' }
+
+    InventoryStats:
+      type: object
+      description: Organization-level AI BOM counters for console overview tiles.
+      properties:
+        endpoints: { type: integer }
+        status_counts:
+          type: object
+          additionalProperties: { type: integer }
+        agent_products:
+          type: array
+          items: { type: string }
+        unattributed: { type: integer }
+        components:
+          type: object
+          description: Distinct identified assets per asset_type, excluding agents.
+          additionalProperties: { type: integer }
+        component_total: { type: integer }
+        model_total: { type: integer }
+        model_relay: { type: integer }
+        model_classes:
+          type: object
+          additionalProperties: { type: integer }
+
+    ProductSummary:
+      type: object
+      required: [agent_product]
+      properties:
+        agent_product: { type: string }
+        endpoint_count: { type: integer }
+        asset_count: { type: integer }
+        coverage_count: { type: integer }
+        versions:
+          type: array
+          items: { type: string }
+        components:
+          type: object
+          additionalProperties: { type: integer }
+        install_surfaces:
+          type: object
+          description: Identified agent assets per reported surface (cli, desktop, ...).
+          additionalProperties: { type: integer }
+        install_unreadable:
+          type: integer
+          description: Agent assets whose install evidence could not be read.
+        model_total: { type: integer }
+        model_relay: { type: integer }
+        model_classes:
+          type: object
+          additionalProperties: { type: integer }
+        risk_asset_ids:
+          type: array
+          items: { type: string }
+        risk_ids_truncated: { type: boolean }
 
     EndpointGroup:
       type: object
@@ -6211,7 +6510,13 @@ components:
               items: { $ref: '#/components/schemas/AssetRelationship' }
             observations:
               type: array
+              description: At most the 50 most recently seen endpoints.
               items: { $ref: '#/components/schemas/EndpointAssetObservation' }
+            observation_count:
+              type: integer
+              description: >-
+                Full observation count. Never infer the total from
+                `observations`, which is capped at 50.
 
     AssetList:
       type: object
@@ -6221,6 +6526,21 @@ components:
           type: array
           items: { $ref: '#/components/schemas/Asset' }
         next_cursor: { type: [string, 'null'] }
+        total:
+          type: integer
+          description: Assets matching the filters, ignoring pagination.
+
+    AssetObservationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/EndpointAssetObservation' }
+        next_cursor: { type: [string, 'null'] }
+        total:
+          type: integer
+          description: Observations matching the filters, ignoring pagination.
 
     AssetRiskLevel:
       type: string
