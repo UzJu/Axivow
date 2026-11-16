@@ -6,7 +6,7 @@
 
 - 32 个菜单页面全部可加载，初始请求无 5xx，页面标题与主体正常；此前发现的产品汇总 500 已单独修复。
 - 5 类详情路由全部可达并渲染（会话/终端 7 个 Tab、检测任务 4 个 Tab、策略详情、Skill 重定向）。
-- 发现 7 个问题：**2 个数据语义问题（1 高 1 中）、1 个交互效率问题（中）、2 个告警/展示问题（低）、2 个环境/数据说明项**。已修复 4 个并复测通过；其余记录为已知限制或建议。
+- 发现 7 个问题：**2 个数据语义问题（1 高 1 中）、1 个交互效率问题（中）、2 个告警/展示问题（低）、2 个环境/数据说明项**。已修复 5 个并复测通过；其余记录为已知限制或建议。
 
 ## 2. 问题与处理
 
@@ -15,8 +15,9 @@
 - **现象**：审批中心 4 条请求的过期时间已是“3 小时前 / 3 天前”，列表仍显示“待审批”，详情页仍给出审批入口；顶部统计“待审批请求 0 条”，与列表自相矛盾。后端在 `pending` 过期后不会自动迁移状态（统计口径已把这类请求计入 expired）。
 - **影响**：审批人误以为仍可处理，且无法从列表分辨真实待办。
 - **修复**：新增 `effectiveApprovalStatus(status, expiresAt)`，`pending` 且已过期时按 `expired` 展示；列表、详情标签与“不能再次审批”的判断统一使用该派生状态（`frontend/src/pages/approvals/service.ts`、`index.tsx`）。
-- **复测**：4 条全部显示“已过期”；详情标签为“已过期”，展示“该请求已处理（已过期），不能再次审批”，审批按钮消失。
-- **证据**：[审批列表](screenshots/runtime-approvals.jpg)、[过期详情](screenshots/interaction-approval-expired.jpg)。
+- **配套后端修复**：`GET /api/v1/approval-requests` 的 `status` 筛选改为按时间派生——`pending` 仅返回未过期，`expired` 返回已过期的 pending 行（`backend/internal/storage/postgres/approval.go`），避免前端显示“已过期”但筛选为空。
+- **复测**：4 条全部显示“已过期”；详情标签为“已过期”，展示“该请求已处理（已过期），不能再次审批”，审批按钮消失；接口 `all=4 / expired=4 / pending=0`，UI 选择“已过期”返回 4 行。
+- **证据**：[审批列表](screenshots/runtime-approvals.jpg)、[过期详情](screenshots/interaction-approval-expired.jpg)、[已过期筛选](screenshots/interaction-approvals-filter-expired.jpg)。
 
 ### P2（中）审批页 `useForm` 未连接 Form 的运行时告警
 
@@ -65,7 +66,7 @@
 
 | 页面 | 修复后复测 | 结果 |
 |---|---|---|
-| 审批中心（列表/详情） | 状态、按钮、提示文案 | 通过，0 console error |
+| 审批中心（列表/详情/筛选） | 状态、按钮、提示文案、已过期筛选 | 通过，0 console error；筛选返回 4 行 |
 | 终端资产（升级弹窗） | 版本下拉、搜索、取消 | 通过 |
 | AI Agent 资产（抽屉） | 版本列省略、滚动 | 通过 |
 | 其余 29 页 | 初始加载与错误扫描 | 无 5xx、无未处理 console error |

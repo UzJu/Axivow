@@ -53,10 +53,10 @@
 | 5 | `/inventory/mcp` | MCP 资产 | 搜索、使用明细抽屉 | `mcp.jpg` |
 | 6 | `/inventory/models` | AI 模型 | 搜索、详情抽屉 | `models.jpg` |
 | 7 | `/runtime/alerts` | 运行时告警 | 搜索、翻页、告警详情抽屉 | `runtime-alerts.jpg`、`interaction-alert-detail.jpg` |
-| 8 | `/runtime/sessions` | Agent 会话 | 搜索、进入终端会话 | `runtime-sessions.jpg` |
+| 8 | `/runtime/sessions` | Agent 会话 | 搜索、进入终端会话、会话详情 7 个 Tab | `runtime-sessions.jpg` |
 | 9 | `/runtime/data-events` | 敏感数据事件 | 搜索、翻页 | `runtime-data-events.jpg` |
 | 10 | `/runtime/observability` | 可观测性 | 翻页 | `runtime-observability.jpg` |
-| 11 | `/runtime/approvals` | 审批中心 | 搜索、详情抽屉（过期状态） | `runtime-approvals.jpg`、`interaction-approval-expired.jpg` |
+| 11 | `/runtime/approvals` | 审批中心 | 搜索、状态筛选（已过期）、详情抽屉（过期状态） | `runtime-approvals.jpg`、`interaction-approval-expired.jpg`、`interaction-approvals-filter-expired.jpg` |
 | 12 | `/runtime/actions` | 响应动作 | 详情抽屉（事件时间线） | `runtime-actions.jpg` |
 | 13 | `/detection/skills` | Skill 检测 | 搜索、进入检测任务详情 | `detection-skills.jpg` |
 | 14 | `/detection/mcp` | MCP 检测 | 搜索 | `detection-mcp.jpg` |
@@ -64,9 +64,9 @@
 | 16 | `/protection/runtime` | 运行时安全 | 4 个 Tab | `protection-runtime.jpg` |
 | 17 | `/protection/tool-grants` | 工具与数据授权 | 搜索、空态 | `protection-tool-grants.jpg` |
 | 18 | `/protection/delegations` | Agent 委派 | 搜索、空态 | `protection-delegations.jpg` |
-| 19 | `/protection/model-access` | 模型访问控制 | 搜索 | `protection-model-access.jpg` |
+| 19 | `/protection/model-access` | 模型访问控制 | 搜索、配置策略抽屉 | `protection-model-access.jpg` |
 | 20 | `/gateway/apps` | 应用与接入 | Tab（虚拟 Key / 透传接入） | `gateway-apps.jpg` |
-| 21 | `/gateway/routes` | 模型与路由 | 加载 | `gateway-routes.jpg` |
+| 21 | `/gateway/routes` | 模型与路由 | 编辑弹窗 | `gateway-routes.jpg` |
 | 22 | `/gateway/requests` | 请求记录 | 搜索、空态 | `gateway-requests.jpg` |
 | 23 | `/gateway/observability` | 可观测 | 搜索、空态 | `gateway-observability.jpg` |
 | 24 | `/gateway/usage` | 用量与健康 | 空态 | `gateway-usage.jpg` |
@@ -74,10 +74,10 @@
 | 26 | `/governance/deployments` | （别名） | 重定向 | `governance-deployments.jpg` |
 | 27 | `/governance/exceptions` | （别名） | 重定向 | `governance-exceptions.jpg` |
 | 28 | `/system/users` | 用户与角色 | 搜索、新建用户弹窗 | `system-users.jpg`、`interaction-user-create.jpg` |
-| 29 | `/system/roles` | 角色管理 | 加载、权限矩阵 | `system-roles.jpg` |
+| 29 | `/system/roles` | 角色管理 | 加载、角色卡片选择、权限矩阵 | `system-roles.jpg` |
 | 30 | `/system/settings` | 系统配置 | Tab（AI 模型/技能评估） | `system-settings.jpg` |
 | 31 | `/system/retention` | 数据与留存 | 规划中占位 | `system-retention.jpg` |
-| 32 | `/system/audit` | 审计日志 | 详情抽屉 | `system-audit.jpg` |
+| 32 | `/system/audit` | 审计日志 | 搜索、详情抽屉 | `system-audit.jpg` |
 
 详情路由：`/runtime/sessions/:id`（会话详情 7 个 Tab）、`/runtime/sessions/terminals/:endpointId`（终端会话 7 个 Tab）、`/detection/skills/tasks/:taskId`（检测报告/风险发现/结构/处置记录）、`/skills/:id`（重定向到对应检测任务）、`/governance/policies/:id`（策略 YAML、发布/回滚按钮）均已实际打开并截图（`session-detail`、`terminal-tab*`、`task-tab*`、`policy-detail`）。
 
