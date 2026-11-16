@@ -433,6 +433,7 @@ VM 复验：pf 父 anchor 现在包含 `anchor "yaml_out"`/`model_out` 两条引
   1. `userstate\<user>.json` 含 Mods bridge capability，原继承 `BUILTIN\Users` 读取权限。新增 `platform.SecureUserFile`（Windows 按 home 解析本机用户 SID，DACL 收紧为该用户 + SYSTEM + Administrators；非系统 Users 目录跳过），`bridgeipc.Write` 落盘后调用。VM 实测 `icacls` 只剩 `SYSTEM`、`Administrators`、`KYE8463\kye`。
   2. v1 单文件 `queue.log`（5.8GB、约 2000 万条）迁移在启动阶段重负载并阻塞停止，且 Windows 上重命名仍打开的源文件失败。修复：迁移只重写 `seq > last_acked` 的记录（已确认前缀只读帧头跳过记录体）；扫描改为 1MiB 窗口缓冲读，消除千万级 ReadAt 系统调用；`Options.Context` 贯穿迁移，取消时回滚并返回 `context.Canceled`；重命名前显式关闭源文件（Windows 必需）。VM 复验：同一 5.8GB 队列迁移 **1 秒**完成，`queue.log.v1`/`queue.meta.v1` 保留、新段只含未确认记录，RSS 21MB；停止耗时 7.9s（旧版本 20s 超时），重启后不再重复迁移。
 - 说明：VM 上旧配置仍指向 192.168.1.253，后端不可达，不影响 ACL/计划任务结论。
+- **已接受的残余风险（2026-11-16）**：`C:\ProgramData\Axivow` 根目录下的运行时事件文件（如 `agent-events.jsonl`）按 Windows 默认继承对 `BUILTIN\Users` 可读。产品决策为接受该行为：默认部署面向单用户/可信管理员端点；多用户生产端点需由组织自行收紧该目录 ACL 或改用受控目录。设备令牌与队列密钥已单独收紧，不受此项影响。
 
 ### 后端 gRPC TLS、Windows spool 锁与 hosts 层验证（2026-11-15 凌晨）
 
