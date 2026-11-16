@@ -335,7 +335,7 @@ type Counters struct {
 - systemd-resolved/NetworkManager 对 `/etc/resolv.conf` 的处理已完成 VM 验证（2026-11-14）：resolved 活跃时 drop-in 接管、resolved 停止且 resolv.conf 为符号链接时拒绝改写、普通文件时备份/改写/恢复，NetworkManager 未改写测试窗口内的 resolv.conf；hosts 托管块写入与撤销已在 macOS VM 验证为逐字节还原（2026-11-15），缓存刷新命令（`dscacheutil -flushcache`、`killall -HUP mDNSResponder`）已确认被调用（2026-11-16），解析器缓存的实际失效效果仍未单独测量。
 - 真实 Claude Code 的 Hook 超时与退出码语义已验证；Codex 已在 VM 完成信任与 PreToolUse deny 验证（2026-11-16，0.169 TUI 信任 + 0.166 exec 执行）；Cursor 真实会话仍缺账号/登录，未验证。
 - 后端 gRPC TLS 终端与 CA 轮换已在 VM 验证（2026-11-15）；keepalive `EnforcementPolicy` 已用原始 HTTP/2 PING 实测（2026-11-16，`too_many_pings`）。
-- 24h soak 的 100 用户合成事件率与资源占用目标，需在 VM 上实测后固化。
+- 24h soak 的 100 用户合成事件率与资源占用目标已在开发机实测并固化（2026-11-17 通过，见 §11）；生产规模容量参考见 Ubuntu VM 的 500 用户 × 20 ev/s 基线。
 
 ## 11. 实施结果（2026-11-14）
 
@@ -451,7 +451,7 @@ VM 复验：pf 父 anchor 现在包含 `anchor "yaml_out"`/`model_out` 两条引
 - **测量偏差（主要原因）**：soak 的 `sampleCollector` 把整段运行的 86,400 个 1s 样本全部留在被测进程内存里（样本结构约 144B，切片翻倍扩容后约 12–19MB），这段时间序列本身就计入 RSS，掩盖真实增长。已改为最多保留 20,000 个样本、超出后均匀抽稀（步长翻倍），`max_depth`/`max_bytes` 仍统计全部样本；新增 `heap_alloc/heap_inuse/heap_sys/stack_inuse/num_gc` 指标、`-memprofile` 周期 heap profile 与 `-freememory`（drain 后 GC+FreeOSMemory）用于以后判定。
 - **对照实验（修复采集器后的短跑）**：90 分钟同款混沌 +0.73%（290 万事件、41 次重连、峰值深度 15.7k）；20 分钟高频断连（18 次注入断连）+2.9%；25 分钟持续积压（18.75 分钟 ack_none、64 万条容量淘汰）+0.43%，RSS 在积压期间稳定在 ~49MB，FreeOSMemory 前后无变化。三项均通过。
 - **heap profile**：存活堆 10–17MB，主要是 Go 运行时、gRPC 缓冲池与 spool 段索引，没有随事件数增长的应用结构；goroutine/fd 全程不变。
-- 结论：没有发现探针侧的持续泄漏；首轮判据失败以 harness 自身样本保留为主。已用修复后的 harness 重启 24h soak（2026-11-16 00:47 开始，结果待补），判据阈值保持不变。
+- 结论：没有发现探针侧的持续泄漏；首轮判据失败以 harness 自身样本保留为主。修复后的 24h soak（2026-11-16 00:47 → 11-17 00:47）**通过**：46,433,835 条事件全部 ACK，未解释丢失 0、损坏/残尾/写失败 0，容量淘汰 11,679,716 条全部计入缺口，重连 639 次，峰值深度 15,694（16.8MB，上限 18.9MB），drain 成功；RSS 基线 59.6MB → 尾部 57.9MB（**-2.79%**），fd 14→14、goroutine 124→123、panic 0。与首轮 73.2MB 尾部对比，差异主要来自采样器自身保留的样本内存。判据阈值保持不变。
 
 ### keepalive 与 hosts 缓存刷新实测（2026-11-16）
 
