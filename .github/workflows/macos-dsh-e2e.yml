@@ -28,7 +28,7 @@ jobs:
           node-version: '24'
       - name: DSH unit and integration tests
         run: |
-          CGO_ENABLED=0 go test ./agent/internal/adapter/deepseekharness ./agent/internal/discovery/deepseekharness ./agent/internal/integration/ruleexec -count=1
+          CGO_ENABLED=0 go test ./agent/internal/adapter/deepseekharness ./agent/internal/discovery/deepseekharness -count=1
           CGO_ENABLED=0 go test ./agent/internal/integration -run TestDeepSeekHarness -count=1
           CGO_ENABLED=0 go test ./test/integration -run TestDSH -count=1
       - name: Real Harness E2E

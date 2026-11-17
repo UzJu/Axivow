@@ -260,7 +260,7 @@ describe('StructureView', () => {
         <StructureView assessmentId="run-1" onOpenFinding={vi.fn()} />
       </AntApp>,
     );
-    await expect.element(page.getByText('暂无可展示的结构数据')).toBeVisible();
+    await expect.element(page.getByText(/暂无可展示的结构数据/)).toBeVisible();
   });
 
   it('warns when the structure belongs to another content version', async () => {

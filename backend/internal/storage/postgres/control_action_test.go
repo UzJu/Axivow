@@ -278,7 +278,8 @@ func TestTransitionActionExpired(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
 	orgID := bootstrapControlActionOrg(ctx, t, store)
-	expiresAt := time.Now().Add(-time.Minute)
+	// timestamptz 只有微秒精度：先截断再比较，避免 ns 余数造成随机失败。
+	expiresAt := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
 	action, err := store.CreateAction(ctx, orgID, runtime.Action{
 		Type:           "uninstall",
 		TargetType:     "endpoint",

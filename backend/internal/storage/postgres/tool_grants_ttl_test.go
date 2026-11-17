@@ -53,7 +53,8 @@ func TestToolGrantTTLMigrationBackfill(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 
-	createdLongAgo := time.Now().Add(-48 * time.Hour).UTC()
+	// PostgreSQL timestamptz 只保留微秒；构造期望值时必须先截断，否则 ns 余数会造成 flaky 相等比较。
+	createdLongAgo := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Microsecond)
 	laterExpiry := createdLongAgo.Add(72 * time.Hour)
 	earlierExpiry := createdLongAgo.Add(10 * time.Minute)
 
