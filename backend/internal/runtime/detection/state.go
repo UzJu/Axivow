@@ -11,6 +11,9 @@ type StateClaim struct {
 	Text       string  `json:"text"`
 	EventID    string  `json:"event_id"`
 	Confidence float64 `json:"confidence,omitempty"`
+	// TextRedacted 表示该 claim 确实存在，但按正文外发策略没有携带文本。
+	// 读者不能把它当作空目标或已删除的目标。
+	TextRedacted bool `json:"text_redacted,omitempty"`
 }
 
 type StateEntities struct {
@@ -54,13 +57,22 @@ var constraintPattern = regexp.MustCompile(`(?i)(不要|不能|禁止|仅|只|�
 // DeriveState deterministically rebuilds state from canonical facts. It does
 // not call a model and does not infer evidence that is not in the events.
 func DeriveState(sessionID string, facts []Fact, flows []FlowSignal) SemanticState {
+	return DeriveStateWithVisibility(sessionID, facts, flows, true)
+}
+
+// DeriveStateWithVisibility 与 DeriveState 相同，但 allowText=false 时目标与
+// 约束只保留事件标识与 TextRedacted 标记，不复制提示摘录。调用方必须传入
+// 已按发送策略投影后的事实；该参数是二道保险，防止派生区再次成为正文通道。
+func DeriveStateWithVisibility(sessionID string, facts []Fact, flows []FlowSignal, allowText bool) SemanticState {
 	state := SemanticState{SessionID: sessionID, Rebuildable: true, BuiltFromEvents: len(facts)}
 	ids := make([]string, 0, len(facts))
 	for _, fact := range facts {
 		ids = append(ids, fact.ID)
 		if fact.Kind == FactPrompt {
 			text := strings.TrimSpace(fact.Data.Excerpt)
-			if text != "" {
+			if !allowText {
+				state.Goals = append(state.Goals, StateClaim{EventID: fact.RawEventID, Confidence: 0.3, TextRedacted: true})
+			} else if text != "" {
 				goal := StateClaim{Text: boundText(text, 400), EventID: fact.RawEventID, Confidence: 0.6}
 				state.Goals = append(state.Goals, goal)
 				if constraintPattern.MatchString(text) {
@@ -110,6 +122,12 @@ func DeriveState(sessionID string, facts []Fact, flows []FlowSignal) SemanticSta
 // quote aggregated input, Skill content or a tool result as evidence for a
 // finding, but not as user authority.
 func ApplyStateUpdate(state SemanticState, update StateUpdate, facts []Fact) SemanticState {
+	return ApplyStateUpdateWithVisibility(state, update, facts, true)
+}
+
+// ApplyStateUpdateWithVisibility 在正文不可发送时不接受模型提出的目标/约束：
+// 模型没有看到提示正文，任何这类 claim 都是无据的。风险假设仍可保留。
+func ApplyStateUpdateWithVisibility(state SemanticState, update StateUpdate, facts []Fact, allowPromptText bool) SemanticState {
 	events := map[string]bool{}
 	userEvents := map[string]bool{}
 	for _, fact := range facts {
@@ -134,8 +152,10 @@ func ApplyStateUpdate(state SemanticState, update StateUpdate, facts []Fact) Sem
 		}
 		return out
 	}
-	state.Goals = lastClaims(append(state.Goals, filter(update.Goals, true)...), 8)
-	state.Constraints = lastClaims(append(state.Constraints, filter(update.Constraints, true)...), 12)
+	if allowPromptText {
+		state.Goals = lastClaims(append(state.Goals, filter(update.Goals, true)...), 8)
+		state.Constraints = lastClaims(append(state.Constraints, filter(update.Constraints, true)...), 12)
+	}
 	for _, hypothesis := range update.OpenHypotheses {
 		accepted := make([]string, 0, len(hypothesis.Evidence))
 		for _, eventID := range hypothesis.Evidence {
