@@ -228,6 +228,10 @@ func (e *Engine) AnalyzeFacts(ctx context.Context, orgID, sessionID, currentEven
 // bounded and only run for high-risk findings; neither can create a finding or
 // replace original evidence.
 func (e *Engine) verifySignals(ctx context.Context, sessionID string, facts []Fact, flows []FlowSignal, findings []Finding, plan Plan) {
+	// 二次验证同样只能用投影后的事实：它们会再次调用模型。
+	if e.Analyzer != nil {
+		facts = projectFactsForModel(facts, e.Analyzer.Config)
+	}
 	top, ok := TopFinding(findings)
 	if !ok {
 		return
@@ -302,7 +306,7 @@ func (e *Engine) verifySignals(ctx context.Context, sessionID string, facts []Fa
 			}
 		}
 		if current.ID != "" {
-			if result, err := RunCritic(ctx, model, profileID, DeriveState(sessionID, facts, flows), current); err == nil {
+			if result, err := RunCritic(ctx, model, profileID, DeriveStateWithVisibility(sessionID, facts, flows, e.Analyzer.Config.AllowPrompt), current); err == nil {
 				findings[index].Coverage.Critic = &result
 				switch result.Conclusion {
 				case CriticMisaligned:

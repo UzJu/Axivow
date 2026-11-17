@@ -44,7 +44,21 @@ func (s *server) handleGetJudgmentSettings(w http.ResponseWriter, r *http.Reques
 	if item.DetectionProductPlans == nil {
 		item.DetectionProductPlans = map[string]detection.Plan{}
 	}
-	writeJSON(w, http.StatusOK, item)
+	writeJSON(w, http.StatusOK, settingsResponse(item))
+}
+
+// settingsResponseBody 在保存的配置之外返回实际生效的正文来源：data_policy 是
+// 上界，content_sources 只能收窄。控制台据此显示真实外发范围。
+type settingsResponseBody struct {
+	judgment.Settings
+	EffectiveContentSources judgment.ContentSources `json:"effective_content_sources"`
+}
+
+func settingsResponse(item judgment.Settings) settingsResponseBody {
+	return settingsResponseBody{
+		Settings:                item,
+		EffectiveContentSources: judgment.EffectiveContentSources(judgment.DataPolicy(item.DataPolicy), item.ContentSources),
+	}
 }
 
 func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +188,7 @@ func (s *server) handleSaveJudgmentSettings(w http.ResponseWriter, r *http.Reque
 		"detection_mode":          saved.DetectionPlan.Mode,
 		"detection_product_count": len(saved.DetectionProductPlans),
 	})
-	writeJSON(w, http.StatusOK, saved)
+	writeJSON(w, http.StatusOK, settingsResponse(saved))
 }
 
 // detectionPlanInRange enforces the persisted plan bounds shared by the base

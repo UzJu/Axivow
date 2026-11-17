@@ -69,7 +69,21 @@ func resolveToolPaths(style string, input map[string]any, cwd string) toolPathRe
 		// 路径原样使用：不做 TrimSpace。Unicode 空白可能是文件名的一部分，
 		// 去掉它会把一个已授权对象变成另一个对象。
 		target := value
-		if !isAbsolutePath(style, value) {
+		if style == pathStyleWindows {
+			switch classifyWindowsPath(value) {
+			case windowsPathAbsolute:
+				// 已带盘符或 UNC，直接解析。
+			case windowsPathRelative:
+				target = joinPath(style, base, value)
+			default:
+				// 根相对（\x、/x）、盘符相对（C:x）、设备命名空间：Helper 不按
+				// 这些形式解析，标为不支持，不能拼成 cwd 子路径冒充已解析。
+				result.State = pathResolutionUnresolved
+				result.Reason = "path_form_unsupported"
+				result.Paths = nil
+				return result
+			}
+		} else if !isAbsolutePath(style, value) {
 			target = joinPath(style, base, value)
 		}
 		physical, ok := resolvePhysicalPath(style, target)
@@ -120,10 +134,58 @@ func isAbsolutePath(style, path string) bool {
 		return false
 	}
 	if style == pathStyleWindows {
-		normalized := strings.ReplaceAll(path, "/", `\`)
-		return hasWindowsVolume(normalized)
+		return classifyWindowsPath(path) == windowsPathAbsolute
 	}
 	return strings.HasPrefix(path, "/")
+}
+
+// windowsPathForm 是 Windows 路径的形式分类。
+type windowsPathForm int
+
+const (
+	// windowsPathUnsupported：根相对（\x、/x）、盘符相对（C:x）、设备命名
+	// 空间（\\?\、\\.\）、NUL/通配等无法按 cwd 语义安全解析的形式。
+	windowsPathUnsupported windowsPathForm = iota
+	// windowsPathAbsolute：盘符绝对（C:\x）或 UNC（\\server\share\x）。
+	windowsPathAbsolute
+	// windowsPathRelative：普通相对路径（含 .\、..\）。
+	windowsPathRelative
+)
+
+// classifyWindowsPath 只按 Windows 原生形式分类，不做任何规范化。
+//
+// 关键点：`\outside.txt` 相对当前盘根，不是 cwd；`C:foo` 是盘符相对。两者
+// 都不能拼到 cwd 上，否则授权身份与工具实际访问对象不一致（审计 A05）。
+func classifyWindowsPath(path string) windowsPathForm {
+	if path == "" || strings.ContainsRune(path, 0) || strings.ContainsAny(path, "*?[") {
+		return windowsPathUnsupported
+	}
+	normalized := strings.ReplaceAll(path, "/", `\`)
+	if strings.HasPrefix(normalized, `\\?\`) || strings.HasPrefix(normalized, `\\.\`) {
+		return windowsPathUnsupported
+	}
+	if hasWindowsDeviceName(normalized) {
+		return windowsPathUnsupported
+	}
+	// UNC 绝对路径：\\server\share
+	if strings.HasPrefix(normalized, `\\`) {
+		if hasWindowsVolume(normalized) {
+			return windowsPathAbsolute
+		}
+		return windowsPathUnsupported
+	}
+	// 单反斜线开头是根相对路径（相对当前盘根）。
+	if strings.HasPrefix(normalized, `\`) {
+		return windowsPathUnsupported
+	}
+	if len(normalized) >= 2 && isASCIIAlpha(normalized[0]) && normalized[1] == ':' {
+		if len(normalized) >= 3 && normalized[2] == '\\' {
+			return windowsPathAbsolute
+		}
+		// C:foo 是盘符相对，取决于该盘的当前目录。
+		return windowsPathUnsupported
+	}
+	return windowsPathRelative
 }
 
 func hasWindowsVolume(path string) bool {
@@ -177,8 +239,15 @@ func resolvePhysicalPath(style, path string) (string, bool) {
 		}
 		path = normalized
 	}
-	if style == pathStylePosix && !strings.HasPrefix(path, "/") {
-		return "", false
+	if style == pathStylePosix {
+		// 双斜线开头在 POSIX 是“实现定义”形式，不去空格折成 /x：两种表示
+		// 不能合并成同一个授权对象。
+		if strings.HasPrefix(path, "//") {
+			return "", false
+		}
+		if !strings.HasPrefix(path, "/") {
+			return "", false
+		}
 	}
 	volume := filepath.VolumeName(path)
 	rest := strings.TrimPrefix(path, volume)

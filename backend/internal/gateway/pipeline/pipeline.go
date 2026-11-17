@@ -251,6 +251,20 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		inspectStart := time.Now()
 		fields, err := extractor.ExtractRequest(prefix)
 		if err != nil {
+			// 无法完整检查与结构解析失败是两件事：前者说明请求合法但存在
+			// 读不到正文的位置，强制模式下必须拒绝，不能当成“没有敏感文本”。
+			if errors.Is(err, protocol.ErrIncompleteInspection) {
+				rec.AddSpan("inspect", time.Since(inspectStart), "incomplete_inspection")
+				rec.AddSpan("request_coverage", time.Since(inspectStart), "incomplete_inspection")
+				if enforceRequest {
+					writeError(sw, http.StatusBadRequest, "incomplete_inspection")
+					i.record(r, audit.Event{Decision: "deny", Action: "incomplete_inspection", AppID: appID, Model: rec.Model()}, start, http.StatusBadRequest)
+					return
+				}
+				forward()
+				i.record(r, audit.Event{Decision: "allow", Action: "incomplete_inspection", AppID: appID, Model: rec.Model()}, start, sw.status)
+				return
+			}
 			rec.AddSpan("inspect", time.Since(inspectStart), "parse_failed")
 			rec.AddSpan("request_coverage", time.Since(inspectStart), "parse_failed")
 			if enforceRequest {
