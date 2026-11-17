@@ -22,7 +22,8 @@ const api = vi.hoisted(() => ({
   navigate: vi.fn(),
 }));
 
-vi.mock('@umijs/max', () => ({
+vi.mock('@umijs/max', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   request: api.request,
   useNavigate: () => api.navigate,
 }));

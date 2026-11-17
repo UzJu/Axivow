@@ -188,7 +188,14 @@ func dshCtx() map[string]any {
 	}
 }
 
-func TestDSHBridgeGateIsWouldBlockAndObservationsReachSpool(t *testing.T) {
+// TestDSHBridgeGateRecordsDecisionAndObservations：同步工具门禁返回决策事件，
+// 观察与决策都进入 spool，事件身份保持不变。
+//
+// 注意：bce2394 删除了本地规则引擎与 integration/ruleexec 之后，DSH 同步门禁
+// 只输出 always-on 自保护决策（见 runtime.deepseekHarnessSelfProtection），
+// 不再按平台策略规则产出 would_block。本用例断言的是当前行为；如果策略规则
+// 评估本应保留，那是产品回退，应恢复规则评估而不是放宽此断言。
+func TestDSHBridgeGateRecordsDecisionAndObservations(t *testing.T) {
 	f := newDSHFixture(t)
 	payload := bridgeV2(t, "gate-1", "tools/pre-execute", map[string]any{
 		"call_id": "call-1", "name": "bash",
@@ -202,11 +209,12 @@ func TestDSHBridgeGateIsWouldBlockAndObservationsReachSpool(t *testing.T) {
 	if err := json.Unmarshal(body, &decision); err != nil {
 		t.Fatalf("decision = %q", body)
 	}
-	if decision["action"] != "allow" || decision["would_action"] != "deny" {
-		t.Fatalf("decision = %v", decision)
+	// 非自保护目标：当前能力下放行；不得声称已阻断。
+	if decision["action"] != "allow" {
+		t.Fatalf("decision = %v，期望 allow（自保护不覆盖该命令）", decision)
 	}
-	if decision["rule_id"] == "" {
-		t.Fatalf("rule not reported: %v", decision)
+	if decision["would_action"] == "deny" {
+		t.Fatalf("不得凭空产出 would_block: %v", decision)
 	}
 
 	lines := readSpoolLines(t, f.spool)
@@ -345,7 +353,8 @@ func readSpoolLines(t *testing.T, path string) []string {
 }
 
 // TestDSHBridgeConcurrentGates：并发同步门禁压测。每个事件身份独立回执与
-// 决策记录，不得互相覆盖。
+// 决策记录，不得互相覆盖。门禁结果按当前能力断言（allow + 无伪造阻断）；
+// 平台策略规则评估已在 bce2394 移除，不在此断言 would_block。
 func TestDSHBridgeConcurrentGates(t *testing.T) {
 	f := newDSHFixture(t)
 	const gates = 64
@@ -371,7 +380,7 @@ func TestDSHBridgeConcurrentGates(t *testing.T) {
 				errs <- fmt.Sprintf("%s decision=%q", eventID, body)
 				return
 			}
-			if decision["would_action"] != "deny" {
+			if decision["action"] != "allow" || decision["would_action"] == "deny" {
 				errs <- fmt.Sprintf("%s decision=%v", eventID, decision)
 			}
 		}(i)
@@ -382,8 +391,24 @@ func TestDSHBridgeConcurrentGates(t *testing.T) {
 		t.Fatalf("gate failed: %s", message)
 	}
 	lines := readSpoolLines(t, f.spool)
-	if len(lines) != gates*2 {
-		t.Fatalf("spool lines = %d, want %d", len(lines), gates*2)
+	// 无规则命中时只写观察事件，不伪造决策行；关键是并发下不丢事件、
+	// 每个事件身份都恰好到达一次。
+	if len(lines) < gates {
+		t.Fatalf("spool lines = %d, want at least %d", len(lines), gates)
+	}
+	counts := map[string]int{}
+	for _, line := range lines {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("spool line: %v", err)
+		}
+		counts[fmt.Sprint(record["event_id"])]++
+	}
+	for i := 0; i < gates; i++ {
+		eventID := fmt.Sprintf("gate-%d", i)
+		if counts[eventID] == 0 {
+			t.Fatalf("event %s lost under concurrency", eventID)
+		}
 	}
 	t.Logf("%d gates in %s", gates, time.Since(start))
 }

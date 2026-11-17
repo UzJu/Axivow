@@ -291,8 +291,13 @@ test("a denial with no call identity is returned directly, not dropped", async (
 test("a retried envelope keeps the same event id and schema", async () => {
   const plugin = await loadPlugin({});
   const ctx = { session_id: "session-1", agent_id: "agent-1", cwd: "/w" };
+  // 信封带 received_at_ms=Date.now()；两次调用之间跨毫秒会让整串比较随机失败。
+  // 冻结时钟，验证的是「重投递复用同一信封」，不是「两次调用时间戳相同」。
+  const realNow = Date.now;
+  Date.now = () => 1794931120379;
   const first = plugin.buildBridgeEnvelope("tool/call", { callId: "call-1" }, ctx, "evt-1");
   const retry = plugin.buildBridgeEnvelope("tool/call", { callId: "call-1" }, ctx, "evt-1");
+  Date.now = realNow;
   assert.equal(first.text, retry.text, "a retry must reuse the original envelope");
   const parsed = JSON.parse(first.text);
   assert.equal(parsed.schema, "axivow.deepseek-harness.bridge/v2");
