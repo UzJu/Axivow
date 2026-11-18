@@ -1,0 +1,25 @@
+{
+  "produced": 46433835,
+  "delivered_estimate": 34754119,
+  "capacity_dropped": 11679716,
+  "coverage_percent": 74.8465,
+  "unexplained": 0,
+  "average_events_per_second": 537.42,
+  "sampling": {
+    "collection_interval_seconds": 1,
+    "stored_samples": 10800,
+    "effective_interval_seconds": 8.0,
+    "collector_cap": 20000
+  },
+  "steady_state_rss_mb": {
+    "p50": 57.69,
+    "p95": 59.66,
+    "p99": 60.06,
+    "max": 60.11
+  },
+  "post_warmup_hourly_median_trend": {
+    "slope_mb_per_hour": -0.224,
+    "r_squared": 0.601,
+    "hours_used": 18
+  }
+}
