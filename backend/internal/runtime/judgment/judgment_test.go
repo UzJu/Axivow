@@ -1425,6 +1425,8 @@ func TestEvaluateSemanticFastPassReturnsFinding(t *testing.T) {
 	runner := &Runner{
 		Models: func() (Model, error) { return model, nil },
 		Config: Config{ProfileID: "p", MinConfidence: 0.5, SyncEnabled: true,
+			DataPolicy:               DataPolicyRedactedExcerpt,
+			ContentSources:           DefaultContentSources(),
 			SemanticDetectionEnabled: true, DetectionPlan: detection.DefaultPlan()},
 		Now: func() time.Time { return time.Now().UTC() },
 	}

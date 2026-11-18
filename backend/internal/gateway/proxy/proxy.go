@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/gateway/config"
+	"github.com/UzJu/Axivow/backend/internal/gateway/protocol"
 	"github.com/UzJu/Axivow/backend/internal/gateway/routing"
 	"github.com/UzJu/Axivow/backend/internal/gateway/trace"
 )
@@ -24,6 +25,16 @@ import (
 type targetKey struct{}
 type routeKey struct{}
 type credentialKey struct{}
+
+// inboundRequest keeps the client-facing host/path, which the outbound URL in
+// ModifyResponse no longer preserves once Rewrite applies a provider BaseURL
+// path. Protocol checks on responses must use these values.
+type inboundRequest struct {
+	host string
+	path string
+}
+
+type inboundRequestKey struct{}
 
 var (
 	errBlockedResponse = errors.New("response blocked by policy")
@@ -179,6 +190,34 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 					resp.Body = body
 				}
 			}
+			// Record coverage gaps for responses the Gateway had to forward
+			// without inspection. Markers never change the body or status: the
+			// response is still delivered, but its trace states that the active
+			// response rules were not applied to it.
+			if rec, ok := trace.RecorderFromContext(resp.Request.Context()); ok {
+				inbound, _ := resp.Request.Context().Value(inboundRequestKey{}).(inboundRequest)
+				contentType := resp.Header.Get("Content-Type")
+				encoded := resp.Header.Get("Content-Encoding") != ""
+				isJSON := strings.HasPrefix(contentType, "application/json")
+				isSSE := strings.HasPrefix(contentType, "text/event-stream")
+				// Responses events carry no choices/delta envelope, so the inline
+				// stream inspector leaves them untouched. Mark the stream as
+				// uninspected regardless of whether SSE wrapping is configured;
+				// this is a protocol-level gap, like streamed tool arguments.
+				if !encoded && isSSE && (protocol.Responses{}).Match(inbound.host, inbound.path) {
+					rec.MarkResponsesStreamGap()
+				}
+				// Other non-JSON, non-SSE bodies cannot be parsed by the JSON
+				// inspector and are forwarded unchanged. Only report a gap when
+				// response rules were actually active at request time. HEAD and
+				// 204/304 responses carry no inspectable body, so marking them
+				// would pollute coverage data without protecting anything.
+				if !encoded && !isJSON && !isSSE && rec.ResponseRulesActive() &&
+					resp.Request.Method != http.MethodHead &&
+					resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified {
+					rec.MarkResponseContentTypeGap()
+				}
+			}
 			return nil
 		},
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -249,6 +288,7 @@ func HandlerWithOptions(router Matcher, resolve func(string) (*url.URL, bool), t
 		}
 		ctx := context.WithValue(r.Context(), routeKey{}, route)
 		ctx = context.WithValue(ctx, targetKey{}, target)
+		ctx = context.WithValue(ctx, inboundRequestKey{}, inboundRequest{host: r.Host, path: r.URL.Path})
 		if opts.Credential != nil && route.EffectiveAuthMode() != routing.AuthModePassthrough {
 			header, value, err := opts.Credential(r.Context(), route.Provider)
 			if err != nil {

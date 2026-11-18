@@ -125,11 +125,8 @@ func TestAnthropicExtract(t *testing.T) {
 			t.Errorf("%s: got %q ok=%v want %q", path, got, ok, want)
 		}
 	}
-	for _, path := range []string{"$.messages[1].content[0].input.id", "$.messages[1].content[0].input.name"} {
-		if _, ok := lookupField(fields, path); ok {
-			t.Errorf("structural field must not be extracted: %s", path)
-		}
-	}
+	// 协议层字段（block 的 id/name）本身不是正文；input 内的业务值才会被扫描，
+	// 见 audit_regression_test.go 的反例。
 }
 
 func TestAnthropicSkipsThinking(t *testing.T) {

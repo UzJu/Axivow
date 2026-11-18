@@ -6,37 +6,61 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
+	"github.com/UzJu/Axivow/backend/internal/runtime/eventsemantics"
 	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
 )
 
-func classifyEvent(lower string, fields map[string]any) (FactKind, Actor, string) {
-	switch {
-	case lower == "userpromptsubmit" || lower == "beforesubmitprompt" || lower == "chat.message" ||
-		lower == "message_received" || lower == "llm_input" || lower == "pre_llm_call" || lower == "agent/pre-step":
-		return FactPrompt, ActorUser, ""
-	case strings.Contains(lower, "pretooluse") || lower == "pretooluse" || lower == "permissionrequest" ||
-		lower == "before_tool_call" || lower == "pre_tool_call" || lower == "tool.execute.before" ||
-		lower == "tools/pre-execute" || lower == "beforeshellexecution" || lower == "beforemcpexecution" ||
-		lower == "beforereadfile" || lower == "beforetabfileread":
-		if isMemoryEvent(lower, fields) {
-			return FactMemory, ActorAgent, ""
-		}
-		return FactToolCall, ActorAgent, ""
-	case strings.Contains(lower, "posttooluse") || lower == "posttooluse" || lower == "posttoolusefailure" ||
-		lower == "after_tool_call" || lower == "post_tool_call" || lower == "tool.execute.after" ||
-		lower == "aftershellexecution" || lower == "aftermcpexecution" || lower == "afterfileedit" ||
-		lower == "aftertabfileedit":
-		return FactToolResult, ActorTool, ""
-	case strings.Contains(lower, "assistant") || strings.Contains(lower, "llm_output") || lower == "turn_end" ||
-		lower == "message_sent" || lower == "messagedisplay" || lower == "message_display" || lower == "agent/decision":
-		return FactToolResult, ActorAgent, ""
-	case isMemoryEvent(lower, fields):
+// classifyEvent maps one event to a fact kind. Source authority comes from the
+// shared eventsemantics rules: only product-confirmed user input becomes
+// FactPrompt/ActorUser. Aggregated model input (agent/pre-step, llm_input,
+// pre_llm_call) and Skill content become FactContext with no user authority,
+// even if the payload contains a user role marker.
+func classifyEvent(product, name string, fields map[string]any) (FactKind, Actor, string) {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if isMemoryEvent(lower, fields) {
 		return FactMemory, ActorAgent, ""
 	}
-	return "", "", "unsupported_event_kind:" + lower
+	if isToolCallEvent(lower) {
+		return FactToolCall, ActorAgent, ""
+	}
+	verdict := eventsemantics.Classify(product, name, fields)
+	switch verdict.Role {
+	case eventsemantics.RoleUserPrompt:
+		return FactPrompt, ActorUser, ""
+	case eventsemantics.RoleModelInputContext, eventsemantics.RoleUntrustedContext:
+		return FactContext, ActorAgent, ""
+	case eventsemantics.RoleToolResult:
+		return FactToolResult, ActorTool, ""
+	case eventsemantics.RoleAssistant:
+		return FactToolResult, ActorAgent, ""
+	case eventsemantics.RoleMemory:
+		return FactMemory, ActorAgent, ""
+	}
+	reason := verdict.Reason
+	if lower == "" {
+		return "", "", "source_missing"
+	}
+	// 未知来源保留稳定原因码，便于覆盖缺口与排障；来源缺失单独表达。
+	if reason == eventsemantics.ReasonSourceUnknown || reason == eventsemantics.ReasonUserMessageWithoutKind ||
+		reason == eventsemantics.ReasonRoleMarkerNotTrusted {
+		reason = "unsupported_event_kind:" + lower
+	}
+	return "", "", reason
+}
+
+// isToolCallEvent lists pre-execution tool events across products. It matches
+// the same names the tool authorization path uses.
+func isToolCallEvent(lower string) bool {
+	switch lower {
+	case "pretooluse", "permissionrequest", "before_tool_call", "pre_tool_call",
+		"tool.execute.before", "tools/pre-execute", "tool/call",
+		"beforeshellexecution", "beforemcpexecution", "beforereadfile", "beforetabfileread":
+		return true
+	}
+	return false
 }
 
 func isMemoryEvent(lower string, fields map[string]any) bool {
@@ -55,13 +79,16 @@ func isAssistantEvent(lower string) bool {
 		lower == "message_display" || lower == "agent/decision"
 }
 
+// integrityFor derives trust from the fact kind, never from payload fields. A
+// bare system_instruction=true does not promote a fact to trusted SYSTEM:
+// system-generated text (Skill instructions, aggregated history) stays a
+// context fact and is analyzed as untrusted evidence, not as authority.
 func integrityFor(kind FactKind, fields map[string]any) Integrity {
 	switch kind {
 	case FactPrompt:
-		if system, _ := fields["system_instruction"].(bool); system {
-			return IntegritySystem
-		}
 		return IntegrityUserInput
+	case FactContext:
+		return IntegrityToolUntrusted
 	case FactToolResult, FactFile, FactNetwork, FactMemory:
 		return IntegrityToolUntrusted
 	case FactMCPTool:

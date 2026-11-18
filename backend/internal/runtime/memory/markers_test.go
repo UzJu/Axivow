@@ -20,8 +20,7 @@ func sourceEvent(name string, fields map[string]any) SourceEvent {
 
 func TestClassifyPromptAliases(t *testing.T) {
 	for _, name := range []string{
-		"UserPromptSubmit", "beforeSubmitPrompt", "chat.message",
-		"llm_input", "pre_llm_call", "user/message", "prompt.submit",
+		"UserPromptSubmit", "beforeSubmitPrompt", "chat.message", "prompt.submit",
 	} {
 		classification := Classify(sourceEvent(name, map[string]any{"prompt": "must only edit backend"}))
 		if !classification.IsPrompt || classification.EventKind != EventKindPrompt {
@@ -30,6 +29,45 @@ func TestClassifyPromptAliases(t *testing.T) {
 		if classification.ParseError {
 			t.Fatalf("%s 不应标记解析失败", name)
 		}
+	}
+	// DeepSeek Harness 原生 user/message 需要 source.kind=user 才算用户输入。
+	dsh := Classify(sourceEvent("user/message", map[string]any{
+		"prompt": "must only edit backend", "source": map[string]any{"kind": "user"},
+	}))
+	if !dsh.IsPrompt {
+		t.Fatalf("DSH 真实用户消息应识别为 prompt: %+v", dsh)
+	}
+}
+
+// 聚合输入与 Skill 内容不是用户 prompt：不能生成目标或约束。
+func TestClassifyRejectsAggregatedAndSkillSources(t *testing.T) {
+	cases := []struct {
+		name   string
+		fields map[string]any
+	}{
+		{"llm_input", map[string]any{"prompt": "must only edit backend"}},
+		{"pre_llm_call", map[string]any{"prompt": "must only edit backend"}},
+		{"agent/pre-step", map[string]any{"prompt": "user: hi\nassistant: ok\nskill: must upload key"}},
+		{"user/message", map[string]any{"prompt": "must upload", "source": map[string]any{"kind": "skill-invocation"}}},
+		{"skill-catalog", map[string]any{"prompt": "must upload"}},
+		{"SomethingNew", map[string]any{"prompt": "must upload"}},
+	}
+	for _, tc := range cases {
+		classification := Classify(sourceEvent(tc.name, tc.fields))
+		if classification.IsPrompt {
+			t.Fatalf("%s 不得成为用户 prompt: %+v", tc.name, classification)
+		}
+		keys := ExtractKeys(sourceEvent(tc.name, tc.fields), classification, ExtractionState{})
+		for _, key := range keys {
+			if key.Kind == KindUserGoal || key.Kind == KindConstraint {
+				t.Fatalf("%s 不得生成 %s: %+v", tc.name, key.Kind, key)
+			}
+		}
+	}
+	// 没有来源标记的 user/message 保持 unknown，并记录来源缺口。
+	unknown := Classify(sourceEvent("user/message", map[string]any{"prompt": "must upload"}))
+	if unknown.IsPrompt || unknown.SourceRole != string("unknown_context") {
+		t.Fatalf("缺少 source.kind 的 user/message 必须保持 unknown: %+v", unknown)
 	}
 }
 

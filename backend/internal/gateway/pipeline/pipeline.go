@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -123,6 +124,16 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		forward := func() { next.ServeHTTP(sw, r) }
 
 		compiled := i.compiled.Load()
+		// Expose the runtime response-rule state to the proxy through the
+		// per-request Recorder; ModifyResponse only sees Options and cannot
+		// query the inspector.
+		rec.SetResponseRulesActive(compiled != nil && compiled.HasResponseRules("response"))
+		// enforceRequest marks requests with active request-direction rules that
+		// must not be forwarded when they cannot be inspected. HasRedaction
+		// already covers block rules (both modify the payload), so it is the
+		// single predicate. Observe mode never enforces (the decision is
+		// forwarded as would-block), matching Compiled.Evaluate.
+		enforceRequest := compiled != nil && i.mode != "observe" && compiled.HasRedaction("request")
 		// Any response rule enables the deferred end-of-response scan. Redact and
 		// block rules still inspect/rewrite each stream event in the SSE
 		// rewriters; the accumulated text is scanned exactly once after the
@@ -153,7 +164,11 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 						// exceeds the inspect limit cannot be parsed reliably.
 						limit = i.maxInspect + 1
 					}
-					prefix, _ := io.ReadAll(io.LimitReader(r.Body, limit))
+					prefix, err := io.ReadAll(io.LimitReader(r.Body, limit))
+					if err != nil {
+						i.rejectUnreadableBody(sw, r, appID, start, err, rec)
+						return
+					}
 					r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(prefix), r.Body))
 					bodyPrefix = prefix
 					if forced && int64(len(prefix)) > i.maxInspect {
@@ -200,8 +215,9 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		}
 		prefix, err := io.ReadAll(io.LimitReader(r.Body, i.maxInspect+1))
 		if err != nil {
-			forward()
-			i.record(r, audit.Event{Decision: "allow", Action: "read_body_failed", AppID: appID}, start, sw.status)
+			// An unreadable (truncated, timed-out or oversized) body cannot be
+			// inspected; forwarding it would silently skip request DLP.
+			i.rejectUnreadableBody(sw, r, appID, start, err, rec)
 			return
 		}
 		if int64(len(prefix)) > i.maxInspect {
@@ -226,6 +242,12 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 
 		extractor, ok := i.registry.For(r.Host, r.URL.Path)
 		if !ok {
+			rec.AddSpan("request_coverage", time.Since(start), "no_protocol_match")
+			if enforceRequest {
+				writeError(sw, http.StatusUnsupportedMediaType, "no_protocol_match")
+				i.record(r, audit.Event{Decision: "deny", Action: "no_protocol_match", AppID: appID, Model: rec.Model()}, start, http.StatusUnsupportedMediaType)
+				return
+			}
 			forward()
 			i.record(r, audit.Event{Decision: "allow", Action: "no_protocol_match", AppID: appID, Model: rec.Model()}, start, sw.status)
 			return
@@ -233,7 +255,27 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		inspectStart := time.Now()
 		fields, err := extractor.ExtractRequest(prefix)
 		if err != nil {
+			// 无法完整检查与结构解析失败是两件事：前者说明请求合法但存在
+			// 读不到正文的位置，强制模式下必须拒绝，不能当成“没有敏感文本”。
+			if errors.Is(err, protocol.ErrIncompleteInspection) {
+				rec.AddSpan("inspect", time.Since(inspectStart), "incomplete_inspection")
+				rec.AddSpan("request_coverage", time.Since(inspectStart), "incomplete_inspection")
+				if enforceRequest {
+					writeError(sw, http.StatusBadRequest, "incomplete_inspection")
+					i.record(r, audit.Event{Decision: "deny", Action: "incomplete_inspection", AppID: appID, Model: rec.Model()}, start, http.StatusBadRequest)
+					return
+				}
+				forward()
+				i.record(r, audit.Event{Decision: "allow", Action: "incomplete_inspection", AppID: appID, Model: rec.Model()}, start, sw.status)
+				return
+			}
 			rec.AddSpan("inspect", time.Since(inspectStart), "parse_failed")
+			rec.AddSpan("request_coverage", time.Since(inspectStart), "parse_failed")
+			if enforceRequest {
+				writeError(sw, http.StatusBadRequest, "parse_failed")
+				i.record(r, audit.Event{Decision: "deny", Action: "parse_failed", AppID: appID, Model: rec.Model()}, start, http.StatusBadRequest)
+				return
+			}
 			forward()
 			i.record(r, audit.Event{Decision: "allow", Action: "parse_failed", AppID: appID}, start, sw.status)
 			return
@@ -281,12 +323,14 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 			out, err := i.applyReplacements(prefix, d.Redactions)
 			if err != nil {
 				i.log.Error("gateway redaction failed", "error", err)
-				forward()
+				// The redaction decision was already made, so forwarding the raw
+				// body would leak exactly what the rules required to mask.
+				writeError(sw, http.StatusInternalServerError, "redact_failed")
 				i.record(r, audit.Event{
-					Decision: "allow", Action: "redact_failed",
+					Decision: "deny", Action: "redact_failed",
 					Protocol: extractor.Name(), AppID: appID, Model: rec.Model(),
 					Findings: ev.Findings,
-				}, start, sw.status)
+				}, start, http.StatusInternalServerError)
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(out))
@@ -303,6 +347,21 @@ func (i *Inspector) Middleware(next http.Handler) http.Handler {
 		forward()
 		i.record(r, ev, start, sw.status)
 	})
+}
+
+// rejectUnreadableBody fails a request whose body could not be read. A body
+// cut off by http.MaxBytesReader maps to 413/body_too_large; any other read
+// error maps to 400/read_body_failed. The request is never forwarded: an
+// uninspected body would bypass the active request rules.
+func (i *Inspector) rejectUnreadableBody(sw *statusWriter, r *http.Request, appID string, start time.Time, err error, rec *trace.Recorder) {
+	status, code := http.StatusBadRequest, "read_body_failed"
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		status, code = http.StatusRequestEntityTooLarge, "body_too_large"
+	}
+	rec.AddSpan("request_coverage", time.Since(start), code)
+	writeError(sw, status, code)
+	i.record(r, audit.Event{Decision: "deny", Action: code, AppID: appID, Model: rec.Model()}, start, status)
 }
 
 // statusWriter captures the response status without hiding Flusher or

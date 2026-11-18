@@ -245,21 +245,7 @@ func (r *Runner) evaluateDetection(ctx context.Context, job Job, alert runtime.A
 	if err != nil {
 		return Judgment{}, err
 	}
-	analyzerConfig := detection.DefaultAnalyzerConfig()
-	analyzerConfig.ProfileID = r.Config.ProfileID
-	if r.Config.DataPolicy != DataPolicyRedactedExcerpt {
-		analyzerConfig.AllowPrompt = false
-		analyzerConfig.AllowToolInput = false
-		analyzerConfig.AllowToolResult = false
-	}
-	if r.Config.ContentSources != (ContentSources{}) {
-		analyzerConfig.AllowPrompt = r.Config.ContentSources.UserPrompt == "bounded"
-		analyzerConfig.AllowToolInput = r.Config.ContentSources.ToolInput == "bounded"
-		analyzerConfig.AllowToolResult = r.Config.ContentSources.ToolResult == "bounded"
-	}
-	if r.Config.MaxInputTokens > 0 {
-		analyzerConfig.MaxInputTokens = r.Config.MaxInputTokens
-	}
+	analyzerConfig := analyzerConfigForPolicy(r.Config.DataPolicy, r.Config.ContentSources, r.Config.MaxInputTokens, r.Config.ProfileID)
 	var embedder detection.Embedder
 	if plan.EmbeddingProfile != "" && r.EmbeddingSource != nil {
 		embedder = detectionEmbedderAdapter{source: r.EmbeddingSource, profileID: plan.EmbeddingProfile}
@@ -517,18 +503,7 @@ func (r *Runner) EvaluateSemantic(ctx context.Context, alert runtime.Alert, even
 		EndpointID:   alert.Scope.EndpointID,
 	}, nativeSessionID)
 	plan := r.PlanForProduct(alert.Scope.AgentProduct)
-	analyzerConfig := detection.DefaultAnalyzerConfig()
-	analyzerConfig.ProfileID = r.Config.ProfileID
-	if r.Config.DataPolicy != DataPolicyRedactedExcerpt {
-		analyzerConfig.AllowPrompt = false
-		analyzerConfig.AllowToolInput = false
-		analyzerConfig.AllowToolResult = false
-	}
-	if r.Config.ContentSources != (ContentSources{}) {
-		analyzerConfig.AllowPrompt = r.Config.ContentSources.UserPrompt == "bounded"
-		analyzerConfig.AllowToolInput = r.Config.ContentSources.ToolInput == "bounded"
-		analyzerConfig.AllowToolResult = r.Config.ContentSources.ToolResult == "bounded"
-	}
+	analyzerConfig := analyzerConfigForPolicy(r.Config.DataPolicy, r.Config.ContentSources, r.Config.MaxInputTokens, r.Config.ProfileID)
 	engine := &detection.Engine{
 		Analyzer: &detection.Analyzer{
 			Models: func() (detection.Model, error) { return detectionModelAdapter{source: r.Models}, nil },

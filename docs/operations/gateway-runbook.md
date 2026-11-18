@@ -132,7 +132,7 @@ BENCHTIME=100ms scripts/ci/gateway-bench.sh
 - 429 `{"error":{"message":"server_busy","code":"server_busy"}}`，指标 `gateway_requests_total{route="server_busy",status="429"}`。
 - 413 `{"error":{"message":"body_too_large","code":"body_too_large"}}`，指标 `gateway_requests_total{route="body_too_large",status="413"}`。
 - 503 `{"error":{"message":"strict_capacity_exceeded","code":"strict_capacity_exceeded"}}`：strict 缓冲饱和，失败关闭，不回落为未检查输出。
-- 三种拒绝都是容量保护，不是 DLP 策略判定；请求在进入路由/鉴权/捕获/审计前结束，不会产生 `allow` 审计。若 `maxInspectBodyBytes` 等于 `maxRequestBodyBytes`，pipeline 读取超限时审计可能记录 `read_body_failed`，但客户端最终收到 413，不应把该审计动作理解为放行。
+- 三种拒绝都是容量保护，不是 DLP 策略判定；请求在进入路由/鉴权/捕获/审计前结束，不会产生 `allow` 审计。若 `maxInspectBodyBytes` 等于 `maxRequestBodyBytes`，pipeline 读取超限被 `http.MaxBytesReader` 截断时同样失败关闭：客户端收到 413 `body_too_large`，审计为 `decision=deny`，不存在把未检查请求放行的分支（实现细节见下文「请求/响应 DLP 失败语义」）。
 - `WriteTimeout` 固定为 0，避免截断 SSE；容量拒绝发生在响应写出之前。
 
 超时说明：
@@ -175,6 +175,10 @@ tail -100 /var/log/axivow-gateway.log
 - 请求体超过 `limits.maxInspectBodyBytes`：返回 `413 {"error":{"message":"body_too_large_for_policy","code":"body_too_large_for_policy"}}`，审计 `decision=deny, action=rejected_large_body`。
 - 模型白名单在任何转发之前校验；Key 配置了 `allowedModels` 而请求无法解析出 model（包括空 body、非 JSON、超限 body）时返回 `403 model_not_allowed`。
 - 只有 `alert`/`observe` 规则且 Key 没有模型白名单时保持放行，但审计明确记录 `skipped_large_body` / `skipped_content_type`。这是已知的检查覆盖缺口，不能当作安全通过。
+- 请求体无法读取（连接中断、被 `http.MaxBytesReader` 截断、其他读取错误）：强制检查时按失败关闭处理——`http.MaxBytesError` 返回 `413 {"error":{"message":"body_too_large","code":"body_too_large"}}`，其他读取错误返回 `400 {"error":{"message":"read_body_failed","code":"read_body_failed"}}`；审计 `decision=deny`，不转发未检查请求，trace 增加 `request_coverage` span。未强制检查时保持既有放行并审计 `read_body_failed`。
+- 请求不匹配任何已配置协议（`no_protocol_match`）：强制检查时返回 `415 {"error":{"message":"no_protocol_match","code":"no_protocol_match"}}`，`decision=deny` 审计；否则放行。
+- 请求体 JSON 解析失败（`parse_failed`）：强制检查时返回 `400`，`decision=deny` 审计；否则放行。两种情况都保留既有 `inspect` span 并新增 `request_coverage` span，便于在 trace 中区分“解析失败”与覆盖缺口。
+- 请求脱敏改写失败（`redact_failed`，只在非 observe 的 redact 决策下出现）：返回 `500 {"error":{"message":"redact_failed","code":"redact_failed"}}`，`decision=deny` 审计，不把未脱敏原文转发。
 
 响应侧在 Bundle 存在 `response` 方向规则时启用失败关闭（`limits.maxStrictBufferBytes` 为缓冲上限）：
 
@@ -182,15 +186,22 @@ tail -100 /var/log/axivow-gateway.log
 - JSON 响应超过 `limits.maxStrictBufferBytes`：同样返回 502，不再回放未检查的模型输出。
 - Bundle 没有 `response` 规则时保持透传（不额外失败），但也不会把该响应标记为已检查。
 - 响应流式 `block` 依赖 route 的 `streamingProfile: strict`（全缓冲）。发布时若存在生效的 response `block` 规则而任一 route 不是 strict，发布失败并返回 `block rule requires strict streamingProfile on all routes`；网关加载到违反该约束的旧 Bundle 时会拒绝应用并在日志记录 `bundle rejected: response block rules require strict streamingProfile on every route`，继续使用上一版本。
+- 非 JSON、非 SSE 的非流式响应（如 `text/plain`、`application/x-ndjson`）：无法被 JSON 检查器解析，默认透传正文与状态码（不因无法检查而失败）；若请求进入时存在生效的 `response` 规则，trace 记录覆盖缺口 finding `gateway.response_content_type_unscanned`（`action=unscanned`、`detector=gateway.coverage_gap`、`field_path=$response.body`）。
+- OpenAI Responses SSE（入站路径按 `/responses` 协议后缀匹配，不依赖出站 provider BaseURL 路径）：流式事件没有 `choices`/`delta` 结构，inline 流式检查不适用；无论是否配置 SSE 包装，trace 记录协议级覆盖缺口 `gateway.responses_stream_unscanned`（`field_path=$response.stream`）。若 Responses 事件出现在非标准路径上，Recorder 以事件顶层 `type`（`response.*`）兜底标记。这与流式工具参数的边界同属“发送时未检查”，不是检测结论。
+- 非空 `Content-Encoding`（含压缩 JSON、压缩 SSE）不写覆盖缺口：这些响应本就不进入任何检查路径；存在 `response` 规则时仍按上面的 502 `response_not_inspectable` 失败关闭。
+- 覆盖缺口只写 trace/audit/response 事件（`action=unscanned`），不改变响应正文和状态码；缺口标记不代表检查通过，也不能计入“已检查”。
+- 热更新时效不对称：响应侧失败关闭使用网关构造 `Options` 时的规则快照，而缺口标记使用请求进入 pipeline 时的运行时快照；热更新瞬间两者可能短暂不一致，下一个请求起一致。
 
 排查：
 
 ```bash
 # 被拒绝的请求（需审计入库）
-grep -E "rejected_content_type|rejected_large_body" /var/log/axivow-gateway.log
+grep -E "rejected_content_type|rejected_large_body|no_protocol_match|parse_failed|read_body_failed|redact_failed" /var/log/axivow-gateway.log
 # 不可检查的响应
 grep "response_not_inspectable" /var/log/axivow-gateway.log
 ```
+
+覆盖缺口（`gateway.response_content_type_unscanned`、`gateway.responses_stream_unscanned`）不写应用日志，而是随 trace findings 入库；排查时查 `gateway_traces` 的 findings 或 response 事件的 `categories`，并结合 `request_coverage` span 判断请求侧覆盖状态，不能仅凭日志缺失推断“已检查”。
 
 若要放行大于 `maxInspectBodyBytes` 的请求，应调整规则（改为仅 alert）或提升该限制，并确认相应内存与延迟成本；不要通过放宽 Content-Type 检查绕过强制 DLP。
 
@@ -207,6 +218,8 @@ grep "response_not_inspectable" /var/log/axivow-gateway.log
 | Anthropic `input_json_delta.partial_json`（工具参数） | **否**：JSON 片段不能做文本替换，否则会产生非法 JSON | 是（累积片段做一次事后扫描，不修改已发送内容） | 每个流至少一条覆盖缺口 finding：`gateway.stream_tool_args_unscanned`（`action=unscanned`、`detector=gateway.coverage_gap`、`field_path=$response.tool_calls.arguments`），写入 trace、audit 与 response 事件 `categories` | 工具参数发送时未被检查/脱敏；缺口标记不代表参数安全 |
 | OpenAI legacy `/v1/completions` 流式 `choices[].text` | 是（与 chat `delta.content` 相同的 holdback 检测/脱敏语义，未命中时保留原始字节） | 是（Recorder 累积 `choices[].text`） | trace / audit / `runtime_events(direction=response)` | 只扫描 `choices[0]`（与 chat 路径一致），`n>1` 的其余 choice 不保证覆盖；holdback 尾随文本在 `[DONE]` 前以 legacy text 形状的合成事件补齐；异常事件同时带 `delta` 与 `text` 时 delta 走流式 holdback、text 按事件无 holdback 脱敏 |
 | 非流式 JSON 响应 | 全部字符串字段扫描/脱敏 | 不适用 | trace / audit / response 事件 | 受 `maxResponseBufferBytes` / strict 缓冲上限约束 |
+| OpenAI Responses SSE（`/v1/responses`） | 否（事件无 `choices`/`delta` 结构） | 否 | 入站路径匹配时无条件写覆盖缺口 `gateway.responses_stream_unscanned`（`field_path=$response.stream`） | 流式内容发送时未检查；标记不改变事件字节 |
+| 非流式非 JSON、非 SSE 响应（`text/plain`、`application/x-ndjson` 等） | 否（JSON 检查器不解析） | 不适用 | 存在生效 response 规则时写覆盖缺口 `gateway.response_content_type_unscanned`（`field_path=$response.body`） | 默认透传；零 response 规则部署不产生噪声标记 |
 
 说明：
 
@@ -214,6 +227,7 @@ grep "response_not_inspectable" /var/log/axivow-gateway.log
 - 覆盖缺口 finding 的 `action=unscanned` 不属于 allow/alert/redact/block；当一次响应只有缺口 finding 时，response 事件的 `decision` 走既有兜底记为 `truncated`。应检查 `rule_id` 是否出现来判断覆盖状态，不能把该事件当作“已检查”或安全通过。
 - 缺口标记只表示“发送时未检查”。事后扫描（alert/observe 配置，或存在 redact/block 规则时）命中的内容已经发送给客户端，不会回改；缺口标记与命中 finding 同时出现时，不能把 `action=redact` 的 finding 理解为该工具参数字段已被脱敏。
 - OpenAI 工具参数已在 arguments 字符串层做跨片段 holdback（按 tool_call index 隔离），但检测不是结构感知的：跨 JSON 字段拼接可能产生少量误报；替换文本若含引号等 JSON 特殊字符可能破坏 arguments 内部 JSON（默认占位符安全）。Anthropic 的 `input_json_delta.partial_json` 仍受 JSON 片段边界限制，只做事后扫描，跨片段拆分的敏感值可能漏报。
+- 请求侧与响应侧的不对称是有意的：请求无法完整检查（`incomplete_inspection`）且存在强制规则时失败关闭（400），响应无法检查时默认透传并标记（用户批准的 A 方案）；两种情况都不能表述为“已检查”。
 
 ## LKG 签名与升级
 

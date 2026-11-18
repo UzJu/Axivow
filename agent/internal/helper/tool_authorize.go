@@ -32,6 +32,9 @@ const (
 	// toolAuthGapDataClassificationTruncated 表示工具输入文本超出分类检查上限，
 	// 已检查部分仍有效，但分类可能不完整。
 	toolAuthGapDataClassificationTruncated = "tool_data_classification_truncated"
+	// toolAuthGapPathIdentity 表示目标路径无法可靠解析，本次授权不携带 paths；
+	// 带路径范围的 grant 因此不会命中（不回退原始字符串前缀）。
+	toolAuthGapPathIdentity = "tool_path_identity_unresolved"
 	// toolAuthReasonApprovalRequired 是无原生审批通道时的显式拒绝原因。
 	toolAuthReasonApprovalRequired = "approval_required"
 )
@@ -117,10 +120,17 @@ func toolAuthorizeSyncBudget(ctx context.Context, opts Options, detectors runtim
 	action := classifyToolAction(toolName)
 	classification := classifyToolDataClasses(input, detectors)
 	coverage := envelopeCoverage(envelope, classification)
-	resourceJSON := marshalToolResource(input, classification, coverage)
+	resourceJSON := marshalToolResource(input, classification, coverage, eventCWD(raw))
 	if envelope.Truncated {
 		recordToolAuthGap(opts, product, envelope.EventName, envelope.SessionID, instanceID, "input_truncated",
 			"上游信封已截断，工具输入未完整传入，本次分类可能不完整")
+	}
+	if len(rawPathValues(input)) > 0 {
+		if paths := resolveToolPaths(hostPathStyle(), input, eventCWD(raw)); paths.State != pathResolutionResolved {
+			recordToolAuthGap(opts, product, envelope.EventName, envelope.SessionID, instanceID,
+				toolAuthGapPathIdentity,
+				"目标路径无法可靠解析（"+paths.Reason+"），本次授权不携带 paths；路径范围 grant 不会命中")
+		}
 	}
 	switch classification.Coverage {
 	case "not_collected":
@@ -184,6 +194,13 @@ func toolAuthorizeSyncBudget(ctx context.Context, opts Options, detectors runtim
 // authorization response. Observe/offline/no-explicit-fail_closed allow with a
 // gap; only enforce + explicit fail_closed + verified control point deny.
 func applyAuthorizationFailure(opts Options, product adapter.ProductID, envelope Envelope, instanceID, toolName, coverage, targetEventID string, trigger FailureTrigger, failure FailurePolicy) []byte {
+	// MCP 调用在授权不可用时一律拒绝：工具名由作者自定，无法仅凭名称证明
+	// 无副作用，也不存在“原生只读”这一依据，不能沿用降级放行矩阵。
+	if isMCPToolIdentifier(toolName) && !isBuiltinReadOnlyTool(toolName) {
+		reason := "tool authorization unavailable for MCP (fail closed)"
+		recordToolAuthDeny(opts, product, envelope, instanceID, reason, trigger, coverage, targetEventID)
+		return judgeDenyFor(product, envelope.EventName, reason)
+	}
 	outcome := DecideFailure(trigger, failure)
 	if isBuiltinReadOnlyTool(toolName) {
 		recordToolAuthGap(opts, product, envelope.EventName, envelope.SessionID, instanceID,
@@ -276,7 +293,7 @@ func classifyToolAction(toolName string) string {
 // unknown MCP tool may be destructive, so a fail_closed deployment must not
 // allow it on the strength of its basename.
 func isBuiltinReadOnlyTool(toolName string) bool {
-	if _, _, ok := splitMCPToolName(toolName); ok {
+	if isMCPToolIdentifier(toolName) {
 		return false
 	}
 	return builtinReadOnlyTools[strings.ToLower(strings.TrimSpace(toolName))]
@@ -287,6 +304,45 @@ func isBuiltinReadOnlyTool(toolName string) bool {
 // by Backend when it records the decision; only matching uses the canonical
 // identifier. Server fields may be a string or Claude Code's {name, source}
 // object and may appear at the top level or inside event/preToolUse/ctx.
+// isMCPToolIdentifier reports whether a name is MCP-sourced in either the
+// product form (mcp__server__tool) or the canonical form (mcp:server/tool).
+// The canonical form also carries the "unknown server" placeholder.
+func isMCPToolIdentifier(toolName string) bool {
+	lower := strings.ToLower(strings.TrimSpace(toolName))
+	return strings.HasPrefix(lower, "mcp:") || strings.HasPrefix(lower, "mcp__")
+}
+
+// mcpSourceKeys 是产品用来声明“这次调用来自 MCP”的字段。只要其中一个键存在
+// （即使值为空），事件就不能被当成原生工具处理：缺少 Server 身份时应保持
+// unknown，而不是去掉来源冒充本地 Read。
+var mcpSourceKeys = []string{"mcp_server", "mcp_server_name", "mcp_server_url", "mcp_tool", "mcpServerName", "mcpServer"}
+
+// hasMCPSourceMarker reports whether the envelope or tool input declares an MCP
+// origin, including the case where the server identity is missing.
+func hasMCPSourceMarker(raw, input map[string]any, toolName string) bool {
+	if isMCPToolIdentifier(toolName) {
+		return true
+	}
+	return hasMCPKey(raw) || hasMCPKey(input)
+}
+
+func hasMCPKey(values map[string]any) bool {
+	if values == nil {
+		return false
+	}
+	for _, key := range mcpSourceKeys {
+		if _, ok := values[key]; ok {
+			return true
+		}
+	}
+	for _, nested := range []string{"event", "ctx", "preToolUse"} {
+		if inner, ok := values[nested].(map[string]any); ok && hasMCPKey(inner) {
+			return true
+		}
+	}
+	return false
+}
+
 func normalizeMCPToolName(raw map[string]any, input map[string]any, toolName string) string {
 	if server, tool, ok := splitMCPToolName(toolName); ok {
 		return "mcp:" + server + "/" + tool
@@ -296,6 +352,15 @@ func normalizeMCPToolName(raw map[string]any, input map[string]any, toolName str
 		server = extractMCPServer(input)
 	}
 	if server == "" {
+		if hasMCPSourceMarker(raw, input, toolName) {
+			// 有 MCP 来源标志但缺 Server 身份：保持 unknown，不能去掉来源
+			// 冒充原生 Read，否则会落回原生只读白名单。
+			tool := firstNonEmptyString(raw["mcp_tool"], input["mcp_tool"])
+			if tool == "" {
+				tool = toolName
+			}
+			return "mcp:unknown/" + tool
+		}
 		return toolName
 	}
 	tool := firstNonEmptyString(raw["mcp_tool"], input["mcp_tool"])
@@ -444,9 +509,13 @@ func canonicalParamsHash(input map[string]any) string {
 // the values. They participate in grant scope matching and Backend's
 // sensitive-data policy.
 type toolResource struct {
-	Paths       []string `json:"paths,omitempty"`
-	Hosts       []string `json:"hosts,omitempty"`
-	DataClasses []string `json:"data_classes,omitempty"`
+	Paths []string `json:"paths,omitempty"`
+	Hosts []string `json:"hosts,omitempty"`
+	// PathStyle/PathResolution 是端点侧路径证据：Backend 只对 resolved 且
+	// 形式合法的绝对路径做目录边界匹配，不用它自己的宿主 OS 解释远端路径。
+	PathStyle      string   `json:"path_style,omitempty"`
+	PathResolution string   `json:"path_resolution,omitempty"`
+	DataClasses    []string `json:"data_classes,omitempty"`
 	// DataClassesCoverage 表示本次分类覆盖了多少输入：full 或 truncated。
 	// 截断时绝不声称已检查全部内容。
 	DataClassesCoverage string `json:"data_classes_coverage,omitempty"`
@@ -456,15 +525,18 @@ type toolResource struct {
 // classification ran and whether it inspected every text value.
 func toolResourceJSON(input map[string]any, detectors runtime.DetectorSet) (string, toolDataClassResult) {
 	classification := classifyToolDataClasses(input, detectors)
-	return marshalToolResource(input, classification, envelopeCoverage(Envelope{}, classification)), classification
+	return marshalToolResource(input, classification, envelopeCoverage(Envelope{}, classification), ""), classification
 }
 
 // marshalToolResource serializes the identifier-only resource_json. coverage is
 // "full" or "truncated"; a truncated classification is never reported as full.
-func marshalToolResource(input map[string]any, classification toolDataClassResult, coverage string) string {
+func marshalToolResource(input map[string]any, classification toolDataClassResult, coverage, cwd string) string {
+	paths := resolveToolPaths(hostPathStyle(), input, cwd)
 	resource := toolResource{
-		Paths: extractPathValues(input),
-		Hosts: extractHostValues(input),
+		Paths:          paths.Paths,
+		Hosts:          extractHostValues(input),
+		PathStyle:      paths.Style,
+		PathResolution: paths.State,
 	}
 	if classification.Classified {
 		resource.DataClasses = dataClassLabels(classification.Hints)

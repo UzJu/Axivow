@@ -352,7 +352,9 @@ func TestToolApprovalEnsureReuseAndGrant(t *testing.T) {
 		ToolName:   "mcp__github__create_issue",
 		Action:     toolgrant.ActionExecute,
 		ParamsHash: "params-hash-1",
-		Resource:   toolgrant.Resource{Paths: []string{"/workspace/a.txt"}},
+		Resource: toolgrant.Resource{
+			Paths: []string{"/workspace/a.txt"}, PathStyle: toolgrant.PathStylePosix, PathResolution: toolgrant.PathResolutionResolved,
+		},
 		Product:    "claude-code",
 	})
 	if err != nil {
@@ -365,7 +367,9 @@ func TestToolApprovalEnsureReuseAndGrant(t *testing.T) {
 		ToolName:   "mcp__github__create_issue",
 		Action:     toolgrant.ActionExecute,
 		ParamsHash: "params-hash-changed",
-		Resource:   toolgrant.Resource{Paths: []string{"/workspace/a.txt"}},
+		Resource: toolgrant.Resource{
+			Paths: []string{"/workspace/a.txt"}, PathStyle: toolgrant.PathStylePosix, PathResolution: toolgrant.PathResolutionResolved,
+		},
 		Product:    "claude-code",
 	})
 	if err != nil {

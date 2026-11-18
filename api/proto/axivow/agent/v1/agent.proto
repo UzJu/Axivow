@@ -258,6 +258,12 @@ message JudgeEvidence {
 // paths, hosts, asset_ids and data_classes; it carries classifications and
 // resource identifiers, never full secrets or tool payloads. params_hash is
 // the SHA-256 of canonical action parameters.
+//
+// paths MUST be the targets resolved by the Agent for its own operating
+// system, together with path_style (posix | windows) and path_resolution
+// (resolved | unresolved). A path-scoped grant is never applied to a request
+// that does not carry resolved path evidence, and the Backend never interprets
+// these paths with its own host OS rules.
 message AuthorizeRuntimeActionRequest {
   string organization_id = 1;
   string installation_id = 2;

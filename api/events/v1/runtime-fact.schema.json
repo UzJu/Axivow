@@ -19,11 +19,11 @@
     "coverage"
   ],
   "properties": {
-    "schema_version": { "const": "runtime-fact-1" },
+    "schema_version": { "const": "runtime-fact-2" },
     "fact_id": { "type": "string", "minLength": 1, "maxLength": 128 },
     "session_id": { "type": "string", "minLength": 1, "maxLength": 128 },
     "kind": {
-      "enum": ["prompt", "tool_call", "tool_result", "file", "network", "mcp_tool", "memory", "subagent"]
+      "enum": ["prompt", "context", "tool_call", "tool_result", "file", "network", "mcp_tool", "memory", "subagent"]
     },
     "actor": { "enum": ["user", "agent", "tool", "mcp", "system"] },
     "product": { "type": "string", "maxLength": 64 },

@@ -68,7 +68,7 @@ func TestSkippedContentTypeIsForwarded(t *testing.T) {
 	}
 }
 
-func TestNoProtocolMatchStillRecordsModelAndSession(t *testing.T) {
+func TestNoProtocolMatchRejectedWithRequestRules(t *testing.T) {
 	in := testInspector(t, "block")
 	sink, audits, stopAudit := startAuditSink(t)
 	in.sink = sink
@@ -81,28 +81,37 @@ func TestNoProtocolMatchStillRecordsModelAndSession(t *testing.T) {
 		got = string(b)
 		w.WriteHeader(http.StatusOK)
 	}))
-	h.ServeHTTP(httptest.NewRecorder(), newRequest("http://gw/unknown/endpoint", phoneBody))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, newRequest("http://gw/unknown/endpoint", phoneBody))
 	stopAudit()
 
-	if got != phoneBody {
-		t.Fatalf("body = %q", got)
+	// Request-direction block rules are active, so an unknown protocol must be
+	// rejected instead of forwarded uninspected.
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("code = %d, want 415", rec.Code)
+	}
+	if got != "" {
+		t.Fatalf("rejected request reached upstream with body %q", got)
 	}
 	ev := audits.single(t)
-	if ev.Decision != "allow" || ev.Action != "no_protocol_match" {
+	if ev.Decision != "deny" || ev.Action != "no_protocol_match" {
 		t.Fatalf("decision/action = %q/%q", ev.Decision, ev.Action)
 	}
 	// No extractor matched, so protocol stays empty, but the audit event and
 	// trace both carry the parsed model.
-	if ev.Model != "gpt-4o" || ev.Protocol != "" {
-		t.Fatalf("model/protocol = %q/%q", ev.Model, ev.Protocol)
+	if ev.Model != "gpt-4o" || ev.Protocol != "" || ev.HTTPStatus != http.StatusUnsupportedMediaType {
+		t.Fatalf("event = %+v", ev)
 	}
 	tc := tr.single(t)
-	if tc.Model != "gpt-4o" || tc.SessionID != "sess-1" || tc.Status != "200" {
+	if tc.Status != "415" {
 		t.Fatalf("trace = %+v", tc)
+	}
+	if !hasSpan(tc, "request_coverage", "no_protocol_match") {
+		t.Fatalf("spans = %+v", tc.Spans)
 	}
 }
 
-func TestParseFailedForwardsAndSkipsDetection(t *testing.T) {
+func TestParseFailedRejectedWithRequestRules(t *testing.T) {
 	in := testInspector(t, "block")
 	sink, audits, stopAudit := startAuditSink(t)
 	in.sink = sink
@@ -116,18 +125,27 @@ func TestParseFailedForwardsAndSkipsDetection(t *testing.T) {
 		got = string(b)
 		w.WriteHeader(http.StatusOK)
 	}))
-	h.ServeHTTP(httptest.NewRecorder(), newRequest("http://gw/v1/chat/completions", body))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, newRequest("http://gw/v1/chat/completions", body))
 	stopAudit()
 
-	if got != body {
-		t.Fatalf("body = %q", got)
+	// The body cannot be parsed, so active request rules cannot be applied; the
+	// request is rejected instead of forwarded.
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d, want 400", rec.Code)
+	}
+	if got != "" {
+		t.Fatalf("rejected request reached upstream with body %q", got)
 	}
 	ev := audits.single(t)
-	if ev.Decision != "allow" || ev.Action != "parse_failed" {
+	if ev.Decision != "deny" || ev.Action != "parse_failed" {
 		t.Fatalf("decision/action = %q/%q", ev.Decision, ev.Action)
 	}
 	tc := tr.single(t)
-	if len(tc.Spans) != 1 || tc.Spans[0].Name != "inspect" || tc.Spans[0].Status != "parse_failed" {
+	if tc.Status != "400" {
+		t.Fatalf("trace status = %q", tc.Status)
+	}
+	if !hasSpan(tc, "inspect", "parse_failed") || !hasSpan(tc, "request_coverage", "parse_failed") {
 		t.Fatalf("spans = %+v", tc.Spans)
 	}
 }
@@ -137,25 +155,38 @@ type errReadCloser struct{}
 func (errReadCloser) Read([]byte) (int, error) { return 0, errors.New("read failed") }
 func (errReadCloser) Close() error             { return nil }
 
-func TestReadBodyFailedForwards(t *testing.T) {
+func TestReadBodyFailedRejected(t *testing.T) {
 	in := testInspector(t, "block")
 	sink, audits, stopAudit := startAuditSink(t)
 	in.sink = sink
+	tr := &traceCapture{}
+	in.SetTraceSink(tr)
 
 	called := false
 	h := in.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
 	req := httptest.NewRequest(http.MethodPost, "http://gw/v1/chat/completions", nil)
 	req.Body = errReadCloser{}
 	req.Header.Set("Content-Type", "application/json")
-	h.ServeHTTP(httptest.NewRecorder(), req)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
 	stopAudit()
 
-	if !called {
-		t.Fatal("request must be forwarded when the body cannot be read")
+	if called {
+		t.Fatal("unreadable request must not be forwarded")
+	}
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d, want 400", rec.Code)
 	}
 	ev := audits.single(t)
-	if ev.Decision != "allow" || ev.Action != "read_body_failed" {
+	if ev.Decision != "deny" || ev.Action != "read_body_failed" {
 		t.Fatalf("decision/action = %q/%q", ev.Decision, ev.Action)
+	}
+	tc := tr.single(t)
+	if tc.Status != "400" {
+		t.Fatalf("trace status = %q", tc.Status)
+	}
+	if !hasSpan(tc, "request_coverage", "read_body_failed") {
+		t.Fatalf("spans = %+v", tc.Spans)
 	}
 }
 

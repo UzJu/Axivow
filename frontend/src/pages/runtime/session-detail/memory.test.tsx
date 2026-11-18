@@ -295,7 +295,7 @@ describe('SessionMemoryCard', () => {
 
     await expect.element(page.getByText('会话记忆')).toBeVisible();
     await expect
-      .element(page.getByText('会话记忆与摘要不是原始证据'))
+      .element(page.getByText(/会话记忆与摘要不是原始证据/))
       .toBeVisible();
     await expect.element(page.getByText('部分覆盖')).toBeVisible();
     await expect.element(page.getByText('12 / 42')).toBeVisible();
@@ -346,7 +346,7 @@ describe('SessionMemoryCard', () => {
     await expect.element(page.getByText('c1')).toBeVisible();
     await expect.element(page.getByText('evt-claim-1')).toBeVisible();
     await expect
-      .element(page.getByText(/恶意、阻断或外传结论必须回查/))
+      .element(page.getByText(/结论需回查引用事件和策略执行结果/))
       .toBeVisible();
     await expect
       .element(page.getByText('摘要版本历史（1）'))

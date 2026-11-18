@@ -84,6 +84,7 @@ ON CONFLICT (organization_id, session_id) DO UPDATE SET
 func (s *Store) writeSessionMemory(ctx context.Context, tx pgx.Tx, orgID, sessionID string, e runtime.Event) error {
 	source := memory.SourceEvent{
 		EventID:         e.EventID,
+		AgentProduct:    e.AgentProduct,
 		NativeEventName: e.NativeEventName,
 		Normalized:      e.NormalizedJSON,
 		ObservedAt:      e.ObservedAt,
@@ -360,6 +361,18 @@ SELECT 1 FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, ses
 	if err != nil {
 		return memory.Snapshot{}, err
 	}
+	// 读端先核对目标/约束键的源事件来源；不可靠的键不进入 intent。
+	now := time.Now().UTC()
+	keys, originReasons, err := s.verifyKeyOrigins(ctx, orgID, sessionID, keys, now)
+	if err != nil {
+		return memory.Snapshot{}, err
+	}
+	if len(originReasons) > 0 {
+		state.DegradedReasons = append(state.DegradedReasons, originReasons...)
+		if state.Status == memory.StatusReady {
+			state.Status = memory.StatusDegraded
+		}
+	}
 	recent, recentTruncated, err := s.sessionMemoryRecent(ctx, orgID, sessionID, recentLimit)
 	if err != nil {
 		return memory.Snapshot{}, err
@@ -377,7 +390,7 @@ SELECT 1 FROM agent_sessions WHERE organization_id = $1 AND id = $2`, orgID, ses
 		Digest:          digest,
 		KeysTruncated:   keysTruncated,
 		RecentTruncated: recentTruncated,
-		Now:             time.Now().UTC(),
+		Now:             now,
 	})
 	if hasState {
 		if purged, err := s.sessionMemorySourcePurged(ctx, orgID, sessionID); err == nil && purged {

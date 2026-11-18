@@ -200,6 +200,8 @@ func factPriority(fact Fact, currentEventID string) int {
 	switch fact.Kind {
 	case FactPrompt:
 		score += 40
+	case FactContext:
+		score += 35
 	case FactToolResult:
 		score += 20
 	case FactMemory:
@@ -264,6 +266,9 @@ func visibleText(fact Fact, cfg AnalyzerConfig) string {
 	if fact.Kind == FactPrompt && cfg.AllowPrompt {
 		parts = append(parts, fact.Data.Excerpt)
 	}
+	if fact.Kind == FactContext && cfg.AllowToolResult {
+		parts = append(parts, fact.Data.Excerpt)
+	}
 	if cfg.AllowToolInput {
 		if fact.Tool.Name != "" {
 			parts = append(parts, "tool="+fact.Tool.Name)
@@ -277,7 +282,7 @@ func visibleText(fact Fact, cfg AnalyzerConfig) string {
 			parts = append(parts, key+"="+fact.Tool.Input[key])
 		}
 	}
-	if cfg.AllowToolResult && fact.Kind != FactPrompt {
+	if cfg.AllowToolResult && fact.Kind != FactPrompt && fact.Kind != FactContext {
 		parts = append(parts, fact.Data.Excerpt)
 	}
 	if len(fact.Data.Paths) > 0 {
@@ -296,11 +301,13 @@ func applyVisibilityCoverage(coverage Coverage, cfg AnalyzerConfig, facts []Fact
 	if coverage.Fields == nil {
 		coverage.Fields = map[string]string{}
 	}
-	hasPrompt, hasToolCall, hasInput, hasResult := false, false, false, false
+	hasPrompt, hasToolCall, hasInput, hasResult, hasContext := false, false, false, false, false
 	for _, fact := range facts {
 		switch fact.Kind {
 		case FactPrompt:
 			hasPrompt = true
+		case FactContext:
+			hasContext = true
 		case FactToolCall, FactMCPTool:
 			hasToolCall, hasInput = true, true
 		case FactToolResult:
@@ -329,5 +336,8 @@ func applyVisibilityCoverage(coverage Coverage, cfg AnalyzerConfig, facts []Fact
 	setVisibility("user_prompt", hasPrompt, cfg.AllowPrompt, true)
 	setVisibility("tool_input", hasInput, cfg.AllowToolInput, hasToolCall)
 	setVisibility("tool_result", hasResult, cfg.AllowToolResult, false)
+	// 聚合输入 / Skill 内容属于不可信上下文：它的正文只随 tool_result 内容
+	// 源发送，且从不被当作 user_prompt 覆盖。
+	setVisibility("context_content", hasContext, cfg.AllowToolResult, false)
 	return coverage
 }

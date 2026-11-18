@@ -11,7 +11,8 @@ const api = vi.hoisted(() => ({
   validateSensitivePattern: vi.fn(),
 }));
 
-vi.mock('@umijs/max', () => ({
+vi.mock('@umijs/max', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   useModel: () => ({
     initialState: {
       currentUser: {

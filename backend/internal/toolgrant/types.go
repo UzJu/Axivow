@@ -112,8 +112,14 @@ const (
 	ReasonExplicitDeny             = "explicit_deny"
 	ReasonActionNotAllowed         = "action_not_allowed"
 	ReasonScopeMismatch            = "resource_scope_mismatch"
+	// ReasonPathIdentityUnverified 表示带路径范围的 grant 无法使用：请求缺少
+	// 已解析的路径证据，或路径形式非法（残留 . / ..、相对路径、通配、设备路径）。
+	ReasonPathIdentityUnverified = "path_identity_unverified"
 	ReasonGrantExpired             = "grant_expired"
 	ReasonGrantRevoked             = "grant_revoked"
+	// ReasonGrantTTLInvalid 表示 grant 的 constraints.ttl_seconds 是非法旧值。
+	// 这种记录不会被当作“无 TTL 限制”使用，必须复核或重新批准。
+	ReasonGrantTTLInvalid          = "grant_ttl_invalid"
 	ReasonLowRiskReadOnly          = "low_risk_read_only"
 	ReasonHighRiskNoGrant          = "high_risk_no_grant"
 	ReasonUnknownToolNoGrant       = "unknown_tool_no_grant"
@@ -135,6 +141,10 @@ type ResourceScope struct {
 	Hosts       []string `json:"hosts,omitempty"`
 	AssetIDs    []string `json:"asset_ids,omitempty"`
 	DataClasses []string `json:"data_classes,omitempty"`
+	// PathStyle 声明 Paths 的绝对路径风格（posix/windows）。为空时按每个
+	// 路径的形式推断；混合或无法推断的历史范围不参与路径匹配，也不会被
+	// 擅自放宽。
+	PathStyle string `json:"path_style,omitempty"`
 }
 
 // Empty reports whether the scope restricts nothing.
@@ -144,11 +154,17 @@ func (s ResourceScope) Empty() bool {
 
 // Resource 是一次授权请求涉及的资源。未提供的维度为空；若 grant 收窄了
 // 某个维度而请求未提供对应值，则视为不匹配（fail-closed）。
+//
+// PathStyle/PathResolution 是 Agent/helper 上报的路径证据：Paths 必须是端点
+// 已按目标操作系统解析完成的绝对路径。缺少这两个字段（旧 Agent）的请求不
+// 能命中带路径范围的 grant，也不会回退到原始字符串前缀比较。
 type Resource struct {
-	Paths       []string `json:"paths,omitempty"`
-	Hosts       []string `json:"hosts,omitempty"`
-	AssetIDs    []string `json:"asset_ids,omitempty"`
-	DataClasses []string `json:"data_classes,omitempty"`
+	Paths          []string `json:"paths,omitempty"`
+	Hosts          []string `json:"hosts,omitempty"`
+	AssetIDs       []string `json:"asset_ids,omitempty"`
+	DataClasses    []string `json:"data_classes,omitempty"`
+	PathStyle      string   `json:"path_style,omitempty"`
+	PathResolution string   `json:"path_resolution,omitempty"`
 }
 
 // Constraints 是 grant 附带的执行约束。MaxCalls 尚未实现计数，领域层会拒绝
@@ -236,7 +252,9 @@ type CreateInput struct {
 
 // ApprovalGrantInput 是把已通过的审批请求落成 ToolGrant 的领域输入。
 // ExpiresAt 必须仍然有效，且不会超过 MaxApprovalGrantTTL；超出部分会被
-// 截断到 15 分钟，避免审批 grant 变成长期授权。
+// 截断到 15 分钟，避免审批 grant 变成长期授权。TTLSeconds 与
+// constraints.ttl_seconds 同义：从创建时刻起算的有效期，与 ExpiresAt
+// 同时存在时取较早者，并继续受 15 分钟上限约束。
 type ApprovalGrantInput struct {
 	Principal         Principal
 	Product           string
@@ -246,6 +264,7 @@ type ApprovalGrantInput struct {
 	ParamsHash        string
 	ApprovalRequestID string
 	ExpiresAt         *time.Time
+	TTLSeconds        int
 	CreatedBy         string
 }
 
