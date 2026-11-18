@@ -38,7 +38,7 @@ func FailClosedFallback(opts Options, product adapter.ProductID, payload []byte,
 	if !toolAuthorizationEvents[envelope.EventName] {
 		return nil
 	}
-	toolName, _ := extractToolCall(raw)
+	toolName, input := extractToolCall(raw)
 	if toolName == "" {
 		return nil
 	}
@@ -49,6 +49,15 @@ func FailClosedFallback(opts Options, product adapter.ProductID, payload []byte,
 	failClosed := opts.FailClosed != nil && opts.FailClosed[product]
 	syncEvent := runtime.IsSynchronousEvent(string(product), envelope.EventName)
 
+	// MCP 来源必须保留：没有后端授权就没有放行依据，不能退回原生只读白名单。
+	toolName = normalizeMCPToolName(raw, input, toolName)
+	// MCP 调用在 helper 不可用时一律拒绝：名称不能证明无副作用。
+	if isMCPToolIdentifier(toolName) {
+		recordDegradedGap(opts, product, envelope.EventName, envelope.SessionID, instanceID,
+			"mcp_authorization_unavailable_denied",
+			"MCP 调用在 helper 不可用时拒绝（不按名称放行）")
+		return judgeDenyFor(product, envelope.EventName, "tool authorization unavailable for MCP (fail closed)")
+	}
 	// 只读白名单工具在授权不可用时始终放行；记录缺口说明未取得后端判定。
 	if isBuiltinReadOnlyTool(toolName) {
 		recordDegradedGap(opts, product, envelope.EventName, envelope.SessionID, instanceID,

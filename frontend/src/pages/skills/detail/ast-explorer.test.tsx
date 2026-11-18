@@ -250,7 +250,7 @@ describe('AstExplorer', () => {
       </AntApp>,
     );
     await expect
-      .element(page.getByText('未找到该文件的 AST 数据'))
+      .element(page.getByText(/未找到该文件的 AST 数据/))
       .toBeVisible();
   });
 });

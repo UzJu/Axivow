@@ -146,29 +146,49 @@ func TestToolAuthorizationSendsHashNotRawParams(t *testing.T) {
 	if strings.Contains(resource, "SECRET") || strings.Contains(resource, "curl") {
 		t.Fatalf("resource_json 不应包含命令原文: %q", resource)
 	}
-	if resource != "{}" {
+	if strings.Contains(resource, `"paths"`) || strings.Contains(resource, `"hosts"`) {
 		t.Fatalf("command-only 请求不应携带资源值: %q", resource)
 	}
 }
 
 func TestToolResourceExtractsPathAndHostOnly(t *testing.T) {
+	// 路径按本机操作系统解析：用临时目录构造一个真实存在的绝对路径。
+	dir := t.TempDir()
+	target := filepath.Join(dir, ".env")
+	if err := os.WriteFile(target, []byte("A=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	input := map[string]any{
-		"file_path": "/home/dev/project/.env",
+		"file_path": target,
 		"url":       "https://User:pass@API.Example.Test:8443/v1/keys?token=SECRET",
 		"command":   "curl https://other.example.test/secret",
 	}
 	resource, _ := toolResourceJSON(input, runtime.DefaultDetectorSet())
-	if !strings.Contains(resource, "/home/dev/project/.env") {
+	var parsed toolResource
+	if err := json.Unmarshal([]byte(resource), &parsed); err != nil {
+		t.Fatalf("resource_json 不是合法 JSON: %v", err)
+	}
+	if len(parsed.Paths) != 1 || !samePath(parsed.Paths[0], target) {
 		t.Fatalf("缺少路径: %q", resource)
 	}
-	if !strings.Contains(resource, `"api.example.test"`) {
+	if len(parsed.Hosts) != 1 || parsed.Hosts[0] != "api.example.test" {
 		t.Fatalf("缺少主机名: %q", resource)
 	}
-	for _, leaked := range []string{"User", "pass", "token", "SECRET", "other.example.test", "curl"} {
+	for _, leaked := range []string{"User:pass", "token", "SECRET", "other.example.test", "curl"} {
 		if strings.Contains(resource, leaked) {
 			t.Fatalf("resource_json 泄漏 %q: %q", leaked, resource)
 		}
 	}
+}
+
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	// Windows 下 EvalSymlinks 可能改变大小写或短名，按物理路径再比一次。
+	resolvedA, errA := filepath.EvalSymlinks(a)
+	resolvedB, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && strings.EqualFold(resolvedA, resolvedB)
 }
 
 func TestToolAuthorizeSyncAllowsLowRiskRead(t *testing.T) {

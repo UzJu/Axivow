@@ -3,6 +3,23 @@ import { playwright } from '@vitest/browser-playwright';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  // 浏览器模式下首个用例会触发依赖预构建并重载页面，导致 setup 文件找不到
+  // runner（"Vitest failed to find the runner"）。预先把这些依赖加入优化，
+  // 避免测试运行中重载。
+  optimizeDeps: {
+    include: [
+      'react',
+      'react-dom',
+      'react-dom/client',
+      'react/jsx-dev-runtime',
+      'react/jsx-runtime',
+      'antd',
+      '@ant-design/icons',
+      'antd-style',
+      'dayjs',
+      'vitest-browser-react',
+    ],
+  },
   plugins: [
     {
       name: 'vitest-md-raw-loader',

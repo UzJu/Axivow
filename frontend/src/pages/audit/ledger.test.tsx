@@ -24,7 +24,8 @@ const api = vi.hoisted(() => ({
   downloadAuditExportJob: vi.fn(),
 }));
 
-vi.mock('@umijs/max', () => ({
+vi.mock('@umijs/max', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   useModel: () => ({
     initialState: { currentUser: { permissions: state.permissions } },
   }),

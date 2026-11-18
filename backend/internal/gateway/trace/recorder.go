@@ -3,6 +3,7 @@ package trace
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -59,6 +60,14 @@ type Recorder struct {
 	responseFindings  []Finding
 	// toolArgsGap dedupes the coverage-gap finding to one per trace.
 	toolArgsGap bool
+	// responseRulesActive is the response-rule snapshot the pipeline records for
+	// the proxy; the proxy cannot query the inspector from its ModifyResponse
+	// closure (see coverage.go).
+	responseRulesActive bool
+	// contentTypeGap and responsesStreamGap dedupe response coverage findings
+	// to one per trace.
+	contentTypeGap   bool
+	responsesStreamGap bool
 }
 
 type recorderKey struct{}
@@ -346,6 +355,11 @@ func (r *Recorder) ObserveOpenAIEvent(data []byte) {
 	r.streaming = true
 	r.mu.Unlock()
 	var ev struct {
+		// Type is only present on OpenAI Responses events (for example
+		// "response.output_text.delta"); chat/completions events have no
+		// top-level type. It is the fallback marker for Responses streams that
+		// arrive on a path the inbound-path check does not recognise.
+		Type    string `json:"type"`
 		Model   string `json:"model"`
 		Choices []struct {
 			// Text carries legacy /v1/completions stream deltas; chat streams
@@ -367,6 +381,13 @@ func (r *Recorder) ObserveOpenAIEvent(data []byte) {
 	}
 	if json.Unmarshal(data, &ev) != nil {
 		return
+	}
+	// Fallback for Responses streams on non-standard paths: the event type is
+	// authoritative even when the inbound path did not match the Responses
+	// protocol. Marking is protocol-level and unconditional, matching the
+	// inbound-path marker in the proxy.
+	if strings.HasPrefix(ev.Type, "response.") {
+		r.MarkResponsesStreamGap()
 	}
 	r.SetModel(ev.Model)
 	if len(ev.Choices) > 0 {

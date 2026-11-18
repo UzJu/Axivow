@@ -162,7 +162,7 @@ func TestClassifyMarksTruncatedSingleValue(t *testing.T) {
 	if result.Coverage != "truncated" || result.Complete {
 		t.Fatalf("70KiB 单值必须标记 truncated: %+v", result)
 	}
-	resource := marshalToolResource(input, result, envelopeCoverage(Envelope{}, result))
+	resource := marshalToolResource(input, result, envelopeCoverage(Envelope{}, result), "")
 	if !strings.Contains(resource, `"data_classes_coverage":"truncated"`) {
 		t.Fatalf("resource_json 必须声明 truncated: %s", resource)
 	}
@@ -178,7 +178,7 @@ func TestClassifyMarksTotalBudgetNotCollected(t *testing.T) {
 	if result.Coverage != "not_collected" || result.Complete {
 		t.Fatalf("总预算耗尽必须标记 not_collected: %+v", result)
 	}
-	resource := marshalToolResource(input, result, envelopeCoverage(Envelope{}, result))
+	resource := marshalToolResource(input, result, envelopeCoverage(Envelope{}, result), "")
 	if !strings.Contains(resource, `"data_classes_coverage":"not_collected"`) {
 		t.Fatalf("resource_json 必须声明 not_collected: %s", resource)
 	}

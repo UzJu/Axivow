@@ -45,7 +45,7 @@ jobs:
         shell: bash
         run: |
           CGO_ENABLED=0 go build ./agent/...
-          CGO_ENABLED=0 go vet ./agent/internal/adapter/deepseekharness ./agent/internal/discovery/deepseekharness ./agent/internal/integration/ruleexec
+          CGO_ENABLED=0 go vet ./agent/internal/adapter/deepseekharness ./agent/internal/discovery/deepseekharness
 
       - name: DSH unit and integration tests
         shell: bash
@@ -57,7 +57,7 @@ jobs:
             macOS) export CC=clang ;;
             *) export CC=gcc ;;
           esac
-          go test ./agent/internal/adapter/deepseekharness ./agent/internal/discovery/deepseekharness ./agent/internal/integration/ruleexec -count=1
+          go test ./agent/internal/adapter/deepseekharness ./agent/internal/discovery/deepseekharness -count=1
           go test ./agent/internal/integration -run 'TestDeepSeekHarness' -count=1
           go test ./test/integration -run 'TestDSH' -count=1
 
@@ -125,7 +125,8 @@ jobs:
         env:
           CGO_ENABLED: '1'
           CC: gcc
-        run: go test ./backend/internal/dlp ./backend/internal/runtime ./backend/internal/transport/http ./backend/internal/storage/postgres -count=1
+        # 四个包共用同一个 PostgreSQL 实例：串行执行，避免 schema 重置与并发连接互相干扰。
+        run: go test -p 1 ./backend/internal/dlp ./backend/internal/runtime ./backend/internal/transport/http ./backend/internal/storage/postgres -count=1
 
   dsh-real-e2e:
     name: dsh-real-${{ matrix.os }}

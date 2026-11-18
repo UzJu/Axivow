@@ -64,34 +64,10 @@ var builtinHighRiskTools = map[string]bool{
 	"task":         true,
 }
 
-// builtinSafeReadOnlyMCPTools 是 MCP 工具 basename 的内置只读白名单。MCP
-// 工具先规范化成 mcp:<server>/<tool>，再取 <tool> 的小写形式比较。该集合是
-// 显式白名单：未列出的 MCP 工具（写、执行、外发、未知语义）一律按高风险
-// require_approval 处理，不能按 server 或前缀推断。
-var builtinSafeReadOnlyMCPTools = map[string]bool{
-	"read":         true,
-	"read_file":    true,
-	"readfile":     true,
-	"read_text":    true,
-	"get":          true,
-	"get_file":     true,
-	"getfile":      true,
-	"list":         true,
-	"list_files":   true,
-	"listfiles":    true,
-	"ls":           true,
-	"glob":         true,
-	"grep":         true,
-	"search":       true,
-	"search_code":  true,
-	"search_files": true,
-	"find":         true,
-	"view":         true,
-	"query":        true,
-	"lookup":       true,
-	"describe":     true,
-	"stat":         true,
-}
+// builtinSafeReadOnlyMCPTools 已删除：MCP 工具名（get/read/query…）由工具作者
+// 自定，名称不能证明实现无副作用，也不能证明 Server 已被批准。没有显式 grant
+// 的 MCP 调用一律 require_approval；显式 grant 仍按动作、范围、参数摘要与
+// 期限生效。动作分类由 adapter 负责，不通过把 MCP 全部改成 execute 来拦截。
 
 // knownDataClasses 是 grant resource_scope.data_classes 接受的标签集合。
 // 未知标签在创建时拒绝，避免写入无法解释的分类；请求侧的 data_classes 只
@@ -166,6 +142,9 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 	if !req.Action.Valid() {
 		return Decision{}, fmt.Errorf("%w: action 需要为 execute、read、write、network、data:read 或 data:egress", ErrInvalidInput)
 	}
+	if err := validateRequestResource(req.Resource); err != nil {
+		return Decision{}, err
+	}
 	normalizedTool := NormalizeToolName(req.ToolName)
 	effectiveParamsHash := EffectiveParamsHash(req.Product, req.ToolName, req.Action, req.ParamsHash)
 	grants, err := s.store.ListToolGrantsForPrincipal(ctx, orgID, principal, req.Product)
@@ -173,6 +152,7 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 		return Decision{}, err
 	}
 	now := s.now()
+	requestPaths := parseRequestPaths(req.Resource)
 	var (
 		validAllows  []Grant
 		validDenies  []Grant
@@ -180,6 +160,8 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 		revoked      []Grant
 		actionMisses []Grant
 		scopeMisses  []Grant
+		pathMisses   []Grant
+		invalidTTL   []Grant
 		paramsMisses []Grant
 	)
 	for _, grant := range grants {
@@ -198,6 +180,12 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 			validDenies = append(validDenies, grant)
 			continue
 		}
+		// 非法旧 ttl_seconds（负数或超上限）不得被当作“无 TTL 限制”使用：
+		// 拒绝该 grant 并提示复核，不静默变成永久授权。
+		if grant.Constraints.TTLSeconds < 0 || grant.Constraints.TTLSeconds > MaxTTLSeconds {
+			invalidTTL = append(invalidTTL, grant)
+			continue
+		}
 		if !containsAction(grant.AllowedActions, req.Action) {
 			actionMisses = append(actionMisses, grant)
 			continue
@@ -206,6 +194,17 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 		// 申请审批。空摘要的 policy grant 不受此限制。
 		if grant.ParamsHash != "" && grant.ParamsHash != effectiveParamsHash {
 			paramsMisses = append(paramsMisses, grant)
+			continue
+		}
+		if len(grant.ResourceScope.Paths) > 0 && !pathsCovered(grant.ResourceScope, requestPaths) {
+			// 带路径范围的 grant 需要已解析的路径证据。缺少证据、路径形式非法
+			// 或与授权范围风格冲突时给出明确原因，不回退原始前缀比较；只有
+			// 证据完整但不在范围内时才是普通范围不匹配。
+			if pathIdentityRejected(grant.ResourceScope, requestPaths) {
+				pathMisses = append(pathMisses, grant)
+			} else {
+				scopeMisses = append(scopeMisses, grant)
+			}
 			continue
 		}
 		if !ScopeMatches(grant.ResourceScope, req.Resource) {
@@ -228,6 +227,14 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 	if len(actionMisses) > 0 {
 		chosen := mostSpecific(actionMisses)
 		return Decision{Effect: DecisionDeny, ReasonCode: ReasonActionNotAllowed, GrantID: chosen.ID, Constraints: chosen.Constraints, NormalizedTool: normalizedTool}, nil
+	}
+	if len(invalidTTL) > 0 {
+		chosen := mostSpecific(invalidTTL)
+		return Decision{Effect: DecisionDeny, ReasonCode: ReasonGrantTTLInvalid, GrantID: chosen.ID, Constraints: chosen.Constraints, NormalizedTool: normalizedTool}, nil
+	}
+	if len(pathMisses) > 0 {
+		chosen := mostSpecific(pathMisses)
+		return Decision{Effect: DecisionDeny, ReasonCode: ReasonPathIdentityUnverified, GrantID: chosen.ID, Constraints: chosen.Constraints, NormalizedTool: normalizedTool}, nil
 	}
 	if len(scopeMisses) > 0 {
 		chosen := mostSpecific(scopeMisses)
@@ -265,12 +272,13 @@ func (s *service) Authorize(ctx context.Context, orgID string, principal Princip
 		if containsSensitiveDataClass(req.Resource.DataClasses) {
 			return Decision{Effect: DecisionRequireApproval, ReasonCode: ReasonSensitiveDataNoGrant, NormalizedTool: normalizedTool}, nil
 		}
-		if _, tool, ok := splitMCPToolName(normalizedTool); ok && builtinSafeReadOnlyMCPTools[strings.ToLower(tool)] {
-			return Decision{Effect: DecisionAllow, ReasonCode: ReasonLowRiskReadOnly, NormalizedTool: normalizedTool}, nil
-		}
 	}
 	lower := strings.ToLower(req.ToolName)
-	if (req.Action == ActionExecute || req.Action == ActionRead || req.Action == ActionDataRead) && builtinSafeReadOnlyTools[lower] {
+	// 只有产品/adapter 已核对的原生只读工具才使用本地白名单。MCP 标识
+	// （mcp:<server>/<tool> 或 mcp__<server>__<tool>）一律不走名称默认放行。
+	if !isMCPToolIdentifier(normalizedTool) && !isMCPToolIdentifier(req.ToolName) &&
+		(req.Action == ActionExecute || req.Action == ActionRead || req.Action == ActionDataRead) &&
+		builtinSafeReadOnlyTools[lower] {
 		return Decision{Effect: DecisionAllow, ReasonCode: ReasonLowRiskReadOnly, NormalizedTool: normalizedTool}, nil
 	}
 	reason := ReasonUnknownToolNoGrant
@@ -293,7 +301,7 @@ func (s *service) Create(ctx context.Context, orgID, createdBy string, in Create
 	}
 	grant.OrganizationID = orgID
 	grant.CreatedBy = strings.TrimSpace(createdBy)
-	grant.CreatedAt = now
+	grant.CreatedAt = now.UTC()
 	return s.store.CreateToolGrant(ctx, grant)
 }
 
@@ -331,14 +339,18 @@ func (s *service) CreateFromApproval(ctx context.Context, orgID string, in Appro
 		return Grant{}, fmt.Errorf("%w: approval_request_id 不能为空且不能超过 %d 字符", ErrInvalidInput, MaxParamsHashLength)
 	}
 	now := s.now()
-	expires := now.Add(MaxApprovalGrantTTL)
-	if in.ExpiresAt != nil {
-		if !in.ExpiresAt.After(now) {
-			return Grant{}, ErrGrantExpired
-		}
-		if in.ExpiresAt.Before(expires) {
-			expires = *in.ExpiresAt
-		}
+	// 审批 grant 同时受 TTL 规则与 15 分钟上限约束：先按 ttl_seconds 与
+	// 显式到期算出到期时刻（取较早者），再截断到 MaxApprovalGrantTTL。
+	expires, err := effectiveExpiry(in.ExpiresAt, in.TTLSeconds, now)
+	if err != nil {
+		return Grant{}, err
+	}
+	maxExpiry := now.UTC().Add(MaxApprovalGrantTTL)
+	if expires == nil || expires.After(maxExpiry) {
+		expires = &maxExpiry
+	}
+	if !expires.After(now) {
+		return Grant{}, ErrGrantExpired
 	}
 	scope, err := normalizeScope(in.ResourceScope)
 	if err != nil {
@@ -355,9 +367,9 @@ func (s *service) CreateFromApproval(ctx context.Context, orgID string, in Appro
 		Source:            SourceApproval,
 		ParamsHash:        in.ParamsHash,
 		ApprovalRequestID: in.ApprovalRequestID,
-		ExpiresAt:         &expires,
+		ExpiresAt:         expires,
 		CreatedBy:         strings.TrimSpace(in.CreatedBy),
-		CreatedAt:         now,
+		CreatedAt:         now.UTC(),
 	}
 	return s.store.CreateToolGrant(ctx, grant)
 }
@@ -464,6 +476,10 @@ func normalizeCreate(in CreateInput, now time.Time) (Grant, error) {
 	if in.ExpiresAt != nil && !in.ExpiresAt.After(now) {
 		return Grant{}, fmt.Errorf("%w: expires_at 必须晚于当前时间", ErrInvalidInput)
 	}
+	expires, err := effectiveExpiry(in.ExpiresAt, in.Constraints.TTLSeconds, now)
+	if err != nil {
+		return Grant{}, err
+	}
 	paramsHash := strings.TrimSpace(in.ParamsHash)
 	if len(paramsHash) > MaxParamsHashLength {
 		return Grant{}, fmt.Errorf("%w: params_hash 不能超过 %d 字符", ErrInvalidInput, MaxParamsHashLength)
@@ -483,8 +499,41 @@ func normalizeCreate(in CreateInput, now time.Time) (Grant, error) {
 		Source:            source,
 		ParamsHash:        paramsHash,
 		ApprovalRequestID: approvalRequestID,
-		ExpiresAt:         in.ExpiresAt,
+		ExpiresAt:         expires,
 	}, nil
+}
+
+// effectiveExpiry 把 constraints.ttl_seconds 落成绝对到期时刻。
+//
+//	ttl=0 且无显式到期     -> 无 TTL 限制（nil）
+//	ttl=0 且有显式到期     -> 显式时间
+//	ttl>0 且无显式到期     -> created_at + TTL
+//	ttl>0 且有显式到期     -> 两者中较早者
+//
+// TTL 是 grant 的有效期，不是单次工具执行超时；创建时刻只取一次，CreatedAt
+// 与到期计算共用同一个 now（UTC）。
+func effectiveExpiry(explicit *time.Time, ttlSeconds int, now time.Time) (*time.Time, error) {
+	now = now.UTC()
+	var byTTL *time.Time
+	if ttlSeconds < 0 || ttlSeconds > MaxTTLSeconds {
+		return nil, fmt.Errorf("%w: ttl_seconds 超出范围", ErrInvalidInput)
+	}
+	if ttlSeconds > 0 {
+		at := now.Add(time.Duration(ttlSeconds) * time.Second)
+		byTTL = &at
+	}
+	switch {
+	case explicit == nil:
+		return byTTL, nil
+	case byTTL == nil:
+		at := explicit.UTC()
+		return &at, nil
+	case byTTL.Before(*explicit):
+		return byTTL, nil
+	default:
+		at := explicit.UTC()
+		return &at, nil
+	}
 }
 
 func validateToolPattern(pattern string) error {
@@ -527,6 +576,9 @@ func normalizeScope(scope ResourceScope) (ResourceScope, error) {
 	if scope.Paths, err = normalizeEntries("paths", scope.Paths); err != nil {
 		return ResourceScope{}, err
 	}
+	if scope.PathStyle, err = normalizeScopePathStyle(scope); err != nil {
+		return ResourceScope{}, err
+	}
 	if scope.Hosts, err = normalizeEntries("hosts", scope.Hosts); err != nil {
 		return ResourceScope{}, err
 	}
@@ -537,6 +589,35 @@ func normalizeScope(scope ResourceScope) (ResourceScope, error) {
 		return ResourceScope{}, err
 	}
 	return scope, nil
+}
+
+// normalizeScopePathStyle validates that every authorized path is an explicit
+// absolute path in one style. Relative, ambiguous, glob and device-namespace
+// paths are rejected at creation instead of being normalized later.
+func normalizeScopePathStyle(scope ResourceScope) (string, error) {
+	declared := strings.ToLower(strings.TrimSpace(scope.PathStyle))
+	if declared != "" && declared != PathStylePosix && declared != PathStyleWindows {
+		return "", fmt.Errorf("%w: path_style 需要为 posix 或 windows", ErrInvalidInput)
+	}
+	if len(scope.Paths) == 0 {
+		return declared, nil
+	}
+	style := declared
+	for _, path := range scope.Paths {
+		inferred, ok := inferPathStyle(path)
+		if !ok {
+			return "", fmt.Errorf("%w: 授权路径 %q 必须是明确的绝对路径", ErrInvalidInput, path)
+		}
+		if style == "" {
+			style = inferred
+		} else if style != inferred {
+			return "", fmt.Errorf("%w: 授权路径混用 posix 与 windows 形式", ErrInvalidInput)
+		}
+		if _, ok := parseAbsolutePath(style, path); !ok {
+			return "", fmt.Errorf("%w: 授权路径 %q 含歧义段、通配或设备命名空间", ErrInvalidInput, path)
+		}
+	}
+	return style, nil
 }
 
 // normalizeDataClasses lowercases the labels, rejects unknown classes, and
@@ -634,10 +715,17 @@ func NormalizeToolName(name string) string {
 	return name
 }
 
+// isMCPToolIdentifier reports whether a tool name is MCP-sourced in either the
+// product form or the canonical form. These names never use the local read-only
+// default allow.
+func isMCPToolIdentifier(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasPrefix(lower, "mcp:") || strings.HasPrefix(lower, "mcp__")
+}
+
 // splitMCPToolName splits "mcp__<server>__<tool>" or "mcp:<server>/<tool>".
 // The first separator wins so tool names may contain further "__" or "/".
-func splitMCPToolName(name string) (server, tool string, ok bool) {
-	name = strings.TrimSpace(name)
+func splitMCPToolName(name string) (server, tool string, ok bool) {	name = strings.TrimSpace(name)
 	switch {
 	case strings.HasPrefix(name, "mcp__"):
 		server, tool, found := strings.Cut(strings.TrimPrefix(name, "mcp__"), "__")
@@ -665,59 +753,94 @@ func containsSensitiveDataClass(classes []string) bool {
 	return false
 }
 
-// ScopeMatches reports whether the request resource satisfies every non-empty
-// dimension of the grant scope. A missing request dimension against a narrowed
-// grant dimension is a mismatch (fail-closed).
+// ScopeMatches reports whether one allow grant covers the whole request.
+//
+// 集合语义（不是“任意命中”）：
+//   - grant 某维度为空：该维度不限制；
+//   - grant 某维度非空而请求该维度为空：不匹配；
+//   - grant 某维度非空：请求中每一项都必须被该 grant 的允许集合覆盖；
+//   - 所有维度同时成立才算匹配。
+//
+// 因此“批准 /work/project/a + 越界 /private/b”不会因为其中一项命中而放行，
+// 也不会把两条各覆盖一部分的 grant 拼成一条。显式 deny 的匹配语义不在这里，
+// Authorize 对 deny grant 不做资源范围收窄。
 func ScopeMatches(scope ResourceScope, resource Resource) bool {
-	if len(scope.Paths) > 0 && !matchPathAny(scope.Paths, resource.Paths) {
+	if len(scope.Paths) > 0 && !pathsCovered(scope, parseRequestPaths(resource)) {
 		return false
 	}
-	if len(scope.Hosts) > 0 && !matchFoldAny(scope.Hosts, resource.Hosts) {
+	if len(scope.Hosts) > 0 && !allRequestValuesCovered(resource.Hosts, func(value string) bool {
+		return matchFoldValue(scope.Hosts, value)
+	}) {
 		return false
 	}
-	if len(scope.AssetIDs) > 0 && !matchExactAny(scope.AssetIDs, resource.AssetIDs) {
+	if len(scope.AssetIDs) > 0 && !allRequestValuesCovered(resource.AssetIDs, func(value string) bool {
+		return matchExactValue(scope.AssetIDs, value)
+	}) {
 		return false
 	}
-	if len(scope.DataClasses) > 0 && !matchFoldAny(scope.DataClasses, resource.DataClasses) {
+	if len(scope.DataClasses) > 0 && !allRequestValuesCovered(resource.DataClasses, func(value string) bool {
+		return matchFoldValue(scope.DataClasses, value)
+	}) {
 		return false
 	}
 	return true
 }
 
-func matchPathAny(scope, requested []string) bool {
-	for _, req := range requested {
-		for _, allowed := range scope {
-			if req == allowed {
-				return true
-			}
-			if strings.HasSuffix(allowed, "/") && strings.HasPrefix(req, allowed) {
-				return true
-			}
+// allRequestValuesCovered reports whether the request dimension is present and
+// every value is covered by the grant. Blank values never count as provided:
+// they neither satisfy a narrowed dimension nor match an allowed entry.
+func allRequestValuesCovered(requested []string, covered func(string) bool) bool {
+	provided := false
+	for _, value := range requested {
+		if strings.TrimSpace(value) == "" {
+			return false
+		}
+		provided = true
+		if !covered(value) {
+			return false
+		}
+	}
+	return provided
+}
+
+func matchFoldValue(scope []string, req string) bool {
+	for _, allowed := range scope {
+		if strings.EqualFold(req, allowed) {
+			return true
 		}
 	}
 	return false
 }
 
-func matchFoldAny(scope, requested []string) bool {
-	for _, req := range requested {
-		for _, allowed := range scope {
-			if strings.EqualFold(req, allowed) {
-				return true
-			}
+func matchExactValue(scope []string, req string) bool {
+	for _, allowed := range scope {
+		if req == allowed {
+			return true
 		}
 	}
 	return false
 }
 
-func matchExactAny(scope, requested []string) bool {
-	for _, req := range requested {
-		for _, allowed := range scope {
-			if req == allowed {
-				return true
+// validateRequestResource rejects request-side resource values that a grant
+// could not legitimately cover. Blank values are not an error here: they are
+// handled as “not provided” by ScopeMatches.
+func validateRequestResource(resource Resource) error {
+	for field, values := range map[string][]string{
+		"paths":        resource.Paths,
+		"hosts":        resource.Hosts,
+		"asset_ids":    resource.AssetIDs,
+		"data_classes": resource.DataClasses,
+	} {
+		if len(values) > MaxScopeEntries {
+			return fmt.Errorf("%w: 请求 %s 最多 %d 项", ErrInvalidInput, field, MaxScopeEntries)
+		}
+		for _, value := range values {
+			if len(value) > MaxScopeEntryLength {
+				return fmt.Errorf("%w: 请求 %s 条目不能超过 %d 字符", ErrInvalidInput, field, MaxScopeEntryLength)
 			}
 		}
 	}
-	return false
+	return nil
 }
 
 func containsAction(actions []Action, target Action) bool {

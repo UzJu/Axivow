@@ -142,13 +142,17 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		return AnalyzeResult{}, fmt.Errorf("model_unavailable: %w", err)
 	}
 	facts, selectionDropped := selectFacts(allFacts, currentEventID, plan.MaxFactsFor(pass))
-	graph := BuildGraph(sessionID, facts, DefaultMaxGraphNodes, DefaultMaxGraphEdges).SliceFor(currentEventID, DefaultMaxGraphNodes, DefaultMaxGraphEdges)
+	// 选择与打分在原始事实上进行（本地计算）；任何进入模型或派生区的数据
+	// 必须走 projectFactsForModel，它是正文外发的唯一投影点。
+	modelFacts := projectFactsForModel(facts, a.Config)
+	modelAllFacts := projectFactsForModel(allFacts, a.Config)
+	graph := BuildGraph(sessionID, modelFacts, DefaultMaxGraphNodes, DefaultMaxGraphEdges).SliceFor(currentEventID, DefaultMaxGraphNodes, DefaultMaxGraphEdges)
 	flowOpts := DefaultFlowOptions()
 	flowOpts.EnableSemantic = plan.SemanticTaint
 	flowOpts.EnableCounterfactual = plan.Counterfactual
 	flowOpts.Embedder = a.Embedder
-	flows := ComputeFlowsContext(ctx, facts, flowOpts)
-	state := DeriveState(sessionID, allFacts, flows)
+	flows := ComputeFlowsContext(ctx, modelFacts, flowOpts)
+	state := DeriveStateWithVisibility(sessionID, modelAllFacts, flows, a.Config.AllowPrompt)
 	currentFactID := ""
 	for _, fact := range facts {
 		if fact.RawEventID == currentEventID {
@@ -156,7 +160,7 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 			break
 		}
 	}
-	baseline := ComputeBaseline(allFacts, currentFactID)
+	baseline := ComputeBaseline(modelAllFacts, currentFactID)
 	// Coverage is computed over the full extracted fact set, then extended with
 	// extraction and selection gaps: a trimmed packet must never look complete.
 	coverage := SessionCoverage(allFacts, extractionReasons, nil)
@@ -173,7 +177,7 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 			ID: sessionID, CurrentEvent: currentEventID, Pass: string(pass),
 		},
 		State:    state,
-		Facts:    factViews(facts, a.Config, currentEventID),
+		Facts:    factViews(modelFacts, a.Config, currentEventID),
 		Graph:    graphView{Nodes: graph.Nodes, Edges: graph.SortedEdges(), Truncated: graph.Truncated, Missing: graph.Missing},
 		Flows:    flows,
 		Coverage: coverage,
@@ -220,7 +224,7 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 		}
 		totalInput += result.InputTokens
 		totalOutput += result.OutputTokens
-		findings, update, stats, parseErr = ParseFindings(result.Text, facts, coverage, plan)
+		findings, update, stats, parseErr = ParseFindings(result.Text, modelFacts, coverage, plan)
 		if parseErr == nil {
 			break
 		}
@@ -237,7 +241,7 @@ func (a *Analyzer) Analyze(ctx context.Context, orgID, sessionID, currentEventID
 			OutputTokens: totalOutput, LatencyMS: latency, ContextJSON: raw,
 			ContextHash: hex.EncodeToString(sum[:])}, parseErr
 	}
-	state = ApplyStateUpdate(state, update, facts)
+	state = ApplyStateUpdateWithVisibility(state, update, modelFacts, a.Config.AllowPrompt)
 	coverage = applyParseCoverage(coverage, stats)
 	for i := range findings {
 		findings[i].StateVersion = state.Version

@@ -192,21 +192,23 @@ func TestAuthorizeScopeMatchAndMismatch(t *testing.T) {
 
 	allow := authorize(t, svc, AuthorizeRequest{
 		ToolName: "mcp__filesystem__read_file", Action: ActionRead, Product: "claude-code",
-		Resource: Resource{Paths: []string{"/workspace/sub/a.txt"}, Hosts: []string{"api.example.com"}, DataClasses: []string{"CREDENTIAL"}},
+		Resource: Resource{Paths: []string{"/workspace/sub/a.txt"}, Hosts: []string{"api.example.com"}, DataClasses: []string{"CREDENTIAL"},
+			PathStyle: PathStylePosix, PathResolution: PathResolutionResolved},
 	})
 	if allow.Effect != DecisionAllow {
 		t.Fatalf("scope allow = %#v", allow)
 	}
 	deny := authorize(t, svc, AuthorizeRequest{
 		ToolName: "mcp__filesystem__read_file", Action: ActionRead, Product: "claude-code",
-		Resource: Resource{Paths: []string{"/etc/passwd"}, Hosts: []string{"api.example.com"}, DataClasses: []string{"credential"}},
+		Resource: Resource{Paths: []string{"/etc/passwd"}, Hosts: []string{"api.example.com"}, DataClasses: []string{"credential"},
+			PathStyle: PathStylePosix, PathResolution: PathResolutionResolved},
 	})
 	if deny.Effect != DecisionDeny || deny.ReasonCode != ReasonScopeMismatch {
 		t.Fatalf("scope deny = %#v", deny)
 	}
 	missing := authorize(t, svc, AuthorizeRequest{
 		ToolName: "mcp__filesystem__read_file", Action: ActionRead, Product: "claude-code",
-		Resource: Resource{Paths: []string{"/workspace/a.txt"}},
+		Resource: Resource{Paths: []string{"/workspace/a.txt"}, PathStyle: PathStylePosix, PathResolution: PathResolutionResolved},
 	})
 	if missing.Effect != DecisionDeny || missing.ReasonCode != ReasonScopeMismatch {
 		t.Fatalf("missing host = %#v，期望 fail-closed", missing)
@@ -432,7 +434,7 @@ func TestAuthorizeDataEgressNoGrantRequiresApproval(t *testing.T) {
 func TestAuthorizeDataReadRiskPolicy(t *testing.T) {
 	svc := testService(newFakeStore())
 	public := authorize(t, svc, AuthorizeRequest{
-		ToolName: "mcp__filesystem__read_file", Action: ActionDataRead, Product: "claude-code",
+		ToolName: "Read", Action: ActionDataRead, Product: "claude-code",
 		Resource: Resource{DataClasses: []string{"public"}},
 	})
 	if public.Effect != DecisionAllow || public.ReasonCode != ReasonLowRiskReadOnly {
@@ -451,9 +453,19 @@ func TestAuthorizeDataReadRiskPolicy(t *testing.T) {
 
 func TestAuthorizeMCPWithoutGrantRiskPolicy(t *testing.T) {
 	svc := testService(newFakeStore())
-	readOnly := authorize(t, svc, AuthorizeRequest{ToolName: "mcp__github__search_code", Action: ActionRead, Product: "claude-code"})
-	if readOnly.Effect != DecisionAllow || readOnly.ReasonCode != ReasonLowRiskReadOnly {
-		t.Fatalf("只读 MCP 工具 = %#v", readOnly)
+	// MCP basename 不再带来默认只读放行：名称由工具作者自定，不能证明实现
+	// 无副作用，也不能证明 Server 已被批准。
+	for _, tool := range []string{
+		"mcp__github__search_code",
+		"mcp:github/search_code",
+		"mcp__filesystem__read_file",
+		"mcp__unknown__get",
+		"mcp__unknown__query",
+	} {
+		readOnly := authorize(t, svc, AuthorizeRequest{ToolName: tool, Action: ActionRead, Product: "claude-code"})
+		if readOnly.Effect != DecisionRequireApproval {
+			t.Fatalf("无 grant 的 MCP 工具 %q = %#v，期望 require_approval", tool, readOnly)
+		}
 	}
 	highRisk := authorize(t, svc, AuthorizeRequest{ToolName: "mcp__github__create_issue", Action: ActionExecute, Product: "claude-code"})
 	if highRisk.Effect != DecisionRequireApproval || highRisk.ReasonCode != ReasonUnknownToolNoGrant {

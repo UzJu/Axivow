@@ -2,9 +2,15 @@
 package protocol
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
+
+// ErrIncompleteInspection 表示请求是合法的上游格式，但存在无法读取的正文
+// 位置，检查不能声称完整。调用方在强制请求检查时必须拒绝，而不是当成
+// “没有敏感文本”继续转发。
+var ErrIncompleteInspection = errors.New("request inspection incomplete")
 
 type TextField struct {
 	Path  string
