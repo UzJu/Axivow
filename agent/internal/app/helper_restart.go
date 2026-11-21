@@ -1,10 +1,12 @@
 package app
 
 import (
+	"context"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"time"
 )
 
 // restartUserHelpers starts the per-user helper with the newly replaced binary.
@@ -56,16 +58,22 @@ func (a *App) restartDarwinHelpers() {
 func (a *App) restartLinuxHelpers() {
 	units, _ := filepath.Glob("/home/*/.config/systemd/user/axivow-agent-helper.service")
 	for _, unit := range units {
-		username := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(unit))))
+		username := filepath.Base(linuxHelperHome(unit))
 		account, err := user.Lookup(username)
 		if err != nil {
 			a.logger.Warn("升级后无法解析 Helper 用户", "user", username, "error", err)
 			continue
 		}
-		cmd := exec.Command("sudo", "-u", username, "env", "XDG_RUNTIME_DIR=/run/user/"+account.Uid,
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		cmd := exec.CommandContext(ctx, "sudo", "-u", username, "env", "XDG_RUNTIME_DIR=/run/user/"+account.Uid,
 			"systemctl", "--user", "restart", "axivow-agent-helper.service")
 		if err := cmd.Run(); err != nil {
 			a.logger.Warn("升级后重启 Helper 失败", "user", username, "error", err)
 		}
+		cancel()
 	}
+}
+
+func linuxHelperHome(unit string) string {
+	return filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(unit))))
 }

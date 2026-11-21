@@ -91,9 +91,11 @@ func acquireLock(path string) (func(), error) {
 // writeAtomic 写前备份，通过同目录临时文件 + rename 原子替换目标文件。
 func writeAtomic(path string, original []byte, exists bool, updated []byte) error {
 	mode := os.FileMode(0o600)
+	var previous os.FileInfo
 	if exists {
 		if info, err := os.Stat(path); err == nil {
 			mode = info.Mode().Perm()
+			previous = info
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -104,6 +106,8 @@ func writeAtomic(path string, original []byte, exists bool, updated []byte) erro
 		if err := os.WriteFile(backup, original, mode); err != nil {
 			return err
 		}
+		// 机器级服务以 root 写用户配置时，备份也要回到原属主，否则用户删不掉。
+		restoreOwner(backup, previous)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), tempPattern)
 	if err != nil {
@@ -122,5 +126,13 @@ func writeAtomic(path string, original []byte, exists bool, updated []byte) erro
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	if previous != nil {
+		restoreOwner(path, previous)
+	} else {
+		restoreCreated(path)
+	}
+	return nil
 }

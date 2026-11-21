@@ -229,17 +229,19 @@ func (c *collector) collectProcesses(ctx context.Context, probe Probe) {
 	current := make(map[int]Process, len(processes))
 	for index := range processes {
 		process := processes[index]
-		current[process.PID] = process
 		if previous, ok := c.prevProcesses[process.PID]; ok && sameProcess(previous, process) {
+			current[process.PID] = process
 			continue
 		}
 		evidence := process
-		c.emitter.send(Evidence{
+		if c.emitter.send(Evidence{
 			Kind:       EvidenceKindProcess,
 			Process:    &evidence,
 			OSUserID:   process.OSUserID,
 			ObservedAt: observedAt,
-		})
+		}) {
+			current[process.PID] = process
+		}
 	}
 	c.prevProcesses = current
 }
@@ -285,17 +287,19 @@ func (c *collector) collectSockets(ctx context.Context, probe Probe) {
 	for index := range sockets {
 		socket := sockets[index]
 		key := socketKey(socket)
-		current[key] = socket
 		if previous, ok := c.prevSockets[key]; ok && sameSocket(previous, socket) {
+			current[key] = socket
 			continue
 		}
 		evidence := socket
-		c.emitter.send(Evidence{
+		if c.emitter.send(Evidence{
 			Kind:       EvidenceKindSocket,
 			Socket:     &evidence,
 			OSUserID:   socket.OSUserID,
 			ObservedAt: observedAt,
-		})
+		}) {
+			current[key] = socket
+		}
 	}
 	c.prevSockets = current
 }
@@ -339,17 +343,19 @@ func newBoundedEmitter(emit func(Evidence), size int) *boundedEmitter {
 	return emitter
 }
 
-func (e *boundedEmitter) send(evidence Evidence) {
+func (e *boundedEmitter) send(evidence Evidence) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
 		e.dropped.Add(1)
-		return
+		return false
 	}
 	select {
 	case e.queue <- evidence:
+		return true
 	default:
 		e.dropped.Add(1)
+		return false
 	}
 }
 
@@ -365,7 +371,31 @@ func (e *boundedEmitter) close() {
 
 func (e *boundedEmitter) loop() {
 	defer close(e.done)
-	for evidence := range e.queue {
-		e.emit(evidence)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	var reported uint64
+	report := func() {
+		n := e.dropped.Load()
+		if n == reported {
+			return
+		}
+		e.emit(Evidence{Kind: EvidenceKindCoverage, ObservedAt: time.Now().UTC(),
+			Coverage: &CoverageReport{Subject: "collector", Fields: []FieldCoverage{{
+				Path: "collector.dropped", State: CoverageNotCollected,
+				Reason: fmt.Sprintf("采集队列过载：本次丢弃 %d 条证据，累计 %d 条；进程和连接将在后续采样重试", n-reported, n),
+			}}}})
+		reported = n
+	}
+	for {
+		select {
+		case evidence, ok := <-e.queue:
+			if !ok {
+				report()
+				return
+			}
+			e.emit(evidence)
+		case <-ticker.C:
+			report()
+		}
 	}
 }

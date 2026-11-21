@@ -16,11 +16,10 @@ const installScript = `#!/bin/sh
 set -eu
 
 BASE_URL='%[1]s'
-VERSION='%[2]s'
-AGENT_BASE='%[3]s'
-GRPC_ADDR='%[4]s'
-RELEASE_PUBLIC_KEY='%[5]s'
-GRPC_TLS_MODE='%[6]s'
+AGENT_BASE='%[2]s'
+GRPC_ADDR='%[3]s'
+RELEASE_PUBLIC_KEY='%[4]s'
+GRPC_TLS_MODE='%[5]s'
 INSTALL_DIR="${AXIVOW_INSTALL_DIR:-/opt/axivow}"
 # 第 2 个位置参数：受控用户安装配置路径（可选）。
 PRODUCT_CONFIG="${2:-}"
@@ -83,9 +82,11 @@ policy_cache="$state_dir/policy-cache.json"
 fallback_spool="$state_dir/agent-events.jsonl"
 mods_state="$state_dir/mods-bridge.json"
 
-say "==> 选择 Axivow Agent ${VERSION}（${os}/${arch}）"
+say "==> 解析 Axivow Agent 最新发布（${os}/${arch}）"
 meta="$(mktemp)"
-download "$BASE_URL/api/v1/agent-releases?os=$os&arch=$arch&version=$VERSION" "$meta"
+# 按平台解析最新版本：不能用全局最高版本过滤，否则某平台先发布时，
+# 其余平台的一键安装会因该版本没有对应制品而失败。
+download "$BASE_URL/api/v1/agent-releases?os=$os&arch=$arch" "$meta"
 expected="$(grep -o '"file_sha256":"[0-9a-f]*"' "$meta" | head -n1 | cut -d'"' -f4)"
 artifact="$(grep -o '"artifact":"[^"]*"' "$meta" | head -n1 | cut -d'"' -f4)"
 version="$(grep -o '"version":"[^"]*"' "$meta" | head -n1 | cut -d'"' -f4)"
@@ -163,8 +164,11 @@ case "$GRPC_TLS_MODE" in
     ;;
 esac
 
-say "==> 写入守护进程配置 /etc/axivow/agent.yaml"
-cat > /etc/axivow/agent.yaml <<YAML
+if [ -f /etc/axivow/agent.yaml ]; then
+  say "==> 保留既有守护进程配置 /etc/axivow/agent.yaml"
+else
+  say "==> 写入守护进程配置 /etc/axivow/agent.yaml"
+  cat > /etc/axivow/agent.yaml <<YAML
 backend:
   endpoint: "$AGENT_BASE"
   grpc_addr: "$GRPC_ADDR"
@@ -178,6 +182,7 @@ state:
 discovery:
   user_homes_glob: "$homes_glob"
 YAML
+fi
 chmod 0755 /etc/axivow
 chmod 0600 /etc/axivow/agent.yaml
 
@@ -204,6 +209,33 @@ else
   say "令牌仅保存在端点本机（身份目录，权限 0600），控制台不回显。"
 fi
 
+# Keep startup recovery independent of the binary being tested. Each pending
+# marker allows one candidate start. On the next service start restore the
+# previous binary before executing anything from the candidate.
+cat > "$INSTALL_DIR/.axivow-launch.new" <<'STARTUP'
+#!/bin/sh
+set -eu
+target=$1
+shift
+pending="$target.pending"
+attempt="$target.attempt"
+if [ -f "$pending" ] && [ -f "$target.previous" ]; then
+  if cmp -s "$pending" "$attempt"; then
+    cp -p "$target.previous" "$target.restore"
+    mv -f "$target.restore" "$target"
+    mv -f "$pending" "$target.rolled-back"
+    rm -f "$attempt"
+    echo 'Axivow: candidate exited before confirming readiness; restored previous binary' >&2
+  else
+    cp "$pending" "$attempt.new"
+    mv -f "$attempt.new" "$attempt"
+  fi
+fi
+exec "$target" "$@"
+STARTUP
+chmod 0755 "$INSTALL_DIR/.axivow-launch.new"
+mv -f "$INSTALL_DIR/.axivow-launch.new" "$INSTALL_DIR/axivow-launch"
+
 say "==> 安装系统服务"
 if [ "$os" = "darwin" ]; then
   plist=/Library/LaunchDaemons/com.axivow.agent.plist
@@ -213,7 +245,7 @@ if [ "$os" = "darwin" ]; then
 <plist version="1.0"><dict>
   <key>Label</key><string>com.axivow.agent</string>
   <key>ProgramArguments</key><array>
-    <string>$INSTALL_DIR/axivow-agent</string><string>run</string>
+    <string>$INSTALL_DIR/axivow-launch</string><string>$INSTALL_DIR/axivow-agent</string><string>run</string>
     <string>--config</string><string>/etc/axivow/agent.yaml</string>
   </array>
   <key>RunAtLoad</key><true/>
@@ -255,7 +287,7 @@ StartLimitIntervalSec=300
 StartLimitBurst=10
 
 [Service]
-ExecStart=$INSTALL_DIR/axivow-agent run --config /etc/axivow/agent.yaml
+ExecStart=$INSTALL_DIR/axivow-launch $INSTALL_DIR/axivow-agent run --config /etc/axivow/agent.yaml
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
@@ -333,10 +365,12 @@ install_hook_for_user() {
   install_rc=0
   # Go flag 的帮助输出使用单横线（-mods-state）；这里同时接受单/双横线。
   if "$INSTALL_DIR/axivow-agent" install --help 2>&1 | grep -q -e 'mods-state'; then
-    sudo -u "$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg" --mods-state "$user_mods_state" || install_rc=$?
+    # sudo -u 在部分环境会保留调用者的 HOME（root 可能是 /）。显式交给目标用户，
+    # 避免 axivow-agent install 把 Hook 写到 /.claude。
+    sudo -u "$target_user" env HOME="$user_home" USER="$target_user" LOGNAME="$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg" --mods-state "$user_mods_state" || install_rc=$?
   else
     say "当前 CLI 未提供 --mods-state，使用默认的用户状态路径安装。"
-    sudo -u "$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg" || install_rc=$?
+    sudo -u "$target_user" env HOME="$user_home" USER="$target_user" LOGNAME="$target_user" "$INSTALL_DIR/axivow-agent" install --config "$user_cfg" || install_rc=$?
   fi
   # 未安装的可选产品会让 install 返回非 0（逐产品错误已打印）。这不是设备
   # 注册失败，也不是其他产品失败；逐产品结论由 product_status_for_user 给出。

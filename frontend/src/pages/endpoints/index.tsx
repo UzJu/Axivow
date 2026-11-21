@@ -6,12 +6,14 @@ import {
 } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
 import { ModalForm, ProFormSelect, ProFormText, ProTable } from '@ant-design/pro-components';
+import { useModel } from '@umijs/max';
 import {
   Alert,
   App,
   Button,
   Drawer,
   Input,
+  Modal,
   Select,
   Space,
   Tag,
@@ -49,7 +51,7 @@ import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummar
 import { PageHeading } from '@/components/SecurityPage';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDrawerParam } from '@/hooks/useDrawerParam';
-import { usePagedList } from '@/hooks/usePagedList';
+import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type { AgentRelease, Endpoint } from '@/services/ant-design-pro/api';
 import {
   createScanJob,
@@ -152,7 +154,20 @@ function problemCount(statusCounts?: Record<string, number>) {
 }
 
 export default function EndpointsPage() {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
+  const { initialState } = useModel('@@initialState');
+  const permissions = initialState?.currentUser?.permissions ?? [];
+  // 按钮可见性只是 UX；真正授权由 Backend 每个请求重新校验。
+  const canUpdate = permissions.includes('endpoints:update');
+  const canRevoke = permissions.includes('endpoints:revoke');
+  const canEnroll = permissions.includes('endpoints:enroll');
+  const [confirmAction, setConfirmAction] = useState<{
+    kind: 'uninstall' | 'revoke';
+    id: string;
+    hostname: string;
+  } | null>(null);
+  const [confirmReason, setConfirmReason] = useState('');
+  const [confirming, setConfirming] = useState(false);
   const inventoryRequest = useRef(0);
   const [query, setQuery] = useState('');
   const search = useDebouncedValue(query, 300);
@@ -262,6 +277,54 @@ export default function EndpointsPage() {
     list.reload();
     void loadStats();
     setSummaryRevision((value) => value + 1);
+  };
+
+  const askScan = (endpoint: Endpoint) => {
+    modal.confirm({
+      title: '下发扫描任务',
+      content: `向「${endpoint.hostname}」下发资产扫描。这只创建扫描任务，资产要等端点上报后才会更新。`,
+      okText: '下发扫描',
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await createScanJob(endpoint.id);
+          message.success('扫描命令已下发，资产刷新后可见');
+          setTimeout(refresh, 5000);
+        } catch {
+          message.error('扫描命令下发失败');
+          throw new Error('扫描命令下发失败');
+        }
+      },
+    });
+  };
+
+  const submitConfirm = async () => {
+    if (!confirmAction) return;
+    const reason = confirmReason.trim();
+    if (!reason) {
+      message.error('请填写原因');
+      return;
+    }
+    setConfirming(true);
+    try {
+      if (confirmAction.kind === 'uninstall') {
+        await createUninstallJob(confirmAction.id, reason);
+        message.success('卸载任务已下发，端点回报前不会变成已卸载');
+      } else {
+        await revokeEndpoint(confirmAction.id, reason);
+        message.success('撤销请求已下发，端点回报前不会变成已撤销');
+      }
+      setConfirmAction(null);
+      refresh();
+    } catch {
+      message.error(
+        confirmAction.kind === 'uninstall'
+          ? '卸载任务下发失败'
+          : '撤销请求下发失败',
+      );
+    } finally {
+      setConfirming(false);
+    }
   };
 
   const pageAssets = useMemo(
@@ -481,79 +544,114 @@ export default function EndpointsPage() {
       title: '操作',
       valueType: 'option',
       width: 200,
-      render: (_, r) => [
-        <a
-          key="scan"
-          onClick={async (e) => {
-            e.stopPropagation();
-            await createScanJob(r.id);
-            message.success('扫描命令已下发，资产刷新后可见');
-            // Discovery runs asynchronously on the endpoint; refresh once it
-            // has had time to finish and upload a new snapshot.
-            setTimeout(refresh, 5000);
-          }}
-        >
-          立即扫描
-        </a>,
-        <ModalForm
-          key="upgrade"
-          title="升级端点"
-          trigger={<a onClick={(e) => e.stopPropagation()}>升级</a>}
-          onFinish={async (values) => {
-            await createUpgradeJob(
-              r.id,
-              (values as { release_version: string }).release_version,
-            );
-            message.success('升级任务已下发（pending）');
-            refresh();
-            return true;
-          }}
-        >
-          {releasesFor(r).length > 0 ? (
-            <ProFormSelect
-              name="release_version"
-              label="目标版本"
-              rules={[{ required: true }]}
-              placeholder="选择发布索引中的版本"
-              options={releasesFor(r).map((release) => ({
-                label: `${release.version}（${release.os}/${release.arch}）`,
-                value: release.version,
-              }))}
-              fieldProps={{ showSearch: true }}
-            />
-          ) : (
-            <ProFormText
-              name="release_version"
-              label="目标版本"
-              rules={[{ required: true }]}
-              placeholder="发布索引不可用，请手动输入版本号"
-            />
-          )}
-        </ModalForm>,
-        <a
-          key="uninstall"
-          onClick={async (e) => {
-            e.stopPropagation();
-            await createUninstallJob(r.id, '管理员下发卸载');
-            message.success('卸载任务已下发（pending）');
-            refresh();
-          }}
-        >
-          卸载
-        </a>,
-        <a
-          key="revoke"
-          style={{ color: '#c0392b' }}
-          onClick={async (e) => {
-            e.stopPropagation();
-            await revokeEndpoint(r.id, '管理员撤销');
-            message.success('已撤销设备令牌');
-            refresh();
-          }}
-        >
-          撤销
-        </a>,
-      ],
+      render: (_, r) => {
+        const actions: ReactNode[] = [];
+        if (canUpdate) {
+          actions.push(
+            <Button
+              key="scan"
+              type="link"
+              size="small"
+              onClick={(e) => {
+                e.stopPropagation();
+                askScan(r);
+              }}
+            >
+              立即扫描
+            </Button>,
+          );
+          actions.push(
+            <ModalForm
+              key="upgrade"
+              title="升级端点"
+              trigger={
+                <Button
+                  type="link"
+                  size="small"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  升级
+                </Button>
+              }
+              onFinish={async (values) => {
+                try {
+                  await createUpgradeJob(
+                    r.id,
+                    (values as { release_version: string }).release_version,
+                  );
+                  message.success('升级任务已下发（pending）');
+                  refresh();
+                  return true;
+                } catch {
+                  message.error('升级任务下发失败');
+                  return false;
+                }
+              }}
+            >
+              {releasesFor(r).length > 0 ? (
+                <ProFormSelect
+                  name="release_version"
+                  label="目标版本"
+                  rules={[{ required: true }]}
+                  placeholder="选择发布索引中的版本"
+                  options={releasesFor(r).map((release) => ({
+                    label: `${release.version}（${release.os}/${release.arch}）`,
+                    value: release.version,
+                  }))}
+                  fieldProps={{ showSearch: true }}
+                />
+              ) : (
+                <ProFormText
+                  name="release_version"
+                  label="目标版本"
+                  rules={[{ required: true }]}
+                  placeholder="发布索引不可用，请手动输入版本号"
+                />
+              )}
+            </ModalForm>,
+          );
+          actions.push(
+            <Button
+              key="uninstall"
+              type="link"
+              size="small"
+              onClick={(e) => {
+                e.stopPropagation();
+                setConfirmAction({
+                  kind: 'uninstall',
+                  id: r.id,
+                  hostname: r.hostname,
+                });
+                setConfirmReason('管理员下发卸载');
+              }}
+            >
+              卸载
+            </Button>,
+          );
+        }
+        if (canRevoke) {
+          actions.push(
+            <Button
+              key="revoke"
+              type="link"
+              size="small"
+              danger
+              onClick={(e) => {
+                e.stopPropagation();
+                setConfirmAction({
+                  kind: 'revoke',
+                  id: r.id,
+                  hostname: r.hostname,
+                });
+                setConfirmReason('管理员撤销');
+              }}
+            >
+              撤销
+            </Button>,
+          );
+        }
+        return actions;
+      },
     },
   ];
 
@@ -663,7 +761,7 @@ export default function EndpointsPage() {
           type="error"
           showIcon
           title="端点列表加载失败"
-          description={`${list.error}。当前列表不完整，不代表没有更多端点。`}
+          description={`${pagedFailureNote(list.error, list.lastSuccessAt)}当前列表不完整，不代表没有更多端点。`}
           action={
             <Button size="small" onClick={list.reload}>
               重试
@@ -703,13 +801,15 @@ export default function EndpointsPage() {
           <Button key="refresh" onClick={refresh}>
             刷新资产
           </Button>,
-          <Button
-            key="install"
-            type="primary"
-            onClick={() => setInstallOpen(true)}
-          >
-            注册并安装 Agent
-          </Button>,
+          canEnroll ? (
+            <Button
+              key="install"
+              type="primary"
+              onClick={() => setInstallOpen(true)}
+            >
+              注册并安装 Agent
+            </Button>
+          ) : null,
         ]}
       />
       <Space style={{ marginTop: 12 }}>
@@ -728,6 +828,35 @@ export default function EndpointsPage() {
         open={installOpen}
         onClose={() => setInstallOpen(false)}
       />
+      <Modal
+        open={confirmAction !== null}
+        title={confirmAction?.kind === 'revoke' ? '下发撤销' : '下发卸载任务'}
+        okText={confirmAction?.kind === 'revoke' ? '下发撤销' : '下发卸载'}
+        cancelText="取消"
+        okButtonProps={{
+          danger: confirmAction?.kind === 'revoke',
+        }}
+        confirmLoading={confirming}
+        destroyOnHidden
+        onCancel={() => {
+          if (!confirming) setConfirmAction(null);
+        }}
+        onOk={() => void submitConfirm()}
+      >
+        <Typography.Paragraph>
+          {confirmAction?.kind === 'revoke'
+            ? `撤销「${confirmAction.hostname}」的端点身份。请求下发不等于端点已经撤销，要等端点回报后状态才会变化。`
+            : `向「${confirmAction?.hostname ?? ''}」下发卸载。任务下发不等于端点已经卸载，要等端点回报后状态才会变化。`}
+        </Typography.Paragraph>
+        <label htmlFor="endpoint-action-reason">原因</label>
+        <Input.TextArea
+          id="endpoint-action-reason"
+          value={confirmReason}
+          onChange={(event) => setConfirmReason(event.target.value)}
+          rows={3}
+          style={{ marginTop: 8 }}
+        />
+      </Modal>
       <Drawer
         open={inventoryOpen}
         onClose={() => {

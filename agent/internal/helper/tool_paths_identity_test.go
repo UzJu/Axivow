@@ -13,7 +13,7 @@ import (
 
 // 去空白会改变文件身份：末尾 U+00A0 是文件名的一部分，不能在解析前被删掉。
 func TestResolveToolPathsPreservesUnicodeWhitespace(t *testing.T) {
-	root := t.TempDir()
+	root := physicalTestTempDir(t)
 	style := testPathStyle()
 	approved := filepath.Join(root, "approved.txt")
 	if err := os.WriteFile(approved, []byte("ok"), 0o600); err != nil {
@@ -54,7 +54,7 @@ func TestResolveToolPathsPreservesUnicodeWhitespace(t *testing.T) {
 
 // cwd 本身也是路径身份：尾随 NBSP 的目录不能因为去空白被解析成另一个目录。
 func TestResolveToolPathsPreservesCWDIdentity(t *testing.T) {
-	root := t.TempDir()
+	root := physicalTestTempDir(t)
 	style := testPathStyle()
 	cwd := root + " "
 	_ = os.MkdirAll(cwd, 0o755)
@@ -74,7 +74,7 @@ func TestResolveToolPathsPreservesCWDIdentity(t *testing.T) {
 // 链接目录后的 `..` 必须由文件系统解析，不能被 filepath.Join 提前折叠。
 // POSIX 才能建立符号链接；Windows 无权限时跳过并明确未验证。
 func TestResolveToolPathsSymlinkParentIdentity(t *testing.T) {
-	root := t.TempDir()
+	root := physicalTestTempDir(t)
 	approved := filepath.Join(root, "approved")
 	private := filepath.Join(root, "private")
 	if err := os.MkdirAll(filepath.Join(private, "child"), 0o755); err != nil {

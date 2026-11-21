@@ -27,8 +27,9 @@ const (
 
 // PendingResult 描述 ConsumePending 的处理结果。
 type PendingResult struct {
-	Status string
-	JobID  string
+	RecoveredAtStartup bool
+	Status             string
+	JobID              string
 	// Version 是待验证的新版本。
 	Version string
 	// PreviousVersion 是升级前的版本。
@@ -51,7 +52,23 @@ func (i *Installer) ConsumePending(runningVersion string) (PendingResult, bool, 
 	}
 	p, err := readPending(i.pendingPath())
 	if errors.Is(err, os.ErrNotExist) {
-		return PendingResult{}, false, nil
+		path := i.ExePath + ".rolled-back"
+		rolled, err := readPending(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return PendingResult{}, false, nil
+		}
+		if err != nil {
+			return PendingResult{}, true, err
+		}
+		if err := os.Remove(path); err != nil {
+			return PendingResult{}, true, err
+		}
+		return PendingResult{
+			Status: PendingStatusRolledBack, JobID: rolled.JobID,
+			Version: rolled.Version, PreviousVersion: rolled.PreviousVersion,
+			RunningVersion: runningVersion, RestoredVersion: runningVersion,
+			RecoveredAtStartup: true,
+		}, true, nil
 	}
 	if err != nil {
 		return PendingResult{}, true, err
@@ -105,4 +122,22 @@ func readPending(path string) (*Pending, error) {
 		return nil, errors.New("pending 标记缺少版本号")
 	}
 	return &p, nil
+}
+
+// ReadinessTimeout bounds the time a candidate has to reach the backend.
+const ReadinessTimeout = 90 * time.Second
+
+func (i *Installer) IsPendingVersion(version string) bool {
+	p, err := readPending(i.pendingPath())
+	return err == nil && normalizeVersion(p.Version) == normalizeVersion(version)
+}
+
+// HasStartupResult marks candidates and externally restored binaries before
+// transport starts. An offer received later belongs to the next process.
+func (i *Installer) HasStartupResult(version string) bool {
+	if i.IsPendingVersion(version) {
+		return true
+	}
+	_, err := os.Stat(i.ExePath + ".rolled-back")
+	return err == nil
 }

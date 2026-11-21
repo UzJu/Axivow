@@ -1,18 +1,14 @@
 package httptransport
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
-
-	"github.com/UzJu/Axivow/backend/internal/inventory"
 )
-
-// installerVersion is used when no release is available to pin.
-const installerVersionFallback = "latest"
 
 // publicBase builds the externally reachable base URL from the request so the
 // installer targets the same deployment the operator is using.
@@ -48,27 +44,40 @@ func publicBase(r *http.Request) string {
 func (s *server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	base, agentBase, grpcAddr := s.installerEndpoints(r)
-	_, _ = fmt.Fprintf(w, installScript, base, s.latestReleaseVersion(r), agentBase, grpcAddr, s.releasePublicKeyPEM(), s.installerGRPCTLSmode(agentBase, grpcAddr))
+	publicKey, err := s.releasePublicKeyPEM()
+	if err != nil {
+		s.logger.Error("读取发布签名公钥失败，拒绝下发安装脚本", "error", err)
+		writeError(w, r, http.StatusInternalServerError, "release_key_unreadable", "发布签名公钥不可读，拒绝下发安装脚本")
+		return
+	}
+	_, _ = fmt.Fprintf(w, installScript, base, agentBase, grpcAddr, publicKey, s.installerGRPCTLSmode(agentBase, grpcAddr))
 }
 
 func (s *server) handleInstallScriptPS1(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	base, agentBase, grpcAddr := s.installerEndpoints(r)
-	_, _ = fmt.Fprintf(w, installScriptPS1, base, s.latestReleaseVersion(r), agentBase, grpcAddr, s.releasePublicKeyPEM(), s.installerGRPCTLSmode(agentBase, grpcAddr))
+	publicKey, err := s.releasePublicKeyPEM()
+	if err != nil {
+		s.logger.Error("读取发布签名公钥失败，拒绝下发安装脚本", "error", err)
+		writeError(w, r, http.StatusInternalServerError, "release_key_unreadable", "发布签名公钥不可读，拒绝下发安装脚本")
+		return
+	}
+	// PowerShell 单引号字符串不能跨行，PEM 以 base64 单行注入，脚本内解码。
+	_, _ = fmt.Fprintf(w, installScriptPS1, base, agentBase, grpcAddr, base64.StdEncoding.EncodeToString([]byte(publicKey)), s.installerGRPCTLSmode(agentBase, grpcAddr))
 }
 
-// releasePublicKeyPEM returns the pinned artifact-signing public key, or an
-// empty string when the deployment only relies on SHA-256.
-func (s *server) releasePublicKeyPEM() string {
+// releasePublicKeyPEM returns the pinned artifact-signing public key. An
+// unreadable configured key is an error: silently falling back to SHA-256-only
+// would turn a misconfigured deployment into an unsigned install path.
+func (s *server) releasePublicKeyPEM() (string, error) {
 	if s.agentReleasesPublicKeyPath == "" {
-		return ""
+		return "", nil
 	}
 	data, err := os.ReadFile(s.agentReleasesPublicKeyPath)
 	if err != nil {
-		s.logger.Warn("读取发布签名公钥失败，安装脚本将只校验 SHA-256", "error", err)
-		return ""
+		return "", err
 	}
-	return strings.TrimSpace(string(data))
+	return strings.TrimSpace(string(data)), nil
 }
 
 // installerEndpoints derives the public base, the Agent HTTP base and the
@@ -116,21 +125,6 @@ func installerLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
-}
-
-// latestReleaseVersion returns the highest published version, or a fallback.
-func (s *server) latestReleaseVersion(r *http.Request) string {
-	releases, err := inventory.LoadReleaseIndex(s.agentReleasesDir)
-	if err != nil || len(releases) == 0 {
-		return installerVersionFallback
-	}
-	best := releases[0]
-	for _, rel := range releases[1:] {
-		if compareSemver(rel.Version, best.Version) > 0 {
-			best = rel
-		}
-	}
-	return best.Version
 }
 
 func compareSemver(a, b string) int {

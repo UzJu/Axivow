@@ -1,5 +1,5 @@
 import { SearchOutlined } from '@ant-design/icons';
-import { Input, Space, Table, Tag, Typography } from 'antd';
+import { Input, Space, Table, Tag } from 'antd';
 import { useState } from 'react';
 import type { DiscoveryScope } from '@/pages/endpoints/service';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
@@ -15,7 +15,7 @@ function ScopeProduct({ product }: { product: string }) {
   if (!product) return <span className="inventory-muted">未归属</span>;
   return (
     <span className={`inventory-product-tag ${productClass(product)}`}>
-      {productLabel(product)}
+      <span className="inventory-product-label">{productLabel(product)}</span>
     </span>
   );
 }
@@ -88,7 +88,8 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
         rowKey={(scope) => `${scope.agent_product}:${scope.scope_key}`}
         dataSource={rows}
         pagination={{ pageSize: 12, showSizeChanger: true }}
-        scroll={{ x: 820 }}
+        scroll={{ x: 1180 }}
+        tableLayout="fixed"
         locale={{
           emptyText:
             '尚无发现范围记录；Agent 上报后会显示用户目录与项目目录的扫描结果',
@@ -96,6 +97,8 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
         columns={[
           {
             title: '范围',
+            width: 420,
+            ellipsis: true,
             render: (_, scope) => (
               <span className="inventory-scope-cell">
                 <Tag color={scope.kind === 'project' ? 'blue' : 'default'}>
@@ -109,7 +112,7 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
           },
           {
             title: 'AI 产品',
-            width: 130,
+            width: 160,
             render: (_, scope) => (
               <ScopeProduct product={scope.agent_product} />
             ),
@@ -137,12 +140,13 @@ export function DiscoveryScopeTable({ scopes }: { scopes: DiscoveryScope[] }) {
           },
           {
             title: '说明',
+            width: 220,
             ellipsis: true,
             render: (_, scope) =>
               scope.reason ? (
-                <Typography.Text type="secondary">
+                <span className="inventory-ellipsis" title={scope.reason}>
                   {scope.reason}
-                </Typography.Text>
+                </span>
               ) : (
                 <span className="inventory-muted">—</span>
               ),

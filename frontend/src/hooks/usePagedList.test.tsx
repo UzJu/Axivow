@@ -79,5 +79,51 @@ describe('usePagedList', () => {
     await act(() => result.current.reload());
     await vi.waitFor(() => expect(result.current.items[0]?.id).toBe('a'));
     expect(result.current.error).toBe('');
+    expect(result.current.lastSuccessAt).not.toBeNull();
+  });
+
+  it('keeps the loaded page when a reload fails', async () => {
+    const fetcher = vi.fn<(cursor: string | null) => Promise<PagedPage<Row>>>();
+    fetcher
+      .mockResolvedValueOnce({
+        items: [{ id: 'a' }],
+        next_cursor: null,
+        total: 1,
+      })
+      .mockRejectedValueOnce(new Error('boom'));
+    const { result, act } = await renderHook(() =>
+      usePagedList<Row>({ key: 'skill', fetcher }),
+    );
+
+    await vi.waitFor(() => expect(result.current.items[0]?.id).toBe('a'));
+    const loadedAt = result.current.lastSuccessAt;
+    expect(loadedAt).not.toBeNull();
+
+    await act(() => result.current.reload());
+    await vi.waitFor(() => expect(result.current.error).toBe('boom'));
+    expect(result.current.items[0]?.id).toBe('a');
+    expect(result.current.lastSuccessAt).toBe(loadedAt);
+  });
+
+  it('drops the previous page when the filter key changes', async () => {
+    const fetcher = vi.fn<(cursor: string | null) => Promise<PagedPage<Row>>>();
+    fetcher
+      .mockResolvedValueOnce({
+        items: [{ id: 'a' }],
+        next_cursor: null,
+        total: 1,
+      })
+      .mockRejectedValueOnce(new Error('missing'));
+    const { result, rerender } = await renderHook(
+      ({ key }: { key?: string } = {}) =>
+        usePagedList<Row>({ key: key ?? 'skill', fetcher }),
+      { initialProps: { key: 'skill' } },
+    );
+
+    await vi.waitFor(() => expect(result.current.items[0]?.id).toBe('a'));
+    await rerender({ key: 'other' });
+    await vi.waitFor(() => expect(result.current.error).toBe('missing'));
+    expect(result.current.items).toEqual([]);
+    expect(result.current.lastSuccessAt).toBeNull();
   });
 });

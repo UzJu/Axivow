@@ -142,7 +142,7 @@ export default [
         access: 'canPolicies',
         component: './protection/sensitive-data',
       },
-      { path: '/protection/runtime', name: '运行时安全', access: 'canPolicies', component: './protection/runtime' },
+      { path: '/protection/runtime', name: '运行时策略', access: 'canPolicies', component: './protection/runtime' },
       { path: '/protection/tool-grants', name: '工具与数据授权', access: 'canToolGrants', component: './tool-grants' },
       { path: '/protection/delegations', name: 'Agent 委派', access: 'canDelegations', component: './delegations' },
       {

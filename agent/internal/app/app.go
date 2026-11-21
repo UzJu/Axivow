@@ -220,6 +220,8 @@ func (a *App) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.stop = cancel
+	stopUpgradeDeadline := a.startUpgradeDeadline()
+	defer stopUpgradeDeadline()
 	ctx = runCtx
 	a.logFullDiskAccess()
 	// The helper cannot reach the Backend itself: the daemon keeps the token and
@@ -264,10 +266,12 @@ func (a *App) Run(ctx context.Context) error {
 	a.initModelEgress(ctx)
 	// 退出路径统一恢复出口规则：YAML 与平台模型链共用一张表，RevertAll 兜底。
 	defer a.shutdownEgress()
+	confirmStartupUpgrade := a.startupUpgradeReporter(client)
 	client.SetCallbacks(transport.Callbacks{
 		OnPolicy:       a.applyPolicy,
 		OnCommand:      a.handleCommand,
 		OnUpgradeOffer: a.handleUpgradeOffer,
+		OnReady:        confirmStartupUpgrade,
 		OnConnect: func() {
 			a.setStatus("ok")
 			a.resendSnapshots()
@@ -276,7 +280,6 @@ func (a *App) Run(ctx context.Context) error {
 	// worker 生命周期绑定 daemon ctx（不是单条流）：断线不中断正在执行的
 	// kill/uninstall，结果帧留在 outbox 等待下一条流。
 	client.Start(ctx)
-	a.reportPendingUpgrade(client)
 
 	// 系统层出口强制：在 Hook 被绕过时仍按本地 YAML 规则阻断。失败只记录
 	// 覆盖缺口，不阻止 Agent 启动；退出时恢复本机网络。

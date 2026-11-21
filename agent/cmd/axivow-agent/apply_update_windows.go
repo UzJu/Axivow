@@ -7,7 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"time"
+
+	"github.com/UzJu/Axivow/agent/internal/update"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -60,6 +63,10 @@ func applyUpdateFiles(target, newPath, previous, pending, service string) error 
 	}
 	defer s.Close()
 
+	const helperTask = "AxivowAgentHelper"
+	if exec.Command("schtasks.exe", "/End", "/TN", helperTask).Run() == nil {
+		defer exec.Command("schtasks.exe", "/Run", "/TN", helperTask).Run()
+	}
 	if err := stopService(s); err != nil {
 		return err
 	}
@@ -67,13 +74,18 @@ func applyUpdateFiles(target, newPath, previous, pending, service string) error 
 		_ = startService(s)
 		return err
 	}
-	if err := startService(s); err != nil {
+	if err := startCandidate(s, pending); err != nil {
 		// 新版本无法启动：恢复旧二进制，再尝试把服务拉回运行。
+		if stopErr := stopService(s); stopErr != nil {
+			return errors.Join(err, stopErr)
+		}
 		_ = os.Remove(target)
 		restoreErr := os.Rename(previous, target)
-		_ = os.Remove(pending)
 		if restoreErr != nil {
 			return fmt.Errorf("启动新版本失败且恢复旧版本失败: %v; 启动错误: %w", restoreErr, err)
+		}
+		if markerErr := os.Rename(pending, target+".rolled-back"); markerErr != nil {
+			fmt.Fprintln(os.Stderr, markerErr)
 		}
 		if startErr := startService(s); startErr != nil {
 			return fmt.Errorf("启动新版本失败，已回滚但服务无法启动: %v; 回滚启动错误: %w", err, startErr)
@@ -81,6 +93,29 @@ func applyUpdateFiles(target, newPath, previous, pending, service string) error 
 		return fmt.Errorf("启动新版本失败（已回滚并恢复服务）: %w", err)
 	}
 	return nil
+}
+
+func startCandidate(s *mgr.Service, pending string) error {
+	if err := startService(s); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(update.ReadinessTimeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(pending); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		status, err := s.Query()
+		if err != nil {
+			return err
+		}
+		if status.State == svc.Stopped {
+			return errors.New("候选版本未确认就绪即退出")
+		}
+		time.Sleep(updateServicePollInterval)
+	}
+	return errors.New("候选版本就绪超时")
 }
 
 // stopService 主动停止服务并轮询到 STOPPED；已停止时直接返回。

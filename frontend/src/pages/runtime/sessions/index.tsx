@@ -16,6 +16,7 @@ import {
   Table,
   Tag,
   Typography,
+  theme,
 } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './workspace.less';
@@ -103,6 +104,7 @@ function toRows(
 }
 
 export default function RuntimeSessionsPage() {
+  const { token } = theme.useToken();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [riskFilter, setRiskFilter] = useState('all');
@@ -299,7 +301,9 @@ export default function RuntimeSessionsPage() {
             <Statistic
               title="存在风险或缺口"
               value={risky}
-              styles={{ content: { color: risky ? '#d46b08' : undefined } }}
+              styles={{
+                content: { color: risky ? token.colorWarning : undefined },
+              }}
             />
           </Card>
         </Col>

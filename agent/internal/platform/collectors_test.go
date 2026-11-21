@@ -353,3 +353,23 @@ func TestCollectorCloseStopsEmit(t *testing.T) {
 		t.Errorf("Close 返回后仍有 emit 调用：%d -> %d", after, emitted.Load())
 	}
 }
+
+func TestProcessSnapshotRetriesOverflowedEvidence(t *testing.T) {
+	emitter := &boundedEmitter{queue: make(chan Evidence, 1)}
+	c := &collector{emitter: emitter}
+	p := &fakeProbe{processes: []Process{{PID: 1}, {PID: 2}}}
+	c.collectProcesses(context.Background(), p)
+	if emitter.dropped.Load() != 1 {
+		t.Fatal("expected first poll to overflow")
+	}
+	<-emitter.queue
+	c.collectProcesses(context.Background(), p)
+	select {
+	case evidence := <-emitter.queue:
+		if evidence.Process.PID != 2 {
+			t.Fatalf("expected PID 2, got %d", evidence.Process.PID)
+		}
+	default:
+		t.Fatal("missing process was not retried")
+	}
+}

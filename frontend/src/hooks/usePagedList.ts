@@ -15,10 +15,19 @@ export type PagedListState<T> = {
   error: string;
   hasNext: boolean;
   hasPrev: boolean;
+  /** Epoch ms of the last successful page load. Null before the first success, and after the filter changes. */
+  lastSuccessAt: number | null;
   next: () => void;
   prev: () => void;
   reload: () => void;
 };
+
+/** Error copy that keeps a failed refresh distinct from an empty result. */
+export function pagedFailureNote(error: string, lastSuccessAt: number | null) {
+  if (lastSuccessAt == null) return `${error}。尚未成功加载。`;
+  const time = new Date(lastSuccessAt).toLocaleString();
+  return `${error}。刷新失败，仍显示 ${time} 的结果。`;
+}
 
 /**
  * Cursor pagination with backward navigation. Pages already visited are kept,
@@ -38,8 +47,11 @@ export function usePagedList<T>(options: {
   const [index, setIndex] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [lastSuccessAt, setLastSuccessAt] = useState<number | null>(null);
   const [revision, setRevision] = useState(0);
   const requestRef = useRef(0);
+  const keyRef = useRef(key);
+  const enabledRef = useRef(enabled);
 
   const load = useCallback(async (target: number, cursor: string | null) => {
     const request = ++requestRef.current;
@@ -58,6 +70,7 @@ export function usePagedList<T>(options: {
         return next;
       });
       setIndex(target);
+      setLastSuccessAt(Date.now());
     } catch (caught) {
       if (request !== requestRef.current) return;
       setError(caught instanceof Error ? caught.message : '加载失败');
@@ -67,16 +80,27 @@ export function usePagedList<T>(options: {
   }, []);
 
   useEffect(() => {
+    const filterChanged =
+      keyRef.current !== key || enabledRef.current !== enabled;
+    keyRef.current = key;
+    enabledRef.current = enabled;
+
     if (!enabled) {
       requestRef.current += 1;
       setPages([]);
       setIndex(0);
       setLoading(false);
       setError('');
+      setLastSuccessAt(null);
       return;
     }
-    setPages([]);
-    setIndex(0);
+    // 筛选变化时清空，避免把上一组条件的结果当成新结果。
+    // 仅刷新失败时保留已加载页，等本次请求成功再替换。
+    if (filterChanged) {
+      setPages([]);
+      setIndex(0);
+      setLastSuccessAt(null);
+    }
     void load(0, null);
   }, [enabled, key, revision, load]);
 
@@ -107,6 +131,7 @@ export function usePagedList<T>(options: {
     error,
     hasNext: Boolean(current?.next_cursor),
     hasPrev: index > 0,
+    lastSuccessAt,
     next,
     prev,
     reload,

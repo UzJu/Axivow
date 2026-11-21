@@ -7,17 +7,17 @@ import {
 } from '@ant-design/icons';
 import {
   Alert,
+  App,
   Button,
   Collapse,
   Descriptions,
   Drawer,
-  message,
   Segmented,
   Space,
   Tag,
   Typography,
 } from 'antd';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AgentRelease } from '@/services/ant-design-pro/api';
 import {
   createEnrollmentToken,
@@ -43,21 +43,14 @@ interface Props {
   onClose: () => void;
 }
 
-async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    message.success('已复制');
-  } catch {
-    message.error('复制失败，请手动选择命令');
-  }
-}
-
 export default function InstallAgentDrawer({ open, onClose }: Props) {
+  const { message } = App.useApp();
   const [osName, setOsName] = useState('darwin');
   const [arch, setArch] = useState('arm64');
   const [releases, setReleases] = useState<AgentRelease[]>([]);
   const [loading, setLoading] = useState(false);
   const [code, setCode] = useState('');
+  const [codeOs, setCodeOs] = useState('');
   const [generating, setGenerating] = useState(false);
   const [loadError, setLoadError] = useState('');
 
@@ -88,49 +81,51 @@ export default function InstallAgentDrawer({ open, onClose }: Props) {
     ? `/api/v1/agent-releases/${release.version}/${release.os}/${release.arch}`
     : '';
   const origin = typeof window === 'undefined' ? '' : window.location.origin;
-  const unixOneLiner = code
-    ? `curl -fsSL ${origin}/api/v1/install/agent.sh | sudo sh -s -- '${code}'`
+  const activeCode = codeOs === osName ? code : '';
+  const unixOneLiner = activeCode
+    ? `curl -fsSL ${origin}/api/v1/install/agent.sh | sudo sh -s -- '${activeCode}'`
     : `curl -fsSL ${origin}/api/v1/install/agent.sh | sudo sh`;
-  const windowsOneLiner = code
-    ? `$env:AXIVOW_ENROLLMENT_CODE='${code}'; irm ${origin}/api/v1/install/agent.ps1 | iex`
+  const windowsOneLiner = activeCode
+    ? `$env:AXIVOW_ENROLLMENT_CODE='${activeCode}'; irm ${origin}/api/v1/install/agent.ps1 | iex`
     : `irm ${origin}/api/v1/install/agent.ps1 | iex`;
   const command = osName === 'windows' ? windowsOneLiner : unixOneLiner;
 
   const unixCommands = `# 先下载脚本审阅，再执行（脚本使用本次一次性注册码）
 curl -fsSL '${origin}/api/v1/install/agent.sh' -o agent.sh
 less agent.sh
-sudo sh agent.sh '${code || '<一次性注册码>'}'`;
+sudo sh agent.sh '${activeCode || '<一次性注册码>'}'`;
 
   const windowsCommands = `# 先下载脚本审阅，再执行（注册码通过进程环境变量传入）
 Invoke-WebRequest -Uri '${origin}/api/v1/install/agent.ps1' -OutFile agent.ps1
 notepad agent.ps1
-$env:AXIVOW_ENROLLMENT_CODE='${code || '<一次性注册码>'}'; powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
+$env:AXIVOW_ENROLLMENT_CODE='${activeCode || '<一次性注册码>'}'; powershell -ExecutionPolicy Bypass -File .\\agent.ps1`;
 
   const manualCommands = osName === 'windows' ? windowsCommands : unixCommands;
 
+  const copyCommand = useCallback(
+    async (text: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        message.success('已复制');
+      } catch {
+        message.error('复制失败，请手动选择命令');
+      }
+    },
+    [message],
+  );
+
   const generateCode = useCallback(async () => {
     setGenerating(true);
-    setCode('');
     try {
       const resp = await createEnrollmentToken({ os: osName });
       setCode(resp.code);
+      setCodeOs(osName);
     } catch (err) {
       message.error(err instanceof Error ? err.message : '生成注册码失败');
     } finally {
       setGenerating(false);
     }
-  }, [osName]);
-
-  const lastGeneratedFor = useRef('');
-  useEffect(() => {
-    if (!open) {
-      lastGeneratedFor.current = '';
-      return;
-    }
-    if (lastGeneratedFor.current === osName) return;
-    lastGeneratedFor.current = osName;
-    void generateCode();
-  }, [open, osName, generateCode]);
+  }, [message, osName]);
 
   const signed = release && release.signing_identity !== 'local-unsigned';
 
@@ -147,7 +142,12 @@ $env:AXIVOW_ENROLLMENT_CODE='${code || '<一次性注册码>'}'; powershell -Exe
       size="large"
       styles={{ wrapper: { width: 'min(780px, 100vw)' } }}
       afterOpenChange={(visible) => {
-        if (visible) refresh();
+        if (visible) {
+          refresh();
+          return;
+        }
+        setCode('');
+        setCodeOs('');
       }}
     >
       <div className="install-sheet">
@@ -222,14 +222,24 @@ $env:AXIVOW_ENROLLMENT_CODE='${code || '<一次性注册码>'}'; powershell -Exe
                     size="small"
                     type="primary"
                     icon={<CopyOutlined />}
-                    disabled={generating}
-                    onClick={() => void copyText(command)}
+                    disabled={!activeCode || generating}
+                    onClick={() => void copyCommand(command)}
                   >
                     复制命令
                   </Button>
                 </div>
                 <pre>{command}</pre>
               </div>
+
+              {code && codeOs !== osName ? (
+                <Alert
+                  type="info"
+                  showIcon
+                  title="先前生成的注册码仍然有效"
+                  description="切换平台不会作废已生成的注册码。当前命令还没有包含注册码，需要此平台的命令时再生成。"
+                  style={{ marginTop: 12 }}
+                />
+              ) : null}
 
               <div className="install-status">
                 <span
@@ -238,13 +248,19 @@ $env:AXIVOW_ENROLLMENT_CODE='${code || '<一次性注册码>'}'; powershell -Exe
                 />
                 {generating ? (
                   <Text type="secondary">正在生成一次性注册码…</Text>
+                ) : activeCode ? (
+                  <Text type="secondary">
+                    注册码已写入命令，15
+                    分钟内有效，仅可注册一台设备。重新生成不会作废尚未使用的注册码。
+                  </Text>
                 ) : code ? (
                   <Text type="secondary">
-                    注册码已内联，15 分钟内有效，仅可注册一台设备
+                    当前平台还没有写入命令的注册码。先前的注册码在过期前仍然有效。
                   </Text>
                 ) : (
-                  <Text type="warning">
-                    注册码生成失败，执行时按脚本提示手动输入
+                  <Text type="secondary">
+                    生成注册码后才会写入安装命令。注册码 15
+                    分钟内有效，仅可注册一台设备。
                   </Text>
                 )}
                 <Button
@@ -253,7 +269,7 @@ $env:AXIVOW_ENROLLMENT_CODE='${code || '<一次性注册码>'}'; powershell -Exe
                   onClick={() => void generateCode()}
                   loading={generating}
                 >
-                  重新生成
+                  {code && codeOs === osName ? '重新生成' : '生成注册码'}
                 </Button>
               </div>
             </>

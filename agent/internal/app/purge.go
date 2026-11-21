@@ -472,6 +472,9 @@ func (p *purger) machineStatePaths() []string {
 	if configDir := p.fixedConfigDir(); configDir != "" {
 		paths = append(paths, configDir)
 	}
+	for _, logPath := range serviceLogPaths() {
+		paths = append(paths, p.prefixed(logPath))
+	}
 	// Axivow 在状态目录中创建的文件名模式。只删除明确归属 Axivow 的文件；
 	// 真正未知的用户文件保留，由 machineStateStep 说明。
 	patterns := stateFilePatterns()
@@ -482,6 +485,17 @@ func (p *purger) machineStatePaths() []string {
 	// stateDir 本身在 machineStateStep 中只做非递归删除，避免自定义目录被
 	// 递归清空。
 	return paths
+}
+
+// serviceLogPaths 是安装器交给系统服务的日志。它们不在状态目录里，
+// 但仍是 Axivow 自有文件，卸载时必须删除。
+func serviceLogPaths() []string {
+	switch runtime.GOOS {
+	case "darwin":
+		return []string{"/var/log/axivow-agent.log"}
+	default:
+		return nil
+	}
 }
 
 // stateFilePatterns 是 stateDir 内 Axivow 自有文件的已知模式。

@@ -45,7 +45,7 @@ func (s *Store) EnrollAgent(ctx context.Context, orgID, codeHash string, in inve
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	tok, err := consumeEnrollmentToken(ctx, tx, orgID, codeHash)
+	tok, err := consumeEnrollmentToken(ctx, tx, orgID, codeHash, in.OS)
 	if err != nil {
 		return inventory.Endpoint{}, err
 	}
@@ -151,19 +151,23 @@ RETURNING id`,
 // ConsumeEnrollmentToken atomically consumes a single-use token. The
 // single-row UPDATE is atomic, so concurrent consumers cannot both succeed.
 func (s *Store) ConsumeEnrollmentToken(ctx context.Context, orgID, tokenHash string) (inventory.EnrollmentToken, error) {
-	return consumeEnrollmentToken(ctx, s.pool, orgID, tokenHash)
+	return consumeEnrollmentToken(ctx, s.pool, orgID, tokenHash, "")
 }
 
-func consumeEnrollmentToken(ctx context.Context, q rowQuerier, orgID, tokenHash string) (inventory.EnrollmentToken, error) {
+// consumeEnrollmentToken atomically consumes a single-use token. A non-empty
+// enrolling OS must match a token bound to an OS; tokens created without an OS
+// stay platform-agnostic.
+func consumeEnrollmentToken(ctx context.Context, q rowQuerier, orgID, tokenHash, osName string) (inventory.EnrollmentToken, error) {
 	var tok inventory.EnrollmentToken
 	err := q.QueryRow(ctx, `
 UPDATE enrollment_tokens
 SET use_count = use_count + 1, consumed_at = now()
 WHERE token_hash = $1 AND organization_id = $2
+  AND (os = '' OR os = $3)
   AND revoked_at IS NULL AND expires_at > now() AND use_count < max_uses
 RETURNING id, organization_id, token_hash, os, device_group_id, expires_at,
           max_uses, use_count, consumed_at, created_by, revoked_at, created_at`,
-		tokenHash, orgID,
+		tokenHash, orgID, osName,
 	).Scan(
 		&tok.ID, &tok.OrganizationID, &tok.TokenHash, &tok.OS, &tok.DeviceGroupID, &tok.ExpiresAt,
 		&tok.MaxUses, &tok.UseCount, &tok.ConsumedAt, &tok.CreatedBy, &tok.RevokedAt, &tok.CreatedAt,
@@ -176,13 +180,14 @@ RETURNING id, organization_id, token_hash, os, device_group_id, expires_at,
 	}
 
 	// Classify the failure reason.
+	var tokenOS string
 	var expiresAt time.Time
 	var useCount, maxUses int
 	var revokedAt *time.Time
 	err = q.QueryRow(ctx, `
-SELECT expires_at, use_count, max_uses, revoked_at
+SELECT os, expires_at, use_count, max_uses, revoked_at
 FROM enrollment_tokens WHERE token_hash = $1 AND organization_id = $2`,
-		tokenHash, orgID).Scan(&expiresAt, &useCount, &maxUses, &revokedAt)
+		tokenHash, orgID).Scan(&tokenOS, &expiresAt, &useCount, &maxUses, &revokedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return inventory.EnrollmentToken{}, inventory.ErrNotFound
 	}
@@ -194,6 +199,9 @@ FROM enrollment_tokens WHERE token_hash = $1 AND organization_id = $2`,
 	}
 	if time.Now().After(expiresAt) {
 		return inventory.EnrollmentToken{}, inventory.ErrEnrollmentTokenExpired
+	}
+	if useCount < maxUses && tokenOS != "" && tokenOS != osName {
+		return inventory.EnrollmentToken{}, inventory.ErrEnrollmentTokenOSMismatch
 	}
 	return inventory.EnrollmentToken{}, inventory.ErrEnrollmentTokenConsumed
 }

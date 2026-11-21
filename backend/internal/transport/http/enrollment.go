@@ -140,6 +140,8 @@ func (s *server) handleEnrollAgent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, r, http.StatusGone, "enrollment_token_consumed", "注册码已被使用")
 		case errors.Is(err, inventory.ErrEnrollmentTokenExpired):
 			writeError(w, r, http.StatusGone, "enrollment_token_expired", "注册码已过期")
+		case errors.Is(err, inventory.ErrEnrollmentTokenOSMismatch):
+			writeError(w, r, http.StatusBadRequest, "enrollment_token_os_mismatch", "注册码绑定的操作系统与本次注册不一致")
 		case errors.Is(err, inventory.ErrNotFound):
 			writeError(w, r, http.StatusGone, "enrollment_token_invalid", "注册码无效")
 		default:

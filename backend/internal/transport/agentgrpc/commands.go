@@ -107,6 +107,9 @@ func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentIns
 		return nil
 	}
 	switch result.Status {
+	case agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED:
+		// 受理只表示清理开始。Agent 在 purge 结束后还会回报 succeeded 或 failed。
+		return s.inventory.SetEndpointStatus(ctx, inst.OrganizationID, inst.EndpointID, inventory.EndpointUninstalling)
 	case agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED:
 		// SetEndpointStatus also clears the installation token for uninstalled
 		// endpoints, so a removed Agent cannot authenticate again.
@@ -119,7 +122,7 @@ func (s *Server) handleActionResult(ctx context.Context, inst inventory.AgentIns
 		}
 		return s.inventory.SetEndpointStatus(ctx, inst.OrganizationID, inst.EndpointID, target)
 	default:
-		// acknowledged/executing/unsupported keep the current endpoint state.
+		// executing/unsupported keep the current endpoint state.
 		return nil
 	}
 }

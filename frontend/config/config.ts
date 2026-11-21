@@ -103,6 +103,13 @@ export default defineConfig({
    * @description 使用带产品名的文件名，避免浏览器继续命中 Ant Design Pro 的旧图标缓存。
    */
   favicons: ['/favicon-axivow.ico'],
+  // 覆盖 Umi 默认的 user-scalable=no，允许用户缩放页面。
+  metas: [
+    {
+      name: 'viewport',
+      content: 'width=device-width, initial-scale=1',
+    },
+  ],
   //============== 以下都是max的插件配置 ===============
   /**
    * @name 数据流插件

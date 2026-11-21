@@ -150,7 +150,7 @@ export function ProductTag({ product }: { product?: string }) {
       ) : (
         <RobotOutlined className="inventory-product-icon" />
       )}
-      {productLabel(product)}
+      <span className="inventory-product-label">{productLabel(product)}</span>
     </span>
   );
 }
@@ -666,11 +666,12 @@ export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
         rowKey={(a) => `${a.asset_id}:${a.source_scope}:${a.source_key}`}
         dataSource={rows}
         pagination={{ pageSize: 10, showSizeChanger: true }}
+        scroll={{ x: 1180 }}
         locale={{ emptyText: '无覆盖缺口' }}
       columns={[
         {
           title: 'AI 产品',
-          width: 120,
+          width: 176,
           render: (_, a) => <ProductTag product={productOf(a)} />,
         },
         {
@@ -715,8 +716,16 @@ export function CoverageTable({ assets }: { assets: EndpointAsset[] }) {
         },
         {
           title: '原因',
-          width: 200,
-          render: (_, a) => coverageReason(a),
+          width: 240,
+          ellipsis: true,
+          render: (_, a) => {
+            const reason = coverageReason(a);
+            return (
+              <span className="inventory-ellipsis" title={reason}>
+                {reason}
+              </span>
+            );
+          },
         },
       ]}
       />
@@ -948,12 +957,13 @@ export function ComponentTable({
           pagination={
             paginate ? { pageSize: 8, showSizeChanger: true } : false
           }
+          scroll={{ x: 1120 }}
           columns={[
             ...(showProduct
               ? [
                   {
                     title: '产品',
-                    width: 132,
+                    width: 176,
                     render: (_: unknown, a: EndpointAsset) => (
                       <ProductTag product={productOf(a)} />
                     ),
