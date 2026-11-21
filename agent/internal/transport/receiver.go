@@ -34,12 +34,17 @@ const (
 
 // recvLoop 只做 ACK 与投递；任何回调都不在接收路径上执行，ACK 不会被慢回调阻塞。
 func (c *Client) recvLoop(ctx context.Context, sr *streamRun) error {
+	ready := c.callbacks.OnReady
 	for {
 		msg, err := sr.stream.Recv()
 		if err != nil {
 			return err
 		}
 		c.noteRecv()
+		if ready != nil && msg.GetWelcome() != nil {
+			ready()
+			ready = nil
+		}
 		switch body := msg.GetBody().(type) {
 		case *agentv1.BackendMessage_Ack:
 			// ACK 契约归 W1：handleAck 钳制 max-seq 并维护 spool 游标；

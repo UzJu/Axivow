@@ -794,3 +794,25 @@ func TestManageInstallSkipsMissingProduct(t *testing.T) {
 		t.Fatalf("uninstall 不应复用 install 的跳过规则，得到 %d", got)
 	}
 }
+
+func TestManagedUserHomeFollowsConfigNotProcessHome(t *testing.T) {
+	user := filepath.Join(string(filepath.Separator), "Users", "kye")
+	axivowDir := filepath.Join(user, ".axivow")
+	cfg := &config.Config{}
+	cfg.State.EventSpoolFile = filepath.Join(axivowDir, "events.jsonl")
+	home, stateDir := managedUserHome(filepath.Join(axivowDir, "agent.yaml"), cfg, string(filepath.Separator))
+	if home != user || stateDir != axivowDir {
+		t.Fatalf("home=%q stateDir=%q，配置里的用户目录应覆盖进程 HOME", home, stateDir)
+	}
+
+	home, stateDir = managedUserHome(filepath.Join(axivowDir, "agent.yaml"), nil, string(filepath.Separator))
+	if home != user || stateDir != axivowDir {
+		t.Fatalf("配置不可读时 home=%q stateDir=%q，仍应按 --config 路径定位用户", home, stateDir)
+	}
+
+	machine := filepath.Join(string(filepath.Separator), "etc", "axivow", "agent.yaml")
+	home, stateDir = managedUserHome(machine, nil, user)
+	if home != user || stateDir != axivowDir {
+		t.Fatalf("机器配置应回退进程 home，得到 home=%q stateDir=%q", home, stateDir)
+	}
+}

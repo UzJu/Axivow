@@ -265,10 +265,6 @@ export default function ActionsPage() {
         setUpdatedAt(dayjs());
       } catch (error) {
         if (seq !== listSeq.current) return;
-        if (!append) {
-          setRows([]);
-          setNextCursor(null);
-        }
         setListError(apiErrorMessage(error, '响应动作加载失败，请稍后重试'));
       } finally {
         if (seq === listSeq.current) {
@@ -311,8 +307,11 @@ export default function ActionsPage() {
 
   const statusKey = statuses.join(',');
 
-  // 筛选变化时从第一页重新加载。
+  // 筛选变化时清空旧结果再从第一页加载。刷新失败则保留上一次行。
   useEffect(() => {
+    setRows([]);
+    setNextCursor(null);
+    setUpdatedAt(null);
     void loadList(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusKey, actionType, targetType, approvalRequestId]);
@@ -640,7 +639,11 @@ export default function ActionsPage() {
           type="error"
           showIcon
           title="响应动作加载失败"
-          description={listError}
+          description={
+            rows.length > 0
+              ? `${listError}。刷新失败，仍显示${updatedAt ? ` ${updatedAt.format('HH:mm:ss')} ` : '上一次'}的结果。`
+              : listError
+          }
           action={
             <Button size="small" onClick={() => void loadList(false)}>
               重试

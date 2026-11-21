@@ -8,6 +8,7 @@ import (
 
 	"github.com/UzJu/Axivow/agent/internal/config"
 	"github.com/UzJu/Axivow/agent/internal/platform"
+	agentv1 "github.com/UzJu/Axivow/api/gen/agent/v1"
 )
 
 // TestRemoteUninstallUsesUnifiedPurge 验证远程卸载不再自己删文件，而是延迟调用
@@ -18,7 +19,7 @@ func TestRemoteUninstallUsesUnifiedPurge(t *testing.T) {
 	called := make(chan PurgeOptions, 1)
 	remotePurge = func(_ context.Context, opts PurgeOptions) PurgeReport {
 		called <- opts
-		return PurgeReport{}
+		return PurgeReport{Steps: []PurgeStepResult{{Name: "删除二进制", Status: PurgeOK}}}
 	}
 	remoteRemoveService = func() error { return platform.ErrNotInstalled }
 	defer func() {
@@ -35,7 +36,13 @@ func TestRemoteUninstallUsesUnifiedPurge(t *testing.T) {
 		}},
 		stop: func() { close(stopped) },
 	}
-	a.scheduleRemoteCleanup()
+	var reported []*agentv1.ActionResult
+	oldSend := sendUninstallResult
+	sendUninstallResult = func(_ *App, result *agentv1.ActionResult) {
+		reported = append(reported, result)
+	}
+	defer func() { sendUninstallResult = oldSend }()
+	a.scheduleRemoteCleanup("cmd-9")
 
 	select {
 	case opts := <-called:
@@ -52,5 +59,14 @@ func TestRemoteUninstallUsesUnifiedPurge(t *testing.T) {
 	case <-stopped:
 	case <-time.After(2 * time.Second):
 		t.Fatal("purge 完成后未停止 daemon")
+	}
+	if len(reported) != 2 {
+		t.Fatalf("清理完成后应先回报执行中再回报成功，得到 %#v", reported)
+	}
+	if reported[0].CommandId != "cmd-9" || reported[0].Status != agentv1.ActionStatus_ACTION_STATUS_EXECUTING {
+		t.Fatalf("第一帧 = %+v", reported[0])
+	}
+	if reported[1].Status != agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED {
+		t.Fatalf("第二帧 = %+v，清理成功后必须回报 succeeded", reported[1])
 	}
 }

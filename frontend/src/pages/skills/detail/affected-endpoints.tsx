@@ -2,10 +2,10 @@ import { DesktopOutlined, LinkOutlined } from '@ant-design/icons';
 import { Link } from '@umijs/max';
 import { Alert, Button, Skeleton, Space, Tag, Typography } from 'antd';
 import { productName } from '@/components/AIInventory/model';
-import { usePagedList } from '@/hooks/usePagedList';
+import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
+import type { SkillTask } from '@/services/axivow/assessments';
 import type { AssetObservation } from '@/services/axivow/assets';
 import { listAssetObservations } from '@/services/axivow/assets';
-import type { SkillTask } from '@/services/axivow/assessments';
 import { shortPath } from './presentation';
 import styles from './style.less';
 
@@ -42,7 +42,8 @@ export default function AffectedEndpoints({ task }: { task: SkillTask }) {
           <Alert
             type="warning"
             showIcon
-            title={`受影响终端加载失败：${list.error}`}
+            title="受影响终端加载失败"
+            description={pagedFailureNote(list.error, list.lastSuccessAt)}
             action={
               <Button size="small" onClick={list.reload}>
                 重试

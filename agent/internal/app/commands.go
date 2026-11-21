@@ -215,12 +215,11 @@ func (a *App) executeCommand(cmd *agentv1.ControlCommand, result *agentv1.Action
 			result.Reason = "扫描已在进行中，已合并本次请求"
 		}
 	case agentv1.ControlAction_CONTROL_ACTION_UNINSTALL:
-		// 远程卸载统一走 app.Purge：先恢复主机网络，再撤销产品集成/删除用户
-		// 文件，最后删除机器状态与二进制。命令结果必须先回传，所以破坏性
-		// 步骤延迟执行。
-		result.Status = agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED
-		result.Reason = "已受理卸载：3 秒后恢复主机网络并按 purge 顺序清理 Axivow 自有服务、产品集成、用户文件与二进制"
-		a.scheduleRemoteCleanup()
+		// 先回报受理，控制台显示 uninstalling。清理完成后、停服务之前再回报
+		// 成功或失败，避免端点永远停在 uninstalling。
+		result.Status = agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED
+		result.Reason = "已受理卸载：即将恢复主机网络并按 purge 顺序清理；清理结束后回报最终结果"
+		a.scheduleRemoteCleanup(cmd.GetCommandId())
 	case agentv1.ControlAction_CONTROL_ACTION_KILL_SWITCH:
 		if cmd.TargetType == agentv1.ControlTargetType_CONTROL_TARGET_TYPE_SESSION {
 			// 旧版命令可能仍把会话目标放在 KILL_SWITCH 中；按会话语义执行。
@@ -767,11 +766,26 @@ var remotePurge = Purge
 // runs after the in-process purge.
 var remoteRemoveService = platform.RemoveService
 
+// sendUninstallResult delivers a follow-up uninstall result. Tests replace it.
+var sendUninstallResult = func(a *App, result *agentv1.ActionResult) {
+	if a == nil || a.client == nil || result == nil {
+		return
+	}
+	if err := a.client.SendActionResult(result); err != nil {
+		a.logger.Warn("发送卸载结果失败", "command_id", result.CommandId, "error", err)
+	}
+}
+
+// remoteResultSettle is how long to wait after the outbox drains so the
+// in-flight Send finishes before the service is removed.
+var remoteResultSettle = 200 * time.Millisecond
+
 // scheduleRemoteCleanup performs the destructive part of a remote uninstall
 // only after the ActionResult has had time to reach the Control Plane. It uses
 // the same app.Purge path as the local `purge` command, so the host network is
-// restored before any Axivow file is deleted.
-func (a *App) scheduleRemoteCleanup() {
+// restored before any Axivow file is deleted. The final result is sent before
+// the service stops.
+func (a *App) scheduleRemoteCleanup(commandID string) {
 	time.AfterFunc(remotePurgeDelay, func() {
 		// 卸载会删除状态目录；停止周期健康写入，避免在 purge 之后又把它建回来。
 		a.healthStopped.Store(true)
@@ -784,8 +798,15 @@ func (a *App) scheduleRemoteCleanup() {
 				a.logger.Info("远程卸载步骤完成", "step", step.Name)
 			}
 		}
+		a.publishUninstallResult(commandID, report)
+		if a.client != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = a.client.WaitOutboxDrained(ctx)
+			cancel()
+			time.Sleep(remoteResultSettle)
+		}
 		// purge 在 daemon 进程内执行，停服务会终止本进程。服务移除因此放到
-		// 网络恢复和文件清理之后，否则后续步骤不会执行。
+		// 结果发出和文件清理之后，否则后续步骤不会执行。
 		if err := remoteRemoveService(); err != nil && !errors.Is(err, platform.ErrNotInstalled) {
 			a.logger.Warn("远程卸载：停止服务失败", "error", err)
 		}
@@ -793,6 +814,52 @@ func (a *App) scheduleRemoteCleanup() {
 			a.stop()
 		}
 	})
+}
+
+// publishUninstallResult reports the purge outcome. Success must pass through
+// executing, because acknowledged cannot jump straight to succeeded.
+func (a *App) publishUninstallResult(commandID string, report PurgeReport) {
+	if strings.TrimSpace(commandID) == "" {
+		return
+	}
+	status, reason := uninstallOutcome(report)
+	if status == agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED {
+		sendUninstallResult(a, &agentv1.ActionResult{
+			ActionId:            commandID,
+			CommandId:           commandID,
+			Status:              agentv1.ActionStatus_ACTION_STATUS_EXECUTING,
+			Reason:              "正在完成卸载清理",
+			CompletedAtUnixNano: time.Now().UnixNano(),
+		})
+	}
+	sendUninstallResult(a, &agentv1.ActionResult{
+		ActionId:            commandID,
+		CommandId:           commandID,
+		Status:              status,
+		Reason:              reason,
+		CompletedAtUnixNano: time.Now().UnixNano(),
+	})
+}
+
+func uninstallOutcome(report PurgeReport) (agentv1.ActionStatus, string) {
+	var failed []string
+	ok := 0
+	for _, step := range report.Steps {
+		switch step.Status {
+		case PurgeFailed:
+			failed = append(failed, step.Name)
+		case PurgeOK:
+			ok++
+		}
+	}
+	if len(failed) == 0 {
+		return agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED, "卸载清理已完成"
+	}
+	reason := "清理失败：" + strings.Join(failed, "、")
+	if ok > 0 {
+		reason = "partial cleanup: " + reason
+	}
+	return agentv1.ActionStatus_ACTION_STATUS_FAILED, reason
 }
 
 // remotePurgeOptions maps the running daemon's config into PurgeOptions.

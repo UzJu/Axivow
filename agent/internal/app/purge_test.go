@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -50,6 +51,8 @@ func newPurgeFixture(t *testing.T) purgeFixture {
 	writeFile(t, filepath.Join(f.home, ".axivow", "notes.txt"), "user file")
 	writeFile(t, filepath.Join(f.home, ".axivow", ".axivow-managed.json"), `{"version":1,"products":["claude-code"]}`)
 	writeFile(t, filepath.Join(f.home, ".axivow", "agent.yaml"), "integrations: {}\n")
+	writeFile(t, filepath.Join(f.home, ".axivow", "helper.log"), "helper")
+	writeFile(t, filepath.Join(prefix, "var", "log", "axivow-agent.log"), "daemon")
 	writeFile(t, filepath.Join(f.home, ".config", "systemd", "user", "axivow-agent-helper.service"), "[Unit]\n")
 	return f
 }
@@ -114,6 +117,7 @@ func TestPurgeRemovesUserFilesAndIsIdempotent(t *testing.T) {
 		filepath.Join(f.home, ".axivow", "judge-bridge.json"),
 		filepath.Join(f.home, ".axivow", "quarantine"),
 		filepath.Join(f.home, ".axivow", "agent.yaml"),
+		filepath.Join(f.home, ".axivow", "helper.log"),
 		filepath.Join(f.home, ".axivow", ".axivow-managed.json"),
 		filepath.Join(f.stateDir, "identity"),
 		filepath.Join(f.stateDir, "queue"),
@@ -124,6 +128,12 @@ func TestPurgeRemovesUserFilesAndIsIdempotent(t *testing.T) {
 	} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Errorf("purge 后仍存在 %s (err=%v)", path, err)
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		logPath := filepath.Join(f.prefix, "var", "log", "axivow-agent.log")
+		if _, err := os.Lstat(logPath); !os.IsNotExist(err) {
+			t.Errorf("purge 后仍存在 %s (err=%v)", logPath, err)
 		}
 	}
 	// 未知用户文件与 .axivow 目录必须保留。

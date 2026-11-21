@@ -295,6 +295,11 @@ func ReadEventRecordsWindowStats(path string, offset, windowBytes int64) ([]Even
 	if err != nil {
 		return nil, offset, stats, err
 	}
+	return readEventRecordsSnapshot(f, info, offset, windowBytes)
+}
+
+func readEventRecordsSnapshot(f *os.File, info os.FileInfo, offset, windowBytes int64) ([]EventRecord, int64, EventReadStats, error) {
+	var stats EventReadStats
 	if info.Size() < offset {
 		offset = 0 // 文件被轮转或截断
 	}
@@ -305,7 +310,7 @@ func ReadEventRecordsWindowStats(path string, offset, windowBytes int64) ([]Even
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return nil, offset, stats, err
 	}
-	br := bufio.NewReaderSize(f, eventReadChunkBytes)
+	br := bufio.NewReaderSize(io.LimitReader(f, info.Size()-offset), eventReadChunkBytes)
 	consumed := offset
 	if stats.WindowSkippedBytes > 0 {
 		// 窗口起点通常落在记录中间：丢弃到第一个换行，避免把半条记录当完整行。
@@ -336,6 +341,9 @@ func ReadEventRecordsWindowStats(path string, offset, windowBytes int64) ([]Even
 			continue
 		}
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				return nil, offset, EventReadStats{}, err
+			}
 			// 尾部半行：超过宽限期视为崩溃残留，跳过并计入缺口；
 			// 否则回退到行首，留给下一次追加补齐（不计缺口）。
 			if partial > 0 && time.Since(info.ModTime()) > stalePartialGrace {

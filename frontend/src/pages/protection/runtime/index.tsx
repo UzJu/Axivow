@@ -15,7 +15,7 @@ export default function RuntimeProtectionPage() {
   return (
     <SecurityPage
       icon={<SafetyCertificateOutlined />}
-      title="运行时安全"
+      title="运行时策略"
       subtitle="配置 AI 语义检测、同步兜底与告警研判。"
       meta={
         <>

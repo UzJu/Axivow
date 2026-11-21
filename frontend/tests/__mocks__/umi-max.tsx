@@ -11,6 +11,9 @@ export function useModel() {
 export function useSearchParams() {
   return [new URLSearchParams(), () => {}] as const;
 }
+export function useParams() {
+  return {} as Record<string, string | undefined>;
+}
 export function useNavigate() {
   return () => {};
 }

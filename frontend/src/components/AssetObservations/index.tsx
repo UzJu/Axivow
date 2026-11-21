@@ -6,7 +6,7 @@ import {
   ProductTag,
 } from '@/components/AIInventory';
 import { scopeLabel } from '@/components/AIInventory/model';
-import { usePagedList } from '@/hooks/usePagedList';
+import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type { AssetObservation } from '@/services/axivow/assets';
 import { listAssetObservations } from '@/services/axivow/assets';
 
@@ -90,7 +90,7 @@ export default function AssetObservationTable({
           type="warning"
           showIcon
           title="观测列表加载失败"
-          description={`${list.error}。当前列表不完整，不代表资产只在这些终端上出现。`}
+          description={`${pagedFailureNote(list.error, list.lastSuccessAt)}当前列表不完整，不代表资产只在这些终端上出现。`}
           action={
             <Button size="small" onClick={list.reload}>
               重试

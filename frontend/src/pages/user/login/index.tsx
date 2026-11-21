@@ -67,6 +67,8 @@ export default function LoginPage() {
         setLoginError('尝试次数过多，账号已临时锁定，请稍后重试');
       } else if (status === 401 || code === 'invalid_credentials') {
         setLoginError('用户名或密码错误');
+      } else if (!response || ((status ?? 0) >= 500 && !response.data?.message)) {
+        setLoginError('无法连接控制面');
       } else {
         setLoginError(response?.data?.message || (err instanceof Error ? err.message : '登录失败，请稍后重试'));
       }
@@ -103,12 +105,28 @@ export default function LoginPage() {
         <div className="login-form">
           <h2 className="login-form__title">登录控制台</h2>
           <p className="login-form__hint">
-            使用本地账号登录。首次部署使用初始管理员账号，登录后需修改密码。
+            使用本地账号登录。首次部署使用初始管理员账号。如账号要求修改密码，登录后会进入改密页。
           </p>
           {loginError ? (
-            <Alert type="error" showIcon title={loginError} style={{ marginBottom: 16 }} closable onClose={() => setLoginError('')} />
+            <Alert
+              type="error"
+              showIcon
+              title={loginError}
+              style={{ marginBottom: 16 }}
+              closable={{
+                'aria-label': '关闭登录错误',
+                onClose: () => setLoginError(''),
+              }}
+            />
           ) : null}
-          <Form layout="vertical" requiredMark={false} onFinish={handleSubmit} initialValues={{ username: 'admin' }}>
+          <Form
+            layout="vertical"
+            requiredMark={false}
+            onFinish={handleSubmit}
+            onFinishFailed={() => setLoginError('')}
+            scrollToFirstError={{ focus: true }}
+            initialValues={{ username: 'admin' }}
+          >
             <Form.Item name="username" label="用户名" rules={[{ required: true, message: '请输入用户名' }]}>
               <Input size="large" prefix={<UserOutlined />} autoComplete="username" autoFocus />
             </Form.Item>

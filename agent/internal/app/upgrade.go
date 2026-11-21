@@ -11,7 +11,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/UzJu/Axivow/agent/internal/enrollment"
@@ -95,7 +97,9 @@ func (a *App) handleUpgradeOffer(ctx context.Context, offer *agentv1.UpgradeOffe
 	res.Reason = "已替换可执行文件并写入待验证标记；重启后确认版本，确认前不报告成功"
 	// The per-user helper keeps the old DLP code in memory; restart it so Hook
 	// decisions immediately use the new rules.
-	a.restartUserHelpers()
+	if runtime.GOOS != "windows" {
+		a.restartUserHelpers()
+	}
 	// Let the service manager restart the daemon so the new binary can prove
 	// itself. The result frame above is sent before this fires.
 	if scheduled, err := reRegisterService(); scheduled {
@@ -179,6 +183,13 @@ func (a *App) reportPendingUpgrade(client *transport.Client) {
 	if pr.Status != update.PendingStatusRolledBack {
 		return
 	}
+	if pr.RecoveredAtStartup {
+		if runtime.GOOS != "windows" {
+			a.restartUserHelpers()
+		}
+		return
+	}
+
 	// A rollback put a different binary back on disk; it must run instead of the
 	// rejected one. launchd also has to register it again because the job is
 	// bound to the code signature it validated.
@@ -192,4 +203,32 @@ func (a *App) reportPendingUpgrade(client *transport.Client) {
 	if a.stop != nil {
 		time.AfterFunc(time.Second, a.stop)
 	}
+}
+
+// A candidate that stays alive without reaching the backend must also yield
+// to the service manager so startup recovery can restore the previous binary.
+func (a *App) startUpgradeDeadline() func() {
+	exe, err := os.Executable()
+	if err != nil || a.stop == nil {
+		return func() {}
+	}
+	installer := update.NewInstaller(exe)
+	if !installer.IsPendingVersion(a.version) {
+		return func() {}
+	}
+	timer := time.AfterFunc(update.ReadinessTimeout, func() {
+		if installer.IsPendingVersion(a.version) {
+			a.logger.Error("升级版本未在期限内连接控制面，停止候选版本")
+			a.stop()
+		}
+	})
+	return func() { timer.Stop() }
+}
+
+func (a *App) startupUpgradeReporter(client *transport.Client) func() {
+	exe, err := os.Executable()
+	if err != nil || !update.NewInstaller(exe).HasStartupResult(a.version) {
+		return nil
+	}
+	return sync.OnceFunc(func() { a.reportPendingUpgrade(client) })
 }

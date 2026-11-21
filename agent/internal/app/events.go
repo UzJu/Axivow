@@ -57,7 +57,7 @@ func (a *App) appendLocalEvent(ev *agentv1.RuntimeEvent) {
 // files are replayed and the Backend's (installation_id,event_id) unique index
 // makes the replay idempotent.
 func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
-	offsets := map[string]int64{}
+	cursors := map[string]agentruntime.EventCursor{}
 	var prevCoverage coverageCounters
 	reportedUnclean := false
 	reportedMigrated := false
@@ -69,39 +69,24 @@ func (a *App) eventLoop(ctx context.Context, client *transport.Client) {
 			return
 		case <-ticker.C:
 			for _, path := range a.eventSpoolPaths() {
-				records, newOffset, stats, err := agentruntime.ReadEventRecordsWindowStats(
-					path, offsets[path], a.config.State.EventReadWindowBytes)
+				batch, err := agentruntime.ReadEventBatch(path, cursors[path], a.config.State.EventReadWindowBytes)
 				if err != nil {
 					a.logger.Warn("读取事件缓冲失败", "path", path, "error", err)
 					continue
 				}
-				offsets[path] = newOffset
-				if !stats.Empty() {
-					// 窗口跳过、超长行、坏 JSON 行、过期残行都必须上报，
-					// 不能静默消费。
-					if ev := eventReadGapEvent(path, stats); ev != nil {
-						client.Enqueue(ev)
-					}
-				}
-				for _, rec := range records {
-					if ev := a.toProtoEvent(rec); ev != nil {
-						client.Enqueue(ev)
-					}
-				}
-				if strings.HasSuffix(path, ".1") {
-					// 上一段读完即删除；它不参与截断。
-					removed, err := agentruntime.DeleteEventSegmentIfFullyRead(path, newOffset)
-					if err != nil {
-						a.logger.Warn("删除已读完事件段失败", "path", path, "error", err)
-					} else if removed {
-						delete(offsets, path)
-					}
+				if batch == nil {
+					delete(cursors, path)
 					continue
 				}
-				if truncated, err := agentruntime.TruncateEventFileFullyRead(path, a.config.State.EventFileMaxBytes, newOffset); err != nil {
-					a.logger.Warn("截断事件缓冲失败", "path", path, "error", err)
-				} else if truncated {
-					offsets[path] = 0
+				if err := a.enqueueEventBatch(client, path, batch); err != nil {
+					a.logger.Warn("转存事件失败，保留源游标等待重试", "path", path, "error", err)
+					continue
+				}
+				cursors[path] = batch.Cursor()
+				if cleared, err := batch.Reclaim(path, a.config.State.EventFileMaxBytes); err != nil {
+					a.logger.Warn("清理事件缓冲失败", "path", path, "error", err)
+				} else if cleared {
+					delete(cursors, path)
 				}
 			}
 			// 所有覆盖缺口（容量淘汰、损坏、写失败、掉电窗口、越界 ACK、
@@ -329,4 +314,25 @@ func toProtoCoverage(coverage []agentruntime.FieldCoverage) []*agentv1.FieldCove
 		out = append(out, &agentv1.FieldCoverage{FieldPath: c.Path, State: state, Reason: c.Reason})
 	}
 	return out
+}
+
+// enqueueEventBatch commits the source cursor only after the destination is durable.
+// A partial failure replays the batch; backend event IDs deduplicate retries.
+func (a *App) enqueueEventBatch(client *transport.Client, path string, batch *agentruntime.EventBatch) error {
+	if len(batch.Records) == 0 && batch.Stats.Empty() {
+		return nil
+	}
+	if ev := eventReadGapEvent(path, batch.Stats); ev != nil {
+		if err := client.Enqueue(ev); err != nil {
+			return err
+		}
+	}
+	for _, rec := range batch.Records {
+		if ev := a.toProtoEvent(rec); ev != nil {
+			if err := client.Enqueue(ev); err != nil {
+				return err
+			}
+		}
+	}
+	return client.SyncSpool()
 }

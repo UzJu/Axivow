@@ -25,6 +25,7 @@ func userRuntimePaths(home string) []string {
 	base := filepath.Join(home, ".axivow")
 	return []string{
 		filepath.Join(base, "events.jsonl"),
+		filepath.Join(base, "helper.log"),
 		filepath.Join(base, "sessions"),
 		filepath.Join(base, "identity"),
 		filepath.Join(base, "helper.json"),

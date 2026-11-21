@@ -1,13 +1,21 @@
 package httptransport
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+// testReleasePublicKey is a real multi-line PEM: the PS1 template must survive
+// actual newlines, not a literal "\n" escape that would hide the bug.
+const testReleasePublicKey = "-----BEGIN PUBLIC KEY-----\nTESTKEY\n-----END PUBLIC KEY-----\n"
 
 // renderInstallScripts substitutes the template arguments the handlers pass so
 // assertions run against the same text a client receives.
@@ -16,13 +24,10 @@ func renderInstallScripts() (sh, ps1 string) {
 }
 
 func renderInstallScriptsWith(agentBase, grpcAddr, grpcTLSMode string) (sh, ps1 string) {
-	const (
-		base      = "https://console.example.test"
-		version   = "1.2.3"
-		publicKey = "-----BEGIN PUBLIC KEY-----\\nTEST\\n-----END PUBLIC KEY-----"
-	)
-	return fmt.Sprintf(installScript, base, version, agentBase, grpcAddr, publicKey, grpcTLSMode),
-		fmt.Sprintf(installScriptPS1, base, version, agentBase, grpcAddr, publicKey, grpcTLSMode)
+	const base = "https://console.example.test"
+	ps1Key := base64.StdEncoding.EncodeToString([]byte(testReleasePublicKey))
+	return fmt.Sprintf(installScript, base, agentBase, grpcAddr, testReleasePublicKey, grpcTLSMode),
+		fmt.Sprintf(installScriptPS1, base, agentBase, grpcAddr, ps1Key, grpcTLSMode)
 }
 
 func TestSystemdUnitHardening(t *testing.T) {
@@ -116,6 +121,7 @@ func TestInstallScriptMachineServiceUserIntegration(t *testing.T) {
 		// 每个用户自己的 spool 与用户级 Hook 安装（P1-16）。
 		`chown -R "$target_user"`,
 		`sudo -u "$target_user"`,
+		`env HOME="$user_home" USER="$target_user" LOGNAME="$target_user"`,
 		`install --config "$user_cfg"`,
 		"mods-bridge.json",
 		// 签名能力如实表述。
@@ -275,6 +281,59 @@ func TestInstallScriptGRPCTLSModes(t *testing.T) {
 	}
 }
 
+// TestInstallScriptPS1PublicKeyStaysSingleLine guards against interpolating a
+// multi-line PEM into a PowerShell single-quoted string, which PowerShell
+// rejects before executing the script.
+func TestInstallScriptPS1PublicKeyStaysSingleLine(t *testing.T) {
+	_, ps1 := renderInstallScripts()
+	const marker = "$ReleasePublicKeyB64 = '"
+	start := strings.Index(ps1, marker)
+	if start < 0 {
+		t.Fatal("installScriptPS1 缺少 base64 公钥变量")
+	}
+	rest := ps1[start+len(marker):]
+	end := strings.Index(rest, "'")
+	if end < 0 {
+		t.Fatal("base64 公钥字符串未闭合")
+	}
+	if strings.Contains(rest[:end], "\n") {
+		t.Fatal("base64 公钥必须单行")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(rest[:end])
+	if err != nil || string(decoded) != testReleasePublicKey {
+		t.Fatalf("base64 公钥解码结果不一致: %q (%v)", decoded, err)
+	}
+}
+
+// TestInstallScriptResolvesLatestPerPlatform: the sh installer must let the
+// server pick the newest artifact for its own os/arch, otherwise a platform
+// released later than the global highest version cannot be installed.
+func TestInstallScriptResolvesLatestPerPlatform(t *testing.T) {
+	sh, _ := renderInstallScripts()
+	if strings.Contains(sh, "version=$VERSION") {
+		t.Fatal("installScript 不得用全局最高版本过滤平台制品")
+	}
+	if !strings.Contains(sh, `agent-releases?os=$os&arch=$arch"`) {
+		t.Fatal("installScript 应按 os/arch 解析最新制品")
+	}
+}
+
+func TestReleasePublicKeyUnreadableFailsClosed(t *testing.T) {
+	// 目录不可当作 PEM 读取；配置了路径但读取失败必须报错，不能静默降级。
+	s := &server{agentReleasesPublicKeyPath: t.TempDir()}
+	if _, err := s.releasePublicKeyPEM(); err == nil {
+		t.Fatal("公钥不可读时应返回错误")
+	}
+}
+
+func TestReleasePublicKeyEmptyWhenUnconfigured(t *testing.T) {
+	s := &server{}
+	key, err := s.releasePublicKeyPEM()
+	if err != nil || key != "" {
+		t.Fatalf("未配置公钥应返回空串: %q (%v)", key, err)
+	}
+}
+
 func TestInstallerGRPCTLSmode(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -378,5 +437,40 @@ func TestUninstallScriptPS1(t *testing.T) {
 	// 脚本经 irm | iex 执行，exit 会直接关掉用户的 PowerShell 会话。
 	if strings.Contains(uninstallScriptPS1, "exit 1") || strings.Contains(uninstallScriptPS1, "exit 0") {
 		t.Errorf("uninstallScriptPS1 不应调用 exit")
+	}
+}
+
+// Runs only the generated launcher against synthetic binaries in a temp dir.
+func TestUnixLauncherRestoresUnreadyCandidate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix executable scripts")
+	}
+	sh, _ := renderInstallScripts()
+	_, tail, ok := strings.Cut(sh, "<<'STARTUP'\n")
+	if !ok {
+		t.Fatal("startup launcher missing")
+	}
+	launcher, _, ok := strings.Cut(tail, "\nSTARTUP\n")
+	if !ok {
+		t.Fatal("startup launcher terminator missing")
+	}
+	target := filepath.Join(t.TempDir(), "agent")
+	for path, data := range map[string]string{
+		target: "#!/bin/sh\nexit 1\n", target + ".previous": "#!/bin/sh\nprintf restored\n",
+		target + ".pending": "candidate marker\n",
+	} {
+		if err := os.WriteFile(path, []byte(data), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func() ([]byte, error) { return exec.Command("sh", "-c", launcher, "launcher", target).CombinedOutput() }
+	if _, err := run(); err == nil {
+		t.Fatal("candidate was expected to fail")
+	}
+	if out, err := run(); err != nil || !strings.Contains(string(out), "restored") {
+		t.Fatalf("second launch did not restore previous binary: %s (%v)", out, err)
+	}
+	if _, err := os.Stat(target + ".rolled-back"); err != nil {
+		t.Fatal(err)
 	}
 }

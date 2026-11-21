@@ -831,6 +831,45 @@ func installOptionsFor(agentAdapter integration.Adapter, cfg *config.Config, hom
 	return opts
 }
 
+// managedUserHome 决定产品集成写入哪个用户。安装脚本用 dscl/getent 得到真实
+// home 并把 --config 指到该用户的 ~/.axivow/agent.yaml；sudo 有时不会改掉进程
+// HOME，继续用 os.UserHomeDir 会把 Hook 写到 root。配置或路径位于 .axivow
+// 下时以它为准，机器级配置才回退进程 home。自定义 spool 仍决定状态目录。
+func managedUserHome(configPath string, cfg *config.Config, processHome string) (home, stateDir string) {
+	if processHome == "" {
+		processHome = string(filepath.Separator)
+	}
+	home = processHome
+	stateDir = filepath.Join(home, ".axivow")
+	if user, dir, ok := homeFromAxivowDir(filepath.Dir(configPath)); ok {
+		home, stateDir = user, dir
+	}
+	if cfg == nil {
+		return home, stateDir
+	}
+	spool := strings.TrimSpace(cfg.EventSpoolPath())
+	if spool == "" {
+		return home, stateDir
+	}
+	dir := filepath.Dir(spool)
+	stateDir = dir
+	if user, _, ok := homeFromAxivowDir(dir); ok {
+		home = user
+	}
+	return home, stateDir
+}
+
+func homeFromAxivowDir(dir string) (home, stateDir string, ok bool) {
+	if filepath.Base(dir) != ".axivow" {
+		return "", "", false
+	}
+	parent := filepath.Dir(dir)
+	if parent == "" || parent == dir || parent == "." {
+		return "", "", false
+	}
+	return parent, dir, true
+}
+
 // runManageCommand 安装/卸载各 AI 产品的 Axivow 接入组件（默认全部已知产品）。
 func runManageCommand(cmd string, args []string) {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
@@ -854,7 +893,7 @@ func runManageCommand(cmd string, args []string) {
 		fmt.Fprintln(os.Stderr, "Axivow：", err)
 		os.Exit(1)
 	}
-	home, _ := os.UserHomeDir()
+	processHome, _ := os.UserHomeDir()
 	configPath := *configFlag
 	if configPath == "" {
 		configPath = "configs/agent.yaml"
@@ -868,19 +907,16 @@ func runManageCommand(cmd string, args []string) {
 	// own hook state (~/.axivow), never in the root-owned shared directory:
 	// install/uninstall run as the user, so the shared policy-cache directory
 	// is not writable and capabilities read the per-user copy.
-	stateDir := filepath.Join(home, ".axivow")
+	// 先加载配置，再按配置路径决定用户 home。sudo 可能把进程 HOME 留在
+	// root，不能用它覆盖安装脚本已经解析出的用户目录。
 	var cfg *config.Config
 	if loaded, err := config.Load(configPath); err == nil {
 		cfg = &loaded
-		// 用户集成状态与事件 spool 同目录；自定义 spool 时不能退回 ~/.axivow，
-		// 否则安装状态与 Hook 门控会指向不同位置。
-		if spool := loaded.EventSpoolPath(); spool != "" {
-			stateDir = filepath.Dir(spool)
-		}
 	} else if cmd == "install" {
 		// 配置不可读时无法确认 opt-in；安装按未启用处理，绝不猜测并改写产品配置。
 		fmt.Fprintf(os.Stderr, "Axivow：无法读取配置文件 %q，产品 Hook 安装按 integrations 未启用处理：%v\n", configPath, err)
 	}
+	home, stateDir := managedUserHome(configAbs, cfg, processHome)
 	registry := integration.DefaultAdapters()
 	if cfg != nil {
 		applyCursorSettings(registry, *cfg)

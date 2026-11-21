@@ -7,11 +7,15 @@ const installScriptPS1 = `# Axivow Agent 一键安装（Windows，管理员 Powe
 # 说明：当前制品只做 SHA-256 校验，生产环境还需要发布签名验证。
 $ErrorActionPreference = 'Stop'
 $Base = '%[1]s'
-$Version = '%[2]s'
-$AgentBase = '%[3]s'
-$GrpcAddr = '%[4]s'
-$ReleasePublicKey = '%[5]s'
-$GrpcTlsMode = '%[6]s'
+$AgentBase = '%[2]s'
+$GrpcAddr = '%[3]s'
+# 公钥以 base64 单行注入：PowerShell 单引号字符串不能跨行，真实 PEM 无法直接内联。
+$ReleasePublicKeyB64 = '%[4]s'
+$ReleasePublicKey = ''
+if ($ReleasePublicKeyB64) {
+  $ReleasePublicKey = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ReleasePublicKeyB64))
+}
+$GrpcTlsMode = '%[5]s'
 $AllowPlaintext = ''
 if ($AgentBase -like 'http://*' -and $AgentBase -notlike 'http://127.0.0.1*' -and $AgentBase -notlike 'http://localhost*') {
   $AllowPlaintext = '  allow_plaintext: true'
@@ -48,7 +52,7 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
   throw '请以管理员身份运行 PowerShell'
 }
 
-Write-Host "==> 查询发布信息 ($Version, windows/amd64)"
+Write-Host '==> 查询 Axivow Agent 最新发布（windows/amd64）'
 $index = Invoke-RestMethod -Uri "$Base/api/v1/agent-releases?os=windows&arch=amd64"
 $release = $index.items | Select-Object -First 1
 if (-not $release) { throw '该部署尚未发布 windows/amd64 的 Agent 制品' }
@@ -71,7 +75,7 @@ if ($ReleasePublicKey) {
     if ($LASTEXITCODE -ne 0) { throw '发布制品签名校验失败' }
     Write-Host '==> 发布签名校验通过'
   } else {
-    Write-Warning '未找到 openssl，无法校验发布签名；仅校验 SHA-256'
+    throw '该部署要求发布验签，但未找到 openssl；拒绝安装'
   }
 } else {
   Write-Warning '部署未配置发布公钥，仅校验 SHA-256'
@@ -83,6 +87,11 @@ New-Item -ItemType Directory -Force -Path $InstallDir, $StateDir, (Join-Path $St
 # Windows 不能覆盖正在运行的 .exe：重跑安装（升级）前先停掉服务和开机回退任务，
 # 否则 Copy-Item 会因文件占用失败并中断整个安装。
 $targetExe = Join-Path $InstallDir 'axivow-agent.exe'
+# Helper 使用同一 EXE，必须在复制前停止，并在失败/成功路径恢复原运行状态。
+$helperTask = Get-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction SilentlyContinue
+$helperWasRunning = $helperTask -and $helperTask.State -eq 'Running'
+if ($helperWasRunning) { Stop-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction Stop }
+try {
 $existingService = Get-Service -Name 'AxivowAgent' -ErrorAction SilentlyContinue
 if ($existingService -and $existingService.Status -ne 'Stopped') {
   Write-Host '==> 停止正在运行的 AxivowAgent 服务以替换二进制'
@@ -110,7 +119,10 @@ if (-not $copied) {
   throw "替换 $targetExe 失败：文件仍被占用，请确认 AxivowAgent 服务已停止后重试"
 }
 
-# 机器级配置：共享策略缓存 + 用户 spool/homes 通配，不包含任何用户 Hook 配置。
+# 既有配置是部署权威来源；升级不得覆盖 CA、策略或采集配置。
+if (Test-Path -LiteralPath $ConfigPath) {
+  Write-Host "==> 保留既有机器配置 $ConfigPath"
+} else {
 @"
 backend:
   endpoint: "$AgentBase"
@@ -125,6 +137,7 @@ state:
 discovery:
   user_homes_glob: '$UserHomesGlob'
 "@ | Set-Content -Path $ConfigPath -Encoding utf8
+}
 try {
   icacls $ConfigPath /inheritance:r /grant:r '*S-1-5-18:(R,W)' '*S-1-5-32-544:(R,W)' | Out-Null
 } catch {
@@ -279,6 +292,13 @@ if ($LASTEXITCODE -ne 0) {
 }
 Show-AxivowProductStatus $env:USERPROFILE
 
+# 替换后立即恢复原有 Helper，而不是等下一次登录。
+} finally {
+  if ($helperWasRunning) {
+    try { Start-ScheduledTask -TaskName 'AxivowAgentHelper' -ErrorAction Stop }
+    catch { Write-Warning ("恢复 Helper 失败：{0}" -f $_.Exception.Message) }
+  }
+}
 Write-Host '==> 注册当前用户的登录 Helper'
 try {
   $helperAction = New-ScheduledTaskAction -Execute (Join-Path $InstallDir 'axivow-agent.exe') -Argument ('helper --config "{0}" --ensure-integration' -f $currentConfig)

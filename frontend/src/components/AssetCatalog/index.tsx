@@ -34,7 +34,7 @@ import {
 import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummaries';
 import { PageHeading } from '@/components/SecurityPage';
 import { useDrawerParam } from '@/hooks/useDrawerParam';
-import { usePagedList } from '@/hooks/usePagedList';
+import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type {
   CatalogAsset,
   CatalogAssetDetail,
@@ -287,7 +287,7 @@ export default function AssetCatalog({ kind }: { kind: CatalogKind }) {
           type="error"
           showIcon
           title="资产列表加载失败"
-          description={`${list.error}。当前列表不完整，不代表没有更多资产。`}
+          description={`${pagedFailureNote(list.error, list.lastSuccessAt)}当前列表不完整，不代表没有更多资产。`}
           action={
             <Button size="small" onClick={list.reload}>
               重试

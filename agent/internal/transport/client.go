@@ -36,6 +36,8 @@ type Callbacks struct {
 	// is sent would otherwise be lost until the next discovery interval. The
 	// daemon resends its cached snapshots here; it must not block.
 	OnConnect func()
+	// OnReady runs after the first response from the backend on a stream.
+	OnReady func()
 }
 
 // Client is the Agent 控制流客户端：把 spool 中的事件经 Connect 流上报，并按 ACK 清理。
@@ -250,9 +252,9 @@ func (c *Client) log() *slog.Logger {
 // Enqueue 把事件放入本地 spool 并唤醒发送。序号由 spool 分配并写入事件，
 // 保证后端 ACK 的连续序号能推进 spool。入队失败（序列化/磁盘）已由 spool
 // 消耗序号并计入覆盖缺口；这里只做限频日志。
-func (c *Client) Enqueue(event *agentv1.RuntimeEvent) {
+func (c *Client) Enqueue(event *agentv1.RuntimeEvent) error {
 	if event == nil {
-		return
+		return nil
 	}
 	_, err := c.spool.AppendFunc(func(seq uint64) []byte {
 		event.Sequence = seq
@@ -267,6 +269,7 @@ func (c *Client) Enqueue(event *agentv1.RuntimeEvent) {
 		c.warnEnqueueFailed(err)
 	}
 	c.signal()
+	return err
 }
 
 // SendCapabilities queues a capability report for the current stream. The
@@ -279,6 +282,35 @@ func (c *Client) SendCapabilities(caps []*agentv1.AgentCapability) {
 // SendAssetSnapshot queues an asset snapshot for the current stream.
 func (c *Client) SendAssetSnapshot(snap *agentv1.AssetSnapshot) {
 	c.enqueueVolatile(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_AssetSnapshot{AssetSnapshot: snap}}, "资产快照")
+}
+
+// SendActionResult queues a control-action result. Uninstall reports a second
+// result after purge, and that frame must survive a reconnect.
+func (c *Client) SendActionResult(res *agentv1.ActionResult) error {
+	if c == nil || res == nil {
+		return nil
+	}
+	return c.enqueueFrame(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_ActionResult{ActionResult: res}})
+}
+
+// WaitOutboxDrained returns when the control outbox is empty or ctx ends.
+// A frame already taken by the sender may still be inside Send.
+func (c *Client) WaitOutboxDrained(ctx context.Context) error {
+	if c == nil {
+		return nil
+	}
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if len(c.outbox) == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 // SendUpgradeResult queues an upgrade result frame. It is used for the

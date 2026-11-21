@@ -1,6 +1,9 @@
 package helper
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
 // 审计 A05 回归：Windows 根相对/盘符相对/设备命名空间不能拼成 cwd 子路径冒充
 // 已解析；POSIX 双斜线也不能折叠成 /x。
@@ -50,6 +53,9 @@ func TestResolveToolPathsRejectsWindowsRootRelative(t *testing.T) {
 
 // 普通相对路径与盘符绝对路径仍正常解析。
 func TestResolveToolPathsStillResolvesSupportedWindowsForms(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires a native Windows filesystem")
+	}
 	cwd := t.TempDir()
 	relative := resolveToolPaths(pathStyleWindows, map[string]any{"file_path": "a.txt"}, cwd)
 	if relative.State != pathResolutionResolved || len(relative.Paths) != 1 {

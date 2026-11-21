@@ -112,25 +112,65 @@ func TestUninstallSucceededMarksEndpointUninstalled(t *testing.T) {
 	}
 }
 
-func TestUninstallUnconfirmedStaysPending(t *testing.T) {
+func TestUninstallAcknowledgedMarksUninstalling(t *testing.T) {
+	store := &fakeActionStore{actions: map[string]runtime.Action{
+		"cmd-1": {ID: "cmd-1", Type: "uninstall", TargetType: "endpoint", TargetID: "ep-1", Status: runtime.ActionSent},
+	}}
+	inv := &fakeStatusStore{}
+	srv := NewServer(nil, inv, nil, nil, store, nil)
+	if err := srv.handleActionResult(context.Background(), endpointInst(), &agentv1.ActionResult{
+		CommandId: "cmd-1",
+		Status:    agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED,
+	}); err != nil {
+		t.Fatalf("handleActionResult: %v", err)
+	}
+	// 受理只代表开始清理：端点显示 uninstalling，绝不显示 uninstalled。
+	if got := inv.recordedStatuses(); len(got) != 1 || got[0] != inventory.EndpointUninstalling {
+		t.Fatalf("endpoint statuses = %+v, want [uninstalling]", got)
+	}
+}
+
+func TestUninstallFollowUpAfterAcknowledgeMarksUninstalled(t *testing.T) {
+	store := &fakeActionStore{actions: map[string]runtime.Action{
+		"cmd-1": {ID: "cmd-1", Type: "uninstall", TargetType: "endpoint", TargetID: "ep-1", Status: runtime.ActionAcknowledged},
+	}}
+	inv := &fakeStatusStore{}
+	srv := NewServer(nil, inv, nil, nil, store, nil)
 	for _, status := range []agentv1.ActionStatus{
-		agentv1.ActionStatus_ACTION_STATUS_ACKNOWLEDGED,
 		agentv1.ActionStatus_ACTION_STATUS_EXECUTING,
+		agentv1.ActionStatus_ACTION_STATUS_SUCCEEDED,
 	} {
-		store := &fakeActionStore{actions: map[string]runtime.Action{
-			"cmd-1": {ID: "cmd-1", Type: "uninstall", TargetType: "endpoint", TargetID: "ep-1", Status: runtime.ActionSent},
-		}}
-		inv := &fakeStatusStore{}
-		srv := NewServer(nil, inv, nil, nil, store, nil)
 		if err := srv.handleActionResult(context.Background(), endpointInst(), &agentv1.ActionResult{
 			CommandId: "cmd-1",
 			Status:    status,
+			Reason:    "卸载清理已完成",
 		}); err != nil {
-			t.Fatalf("handleActionResult(%v): %v", status, err)
+			t.Fatalf("handleActionResult(%s): %v", status, err)
 		}
-		if got := inv.recordedStatuses(); len(got) != 0 {
-			t.Fatalf("未确认卸载不得改变端点状态，status=%v statuses=%+v", status, got)
-		}
+	}
+	if got := inv.recordedStatuses(); len(got) != 1 || got[0] != inventory.EndpointUninstalled {
+		t.Fatalf("endpoint statuses = %+v, want [uninstalled]", got)
+	}
+	action, err := store.GetAction(context.Background(), "", "cmd-1")
+	if err != nil || action.Status != runtime.ActionSucceeded {
+		t.Fatalf("action = %+v err=%v，最终应为 succeeded", action, err)
+	}
+}
+
+func TestUninstallExecutingStaysPending(t *testing.T) {
+	store := &fakeActionStore{actions: map[string]runtime.Action{
+		"cmd-1": {ID: "cmd-1", Type: "uninstall", TargetType: "endpoint", TargetID: "ep-1", Status: runtime.ActionSent},
+	}}
+	inv := &fakeStatusStore{}
+	srv := NewServer(nil, inv, nil, nil, store, nil)
+	if err := srv.handleActionResult(context.Background(), endpointInst(), &agentv1.ActionResult{
+		CommandId: "cmd-1",
+		Status:    agentv1.ActionStatus_ACTION_STATUS_EXECUTING,
+	}); err != nil {
+		t.Fatalf("handleActionResult: %v", err)
+	}
+	if got := inv.recordedStatuses(); len(got) != 0 {
+		t.Fatalf("执行中不得改变端点状态，statuses=%+v", got)
 	}
 }
 

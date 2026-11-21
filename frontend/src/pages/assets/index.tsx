@@ -46,7 +46,7 @@ import { useAssetRiskSummaries } from '@/components/AssetRisk/useAssetRiskSummar
 import { PageHeading } from '@/components/SecurityPage';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDrawerParam } from '@/hooks/useDrawerParam';
-import { usePagedList } from '@/hooks/usePagedList';
+import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import type {
   EndpointAsset,
   EndpointInventory,
@@ -434,7 +434,7 @@ function UnattributedPanel({ count }: { count: number }) {
             type="warning"
             showIcon
             title="未归属组件加载失败"
-            description={`${list.error}。列表不完整，不代表只有这些组件。`}
+            description={`${pagedFailureNote(list.error, list.lastSuccessAt)}列表不完整，不代表只有这些组件。`}
             action={
               <Button size="small" onClick={list.reload}>
                 重试
@@ -705,7 +705,7 @@ export default function AssetsPage() {
           type="error"
           showIcon
           title="AI 产品列表加载失败"
-          description={`${list.error}。当前列表不完整，不代表没有更多产品。`}
+          description={`${pagedFailureNote(list.error, list.lastSuccessAt)}当前列表不完整，不代表没有更多产品。`}
           action={
             <Button size="small" onClick={list.reload}>
               重试

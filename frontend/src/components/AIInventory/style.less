@@ -315,11 +315,13 @@ button.inventory-plate:hover .inventory-plate-action > span {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
   padding: 2px 8px;
   border-radius: 99px;
   font-size: 12px;
   white-space: nowrap;
   background: #f3f5f6;
+  vertical-align: bottom;
 }
 .inventory-signal i {
   width: 7px;
@@ -353,12 +355,14 @@ button.inventory-plate:hover .inventory-plate-action > span {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
   height: 22px;
   padding: 0 8px;
   border-radius: 6px;
   font-size: 12px;
   line-height: 1;
   white-space: nowrap;
+  vertical-align: bottom;
 }
 .inventory-type-icon {
   display: inline-flex;
@@ -402,6 +406,7 @@ button.inventory-plate:hover .inventory-plate-action > span {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  max-width: 100%;
   height: 22px;
   padding: 0 8px;
   border-radius: 6px;
@@ -409,6 +414,12 @@ button.inventory-plate:hover .inventory-plate-action > span {
   line-height: 1;
   background: #f2f4f7;
   color: #49525c;
+  vertical-align: bottom;
+}
+.inventory-product-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .inventory-product-icon {
@@ -722,11 +733,17 @@ button.inventory-plate:hover .inventory-plate-action > span {
   font-weight: 600;
 }
 .inventory-asset-name {
-  display: inline-flex;
+  display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
   max-width: 100%;
+}
+.inventory-asset-name strong,
+.inventory-asset-name .inventory-skill-link {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .inventory-asset-sub {
   max-width: 100%;
@@ -754,15 +771,30 @@ button.inventory-plate:hover .inventory-plate-action > span {
   font-variant-numeric: tabular-nums;
 }
 .inventory-scope-cell {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   min-width: 0;
+  max-width: 100%;
 }
 .inventory-scope-cell .inventory-mono {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.inventory-ellipsis {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 固定列宽后，nowrap 的标签和路径必须留在本格内，不能画到相邻列上。 */
+.inventory-view .ant-table-tbody > tr:not(.ant-table-expanded-row) > td.ant-table-cell {
+  overflow: hidden;
 }
 
 .inventory-note {

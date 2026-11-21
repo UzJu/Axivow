@@ -185,7 +185,8 @@ export async function login(body: { username: string; password: string }, _optio
     /* 非 JSON 错误体 */
   }
   if (!resp.ok) {
-    const err = new Error(data.message || `登录失败（${resp.status}）`) as Error & {
+    const unreachable = resp.status >= 500 && !data.message;
+    const err = new Error(data.message || (unreachable ? '无法连接控制面' : `登录失败（${resp.status}）`)) as Error & {
       response?: { status: number; data: typeof data };
     };
     err.response = { status: resp.status, data };

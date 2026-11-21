@@ -21,7 +21,7 @@ func testPathStyle() string {
 //	root/link -> root/real      （link/project/a.txt 与 real/project/a.txt 同一对象）
 func symlinkFixture(t *testing.T) (root, realDir, linkPath string) {
 	t.Helper()
-	root = t.TempDir()
+	root = physicalTestTempDir(t)
 	realDir = filepath.Join(root, "real")
 	if err := os.MkdirAll(filepath.Join(realDir, "project"), 0o755); err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func symlinkFixture(t *testing.T) (root, realDir, linkPath string) {
 }
 
 func TestResolveToolPathsAbsoluteAndRelative(t *testing.T) {
-	root := t.TempDir()
+	root := physicalTestTempDir(t)
 	abs := filepath.Join(root, "a.txt")
 	if err := os.WriteFile(abs, []byte("a"), 0o600); err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ func TestResolveToolPathsDotDotThroughSymlink(t *testing.T) {
 
 // 不存在的写入目标解析最近存在的父目录后追加未创建部分。
 func TestResolveToolPathsNewObjectUsesExistingParent(t *testing.T) {
-	root := t.TempDir()
+	root := physicalTestTempDir(t)
 	style := testPathStyle()
 	newFile := filepath.Join(root, "sub", "created.txt")
 	resolution := resolveToolPaths(style, map[string]any{"file_path": newFile}, "")
@@ -122,7 +122,7 @@ func TestResolveToolPathsNewObjectUsesExistingParent(t *testing.T) {
 // 通配、NUL、设备命名空间不展开、不转换，显式标记不可解析。
 func TestResolveToolPathsRejectsUnsupportedForms(t *testing.T) {
 	style := testPathStyle()
-	root := t.TempDir()
+	root := physicalTestTempDir(t)
 	inputs := [][]string{
 		{filepath.Join(root, "*")},
 		{filepath.Join(root, "a?b")},
@@ -144,7 +144,7 @@ func TestResolveToolPathsRejectsUnsupportedForms(t *testing.T) {
 
 // 多个目标中任一不可解析，整次解析不可用；不能只上报已解析的那一项。
 func TestResolveToolPathsAnyFailureMakesWholeRequestUnresolved(t *testing.T) {
-	root := t.TempDir()
+	root := physicalTestTempDir(t)
 	good := filepath.Join(root, "a.txt")
 	if err := os.WriteFile(good, []byte("a"), 0o600); err != nil {
 		t.Fatal(err)
@@ -177,4 +177,13 @@ func TestEventCWDExtraction(t *testing.T) {
 	if got := eventCWD(map[string]any{"tool_input": map[string]any{"cwd": "/nope"}}); got != "" {
 		t.Fatalf("工具参数里的 cwd 不得作为基准: %q", got)
 	}
+}
+
+func physicalTestTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
