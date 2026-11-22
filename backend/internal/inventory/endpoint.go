@@ -133,9 +133,13 @@ type AgentRelease struct {
 	FileSHA256 string `yaml:"file_sha256" json:"file_sha256"`
 	// FileSignature is a detached base64 signature over the artifact bytes
 	// (RSA/ECDSA SHA-256), verified by the installer with a pinned public key.
-	FileSignature    string `yaml:"file_signature,omitempty" json:"file_signature,omitempty"`
-	SigningIdentity  string `yaml:"signing_identity" json:"signing_identity"`
-	MinAgentVersion  string `yaml:"min_agent_version" json:"min_agent_version"`
+	FileSignature   string `yaml:"file_signature,omitempty" json:"file_signature,omitempty"`
+	SigningIdentity string `yaml:"signing_identity" json:"signing_identity"`
+	MinAgentVersion string `yaml:"min_agent_version" json:"min_agent_version"`
+	// MinSourceVersion is the oldest installed Agent version allowed to
+	// upgrade directly to this release. Empty means no constraint. Entries for
+	// the same Version across OS/arch must declare the same value.
+	MinSourceVersion string `yaml:"min_source_version,omitempty" json:"min_source_version,omitempty"`
 	ModsBundleSHA256 string `yaml:"mods_bundle_sha256" json:"mods_bundle_sha256"`
 	ReleaseNotes     string `yaml:"release_notes" json:"release_notes"`
 }

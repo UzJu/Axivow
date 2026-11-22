@@ -37,6 +37,7 @@ func LoadReleaseIndex(dir string) ([]AgentRelease, error) {
 	if err := decoder.Decode(&idx); err != nil {
 		return nil, fmt.Errorf("解析 %s: %w", releaseIndexFile, err)
 	}
+	seenMinSource := make(map[string]string, len(idx.Releases))
 	for _, r := range idx.Releases {
 		if r.Version == "" || r.OS == "" || r.Arch == "" || r.Artifact == "" || r.FileSHA256 == "" {
 			return nil, fmt.Errorf("release-index 条目缺少必填字段: %+v", r)
@@ -44,8 +45,49 @@ func LoadReleaseIndex(dir string) ([]AgentRelease, error) {
 		if strings.ContainsAny(r.Artifact, `/\`) || filepath.Base(r.Artifact) != r.Artifact {
 			return nil, fmt.Errorf("release artifact 名称非法: %q", r.Artifact)
 		}
+		if r.MinSourceVersion != "" && !validReleaseVersion(r.MinSourceVersion) {
+			return nil, fmt.Errorf("release-index 条目 min_source_version 非法: %q", r.MinSourceVersion)
+		}
+		if prev, ok := seenMinSource[r.Version]; ok && prev != r.MinSourceVersion {
+			return nil, fmt.Errorf("release-index 同一版本 %s 的 min_source_version 不一致: %q vs %q",
+				r.Version, prev, r.MinSourceVersion)
+		}
+		seenMinSource[r.Version] = r.MinSourceVersion
 	}
 	return idx.Releases, nil
+}
+
+func validReleaseVersion(v string) bool {
+	if v == "" {
+		return false
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) > 4 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" || len(part) > 9 {
+			return false
+		}
+		for _, r := range part {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// MinSourceVersionFor returns the min_source_version declared for version, or
+// "" when the index imposes no constraint. LoadReleaseIndex guarantees that all
+// entries for one version agree.
+func MinSourceVersionFor(releases []AgentRelease, version string) string {
+	for _, r := range releases {
+		if r.Version == version {
+			return r.MinSourceVersion
+		}
+	}
+	return ""
 }
 
 // FindRelease returns the matching release artifact for a version/os/arch.

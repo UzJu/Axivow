@@ -9,6 +9,9 @@ export GOTOOLCHAIN=go1.26.10
 VERSION="${1:-$(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo 0.1.0)}"
 OUT_DIR="${AXIVOW_RELEASE_DIR:-$ROOT/configs/agent-releases}"
 SIGNING_IDENTITY="${AXIVOW_SIGNING_IDENTITY:-local-unsigned}"
+# 目标版本允许从哪些旧版本直接升级；空表示无下限约束。服务端预检消费
+# release-index 的同名字段，不读取环境变量。
+MIN_SOURCE_VERSION="${AXIVOW_MIN_SOURCE_VERSION:-}"
 
 mkdir -p "$OUT_DIR"
 TARGETS="${AXIVOW_TARGETS:-darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64}"
@@ -49,9 +52,9 @@ for target in $TARGETS; do
   # 再对整串取 SHA-256，复用同一个 mods_bundle_sha256 字段。
   mods_sha="$(cd "$ROOT" && for mods_dir in agent/mods/claude-code agent/mods/kilocode; do find "$mods_dir" -type f -print0 | sort -z | xargs -0 shasum -a 256; done | shasum -a 256 | awk '{print $1}')"
 
-  python3 - "$OUT_DIR" "$VERSION" "$os" "$arch" "$artifact" "$sum" "$SIGNING_IDENTITY" "$mods_sha" "$sig" <<'PY'
+  python3 - "$OUT_DIR" "$VERSION" "$os" "$arch" "$artifact" "$sum" "$SIGNING_IDENTITY" "$mods_sha" "$sig" "$MIN_SOURCE_VERSION" <<'PY'
 import sys, os, yaml
-out_dir, version, os_name, arch, artifact, sha, identity, mods_sha, sig = sys.argv[1:10]
+out_dir, version, os_name, arch, artifact, sha, identity, mods_sha, sig, min_source = sys.argv[1:11]
 path = os.path.join(out_dir, 'release-index.yaml')
 data = {'releases': []}
 if os.path.exists(path):
@@ -69,6 +72,8 @@ entry = {
     'mods_bundle_sha256': mods_sha,
     'release_notes': 'local build; probe behavior requires per-OS manual verification',
 }
+if min_source:
+    entry['min_source_version'] = min_source
 if sig:
     entry['file_signature'] = sig
 entries.append(entry)
