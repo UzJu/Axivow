@@ -168,10 +168,12 @@ while [ "$#" -gt 0 ]; do
 	--expect-version)
 		[ "$#" -ge 2 ] || fail_usage "--expect-version 需要参数"
 		EXPECT_VERSION="$2"
+		[ -n "$EXPECT_VERSION" ] || fail_usage "--expect-version 不能为空"
 		shift 2
 		;;
 	--expect-version=*)
 		EXPECT_VERSION="${1#*=}"
+		[ -n "$EXPECT_VERSION" ] || fail_usage "--expect-version 不能为空"
 		shift
 		;;
 	--purge)
