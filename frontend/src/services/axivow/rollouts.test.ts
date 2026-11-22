@@ -12,7 +12,9 @@ vi.mock('./mutations', () => ({
 
 import {
   type AgentRollout,
+  type AgentRolloutDetail,
   createRollout,
+  getRollout,
   listRollouts,
   listRolloutTargets,
   rolloutAction,
@@ -25,18 +27,22 @@ function blankRollout(overrides: Partial<AgentRollout> = {}): AgentRollout {
   return {
     id: 'r1',
     target_version: '0.5.0',
-    rollback_version: '',
     status: 'active',
     scope: { type: 'group', group_ids: ['g1'] },
     failure_threshold: 0.1,
     auto_advance: false,
-    window_start: null,
-    window_end: null,
-    pause_reason: '',
     created_at: '2026-11-22T00:00:00Z',
-    started_at: null,
-    completed_at: null,
+    ...overrides,
+  };
+}
+
+function blankDetail(
+  overrides: Partial<AgentRolloutDetail> = {},
+): AgentRolloutDetail {
+  return {
+    rollout: blankRollout(),
     waves: [],
+    target_counts: {},
     ...overrides,
   };
 }
@@ -67,21 +73,79 @@ describe('createRollout', () => {
       data: input,
     });
   });
+
+  it('returns the dry_run preview with per-wave endpoint counts', async () => {
+    api.request.mockResolvedValue({
+      ok: false,
+      issues: [{ code: 'artifact_missing', message: '缺少制品' }],
+      preview: {
+        total: 9,
+        by_os: { darwin: 9 },
+        by_arch: { arm64: 9 },
+        by_version: { '0.4.1': 9 },
+        waves: [{ seq: 1, endpoints: 1 }],
+      },
+    });
+    const result = await createRollout({
+      target_version: '0.5.0',
+      scope: { type: 'group', group_ids: ['g1'] },
+      waves: [{ percent: 100 }],
+      failure_threshold: 0.1,
+      auto_advance: false,
+      dry_run: true,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.rollout).toBeUndefined();
+    expect(result.preview?.waves[0]).toEqual({ seq: 1, endpoints: 1 });
+  });
+
+  it('returns the created rollout for dry_run=false', async () => {
+    api.request.mockResolvedValue({
+      ok: true,
+      issues: [],
+      preview: null,
+      rollout: blankRollout({ id: 'r-new' }),
+    });
+    const result = await createRollout({
+      target_version: '0.5.0',
+      scope: { type: 'group', group_ids: ['g1'] },
+      waves: [{ percent: 100 }],
+      failure_threshold: 0.1,
+      auto_advance: false,
+      dry_run: false,
+    });
+    expect(api.request.mock.calls[0][1].data.dry_run).toBe(false);
+    expect(result.preview).toBeNull();
+    expect(result.rollout?.id).toBe('r-new');
+  });
 });
 
 describe('listRollouts / listRolloutTargets', () => {
-  it('passes list filters as query params', async () => {
-    api.request.mockResolvedValue({ items: [], next_cursor: null });
-    await listRollouts({ status: 'active', cursor: 'c1', limit: 20 });
+  it('passes list filters as query params and keeps list items wave-free', async () => {
+    api.request.mockResolvedValue({
+      items: [blankRollout()],
+      next_cursor: null,
+    });
+    const result = await listRollouts({
+      status: 'active',
+      cursor: 'c1',
+      limit: 20,
+    });
     expect(api.request).toHaveBeenCalledWith('/api/v1/agent-rollouts', {
       method: 'GET',
       params: { status: 'active', cursor: 'c1', limit: 20 },
     });
+    expect(result.items[0]).toEqual(blankRollout());
+    expect('waves' in result.items[0]).toBe(false);
   });
 
   it('omits the cursor on the first page and encodes the rollout id', async () => {
     api.request.mockResolvedValue({ items: [], next_cursor: null });
-    await listRolloutTargets('r/1', { status: 'failed', os: 'darwin', limit: 20 });
+    await listRolloutTargets('r/1', {
+      status: 'failed',
+      os: 'darwin',
+      limit: 20,
+    });
     expect(api.request).toHaveBeenCalledWith(
       '/api/v1/agent-rollouts/r%2F1/targets',
       {
@@ -90,12 +154,61 @@ describe('listRollouts / listRolloutTargets', () => {
       },
     );
   });
+
+  it('returns targets with backend fields only', async () => {
+    api.request.mockResolvedValue({
+      items: [
+        {
+          id: 't1',
+          rollout_id: 'r1',
+          wave_id: 'w1',
+          endpoint_id: 'ep-1',
+          os: 'darwin',
+          arch: 'arm64',
+          from_version: '0.4.6',
+          status: 'failed',
+          updated_at: '2026-11-22T00:00:00Z',
+        },
+      ],
+      next_cursor: null,
+    });
+    const result = await listRolloutTargets('r1');
+    expect(result.items[0].wave_id).toBe('w1');
+    expect('wave_seq' in result.items[0]).toBe(false);
+    expect('hostname' in result.items[0]).toBe(false);
+  });
 });
 
-describe('rolloutAction', () => {
+describe('getRollout / rolloutAction', () => {
+  it('reads the detail envelope by encoded id', async () => {
+    const detail = blankDetail({
+      waves: [
+        {
+          id: 'w1',
+          rollout_id: 'r/1',
+          seq: 1,
+          percent: 100,
+          status: 'completed',
+        },
+      ],
+      target_counts: { verified: 2 },
+    });
+    api.request.mockResolvedValue(detail);
+    const result = await getRollout('r/1');
+    expect(api.request).toHaveBeenCalledWith(
+      '/api/v1/agent-rollouts/r%2F1',
+      { method: 'GET' },
+    );
+    expect(result.rollout.id).toBe('r1');
+    expect(result.waves[0].seq).toBe(1);
+    expect(result.target_counts.verified).toBe(2);
+  });
+
   it('posts a required reason for pause/abort/rollback', async () => {
-    api.request.mockResolvedValue(blankRollout({ status: 'paused' }));
-    await rolloutAction('r1', 'pause', { reason: '窗口外暂停' });
+    api.request.mockResolvedValue(
+      blankDetail({ rollout: blankRollout({ status: 'paused' }) }),
+    );
+    const result = await rolloutAction('r1', 'pause', { reason: '窗口外暂停' });
     expect(api.request).toHaveBeenCalledWith(
       '/api/v1/agent-rollouts/r1/pause',
       {
@@ -104,10 +217,11 @@ describe('rolloutAction', () => {
         data: { reason: '窗口外暂停' },
       },
     );
+    expect(result.rollout.status).toBe('paused');
   });
 
   it('posts an empty body when no reason applies', async () => {
-    api.request.mockResolvedValue(blankRollout());
+    api.request.mockResolvedValue(blankDetail());
     await rolloutAction('r1', 'start');
     expect(api.request).toHaveBeenCalledWith('/api/v1/agent-rollouts/r1/start', {
       method: 'POST',
@@ -154,31 +268,15 @@ describe('rolloutIssueLabel', () => {
 
 describe('rolloutProgress', () => {
   it('counts only verified as success and sums all terminal states as settled', () => {
-    const rollout = blankRollout({
-      waves: [
-        {
-          id: 'w1',
-          seq: 1,
-          percent: 50,
-          status: 'completed',
-          started_at: null,
-          completed_at: null,
-          total: 4,
-          counts: { verified: 3, failed: 1 },
-        },
-        {
-          id: 'w2',
-          seq: 2,
-          percent: 50,
-          status: 'active',
-          started_at: null,
-          completed_at: null,
-          total: 4,
-          counts: { verified: 1, skipped: 1, applying: 2 },
-        },
-      ],
+    const detail = blankDetail({
+      target_counts: {
+        verified: 4,
+        failed: 1,
+        skipped: 1,
+        applying: 2,
+      },
     });
-    expect(rolloutProgress(rollout)).toEqual({
+    expect(rolloutProgress(detail)).toEqual({
       total: 8,
       verified: 4,
       failed: 1,
@@ -187,8 +285,8 @@ describe('rolloutProgress', () => {
     });
   });
 
-  it('does not report progress when waves are missing', () => {
-    expect(rolloutProgress(blankRollout({ waves: undefined })).percent).toBe(0);
-    expect(rolloutProgress(blankRollout({ waves: undefined })).total).toBe(0);
+  it('does not report progress when target counts are empty', () => {
+    expect(rolloutProgress(blankDetail()).percent).toBe(0);
+    expect(rolloutProgress(blankDetail()).total).toBe(0);
   });
 });
