@@ -184,6 +184,33 @@ func TestDeliverPendingSendsWhenCapabilitySupported(t *testing.T) {
 	}
 }
 
+func TestDeliverPendingWithholdsExpiredUpgradeAction(t *testing.T) {
+	past := time.Now().Add(-time.Minute)
+	action := runtime.Action{
+		ID: "job-expired", OrganizationID: "org-1", Type: "upgrade", TargetType: "endpoint",
+		TargetID: "ep-1", Status: runtime.ActionRequested, Reason: "0.5.0", ExpiresAt: &past,
+	}
+	srv, store, stream := deliveryTestServer(t, []runtime.Action{action}, nil)
+	srv.releaseLoader = func() ([]inventory.AgentRelease, error) {
+		return []inventory.AgentRelease{{
+			Version: "0.5.0", OS: "darwin", Arch: "arm64", Artifact: "axivow-agent.tar.gz", FileSHA256: "sha",
+		}}, nil
+	}
+	out := &sendQueue{stream: stream}
+	if err := srv.deliverPending(context.Background(), out, endpointInst(), "darwin", "arm64"); err != nil {
+		t.Fatalf("deliverPending: %v", err)
+	}
+	if frames := stream.sentFrames(); len(frames) != 0 {
+		t.Fatalf("过期的 upgrade action 不得投递，sent %d frames", len(frames))
+	}
+	if got := store.deliveredIDs(); len(got) != 0 {
+		t.Fatalf("过期 action 不得标记 delivered: %v", got)
+	}
+	if !store.stillPending(action.ID) {
+		t.Fatal("过期 action 应保持 pending，等待过期 Worker 收敛")
+	}
+}
+
 func TestDeliverPendingFillsApprovalIDOnlyWhenGrantExists(t *testing.T) {
 	action := killSwitchAction()
 	action.ApprovalGrantID = "grant-1"

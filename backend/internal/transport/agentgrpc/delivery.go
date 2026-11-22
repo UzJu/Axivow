@@ -587,6 +587,13 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 			if s.releaseLoader == nil {
 				continue
 			}
+			// An action past its persisted deadline must not be dispatched even
+			// before the expiry worker terminalizes it. This closes the window
+			// where a materialized rollout action outlives the offer TTL.
+			if a.ExpiresAt != nil && !a.ExpiresAt.After(time.Now()) {
+				logWithheldOnce(s.logger, a, "动作已过期，未投递", "")
+				continue
+			}
 			// Upgrade is the bootstrap path for capability reporting: an Agent
 			// old enough to lack the catalog cannot report agent:upgrade and
 			// would otherwise be stranded. Enforce the gate only when the
