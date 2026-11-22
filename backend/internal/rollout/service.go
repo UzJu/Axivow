@@ -1,0 +1,364 @@
+package rollout
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/UzJu/Axivow/backend/internal/inventory"
+	"github.com/UzJu/Axivow/backend/internal/runtime"
+)
+
+var (
+	ErrInvalidInput       = errors.New("rollout: invalid input")
+	ErrInvalidTransition  = errors.New("rollout: invalid rollout transition")
+	ErrWaveNotFinished    = errors.New("rollout: active wave has unfinished targets")
+	ErrNoActiveWave       = errors.New("rollout: no active wave")
+	ErrTargetNotRestarted = errors.New("rollout: target is not restarted")
+	ErrVersionMismatch    = errors.New("rollout: observed version does not match target version")
+)
+
+// MaxPauseReasonLength bounds pause/abort reasons; REST 层也必须拒绝超长值。
+const MaxPauseReasonLength = 2000
+
+// PreflightError 是创建门禁失败；REST 层映射 400 rollout_preflight_failed，
+// details.issues 直接使用 Issues。
+type PreflightError struct {
+	Issues []Issue
+}
+
+func (e *PreflightError) Error() string {
+	return fmt.Sprintf("rollout: preflight failed with %d issue(s)", len(e.Issues))
+}
+
+type CreateInput struct {
+	TargetVersion    string
+	Scope            inventory.RolloutScope
+	Waves            []WaveSpec
+	FailureThreshold float64
+	AutoAdvance      bool
+	WindowStart      *time.Time
+	WindowEnd        *time.Time
+	RollbackVersion  string
+	DryRun           bool
+}
+
+type CreateResult struct {
+	Rollout inventory.AgentRollout
+	Preview PreflightResult
+}
+
+// Service 编排升级计划的创建与状态流转。它不执行授权判定，也不写审计；
+// 二者由传输层在调用前后完成。
+type Service struct {
+	store    Store
+	releases ReleaseLoader
+	now      func() time.Time
+}
+
+func NewService(store Store, releases ReleaseLoader, opts ...Option) *Service {
+	s := &Service{store: store, releases: releases, now: time.Now}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (in CreateInput) validate() error {
+	if strings.TrimSpace(in.TargetVersion) == "" {
+		return fmt.Errorf("%w: target_version 必填", ErrInvalidInput)
+	}
+	if in.Scope.Type != "group" || len(in.Scope.GroupIDs) == 0 {
+		return fmt.Errorf("%w: P1 只支持 scope.type=group 且 group_ids 非空", ErrInvalidInput)
+	}
+	for _, groupID := range in.Scope.GroupIDs {
+		if strings.TrimSpace(groupID) == "" {
+			return fmt.Errorf("%w: group_ids 不允许空值", ErrInvalidInput)
+		}
+	}
+	if in.FailureThreshold < 0 || in.FailureThreshold > 1 {
+		return fmt.Errorf("%w: failure_threshold 必须在 [0,1]", ErrInvalidInput)
+	}
+	if in.RollbackVersion != "" && in.RollbackVersion == in.TargetVersion {
+		return fmt.Errorf("%w: rollback_version 不能等于 target_version", ErrInvalidInput)
+	}
+	if in.WindowStart != nil && in.WindowEnd != nil && !in.WindowEnd.After(*in.WindowStart) {
+		return fmt.Errorf("%w: window_end 必须晚于 window_start", ErrInvalidInput)
+	}
+	return ValidateWaveSpecs(in.Waves)
+}
+
+// PlanWaves 是纯波次划分入口，供 REST 预览与 Create 共用。
+func (s *Service) PlanWaves(endpoints []inventory.Endpoint, specs []WaveSpec) ([]PlannedWave, error) {
+	return ComputeWaves(endpoints, specs)
+}
+
+// Preflight 读取范围内端点快照并执行预检，同时返回按波划分的预览。
+func (s *Service) Preflight(ctx context.Context, orgID string, in CreateInput) (PreflightResult, error) {
+	_, result, err := s.preflight(ctx, orgID, in)
+	return result, err
+}
+
+func (s *Service) preflight(ctx context.Context, orgID string, in CreateInput) ([]inventory.Endpoint, PreflightResult, error) {
+	if err := in.validate(); err != nil {
+		return nil, PreflightResult{}, err
+	}
+	endpoints, err := s.store.ListGroupEndpoints(ctx, orgID, in.Scope.GroupIDs)
+	if err != nil {
+		return nil, PreflightResult{}, err
+	}
+	releases, err := s.orderedReleases()
+	if err != nil {
+		return nil, PreflightResult{}, err
+	}
+	active, err := s.store.ActiveRolloutEndpointIDs(ctx, orgID)
+	if err != nil {
+		return nil, PreflightResult{}, err
+	}
+	result := EvaluatePreflight(PreflightInput{
+		TargetVersion:   in.TargetVersion,
+		RollbackVersion: in.RollbackVersion,
+		Releases:        releases,
+		Endpoints:       endpoints,
+		ActiveTargets:   active,
+	})
+	waves, err := ComputeWaves(endpoints, in.Waves)
+	if err != nil {
+		return nil, PreflightResult{}, err
+	}
+	result.Waves = waves
+	return endpoints, result, nil
+}
+
+func (s *Service) orderedReleases() ([]inventory.AgentRelease, error) {
+	if s.releases == nil {
+		return nil, nil
+	}
+	return s.releases()
+}
+
+// Create 预检通过后快照端点并创建计划。dry_run 只返回预检与预览。
+func (s *Service) Create(ctx context.Context, orgID, createdBy string, in CreateInput) (CreateResult, error) {
+	if orgID == "" {
+		return CreateResult{}, fmt.Errorf("%w: orgID 必填", ErrInvalidInput)
+	}
+	_, preview, err := s.preflight(ctx, orgID, in)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	if len(preview.Issues) > 0 && !in.DryRun {
+		return CreateResult{Preview: preview}, &PreflightError{Issues: preview.Issues}
+	}
+	if in.DryRun {
+		return CreateResult{Preview: preview}, nil
+	}
+
+	waveRows := make([]inventory.RolloutWave, 0, len(preview.Waves))
+	var drafts []inventory.RolloutTargetDraft
+	for _, wave := range preview.Waves {
+		waveRows = append(waveRows, inventory.RolloutWave{
+			Seq: wave.Seq, Percent: wave.Percent, Status: inventory.WavePending,
+		})
+		for _, ep := range wave.Targets {
+			drafts = append(drafts, inventory.RolloutTargetDraft{
+				WaveSeq: wave.Seq, EndpointID: ep.ID,
+				OS: ep.OS, Arch: ep.Architecture, FromVersion: ep.AgentVersion,
+			})
+		}
+	}
+	created, err := s.store.CreateRollout(ctx, orgID, inventory.AgentRollout{
+		TargetVersion:    in.TargetVersion,
+		RollbackVersion:  in.RollbackVersion,
+		Status:           inventory.RolloutActive,
+		Scope:            in.Scope,
+		FailureThreshold: in.FailureThreshold,
+		AutoAdvance:      in.AutoAdvance,
+		WindowStart:      in.WindowStart,
+		WindowEnd:        in.WindowEnd,
+		CreatedBy:        createdBy,
+	}, waveRows, drafts)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	return CreateResult{Rollout: created, Preview: preview}, nil
+}
+
+// TargetProgress 是传输层归一化后的 Agent 升级进度；
+// Status 只允许 acknowledged|downloading|applying|restarted|failed|rolled_back。
+type TargetProgress struct {
+	Status      string
+	Stage       string // offered|downloading|verifying|applying
+	ErrorCode   string
+	ErrorDetail string
+}
+
+// MarkTargetOffered 是投递层外观方法：把 action 解析回 target，再条件推进
+// pending → offered。action 不属于升级计划时返回 false, nil。
+func (s *Service) MarkTargetOffered(ctx context.Context, orgID, actionID string) (bool, error) {
+	target, ok, err := s.targetByAction(ctx, orgID, actionID)
+	if err != nil || !ok {
+		return false, err
+	}
+	return s.store.MarkTargetOffered(ctx, orgID, target.ID, actionID)
+}
+
+// RecordTargetResultByAction 是 Agent 结果回写外观方法：中间阶段只做单调
+// 前进，终态委托 RecordTargetResult。终态 target 不会被复活。
+func (s *Service) RecordTargetResultByAction(ctx context.Context, orgID, actionID string, p TargetProgress) (bool, error) {
+	target, ok, err := s.targetByAction(ctx, orgID, actionID)
+	if err != nil || !ok {
+		return false, err
+	}
+	switch p.Status {
+	case string(inventory.RolloutTargetRestarted):
+		return s.recordOutcomeByAction(ctx, orgID, target, OutcomeSucceeded, p)
+	case string(inventory.RolloutTargetFailed):
+		return s.recordOutcomeByAction(ctx, orgID, target, OutcomeFailed, p)
+	case string(inventory.RolloutTargetRolledBack):
+		return s.recordOutcomeByAction(ctx, orgID, target, OutcomeRolledBack, p)
+	}
+	status := inventory.RolloutTargetStatus(p.Status)
+	if !progressTargetStatus(status) {
+		return false, nil
+	}
+	return s.recordTargetProgress(ctx, orgID, target, status, p.Stage)
+}
+
+// ConfirmTargetVerifiedByEndpoint 是心跳/Hello 外观方法：端点当前只有至多
+// 一个非终态 target，版本匹配且已 restarted 时转 verified，返回确认数量。
+func (s *Service) ConfirmTargetVerifiedByEndpoint(ctx context.Context, orgID, endpointID, observedVersion string) (int, error) {
+	observed := strings.TrimSpace(observedVersion)
+	if endpointID == "" || observed == "" {
+		return 0, nil
+	}
+	active, err := s.store.ActiveRolloutEndpointIDs(ctx, orgID)
+	if err != nil {
+		return 0, err
+	}
+	rolloutID, ok := active[endpointID]
+	if !ok {
+		return 0, nil
+	}
+	r, err := s.store.GetRollout(ctx, orgID, rolloutID)
+	if err != nil {
+		return 0, err
+	}
+	if r.TargetVersion != observed {
+		return 0, nil
+	}
+	target, err := s.store.GetRolloutTarget(ctx, orgID, rolloutID, endpointID)
+	if err != nil {
+		return 0, err
+	}
+	if target.Status != inventory.RolloutTargetRestarted {
+		return 0, nil
+	}
+	if err := s.ConfirmTargetVerified(ctx, orgID, rolloutID, endpointID, observed); err != nil {
+		if errors.Is(err, inventory.ErrRolloutStateConflict) || errors.Is(err, ErrTargetNotRestarted) {
+			// 并发心跳已确认或状态已变化，按幂等忽略。
+			return 0, nil
+		}
+		return 0, err
+	}
+	return 1, nil
+}
+
+// targetByAction 用 upgrade action 的 Parameters["rollout_id"] 与 TargetID
+// （端点 ID）反查 target。非升级 action 或找不到 target 返回 false, nil。
+func (s *Service) targetByAction(ctx context.Context, orgID, actionID string) (inventory.RolloutTarget, bool, error) {
+	if strings.TrimSpace(actionID) == "" {
+		return inventory.RolloutTarget{}, false, nil
+	}
+	action, err := s.store.GetAction(ctx, orgID, actionID)
+	if errors.Is(err, runtime.ErrNotFound) {
+		return inventory.RolloutTarget{}, false, nil
+	}
+	if err != nil {
+		return inventory.RolloutTarget{}, false, err
+	}
+	if action.Type != "upgrade" {
+		return inventory.RolloutTarget{}, false, nil
+	}
+	rolloutID := action.Parameters["rollout_id"]
+	if rolloutID == "" || action.TargetID == "" {
+		return inventory.RolloutTarget{}, false, nil
+	}
+	target, err := s.store.GetRolloutTarget(ctx, orgID, rolloutID, action.TargetID)
+	if errors.Is(err, inventory.ErrNotFound) {
+		return inventory.RolloutTarget{}, false, nil
+	}
+	if err != nil {
+		return inventory.RolloutTarget{}, false, err
+	}
+	return target, true, nil
+}
+
+func (s *Service) recordOutcomeByAction(ctx context.Context, orgID string, target inventory.RolloutTarget, outcome TargetOutcome, p TargetProgress) (bool, error) {
+	if inventory.RolloutTargetTerminal(target.Status) {
+		return false, nil
+	}
+	err := s.RecordTargetResult(ctx, orgID, target.RolloutID, target.EndpointID, outcome, p.Stage, p.ErrorCode, p.ErrorDetail)
+	if errors.Is(err, ErrInvalidTransition) {
+		// 已被更早的终态报告或心跳推进，重复/迟到结果按幂等忽略。
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Service) recordTargetProgress(ctx context.Context, orgID string, target inventory.RolloutTarget, to inventory.RolloutTargetStatus, stage string) (bool, error) {
+	if inventory.RolloutTargetTerminal(target.Status) || !progressAllowed(target.Status, to) {
+		return false, nil
+	}
+	r, err := s.store.GetRollout(ctx, orgID, target.RolloutID)
+	if err != nil {
+		return false, err
+	}
+	err = s.store.ApplyRolloutTransition(ctx, orgID, inventory.RolloutTransition{
+		RolloutID: r.ID, From: r.Status, To: r.Status, PauseReason: r.PauseReason,
+		Targets: []inventory.TargetTransition{{TargetID: target.ID, From: target.Status, To: to, Stage: stage}},
+	})
+	if errors.Is(err, inventory.ErrRolloutStateConflict) {
+		// 并发报告已推进 target，按幂等忽略。
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// progressTargetStatus 限定 Agent 报告可写入的中间状态；restarted 与终态
+// 走 RecordTargetResult，verified 只能由 ConfirmTargetVerified 写入。
+func progressTargetStatus(status inventory.RolloutTargetStatus) bool {
+	switch status {
+	case inventory.RolloutTargetAcknowledged, inventory.RolloutTargetDownloading, inventory.RolloutTargetApplying:
+		return true
+	default:
+		return false
+	}
+}
+
+// progressAllowed 保证 Agent 进度只单调前进；重复的同一阶段按幂等接受。
+func progressAllowed(from, to inventory.RolloutTargetStatus) bool {
+	if from == to {
+		return true
+	}
+	switch to {
+	case inventory.RolloutTargetAcknowledged:
+		return from == inventory.RolloutTargetOffered
+	case inventory.RolloutTargetDownloading:
+		return from == inventory.RolloutTargetOffered || from == inventory.RolloutTargetAcknowledged
+	case inventory.RolloutTargetApplying:
+		return from == inventory.RolloutTargetOffered || from == inventory.RolloutTargetAcknowledged ||
+			from == inventory.RolloutTargetDownloading
+	default:
+		return false
+	}
+}
