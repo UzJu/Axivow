@@ -54,7 +54,7 @@
 - 失败率 = `failed / (failed + verified + rolled_back + skipped)`，`restarted` 仍是中间态、不计入分母；只有已结束 target 非空且失败率**严格大于**计划 `failure_threshold` 时才暂停，`pause_reason=failure_threshold_exceeded`。
 - 状态迁移复用升级计划状态机的 `Promote`/`Pause`，最终走 `ApplyRolloutTransition` 的 From 状态 CAS：两个 Worker 同时扫描时只有一个生效，失败方得到状态冲突/波次未完成并按 no-op 处理，不写重复审计。波次停留时间取当前波 target `updated_at` 的最大值，不新增列。
 - 审计与告警由 Worker 写：`agent.rollout.promote`（diff 含 `trigger=auto`、`wave_seq`）、`agent.rollout.complete`（最后一波完成；优先级高于 promote）、`agent.rollout.pause`（diff 含 reason 与失败率统计），Actor 均为 `system/system`；暂停同时输出结构化 WARN 日志。审计写入失败只记日志，不回滚状态迁移。
-- 自动推进不修改端点本地行为，也不新增 Agent 拉取逻辑；升级仍只由控制面物化的 upgrade action 经 gRPC 投递。`Start`/`Promote`（自动推进复用 `Promote`）在波次激活后立即物化该波 pending target 的 upgrade action（幂等键 `upgrade-rollout-<rollout_id>-<target_id>`）；物化失败返回错误但不回滚已提交的波次状态，重复调用不重复创建 action。装配层在 `agentgrpc.NewServer` 前断言 runtime store 实现 `GetRollout`/`GetRolloutTarget`，防止 wrapper 静默关闭已中止计划的 offer 守卫。
+- 自动推进不修改端点本地行为，也不新增 Agent 拉取逻辑；升级仍只由控制面物化的 upgrade action 经 gRPC 投递。`Start`/`Promote`（自动推进复用 `Promote`）在波次激活后立即物化该波 pending target 的 upgrade action（幂等键 `upgrade-rollout-<rollout_id>-<target_id>`）；物化失败返回错误但不回滚已提交的波次状态，重复调用不重复创建 action。自动推进每轮对 active 波中 `pending` 且无 action 的 target 做一次幂等补物化，恢复物化失败后的现场；补物化失败由 Worker 记录 WARN 并继续扫描其他计划，状态竞争按 no-op 处理。装配层在 `agentgrpc.NewServer` 前断言 runtime store 实现 `GetRollout`/`GetRolloutTarget`，防止 wrapper 静默关闭已中止计划的 offer 守卫。
 
 ## 当前脚手架状态
 

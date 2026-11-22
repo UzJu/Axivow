@@ -80,6 +80,8 @@ func (s *Service) ListAutoAdvance(ctx context.Context, now time.Time) ([]AutoAdv
 // AutoAdvance 只做“是否该推进/暂停”的判断，真正迁移复用 P1 的 Promote/Pause，
 // 因而继续受 ApplyRolloutTransition 的 CAS 保护；重复扫描或并发 Worker 中
 // 失败的一方得到状态冲突/波次未完成，按 no-op 处理，不重复写审计。
+// 当前波未结束时还会对 pending 且无 action 的 target 做一次幂等补物化，
+// 恢复 Start/Promote 提交后物化失败留下的现场。
 func (s *Service) AutoAdvance(ctx context.Context, orgID, rolloutID string) (AutoAdvanceResult, error) {
 	res := AutoAdvanceResult{OrgID: orgID, RolloutID: rolloutID}
 	if s.auto == nil {
@@ -135,13 +137,31 @@ func (s *Service) AutoAdvance(ctx context.Context, orgID, rolloutID string) (Aut
 		return res, err
 	}
 	var finishedAt time.Time
+	unfinished := false
+	needsMaterialize := false
 	for _, target := range targets {
 		if !inventory.RolloutTargetTerminal(target.Status) {
-			return res, nil // 当前波未结束
+			unfinished = true
+			if target.Status == inventory.RolloutTargetPending && target.ActionID == "" {
+				needsMaterialize = true
+			}
+			continue
 		}
 		if target.UpdatedAt.After(finishedAt) {
 			finishedAt = target.UpdatedAt
 		}
+	}
+	if unfinished {
+		// 物化失败（或进程在 Start/Promote 提交波次后崩溃）会留下 active 波中
+		// pending 且无 action 的 target；这里每轮幂等补物化，避免计划永久卡死。
+		// 并发完成/暂停造成的状态竞争按 no-op 处理；真正的物化错误返回给
+		// Worker 记录 WARN 并继续扫描其他计划。
+		if needsMaterialize {
+			if err := s.materializeActiveWave(ctx, orgID, rolloutID); err != nil && !autoAdvanceNoop(err) {
+				return res, err
+			}
+		}
+		return res, nil // 当前波未结束
 	}
 	// 停留间隔从当前波最后一个 target 进入终态算起；UpdatedAt 是终态回写的
 	// 事务时间，重启/重扫不会把它提前或延后。

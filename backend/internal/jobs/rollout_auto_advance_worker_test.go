@@ -127,7 +127,9 @@ func TestRolloutAutoAdvanceWorkerContinuesAfterPlanError(t *testing.T) {
 		{OrgID: "org-1", RolloutID: "rollout-b"},
 	}
 	svc.errors["rollout-a"] = errors.New("db down")
-	worker := NewRolloutAutoAdvanceWorker(nil, svc, nil, time.Hour)
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	worker := NewRolloutAutoAdvanceWorker(logger, svc, nil, time.Hour)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -137,6 +139,13 @@ func TestRolloutAutoAdvanceWorkerContinuesAfterPlanError(t *testing.T) {
 	ids := waitForAutoAdvanceCalls(t, svc, 2)
 	if len(ids) != 2 || ids[0] != "rollout-a" || ids[1] != "rollout-b" {
 		t.Fatalf("单个计划失败后未继续处理其他计划: %v", ids)
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, "level=WARN") || !strings.Contains(logged, "Agent 灰度自动推进失败") {
+		t.Fatalf("计划失败必须记录 WARN 日志: %s", logged)
+	}
+	if !strings.Contains(logged, "rollout_id=rollout-a") {
+		t.Fatalf("WARN 日志缺少 rollout_id: %s", logged)
 	}
 	cancel()
 	select {
