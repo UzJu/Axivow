@@ -341,6 +341,48 @@ func TestMarkTargetOfferedByActionResolvesTarget(t *testing.T) {
 	}
 }
 
+func TestRecordTargetResultRolledBackKeepsErrorCode(t *testing.T) {
+	svc, store := newTestService(twoEndpoints()...)
+	created := createRollout(t, svc)
+	if _, err := svc.Start(context.Background(), "org-1", created.ID); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	// 两个端点分别验证「调用方未提供 → 默认 rolled_back」与「调用方提供 → 保留」。
+	for _, endpointID := range []string{"ep-1", "ep-2"} {
+		if err := store.ApplyRolloutTransition(context.Background(), "org-1", inventory.RolloutTransition{
+			RolloutID: created.ID, From: inventory.RolloutActive, To: inventory.RolloutActive,
+			Targets: []inventory.TargetTransition{{TargetID: targetIDFor(t, store, created.ID, endpointID), From: inventory.RolloutTargetPending, To: inventory.RolloutTargetApplying}},
+		}); err != nil {
+			t.Fatalf("构造 applying: %v", err)
+		}
+	}
+
+	store.transitions = nil
+	if err := svc.RecordTargetResult(context.Background(), "org-1", created.ID, "ep-1",
+		OutcomeRolledBack, "applying", "", "回滚失败"); err != nil {
+		t.Fatalf("RecordTargetResult(ep-1): %v", err)
+	}
+	if len(store.transitions) != 1 || len(store.transitions[0].Targets) != 1 {
+		t.Fatalf("迁移记录 = %+v", store.transitions)
+	}
+	if got := store.transitions[0].Targets[0].ErrorCode; got != "rolled_back" {
+		t.Fatalf("未提供 error_code 时应默认 rolled_back，得到 %q", got)
+	}
+	got, _ := store.GetRolloutTarget(context.Background(), "org-1", created.ID, "ep-1")
+	if got.Status != inventory.RolloutTargetRolledBack || got.ErrorCode != "rolled_back" {
+		t.Fatalf("rolled_back 落库 = %+v", got)
+	}
+
+	store.transitions = nil
+	if err := svc.RecordTargetResult(context.Background(), "org-1", created.ID, "ep-2",
+		OutcomeRolledBack, "applying", "verify_failed", "校验失败"); err != nil {
+		t.Fatalf("RecordTargetResult(ep-2): %v", err)
+	}
+	if got := store.transitions[0].Targets[0].ErrorCode; got != "verify_failed" {
+		t.Fatalf("调用方 error_code 应保留，得到 %q", got)
+	}
+}
+
 func TestRecordTargetResultByActionAdvancesProgress(t *testing.T) {
 	svc, store := newTestService(twoEndpoints()...)
 	created := createRollout(t, svc)

@@ -323,6 +323,12 @@ func (s *Service) RecordTargetResult(ctx context.Context, orgID, rolloutID, endp
 	case OutcomeRolledBack:
 		transition.To = inventory.RolloutTargetRolledBack
 		transition.Stage = stage
+		// 回滚结局必须带非空 error_code：优先保留调用方提供的值，
+		// 未提供时回落到稳定码 rolled_back（transport 通常已传入）。
+		transition.ErrorCode = strings.TrimSpace(errorCode)
+		if transition.ErrorCode == "" {
+			transition.ErrorCode = "rolled_back"
+		}
 		transition.ErrorDetail = truncateDetail(errorDetail)
 	case OutcomeExpired:
 		transition.To = inventory.RolloutTargetSkipped
