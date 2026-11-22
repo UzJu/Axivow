@@ -1998,6 +1998,12 @@ func (x *JudgeEvidence) GetQuote() string {
 // paths, hosts, asset_ids and data_classes; it carries classifications and
 // resource identifiers, never full secrets or tool payloads. params_hash is
 // the SHA-256 of canonical action parameters.
+//
+// paths MUST be the targets resolved by the Agent for its own operating
+// system, together with path_style (posix | windows) and path_resolution
+// (resolved | unresolved). A path-scoped grant is never applied to a request
+// that does not carry resolved path evidence, and the Backend never interprets
+// these paths with its own host OS rules.
 type AuthorizeRuntimeActionRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	OrganizationId  string                 `protobuf:"bytes,1,opt,name=organization_id,json=organizationId,proto3" json:"organization_id,omitempty"`
@@ -3433,6 +3439,16 @@ func (x *PolicySnapshot) GetExpiresAtUnixNano() int64 {
 // UpgradeOffer offers a specific signed release. The Agent downloads to a
 // private staging area, verifies digest + signature + version monotonicity,
 // then applies via the high-privilege updater.
+//
+// Signature payload is versioned:
+//
+//	v1: axivow-upgrade\n<version>\n<os>\n<arch>\n<sha>\n<deadline>\n<job_id>
+//	v2: axivow-upgrade-v2\n<version>\n<os>\n<arch>\n<sha>\n<deadline>\n<job_id>
+//	    \n<min_source_version>\n<rollout_id>\n<rollback>
+//
+// The Control Plane signs v2 only for Agents that report the
+// "agent:upgrade_offer_v2" capability as supported; it always sends v1 to
+// older Agents, and newer Agents accept both forms.
 type UpgradeOffer struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	JobId        string                 `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
@@ -3443,8 +3459,17 @@ type UpgradeOffer struct {
 	ArtifactSha256   string `protobuf:"bytes,5,opt,name=artifact_sha256,json=artifactSha256,proto3" json:"artifact_sha256,omitempty"`
 	Signature        []byte `protobuf:"bytes,6,opt,name=signature,proto3" json:"signature,omitempty"`
 	DeadlineUnixNano int64  `protobuf:"varint,7,opt,name=deadline_unix_nano,json=deadlineUnixNano,proto3" json:"deadline_unix_nano,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// v2 additions (field numbers 8-10 are frozen once released).
+	// Lowest Agent version allowed to upgrade directly to this target; empty
+	// means no constraint. Enforced by the Agent before download.
+	MinSourceVersion string `protobuf:"bytes,8,opt,name=min_source_version,json=minSourceVersion,proto3" json:"min_source_version,omitempty"`
+	// Rollout that produced this offer; echoed for server-side correlation.
+	RolloutId string `protobuf:"bytes,9,opt,name=rollout_id,json=rolloutId,proto3" json:"rollout_id,omitempty"`
+	// True when the offer belongs to an explicit rollback plan: a strictly
+	// lower target version is allowed only in this case.
+	Rollback      bool `protobuf:"varint,10,opt,name=rollback,proto3" json:"rollback,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpgradeOffer) Reset() {
@@ -3524,6 +3549,27 @@ func (x *UpgradeOffer) GetDeadlineUnixNano() int64 {
 		return x.DeadlineUnixNano
 	}
 	return 0
+}
+
+func (x *UpgradeOffer) GetMinSourceVersion() string {
+	if x != nil {
+		return x.MinSourceVersion
+	}
+	return ""
+}
+
+func (x *UpgradeOffer) GetRolloutId() string {
+	if x != nil {
+		return x.RolloutId
+	}
+	return ""
+}
+
+func (x *UpgradeOffer) GetRollback() bool {
+	if x != nil {
+		return x.Rollback
+	}
+	return false
 }
 
 // ControlCommand is an idempotent, signed, time-bounded command. The Agent
@@ -4503,7 +4549,7 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\vpolicy_yaml\x18\x03 \x01(\fR\n" +
 	"policyYaml\x12\x1c\n" +
 	"\tsignature\x18\x04 \x01(\fR\tsignature\x12/\n" +
-	"\x14expires_at_unix_nano\x18\x05 \x01(\x03R\x11expiresAtUnixNano\"\xe8\x01\n" +
+	"\x14expires_at_unix_nano\x18\x05 \x01(\x03R\x11expiresAtUnixNano\"\xd1\x02\n" +
 	"\fUpgradeOffer\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x0e\n" +
@@ -4511,7 +4557,12 @@ const file_axivow_agent_v1_agent_proto_rawDesc = "" +
 	"\farchitecture\x18\x04 \x01(\tR\farchitecture\x12'\n" +
 	"\x0fartifact_sha256\x18\x05 \x01(\tR\x0eartifactSha256\x12\x1c\n" +
 	"\tsignature\x18\x06 \x01(\fR\tsignature\x12,\n" +
-	"\x12deadline_unix_nano\x18\a \x01(\x03R\x10deadlineUnixNano\"\xa4\x05\n" +
+	"\x12deadline_unix_nano\x18\a \x01(\x03R\x10deadlineUnixNano\x12,\n" +
+	"\x12min_source_version\x18\b \x01(\tR\x10minSourceVersion\x12\x1d\n" +
+	"\n" +
+	"rollout_id\x18\t \x01(\tR\trolloutId\x12\x1a\n" +
+	"\brollback\x18\n" +
+	" \x01(\bR\brollback\"\xa4\x05\n" +
 	"\x0eControlCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x126\n" +

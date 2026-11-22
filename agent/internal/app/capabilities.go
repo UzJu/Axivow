@@ -69,6 +69,9 @@ const (
 	coreCapabilitySurface = "agent"
 	// coreProbeSurface matches the surface existing adapters use for OS probes.
 	coreProbeSurface = "os-probe"
+	// coreCapabilityUpgradeOfferV2 is the negotiated payload-version capability:
+	// the Control Plane signs v2 offer payloads only when the endpoint reports it.
+	coreCapabilityUpgradeOfferV2 = "agent:upgrade_offer_v2"
 )
 
 // coreCapabilityFacts is the runtime evidence behind the core capability
@@ -188,6 +191,18 @@ func coreActionCapabilities(goos string, facts coreCapabilityFacts) []adapter.Ca
 		upgrade.Reason = fmt.Sprintf("平台 %s：已实现升级 offer 验签、下载、暂存自检、替换与回滚；成功后重启并由新版本确认", goos)
 	}
 	caps = append(caps, upgrade)
+
+	offerV2 := base(coreCapabilityUpgradeOfferV2)
+	switch upgrade.State {
+	case adapter.CapabilitySupported:
+		offerV2.State = adapter.CapabilitySupported
+		offerV2.Reason = fmt.Sprintf("平台 %s：可校验 axivow-upgrade-v2 签名载荷（min_source_version/rollout_id/rollback），同时兼容 v1 载荷", goos)
+	default:
+		// v2 能力只对可执行的升级通道有意义；升级本身不可用时不得单独上报 supported。
+		offerV2.State = upgrade.State
+		offerV2.Reason = "升级通道不可用：" + upgrade.Reason
+	}
+	caps = append(caps, offerV2)
 
 	return caps
 }

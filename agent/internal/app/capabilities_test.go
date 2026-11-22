@@ -22,6 +22,7 @@ var coreCapabilityNames = []string{
 	"skill:delete",
 	"skill:restore",
 	"agent:upgrade",
+	"agent:upgrade_offer_v2",
 }
 
 func capabilitiesByName(caps []adapter.Capability) map[string]adapter.Capability {
@@ -76,16 +77,42 @@ func TestCoreActionCapabilitiesDoNotOverclaim(t *testing.T) {
 	})
 	byName := capabilitiesByName(caps)
 	for name, want := range map[string]adapter.CapabilityState{
-		"agent:scan":       adapter.CapabilityUnsupported,
-		"skill:quarantine": adapter.CapabilityUnknown,
-		"skill:delete":     adapter.CapabilityUnknown,
-		"skill:restore":    adapter.CapabilityUnknown,
-		"agent:upgrade":    adapter.CapabilityUnknown,
-		"agent:uninstall":  adapter.CapabilitySupported,
+		"agent:scan":             adapter.CapabilityUnsupported,
+		"skill:quarantine":       adapter.CapabilityUnknown,
+		"skill:delete":           adapter.CapabilityUnknown,
+		"skill:restore":          adapter.CapabilityUnknown,
+		"agent:upgrade":          adapter.CapabilityUnknown,
+		"agent:upgrade_offer_v2": adapter.CapabilityUnknown,
+		"agent:uninstall":        adapter.CapabilitySupported,
 	} {
 		if got := byName[name].State; got != want {
 			t.Fatalf("%s 状态 = %s（%s），期望 %s", name, got, byName[name].Reason, want)
 		}
+	}
+}
+
+// TestCoreCapabilitiesReportUpgradeOfferV2 锁定 v2 载荷能力与升级能力同源：
+// 只有升级通道可用时才报 supported，且 reason 必须说明同时兼容 v1。
+func TestCoreCapabilitiesReportUpgradeOfferV2(t *testing.T) {
+	caps := coreActionCapabilities("darwin", coreCapabilityFacts{
+		AgentVersion:       "1.2.3",
+		ScanReady:          true,
+		SkillRoots:         true,
+		EndpointConfigured: true,
+	})
+	byName := capabilitiesByName(caps)
+	v2, ok := byName[coreCapabilityUpgradeOfferV2]
+	if !ok {
+		t.Fatalf("核心能力缺少 %s：%+v", coreCapabilityUpgradeOfferV2, caps)
+	}
+	if v2.State != adapter.CapabilitySupported {
+		t.Fatalf("%s 状态 = %s（%s），期望 supported", coreCapabilityUpgradeOfferV2, v2.State, v2.Reason)
+	}
+	if !strings.Contains(v2.Reason, "v1") {
+		t.Fatalf("%s reason 未说明兼容 v1 载荷：%q", coreCapabilityUpgradeOfferV2, v2.Reason)
+	}
+	if v2.ProductVersion != "1.2.3" || v2.Surface != coreCapabilitySurface {
+		t.Fatalf("%s 版本/surface 错误：%+v", coreCapabilityUpgradeOfferV2, v2)
 	}
 }
 
