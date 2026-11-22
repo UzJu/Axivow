@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { PageHeading } from '@/components/SecurityPage';
 import { pagedFailureNote, usePagedList } from '@/hooks/usePagedList';
 import { type AgentRollout, listRollouts } from '@/services/axivow/rollouts';
+import CreateWizard from './create-wizard';
 import {
   formatWindow,
   ROLLOUT_STATUS_LABELS,
@@ -23,6 +24,7 @@ export default function RolloutsPage() {
   // 只控制按钮可见性；写操作授权由 Backend 重新校验。
   const canUpdate = permissions.includes('endpoints:update');
   const [status, setStatus] = useState<string>();
+  const [wizardOpen, setWizardOpen] = useState(false);
 
   const list = usePagedList<AgentRollout>({
     key: status ?? '',
@@ -37,7 +39,11 @@ export default function RolloutsPage() {
         subtitle="按设备组分波次灰度下发 Agent 新版本；波次与目标进度在计划详情查看"
         actions={
           canUpdate ? (
-            <Button type="primary" icon={<PlusOutlined />}>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => setWizardOpen(true)}
+            >
               创建升级计划
             </Button>
           ) : undefined
@@ -152,6 +158,11 @@ export default function RolloutsPage() {
           {list.total === undefined ? '' : ` · 共 ${list.total} 个计划`}
         </Typography.Text>
       </Space>
+      <CreateWizard
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        onCreated={(rollout) => navigate(`/inventory/rollouts/${rollout.id}`)}
+      />
     </>
   );
 }
