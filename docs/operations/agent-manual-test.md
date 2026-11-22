@@ -182,22 +182,35 @@ axivow-agent install --config ~/.axivow/agent.yaml \
       心跳版本匹配后 `verified`；未把 `offered` 当成功。
 - [ ] 3. 手动 `promote` 第二波；全部 verified 后计划 `completed`。
 - [ ] 4. 把一台测试机的制品 SHA 改错（仅测试 release 目录），创建
-      `failure_threshold=0` 的计划；该端点 `failed`，计划自动
-      `paused(failure_threshold_exceeded)`，审计 `agent.rollout.pause` 与 WARN 日志存在。
+      `failure_threshold=0` 的**自动**计划：必须 `auto_advance=true`、执行 `start`
+      （`started_at` 非空）、窗口覆盖当前时间，Worker 才会评估失败率；否则计划
+      no-op。该端点 `failed`，计划自动 `paused(failure_threshold_exceeded)`，审计
+      `agent.rollout.pause` 与 WARN 日志存在。
 - [ ] 5. 对已 verified 端点执行计划级回滚，`reason` 必填；新计划 `rollback=true`，
       端点版本回到 `rollback_version` 并再次 `verified`。
-- [ ] 6. VM 验收（升级前后各跑一次，记录报告路径与版本；密码只从
-      `AXIVOW_VM_PASSWORD`（配合 `sshpass`）或 SSH 密钥读取，不写入文档或仓库；
-      Linux/Windows 按各自 service 参数执行同一脚本）：
+- [ ] 6. VM 验收（升级前后各跑一次，记录报告路径与版本；主机/用户为占位符，实际值维护在
+      `CLAUDE.local.md`，凭据只从 `AXIVOW_VM_PASSWORD`（配合 `sshpass`）或 SSH 密钥读取，
+      不写入文档或仓库）。升级前只记录版本、不要带目标版本，否则断言会失败退出；升级后
+      再断言目标版本：
 
 ```bash
-export AXIVOW_VM_HOST=10.211.55.9
-export AXIVOW_VM_USER=kye
+export AXIVOW_VM_HOST="<vm-host>"
+export AXIVOW_VM_USER="<vm-user>"
+
+# 升级前
+scripts/vm-agent-verify.sh --host "$AXIVOW_VM_HOST" --user "$AXIVOW_VM_USER" \
+  --agent-config /etc/axivow/agent.yaml \
+  --service-label com.axivow.agent
+
+# 升级后
 scripts/vm-agent-verify.sh --host "$AXIVOW_VM_HOST" --user "$AXIVOW_VM_USER" \
   --agent-config /etc/axivow/agent.yaml \
   --service-label com.axivow.agent \
   --expect-version 0.5.0
 ```
+
+`vm-agent-verify.sh` 只支持 macOS（`--service-label`）与 Linux（`--service-unit`）；Windows
+的服务检查记为 `unknown`，需按上方 Windows 手工验收清单单独验证。
 
 ## 7. Kill Switch
 
