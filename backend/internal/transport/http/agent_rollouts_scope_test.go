@@ -87,6 +87,78 @@ func TestCreateAgentRolloutRejectsInvalidScopes(t *testing.T) {
 	}
 }
 
+func TestCreateAgentRolloutDryRunPreviewsExcludedAndNoSelected(t *testing.T) {
+	fake := &fakeRolloutAPI{create: rollout.CreateResult{Preview: rollout.PreflightResult{
+		Issues: []rollout.Issue{{
+			Code:    rollout.IssueNoSelectedEndpoints,
+			Message: "候选端点均未被稳定哈希选中",
+		}},
+		Summary: rollout.PreflightPreview{
+			TotalEndpoints:           0,
+			ExcludedAlreadyOnVersion: 3,
+			ByOSArch:                 map[string]int{},
+		},
+		Waves: []rollout.PlannedWave{{Seq: 1, Percent: 100}},
+	}}}
+	s := &server{rollouts: fake, identity: &fakeAuditStore{}}
+	body := `{"target_version":"0.5.0","scope":{"type":"percent","percent":1},"waves":[{"percent":100}],"failure_threshold":0.1,"dry_run":true}`
+	rec := httptest.NewRecorder()
+	s.handleCreateAgentRollout(rec, rolloutHTTPRequest(http.MethodPost, "/api/v1/agent-rollouts", body, identity.RoleSecurityAdmin))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK     bool `json:"ok"`
+		Issues []struct {
+			Code string `json:"code"`
+		} `json:"issues"`
+		Preview struct {
+			Total                    int `json:"total"`
+			ExcludedAlreadyOnVersion int `json:"excluded_already_on_version"`
+		} `json:"preview"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("响应不是 JSON: %v", err)
+	}
+	if resp.OK {
+		t.Fatal("no_selected_endpoints 时 dry_run ok 必须为 false")
+	}
+	if len(resp.Issues) != 1 || resp.Issues[0].Code != "no_selected_endpoints" {
+		t.Fatalf("issues = %+v，期望 no_selected_endpoints", resp.Issues)
+	}
+	if resp.Preview.ExcludedAlreadyOnVersion != 3 {
+		t.Fatalf("excluded_already_on_version = %d，期望 3", resp.Preview.ExcludedAlreadyOnVersion)
+	}
+}
+
+func TestCreateAgentRolloutNoSelectedEndpointsReturns400(t *testing.T) {
+	fake := &fakeRolloutAPI{err: &rollout.PreflightError{Issues: []rollout.Issue{{
+		Code:    rollout.IssueNoSelectedEndpoints,
+		Message: "候选端点均未被稳定哈希选中",
+	}}}}
+	s := &server{rollouts: fake, identity: &fakeAuditStore{}}
+	body := `{"target_version":"0.5.0","scope":{"type":"percent","percent":1},"waves":[{"percent":100}],"failure_threshold":0.1}`
+	rec := httptest.NewRecorder()
+	s.handleCreateAgentRollout(rec, rolloutHTTPRequest(http.MethodPost, "/api/v1/agent-rollouts", body, identity.RoleSecurityAdmin))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Code    string `json:"code"`
+		Details struct {
+			Issues []struct {
+				Code string `json:"code"`
+			} `json:"issues"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Code != "rollout_preflight_failed" {
+		t.Fatalf("code = %q, want rollout_preflight_failed (err=%v)", resp.Code, err)
+	}
+	if len(resp.Details.Issues) != 1 || resp.Details.Issues[0].Code != "no_selected_endpoints" {
+		t.Fatalf("details.issues = %+v", resp.Details.Issues)
+	}
+}
+
 func TestCreateAgentRolloutDryRunForwardsSameScope(t *testing.T) {
 	body := `{"target_version":"0.5.0","scope":{"type":"percent","percent":25},"waves":[{"percent":50},{"percent":50}],"failure_threshold":0.1}`
 	fake := &fakeRolloutAPI{create: rollout.CreateResult{

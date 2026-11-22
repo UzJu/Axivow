@@ -115,6 +115,9 @@ type rolloutPreviewDTO struct {
 	ByArch    map[string]int          `json:"by_arch"`
 	ByVersion map[string]int          `json:"by_version"`
 	Waves     []rolloutWavePreviewDTO `json:"waves"`
+	// ExcludedAlreadyOnVersion 统计因当前版本已不低于目标版本而被排除的端点，
+	// dry-run 与随后的正式创建使用同一快照口径。
+	ExcludedAlreadyOnVersion int `json:"excluded_already_on_version"`
 }
 
 type agentRolloutDetailDTO struct {
@@ -193,11 +196,12 @@ func (req rolloutCreateRequest) toInput() rollout.CreateInput {
 
 func previewDTO(result rollout.PreflightResult) rolloutPreviewDTO {
 	dto := rolloutPreviewDTO{
-		Total:     result.Summary.TotalEndpoints,
-		ByOS:      map[string]int{},
-		ByArch:    map[string]int{},
-		ByVersion: result.Summary.ByFromVersion,
-		Waves:     make([]rolloutWavePreviewDTO, 0, len(result.Waves)),
+		Total:                    result.Summary.TotalEndpoints,
+		ByOS:                     map[string]int{},
+		ByArch:                   map[string]int{},
+		ByVersion:                result.Summary.ByFromVersion,
+		Waves:                    make([]rolloutWavePreviewDTO, 0, len(result.Waves)),
+		ExcludedAlreadyOnVersion: result.Summary.ExcludedAlreadyOnVersion,
 	}
 	if dto.ByVersion == nil {
 		dto.ByVersion = map[string]int{}

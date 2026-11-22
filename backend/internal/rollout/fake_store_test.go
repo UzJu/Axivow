@@ -54,8 +54,8 @@ func (f *fakeStore) ListGroupEndpoints(_ context.Context, _ string, _ []string) 
 	return append([]inventory.Endpoint(nil), f.endpoints...), nil
 }
 
-// ListEndpointsForScope 返回用例预置的 labels/percent 候选集（已按存储契约
-// 排除已撤销/卸载/已在目标版本的端点），并按 endpoint_id 升序稳定排序。
+// ListEndpointsForScope 返回用例预置的 labels/percent 候选集（存储层只按
+// 状态与标签过滤，不含版本排除；按 endpoint_id 升序稳定排序）。
 func (f *fakeStore) ListEndpointsForScope(_ context.Context, _ string, _ string, _ inventory.RolloutScope) ([]inventory.Endpoint, error) {
 	if f.scopeErr != nil {
 		return nil, f.scopeErr
