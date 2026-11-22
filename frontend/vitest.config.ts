@@ -22,19 +22,6 @@ export default defineConfig({
   },
   plugins: [
     {
-      name: 'vitest-less-as-module',
-      // Umi 把普通 .less 当 CSS Modules 编译出 default 导出；裸 Vite 只把它
-      // 当样式返回空模块，浏览器模式下 import styles from './style.less'
-      // 会直接失败。测试里返回类名代理，行为与生产一致。
-      enforce: 'pre' as const,
-      load(id: string) {
-        if (!id.endsWith('.less')) {
-          return null;
-        }
-        return 'export default new Proxy({}, { get: (_target, key) => String(key) });';
-      },
-    },
-    {
       name: 'vitest-md-raw-loader',
       transform(code, id) {
         if (!id.endsWith('.md')) {
@@ -83,5 +70,8 @@ export default defineConfig({
     },
     passWithNoTests: true,
     testTimeout: 15000,
+    // 浏览器模式下并行 iframe 会争抢 CPU/内存：整套并发时大量用例在 15s 内
+    // 等不到可点击元素，单文件运行却全部通过。串行执行换取稳定结果。
+    fileParallelism: false,
   },
 });

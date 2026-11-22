@@ -11,12 +11,14 @@ import {
   Descriptions,
   Drawer,
   Input,
+  Popconfirm,
   Select,
   Space,
   Table,
   Tag,
   Typography,
 } from 'antd';
+import { useModel } from '@umijs/max';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AgentIdentity,
@@ -459,6 +461,10 @@ function UnattributedPanel({ count }: { count: number }) {
 
 export default function AssetsPage() {
   const { message } = App.useApp();
+  const { initialState } = useModel('@@initialState');
+  const permissions = initialState?.currentUser?.permissions ?? [];
+  // 按钮可见性只是 UX；审批授权由 Backend 每个请求重新校验。
+  const canApprove = permissions.includes('assets:approve');
   const [query, setQuery] = useState('');
   const search = useDebouncedValue(query, 300);
   const [endpointFilter, setEndpointFilter] = useState<string>();
@@ -918,19 +924,29 @@ export default function AssetsPage() {
               assetId={detail.id}
               initialSummary={riskIndex.get(detail.id)}
             />
-            <Button
-              onClick={async () => {
-                try {
-                  await approveAsset(detail.id, !detail.approved);
-                  setDetail(await getAssetDetail(detail.id));
-                  message.success('审批状态已更新');
-                } catch {
-                  message.error('更新审批失败');
+            {canApprove ? (
+              <Popconfirm
+                title={detail.approved ? '撤销该资产的审批？' : '批准该资产？'}
+                description={
+                  detail.approved
+                    ? '撤销后该资产回到未批准状态。'
+                    : '批准代表人工确认该资产可接受，请先核对风险。'
                 }
-              }}
-            >
-              {detail.approved ? '撤销审批' : '批准资产'}
-            </Button>
+                okText={detail.approved ? '撤销审批' : '批准'}
+                okButtonProps={{ danger: detail.approved }}
+                onConfirm={async () => {
+                  try {
+                    await approveAsset(detail.id, !detail.approved);
+                    setDetail(await getAssetDetail(detail.id));
+                    message.success('审批状态已更新');
+                  } catch {
+                    message.error('更新审批失败');
+                  }
+                }}
+              >
+                <Button>{detail.approved ? '撤销审批' : '批准资产'}</Button>
+              </Popconfirm>
+            ) : null}
             <Typography.Title level={5}>版本</Typography.Title>
             <AssetVersionPanel
               assetType={detail.asset_type}

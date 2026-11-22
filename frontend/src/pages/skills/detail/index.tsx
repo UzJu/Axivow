@@ -37,7 +37,7 @@ import ReportSummary, { Coverage, SourceInfo } from './report-summary';
 import RestoreModal from './restore-modal';
 import RuntimeInvocations from './runtime-invocations';
 import StructureView, { type StructureNode } from './structure-view';
-import styles from './style.less';
+import styles from './style.module.less';
 
 export default function SkillTaskDetail() {
   const { taskId } = useParams<{ taskId: string }>();

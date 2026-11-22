@@ -1,5 +1,5 @@
 import { ApartmentOutlined, PlusOutlined } from '@ant-design/icons';
-import { Link, request, useNavigate, useSearchParams } from '@umijs/max';
+import { Link, request, useModel, useNavigate, useSearchParams } from '@umijs/max';
 import {
   Alert,
   Input as AntInput,
@@ -110,6 +110,10 @@ async function fetchRoutes(): Promise<RouteItem[]> {
 
 export default function GatewayRoutesPage() {
   const { message } = App.useApp();
+  const { initialState } = useModel('@@initialState');
+  const permissions = initialState?.currentUser?.permissions ?? [];
+  // 只控制按钮可见性；写操作授权由 Backend 重新校验。
+  const canWrite = permissions.includes('gateway:write');
   const { styles: sharedStyles } = useGatewayStyles();
   const { styles } = useRoutesStyles();
   const [providers, setProviders] = useState<GatewayProvider[]>([]);
@@ -383,37 +387,39 @@ export default function GatewayRoutesPage() {
         title="模型与路由"
         description="管理上游 Provider、路由规则与流式检测策略。"
         actions={
-          <>
-            <Link to="/governance/policies">
-              <Button>编辑检测规则</Button>
-            </Link>
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={openCreateRoute}
-            >
-              新增路由
-            </Button>
-            <Dropdown
-              menu={{
-                items: [
-                  {
-                    key: 'onboard',
-                    label: '接入模型',
-                    onClick: openOnboarding,
-                  },
-                  {
-                    key: 'publish',
-                    label: '发布到网关',
-                    onClick: () => void publish(),
-                    disabled: publishing,
-                  },
-                ],
-              }}
-            >
-              <Button>更多</Button>
-            </Dropdown>
-          </>
+          canWrite ? (
+            <>
+              <Link to="/governance/policies">
+                <Button>编辑检测规则</Button>
+              </Link>
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={openCreateRoute}
+              >
+                新增路由
+              </Button>
+              <Dropdown
+                menu={{
+                  items: [
+                    {
+                      key: 'onboard',
+                      label: '接入模型',
+                      onClick: openOnboarding,
+                    },
+                    {
+                      key: 'publish',
+                      label: '发布到网关',
+                      onClick: () => void publish(),
+                      disabled: publishing,
+                    },
+                  ],
+                }}
+              >
+                <Button>更多</Button>
+              </Dropdown>
+            </>
+          ) : undefined
         }
       />
 
@@ -424,14 +430,16 @@ export default function GatewayRoutesPage() {
           title="有未发布变更，网关尚未生效"
           description="路由与 Provider 的修改已保存，但需要发布到网关后才会生效。"
           action={
-            <Button
-              type="primary"
-              size="small"
-              loading={publishing}
-              onClick={() => void publish()}
-            >
-              发布到网关
-            </Button>
+            canWrite ? (
+              <Button
+                type="primary"
+                size="small"
+                loading={publishing}
+                onClick={() => void publish()}
+              >
+                发布到网关
+              </Button>
+            ) : undefined
           }
         />
       ) : null}

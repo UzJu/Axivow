@@ -8,10 +8,10 @@ import (
 
 // ErrNotFound is returned when an endpoint or group does not exist in scope.
 var (
-	ErrNotFound                   = errors.New("inventory: not found")
-	ErrEnrollmentTokenConsumed    = errors.New("inventory: enrollment token already consumed")
-	ErrEnrollmentTokenExpired     = errors.New("inventory: enrollment token expired")
-	ErrEnrollmentTokenOSMismatch  = errors.New("inventory: enrollment token bound to another OS")
+	ErrNotFound                  = errors.New("inventory: not found")
+	ErrEnrollmentTokenConsumed   = errors.New("inventory: enrollment token already consumed")
+	ErrEnrollmentTokenExpired    = errors.New("inventory: enrollment token expired")
+	ErrEnrollmentTokenOSMismatch = errors.New("inventory: enrollment token bound to another OS")
 )
 
 // EndpointStatus is the lifecycle state of an enrolled endpoint.

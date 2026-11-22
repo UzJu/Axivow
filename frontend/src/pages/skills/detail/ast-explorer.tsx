@@ -31,7 +31,7 @@ import {
   isHttpNotFound,
   type SkillAst,
 } from '@/services/axivow/assessments';
-import styles from './style.less';
+import styles from './style.module.less';
 
 /** 后端上限之外的防御性裁剪：超出后只展示前 N 个节点/边。 */
 export const MAX_AST_NODES = 120;

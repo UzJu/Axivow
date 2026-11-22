@@ -37,7 +37,7 @@ import {
   severityColors,
   severityLabels,
 } from './presentation';
-import styles from './style.less';
+import styles from './style.module.less';
 import TriageForm from './triage-form';
 
 const SEVERITY_RANK = ['critical', 'high', 'medium', 'low', 'info'];

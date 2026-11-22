@@ -26,7 +26,7 @@ import {
   stageResult,
   summarize,
 } from './presentation';
-import styles from './style.less';
+import styles from './style.module.less';
 
 const severityRank = ['critical', 'high', 'medium', 'low', 'info'];
 

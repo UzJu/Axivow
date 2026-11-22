@@ -8,7 +8,7 @@ import type {
   SkillRuntimeInvocationPage,
 } from '@/services/axivow/skill-linkage';
 import { listSkillRuntimeInvocations } from '@/services/axivow/skill-linkage';
-import styles from './style.less';
+import styles from './style.module.less';
 
 function formatTime(value?: string) {
   if (!value) return '—';
