@@ -28,6 +28,10 @@ type fakeStore struct {
 	// lastListFilter/lastTargetFilter pin the filters the service forwards.
 	lastListFilter   inventory.RolloutFilter
 	lastTargetFilter inventory.RolloutTargetFilter
+	// scopeEndpoints/scopeErr 是 labels/percent scope 的候选集返回；fakeStore
+	// 因此实现 rollout.ScopeStore，由 NewService 自动注入。
+	scopeEndpoints []inventory.Endpoint
+	scopeErr       error
 }
 
 func newFakeStore(endpoints ...inventory.Endpoint) *fakeStore {
@@ -48,6 +52,17 @@ func (f *fakeStore) id(prefix string) string {
 
 func (f *fakeStore) ListGroupEndpoints(_ context.Context, _ string, _ []string) ([]inventory.Endpoint, error) {
 	return append([]inventory.Endpoint(nil), f.endpoints...), nil
+}
+
+// ListEndpointsForScope 返回用例预置的 labels/percent 候选集（已按存储契约
+// 排除已撤销/卸载/已在目标版本的端点），并按 endpoint_id 升序稳定排序。
+func (f *fakeStore) ListEndpointsForScope(_ context.Context, _ string, _ string, _ inventory.RolloutScope) ([]inventory.Endpoint, error) {
+	if f.scopeErr != nil {
+		return nil, f.scopeErr
+	}
+	out := append([]inventory.Endpoint(nil), f.scopeEndpoints...)
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
 
 func (f *fakeStore) ActiveRolloutEndpointIDs(_ context.Context, _ string) (map[string]string, error) {

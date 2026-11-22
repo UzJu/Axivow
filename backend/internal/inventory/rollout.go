@@ -61,16 +61,26 @@ func RolloutTargetTerminal(status RolloutTargetStatus) bool {
 	}
 }
 
-// ScopeTypeEndpoints 是仅内部回滚计划使用的 scope 类型，携带创建时已解析的
-// 端点 ID 快照；创建 API 必须显式拒绝它，避免控制器绕过组范围直接指定端点。
-const ScopeTypeEndpoints = "endpoints"
+// 升级计划范围类型。group 是设备组；labels 按设备组标签匹配；percent 用
+// target_version 与 endpoint_id 的稳定哈希选择部分端点。endpoints 是仅内部
+// 回滚计划使用的类型，携带创建时已解析的端点 ID 快照；创建 API 必须显式
+// 拒绝它，避免控制器绕过组范围直接指定端点。
+const (
+	ScopeTypeGroup     = "group"
+	ScopeTypeLabels    = "labels"
+	ScopeTypePercent   = "percent"
+	ScopeTypeEndpoints = "endpoints"
+)
 
 // RolloutScope is the endpoint selection snapshot taken at creation time.
-// P1 only supports type "group"; rollback plans use the internal "endpoints".
+// P1 supports "group"; P3 adds "labels" and "percent"; rollback plans use
+// the internal "endpoints" type. Scope is immutable after creation.
 type RolloutScope struct {
-	Type        string   `json:"type"`
-	GroupIDs    []string `json:"group_ids,omitempty"`
-	EndpointIDs []string `json:"endpoint_ids,omitempty"` // 仅回滚内部使用
+	Type        string            `json:"type"`
+	GroupIDs    []string          `json:"group_ids,omitempty"`
+	Match       map[string]string `json:"match,omitempty"`
+	Percent     int               `json:"percent,omitempty"`
+	EndpointIDs []string          `json:"endpoint_ids,omitempty"` // 仅回滚内部使用
 }
 
 type AgentRollout struct {
