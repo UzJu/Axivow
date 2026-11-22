@@ -12,11 +12,14 @@ import type { AssetRiskSummary } from '@/services/axivow/asset-risk';
 export const UNATTRIBUTED_ID = 'unattributed';
 export const UNATTRIBUTED_LABEL = '未归属资产';
 
+// 「异常」端点状态：升级失败需要人工处理；rollback 是 Agent 正在回退的
+// 瞬时过程状态，不计入异常（与 upgrading 一致，等 Agent 回报终态）。
 const problemEndpointStates = new Set([
   'offline',
   'degraded',
   'uninstall_failed',
   'uninstall_partial',
+  'upgrade_failed',
 ]);
 
 /** Endpoint statuses that summaries count as 「异常」. */
