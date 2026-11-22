@@ -42,7 +42,10 @@ type Options struct {
 	Runtime     runtime.Store
 	Judgments   judgment.Store
 	Assessments assessment.Store
-	Ledger      audit.LedgerStore
+	// Rollouts is the Agent upgrade rollout service; nil disables the
+	// /api/v1/agent-rollouts routes.
+	Rollouts rolloutAPI
+	Ledger   audit.LedgerStore
 	// AuditIntegrity reports the latest scheduled audit chain check. It is
 	// process-local and starts as unknown after a restart.
 	AuditIntegrity audit.IntegrityReporter
@@ -100,6 +103,7 @@ type server struct {
 	runtime                    runtime.Store
 	judgments                  judgment.Store
 	assessments                assessment.Store
+	rollouts                   rolloutAPI
 	ledger                     audit.LedgerStore
 	auditIntegrity             audit.IntegrityReporter
 	auditExportDir             string
@@ -194,6 +198,7 @@ func NewRouter(opts Options) http.Handler {
 		runtime:                    opts.Runtime,
 		judgments:                  opts.Judgments,
 		assessments:                opts.Assessments,
+		rollouts:                   opts.Rollouts,
 		ledger:                     opts.Ledger,
 		auditIntegrity:             opts.AuditIntegrity,
 		auditExportDir:             opts.AuditExportDir,
@@ -281,6 +286,9 @@ func NewRouter(opts Options) http.Handler {
 	// Session risks are pulled by the Agent daemon for local sync blocking; the
 	// installation token is the only scope input.
 	mux.Handle("GET /api/v1/agent/session-risks", s.requestID(http.HandlerFunc(s.handleAgentSessionRisks)))
+
+	// Agent upgrade rollouts (manual, wave-based; service optional).
+	s.registerAgentRolloutRoutes(mux)
 
 	// Assets.
 	mux.Handle("GET /api/v1/assets", s.wrap(s.handleListAssets, identity.PermAssetsRead))

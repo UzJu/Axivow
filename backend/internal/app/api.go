@@ -25,8 +25,10 @@ import (
 	"github.com/UzJu/Axivow/backend/internal/authorization"
 	"github.com/UzJu/Axivow/backend/internal/config"
 	"github.com/UzJu/Axivow/backend/internal/identity"
+	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/jobs"
 	"github.com/UzJu/Axivow/backend/internal/modelprovider"
+	"github.com/UzJu/Axivow/backend/internal/rollout"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
 	"github.com/UzJu/Axivow/backend/internal/runtime/judgment"
 	"github.com/UzJu/Axivow/backend/internal/sandbox"
@@ -466,6 +468,12 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		RequestConfig:  wiring.RequestConfig,
 	}, logger).WithAudit(store)
 
+	// Agent 升级计划服务由管理 API 与 Agent gRPC 结果回写共用。发布索引按
+	// 请求读取 release-index.yaml，更新制品后无需重启。
+	rolloutService := rollout.NewService(store, func() ([]inventory.AgentRelease, error) {
+		return inventory.LoadReleaseIndex(cfg.AgentReleases.DirPath)
+	})
+
 	handler := httptransport.NewRouter(httptransport.Options{
 		GatewayAdmin:               gatewayAdmin,
 		SandboxConfigured:          cfg.Sandbox.URL != "",
@@ -481,6 +489,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		ToolGrants:                 toolGrantService,
 		Delegations:                delegationService,
 		Actions:                    actionService,
+		Rollouts:                   rolloutService,
 		Runtime:                    store,
 		Judgments:                  store,
 		Assessments:                store,
@@ -531,6 +540,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		// delivery time always reference the registry an approver wrote to.
 		agentgrpc.WithApprovals(approvalService),
 		agentgrpc.WithToolGrants(toolGrantService),
+		agentgrpc.WithRolloutTracking(rolloutService),
 		agentgrpc.WithEgressStore(store))
 	grpcOpts := []grpc.ServerOption{
 		// 先恢复 panic，再做认证：任何 handler 的崩溃都只结束这一条流，

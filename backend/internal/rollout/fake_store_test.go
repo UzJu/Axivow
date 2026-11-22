@@ -20,6 +20,9 @@ type fakeStore struct {
 	transitions []inventory.RolloutTransition
 	nextID      int
 	creates     int
+	// lastListFilter/lastTargetFilter pin the filters the service forwards.
+	lastListFilter   inventory.RolloutFilter
+	lastTargetFilter inventory.RolloutTargetFilter
 }
 
 func newFakeStore(endpoints ...inventory.Endpoint) *fakeStore {
@@ -87,6 +90,22 @@ func (f *fakeStore) GetRollout(_ context.Context, _ string, rolloutID string) (i
 	return *r, nil
 }
 
+func (f *fakeStore) ListRollouts(_ context.Context, _ string, filter inventory.RolloutFilter) ([]inventory.AgentRollout, string, error) {
+	f.lastListFilter = filter
+	var out []inventory.AgentRollout
+	for _, r := range f.rollouts {
+		if filter.Status != "" && string(r.Status) != filter.Status {
+			continue
+		}
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if filter.Limit > 0 && len(out) > filter.Limit {
+		out = out[:filter.Limit]
+	}
+	return out, "", nil
+}
+
 func (f *fakeStore) ListRolloutWaves(_ context.Context, _, rolloutID string) ([]inventory.RolloutWave, error) {
 	var out []inventory.RolloutWave
 	for _, w := range f.waves {
@@ -99,6 +118,7 @@ func (f *fakeStore) ListRolloutWaves(_ context.Context, _, rolloutID string) ([]
 }
 
 func (f *fakeStore) ListRolloutTargets(_ context.Context, _ string, rolloutID string, filter inventory.RolloutTargetFilter) ([]inventory.RolloutTarget, string, error) {
+	f.lastTargetFilter = filter
 	var out []inventory.RolloutTarget
 	for _, id := range f.order {
 		t := f.targets[id]
@@ -106,6 +126,9 @@ func (f *fakeStore) ListRolloutTargets(_ context.Context, _ string, rolloutID st
 			continue
 		}
 		if filter.Status != "" && string(t.Status) != filter.Status {
+			continue
+		}
+		if filter.OS != "" && t.OS != filter.OS {
 			continue
 		}
 		if filter.WaveID != "" && t.WaveID != filter.WaveID {
