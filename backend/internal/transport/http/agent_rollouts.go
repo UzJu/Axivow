@@ -255,6 +255,8 @@ func (s *server) writeRolloutError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, inventory.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, "not_found", "升级计划不存在")
+	case errors.Is(err, inventory.ErrInvalidCursor):
+		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "分页游标无效或已过期")
 	case errors.Is(err, rollout.ErrDuplicate):
 		writeError(w, r, http.StatusConflict, "duplicate_rollout", err.Error())
 	case errors.Is(err, rollout.ErrNoVerifiedTargets):

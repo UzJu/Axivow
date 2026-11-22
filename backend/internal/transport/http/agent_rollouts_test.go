@@ -3,6 +3,7 @@ package httptransport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +22,7 @@ type fakeRolloutAPI struct {
 	createdBy  []string
 	actions    []string
 	err        error
+	getErr     error
 	detail     rollout.Detail
 	create     rollout.CreateResult
 	rollouts   []inventory.AgentRollout
@@ -54,6 +56,9 @@ func (f *fakeRolloutAPI) Get(_ context.Context, _ string, rolloutID string) (rol
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.getIDs = append(f.getIDs, rolloutID)
+	if f.getErr != nil {
+		return rollout.Detail{}, f.getErr
+	}
 	if f.err != nil {
 		return rollout.Detail{}, f.err
 	}
@@ -378,6 +383,20 @@ func TestListAgentRolloutsPassesFilters(t *testing.T) {
 	}
 }
 
+func TestAgentRolloutActionAuditsEvenIfDetailReadFails(t *testing.T) {
+	fake := &fakeRolloutAPI{getErr: errors.New("detail store unavailable")}
+	audits := &fakeAuditStore{}
+	s := &server{rollouts: fake, identity: audits}
+	rec := httptest.NewRecorder()
+	s.handleStartAgentRollout(rec, rolloutHTTPRequest(http.MethodPost, "/api/v1/agent-rollouts/ro-1/start", "", identity.RoleSecurityAdmin))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("详情读取失败应返回 500，得到 %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := audits.auditActions(); len(got) != 1 || got[0] != "agent.rollout.start" {
+		t.Fatalf("状态变更成功后必须写审计，即使后续详情读取失败: %v", got)
+	}
+}
+
 func TestAgentRolloutActionReturnsDetailEnvelope(t *testing.T) {
 	fake := &fakeRolloutAPI{detail: rollout.Detail{
 		Rollout:      inventory.AgentRollout{ID: "ro-1", Status: "active"},
@@ -494,6 +513,24 @@ func TestRollbackAgentRolloutCreatesReversePlanAndAudits(t *testing.T) {
 	if diff["reason"] != "0.5.0 健康检查失败" || diff["rollback_rollout_id"] != "ro-2" ||
 		diff["target_version"] != "0.4.6" || diff["excluded_targets"] != 2 {
 		t.Fatalf("audit diff = %+v", diff)
+	}
+}
+
+func TestRollbackAgentRolloutAuditsEvenIfDetailReadFails(t *testing.T) {
+	fake := &fakeRolloutAPI{
+		create: rollout.CreateResult{Rollout: inventory.AgentRollout{ID: "ro-2", TargetVersion: "0.4.6"}},
+		getErr: errors.New("detail store unavailable"),
+	}
+	audits := &fakeAuditStore{}
+	s := &server{rollouts: fake, identity: audits}
+	rec := httptest.NewRecorder()
+	s.handleRollbackAgentRollout(rec, rolloutHTTPRequest(http.MethodPost, "/api/v1/agent-rollouts/ro-1/rollback", `{"reason":"回滚"}`, identity.RoleSecurityAdmin))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("详情读取失败应返回 500，得到 %d", rec.Code)
+	}
+	records := audits.recordsSnapshot()
+	if len(records) != 1 || records[0].Action != "agent.rollout.rollback" || records[0].TargetID != "ro-1" {
+		t.Fatalf("回滚计划创建成功后必须写审计，即使详情读取失败: %+v", records)
 	}
 }
 

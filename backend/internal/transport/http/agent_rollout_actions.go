@@ -68,18 +68,21 @@ func (s *server) handleRollbackAgentRollout(w http.ResponseWriter, r *http.Reque
 		s.writeRolloutError(w, r, err)
 		return
 	}
+	// 审计在状态变更成功后立即写入，不依赖随后读取详情成功；详情读取失败
+	// 不能吞掉已经发生的回滚计划创建。
+	s.recordAudit(r, "agent.rollout.rollback", "agent_rollout", sourceID, "success", map[string]any{
+		"action":                      "rollback",
+		"reason":                      reason,
+		"rollback_rollout_id":         created.Rollout.ID,
+		"target_version":              created.Rollout.TargetVersion,
+		"excluded_targets":            created.ExcludedTargets,
+		"capability_excluded_targets": created.CapabilityExcludedTargets,
+	})
 	detail, err := s.rollouts.Get(r.Context(), p.User.OrganizationID, created.Rollout.ID)
 	if err != nil {
 		s.writeRolloutError(w, r, err)
 		return
 	}
-	s.recordAudit(r, "agent.rollout.rollback", "agent_rollout", sourceID, "success", map[string]any{
-		"action":              "rollback",
-		"reason":              reason,
-		"rollback_rollout_id": created.Rollout.ID,
-		"target_version":      created.Rollout.TargetVersion,
-		"excluded_targets":    created.ExcludedTargets,
-	})
 	writeJSON(w, http.StatusOK, detailDTO(detail))
 }
 
@@ -120,6 +123,13 @@ func (s *server) runRolloutAction(w http.ResponseWriter, r *http.Request, action
 		return
 	}
 
+	// 审计紧跟状态变更写入，不依赖随后读取详情；详情读取失败只影响响应体。
+	diff := map[string]any{"action": action}
+	if reason != "" {
+		diff["reason"] = reason
+	}
+	s.recordAudit(r, "agent.rollout."+action, "agent_rollout", r.PathValue("id"), "success", diff)
+
 	// The domain actions return the plan; the console detail shape also needs
 	// waves and target counts, so read the refreshed detail.
 	detail, err := s.rollouts.Get(r.Context(), p.User.OrganizationID, r.PathValue("id"))
@@ -127,10 +137,5 @@ func (s *server) runRolloutAction(w http.ResponseWriter, r *http.Request, action
 		s.writeRolloutError(w, r, err)
 		return
 	}
-	diff := map[string]any{"action": action}
-	if reason != "" {
-		diff["reason"] = reason
-	}
-	s.recordAudit(r, "agent.rollout."+action, "agent_rollout", r.PathValue("id"), "success", diff)
 	writeJSON(w, http.StatusOK, detailDTO(detail))
 }
