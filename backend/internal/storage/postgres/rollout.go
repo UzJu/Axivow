@@ -370,6 +370,35 @@ ORDER BY e.hostname ASC, e.id ASC`, orgID, groupIDs)
 	return out, rows.Err()
 }
 
+// ActionIDByIdempotencyKey 回查幂等键对应的 control action id（组织内）。
+// 用于崩溃窗口恢复：action 已创建但 target.action_id 尚未回写。
+func (s *Store) ActionIDByIdempotencyKey(ctx context.Context, orgID, key string) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `
+SELECT id FROM control_actions WHERE organization_id = $1 AND idempotency_key = $2`,
+		orgID, key).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", inventory.ErrNotFound
+	}
+	return id, err
+}
+
+// MarkTargetOffered 把 pending target 条件推进为 offered 并回写 action_id；
+// 返回 false 表示 target 已被并发物化或不再 pending（幂等，不报错）。
+func (s *Store) MarkTargetOffered(ctx context.Context, orgID, targetID, actionID string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+UPDATE agent_rollout_targets t
+SET action_id = $1, status = 'offered', offered_at = now(), updated_at = now()
+FROM agent_rollouts r
+WHERE t.rollout_id = r.id AND r.organization_id = $2
+  AND t.id::text = $3 AND t.status = 'pending' AND t.action_id = ''`,
+		actionID, orgID, targetID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // ActiveRolloutEndpointIDs 返回本组织所有非终态 target 的 endpoint -> rollout
 // 映射，用于创建前预检 conflicting_rollout。
 func (s *Store) ActiveRolloutEndpointIDs(ctx context.Context, orgID string) (map[string]string, error) {
