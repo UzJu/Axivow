@@ -563,6 +563,14 @@ message PolicySnapshot {
 // UpgradeOffer offers a specific signed release. The Agent downloads to a
 // private staging area, verifies digest + signature + version monotonicity,
 // then applies via the high-privilege updater.
+//
+// Signature payload is versioned:
+//   v1: axivow-upgrade\n<version>\n<os>\n<arch>\n<sha>\n<deadline>\n<job_id>
+//   v2: axivow-upgrade-v2\n<version>\n<os>\n<arch>\n<sha>\n<deadline>\n<job_id>
+//       \n<min_source_version>\n<rollout_id>\n<rollback>
+// The Control Plane signs v2 only for Agents that report the
+// "agent:upgrade_offer_v2" capability as supported; it always sends v1 to
+// older Agents, and newer Agents accept both forms.
 message UpgradeOffer {
   string job_id = 1;
   string version = 2;
@@ -572,6 +580,15 @@ message UpgradeOffer {
   string artifact_sha256 = 5;
   bytes signature = 6;
   int64 deadline_unix_nano = 7;
+  // v2 additions (field numbers 8-10 are frozen once released).
+  // Lowest Agent version allowed to upgrade directly to this target; empty
+  // means no constraint. Enforced by the Agent before download.
+  string min_source_version = 8;
+  // Rollout that produced this offer; echoed for server-side correlation.
+  string rollout_id = 9;
+  // True when the offer belongs to an explicit rollback plan: a strictly
+  // lower target version is allowed only in this case.
+  bool rollback = 10;
 }
 
 // ControlCommand is an idempotent, signed, time-bounded command. The Agent
