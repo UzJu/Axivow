@@ -11,6 +11,11 @@ import (
 // 503，而不是输出全 0 指标伪装成功。
 var ErrMetricsUnavailable = errors.New("rollout: metrics store unavailable")
 
+// PauseReasonManual 是暂停指标中唯一的兜底标签：人工暂停填写的自由文本
+// pause_reason（以及空串、其他未来值）一律收敛到这里，避免把用户输入写入
+// 无认证的指标出口，也避免标签基数无界。
+const PauseReasonManual = "manual"
+
 // UpgradeDuration 是 verified target 从 offered_at 到 verified_at 的耗时统计，
 // 单位秒。没有样本时全部为零值。
 type UpgradeDuration struct {
@@ -86,9 +91,26 @@ func normalizeMetrics(snap MetricsSnapshot) MetricsSnapshot {
 		Rollouts: fillStatusCounts(snap.Rollouts, AllRolloutStatuses),
 		Targets:  fillStatusCounts(snap.Targets, AllTargetStatuses),
 		Waves:    fillStatusCounts(snap.Waves, AllWaveStatuses),
-		Pauses:   fillStringCounts(snap.Pauses),
+		Pauses:   BoundedPauseReasons(snap.Pauses),
 		Upgrade:  snap.Upgrade,
 	}
+}
+
+// BoundedPauseReasons 把暂停原因收敛为有界标签集合：只有系统自动写入的
+// failure_threshold_exceeded / window_elapsed 保留原值，其余（管理员自定义
+// 备注、空串及未来新增值）统一记为 manual 并合并计数。pause_reason 是用户
+// 可控文本，指标出口无认证，绝不能原样输出。
+func BoundedPauseReasons(counts map[string]int64) map[string]int64 {
+	out := make(map[string]int64, len(counts))
+	for reason, count := range counts {
+		switch reason {
+		case PauseReasonFailureRate, PauseReasonWindowElapsed:
+			out[reason] += count
+		default:
+			out[PauseReasonManual] += count
+		}
+	}
+	return out
 }
 
 // fillStatusCounts 深拷贝计数并补齐缺失状态；存储返回的未知枚举值保留在
@@ -102,14 +124,6 @@ func fillStatusCounts[K comparable](src map[K]int64, statuses []K) map[K]int64 {
 		if _, ok := out[status]; !ok {
 			out[status] = 0
 		}
-	}
-	return out
-}
-
-func fillStringCounts(src map[string]int64) map[string]int64 {
-	out := make(map[string]int64, len(src))
-	for key, count := range src {
-		out[key] = count
 	}
 	return out
 }
