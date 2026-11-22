@@ -32,7 +32,8 @@ var allowedUpgradeStages = map[string]bool{
 }
 
 // allowedUpgradeErrorCodes is the allowlist of target error codes. The codes
-// are assigned here from fixed outcomes; Agent text never becomes a code.
+// are assigned here from fixed outcomes; Agent text never becomes a code
+// unless it exactly matches a stable code in this set.
 var allowedUpgradeErrorCodes = map[string]bool{
 	"":                         true,
 	"below_min_source_version": true,
@@ -44,6 +45,27 @@ var allowedUpgradeErrorCodes = map[string]bool{
 	"health_check_failed":      true,
 	"upgrade_failed":           true,
 	"rolled_back":              true,
+}
+
+// stableUpgradeErrorCodes are the Agent-supplied reasons that may be copied
+// verbatim into target.error_code. Other text stays in error_detail only.
+var stableUpgradeErrorCodes = map[string]bool{
+	"below_min_source_version": true,
+	"downgrade_rejected":       true,
+	"signature_invalid":        true,
+	"offer_expired":            true,
+	"artifact_digest_mismatch": true,
+}
+
+// upgradeErrorCode maps an Agent-supplied reason to a stored error code. Only
+// exact matches of the stable allowlist are promoted; a free-form reason falls
+// back to the generic upgrade_failed and remains in error_detail.
+func upgradeErrorCode(reason string) string {
+	code := strings.TrimSpace(reason)
+	if stableUpgradeErrorCodes[code] {
+		return code
+	}
+	return "upgrade_failed"
 }
 
 // WithRolloutTracking wires the rollout domain service. Without it, upgrade
@@ -63,9 +85,9 @@ func mapUpgradeReport(result *agentv1.UpgradeResult) (rollout.TargetProgress, bo
 	case agentv1.UpgradeOutcome_UPGRADE_OUTCOME_SUCCEEDED:
 		return rollout.TargetProgress{Status: "restarted", Stage: stage}, true
 	case agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED:
-		return rollout.TargetProgress{Status: "failed", Stage: stage, ErrorCode: "upgrade_failed", ErrorDetail: sanitizeUpgradeDetail(result.Reason)}, true
+		return rollout.TargetProgress{Status: "failed", Stage: stage, ErrorCode: upgradeErrorCode(result.Reason), ErrorDetail: sanitizeUpgradeDetail(result.Reason)}, true
 	case agentv1.UpgradeOutcome_UPGRADE_OUTCOME_ROLLED_BACK:
-		return rollout.TargetProgress{Status: "rolled_back", Stage: stage, ErrorCode: "rolled_back", ErrorDetail: sanitizeUpgradeDetail(result.Reason)}, true
+		return rollout.TargetProgress{Status: "rolled_back", Stage: stage, ErrorCode: upgradeErrorCode(result.Reason), ErrorDetail: sanitizeUpgradeDetail(result.Reason)}, true
 	case agentv1.UpgradeOutcome_UPGRADE_OUTCOME_EXPIRED:
 		return rollout.TargetProgress{Status: "failed", Stage: stage, ErrorCode: "offer_expired", ErrorDetail: sanitizeUpgradeDetail(result.Reason)}, true
 	}

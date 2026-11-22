@@ -89,7 +89,7 @@ func TestUpgradeResultMapsOutcomeToTargetAndEndpoint(t *testing.T) {
 	}{
 		{"succeeded", agentv1.UpgradeOutcome_UPGRADE_OUTCOME_SUCCEEDED, agentv1.UpgradeStage_UPGRADE_STAGE_APPLYING, "restarted", "applying", "", inventory.EndpointUpgrading},
 		{"failed", agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED, agentv1.UpgradeStage_UPGRADE_STAGE_VERIFYING, "failed", "verifying", "upgrade_failed", inventory.EndpointUpgradeFailed},
-		{"rolled_back", agentv1.UpgradeOutcome_UPGRADE_OUTCOME_ROLLED_BACK, agentv1.UpgradeStage_UPGRADE_STAGE_APPLYING, "rolled_back", "applying", "rolled_back", inventory.EndpointRollback},
+		{"rolled_back", agentv1.UpgradeOutcome_UPGRADE_OUTCOME_ROLLED_BACK, agentv1.UpgradeStage_UPGRADE_STAGE_APPLYING, "rolled_back", "applying", "upgrade_failed", inventory.EndpointRollback},
 		{"expired", agentv1.UpgradeOutcome_UPGRADE_OUTCOME_EXPIRED, agentv1.UpgradeStage_UPGRADE_STAGE_OFFERED, "failed", "offered", "offer_expired", inventory.EndpointUpgradeFailed},
 	}
 	for _, tc := range cases {
@@ -111,6 +111,43 @@ func TestUpgradeResultMapsOutcomeToTargetAndEndpoint(t *testing.T) {
 			}
 			if got := statuses.recordedStatuses(); len(got) != 1 || got[0] != tc.wantStatus {
 				t.Fatalf("endpoint status = %v, want [%s]", got, tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestUpgradeResultPromotesStableAgentErrorCodes(t *testing.T) {
+	cases := []struct {
+		name    string
+		outcome agentv1.UpgradeOutcome
+		reason  string
+		want    string
+	}{
+		{"failed below min source", agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED, "below_min_source_version", "below_min_source_version"},
+		{"failed downgrade", agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED, "downgrade_rejected", "downgrade_rejected"},
+		{"failed signature", agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED, "signature_invalid", "signature_invalid"},
+		{"failed offer expired", agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED, "offer_expired", "offer_expired"},
+		{"failed digest", agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED, "artifact_digest_mismatch", "artifact_digest_mismatch"},
+		{"failed free text", agentv1.UpgradeOutcome_UPGRADE_OUTCOME_FAILED, "artifact digest mismatch", "upgrade_failed"},
+		{"rolled back digest", agentv1.UpgradeOutcome_UPGRADE_OUTCOME_ROLLED_BACK, "artifact_digest_mismatch", "artifact_digest_mismatch"},
+		{"rolled back free text", agentv1.UpgradeOutcome_UPGRADE_OUTCOME_ROLLED_BACK, "agent local rollback", "upgrade_failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, _, tracker := upgradeResultServer(t, true)
+			if err := srv.handleUpgradeResult(context.Background(), endpointInst(), &agentv1.UpgradeResult{
+				JobId: "job-1", Stage: agentv1.UpgradeStage_UPGRADE_STAGE_APPLYING,
+				Outcome: tc.outcome, Reason: tc.reason,
+			}); err != nil {
+				t.Fatalf("handleUpgradeResult: %v", err)
+			}
+			_, progress, _ := tracker.snapshot()
+			if len(progress) != 1 || progress[0].p.ErrorCode != tc.want {
+				t.Fatalf("progress = %+v，期望 error_code %q", progress, tc.want)
+			}
+			// 原文始终保留在 error_detail，便于排障。
+			if progress[0].p.ErrorDetail != tc.reason {
+				t.Fatalf("error_detail = %q，期望保留原文 %q", progress[0].p.ErrorDetail, tc.reason)
 			}
 		})
 	}
