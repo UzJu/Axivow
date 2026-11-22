@@ -39,6 +39,12 @@ export default [
         component: './endpoints',
       },
       {
+        path: '/inventory/rollouts',
+        name: 'Agent 发布',
+        access: 'canEndpoints',
+        component: './rollouts',
+      },
+      {
         path: '/inventory/assets',
         name: 'AI Agent',
         access: 'canAssets',
