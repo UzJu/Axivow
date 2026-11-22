@@ -163,7 +163,7 @@ func consumeEnrollmentToken(ctx context.Context, q rowQuerier, orgID, tokenHash,
 UPDATE enrollment_tokens
 SET use_count = use_count + 1, consumed_at = now()
 WHERE token_hash = $1 AND organization_id = $2
-  AND (os = '' OR os = $3)
+  AND ($3 = '' OR os = '' OR os = $3)
   AND revoked_at IS NULL AND expires_at > now() AND use_count < max_uses
 RETURNING id, organization_id, token_hash, os, device_group_id, expires_at,
           max_uses, use_count, consumed_at, created_by, revoked_at, created_at`,
@@ -200,7 +200,7 @@ FROM enrollment_tokens WHERE token_hash = $1 AND organization_id = $2`,
 	if time.Now().After(expiresAt) {
 		return inventory.EnrollmentToken{}, inventory.ErrEnrollmentTokenExpired
 	}
-	if useCount < maxUses && tokenOS != "" && tokenOS != osName {
+	if useCount < maxUses && osName != "" && tokenOS != "" && tokenOS != osName {
 		return inventory.EnrollmentToken{}, inventory.ErrEnrollmentTokenOSMismatch
 	}
 	return inventory.EnrollmentToken{}, inventory.ErrEnrollmentTokenConsumed
