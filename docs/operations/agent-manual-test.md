@@ -144,6 +144,61 @@ axivow-agent install --config ~/.axivow/agent.yaml \
    `.previous` 并回报 `rolled_back`。
 5. Windows 升级下发需实机验证；在验证前不得把升级状态显示或表述为成功。
 
+### Offer 载荷与拒绝路径（v1/v2）
+
+远程升级的成功判定以 target 达到 `verified` 为准，不能把 `pending`/`offered`/`sent`
+当成成功。控制面按端点能力选择载荷：
+
+- **v1 载荷**（默认）：绑定 `version`、`os`、`arch`、`artifact_sha256`、`deadline`、
+  `job_id`。Agent 验签、验摘要、验平台后下载并原子替换。
+- **v2 载荷**：端点上报 `agent:upgrade_offer_v2` 时使用，额外绑定
+  `min_source_version`、`rollout_id`、`rollback`。签名载荷按固定字段顺序重算，新增字段
+  一并受签名保护。
+
+必须人工验证以下拒绝路径（保持旧版本并如实记录结果）：
+
+- **`min_source_version` 拒绝**：offer 的 `min_source_version` 非空且端点当前版本更低，
+  Agent 在下载前拒绝，错误码 `below_min_source_version`，不替换二进制。
+- **非回滚降级拒绝**：`rollback=false` 且目标版本不高于当前版本时拒绝，错误码
+  `downgrade_rejected`。
+- **`rollback=true` 降级**：只有 v2 载荷能表达降级，Agent 仅在 `rollback=true` 时允许
+  目标版本低于当前版本；未上报 v2 能力的端点在计划级回滚中**不会收到 offer**（控制面
+  记录「回滚 offer 需要端点能力 `agent:upgrade_offer_v2`」），target 保持非终态。
+- **失败候选的回滚**：让新版本启动失败（例如替换损坏二进制），重启后
+  `ConsumePending` 发现运行版本与目标不一致，Agent 恢复 `.previous` 并回报
+  `ROLLED_BACK`，target 置 `rolled_back`。
+
+以上升级、拒绝和回滚步骤**只能在专用测试 VM 上执行**，禁止在开发机安装 Agent、注册
+服务或修改系统级配置。VM 地址与凭据维护在 `CLAUDE.local.md`，不写入本手册。
+
+### 计划级灰度与回滚（P2）
+
+以下用控制面升级计划（rollout）验证计划级灰度；命令与状态码见
+[`agent-rollout.md`](agent-rollout.md)。每步都记录接口/SQL 输出，未验证项写「未确认」。
+
+- [ ] 1. 控制台创建两波计划（10%/90%），`auto_advance=false`，`dry_run` 预览端点与
+      平台制品齐全，预检 `issues` 为空。
+- [ ] 2. `start` 后第一波 target 从 `pending` → `offered`，Agent 重启后 `restarted`，
+      心跳版本匹配后 `verified`；未把 `offered` 当成功。
+- [ ] 3. 手动 `promote` 第二波；全部 verified 后计划 `completed`。
+- [ ] 4. 把一台测试机的制品 SHA 改错（仅测试 release 目录），创建
+      `failure_threshold=0` 的计划；该端点 `failed`，计划自动
+      `paused(failure_threshold_exceeded)`，审计 `agent.rollout.pause` 与 WARN 日志存在。
+- [ ] 5. 对已 verified 端点执行计划级回滚，`reason` 必填；新计划 `rollback=true`，
+      端点版本回到 `rollback_version` 并再次 `verified`。
+- [ ] 6. VM 验收（升级前后各跑一次，记录报告路径与版本；密码只从
+      `AXIVOW_VM_PASSWORD`（配合 `sshpass`）或 SSH 密钥读取，不写入文档或仓库；
+      Linux/Windows 按各自 service 参数执行同一脚本）：
+
+```bash
+export AXIVOW_VM_HOST=10.211.55.9
+export AXIVOW_VM_USER=kye
+scripts/vm-agent-verify.sh --host "$AXIVOW_VM_HOST" --user "$AXIVOW_VM_USER" \
+  --agent-config /etc/axivow/agent.yaml \
+  --service-label com.axivow.agent \
+  --expect-version 0.5.0
+```
+
 ## 7. Kill Switch
 
 1. 在测试机启动一个可识别的 `claude` 进程（或测试替身），控制台下发 Kill Switch。
