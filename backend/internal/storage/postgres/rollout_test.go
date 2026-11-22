@@ -251,3 +251,54 @@ func TestListGroupEndpointsExcludesRevoked(t *testing.T) {
 		t.Fatalf("结果 = %+v，期望只返回未撤销端点", got)
 	}
 }
+
+// 游标必须指向仍存在的行；否则 keyset 子查询会静默返回空页，看起来像
+// “没有更多数据”。非法 UUID 也不能进入 uuid 类型参数。
+func TestListRolloutsCursorRequiresExistingAnchor(t *testing.T) {
+	store, ctx, orgID := agentRolloutTestSetup(t)
+	ep1 := seedRolloutEndpoint(t, store, ctx, orgID, "host-1", "darwin", "arm64", "0.4.6")
+	ep2 := seedRolloutEndpoint(t, store, ctx, orgID, "host-2", "darwin", "arm64", "0.4.6")
+	seedRollout(t, store, ctx, orgID, []string{ep1})
+	seedRollout(t, store, ctx, orgID, []string{ep2})
+
+	first, cursor, err := store.ListRollouts(ctx, orgID, inventory.RolloutFilter{Limit: 1})
+	if err != nil || len(first) != 1 || cursor == "" {
+		t.Fatalf("第一页 = %d, cursor=%q, err=%v", len(first), cursor, err)
+	}
+	second, next, err := store.ListRollouts(ctx, orgID, inventory.RolloutFilter{Cursor: cursor, Limit: 1})
+	if err != nil || len(second) != 1 || second[0].ID == first[0].ID || next != "" {
+		t.Fatalf("第二页 = %+v, next=%q, err=%v", second, next, err)
+	}
+	if _, _, err := store.ListRollouts(ctx, orgID, inventory.RolloutFilter{
+		Cursor: "00000000-0000-4000-8000-00000000dead",
+	}); !errors.Is(err, inventory.ErrInvalidCursor) {
+		t.Fatalf("缺失游标行应返回 ErrInvalidCursor，得到 %v", err)
+	}
+	if _, _, err := store.ListRollouts(ctx, orgID, inventory.RolloutFilter{Cursor: "not-a-uuid"}); !errors.Is(err, inventory.ErrInvalidCursor) {
+		t.Fatalf("非法游标应返回 ErrInvalidCursor，得到 %v", err)
+	}
+}
+
+func TestListRolloutTargetsCursorRequiresExistingAnchor(t *testing.T) {
+	store, ctx, orgID := agentRolloutTestSetup(t)
+	ep1 := seedRolloutEndpoint(t, store, ctx, orgID, "host-1", "darwin", "arm64", "0.4.6")
+	ep2 := seedRolloutEndpoint(t, store, ctx, orgID, "host-2", "darwin", "arm64", "0.4.6")
+	created := seedRollout(t, store, ctx, orgID, []string{ep1, ep2})
+
+	first, cursor, err := store.ListRolloutTargets(ctx, orgID, created.ID, inventory.RolloutTargetFilter{Limit: 1})
+	if err != nil || len(first) != 1 || cursor == "" {
+		t.Fatalf("第一页 = %d, cursor=%q, err=%v", len(first), cursor, err)
+	}
+	second, next, err := store.ListRolloutTargets(ctx, orgID, created.ID, inventory.RolloutTargetFilter{Cursor: cursor, Limit: 1})
+	if err != nil || len(second) != 1 || second[0].ID == first[0].ID || next != "" {
+		t.Fatalf("第二页 = %+v, next=%q, err=%v", second, next, err)
+	}
+	if _, _, err := store.ListRolloutTargets(ctx, orgID, created.ID, inventory.RolloutTargetFilter{
+		Cursor: "00000000-0000-4000-8000-00000000dead",
+	}); !errors.Is(err, inventory.ErrInvalidCursor) {
+		t.Fatalf("缺失游标行应返回 ErrInvalidCursor，得到 %v", err)
+	}
+	if _, _, err := store.ListRolloutTargets(ctx, orgID, created.ID, inventory.RolloutTargetFilter{Cursor: "not-a-uuid"}); !errors.Is(err, inventory.ErrInvalidCursor) {
+		t.Fatalf("非法游标应返回 ErrInvalidCursor，得到 %v", err)
+	}
+}

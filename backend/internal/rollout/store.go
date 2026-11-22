@@ -23,6 +23,9 @@ type Store interface {
 	ListRolloutWaves(ctx context.Context, orgID, rolloutID string) ([]inventory.RolloutWave, error)
 	ListRolloutTargets(ctx context.Context, orgID, rolloutID string, filter inventory.RolloutTargetFilter) ([]inventory.RolloutTarget, string, error)
 	GetRolloutTarget(ctx context.Context, orgID, rolloutID, endpointID string) (inventory.RolloutTarget, error)
+	// GetRestartedTargetByEndpoint 按端点索引读取唯一的 restarted target；
+	// 心跳确认走该路径，避免扫描组织内全部非终态 target。
+	GetRestartedTargetByEndpoint(ctx context.Context, orgID, endpointID string) (inventory.RolloutTarget, bool, error)
 	ApplyRolloutTransition(ctx context.Context, orgID string, t inventory.RolloutTransition) error
 	CreateAction(ctx context.Context, orgID string, a runtime.Action) (runtime.Action, error)
 	ActionIDByIdempotencyKey(ctx context.Context, orgID, key string) (string, error)

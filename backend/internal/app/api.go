@@ -472,7 +472,7 @@ func RunAPI(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	// 请求读取 release-index.yaml，更新制品后无需重启。
 	rolloutService := rollout.NewService(store, func() ([]inventory.AgentRelease, error) {
 		return inventory.LoadReleaseIndex(cfg.AgentReleases.DirPath)
-	})
+	}, rollout.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()))
 
 	handler := httptransport.NewRouter(httptransport.Options{
 		GatewayAdmin:               gatewayAdmin,
@@ -980,7 +980,8 @@ func RunWorker(ctx context.Context, logger *slog.Logger, cfg config.Config) erro
 	// 生效，no-op 结果不写审计。端点仍只按控制面物化的 upgrade action 升级。
 	rolloutService := rollout.NewService(store, func() ([]inventory.AgentRelease, error) {
 		return inventory.LoadReleaseIndex(cfg.AgentReleases.DirPath)
-	}, rollout.WithAutoAdvanceInterval(time.Duration(cfg.AgentRollout.AdvanceIntervalSeconds)*time.Second))
+	}, rollout.WithAutoAdvanceInterval(time.Duration(cfg.AgentRollout.AdvanceIntervalSeconds)*time.Second),
+		rollout.WithUpgradeOfferTTL(cfg.Agent.UpgradeOfferTTL.D()))
 	go func() {
 		if err := jobs.NewRolloutAutoAdvanceWorker(logger, rolloutService, store,
 			time.Duration(cfg.AgentRollout.ScanIntervalSeconds)*time.Second).Run(ctx); err != nil && ctx.Err() == nil {

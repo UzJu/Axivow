@@ -135,13 +135,27 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 }
 
 func (s *Store) GetRollout(ctx context.Context, orgID, rolloutID string) (inventory.AgentRollout, error) {
+	if !isUUIDText(rolloutID) {
+		return inventory.AgentRollout{}, inventory.ErrNotFound
+	}
 	r, err := scanRollout(s.pool.QueryRow(ctx,
-		`SELECT `+rolloutColumns+` FROM agent_rollouts WHERE organization_id = $1 AND id::text = $2`,
+		`SELECT `+rolloutColumns+` FROM agent_rollouts WHERE organization_id = $1 AND id = $2::uuid`,
 		orgID, rolloutID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return inventory.AgentRollout{}, inventory.ErrNotFound
 	}
 	return r, err
+}
+
+// rolloutCursorAnchorExists 确认 keyset 游标指向的行仍然存在。游标行被删除时
+// 继续用 (created_at,id) 子查询会静默返回空页，看起来像“没有更多数据”；
+// 这里改为明确的 ErrInvalidCursor。
+func (s *Store) rolloutCursorAnchorExists(ctx context.Context, orgID, cursor string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+SELECT EXISTS (SELECT 1 FROM agent_rollouts WHERE organization_id = $1 AND id = $2::uuid)`,
+		orgID, cursor).Scan(&exists)
+	return exists, err
 }
 
 func (s *Store) ListRollouts(ctx context.Context, orgID string, filter inventory.RolloutFilter) ([]inventory.AgentRollout, string, error) {
@@ -159,9 +173,19 @@ func (s *Store) ListRollouts(ctx context.Context, orgID string, filter inventory
 		q += fmt.Sprintf(` AND status = $%d`, len(args))
 	}
 	if filter.Cursor != "" {
+		if !isUUIDText(filter.Cursor) {
+			return nil, "", inventory.ErrInvalidCursor
+		}
+		exists, err := s.rolloutCursorAnchorExists(ctx, orgID, filter.Cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		if !exists {
+			return nil, "", inventory.ErrInvalidCursor
+		}
 		args = append(args, filter.Cursor)
 		q += fmt.Sprintf(` AND (created_at, id) < (
-			SELECT created_at, id FROM agent_rollouts WHERE organization_id = $1 AND id::text = $%d)`, len(args))
+			SELECT created_at, id FROM agent_rollouts WHERE organization_id = $1 AND id = $%d::uuid)`, len(args))
 	}
 	args = append(args, limit+1)
 	q += fmt.Sprintf(` ORDER BY created_at DESC, id DESC LIMIT $%d`, len(args))
@@ -191,11 +215,14 @@ func (s *Store) ListRollouts(ctx context.Context, orgID string, filter inventory
 }
 
 func (s *Store) ListRolloutWaves(ctx context.Context, orgID, rolloutID string) ([]inventory.RolloutWave, error) {
+	if !isUUIDText(rolloutID) {
+		return nil, inventory.ErrNotFound
+	}
 	rows, err := s.pool.Query(ctx, `
 SELECT `+rolloutWaveColumns+`
 FROM agent_rollout_waves w
 JOIN agent_rollouts r ON r.id = w.rollout_id
-WHERE r.organization_id = $1 AND r.id::text = $2
+WHERE r.organization_id = $1 AND r.id = $2::uuid
 ORDER BY w.seq ASC`, orgID, rolloutID)
 	if err != nil {
 		return nil, err
@@ -213,6 +240,9 @@ ORDER BY w.seq ASC`, orgID, rolloutID)
 }
 
 func (s *Store) ListRolloutTargets(ctx context.Context, orgID, rolloutID string, filter inventory.RolloutTargetFilter) ([]inventory.RolloutTarget, string, error) {
+	if !isUUIDText(rolloutID) {
+		return nil, "", inventory.ErrNotFound
+	}
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 50
@@ -223,7 +253,7 @@ func (s *Store) ListRolloutTargets(ctx context.Context, orgID, rolloutID string,
 	q := `SELECT ` + rolloutTargetColumns + `
 FROM agent_rollout_targets t
 JOIN agent_rollouts r ON r.id = t.rollout_id
-WHERE r.organization_id = $1 AND r.id::text = $2`
+WHERE r.organization_id = $1 AND r.id = $2::uuid`
 	args := []any{orgID, rolloutID}
 	if filter.Status != "" {
 		args = append(args, filter.Status)
@@ -238,8 +268,23 @@ WHERE r.organization_id = $1 AND r.id::text = $2`
 		q += fmt.Sprintf(` AND t.wave_id::text = $%d`, len(args))
 	}
 	if filter.Cursor != "" {
+		if !isUUIDText(filter.Cursor) {
+			return nil, "", inventory.ErrInvalidCursor
+		}
+		var exists bool
+		if err := s.pool.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM agent_rollout_targets t
+  JOIN agent_rollouts r ON r.id = t.rollout_id
+  WHERE r.organization_id = $1 AND r.id = $2::uuid AND t.id = $3::uuid)`,
+			orgID, rolloutID, filter.Cursor).Scan(&exists); err != nil {
+			return nil, "", err
+		}
+		if !exists {
+			return nil, "", inventory.ErrInvalidCursor
+		}
 		args = append(args, filter.Cursor)
-		q += fmt.Sprintf(` AND t.id::text > $%d`, len(args))
+		q += fmt.Sprintf(` AND t.id > $%d::uuid`, len(args))
 	}
 	args = append(args, limit+1)
 	q += fmt.Sprintf(` ORDER BY t.id ASC LIMIT $%d`, len(args))
@@ -269,11 +314,14 @@ WHERE r.organization_id = $1 AND r.id::text = $2`
 }
 
 func (s *Store) GetRolloutTarget(ctx context.Context, orgID, rolloutID, endpointID string) (inventory.RolloutTarget, error) {
+	if !isUUIDText(rolloutID) || !isUUIDText(endpointID) {
+		return inventory.RolloutTarget{}, inventory.ErrNotFound
+	}
 	t, err := scanRolloutTarget(s.pool.QueryRow(ctx, `
 SELECT `+rolloutTargetColumns+`
 FROM agent_rollout_targets t
 JOIN agent_rollouts r ON r.id = t.rollout_id
-WHERE r.organization_id = $1 AND r.id::text = $2 AND t.endpoint_id::text = $3`,
+WHERE r.organization_id = $1 AND r.id = $2::uuid AND t.endpoint_id = $3::uuid`,
 		orgID, rolloutID, endpointID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return inventory.RolloutTarget{}, inventory.ErrNotFound
@@ -281,10 +329,35 @@ WHERE r.organization_id = $1 AND r.id::text = $2 AND t.endpoint_id::text = $3`,
 	return t, err
 }
 
+// GetRestartedTargetByEndpoint 走 agent_rollout_targets_endpoint_idx，并依赖
+// 部分唯一索引保证一个端点至多一个非终态 target。心跳确认只需要这一条记录，
+// 不再扫描组织内全部非终态 target。
+func (s *Store) GetRestartedTargetByEndpoint(ctx context.Context, orgID, endpointID string) (inventory.RolloutTarget, bool, error) {
+	if !isUUIDText(endpointID) {
+		return inventory.RolloutTarget{}, false, nil
+	}
+	t, err := scanRolloutTarget(s.pool.QueryRow(ctx, `
+SELECT `+rolloutTargetColumns+`
+FROM agent_rollout_targets t
+JOIN agent_rollouts r ON r.id = t.rollout_id
+WHERE r.organization_id = $1 AND t.endpoint_id = $2::uuid AND t.status = 'restarted'
+LIMIT 1`, orgID, endpointID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return inventory.RolloutTarget{}, false, nil
+	}
+	if err != nil {
+		return inventory.RolloutTarget{}, false, err
+	}
+	return t, true, nil
+}
+
 // ApplyRolloutTransition 在一个事务内对 rollout/wave/target 做条件状态迁移。
 // 任一行 From 与当前状态不符时返回 inventory.ErrRolloutStateConflict，
 // 事务整体回滚；不允许无条件 UPDATE。
 func (s *Store) ApplyRolloutTransition(ctx context.Context, orgID string, tr inventory.RolloutTransition) error {
+	if !isUUIDText(tr.RolloutID) {
+		return inventory.ErrRolloutStateConflict
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -297,7 +370,7 @@ SET status = $2,
     pause_reason = $3,
     started_at = COALESCE($4, started_at),
     completed_at = COALESCE($5, completed_at)
-WHERE organization_id = $1 AND id::text = $6 AND status = $7`,
+WHERE organization_id = $1 AND id = $6::uuid AND status = $7`,
 		orgID, string(tr.To), tr.PauseReason, tr.StartedAt, tr.CompletedAt, tr.RolloutID, string(tr.From))
 	if err != nil {
 		return err
@@ -307,14 +380,17 @@ WHERE organization_id = $1 AND id::text = $6 AND status = $7`,
 	}
 
 	for _, w := range tr.Waves {
+		if !isUUIDText(w.WaveID) {
+			return inventory.ErrRolloutStateConflict
+		}
 		tag, err := tx.Exec(ctx, `
 UPDATE agent_rollout_waves w
 SET status = $1,
     started_at = COALESCE($2, w.started_at),
     completed_at = COALESCE($3, w.completed_at)
 FROM agent_rollouts r
-WHERE w.rollout_id = r.id AND r.organization_id = $4 AND r.id::text = $5
-  AND w.id::text = $6 AND w.status = $7`,
+WHERE w.rollout_id = r.id AND r.organization_id = $4 AND r.id = $5::uuid
+  AND w.id = $6::uuid AND w.status = $7`,
 			string(w.To), w.StartedAt, w.CompletedAt, orgID, tr.RolloutID, w.WaveID, string(w.From))
 		if err != nil {
 			return err
@@ -325,6 +401,9 @@ WHERE w.rollout_id = r.id AND r.organization_id = $4 AND r.id::text = $5
 	}
 
 	for _, t := range tr.Targets {
+		if !isUUIDText(t.TargetID) {
+			return inventory.ErrRolloutStateConflict
+		}
 		tag, err := tx.Exec(ctx, `
 UPDATE agent_rollout_targets t
 SET status = $1, stage = $2, error_code = $3, error_detail = $4,
@@ -332,8 +411,8 @@ SET status = $1, stage = $2, error_code = $3, error_detail = $4,
     verified_at = COALESCE($6, t.verified_at),
     updated_at = now()
 FROM agent_rollouts r
-WHERE t.rollout_id = r.id AND r.organization_id = $7 AND r.id::text = $8
-  AND t.id::text = $9 AND t.status = $10`,
+WHERE t.rollout_id = r.id AND r.organization_id = $7 AND r.id = $8::uuid
+  AND t.id = $9::uuid AND t.status = $10`,
 			string(t.To), t.Stage, t.ErrorCode, t.ErrorDetail, t.RestartedAt, t.VerifiedAt,
 			orgID, tr.RolloutID, t.TargetID, string(t.From))
 		if err != nil {
@@ -388,12 +467,15 @@ SELECT id FROM control_actions WHERE organization_id = $1 AND idempotency_key = 
 // MarkTargetOffered 把 pending target 条件推进为 offered 并回写 action_id；
 // 返回 false 表示 target 已被并发物化或不再 pending（幂等，不报错）。
 func (s *Store) MarkTargetOffered(ctx context.Context, orgID, targetID, actionID string) (bool, error) {
+	if !isUUIDText(targetID) {
+		return false, nil
+	}
 	tag, err := s.pool.Exec(ctx, `
 UPDATE agent_rollout_targets t
 SET action_id = $1, status = 'offered', offered_at = now(), updated_at = now()
 FROM agent_rollouts r
 WHERE t.rollout_id = r.id AND r.organization_id = $2
-  AND t.id::text = $3 AND t.status = 'pending' AND t.action_id = ''`,
+  AND t.id = $3::uuid AND t.status = 'pending' AND t.action_id = ''`,
 		actionID, orgID, targetID)
 	if err != nil {
 		return false, err

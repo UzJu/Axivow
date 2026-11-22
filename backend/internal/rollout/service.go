@@ -23,7 +23,13 @@ var (
 	ErrDuplicate = errors.New("rollout: duplicate rollout")
 	// ErrScopeUnavailable 表示部署未装配 labels/percent scope 的候选查询存储。
 	ErrScopeUnavailable = errors.New("rollout: scope store is not configured")
+	// ErrReconcileUnavailable 表示部署未装配 offered target 候选查询存储。
+	ErrReconcileUnavailable = errors.New("rollout: reconcile store is not configured")
 )
+
+// DefaultUpgradeOfferTTL 与 agent.upgrade_offer_ttl 的默认值一致：物化出的
+// upgrade action 在该期限内可投递，过期后由 Worker 收敛 target。
+const DefaultUpgradeOfferTTL = 24 * time.Hour
 
 // MaxPauseReasonLength bounds pause/abort reasons; REST 层也必须拒绝超长值。
 const MaxPauseReasonLength = 2000
@@ -58,9 +64,12 @@ type CreateInput struct {
 type CreateResult struct {
 	Rollout inventory.AgentRollout
 	Preview PreflightResult
-	// ExcludedTargets 是回滚源计划中被排除的 verified target 数（已撤销/卸载
-	// 或已在回滚版本），供 handler 审计。
+	// ExcludedTargets 是回滚源计划中被排除的 verified target 总数（已撤销/卸载、
+	// 已在回滚版本，或未上报 agent:upgrade_offer_v2），供 handler 审计。
 	ExcludedTargets int
+	// CapabilityExcludedTargets 只统计因缺少 agent:upgrade_offer_v2 被排除的
+	// target 数，单独写入回滚审计 diff。
+	CapabilityExcludedTargets int
 }
 
 // Service 编排升级计划的创建与状态流转。它不执行授权判定，也不写审计；
@@ -81,12 +90,21 @@ type Service struct {
 	// metrics 是部署级指标聚合能力；store 实现 MetricsStore 时自动注入，
 	// 测试可用 WithMetricsStore 覆盖。
 	metrics MetricsStore
+	// reconcile 是 offered target 收敛所需的候选查询能力；store 实现
+	// ReconcileStore 时自动注入。
+	reconcile ReconcileStore
+	// abortStore 让 Abort 同步跳过从未投递的 offered target；store 实现
+	// AbortStore 时自动注入。
+	abortStore AbortStore
 	// advanceInterval 是上一波结束后到激活下一波的最小停留；非正值不等待。
 	advanceInterval time.Duration
+	// upgradeOfferTTL 与 agent.upgrade_offer_ttl 一致：物化 action 的截止时间
+	// 以及 offer 过期收敛的阈值。
+	upgradeOfferTTL time.Duration
 }
 
 func NewService(store Store, releases ReleaseLoader, opts ...Option) *Service {
-	s := &Service{store: store, releases: releases, now: time.Now}
+	s := &Service{store: store, releases: releases, now: time.Now, upgradeOfferTTL: DefaultUpgradeOfferTTL}
 	if auto, ok := store.(AutoAdvanceStore); ok {
 		s.auto = auto
 	}
@@ -98,6 +116,12 @@ func NewService(store Store, releases ReleaseLoader, opts ...Option) *Service {
 	}
 	if ms, ok := store.(MetricsStore); ok {
 		s.metrics = ms
+	}
+	if rc, ok := store.(ReconcileStore); ok {
+		s.reconcile = rc
+	}
+	if ab, ok := store.(AbortStore); ok {
+		s.abortStore = ab
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -305,36 +329,32 @@ func (s *Service) RecordTargetResultByAction(ctx context.Context, orgID, actionI
 	return s.recordTargetProgress(ctx, orgID, target, status, p.Stage)
 }
 
-// ConfirmTargetVerifiedByEndpoint 是心跳/Hello 外观方法：端点当前只有至多
-// 一个非终态 target，版本匹配且已 restarted 时转 verified，返回确认数量。
+// ConfirmTargetVerifiedByEndpoint 是心跳/Hello 外观方法：按 endpoint_id 直接
+// 读取 restarted target（部分唯一索引保证至多一条），版本匹配时转 verified，
+// 返回确认数量。不能扫描整个组织的非终态 target。
 func (s *Service) ConfirmTargetVerifiedByEndpoint(ctx context.Context, orgID, endpointID, observedVersion string) (int, error) {
 	observed := strings.TrimSpace(observedVersion)
 	if endpointID == "" || observed == "" {
 		return 0, nil
 	}
-	active, err := s.store.ActiveRolloutEndpointIDs(ctx, orgID)
+	target, ok, err := s.store.GetRestartedTargetByEndpoint(ctx, orgID, endpointID)
 	if err != nil {
 		return 0, err
 	}
-	rolloutID, ok := active[endpointID]
 	if !ok {
 		return 0, nil
 	}
-	r, err := s.store.GetRollout(ctx, orgID, rolloutID)
+	r, err := s.store.GetRollout(ctx, orgID, target.RolloutID)
 	if err != nil {
+		if errors.Is(err, inventory.ErrNotFound) {
+			return 0, nil
+		}
 		return 0, err
 	}
 	if r.TargetVersion != observed {
 		return 0, nil
 	}
-	target, err := s.store.GetRolloutTarget(ctx, orgID, rolloutID, endpointID)
-	if err != nil {
-		return 0, err
-	}
-	if target.Status != inventory.RolloutTargetRestarted {
-		return 0, nil
-	}
-	if err := s.ConfirmTargetVerified(ctx, orgID, rolloutID, endpointID, observed); err != nil {
+	if err := s.ConfirmTargetVerified(ctx, orgID, target.RolloutID, endpointID, observed); err != nil {
 		if errors.Is(err, inventory.ErrRolloutStateConflict) || errors.Is(err, ErrTargetNotRestarted) {
 			// 并发心跳已确认或状态已变化，按幂等忽略。
 			return 0, nil

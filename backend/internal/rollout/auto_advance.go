@@ -43,6 +43,9 @@ type AutoAdvanceResult struct {
 // NewService 在 store 实现该接口时自动注入；测试可用 WithAutoAdvanceStore 显式注入。
 type AutoAdvanceStore interface {
 	ListAutoAdvanceRollouts(ctx context.Context, now time.Time, limit int) ([]AutoAdvanceCandidate, error)
+	// ListMaterializationCandidates 返回 active、已 start、当前波仍有 pending
+	// 且无 action 的 target 的计划；覆盖手动计划，但不用于自动推进。
+	ListMaterializationCandidates(ctx context.Context, limit int) ([]AutoAdvanceCandidate, error)
 	// RolloutTargetCounts 返回计划级 failed 与已结束 target 数；分母只含
 	// failed/verified/rolled_back/skipped（restarted 不算结束）。
 	RolloutTargetCounts(ctx context.Context, orgID, rolloutID string) (failed, finished int, err error)
@@ -192,6 +195,63 @@ func autoAdvanceNoop(err error) bool {
 		errors.Is(err, ErrNoActiveWave) ||
 		errors.Is(err, ErrInvalidTransition) ||
 		errors.Is(err, inventory.ErrRolloutStateConflict)
+}
+
+// BackfillMaterialization 对所有 active 计划（含 auto_advance=false）做一次
+// 幂等补物化：只处理当前波中 status=pending 且 action_id 为空的 target。
+// 它绝不自动推进波次或更新计划状态，因此手动计划仍由管理员显式 promote。
+func (s *Service) BackfillMaterialization(ctx context.Context) (int, error) {
+	if s.auto == nil {
+		return 0, ErrAutoAdvanceUnavailable
+	}
+	candidates, err := s.auto.ListMaterializationCandidates(ctx, autoAdvanceLimit)
+	if err != nil {
+		return 0, err
+	}
+	filled := 0
+	var errs []error
+	for _, c := range candidates {
+		if err := ctx.Err(); err != nil {
+			return filled, err
+		}
+		r, waves, err := s.load(ctx, c.OrgID, c.RolloutID)
+		if err != nil {
+			if !errors.Is(err, inventory.ErrNotFound) {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		if r.Status != inventory.RolloutActive {
+			continue
+		}
+		current := activeWave(waves)
+		if current == nil {
+			continue
+		}
+		targets, err := waveTargets(ctx, s.store, c.OrgID, c.RolloutID, current.ID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		needsMaterialize := false
+		for _, target := range targets {
+			if target.Status == inventory.RolloutTargetPending && target.ActionID == "" {
+				needsMaterialize = true
+				break
+			}
+		}
+		if !needsMaterialize {
+			continue
+		}
+		if err := s.materializeActiveWave(ctx, c.OrgID, c.RolloutID); err != nil {
+			if !autoAdvanceNoop(err) {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		filled++
+	}
+	return filled, errors.Join(errs...)
 }
 
 // FailureRate 只统计已结束 target；分母为 0 时返回 0。

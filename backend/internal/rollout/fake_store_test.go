@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/UzJu/Axivow/backend/internal/inventory"
 	"github.com/UzJu/Axivow/backend/internal/runtime"
@@ -168,6 +169,16 @@ func (f *fakeStore) GetRolloutTarget(_ context.Context, _ string, rolloutID, end
 	return inventory.RolloutTarget{}, inventory.ErrNotFound
 }
 
+// GetRestartedTargetByEndpoint 复刻按端点索引读取 restarted target 的语义。
+func (f *fakeStore) GetRestartedTargetByEndpoint(_ context.Context, _ string, endpointID string) (inventory.RolloutTarget, bool, error) {
+	for _, t := range f.targets {
+		if t.EndpointID == endpointID && t.Status == inventory.RolloutTargetRestarted {
+			return *t, true, nil
+		}
+	}
+	return inventory.RolloutTarget{}, false, nil
+}
+
 func (f *fakeStore) ApplyRolloutTransition(_ context.Context, _ string, tr inventory.RolloutTransition) error {
 	f.transitions = append(f.transitions, tr)
 	r, ok := f.rollouts[tr.RolloutID]
@@ -254,9 +265,122 @@ func (f *fakeStore) MarkTargetOffered(_ context.Context, _, targetID, actionID s
 	if !ok || t.Status != inventory.RolloutTargetPending || t.ActionID != "" {
 		return false, nil
 	}
+	now := time.Now().UTC()
 	t.ActionID = actionID
 	t.Status = inventory.RolloutTargetOffered
+	t.OfferedAt = &now
 	return true, nil
+}
+
+// actionByID returns the fake action with the given ID.
+func (f *fakeStore) actionByID(actionID string) (runtime.Action, bool) {
+	for _, a := range f.actions {
+		if a.ID == actionID {
+			return a, true
+		}
+	}
+	return runtime.Action{}, false
+}
+
+// undeliverableActionStatuses mirrors the postgres candidate query: actions in
+// these states never left the Control Plane.
+func undeliverableActionStatuses(a runtime.Action) bool {
+	if a.DeliveredAt != nil {
+		return false
+	}
+	switch runtime.CanonicalActionStatus(a.Status) {
+	case runtime.ActionRequested, runtime.ActionPendingApproval, runtime.ActionApproved,
+		runtime.ActionExpired, runtime.ActionFailed, runtime.ActionUnsupported,
+		runtime.ActionDenied, runtime.ActionCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+// ListOfferedTargetCandidates 复刻 postgres 的收敛候选条件。
+func (f *fakeStore) ListOfferedTargetCandidates(_ context.Context, now time.Time, offerTTL time.Duration, limit int) ([]ReconcileCandidate, error) {
+	out := []ReconcileCandidate{}
+	for _, t := range f.order {
+		target := f.targets[t]
+		if target.Status != inventory.RolloutTargetOffered || target.ActionID == "" {
+			continue
+		}
+		action, ok := f.actionByID(target.ActionID)
+		if !ok || !undeliverableActionStatuses(action) {
+			continue
+		}
+		r, ok := f.rollouts[target.RolloutID]
+		if !ok {
+			continue
+		}
+		terminal := r.Status != inventory.RolloutActive && r.Status != inventory.RolloutPaused
+		stale := target.OfferedAt != nil && target.OfferedAt.Add(offerTTL).Before(now)
+		if !terminal && !stale {
+			continue
+		}
+		out = append(out, ReconcileCandidate{
+			OrgID: "org-1", RolloutID: target.RolloutID, TargetID: target.ID,
+			RolloutStatus: string(r.Status), PauseReason: r.PauseReason,
+		})
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TargetID < out[j].TargetID })
+	return out, nil
+}
+
+// SkipUndeliveredOfferedTargets 复刻 abort 时跳过未投递 offered target 的条件。
+func (f *fakeStore) SkipUndeliveredOfferedTargets(_ context.Context, _ string, rolloutID string) (int, error) {
+	skipped := 0
+	for _, t := range f.order {
+		target := f.targets[t]
+		if target.RolloutID != rolloutID || target.Status != inventory.RolloutTargetOffered || target.ActionID == "" {
+			continue
+		}
+		action, ok := f.actionByID(target.ActionID)
+		if !ok || !undeliverableActionStatuses(action) {
+			continue
+		}
+		target.Status = inventory.RolloutTargetSkipped
+		delete(f.active, target.EndpointID)
+		skipped++
+	}
+	return skipped, nil
+}
+
+// ListMaterializationCandidates 复刻 active 计划补物化候选：当前波仍有
+// pending 且没有 action 的 target。
+func (f *fakeStore) ListMaterializationCandidates(_ context.Context, limit int) ([]AutoAdvanceCandidate, error) {
+	out := []AutoAdvanceCandidate{}
+	for id, r := range f.rollouts {
+		if r.Status != inventory.RolloutActive || r.StartedAt == nil {
+			continue
+		}
+		var activeWaveID string
+		for _, w := range f.waves {
+			if w.RolloutID == id && w.Status == inventory.WaveActive {
+				activeWaveID = w.ID
+				break
+			}
+		}
+		if activeWaveID == "" {
+			continue
+		}
+		for _, t := range f.targets {
+			if t.RolloutID == id && t.WaveID == activeWaveID &&
+				t.Status == inventory.RolloutTargetPending && t.ActionID == "" {
+				out = append(out, AutoAdvanceCandidate{OrgID: "org-1", RolloutID: id})
+				break
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].RolloutID < out[j].RolloutID })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 // ListVerifiedRollbackTargets 返回用例预置的可回滚 target 与排除数。
