@@ -294,6 +294,126 @@ describe('CreateWizard', () => {
     expect(api.onCreated).not.toHaveBeenCalled();
   });
 
+  it('re-disables create and drops the old snapshot after editing a field', async () => {
+    api.createRollout.mockResolvedValueOnce({
+      ok: true,
+      issues: [],
+      preview: {
+        total: 1,
+        by_os: { darwin: 1 },
+        by_arch: { arm64: 1 },
+        by_version: { '0.4.6': 1 },
+        waves: [{ seq: 1, endpoints: 1 }],
+      },
+    });
+    await render(
+      <AntApp>
+        <CreateWizard open onClose={() => {}} onCreated={api.onCreated} />
+      </AntApp>,
+    );
+    await selectScope();
+    await page.getByRole('button', { name: /预\s*检/ }).click();
+    await expect.element(page.getByText('预检通过')).toBeVisible();
+    const createButton = page.getByRole('button', { name: '创建升级计划' });
+    await expect.element(createButton).toBeEnabled();
+
+    await page.getByRole('spinbutton', { name: '第 1 波比例' }).fill('20');
+
+    await expect.element(createButton).toBeDisabled();
+    await expect.element(page.getByText('预检通过')).not.toBeInTheDocument();
+    expect(api.createRollout).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a preflight response that lands after the form changed', async () => {
+    let resolvePreflight: (value: unknown) => void = () => {};
+    api.createRollout.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePreflight = resolve;
+        }),
+    );
+    await render(
+      <AntApp>
+        <CreateWizard open onClose={() => {}} onCreated={api.onCreated} />
+      </AntApp>,
+    );
+    await selectScope();
+    await page.getByRole('button', { name: /预\s*检/ }).click();
+    await vi.waitFor(() => expect(api.createRollout).toHaveBeenCalledTimes(1));
+
+    await page.getByRole('spinbutton', { name: '第 1 波比例' }).fill('20');
+    resolvePreflight({
+      ok: true,
+      issues: [],
+      preview: {
+        total: 1,
+        by_os: { darwin: 1 },
+        by_arch: { arm64: 1 },
+        by_version: { '0.4.6': 1 },
+        waves: [{ seq: 1, endpoints: 1 }],
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(page.getByText('预检通过').elements()).toHaveLength(0),
+    );
+    await expect
+      .element(page.getByRole('button', { name: '创建升级计划' }))
+      .toBeDisabled();
+    expect(api.createRollout).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards an in-flight preflight after the wizard is closed and reopened', async () => {
+    let resolvePreflight: (value: unknown) => void = () => {};
+    api.createRollout.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePreflight = resolve;
+        }),
+    );
+    const view = await render(
+      <AntApp>
+        <CreateWizard open onClose={() => {}} onCreated={api.onCreated} />
+      </AntApp>,
+    );
+    await selectScope();
+    await page.getByRole('button', { name: /预\s*检/ }).click();
+    await vi.waitFor(() => expect(api.createRollout).toHaveBeenCalledTimes(1));
+
+    await view.rerender(
+      <AntApp>
+        <CreateWizard
+          open={false}
+          onClose={() => {}}
+          onCreated={api.onCreated}
+        />
+      </AntApp>,
+    );
+    await view.rerender(
+      <AntApp>
+        <CreateWizard open onClose={() => {}} onCreated={api.onCreated} />
+      </AntApp>,
+    );
+    resolvePreflight({
+      ok: true,
+      issues: [],
+      preview: {
+        total: 1,
+        by_os: { darwin: 1 },
+        by_arch: { arm64: 1 },
+        by_version: { '0.4.6': 1 },
+        waves: [{ seq: 1, endpoints: 1 }],
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(page.getByText('预检通过').elements()).toHaveLength(0),
+    );
+    await expect
+      .element(page.getByRole('button', { name: '创建升级计划' }))
+      .toBeDisabled();
+  });
+
   it('blocks preflight when wave percentages do not sum to 100', async () => {
     await render(
       <AntApp>
