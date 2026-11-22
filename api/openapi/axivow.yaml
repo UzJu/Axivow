@@ -42,6 +42,8 @@ tags:
     description: Endpoint inventory, groups, enrollment and lifecycle.
   - name: agent
     description: Bearer-token agent enrollment, content upload and release artifacts.
+  - name: agent-rollouts
+    description: Agent 升级计划：预检、波次推进、暂停/恢复/中止与回滚占位。
   - name: assets
     description: AI BOM assets, versions, relationships and Skill content.
   - name: assessments
@@ -900,6 +902,289 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------------------------------------------------- agent rollouts
+  /agent-rollouts:
+    get:
+      operationId: listAgentRollouts
+      summary: List agent upgrade rollouts
+      tags: [agent-rollouts]
+      x-permission: endpoints:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/AgentRolloutStatus' }
+      responses:
+        '200':
+          description: Cursor-paged rollouts, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/AgentRollout' }
+                  next_cursor: { type: [string, 'null'] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createAgentRollout
+      summary: Create an upgrade rollout (dry_run returns the preflight preview only)
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentRolloutCreateRequest' }
+      responses:
+        '200':
+          description: >-
+            dry_run preflight preview; ok = no issues and nothing is persisted.
+            The rollout must be created again with dry_run=false to start it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutPreviewResponse' }
+        '201':
+          description: Rollout created; targets are snapshotted and start is explicit
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutCreateResponse' }
+        '400':
+          description: invalid_request or rollout_preflight_failed (issues under details.issues)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: duplicate_rollout or rollout_conflict
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agent-rollouts/{rolloutID}:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    get:
+      operationId: getAgentRollout
+      summary: Get a rollout with waves and per-status target counts
+      tags: [agent-rollouts]
+      x-permission: endpoints:read
+      responses:
+        '200':
+          description: Rollout detail envelope {rollout, waves, target_counts}
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /agent-rollouts/{rolloutID}/targets:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    get:
+      operationId: listAgentRolloutTargets
+      summary: List rollout targets, optionally filtered by status or OS
+      tags: [agent-rollouts]
+      x-permission: endpoints:read
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/AgentRolloutTargetStatus' }
+        - name: os
+          in: query
+          schema: { $ref: '#/components/schemas/OS' }
+      responses:
+        '200':
+          description: Cursor-paged targets
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutTargetList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /agent-rollouts/{rolloutID}/start:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    post:
+      operationId: startAgentRollout
+      summary: Activate the first pending wave
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: Refreshed rollout detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: rollout_conflict (already started or not active)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agent-rollouts/{rolloutID}/promote:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    post:
+      operationId: promoteAgentRollout
+      summary: Advance to the next wave after the active wave finishes
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: Refreshed rollout detail (rollout may now be completed)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: rollout_conflict (active wave still has non-terminal targets)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agent-rollouts/{rolloutID}/pause:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    post:
+      operationId: pauseAgentRollout
+      summary: Pause the active rollout and wave (reason required)
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentRolloutActionRequest' }
+      responses:
+        '200':
+          description: Refreshed rollout detail with pause_reason
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '400':
+          description: invalid_request (missing or over-long reason)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: rollout_conflict (only active rollouts can pause)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agent-rollouts/{rolloutID}/resume:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    post:
+      operationId: resumeAgentRollout
+      summary: Resume a paused rollout and clear the pause reason
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: Refreshed rollout detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: rollout_conflict (only paused rollouts can resume)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agent-rollouts/{rolloutID}/abort:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    post:
+      operationId: abortAgentRollout
+      summary: Abort the rollout (reason required); pending targets become skipped
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentRolloutActionRequest' }
+      responses:
+        '200':
+          description: Refreshed rollout detail in aborted state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRolloutDetail' }
+        '400':
+          description: invalid_request (missing or over-long reason)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: rollout_conflict (only active/paused rollouts can abort)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agent-rollouts/{rolloutID}/rollback:
+    parameters:
+      - $ref: '#/components/parameters/RolloutID'
+    post:
+      operationId: rollbackAgentRollout
+      summary: Roll back a rollout (reserved; returns 501 until rollback plans land)
+      description: >-
+        占位路由：回滚计划的服务行为在后续任务实现。当前固定返回
+        501 not_implemented，不会创建计划或修改原计划。
+      tags: [agent-rollouts]
+      x-permission: endpoints:update
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentRolloutActionRequest' }
+      responses:
+        '501':
+          description: not_implemented (rollback plans are not available yet)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
 
   # ------------------------------------------------------------------- assets
   /assets:
@@ -5609,6 +5894,11 @@ components:
       in: path
       required: true
       schema: { type: string }
+    RolloutID:
+      name: rolloutID
+      in: path
+      required: true
+      schema: { type: string }
 
   responses:
     BadRequest:
@@ -6123,6 +6413,9 @@ components:
         status: { $ref: '#/components/schemas/EndpointStatus' }
         installation_id: { type: string }
         agent_version: { type: string }
+        target_agent_version:
+          type: string
+          description: 当前非终态升级计划的目标版本；无进行中计划或计划已结束时为空串。不是运行时推断值。
         policy_version: { type: string }
         last_heartbeat_at: { type: string, format: date-time }
         last_seen_at: { type: string, format: date-time }
@@ -6397,6 +6690,211 @@ components:
           type: array
           items: { $ref: '#/components/schemas/AgentRelease' }
         next_cursor: { type: [string, 'null'] }
+
+    # --------------------------------------------------------- agent rollouts
+    AgentRolloutStatus:
+      type: string
+      enum: [active, paused, completed, aborted, rolled_back]
+
+    AgentRolloutWaveStatus:
+      type: string
+      enum: [pending, active, paused, completed, failed]
+
+    AgentRolloutTargetStatus:
+      type: string
+      description: >-
+        target 状态机。verified 只能由心跳上报版本匹配计划目标版本产生；
+        Agent 结果只能推进到 restarted/failed/rolled_back。
+      enum: [pending, offered, acknowledged, downloading, applying, restarted, verified, failed, rolled_back, skipped]
+
+    AgentRolloutScope:
+      type: object
+      required: [type, group_ids]
+      properties:
+        type:
+          type: string
+          enum: [group]
+          description: 首阶段只支持按设备组选择端点。
+        group_ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+
+    AgentRolloutWaveSpec:
+      type: object
+      required: [percent]
+      properties:
+        percent:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 100
+          description: 该波占快照端点的百分比；所有波总和不得超过 100。
+
+    AgentRollout:
+      type: object
+      required: [id, target_version, status, scope, failure_threshold, auto_advance, created_at]
+      properties:
+        id: { type: string }
+        target_version: { type: string }
+        rollback_version: { type: string }
+        status: { $ref: '#/components/schemas/AgentRolloutStatus' }
+        scope: { $ref: '#/components/schemas/AgentRolloutScope' }
+        failure_threshold: { type: number, minimum: 0, maximum: 1 }
+        auto_advance: { type: boolean }
+        window_start: { type: [string, 'null'], format: date-time }
+        window_end: { type: [string, 'null'], format: date-time }
+        pause_reason: { type: string }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+        started_at: { type: [string, 'null'], format: date-time }
+        completed_at: { type: [string, 'null'], format: date-time }
+
+    AgentRolloutWave:
+      type: object
+      required: [id, rollout_id, seq, percent, status]
+      properties:
+        id: { type: string }
+        rollout_id: { type: string }
+        seq: { type: integer, minimum: 1 }
+        percent: { type: number }
+        status: { $ref: '#/components/schemas/AgentRolloutWaveStatus' }
+        started_at: { type: [string, 'null'], format: date-time }
+        completed_at: { type: [string, 'null'], format: date-time }
+
+    AgentRolloutTarget:
+      type: object
+      required: [id, rollout_id, wave_id, endpoint_id, os, arch, from_version, status, updated_at]
+      properties:
+        id: { type: string }
+        rollout_id: { type: string }
+        wave_id: { type: string }
+        endpoint_id: { type: string }
+        os: { $ref: '#/components/schemas/OS' }
+        arch: { $ref: '#/components/schemas/Arch' }
+        from_version: { type: string }
+        status: { $ref: '#/components/schemas/AgentRolloutTargetStatus' }
+        stage: { type: string }
+        error_code: { type: string }
+        error_detail: { type: string }
+        action_id: { type: string }
+        offered_at: { type: [string, 'null'], format: date-time }
+        restarted_at: { type: [string, 'null'], format: date-time }
+        verified_at: { type: [string, 'null'], format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AgentRolloutTargetList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AgentRolloutTarget' }
+        next_cursor: { type: [string, 'null'] }
+
+    AgentRolloutDetail:
+      type: object
+      required: [rollout, waves, target_counts]
+      properties:
+        rollout: { $ref: '#/components/schemas/AgentRollout' }
+        waves:
+          type: array
+          items: { $ref: '#/components/schemas/AgentRolloutWave' }
+        target_counts:
+          type: object
+          additionalProperties: { type: integer }
+          description: 按 target 状态汇总的计数（pending/offered/.../skipped）。
+
+    AgentRolloutCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [target_version, scope, waves, failure_threshold]
+      properties:
+        target_version: { type: string }
+        scope: { $ref: '#/components/schemas/AgentRolloutScope' }
+        waves:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items: { $ref: '#/components/schemas/AgentRolloutWaveSpec' }
+        failure_threshold: { type: number, minimum: 0, maximum: 1 }
+        auto_advance: { type: boolean, default: false }
+        window_start: { type: string, format: date-time }
+        window_end: { type: string, format: date-time }
+        rollback_version: { type: string }
+        dry_run:
+          type: boolean
+          default: false
+          description: true 时只返回预检统计与波次，不创建计划。
+
+    AgentRolloutPreflightIssue:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: 稳定预检错误码（artifact_missing/below_min_source_version/...），前端不得改写。
+        message: { type: string }
+        endpoint_ids:
+          type: array
+          items: { type: string }
+          description: 仅端点级问题携带；计划级问题省略。
+
+    AgentRolloutPreview:
+      type: object
+      required: [total, by_os, by_arch, by_version, waves]
+      properties:
+        total: { type: integer }
+        by_os:
+          type: object
+          additionalProperties: { type: integer }
+        by_arch:
+          type: object
+          additionalProperties: { type: integer }
+        by_version:
+          type: object
+          additionalProperties: { type: integer }
+        waves:
+          type: array
+          items:
+            type: object
+            required: [seq, endpoints]
+            properties:
+              seq: { type: integer }
+              endpoints: { type: integer }
+
+    AgentRolloutPreviewResponse:
+      type: object
+      required: [ok, issues, preview]
+      properties:
+        ok:
+          type: boolean
+          description: true 表示没有预检问题。
+        issues:
+          type: array
+          items: { $ref: '#/components/schemas/AgentRolloutPreflightIssue' }
+        preview: { $ref: '#/components/schemas/AgentRolloutPreview' }
+
+    AgentRolloutCreateResponse:
+      type: object
+      required: [ok, issues, preview, rollout]
+      properties:
+        ok: { type: boolean, const: true }
+        issues:
+          type: array
+          maxItems: 0
+          items: { $ref: '#/components/schemas/AgentRolloutPreflightIssue' }
+          description: 正式创建只在预检通过后发生，因此恒为空数组。
+        preview: { type: 'null' }
+        rollout: { $ref: '#/components/schemas/AgentRollout' }
+
+    AgentRolloutActionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 2000
+          description: pause/abort 必填，只进入审计与返回消息。
 
     # ------------------------------------------------------------------ assets
     AssetType:

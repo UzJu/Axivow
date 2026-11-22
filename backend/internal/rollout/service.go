@@ -18,6 +18,9 @@ var (
 	ErrNoActiveWave       = errors.New("rollout: no active wave")
 	ErrTargetNotRestarted = errors.New("rollout: target is not restarted")
 	ErrVersionMismatch    = errors.New("rollout: observed version does not match target version")
+	// ErrDuplicate 表示计划级重复冲突（例如同一目标版本已存在进行中计划）。
+	// Part 1 当前不产生该错误；保留稳定哨兵供计划去重与 HTTP 契约映射。
+	ErrDuplicate = errors.New("rollout: duplicate rollout")
 )
 
 // MaxPauseReasonLength bounds pause/abort reasons; REST 层也必须拒绝超长值。

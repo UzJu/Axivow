@@ -19,6 +19,7 @@ type Store interface {
 	ActiveRolloutEndpointIDs(ctx context.Context, orgID string) (map[string]string, error)
 	CreateRollout(ctx context.Context, orgID string, r inventory.AgentRollout, waves []inventory.RolloutWave, targets []inventory.RolloutTargetDraft) (inventory.AgentRollout, error)
 	GetRollout(ctx context.Context, orgID, rolloutID string) (inventory.AgentRollout, error)
+	ListRollouts(ctx context.Context, orgID string, filter inventory.RolloutFilter) ([]inventory.AgentRollout, string, error)
 	ListRolloutWaves(ctx context.Context, orgID, rolloutID string) ([]inventory.RolloutWave, error)
 	ListRolloutTargets(ctx context.Context, orgID, rolloutID string, filter inventory.RolloutTargetFilter) ([]inventory.RolloutTarget, string, error)
 	GetRolloutTarget(ctx context.Context, orgID, rolloutID, endpointID string) (inventory.RolloutTarget, error)
