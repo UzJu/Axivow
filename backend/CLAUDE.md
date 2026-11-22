@@ -47,6 +47,15 @@
 - Kill Switch 记录发起、审批、目标、下发、Agent 确认、实际结果和恢复；不得把下发成功表述为动作已生效。
 - PostgreSQL 中元数据、运行时事件和 Skill 原文的保留、删除、备份、加密与恢复流程由平台配置并审计。
 
+## Agent 升级计划自动推进（agent_rollout）
+
+- 配置段 `agent_rollout`（YAML 严格校验，未知字段启动失败，禁止环境变量覆盖）：`scan_interval_seconds`（默认 15，5–300）是 Worker 扫描周期；`advance_interval_seconds`（默认 300，30–86400）是上一波全部 target 结束后到激活下一波的最小停留。两值都是部署级容量参数，修改后重启 Worker。自动推进只在 `auto_advance=true` 的计划上生效，且 Worker 必须运行（`axivow-worker`，compose 中为独立 `worker` 服务，同一 Backend 镜像切换 entrypoint）。
+- 扫描候选为 `status=active`、`auto_advance=true`、`started_at IS NOT NULL` 且 `window_start` 未晚于当前时间的计划。`window_end` 到点仍未完成 → `paused`，`pause_reason=window_elapsed`；`window_start` 之前不推进。窗口已过期的计划仍进入候选，由 Service 执行一次暂停。
+- 失败率 = `failed / (failed + verified + rolled_back + skipped)`，`restarted` 仍是中间态、不计入分母；只有已结束 target 非空且失败率**严格大于**计划 `failure_threshold` 时才暂停，`pause_reason=failure_threshold_exceeded`。
+- 状态迁移复用升级计划状态机的 `Promote`/`Pause`，最终走 `ApplyRolloutTransition` 的 From 状态 CAS：两个 Worker 同时扫描时只有一个生效，失败方得到状态冲突/波次未完成并按 no-op 处理，不写重复审计。波次停留时间取当前波 target `updated_at` 的最大值，不新增列。
+- 审计与告警由 Worker 写：`agent.rollout.promote`（diff 含 `trigger=auto`、`wave_seq`）、`agent.rollout.complete`（最后一波完成；优先级高于 promote）、`agent.rollout.pause`（diff 含 reason 与失败率统计），Actor 均为 `system/system`；暂停同时输出结构化 WARN 日志。审计写入失败只记日志，不回滚状态迁移。
+- 自动推进不修改端点本地行为，也不新增 Agent 拉取逻辑；升级仍只由控制面物化的 upgrade action 经 gRPC 投递。装配层在 `agentgrpc.NewServer` 前断言 runtime store 实现 `GetRollout`/`GetRolloutTarget`，防止 wrapper 静默关闭已中止计划的 offer 守卫。
+
 ## 当前脚手架状态
 
 - `cmd/axivow-backend` 启动 HTTP API；启动时对 PostgreSQL 执行 goose 迁移（`backend/migrations/`）并在空库上幂等 bootstrap 单组织 + 内置角色 + 管理员 `admin/123456`（首次登录强制改密）。`/healthz` 与 `/api/v1/health` 仅返回进程存活，不得作为数据库可用或 Agent 服务就绪的探针。

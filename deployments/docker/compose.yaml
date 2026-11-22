@@ -42,6 +42,23 @@ services:
       # 如直接对端点暴露，须在部署边界终止 TLS。
       - "9443:9443"
 
+  # 异步 Worker（评估、审计、动作过期、Agent 升级计划自动推进）。与 api 共用
+  # 同一镜像，只切换入口；配置全部来自同一只读 YAML 与 Secret 文件。
+  worker:
+    build:
+      context: ../..
+      dockerfile: deployments/docker/Dockerfile.backend
+    entrypoint: ["/usr/local/bin/axivow-worker"]
+    command: ["--config", "/etc/axivow/backend.yaml"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./backend.yaml:/etc/axivow/backend.yaml:ro
+      - ./secrets:/etc/axivow/secrets:ro
+      - ./agent-releases:/etc/axivow/agent-releases:ro
+
   web:
     build:
       context: ../..

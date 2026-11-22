@@ -47,6 +47,16 @@ agent:
   command_ttl: "1h"
   # 升级 offer 有效期；Agent 必须在此期限内完成下载与应用，省略时默认 24h。
   upgrade_offer_ttl: "24h"
+agent_rollout:
+  # 自动推进 Worker 的扫描周期（秒），范围 5-300，省略时默认 15。
+  # Worker 只推进 auto_advance=true 的计划；端点仍然只按控制面物化的
+  # upgrade action 升级，不会自主拉取版本。
+  scan_interval_seconds: 15
+  # 上一波全部 target 结束后，到激活下一波的最小停留（秒），范围 30-86400，
+  # 省略时默认 300。自动推进只在 window_start/window_end 内生效；窗口结束后
+  # 未完成的计划自动 paused（reason=window_elapsed），已结束 target 的失败率
+  # 严格超过计划 failure_threshold 时自动 paused（reason=failure_threshold_exceeded）。
+  advance_interval_seconds: 300
 agent_releases:
   # 只读发布目录，由 scripts/package-agent.sh 生成制品与 release-index.yaml。
   dir: "agent-releases"
