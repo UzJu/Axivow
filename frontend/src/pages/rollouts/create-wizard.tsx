@@ -16,7 +16,7 @@ import {
 } from 'antd';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { listAgentReleases } from '@/services/ant-design-pro/api';
 import { apiErrorMessage } from '@/services/axivow/actions';
 import {
@@ -179,6 +179,9 @@ export default function CreateWizard({
 }: CreateWizardProps) {
   const { message } = App.useApp();
   const [form] = Form.useForm<WizardValues>();
+  // 每次打开/关闭、字段变化或重新发起预检都递增；迟到的响应代次不匹配时丢弃，
+  // 避免旧会话的预览重新启用「创建」。
+  const preflightGeneration = useRef(0);
   const [versions, setVersions] = useState<string[]>([]);
   const [groups, setGroups] = useState<EndpointGroup[]>([]);
   const [optionsError, setOptionsError] = useState('');
@@ -191,6 +194,10 @@ export default function CreateWizard({
     useState<CreateRolloutInput | null>(null);
 
   useEffect(() => {
+    // 打开和关闭都会使在途预检失效；重开时同时清掉上一轮的 loading 状态。
+    preflightGeneration.current += 1;
+    setChecking(false);
+    setCreating(false);
     if (!open) return;
     let alive = true;
     form.resetFields();
@@ -231,12 +238,16 @@ export default function CreateWizard({
       return;
     }
     const input = buildCreateInput(values, true);
+    const generation = preflightGeneration.current + 1;
+    preflightGeneration.current = generation;
     setChecking(true);
     try {
       const result = await createRollout(input);
+      if (generation !== preflightGeneration.current) return;
       setPreflight(result);
       setPreflightInput(result.ok && result.issues.length === 0 ? input : null);
     } catch (error) {
+      if (generation !== preflightGeneration.current) return;
       const body = rolloutErrorBody(error);
       if (body.issues.length > 0) {
         setPreflight({ ok: false, issues: body.issues, preview: null });
@@ -247,12 +258,13 @@ export default function CreateWizard({
         message.error(apiErrorMessage(error, '预检失败'));
       }
     } finally {
-      setChecking(false);
+      // 只有仍是最后一次预检时才结束 loading；被取代的请求不覆盖新的状态。
+      if (generation === preflightGeneration.current) setChecking(false);
     }
   };
 
   const create = async () => {
-    if (!preflightOk || !preflightInput) return;
+    if (creating || checking || !preflightOk || !preflightInput) return;
     setCreating(true);
     try {
       const result = await createRollout({ ...preflightInput, dry_run: false });
@@ -286,7 +298,7 @@ export default function CreateWizard({
       }}
       destroyOnHidden
       footer={[
-        <Button key="cancel" disabled={creating} onClick={onClose}>
+        <Button key="cancel" disabled={checking || creating} onClick={onClose}>
           取消
         </Button>,
         <Button
@@ -299,7 +311,7 @@ export default function CreateWizard({
         <Button
           key="create"
           type="primary"
-          disabled={!preflightOk}
+          disabled={!preflightOk || checking}
           loading={creating}
           onClick={() => void create()}
         >
@@ -326,7 +338,9 @@ export default function CreateWizard({
           auto_advance: false,
         }}
         onValuesChange={() => {
-          // 任一字段变化后旧预检结果失效，避免用过期预览创建计划。
+          // 任一字段变化后旧预检结果（含在途请求）失效，避免用过期预览创建计划。
+          preflightGeneration.current += 1;
+          setChecking(false);
           setPreflight(null);
           setPreflightInput(null);
         }}
