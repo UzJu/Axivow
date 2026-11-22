@@ -47,6 +47,14 @@ agent_rollout:
     `pause_reason=failure_threshold_exceeded`。失败率分母为
     `failed + verified + rolled_back + skipped`，`restarted` 是中间态、不计入。
 - 两值都是部署级容量参数，**修改后重启 Worker**（Axivow 配置不走环境变量）。
+- 每轮扫描还会对所有 `active` 计划（含 `auto_advance=false`）执行幂等补物化：当前波
+  中 `pending` 且没有 `action_id` 的 target 会被补建 upgrade action；**补物化不会推进
+  波次**，手动计划仍需管理员显式 `promote`。
+- 同一轮扫描会收敛无法再投递的 `offered` target：计划已终态
+  （`completed`/`aborted`/`rolled_back`），或 `offered_at + agent.upgrade_offer_ttl`
+  已过，且关联 action 从未投递时，target 置 `skipped`，释放端点占用。`MaterializeWave`
+  创建 action 时即写入 `expires_at = now + agent.upgrade_offer_ttl`，动作过期 Worker
+  也会清理长期未下发的残留命令。
 
 ## 3. 创建计划（dry-run）
 
@@ -129,19 +137,30 @@ curl -fsS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
 
 - `promote` 要求当前波 target 全部终态，否则返回 409 `rollout_conflict`（当前波仍有非
   终态 target）；最后一波全部终态后 `promote` 使计划 `completed`。
+- `pause` 只停止激活新波次和新 offer 的物化；**已物化的 upgrade action 仍可投递**，
+  已开始的升级由 Agent 继续完成。
+- `abort` 除把 `pending` target 置 `skipped` 外，还会把**从未投递**（action 仍为
+  `requested`/`approved` 等且 `delivered_at` 为空）的 `offered` target 同步置
+  `skipped`；已真正投递/执行中的 target 保持原状，由 Agent 回报或 offer TTL 收敛。
 - `pause`/`abort` 的 `reason` 上限 2000 字符；暂停审计为 `agent.rollout.pause`，
   中止为 `agent.rollout.abort`。
 - 自动计划由 Worker 的 `AutoAdvance` 推进；窗口（`window_start`/`window_end`）与
   `failure_threshold` 只在自动推进时生效。手动 `promote` 直接调用 `Service.Promote`，
   **只检查当前波 target 是否全部终态**，不受窗口和失败率门禁约束，也不等待
   `advance_interval_seconds`——因此管理员可在窗口外或失败率已超阈值时手动推进，需自行判断。
+- **`window_elapsed` 暂停不能靠 `resume` 恢复自动推进**：窗口已过期时下一轮自动扫描会
+  再次暂停。运维处理方式是手动 `promote` 剩余波次（手动推进不受窗口门禁），或新建
+  覆盖新时间窗口的计划；当前没有修改已有计划窗口的 API。
 
 ## 5. 计划级回滚
 
 计划级回滚为源计划中**已 `verified`** 的 target 生成一个新计划：目标版本取源计划的
-`rollback_version`，单波 100%，`rollback=true`，`parent_rollout_id` 指向源计划。源计划
-状态不被隐式改写。返回的是新计划的详情 `{rollout, waves, target_counts}`（HTTP 200），
-随后必须对新计划 `start` 才会投递回滚 offer。
+`rollback_version`，单波 100%，`rollback=true`，`parent_rollout_id` 指向源计划。只有
+已上报 `agent:upgrade_offer_v2=supported` 的端点会进入反向计划；缺少该能力的端点无法
+接收降级 offer，会被排除（计入 `excluded_targets` 与 `capability_excluded_targets`），
+若过滤后没有任何端点则返回 409 `no_verified_targets`。源计划状态不被隐式改写。返回的
+是新计划的详情 `{rollout, waves, target_counts}`（HTTP 200），随后必须对新计划 `start`
+才会投递回滚 offer。
 
 ```bash
 NEW=$(curl -sS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
@@ -165,11 +184,12 @@ curl -fsS -b /tmp/axivow.cookies -H "X-CSRF-Token: $CSRF" \
 | 源计划未配置 `rollback_version` | 400 | `rollout_preflight_failed` | `details.issues[].code=rollback_version_missing`；创建计划时补 `rollback_version` |
 | 回滚目标版本缺制品等预检失败 | 400 | `rollout_preflight_failed` | `details.issues` 列出 `artifact_missing`/`rollback_version_missing` 等；补齐制品或修复索引后重试 |
 | 端点仍属于另一个非终态计划 | 400 | `rollout_preflight_failed` | `details.issues[].code=conflicting_rollout`；等冲突计划结束后重试 |
-| 源计划没有可回滚的 verified target | 409 | `no_verified_targets` | 端点已撤销/卸载或已在回滚版本，确认存在 verified target |
+| 源计划没有可回滚的 verified target | 409 | `no_verified_targets` | 端点已撤销/卸载、已在回滚版本，或未上报 `agent:upgrade_offer_v2`；确认存在可接收降级 offer 的 verified target |
 | 并发/状态冲突 | 409 | `rollout_conflict` | 刷新计划状态后重试 |
 
 回滚 `reason` 必填并写审计 `agent.rollout.rollback`（diff 含 `reason`、新计划 ID、
-`target_version`、`excluded_targets`）。
+`target_version`、`excluded_targets` 总数与只统计能力排除的
+`capability_excluded_targets`）。
 
 ## 6. 只读核查 SQL
 
@@ -260,8 +280,8 @@ curl -fsS "$CP/metrics" | grep -E '^agent_rollout_'
 | 现象 | 检查 | 处理 |
 | --- | --- | --- |
 | 自动计划不推进 | Worker 进程是否运行；`auto_advance=true`；`started_at` 非空；当前时间在窗口内；当前波次是否仍有非终态 target；`advance_interval_seconds` 停留是否未到 | 启动 Worker；修正窗口/计划；等待 target 终态 |
-| 计划停在 `paused` | `pause_reason` 与审计 `agent.rollout.pause` | `window_elapsed`：调整窗口后 `resume`；`failure_threshold_exceeded`：先处理失败端点，再决定 `resume` 或计划级回滚 |
-| 端点一直 `offered` | Agent 是否在线；offer TTL（`agent.upgrade_offer_ttl`，默认 24h）；gRPC 连接；能力 `agent:upgrade_offer_v2` | 恢复连接；长期离线时 target 会停在 `offered`，需恢复连接或 `abort`；重连后过期 offer 按 `FAILED` 上报，target 置 `failed` 且 `error_code=upgrade_failed`，`offer_expired` 只出现在 `error_detail`/日志 |
+| 计划停在 `paused` | `pause_reason` 与审计 `agent.rollout.pause` | `window_elapsed`：`resume` 不会恢复自动推进（下一轮扫描会再次暂停），应手动 `promote` 剩余波次或新建覆盖新窗口的计划；`failure_threshold_exceeded`：先处理失败端点，再决定 `resume` 或计划级回滚 |
+| 端点一直 `offered` | Agent 是否在线；offer TTL（`agent.upgrade_offer_ttl`，默认 24h）；gRPC 连接；能力 `agent:upgrade_offer_v2` | 恢复连接；从未投递的 offered target 在计划终态或 `offered_at + TTL` 后由 Worker 置 `skipped`；重连后过期 offer 按 `EXPIRED` 上报时 `error_code=offer_expired`，按 `FAILED` 上报且原因不含稳定码时为 `upgrade_failed`，原文保留在 `error_detail`/日志 |
 | target `failed` | `error_code`/`error_detail`；Agent 日志 `/var/log/axivow-agent.log`；release index 的 SHA/签名 | 修复制品或端点后重新创建计划 |
 | 回滚 400/409 | `rollback_version_missing`、`rollout_preflight_failed`、`no_verified_targets`、`conflicting_rollout` | 见 §5 表 |
 | `/metrics` 503 | 数据库连通性；API/Worker 日志 | 修复数据库后重试，不接受全 0 |
@@ -280,17 +300,21 @@ curl -fsS "$CP/metrics" | grep -E '^agent_rollout_'
 ### 8.4 target / 计划状态
 
 - target：`pending → offered → acknowledged → downloading → applying → restarted →
-  verified`；失败 `failed`；Agent 回退旧版本报 `rolled_back`；计划 `abort` 时**只**把
-  尚未开始的 `pending` target 置 `skipped`，已 `offered` 的 target 保持原状、按期限自然结束；
-  offer 过期按 FAILED 上报，target 置 `failed`、`error_code=upgrade_failed`
-  （`offer_expired` 只出现在 `error_detail`）。
+  verified`；失败 `failed`；Agent 回退旧版本报 `rolled_back`；计划 `abort` 时把
+  `pending` 及从未投递的 `offered` target 置 `skipped`，已真正投递/执行中的 target
+  保持原状，由 Agent 回报或 offer TTL 收敛。
+- `error_code` 优先使用 Agent 结果中精确匹配的稳定码：`below_min_source_version`、
+  `downgrade_rejected`、`signature_invalid`、`offer_expired`、
+  `artifact_digest_mismatch`；其他失败/回退原因统一记为 `upgrade_failed`。Agent 原文
+  始终保留在 `error_detail`（截断为单行 200 字符），不把自由文本当错误码。
 - wave：`pending`、`active`、`paused`、`completed`、`failed`。
 - 计划：`active`（创建后未 `start` 时 `started_at` 为空）、`paused`、`completed`、
   `aborted`、`rolled_back`（状态枚举，含指标固定标签；当前计划级回滚流程不把源计划改成
   该状态，而是新建反向计划）。
 - `rolled_back` 结局：Agent 重启后发现实际运行版本不等于升级目标（`ConsumePending`
-  不匹配），回报 `ROLLED_BACK`，target 置 `rolled_back` 且 `error_code` 恒为
-  `rolled_back`。
+  不匹配），回报 `ROLLED_BACK`，target 置 `rolled_back`；`error_code` 同样取稳定码
+  （如 `artifact_digest_mismatch`），无稳定码时为 `upgrade_failed`，回退原因保留在
+  `error_detail`。
 
 ## 9. 演练清单（可复制，测试环境专用）
 

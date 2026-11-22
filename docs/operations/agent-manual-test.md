@@ -187,7 +187,14 @@ axivow-agent install --config ~/.axivow/agent.yaml \
       no-op。该端点 `failed`，计划自动 `paused(failure_threshold_exceeded)`，审计
       `agent.rollout.pause` 与 WARN 日志存在。
 - [ ] 5. 对已 verified 端点执行计划级回滚，`reason` 必填；新计划 `rollback=true`，
-      端点版本回到 `rollback_version` 并再次 `verified`。
+      端点版本回到 `rollback_version` 并再次 `verified`。只有上报
+      `agent:upgrade_offer_v2=supported` 的端点会进入反向计划；未上报 v2 的端点会被
+      排除（审计 `capability_excluded_targets`），全部被排除时返回 409
+      `no_verified_targets`。
+- [ ] 5.1 验证 `window_elapsed` 恢复语义：让自动计划的 `window_end` 到期并自动
+      `paused` 后，执行 `resume`；下一轮 Worker 扫描必须再次 `paused`。正确处置是手动
+      `promote` 剩余波次（手动推进不受窗口门禁）或新建覆盖新窗口的计划，不要期待
+      `resume` 恢复自动推进。
 - [ ] 6. VM 验收（升级前后各跑一次，记录报告路径与版本；主机/用户为占位符，实际值维护在
       `CLAUDE.local.md`，凭据只从 `AXIVOW_VM_PASSWORD`（配合 `sshpass`）或 SSH 密钥读取，
       不写入文档或仓库）。升级前只记录版本、不要带目标版本，否则断言会失败退出；升级后

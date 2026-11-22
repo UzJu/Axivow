@@ -54,7 +54,9 @@
 - 失败率 = `failed / (failed + verified + rolled_back + skipped)`，`restarted` 仍是中间态、不计入分母；只有已结束 target 非空且失败率**严格大于**计划 `failure_threshold` 时才暂停，`pause_reason=failure_threshold_exceeded`。
 - 状态迁移复用升级计划状态机的 `Promote`/`Pause`，最终走 `ApplyRolloutTransition` 的 From 状态 CAS：两个 Worker 同时扫描时只有一个生效，失败方得到状态冲突/波次未完成并按 no-op 处理，不写重复审计。波次停留时间取当前波 target `updated_at` 的最大值，不新增列。
 - 审计与告警由 Worker 写：`agent.rollout.promote`（diff 含 `trigger=auto`、`wave_seq`）、`agent.rollout.complete`（最后一波完成；优先级高于 promote）、`agent.rollout.pause`（diff 含 reason 与失败率统计），Actor 均为 `system/system`；暂停同时输出结构化 WARN 日志。审计写入失败只记日志，不回滚状态迁移。
-- 自动推进不修改端点本地行为，也不新增 Agent 拉取逻辑；升级仍只由控制面物化的 upgrade action 经 gRPC 投递。`Start`/`Promote`（自动推进复用 `Promote`）在波次激活后立即物化该波 pending target 的 upgrade action（幂等键 `upgrade-rollout-<rollout_id>-<target_id>`）；物化失败返回错误但不回滚已提交的波次状态，重复调用不重复创建 action。自动推进每轮对 active 波中 `pending` 且无 action 的 target 做一次幂等补物化，恢复物化失败后的现场；补物化失败由 Worker 记录 WARN 并继续扫描其他计划，状态竞争按 no-op 处理。装配层在 `agentgrpc.NewServer` 前断言 runtime store 实现 `GetRollout`/`GetRolloutTarget`，防止 wrapper 静默关闭已中止计划的 offer 守卫。
+- 自动推进不修改端点本地行为，也不新增 Agent 拉取逻辑；升级仍只由控制面物化的 upgrade action 经 gRPC 投递。`Start`/`Promote`（自动推进复用 `Promote`）在波次激活后立即物化该波 pending target 的 upgrade action（幂等键 `upgrade-rollout-<rollout_id>-<target_id>`），action 的 `expires_at = now + agent.upgrade_offer_ttl`；物化失败返回错误但不回滚已提交的波次状态，重复调用不重复创建 action。Worker 每轮对所有 `active` 计划（含 `auto_advance=false`）做一次幂等补物化，恢复物化失败后的现场，但绝不自动推进手动计划；补物化失败由 Worker 记录 WARN 并继续扫描其他计划，状态竞争按 no-op 处理。Worker 同轮还收敛 offered target：计划已终态或 `offered_at + agent.upgrade_offer_ttl < now` 且关联 action 从未投递时以 From=offered CAS 置 `skipped`（单轮有界，重复/并发扫描幂等）。`Abort` 同步跳过从未投递的 offered target，已投递/执行中的留给收敛扫描或 Agent 回报。装配层在 `agentgrpc.NewServer` 前断言 runtime store 实现 `GetRollout`/`GetRolloutTarget`，防止 wrapper 静默关闭已中止计划的 offer 守卫。
+- 计划级回滚只对源计划中 `verified` 且端点 `capabilities` 声明 `agent:upgrade_offer_v2=supported` 的 target 建反向计划；缺少能力的端点不进入计划，全部被排除时按 `ErrNoVerifiedTargets` 返回 409 `no_verified_targets`。审计 diff 同时记录 `excluded_targets` 总数与 `capability_excluded_targets`。
+- heartbeat/Hello 的版本确认按 `endpoint_id + status='restarted'` 走端点索引读取唯一 target，再校验计划目标版本；不得扫描组织内全部非终态 target。
 
 ### Agent 灰度指标出口
 
