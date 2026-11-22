@@ -609,20 +609,23 @@ func (s *Server) deliverPending(ctx context.Context, out *sendQueue, inst invent
 			if !ok {
 				continue
 			}
-			deadline := time.Now().Add(s.upgradeOfferTTL).UnixNano()
-			offer := &agentv1.UpgradeOffer{
-				JobId:            a.ID,
-				Version:          release.Version,
-				Os:               release.OS,
-				Architecture:     release.Arch,
-				ArtifactSha256:   release.FileSHA256,
-				DeadlineUnixNano: deadline,
+			// A rollout-sourced action must still belong to a live plan and a
+			// non-terminal target. If materialize raced with abort, the action
+			// stays pending with a logged reason instead of upgrading an
+			// endpoint whose plan no longer authorizes it.
+			withholdReason, err := s.rolloutOfferWithholdReason(ctx, inst.OrganizationID, a)
+			if err != nil {
+				return err
 			}
-			// 用 enrollment 下发的同一 policy 公钥签名，Agent 在下载前
-			// 校验 offer 未被篡改且仍在期限内。
-			if s.signer != nil {
-				offer.Signature = s.signer.Sign(upgradeOfferSignPayload(
-					offer.Version, offer.Os, offer.Architecture, offer.ArtifactSha256, offer.DeadlineUnixNano, offer.JobId))
+			if withholdReason != "" {
+				logWithheldOnce(s.logger, a, withholdReason, "")
+				continue
+			}
+			deadline := time.Now().Add(s.upgradeOfferTTL).UnixNano()
+			offer, withholdReason := s.buildUpgradeOffer(a, release, deadline, caps)
+			if withholdReason != "" {
+				logWithheldOnce(s.logger, a, withholdReason, capabilityAgentUpgradeOfferV2)
+				continue
 			}
 			if err := out.Send(&agentv1.BackendMessage{Body: &agentv1.BackendMessage_UpgradeOffer{UpgradeOffer: offer}}); err != nil {
 				return err
