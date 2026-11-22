@@ -56,6 +56,12 @@
 - 审计与告警由 Worker 写：`agent.rollout.promote`（diff 含 `trigger=auto`、`wave_seq`）、`agent.rollout.complete`（最后一波完成；优先级高于 promote）、`agent.rollout.pause`（diff 含 reason 与失败率统计），Actor 均为 `system/system`；暂停同时输出结构化 WARN 日志。审计写入失败只记日志，不回滚状态迁移。
 - 自动推进不修改端点本地行为，也不新增 Agent 拉取逻辑；升级仍只由控制面物化的 upgrade action 经 gRPC 投递。`Start`/`Promote`（自动推进复用 `Promote`）在波次激活后立即物化该波 pending target 的 upgrade action（幂等键 `upgrade-rollout-<rollout_id>-<target_id>`）；物化失败返回错误但不回滚已提交的波次状态，重复调用不重复创建 action。自动推进每轮对 active 波中 `pending` 且无 action 的 target 做一次幂等补物化，恢复物化失败后的现场；补物化失败由 Worker 记录 WARN 并继续扫描其他计划，状态竞争按 no-op 处理。装配层在 `agentgrpc.NewServer` 前断言 runtime store 实现 `GetRollout`/`GetRolloutTarget`，防止 wrapper 静默关闭已中止计划的 offer 守卫。
 
+### Agent 灰度指标出口
+
+- `GET /metrics`（根路径、无会话认证，与 Gateway `/metrics` 一致）以标准库纯文本格式输出：`agent_rollout_rollouts{status}`、`agent_rollout_targets{status}`、`agent_rollout_waves{status}`、`agent_rollout_paused{reason}`、`agent_rollout_upgrade_seconds{quantile="0.5"|"0.95"}`、`agent_rollout_upgrade_seconds_max`、`agent_rollout_upgrade_verified_total`。不新增 Prometheus/OpenTelemetry 依赖。
+- 指标是部署级聚合（单组织部署，不带组织标签），每次抓取直接查询数据库；查询失败返回 503 `metrics_unavailable`，不会输出全 0 伪装成功。固定状态列表会把缺失状态补 0，`pause_reason` 为空不计入暂停指标。
+- 该端点仅供指标抓取，生产必须由 NGINX 等反向代理限制为运维网段可访问；不在应用层新增匿名权限模型。失败率暂停的唯一告警出口仍是 Worker 的 WARN 日志 + `agent.rollout.pause` 审计 + `agent_rollout_paused{reason="failure_threshold_exceeded"}` 指标；仓库不内置 Webhook/邮件发送。
+
 ## 当前脚手架状态
 
 - `cmd/axivow-backend` 启动 HTTP API；启动时对 PostgreSQL 执行 goose 迁移（`backend/migrations/`）并在空库上幂等 bootstrap 单组织 + 内置角色 + 管理员 `admin/123456`（首次登录强制改密）。`/healthz` 与 `/api/v1/health` 仅返回进程存活，不得作为数据库可用或 Agent 服务就绪的探针。

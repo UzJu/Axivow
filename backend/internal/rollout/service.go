@@ -73,6 +73,9 @@ type Service struct {
 	// rollback 是计划级回滚所需的可选持久化能力；store 实现 RollbackStore
 	// 时自动注入，测试可用 WithRollbackStore 覆盖。
 	rollback RollbackStore
+	// metrics 是部署级指标聚合能力；store 实现 MetricsStore 时自动注入，
+	// 测试可用 WithMetricsStore 覆盖。
+	metrics MetricsStore
 	// advanceInterval 是上一波结束后到激活下一波的最小停留；非正值不等待。
 	advanceInterval time.Duration
 }
@@ -84,6 +87,9 @@ func NewService(store Store, releases ReleaseLoader, opts ...Option) *Service {
 	}
 	if rb, ok := store.(RollbackStore); ok {
 		s.rollback = rb
+	}
+	if ms, ok := store.(MetricsStore); ok {
+		s.metrics = ms
 	}
 	for _, opt := range opts {
 		if opt != nil {
